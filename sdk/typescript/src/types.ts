@@ -1218,6 +1218,8 @@ export interface SetupMeta {
 
 /** The standardised plugin item envelope. */
 export interface KindItem {
+  /** Allow compatible stereo sources in automatic Play. */
+  allowStereo?: boolean;
   unavailable?: { code: string; detail?: string };
   id: string;
   level: string;

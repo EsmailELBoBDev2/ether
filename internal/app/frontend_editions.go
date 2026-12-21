@@ -111,6 +111,7 @@ func (s surfaceEditions) Variants(ctx context.Context, req core.ResolveRequest, 
 		if core.IndexerPurpose(vctx) == core.IndexerPurposeOther {
 			vctx = core.WithIndexerPurpose(vctx, core.IndexerPurposeDetail)
 		}
+		vctx = core.WithKindStereoPolicy(vctx, core.KindStereoPolicy{Client: req.Client})
 		variants, err := s.app.pluginKindVersions(vctx, req.User, req.Title.Key)
 		if err != nil || len(variants) == 0 {
 			return nil, err
@@ -370,6 +371,7 @@ func (s surfaceEditions) VersionSlots(ctx context.Context, req core.ResolveReque
 		if core.IndexerPurpose(vctx) == core.IndexerPurposeOther {
 			vctx = core.WithIndexerPurpose(vctx, core.IndexerPurposeDetail)
 		}
+		vctx = core.WithKindStereoPolicy(vctx, core.KindStereoPolicy{Client: req.Client})
 		variants, err := s.app.pluginKindVersions(vctx, req.User, req.Title.Key)
 		if err != nil || len(variants) == 0 {
 			return nil, err
@@ -475,6 +477,7 @@ func (s surfaceEditions) ReleaseChoices(ctx context.Context, req core.ResolveReq
 		if s.surface != "" {
 			vctx = core.WithLiveApp(vctx, s.surface)
 		}
+		vctx = core.WithKindStereoPolicy(vctx, core.KindStereoPolicy{Client: req.Client})
 		return s.app.pluginKindVersions(vctx, req.User, req.Title.Key)
 	}
 	if s.app.resolver == nil {
@@ -519,6 +522,7 @@ func (s surfaceEditions) DownloadVersionFacts(ctx context.Context, req core.Reso
 	var variants []core.ReleaseVariant
 	var err error
 	if req.Title.Key.IsPluginKey() && s.app.pluginsRT != nil && s.app.pluginsRT.kindResolver != nil {
+		ctx = core.WithKindStereoPolicy(ctx, core.KindStereoPolicy{Client: req.Client})
 		variants, err = s.app.pluginsRT.kindResolver.KindVersions(ctx, req.User, req.Title.Key, kindAccept, false)
 	} else {
 		variants, err = s.VersionSlots(ctx, req, core.MaxVariants, false)

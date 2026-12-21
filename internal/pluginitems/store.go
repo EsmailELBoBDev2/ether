@@ -64,7 +64,10 @@ type SyncState struct {
 	LastOutcome *SyncOutcome          `json:"lastOutcome,omitempty"`
 }
 
-const itemCols = `item_ref, seq, plugin_id, kind_key, library_id, external_id, parent_ref, level, idx, title, sort_title, summary, year, released, rating, playable, child_count, leaf_count, hints, fields, etag, unavailable, added_at, recording, updated_at, track_order`
+const itemColsBeforeFlags = `item_ref, seq, plugin_id, kind_key, library_id, external_id, parent_ref, level, idx, title, sort_title, summary, year, released, rating, playable, child_count, leaf_count, hints, fields, etag, unavailable, added_at, recording, updated_at, track_order`
+const itemCols = itemColsBeforeFlags + ", item_flags"
+
+const itemFlagAllowStereo = 1
 
 func prefixedItemCols(prefix string) string {
 	parts := strings.Split(itemCols, ", ")
@@ -94,17 +97,18 @@ func scanItemRowExtra(sc rowScanner, extra ...any) (core.KindItem, core.LibraryI
 		idx            int64
 		year           int64
 		playable       int
+		flags          int
 		childCount     int64
 		leafCount      int64
 		hintsRaw       string
 		fieldsRaw      string
 		unavailableRaw string
 	)
-	dest := make([]any, 0, 26+len(extra))
+	dest := make([]any, 0, 27+len(extra))
 	dest = append(dest,
 		&refStr, &seq, &pluginID, &kindKey, &libID, &it.ID, &parentRef, &it.Level, &idx,
 		&it.Title, &it.SortTitle, &it.Summary, &year, &it.Released, &it.Rating,
-		&playable, &childCount, &leafCount, &hintsRaw, &fieldsRaw, &it.ETag, &unavailableRaw, &it.AddedAt, &it.Recording, &it.UpdatedAt, &it.TrackOrder,
+		&playable, &childCount, &leafCount, &hintsRaw, &fieldsRaw, &it.ETag, &unavailableRaw, &it.AddedAt, &it.Recording, &it.UpdatedAt, &it.TrackOrder, &flags,
 	)
 	dest = append(dest, extra...)
 	if err := sc.Scan(dest...); err != nil {
@@ -129,6 +133,7 @@ func scanItemRowExtra(sc rowScanner, extra ...any) (core.KindItem, core.LibraryI
 		}
 	}
 	it.Playable = playable != 0 && it.Unavailable == nil
+	it.AllowStereo = flags&itemFlagAllowStereo != 0
 	it.ChildCount = int(childCount)
 	it.LeafCount = int(leafCount)
 	if hintsRaw != "" && hintsRaw != "{}" {

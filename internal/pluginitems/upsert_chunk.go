@@ -657,17 +657,17 @@ func (s *Service) applyUpsertChunk(ctx context.Context, tx *sql.Tx, kind KindRec
 		if isPG {
 			args := []any{string(it.Ref), seq, pluginID, kindKey, int64(kind.LibraryID), it.ID, p.parentRef, it.Level, it.Index, TrackOrderKey(*it, p.parentRef),
 				it.Title, it.SortTitle, it.Summary, it.Year, it.Released, it.Rating, p.ratingLevel, p.playableInt, it.ChildCount, it.LeafCount,
-				p.unavailableStr, p.hintsStr, p.fieldsStr, it.ETag, addedAt, nowUnix, seenAt, pinInt, p.hash, it.Recording, displayLevel, ratingKind, browseIndex, browseDisc}
+				p.unavailableStr, p.hintsStr, p.fieldsStr, it.ETag, addedAt, nowUnix, seenAt, pinInt, p.hash, it.Recording, displayLevel, ratingKind, browseIndex, browseDisc, p.flags}
 			args = append(args, postgresSearchDocumentArgs(it.Title, v.SearchFields, v.SearchPeople)...)
 			if _, err := tx.ExecContext(ctx, `
 INSERT INTO plugin_items(
 	item_ref, seq, plugin_id, kind_key, library_id, external_id, parent_ref, level, idx, track_order,
 	title, sort_title, summary, year, released, rating, rating_level, playable, child_count, leaf_count,
-	unavailable, hints, fields, etag, added_at, updated_at, seen_at, missed_walks, pinned, content_hash, recording, browse_display_level, browse_rating_kind, browse_item_index, browse_disc, search_tsv
+	unavailable, hints, fields, etag, added_at, updated_at, seen_at, missed_walks, pinned, content_hash, recording, browse_display_level, browse_rating_kind, browse_item_index, browse_disc, item_flags, search_tsv
 ) VALUES(
 	?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
 	?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-	?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?,
+	?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?,
 	`+postgresSearchDocument+`
 ) ON CONFLICT(item_ref) DO UPDATE SET
 	parent_ref   = excluded.parent_ref,
@@ -682,6 +682,7 @@ INSERT INTO plugin_items(
 	rating       = excluded.rating,
 	rating_level = excluded.rating_level,
 	playable     = excluded.playable,
+	item_flags   = excluded.item_flags,
 	child_count  = excluded.child_count,
 	leaf_count   = excluded.leaf_count,
 	unavailable  = excluded.unavailable,
@@ -706,11 +707,11 @@ INSERT INTO plugin_items(
 INSERT INTO plugin_items(
 	item_ref, seq, plugin_id, kind_key, library_id, external_id, parent_ref, level, idx, track_order,
 	title, sort_title, summary, year, released, rating, rating_level, playable, child_count, leaf_count,
-	unavailable, hints, fields, etag, added_at, updated_at, seen_at, missed_walks, pinned, content_hash, recording, browse_display_level, browse_rating_kind, browse_item_index, browse_disc
+	unavailable, hints, fields, etag, added_at, updated_at, seen_at, missed_walks, pinned, content_hash, recording, browse_display_level, browse_rating_kind, browse_item_index, browse_disc, item_flags
 ) VALUES(
 	?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
 	?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-	?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?
+	?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?
 ) ON CONFLICT(item_ref) DO UPDATE SET
 	parent_ref   = excluded.parent_ref,
 	level        = excluded.level,
@@ -724,6 +725,7 @@ INSERT INTO plugin_items(
 	rating       = excluded.rating,
 	rating_level = excluded.rating_level,
 	playable     = excluded.playable,
+	item_flags   = excluded.item_flags,
 	child_count  = excluded.child_count,
 	leaf_count   = excluded.leaf_count,
 	unavailable  = excluded.unavailable,
@@ -742,7 +744,7 @@ INSERT INTO plugin_items(
 	recording    = excluded.recording`,
 				string(it.Ref), seq, pluginID, kindKey, int64(kind.LibraryID), it.ID, p.parentRef, it.Level, it.Index, TrackOrderKey(*it, p.parentRef),
 				it.Title, it.SortTitle, it.Summary, it.Year, it.Released, it.Rating, p.ratingLevel, p.playableInt, it.ChildCount, it.LeafCount,
-				p.unavailableStr, p.hintsStr, p.fieldsStr, it.ETag, addedAt, nowUnix, seenAt, pinInt, p.hash, it.Recording, displayLevel, ratingKind, browseIndex, browseDisc,
+				p.unavailableStr, p.hintsStr, p.fieldsStr, it.ETag, addedAt, nowUnix, seenAt, pinInt, p.hash, it.Recording, displayLevel, ratingKind, browseIndex, browseDisc, p.flags,
 			); err != nil {
 				return 0, fmt.Errorf("pluginitems: kind item %q: %w", it.ID, err)
 			}

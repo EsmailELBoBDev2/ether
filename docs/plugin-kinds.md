@@ -484,6 +484,13 @@ opens it, declare `browse.expand`:
 
 ## Resolving bytes
 
+Set `"allowStereo": true` on a kind item to make compatible 3D sources
+eligible for automatic Play. Ether uses the same policy for fresh and cached
+sources, retries, and the Vela version menu. Explicit profile and device
+settings still apply. The version picker shows the existing 3D badge with the
+source's stereo layout. Omit the item option to keep automatic Play on flat
+sources. Viewers can still choose a specific version.
+
 ### Hosted byte sources
 
 A hosted resolver may return `pattern: "plugin"` with a positive, exact

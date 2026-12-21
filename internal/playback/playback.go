@@ -466,6 +466,8 @@ type flightKey struct {
 	clientCopyOnly    bool
 	checkVideoCopy    bool
 	fullKindProbe     bool
+	kindAllowStereo   bool
+	kindStereoMode    string
 	copyMaxHeight     int
 	copyMaxKbps       int
 }

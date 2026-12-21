@@ -1543,6 +1543,13 @@ opens it, declare `browse.expand`:
 
 ## Resolving bytes
 
+Set `"allowStereo": true` on a kind item to make compatible 3D sources
+eligible for automatic Play. Ether uses the same policy for fresh and cached
+sources, retries, and the Vela version menu. Explicit profile and device
+settings still apply. The version picker shows the existing 3D badge with the
+source's stereo layout. Omit the item option to keep automatic Play on flat
+sources. Viewers can still choose a specific version.
+
 ### Hosted byte sources
 
 A hosted resolver may return `pattern: "plugin"` with a positive, exact
@@ -4428,6 +4435,7 @@ type ItemUnavailable struct {
 | `released` | `int64` | may be omitted (see validation for conditions) | unix seconds |
 | `rating` | `float64` | may be omitted (see validation for conditions) |  |
 | `playable` | `bool` | may be omitted (see validation for conditions) |  |
+| `allowStereo` | `bool` | may be omitted (see validation for conditions) | allow compatible stereo sources in automatic Play |
 | `childCount` | `int` | may be omitted (see validation for conditions) |  |
 | `leafCount` | `int` | may be omitted (see validation for conditions) |  |
 | `art` | `[]KindArtRef` | may be omitted (see validation for conditions) |  |
@@ -4460,6 +4468,7 @@ type KindItem struct {
 	Released    int64                      `json:"released,omitempty"` // unix seconds
 	Rating      float64                    `json:"rating,omitempty"`
 	Playable    bool                       `json:"playable,omitempty"`
+	AllowStereo bool                       `json:"allowStereo,omitempty"` // allow compatible stereo sources in automatic Play
 	ChildCount  int                        `json:"childCount,omitempty"`
 	LeafCount   int                        `json:"leafCount,omitempty"`
 	Art         []KindArtRef               `json:"art,omitempty"`
@@ -70574,6 +70583,7 @@ type ItemUnavailable struct {
 | `released` | `int64` | may be omitted (see validation for conditions) | unix seconds |
 | `rating` | `float64` | may be omitted (see validation for conditions) |  |
 | `playable` | `bool` | may be omitted (see validation for conditions) |  |
+| `allowStereo` | `bool` | may be omitted (see validation for conditions) |  |
 | `childCount` | `int` | may be omitted (see validation for conditions) |  |
 | `leafCount` | `int` | may be omitted (see validation for conditions) |  |
 | `art` | `[]KindArtRef` | may be omitted (see validation for conditions) |  |
@@ -70602,6 +70612,7 @@ type KindItem struct {
 	Released    int64                      `json:"released,omitempty"` // unix seconds
 	Rating      float64                    `json:"rating,omitempty"`
 	Playable    bool                       `json:"playable,omitempty"`
+	AllowStereo bool                       `json:"allowStereo,omitempty"`
 	ChildCount  int                        `json:"childCount,omitempty"`
 	LeafCount   int                        `json:"leafCount,omitempty"`
 	Art         []KindArtRef               `json:"art,omitempty"`
@@ -95962,6 +95973,8 @@ export interface SetupMeta {
 
 /** The standardised plugin item envelope. */
 export interface KindItem {
+  /** Allow compatible stereo sources in automatic Play. */
+  allowStereo?: boolean;
   unavailable?: { code: string; detail?: string };
   id: string;
   level: string;

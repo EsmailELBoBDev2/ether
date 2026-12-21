@@ -39,6 +39,61 @@ type savedWinnerPriorityFixture struct {
 	resolve    func(context.Context) (plugins.Response, error)
 }
 
+func TestKindStereoOptInAcrossVersionsAndSavedWinner(t *testing.T) {
+	env := newSavedWinnerEnv(t, nil, savedWinnerPriorityFixture{
+		resolve: func(context.Context) (plugins.Response, error) {
+			return plugins.Response{Status: 200, Body: json.RawMessage(
+				`{"sources":[{"id":"stereo","label":"Concert.3D.HSBS.1080p","pattern":"range","mime":"video/mp4","url":"https://media.example/stereo.mp4"}]}`)}, nil
+		},
+	})
+	ctx := t.Context()
+	accept := []string{"range"}
+	item := env.item
+	item.AllowStereo = true
+	if _, err := env.h.items.UpsertItems(ctx, item.Ref.Plugin(), item.Ref.Kind(), []core.KindItem{item}); err != nil {
+		t.Fatal(err)
+	}
+	checkVersions := func(ctx context.Context, playable bool) string {
+		t.Helper()
+		got, err := env.kr.KindVersions(ctx, env.viewer, item.Key, accept, true)
+		if err != nil || len(got) != 2 || !got[0].Auto ||
+			(got[0].Availability != core.VersionUnavailable) != playable || got[1].Release.Info.Stereo3D != "HSBS" {
+			t.Fatalf("versions = %+v, %v", got, err)
+		}
+		return got[1].Release.ID
+	}
+	checkVersions(ctx, true)
+	for range 2 {
+		media, err := env.kr.OpenKind(ctx, env.viewer, item.Key, accept)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = media.Closer.Close()
+		if media.Release.Info.Stereo3D != "HSBS" {
+			t.Fatalf("opened release = %+v", media.Release)
+		}
+	}
+	if calls := env.resolve.Load(); calls != 1 {
+		t.Fatalf("resolve calls = %d, want the cached winner", calls)
+	}
+	flat := core.WithKindStereoPolicy(ctx, core.KindStereoPolicy{Mode: core.ThreeDOff, ProfileSelected: true})
+	checkVersions(flat, false)
+	if media, err := env.kr.OpenKind(flat, env.viewer, item.Key, accept); err == nil {
+		_ = media.Closer.Close()
+		t.Fatal("profile with 3D off opened a stereo source automatically")
+	}
+	item.AllowStereo = false
+	if _, err := env.h.items.UpsertItems(ctx, item.Ref.Plugin(), item.Ref.Kind(), []core.KindItem{item}); err != nil {
+		t.Fatal(err)
+	}
+	sourceID := checkVersions(ctx, false)
+	media, err := env.kr.OpenKindSource(flat, env.viewer, item.Key, sourceID, accept)
+	if err != nil {
+		t.Fatalf("manual stereo selection: %v", err)
+	}
+	_ = media.Closer.Close()
+}
+
 func newSavedWinnerEnv(t *testing.T, deps func(*adapters.KindResolverDeps), fixtures ...savedWinnerPriorityFixture) *savedWinnerEnv {
 	t.Helper()
 	var fixture savedWinnerPriorityFixture

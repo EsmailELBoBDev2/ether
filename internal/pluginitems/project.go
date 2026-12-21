@@ -162,6 +162,7 @@ func ProjectWithText(item core.KindItem, decl plugins.MediaKindMeta, present cor
 		ReleaseMBID:       releaseMBID,
 		KindLevel:         item.Level,
 		KindLaunchable:    declared && level.Launchable,
+		KindAllowStereo:   item.AllowStereo,
 		OrderedList:       declared && level.Members,
 		PrimaryChildLevel: primaryChildLevel,
 		ItemIndex:         effIndex,

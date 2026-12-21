@@ -104,7 +104,7 @@ func backfillTrackOrder(ctx context.Context, tx *sql.Tx) error {
 	const batchSize = 500
 	cursor := ""
 	for {
-		rows, err := tx.QueryContext(ctx, "SELECT "+itemCols+" FROM plugin_items WHERE item_ref > ? AND track_order='' ORDER BY item_ref LIMIT ?", cursor, batchSize)
+		rows, err := tx.QueryContext(ctx, "SELECT "+itemColsBeforeFlags+", 0 FROM plugin_items WHERE item_ref > ? AND track_order='' ORDER BY item_ref LIMIT ?", cursor, batchSize)
 		if err != nil {
 			return err
 		}

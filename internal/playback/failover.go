@@ -2462,7 +2462,12 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 	explicit := s.exact && res.Release.ID == s.prefer && !s.ident.automaticVersion && s.caps.BroadcastBitrateKbps == 0
 	isStereo := releaseparse.IsStereo(stereo)
 	autoStereo := releaseparse.AutoStereo(stereo, s.threeDMode, s.caps)
-	if !isStereo && s.threeDMode == core.ThreeDRequire && !explicit && !pinned && !s.isKind() {
+	requiresStereo := s.threeDMode == core.ThreeDRequire && !s.isKind()
+	if s.isKind() && s.title != nil && s.title.Key.IsPluginKey() {
+		autoStereo = isStereo && releaseparse.KindAutoSource(stereo, s.title.KindAllowStereo, core.KindStereoPolicy{Client: s.caps, Mode: s.threeDMode})
+		requiresStereo = s.title.KindAllowStereo && s.threeDMode == core.ThreeDRequire
+	}
+	if !isStereo && requiresStereo && !explicit && !pinned {
 		m.dropGeneration(g)
 		return nil, core.ErrThreeDRequired
 	}

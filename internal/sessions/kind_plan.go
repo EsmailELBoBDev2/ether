@@ -31,6 +31,7 @@ func (b *Broker) planKind(ctx context.Context, req frontend.PlanRequest, v *core
 		return frontend.PlayPlan{}, &core.UnreleasedError{Title: in.Title.Title, Date: in.Title.Released}
 	}
 	b.applyTitleRuleLimits(ctx, &req, &clientCap, v, in.Title)
+	ctx = core.WithKindStereoPolicy(ctx, core.KindStereoPolicy{Client: req.Caps})
 	if req.Intent.Estimate && (req.Intent.AudioOrdinal != nil || req.Intent.SubtitleOrdinal != nil) {
 		return frontend.PlayPlan{}, frontend.ErrTrackSourceUnavailable
 	}

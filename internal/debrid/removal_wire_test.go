@@ -1,10 +1,13 @@
 package debrid
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -14,6 +17,69 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
 )
+
+func TestAutomaticRemovalAuditRequiresConfirmation(t *testing.T) {
+	for _, tc := range []struct {
+		kind      string
+		label     string
+		status    int
+		body      string
+		confirmed bool
+	}{
+		{config.DebridRealDebrid, "confirmed", http.StatusNoContent, "", true},
+		{config.DebridRealDebrid, "accepted only", http.StatusAccepted, "", false},
+		{config.DebridRealDebrid, "already gone", http.StatusNotFound, `{"error":"unknown_ressource","error_code":7}`, false},
+		{config.DebridTorrin, "confirmed", http.StatusOK, `{"status":"deleted"}`, true},
+		{config.DebridTorrin, "ambiguous", http.StatusOK, `{"status":"pending"}`, false},
+	} {
+		t.Run(tc.kind+"/"+tc.label, func(t *testing.T) {
+			const id = "555"
+			var calls atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodDelete {
+					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+				}
+				calls.Add(1)
+				w.WriteHeader(tc.status)
+				fmt.Fprint(w, tc.body)
+			}))
+			defer srv.Close()
+			cfg := config.DebridProvider{ID: "fixture", Kind: tc.kind, Name: "Home " + testKey + " https://example.invalid/link", APIKey: testKey, Enabled: true}
+			provider, err := NewProvider(cfg, fastOpts(srv.URL))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var entries bytes.Buffer
+			scope := claimTestScope(store.OpenTest(t), tc.kind, true)
+			scope.svc = &Service{cfg: removalOn, log: slog.New(slog.NewJSONHandler(&entries, nil))}
+			scope.entry = newEntry(cfg, 1)
+			a := scope.begin()
+			ctx := core.WithExplicitPlay(t.Context())
+			a.send(ctx)
+			a.ack(claimAnswer{itemID: id, itemKind: itemTorrent, origin: originCreated, proof: proofStrong})
+			flushClaims(t, scope.w)
+			_, err = removeProviderItem(ctx, a, reasonUncachedTrial, id, true, nil, provider.Remove)
+			if calls.Load() != 1 || (err == nil) != tc.confirmed {
+				t.Fatalf("delete calls %d, returned %v", calls.Load(), err)
+			}
+			got := entries.String()
+			if !tc.confirmed {
+				if got != "" {
+					t.Fatalf("unconfirmed deletion was audited: %s", got)
+				}
+				return
+			}
+			for _, want := range []string{"automatic provider item removed", tc.kind, "Home", testHash, string(reasonUncachedTrial)} {
+				if !strings.Contains(got, want) {
+					t.Errorf("missing %q in audit record %s", want, got)
+				}
+			}
+			if strings.Contains(got, testKey) || strings.Contains(got, "example.invalid") {
+				t.Fatalf("audit record leaked an account secret or URL: %s", got)
+			}
+		})
+	}
+}
 
 // The removal rule's last check runs where the delete request leaves:
 // after the account's pacing, after any retry. A window that passes or a
@@ -34,7 +100,7 @@ func TestRemovalLastCheckAtTheWire(t *testing.T) {
 			p := newTorBox(testKey, fastOpts(u))
 			return p, p.api
 		}},
-		{config.DebridTorrin, `{}`, true, func(u string) (Provider, *accountPacer) { p := newTorrin(testKey, fastOpts(u)); return p, p.api }},
+		{config.DebridTorrin, `{"status":"deleted"}`, true, func(u string) (Provider, *accountPacer) { p := newTorrin(testKey, fastOpts(u)); return p, p.api }},
 	}
 	type env struct {
 		scope  *claimScope

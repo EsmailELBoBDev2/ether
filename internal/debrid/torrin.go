@@ -396,7 +396,16 @@ func (p *torrin) Remove(ctx context.Context, id string) error {
 	if path == "" {
 		return ErrGone
 	}
-	_, err := p.do(ctx, apiRequest{method: http.MethodDelete, path: path}, nil)
+	var reply apiReply
+	status, err := p.do(ctx, apiRequest{method: http.MethodDelete, path: path, reply: &reply}, nil)
+	if err == nil && status != http.StatusNoContent {
+		var receipt struct {
+			Status string `json:"status"`
+		}
+		if status != http.StatusOK || json.Unmarshal(reply.body, &receipt) != nil || receipt.Status != "deleted" {
+			return fmt.Errorf("torrin: removal not confirmed (HTTP %d): %w", status, ErrTransport)
+		}
+	}
 	if err == nil || errors.Is(err, ErrGone) {
 		p.list.forget(id)
 	}

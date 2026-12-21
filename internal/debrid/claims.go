@@ -40,6 +40,7 @@ type claimScope struct {
 	now        func() time.Time
 	providerID string
 	kind       string
+	entry      *entry
 	accountFP  string
 	hash       string
 	nodeID     string
@@ -720,6 +721,9 @@ func removeProviderItem(ctx context.Context, att *claimAttempt, reason claimReas
 				break
 			}
 			err := remove(att.lastCheck(ctx, reason, id), id)
+			if err == nil {
+				att.auditRemoval(ctx, reason)
+			}
 			if !errors.Is(err, errRemovalKept) {
 				return snap, err
 			}
@@ -824,7 +828,7 @@ func (s *Service) claimScope(e *entry, hash string, download, cachedOnly bool) *
 	if download {
 		purpose = purposeDownload
 	}
-	return &claimScope{svc: s, w: s.claims, now: s.now, providerID: cfg.ID, kind: cfg.Kind, accountFP: e.accountFP(), hash: hash,
+	return &claimScope{svc: s, w: s.claims, now: s.now, providerID: cfg.ID, kind: cfg.Kind, entry: e, accountFP: e.accountFP(), hash: hash,
 		nodeID: s.claimNodeID(), installID: s.opts.InstallID, purpose: purpose, cachedOnly: cachedOnly, site: "acquire"}
 }
 

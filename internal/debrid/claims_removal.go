@@ -597,6 +597,24 @@ func guardRemove(ctx context.Context) error {
 	return nil
 }
 
+func (a *claimAttempt) auditRemoval(ctx context.Context, reason claimReason) {
+	s := a.scope
+	if s.svc == nil || s.svc.log == nil {
+		return
+	}
+	hash := strings.ToLower(s.hash)
+	if !isInfoHashV1(hash) {
+		hash = ""
+	}
+	account := ""
+	if s.entry != nil {
+		cfg := s.entry.config()
+		account = cleanProviderDiagnostic(ctx, displayName(cfg), cfg.APIKey)
+	}
+	s.svc.log.InfoContext(ctx, "debrid: automatic provider item removed",
+		"service", s.kind, "account", account, "infoHash", hash, "reason", string(reason))
+}
+
 // offCaller reports a decision made off any caller's path: a deferred
 // decision on its own goroutine, or a start's.
 func (a *claimAttempt) offCaller() bool {
@@ -785,7 +803,7 @@ ORDER BY sent_at, claim_id`,
 		if e == nil || e.config().Kind != d.kind || e.accountFP() != d.account {
 			continue // another account now: nothing proves the item is ours there
 		}
-		scope := &claimScope{svc: s, w: c.w, now: c.now, providerID: d.provider, kind: d.kind, accountFP: d.account, hash: d.hash,
+		scope := &claimScope{svc: s, w: c.w, now: c.now, providerID: d.provider, kind: d.kind, entry: e, accountFP: d.account, hash: d.hash,
 			installID: c.install, purpose: purposeTrial, cachedOnly: true, pacer: e.api}
 		a := &claimAttempt{scope: scope, id: d.claimID, sent: true, answered: true, state: claimAcked, itemID: d.item, itemKind: d.itemKind,
 			origin: d.origin, proof: d.proof, ackedAt: time.UnixMilli(d.ackedAt), ackCommitted: true, trial: reasonUncachedTrial, deferred: true}

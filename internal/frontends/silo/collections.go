@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
@@ -355,7 +356,19 @@ func (i *instance) serverCollections(w http.ResponseWriter, r *http.Request) {
 		i.collectionUnavailable(w, r, err)
 		return
 	}
-	out := []map[string]any{}
+	// Each library is read on its own and the reads do not depend on one
+	// another, so list them side by side (bounded) and keep the view order.
+	// A server with many filtered or collection libraries otherwise answers
+	// one library after the other, long enough for clients to give up.
+	type libraryEntry struct {
+		id    string
+		view  frontend.View
+		cards []map[string]any
+		total int
+		more  bool
+		err   error
+	}
+	var entries []*libraryEntry
 	for _, view := range views {
 		if view.PluginID != "" || (view.Type != frontend.TypeMovie && view.Type != frontend.TypeShow) {
 			continue
@@ -368,17 +381,32 @@ func (i *instance) serverCollections(w http.ResponseWriter, r *http.Request) {
 		if library != "" && id != library {
 			continue
 		}
-		_, cards, total, more, err := i.libraryCollectionCards(r, v, token, id, view, limit, cursor)
-		if err != nil {
-			i.collectionUnavailable(w, r, err)
+		entries = append(entries, &libraryEntry{id: id, view: view})
+	}
+	sem := make(chan struct{}, 6)
+	var wg sync.WaitGroup
+	for _, e := range entries {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(e *libraryEntry) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			_, e.cards, e.total, e.more, e.err = i.libraryCollectionCards(r, v, token, e.id, e.view, limit, cursor)
+		}(e)
+	}
+	wg.Wait()
+	out := []map[string]any{}
+	for _, e := range entries {
+		if e.err != nil {
+			i.collectionUnavailable(w, r, e.err)
 			return
 		}
 		pageCursor := cursor
 		query := r.URL.Query()
-		query.Set("library_id", id)
+		query.Set("library_id", e.id)
 		query.Set("collection_list_path", r.URL.Path)
 		pageCursor.Scope = catalogWindowScope(query, v)
-		out = append(out, map[string]any{"library_id": id, "library_name": view.Name, "total_count": total, "collections": cards, "page": collectionListPage(cards, pageCursor, more)})
+		out = append(out, map[string]any{"library_id": e.id, "library_name": e.view.Name, "total_count": e.total, "collections": e.cards, "page": collectionListPage(e.cards, pageCursor, e.more)})
 	}
 	if library != "" && len(out) == 0 {
 		notFound(w)

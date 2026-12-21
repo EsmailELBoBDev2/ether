@@ -1413,8 +1413,8 @@ class _FrontendClient:
             )
         return str((result or {}).get("url") or "")
 
-    def art_url(self, item_ref: str, role: Optional[str] = None, absolute: bool = False,
-                viewer_token: Optional[str] = None) -> str:
+    def art_url(self, item_ref: str = "", role: Optional[str] = None, absolute: bool = False,
+                viewer_token: Optional[str] = None, *, blob_ref: Optional[str] = None) -> str:
         token = (
             viewer_token
             if viewer_token is not None
@@ -1425,6 +1425,8 @@ class _FrontendClient:
         payload: Dict[str, Any] = {"itemRef": str(item_ref), "absolute": absolute}
         if role is not None:
             payload["role"] = role
+        if blob_ref is not None:
+            payload["blobRef"] = blob_ref
         result = self._call("POST", "/ether/plugin-host/frontend/art-url", payload,
                             extra_headers={HEADER_VIEWER_TOKEN: token})
         return str((result or {}).get("url") or "")
@@ -1707,11 +1709,12 @@ class PluginContext:
             return self.ether.frontend.stream_url(viewer_id, str(item_ref))
         return self.ether.frontend.stream_url(viewer_id, str(item_ref), checked)
 
-    def art_url(self, item_ref: str, role: Optional[str] = None, absolute: bool = False) -> str:
+    def art_url(self, item_ref: str = "", role: Optional[str] = None, absolute: bool = False,
+                *, blob_ref: Optional[str] = None) -> str:
         """Mint a short-lived URL for one stored image in this adapter request."""
         if self.ether is None:
             raise RuntimeError("art URL host service is unavailable")
-        return self.ether.frontend.art_url(item_ref, role=role, absolute=absolute)
+        return self.ether.frontend.art_url(item_ref, role=role, absolute=absolute, blob_ref=blob_ref)
 
     def report_playback(self, report: Dict[str, Any]) -> None:
         """Report state and position for a stream URL issued to this viewer."""
@@ -4872,6 +4875,7 @@ class KindResolveRequest(TypedDict, total=False):
 class KindResolveResponse(TypedDict, total=False):
     """Ordered sources with optional pending preparation if cache policy blocks them all."""
 
+    allowStereo: bool
     sources: List[PlayableSource]
     pending: bool
     retryInMs: int

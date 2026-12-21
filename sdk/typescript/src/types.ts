@@ -1732,6 +1732,11 @@ export interface ArtUrlOptions {
   absolute?: boolean;
 }
 
+export interface DirectoryArtUrlOptions {
+  blobRef: string;
+  absolute?: boolean;
+}
+
 export interface StreamUrlOptions {
   deviceName?: string;
   /** Try the remaining sources for this part if the named source fails. */
@@ -1755,6 +1760,8 @@ export interface PendingReply {
 }
 
 export interface KindResolveResponse {
+  /** Allow compatible stereo when a source from this reply is selected. */
+  allowStereo?: boolean;
   /** With sources, defer only if cache policy blocks every source. */
   pending?: boolean;
   retryInMs?: number;

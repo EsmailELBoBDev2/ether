@@ -326,7 +326,11 @@ func TestArtworkTicketExpiryAndScope(t *testing.T) {
 	if _, err := issuer.Redeem(token); !errors.Is(err, ErrTicketInvalid) {
 		t.Fatalf("image ticket accepted as a stream ticket: %v", err)
 	}
-	now = now.Add(DefaultStreamTicketTTL)
+	now = now.Add(19 * time.Minute)
+	if _, err := issuer.RedeemArtwork(token, grant.PluginID, grant.AdapterKey, grant.Mount); err != nil {
+		t.Fatalf("artwork expired before 20 minutes: %v", err)
+	}
+	now = now.Add(time.Minute)
 	if _, err := issuer.RedeemArtwork(token, grant.PluginID, grant.AdapterKey, grant.Mount); !errors.Is(err, ErrTicketInvalid) {
 		t.Fatalf("expired artwork accepted: %v", err)
 	}

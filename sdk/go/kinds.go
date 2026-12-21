@@ -746,6 +746,7 @@ func (r KindResolveRequest) HostRefused() []string {
 
 // ArtURLOptions selects a stored artwork role and optional absolute URL.
 type ArtURLOptions struct {
+	BlobRef  string `json:"blobRef,omitempty"` // Directory image. Pass an empty itemRef.
 	Role     string `json:"role,omitempty"`
 	Absolute bool   `json:"absolute,omitempty"`
 }
@@ -771,6 +772,7 @@ type StreamWaitPolicy struct {
 
 // KindResolveResponse is a resolver's ordered sources.
 type KindResolveResponse struct {
+	AllowStereo bool `json:"allowStereo,omitempty"`
 	// With sources, Pending is a fallback if cache policy blocks every source.
 	Pending   bool             `json:"pending,omitempty"`
 	RetryInMS int64            `json:"retryInMs,omitempty"`

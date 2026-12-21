@@ -1049,6 +1049,10 @@ type PlayableAudioFacts struct {
 // PlayableSource is one candidate way to acquire bytes for a KindItem or one of
 // its parts (spec §4.1). Multiple sources are tried in order.
 type PlayableSource struct {
+	// ResolveAllowStereo is copied by the host from the originating reply.
+	// It travels through the saved source so a different reply cannot inherit it.
+	ResolveAllowStereo bool `json:"resolveAllowStereo,omitempty"`
+
 	ByteSourceRef  string         `json:"byteSourceRef,omitempty"`
 	ByteSourceName string         `json:"byteSourceName,omitempty"`
 	HTTPBasicAuth  *HTTPBasicAuth `json:"httpBasicAuth,omitempty"`
@@ -1182,6 +1186,9 @@ type KindResolveRequest struct {
 // KindResolveResponse is the response returned by a plugin's kind_resolve
 // handler (spec §4.1).
 type KindResolveResponse struct {
+	// AllowStereo opts sources in this reply into compatible automatic 3D playback.
+	AllowStereo bool `json:"allowStereo,omitempty"`
+
 	// With sources, Pending is a fallback if cache policy blocks every source.
 	Pending   bool             `json:"pending,omitempty"`
 	RetryInMS int64            `json:"retryInMs,omitempty"`

@@ -1561,8 +1561,11 @@ Set `"allowStereo": true` on a kind item to make compatible 3D sources
 eligible for automatic Play. Ether uses the same policy for fresh and cached
 sources, retries, and the Vela version menu. Explicit profile and device
 settings still apply. The version picker shows the existing 3D badge with the
-source's stereo layout. Omit the item option to keep automatic Play on flat
-sources. Viewers can still choose a specific version.
+source's stereo layout. If a plugin discovers stereo only at resolve time,
+it can add `"allowStereo": true` to the resolve reply. The opt-in applies to
+the source Ether selects from that reply, including when the saved source is
+reopened. Other replies keep the item's existing policy. Viewers can still
+choose a specific version.
 
 ### Hosted byte sources
 
@@ -2875,11 +2878,19 @@ and Python uses `ctx.art_url(item_ref, role="thumb", absolute=True)`.
 Remote clients forward the request's Ether viewer token automatically.
 Omit the role to select the first stored entry.
 
-The returned URL grants GET and HEAD for one stored image revision for two
+The returned URL grants GET and HEAD for one stored image revision for 20
 minutes. Treat it as a credential. Ether rechecks the viewer, adapter,
 library, item and current art reference on every redemption. Mint a fresh
 URL following replacement or expiry. Use a raster logo or thumbnail for
 ticket delivery.
+
+For a directory image with no kind item, call
+`ether.frontend.artURL({blobRef, absolute: true}).url`. TypeScript accepts
+the same object in `artUrl(ctx, {blobRef, absolute: true})`. In Go use
+`ctx.ArtURL("", ArtURLOptions{BlobRef: ref, Absolute: true})`, and in Python
+use `ctx.art_url(blob_ref=ref, absolute=True)`. The blob must be in the
+plugin's durable storage or an adapter library the viewer can access. Ether
+rechecks ownership and the content revision when the image is fetched.
 
 ## Matching
 
@@ -5964,6 +5975,7 @@ type PlayableAudioFacts struct {
 
 | Field | Go type | Wire presence | Description |
 |---|---|---|---|
+| `resolveAllowStereo` | `bool` | may be omitted (see validation for conditions) | ResolveAllowStereo is copied by the host from the originating reply. It travels through the saved source so a different reply cannot inherit it. |
 | `byteSourceRef` | `string` | may be omitted (see validation for conditions) |  |
 | `byteSourceName` | `string` | may be omitted (see validation for conditions) |  |
 | `httpBasicAuth` | `*HTTPBasicAuth` | may be omitted (see validation for conditions) |  |
@@ -6002,6 +6014,10 @@ type PlayableAudioFacts struct {
 // PlayableSource is one candidate way to acquire bytes for a KindItem or one of
 // its parts (spec §4.1). Multiple sources are tried in order.
 type PlayableSource struct {
+	// ResolveAllowStereo is copied by the host from the originating reply.
+	// It travels through the saved source so a different reply cannot inherit it.
+	ResolveAllowStereo bool `json:"resolveAllowStereo,omitempty"`
+
 	ByteSourceRef  string         `json:"byteSourceRef,omitempty"`
 	ByteSourceName string         `json:"byteSourceName,omitempty"`
 	HTTPBasicAuth  *HTTPBasicAuth `json:"httpBasicAuth,omitempty"`
@@ -6219,6 +6235,7 @@ type KindResolveRequest struct {
 
 | Field | Go type | Wire presence | Description |
 |---|---|---|---|
+| `allowStereo` | `bool` | may be omitted (see validation for conditions) | AllowStereo opts sources in this reply into compatible automatic 3D playback. |
 | `pending` | `bool` | may be omitted (see validation for conditions) | With sources, Pending is a fallback if cache policy blocks every source. |
 | `retryInMs` | `int64` | may be omitted (see validation for conditions) |  |
 | `job` | `string` | may be omitted (see validation for conditions) |  |
@@ -6233,6 +6250,9 @@ type KindResolveRequest struct {
 // KindResolveResponse is the response returned by a plugin's kind_resolve
 // handler (spec §4.1).
 type KindResolveResponse struct {
+	// AllowStereo opts sources in this reply into compatible automatic 3D playback.
+	AllowStereo bool `json:"allowStereo,omitempty"`
+
 	// With sources, Pending is a fallback if cache policy blocks every source.
 	Pending   bool             `json:"pending,omitempty"`
 	RetryInMS int64            `json:"retryInMs,omitempty"`
@@ -11984,6 +12004,7 @@ type StreamURLOptions struct {
 
 | Field | Go type | Wire presence | Description |
 |---|---|---|---|
+| `blobRef` | `string` | may be omitted (see validation for conditions) | BlobRef selects a directory image from owned storage in place of an item. |
 | `role` | `string` | may be omitted (see validation for conditions) |  |
 | `absolute` | `bool` | may be omitted (see validation for conditions) |  |
 
@@ -11994,6 +12015,8 @@ type StreamURLOptions struct {
 // ArtURLOptions selects one stored kind artwork role. An empty role selects
 // the first artwork entry. Absolute preserves the active adapter origin.
 type ArtURLOptions struct {
+	// BlobRef selects a directory image from owned storage in place of an item.
+	BlobRef  string `json:"blobRef,omitempty"`
 	Role     string `json:"role,omitempty"`
 	Absolute bool   `json:"absolute,omitempty"`
 }
@@ -24434,6 +24457,18 @@ func (h *host) ArtURL(ctx context.Context, itemRef string, opts ArtURLOptions) (
 		!isFrontendAdapterRoute(callPathFromContext(ctx)) || isFrontendPublic(ctx) {
 		return "", ErrPermissionDenied
 	}
+	if opts.BlobRef != "" {
+		if itemRef != "" || opts.Role != "" {
+			return "", &ValidationError{Fields: []FieldError{{Field: "blobRef", Message: "Choose either an item artwork role or a directory blob"}}}
+		}
+		validate := validateBlobRef
+		if strings.HasPrefix(opts.BlobRef, blobcache.DurableRefPrefix) {
+			validate = validateDurableBlobRef
+		}
+		if err := validate(opts.BlobRef); err != nil {
+			return "", err
+		}
+	}
 	if opts.Role != "" && !kindArtRe.MatchString(opts.Role) {
 		return "", &ValidationError{Fields: []FieldError{{Field: "role", Message: "Choose a declared artwork role"}}}
 	}
@@ -27074,14 +27109,23 @@ func (b hostBridge) CallHost(ctx context.Context, name string, raw json.RawMessa
 		return result(map[string]any{"url": u}, nil)
 	case "frontend.artURL":
 		var opts ArtURLOptions
-		if len(args) < 1 || len(args) > 2 || (len(args) == 2 && json.Unmarshal(args[1], &opts) != nil) {
-			return nil, &wasm.Fault{Code: "bad_arguments", Message: "Provide an item reference and optional artwork options"}
+		var itemRef string
+		valid := false
+		switch len(args) {
+		case 1:
+			valid = json.Unmarshal(args[0], &itemRef) == nil ||
+				(json.Unmarshal(args[0], &opts) == nil && opts.BlobRef != "")
+		case 2:
+			valid = json.Unmarshal(args[0], &itemRef) == nil && json.Unmarshal(args[1], &opts) == nil
+		}
+		if !valid {
+			return nil, &wasm.Fault{Code: "bad_arguments", Message: "Provide an item reference or an owned artwork blob reference"}
 		}
 		host, ok := b.h.(ArtURLHost)
 		if !ok {
 			return nil, mapHostError(ErrUnavailable)
 		}
-		u, err := host.ArtURL(ctx, str(0), opts)
+		u, err := host.ArtURL(ctx, itemRef, opts)
 		if err != nil {
 			return nil, mapHostError(err)
 		}
@@ -72185,6 +72229,7 @@ func (r KindResolveRequest) HostRefused() []string {
 
 | Field | Go type | Wire presence | Description |
 |---|---|---|---|
+| `blobRef` | `string` | may be omitted (see validation for conditions) | Directory image. Pass an empty itemRef. |
 | `role` | `string` | may be omitted (see validation for conditions) |  |
 | `absolute` | `bool` | may be omitted (see validation for conditions) |  |
 
@@ -72194,6 +72239,7 @@ func (r KindResolveRequest) HostRefused() []string {
 ``````
 // ArtURLOptions selects a stored artwork role and optional absolute URL.
 type ArtURLOptions struct {
+	BlobRef  string `json:"blobRef,omitempty"` // Directory image. Pass an empty itemRef.
 	Role     string `json:"role,omitempty"`
 	Absolute bool   `json:"absolute,omitempty"`
 }
@@ -72249,6 +72295,7 @@ type StreamWaitPolicy struct {
 
 | Field | Go type | Wire presence | Description |
 |---|---|---|---|
+| `allowStereo` | `bool` | may be omitted (see validation for conditions) |  |
 | `pending` | `bool` | may be omitted (see validation for conditions) | With sources, Pending is a fallback if cache policy blocks every source. |
 | `retryInMs` | `int64` | may be omitted (see validation for conditions) |  |
 | `job` | `string` | may be omitted (see validation for conditions) |  |
@@ -72263,6 +72310,7 @@ type StreamWaitPolicy struct {
 ``````
 // KindResolveResponse is a resolver's ordered sources.
 type KindResolveResponse struct {
+	AllowStereo bool `json:"allowStereo,omitempty"`
 	// With sources, Pending is a fallback if cache policy blocks every source.
 	Pending   bool             `json:"pending,omitempty"`
 	RetryInMS int64            `json:"retryInMs,omitempty"`
@@ -84989,8 +85037,8 @@ class _FrontendClient:
             )
         return str((result or {}).get("url") or "")
 
-    def art_url(self, item_ref: str, role: Optional[str] = None, absolute: bool = False,
-                viewer_token: Optional[str] = None) -> str:
+    def art_url(self, item_ref: str = "", role: Optional[str] = None, absolute: bool = False,
+                viewer_token: Optional[str] = None, *, blob_ref: Optional[str] = None) -> str:
         token = (
             viewer_token
             if viewer_token is not None
@@ -85001,6 +85049,8 @@ class _FrontendClient:
         payload: Dict[str, Any] = {"itemRef": str(item_ref), "absolute": absolute}
         if role is not None:
             payload["role"] = role
+        if blob_ref is not None:
+            payload["blobRef"] = blob_ref
         result = self._call("POST", "/ether/plugin-host/frontend/art-url", payload,
                             extra_headers={HEADER_VIEWER_TOKEN: token})
         return str((result or {}).get("url") or "")
@@ -85283,11 +85333,12 @@ class PluginContext:
             return self.ether.frontend.stream_url(viewer_id, str(item_ref))
         return self.ether.frontend.stream_url(viewer_id, str(item_ref), checked)
 
-    def art_url(self, item_ref: str, role: Optional[str] = None, absolute: bool = False) -> str:
+    def art_url(self, item_ref: str = "", role: Optional[str] = None, absolute: bool = False,
+                *, blob_ref: Optional[str] = None) -> str:
         """Mint a short-lived URL for one stored image in this adapter request."""
         if self.ether is None:
             raise RuntimeError("art URL host service is unavailable")
-        return self.ether.frontend.art_url(item_ref, role=role, absolute=absolute)
+        return self.ether.frontend.art_url(item_ref, role=role, absolute=absolute, blob_ref=blob_ref)
 
     def report_playback(self, report: Dict[str, Any]) -> None:
         """Report state and position for a stream URL issued to this viewer."""
@@ -88448,6 +88499,7 @@ class KindResolveRequest(TypedDict, total=False):
 class KindResolveResponse(TypedDict, total=False):
     """Ordered sources with optional pending preparation if cache policy blocks them all."""
 
+    allowStereo: bool
     sources: List[PlayableSource]
     pending: bool
     retryInMs: int
@@ -90253,7 +90305,7 @@ export interface EtherHost {
     };
     exchangeCode?(code: string): MaybePromise<import("./types.ts").FrontendPairingGrant>;
     reportPlayback?(report: import("./types.ts").FrontendPlaybackReport): MaybePromise<void>;
-    artUrl?(itemRef: string, options?: import("./types.ts").ArtUrlOptions): MaybePromise<string>;
+    artUrl?(itemRef: string | import("./types.ts").DirectoryArtUrlOptions, options?: import("./types.ts").ArtUrlOptions): MaybePromise<string>;
     streamUrl(viewerId: number, itemRef: string, partIndexOrOpts?: number | import("./types.ts").StreamUrlOptions): MaybePromise<string>;
   };
   log(level: string, message: string, attrs?: Record<string, unknown>): MaybePromise<void>;
@@ -90769,8 +90821,8 @@ export function createHostedClient(): EtherHost {
         const r = callHost<{ url: string }>("frontend.streamURL", args);
         return r?.url ?? "";
       },
-      artUrl(itemRef: string, options: import("./types.ts").ArtUrlOptions = {}): string {
-        return callHost<{ url: string }>("frontend.artURL", [itemRef, options])?.url ?? "";
+      artUrl(itemRef: string | import("./types.ts").DirectoryArtUrlOptions, options: import("./types.ts").ArtUrlOptions = {}): string {
+        return callHost<{ url: string }>("frontend.artURL", typeof itemRef === "string" ? [itemRef, options] : [itemRef])?.url ?? "";
       },
     },
     log(level: string, message: string, attrs?: Record<string, unknown>): void {
@@ -91205,12 +91257,12 @@ export function createRemoteHostClient(opts: RemoteHostOptions = {}): EtherHost 
         );
         return r?.url ?? "";
       },
-      async artUrl(itemRef: string, options: import("./types.ts").ArtUrlOptions = {}): Promise<string> {
+      async artUrl(itemRef: string | import("./types.ts").DirectoryArtUrlOptions, options: import("./types.ts").ArtUrlOptions = {}): Promise<string> {
         const token = (opts.viewerToken ?? "").trim();
         if (!token) throw new Error("art URL needs an authenticated adapter request");
         const r = await callJson<{ url: string }>(
           "POST", "/ether/plugin-host/frontend/art-url",
-          { itemRef, role: options.role, absolute: options.absolute }, false,
+          typeof itemRef === "string" ? { itemRef, role: options.role, absolute: options.absolute } : itemRef, false,
           { [HEADER_VIEWER_TOKEN]: token },
         );
         return r?.url ?? "";
@@ -91895,7 +91947,7 @@ export async function streamUrl<S = Record<string, unknown>>(
 }
 
 /** Mint a short-lived URL for one stored item image from an authenticated adapter. */
-export async function artUrl<S>(ctx: PluginContext<S>, itemRef: string, options?: import("./types.ts").ArtUrlOptions): Promise<string> {
+export async function artUrl<S>(ctx: PluginContext<S>, itemRef: string | import("./types.ts").DirectoryArtUrlOptions, options?: import("./types.ts").ArtUrlOptions): Promise<string> {
   if (!ctx.ether?.frontend?.artUrl) throw new Error("art URL host service is unavailable");
   return ctx.ether.frontend.artUrl(itemRef, options);
 }
@@ -96829,6 +96881,11 @@ export interface ArtUrlOptions {
   absolute?: boolean;
 }
 
+export interface DirectoryArtUrlOptions {
+  blobRef: string;
+  absolute?: boolean;
+}
+
 export interface StreamUrlOptions {
   deviceName?: string;
   /** Try the remaining sources for this part if the named source fails. */
@@ -96852,6 +96909,8 @@ export interface PendingReply {
 }
 
 export interface KindResolveResponse {
+  /** Allow compatible stereo when a source from this reply is selected. */
+  allowStereo?: boolean;
   /** With sources, defer only if cache policy blocks every source. */
   pending?: boolean;
   retryInMs?: number;

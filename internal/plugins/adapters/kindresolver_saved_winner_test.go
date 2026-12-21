@@ -95,6 +95,37 @@ func TestKindStereoOptInAcrossVersionsAndSavedWinner(t *testing.T) {
 	_ = media.Closer.Close()
 }
 
+func TestKindResolveStereoOptInAcrossVersionsAndSavedWinner(t *testing.T) {
+	env := newSavedWinnerEnv(t, nil, savedWinnerPriorityFixture{
+		resolve: func(context.Context) (plugins.Response, error) {
+			return plugins.Response{Status: 200, Body: json.RawMessage(
+				`{"allowStereo":true,"sources":[{"id":"stereo","label":"Concert.3D.HSBS.1080p","pattern":"range","mime":"video/mp4","url":"https://media.example/stereo.mp4"}]}`)}, nil
+		},
+	})
+	ctx := t.Context()
+	accept := []string{"range"}
+	versions, err := env.kr.KindVersions(ctx, env.viewer, env.item.Key, accept, true)
+	if err != nil || len(versions) != 2 || !versions[0].Auto || versions[0].Availability == core.VersionUnavailable {
+		t.Fatalf("resolver-opted automatic version = %+v, %v", versions, err)
+	}
+	for range 2 {
+		media, err := env.kr.OpenKind(ctx, env.viewer, env.item.Key, accept)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = media.Closer.Close()
+		if !media.Release.KindAllowStereo || media.Release.Info.Stereo3D != "HSBS" {
+			t.Fatalf("opened release = %+v", media.Release)
+		}
+	}
+	if calls := env.resolve.Load(); calls != 1 {
+		t.Fatalf("resolve calls = %d, want the cached winner", calls)
+	}
+	if env.item.AllowStereo {
+		t.Fatal("resolve-time opt-in changed the catalog item")
+	}
+}
+
 func TestUnlistedKindPreservesStateAndFiltersDiscovery(t *testing.T) {
 	env := newSavedWinnerEnv(t, nil)
 	ctx := t.Context()

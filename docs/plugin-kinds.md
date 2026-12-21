@@ -502,8 +502,11 @@ Set `"allowStereo": true` on a kind item to make compatible 3D sources
 eligible for automatic Play. Ether uses the same policy for fresh and cached
 sources, retries, and the Vela version menu. Explicit profile and device
 settings still apply. The version picker shows the existing 3D badge with the
-source's stereo layout. Omit the item option to keep automatic Play on flat
-sources. Viewers can still choose a specific version.
+source's stereo layout. If a plugin discovers stereo only at resolve time,
+it can add `"allowStereo": true` to the resolve reply. The opt-in applies to
+the source Ether selects from that reply, including when the saved source is
+reopened. Other replies keep the item's existing policy. Viewers can still
+choose a specific version.
 
 ### Hosted byte sources
 
@@ -1816,11 +1819,19 @@ and Python uses `ctx.art_url(item_ref, role="thumb", absolute=True)`.
 Remote clients forward the request's Ether viewer token automatically.
 Omit the role to select the first stored entry.
 
-The returned URL grants GET and HEAD for one stored image revision for two
+The returned URL grants GET and HEAD for one stored image revision for 20
 minutes. Treat it as a credential. Ether rechecks the viewer, adapter,
 library, item and current art reference on every redemption. Mint a fresh
 URL following replacement or expiry. Use a raster logo or thumbnail for
 ticket delivery.
+
+For a directory image with no kind item, call
+`ether.frontend.artURL({blobRef, absolute: true}).url`. TypeScript accepts
+the same object in `artUrl(ctx, {blobRef, absolute: true})`. In Go use
+`ctx.ArtURL("", ArtURLOptions{BlobRef: ref, Absolute: true})`, and in Python
+use `ctx.art_url(blob_ref=ref, absolute=True)`. The blob must be in the
+plugin's durable storage or an adapter library the viewer can access. Ether
+rechecks ownership and the content revision when the image is fetched.
 
 ## Matching
 

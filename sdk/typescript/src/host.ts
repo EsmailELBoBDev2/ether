@@ -727,7 +727,7 @@ export interface EtherHost {
     };
     exchangeCode?(code: string): MaybePromise<import("./types.ts").FrontendPairingGrant>;
     reportPlayback?(report: import("./types.ts").FrontendPlaybackReport): MaybePromise<void>;
-    artUrl?(itemRef: string, options?: import("./types.ts").ArtUrlOptions): MaybePromise<string>;
+    artUrl?(itemRef: string | import("./types.ts").DirectoryArtUrlOptions, options?: import("./types.ts").ArtUrlOptions): MaybePromise<string>;
     streamUrl(viewerId: number, itemRef: string, partIndexOrOpts?: number | import("./types.ts").StreamUrlOptions): MaybePromise<string>;
   };
   log(level: string, message: string, attrs?: Record<string, unknown>): MaybePromise<void>;
@@ -1243,8 +1243,8 @@ export function createHostedClient(): EtherHost {
         const r = callHost<{ url: string }>("frontend.streamURL", args);
         return r?.url ?? "";
       },
-      artUrl(itemRef: string, options: import("./types.ts").ArtUrlOptions = {}): string {
-        return callHost<{ url: string }>("frontend.artURL", [itemRef, options])?.url ?? "";
+      artUrl(itemRef: string | import("./types.ts").DirectoryArtUrlOptions, options: import("./types.ts").ArtUrlOptions = {}): string {
+        return callHost<{ url: string }>("frontend.artURL", typeof itemRef === "string" ? [itemRef, options] : [itemRef])?.url ?? "";
       },
     },
     log(level: string, message: string, attrs?: Record<string, unknown>): void {
@@ -1679,12 +1679,12 @@ export function createRemoteHostClient(opts: RemoteHostOptions = {}): EtherHost 
         );
         return r?.url ?? "";
       },
-      async artUrl(itemRef: string, options: import("./types.ts").ArtUrlOptions = {}): Promise<string> {
+      async artUrl(itemRef: string | import("./types.ts").DirectoryArtUrlOptions, options: import("./types.ts").ArtUrlOptions = {}): Promise<string> {
         const token = (opts.viewerToken ?? "").trim();
         if (!token) throw new Error("art URL needs an authenticated adapter request");
         const r = await callJson<{ url: string }>(
           "POST", "/ether/plugin-host/frontend/art-url",
-          { itemRef, role: options.role, absolute: options.absolute }, false,
+          typeof itemRef === "string" ? { itemRef, role: options.role, absolute: options.absolute } : itemRef, false,
           { [HEADER_VIEWER_TOKEN]: token },
         );
         return r?.url ?? "";

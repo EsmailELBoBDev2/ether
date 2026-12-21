@@ -255,16 +255,19 @@ test("art URLs use the hosted bridge or a scoped remote viewer token", async () 
   const ref = "pk:plug.a:book:1";
   const expected = "/books/.ether-art/fixture";
   const options = { role: "poster", absolute: true };
+  const directory = { blobRef: "blob:" + "1".repeat(64), absolute: true };
   const g = globalThis as Record<string, unknown>;
   const previous = g.__ether_host;
   g.__ether_host = (name: string, raw: string) => {
     assert.equal(name, "frontend.artURL");
-    assert.deepEqual(JSON.parse(raw), [ref, options]);
+    const args = JSON.parse(raw);
+    assert.deepEqual(args, args.length === 1 ? [directory] : [ref, options]);
     return JSON.stringify({ url: expected });
   };
   try {
     const hosted = { ether: createHostedClient() } as Parameters<typeof artUrl>[0];
     assert.equal(await artUrl(hosted, ref, options), expected);
+    assert.equal(await artUrl(hosted, directory), expected);
   } finally {
     if (previous === undefined) delete g.__ether_host;
     else g.__ether_host = previous;
@@ -278,7 +281,7 @@ test("art URLs use the hosted bridge or a scoped remote viewer token", async () 
       calls++;
       assert.equal(String(url), "http://ether.local/ether/plugin-host/frontend/art-url");
       assert.equal(new Headers(init?.headers).get(HEADER_VIEWER_TOKEN), "viewer-call");
-      assert.deepEqual(JSON.parse(String(init?.body)), { itemRef: ref, ...options });
+      assert.deepEqual(JSON.parse(String(init?.body)), calls === 1 ? { itemRef: ref, ...options } : directory);
       return new Response(JSON.stringify({ url: expected }), { status: 200 });
     }) as typeof fetch,
   };
@@ -288,7 +291,8 @@ test("art URLs use the hosted bridge or a scoped remote viewer token", async () 
   assert.equal(calls, 0);
   const remote = createRemoteHostClient({ ...remoteOptions, viewerToken: "viewer-call" });
   assert.equal(await remote.frontend!.artUrl!(ref, options), expected);
-  assert.equal(calls, 1);
+  assert.equal(await remote.frontend!.artUrl!(directory), expected);
+  assert.equal(calls, 2);
 });
 
 test("archive.extract wires hosted and remote clients", async () => {

@@ -68,6 +68,37 @@ func TestPrepareKindStereoOptInUsesProbedLayout(t *testing.T) {
 	}
 }
 
+func TestPrepareKindStereoOptInOnSelectedRelease(t *testing.T) {
+	rel := mkv("resolve-stereo", 200000, 100*time.Second)
+	rel.Stereo3D = "HSBS"
+	h := newHarness(t, []*fakeRelease{rel}, nil)
+	in := kindInput(rel)
+	allowed := true
+	in.OpenCandidate = func(context.Context, []string) (core.MediaSource, core.Release, error) {
+		return &kindSource{rel: rel}, core.Release{ID: rel.ID, KindAllowStereo: allowed}, nil
+	}
+	caps := defaultCaps("resolve-stereo")
+	started, err := h.m.PrepareKind(t.Context(), owner, in, caps)
+	if err != nil {
+		t.Fatalf("resolver opt-in failed: %v", err)
+	}
+	warm, err := h.m.PrepareKind(t.Context(), owner, in, caps)
+	if err != nil || warm.ID != started.ID {
+		t.Fatalf("resolver opt-in not preserved for session reuse: %v", err)
+	}
+	profile := h.m.selectProfile(caps, owner, in.Title.Key)
+	profile.ThreeDMode = core.ThreeDOff
+	h.m.deps.SelectProfile = func(core.ClientCaps, *core.User, string) core.QualityProfile { return profile }
+	if _, err := h.m.PrepareKind(t.Context(), owner, in, caps); !errors.Is(err, core.ErrNotAvailable) {
+		t.Fatalf("profile Off with a warm resolve-opted stereo session: %v", err)
+	}
+	profile.ThreeDMode = ""
+	allowed = false
+	if _, err := h.m.PrepareKind(t.Context(), owner, in, caps); !errors.Is(err, core.ErrNotAvailable) {
+		t.Fatalf("following reply inherited old stereo permission: %v", err)
+	}
+}
+
 // kindInput builds a KindInput whose projected title is a plugin leaf and
 // whose bytes come from a fakeRelease registered with the harness engine so
 // the fake prober can identify it by its header.

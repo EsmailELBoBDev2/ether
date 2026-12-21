@@ -1817,6 +1817,8 @@ type StreamURLOptions struct {
 // ArtURLOptions selects one stored kind artwork role. An empty role selects
 // the first artwork entry. Absolute preserves the active adapter origin.
 type ArtURLOptions struct {
+	// BlobRef selects a directory image from owned storage in place of an item.
+	BlobRef  string `json:"blobRef,omitempty"`
 	Role     string `json:"role,omitempty"`
 	Absolute bool   `json:"absolute,omitempty"`
 }

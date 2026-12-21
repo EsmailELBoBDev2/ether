@@ -57,7 +57,7 @@ type TicketIssuer struct {
 
 const AdapterArtworkPath = "/.ether-art/"
 const maxArtworkTickets = 4096
-const artworkTicketTTL = 2 * time.Minute
+const artworkTicketTTL = 20 * time.Minute
 const artworkTicketPrefix = "ea1_"
 
 // ArtworkGrant authorizes a single stored image on the originating adapter.
@@ -68,6 +68,7 @@ type ArtworkGrant struct {
 	AdapterKey string
 	Mount      string
 	ItemRef    core.ItemRef
+	BlobKind   string // Kind owning a directory cache blob. Empty for durable blobs.
 	Artwork    core.KindArtRef
 }
 
@@ -161,9 +162,16 @@ func newOpaqueTicket() (string, error) {
 // IssueArtwork uses the same opaque ticket credential as media, with a
 // separate fixed lifetime and capacity because images never renew.
 func (t *TicketIssuer) IssueArtwork(grant ArtworkGrant) (string, error) {
-	if grant.ViewerID <= 0 || grant.LibraryID <= 0 || grant.PluginID == "" ||
-		grant.AdapterKey == "" || grant.Mount == "" || grant.ItemRef.Plugin() != grant.PluginID ||
-		grant.Artwork.Role == "" || grant.Artwork.Source() == "" || len(grant.Artwork.Source()) > 8192 {
+	if grant.ViewerID <= 0 || grant.PluginID == "" || grant.AdapterKey == "" ||
+		grant.Mount == "" || grant.Artwork.Source() == "" || len(grant.Artwork.Source()) > 8192 {
+		return "", ErrTicketInvalid
+	}
+	if grant.ItemRef != "" {
+		if grant.LibraryID <= 0 || grant.ItemRef.Plugin() != grant.PluginID || grant.Artwork.Role == "" || grant.BlobKind != "" {
+			return "", ErrTicketInvalid
+		}
+	} else if grant.Artwork.BlobRef == "" || grant.Artwork.URL != "" || grant.Artwork.Role != "" ||
+		grant.Artwork.Revision == "" || (grant.BlobKind == "") != (grant.LibraryID == 0) {
 		return "", ErrTicketInvalid
 	}
 	token, err := newOpaqueTicket()

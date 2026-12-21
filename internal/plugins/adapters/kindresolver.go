@@ -547,6 +547,7 @@ func (r *KindResolver) openSingleSource(ctx context.Context, rec pluginitems.Kin
 
 func (r *KindResolver) kindPlaybackRelease(ctx context.Context, pluginID string, source core.PlayableSource, title string) core.Release {
 	rel := r.kindDiagnosticRelease(ctx, source, title)
+	rel.KindAllowStereo = source.ResolveAllowStereo
 	if rel.Protocol == core.ProtocolHTTP {
 		rel.PlaybackPluginName = r.playbackPluginName(ctx, pluginID)
 	}
@@ -1047,7 +1048,8 @@ func (r *KindResolver) KindVersions(ctx context.Context, viewer *core.Viewer, ke
 
 	autoAllowed := func(e entry) bool {
 		layout := releaseparse.StereoLayout(e.variant.Release, "", e.variant.Info)
-		return releaseparse.KindAutoSource(layout, item.AllowStereo, core.KindStereoPolicyFrom(ctx))
+		allowStereo := item.AllowStereo || e.source.ResolveAllowStereo
+		return releaseparse.KindAutoSource(layout, allowStereo, kindStereoPolicy(ctx, allowStereo))
 	}
 	autoIdx := slices.IndexFunc(entries, autoAllowed)
 	autoRemembered := false
@@ -4339,6 +4341,7 @@ func (r *KindResolver) callPluginResolve(ctx context.Context, rec pluginitems.Ki
 				return kindResolveResult{}, err
 			}
 		}
+		src.ResolveAllowStereo = resolved.AllowStereo
 		sources = append(sources, src)
 	}
 	resolved.Sources = sources
@@ -4692,22 +4695,42 @@ func (r *KindResolver) executableKindSource(src core.PlayableSource) bool {
 func (r *KindResolver) kindAutoSource(ctx context.Context, pluginID string, item core.KindItem, src core.PlayableSource) bool {
 	info, _ := r.cachedSourceProbe(pluginID, src, "", 0)
 	layout := releaseparse.StereoLayout(playableSourceRelease(src, item.Title), "", info)
-	if layout == "" && item.AllowStereo && info.Video() == nil {
-		// A source with no layout or probe still needs to reach the normal
-		// probe gate. Container metadata can establish its stereo layout.
+	allowStereo := item.AllowStereo || src.ResolveAllowStereo
+	if layout == "" && allowStereo && info.Video() == nil {
+		// An unprobed source can still expose its layout in container metadata.
 		return true
 	}
-	return releaseparse.KindAutoSource(layout, item.AllowStereo, core.KindStereoPolicyFrom(ctx))
+	return releaseparse.KindAutoSource(layout, allowStereo, kindStereoPolicy(ctx, allowStereo))
+}
+
+type kindStereoProfileKey struct{}
+
+func kindStereoPolicy(ctx context.Context, allowStereo bool) core.KindStereoPolicy {
+	policy := core.KindStereoPolicyFrom(ctx)
+	if allowStereo && !policy.ProfileSelected {
+		if mode, ok := ctx.Value(kindStereoProfileKey{}).(func() string); ok {
+			policy.Mode = mode()
+			policy.ProfileSelected = true
+		}
+	}
+	return policy
 }
 
 func (r *KindResolver) withKindStereoProfile(ctx context.Context, viewer *core.Viewer, rec pluginitems.KindRecord, lib core.Library, item core.KindItem) context.Context {
 	policy := core.KindStereoPolicyFrom(ctx)
-	if item.AllowStereo && !policy.ProfileSelected && r.resolver != nil {
-		policy.Mode = r.resolver.ProfileForTitle(ctx, policy.Client, viewer, r.projectedTitle(ctx, item, rec, lib)).ThreeDMode
+	if policy.ProfileSelected || r.resolver == nil {
+		return ctx
+	}
+	mode := sync.OnceValue(func() string {
+		return r.resolver.ProfileForTitle(ctx, policy.Client, viewer, r.projectedTitle(ctx, item, rec, lib)).ThreeDMode
+	})
+	if item.AllowStereo {
+		policy.Mode = mode()
 		policy.ProfileSelected = true
 		return core.WithKindStereoPolicy(ctx, policy)
 	}
-	return ctx
+	// Most plugins omit the option. Only pick a profile when a reply opts in.
+	return context.WithValue(ctx, kindStereoProfileKey{}, mode)
 }
 
 func candidateParts(item core.KindItem, part *int, sources []core.PlayableSource) []pluginitems.CandidateParts {

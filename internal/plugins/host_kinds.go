@@ -1472,6 +1472,18 @@ func (h *host) ArtURL(ctx context.Context, itemRef string, opts ArtURLOptions) (
 		!isFrontendAdapterRoute(callPathFromContext(ctx)) || isFrontendPublic(ctx) {
 		return "", ErrPermissionDenied
 	}
+	if opts.BlobRef != "" {
+		if itemRef != "" || opts.Role != "" {
+			return "", &ValidationError{Fields: []FieldError{{Field: "blobRef", Message: "Choose either an item artwork role or a directory blob"}}}
+		}
+		validate := validateBlobRef
+		if strings.HasPrefix(opts.BlobRef, blobcache.DurableRefPrefix) {
+			validate = validateDurableBlobRef
+		}
+		if err := validate(opts.BlobRef); err != nil {
+			return "", err
+		}
+	}
 	if opts.Role != "" && !kindArtRe.MatchString(opts.Role) {
 		return "", &ValidationError{Fields: []FieldError{{Field: "role", Message: "Choose a declared artwork role"}}}
 	}

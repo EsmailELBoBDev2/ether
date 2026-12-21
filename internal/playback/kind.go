@@ -67,7 +67,8 @@ func (m *Manager) prepareKind(ctx context.Context, user *core.User, in core.Kind
 	exact := in.Exact && prefer != ""
 	isPluginKind := in.Title.Key.IsPluginKey()
 	var stereoMode string
-	if isPluginKind && in.Title.KindAllowStereo {
+	stereoModeSelected := isPluginKind && in.Title.KindAllowStereo
+	if stereoModeSelected {
 		stereoMode = m.selectProfile(caps, user, in.Title.Key).ThreeDMode
 	}
 	deferSupersession := in.DeferSupersession
@@ -76,6 +77,7 @@ func (m *Manager) prepareKind(ctx context.Context, user *core.User, in core.Kind
 	if deferSupersession {
 		id.variant, id.exact = prefer, exact
 	}
+checkExisting:
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
@@ -89,7 +91,14 @@ func (m *Manager) prepareKind(ctx context.Context, user *core.User, in core.Kind
 		fits := (!fullProbe || g == nil || !g.pluginAudioHeader) && m.sessionFitsSelection(ctx, s, caps, prefer, exact)
 		if fits && isPluginKind && (!exact || id.automaticVersion) && g != nil && g.res != nil {
 			stereo := releaseparse.StereoLayout(g.res.Release, "", g.info)
-			fits = releaseparse.KindAutoSource(stereo, in.Title.KindAllowStereo, core.KindStereoPolicy{Client: caps, Mode: stereoMode})
+			allowStereo := in.Title.KindAllowStereo || g.res.Release.KindAllowStereo
+			if allowStereo && !stereoModeSelected {
+				m.mu.Unlock()
+				stereoMode = m.selectProfile(caps, user, in.Title.Key).ThreeDMode
+				stereoModeSelected = true
+				goto checkExisting
+			}
+			fits = releaseparse.KindAutoSource(stereo, allowStereo, core.KindStereoPolicy{Client: caps, Mode: stereoMode})
 		}
 		if fits && prefer == "" {
 			if g := s.current(); g != nil && !m.rememberedChoiceAllows(ctx, s, g.releaseID()) {

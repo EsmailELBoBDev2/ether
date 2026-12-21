@@ -177,7 +177,7 @@ export async function streamUrl<S = Record<string, unknown>>(
 }
 
 /** Mint a short-lived URL for one stored item image from an authenticated adapter. */
-export async function artUrl<S>(ctx: PluginContext<S>, itemRef: string, options?: import("./types.ts").ArtUrlOptions): Promise<string> {
+export async function artUrl<S>(ctx: PluginContext<S>, itemRef: string | import("./types.ts").DirectoryArtUrlOptions, options?: import("./types.ts").ArtUrlOptions): Promise<string> {
   if (!ctx.ether?.frontend?.artUrl) throw new Error("art URL host service is unavailable");
   return ctx.ether.frontend.artUrl(itemRef, options);
 }

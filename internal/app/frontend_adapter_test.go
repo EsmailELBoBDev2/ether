@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -856,6 +857,7 @@ func TestAdapterOriginHeaderAndAbsoluteStreamURL(t *testing.T) {
 	    "summary": "Origin and absolute stream URL test",
 	    "runtime": { "kind": "hosted", "entry": "dist/plugin.js" },
 	    "capabilities": ["catalog_provider", "frontend_adapter"],
+	    "permissions": { "storage": "durable" },
 	    "contributes": {
 	      "mediaKinds": [{
 	        "key": "video",
@@ -877,6 +879,11 @@ func TestAdapterOriginHeaderAndAbsoluteStreamURL(t *testing.T) {
 	  }
 	}`)
 	itemRef := core.NewItemRef(pluginID, "video", "clip-1").String()
+	var directoryPNG bytes.Buffer
+	if err := png.Encode(&directoryPNG, image.NewRGBA(image.Rect(0, 0, 3, 3))); err != nil {
+		t.Fatal(err)
+	}
+	directoryRef := fmt.Sprintf("blob:%x", sha256.Sum256(directoryPNG.Bytes()))
 	script := []byte(fmt.Sprintf(`function handle(req) {
 	  if (req.path === "/ether/health") return { status: 200, body: { status: "ok" } };
 	  if (req.path === "/ether/configure") return { status: 200, body: { errors: {} } };
@@ -889,12 +896,13 @@ func TestAdapterOriginHeaderAndAbsoluteStreamURL(t *testing.T) {
 	        revision: req.hostApiVersion,
 	        rel: ether.frontend.streamURL(%q).url,
 	        abs: ether.frontend.streamURL(%q, { absolute: true }).url,
-	        artwork: ether.frontend.artURL(%q, { role: "poster", absolute: true }).url
+	        artwork: ether.frontend.artURL(%q, { role: "poster", absolute: true }).url,
+	        directory: ether.frontend.artURL({ blobRef: %q, absolute: true }).url
 	      }
 	    };
 	  }
 	  return { status: 404, body: { error: { code: "not_found", message: "not found" } } };
-	}`, itemRef, itemRef, itemRef))
+	}`, itemRef, itemRef, itemRef, directoryRef))
 
 	preview, err := a.pluginsRT.mgr.PreviewInstall(ctx, plugins.Source{
 		Kind:     "studio",
@@ -922,6 +930,9 @@ func TestAdapterOriginHeaderAndAbsoluteStreamURL(t *testing.T) {
 	blob, err := a.pluginsRT.mgr.HostFor(pluginID).CachePut(ctx, lib.Key, "cover", bytes.NewReader(artworkPNG.Bytes()))
 	if err != nil {
 		t.Fatal(err)
+	}
+	if ref, err := a.pluginsRT.mgr.HostFor(pluginID).CachePut(ctx, lib.Key, "directory", bytes.NewReader(directoryPNG.Bytes())); err != nil || ref != directoryRef {
+		t.Fatalf("cache directory artwork: ref=%q err=%v", ref, err)
 	}
 	item := core.KindItem{ID: "clip-1", Level: "video", Title: "Clip 1", Playable: true,
 		Art: []core.KindArtRef{{Role: "poster", BlobRef: blob, Width: 2, Height: 2}},
@@ -983,11 +994,12 @@ func TestAdapterOriginHeaderAndAbsoluteStreamURL(t *testing.T) {
 	}
 
 	type playReply struct {
-		Origin   string `json:"origin"`
-		Revision int    `json:"revision"`
-		Rel      string `json:"rel"`
-		Abs      string `json:"abs"`
-		Artwork  string `json:"artwork"`
+		Origin    string `json:"origin"`
+		Revision  int    `json:"revision"`
+		Rel       string `json:"rel"`
+		Abs       string `json:"abs"`
+		Artwork   string `json:"artwork"`
+		Directory string `json:"directory"`
 	}
 	call := func(req *http.Request) playReply {
 		t.Helper()
@@ -1046,6 +1058,62 @@ func TestAdapterOriginHeaderAndAbsoluteStreamURL(t *testing.T) {
 		w := httptest.NewRecorder()
 		inst.Handler().ServeHTTP(w, req)
 		return w
+	}
+	directoryPath := strings.TrimPrefix(got.Directory, "https://media.example.com/sub")
+	if w := getArt(http.MethodGet, directoryPath); w.Code != http.StatusOK || !bytes.Equal(w.Body.Bytes(), directoryPNG.Bytes()) {
+		t.Fatalf("directory artwork: code=%d headers=%v", w.Code, w.Header())
+	}
+	args, err := json.Marshal([]any{"", "directory", map[string]any{"bodyBase64": directoryPNG.Bytes()}, map[string]any{"durable": true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	durableJSON, err := plugins.CallDataHost(ctx, a.pluginsRT.mgr.HostFor(pluginID), "cache.put", args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var durable struct {
+		Blob string `json:"blob"`
+	}
+	if err := json.Unmarshal(durableJSON, &durable); err != nil || !strings.HasPrefix(durable.Blob, blobcache.DurableRefPrefix) {
+		t.Fatalf("durable directory fixture = %s, %v", durableJSON, err)
+	}
+	adapterCtx := plugins.WithCallContext(ctx, "/ether/v1/frontend/kodi/play", "")
+	durablePath, err := a.adapterArtURL(a.pluginsRT.adapterTickets)(adapterCtx, pluginID, viewerID, "", plugins.ArtURLOptions{BlobRef: durable.Blob})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := getArt(http.MethodGet, durablePath); w.Code != http.StatusOK || !bytes.Equal(w.Body.Bytes(), directoryPNG.Bytes()) {
+		t.Fatalf("durable directory artwork: code=%d headers=%v", w.Code, w.Header())
+	}
+	if err := a.pluginsRT.mgr.HostFor(pluginID).CacheDelete(ctx, durable.Blob); err != nil {
+		t.Fatal(err)
+	}
+	if w := getArt(http.MethodGet, durablePath); w.Code != http.StatusNotFound {
+		t.Fatalf("deleted durable artwork: %d", w.Code)
+	}
+	var foreignPNG bytes.Buffer
+	if err := png.Encode(&foreignPNG, image.NewRGBA(image.Rect(0, 0, 4, 4))); err != nil {
+		t.Fatal(err)
+	}
+	foreignNS := a.pluginsRT.blobcache.Namespace("foreign-directory-art", blobcache.Quota{})
+	foreignRef, err := foreignNS.Put(ctx, "foreign", bytes.NewReader(foreignPNG.Bytes()), int64(foreignPNG.Len()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.adapterDirectoryArtwork(ctx, pluginID, adapterKey, "/kodi", viewerID, string(foreignRef)); !errors.Is(err, core.ErrNotFound) {
+		t.Fatalf("directory artwork from foreign namespace accepted: %v", err)
+	}
+	grant, err := a.pluginsRT.adapterTickets.RedeemArtwork(strings.TrimPrefix(directoryPath, artPrefix), pluginID, adapterKey, "/kodi")
+	if err != nil || grant.ItemRef != "" || grant.Artwork.BlobRef != directoryRef || grant.ViewerID != viewerID || grant.LibraryID != lib.ID {
+		t.Fatalf("directory grant = %+v, %v", grant, err)
+	}
+	grant.Artwork.Revision = strings.Repeat("0", 64)
+	token, err := a.pluginsRT.adapterTickets.IssueArtwork(grant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := getArt(http.MethodGet, artPrefix+token); w.Code != http.StatusNotFound {
+		t.Fatalf("directory artwork with a changed revision: %d", w.Code)
 	}
 	imageResp := getArt(http.MethodGet, artPath)
 	if imageResp.Code != http.StatusOK || !bytes.Equal(imageResp.Body.Bytes(), artworkPNG.Bytes()) ||
@@ -1106,5 +1174,8 @@ func TestAdapterOriginHeaderAndAbsoluteStreamURL(t *testing.T) {
 	}
 	if w := getArt(http.MethodGet, artPath); w.Code != http.StatusNotFound {
 		t.Fatalf("revoked adapter library artwork: %d", w.Code)
+	}
+	if w := getArt(http.MethodGet, directoryPath); w.Code != http.StatusNotFound {
+		t.Fatalf("revoked adapter library directory artwork: %d", w.Code)
 	}
 }

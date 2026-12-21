@@ -966,7 +966,13 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 			for _, spec := range progress {
 				pages = append(pages, s.prepareHomeHub(ctx, pr, spec, hubCtx{}, s.visibilityCtx(ctx)))
 			}
-			plan := s.preparePluginSectionHubs(ctx, pr, sec, count)
+			pluginCtx := ctx
+			if promotedOnly && pinnedLibraries != nil {
+				// The Designer can place plugin shelves on this Home even when
+				// the client pinned only its native libraries.
+				pluginCtx = context.WithValue(ctx, pluginPromotedHomeKey{}, true)
+			}
+			plan := s.preparePluginSectionHubs(pluginCtx, pr, sec, count)
 			pluginUncacheable = pluginUncacheable || plan.uncacheable
 			if plan.err != nil {
 				pluginErr = plan.err

@@ -80,6 +80,7 @@ type pluginShelfRead struct {
 }
 
 type pluginRecommendedKey struct{}
+type pluginPromotedHomeKey struct{}
 
 // Share only source rows. Each response still applies its own page size,
 // visibility and metadata rendering.
@@ -191,10 +192,11 @@ func (s *Server) readPluginShelfRows(ctx context.Context, pr *Request, sec Secti
 				s.finishPluginShelfReadDetached(readKey, read, false)
 				return useSnapshot(), false, nil
 			}
-			// A plugin library's Recommended tab depends on this read for its
-			// shelves. Let it finish within the response budget. Home can
-			// serve its other rows while the read runs.
-			if recommended, _ := ctx.Value(pluginRecommendedKey{}).(bool); recommended {
+			// Recommended and pinned promoted Home can both place shelves
+			// from a cold read. Give it the remaining response budget.
+			recommended, _ := ctx.Value(pluginRecommendedKey{}).(bool)
+			promotedHome, _ := ctx.Value(pluginPromotedHomeKey{}).(bool)
+			if recommended || promotedHome {
 				var stop func()
 				cutoff, stop = frontend.HomeResponseCutoff(ctx)
 				defer stop()

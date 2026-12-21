@@ -1,9 +1,11 @@
 package hoststat
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -13,103 +15,157 @@ import (
 // cpuAllowanceTTL bounds how long a changed quota or affinity goes unnoticed.
 const cpuAllowanceTTL = 30 * time.Second
 
+// CPULimit is how many CPU cores this process may use. Cores is always safe
+// to size existing work by. Complete is false when a limit may exist that could
+// not be read; optional work must not be added on such a reading.
+type CPULimit struct {
+	Cores    float64
+	Complete bool
+}
+
 var cpuAllowance = cpuAllowanceCache{
 	now:  time.Now,
-	read: func() (float64, bool) { return readCPUAllowance("", runtime.GOOS, runtime.NumCPU()) },
+	read: func() CPULimit { return readCPUAllowance("", runtime.GOOS, runtime.NumCPU()) },
 }
 
-// CPUAllowance reports how many CPU cores this process may use: its affinity,
-// lowered by the tightest cgroup quota above it. Fractions are kept, unlike
-// GOMAXPROCS, which rounds a quota up and never goes below two. Both limits can
-// change while the server runs, so the value is read again every 30 seconds.
-// A quota on a parent hidden by a private cgroup namespace cannot be seen.
-func CPUAllowance() float64 { return cpuAllowance.get() }
+// CPUAllowance reports the process's affinity, lowered by the tightest cgroup
+// quota above it. Fractions are kept, unlike GOMAXPROCS, which rounds a quota
+// up and never goes below two. Both limits can change while the server runs,
+// so the value is read again every 30 seconds. A quota on a parent hidden by a
+// private cgroup namespace cannot be detected and does not clear Complete.
+func CPUAllowance() CPULimit { return cpuAllowance.get() }
 
 type cpuAllowanceCache struct {
-	mu    sync.Mutex
-	now   func() time.Time
-	read  func() (cores float64, ok bool)
-	cores float64
-	known bool // cores came from a complete reading
-	at    time.Time
+	mu   sync.Mutex
+	now  func() time.Time
+	read func() CPULimit
+	last CPULimit
+	at   time.Time
 }
 
-func (c *cpuAllowanceCache) get() float64 {
+func (c *cpuAllowanceCache) get() CPULimit {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := c.now()
-	if c.cores > 0 && now.Sub(c.at) < cpuAllowanceTTL {
-		return c.cores
+	if c.last.Cores > 0 && now.Sub(c.at) < cpuAllowanceTTL {
+		return c.last
 	}
-	cores, ok := c.read()
-	c.at = now
-	// A partial reading never replaces a complete one.
-	if ok || !c.known {
-		c.cores, c.known = cores, ok
+	next := c.read()
+	if !next.Complete && c.last.Cores > 0 {
+		// An incomplete reading can tighten the known limit, never relax it.
+		next.Cores = min(next.Cores, c.last.Cores)
 	}
-	return c.cores
+	c.last, c.at = next, now
+	return next
 }
 
 // readCPUAllowance reads the limits below root ("" is the host's own root).
-// ok is false when a limit exists but could not be read; cores is then the
-// best value the remaining limits give.
-func readCPUAllowance(root, goos string, numCPU int) (cores float64, ok bool) {
-	cores, ok = float64(max(1, numCPU)), true
+func readCPUAllowance(root, goos string, numCPU int) CPULimit {
+	limit := CPULimit{Cores: float64(max(1, numCPU)), Complete: true}
 	if goos != "linux" {
-		return cores, true
+		return limit
 	}
 	if root == "" {
 		root = "/"
 	}
 	// NumCPU is fixed when the process starts; the kernel's list is current.
 	if n := allowedCPUs(filepath.Join(root, "proc/self/status")); n > 0 {
-		cores = float64(n)
+		limit.Cores = float64(n)
 	} else {
-		ok = false
+		limit.Complete = false
 	}
-	groups := controllerGroups(root, "cpu",
-		cacheMemoryGroup{limit: "cpu.max"}, cacheMemoryGroup{limit: "cpu.cfs_quota_us", current: "cpu.cfs_period_us"})
-	for _, group := range groups {
-		quota, limited, read := groupCPUQuota(group)
-		if !read {
-			ok = false
-		} else if limited {
-			cores = min(cores, quota)
+	levels, resolved := controllerLevels(root, "cpu")
+	if !resolved {
+		limit.Complete = false
+	}
+	for _, level := range levels {
+		quota, state := level.cpuQuota()
+		switch state {
+		case cpuQuotaLimited:
+			limit.Cores = min(limit.Cores, quota)
+		case cpuQuotaUnknown:
+			limit.Complete = false
 		}
 	}
-	return cores, ok
+	return limit
 }
 
-// groupCPUQuota reads one cgroup's quota in cores. limited is false for an
-// explicitly unlimited group.
-func groupCPUQuota(group cacheMemoryGroup) (cores float64, limited, ok bool) {
-	b, err := os.ReadFile(filepath.Join(group.dir, group.limit))
-	if err != nil {
-		return 0, false, false
+type cpuQuotaState uint8
+
+const (
+	cpuQuotaUnknown   cpuQuotaState = iota // missing where one belongs, unreadable or malformed
+	cpuQuotaUnlimited                      // stated by the kernel, or this level cannot hold a quota
+	cpuQuotaLimited
+)
+
+// cpuQuota reads one cgroup's quota in cores.
+func (l cgroupLevel) cpuQuota() (float64, cpuQuotaState) {
+	read := func(name string) ([]string, error) {
+		b, err := os.ReadFile(filepath.Join(l.dir, name))
+		return strings.Fields(string(b)), err
 	}
-	fields := strings.Fields(string(b))
-	if group.current != "" { // v1 keeps the period in its own file
-		if len(fields) == 1 && fields[0] == "-1" {
-			return 0, false, true
+	var fields []string
+	if l.v1 {
+		quota, err := read("cpu.cfs_quota_us")
+		if errors.Is(err, os.ErrNotExist) && l.top && l.exists() {
+			return 0, cpuQuotaUnlimited // the hierarchy's root holds no quota
 		}
-		b, err := os.ReadFile(filepath.Join(group.dir, group.current))
+		if err != nil || len(quota) != 1 {
+			return 0, cpuQuotaUnknown
+		}
+		if quota[0] == "-1" {
+			return 0, cpuQuotaUnlimited
+		}
+		period, err := read("cpu.cfs_period_us")
 		if err != nil {
-			return 0, false, false
+			return 0, cpuQuotaUnknown
 		}
-		fields = append(fields, strings.Fields(string(b))...)
+		fields = append(quota, period...)
+	} else {
+		var err error
+		fields, err = read("cpu.max")
+		if errors.Is(err, os.ErrNotExist) && l.v2WithoutCPU(read) {
+			return 0, cpuQuotaUnlimited
+		}
+		if err != nil {
+			return 0, cpuQuotaUnknown
+		}
 	}
 	if len(fields) != 2 {
-		return 0, false, false
+		return 0, cpuQuotaUnknown
 	}
-	if fields[0] == "max" {
-		return 0, false, true
+	period, err := strconv.ParseUint(fields[1], 10, 64)
+	if err != nil || period == 0 {
+		return 0, cpuQuotaUnknown
 	}
-	quota, quotaErr := strconv.ParseUint(fields[0], 10, 64)
-	period, periodErr := strconv.ParseUint(fields[1], 10, 64)
-	if quotaErr != nil || periodErr != nil || quota == 0 || period == 0 {
-		return 0, false, false
+	if !l.v1 && fields[0] == "max" {
+		return 0, cpuQuotaUnlimited
 	}
-	return float64(quota) / float64(period), true, true
+	quota, err := strconv.ParseUint(fields[0], 10, 64)
+	if err != nil || quota == 0 {
+		return 0, cpuQuotaUnknown
+	}
+	return float64(quota) / float64(period), cpuQuotaLimited
+}
+
+// v2WithoutCPU reports a v2 group that rightly has no cpu.max: its cpu
+// controller is not enabled, or it is the real root, the only group without
+// cgroup.type.
+func (l cgroupLevel) v2WithoutCPU(read func(string) ([]string, error)) bool {
+	controllers, err := read("cgroup.controllers")
+	if err != nil {
+		return false
+	}
+	if !slices.Contains(controllers, "cpu") {
+		return true
+	}
+	_, err = read("cgroup.type")
+	return l.top && errors.Is(err, os.ErrNotExist)
+}
+
+func (l cgroupLevel) exists() bool {
+	info, err := os.Stat(l.dir)
+	return err == nil && info.IsDir()
 }
 
 // allowedCPUs counts the CPUs in a proc status file's Cpus_allowed_list, or 0

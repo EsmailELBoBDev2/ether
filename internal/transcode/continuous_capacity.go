@@ -11,5 +11,5 @@ const continuousHostShare = 0.6
 // this process's affinity and container quota, and whether a hardware video encoder takes their encode work.
 func (m *Manager) ContinuousBudget() (cores float64, hardware bool) {
 	hw := m.HWAccel()
-	return hoststat.CPUAllowance() * continuousHostShare, hw.Name != "" && hw.Name != AccelNone
+	return hoststat.CPUAllowance().Cores * continuousHostShare, hw.Name != "" && hw.Name != AccelNone
 }

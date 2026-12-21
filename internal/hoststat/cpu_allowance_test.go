@@ -29,65 +29,94 @@ func TestReadCPUAllowance(t *testing.T) {
 		sixteen = "Name:\tether\nCpus_allowed_list:\t0-15\n"
 	)
 	for _, tc := range []struct {
-		name  string
-		files map[string]string
-		want  float64
-		ok    bool
+		name     string
+		files    map[string]string
+		want     float64
+		complete bool
 	}{
-		{"no quota", map[string]string{"proc/self/status": sixteen}, 16, true},
-		{"split affinity", map[string]string{"proc/self/status": "Cpus_allowed_list:\t0-2,8,10-11\n"}, 6, true},
-		{"v2 fraction", map[string]string{
+		{"v2 controller not enabled", map[string]string{
 			"proc/self/status": sixteen, "proc/self/cgroup": "0::/app\n", "proc/self/mountinfo": v2Mount,
-			"sys/fs/cgroup/app/cpu.max": "150000 100000\n"}, 1.5, true},
+			"sys/fs/cgroup/cgroup.controllers": "cpu memory\n", "sys/fs/cgroup/app/cgroup.controllers": "memory\n"}, 16, true},
+		{"split affinity", map[string]string{
+			"proc/self/status": "Cpus_allowed_list:\t0-2,8,10-11\n", "proc/self/cgroup": "0::/\n", "proc/self/mountinfo": v2Mount,
+			"sys/fs/cgroup/cpu.max": "max 100000\n"}, 6, true},
+		{"v2 container namespace", map[string]string{
+			"proc/self/status": sixteen, "proc/self/cgroup": "0::/\n", "proc/self/mountinfo": v2Mount,
+			"sys/fs/cgroup/cpu.max": "150000 100000\n"}, 1.5, true},
 		{"v2 tighter parent", map[string]string{
-			"proc/self/status": sixteen, "proc/self/cgroup": "0::/pod/app\n", "proc/self/mountinfo": v2Mount,
+			"proc/self/status": sixteen, "proc/self/cgroup": "0::/pod/app\n", "proc/self/mountinfo": v2Mount, "sys/fs/cgroup/cgroup.controllers": "cpu\n",
 			"sys/fs/cgroup/pod/cpu.max": "200000 100000\n", "sys/fs/cgroup/pod/app/cpu.max": "max 100000\n"}, 2, true},
 		{"v2 tighter child", map[string]string{
-			"proc/self/status": sixteen, "proc/self/cgroup": "0::/pod/app\n", "proc/self/mountinfo": v2Mount,
+			"proc/self/status": sixteen, "proc/self/cgroup": "0::/pod/app\n", "proc/self/mountinfo": v2Mount, "sys/fs/cgroup/cgroup.controllers": "cpu\n",
 			"sys/fs/cgroup/pod/cpu.max": "800000 100000\n", "sys/fs/cgroup/pod/app/cpu.max": "400000 100000\n"}, 4, true},
-		{"v1 nested", map[string]string{
+		{"v2 delegated mount", map[string]string{
+			"proc/self/status": sixteen, "proc/self/cgroup": "0::/system.slice/ether.service\n",
+			"proc/self/mountinfo":                                      "30 24 0:26 /system.slice /sys/fs/delegated rw - cgroup2 cgroup rw\n",
+			"sys/fs/delegated/cpu.max":                                 "300000 100000\n",
+			"sys/fs/delegated/ether.service/cpu.max":                   "max 100000\n",
+			"sys/fs/cgroup/system.slice/ether.service/ignored/cpu.max": "100000 100000\n"}, 3, true},
+		{"v1 nested under cpu,cpuacct", map[string]string{
 			"proc/self/status": sixteen, "proc/self/cgroup": "4:cpu,cpuacct:/docker/a\n", "proc/self/mountinfo": v1Mount,
 			"sys/fs/cgroup/cpu,cpuacct/docker/cpu.cfs_quota_us": "300000\n", "sys/fs/cgroup/cpu,cpuacct/docker/cpu.cfs_period_us": "100000\n",
 			"sys/fs/cgroup/cpu,cpuacct/docker/a/cpu.cfs_quota_us": "-1\n", "sys/fs/cgroup/cpu,cpuacct/docker/a/cpu.cfs_period_us": "100000\n"}, 3, true},
 		{"hybrid uses the v1 quota", map[string]string{
 			"proc/self/status": sixteen, "proc/self/cgroup": "4:cpu,cpuacct:/a\n0::/a\n", "proc/self/mountinfo": v2Mount + v1Mount,
+			"sys/fs/cgroup/cgroup.controllers": "\n", "sys/fs/cgroup/a/cgroup.controllers": "\n",
 			"sys/fs/cgroup/cpu,cpuacct/a/cpu.cfs_quota_us": "250000\n", "sys/fs/cgroup/cpu,cpuacct/a/cpu.cfs_period_us": "100000\n"}, 2.5, true},
 		{"affinity below quota", map[string]string{
-			"proc/self/status": "Cpus_allowed_list:\t3\n", "proc/self/cgroup": "0::/app\n", "proc/self/mountinfo": v2Mount,
-			"sys/fs/cgroup/app/cpu.max": "400000 100000\n"}, 1, true},
-		{"unreadable quota is partial", map[string]string{
+			"proc/self/status": "Cpus_allowed_list:\t3\n", "proc/self/cgroup": "0::/\n", "proc/self/mountinfo": v2Mount,
+			"sys/fs/cgroup/cpu.max": "400000 100000\n"}, 1, true},
+		{"malformed child keeps the parent's bound", map[string]string{
+			"proc/self/status": sixteen, "proc/self/cgroup": "0::/pod/app\n", "proc/self/mountinfo": v2Mount, "sys/fs/cgroup/cgroup.controllers": "cpu\n",
+			"sys/fs/cgroup/pod/cpu.max": "200000 100000\n", "sys/fs/cgroup/pod/app/cpu.max": "garbage\n"}, 2, false},
+		{"missing quota with the controller enabled", map[string]string{
 			"proc/self/status": sixteen, "proc/self/cgroup": "0::/app\n", "proc/self/mountinfo": v2Mount,
-			"sys/fs/cgroup/app/cpu.max": "garbage\n"}, 16, false},
-		{"missing affinity uses the start count", map[string]string{"proc/self/cgroup": "0::/\n"}, 12, false},
+			"sys/fs/cgroup/cgroup.controllers": "cpu\n", "sys/fs/cgroup/app/cgroup.controllers": "cpu\n"}, 16, false},
+		{"v1 quota file missing", map[string]string{
+			"proc/self/status": sixteen, "proc/self/cgroup": "4:cpu,cpuacct:/a\n", "proc/self/mountinfo": v1Mount,
+			"sys/fs/cgroup/cpu,cpuacct/a/tasks": "1\n"}, 16, false},
+		{"group outside the mount", map[string]string{
+			"proc/self/status": sixteen, "proc/self/cgroup": "0::/other/app\n",
+			"proc/self/mountinfo": "30 24 0:26 /system.slice /sys/fs/cgroup rw - cgroup2 cgroup rw\n"}, 16, false},
+		{"group outside the namespace", map[string]string{
+			"proc/self/status": sixteen, "proc/self/cgroup": "0::/../app\n", "proc/self/mountinfo": v2Mount,
+			"sys/fs/cgroup/cpu.max": "max 100000\n"}, 16, false},
+		{"nothing readable uses the start count", nil, 12, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, ok := readCPUAllowance(cpuFixture(t, tc.files), "linux", 12)
-			if got != tc.want || ok != tc.ok {
-				t.Fatalf("allowance = %v, %v; want %v, %v", got, ok, tc.want, tc.ok)
+			want := CPULimit{Cores: tc.want, Complete: tc.complete}
+			if got := readCPUAllowance(cpuFixture(t, tc.files), "linux", 12); got != want {
+				t.Fatalf("allowance = %+v; want %+v", got, want)
 			}
 		})
 	}
-	if got, ok := readCPUAllowance("", "darwin", 12); got != 12 || !ok {
-		t.Fatalf("other systems = %v, %v; want the CPU count", got, ok)
+	if got := readCPUAllowance("", "darwin", 12); got != (CPULimit{Cores: 12, Complete: true}) {
+		t.Fatalf("other systems = %+v; want the CPU count", got)
 	}
 }
 
 func TestCPUAllowanceRefresh(t *testing.T) {
 	now := time.Unix(0, 0)
-	cores, ok, reads := 8.0, true, 0
-	c := cpuAllowanceCache{now: func() time.Time { return now }, read: func() (float64, bool) { reads++; return cores, ok }}
-	check := func(want float64, wantReads int) {
+	next, reads := CPULimit{Cores: 8, Complete: true}, 0
+	c := cpuAllowanceCache{now: func() time.Time { return now }, read: func() CPULimit { reads++; return next }}
+	check := func(cores float64, complete bool, wantReads int) {
 		t.Helper()
-		if got := c.get(); got != want || reads != wantReads {
-			t.Fatalf("allowance = %v after %d reads; want %v after %d", got, reads, want, wantReads)
+		if got := c.get(); got != (CPULimit{Cores: cores, Complete: complete}) || reads != wantReads {
+			t.Fatalf("allowance = %+v after %d reads; want %v, %v after %d", got, reads, cores, complete, wantReads)
 		}
 	}
-	check(8, 1)
-	cores = 2
-	check(8, 1) // still fresh
-	now = now.Add(cpuAllowanceTTL)
-	check(2, 2) // a lowered quota applies
-	cores, ok = 16, false
-	now = now.Add(cpuAllowanceTTL)
-	check(2, 3) // a partial reading keeps the last complete one
+	refresh := func(cores float64, complete bool) {
+		next, now = CPULimit{Cores: cores, Complete: complete}, now.Add(cpuAllowanceTTL)
+	}
+	check(8, true, 1)
+	next.Cores = 2
+	check(8, true, 1) // still fresh
+	refresh(4, true)
+	check(4, true, 2) // a lowered quota applies
+	refresh(16, false)
+	check(4, false, 3) // an incomplete reading never relaxes the limit
+	refresh(2, false)
+	check(2, false, 4) // but it can tighten it
+	refresh(16, true)
+	check(16, true, 5) // a complete reading restores it
 }

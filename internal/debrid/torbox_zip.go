@@ -223,9 +223,9 @@ func (p *torBox) acquireFromZip(
 		}
 		switch e.MethodCode {
 		case archive.ZIPMethodStore:
-		case archive.ZIPMethodDeflate:
+		case archive.ZIPMethodDeflate, archive.ZIPMethodZstd:
 			if !req.AllowCompressedZip {
-				return zipErr(fmt.Sprintf("member %q is deflate-compressed", e.Name), nil)
+				return zipErr(fmt.Sprintf("member %q is %s-compressed", e.Name, e.Method), nil)
 			}
 		default:
 			return zipErr(fmt.Sprintf("member %q uses unsupported method %s", e.Name, e.Method), nil)

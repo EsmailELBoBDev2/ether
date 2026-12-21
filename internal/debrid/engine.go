@@ -429,7 +429,7 @@ func (e *Engine) Open(ctx context.Context, releaseID string, payload []byte) (co
 	s.ctx, s.cancel = context.WithCancel(f.ctx)
 	s.raCtx, s.raCancel = newSeekEpoch(s.ctx)
 	if p.isCompressedZip() {
-		return &zipDeflateSource{
+		return &zipCompressedSource{
 			httpSource: s,
 			name:       p.Name(),
 			method:     p.Zip.Method,
@@ -446,10 +446,10 @@ func (e *Engine) Open(ctx context.Context, releaseID string, payload []byte) (co
 	return s, nil
 }
 
-// zipDeflateSource wraps an httpSource streaming the compressed byte extent of
+// zipCompressedSource wraps an httpSource streaming the compressed byte extent of
 // a single member inside a provider's server-side ZIP archive so callers that
 // support archive extraction (kindstream) can inflate and verify it.
-type zipDeflateSource struct {
+type zipCompressedSource struct {
 	*httpSource
 	name       string
 	method     uint16
@@ -457,7 +457,7 @@ type zipDeflateSource struct {
 	crc32      uint32
 }
 
-func (z *zipDeflateSource) CompressedZipMember() (name string, method uint16, uncompressedSize int64, expectedCRC32 uint32) {
+func (z *zipCompressedSource) CompressedZipMember() (name string, method uint16, uncompressedSize int64, expectedCRC32 uint32) {
 	return z.name, z.method, z.uncompSize, z.crc32
 }
 

@@ -152,7 +152,10 @@ func (c *Catalog) readNextBrowseBoundary(ctx context.Context, now time.Time, ava
 
 func (c *Catalog) nextBrowseBoundary(ctx context.Context, now time.Time, b titleUnionBoundaries) (time.Time, error) {
 	var stamp sql.NullInt64
-	if err := c.scanBrowseBoundary(ctx, "SELECT MIN(boundary) FROM ("+strings.Join(b.parts, " UNION ALL ")+") boundaries WHERE boundary>?", append(b.args, now.Unix()), &stamp); err != nil {
+	// Filter the aggregate's input so SQLite cannot push the cutoff into
+	// the UNION ALL arms and evaluate their scalar seeks twice.
+	query := "SELECT MIN(boundary) FILTER (WHERE boundary>?) FROM (" + strings.Join(b.parts, " UNION ALL ") + ") boundaries"
+	if err := c.scanBrowseBoundary(ctx, query, append([]any{now.Unix()}, b.args...), &stamp); err != nil {
 		return time.Time{}, err
 	}
 	var next time.Time

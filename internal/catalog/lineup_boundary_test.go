@@ -1,14 +1,17 @@
 package catalog
 
 import (
+	"database/sql/driver"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
+	"modernc.org/sqlite"
 )
 
 func TestNextLineupBoundary(t *testing.T) {
@@ -170,6 +173,35 @@ func TestNextLineupBoundarySQLiteReleaseSeeks(t *testing.T) {
 	}
 	if large := measure(); large > small {
 		t.Fatalf("SQLite lineup boundary steps grew from %d to %d with 500 later movies", small, large)
+	}
+}
+
+var lineupBoundaryEvaluations atomic.Int64
+
+func init() {
+	sqlite.MustRegisterScalarFunction("ether_test_lineup_boundary", 1, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+		lineupBoundaryEvaluations.Add(1)
+		return args[0], nil
+	})
+}
+
+func TestNextLineupBoundarySQLiteEvaluatesEachCandidateOnce(t *testing.T) {
+	c := newChunkTestCatalog(t)
+	t.Cleanup(c.Close)
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	first := now.Add(time.Minute)
+	candidates := []any{first.Add(time.Minute).Unix(), nil, now.Unix(), now.Add(-time.Second).Unix(), first.Unix()}
+	var boundaries titleUnionBoundaries
+	for _, candidate := range candidates {
+		boundaries.add("SELECT (SELECT ether_test_lineup_boundary(?)) AS boundary", candidate)
+	}
+	lineupBoundaryEvaluations.Store(0)
+	got, err := c.nextBrowseBoundary(t.Context(), now, boundaries)
+	if err != nil || !got.Equal(first) {
+		t.Fatalf("lineup boundary = %v, err %v, want %v", got, err, first)
+	}
+	if calls := lineupBoundaryEvaluations.Load(); calls != int64(len(candidates)) {
+		t.Fatalf("SQLite evaluated %d scalar candidates, want %d", calls, len(candidates))
 	}
 }
 

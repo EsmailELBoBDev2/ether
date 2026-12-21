@@ -10,6 +10,7 @@
 - CI reports database work for Live TV broadcasts and catch-up listings.
 - SQLite upgrades can reclaim a large database journal even when short writes keep arriving.
 - The automatic SQLite integrity check waits until the online update finishes and releases its read snapshot if it holds up background writes.
+- The Database page shows when an integrity check will run after an update. Manual and scheduled integrity checks wait for the update to finish.
 - SQLite table rebuilds size only the table and indexes being rebuilt, which shortens upgrade checks on large databases.
 - Connected accounts stops looking up Plex watch sync when Plex is disabled. Plex server mappings stay available.
 - Home tests now check that Plex, Vela, and Jellyfin serve cached views during an upgrade.
@@ -32,6 +33,7 @@
 - Ether can open Zstandard-compressed files inside ZIP archives for playback and downloads.
 - Favorite collections can appear above the rest of the console list while keeping a custom order intact.
 - A planned shutdown that cuts no one’s playback short is logged without opening a problem.
+- An orderly stop gives pending watch progress priority over SQLite upgrade work so it can finish saving.
 - Activity History shows whether the current source came from Usenet or a torrent, including after a source switch.
 - Plex’s Play Version menu uses source and media details to tell otherwise identical MKV choices apart.
 - France and Canadian French audio stay distinct in release labels and language preferences.

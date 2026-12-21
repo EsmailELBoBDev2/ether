@@ -110,8 +110,11 @@ func (s *eventSubscriber) suppressesEcho(event frontend.Event) bool {
 		(event.Type != "UserDataChanged" && event.Type != "WatchStateChanged") {
 		return false
 	}
-	if s.protocol == "silo" && s.echoDeviceID != "" && event.OriginClientID != "" {
+	if s.echoDeviceID != "" && event.OriginClientID != "" {
 		return s.viewer == event.ViewerID && s.echoDeviceID == event.OriginClientID
+	}
+	if s.protocol == "jellyfin" || s.protocol == "emby" {
+		return false
 	}
 	return true
 }

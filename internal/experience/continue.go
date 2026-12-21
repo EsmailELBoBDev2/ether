@@ -19,8 +19,8 @@ type Continue struct {
 	// ShowOnDeck provides the surface-specific selector for history-eligible shows.
 	ShowOnDeck func(context.Context, core.RatingKey) (*core.Title, map[core.RatingKey]core.WatchStatus)
 	// PrepareShowOnDeck batches the history candidates before selection. It
-	// must preserve ShowOnDeck's per-show state and episode ordering.
-	PrepareShowOnDeck func(context.Context, []core.RatingKey)
+	// returns the context used to select episodes from that window.
+	PrepareShowOnDeck func(context.Context, []core.RatingKey) context.Context
 	// PrefetchTitles, when set, loads titles Visible will look up (the
 	// walk's shows) in one batch for the rest of the request.
 	PrefetchTitles func(context.Context, []core.RatingKey)
@@ -168,7 +168,7 @@ func (c Continue) advanceSeries(ctx context.Context, viewer *core.User, titles [
 	indexed := c.NextEpisodes != nil && c.IndexedHome != nil && c.IndexedHome(ctx)
 	if c.ShowOnDeck != nil && !indexed {
 		if c.PrepareShowOnDeck != nil {
-			c.PrepareShowOnDeck(ctx, shows)
+			ctx = c.PrepareShowOnDeck(ctx, shows)
 		}
 		type deckCandidate struct {
 			episode core.Title

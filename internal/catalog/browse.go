@@ -963,6 +963,21 @@ type pageTitleMembership struct {
 	checked map[core.RatingKey]bool
 }
 
+type progressSeriesMembershipKey struct{}
+
+// WithProgressSeriesMembership supplies the bounded show window before Plex
+// starts selecting episodes. A stored child layout can fall back to individual
+// show and season reads, which still consult their own library membership.
+func (c *Catalog) WithProgressSeriesMembership(ctx context.Context, shows []core.RatingKey) context.Context {
+	if len(shows) < 2 {
+		return ctx
+	}
+	if !reqmemo.Active(ctx) {
+		ctx = reqmemo.With(ctx)
+	}
+	return context.WithValue(ctx, progressSeriesMembershipKey{}, uniqueRatingKeys(shows))
+}
+
 // TitlesInFilter checks a batch of candidate keys in one indexed query.
 // A page's batch and its later point checks share positive and negative
 // results for the same catalog snapshot and membership filter.
@@ -972,8 +987,26 @@ func (c *Catalog) TitlesInFilter(ctx context.Context, f core.Filter, keys []core
 		return out, nil
 	}
 	f = membershipFilter(f)
-	if !reqmemo.PageSnapshot(ctx) {
-		if err := c.readTitleMembership(ctx, f, keys, out); err != nil {
+	read := func(keys []core.RatingKey, out map[core.RatingKey]bool) error {
+		return c.readTitleMembership(ctx, f, keys, out)
+	}
+	var progressShows []core.RatingKey
+	if shows, _ := ctx.Value(progressSeriesMembershipKey{}).([]core.RatingKey); len(shows) > 0 && f.Type == core.TypeShow && f.ManualLibraryID != 0 {
+		where, args, err := c.browseWhereForCandidates(ctx, f, true, browseAllTiers, c.config(), c.now().Unix(), false, true)
+		if err != nil {
+			return nil, err
+		}
+		// Only this predicate is safe to preload for the progress walk. Rules
+		// involving release dates, policy, or viewer state keep their usual reads.
+		if where == manualLibraryPredicate+" AND t.type=?" {
+			progressShows = shows
+			read = func(keys []core.RatingKey, out map[core.RatingKey]bool) error {
+				return c.queryTitleMembership(ctx, where, args, keys, out)
+			}
+		}
+	}
+	if !reqmemo.PageSnapshot(ctx) && len(progressShows) == 0 {
+		if err := read(keys, out); err != nil {
 			return nil, err
 		}
 		return out, nil
@@ -1000,11 +1033,37 @@ func (c *Catalog) TitlesInFilter(ctx context.Context, f core.Filter, keys []core
 		}
 	}
 	if len(missing) != 0 {
-		if err := c.readTitleMembership(ctx, f, missing, out); err != nil {
+		probe := missing
+		if slices.ContainsFunc(progressShows, func(key core.RatingKey) bool { return seen[key] }) {
+			for _, key := range progressShows {
+				if _, checked := memo.checked[key]; !checked && !seen[key] {
+					probe = append(probe, key)
+				}
+			}
+		}
+		loaded := out
+		if len(probe) > len(missing) {
+			loaded = make(map[core.RatingKey]bool, len(probe))
+		}
+		err := read(probe, loaded)
+		if err != nil && len(probe) > len(missing) && ctx.Err() == nil {
+			// A failed preload must not change the caller's point lookup.
+			probe = missing
+			loaded = out
+			err = read(probe, loaded)
+		}
+		if err != nil {
 			return nil, err
 		}
-		for _, key := range missing {
-			memo.checked[key] = out[key]
+		for _, key := range probe {
+			memo.checked[key] = loaded[key]
+		}
+		if len(probe) > len(missing) {
+			for _, key := range missing {
+				if loaded[key] {
+					out[key] = true
+				}
+			}
 		}
 	}
 	return out, nil
@@ -1055,6 +1114,10 @@ func (c *Catalog) readTitleMembership(ctx context.Context, f core.Filter, keys [
 	if err != nil {
 		return err
 	}
+	return c.queryTitleMembership(ctx, where, args, keys, out)
+}
+
+func (c *Catalog) queryTitleMembership(ctx context.Context, where string, args []any, keys []core.RatingKey, out map[core.RatingKey]bool) error {
 	rows, err := store.QueryRead(ctx, c.sqliteCatalogueReader(ctx), keyedTitleRows(c.db, "t.key", "", where), append([]any{ratingKeyJSON(keys)}, args...)...)
 	if err != nil {
 		return err

@@ -97,7 +97,16 @@ func (s *Server) continueExperienceForSection(pr *Request, scope Section) fronte
 		return vis.Listed(frontend.WithCatalogViewer(ctx, pr.User), eps), nil
 	}
 	deck := s.exp().NewContinueDeck(deckOpts)
-	opts := frontend.ContinueOptions{ShowOnDeck: deck.Select, PrepareShowOnDeck: deck.Prepare, State: s.state(), Now: s.now, FavoriteShowsFor: s.favoriteShowsFor(),
+	opts := frontend.ContinueOptions{ShowOnDeck: deck.Select, State: s.state(), Now: s.now, FavoriteShowsFor: s.favoriteShowsFor(),
+		PrepareShowOnDeck: func(ctx context.Context, shows []frontend.RatingKey) context.Context {
+			if members, ok := s.catalog().(interface {
+				WithProgressSeriesMembership(context.Context, []frontend.RatingKey) context.Context
+			}); ok {
+				ctx = members.WithProgressSeriesMembership(ctx, shows)
+			}
+			deck.Prepare(ctx, shows)
+			return ctx
+		},
 		Grandchildren: func(ctx context.Context, k frontend.RatingKey) ([]frontend.Title, error) {
 			return s.metadataGrandchildren(frontend.WithNoContainerExpand(ctx), pr, k)
 		},

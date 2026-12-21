@@ -102,6 +102,100 @@ func TestContinueColdSeriesQueries(t *testing.T) {
 	}
 }
 
+// Some shows have no stored episode layout suitable for batch selection. The
+// fallback still uses their library defaults, but must read membership for the
+// entire history window together.
+func TestProgressShelvesBatchManualLibraryMembership(t *testing.T) {
+	db := store.OpenTest(t)
+	cat, err := catalog.New(db, nil, config.Catalog{}, nil, catalog.WithNow(func() time.Time { return fixedNow }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(cat.Close)
+	cat.SetEpisodeOrderDefault(func(ctx context.Context, show *core.Title) (catalog.EffectiveEpisodeOrder, error) {
+		const libraryID = 10
+		member, err := cat.TitleInFilter(ctx, core.Filter{Type: core.TypeShow, ManualLibraryID: libraryID}, show.Key)
+		if err == nil && !member {
+			return catalog.EffectiveEpisodeOrder{}, fmt.Errorf("show %s lost library membership", show.Key)
+		}
+		return catalog.EffectiveEpisodeOrder{LibraryID: libraryID}, err
+	})
+	f := newFixture(func(d *testServerDeps) { d.Catalog = progressFallbackCatalog{cat} })
+	defer f.srv.Close()
+	history := &completedEpisodeState{fakeState: f.state}
+	f.srv.setState(history)
+	var want []string
+	for i := range 12 {
+		id := int64(400 - i)
+		show := core.ShowKey(id)
+		released := fixedNow.Add(-48 * time.Hour)
+		first, next := core.EpisodeKey(id, 1, 1), core.EpisodeKey(id, 1, 2)
+		if err := cat.UpsertDetailedTitles(t.Context(), []core.Title{
+			{Key: show, Type: core.TypeShow, Title: "Series", Released: released, ChildCount: 1},
+			{Key: core.SeasonKey(id, 1), Type: core.TypeSeason, Title: "Season", ShowKey: show, Season: 1, Released: released, ChildCount: 2},
+			{Key: first, Type: core.TypeEpisode, Title: "Watched", ShowKey: show, Season: 1, Episode: 1, Released: released},
+			{Key: next, Type: core.TypeEpisode, Title: "Next", ShowKey: show, Season: 1, Episode: 2, Released: released},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		at := fixedNow.Add(-time.Duration(i) * time.Minute)
+		st := ws(first, 0, 1)
+		st.UpdatedAt, st.LastViewedAt = at, at
+		f.state.set(ownerUser.ID, st)
+		history.entries = append(history.entries, core.HistoryEntry{Key: first, ViewedAt: at, Completed: true})
+		want = append(want, next.String())
+	}
+	for _, path := range []string{"/library/sections/2/onDeck", "/hubs/items/home.continue"} {
+		for i, method := range []string{http.MethodGet, http.MethodHead} {
+			t.Run(method+path, func(t *testing.T) {
+				ctx, stats := store.WithQueryStats(t.Context())
+				stats.TrackAllStatements()
+				req := httptest.NewRequest(method, path+"?X-Plex-Container-Start=0&X-Plex-Container-Size=12", nil).WithContext(ctx)
+				req.Header.Set("X-Plex-Token", ownerToken)
+				req.Header.Set("X-Plex-Product", "Plex for Apple TV")
+				req.Header.Set("X-Plex-Platform", "tvOS")
+				// Give both requests a fresh shelf while keeping the catalogue warm.
+				req.Header.Set("X-Plex-Version", fmt.Sprintf("8.49.%d", i))
+				req.Header.Set("Accept", "application/json")
+				out := httptest.NewRecorder()
+				f.srv.ServeHTTP(out, req)
+				if out.Code != http.StatusOK {
+					t.Fatalf("status %d, body %s", out.Code, out.Body)
+				}
+				if method == http.MethodGet {
+					rows, _ := decodeJSON(t, out)["Metadata"].([]any)
+					var got []string
+					for _, row := range rows {
+						got = append(got, row.(map[string]any)["ratingKey"].(string))
+					}
+					if !slices.Equal(got, want) {
+						t.Fatalf("episode order = %v, want %v", got, want)
+					}
+				}
+				var reads int64
+				for _, stmt := range stats.Statements() {
+					if strings.Contains(stmt.SQL, "(t.manual_type='' OR t.manual_library=?) AND t.type=?") {
+						reads += stmt.Count
+					}
+				}
+				if reads != 1 {
+					t.Fatalf("manual library membership reads = %d, want one for %d shows", reads, len(want))
+				}
+			})
+		}
+	}
+}
+
+type progressFallbackCatalog struct{ *catalog.Catalog }
+
+func (progressFallbackCatalog) StoredEpisodeCandidates(context.Context, []core.RatingKey) (map[core.RatingKey][]core.Title, error) {
+	return nil, nil
+}
+
+func (progressFallbackCatalog) StoredGrandchildren(context.Context, []core.RatingKey) (map[core.RatingKey][]core.Title, error) {
+	return nil, nil
+}
+
 type recordingOnDeckVersionPreloader struct {
 	testEditions
 	pages [][]string

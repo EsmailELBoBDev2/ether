@@ -27,6 +27,10 @@ import {
 
 const pct = (v: number) => Math.round(v * 1000) / 10;
 const frac = (v: number) => Math.round(v * 10) / 1000;
+const TITLE_ONLY_FONTS: DesignFont[] = [
+  { id: "bebasneue", label: "Bebas Neue", licence: "OFL-1.1" },
+  { id: "anton", label: "Anton", licence: "OFL-1.1" },
+];
 
 /** A labelled switch. appkit's Switch renders its own <label>, so never wrap it in one. */
 export function LayerSwitch({
@@ -125,14 +129,14 @@ function DesignFontPicker({
   label,
   value,
   automatic,
-  allowAnton,
+  allowTitleFonts,
   disabled,
   onChange,
 }: {
   label: string;
   value: string;
   automatic?: boolean;
-  allowAnton?: boolean;
+  allowTitleFonts?: boolean;
   disabled?: boolean;
   onChange: (font: string) => void;
 }) {
@@ -143,9 +147,13 @@ function DesignFontPicker({
         .fonts ?? [],
     [],
   );
-  const choices = (fonts.data ?? []).filter((font) => allowAnton || font.id !== "anton");
-  if (allowAnton && !choices.some((font) => font.id === "anton")) {
-    choices.push({ id: "anton", label: "Anton", licence: "OFL-1.1" });
+  const choices = (fonts.data ?? []).filter(
+    (font) => allowTitleFonts || !TITLE_ONLY_FONTS.some((titleFont) => titleFont.id === font.id),
+  );
+  if (allowTitleFonts) {
+    choices.push(
+      ...TITLE_ONLY_FONTS.filter((font) => !choices.some((choice) => choice.id === font.id)),
+    );
   }
   const options = [
     ...(automatic ? [{ value: "", label: t("Automatic") }] : []),
@@ -210,7 +218,7 @@ export function TitleTextControls({
           <DesignFontPicker
             label={t("Font")}
             value={title.font}
-            allowAnton
+            allowTitleFonts
             disabled={disabled}
             onChange={(font) => set({ font })}
           />
@@ -233,13 +241,13 @@ export function TitleTextControls({
               <ScrubNumber
                 key={key}
                 label={label}
-                value={pct(title[key])}
+                value={title[key] * 100}
                 min={pct(TITLE_TEXT_LIMITS[key][0])}
                 max={pct(TITLE_TEXT_LIMITS[key][1])}
-                step={0.1}
+                step={0.01}
                 unit="%"
                 disabled={disabled}
-                onChange={(v) => set({ [key]: frac(v) })}
+                onChange={(v) => set({ [key]: Math.round(v * 100) / 10000 })}
               />
             ))}
           </div>

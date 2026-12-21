@@ -30,13 +30,13 @@ export type TitleText = {
 };
 
 export const TITLE_TEXT_DEFAULT: Required<TitleText> = {
-  font: "anton",
+  font: "bebasneue",
   uppercase: true,
   maxLines: 2,
-  size: 0.118,
-  lineHeight: 1,
+  size: 0.1427,
+  lineHeight: 0.832,
   bottom: 0.286,
-  shadow: 0.006,
+  shadow: 0.0053,
 };
 
 export const TITLE_TEXT_LIMITS = {

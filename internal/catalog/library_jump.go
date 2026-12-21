@@ -265,7 +265,7 @@ func (c *Catalog) jumpTallyCTEs(shape tallyShape, where string, whereArgs []any)
 		rawLimit = `CASE WHEN (SELECT ready FROM jump_summary_ready) THEN 0 ELSE ? END`
 		rawPending = `,1 AS pending`
 		deltaCount = `COALESCE(SUM(pending),0)`
-		deltaSource += ` INDEXED BY catalog_facet_tally_delta_dims`
+		deltaSource += c.indexedBy("catalog_facet_tally_delta_dims")
 	}
 	for _, typ := range types {
 		d := "d"

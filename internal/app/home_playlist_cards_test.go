@@ -151,9 +151,15 @@ func homePlaylistMemberSeeks(t *testing.T, node sweepPostgresNode) int {
 	t.Helper()
 	seeks := 0
 	if node.Relation == "state_playlist_items" {
-		if (node.Type != "Index Scan" && node.Type != "Index Only Scan") ||
-			!strings.Contains(node.IndexCond, "playlist_id = p.id") {
-			t.Fatalf("expected keyed playlist member lookup, got %s on %s with condition %q", node.Type, node.Index, node.IndexCond)
+		const memberKey = "playlist_id = p.id"
+		keyed := (node.Type == "Index Scan" || node.Type == "Index Only Scan") &&
+			strings.Contains(node.IndexCond, memberKey)
+		if node.Type == "Bitmap Heap Scan" && strings.Contains(node.Recheck, memberKey) && len(node.Children) == 1 {
+			child := node.Children[0]
+			keyed = child.Type == "Bitmap Index Scan" && strings.Contains(child.IndexCond, memberKey)
+		}
+		if !keyed {
+			t.Fatalf("expected keyed playlist member lookup, got %s, condition %q, recheck %q", node.Type, node.IndexCond, node.Recheck)
 		}
 		seeks++
 	}

@@ -673,6 +673,7 @@ type sweepPostgresNode struct {
 	Relation  string              `json:"Relation Name"`
 	Rows      int64               `json:"Plan Rows"`
 	IndexCond string              `json:"Index Cond"`
+	Recheck   string              `json:"Recheck Cond"`
 	Index     string              `json:"Index Name"`
 	Children  []sweepPostgresNode `json:"Plans"`
 }

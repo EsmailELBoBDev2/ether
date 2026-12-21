@@ -89,7 +89,7 @@ func deferredPostgresIndexes(m migration) []upgradeIndex {
 		if m.version != 1 && m.version != 2 {
 			return nil
 		}
-	case "local_catalogue_latest", "collections_member_sort":
+	case "local_catalogue_latest", "collections_member_sort", "pluginitems_title_rank_popularity":
 		if m.version != 2 {
 			return nil
 		}

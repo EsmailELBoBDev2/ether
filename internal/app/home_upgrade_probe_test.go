@@ -230,7 +230,9 @@ func (f *homeUpgradeFixture) read(t *testing.T, route homeUpgradeRoute) homeUpgr
 	started := time.Now()
 	route.h.ServeHTTP(w, r)
 	took := time.Since(started)
-	out := homeUpgradeRead{code: w.Code, partial: w.Header().Get("X-Ether-Home-Partial") != "", stmts: qs.Queries(), rows: qs.Rows(),
+	partial := w.Header().Get("X-Ether-Home-Partial") != "" ||
+		route.name == jellyfinBoundedViews && strings.Contains(w.Header().Get("Cache-Control"), "no-store")
+	out := homeUpgradeRead{code: w.Code, partial: partial, stmts: qs.Queries(), rows: qs.Rows(),
 		cacheHit: cacheHit.Load(), body: w.Body.Bytes(), statements: qs.Statements(), pageCosts: map[string]int64{}, took: took}
 	for q, c := range store.SQLiteWork(f.path) {
 		if d := c.Pages - before[q].Pages; d > 0 {

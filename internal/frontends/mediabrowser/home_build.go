@@ -49,7 +49,6 @@ type mediaHomePage struct {
 	body    []byte
 	until   time.Time
 	checks  responseexpiry.Checks
-	partial bool
 	deliver func(*http.Request)
 }
 
@@ -184,7 +183,9 @@ func (i *instance) homeRoute(next http.HandlerFunc, latest bool) http.HandlerFun
 			}
 			c.mu.Unlock()
 			if page != nil && (page.code != http.StatusOK || responseexpiry.Valid(page.until, i.host.BrowseClock()) && page.checks.Valid(r.Context())) {
-				if page == cachedPage && page.code == http.StatusOK && !page.partial {
+				// Cached pending pages are reused until their inputs settle.
+				// They remain no-store to clients.
+				if page == cachedPage && page.code == http.StatusOK {
 					perftrace.CacheHit(r.Context())
 				}
 				for name, values := range page.header {
@@ -324,7 +325,7 @@ func (i *instance) buildMediaHome(parent context.Context, r *http.Request, next 
 		header := w.header.Clone()
 		header.Set("Cache-Control", "no-store")
 		header.Del("ETag")
-		e.page = &mediaHomePage{header: header, code: w.code, body: w.body.Bytes(), until: until, checks: expiry.Checks(), partial: true, deliver: deliver}
+		e.page = &mediaHomePage{header: header, code: w.code, body: w.body.Bytes(), until: until, checks: expiry.Checks(), deliver: deliver}
 		e.partial = nil
 		e.at = time.Now()
 		return

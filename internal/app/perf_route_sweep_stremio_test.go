@@ -26,7 +26,7 @@ const routeSweepMovieShareLabel = "Featured Clips"
 // one released, rating-eligible movie shared by the common sweep window
 // and the collection behind SweepVelaTitleRow. The restricted viewer must
 // discover a real row handle from its own Home response.
-func stockRouteSweepRestrictedMovie(ctx context.Context, a *App, now time.Time) error {
+func stockRouteSweepRestrictedMovie(ctx context.Context, a *App, now time.Time) (core.RatingKey, error) {
 	var key core.RatingKey
 	err := a.db.QueryRowContext(ctx, `SELECT t.key FROM collections_specs s
 		JOIN collections_members m ON m.spec_id=s.id
@@ -36,16 +36,16 @@ func stockRouteSweepRestrictedMovie(ctx context.Context, a *App, now time.Time) 
 		AND t.content_rating IN ('G','PG') AND t.released_ts>0 AND t.released_ts<=?
 		ORDER BY t.key LIMIT 1`, core.MovieKey(perfharness.SweepAnchorMovie), core.MovieKey(perfharness.SweepAnchorMovie+95), now.Unix()).Scan(&key)
 	if err != nil {
-		return fmt.Errorf("selecting the restricted route sweep movie: %w", err)
+		return 0, fmt.Errorf("selecting the restricted route sweep movie: %w", err)
 	}
 	result, err := a.catalog.BulkTags(ctx, []core.RatingKey{key}, []string{routeSweepMovieShareLabel}, nil)
 	if err != nil {
-		return fmt.Errorf("tagging the restricted route sweep movie: %w", err)
+		return 0, fmt.Errorf("tagging the restricted route sweep movie: %w", err)
 	}
 	if len(result.Skipped) != 0 {
-		return fmt.Errorf("could not tag the restricted route sweep movie %s", key)
+		return 0, fmt.Errorf("could not tag the restricted route sweep movie %s", key)
 	}
-	return nil
+	return key, nil
 }
 
 func TestRouteSweepStremioRestrictedFixtureAccess(t *testing.T) {
@@ -120,7 +120,7 @@ func TestRouteSweepStremioRestrictedFixtureAccess(t *testing.T) {
 		collectionID, core.MovieKey(firstMovie+1), collectionID, core.MovieKey(firstMovie+2)); err != nil {
 		t.Fatal(err)
 	}
-	if err := stockRouteSweepRestrictedMovie(ctx, a, perfGateNow()); err != nil {
+	if _, err := stockRouteSweepRestrictedMovie(ctx, a, perfGateNow()); err != nil {
 		t.Fatal(err)
 	}
 	if err := a.catalog.SetTitleTags(ctx, core.MovieKey(firstMovie+2), []string{routeSweepMovieShareLabel}); err != nil {

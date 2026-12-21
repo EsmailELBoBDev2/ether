@@ -1717,7 +1717,18 @@ func seedRouteSweepMCP(ctx context.Context, a *App, viewers []perfharness.Viewer
 
 func seedRouteSweepApp(ctx context.Context, a *App, viewers []perfharness.Viewer, dir string, scale perfharness.Scale) error {
 	viewer, factor := viewers[0], scale.SweepFactor
-	if err := stockRouteSweepRestrictedMovie(ctx, a, perfGateNow()); err != nil {
+	if len(viewers) <= perfharness.RestrictedViewer || !viewers[perfharness.RestrictedViewer].Restricted {
+		return fmt.Errorf("route sweep has no restricted viewer fixture")
+	}
+	restricted := viewers[perfharness.RestrictedViewer].ID
+	movie, err := stockRouteSweepRestrictedMovie(ctx, a, perfGateNow())
+	if err != nil {
+		return err
+	}
+	if err := stockRouteSweepMoviePlaylist(ctx, a.db, restricted, movie); err != nil {
+		return err
+	}
+	if err := stockRouteSweepMovieAddition(ctx, a, restricted); err != nil {
 		return err
 	}
 	var poster bytes.Buffer
@@ -1763,7 +1774,7 @@ func seedRouteSweepApp(ctx context.Context, a *App, viewers []perfharness.Viewer
 	if err := publishRouteSweepPluginShelves(ctx, a); err != nil {
 		return err
 	}
-	if err := pinRouteSweepShelves(ctx, a); err != nil {
+	if err := pinRouteSweepShelves(ctx, a, restricted); err != nil {
 		return err
 	}
 	if err := a.state.Scrobble(ctx, viewer.ID, core.MovieKey(perfharness.SweepAnchorMovie)); err != nil {
@@ -2023,7 +2034,49 @@ WHERE EXISTS(SELECT 1 FROM plugin_shelf_viewer v WHERE v.library_id=l.library_id
 	return nil
 }
 
-func pinRouteSweepShelves(ctx context.Context, a *App) error {
+func stockRouteSweepMoviePlaylist(ctx context.Context, db *sql.DB, viewer int64, movie core.RatingKey) error {
+	// Replace the first movie slot in the existing short playlist, keeping
+	// its entry count and the episode in the first slot.
+	result, err := db.ExecContext(ctx, `UPDATE state_playlist_items SET rating_key=?
+		WHERE position=1 AND playlist_id=(SELECT id FROM state_playlists WHERE user_id=? AND title='Playlist 1')`, movie, viewer)
+	if err != nil {
+		return fmt.Errorf("stocking the restricted Movies playlist: %w", err)
+	}
+	count, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("checking the restricted Movies playlist: %w", err)
+	}
+	if count != 1 {
+		return fmt.Errorf("stocking the restricted Movies playlist updated %d entries, want 1", count)
+	}
+	return nil
+}
+
+func stockRouteSweepMovieAddition(ctx context.Context, a *App, viewer int64) error {
+	// Home already leads with the shared collection movie. Share a separate
+	// catalogue title for the section feed, outside the Home collection and
+	// the common Top Rated and recent-release windows.
+	var key core.RatingKey
+	if err := a.db.QueryRowContext(ctx, `SELECT t.key FROM catalog_titles t
+		WHERE t.key BETWEEN ? AND ? AND t.type='movie' AND t.browsable=1 AND t.adult=0
+		AND t.content_rating IN ('G','PG') AND t.released_ts BETWEEN 1 AND ? AND t.rating<7 AND t.added_at>0
+		AND NOT EXISTS (SELECT 1 FROM state_watch w WHERE w.user_id=? AND w.rating_key=t.key)
+		AND NOT EXISTS (SELECT 1 FROM collections_specs s JOIN collections_members m ON m.spec_id=s.id
+			WHERE s.build_hash='matrix-build-1' AND m.key=t.key)
+		ORDER BY t.popularity,t.key LIMIT 1`, core.MovieKey(1000), core.MovieKey(1500), perfGateNow().AddDate(-5, 0, 0).Unix(), viewer).Scan(&key); err != nil {
+		return fmt.Errorf("selecting a restricted Movies addition: %w", err)
+	}
+	result, err := a.catalog.BulkTags(ctx, []core.RatingKey{key}, []string{routeSweepMovieShareLabel}, nil)
+	if err != nil {
+		return fmt.Errorf("sharing the restricted Movies addition: %w", err)
+	}
+	if len(result.Skipped) != 0 {
+		return fmt.Errorf("could not share the restricted Movies addition %s", key)
+	}
+	return nil
+}
+
+func pinRouteSweepShelves(ctx context.Context, a *App, restricted int64) error {
 	// Anchor the top of Home on the same stocked sources at both sizes.
 	// Keep the rest of the template available to the ordinary row planner.
 	var collectionID int64
@@ -2047,9 +2100,10 @@ func pinRouteSweepShelves(ctx context.Context, a *App) error {
 			Placement: core.RowPlacement{Mode: core.PlacementPinned, Position: 5},
 		},
 	)
-	if err := pinRouteSweepPage(ctx, a, home, map[string]int{
+	home = routeSweepPinnedPage(home, map[string]int{
 		personalize.KindContinue: 1, personalize.KindRecentlyAdded: 3, personalize.KindPopular: 4,
-	}); err != nil {
+	})
+	if _, err := a.personalize.SavePage(ctx, home); err != nil {
 		return err
 	}
 
@@ -2061,12 +2115,39 @@ func pinRouteSweepShelves(ctx context.Context, a *App) error {
 	if err != nil {
 		return err
 	}
-	return pinRouteSweepPage(ctx, a, movies, map[string]int{
+	movies = routeSweepPinnedPage(movies, map[string]int{
 		personalize.KindTopGenre: 2, personalize.KindRecentlyAdded: 3,
 	})
+	_, err = a.personalize.SavePage(ctx, routeSweepRestrictedMoviesPage(movies, restricted))
+	return err
 }
 
-func pinRouteSweepPage(ctx context.Context, a *App, page core.RowPage, positions map[string]int) error {
+func routeSweepRestrictedMoviesPage(page core.RowPage, viewer int64) core.RowPage {
+	// The restricted share has a small movie window. Use its newest movies,
+	// the bounded Top Rated feed, and its own playlists. Keep the default
+	// Home overlap rules and the normal template for the other viewers.
+	hidden := core.RowPlacement{Mode: core.PlacementHide}
+	variant := core.PageVariant{Viewer: viewer}
+	for i := range page.Rows {
+		row := &page.Rows[i]
+		if row.ID == "" {
+			row.ID = personalize.NewRowID()
+		}
+		if row.Source.Kind != personalize.KindRecentlyAdded {
+			variant.Rows = append(variant.Rows, core.RowOverride{Row: row.ID, Placement: &hidden})
+		}
+	}
+	page.Variants = append(page.Variants, variant)
+	audience := core.Audience{Mode: core.AudienceOnly, Viewers: []int64{viewer}}
+	for _, kind := range []string{personalize.KindLibraryPlaylists, personalize.KindTopRated} {
+		page.Rows = append(page.Rows, core.Row{
+			Source: core.RowSource{Kind: kind}, Placement: core.RowPlacement{Mode: core.PlacementAuto, Audience: audience},
+		})
+	}
+	return page
+}
+
+func routeSweepPinnedPage(page core.RowPage, positions map[string]int) core.RowPage {
 	pinned := map[string]bool{}
 	for i := range page.Rows {
 		position, ok := positions[page.Rows[i].Source.Kind]
@@ -2097,8 +2178,50 @@ func pinRouteSweepPage(ctx context.Context, a *App, page core.RowPage, positions
 			return cmp.Compare(position(left), position(right))
 		})
 	}
-	_, err := a.personalize.SavePage(ctx, page)
-	return err
+	return page
+}
+
+func TestRouteSweepRestrictedMoviesLayout(t *testing.T) {
+	ctx := t.Context()
+	a := setupTestApp(t, true)
+	const viewerID = 7
+	key := core.LibraryPage(core.LibraryMovies, a.libraryRowsTab(ctx, core.LibraryMovies))
+	page, err := a.personalize.TemplatePage(ctx, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page = routeSweepPinnedPage(page, map[string]int{
+		personalize.KindTopGenre: 2, personalize.KindRecentlyAdded: 3,
+	})
+	saved, err := a.personalize.SavePage(ctx, routeSweepRestrictedMoviesPage(page, viewerID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.SkipHome != nil && !*saved.SkipHome {
+		t.Fatal("the Movies page should still skip the titles shown on Home")
+	}
+	var normal, restricted []string
+	variant := saved.VariantFor(viewerID)
+	if variant == nil {
+		t.Fatal("the restricted Movies layout was not saved")
+	}
+	for _, row := range saved.Rows {
+		if row.Placement.Audience.Includes(0) {
+			normal = append(normal, row.Source.Kind)
+		}
+		if row.Placement.Audience.Includes(viewerID) && !slices.ContainsFunc(variant.Rows, func(override core.RowOverride) bool {
+			return override.Row == row.ID && override.Placement != nil && override.Placement.Mode == core.PlacementHide
+		}) {
+			restricted = append(restricted, row.Source.Kind)
+		}
+	}
+	if !slices.Contains(normal, personalize.KindTopGenre) || !slices.Contains(normal, personalize.KindPickedByEther) {
+		t.Fatalf("shared Movies layout lost its template: %v", normal)
+	}
+	want := []string{personalize.KindRecentlyAdded, personalize.KindLibraryPlaylists, personalize.KindTopRated}
+	if !slices.Equal(restricted, want) {
+		t.Errorf("restricted Movies has sources %v, want %v", restricted, want)
+	}
 }
 
 func routeSweepSkips() map[perfharness.MatrixRouteKey]string {

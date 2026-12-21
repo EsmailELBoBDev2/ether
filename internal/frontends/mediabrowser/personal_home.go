@@ -114,14 +114,15 @@ type personalIdentitySlot struct {
 }
 
 type personalCredit struct {
-	request   *http.Request
-	done      func()
-	viewer    frontend.Viewer
-	device    frontend.Device
-	placement frontend.Placement
-	viewID    string
-	rowID     string
-	row       frontend.Row
+	request         *http.Request
+	done            func()
+	viewer          frontend.Viewer
+	device          frontend.Device
+	placement       frontend.Placement
+	viewID          string
+	rowID           string
+	row             frontend.Row
+	recommendations bool
 }
 
 type personalIdentityCache struct {
@@ -1232,7 +1233,7 @@ func (i *instance) notePersonalDelivery(r *http.Request, v *frontend.Viewer, she
 	}
 	dev := device(r)
 	if shelf.row.Handle == "" {
-		i.queuePersonalCredits(r, v, dev, []personalDelivery{{shelf, titles}})
+		i.queuePersonalCredits(r, v, dev, []personalDelivery{{shelf, titles}}, false)
 		return
 	}
 	i.queuePersonalImpressions(r.Context(), v, dev, []string{shelf.row.Handle})
@@ -1278,7 +1279,7 @@ func (i *instance) reportPersonalImpression(ctx context.Context, v *frontend.Vie
 	}
 }
 
-func (i *instance) queuePersonalCredits(r *http.Request, v *frontend.Viewer, dev frontend.Device, deliveries []personalDelivery) {
+func (i *instance) queuePersonalCredits(r *http.Request, v *frontend.Viewer, dev frontend.Device, deliveries []personalDelivery, recommendations bool) {
 	if v == nil || dev.ID == "" || len(deliveries) == 0 || i.host.Experience == nil {
 		return
 	}
@@ -1299,7 +1300,7 @@ func (i *instance) queuePersonalCredits(r *http.Request, v *frontend.Viewer, dev
 			title := titles[n]
 			row.Entries = append(row.Entries, frontend.RowEntry{Kind: frontend.RowEntryTitle, Title: &title})
 		}
-		credits = append(credits, personalCredit{request: r, viewer: *v, device: dev, placement: placement, viewID: shelf.viewID, rowID: row.ID, row: row})
+		credits = append(credits, personalCredit{request: r, viewer: *v, device: dev, placement: placement, viewID: shelf.viewID, rowID: row.ID, row: row, recommendations: recommendations})
 	}
 	if len(credits) == 0 {
 		return
@@ -1317,8 +1318,7 @@ func (i *instance) queuePersonalCredits(r *http.Request, v *frontend.Viewer, dev
 		}
 	}
 	// A Recommendations response can deliver several shelves at once. Arm the
-	// existing burst timer once for the response, even though each shelf still
-	// has its own receipt and claim.
+	// existing burst timer once for the response.
 	if added {
 		if i.personal.issueTimer != nil {
 			i.personal.issueTimer.Stop()
@@ -1385,6 +1385,7 @@ func (i *instance) flushPersonalCredits() {
 		req := frontend.RowRequest{Viewer: &viewer, Device: credits[0].device, Placement: placement, ViewID: credits[0].viewID, Limit: personalRowFetch}
 		var rows []frontend.Row
 		var err error
+		var serverDelivery bool
 		if issuer, ok := i.host.Experience.(frontend.RowReceiptIssuer); ok {
 			// Coalesce the burst by row before issuing a small batch. No Home
 			// rebuild, no receipts for undelivered entries.
@@ -1395,7 +1396,16 @@ func (i *instance) flushPersonalCredits() {
 					rows = append(rows, credit.row)
 				}
 			}
-			rows, err = issuer.IssueRowReceipts(ctx, req, rows)
+			if deliveryIssuer, ok := i.host.Experience.(frontend.DeliveredRowReceiptIssuer); ok && credits[0].recommendations {
+				var delivered []frontend.Row
+				delivered, err = deliveryIssuer.IssueDeliveredRowReceipts(ctx, req, rows)
+				if len(delivered) > 0 || !errors.Is(err, frontend.ErrNotAvailable) {
+					rows, serverDelivery = delivered, true
+				}
+			}
+			if !serverDelivery {
+				rows, err = issuer.IssueRowReceipts(ctx, req, rows)
+			}
 		} else {
 			rows, err = i.host.Experience.Rows(ctx, req)
 		}
@@ -1404,13 +1414,17 @@ func (i *instance) flushPersonalCredits() {
 			if i.host.Log != nil {
 				i.host.Log.Warn("personal home receipts", "err", err)
 			}
-			continue
+			if !serverDelivery || len(rows) == 0 {
+				continue
+			}
 		}
 		for _, row := range rows {
 			if row.Handle == "" {
 				continue
 			}
-			i.reportPersonalImpression(base, &viewer, credits[0].device, row.Handle)
+			if !serverDelivery {
+				i.reportPersonalImpression(base, &viewer, credits[0].device, row.Handle)
+			}
 			for _, entry := range row.Entries {
 				if entry.Kind == frontend.RowEntryTitle && entry.Title != nil {
 					i.credits.remember(viewer.ID, credits[0].device.ID, ids.RatingKeyGUID(entry.Title.Key), row.Handle)
@@ -1992,7 +2006,7 @@ func (i *instance) recommendations(w http.ResponseWriter, r *http.Request, want 
 		}), wide)
 	}
 	r = i.withLibraryCardArtwork(r, v, viewID)
-	i.queuePersonalCredits(r, v, dev, pendingCredits)
+	i.queuePersonalCredits(r, v, dev, pendingCredits, true)
 	categories := make([]any, 0, len(selected))
 	for _, category := range selected {
 		shelf, titles := category.shelf, category.titles

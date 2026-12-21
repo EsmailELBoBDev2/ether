@@ -2122,6 +2122,14 @@ type RowReceiptIssuer interface {
 	IssueRowReceipts(context.Context, RowRequest, []Row) ([]Row, error)
 }
 
+// DeliveredRowReceiptIssuer records a server-observed exposure and issues the
+// private receipts the surface uses for later play attribution. Rows returned
+// with a recording error still have valid play receipts. ErrNotAvailable with
+// no rows lets the caller use the regular receipt and impression flow.
+type DeliveredRowReceiptIssuer interface {
+	IssueDeliveredRowReceipts(context.Context, RowRequest, []Row) ([]Row, error)
+}
+
 // NamedFacetLookup probes one exact facet name without listing facet values.
 type NamedFacetLookup interface {
 	LookupNamedFacet(context.Context, *Viewer, string, string, string) (FacetValue, error)

@@ -53,6 +53,7 @@ type ReceiptSubject struct {
 	Purpose    core.RowPurpose
 	Rank       int
 	Impression *core.NeutralImpression
+	delivered  bool // The server owns this delivery and never exposes its receipt.
 }
 
 type ReceiptOptions struct {
@@ -179,6 +180,7 @@ func (s *Receipts) Report(ctx context.Context, interaction frontend.RowInteracti
 	var uid, expires, generation int64
 	var device, protocol, kind, id, purpose, snapshot string
 	var rank int
+	var delivered bool
 	scope := rowVisitScope{interaction.Viewer.ID, interaction.Device.ID, string(interaction.Protocol)}
 	var pendingKey store.BookkeepingKey
 	var queued bool
@@ -191,6 +193,7 @@ func (s *Receipts) Report(ctx context.Context, interaction frontend.RowInteracti
 		uid, device, protocol = scope.viewer, scope.device, scope.protocol
 		expires, generation = token.Expires, token.Generation
 		kind, id, purpose, rank, snapshot = token.Kind, token.ID, token.Purpose, token.Rank, token.Snapshot
+		delivered = token.Delivered
 	} else if pending, key, found := s.pendingInteraction(hash, scope); found {
 		pendingKey, queued = key, true
 		uid, device, protocol = scope.viewer, scope.device, scope.protocol
@@ -241,6 +244,17 @@ func (s *Receipts) Report(ctx context.Context, interaction frontend.RowInteracti
 		}
 	}
 	if stateless {
+		if delivered && interaction.Kind == frontend.RowImpression {
+			// The issuing surface already handled this exposure.
+			current, err := viewerpolicy.Read(ctx, s.opts.DB)
+			if err != nil {
+				return err
+			}
+			if current != epoch || expires <= s.opts.Now().Unix() {
+				return ErrReceipt
+			}
+			return nil
+		}
 		claimed, err := s.claimReceiptToken(ctx, hash, interaction.Kind, expires, epoch)
 		if err != nil || !claimed {
 			return err

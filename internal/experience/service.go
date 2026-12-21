@@ -5160,6 +5160,18 @@ func (s *Service) IssueRowReceipts(ctx context.Context, req frontend.RowRequest,
 	return s.d.Rows.IssueRowReceipts(ctx, req, s.d.Protocol, rows)
 }
 
+func (s *Service) IssueDeliveredRowReceipts(ctx context.Context, req frontend.RowRequest, rows []frontend.Row) ([]frontend.Row, error) {
+	if s.d.Rows == nil {
+		return nil, frontend.ErrNotAvailable
+	}
+	v, err := s.viewer(ctx, req.Viewer)
+	if err != nil {
+		return nil, err
+	}
+	req.Viewer = v
+	return s.d.Rows.IssueDeliveredRowReceipts(ctx, req, s.d.Protocol, rows)
+}
+
 // wantsCataloguePerson reports a filter that asks for a catalogue (TMDB)
 // person's works: Filter.Person (Jellyfin, Emby, Vela) or a required credit
 // that names only catalogue people (Plex's /library/people/{id}/media). No

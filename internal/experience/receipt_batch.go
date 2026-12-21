@@ -28,9 +28,11 @@ func (s *Receipts) issueBatchChecked(ctx context.Context, viewer *core.User, dev
 	ctx = core.WithCatalogViewer(ctx, viewer)
 	for attempt := 0; ; attempt++ {
 		tokens, err := s.issueBatchAttempt(ctx, viewer, device, protocol, subjects, current, fence)
+		// Once receipts are issued, retrying a sink error could count an
+		// already recorded delivery twice.
 		// A bootstrap proof is fixed to the visit. The outer assembly must
 		// restart to observe the new epoch.
-		if !errors.Is(err, viewerpolicy.ErrChanged) || attempt == 1 || ctx.Err() != nil ||
+		if tokens != nil || !errors.Is(err, viewerpolicy.ErrChanged) || attempt == 1 || ctx.Err() != nil ||
 			(viewer != nil && bootstrapProofFor(ctx, viewer.ID) != nil) {
 			return tokens, err
 		}
@@ -150,8 +152,21 @@ func (s *Receipts) issueBatchAttempt(ctx context.Context, viewer *core.User, dev
 	expires := s.opts.Now().Add(s.opts.TTL).Unix()
 	if s.seal != nil {
 		binding := receiptBinding(viewerID, device.ID, protocol)
+		var deliveries []ReceiptSubject
+		var recordErr error
 		for i, subject := range subjects {
-			tokens[i], err = s.sealReceipt(receiptToken{expires, generation, subject.Kind, subject.ID, string(subject.Purpose), subject.Rank, snapshots[i]}, binding)
+			if subject.delivered {
+				if s.opts.AllowedAction(ctx, active, device, protocol, subject, frontend.RowImpression) {
+					deliveries = append(deliveries, subject)
+				} else {
+					subject.delivered = false
+					recordErr = ErrReceipt
+				}
+			}
+			tokens[i], err = s.sealReceipt(receiptToken{
+				Expires: expires, Generation: generation, Kind: subject.Kind, ID: subject.ID,
+				Purpose: string(subject.Purpose), Rank: subject.Rank, Snapshot: snapshots[i], Delivered: subject.delivered,
+			}, binding)
 			if err != nil {
 				return nil, err
 			}
@@ -166,7 +181,13 @@ func (s *Receipts) issueBatchAttempt(ctx context.Context, viewer *core.User, dev
 			}
 			return nil, viewerpolicy.ErrChanged
 		}
-		return tokens, nil
+		// One server delivery owns the impression. Its private play receipt
+		// needs no impression claim, and retries before this fence record nothing.
+		interaction := frontend.RowInteraction{Device: device, Protocol: protocol, Kind: frontend.RowImpression}
+		for _, subject := range deliveries {
+			recordErr = errors.Join(recordErr, s.recordInteraction(ctx, active, interaction, subject))
+		}
+		return tokens, recordErr
 	}
 	if current != nil && !current() {
 		return nil, ErrRowViewStale

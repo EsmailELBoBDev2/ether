@@ -26,11 +26,19 @@ import (
 
 type creditTestExperience struct {
 	frontendtest.Experience
-	issue func(context.Context, frontend.RowRequest, []frontend.Row) ([]frontend.Row, error)
+	issue          func(context.Context, frontend.RowRequest, []frontend.Row) ([]frontend.Row, error)
+	issueDelivered func(context.Context, frontend.RowRequest, []frontend.Row) ([]frontend.Row, error)
 }
 
 func (e creditTestExperience) IssueRowReceipts(ctx context.Context, req frontend.RowRequest, rows []frontend.Row) ([]frontend.Row, error) {
 	return e.issue(ctx, req, rows)
+}
+
+func (e creditTestExperience) IssueDeliveredRowReceipts(ctx context.Context, req frontend.RowRequest, rows []frontend.Row) ([]frontend.Row, error) {
+	if e.issueDelivered == nil {
+		return nil, frontend.ErrNotAvailable
+	}
+	return e.issueDelivered(ctx, req, rows)
 }
 
 func TestPersonalDeliveryKeepsDeferredSQLOnItsRequest(t *testing.T) {
@@ -103,7 +111,7 @@ func TestPersonalDeliveryKeepsDeferredSQLOnItsRequest(t *testing.T) {
 	}
 }
 
-func TestRecommendationsKeepDeliveredReceiptClaimsOnTheirRequest(t *testing.T) {
+func TestRecommendationsRecordDeliveredRowsWithoutReceiptWrites(t *testing.T) {
 	ctx := t.Context()
 	db := store.OpenTest(t)
 	now := time.Unix(1000, 0)
@@ -112,7 +120,7 @@ func TestRecommendationsKeepDeliveredReceiptClaimsOnTheirRequest(t *testing.T) {
 	policy := experience.RowInteractionPolicy{Impression: func(viewer *core.User, imp core.NeutralImpression) {
 		impressions[viewer.ID] = append(impressions[viewer.ID], imp)
 	}}
-	receipts, err := experience.NewReceipts(experience.ReceiptOptions{
+	opts := experience.ReceiptOptions{
 		DB: db, VelaTokenKey: make([]byte, 32), TTL: time.Minute, MaxPerDevice: 10,
 		Now: func() time.Time { return now },
 		Active: func(_ context.Context, id int64) (*core.User, error) {
@@ -130,7 +138,12 @@ func TestRecommendationsKeepDeliveredReceiptClaimsOnTheirRequest(t *testing.T) {
 		Record: func(ctx context.Context, viewer *core.User, _ core.Device, _ core.Protocol, subject experience.ReceiptSubject, kind frontend.RowInteractionKind) error {
 			return policy.Record(ctx, viewer, subject, kind)
 		},
-	})
+	}
+	receipts, err := experience.NewReceipts(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer, err := experience.NewReceipts(opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,32 +159,37 @@ func TestRecommendationsKeepDeliveredReceiptClaimsOnTheirRequest(t *testing.T) {
 		})
 	}
 	var batches []int
-	exp := creditTestExperience{
-		Experience: frontendtest.Experience{
-			ViewsFunc: func(context.Context, *frontend.Viewer) ([]frontend.View, error) {
-				return []frontend.View{{ID: "1", LibraryID: frontend.LibraryMovies, Type: core.TypeMovie}}, nil
-			},
-			RowsFunc:                 func(context.Context, frontend.RowRequest) ([]frontend.Row, error) { return rows, nil },
-			ReportRowInteractionFunc: receipts.Report,
+	base := frontendtest.Experience{
+		ViewsFunc: func(context.Context, *frontend.Viewer) ([]frontend.View, error) {
+			return []frontend.View{{ID: "1", LibraryID: frontend.LibraryMovies, Type: core.TypeMovie}}, nil
 		},
+		RowsFunc:                 func(context.Context, frontend.RowRequest) ([]frontend.Row, error) { return rows, nil },
+		ReportRowInteractionFunc: peer.Report,
+	}
+	rowService, err := experience.NewRowsService(experience.RowServiceDeps{
+		Source: base, Receipts: receipts,
+		Active:     func(context.Context, *core.User) bool { return true },
+		AllowRow:   func(context.Context, *core.User, frontend.Row) bool { return true },
+		AllowEntry: func(context.Context, *core.User, frontend.RowEntry) bool { return true },
+		Situation: func(context.Context, frontend.RowRequest) (core.HomeSituation, error) {
+			return core.HomeSituation{}, nil
+		},
+		Visibility: experience.Visibility{
+			GetTitle:   func(context.Context, core.RatingKey) (*core.Title, error) { return nil, core.ErrNotFound },
+			SectionFor: func(core.MediaType) (int, bool) { return 0, false },
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	exp := creditTestExperience{
+		Experience: base,
 		issue: func(ctx context.Context, req frontend.RowRequest, rows []frontend.Row) ([]frontend.Row, error) {
+			return rowService.IssueRowReceipts(ctx, req, "jellyfin", rows)
+		},
+		issueDelivered: func(ctx context.Context, req frontend.RowRequest, rows []frontend.Row) ([]frontend.Row, error) {
 			batches = append(batches, len(rows))
-			subjects := make([]experience.ReceiptSubject, 0, len(rows))
-			for _, row := range rows {
-				imp := &core.NeutralImpression{RowID: row.ID, Kind: row.Kind, Title: row.Title, Rank: row.Rank, Purpose: row.Purpose, Placement: string(req.Placement), ViewID: req.ViewID}
-				for _, entry := range row.Entries {
-					imp.Items = append(imp.Items, entry.Title.Key)
-				}
-				subjects = append(subjects, experience.ReceiptSubject{Kind: "row", ID: row.ID, Rank: row.Rank, Purpose: row.Purpose, Impression: imp})
-			}
-			handles, err := receipts.IssueBatch(ctx, req.Viewer, req.Device, "jellyfin", subjects)
-			if err != nil {
-				return nil, err
-			}
-			for n, handle := range handles {
-				rows[n].Handle = handle
-			}
-			return rows, nil
+			return rowService.IssueDeliveredRowReceipts(ctx, req, "jellyfin", rows)
 		},
 	}
 	first, second := &frontend.Viewer{ID: 1}, &frontend.Viewer{ID: 2}
@@ -219,14 +237,8 @@ func TestRecommendationsKeepDeliveredReceiptClaimsOnTheirRequest(t *testing.T) {
 				t.Fatalf("viewer %d category %d impression=%+v", viewerID, row, imp)
 			}
 		}
-		var claimStatements int64
-		for _, stat := range stats.Statements() {
-			if strings.HasPrefix(stat.SQL, "INSERT INTO experience_receipt_token_claims(") {
-				claimStatements += stat.Count
-			}
-		}
-		if stats.Writes() != 6 || claimStatements != 6 {
-			t.Fatalf("viewer %d writes=%d receipt claims=%d, want six each", viewerID, stats.Writes(), claimStatements)
+		if stats.Queries() == 0 || stats.Writes() != 0 {
+			t.Fatalf("viewer %d queries=%d writes=%d statements=%+v", viewerID, stats.Queries(), stats.Writes(), stats.Statements())
 		}
 	}
 
@@ -237,17 +249,21 @@ func TestRecommendationsKeepDeliveredReceiptClaimsOnTheirRequest(t *testing.T) {
 		t.Fatal("play credits were not scoped to the viewer and the delivered items")
 	}
 	report := frontend.RowInteraction{Viewer: first, Device: core.Device{ID: "tv"}, Protocol: "jellyfin", Handle: handle, Kind: frontend.RowImpression}
-	if err := receipts.Report(ctx, report); err != nil || len(impressions[first.ID]) != 6 {
+	if err := peer.Report(ctx, report); err != nil || len(impressions[first.ID]) != 6 {
 		t.Fatalf("impression replay: %v, recorded %d", err, len(impressions[first.ID]))
 	}
 	report.Viewer = second
-	if err := receipts.Report(ctx, report); !errors.Is(err, frontend.ErrInteractionReceipt) {
+	if err := peer.Report(ctx, report); !errors.Is(err, frontend.ErrInteractionReceipt) {
 		t.Fatalf("another viewer's impression: %v", err)
 	}
 	play := httptest.NewRequest(http.MethodPost, "/Sessions/Playing", nil).WithContext(ctx)
 	play.Header.Set("X-Emby-Device-Id", "tv")
 	i.creditPlay(play, first, item)
 	i.creditPlay(play, first, item)
+	report.Viewer, report.Kind = first, frontend.RowPlay
+	if err := receipts.Report(ctx, report); err != nil {
+		t.Fatalf("play replay on issuing node: %v", err)
+	}
 	generation++
 	i.creditPlay(play, second, item)
 	if i.credits.receipt(second.ID, "tv", item) != "" {
@@ -257,7 +273,7 @@ func TestRecommendationsKeepDeliveredReceiptClaimsOnTheirRequest(t *testing.T) {
 	if err := db.QueryRowContext(ctx, `SELECT
 		COUNT(CASE WHEN action='impression' THEN 1 END),
 		COUNT(CASE WHEN action='play' THEN 1 END)
-		FROM experience_receipt_token_claims`).Scan(&exposures, &plays); err != nil || exposures != 12 || plays != 1 {
+		FROM experience_receipt_token_claims`).Scan(&exposures, &plays); err != nil || exposures != 0 || plays != 1 {
 		t.Fatalf("durable claims: impressions=%d plays=%d err=%v", exposures, plays, err)
 	}
 }

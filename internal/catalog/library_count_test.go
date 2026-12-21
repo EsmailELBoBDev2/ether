@@ -43,15 +43,23 @@ func TestRestrictedMovieLibraryCountUsesLiveLabelSet(t *testing.T) {
 		       (7,'movie','Over cap','Featured Clips',0,'',0,?,1,100),
 		       (8,'movie','Unreleased','Featured Clips',0,'',0,?,1,?),
 		       (9,'movie','Unknown release','Featured Clips',0,'',0,?,1,0),
-		       (10,'movie','Private collection','Other',0,'',0,?,1,100)`,
-		pg, pg, pg, pg, pg, pg, r, pg, now.Add(time.Minute).Unix(), pg, pg)
-	exec(`INSERT INTO collections_specs(id,spec_json,owner_user_id) VALUES
-		(71,'{"name":" Featured Clips "}',0),(72,'{"name":"Featured Clips"}',42)`)
-	exec(`INSERT INTO collections_members(spec_id,pos,key,shared) VALUES (71,0,3,1),(71,1,4,0),(72,0,10,1)`)
+		       (10,'movie','Private collection','Other',0,'',0,?,1,100),
+		       (11,'movie','Inherited collection','Other',51,'',0,?,1,100),
+		       (12,'movie','Collection on wrong key','Other',52,'',0,?,1,100),
+		       (13,'movie','Builtin collection','Other',0,'',0,?,1,100),
+		       (14,'movie','Second label','Second Label',0,'',0,?,1,100)`,
+		pg, pg, pg, pg, pg, pg, r, pg, now.Add(time.Minute).Unix(), pg, pg, pg, pg, pg, pg)
+	exec(`INSERT INTO collections_specs(id,spec_json,owner_user_id,builtin) VALUES
+		(71,'{"name":" Featured Clips "}',0,0),(72,'{"name":"Featured Clips"}',42,0),
+		(73,'{"name":"Featured Clips"}',0,1),(74,'{"name":"Blocked"}',0,0)`)
+	exec(`INSERT INTO collections_members(spec_id,pos,key,shared) VALUES
+		(71,0,3,1),(71,1,4,0),(71,2,51,0),(71,3,12,1),(71,4,1,1),(72,0,10,1),
+		(73,0,13,1),(74,0,51,1)`)
 
 	filter := core.Filter{Type: core.TypeMovie, ManualLibraryID: 17, MaxContentRating: "PG",
 		IncludeCollectionNames: []string{"  FEATURED Clips  "}}
-	candidates := []core.RatingKey{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}
+	candidates := []core.RatingKey{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14}
+	pinned := false
 	check := func(want ...core.RatingKey) {
 		t.Helper()
 		request, stats := store.WithQueryStats(ctx)
@@ -61,13 +69,19 @@ func TestRestrictedMovieLibraryCountUsesLiveLabelSet(t *testing.T) {
 		}
 		var counts int64
 		for _, stmt := range stats.Statements() {
-			if !strings.Contains(stmt.SQL, "SELECT COUNT(*) FROM catalog_titles t") {
+			if !strings.Contains(stmt.SQL, "SELECT COUNT(*) FROM library_count_candidates") {
 				continue
 			}
 			counts += stmt.Count
-			if dialect == store.SQLite && (!strings.HasPrefix(stmt.SQL, "WITH library_count_label_tags AS MATERIALIZED") ||
-				strings.Contains(stmt.SQL, "catalog_owner_tags ot")) {
-				t.Fatalf("expected a statement-local tag set: %s", stmt.SQL)
+			if !strings.Contains(stmt.SQL, "library_count_candidates AS MATERIALIZED") ||
+				strings.Contains(stmt.SQL, "catalog_owner_tags ot") {
+				t.Fatalf("expected a statement-local union of name and grant keys: %s", stmt.SQL)
+			}
+			if dialect == store.Postgres {
+				usesIndexedNames := strings.Contains(stmt.SQL, "LOWER(BTRIM(t.collection_name))=names.name")
+				if usesIndexedNames != !pinned {
+					t.Fatalf("movie-name index bounds with pin present=%v: %s", pinned, stmt.SQL)
+				}
 			}
 		}
 		if counts != 1 {
@@ -100,6 +114,29 @@ func TestRestrictedMovieLibraryCountUsesLiveLabelSet(t *testing.T) {
 	check(1, 2, 3, 4, 6, 8) // The unnamed movie returns and the tag-only movie drops out.
 	exec(`UPDATE collections_members SET shared=0 WHERE spec_id=71 AND key=3`)
 	check(1, 2, 4, 6, 8)
+
+	exec(`UPDATE collections_members SET shared=1 WHERE spec_id=71 AND key=51`)
+	filter.IncludeCollectionNames = append(filter.IncludeCollectionNames, " Second Label ")
+	check(1, 2, 4, 6, 8, 11, 14)
+	filter.ExcludeCollectionNames = []string{" Blocked "}
+	exec(`INSERT INTO catalog_owner_tags(key,tag) VALUES (1,'blocked')`)
+	check(2, 4, 6, 8, 14)
+	exec(`DELETE FROM catalog_owner_tags WHERE tag='blocked'`)
+	exec(`UPDATE collections_members SET shared=0 WHERE spec_id=74 AND key=51`)
+	check(1, 2, 4, 6, 8, 11, 14)
+
+	// A pinned movie with an unknown release still has to pass the view's
+	// name rule. The PostgreSQL movie-name index cannot supply this row.
+	exec(`CREATE TABLE IF NOT EXISTS resolver_pins(rating_key BIGINT PRIMARY KEY, release_id TEXT NOT NULL,
+		release_json TEXT NOT NULL, pinned_at BIGINT NOT NULL)`)
+	exec(`INSERT INTO resolver_pins(rating_key,release_id,release_json,pinned_at) VALUES (9,'test','{}',1)`)
+	pinned = true
+	c.SetPlaybackPins(func(key core.RatingKey) bool { return key == 9 })
+	check(1, 2, 4, 6, 8, 9, 11, 14)
+	exec(`DELETE FROM resolver_pins WHERE rating_key=9`)
+	pinned = false
+	c.SetPlaybackPins(func(core.RatingKey) bool { return false })
+	check(1, 2, 4, 6, 8, 11, 14)
 }
 
 func TestRestrictedShowLibraryCountMatchesLiveAdmission(t *testing.T) {
@@ -174,9 +211,25 @@ func TestRestrictedShowLibraryCountMatchesLiveAdmission(t *testing.T) {
 	check := func(want ...int64) {
 		t.Helper()
 		filter.GateNow = now.Unix()
-		total, err := c.CountLibraryBrowse(ctx, filter)
+		request, stats := store.WithQueryStats(ctx)
+		total, err := c.CountLibraryBrowse(request, filter)
 		if err != nil || total != len(want) {
 			t.Fatalf("library count = %d, %v, want %d for shows %v", total, err, len(want), want)
+		}
+		var counts int64
+		for _, stmt := range stats.Statements() {
+			if !strings.Contains(stmt.SQL, "SELECT COUNT(*) FROM catalog_titles t") {
+				continue
+			}
+			counts += stmt.Count
+			if !strings.Contains(stmt.SQL, "_tags AS MATERIALIZED") ||
+				!strings.Contains(stmt.SQL, "_members AS MATERIALIZED") ||
+				strings.Contains(stmt.SQL, "catalog_owner_tags ot") {
+				t.Fatalf("expected statement-local deny tags and shared members: %s", stmt.SQL)
+			}
+		}
+		if counts != 1 {
+			t.Fatalf("executed %d exact library counts, want 1", counts)
 		}
 		keyFilter := filter
 		keyFilter.IncludeKeys = candidates

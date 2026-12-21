@@ -40,6 +40,8 @@ func (c *Catalog) browseTitleUnion(ctx context.Context, q core.BrowseQuery, filt
 	predicates := make([]string, 0, len(filters))
 	var args []any
 	var countScopes []titleUnionCountScope
+	var ratingScopes []titleUnionCountScope
+	ratingOrder := q.Sort == core.SortRating && !q.SortLastViewed && len(q.SecondarySorts) == 0 && len(q.SortTerms) == 0
 	types := make(map[core.MediaType]bool)
 	filterKeys := make([]string, 0, len(filters))
 	for _, f := range filters {
@@ -69,6 +71,9 @@ func (c *Catalog) browseTitleUnion(ctx context.Context, q core.BrowseQuery, filt
 		}
 		predicates = append(predicates, "("+where+")")
 		args = append(args, values...)
+		if ratingOrder {
+			ratingScopes = append(ratingScopes, titleUnionCountScope{f, where, values})
+		}
 		if f.Type != "" && !types[f.Type] {
 			if person != 0 {
 				// A tally scope has its own predicate outside the union.
@@ -107,6 +112,9 @@ func (c *Catalog) browseTitleUnion(ctx context.Context, q core.BrowseQuery, filt
 		}
 		if q.Sort == core.SortAdded && catalogueRank.SQL != "" {
 			plan.nativeRanks = c.catalogueAddedRanks(q, where, args, filters, now)
+		}
+		if len(ratingScopes) > 0 {
+			c.planTitleUnionRating(ctx, q, &plan, ratingScopes, filters, person, countIndex)
 		}
 		if q.NoTotal {
 			// These pages carry no exact total. Keep them out of the shared

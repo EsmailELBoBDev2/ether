@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,6 +27,8 @@ import (
 type continuousStore struct {
 	dir      string
 	token    string
+	runs     int64  // guarded by mu
+	run      string // the only upload path accepted now; guarded by mu
 	ln       net.Listener
 	srv      *http.Server
 	keep     int // segment files retained in memory per container
@@ -99,12 +102,51 @@ func newBudgetedContinuousStore(dir string, keep int, notify func(), cache *Live
 	return s, nil
 }
 
-// url is the base ffmpeg writes to; names below it are file names.
-func (s *continuousStore) url() string { return "http://" + s.ln.Addr().String() + "/" + s.token + "/" }
+// url is the base a new encoder run writes to; names below it are file names.
+// Every run gets its own, and only the newest one is accepted: a late upload
+// from a stopped run can never complete or replace the next run's media.
+func (s *continuousStore) url() string {
+	return "http://" + s.ln.Addr().String() + "/" + s.fence() + "/"
+}
+
+// fence refuses every further upload from the runs started so far.
+func (s *continuousStore) fence() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.runs++
+	s.run = s.token + "-" + strconv.FormatInt(s.runs, 10)
+	return s.run
+}
+
+// discardFrom forgets segments from seq on, which a stopped run left behind
+// unlisted.
+func (s *continuousStore) discardFrom(seq int64) {
+	s.mu.Lock()
+	var names []string
+	for name := range s.files {
+		if n, ok := storeSequence(name); ok && n >= seq {
+			names = append(names, name)
+		}
+	}
+	s.order = slices.DeleteFunc(s.order, func(name string) bool { return slices.Contains(names, name) })
+	s.mu.Unlock()
+	for _, name := range names {
+		s.remove(name)
+	}
+}
+
+func storeSequence(name string) (int64, bool) {
+	if !storeSegment(name) {
+		return 0, false
+	}
+	_, number, _ := strings.Cut(name, "-")
+	seq, err := strconv.ParseInt(strings.TrimSuffix(number, filepath.Ext(name)), 10, 64)
+	return seq, err == nil
+}
 
 func (s *continuousStore) serveHTTP(w http.ResponseWriter, r *http.Request) {
-	name, ok := strings.CutPrefix(r.URL.Path, "/"+s.token+"/")
-	if !ok || name == "" || strings.ContainsAny(name, "/\\") || name != filepath.Base(name) {
+	run, name, ok := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
+	if !ok || !strings.HasPrefix(run, s.token) || name == "" || strings.ContainsAny(name, "/\\") || name != filepath.Base(name) {
 		http.NotFound(w, r)
 		return
 	}
@@ -115,7 +157,10 @@ func (s *continuousStore) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "bad body", http.StatusBadRequest)
 			return
 		}
-		s.put(name, data)
+		if !s.putFrom(run, name, data) {
+			http.Error(w, "ended", http.StatusGone)
+			return
+		}
 		w.WriteHeader(http.StatusCreated)
 	case http.MethodDelete:
 		// ffmpeg's own window is not the DVR window; the index evicts.
@@ -145,9 +190,18 @@ func storeSegment(name string) bool {
 
 func (s *continuousStore) put(name string, data []byte) {
 	s.mu.Lock()
-	if s.closed {
+	run := s.run
+	s.mu.Unlock()
+	s.putFrom(run, name, data)
+}
+
+// putFrom stores one upload unless its run has been replaced. The check and
+// the store are one step.
+func (s *continuousStore) putFrom(run, name string, data []byte) bool {
+	s.mu.Lock()
+	if s.closed || run != s.run {
 		s.mu.Unlock()
-		return
+		return false
 	}
 	f := &storeFile{data: data, received: time.Now()}
 	old := s.files[name]
@@ -164,9 +218,7 @@ func (s *continuousStore) put(name string, data []byte) {
 		}
 		s.order = append(s.order, name)
 		if s.dvr != nil {
-			_, number, _ := strings.Cut(name, "-")
-			seq, err := strconv.ParseInt(strings.TrimSuffix(number, filepath.Ext(name)), 10, 64)
-			if err == nil {
+			if seq, ok := storeSequence(name); ok {
 				f.dvr = s.dvr.Save(seq, data)
 			}
 		} else if !s.budgeted {
@@ -189,6 +241,7 @@ func (s *continuousStore) put(name string, data []byte) {
 	if notify != nil {
 		notify()
 	}
+	return true
 }
 
 // trimLocked releases memory beyond the live window once a disk copy exists.

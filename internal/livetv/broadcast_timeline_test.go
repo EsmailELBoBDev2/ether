@@ -324,3 +324,93 @@ func TestBroadcastReplacedEncoderStartsADASHPeriod(t *testing.T) {
 		t.Fatalf("first init: %d %q", code, got)
 	}
 }
+
+// A rewind window spans encoder runs, but never grows past what the channel
+// offers, in the list or by asking for an old address.
+func TestBroadcastRewindIsOneMovingWindow(t *testing.T) {
+	h := newStagedChannel(t)
+	h.b.dvr, h.b.dvrLiveWindow = time.Hour, 30*time.Second
+	old, next := &stagedIndex{name: "old"}, &stagedIndex{name: "next"}
+	old.run(h.tag, 0, h.now, 1800, 1080) // exactly one hour
+	r := h.rendition("old", 1080, old)
+	ss := h.viewer("x", r, fmp4Caps)
+	count := func() int {
+		_, body := get(func(w http.ResponseWriter, r *http.Request) { h.s.serveBroadcastPlaylist(w, r, ss) })
+		return strings.Count(body, "#EXTINF")
+	}
+	if n := count(); n != 1800 {
+		t.Fatalf("one hour lists %d segments", n)
+	}
+	old.ended = true
+	h.b.dropRendition("old", r)
+	id := next.run(h.tag, 0, h.now.Add(time.Hour), 300, 720) // ten minutes
+	h.rendition("next", 720, next)
+	if n := count(); n != 1800 {
+		t.Fatalf("a 60 minute rewind lists %d minutes", n*2/60)
+	}
+	at := func(number int64) int {
+		code, _ := get(func(w http.ResponseWriter, r *http.Request) { h.s.serveBroadcastFMP4(w, r, ss, number) })
+		return code
+	}
+	// Segment 299 ended as the window opened; 30 s of fetch grace covers 285.
+	if at(299) != http.StatusOK || at(286) != http.StatusOK || at(284) != http.StatusNotFound || at(0) != http.StatusNotFound {
+		t.Fatalf("old addresses: 299=%d 286=%d 284=%d 0=%d", at(299), at(286), at(284), at(0))
+	}
+	// Media requests alone move the window on.
+	next.publish(h.tag, id, 300, h.now.Add(70*time.Minute), 300)
+	if at(1800+599) != http.StatusOK || at(299) != http.StatusNotFound {
+		t.Fatal("the window only moved with the playlist")
+	}
+}
+
+// A channel restarted on an earlier clock continues after what the viewer has.
+func TestBroadcastRestartBehindNeverGoesBack(t *testing.T) {
+	h := newStagedChannel(t)
+	old, next := &stagedIndex{name: "old"}, &stagedIndex{name: "next"}
+	old.run(h.tag, 0, h.now, 3, 1080)
+	r := h.rendition("main", 1080, old)
+	ss := h.viewer("x", r, fmp4Caps)
+	edge := func() (first, last float64) {
+		t.Helper()
+		w, err := h.s.LiveWindow(t.Context(), "x")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return w.Anchor.WindowStartSeconds, w.LiveEdgeSeconds
+	}
+	h.s.mu.Lock()
+	h.s.sessions["x"] = ss
+	h.s.mu.Unlock()
+	defer func() { h.s.mu.Lock(); delete(h.s.sessions, "x"); h.s.mu.Unlock() }()
+	_, before := edge()
+	old.ended = true
+	h.b.dropRendition("main", r)
+	id := next.run(h.tag, 0, h.now.Add(-12*time.Second), 3, 720) // T-12 to T-6
+	ss.broadcast.attached = h.rendition("main", 720, next)
+	_, body := get(func(w http.ResponseWriter, r *http.Request) { h.s.serveBroadcastPlaylist(w, r, ss) })
+	var last time.Time
+	for line := range strings.Lines(body) {
+		if at, ok := strings.CutPrefix(strings.TrimSpace(line), "#EXT-X-PROGRAM-DATE-TIME:"); ok {
+			now, err := time.Parse(time.RFC3339Nano, at)
+			if err != nil || !now.After(last) {
+				t.Fatalf("time went back to %s:\n%s", at, body)
+			}
+			last = now
+		}
+	}
+	first, after := edge()
+	if after != before+2 || first < 0 {
+		t.Fatalf("live edge %v after %v, window start %v", after, before, first)
+	}
+	next.publish(h.tag, id, 3, h.now.Add(-6*time.Second), 1)
+	w := httptest.NewRecorder()
+	if err := h.s.serveBroadcastDASH(w, httptest.NewRequest(http.MethodGet, "/x.mpd", nil), ss); err != nil {
+		t.Fatal(err)
+	}
+	// The new run was joined at its own 4 s, which plays at the viewer's 6 s.
+	for _, want := range []string{`start="PT6.000000000S"`, `presentationTimeOffset="4000000000"`, `<S t="4000000000" d="2000000000"/><S t="6000000000" d="2000000000"/>`} {
+		if !strings.Contains(w.Body.String(), want) {
+			t.Fatalf("missing %s:\n%s", want, w.Body.String())
+		}
+	}
+}

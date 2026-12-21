@@ -307,7 +307,7 @@ func (s *Service) broadcastWindow(ctx context.Context, ss *session, r *http.Requ
 			}
 		}
 	}
-	ss.followOutput(index)
+	s.followOutput(ss, index)
 	end, _, ok := ss.delivery.end()
 	if !ok {
 		if hls {
@@ -315,16 +315,12 @@ func (s *Service) broadcastWindow(ctx context.Context, ss *session, r *http.Requ
 		}
 		return nil, nil, core.ErrNotAvailable
 	}
-	from := s.broadcastWindowStart(lease, end)
-	keep := from
-	if rewind := s.broadcastTimeshift(lease); rewind > 0 {
-		keep = end.Add(-rewind)
-	}
+	from := s.deliveryStart(lease, end)
 	if rawOffset != "" {
 		end = end.Add(-offset)
 		from = end.Add(-s.latencyPolicy().PlaylistWindow())
 	}
-	segments, err := s.deliveryWindow(ctx, ss, from, end, keep)
+	segments, err := s.deliveryWindow(ctx, ss, from, end)
 	if err != nil {
 		return nil, nil, err
 	}

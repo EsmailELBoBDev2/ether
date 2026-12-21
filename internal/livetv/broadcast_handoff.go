@@ -204,7 +204,8 @@ func (f *steadyFeed) Playlist(ctx context.Context) ([]byte, error) {
 		return nil, core.ErrNotAvailable
 	}
 	from := end.Add(-f.s.latencyPolicy().PlaylistWindow())
-	segments := f.media.window(from, end, from)
+	f.media.keepFrom(from)
+	segments := f.media.window(from, end)
 	if len(segments) == 0 {
 		return nil, core.ErrNotAvailable
 	}

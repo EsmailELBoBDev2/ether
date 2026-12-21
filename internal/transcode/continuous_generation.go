@@ -60,13 +60,23 @@ var _ GenerationIndex = (*continuousSegmentIndex)(nil)
 // run has ended or publishes only segments before firstSeq.
 func (s *continuousSegmentIndex) beginGeneration(firstSeq int64) {
 	if s.enc != nil && s.enc.store != nil {
-		// Every run writes the same init name. Take the previous run's first,
-		// so the next file found there can only be the new run's.
+		// Every run writes the same names. Take the previous run's init first,
+		// then drop whatever it left unlisted: a segment exists only as one
+		// run's complete pair under that run's init.
 		s.refresh()
 		s.enc.store.remove(InitSegmentName)
+		s.enc.store.discardFrom(max(firstSeq, s.nextSeq()))
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// The pictures the stopped run took for these segments are gone, and so is
+	// what they were rated. The new run records its own.
+	for seq := range s.policyTags {
+		if seq >= firstSeq {
+			delete(s.policyTags, seq)
+		}
+	}
+	s.policySeq = firstSeq
 	next := newContinuousGeneration(firstSeq)
 	if n := len(s.generations); n > 0 {
 		if s.generations[n-1].firstSeq >= s.next {

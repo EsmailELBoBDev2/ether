@@ -23,7 +23,8 @@ import (
 var _ ContinuousRunner = (*Manager)(nil)
 
 type continuousEncoder struct {
-	speed atomic.Uint64
+	speed   atomic.Uint64
+	skipped int64 // input ticks lost to restarts; scheduler only
 	*continuousProcess
 	closeOnce     sync.Once
 	mu            sync.Mutex
@@ -118,7 +119,9 @@ func (e *continuousEncoder) recoverFromEncoderFailure(child **continuousChild, t
 	}
 	e.m.log.Warn("continuous encoder exited; retrying", "session", e.req.SessionID, "tick", tick, "err", err)
 	old.retire()
-	// Include every fully published pair before choosing the replacement sequence.
+	// Nothing the old run still has in flight may arrive after this. Include
+	// every fully published pair before choosing the replacement sequence.
+	e.store.fence()
 	e.index.refresh()
 
 	resumeSeq := e.index.nextSeq()
@@ -132,6 +135,9 @@ func (e *continuousEncoder) recoverFromEncoderFailure(child **continuousChild, t
 	e.setChild(replacement)
 	e.index.setBandwidth(e.ordinaryBandwidthBps())
 	*child = replacement
+	// The pictures the old run held are lost, so the segments resume that much
+	// later on the input's clock. Cuts and policy follow the media.
+	e.skipped = tick - tsOffsetTick
 	return nil
 }
 
@@ -319,11 +325,18 @@ func (m *Manager) StartEncoder(ctx context.Context, r EncoderRequest) (Continuou
 				}
 			}
 
-			absTick := baseStart + tick
-			if tick > 0 && absTick >= steady && (absTick-steady)%g == 0 && enc.wantBoundarySwap(child) {
+			mediaTick := tick - enc.skipped
+			absTick := baseStart + mediaTick
+			if mediaTick > 0 && absTick >= steady && (absTick-steady)%g == 0 {
 				seq := int64(len(startup)) + (absTick-steady)/g
-				child.drainInputsAndWait(enc, seq)
-				next, swapErr := enc.startGeneration(seq, tick, tick)
+				var next *continuousChild
+				var swapErr error
+				if enc.wantBoundarySwap(child) {
+					child.drainInputsAndWait(enc, seq)
+					next, swapErr = enc.startGeneration(seq, tick, mediaTick)
+				} else {
+					next = child
+				}
 				if swapErr != nil {
 					child = nil
 					enc.fail(swapErr)
@@ -333,6 +346,8 @@ func (m *Manager) StartEncoder(ctx context.Context, r EncoderRequest) (Continuou
 			}
 
 			for {
+				// Again after a restart: the replacement takes this picture.
+				enc.index.recordPolicy(tick-enc.skipped, f.PolicyTags)
 				localTick := tick - child.startTick
 				vch, ach := child.video, child.audio
 				// Ten input pictures/s under pressure; fps repeats after scale/format.
@@ -577,7 +592,6 @@ func (e *continuousEncoder) write(ctx context.Context, f RawFrame, copyFrame boo
 	} else {
 		f = f.RetainVideo()
 	}
-	e.index.recordPolicy(e.tick, f.PolicyTags)
 	select {
 	case <-ctx.Done():
 		f.ReleaseVideo()

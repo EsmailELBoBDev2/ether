@@ -551,15 +551,17 @@ func continuousWindow(window, duration time.Duration) int {
 	return max(1, int((window+duration-1)/duration))
 }
 
-// recordPolicy follows the encoder tick clock, including short startup GOPs.
+// recordPolicy follows the clock of the media being encoded, including short
+// startup GOPs: tick counts the pictures the segments are really made of.
 // Tags are accumulated before media can publish and released with DVR eviction.
 func (s *continuousSegmentIndex) recordPolicy(tick int64, tags []any) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	baseStart, _ := continuousSegmentFrames(s.enc.req.Source, s.enc.req.SegmentDuration, s.enc.req.LiveSource, s.startSeq)
 	start, frames := continuousSegmentFrames(s.enc.req.Source, s.enc.req.SegmentDuration, s.enc.req.LiveSource, s.policySeq)
-	if tick >= (start-baseStart)+frames {
+	for tick >= (start-baseStart)+frames {
 		s.policySeq++
+		start, frames = continuousSegmentFrames(s.enc.req.Source, s.enc.req.SegmentDuration, s.enc.req.LiveSource, s.policySeq)
 	}
 	if s.policyTags == nil {
 		s.policyTags = make(map[int64][]any)

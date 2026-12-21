@@ -39,13 +39,12 @@ func (s *Service) LiveWindow(ctx context.Context, id string) (frontend.LiveWindo
 	if err != nil {
 		return frontend.LiveWindow{}, err
 	}
-	ss.followOutput(index)
+	s.followOutput(ss, index)
 	end, _, ok := ss.delivery.end()
 	if !ok {
 		return frontend.LiveWindow{}, core.ErrNotAvailable
 	}
-	from := s.broadcastWindowStart(lease, end)
-	return ss.deliveryLiveWindow(ctx, lease, ss.delivery.window(from, end, time.Time{}))
+	return ss.deliveryLiveWindow(ctx, lease, ss.delivery.window(s.deliveryStart(lease, end), end))
 }
 
 // deliveryLiveWindow measures the viewer's own window. Its seconds count from

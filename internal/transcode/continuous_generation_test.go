@@ -6,8 +6,13 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/mediaproc"
 )
 
 // A replaced encoder's media keeps its own init section, stays unlisted until
@@ -102,5 +107,151 @@ func TestContinuousGenerationsKeepTheirInitAndOutliveTheEncoder(t *testing.T) {
 	}
 	if _, ok := index.Retain(); ok {
 		t.Fatal("removed media was retained again")
+	}
+}
+
+// Whichever half of a segment a stopped run finished, and whatever it uploads
+// afterwards, a listed segment is one run's pair with that run's tags.
+func TestContinuousRunsNeverShareASegment(t *testing.T) {
+	for _, first := range []string{"ts", "m4s"} {
+		t.Run(first+" first", func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			e := &continuousEncoder{continuousProcess: &continuousProcess{ctx: ctx}, dir: t.TempDir(), req: EncoderRequest{Source: RawFormat{Width: 320, Height: 180, FPSNum: 30, FPSDen: 1}, SegmentDuration: 2 * time.Second}}
+			index := newContinuousSegmentIndex(e)
+			e.index = index
+			store, err := newContinuousStore(e.dir, 8, index.kick)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer store.close()
+			e.store = store
+			index.setStart(time.Unix(1000, 0))
+			upload := func(base, name, body string) int {
+				req, _ := http.NewRequest(http.MethodPut, base+name, strings.NewReader(body))
+				res, err := http.DefaultClient.Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				res.Body.Close()
+				return res.StatusCode
+			}
+			halves := []string{index.ts(0), index.mp4(0)}
+			if first == "m4s" {
+				slices.Reverse(halves)
+			}
+			old := store.url()
+			index.beginGeneration(0)
+			index.recordPolicy(0, []any{"withdrawn"})
+			upload(old, InitSegmentName, string(testInit("vide", 90000, 0, avc1Entry(1920, 1080, 0x64, 0, 0x28))))
+			upload(old, halves[0], "old")
+
+			next := store.url()
+			index.beginGeneration(0)
+			index.recordPolicy(0, []any{"current"})
+			if upload(old, halves[1], "old") != http.StatusGone || upload(old, InitSegmentName, "old") != http.StatusGone {
+				t.Fatal("a stopped run could still upload")
+			}
+			upload(next, InitSegmentName, string(testInit("vide", 90000, 0, avc1Entry(1280, 720, 0x64, 0, 0x28))))
+			upload(next, halves[1], "new")
+			index.refresh()
+			if listed := index.Since(-1, 9); len(listed) != 0 {
+				t.Fatalf("half of each run was listed as one segment: %+v", listed)
+			}
+			upload(next, halves[0], "new")
+			index.refresh()
+			listed := index.Since(-1, 9)
+			if len(listed) != 1 || !slices.Equal(listed[0].PolicyTags, []any{"current"}) {
+				t.Fatalf("listed: %+v", listed)
+			}
+			for _, serve := range []func(http.ResponseWriter, *http.Request, int64){index.ServeTS, index.ServeFMP4} {
+				w := httptest.NewRecorder()
+				serve(w, httptest.NewRequest(http.MethodGet, "/", nil), 0)
+				if w.Body.String() != "new" {
+					t.Fatalf("served %q", w.Body.String())
+				}
+			}
+		})
+	}
+}
+
+// An encoder that dies inside a segment resumes it with later pictures. Each
+// segment must carry the rating of every picture it really contains.
+func TestContinuousRestartTagsThePicturesItEncodes(t *testing.T) {
+	e := newRealEnv(t, WithoutHWDetection())
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+	defer cancel()
+	format := RawFormat{Width: 320, Height: 180, FPSNum: 30, FPSDen: 1, SampleRate: 48000, Channels: 2, PixelFormat: "yuv420p"}
+	encoder, err := e.m.StartEncoder(ctx, EncoderRequest{Source: format, SegmentDuration: time.Second, DVRWindow: time.Minute, Decision: core.Decision{VideoCodec: "h264", AudioCodec: "aac", BitrateKbps: 500}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer encoder.Close()
+	enc := encoder.(*continuousEncoder)
+	enc.currentChild().hardware = true // only a graphics encoder is replaced
+	const change = 120                 // a segment boundary until the restart shifts the cuts
+	picture := func(luma byte) []byte {
+		b := make([]byte, format.Width*format.Height*3/2)
+		for i := range b {
+			b[i] = 128
+			if i < format.Width*format.Height {
+				b[i] = luma
+			}
+		}
+		return b
+	}
+	dark, bright := picture(40), picture(200)
+	origin := time.Unix(1000, 0)
+	for tick := range 300 {
+		f := RawFrame{Video: dark, PCM: make([]byte, 6400), PolicyTags: []any{"dark"}, OutputTime: origin.Add(format.FrameTime(int64(tick)))}
+		if tick >= change {
+			f.Video, f.PolicyTags = bright, []any{"bright"}
+		}
+		if tick == 80 {
+			// Inside a segment, with the opening ones already listed.
+			if _, err := enc.index.Wait(ctx, 1); err != nil {
+				t.Fatal(err)
+			}
+			enc.currentChild().forceClose()
+		}
+		if err := encoder.Write(ctx, f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for last := int64(-1); last < 7; {
+		segment, err := enc.index.Wait(ctx, last)
+		if err != nil {
+			t.Fatal(err)
+		}
+		last = segment.Seq
+	}
+	mixed := false
+	for _, segment := range enc.index.Since(-1, 100) {
+		body, _ := enc.store.read(enc.index.ts(segment.Seq))
+		path := filepath.Join(t.TempDir(), "segment.ts")
+		if err := os.WriteFile(path, body, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := mediaproc.CommandContext(ctx, time.Minute, e.ffmpeg, "-v", "error", "-i", path, "-an", "-pix_fmt", "gray", "-f", "rawvideo", "-").Output()
+		if err != nil || len(raw) == 0 {
+			t.Fatalf("segment %d: %v", segment.Seq, err)
+		}
+		want := map[any]bool{}
+		for at := format.Width * format.Height / 2; at < len(raw); at += format.Width * format.Height {
+			if raw[at] < 120 {
+				want["dark"] = true
+			} else {
+				want["bright"] = true
+			}
+		}
+		for tag := range want {
+			if !slices.Contains(segment.PolicyTags, tag) {
+				t.Errorf("segment %d shows %v pictures but is tagged %v", segment.Seq, tag, segment.PolicyTags)
+			}
+		}
+		mixed = mixed || len(want) == 2
+	}
+	if !mixed {
+		t.Fatal("the restart did not shift the media; the test proves nothing")
 	}
 }

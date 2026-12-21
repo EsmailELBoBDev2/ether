@@ -1398,6 +1398,49 @@ func Applied(ctx context.Context, db *sql.DB, component string, version int) (bo
 	return true, nil
 }
 
+// AllApplied checks a small group of components at the same version in one
+// statement. Like Applied, it remembers only committed receipts. A missing
+// receipt or a read error can be retried as soon as the caller reads again.
+func AllApplied(ctx context.Context, db *sql.DB, version int, components ...string) (bool, error) {
+	ref := weak.Make(db)
+	var pending map[string]bool
+	args := []any{version}
+	for _, component := range components {
+		if _, ok := appliedCache.Load(appliedKey{ref, component, version}); ok || pending[component] {
+			continue
+		}
+		if pending == nil {
+			pending = make(map[string]bool, len(components))
+		}
+		pending[component] = true
+		args = append(args, component)
+	}
+	if len(pending) == 0 {
+		return true, nil
+	}
+	rows, err := db.QueryContext(ctx, `SELECT component FROM schema_migrations WHERE version=? AND component IN (`+
+		Placeholders(len(pending))+`)`, args...)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	confirmed := make([]string, 0, len(pending))
+	for rows.Next() {
+		var component string
+		if err := rows.Scan(&component); err != nil {
+			return false, err
+		}
+		confirmed = append(confirmed, component)
+	}
+	if err := rows.Err(); err != nil {
+		return false, err
+	}
+	for _, component := range confirmed {
+		appliedCache.Store(appliedKey{ref, component, version}, struct{}{})
+	}
+	return len(confirmed) == len(pending), nil
+}
+
 var missingIndexError = regexp.MustCompile(`no such index: "?([A-Za-z_][A-Za-z_0-9]*)`)
 
 // withoutPendingHint removes an INDEXED BY that names an index the running

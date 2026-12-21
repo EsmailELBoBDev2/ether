@@ -8,8 +8,35 @@ import (
 	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/networkindex"
 	"github.com/braedonsaunders/ether/internal/store"
 )
+
+func TestHomeNetworkReadinessBatchesReceipts(t *testing.T) {
+	ctx := t.Context()
+	db := store.OpenTest(t)
+	const component = "network_index_links_collections_backfill"
+	if _, err := db.ExecContext(ctx, `UPDATE schema_migrations SET version=2 WHERE component=? AND version=1`, component); err != nil {
+		t.Fatal(err)
+	}
+	check := func(wantReady bool, wantReads int64) {
+		t.Helper()
+		read, stats := store.WithQueryStats(ctx)
+		if ready := networkindex.Ready(read, db); ready != wantReady {
+			t.Fatalf("network ready=%t, want %t", ready, wantReady)
+		}
+		if got := stats.Reads(); got != wantReads {
+			t.Fatalf("network receipt reads = %d, want %d", got, wantReads)
+		}
+	}
+	check(false, 1)
+	check(false, 1)
+	if _, err := db.ExecContext(ctx, `INSERT INTO schema_migrations(component,version) VALUES(?,1)`, component); err != nil {
+		t.Fatal(err)
+	}
+	check(true, 1)
+	check(true, 0)
+}
 
 func TestNetworkRuleFacetsFollowSavedRulesAndTitleChanges(t *testing.T) {
 	ctx := t.Context()

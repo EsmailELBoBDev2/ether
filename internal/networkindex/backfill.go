@@ -45,12 +45,8 @@ func Ready(ctx context.Context, db *sql.DB) bool {
 	backfills.Lock()
 	components := append([]string(nil), backfills.components...)
 	backfills.Unlock()
-	for _, component := range components {
-		if ready, err := store.Applied(ctx, db, component, 1); err != nil || !ready {
-			return false
-		}
-	}
-	return true
+	ready, err := store.AllApplied(ctx, db, 1, components...)
+	return err == nil && ready
 }
 
 // memberChunk inserts the member rows of the next range of catalogue keys.

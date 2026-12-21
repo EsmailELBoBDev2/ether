@@ -3,6 +3,9 @@ package catalog
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
+	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -11,7 +14,12 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
-const tallyOnlyBudget = 2048
+const (
+	tallyOnlyBudget    = 2048
+	jumpDeltaComponent = "catalog_jump_delta"
+	jumpDeltaPending   = `"pending"`
+	jumpDeltaRestored  = `"restored"`
+)
 
 // Keep every bucket for each jump type, including empty ones. Reading the
 // SQLite summary costs the same whether one title or a batch changed. Keep
@@ -22,29 +30,100 @@ WITH RECURSIVE letters(code) AS (SELECT 65 UNION ALL SELECT code+1 FROM letters 
 buckets(value) AS (SELECT '#' UNION ALL SELECT char(code) FROM letters UNION ALL SELECT '~'),
 types(type) AS (VALUES ('movie'),('show'),('` + tallyUnairedType + `'))
 INSERT INTO catalog_jump_delta(type,value,pending,d)
- SELECT type,value,0,0 FROM types CROSS JOIN buckets;
-INSERT INTO catalog_jump_delta(type,value,pending,d)
- SELECT type,value,COUNT(*),SUM(d) FROM catalog_facet_tally_delta WHERE facet='first'
- AND type IN ('movie','show','` + tallyUnairedType + `') GROUP BY type,value
- ON CONFLICT(type,value) DO UPDATE SET pending=excluded.pending,d=excluded.d;`
+ SELECT type,value,0,0 FROM types CROSS JOIN buckets;`
 
-func init() {
-	const component = "catalog_jump_delta"
-	store.RegisterAfterVersion(component, 1, "catalog", 50)
-	store.Register(component, 1, `
+func addJumpDeltaBuckets(source string) string {
+	return `INSERT INTO catalog_jump_delta(type,value,pending,d)
+ SELECT type,value,COUNT(*),SUM(d) FROM ` + source + ` WHERE facet='first'
+ AND type IN ('movie','show','` + tallyUnairedType + `') GROUP BY type,value
+ ON CONFLICT(type,value) DO UPDATE SET pending=catalog_jump_delta.pending+excluded.pending,d=catalog_jump_delta.d+excluded.d;`
+}
+
+const jumpDeltaSchema = `
 CREATE TABLE catalog_jump_delta (
  type TEXT NOT NULL, value TEXT NOT NULL, pending INTEGER NOT NULL, d INTEGER NOT NULL,
  PRIMARY KEY(type,value)
 ) WITHOUT ROWID;
-`+seedJumpDeltaBuckets+`
-CREATE TRIGGER catalog_jump_delta_insert AFTER INSERT ON catalog_facet_tally_delta
- WHEN NEW.facet='first' BEGIN
+` + seedJumpDeltaBuckets
+
+const jumpDeltaMigrationKey = `component='` + jumpDeltaComponent + `' AND version=1`
+
+func jumpDeltaTriggers(backfilling bool) string {
+	// The cursor holds the inclusive interval that still needs to be counted.
+	// Writes there will be reflected when the backfill reaches them. The
+	// ID test also handles SQLite reusing an ID after its previous row is gone.
+	guard := func(row string) string {
+		if !backfilling {
+			return ""
+		}
+		return ` AND NOT EXISTS(SELECT 1 FROM schema_migration_progress WHERE ` + jumpDeltaMigrationKey + `
+ AND (cursor='` + jumpDeltaPending + `' OR ` + row + `.id BETWEEN json_extract(cursor,'$[0]') AND json_extract(cursor,'$[1]')))`
+	}
+	return `CREATE TRIGGER catalog_jump_delta_insert AFTER INSERT ON catalog_facet_tally_delta
+ WHEN NEW.facet='first'` + guard("NEW") + ` BEGIN
  UPDATE catalog_jump_delta SET pending=pending+1,d=d+NEW.d WHERE type=NEW.type AND value=NEW.value;
 END;
 CREATE TRIGGER catalog_jump_delta_delete AFTER DELETE ON catalog_facet_tally_delta
- WHEN OLD.facet='first' BEGIN
+ WHEN OLD.facet='first'` + guard("OLD") + ` BEGIN
  UPDATE catalog_jump_delta SET pending=pending-1,d=d-OLD.d WHERE type=OLD.type AND value=OLD.value;
-END;`)
+END;`
+}
+
+func migrateJumpDeltaChunk(ctx context.Context, tx *sql.Tx, cursor string) (string, bool, error) {
+	if cursor == "" {
+		// Only install the schema and fixed buckets before listening.
+		_, err := tx.ExecContext(ctx, jumpDeltaSchema+jumpDeltaTriggers(true))
+		return jumpDeltaPending, false, err
+	}
+	finish := func() (string, bool, error) {
+		_, err := tx.ExecContext(ctx, `DROP TRIGGER catalog_jump_delta_insert;
+ DROP TRIGGER catalog_jump_delta_delete;`+jumpDeltaTriggers(false))
+		return "", true, err
+	}
+	if cursor == jumpDeltaRestored {
+		return finish()
+	}
+	var remaining [2]int64
+	if cursor == jumpDeltaPending {
+		// Freeze the upper ID so appends cannot keep the backfill running.
+		var last sql.NullInt64
+		if err := tx.QueryRowContext(ctx, `SELECT MAX(id) FROM catalog_facet_tally_delta`).Scan(&last); err != nil {
+			return "", false, err
+		}
+		if !last.Valid {
+			return finish()
+		}
+		remaining = [2]int64{math.MinInt64, last.Int64}
+	} else if err := json.Unmarshal([]byte(cursor), &remaining); err != nil {
+		return "", false, err
+	}
+	var last sql.NullInt64
+	// Page by the primary key before filtering by facet, bounding reads even
+	// if these IDs contain very few first-letter deltas.
+	if err := tx.QueryRowContext(ctx, `SELECT MAX(id) FROM (
+ SELECT id FROM catalog_facet_tally_delta WHERE id BETWEEN ? AND ? ORDER BY id LIMIT ?)`,
+		remaining[0], remaining[1], store.ChunkRows(ctx, 512)).Scan(&last); err != nil {
+		return "", false, err
+	}
+	if !last.Valid {
+		return finish()
+	}
+	if _, err := tx.ExecContext(ctx, addJumpDeltaBuckets(`(
+ SELECT type,facet,value,d FROM catalog_facet_tally_delta NOT INDEXED WHERE id BETWEEN ? AND ?)`),
+		remaining[0], last.Int64); err != nil {
+		return "", false, err
+	}
+	if last.Int64 == remaining[1] {
+		return finish()
+	}
+	return fmt.Sprintf("[%d,%d]", last.Int64+1, remaining[1]), false, nil
+}
+
+func init() {
+	const component = jumpDeltaComponent
+	store.RegisterAfterVersion(component, 1, "catalog", 50)
+	store.Register(component, 1, jumpDeltaSchema+jumpDeltaTriggers(true))
+	store.RegisterSQLiteChunks(component, 1, migrateJumpDeltaChunk)
 	// Keep PostgreSQL's background fold and bounded delta read. The
 	// SQLite summary relies on serialized writers to update shared buckets.
 	store.RegisterDialect(component, 1, store.Postgres, "")
@@ -58,7 +137,11 @@ END;`)
 			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?)`, component).Scan(&exists); err != nil || !exists {
 				return err
 			}
-			_, err := tx.ExecContext(ctx, `DELETE FROM catalog_jump_delta;`+seedJumpDeltaBuckets)
+			// Restore rebuilds from the final raw deltas. If it ran during
+			// the backfill, its next turn only needs to switch the triggers.
+			_, err := tx.ExecContext(ctx, `DELETE FROM catalog_jump_delta;`+seedJumpDeltaBuckets+
+				addJumpDeltaBuckets("catalog_facet_tally_delta")+`
+ UPDATE schema_migration_progress SET cursor='`+jumpDeltaRestored+`' WHERE `+jumpDeltaMigrationKey)
 			return err
 		}, nil
 	}, component)
@@ -168,28 +251,39 @@ func (c *Catalog) jumpTallyCTEs(shape tallyShape, where string, whereArgs []any)
 	if shape.unaired {
 		types = append(slices.Clone(types), tallyUnairedType)
 	}
-	postgres := store.DialectOf(c.db) == store.Postgres
-	deltaCount := `COALESCE(SUM(pending),0)`
-	if postgres {
-		deltaCount = `COUNT(*)`
+	sqlite := store.DialectOf(c.db) == store.SQLite
+	var summaryReady, rawPending string
+	deltaCount := `COUNT(*)`
+	deltaSource := "catalog_facet_tally_delta"
+	rawLimit := "?"
+	if sqlite {
+		// One read snapshot chooses the source. The raw branch's LIMIT 0
+		// keeps its row work out of reads once the summary is ready.
+		summaryReady = `jump_summary_ready AS MATERIALIZED (
+ SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE ` + jumpDeltaMigrationKey + `) AS ready
+ ), `
+		rawLimit = `CASE WHEN (SELECT ready FROM jump_summary_ready) THEN 0 ELSE ? END`
+		rawPending = `,1 AS pending`
+		deltaCount = `COALESCE(SUM(pending),0)`
+		deltaSource += ` INDEXED BY catalog_facet_tally_delta_dims`
 	}
 	for _, typ := range types {
 		d := "d"
 		if typ == tallyUnairedType {
 			d = "-d"
 		}
-		if postgres {
-			deltas = append(deltas, `SELECT value,`+d+` AS d FROM (
- SELECT value,d FROM catalog_facet_tally_delta`+c.indexedBy("catalog_facet_tally_delta_dims")+`
- WHERE type=? AND facet='first' ORDER BY value,rating_rank LIMIT ?) jump_type_delta`)
-			args = append(args, typ, tallyOnlyBudget+1)
-		} else {
-			deltas = append(deltas, `SELECT value,`+d+` AS d,pending FROM catalog_jump_delta WHERE type=?`)
+		if sqlite {
+			deltas = append(deltas, `SELECT value,`+d+` AS d,pending FROM catalog_jump_delta
+ WHERE type=? AND (SELECT ready FROM jump_summary_ready)`)
 			args = append(args, typ)
 		}
+		deltas = append(deltas, `SELECT value,`+d+` AS d`+rawPending+` FROM (
+ SELECT value,d FROM `+deltaSource+`
+ WHERE type=? AND facet='first' ORDER BY value,rating_rank LIMIT `+rawLimit+`) jump_type_delta`)
+		args = append(args, typ, tallyOnlyBudget+1)
 	}
 	bucket := jumpBucketSQL("t.")
-	query := `jump_delta AS MATERIALIZED (
+	query := summaryReady + `jump_delta AS MATERIALIZED (
  ` + strings.Join(deltas, ` UNION ALL `) + `
  ), jump_exact AS MATERIALIZED (
  SELECT ready AND (SELECT ` + deltaCount + ` FROM jump_delta)<=? AS exact FROM jump_ready

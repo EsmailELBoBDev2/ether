@@ -40,6 +40,11 @@ type continuousStore struct {
 	closed  bool
 	done    chan struct{}
 	dropped int // DVR writes skipped because the disk fell behind
+	// Readers may finish what an ended encoder published: its files go when
+	// the store is closed and nothing retains it.
+	retainers int
+	destroyed bool
+	onDestroy func()
 	// writeFile persists DVR history (os.WriteFile; tests stall it).
 	writeFile func(string, []byte, os.FileMode) error
 }
@@ -252,7 +257,7 @@ func (s *continuousStore) retained(name string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	f := s.files[name]
-	return !s.closed && f != nil && (len(f.data) > 0 ||
+	return !s.destroyed && f != nil && (len(f.data) > 0 ||
 		(f.data == nil && (f.dvr.Ready() || !s.budgeted && f.onDisk)))
 }
 
@@ -338,11 +343,51 @@ func (s *continuousStore) close() {
 	s.closed = true
 	s.mu.Unlock()
 	_ = s.srv.Close()
-	if s.dvr != nil {
-		s.dvr.Close()
-	}
 	if !s.budgeted {
 		close(s.queue)
 		<-s.done
+	}
+	s.mu.Lock()
+	destroy := s.retainers == 0 && !s.destroyed
+	s.destroyed = s.destroyed || destroy
+	s.mu.Unlock()
+	if destroy {
+		s.destroy()
+	}
+}
+
+// retain keeps published files readable after close until release is called.
+// It reports false once they are gone.
+func (s *continuousStore) retain() (release func(), ok bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.destroyed {
+		return nil, false
+	}
+	s.retainers++
+	return sync.OnceFunc(func() {
+		s.mu.Lock()
+		s.retainers--
+		destroy := s.closed && s.retainers == 0 && !s.destroyed
+		s.destroyed = s.destroyed || destroy
+		s.mu.Unlock()
+		if destroy {
+			// Removal waits for disk writers; never make a viewer wait for it.
+			go s.destroy()
+		}
+	}), true
+}
+
+func (s *continuousStore) destroy() {
+	if s.dvr != nil {
+		s.dvr.Close()
+	}
+	s.mu.Lock()
+	clear(s.files)
+	s.order = nil
+	done := s.onDestroy
+	s.mu.Unlock()
+	if done != nil {
+		done()
 	}
 }

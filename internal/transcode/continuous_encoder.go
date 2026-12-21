@@ -62,6 +62,9 @@ func (e *continuousEncoder) SetSlotGroup(multiviewGroup string) {
 }
 
 func (e *continuousEncoder) setChild(c *continuousChild) {
+	if c != nil && e.index != nil {
+		e.index.beginGeneration(c.startSeq)
+	}
 	e.mu.Lock()
 	e.child = c
 	if c != nil && c.proc != nil && e.continuousProcess != nil {
@@ -224,12 +227,13 @@ func (m *Manager) StartEncoder(ctx context.Context, r EncoderRequest) (Continuou
 	if e != nil {
 		return nil, e
 	}
+	enc.store.onDestroy = func() { _ = removeAllRetry(dir) }
 
 	cleanup := sync.OnceFunc(func() {
 		release()
 		enc.stream.close()
+		enc.index.refresh()
 		enc.store.close()
-		_ = removeAllRetry(dir)
 	})
 
 	go enc.index.watch()

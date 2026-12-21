@@ -110,6 +110,7 @@ type continuousSegmentIndex struct {
 	policyTags               map[int64][]any
 	enc                      *continuousEncoder
 	mu                       sync.Mutex
+	generations              []continuousGeneration // oldest first; one per encoder run with listed media
 	segments                 []Segment
 	startSeq                 int64
 	next                     int64
@@ -174,7 +175,7 @@ func newContinuousSegmentIndex(e *continuousEncoder) *continuousSegmentIndex {
 		bandwidth = videoBitrate(core.MediaInfo{}, d) + max(d.AudioBitrateKbps, 128)
 	}
 	startSeq := max(e.req.StartSeq, 0)
-	return &continuousSegmentIndex{enc: e, startSeq: startSeq, next: startSeq, policySeq: startSeq, duration: time.Second * time.Duration(g*f.FPSDen) / time.Duration(f.FPSNum), changed: make(chan struct{}), kicks: make(chan struct{}, 1), width: w, height: h, bandwidth: bandwidth * 1000}
+	return &continuousSegmentIndex{generations: []continuousGeneration{newContinuousGeneration(startSeq)}, enc: e, startSeq: startSeq, next: startSeq, policySeq: startSeq, duration: time.Second * time.Duration(g*f.FPSDen) / time.Duration(f.FPSNum), changed: make(chan struct{}), kicks: make(chan struct{}, 1), width: w, height: h, bandwidth: bandwidth * 1000}
 }
 
 // kick refreshes the index as soon as the store receives a file.
@@ -235,7 +236,8 @@ func (s *continuousSegmentIndex) refresh() {
 				}
 			}
 			s.codecs = strings.Join(codecs, ",")
-			s.initRaw = append(s.initRaw[:0], b...)
+			s.initRaw = bytes.Clone(b)
+			s.noteInitLocked()
 		}
 	}
 	// A machine suspend can outlast the live window. Recover the retained
@@ -270,6 +272,10 @@ func (s *continuousSegmentIndex) refresh() {
 		if !ok {
 			break
 		}
+		generation, ready := s.publishingGenerationLocked()
+		if !ready {
+			break
+		}
 		// Only the muxers' shared finished prefix is visible, so a viewer can
 		// change delivery format at any boundary.
 		segment := s.segment(s.next)
@@ -279,6 +285,7 @@ func (s *continuousSegmentIndex) refresh() {
 		}
 		s.noteLagLocked(segment, received)
 		segment.PolicyTags = s.policyTags[s.next]
+		segment.Generation = generation
 		delete(s.policyTags, s.next)
 		s.segments = append(s.segments, segment)
 		s.notePublishedLocked(s.enc.store.size(s.ts(s.next)), segment.Duration)
@@ -314,6 +321,9 @@ func (s *continuousSegmentIndex) evictLocked() {
 		s.segments = s.segments[1:]
 		s.enc.store.remove(s.ts(first.Seq))
 		s.enc.store.remove(s.mp4(first.Seq))
+	}
+	for len(s.generations) > 1 && s.generations[1].firstSeq <= s.segments[0].Seq {
+		s.generations = s.generations[1:]
 	}
 }
 
@@ -437,7 +447,7 @@ func (s *continuousSegmentIndex) Playable(segments []Segment, fmp4, warm bool) b
 		}
 	}
 	store := s.enc.store
-	if fmp4 && !store.retained("init.mp4") {
+	if fmp4 && !s.hasInit(segments[0].Generation) {
 		return false
 	}
 	for _, segment := range segments {
@@ -459,7 +469,10 @@ func (s *continuousSegmentIndex) ServeFMP4(w http.ResponseWriter, r *http.Reques
 	s.serve(w, r, seq, true)
 }
 func (s *continuousSegmentIndex) ServeInit(w http.ResponseWriter, r *http.Request) {
-	s.serveFile(w, r, "init.mp4", true)
+	s.mu.Lock()
+	init, _ := s.newestInitLocked()
+	s.mu.Unlock()
+	serveContinuousInit(w, r, init, "video/mp4")
 }
 
 // Apple players stop a live item whose playlist gains no segment for 1.5

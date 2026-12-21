@@ -234,6 +234,10 @@ func TestHardwareCacheRuntimeDeviceFailureFallsBackDuringSamePlay(t *testing.T) 
 	m := newDeferredManagerIn(t, fr, dir, WithHardwareCapabilityCache(path), identity, WithHardwareProbeIdle(idle.Load))
 	m.StartHardwareDetection()
 	awaitHardwareDetection(t, m)
+	savedKey := m.HardwareCapabilityKey()
+	if savedKey == "" {
+		t.Fatal("the verified GPU result was not restored")
+	}
 	m.mu.Lock()
 	startupEpoch := m.hwDetect.epoch
 	m.mu.Unlock()
@@ -272,11 +276,43 @@ func TestHardwareCacheRuntimeDeviceFailureFallsBackDuringSamePlay(t *testing.T) 
 	if err := session.Close(); err != nil {
 		t.Fatal(err)
 	}
+
+	// A real device fault starts a cooldown longer than this test's deadline.
+	// Let the quiet worker reach the capacity wait, then expire the cooldown
+	// on this manager's private fake-runner gate and wake the waiting probe.
+	gate := m.hwGate
+	device, _, _ := hardwareCommand(Command{Args: []string{"-c:v", "h264_videotoolbox"}})
+	gate.mu.Lock()
+	state := gate.devices[device]
+	cooling := state != nil && time.Now().Before(state.until)
+	gate.mu.Unlock()
+	if !cooling {
+		t.Fatal("the failed GPU did not enter cooldown")
+	}
 	idle.Store(true)
-	waitForHardwareCache(t, func() bool { return m.HardwareCapabilityKey() != "" })
+	waitForHardwareCache(t, func() bool {
+		gate.mu.Lock()
+		defer gate.mu.Unlock()
+		return gate.changed != nil
+	})
+	if m.HardwareCapabilityKey() != "" {
+		t.Fatal("the worker published a result before probing the cooling device")
+	}
+	gate.mu.Lock()
+	state.until = time.Time{}
+	close(gate.changed)
+	gate.changed = nil
+	gate.mu.Unlock()
+
+	waitForHardwareCache(t, func() bool { return m.HardwareCapabilityKey() == savedKey })
 	if hw := m.HWAccel(); hw.Name != AccelNone {
 		t.Fatalf("after refresh hardware = %s, want CPU", hw.Name)
 	}
+	waitForHardwareCache(t, func() bool {
+		key, record, err := ReadCapabilityCache[hardwareCacheResult](path, hardwareCacheVersion)
+		return err == nil && key == savedKey && !record.Invalidated &&
+			len(record.Devices) == 1 && record.Devices[0].Hardware.Name == AccelNone
+	})
 }
 
 func TestHardwareCacheCorruptOrOldFileStartsOnCPU(t *testing.T) {

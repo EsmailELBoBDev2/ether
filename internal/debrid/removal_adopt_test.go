@@ -560,7 +560,8 @@ func TestRemovalPrivatePlayAdopts(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			e := newAdoptEnv(t, r.kind, r.nodes)
-			var took error
+			var took, claimErr error
+			var committed bool
 			e.trial(func(e *adoptEnv) {
 				p := Payload{InfoHash: testHash, Magnet: bareMagnet(testHash), Private: true}
 				if r.held {
@@ -569,13 +570,40 @@ func TestRemovalPrivatePlayAdopts(t *testing.T) {
 				_, took = e.b.acquireOn(core.WithExplicitPlay(t.Context()), e.b.active()[0], p, acquireReq(false).Choose, false, false)
 				if r.kind == "torrin" && r.nodes == 2 {
 					flushClaims(t, e.b.claims)
+					claimErr = e.db.QueryRowContext(t.Context(), `SELECT EXISTS(
+						SELECT 1 FROM debrid_claims
+						WHERE node_id = 'b' AND account_fp = ? AND info_hash = ?
+						AND item_id = '77' AND state = 'acked'
+					)`, e.b.active()[0].accountFP(), testHash).Scan(&committed)
 				}
 			})
 			if !errors.Is(took, core.ErrPrivateUncached) {
 				t.Fatalf("the private Play answered %v", took)
 			}
-			if got := e.f.removes.Load(); got != 0 || !e.saw("kept") {
+			if r.kind == "torrin" && !r.held {
+				if got := e.f.adds.Load(); got != 2 {
+					t.Fatalf("submitted %d adds, want two", got)
+				}
+				if r.nodes == 2 && (claimErr != nil || !committed) {
+					t.Fatalf("the second node's matching claim did not commit before the first removal decision: %v", claimErr)
+				}
+			}
+			// An ack may start removal work after the acquire call returns.
+			// Flush its callback before waiting for the work and its writes.
+			for _, svc := range []*Service{e.a, e.b} {
+				flushClaims(t, svc.claims)
+				svc.cleanups.Wait()
+				flushClaims(t, svc.claims)
+				if e.a == e.b {
+					break
+				}
+			}
+			if got := e.f.removes.Load(); got != 0 {
 				t.Fatalf("deleted the item a private Play adopted (%d)", got)
+			}
+			var removeState string
+			if err := e.db.QueryRowContext(t.Context(), `SELECT remove_state FROM debrid_claims ORDER BY sent_at, claim_id LIMIT 1`).Scan(&removeState); err != nil || removeState != removeKept {
+				t.Fatalf("trial's row %q (%v), want %q", removeState, err, removeKept)
 			}
 		})
 	}

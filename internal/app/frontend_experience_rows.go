@@ -177,6 +177,9 @@ func (a *App) productionExperienceRows(ctx context.Context, req frontend.RowRequ
 	hc := core.HubContext{Daypart: sit.Daypart, Weekend: sit.Weekend, Now: sit.Now, SectionID: sit.LibraryID, Tab: sit.Tab, Product: sit.Product, Platform: sit.Platform, ClientID: sit.ClientID, SessionID: sit.SessionID}
 	switch req.Placement {
 	case frontend.PlacementHome, frontend.PlacementLibrary:
+		if req.Placement == frontend.PlacementLibrary && core.LiveApp(ctx) == "vela" {
+			ctx = personalize.WithLibraryRowFactBatch(ctx)
+		}
 		ranker := appCandidateRanker{app: a}
 		if stepAside != nil && stepAside.Active() {
 			ctx, ranker.fallback = experience.CandidateVisibility(ctx, visibility)

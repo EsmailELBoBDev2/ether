@@ -2469,6 +2469,9 @@ func (c *Catalog) queryTitlesMode(ctx context.Context, sqlGated bool, q string, 
 	if err != nil {
 		return nil, err
 	}
+	if deferredLibraryRowFacts(ctx, items) {
+		return items, nil
+	}
 	if err := c.ProjectEpisodeTitles(ctx, items); err != nil {
 		return nil, err
 	}
@@ -2534,6 +2537,9 @@ func (c *Catalog) queryTitlesRowsWithHistory(ctx context.Context, sqlGated, rows
 		return nil, err
 	}
 	_ = rows.Close()
+	if sqlGated && !rowsOnly && viewedAt == nil && deferLibraryRowFacts(ctx, out) {
+		return out, nil
+	}
 	return c.hydrateTitleRows(ctx, out, gen, minute, sqlGated, rowsOnly)
 }
 

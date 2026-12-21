@@ -180,6 +180,14 @@ func (e *Engine) pageRows(ctx context.Context, pl *pagePlan, m *userModel, owner
 	return out
 }
 
+type libraryRowFactBatchKey struct{}
+
+// WithLibraryRowFactBatch lets a library visit batch the native Recently
+// Added windows it reads while applying Home overlap rules.
+func WithLibraryRowFactBatch(ctx context.Context) context.Context {
+	return context.WithValue(ctx, libraryRowFactBatchKey{}, true)
+}
+
 // homeRecentlyAdded uses each eligible library's own newest titles.
 // browseCtx defers series counts to the page's shared pass (pageRows).
 func (e *Engine) homeRecentlyAdded(ctx, browseCtx context.Context, pl *pagePlan, r *rule, user *core.User, library core.LibraryID, plugin func(context.Context, core.LibraryID) []core.HomeRow) []*candRow {
@@ -191,30 +199,59 @@ func (e *Engine) homeRecentlyAdded(ctx, browseCtx context.Context, pl *pagePlan,
 	if r.row.Scope.PerLibrary {
 		libs = libs[:min(len(libs), core.MaxRowsPerLibraryRow)]
 	}
-	var rows []*candRow
-	var merged []candItem
-	seen := map[core.RatingKey]bool{}
-	for _, lib := range libs {
-		if library != 0 && library != lib.ID {
-			continue
-		}
-		var items []candItem
-		if lib.Plugin != "" {
-			items = e.libraryItems(ctx, base, lib, base.kind, plugin)
-		} else {
+	type window struct {
+		native []core.Title
+		plugin []candItem
+	}
+	load := func(readCtx context.Context) []window {
+		windows := make([]window, len(libs))
+		for i, lib := range libs {
+			if library != 0 && library != lib.ID {
+				continue
+			}
+			if lib.Plugin != "" {
+				windows[i].plugin = e.libraryItems(ctx, base, lib, base.kind, plugin)
+				continue
+			}
 			q := core.BrowseQuery{Filter: core.Filter{Type: lib.MediaType, KnownAddedDate: true, LocalOnly: true}, Sort: core.SortAdded, Desc: true, Limit: pageRowListLen, NoTotal: true}
 			var page core.Page
 			var err error
 			if e.opts.BrowsePageLibrary != nil {
-				page, err = e.opts.BrowsePageLibrary(browseCtx, lib.ID, q)
+				page, err = e.opts.BrowsePageLibrary(readCtx, lib.ID, q)
 			} else {
-				page, err = e.catalog.Browse(browseCtx, q)
+				page, err = e.catalog.Browse(readCtx, q)
 			}
 			if err == nil {
-				for _, item := range page.Items {
-					items = append(items, candItem{t: item})
-				}
+				windows[i].native = page.Items
 			}
+		}
+		return windows
+	}
+	readCtx := browseCtx
+	var complete func([][]core.Title) error
+	if batch, ok := e.catalog.(interface {
+		DeferLibraryRowFacts(context.Context) (context.Context, func([][]core.Title) error)
+	}); ok && ctx.Value(libraryRowFactBatchKey{}) == true && library == 0 {
+		readCtx, complete = batch.DeferLibraryRowFacts(browseCtx)
+	}
+	windows := load(readCtx)
+	if complete != nil {
+		pages := make([][]core.Title, len(windows))
+		for i, window := range windows {
+			pages[i] = window.native
+		}
+		if err := complete(pages); err != nil {
+			// The separate reads preserve any windows that can still load.
+			windows = load(browseCtx)
+		}
+	}
+	var rows []*candRow
+	var merged []candItem
+	seen := map[core.RatingKey]bool{}
+	for i, lib := range libs {
+		items := windows[i].plugin
+		for _, title := range windows[i].native {
+			items = append(items, candItem{t: title})
 		}
 		if len(items) == 0 {
 			continue

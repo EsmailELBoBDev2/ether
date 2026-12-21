@@ -40,6 +40,12 @@ func (c *Catalog) ensureBrowseCredits(ctx context.Context, f core.Filter) {
 // in-memory count and page caching so repeated library/recommendation reads
 // return without hitting disk.
 func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, error) {
+	if ctx.Value(libraryRowFactsKey{}) != nil && (q.Sort != core.SortAdded || !q.Filter.KnownAddedDate ||
+		!q.NoTotal || q.AfterKey != 0 || q.CursorPage || q.SortLastViewed || len(q.SortTerms) != 0 ||
+		q.Filter.LocalFileAdded || q.PlaylistSource != nil || q.ListRows != nil || q.ListDisplayFacts || q.ListPolicyFacts ||
+		core.RankingCandidatesFrom(ctx) != nil) {
+		ctx = context.WithValue(ctx, libraryRowFactsKey{}, libraryRowFacts(nil))
+	}
 	if q.Sort == "" || q.Sort == core.SortTitle || sortNameRangeOf(q.Filter).bounded ||
 		slices.ContainsFunc(q.SecondarySorts, func(term core.SortSpec) bool { return term.Sort == core.SortTitle }) {
 		c.requestSortTitleRepair()
@@ -401,7 +407,7 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 			return core.Page{}, err
 		}
 		if q.Sort == core.SortAdded {
-			if err := c.applyAirAddedTimes(ctx, items, c.now()); err != nil {
+			if err := c.applyBrowseAddedTimes(ctx, items, c.now()); err != nil {
 				return core.Page{}, err
 			}
 		}
@@ -642,7 +648,7 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 		}
 	}
 	if q.Sort == core.SortAdded {
-		if err := c.applyAirAddedTimes(ctx, items, asOf); err != nil {
+		if err := c.applyBrowseAddedTimes(ctx, items, asOf); err != nil {
 			return core.Page{}, err
 		}
 	}

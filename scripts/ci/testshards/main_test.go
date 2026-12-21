@@ -92,7 +92,7 @@ func TestLinuxAppGIShards(t *testing.T) {
 	}
 }
 
-func TestLinuxAppJLShards(t *testing.T) {
+func TestLinuxAppABAndJLShards(t *testing.T) {
 	const appPackage = "./internal/app"
 	lines, err := readTable(filepath.Join("..", "..", "..", tablePath))
 	if err != nil {
@@ -108,26 +108,55 @@ func TestLinuxAppJLShards(t *testing.T) {
 			appLines = append(appLines, l)
 		}
 	}
-	jl := regexp.MustCompile(`^Test[J-L]`)
+	for _, name := range []string{
+		"TestAdapterKindVisibleAndBrowseRules",
+		"TestLogicalRestoreCollectionReleasesWithPendingWork",
+	} {
+		if !slices.Contains(names, name) {
+			t.Errorf("%s is missing from the Linux app tests", name)
+		}
+	}
+
+	// The first matching rule gives the intended owner. The catch-all
+	// rules preserve the original A-B and J-L inventories.
+	assignments := []struct {
+		shard string
+		match *regexp.Regexp
+	}{
+		{"app-1-ab-adapter-arr", regexp.MustCompile(`^Test(Adapter|Arr)`)},
+		{"app-1-ab", regexp.MustCompile(`^Test[AB]`)},
+		{"app-2-jl-keep-library", regexp.MustCompile(`^Test(K|LAN|Lab|Lib)`)},
+		{"app-2-jl-local-restore", regexp.MustCompile(`^Test(Local[A-Z]|LogicalRestore)`)},
+		{"app-2-jl", regexp.MustCompile(`^Test[J-L]`)},
+	}
+	partitionShards := map[string]bool{}
+	for _, assignment := range assignments {
+		partitionShards[assignment.shard] = true
+	}
 	for _, name := range names {
-		inJL := jl.MatchString(name)
+		var wantShard string
+		for _, assignment := range assignments {
+			if assignment.match.MatchString(name) {
+				wantShard = assignment.shard
+				break
+			}
+		}
 		var selected []string
 		for _, l := range appLines {
 			if !l.whole(name) && !l.some(name) {
 				continue
 			}
-			isJLShard := l.shard == "app-2-jl" || l.shard == "app-2-jl-keep-library"
-			if inJL {
+			if wantShard != "" {
 				selected = append(selected, l.shard)
-				if !isJLShard || l.some(name) || l.partial(name) {
-					t.Errorf("%s must run whole in a J-L shard, found %s", name, l)
+				if l.some(name) || l.partial(name) {
+					t.Errorf("%s must run with all its subtests, found a partial selection in %s", name, l)
 				}
-			} else if isJLShard {
-				t.Errorf("%s selects %s outside J-L", l, name)
+			} else if partitionShards[l.shard] {
+				t.Errorf("%s selects %s outside A-B and J-L", l, name)
 			}
 		}
-		if inJL && len(selected) != 1 {
-			t.Errorf("%s must run exactly once, found %v", name, selected)
+		if wantShard != "" && !slices.Equal(selected, []string{wantShard}) {
+			t.Errorf("%s must run exactly once in %s, found %v", name, wantShard, selected)
 		}
 	}
 }

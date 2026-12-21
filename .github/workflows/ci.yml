@@ -166,6 +166,8 @@ jobs:
           - os: ubuntu-latest
             shard: app-1-ab
           - os: ubuntu-latest
+            shard: app-1-ab-adapter-arr
+          - os: ubuntu-latest
             shard: app-1-c
           - os: ubuntu-latest
             shard: app-1-de
@@ -177,6 +179,8 @@ jobs:
             shard: app-2-gi-home-upgrade
           - os: ubuntu-latest
             shard: app-2-jl
+          - os: ubuntu-latest
+            shard: app-2-jl-local-restore
           - os: ubuntu-latest
             shard: app-2-jl-keep-library
           - os: ubuntu-latest

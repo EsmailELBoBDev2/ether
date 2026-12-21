@@ -24,7 +24,10 @@
 # internal/app, Linux. A-F hit the 20m cap in every run from 50449805835
 # to 50531520518 with 140-207 of its 223 tests done: four runners. The
 # combined G-O shard timed out during the database health test.
-linux    app-1-ab                           20m      ./internal/app                 ^Test[AB]   -
+# Run 50724862272 hit the 20m cap nine seconds into adapter setup.
+# Give the adapter and Arr fixtures their own runner.
+linux    app-1-ab                           20m      ./internal/app                 ^Test[AB]   ^Test(Adapter|Arr)
+linux    app-1-ab-adapter-arr               20m      ./internal/app                 ^Test(Adapter|Arr)  -
 linux    app-1-c                            20m      ./internal/app                 ^TestC      -
 linux    app-1-de                           20m      ./internal/app                 ^Test[DE]   -
 linux    app-1-f                            20m      ./internal/app                 ^TestF      -
@@ -34,8 +37,11 @@ linux    app-2-gi                           20m      ./internal/app             
 linux    app-2-gi-home-upgrade              20m      ./internal/app                 ^TestHomeDuringUpgradeIsConstantAndCached$  -
 # Run 50713188381 hit the 20m cap nine seconds into the collection picks
 # test. Split the library and Keep fixtures from the LiveTV, local media,
-# and logical restore fixtures. The first row takes the rest of J-L.
-linux    app-2-jl                           20m      ./internal/app                 ^Test[J-L]  ^Test(K|LAN|Lab|Lib)
+# and logical restore fixtures. In run 50724862272 the remaining shard
+# hit the cap 20 seconds into a logical restore test. Give local media
+# and logical restore their own runner. The first row takes the rest of J-L.
+linux    app-2-jl                           20m      ./internal/app                 ^Test[J-L]  ^Test(K|LAN|Lab|Lib|Local[A-Z]|LogicalRestore)
+linux    app-2-jl-local-restore             20m      ./internal/app                 ^Test(Local[A-Z]|LogicalRestore)  -
 linux    app-2-jl-keep-library              20m      ./internal/app                 ^Test(K|LAN|Lab|Lib)  -
 # M-O took 839 s of its 20m cap in run 50543042071: two runners, split
 # by measured time (TestMigrateArrFileReleases alone is about 200 s).

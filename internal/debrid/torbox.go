@@ -573,10 +573,8 @@ func (p *torBox) Acquire(ctx context.Context, req AcquireRequest) (_ *Acquired, 
 		}
 	}
 	id, added := req.TorrentID, false
-	// The add's answer does not say whether it made a new item or found
-	// the hash already on the account (another app's, say). Only an item
-	// whose created_at shows this add made it is this call's to remove, and
-	// never one the last account listing held.
+	// The add's answer and creation time can suggest a new item, but
+	// neither can exclude an add by another app.
 	created := false
 	var createdBy time.Time // TorBox's clock at the create answer
 	vetoed := p.list.showedHeld(req.InfoHash)
@@ -598,6 +596,8 @@ func (p *torBox) Acquire(ctx context.Context, req AcquireRequest) (_ *Acquired, 
 		// individual files itself (#667).
 		_ = mw.WriteField("allow_zip", "false")
 		if req.CachedOnly {
+			// as_queued overrides this guard. Explicit downloads leave the
+			// guard off and can follow a queue entry if TorBox returns one.
 			_ = mw.WriteField("add_only_if_cached", "true")
 		}
 		_ = mw.Close()
@@ -648,14 +648,19 @@ func (p *torBox) Acquire(ctx context.Context, req AcquireRequest) (_ *Acquired, 
 				ActiveLimit            json.Number `json:"active_limit"`
 			}
 			if err := json.Unmarshal(data, &out); err != nil {
-				return nil, errors.New("torbox: createtorrent returned no torrent id")
+				att.ack(claimAnswer{})
+				return nil, fmt.Errorf("torbox: unreadable create answer: %w", ErrTransport)
 			}
-			if tid := tbID(out.TorrentID); tid != "" {
+			tid, qid := tbID(out.TorrentID), tbID(out.QueuedID)
+			switch {
+			case (tid == "") == (qid == ""):
+				att.ack(claimAnswer{})
+				return nil, fmt.Errorf("torbox: create answer did not identify one item: %w", ErrTransport)
+			case tid != "":
 				id, added = tid, true
-				// The add of a held hash answers with the existing id: only
-				// the item's created_at, read below, says who made it.
+				// The add of a held hash can answer with its existing id.
 				att.ack(claimAnswer{itemID: id, itemKind: itemTorrent})
-			} else if qid := tbID(out.QueuedID); qid != "" {
+			default:
 				// A queued id in this add's own answer is taken as this add's
 				// entry, provisionally: that is not measured.
 				att.ack(claimAnswer{itemKind: itemQueued, altID: qid, origin: originUnknown, proof: proofPartial,
@@ -673,8 +678,6 @@ func (p *torBox) Acquire(ctx context.Context, req AcquireRequest) (_ *Acquired, 
 					return nil, qerr
 				}
 				return nil, queued(qid, qhash, active, qerr)
-			} else {
-				return nil, errors.New("torbox: createtorrent returned no torrent id")
 			}
 		}
 	}

@@ -969,7 +969,11 @@ func (p *realDebrid) Remove(ctx context.Context, torrentID string) error {
 	if torrentID == "" {
 		return nil
 	}
-	err := p.do(ctx, apiRequest{method: http.MethodDelete, path: "/torrents/delete/" + url.PathEscape(torrentID)}, nil)
+	var reply apiReply
+	err := p.do(ctx, apiRequest{method: http.MethodDelete, path: "/torrents/delete/" + url.PathEscape(torrentID), reply: &reply}, nil)
+	if err == nil && reply.status != http.StatusNoContent {
+		return fmt.Errorf("real-debrid: removal not confirmed (HTTP %d): %w", reply.status, ErrTransport)
+	}
 	if err == nil || errors.Is(err, ErrGone) {
 		p.list.forget(torrentID)
 	}

@@ -454,6 +454,7 @@ var errAPIResponseTooLarge = errors.New("debrid: provider response exceeded its 
 type apiRequest struct {
 	slot             admission
 	dispatched       *bool
+	wroteRequest     func()             // optional observation of a successful request write
 	maxResponseBytes int64              // optional endpoint-specific response limit
 	classify429      func([]byte) error // optional account quota errors that share HTTP 429 with API throttling
 	retryDelay       *time.Duration
@@ -767,11 +768,11 @@ func call(ctx context.Context, hc *http.Client, base string, r apiRequest, auth 
 		}
 		pace.noteAttempt(ctx, class, r.retry)
 	}
-	if pace != nil || once && mutation {
+	if pace != nil || once && mutation || r.wroteRequest != nil {
 		replayCtx, cancel := context.WithCancelCause(ctx)
 		defer cancel(nil)
 		var connectionSeen atomic.Bool
-		req = req.WithContext(httptrace.WithClientTrace(replayCtx, &httptrace.ClientTrace{
+		trace := &httptrace.ClientTrace{
 			GotConn: func(httptrace.GotConnInfo) {
 				if !connectionSeen.Swap(true) {
 					return
@@ -804,7 +805,15 @@ func call(ctx context.Context, hc *http.Client, base string, r apiRequest, auth 
 				}
 				pace.noteAttempt(ctx, class, true)
 			},
-		}))
+		}
+		if r.wroteRequest != nil {
+			trace.WroteRequest = func(info httptrace.WroteRequestInfo) {
+				if info.Err == nil {
+					r.wroteRequest()
+				}
+			}
+		}
+		req = req.WithContext(httptrace.WithClientTrace(replayCtx, trace))
 	}
 	// Provider API endpoints are fixed. Redirects would bypass pacing and
 	// could forward authentication to an unintended endpoint.

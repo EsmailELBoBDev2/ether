@@ -7,9 +7,12 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 // startAfter leaves the marker of an earlier run behind and returns what the
@@ -128,6 +131,30 @@ func TestUncleanStopWithoutABootIdentityRaisesNothing(t *testing.T) {
 				t.Fatalf("want only the warning, got %+v; logs: %s", found, logs)
 			}
 		})
+	}
+}
+
+func TestHostBootIDsIdentifySameKernelSession(t *testing.T) {
+	boot, session := hostBootIDs(t.Context())
+	nextBoot, nextSession := hostBootIDs(t.Context())
+	switch runtime.GOOS {
+	case "darwin", "windows":
+		prefix, value, _ := strings.Cut(session, ":")
+		id, err := uuid.Parse(value)
+		if prefix != runtime.GOOS || err != nil || id == uuid.Nil || session != nextSession {
+			t.Fatal("native provider did not return a stable, nonzero boot session UUID")
+		}
+	case "linux":
+		id, err := uuid.Parse(boot)
+		if err != nil || id == uuid.Nil || boot != nextBoot || session != "" || nextSession != "" {
+			t.Fatal("Linux provider did not return a stable kernel boot UUID")
+		}
+	default:
+		t.Skip("kernel boot session provider is platform-specific")
+	}
+	restarted, comparable := compareRunBoots(&runMarker{Boot: boot, BootSession: session}, &runMarker{Boot: nextBoot, BootSession: nextSession})
+	if restarted || !comparable {
+		t.Fatal("consecutive native markers must identify the same boot")
 	}
 }
 

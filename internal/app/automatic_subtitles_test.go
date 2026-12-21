@@ -80,7 +80,10 @@ type subtitleHLSTranscoder struct{ *operabilityTranscoder }
 
 func (t subtitleHLSTranscoder) Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions) core.Decision {
 	opts.DirectPlay, opts.DirectStream = false, false
-	return t.operabilityTranscoder.Decide(info, caps, opts)
+	d := t.operabilityTranscoder.Decide(info, caps, opts)
+	// Vela declares fragmented MP4 HLS, while the shared fixture emits MPEG-TS.
+	d.Container, d.AudioStream, d.SubtitleStream = "fmp4", 1, -1
+	return d
 }
 
 type subtitlePublicationLog chan struct{}
@@ -126,7 +129,9 @@ func assertVelaLateProviderSubtitle(t *testing.T, ctx context.Context, a *App, e
 		w := httptest.NewRecorder()
 		inst.Handler().ServeHTTP(w, req)
 		if w.Code != http.StatusOK {
-			t.Fatalf("Vela %s returned HTTP %d", method, w.Code)
+			var failure struct{ Error struct{ Code string } }
+			_ = json.Unmarshal(w.Body.Bytes(), &failure)
+			t.Fatalf("Vela %s returned HTTP %d (%s)", method, w.Code, failure.Error.Code)
 		}
 		if dst != nil {
 			if err := json.Unmarshal(w.Body.Bytes(), dst); err != nil {

@@ -37,7 +37,7 @@ func TestLateAttachedSubtitleIsOfferedWithoutChangingSelection(t *testing.T) {
 			s := newLateSidecarSession(tc.selected)
 			viewer, device := &frontend.Viewer{ID: 1}, frontend.Device{ID: "device"}
 			attached := []frontend.StreamInfo{{Type: "subtitle", Index: 42, External: true, Codec: "subrip", Language: "eng"}}
-			sessions := frontendtest.Sessions{
+			sessions := &trackFixture{sessionFake: frontendtest.Sessions{
 				SubtitleURLFunc: func(_ context.Context, access frontend.SessionAccess, id string, index int, format string) (string, error) {
 					if access.Viewer.ID != viewer.ID || access.Device.ID != device.ID || access.Protocol != "vela" || id != s.id || index != 42 || format != "vtt" {
 						t.Fatalf("unexpected subtitle request %v %q %d %q", access, id, index, format)
@@ -48,7 +48,7 @@ func TestLateAttachedSubtitleIsOfferedWithoutChangingSelection(t *testing.T) {
 					t.Fatal("sidecar changed the active stream")
 					return "", nil
 				},
-			}
+			}}
 			i := &instance{
 				host: frontend.Host{Identity: identityFake{}, Sessions: sessions}, sessions: map[string]*playSession{s.id: s},
 				attachedSubtitles: func(_ context.Context, _ frontend.SessionAccess, id string, item frontend.RatingKey, revision string, _ []frontend.StreamInfo, publish func(string, []frontend.StreamInfo)) {
@@ -70,7 +70,7 @@ func TestLateAttachedSubtitleIsOfferedWithoutChangingSelection(t *testing.T) {
 			}
 			const pick = `{"kind":"tracks","subtitleTrackId":"42","sourceGeneration":1,"seekGeneration":1}`
 			if w := command(pick); w.Code != http.StatusBadRequest {
-				t.Fatalf("unoffered selection accepted: %d %s", w.Code, w.Body.String())
+				t.Fatalf("unoffered selection returned %d, want 400: %s", w.Code, w.Body.String())
 			}
 			i.refreshAttachedSubtitles(t.Context(), viewer, device, s.id, s)
 			i.refreshAttachedSubtitles(t.Context(), viewer, device, s.id, s)

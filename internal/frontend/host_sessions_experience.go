@@ -2105,12 +2105,7 @@ func PickAudio(info core.MediaInfo, langs []string) int {
 			if st.Type != "audio" {
 				continue
 			}
-			tier := langtag.MatchTier(lang, st.Language)
-			if lang == info.PreferredAudioLanguage {
-				for _, tag := range trackmatch.Describe(st).Languages {
-					tier = max(tier, langtag.MatchTier(lang, tag))
-				}
-			}
+			tier := audioLanguageTier(lang, st)
 			if tier == 0 {
 				continue
 			}
@@ -2451,4 +2446,33 @@ func (noopExperience) LibraryGUIDs() LibraryGUIDs                         { retu
 func (noopExperience) LibraryMetadata() LibraryMetadata                   { return nil }
 func (noopExperience) Markers(context.Context, RatingKey, MediaInfo) ([]MarkerRange, error) {
 	return nil, nil
+}
+
+// audioLanguageTier ranks one audio stream for a wanted language. When the
+// viewer wants a regional variant (fr-FR), a variant named in the track title
+// (VFF, VFQ, "French (Canada)") decides the match through the extended
+// BCP-47 rank, so the exact variant beats an untagged track, which beats
+// another region. A generic want keeps the plain language tier.
+func audioLanguageTier(want string, st core.StreamInfo) int {
+	if _, region, ok := strings.Cut(strings.TrimSpace(want), "-"); !ok || region == "" {
+		return langtag.MatchTier(want, st.Language)
+	}
+	// A title naming a region is more specific than the bare code beside it.
+	tags := trackmatch.Describe(st).Languages
+	var regional []string
+	for _, tag := range tags {
+		if _, r, ok := strings.Cut(tag, "-"); ok && r != "" {
+			regional = append(regional, tag)
+		}
+	}
+	if len(regional) > 0 {
+		tags = regional
+	} else if len(tags) == 0 {
+		tags = []string{st.Language}
+	}
+	best := 0
+	for _, tag := range tags {
+		best = max(best, langtag.MatchRank(want, tag))
+	}
+	return best
 }

@@ -1777,7 +1777,11 @@ export function ArtworkSettings() {
 
                 {/* Compact Bottom Status Bar */}
                 <div className="metadata-preview-caption shrink-0 border-t border-border bg-surface/60 px-3 py-1.5">
-                  <span className="metadata-live-dot" />
+                  {((explanation.error && !explanation.loading) ||
+                    mode === "shelf" ||
+                    (explanationData && effectivePreviewActive)) && (
+                    <span className="metadata-live-dot" />
+                  )}
                   {explanation.error && !explanation.loading ? (
                     <span>
                       {t("Preview data unavailable.")}{" "}
@@ -1813,9 +1817,7 @@ export function ArtworkSettings() {
                     effectivePreviewActive &&
                     explanationData.labels.length === 0 ? (
                     <span>{t("No selected badges available for this title")}</span>
-                  ) : (
-                    <span>{t("Originals preserved · truthful facts only")}</span>
-                  )}
+                  ) : null}
                   <Badge variant="outline" className="ml-auto shrink-0">
                     {activeScope.value !== "default"
                       ? activeScope.label

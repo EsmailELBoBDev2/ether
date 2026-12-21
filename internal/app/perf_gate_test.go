@@ -235,6 +235,9 @@ func gateSequence(cs []perfharness.Client, quick bool) []perfharness.Client {
 			if !primeBareHome && gateOmittedSteps[cs[i].Name+" | "+st.Name] {
 				continue
 			}
+			if !quick && cs[i].Surface == "silo" && st.Name == "catalog movies title letter index" {
+				st.Accept = perfharness.AcceptSiloDeepTitleBoundary
+			}
 			if cs[i].Name == "plex-appletv" && st.Name == "/hubs" && st.Discover == nil && hubDiscover != nil {
 				st.Discover = hubDiscover
 			}

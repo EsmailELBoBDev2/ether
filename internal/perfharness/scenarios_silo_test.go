@@ -20,20 +20,25 @@ func TestSiloDeepTitleSeek(t *testing.T) {
 		t.Fatalf("unexpected catalogue steps: %s %s, %s %s", letters.Method, letters.Path, deep.Method, deep.Path)
 	}
 	for _, tc := range []struct {
-		name string
-		body string
-		want string
+		name     string
+		body     string
+		want     string
+		wantDeep bool
 	}{
-		{"use an advertised run near 15k", `{"total":30000,"runs":[{"position":0},{"position":14500},{"position":15200}]}`, "15200"},
-		{"prefer a deep run over a direct offset", `{"total":100000,"runs":[{"position":0},{"position":4000},{"position":50000}]}`, "50000"},
-		{"leave room for all 100 titles", `{"total":12000,"runs":[{"position":0},{"position":11200},{"position":11950}]}`, "11200"},
-		{"quick fixture still jumps to a real boundary", `{"total":2200,"runs":[{"position":0},{"position":300},{"position":1900}]}`, "1900"},
-		{"reject an index without a usable run", `{"total":2200,"runs":[{"position":0},{"position":2199}]}`, ""},
+		{"use an advertised run near 15k", `{"total":30000,"runs":[{"position":0},{"position":14500},{"position":15200}]}`, "15200", true},
+		{"prefer a deep run over a direct offset", `{"total":100000,"runs":[{"position":0},{"position":4000},{"position":50000}]}`, "50000", true},
+		{"leave room for all 100 titles", `{"total":12000,"runs":[{"position":0},{"position":11200},{"position":11950}]}`, "11200", true},
+		{"raw offset ceiling is not deep", `{"total":8000,"runs":[{"position":4000}]}`, "4000", false},
+		{"quick fixture still jumps to a real boundary", `{"total":2200,"runs":[{"position":0},{"position":300},{"position":1900}]}`, "1900", false},
+		{"reject an index without a usable run", `{"total":2200,"runs":[{"position":0},{"position":2199}]}`, "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			vars := map[string]string{"movieLibrary": "visible-library"}
 			if accepted := letters.Accept([]byte(tc.body)); accepted != (tc.want != "") {
 				t.Fatalf("accepted index = %t, want seek %q", accepted, tc.want)
+			}
+			if deep := AcceptSiloDeepTitleBoundary([]byte(tc.body)); deep != tc.wantDeep {
+				t.Fatalf("accepted deep title boundary = %t, want %t", deep, tc.wantDeep)
 			}
 			if tc.want == "" {
 				return

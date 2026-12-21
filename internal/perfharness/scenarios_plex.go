@@ -351,6 +351,12 @@ func siloTitleSeekPosition(body []byte) int {
 	return best
 }
 
+// AcceptSiloDeepTitleBoundary requires an advertised position beyond the raw
+// offset ceiling, with enough remaining titles for the measured page.
+func AcceptSiloDeepTitleBoundary(body []byte) bool {
+	return siloTitleSeekPosition(body) > siloDirectOffsetLimit
+}
+
 type siloMoviePage struct {
 	Items []struct {
 		ID        string `json:"content_id"`

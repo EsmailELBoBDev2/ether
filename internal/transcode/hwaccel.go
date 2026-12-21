@@ -42,6 +42,7 @@ type features struct {
 	vaapiToneMap        func(vaapiToneKey) vaapiToneMethod
 	vaapiMeasured       bool
 	vaapiVulkan         *vaapiVulkanState
+	drm                 *drmGraphicsFacts
 	// A one-frame device probe confirms the installed CUDA filter accepts
 	// P010 output. A filter name or version alone does not establish this.
 	cudaP010ToneMap bool

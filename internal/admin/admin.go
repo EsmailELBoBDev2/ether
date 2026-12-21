@@ -406,6 +406,7 @@ type Deps struct {
 	// Images backs the TMDB image proxy at /api/image.
 	Images        ImageProxy
 	CatalogPoster func(context.Context, core.RatingKey, int) ([]byte, string, error)
+	MediUX        MediUXService
 	// OwnerArtwork manages uploads independently of the catalog.
 	OwnerArtwork interface {
 		OwnerStatus() (int, time.Time, bool, error)

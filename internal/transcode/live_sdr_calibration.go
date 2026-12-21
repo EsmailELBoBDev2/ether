@@ -43,11 +43,23 @@ func (m *Manager) PrepareLiveSDR(ctx context.Context) {
 	m.liveSDRCtx = ctx
 	m.mu.Unlock()
 	for _, device := range m.currentHardware().devices() {
-		m.prepareLiveSDR(device, ctx)
+		if m.opts.hardwareCachePath == "" {
+			m.prepareLiveSDR(device, ctx)
+		} else if m.HardwareCapabilityKey() != "" {
+			m.restoreLiveSDR(device, ctx)
+		}
 	}
 }
 
 func (m *Manager) prepareLiveSDR(st *hardwareState, ctx context.Context) {
+	m.loadLiveSDR(st, ctx, true)
+}
+
+func (m *Manager) restoreLiveSDR(st *hardwareState, ctx context.Context) {
+	m.loadLiveSDR(st, ctx, false)
+}
+
+func (m *Manager) loadLiveSDR(st *hardwareState, ctx context.Context, measure bool) {
 	if ctx == nil || ctx.Err() != nil || m.opts.decodeDB == nil || m.videoEncodeBlocked() ||
 		st.hw.Name != AccelVAAPI || st.vaapiSpeed == nil || st.hw.NoGPUScale ||
 		!st.feat.hasFilter("tonemapx") || !st.feat.hasFilter("scale_vaapi") ||
@@ -67,11 +79,28 @@ func (m *Manager) prepareLiveSDR(st *hardwareState, ctx context.Context) {
 		defer cancel()
 		stop := context.AfterFunc(c.ctx, cancel)
 		defer stop()
-		identity := m.liveSDRIdentity(ctx, st)
 		var result vaapiSpeedResult
 		var known bool
-		if identity.key != "" {
-			result, known = c.prepareLiveSDRForIdentity(ctx, identity)
+		if measure {
+			identity := m.liveSDRIdentity(ctx, st)
+			if identity.key != "" {
+				result, known = c.prepareLiveSDRForIdentity(ctx, identity)
+			}
+		} else if decode, ok := st.feat.decode.(*decodeProbeCache); ok {
+			decode.mu.Lock()
+			build, device := decode.build, decode.deviceIdentity
+			decode.mu.Unlock()
+			if build != "" && device != "" {
+				key := capabilityStoreKey(m.opts.capabilityNode, device, decodeKey{
+					operation: "live-sdr", variant: liveSDRVariant, accel: st.hw.Name, device: vaapiDevice(st.hw), codec: "h264",
+				})
+				var err error
+				result, err = c.loadLiveSDRMeasurement(ctx, liveSDRStoreIdentity{build: build, key: key})
+				known = err == nil
+				if err != nil && !errors.Is(err, sql.ErrNoRows) && ctx.Err() == nil {
+					m.log.Warn("Read 1080p SDR broadcast calibration", "err", err)
+				}
+			}
 		}
 		c.mu.Lock()
 		entry.result = result
@@ -144,19 +173,8 @@ func (c *vaapiSpeedCache) probeLiveSDRVulkan(ctx context.Context) (vaapiToneMeth
 
 func (c *vaapiSpeedCache) prepareLiveSDRForIdentity(ctx context.Context, identity liveSDRStoreIdentity) (vaapiSpeedResult, bool) {
 	m := c.m
-	load := func(ctx context.Context) (vaapiSpeedResult, error) {
-		ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-		defer cancel()
-		result := vaapiSpeedResult{revision: c.state().toneCapabilityRevision(), liveSDR: true}
-		var scale int
-		err := m.opts.decodeDB.QueryRowContext(ctx, `SELECT factor, hardware_scale, gpu_factor, gpu_method
-			FROM transcode_live_sdr_hardware WHERE build=? AND device_scope=?`, identity.build, identity.key).
-			Scan(&result.cpu, &scale, &result.gpu, &result.method)
-		result.cpuScale = scale != 0
-		return result, err
-	}
 	for ctx.Err() == nil {
-		result, err := load(ctx)
+		result, err := c.loadLiveSDRMeasurement(ctx, identity)
 		switch {
 		case err == nil:
 			m.log.Info("Loaded 1080p SDR broadcast calibration", "cpuFactor", result.cpu, "gpuFactor", result.gpu, "gpuMethod", result.method)
@@ -180,7 +198,7 @@ func (c *vaapiSpeedCache) prepareLiveSDRForIdentity(ctx context.Context, identit
 			identity.legacy = ""
 			continue
 		}
-		idle, finish := vaapiCalibration.waitIdle(ctx)
+		idle, finish := vaapiCalibration.waitIdleFor(ctx, m.opts.hardwareCachePath == "")
 		if finish == nil {
 			break
 		}
@@ -221,4 +239,16 @@ func (c *vaapiSpeedCache) prepareLiveSDRForIdentity(ctx context.Context, identit
 		return result, true
 	}
 	return vaapiSpeedResult{}, false
+}
+
+func (c *vaapiSpeedCache) loadLiveSDRMeasurement(ctx context.Context, identity liveSDRStoreIdentity) (vaapiSpeedResult, error) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	result := vaapiSpeedResult{revision: c.state().toneCapabilityRevision(), liveSDR: true}
+	var scale int
+	err := c.m.opts.decodeDB.QueryRowContext(ctx, `SELECT factor, hardware_scale, gpu_factor, gpu_method
+		FROM transcode_live_sdr_hardware WHERE build=? AND device_scope=?`, identity.build, identity.key).
+		Scan(&result.cpu, &scale, &result.gpu, &result.method)
+	result.cpuScale = scale != 0
+	return result, err
 }

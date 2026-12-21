@@ -5,10 +5,9 @@ import (
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/language"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/quality"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
-	"github.com/braedonsaunders/ether/internal/releaseparse"
-	"github.com/braedonsaunders/ether/internal/releasepolicy"
 )
 
 type bareMKVVersion struct {
@@ -117,12 +116,12 @@ func mkvVersionFacts(v frontend.ReleaseVariant) [5]string {
 	languages := info.Languages
 	if !v.Info.Estimated {
 		if video := v.Info.Video(); video != nil {
-			dr := releasepolicy.VideoDynamicRange(video)
+			dr := quality.VideoDynamicRange(video)
 			if dr != "sdr" || video.ColorTransfer != "" && video.ColorTransfer != "unknown" && video.ColorTransfer != "unspecified" {
 				dynamicRange = dr
 			}
 		}
-		if probed := releasepolicy.ProbedAudioLanguages(v.Info.Streams); len(probed) > 0 {
+		if probed := language.ProbedAudioLanguages(v.Info); len(probed) > 0 {
 			languages = probed
 		}
 		if codec := audioCodecFamily(primaryAudioCodec(v.Info)); codec != "" && codec != audioCodecFamily(info.AudioCodec) {
@@ -131,8 +130,8 @@ func mkvVersionFacts(v frontend.ReleaseVariant) [5]string {
 	}
 	var languageNames []string
 	for _, lang := range languages {
-		if releaseparse.LanguageCode(lang) != "" {
-			languageNames = append(languageNames, releaseparse.LanguageDisplayName(lang))
+		if name := quality.VersionLanguageName(lang); name != "" {
+			languageNames = append(languageNames, name)
 		}
 	}
 	slices.Sort(languageNames)

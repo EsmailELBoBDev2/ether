@@ -40,18 +40,10 @@ var emptyHardwareState = &hardwareState{
 	hw: core.HWAccel{Name: AccelNone},
 }
 
-// hardware is the detected state for work that depends on it: it waits for
-// the first detection of a manager built WithDeferredDetection, starting it
-// if nothing has yet. The wait ends when that detection publishes, fails or
-// the manager closes; a detection that never finished leaves the CPU state.
+// hardware returns the snapshot new work can use now. Detection and cache
+// validation never block a decision, encoder start, or channel tune.
 func (m *Manager) hardware() *hardwareState {
-	st := m.currentHardware()
-	if st.pending {
-		m.StartHardwareDetection()
-		<-m.hwReady
-		st = m.currentHardware()
-	}
-	return st
+	return m.currentHardware()
 }
 
 // currentHardware is the state as it stands, without waiting for a
@@ -68,28 +60,42 @@ func (m *Manager) currentHardware() *hardwareState {
 	return emptyHardwareState
 }
 
-// pendingHardware is the state of a manager whose first detection has not
-// run: the executables found on disk and nothing probed.
+// pendingHardware finds the tools and supplies the plain software route.
 func (m *Manager) pendingHardware(f finder, cfg config.Transcode) (*hardwareState, error) {
 	ffmpeg, ffprobe, err := f.discover(cfg.FFmpegPath, cfg.FFprobePath)
 	if err != nil {
 		return nil, err
 	}
 	doviTool, _ := f.find("dovi_tool", "", filepath.Dir(ffmpeg))
+	if err := os.MkdirAll(m.tempDir, 0o755); err != nil {
+		return nil, fmt.Errorf("transcode: temp dir: %w", err)
+	}
+	feat := features{goos: f.goos}
+	if cfg.FFmpegPath == "" {
+		// Release packages put the pinned Jellyfin FFmpeg in one of
+		// these locations. Its software mapper works before any GPU
+		// or filter inventory can be probed.
+		for _, path := range f.candidates("ffmpeg") {
+			if filepath.Clean(path) == filepath.Clean(ffmpeg) {
+				feat.filters = map[string]bool{"tonemapx": true, "scale": true}
+				break
+			}
+		}
+	}
 	return &hardwareState{
 		ffmpeg:   ffmpeg,
 		ffprobe:  ffprobe,
 		doviTool: doviTool,
 		hw:       core.HWAccel{Name: AccelNone},
+		feat:     feat,
 		pending:  true,
 	}, nil
 }
 
-// StartHardwareDetection starts the first FFmpeg and hardware detection of
-// a manager built WithDeferredDetection, and the RTX Video setup that waits
-// for it. Later calls, and calls on any other manager, do nothing.
+// StartHardwareDetection joins cache validation and any needed initial probe
+// to the manager's background worker. It can be called more than once.
 func (m *Manager) StartHardwareDetection() {
-	if m == nil || !m.opts.deferDetection {
+	if m == nil || !m.opts.deferDetection && m.opts.hardwareCachePath == "" {
 		return
 	}
 	m.hwStart.Do(func() {
@@ -100,8 +106,8 @@ func (m *Manager) StartHardwareDetection() {
 			m.scheduleHWDetectLocked(false)
 		}
 		m.mu.Unlock()
-		if !cfg.VideoEncodeBlocked() {
-			m.startRTXSetup(m.rtxGOOS)
+		if m.opts.hardwareCachePath == "" && !cfg.VideoEncodeBlocked() {
+			m.startRTXSetup(m.rtxGOOS, false)
 		}
 	})
 }
@@ -205,15 +211,18 @@ type hwDetectWorker struct {
 	epoch            uint64
 	doneEpoch        uint64
 	forceDecodeEpoch uint64
+	savedKey         string
+	savedRevision    uint64
 }
 
 func (m *Manager) startHWDetectWorker() {
 	ctx, cancel := context.WithCancel(context.Background())
 	w := &hwDetectWorker{
-		done:   make(chan struct{}),
-		ctx:    ctx,
-		cancel: cancel,
-		wake:   make(chan struct{}, 1),
+		done:     make(chan struct{}),
+		ctx:      ctx,
+		cancel:   cancel,
+		wake:     make(chan struct{}, 1),
+		savedKey: m.bootHardwareKey,
 	}
 	m.hwDetect = w
 	m.wg.Add(1)
@@ -226,6 +235,7 @@ func (m *Manager) scheduleHWDetectLocked(forceDecode bool) bool {
 	}
 	w := m.hwDetect
 	w.epoch++
+	m.hardwareKey.Store(nil)
 	if forceDecode {
 		w.forceDecodeEpoch = w.epoch
 	}
@@ -245,11 +255,31 @@ func (m *Manager) runHWDetect(w *hwDetectWorker) {
 	defer close(w.done)
 	// Nothing waits for a detection that can no longer run.
 	defer m.markHardwareReady()
+	var quietTick <-chan time.Time
+	if m.opts.hardwareCachePath != "" {
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		quietTick = ticker.C
+	}
 	for {
 		select {
 		case <-w.ctx.Done():
 			m.detecting.Store(false)
 			return
+		case <-quietTick:
+			if !m.detecting.Load() {
+				st := m.currentHardware()
+				if hasObservedHardwareFormats(st) && m.hardwareChecksIdle() {
+					m.probeObservedFormats(st)
+				}
+				key, revision := m.HardwareCapabilityKey(), m.hardwareVerdictRevision.Load()
+				if key != "" && (key != w.savedKey || revision != w.savedRevision) && hardwareBaselineComplete(st) {
+					if m.writeHardwareCache(st, key) {
+						w.savedKey, w.savedRevision = key, revision
+					}
+				}
+			}
+			continue
 		case <-w.wake:
 		}
 		m.mu.Lock()
@@ -265,13 +295,64 @@ func (m *Manager) runHWDetect(w *hwDetectWorker) {
 		}
 		cfg := m.cfg
 		epoch := w.epoch
+		initial := w.doneEpoch == 0
 		forceDecode := w.doneEpoch < w.forceDecodeEpoch
-		ctx, cancel := context.WithTimeout(w.ctx, 2*time.Minute)
+		ctx, cancel := context.WithCancel(w.ctx)
 		w.attempt = cancel
 		m.mu.Unlock()
 
 		prev := m.currentHardware()
-		next, err := m.detectHardware(ctx, cfg, prev, false, forceDecode)
+		var key string
+		if m.opts.hardwareCachePath != "" {
+			if forceDecode && w.savedKey != "" {
+				m.invalidateHardwareCache(w.savedKey)
+			}
+			f := defaultFinder()
+			if m.opts.finder != nil {
+				f = *m.opts.finder
+			}
+			if tools, err := m.pendingHardware(f, cfg); err == nil {
+				key, err = m.hardwareInputIdentity(ctx, cfg, tools)
+				if err != nil && ctx.Err() == nil {
+					m.log.Debug("graphics capability identity unavailable", "err", err)
+				}
+			}
+			if initial && !forceDecode && key != "" && key == w.savedKey && ctx.Err() == nil {
+				for _, device := range prev.devices() {
+					if decode, ok := device.feat.decode.(*decodeProbeCache); ok && decode.build != "" {
+						m.loadHardwareMeasurements(ctx, device, decode)
+					}
+				}
+				m.mu.Lock()
+				accepted := !m.closed && epoch == w.epoch && ctx.Err() == nil
+				liveSDRCtx := m.liveSDRCtx
+				if accepted {
+					w.doneEpoch, w.attempt = epoch, nil
+					m.hardwareKey.Store(&key)
+					m.detecting.Store(false)
+				}
+				m.mu.Unlock()
+				cancel()
+				if accepted {
+					for _, device := range prev.devices() {
+						m.restoreLiveSDR(device, liveSDRCtx)
+					}
+					m.refreshRTXAfterHardware(cfg, false)
+					m.markHardwareReady()
+					m.syncHardwareHealth()
+					m.notifyChange()
+				}
+				continue
+			}
+		}
+		next, err := m.detectHardwareWhenIdle(ctx, cfg, prev, forceDecode)
+		if err == nil && key != "" && next != nil && next.detectErr == "" {
+			// If a tool or driver was replaced during the probe, the
+			// result cannot be saved against the old inputs.
+			if confirmed, identityErr := m.hardwareInputIdentity(ctx, cfg, next); identityErr != nil || confirmed != key {
+				key = ""
+			}
+		}
 		canceled := ctx.Err() != nil
 		cancel()
 		if err != nil || next == nil || canceled {
@@ -309,6 +390,9 @@ func (m *Manager) runHWDetect(w *hwDetectWorker) {
 			liveSDRCtx = m.liveSDRCtx
 			m.detecting.Store(false)
 			if next.detectErr == "" {
+				if key != "" {
+					m.hardwareKey.Store(&key)
+				}
 				m.graphErr = ""
 				clear(m.hwFailed)
 				m.stopCooldownTimerLocked()
@@ -332,7 +416,6 @@ func (m *Manager) runHWDetect(w *hwDetectWorker) {
 			continue
 		}
 
-		m.markHardwareReady()
 		if previews := m.seekPreviews.Load(); previews != nil && next.ffmpeg != "" {
 			previews.SetFFmpeg(next.ffmpeg)
 		}
@@ -343,9 +426,17 @@ func (m *Manager) runHWDetect(w *hwDetectWorker) {
 			prev = nil
 		}
 		m.primeHardwareDecode(next, prev, cfg, forceDecode)
+		if next.detectErr == "" && key != "" {
+			revision := m.hardwareVerdictRevision.Add(1)
+			if hardwareBaselineComplete(next) && m.writeHardwareCache(next, key) {
+				w.savedKey, w.savedRevision = key, revision
+			}
+		}
 		for _, device := range next.devices() {
 			m.prepareLiveSDR(device, liveSDRCtx)
 		}
+		m.refreshRTXAfterHardware(cfg, true)
+		m.markHardwareReady()
 		m.syncHardwareHealth()
 		m.notifyChange()
 	}
@@ -353,6 +444,91 @@ func (m *Manager) runHWDetect(w *hwDetectWorker) {
 
 func (m *Manager) sessionsIdleLocked() bool {
 	return len(m.sessions) == 0 && len(m.httpSessions) == 0 && len(m.encoders) == 0 && len(m.slotHolders) == 0 && m.encodingLocked("") == 0
+}
+
+func (m *Manager) hardwareChecksIdle() bool {
+	m.mu.Lock()
+	idle := !m.closed && m.sessionsIdleLocked()
+	m.mu.Unlock()
+	return idle && (m.opts.hardwareProbeIdle == nil || m.opts.hardwareProbeIdle())
+}
+
+func (m *Manager) waitHardwareChecksIdle(ctx context.Context) bool {
+	for ctx.Err() == nil {
+		if m.hardwareChecksIdle() {
+			return true
+		}
+		timer := time.NewTimer(time.Second)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return false
+		case <-timer.C:
+		}
+	}
+	return false
+}
+
+func (m *Manager) detectHardwareWhenIdle(ctx context.Context, cfg config.Transcode, prev *hardwareState, force bool) (*hardwareState, error) {
+	probe := func(run context.Context) (*hardwareState, error) {
+		run, cancel := context.WithTimeout(run, 2*time.Minute)
+		defer cancel()
+		return m.detectHardware(run, cfg, prev, false, force)
+	}
+	if m.opts.hardwareCachePath == "" {
+		return probe(ctx)
+	}
+	for m.waitHardwareChecksIdle(ctx) {
+		quiet, finish := vaapiCalibration.waitIdleFor(ctx, false)
+		if finish == nil {
+			break
+		}
+		if !m.hardwareChecksIdle() {
+			finish()
+			continue
+		}
+		next, err := probe(quiet)
+		if finish() {
+			return next, err
+		}
+		if next != nil && next != prev {
+			next.closeExcept(prev)
+		}
+	}
+	return nil, ctx.Err()
+}
+
+func (m *Manager) probeObservedFormats(st *hardwareState) {
+	for _, device := range st.devices() {
+		if c, ok := device.feat.decode.(*decodeProbeCache); ok {
+			c.checkObserved()
+		}
+		if device.vaapiSpeed != nil {
+			device.vaapiSpeed.checkObserved()
+		}
+	}
+}
+
+func hasObservedHardwareFormats(st *hardwareState) bool {
+	for _, device := range st.devices() {
+		if c, ok := device.feat.decode.(*decodeProbeCache); ok {
+			c.mu.Lock()
+			pending := len(c.observed) != 0
+			c.mu.Unlock()
+			if pending {
+				return true
+			}
+		}
+		if c := device.vaapiSpeed; c != nil {
+			c.mu.Lock()
+			pending := len(c.observed) != 0
+			c.mu.Unlock()
+			if pending {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (m *Manager) closeRetiredHardwareIfIdle() {
@@ -391,6 +567,10 @@ func (m *Manager) primeHardwareDecode(st, prev *hardwareState, cfg config.Transc
 func (m *Manager) primeDeviceDecode(st, prev *hardwareState, forceDecode bool) {
 	decode, ok := st.feat.decode.(*decodeProbeCache)
 	if !ok {
+		return
+	}
+	if decode.nonblocking {
+		m.prepareCommonHardwareFormats(st, prev, decode, forceDecode)
 		return
 	}
 	if forceDecode {
@@ -487,9 +667,16 @@ func (m *Manager) detectHardware(ctx context.Context, cfg config.Transcode, prev
 		vendor:        m.opts.gpuVendor,
 	}
 	if feat.hwaccels["opencl"] && feat.hasFilter("tonemap_opencl") {
-		key := [2]string{ffmpeg, version}
-		probe, _ := openCLProbes.LoadOrStore(key, newOpenCLProbe(detector))
-		feat.openCL = probe.(*openCLProbe)
+		if m.opts.hardwareCachePath != "" {
+			// A full background refresh also validates the OpenCL path before
+			// exposing it, so the first playback never runs that check.
+			feat.openCL = newOpenCLProbeFor(ctx, detector)
+			feat.canOpenCLToneMap()
+		} else {
+			key := [2]string{ffmpeg, version}
+			probe, _ := openCLProbes.LoadOrStore(key, newOpenCLProbe(detector))
+			feat.openCL = probe.(*openCLProbe)
+		}
 	}
 	hw := core.HWAccel{Name: AccelNone}
 	var inventory []core.HWAccel
@@ -525,7 +712,7 @@ func (m *Manager) detectHardware(ctx context.Context, cfg config.Transcode, prev
 		}
 	}
 
-	if m.opts.runtimeDir == "" && !cfg.VideoEncodeBlocked() {
+	if m.opts.runtimeDir == "" && m.opts.hardwareCachePath == "" && !cfg.VideoEncodeBlocked() {
 		m.detectRTX(ctx, f.goos, cfg.RTXVideo.ExecutablePath)
 	}
 	if err := os.MkdirAll(m.tempDir, 0o755); err != nil {
@@ -550,8 +737,11 @@ func (m *Manager) detectHardware(ctx context.Context, cfg config.Transcode, prev
 				}
 			}
 		}
-		state := m.makeHardwareState(ctx, detector, ffprobe, version, feat, device, previous, initial, forceDecode)
+		state := m.makeHardwareState(ctx, detector, ffprobe, version, feat, device, previous, initial, forceDecode, nil)
 		state.doviTool = doviTool
+		if decode, ok := state.feat.decode.(*decodeProbeCache); ok && decode.nonblocking {
+			decode.doviTool = doviTool
+		}
 		states = append(states, state)
 		if ctx.Err() != nil {
 			for _, state := range states {
@@ -576,9 +766,13 @@ func (m *Manager) detectHardware(ctx context.Context, cfg config.Transcode, prev
 	return st, nil
 }
 
-func (m *Manager) makeHardwareState(ctx context.Context, detector hwDetector, ffprobe, version string, feat features, hw core.HWAccel, prev *hardwareState, initial, forceDecode bool) *hardwareState {
+func (m *Manager) makeHardwareState(ctx context.Context, detector hwDetector, ffprobe, version string, feat features, hw core.HWAccel, prev *hardwareState, initial, forceDecode bool, restored *cachedHardwareDevice) *hardwareState {
 	ffmpeg := detector.ffmpeg
-	if hw.Name == AccelNVENC {
+	if restored == nil && m.opts.hardwareCachePath != "" && hw.Name == AccelVAAPI {
+		facts := loadDRMGraphicsFacts(vaapiDevice(hw))
+		feat.drm = &facts
+	}
+	if hw.Name == AccelNVENC && restored == nil {
 		feat.cudaP010ToneMap = probeCUDAP010(ctx, detector, hw, feat)
 		m.log.Info("CUDA P010 tone-map probe", "available", feat.cudaP010ToneMap)
 	}
@@ -593,12 +787,25 @@ func (m *Manager) makeHardwareState(ctx context.Context, detector hwDetector, ff
 		decode.now, decode.goos = m.opts.now, detector.goos
 		decode.onChange = m.notifyChange
 		decode.node = m.opts.capabilityNode
+		decode.nonblocking = m.opts.hardwareCachePath != "" || m.opts.hardwareSource != nil
+		if decode.nonblocking {
+			decode.waitIdle = m.waitHardwareChecksIdle
+			if m.opts.hardwareCachePath != "" {
+				decode.onChange = func() {
+					m.hardwareVerdictRevision.Add(1)
+					m.notifyChange()
+				}
+			}
+		}
 		hwSnap := hw
 		if m.opts.capabilityVersion != "" {
 			decode.identity = func(ctx context.Context) string { return capabilityDeviceIdentity(ctx, m.runner, ffmpeg, hwSnap) }
 		}
 		if forceDecode {
 			decode.retestAll = true
+		}
+		if restored != nil {
+			decode.restoreHardwareCache(*restored)
 		}
 		feat.decode = decode
 		feat.qsvToneMap = &qsvToneMapCache{decode}
@@ -607,7 +814,11 @@ func (m *Manager) makeHardwareState(ctx context.Context, detector hwDetector, ff
 	}
 
 	if hw.Name == AccelVAAPI && !hw.NoGPUTonemap && feat.hwaccels["vulkan"] && feat.hasFilter("libplacebo") {
-		feat.vaapiVulkan = vaapiVulkanStateFor(hw, m.log)
+		if m.opts.hardwareSource != nil {
+			feat.vaapiVulkan = &vaapiVulkanState{device: vaapiDevice(hw), log: m.log}
+		} else {
+			feat.vaapiVulkan = vaapiVulkanStateFor(hw, m.log)
+		}
 		detector.vaapiVulkan = feat.vaapiVulkan
 	}
 	if decode != nil {
@@ -624,13 +835,12 @@ func (m *Manager) makeHardwareState(ctx context.Context, detector hwDetector, ff
 		feat:    feat,
 	}
 	st.liveSpeedIdentity = st
-	if err := m.liveDecodeSpeeds.load(ctx, st, decode); err != nil && ctx.Err() == nil {
-		m.log.Warn("Live video decoder speeds could not be loaded", "err", err)
-	}
 	if (hw.Name == AccelQSV && feat.hasEncoder("libx265")) || feat.vaapiToneMap != nil {
 		st.feat.vaapiMeasured = hw.Name == AccelVAAPI
 		st.vaapiSpeed = newVAAPISpeedCacheFor(m, st)
-		st.vaapiSpeed.loadStored(ctx, decode)
+	}
+	if restored == nil {
+		m.loadHardwareMeasurements(ctx, st, decode)
 	}
 
 	m.log.Info("ffmpeg features", "ffmpeg", ffmpeg, "version", version,
@@ -642,4 +852,16 @@ func (m *Manager) makeHardwareState(ctx context.Context, detector hwDetector, ff
 		m.log.Warn("transcoder limitation", "notice", notice)
 	}
 	return st
+}
+
+func (m *Manager) loadHardwareMeasurements(ctx context.Context, st *hardwareState, decode *decodeProbeCache) {
+	if decode != nil && decode.nonblocking && decode.db != nil && !decode.retestAll {
+		decode.loadStoredHardwareVerdicts(ctx, st.hw)
+	}
+	if err := m.liveDecodeSpeeds.load(ctx, st, decode); err != nil && ctx.Err() == nil {
+		m.log.Warn("Live video decoder speeds could not be loaded", "err", err)
+	}
+	if st.vaapiSpeed != nil {
+		st.vaapiSpeed.loadStored(ctx, decode)
+	}
 }

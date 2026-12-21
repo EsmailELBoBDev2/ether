@@ -18,7 +18,7 @@ import (
 // as Plex; the caller supplies real catalog titles, never arbitrary image URLs.
 func (s *Service) Router(cat core.Catalog, users func(*http.Request, int64) (*core.User, error)) http.Handler {
 	r := chi.NewRouter()
-	r.Post("/import/{format:ether|kometa}", importStudioDesign)
+	r.Post("/import/{format:ether|kometa|postersplus}", importStudioDesign)
 	get := func(pattern string, handler http.HandlerFunc) {
 		r.Get(pattern, handler)
 		r.Head(pattern, handler)
@@ -55,6 +55,10 @@ func (s *Service) Router(cat core.Catalog, users func(*http.Request, int64) (*co
 			return
 		}
 		reply(w, map[string]any{"customPresets": v.CustomPresets})
+	})
+	get("/fonts", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "private, max-age=300")
+		reply(w, map[string]any{"fonts": LabelFonts()})
 	})
 	get("/poster-sources", func(w http.ResponseWriter, r *http.Request) {
 		if s.o.PosterSources == nil {
@@ -146,12 +150,44 @@ func (s *Service) Router(cat core.Catalog, users func(*http.Request, int64) (*co
 			http.Error(w, "Invalid title", 400)
 			return
 		}
-		var v Artwork
-		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 65536)).Decode(&v) != nil {
+		var body struct {
+			Posters        *[]Variant `json:"posters"`
+			Backdrops      *[]Variant `json:"backdrops"`
+			Stills         *[]Variant `json:"stills"`
+			PinnedPoster   *string    `json:"pinnedPoster"`
+			PinnedBackdrop *string    `json:"pinnedBackdrop"`
+			PinnedStill    *string    `json:"pinnedStill"`
+		}
+		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 65536)).Decode(&body) != nil {
 			http.Error(w, "Invalid artwork", 400)
 			return
 		}
-		if e = s.SaveArtwork(r.Context(), k, v); e != nil {
+		var v Artwork
+		if body.Posters == nil && body.Backdrops == nil && body.Stills == nil &&
+			(body.PinnedPoster != nil || body.PinnedBackdrop != nil || body.PinnedStill != nil) {
+			v, e = s.patchArtwork(r.Context(), k, body.PinnedPoster, body.PinnedBackdrop, body.PinnedStill)
+		} else {
+			if body.Posters != nil {
+				v.Posters = *body.Posters
+			}
+			if body.Backdrops != nil {
+				v.Backdrops = *body.Backdrops
+			}
+			if body.Stills != nil {
+				v.Stills = *body.Stills
+			}
+			if body.PinnedPoster != nil {
+				v.PinnedPoster = *body.PinnedPoster
+			}
+			if body.PinnedBackdrop != nil {
+				v.PinnedBackdrop = *body.PinnedBackdrop
+			}
+			if body.PinnedStill != nil {
+				v.PinnedStill = *body.PinnedStill
+			}
+			e = s.SaveArtwork(r.Context(), k, v)
+		}
+		if e != nil {
 			http.Error(w, e.Error(), 400)
 			return
 		}
@@ -167,7 +203,7 @@ func (s *Service) Router(cat core.Catalog, users func(*http.Request, int64) (*co
 			http.Error(w, "Invalid title", 400)
 			return
 		}
-		t, e := cat.Get(r.Context(), k)
+		t, e := studioStoredTitle(r.Context(), cat, k)
 		if e != nil || t == nil || t.Adult {
 			http.Error(w, "Title unavailable", 404)
 			return
@@ -189,16 +225,6 @@ func (s *Service) Router(cat core.Catalog, users func(*http.Request, int64) (*co
 			http.Error(w, "Invalid title", 400)
 			return
 		}
-		var t *core.Title
-		if stored, ok := cat.(core.StoredTitleLookup); ok {
-			t, e = stored.StoredTitle(r.Context(), k)
-		} else {
-			t, e = cat.Get(r.Context(), k)
-		}
-		if e != nil || t == nil || t.Adult {
-			http.Error(w, "Title unavailable", 404)
-			return
-		}
 		var u *core.User
 		if users != nil {
 			id, _ := strconv.ParseInt(r.URL.Query().Get("userId"), 10, 64)
@@ -208,7 +234,18 @@ func (s *Service) Router(cat core.Catalog, users func(*http.Request, int64) (*co
 				return
 			}
 		}
-		if !s.visible(r.Context(), u, t) {
+		var t *core.Title
+		isCollection := k.Kind() == core.KindCollection || k.Kind() == core.KindSmart
+		if isCollection && s.o.CollectionSubject != nil {
+			t, e = s.o.CollectionSubject(r.Context(), u, k)
+		} else {
+			t, e = studioStoredTitle(r.Context(), cat, k)
+		}
+		if e != nil || t == nil || t.Adult {
+			http.Error(w, "Title unavailable", 404)
+			return
+		}
+		if !isCollection && !s.visible(r.Context(), u, t) {
 			http.Error(w, "Title unavailable for viewer", 404)
 			return
 		}
@@ -234,7 +271,7 @@ func (s *Service) Router(cat core.Catalog, users func(*http.Request, int64) (*co
 				return
 			}
 			landscape := r.URL.Query().Get("aspect") == "landscape"
-			report := s.inspectWithAspect(ctx, u, t, cfg, lang, landscape)
+			report := s.inspectWithAspect(context.WithValue(ctx, studioExplainKey{}, true), u, t, cfg, lang, landscape)
 			w.Header().Set("Cache-Control", "private, no-store")
 			reply(w, report)
 			return
@@ -293,4 +330,11 @@ func (s *Service) Router(cat core.Catalog, users func(*http.Request, int64) (*co
 		reply(w, s.CacheStats())
 	})
 	return r
+}
+
+func studioStoredTitle(ctx context.Context, cat core.Catalog, key core.RatingKey) (*core.Title, error) {
+	if stored, ok := cat.(core.StoredTitleLookup); ok {
+		return stored.StoredTitle(ctx, key)
+	}
+	return cat.Get(ctx, key)
 }

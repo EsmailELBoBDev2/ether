@@ -296,7 +296,7 @@ func shouldRememberTransientOpenFailure(err error, fromResume bool) bool {
 		return false
 	}
 	var mismatch *runtimeMismatchError
-	if errors.As(err, &mismatch) || isPlaybackFileFailure(err) ||
+	if errors.As(err, &mismatch) || isPlaybackFileFailure(err) || errors.Is(err, errChannelSourceLimit) ||
 		errors.Is(err, context.Canceled) ||
 		errors.Is(err, core.ErrLocalRootOffline) ||
 		errors.Is(err, releasehealth.ErrBlocked) ||

@@ -189,7 +189,17 @@ func (m *Manager) recordHardwareFailure(hw core.HWAccel) bool {
 	if m.hwFailed == nil {
 		m.hwFailed = make(map[hardwareRoute]time.Time)
 	}
-	m.hwFailed[routeFor(hw)] = until
+	route := routeFor(hw)
+	previous := m.hwFailed[route]
+	m.hwFailed[route] = until
+	if m.opts.hardwareCachePath != "" && previous.IsZero() && m.hwDetect != nil && m.hwDetect.forceDecodeEpoch <= m.hwDetect.doneEpoch {
+		for _, st := range m.currentHardware().devices() {
+			if routeFor(st.hw) == route {
+				m.scheduleHWDetectLocked(true)
+				break
+			}
+		}
+	}
 	m.mu.Unlock()
 	next, trackedChanged := m.refreshHardwareHealth()
 	return (prev != next) || trackedChanged

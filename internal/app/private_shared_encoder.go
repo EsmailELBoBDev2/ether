@@ -168,6 +168,9 @@ func newSharedRemoteEncoder(a *App) *sharedRemoteEncoder {
 		return a.transcoder.AcquireRemoteSlot(ctx, onPreempt)
 	}
 	s.newWorkerFunc = func(cfg config.Config) (remoteWorkerBackend, error) {
+		if a.transcoder == nil {
+			return nil, core.ErrNotAvailable
+		}
 		tc := privateEncoderConfig(cfg, effectiveRemoteWorkerCap(cfg))
 		w, err := transcode.New(
 			tc,
@@ -178,6 +181,7 @@ func newSharedRemoteEncoder(a *App) *sharedRemoteEncoder {
 			transcode.WithCapabilityIdentity(a.clusterNodeID(), a.opts.Version),
 			transcode.WithCPULoad(a.transcodeCPUPercent),
 			transcode.WithRuntimeDir(filepath.Join(a.opts.DataDir, "tools")),
+			transcode.WithHardwareCapabilitySource(a.transcoder),
 			transcode.WithHardwareOnly(),
 		)
 		if err != nil {

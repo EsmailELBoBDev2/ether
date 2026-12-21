@@ -19,6 +19,7 @@ func (d *Features) SelectArtwork(ctx context.Context, viewer *core.User, t *core
 	}
 	cfg, _ := d.Overlays.Settings(ctx)
 	out.Enabled = cfg.Enabled
+	out.PinnedChildPath = d.Overlays.PinnedChildArtworkPath(ctx, t)
 	out.ReleaseFrame = cfg.Enabled && cfg.StatusFrame != nil && cfg.StatusFrame.Enabled
 	if cfg.Enabled && (t.Type != core.TypeEpisode || cfg.BadgesOnEpisodes()) && cfg.Localize && d.Localize != nil && lang != "" {
 		if localized := d.CachedLocalized(t, lang); localized != nil {
@@ -34,7 +35,15 @@ func (d *Features) SelectArtwork(ctx context.Context, viewer *core.User, t *core
 		}
 		return version
 	}
-	if (cfg.Enabled && (out.Title.Type != core.TypeEpisode || cfg.BadgesOnEpisodes()) && (out.Title.PosterPath != "" || (out.Title.Type == core.TypeEpisode && out.Title.StillPath != ""))) || (d.Overlays.CustomPostersEnabled() && (out.Title.Type == core.TypeMovie || out.Title.Type == core.TypeShow)) {
+	slot, path := frontend.ImagePoster, out.Title.PosterPath
+	if out.Title.Type == core.TypeEpisode {
+		slot, path = frontend.ImageStill, out.Title.StillPath
+	}
+	owner := d.Overlays.OwnerArtworkVersion(ctx, out.Title, slot) != ""
+	hasBase := path != "" || out.PinnedChildPath != "" || owner
+	hasOverlays := cfg.Enabled && (out.Title.Type != core.TypeEpisode || cfg.BadgesOnEpisodes())
+	customPosters := d.Overlays.CustomPostersEnabled() && (out.Title.Type == core.TypeMovie || out.Title.Type == core.TypeShow)
+	if hasOverlays && hasBase || customPosters {
 		out.PosterVersion = overlayVersion()
 	}
 	if cfg.Enabled {

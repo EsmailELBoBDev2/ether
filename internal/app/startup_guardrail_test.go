@@ -224,7 +224,13 @@ func startupWorkBeforeListening(t *testing.T, scale int) startupWork {
 		t.Fatal("no transcoder was built on the stand-in FFmpeg")
 	}
 	a.transcoder.StartHardwareDetection()
-	_ = a.transcoder.HWAccel()
+	for !a.transcoder.HardwareDetected() {
+		select {
+		case <-t.Context().Done():
+			t.Fatal("graphics detection did not finish after listening")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
 	if len(ffmpegRuns(t, record)) == 0 {
 		t.Fatal("FFmpeg was never probed after listening")
 	}
@@ -239,7 +245,7 @@ func TestStartupBeforeListeningIsConstant(t *testing.T) {
 	large := startupWorkBeforeListening(t, 10)
 	for _, w := range []startupWork{small, large} {
 		if len(w.ffmpeg) != 0 {
-			t.Errorf("startup ran FFmpeg before the server listened; probe after listening or on first use:\n%s", strings.Join(w.ffmpeg, "\n"))
+			t.Errorf("startup ran FFmpeg before the server listened:\n%s", strings.Join(w.ffmpeg, "\n"))
 		}
 	}
 	t.Logf("before listening: %d pages in %d statements on the small library, %d pages in %d statements on one ten times its size",

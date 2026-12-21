@@ -33,6 +33,7 @@ type identity struct {
 	replacement      bool // staged Auto source while the current delivery is still open
 	versionHandover  bool // capacity reservation for a switch ready to commit
 	decisionHead     bool // a capability probe cannot supply a viewing reservation
+	broadcastPreload bool // an early programme source cannot stand in for an ordinary tune
 }
 
 type probeRangeReads struct {
@@ -47,7 +48,6 @@ type probeRangeReadsKey struct{}
 // generation; the old one is retired and closed once in-flight reads end.
 type generation struct {
 	startupMediaServed bool // guarded by sess.mu
-	channelUpgrade     atomic.Pointer[channelUpgrade]
 
 	startupProbeProgress atomic.Pointer[core.SourceProgress]
 	probeRangeReads      atomic.Pointer[probeRangeReads]

@@ -396,18 +396,20 @@ describe("Metadata › Posters", () => {
     const { fake } = renderAppWith("/metadata/artwork", metadataRoutes());
     const menuBtn = await screen.findByRole("button", { name: "Poster studio actions" }, WAIT);
     fireEvent.click(menuBtn);
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Pin artwork for title…" }, WAIT));
-    const initialDrawer = await screen.findByRole("dialog");
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Title artwork…" }, WAIT));
+    const drawer = await screen.findByRole("dialog", { name: "Title artwork" });
     const title = fake.catalog[0]!;
-    fireEvent.change(within(initialDrawer).getByLabelText("Search titles"), {
+    fireEvent.click(within(drawer).getByRole("button", { name: /^Change title:/ }));
+    fireEvent.change(await screen.findByLabelText("Search titles"), {
       target: { value: title.title },
     });
     fireEvent.click(
-      (
-        await within(initialDrawer).findAllByRole("button", { name: new RegExp(title.title) }, WAIT)
-      )[0]!,
+      (await screen.findAllByRole("button", { name: new RegExp(title.title) }, WAIT)).at(-1)!,
     );
-    const drawer = await screen.findByRole("dialog", { name: title.title });
+    await within(drawer).findByRole("button", {
+      name: new RegExp(`^Change title: ${title.title}`),
+    });
+    fireEvent.click(within(drawer).getByRole("tab", { name: "TMDB" }));
     fireEvent.click(await within(drawer).findByRole("button", { name: "Pin poster (en)" }));
     fireEvent.click(within(drawer).getByRole("button", { name: "Backdrop" }));
     fireEvent.click(await screen.findByRole("option", { name: /Backdrop 1/ }, WAIT));
@@ -417,6 +419,6 @@ describe("Metadata › Posters", () => {
         calls(fake, "PUT", `/discovery/overlays/artwork/${title.key}`).at(-1)?.body,
       ).toMatchObject({ pinnedPoster: "/a.jpg", pinnedBackdrop: "/bd.jpg" }),
     );
-    await waitFor(() => expect(screen.queryByRole("dialog", { name: title.title })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Title artwork" })).toBeNull());
   });
 });

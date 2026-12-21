@@ -53,7 +53,11 @@ func TestVelaBootstrapBoundedQueries(t *testing.T) {
 }
 
 func testVelaBootstrapBoundedQueries(t *testing.T, guideWarming bool) {
-	var opts Options
+	// Constructing the surface loads the library list. Keep that snapshot at
+	// the same age in every measurement so a longer assembly or a slower
+	// runner cannot add the periodic library refresh to just one catalogue.
+	libraryTime := time.Now()
+	opts := Options{fixtureLibraryNow: func() time.Time { return libraryTime }}
 	warming := make(chan struct{})
 	if guideWarming {
 		// The guide snapshot never arrives while the test runs, so On Now

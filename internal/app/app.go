@@ -167,7 +167,9 @@ type Options struct {
 	// handlers against a controlled membership; production leaves it nil.
 	fixtureCluster func(cluster.Cluster) cluster.Cluster
 	// fixtureNow supplies a shared clock to time-sensitive fixture services.
-	fixtureNow           func() time.Time
+	fixtureNow func() time.Time
+	// fixtureLibraryNow controls the library snapshot clock independently.
+	fixtureLibraryNow    func() time.Time
 	fixturePerfTracePath string
 	// fixtureEphemeralFrontendPorts binds each dedicated fixture listener to
 	// an OS-assigned loopback port at startup.
@@ -871,7 +873,11 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 	librariesOpened := a.startupStep("open library settings")
 	// Libraries (v0.3.8 §1): seed Movies/TV Shows and move the retired
 	// config library names onto libraries 1/2 exactly once.
-	if a.libraries, err = libraries.New(ctx, a.db, libraries.Options{Logger: a.log.With("component", "libraries"), Now: opts.fixtureNow, CompileCataloguePolicy: func(ctx context.Context, specs []core.LibraryExclusion, fallback string) (*libraryfilter.Filter, error) {
+	libraryNow := opts.fixtureLibraryNow
+	if libraryNow == nil {
+		libraryNow = opts.fixtureNow
+	}
+	if a.libraries, err = libraries.New(ctx, a.db, libraries.Options{Logger: a.log.With("component", "libraries"), Now: libraryNow, CompileCataloguePolicy: func(ctx context.Context, specs []core.LibraryExclusion, fallback string) (*libraryfilter.Filter, error) {
 		if a.catalog == nil {
 			return nil, fmt.Errorf("catalogue unavailable")
 		}

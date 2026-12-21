@@ -2073,7 +2073,7 @@ func (m *Manager) prepare(ctx context.Context, id identity, user *core.User, cap
 			f.failedSess = s
 		}
 		if core.SourceRetryAt(err).IsZero() {
-			log.Info("prepare failed", "err", err)
+			log.InfoContext(ctx, "prepare failed", "err", err)
 		}
 		if !exact && digitalReleaseSearchExhausted(err) &&
 			m.deps.AwaitingDigitalRelease != nil && m.deps.AwaitingDigitalRelease(ctx, *title) &&

@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/jsonvalue"
+	"github.com/braedonsaunders/ether/internal/perftrace"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -50,16 +51,16 @@ type Envelope struct {
 	queryStats context.Context
 }
 
-// WithQueryStats preserves in-process SQL accounting across event delivery.
+// WithQueryStats preserves in-process SQL accounting and origin across event delivery.
 func WithQueryStats(ctx context.Context) EnvelopeOption {
-	stats := store.CarryQueryStats(context.Background(), ctx)
+	stats := store.CarryQueryStats(perftrace.WithOrigin(context.Background(), perftrace.Origin(ctx)), ctx)
 	return func(ev *Envelope) { ev.queryStats = stats }
 }
 
-// CarryQueryStats uses the publisher's recorder with the
+// CarryQueryStats uses the publisher's recorder and origin with the
 // subscriber's own context and deadline.
 func (e Envelope) CarryQueryStats(ctx context.Context) context.Context {
-	return store.CarryQueryStats(ctx, e.queryStats)
+	return store.CarryQueryStats(perftrace.WithOrigin(ctx, perftrace.Origin(e.queryStats)), e.queryStats)
 }
 
 func WithPlaybackQueryStats(ctx context.Context) EnvelopeOption { return WithQueryStats(ctx) }

@@ -2,6 +2,7 @@ package stats
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -14,10 +15,95 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/events"
 	"github.com/braedonsaunders/ether/internal/logredact"
+	"github.com/braedonsaunders/ether/internal/perftrace"
 	"github.com/braedonsaunders/ether/internal/playback"
 	"github.com/braedonsaunders/ether/internal/store"
 )
+
+func TestPlaybackFailurePublisherOwnsTimelineRekey(t *testing.T) {
+	for _, protocol := range []core.Protocol{"emby", "jellyfin"} {
+		t.Run(string(protocol), func(t *testing.T) {
+			ctx := t.Context()
+			db := store.OpenTest(t)
+			now := time.Date(2026, 12, 20, 20, 0, 0, 0, time.UTC)
+			svc := New(db, Options{Now: func() time.Time { return now }})
+			t.Cleanup(func() { _ = svc.Close(context.Background()) })
+			sink := NewSessionLogSink()
+			svc.AttachLogSink(sink)
+
+			started := now.Add(-time.Second)
+			caps := core.ClientCaps{Protocol: protocol, ClientID: "player"}
+			play := &core.PlaySession{
+				ID: "failed-source", UserID: 7, Key: core.MovieKey(42), ClientID: caps.ClientID, Client: caps,
+				StartedAt: started,
+				Experience: &core.PlayExperience{
+					Requested: true, RequestedAt: started, StartTime: -1, StartFailure: core.ErrNotAvailable.Error(),
+				},
+			}
+			if err := svc.Record(ctx, play, true, core.ErrNotAvailable.Error()); err != nil {
+				t.Fatal(err)
+			}
+
+			bus := events.NewBus(events.BusOptions{Now: func() time.Time { return now }})
+			defer bus.Close()
+			sub := bus.Subscribe(events.SubscriptionOptions{Patterns: []string{events.EventPlaybackSessionFailed}})
+			origin := "http " + string(protocol)
+			requestCtx, cancelRequest := context.WithCancel(perftrace.WithOrigin(ctx, origin))
+			defer cancelRequest()
+			requestCtx, requestStats := store.WithQueryStats(requestCtx)
+			bus.PublishPlaybackAttemptFailure(requestCtx, "plan", &core.User{ID: play.UserID}, play.Key, nil, caps,
+				core.ErrNotAvailable, core.ErrNotAvailable.Error(), started)
+			cancelRequest()
+			var ev events.Envelope
+			select {
+			case ev = <-sub.C():
+			default:
+				t.Fatal("playback attempt failure was not delivered")
+			}
+			if got := perftrace.Origin(ev.CarryPlaybackQueryStats(ctx)); got != origin {
+				t.Fatalf("published origin = %q, want %q", got, origin)
+			}
+
+			// The refusal has a queued entry of its own when Activity learns
+			// that the failure belongs to the already recorded session.
+			alias := refusalRowPrefix + cmp.Or(ev.Meta.PlaybackAttemptID, ev.ID)
+			logCtx, logStats := store.WithQueryStats(ctx)
+			logger := slog.New(sink.Wrap(slog.NewTextHandler(io.Discard, nil)))
+			logger.InfoContext(logCtx, "Source failed", "session", alias)
+
+			observerCtx, observerStats := store.WithQueryStats(ctx)
+			svc.ObservePlaybackFailure(observerCtx, ev)
+			if err := svc.FlushTimeline(ctx); err != nil {
+				t.Fatal(err)
+			}
+
+			count := func(stats *store.QueryStats, prefix string) int64 {
+				var n int64
+				for _, stmt := range stats.Statements() {
+					if strings.HasPrefix(stmt.SQL, prefix) && strings.Contains(stmt.SQL, "stats_play_timeline") {
+						n += stmt.Count
+					}
+				}
+				return n
+			}
+			if reads, inserts := count(requestStats, "SELECT at_ms"), count(requestStats, "INSERT"); reads != 1 || inserts != 1 {
+				t.Errorf("publisher rekey reads = %d, inserts = %d, want 1 each", reads, inserts)
+			}
+			if inserts := count(logStats, "INSERT"); inserts != 1 {
+				t.Errorf("original log inserts = %d, want 1", inserts)
+			}
+			if reads := count(observerStats, "SELECT at_ms"); reads != 0 {
+				t.Errorf("observer rekey reads = %d, want 0", reads)
+			}
+			var playID string
+			if err := db.QueryRowContext(ctx, `SELECT play_id FROM stats_play_timeline WHERE message=?`, "Source failed").Scan(&playID); err != nil || playID != play.ID {
+				t.Fatalf("rekeyed timeline play = %q, err = %v, want %q", playID, err, play.ID)
+			}
+		})
+	}
+}
 
 func TestTimelineKeepsCallerAccountingThroughCoalescing(t *testing.T) {
 	ctx := t.Context()

@@ -197,7 +197,8 @@ func (m *OnlineMove) verifyTable(ctx context.Context, t *moveTable) error {
 				return err
 			}
 			if len(missing) > verifyMaxMissing {
-				return fmt.Errorf("%w: PostgreSQL holds more than %d rows SQLite does not, and SQLite recorded no change to them", ErrMoveDiverged, verifyMaxMissing)
+				return m.verificationMismatch(ctx, t, "missing on SQLite",
+					"target_rows_read", count, "unexplained_missing_rows", len(missing), "journal_head", head, "retry_keys", len(waiting))
 			}
 		}
 		return nil
@@ -227,6 +228,7 @@ func (m *OnlineMove) verifyTable(ctx context.Context, t *moveTable) error {
 	if err != nil {
 		return err
 	}
+	var sourceRowsRead int64
 	for cursor := ""; end != ""; {
 		if m.beforeVerifyChunk != nil {
 			m.beforeVerifyChunk(t.name)
@@ -247,6 +249,7 @@ func (m *OnlineMove) verifyTable(ctx context.Context, t *moveTable) error {
 		if len(raw) == 0 {
 			break
 		}
+		sourceRowsRead += int64(len(raw))
 		// The pass replays nothing, so what writers add meanwhile waits in
 		// the journal: past the cap, background writers wait too, as they
 		// do for the copy.
@@ -274,7 +277,19 @@ func (m *OnlineMove) verifyTable(ctx context.Context, t *moveTable) error {
 			}
 			if !changedSince[k] {
 				r, ok := theirs[k]
-				return fmt.Errorf("%w: row %s differs (%s)", ErrMoveDiverged, k, t.rowDiff(mine[k], r, ok))
+				details := []any{"source_rows_read", sourceRowsRead, "target_rows_read", count,
+					"journal_head", head, "retry_keys", len(waiting)}
+				if !ok {
+					// A single-key lookup distinguishes a missing row from a
+					// difference in what the batch lookup returned. Verification
+					// still fails, regardless of the result of this extra read.
+					single, err := m.fetch(ctx, tx, t, []string{k}, false)
+					_, found := single[k]
+					return m.verificationMismatch(ctx, t, "missing on PostgreSQL", append(details,
+						"single_key_lookup_failed", err != nil, "single_key_rows", len(single), "single_key_matched", found)...)
+				}
+				return m.verificationMismatch(ctx, t, "copied columns differ", append(details,
+					"different_columns", t.differentColumns(mine[k], r))...)
 			}
 		}
 		cursor = last
@@ -291,10 +306,22 @@ func (m *OnlineMove) verifyTable(ctx context.Context, t *moveTable) error {
 			return err
 		}
 		if len(missing) > 0 {
-			return fmt.Errorf("%w: PostgreSQL holds row %s that SQLite does not", ErrMoveDiverged, missing[0])
+			return m.verificationMismatch(ctx, t, "missing on SQLite",
+				"source_rows_read", sourceRowsRead, "target_rows_read", count,
+				"unexplained_missing_rows", len(missing), "journal_head", head, "retry_keys", len(waiting))
 		}
 	}
 	return m.markVerified(ctx, t, s0, count, sum)
+}
+
+// verificationMismatch records only schema names and move bookkeeping. Keys,
+// row values and raw driver errors can include private data.
+func (m *OnlineMove) verificationMismatch(ctx context.Context, t *moveTable, reason string, details ...any) error {
+	m.log.ErrorContext(ctx, "database move: verification mismatch", append([]any{
+		"table", t.name, "phase", m.phase, "reason", reason, "copied_rows", t.rows, "applied_seq", m.applied,
+		"owned", t.owned, "trigger_written", t.triggerWritten,
+	}, details...)...)
+	return fmt.Errorf("%w: %s", ErrMoveDiverged, reason)
 }
 
 // markVerified records t as verified at journal position s0.
@@ -545,7 +572,7 @@ func (m *OnlineMove) recheck(ctx context.Context) (int, error) {
 			return 0, err
 		}
 		if mismatch != "" {
-			return 0, fmt.Errorf("%w: %s row %s differs after the last changes", ErrMoveDiverged, table, mismatch)
+			return 0, fmt.Errorf("recheck %s: %w", table, m.verificationMismatch(ctx, t, "changed rows differ at cutover", "recheck_keys", len(list)))
 		}
 	}
 	return n, nil
@@ -693,22 +720,18 @@ func (m *OnlineMove) RemoveSourceCapture(ctx context.Context) error {
 	return nil
 }
 
-// rowDiff names the columns where two converted rows differ, with both
-// values, for the log of a failed check.
-func (t *moveTable) rowDiff(sqlite, pg moveRow, ok bool) string {
-	if !ok {
-		return "missing on PostgreSQL"
-	}
+// differentColumns names up to four columns where the converted rows differ.
+func (t *moveTable) differentColumns(sqlite, pg moveRow) []string {
 	var out []string
 	for i := range sqlite.vals {
 		kinds := t.dstKinds[i : i+1]
 		if rowHash(sqlite.vals[i:i+1], kinds) == rowHash(pg.vals[i:i+1], kinds) {
 			continue
 		}
-		out = append(out, fmt.Sprintf("%s: SQLite %.80v, PostgreSQL %.80v", t.dstCols[i], sqlite.vals[i], pg.vals[i]))
+		out = append(out, t.dstCols[i])
 		if len(out) == 4 {
 			break
 		}
 	}
-	return strings.Join(out, "; ")
+	return out
 }

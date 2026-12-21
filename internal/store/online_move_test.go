@@ -1,12 +1,14 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/big"
 	"os"
 	"runtime"
@@ -688,6 +690,58 @@ func TestOnlineMoveVerifiesJournalDeltas(t *testing.T) {
 	}
 	t.Logf("journal reads per chunk: %v; journal entries retained: %d; final delta: %d entries, %d key", reads, retained, report.Replayed, report.Rechecked)
 	compareMoveContents(t, f.src, f.pg)
+}
+
+func TestOnlineMoveVerificationReportsMismatchWithoutRowData(t *testing.T) {
+	f := newMoveFixture(t, 0)
+	ctx := context.Background()
+	const key, value = "private-row-key", 918273645
+	if _, err := f.src.ExecContext(ctx, `INSERT INTO move_text(k,n) VALUES(?,?)`, key, value); err != nil {
+		t.Fatal(err)
+	}
+	var logs bytes.Buffer
+	m, err := OpenOnlineMove(ctx, OnlineMoveOptions{
+		Source: f.src, TargetURL: f.target, Logger: slog.New(slog.NewTextHandler(&logs, nil)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(m.Close)
+	if err := m.copyAll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	table := m.byName["move_text"]
+	for _, tc := range []struct {
+		change string
+		want   string
+	}{
+		{`UPDATE move_text SET n=0`, "different_columns=[n]"},
+		{`DELETE FROM move_text`, "single_key_rows=0 single_key_matched=false"},
+	} {
+		logs.Reset()
+		res, err := m.tx().ExecContext(ctx, tc.change)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n, err := res.RowsAffected(); err != nil || n != 1 {
+			t.Fatalf("mutated %d PostgreSQL rows, want 1: %v", n, err)
+		}
+		err = m.verifyTable(ctx, table)
+		if !errors.Is(err, ErrMoveDiverged) || table.verified {
+			t.Fatalf("verification must reject the mismatch: %v (verified %v)", err, table.verified)
+		}
+		report := logs.String()
+		for _, field := range []string{"table=move_text", "phase=copy", "copied_rows=1", "applied_seq=0", tc.want} {
+			if !strings.Contains(report, field) {
+				t.Errorf("verification report is missing %q: %s", field, report)
+			}
+		}
+		for _, private := range []string{key, fmt.Sprint(value)} {
+			if strings.Contains(report, private) || strings.Contains(err.Error(), private) {
+				t.Error("verification diagnostic contains row data")
+			}
+		}
+	}
 }
 
 func TestOnlineMoveAbortLeavesSQLiteAndAnEmptyTarget(t *testing.T) {

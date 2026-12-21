@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
@@ -25,7 +26,9 @@ func TestFirstRunSwitchToPostgresKeepsSetupData(t *testing.T) {
 	t.Setenv(config.DatabaseURLEnv, "")
 	t.Setenv(config.DatabaseModeEnv, "")
 	dir := t.TempDir()
-	base, _ := serveInBackground(t, dir, freePort(t))
+	var logs syncBuffer
+	logger := slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelError}))
+	base, _ := serveInBackgroundWithLogger(t, dir, freePort(t), logger)
 
 	call := func(method, path, body, token string) (int, []byte) {
 		t.Helper()
@@ -139,6 +142,13 @@ func TestFirstRunSwitchToPostgresKeepsSetupData(t *testing.T) {
 	for {
 		st, ok := readDatabase(token)
 		if ok && st.Move.State == "failed" {
+			for line := range strings.Lines(logs.String()) {
+				// Only emit the verification record, which excludes row values
+				// and connection details.
+				if strings.Contains(line, `"msg":"database move: verification mismatch"`) {
+					t.Log(strings.TrimSpace(line))
+				}
+			}
 			t.Fatalf("first-run switch failed: %+v", st.Move)
 		}
 		if ok && st.Engine == "postgres" && st.Move.State == "complete" {

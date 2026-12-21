@@ -320,6 +320,9 @@ func (a *App) requestMaintenance(ctx context.Context, id string, confirmed bool)
 	if !a.cluster.IsLeader() {
 		return nil, errors.New("open Maintenance on the cluster leader")
 	}
+	if id == "database" && a.databaseIntegrityDeferred(ctx) {
+		return nil, errIntegrityDeferred
+	}
 	if !confirmed && a.maintenanceStreams(ctx) > 0 {
 		return map[string]bool{"confirmationRequired": true}, nil
 	}
@@ -387,9 +390,15 @@ func (a *App) maintenancePass(ctx context.Context, quietest *int) error {
 	now := time.Now()
 	cfg := a.cfg.Read().Updates
 	open := updater.InMaintenanceWindow(now, cfg)
+	databaseDeferred := a.databaseIntegrityDeferred(ctx)
 	c := &a.maintenance
 	c.mu.Lock()
 	req := c.request
+	if databaseDeferred && req != nil && req.id == "database" {
+		// The upgrade became pending after this request was admitted. Leave
+		// database maintenance due without reserving the manual task slot.
+		c.request, req = nil, nil
+	}
 	c.mu.Unlock()
 	if !open {
 		*quietest = math.MaxInt
@@ -424,7 +433,7 @@ func (a *App) maintenancePass(ctx context.Context, quietest *int) error {
 		if req != nil && !manual {
 			continue
 		}
-		if task.id == "database" && a.databaseIntegrityDeferred(ctx) {
+		if task.id == "database" && databaseDeferred {
 			continue
 		}
 		if !manual && row.NextRun == nil {

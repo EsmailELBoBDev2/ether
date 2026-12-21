@@ -363,6 +363,63 @@ func TestClusterRegistryWakeKeepsCallerQueryStats(t *testing.T) {
 	request, queries := store.WithQueryStats(ctx)
 	r.pokeContext(request)
 	eventually(t, "registry wake credited to the caller", func() bool {
-		return queries.Queries() == 3
+		return queries.Queries() == 2 && queries.Reads() == 1 &&
+			queries.Writes() == 1 && queries.WriteTransactions() == 1
 	})
+}
+
+func TestClusterRegistryEmptySnapshotCleanup(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		owned      bool
+		stalePeer  bool
+		wantWrites int64
+	}{
+		{name: "fresh peer only"},
+		{name: "owned orphan", owned: true, wantWrites: 1},
+		{name: "stale peer", stalePeer: true, wantWrites: 1},
+		{name: "owned orphan and stale peer", owned: true, stalePeer: true, wantWrites: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, nil, nil)
+			db := store.OpenTest(t)
+			r := newRegistry(h.m, db, clusterbus.NewHub().Node("a"))
+			ctx := t.Context()
+			now := h.m.now().UnixMilli()
+			staleBefore := now - staleRowAge.Milliseconds()
+			insert := func(id, node, kind string, updated int64) {
+				t.Helper()
+				if _, err := db.ExecContext(ctx, `INSERT INTO playback_live_sessions (id,node_id,user_id,kind,updated_at)
+					VALUES (?,?,1,?,?)`, id, node, kind, updated); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// Keep a peer row exactly at the cutoff, even when another peer row expires.
+			insert("peer-at-cutoff", "b", unitSession, staleBefore)
+			if tc.owned {
+				insert("released-claim", r.self, unitPending, now)
+			}
+			if tc.stalePeer {
+				insert("expired-peer", "b", unitSession, staleBefore-1)
+			}
+
+			request, stats := store.WithQueryStats(ctx)
+			if err := r.sync(request); err != nil {
+				t.Fatal(err)
+			}
+			if stats.Reads() != 1 || stats.Writes() != tc.wantWrites || stats.WriteTransactions() != tc.wantWrites {
+				t.Fatalf("empty snapshot SQL = %d reads, %d writes, %d write transactions, want 1, %d, %d",
+					stats.Reads(), stats.Writes(), stats.WriteTransactions(), tc.wantWrites, tc.wantWrites)
+			}
+			var count int
+			var id string
+			if err := db.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(MIN(id), '') FROM playback_live_sessions`).
+				Scan(&count, &id); err != nil {
+				t.Fatal(err)
+			}
+			if count != 1 || id != "peer-at-cutoff" {
+				t.Fatalf("registry after cleanup = %d rows, first %q, want only the peer row at the cutoff", count, id)
+			}
+		})
+	}
 }

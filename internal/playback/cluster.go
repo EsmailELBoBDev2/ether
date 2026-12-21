@@ -328,12 +328,13 @@ func (r *registry) sync(ctx context.Context) error {
 	defer r.usenetMu.Unlock()
 	rows := r.desired()
 	now := r.m.now().UnixMilli()
+	staleBefore := now - staleRowAge.Milliseconds()
 	if len(rows) == 0 {
 		// Read before write: with no playback here, the sync only deletes,
 		// and an idle cluster has nothing to delete.
 		var stored bool
 		if err := r.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM playback_live_sessions WHERE node_id=?)
-			OR EXISTS(SELECT 1 FROM playback_live_sessions WHERE updated_at<?)`, r.self, now-staleRowAge.Milliseconds()).Scan(&stored); err != nil || !stored {
+			OR EXISTS(SELECT 1 FROM playback_live_sessions WHERE updated_at<?)`, r.self, staleBefore).Scan(&stored); err != nil || !stored {
 			return err
 		}
 	}
@@ -342,26 +343,30 @@ func (r *registry) sync(ctx context.Context) error {
 		return err
 	}
 	defer tx.Rollback()
+	if len(rows) == 0 {
+		// There are no desired IDs to protect. Recheck both cleanup
+		// predicates in one statement so a peer's fresh rows survive.
+		if _, err := tx.ExecContext(ctx, `DELETE FROM playback_live_sessions WHERE node_id=? OR updated_at<?`, r.self, staleBefore); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
 	for _, u := range rows {
 		if err := upsertUnit(ctx, tx, r.self, u, now); err != nil {
 			return err
 		}
 	}
 	args := []any{r.self}
-	q := `DELETE FROM playback_live_sessions WHERE node_id=?`
-	if len(rows) > 0 {
-		q += ` AND id NOT IN (` + store.Placeholders(len(rows)) + `)`
-		for _, u := range rows {
-			args = append(args, u.id)
-		}
+	q := `DELETE FROM playback_live_sessions WHERE node_id=? AND id NOT IN (` + store.Placeholders(len(rows)) + `)`
+	for _, u := range rows {
+		args = append(args, u.id)
 	}
 	if _, err := tx.ExecContext(ctx, q, args...); err != nil {
 		return err
 	}
 	// Any node may sweep rows nobody has refreshed for a long time (a node
 	// that died and never came back).
-	if _, err := tx.ExecContext(ctx, `DELETE FROM playback_live_sessions WHERE updated_at<?`,
-		now-staleRowAge.Milliseconds()); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM playback_live_sessions WHERE updated_at<?`, staleBefore); err != nil {
 		return err
 	}
 	return tx.Commit()

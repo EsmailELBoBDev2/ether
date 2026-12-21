@@ -176,6 +176,8 @@ jobs:
           - os: ubuntu-latest
             shard: app-2-jl
           - os: ubuntu-latest
+            shard: app-2-jl-keep-library
+          - os: ubuntu-latest
             shard: app-2-ma-o
           - os: ubuntu-latest
             shard: app-2-mi-mz

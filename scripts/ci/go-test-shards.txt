@@ -29,7 +29,11 @@ linux    app-1-c                            20m      ./internal/app             
 linux    app-1-de                           20m      ./internal/app                 ^Test[DE]   -
 linux    app-1-f                            20m      ./internal/app                 ^TestF      -
 linux    app-2-gi                           20m      ./internal/app                 ^Test[G-I]  -
-linux    app-2-jl                           20m      ./internal/app                 ^Test[J-L]  -
+# Run 50713188381 hit the 20m cap nine seconds into the collection picks
+# test. Split the library and Keep fixtures from the LiveTV, local media,
+# and logical restore fixtures. The first row takes the rest of J-L.
+linux    app-2-jl                           20m      ./internal/app                 ^Test[J-L]  ^Test(K|LAN|Lab|Lib)
+linux    app-2-jl-keep-library              20m      ./internal/app                 ^Test(K|LAN|Lab|Lib)  -
 # M-O took 839 s of its 20m cap in run 50543042071: two runners, split
 # by measured time (TestMigrateArrFileReleases alone is about 200 s).
 linux    app-2-ma-o                         20m      ./internal/app                 ^(TestM[^i-z]|Test[NO])  ^TestOnline

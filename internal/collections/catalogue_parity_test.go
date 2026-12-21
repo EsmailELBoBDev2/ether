@@ -406,6 +406,56 @@ func TestCatalogueFilterParity(t *testing.T) {
 	}
 }
 
+func TestCatalogueFilterPersonAndDisplayAdded(t *testing.T) {
+	ctx := t.Context()
+	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+	db := store.OpenTest(t)
+	cat, err := catalog.New(db, nil, config.Catalog{}, nil, catalog.WithNow(clock))
+	if err != nil {
+		t.Fatal(err)
+	}
+	person := core.Person{TMDB: 900002, Name: "Alex North"}
+	premiere := now.AddDate(-1, 0, 0)
+	recent := now.AddDate(0, 0, -2)
+	aired, upcoming, hidden := core.ShowKey(1), core.ShowKey(2), core.ShowKey(3)
+	for _, item := range []core.Title{
+		{Key: aired, Type: core.TypeShow, Title: "Aired", Released: premiere, Cast: []core.Person{person}},
+		{Key: upcoming, Type: core.TypeShow, Title: "Upcoming", Released: premiere, Cast: []core.Person{person}},
+		{Key: hidden, Type: core.TypeShow, Title: "Hidden", Released: premiere, Cast: []core.Person{person}},
+		{Key: core.MovieKey(4), Type: core.TypeMovie, Title: "Directed", Released: recent, Directors: []core.Person{person}},
+		{Key: core.EpisodeKey(1, 1, 1), Type: core.TypeEpisode, ShowKey: aired, Season: 1, Episode: 1, Released: recent},
+		{Key: core.EpisodeKey(2, 1, 1), Type: core.TypeEpisode, ShowKey: upcoming, Season: 1, Episode: 1, Released: now.AddDate(0, 0, 1)},
+		{Key: core.EpisodeKey(3, 1, 1), Type: core.TypeEpisode, ShowKey: hidden, Season: 1, Episode: 1, Released: recent},
+	} {
+		browsable := item.Type != core.TypeEpisode && item.Key != hidden
+		if err := cat.UpsertTitle(ctx, item, browsable); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rules, err := compileRules([]core.CollectionRule{
+		pr("displayAddedAt", "within", "7d"),
+		pr("person", "in", []map[string]any{{"id": person.TMDB, "role": "cast"}}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ec := &evalCtx{now: now}
+	f := catalogueRulesFilter(store.DialectOf(db), rules, nil, MatchAll, ec)
+	mirror := catalog.NewMirror(db, clock)
+	items, err := mirror.SnapshotWhere(ctx, now, f.where, f.args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0].Title.Key != aired {
+		t.Fatalf("want only the browsable show with a recent episode and the cast credit, got %+v", items)
+	}
+	e := entryFromTitle(items[0].Title, newInterner(), now)
+	if !matchesRules(&cand{e: e}, rules, MatchAll, ec) {
+		t.Fatalf("show %v failed rule evaluation after the candidate read", aired)
+	}
+}
+
 // planCatalogueRead plans the filter's key read and reports whether it
 // visits every title: a SQLite scan of catalog_titles or a search on the
 // browsable columns alone, or a PostgreSQL sequential scan of it with

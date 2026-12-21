@@ -3,6 +3,7 @@ package catalog
 import (
 	"context"
 	"database/sql"
+	"math"
 	"slices"
 	"sort"
 	"strings"
@@ -71,6 +72,58 @@ func SnapshotWhereKeys(predicate string) string {
 		cond = " AND (" + predicate + ")"
 	}
 	return `SELECT t.key FROM catalog_titles t WHERE ` + mirrorBrowsableWhere + cond
+}
+
+// MirrorPersonPredicate matches titles credited to personID in the given role.
+// The key subquery can start from the person index instead of scanning titles.
+func MirrorPersonPredicate(personID int64, role string) (string, []any) {
+	kinds := ""
+	switch role {
+	case "cast":
+		kinds = " AND c.kind NOT IN ('director','writer','crew')"
+	case "director":
+		kinds = " AND c.kind='director'"
+	case "writer":
+		kinds = " AND c.kind='writer'"
+	case "crew":
+		kinds = " AND c.kind IN ('director','writer','crew')"
+	}
+	return "t.key IN (SELECT c.key FROM catalog_credits c WHERE c.person_tmdb=?" + kinds + ")", []any{personID}
+}
+
+// MirrorReleasedPredicate matches titles released within the given Unix seconds.
+func MirrorReleasedPredicate(lo, hi int64) (string, []any) {
+	return mirrorDateWindow("t.released_ts", lo, hi)
+}
+
+// MirrorAddedPredicate matches titles added within the given Unix seconds.
+func MirrorAddedPredicate(lo, hi int64) (string, []any) {
+	return mirrorDateWindow("t.added_at", lo, hi)
+}
+
+// MirrorDisplayAddedPredicate matches titles released in the window and shows
+// with any episode released in the window. Callers can then check the actual
+// display date, which for a show uses its latest aired episode.
+func MirrorDisplayAddedPredicate(lo, hi int64) (string, []any) {
+	released, args := mirrorDateWindow("t.released_ts", lo, hi)
+	episode, episodeArgs := mirrorDateWindow("e.released_ts", lo, hi)
+	return "(" + released + ") OR (t.type='show' AND t.key IN (SELECT e.show_key FROM catalog_titles e WHERE e.type='episode' AND e.release_known=1 AND " + episode + "))",
+		append(args, episodeArgs...)
+}
+
+// MinInt64 and MaxInt64 omit the lower and upper bounds, respectively.
+func mirrorDateWindow(col string, lo, hi int64) (string, []any) {
+	conds := []string{col + "<>0"}
+	var args []any
+	if lo != math.MinInt64 {
+		conds = append(conds, col+">=?")
+		args = append(args, lo)
+	}
+	if hi != math.MaxInt64 {
+		conds = append(conds, col+"<=?")
+		args = append(args, hi)
+	}
+	return strings.Join(conds, " AND "), args
 }
 
 // KeysWhere reads the keys of the browsable titles that satisfy predicate

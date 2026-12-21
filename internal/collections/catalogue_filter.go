@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -413,21 +414,8 @@ func personFilter(rf ref) catalogueFilter {
 	if id <= 0 {
 		return filterFalse()
 	}
-	kinds := ""
-	switch rf.Role {
-	case "cast":
-		kinds = " AND c.kind NOT IN ('director','writer','crew')"
-	case "director":
-		kinds = " AND c.kind='director'"
-	case "writer":
-		kinds = " AND c.kind='writer'"
-	case "crew":
-		kinds = " AND c.kind IN ('director','writer','crew')"
-	}
-	return catalogueFilter{
-		where: "t.key IN (SELECT c.key FROM catalog_credits c WHERE c.person_tmdb=?" + kinds + ")",
-		args:  []any{id}, exact: true, bounded: true,
-	}
+	where, args := catalog.MirrorPersonPredicate(id, rf.Role)
+	return catalogueFilter{where: where, args: args, exact: true, bounded: true}
 }
 
 // numberFilter mirrors numberOf and matchNumber. Integer columns compare
@@ -591,38 +579,20 @@ func dateFilter(r *rule, ec *evalCtx) catalogueFilter {
 			hi = r.to.at(ec.now).Add(time.Second).Unix()
 		}
 	}
-	window := func(col string) (string, []any) {
-		conds := []string{col + "<>0"}
-		var args []any
-		if lo != math.MinInt64 {
-			conds = append(conds, col+">=?")
-			args = append(args, lo)
-		}
-		if hi != math.MaxInt64 {
-			conds = append(conds, col+"<=?")
-			args = append(args, hi)
-		}
-		return strings.Join(conds, " AND "), args
-	}
 	switch r.field {
 	case "released":
-		w, a := window("t.released_ts")
+		w, a := catalog.MirrorReleasedPredicate(lo, hi)
 		return catalogueFilter{where: w, args: a, bounded: true}
 	case "addedAt", "etherAdded":
-		w, a := window("t.added_at")
+		w, a := catalog.MirrorAddedPredicate(lo, hi)
 		return catalogueFilter{where: w, args: a, bounded: true}
 	case "displayAddedAt":
 		// The date added a viewer sees is never in the future: a movie's
 		// release, or a show's latest aired episode, else its premiere.
 		// A show with an episode in the window is read; the rule decides
 		// whether that episode is its latest.
-		hi = min(hi, ec.now.Unix()+1)
-		released, args := window("t.released_ts")
-		episode, episodeArgs := window("e.released_ts")
-		return catalogueFilter{
-			where: "(" + released + ") OR (t.type='show' AND t.key IN (SELECT e.show_key FROM catalog_titles e WHERE e.type='episode' AND e.release_known=1 AND " + episode + "))",
-			args:  append(args, episodeArgs...), bounded: true,
-		}
+		w, a := catalog.MirrorDisplayAddedPredicate(lo, min(hi, ec.now.Unix()+1))
+		return catalogueFilter{where: w, args: a, bounded: true}
 	}
 	return admitAll
 }

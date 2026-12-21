@@ -23,7 +23,7 @@ const ChannelSpeedNeeded = 1.4
 
 // channelCheckVersion changes when the measured pipeline does, so a stored
 // result is measured again after an update.
-const channelCheckVersion = 1
+const channelCheckVersion = 2
 
 // ChannelTier is one measured channel picture at 30 fps.
 type ChannelTier struct {
@@ -41,6 +41,9 @@ type ChannelTier struct {
 type ChannelCapability struct {
 	Tiers []ChannelTier `json:"tiers"`
 	Cores float64       `json:"cores"` // processor allowance it was measured with
+	// Sessions is how many encodes the graphics driver runs at once; 0 when it
+	// sets no limit.
+	Sessions int `json:"sessions,omitempty"`
 }
 
 // Tier returns the result for one picture height.
@@ -368,6 +371,7 @@ func (m *Manager) measureChannelsOnce(ctx context.Context) (ChannelCapability, e
 		}
 		result.Tiers = append(result.Tiers, tier)
 	}
+	result.Sessions = m.measureEncoderSessions(ctx, result.Tiers[len(result.Tiers)-1].Backend)
 	return result, nil
 }
 

@@ -1,0 +1,95 @@
+package transcode
+
+import (
+	"context"
+	"strconv"
+	"time"
+
+	"github.com/braedonsaunders/ether/internal/config"
+	"github.com/braedonsaunders/ether/internal/hoststat"
+)
+
+const (
+	leastAutomaticEncodes = 2
+	mostAutomaticEncodes  = 16
+	automaticCPUShare     = 0.75      // of the processor allowance, for all encodes together
+	encodeMemory          = 400 << 20 // one 1080p conversion with its buffers
+)
+
+// encoderLimitLocked is how many videos may be converted at once: the owner's
+// number, 0 for no limit, or what this server's stored check supports.
+func (m *Manager) encoderLimitLocked() int {
+	if n := m.cfg.MaxTranscodes; n != config.AutomaticTranscodes {
+		return max(0, n)
+	}
+	return m.automaticEncoderLimit(hoststat.CPUAllowance(), hoststat.OptionalMemoryLimit())
+}
+
+// automaticEncoderLimit counts how many 1080p encodes fit with the headroom a
+// channel needs. Without a trustworthy check it is the former fixed default.
+func (m *Manager) automaticEncoderLimit(cpu hoststat.CPULimit, memory int64) int {
+	c := m.channelCheck.result.Load()
+	if c == nil || cpu.Cores < c.Cores*0.95 {
+		return leastAutomaticEncodes
+	}
+	tier, _ := c.Tier("h264", 1080)
+	if verdict, _ := c.Judge("h264", 1080); verdict != ChannelFast {
+		return leastAutomaticEncodes
+	}
+	limit := int(tier.Speed / ChannelSpeedNeeded)
+	cores := max(tier.Cores, leastChannelCores)
+	if tier.Cores < leastChannelCores {
+		cores = unmeasuredCost * (channelInputCores + ChannelWork{Codec: "h264", Height: 1080, WorkingHeight: 1080}.cores(tier.Backend != AccelNone && tier.Backend != ""))
+	}
+	limit = min(limit, int(cpu.Cores*automaticCPUShare/cores))
+	if memory > 0 {
+		limit = min(limit, int(memory/2/encodeMemory))
+	}
+	if c.Sessions > 0 {
+		limit = min(limit, c.Sessions)
+	}
+	return min(max(limit, leastAutomaticEncodes), mostAutomaticEncodes)
+}
+
+// measureEncoderSessions finds how many encodes an NVIDIA driver runs at once;
+// consumer drivers refuse more. Other backends have no such limit: 0.
+func (m *Manager) measureEncoderSessions(ctx context.Context, backend string) int {
+	if backend != AccelNVENC {
+		return 0
+	}
+	st := m.hardware()
+	for _, sessions := range []int{mostAutomaticEncodes, 12, 8, 5, 3} {
+		args := []string{"-v", "error", "-nostdin", "-f", "lavfi", "-i", "color=size=640x360:rate=30,format=yuv420p"}
+		for range sessions {
+			args = append(args, "-map", "0:v", "-frames:v", "15", "-c:v", "h264_nvenc")
+			if gpu := nvencDevice(st.hw); gpu != "" {
+				args = append(args, "-gpu", gpu)
+			}
+			args = append(args, "-f", "null", "-")
+		}
+		run, cancel := context.WithTimeout(ctx, 20*time.Second)
+		err := m.runner.Run(run, Command{Path: st.ffmpeg, Args: args, Background: true, channelWork: true})
+		cancel()
+		if err == nil {
+			return sessions
+		}
+		if ctx.Err() != nil {
+			return 0
+		}
+	}
+	return leastAutomaticEncodes
+}
+
+// EncoderLimitLabel is the limit as the owner sees it.
+func (m *Manager) EncoderLimitLabel() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	switch n := m.encoderLimitLocked(); {
+	case m.cfg.MaxTranscodes == config.AutomaticTranscodes:
+		return "Automatic (" + strconv.Itoa(n) + ")"
+	case n == 0:
+		return "No limit"
+	default:
+		return strconv.Itoa(n)
+	}
+}

@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1016,7 +1017,10 @@ type Transcode struct {
 	VAAPIDevice         string `json:"vaapiDevice"`
 	TempDir             string `json:"tempDir"`
 	PauseReleaseMinutes int    `json:"pauseReleaseMinutes"` // 0 uses the 15-minute default
-	MaxTranscodes       int    `json:"maxTranscodes"`
+	MaxTranscodes       int    `json:"maxTranscodes"`       // AutomaticTranscodes, 0 for no limit, or the owner's number
+	// AutomaticLimitMigrated records that the former default of 2 became
+	// automatic once, so a 2 saved later is the owner's own.
+	AutomaticLimitMigrated bool `json:"automaticLimitMigrated,omitempty"`
 	// AcceptRemoteTranscodes opts this full-server node into serving video
 	// transcodes for other cluster nodes when a working hardware encoder is available.
 	AcceptRemoteTranscodes bool `json:"acceptRemoteTranscodes,omitempty"`
@@ -1522,7 +1526,8 @@ func openStore(dataDir string, restored bool) (*Store, error) {
 			s.legacyTVShowsLibraryName = strings.TrimSpace(legacyDoc.Server.TVShowsLibraryName)
 		}
 		var dropped bool
-		if cfg, dropped, err = decodeStartupConfig(cfg, plain); err != nil {
+		previous, _ := os.ReadFile(filepath.Join(dataDir, previousSettingsFile))
+		if cfg, dropped, err = decodeStartupConfig(cfg, plain, previous); err != nil {
 			return nil, fmt.Errorf("parse %s: %w", s.path, err)
 		}
 		if err := normalizeArrIntegrations(cfg.ArrIntegrations); err != nil {
@@ -1676,6 +1681,37 @@ func keepStoredAutoUpdate(file map[string]any) {
 	}
 }
 
+// AutomaticTranscodes lets Ether work out how many videos it can convert at once.
+const AutomaticTranscodes = -1
+
+// migrateAutomaticLimit turns the former default of 2 into the automatic limit
+// once. That default was written to every settings file, so it does not show a
+// choice; any other number does, and so does a 2 that replaced one.
+func migrateAutomaticLimit(file map[string]any, previous []byte) bool {
+	transcode, ok := file["transcode"].(map[string]any)
+	if !ok {
+		return false
+	}
+	if done, _ := transcode["automaticLimitMigrated"].(bool); done {
+		return false
+	}
+	transcode["automaticLimitMigrated"] = true
+	number := func(v any) string { return fmt.Sprint(v) }
+	if v, set := transcode["maxTranscodes"]; set && number(v) != "2" {
+		return true
+	}
+	var before struct {
+		Transcode struct {
+			MaxTranscodes *json.Number `json:"maxTranscodes"`
+		} `json:"transcode"`
+	}
+	if json.Unmarshal(previous, &before) == nil && before.Transcode.MaxTranscodes != nil && before.Transcode.MaxTranscodes.String() != "2" {
+		return true
+	}
+	transcode["maxTranscodes"] = json.Number(strconv.Itoa(AutomaticTranscodes))
+	return true
+}
+
 // migrateExtrasDefaultOn switches stored pre-v0.3.19 configs from the old
 // off-by-default extras setting to on-by-default once, recording
 // defaultOnMigrated so a later deliberate off stays off.
@@ -1702,7 +1738,7 @@ func migrateExtrasDefaultOn(file map[string]any) bool {
 // "Apple TV" product.
 // decodeStartupConfig converts stored v0.3.x settings once before Open saves
 // the current shape atomically. Read and request decoding never run upgrades.
-func decodeStartupConfig(defaults Config, b []byte) (Config, bool, error) {
+func decodeStartupConfig(defaults Config, b, previous []byte) (Config, bool, error) {
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.UseNumber()
 	var file map[string]any
@@ -1747,6 +1783,9 @@ func decodeStartupConfig(defaults Config, b []byte) (Config, bool, error) {
 		dropped = true
 	}
 	if migrateExtrasDefaultOn(file) {
+		dropped = true
+	}
+	if migrateAutomaticLimit(file, previous) {
 		dropped = true
 	}
 	doc := toDoc(defaults)

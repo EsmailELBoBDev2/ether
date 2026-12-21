@@ -20,10 +20,12 @@ import type { ClusterSetupRequest } from "../../lib/types";
 
 export function ClusterSetup({
   available,
+  backingUp = false,
   onComplete,
   existingDatabase,
 }: {
   available: boolean;
+  backingUp?: boolean;
   existingDatabase?: { canPromote: boolean; onAdd: () => void };
   onComplete: () => void;
 }) {
@@ -57,11 +59,17 @@ export function ClusterSetup({
           }
         >
           {existingDatabase ? (
-            <Button disabled={!existingDatabase.canPromote} onClick={existingDatabase.onAdd}>
+            <Button
+              disabled={backingUp || !existingDatabase.canPromote}
+              onClick={existingDatabase.onAdd}
+            >
               <Plus size={14} /> {t("Add node")}
             </Button>
           ) : (
-            <Button disabled={!available || !configured} onClick={() => setMode("create")}>
+            <Button
+              disabled={backingUp || !available || !configured}
+              onClick={() => setMode("create")}
+            >
               {t("Create cluster")}
             </Button>
           )}
@@ -71,7 +79,11 @@ export function ClusterSetup({
           title={t("Join an existing cluster")}
           description={t("Use a join token from another machine.")}
         >
-          <Button variant="outline" disabled={!available} onClick={() => setMode("join")}>
+          <Button
+            variant="outline"
+            disabled={backingUp || !available}
+            onClick={() => setMode("join")}
+          >
             {t("Join cluster")}
           </Button>
         </SetupCard>
@@ -136,6 +148,8 @@ function SetupWizard({
   const [replace, setReplace] = useState(false);
   const [busy, setBusy] = useState(false);
   const [waiting, setWaiting] = useState(false);
+  const [backingUp, setBackingUp] = useState(false);
+  const applying = busy && step === 1;
   const [error, setError] = useState("");
   const [message, setMessage] = useState(() => t("Waiting for Ether to reconnect…"));
   const create = mode === "create";
@@ -148,7 +162,7 @@ function SetupWizard({
   const valid = create ? postgresConnectionValid(connection) : Boolean(token.trim());
 
   useEffect(() => {
-    if (!waiting) return;
+    if (!waiting && !applying) return;
     const controller = new AbortController();
     const { signal } = controller;
     let timer: ReturnType<typeof setTimeout>;
@@ -156,18 +170,19 @@ function SetupWizard({
       try {
         const state = await api.clusterSetupStatus(signal);
         if (signal.aborted) return;
-        if (state.state === "complete") {
+        setBackingUp(state.state === "backing_up");
+        if (waiting && state.state === "complete") {
           onComplete();
           onClose();
           return;
         }
-        if (state.state === "idle") {
+        if (waiting && state.state === "idle") {
           setWaiting(false);
           setStep(0);
           setError(t("No setup is pending. Check the connection and try again."));
           return;
         }
-        if (state.state === "failed") {
+        if (waiting && state.state === "failed") {
           setWaiting(false);
           setStep(0);
           setError(
@@ -177,7 +192,8 @@ function SetupWizard({
           );
           return;
         }
-        if (state.message) setMessage(translateSetupMessage(state.message));
+        if (state.state !== "backing_up" && state.message)
+          setMessage(translateSetupMessage(state.message));
       } catch (e) {
         // A joined server now requires the cluster owner's credential.
         if (!signal.aborted && e instanceof ApiError && (e.status === 401 || e.status === 403)) {
@@ -200,7 +216,7 @@ function SetupWizard({
       controller.abort();
       clearTimeout(timer);
     };
-  }, [waiting, onClose, onComplete]);
+  }, [applying, waiting, onClose, onComplete]);
 
   const check = async () => {
     setBusy(true);
@@ -295,6 +311,11 @@ function SetupWizard({
           <Alert variant="destructive" role="alert">
             <AlertDescription>{error}</AlertDescription>
           </Alert>
+        ) : null}
+        {applying && backingUp ? (
+          <p className="text-sm text-fg-muted" role="status">
+            {t("Creating a backup of this server…")}
+          </p>
         ) : null}
         {step === 0 ? (
           create ? (
@@ -396,7 +417,9 @@ function SetupWizard({
           <div className="space-y-4 py-8 text-center" role="status">
             <Server size={36} className="mx-auto animate-pulse text-primary" />
             <h3 className="text-base font-semibold text-fg">{t("Starting your cluster node")}</h3>
-            <p className="text-sm text-fg-muted">{message}</p>
+            <p className="text-sm text-fg-muted">
+              {backingUp ? t("Creating a backup of this server…") : message}
+            </p>
             <p className="text-xs text-fg-muted">
               {t(
                 "The connection may be unavailable while data is copied. This page reconnects automatically.",

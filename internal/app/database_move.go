@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/admin"
@@ -694,17 +695,20 @@ func (a *App) handleDatabaseTransition(kind string) http.HandlerFunc {
 			fail(500, extend.T("Ether could not save the setup request. Check that its data folder is writable and has free space.").Source)
 			return
 		}
-		if err := a.createDatabaseChangeBackup(r.Context()); err != nil {
-			message := extend.T("Could not create the automatic backup. Check the backup directory and try again.").Source
+		accept := func() {
+			s.mu.Lock()
+			s.request = &req
+			s.mu.Unlock()
+		}
+		if err := a.createDatabaseChangeBackup(r.Context(), accept); err != nil {
+			a.log.Warn("database move: automatic backup failed", "err", err)
+			message := databaseChangeBackupMessage(err)
 			if ferr := s.move.fail(message); ferr != nil {
 				a.log.Error("could not save database move failure", "err", ferr)
 			}
 			fail(500, message)
 			return
 		}
-		s.mu.Lock()
-		s.request = &req
-		s.mu.Unlock()
 		queued = true
 		databaseReply(w, http.StatusAccepted, st)
 		if f, ok := w.(http.Flusher); ok {
@@ -714,11 +718,23 @@ func (a *App) handleDatabaseTransition(kind string) http.HandlerFunc {
 	}
 }
 
-// createDatabaseChangeBackup lets the requested backup finish if the
-// front end disconnects, while bounding how long it can hold up the change.
-func (a *App) createDatabaseChangeBackup(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Minute)
-	defer cancel()
-	_, err := a.backups.Create(ctx)
+// The backup is independent of the response once database setup accepts it.
+func (a *App) createDatabaseChangeBackup(ctx context.Context, accept func()) error {
+	_, err := a.backups.CreateForDatabaseChange(ctx, accept)
 	return err
+}
+
+func databaseChangeBackupMessage(err error) string {
+	switch {
+	case backup.IsInsufficientSpace(err):
+		return extend.T("There is not enough free space for the automatic backup. Free up space on the backup drive and try again.").Source
+	case errors.Is(err, os.ErrPermission), errors.Is(err, syscall.EROFS), errors.Is(err, syscall.ENOTDIR), errors.Is(err, syscall.EEXIST):
+		return extend.T("Ether cannot write to the backup folder. Check that it exists and that Ether can write to it, then try again.").Source
+	case errors.Is(err, context.DeadlineExceeded):
+		return extend.T("The automatic backup took too long to finish. Check that the backup drive is responding and try again.").Source
+	case errors.Is(err, backup.ErrInProgress):
+		return extend.T("Another backup is running. Wait for it to finish, then try again.").Source
+	default:
+		return extend.T("Ether could not finish the automatic backup. Check the Ether logs for details and try again.").Source
+	}
 }

@@ -18,6 +18,8 @@ import (
 func (a *App) buildAdoption() {
 	a.backups = backup.New(a.db, a.cfg.Path(), filepath.Join(a.opts.DataDir, "backups"), 7)
 	a.backups.SetVersion(a.opts.Version)
+	a.backups.TrackRecentDatabaseBackups()
+	a.closers = append(a.closers, a.backups.Close)
 	if err := a.backups.CleanInterruptedSnapshots(); err != nil {
 		a.log.Warn("clean interrupted backups", "error", err)
 	}

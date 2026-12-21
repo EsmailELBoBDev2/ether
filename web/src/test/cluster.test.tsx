@@ -85,6 +85,49 @@ describe("Server › Cluster", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
+  it("shows backup progress while the cluster apply request is still running", async () => {
+    let finishBackup!: () => void;
+    const backup = new Promise<void>((resolve) => (finishBackup = resolve));
+    let backingUp = false;
+    renderApp("/cluster", {}, (fake) => {
+      const originalFetch = fake.fetch;
+      fake.fetch = async (input, init) => {
+        const path = new URL(String(input), "http://localhost").pathname;
+        if (path.endsWith("/cluster/setup/apply")) {
+          backingUp = true;
+          await backup;
+          backingUp = false;
+        }
+        if (backingUp && path.endsWith("/cluster/setup")) {
+          return Response.json({ available: true, state: "backing_up" });
+        }
+        return originalFetch(input, init);
+      };
+    });
+    try {
+      fireEvent.click(await screen.findByRole("button", { name: "Create cluster" }, WAIT));
+      const drawer = await screen.findByRole("dialog", { name: "Create cluster" });
+      fireEvent.change(within(drawer).getByLabelText("Database host"), {
+        target: { value: "db.lan" },
+      });
+      fireEvent.change(within(drawer).getByLabelText("Database password"), {
+        target: { value: "test-password" },
+      });
+      fireEvent.click(within(drawer).getByRole("button", { name: "Test connection and continue" }));
+      fireEvent.click(
+        await within(drawer).findByRole("button", { name: "Create cluster and restart" }, WAIT),
+      );
+      expect(
+        await within(drawer).findByText("Creating a backup of this server…", {}, WAIT),
+      ).toHaveAttribute("role", "status");
+      expect(within(drawer).getByRole("button", { name: "Preparing…" })).toBeDisabled();
+      finishBackup();
+      await screen.findByRole("tab", { name: "Nodes" }, WAIT);
+    } finally {
+      finishBackup();
+    }
+  });
+
   it("warns when the owner explicitly weakens database transport protection", async () => {
     renderApp("/cluster");
     fireEvent.click(await screen.findByRole("button", { name: "Create cluster" }, WAIT));

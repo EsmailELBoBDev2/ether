@@ -1314,6 +1314,7 @@ func (e *Engine) HubItemsFor(ctx context.Context, u *core.User, hc core.HubConte
 		selected, shared = e.modelForPage(ctx, &user, hc, exclusionSig, pl.usesSharedChart(user.ID, hc, section))
 	}
 	owner, _ := e.ownerRows(ctx, &user, hc, section, pl, false, selected)
+	e.refillHomeCollections(ctx, &user, hc, section, pl, selected, owner)
 	if selected == nil {
 		selected = &userModel{user: user, generic: true, taste: &Taste{}}
 	}
@@ -1342,8 +1343,10 @@ func (e *Engine) HubItemsFor(ctx context.Context, u *core.User, hc core.HubConte
 			mod, _, _ = e.libraryCandidates(ctx, &user, section, hc, mod)
 		}
 		mod = withLibraryTopRated(mod, rated, section)
+		placed := append(append([]*candRow{}, owner...), e.pageRows(ctx, pl, mod, owner, &user, section, scopedLibrary)...)
+		useUnwatchedHomeCollections(pl, placed)
 		a := &assembly{visit: int64(day), plan: pl, model: mod, user: user, hc: hc, section: section, limit: limit,
-			owner:   append(append([]*candRow{}, owner...), e.pageRows(ctx, pl, mod, owner, &user, section, scopedLibrary)...),
+			owner:   placed,
 			allowed: allowed, excluded: excluded, day: day, intent: intent, tune: &tune,
 			metadataRows: func(kind string) bool { return e.metadataRowAvailable(kind, section) }}
 		cands := append(append([]*candRow{}, mod.rows...), a.owner...)

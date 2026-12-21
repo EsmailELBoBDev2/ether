@@ -60,6 +60,8 @@ type candRow struct {
 	// Continue Watching); assembly keeps their identity.
 	hub    *core.Hub
 	scoped *core.ScopedCollectionItems
+	// A request-local alternative for placements with Hide watched.
+	unwatched *candRow
 	// coldHome section rows also appear on new viewers' Homes; coldOnly
 	// rows appear only for new viewers.
 	coldHome, coldOnly bool

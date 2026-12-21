@@ -197,6 +197,7 @@ type Deps struct {
 	Invites                *identity.Invite
 	RefreshViewers         func(context.Context) error
 	OwnerConfigured        func(context.Context) bool
+	SeedInitialHome        func(context.Context) error
 	LocalOwnerConfigured   func(context.Context) bool
 	// Lifecycle backs pause, resume, sign-out, remove and merge for a
 	// viewer (satisfied by *auth.Service). Nil answers those routes 503.

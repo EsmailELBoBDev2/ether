@@ -176,6 +176,7 @@ func (c *PaletteCache) listPalette(ctx context.Context, key core.RatingKey, path
 func (c *PaletteCache) withStoredPalettePage(ctx context.Context, titles []core.Title) context.Context {
 	out := make(map[paletteSource]*Palette)
 	var missing []core.RatingKey
+	missingKeys := make(map[core.RatingKey]struct{})
 	c.mu.Lock()
 	for _, title := range titles {
 		if !ultraBlurType(title.Type) || title.BackdropPath == "" {
@@ -184,7 +185,9 @@ func (c *PaletteCache) withStoredPalettePage(ctx context.Context, titles []core.
 		entries, _ := c.items.Peek(title.Key)
 		if i := palettePathIndex(entries, title.BackdropPath); i >= 0 && entries[i].colors != nil {
 			out[paletteSource{title.Key, title.BackdropPath}] = entries[i].colors
-		} else {
+		} else if _, seen := missingKeys[title.Key]; !seen {
+			// One durable key read returns every saved backdrop for that title.
+			missingKeys[title.Key] = struct{}{}
 			missing = append(missing, title.Key)
 		}
 	}

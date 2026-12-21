@@ -1940,6 +1940,7 @@ func (b *Broker) Open(ctx context.Context, req frontend.OpenRequest) (openedSess
 	}
 	s.uploadReservation = p.uploadReservation
 	s.uploadReservation.Update(plannedUploadDemand(ps.Info, p.decision), ps.ID, planLifetime)
+	startedEvent := activePlaybackEvent("SessionStarted", s, nil)
 	b.sessions[id] = s
 	if trackSource {
 		b.startSourceHistoryLocked(s, openedSource)
@@ -1973,7 +1974,7 @@ func (b *Broker) Open(ctx context.Context, req frontend.OpenRequest) (openedSess
 	if b.cluster != nil {
 		b.cluster.ownershipChanged(ctx)
 	}
-	b.publish(ctx, activePlaybackEvent("SessionStarted", s, nil))
+	b.publish(ctx, startedEvent)
 	if b.deps.Logger != nil {
 		b.deps.Logger.InfoContext(ctx, "session open timing",
 			"protocol", string(req.Protocol),

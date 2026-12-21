@@ -39,6 +39,11 @@ type homeUpgradeRoute struct {
 	header     http.Header
 }
 
+const (
+	jellyfinLegacyViews  = "jellyfin-legacy-views"
+	jellyfinBoundedViews = "jellyfin-bounded-views"
+)
+
 type homeUpgradeRead struct {
 	code       int
 	partial    bool
@@ -201,7 +206,8 @@ func newHomeUpgradeFixture(t *testing.T, scale int, buildModels bool) *homeUpgra
 		{"plex", "/hubs/sections/1?count=12&includeMeta=1&excludeFields=summary&includeLibraryPlaylists=1", a.Handler(), plex},
 		{"plex", "/hubs/sections/2?count=12&includeMeta=1&excludeFields=summary", a.Handler(), plex},
 		{"vela", "/vela/v0/bootstrap", a.Handler(), vela},
-		{"jellyfin", "/Users/" + uid + "/Views", jf.Handler(), emby},
+		{jellyfinLegacyViews, "/Users/" + uid + "/Views", jf.Handler(), emby},
+		{jellyfinBoundedViews, "/Users/" + uid + "/Views", homeResponseHandler("jellyfin", jf.Handler(), false), emby},
 		{"jellyfin", "/Users/" + uid + "/Items/Latest?Limit=16", jf.Handler(), emby},
 		{"jellyfin", "/Shows/NextUp?UserId=" + uid + "&Limit=24", jf.Handler(), emby},
 	}

@@ -11,3 +11,4 @@
 - SQLite upgrades can reclaim a large database journal even when short writes keep arriving.
 - Connected accounts stops looking up Plex watch sync when Plex is disabled. Plex server mappings stay available.
 - Home tests now check that Plex, Vela, and Jellyfin serve cached views during an upgrade.
+- The Jellyfin upgrade test also checks that legacy view lists keep their entries and order.

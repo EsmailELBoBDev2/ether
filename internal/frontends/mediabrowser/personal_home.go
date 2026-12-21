@@ -1066,8 +1066,6 @@ func (i *instance) prependPersonalViews(r *http.Request, v *frontend.Viewer, ite
 	shelves := slot.shelves
 	if !ok || slot.gen != gen || time.Since(slot.at) >= personalIdentityTTL {
 		shelves = i.layoutPersonalShelves(ctx, v, dev)
-	} else {
-		perftrace.CacheHit(ctx)
 	}
 	shelves = i.personalViewShelves(r, shelves)
 	if len(shelves) == 0 {

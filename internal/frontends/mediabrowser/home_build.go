@@ -14,6 +14,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/responseexpiry"
+	"github.com/braedonsaunders/ether/internal/perftrace"
 )
 
 type mediaHomeCache struct {
@@ -48,6 +49,7 @@ type mediaHomePage struct {
 	body    []byte
 	until   time.Time
 	checks  responseexpiry.Checks
+	partial bool
 	deliver func(*http.Request)
 }
 
@@ -135,9 +137,9 @@ func (i *instance) homeRoute(next http.HandlerFunc, latest bool) http.HandlerFun
 				e.flight.cancel()
 			}
 		}
-		page := e.page
+		cachedPage := e.page
 		c.mu.Unlock()
-		valid := page != nil && responseexpiry.Valid(page.until, i.host.BrowseClock()) && page.checks.Valid(r.Context())
+		valid := cachedPage != nil && responseexpiry.Valid(cachedPage.until, i.host.BrowseClock()) && cachedPage.checks.Valid(r.Context())
 
 		c.mu.Lock()
 		if e.hard != hard || c.entries[key] != e {
@@ -145,7 +147,7 @@ func (i *instance) homeRoute(next http.HandlerFunc, latest bool) http.HandlerFun
 			i.writePendingMediaHome(w, r, nil, latest)
 			return
 		}
-		if e.page == page && !valid {
+		if e.page == cachedPage && !valid {
 			e.page = nil
 		}
 		if r.Method == http.MethodGet && e.flight == nil && time.Since(e.failedAt) >= 5*time.Second &&
@@ -182,6 +184,9 @@ func (i *instance) homeRoute(next http.HandlerFunc, latest bool) http.HandlerFun
 			}
 			c.mu.Unlock()
 			if page != nil && (page.code != http.StatusOK || responseexpiry.Valid(page.until, i.host.BrowseClock()) && page.checks.Valid(r.Context())) {
+				if page == cachedPage && page.code == http.StatusOK && !page.partial {
+					perftrace.CacheHit(r.Context())
+				}
 				for name, values := range page.header {
 					w.Header()[name] = values
 				}
@@ -319,7 +324,7 @@ func (i *instance) buildMediaHome(parent context.Context, r *http.Request, next 
 		header := w.header.Clone()
 		header.Set("Cache-Control", "no-store")
 		header.Del("ETag")
-		e.page = &mediaHomePage{header: header, code: w.code, body: w.body.Bytes(), until: until, checks: expiry.Checks(), deliver: deliver}
+		e.page = &mediaHomePage{header: header, code: w.code, body: w.body.Bytes(), until: until, checks: expiry.Checks(), partial: true, deliver: deliver}
 		e.partial = nil
 		e.at = time.Now()
 		return

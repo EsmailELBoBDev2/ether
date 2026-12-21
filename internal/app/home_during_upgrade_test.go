@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"maps"
 	"path"
 	"slices"
@@ -40,15 +41,16 @@ func TestHomeDuringUpgradeIsConstantAndCached(t *testing.T) {
 		cold      homeUpgradeRead
 		admission int64
 	}
+	type routeKey struct{ name, path string }
 	sizes := []int{1, 10}
-	byScale := map[int]map[string]measured{}
+	byScale := map[int]map[routeKey]measured{}
 	for _, scale := range sizes {
 		f := newHomeUpgradeFixture(t, scale, false)
 		ctx := context.Background()
 		if !store.OnlineUpgrade(ctx, f.a.db).Pending() {
 			t.Fatalf("size %d: the upgrade left nothing pending; the fixture no longer exercises it", scale)
 		}
-		byScale[scale] = map[string]measured{}
+		byScale[scale] = map[routeKey]measured{}
 		for _, route := range f.routes {
 			cold := func() homeUpgradeRead {
 				if route.name == "plex" && route.path == "/hubs" {
@@ -61,13 +63,36 @@ func TestHomeDuringUpgradeIsConstantAndCached(t *testing.T) {
 			// publication is an event a partial Home is rebuilt on. Allow
 			// for those; a Home rebuilt on every read never settles.
 			var reads []int64
-			cached := false
+			stable := false
 			var previous homeUpgradeRead
+			legacyViews := route.name == jellyfinLegacyViews
+			var previousViews []upgradeHomeView
+			if legacyViews {
+				if cold.cacheHit {
+					t.Fatal("legacy Jellyfin Views reported a response cache hit")
+				}
+				previousViews = upgradeHomeViewList(t, cold)
+			}
 			for range 8 {
 				r := f.read(t, route)
 				reads = append(reads, r.stmts)
+				if legacyViews {
+					if r.cacheHit {
+						t.Fatal("legacy Jellyfin Views reported a response cache hit")
+					}
+					views := upgradeHomeViewList(t, r)
+					if slices.Equal(previousViews, views) {
+						stable = true
+						break
+					}
+					previousViews = views
+					continue
+				}
 				if previous.cacheHit && r.cacheHit && previous.partial == r.partial && bytes.Equal(previous.body, r.body) {
-					cached = true
+					stable = true
+					if route.name == jellyfinBoundedViews {
+						upgradeHomeViewList(t, r)
+					}
 					if warm := max(previous.stmts, r.stmts); warm > homeCachedStatements {
 						perfbudget.Exceeded(t, "size %d %s %s: cached Home used %d statements, want at most %d",
 							scale, route.name, route.path, warm, homeCachedStatements)
@@ -78,37 +103,56 @@ func TestHomeDuringUpgradeIsConstantAndCached(t *testing.T) {
 			}
 			t.Logf("size %d %s %s: cold %d statements %d rows (%d admission), then %v",
 				scale, route.name, route.path, cold.stmts, cold.rows, localAdmissionReads(cold.statements), reads)
-			if !cached {
+			if legacyViews && !stable {
+				t.Errorf("size %d %s %s did not settle on a stable view list", scale, route.name, route.path)
+			} else if !stable {
 				t.Errorf("size %d %s %s did not serve two consecutive cached reads of the same Home snapshot: %d statements cold, then %v",
 					scale, route.name, route.path, cold.stmts, reads)
 			}
-			byScale[scale][route.path] = measured{cold: cold, admission: localAdmissionReads(cold.statements)}
+			byScale[scale][routeKey{route.name, route.path}] = measured{cold: cold, admission: localAdmissionReads(cold.statements)}
 		}
 		if !store.OnlineUpgrade(ctx, f.a.db).Pending() {
 			t.Fatalf("size %d: the upgrade finished while Home was read; the reads were not measured mid-upgrade", scale)
 		}
 	}
 	small, large := byScale[sizes[0]], byScale[sizes[1]]
-	for path, s := range small {
-		l := large[path]
+	for route, s := range small {
+		l := large[route]
+		label := route.name + " " + route.path
 		// A few statements move with the data (an extra page of a cursor);
 		// work per title or per hub moves by hundreds.
 		if l.cold.stmts > s.cold.stmts+3 {
-			perfbudget.Exceeded(t, "%s: cold Home grew with the library: %d statements at 1×, %d at 10×", path, s.cold.stmts, l.cold.stmts)
-			if path == "/hubs" {
+			perfbudget.Exceeded(t, "%s: cold Home grew with the library: %d statements at 1×, %d at 10×", label, s.cold.stmts, l.cold.stmts)
+			if route.path == "/hubs" {
 				logColdPlexHubsDifference(t, s.cold, l.cold)
 			}
 		}
 		if l.cold.rows > s.cold.rows+s.cold.rows/5+50 {
-			perfbudget.Exceeded(t, "%s: cold Home rows grew with the library: %d at 1×, %d at 10×", path, s.cold.rows, l.cold.rows)
+			perfbudget.Exceeded(t, "%s: cold Home rows grew with the library: %d at 1×, %d at 10×", label, s.cold.rows, l.cold.rows)
 		}
 		if s.admission > homeAdmissionReads || l.admission > homeAdmissionReads {
-			perfbudget.Exceeded(t, "%s: Local folders admission used %d statements at 1× and %d at 10×, want at most %d", path, s.admission, l.admission, homeAdmissionReads)
+			perfbudget.Exceeded(t, "%s: Local folders admission used %d statements at 1× and %d at 10×, want at most %d", label, s.admission, l.admission, homeAdmissionReads)
 		}
 		if l.admission > s.admission {
-			perfbudget.Exceeded(t, "%s: Local folders admission grew with the library: %d statements at 1×, %d at 10×", path, s.admission, l.admission)
+			perfbudget.Exceeded(t, "%s: Local folders admission grew with the library: %d statements at 1×, %d at 10×", label, s.admission, l.admission)
 		}
 	}
+}
+
+type upgradeHomeView struct{ ID, Name string }
+
+func upgradeHomeViewList(t *testing.T, response homeUpgradeRead) []upgradeHomeView {
+	t.Helper()
+	var result struct{ Items []upgradeHomeView }
+	if err := json.Unmarshal(response.body, &result); err != nil || len(result.Items) == 0 {
+		t.Fatalf("Jellyfin Views did not return a nonempty view list: %v", err)
+	}
+	for _, view := range result.Items {
+		if view.ID == "" || view.Name == "" {
+			t.Fatalf("Jellyfin Views returned a view without ID or name: %+v", view)
+		}
+	}
+	return result.Items
 }
 
 func logColdPlexHubsDifference(t *testing.T, small, large homeUpgradeRead) {

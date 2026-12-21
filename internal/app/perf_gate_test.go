@@ -442,6 +442,7 @@ func comparePerfScalesWithPolicy(w *bytes.Buffer, small, large []*perfharness.Ro
 			workIssues = &diagnostics
 		}
 		requiredHub := strings.HasPrefix(l.Step, "plugin ") || l.Step == "/hubs/sections/movies" || l.Step == "/hubs/sections/shows" || l.Step == "/hubs/items/movie.toprated.genre"
+		requiredHubPage := l.Client == "plex-appletv" && (l.Step == "hub more" || l.Step == "hub more p2")
 		phases := map[string]bool{}
 		changedPhases := map[string]bool{}
 		observedSmall := s
@@ -508,6 +509,9 @@ func comparePerfScalesWithPolicy(w *bytes.Buffer, small, large []*perfharness.Ro
 		switch {
 		case coverage:
 			// The coverage failure already accounts for the unavailable work.
+		case requiredHubPage && (s.SkipCount > 0 || l.SkipCount > 0):
+			why = append(why, fmt.Sprintf("required Movies hub page missing from the replay (small %d skipped: %q, large %d skipped: %q)", s.SkipCount, s.Skipped, l.SkipCount, l.Skipped))
+			coverage = true
 		case l.Step == "/hubs/items/movie.toprated.genre" && s.Status == "SKIP" && s.Skipped == "missing {movieGenreHub}" && l.Status != "SKIP":
 			// The small library's Movies hubs need not rank a Top-Rated genre
 			// row into their first page; the large library must.
@@ -1174,6 +1178,11 @@ func runPerfScaleWithSeed(t *testing.T, name string, scale perfharness.Scale, qu
 			t.Logf("%s: published the plugin shelf fixture for %d viewers in %s", name, len(viewers), time.Since(shelves).Round(time.Millisecond))
 		}
 	}
+	if !sweep && scale.HasSharedCatalogue() {
+		if err := pinPerfMoviesContinuation(ctx, a); err != nil {
+			t.Fatalf("%s: prepare native Movies continuation: %v", name, err)
+		}
+	}
 	// Cache keys without the wall-clock minute, so a replay that crosses a
 	// minute hits and misses as one that does not: the comparison is of
 	// work, not of when the replay ran.
@@ -1577,6 +1586,40 @@ WHERE v.viewer_id=? AND v.view_id=v.library_id`, user.ID).Scan(&admitted); err !
 // The collection is one viewer's import, which is personal content, so it
 // holds the items of a library factor times smaller: a scaling sweep grows
 // the library and keeps each viewer's own data the same size.
+func pinPerfMoviesContinuation(ctx context.Context, a *App) error {
+	tab := a.libraryRowsTab(ctx, core.LibraryMovies)
+	if tab == "" {
+		return fmt.Errorf("movie library has no recommendations tab")
+	}
+	page, err := a.personalize.TemplatePage(ctx, core.LibraryPage(core.LibraryMovies, tab))
+	if err != nil {
+		return err
+	}
+	// A native collection gives the two modes the same bounded membership.
+	// Recently Added and recommendation shelves vary with the viewer's Home.
+	keys := make([]string, 72)
+	for i := range keys {
+		keys[i] = core.MovieKey(int64(perfharness.SweepAnchorMovie + i)).String()
+	}
+	collection, err := a.collections.CreateSpecDeferred(ctx, core.CollectionSpec{
+		Name: "Movies continuation fixture", MediaType: string(core.TypeMovie), BrowseInApps: true,
+		Sources: []core.CollectionSource{{Kind: "titles", Keys: keys}},
+	})
+	if err != nil {
+		return err
+	}
+	if _, err := a.collections.Rebuild(ctx, collection.ID); err != nil {
+		return err
+	}
+	row := core.Row{
+		Source:    core.RowSource{Kind: personalize.SourceCollection, Params: map[string]string{"collection": collection.ID}},
+		Placement: core.RowPlacement{Mode: core.PlacementPinned, Position: 2, Audience: core.Audience{Mode: core.AudienceEveryone}},
+	}
+	page.Rows = slices.Insert(page.Rows, min(1, len(page.Rows)), row)
+	_, err = a.personalize.SavePage(ctx, page)
+	return err
+}
+
 func publishPerfPluginShelfFixture(ctx context.Context, a *App, dir string, viewers []perfharness.Viewer, factor int) error {
 	lib, err := publishPerfPluginShelfAdmission(ctx, a, dir, viewers, factor)
 	if err != nil {

@@ -179,6 +179,10 @@ func DiscoverStockedPlexHub(vars map[string]string, body []byte) {
 // DiscoverFullPlexHubPages selects a section shelf for Mode 1's two full
 // pages. The ordinary sweep also accepts a nonempty partial second page.
 func DiscoverFullPlexHubPages(vars map[string]string, body []byte) {
+	// A Home fallback or a previous pass cannot stand in for this Movies
+	// response. Rediscover both links together and leave them unset on a miss.
+	delete(vars, "hubMore")
+	delete(vars, "hubMoreP2")
 	discoverMovieHubPages(vars, body, true)
 }
 
@@ -202,26 +206,31 @@ func discoverMovieHubPages(vars map[string]string, body []byte, full bool) {
 		if strings.HasPrefix(hub.ID, "movie.toprated.genre.") {
 			setOnce(vars, "movieGenreHub", url.PathEscape(hub.ID))
 		}
-		id, _, _ := strings.Cut(hub.ID, "@")
-		shelf := 0
-		switch {
-		case full && id == "movie.acclaimed" && hub.Total >= 48:
-			// New Releases is capped at 40. Follow the actual advertised
-			// link for a stable movie shelf that can fill both pages.
-			shelf = 3
-		case id == "movie.recentlyadded."+vars["movieSection"]:
-			shelf = 2
-		case id == "movie.newreleases":
-			shelf = 1
-		}
-		if shelf <= rank || !hub.More || !strings.HasPrefix(hub.Key, "/") {
+		if !hub.More || !strings.HasPrefix(hub.Key, "/") {
 			continue
 		}
 		link, err := url.Parse(hub.Key)
 		if err != nil || link.Host != "" {
 			continue
 		}
-		more, rank = link, shelf
+		id, _, _ := strings.Cut(hub.ID, "@")
+		shelf := 0
+		switch {
+		case full && hub.Total >= 48 && strings.HasPrefix(link.Path, "/library/collections/") && strings.HasSuffix(link.Path, "/children"):
+			// Mode 1 stocks a native collection on the Movies tab.
+			shelf = 4
+		case full && id == "movie.acclaimed" && hub.Total >= 48:
+			// New Releases is capped at 40. Follow the actual advertised
+			// link for a stable movie shelf that can fill both pages.
+			shelf = 3
+		case id == "movie.recentlyadded."+vars["movieSection"]:
+			shelf = 2
+		case !full && id == "movie.newreleases":
+			shelf = 1
+		}
+		if shelf > rank {
+			more, rank = link, shelf
+		}
 	}
 	if more == nil {
 		return

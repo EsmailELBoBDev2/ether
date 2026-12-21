@@ -81,7 +81,7 @@ func PlayingSourceDisplay(session *core.PlaySession) *core.PlaybackSourceDisplay
 		ReleaseID:    session.SourceReleaseID(),
 		ReleaseName:  PlayingReleaseName(session),
 		SourceOrigin: PlayingSourceOrigin(session),
-		SourceKind:   session.Resolution.Release.PlaybackSourceKind(),
+		SourceKind:   new(session.Resolution.Release.PlaybackSourceKind()),
 	}
 }
 

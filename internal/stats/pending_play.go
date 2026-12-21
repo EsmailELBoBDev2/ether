@@ -46,10 +46,14 @@ func (r playSnapshot) historyPlay() Play {
 		Platform: p.Client.Platform, Device: cmp.Or(p.Client.DeviceName, p.Client.Device),
 		Decision: string(p.Decision), ClientProtocol: p.Client.Protocol, DeliveryKind: sessionDeliveryKind(p), TranscodeNodeID: p.TranscodeNodeID, Started: start.Unix(), Updated: r.at.Unix(),
 		Bytes: p.BytesServed, DurationMS: p.Info.Duration.Milliseconds(), Completed: r.completed,
-		Failovers: p.Failovers, Error: r.problem, ReleaseID: r.releaseID, ReleaseName: r.measure.release, SourceKind: r.sourceKind,
+		Failovers: p.Failovers, Error: r.problem, ReleaseID: r.releaseID, ReleaseName: r.measure.release,
 		AudioEffects: p.AudioEffects, ReasonKind: r.measure.reasonKind, QualityFallback: p.QualityFallback, ChannelID: r.channelID, ChannelName: r.channelName,
 		ChannelNumber: r.channelNumber, LiveSourceName: r.liveSourceName,
 		LiveLoginLabel: r.liveLoginLabel, LiveLoginNumber: r.liveLoginNumber,
+	}
+	if r.sourceKind != nil {
+		row.SourceKind = *r.sourceKind
+		row.sourceKindKnown = true
 	}
 	if p.Client.ClientIP != "" {
 		row.IP = &p.Client.ClientIP
@@ -133,7 +137,9 @@ func mergeHistory(rows, pending []Play, limit int) []Play {
 			row.Completed = row.Completed || old.Completed
 			row.ReleaseID = cmp.Or(row.ReleaseID, old.ReleaseID)
 			row.ReleaseName = cmp.Or(row.ReleaseName, old.ReleaseName)
-			row.SourceKind = cmp.Or(row.SourceKind, old.SourceKind)
+			if !row.sourceKindKnown {
+				row.SourceKind = old.SourceKind
+			}
 			if row.TranscodeNodeID == "" {
 				row.TranscodeNodeID = old.TranscodeNodeID
 				row.TranscodeNodeName = old.TranscodeNodeName

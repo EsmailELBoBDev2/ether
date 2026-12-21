@@ -15,24 +15,28 @@ func TestEventSnapshotPreservesPlaybackSourceKind(t *testing.T) {
 	unsubscribe := manager.Subscribe(func(ev Event) { event = ev })
 	defer unsubscribe()
 
+	s := &session{startedAt: now}
 	for _, tc := range []struct {
+		name  string
 		event string
 		err   error
-		rel   core.Release
-		want  string
+		rel   *core.Release
+		want  *string
 	}{
-		{"start", nil, core.Release{NZBRef: "credential-bearing reference"}, core.PlaybackSourceUsenet},
-		{"stop", nil, core.Release{Protocol: core.ProtocolTorrent}, core.PlaybackSourceTorrent},
-		{"error", errors.New("stream stopped"), core.Release{NZBRef: "credential-bearing reference"}, core.PlaybackSourceUsenet},
-		{"start", nil, core.Release{Protocol: core.ProtocolHTTP}, ""},
+		{"usenet", "start", nil, new(core.Release{NZBRef: "credential-bearing reference"}), new(core.PlaybackSourceUsenet)},
+		{"torrent failover", "failover", nil, new(core.Release{Protocol: core.ProtocolTorrent}), new(core.PlaybackSourceTorrent)},
+		{"error", "error", errors.New("stream stopped"), new(core.Release{Protocol: core.ProtocolTorrent}), new(core.PlaybackSourceTorrent)},
+		{"local failover", "failover", nil, new(core.Release{Protocol: "local"}), new("")},
+		{"http failover", "failover", nil, new(core.Release{Protocol: core.ProtocolHTTP}), new("")},
+		{"missing on stop", "stop", nil, nil, nil},
 	} {
-		t.Run(tc.event+"/"+tc.want, func(t *testing.T) {
-			s := &session{
-				startedAt: now,
-				cur: &generation{
-					res: &core.Resolution{Release: tc.rel},
+		t.Run(tc.name, func(t *testing.T) {
+			s.cur = nil
+			if tc.rel != nil {
+				s.cur = &generation{
+					res: &core.Resolution{Release: *tc.rel},
 					src: &fakeSource{rel: mkv("Movie.1080p", 128<<10, time.Minute)},
-				},
+				}
 			}
 			manager.emitEvent(tc.event, s, tc.err)
 			snapshot := event.Session
@@ -42,8 +46,15 @@ func TestEventSnapshotPreservesPlaybackSourceKind(t *testing.T) {
 			if snapshot.Source != nil || snapshot.Resolution != nil {
 				t.Fatal("playback event kept the live source or resolution")
 			}
-			if display := snapshot.PlaybackSource; display == nil || display.SourceKind != tc.want {
-				t.Fatalf("playback source display = %+v, want source kind %q", display, tc.want)
+			display := snapshot.PlaybackSource
+			if tc.want == nil {
+				if display != nil {
+					t.Fatalf("event without a resolved source included a display: %+v", display)
+				}
+				return
+			}
+			if display == nil || display.SourceKind == nil || *display.SourceKind != *tc.want {
+				t.Fatalf("playback source display = %+v, want explicit source kind %q", display, *tc.want)
 			}
 		})
 	}

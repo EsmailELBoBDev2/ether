@@ -2,23 +2,24 @@ package stats
 
 import "github.com/braedonsaunders/ether/internal/core"
 
-// playSourceKind reports whether the release a play opened came from Usenet
-// or a torrent. A debrid service can serve either, so this follows the
-// release, not the service named in origin. Local files, add-on HTTP links
-// and live TV report no kind.
-func playSourceKind(p *core.PlaySession) string {
-	if p == nil || p.LiveChannel != nil {
-		return ""
+// playSourceKind returns nil for a missing observation and an empty string
+// pointer for an observed source that should clear any previous badge.
+func playSourceKind(p *core.PlaySession) *string {
+	if p == nil {
+		return nil
+	}
+	if p.LiveChannel != nil {
+		return new("")
 	}
 	if p.Resolution != nil {
-		return p.Resolution.Release.PlaybackSourceKind()
+		return new(p.Resolution.Release.PlaybackSourceKind())
 	}
 	// Playback events and cluster snapshots carry display fields only.
-	if p.PlaybackSource != nil {
-		switch p.PlaybackSource.SourceKind {
-		case core.PlaybackSourceUsenet, core.PlaybackSourceTorrent:
-			return p.PlaybackSource.SourceKind
+	if display := p.PlaybackSource; display != nil && display.SourceKind != nil {
+		switch kind := *display.SourceKind; kind {
+		case "", core.PlaybackSourceUsenet, core.PlaybackSourceTorrent:
+			return &kind
 		}
 	}
-	return ""
+	return nil
 }

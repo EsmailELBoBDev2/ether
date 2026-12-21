@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/playback"
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -14,26 +15,32 @@ import (
 func TestPlaySourceKind(t *testing.T) {
 	for name, tc := range map[string]struct {
 		p    *core.PlaySession
-		want string
+		want *string
 	}{
-		"nil":                   {nil, ""},
-		"no release":            {&core.PlaySession{Origin: "Local file"}, ""},
-		"usenet nzb":            {&core.PlaySession{Resolution: &core.Resolution{Release: core.Release{NZBURL: "https://indexer.example/get/1"}}}, core.PlaybackSourceUsenet},
-		"usenet guid":           {&core.PlaySession{Resolution: &core.Resolution{Release: core.Release{GUID: "nzb:inst:abc"}}}, core.PlaybackSourceUsenet},
-		"torznab":               {&core.PlaySession{Resolution: &core.Resolution{Release: core.Release{Protocol: core.ProtocolTorrent}}}, core.PlaybackSourceTorrent},
-		"stremio btih":          {&core.PlaySession{Resolution: &core.Resolution{Release: core.Release{Protocol: core.ProtocolHTTP, GUID: "btih:0123456789abcdef0123456789abcdef01234567"}}}, core.PlaybackSourceTorrent},
-		"add-on http":           {&core.PlaySession{Resolution: &core.Resolution{Release: core.Release{Protocol: core.ProtocolHTTP}}}, ""},
-		"direct origin label":   {&core.PlaySession{Resolution: &core.Resolution{Release: core.Release{Protocol: "direct", Indexer: "Usenet"}}}, ""},
-		"no transport":          {&core.PlaySession{Resolution: &core.Resolution{Release: core.Release{Name: "Show.S01E01"}}}, ""},
-		"unknown snapshot kind": {&core.PlaySession{PlaybackSource: &core.PlaybackSourceDisplay{SourceKind: "debrid"}}, ""},
+		"nil":                   {nil, nil},
+		"no release":            {&core.PlaySession{Origin: "Local file"}, nil},
+		"usenet nzb":            {&core.PlaySession{Resolution: &core.Resolution{Release: core.Release{NZBURL: "https://indexer.example/get/1"}}}, new(core.PlaybackSourceUsenet)},
+		"usenet guid":           {&core.PlaySession{Resolution: &core.Resolution{Release: core.Release{GUID: "nzb:inst:abc"}}}, new(core.PlaybackSourceUsenet)},
+		"torznab":               {&core.PlaySession{Resolution: &core.Resolution{Release: core.Release{Protocol: core.ProtocolTorrent}}}, new(core.PlaybackSourceTorrent)},
+		"stremio btih":          {&core.PlaySession{Resolution: &core.Resolution{Release: core.Release{Protocol: core.ProtocolHTTP, GUID: "btih:0123456789abcdef0123456789abcdef01234567"}}}, new(core.PlaybackSourceTorrent)},
+		"add-on http":           {&core.PlaySession{Resolution: &core.Resolution{Release: core.Release{Protocol: core.ProtocolHTTP}}}, new("")},
+		"direct origin label":   {&core.PlaySession{Resolution: &core.Resolution{Release: core.Release{Protocol: "direct", Indexer: "Usenet"}}}, new("")},
+		"no transport":          {&core.PlaySession{Resolution: &core.Resolution{Release: core.Release{Name: "Show.S01E01"}}}, new("")},
+		"unknown snapshot kind": {&core.PlaySession{PlaybackSource: &core.PlaybackSourceDisplay{SourceKind: new("debrid")}}, nil},
 		"resolution wins": {&core.PlaySession{
-			PlaybackSource: &core.PlaybackSourceDisplay{SourceKind: core.PlaybackSourceTorrent},
+			PlaybackSource: &core.PlaybackSourceDisplay{SourceKind: new(core.PlaybackSourceTorrent)},
 			Resolution:     &core.Resolution{Release: core.Release{Protocol: core.ProtocolHTTP}},
-		}, ""},
+		}, new("")},
 	} {
-		if got := playSourceKind(tc.p); got != tc.want {
-			t.Errorf("%s: got %q, want %q", name, got, tc.want)
-		}
+		t.Run(name, func(t *testing.T) {
+			got := playSourceKind(tc.p)
+			if (got == nil) != (tc.want == nil) {
+				t.Fatalf("source kind observed = %t, want %t", got != nil, tc.want != nil)
+			}
+			if got != nil && *got != *tc.want {
+				t.Errorf("source kind = %q, want %q", *got, *tc.want)
+			}
+		})
 	}
 }
 
@@ -70,12 +77,12 @@ func TestHistorySourceKindFromPlaybackEventsAndLegacyRows(t *testing.T) {
 		p := &core.PlaySession{
 			ID: tc.id, UserID: 7, Username: "Sam", Key: core.RatingKey(901 + i),
 			TitleName: tc.id, StartedAt: start, Decision: core.DecisionDirectPlay, BytesServed: 10 << 20,
-			PlaybackSource: &core.PlaybackSourceDisplay{SourceKind: tc.kind},
+			PlaybackSource: &core.PlaybackSourceDisplay{SourceKind: new(tc.kind)},
 		}
 		if tc.id == "live" {
 			p.Key = 0
 			p.LiveChannel = &core.LiveChannel{ID: "news", Name: "News"}
-			p.PlaybackSource.SourceKind = core.PlaybackSourceTorrent
+			p.PlaybackSource.SourceKind = new(core.PlaybackSourceTorrent)
 		}
 		event := playback.Event{Kind: tc.event, At: now, Session: p}
 		if tc.event == "error" {
@@ -110,6 +117,92 @@ func TestHistorySourceKindFromPlaybackEventsAndLegacyRows(t *testing.T) {
 		if _, present := fields["sourceKind"]; present != (kind != "") {
 			t.Errorf("%s: sourceKind field presence = %t, want %t", row.ID, present, kind != "")
 		}
+	}
+}
+
+func TestHistorySourceKindFollowsPlaybackFailover(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		initial string
+		next    *core.Release
+		want    string
+	}{
+		{"usenet to torrent", core.PlaybackSourceUsenet, new(core.Release{Protocol: core.ProtocolTorrent}), core.PlaybackSourceTorrent},
+		{"usenet to local", core.PlaybackSourceUsenet, new(core.Release{Protocol: "local"}), ""},
+		{"torrent to http", core.PlaybackSourceTorrent, new(core.Release{Protocol: core.ProtocolHTTP}), ""},
+		{"missing source", core.PlaybackSourceTorrent, nil, core.PlaybackSourceTorrent},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			db := store.OpenTest(t)
+			start := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+			now := start.Add(time.Second)
+			opts := Options{Now: func() time.Time { return now }}
+			const id = "source-failover"
+			play := core.PlaySession{
+				ID: id, UserID: 7, Username: "Sam", Key: 901, TitleName: "Harbor Lights",
+				StartedAt: start, Decision: core.DecisionDirectPlay, BytesServed: 10 << 20,
+			}
+
+			seed := New(db, opts)
+			initial := play
+			initial.PlaybackSource = &core.PlaybackSourceDisplay{SourceKind: new(tc.initial)}
+			seed.ObservePlayback(playback.Event{Kind: "start", At: now, Session: &initial})
+			if err := seed.Close(ctx); err != nil {
+				t.Fatal(err)
+			}
+			assertStored := func(want string) {
+				t.Helper()
+				var got string
+				err := db.QueryRowContext(ctx, `SELECT source_kind FROM stats_plays WHERE id=?`, id).Scan(&got)
+				if err != nil || got != want {
+					t.Fatalf("stored source kind = %q, err = %v, want %q", got, err, want)
+				}
+			}
+			assertStored(tc.initial)
+
+			// Keep the stored row but start with no in-memory source observation.
+			// A legacy snapshot must inherit from the stored row in this case.
+			opts.AsyncObservations = true
+			svc := New(db, opts)
+			t.Cleanup(func() {
+				closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				if err := svc.Close(closeCtx); err != nil {
+					t.Error(err)
+				}
+			})
+			func() {
+				// Hold this play's write so History has to merge the pending
+				// observation against the older database row on either backend.
+				svc.vmu.Lock()
+				turn := svc.enqueuePlayWrite(id)
+				svc.vmu.Unlock()
+				defer svc.finishPlayWrite(id, turn)
+
+				failover := play
+				failover.PlaybackSource = &core.PlaybackSourceDisplay{ReleaseID: "legacy-release"}
+				if tc.next != nil {
+					failover.Resolution = &core.Resolution{Release: *tc.next}
+					failover.PlaybackSource = frontend.PlayingSourceDisplay(&failover)
+					failover.Resolution = nil
+				}
+				now = now.Add(time.Second)
+				svc.ObservePlayback(playback.Event{Kind: "failover", At: now, Session: &failover})
+				now = now.Add(time.Second)
+				svc.ObservePlayback(playback.Event{Kind: "stop", At: now, Session: &play})
+				assertStored(tc.initial)
+
+				rows, err := svc.History(ctx, start.Add(-time.Minute), now.Add(time.Minute), 0, 10)
+				if err != nil || len(rows) != 1 || rows[0].Ended != now.Unix() || rows[0].SourceKind != tc.want {
+					t.Fatalf("pending History = %+v, err = %v, want a stopped play with source kind %q", rows, err, tc.want)
+				}
+			}()
+			if err := svc.playObservations.Close(ctx); err != nil {
+				t.Fatal(err)
+			}
+			assertStored(tc.want)
+		})
 	}
 }
 

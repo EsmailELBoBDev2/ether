@@ -665,7 +665,6 @@ type playWindow struct {
 	c                                *cursor
 	from, ordinary, end, held, depth int64
 	offset, consumed, minConsumed    int64
-	demandStart                      int64
 	owner                            *sessionTally
 	lead                             *readAheadLead
 }
@@ -679,7 +678,7 @@ func (s *source) DrivingReadAhead(playID string, position, n int64) bool {
 	ownReader := playID != "" && w.owner != nil && w.owner.playID == playID
 	driving := w.c != nil && w.lead != nil && position >= 0 && n > 0 &&
 		w.offset >= position && w.offset-position-w.minConsumed <= n &&
-		(ownReader || w.demandStart <= position || s.cachedReadAheadBridge(position, w.demandStart))
+		(ownReader || w.offset == position || s.cachedReadAheadBridge(position, w.offset))
 	if driving {
 		s.signalPlayAhead()
 	}
@@ -687,7 +686,7 @@ func (s *source) DrivingReadAhead(playID string, position, n int64) bool {
 }
 
 // A later viewer's cursor can cover the reporting viewer only if every byte
-// up to its demand is already cached. Use verified, indexed segments so
+// up to its selected offset is already cached. Use verified, indexed segments so
 // handover never has to read the cache or resolve an archive layout.
 func (s *source) cachedReadAheadBridge(from, to int64) bool {
 	cache, ok := s.e.cache.(interface{ HasIndexedSegment(string, int) bool })
@@ -786,7 +785,7 @@ func (s *source) playWindow() playWindow {
 	}
 	return playWindow{c: c, depth: depth, from: from, ordinary: min(ordinary, end), end: end,
 		held: max(0, c.playNext-ordinary), offset: c.next, consumed: c.consumed, minConsumed: minConsumed,
-		demandStart: c.demandStart, owner: c.tally.Load(), lead: lead}
+		owner: c.tally.Load(), lead: lead}
 }
 
 // playTarget caps total coverage beyond ordinary depth. A batch finishes

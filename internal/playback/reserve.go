@@ -419,7 +419,9 @@ func (m *Manager) clearReserveRequest(s *session, q reserveRequest, version uint
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.acceptsReserveLocked(q) || version != m.reserveConfigVersion.Load() {
+	// Pause and stop still cancel this report's reserve across config
+	// changes. Only playing reports make config-dependent decisions here.
+	if !s.acceptsReserveLocked(q) || (q.state == "playing" && version != m.reserveConfigVersion.Load()) {
 		return
 	}
 	if stop {
@@ -456,13 +458,17 @@ func (m *Manager) backendUse(s *session, src core.MediaSource) (othersPlaying, e
 	m.mu.Unlock()
 	for _, o := range sessions {
 		o.mu.Lock()
-		if o.cur != nil && o.cur.src == src && !o.closed && !o.preparedOnly && !o.stoppedBySurface && !o.awayReleased && o.stopAt.IsZero() {
+		if o.cur != nil && o.cur.src == src && o.readAheadHolderLocked() {
 			encoder = encoder || o.decision != "" && o.decision != core.DecisionDirectPlay
 			othersPlaying = othersPlaying || o != s && o.viewerState == "playing"
 		}
 		o.mu.Unlock()
 	}
 	return othersPlaying, encoder
+}
+
+func (s *session) readAheadHolderLocked() bool {
+	return !s.closed && !s.preparedOnly && !s.stoppedBySurface && !s.awayReleased && s.stopAt.IsZero()
 }
 
 // directPlayGoal is a direct-play lead of target as source bytes: from the
@@ -478,17 +484,32 @@ func directPlayGoal(tm TimeMap, duration, position, target time.Duration) (from,
 	return from, max(from, tm.OffsetAt(position+target))
 }
 
-func (m *Manager) withdrawSessionReadAheadLead(s *session, g *generation, stillWithdrawn func(*session) bool) {
+func (m *Manager) withdrawSessionReadAheadLead(s *session, g *generation) {
 	if g == nil {
+		return
+	}
+	setter, ok := g.src.(core.ReadAheadLeadSetter)
+	if !ok {
 		return
 	}
 	m.readAheadLeadMu.Lock()
 	defer m.readAheadLeadMu.Unlock()
+	playing, _ := m.backendUse(s, g.src)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.closed && s.cur == g && stillWithdrawn(s) {
-		withdrawReadAheadLead(g.src)
+	if s.closed || s.cur != g {
+		return
 	}
+	// An active encoder still vetoes shared read-ahead. A parked or stopped
+	// holder can only withdraw when there is no live sibling to take over.
+	if s.readAheadHolderLocked() {
+		if s.decision == "" || s.decision == core.DecisionDirectPlay {
+			return
+		}
+	} else if playing {
+		return
+	}
+	setter.SetReadAheadLead(0, 0)
 }
 
 func (m *Manager) withdrawSharedReadAheadLead(src core.MediaSource) {

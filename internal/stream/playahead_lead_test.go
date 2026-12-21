@@ -512,6 +512,10 @@ func TestReadAheadLeadPlayhead(t *testing.T) {
 		normal := newer(80 * mib)
 		normal.consumed = playMinConsumed
 		idle := &cursor{next: seek, used: now.Add(-playIdle)}
+		viewer := &sessionTally{playID: "viewer"}
+		for _, c := range []*cursor{open, player, index, subtitle, near, normal, idle} {
+			c.tally.Store(viewer)
+		}
 		for _, tc := range []struct {
 			name                string
 			position, n         int64
@@ -547,7 +551,7 @@ func TestReadAheadLeadPlayhead(t *testing.T) {
 			if tc.n > 0 && len(s.playWake) == 0 {
 				t.Errorf("%s: position change did not wake fill", tc.name)
 			}
-			if got := s.DrivingReadAhead("", tc.position, tc.n); got != (tc.want != nil && tc.n > 0) {
+			if got := s.DrivingReadAhead(viewer.playID, tc.position, tc.n); got != (tc.want != nil && tc.n > 0) {
 				t.Errorf("%s: driving = %t", tc.name, got)
 			}
 			if got, _, _, _ := s.playTarget(); got != tc.want {
@@ -598,6 +602,7 @@ func TestReadAheadLeadDrivingForReport(t *testing.T) {
 		const mib = 1 << 20
 		const lead = 60 * mib
 		c.next = 100 * mib
+		c.tally.Store(&sessionTally{playID: "viewer"})
 		s.playLead.Store(&readAheadLead{position: c.next, n: mib})
 		for _, tc := range []struct {
 			name        string
@@ -613,9 +618,39 @@ func TestReadAheadLeadDrivingForReport(t *testing.T) {
 			{"no lead", c.next, 0, false},
 			{"large lead", 1, 1<<63 - 1, true},
 		} {
-			if got := s.DrivingReadAhead("", tc.position, tc.n); got != tc.want {
+			if got := s.DrivingReadAhead("viewer", tc.position, tc.n); got != tc.want {
 				t.Errorf("%s: driving %t, want %t", tc.name, got, tc.want)
 			}
+		}
+	})
+}
+
+func TestReadAheadLeadForeignReadNeedsIndexedCoverage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const name = "partial.mkv"
+		const end = 2 * playPart
+		const lead = 4 * playPart
+		f := newFakeFetcher()
+		doc := post(t, f, playPart, postFile{name: name, data: mkvBytes(41, 8*playPart)})
+		cache := openCache(t, 16<<20)
+		e := newTestEngine(t, f, cache, Options{PlaybackReadAhead: time.Minute, ReadParallel: 1})
+		s := openSource(t, e, name, doc).(*source)
+		f.setMissing(postID(name, 2))
+		ctx := core.WithPlaybackRead(t.Context(), core.PlaybackRead{PlayID: "foreign"})
+		if n, err := s.ReadAtContext(ctx, make([]byte, end), 0); n != playPart || err == nil {
+			t.Fatalf("foreign read = %d, %v, want one delivered part and an error", n, err)
+		}
+		synctest.Wait()
+		if !onDisk(s, cache, 0, playPart) || onDisk(s, cache, playPart, playPart) {
+			t.Fatal("fixture needs a cached first part and a hole before the cursor")
+		}
+		s.playRate.Store(playPart / 60)
+		s.playLead.Store(&readAheadLead{n: lead})
+		if w := s.playWindow(); w.offset != end || w.owner == nil || w.owner.playID != "foreign" {
+			t.Fatalf("planner did not select the foreign cursor at %d: %+v", end, w)
+		}
+		if s.DrivingReadAhead("follower", 0, lead) {
+			t.Fatal("foreign read displaced the follower reserve across an uncached hole")
 		}
 	})
 }

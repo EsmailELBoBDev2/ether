@@ -626,3 +626,80 @@ func TestParkedHolderCannotVetoOrKeepReadAheadLead(t *testing.T) {
 		t.Fatal("parked holder kept the lead after the last viewer stopped")
 	}
 }
+
+func TestSurfaceWithdrawalKeepsLiveSiblingLead(t *testing.T) {
+	for _, action := range []string{"park", "remux after parking", "remux after stopping"} {
+		t.Run(action, func(t *testing.T) {
+			h, e, _ := goalHarness(t, false)
+			player := prepareDirect(h, "player")
+			sibling := prepareDirect(h, "sibling")
+			if player.Source != h.m.lookup(sibling.ID).current().src {
+				t.Fatal("fixture needs two holders of the same source")
+			}
+			h.m.PlaybackSessionProgress(sibling.ID, 10*time.Second, "playing")
+			switch action {
+			case "remux after parking":
+				if !h.m.MarkSurfacePrepared(sibling.ID) {
+					t.Fatal("could not park sibling")
+				}
+			case "remux after stopping":
+				h.m.PlaybackSessionProgress(sibling.ID, 11*time.Second, "stopped")
+			}
+			drainGoals(e)
+			h.m.PlaybackSessionProgress(player.ID, 12*time.Second, "playing")
+			if nextGoal(t, e).lead <= 0 {
+				t.Fatal("live viewer did not publish a lead")
+			}
+			if action == "park" {
+				if !h.m.MarkSurfacePrepared(sibling.ID) {
+					t.Fatal("could not park sibling")
+				}
+			} else {
+				h.m.SetDecision(sibling.ID, core.Decision{Kind: core.DecisionRemux})
+			}
+			select {
+			case got := <-e.goals:
+				t.Fatalf("inactive sibling changed the live viewer's lead: %+v", got)
+			default:
+			}
+		})
+	}
+}
+
+func TestProgressWithdrawalSurvivesUnrelatedConfigChange(t *testing.T) {
+	for _, state := range []string{"paused", "stopped"} {
+		t.Run(state, func(t *testing.T) {
+			h, e, _ := goalHarness(t, false)
+			ps := prepareDirect(h, "viewer")
+			h.m.PlaybackSessionProgress(ps.ID, 10*time.Second, "playing")
+			if nextGoal(t, e).lead <= 0 {
+				t.Fatal("viewer did not publish a lead")
+			}
+			s := h.m.lookup(ps.ID)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			s.mu.Lock()
+			s.setViewerStateLocked(state, h.m.now())
+			q := s.reserveRequestLocked(11*time.Second, state)
+			s.reserve.mu.Lock()
+			s.reserve.generation, s.reserve.ctx, s.reserve.cancel = q.generation, ctx, cancel
+			s.reserve.running = true
+			s.reserve.mu.Unlock()
+			s.mu.Unlock()
+
+			version := h.m.reserveConfigVersion.Load()
+			h.cfg.Server.DefaultStreamLimit++
+			h.m.SetConfig(h.cfg)
+			if h.m.reserveConfigVersion.Load() == version || ctx.Err() != nil {
+				t.Fatal("fixture needs a config change that leaves the reserve running")
+			}
+			h.m.clearReserveRequest(s, q, version, true, false)
+			if ctx.Err() == nil || reserveStarted(h, ps.ID) {
+				t.Fatal("progress did not cancel and clear the reserve")
+			}
+			if got := nextGoal(t, e).lead; got != 0 {
+				t.Fatalf("progress left a lead of %d bytes", got)
+			}
+		})
+	}
+}

@@ -38,8 +38,8 @@ const (
 
 // cursor follows one sequential reader.
 type cursor struct {
-	requestBegin   int64 // foreground start; next includes bytes still being read
-	next           int64 // offset after the last byte read
+	requestBegin   int64 // foreground start
+	next           int64 // end of foreground demand, including bytes still being read
 	window         int64 // current read-ahead window
 	windowCap      int64 // budget for the latest demand read
 	frontier       int64 // scheduler frontier, including its current claim
@@ -50,10 +50,9 @@ type cursor struct {
 	backoffBlocked bool // paused during provider backoff; resumes once active read succeeds
 
 	// Playback read-ahead (playahead.go).
-	consumed    int64  // sequential bytes this reader has read
-	demandStart int64  // start of contiguous requested bytes ending at next
-	playNext    int64  // playback read-ahead covered up to here
-	playLogID   uint64 // assigned only by the play-ahead loop with debug enabled
+	consumed  int64  // sequential bytes requested by this reader
+	playNext  int64  // playback read-ahead covered up to here
+	playLogID uint64 // assigned only by the play-ahead loop with debug enabled
 
 	// tally is the playback session whose reads last moved this cursor; its
 	// read-ahead fetches are counted for that session (session_tally.go).
@@ -696,7 +695,7 @@ func (s *source) readAheadPast(off, n, past int64, tally *sessionTally) (*cursor
 			// to avoid speculative excess on low-bitrate opens.
 			initial = max(initial, min(2*int64(targetLimit)*partSize, openingReadAheadCap))
 		}
-		c = &cursor{next: end, demandStart: off, window: min(initial, windowCap), frontier: end, consumed: n}
+		c = &cursor{next: end, window: min(initial, windowCap), frontier: end, consumed: n}
 		if len(s.cursors) < maxCursors {
 			s.cursors = append(s.cursors, c)
 		} else {
@@ -713,9 +712,6 @@ func (s *source) readAheadPast(off, n, past int64, tally *sessionTally) (*cursor
 			// A short jump can still match the same cursor's window.
 			// Let queued tails drain while sequential delivery resumes.
 			c.raisedAfter = c.delivered + playMinConsumed
-			c.demandStart = off
-		} else if off < c.demandStart && end >= c.demandStart {
-			c.demandStart = off
 		}
 		if off >= c.next-backSlack && end > c.next {
 			// Sequential progress: grow the window with the bytes consumed.

@@ -2756,7 +2756,7 @@ func (m *Manager) setSurfacePrepared(id string, prepared bool) bool {
 	g := s.cur
 	s.mu.Unlock()
 	if prepared {
-		m.withdrawSessionReadAheadLead(s, g, func(s *session) bool { return s.stoppedBySurface })
+		m.withdrawSessionReadAheadLead(s, g)
 	}
 	if !s.decisionPending.Load() {
 		m.reg.poke()
@@ -3254,9 +3254,7 @@ func (m *Manager) SetVelaOpeningDecisionContext(ctx context.Context, id string, 
 		g := s.cur
 		s.mu.Unlock()
 		if d.Kind != core.DecisionDirectPlay {
-			m.withdrawSessionReadAheadLead(s, g, func(s *session) bool {
-				return s.decision != core.DecisionDirectPlay
-			})
+			m.withdrawSessionReadAheadLead(s, g)
 		}
 		if first {
 			m.log.InfoContext(ctx, "playback chapters", "session", s.id, "client_id", s.ident.clientID,

@@ -1173,7 +1173,7 @@ func PresentationArt(item core.KindItem) []core.KindArtRef {
 	for _, image := range item.Art {
 		switch strings.ToLower(strings.TrimSpace(image.Role)) {
 		case "", "poster", "cover", "front", "square", "thumb":
-			hasCover = strings.TrimSpace(image.URL) != ""
+			hasCover = strings.TrimSpace(image.Source()) != ""
 		}
 		if hasCover {
 			break
@@ -1206,7 +1206,7 @@ func ApplyArtwork(t *core.Title, item core.KindItem) {
 	if len(item.Art) > 0 {
 		var thumb string
 		for _, a := range PresentationArt(item) {
-			u := strings.TrimSpace(a.URL)
+			u := strings.TrimSpace(a.ProjectedPath())
 			if u == "" {
 				continue
 			}

@@ -690,6 +690,7 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 		StreamURL:        a.adapterStreamURL(adapterTickets),
 		StreamPartURL:    a.adapterStreamPartURL(adapterTickets),
 		StreamURLOptions: a.adapterStreamURLOptions(adapterTickets),
+		ArtURL:           a.adapterArtURL(adapterTickets),
 		ReportPlayback:   a.reportAdapterPlayback,
 		MediaProbe:       kindResolver.ProbeMedia,
 	})

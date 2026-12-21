@@ -1057,18 +1057,18 @@ func (m adapterManager) ServeFrontendArt(ctx context.Context, w http.ResponseWri
 	}
 	rawURL := ""
 	for _, art := range item.Art {
-		if strings.TrimSpace(art.URL) == "" {
+		if strings.TrimSpace(art.Source()) == "" {
 			continue
 		}
 		if spec.Role == "" || strings.EqualFold(art.Role, spec.Role) {
-			rawURL = art.URL
+			rawURL = art.ProjectedPath()
 			break
 		}
 	}
 	if rawURL == "" && spec.Role != "" {
 		for _, art := range item.Art {
-			if strings.TrimSpace(art.URL) != "" {
-				rawURL = art.URL
+			if strings.TrimSpace(art.Source()) != "" {
+				rawURL = art.ProjectedPath()
 				break
 			}
 		}
@@ -1077,7 +1077,7 @@ func (m adapterManager) ServeFrontendArt(ctx context.Context, w http.ResponseWri
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
-	data, _, err := m.app.readPluginArtworkForPlugin(ctx, pluginID, rawURL)
+	data, _, err := m.app.readPluginArtworkURL(ctx, libID, rawURL)
 	frontendadapter.SetSandboxHeaders(w.Header())
 	if err != nil || len(data) == 0 {
 		http.Error(w, "not found", http.StatusNotFound)

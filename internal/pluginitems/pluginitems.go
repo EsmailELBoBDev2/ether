@@ -276,6 +276,10 @@ CREATE INDEX plugin_item_fields_fold ON plugin_item_fields(field, v_fold, v_text
 
 	store.Register("pluginitems", 2, `ALTER TABLE plugin_items ADD COLUMN unavailable TEXT NOT NULL DEFAULT '';`)
 	store.Register("pluginitems", 91, `ALTER TABLE plugin_items ADD COLUMN item_flags INTEGER NOT NULL DEFAULT 0;`)
+	store.Register("pluginitems", 93, `
+ALTER TABLE plugin_item_art ADD COLUMN blob_ref TEXT NOT NULL DEFAULT '';
+ALTER TABLE plugin_item_art ADD COLUMN revision TEXT NOT NULL DEFAULT '';
+`)
 	store.Register("pluginitems", 1, `
 CREATE TABLE plugin_kinds (
 	plugin_id      TEXT    NOT NULL,

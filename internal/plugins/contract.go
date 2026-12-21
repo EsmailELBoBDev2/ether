@@ -33,8 +33,9 @@ import (
 const Protocol = 1
 
 // HostedAPIVersion tracks additive hosted APIs within EPP/1. An absent value
-// indicates the original API. Revision 2 adds Usenet wait controls and search purpose.
-const HostedAPIVersion = 2
+// indicates the original API. Revision 3 adds the catalogue item extensions
+// and scoped adapter artwork URLs.
+const HostedAPIVersion = 3
 
 // Kind decides where the owner meets a plugin (SPEC §5.1.1).
 type Kind string
@@ -1811,6 +1812,18 @@ type StreamURLOptions struct {
 	Source     string            `json:"source,omitempty"`
 	Absolute   bool              `json:"absolute,omitempty"`
 	Wait       *StreamWaitPolicy `json:"wait,omitempty"`
+}
+
+// ArtURLOptions selects one stored kind artwork role. An empty role selects
+// the first artwork entry. Absolute preserves the active adapter origin.
+type ArtURLOptions struct {
+	Role     string `json:"role,omitempty"`
+	Absolute bool   `json:"absolute,omitempty"`
+}
+
+// ArtURLHost is the optional artwork URL service for EPP/1 revision 3.
+type ArtURLHost interface {
+	ArtURL(context.Context, string, ArtURLOptions) (string, error)
 }
 
 // FrontendPlaybackReport describes a client's latest position on a stream URL

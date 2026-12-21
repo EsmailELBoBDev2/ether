@@ -371,10 +371,31 @@ func ExtractKindItemChapters(hints json.RawMessage) []Chapter {
 
 // KindArtRef is one artwork reference on a KindItem.
 type KindArtRef struct {
-	Role   string `json:"role"`
-	URL    string `json:"url"`
-	Width  int    `json:"width,omitempty"`
-	Height int    `json:"height,omitempty"`
+	Role     string `json:"role"`
+	URL      string `json:"url,omitempty"`
+	BlobRef  string `json:"blobRef,omitempty"`
+	Width    int    `json:"width,omitempty"`
+	Height   int    `json:"height,omitempty"`
+	Revision string `json:"-"` // identifies this stored artwork entry for scoped grants
+}
+
+// Source is the stored image locator used by the artwork pipeline.
+func (a KindArtRef) Source() string {
+	if a.BlobRef != "" {
+		return a.BlobRef
+	}
+	return a.URL
+}
+
+const KindArtworkBlobPrefix = "ether-kind-art:"
+
+// ProjectedPath carries the blob locator through existing item artwork
+// projection. Its bytes are only available via authorized artwork readers.
+func (a KindArtRef) ProjectedPath() string {
+	if a.BlobRef != "" {
+		return KindArtworkBlobPrefix + a.BlobRef
+	}
+	return a.URL
 }
 
 // KindPage is one page of kind items.

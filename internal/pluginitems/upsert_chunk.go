@@ -2,6 +2,7 @@ package pluginitems
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -807,10 +808,14 @@ INSERT INTO plugin_items(
 		if _, err := tx.ExecContext(ctx, `DELETE FROM plugin_item_art WHERE item_ref = ?`, string(it.Ref)); err != nil {
 			return 0, fmt.Errorf("pluginitems: kind item %q: %w", it.ID, err)
 		}
+		artRevision := ""
+		if len(it.Art) > 0 {
+			artRevision = rand.Text()
+		}
 		for _, a := range it.Art {
 			if _, err := tx.ExecContext(ctx,
-				`INSERT INTO plugin_item_art(item_ref, role, url, width, height) VALUES(?, ?, ?, ?, ?)`,
-				string(it.Ref), a.Role, a.URL, a.Width, a.Height); err != nil {
+				`INSERT INTO plugin_item_art(item_ref, role, url, width, height, blob_ref, revision) VALUES(?, ?, ?, ?, ?, ?, ?)`,
+				string(it.Ref), a.Role, a.URL, a.Width, a.Height, a.BlobRef, artRevision); err != nil {
 				return 0, fmt.Errorf("pluginitems: kind item %q art %q: %w", it.ID, a.Role, err)
 			}
 		}
@@ -924,19 +929,18 @@ func queryItemsByRef(ctx context.Context, tx queryer, refs []core.ItemRef) ([]co
 		byRefIdx[items[i].Ref] = append(byRefIdx[items[i].Ref], i)
 	}
 	artRows, err := tx.QueryContext(ctx,
-		`SELECT item_ref, role, url, width, height FROM plugin_item_art WHERE item_ref IN (`+inClause+`) ORDER BY item_ref, role`,
+		`SELECT item_ref, role, url, width, height, blob_ref, revision FROM plugin_item_art WHERE item_ref IN (`+inClause+`) ORDER BY item_ref, role`,
 		args...)
 	if err != nil {
 		return nil, err
 	}
 	defer artRows.Close()
 	for artRows.Next() {
-		var refStr, role, url string
-		var w, h int64
-		if err := artRows.Scan(&refStr, &role, &url, &w, &h); err != nil {
+		var refStr string
+		var art core.KindArtRef
+		if err := artRows.Scan(&refStr, &art.Role, &art.URL, &art.Width, &art.Height, &art.BlobRef, &art.Revision); err != nil {
 			return nil, err
 		}
-		art := core.KindArtRef{Role: role, URL: url, Width: int(w), Height: int(h)}
 		for _, idx := range byRefIdx[core.ItemRef(refStr)] {
 			items[idx].Art = append(items[idx].Art, art)
 		}

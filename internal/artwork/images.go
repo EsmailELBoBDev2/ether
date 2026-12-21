@@ -1067,6 +1067,21 @@ func validatedPluginArtworkType(data []byte, contentType string) (string, error)
 	return "image/" + format, nil
 }
 
+// PluginRasterType checks the raster envelope before delivering plugin-owned
+// bytes. This also bounds decoded pixel allocation when a transform is used.
+func PluginRasterType(data []byte) (string, error) {
+	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil || !kitimages.WithinRasterBudget(cfg) {
+		return "", errors.New("invalid raster artwork")
+	}
+	switch format {
+	case "png", "jpeg", "webp", "gif":
+		return "image/" + format, nil
+	default:
+		return "", errors.New("unsupported raster artwork")
+	}
+}
+
 func (im *Images) negErrorLocked(key string, now time.Time) (error, bool) {
 	e, ok := im.negCache.Peek(key)
 	if !ok || e.revalOnly || !now.Before(e.until) {

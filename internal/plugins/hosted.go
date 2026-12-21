@@ -822,6 +822,20 @@ func (b hostBridge) CallHost(ctx context.Context, name string, raw json.RawMessa
 			return nil, mapHostError(err)
 		}
 		return result(map[string]any{"url": u}, nil)
+	case "frontend.artURL":
+		var opts ArtURLOptions
+		if len(args) < 1 || len(args) > 2 || (len(args) == 2 && json.Unmarshal(args[1], &opts) != nil) {
+			return nil, &wasm.Fault{Code: "bad_arguments", Message: "Provide an item reference and optional artwork options"}
+		}
+		host, ok := b.h.(ArtURLHost)
+		if !ok {
+			return nil, mapHostError(ErrUnavailable)
+		}
+		u, err := host.ArtURL(ctx, str(0), opts)
+		if err != nil {
+			return nil, mapHostError(err)
+		}
+		return result(map[string]any{"url": u}, nil)
 	case "frontend.reportPlayback":
 		var report FrontendPlaybackReport
 		if len(args) != 1 || json.Unmarshal(args[0], &report) != nil {

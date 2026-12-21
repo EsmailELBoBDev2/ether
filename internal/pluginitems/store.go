@@ -200,7 +200,7 @@ func (s *Service) hydrateArtSlice(ctx context.Context, items []core.KindItem) er
 	}
 	isPG := store.DialectOf(s.db) == store.Postgres
 	set, arg := memberRefSource(isPG, refs)
-	const cols = "item_ref, role, url, width, height"
+	const cols = "item_ref, role, url, width, height, blob_ref, revision"
 	query := `SELECT ` + cols + ` FROM plugin_item_art WHERE item_ref IN (` + set + `) ORDER BY item_ref, role`
 	if isPG {
 		// Probe the item's artwork range without restricting the available roles.
@@ -216,12 +216,11 @@ ORDER BY art.item_ref, art.role`
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var refStr, role, url string
-		var w, h int64
-		if err := rows.Scan(&refStr, &role, &url, &w, &h); err != nil {
+		var refStr string
+		var art core.KindArtRef
+		if err := rows.Scan(&refStr, &art.Role, &art.URL, &art.Width, &art.Height, &art.BlobRef, &art.Revision); err != nil {
 			return err
 		}
-		art := core.KindArtRef{Role: role, URL: url, Width: int(w), Height: int(h)}
 		for _, idx := range byRef[core.ItemRef(refStr)] {
 			items[idx].Art = append(items[idx].Art, art)
 		}

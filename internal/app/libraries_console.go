@@ -5,8 +5,10 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -169,7 +171,7 @@ type kindItemArtDTO struct {
 	ProxyURL string `json:"proxyUrl,omitempty"`
 }
 
-func consoleKindItem(item core.KindItem, key []byte) kindItemDTO {
+func consoleKindItem(item core.KindItem, key []byte, libraryID core.LibraryID) kindItemDTO {
 	id := item.Identity()
 	out := kindItemDTO{KindItem: item, Ref: string(id.SourceRef), Key: int64(id.MemberKey), PartKey: id.PartKey}
 	pluginID := id.SourceRef.Plugin()
@@ -177,17 +179,19 @@ func consoleKindItem(item core.KindItem, key []byte) kindItemDTO {
 		art := kindItemArtDTO{KindArtRef: image}
 		if path := pluginHTTPURL(image.URL); path != "" && pluginID != "" {
 			art.ProxyURL = admin.PluginArtworkProxyURL(key, pluginID, path)
+		} else if image.BlobRef != "" && libraryID > 0 {
+			art.ProxyURL = fmt.Sprintf("/ether/api/libraries/%d/item/%s/art/%s", libraryID, url.PathEscape(item.Ref.String()), url.PathEscape(image.Role))
 		}
 		out.Art = append(out.Art, art)
 	}
 	return out
 }
 
-func (c *librariesConsole) kindDTOs(items []core.KindItem) []kindItemDTO {
+func (c *librariesConsole) kindDTOs(items []core.KindItem, libraryID core.LibraryID) []kindItemDTO {
 	key := c.app.cfg.DerivedKey(admin.PluginArtworkProxyKey)
 	out := make([]kindItemDTO, len(items))
 	for i, it := range items {
-		out[i] = consoleKindItem(it, key)
+		out[i] = consoleKindItem(it, key, libraryID)
 	}
 	return out
 }
@@ -1354,6 +1358,7 @@ func (c *librariesConsole) handler() http.Handler {
 	mux.HandleFunc("DELETE /{id}/item/{ref}/match", c.handleMatchClear)
 	mux.HandleFunc("POST /{id}/item/{ref}/match", c.handleMatchRun)
 	mux.HandleFunc("GET /{id}/item/{ref}", c.handleItem)
+	mux.HandleFunc("GET /{id}/item/{ref}/art/{role}", c.handleItemArtwork)
 	mux.HandleFunc("GET /{id}/chapter/{key}", c.handleChapter)
 	mux.HandleFunc("POST /{id}/sync", c.handleSync)
 	mux.HandleFunc("GET /{id}/cache", c.handleCacheGet)
@@ -1429,7 +1434,7 @@ func (c *librariesConsole) handleItems(w http.ResponseWriter, r *http.Request) {
 					page[i].Playable = false
 				}
 			}
-			return c.kindDTOs(page)
+			return c.kindDTOs(page, lib.ID)
 		}
 		policy, err := items.LibraryPolicy(r.Context(), source)
 		if err != nil {
@@ -1819,8 +1824,8 @@ func (c *librariesConsole) handleItem(w http.ResponseWriter, r *http.Request) {
 		matches = stored
 	}
 	out := map[string]any{
-		"item":     consoleKindItem(item, c.app.cfg.DerivedKey(admin.PluginArtworkProxyKey)),
-		"children": c.kindDTOs(children.Items),
+		"item":     consoleKindItem(item, c.app.cfg.DerivedKey(admin.PluginArtworkProxyKey), lib.ID),
+		"children": c.kindDTOs(children.Items, lib.ID),
 		"matches":  matches,
 	}
 	if err == nil {
@@ -1832,6 +1837,36 @@ func (c *librariesConsole) handleItem(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	libJSON(w, http.StatusOK, out)
+}
+
+func (c *librariesConsole) handleItemArtwork(w http.ResponseWriter, r *http.Request) {
+	lib, ok := c.library(w, r)
+	if !ok {
+		return
+	}
+	_, _, item, origin, ok := c.itemRef(w, r, lib)
+	if !ok {
+		return
+	}
+	for _, art := range item.Art {
+		if art.Role != r.PathValue("role") || art.BlobRef == "" {
+			continue
+		}
+		data, ct, err := c.app.readPluginArtworkURL(r.Context(), origin, art.ProjectedPath())
+		if err == nil {
+			frontendadapter.SetSandboxHeaders(w.Header())
+			w.Header().Set("Cache-Control", "private, no-store")
+			w.Header().Set("Content-Type", ct)
+			w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+			w.WriteHeader(http.StatusOK)
+			if r.Method == http.MethodGet {
+				_, _ = w.Write(data)
+			}
+			return
+		}
+		break
+	}
+	http.NotFound(w, r)
 }
 
 func (c *librariesConsole) handleChapter(w http.ResponseWriter, r *http.Request) {
@@ -1884,7 +1919,7 @@ func (c *librariesConsole) handleChapter(w http.ResponseWriter, r *http.Request)
 		libError(w, http.StatusInternalServerError, "Plugin items are unavailable")
 		return
 	}
-	libJSON(w, http.StatusOK, map[string]any{"item": consoleKindItem(item, c.app.cfg.DerivedKey(admin.PluginArtworkProxyKey)), "kind": rec.Decl})
+	libJSON(w, http.StatusOK, map[string]any{"item": consoleKindItem(item, c.app.cfg.DerivedKey(admin.PluginArtworkProxyKey), lib.ID), "kind": rec.Decl})
 }
 
 func (c *librariesConsole) handleMatchGet(w http.ResponseWriter, r *http.Request) {

@@ -72,10 +72,11 @@ type KindItemPart struct {
 
 // KindArtRef is one artwork reference on a KindItem.
 type KindArtRef struct {
-	Role   string `json:"role"`
-	URL    string `json:"url"`
-	Width  int    `json:"width,omitempty"`
-	Height int    `json:"height,omitempty"`
+	Role    string `json:"role"`
+	URL     string `json:"url,omitempty"`
+	BlobRef string `json:"blobRef,omitempty"`
+	Width   int    `json:"width,omitempty"`
+	Height  int    `json:"height,omitempty"`
 }
 
 // KindPage is one page of kind items; an empty NextCursor ends the walk.
@@ -743,6 +744,12 @@ func (r KindResolveRequest) HostRefused() []string {
 	}
 }
 
+// ArtURLOptions selects a stored artwork role and optional absolute URL.
+type ArtURLOptions struct {
+	Role     string `json:"role,omitempty"`
+	Absolute bool   `json:"absolute,omitempty"`
+}
+
 // StreamURLOptions scopes a frontend adapter stream ticket to a specific
 // zero-based item part and/or resolver PlayableSource.ID (#576, #661) and
 // optionally asks Ether to return an absolute URL using the client-visible
@@ -1084,6 +1091,21 @@ func (p *Plugin) OnSetupTest(t SetupTester) { p.kinds().setup = t }
 
 // OnSetupPairing registers the handler for declared setup pairing routes.
 func (p *Plugin) OnSetupPairing(provider SetupPairingProvider) { p.kinds().pairing = provider }
+
+// ArtURL mints a scoped URL for one stored image on an authenticated adapter.
+func (c *Context) ArtURL(itemRef string, options ArtURLOptions) (string, error) {
+	host, ok := c.Ether.(interface {
+		ArtURL(context.Context, string, ArtURLOptions) (string, error)
+	})
+	if !ok {
+		return "", errors.New("art URL host service is unavailable")
+	}
+	ctx := c.Context
+	if tok := c.viewerToken(); tok != "" {
+		ctx = WithViewerToken(ctx, tok)
+	}
+	return host.ArtURL(ctx, itemRef, options)
+}
 
 // StreamURL mints a short-lived, scoped ticket for one of this plugin's own
 // kind items and returns the Ether stream URL to embed in a frontend adapter

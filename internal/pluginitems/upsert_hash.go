@@ -152,7 +152,7 @@ func itemContentHash(declHash string, p preparedItem) string {
 	}
 	for _, a := range it.Art {
 		putStr(a.Role)
-		putStr(a.URL)
+		putStr(a.ProjectedPath())
 		putInt(int64(a.Width))
 		putInt(int64(a.Height))
 	}

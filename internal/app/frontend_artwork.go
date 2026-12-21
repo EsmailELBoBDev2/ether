@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"io"
 	"maps"
 	"net/http"
 	"net/url"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/artwork"
 	artworkservice "github.com/braedonsaunders/ether/internal/artwork/service"
+	"github.com/braedonsaunders/ether/internal/blobcache"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/egress"
 	"github.com/braedonsaunders/ether/internal/experience"
@@ -251,7 +253,42 @@ func (a *App) readPluginArtworkURL(ctx context.Context, libraryID core.LibraryID
 	if err != nil || library.PluginID == "" {
 		return nil, "", core.ErrNotFound
 	}
+	if ref, ok := strings.CutPrefix(rawURL, core.KindArtworkBlobPrefix); ok {
+		return a.readPluginArtworkBlob(ctx, library, ref)
+	}
 	return a.readPluginArtworkForPlugin(ctx, library.PluginID, rawURL)
+}
+
+func (a *App) readPluginArtworkBlob(ctx context.Context, lib core.Library, ref string) ([]byte, string, error) {
+	if a.pluginsRT == nil || a.pluginsRT.mgr == nil {
+		return nil, "", core.ErrNotFound
+	}
+	rec, err := a.pluginsRT.mgr.Get(ctx, lib.PluginID)
+	if err != nil || !rec.Enabled || !rec.Manifest.HasCapability(plugins.CapCatalogProvider) {
+		return nil, "", core.ErrNotFound
+	}
+	var source io.ReadSeekCloser
+	if strings.HasPrefix(ref, blobcache.DurableRefPrefix) {
+		source, err = a.pluginsRT.mgr.HostFor(lib.PluginID).CacheOpen(ctx, ref)
+	} else {
+		if a.pluginsRT.blobcache == nil || a.pluginsRT.kindCatalog == nil || !a.pluginsRT.kindCatalog.OwnsCacheLibrary(lib.PluginID, lib.Key) {
+			return nil, "", core.ErrNotFound
+		}
+		source, err = a.pluginsRT.blobcache.Namespace(lib.Key, blobcache.Quota{}).Open(blobcache.Ref(ref))
+	}
+	if err != nil {
+		return nil, "", core.ErrNotFound
+	}
+	defer source.Close()
+	data, err := io.ReadAll(io.LimitReader(source, artworkservice.MaxImageBytes+1))
+	if err != nil || len(data) > artworkservice.MaxImageBytes || ctx.Err() != nil {
+		return nil, "", core.ErrNotAvailable
+	}
+	ct, err := artwork.PluginRasterType(data)
+	if err != nil {
+		return nil, "", core.ErrNotFound
+	}
+	return data, ct, nil
 }
 
 func (a *App) readPluginArtworkForPlugin(ctx context.Context, pluginID, rawURL string) ([]byte, string, error) {

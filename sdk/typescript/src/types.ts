@@ -1240,7 +1240,8 @@ export interface KindItem {
   playable?: boolean;
   childCount?: number;
   leafCount?: number;
-  art?: Array<{ role: string; url: string; width?: number; height?: number }>;
+  art?: Array<{ role: string; url: string; blobRef?: never; width?: number; height?: number } |
+              { role: string; blobRef: string; url?: never; width?: number; height?: number }>;
   fields?: Record<string, unknown>;
   hints?: Record<string, unknown>;
   /** The work this item is a copy of, the same on every release that carries it (music: "isrc:<ISRC>"). Apps group duplicates by it. */
@@ -1724,6 +1725,11 @@ export interface FrontendPlaybackReport {
   positionMs: number;
   durationMs?: number;
   deviceName?: string;
+}
+
+export interface ArtUrlOptions {
+  role?: string;
+  absolute?: boolean;
 }
 
 export interface StreamUrlOptions {

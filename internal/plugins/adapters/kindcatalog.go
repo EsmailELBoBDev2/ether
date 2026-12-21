@@ -3512,7 +3512,7 @@ func projectImages(art []core.KindArtRef, landscape bool) []frontend.Image {
 	hasThumb := false
 	var backdrop *frontend.Image
 	for _, a := range art {
-		u := strings.TrimSpace(a.URL)
+		u := strings.TrimSpace(a.ProjectedPath())
 		if u == "" {
 			continue
 		}

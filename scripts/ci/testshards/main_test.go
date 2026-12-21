@@ -4,6 +4,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -127,6 +128,73 @@ func TestLinuxAppJLShards(t *testing.T) {
 		}
 		if inJL && len(selected) != 1 {
 			t.Errorf("%s must run exactly once, found %v", name, selected)
+		}
+	}
+}
+
+func TestLinuxPlexQZShards(t *testing.T) {
+	const (
+		plexTree  = "./internal/frontends/plex/..."
+		catchAll  = "plex-q-z"
+		playlists = "plex-q-z-smart-playlists"
+	)
+	lines, err := readTable(filepath.Join("..", "..", "..", tablePath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plexLines := map[string]*line{}
+	for _, l := range lines {
+		if l.os != "linux" || (l.shard != catchAll && l.shard != playlists) {
+			continue
+		}
+		if l.custom || !slices.Equal(l.packages, []string{plexTree}) || plexLines[l.shard] != nil {
+			t.Fatalf("%s must be the only row for its shard and run the whole Plex package tree", l)
+		}
+		plexLines[l.shard] = l
+	}
+	if plexLines[catchAll] == nil || plexLines[playlists] == nil {
+		t.Fatalf("expected both %s and %s in the Linux table", catchAll, playlists)
+	}
+
+	oldSkip := regexp.MustCompile(`^Test[A-P]`)
+	check := func(pkg, name string) {
+		t.Helper()
+		var selected []string
+		for _, l := range plexLines {
+			if l.some(name) || l.partial(name) {
+				t.Errorf("%s: %s must run with all its subtests in %s", pkg, name, l)
+			}
+			if l.whole(name) {
+				selected = append(selected, l.shard)
+			}
+		}
+		if oldSkip.MatchString(name) {
+			if len(selected) != 0 {
+				t.Errorf("%s: %s was excluded by the old shard, now selected by %v", pkg, name, selected)
+			}
+			return
+		}
+		if len(selected) != 1 {
+			t.Errorf("%s: %s must run in exactly one of the split shards, found %v", pkg, name, selected)
+		}
+		if strings.HasPrefix(name, "Test") && strings.Contains(name, "SmartPlaylist") && !slices.Equal(selected, []string{playlists}) {
+			t.Errorf("%s: %s must run in %s, found %v", pkg, name, playlists, selected)
+		}
+	}
+	for _, name := range []string{"Test", "Test_Example", "Test1", "TestÉclair", "FuzzExample", "Example", "TestNewSmartPlaylist"} {
+		check("sample names", name)
+	}
+	packages, err := importPaths("linux", []string{"github.com/braedonsaunders/ether/internal/frontends/plex/..."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, pkg := range packages {
+		names, err := listTests("linux", pkg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range names {
+			check(pkg, name)
 		}
 	}
 }

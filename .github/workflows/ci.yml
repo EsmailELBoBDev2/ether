@@ -250,6 +250,8 @@ jobs:
           - os: ubuntu-latest
             shard: plex-q-z
           - os: ubuntu-latest
+            shard: plex-q-z-smart-playlists
+          - os: ubuntu-latest
             shard: catalog-a-c
           - os: ubuntu-latest
             shard: catalog-d-h

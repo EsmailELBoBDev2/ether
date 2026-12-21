@@ -106,12 +106,16 @@ linux    transcode-playback                 20m      ./internal/transcode       
 linux    transcode-playback                 20m      ./internal/playback/...,./internal/usenet/...  -  -
 
 # internal/frontends/plex, Linux: 940-1200 s on one runner, and the 20m
-# cap in runs 50449805835 and 50531520518. The last line also runs the
-# fuzz seeds and every test of the subpackages the others do not.
+# cap in runs 50449805835 and 50531520518.
 linux    plex-a-f                           20m      ./internal/frontends/plex/...  ^Test[A-F]  -
 linux    plex-g-o                           20m      ./internal/frontends/plex/...  ^Test[G-O]  -
 linux    plex-p                             20m      ./internal/frontends/plex/...  ^TestP      -
-linux    plex-q-z                           20m      ./internal/frontends/plex/...  -           ^Test[A-P]
+# Run 50713188381 hit the 20m cap while the smart playlist projection
+# test was still seeding episodes. Split Q-R and T-Z with the smart
+# playlists, away from the large section fixtures. The catch-all still
+# runs fuzz seeds, examples, and names outside the letter ranges.
+linux    plex-q-z                           20m      ./internal/frontends/plex/...  -           ^Test[A-P]|^Test([QR]|[T-Z]|.*SmartPlaylist)
+linux    plex-q-z-smart-playlists           20m      ./internal/frontends/plex/...  ^Test([QR]|[T-Z]|.*SmartPlaylist)  ^Test[A-P]
 
 # internal/catalog, Linux. catalog-large prepares a search snapshot first
 # (ci.yml): its non-race snapshot writer and the race run of the large

@@ -387,6 +387,12 @@ The full licence is [OFL.txt](docs/research/top10-prototype/OFL.txt).
 The ranked artwork compositor and Posters Studio title text use this font under `internal/overlays`,
 with the complete licence in `internal/overlays/anton-OFL.txt`.
 
+Posters Studio title text defaults to Bebas Neue Regular 2.000, Copyright
+2010 Dharma Type, under the SIL Open Font License 1.1. The unmodified font
+has SHA-256 `939fea723dad24504f40faadc34eeffadfbbee558754f70c3c736e13786b0ab6`.
+The complete licence is `internal/overlays/labelfonts/bebasneue-OFL.txt`.
+Source: https://github.com/dharmatype/Bebas-Neue.
+
 ## Posters Studio label fonts
 
 `internal/overlays/labelfonts` holds Bold instances of Google Fonts families,

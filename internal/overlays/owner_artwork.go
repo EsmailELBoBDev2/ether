@@ -158,12 +158,16 @@ func studioTitleTreatment(cfg Settings, t *core.Title, textless bool, hasLogo bo
 		if !keepShade {
 			layers.TopShade, layers.BottomShade = nil, nil
 		}
-		if layers.Info != nil && layers.Info.Plate != nil {
-			// Retain the rating and detail facts at their existing position.
-			// The opaque body of a full-width plate can obscure a printed name.
+		if layers.Info != nil {
+			// Keep the facts in a compact chip above the usual credit area.
+			// A broad plate at the edge obscures printed titles or credits.
 			info := *layers.Info
-			info.Y = 1 - info.Plate.Bottom - info.Plate.Height/2
-			info.Kind, info.Plate = "clean", nil
+			info.Y = min(.82, max(.2, info.Y))
+			if info.Plate != nil {
+				info.Y = min(.82, 1-info.Plate.Bottom-info.Plate.Height/2)
+			}
+			info.Kind, info.Plate, info.Bar = "clean", nil, nil
+			info.compactOriginal = true
 			info.Size = min(info.Size, .044)
 			layers.Info = &info
 		}

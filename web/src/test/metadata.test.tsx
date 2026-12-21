@@ -267,11 +267,11 @@ describe("Metadata poster studio", () => {
     const edited = {
       ...layers,
       titleText: {
-        font: "anton",
+        font: "bebasneue",
         uppercase: false,
         maxLines: 2,
-        size: 0.118,
-        lineHeight: 1,
+        size: 0.1427,
+        lineHeight: 0.832,
         bottom: 0.286,
         shadow: 0,
       },
@@ -318,6 +318,7 @@ describe("Metadata poster studio", () => {
           fonts: [
             { id: "oswald", label: "Oswald" },
             { id: "anton", label: "Anton" },
+            { id: "bebasneue", label: "Bebas Neue" },
           ],
         };
     });
@@ -331,19 +332,18 @@ describe("Metadata poster studio", () => {
     fireEvent.click(toggle);
     const controls = within(group);
     const number = (name: string) => controls.getByRole("spinbutton", { name });
-    expect(controls.getByRole("button", { name: "Font" })).toHaveTextContent("Anton");
+    expect(controls.getByRole("button", { name: "Font" })).toHaveTextContent("Bebas Neue");
     expect(controls.getByRole("switch", { name: "Uppercase" })).toBeChecked();
     for (const [name, value] of [
       ["Max lines", 2],
-      ["Size", 11.8],
-      ["Line height", 100],
+      ["Size", 14.27],
+      ["Line height", 83.2],
       ["Bottom", 28.6],
-      ["Shadow offset", 0.6],
+      ["Shadow offset", 0.53],
     ] as const)
       expect(number(name)).toHaveValue(value);
     fireEvent.click(controls.getByRole("button", { name: "Font" }));
-    expect(await screen.findByRole("option", { name: /Anton/ }, WAIT)).toBeInTheDocument();
-    fireEvent.click(await screen.findByRole("option", { name: "Oswald" }, WAIT));
+    fireEvent.click(await screen.findByRole("option", { name: /Anton/ }, WAIT));
     fireEvent.click(controls.getByRole("switch", { name: "Uppercase" }));
     for (const [name, value] of [
       ["Max lines", 3],
@@ -362,7 +362,7 @@ describe("Metadata poster studio", () => {
         layers: {
           logo,
           titleText: {
-            font: "oswald",
+            font: "anton",
             uppercase: false,
             maxLines: 3,
             size: 0.105,
@@ -383,6 +383,7 @@ describe("Metadata poster studio", () => {
     fireEvent.click(screen.getByRole("button", { name: "Label font" }));
     expect(await screen.findByRole("option", { name: "Oswald" }, WAIT)).toBeInTheDocument();
     expect(screen.queryByRole("option", { name: /Anton/ })).toBeNull();
+    expect(screen.queryByRole("option", { name: /Bebas Neue/ })).toBeNull();
   });
 
   it("explains imported shading and saves the Vignette opt-in for titled posters", async () => {

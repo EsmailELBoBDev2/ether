@@ -216,7 +216,9 @@ func DiscoverStockedPlexHub(vars map[string]string, body []byte) {
 		query.Set("X-Plex-Container-Start", page.start)
 		query.Set("X-Plex-Container-Size", "24")
 		more.RawQuery = query.Encode()
-		setOnce(vars, page.variable, more.String())
+		// Global Home may already have discovered a shorter, unrelated shelf.
+		// Replace both pages with links from the same movie section shelf.
+		vars[page.variable] = more.String()
 	}
 }
 

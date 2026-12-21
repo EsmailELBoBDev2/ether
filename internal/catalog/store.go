@@ -1070,6 +1070,11 @@ func (c *Catalog) loadSeriesIdentities(ctx context.Context, showArgs []any, seas
 		return c.querySeriesIdentities(ctx, showArgs, seasonCountThrough, shows)
 	}
 	_, generation := c.snapshotTimeAndGeneration(ctx)
+	if ctx.Value(searchLeafFactsKey{}) != nil {
+		// A write during fallback can change both season counts and safety
+		// facts. Do not reuse the preloaded series across that write.
+		generation = c.WriteGeneration()
+	}
 	memo, err := reqmemo.Snapshot(ctx, fmt.Sprintf("catalog:series-identity:%p:%d", c, generation), func() (*seriesIdentityMemo, error) {
 		return &seriesIdentityMemo{shows: make(map[core.RatingKey]*seriesIdentity)}, nil
 	})

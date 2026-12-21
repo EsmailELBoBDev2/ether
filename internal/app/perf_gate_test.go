@@ -1574,18 +1574,8 @@ WHERE v.viewer_id=? AND v.view_id=v.library_id`, user.ID).Scan(&admitted); err !
 	return rows
 }
 
-// The promoted endpoint serves the Home page, whose default catalogue
-// suggestions do not place a plugin library's facet shelves. Place the
-// fixture's eligible facet producers through the same page save as Designer.
-// publishPerfPluginShelfFixture registers the seeded plugin library as a
-// host kind, adds its collection view, publishes every viewer's shelves and
-// places its facet rows on Home. The host kind lives in memory: an App
-// started later on the same database registers it again with
-// registerPerfPluginShelfFixture.
-//
-// The collection is one viewer's import, which is personal content, so it
-// holds the items of a library factor times smaller: a scaling sweep grows
-// the library and keeps each viewer's own data the same size.
+// pinPerfMoviesContinuation stocks the native Movies shelf used by the
+// Apple TV pagination checks in the library-scale gate.
 func pinPerfMoviesContinuation(ctx context.Context, a *App) error {
 	tab := a.libraryRowsTab(ctx, core.LibraryMovies)
 	if tab == "" {
@@ -1620,6 +1610,18 @@ func pinPerfMoviesContinuation(ctx context.Context, a *App) error {
 	return err
 }
 
+// The promoted endpoint serves the Home page, whose default catalogue
+// suggestions do not place a plugin library's facet shelves. Place the
+// fixture's eligible facet producers through the same page save as Designer.
+// publishPerfPluginShelfFixture registers the seeded plugin library as a
+// host kind, adds its collection view, publishes every viewer's shelves and
+// places its facet rows on Home. The host kind lives in memory: an App
+// started later on the same database registers it again with
+// registerPerfPluginShelfFixture.
+//
+// The collection is one viewer's import, which is personal content, so it
+// holds the items of a library factor times smaller: a scaling sweep grows
+// the library and keeps each viewer's own data the same size.
 func publishPerfPluginShelfFixture(ctx context.Context, a *App, dir string, viewers []perfharness.Viewer, factor int) error {
 	lib, err := publishPerfPluginShelfAdmission(ctx, a, dir, viewers, factor)
 	if err != nil {

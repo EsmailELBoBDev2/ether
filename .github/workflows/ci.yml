@@ -18,10 +18,10 @@ on:
   # `changes` job skips the heavy jobs for documentation-only changes instead.
   pull_request:
 
-# Cancel superseded PR checks. Pushes use the commit SHA so a release can
-# still verify the exact commit if another push advances beta.
+# Cancel superseded PR checks. Serialize beta pushes without interrupting
+# the active run. Main pushes stay keyed by commit for exact release CI.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.ref == 'refs/heads/beta' && github.ref || github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:

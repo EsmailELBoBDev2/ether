@@ -12,6 +12,9 @@ import (
 	"math"
 	"strings"
 
+	"github.com/braedonsaunders/ether/internal/overlays/landscapelook"
+	"github.com/braedonsaunders/ether/internal/overlays/posterink"
+
 	xdraw "golang.org/x/image/draw"
 	"golang.org/x/image/font"
 	"golang.org/x/image/math/fixed"
@@ -20,6 +23,7 @@ import (
 // PosterElements carries structured, truthful facts for studio layout placement
 // without requiring fragile string parsing of flattened labels.
 type PosterElements struct {
+	titleFallback      string
 	CreditsFallback    string     `json:"creditsFallback,omitempty"`
 	CreditsLabel       string     `json:"creditsLabel,omitempty"`
 	Frame              *frameMark `json:"frame,omitempty"`
@@ -40,16 +44,31 @@ type PosterElements struct {
 	NumericScore       float64  `json:"numericScore,omitempty"`
 	ContentRating      string   `json:"contentRating,omitempty"`
 	Year               int      `json:"year,omitempty"`
+	Genre              string   `json:"genre,omitempty"`
+}
+
+// score100 is the averaged score out of 100, 0 when there is none.
+func (e PosterElements) score100() int {
+	return int(math.Round(e.NumericScore * 10))
 }
 
 func (e PosterElements) hasVisualContent(cfg Settings, hasLogo bool) bool {
 	visible := func(id string) bool {
 		return cfg.Canvas == nil || !cfg.Canvas.isHidden(id)
 	}
+	if cfg.usesLandscapeLook() {
+		shade := cfg.Canvas.LandscapeLook.Shade
+		if (shade == "black" || shade == "colored") && visible("landscape-shade") {
+			return true
+		}
+		if visible("ratings") && cfg.Details && cfg.RatingLayout != RatingLayoutOff && e.Genre != "" {
+			return true
+		}
+	}
 	if e.Frame != nil || (visible("ratings") && cfg.RatingLayout == RatingLayoutInfoStrip && cfg.ShowAgeRating() && e.ContentRating != "") {
 		return true
 	}
-	if hasLogo && visible("logo") && cfg.ArtworkMode == ArtworkModeTextless {
+	if (hasLogo || e.titleFallback != "") && visible("logo") && cfg.ArtworkMode == ArtworkModeTextless {
 		return true
 	}
 	if visible("vignette") && (cfg.Vignette == VignetteDark || cfg.Vignette == VignetteTinted) {
@@ -841,6 +860,9 @@ func (s *Service) paintStudio(ctx context.Context, dst *image.RGBA, elements Pos
 	preview, _ := ctx.Value(canvasPreviewKey{}).(*canvasPreview)
 	isPreview := preview != nil
 
+	if cfg.Layers != nil {
+		dimArt(dst, cfg.Layers.ArtGain)
+	}
 	tint, posterAccent := samplePosterColor(dst)
 	if preview != nil {
 		preview.Tint = formatHexColor(tint)
@@ -914,6 +936,19 @@ func (s *Service) paintStudio(ctx context.Context, dst *image.RGBA, elements Pos
 	}
 	logoBottomReserve := bottomReserve + len(overflow)*sc(25)
 
+	// Colours come from the art as it is before any layer.
+	var art *artColors
+	exact := cfg.Layers
+	if exact == nil {
+		exact = &DesignLayers{}
+	}
+	if exact.usesArtColor() {
+		art = readArtColors(dst, exact.Tint)
+		if exact.BottomShade != nil && exact.BottomShade.Height > 0 {
+			art.foot = 1 - exact.BottomShade.Height
+		}
+	}
+
 	var layers []studioLayer
 	addBuiltin := func(id, kind string, sample bool, fn func(*image.RGBA) error) {
 		layers = append(layers, studioLayer{
@@ -924,9 +959,53 @@ func (s *Service) paintStudio(ctx context.Context, dst *image.RGBA, elements Pos
 			paint:     fn,
 		})
 	}
+	addOver := func(id string, sample bool, fn func(dst, under *image.RGBA) error) {
+		addBuiltin(id, id, sample, nil)
+		layers[len(layers)-1].paintOver = fn
+	}
 
-	// 1. Vignette scrim (artwork-tinted or dark cinema scrim)
-	if cfg.Vignette == VignetteTinted || cfg.Vignette == VignetteDark {
+	landscape := cfg.usesLandscapeLook()
+	var landscapePlan landscapelook.Layout
+	var landscapePalette landscapelook.Palette
+	var titleLogo image.Image
+	if elements.titleFallback != "" {
+		var err error
+		titleLogo, err = s.paintTitleLogo(elements.titleFallback, cfg.Layers)
+		if err != nil {
+			return err
+		}
+	}
+	if landscape {
+		logo := titleLogo
+		if cfg.ArtworkMode == ArtworkModeTextless && len(logoBytes) > 0 {
+			logo = decodeLandscapeLogo(logoBytes)
+		}
+		content := landscapelook.Content{Label: topPlan.ribbonText, Logo: logo}
+		if cfg.Details {
+			content.Genre, content.Year = elements.Genre, elements.Year
+		}
+		if cfg.Ratings {
+			content.Score = float64(elements.score100())
+		}
+		landscapePlan = landscapelook.Plan(dst.Bounds(), content, *cfg.Canvas.LandscapeLook)
+		landscapePalette = landscapePlan.Sample(dst)
+		if shade := cfg.Canvas.LandscapeLook.Shade; shade == "black" || shade == "colored" {
+			addBuiltin("landscape-shade", "landscape-shade", false, func(target *image.RGBA) error {
+				landscapePlan.PaintShade(target, landscapePalette)
+				return nil
+			})
+		}
+	}
+
+	// 1. Vignette scrim (artwork-tinted or dark cinema scrim), or the
+	// design's exact shade bands.
+	if !landscape && (exact.TopShade != nil || exact.BottomShade != nil) {
+		hasRibbon := ribbonVisible && (topPlan.ribbonText != "" || topPlan.ribbonLogo != nil)
+		addOver("vignette", false, func(target, under *image.RGBA) error {
+			paintShadeBands(target, under, exact, art, hasRibbon)
+			return nil
+		})
+	} else if !landscape && (cfg.Vignette == VignetteTinted || cfg.Vignette == VignetteDark) {
 		base := color.NRGBA{R: 9, G: 13, B: 20, A: 255}
 		if cfg.Vignette == VignetteTinted {
 			base = tint
@@ -938,8 +1017,24 @@ func (s *Service) paintStudio(ctx context.Context, dst *image.RGBA, elements Pos
 	}
 
 	// 2. Clearlogo overlay (when textless mode is enabled and logo bytes exist)
-	if cfg.ArtworkMode == ArtworkModeTextless && len(logoBytes) > 0 {
+	if cfg.ArtworkMode == ArtworkModeTextless && (len(logoBytes) > 0 || titleLogo != nil) {
 		addBuiltin("logo", "logo", false, func(target *image.RGBA) error {
+			if landscape {
+				landscapePlan.PaintLogo(target)
+				return nil
+			}
+			if cfg.Layers != nil && cfg.Layers.Logo != nil {
+				if titleLogo != nil {
+					box := *cfg.Layers.Logo
+					if box.Shadow == "" {
+						box.Shadow = "soft"
+					}
+					paintLogoBoxImage(target, titleLogo, box)
+					return nil
+				}
+				paintLogoBox(target, logoBytes, *cfg.Layers.Logo)
+				return nil
+			}
 			paintClearlogo(target, logoBytes, cfg.LogoSize, logoBottomReserve, scale)
 			return nil
 		})
@@ -966,7 +1061,16 @@ func (s *Service) paintStudio(ctx context.Context, dst *image.RGBA, elements Pos
 		addBuiltin("network", "network", false, networkLayer(dst, elements.networkImage, cfg.Canvas, tint, customAccent, scale))
 	}
 	if topPlan.ribbonText != "" || topPlan.ribbonLogo != nil {
-		addBuiltin("ribbon", "ribbon", topPlan.ribbonSample, func(target *image.RGBA) error {
+		addOver("ribbon", topPlan.ribbonSample, func(target, under *image.RGBA) error {
+			switch {
+			case landscape && topPlan.ribbonLogo == nil:
+				return landscapePlan.PaintBadge(target, landscapePalette)
+			case topPlan.ribbonText == "":
+			case exact.Notch != nil && topPlan.ribbonShape == RibbonShapeNotch:
+				return s.paintNotch(target, under, exact, art, topPlan.ribbonText)
+			case exact.Sash != nil:
+				return s.paintSash(target, exact, art, topPlan.ribbonText)
+			}
 			return s.paintPlannedRibbon(target, topPlan, cfg, tint, posterAccent, customAccent, scale)
 		})
 	}
@@ -976,6 +1080,9 @@ func (s *Service) paintStudio(ctx context.Context, dst *image.RGBA, elements Pos
 	// 4. Quality & age marks layer
 	if !topPlan.qualityRect.Empty() {
 		addBuiltin("marks", "marks", topPlan.qualitySample, func(target *image.RGBA) error {
+			if exact.Marks != nil {
+				return s.paintMarks(target, exact, elements.QualityTokens)
+			}
 			return s.paintPlannedQuality(target, topPlan, cfg, tint, scoreColor, customAccent, scale)
 		})
 		layers[len(layers)-1].ageShieldFallback = shieldFallback && topPlan.showsAge
@@ -1009,7 +1116,16 @@ func (s *Service) paintStudio(ctx context.Context, dst *image.RGBA, elements Pos
 				elements.bottomAgeRun = ratingRun{icon: badge}
 			}
 		}
-		addBuiltin("ratings", "ratings", false, func(target *image.RGBA) error {
+		addOver("ratings", false, func(target, under *image.RGBA) error {
+			if landscape {
+				return landscapePlan.PaintDetails(target)
+			}
+			if exact.Info != nil && exact.Info.Kind == "bar" {
+				return s.paintBarLine(target, under, exact, art, elements.Genre, elements.Year, elements.score100())
+			}
+			if cfg.Layers != nil && cfg.Layers.Info != nil {
+				return s.paintInfoLine(target, cfg.Layers, elements.Genre, elements.Year, elements.score100())
+			}
 			if bottomStrip {
 				target = target.SubImage(image.Rect(0, 0, w, topPlan.ribbonRect.Min.Y)).(*image.RGBA)
 			}
@@ -1086,6 +1202,44 @@ func (s *Service) paintStudio(ctx context.Context, dst *image.RGBA, elements Pos
 	return paintStudioLayers(ctx, dst, cfg.Canvas, layers)
 }
 
+func (s *Service) paintTitleLogo(title string, layers *DesignLayers) (image.Image, error) {
+	const width, lineHeight = 600, 74
+	face, err := s.labelFace(layers, 56)
+	if err != nil {
+		return nil, err
+	}
+	defer face.Close()
+	lines := []string{title}
+	if font.MeasureString(face, title).Ceil() > width {
+		words := strings.Fields(title)
+		space := font.MeasureString(face, " ")
+		advances := make([]fixed.Int26_6, len(words))
+		var total fixed.Int26_6
+		for i, word := range words {
+			advances[i] = font.MeasureString(face, word) + space
+			total += advances[i]
+		}
+		best, balance := 0, total
+		var left fixed.Int26_6
+		for i, advance := range advances[:max(0, len(advances)-1)] {
+			left += advance
+			right := total - left
+			if d := max(left, right) - min(left, right); d < balance {
+				best, balance = i+1, d
+			}
+		}
+		if best > 0 {
+			lines = []string{strings.Join(words[:best], " "), strings.Join(words[best:], " ")}
+		}
+	}
+	sprite := image.NewRGBA(image.Rect(0, 0, width, len(lines)*lineHeight))
+	style := posterink.LineStyle{Face: face, Align: posterink.Center, Ink: color.NRGBA{255, 255, 255, 255}}
+	for i, line := range lines {
+		posterink.PaintInfoLabel(sprite, image.Rect(0, i*lineHeight, width, (i+1)*lineHeight), line, style)
+	}
+	return sprite, nil
+}
+
 // planRatingOverflow keeps long source lists readable in layouts with one
 // footer line. The last line shares the existing footer with title details.
 func (s *Service) planRatingOverflow(width int, elements *PosterElements, cfg Settings, scale float64) ([]ratingLine, error) {
@@ -1152,6 +1306,18 @@ func paintStudioVignette(dst *image.RGBA, base color.NRGBA) {
 		c := color.NRGBA{R: base.R, G: base.G, B: base.B, A: alpha}
 		draw.Draw(dst, image.Rect(0, offset, w, offset+1), image.NewUniform(c), image.Point{}, draw.Over)
 	}
+}
+
+func decodeLandscapeLogo(data []byte) image.Image {
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > 20_000_000 {
+		return nil
+	}
+	logo, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil
+	}
+	return logo
 }
 
 func paintClearlogo(dst *image.RGBA, logoBytes []byte, sizeMode string, bottomReserve int, scale float64) {

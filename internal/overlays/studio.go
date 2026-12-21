@@ -146,6 +146,7 @@ type StyleOverride struct {
 	AgeRatingFormat string        `json:"ageRatingFormat,omitempty"`
 	AgeStyle        string        `json:"ageStyle,omitempty"`
 	Canvas          *CanvasDesign `json:"canvas,omitempty"`
+	Layers          *DesignLayers `json:"layers,omitempty"`
 	HideDenominator *bool         `json:"hideDenominator,omitempty"`
 	HideDot         *bool         `json:"hideDot,omitempty"`
 
@@ -500,6 +501,9 @@ func ApplyOverride(base Settings, ov StyleOverride) Settings {
 	if ov.Canvas != nil {
 		out.Canvas = cloneCanvas(ov.Canvas)
 	}
+	if ov.Layers != nil {
+		out.Layers = cloneDesignLayers(ov.Layers)
+	}
 	if ov.HideDenominator != nil {
 		out.HideDenominator = *ov.HideDenominator
 	}
@@ -590,7 +594,7 @@ func ResolveSettings(base Settings, library, client string) Settings {
 func (v Settings) UsesStudioCompositor() bool {
 	if v.StatusFrame.active() || v.ArtworkMode != "" || v.Vignette != "" || v.RatingLayout != "" || v.RibbonShape != "" ||
 		v.networkRibbon() || v.RibbonTrigger != "" || v.RibbonText != "" || v.RibbonColor != "" ||
-		v.QualityStyle != "" || v.AgeStyle != "" || v.isNumericAgeRating() || v.Canvas != nil {
+		v.QualityStyle != "" || v.AgeStyle != "" || v.isNumericAgeRating() || v.Canvas != nil || v.Layers != nil {
 		return true
 	}
 	return false
@@ -717,6 +721,7 @@ func normalizeStudioSettings(v Settings) Settings {
 	v.QualityStyle = strings.ToLower(strings.TrimSpace(v.QualityStyle))
 	v.AgeRatingFormat, v.AgeStyle = normalizeAgeAppearance(v.AgeRatingFormat, v.AgeStyle)
 	v.Canvas = normalizeCanvas(v.Canvas)
+	v.Layers = normalizeDesignLayers(v.Layers)
 	if len(v.Rules) > 0 {
 		clean := make([]StyleRule, len(v.Rules))
 		for i, r := range v.Rules {
@@ -772,11 +777,15 @@ func normalizeStyleOverride(ov StyleOverride) StyleOverride {
 	ov.QualityStyle = strings.ToLower(strings.TrimSpace(ov.QualityStyle))
 	ov.AgeRatingFormat, ov.AgeStyle = normalizeAgeAppearance(ov.AgeRatingFormat, ov.AgeStyle)
 	ov.Canvas = normalizeCanvas(ov.Canvas)
+	ov.Layers = normalizeDesignLayers(ov.Layers)
 	return ov
 }
 
 func validateStudioSettings(v Settings) error {
 	if err := validateCanvas(v.Canvas); err != nil {
+		return err
+	}
+	if err := validateDesignLayers(v.Layers); err != nil {
 		return err
 	}
 	switch v.ArtworkMode {

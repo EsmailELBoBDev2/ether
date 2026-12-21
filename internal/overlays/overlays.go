@@ -25,7 +25,7 @@ import (
 	"image"
 	"image/color"
 	"image/draw"
-	_ "image/png"
+	"image/png"
 	"net/url"
 	"strings"
 	"sync"
@@ -46,6 +46,7 @@ func init() {
 }
 
 type Settings struct {
+	landscapeTarget   bool
 	CreditsLocal      bool          `json:"creditsLocal,omitempty"`
 	StatusFrame       *StatusFrame  `json:"statusFrame,omitempty"`
 	Enabled           bool          `json:"enabled"`
@@ -82,6 +83,7 @@ type Settings struct {
 	Landscape         bool          `json:"landscape,omitempty"`
 	AgeRating         *bool         `json:"ageRating,omitempty"`
 	Canvas            *CanvasDesign `json:"canvas,omitempty"`
+	Layers            *DesignLayers `json:"layers,omitempty"`
 	Rules             []StyleRule   `json:"rules,omitempty"`
 	CustomPresets     []Preset      `json:"customPresets,omitempty"`
 
@@ -592,7 +594,8 @@ func (s *Service) resolveArtwork(ctx context.Context, u *core.User, t *core.Titl
 	res.FallbackBackdrop = chosenBackdrop
 	res.BackdropPinned = v.PinnedBackdrop != ""
 
-	if cfg.ArtworkMode != ArtworkModeTextless || t.LogoPath == "" || t.Type == core.TypeEpisode {
+	if cfg.ArtworkMode != ArtworkModeTextless || t.Type == core.TypeEpisode ||
+		(t.LogoPath == "" && !cfg.wantsStudioTitle(t)) {
 		return res
 	}
 
@@ -921,11 +924,12 @@ func (s *Service) PosterSized(ctx context.Context, u *core.User, t *core.Title, 
 	var data, logoBytes []byte
 	var ct string
 	ownerKind := studioArtworkKind(t, false)
-	var ownerSelected bool
+	var ownerSelected, posterIsTextless bool
 	if source := s.orderedStudioPosterSource(t); source != nil {
 		var result artwork.PosterImage
 		result, logoBytes, err = s.orderedStudioPoster(sourceCtx, source, u, t, evalCfg, lang, sourceWidth, wantStudio)
 		data, ct, ownerSelected = result.Data, result.ContentType, result.Source == "owner"
+		posterIsTextless = result.Textless
 	} else {
 		logoHidden := preview == nil && cfg.Canvas != nil && cfg.Canvas.isHidden("logo")
 		extOverride := s.usesExternalPosterOverride(ctx, t)
@@ -939,7 +943,7 @@ func (s *Service) PosterSized(ctx context.Context, u *core.User, t *core.Title, 
 			}
 		}
 		path := art.Poster
-		posterIsTextless := art.PosterTextless && !extOverride && !logoHidden
+		posterIsTextless = art.PosterTextless && !extOverride && !logoHidden
 		if logoHidden {
 			path = art.FallbackPoster
 		}
@@ -951,7 +955,7 @@ func (s *Service) PosterSized(ctx context.Context, u *core.User, t *core.Title, 
 
 		if wantStudio && evalCfg.ArtworkMode == ArtworkModeTextless && posterIsTextless {
 			logoBytes = s.loadClearlogo(ctx, t)
-			if len(logoBytes) == 0 {
+			if len(logoBytes) == 0 && !evalCfg.wantsStudioTitle(t) {
 				path = art.FallbackPoster
 				posterIsTextless = false
 			}
@@ -963,10 +967,12 @@ func (s *Service) PosterSized(ctx context.Context, u *core.User, t *core.Title, 
 		ownerSelected = len(data) > 0
 		if ownerSelected {
 			logoBytes = nil
-		} else if posterIsTextless && len(logoBytes) > 0 {
+			posterIsTextless = false
+		} else if posterIsTextless && (len(logoBytes) > 0 || evalCfg.wantsStudioTitle(t)) {
 			data, ct, err = s.posterInput(sourceCtx, t, path, sourceWidth)
 			if err != nil && art.FallbackPoster != "" && art.FallbackPoster != path {
 				logoBytes = nil
+				posterIsTextless = false
 				path = art.FallbackPoster
 				if p, ok := s.o.Images.(posterSource); ok {
 					data, ct, err = p.GetPoster(sourceCtx, t, path, sourceWidth)
@@ -993,8 +999,13 @@ func (s *Service) PosterSized(ctx context.Context, u *core.User, t *core.Title, 
 		cfg = withoutTitleLayers(cfg)
 		logoBytes = nil
 	}
+	var titleFallback string
+	if wantStudio {
+		cfg, titleFallback = studioTitleTreatment(cfg, t, posterIsTextless, len(logoBytes) != 0)
+	}
 	plan := s.presentation(ctx, u, t, cfg, lang)
 	if wantStudio {
+		plan.Elements.titleFallback = titleFallback
 		plan.Elements.loadNetwork(ctx, s, t, cfg, preview != nil)
 		if preview == nil && !plan.Elements.hasVisualContent(cfg, len(logoBytes) > 0) && len(plan.Labels) == 0 {
 			return data, ct, nil
@@ -1053,11 +1064,15 @@ func (s *Service) compositeStudioSized(ctx context.Context, data []byte, element
 	if err := ctx.Err(); err != nil {
 		return nil, "", err
 	}
+	mime := "image/jpeg"
+	if settings.usesLandscapeLook() {
+		mime = "image/png"
+	}
 	if preview, _ := ctx.Value(canvasPreviewKey{}).(*canvasPreview); preview != nil || kitimages.NoStore(ctx) {
 		result, err := s.generated.render(ctx, func(ctx context.Context) ([]byte, error) {
 			return s.renderStudioPoster(ctx, data, elements, labels, logoBytes, settings, width)
 		})
-		return result, "image/jpeg", err
+		return result, mime, err
 	}
 	hash := sha256.New()
 	_, _ = hash.Write(data)
@@ -1065,7 +1080,10 @@ func (s *Service) compositeStudioSized(ctx context.Context, data []byte, element
 		logoSum := sha256.Sum256(logoBytes)
 		_, _ = hash.Write(logoSum[:])
 	}
-	parts := []any{elements, labels, len(logoBytes) > 0, pixelStyle(settings, len(labels) > 0), studioPixelStyle(settings), studioPosterRendererVersion, width}
+	parts := []any{elements, elements.titleFallback, labels, len(logoBytes) > 0, pixelStyle(settings, len(labels) > 0), studioPixelStyle(settings), studioPosterRendererVersion, width}
+	if settings.usesLandscapeLook() {
+		parts = append(parts, "landscape-look-v1")
+	}
 	if elements.networkImage != nil {
 		parts = append(parts, elements.networkDigest)
 	}
@@ -1083,7 +1101,7 @@ func (s *Service) compositeStudioSized(ctx context.Context, data []byte, element
 	result, err := s.generated.getVariant(ctx, s.generated.styledPosterKey(key), key, func(workCtx context.Context) ([]byte, error) {
 		return s.renderStudioPoster(workCtx, data, elements, labels, logoBytes, settings, width)
 	})
-	return result, "image/jpeg", err
+	return result, mime, err
 }
 
 // Only visual inputs belong in a generated-image key. Localization, taste and
@@ -1096,7 +1114,7 @@ func pixelStyle(v Settings, hasLabels bool) [5]string {
 }
 
 func studioPixelStyle(v Settings) []any {
-	return []any{
+	style := []any{
 		v.ArtworkMode,
 		v.LogoSize,
 		v.Vignette,
@@ -1119,6 +1137,12 @@ func studioPixelStyle(v Settings) []any {
 		fmt.Sprint(v.Landscape),
 		v.Canvas,
 	}
+	// Only designs with exact layers carry them, so other posters keep their
+	// cached versions.
+	if v.Layers != nil {
+		style = append(style, v.Layers, designLayersRendererVersion)
+	}
+	return style
 }
 
 func (s *Service) decodeAndScale(ctx context.Context, data []byte, width int) (*image.RGBA, error) {
@@ -1177,17 +1201,42 @@ func (s *Service) renderStudioPoster(ctx context.Context, data []byte, elements 
 		draw.Draw(dst, dst.Bounds(), image.NewUniform(color.RGBA{R: 24, G: 28, B: 36, A: 255}), image.Point{}, draw.Src)
 		logoBytes = nil
 	}
+	if settings.usesLandscapeLook() {
+		// Normalize the landscape treatment even when a provider only has a
+		// portrait poster. Preserve the decoded pixels inside the center crop.
+		b := dst.Bounds()
+		w, h := b.Dx(), b.Dy()
+		if goal := (w*9 + 8) / 16; h > goal+1 {
+			h = max(1, goal)
+		} else if goal := (h*16 + 4) / 9; w > goal+1 {
+			w = max(1, goal)
+		}
+		if w != b.Dx() || h != b.Dy() {
+			crop := image.NewRGBA(image.Rect(0, 0, w, h))
+			draw.Draw(crop, crop.Bounds(), dst, image.Pt((b.Dx()-w)/2, (b.Dy()-h)/2), draw.Src)
+			dst = crop
+		}
+	}
 	if e = s.paintStudio(ctx, dst, elements, labels, logoBytes, settings); e != nil {
 		return nil, e
 	}
 	if e = ctx.Err(); e != nil {
 		return nil, e
 	}
+	if settings.usesLandscapeLook() {
+		var output bytes.Buffer
+		err := png.Encode(&output, dst)
+		return output.Bytes(), err
+	}
 	return encodePosterJPEG(dst)
 }
 
 // LandscapeCard renders a 16:9 backdrop card (falling back to the title poster
 // when no backdrop is available) composited with the active studio overlay.
+func (v Settings) usesLandscapeLook() bool {
+	return v.landscapeTarget && v.Canvas != nil && v.Canvas.LandscapeLook != nil
+}
+
 func (s *Service) LandscapeCard(ctx context.Context, u *core.User, t *core.Title, lang string, width int) ([]byte, string, error) {
 	width = min(max(640, width), 4000)
 	if s.o.Images == nil {
@@ -1198,6 +1247,7 @@ func (s *Service) LandscapeCard(ctx context.Context, u *core.User, t *core.Title
 		return nil, "", err
 	}
 	preview, _ := ctx.Value(canvasPreviewKey{}).(*canvasPreview)
+	cfg.landscapeTarget = true
 	ctx = context.WithValue(ctx, previewSettingsKey{}, cfg)
 	evalCfg := cfg
 	if preview != nil && cfg.Canvas != nil {
@@ -1243,6 +1293,7 @@ func (s *Service) LandscapeCard(ctx context.Context, u *core.User, t *core.Title
 			var result artwork.PosterImage
 			result, logoBytes, err = s.orderedStudioPoster(ctx, source, u, t, evalCfg, lang, width, wantStudio)
 			data, ct = result.Data, result.ContentType
+			artworkIsTextless = result.Textless
 			if result.Source != "owner" {
 				ownerKind = ""
 			}
@@ -1256,7 +1307,7 @@ func (s *Service) LandscapeCard(ctx context.Context, u *core.User, t *core.Title
 
 	if len(data) == 0 && wantStudio && evalCfg.ArtworkMode == ArtworkModeTextless && artworkIsTextless {
 		logoBytes = s.loadClearlogo(ctx, t)
-		if len(logoBytes) == 0 && fallbackPath != "" {
+		if len(logoBytes) == 0 && fallbackPath != "" && !evalCfg.wantsStudioTitle(t) {
 			path = fallbackPath
 			artworkIsTextless = false
 		}
@@ -1266,12 +1317,14 @@ func (s *Service) LandscapeCard(ctx context.Context, u *core.User, t *core.Title
 		data, ct, err = s.metadataImage(ctx, t, path, width)
 	} else if ownerKind != "" {
 		logoBytes = nil
+		artworkIsTextless = false
 		if s.skipTitleLayers(ctx, t, ownerKind) {
 			cfg = withoutTitleLayers(cfg)
 		}
 	}
 	if err != nil && artworkIsTextless && fallbackPath != "" && fallbackPath != path {
 		logoBytes = nil
+		artworkIsTextless = false
 		path = fallbackPath
 		data, ct, err = s.metadataImage(ctx, t, path, width)
 	}
@@ -1284,8 +1337,13 @@ func (s *Service) LandscapeCard(ctx context.Context, u *core.User, t *core.Title
 	if preview == nil && !cfg.Enabled {
 		return data, ct, nil
 	}
+	var titleFallback string
+	if wantStudio {
+		cfg, titleFallback = studioTitleTreatment(cfg, t, artworkIsTextless, len(logoBytes) != 0)
+	}
 	plan := s.presentation(ctx, u, t, cfg, lang)
 	if wantStudio {
+		plan.Elements.titleFallback = titleFallback
 		plan.Elements.loadNetwork(ctx, s, t, cfg, preview != nil)
 		if preview == nil && !plan.Elements.hasVisualContent(cfg, len(logoBytes) > 0) && len(plan.Labels) == 0 {
 			return data, ct, nil

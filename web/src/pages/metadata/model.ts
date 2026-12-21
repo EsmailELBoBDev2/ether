@@ -1,4 +1,5 @@
 import { localized, t } from "../../i18n";
+import { normalizeDesignLayers, type DesignLayers } from "./designLayers";
 
 export type ArtworkMode = "" | "original" | "textless";
 export type LogoSize = "" | "small" | "medium" | "large";
@@ -46,7 +47,15 @@ export const DEFAULT_STATUS_FRAME: StatusFrame = {
 };
 
 export type BuiltinLayerId =
-  "vignette" | "logo" | "network" | "credits" | "ribbon" | "marks" | "age" | "ratings";
+  | "landscape-shade"
+  | "vignette"
+  | "logo"
+  | "network"
+  | "credits"
+  | "ribbon"
+  | "marks"
+  | "age"
+  | "ratings";
 export type CanvasElementKind = "text" | "shape";
 export type CanvasShapeKind = "rectangle" | "rounded" | "ellipse" | "frame" | "line";
 export type CanvasTextBackdrop = "" | "none" | "frosted" | "filled";
@@ -82,7 +91,22 @@ export type CanvasElement = {
   locked?: boolean;
 };
 
+export type LandscapeLook = {
+  shade?: "off" | "black" | "colored";
+  shadeReach?: number;
+  tintChroma?: number;
+  badgeAnchor?: "top-left" | "top-right" | "bottom-left" | "bottom-right";
+  badgeScale?: number;
+  badgeLabelScale?: number;
+  logoAnchor?: "left" | "center" | "right" | "top-left";
+  logoWidth?: number;
+  logoHeight?: number;
+  detailsAlign?: "" | "left" | "center" | "right";
+  detailsScale?: number;
+};
+
 export type CanvasDesign = {
+  landscapeLook?: LandscapeLook;
   creditsIcon?: "film" | "star" | "text";
   creditsBackdrop?: CanvasTextBackdrop;
   networkColor?: NetworkLogoColor;
@@ -160,6 +184,7 @@ export type StyleOverride = {
   hideDenominator?: boolean;
   hideDot?: boolean;
   canvas?: CanvasDesign;
+  layers?: DesignLayers;
 };
 
 export type StyleRule = {
@@ -233,6 +258,8 @@ export type Overlays = {
   ageRating: boolean;
   ageRatingFormat?: "badge" | "text" | "number" | "check";
   canvas?: CanvasDesign;
+  /** Exact geometry and typography for builtin layers; absent keeps the automatic look. */
+  layers?: DesignLayers;
   rules: StyleRule[];
   customPresets?: StudioPreset[];
 };
@@ -250,6 +277,7 @@ function normalizeCanvas(canvas: CanvasDesign | undefined): CanvasDesign | undef
     : undefined;
   const order = Array.isArray(canvas.order) ? [...canvas.order] : undefined;
   const out: CanvasDesign = {};
+  if (canvas.landscapeLook) out.landscapeLook = { ...canvas.landscapeLook };
   if (Object.keys(objects).length > 0 || canvas.objects) out.objects = objects;
   if (elements) out.elements = elements;
   if (order) out.order = order;
@@ -312,6 +340,7 @@ export const normalizeOverlays = (s: Partial<Overlays>): Overlays => {
     ageRatingFormat: age.ageRatingFormat,
     ageStyle: age.ageStyle ?? "",
     canvas: normalizeCanvas(s.canvas),
+    layers: normalizeDesignLayers(s.layers),
     rules: Array.isArray(s.rules)
       ? s.rules.map((r) => ({
           id: r.id || "",
@@ -326,6 +355,7 @@ export const normalizeOverlays = (s: Partial<Overlays>): Overlays => {
                   ? { ratingSources: [...r.override.ratingSources] }
                   : {}),
                 ...(r.override.canvas ? { canvas: normalizeCanvas(r.override.canvas) } : {}),
+                ...(r.override.layers ? { layers: normalizeDesignLayers(r.override.layers) } : {}),
               }
             : {},
         }))
@@ -339,6 +369,7 @@ export const normalizeOverlays = (s: Partial<Overlays>): Overlays => {
             ? {
                 ...normalizeAgeAppearance(p.override),
                 ...(p.override.canvas ? { canvas: normalizeCanvas(p.override.canvas) } : {}),
+                ...(p.override.layers ? { layers: normalizeDesignLayers(p.override.layers) } : {}),
               }
             : {},
         }))
@@ -346,6 +377,9 @@ export const normalizeOverlays = (s: Partial<Overlays>): Overlays => {
   };
   if (!normalized.canvas) {
     delete normalized.canvas;
+  }
+  if (!normalized.layers) {
+    delete normalized.layers;
   }
   if (!normalized.customPresets?.length) {
     delete normalized.customPresets;
@@ -373,7 +407,7 @@ export function formatCacheBytes(bytes: number): string {
 
 export function inferOverlaysEnabled(s: Overlays): boolean {
   const objects = s.canvas?.objects;
-  if (s.statusFrame?.enabled) return true;
+  if (s.statusFrame?.enabled || s.canvas?.landscapeLook) return true;
   const isHidden = (id: BuiltinLayerId) => Boolean(objects?.[id]?.hidden);
   if (objects?.credits && !isHidden("credits") && objects.credits.opacity !== 0) return true;
 
@@ -664,6 +698,7 @@ export function applyStyleOverride(base: Overlays, ov: StyleOverride | undefined
 
 function hasCustomCanvas(canvas: CanvasDesign | undefined): boolean {
   if (!canvas) return false;
+  if (canvas.landscapeLook) return true;
   if ((canvas.elements?.length ?? 0) > 0) return true;
   if ((canvas.order?.length ?? 0) > 0) return true;
   if (canvas.objects && Object.keys(canvas.objects).length > 0) return true;
@@ -707,6 +742,7 @@ export function snapshotAsStyleOverride(settings: Overlays): StyleOverride {
     hideDenominator: settings.hideDenominator,
     hideDot: settings.hideDot,
     ...(canvas ? { canvas } : {}),
+    ...(settings.layers ? { layers: structuredClone(settings.layers) } : {}),
   };
 }
 
@@ -735,6 +771,7 @@ export function applyPresetById(
     qualityStyle: "",
     ageStyle: "",
     canvas: found.override.canvas ? normalizeCanvas(found.override.canvas) : undefined,
+    layers: undefined,
   };
   const next = applyStyleOverride(cleared, found.override);
   next.enabled = inferOverlaysEnabled(next);
@@ -751,6 +788,8 @@ export function detectPresetId(
     if (Boolean(settings.statusFrame?.enabled) !== Boolean(p.override.statusFrame?.enabled))
       continue;
     if (customCanvas !== presetHasCanvas) continue;
+    if (JSON.stringify(settings.layers ?? null) !== JSON.stringify(p.override.layers ?? null))
+      continue;
     const matches = Object.entries(p.override).every(([k, v]) => {
       if (
         v === undefined ||
@@ -761,6 +800,7 @@ export function detectPresetId(
       if (k === "statusFrame") {
         return JSON.stringify(settings.statusFrame) === JSON.stringify(v);
       }
+      if (k === "layers") return true;
       if (k === "canvas") {
         return JSON.stringify(settings.canvas ?? null) === JSON.stringify(v ?? null);
       }

@@ -163,6 +163,7 @@ function stripGeometryForFetch(settings: Overlays): Overlays {
     });
 
     const out: CanvasDesign = {};
+    if (srcCanvas.landscapeLook) out.landscapeLook = srcCanvas.landscapeLook;
     if (Object.keys(objects).length > 0) out.objects = objects;
     if (elements.length > 0) out.elements = elements;
     if (srcCanvas.creditsIcon !== undefined) out.creditsIcon = srcCanvas.creditsIcon;
@@ -242,6 +243,7 @@ export function PosterEditorCanvas({
   const [canvas, setCanvas] = useState<CanvasPreviewResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<unknown>(null);
+  const [settledUrl, setSettledUrl] = useState<string>();
   const [retryTick, setRetryTick] = useState(0);
 
   const [hoverId, setHoverId] = useState<string | null>(null);
@@ -269,6 +271,7 @@ export function PosterEditorCanvas({
   const fetchUrl = useMemo(
     () =>
       canvasPreviewURL(fetchSettings, title.key, user, lang, nonce, {
+        aspect: fetchSettings.canvas?.landscapeLook ? "landscape" : undefined,
         library: scopeLibrary || undefined,
         client: scopeClient || undefined,
       }),
@@ -276,6 +279,7 @@ export function PosterEditorCanvas({
   );
 
   const debouncedUrl = useDebouncedValue(fetchUrl, 180);
+  const previewPending = loading || fetchUrl !== settledUrl;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -285,15 +289,22 @@ export function PosterEditorCanvas({
       .then((res) => {
         if (controller.signal.aborted) return;
         setCanvas(res);
+        setSettledUrl(debouncedUrl);
         setLoading(false);
       })
       .catch((err: unknown) => {
         if (controller.signal.aborted) return;
         setError(err);
+        setSettledUrl(debouncedUrl);
         setLoading(false);
       });
     return () => controller.abort();
   }, [debouncedUrl, retryTick]);
+
+  const retryPreview = () => {
+    setLoading(true);
+    setRetryTick((n) => n + 1);
+  };
 
   // Clear inline text edit if selection leaves or element disappears.
   useEffect(() => {
@@ -907,6 +918,18 @@ export function PosterEditorCanvas({
         }
       }}
     >
+      {canvas && previewPending ? (
+        <div
+          role="status"
+          className="pointer-events-none absolute top-3 right-3 z-10 rounded-md border border-border bg-surface px-2.5 py-1.5 text-xs text-fg shadow-sm"
+        >
+          {t("Loading poster…")}
+        </div>
+      ) : canvas && error ? (
+        <div className="absolute top-3 right-3 z-10 max-w-xs">
+          <ErrorPanel error={error} onRetry={retryPreview} />
+        </div>
+      ) : null}
       <StudioViewport
         aspectRatio={canvasW / canvasH}
         fit
@@ -915,14 +938,14 @@ export function PosterEditorCanvas({
         className="app-scroll relative flex h-full min-h-0 flex-1 overflow-auto p-4"
         onFitWidth={setFitWidth}
       >
-        {!canvas && loading ? (
+        {!canvas && previewPending ? (
           <div className="flex flex-col items-center justify-center gap-2 text-fg-muted">
             <Spinner size={24} label={t("Loading poster preview")} />
             <span className="text-xs">{t("Loading poster…")}</span>
           </div>
         ) : !canvas && error ? (
           <div className="max-w-sm">
-            <ErrorPanel error={error} onRetry={() => setRetryTick((n) => n + 1)} />
+            <ErrorPanel error={error} onRetry={retryPreview} />
           </div>
         ) : canvas ? (
           <div
@@ -930,6 +953,7 @@ export function PosterEditorCanvas({
             tabIndex={0}
             role="application"
             aria-label={t("Poster editor canvas")}
+            aria-busy={previewPending}
             className="relative shrink-0 touch-none select-none rounded-lg bg-black shadow-2xl ring-1 ring-white/10 outline-none focus-visible:ring-2 focus-visible:ring-primary"
             style={{ width: stageWidth, height: stageHeight }}
             onPointerDown={handleStagePointerDown}

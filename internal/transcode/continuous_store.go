@@ -239,6 +239,15 @@ func (s *continuousStore) has(name string) (time.Time, bool) {
 }
 
 // retained reports whether a segment can be opened from the live tier or disk.
+// size is a newly received file's length, or 0 once memory no longer holds it.
+func (s *continuousStore) size(name string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if f := s.files[name]; f != nil {
+		return len(f.data)
+	}
+	return 0
+}
 func (s *continuousStore) retained(name string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()

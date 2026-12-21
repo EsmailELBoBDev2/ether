@@ -99,6 +99,41 @@ func librarySoftwareCost(heights ...int) float64 {
 	return cost
 }
 
+// Why a channel's picture is what it is, as the owner reads it beside the
+// height and bitrate. Nothing here claims a speed that was not measured.
+const (
+	pictureNoGraphics     = "This computer is using its processor for channel encoding."
+	pictureNoVideoEncoder = "This computer's graphics card can't encode this video, so its processor does."
+	pictureStartedBusy    = "This computer was busy when the channel started."
+	pictureOtherChannels  = "Other channels are already using this computer's processor."
+)
+
+// pictureReason is the sentence for a limit. height is the best ready copy's
+// for ChannelPictureSource, and the picture to return to for ChannelPictureBusy.
+func pictureReason(limit core.ChannelPictureLimit, height int) string {
+	switch limit {
+	case core.ChannelPictureUnlimited:
+		return "This computer passed the 4K channel test."
+	case core.ChannelPictureProcessor:
+		return "This computer's processor didn't pass the 4K channel test."
+	case core.ChannelPictureGraphics:
+		return "This computer's graphics card didn't pass the 4K channel test."
+	case core.ChannelPictureUntested:
+		return "4K requires a channel playback test on this computer."
+	case core.ChannelPictureMemory:
+		return "There isn't enough free memory for 4K."
+	case core.ChannelPictureSource:
+		return fmt.Sprintf("The best ready copy of this programme is %dp.", height)
+	case core.ChannelPictureViewer:
+		return "Every device watching asked for a smaller picture."
+	case core.ChannelPictureBusy:
+		return fmt.Sprintf("This computer is busy. The picture goes back to %dp when it can keep up.", height)
+	case core.ChannelPictureNextStart:
+		return "A device that can show 4K joined later. The channel can use 4K the next time it starts."
+	}
+	return ""
+}
+
 // libraryLoad is the modelled software cost of every running output: library
 // channels by the renditions they encode, others by their working picture.
 func (r *broadcastRegistry) libraryLoad() float64 {
@@ -129,11 +164,10 @@ func (r *broadcastRegistry) libraryLoad() float64 {
 // newLibraryPicture chooses the picture of a channel that is about to start.
 func (s *Service) newLibraryPicture(upgrades bool) libraryPicture {
 	if s.steadyHardware() {
-		p := libraryPicture{height: 1080, kbps: baselineHardwareKbps, limit: core.ChannelPictureUntested,
-			reason: "1080p: this computer hasn't been tested for 4K yet."}
+		p := libraryPicture{height: 1080, kbps: baselineHardwareKbps, limit: core.ChannelPictureUntested, reason: pictureReason(core.ChannelPictureUntested, 0)}
 		hw := s.transcoder().HWAccel()
 		if !slices.Contains(hw.Encoders, "h264_"+hw.Name) {
-			p.limit, p.reason = core.ChannelPictureEncoder, "1080p: this computer's graphics chip can't encode this video, so its processor does."
+			p.limit, p.reason = core.ChannelPictureProcessor, pictureNoVideoEncoder
 			return p
 		}
 		if upgrades {
@@ -141,8 +175,7 @@ func (s *Service) newLibraryPicture(upgrades bool) libraryPicture {
 		}
 		return p
 	}
-	p := libraryPicture{height: 720, kbps: baselineSoftwareKbps, limit: core.ChannelPictureEncoder,
-		reason: "720p: this computer's processor may not keep up with 1080p."}
+	p := libraryPicture{height: 720, kbps: baselineSoftwareKbps, limit: core.ChannelPictureProcessor, reason: pictureNoGraphics}
 	capacity, ok := s.transcoder().(interface {
 		ContinuousBudget() (cores float64, hardware bool)
 		ContinuousBudgetKnown() bool
@@ -151,7 +184,7 @@ func (s *Service) newLibraryPicture(upgrades bool) libraryPicture {
 		return p
 	}
 	if s.broadcasts.steadyStrained() {
-		p.limit, p.reason = core.ChannelPictureBusy, "720p: this computer was busy when the channel started."
+		p.reason = pictureStartedBusy
 		return p
 	}
 	budget, _ := capacity.ContinuousBudget()
@@ -160,11 +193,11 @@ func (s *Service) newLibraryPicture(upgrades bool) libraryPicture {
 	// Leave room for one more channel: a running picture is not taken back.
 	case load+librarySoftwareCost(1080)+librarySoftwareCost(720) <= budget:
 		p.height, p.kbps, p.upgraded = 1080, steadyBitrateFloor(1080), true
-		p.limit, p.reason = core.ChannelPictureUntested, "1080p: this computer hasn't been tested for 4K yet."
+		p.limit, p.reason = core.ChannelPictureUntested, pictureReason(core.ChannelPictureUntested, 0)
 	case load+librarySoftwareCost(720) <= budget:
 		p.kbps, p.upgraded = steadyBitrateFloor(720), true
 		if load > 0 && librarySoftwareCost(1080)+librarySoftwareCost(720) <= budget {
-			p.limit, p.reason = core.ChannelPictureBusy, "720p: other channels are already using this computer's processor."
+			p.reason = pictureOtherChannels
 		}
 	}
 	return p
@@ -187,17 +220,23 @@ func (s *Service) ChannelPicture(channelID string) (core.ChannelPicture, bool) {
 	if b == nil || b.providerBacked || b.picture.height <= 0 {
 		return core.ChannelPicture{}, false
 	}
-	height := 0
+	var top *broadcastRendition
 	b.mu.Lock()
 	for _, r := range b.renditions {
-		if r.viewers > 0 {
-			height = max(height, min(r.height, b.format.Height))
+		if r.viewers > 0 && (top == nil || r.height > top.height || r.height == top.height && r.kbps > top.kbps) {
+			top = r
 		}
 	}
 	b.mu.Unlock()
-	if height == 0 || height == b.picture.height {
+	if top == nil {
 		return core.ChannelPicture{Height: b.picture.height, Limit: b.picture.limit, Reason: b.picture.reason}, true
 	}
-	return core.ChannelPicture{Height: height, Limit: core.ChannelPictureViewer,
-		Reason: fmt.Sprintf("%dp: the devices watching this channel asked for a smaller picture.", height)}, true
+	height, kbps := min(top.height, b.format.Height), 0
+	if published, ok := top.encoder.Segments().(interface{ PublishedKbps() int }); ok {
+		kbps = published.PublishedKbps()
+	}
+	if height == b.picture.height {
+		return core.ChannelPicture{Height: height, BitrateKbps: kbps, Limit: b.picture.limit, Reason: b.picture.reason}, true
+	}
+	return core.ChannelPicture{Height: height, BitrateKbps: kbps, Limit: core.ChannelPictureViewer, Reason: pictureReason(core.ChannelPictureViewer, 0)}, true
 }

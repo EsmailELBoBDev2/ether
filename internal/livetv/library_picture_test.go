@@ -80,16 +80,16 @@ func TestNewLibraryPicture(t *testing.T) {
 		height, kbps int
 		limit        core.ChannelPictureLimit
 	}{
-		{"upgrades off, processor", software, 64, true, false, 0, 720, 3000, core.ChannelPictureEncoder},
+		{"upgrades off, processor", software, 64, true, false, 0, 720, 3000, core.ChannelPictureProcessor},
 		{"upgrades off, hardware", nvenc, 64, true, false, 0, 1080, 6000, core.ChannelPictureUntested},
-		{"2 processors", software, 2, true, true, 0, 720, 3000, core.ChannelPictureEncoder},
-		{"4 processors", software, 4, true, true, 0, 720, 5000, core.ChannelPictureEncoder},
+		{"2 processors", software, 2, true, true, 0, 720, 3000, core.ChannelPictureProcessor},
+		{"4 processors", software, 4, true, true, 0, 720, 5000, core.ChannelPictureProcessor},
 		{"8 processors", software, 8, true, true, 0, 1080, 8000, core.ChannelPictureUntested},
-		{"8 processors, second channel", software, 8, true, true, 1, 720, 5000, core.ChannelPictureBusy},
+		{"8 processors, second channel", software, 8, true, true, 1, 720, 5000, core.ChannelPictureProcessor},
 		{"16 processors, second channel", software, 16, true, true, 1, 1080, 8000, core.ChannelPictureUntested},
-		{"incomplete processor limit", software, 64, false, true, 0, 720, 3000, core.ChannelPictureEncoder},
+		{"incomplete processor limit", software, 64, false, true, 0, 720, 3000, core.ChannelPictureProcessor},
 		{"hardware", nvenc, 4, true, true, 0, 1080, 8000, core.ChannelPictureUntested},
-		{"hardware without an H.264 encoder", decodeOnly, 64, true, true, 0, 1080, 6000, core.ChannelPictureEncoder},
+		{"hardware without an H.264 encoder", decodeOnly, 64, true, true, 0, 1080, 6000, core.ChannelPictureProcessor},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := testService(t, Options{Transcoder: &pictureTranscoder{hw: tc.hw, cores: tc.cores, known: tc.known}})
@@ -119,18 +119,45 @@ func TestUpgradedPictureKeepsTheBaselineSourceLimit(t *testing.T) {
 func TestChannelPictureReportsWhatIsSent(t *testing.T) {
 	s := testService(t, Options{})
 	b := &broadcast{ctx: context.Background(), format: transcode.RawFormat{Width: 1920, Height: 1080},
-		picture:    libraryPicture{height: 1080, kbps: 6000, limit: core.ChannelPictureUntested, reason: "full"},
-		renditions: map[string]*broadcastRendition{"full": {height: 1080}, "small": {height: 480, viewers: 1}}}
+		picture: libraryPicture{height: 1080, kbps: 6000, limit: core.ChannelPictureUntested, reason: "full"},
+		renditions: map[string]*broadcastRendition{
+			"full": {height: 1080, encoder: publishedEncoder{kbps: 5800}}, "small": {height: 480, viewers: 1, encoder: publishedEncoder{kbps: 1400}}}}
 	s.broadcasts.outputs = map[broadcastKey]*broadcast{{channelID: "c"}: b}
 	defer func() { s.broadcasts.outputs = nil }()
-	if got, ok := s.ChannelPicture("c"); !ok || got.Height != 480 || got.Limit != core.ChannelPictureViewer {
+	if got, ok := s.ChannelPicture("c"); !ok || got.Height != 480 || got.BitrateKbps != 1400 || got.Limit != core.ChannelPictureViewer {
 		t.Fatalf("limited viewer: %+v %v", got, ok)
 	}
 	b.renditions["full"].viewers = 1
-	if got, ok := s.ChannelPicture("c"); !ok || got.Height != 1080 || got.Reason != "full" {
+	if got, ok := s.ChannelPicture("c"); !ok || got.Height != 1080 || got.BitrateKbps != 5800 || got.Reason != "full" {
 		t.Fatalf("full viewer: %+v %v", got, ok)
 	}
 	if _, ok := s.ChannelPicture("other"); ok {
 		t.Fatal("reported a channel that is not running")
+	}
+}
+
+type publishedEncoder struct {
+	transcode.ContinuousEncoder
+	kbps int
+}
+
+func (e publishedEncoder) Segments() transcode.SegmentIndex { return publishedIndex{kbps: e.kbps} }
+
+type publishedIndex struct {
+	transcode.SegmentIndex
+	kbps int
+}
+
+func (i publishedIndex) PublishedKbps() int { return i.kbps }
+
+func TestEveryPictureLimitHasAReason(t *testing.T) {
+	for _, limit := range []core.ChannelPictureLimit{
+		core.ChannelPictureUnlimited, core.ChannelPictureProcessor, core.ChannelPictureGraphics,
+		core.ChannelPictureUntested, core.ChannelPictureMemory, core.ChannelPictureSource,
+		core.ChannelPictureViewer, core.ChannelPictureBusy, core.ChannelPictureNextStart,
+	} {
+		if pictureReason(limit, 1080) == "" {
+			t.Errorf("limit %q has no reason", limit)
+		}
 	}
 }

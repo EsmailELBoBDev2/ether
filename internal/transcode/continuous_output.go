@@ -98,6 +98,7 @@ func (r *continuousTSReader) Close() error {
 }
 
 type continuousSegmentIndex struct {
+	published                []publishedSegment // the newest publishedWindow of media
 	kicks                    chan struct{}
 	lastReceived             time.Time
 	lag                      time.Duration // publication lag of the newest segment
@@ -121,6 +122,44 @@ type continuousSegmentIndex struct {
 }
 
 var _ SegmentIndex = (*continuousSegmentIndex)(nil)
+
+// publishedWindow is how much finished media PublishedKbps averages over.
+const publishedWindow = 30 * time.Second
+
+type publishedSegment struct {
+	bytes    int
+	duration time.Duration
+}
+
+func (s *continuousSegmentIndex) notePublishedLocked(bytes int, duration time.Duration) {
+	if bytes <= 0 || duration <= 0 {
+		return
+	}
+	s.published = append(s.published, publishedSegment{bytes, duration})
+	total := time.Duration(0)
+	for i := len(s.published) - 1; i >= 0; i-- {
+		if total += s.published[i].duration; total >= publishedWindow {
+			s.published = append(s.published[:0], s.published[i:]...)
+			return
+		}
+	}
+}
+
+// PublishedKbps is the bitrate of recently finished MPEG-TS media, sound and
+// container included, or 0 before two segments are finished.
+func (s *continuousSegmentIndex) PublishedKbps() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.published) < 2 {
+		return 0
+	}
+	bytes, duration := 0, time.Duration(0)
+	for _, segment := range s.published {
+		bytes += segment.bytes
+		duration += segment.duration
+	}
+	return int(float64(bytes) * 8 / duration.Seconds() / 1000)
+}
 
 func newContinuousSegmentIndex(e *continuousEncoder) *continuousSegmentIndex {
 	f := e.req.Source
@@ -242,6 +281,7 @@ func (s *continuousSegmentIndex) refresh() {
 		segment.PolicyTags = s.policyTags[s.next]
 		delete(s.policyTags, s.next)
 		s.segments = append(s.segments, segment)
+		s.notePublishedLocked(s.enc.store.size(s.ts(s.next)), segment.Duration)
 		s.next++
 		s.evictLocked()
 		close(s.changed)

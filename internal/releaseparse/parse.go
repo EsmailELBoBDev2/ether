@@ -68,7 +68,7 @@ var containers = map[string]bool{
 // (multiAudioAfter) and subtitle-only tags such as VOSTFR live in
 // subtitleTags. Regional variants are named by language.go's constants.
 var languages = []struct{ token, name string }{
-	{"FRENCH", "french"}, {"TRUEFRENCH", "french"}, {"VFF", "french"}, {"VFQ", "french"}, {"VF2", "french"},
+	{"FRENCH", "french"}, {"TRUEFRENCH", "french"}, {"VFF", LanguageFrenchFrance}, {"VFQ", LanguageFrenchCanada}, {"VF2", "french"},
 	{"GERMAN", "german"}, {"SPANISH", "spanish"}, {"ESPANOL", "spanish"}, {"ESPAÑOL", "spanish"}, {"CASTELLANO", LanguageSpanishSpain}, {"CASTILIAN", LanguageSpanishSpain}, {"LATINO", LanguageSpanishLatino}, {"LATAM", LanguageSpanishLatino}, {"ITALIAN", "italian"},
 	{"DUTCH", "dutch"}, {"PORTUGUESE", "portuguese"}, {"RUSSIAN", "russian"}, {"RUS", "russian"}, {"UKRAINIAN", "ukrainian"}, {"UKR", "ukrainian"}, {"POLISH", "polish"},
 	{"KOREAN", "korean"}, {"JAPANESE", "japanese"}, {"CHINESE", "chinese"}, {"MANDARIN", "chinese"},

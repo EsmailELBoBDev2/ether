@@ -17,7 +17,7 @@ func (s *Server) readGlobalContinueHub(ctx context.Context, pr *Request, sec Sec
 			Title: "Continue Watching", TitleMessage: rowtext.Label("Continue Watching"),
 			Style: "hero", Promoted: true,
 		},
-		key: "/hubs/continueWatching/items", included: true, noPromoted: true, membershipChecked: true,
+		key: "/hubs/continueWatching/items", included: true, noPromoted: true, membershipChecked: true, progress: true,
 	}
 	if ids != nil && len(ids) == 0 {
 		return hs
@@ -44,6 +44,7 @@ func (s *Server) readGlobalContinueHub(ctx context.Context, pr *Request, sec Sec
 	// through wire rendering, and the collection's own limit applies to
 	// items that can be shown.
 	ctx = s.withSeriesRows(ctx, pr.User, items)
+	ctx = prepareProgressVisibility(ctx, frontend.Visibility{Policy: vis.Policy}, pr.User, items)
 	hs.Items = s.openableTitlesWith(ctx, vis, pr.User, items, false)
 	if edits, ok := s.recommender().(frontend.HomeCollectionSource); ok && len(hs.Items) > 0 {
 		presentedMovies := make(map[frontend.RatingKey]bool)

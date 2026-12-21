@@ -64,6 +64,7 @@ type hubSpec struct {
 	// plain keeps episodes in list form (the Home hero row); other rows
 	// carry episodes in full, as PMS does.
 	plain                  bool
+	progress               bool
 	state                  map[frontend.RatingKey]frontend.WatchStatus
 	uncacheablePluginShelf bool
 	renderSec              *Section
@@ -368,7 +369,7 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 	isWatchlist := frontend.IsWatchlistHub(h.ID)
 	var page []frontend.Title
 	opts := renderOpts{media: true, state: hs.state, inSection: related, guids: related, detailEpisodes: !hs.plain, vis: &vis,
-		section: renderSec, searchIdentity: hc.searchIdentity, membershipChecked: hs.membershipChecked, availabilityInSQL: hs.listingTotal != nil}
+		section: renderSec, searchIdentity: hc.searchIdentity, membershipChecked: hs.membershipChecked, availabilityInSQL: hs.listingTotal != nil, progress: hs.progress}
 	generation := ""
 	var canonicalTotal *int
 	snapshotSpec := hs
@@ -509,6 +510,9 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 				return hubAdmission{}
 			}
 			ctx = s.withSeriesRows(ctx, pr.User, page)
+			if hs.progress {
+				ctx = prepareProgressVisibility(ctx, frontend.Visibility{Policy: vis.Policy}, pr.User, page)
+			}
 			ctx, candidates, finish := s.prepareOpenableTitles(ctx, vis, pr.User, page)
 			return hubAdmission{ctx: ctx, vis: vis, titles: candidates, apply: func(available []frontend.Title) []frontend.Title {
 				opts.listRender = opts.listRender || len(page) > 1
@@ -1106,7 +1110,7 @@ func (s *Server) continueHub(ctx context.Context, pr *Request, v cwVariant, sec 
 	if count > 0 && len(items) > count {
 		items = items[:count]
 	}
-	hs := hubSpec{Hub: frontend.Hub{Title: "Continue Watching", TitleMessage: rowtext.Label("Continue Watching"), Style: "hero", Promoted: true}, state: state}
+	hs := hubSpec{Hub: frontend.Hub{Title: "Continue Watching", TitleMessage: rowtext.Label("Continue Watching"), Style: "hero", Promoted: true}, state: state, progress: true}
 	switch v {
 	case cwHome:
 		hs.ID, hs.Context, hs.key, hs.plain = "home.continue", "hub.home.continue", "/hubs/home/continueWatching", true
@@ -1774,7 +1778,7 @@ func (s *Server) handleContinueWatchingItems(w http.ResponseWriter, r *http.Requ
 		}
 	}
 	mc := hubContainer()
-	opts := renderOpts{media: true, state: hs.state, detailEpisodes: !hs.plain, membershipChecked: hs.membershipChecked}
+	opts := renderOpts{media: true, state: hs.state, detailEpisodes: !hs.plain, membershipChecked: hs.membershipChecked, progress: hs.progress}
 	if isKindSection(sec) && isVideoSection(sec) {
 		vis := s.sectionVisibility(ctx, sec)
 		opts.vis, opts.section = &vis, &sec
@@ -1820,6 +1824,9 @@ func (s *Server) hubPageTitles(ctx context.Context, pr *Request, items []fronten
 		vis = *opts.vis
 	}
 	ctx = s.withSeriesRows(ctx, pr.User, items)
+	if opts.progress {
+		ctx = prepareProgressVisibility(ctx, frontend.Visibility{Policy: vis.Policy}, pr.User, items)
+	}
 	return s.openableTitlesWith(ctx, vis, pr.User, items, opts.availabilityInSQL || shelfContainsAll(ctx, items))
 }
 

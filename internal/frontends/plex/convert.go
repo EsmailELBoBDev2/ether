@@ -31,6 +31,7 @@ type renderOpts struct {
 	slotPage          *slotMediaPage
 	listRender        bool // multi-item render: never trigger plugin /resolve per row
 	media             bool // Media/Part for playable items
+	progress          bool // Continue Watching and On Deck media checks
 	// inSection: the container already carries the section attributes
 	// (section listings, children), so items omit librarySection*.
 	inSection bool
@@ -2462,6 +2463,11 @@ func (s *Server) renderTitles(ctx context.Context, pr *Request, ts []frontend.Ti
 		vis = *o.vis
 	}
 	ctx = s.withSeriesRows(ctx, pr.User, ts)
+	if o.progress && o.media && pr.User != nil && s.playback() != nil {
+		// Membership can have been checked on another context. Keep the
+		// evidence for the page's own inherited resume-media checks.
+		ctx = prepareProgressVisibility(ctx, frontend.Visibility{Policy: s.policy()}, pr.User, ts)
+	}
 	// Admission and every row's Playable check (resumed tracks) start with
 	// local-library admission: read it for the page's movies at once. A
 	// section's Visibility has no local reader of its own, but Playable

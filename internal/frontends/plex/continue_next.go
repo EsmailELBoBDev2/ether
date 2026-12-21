@@ -2,6 +2,7 @@ package plex
 
 import (
 	"context"
+	"slices"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
@@ -17,6 +18,29 @@ func indexedContinue(ctx context.Context) bool {
 
 func (s *Server) continueExperience(pr *Request) frontend.Continue {
 	return s.continueExperienceForSection(pr, Section{})
+}
+
+// prepareProgressVisibility includes the actual show rows used by inherited
+// policy checks. A show's label facts can differ from those on its episode.
+func prepareProgressVisibility(ctx context.Context, vis frontend.Visibility, viewer *frontend.User, titles []frontend.Title) context.Context {
+	parents, _ := ctx.Value(seriesRowsKey{}).(map[frontend.RatingKey]frontend.Title)
+	var candidates []frontend.Title
+	seen := make(map[frontend.RatingKey]bool)
+	for _, title := range titles {
+		parent := parents[title.ShowKey]
+		if parent.Key == 0 || seen[parent.Key] {
+			continue
+		}
+		seen[parent.Key] = true
+		if candidates == nil {
+			candidates = slices.Clone(titles)
+		}
+		candidates = append(candidates, parent)
+	}
+	if candidates == nil {
+		candidates = titles
+	}
+	return vis.PrepareTitles(ctx, viewer, candidates)
 }
 
 func (s *Server) continueExperienceForSection(pr *Request, scope Section) frontend.Continue {
@@ -79,7 +103,9 @@ func (s *Server) continueExperienceForSection(pr *Request, scope Section) fronte
 		},
 		Listed: func(ctx context.Context, titles []frontend.Title) []frontend.Title {
 			return vis.Listed(frontend.WithCatalogViewer(ctx, pr.User), titles)
-		}, PrepareVisibility: vis.PrepareTitles,
+		}, PrepareVisibility: func(ctx context.Context, viewer *frontend.User, titles []frontend.Title) context.Context {
+			return prepareProgressVisibility(ctx, vis, viewer, titles)
+		},
 		Unrestricted: func(u *frontend.Viewer) bool { return !s.viewerRestricted(u) },
 		NextEpisode: func(ctx context.Context, k frontend.RatingKey) (*frontend.Title, error) {
 			if local, ok := s.catalog().(frontend.ContinueEpisodesCatalog); ok {
@@ -115,7 +141,9 @@ func (s *Server) continueExperienceForSection(pr *Request, scope Section) fronte
 		opts.Listed = func(ctx context.Context, titles []frontend.Title) []frontend.Title {
 			return vis.Listed(frontend.WithCatalogViewer(ctx, pr.User), titles)
 		}
-		opts.PrepareVisibility = vis.PrepareTitles
+		opts.PrepareVisibility = func(ctx context.Context, viewer *frontend.User, titles []frontend.Title) context.Context {
+			return prepareProgressVisibility(ctx, vis, viewer, titles)
+		}
 		opts.Visible = func(ctx context.Context, u *frontend.User, t *frontend.Title) bool {
 			return s.visibleTitleWith(ctx, vis, u, t)
 		}

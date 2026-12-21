@@ -275,6 +275,13 @@ func sweepClientFixtureSteps(request sweepRequest, vars map[string]string) []Ste
 			return []Step{firstPaint, discover}
 		}
 	case "vela":
+		if strings.Contains(path, "{velaEntry}") {
+			// Move and remove run on separate restored workers. Discover
+			// the second entry on the worker that will edit the playlist.
+			delete(vars, "velaPlaylist")
+			delete(vars, "velaEntry")
+			return sweepNamedFixtureSteps(request.client, "scratch playlist create", "scratch playlist add entry", "scratch playlist detail")
+		}
 		if request.key.Method != http.MethodPost {
 			break
 		}
@@ -293,6 +300,13 @@ func sweepClientFixtureSteps(request sweepRequest, vars map[string]string) []Ste
 			return []Step{sweepVelaScratchSignIn()}
 		}
 	case "jellyfin", "emby":
+		if strings.Contains(path, "{matrixPlaylistEntry}") {
+			// The first saved playlist can be empty. Stock two entries so
+			// moving the first to position one changes the order.
+			delete(vars, "matrixPlaylist")
+			delete(vars, "matrixPlaylistEntry")
+			return sweepNamedFixtureSteps(request.client, "fixture POST create playlist", "fixture POST add playlist item", "fixture GET playlist items")
+		}
 		for _, method := range []string{http.MethodPost, http.MethodDelete} {
 			variable := "matrixMB" + method
 			if strings.Contains(path, "{"+variable+"}") {

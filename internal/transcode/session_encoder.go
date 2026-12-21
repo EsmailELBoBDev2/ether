@@ -1632,8 +1632,8 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 	// Run age excludes source preparation, admission and the process start call.
 	r.started = time.Now()
 	launchTime := r.started.Sub(launchStarted)
-	if spec.Protocol == core.ProtocolDASH && len(spec.InputScopeHeaders) != 0 {
-		r.startupInput, _ = inputLease.(interface{ EncoderInputWaitingForData() bool })
+	if len(spec.InputScopeHeaders) != 0 {
+		r.inputWait, _ = inputLease.(interface{ EncoderInputWaitingForData() bool })
 	}
 	r.hardwareInit = hardwareInitCheckFor(args)
 	r.hardwareInit.device = r.hardwareInit.device || spec.usesHardwarePipeline() && !r.rtx

@@ -714,7 +714,7 @@ func (c *Catalog) renderPostingRanks(ctx context.Context, arms []storedPostingAr
 		if store.DialectOf(c.db) == store.Postgres {
 			return c.renderPostgresPostingRanks(arms, visible, visibleArgs, prefix, count, picker)
 		}
-		return c.renderRankedPostingRanks(arms, visible, visibleArgs, prefix, count)
+		return c.renderRankedPostingRanks(arms, visible, visibleArgs, prefix, count, picker)
 	}
 	return c.renderImpactPostingRanks(arms, visible, visibleArgs, prefix, count)
 }
@@ -758,8 +758,9 @@ func storedPostingTiers(gram string) []int {
 //     titles' ranks, which no franchise posting holds in order.
 //
 // One bounded probe picks the branch, so the statement shape never depends
-// on the data.
-func (c *Catalog) renderRankedPostingRanks(arms []storedPostingArm, visible string, visibleArgs []any, prefix int, count bool) storedLexemeRankSource {
+// on the data. The picker walks exact grams directly and shares the probe's
+// rows with the complete branch for ranges.
+func (c *Catalog) renderRankedPostingRanks(arms []storedPostingArm, visible string, visibleArgs []any, prefix int, count, picker bool) storedLexemeRankSource {
 	var chunks []string
 	var args []any
 	ordered := c.orderedJoin()
@@ -841,27 +842,50 @@ func (c *Catalog) renderRankedPostingRanks(arms []storedPostingArm, visible stri
 			args = append(args, gramBind...)
 			args = append(args, tailArgs...)
 			args = append(args, prefix)
-			chunks = append(chunks, "SELECT * FROM ("+columns+" FROM catalog_search_postings p"+join+
-				" WHERE "+gramPred+" AND "+tailSQL+group+" ORDER BY score DESC,key LIMIT ?) AS posting_franchise")
+			members := columns + " FROM catalog_search_postings p" + join + " WHERE " + gramPred + " AND " + tailSQL
+			if picker {
+				// Seek the matching collections and their admitted members before
+				// sorting. Members have their own rank, so a collection walk cannot
+				// supply the order or stop at a posting limit.
+				members = "SELECT * FROM (" + members + " LIMIT -1 OFFSET 0) AS franchise_members"
+			}
+			chunks = append(chunks, "SELECT * FROM ("+members+group+" ORDER BY score DESC,key LIMIT ?) AS posting_franchise")
 			continue
 		}
 		probePred, probeBind := arm.gramWhere("c")
 		read := max(storedPostingCompleteRead, prefix)
 		probe := "(SELECT COUNT(*) FROM (SELECT 1 FROM catalog_search_postings c WHERE " + probePred + " LIMIT ?) AS posting_probe)"
-
-		complete := columns + " FROM (SELECT c.gram,c.key FROM catalog_search_postings c WHERE " + probePred +
-			" LIMIT ?) AS posting_hits" + ordered + "catalog_search_postings p ON p.gram=posting_hits.gram AND p.key=posting_hits.key" +
-			join + " WHERE " + tailSQL + group + " ORDER BY score DESC,key LIMIT ?"
-		args = append(args, probeBind...)
-		args = append(args, read)
-		args = append(args, tailArgs...)
-		args = append(args, prefix)
-		args = append(args, probeBind...)
-		args = append(args, read+1, read)
-		chunks = append(chunks, "SELECT * FROM ("+complete+") AS posting_complete WHERE "+probe+"<=?")
+		var pickerRange, pickerComplete string
+		if picker && arm.gramEnd != "" {
+			// Keep the existing cutoff and reuse the rows of a short range.
+			// A zero LIMIT prevents the inactive branch from opening its reads.
+			pickerRange = "WITH picker_postings AS MATERIALIZED (SELECT c.key,c.tier,c.impact,c.kind,c.year " +
+				"FROM catalog_search_postings c WHERE " + probePred + " LIMIT ?), " +
+				"picker_cutoff AS MATERIALIZED (SELECT COUNT(*)>? AS long FROM picker_postings) "
+			pickerComplete = "SELECT * FROM (" + columns + " FROM picker_postings p" + join + " WHERE " + tailSQL + group +
+				" ORDER BY score DESC,key LIMIT CASE WHEN (SELECT long FROM picker_cutoff) THEN 0 ELSE ? END) AS posting_complete"
+			args = append(args, probeBind...)
+			args = append(args, read+1, read)
+			args = append(args, tailArgs...)
+			args = append(args, prefix)
+		} else if !picker {
+			complete := columns + " FROM (SELECT c.gram,c.key FROM catalog_search_postings c WHERE " + probePred +
+				" LIMIT ?) AS posting_hits" + ordered + "catalog_search_postings p ON p.gram=posting_hits.gram AND p.key=posting_hits.key" +
+				join + " WHERE " + tailSQL + group + " ORDER BY score DESC,key LIMIT ?"
+			args = append(args, probeBind...)
+			args = append(args, read)
+			args = append(args, tailArgs...)
+			args = append(args, prefix)
+			args = append(args, probeBind...)
+			args = append(args, read+1, read)
+			chunks = append(chunks, "SELECT * FROM ("+complete+") AS posting_complete WHERE "+probe+"<=?")
+		}
 
 		driver := storedPostingDriver(arm)
 		if driver == "" {
+			if pickerRange != "" {
+				chunks = append(chunks, "SELECT * FROM ("+pickerRange+pickerComplete+") AS posting_arm")
+			}
 			continue
 		}
 		rangeWhere := ""
@@ -871,18 +895,36 @@ func (c *Catalog) renderRankedPostingRanks(arms []storedPostingArm, visible stri
 			rangeWhere = " AND EXISTS (SELECT 1 FROM catalog_search_postings x WHERE x.key=p.key AND " + rangePred + " LIMIT 1 OFFSET 0)"
 			rangeArgs = rangeBind
 		}
+		tierLimit := "?"
+		if pickerRange != "" {
+			tierLimit = "CASE WHEN (SELECT long FROM picker_cutoff) THEN ? ELSE 0 END"
+		}
 		var tiers []string
 		for i, tier := range storedPostingTiers(driver) {
 			tiers = append(tiers, "SELECT * FROM ("+columns+" FROM catalog_search_postings p"+join+
 				" WHERE p.gram=? AND p.tier=?"+rangeWhere+" AND "+tailSQL+
-				" ORDER BY p.impact DESC,p.key LIMIT ?) AS tier_walk_"+strconv.Itoa(i))
+				" ORDER BY p.impact DESC,p.key LIMIT "+tierLimit+") AS tier_walk_"+strconv.Itoa(i))
 			args = append(args, driver, tier)
 			args = append(args, rangeArgs...)
 			args = append(args, tailArgs...)
 			args = append(args, prefix)
 		}
-		walk := "SELECT key,name_rank,score FROM (" + strings.Join(tiers, " UNION ALL ") + ") AS posting_tiers ORDER BY score DESC,key LIMIT ?"
-		args = append(args, prefix)
+		// For an exact gram there is one posting per key. Each tier's
+		// (impact DESC,key) prefix yields the same winners as a complete
+		// read, because the score base is constant within that tier.
+		walk := tiers[0]
+		if !picker || len(tiers) > 1 {
+			walk = "SELECT key,name_rank,score FROM (" + strings.Join(tiers, " UNION ALL ") + ") AS posting_tiers ORDER BY score DESC,key LIMIT ?"
+			args = append(args, prefix)
+		}
+		if pickerRange != "" {
+			chunks = append(chunks, "SELECT * FROM ("+pickerRange+pickerComplete+" UNION ALL SELECT * FROM ("+walk+") AS posting_walk) AS posting_arm")
+			continue
+		}
+		if picker {
+			chunks = append(chunks, "SELECT * FROM ("+walk+") AS posting_walk")
+			continue
+		}
 		args = append(args, probeBind...)
 		args = append(args, read+1, read)
 		chunks = append(chunks, "SELECT * FROM ("+walk+") AS posting_walk WHERE "+probe+">?")

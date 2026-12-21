@@ -22,13 +22,29 @@ import (
 const hardwareCacheVersion = 1
 const hardwareProbeVersion = 1
 
+type hardwareInputKeys struct {
+	full, compatible string
+}
+
 // HardwareCapabilityKey is the verified identity of the currently usable
 // host, driver and FFmpeg build. An empty key means it is still being checked
 // or could not be verified. This is not a throughput verdict.
 func (m *Manager) HardwareCapabilityKey() string {
 	if m != nil {
-		if key := m.hardwareKey.Load(); key != nil {
-			return *key
+		if keys := m.hardwareKeys.Load(); keys != nil {
+			return keys.full
+		}
+	}
+	return ""
+}
+
+// HardwareCompatibilityKey identifies the verified hardware, tools and settings
+// without the Ether release. A saved measurement needs this identity as well as
+// its own pipeline and resource checks.
+func (m *Manager) HardwareCompatibilityKey() string {
+	if m != nil {
+		if keys := m.hardwareKeys.Load(); keys != nil {
+			return keys.compatible
 		}
 	}
 	return ""
@@ -43,6 +59,7 @@ func (m *Manager) HardwareRetestEpoch() uint64 {
 }
 
 type hardwareCacheResult struct {
+	Compatibility             string
 	FFmpeg, FFprobe, DoviTool string
 	Version, Family, Reason   string
 	Unavailable, Invalidated  bool
@@ -143,24 +160,25 @@ func (c *decodeProbeCache) restoreHardwareCache(s cachedHardwareDevice) {
 	}
 }
 
-func (m *Manager) restoreHardware(path *hardwareState, cfg config.Transcode, f finder) (*hardwareState, string) {
+func (m *Manager) restoreHardware(path *hardwareState, cfg config.Transcode, f finder) (*hardwareState, hardwareInputKeys) {
 	if m.opts.hardwareCachePath == "" {
-		return path, ""
+		return nil, hardwareInputKeys{}
 	}
 	key, record, err := ReadCapabilityCache[hardwareCacheResult](m.opts.hardwareCachePath, hardwareCacheVersion)
-	if err != nil || record.FFmpeg != path.ffmpeg || record.FFprobe != path.ffprobe || record.DoviTool != path.doviTool ||
+	if err != nil || record.Invalidated || record.FFmpeg != path.ffmpeg || record.FFprobe != path.ffprobe || record.DoviTool != path.doviTool ||
 		record.Version == "" || len(record.Devices) == 0 || len(record.Devices) > 64 {
-		return path, ""
+		return nil, hardwareInputKeys{}
 	}
 	var states []*hardwareState
 	for _, device := range record.Devices {
 		hw := device.Hardware
 		if hw.Name == "" || device.Features.GOOS != f.goos || len(device.Features.Encoders) == 0 || len(device.Decode) > maxDecodeVerdicts ||
+			hw.Name != AccelNone && (normalizeHWAccelMode(cfg.HWAccel) == AccelNone || cfg.VideoEncodeBlocked() || !m.opts.detectHW) ||
 			hw.Name == AccelVAAPI && device.Features.DRM == nil {
 			for _, st := range states {
 				st.close()
 			}
-			return path, ""
+			return nil, hardwareInputKeys{}
 		}
 		hw.VAAPIDeinterlace, hw.VAAPIMain10Scale = device.VAAPIDeinterlace, device.VAAPIMain10Scale
 		detector := hwDetector{runner: m.runner, ffmpeg: path.ffmpeg, goos: f.goos, log: m.log}
@@ -175,18 +193,15 @@ func (m *Manager) restoreHardware(path *hardwareState, cfg config.Transcode, f f
 	st.reason, st.configuredEncoderFamily = record.Reason, record.Family
 	st.videoEncoderUnavailable = record.Unavailable && !cfg.VideoEncodeBlocked()
 	st.alternatives = states[1:]
-	if record.Invalidated {
-		key = ""
-	}
-	return st, key
+	return st, hardwareInputKeys{full: key, compatible: record.Compatibility}
 }
 
-func (m *Manager) writeHardwareCache(st *hardwareState, key string) bool {
-	if m.opts.hardwareCachePath == "" || key == "" || st == nil || st.pending || st.detectErr != "" {
+func (m *Manager) writeHardwareCache(st *hardwareState, keys hardwareInputKeys) bool {
+	if m.opts.hardwareCachePath == "" || keys.full == "" || st == nil || st.pending || st.detectErr != "" {
 		return false
 	}
 	record := hardwareCacheResult{FFmpeg: st.ffmpeg, FFprobe: st.ffprobe, DoviTool: st.doviTool, Version: st.version,
-		Reason: st.reason, Family: st.configuredEncoderFamily, Unavailable: st.videoEncoderUnavailable}
+		Reason: st.reason, Family: st.configuredEncoderFamily, Unavailable: st.videoEncoderUnavailable, Compatibility: keys.compatible}
 	for _, device := range st.devices() {
 		hw := device.hw
 		entry := cachedHardwareDevice{Hardware: hw, VAAPIDeinterlace: hw.VAAPIDeinterlace, VAAPIMain10Scale: hw.VAAPIMain10Scale,
@@ -196,7 +211,7 @@ func (m *Manager) writeHardwareCache(st *hardwareState, key string) bool {
 		}
 		record.Devices = append(record.Devices, entry)
 	}
-	if err := WriteCapabilityCache(m.opts.hardwareCachePath, hardwareCacheVersion, key, record); err != nil {
+	if err := WriteCapabilityCache(m.opts.hardwareCachePath, hardwareCacheVersion, keys.full, record); err != nil {
 		m.log.Warn("could not save graphics capability result", "err", err)
 		return false
 	}
@@ -217,9 +232,10 @@ func (m *Manager) invalidateHardwareCache(key string) {
 
 // hardwareInputIdentity invokes no process. Tool contents distinguish builds
 // with the same version string, and driver/device information comes from the OS.
-func (m *Manager) hardwareInputIdentity(ctx context.Context, cfg config.Transcode, st *hardwareState) (string, error) {
+func (m *Manager) hardwareInputIdentity(ctx context.Context, cfg config.Transcode, st *hardwareState) (hardwareInputKeys, error) {
+	var keys hardwareInputKeys
 	if m.opts.hardwareCachePath == "" {
-		return "", nil
+		return keys, nil
 	}
 	identity := hardwareHostIdentity
 	if m.opts.hardwareIdentity != nil {
@@ -227,21 +243,21 @@ func (m *Manager) hardwareInputIdentity(ctx context.Context, cfg config.Transcod
 	}
 	host, err := identity()
 	if err != nil {
-		return "", err
+		return keys, err
 	}
-	facts := append([]any{hardwareProbeVersion, decodeProbeVersion, m.opts.capabilityVersion, m.opts.capabilityNode, runtime.GOOS, runtime.GOARCH,
+	facts := append([]any{m.opts.capabilityNode, runtime.GOOS, runtime.GOARCH,
 		normalizeHWAccelMode(cfg.HWAccel), strings.TrimSpace(cfg.VAAPIDevice), cfg.VideoEncodeBlocked(), m.opts.detectHW,
 		strings.TrimSpace(cfg.FFmpegPath), strings.TrimSpace(cfg.FFprobePath), cfg.TempDir}, host)
 	for _, tool := range []string{st.ffmpeg, st.ffprobe, st.doviTool} {
 		if err := ctx.Err(); err != nil {
-			return "", err
+			return keys, err
 		}
 		if tool == "" {
 			continue
 		}
 		build := capabilityBinaryHash(tool)
 		if build == "" {
-			return "", fmt.Errorf("could not fingerprint %s", filepath.Base(tool))
+			return keys, fmt.Errorf("could not fingerprint %s", filepath.Base(tool))
 		}
 		facts = append(facts, tool, build)
 	}
@@ -251,15 +267,13 @@ func (m *Manager) hardwareInputIdentity(ctx context.Context, cfg config.Transcod
 	}
 	libraries, err := hardwareLibraryIdentity(st.ffmpeg)
 	if err != nil {
-		return "", err
+		return keys, err
 	}
 	facts = append(facts, libraries)
-	data, err := json.Marshal(facts)
-	if err != nil {
-		return "", err
-	}
-	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:]), nil
+	compatible, _ := json.Marshal(facts)
+	versioned, _ := json.Marshal(append([]any{hardwareProbeVersion, decodeProbeVersion, m.opts.capabilityVersion}, facts...))
+	a, b := sha256.Sum256(compatible), sha256.Sum256(versioned)
+	return hardwareInputKeys{full: hex.EncodeToString(b[:]), compatible: hex.EncodeToString(a[:])}, nil
 }
 
 // Changes to dynamic FFmpeg libraries and userspace graphics drivers can

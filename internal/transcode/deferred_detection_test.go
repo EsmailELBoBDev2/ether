@@ -21,12 +21,18 @@ func newDeferredManager(t *testing.T, fr *fakeRunner) *Manager {
 
 func newDeferredManagerIn(t *testing.T, fr *fakeRunner, dir string, opts ...Option) *Manager {
 	t.Helper()
+	return newDeferredManagerConfigured(t, fr, dir, config.Transcode{}, opts...)
+}
+
+func newDeferredManagerConfigured(t *testing.T, fr *fakeRunner, dir string, cfg config.Transcode, opts ...Option) *Manager {
+	t.Helper()
 	for _, name := range []string{"ffmpeg", "ffprobe"} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	m, err := New(config.Transcode{TempDir: filepath.Join(dir, "tmp")}, testLogger(t),
+	cfg.TempDir = filepath.Join(dir, "tmp")
+	m, err := New(cfg, testLogger(t),
 		append([]Option{WithRunner(fr), withFinder(finder{goos: "darwin", exeDir: dir, isExec: isExecutable}), WithDeferredDetection()}, opts...)...)
 	if err != nil {
 		t.Fatalf("New: %v", err)

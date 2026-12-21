@@ -84,6 +84,11 @@ func (c *vaapiSpeedCache) loadStored(ctx context.Context, cache *decodeProbeCach
 		if c.runs[key] == nil {
 			c.runs[key] = &vaapiSpeedEntry{done: done, result: result}
 			c.m.hardwareSpeedRevision.Add(1)
+			if c.m.opts.hardwareCachePath != "" {
+				if higher, ok := higherToneSpeedKey(key, result); ok && c.runs[higher] == nil {
+					c.observeLocked(higher)
+				}
+			}
 		}
 		c.mu.Unlock()
 	}

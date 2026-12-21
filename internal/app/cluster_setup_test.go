@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,9 +16,12 @@ import (
 	"path/filepath"
 	"runtime/pprof"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/backup"
 	"github.com/braedonsaunders/ether/internal/clusterconfig"
 	"github.com/braedonsaunders/ether/internal/config"
 )
@@ -197,7 +201,7 @@ func TestSetupBackupFailureIsLoggedAndRetrySurvivesDisconnect(t *testing.T) {
 
 	w := apply(t.Context())
 	if w.Code != http.StatusInternalServerError ||
-		!strings.Contains(w.Body.String(), "Could not create the automatic backup.") ||
+		!strings.Contains(w.Body.String(), "Ether cannot write to the backup folder.") ||
 		strings.Contains(w.Body.String(), "mkdir") {
 		t.Fatalf("backup failure response: %d %s", w.Code, w.Body)
 	}
@@ -215,14 +219,70 @@ func TestSetupBackupFailureIsLoggedAndRetrySurvivesDisconnect(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	fullDiskRequest, disconnectOnFullDisk := context.WithCancel(t.Context())
+	defer disconnectOnFullDisk()
+	a.backups.SetOnAirMedia(backup.OnAirMedia{List: func(context.Context, *sql.DB) ([]string, error) {
+		disconnectOnFullDisk()
+		return nil, &os.PathError{Op: "write", Path: "fixture-backup-volume", Err: syscall.ENOSPC}
+	}})
+	w = apply(fullDiskRequest)
+	if w.Code != http.StatusInternalServerError ||
+		!strings.Contains(w.Body.String(), "There is not enough free space for the automatic backup.") ||
+		a.nodeDraining() || s.request != nil || len(s.stop) != 0 {
+		t.Fatalf("full disk must release playback and explain the failure: %d %s", w.Code, w.Body)
+	}
+	if !strings.Contains(logs.String(), "fixture-backup-volume") {
+		t.Fatal("underlying full-disk error was not logged")
+	}
+	failed := httptest.NewRecorder()
+	a.clusterSetupHandler().ServeHTTP(failed, httptest.NewRequest(http.MethodGet, "/setup", nil))
+	if !strings.Contains(failed.Body.String(), `"state":"failed"`) ||
+		!strings.Contains(failed.Body.String(), "There is not enough free space for the automatic backup.") {
+		t.Fatalf("setup status lost the full-disk reason after disconnect: %s", failed.Body)
+	}
+
 	ctx, disconnect := context.WithCancel(t.Context())
 	defer disconnect()
-	s.check = func(context.Context, clusterconfig.SetupRequest) error {
-		// The preflight succeeded just as the browser disconnected.
-		disconnect()
-		return nil
+	copying, finish, response := make(chan struct{}), make(chan struct{}), make(chan *httptest.ResponseRecorder, 1)
+	release := sync.OnceFunc(func() { close(finish) })
+	complete := false
+	defer func() {
+		release()
+		if !complete {
+			<-response
+		}
+	}()
+	a.backups.SetOnAirMedia(backup.OnAirMedia{List: func(backupCtx context.Context, _ *sql.DB) ([]string, error) {
+		close(copying)
+		<-finish
+		if _, limited := backupCtx.Deadline(); limited {
+			return nil, errors.New("database-change backup unexpectedly has a deadline")
+		}
+		return nil, backupCtx.Err()
+	}})
+	go func() { response <- apply(ctx) }()
+	select {
+	case <-copying:
+	case w := <-response:
+		complete = true
+		t.Fatalf("setup finished before the slow part of the backup: %d %s", w.Code, w.Body)
+	case <-time.After(10 * time.Second):
+		t.Fatal("automatic backup never reached the slow copy")
 	}
-	w = apply(ctx)
+
+	disconnect()
+	if _, err := a.backups.CreateForDatabaseChange(t.Context()); !errors.Is(err, backup.ErrInProgress) {
+		t.Fatalf("backup running should be reported immediately: %v", err)
+	}
+	status := httptest.NewRecorder()
+	a.clusterSetupHandler().ServeHTTP(status, httptest.NewRequest(http.MethodGet, "/setup", nil))
+	if !strings.Contains(status.Body.String(), `"state":"backing_up"`) || !a.nodeDraining() || len(s.stop) != 0 {
+		t.Fatalf("setup should show progress and wait for the backup: %s", status.Body)
+	}
+
+	release()
+	w = <-response
+	complete = true
 	if w.Code != http.StatusAccepted {
 		t.Fatalf("apply after disconnect: %d %s", w.Code, w.Body)
 	}

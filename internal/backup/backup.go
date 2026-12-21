@@ -59,6 +59,8 @@ CREATE INDEX backup_files_created ON backup_files(created);`)
 	store.Register("backup", 5, `ALTER TABLE backup_files ADD COLUMN ether_version TEXT NOT NULL DEFAULT '';`)
 }
 
+var ErrInProgress = errors.New("another backup is running")
+
 const maxBundleMetadata int64 = 16 << 20
 
 // LogicalDumpFile is the PostgreSQL bundle's database entry. Left in a data
@@ -71,6 +73,8 @@ type Service struct {
 	version         string
 	retain          int
 	mu              sync.Mutex
+	trackRecent     bool
+	recent          *recentDatabaseBackup
 	requestMu       sync.Mutex
 	requests        int
 	requestsDone    chan struct{}
@@ -448,17 +452,27 @@ func (s *Service) BeginShutdown() <-chan struct{} {
 
 // Create takes a snapshot with everything, On Air media included.
 func (s *Service) Create(ctx context.Context) (Snapshot, error) {
+	return s.create(ctx, false)
+}
+
+// CreateForDatabaseChange takes a complete backup or reports that another
+// backup already owns the writer instead of waiting while playback is drained.
+func (s *Service) CreateForDatabaseChange(ctx context.Context) (Snapshot, error) {
+	return s.create(ctx, true)
+}
+
+func (s *Service) beginRequestedBackup() (func(), error) {
 	s.requestMu.Lock()
 	if s.stopping {
 		s.requestMu.Unlock()
-		return Snapshot{}, errBackupStopping
+		return nil, errBackupStopping
 	}
 	if s.requests == 0 {
 		s.requestsDone = make(chan struct{})
 	}
 	s.requests++
 	s.requestMu.Unlock()
-	defer func() {
+	return func() {
 		s.requestMu.Lock()
 		defer s.requestMu.Unlock()
 		s.requests--
@@ -466,9 +480,20 @@ func (s *Service) Create(ctx context.Context) (Snapshot, error) {
 			close(s.requestsDone)
 			s.requestsDone = nil
 		}
-	}()
+	}, nil
+}
+
+func (s *Service) create(ctx context.Context, forChange bool) (Snapshot, error) {
+	done, err := s.beginRequestedBackup()
+	if err != nil {
+		return Snapshot{}, err
+	}
+	defer done()
 	started := time.Now()
-	snap, dest, encrypted, err := s.createDetailed(ctx, true)
+	snap, dest, encrypted, reused, err := s.createDetailed(ctx, forChange)
+	if reused {
+		return snap, nil
+	}
 	durMS := max(time.Since(started).Milliseconds(), int64(0))
 	if err != nil {
 		s.emitEvent(BackupEvent{
@@ -491,14 +516,29 @@ func (s *Service) Create(ctx context.Context) (Snapshot, error) {
 	return snap, nil
 }
 
-func (s *Service) createDetailed(ctx context.Context, withMedia bool) (Snapshot, string, bool, error) {
-	s.mu.Lock()
+func (s *Service) createDetailed(ctx context.Context, forChange bool) (Snapshot, string, bool, bool, error) {
+	if forChange {
+		if !s.mu.TryLock() {
+			return Snapshot{}, "", false, false, ErrInProgress
+		}
+	} else {
+		s.mu.Lock()
+	}
 	defer s.mu.Unlock()
+	if forChange {
+		if snap, ok := s.reusableDatabaseBackup(ctx); ok {
+			return snap, "", false, true, nil
+		}
+	}
 	settings, err := s.Settings(ctx)
 	if err != nil {
-		return Snapshot{}, "", false, err
+		return Snapshot{}, "", false, false, err
 	}
-	return s.createDetailedLocked(ctx, withMedia, settings)
+	if forChange {
+		settings.SkipVault = false
+	}
+	snap, dir, encrypted, err := s.createDetailedLocked(ctx, true, settings)
+	return snap, dir, encrypted, false, err
 }
 
 func (s *Service) createDetailedLocked(ctx context.Context, withMedia bool, settings Settings) (Snapshot, string, bool, error) {
@@ -521,6 +561,14 @@ func (s *Service) createDetailedLocked(ctx context.Context, withMedia bool, sett
 
 func (s *Service) createLocked(ctx context.Context, withMedia bool, settings Settings, dir string, shared bool, node *Node) (Snapshot, error) {
 	var out Snapshot
+	observation := s.observeDatabaseBackup(ctx, withMedia && !settings.SkipVault, node == nil)
+	if observation != nil {
+		defer func() {
+			if observation != nil {
+				_ = observation.conn.Close()
+			}
+		}()
+	}
 	if e := os.MkdirAll(dir, 0700); e != nil {
 		return out, e
 	}
@@ -779,7 +827,13 @@ func (s *Service) createLocked(ctx context.Context, withMedia bool, settings Set
 			return out, e
 		}
 	}
-	res, e := s.db.ExecContext(ctx, `UPDATE backup_settings SET last_run=? WHERE id=1`, manifest.Created.Unix())
+	noteTime := s.db.ExecContext
+	if observation != nil {
+		// Updating this bookkeeping field on the observer connection
+		// avoids invalidating the snapshot for its own last-run update.
+		noteTime = observation.conn.ExecContext
+	}
+	res, e := noteTime(ctx, `UPDATE backup_settings SET last_run=? WHERE id=1`, manifest.Created.Unix())
 	if e = checkSettingsUpdate(res, e); e != nil {
 		return out, e
 	}
@@ -790,6 +844,10 @@ func (s *Service) createLocked(ctx context.Context, withMedia bool, settings Set
 			return out, e
 		}
 		out.Node, out.NodeID, out.Shared = node.Name, node.ID, shared
+	}
+	if observation != nil {
+		s.rememberDatabaseBackup(observation, out, target, manifest)
+		observation = nil
 	}
 	return out, nil
 }

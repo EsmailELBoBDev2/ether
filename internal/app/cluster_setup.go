@@ -463,6 +463,10 @@ func (a *App) clusterSetupHandler() http.Handler {
 				reply(w, 200, map[string]any{"ok": true})
 				return
 			}
+			if a.nodeDraining() {
+				fail(w, 409, extend.T("Resume playback on this server before changing databases.").Source)
+				return
+			}
 			// Block admissions before checking active sessions or taking the snapshot.
 			(&clusterUpdates{a: a}).SetDraining(true)
 			defer func() {
@@ -474,16 +478,24 @@ func (a *App) clusterSetupHandler() http.Handler {
 				fail(w, 409, "Stop active streams on this server before changing its cluster membership.")
 				return
 			}
-			// The supported snapshot includes settings, the credential key and local data.
+			s.mu.Lock()
+			s.state, s.message, s.params = "backing_up", extend.T("Creating a backup of this server…").Source, nil
+			s.mu.Unlock()
+			failSetup := func(message string) {
+				s.mu.Lock()
+				s.state, s.message, s.params = "failed", message, nil
+				s.mu.Unlock()
+				fail(w, 500, message)
+			}
 			if err := a.createDatabaseChangeBackup(r.Context()); err != nil {
 				a.log.Warn("cluster setup: automatic backup failed", "err", err)
-				fail(w, 500, "Could not create the automatic backup. Check the backup directory and try again.")
+				failSetup(databaseChangeBackupMessage(err))
 				return
 			}
-			// Keep a secret-free record of acceptance before acknowledging the
-			// request, so a process restart cannot silently lose the attempt.
+			// A process restart cannot silently lose the accepted attempt.
 			if err := atomicfile.Write(filepath.Join(a.opts.DataDir, clusterSetupFile), []byte(clusterSetupPending), 0600); err != nil {
-				fail(w, 500, extend.T("Ether could not save the setup request. Check that its data folder is writable and has free space.").Source)
+				a.log.Warn("cluster setup: could not save the setup request", "err", err)
+				failSetup(extend.T("Ether could not save the setup request. Check that its data folder is writable and has free space.").Source)
 				return
 			}
 			s.mu.Lock()

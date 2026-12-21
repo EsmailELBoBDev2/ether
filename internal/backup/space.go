@@ -1,11 +1,35 @@
 package backup
 
 import (
+	"errors"
 	"fmt"
 	"io"
+	"runtime"
+	"syscall"
 
 	"github.com/braedonsaunders/ether/internal/datafs"
+	"modernc.org/sqlite/lib"
 )
+
+type insufficientSpaceError struct {
+	operation string
+	mib       float64
+}
+
+func (e *insufficientSpaceError) Error() string {
+	return fmt.Sprintf("not enough free disk space to %s: it needs about %.0f MiB more. Free up space and try again", e.operation, e.mib)
+}
+
+// IsInsufficientSpace covers the preflight and writes that fill the disk
+// after the preflight, including SQLite's own copy.
+func IsInsufficientSpace(err error) bool {
+	var space *insufficientSpaceError
+	var sqliteErr interface{ Code() int }
+	const windowsDiskFull, windowsHandleDiskFull = syscall.Errno(112), syscall.Errno(39)
+	return errors.As(err, &space) || errors.Is(err, syscall.ENOSPC) ||
+		(runtime.GOOS == "windows" && (errors.Is(err, windowsDiskFull) || errors.Is(err, windowsHandleDiskFull))) ||
+		(errors.As(err, &sqliteErr) && sqliteErr.Code()&0xff == sqlite3.SQLITE_FULL)
+}
 
 const stageSpaceInterval = 4 << 20
 
@@ -33,7 +57,7 @@ func (s *stageSpace) check(need int64) error {
 	available := max(0, free) - stageFloor(total)
 	if available < need {
 		mib := float64(need-available) / (1 << 20)
-		return fmt.Errorf("not enough free disk space to %s: it needs about %.0f MiB more. Free up space and try again", s.operation, max(1, mib))
+		return &insufficientSpaceError{operation: s.operation, mib: max(1, mib)}
 	}
 	s.allowance = min(available, stageSpaceInterval)
 	return nil

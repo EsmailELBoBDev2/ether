@@ -482,6 +482,7 @@ export function ClusterOverview() {
           status={s}
           available={setup.data?.available ?? false}
           canPromote={setup.data?.canPromote ?? false}
+          backingUp={setup.data?.state === "backing_up"}
           onAdd={setAddingNode}
           message={setup.data?.state === "failed" ? setup.data.message : undefined}
           messageParams={setup.data?.params}
@@ -1279,6 +1280,7 @@ function Standalone({
   status,
   available,
   canPromote,
+  backingUp,
   onAdd,
   message,
   messageParams,
@@ -1287,6 +1289,7 @@ function Standalone({
   status: ClusterStatus;
   available: boolean;
   canPromote: boolean;
+  backingUp: boolean;
   onAdd: (active: boolean) => void;
   message?: string;
   messageParams?: Record<string, string>;
@@ -1333,6 +1336,11 @@ function Standalone({
 
   return (
     <>
+      {backingUp ? (
+        <Alert role="status">
+          <AlertDescription>{t("Creating a backup of this server…")}</AlertDescription>
+        </Alert>
+      ) : null}
       {message ? (
         <Alert variant="destructive" role="alert">
           <AlertTitle>{t("Cluster setup needs attention")}</AlertTitle>
@@ -1354,6 +1362,7 @@ function Standalone({
       </SettingsSection>
       <ClusterSetup
         available={available}
+        backingUp={backingUp}
         onComplete={onComplete}
         existingDatabase={
           postgres

@@ -94,8 +94,16 @@ func (s *Service) RequestStartFresh(ctx context.Context, cfg *config.Store, post
 // Keep the recovery snapshot on this computer, where it is still visible
 // after resetting the backup schedule and any shared folder setting.
 func (s *Service) createFreshSnapshot(ctx context.Context) (Snapshot, error) {
-	s.mu.Lock()
+	done, err := s.beginRequestedBackup()
+	if err != nil {
+		return Snapshot{}, err
+	}
+	defer done()
+	if !s.mu.TryLock() {
+		return Snapshot{}, ErrInProgress
+	}
 	defer s.mu.Unlock()
+	ctx = context.WithoutCancel(ctx)
 	settings, err := s.Settings(ctx)
 	if err != nil {
 		return Snapshot{}, err

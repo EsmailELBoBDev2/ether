@@ -1042,6 +1042,9 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 	if protocol == "vela" {
 		deps.CollectionLayout = a.personalize
 	}
+	if protocol == "jellyfin" || protocol == "emby" {
+		deps.FacetFilter = a.catalog.MediaBrowserFacetFilter
+	}
 	service, err := experience.NewService(deps)
 	if err != nil {
 		return nil, err

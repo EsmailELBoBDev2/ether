@@ -321,6 +321,8 @@ type PluginLibraryRowsReader interface {
 type PluginShelfRows struct {
 	Rows          []Row
 	ScanTruncated bool
+	// Pending means deferred catalogue work can change these rows.
+	Pending bool
 }
 
 // RowEntryKind identifies a neutral entry independently of wire formats.

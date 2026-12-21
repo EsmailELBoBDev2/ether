@@ -585,7 +585,7 @@ func (i *instance) sections(w http.ResponseWriter, r *http.Request) {
 		}
 		reply(w, 200, sections[0])
 	default:
-		if !partial && cacheable {
+		if !partial && cacheable && !expiry.Partial() {
 			i.storeSections(cacheKey, v.ID, gen, sections, impressions, expiry.Until())
 		}
 		reply(w, 200, map[string]any{"sections": sections})

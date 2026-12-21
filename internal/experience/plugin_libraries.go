@@ -3102,6 +3102,19 @@ func resolvePluginContinueScope(p PluginPresentation, activeShelves []PluginShel
 
 type pluginShelfCandidatesKey struct{}
 type pluginShelfPolicyKey struct{}
+type pluginShelfPublicationKey struct{}
+
+type pluginShelfPublication struct {
+	scope string
+	write bool
+}
+
+// PluginShelfPublication identifies the current viewer and tab before device
+// layout, localization and watch state are applied. Those are assembled fresh.
+func PluginShelfPublication(ctx context.Context) (scope string, write bool) {
+	p, _ := ctx.Value(pluginShelfPublicationKey{}).(pluginShelfPublication)
+	return p.scope, p.write
+}
 
 // PluginShelfPolicy returns the viewer policy compiled by the host for shelves.
 func PluginShelfPolicy(ctx context.Context) (libraryfilter.PluginTitlePolicy, bool) {
@@ -3182,6 +3195,19 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 		}
 	}
 	readCtx = context.WithValue(readCtx, pluginShelfPolicyKey{}, policy)
+	pending := false
+	if v.ID > 0 {
+		_, preview := ctx.Value(pluginRowsTimeKey{}).(time.Time)
+		raw, _ := json.Marshal([]any{"plugin-shelf-v1", v.ID, v.UUID, v.CreatedAt, v.IsOwner,
+			v.Delegated, v.PlexRestricted, v.MaxContentRating, v.AllowedLibraries, lib.ID, targetTabID})
+		key := sha256.Sum256(raw)
+		readCtx = context.WithValue(readCtx, pluginShelfPublicationKey{}, pluginShelfPublication{scope: hex.EncodeToString(key[:]), write: !preview})
+		readCtx = core.WithHomeWorkPending(readCtx, func() {
+			pending = true
+			responseexpiry.From(ctx).MarkPartial()
+			core.ReportHomeWorkPending(ctx)
+		})
+	}
 	var rows []frontend.Row
 	appendRow := func(id, title string, purpose frontend.RowPurpose, layout, kind string, page core.Page) {
 		items := page.Items
@@ -3282,7 +3308,7 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 		if rows == nil {
 			rows = []frontend.Row{}
 		}
-		return frontend.PluginShelfRows{Rows: rows}, declaredShelves, isDefaultTab, nil
+		return frontend.PluginShelfRows{Rows: rows, Pending: pending}, declaredShelves, isDefaultTab, nil
 	}
 
 	// The library's own rows every page can place (Recently added, New,

@@ -868,7 +868,7 @@ func (c *KindCatalog) BrowseBatch(ctx context.Context, lib core.Library, queries
 		return out, nil
 	}
 
-	pages, err := c.items.BrowseBatch(ctx, bqs)
+	pages, err := c.browseShelfPages(ctx, lib, rec, queries, bqs)
 	if err != nil {
 		return nil, err
 	}
@@ -930,6 +930,20 @@ func (c *KindCatalog) QueueLibraryOpen(ctx context.Context, lib core.Library) {
 
 // Browse implements experience.PluginLibraries. It reads strictly from the
 // pluginitems store and never invokes the plugin runtime.
+func (c *KindCatalog) browseShelfPages(ctx context.Context, lib core.Library, rec pluginitems.KindRecord, queries []frontend.ItemQuery, plans []pluginitems.BrowseQuery) ([]pluginitems.BrowsePage, error) {
+	scope, publish := experience.PluginShelfPublication(ctx)
+	if scope == "" {
+		return c.items.BrowseBatch(ctx, plans)
+	}
+	// The catalogue query and declaration determine candidate membership.
+	// Surface layout, locale and personal history are applied afterwards.
+	raw, err := json.Marshal([]any{scope, lib, rec.DeclHash, rec.SchemaVersion, core.PlexSaferRating(ctx), queries})
+	if err != nil {
+		return c.items.BrowseBatch(ctx, plans)
+	}
+	return c.items.BrowseShelfPages(ctx, fmt.Sprintf("%x", sha256.Sum256(raw)), publish, plans)
+}
+
 func (c *KindCatalog) Browse(ctx context.Context, lib core.Library, q frontend.ItemQuery, cursor string, limit int) (experience.PluginBrowsePage, error) {
 	if experience.PluginShelfCandidates(ctx) {
 		ctx = pluginitems.WithDeferredArtwork(ctx)
@@ -947,7 +961,16 @@ func (c *KindCatalog) Browse(ctx context.Context, lib core.Library, q frontend.I
 	if !matched {
 		return experience.PluginBrowsePage{Items: []core.Title{}, Total: 0, TotalExact: true}, nil
 	}
-	page, err := c.items.Browse(ctx, bq)
+	var page pluginitems.BrowsePage
+	if scope, _ := experience.PluginShelfPublication(ctx); scope != "" && lib.Source == core.LibraryCollection && !q.Sort.IsLastViewed() {
+		var pages []pluginitems.BrowsePage
+		pages, err = c.browseShelfPages(ctx, lib, rec, []frontend.ItemQuery{q}, []pluginitems.BrowseQuery{bq})
+		if err == nil {
+			page = pages[0]
+		}
+	} else {
+		page, err = c.items.Browse(ctx, bq)
+	}
 	if err != nil {
 		return experience.PluginBrowsePage{}, err
 	}

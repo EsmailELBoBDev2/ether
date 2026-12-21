@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/lru"
 	"github.com/braedonsaunders/ether/internal/perftrace"
 	"github.com/braedonsaunders/ether/internal/plugins"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -591,22 +592,24 @@ const maxPinCacheEntries = 16384
 // Service manages plugin kinds, items, browse, search, sync, projections,
 // matches and resolutions.
 type Service struct {
-	db                *sql.DB
-	log               *slog.Logger
-	now               func() time.Time
-	caller            Caller
-	health            HealthReporter
-	jobs              SyncJobTracker
-	isLeader          func() bool
-	onAttention       func(ctx context.Context, pluginID, reason string)
-	onSyncEvent       func(SyncEvent)
-	onPushWrite       func(context.Context, core.LibraryID)
-	shelfPublish      func(core.LibraryID, func()) bool
-	shelfPublishMu    sync.Mutex
-	shelfPublished    map[core.LibraryID]bool // false while publishing
-	metadataObserver  atomic.Pointer[func(context.Context, []core.RatingKey)]
-	maxPluginItems    int
-	maxPluginItemsFor func(pluginID string) int
+	db                       *sql.DB
+	log                      *slog.Logger
+	now                      func() time.Time
+	caller                   Caller
+	health                   HealthReporter
+	jobs                     SyncJobTracker
+	isLeader                 func() bool
+	onAttention              func(ctx context.Context, pluginID, reason string)
+	onSyncEvent              func(SyncEvent)
+	onPushWrite              func(context.Context, core.LibraryID)
+	shelfPublish             func(core.LibraryID, func()) bool
+	shelfPublishMu           sync.Mutex
+	shelfPublished           map[core.LibraryID]bool // false while publishing
+	shelfPublicationMu       sync.Mutex
+	shelfPublicationReceipts *lru.Cache[string, shelfPublicationReceipt]
+	metadataObserver         atomic.Pointer[func(context.Context, []core.RatingKey)]
+	maxPluginItems           int
+	maxPluginItemsFor        func(pluginID string) int
 
 	disableWriteChunkBudget bool
 

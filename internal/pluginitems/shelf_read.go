@@ -247,7 +247,7 @@ func shelfMovieOnly(types map[core.MediaType][]string, level string) bool {
 // it does for a viewer nobody has published.
 func (s *Service) shelfAdmissionForBrowse(ctx context.Context, q BrowseQuery, rank TitleRankPolicy, level, col string, desc bool) (shelfAdmissionRead, error) {
 	var none shelfAdmissionRead
-	if q.ParentRef != "" || q.MemberRefs != nil || q.Hidden || q.Offset > 0 || q.seek {
+	if q.ParentRef != "" || q.MemberRefs != nil || q.shelfRefs != nil || q.Hidden || q.Offset > 0 || q.seek {
 		return none, nil
 	}
 	var wanted []string

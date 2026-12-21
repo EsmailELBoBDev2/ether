@@ -146,7 +146,9 @@ describe("exact ratings and ribbon sections", () => {
   it("switches the info line to a Rating Bar with an optional score bar and glow", async () => {
     const { RatingsLayerControls } = await import("../pages/metadata/studio/DesignSectionControls");
     const onChange = vi.fn();
-    const layers = normalizeDesignLayers({ info: { kind: "ratingBar", fields: ["genre", "year"] } });
+    const layers = normalizeDesignLayers({
+      info: { kind: "ratingBar", fields: ["genre", "year"] },
+    });
     render(<RatingsLayerControls layers={layers} onChange={onChange} />);
     expect(screen.queryByRole("button", { name: "Separator" })).toBeNull();
     fireEvent.click(screen.getByRole("switch", { name: "Use Score bar" }));
@@ -172,9 +174,11 @@ describe("exact ratings and ribbon sections", () => {
       fill: "tone",
       textColor: "#e1e1e1",
     });
-    expect(
-      normalizeDesignLayers({ sash: { ...on.sash!, fill: "custom" } })?.sash?.colors,
-    ).toEqual({ hi: "#3cbeb4", lo: "#1e8278", border: "#64dcd2" });
+    expect(normalizeDesignLayers({ sash: { ...on.sash!, fill: "custom" } })?.sash?.colors).toEqual({
+      hi: "#3cbeb4",
+      lo: "#1e8278",
+      border: "#64dcd2",
+    });
     rerender(<RibbonLayerControls layers={on} onChange={onChange} />);
     expect(screen.getByRole("button", { name: "Corner" })).toHaveTextContent("Right");
   });

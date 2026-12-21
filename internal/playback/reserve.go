@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -51,6 +53,15 @@ func (w *swapLatencyWindow) target() time.Duration {
 	return min(2*time.Minute, max(playableReserve, 2*slowest+20*time.Second))
 }
 
+type readAheadReport struct {
+	source         core.ReadAheadLeadSetter
+	position, lead int64
+}
+
+func (r *readAheadReport) driving() bool {
+	return r.source != nil && r.source.DrivingReadAhead(r.position, r.lead)
+}
+
 type reserveState struct {
 	mu         sync.Mutex
 	from       time.Duration
@@ -61,14 +72,23 @@ type reserveState struct {
 	ctx        context.Context
 	next       int64
 	planned    time.Duration
+	report     *atomic.Pointer[readAheadReport]
 }
 
-func (r *reserveState) stop() {
+func (r *reserveState) stop() { r.clear(false) }
+
+func (r *reserveState) clear(handover bool) {
 	r.mu.Lock()
-	if r.cancel != nil {
-		r.cancel()
+	if handover && r.report != nil {
+		// Let issued articles drain under the original deadline. Pause,
+		// stop and a new reserve can still cancel them.
+		r.report.Store(nil)
+	} else {
+		if r.cancel != nil {
+			r.cancel()
+		}
+		r.cancel, r.report = nil, nil
 	}
-	r.cancel = nil
 	r.ctx = nil
 	r.next, r.planned = 0, 0
 	r.generation = nil
@@ -92,17 +112,20 @@ func (m *Manager) maintainReserve(s *session, position time.Duration, state stri
 	if state != "playing" {
 		if state == "paused" || state == "stopped" {
 			s.reserve.stop()
+			m.releaseReadAheadLead(s)
 		}
 		return
 	}
 	if !m.sessionCountsForLimit(s, m.now()) {
 		s.reserve.stop()
+		m.releaseReadAheadLead(s)
 		return
 	}
 	version := m.reserveConfigVersion.Load()
 	config := m.config()
 	cfg := config.Cache
 	if m.deps.Cache == nil || cfg.Mode == "off" || cfg.PlaybackReadAhead() == 0 {
+		s.withdrawReadAheadLead()
 		return
 	}
 	g := s.current()
@@ -125,7 +148,30 @@ func (m *Manager) maintainReserve(s *session, position time.Duration, state stri
 		}
 	}
 	info := g.infoSnapshot()
+	var report *readAheadReport
+	if info.Duration > 0 {
+		report = m.publishReadAheadLead(s, g, info.Duration, position, cfg.PlaybackReadAhead())
+	}
+	r := &s.reserve
+	if _, ok := g.src.(core.ReadAheadLeadSetter); ok {
+		// Even a remux can switch to direct play in this generation.
+		// An empty report keeps the worker eligible. Only handover stores nil.
+		if report == nil {
+			report = &readAheadReport{}
+		}
+		// Update the running worker even when speed or range prevents a refill.
+		r.mu.Lock()
+		if r.generation == g && r.report != nil {
+			r.report.Store(report)
+		}
+		r.mu.Unlock()
+	}
 	if info.Duration <= 0 {
+		m.releaseReadAheadLead(s)
+		return
+	}
+	if report != nil && report.driving() {
+		r.clear(true)
 		return
 	}
 	reserve := min(m.swapLatency.target(), cfg.PlaybackReadAhead())
@@ -173,7 +219,6 @@ func (m *Manager) maintainReserve(s *session, position time.Duration, state stri
 	if n <= 0 || until <= position {
 		return
 	}
-	r := &s.reserve
 	r.mu.Lock()
 	if version != m.reserveConfigVersion.Load() {
 		r.mu.Unlock()
@@ -211,6 +256,16 @@ func (m *Manager) maintainReserve(s *session, position time.Duration, state stri
 	if r.cancel != nil {
 		r.cancel()
 	}
+	var current *atomic.Pointer[readAheadReport]
+	if report != nil {
+		current = new(atomic.Pointer[readAheadReport])
+		current.Store(report)
+		ctx = core.WithPlaybackReserve(ctx, func() bool {
+			latest := current.Load()
+			return latest == nil || latest.driving()
+		})
+	}
+	r.report = current
 	r.generation = g
 	r.running = true
 	r.ctx, r.cancel, r.planned = ctx, cancel, until
@@ -277,6 +332,92 @@ func (m *Manager) maintainReserve(s *session, position time.Duration, state stri
 		}
 		r.mu.Unlock()
 	}()
+}
+
+// publishReadAheadLead hands direct play's read-ahead to a source whose own
+// read-ahead takes a lead (the Usenet engine): max(floor, read-ahead) of
+// media, turned into bytes with the time map around the playhead; the source
+// fills it in the background within its share of the room its cache can
+// admit. The source can take the lead before it has a reader, for example
+// on a cached opening. Nothing here reads or waits on the cache. While a
+// session on the backend, this one included, is not direct play, the lead
+// is withdrawn and the reserve applies as before.
+func (m *Manager) publishReadAheadLead(s *session, g *generation, duration, position, readAhead time.Duration) *readAheadReport {
+	setter, ok := g.src.(core.ReadAheadLeadSetter)
+	s.mu.Lock()
+	direct := s.decision == core.DecisionDirectPlay // not empty or unknown
+	s.mu.Unlock()
+	if !ok || !direct {
+		return nil
+	}
+	from, end := directPlayGoal(g.timeMapSnapshot(), duration, position, max(m.swapLatency.target(), readAhead))
+	if _, encoder := m.backendUse(s, g.src); encoder {
+		// Keep the reserve ready to yield if the encoder leaves.
+		setter.SetReadAheadLead(0, 0)
+	} else if !setter.SetReadAheadLead(from, end-from) || end <= from {
+		return nil
+	}
+	return &readAheadReport{source: setter, position: from, lead: end - from}
+}
+
+// releaseReadAheadLead withdraws the lead of a session that stopped playing,
+// unless another viewer of the backend still plays.
+func (m *Manager) releaseReadAheadLead(s *session) {
+	if g := s.current(); g != nil {
+		if _, ok := g.src.(core.ReadAheadLeadSetter); ok {
+			if playing, _ := m.backendUse(s, g.src); !playing {
+				withdrawReadAheadLead(g.src)
+			}
+		}
+	}
+}
+
+// backendUse reports, from the sessions in memory reading src, whether one
+// other than s is playing, and whether one (s included) is not direct play.
+func (m *Manager) backendUse(s *session, src core.MediaSource) (othersPlaying, encoder bool) {
+	m.mu.Lock()
+	sessions := slices.Collect(maps.Values(m.sessions))
+	m.mu.Unlock()
+	for _, o := range sessions {
+		o.mu.Lock()
+		if o.cur != nil && o.cur.src == src {
+			encoder = encoder || o.decision != "" && o.decision != core.DecisionDirectPlay
+			othersPlaying = othersPlaying || o != s && o.viewerState == "playing"
+		}
+		o.mu.Unlock()
+	}
+	return othersPlaying, encoder
+}
+
+// directPlayGoal is a direct-play lead of target as source bytes: from the
+// playhead's offset to the offset of position+target on the time map, so
+// variable bitrate is followed; a lead past the end of the media takes the
+// rest of the file. It has no clock.
+func directPlayGoal(tm TimeMap, duration, position, target time.Duration) (from, end int64) {
+	position = max(0, position)
+	from = tm.OffsetAt(position)
+	if target >= duration-position {
+		return from, tm.Size
+	}
+	return from, max(from, tm.OffsetAt(position+target))
+}
+
+func (s *session) withdrawReadAheadLead() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.withdrawReadAheadLeadLocked()
+}
+
+func (s *session) withdrawReadAheadLeadLocked() {
+	if s.cur != nil {
+		withdrawReadAheadLead(s.cur.src)
+	}
+}
+
+func withdrawReadAheadLead(src core.MediaSource) {
+	if setter, ok := src.(core.ReadAheadLeadSetter); ok {
+		setter.SetReadAheadLead(0, 0)
+	}
 }
 
 // A source keeping up can fill the configured window. On a slower source,

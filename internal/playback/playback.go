@@ -988,6 +988,9 @@ func (m *Manager) SetConfig(cfg config.Config) {
 	m.mu.Unlock()
 	for _, s := range sessions {
 		s.reserve.stop()
+		if cfg.Cache.Mode == "off" || cfg.Cache.PlaybackReadAhead() == 0 {
+			s.withdrawReadAheadLead()
+		}
 	}
 }
 
@@ -2731,6 +2734,7 @@ func (m *Manager) setSurfacePrepared(id string, prepared bool) bool {
 		s.stoppedBySurface = true
 		s.cancelReadAheadPreparationLocked()
 		s.reserve.stop()
+		s.withdrawReadAheadLeadLocked() // another playing viewer republishes it
 	} else {
 		s.stoppedBySurface = false
 		s.openedAt = now
@@ -3069,6 +3073,7 @@ func (m *Manager) finishSessionStop(ctx context.Context, s *session, g *generati
 	}
 	s.mu.Unlock()
 	s.reserve.stop()
+	m.releaseReadAheadLead(s)
 	// Announce detach before source/transcoder cleanup so open consoles and
 	// cluster peers drop the ended stream immediately even if Close blocks.
 	if !s.ident.decisionHead {
@@ -3211,6 +3216,9 @@ func (m *Manager) SetVelaOpeningDecisionContext(ctx context.Context, id string, 
 			m.reg.poke()
 		}
 		s.decision, s.explicit = d.Kind, true
+		if d.Kind != core.DecisionDirectPlay {
+			s.withdrawReadAheadLeadLocked() // an encoder reads the source now
+		}
 		if prev := s.deliveryDecision; prev == nil || prev.Kind != d.Kind || prev.VideoCopy != d.VideoCopy ||
 			prev.VideoCodec != d.VideoCodec || prev.MaxHeight != d.MaxHeight || prev.BitrateKbps != d.BitrateKbps ||
 			prev.Container != d.Container {
@@ -3330,6 +3338,9 @@ func (m *Manager) Timeline(userID int64, key core.RatingKey, state string) {
 		}
 	}
 	if state == "stopped" || state == "paused" {
+		for _, s := range list {
+			m.releaseReadAheadLead(s)
+		}
 		m.reg.poke()
 		if state == "stopped" {
 			m.kickPins()

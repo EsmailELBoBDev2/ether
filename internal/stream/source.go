@@ -50,8 +50,9 @@ type cursor struct {
 	backoffBlocked bool // paused during provider backoff; resumes once active read succeeds
 
 	// Playback read-ahead (playahead.go).
-	consumed int64 // sequential bytes this reader has read
-	playNext int64 // playback read-ahead covered up to here
+	consumed  int64  // sequential bytes this reader has read
+	playNext  int64  // playback read-ahead covered up to here
+	playLogID uint64 // assigned only by the play-ahead loop with debug enabled
 
 	// tally is the playback session whose reads last moved this cursor; its
 	// read-ahead fetches are counted for that session (session_tally.go).
@@ -107,6 +108,9 @@ type source struct {
 	playPauseCancel context.CancelFunc // cancels in-flight play-ahead batch/run on pause; protected by mu
 	playWake        chan struct{}      // coalesced wakeups of the playback read-ahead loop
 	playRunning     bool               // protected by mu
+
+	playLog  *playLog                      // owned by the play-ahead loop
+	playLead atomic.Pointer[readAheadLead] // position and length from one playback report
 
 	meter      deliveryMeter  // network delivery for this source (delivery.go)
 	sessions   sessionTallies // per playback session: bytes served and fetched (session_tally.go)
@@ -1159,6 +1163,10 @@ type rangeOpts struct {
 
 // prefetchRangeN is prefetchRange as o says.
 func (e *Engine) prefetchRangeN(ctx context.Context, rel *release, p *plan, releaseID string, offset, length int64, o rangeOpts) error {
+	yield := core.PlaybackReserveYield(ctx)
+	if yield != nil && yield() {
+		return context.Canceled
+	}
 	ctx = core.WithUsenetCacheFill(core.WithInterruptiblePrefetch(ctx))
 	if offset < 0 {
 		offset = 0
@@ -1225,6 +1233,12 @@ func (e *Engine) prefetchRangeN(ctx context.Context, rel *release, p *plan, rele
 		}
 		if rctx.Err() != nil {
 			break
+		}
+		// A reader can appear while waiting for a slot, before playback
+		// reports its next position. Only the old reserve yields.
+		if yield != nil && yield() {
+			wg.Wait()
+			return context.Canceled
 		}
 		wg.Add(1)
 		go func(j job) {

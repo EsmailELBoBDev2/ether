@@ -146,6 +146,18 @@ type Cache struct {
 	floor         floorStat
 	measuredFloor diskLimit // last admission sample, a hint for playback planning
 
+	// AdmissibleRoom (room.go). room is published under mu from the figures
+	// it reads; fileAccounted (the whole-file bytes the last admission saw,
+	// with what it admitted), filesKnown (it is from the current file pool)
+	// and the two independent measurement failures are guarded by mu. A
+	// failure hides the room without changing UsageLimit.
+	room            atomic.Int64
+	playbackLimit   atomic.Int64 // UsageLimit snapshot for progress reports
+	fileAccounted   int64
+	filesKnown      bool
+	admissionFailed bool
+	floorFailed     bool
+
 	protMu     sync.Mutex
 	protFn     func() map[string]bool
 	protSet    map[string]bool
@@ -269,6 +281,7 @@ func openLocal(dir string, budget int64, logger *slog.Logger, now func() time.Ti
 	}
 
 	c.expCond = sync.NewCond(&c.expMu)
+	c.publishRoomLocked()
 	c.initEvictWorker(true)
 	go c.writePinsLoop()
 	used, b := c.Usage()
@@ -582,6 +595,7 @@ func (c *Cache) PutParts(releaseID string, segment int, head, data []byte) error
 	if reserved {
 		c.segmentReserved -= size
 		reserved = false
+		c.publishRoomLocked()
 	}
 	c.checkBudgetTransitionLocked(&pending)
 	overHard := c.overHardBudgetLocked()
@@ -714,6 +728,10 @@ func (c *Cache) UsageLimit() int64 {
 	c.floorMu.Unlock()
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.usageLimitLocked(floorCap, floorOK)
+}
+
+func (c *Cache) usageLimitLocked(floorCap int64, floorOK bool) int64 {
 	if c.policy.Mode == "off" {
 		return 0
 	}
@@ -879,6 +897,7 @@ func (c *Cache) SetBudget(budget int64) {
 	var pending pendingCacheEvents
 	c.mu.Lock()
 	c.budget = max(budget, 0)
+	c.publishRoomLocked()
 	c.checkBudgetTransitionLocked(&pending)
 	c.mu.Unlock()
 	c.publishPendingEvents(pending)
@@ -1047,6 +1066,7 @@ func (c *Cache) Releases() []ReleaseUsage {
 func (c *Cache) Close() error {
 	c.mu.Lock()
 	c.closed = true
+	c.publishRoomLocked()
 	c.mu.Unlock()
 	if c.evictStop != nil {
 		c.evictStopOnce.Do(func() {
@@ -1243,6 +1263,7 @@ func (c *Cache) insertLocked(r *release, seg int, size, nowNs int64) {
 	}
 	c.lru.pushFront(e)
 	r.pushEntry(e)
+	c.publishRoomLocked()
 }
 
 // dropLocked removes e from the index and accounting (not from disk).
@@ -1258,6 +1279,7 @@ func (c *Cache) dropLocked(e *entry) {
 	c.used -= e.size
 	e.rel.bytes -= e.size
 	c.segCount--
+	c.publishRoomLocked()
 }
 
 func (c *Cache) finishDeletingLocked(r *release, seg int) {
@@ -1273,6 +1295,7 @@ func (c *Cache) finishDeletingLocked(r *release, seg int) {
 func (c *Cache) queueUnlinkLocked(e *entry) {
 	c.pendingUnlinks = append(c.pendingUnlinks, e)
 	c.pendingUnlinkBytes += e.size
+	c.publishRoomLocked()
 }
 
 func (c *Cache) overBudgetLocked() bool     { return c.budget > 0 && c.used > c.budget }
@@ -1712,6 +1735,7 @@ func (c *Cache) deleteFiles(victims []*entry, fromPending bool) error {
 		c.finishDeletingLocked(e.rel, e.seg)
 		if fromPending {
 			c.pendingUnlinkBytes -= e.size
+			c.publishRoomLocked()
 		}
 		c.mu.Unlock()
 		st.Unlock()
@@ -2071,8 +2095,9 @@ func (c *Cache) indexDisk(ctx context.Context) error {
 	if c.files != nil && c.segCount > 1 {
 		c.restoreRecencyLocked()
 	}
-	c.mu.Unlock()
 	c.indexed.Store(true)
+	c.publishRoomLocked()
+	c.mu.Unlock()
 	return nil
 }
 

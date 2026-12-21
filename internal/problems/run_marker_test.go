@@ -71,6 +71,7 @@ func TestUncleanStopIsOnlyACrashWithoutAStopRequest(t *testing.T) {
 	const crashSummary = "The server process ended without a normal shutdown and was started again. Anyone watching at the time was interrupted."
 	const stopSummary = "Ether was asked to stop, then ended before it finished closing."
 	asked := time.Unix(1, 0)
+	plays := []InterruptedPlay{{ID: "play-1"}}
 	for name, tc := range map[string]struct {
 		boot          string
 		previous      runMarker
@@ -83,11 +84,11 @@ func TestUncleanStopIsOnlyACrashWithoutAStopRequest(t *testing.T) {
 		"killed while running, then updated":         {thisBoot, runMarker{Boot: thisBoot, Version: "0.9.0"}, TypeServerCrashed, Critical, "Ether stopped unexpectedly", crashSummary, ""},
 		"marker from before stop requests were kept": {thisBoot, runMarker{Boot: thisBoot}, TypeServerCrashed, Critical, "Ether stopped unexpectedly", crashSummary, ""},
 		"host went down while running":               {thisBoot, runMarker{Boot: "another-boot", Version: "1.0.0"}, TypeHostRestarted, Warning, "The computer Ether runs on restarted unexpectedly", "The computer Ether runs on restarted unexpectedly", ""},
-		"stop cut short":                             {thisBoot, runMarker{Boot: thisBoot, Version: "1.0.0", Stopping: asked}, TypeForcedStop, Info, "Ether was stopped before it finished closing", stopSummary, ""},
-		"stop cut short by an update":                {thisBoot, runMarker{Boot: thisBoot, Version: "0.9.0", Stopping: asked}, TypeForcedStop, Info, "Ether was stopped before it finished closing for an update", "Ether was asked to stop and started again on a new version (0.9.0 to 1.0.0), but was ended before it finished closing.", ""},
-		"stop cut short by the host restarting":      {thisBoot, runMarker{Boot: "another-boot", Version: "1.0.0", Stopping: asked}, TypeForcedStop, Info, "The computer restarted before Ether finished closing", stopSummary, ""},
+		"stop cut short":                             {thisBoot, runMarker{Boot: thisBoot, Version: "1.0.0", Stopping: asked, Plays: plays}, TypeForcedStop, Info, "Ether was stopped before it finished closing", stopSummary, ""},
+		"stop cut short by an update":                {thisBoot, runMarker{Boot: thisBoot, Version: "0.9.0", Stopping: asked, Plays: plays}, TypeForcedStop, Info, "Ether was stopped before it finished closing for an update", "Ether was asked to stop and started again on a new version (0.9.0 to 1.0.0), but was ended before it finished closing.", ""},
+		"stop cut short by the host restarting":      {thisBoot, runMarker{Boot: "another-boot", Version: "1.0.0", Stopping: asked, Plays: plays}, TypeForcedStop, Info, "The computer restarted before Ether finished closing", stopSummary, ""},
 		"stop cut short on a Windows service": {
-			boot: thisBoot, previous: runMarker{Boot: "another-boot", Version: "1.0.0", Installation: "windows-service", Stopping: asked},
+			boot: thisBoot, previous: runMarker{Boot: "another-boot", Version: "1.0.0", Installation: "windows-service", Stopping: asked, Plays: plays},
 			typ: TypeForcedStop, severity: Info, headline: "The computer restarted before Ether finished closing",
 			summary:   stopSummary + " Before restarting Windows, stop Ether from the tray and wait for it to close.",
 			adviceKey: "problems.server.forced_stop.advice_windows",
@@ -108,6 +109,35 @@ func TestUncleanStopIsOnlyACrashWithoutAStopRequest(t *testing.T) {
 			}
 			if got := p.SummaryParams["adviceKey"]; got != wantAdvice {
 				t.Fatalf("advice key = %v, want %v", got, wantAdvice)
+			}
+		})
+	}
+}
+
+// Updating, reverting, restarting and rebooting are deliberate. A stop that
+// was asked for and interrupted nobody is logged and opens no problem, even
+// when it is cut short.
+func TestRequestedStopWithoutPlaybackIsOnlyLogged(t *testing.T) {
+	const thisBoot = "this-boot"
+	asked := time.Unix(1, 0)
+	for name, tc := range map[string]struct {
+		previous runMarker
+		cause    string
+	}{
+		"restart": {runMarker{Boot: thisBoot, Version: "1.0.0", Stopping: asked}, "cause=stop"},
+		"update":  {runMarker{Boot: thisBoot, Version: "0.9.0", Stopping: asked}, "cause=update"},
+		"revert":  {runMarker{Boot: thisBoot, Version: "1.1.0", Stopping: asked}, "cause=update"},
+		"reboot":  {runMarker{Boot: "another-boot", Version: "1.0.0", Stopping: asked}, "cause=host"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			found, logs := startAfter(t, runMarker{Boot: thisBoot, Version: "1.0.0"}, tc.previous)
+			if len(found) != 0 {
+				t.Fatalf("a requested stop that interrupted nobody opened a problem: %+v", found)
+			}
+			for _, want := range []string{"level=INFO", "was asked to stop", tc.cause} {
+				if !strings.Contains(logs, want) {
+					t.Fatalf("log lacks %q: %s", want, logs)
+				}
 			}
 		})
 	}

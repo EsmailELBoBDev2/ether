@@ -387,6 +387,26 @@ The full licence is [OFL.txt](docs/research/top10-prototype/OFL.txt).
 The ranked artwork compositor also bundles this font under `internal/overlays`,
 with the complete licence in `internal/overlays/anton-OFL.txt`.
 
+## Posters Studio label fonts
+
+`internal/overlays/labelfonts` holds Bold instances of Google Fonts families,
+used for the text that Posters Studio design layers draw. Each is licensed
+under the SIL Open Font License 1.1, with its complete licence beside it as
+`<id>-OFL.txt`; none declares a Reserved Font Name.
+
+- Inter, Copyright 2020 The Inter Project Authors (https://github.com/rsms/inter)
+- Barlow Condensed, Copyright 2017 The Barlow Project Authors (https://github.com/jpt/barlow)
+- Montserrat, Copyright 2024 The Montserrat.Git Project Authors (https://github.com/JulietaUla/Montserrat.git)
+- Oswald, Copyright 2016 The Oswald Project Authors (https://github.com/googlefonts/OswaldFont)
+- Rubik, Copyright 2015 The Rubik Project Authors (https://github.com/googlefonts/rubik)
+- Space Grotesk, Copyright 2020 The Space Grotesk Project Authors (https://github.com/floriankarsten/space-grotesk)
+
+`scripts/fonts/build_poster_label_fonts.py` builds them from
+https://github.com/google/fonts: variable fonts are instanced at weight 700,
+Barlow Condensed's per-glyph hinting is removed, and families without a
+U+2605 BLACK STAR get Inter's, scaled to their cap height. The `.adv` files
+beside them hold measured hinted advance widths.
+
 ## RAR member decoder
 
 `third_party/rardecode` contains github.com/nwaples/rardecode/v2 v2.4.5,

@@ -133,6 +133,7 @@ function layerIcon(kind: BuiltinLayerId | CanvasElementKind) {
   switch (kind) {
     case "credits":
       return Film;
+    case "landscape-shade":
     case "vignette":
       return Sparkles;
     case "logo":
@@ -655,7 +656,10 @@ export function ArtworkSettings() {
       ? explanationURL(preview, subject.key, previewUser, lang, nonce, {
           library: activeScope.library || undefined,
           client: activeScope.client || undefined,
-          aspect: landscapeFormat ? "landscape" : undefined,
+          aspect:
+            landscapeFormat || (format === "poster" && preview.canvas?.landscapeLook)
+              ? "landscape"
+              : undefined,
         })
       : null;
 
@@ -1169,6 +1173,13 @@ export function ArtworkSettings() {
       icon: Upload,
       disabled: saving,
       onSelect: () => setImportFormat("kometa"),
+    },
+    {
+      key: "import-postersplus",
+      label: t("Import from PostersPlus…"),
+      icon: Upload,
+      disabled: saving,
+      onSelect: () => setImportFormat("postersplus"),
     },
     {
       key: "import-ether",

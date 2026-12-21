@@ -18,7 +18,7 @@ import (
 // as Plex; the caller supplies real catalog titles, never arbitrary image URLs.
 func (s *Service) Router(cat core.Catalog, users func(*http.Request, int64) (*core.User, error)) http.Handler {
 	r := chi.NewRouter()
-	r.Post("/import/{format:ether|kometa}", importStudioDesign)
+	r.Post("/import/{format:ether|kometa|postersplus}", importStudioDesign)
 	get := func(pattern string, handler http.HandlerFunc) {
 		r.Get(pattern, handler)
 		r.Head(pattern, handler)
@@ -55,6 +55,10 @@ func (s *Service) Router(cat core.Catalog, users func(*http.Request, int64) (*co
 			return
 		}
 		reply(w, map[string]any{"customPresets": v.CustomPresets})
+	})
+	get("/fonts", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "private, max-age=300")
+		reply(w, map[string]any{"fonts": LabelFonts()})
 	})
 	get("/poster-sources", func(w http.ResponseWriter, r *http.Request) {
 		if s.o.PosterSources == nil {

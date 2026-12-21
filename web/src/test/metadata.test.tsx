@@ -21,7 +21,7 @@ function applyLook(name: string | RegExp) {
 
 async function openStudioAction(name: string | RegExp) {
   if (!screen.queryByRole("menu")) {
-    fireEvent.click(screen.getByRole("button", { name: "Poster studio actions" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Poster studio actions" }, WAIT));
   }
   return screen.findByRole("menuitem", { name }, WAIT);
 }
@@ -161,6 +161,131 @@ describe("Metadata poster studio", () => {
   beforeEach(() => {
     window.localStorage.clear();
     resetRegistryCache();
+  });
+
+  it("shows loading immediately after Use design and paints the imported poster when ready", async () => {
+    const initialImage = "/original-test-poster.png";
+    const importedImage = "/imported-test-poster.png";
+    const canvas = (base: string) => ({ width: 500, height: 750, base, layers: [] });
+    let finishRender!: () => void;
+    const rendered = new Promise<ReturnType<typeof canvas>>((resolve) => {
+      finishRender = () => resolve(canvas(importedImage));
+    });
+    const { fake } = renderAppWith("/metadata/artwork", (_method, path, _body, query) => {
+      if (path === "/collections/preview") return { items: [ARTWORK_TITLES[0]!], total: 1 };
+      if (path === "/discovery/overlays/import/postersplus") {
+        return {
+          design: {
+            layers: { topShade: { height: 0.18, opacity: 0.6, curve: 1, tint: "poster" } },
+          },
+          report: [{ setting: "top_gradient", status: "mapped" }],
+        };
+      }
+      if (path.startsWith("/discovery/overlays/canvas/")) {
+        const config = JSON.parse(query.get("settings") ?? "{}");
+        if (config.layers?.topShade?.height !== 0.18) return canvas(initialImage);
+        const response = Response.json(null);
+        response.text = () => rendered.then((result) => JSON.stringify(result));
+        return response;
+      }
+    });
+    const stage = await screen.findByRole("application", { name: "Poster editor canvas" }, WAIT);
+    const poster = () => within(stage).getByRole("img", { name: "Catalogue Movie" });
+    expect(poster()).toHaveAttribute("src", initialImage);
+    fireEvent.click(await openStudioAction("Import from PostersPlus…"));
+    fireEvent.change(screen.getByLabelText("Paste a PostersPlus poster or share link"), {
+      target: { value: "https://postersplus.example/poster?tg=75&vpct=true" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Review import" }));
+    const before = calls(fake, "GET", "/discovery/overlays/canvas/").length;
+    fireEvent.click(await screen.findByRole("button", { name: "Use design" }, WAIT));
+    expect(stage).toHaveAttribute("aria-busy", "true");
+    expect(screen.getByText("Loading poster…")).toBeVisible();
+    expect(calls(fake, "GET", "/discovery/overlays/canvas/")).toHaveLength(before);
+    await waitFor(() => {
+      expect(calls(fake, "GET", "/discovery/overlays/canvas/")).toHaveLength(before + 1);
+    }, WAIT);
+    expect(poster()).toHaveAttribute("src", initialImage);
+    finishRender();
+    await waitFor(() => {
+      expect(poster()).toHaveAttribute("src", importedImage);
+      expect(stage).toHaveAttribute("aria-busy", "false");
+      expect(screen.queryByText("Loading poster…")).toBeNull();
+    }, WAIT);
+  });
+
+  it("keeps imported portrait layers editable and saves a one-layer change", async () => {
+    const layers = {
+      topShade: {
+        height: 0.25,
+        opacity: 0.75,
+        curve: 1,
+        tint: "poster",
+        fade: "smooth",
+        frost: 1,
+        plainWithRibbon: true,
+      },
+      logo: { maxWidth: 0.7, maxHeight: 0.25, bottom: 0.28, capHeight: 0.25, shadow: "wide" },
+      info: {
+        kind: "bar",
+        fields: ["rating"],
+        plate: {
+          height: 0.08,
+          style: "frosted",
+          glass: { tone: "vivid", opacity: 0.7, saturation: 0 },
+        },
+      },
+      sash: { side: "right", length: 1.15, thickness: 0.12, fill: "poster", vivid: true },
+      tint: { source: "auto", region: "whole", style: "shade", saturation: 0.8, lightness: 0.9 },
+      marks: { style: "tiles", side: "left", x: 0.05, y: 0.8, size: 0.05, gap: 0.01 },
+      artGain: 0.85,
+    };
+    const { fake } = renderAppWith("/metadata/artwork", (_method, path) => {
+      if (path === "/collections/preview") return { items: [ARTWORK_TITLES[0]!], total: 1 };
+      if (path === "/discovery/overlays/import/postersplus")
+        return {
+          design: { layers },
+          report: [{ setting: "top_gradient", status: "mapped" }],
+        };
+    });
+    fireEvent.click(await openStudioAction("Import from PostersPlus…"));
+    fireEvent.change(screen.getByLabelText("Paste a PostersPlus poster or share link"), {
+      target: { value: "https://postersplus.example/poster?tg=75&vpct=true" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Review import" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Use design" }, WAIT));
+
+    selectPaletteElement("Vignette");
+    const toggle = () =>
+      within(inspectorRegion()).getAllByRole("switch", { name: "Black shade with ribbon" })[0]!;
+    expect(toggle()).toBeChecked();
+    fireEvent.click(toggle());
+    const edited = {
+      ...layers,
+      info: { ...layers.info, color: "" },
+      topShade: {
+        height: 0.25,
+        opacity: 0.75,
+        curve: 1,
+        tint: "poster",
+        fade: "smooth",
+        frost: 1,
+      },
+    };
+    await waitFor(() => {
+      const req = lastCanvasCall(fake);
+      const settings = JSON.parse(
+        new URL(req!.path, "http://localhost").searchParams.get("settings")!,
+      );
+      expect(settings.layers).toMatchObject(edited);
+      expect(settings.layers.topShade).not.toHaveProperty("plainWithRibbon");
+    }, WAIT);
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      const saved = calls(fake, "PUT", "/discovery/overlays/settings").at(-1)?.body;
+      expect(saved).toMatchObject({ layers: edited });
+      expect(saved).not.toHaveProperty("layers.topShade.plainWithRibbon");
+    }, WAIT);
   });
 
   it("previews a preset without saving, compares originals, discards and persists the complete design", async () => {

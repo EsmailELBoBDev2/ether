@@ -1741,6 +1741,18 @@ export function createMetadataMock(posters: () => PosterProviderConfig | undefin
         ],
       } satisfies PosterSourceRegistry);
     }
+    if (path === "/discovery/overlays/fonts") {
+      return json({
+        fonts: [
+          { id: "inter", label: "Inter", licence: "OFL-1.1" },
+          { id: "barlowcondensed", label: "Barlow Condensed", licence: "OFL-1.1" },
+          { id: "montserrat", label: "Montserrat", licence: "OFL-1.1" },
+          { id: "oswald", label: "Oswald", licence: "OFL-1.1" },
+          { id: "rubik", label: "Rubik", licence: "OFL-1.1" },
+          { id: "spacegrotesk", label: "Space Grotesk", licence: "OFL-1.1" },
+        ],
+      });
+    }
     if (path === "/discovery/overlays/settings") {
       if (method === "PUT") overlays = normalizeOverlays(body as Overlays);
       return json(overlays);

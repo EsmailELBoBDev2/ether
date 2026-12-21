@@ -37,7 +37,11 @@ func withoutTitleLayers(cfg Settings) Settings {
 		if design.Objects == nil {
 			design.Objects = make(map[string]ObjectPlacement)
 		}
-		for _, id := range []string{"logo", "vignette"} {
+		ids := []string{"logo", "vignette"}
+		if design.LandscapeLook != nil {
+			ids = append(ids, "landscape-shade")
+		}
+		for _, id := range ids {
 			object := design.Objects[id]
 			object.Hidden = true
 			design.Objects[id] = object
@@ -112,7 +116,7 @@ func (s *Service) orderedStudioPoster(ctx context.Context, source studioPosterSo
 			art := s.resolveArtwork(ctx, u, t, cfg, lang, true, artworkTargetPoster)
 			if art.PosterTextless {
 				logo = s.loadClearlogo(ctx, t)
-				if len(logo) != 0 {
+				if len(logo) != 0 || cfg.wantsStudioTitle(t) {
 					return art.Poster
 				}
 			}
@@ -124,4 +128,42 @@ func (s *Service) orderedStudioPoster(ctx context.Context, source studioPosterSo
 		logo = nil
 	}
 	return image, logo, err
+}
+
+func (cfg Settings) wantsStudioTitle(t *core.Title) bool {
+	return t != nil && t.Type != core.TypeEpisode && sanitizeLabel(t.Title) != "" &&
+		cfg.ArtworkMode == ArtworkModeTextless && (cfg.Layers != nil && cfg.Layers.Logo != nil || cfg.usesLandscapeLook()) &&
+		(cfg.Canvas == nil || !cfg.Canvas.isHidden("logo"))
+}
+
+// studioTitleTreatment supplies a readable name for textless artwork that
+// has no logo. On the fallback poster, keep the printed title visible.
+func studioTitleTreatment(cfg Settings, t *core.Title, textless bool, hasLogo bool) (Settings, string) {
+	if !cfg.wantsStudioTitle(t) {
+		return cfg, ""
+	}
+	if textless {
+		if !hasLogo {
+			return cfg, sanitizeLabel(t.Title)
+		}
+		return cfg, ""
+	}
+	cfg.Vignette = ""
+	if cfg.Layers != nil {
+		layers := *cfg.Layers
+		layers.TopShade, layers.BottomShade = nil, nil
+		if layers.Info != nil && layers.Info.Kind == "bar" {
+			layers.Info = nil
+			cfg.RatingLayout = RatingLayoutOff
+		}
+		cfg.Layers = &layers
+	}
+	if cfg.usesLandscapeLook() {
+		canvas := *cfg.Canvas
+		look := *canvas.LandscapeLook
+		look.Shade = "off"
+		canvas.LandscapeLook = &look
+		cfg.Canvas = &canvas
+	}
+	return cfg, ""
 }

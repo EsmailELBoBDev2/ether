@@ -47,6 +47,7 @@ func (s *Service) InspectWithLang(ctx context.Context, u *core.User, t *core.Tit
 type studioExplainKey struct{}
 
 func (s *Service) inspectWithAspect(ctx context.Context, u *core.User, t *core.Title, cfg Settings, lang string, landscape bool) Presentation {
+	cfg.landscapeTarget = landscape
 	out := s.presentation(ctx, u, t, cfg, lang)
 	if cfg.hasCreditsLayer() {
 		out.Layers = append(out.Layers, creditsLayerReport(t, cfg, out.Elements.CreditsLabel, lang))
@@ -453,19 +454,30 @@ func posterPlan(t *core.Title, cfg Settings, now time.Time, f Facts, scores []ra
 	add("ratings", cfg.Ratings, ratingLabels, ratingsReason, "No rated votes yet; optional rating providers can add more sources")
 	var details []string
 	var detailBase []string
+	var genre string
+	detailsReason := "Year, runtime and content rating from the catalogue"
 	if enabled && cfg.Details {
 		var parts []string
+		if cfg.usesLandscapeLook() {
+			detailsReason = "Genre and year from the catalogue"
+			if len(t.Genres) > 0 {
+				genre = sanitizeLabel(t.Genres[0])
+				if genre != "" {
+					parts = append(parts, genre)
+				}
+			}
+		}
 		if t.Year > 0 {
 			y := fmt.Sprint(t.Year)
 			parts = append(parts, y)
 			detailBase = append(detailBase, y)
 		}
-		if t.Runtime > 0 {
+		if !cfg.usesLandscapeLook() && t.Runtime > 0 {
 			rt := fmt.Sprintf("%dm", int(t.Runtime/time.Minute))
 			parts = append(parts, rt)
 			detailBase = append(detailBase, rt)
 		}
-		if age != "" {
+		if !cfg.usesLandscapeLook() && age != "" {
 			parts = append(parts, age)
 		}
 		if len(parts) > 0 {
@@ -473,7 +485,7 @@ func posterPlan(t *core.Title, cfg Settings, now time.Time, f Facts, scores []ra
 		}
 	}
 	detailIndex := len(out.Labels)
-	add("details", cfg.Details, details, "Year, runtime and content rating from the catalogue", "No catalogue details available")
+	add("details", cfg.Details, details, detailsReason, "No catalogue details available")
 	if !studio && badge != "" && len(out.Labels) > detailIndex {
 		out.legacyCertification = &legacyCertificationMark{
 			Index: detailIndex, Key: badge, Details: strings.Join(detailBase, " · "),
@@ -513,11 +525,15 @@ func posterPlan(t *core.Title, cfg Settings, now time.Time, f Facts, scores []ra
 			QualityTokens:      qualityTokens,
 			RatingLabels:       studioRatings,
 			DetailParts:        detailBase,
+			Genre:              genre,
 			PluginLabels:       allPluginLabels,
 			NumericScore:       numericScore,
 			ContentRating:      age,
 			certificationBadge: badge,
 			Year:               t.Year,
+		}
+		if len(t.Genres) > 0 {
+			out.Elements.Genre = t.Genres[0]
 		}
 		if cfg.showsCreditsLayer() && t.Type == core.TypeMovie {
 			evidence := f.credits

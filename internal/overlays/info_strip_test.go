@@ -94,8 +94,9 @@ func TestStudioInfoStripHonorsExplicitTopPositionAndScale(t *testing.T) {
 		"ratings": {X: &x, Y: &y},
 	}}
 	left, top := int(x*width), int(y*height)
-	if got, want := alphaBounds(render(cfg)), image.Rect(left, top, left+auto.Dx(), top+auto.Dy()); got != want {
-		t.Fatalf("positioned strip bounds = %v, want %v", got, want)
+	placed := image.Rect(left, top, left+auto.Dx(), top+auto.Dy()).Intersect(automatic.Bounds())
+	if got := alphaBounds(render(cfg)); got != placed {
+		t.Fatalf("positioned strip bounds = %v, want %v", got, placed)
 	}
 	// Resampling can make the first visible row transparent, so compare the
 	// scaled pixels at the configured origin as well as the unscaled bounds.
@@ -103,7 +104,7 @@ func TestStudioInfoStripHonorsExplicitTopPositionAndScale(t *testing.T) {
 	heightScaled := int(math.Round(float64(auto.Dy()) * scale))
 	target := image.Rect(left, top, left+widthScaled, top+heightScaled)
 	expected := image.NewRGBA(automatic.Bounds())
-	xdraw.CatmullRom.Scale(expected, target, automatic, auto, draw.Over, nil)
+	xdraw.CatmullRom.Scale(expected, target, automatic.SubImage(auto), auto, draw.Over, nil)
 	cfg.Canvas.Objects["ratings"] = ObjectPlacement{X: &x, Y: &y, Scale: scale}
 	if got := render(cfg); !bytes.Equal(got.Pix, expected.Pix) {
 		t.Fatalf("scaled strip raster differs at %v (ink bounds %v, want %v)", target, alphaBounds(got), alphaBounds(expected))

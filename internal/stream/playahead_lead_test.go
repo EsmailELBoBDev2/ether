@@ -390,6 +390,72 @@ func TestReadAheadLeadYieldsToDepth(t *testing.T) {
 	})
 }
 
+func TestReadAheadWakesOrdinaryPeerAfterNearCreditExpires(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cache := &roomCache{}
+		cache.room.Store(16 << 20)
+		e := playEngine(t, newFakeFetcher(), cache)
+		lead, c := coveredSource(e)
+		peer, d := coveredSource(e)
+		peer.playLead.Store(nil)
+		peer.playRate.Store(1024)
+		d.window = peer.playAheadBytes()
+		d.playNext = d.next
+		peer.playWake = make(chan struct{}, 1)
+		peer.playWaiting.Store(true)
+		ordinary := c.playNext
+		if w := peer.playWindow(); peer.playReady(w.from, w.ordinary, w.depth) {
+			t.Fatal("fixture needs the peer to be covered by its near window")
+		}
+		if _, _, end, _ := lead.playTarget(); end <= ordinary {
+			t.Fatal("covered peer prematurely blocked extension")
+		}
+		time.Sleep(activeStreamWindow + time.Nanosecond)
+		if _, _, end, _ := lead.playTarget(); end != ordinary {
+			t.Fatal("extension took priority over the peer's ordinary work")
+		}
+		select {
+		case <-peer.playWake:
+		default:
+			t.Fatal("ordinary peer remained asleep after its near-window credit expired")
+		}
+		d.playNext = d.next + peer.playAheadBytes()
+		if _, _, end, _ := lead.playTarget(); end <= ordinary {
+			t.Fatal("extension stayed blocked after the peer recovered its ordinary depth")
+		}
+	})
+}
+
+func TestReadAheadLeadPublishesCursorOwnerBeforeWake(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFakeFetcher()
+		s := goalSource(t, f, playEngine(t, f, &roomCache{}), "owner.mkv")
+		synctest.Wait()
+		s.mu.Lock()
+		s.playRunning = true // let the test observe the first wake without dispatch
+		s.mu.Unlock()
+		s.playLead.Store(&readAheadLead{n: 10 << 20})
+		for _, playID := range []string{"first", "second"} {
+			time.Sleep(time.Nanosecond)
+			tally := s.sessions.of(playID)
+			cur, _ := s.readAheadPast(0, 4096, 0, tally)
+			select {
+			case <-s.playWake:
+			default:
+				t.Fatal("cursor did not wake the loop")
+			}
+			w := s.playWindow()
+			if w.c != cur || w.owner != tally || s.playAheadFetchOpts(t.Context(), w.c, 1).tally != tally {
+				t.Fatalf("eligible cursor lacks the tally for %q at its first wake", playID)
+			}
+		}
+		s.readAheadPast(0, 2048, 0, s.sessions.of("trailing"))
+		if w := s.playWindow(); w.owner == nil || w.owner.playID != "second" {
+			t.Fatal("a short read behind the cursor claimed its future bytes")
+		}
+	})
+}
+
 func TestReadAheadLeadResumesAfterPeerFill(t *testing.T) {
 	for _, mode := range []string{"batch", "rolling"} {
 		t.Run(mode, func(t *testing.T) {
@@ -481,7 +547,7 @@ func TestReadAheadLeadPlayhead(t *testing.T) {
 			if tc.n > 0 && len(s.playWake) == 0 {
 				t.Errorf("%s: position change did not wake fill", tc.name)
 			}
-			if got := s.DrivingReadAhead(tc.position, tc.n); got != (tc.want != nil && tc.n > 0) {
+			if got := s.DrivingReadAhead("", tc.position, tc.n); got != (tc.want != nil && tc.n > 0) {
 				t.Errorf("%s: driving = %t", tc.name, got)
 			}
 			if got, _, _, _ := s.playTarget(); got != tc.want {
@@ -515,7 +581,7 @@ func TestReadAheadLeadDriving(t *testing.T) {
 			{"unlimited", -1, true},
 		} {
 			cache.limit = tc.limit
-			got := s.DrivingReadAhead(c.next, 10<<30)
+			got := s.DrivingReadAhead("", c.next, 10<<30)
 			planned := s.playWindow().c == c
 			if got != tc.want || planned != tc.want {
 				t.Errorf("%s: driving %t, planner %t, want %t", tc.name, got, planned, tc.want)
@@ -547,7 +613,7 @@ func TestReadAheadLeadDrivingForReport(t *testing.T) {
 			{"no lead", c.next, 0, false},
 			{"large lead", 1, 1<<63 - 1, true},
 		} {
-			if got := s.DrivingReadAhead(tc.position, tc.n); got != tc.want {
+			if got := s.DrivingReadAhead("", tc.position, tc.n); got != tc.want {
 				t.Errorf("%s: driving %t, want %t", tc.name, got, tc.want)
 			}
 		}

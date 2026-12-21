@@ -133,6 +133,7 @@ type goalFakeSource struct {
 	*fakeSource
 	e       *goalEngine
 	driving atomic.Bool
+	drive   func() bool
 }
 
 func (s *goalFakeSource) SetPlaybackPaused(paused bool) {
@@ -145,7 +146,12 @@ func (s *goalFakeSource) SetPlaybackPaused(paused bool) {
 
 func (s *goalFakeSource) ReleasePausedBuffers() { s.e.note("release") }
 
-func (s *goalFakeSource) DrivingReadAhead(int64, int64) bool { return s.driving.Load() }
+func (s *goalFakeSource) DrivingReadAhead(string, int64, int64) bool {
+	if s.drive != nil {
+		return s.drive()
+	}
+	return s.driving.Load()
+}
 
 func (s *goalFakeSource) SetReadAheadLead(position, n int64) bool {
 	s.driving.Store(n > 0 && !s.e.refuse)
@@ -217,6 +223,16 @@ func drainGoals(e *goalEngine) {
 			return
 		}
 	}
+}
+
+func testReserveRequest(s *session, position time.Duration, state string) reserveRequest {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.reserveRequestLocked(position, state)
+}
+
+func maintainReserveAt(m *Manager, s *session, position time.Duration, state string) {
+	m.maintainReserve(s, testReserveRequest(s, position, state))
 }
 
 // reserveStarted reports whether playback's own reserve holds or runs a
@@ -473,12 +489,12 @@ func TestDirectPlayLeadWithdrawal(t *testing.T) {
 				g.info.Duration = 0
 				g.mu.Unlock()
 			case "end":
-				if h.m.publishReadAheadLead(s, g, 100*time.Second, 100*time.Second, time.Minute) != nil {
+				if h.m.publishReadAheadLead(s, testReserveRequest(s, 100*time.Second, "playing"), h.m.reserveConfigVersion.Load(), 100*time.Second, time.Minute) != nil {
 					t.Error("zero lead suppressed reserve")
 				}
 			}
 			if reason != "end" {
-				h.m.maintainReserve(s, 11*time.Second, "playing")
+				maintainReserveAt(h.m, s, 11*time.Second, "playing")
 			}
 			if reason == "shared lost duration" {
 				select {
@@ -490,5 +506,123 @@ func TestDirectPlayLeadWithdrawal(t *testing.T) {
 				t.Fatal("lead remained")
 			}
 		})
+	}
+}
+
+func TestStaleReserveReportCannotRepublishLead(t *testing.T) {
+	for _, action := range []string{"stop", "encoder"} {
+		t.Run(action, func(t *testing.T) {
+			h, e, _ := goalHarness(t, false)
+			ps := prepareDirect(h, "viewer")
+			h.m.PlaybackSessionProgress(ps.ID, 10*time.Second, "playing")
+			s := h.m.lookup(ps.ID)
+			inFlight := testReserveRequest(s, 10*time.Second, "playing")
+			drainGoals(e)
+			if action == "stop" {
+				h.m.PlaybackSessionProgress(ps.ID, 11*time.Second, "stopped")
+			} else {
+				h.m.SetDecision(ps.ID, core.Decision{Kind: core.DecisionRemux})
+			}
+			if got := nextGoal(t, e); got.lead != 0 {
+				t.Fatalf("withdrawal published a lead: %+v", got)
+			}
+			h.m.maintainReserve(s, inFlight)
+			select {
+			case got := <-e.goals:
+				t.Fatalf("stale report mutated the withdrawn lead: %+v", got)
+			default:
+			}
+		})
+	}
+}
+
+func TestStaleHandoverKeepsReplacementReserve(t *testing.T) {
+	h, _, _ := goalHarness(t, false)
+	ps := prepareDirect(h, "viewer")
+	h.m.PlaybackSessionProgress(ps.ID, 10*time.Second, "playing")
+	s := h.m.lookup(ps.ID)
+	old := s.current()
+	source := old.src.(*goalFakeSource)
+	entered, unblock, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	source.drive = func() bool {
+		close(entered)
+		<-unblock
+		return true
+	}
+	report := testReserveRequest(s, 10*time.Second, "playing")
+	go func() {
+		defer close(done)
+		h.m.maintainReserve(s, report)
+	}()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		close(unblock)
+		<-done
+		t.Fatal("the old report did not check handover")
+	}
+	// Install the state of a newer adaptive reserve, which has no Usenet
+	// handover report and must keep running after the old driver returns.
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	replacement := &generation{}
+	s.mu.Lock()
+	s.cur = replacement
+	s.reserve.mu.Lock()
+	s.reserve.generation, s.reserve.ctx, s.reserve.cancel = replacement, ctx, cancel
+	s.reserve.running = true
+	s.reserve.mu.Unlock()
+	s.mu.Unlock()
+	close(unblock)
+	<-done
+	s.mu.Lock()
+	s.cur = old
+	s.mu.Unlock()
+	s.reserve.mu.Lock()
+	kept := s.reserve.generation == replacement && s.reserve.running && s.reserve.ctx == ctx
+	s.reserve.mu.Unlock()
+	if !kept || ctx.Err() != nil {
+		t.Fatal("stale handover discarded or cancelled the replacement reserve")
+	}
+}
+
+func TestReadAheadReductionWithdrawsLead(t *testing.T) {
+	h, e, _ := goalHarness(t, false, mkv("A", 100_000_000, 10*time.Minute))
+	ps := prepareDirect(h, "viewer")
+	h.m.PlaybackSessionProgress(ps.ID, 10*time.Second, "playing")
+	before := nextGoal(t, e).lead
+	minutes := 1
+	h.cfg.Cache.PlaybackReadAheadMinutes = &minutes
+	h.m.SetConfig(h.cfg)
+	if got := nextGoal(t, e).lead; got != 0 {
+		t.Fatalf("reducing the lead left %d bytes published", got)
+	}
+	h.m.PlaybackSessionProgress(ps.ID, 10*time.Second, "playing")
+	if after := nextGoal(t, e).lead; after <= 0 || after >= before {
+		t.Fatalf("next report used %d bytes after reducing %d", after, before)
+	}
+}
+
+func TestParkedHolderCannotVetoOrKeepReadAheadLead(t *testing.T) {
+	h, e, _ := goalHarness(t, false)
+	player := prepareDirect(h, "player")
+	parked := prepareDirect(h, "parked")
+	h.m.PlaybackSessionProgress(parked.ID, 10*time.Second, "playing")
+	h.m.SetDecision(parked.ID, core.Decision{Kind: core.DecisionRemux})
+	if !h.m.MarkSurfacePrepared(parked.ID) {
+		t.Fatal("could not park sibling")
+	}
+	s := h.m.lookup(parked.ID)
+	if player.Source != s.current().src || s.viewerState != "playing" {
+		t.Fatal("fixture needs a parked holder of the same source with a playing report")
+	}
+	drainGoals(e)
+	h.m.PlaybackSessionProgress(player.ID, 10*time.Second, "playing")
+	if nextGoal(t, e).lead <= 0 {
+		t.Fatal("parked encoder vetoed the live viewer's lead")
+	}
+	h.m.PlaybackSessionProgress(player.ID, 11*time.Second, "stopped")
+	if nextGoal(t, e).lead != 0 {
+		t.Fatal("parked holder kept the lead after the last viewer stopped")
 	}
 }

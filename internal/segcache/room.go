@@ -60,7 +60,7 @@ func (c *Cache) roomLocked(limit int64) int64 {
 	} else {
 		limit = highWatermark(limit) - 1
 	}
-	used := c.used + c.segmentReserved + c.pendingUnlinkBytes
+	used := c.used + c.segmentReserved + c.roomUnlinkBytes
 	if c.files != nil {
 		// Conservative against the segment volume floor when whole files
 		// live on a separate disk. Both still count against the budget.

@@ -161,6 +161,7 @@ func (m *Manager) applyPlaybackProgressWithAction(sessions []*session, watching 
 		if state == "paused" && s.cur != nil {
 			pausedRelease = s.cur.releaseID()
 		}
+		reserve := s.reserveRequestLocked(position, state)
 		s.mu.Unlock()
 		if redirectGen != nil {
 			m.recordDeliveredRelease(context.Background(), s, redirectGen)
@@ -177,7 +178,7 @@ func (m *Manager) applyPlaybackProgressWithAction(sessions []*session, watching 
 		}
 		m.startSubtitleCheck(s)
 		m.noteCause(pausedRelease, core.CacheCausePaused)
-		m.maintainReserve(s, position, state)
+		m.maintainReserve(s, reserve)
 	}
 	if (state == "stopped" || state == "paused") && len(sessions) > 0 {
 		m.reg.poke()

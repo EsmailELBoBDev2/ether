@@ -86,7 +86,8 @@ func (c *prefixCache) Put(_ string, i int, b []byte) error {
 
 func (c *prefixCache) UsageLimit() int64 { return c.limit }
 
-func (c *prefixCache) Has(_ string, i int) bool { _, ok := c.parts.Load(i); return ok }
+func (c *prefixCache) Has(_ string, i int) bool                { _, ok := c.parts.Load(i); return ok }
+func (c *prefixCache) HasIndexedSegment(id string, i int) bool { return c.Has(id, i) }
 
 // The selected reader must be within the reporting viewer's lead and buffer
 // to take over that session's reserve, including on a shared source.
@@ -96,7 +97,7 @@ func TestDirectPlayCachedPrefix(t *testing.T) {
 		for _, mode := range []string{"batch", "rolling"} {
 			for _, scenario := range []string{
 				"open", "seek", "cached", "paused", "idle", "cold", "zero cap", "handover", "between reports", "drain", "encoder leaves",
-				"shared opening", "caught up", "remux switch", "unknown switch", "slow seek",
+				"shared opening", "shared opening inside lead", "caught up", "remux switch", "unknown switch", "slow seek",
 				"cap report first", "cap worker first", "lost duration",
 			} {
 				t.Run(kind+"/"+mode+"/"+scenario, func(t *testing.T) {
@@ -109,7 +110,8 @@ func TestDirectPlayCachedPrefix(t *testing.T) {
 
 func checkReservePrefix(t *testing.T, kind, mode, scenario string) {
 	duration := 256 * time.Second
-	shared := scenario == "shared opening" || scenario == "caught up"
+	insideLead := scenario == "shared opening inside lead"
+	shared := scenario == "shared opening" || insideLead || scenario == "caught up"
 	if shared {
 		duration = 1024 * time.Second
 	}
@@ -182,6 +184,7 @@ func checkReservePrefix(t *testing.T, kind, mode, scenario string) {
 	readFor := func(g *generation, at int64) {
 		t.Helper()
 		ctx := m.withUsenetRead(t.Context(), g)
+		ctx = core.WithPlaybackRead(ctx, core.PlaybackRead{PlayID: g.sess.id})
 		if _, err := src.(core.ContextReaderAt).ReadAtContext(ctx, make([]byte, 4096), at); err != nil {
 			t.Fatal(err)
 		}
@@ -201,36 +204,59 @@ func checkReservePrefix(t *testing.T, kind, mode, scenario string) {
 		leader.lastProgressAt = time.Now()
 		m.sessions[leader.id] = leader
 		f.stall = make(chan struct{})
-		const ahead = 2 << 20
+		ahead := int64(2 << 20)
+		if insideLead {
+			ahead = 768 << 10 // 192 seconds, inside the trailing viewer's lead
+		}
+		leaderPos := tm.TimeAt(ahead)
 		readFor(front, ahead)
 		readFor(front, ahead+4096)
 		readFor(front, ahead+64<<10)
-		m.maintainReserve(leader, 512*time.Second, "playing")
+		maintainReserveAt(m, leader, leaderPos, "playing")
 		synctest.Wait()
 		if !front.usesUsenet() || f.stalled.Load() == 0 {
 			t.Fatal("expected a cold leading reader with a stalled fill")
 		}
 		read(0)
-		m.maintainReserve(s, 0, "playing")
+		maintainReserveAt(m, s, 0, "playing")
 		synctest.Wait()
+		driver := src.(core.ReadAheadLeadSetter)
+		lead := tm.OffsetAt(300 * time.Second)
+		if insideLead {
+			if cache.Has("movie", 2) || !driver.DrivingReadAhead(leader.id, 0, lead) {
+				t.Fatal("fixture needs an eligible reader inside the lead with an uncached hole")
+			}
+			if driver.DrivingReadAhead(s.id, 0, lead) || !s.reserve.running {
+				t.Fatal("another viewer's cursor displaced the opening reserve across a hole")
+			}
+		}
 		// Let the planner recheck the reader before the leader reports.
 		time.Sleep(2 * time.Second)
-		m.maintainReserve(s, 2*time.Second, "playing")
+		maintainReserveAt(m, s, 2*time.Second, "playing")
 		synctest.Wait()
-		m.maintainReserve(leader, 513*time.Second, "playing")
+		maintainReserveAt(m, leader, leaderPos+time.Second, "playing")
 		synctest.Wait()
 		close(f.stall)
 		synctest.Wait()
-		if !cache.Has("movie", 23) {
+		if !cache.Has("movie", int(ahead/reservePart)+7) {
 			t.Fatal("leader lost its fill")
 		}
-		if scenario == "shared opening" && (!cache.Has("movie", 2) || g.usesUsenet()) {
+		if (scenario == "shared opening" || insideLead) && (!cache.Has("movie", 2) || g.usesUsenet()) {
 			t.Fatal("trailing reserve did not cross the cached opening before a demand miss")
+		}
+		if insideLead {
+			if err := e.Prefetch(t.Context(), "movie", doc, 0, ahead+68<<10); err != nil {
+				t.Fatal(err)
+			}
+			synctest.Wait()
+			if !driver.DrivingReadAhead(s.id, 0, lead) {
+				t.Fatal("a fully cached bridge did not let the shared reader take over")
+			}
 		}
 		if scenario == "caught up" {
 			// The leader has read 68 KiB past 512 s. Catch up exactly.
 			read(ahead + 68<<10)
-			m.maintainReserve(s, 529*time.Second, "playing")
+			maintainReserveAt(m, s, 529*time.Second, "playing")
 			synctest.Wait()
 			if s.reserve.generation != nil || g.usesUsenet() {
 				t.Fatal("viewer at the leading reader kept a reserve or used a slot")
@@ -256,7 +282,7 @@ func checkReservePrefix(t *testing.T, kind, mode, scenario string) {
 			defer s.reserve.stop()
 		}
 		pos = 16 * time.Second
-		m.maintainReserve(s, pos, "playing")
+		maintainReserveAt(m, s, pos, "playing")
 		synctest.Wait()
 		if recoverCap {
 			if !s.reserve.running || f.stalled.Load() == 0 || cache.Has("movie", 24) {
@@ -264,7 +290,7 @@ func checkReservePrefix(t *testing.T, kind, mode, scenario string) {
 			}
 			cache.limit = -1
 			if scenario == "cap report first" {
-				m.maintainReserve(s, pos, "playing")
+				maintainReserveAt(m, s, pos, "playing")
 				synctest.Wait()
 				if s.reserve.running {
 					t.Fatal("unchanged report did not retire the reserve")
@@ -315,7 +341,7 @@ func checkReservePrefix(t *testing.T, kind, mode, scenario string) {
 		if scenario == "unknown switch" {
 			s.decision = ""
 		}
-		m.maintainReserve(s, pos, "playing")
+		maintainReserveAt(m, s, pos, "playing")
 		synctest.Wait()
 		if !s.reserve.running || f.stalled.Load() == 0 {
 			t.Fatal("expected a stalled reserve before direct play")
@@ -327,14 +353,14 @@ func checkReservePrefix(t *testing.T, kind, mode, scenario string) {
 		// next report can publish a lead, but still has no reader.
 		encoder := &session{id: "encoder", decision: core.DecisionRemux, cur: &generation{src: src}}
 		m.sessions[encoder.id] = encoder
-		m.maintainReserve(s, pos, s.viewerState)
+		maintainReserveAt(m, s, pos, s.viewerState)
 		synctest.Wait()
 		if !s.reserve.running || len(f.calls) == 0 {
 			t.Fatal("vetoed reserve did not start")
 		}
 		delete(m.sessions, encoder.id)
 	}
-	m.maintainReserve(s, pos, s.viewerState)
+	maintainReserveAt(m, s, pos, s.viewerState)
 	synctest.Wait()
 	if g.usesUsenet() {
 		t.Fatal("reserve charged a viewer slot")
@@ -360,7 +386,7 @@ func checkReservePrefix(t *testing.T, kind, mode, scenario string) {
 				g.info.Duration = 0
 				g.mu.Unlock()
 			}
-			m.maintainReserve(s, 48*time.Second, "playing")
+			maintainReserveAt(m, s, 48*time.Second, "playing")
 			synctest.Wait()
 			// Admit elsewhere, then establish an ordinary reader at 16 s.
 			// It matches the opening report but is behind the seek.
@@ -369,7 +395,7 @@ func checkReservePrefix(t *testing.T, kind, mode, scenario string) {
 			read(reservePart)
 			read(2 * reservePart)
 			driver := src.(core.ReadAheadLeadSetter)
-			if !driver.DrivingReadAhead(0, size) || driver.DrivingReadAhead(tm.OffsetAt(48*time.Second), size) {
+			if !driver.DrivingReadAhead(s.id, 0, size) || driver.DrivingReadAhead(s.id, tm.OffsetAt(48*time.Second), size) {
 				t.Fatal("expected a reader inside only the old bounds")
 			}
 			close(f.stall)
@@ -389,7 +415,7 @@ func checkReservePrefix(t *testing.T, kind, mode, scenario string) {
 			read(3<<20 + 128<<10)
 			read(3<<20 + 256<<10)
 			if scenario == "drain" {
-				m.maintainReserve(s, 208*time.Second, "playing")
+				maintainReserveAt(m, s, 208*time.Second, "playing")
 				synctest.Wait()
 			}
 			close(f.stall)
@@ -407,7 +433,7 @@ func checkReservePrefix(t *testing.T, kind, mode, scenario string) {
 		if e.Stats().Coalesced == joined {
 			t.Fatal("engine did not join the stalled reserve fetch")
 		}
-		m.maintainReserve(s, pos, "playing")
+		maintainReserveAt(m, s, pos, "playing")
 		synctest.Wait()
 		if s.reserve.generation != nil || s.reserve.running {
 			t.Fatal("reader did not take over")

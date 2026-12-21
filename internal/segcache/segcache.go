@@ -98,7 +98,8 @@ type Cache struct {
 	parked             lruList  // entries found pinned/protected during eviction
 	parkDirty          bool     // protection may have shrunk; merge parked back into lru
 	pendingUnlinks     []*entry // entries dropped in Put awaiting background unlink
-	pendingUnlinkBytes int64    // bytes in pendingUnlinks not yet unlinked from disk
+	pendingUnlinkBytes int64    // queued unlinks counted by disk-floor admission
+	roomUnlinkBytes    int64    // all dropped bytes not yet confirmed gone from disk
 	floorEnabled       bool
 	floorOKSnap        bool
 	floorCapSnap       int64
@@ -357,18 +358,21 @@ func (c *Cache) GetContext(ctx context.Context, releaseID string, segment int) (
 			c.dropLocked(e)
 		}
 		c.mu.Unlock()
-		if errors.Is(err, fs.ErrNotExist) {
+		gone := errors.Is(err, fs.ErrNotExist)
+		if gone {
 			c.logger.Warn("cached segment vanished from disk", "release", releaseID, "segment", segment)
 		} else {
 			c.logger.Warn("dropping corrupt cached segment", "release", releaseID,
 				"segment", segment, "err", err)
-			if rerr := os.Remove(path); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
+			rerr := os.Remove(path)
+			gone = rerr == nil || errors.Is(rerr, fs.ErrNotExist)
+			if !gone {
 				c.logger.Warn("remove corrupt segment", "path", path, "err", rerr)
 			}
 		}
 		if dropped {
 			c.mu.Lock()
-			c.finishDeletingLocked(r, segment)
+			c.finishDroppedLocked(e, gone)
 			c.mu.Unlock()
 		}
 		return nil, false
@@ -448,12 +452,14 @@ func (c *Cache) Peek(releaseID string, segment, n int) ([]byte, int64, bool) {
 			c.dropLocked(e)
 		}
 		c.mu.Unlock()
-		if errors.Is(err, errCorrupt) {
-			_ = os.Remove(path)
+		gone := errors.Is(err, fs.ErrNotExist)
+		if !gone {
+			rerr := os.Remove(path)
+			gone = rerr == nil || errors.Is(rerr, fs.ErrNotExist)
 		}
 		if dropped {
 			c.mu.Lock()
-			c.finishDeletingLocked(r, segment)
+			c.finishDroppedLocked(e, gone)
 			c.mu.Unlock()
 		}
 		return nil, 0, false
@@ -486,6 +492,25 @@ func (c *Cache) Has(releaseID string, segment int) bool {
 		_, _, present = c.Peek(releaseID, segment, 0)
 	}
 	return present
+}
+
+// HasIndexedSegment reports validated local cache coverage without disk
+// discovery or a query to the shared cache.
+func (c *Cache) HasIndexedSegment(releaseID string, segment int) bool {
+	if c.shared != nil {
+		if fallback := c.shared.localFallback(); fallback != nil {
+			return fallback.HasIndexedSegment(releaseID, segment)
+		}
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if r := c.rels[releaseID]; !c.closed && !c.passThrough && r != nil {
+		if e := r.segs[segment]; e != nil {
+			return !e.unverified
+		}
+	}
+	return false
 }
 
 // Put stores (or replaces) a segment crash-safely (temp file + rename) and
@@ -1266,7 +1291,7 @@ func (c *Cache) insertLocked(r *release, seg int, size, nowNs int64) {
 	c.publishRoomLocked()
 }
 
-// dropLocked removes e from the index and accounting (not from disk).
+// dropLocked removes e from the resident index. Room still counts its file.
 func (c *Cache) dropLocked(e *entry) {
 	if e.rel.deleting == nil {
 		e.rel.deleting = make(map[int]int)
@@ -1277,6 +1302,7 @@ func (c *Cache) dropLocked(e *entry) {
 	e.rel.removeEntry(e)
 	delete(e.rel.segs, e.seg)
 	c.used -= e.size
+	c.roomUnlinkBytes += e.size
 	e.rel.bytes -= e.size
 	c.segCount--
 	c.publishRoomLocked()
@@ -1292,9 +1318,11 @@ func (c *Cache) finishDeletingLocked(r *release, seg int) {
 	c.reapReleaseLocked(r)
 }
 
-func (c *Cache) queueUnlinkLocked(e *entry) {
-	c.pendingUnlinks = append(c.pendingUnlinks, e)
-	c.pendingUnlinkBytes += e.size
+func (c *Cache) finishDroppedLocked(e *entry, gone bool) {
+	c.finishDeletingLocked(e.rel, e.seg)
+	if gone {
+		c.roomUnlinkBytes -= e.size
+	}
 	c.publishRoomLocked()
 }
 
@@ -1519,7 +1547,8 @@ func (c *Cache) dropOverHardBudget() {
 		evictedBytes += e.size
 		evictedEntries++
 		c.dropLocked(e)
-		c.queueUnlinkLocked(e)
+		c.pendingUnlinks = append(c.pendingUnlinks, e)
+		c.pendingUnlinkBytes += e.size
 	}
 	c.recordEvictionLocked(evictedBytes, evictedEntries, &pending)
 	c.checkBudgetTransitionLocked(&pending)
@@ -1725,18 +1754,20 @@ func (c *Cache) deleteFiles(victims []*entry, fromPending bool) error {
 		c.mu.Lock()
 		_, readded := e.rel.segs[e.seg]
 		c.mu.Unlock()
+		gone := readded
 		if !readded {
 			path := filepath.Join(e.rel.dir, segName(e.seg))
-			if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			err := os.Remove(path)
+			gone = err == nil || errors.Is(err, fs.ErrNotExist)
+			if !gone {
 				errs = append(errs, err)
 			}
 		}
 		c.mu.Lock()
-		c.finishDeletingLocked(e.rel, e.seg)
 		if fromPending {
 			c.pendingUnlinkBytes -= e.size
-			c.publishRoomLocked()
 		}
+		c.finishDroppedLocked(e, gone)
 		c.mu.Unlock()
 		st.Unlock()
 	}

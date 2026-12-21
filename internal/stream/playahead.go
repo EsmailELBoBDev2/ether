@@ -234,11 +234,14 @@ func (s *source) playAheadLoop() {
 	s.e.playSources.Store(s, struct{}{})
 	defer s.e.playSources.Delete(s)
 	for {
+		s.playWaiting.Store(true)
 		select {
 		case <-s.ctx.Done():
+			s.playWaiting.Store(false)
 			return
 		case <-s.playWake:
 		}
+		s.playWaiting.Store(false)
 		for {
 			var again bool
 			var err error
@@ -461,12 +464,13 @@ func (s *source) playAheadRun() (again bool, err error) {
 			inflight++
 			mu.Unlock()
 			wg.Add(1)
+			opts := s.playAheadFetchOpts(chunkCtx, c, 1)
 			go func() {
 				defer wg.Done()
 				defer cancel()
 				// failFast: a failure ends the chunk (and the run) at once,
 				// even with a stalled article after it in the chunk.
-				ferr := s.e.prefetchRangeN(chunkCtx, s.rel, s.plan, s.fo.cacheID, sp.from, sp.to-sp.from, s.playAheadFetchOpts(chunkCtx, c, 1))
+				ferr := s.e.prefetchRangeN(chunkCtx, s.rel, s.plan, s.fo.cacheID, sp.from, sp.to-sp.from, opts)
 				mu.Lock()
 				inflight--
 				switch {
@@ -661,6 +665,8 @@ type playWindow struct {
 	c                                *cursor
 	from, ordinary, end, held, depth int64
 	offset, consumed, minConsumed    int64
+	demandStart                      int64
+	owner                            *sessionTally
 	lead                             *readAheadLead
 }
 
@@ -668,14 +674,53 @@ type playWindow struct {
 // viewer's lead. Another viewer can be reading much farther into the file.
 // A match wakes the loop so either the report or the reserve worker can
 // resume filling after the cache limit recovers on an unchanged lead.
-func (s *source) DrivingReadAhead(position, n int64) bool {
+func (s *source) DrivingReadAhead(playID string, position, n int64) bool {
 	w := s.playWindow()
+	ownReader := playID != "" && w.owner != nil && w.owner.playID == playID
 	driving := w.c != nil && w.lead != nil && position >= 0 && n > 0 &&
-		w.offset >= position && w.offset-position-w.minConsumed <= n
+		w.offset >= position && w.offset-position-w.minConsumed <= n &&
+		(ownReader || w.demandStart <= position || s.cachedReadAheadBridge(position, w.demandStart))
 	if driving {
 		s.signalPlayAhead()
 	}
 	return driving
+}
+
+// A later viewer's cursor can cover the reporting viewer only if every byte
+// up to its demand is already cached. Use verified, indexed segments so
+// handover never has to read the cache or resolve an archive layout.
+func (s *source) cachedReadAheadBridge(from, to int64) bool {
+	cache, ok := s.e.cache.(interface{ HasIndexedSegment(string, int) bool })
+	if !ok || s.releaseID == "" || s.plan.encrypted != nil || s.plan.beforeRARGap(from, to) < to {
+		return false
+	}
+	layout := s.plan.layout()
+	if layout == nil {
+		return false
+	}
+	var covered int64
+	for _, pc := range layout.pieces(from, to-from) {
+		if !s.plan.isVerified(pc.vol) {
+			return false
+		}
+		file := s.plan.vols[pc.vol]
+		next := pc.off
+		for _, slot := range file.slotsFor(pc.off, pc.n) {
+			begin, end, exact := file.rangeOf(slot)
+			if !exact || begin > next || end <= next || !cache.HasIndexedSegment(s.releaseID, file.cacheSlot(slot)) {
+				return false
+			}
+			next = end
+			if next >= pc.off+pc.n {
+				break
+			}
+		}
+		if next < pc.off+pc.n {
+			return false
+		}
+		covered += pc.n
+	}
+	return covered == to-from
 }
 
 func (s *source) playMinBytes() int64 {
@@ -740,7 +785,8 @@ func (s *source) playWindow() playWindow {
 		from = min(from, end)
 	}
 	return playWindow{c: c, depth: depth, from: from, ordinary: min(ordinary, end), end: end,
-		held: max(0, c.playNext-ordinary), offset: c.next, consumed: c.consumed, minConsumed: minConsumed, lead: lead}
+		held: max(0, c.playNext-ordinary), offset: c.next, consumed: c.consumed, minConsumed: minConsumed,
+		demandStart: c.demandStart, owner: c.tally.Load(), lead: lead}
 }
 
 // playTarget caps total coverage beyond ordinary depth. A batch finishes
@@ -783,6 +829,10 @@ func (s *source) extensionShare(room, held int64) (int64, bool) {
 			// near window, gap and low-water rules as the peer's own loop.
 			if peer.playReady(w.from, w.ordinary, w.depth) {
 				short = true
+				if peer.playWaiting.Load() {
+					// Its near-window credit can expire without another read.
+					peer.signalPlayAhead()
+				}
 			}
 			if w.c != nil && peer.playLead.Load() != nil {
 				pool += w.held

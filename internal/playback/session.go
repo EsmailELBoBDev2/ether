@@ -319,6 +319,7 @@ type session struct {
 	hasAlias              bool
 	sources               *sourceLifetime
 	reserve               reserveState
+	reserveRevision       uint64        // guarded by mu; orders reports and delivery changes
 	viewerPosition        time.Duration // guarded by mu, from authenticated Plex timeline
 	viewerAt              time.Time
 	viewerState           string
@@ -696,6 +697,7 @@ func (s *session) releaseSourcePausedBuffersLocked() {
 }
 
 func (s *session) setViewerStateLocked(state string, now time.Time) {
+	s.reserveRevision++
 	if state == "paused" || state == "stopped" {
 		s.cancelReadAheadPreparationLocked()
 	}

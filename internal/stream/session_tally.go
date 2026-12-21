@@ -18,6 +18,7 @@ import (
 // a probe) is marked on the segment (segData.fetched) and counts as fetched
 // for the first session that reads it.
 type sessionTally struct {
+	playID          string
 	fetched, cached atomic.Int64
 
 	mu      sync.Mutex
@@ -138,7 +139,7 @@ func (t *sessionTallies) of(playID string) *sessionTally {
 	}
 	tally := t.by[playID]
 	if tally == nil {
-		tally = &sessionTally{}
+		tally = &sessionTally{playID: playID}
 		t.by[playID] = tally
 	}
 	return tally

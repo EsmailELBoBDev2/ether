@@ -291,13 +291,41 @@ func TestAdmissibleRoomCountsPendingUnlinks(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.mu.Lock()
-	c.pendingUnlinkBytes = 250
+	c.roomUnlinkBytes = 250
 	c.publishRoomLocked()
 	c.mu.Unlock()
 	mustPut(t, c, "a", 0, payload("a", 0, 1, 100))
 	checkRoomPublished(t, c, "put")
 	if got := c.AdmissibleRoom(); got != 599 {
 		t.Fatalf("room %d, want 599", got)
+	}
+}
+
+func TestAdmissibleRoomWaitsForLocalEvictionUnlink(t *testing.T) {
+	c := openT(t, t.TempDir(), 1000)
+	if err := c.Account(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	mustPut(t, c, "old", 0, payload("old", 0, 1, 100))
+	base := c.AdmissibleRoom()
+	var during, pending int64
+	c.mu.Lock()
+	c.beforeUnlink = func() {
+		during = c.AdmissibleRoom()
+		pending = c.pendingSegmentUnlinks()
+	}
+	c.mu.Unlock()
+	c.evictMu.Lock()
+	bytes, err := c.evictLocalTarget(false, false, 100, c.now())
+	c.evictMu.Unlock()
+	if err != nil || bytes != 100 {
+		t.Fatalf("evicted %d bytes: %v", bytes, err)
+	}
+	if during != base || pending != 0 {
+		t.Fatalf("before unlink: room = %d, want %d; admission pending = %d, want 0", during, base, pending)
+	}
+	if got := c.AdmissibleRoom(); got != base+100 {
+		t.Fatalf("after unlink: room = %d, want %d", got, base+100)
 	}
 }
 

@@ -282,6 +282,13 @@ func (e *Engine) doMediaRequest(hc *http.Client, req *http.Request) (*http.Respo
 		return e.torBoxMedia.client(hc, e.now, atConnection, e.noteMediaRequest).Do(req)
 	}
 	client := *hc
+	if key, ok := req.Context().Value(debriderMediaKey{}).(string); ok {
+		authenticated, err := debriderMediaClient(hc, req, key)
+		if err != nil {
+			return nil, err
+		}
+		client = *authenticated
+	}
 	next := hc.Transport
 	if next == nil {
 		next = defaultMediaTransport

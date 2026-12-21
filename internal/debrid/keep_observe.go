@@ -125,6 +125,8 @@ var keepPolicies = map[string]keepPolicy{
 	// No listing by hash.
 	config.DebridPremiumize: {},
 	config.DebridDebridge:   {},
+	config.DebridEasyDebrid: {},
+	config.DebridDebrider:   {},
 }
 
 // keepLists reports whether p is an adapter Observation.list can walk.

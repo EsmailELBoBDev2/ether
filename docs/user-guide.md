@@ -255,6 +255,26 @@ For **Torrin**, copy the key from [Torrin settings](https://torrin.app/app/setti
 It starts with `tr_`. Choose **Torrin** in the add drawer and paste it into
 **API key**.
 
+For **EasyDebrid**, sign in with the email code and copy your API key from the
+[EasyDebrid dashboard](https://easydebrid.com/dashboard). Choose **EasyDebrid**
+under **Sources › Debrid**, paste the key, and select **Test**. The config kind
+is `easydebrid`. Ether streams files already in EasyDebrid's cache through the
+server and sends the torrent hash without tracker URLs. The API exposes cached
+files and links. Keep inventory, new downloads, and automatic cleanup are
+unavailable on this account. Ether limits API calls to 60 per minute per key,
+with at most one third available to background jobs, and honors provider
+cooldowns. [EasyDebrid API reference](https://easydebrid.com/apidoc/index.html).
+
+For **Debrider**, sign in to [Debrider](https://debrider.app/auth/login) and
+copy your API key from account settings. Choose **Debrider** under
+**Sources › Debrid**, paste it, and select **Test**. The config kind is
+`debrider`. Ether streams torrents cached by Debrider through the server.
+The API key is attached only to the server's request to Debrider and stays
+out of playback links saved by Ether. Task creation, Keep inventory, and
+automatic cleanup are unavailable on this account. The 60-call-per-minute
+Ether limit and background share also apply.
+[Debrider API reference](https://dave-1068841.docs.buildwithfern.com/debrider-api-documentation).
+
 The list of services comes from the server, so it always matches the build
 you run. **Debridge** (a debrid aggregator that serves your own underlying
 debrid accounts from one endpoint) also asks for a **Service address**: the

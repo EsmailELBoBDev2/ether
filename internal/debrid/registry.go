@@ -179,4 +179,20 @@ func init() {
 			return newDebridge(cfg.APIKey, opts), nil
 		},
 	})
+	RegisterKind(KindInfo{
+		DefaultBaseURL: easyDebridBase,
+		Kind:           config.DebridEasyDebrid, Label: "EasyDebrid",
+		TokenURL:     "https://easydebrid.com/dashboard",
+		Blurb:        "Stream torrents EasyDebrid already has.",
+		Capabilities: Capabilities{BulkCacheCheck: true, CacheVerdicts: true},
+		factory:      simpleFactory(func(key string, opts ProviderOptions) Provider { return newEasyDebrid(key, opts) }),
+	})
+	RegisterKind(KindInfo{
+		DefaultBaseURL: debriderBase,
+		Kind:           config.DebridDebrider, Label: "Debrider",
+		TokenURL:     "https://debrider.app/auth/login",
+		Blurb:        "Stream torrents Debrider already has.",
+		Capabilities: Capabilities{BulkCacheCheck: true, CacheVerdicts: true},
+		factory:      simpleFactory(func(key string, opts ProviderOptions) Provider { return newDebrider(key, opts) }),
+	})
 }

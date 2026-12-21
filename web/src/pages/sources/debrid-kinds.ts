@@ -43,6 +43,18 @@ export const FALLBACK_DEBRID_KINDS: DebridKindInfo[] = [
     allowed: true,
   },
   { kind: "debridge", label: "Debridge", needsBaseUrl: true, allowed: true },
+  {
+    kind: "easydebrid",
+    label: "EasyDebrid",
+    tokenUrl: "https://easydebrid.com/dashboard",
+    allowed: true,
+  },
+  {
+    kind: "debrider",
+    label: "Debrider",
+    tokenUrl: "https://debrider.app/auth/login",
+    allowed: true,
+  },
 ];
 
 /** Server kinds win; an absent or empty list falls back. */
@@ -106,6 +118,9 @@ export function debridBlurb(info: DebridKindInfo): string {
       return t("Stream torrents Offcloud already has.");
     case "debridge":
       return t("Stream torrents Debridge already has.");
+    case "easydebrid":
+    case "debrider":
+      return t("Stream torrents this service already has.");
     default:
       return info.blurb || t("Stream torrents this service already has.");
   }

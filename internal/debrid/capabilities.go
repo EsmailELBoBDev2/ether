@@ -32,6 +32,10 @@ type fileCacheChecker interface {
 	checkCachedFiles(context.Context, []string) (map[string]CacheVerdict, error)
 }
 
+type cachedFileLister interface {
+	cachedFiles(context.Context, string) ([]File, error)
+}
+
 // VerdictOf reads the tri-state CheckCached result for one hash.
 func VerdictOf(res map[string]bool, hash string) CacheState {
 	c, ok := res[strings.ToLower(strings.TrimSpace(hash))]

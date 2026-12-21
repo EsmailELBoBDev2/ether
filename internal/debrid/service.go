@@ -1781,7 +1781,7 @@ func (s *Service) acquireReleaseOn(ctx context.Context, e *entry, rel core.Relea
 			return ChooseFile(files, &target)
 		}, false, skipReadd)
 	}
-	listed, err := s.debridgeListedFiles(ctx, e, provider, base.InfoHash)
+	listed, err := s.listCachedFiles(ctx, e, provider, base.InfoHash)
 	if err != nil {
 		return Payload{}, err
 	}
@@ -1854,8 +1854,8 @@ func (s *Service) ListReleaseFiles(ctx context.Context, rel core.Release) ([]cor
 		if base.TorrentID == "" && s.knownUncachedForRelease(ctx, e, rel) {
 			continue
 		}
-		if p, ok := e.p.(*debridge); ok {
-			files, err := s.debridgeListedFiles(ctx, e, p, hash)
+		if p, ok := e.p.(cachedFileLister); ok {
+			files, err := s.listCachedFiles(ctx, e, p, hash)
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
@@ -1912,7 +1912,7 @@ func (s *Service) ListReleaseFiles(ctx context.Context, rel core.Release) ([]cor
 
 // Read the same list used to advertise indices before requesting signed
 // stream links. The stream list can omit files without links.
-func (s *Service) debridgeListedFiles(ctx context.Context, e *entry, p *debridge, hash string) ([]File, error) {
+func (s *Service) listCachedFiles(ctx context.Context, e *entry, p cachedFileLister, hash string) ([]File, error) {
 	if err := e.acquire(ctx); err != nil {
 		return nil, err
 	}
@@ -2642,6 +2642,11 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 	ctx = withTrackerRedaction(ctx, base.Magnet)
 	cfg := s.Config()
 	hash := base.InfoHash
+	linkOnly := false
+	switch e.p.(type) {
+	case *easyDebrid, *debrider:
+		linkOnly = true
+	}
 	_, trialAdd := e.p.(pacedProvider)
 	var remembered learnedAnswer
 	if e.api != nil && !isDebridge {
@@ -2705,12 +2710,12 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 	}
 	// Background validation never creates torrents or starts downloads. An
 	// existing account item can be inspected; unknown remains unknown. The
-	// one exception is a provider that serves cached content without
+	// exception is a provider that serves cached content without
 	// adding anything (Premiumize): a positive bulk CheckCached — a
 	// read-only GET — stands in for the account lookup it does not have,
 	// and its cached-only Acquire can then only read, never add.
 	cacheOnlyBackground := false
-	if torrentID == "" && !addAllowed(ctx, lane.SiteAcquireAdd, e.laneClass()) {
+	if !linkOnly && torrentID == "" && !addAllowed(ctx, lane.SiteAcquireAdd, e.laneClass()) {
 		if keepSent(ctx) {
 			// An admitted Keep add the gate refused stops here: no cache
 			// read, add or link follows.
@@ -2765,7 +2770,7 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 			return !trial.protect(p) && (mayRemove == nil || mayRemove(ctx, id))
 		}
 	}
-	if base.Private {
+	if base.Private && !linkOnly {
 		var perr error
 		req, perr = prepareAcquire(ctx, e.p, req, knownCached)
 		if perr != nil {
@@ -2787,8 +2792,10 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 	if !base.Private {
 		claimDownload = download
 	}
-	req.claims = s.claimScope(e, hash, claimDownload, !claimDownload || req.CachedOnly)
-	if s.db != nil && s.clusterNode() != nil {
+	if !linkOnly {
+		req.claims = s.claimScope(e, hash, claimDownload, !claimDownload || req.CachedOnly)
+	}
+	if !linkOnly && s.db != nil && s.clusterNode() != nil {
 		ctx = context.WithValue(ctx, keepGuardKey{}, &keepGuard{db: s.db, provider: e.config().ID, hash: hash, provision: core.KeepWork(ctx) && (isDebridge || e.config().Kind == config.DebridPremiumize), log: s.log})
 	}
 	findDuration = time.Since(findStarted)
@@ -2801,7 +2808,7 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 		skipEntry = cfg.RealDebridSkippedAddName(base.Release)
 		req.skipAdd = skipEntry != ""
 	}
-	if torrentID == "" && !cacheOnlyBackground {
+	if !linkOnly && torrentID == "" && !cacheOnlyBackground {
 		if err := e.addsPaused(s.now()); err != nil {
 			return Payload{}, err
 		}
@@ -2814,7 +2821,7 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 		defer release()
 		torrentID = id
 		req.TorrentID = id
-	} else if !cacheOnlyBackground {
+	} else if !linkOnly && !cacheOnlyBackground {
 		release, err := s.claimReuse(ctx, e, hash)
 		if err != nil {
 			return Payload{}, err
@@ -2828,14 +2835,14 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 	s.takeUp(e.accountFP(), torrentID)
 	readyStarted := time.Now()
 	acquire := func() (*Acquired, error) {
-		if req.Private && !req.privateChecked {
+		if req.Private && !linkOnly && !req.privateChecked {
 			var perr error
 			req, perr = prepareAcquire(ctx, e.p, req, false)
 			if perr != nil {
 				return nil, perr
 			}
 		}
-		if req.TorrentID == "" && !cacheOnlyBackground {
+		if !linkOnly && req.TorrentID == "" && !cacheOnlyBackground {
 			if err := e.addsPaused(s.now()); err != nil {
 				return nil, err
 			}
@@ -2936,7 +2943,7 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 	}
 	acq, err := acquire()
 	_, isQueuedPending := pendingQueue(err)
-	readd := err != nil && !skipReadd && torrentID != "" && pendingTorrent(err) == "" && !isQueuedPending &&
+	readd := !linkOnly && err != nil && !skipReadd && torrentID != "" && pendingTorrent(err) == "" && !isQueuedPending &&
 		(errors.Is(err, ErrGone) || e.api == nil && errors.Is(err, core.ErrNotCached)) && !refusal(err)
 	if readd && !addAllowed(ctx, lane.SiteAcquireReadd, e.laneClass()) {
 		readd = false

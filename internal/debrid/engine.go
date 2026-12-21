@@ -4165,6 +4165,9 @@ func (e *Engine) providerMediaContext(ctx context.Context, provider, target stri
 			cfg := entry.config()
 			route = configuredMediaRoute(cfg)
 			ctx = withMediaOrigin(ctx, cfg.BaseURL, target)
+			if cfg.Kind == config.DebridDebrider {
+				ctx = context.WithValue(ctx, debriderMediaKey{}, cfg.APIKey)
+			}
 		}
 	}
 	return context.WithValue(ctx, providerMediaKey{}, route)

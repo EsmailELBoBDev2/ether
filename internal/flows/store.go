@@ -2281,7 +2281,22 @@ func (s *SQLStore) PruneHistory(ctx context.Context, olderThan time.Time, maxRun
 	return total, s.pruneEventDispositions(ctx, now)
 }
 
+func (s *SQLStore) eventDispositionIndexReady(ctx context.Context) (bool, error) {
+	if s.dialect == store.Postgres {
+		return store.PostgresIndexValid(ctx, s.db, eventDispositionIndex)
+	}
+	var ready bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sqlite_schema
+		WHERE type='index' AND tbl_name='flows_event_dispositions' AND name=?)`, eventDispositionIndex).Scan(&ready)
+	return ready, err
+}
+
 func (s *SQLStore) pruneEventDispositions(ctx context.Context, now time.Time) error {
+	// An online upgrade adds the columns before readiness and builds the
+	// index afterwards. Leave the rows alone until indexed batches can run.
+	if ready, err := s.eventDispositionIndexReady(ctx); err != nil || !ready {
+		return err
+	}
 	// Rows written by older versions have no timestamp. Adopt them a batch
 	// at a time and give them a full replay window before they can expire.
 	if _, err := store.ExecIfAny(ctx, s.db,
@@ -2295,11 +2310,13 @@ func (s *SQLStore) pruneEventDispositions(ctx context.Context, now time.Time) er
 
 	cutoff := timeToMS(now.Add(-defaultOutboxMaxAge))
 	// Keep dispositions that still have a run or an outbox envelope, even
-	// if the event was admitted long ago. Pending envelopes do not expire.
+	// if the event was admitted long ago. Legacy rows have no event ID to
+	// match, so retain them while the pending outbox index has any entries.
 	const eligible = `FROM flows_event_dispositions d
 		WHERE d.recorded_at_ms>0 AND d.recorded_at_ms<?
 		  AND NOT EXISTS (SELECT 1 FROM flows_runs r WHERE r.id=d.id)
-		  AND NOT EXISTS (SELECT 1 FROM events_outbox o WHERE o.event_id=d.event_id)`
+		  AND NOT EXISTS (SELECT 1 FROM events_outbox o WHERE o.event_id=d.event_id)
+		  AND (d.event_id<>'' OR NOT EXISTS (SELECT 1 FROM events_outbox WHERE acked_at_ms=0))`
 	_, err := store.PruneBatchedIfAny(ctx, s.db, `SELECT 1 `+eligible, []any{cutoff},
 		`DELETE FROM flows_event_dispositions WHERE id IN (
 			SELECT d.id `+eligible+` ORDER BY d.recorded_at_ms, d.id LIMIT ?

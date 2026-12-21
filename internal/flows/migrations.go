@@ -9,6 +9,8 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
+const eventDispositionIndex = "flows_event_dispositions_recorded"
+
 func init() {
 	store.RegisterLocalTable("flows_enqueue_sequence")
 	store.RegisterRestore("flows", func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
@@ -67,7 +69,7 @@ UPDATE flows_runs AS r SET deadline_at_ms=r.started_at_ms+1000*(
 	store.Register("flows", 8, `
 ALTER TABLE flows_event_dispositions ADD COLUMN recorded_at_ms BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE flows_event_dispositions ADD COLUMN event_id TEXT NOT NULL DEFAULT '';
-CREATE INDEX flows_event_dispositions_recorded ON flows_event_dispositions(recorded_at_ms, id);
+CREATE INDEX `+eventDispositionIndex+` ON flows_event_dispositions(recorded_at_ms, id);
 `)
 }
 

@@ -51,10 +51,11 @@ func TestHomeRowsBoundedAcrossRowGrowth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	db, dialect, err := store.OpenWith(ctx, database)
+	db, err := store.Open(ctx, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer db.Close()
 	scale := perfharness.Scale{
 		Movies:              300,
 		Shows:               60,
@@ -64,14 +65,37 @@ func TestHomeRowsBoundedAcrossRowGrowth(t *testing.T) {
 		HistoryPerViewer:    120,
 		InProgressPerViewer: 12,
 	}
-	if err := perfharness.Generate(ctx, db, scale, time.Now()); err != nil {
+	now := time.Now()
+	generate := perfharness.Generate
+	if database.URL != "" {
+		generate = perfharness.GeneratePostgresFixture
+	}
+	if err := generate(ctx, db, scale, now); err != nil {
 		t.Fatal(err)
 	}
+	if database.URL != "" {
+		pg, _, err := store.OpenWith(ctx, database)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer pg.Close()
+		copyCtx := store.WithRestoreNow(store.WithDisposablePostgresCopy(ctx), now)
+		if err := store.CopyLogical(copyCtx, db, pg, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+		db = pg
+	}
+	dialect := store.DialectOf(db)
 	viewers, err := perfharness.MintCredentials(ctx, db, perfharness.RestrictedViewer+1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	db.Close()
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
 
 	var appLog bytes.Buffer
 	a, err := New(ctx, Options{DataDir: dir, Logger: slog.New(slog.NewTextHandler(&appLog, &slog.HandlerOptions{Level: slog.LevelWarn}))})

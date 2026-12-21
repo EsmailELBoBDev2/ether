@@ -22,6 +22,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/identity"
 	"github.com/braedonsaunders/ether/internal/livetv"
 	"github.com/braedonsaunders/ether/internal/store"
+	"github.com/braedonsaunders/ether/internal/testutil/perfbudget"
 )
 
 type guideTestLogin struct {
@@ -142,7 +143,7 @@ func testGuideExportSurface(t *testing.T, a *App, id int64, count int, now time.
 	}
 	got, queries := request("batched", host)
 	if count == 1500 && queries > 12 {
-		t.Fatalf("guide used %d queries, want at most 12", queries)
+		perfbudget.Exceeded(t, "guide used %d queries, want at most 12", queries)
 	}
 	if n := bytes.Count(got.Bytes(), []byte("<programme ")); n != count*39 {
 		t.Fatalf("got %d allowed programmes, want %d", n, count*39)
@@ -204,7 +205,7 @@ func testGuideExportSurface(t *testing.T, a *App, id int64, count int, now time.
 			queryBudget = 16
 		}
 		if count == 1500 && stats.Queries() > queryBudget {
-			t.Fatalf("lineup used %d queries, want at most %d", stats.Queries(), queryBudget)
+			perfbudget.Exceeded(t, "lineup used %d queries, want at most %d", stats.Queries(), queryBudget)
 		}
 	}
 }

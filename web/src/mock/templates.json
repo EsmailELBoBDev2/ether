@@ -9112,7 +9112,7 @@
     {
       "id": "core-defaults",
       "name": "Core Defaults",
-      "description": "Quality Home lists for movies and shows, plus IMDb Top 250.",
+      "description": "Quality Home lists for movies and shows, plus IMDb Top 250 and Recently Added.",
       "category": "Starter",
       "templateIds": [
         "home-trending-films",
@@ -9133,7 +9133,8 @@
         "home-trakt-trending-films",
         "home-trakt-trending-series",
         "imdb-top-250-movies",
-        "imdb-top-250-shows"
+        "imdb-top-250-shows",
+        "recently-added"
       ]
     },
     {
@@ -9256,31 +9257,6 @@
         "pixar",
         "studio-ghibli",
         "a24"
-      ]
-    },
-    {
-      "id": "home-quality",
-      "name": "Home: quality lists",
-      "description": "Movies and shows as separate Home rows, each with a rating and vote floor and a deep pool: trending, popular, new, best of the last 12 months, acclaimed, Netflix, HBO Max and Trakt trending.",
-      "category": "Starter",
-      "templateIds": [
-        "home-trending-films",
-        "home-trending-series",
-        "home-popular-films",
-        "home-popular-series",
-        "home-new-films",
-        "home-new-series",
-        "home-best-films-12m",
-        "home-best-series-12m",
-        "home-acclaimed-films",
-        "home-acclaimed-series",
-        "home-netflix-films",
-        "home-netflix-series",
-        "home-hbo-max-films",
-        "home-hbo-max-series",
-        "home-most-popular-films",
-        "home-trakt-trending-films",
-        "home-trakt-trending-series"
       ]
     },
     {

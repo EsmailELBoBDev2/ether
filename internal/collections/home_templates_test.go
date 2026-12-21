@@ -47,19 +47,6 @@ func ruleFloor(sp core.CollectionSpec, field string) float64 {
 	return 0
 }
 
-func TestHomeQualityBundleListsItsTemplates(t *testing.T) {
-	b, ok := collections.LookupTemplateBundle("home-quality")
-	if !ok {
-		t.Fatal("no home-quality bundle")
-	}
-	if b.Name != "Home: quality lists" || b.Description == "" || b.Category == "" {
-		t.Fatalf("bundle metadata: %+v", b)
-	}
-	if !slices.Equal(b.TemplateIDs, homeQualityIDs) {
-		t.Fatalf("bundle templates:\n got %v\nwant %v", b.TemplateIDs, homeQualityIDs)
-	}
-}
-
 func TestHomeQualityTemplatesAreSingleKindFlooredAndDeep(t *testing.T) {
 	for _, id := range homeQualityIDs {
 		tpl := homeTemplate(t, id)
@@ -135,9 +122,18 @@ func TestHomeQualityTemplatesReplaceStockCoreDefaults(t *testing.T) {
 	if !ok {
 		t.Fatal("no core-defaults bundle")
 	}
-	for _, id := range homeQualityIDs {
-		if !slices.Contains(defaults.TemplateIDs, id) {
-			t.Errorf("Core Defaults is missing %s", id)
+	want := append(slices.Clone(homeQualityIDs), "imdb-top-250-movies", "imdb-top-250-shows", "recently-added")
+	if !slices.Equal(defaults.TemplateIDs, want) {
+		t.Fatalf("Core Defaults = %v, want %v", defaults.TemplateIDs, want)
+	}
+	for _, bundle := range collections.TemplateBundles() {
+		if bundle.ID == defaults.ID {
+			continue
+		}
+		for _, id := range bundle.TemplateIDs {
+			if slices.Contains(homeQualityIDs, id) {
+				t.Errorf("%s is also offered by %s", id, bundle.ID)
+			}
 		}
 	}
 	var existing []core.CollectionSpec
@@ -148,7 +144,7 @@ func TestHomeQualityTemplatesReplaceStockCoreDefaults(t *testing.T) {
 			existing = append(existing, sp)
 		}
 	}
-	preview, err := collections.PreviewTemplateBundle(templates, existing, "home-quality")
+	preview, err := collections.PreviewTemplateBundle(templates, existing, "core-defaults")
 	if err != nil {
 		t.Fatal(err)
 	}

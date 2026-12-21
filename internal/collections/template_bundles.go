@@ -67,19 +67,13 @@ var templateBundleDefs = []TemplateBundle{
 	{
 		ID:          "core-defaults",
 		Name:        extend.T("Core Defaults").Source,
-		Description: extend.T("Quality Home lists for movies and shows, plus IMDb Top 250.").Source,
+		Description: extend.T("Quality Home lists for movies and shows, plus IMDb Top 250 and Recently Added.").Source,
 		Category:    extend.T("Starter").Source,
 		TemplateIDs: append(homeQualityTemplateIDs(),
 			"imdb-top-250-movies",
 			"imdb-top-250-shows",
+			"recently-added",
 		),
-	},
-	{
-		ID:          "home-quality",
-		Name:        extend.T("Home: quality lists").Source,
-		Description: extend.T("Movies and shows as separate Home rows, each with a rating and vote floor and a deep pool: trending, popular, new, best of the last 12 months, acclaimed, Netflix, HBO Max and Trakt trending.").Source,
-		Category:    extend.T("Starter").Source,
-		TemplateIDs: homeQualityTemplateIDs(),
 	},
 	{
 		ID:          "streaming-originals",

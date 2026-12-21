@@ -74,33 +74,53 @@ it("renders setup bundles and their real template previews in the selected langu
   fireEvent.click(screen.getAllByRole("button", { name: t("Preview bundle") })[0]!);
   const first = TEMPLATES.find((item) => item.id === TEMPLATE_BUNDLES[0]!.templateIds[0])!;
   expect(await screen.findByText(t(first.name))).toBeInTheDocument();
-  const quality = TEMPLATE_BUNDLES.find((bundle) => bundle.id === "home-quality")!;
-  for (const id of quality.templateIds) {
+  const defaults = TEMPLATE_BUNDLES.find((bundle) => bundle.id === "core-defaults")!;
+  for (const id of defaults.templateIds) {
     const template = TEMPLATES.find((item) => item.id === id)!;
     expect(screen.getByText(t(template.name))).toBeInTheDocument();
   }
 });
 
-it("opens the Home quality templates directly with localized titles", async () => {
+it("offers the localized Home templates once in Core Defaults", async () => {
   await loadLocale("fr");
   const fake = createFakeServer();
   vi.stubGlobal("fetch", vi.fn(fake.fetch));
   render(
-    <MemoryRouter initialEntries={["/collections/templates?bundle=home-quality"]}>
+    <MemoryRouter initialEntries={["/collections/templates"]}>
       <I18nProvider>{() => <CollectionTemplates />}</I18nProvider>
     </MemoryRouter>,
   );
-  const quality = await screen.findByRole("region", { name: t("Home: quality lists") });
-  const templates = TEMPLATE_BUNDLES.find((bundle) => bundle.id === "home-quality")!.templateIds;
-  for (const id of templates) {
-    const template = TEMPLATES.find((item) => item.id === id)!;
-    expect(
-      within(quality).getByRole("button", {
-        name: t("Preview template {name}", { name: t(template.name) }),
-      }),
-    ).toBeInTheDocument();
+  const defaults = await screen.findByRole("region", { name: t("Core Defaults") });
+  const templates = TEMPLATES.filter((item) => item.id.startsWith("home-"));
+  expect(templates).toHaveLength(17);
+  for (const template of templates) {
+    const name = t("Preview template {name}", { name: t(template.name) });
+    expect(within(defaults).getByRole("button", { name })).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name })).toHaveLength(1);
   }
-  expect(screen.queryByRole("region", { name: t("Core Defaults") })).not.toBeInTheDocument();
+});
+
+it("keeps the Home row position when adding a template from an existing row slot", async () => {
+  const fake = createFakeServer();
+  vi.stubGlobal("fetch", vi.fn(fake.fetch));
+  render(
+    <MemoryRouter
+      initialEntries={[
+        {
+          pathname: "/collections/templates",
+          state: { returnTo: "/recommendations?page=home&position=5&add=collection:" },
+        },
+      ]}
+    >
+      <I18nProvider>{() => <CollectionTemplates />}</I18nProvider>
+    </MemoryRouter>,
+  );
+  fireEvent.click(await screen.findByRole("checkbox", { name: "Select Trending Movies" }));
+  fireEvent.click(screen.getByRole("button", { name: /Add selected templates/ }));
+  const link = await screen.findByRole("link", { name: "Put on a page…" });
+  const params = new URL(link.getAttribute("href")!, "http://localhost").searchParams;
+  expect(params.get("fromPage")).toBe("home");
+  expect(params.get("position")).toBe("5");
 });
 
 it("uses one bundle selection and creates only the checked templates", async () => {

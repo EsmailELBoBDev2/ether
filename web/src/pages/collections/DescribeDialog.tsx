@@ -23,7 +23,6 @@ import { CatalogBrowser } from "../libraries/browser/Catalog";
 import { TitleInspector } from "../libraries/browser/TitleInspector";
 import { DescribeSurface, fillComposer } from "./DescribeSurface";
 import { DescribeWall } from "./DescribeWall";
-import { homeQualityTemplatesHref } from "./links";
 
 /** The agent route whose turns build one collection and outlive a reload. */
 const ROUTE = "/collections/describe";
@@ -110,7 +109,6 @@ export function DescribeDialog({
   initialPrompt,
   initialMedia = "movie",
   initialScope,
-  templateContext,
   onSaved,
   prepareSave,
   secondary,
@@ -122,7 +120,6 @@ export function DescribeDialog({
   initialPrompt?: string;
   initialMedia?: Media;
   initialScope?: string[];
-  templateContext?: Record<string, string>;
   onSaved: (saved: CollectionSpec) => void;
   prepareSave?: (spec: CollectionSpec) => CollectionSpec;
   /** Apply rules to an existing editor draft. */
@@ -476,14 +473,6 @@ export function DescribeDialog({
                   {t("{seconds} s elapsed", { seconds: elapsed })}
                 </span>
               </div>
-            ) : !spec ? (
-              <Link
-                to={homeQualityTemplatesHref}
-                state={templateContext}
-                className="text-sm font-medium text-primary hover:underline"
-              >
-                {t("Home: quality lists")}
-              </Link>
             ) : null
           }
           suggestions={[...EXAMPLES]}

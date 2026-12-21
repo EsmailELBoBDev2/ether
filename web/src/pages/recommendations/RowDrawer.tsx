@@ -41,11 +41,7 @@ import { Link, useLocation } from "react-router-dom";
 import { ActionMenu } from "../../components/ActionMenu";
 import { Drawer } from "../../components/Drawer";
 import { checkLivePreview } from "./previewRatings";
-import {
-  editCollectionHref,
-  homeQualityTemplatesHref,
-  newCollectionHref,
-} from "../collections/links";
+import { editCollectionHref, newCollectionHref } from "../collections/links";
 import { useCollectionUsage } from "../collections/UsedOn";
 import { ChipGroup, Segmented } from "../../components/fields";
 import { SubtabNav } from "../../components/layout";
@@ -156,22 +152,13 @@ function newCollectionLink(
   prompt?: string,
   collectionReturn?: string,
 ): string {
-  return newCollectionHref({
-    returnTo: collectionReturnHref(pageKey, viewer, position, collectionReturn),
-    ...(prompt ? { describe: prompt } : {}),
-  });
-}
-
-function collectionReturnHref(
-  pageKey: string,
-  viewer?: Viewer | null,
-  position?: number,
-  collectionReturn?: string,
-): string {
   const back = new URLSearchParams({ page: pageKey });
   if (viewer) back.set("editing", String(viewer.id));
   if (position) back.set("position", String(position));
-  return collectionReturn ?? `/recommendations?${back}&add=collection:`;
+  return newCollectionHref({
+    returnTo: collectionReturn ?? `/recommendations?${back}&add=collection:`,
+    ...(prompt ? { describe: prompt } : {}),
+  });
 }
 
 // ---------------------------------------------------------------- layout bits
@@ -645,17 +632,6 @@ function SourcePicker({
             </Link>
           ) : null}
         </div>
-      ) : null}
-      {canCollect && pageKey === "home" && !q.trim() ? (
-        <Link
-          to={homeQualityTemplatesHref}
-          state={{
-            returnTo: collectionReturnHref(pageKey, editingFor, position, collectionReturn),
-          }}
-          className="inline-flex text-sm font-medium text-primary hover:underline max-md:min-h-10"
-        >
-          {t("Home: quality lists")}
-        </Link>
       ) : null}
       {canCollect && !groups.some((group) => group.group === "collections") ? (
         <Link

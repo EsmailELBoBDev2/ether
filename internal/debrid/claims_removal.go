@@ -401,15 +401,49 @@ func (p *torrin) itemHash(ctx context.Context, id string) (string, error) {
 func (a *claimAttempt) markRemoving(ctx context.Context) bool {
 	done := make(chan bool, 1)
 	var rows int64
-	a.writeOp(claimOp{kind: "removing", query: `UPDATE debrid_claims SET cleanup_due=0, remove_state=?, remove_started_at=?, revision=revision+1 WHERE claim_id=? AND removed_at=0 AND remove_state IN ('', ?)`,
+	op := claimOp{kind: "removing", query: `UPDATE debrid_claims SET cleanup_due=0, remove_state=?, remove_started_at=?, revision=revision+1 WHERE claim_id=? AND removed_at=0 AND remove_state IN ('', ?)`,
 		args: []any{removeStarting, a.scope.now().UnixMilli(), a.id, removeDue}, rows: func(n int64) { rows = n },
-		after: func(err error) { done <- err == nil && rows == 1 && !a.lost.Load() }})
+		after: func(err error) {
+			if s := a.scope.svc; err == nil && rows == 1 && s != nil {
+				if wake := s.keepRemovalWake.Load(); wake != nil {
+					(*wake)()
+				}
+			}
+			done <- err == nil && rows == 1 && !a.lost.Load()
+		},
+	}
+	if s := a.scope.svc; s != nil && s.opts.KeepRemovalNotifyTx != nil {
+		op.exec = s.writeRemovalIntent
+	}
+	a.writeOp(op)
 	select {
 	case ok := <-done:
 		return ok
 	case <-ctx.Done():
 		return false
 	}
+}
+
+func (s *Service) writeRemovalIntent(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return nil, err
+	}
+	if n != 0 {
+		if err := s.opts.KeepRemovalNotifyTx(ctx, tx); err != nil {
+			return nil, err
+		}
+	}
+	return res, tx.Commit()
 }
 
 // mustRecord reports an inline decision in a cluster, or with Keep's

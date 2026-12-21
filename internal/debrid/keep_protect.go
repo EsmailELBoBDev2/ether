@@ -28,6 +28,9 @@ type KeepRemoval struct {
 	// id that is not configured cannot be mapped to an account and counts
 	// for every one.
 	OnAccount, Configured []string
+	// PossibleAliases are other providers of this kind whose credentials
+	// may belong to the same user. An unverified mapping cannot clear a hold.
+	PossibleAliases []string
 }
 
 // KeepProtected reports whether Keep holds the item or may hold it (an
@@ -84,6 +87,12 @@ func (a *claimAttempt) keepProtects(ctx context.Context, id string) (bool, error
 	}
 	item := KeepRemoval{ClaimID: a.id, ProviderID: s.providerID, CredentialFP: s.accountFP, InfoHash: strings.ToLower(s.hash),
 		ItemID: id, OnAccount: on, Configured: ids}
+	for _, e := range s.svc.keepRemovalEntries() {
+		cfg := e.config()
+		if cfg.Kind == s.kind && cfg.ID != s.providerID && e.accountFP() != s.accountFP {
+			item.PossibleAliases = append(item.PossibleAliases, cfg.ID)
+		}
+	}
 	type answer struct {
 		protected bool
 		err       error
@@ -166,6 +175,46 @@ func (s *Service) RemovalStarted(ctx context.Context, credentialFP, itemID strin
 		return true, err
 	}
 	return n > 0, nil
+}
+
+// A disabled or failed entry may still have an in-flight removal that
+// began before the configuration changed.
+func (s *Service) keepRemovalEntries() []*entry {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return slices.Clone(s.entries)
+}
+
+// KeepAdoptionRemovalStarted checks all credentials of the same provider
+// kind that could name the item. Keep's account reads lack a current
+// credential binding, so they cannot prove two configured keys independent.
+func (s *Service) KeepAdoptionRemovalStarted(ctx context.Context, credentialFP, itemID string) (bool, error) {
+	var kind string
+	entries := s.keepRemovalEntries()
+	for _, e := range entries {
+		if e.accountFP() == credentialFP {
+			kind = e.config().Kind
+			break
+		}
+	}
+	if kind == "" {
+		return true, errRemovalQuery
+	}
+	seen := map[string]bool{credentialFP: true}
+	if started, err := s.RemovalStarted(ctx, credentialFP, itemID); started || err != nil {
+		return started, err
+	}
+	for _, e := range entries {
+		fp := e.accountFP()
+		if e.config().Kind != kind || seen[fp] {
+			continue
+		}
+		seen[fp] = true
+		if started, err := s.RemovalStarted(ctx, fp, itemID); started || err != nil {
+			return started, err
+		}
+	}
+	return false, nil
 }
 
 // removalQueuedRows is a TorBox queued entry's claim, which names no item

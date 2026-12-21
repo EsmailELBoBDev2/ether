@@ -22,7 +22,7 @@ func (a *App) initKeep(installID string) {
 				Title: a.catalog.Get, Search: a.resolver.SearchForKeep, Vault: a.vault,
 				Inventories: a.debrid.KeepInventories, Add: a.debrid.AcquireForKeep,
 				ResumeSelection: a.debrid.ResumeKeepSelection,
-				Claim:           a.debrid.ReadKeepClaim, RemovalStarted: a.debrid.RemovalStarted,
+				Claim:           a.debrid.ReadKeepClaim, RemovalStarted: a.debrid.KeepAdoptionRemovalStarted,
 				InstallID: installID, Download: func() bool { return !a.cfg.Read().Debrid.CachedOnly },
 			}.LeaderPass(leader)
 		},
@@ -47,7 +47,7 @@ func (a *App) keepProtected(ctx context.Context, item debrid.KeepRemoval) (bool,
 	held, err := a.keepRunner.Store.ItemProtected(ctx, keep.ItemRef{
 		ClaimID: item.ClaimID, ProviderID: item.ProviderID, CredentialFP: item.CredentialFP,
 		InfoHash: item.InfoHash, ItemID: item.ItemID, QueueID: item.ItemID,
-		OnAccount: item.OnAccount, Configured: item.Configured,
+		OnAccount: item.OnAccount, Configured: item.Configured, PossibleAliases: item.PossibleAliases,
 	})
 	if err == nil {
 		err = ctx.Err()
@@ -57,8 +57,11 @@ func (a *App) keepProtected(ctx context.Context, item debrid.KeepRemoval) (bool,
 
 func (a *App) keepReconcile() *runner.Reconcile {
 	s := a.debrid
-	return &runner.Reconcile{Removals: s.RecoverKeepRemovals, Evidence: match.ReconcileSources{
-		CanResume: s.CanResumeKeepSelection, Configured: s.KeepAccountConfigured, Observe: s.ObserveKeepAccounts,
+	return &runner.Reconcile{Removals: s.RecoverKeepRemovals, SubscribeRemovals: s.SubscribeKeepRemovals, Evidence: match.ReconcileSources{
+		CanResume: func(claim debrid.KeepClaim, item string) bool {
+			return !a.cfg.Read().Debrid.CachedOnly && s.CanResumeKeepSelection(claim, item)
+		},
+		Configured: s.KeepAccountConfigured, Observe: s.ObserveKeepAccounts,
 		Lookup: s.LookupKeepItem, Claim: s.ReadKeepClaim, Clock: a.keepRunner.Store.DatabaseTime,
 	}.Pass}
 }

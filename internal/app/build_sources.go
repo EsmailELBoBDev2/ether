@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/admin"
 	"github.com/braedonsaunders/ether/internal/animemap"
 	"github.com/braedonsaunders/ether/internal/cardigann"
+	"github.com/braedonsaunders/ether/internal/cluster"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/debrid"
@@ -182,7 +184,13 @@ func (a *App) buildSources(ctx context.Context, cfg config.Config) error {
 		log.Warn("debrid: installation id unavailable", "err", installErr)
 	}
 	a.initKeep(installID)
-	a.debrid = debrid.NewService(cfg.Debrid, debrid.Options{KeepProtected: a.keepProtected, RefreshAddonStream: a.indexers.RefreshAddonStream, ProviderOptions: a.opts.debridProviderOptions, IsIndexerHost: a.isConfiguredIndexerHost, OpenPlacedProvider: a.openPlacedVOD, AcquireStreamProvider: func(ctx context.Context, id string) (func(), error) {
+	var removalNotify func(context.Context, *sql.Tx) error
+	if publisher, ok := a.cluster.(cluster.TxPublisher); ok {
+		removalNotify = func(ctx context.Context, tx *sql.Tx) error {
+			return publisher.PublishTx(ctx, tx, debrid.TopicKeepRemoval, nil)
+		}
+	}
+	a.debrid = debrid.NewService(cfg.Debrid, debrid.Options{KeepProtected: a.keepProtected, KeepRemovalNotifyTx: removalNotify, RefreshAddonStream: a.indexers.RefreshAddonStream, ProviderOptions: a.opts.debridProviderOptions, IsIndexerHost: a.isConfiguredIndexerHost, OpenPlacedProvider: a.openPlacedVOD, AcquireStreamProvider: func(ctx context.Context, id string) (func(), error) {
 		if a.livetv == nil {
 			return nil, core.ErrSourceUnavailable
 		}

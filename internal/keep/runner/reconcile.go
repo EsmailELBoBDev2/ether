@@ -19,7 +19,9 @@ import (
 type Reconcile struct {
 	// Removals works one page of removing records after a cursor with the
 	// database clock: debrid.Service.RecoverKeepRemovals. Nil: none.
-	Removals func(ctx context.Context, clock func(context.Context) (time.Time, error), after string, limit int) (debrid.KeepRemovalPage, error)
+	Removals func(ctx context.Context, clock func(context.Context) (time.Time, error), after string, limit int, fence debrid.KeepRemovalFence) (debrid.KeepRemovalPage, error)
+	// SubscribeRemovals wakes the leader when a removal intent commits locally.
+	SubscribeRemovals func(func()) func()
 	// Evidence starts one pass and returns its reader: for one due open
 	// add, the settlement its account's evidence gives (keep/match: Reduce
 	// over the Evidence of one Accounts per pass), and, when the evidence
@@ -55,7 +57,7 @@ func (w worker) reconcile(ctx context.Context) (reconciled, error) {
 	var errs error
 	if f := w.rec.Removals; f != nil {
 		w.seams.note("removals")
-		page, err := f(ctx, w.store.DatabaseTime, w.rs.after, pageSize)
+		page, err := f(ctx, w.store.DatabaseTime, w.rs.after, pageSize, w.store.WithLeaderTx)
 		// A later write can fail after these claims settled. Retrying
 		// the page will no longer see them.
 		for _, l := range page.Leftovers {

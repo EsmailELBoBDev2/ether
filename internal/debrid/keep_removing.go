@@ -88,6 +88,18 @@ const (
 	KeepLeftoverBadID
 )
 
+// KeepRemovalFence runs one recovery write under the current leader epoch.
+type KeepRemovalFence func(context.Context, func(*sql.Tx) error) error
+
+// TopicKeepRemoval wakes reconciliation when a removal intent commits.
+const TopicKeepRemoval = "keep:removal"
+
+// SubscribeKeepRemovals installs the local runner's wake callback.
+func (s *Service) SubscribeKeepRemovals(wake func()) func() {
+	s.keepRemovalWake.Store(&wake)
+	return func() { s.keepRemovalWake.CompareAndSwap(&wake, nil) }
+}
+
 // RecoverKeepRemovals works one page, of at most limit records after the
 // claim id after, of all installations' removing records, for the leader.
 // clock must be the database clock. A record is decided only once
@@ -100,10 +112,28 @@ const (
 // (keepRemovingBackoff later); a record is due at the later of its stamp
 // plus keepRemovingAge and that time. A failed write is an error. It never
 // sends a delete and never asks about another item.
-func (s *Service) RecoverKeepRemovals(ctx context.Context, clock func(context.Context) (time.Time, error), after string, limit int) (KeepRemovalPage, error) {
+func (s *Service) RecoverKeepRemovals(ctx context.Context, clock func(context.Context) (time.Time, error), after string, limit int, fence KeepRemovalFence) (KeepRemovalPage, error) {
 	var page KeepRemovalPage
 	if s == nil || s.db == nil || s.claims == nil || s.opts.InstallID == "" || clock == nil || limit <= 0 {
 		return page, errors.New("debrid: removal recovery needs a database, an installation id, a clock and a page size")
+	}
+	if fence == nil && s.clusterNode() != nil {
+		return page, errors.New("debrid: clustered removal recovery needs a leader fence")
+	}
+	var exec func(context.Context, string, ...any) (sql.Result, error)
+	if fence != nil {
+		exec = func(writeCtx context.Context, query string, args ...any) (sql.Result, error) {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			var result sql.Result
+			err := fence(writeCtx, func(tx *sql.Tx) error {
+				var err error
+				result, err = tx.ExecContext(writeCtx, query, args...)
+				return err
+			})
+			return result, err
+		}
 	}
 	now, err := clock(ctx)
 	if err != nil {
@@ -155,7 +185,7 @@ func (s *Service) RecoverKeepRemovals(ctx context.Context, clock func(context.Co
 		gone, why, final := keepRemovingOutcome(res, r.hash)
 		var settleErr error
 		if final {
-			changed, err := s.settleRemoving(ctx, r.claim, r.started, gone, now)
+			changed, err := s.settleRemoving(ctx, r.claim, r.started, gone, now, exec)
 			if err == nil {
 				switch {
 				case changed && gone:
@@ -172,7 +202,7 @@ func (s *Service) RecoverKeepRemovals(ctx context.Context, clock func(context.Co
 			settleErr = err
 		}
 		next := now.Add(keepRemovingBackoff)
-		if err := s.writeRemovingLookup(ctx, r.claim, r.started, next); err != nil {
+		if err := s.writeRemovingLookup(ctx, r.claim, r.started, next, exec); err != nil {
 			return page, errors.Join(settleErr, err)
 		}
 		page.NextAt = earliest(page.NextAt, next)
@@ -211,10 +241,10 @@ func keepRemovingOutcome(res KeepLookup, hash string) (gone bool, why KeepLeftov
 // writeRemovingLookup writes when claim's record, which a lookup left
 // undecided, may be looked up again, through the claims writer and only
 // while it is still the record read (same stamp).
-func (s *Service) writeRemovingLookup(ctx context.Context, claim string, started int64, next time.Time) error {
+func (s *Service) writeRemovingLookup(ctx context.Context, claim string, started int64, next time.Time, exec func(context.Context, string, ...any) (sql.Result, error)) error {
 	done := make(chan error, 1)
 	s.claims.enqueue(claimOp{kind: "recover", query: `UPDATE debrid_claims SET remove_lookup_at=? WHERE claim_id=? AND ` + keepRemovingRows + ` AND remove_started_at=?`,
-		args: []any{next.UnixMilli(), claim, started}, after: func(err error) { done <- err }})
+		args: []any{next.UnixMilli(), claim, started}, exec: exec, after: func(err error) { done <- err }})
 	select {
 	case err := <-done:
 		return err
@@ -234,7 +264,7 @@ func earliest(a, b time.Time) time.Time {
 // while it is still the record read (same stamp): removed, at now, when
 // the provider no longer has the item; kept otherwise. false: another
 // write ended it first.
-func (s *Service) settleRemoving(ctx context.Context, claim string, started int64, gone bool, now time.Time) (bool, error) {
+func (s *Service) settleRemoving(ctx context.Context, claim string, started int64, gone bool, now time.Time, exec func(context.Context, string, ...any) (sql.Result, error)) (bool, error) {
 	state, at, by, confirmed := removeKept, int64(0), "", 0
 	if gone {
 		state, at, by, confirmed = "removed", now.UnixMilli(), "recovered", 1
@@ -242,7 +272,7 @@ func (s *Service) settleRemoving(ctx context.Context, claim string, started int6
 	var n int64
 	done := make(chan error, 1)
 	s.claims.enqueue(claimOp{kind: "recover", query: `UPDATE debrid_claims SET remove_state=?, removed_at=?, removed_by=?, remove_confirmed=?, cleanup_due=0, revision=revision+1
-WHERE claim_id=? AND ` + keepRemovingRows + ` AND remove_started_at=?`, args: []any{state, at, by, confirmed, claim, started},
+WHERE claim_id=? AND ` + keepRemovingRows + ` AND remove_started_at=?`, args: []any{state, at, by, confirmed, claim, started}, exec: exec,
 		rows: func(k int64) { n = k }, after: func(err error) { done <- err }})
 	select {
 	case err := <-done:

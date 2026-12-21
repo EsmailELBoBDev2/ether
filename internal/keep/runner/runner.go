@@ -9,9 +9,11 @@ import (
 	"math/rand/v2"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/cluster"
+	"github.com/braedonsaunders/ether/internal/debrid"
 	"github.com/braedonsaunders/ether/internal/keep"
 )
 
@@ -96,11 +98,22 @@ func (s *seams) note(name string) {
 func (r Runner) Run(ctx context.Context) {
 	wake := newSignal()
 	poke := func([]byte) { wake.poke() }
+	var removalGen atomic.Uint64
+	pokeRemoval := func() {
+		removalGen.Add(1)
+		wake.poke()
+	}
 	// Subscribe before the first read: a change committed meanwhile still
 	// wakes the loop. A resync means this node's listener reconnected and
 	// may have missed notifications.
 	defer r.Cluster.Subscribe(Topic, poke)()
-	defer r.Cluster.Subscribe(cluster.TopicResync, poke)()
+	defer r.Cluster.Subscribe(cluster.TopicResync, func([]byte) { pokeRemoval() })()
+	if r.Reconcile != nil && r.Reconcile.Removals != nil {
+		defer r.Cluster.Subscribe(debrid.TopicKeepRemoval, func([]byte) { pokeRemoval() })()
+		if subscribe := r.Reconcile.SubscribeRemovals; subscribe != nil {
+			defer subscribe(pokeRemoval)()
+		}
+	}
 	if tp, ok := r.Cluster.(cluster.TxPublisher); ok {
 		// Other nodes hear of a change through its own transaction: the
 		// notification commits with the change, and one that cannot be
@@ -116,7 +129,7 @@ func (r Runner) Run(ctx context.Context) {
 	if r.seams != nil && r.seams.ready != nil {
 		r.seams.ready()
 	}
-	r.Cluster.RunAsLeader(ctx, "keep", func(ctx context.Context) { r.lead(ctx, wake) })
+	r.Cluster.RunAsLeader(ctx, "keep", func(ctx context.Context) { r.lead(ctx, wake, removalGen.Load) })
 }
 
 // publish tells this node's runner about a change on a single node.
@@ -155,7 +168,7 @@ type verdict struct {
 // that starts after the generation moved, whatever started it, starts both
 // counts afresh. So the loop sleeps with no timer while work is due only
 // once the scheduled row retries or store retries are used up.
-func (r Runner) lead(ctx context.Context, wake *signal) {
+func (r Runner) lead(ctx context.Context, wake *signal, removalGeneration func() uint64) {
 	w := worker{store: r.Store, node: r.Cluster.Self().ID, wake: wake, seams: r.seams, rec: r.Reconcile, rs: &reconState{}}
 	if r.Cluster.Mode() == cluster.ModePostgres {
 		w.epoch = r.Cluster.Epoch()
@@ -176,12 +189,17 @@ func (r Runner) lead(ctx context.Context, wake *signal) {
 	}
 	started, rows, stored := false, 0, 0
 	_, seen := wake.take()
+	seenRemovals := removalGeneration()
 	for ctx.Err() == nil {
 		// The one place a turn starts, whether a wake, a timer or a repeat
 		// led here: a wake since the last turn started ends both counts.
 		woken, gen := wake.take()
 		if gen != seen {
 			rows, stored, seen = 0, 0, gen
+		}
+		if gen := removalGeneration(); gen != seenRemovals {
+			w.rs.after, w.rs.walking = "", time.Time{}
+			seenRemovals = gen
 		}
 		v := w.turn(ctx, &started, func() Step { return r.NewPass(w.store) })
 		d, err := v.d, v.err

@@ -20,10 +20,12 @@ func TestResumeKeepSelection(t *testing.T) {
 		{"play", nil}, {"finished", nil}, {"missing", nil}, {"off", nil}, {"closed", nil}, {"foreign", nil}, {"other account", nil}, {"other hash", nil},
 		{"other item", nil}, {"other lane", nil}, {"partial", nil}, {"reconciled", nil},
 		{"spent", nil}, {"veto", nil}, {"changed hash", nil},
+		{"private", nil}, {"permission revoked during authorization", nil},
+		{"permission revoked before fallback", []string{"77:2,1"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db := store.OpenTest(t)
-			a := newRDSelect(t, true, tc.name == "denied pack", "/Show.S01E01.mkv", "/Show.S01E02.mkv")
+			a := newRDSelect(t, true, tc.name == "denied pack" || tc.name == "permission revoked before fallback", "/Show.S01E01.mkv", "/Show.S01E02.mkv")
 			s := a.f.service(db, nil)
 			if tc.name != "off" {
 				keepAll(s)
@@ -64,16 +66,24 @@ func TestResumeKeepSelection(t *testing.T) {
 			}
 			var allowed []string
 			var sent bool
-			q := KeepResume{Sent: &sent, ClaimID: "claim", CredentialFP: fp, ItemID: "77", Release: keepEpisode(), SelectCount: n, AuthorizeSelect: func(ctx context.Context, sel KeepSelection) error {
-				if tc.name == "veto" {
-					return context.Canceled
-				}
-				if len(a.selects()) != len(allowed) {
-					t.Fatal("request before authorization")
-				}
-				allowed = append(allowed, sel.ItemID+":"+strings.Join(sel.FileIDs, ","))
-				return nil
-			}}
+			permitted := true
+			q := KeepResume{Sent: &sent, ClaimID: "claim", CredentialFP: fp, ItemID: "77", Release: keepEpisode(), SelectCount: n,
+				AllowDownload: func() bool {
+					return permitted && (tc.name != "permission revoked before fallback" || len(a.selects()) == 0)
+				}, AuthorizeSelect: func(ctx context.Context, sel KeepSelection) error {
+					if tc.name == "veto" {
+						return context.Canceled
+					}
+					if len(a.selects()) != len(allowed) {
+						t.Fatal("request before authorization")
+					}
+					allowed = append(allowed, sel.ItemID+":"+strings.Join(sel.FileIDs, ","))
+					if tc.name == "permission revoked during authorization" {
+						permitted = false
+					}
+					return nil
+				}}
+			q.Release.Private = tc.name == "private"
 			if tc.name == "closed" {
 				s.endLife()
 			}
@@ -82,6 +92,12 @@ func TestResumeKeepSelection(t *testing.T) {
 				ctx = core.WithExplicitPlay(ctx)
 			}
 			err := s.ResumeKeepSelection(ctx, "account", q)
+			if tc.name == "private" || strings.HasPrefix(tc.name, "permission revoked") {
+				if !errors.Is(err, errKeepSelectionDownloadOff) || !slices.Equal(a.selects(), tc.want) || sent != (tc.want != nil) {
+					t.Fatalf("download policy: authorized %v, sent %v, error %v", allowed, a.selects(), err)
+				}
+				return
+			}
 			if tc.name == "off" && !errors.Is(err, ErrKeepAddsOff) || tc.name == "closed" && !errors.Is(err, errKeepClosed) {
 				t.Fatalf("claim checked before admission: %v", err)
 			}

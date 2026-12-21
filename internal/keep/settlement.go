@@ -43,6 +43,8 @@ type Publication struct {
 	Hold    Hold
 	Route   Route
 	Binding Binding
+	// Check revalidates local evidence under the publication locks.
+	Check func() error
 }
 
 // Settlement is the evidence an open dispatch is settled from. Receipts
@@ -281,6 +283,11 @@ func (s *Store) SettleDispatch(ctx context.Context, by Settler, in Settlement, n
 			if r.ItemID != dec.ItemID {
 				return ErrStale // the publication verified another item
 			}
+			if check := in.Publication.Check; check != nil {
+				if err := check(); err != nil {
+					return err
+				}
+			}
 			var claimID *string
 			r.Origin = OriginMatched
 			if dec.Created {
@@ -321,6 +328,9 @@ func (s *Store) SettleDispatch(ctx context.Context, by Settler, in Settlement, n
 				state = DispatchPending
 			} else if dec.Action == DispatchResume {
 				state = DispatchSelecting
+				if resume {
+					state = DispatchResumeReady
+				}
 			}
 			updated := at
 			if dec.Action == DispatchWait && ms(d.AuthorizedAt) == 0 {
@@ -350,9 +360,10 @@ func (s *Store) SettleDispatch(ctx context.Context, by Settler, in Settlement, n
 			if !inline && current && (n.Status == JobParked || n.Status == JobQueued) {
 				// The continuation normally follows the dispatch deadline. An
 				// unchanged observation must not replace a selection wait.
-				same := d.State == DispatchSelecting && d.ItemID == dec.ItemID
+				selectionState := d.State == DispatchSelecting || d.State == DispatchResumeReady
+				same := selectionState && d.ItemID == dec.ItemID
 				retry := j.Outcome == JobWaiting && (!j.WaitingSince.IsZero() || !j.RetryAt.IsZero())
-				waiting := j.Park != "" || retry && d.State == DispatchSelecting
+				waiting := j.Park != "" || retry && selectionState
 				switch {
 				case out.Adopt || dec.Action == DispatchClose || resume && !(same && waiting):
 					n.Park, n.RetryAt = "", time.Time{}
@@ -442,6 +453,9 @@ func settleRules(d Dispatch, in Settlement, at time.Time, recovery, canBind bool
 	dec := SettleDecision(d, in.Receipt, in.Claim, in.Reading)
 	after := DispatchReadAfter.Milliseconds()
 	gate := ms(d.ReadAt)
+	if recovery && dec.Action == DispatchClose && in.Receipt.Outcome == ReceiptNone && in.Reading.Item == ItemAbsent && !d.AuthorizedAt.IsZero() {
+		gate = max(gate, ms(d.AuthorizedAt)+DispatchSendBound.Milliseconds()+after)
+	}
 	if !in.SentBy.IsZero() {
 		gate = max(gate, ms(in.SentBy)+after)
 	}

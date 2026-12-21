@@ -179,7 +179,7 @@ func (p *pass) Run(ctx context.Context, j keep.Job) (out runner.Result) {
 			return runner.Result{Err: err}
 		}
 		for _, d := range open {
-			if !d.Unreadable && d.JobID == j.ID && d.State == keep.DispatchSelecting && d.Charged {
+			if !d.Unreadable && d.JobID == j.ID && d.State == keep.DispatchResumeReady && d.Charged {
 				return p.resume(stepCtx, j, d)
 			}
 		}
@@ -283,10 +283,10 @@ func (p *pass) Run(ctx context.Context, j keep.Job) (out runner.Result) {
 				return r
 			}
 		}
-		accounts := p.accounts
+		check := d.publicationCheck(p.accounts)
 		r.Publish = func(ctx context.Context, tx *keep.Store, j keep.Job) error {
-			if !current(accounts) || d.hold.Protocol == core.ProtocolTorrent && !d.private && core.PrivateHashSeen(d.hold.ContentKey) {
-				return keep.ErrStale
+			if err := check(); err != nil {
+				return err
 			}
 			return d.publish(ctx, tx, j)
 		}
@@ -298,6 +298,15 @@ func (p *pass) verified(ctx context.Context, d decision) bool {
 	key := vault.Key(d.hold.VaultKey)
 	rec, err := p.Vault.Get(ctx, key)
 	return err == nil && rec != nil && rec.Key == key && (d.hold.Protocol != core.ProtocolTorrent || covers(rec, key, d.binding) && p.privacyHolds(ctx, d))
+}
+
+func (d decision) publicationCheck(accounts []debrid.KeepInventory) func() error {
+	return func() error {
+		if !current(accounts) || d.hold.Protocol == core.ProtocolTorrent && !d.private && core.PrivateHashSeen(d.hold.ContentKey) {
+			return keep.ErrStale
+		}
+		return nil
+	}
 }
 
 // privacyHolds rechecks a torrent decision, cached ones included, against

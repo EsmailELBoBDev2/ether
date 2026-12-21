@@ -265,6 +265,11 @@ func (t *keepTicket) finalCheck(ctx context.Context) error {
 	if o, _ := ctx.Value(hashOwnerKey{}).(*hashOwner); o != nil && !o.holds() {
 		return core.ErrBudgetExhausted
 	}
+	if t.selectionCheck != nil {
+		if err := t.selectionCheck(); err != nil {
+			return err
+		}
+	}
 	return ctx.Err()
 }
 
@@ -391,6 +396,9 @@ func keepSelectRefusal(ctx context.Context, t *keepTicket, err error) error {
 	}
 	if errors.Is(err, ErrKeepDenied) {
 		return err
+	}
+	if errors.Is(err, errKeepSelectionDownloadOff) {
+		return errors.Join(t.deny(err), errKeepSelectionDownloadOff)
 	}
 	return t.deny(err)
 }

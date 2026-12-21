@@ -92,6 +92,8 @@ type Options struct {
 	// before any automatic delete leaves (SetKeepProtected); given here it
 	// also covers the cleanup that runs at start.
 	KeepProtected KeepProtected
+	// KeepRemovalNotifyTx publishes a removal wake with its intent's commit.
+	KeepRemovalNotifyTx func(context.Context, *sql.Tx) error
 	// ProviderLinkKey authenticates provider-issued URLs across payload storage.
 	ProviderLinkKey []byte
 }
@@ -154,7 +156,8 @@ type Service struct {
 	// of the item is sent.
 	pendingRemovals map[removalKey]*pendingRemoval
 	// keepProtected is Keep's protection (SetKeepProtected), nil without.
-	keepProtected atomic.Pointer[KeepProtected]
+	keepProtected   atomic.Pointer[KeepProtected]
+	keepRemovalWake atomic.Pointer[func()]
 
 	payloadMetaMu sync.RWMutex
 	payloadMeta   map[string]CachedFileMeta // payloadKey or bt:<hash> -> already-fetched file metadata

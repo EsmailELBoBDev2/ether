@@ -46,7 +46,7 @@ func (p *pass) execute(ctx context.Context, j keep.Job, t *core.Title, d decisio
 	if len(open) != 0 {
 		// BeginDispatch admits at most one open add per title of a keep.
 		o := open[0]
-		if !o.Unreadable && o.JobID == j.ID && (o.State == keep.DispatchPending || o.State == keep.DispatchSelecting) {
+		if !o.Unreadable && o.JobID == j.ID && (o.State == keep.DispatchPending || o.State == keep.DispatchSelecting || o.State == keep.DispatchResumeReady) {
 			r.Verdict = runner.Downloading
 			return r
 		}
@@ -108,7 +108,9 @@ func (p *pass) send(ctx context.Context, j keep.Job, a debrid.KeepInventory, rel
 	defer cancel()
 	var row keep.Dispatch
 	private := rel.Private || core.PrivateHashSeen(rel.InfoHash)
-	canDownload := func() bool { return !private && p.Download != nil && p.Download() }
+	canDownload := func() bool {
+		return !private && !core.PrivateHashSeen(rel.InfoHash) && p.Download != nil && p.Download()
+	}
 	q := debrid.KeepAdd{Purpose: debrid.KeepPurposeNew, Release: rel, Download: canDownload(), Sends: j.Adds}
 	q.Authorize = func(ctx context.Context, req debrid.KeepDispatch) error {
 		if !req.CachedOnly && !canDownload() {
@@ -174,7 +176,7 @@ func (p *pass) resume(ctx context.Context, j keep.Job, d keep.Dispatch) runner.R
 	case d.SelectCount >= keep.MaxSelections:
 		return stop("selections spent")
 	}
-	rel := core.Release{Protocol: core.ProtocolTorrent, ID: d.ReleaseID, Name: d.ReleaseName, InfoHash: d.ContentKey}
+	rel := core.Release{Protocol: core.ProtocolTorrent, ID: d.ReleaseID, Name: d.ReleaseName, InfoHash: d.ContentKey, Private: d.Private}
 	if d.Target != "" {
 		if err := json.Unmarshal([]byte(d.Target), &rel.Target); err != nil || rel.Target == nil {
 			r.Err = runner.Permanent(errors.New("keep: invalid stored file target"))
@@ -184,6 +186,7 @@ func (p *pass) resume(ctx context.Context, j keep.Job, d keep.Dispatch) runner.R
 	var sent bool
 	r.Err = p.ResumeSelection(ctx, d.ProviderID, debrid.KeepResume{Sent: &sent,
 		ClaimID: d.ClaimID, CredentialFP: d.CredentialFP, ItemID: d.ItemID, SelectCount: d.SelectCount, Release: rel,
+		AllowDownload: p.Download,
 		AuthorizeSelect: func(ctx context.Context, sel debrid.KeepSelection) error {
 			return p.bindSelection(ctx, j, d.ID, sel)
 		},
@@ -196,8 +199,13 @@ func (p *pass) resume(ctx context.Context, j keep.Job, d keep.Dispatch) runner.R
 	}
 	if r.Err == nil {
 		r.Verdict = runner.Downloading
-	} else if errors.Is(r.Err, debrid.ErrTransport) && (j.Outcome != keep.JobWaiting || j.WaitingSince.IsZero()) {
-		slog.Warn("keep: retrying selection", "dispatch", d.ID, "reason", "provider transport failure")
+	} else {
+		if sent {
+			r.Settle = &keep.Settlement{DispatchID: d.ID, RetryAt: core.SourceRetryAt(r.Err)}
+		}
+		if errors.Is(r.Err, debrid.ErrTransport) && (j.Outcome != keep.JobWaiting || j.WaitingSince.IsZero()) {
+			slog.Warn("keep: retrying selection", "dispatch", d.ID, "reason", "provider transport failure")
+		}
 	}
 	return r
 }
@@ -251,7 +259,7 @@ func (p *pass) answer(ctx context.Context, j keep.Job, t *core.Title, a debrid.K
 			r.Err = err
 			return
 		}
-		in.Publication = &keep.Publication{Hold: d.hold, Route: d.routes[0], Binding: d.binding}
+		in.Publication = &keep.Publication{Hold: d.hold, Route: d.routes[0], Binding: d.binding, Check: d.publicationCheck(p.accounts)}
 	}
 }
 
@@ -306,7 +314,7 @@ func (p *pass) adopt(ctx context.Context, j keep.Job, d decision) (*keep.Settlem
 		in := &keep.Settlement{
 			DispatchID:  pending.ID,
 			Reading:     keep.Reading{State: keep.ReadAdoption, At: p.readAt, Item: keep.ItemUsable, ItemID: route.ItemID},
-			Publication: &keep.Publication{Hold: d.hold, Route: route, Binding: d.binding},
+			Publication: &keep.Publication{Hold: d.hold, Route: route, Binding: d.binding, Check: d.publicationCheck(p.accounts)},
 		}
 		if found {
 			in.Claim = claimEvidence(c)

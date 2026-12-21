@@ -537,17 +537,25 @@ func (s *Store) AsLeader(node string, epoch int64) *Store {
 // the leadership row, the order Advance uses.
 func (s *Store) fenced(ctx context.Context, fn func(*Store) (int64, error)) (int, error) {
 	var n int64
-	err := s.tx(ctx, func(tx *sql.Tx) error {
+	err := s.WithLeaderTx(ctx, func(tx *sql.Tx) error {
 		var err error
-		if n, err = fn(s.WithTx(tx)); err != nil {
-			return err
-		}
-		return checkLeader(ctx, tx, s.pool, s.leader, s.epoch)
+		n, err = fn(s.WithTx(tx))
+		return err
 	})
 	if err != nil {
 		return 0, err
 	}
 	return int(n), nil
+}
+
+// WithLeaderTx commits fn only while this store's leader view is current.
+func (s *Store) WithLeaderTx(ctx context.Context, fn func(*sql.Tx) error) error {
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		if err := fn(tx); err != nil {
+			return err
+		}
+		return checkLeader(ctx, tx, s.pool, s.leader, s.epoch)
+	})
 }
 
 // checkLeader passes while node holds epoch. A step-down keeps the row at

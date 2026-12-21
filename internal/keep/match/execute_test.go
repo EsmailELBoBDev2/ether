@@ -516,11 +516,13 @@ func TestExecuteSelectionLease(t *testing.T) {
 }
 
 func TestExecuteAdoption(t *testing.T) {
-	for _, name := range []string{"duplicate", "substitute", "credentials", "removal", "unreadable claim", "missing claim", "pending", "no item"} {
+	for _, name := range []string{"duplicate", "substitute", "credentials", "credentials changed before commit", "private before commit", "removal", "unreadable claim", "missing claim", "pending", "no item"} {
 		t.Run(name, func(t *testing.T) {
 			ctx := t.Context()
 			s, j := execution(t)
 			a := s.Inventories(ctx)[0]
+			currentAccount := true
+			a.Current = func() bool { return currentAccount }
 			s.Add = func(ctx context.Context, id string, q debrid.KeepAdd) (debrid.KeepReceipt, error) {
 				check(t, authorize(ctx, id, q))
 				if name == "no item" {
@@ -558,6 +560,24 @@ func TestExecuteAdoption(t *testing.T) {
 			a.Items = map[string][]debrid.KeepItem{rankedHash(0): items}
 			s.Inventories = func(context.Context) []debrid.KeepInventory { return []debrid.KeepInventory{a} }
 			r := s.NewPass().Run(ctx, j)
+			if name == "credentials changed before commit" || name == "private before commit" {
+				if r.Settle == nil || r.Settle.Publication == nil {
+					t.Fatalf("no settlement to fence: %+v", r)
+				}
+				defer r.Release()
+				if name == "private before commit" {
+					core.NotePrivateHashes(ctx, []string{rankedHash(0)})
+					t.Cleanup(core.ForgetPrivateHashes)
+				} else {
+					currentAccount = false
+				}
+				_, err := s.Store.SettleDispatch(ctx, keep.Settler{Node: j.OwnerNode, Owner: j}, *r.Settle, runner.Continuation(r))
+				if !errors.Is(err, keep.ErrStale) || len(must(s.Store.TitleDispatches(ctx, j.KeepID, j.TitleKey))) != 1 ||
+					must(s.Store.Bindings(ctx, j.KeepID))[0].HoldID != 0 {
+					t.Fatalf("stale settlement changed the dispatch or bound the item: %v", err)
+				}
+				return
+			}
 			if name == "duplicate" || name == "missing claim" {
 				got := settle(t, s, j, r)
 				b := must(s.Store.Bindings(ctx, j.KeepID))[0]
@@ -739,7 +759,7 @@ func TestExecuteRefresh(t *testing.T) {
 }
 
 func TestExecuteResume(t *testing.T) {
-	for _, name := range []string{"own", "retry", "foreign", "spent"} {
+	for _, name := range []string{"own", "retry", "foreign", "spent", "ambiguous"} {
 		t.Run(name, func(t *testing.T) {
 			ctx := t.Context()
 			s, j := execution(t)
@@ -751,11 +771,32 @@ func TestExecuteResume(t *testing.T) {
 				check(t, q.AuthorizeSelect(ctx, debrid.KeepSelection{ItemID: "item", FileIDs: []string{"old"}}))
 				return debrid.KeepReceipt{Sent: true, Outcome: debrid.KeepInterrupted, ItemID: "item", ClaimID: "claim", Origin: "created", Proof: "strong"}, nil
 			}
-			j = leaseJob(t, s, settle(t, s, j, s.NewPass().Run(ctx, j)))
+			j = settle(t, s, j, s.NewPass().Run(ctx, j))
 			row := must(s.Store.TitleDispatches(ctx, j.KeepID, j.TitleKey))[0]
+			s.ResumeSelection = func(context.Context, string, debrid.KeepResume) error {
+				t.Fatal("resumed before reconciliation")
+				return nil
+			}
+			j = leaseJob(t, s, j)
+			_ = s.NewPass().Run(ctx, j)
+			must(s.Store.Requeue(ctx, j.OwnerNode))
+			j = must(s.Store.Job(ctx, j.ID))
+			readyAt := row.ReadAt
+			s.Store.SetDatabaseClock(func(context.Context) (time.Time, error) { return readyAt, nil })
 			if name == "spent" {
 				must(s.Store.BindSelection(ctx, row.ID, "item", []string{"old"}))
+			} else {
+				in := keep.Settlement{DispatchID: row.ID, CanResume: true,
+					Reading: keep.Reading{State: keep.ReadLookup, At: readyAt, Item: keep.ItemSelect, ItemID: "item"},
+					Claim: keep.Claim{State: keep.ClaimAcked, Origin: keep.ClaimOriginCreated, Proof: keep.ClaimProofStrong,
+						KeepLane: true, ClaimID: row.ClaimID, InstallID: row.InstallID, ItemID: row.ItemID}}
+				out := must(s.Store.SettleDispatch(ctx, keep.Settler{Node: "node"}, in, runner.Continuation(runner.Result{})))
+				j = must(s.Store.Job(ctx, j.ID))
+				if out.Decision.Action != keep.DispatchResume || j.Status == keep.JobParked && j.WaitUntil.After(readyAt) || j.RetryAt.After(readyAt) {
+					t.Fatalf("selection was not handed off: %+v, %+v", out, j)
+				}
 			}
+			j = leaseJob(t, s, j)
 			if name == "foreign" {
 				s.InstallID = "other"
 			}
@@ -768,11 +809,28 @@ func TestExecuteResume(t *testing.T) {
 				if id != row.ProviderID || q.ItemID != row.ItemID || q.ClaimID != row.ClaimID || q.SelectCount != 1 || q.Release.Target == nil || q.Release.Target.Episode != 2 || q.Release.InfoHash != row.ContentKey || q.CredentialFP != row.CredentialFP {
 					t.Fatal(q)
 				}
-				return q.AuthorizeSelect(ctx, debrid.KeepSelection{ItemID: "item", FileIDs: []string{"new"}})
+				err := q.AuthorizeSelect(ctx, debrid.KeepSelection{ItemID: "item", FileIDs: []string{"new"}})
+				if err == nil && name == "ambiguous" {
+					*q.Sent = true
+					return errors.Join(debrid.ErrTransport, &core.SourceCooldownError{Until: readyAt.Add(time.Hour)})
+				}
+				return err
 			}
 			r := s.NewPass().Run(ctx, j)
 			d := must(s.Store.TitleDispatches(ctx, j.KeepID, j.TitleKey))[0]
-			if called != (name == "own" || name == "retry") || r.Settle != nil || !called && r.Verdict != runner.Unverified || called && r.Verdict != runner.Downloading || called && (d.SelectCount != 2 || d.Selected[0] != "new") {
+			if name == "ambiguous" {
+				if !called || r.Settle == nil || d.State != keep.DispatchSelecting || !d.ReadAt.After(readyAt.Add(keep.DispatchReadAfter)) {
+					t.Fatalf("ambiguous selection did not leave a recovery record: %+v, %+v", r, d)
+				}
+				j = settle(t, s, j, r)
+				d = must(s.Store.TitleDispatches(ctx, j.KeepID, j.TitleKey))[0]
+				if !d.ReadAt.Equal(readyAt.Add(time.Hour)) || j.WaitUntil.Before(d.ReadAt) {
+					t.Fatalf("provider retry floor lost: %+v, %+v", d, j)
+				}
+				return
+			}
+			if called != (name == "own" || name == "retry") || r.Settle != nil || name == "foreign" && r.Verdict != runner.Unverified ||
+				name != "foreign" && r.Verdict != runner.Downloading || called && (d.SelectCount != 2 || d.Selected[0] != "new") {
 				t.Fatalf("called %v, result %+v, row %+v", called, r, d)
 			}
 		})

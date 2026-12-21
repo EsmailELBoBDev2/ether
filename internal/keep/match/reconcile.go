@@ -24,12 +24,7 @@ const reconcileRequests = 16
 
 var errLookupBudget = errors.New("keep: the account's lookups for this pass are spent")
 
-// listBudgetStop and notQueued are debrid's predicates (variables for
-// tests: the errors are debrid's own).
-var (
-	listBudgetStop = debrid.IsListBudgetStop
-	notQueued      = debrid.IsKeepNotQueued
-)
+var notQueued = debrid.IsKeepNotQueued
 
 // ReconcileSources supplies a pass's reads: debrid.Service's
 // ObserveKeepAccounts, LookupKeepItem, ReadKeepClaim, KeepAccountConfigured
@@ -134,7 +129,9 @@ func (a *Accounts) Evidence(ctx context.Context, d keep.Dispatch) Evidence {
 		f = find(d, ev)
 	}
 	if o := ev.Reading; f.verdict == present && f.finished && own(d, o) && o.Files != nil && a.spend(k) {
-		if files, err := o.Files(ctx, d.ContentKey, f.id); err == nil && len(files) > 0 {
+		files, err := o.Files(ctx, d.ContentKey, f.id)
+		ev.DetailErr = err
+		if err == nil && len(files) > 0 {
 			ev.Verified = f.id
 		}
 	}
@@ -151,14 +148,17 @@ func (s ReconcileSources) Pass() func(context.Context, keep.Dispatch) (keep.Sett
 		ev := a.Evidence(ctx, d)
 		in := Reduce(d, ev)
 		if in.Reading.Item == keep.ItemSelect && d.ProviderKind == config.DebridRealDebrid && ev.ClaimFound && s.CanResume != nil {
-			in.CanResume = s.CanResume(ev.Claim, in.Reading.ItemID)
+			in.CanResume = !d.Private && !core.PrivateHashSeen(d.ContentKey) && s.CanResume(ev.Claim, in.Reading.ItemID)
+		}
+		for _, err := range []error{ev.ClaimErr, ev.Lookup.Err, ev.Reading.Err, ev.DetailErr} {
+			if at := core.SourceRetryAt(err); at.After(in.RetryAt) {
+				in.RetryAt = at
+			}
 		}
 		if in.Reading.State != keep.ReadFailed {
 			return in, nil
 		}
-		err := ev.Failure()
-		in.RetryAt = core.SourceRetryAt(err)
-		return in, err
+		return in, ev.Failure()
 	}
 }
 
@@ -176,9 +176,11 @@ func (ev Evidence) Failure() error {
 		return ev.ClaimErr
 	case ev.Asked && l.Answer == debrid.KeepUnknown && l.Err != nil && !notQueued(l.Err) && !errors.Is(l.Err, errLookupBudget):
 		return l.Err
+	case ev.DetailErr != nil:
+		return ev.DetailErr
 	case ev.Reading.Current == nil: // not read
 		return nil
-	case ev.Reading.Err != nil && !ev.Reading.CanShowPresence():
+	case ev.Reading.Err != nil:
 		return ev.Reading.Err
 	case !ev.Reading.CanShowPresence():
 		return errNoReading
@@ -205,7 +207,8 @@ type Evidence struct {
 	ClaimErr   error
 	// Verified is the finished item whose detail check passed (files read,
 	// id and hash checked by the provider's detail read).
-	Verified string
+	Verified  string
+	DetailErr error
 }
 
 // Reduce is the settlement input for d from ev: reconciliation's own, with
@@ -362,7 +365,7 @@ func own(d keep.Dispatch, o debrid.Observation) bool {
 // selection, then a queue entry, then a failed item; among equals the one
 // the row or its claim names, then the first listed. A row of a state
 // Ether does not know blocks its hash. No row: a miss only after a clean
-// walk (complete, or Real-Debrid's newest-first prefix at its budget). The
+// walk of the full listing. The
 // row of the recorded item or entry answered by id (skipKind, skipID), if
 // any, does not count.
 func byHash(d keep.Dispatch, ev Evidence, skipKind debrid.ItemKind, skipID string) found {
@@ -409,8 +412,8 @@ func byHash(d keep.Dispatch, ev Evidence, skipKind debrid.ItemKind, skipID strin
 	if best.verdict == present {
 		return best
 	}
-	// Assume Real-Debrid's newest 16,000 rows reach back to this add's authorized_at.
-	if o.Coverage == debrid.CoverageComplete && o.Err == nil || o.Coverage == debrid.CoveragePartial && listBudgetStop(o.Err) {
+	// A bounded prefix has no reliable time horizon for this dispatch.
+	if o.Coverage == debrid.CoverageComplete && o.Err == nil {
 		return found{verdict: missing, at: o.At}
 	}
 	return found{at: o.At}

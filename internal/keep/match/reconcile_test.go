@@ -182,7 +182,7 @@ func TestReduceTable(t *testing.T) {
 		{"hash: complete, queue entry", nil, with(Evidence{}, complete(rcRow(debrid.ObservedQueue, "Q7", rcHash, debrid.ObservedTransfer))), look(keep.ItemTransfer, "", "Q7", rcAt)},
 		{"hash: complete, missing", nil, with(Evidence{}, complete(rcRow(debrid.ObservedTorrent, "I9", rcOther, debrid.ObservedTransfer))), miss(rcAt)},
 		{"hash: partial, missing", nil, with(Evidence{}, partial(rcRow(debrid.ObservedTorrent, "I9", rcOther, debrid.ObservedTransfer))), wait(rcAt)},
-		{"hash: budget stop, missing", nil, with(Evidence{}, budget(rcRow(debrid.ObservedTorrent, "I9", rcOther, debrid.ObservedTransfer))), miss(rcAt)},
+		{"hash: budget stop, missing", nil, with(Evidence{}, budget(rcRow(debrid.ObservedTorrent, "I9", rcOther, debrid.ObservedTransfer))), wait(rcAt)},
 		{"hash: budget stop, present", nil, with(Evidence{}, budget(torrent("I1", debrid.ObservedTransfer))), look(keep.ItemTransfer, "I1", "", rcAt)},
 		{"hash: complete with an error, missing", nil, with(Evidence{}, rcReading(debrid.CoverageComplete, errors.New("late"))), wait(rcAt)},
 		{"hash: failed reading", nil, with(Evidence{}, rcReading(debrid.CoverageFailed, errors.New("throttled"))), wait(rcAt)},
@@ -239,10 +239,9 @@ var budgetStop = errors.New("budget stop")
 var notInQueue = errors.New("not in the queue")
 
 func stubPredicates(t *testing.T) {
-	savedBudget, savedQueue := listBudgetStop, notQueued
-	listBudgetStop = func(err error) bool { return errors.Is(err, budgetStop) }
+	savedQueue := notQueued
 	notQueued = func(err error) bool { return errors.Is(err, notInQueue) }
-	t.Cleanup(func() { listBudgetStop, notQueued = savedBudget, savedQueue })
+	t.Cleanup(func() { notQueued = savedQueue })
 }
 
 func rdBudgetErr() error { return budgetStop }
@@ -317,6 +316,32 @@ func readingFor(provider, credential string, cov debrid.Coverage, rows ...debrid
 		o.Err = errors.New("throttled")
 	}
 	return o
+}
+
+func TestReconcileProviderRetryFloor(t *testing.T) {
+	until := rcAt.Add(time.Hour)
+	cooldown := &core.SourceCooldownError{Until: until}
+	for _, source := range []string{"partial account", "detail", "lookup"} {
+		t.Run(source, func(t *testing.T) {
+			d := onAccount("a", "ca", nil)
+			o := readingFor("a", "ca", debrid.CoveragePartial)
+			f := &fakeAccounts{readings: []debrid.Observation{o}}
+			switch source {
+			case "partial account":
+				f.readings[0].Err = cooldown
+			case "detail":
+				f.readings[0].Rows = []debrid.ObservedItem{torrent("I1", debrid.ObservedFinished)}
+				f.filesErr = cooldown
+			case "lookup":
+				d.ItemID = "I1"
+				f.answers = map[string]debrid.KeepLookup{"I1": {Err: cooldown}}
+			}
+			got, err := f.sources().Pass()(t.Context(), d)
+			if got.Reading.State != keep.ReadFailed || !got.RetryAt.Equal(until) || !errors.Is(err, cooldown) {
+				t.Fatalf("settlement = %+v, error = %v", got, err)
+			}
+		})
+	}
 }
 
 // The rule under test (Accounts): one pass reads every account at most once

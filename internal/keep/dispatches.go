@@ -66,13 +66,14 @@ type Dispatch struct {
 
 // Dispatch states. Every row is open: closing removes it.
 const (
-	DispatchAuthorized = "authorized" // the add may have left
-	DispatchSelecting  = "selecting"  // the item is known; a file selection may have left
-	DispatchPending    = "pending"    // our item is on the account, not yet usable
+	DispatchAuthorized  = "authorized"   // the add may have left
+	DispatchSelecting   = "selecting"    // the item is known; a file selection may have left
+	DispatchResumeReady = "resume-ready" // a fresh reading proved a selection is still needed
+	DispatchPending     = "pending"      // our item is on the account, not yet usable
 )
 
 const (
-	// DispatchReadAfter is how long after authorization an account reading
+	// DispatchReadAfter is how long after the latest send an account reading
 	// must start before it can show that nothing of the add arrived.
 	DispatchReadAfter = 60 * time.Second
 	// MaxSelections bounds the file selections one dispatch may send, across
@@ -362,6 +363,9 @@ type ItemRef struct {
 	// records under a provider that is not configured count for every
 	// account.
 	OnAccount, Configured []string
+	// PossibleAliases are configured providers whose credentials could
+	// belong to the item's account. Their matching references also protect it.
+	PossibleAliases []string
 }
 
 // ProtectAdoption commits the job's reference before the fresh
@@ -416,6 +420,7 @@ func (s *Store) ItemProtected(ctx context.Context, ref ItemRef) (bool, error) {
 // keep_routes_by_item, the hold key, keep_jobs_adopting).
 func itemProtectedSQL(ref ItemRef) (string, []any) {
 	on := append([]string{ref.ProviderID}, ref.OnAccount...)
+	possiblyOn := append(slices.Clone(on), ref.PossibleAliases...)
 	list := func(ids []string) (string, []any) {
 		var args []any
 		for _, id := range ids {
@@ -424,11 +429,12 @@ func itemProtectedSQL(ref ItemRef) (string, []any) {
 		return `(?` + strings.Repeat(`,?`, len(ids)-1) + `)`, args
 	}
 	onIn, onArgs := list(on)
+	possibleIn, possibleArgs := list(possiblyOn)
 	var args []any
 	// scope matches a row of table alias t on the account.
 	scope := func(t string, credential bool) string {
-		q := `(` + t + `.provider_id IN ` + onIn + ` OR ` + t + `.account_fp IN (SELECT a.account_fp FROM keep_account_reads a WHERE a.provider_id IN ` + onIn + `)`
-		args = append(append(args, onArgs...), onArgs...)
+		q := `(` + t + `.provider_id IN ` + possibleIn + ` OR ` + t + `.account_fp IN (SELECT a.account_fp FROM keep_account_reads a WHERE a.provider_id IN ` + onIn + `)`
+		args = append(append(args, possibleArgs...), onArgs...)
 		if credential {
 			q += ` OR ` + t + `.credential_fp=?`
 			args = append(args, ref.CredentialFP)

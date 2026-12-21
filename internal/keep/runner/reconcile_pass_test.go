@@ -46,7 +46,7 @@ func (f *reconFake) calls() []string {
 
 func (f *reconFake) reconcile() *Reconcile {
 	return &Reconcile{
-		Removals: func(ctx context.Context, clock func(context.Context) (time.Time, error), after string, limit int) (debrid.KeepRemovalPage, error) {
+		Removals: func(ctx context.Context, clock func(context.Context) (time.Time, error), after string, limit int, _ debrid.KeepRemovalFence) (debrid.KeepRemovalPage, error) {
 			f.note("removals " + after)
 			if f.during != nil {
 				f.during(keep.Dispatch{})
@@ -308,6 +308,14 @@ func TestReconcileTurn(t *testing.T) {
 				j, d = e.waitingAdd(1)
 			}
 			e.clock.add(61 * time.Second) // the row's reading is due; a lease is still live
+			if tc.name == "clean miss: closed" {
+				// The first due read is too early to prove absence.
+				if v := e.turn(); v.err != nil || !e.stored(j.ID, d.ID).open {
+					t.Fatalf("closed before the latest send plus grace: %+v", v)
+				}
+				e.fake.calls()
+				e.clock.add(keep.DispatchSendBound)
+			}
 			if tc.prepare != nil {
 				tc.prepare(e, j, d)
 			}
@@ -478,6 +486,47 @@ func TestReconcileRemovalWalk(t *testing.T) {
 	e.fake.pages = func(after string, now time.Time) debrid.KeepRemovalPage { return debrid.KeepRemovalPage{} }
 	if v = e.turn(); v.again || !v.d.Next.IsZero() {
 		t.Fatalf("after the walk: %+v", v)
+	}
+}
+
+func TestReconcileRemovalWakeFromIdle(t *testing.T) {
+	for _, source := range []string{"local commit", "cluster notification"} {
+		t.Run(source, func(t *testing.T) {
+			h := newHarness(t)
+			register := make(chan func(), 1)
+			h.rec = &Reconcile{
+				SubscribeRemovals: func(wake func()) func() {
+					register <- wake
+					return func() {}
+				},
+				Removals: func(ctx context.Context, clock func(context.Context) (time.Time, error), after string, _ int, _ debrid.KeepRemovalFence) (debrid.KeepRemovalPage, error) {
+					if after != "" {
+						t.Errorf("removal wake resumed past the start: %q", after)
+					}
+					var pending bool
+					err := h.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM debrid_claims WHERE claim_id='new-intent')`).Scan(&pending)
+					if err != nil || !pending {
+						return debrid.KeepRemovalPage{}, err
+					}
+					now, err := clock(ctx)
+					return debrid.KeepRemovalPage{NextAt: now.Add(time.Minute)}, err
+				},
+			}
+			h.start()
+			h.idle()
+			_, err := h.db.ExecContext(t.Context(), `INSERT INTO debrid_claims
+(claim_id,provider_id,provider_kind,account_fp,info_hash,install_id,purpose,state,sent_at,remove_state)
+VALUES('new-intent','rd','realdebrid','credential','hash','install','trial','acked',1,'removing')`)
+			check(t, err)
+			if source == "local commit" {
+				(<-register)()
+			} else {
+				check(t, h.c.Publish(t.Context(), debrid.TopicKeepRemoval, nil))
+			}
+			if woke := h.settle(); !woke.armed || !woke.deadline.Equal(h.now().Add(time.Minute)) {
+				t.Fatalf("committed removal did not wake reconciliation: %+v", woke)
+			}
+		})
 	}
 }
 
@@ -869,7 +918,7 @@ func TestReconcileRemovalPageFails(t *testing.T) {
 	e.clock.add(61 * time.Second)
 	boom := errors.New("removal page failed")
 	e.w.rs.after = "c5"
-	e.w.rec.Removals = func(_ context.Context, _ func(context.Context) (time.Time, error), after string, _ int) (debrid.KeepRemovalPage, error) {
+	e.w.rec.Removals = func(_ context.Context, _ func(context.Context) (time.Time, error), after string, _ int, _ debrid.KeepRemovalFence) (debrid.KeepRemovalPage, error) {
 		e.fake.note("removals " + after)
 		return debrid.KeepRemovalPage{Next: "c9", NextAt: e.clock.now()}, boom
 	}

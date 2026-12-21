@@ -110,7 +110,7 @@ func TestLogicalRestoreMatchesRowByRowWrites(t *testing.T) {
 	if bytes.Contains(dump.Bytes(), []byte(`{"table":"catalog_stats_revision"`)) {
 		t.Fatal("logical backup exported a local catalogue stats revision")
 	}
-	want := tableContents(t, src)
+	want := rowByRowRestoreContents(t, src)
 	for _, table := range []string{
 		"state_completed_year_event", "state_completed_year_title", "state_completed_year_count",
 		"collections_release_lock", "collections_release_projection", "collections_release_totals",
@@ -161,7 +161,7 @@ func TestLogicalRestoreMatchesRowByRowWrites(t *testing.T) {
 				}
 			}
 			foldCommittedTestCounters(t, dst)
-			got := tableContents(t, dst)
+			got := rowByRowRestoreContents(t, dst)
 			for table, rows := range want {
 				// The source's new people wait in the facet identifier
 				// queue for the fold loop; a restore names them at once.
@@ -232,6 +232,18 @@ func TestLogicalRestoreMatchesRowByRowWrites(t *testing.T) {
 		"catalog_stats_tally", "catalog_stats_tally_delta",
 		"catalog_franchises", "catalog_franchise_counts", "catalog_franchise_counts_delta",
 	))
+}
+
+func rowByRowRestoreContents(t *testing.T, db *sql.DB) map[string]string {
+	t.Helper()
+	contents := tableContents(t, db)
+	if store.DialectOf(db) == store.SQLite {
+		// Each database can hold a different set of pending rows. Check its
+		// summary against those rows before comparing the folded counts.
+		assertSQLiteJumpSummary(t, db)
+		contents["catalog_jump_delta"] = queryLines(t, db, sqliteFoldedJumpCounts)
+	}
+	return contents
 }
 
 // Compare settled tables on both sides without ignoring pending counters.

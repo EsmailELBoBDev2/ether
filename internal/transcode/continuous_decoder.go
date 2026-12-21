@@ -175,7 +175,7 @@ func (m *Manager) startRawDecoderFor(st *hardwareState, ctx context.Context, r D
 	if len(hardware.input) != 0 {
 		cmd.hardwareBackend = st.hw.Name
 		cmd.hardwareDecodeOnly, cmd.hardwareTry = true, true
-		cmd.hardwareLoad.amdUHDDecode = amdVAAPIUHDHEVC(st.hw, r.InputVideo)
+		cmd.hardwareLoad.amdUHDDecode = st.feat.amdVAAPIUHDHEVC(st.hw, r.InputVideo)
 		cmd.hardwareRejectedParameters = d.unsupportedHardwareDecode
 	}
 	p, e := m.startContinuousCommand(ctx, cmd, true, sockets, nil, func(line string) {

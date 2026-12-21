@@ -172,28 +172,9 @@ func keepLookup(ctx context.Context, p Provider, kind ItemKind, id string) KeepL
 			hash, state, err = rows[0].Hash, classifyKeepRow(rows[0]), nil
 		}
 	case *offcloud:
-		data, derr := p.do(ctx, apiRequest{method: http.MethodPost, path: "/cloud/status"}, map[string]string{"requestId": id})
-		if derr != nil {
-			err = derr
-			break
-		}
-		var wrap struct {
-			Status    json.RawMessage
-			RequestID *string `json:"requestId"`
-		}
-		if json.Unmarshal(data, &wrap) != nil || wrap.RequestID != nil && *wrap.RequestID != id {
-			break
-		}
-		var inner struct {
-			Status    string
-			RequestID *string `json:"requestId"`
-		}
-		status := ""
-		if json.Unmarshal(wrap.Status, &status) != nil && json.Unmarshal(wrap.Status, &inner) == nil &&
-			(inner.RequestID == nil || *inner.RequestID == id) { // a status naming another request is not this one's
-			status = inner.Status
-		}
-		if status == "" {
+		status, statusErr := p.keepStatus(ctx, id)
+		if statusErr != nil {
+			err = statusErr
 			break
 		}
 		// The hash is in the history only.

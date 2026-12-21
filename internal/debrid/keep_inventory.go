@@ -132,6 +132,7 @@ func (o *Observation) list(ctx context.Context, p Provider) error {
 func (o *Observation) walk(ctx context.Context, p Provider) error {
 	seen := map[keepRowKey]int{} // index+1 in o.Rows
 	var partial error
+	_, isOffcloud := p.(*offcloud)
 	add := func(kind ItemKind, hash, id string, state ObservedState) {
 		if len(hash) == 64 {
 			if _, err := hex.DecodeString(hash); err == nil {
@@ -161,10 +162,18 @@ func (o *Observation) walk(ctx context.Context, p Provider) error {
 			// unknown row never took an id from the matcher before, so a
 			// usable row after one replaces it, in its own place.
 			partial = ErrListIncomplete
-			if prev := o.Rows[i-1]; usableState(prev.State) || !usableState(state) {
+			prev := &o.Rows[i-1]
+			if prev.Kind == 0 {
+				return // this id already named conflicting hashes
+			}
+			if (kind == ObservedQueue || isOffcloud) && prev.Hash != hash {
+				prev.Kind = 0
 				return
 			}
-			o.Rows[i-1].Kind = 0 // dropped by list
+			if usableState(prev.State) || !usableState(state) {
+				return
+			}
+			prev.Kind = 0 // dropped by list
 		}
 		o.Rows = append(o.Rows, ObservedItem{kind, id, hash, state})
 		seen[key] = len(o.Rows)
@@ -373,7 +382,7 @@ func keepFiles(ctx context.Context, p Provider, hash, id string) ([]KeepFile, er
 		}
 		files, err = p.magnetFiles(ctx, id, hash)
 	case *offcloud:
-		status, statusErr := p.status(ctx, id)
+		status, statusErr := p.keepStatus(ctx, id)
 		if statusErr != nil {
 			return nil, statusErr
 		}

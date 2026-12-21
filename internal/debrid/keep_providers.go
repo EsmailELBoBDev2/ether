@@ -153,6 +153,33 @@ func (p *debridLink) keepTorrent(ctx context.Context, id string) (*keepDLRow, er
 	return nil, fmt.Errorf("debrid-link: torrent %s not listed: %w", id, ErrGone)
 }
 
+// keepStatus accepts flat and nested status responses for the requested Offcloud item.
+func (p *offcloud) keepStatus(ctx context.Context, id string) (string, error) {
+	data, err := p.do(ctx, apiRequest{method: http.MethodPost, path: "/cloud/status"}, map[string]string{"requestId": id})
+	if err != nil {
+		return "", err
+	}
+	var wrap struct {
+		Status    json.RawMessage
+		RequestID *string `json:"requestId"`
+	}
+	if json.Unmarshal(data, &wrap) != nil || wrap.RequestID != nil && *wrap.RequestID != id {
+		return "", errKeepLookupAnswer
+	}
+	var status string
+	if json.Unmarshal(wrap.Status, &status) == nil && status != "" {
+		return status, nil
+	}
+	var inner struct {
+		Status    string
+		RequestID *string `json:"requestId"`
+	}
+	if json.Unmarshal(wrap.Status, &inner) != nil || inner.Status == "" || inner.RequestID != nil && *inner.RequestID != id {
+		return "", errKeepLookupAnswer
+	}
+	return inner.Status, nil
+}
+
 // keepCloudHash reads the info hash of an Offcloud history link as the walk
 // checks it, as before: an http or https link is not Keep's (skip); a btih
 // is taken as written (lowercase), except that a base32 one is read as its

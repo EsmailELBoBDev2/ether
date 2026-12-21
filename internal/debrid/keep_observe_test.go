@@ -553,7 +553,7 @@ func TestKeepObservationRowRules(t *testing.T) {
 						}
 					default:
 						kept := []ObservedItem{first}
-						if pv.pagedIDs && (strings.TrimSpace(id.id) == "" || id.id == "1") {
+						if pv.pagedIDs && (strings.TrimSpace(id.id) == "" || id.id == "1") || pv.kind == config.DebridOffcloud && id.name == "repeated id" {
 							kept = nil
 						}
 						if o.Coverage != CoveragePartial || o.Err == nil || o.CanProveAbsence() || !slices.Equal(o.Rows, kept) {

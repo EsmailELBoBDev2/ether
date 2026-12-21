@@ -222,7 +222,7 @@ func TestKeepLookupDuplicateIdentity(t *testing.T) {
 		format string
 	}{
 		{config.DebridTorBox, ObservedQueue, "/queued/getqueued", `{"success":true,"data":[{"id":7,"hash":"%s"},{"id":7,"hash":"%s"}]}`},
-		{config.DebridOffcloud, ObservedTorrent, "/cloud/history", `[{"requestId":"7","originalLink":"magnet:?xt=urn:btih:%s"},{"requestId":"7","originalLink":"magnet:?xt=urn:btih:%s"}]`},
+		{config.DebridOffcloud, ObservedTorrent, "/cloud/history", `[{"requestId":"7","status":"downloaded","originalLink":"magnet:?xt=urn:btih:%s"},{"requestId":"7","status":"downloaded","originalLink":"magnet:?xt=urn:btih:%s"}]`},
 	} {
 		other := strings.Repeat("cd", 20)
 		for _, hashes := range []struct {
@@ -234,14 +234,27 @@ func TestKeepLookupDuplicateIdentity(t *testing.T) {
 			{"same hash", testHash, strings.ToUpper(testHash), KeepPresent},
 		} {
 			t.Run(tc.kind+"/"+hashes.name, func(t *testing.T) {
+				body := fmt.Sprintf(tc.format, hashes.first, hashes.second)
 				s, e, _ := lookupService(t, tc.kind, map[string]lookupAnswer{
-					tc.path:         {200, fmt.Sprintf(tc.format, hashes.first, hashes.second)},
+					tc.path:         {200, body},
 					"/cloud/status": {200, `{"status":"downloaded","requestId":"7"}`},
 				})
 				got := s.LookupKeepItem(t.Context(), "id-"+tc.kind, e.accountFP(), tc.ns, "7")
 				if got.Answer != hashes.want || hashes.want == KeepUnknown && (got.Hash != "" || !errors.Is(got.Err, errKeepLookupAnswer)) ||
 					hashes.want == KeepPresent && (got.Hash != testHash || got.Err != nil) {
 					t.Fatalf("duplicate lookup = %+v, want %v", got, hashes.want)
+				}
+				obs, _ := obsService(t, []string{tc.kind}, func(_ string, r *http.Request) (int, string) {
+					if r.URL.Path == tc.path {
+						return 200, body
+					}
+					return 200, ""
+				})
+				listing := obs.ObserveKeepAccounts(t.Context(), obsClock)[0]
+				if listing.Coverage != CoveragePartial || listing.CanProveAbsence() ||
+					hashes.want == KeepUnknown && len(listing.Rows) != 0 ||
+					hashes.want == KeepPresent && (len(listing.Rows) != 1 || listing.Rows[0].Hash != testHash) {
+					t.Fatalf("duplicate listing = %+v, lookup = %v", listing, hashes.want)
 				}
 			})
 		}

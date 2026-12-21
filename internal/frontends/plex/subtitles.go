@@ -198,7 +198,7 @@ func resolveSelection(sel selection, info frontend.MediaInfo) selection {
 // subtitle rows) is not shown the rule's track either: its first play of an
 // unprobed release starts fast as a copy, and the rules apply once the
 // release is probed (owner decision on #782).
-func (s *Server) burnOnlyShownSubtitle(pr *Request, p *playRequest, info frontend.MediaInfo) {
+func (s *Server) burnOnlyShownSubtitle(ctx context.Context, pr *Request, p *playRequest, info frontend.MediaInfo) {
 	if p.subNamed || !p.subSet || p.opts.SubtitleStream < 0 || p.subSel < 0 || p.subSel >= len(info.Streams) {
 		return
 	}
@@ -235,14 +235,14 @@ func (s *Server) burnOnlyShownSubtitle(pr *Request, p *playRequest, info fronten
 			}
 		}
 	}
-	s.log.Debug("subtitle not burned: the client was not shown it selected", "key", p.key, "client", pr.ClientID,
+	s.log.DebugContext(ctx, "subtitle not burned: the client was not shown it selected", "key", p.key, "client", pr.ClientID,
 		"session", p.sessionID, "streamIndex", st.Index, "codec", st.Codec, "language", st.Language, "title", st.Title, "forced", st.Forced)
 	p.subSel, p.subSet, p.subStream = -1, true, nil
 	p.opts.SubtitleStream = -1
 }
 
-func (s *Server) logSubtitlePlan(pr *Request, p *playRequest, ps *frontend.PlaySession, dec frontend.Decision, pos int, reason string) {
-	if !s.log.Enabled(context.Background(), slog.LevelDebug) {
+func (s *Server) logSubtitlePlan(ctx context.Context, pr *Request, p *playRequest, ps *frontend.PlaySession, dec frontend.Decision, pos int, reason string) {
+	if !s.log.Enabled(ctx, slog.LevelDebug) {
 		return
 	}
 	release := ""
@@ -257,7 +257,7 @@ func (s *Server) logSubtitlePlan(pr *Request, p *playRequest, ps *frontend.PlayS
 		fields = append(fields, "streamIndex", st.Index, "codec", st.Codec, "language", st.Language, "title", st.Title,
 			"forced", st.Forced, "external", st.External)
 	}
-	s.log.Debug("Plex subtitle plan", fields...)
+	s.log.DebugContext(ctx, "Plex subtitle plan", fields...)
 }
 
 // resolvePlaySelection is resolveSelection for a play request.

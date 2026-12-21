@@ -424,6 +424,18 @@ func WithPlaybackNegotiation(ctx context.Context, head bool) context.Context {
 	return core.WithPlexDecision(ctx, head)
 }
 
+// PlaybackNegotiationLogs binds decision request diagnostics to its admitted
+// playback source so the host can publish them when media is delivered.
+type PlaybackNegotiationLogs = core.PlexDecisionLogs
+
+func WithPlaybackNegotiationLogs(ctx context.Context, logs *PlaybackNegotiationLogs) context.Context {
+	return core.WithPlexDecisionLogs(ctx, logs)
+}
+
+type PlaybackNegotiationLogRecorder interface {
+	RetainDecisionLogs(*PlaySession, *PlaybackNegotiationLogs)
+}
+
 // IsPlaybackNegotiationProbe reports whether the request checks a playback decision with HEAD.
 func IsPlaybackNegotiationProbe(ctx context.Context) bool {
 	return core.PlexDecisionHEAD(ctx)

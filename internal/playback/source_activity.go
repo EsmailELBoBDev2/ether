@@ -68,7 +68,7 @@ func (m *Manager) SourcePlaybackProgress(ctx context.Context, id, revision strin
 	}
 	s.mu.Unlock()
 	if redirectGen != nil {
-		m.recordDeliveredRelease(s, redirectGen)
+		m.recordDeliveredRelease(ctx, s, redirectGen)
 	}
 	if prevState == "playing" && state == "playing" && position > prevPos {
 		m.queueVideoLoudness(s, prevPos, position)

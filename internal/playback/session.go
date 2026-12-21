@@ -341,6 +341,7 @@ type session struct {
 	decisionMu            sync.Mutex
 	decisionTimeline      []TimelineEvent
 	decisionHistory       []func()
+	decisionLogs          core.PlexDecisionLogs
 	firstMediaRequestSeen bool
 	timelineStalls        int
 	timelineDecided       bool

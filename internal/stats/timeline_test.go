@@ -25,6 +25,54 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
+func TestPlexDecisionTimelineLogsUseDeliveryAccounting(t *testing.T) {
+	ctx := t.Context()
+	db := store.OpenTest(t)
+	svc := New(db, Options{})
+	t.Cleanup(func() { _ = svc.Close(context.Background()) })
+	sink := NewSessionLogSink()
+	svc.AttachLogSink(sink)
+	var out bytes.Buffer
+	logger := slog.New(sink.Wrap(slog.NewTextHandler(&out, &slog.HandlerOptions{Level: slog.LevelDebug})))
+
+	var logs core.PlexDecisionLogs
+	decision, decisionStats := store.WithQueryStats(core.WithPlexDecision(ctx, false))
+	decision = core.WithPlexDecisionLogs(decision, &logs)
+	logger.DebugContext(decision, "candidate checked", "session", "encoder")
+	logger.WarnContext(decision, "candidate skipped", "session", "encoder")
+	head := core.WithPlexDecision(ctx, true)
+	logger.WarnContext(head, "HEAD probe warning", "session", "encoder")
+	if !strings.Contains(out.String(), "candidate skipped") || !strings.Contains(out.String(), "HEAD probe warning") {
+		t.Fatal("negotiation diagnostics did not reach the server log")
+	}
+
+	countRows := func() (total, bound int) {
+		t.Helper()
+		if err := svc.FlushTimeline(ctx); err != nil {
+			t.Fatal(err)
+		}
+		err := db.QueryRowContext(ctx, `SELECT COUNT(*), COUNT(CASE WHEN play_id = 'source' THEN 1 END)
+			FROM stats_play_timeline`).Scan(&total, &bound)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return total, bound
+	}
+	if rows, _ := countRows(); rows != 0 {
+		t.Fatalf("negotiation wrote %d timeline rows", rows)
+	}
+
+	delivery, deliveryStats := store.WithQueryStats(ctx)
+	logs.Publish(delivery, "source")
+	logs.Publish(delivery, "source")
+	if rows, bound := countRows(); rows != 2 || bound != 2 {
+		t.Fatalf("delivery stored %d rows, %d for the bound source, want 2 and 2", rows, bound)
+	}
+	if decisionStats.Writes() != 0 || deliveryStats.Writes() != 2 {
+		t.Fatalf("decision wrote %d and delivery wrote %d, want 0 and 2", decisionStats.Writes(), deliveryStats.Writes())
+	}
+}
+
 func TestPlaybackFailurePublisherOwnsTimelineRekey(t *testing.T) {
 	for _, protocol := range []core.Protocol{"emby", "jellyfin"} {
 		t.Run(string(protocol), func(t *testing.T) {

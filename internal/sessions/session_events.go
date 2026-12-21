@@ -6,11 +6,13 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend"
 )
 
-// sessionEvent provides lifecycle metadata without sharing a grant or device
-// credential with socket subscribers or cluster event consumers.
+// sessionEvent provides lifecycle metadata for socket and cluster subscribers.
+// Subscribers that need session details fetch a fresh snapshot from the broker.
 func sessionEvent(kind string, session frontend.Session, timeline *frontend.Timeline) frontend.Event {
 	session.MediaPath = ""
 	session.Device.Client = ""
+	session.Media = nil
+	session.Capabilities = nil
 	if timeline != nil && timeline.ThroughputBps != 0 {
 		observation := *timeline
 		observation.ThroughputBps = 0

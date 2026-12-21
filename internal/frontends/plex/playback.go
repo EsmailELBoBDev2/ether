@@ -1373,7 +1373,7 @@ func (s *Server) partRefusalCaps(r *http.Request, pr *Request, key frontend.Rati
 }
 
 func (s *Server) reportPlaybackFailure(ctx context.Context, pr *Request, p *playRequest, title *frontend.Title, err error) {
-	if frontend.PlexDecisionHEAD(ctx) {
+	if frontend.IsPlaybackNegotiationProbe(ctx) {
 		return
 	}
 	// A broker wrapper around the bare availability error adds no owner
@@ -1423,7 +1423,7 @@ func (s *Server) unreleasedPlayback(ctx context.Context, pr *Request, key fronte
 }
 
 func (s *Server) noteWatchlistUnreleasedAttempt(ctx context.Context, pr *Request, title *frontend.Title, caps frontend.ClientCaps, started time.Time, err error) {
-	if err == nil || frontend.IsPlaybackProbe(ctx) || frontend.PlexDecisionHEAD(ctx) || !s.watchlistAllowedTitle(ctx, pr, title) {
+	if err == nil || frontend.IsPlaybackProbe(ctx) || frontend.IsPlaybackNegotiationProbe(ctx) || !s.watchlistAllowedTitle(ctx, pr, title) {
 		return
 	}
 	if observer, ok := s.playback().(frontend.PlaybackAttemptRecorder); ok {
@@ -1530,8 +1530,14 @@ func (s *Server) prepare(ctx context.Context, pr *Request, p *playRequest) (resu
 	}
 	explicitBitrateCap := !p.caps.DefaultRemoteBitrate && p.opts.MaxBitrateKbps > 0
 	s.observeClientAdmission(pr, p.caps)
-	if err := s.transcodes.claimPlayback(p.sessionID, pr.User.ID, pr.ClientID, s.now()); err != nil {
-		return t, nil, frontend.Decision{}, err
+	var bindingErr error
+	if frontend.IsPlaybackNegotiationProbe(ctx) {
+		bindingErr = s.transcodes.checkPlaybackOwner(p.sessionID, pr.User.ID, pr.ClientID)
+	} else {
+		bindingErr = s.transcodes.claimPlayback(p.sessionID, pr.User.ID, pr.ClientID, s.now())
+	}
+	if bindingErr != nil {
+		return t, nil, frontend.Decision{}, bindingErr
 	}
 	// The version list this client was issued stays pinned while the
 	// session is admitted, so a page render racing a background refill
@@ -1793,7 +1799,7 @@ func (s *Server) prepare(ctx context.Context, pr *Request, p *playRequest) (resu
 	if err != nil {
 		return t, nil, frontend.Decision{}, err
 	}
-	if frontend.PlexDecisionHEAD(ctx) {
+	if frontend.IsPlaybackNegotiationProbe(ctx) {
 		return t, ps, dec, nil
 	}
 	admitted = true
@@ -1875,14 +1881,14 @@ func (s *Server) handleDecision(w http.ResponseWriter, r *http.Request) {
 	if s.refuseCapability(w, r) {
 		return
 	}
+	ctx = frontend.WithPlaybackNegotiation(ctx, r.Method == http.MethodHead)
+	r = r.WithContext(ctx)
 	if s.handleLiveTVPlayback(w, r) || s.handleExtraPlayback(w, r) {
-		if pr := FromContext(ctx); pr != nil && pr.User != nil {
+		if pr := FromContext(ctx); r.Method != http.MethodHead && pr != nil && pr.User != nil {
 			s.observeAuthenticatedDevice(pr)
 		}
 		return
 	}
-	ctx = frontend.WithPlexDecision(ctx, r.Method == http.MethodHead)
-	r = r.WithContext(ctx)
 	pr := FromContext(ctx)
 	arm, parseErr := s.parsePlayRequest(r)
 	if parseErr == nil {
@@ -1891,7 +1897,9 @@ func (s *Server) handleDecision(w http.ResponseWriter, r *http.Request) {
 		owner.Generation = arm.sessionID
 		owner.Probe = r.Method == http.MethodHead
 		s.decisionArms.Arm(ctx, owner, arm.key)
-		s.clearAttemptTermination(owner.ID)
+		if !owner.Probe {
+			s.clearAttemptTermination(owner.ID)
+		}
 		if isPlayableKey(arm.key) {
 			s.recentClients.recordTitle(r, pr, arm.key, s.now())
 		}
@@ -2195,21 +2203,21 @@ func (s *Server) writeDecisionFailure(w http.ResponseWriter, r *http.Request, ct
 	}
 	// A start for this session should receive the same failure without
 	// resolving the title again, unless the session holds the live version.
-	if !holdsLive {
+	if !holdsLive && r.Method != http.MethodHead {
 		s.transcodes.fail(p.sessionID, pr.User.ID, pr.ClientID, p.key, err, s.now())
 	}
 	if p.refuseConversion {
 		if message := frontend.PlaybackWithoutConversionMessage(err, pr.Language); message != "" {
 			// Keep the legacy profile's HTTP 400 contract. The timeline can
 			// still explain the refusal in the viewer's language.
-			if keep == "" {
+			if keep == "" && r.Method != http.MethodHead {
 				s.setTermination(trackID(pr.User.ID, pr.ClientID, pr.SessionID), message)
 			}
 			writeHTTPError(w, http.StatusBadRequest)
 			return
 		}
 	}
-	s.write(w, r, s.decisionErrorFor(ctx, pr, t, err, p, keep == ""))
+	s.write(w, r, s.decisionErrorFor(ctx, pr, t, err, p, keep == "" && r.Method != http.MethodHead))
 }
 
 // decisionError is the decision response for a failed resolve: no Media,

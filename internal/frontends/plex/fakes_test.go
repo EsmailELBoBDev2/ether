@@ -767,6 +767,8 @@ type fakePlayback struct {
 	stopped  []string
 	touched  []string
 	prepared int
+	// Separate playback nodes generate independent source IDs in production.
+	sessionIDPrefix string
 	// resolution, when set, makes prepared sessions on-demand sources.
 	resolution *core.Resolution
 }
@@ -788,7 +790,7 @@ func (p *fakePlayback) Prepare(_ context.Context, u *core.User, k core.RatingKey
 		return nil, err
 	}
 	p.prepared++
-	id := fmt.Sprintf("ps-%d-%s-%d", u.ID, caps.ClientID, k)
+	id := p.sessionIDPrefix + fmt.Sprintf("ps-%d-%s-%d", u.ID, caps.ClientID, k)
 	if ps, ok := p.sessions[id]; ok {
 		return ps, nil
 	}

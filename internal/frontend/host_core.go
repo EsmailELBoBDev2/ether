@@ -419,16 +419,13 @@ func PlaybackRequestTrace(ctx context.Context) string { return core.PlaybackRequ
 // WithPlaybackDelivery marks a media fetch for attempt accounting.
 func WithPlaybackDelivery(ctx context.Context) context.Context { return core.WithPlaybackDelivery(ctx) }
 
-// WithPlexDecision marks source negotiation ahead of delivery.
-func WithPlexDecision(ctx context.Context, head bool) context.Context {
+// WithPlaybackNegotiation marks source negotiation ahead of delivery.
+func WithPlaybackNegotiation(ctx context.Context, head bool) context.Context {
 	return core.WithPlexDecision(ctx, head)
 }
 
-// PlexDecision reports whether the request is negotiating a playback decision.
-func PlexDecision(ctx context.Context) bool { return core.PlexDecision(ctx) }
-
-// PlexDecisionHEAD reports whether the request checks a playback decision with HEAD.
-func PlexDecisionHEAD(ctx context.Context) bool {
+// IsPlaybackNegotiationProbe reports whether the request checks a playback decision with HEAD.
+func IsPlaybackNegotiationProbe(ctx context.Context) bool {
 	return core.PlexDecisionHEAD(ctx)
 }
 

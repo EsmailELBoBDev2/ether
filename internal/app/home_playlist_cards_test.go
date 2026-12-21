@@ -2,8 +2,8 @@ package app
 
 import (
 	"os"
+	"regexp"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -147,16 +147,17 @@ func TestHomePlaylistCardsPostgresBoundsMembershipRead(t *testing.T) {
 	}
 }
 
+var homePlaylistMemberKey = regexp.MustCompile(`\bplaylist_id = p(?:_[0-9]+)?\.id\b`)
+
 func homePlaylistMemberSeeks(t *testing.T, node sweepPostgresNode) int {
 	t.Helper()
 	seeks := 0
 	if node.Relation == "state_playlist_items" {
-		const memberKey = "playlist_id = p.id"
 		keyed := (node.Type == "Index Scan" || node.Type == "Index Only Scan") &&
-			strings.Contains(node.IndexCond, memberKey)
-		if node.Type == "Bitmap Heap Scan" && strings.Contains(node.Recheck, memberKey) && len(node.Children) == 1 {
+			homePlaylistMemberKey.MatchString(node.IndexCond)
+		if node.Type == "Bitmap Heap Scan" && homePlaylistMemberKey.MatchString(node.Recheck) && len(node.Children) == 1 {
 			child := node.Children[0]
-			keyed = child.Type == "Bitmap Index Scan" && strings.Contains(child.IndexCond, memberKey)
+			keyed = child.Type == "Bitmap Index Scan" && homePlaylistMemberKey.MatchString(child.IndexCond)
 		}
 		if !keyed {
 			t.Fatalf("expected keyed playlist member lookup, got %s, condition %q, recheck %q", node.Type, node.IndexCond, node.Recheck)

@@ -169,6 +169,8 @@ func TestDecisionPeerStopBeforeStart(t *testing.T) {
 	} {
 		t.Run(tc.protocol, func(t *testing.T) {
 			a, b, _ := twoServers(t)
+			a.playback.sessionIDPrefix = "decision-node-"
+			b.playback.sessionIDPrefix = "start-node-"
 			for _, f := range []*fixture{a, b} {
 				f.trans.decision = core.Decision{Kind: core.DecisionRemux, VideoCopy: true, AudioCopy: true, Container: "mkv"}
 				if tc.protocol == "dash" {

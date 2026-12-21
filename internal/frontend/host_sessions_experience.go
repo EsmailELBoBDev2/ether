@@ -1203,15 +1203,29 @@ func (t *BindingTable[R]) ClaimPlayback(ID string, UserID int64, ClientID string
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if e, ok := t.m[ID]; ok {
-		if e.UserID != UserID {
-			return core.PlaybackSessionViewerClash
-		}
-		if e.ClientID != ClientID {
-			return core.PlaybackSessionClientClash
-		}
-		return nil
+		return e.checkOwner(UserID, ClientID)
 	}
 	t.m[ID] = &Binding[R]{ID: ID, UserID: UserID, ClientID: ClientID, StreamToken: crand.Text(), UpdatedAt: now}
+	return nil
+}
+
+// CheckPlaybackOwner checks an existing binding without reserving a new ID.
+func (t *BindingTable[R]) CheckPlaybackOwner(id string, userID int64, clientID string) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if binding, ok := t.m[id]; ok {
+		return binding.checkOwner(userID, clientID)
+	}
+	return nil
+}
+
+func (b *Binding[R]) checkOwner(userID int64, clientID string) error {
+	if b.UserID != userID {
+		return core.PlaybackSessionViewerClash
+	}
+	if b.ClientID != clientID {
+		return core.PlaybackSessionClientClash
+	}
 	return nil
 }
 
@@ -2061,6 +2075,11 @@ type EpisodeOrderGrouped interface {
 // OwnedEpisodePageReader loads viewer-visible owned episodes for a batch of shows.
 type OwnedEpisodePageReader interface {
 	OwnedEpisodesPage(context.Context, *Viewer, []RatingKey) (map[RatingKey][]Title, error)
+}
+
+// ProgressReleaseFactsBatch prepares catalogue facts for a page of series.
+type ProgressReleaseFactsBatch interface {
+	WithProgressReleaseFacts(context.Context, []RatingKey) context.Context
 }
 
 // EpisodeBatch loads episode batches with watch state.

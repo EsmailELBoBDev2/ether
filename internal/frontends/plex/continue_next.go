@@ -73,9 +73,7 @@ func (s *Server) continueExperienceForSection(pr *Request, scope Section) fronte
 			return s.showOnDeck(ctx, pr, show, memo)
 		},
 	}
-	if facts, ok := s.catalog().(interface {
-		WithProgressReleaseFacts(context.Context, []frontend.RatingKey) context.Context
-	}); ok {
+	if facts, ok := s.catalog().(frontend.ProgressReleaseFactsBatch); ok {
 		deckOpts.PrepareFallback = facts.WithProgressReleaseFacts
 	}
 	if order := s.episodeOrder(); order != nil {

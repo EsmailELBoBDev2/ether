@@ -33,12 +33,21 @@ func TestPostgresMovieTitleOffsetPage(t *testing.T) {
 		}
 	}
 	const movies = 20000
-	exec(`INSERT INTO catalog_titles(key,type,title,sort_title,browsable,released_ts)
-		SELECT CAST(? AS BIGINT)+n,'movie','Movie',lpad(((n-1)/2)::text,6,'0'),1,1500000000
-		FROM generate_series(1,CAST(? AS INTEGER)) n`, core.MovieKey(0), movies)
-	exec(`INSERT INTO catalog_titles(key,type,title,sort_title,browsable,released_ts)
-		SELECT CAST(? AS BIGINT)+n,'show','Show',lpad(((n-1)/2)::text,6,'0'),1,1500000000
-		FROM generate_series(1,CAST(? AS INTEGER)) n`, core.ShowKey(0), movies)
+	// Each insert retains the catalogue triggers and releases its title
+	// locks before seeding the next part of the same fixture.
+	const batch = 512
+	for _, fixture := range []struct {
+		key   core.RatingKey
+		kind  string
+		title string
+	}{{core.MovieKey(0), "movie", "Movie"}, {core.ShowKey(0), "show", "Show"}} {
+		for start := 1; start <= movies; start += batch {
+			exec(`INSERT INTO catalog_titles(key,type,title,sort_title,browsable,released_ts)
+				SELECT CAST(? AS BIGINT)+n,CAST(? AS TEXT),CAST(? AS TEXT),lpad(((n-1)/2)::text,6,'0'),1,1500000000
+				FROM generate_series(CAST(? AS INTEGER),CAST(? AS INTEGER)) n`,
+				fixture.key, fixture.kind, fixture.title, start, min(start+batch-1, movies))
+		}
+	}
 	exec(`UPDATE catalog_titles SET manual_type='movie', manual_library=99 WHERE key=?`, core.MovieKey(1))
 	exec(`UPDATE catalog_titles SET manual_type='movie' WHERE key=?`, core.MovieKey(2))
 	exec(`UPDATE catalog_titles SET adult=1 WHERE key=?`, core.MovieKey(3))

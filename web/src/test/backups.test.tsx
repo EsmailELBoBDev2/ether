@@ -351,6 +351,63 @@ describe("Database check in the background", () => {
     }
   });
 
+  it("defers the check during an update and re-enables it when the server is ready", async () => {
+    vi.useFakeTimers();
+    try {
+      let updating = true;
+      const runCheck = vi.fn((_method?: string) =>
+        Response.json({ value: { ...before, check: { state: "running" } } }),
+      );
+      const finding = "FTS finding from the last check";
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = String(input);
+          if (url.endsWith("/status/database/check")) return runCheck(init?.method);
+          return Response.json({
+            value: {
+              ...before,
+              integrity: { ...before.integrity, ok: false, findings: [finding] },
+              ...(updating ? { upgrade: { steps: 12, done: 3 }, check: { deferred: true } } : {}),
+            },
+          });
+        }),
+      );
+      render(
+        <MemoryRouter>
+          <DatabaseRecovery />
+        </MemoryRouter>,
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      const deferredText = "The database check will run after the update finishes.";
+      expect(screen.getByText(deferredText)).toBeVisible();
+      expect(screen.getByText(finding)).toBeVisible();
+      expect(screen.queryByText("Checking…")).toBeNull();
+      const button = screen.getByRole("button", { name: "Check again" });
+      expect(button).toBeDisabled();
+      fireEvent.click(button);
+      expect(runCheck).not.toHaveBeenCalled();
+
+      updating = false;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2000);
+      });
+      expect(screen.queryByText(deferredText)).toBeNull();
+      expect(button).toBeEnabled();
+      fireEvent.click(button);
+      expect(runCheck).toHaveBeenCalledExactlyOnceWith("POST");
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(screen.getByText("Checking…")).toBeVisible();
+      expect(button).toBeDisabled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("shows the kept result when a check could not finish", async () => {
     vi.stubGlobal(
       "fetch",

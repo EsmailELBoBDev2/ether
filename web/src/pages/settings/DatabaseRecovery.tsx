@@ -54,7 +54,7 @@ const DATABASE_POLL_MS = 2000;
  * "Check again" starts the check the database maintenance task runs, in the
  * background. The server answers at once with the check running ("check"),
  * and the page reads the status again until it is done: on a large database
- * it takes minutes. A click while a check runs joins it.
+ * it takes minutes. The server reports when an update defers the check.
  */
 export function DatabaseCheck({ status }: { status: DatabaseStatus }) {
   const [starting, setStarting] = useState(false);
@@ -64,6 +64,7 @@ export function DatabaseCheck({ status }: { status: DatabaseStatus }) {
   const integrity = isPlainObject(db.integrity) ? db.integrity : {};
   const serverCheck = isPlainObject(db.check) ? db.check : {};
   const running = serverCheck.state === "running";
+  const deferred = serverCheck.deferred === true;
   const checkFailed =
     serverCheck.state === "failed"
       ? typeof serverCheck.error === "string"
@@ -71,6 +72,7 @@ export function DatabaseCheck({ status }: { status: DatabaseStatus }) {
         : ""
       : null;
   const checking = starting || running;
+  const canCheck = !checking && !deferred;
   const { health, updateStuck, updateFinishing } = databaseStatusHealth(value);
   useInterval(
     () => {
@@ -79,10 +81,13 @@ export function DatabaseCheck({ status }: { status: DatabaseStatus }) {
         () => undefined,
       );
     },
-    running || updateFinishing || updateStuck ? DATABASE_POLL_MS : null,
+    running || deferred || updateFinishing || updateStuck ? DATABASE_POLL_MS : null,
   );
   const awaitingCheck =
-    db.engine !== "postgres" && db.clustered === false && (!health || health.level === "unknown");
+    !deferred &&
+    db.engine !== "postgres" &&
+    db.clustered === false &&
+    (!health || health.level === "unknown");
   const schedule = useAsync(
     (signal) => (awaitingCheck ? api.maintenanceStatus(signal) : Promise.resolve(null)),
     [awaitingCheck],
@@ -93,6 +98,7 @@ export function DatabaseCheck({ status }: { status: DatabaseStatus }) {
     ? integrity.findings.filter((line): line is string => typeof line === "string")
     : [];
   const check = async () => {
+    if (!canCheck) return;
     setStarting(true);
     setCheckError(null);
     try {
@@ -161,7 +167,11 @@ export function DatabaseCheck({ status }: { status: DatabaseStatus }) {
               </Badge>
             )}
           </span>
-          {running ? (
+          {deferred ? (
+            <span className="text-sm text-fg-muted">
+              {t("The database check will run after the update finishes.")}
+            </span>
+          ) : running ? (
             <span className="text-sm text-fg-muted">
               {t("This can take a few minutes. Everything keeps working meanwhile.")}
             </span>
@@ -177,7 +187,7 @@ export function DatabaseCheck({ status }: { status: DatabaseStatus }) {
             ) : null
           ) : null}
           {db.clustered === false ? (
-            <Button size="sm" variant="ghost" disabled={checking} onClick={() => void check()}>
+            <Button size="sm" variant="ghost" disabled={!canCheck} onClick={() => void check()}>
               {t("Check again")}
             </Button>
           ) : null}
@@ -222,11 +232,13 @@ export function DatabaseCheck({ status }: { status: DatabaseStatus }) {
                   <li key={i}>{line}</li>
                 ))}
               </ul>
-              <p>
-                {t(
-                  "Check again before choosing recovery. If the issue persists, preserve your data folder and use a known-good backup from before the issue. Restoring replaces current data; review the restore plan first.",
-                )}
-              </p>
+              {!deferred ? (
+                <p>
+                  {t(
+                    "Check again before choosing recovery. If the issue persists, preserve your data folder and use a known-good backup from before the issue. Restoring replaces current data; review the restore plan first.",
+                  )}
+                </p>
+              ) : null}
               <p className="text-fg-muted">
                 {t(
                   "Creating a snapshot does not repair the database. Without a known-good backup, preserve the data folder and seek help with the findings before attempting recovery.",
@@ -250,7 +262,9 @@ export function DatabaseCheck({ status }: { status: DatabaseStatus }) {
               </AlertDescription>
             </Alert>
           ) : null}
-          {checkError ? <ErrorPanel error={checkError} onRetry={() => void check()} /> : null}
+          {checkError ? (
+            <ErrorPanel error={checkError} onRetry={canCheck ? () => void check() : undefined} />
+          ) : null}
         </div>
       ) : null}
     </section>

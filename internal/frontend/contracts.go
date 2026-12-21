@@ -970,6 +970,9 @@ type SubtitleOffer struct {
 	Downloads                                        int
 	Rating                                           float64
 	HearingImpaired, Forced, HashMatch, AITranslated bool
+	// MachineTranslated is OpenSubtitles' machine_translated flag, kept
+	// apart from AITranslated as Jellyfin reports both.
+	MachineTranslated bool
 }
 
 // SubtitleCatalog searches and downloads sidecars. Download fetches only an
@@ -1031,6 +1034,8 @@ type SubtitleSearchOffer struct {
 	HearingImpaired bool
 	Forced          bool
 	PerfectMatch    bool // matched the playing file's hash or release
+	// MachineTranslated marks an AI or machine translation.
+	MachineTranslated bool
 }
 
 // SubtitleSidecarSearch is optionally implemented by Host.Subtitles: on-demand

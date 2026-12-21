@@ -16,3 +16,4 @@
 - Usenet direct play uses the playback position and available cache space to plan how far ahead to fetch.
 - Jellyfin and Emby can show resume progress using the title runtime when the saved watch state has no duration.
 - A cluster node can resume playback when another node holds the saved Usenet file.
+- Plex and Jellyfin identify machine-translated subtitles before you pick a track.

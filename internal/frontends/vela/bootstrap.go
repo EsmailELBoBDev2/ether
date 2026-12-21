@@ -309,6 +309,7 @@ func (i *instance) bootstrap(w http.ResponseWriter, r *http.Request) {
 		// If the listing and policy still match, serve the valid visit
 		// without caching it under a revision it may not reflect.
 		revisionMoved := false
+		publicationMoved := ""
 		refreshRows := retryBootstrap(buildErr)
 		reason := ""
 		if refreshRows {
@@ -330,6 +331,8 @@ func (i *instance) bootstrap(w http.ResponseWriter, r *http.Request) {
 				revisionMoved = before.Listing != "" && before.Listing == after.Listing && before.Policy == after.Policy
 				if !revisionMoved {
 					buildErr, reason = frontend.ErrRowViewStale, homeRevisionChange(before, after)
+				} else if before.Ranking != after.Ranking || before.Recommendations != after.Recommendations {
+					publicationMoved = "recommendations"
 				}
 			}
 		}
@@ -357,11 +360,14 @@ func (i *instance) bootstrap(w http.ResponseWriter, r *http.Request) {
 		if lease.partial && !dropped {
 			expiry.MarkPartial()
 			checks = expiry.Checks()
+			if frontend.HomeWorkEpochFor(buildCtx) != frontend.HomeWorkEpoch() {
+				publicationMoved = "pending-home-work"
+			}
 		}
 		if pending != nil {
 			if lease.partial || revisionMoved {
 				slog.DebugContext(finalCtx, "Vela bootstrap assembly changed or incomplete",
-					"partial", lease.partial, "pending_work", pendingWork.Load(), "revision_moved", revisionMoved)
+					"partial", lease.partial, "pending_work", pendingWork.Load(), "revision_moved", revisionMoved, "publication_moved", publicationMoved)
 			}
 			i.bootstrapMu.Lock()
 			total := len(payload)
@@ -370,7 +376,14 @@ func (i *instance) bootstrap(w http.ResponseWriter, r *http.Request) {
 					total += old.bytes()
 				}
 			}
-			if buildErr == nil && temporalCacheable && !dropped && !revisionMoved && total <= bootstrapBytes {
+			canKeep := temporalCacheable && !dropped && total <= bootstrapBytes
+			// Use any remaining assembly attempts if a publication made this
+			// otherwise admissible visit stale. The next attempt gets a fresh
+			// memo. Playhead-only churn keeps the existing delivery path.
+			if buildErr == nil && canKeep && publicationMoved != "" && attempt+1 < bootstrapAttempts {
+				buildErr, reason = frontend.ErrRowViewStale, publicationMoved
+			}
+			if buildErr == nil && canKeep && !revisionMoved && publicationMoved == "" {
 				pending.payload = payload
 				pending.expires = lease.expires
 				pending.until = until

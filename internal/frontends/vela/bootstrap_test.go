@@ -94,10 +94,13 @@ func (restrictedBootstrapIdentity) GrantScopeCurrent(context.Context, string, fr
 	return &frontend.Viewer{ID: 1, Username: "viewer", MaxContentRating: "PG-13"}, nil
 }
 
-type stableBootstrapExperience struct{ frontendtest.Experience }
+type bootstrapRevisionExperience struct {
+	frontendtest.Experience
+	revision *frontend.HomeRevision
+}
 
-func (stableBootstrapExperience) HomeRevision(context.Context, *frontend.Viewer) (frontend.HomeRevision, bool, error) {
-	return frontend.HomeRevision{Viewer: "viewer", Listing: "home", Policy: 1}, true, nil
+func (s bootstrapRevisionExperience) HomeRevision(context.Context, *frontend.Viewer) (frontend.HomeRevision, bool, error) {
+	return *s.revision, true, nil
 }
 
 func TestVelaBootstrapReusesRestrictedHeadAfterLiveTVSettles(t *testing.T) {
@@ -105,7 +108,7 @@ func TestVelaBootstrapReusesRestrictedHeadAfterLiveTVSettles(t *testing.T) {
 	db := store.OpenTest(t)
 	visible := true
 	builds := 0
-	source := stableBootstrapExperience{frontendtest.Experience{
+	source := bootstrapRevisionExperience{revision: &frontend.HomeRevision{Viewer: "viewer", Listing: "home", Policy: 1}, Experience: frontendtest.Experience{
 		RowsFunc: func(_ context.Context, req frontend.RowRequest) ([]frontend.Row, error) {
 			if req.Placement != frontend.PlacementHome || req.Viewer.MaxContentRating != "PG-13" {
 				t.Fatalf("unexpected bootstrap row request: placement=%q rating=%q", req.Placement, req.Viewer.MaxContentRating)
@@ -160,6 +163,75 @@ func TestVelaBootstrapReusesRestrictedHeadAfterLiveTVSettles(t *testing.T) {
 	}
 	if live := wire.Capabilities.Features.LiveTV; live == nil || live.Available {
 		t.Fatal("bootstrap did not report settled Live TV availability")
+	}
+}
+
+func TestVelaBootstrapRetainsRestrictedHeadAfterPublicationDuringAssembly(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		publish func(context.Context, *frontend.HomeRevision)
+	}{
+		{"pending work settles", func(ctx context.Context, _ *frontend.HomeRevision) {
+			frontend.ReportHomeWorkPending(ctx)
+			frontend.HomeWorkSettled()
+		}},
+		{"recommendations advance", func(_ context.Context, rev *frontend.HomeRevision) { rev.Recommendations++ }},
+		{"ranking model loads", func(_ context.Context, rev *frontend.HomeRevision) { rev.Ranking = "loaded" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			revision := frontend.HomeRevision{Viewer: "viewer", Listing: "home", Policy: 1}
+			visible := true
+			builds := 0
+			source := bootstrapRevisionExperience{revision: &revision, Experience: frontendtest.Experience{
+				RowsFunc: func(ctx context.Context, _ frontend.RowRequest) ([]frontend.Row, error) {
+					builds++
+					switch builds {
+					case 1:
+						// Live TV settles before the first attempt reaches its final check.
+						visible = false
+					case 2:
+						tc.publish(ctx, &revision)
+					}
+					return nil, nil
+				},
+			}}
+			mounted, err := (Frontend{DB: store.OpenTest(t), ReplayKey: make([]byte, 32)}).Mount(ctx, frontend.Host{
+				Identity: restrictedBootstrapIdentity{}, Experience: source, Sessions: frontendtest.Sessions{},
+				LiveTV: frontendtest.LiveTV{VisibleToFunc: func(context.Context, *frontend.User) bool { return visible }},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = mounted.Close(context.Background()) })
+			request := func(method, tag string) *httptest.ResponseRecorder {
+				req := httptest.NewRequestWithContext(ctx, method, "/vela/v0/bootstrap", nil)
+				req.Header.Set("Authorization", "Bearer token")
+				req.Header.Set("X-Vela-Device-Id", "device")
+				req.Header.Set("If-None-Match", tag)
+				w := httptest.NewRecorder()
+				mounted.Handler().ServeHTTP(w, req)
+				return w
+			}
+			cold := request(http.MethodHead, "")
+			tag := cold.Header().Get("ETag")
+			if cold.Code != http.StatusOK || tag == "" || builds != 3 {
+				t.Fatalf("cold HEAD status=%d ETag=%q assemblies=%d, want a retry for each publication before delivery", cold.Code, tag, builds)
+			}
+			for _, step := range []struct {
+				method, validator string
+				status            int
+			}{
+				{http.MethodHead, "", http.StatusOK},
+				{http.MethodHead, tag, http.StatusNotModified},
+				{http.MethodGet, "", http.StatusOK},
+			} {
+				w := request(step.method, step.validator)
+				if w.Code != step.status || w.Header().Get("ETag") != tag || builds != 3 {
+					t.Fatalf("%s with validator %q: status=%d ETag=%q assemblies=%d, want cached %d", step.method, step.validator, w.Code, w.Header().Get("ETag"), builds, step.status)
+				}
+			}
+		})
 	}
 }
 
@@ -490,10 +562,14 @@ func TestVelaIdleBootstrap(t *testing.T) {
 	head.Header.Set("Authorization", "Bearer token")
 	head.Header.Set("X-Vela-Device-Id", "device")
 	response := httptest.NewRecorder()
-	mounted.Handler().ServeHTTP(response, head)
+	headCtx, headStats := store.WithQueryStats(head.Context())
+	mounted.Handler().ServeHTTP(response, head.WithContext(headCtx))
 	if response.Code != http.StatusOK || response.Header().Get("ETag") == "" || source.revisionReads-reads != 1 || validations == 0 {
 		t.Fatalf("restricted warm HEAD status=%d ETag=%q revision reads=%d row validations=%d, want a revalidated cache hit",
 			response.Code, response.Header().Get("ETag"), source.revisionReads-reads, validations)
+	}
+	if headStats.Queries() > 25 || headStats.Writes() != 0 || headStats.WriteTransactions() != 0 {
+		t.Fatalf("restricted warm HEAD used %d statements, %d writes and %d write transactions", headStats.Queries(), headStats.Writes(), headStats.WriteTransactions())
 	}
 	conditional := head.Clone(head.Context())
 	conditional.Header.Set("If-None-Match", response.Header().Get("ETag"))

@@ -1673,8 +1673,28 @@ func (s *SQLStore) CommitOutboxEvent(ctx context.Context, outboxID int64, ackedA
 	}
 	defer tx.Rollback()
 
+	// The trigger snapshot can outlive a deleted definition. Skip only those
+	// candidates and keep processing the event for the remaining flows.
+	flowExists := make(map[string]bool)
+	flowQuery := `SELECT 1 FROM flows_definitions WHERE id=?`
+	if s.dialect == store.Postgres {
+		flowQuery += ` FOR KEY SHARE`
+	}
 	var inserted []*eventAdmission
 	for _, run := range runs {
+		exists, checked := flowExists[run.FlowID]
+		if !checked {
+			var one int
+			err := tx.QueryRowContext(ctx, flowQuery, run.FlowID).Scan(&one)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return 0, 0, err
+			}
+			exists = err == nil
+			flowExists[run.FlowID] = exists
+		}
+		if !exists {
+			continue
+		}
 		if run.admission != nil {
 			res, err := tx.ExecContext(ctx,
 				`INSERT INTO flows_event_dispositions(id, flow_id) VALUES(?, ?) ON CONFLICT(id) DO NOTHING`,

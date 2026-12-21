@@ -3,6 +3,7 @@ package livetv
 import (
 	"context"
 	"database/sql"
+	"maps"
 	"math"
 	"slices"
 	"strconv"
@@ -146,70 +147,64 @@ func (s *Service) rankLiveHome(ctx context.Context, u *core.User, channels []Cha
 		}
 	}
 	_, groups := s.getOwnerGroupCacheState()
-	for chunk := range slices.Chunk(channels, 96) {
-		chunkCtx, ready, err := s.withWarmVirtual(ctx, chunk)
-		if err != nil {
-			return nil, false, err
+	// Ranking considers the whole admitted lineup. The guide query already
+	// accepts a set of keys in one bind, so read the current airings together.
+	guideCtx, ready, err := s.withWarmVirtual(ctx, channels)
+	if err != nil {
+		return nil, false, err
+	}
+	for _, c := range channels {
+		if c.Personal != nil && ready != nil {
+			ready[c.ID] = true
 		}
-		for _, c := range chunk {
-			if c.Personal != nil && ready != nil {
-				ready[c.ID] = true
+	}
+	programmes, err := s.readProgrammesAt(guideCtx, channels, now, ready)
+	if err != nil {
+		return nil, false, err
+	}
+	for i, p := range programmes {
+		if p.Start.After(now) || !p.End.After(now) || p.Item.Slate != "" {
+			delete(programmes, i)
+		}
+	}
+	metadata := s.liveHomeMetadata(ctx, programmes, len(channels))
+	for index, c := range channels {
+		p, ok := programmes[index]
+		if !ok {
+			continue
+		}
+		p.ChannelID = c.ID
+		var groupNames []string
+		if groups != nil {
+			for _, g := range groups.memberships(c.SourceID, c.Group, c.ID) {
+				groupNames = append(groupNames, g.Name)
 			}
 		}
-		programmes, err := s.readProgrammesAt(chunkCtx, chunk, now, ready)
-		if err != nil {
-			return nil, false, err
+		tags := liveHomeTags(c, &p, groupNames...)
+		personalScore := personal[c.ID]
+		genreScore := 0.0
+		for _, tag := range tags {
+			genreScore = max(genreScore, genres[tag])
 		}
-		keys := make([]core.RatingKey, 0, len(programmes))
-		for _, p := range programmes {
-			if key := liveHomeMetadataKey(p); key != 0 {
-				keys = append(keys, key)
+		add(core.LiveHomeForYou, p, personalScore+0.35*genreScore)
+		trendScore := trending[c.ID]
+		if active[c.ID] {
+			trendScore += float64((30 * time.Minute).Milliseconds())
+		}
+		add(core.LiveHomeTrending, p, trendScore)
+		if t, ok := metadata[liveHomeMetadataKey(p)]; ok && (t.IDs.TMDB != 0 || t.IDs.TVDB != 0) {
+			add("live-popular", p, t.Popularity)
+			if t.VoteCount > 0 {
+				add("live-top-rated", p, t.Rating)
 			}
 		}
-		var metadata map[core.RatingKey]core.Title
-		if cache, ok := s.o.Catalog.(interface {
-			CachedGetMany(context.Context, []core.RatingKey) (map[core.RatingKey]core.Title, error)
-		}); ok && len(keys) > 0 {
-			metadata, _ = cache.CachedGetMany(ctx, keys)
+		if p.Item.Premiere || p.Item.Live {
+			add("live-new", p, 1)
 		}
-		for index, c := range chunk {
-			p, ok := programmes[index]
-			if !ok || p.Start.After(now) || !p.End.After(now) || p.Item.Slate != "" {
-				continue
-			}
-			p.ChannelID = c.ID
-			var groupNames []string
-			if groups != nil {
-				for _, g := range groups.memberships(c.SourceID, c.Group, c.ID) {
-					groupNames = append(groupNames, g.Name)
-				}
-			}
-			tags := liveHomeTags(c, &p, groupNames...)
-			personalScore := personal[c.ID]
-			genreScore := 0.0
-			for _, tag := range tags {
-				genreScore = max(genreScore, genres[tag])
-			}
-			add(core.LiveHomeForYou, p, personalScore+0.35*genreScore)
-			trendScore := trending[c.ID]
-			if active[c.ID] {
-				trendScore += float64((30 * time.Minute).Milliseconds())
-			}
-			add(core.LiveHomeTrending, p, trendScore)
-			if t, ok := metadata[liveHomeMetadataKey(p)]; ok && (t.IDs.TMDB != 0 || t.IDs.TVDB != 0) {
-				add("live-popular", p, t.Popularity)
-				if t.VoteCount > 0 {
-					add("live-top-rated", p, t.Rating)
-				}
-			}
-			if p.Item.Premiere || p.Item.Live {
-				add("live-new", p, 1)
-			}
-			for _, tag := range tags {
-				switch tag {
-				case "news", "sports", "events", "kids", "music", "talk":
-					add("live-"+tag, p, 1)
-				}
+		for _, tag := range tags {
+			switch tag {
+			case "news", "sports", "events", "kids", "music", "talk":
+				add("live-"+tag, p, 1)
 			}
 		}
 	}
@@ -233,6 +228,47 @@ func (s *Service) rankLiveHome(ctx context.Context, u *core.User, channels []Cha
 	return rows, len(personal) > 0, nil
 }
 
+func (s *Service) liveHomeMetadata(ctx context.Context, programmes map[int]Programme, channelCount int) map[core.RatingKey]core.Title {
+	cache, ok := s.o.Catalog.(interface {
+		CachedGetMany(context.Context, []core.RatingKey) (map[core.RatingKey]core.Title, error)
+	})
+	if !ok || len(programmes) == 0 {
+		return nil
+	}
+	keys := make(map[core.RatingKey]struct{})
+	for _, p := range programmes {
+		if key := liveHomeMetadataKey(p); key != 0 {
+			keys[key] = struct{}{}
+		}
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	metadata, err := cache.CachedGetMany(ctx, slices.Sorted(maps.Keys(keys)))
+	// If the combined lookup fails, retain any evidence the original chunks
+	// can still read independently.
+	const fallbackChunk = 96
+	if err == nil || ctx.Err() != nil || channelCount <= fallbackChunk {
+		return metadata
+	}
+	if metadata == nil {
+		metadata = make(map[core.RatingKey]core.Title)
+	}
+	for start := 0; start < channelCount && ctx.Err() == nil; start += fallbackChunk {
+		var pending []core.RatingKey
+		for i := start; i < min(start+fallbackChunk, channelCount); i++ {
+			if key := liveHomeMetadataKey(programmes[i]); key != 0 {
+				pending = append(pending, key)
+			}
+		}
+		if len(pending) > 0 {
+			found, _ := cache.CachedGetMany(ctx, pending)
+			maps.Copy(metadata, found)
+		}
+	}
+	return metadata
+}
+
 func liveHomeMetadataKey(p Programme) core.RatingKey {
 	if p.Item.ShowKey != 0 {
 		return p.Item.ShowKey
@@ -240,35 +276,72 @@ func liveHomeMetadataKey(p Programme) core.RatingKey {
 	return p.Item.Key
 }
 
+type liveHomeHistory struct {
+	channels, genres map[string]float64
+}
+
 func (s *Service) liveHomeScores(ctx context.Context, viewer int64, now time.Time) (map[string]float64, map[string]float64, map[string]float64) {
-	channels := make(map[string]float64)
-	genres := make(map[string]float64)
-	trending := make(map[string]float64)
+	if batch, _ := ctx.Value(appAvailabilityBatchKey{}).(*appAvailabilityBatch); batch != nil && now.Equal(batch.at) {
+		batch.loadLiveHomeScores(ctx, s)
+		if history, ok := batch.liveHistory[viewer]; ok {
+			return history.channels, history.genres, batch.liveTrending
+		}
+	}
+	histories, _ := s.liveHomeHistories(ctx, []int64{viewer}, now)
+	history := histories[viewer]
+	trending, _ := s.liveHomeTrending(ctx, now)
+	return history.channels, history.genres, trending
+}
+
+func (s *Service) liveHomeHistories(ctx context.Context, viewers []int64, now time.Time) (map[int64]liveHomeHistory, error) {
+	histories := make(map[int64]liveHomeHistory, len(viewers))
+	for _, viewer := range viewers {
+		histories[viewer] = liveHomeHistory{}
+	}
 	hour := now.Unix() / 3600
 	hours, args, err := stats.LiveHomeHours(ctx, s.o.DB, hour-30*24+1, hour)
-	var rows *sql.Rows
-	if err == nil {
-		rows, err = s.o.DB.QueryContext(ctx, `SELECT channel_id,genres,hour,watched_ms FROM `+hours+`
-		WHERE user_id=? AND watched_ms>0`, append(args, viewer)...)
+	if err != nil {
+		return histories, err
 	}
-	if err == nil {
-		for rows.Next() {
-			var channel, tags string
-			var bucket, watched int64
-			if rows.Scan(&channel, &tags, &bucket, &watched) == nil {
-				score := float64(watched) * math.Exp2(-float64(hour-bucket)/(7*24))
-				channels[channel] += score
-				for _, tag := range strings.Split(tags, "\x1f") {
-					if tag != "" {
-						genres[tag] += score
-					}
-				}
+	marks := make([]string, len(viewers))
+	for i, viewer := range viewers {
+		marks[i] = "?"
+		args = append(args, viewer)
+	}
+	rows, err := s.o.DB.QueryContext(ctx, `SELECT user_id,channel_id,genres,hour,watched_ms FROM `+hours+`
+		WHERE user_id IN (`+strings.Join(marks, ",")+`) AND watched_ms>0`, args...)
+	if err != nil {
+		return histories, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var channel, tags string
+		var viewer, bucket, watched int64
+		if err := rows.Scan(&viewer, &channel, &tags, &bucket, &watched); err != nil {
+			continue
+		}
+		history := histories[viewer]
+		if history.channels == nil {
+			history = liveHomeHistory{channels: make(map[string]float64), genres: make(map[string]float64)}
+			histories[viewer] = history
+		}
+		score := float64(watched) * math.Exp2(-float64(hour-bucket)/(7*24))
+		history.channels[channel] += score
+		for _, tag := range strings.Split(tags, "\x1f") {
+			if tag != "" {
+				history.genres[tag] += score
 			}
 		}
-		rows.Close()
 	}
+	return histories, rows.Err()
+}
+
+func (s *Service) liveHomeTrending(ctx context.Context, now time.Time) (map[string]float64, error) {
+	trending := make(map[string]float64)
+	hour := now.Unix() / 3600
 	boundaryHour := hour - 7*24
-	hours, args, err = stats.LiveHomeHours(ctx, s.o.DB, boundaryHour+1, hour)
+	hours, args, err := stats.LiveHomeHours(ctx, s.o.DB, boundaryHour+1, hour)
+	var rows *sql.Rows
 	if err == nil {
 		cutoff := now.Unix() - 7*24*3600
 		boundaryEnd := `?`
@@ -308,8 +381,9 @@ func (s *Service) liveHomeScores(ctx context.Context, viewer int64, now time.Tim
 				trending[channel] = float64(watched)
 			}
 		}
+		err = rows.Err()
 	}
-	return channels, genres, trending
+	return trending, err
 }
 
 func liveHomeTags(c Channel, p *Programme, groups ...string) []string {

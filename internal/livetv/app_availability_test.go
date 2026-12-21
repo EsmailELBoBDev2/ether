@@ -112,7 +112,13 @@ func TestManagedAvailabilityBatchPreparesViewerHome(t *testing.T) {
 	allowed := &core.User{ID: 7, MaxContentRating: "PG"}
 	ratingBlocked := &core.User{ID: 8, MaxContentRating: "G"}
 	disabled := &core.User{ID: 9}
+	noHistory := &core.User{ID: 10, MaxContentRating: "PG"}
 	if err := s.SavePolicy(ctx, Policy{UserID: disabled.ID, Disabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.o.DB.ExecContext(ctx, `INSERT INTO stats_plays
+		(id,user_id,rating_key,username,title,platform,device,decision,started,updated,channel_id,watched_ms)
+		VALUES('played-news',?,1,'','','','','',?,0,?,60000)`, allowed.ID, now.Unix(), channel.ID); err != nil {
 		t.Fatal(err)
 	}
 
@@ -123,8 +129,8 @@ func TestManagedAvailabilityBatchPreparesViewerHome(t *testing.T) {
 	listCtx, stats := store.WithQueryStats(ctx)
 	stats.TrackAllStatements()
 	before := s.policyReads.Load()
-	viewers := []*core.User{allowed, ratingBlocked, disabled}
-	if visible := s.AppAvailabilityMany(listCtx, viewers); !visible[allowed.ID] || !visible[ratingBlocked.ID] || !visible[disabled.ID] {
+	viewers := []*core.User{allowed, ratingBlocked, disabled, noHistory}
+	if visible := s.AppAvailabilityMany(listCtx, viewers); !visible[allowed.ID] || !visible[ratingBlocked.ID] || !visible[disabled.ID] || !visible[noHistory.ID] {
 		t.Fatalf("list did not return the cold availability flags: %v", visible)
 	}
 	if rev := s.HomeOnNowRevision(ctx, allowed); rev != "" {
@@ -144,16 +150,25 @@ func TestManagedAvailabilityBatchPreparesViewerHome(t *testing.T) {
 	if reads := s.policyReads.Load() - before; reads != 1 {
 		t.Fatalf("list worker read policy %d times, want one batch", reads)
 	}
-	var guideReads int64
+	var guideReads, historyReads, trendingReads int64
 	for _, statement := range stats.Statements() {
 		if strings.Contains(statement.SQL, "WITH ch(source_id, channel_id)") {
 			guideReads += statement.Count
+		}
+		if strings.Contains(statement.SQL, "channel_id,genres,hour,watched_ms FROM") {
+			historyReads += statement.Count
+		}
+		if strings.Contains(statement.SQL, "GROUP BY channel_id HAVING SUM(watched_ms)>0") {
+			trendingReads += statement.Count
 		}
 	}
 	if guideReads != 1 {
 		t.Fatalf("list request recorded %d guide reads, want one batch", guideReads)
 	}
-	if visible := s.AppAvailabilityMany(ctx, viewers); !visible[allowed.ID] || visible[ratingBlocked.ID] || visible[disabled.ID] {
+	if historyReads != 1 || trendingReads != 1 {
+		t.Fatalf("list request recorded %d history and %d trending reads, want one of each", historyReads, trendingReads)
+	}
+	if visible := s.AppAvailabilityMany(ctx, viewers); !visible[allowed.ID] || visible[ratingBlocked.ID] || visible[disabled.ID] || !visible[noHistory.ID] {
 		t.Fatalf("list mixed viewer policies: %v", visible)
 	}
 	onNow, airings, err := s.HomeOnNow(ctx, allowed, now, now.Add(3*time.Hour), homeChannelLimit)
@@ -163,6 +178,13 @@ func TestManagedAvailabilityBatchPreparesViewerHome(t *testing.T) {
 	rows, err := s.HomeLiveRows(ctx, allowed, now, now.Add(time.Hour), homeChannelLimit, "live-news")
 	if err != nil || len(rows["live-news"].Channels) != 1 || len(rows["live-news"].Programmes) != 1 || rows["live-news"].Programmes[0].Item.Title != "Current news" {
 		t.Fatalf("Home did not reuse the prepared ranking: %v, %v", rows, err)
+	}
+	for _, viewer := range []*core.User{allowed, noHistory} {
+		rows, err := s.HomeLiveRows(ctx, viewer, now, now.Add(time.Hour), homeChannelLimit, core.LiveHomeForYou)
+		row := rows[core.LiveHomeForYou]
+		if err != nil || len(row.Channels) != 1 || row.Channels[0].ID != channel.ID || row.TrendingFallback != (viewer.ID == noHistory.ID) {
+			t.Fatalf("For You for viewer %d: %+v, %v", viewer.ID, row, err)
+		}
 	}
 	later := now.Add(time.Hour)
 	if channels, _, err := s.HomeOnNow(ctx, allowed, later, later.Add(time.Hour), homeChannelLimit); err != nil || len(channels) != 0 {

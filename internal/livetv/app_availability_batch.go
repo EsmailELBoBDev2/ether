@@ -3,6 +3,7 @@ package livetv
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"slices"
 	"time"
 
@@ -30,6 +31,11 @@ type appAvailabilityBatch struct {
 	validUntil time.Time
 	lineup     time.Time
 	guide      map[guideKey]guideNowNextRows
+
+	// Filled lazily by the worker if at least one viewer reaches Home ranking.
+	liveScoresLoaded bool
+	liveHistory      map[int64]liveHomeHistory
+	liveTrending     map[string]float64
 }
 
 // AppAvailabilityMany queues the usual checks for a managed user page. It
@@ -183,6 +189,21 @@ func (b *appAvailabilityBatch) loadGuide(ctx context.Context, s *Service) {
 func (b *appAvailabilityBatch) stopAt(at time.Time) {
 	if at.After(b.at) && at.Before(b.validUntil) {
 		b.validUntil = at
+	}
+}
+
+func (b *appAvailabilityBatch) loadLiveHomeScores(ctx context.Context, s *Service) {
+	if b.liveScoresLoaded {
+		return
+	}
+	b.liveScoresLoaded = true
+	history, err := s.liveHomeHistories(ctx, slices.Sorted(maps.Keys(b.policies)), b.at)
+	if err != nil {
+		return
+	}
+	trending, err := s.liveHomeTrending(ctx, b.at)
+	if err == nil {
+		b.liveHistory, b.liveTrending = history, trending
 	}
 }
 

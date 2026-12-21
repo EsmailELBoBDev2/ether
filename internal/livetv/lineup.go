@@ -509,15 +509,33 @@ func (s *Service) channelsByIDs(ctx context.Context, ids []string) (map[string]C
 }
 
 func (s *Service) readChannelsByIDs(ctx context.Context, ids []string, out map[string]Channel) (map[string]Channel, error) {
-	for start := 0; start < len(ids); start += channelPageChunk {
-		end := min(start+channelPageChunk, len(ids))
-		marks := make([]string, 0, end-start)
-		args := make([]any, 0, end-start)
-		for _, id := range ids[start:end] {
-			marks = append(marks, "?")
-			args = append(args, id)
+	dialect := store.DialectOf(s.o.DB)
+	for batch := range slices.Chunk(ids, channelPageChunk) {
+		var query string
+		var args []any
+		if dialect == store.Postgres {
+			payload, err := json.Marshal(batch)
+			if err != nil {
+				return nil, err
+			}
+			// Keep the requested IDs on the outside of primary-key lookups.
+			// PostgreSQL can scan the lineup for an equivalent IN predicate.
+			query = `SELECT c.id, c.data
+				FROM (SELECT DISTINCT value AS id FROM json_array_elements_text(CAST(? AS json))) wanted
+				CROSS JOIN LATERAL (
+					SELECT id, data FROM livetv_channels WHERE id=wanted.id LIMIT 1
+				) c`
+			args = []any{string(payload)}
+		} else {
+			marks := make([]string, 0, len(batch))
+			args = make([]any, 0, len(batch))
+			for _, id := range batch {
+				marks = append(marks, "?")
+				args = append(args, id)
+			}
+			query = `SELECT id, data FROM livetv_channels WHERE id IN (` + strings.Join(marks, ",") + `)`
 		}
-		rows, err := store.QueryRead(ctx, store.CatalogueReader(ctx, s.o.DB), `SELECT id, data FROM livetv_channels WHERE id IN (`+strings.Join(marks, ",")+`)`, args...)
+		rows, err := store.QueryRead(ctx, store.CatalogueReader(ctx, s.o.DB), query, args...)
 		if err != nil {
 			return nil, err
 		}

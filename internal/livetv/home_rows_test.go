@@ -1,15 +1,141 @@
 package livetv
 
 import (
+	"context"
 	"database/sql"
+	"encoding/json"
+	"fmt"
 	"maps"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
 )
+
+type liveHomeTestCatalog struct {
+	core.Catalog
+	calls [][]core.RatingKey
+}
+
+func (c *liveHomeTestCatalog) CachedGetMany(_ context.Context, keys []core.RatingKey) (map[core.RatingKey]core.Title, error) {
+	c.calls = append(c.calls, slices.Clone(keys))
+	out := make(map[core.RatingKey]core.Title, len(keys))
+	for _, key := range keys {
+		out[key] = core.Title{IDs: core.IDs{TMDB: int64(key)}, Popularity: float64(key)}
+	}
+	return out, nil
+}
+
+func TestLiveHomeRankingBatchesGuideAndTitles(t *testing.T) {
+	migrationDialects(t, func(t *testing.T, db *sql.DB) {
+		ctx := t.Context()
+		now := time.Date(2026, time.December, 20, 12, 20, 0, 0, time.UTC)
+		catalog := &liveHomeTestCatalog{}
+		s := &Service{o: Options{DB: db, Catalog: catalog, Now: func() time.Time { return now }}}
+		channels := make([]Channel, 200)
+		for i := range channels {
+			id := fmt.Sprintf("station-%03d", i)
+			channels[i] = Channel{ID: id, Kind: "iptv", Enabled: true, SourceID: "source", GuideID: id}
+		}
+		// The same guide key can supply multiple output channels, while the
+		// same guide ID from another source is a different programme.
+		channels[96].GuideID = channels[0].GuideID
+		channels[199].GuideID = channels[0].GuideID
+		channels[199].GuideSourceID = "alternate"
+		airing := func(c Channel, start time.Time, duration time.Duration, item Item) {
+			t.Helper()
+			end := start.Add(duration)
+			raw, err := json.Marshal(Programme{Start: start, End: end, Item: item})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.ExecContext(ctx, `INSERT INTO livetv_programmes
+				(source_id,channel_id,start_ms,end_ms,data) VALUES(?,?,?,?,?)`,
+				guideSource(c), c.GuideID, start.UnixMilli(), end.UnixMilli(), string(raw)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		airing(channels[0], now.Add(-48*time.Hour), 72*time.Hour, Item{Key: 1, ShowKey: 5, Live: true})
+		airing(channels[199], now, time.Hour, Item{Key: 9, Premiere: true})
+		airing(channels[1], now.Add(-time.Hour), time.Hour, Item{Key: 10, Live: true})
+		airing(channels[2], now.Add(time.Hour), time.Hour, Item{Key: 11, Live: true})
+		airing(channels[3], now, time.Hour, Item{Key: 12, Live: true, Slate: "offline"})
+
+		measured, stats := store.WithQueryStats(ctx)
+		stats.TrackAllStatements()
+		rows, _, err := s.rankLiveHome(measured, &core.User{ID: 7}, channels, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var guideReads int64
+		for _, stmt := range stats.Statements() {
+			if strings.Contains(stmt.SQL, "FROM ch") && strings.Contains(stmt.SQL, "livetv_programmes") {
+				guideReads += stmt.Count
+			}
+		}
+		if guideReads != 1 || len(catalog.calls) != 1 || !slices.Equal(catalog.calls[0], []core.RatingKey{5, 9}) {
+			t.Fatalf("ranking read the guide %d times and requested title batches %v", guideReads, catalog.calls)
+		}
+		for kind, want := range map[string][]string{
+			"live-new":     {"station-000", "station-096", "station-199"},
+			"live-popular": {"station-199", "station-000", "station-096"},
+		} {
+			var got []string
+			for _, p := range rows[kind] {
+				got = append(got, p.channel)
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("%s channels = %v, want %v", kind, got, want)
+			}
+		}
+	})
+}
+
+func TestHomeChannelLookupUsesPostgresPrimaryKey(t *testing.T) {
+	migrationDialects(t, func(t *testing.T, db *sql.DB) {
+		if store.DialectOf(db) != store.Postgres {
+			t.Skip("PostgreSQL channel lookup plan")
+		}
+		ctx := t.Context()
+		if _, err := db.ExecContext(ctx, `INSERT INTO livetv_channels(id,data)
+			SELECT 'station-'||n, json_build_object('id','station-'||n,'name','Station '||n)::text
+			FROM generate_series(1, 3000) n`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.ExecContext(ctx, `ANALYZE livetv_channels`); err != nil {
+			t.Fatal(err)
+		}
+		s := &Service{o: Options{DB: db}}
+		ids := []string{"station-3000", "station-1500", "station-3000", "missing"}
+		measured, stats := store.WithQueryStats(ctx)
+		selected, _, err := s.guideWindowChannels(measured, ids)
+		if err != nil || len(selected) != 2 || selected["station-3000"].Name != "Station 3000" || selected["station-1500"].Name != "Station 1500" {
+			t.Fatalf("selected channels = %v, err = %v", selected, err)
+		}
+		body, err := json.Marshal(ids)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, stmt := range stats.Statements() {
+			if !strings.Contains(stmt.SQL, "FROM livetv_channels") {
+				continue
+			}
+			var plan string
+			if err := db.QueryRowContext(ctx, `EXPLAIN (FORMAT JSON) `+stmt.SQL, string(body)).Scan(&plan); err != nil {
+				t.Fatal(err)
+			}
+			if stmt.Count != 1 || !strings.Contains(plan, `"Index Name": "livetv_channels_pkey"`) {
+				t.Fatalf("channel lookup did not use a batched primary-key plan: %s", plan)
+			}
+			return
+		}
+		t.Fatal("missing channel lookup statement")
+	})
+}
 
 func TestLiveHomeTrendingBoundary(t *testing.T) {
 	migrationDialects(t, func(t *testing.T, db *sql.DB) {

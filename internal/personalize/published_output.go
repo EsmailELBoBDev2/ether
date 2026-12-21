@@ -478,6 +478,7 @@ type outputModel struct {
 	PreferenceRevision   uint64
 	PreferenceSignature  string
 	Degraded             bool
+	Rules                int
 }
 
 func encodeOutputModel(v *userModel) *outputModel {
@@ -504,6 +505,7 @@ func encodeOutputModel(v *userModel) *outputModel {
 		PreferenceRevision:   v.preferenceRevision,
 		PreferenceSignature:  v.preferenceSignature,
 		Degraded:             v.degraded,
+		Rules:                v.rules,
 	}
 }
 func decodeOutputModel(v *outputModel) *userModel {
@@ -530,6 +532,7 @@ func decodeOutputModel(v *outputModel) *userModel {
 		preferenceRevision:   v.PreferenceRevision,
 		preferenceSignature:  v.PreferenceSignature,
 		degraded:             v.Degraded,
+		rules:                v.Rules,
 	}
 
 	return result

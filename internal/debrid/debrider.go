@@ -191,7 +191,7 @@ func (p *debrider) checkCachedFiles(ctx context.Context, hashes []string) (map[s
 func (p *debrider) lookupFiles(ctx context.Context, hash string) ([]File, error) {
 	hash = strings.ToLower(strings.TrimSpace(hash))
 	if normalizeBareHash(hash) == "" {
-		return nil, fmt.Errorf("debrider: invalid v1 info hash: %w", core.ErrReleaseRejected)
+		return nil, fmt.Errorf("debrider: invalid v1 info hash: %w", ErrTransient)
 	}
 	verdicts, err := p.lookup(ctx, []string{hash})
 	if err != nil {
@@ -222,7 +222,7 @@ func (p *debrider) Acquire(ctx context.Context, req AcquireRequest) (*Acquired, 
 	}
 	chosen, err := req.Choose(files)
 	if err != nil {
-		return nil, err
+		return nil, cachedPlaybackSelectionError(err)
 	}
 	dl := p.directLink(chosen)
 	chosen.Link = ""

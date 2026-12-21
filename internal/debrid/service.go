@@ -577,7 +577,7 @@ func (e *entry) acquire(ctx context.Context) error {
 		}
 	}
 	_, paced := e.p.(pacedProvider)
-	if (paced || core.KeepAdd(ctx) || core.KeptBackground(ctx)) && yields(ctx, lane.SiteEntryAcquire, e.laneClass()) {
+	if (paced || cachedPlaybackOnly(e.p) || core.KeepAdd(ctx) || core.KeptBackground(ctx)) && yields(ctx, lane.SiteEntryAcquire, e.laneClass()) {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -1151,6 +1151,9 @@ func (s *Service) lookupAccountTorrents(ctx context.Context, entries []*entry, h
 		wg.Go(func() {
 			for i := worker; i < len(entries); i += workers {
 				e := entries[i]
+				if cachedPlaybackOnly(e.p) {
+					continue
+				}
 				if ctx.Err() == nil && e.blocked(s.now()) == nil && e.acquire(ctx) == nil {
 					id, err := e.p.Find(ctx, hash)
 					e.release()
@@ -1437,14 +1440,16 @@ func (s *Service) checkCachedProvidersWithFiles(ctx context.Context, hashes []st
 		if len(ask) == 0 {
 			continue
 		}
-		if err := e.acquire(ctx); err != nil {
-			if errors.Is(err, core.ErrDebridThrottled) {
+		accountCtx, finish := e.cachedPlaybackContext(ctx)
+		if err := e.acquire(accountCtx); err != nil {
+			finish()
+			if ctx.Err() == nil && (cachedPlaybackOnly(e.p) || errors.Is(err, core.ErrDebridThrottled)) {
 				definitive = false
 				continue
 			}
 			return out, by, false
 		}
-		cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		cctx, cancel := context.WithTimeout(accountCtx, 10*time.Second)
 		var verdicts map[string]CacheVerdict
 		var err error
 		if wantFiles && hasFileCheck {
@@ -1467,6 +1472,7 @@ func (s *Service) checkCachedProvidersWithFiles(ctx context.Context, hashes []st
 		}
 		cancel()
 		e.release()
+		finish()
 		if errors.Is(err, ErrUnsupported) {
 			definitive = false
 			continue
@@ -1913,11 +1919,13 @@ func (s *Service) ListReleaseFiles(ctx context.Context, rel core.Release) ([]cor
 // Read the same list used to advertise indices before requesting signed
 // stream links. The stream list can omit files without links.
 func (s *Service) listCachedFiles(ctx context.Context, e *entry, p cachedFileLister, hash string) ([]File, error) {
-	if err := e.acquire(ctx); err != nil {
+	accountCtx, finish := e.cachedPlaybackContext(ctx)
+	defer finish()
+	if err := e.acquire(accountCtx); err != nil {
 		return nil, err
 	}
 	defer e.release()
-	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	cctx, cancel := context.WithTimeout(accountCtx, 10*time.Second)
 	defer cancel()
 	files, err := p.cachedFiles(cctx, hash)
 	if ctx.Err() == nil {
@@ -2423,6 +2431,10 @@ func (s *Service) QueueDownload(ctx context.Context, rel core.Release) ([]byte, 
 	if len(entries) == 0 {
 		return nil, ErrNoProvider
 	}
+	entries = slices.DeleteFunc(entries, func(e *entry) bool { return cachedPlaybackOnly(e.p) })
+	if len(entries) == 0 {
+		return nil, fmt.Errorf("%q: %w", rel.Name, core.ErrDownloadRefused)
+	}
 	if rel.ScopedQueueKey != "" {
 		if rel.Size <= 0 || rel.Size > rel.ScopedQueueLimit || rel.FileCount > 8 || len(rel.TorrentFiles) > 8 {
 			return nil, core.ErrReleaseRejected
@@ -2614,6 +2626,9 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 	if err := s.checkMediaPaused(e.config().ID, ""); err != nil {
 		return Payload{}, err
 	}
+	parent := ctx
+	ctx, finish := e.cachedPlaybackContext(ctx)
+	defer finish()
 	if err := e.acquire(ctx); err != nil {
 		return Payload{}, err
 	}
@@ -2622,7 +2637,6 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 	// A caller's own budget (a resolver candidate check, say) ending says
 	// nothing about the provider; only the provider's outcomes, including
 	// its own providerOpTimeout, move the breaker.
-	parent := ctx
 	observe := func(err error) {
 		if keepSent(parent) && !keepCountsForPlay(err) {
 			return // a Keep add's failure never counts against the provider for Play
@@ -2642,11 +2656,7 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 	ctx = withTrackerRedaction(ctx, base.Magnet)
 	cfg := s.Config()
 	hash := base.InfoHash
-	linkOnly := false
-	switch e.p.(type) {
-	case *easyDebrid, *debrider:
-		linkOnly = true
-	}
+	linkOnly := cachedPlaybackOnly(e.p)
 	_, trialAdd := e.p.(pacedProvider)
 	var remembered learnedAnswer
 	if e.api != nil && !isDebridge {
@@ -3326,6 +3336,9 @@ func (s *Service) relink(ctx context.Context, e *entry, p Payload) (Payload, err
 }
 
 func (s *Service) relinkWithValidation(ctx context.Context, e *entry, p Payload, validate func(Payload) error) (Payload, error) {
+	parent := ctx
+	ctx, finish := e.cachedPlaybackContext(ctx)
+	defer finish()
 	if err := e.acquire(ctx); err != nil {
 		return p, err
 	}
@@ -3352,7 +3365,7 @@ func (s *Service) relinkWithValidation(ctx context.Context, e *entry, p Payload,
 	start := s.now()
 	dl, err := e.link(lctx, p.handle())
 	scrubProviderError(lctx, &err, e.config().APIKey)
-	if err == nil || ctx.Err() == nil { // the caller's budget is not a provider failure
+	if err == nil || parent.Err() == nil { // the caller's budget is not a provider failure
 		s.observe(e, err)
 	}
 	cancel()

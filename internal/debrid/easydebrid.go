@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/netip"
@@ -190,7 +191,7 @@ func validDebridFilePath(path string) bool {
 func (p *easyDebrid) cachedFiles(ctx context.Context, hash string) ([]File, error) {
 	hash = strings.ToLower(strings.TrimSpace(hash))
 	if bareMagnet(hash) == "" {
-		return nil, fmt.Errorf("easydebrid: invalid v1 info hash: %w", core.ErrReleaseRejected)
+		return nil, fmt.Errorf("easydebrid: invalid v1 info hash: %w", ErrTransient)
 	}
 	verdicts, err := p.checkCachedFiles(ctx, []string{hash})
 	if err != nil {
@@ -216,7 +217,7 @@ func (p *easyDebrid) Acquire(ctx context.Context, req AcquireRequest) (*Acquired
 	}
 	chosen, err := req.Choose(files)
 	if err != nil {
-		return nil, err
+		return nil, cachedPlaybackSelectionError(err)
 	}
 	link, err := p.Link(ctx, Handle{InfoHash: req.InfoHash, Path: chosen.Path, Size: chosen.Size})
 	if err != nil {
@@ -228,7 +229,7 @@ func (p *easyDebrid) Acquire(ctx context.Context, req AcquireRequest) (*Acquired
 func (p *easyDebrid) Link(ctx context.Context, h Handle) (DirectLink, error) {
 	magnet := bareMagnet(h.InfoHash)
 	if magnet == "" {
-		return DirectLink{}, fmt.Errorf("easydebrid: invalid v1 info hash: %w", core.ErrReleaseRejected)
+		return DirectLink{}, fmt.Errorf("easydebrid: invalid v1 info hash: %w", ErrTransient)
 	}
 	request := struct {
 		URL string `json:"url"`
@@ -269,6 +270,15 @@ func (p *easyDebrid) Link(ctx context.Context, h Handle) (DirectLink, error) {
 		return DirectLink{}, fmt.Errorf("easydebrid: no link for the selected file: %w", ErrTransient)
 	}
 	return link, nil
+}
+
+func cachedPlaybackSelectionError(err error) error {
+	if errors.Is(err, core.ErrReleaseRejected) || errors.Is(err, core.ErrWrongContent) {
+		// A provider's cached file list may be incomplete. A missing file
+		// here says nothing about another account's copy.
+		return fmt.Errorf("%w: %v", errSelectionMismatch, err)
+	}
+	return err
 }
 
 func (p *easyDebrid) Account(ctx context.Context) (Account, error) {

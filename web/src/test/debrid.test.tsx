@@ -181,6 +181,7 @@ describe("Sources › Debrid", () => {
     for (const provider of ["EasyDebrid", "Debrider"]) {
       await choose("Service", provider);
       expect(drawer.getByText(note)).toBeVisible();
+      expect(drawer.queryByText("New", { exact: true })).toBeNull();
     }
     await choose("Service", "TorBox");
     expect(drawer.queryByText(note)).toBeNull();

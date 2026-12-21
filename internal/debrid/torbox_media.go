@@ -276,13 +276,15 @@ func (t torBoxMediaTransport) RoundTrip(req *http.Request) (*http.Response, erro
 }
 
 func (e *Engine) doMediaRequest(hc *http.Client, req *http.Request) (*http.Response, error) {
-	if route, _ := req.Context().Value(providerMediaKey{}).(mediaRoute); route.key == config.DebridTorBox {
+	route, _ := req.Context().Value(providerMediaKey{}).(mediaRoute)
+	if route.key == config.DebridTorBox {
 		atConnection := e.ownedPrimary && (hc == e.hc || hc == e.hcReplay || req.Context().Value(speedDialKey{}) != nil) ||
 			e.ownedHedge && (hc == e.hedge || hc == e.hedgeReplay)
 		return e.torBoxMedia.client(hc, e.now, atConnection, e.noteMediaRequest).Do(req)
 	}
 	client := *hc
-	if key, ok := req.Context().Value(debriderMediaKey{}).(string); ok {
+	if route.key == config.DebridDebrider {
+		key, _ := req.Context().Value(debriderMediaKey{}).(string)
 		authenticated, err := debriderMediaClient(hc, req, key)
 		if err != nil {
 			return nil, err

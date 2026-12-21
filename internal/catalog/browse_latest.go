@@ -43,10 +43,13 @@ func (c *Catalog) postgresMovieLabelSources(labels []string) (string, []any) {
 			CROSS JOIN LATERAL (SELECT key FROM catalog_titles
 				WHERE key=g.key AND show_key=0 AND type='movie' OFFSET 0) movie`
 	}
+	// Zero means no parent. State the positive parent range explicitly so
+	// PostgreSQL can exclude that dominant value when costing a grant whose
+	// key is supplied by the outer query.
 	grants += ` UNION
 		SELECT movie.key FROM (` + inherited + `) g
 		CROSS JOIN LATERAL (SELECT key FROM catalog_titles
-			WHERE show_key=g.key AND type='movie' OFFSET 0) movie`
+			WHERE show_key>0 AND show_key=g.key AND type='movie' OFFSET 0) movie`
 
 	// A blank name is a fallback only while none of the labels is in use
 	// as a tag. An explicitly allowed blank name remains a name match.

@@ -288,7 +288,9 @@ func releaseLibrary(t *testing.T, release string, scale int) string {
 			t.Fatal(err)
 		}
 	}
-	return copyDatabase(t, built)
+	// The release image was unpacked into its own directory. The seed has
+	// checkpointed and closed it, so this caller can upgrade it in place.
+	return built
 }
 
 // releaseDatabase writes the release's new database into a directory of its
@@ -304,12 +306,16 @@ func releaseDatabase(t *testing.T, release string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	image, err := io.ReadAll(unzip)
+	dir := t.TempDir()
+	image, err := os.OpenFile(filepath.Join(dir, "ether.db"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "ether.db"), image, 0o600); err != nil {
+	_, err = io.Copy(image, unzip)
+	if closeErr := image.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
 		t.Fatal(err)
 	}
 	return dir

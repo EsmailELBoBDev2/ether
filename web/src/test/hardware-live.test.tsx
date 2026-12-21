@@ -119,7 +119,8 @@ describe("Live hardware acceleration detection (#1313, #1314)", () => {
     await waitFor(() =>
       expect(calls(fake, "PUT", "/config/transcode")[0]?.body).toMatchObject({ maxTranscodes: 0 }),
     );
-    await waitFor(() => expect(screen.getAllByText("No limit")).toHaveLength(2), WAIT);
+    expect(await screen.findByText("No limit", { selector: "dd" }, WAIT)).toBeInTheDocument();
+    expect(mode).toHaveTextContent("No limit");
   });
 
   it("shows the fallback while an automatic measurement is unavailable", async () => {
@@ -130,12 +131,14 @@ describe("Live hardware acceleration detection (#1313, #1314)", () => {
       ),
     );
 
-    await screen.findByText("Automatic (2, default limit)", {}, WAIT);
+    expect(
+      await screen.findByText("Automatic (2, default limit)", { selector: "dd" }, WAIT),
+    ).toBeInTheDocument();
     fireEvent.click(
       await screen.findByRole("button", { name: "More options: Converting for the app" }),
     );
-    await waitFor(() =>
-      expect(screen.getAllByText("Automatic (2, default limit)")).toHaveLength(2),
+    expect(screen.getByRole("button", { name: "Simultaneous transcodes mode" })).toHaveTextContent(
+      "Automatic (2, default limit)",
     );
   });
 

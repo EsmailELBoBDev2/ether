@@ -14,3 +14,4 @@
 - The Jellyfin upgrade test also checks that legacy view lists keep their entries and order.
 - Keep can recover interrupted requests and better protect adopted items from automatic cleanup.
 - Usenet direct play uses the playback position and available cache space to plan how far ahead to fetch.
+- Jellyfin and Emby can show resume progress using the title runtime when the saved watch state has no duration.

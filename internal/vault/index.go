@@ -876,16 +876,37 @@ func (v *library) queryPageRows(ctx context.Context, query string, args ...any) 
 	return out, rows.Err()
 }
 func (v *library) Search(ctx context.Context, r core.SearchRequest) ([]Entry, error) {
-	q, a := matchBinding(BindingForSearch(r), releaseparse.NormalizeTitle(r.Title), r.Year, false)
+	q, a := vaultSearchScopeFor(r).predicate()
+	return v.entries(ctx, q+" ORDER BY last_used DESC,key", a...)
+}
+
+type vaultSearchScope struct {
+	binding TitleBinding
+	name    string
+	year    int
+	season  int
+	episode int
+}
+
+func vaultSearchScopeFor(r core.SearchRequest) vaultSearchScope {
+	scope := vaultSearchScope{binding: BindingForSearch(r), name: releaseparse.NormalizeTitle(r.Title), year: r.Year}
 	if r.Episode > 0 {
+		scope.season, scope.episode = r.Season, r.Episode
+	}
+	return scope
+}
+
+func (s vaultSearchScope) predicate() (string, []any) {
+	q, a := matchBinding(s.binding, s.name, s.year, false)
+	if s.episode > 0 {
 		q += ` AND (
 			(season=? AND episode=?)
 			OR EXISTS(SELECT 1 FROM vault_members m WHERE m.key=vault_releases.key AND m.season=? AND m.episode=?)
 			OR EXISTS(SELECT 1 FROM vault_member_episodes m WHERE m.key=vault_releases.key AND m.season=? AND m.episode=?)
 		)`
-		a = append(a, r.Season, r.Episode, r.Season, r.Episode, r.Season, r.Episode)
+		a = append(a, s.season, s.episode, s.season, s.episode, s.season, s.episode)
 	}
-	return v.entries(ctx, q+" ORDER BY last_used DESC,key", a...)
+	return q, a
 }
 
 func (v *library) buildListQuery(ctx context.Context, q string, k Kind, h *Health, limit int, cursor string) (string, []any, error) {

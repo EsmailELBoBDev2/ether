@@ -301,9 +301,9 @@ func (s *Service) retainDetailMenu(req core.ResolveRequest, previous, next []cor
 // revision and whether the set is known: a probe, a health verdict or the
 // search cache expiring does not change its rows, and does not make a read
 // rebuild them.
-func (s *Service) detailSearchExpiry(req core.ResolveRequest) time.Time {
+func (s *Service) detailSearchExpiry(ctx context.Context, req core.ResolveRequest) time.Time {
 	if positionalMenu(req) && req.Title != nil {
-		return s.positionalStamp(req)
+		return s.positionalStamp(ctx, req)
 	}
 	if entry, ok := s.searchEntry(searchCacheKey(s.titleSearchRequest(req.Title))); ok && entry.completeForVersionSlots() {
 		return entry.expires
@@ -320,7 +320,7 @@ func (s *Service) cacheDetailVariants(req core.ResolveRequest, limit int, slots 
 	if err != nil {
 		return versions
 	}
-	return s.cacheDetailVariantsAt(key, req, versions, s.detailSearchExpiry(req))
+	return s.cacheDetailVariantsAt(key, req, versions, s.detailSearchExpiry(context.Background(), req))
 }
 
 func (s *Service) cacheDetailVariantsAt(key [32]byte, req core.ResolveRequest, versions []core.ReleaseVariant, searchExpires time.Time) []core.ReleaseVariant {
@@ -379,12 +379,12 @@ func (s *Service) cacheDetailVariantsAt(key [32]byte, req core.ResolveRequest, v
 // list slots, using the same cached ranking as the listed menu.
 func (s *Service) CachedVersionSlotSources(ctx context.Context, req core.ResolveRequest, limit int) []core.ReleaseVariant {
 	req = s.withClientDeliveryBudget(req)
-	return s.filterCachedLocalVariants(ctx, req, s.cachedSlotMenu(req, limit))
+	return s.filterCachedLocalVariants(ctx, req, s.cachedSlotMenu(ctx, req, limit))
 }
 
 // cachedSlotMenu reuses a ranked menu on cheap list reads without running
 // ranking or scheduling one worker per listed title.
-func (s *Service) cachedSlotMenu(req core.ResolveRequest, limit int) []core.ReleaseVariant {
+func (s *Service) cachedSlotMenu(ctx context.Context, req core.ResolveRequest, limit int) []core.ReleaseVariant {
 	if req.Title == nil {
 		return nil
 	}
@@ -399,7 +399,7 @@ func (s *Service) cachedSlotMenu(req core.ResolveRequest, limit int) []core.Rele
 		return nil
 	}
 	now := s.now()
-	searchExpires := s.detailSearchExpiry(req)
+	searchExpires := s.detailSearchExpiry(ctx, req)
 	s.bgMu.Lock()
 	defer s.bgMu.Unlock()
 	if entry := s.detailVariants[key]; entry != nil && (now.Before(entry.until) || positionalMenu(req)) && entry.searchExpires.Equal(searchExpires) {
@@ -473,18 +473,22 @@ func (s *Service) detailVariantRead(requestCtx context.Context, req core.Resolve
 	// Only the caller that started this refresh owns its completion.
 	// The menu still builds under the resolver's lifetime after a disconnect.
 	finish := perftrace.BeginBackgroundWork(requestCtx)
+	vaultPage, hasVaultPage := requestCtx.Value(vaultVersionPageKey{}).(vaultVersionPage)
 	go func() {
 		defer s.bgWG.Done()
 		defer finish()
 		ctx, cancel := context.WithTimeout(s.bgCtx, 5*time.Second)
 		defer cancel()
+		if hasVaultPage {
+			ctx = context.WithValue(ctx, vaultVersionPageKey{}, vaultPage)
+		}
 		versions, err := s.versionSlots(ctx, owned, limit, true)
 		s.bgMu.Lock()
 		previous, until := entry.variants, entry.until
 		s.bgMu.Unlock()
 		versions = s.retainDetailMenu(owned, previous, versions)
 		ttl := s.detailVariantTTL(versions)
-		currentExpiry := s.detailSearchExpiry(owned)
+		currentExpiry := s.detailSearchExpiry(context.Background(), owned)
 		s.bgMu.Lock()
 		entry.pending = false
 		s.detailVariantWorkers--
@@ -502,8 +506,13 @@ func (s *Service) detailVariantRead(requestCtx context.Context, req core.Resolve
 }
 
 // positionalStamp is detailSearchExpiry for a positional menu.
-func (s *Service) positionalStamp(req core.ResolveRequest) time.Time {
-	_, revision, known := s.releaseSetFor(context.Background(), req.Title.Key)
+func (s *Service) positionalStamp(ctx context.Context, req core.ResolveRequest) time.Time {
+	// Ordinary detail and playback keep the existing independent stamp read.
+	// A prepared page supplies the same revision without a scalar read.
+	if _, prepared := ctx.Value(releaseSetPageKey{}).(*releaseSetPage); !prepared {
+		ctx = context.Background()
+	}
+	_, revision, known := s.releaseSetFor(ctx, req.Title.Key)
 	if !known {
 		entry, ok := s.searchEntry(searchCacheKey(s.titleSearchRequest(req.Title)))
 		known = ok && entry.completeForVersionSlots()

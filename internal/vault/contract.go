@@ -336,6 +336,15 @@ type Store interface {
 	Stats(ctx context.Context) (Stats, error)
 }
 
+// VersionSourcePage is a request's stored, healthy Usenet descriptors.
+// The boolean distinguishes a known empty result from an uncovered lookup.
+type VersionSourcePage func(core.SearchRequest) ([]Entry, bool)
+
+// VersionSourcePageReader batches descriptor lookups for display menus.
+type VersionSourcePageReader interface {
+	ReadVersionSourcePage(context.Context, []core.SearchRequest) (VersionSourcePage, error)
+}
+
 // ObservedHealthWriter updates health only if it still matches the entry
 // read before verification. A superseded observation is a successful no-op.
 type ObservedHealthWriter interface {

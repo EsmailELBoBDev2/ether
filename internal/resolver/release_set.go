@@ -212,6 +212,11 @@ func (s *Service) withReleaseSetPage(ctx context.Context, keys []core.RatingKey)
 	page := &releaseSetPage{service: s, sets: make(map[core.RatingKey]*releaseSet)}
 	s.relSets.mu.Lock()
 	page.epoch = s.relSets.epoch
+	if prior := s.currentReleaseSetPage(ctx); prior != nil {
+		for key, set := range prior.sets {
+			page.sets[key] = set
+		}
+	}
 	missing := make([]core.RatingKey, 0, len(keys))
 	for _, key := range keys {
 		if _, seen := page.sets[key]; s.relSets.sets[key] == nil && !seen {
@@ -225,7 +230,7 @@ func (s *Service) withReleaseSetPage(ctx context.Context, keys []core.RatingKey)
 			return ctx
 		}
 	}
-	if len(page.sets) == 0 {
+	if len(missing) == 0 {
 		return ctx
 	}
 	return context.WithValue(ctx, releaseSetPageKey{}, page)

@@ -95,7 +95,7 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 	ctx = withAlternateTVDBLookupBudget(ctx)
 	req = s.withClientDeliveryBudget(req)
 	if !labels {
-		cached := s.filterCachedLocalVariants(ctx, req, s.cachedSlotMenu(req, limit))
+		cached := s.filterCachedLocalVariants(ctx, req, s.cachedSlotMenu(ctx, req, limit))
 		if len(cached) == 0 {
 			// A Plex app gets the positional layout's certain part: Auto
 			// and the fixed rows, as a cold detail read lists them.
@@ -158,7 +158,7 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 		if err != nil {
 			return nil, err
 		}
-		searchExpires := s.detailSearchExpiry(req)
+		searchExpires := s.detailSearchExpiry(ctx, req)
 		versions, fresh, err := s.detailVariantRead(ctx, req, limit, key, searchExpires)
 		if err != nil {
 			return versions, err
@@ -544,7 +544,7 @@ func (s *Service) evalVersionSlots(ctx context.Context, req core.ResolveRequest,
 		if allowLive {
 			menuKey, keyErr = s.detailVariantKey(req, limit, true)
 			if positional {
-				searchExpires = s.detailSearchExpiry(req)
+				searchExpires = s.detailSearchExpiry(ctx, req)
 			}
 		}
 		key := searchCacheKey(search)
@@ -641,7 +641,7 @@ func (s *Service) positionalSlotOffer(ctx context.Context, req core.ResolveReque
 		return ctx
 	}
 	menuReq := menuRequest(req)
-	versions := s.cachedSlotMenu(menuReq, core.MaxVariants)
+	versions := s.cachedSlotMenu(context.Background(), menuReq, core.MaxVariants)
 	if len(versions) == 0 {
 		// The row's file by the menu's own rule, from the memoized pool:
 		// no ranking of the set on the play path.
@@ -2091,7 +2091,7 @@ func (s *Service) resolveVersionSlot(ctx context.Context, p slotResolveParams) (
 		if auto.ID == "" {
 			// A menu can publish Auto before anyone opens it. Use that
 			// source if it is still in the admitted pool.
-			menu := s.cachedSlotMenu(autoReq, core.MaxVariants)
+			menu := s.cachedSlotMenu(context.Background(), autoReq, core.MaxVariants)
 			if len(menu) > 0 && menu[0].Auto {
 				for _, c := range cands {
 					if sameReleaseFile(c.rel, menu[0].Release) {

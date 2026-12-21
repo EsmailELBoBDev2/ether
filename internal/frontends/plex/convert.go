@@ -79,6 +79,7 @@ type renderOpts struct {
 	section *Section
 	// batchOnDeckVersions prepares saved versions for the admitted deck page.
 	batchOnDeckVersions bool
+	onDeck              bool
 }
 
 // metadataKey is the item's "key": children list for containers, the item
@@ -2500,6 +2501,9 @@ func (s *Server) renderTitles(ctx context.Context, pr *Request, ts []frontend.Ti
 			batch.spokenPrepared = true
 		}
 		if o.media {
+			if o.onDeck {
+				ctx = s.withOnDeckReleasePage(ctx, pr, ts)
+			}
 			ctx = s.withHubVersionPage(ctx, pr, ts)
 			if o.batchOnDeckVersions {
 				ctx = s.withOnDeckVersionCandidates(ctx, pr, ts)

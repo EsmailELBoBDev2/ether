@@ -2572,7 +2572,7 @@ func (s *Server) handleOnDeck(w http.ResponseWriter, r *http.Request) {
 func (s *Server) onDeckItems(ctx context.Context, pr *Request, items []frontend.Title, state map[frontend.RatingKey]frontend.WatchStatus, home, batchVersions bool) []model.Metadata {
 	ctx = reqmemo.WithPageSnapshot(ctx)
 	items = s.takeVisible(ctx, pr.User, items, len(items))
-	md := s.renderTitles(ctx, pr, items, renderOpts{detail: true, media: true, detailEpisodes: true, state: state, progress: true, batchOnDeckVersions: batchVersions})
+	md := s.renderTitles(ctx, pr, items, renderOpts{detail: true, media: true, detailEpisodes: true, state: state, progress: true, batchOnDeckVersions: batchVersions, onDeck: true})
 	for i := range md {
 		md[i].Guid = nil
 		md[i].GuidLead = nil

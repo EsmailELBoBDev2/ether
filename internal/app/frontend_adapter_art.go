@@ -105,17 +105,34 @@ func (a *App) adapterArtwork(ctx context.Context, pluginID, key, mount string, v
 	return noArt, core.ErrNotFound
 }
 
+func (a *App) directoryArtworkLibraries(ctx context.Context, meta plugins.FrontendAdapterMeta, pluginID string, viewerID int64) ([]core.LibraryID, error) {
+	if a.users == nil {
+		return nil, core.ErrNotFound
+	}
+	viewer, err := a.users.PolicyUser(ctx, viewerID)
+	if err != nil || viewer == nil {
+		return nil, core.ErrNotFound
+	}
+	declared := (adapterCatalog{app: a}).resolveLibraries(ctx, pluginID, meta.Libraries)
+	allowed := frontendadapter.VisibleLibraries(ctx, viewer, frontendadapter.AdapterID(pluginID, meta.Key), declared,
+		(adapterManager{app: a}).AdapterLibraryVisible)
+	if len(meta.Libraries) > 0 && len(allowed) == 0 {
+		return nil, core.ErrNotFound
+	}
+	return allowed, nil
+}
+
 // Directory images have no library item. An ordinary cache blob must be in
 // an adapter library that the viewer can access; a durable blob is plugin-owned.
 func (a *App) adapterDirectoryArtwork(ctx context.Context, pluginID, key, mount string, viewerID int64, ref string) (frontendadapter.ArtworkGrant, error) {
 	noArt := frontendadapter.ArtworkGrant{}
 	meta, ok := a.artworkAdapter(ctx, pluginID, key, mount)
-	if !ok || a.users == nil {
+	if !ok {
 		return noArt, core.ErrNotFound
 	}
 	ctx = plugins.WithCallContext(ctx, "/ether/v1/frontend/"+key+"/", "")
-	viewer, err := a.users.PolicyUser(ctx, viewerID)
-	if err != nil || viewer == nil {
+	visible, err := a.directoryArtworkLibraries(ctx, meta, pluginID, viewerID)
+	if err != nil {
 		return noArt, core.ErrNotFound
 	}
 	grant := frontendadapter.ArtworkGrant{ViewerID: viewerID, PluginID: pluginID, AdapterKey: key, Mount: mount}
@@ -138,7 +155,7 @@ func (a *App) adapterDirectoryArtwork(ctx context.Context, pluginID, key, mount 
 	}
 	for _, kind := range meta.Libraries {
 		_, lib, allowed, err := a.adapterKindLibrary(ctx, pluginID, viewerID, kind)
-		if err != nil || !allowed {
+		if err != nil || !allowed || !slices.Contains(visible, lib.ID) {
 			continue
 		}
 		source, err := a.pluginsRT.blobcache.Namespace(lib.Key, blobcache.Quota{}).Open(blobcache.Ref(ref))
@@ -154,20 +171,22 @@ func (a *App) adapterDirectoryArtwork(ctx context.Context, pluginID, key, mount 
 
 func (a *App) readAdapterDirectoryArtwork(ctx context.Context, grant frontendadapter.ArtworkGrant) ([]byte, error) {
 	meta, ok := a.artworkAdapter(ctx, grant.PluginID, grant.AdapterKey, grant.Mount)
-	if !ok || a.users == nil {
+	if !ok {
 		return nil, core.ErrNotFound
 	}
 	ctx = plugins.WithCallContext(ctx, "/ether/v1/frontend/"+grant.AdapterKey+"/", "")
+	visible, err := a.directoryArtworkLibraries(ctx, meta, grant.PluginID, grant.ViewerID)
+	if err != nil {
+		return nil, core.ErrNotFound
+	}
 	var source io.ReadSeekCloser
-	var err error
 	if grant.BlobKind == "" {
-		viewer, viewerErr := a.users.PolicyUser(ctx, grant.ViewerID)
-		if viewerErr != nil || viewer == nil || !strings.HasPrefix(grant.Artwork.BlobRef, blobcache.DurableRefPrefix) {
+		if !strings.HasPrefix(grant.Artwork.BlobRef, blobcache.DurableRefPrefix) {
 			return nil, core.ErrNotFound
 		}
 		source, err = a.pluginsRT.mgr.HostFor(grant.PluginID).CacheOpen(ctx, grant.Artwork.BlobRef)
 	} else {
-		if !slices.Contains(meta.Libraries, grant.BlobKind) || a.pluginsRT.blobcache == nil {
+		if !slices.Contains(meta.Libraries, grant.BlobKind) || !slices.Contains(visible, grant.LibraryID) || a.pluginsRT.blobcache == nil {
 			return nil, core.ErrNotFound
 		}
 		_, lib, allowed, libraryErr := a.adapterKindLibrary(ctx, grant.PluginID, grant.ViewerID, grant.BlobKind)

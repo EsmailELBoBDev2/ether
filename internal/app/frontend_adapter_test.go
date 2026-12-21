@@ -841,6 +841,7 @@ func TestAdapterOriginHeaderAndAbsoluteStreamURL(t *testing.T) {
 			Enabled:            true,
 			PublishedAddresses: []string{"https://pub.example.com/ether/"},
 		}
+		c.Frontends[string(frontendadapter.AdapterID(pluginID, "logos"))] = config.Frontend{Enabled: true}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -874,6 +875,12 @@ func TestAdapterOriginHeaderAndAbsoluteStreamURL(t *testing.T) {
 	        "protocolHint": "custom",
 	        "auth": "none_lan",
 	        "libraries": ["video"]
+	      }, {
+	        "key": "logos",
+	        "label": "Logos",
+	        "pathPrefix": "/logos",
+	        "protocolHint": "custom",
+	        "auth": "none_lan"
 	      }]
 	    }
 	  }
@@ -1084,6 +1091,33 @@ func TestAdapterOriginHeaderAndAbsoluteStreamURL(t *testing.T) {
 	}
 	if w := getArt(http.MethodGet, durablePath); w.Code != http.StatusOK || !bytes.Equal(w.Body.Bytes(), directoryPNG.Bytes()) {
 		t.Fatalf("durable directory artwork: code=%d headers=%v", w.Code, w.Header())
+	}
+	if err := a.libraries.SetPresentAndOverrides(ctx, lib.ID, lib.Present, core.PresentationOverrides{
+		Adapters: map[string]bool{adapterID: false},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if w := getArt(http.MethodGet, durablePath); w.Code != http.StatusNotFound {
+		t.Fatalf("durable artwork after last-library loss: %d", w.Code)
+	}
+	if _, err := a.adapterArtURL(a.pluginsRT.adapterTickets)(adapterCtx, pluginID, viewerID, "", plugins.ArtURLOptions{BlobRef: durable.Blob}); !errors.Is(err, core.ErrNotFound) {
+		t.Fatalf("mint after last-library loss: %v", err)
+	}
+	logosCtx := plugins.WithCallContext(ctx, "/ether/v1/frontend/logos/header", "")
+	logoPath, err := a.adapterArtURL(a.pluginsRT.adapterTickets)(logosCtx, pluginID, viewerID, "", plugins.ArtURLOptions{BlobRef: durable.Blob})
+	if err != nil {
+		t.Fatalf("mint in adapter without declared libraries: %v", err)
+	}
+	logoRecorder := httptest.NewRecorder()
+	mgr.ServeAdapterArtwork(logoRecorder, httptest.NewRequest(http.MethodGet, logoPath, nil), pluginID, "logos", "/logos", nil)
+	if logoRecorder.Code != http.StatusOK || !bytes.Equal(logoRecorder.Body.Bytes(), directoryPNG.Bytes()) {
+		t.Fatalf("durable artwork in adapter without declared libraries: %d", logoRecorder.Code)
+	}
+	if err := a.libraries.SetPresentAndOverrides(ctx, lib.ID, lib.Present, core.PresentationOverrides{}); err != nil {
+		t.Fatal(err)
+	}
+	if w := getArt(http.MethodGet, durablePath); w.Code != http.StatusOK || !bytes.Equal(w.Body.Bytes(), directoryPNG.Bytes()) {
+		t.Fatalf("durable artwork after access was restored: %d", w.Code)
 	}
 	if err := a.pluginsRT.mgr.HostFor(pluginID).CacheDelete(ctx, durable.Blob); err != nil {
 		t.Fatal(err)

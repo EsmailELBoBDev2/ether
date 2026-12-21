@@ -99,6 +99,45 @@ func TestPrepareKindStereoOptInOnSelectedRelease(t *testing.T) {
 	}
 }
 
+func TestPrepareKindAutomaticStereoProfilesWithOrWithoutResolveOptIn(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		product string
+		mode    string
+	}{
+		{name: "Quest default", product: "Plex for Meta Quest"},
+		{name: "Prefer profile", mode: core.ThreeDPrefer},
+		{name: "Require profile", mode: core.ThreeDRequire},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, allow := range []bool{false, true} {
+				t.Run(fmt.Sprintf("allowStereo=%t", allow), func(t *testing.T) {
+					rel := mkv("profile-stereo", 200000, 100*time.Second)
+					rel.Stereo3D = "HSBS"
+					h := newHarness(t, []*fakeRelease{rel}, nil)
+					in := kindInput(rel)
+					in.OpenCandidate = func(context.Context, []string) (core.MediaSource, core.Release, error) {
+						return &kindSource{rel: rel}, core.Release{ID: rel.ID, KindAllowStereo: allow}, nil
+					}
+					caps := defaultCaps("stereo-profile")
+					caps.Product = tc.product
+					h.m.deps.SelectProfile = func(core.ClientCaps, *core.User, string) core.QualityProfile {
+						return core.QualityProfile{ThreeDMode: tc.mode}
+					}
+					started, err := h.m.PrepareKind(t.Context(), owner, in, caps)
+					if err != nil || started.Info.Video() == nil || started.Info.Video().Stereo3D != "HSBS" {
+						t.Fatalf("cold auto stereo: %+v, %v", started, err)
+					}
+					warm, err := h.m.PrepareKind(t.Context(), owner, in, caps)
+					if err != nil || warm.ID != started.ID {
+						t.Fatalf("warm auto stereo: %+v, %v", warm, err)
+					}
+				})
+			}
+		})
+	}
+}
+
 // kindInput builds a KindInput whose projected title is a plugin leaf and
 // whose bytes come from a fakeRelease registered with the harness engine so
 // the fake prober can identify it by its header.

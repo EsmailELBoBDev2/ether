@@ -187,11 +187,8 @@ func KindAutoSource(layout string, allowStereo bool, policy core.KindStereoPolic
 	if !IsStereo(layout) {
 		return !allowStereo || policy.Mode != core.ThreeDRequire
 	}
-	if !allowStereo {
-		return false
-	}
 	mode := policy.Mode
-	if mode == "" {
+	if allowStereo && mode == "" {
 		mode = core.ThreeDPrefer
 	}
 	return AutoStereo(layout, mode, policy.Client)

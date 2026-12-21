@@ -1049,7 +1049,7 @@ func (r *KindResolver) KindVersions(ctx context.Context, viewer *core.Viewer, ke
 	autoAllowed := func(e entry) bool {
 		layout := releaseparse.StereoLayout(e.variant.Release, "", e.variant.Info)
 		allowStereo := item.AllowStereo || e.source.ResolveAllowStereo
-		return releaseparse.KindAutoSource(layout, allowStereo, kindStereoPolicy(ctx, allowStereo))
+		return releaseparse.KindAutoSource(layout, allowStereo, kindStereoPolicy(ctx, allowStereo || releaseparse.IsStereo(layout)))
 	}
 	autoIdx := slices.IndexFunc(entries, autoAllowed)
 	autoRemembered := false
@@ -4700,14 +4700,14 @@ func (r *KindResolver) kindAutoSource(ctx context.Context, pluginID string, item
 		// An unprobed source can still expose its layout in container metadata.
 		return true
 	}
-	return releaseparse.KindAutoSource(layout, allowStereo, kindStereoPolicy(ctx, allowStereo))
+	return releaseparse.KindAutoSource(layout, allowStereo, kindStereoPolicy(ctx, allowStereo || releaseparse.IsStereo(layout)))
 }
 
 type kindStereoProfileKey struct{}
 
-func kindStereoPolicy(ctx context.Context, allowStereo bool) core.KindStereoPolicy {
+func kindStereoPolicy(ctx context.Context, needsProfile bool) core.KindStereoPolicy {
 	policy := core.KindStereoPolicyFrom(ctx)
-	if allowStereo && !policy.ProfileSelected {
+	if needsProfile && !policy.ProfileSelected {
 		if mode, ok := ctx.Value(kindStereoProfileKey{}).(func() string); ok {
 			policy.Mode = mode()
 			policy.ProfileSelected = true
@@ -4729,7 +4729,7 @@ func (r *KindResolver) withKindStereoProfile(ctx context.Context, viewer *core.V
 		policy.ProfileSelected = true
 		return core.WithKindStereoPolicy(ctx, policy)
 	}
-	// Most plugins omit the option. Only pick a profile when a reply opts in.
+	// Flat candidates without an opt-in need no profile lookup.
 	return context.WithValue(ctx, kindStereoProfileKey{}, mode)
 }
 

@@ -92,7 +92,7 @@ checkExisting:
 		if fits && isPluginKind && (!exact || id.automaticVersion) && g != nil && g.res != nil {
 			stereo := releaseparse.StereoLayout(g.res.Release, "", g.info)
 			allowStereo := in.Title.KindAllowStereo || g.res.Release.KindAllowStereo
-			if allowStereo && !stereoModeSelected {
+			if (allowStereo || releaseparse.IsStereo(stereo)) && !stereoModeSelected {
 				m.mu.Unlock()
 				stereoMode = m.selectProfile(caps, user, in.Title.Key).ThreeDMode
 				stereoModeSelected = true

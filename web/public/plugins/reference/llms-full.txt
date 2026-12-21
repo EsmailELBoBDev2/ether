@@ -1564,8 +1564,9 @@ settings still apply. The version picker shows the existing 3D badge with the
 source's stereo layout. If a plugin discovers stereo only at resolve time,
 it can add `"allowStereo": true` to the resolve reply. The opt-in applies to
 the source Ether selects from that reply, including when the saved source is
-reopened. Other replies keep the item's existing policy. Viewers can still
-choose a specific version.
+reopened. An omitted flag preserves the existing item and playback profile
+policy, including automatic 3D on Meta Quest. Viewers can still choose a
+specific version.
 
 ### Hosted byte sources
 

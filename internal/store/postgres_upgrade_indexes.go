@@ -93,6 +93,10 @@ func deferredPostgresIndexes(m migration) []upgradeIndex {
 		if m.version != 2 {
 			return nil
 		}
+	case "keep":
+		if m.version != 5 && m.version != 8 {
+			return nil
+		}
 	case "localmedia":
 		if m.version != 36 {
 			return nil
@@ -115,6 +119,10 @@ func deferredPostgresIndexes(m migration) []upgradeIndex {
 		}
 	case "stats":
 		if m.version != 39 {
+			return nil
+		}
+	case "debrid":
+		if m.version != 12 {
 			return nil
 		}
 	default:

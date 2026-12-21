@@ -50,7 +50,7 @@ const (
 	defaultPayloadTTL  = 7 * 24 * time.Hour
 	defaultCachedTTL   = 12 * time.Hour
 	defaultUncachedTTL = 30 * time.Minute
-	providerOpTimeout  = 45 * time.Second
+	providerOpTimeout  = core.DebridProviderTimeout
 	providerParallel   = 4
 	authBackoff        = 15 * time.Minute
 	maxBackoff         = 5 * time.Minute
@@ -88,6 +88,12 @@ type Options struct {
 	// InstallID names this installation on the add claims it writes
 	// (LoadInstallID); "" writes claims that name none.
 	InstallID string
+	// KeepProtected is Keep's protection of the items it holds, asked
+	// before any automatic delete leaves (SetKeepProtected); given here it
+	// also covers the cleanup that runs at start.
+	KeepProtected KeepProtected
+	// KeepRemovalNotifyTx publishes a removal wake with its intent's commit.
+	KeepRemovalNotifyTx func(context.Context, *sql.Tx) error
 	// ProviderLinkKey authenticates provider-issued URLs across payload storage.
 	ProviderLinkKey []byte
 }
@@ -121,7 +127,8 @@ type Service struct {
 	// claims writes the add claims (claims.go); nil without a database.
 	claims *claimWriter
 	// claimsStart is when this run started, for the stale-row sweep.
-	claimsStart time.Time
+	claimsStart       time.Time
+	claimCleanupReady atomic.Bool
 	// keepAdds switches Keep adds per provider class (keep_admission.go).
 	keepAdds keepSwitch
 	// keepBeforeSend, when set by a test, runs at the last check before a
@@ -129,9 +136,8 @@ type Service struct {
 	keepBeforeSend func()
 	// keepMemory is Keep's own refusal state without a database.
 	keepMemory keepMemory
-	// cleanups tracks the removal work running off any caller: the startup
-	// runs of finishClaimCleanup and the deferred removal decisions. Close
-	// cancels them (life) and waits for them; none starts once it began.
+	// cleanups tracks startup and deferred removals and resumed Keep
+	// selections. Close cancels and joins them before draining claims.
 	cleanups   sync.WaitGroup
 	lifeMu     sync.Mutex
 	life       context.Context
@@ -150,6 +156,9 @@ type Service struct {
 	// any of them is pending; a take-up meanwhile marks it, and no delete
 	// of the item is sent.
 	pendingRemovals map[removalKey]*pendingRemoval
+	// keepProtected is Keep's protection (SetKeepProtected), nil without.
+	keepProtected   atomic.Pointer[KeepProtected]
+	keepRemovalWake atomic.Pointer[func()]
 
 	payloadMetaMu sync.RWMutex
 	payloadMeta   map[string]CachedFileMeta // payloadKey or bt:<hash> -> already-fetched file metadata
@@ -400,12 +409,15 @@ func NewService(cfg config.Debrid, opts Options) *Service {
 		queuePace:  func(p *accountPacer) { s.verdictWriter.enqueuePace(s, p) },
 	}}
 	s.direct.guard = opts.DirectGuard
+	s.SetKeepProtected(opts.KeepProtected)
 	s.claims = newClaimWriter(opts.DB, opts.Logger)
 	s.claimsStart = opts.Now()
 	s.claims.markStale(opts.InstallID, "", s.claimsStart)
 	s.UpdateConfig(cfg)
 	s.preloadPayloadMeta()
-	s.startClaimCleanup("")
+	if opts.KeepRemovalNotifyTx == nil {
+		s.startClaimCleanup("")
+	}
 	return s
 }
 

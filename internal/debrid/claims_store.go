@@ -265,6 +265,8 @@ type claimOp struct {
 	kind  string // what the statement does, for the drop counters
 	query string
 	args  []any
+	// exec optionally runs the statement with a fence or a commit notification.
+	exec func(context.Context, string, ...any) (sql.Result, error)
 	// withTimeout lets tests expire the statement context on demand.
 	withTimeout func(context.Context, time.Duration) (context.Context, context.CancelFunc)
 	// after hears the statement's result, on the writer's goroutine (or
@@ -412,9 +414,13 @@ func (w *claimWriter) exec(op claimOp) (sql.Result, error) {
 	if withTimeout == nil {
 		withTimeout = context.WithTimeout
 	}
+	exec := op.exec
+	if exec == nil {
+		exec = w.db.ExecContext
+	}
 	for {
 		ctx, cancel := withTimeout(store.WithoutSQLiteWriterWait(w.ctx), w.timeout)
-		res, err := w.db.ExecContext(ctx, op.query, op.args...)
+		res, err := exec(ctx, op.query, op.args...)
 		cancel()
 		// The gate refused at once. A write that waited at the gate until
 		// its deadline also reports a writer wait, with the deadline: that

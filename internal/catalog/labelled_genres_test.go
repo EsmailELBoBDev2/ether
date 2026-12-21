@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
+	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -59,6 +60,20 @@ func TestLabelledGenreFacetReusesExactCountsUntilVisibilityChanges(t *testing.T)
 	read(shows, true, genre("Documentary", 1))
 	read(movies, false, genre("Drama", 2), genre("History", 1))
 	read(shows, false, genre("Documentary", 1))
+
+	exec(`UPDATE catalog_titles SET content_rating='G', content_rating_rank=? WHERE key=?`, contentrating.EnforceLevelOf("G"), movie1)
+	exec(`UPDATE catalog_titles SET content_rating='PG', content_rating_rank=? WHERE key=?`, contentrating.EnforceLevelOf("PG"), movie2)
+	first, second := movies, movies
+	first.CatalogViewerID, first.MaxContentRating = 7, "G"
+	second.CatalogViewerID, second.MaxContentRating = 8, "PG"
+	read(first, true, genre("Drama", 1))
+	read(second, true, genre("Drama", 2), genre("History", 1))
+	read(first, false, genre("Drama", 1))
+	read(second, false, genre("Drama", 2), genre("History", 1))
+	second.MaxContentRating = "G"
+	read(second, true, genre("Drama", 1))
+	read(second, false, genre("Drama", 1))
+	read(first, false, genre("Drama", 1))
 
 	// The owner tag write bypasses the catalogue's in-memory generation.
 	exec(`INSERT INTO catalog_owner_tags(key,tag) VALUES (?,'hidden')`, movie2)

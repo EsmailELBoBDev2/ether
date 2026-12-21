@@ -94,14 +94,6 @@ func administratorViewerTarget(r *http.Request, pattern string, read bool) (stri
 			return id, true
 		}
 	}
-	for _, service := range []string{"/api/mdblist/", "/api/simkl/"} {
-		if tail, ok := strings.CutPrefix(r.URL.Path, service); ok {
-			id, operation, _ := strings.Cut(tail, "/")
-			if operation == "disconnect" || operation == "sync" {
-				return id, true
-			}
-		}
-	}
 	// Flattened extension routes also bind a viewer as {user}.
 	if user := r.PathValue("user"); user != "" {
 		return user, true

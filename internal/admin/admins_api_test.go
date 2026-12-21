@@ -40,8 +40,6 @@ func TestAdminsSignInAndPermissions(t *testing.T) {
 			"discovery":          policyRouter("POST /users/{id}/sync"),
 			"metadata":           policyRouter("PUT /shows/{show}/users/{user}"),
 			"stream-preferences": policyRouter("PUT /{user}"),
-			"mdblist":            policyRouter("POST /{user}/sync"),
-			"simkl":              policyRouter("POST /{user}/disconnect"),
 		},
 		LocalOwnerConfigured: func(ctx context.Context) bool { x, err := users.Owner(ctx); return err == nil && x.PlexID == 0 },
 	})
@@ -162,8 +160,6 @@ func TestAdminsSignInAndPermissions(t *testing.T) {
 		{"POST", "/ether/api/discovery/users/", "/sync"},
 		{"PUT", "/ether/api/metadata/shows/42/users/", ""},
 		{"PUT", "/ether/api/stream-preferences/", ""},
-		{"POST", "/ether/api/mdblist/", "/sync"},
-		{"POST", "/ether/api/simkl/", "/disconnect"},
 	} {
 		path := func(id int64) string { return route.prefix + itoa(id) + route.suffix }
 		for _, protected := range []int64{parentOwner.ID, sam, otherAdmin} {

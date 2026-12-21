@@ -127,6 +127,9 @@ type AutomaticTarget struct {
 	Attach  func(context.Context, AutomaticPlayback, core.StreamInfo) error
 	// NoMatch reports an affirmative lookup miss, including one still in backoff.
 	NoMatch func(string)
+	// Source lets NapiProjekt read the playing file's hash
+	// ranges. Without it only cached hashes are used.
+	Source *AutomaticSource
 }
 
 var errAutomaticProviderPaused = errors.New("automatic subtitle provider paused")
@@ -213,6 +216,7 @@ func (s *Service) runAutomaticLanguage(ctx context.Context, budget *AutomaticBud
 		s.log.Info("automatic subtitle", "viewer", p.Viewer, "key", p.Title.Key, "language", lang, "status", status)
 	}
 	ctx = context.WithValue(ctx, automaticHTTPKey{}, budget)
+	ctx = withAutomaticSource(ctx, target.Source)
 	candidates, err := s.searchProviders(ctx, p.Title, lang, p.Release, hash, size)
 	if errors.Is(err, errAutomaticProviderPaused) {
 		finish("paused")

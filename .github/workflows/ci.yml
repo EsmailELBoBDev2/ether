@@ -320,6 +320,8 @@ jobs:
           - os: windows-latest
             shard: app-upgrade
           - os: windows-latest
+            shard: app-upgrade-older-swaps
+          - os: windows-latest
             shard: rest
           - os: windows-latest
             shard: rest-frontends

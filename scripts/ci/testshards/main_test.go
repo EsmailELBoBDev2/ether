@@ -41,6 +41,69 @@ func TestLinuxUpgradeSwapShards(t *testing.T) {
 	}
 }
 
+func TestWindowsUpgradeSwapShards(t *testing.T) {
+	const (
+		appPackage  = "./internal/app"
+		upgrade     = "app-upgrade"
+		olderSwaps  = "app-upgrade-older-swaps"
+		swapTest    = "TestOnlineUpgradeFromOlderReleasesBySwapsMatchesOffline"
+		swapPattern = "^" + swapTest + "$"
+		upgradeRun  = `^Test(Upgrade|Online)`
+	)
+	lines, err := readTable(filepath.Join("..", "..", "..", tablePath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var appLines []*line
+	for _, l := range lines {
+		if l.os != "windows" {
+			continue
+		}
+		switch l.shard {
+		case upgrade:
+			if l.custom || !slices.Equal(l.packages, []string{appPackage}) || patternText(l.run) != upgradeRun || patternText(l.skip) != swapPattern {
+				t.Errorf("%s must exclude only %s from the original upgrade selector", l, swapTest)
+			}
+		case olderSwaps:
+			if l.custom || !slices.Equal(l.packages, []string{appPackage}) || patternText(l.run) != swapPattern || l.skip.set() {
+				t.Errorf("%s must select exactly %s and all its subtests in %s", l, swapTest, appPackage)
+			}
+		}
+		if slices.Contains(l.packages, appPackage) || slices.Contains(l.packages, appPackage+"/...") {
+			appLines = append(appLines, l)
+		}
+	}
+	names, err := listTests("windows", "github.com/braedonsaunders/ether/internal/app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(names, swapTest) {
+		t.Fatalf("%s is missing from the Windows app tests", swapTest)
+	}
+	wasUpgrade := regexp.MustCompile(upgradeRun)
+	for _, name := range names {
+		if !wasUpgrade.MatchString(name) {
+			continue
+		}
+		wantShard := upgrade
+		if name == swapTest {
+			wantShard = olderSwaps
+		}
+		var selected []string
+		for _, l := range appLines {
+			if l.some(name) || l.partial(name) {
+				t.Errorf("%s must run with all its subtests, found a partial selection in %s", name, l)
+			}
+			if l.whole(name) || l.some(name) {
+				selected = append(selected, l.shard)
+			}
+		}
+		if !slices.Equal(selected, []string{wantShard}) {
+			t.Errorf("%s must run exactly once in %s, found %v", name, wantShard, selected)
+		}
+	}
+}
+
 func TestLinuxAppGIShards(t *testing.T) {
 	const (
 		appPackage   = "./internal/app"

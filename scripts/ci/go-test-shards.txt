@@ -181,7 +181,10 @@ windows  app-g-p                            25m      ./internal/app/...         
 windows  app-q-z                            25m      ./internal/app/...             -           ^Test[A-P]|^TestUpgrade
 windows  transcode-playback                 25m      ./internal/transcode/...,./internal/playback/...  -  -
 windows  app-migrations                     25m      ./internal/app                 ^TestPrismUpgradeCandidateMigrationFailures$  -
-windows  app-upgrade                        25m      ./internal/app                 ^Test(Upgrade|Online)  -
+# Run 50724862272 hit the shared 25m cap with all four older-release swap
+# cases still running. Give the full swap test its own runner.
+windows  app-upgrade                        25m      ./internal/app                 ^Test(Upgrade|Online)  ^TestOnlineUpgradeFromOlderReleasesBySwapsMatchesOffline$
+windows  app-upgrade-older-swaps            25m      ./internal/app                 ^TestOnlineUpgradeFromOlderReleasesBySwapsMatchesOffline$  -
 
 # macOS, without the race detector. The whole module on one runner hit
 # go test's 25m cap in internal/app in runs 50543042071 and 50558006478:

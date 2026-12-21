@@ -190,6 +190,10 @@ jobs:
           - os: ubuntu-latest
             shard: app-upgrade
           - os: ubuntu-latest
+            shard: app-upgrade-parity
+          - os: ubuntu-latest
+            shard: app-upgrade-seed-batch
+          - os: ubuntu-latest
             shard: app-upgrade-swaps
           - os: ubuntu-latest
             shard: app-upgrade-older-swaps-v0248
@@ -205,6 +209,8 @@ jobs:
             shard: app-upgrade-constant
           - os: ubuntu-latest
             shard: app-upgrade-pre-listen
+          - os: ubuntu-latest
+            shard: app-upgrade-pre-listen-v040
           - os: ubuntu-latest
             shard: app-upgrade-older-v0248
           - os: ubuntu-latest

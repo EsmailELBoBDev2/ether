@@ -65,13 +65,76 @@ func TestLinuxUpgradeSwapShards(t *testing.T) {
 	}
 }
 
+func TestLinuxUpgradeCumulativeShards(t *testing.T) {
+	const (
+		appPackage = "./internal/app"
+		upgrade    = "app-upgrade"
+		upgradeRun = `^Test(Upgrade|Online)`
+	)
+	lines, err := readTable(filepath.Join("..", "..", "..", tablePath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	moved := map[string]string{
+		"TestOnlineUpgradeMatchesOfflineUpgrade":           "app-upgrade-parity",
+		"TestUpgradeBeta7SeedBatchMatchesSingleRowInserts": "app-upgrade-seed-batch",
+	}
+	// Retain the exclusions for tests that already had dedicated runners.
+	wantSkip := []string{
+		"^TestUpgradeWorkBeforeListeningIsConstant$",
+		"^TestOnlineUpgradeFromOlderReleasesMatchesOffline$",
+		"^TestOnlineBackfillChunksAreBounded$",
+		"^TestOnlineUpgradeBySwapsMatchesOfflineUpgrade$",
+		"^TestOnlineUpgradeFromOlderReleasesBySwapsMatchesOffline$",
+		"^TestUpgradeFromReleaseWorkBeforeListeningIsConstant$",
+	}
+	for name := range moved {
+		wantSkip = append(wantSkip, "^"+name+"$")
+	}
+	slices.Sort(wantSkip)
+
+	var upgradeRows int
+	selected := map[string][]string{}
+	for _, l := range lines {
+		if l.os != "linux" {
+			continue
+		}
+		if l.shard == upgrade {
+			upgradeRows++
+			gotSkip := strings.Split(patternText(l.skip), "|")
+			slices.Sort(gotSkip)
+			if l.custom || !slices.Equal(l.packages, []string{appPackage}) || patternText(l.run) != upgradeRun || !slices.Equal(gotSkip, wantSkip) {
+				t.Errorf("%s must run %s with -run %q and exclude only %v", l, appPackage, upgradeRun, wantSkip)
+			}
+		}
+		for name, shard := range moved {
+			if l.shard == shard && (l.custom || !slices.Equal(l.packages, []string{appPackage}) || patternText(l.run) != "^"+name+"$" || l.skip.set()) {
+				t.Errorf("%s must select exactly %s and all its subtests in %s", l, name, appPackage)
+			}
+			if (slices.Contains(l.packages, appPackage) || slices.Contains(l.packages, appPackage+"/...")) && (l.whole(name) || l.some(name)) {
+				selected[name] = append(selected[name], l.shard)
+			}
+		}
+	}
+	if upgradeRows != 1 {
+		t.Errorf("%s must have one Linux row, found %d", upgrade, upgradeRows)
+	}
+	for name, shard := range moved {
+		if !slices.Equal(selected[name], []string{shard}) {
+			t.Errorf("%s must run exactly once in %s, found %v", name, shard, selected[name])
+		}
+	}
+}
+
 func TestLinuxUpgradePreListenShard(t *testing.T) {
 	const (
 		appPackage      = "./internal/app"
 		upgrade         = "app-upgrade"
 		preListen       = "app-upgrade-pre-listen"
+		preListenV040   = "app-upgrade-pre-listen-v040"
 		releaseTest     = "TestUpgradeFromReleaseWorkBeforeListeningIsConstant"
 		releaseSelector = "^" + releaseTest + "$"
+		v040Selector    = releaseSelector + `/^v0\.4\.0$`
 		constantTest    = "TestUpgradeWorkBeforeListeningIsConstant"
 	)
 	lines, err := readTable(filepath.Join("..", "..", "..", tablePath))
@@ -93,15 +156,19 @@ func TestLinuxUpgradePreListenShard(t *testing.T) {
 				}
 			}
 		case preListen:
-			if l.custom || !slices.Equal(l.packages, []string{appPackage}) || patternText(l.run) != releaseSelector || l.skip.set() {
-				t.Errorf("%s must select exactly %s and all its subtests in %s", l, releaseTest, appPackage)
+			if l.custom || !slices.Equal(l.packages, []string{appPackage}) || patternText(l.run) != releaseSelector || patternText(l.skip) != v040Selector {
+				t.Errorf("%s must select %s with only v0.4.0 excluded in %s", l, releaseTest, appPackage)
+			}
+		case preListenV040:
+			if l.custom || !slices.Equal(l.packages, []string{appPackage}) || patternText(l.run) != v040Selector || l.skip.set() {
+				t.Errorf("%s must select exactly %s/v0.4.0 and all its subtests in %s", l, releaseTest, appPackage)
 			}
 		}
 		if !slices.Contains(l.packages, appPackage) && !slices.Contains(l.packages, appPackage+"/...") {
 			continue
 		}
 		for _, name := range []string{releaseTest, constantTest} {
-			if l.some(name) || l.partial(name) {
+			if name == constantTest && (l.some(name) || l.partial(name)) {
 				t.Errorf("%s partially selects %s", l, name)
 			}
 			if l.whole(name) || l.some(name) {
@@ -112,8 +179,9 @@ func TestLinuxUpgradePreListenShard(t *testing.T) {
 	if exclusions != 1 {
 		t.Errorf("%s must exclude %s exactly once, found %d exclusions", upgrade, releaseTest, exclusions)
 	}
-	if !slices.Equal(selected[releaseTest], []string{preListen}) {
-		t.Errorf("%s must run exactly once in %s, found %v", releaseTest, preListen, selected[releaseTest])
+	slices.Sort(selected[releaseTest])
+	if !slices.Equal(selected[releaseTest], []string{preListen, preListenV040}) {
+		t.Errorf("%s must be partitioned between %s and %s, found %v", releaseTest, preListen, preListenV040, selected[releaseTest])
 	}
 	if !slices.Equal(selected[constantTest], []string{"app-upgrade-constant"}) {
 		t.Errorf("%s must run exactly once in app-upgrade-constant, found %v", constantTest, selected[constantTest])

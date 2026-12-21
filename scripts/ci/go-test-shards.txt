@@ -54,7 +54,11 @@ linux    app-2-mi-mz                        20m      ./internal/app             
 # 50543042071); it runs on a runner of its own.
 # Run 50713188381 hit the 20m package cap while swap parity was still
 # active at 7m4s. The swap parity tests run apart from the other guards.
-linux    app-upgrade                        20m      ./internal/app                 ^Test(Upgrade|Online)  ^TestUpgradeWorkBeforeListeningIsConstant$|^TestOnlineUpgradeFromOlderReleasesMatchesOffline$|^TestOnlineBackfillChunksAreBounded$|^TestOnlineUpgradeBySwapsMatchesOfflineUpgrade$|^TestOnlineUpgradeFromOlderReleasesBySwapsMatchesOffline$|^TestUpgradeFromReleaseWorkBeforeListeningIsConstant$
+# Run 50740934435 spent nearly 18m before starting seed-batch equivalence,
+# after running online/offline parity. Give each of those tests its own runner.
+linux    app-upgrade                        20m      ./internal/app                 ^Test(Upgrade|Online)  ^TestUpgradeWorkBeforeListeningIsConstant$|^TestOnlineUpgradeFromOlderReleasesMatchesOffline$|^TestOnlineBackfillChunksAreBounded$|^TestOnlineUpgradeBySwapsMatchesOfflineUpgrade$|^TestOnlineUpgradeFromOlderReleasesBySwapsMatchesOffline$|^TestUpgradeFromReleaseWorkBeforeListeningIsConstant$|^TestOnlineUpgradeMatchesOfflineUpgrade$|^TestUpgradeBeta7SeedBatchMatchesSingleRowInserts$
+linux    app-upgrade-parity                 20m      ./internal/app                 ^TestOnlineUpgradeMatchesOfflineUpgrade$  -
+linux    app-upgrade-seed-batch             20m      ./internal/app                 ^TestUpgradeBeta7SeedBatchMatchesSingleRowInserts$  -
 linux    app-upgrade-swaps                  20m      ./internal/app                 ^TestOnlineUpgradeBySwapsMatchesOfflineUpgrade$  -
 # In run 50724862272 all four older swap upgrades hit the 20m cap while
 # still doing SQLite swap work. Give each a runner. The last row takes
@@ -67,9 +71,11 @@ linux    app-upgrade-backfill               20m      ./internal/app             
 # One test that seeds and upgrades a library at 1x and 10x: 760-1010 s
 # under -race, and 20m in run 50524023763. It cannot be split further.
 linux    app-upgrade-constant               30m      ./internal/app                 ^TestUpgradeWorkBeforeListeningIsConstant$  -
-# Run 50724862272 hit the shared 20m cap with both release cases still
-# migrating at 7m12s. Give the whole release test its own 20m cap.
-linux    app-upgrade-pre-listen             20m      ./internal/app                 ^TestUpgradeFromReleaseWorkBeforeListeningIsConstant$  -
+# In run 50740934435 both releases shared one race runner and v0.4.0 hit
+# the 20m cap. Give v0.4.0 its own runner; keep v0.4.1 and future origins
+# in the catch-all. Each release still compares both library sizes.
+linux    app-upgrade-pre-listen-v040        20m      ./internal/app                 ^TestUpgradeFromReleaseWorkBeforeListeningIsConstant$/^v0\.4\.0$  -
+linux    app-upgrade-pre-listen             20m      ./internal/app                 ^TestUpgradeFromReleaseWorkBeforeListeningIsConstant$  ^TestUpgradeFromReleaseWorkBeforeListeningIsConstant$/^v0\.4\.0$
 # Each older release is upgraded online and offline; v0.2.48 alone was
 # still running after 8m51s in run 50531520518. One runner per release; the
 # last line runs v0.3.5 and any release added later.

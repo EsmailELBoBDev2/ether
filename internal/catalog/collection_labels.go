@@ -38,11 +38,11 @@ func (c *Catalog) postgresLabelledMovieRankPage(f core.Filter, cfg config.Catalo
 		rankGuard = ""
 	}
 	query := `WITH ` + ctes + `, page AS (
-		SELECT candidate.key AS page_key, r.rk AS page_rk
+		SELECT candidate.key AS page_key, r.page_rank AS page_rk
 		FROM (SELECT t.key FROM catalog_titles t` + joins + ` WHERE ` + where + ` OFFSET 0) candidate
-		CROSS JOIN LATERAL (SELECT rk FROM catalog_rank
+		CROSS JOIN LATERAL (SELECT CAST(rk AS DOUBLE PRECISION) AS page_rank FROM catalog_rank
 			WHERE key=candidate.key AND type='movie' AND adult=0` + rankGuard + ` OFFSET 0) r
-		ORDER BY r.rk ASC, candidate.key ASC LIMIT ? OFFSET ?
+		ORDER BY r.page_rank ASC, candidate.key ASC LIMIT ? OFFSET ?
 	)
 	SELECT ` + prefixedCols("t") + ` FROM page p JOIN catalog_titles t ON t.key=p.page_key
 	ORDER BY p.page_rk ASC, p.page_key ASC`

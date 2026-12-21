@@ -605,8 +605,9 @@ func (c *Catalog) hydrateFactBatch(ctx context.Context, items []core.Title, idx 
 	if pg {
 		ph, args = c.hydrationKeys(keys)
 	} else {
-		ph, args = c.jsonHydrationKeys(keys)
+		_, args = c.jsonHydrationKeys(keys)
 	}
+	const sqliteKeys = "requested AS r"
 	// The first part names the columns the outer select reads.
 	var parts []string
 	part := func(key, tag, a, b, c, d, e, f, g, extra, from string, theatrical ...string) {
@@ -639,9 +640,24 @@ func (c *Catalog) hydrateFactBatch(ctx context.Context, items []core.Title, idx 
 		return col + " = ANY(ARRAY(SELECT CAST(value AS BIGINT) FROM json_array_elements_text(CAST(? AS JSON))))"
 	}
 
-	if set&factEpisodeAirLoaded == 0 {
-		joins := ` LEFT JOIN catalog_episode_provider_air p ON p.key=t.key LEFT JOIN catalog_episode_release e ON e.key=t.key`
-		stamp := "CAST(" + episodeAirStampSQL + " AS TEXT)"
+	const airJoins = ` LEFT JOIN catalog_episode_provider_air p ON p.key=t.key LEFT JOIN catalog_episode_release e ON e.key=t.key`
+	const airStamp = "CAST(" + episodeAirStampSQL + " AS TEXT)"
+	const sqliteTitles = sqliteKeys + ` CROSS JOIN catalog_titles t NOT INDEXED ON t.key=r.key`
+	episodeAir := set&factEpisodeAirLoaded == 0
+	added := set&factAirAdded != 0
+	if !pg && episodeAir && added {
+		// A full hydration needs both projections, on disjoint title
+		// types. Reuse the title lookup and evaluate only its projection.
+		now, _ := c.snapshotTimeAndGeneration(ctx)
+		keyedParts[len(parts)] = airAddedArgs(now)
+		addedStamp := "COALESCE(CAST((" + c.airAddedProjection() + ") AS TEXT),'')"
+		tag := "CASE WHEN t.type='episode' THEN 'episode_air' ELSE 'air_added' END"
+		stamp := "CASE WHEN t.type='episode' THEN " + airStamp + " ELSE " + addedStamp + " END"
+		part("t.key", tag, stamp, "''", "''", "''", "''", "''", "''", "''",
+			sqliteTitles+airJoins+` WHERE t.type IN ('episode','show','season')`)
+		episodeAir, added = false, false
+	}
+	if episodeAir {
 		if pg {
 			var episodes []core.RatingKey
 			for _, arg := range keys {
@@ -651,43 +667,47 @@ func (c *Catalog) hydrateFactBatch(ctx context.Context, items []core.Title, idx 
 				}
 			}
 			if len(episodes) > 0 {
-				part("t.key", "'episode_air'", stamp, "''", "''", "''", "''", "''", "''", "''",
-					`catalog_titles t`+joins+` WHERE t.type='episode' AND `+keyedWhere("t.key", episodes))
+				part("t.key", "'episode_air'", airStamp, "''", "''", "''", "''", "''", "''", "''",
+					`catalog_titles t`+airJoins+` WHERE t.type='episode' AND `+keyedWhere("t.key", episodes))
 			}
 		} else {
 			// Force rowid probes for the page keys. SQLite can otherwise
 			// prefer a type index and walk every episode in the catalogue.
-			part("t.key", "'episode_air'", stamp, "''", "''", "''", "''", "''", "''", "''",
-				`catalog_titles t NOT INDEXED`+joins+` WHERE t.type='episode' AND t.key IN (`+ph+`)`)
+			part("t.key", "'episode_air'", airStamp, "''", "''", "''", "''", "''", "''", "''",
+				sqliteTitles+airJoins+` WHERE t.type='episode'`)
 		}
 	}
-	if set&factAirAdded != 0 {
+	if added {
 		now, _ := c.snapshotTimeAndGeneration(ctx)
 		stamp := "COALESCE(CAST((" + c.airAddedProjection() + ") AS TEXT),'')"
-		from := `catalog_titles t NOT INDEXED WHERE t.key IN (` + ph + `)`
-		bind := args
+		from := sqliteTitles + ` WHERE t.type IN ('show','season')`
+		bind := airAddedArgs(now)
 		if pg {
 			from = pgKeySource + ` CROSS JOIN LATERAL (
 				SELECT key, type, show_key, season, release_known, released_ts
 				FROM catalog_titles WHERE key=keys.key OFFSET 0
 			) t WHERE t.type IN ('show','season')`
-			bind = []any{batchJSON}
-		} else {
-			from += ` AND t.type IN ('show','season')`
+			bind = append(bind, batchJSON)
 		}
-		keyedParts[len(parts)] = append(airAddedArgs(now), bind...)
+		keyedParts[len(parts)] = bind
 		part("t.key", "'air_added'", stamp, "''", "''", "''", "''", "''", "''", "''", from)
 	}
 	if set&factTrailers != 0 {
-		from := `catalog_remote_trailers WHERE key IN (` + ph + `)`
+		from := sqliteKeys + ` CROSS JOIN catalog_remote_trailers ON catalog_remote_trailers.key=r.key`
 		if pg {
 			from = `catalog_remote_trailers WHERE ` + keyedWhere("key", batchKeys)
 		}
-		part("key", "'trailer'", "name", "url", "''", "''", "''", "''", "''", "''", from)
+		part("catalog_remote_trailers.key", "'trailer'", "name", "url", "''", "''", "''", "''", "''", "''", from)
 	}
 	array, tuple := "json_group_array", "json_array"
-	if store.DialectOf(c.db) == store.Postgres {
+	if pg {
 		array, tuple = "json_agg", "json_build_array"
+	}
+	// Pack one indexed key range at a time. A batch-wide GROUP BY can sort
+	// or scan the fact table; the existence probe skips empty aggregates.
+	sqliteGroup := func(tag, packed, from, exists string) {
+		part("r.key", tag, "(SELECT "+packed+" FROM "+from+")", "''", "''", "''", "''", "''", "''", "''",
+			sqliteKeys+" WHERE EXISTS (SELECT 1 FROM "+exists+")")
 	}
 	group := func(tag, col, table string) {
 		packed := "CAST(" + array + "(" + col + ") AS TEXT)"
@@ -700,7 +720,8 @@ func (c *Catalog) hydrateFactBatch(ctx context.Context, items []core.Title, idx 
 			part("keys.key", tag, "fact.value", "''", "''", "''", "''", "''", "''", "''", from)
 			return
 		}
-		part("key", tag, packed, "''", "''", "''", "''", "''", "''", "''", table+" WHERE key IN ("+ph+") GROUP BY key")
+		from := table + " WHERE key=r.key"
+		sqliteGroup(tag, packed, from, from)
 	}
 	if set&factSet(core.FactGenres) != 0 {
 		group("'genres'", "genre", "catalog_genres")
@@ -715,7 +736,7 @@ func (c *Catalog) hydrateFactBatch(ctx context.Context, items []core.Title, idx 
 		// Older rows may have an aggregate home date without a breakdown by release type.
 		homeVideo := `COALESCE((SELECT MIN(released_ts) FROM catalog_home_release_dates WHERE key=h.key AND kind IN (4,5)),
  CASE WHEN h.theatrical=-1 AND NOT EXISTS (SELECT 1 FROM catalog_home_release_dates WHERE key=h.key) THEN h.earliest_ts ELSE 0 END)`
-		from := `catalog_home_release h JOIN catalog_titles t ON t.key=h.key WHERE h.key IN (` + ph + `)`
+		from := sqliteKeys + ` CROSS JOIN catalog_home_release h ON h.key=r.key CROSS JOIN catalog_titles t ON t.key=h.key`
 		if pg {
 			// Drive both primary-key lookups from the request keys. A plain
 			// IN filter lets PostgreSQL scan the release table for a batch.
@@ -740,26 +761,24 @@ func (c *Catalog) hydrateFactBatch(ctx context.Context, items []core.Title, idx 
 	}
 	creditColumns := "key, person_tmdb, name, role, kind, ord, thumb, provider_id"
 	creditFilter := ""
-	creditFrom := `catalog_credits c LEFT JOIN catalog_people p ON p.person_tmdb=c.person_tmdb WHERE c.key IN (` + ph + `)`
 	if set&factListCredits != 0 && set&factCredits == 0 {
 		// A list item names no other crew (plex convert: Director, Writer, Role).
 		creditFilter = `(c.kind IN ('director','writer') OR (c.kind='cast' AND c.ord<` + strconv.Itoa(listCast) + `))`
-		creditFrom += " AND " + creditFilter
 	}
 	if set&(factCredits|factListCredits|factRankCredits) != 0 {
-		if set&(factCredits|factListCredits) == 0 {
+		rank := set&(factCredits|factListCredits) == 0
+		if rank {
 			// Keep every credit tied at the cut. The same credit ordering
 			// below is used for full titles and ranking candidates.
 			creditColumns += ", RANK() OVER (PARTITION BY key, kind ORDER BY ord) AS rk"
 			creditFilter = `c.kind='director' OR (c.kind='writer' AND c.rk<=` + strconv.Itoa(core.RankWriters) + `) OR (c.kind='crew' AND c.rk<=` + strconv.Itoa(core.RankCrew) + `) OR (c.kind NOT IN ('director','writer','crew') AND c.rk<=` + strconv.Itoa(core.RankCast) + `)`
-			creditFrom = "(SELECT " + creditColumns + " FROM catalog_credits WHERE key IN (" + ph +
-				")) c LEFT JOIN catalog_people p ON p.person_tmdb=c.person_tmdb WHERE " + creditFilter
 		}
+		fields := tuple + "(c.kind,c.name,c.role,c.thumb,CAST(c.person_tmdb AS TEXT),COALESCE(p.imdb,''),CAST(c.ord AS TEXT),c.provider_id)"
 		if pg {
 			// Probe credits by title and people by ID, keeping both lookups
 			// correlated so planning stays bounded by the requested keys.
 			keyedParts[len(parts)] = []any{batchJSON}
-			creditFrom = pgKeySource + " CROSS JOIN LATERAL (SELECT " + creditColumns + `
+			creditFrom := pgKeySource + " CROSS JOIN LATERAL (SELECT " + creditColumns + `
 				FROM catalog_credits WHERE key=keys.key OFFSET 0) c
 				LEFT JOIN LATERAL (
 					SELECT imdb FROM catalog_people WHERE person_tmdb=c.person_tmdb OFFSET 0
@@ -767,22 +786,43 @@ func (c *Catalog) hydrateFactBatch(ctx context.Context, items []core.Title, idx 
 			if creditFilter != "" {
 				creditFrom += " WHERE " + creditFilter
 			}
+			packed := "CAST(" + array + "(" + fields + " ORDER BY c.kind,c.ord,c.person_tmdb,c.role,c.name,c.thumb,c.provider_id) AS TEXT)"
+			part("c.key", "'credits'", packed, "''", "''", "''", "''", "''", "''", "''", creditFrom+" GROUP BY c.key")
+		} else {
+			creditFrom := `catalog_credits c LEFT JOIN catalog_people p ON p.person_tmdb=c.person_tmdb WHERE c.key=r.key`
+			exists := `catalog_credits c WHERE c.key=r.key`
+			if rank {
+				// Rank only this title's credits and keep all ties at the cut.
+				creditFrom = "(SELECT " + creditColumns + ` FROM catalog_credits WHERE key=r.key)
+					c LEFT JOIN catalog_people p ON p.person_tmdb=c.person_tmdb WHERE ` + creditFilter
+			} else if creditFilter != "" {
+				creditFrom += " AND " + creditFilter
+				exists += " AND " + creditFilter
+			}
+			// The decoder already orders the credits per title.
+			sqliteGroup("'credits'", array+"("+fields+")", creditFrom, exists)
 		}
-		// A title's credits arrive together with one key and tag. Keep the
-		// tuple values and their existing ordering rules on both databases.
-		packed := "CAST(" + array + "(" + tuple + "(c.kind,c.name,c.role,c.thumb,CAST(c.person_tmdb AS TEXT),COALESCE(p.imdb,''),CAST(c.ord AS TEXT),c.provider_id) ORDER BY c.kind,c.ord,c.person_tmdb,c.role,c.name,c.thumb,c.provider_id) AS TEXT)"
-		part("c.key", "'credits'", packed, "''", "''", "''", "''", "''", "''", "''", creditFrom+" GROUP BY c.key")
 	} else if set&factRowCredits != 0 {
-		part("key", "'credit'", "kind", "name", "''", "''", "CAST(person_tmdb AS TEXT)", "''", "CAST(ord AS TEXT)", "''", `catalog_credits WHERE key IN (`+ph+`) AND (kind='director' OR (kind='cast' AND ord<`+strconv.Itoa(listCast)+`))`)
+		from := sqliteKeys + ` CROSS JOIN catalog_credits ON catalog_credits.key=r.key WHERE `
+		if pg {
+			from = `catalog_credits WHERE key IN (` + ph + `) AND `
+		}
+		from += `(kind='director' OR (kind='cast' AND ord<` + strconv.Itoa(listCast) + `))`
+		part("catalog_credits.key", "'credit'", "kind", "name", "''", "''", "CAST(person_tmdb AS TEXT)", "''", "CAST(ord AS TEXT)", "''", from)
 	}
 	if len(parts) == 0 {
 		return nil
 	}
 	q := "SELECT key, tag, a, b, c, d, e, f, g, extra, cinema FROM (\n" + strings.Join(parts, "\nUNION ALL\n") + "\n) AS facts"
 	bound := make([]any, 0, len(args)*len(parts))
+	if !pg {
+		// All SQLite arms reuse the same distinct request keys and one bind.
+		q = "WITH requested(key) AS MATERIALIZED (SELECT value FROM json_each(?))\n" + q
+		bound = append(bound, args...)
+	}
 	for i := range parts {
 		partArgs, keyed := keyedParts[i]
-		if !keyed {
+		if !keyed && pg {
 			partArgs = args
 		}
 		bound = append(bound, partArgs...)

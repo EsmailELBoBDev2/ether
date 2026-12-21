@@ -19,10 +19,8 @@ import (
 
 const (
 	// pluginShelfReadHangGuard stops a shared read that never ends, such as
-	// one stuck on a database call. It bounds no request: a Home screen
-	// never waits for an unpublished read, and a request that waits has its
-	// own deadline and cancels the read when it is the last to leave. A
-	// read that reaches it is a fault and is logged as one.
+	// one stuck on a database call. Requests use their own deadlines. A read
+	// that reaches the hang guard is a fault and is logged as one.
 	pluginShelfReadHangGuard         = 2 * time.Minute
 	pluginShelfLastGoodTTL           = time.Minute
 	pluginShelfLastGoodMaxEntries    = 16
@@ -80,6 +78,8 @@ type pluginShelfRead struct {
 	partial  bool
 	retained []frontend.Row
 }
+
+type pluginRecommendedKey struct{}
 
 // Share only source rows. Each response still applies its own page size,
 // visibility and metadata rendering.
@@ -174,10 +174,12 @@ func (s *Server) readPluginShelfRows(ctx context.Context, pr *Request, sec Secti
 		return frontend.PluginShelfRows{}, false, err
 	}
 	defer s.releasePluginShelfRead(readKey, read)
-	// A Home screen a client waits for never waits on rows nobody has
-	// published yet. It serves its other rows now; the read runs on and
-	// rebuilds the screen when it lands. Without a source revision the
-	// read's result is never shared, so the screen would never get the rows.
+	deferForHome := func() (frontend.PluginShelfRows, bool, error) {
+		s.finishPluginShelfReadDetached(readKey, read, true)
+		frontend.ReportHomeWorkPending(ctx)
+		return frontend.PluginShelfRows{}, false, nil
+	}
+	var cutoff <-chan time.Time
 	if known && clientHomeBuild(ctx) {
 		select {
 		case <-read.done:
@@ -189,9 +191,17 @@ func (s *Server) readPluginShelfRows(ctx context.Context, pr *Request, sec Secti
 				s.finishPluginShelfReadDetached(readKey, read, false)
 				return useSnapshot(), false, nil
 			}
-			s.finishPluginShelfReadDetached(readKey, read, true)
-			frontend.ReportHomeWorkPending(ctx)
-			return frontend.PluginShelfRows{}, false, nil
+			// A plugin library's Recommended tab depends on this read for its
+			// shelves. Let it finish within the response budget. Home can
+			// serve its other rows while the read runs.
+			if recommended, _ := ctx.Value(pluginRecommendedKey{}).(bool); recommended {
+				var stop func()
+				cutoff, stop = frontend.HomeResponseCutoff(ctx)
+				defer stop()
+			}
+			if cutoff == nil {
+				return deferForHome()
+			}
 		}
 	}
 	// A request for a shelf the published rows still hold is answered from
@@ -209,6 +219,8 @@ func (s *Server) readPluginShelfRows(ctx context.Context, pr *Request, sec Secti
 	select {
 	case <-ctx.Done():
 		return frontend.PluginShelfRows{}, false, ctx.Err()
+	case <-cutoff:
+		return deferForHome()
 	case <-read.done:
 		if err := ctx.Err(); err != nil {
 			return frontend.PluginShelfRows{}, false, err

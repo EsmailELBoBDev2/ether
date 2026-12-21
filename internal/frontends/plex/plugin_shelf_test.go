@@ -173,6 +173,83 @@ func (e *revisionedPluginShelfExperience) HomeRevision(context.Context, *fronten
 	return frontend.HomeRevision{Viewer: e.revision}, true, nil
 }
 
+func TestPluginRecommendedWaitsForColdShelvesWithinResponseBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const rowID = "plugin:9:added"
+		release := make(chan struct{})
+		items := kindClipItems()
+		restricted := &frontend.User{ID: ownerUser.ID + 1, MaxContentRating: "PG", AllowedLibraries: []frontend.LibraryID{9}}
+		slowViewer := *restricted
+		slowViewer.ID++
+		base := testServerDeps{Catalog: &fakeCatalog{}}
+		base.Experience = &revisionedPluginShelfExperience{pluginShelfTestExperience: &pluginShelfTestExperience{
+			kindVideoHubExperience: &kindVideoHubExperience{Experience: base.experienceService()},
+			read: func(ctx context.Context, viewer *frontend.Viewer, _ frontend.Device, view, _ string) ([]frontend.Row, error) {
+				if view != "9" || (viewer.ID != ownerUser.ID && viewer.ID != restricted.ID && viewer.ID != slowViewer.ID) {
+					return nil, frontend.ErrForbidden
+				}
+				select {
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				case <-release:
+				}
+				visible := items
+				if !viewer.IsOwner {
+					visible = items[:1]
+				}
+				return []frontend.Row{{ID: rowID, Title: "Recently Added", Items: visible}}, nil
+			},
+		}}
+		srv := newTestServer(base)
+		defer srv.Close()
+		start := func(viewer *frontend.User, budget time.Duration) <-chan *httptest.ResponseRecorder {
+			done := make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				ctx, cancel := context.WithTimeout(t.Context(), budget)
+				defer cancel()
+				route := chi.NewRouteContext()
+				route.URLParams.Add("section", "9")
+				ctx = context.WithValue(ctx, chi.RouteCtxKey, route)
+				ctx = withRequest(ctx, &Request{User: viewer, Format: model.JSON, Platform: "tvOS", Product: "Plex for Apple TV"})
+				rr := httptest.NewRecorder()
+				srv.handleSectionHubs(rr, httptest.NewRequestWithContext(ctx, http.MethodGet, "/hubs/sections/9?count=12", nil))
+				done <- rr
+			}()
+			return done
+		}
+		denied := &frontend.User{ID: slowViewer.ID + 1, AllowedLibraries: []frontend.LibraryID{1}}
+		if rr := <-start(denied, time.Second); rr.Code != http.StatusNotFound {
+			t.Fatalf("viewer without a section grant: status=%d body=%s", rr.Code, rr.Body.String())
+		}
+		ownerFirst := start(&ownerUser, 2*time.Second)
+		restrictedFirst := start(restricted, 2*time.Second)
+		slowFirst := start(&slowViewer, time.Second)
+		synctest.Wait()
+		select {
+		case rr := <-slowFirst:
+			t.Fatalf("Recommended returned before the cold read or cutoff: status=%d body=%s", rr.Code, rr.Body.String())
+		default:
+		}
+		time.Sleep(time.Second - 50*time.Millisecond)
+		if rr := <-slowFirst; rr.Code != http.StatusOK || rr.Header().Get("X-Ether-Home-Partial") != "1" || rr.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("Recommended at cutoff: status=%d headers=%v body=%s", rr.Code, rr.Header(), rr.Body.String())
+		}
+		close(release)
+		assertComplete := func(rr *httptest.ResponseRecorder, wantPrivate bool) {
+			t.Helper()
+			body := rr.Body.String()
+			if rr.Code != http.StatusOK || rr.Header().Get("X-Ether-Home-Partial") != "" ||
+				!strings.Contains(body, rowID) || !strings.Contains(body, items[0].Title) || strings.Contains(body, items[1].Title) != wantPrivate {
+				t.Fatalf("complete Recommended: status=%d headers=%v body=%s", rr.Code, rr.Header(), body)
+			}
+		}
+		assertComplete(<-ownerFirst, true)
+		assertComplete(<-restrictedFirst, false)
+		synctest.Wait()
+		assertComplete(<-start(&slowViewer, time.Second), false)
+	})
+}
+
 func TestIncompletePluginShelfServesRowsWithoutPublishingCaches(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const rowID = "plugin:9:shelf:featured"

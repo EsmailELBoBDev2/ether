@@ -190,6 +190,9 @@ func (s *Server) sectionHubs(w http.ResponseWriter, r *http.Request, promotedOnl
 		scope.Media = ""
 	}
 	r = r.WithContext(frontend.WithSectionHubScope(frontend.WithPublishedAvailability(s.exp().NoProviderWait(r.Context())), scope))
+	if !manage && isPluginKindSection(sec) {
+		r = r.WithContext(context.WithValue(r.Context(), pluginRecommendedKey{}, true))
+	}
 	route := "hubs/sections/" + strconv.Itoa(sec.ID)
 	if promotedOnly {
 		route += "/promoted"

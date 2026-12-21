@@ -5,7 +5,6 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/paging"
@@ -26,7 +25,7 @@ func (i *instance) history(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
-	src, ok := i.host.Experience.(interface{ StateSource() core.State })
+	src, ok := i.host.Experience.(interface{ StateSource() frontend.State })
 	if !ok {
 		http.Error(w, "Unavailable", http.StatusServiceUnavailable)
 		return

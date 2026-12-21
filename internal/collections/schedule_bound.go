@@ -15,7 +15,7 @@ const postgresScheduleBound = `collection_refresh_bound(spec_json,last_built_at,
 var sqliteScheduleBound = earliestStoredRefresh(`CASE WHEN json_valid(spec_json) THEN json_extract(spec_json,'$.refresh') END`)
 
 func init() {
-	store.RegisterAfter(scheduleBoundComponent, "collections")
+	store.RegisterAfterVersion(scheduleBoundComponent, 1, "collections", 35)
 	const indexes = `CREATE INDEX collections_specs_build_time ON collections_specs(last_built_at);
 CREATE INDEX collections_specs_refresh_bound ON collections_specs((%s));`
 	store.RegisterDialect(scheduleBoundComponent, 1, store.SQLite, fmt.Sprintf(indexes, sqliteScheduleBound))

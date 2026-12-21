@@ -49,10 +49,11 @@ func CheckUpgrade(ctx context.Context, db *sql.DB, path string, busy func() bool
 		return Integrity{}, err
 	}
 	// A rollback-journal reader cannot pause with a shared lock held.
-	// Release it on demand and retry. Also release a pinned WAL when
-	// interactive writes would otherwise grow it without bound.
+	// Release it on demand and retry. Also release the snapshot when
+	// the WAL holds upgrade chunks or grows too far from interactive writes.
 	scan, cancel := context.WithCancel(ctx)
 	defer cancel()
+	gate := gateOfDB(ctx, db)
 	// The WAL that SQLite writes. One that cannot be measured may be
 	// growing without bound behind the scan's snapshot, so the scan gives
 	// it up as it does for one that grows (measureWAL logs why).
@@ -81,7 +82,7 @@ func CheckUpgrade(ctx context.Context, db *sql.DB, path string, busy func() bool
 			case <-scan.Done():
 				return
 			case <-tick.C:
-				if !canPause && busy() {
+				if (gate != nil && gate.walHolding.Load()) || (!canPause && busy()) {
 					cancel()
 					return
 				}

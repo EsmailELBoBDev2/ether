@@ -85,11 +85,12 @@ func (a *App) runUpgradeWork(ctx context.Context) {
 			return
 		case <-ticker.C:
 		}
-		if !scan {
+		if !scan || store.OnlineUpgrade(ctx, a.db).Pending() || a.catalog.ClientSortPending() {
+			idle = 0
 			continue
 		}
-		// The integrity check reads the whole file: it waits for thirty
-		// quiet seconds.
+		// Once the upgrade is complete, wait for thirty quiet seconds before
+		// opening a full-file read snapshot.
 		if a.sqliteReadGate.ClientBusy() || a.activeSessionCount() > 0 {
 			idle = 0
 			continue

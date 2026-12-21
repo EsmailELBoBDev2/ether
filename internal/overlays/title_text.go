@@ -3,6 +3,7 @@ package overlays
 import (
 	"image"
 	"image/color"
+	"image/draw"
 	"math"
 	"strings"
 	"sync"
@@ -150,9 +151,10 @@ func renderTitleText(title string, style TitleTextStyle, bounds image.Rectangle)
 	}
 	width := max(1, bounds.Dx()*3/4)
 	height := float64(bounds.Dy())
-	shadow := int(math.Round(height * style.Shadow))
 	bottom := bounds.Max.Y - int(math.Round(height*style.Bottom))
-	size := max(1, height*style.Size)
+	maxSize := max(1, height*style.Size)
+	size := maxSize
+	addedFitMargin := false
 	for {
 		face, err := opentype.NewFace(parsed, &opentype.FaceOptions{Size: size, DPI: 72})
 		if err != nil {
@@ -163,29 +165,65 @@ func renderTitleText(title string, style TitleTextStyle, bounds image.Rectangle)
 		last, _ := font.BoundString(face, lines[len(lines)-1])
 		first, _ := font.BoundString(face, lines[0])
 		baseline := bottom - last.Max.Y.Ceil()
+		if size < maxSize {
+			// A long title shrinks around the original title area's centre.
+			// Its last line should not stay pinned to the bottom of that area.
+			nominalHeight := maxSize * (.87 + float64(style.MaxLines-1)*style.LineHeight)
+			actualHeight := float64((len(lines)-1)*step + last.Max.Y.Ceil() - first.Min.Y.Floor())
+			baseline -= max(0, int(math.Round((nominalHeight-actualHeight)/2)))
+		}
 		fits := len(lines) <= style.MaxLines && baseline-(len(lines)-1)*step+first.Min.Y.Floor() >= bounds.Min.Y
 		for _, line := range lines {
 			box, _ := font.BoundString(face, line)
 			fits = fits && (box.Max.X-box.Min.X).Ceil() <= width
 		}
-		if fits || size <= 1 {
-			out := image.NewRGBA(bounds)
-			ink := font.Drawer{Dst: out, Face: face}
-			for i, line := range lines {
-				box, _ := font.BoundString(face, line)
-				x := fixed.I(bounds.Min.X+bounds.Dx()/2) - (box.Min.X+box.Max.X)/2
-				y := fixed.I(baseline - (len(lines)-1-i)*step)
-				if shadow > 0 {
-					ink.Src, ink.Dot = image.NewUniform(color.NRGBA{A: 230}), fixed.Point26_6{X: x + fixed.I(shadow), Y: y + fixed.I(shadow)}
-					ink.DrawString(line)
-				}
-				ink.Src, ink.Dot = image.White, fixed.Point26_6{X: x, Y: y}
-				ink.DrawString(line)
-			}
+		if fits && size < maxSize && !addedFitMargin && len(lines) > 1 {
+			addedFitMargin = true
+		} else if fits || size <= 1 {
+			shadow := int(math.Round(height * style.Shadow * size / maxSize))
+			out := paintTitleLines(bounds, face, lines, baseline, step, shadow, style.Font == "anton", size)
 			face.Close()
 			return out, nil
 		}
 		face.Close()
 		size = max(1, size*.94)
 	}
+}
+
+func paintTitleLines(bounds image.Rectangle, face font.Face, lines []string, baseline, step, shadow int, softenAnton bool, size float64) *image.RGBA {
+	mask := image.NewAlpha(bounds)
+	ink := font.Drawer{Dst: mask, Face: face, Src: image.Opaque}
+	var area image.Rectangle
+	for i, line := range lines {
+		box, _ := font.BoundString(face, line)
+		x := fixed.I(bounds.Min.X+bounds.Dx()/2) - (box.Min.X+box.Max.X)/2
+		y := fixed.I(baseline - (len(lines)-1-i)*step)
+		ink.Dot = fixed.Point26_6{X: x, Y: y}
+		ink.DrawString(line)
+		rect := image.Rect((x + box.Min.X).Floor(), (y + box.Min.Y).Floor(), (x+box.Max.X).Ceil()+1, (y+box.Max.Y).Ceil()+1)
+		area = area.Union(rect)
+	}
+	area = area.Intersect(bounds)
+	if softenAnton {
+		// Lighten Anton's heavy strokes by a fraction of a pixel at the
+		// output size. Other faces retain their own weight and outlines.
+		lighter := image.NewAlpha(area)
+		fraction := min(.8, size/110)
+		for y := area.Min.Y; y < area.Max.Y; y++ {
+			for x := area.Min.X; x < area.Max.X; x++ {
+				a := mask.AlphaAt(x, y).A
+				near := min(a, mask.AlphaAt(x-1, y).A, mask.AlphaAt(x+1, y).A,
+					mask.AlphaAt(x, y-1).A, mask.AlphaAt(x, y+1).A)
+				lighter.SetAlpha(x, y, color.Alpha{A: a - uint8(math.Round(fraction*float64(a-near)))})
+			}
+		}
+		mask = lighter
+	}
+	out := image.NewRGBA(bounds)
+	if shadow > 0 {
+		draw.DrawMask(out, area.Add(image.Pt(shadow, shadow)), image.NewUniform(color.NRGBA{A: 230}),
+			image.Point{}, mask, area.Min, draw.Over)
+	}
+	draw.DrawMask(out, area, image.White, image.Point{}, mask, area.Min, draw.Over)
+	return out
 }

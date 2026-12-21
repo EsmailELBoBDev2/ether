@@ -86,6 +86,9 @@ func TestStudioTitleTextLaysOutShortLongAndJapaneseTitles(t *testing.T) {
 			if title == "Tears of Steel" && (ink.Dy() < 158 || ink.Dy() > 174 || ink.Dx() < 291 || ink.Dx() > 312) {
 				t.Fatalf("expected the measured two-line title treatment, got %v", ink)
 			}
+			if title[0] == 'A' && (ink.Min.Y+ink.Max.Y < 894 || ink.Min.Y+ink.Max.Y > 922) {
+				t.Fatalf("long title did not stay centred in the title area: %v", ink)
+			}
 		})
 	}
 }

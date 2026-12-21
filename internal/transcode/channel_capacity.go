@@ -117,11 +117,7 @@ func (g *ChannelGrant) Replace(work ChannelWork) error {
 	}
 	cores := work.cores(hardware)
 	if work.Kind == ChannelWorkOptional {
-		held := g.cores
-		if g.yielding {
-			held = 0
-		}
-		if !l.optionalFitsLocked(work, cores-held, hardware) {
+		if !l.optionalFitsLocked(work, cores-g.cores, hardware) {
 			return ErrNoChannelCapacity
 		}
 	}
@@ -225,7 +221,12 @@ func (m *Manager) acquireChannelSlot(ctx context.Context, r EncoderRequest) (con
 		return ctx, slot, release, err
 	}
 	m.mu.Lock()
+	// A slot that playback took still owes what was acquired with it.
+	previous := g.slotDone
 	g.slot, g.slotDone = slot, release
 	m.mu.Unlock()
+	if previous != nil {
+		previous()
+	}
 	return ctx, slot, func() {}, nil
 }

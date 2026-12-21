@@ -77,7 +77,7 @@ func TestOptionalChannelWorkIsReservedAtomically(t *testing.T) {
 	}
 	wg.Wait()
 	l.mu.Lock()
-	over := l.overLocked(0)
+	over := l.overLocked(0, true)
 	l.mu.Unlock()
 	if granted == 0 || granted == 50 || over {
 		t.Fatalf("granted %d of 50, over the limit: %v", granted, over)
@@ -146,11 +146,11 @@ func TestParkedDecoderAndLowerLimit(t *testing.T) {
 	d := l.addDecoder(raw1080)
 	*now = now.Add(time.Minute)
 	l.mu.Lock()
-	parked, _ := l.usageLocked()
+	parked, _ := l.usageLocked(true)
 	l.mu.Unlock()
 	l.decoderTook(d)
 	l.mu.Lock()
-	airing, _ := l.usageLocked()
+	airing, _ := l.usageLocked(true)
 	l.mu.Unlock()
 	if parked != 0 || airing != channelInputCores {
 		t.Fatalf("parked %v, airing %v", parked, airing)
@@ -192,4 +192,60 @@ func TestPlaybackTakesOnlyAnExtraChannelSlot(t *testing.T) {
 		t.Fatalf("%d slots in use after the exchange, want playback's 1", inUse)
 	}
 	release()
+}
+
+func TestYieldedWorkIsChargedUntilItStops(t *testing.T) {
+	m, l, _ := ledgerManager(16)
+	g, err := m.ReserveChannelWork(optional1080)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.mu.Lock()
+	g.yieldLocked()
+	running, _ := l.usageLocked(true)
+	l.mu.Unlock()
+	if running != g.cores {
+		t.Fatalf("a yielding encoder counts %v cores, want %v until it stops", running, g.cores)
+	}
+	g.Release()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if after, _ := l.usageLocked(true); after != 0 {
+		t.Fatalf("%v cores left after release", after)
+	}
+}
+
+// An encoder that lost its slot and takes another must return everything it
+// acquired with the first one.
+func TestRetakenChannelSlotReleasesTheFirst(t *testing.T) {
+	m, _, _ := ledgerManager(16)
+	before := calibrationHolds()
+	g, err := m.ReserveChannelWork(optional1080)
+	if err != nil {
+		t.Fatal(err)
+	}
+	take := func() {
+		t.Helper()
+		if _, _, _, err := m.acquireChannelSlot(context.Background(), EncoderRequest{Grant: g}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	take()
+	g.SetExtra(true)
+	m.mu.Lock()
+	m.yieldChannelSlotLocked()
+	m.mu.Unlock()
+	take()
+	g.Release()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.downloadEncodes != 0 || len(m.slotHolders) != 0 || calibrationHolds() != before {
+		t.Fatalf("left behind: %d slots, %d holders, %d calibration holds", m.downloadEncodes, len(m.slotHolders), calibrationHolds()-before)
+	}
+}
+
+func calibrationHolds() int {
+	vaapiCalibration.mu.Lock()
+	defer vaapiCalibration.mu.Unlock()
+	return vaapiCalibration.active
 }

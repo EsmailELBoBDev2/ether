@@ -67,7 +67,10 @@ func newChannelLedger() *channelLedger {
 		grants: map[*ChannelGrant]struct{}{}, decoders: map[*decoderCharge]struct{}{}, onDemand: map[*onDemandCharge]struct{}{}}
 }
 
-func (l *channelLedger) usageLocked() (channels, others float64) {
+// usageLocked counts running work. A rendition asked to yield still runs until
+// it is released or replaced; only the choice of what else must yield may treat
+// it as gone.
+func (l *channelLedger) usageLocked(yielded bool) (channels, others float64) {
 	now := l.now()
 	for d := range l.decoders {
 		// A prepared input waits with a full queue and costs nothing.
@@ -76,7 +79,7 @@ func (l *channelLedger) usageLocked() (channels, others float64) {
 		}
 	}
 	for g := range l.grants {
-		if !g.yielding {
+		if yielded || !g.yielding {
 			channels += g.cores
 		}
 	}
@@ -90,9 +93,9 @@ func (l *channelLedger) usageLocked() (channels, others float64) {
 	return channels, others
 }
 
-func (l *channelLedger) overLocked(extra float64) bool {
+func (l *channelLedger) overLocked(extra float64, yielded bool) bool {
 	limit := l.limit()
-	channels, others := l.usageLocked()
+	channels, others := l.usageLocked(yielded)
 	channels += extra
 	return !limit.Complete || channels > limit.Cores*continuousHostShare || channels+others > limit.Cores
 }
@@ -102,13 +105,13 @@ func (l *channelLedger) overLocked(extra float64) bool {
 func (l *channelLedger) optionalFitsLocked(work ChannelWork, cores float64, hardware bool) bool {
 	overlap := channelInputCores * channelScale(work.WorkingHeight, work.FPSNum, work.FPSDen)
 	another := 2*channelInputCores + ChannelWork{Codec: "h264", Height: 720, WorkingHeight: 720}.cores(hardware)
-	return !l.overLocked(cores + overlap + another)
+	return !l.overLocked(cores+overlap+another, true)
 }
 
 // relieveLocked asks optional renditions to yield, the costliest first, until
 // the rest fits.
 func (l *channelLedger) relieveLocked() {
-	for l.overLocked(0) {
+	for l.overLocked(0, false) {
 		var worst *ChannelGrant
 		for g := range l.grants {
 			if g.work.Kind == ChannelWorkOptional && !g.yielding && (worst == nil || g.cores > worst.cores) {

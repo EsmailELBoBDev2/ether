@@ -14,6 +14,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/store"
+	"github.com/braedonsaunders/ether/internal/testutil/perfbudget"
 )
 
 func newTestState(t *testing.T) (*State, *time.Time) {
@@ -723,27 +724,35 @@ func TestInProgressQueryBudget(t *testing.T) {
 	}
 	t.Logf("InProgress queries=%d rows=%d", stats.Queries(), stats.Rows())
 	if stats.Queries() > 5 {
-		t.Fatalf("InProgress used %d queries, want a small fixed budget (<=5)", stats.Queries())
+		perfbudget.Exceeded(t, "InProgress used %d queries, want a small fixed budget (<=5)", stats.Queries())
 	}
 
-	// A page render reads the window once; every shelf's prefix matches its
-	// own read, buffered updates included.
+	// A resumed movie that arrives between shelves is visible to a new
+	// read. Shelves on the current page still use the original snapshot.
 	pageCtx, pageStats := store.WithQueryStats(reqmemo.WithPageSnapshot(ctx))
-	for _, limit := range []int{1, 50, 200, 1} {
-		want, err := s.InProgress(ctx, 1, limit)
-		if err != nil {
-			t.Fatal(err)
-		}
+	first, err := s.InProgress(pageCtx, 1, 1)
+	if err != nil || !reflect.DeepEqual(first, ip) {
+		t.Fatalf("first page InProgress = %+v, want %+v (err %v)", first, ip, err)
+	}
+	newKey := core.MovieKey(2)
+	if err := s.Progress(ctx, 1, newKey, 40*time.Minute, 2*time.Hour, "progress"); err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := s.InProgress(ctx, 1, 1)
+	if err != nil || len(fresh) != 1 || fresh[0].Key != newKey {
+		t.Fatalf("fresh InProgress = %+v, want the new buffered position (err %v)", fresh, err)
+	}
+	for _, limit := range []int{50, 200, 1} {
 		before := pageStats.Queries()
 		got, err := s.InProgress(pageCtx, 1, limit)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !reflect.DeepEqual(got, want) {
-			t.Fatalf("page InProgress(%d) = %+v, want %+v", limit, got, want)
+		if !reflect.DeepEqual(got, ip) {
+			t.Fatalf("page InProgress(%d) = %+v, want the original window %+v", limit, got, ip)
 		}
-		if limit != 1 && pageStats.Queries() != before {
-			t.Fatalf("page InProgress(%d) read the window again", limit)
+		if extra := pageStats.Queries() - before; extra != 0 {
+			perfbudget.Exceeded(t, "page InProgress(%d) used %d extra queries, want 0", limit, extra)
 		}
 	}
 }

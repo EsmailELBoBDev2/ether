@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/braedonsaunders/ether/internal/store"
+	"github.com/braedonsaunders/ether/internal/testutil/perfbudget"
 )
 
 // homeCachedStatements bounds a Home served from its cache. The cache still
@@ -94,7 +95,7 @@ func TestHomeDuringUpgradeIsConstantAndCached(t *testing.T) {
 			t.Errorf("%s: cold Home rows grew with the library: %d at 1×, %d at 10×", path, s.cold.rows, l.cold.rows)
 		}
 		if s.admission > homeAdmissionReads || l.admission > homeAdmissionReads {
-			t.Errorf("%s: Local folders admission is read per card: %d statements at 1×, %d at 10×", path, s.admission, l.admission)
+			perfbudget.Exceeded(t, "%s: Local folders admission used %d statements at 1× and %d at 10×, want at most %d", path, s.admission, l.admission, homeAdmissionReads)
 		}
 		if l.admission > s.admission {
 			t.Errorf("%s: Local folders admission is read per card: %d statements at 1×, %d at 10×", path, s.admission, l.admission)

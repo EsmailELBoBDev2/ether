@@ -1111,10 +1111,10 @@ func (s *Server) liveCategoryHubs(r *http.Request) []model.Hub {
 	return out
 }
 func (s *Server) liveSessionMetadata(r *http.Request, info frontend.LiveTVSessionInfo) model.Metadata {
-	return s.liveSessionMetadataWithLogo(info, s.liveGuideLogo(r, info.Channel))
+	return s.liveSessionMetadataWithLogo(info, s.liveGuideLogo(r, info.Channel), true)
 }
 
-func (s *Server) liveSessionMetadataWithLogo(info frontend.LiveTVSessionInfo, logo string) model.Metadata {
+func (s *Server) liveSessionMetadataWithLogo(info frontend.LiveTVSessionInfo, logo string, bindStreams bool) model.Metadata {
 	md := model.Metadata{RatingKey: info.ID, Key: "/livetv/sessions/" + info.ID, GUID: "plex://livetv/session/" + info.ID, Type: "clip", Title: info.Channel.Name, Summary: "", Extra: []model.Attr{model.A("live", true), model.A("genuineMediaAnalysis", false)}}
 	if info.Programme != nil {
 		md.Title = info.Programme.Item.Title
@@ -1135,7 +1135,9 @@ func (s *Server) liveSessionMetadataWithLogo(info frontend.LiveTVSessionInfo, lo
 		m.Duration = 0
 		m.Part[0] = live.Part[0]
 		m.Part[0].ID = m.ID
-		m.Part[0].Stream = s.buildStreams(0, *info.MediaInfo, selection{}, nil)
+		if bindStreams {
+			m.Part[0].Stream = s.buildStreams(0, *info.MediaInfo, selection{}, nil)
+		}
 		md.Media = []model.Media{m}
 	}
 	return md
@@ -1409,7 +1411,7 @@ type liveSubscriptionContainer struct {
 
 func (s *Server) liveSubscriptionFor(r *http.Request, info frontend.LiveTVSessionInfo) liveSubscription {
 	logo := s.liveGuideLogo(r, info.Channel)
-	md := s.liveSessionMetadataWithLogo(info, logo)
+	md := s.liveSessionMetadataWithLogo(info, logo, true)
 	timeline := md
 	if info.Programme != nil {
 		timeline = s.liveProgrammeMetadata(info.Channel, *info.Programme, true, logo)

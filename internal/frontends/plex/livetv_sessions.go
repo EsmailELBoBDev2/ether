@@ -115,21 +115,23 @@ func (s *Server) liveViewers(ctx context.Context, viewer *frontend.User) []*fron
 }
 
 // liveStatusSessions renders Live TV viewers as PMS /status/sessions rows.
-func (s *Server) liveStatusSessions(r *http.Request, viewer *frontend.User) []model.Metadata {
+func (s *Server) liveStatusSessions(r *http.Request, viewer *frontend.User, vela []frontend.VelaPlayback) []model.Metadata {
 	ctx := r.Context()
 	viewers := s.liveViewers(ctx, viewer)
-	if len(viewers) == 0 {
+	if len(viewers) == 0 && len(vela) == 0 {
 		return nil
 	}
 	// One lookup supplies programme and stream details for this node's (or
 	// the placed Live TV node's) sessions; others render from the session list.
 	infos := make(map[string]frontend.LiveTVSessionInfo)
-	for _, info := range s.svc().liveTV.Sessions(ctx, viewer) {
-		infos[info.ID] = info
+	if ltv := s.svc().liveTV; ltv != nil {
+		for _, info := range ltv.Sessions(ctx, viewer) {
+			infos[info.ID] = info
+		}
 	}
 	users := map[int64]frontend.User{viewer.ID: *viewer}
-	out := make([]model.Metadata, 0, len(viewers))
-	for _, ps := range viewers {
+	out := make([]model.Metadata, 0, len(viewers)+len(vela))
+	add := func(ps *frontend.PlaySession, row frontend.VelaPlayback) {
 		info, ok := infos[ps.ID]
 		if !ok {
 			info = liveInfoFromSession(ps)
@@ -143,7 +145,14 @@ func (s *Server) liveStatusSessions(r *http.Request, viewer *frontend.User) []mo
 			}
 			users[ps.UserID] = u
 		}
-		out = append(out, s.liveStatusMetadata(r, ps, info, u))
+		out = append(out, s.liveStatusMetadata(r, ps, info, u, row))
+	}
+	for _, ps := range viewers {
+		add(ps, frontend.VelaPlayback{})
+	}
+	slices.SortFunc(vela, func(a, b frontend.VelaPlayback) int { return velaSessionKey(a.SessionID) - velaSessionKey(b.SessionID) })
+	for _, row := range vela {
+		add(row.Playback, row)
 	}
 	return out
 }
@@ -163,22 +172,8 @@ func liveInfoFromSession(ps *frontend.PlaySession) frontend.LiveTVSessionInfo {
 	return info
 }
 
-func (s *Server) liveStatusMetadata(r *http.Request, ps *frontend.PlaySession, info frontend.LiveTVSessionInfo, u frontend.User) model.Metadata {
-	md := s.liveSessionMetadata(r, info)
-	report, reported := s.liveReports.get(ps.ID)
-	state := "playing"
-	switch {
-	case reported && report.state != "" && report.state != "stopped":
-		state = report.state
-	case frontend.SessionPaused(ps):
-		state = "paused"
-	case ps.ViewerState == "" && !ps.StartupMediaServed && ps.BytesServed == 0:
-		state = "buffering"
-	}
-	md.SessionKey = strconv.Itoa(liveSessionKey(ps.ID))
-	if reported {
-		md.ViewOffset = ms(report.offset)
-	}
+func (s *Server) liveStatusMetadata(r *http.Request, ps *frontend.PlaySession, info frontend.LiveTVSessionInfo, u frontend.User, vela frontend.VelaPlayback) model.Metadata {
+	md := s.liveSessionMetadataWithLogo(info, s.liveGuideLogo(r, info.Channel), vela.SessionID == "")
 	accountID := plexAccountID(u)
 	if u.Delegated {
 		accountID = s.plexAccountIDFor(r.Context(), &u)
@@ -188,6 +183,29 @@ func (s *Server) liveStatusMetadata(r *http.Request, ps *frontend.PlaySession, i
 		md.User.Title = u.Username
 	}
 	c := ps.Client
+	sessionID := ps.ID
+	state := "playing"
+	if vela.SessionID != "" {
+		sessionID = vela.SessionID
+		md.SessionKey = strconv.Itoa(velaSessionKey(sessionID))
+		md.ViewOffset = ms(velaViewOffset(ps))
+		state = velaPlaybackState(ps)
+		c.Product, c.ClientID = "Vela", vela.DeviceID
+	} else {
+		report, reported := s.liveReports.get(ps.ID)
+		switch {
+		case reported && report.state != "" && report.state != "stopped":
+			state = report.state
+		case frontend.SessionPaused(ps):
+			state = "paused"
+		case ps.ViewerState == "" && !ps.StartupMediaServed && ps.BytesServed == 0:
+			state = "buffering"
+		}
+		md.SessionKey = strconv.Itoa(liveSessionKey(ps.ID))
+		if reported {
+			md.ViewOffset = ms(report.offset)
+		}
+	}
 	client := &Request{Product: c.Product, Platform: c.Platform, PlatformVersion: c.PlatformVersion, Device: c.Device, DeviceName: c.DeviceName, Model: c.Model, ClientID: c.ClientID, Version: c.Version}
 	title := c.DeviceName
 	if title == "" {
@@ -217,34 +235,28 @@ func (s *Server) liveStatusMetadata(r *http.Request, ps *frontend.PlaySession, i
 	if c.Remote {
 		loc = "wan"
 	}
-	md.Session = &model.Session{ID: ps.ID, Location: loc}
-	decision := liveViewerDecision(ps)
+	md.Session = &model.Session{ID: sessionID, Location: loc}
+	decision := snapshotDeliveryDecision(ps)
 	if info.MediaInfo != nil {
 		md.Session.Bandwidth = plannedBandwidth(*info.MediaInfo, decision)
 	}
-	if ts, ok := liveTranscodeSession(ps, info, decision); ok {
+	if ts, ok := snapshotTranscodeSession(ps, info.MediaInfo, sessionID, decision); ok {
 		md.TranscodeSession = ts
-		for i := range md.Media {
-			for j := range md.Media[i].Part {
-				md.Media[i].Part[j].Decision = "transcode"
-			}
-		}
+		markSessionTranscoding(&md)
 	}
 	return md
 }
 
-// liveViewerDecision is the session's delivery: Live TV always passes
-// through the server, as a remux unless a stream is converted.
-func liveViewerDecision(ps *frontend.PlaySession) frontend.Decision {
+func snapshotDeliveryDecision(ps *frontend.PlaySession) frontend.Decision {
 	if ps.DeliveryDecision != nil {
 		return *ps.DeliveryDecision
 	}
 	return frontend.Decision{Kind: ps.Decision, VideoCopy: ps.DecisionVideoCopy, AudioCopy: ps.DecisionAudioCopy}
 }
 
-// liveTranscodeSession is the TranscodeSession PMS reports for a Live TV
-// stream it remuxes or converts. A relayed source sent untouched has none.
-func liveTranscodeSession(ps *frontend.PlaySession, info frontend.LiveTVSessionInfo, dec frontend.Decision) (*model.TranscodeSess, bool) {
+// snapshotTranscodeSession describes an HLS remux or conversion from the
+// shared playback status, including Live TV and Vela's broker sessions.
+func snapshotTranscodeSession(ps *frontend.PlaySession, info *frontend.MediaInfo, id string, dec frontend.Decision) (*model.TranscodeSess, bool) {
 	if dec.Kind != frontend.DecisionRemux && dec.Kind != frontend.DecisionTranscode {
 		return nil, false
 	}
@@ -259,18 +271,18 @@ func liveTranscodeSession(ps *frontend.PlaySession, info frontend.LiveTVSessionI
 		container = "mpegts"
 	}
 	ts := &model.TranscodeSess{
-		Key: "/transcode/sessions/" + ps.ID, Context: "streaming", Protocol: frontend.ProtocolHLS, Container: container,
+		Key: "/transcode/sessions/" + id, Context: "streaming", Protocol: frontend.ProtocolHLS, Container: container,
 		VideoDecision: streamDecision(dec.VideoCopy), AudioDecision: streamDecision(dec.AudioCopy),
 		VideoCodec: dec.VideoCodec, AudioCodec: dec.AudioCodec,
 	}
-	if info.MediaInfo != nil {
-		if v := info.MediaInfo.Video(); v != nil {
+	if info != nil {
+		if v := info.Video(); v != nil {
 			ts.SourceVideoCodec = v.Codec
 			if dec.VideoCopy {
 				ts.VideoCodec, ts.Width, ts.Height = v.Codec, v.Width, v.Height
 			}
 		}
-		for _, st := range info.MediaInfo.Streams {
+		for _, st := range info.Streams {
 			if st.Type == "audio" {
 				ts.SourceAudioCodec = st.Codec
 				if dec.AudioCopy {
@@ -331,7 +343,7 @@ func (s *Server) liveTranscoding(id string) bool {
 	}
 	for _, ps := range ltv.ViewingSessions() {
 		if ps != nil && ps.ID == id {
-			k := liveViewerDecision(ps).Kind
+			k := snapshotDeliveryDecision(ps).Kind
 			return k == frontend.DecisionRemux || k == frontend.DecisionTranscode
 		}
 	}

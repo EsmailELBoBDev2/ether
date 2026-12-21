@@ -255,11 +255,19 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 		// The Latest page starts from the live allow labels.
 		conditionFilter.IncludeCollectionNames = nil
 	}
+	sqliteLabelledMoviePage := c.useSQLiteLabelledMoviePage(ctx, q)
+	if sqliteLabelledMoviePage {
+		conditionFilter.IncludeCollectionNames, conditionFilter.ExcludeCollectionNames = nil, nil
+	}
 	conditions, args, err := c.browseConditions(ctx, conditionFilter, false, browseAllTiers, cfg, nowTS, false, q.Filter.IncludeKeys != nil, resolvedStudios)
 	if err != nil {
 		return core.Page{}, err
 	}
 	where := strings.Join(conditions, " AND ")
+	var labelledMovies sqliteLabelledMovies
+	if sqliteLabelledMoviePage {
+		labelledMovies = c.sqliteMovieLabelScope(q.Filter, where, args, nowTS)
+	}
 	studioSource, studioArgs := c.studioReleaseCandidates(ctx, q)
 	countFrom := " FROM catalog_titles t" + c.browseIndexHint(q.Filter) + " WHERE " + where
 	countArgs := args
@@ -296,6 +304,11 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 			totalExact = total <= itemTotalCap
 		}
 		if err != nil {
+			return core.Page{}, err
+		}
+	case sqliteLabelledMoviePage:
+		// Live label membership is outside the dimensions kept by the tally.
+		if err := store.ScanRead(ctx, c.sqliteCatalogueReader(ctx), labelledMovies.countSQL(), labelledMovies.args, &total); err != nil {
 			return core.Page{}, err
 		}
 	default:
@@ -574,6 +587,11 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 		latestSource = c.localLatestSource(ctx, q)
 	}
 	switch {
+	case sqliteLabelledMoviePage:
+		query := c.sqliteMovieLabelPageSQL(labelledMovies, q, cfg)
+		if items, err = c.queryPagedTitles(ctx, query, append(labelledMovies.args, limit, offset)...); err != nil {
+			return core.Page{}, err
+		}
 	case labelledLatestMoviePage:
 		query, args := c.postgresEmbyMovieLatest(q.Filter.IncludeCollectionNames, pageWhere, pageArgs, offset, limit)
 		if items, err = c.queryPagedTitles(ctx, query, args...); err != nil {

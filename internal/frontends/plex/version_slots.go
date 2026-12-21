@@ -339,6 +339,7 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 		compactPlexVersionMenu(pr) &&
 		(webCopyOnly || configuredAuto || slices.ContainsFunc(versions, hasVersionAvailability))
 	var compactEntries []compactPlexMenuEntry
+	var bareMKVRows []bareMKVVersion
 	if compactMenu {
 		compactEntries = make([]compactPlexMenuEntry, 0, len(versions))
 	}
@@ -619,6 +620,9 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 		if v.Auto {
 			autoRate = m.Bitrate
 		}
+		if !compactMenu && len(versions) > 1 {
+			bareMKVRows = collectBareMKVVersion(bareMKVRows, len(out), &m, labelVariant)
+		}
 		reserveMediaTitle(&m, usedLabels)
 		applyMediaEdition(&m, label, labelVariant.MenuEdition)
 		if compactMenu {
@@ -637,6 +641,8 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 	}
 	if compactMenu {
 		applyCompactPlexVersionMenu(pr, t.Key, out, compactEntries)
+	} else {
+		distinguishBareMKVVersions(out, bareMKVRows)
 	}
 	// A settings list is issued only by detail/queue. Hubs and batch lookups
 	// project the same configured slots without creating per-client flow rows.

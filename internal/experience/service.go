@@ -855,10 +855,17 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 				!q.CountOnly && !q.SeekOnly && !q.SuppressExpand && (q.Favorite == nil || !*q.Favorite) {
 				s.queueOwnerLibraryOpen(ctx, v, lib)
 			}
+			pq := s.sanitizePluginLibraryQuery(ctx, lib, q)
 			if q.MediaBrowserTypes && (lib.Source == core.LibraryCollection || indexedStudioReleaseQuery(q)) {
-				return s.pluginLibraryItems(ctx, v, lib, s.rootPluginLibraryQuery(ctx, lib, q))
+				pq = s.rootPluginLibraryQuery(ctx, lib, q)
 			}
-			return s.pluginLibraryItems(ctx, v, lib, s.sanitizePluginLibraryQuery(ctx, lib, q))
+			// A studio or genre page asks every library for its facet. A
+			// plugin that cannot apply it answers empty, not its whole
+			// catalogue: every music artist was listed under Netflix.
+			if facetListing && pq.PluginTitleFilter == nil && facetFilterDropped(q.Filter, pq.Filter) {
+				return core.Page{Items: []core.Title{}, Total: 0, TotalExact: true}, nil
+			}
+			return s.pluginLibraryItems(ctx, v, lib, pq)
 		}
 		if lib.Source == core.LibraryCollection && lib.CollectionID <= 0 {
 			return core.Page{Items: []core.Title{}, Total: 0, TotalExact: true}, nil
@@ -5249,6 +5256,15 @@ func facetListingRequest(q frontend.ItemQuery) bool {
 	}
 	f := q.Filter
 	return len(f.Genres) > 0 || f.Studio != "" || len(f.Studios) > 0 || len(f.TagNames) > 0 || len(f.Tags) > 0
+}
+
+// facetFilterDropped reports a studio or genre filter that a plugin
+// library's sanitized query no longer carries.
+func facetFilterDropped(asked, kept core.Filter) bool {
+	if len(asked.Genres) > 0 && len(kept.Genres) == 0 {
+		return true
+	}
+	return (asked.Studio != "" || len(asked.Studios) > 0) && kept.Studio == "" && len(kept.Studios) == 0
 }
 
 // facetListingTypes narrows a facet listing to the library's titles.

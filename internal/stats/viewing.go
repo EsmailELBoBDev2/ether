@@ -747,7 +747,9 @@ func (vs *viewings) observe(p core.PlaySession, now time.Time, ended bool, probl
 		watchedMS: t.watchedMS, completed: t.completed, chapters: p.ProbedChapterCount(),
 		measure:   measure(&row, cmp.Or(liveRelease(&p), v.latest.measure.release)),
 		releaseID: cmp.Or(p.SourceReleaseID(), v.latest.releaseID),
-		delivery:  v.latest.delivery,
+		// Only a missing observation inherits the previous source kind.
+		sourceKind: cmp.Or(playSourceKind(&p), v.latest.sourceKind),
+		delivery:   v.latest.delivery,
 	}
 	if isLive {
 		r.channelID = cmp.Or(p.LiveChannel.ID, p.LiveChannel.Name)

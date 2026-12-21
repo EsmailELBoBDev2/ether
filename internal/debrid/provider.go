@@ -225,7 +225,7 @@ type AcquireRequest struct {
 	privateChecked  bool
 	selectedFiles   func([]File)
 	rememberedFiles []answerFile
-	// AllowCompressedZip permits selecting a deflate-compressed member inside
+	// AllowCompressedZip permits selecting a compressed member inside
 	// a provider's server-side ZIP archive (used for non-video release sources
 	// decoded by kindstream and for file-list inspection).
 	AllowCompressedZip bool

@@ -65,6 +65,10 @@ func (s *Service) startRunMarker(ctx context.Context) {
 		case err != nil || !previous.hasBoot() || !marker.hasBoot() || previous.Started.IsZero() ||
 			(!comparable && previous.Stopping.IsZero()):
 			s.log.Warn("previous Ether run ended without a clean stop; its host boot identity is unavailable")
+		case !previous.Stopping.IsZero() && len(previous.Plays) == 0:
+			// Someone asked for this stop (an update, a restart or a reboot)
+			// and it cut nobody off, so there is nothing to track.
+			s.logCutShortStop(&previous, marker)
 		default:
 			incident := crashOccurrence("", previous.Version)
 			switch {
@@ -181,6 +185,15 @@ const (
 	forcedStopHost   = "host"
 	forcedStopPlain  = "stop"
 )
+
+// logCutShortStop notes a requested stop that was cut short without
+// interrupting any playback.
+func (s *Service) logCutShortStop(previous, current *runMarker) {
+	s.log.Info("previous Ether run was asked to stop and ended before it finished closing; no playback was interrupted",
+		"cause", forcedStopOccurrence(previous, current).Facts["cause"],
+		"stopRequestedAt", previous.Stopping.Format(time.RFC3339),
+		"version", previous.Version, "startedVersion", current.Version)
+}
 
 // forcedStopOccurrence describes a run that was asked to stop and was ended
 // before it finished closing.

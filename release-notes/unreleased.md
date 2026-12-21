@@ -25,4 +25,14 @@
 - Jellyfin and Emby can open item details from older version links and report when the selected release is unavailable.
 - The plugin live-events drawer shows all games that are live or delayed, including those beyond the usual preview limit.
 - The empty Add Site picker explains where to get site definitions and opens the settings to add a source.
+- Vela’s live playlist keeps advancing if an encoder needs more time after taking over a stream.
+- Ether can open Zstandard-compressed files inside ZIP archives for playback and downloads.
+- Favorite collections can appear above the rest of the console list while keeping a custom order intact.
+- A planned shutdown that cuts no one’s playback short is logged without opening a problem.
+- Activity History shows whether the current source came from Usenet or a torrent, including after a source switch.
+- Plex’s Play Version menu uses source and media details to tell otherwise identical MKV choices apart.
+- France and Canadian French audio stay distinct in release labels and language preferences.
+- Before compacting a SQLite database, Ether checks space for both the working copy and the journal on the volumes SQLite uses.
+- Keep records removal intent on its background writer and checks that an ambiguous Offcloud response leaves the item’s status unknown.
+- PostgreSQL debrid tests run in three groups so each has time to finish within the existing limit.
 - Browse MediUX sets in Posters Studio and choose posters, season artwork, and episode title cards. Ether keeps the previous artwork so you can restore it later. Thanks to Kakasanti (@drondeseries) for proposing and shaping the integration.

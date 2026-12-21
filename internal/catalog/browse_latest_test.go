@@ -2,6 +2,8 @@ package catalog_test
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -14,11 +16,11 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
-func TestPostgresScopedEmbyMovieLatestLiveLabels(t *testing.T) {
+func TestPostgresEmbyMovieLatestLiveLabels(t *testing.T) {
 	ctx := t.Context()
 	db := openCollectionLibraryCatalogDB(t)
 	if store.DialectOf(db) != store.Postgres {
-		t.Skip("PostgreSQL scoped Emby Latest")
+		t.Skip("PostgreSQL Emby Latest")
 	}
 	c, err := catalog.New(db, nil, config.Catalog{}, nil)
 	if err != nil {
@@ -40,6 +42,8 @@ func TestPostgresScopedEmbyMovieLatestLiveLabels(t *testing.T) {
 	foreignManual, ownManual := core.MovieKey(6), core.MovieKey(7)
 	neverReleased, future, mature := core.MovieKey(8), core.MovieKey(9), core.MovieKey(10)
 	privateMember, denied := core.MovieKey(11), core.MovieKey(12)
+	alternate, inheritedTag, inheritedMember, wrongMember := core.MovieKey(13), core.MovieKey(14), core.MovieKey(15), core.MovieKey(16)
+	tagParent, memberParent := core.ShowKey(14), core.ShowKey(15)
 	for _, movie := range []struct {
 		key        core.RatingKey
 		collection string
@@ -49,7 +53,7 @@ func TestPostgresScopedEmbyMovieLatestLiveLabels(t *testing.T) {
 		{named, "  FEATURED CLIPS  ", "PG", now.Unix() - 10},
 		{tagged, "Other", "PG", now.Unix() - 10},
 		{member, "Other", "PG", now.Unix() - 20},
-		{unnamed, "", "PG", now.Unix() - 1},
+		{unnamed, "   ", "PG", now.Unix() - 1},
 		{watched, label, "PG", now.Unix() - 1},
 		{foreignManual, label, "PG", now.Unix() - 1},
 		{ownManual, label, "PG", now.Unix() - 15},
@@ -58,6 +62,10 @@ func TestPostgresScopedEmbyMovieLatestLiveLabels(t *testing.T) {
 		{mature, label, "R", now.Unix() - 1},
 		{privateMember, "Other", "PG", now.Unix() - 1},
 		{denied, label, "PG", now.Unix() - 1},
+		{alternate, "Alt Clips", "PG", now.Unix() - 11},
+		{inheritedTag, "Other", "PG", now.Unix() - 17},
+		{inheritedMember, "Other", "PG", now.Unix() - 18},
+		{wrongMember, "Other", "PG", now.Unix() - 2},
 	} {
 		exec(`INSERT INTO catalog_titles(key,type,title,collection_name,content_rating,content_rating_rank,browsable,released_ts)
 			VALUES (?,'movie','Movie',?,?,?,1,?)`, movie.key, movie.collection, movie.rating,
@@ -65,20 +73,31 @@ func TestPostgresScopedEmbyMovieLatestLiveLabels(t *testing.T) {
 	}
 	exec(`UPDATE catalog_titles SET manual_type='movie',manual_library=? WHERE key=?`, core.LibraryMovies, ownManual)
 	exec(`UPDATE catalog_titles SET manual_type='movie',manual_library=99 WHERE key=?`, foreignManual)
+	exec(`UPDATE catalog_titles SET show_key=? WHERE key=?`, tagParent, inheritedTag)
+	exec(`UPDATE catalog_titles SET show_key=? WHERE key=?`, memberParent, inheritedMember)
+	exec(`UPDATE catalog_titles SET show_key=? WHERE key=?`, core.ShowKey(16), wrongMember)
 	exec(`INSERT INTO state_watch(user_id,rating_key,view_count) VALUES (2,?,1)`, watched)
-	exec(`INSERT INTO catalog_owner_tags(key,tag) VALUES (?,'featured clips'),(?,'hidden')`, tagged, denied)
+	exec(`INSERT INTO catalog_owner_tags(key,tag) VALUES (?,'featured clips'),(?,'featured clips'),(?,'hidden')`,
+		tagged, tagParent, denied)
 	exec(`INSERT INTO collections_specs(id,spec_json,owner_user_id) VALUES
 		(71,'{"name":" Featured Clips "}',0),(72,'{"name":"Featured Clips"}',42)`)
-	exec(`INSERT INTO collections_members(spec_id,pos,key) VALUES (71,0,?),(71,1,?),(71,2,?),(72,0,?)`,
-		named, member, member, privateMember)
+	exec(`INSERT INTO collections_members(spec_id,pos,key) VALUES
+		(71,0,?),(71,1,?),(71,2,?),(71,3,?),(71,4,?),(71,5,?),(71,6,?),(72,0,?)`,
+		named, member, member, memberParent, wrongMember, watched, denied, privateMember)
+	// Newer movies dominate the date order, but none match the allowed names
+	// or grants. An ordered walk over the movie catalogue must reject them all.
+	exec(`INSERT INTO catalog_titles(key,type,title,collection_name,content_rating,content_rating_rank,browsable,released_ts)
+		SELECT CAST(? AS BIGINT)+n,'movie','Other movie','Other','PG',?,1,? FROM generate_series(1,4096) n`,
+		core.MovieKey(1000), int(contentrating.EnforceLevelOf("PG")), now.Unix()-1)
+	exec(`ANALYZE catalog_titles`)
 
 	unwatched := true
 	query := core.BrowseQuery{Filter: core.Filter{
 		Type: core.TypeMovie, KnownAddedDate: true, ManualLibraryID: core.LibraryMovies,
-		MaxContentRating: "PG", IncludeCollectionNames: []string{label}, ExcludeCollectionNames: []string{"Hidden"},
+		MaxContentRating: "PG", IncludeCollectionNames: []string{label, " Alt Clips "}, ExcludeCollectionNames: []string{"Hidden"},
 		Group: &core.FilterGroup{UserID: 2, Unwatched: &unwatched},
 	}, Sort: core.SortAdded, Desc: true, NoTotal: true, Limit: 2}
-	check := func(ctx context.Context, offset int, want ...core.RatingKey) {
+	check := func(ctx context.Context, offset int, want ...core.RatingKey) *store.QueryStats {
 		t.Helper()
 		query.Offset = offset
 		measured, stats := store.WithQueryStats(ctx)
@@ -96,28 +115,88 @@ func TestPostgresScopedEmbyMovieLatestLiveLabels(t *testing.T) {
 		}
 		var livePageReads int64
 		for _, stmt := range stats.Statements() {
-			if strings.Contains(stmt.SQL, "WITH allow_label_tags AS MATERIALIZED") {
+			if strings.Contains(stmt.SQL, "latest_names AS") {
 				livePageReads += stmt.Count
 			}
 		}
 		wantReads := int64(0)
-		if core.ScopedEmbyLatest(ctx) {
+		if core.EmbyUserLatest(ctx) {
 			wantReads = 1
 		}
 		if livePageReads != wantReads {
 			t.Fatalf("live-label page reads %d, want %d", livePageReads, wantReads)
 		}
+		return stats
 	}
 
-	scoped := core.WithScopedEmbyLatest(ctx)
+	userPath := core.WithEmbyUserLatest(ctx)
 	check(ctx, 0, named, tagged)
-	check(scoped, 0, named, tagged)
-	check(scoped, 2, ownManual, member)
-	check(scoped, 4)
+	store.CaptureStatementArgs(true)
+	defer store.CaptureStatementArgs(false)
+	stats := check(userPath, 0, named, tagged)
+	assertPostgresEmbyLatestPlan(t, db, stats)
+	check(userPath, 2, alternate, ownManual)
+	check(userPath, 4, inheritedTag, inheritedMember)
+	check(userPath, 6, member)
+	check(userPath, 7)
 
 	exec(`UPDATE collections_members SET shared=0 WHERE spec_id=71 AND key=?`, member)
-	check(scoped, 2, ownManual)
-	exec(`DELETE FROM catalog_owner_tags WHERE key=? AND tag='featured clips'`, tagged)
-	check(scoped, 0, unnamed, named)
-	check(scoped, 2, ownManual)
+	check(userPath, 6)
+	exec(`DELETE FROM catalog_owner_tags WHERE tag='featured clips'`)
+	check(userPath, 0, unnamed, named)
+	check(userPath, 2, alternate, ownManual)
+	check(userPath, 4, inheritedMember)
+
+	// A live upgrade can still be building the optional index.
+	exec(`DROP INDEX catalog_titles_latest_movie_label`)
+	check(userPath, 0, unnamed, named)
+}
+
+func assertPostgresEmbyLatestPlan(t *testing.T, db *sql.DB, stats *store.QueryStats) {
+	t.Helper()
+	for _, stmt := range stats.Statements() {
+		if !strings.Contains(stmt.SQL, "latest_names AS") {
+			continue
+		}
+		if stmt.Count != 1 || len(stmt.Args) != 1 {
+			t.Fatalf("expected one captured Latest page statement, got %+v", stmt)
+		}
+		var raw []byte
+		if err := db.QueryRowContext(t.Context(), "EXPLAIN (ANALYZE, FORMAT JSON) "+stmt.SQL, stmt.Args[0]...).Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		type node struct {
+			Relation string  `json:"Relation Name"`
+			Index    string  `json:"Index Name"`
+			Loops    float64 `json:"Actual Loops"`
+			Rows     float64 `json:"Actual Rows"`
+			Rejected float64 `json:"Rows Removed by Filter"`
+			Plans    []node
+		}
+		var plan []struct{ Plan node }
+		if err := json.Unmarshal(raw, &plan); err != nil || len(plan) != 1 {
+			t.Fatalf("invalid PostgreSQL plan %s: %v", raw, err)
+		}
+		var movieReads float64
+		var usedNameIndex bool
+		var visit func(node)
+		visit = func(n node) {
+			if n.Index == "catalog_titles_latest_movie_label" && n.Loops > 0 {
+				usedNameIndex = true
+			}
+			if n.Relation == "catalog_titles" {
+				movieReads += n.Loops * (n.Rows + n.Rejected)
+			}
+			for _, child := range n.Plans {
+				visit(child)
+			}
+		}
+		visit(plan[0].Plan)
+		if !usedNameIndex || movieReads > 64 {
+			t.Fatalf("Latest should seek allowed names and grant keys, got %.0f title reads with name index used=%t in %s",
+				movieReads, usedNameIndex, raw)
+		}
+		return
+	}
+	t.Fatal("missing labelled Latest page statement")
 }

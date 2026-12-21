@@ -37,9 +37,9 @@ func LatestTypes(ctx context.Context) ItemQuery {
 	return query
 }
 
-// WithScopedEmbyLatest marks a Latest request with an explicit user and library.
-func WithScopedEmbyLatest(ctx context.Context) context.Context {
-	return core.WithScopedEmbyLatest(ctx)
+// WithEmbyUserLatest marks an Emby Latest request made through the user path.
+func WithEmbyUserLatest(ctx context.Context) context.Context {
+	return core.WithEmbyUserLatest(ctx)
 }
 
 // LatestItem carries date added. For a grouped series that is the latest

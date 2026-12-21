@@ -17,20 +17,20 @@ import (
 
 type activityFake struct {
 	frontendtest.Experience
-	viewer       *frontend.Viewer
-	latestViews  []string
-	played       []bool
-	unfiltered   int
-	resumeCalls  int
-	resumeItems  []frontend.Title
-	lowerBound   bool
-	lastExact    bool
-	scopedLatest bool
-	latestLimit  int
+	viewer         *frontend.Viewer
+	latestViews    []string
+	played         []bool
+	unfiltered     int
+	resumeCalls    int
+	resumeItems    []frontend.Title
+	lowerBound     bool
+	lastExact      bool
+	embyUserLatest bool
+	latestLimit    int
 }
 
 func (f *activityFake) LatestAdded(ctx context.Context, v *frontend.Viewer, d frontend.Device, view string, limit int) ([]frontend.LatestItem, error) {
-	f.scopedLatest = core.ScopedEmbyLatest(ctx)
+	f.embyUserLatest = core.EmbyUserLatest(ctx)
 	if played, ok := frontend.LatestPlayedFilter(ctx); ok {
 		f.played = append(f.played, played)
 	} else {
@@ -43,7 +43,7 @@ func (f *activityFake) LatestAdded(ctx context.Context, v *frontend.Viewer, d fr
 	if v != f.viewer || d.ID != "tv" || limit != wantLimit {
 		return nil, frontend.ErrNotFound
 	}
-	if view != "1" && view != "2" {
+	if view != "" && view != "1" && view != "2" {
 		return nil, frontend.ErrNotFound
 	}
 	f.latestViews = append(f.latestViews, view)
@@ -264,34 +264,38 @@ func TestLatestDefaultsHidePlayedOnBothFrontends(t *testing.T) {
 	}
 }
 
-func TestScopedLatestCatalogueSelectionUsesEmbyUserPathAndParent(t *testing.T) {
+func TestLatestCatalogueSelectionUsesEmbyUserPath(t *testing.T) {
 	viewer := &frontend.Viewer{ID: 1}
 	identity := frontendtest.Identity{ResolveFunc: func(context.Context, string) (*frontend.Viewer, error) { return viewer, nil }}
 	viewID, _ := ids.GUID(ids.View, 1)
 	userID, _ := ids.GUID(ids.User, viewer.ID)
 	for _, tc := range []struct {
-		name   string
-		front  frontend.Frontend
-		path   string
-		query  string
-		scoped bool
+		name     string
+		front    frontend.Frontend
+		path     string
+		query    string
+		wantView string
+		limit    int
+		userPath bool
 	}{
-		{"Emby user path", Emby{MachineID: "test"}, "/Users/" + userID + "/Items/Latest", "", true},
-		{"Emby user query", Emby{MachineID: "test"}, "/Items/Latest", "&UserId=" + userID, false},
-		{"Jellyfin user path", Jellyfin{MachineID: "test"}, "/Users/" + userID + "/Items/Latest", "", false},
+		{"Emby scoped user path", Emby{MachineID: "test"}, "/Users/" + userID + "/Items/Latest", "?ParentId=" + viewID + "&Limit=16&Fields=PrimaryImageAspectRatio", "1", 16, true},
+		{"Emby unscoped user path", Emby{MachineID: "test"}, "/Users/" + userID + "/Items/Latest", "", "", 20, true},
+		{"Emby direct scoped", Emby{MachineID: "test"}, "/Items/Latest", "?ParentId=" + viewID + "&Limit=16&UserId=" + userID, "1", 16, false},
+		{"Emby direct unscoped", Emby{MachineID: "test"}, "/Items/Latest", "?UserId=" + userID, "", 20, false},
+		{"Jellyfin user path", Jellyfin{MachineID: "test"}, "/Users/" + userID + "/Items/Latest", "?ParentId=" + viewID + "&Limit=16", "1", 16, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			exp := &activityFake{viewer: viewer, latestLimit: 16}
+			exp := &activityFake{viewer: viewer, latestLimit: tc.limit}
 			inst, err := tc.front.Mount(t.Context(), frontend.Host{Identity: identity, Experience: exp})
 			if err != nil {
 				t.Fatal(err)
 			}
-			r := httptest.NewRequest("GET", tc.path+"?ParentId="+viewID+"&Limit=16&Fields=PrimaryImageAspectRatio"+tc.query, nil)
+			r := httptest.NewRequest("GET", tc.path+tc.query, nil)
 			r.Header.Set("Authorization", `MediaBrowser Token="grant", DeviceId="tv"`)
 			w := httptest.NewRecorder()
 			inst.Handler().ServeHTTP(w, r)
-			if w.Code != 200 || len(exp.latestViews) != 1 || exp.scopedLatest != tc.scoped {
-				t.Fatalf("status %d, views %v, scoped Latest %t (want %t)", w.Code, exp.latestViews, exp.scopedLatest, tc.scoped)
+			if w.Code != 200 || len(exp.latestViews) != 1 || exp.latestViews[0] != tc.wantView || exp.embyUserLatest != tc.userPath {
+				t.Fatalf("status %d, views %v (want %q), Emby user-path Latest %t (want %t)", w.Code, exp.latestViews, tc.wantView, exp.embyUserLatest, tc.userPath)
 			}
 		})
 	}

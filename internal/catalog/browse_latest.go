@@ -2,35 +2,90 @@ package catalog
 
 import (
 	"context"
+	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/sharefilter"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
-func (c *Catalog) usePostgresScopedMovieLatest(ctx context.Context, q core.BrowseQuery) bool {
+func init() {
+	const component = "catalog_latest_movie_label"
+	store.RegisterAfterVersion(component, 1, "catalog", 20)
+	store.Register(component, 1, "")
+	store.RegisterDialect(component, 1, store.Postgres, `
+CREATE INDEX catalog_titles_latest_movie_label ON catalog_titles(LOWER(BTRIM(collection_name)), released_ts DESC, key)
+WHERE type='movie' AND adult=0 AND release_known=1;
+`)
+}
+
+func (c *Catalog) usePostgresEmbyMovieLatest(ctx context.Context, q core.BrowseQuery) bool {
 	f := q.Filter
-	return core.ScopedEmbyLatest(ctx) && store.DialectOf(c.db) == store.Postgres &&
+	return core.EmbyUserLatest(ctx) && store.DialectOf(c.db) == store.Postgres &&
 		f.Type == core.TypeMovie && f.KnownAddedDate && len(f.IncludeCollectionNames) > 0 &&
 		f.IncludeKeys == nil && f.CollectionMembers == 0 && len(f.CatalogueSources) == 0 && !f.LocalOnly && !f.LocalFileAdded &&
 		q.NoTotal && !q.CheapTotal && q.Sort == core.SortAdded && q.Desc &&
 		q.AfterKey == 0 && !q.SortLastViewed && len(q.SecondarySorts) == 0 && len(q.SortTerms) == 0
 }
 
-// The restricted date walk can reject most movies. Resolve owner tags and
-// shared collection grants once per statement, then hydrate only the page's
-// keys. The page still applies the ordinary catalogue and watch predicates
-// before limiting, and reads the grants live.
-func (c *Catalog) postgresScopedMovieLatest(labels []string, where string, args []any) (string, []any) {
+// Start the restricted page at the allowed names and live grant keys. Joining
+// grants onto an ordered walk over all movies can exhaust the whole library
+// looking for a short page.
+func (c *Catalog) postgresEmbyMovieLatest(labels []string, where string, args []any, offset, limit int) (string, []any) {
 	allow := sharefilter.PostgresBrowseLabelSQL(labels, false, c.ownerCollectionLabels)
-	query := `WITH ` + allow.CTEs + `, page AS (
-		SELECT t.key, t.released_ts FROM catalog_titles t` + allow.Joins + `
-		WHERE ` + where + ` AND ` + allow.Predicate + `
-		ORDER BY t.released_ts DESC, t.key ASC LIMIT ? OFFSET ?
+	inherited := "SELECT key FROM " + allow.TagKeys
+	grants := inherited
+	if allow.MemberKeys != "" {
+		// Collection grants apply to show_key when present, otherwise key.
+		// An owner tag can match either key, even when both are set.
+		inherited += " UNION SELECT key FROM " + allow.MemberKeys + " WHERE key<>0"
+		grants += ` UNION
+			SELECT movie.key FROM ` + allow.MemberKeys + ` g
+			CROSS JOIN LATERAL (SELECT key FROM catalog_titles
+				WHERE key=g.key AND show_key=0 AND type='movie' OFFSET 0) movie`
+	}
+	grants += ` UNION
+		SELECT movie.key FROM (` + inherited + `) g
+		CROSS JOIN LATERAL (SELECT key FROM catalog_titles
+			WHERE show_key=g.key AND type='movie' OFFSET 0) movie`
+
+	// A blank name is a fallback only while none of the labels is in use
+	// as a tag. An explicitly allowed blank name remains a name match.
+	nameValues := strings.Repeat("(CAST(? AS TEXT)),", len(labels)-1) + "(CAST(? AS TEXT))"
+	// A name can contribute at most offset+limit rows to the global page:
+	// all better rows in its own window are already distinct by title key.
+	query := `WITH ` + allow.CTEs + `, latest_names AS (
+		SELECT name FROM (VALUES ` + nameValues + `) labels(name)
+		UNION SELECT ''::text WHERE NOT EXISTS (SELECT 1 FROM ` + allow.TagKeys + `)
+	), latest_grants AS (
+		` + grants + `
+	), page AS (
+		SELECT key, released_ts FROM (
+			SELECT hit.key, hit.released_ts FROM latest_names n
+			CROSS JOIN LATERAL (
+				SELECT t.key, t.released_ts FROM catalog_titles t
+				WHERE t.type='movie' AND t.adult=0 AND t.release_known=1
+				AND LOWER(BTRIM(t.collection_name))=n.name AND ` + where + `
+				ORDER BY t.released_ts DESC, t.key ASC LIMIT ?
+			) hit
+			UNION
+			SELECT hit.key, hit.released_ts FROM latest_grants g
+			CROSS JOIN LATERAL (
+				SELECT t.key, t.released_ts FROM catalog_titles t
+				WHERE t.key=g.key AND ` + where + ` OFFSET 0
+			) hit
+		) candidates
+		ORDER BY released_ts DESC, key ASC LIMIT ? OFFSET ?
 	)
 	SELECT ` + prefixedCols("t") + ` FROM page p
 	CROSS JOIN LATERAL (SELECT * FROM catalog_titles WHERE key=p.key OFFSET 0) t
 	ORDER BY p.released_ts DESC, p.key ASC`
-	bind := append(allow.CTEArgs, args...)
-	return query, append(bind, allow.PredicateArgs...)
+	bind := allow.CTEArgs
+	for _, label := range labels {
+		bind = append(bind, strings.ToLower(strings.TrimSpace(label)))
+	}
+	bind = append(bind, args...)
+	bind = append(bind, offset+limit)
+	bind = append(bind, args...)
+	return query, append(bind, limit, offset)
 }

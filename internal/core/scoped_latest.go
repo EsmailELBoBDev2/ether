@@ -2,14 +2,14 @@ package core
 
 import "context"
 
-type scopedEmbyLatestKey struct{}
+type embyUserLatestKey struct{}
 
-// WithScopedEmbyLatest marks a Latest request made with a user path and library parent.
-func WithScopedEmbyLatest(ctx context.Context) context.Context {
-	return context.WithValue(ctx, scopedEmbyLatestKey{}, true)
+// WithEmbyUserLatest marks an Emby Latest request made through the user path.
+func WithEmbyUserLatest(ctx context.Context) context.Context {
+	return context.WithValue(ctx, embyUserLatestKey{}, true)
 }
 
-func ScopedEmbyLatest(ctx context.Context) bool {
-	enabled, _ := ctx.Value(scopedEmbyLatestKey{}).(bool)
+func EmbyUserLatest(ctx context.Context) bool {
+	enabled, _ := ctx.Value(embyUserLatestKey{}).(bool)
 	return enabled
 }

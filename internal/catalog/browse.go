@@ -244,7 +244,7 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 	labelledMovieRankPage := store.DialectOf(c.db) == store.Postgres && q.Filter.Type == core.TypeMovie && len(q.Filter.IncludeCollectionNames) > 0 &&
 		q.NoTotal && !q.CheapTotal && q.Sort == "" && q.AfterKey == 0 && len(q.SortTerms) == 0 &&
 		q.Filter.IncludeKeys == nil && q.Filter.CollectionMembers == 0 && !q.Filter.LocalOnly && c.canRankPage(q, core.TypeMovie)
-	labelledLatestMoviePage := c.usePostgresScopedMovieLatest(ctx, q)
+	labelledLatestMoviePage := c.usePostgresEmbyMovieLatest(ctx, q)
 	conditionFilter := q.Filter
 	if labelledMovieRankPage {
 		// Apply these same label predicates through the live grant joins when
@@ -252,7 +252,7 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 		conditionFilter.IncludeCollectionNames, conditionFilter.ExcludeCollectionNames = nil, nil
 	}
 	if labelledLatestMoviePage {
-		// The Latest page applies the allow labels through statement-local joins.
+		// The Latest page starts from the live allow labels.
 		conditionFilter.IncludeCollectionNames = nil
 	}
 	conditions, args, err := c.browseConditions(ctx, conditionFilter, false, browseAllTiers, cfg, nowTS, false, q.Filter.IncludeKeys != nil, resolvedStudios)
@@ -575,8 +575,8 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 	}
 	switch {
 	case labelledLatestMoviePage:
-		query, args := c.postgresScopedMovieLatest(q.Filter.IncludeCollectionNames, pageWhere, pageArgs)
-		if items, err = c.queryPagedTitles(ctx, query, append(args, limit, offset)...); err != nil {
+		query, args := c.postgresEmbyMovieLatest(q.Filter.IncludeCollectionNames, pageWhere, pageArgs, offset, limit)
+		if items, err = c.queryPagedTitles(ctx, query, args...); err != nil {
 			return core.Page{}, err
 		}
 	case studioSource != "":

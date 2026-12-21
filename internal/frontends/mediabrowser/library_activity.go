@@ -211,8 +211,8 @@ func (i *instance) libraryActivity(w http.ResponseWriter, r *http.Request, lates
 		}
 		perftrace.CataloguePhase(r.Context(), "latest_candidates")
 		ctx := r.Context()
-		if i.protocol == "emby" && r.PathValue("userId") != "" && view != "" {
-			ctx = frontend.WithScopedEmbyLatest(ctx)
+		if i.protocol == "emby" && r.PathValue("userId") != "" {
+			ctx = frontend.WithEmbyUserLatest(ctx)
 		}
 		var rows []frontend.LatestItem
 		if grouped, ok := i.host.Experience.(frontend.LibraryActivityGrouping); ok {

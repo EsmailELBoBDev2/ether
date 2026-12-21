@@ -90,6 +90,8 @@ func CollectionLabelPredicateSQL(d store.Dialect, name, keySQL string, labels []
 type PostgresBrowseLabels struct {
 	CTEs          string
 	CTEArgs       []any
+	TagKeys       string
+	MemberKeys    string
 	Joins         string
 	Predicate     string
 	PredicateArgs []any
@@ -107,7 +109,8 @@ func PostgresBrowseLabelSQL(labels []string, deny, ownerCollections bool) Postgr
 	tagged := prefix + "_tags"
 	titleTag, showTag := prefix+"_title_tag", prefix+"_show_tag"
 	p := PostgresBrowseLabels{
-		CTEs: tagged + " AS MATERIALIZED (SELECT DISTINCT key FROM catalog_owner_tags WHERE tag IN (" + store.Placeholders(len(labels)) + "))",
+		CTEs:    tagged + " AS MATERIALIZED (SELECT DISTINCT key FROM catalog_owner_tags WHERE tag IN (" + store.Placeholders(len(labels)) + "))",
+		TagKeys: tagged,
 		Joins: " LEFT JOIN " + tagged + " " + titleTag + " ON " + titleTag + ".key=t.key" +
 			" LEFT JOIN " + tagged + " " + showTag + " ON " + showTag + ".key=t.show_key",
 	}
@@ -123,6 +126,7 @@ func PostgresBrowseLabelSQL(labels []string, deny, ownerCollections bool) Postgr
 	memberKey := ""
 	if ownerCollections {
 		members := prefix + "_members"
+		p.MemberKeys = members
 		match, args := collectionMatchSQL(store.Postgres, "(cs.spec_json::jsonb->>'name')", labels)
 		p.CTEs += ", " + members + ` AS MATERIALIZED (
 			SELECT DISTINCT cm.key FROM collections_specs cs

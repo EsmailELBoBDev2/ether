@@ -298,6 +298,7 @@
 {"name":"catalog_titles_episode_updated","table":"catalog_titles","def":"ON catalog_titles USING btree (fetched_at DESC, key) WHERE ((type = 'episode'::text) AND (release_known = 1) AND (adult = 0))"},
 {"name":"catalog_titles_imdb","table":"catalog_titles","def":"ON catalog_titles USING btree (imdb)"},
 {"name":"catalog_titles_latest_movie","table":"catalog_titles","def":"ON catalog_titles USING btree (released_ts DESC, key) WHERE ((type = 'movie'::text) AND (browsable = 1) AND (adult = 0) AND (release_known = 1))"},
+{"name":"catalog_titles_latest_movie_label","table":"catalog_titles","def":"ON catalog_titles USING btree (lower(btrim(collection_name)), released_ts DESC, key) WHERE ((type = 'movie'::text) AND (adult = 0) AND (release_known = 1))"},
 {"name":"catalog_titles_movie_year_pending","table":"catalog_titles","def":"ON catalog_titles USING btree (browsable DESC, popularity DESC, key) WHERE ((type = 'movie'::text) AND (year_source = ''::text))"},
 {"name":"catalog_titles_plex_key_roots","table":"catalog_titles","def":"ON catalog_titles USING btree (key) INCLUDE (type, browsable, release_known, released_ts) WHERE ((adult = 0) AND ((key)::numeric \u003e (0)::numeric) AND (type = ANY (ARRAY['movie'::text, 'show'::text])))"},
 {"name":"catalog_titles_plex_key_type","table":"catalog_titles","def":"ON catalog_titles USING btree (type, key) INCLUDE (browsable, release_known, released_ts, show_key, season, child_count, manual_type) WHERE ((adult = 0) AND ((key)::numeric \u003e (0)::numeric))"},

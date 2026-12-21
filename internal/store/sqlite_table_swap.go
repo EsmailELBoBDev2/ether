@@ -879,7 +879,7 @@ func (w tableSwap) exchange(ctx context.Context, db *sql.DB, plan swapPlan) erro
 	return err
 }
 
-type schemaObject struct{ kind, name, sql string }
+type schemaObject struct{ schema, kind, name, sql string }
 
 func (w tableSwap) exchangeTx(ctx context.Context, tx *sql.Tx, plan swapPlan) (err error) {
 	stats, err := w.copyStats(ctx, tx)
@@ -889,8 +889,15 @@ func (w tableSwap) exchangeTx(ctx context.Context, tx *sql.Tx, plan swapPlan) (e
 	// Every view and trigger that names the table, its own triggers among
 	// them, is dropped before the renames and put back as it was written
 	// after them: the renames move nothing but the tables (legacyAlterTable).
-	rows, err := tx.QueryContext(ctx, `SELECT type, name, tbl_name, sql FROM main.sqlite_schema
-		WHERE type IN ('view','trigger') AND sql IS NOT NULL AND name NOT IN (?,?,?) ORDER BY type='trigger', rowid`,
+	// SQLite moves the owning table of even a TEMP trigger in legacy mode.
+	// Save those on this connection too, before they can follow the retired table.
+	rows, err := tx.QueryContext(ctx, `SELECT schema_name, type, name, tbl_name, sql FROM (
+		SELECT 'main' AS schema_name, type, name, tbl_name, sql, rowid AS ordinal FROM main.sqlite_schema
+		WHERE type IN ('view','trigger') AND sql IS NOT NULL AND name NOT IN (?,?,?)
+		UNION ALL
+		SELECT 'temp', type, name, tbl_name, sql, rowid FROM temp.sqlite_schema
+		WHERE type='trigger' AND sql IS NOT NULL
+	) ORDER BY type='trigger', schema_name, ordinal`,
 		w.triggers[0], w.triggers[1], w.triggers[2])
 	if err != nil {
 		return err
@@ -904,7 +911,7 @@ func (w tableSwap) exchangeTx(ctx context.Context, tx *sql.Tx, plan swapPlan) (e
 	for rows.Next() {
 		var o schemaObject
 		var on string
-		if err := rows.Scan(&o.kind, &o.name, &on, &o.sql); err != nil {
+		if err := rows.Scan(&o.schema, &o.kind, &o.name, &on, &o.sql); err != nil {
 			rows.Close()
 			return err
 		}
@@ -935,10 +942,10 @@ func (w tableSwap) exchangeTx(ctx context.Context, tx *sql.Tx, plan swapPlan) (e
 	}()
 	statements := make([]string, 0, 8+len(dependents))
 	for _, trigger := range w.triggers {
-		statements = append(statements, `DROP TRIGGER IF EXISTS `+quoteIdent(trigger))
+		statements = append(statements, `DROP TRIGGER IF EXISTS main.`+quoteIdent(trigger))
 	}
 	for _, o := range dependents {
-		statements = append(statements, `DROP `+strings.ToUpper(o.kind)+` IF EXISTS `+quoteIdent(o.name))
+		statements = append(statements, `DROP `+strings.ToUpper(o.kind)+` IF EXISTS `+o.schema+`.`+quoteIdent(o.name))
 	}
 	statements = append(statements,
 		`ALTER TABLE `+quoteIdent(w.table)+` RENAME TO `+quoteIdent(w.retired),
@@ -952,7 +959,12 @@ func (w tableSwap) exchangeTx(ctx context.Context, tx *sql.Tx, plan swapPlan) (e
 		return err
 	}
 	for _, o := range dependents {
-		if _, err := tx.ExecContext(ctx, o.sql); err != nil {
+		ddl := o.sql
+		if o.schema == "temp" {
+			// SQLite stores TEMP trigger definitions with a CREATE TRIGGER prefix.
+			ddl = reSQLiteCreate.ReplaceAllString(ddl, "CREATE TEMP TRIGGER")
+		}
+		if _, err := tx.ExecContext(ctx, ddl); err != nil {
 			return fmt.Errorf("put back %s %s: %w", o.kind, o.name, err)
 		}
 	}

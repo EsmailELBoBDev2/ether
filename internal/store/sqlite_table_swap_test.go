@@ -240,6 +240,68 @@ func swapStatsOf(t *testing.T, db *sql.DB, table string) TableSwapStats {
 	return TableSwapStats{}
 }
 
+func TestOnlineIndexSwapKeepsTempTriggerAfterRetirement(t *testing.T) {
+	ctx := context.Background()
+	// Reuse the connection for the exchange and later rename. Retire the old
+	// table on another connection, which cannot see the first one's triggers.
+	path := filepath.Join(t.TempDir(), "ether.db")
+	db := rawSQLite(t, path)
+	t.Cleanup(func() { db.Close() })
+	t.Cleanup(func() { onlineWorks.Delete(db) })
+	retireDB := rawSQLite(t, path)
+	t.Cleanup(func() { retireDB.Close() })
+	exec := func(statement string) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	exec(`CREATE TABLE catalog_titles (id INTEGER PRIMARY KEY);
+CREATE TABLE plugin_items (item_ref TEXT PRIMARY KEY, genre TEXT NOT NULL);
+CREATE TABLE plugin_title_genres (item_ref TEXT NOT NULL, genre TEXT NOT NULL, genre_fold TEXT);
+CREATE TRIGGER plugin_title_genres_insert AFTER INSERT ON plugin_items BEGIN
+ INSERT INTO plugin_title_genres(item_ref, genre) VALUES (NEW.item_ref, NEW.genre);
+END;
+CREATE TEMP TRIGGER plugin_title_genres_fold_insert AFTER INSERT ON main.plugin_title_genres
+WHEN NEW.genre GLOB '` + SQLiteNonASCIIGlob + `' BEGIN
+ UPDATE plugin_title_genres SET genre_fold=unicode_lower(NEW.genre) WHERE rowid=NEW.rowid;
+END;
+INSERT INTO plugin_items VALUES ('before', 'Épopée');`)
+
+	w := newTableSwap("plugin_title_genres")
+	if err := w.begin(ctx, db, []SQLiteIndex{{
+		Name: "plugin_title_genres_folded",
+		DDL:  `CREATE INDEX plugin_title_genres_folded ON plugin_title_genres(genre_fold, item_ref) WHERE genre_fold IS NOT NULL`,
+	}}, nil); err != nil {
+		t.Fatalf("begin swap: %v", err)
+	}
+	if err := w.continueSwap(ctx, db); err != nil {
+		t.Fatalf("copy genres: %v", err)
+	}
+	if err := w.continueSwap(ctx, db); err != nil {
+		t.Fatalf("exchange genres: %v", err)
+	}
+	if !tableExists(t, db, w.retired) {
+		t.Fatal("the exchange did not leave a retired table to drain")
+	}
+	if done, err := w.retireUnit(ctx, retireDB); err != nil || !done {
+		t.Fatalf("retire genres: done=%v, err=%v", done, err)
+	}
+	wantNoSwapLeft(t, db, w.table)
+
+	exec(`ALTER TABLE catalog_titles RENAME TO catalog_titles_swap_retired`)
+	exec(`INSERT INTO plugin_items VALUES ('after', 'Dráma'), ('ascii', 'Drama')`)
+	if n := onlineCount(t, db, `SELECT COUNT(*) FROM plugin_title_genres WHERE
+		(item_ref='before' AND genre_fold='épopée') OR (item_ref='after' AND genre_fold='dráma') OR
+		(item_ref='ascii' AND genre_fold IS NULL)`); n != 3 {
+		t.Errorf("got %d correctly folded genre rows, want 3", n)
+	}
+	if n := onlineCount(t, db, `SELECT COUNT(*) FROM temp.sqlite_schema
+		WHERE type='trigger' AND name='plugin_title_genres_fold_insert' AND tbl_name='plugin_title_genres'`); n != 1 {
+		t.Errorf("got %d TEMP fold triggers on the live table, want 1", n)
+	}
+}
+
 // The table is rebuilt beside itself in bounded turns while clients write,
 // across a restart, and ends with the migration's index, its statistics, its
 // trigger and view still pointing at it, and nothing of the swap left.

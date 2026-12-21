@@ -25,7 +25,7 @@ func (m *ownerMediUX) sync(ctx context.Context, owner int64, id string, automati
 	if err != nil {
 		return app, 0, nil, err
 	}
-	if app.Set.ID == 0 || automatic && !app.AutoSync {
+	if !app.SyncAvailable() || automatic && !app.AutoSync {
 		return app, 0, nil, core.ErrUnsupported
 	}
 	set, err := m.client.Set(ctx, app.Set)
@@ -48,26 +48,17 @@ func (m *ownerMediUX) sync(ctx context.Context, owner int64, id string, automati
 // A sync can update a chosen slot or add a newly discovered season or episode
 // in a chosen show and category. It never opts a boxset into additional titles.
 func mediuxSyncSelection(app artworkservice.MediUXApplication, assets []artworkservice.MediUXPreviewAsset) ([]artworkservice.MediUXPreviewAsset, []artworkservice.MediUXConflict) {
-	type group struct {
-		ref      mediux.Ref
-		provider string
-		id       int64
-		kind     mediux.AssetKind
-	}
-	groupOf := func(asset mediux.Asset) group {
-		return group{asset.Set, asset.Target.Provider, asset.Target.ProviderID, asset.Kind}
-	}
 	old := make(map[string]artworkservice.MediUXAppliedAsset, len(app.Assets))
 	slots := make(map[artworkservice.MediUXSlot]bool, len(app.Assets)+len(app.Excluded))
 	for _, slot := range app.Excluded {
 		slots[slot] = true
 	}
-	active := make(map[group]bool)
+	active := make(map[artworkservice.MediUXSyncGroup]bool)
 	for _, asset := range app.Assets {
 		old[asset.ID] = asset
 		slots[artworkservice.MediUXSlot{Target: asset.Key, Kind: asset.Source.Kind}] = true
 		if asset.Status == "applied" {
-			active[groupOf(asset.Source)] = true
+			active[asset.SyncGroup()] = true
 		}
 	}
 	var selected []artworkservice.MediUXPreviewAsset
@@ -90,7 +81,7 @@ func mediuxSyncSelection(app artworkservice.MediUXApplication, assets []artworks
 			continue
 		}
 		key := artworkservice.MediUXSlot{Target: asset.Key, Kind: asset.Source.Kind}
-		if active[groupOf(asset.Source)] && !slots[key] {
+		if active[asset.SyncGroup()] && !slots[key] {
 			if asset.Version != "" {
 				conflicts = append(conflicts, artworkservice.MediUXConflict{AssetID: asset.ID, Reason: "edited_after"})
 				continue

@@ -8,6 +8,9 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"net/http"
+	"net/http/httptest"
+	"regexp"
 	"testing"
 	"time"
 
@@ -172,4 +175,178 @@ func mediuxTestPNG(t *testing.T, red uint8) []byte {
 		t.Fatal(err)
 	}
 	return buf.Bytes()
+}
+
+func TestMediUXSyncRechecksRevertAfterStaging(t *testing.T) {
+	left, right, owner, show, season, episode := mediuxTwoStores(t)
+	ctx := t.Context()
+	set := mediux.Ref{Kind: mediux.Show, ID: 80}
+	seasonArt := mediuxTestAsset("season-zero", season, set, mediux.SeasonPoster)
+	card := mediuxTestAsset("special-one", episode, set, mediux.TitleCard)
+	data := mediuxTestPNG(t, 30)
+	p, err := left.SaveMediUXPreview(ctx, owner.ID, MediUXPreview{Set: mediux.Set{Ref: set}, Target: show})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := left.ApplyMediUX(ctx, owner.ID, p, []MediUXImage{{seasonArt, data, "image/png"}, {card, data, "image/png"}}, "both", true, true); err != nil {
+		t.Fatal(err)
+	}
+	before, err := left.ReadMediUXApplication(ctx, owner.ID, p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	newSeason := mediuxTestAsset("season-one", core.SeasonKey(74, 1), set, mediux.SeasonPoster)
+	newCard := mediuxTestAsset("special-two", core.EpisodeKey(74, 0, 2), set, mediux.TitleCard)
+	staged := []MediUXImage{{newSeason, data, "image/png"}, {newCard, data, "image/png"}}
+	for _, asset := range before.Assets {
+		if asset.ID == card.ID {
+			asset.Source.Art.ID = "updated"
+			staged = append(staged, MediUXImage{asset.MediUXPreviewAsset, data, "image/png"})
+		}
+	}
+
+	// The second node commits while the first node's sync is between its
+	// read of the selection and the write of the already downloaded assets.
+	if _, n, _, err := right.RevertMediUX(ctx, owner.ID, p.ID, []string{card.ID}); err != nil || n != 1 {
+		t.Fatalf("selective restore: count=%d error=%v", n, err)
+	}
+	_, n, conflicts, err := left.SyncMediUX(ctx, owner.ID, p.ID, mediux.Header{}, staged, false)
+	if err != nil || n != 1 || len(conflicts) != 2 || conflicts[0].AssetID != newCard.ID || conflicts[1].AssetID != card.ID {
+		t.Fatalf("sync after selective restore: count=%d conflicts=%+v error=%v", n, conflicts, err)
+	}
+	if stamp := right.manualArtworkStamp(ctx, newCard.Key, frontend.ImageStill); stamp != "" {
+		t.Fatalf("reverted category selected a new card: %q", stamp)
+	}
+	if restored, n, _, err := right.RevertMediUX(ctx, owner.ID, p.ID, nil); err != nil || n != 2 || restored.SyncAvailable() {
+		t.Fatalf("full restore: count=%d available=%t error=%v", n, restored.SyncAvailable(), err)
+	}
+	for _, automatic := range []bool{true, false} {
+		if _, _, _, err := left.SyncMediUX(ctx, owner.ID, p.ID, mediux.Header{}, staged, automatic); !errors.Is(err, core.ErrUnsupported) {
+			t.Fatalf("sync revived a fully reverted application: automatic=%t error=%v", automatic, err)
+		}
+	}
+}
+
+func TestMediUXInitialExtractionAndSignedVersionsAcrossStores(t *testing.T) {
+	left, right, owner, show, season, episode := mediuxTwoStores(t)
+	ctx := t.Context()
+	set := mediux.Ref{Kind: mediux.Show, ID: 80}
+	collection := core.CollectionKey(81)
+	assets := []MediUXPreviewAsset{
+		mediuxTestAsset("show", show, set, mediux.Poster),
+		mediuxTestAsset("specials", season, set, mediux.SeasonPoster),
+		mediuxTestAsset("episode", episode, set, mediux.TitleCard),
+		mediuxTestAsset("collection", collection, set, mediux.CollectionPoster),
+	}
+	selected, extracted := mediuxTestPNG(t, 170), mediuxTestPNG(t, 220)
+	images := make([]MediUXImage, 0, len(assets))
+	for _, asset := range assets {
+		images = append(images, MediUXImage{asset, selected, "image/png"})
+	}
+	p, err := left.SaveMediUXPreview(ctx, owner.ID, MediUXPreview{Set: mediux.Set{Ref: set}, Assets: assets})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := left.ApplyMediUX(ctx, owner.ID, p, images, "all", true, true); err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest(http.MethodPost, "/api/catalog/title/"+episode.String()+"/manual-artwork/still?initial=1", bytes.NewReader(extracted))
+	if err := right.UploadManualArtwork(httptest.NewRecorder(), r, owner, episode, frontend.ImageStill); err != nil {
+		t.Fatal(err)
+	}
+	if got := mediuxReadListed(t, left, owner, episode, frontend.ImageStill); !bytes.Equal(got, selected) {
+		t.Fatal("initial extraction replaced selected artwork")
+	}
+	right.LandscapeThumb = true
+	if got := mediuxReadListed(t, right, owner, episode, frontend.ImageThumb); !bytes.Equal(got, selected) {
+		t.Fatal("landscape thumb used a different episode still")
+	}
+	titleVersions := func() []string {
+		var versions []string
+		for _, slot := range []ownerArtworkSlot{{show, frontend.ImagePoster}, {season, frontend.ImagePoster}, {episode, frontend.ImageStill}} {
+			title, err := right.Catalog.StoredTitle(ctx, slot.key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			versions = append(versions, right.OwnerArtworkVersionContext(ctx, title, slot.kind))
+		}
+		return versions
+	}
+	before := titleVersions()
+	collectionBefore := right.OwnerCollectionArtworkVersion(ctx, collection, frontend.ImagePoster)
+	if !regexp.MustCompile(`^[0-9a-f]{32}$`).MatchString(collectionBefore) {
+		t.Fatalf("non-opaque collection stamp: %q", collectionBefore)
+	}
+	thumb := mediuxListedImage(t, right, owner, episode, frontend.ImageThumb)
+	still := mediuxListedImage(t, right, owner, episode, frontend.ImageStill)
+	skip := false
+	if _, err := left.UpdateMediUX(ctx, owner.ID, p.ID, nil, &skip); err != nil {
+		t.Fatal(err)
+	}
+	after := titleVersions()
+	for i, stamp := range before {
+		if stamp == "" || after[i] == "" || stamp == after[i] {
+			t.Fatalf("toggle did not change the artwork version: %v -> %v", before, after)
+		}
+	}
+	if thumb.Tag == mediuxListedImage(t, right, owner, episode, frontend.ImageThumb).Tag ||
+		still.Tag == mediuxListedImage(t, right, owner, episode, frontend.ImageStill).Tag ||
+		collectionBefore == right.OwnerCollectionArtworkVersion(ctx, collection, frontend.ImagePoster) {
+		t.Fatal("a signed image retained its old version after the overlay toggle")
+	}
+	if _, count, _, err := right.RevertMediUX(ctx, owner.ID, p.ID, []string{"episode"}); err != nil || count != 1 {
+		t.Fatalf("restore: count=%d error=%v", count, err)
+	}
+	if got := mediuxReadListed(t, left, owner, episode, frontend.ImageStill); !bytes.Equal(got, extracted) {
+		t.Fatal("restore did not surface the initial extraction")
+	}
+}
+
+func mediuxTestAsset(id string, key core.RatingKey, set mediux.Ref, kind mediux.AssetKind) MediUXPreviewAsset {
+	return MediUXPreviewAsset{ID: id, Key: key, Source: mediux.Asset{Set: set, Kind: kind,
+		Target: mediux.Target{Kind: mediux.Show, Provider: "tmdb", ProviderID: 74}, Art: mediux.Art{ID: id}}}
+}
+
+func mediuxTwoStores(t *testing.T) (Source, Source, *core.Viewer, core.RatingKey, core.RatingKey, core.RatingKey) {
+	t.Helper()
+	db := store.OpenTest(t)
+	show, season, episode := core.ShowKey(74), core.SeasonKey(74, 0), core.EpisodeKey(74, 0, 1)
+	titles := storedArtwork{
+		show:                      {Key: show, Type: core.TypeShow},
+		season:                    {Key: season, Type: core.TypeSeason, ShowKey: show},
+		episode:                   {Key: episode, Type: core.TypeEpisode, ShowKey: show, ManualType: "episode", Episode: 1},
+		core.SeasonKey(74, 1):     {Key: core.SeasonKey(74, 1), Type: core.TypeSeason, ShowKey: show, Season: 1},
+		core.EpisodeKey(74, 0, 2): {Key: core.EpisodeKey(74, 0, 2), Type: core.TypeEpisode, ShowKey: show, Episode: 2},
+	}
+	for key, title := range titles {
+		title.Released = time.Unix(1, 0)
+		titles[key] = title
+		if _, err := db.ExecContext(t.Context(), `INSERT INTO catalog_titles(key,type,show_key,season,episode) VALUES(?,?,?,?,?)`,
+			key, string(title.Type), title.ShowKey, title.Season, title.Episode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	owner := &core.Viewer{ID: 1, IsOwner: true}
+	catalog := mediuxArtworkCatalog{db: db, storedArtwork: titles}
+	visibility := experience.Visibility{Policy: &artworkPolicy{viewer: owner}}
+	return Source{ManualArtworkDB: db, OwnerDir: t.TempDir(), Catalog: catalog, Visibility: visibility},
+		Source{ManualArtworkDB: db, OwnerDir: t.TempDir(), Catalog: catalog, Visibility: visibility},
+		owner, show, season, episode
+}
+
+func mediuxListedImage(t *testing.T, source Source, owner *core.Viewer, key core.RatingKey, kind string) frontend.Image {
+	t.Helper()
+	ctx := frontend.WithArtworkKinds(t.Context(), map[string]bool{kind: true})
+	images, _, err := source.List(ctx, frontend.ArtworkRequest{Viewer: owner, Item: key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, image := range images {
+		if image.Kind == kind {
+			return image
+		}
+	}
+	t.Fatalf("missing %s for %s", kind, key)
+	return frontend.Image{}
 }

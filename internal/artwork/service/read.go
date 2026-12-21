@@ -432,7 +432,7 @@ func (a Source) readEntry(ctx context.Context, req frontend.ArtworkRequest, entr
 			_, path := a.Discovery.Overlays.Paths(ctx, req.Viewer, t, req.Device.Language)
 			return a.remote(ctx, path, width)
 		}
-		if entry.image.Kind == frontend.ImageThumb && (a.OrderedPosters == nil || !a.OrderedPosters() ||
+		if entry.image.Kind == frontend.ImageThumb && (!a.UsesOrderedPosters() ||
 			(t.Type != core.TypeMovie && t.Type != core.TypeShow)) {
 			path, _ := a.Discovery.Overlays.Paths(ctx, req.Viewer, t, req.Device.Language)
 			return a.remote(ctx, path, width)

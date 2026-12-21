@@ -11,6 +11,11 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
+type ownerArtworkSlot struct {
+	key  core.RatingKey
+	kind string
+}
+
 type ownerArtworkRow struct {
 	data        []byte
 	contentType string
@@ -126,6 +131,15 @@ func (a Source) uploadSharedArtwork(ctx context.Context, key core.RatingKey, kin
 		if err != nil || n == 0 {
 			return err
 		}
+		// A first extraction supplies the automatic fallback. Applying artwork
+		// before extraction must not let that job replace the active still.
+		var selected bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM catalog_manual_artwork WHERE key=? AND kind='still')`, key).Scan(&selected); err != nil {
+			return err
+		}
+		if selected {
+			return tx.Commit()
+		}
 	}
 	if err := writeOwnerRow(ctx, tx, key, kind, row); err != nil {
 		return err
@@ -153,7 +167,7 @@ func (a Source) OwnerCollectionArtworkVersion(ctx context.Context, key core.Rati
 	if !artworkCollectionKey(key) {
 		return ""
 	}
-	return a.manualArtworkStamp(ctx, key, kind)
+	return opaqueOwnerArtworkVersion(a.manualArtworkRevision(ctx, key, kind).renderVersion())
 }
 
 func (a Source) ClearManualArtwork(ctx context.Context, viewer *core.Viewer, key core.RatingKey, kind string) error {

@@ -44,15 +44,23 @@ func (s *Service) InspectWithLang(ctx context.Context, u *core.User, t *core.Tit
 	return s.inspectWithAspect(ctx, u, t, cfg, lang, cfg.Landscape), nil
 }
 
+type studioExplainKey struct{}
+
 func (s *Service) inspectWithAspect(ctx context.Context, u *core.User, t *core.Title, cfg Settings, lang string, landscape bool) Presentation {
 	out := s.presentation(ctx, u, t, cfg, lang)
 	if cfg.hasCreditsLayer() {
 		out.Layers = append(out.Layers, creditsLayerReport(t, cfg, out.Elements.CreditsLabel, lang))
 	}
 	kind := studioArtworkKind(t, landscape)
+	if kind == "backdrop" && s.OwnerArtworkVersion(ctx, t, kind) == "" && t.BackdropPath == "" {
+		kind = "poster"
+	}
 	skipped := s.skipTitleLayers(ctx, t, kind)
-	if !skipped && kind == "backdrop" && t.BackdropPath == "" {
-		skipped = s.skipTitleLayers(ctx, t, "poster")
+	if skipped && kind == "poster" && ctx.Value(studioExplainKey{}) == true {
+		if source := s.orderedStudioPosterSource(t); source != nil {
+			image, _, err := s.orderedStudioPoster(ctx, source, u, t, cfg, lang, 342, false)
+			skipped = err == nil && image.Source == "owner"
+		}
 	}
 	if skipped {
 		for _, key := range []string{"logo", "vignette"} {

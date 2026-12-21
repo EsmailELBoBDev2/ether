@@ -83,6 +83,12 @@ func (a *LocalAssets) PathFor(ctx context.Context, folder string, t, show *core.
 		return ""
 	}
 	parent := t
+	season, episode := t.Season, t.Episode
+	// TMDB child keys retain the aired coordinates when the caller has
+	// projected a different episode order for display.
+	if !t.Key.Allocated() && (t.Key.Kind() == core.KindSeason || t.Key.Kind() == core.KindEpisode) {
+		season, episode = t.Key.Season(), t.Key.Episode()
+	}
 	var names []string
 	switch t.Type {
 	case core.TypeMovie, core.TypeShow:
@@ -107,22 +113,22 @@ func (a *LocalAssets) PathFor(ctx context.Context, folder string, t, show *core.
 			names = []string{"logo"}
 		}
 	case core.TypeSeason:
-		if show == nil || t.Season < 0 {
+		if show == nil || season < 0 {
 			return ""
 		}
 		parent = show
-		prefix := fmt.Sprintf("Season%02d", t.Season)
+		prefix := fmt.Sprintf("Season%02d", season)
 		if kind == "poster" {
 			names = []string{prefix}
 		} else if kind == "backdrop" {
 			names = []string{prefix + "_background", prefix + "_backdrop"}
 		}
 	case core.TypeEpisode:
-		if show == nil || t.Season < 0 || t.Episode < 1 || kind != "still" {
+		if show == nil || season < 0 || episode < 1 || kind != "still" {
 			return ""
 		}
 		parent = show
-		names = []string{fmt.Sprintf("S%02dE%02d", t.Season, t.Episode)}
+		names = []string{fmt.Sprintf("S%02dE%02d", season, episode)}
 	default:
 		if t.Key.Kind() != core.KindCollection && t.Key.Kind() != core.KindSmart {
 			return ""

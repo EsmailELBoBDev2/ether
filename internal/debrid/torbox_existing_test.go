@@ -75,9 +75,8 @@ func torBoxRows(n int, extra string) string {
 	return "[" + strings.Join(rows, ",") + "]"
 }
 
-// An add is removed as Ether's own only when the item's created_at shows the
-// add made it. A listing never proves it (another app can add the hash
-// after the listing), and a listing that held the hash vetoes it.
+// A recent timestamp cannot distinguish another app adding after the listing.
+// Previously seen items also retain their held flag when they become ready.
 func TestTorBoxAddOfHeldItemIsNeverRemoved(t *testing.T) {
 	answered := time.Date(2026, 12, 13, 19, 34, 25, 0, time.UTC)
 	date := answered.Format(http.TimeFormat)
@@ -90,16 +89,16 @@ func TestTorBoxAddOfHeldItemIsNeverRemoved(t *testing.T) {
 		listFails bool
 		listed    bool // a look-up ran before the add
 		createdAt string
-		removable bool
+		fresh     bool
 	}{
 		{name: "no look-up, no created_at"},
 		{name: "listing lacked it, no created_at", rows: torBoxRows(3, ""), listed: true},
 		{name: "listing lacked it, old created_at", rows: torBoxRows(3, ""), listed: true, createdAt: old},
 		{name: "listing held it, fresh created_at", rows: torBoxRows(3, unfinished), listed: true, createdAt: fresh},
 		{name: "long listing held it, fresh created_at", rows: torBoxRows(1000, unfinished), listed: true, createdAt: fresh},
-		{name: "listing failed, fresh created_at", listFails: true, listed: true, createdAt: fresh, removable: true},
-		{name: "no look-up, fresh created_at", createdAt: fresh, removable: true},
-		{name: "listing lacked it, fresh created_at", rows: torBoxRows(3, ""), listed: true, createdAt: fresh, removable: true},
+		{name: "listing failed, fresh created_at", listFails: true, listed: true, createdAt: fresh, fresh: true},
+		{name: "no look-up, fresh created_at", createdAt: fresh, fresh: true},
+		{name: "another app adds after the listing", rows: torBoxRows(3, ""), listed: true, createdAt: fresh, fresh: true},
 	}
 	for _, tc := range cases {
 		for _, ready := range []bool{false, true} {
@@ -119,24 +118,16 @@ func TestTorBoxAddOfHeldItemIsNeverRemoved(t *testing.T) {
 				f.mu.Unlock()
 				switch {
 				case ready:
-					if err != nil || acq.TorrentID != "77" || !acq.Added || acq.maybeHeld == tc.removable {
+					if err != nil || acq.TorrentID != "77" || !acq.Added || acq.maybeHeld == tc.fresh {
 						t.Fatalf("ready item: %+v %v", acq, err)
-					}
-				case tc.removable:
-					if !errors.Is(err, core.ErrNotCached) || pendingTorrent(err) != "" {
-						t.Fatalf("own uncached add: %v, want removed", err)
 					}
 				default:
 					if !errors.Is(err, core.ErrNotCached) || pendingTorrent(err) != "77" {
 						t.Fatalf("possibly held item: %v, want pending 77", err)
 					}
 				}
-				want := 0
-				if tc.removable && !ready {
-					want = 1
-				}
-				if deletes != want {
-					t.Fatalf("delete requests = %d, want %d", deletes, want)
+				if deletes != 0 {
+					t.Fatalf("delete requests = %d, want zero", deletes)
 				}
 			})
 		}
@@ -170,22 +161,21 @@ func TestTorBoxQueuedCleanupAsksTheLeaseCheck(t *testing.T) {
 	}
 }
 
-// With no listing behind the add, the item's created_at proves the add made
-// it: TorBox keeps an item's first created_at when the same hash is added
-// again. Both times are TorBox's own (created_at and the answer's Date).
-func TestTorBoxCreatedAtProvesTheAddMadeTheItem(t *testing.T) {
+// TorBox's timestamps distinguish old from recently created items, but
+// cannot identify the creator of a recent item.
+func TestTorBoxCreatedAtDoesNotProveOwnership(t *testing.T) {
 	answered := time.Date(2026, 12, 13, 19, 34, 25, 0, time.UTC)
 	date := answered.Format(http.TimeFormat)
 	at := func(d time.Duration) string { return answered.Add(d).Format(time.RFC3339) }
 	cases := []struct {
 		name, date, createdAt string
 		uncached              bool // added without add_only_if_cached
-		removable             bool
+		fresh                 bool
 	}{
-		{name: "uncached add, new item", date: date, createdAt: at(-time.Second), uncached: true, removable: true},
+		{name: "uncached add, new item", date: date, createdAt: at(-time.Second), uncached: true, fresh: true},
 		{name: "uncached add, pre-existing item", date: date, createdAt: at(-time.Hour), uncached: true},
-		{name: "new item", date: date, createdAt: at(-time.Second), removable: true},
-		{name: "same second as the answer", date: date, createdAt: at(0), removable: true},
+		{name: "new item", date: date, createdAt: at(-time.Second), fresh: true},
+		{name: "same second as the answer", date: date, createdAt: at(0), fresh: true},
 		{name: "outside the margin", date: date, createdAt: at(-2 * time.Second)},
 		{name: "after the answer", date: date, createdAt: at(time.Second)},
 		{name: "pre-existing item", date: date, createdAt: at(-time.Hour)},
@@ -206,24 +196,18 @@ func TestTorBoxCreatedAtProvesTheAddMadeTheItem(t *testing.T) {
 				f.mu.Lock()
 				deletes := f.deletes
 				f.mu.Unlock()
-				want := 0
 				switch {
 				case ready:
-					if err != nil || acq.TorrentID != "77" || acq.maybeHeld == tc.removable {
+					if err != nil || acq.TorrentID != "77" || acq.maybeHeld == tc.fresh {
 						t.Fatalf("ready item: %+v %v", acq, err)
-					}
-				case tc.removable && !tc.uncached: // an uncached add keeps downloading
-					want = 1
-					if !errors.Is(err, core.ErrNotCached) || pendingTorrent(err) != "" {
-						t.Fatalf("own uncached add: %v, want removed", err)
 					}
 				default:
 					if !errors.Is(err, core.ErrNotCached) || pendingTorrent(err) != "77" {
 						t.Fatalf("possibly held item: %v, want pending 77", err)
 					}
 				}
-				if deletes != want {
-					t.Fatalf("delete requests = %d, want %d", deletes, want)
+				if deletes != 0 {
+					t.Fatalf("delete requests = %d, want zero", deletes)
 				}
 			})
 		}

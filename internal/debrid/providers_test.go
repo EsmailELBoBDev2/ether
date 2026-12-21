@@ -602,19 +602,27 @@ func TestAllDebridFlow(t *testing.T) {
 	}
 }
 
-func TestAllDebridNotReadyIsRemoved(t *testing.T) {
-	f := &fakeAD{ready: false}
-	srv := httptest.NewServer(f.handler(t))
-	defer srv.Close()
-	p := newAllDebrid(testKey, fastOpts(srv.URL))
-	req, settle := withClaims(t, acquireReq(true), config.DebridAllDebrid)
-	acq, err := p.Acquire(context.Background(), req)
-	settle(acq, err)
-	if !errors.Is(err, core.ErrNotCached) {
-		t.Fatalf("got %v", err)
-	}
-	if len(f.deleted) != 1 || f.deleted[0] != "555" {
-		t.Fatalf("deleted %v", f.deleted)
+func TestAllDebridUnprovenUncachedMagnetStays(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		appear []fakeADMagnet
+		itemID string
+	}{
+		{name: "upload returns new ID", itemID: "555"},
+		{name: "another app adds between list and upload", appear: []fakeADMagnet{{777, 1}}, itemID: "777"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeAD{appear: tc.appear}
+			req, settle := withClaims(t, acquireReq(true), config.DebridAllDebrid)
+			acq, err := adServer(t, f).Acquire(t.Context(), req)
+			settle(acq, err)
+			if !errors.Is(err, core.ErrNotCached) || pendingTorrent(err) != tc.itemID {
+				t.Fatalf("got %v, want not cached with retained item %s", err, tc.itemID)
+			}
+			if f.lists != 1 || f.uploads != 1 || len(f.deleted) != 0 {
+				t.Fatalf("lists %d, uploads %d, deletes %v", f.lists, f.uploads, f.deleted)
+			}
+		})
 	}
 }
 
@@ -678,8 +686,8 @@ func TestAllDebridHeldLiveMagnetIsPreferred(t *testing.T) {
 	}
 }
 
-// A failed magnet for the hash does not block a new upload. The id the
-// upload answers with is Ether's only when it is not one already held.
+// A failed magnet for the hash does not block a new upload. Even a different
+// ID in the result gives no exclusive creation proof.
 func TestAllDebridFailedHeldMagnetIsUploadedAgain(t *testing.T) {
 	t.Run("same id, still failed", func(t *testing.T) {
 		f := &fakeAD{held: []fakeADMagnet{{777, 7}}}
@@ -702,10 +710,10 @@ func TestAllDebridFailedHeldMagnetIsUploadedAgain(t *testing.T) {
 		req, settle := withClaims(t, acquireReq(true), config.DebridAllDebrid)
 		acq, err := adServer(t, f).Acquire(context.Background(), req)
 		settle(acq, err)
-		if !errors.Is(err, core.ErrNotCached) {
+		if !errors.Is(err, core.ErrNotCached) || pendingTorrent(err) != "555" {
 			t.Fatalf("got %v", err)
 		}
-		if f.uploads != 1 || len(f.deleted) != 1 || f.deleted[0] != "555" {
+		if f.uploads != 1 || len(f.deleted) != 0 {
 			t.Fatalf("uploads %d, deleted %v", f.uploads, f.deleted)
 		}
 	})

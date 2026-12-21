@@ -136,7 +136,7 @@ func baseCases() []baseCase {
 		{name: config.DebridAllDebrid + "/not-ready", handler: func(t *testing.T) http.Handler { return (&fakeAD{ready: false}).handler(t) },
 			provider: func(b string) Provider { return newAllDebrid(testKey, fastOpts(b)) }, req: func() AcquireRequest { return acquireReq(true) }, wantErr: true,
 			requests: []string{"GET /v4.1/magnet/status", "POST /v4/magnet/upload magnets%5B%5D=magnet%3A%3Fxt%3Durn%3Abtih%3Aabababababababababababababababababababab", "GET /v4.1/magnet/status", "GET /v4.1/magnet/status", "GET /v4.1/magnet/status", "POST /v4/magnet/delete id=555"},
-			err:      "alldebrid: magnet is not ready: not cached by any debrid provider: not available yet"},
+			err:      "alldebrid: magnet is not ready: not cached by any debrid provider: not available yet", ruleKeeps: true},
 		{name: config.DebridTorBox + "/not-cached", handler: func(t *testing.T) http.Handler { return (&fakeTorBox{cached: false}).handler(t) },
 			provider: func(b string) Provider { return newTorBox(testKey, fastOpts(b)) }, req: func() AcquireRequest { return episodeReq(true) }, wantErr: true,
 			requests: []string{"POST /torrents/createtorrent"},

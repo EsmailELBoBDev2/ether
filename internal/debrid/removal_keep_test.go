@@ -91,11 +91,10 @@ func (r keepRuleRow) name() string {
 }
 
 // proven is the rule's own part, written out on its own: the add's own
-// uncached trial of a cached-only add, created by it with strong proof
-// (partial on AllDebrid).
+// uncached trial of a cached-only add, created by it with strong proof.
 func (r keepRuleRow) proven() bool {
 	switch r.proof {
-	case "rd-strong", "ad-partial", "tb-partial", "torrin-strong":
+	case "rd-strong", "torrin-strong":
 		return r.purpose == "trial" && r.cachedOnly
 	}
 	return false

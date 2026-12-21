@@ -284,7 +284,7 @@ func TestRemovalRuleNeverWaitsOnPlay(t *testing.T) {
 		{"play carrying a Keep mark", func(ctx context.Context) context.Context { return core.WithExplicitPlay(core.WithKeepAdd(ctx)) }, false, 0},
 		{"keep", core.WithKeepAdd, true, 1},
 	} {
-		for _, kind := range []string{config.DebridRealDebrid, config.DebridAllDebrid, config.DebridTorBox, config.DebridTorrin} {
+		for _, kind := range deletingKinds {
 			t.Run(kind+"/"+tc.name, func(t *testing.T) {
 				total, atReturn := runRuleRowAt(t, kind, func(e *ruleEnv) {
 					e.ctx = tc.ctx(e.ctx)
@@ -306,8 +306,8 @@ var ruleClasses = []struct {
 	deletes bool
 }{
 	{config.DebridRealDebrid, true},
-	{config.DebridAllDebrid, true},
-	{config.DebridTorBox, true},
+	{config.DebridAllDebrid, false},
+	{config.DebridTorBox, false},
 	{config.DebridTorrin, true},
 	{config.DebridDebridLink, false},
 	{config.DebridOffcloud, false},
@@ -361,7 +361,7 @@ func TestRemovalRuleReasons(t *testing.T) {
 	}
 }
 
-// A creation proof written after the answer (TorBox's created_at) must
+// A strong creation proof written after the answer must
 // commit before the delete: while it is queued the decision waits for it
 // off Play's path, and a lost one keeps the item.
 func TestRemovalRuleProofPending(t *testing.T) {
@@ -376,7 +376,7 @@ func TestRemovalRuleProofPending(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
-			scope := claimTestScope(store.OpenTest(t), config.DebridTorBox, true)
+			scope := claimTestScope(store.OpenTest(t), config.DebridRealDebrid, true)
 			a := scope.begin()
 			a.send(ctx)
 			a.ack(claimAnswer{itemID: "T1", itemKind: itemTorrent})
@@ -398,7 +398,7 @@ func TestRemovalRuleProofPending(t *testing.T) {
 				<-entered
 				release = func() { close(hold) }
 			}
-			a.prove(originCreated, proofPartial, map[string]string{"created_at": "x"})
+			a.prove(originCreated, proofStrong, nil)
 			if !tc.stall {
 				flushClaims(t, scope.w)
 			}
@@ -664,7 +664,7 @@ func fakeDelete(ctx context.Context, deletes *atomic.Int32) error {
 func TestRemovalRuleOtherClaims(t *testing.T) {
 	other := strings.Repeat("cd", 20)
 	cutoff := claimTestNow.Add(-claimCleanupWindow)
-	for _, kind := range []string{config.DebridRealDebrid, config.DebridAllDebrid, config.DebridTorBox, config.DebridTorrin} {
+	for _, kind := range deletingKinds {
 		for _, tc := range []struct {
 			name  string
 			upper bool // the trial's hash given in capitals

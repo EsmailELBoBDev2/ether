@@ -244,6 +244,59 @@ SELECT 'again', provider_id, provider_kind, account_fp, info_hash, install_id, p
 	}
 }
 
+func TestRemovalCrashRestartRequiresStrongCreationProof(t *testing.T) {
+	for _, tc := range []struct {
+		kind, proof string
+		wantDeletes int32
+	}{
+		{config.DebridRealDebrid, proofStrong, 1},
+		{config.DebridAllDebrid, proofPartial, 0},
+		{config.DebridTorBox, proofPartial, 0},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			var deletes atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.Method == http.MethodGet && r.URL.Path == "/torrents/info/77":
+					fmt.Fprintf(w, `{"id":"77","hash":%q}`, testHash)
+				case r.Method == http.MethodDelete && r.URL.Path == "/torrents/delete/77":
+					deletes.Add(1)
+					w.WriteHeader(http.StatusNoContent)
+				default:
+					t.Errorf("unexpected provider request %s %s", r.Method, r.URL.Path)
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
+			db := store.OpenTest(t)
+			provider := config.DebridProvider{ID: "test", Kind: tc.kind, APIKey: testKey, Enabled: true}
+			stamp := claimTestNow.UnixMilli()
+			if _, err := db.Exec(`INSERT INTO debrid_claims
+(claim_id, provider_id, provider_kind, account_fp, info_hash, install_id, purpose, state, sent_at, acked_at, item_id, item_kind, origin, proof, outcome, cached_only, cleanup_due, remove_state)
+VALUES ('earlier', ?, ?, ?, ?, ?, 'trial', 'acked', ?, ?, '77', 'torrent', 'created', ?, 'not-cached', 1, ?, 'due')`,
+				provider.ID, provider.Kind, newEntry(provider, 1).accountFP(), testHash, claimTestInstall,
+				stamp-1, stamp, tc.proof, claimTestNow.Add(claimCleanupWindow).UnixMilli()); err != nil {
+				t.Fatal(err)
+			}
+			svc := NewService(config.Debrid{CachedOnly: true, RemoveUncached: true, Providers: []config.DebridProvider{provider}}, Options{
+				DB: db, InstallID: claimTestInstall, Now: func() time.Time { return claimTestNow.Add(time.Second) },
+				NewProvider: func(cfg config.DebridProvider, _ ProviderOptions) (Provider, error) {
+					return NewProvider(cfg, fastOpts(srv.URL))
+				},
+			})
+			svc.cleanups.Wait()
+			flushClaims(t, svc.claims)
+			svc.Close()
+			if got := deletes.Load(); got != tc.wantDeletes {
+				t.Fatalf("provider deletes %d, want %d", got, tc.wantDeletes)
+			}
+			if row := readCrashRow(t, db); tc.proof == proofPartial && (row.due != 0 || row.removeState != removeKept || row.removedBy != "") {
+				t.Fatalf("persisted partial claim was not kept: %+v", row)
+			}
+		})
+	}
+}
+
 // startRunOff is startRun with removal optionally switched off.
 func startRunOff(t *testing.T, db *sql.DB, f *fakeRD, url string, now time.Time, node clusterbus.Node, off bool) *Service {
 	t.Helper()

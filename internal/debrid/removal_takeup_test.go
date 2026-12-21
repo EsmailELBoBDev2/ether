@@ -15,7 +15,7 @@ import (
 
 // deletingKinds are the classes whose proven uncached trials the rule
 // deletes.
-var deletingKinds = []string{"realdebrid", "alldebrid", "torbox", "torrin"}
+var deletingKinds = []string{"realdebrid", "torrin"}
 
 // takeupAttempt is a proven, committed uncached trial attempt naming id on
 // scope, as a deferred or startup decision holds it.

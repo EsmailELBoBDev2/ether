@@ -9,8 +9,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"github.com/braedonsaunders/ether/internal/config"
 )
 
 // The removal counts. Every automatic delete goes through the gate keyed on
@@ -20,7 +18,6 @@ import (
 
 // claimFacts is the part of a claim the gate looks at.
 type claimFacts struct {
-	kind         string
 	mismatch     bool
 	shared       bool
 	proofPending bool
@@ -32,9 +29,8 @@ type claimFacts struct {
 	withinWindow bool // still inside the cleanup window
 }
 
-// Only the inline uncached result can qualify. A queued id is not a
-// created item. AllDebrid and TorBox record partial creation evidence
-// from their existing list reads. A missing or reused id never qualifies.
+// Only this installation's own uncached trial with strong creation proof
+// can qualify. A listing or timestamp cannot exclude another creator.
 func gateWouldRemove(reason claimReason, f claimFacts) (bool, string) {
 	switch {
 	case reason != reasonUncachedTrial && reason != reasonQueuedTrial:
@@ -53,7 +49,7 @@ func gateWouldRemove(reason claimReason, f claimFacts) (bool, string) {
 		return false, "sharing possible"
 	case f.proofPending:
 		return false, "creation not committed"
-	case f.proof != proofStrong && !(f.proof == proofPartial && (f.kind == config.DebridAllDebrid || f.kind == config.DebridTorBox)):
+	case f.proof != proofStrong:
 		return false, "proof not strong"
 	case !f.withinWindow:
 		return false, "window passed"
@@ -70,7 +66,6 @@ func (a *claimAttempt) snapshotFacts(id string) (f claimFacts, known, committed,
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	f = claimFacts{
-		kind:         a.scope.kind,
 		mismatch:     id == "" || a.itemID != id,
 		proofPending: a.proofGen > 0 && !a.proofCommitted,
 		claimed:      a.sent && a.state == claimAcked,

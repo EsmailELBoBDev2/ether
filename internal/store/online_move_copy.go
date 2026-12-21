@@ -1112,7 +1112,11 @@ func (m *OnlineMove) trim(ctx context.Context) error {
 			}
 		}
 		var n int64
-		err := RunBackgroundTx(ctx, m.src, func(tx *sql.Tx) error {
+		// A backlog or WAL hold can park ordinary writers after they take
+		// both admission slots. The move runs one trim chunk at a time and
+		// takes a regular background writer turn directly, so a hold that
+		// starts while it is waiting to write cannot block its admission.
+		err := runBackgroundWriterTx(ctx, m.src, func(tx *sql.Tx) error {
 			res, err := tx.ExecContext(ctx, `DELETE FROM `+moveJournal+` WHERE seq IN (SELECT seq FROM `+moveJournal+` WHERE seq <= ? ORDER BY seq LIMIT 5000)`, m.applied)
 			if err != nil {
 				return err
@@ -1121,8 +1125,8 @@ func (m *OnlineMove) trim(ctx context.Context) error {
 			return err
 		})
 		if errors.Is(err, errWALHeld) {
-			// The WAL crossed its budget during admission. Wait again
-			// without an admission slot or connection.
+			// The WAL crossed its budget before the writer turn. Wait
+			// again without a place in the queue or a connection.
 			continue
 		}
 		if err != nil || n < 5000 {

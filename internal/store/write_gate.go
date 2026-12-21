@@ -331,6 +331,13 @@ func RunBackgroundTx(ctx context.Context, db *sql.DB, write func(*sql.Tx) error)
 		return err
 	}
 	defer release()
+	return runBackgroundWriterTx(ctx, db, write)
+}
+
+// runBackgroundWriterTx takes a background writer turn. Ordinary callers
+// must hold an admission slot first. Online move journal trim can run while
+// ordinary writers are held and all admission slots are occupied.
+func runBackgroundWriterTx(ctx context.Context, db *sql.DB, write func(*sql.Tx) error) error {
 	tx, err := db.BeginTx(WithSQLiteBackgroundWriter(ctx), nil)
 	if err != nil {
 		return err
@@ -581,9 +588,9 @@ func (g *writeGate) acquire(ctx context.Context) (err error) {
 	}
 	// The wait for a turn starts here: time held by a hold is not queueing.
 	start := time.Now()
-	// Only RunChunkTx marks a chunk. While the WAL is over its budget a
-	// chunk gets no turn and no place in the queue: its caller waits for
-	// the WAL holding nothing (see wal_hold.go).
+	// While the WAL is over its budget a chunk gets no turn and no place
+	// in the queue: its caller waits for the WAL holding nothing (see
+	// wal_hold.go).
 	chunk := lowPriority && ctx.Value(sqliteChunkWriterKey{}) != nil
 	idle := lowPriority && ctx.Value(sqliteIdleWriterKey{}) != nil
 	indexBuild := idle || (lowPriority && ctx.Value(sqliteIndexBuildKey{}) != nil)

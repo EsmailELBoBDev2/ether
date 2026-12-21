@@ -4,6 +4,7 @@ import (
 	"context"
 	"maps"
 
+	"github.com/braedonsaunders/ether/internal/artwork"
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
@@ -85,4 +86,42 @@ func (s *Service) PinnedChildArtworkPath(ctx context.Context, t *core.Title) str
 		return v.PinnedStill
 	}
 	return v.PinnedPoster
+}
+
+type studioPosterSource interface {
+	GetPosterForStudio(context.Context, *core.Title, string, int, func(context.Context) string) (artwork.PosterImage, error)
+}
+
+func (s *Service) orderedStudioPosterSource(t *core.Title) studioPosterSource {
+	if t.Key.Kind() == core.KindCollection || t.Key.Kind() == core.KindSmart || t.Type != core.TypeMovie && t.Type != core.TypeShow {
+		return nil
+	}
+	source, _ := s.o.Images.(studioPosterSource)
+	return source
+}
+
+func (s *Service) orderedStudioPoster(ctx context.Context, source studioPosterSource, u *core.User, t *core.Title, cfg Settings, lang string, width int, studio bool) (artwork.PosterImage, []byte, error) {
+	path := t.PosterPath
+	if cfg.Enabled {
+		path = s.resolveArtwork(ctx, u, t, cfg, lang, false, artworkTargetPoster).FallbackPoster
+	}
+	var logo []byte
+	var textless func(context.Context) string
+	if studio && cfg.ArtworkMode == ArtworkModeTextless && (cfg.Canvas == nil || !cfg.Canvas.isHidden("logo")) {
+		textless = func(ctx context.Context) string {
+			art := s.resolveArtwork(ctx, u, t, cfg, lang, true, artworkTargetPoster)
+			if art.PosterTextless {
+				logo = s.loadClearlogo(ctx, t)
+				if len(logo) != 0 {
+					return art.Poster
+				}
+			}
+			return ""
+		}
+	}
+	image, err := source.GetPosterForStudio(ctx, t, path, width, textless)
+	if !image.Textless {
+		logo = nil
+	}
+	return image, logo, err
 }

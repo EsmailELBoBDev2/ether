@@ -90,20 +90,26 @@ func (s *Server) withCollectionArtworkPage(ctx context.Context, collections []fr
 	return art.WithOwnerCollectionArtworkPage(ctx, keys)
 }
 
-func (s *Server) collectionArtworkStamps(ctx context.Context, c *frontend.Collection) (poster, backdrop, logo string) {
-	stamp := collectionStamp(c)
-	poster = stamp
-	if c.BackdropPath != "" {
-		backdrop = stamp
-	}
+func (s *Server) collectionOwnerVersion(ctx context.Context, c *frontend.Collection, kind string) string {
 	if art, ok := s.getHost().Artwork.(collectionOwnerArtwork); ok && !c.Key.IsHomeNetwork() && !c.Key.IsEphemeral() {
-		if selected := art.OwnerCollectionArtworkVersion(ctx, c.Key, frontend.ImagePoster); selected != "" {
-			poster = selected
-		}
-		if selected := art.OwnerCollectionArtworkVersion(ctx, c.Key, frontend.ImageBackdrop); selected != "" {
-			backdrop = selected
-		}
-		logo = art.OwnerCollectionArtworkVersion(ctx, c.Key, frontend.ImageLogo)
+		return art.OwnerCollectionArtworkVersion(ctx, c.Key, kind)
 	}
+	return ""
+}
+
+func (s *Server) collectionPosterStamp(ctx context.Context, c *frontend.Collection) string {
+	if stamp := s.collectionOwnerVersion(ctx, c, frontend.ImagePoster); stamp != "" {
+		return stamp
+	}
+	return collectionStamp(c)
+}
+
+func (s *Server) collectionArtworkStamps(ctx context.Context, c *frontend.Collection) (poster, backdrop, logo string) {
+	poster = s.collectionPosterStamp(ctx, c)
+	backdrop = s.collectionOwnerVersion(ctx, c, frontend.ImageBackdrop)
+	if backdrop == "" && c.BackdropPath != "" {
+		backdrop = collectionStamp(c)
+	}
+	logo = s.collectionOwnerVersion(ctx, c, frontend.ImageLogo)
 	return poster, backdrop, logo
 }

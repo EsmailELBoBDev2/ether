@@ -267,7 +267,7 @@ func (s *Service) Router(cat core.Catalog, users func(*http.Request, int64) (*co
 				return
 			}
 			landscape := r.URL.Query().Get("aspect") == "landscape"
-			report := s.inspectWithAspect(ctx, u, t, cfg, lang, landscape)
+			report := s.inspectWithAspect(context.WithValue(ctx, studioExplainKey{}, true), u, t, cfg, lang, landscape)
 			w.Header().Set("Cache-Control", "private, no-store")
 			reply(w, report)
 			return

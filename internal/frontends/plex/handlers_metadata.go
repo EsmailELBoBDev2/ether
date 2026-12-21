@@ -2537,7 +2537,7 @@ func (s *Server) collectionItems(w http.ResponseWriter, r *http.Request, k front
 		return
 	}
 	offset, size := pr.pageOf(0)
-	mc := s.collectionItemsContainer(c, k)
+	mc := s.collectionItemsContainer(ctx, c, k)
 	if strings.HasPrefix(r.URL.Path, "/library/metadata/") {
 		mc.SetSyncProjection(true)
 	}
@@ -2604,7 +2604,7 @@ func (s *Server) collectionItems(w http.ResponseWriter, r *http.Request, k front
 func (s *Server) writeOrderedCollectionPage(w http.ResponseWriter, r *http.Request, c *frontend.Collection, k frontend.RatingKey, page frontend.Page, offset int) {
 	ctx := r.Context()
 	pr := FromContext(ctx)
-	mc := s.collectionItemsContainer(c, k)
+	mc := s.collectionItemsContainer(ctx, c, k)
 	if strings.HasPrefix(r.URL.Path, "/library/metadata/") {
 		mc.SetSyncProjection(true)
 	}
@@ -2665,7 +2665,7 @@ func (s *Server) collectionMemberPage(w http.ResponseWriter, r *http.Request, c 
 		return
 	}
 	offset = min(offset, total)
-	mc := s.collectionItemsContainer(c, k)
+	mc := s.collectionItemsContainer(ctx, c, k)
 	if strings.HasPrefix(r.URL.Path, "/library/metadata/") {
 		mc.SetSyncProjection(true)
 	}
@@ -2803,13 +2803,13 @@ func (s *Server) collectionSelectionDetails(ctx context.Context, key frontend.Ra
 	return items, nil
 }
 
-func (s *Server) collectionItemsContainer(c *frontend.Collection, k frontend.RatingKey) *model.MediaContainer {
+func (s *Server) collectionItemsContainer(ctx context.Context, c *frontend.Collection, k frontend.RatingKey) *model.MediaContainer {
 	mc := s.itemContainer(c.Type)
 	mc.Key = k.String()
 	mc.Title1 = c.Title
 	mc.Title2 = c.Title
 	mc.Summary = c.Summary
-	mc.Thumb = "/library/metadata/" + k.String() + "/thumb/" + collectionStamp(c)
+	mc.Thumb = "/library/metadata/" + k.String() + "/thumb/" + s.collectionPosterStamp(ctx, c)
 	mc.ViewGroup = string(c.Type)
 	mc.ViewMode = viewModeList
 	return mc

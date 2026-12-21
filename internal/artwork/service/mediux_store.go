@@ -71,6 +71,7 @@ type MediUXApplication struct {
 	Header            mediux.Header
 	AppliedAt         time.Time
 	AutoSync          bool
+	Reverted          bool `json:",omitempty"`
 	SkipTitleOverlays bool
 	Excluded          []MediUXSlot
 	Assets            []MediUXAppliedAsset
@@ -84,6 +85,21 @@ type MediUXAppliedAsset struct {
 type MediUXSlot struct {
 	Target core.RatingKey
 	Kind   mediux.AssetKind
+}
+
+type MediUXSyncGroup struct {
+	Set        mediux.Ref
+	Provider   string
+	ProviderID int64
+	Kind       mediux.AssetKind
+}
+
+func (a MediUXPreviewAsset) SyncGroup() MediUXSyncGroup {
+	return MediUXSyncGroup{a.Source.Set, a.Source.Target.Provider, a.Source.Target.ProviderID, a.Source.Kind}
+}
+
+func (app MediUXApplication) SyncAvailable() bool {
+	return app.Set.ID > 0 && !app.Reverted
 }
 
 type MediUXImage struct {
@@ -310,7 +326,7 @@ func (a Source) priorMediUXImage(ctx context.Context, tx *sql.Tx, key core.Ratin
 }
 
 func (app MediUXApplication) nextSync(now time.Time, delay time.Duration) int64 {
-	if app.AutoSync && app.Set.ID > 0 {
+	if app.AutoSync && app.SyncAvailable() {
 		return now.Add(delay).Unix()
 	}
 	return 0
@@ -501,7 +517,14 @@ func (a Source) RevertMediUX(ctx context.Context, owner int64, id string, assets
 			id, asset.ID).Scan(&old.data, &old.contentType, &old.stamp); err != nil {
 			return MediUXApplication{}, 0, nil, err
 		}
-		if err := writeOwnerRow(ctx, tx, asset.Key, mediuxSlot(asset.Source.Kind), old); err != nil {
+		kind := mediuxSlot(asset.Source.Kind)
+		if old.stamp == "" && kind == frontend.ImageStill {
+			old, err = ownerRow(ctx, tx, asset.Key, "still-source")
+			if err != nil {
+				return app, 0, nil, err
+			}
+		}
+		if err := writeOwnerRow(ctx, tx, asset.Key, kind, old); err != nil {
 			return MediUXApplication{}, 0, nil, err
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE artwork_mediux_asset SET reverted=1,prior_data=NULL,prior_type='',prior_stamp='' WHERE application=? AND asset=?`,
@@ -516,6 +539,7 @@ func (a Source) RevertMediUX(ctx context.Context, owner int64, id string, assets
 	}
 	if len(assets) == 0 {
 		app.AutoSync = false
+		app.Reverted = true
 	}
 	if err := saveMediUXApplication(ctx, tx, owner, app, choice, app.nextSync(a.now(), 12*time.Hour)); err != nil {
 		return MediUXApplication{}, 0, nil, err
@@ -540,7 +564,7 @@ func (a Source) UpdateMediUX(ctx context.Context, owner int64, id string, autoSy
 		return MediUXApplication{}, err
 	}
 	if autoSync != nil {
-		if *autoSync && app.Set.ID == 0 {
+		if *autoSync && !app.SyncAvailable() {
 			return MediUXApplication{}, core.ErrUnsupported
 		}
 		app.AutoSync = *autoSync
@@ -554,30 +578,10 @@ func (a Source) UpdateMediUX(ctx context.Context, owner int64, id string, autoSy
 	return app, a.commitOwnerArtwork(tx)
 }
 
-func (a Source) MediUXArtworkSelected(ctx context.Context, t *core.Title, kind string) bool {
-	return t != nil && t.ManualArtwork&artworkBit(kind) != 0 && strings.HasPrefix(a.manualArtworkStamp(ctx, t.Key, kind), "mediux:")
-}
-
 // MediUXOverlayPolicy describes the applied owner source without reading its bytes.
 func (a Source) MediUXOverlayPolicy(ctx context.Context, key core.RatingKey, kind string) (titled, skip bool) {
-	stamp := a.manualArtworkStamp(ctx, key, kind)
-	parts := strings.Split(stamp, ":")
-	if len(parts) != 6 || parts[0] != "mediux" {
-		return false, false
-	}
-	var application, selected string
-	err := a.ManualArtworkDB.QueryRowContext(ctx, `SELECT app.payload,asset.payload FROM artwork_mediux_application app
-		JOIN artwork_mediux_asset asset ON asset.application=app.id WHERE app.id=? AND asset.target=? AND asset.kind=? AND asset.applied=? AND asset.reverted=0`,
-		parts[1], ownerStorageKey(key), kind, stamp).Scan(&application, &selected)
-	if err != nil {
-		return false, false
-	}
-	var app MediUXApplication
-	var asset MediUXPreviewAsset
-	if json.Unmarshal([]byte(application), &app) != nil || json.Unmarshal([]byte(selected), &asset) != nil {
-		return false, false
-	}
-	return asset.Source.Art.Language != "xx", app.SkipTitleOverlays
+	revision := a.manualArtworkRevision(ctx, key, kind)
+	return revision.titled, revision.skip
 }
 
 // SyncMediUX retains the first restore point for a slot, even across updates.
@@ -593,34 +597,47 @@ func (a Source) SyncMediUX(ctx context.Context, owner int64, id string, header m
 	if err := lockOwnerArtwork(ctx, tx); err != nil {
 		return MediUXApplication{}, 0, nil, err
 	}
+	if err := a.lockMediUXTitles(ctx, tx, images); err != nil {
+		return MediUXApplication{}, 0, nil, err
+	}
 	app, choice, err := a.loadMediUXApplication(ctx, tx, owner, id)
 	if err != nil {
 		return app, 0, nil, err
 	}
-	if automatic && !app.AutoSync {
+	if !app.SyncAvailable() || automatic && !app.AutoSync {
 		return app, 0, nil, core.ErrUnsupported
 	}
 	byID := make(map[string]int, len(app.Assets))
-	bySlot := make(map[string]bool, len(app.Assets))
+	bySlot := make(map[ownerArtworkSlot]bool, len(app.Assets)+len(app.Excluded))
+	active := make(map[MediUXSyncGroup]bool)
+	for _, slot := range app.Excluded {
+		bySlot[ownerArtworkSlot{ownerStorageKey(slot.Target), mediuxSlot(slot.Kind)}] = true
+	}
 	for i, asset := range app.Assets {
 		byID[asset.ID] = i
-		bySlot[ownerStorageKey(asset.Key).String()+"/"+mediuxSlot(asset.Source.Kind)] = true
+		bySlot[ownerArtworkSlot{ownerStorageKey(asset.Key), mediuxSlot(asset.Source.Kind)}] = true
+		if asset.Status == "applied" {
+			active[asset.SyncGroup()] = true
+		}
 	}
 	var conflicts []MediUXConflict
 	var count int
-	if err := a.lockMediUXTitles(ctx, tx, images); err != nil {
-		return app, 0, nil, err
-	}
 	for _, image := range images {
 		asset := image.Asset
 		kind := mediuxSlot(asset.Source.Kind)
-		slot := ownerStorageKey(asset.Key).String() + "/" + kind
+		slot := ownerArtworkSlot{ownerStorageKey(asset.Key), kind}
 		if asset.Key == 0 || asset.Block != "" || kind == "" || !validArtworkUpload(image.Data, image.Type) {
 			return app, 0, nil, core.ErrUnsupported
 		}
 		pos, exists := byID[asset.ID]
-		if exists && (app.Assets[pos].Status != "applied" || app.Assets[pos].Version != asset.Version) ||
-			!exists && (bySlot[slot] || asset.Version != "") {
+		if exists {
+			current := app.Assets[pos]
+			if current.Status != "applied" || current.Version != asset.Version || current.Key != asset.Key || current.SyncGroup() != asset.SyncGroup() {
+				conflicts = append(conflicts, MediUXConflict{asset.ID, "edited_after"})
+				continue
+			}
+		} else if bySlot[slot] || asset.Version != "" || !active[asset.SyncGroup()] ||
+			(asset.Source.Kind != mediux.SeasonPoster && asset.Source.Kind != mediux.TitleCard) {
 			conflicts = append(conflicts, MediUXConflict{asset.ID, "edited_after"})
 			continue
 		}

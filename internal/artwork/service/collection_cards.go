@@ -54,7 +54,7 @@ func (a Source) collectionCardImages(ctx context.Context, req frontend.ArtworkRe
 					kind = frontend.ImageBackdrop
 				}
 			}
-			if stamp := a.manualArtworkStamp(ctx, c.Key, kind); stamp != "" {
+			if stamp := a.manualArtworkRevision(ctx, c.Key, kind).renderVersion(); stamp != "" {
 				entry, source = frontendArtworkEntry{ownerKind: kind}, stamp
 			}
 		}

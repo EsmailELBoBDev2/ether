@@ -89,7 +89,7 @@ func (a Art) ImageURL(thumb, logo bool) (string, error) {
 	if !uuid.MatchString(a.ID) {
 		return "", ErrImage
 	}
-	if thumb && !a.JPEG {
+	if thumb {
 		return "https://" + ImageHost + "/assets/w300/" + a.ID + ".avif", nil
 	}
 	if a.JPEG || a.Extension == "avif" && !logo {

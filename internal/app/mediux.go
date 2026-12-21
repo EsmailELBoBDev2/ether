@@ -517,8 +517,8 @@ func (m *ownerMediUX) fetchArtwork(ctx context.Context, art mediux.Art, thumb, l
 		return nil, "", err
 	}
 	data, ct, err := m.app.images.GetMediUXImage(ctx, src)
-	if err != nil && thumb && ctx.Err() == nil {
-		return m.fetchArtwork(ctx, art, false, logo)
+	if err != nil && ctx.Err() == nil {
+		return nil, "", mediux.ErrUnavailable
 	}
 	return data, ct, err
 }
@@ -650,7 +650,7 @@ func mediuxApplicationWire(app artworkservice.MediUXApplication) map[string]any 
 	}
 	return map[string]any{"id": app.ID, "targetKey": app.Target.String(), "setId": strconv.FormatInt(app.Set.ID, 10), "setType": app.Set.Kind,
 		"creator": app.Header.Creator, "title": app.Header.Title, "dateUpdated": app.Header.UpdatedAt, "appliedAt": app.AppliedAt,
-		"autoSync": app.AutoSync, "skipTitleOverlays": app.SkipTitleOverlays, "syncAvailable": app.Set.ID > 0, "assets": assets}
+		"autoSync": app.AutoSync, "skipTitleOverlays": app.SkipTitleOverlays, "syncAvailable": app.SyncAvailable(), "assets": assets}
 }
 
 func mediuxOperationError(err error, conflicts []artworkservice.MediUXConflict) error {

@@ -281,22 +281,26 @@ func (s *Server) serveItemImage(w http.ResponseWriter, r *http.Request, key fron
 					ctx = frontend.WithArtworkTitle(ctx, t)
 				}
 			}
-			req := frontend.ArtworkRequest{Viewer: FromContext(r.Context()).User, Item: key}
+			pr := FromContext(ctx)
+			req := frontend.ArtworkRequest{Viewer: pr.User, Item: key}
+			d := s.discovery()
+			if policy, ok := reader.(interface{ UsesOrderedPosters() bool }); ok && policy.UsesOrderedPosters() &&
+				kind == frontend.ImagePoster && title != nil && !key.IsPluginKey() &&
+				(title.Type == frontend.TypeMovie || title.Type == frontend.TypeShow) && d != nil &&
+				d.SelectArtwork(ctx, pr.User, title, pr.Language).PosterVersion != "" {
+				s.serveDiscoveryPoster(w, r, key, "poster", pr.Language)
+				return
+			}
 			data, ct, err := reader.OwnerArtwork(ctx, req, kind)
 			if err != nil && kind == frontend.ImageStill {
 				data, ct, err = reader.OwnerArtwork(ctx, req, frontend.ImagePoster)
 			}
 			if err == nil {
-				if kind == frontend.ImagePoster || kind == frontend.ImageStill {
-					if selected, ok := reader.(interface {
-						MediUXArtworkSelected(context.Context, *frontend.Title, string) bool
-					}); ok && selected.MediUXArtworkSelected(ctx, title, kind) {
-						if d := s.discovery(); d != nil && d.SelectArtwork(ctx, req.Viewer, title, req.Device.Language).Enabled {
-							sourceWidth := photoSourceWidth(r, kind == frontend.ImageStill)
-							if rendered, renderedType, renderErr := d.RenderArtworkSized(ctx, req.Viewer, title, "poster", FromContext(ctx).Language, sourceWidth); renderErr == nil {
-								data, ct = rendered, renderedType
-							}
-						}
+				if d != nil && (kind == frontend.ImagePoster || kind == frontend.ImageStill) &&
+					d.SelectArtwork(ctx, req.Viewer, title, pr.Language).Enabled {
+					sourceWidth := photoSourceWidth(r, kind == frontend.ImageStill)
+					if rendered, renderedType, renderErr := d.RenderArtworkSized(ctx, req.Viewer, title, "poster", pr.Language, sourceWidth); renderErr == nil {
+						data, ct = rendered, renderedType
 					}
 				}
 				data, ct, err = s.transformPhoto(r, data, ct)

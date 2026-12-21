@@ -33,7 +33,12 @@ func (a Source) ownerPath(key core.RatingKey, kind string) string {
 	return filepath.Join(a.OwnerDir, key.String()+"-"+kind)
 }
 func (a Source) ownerImage(ctx context.Context, key core.RatingKey, kind string) ([]byte, string) {
-	return nil, ownerFileStamp(a.selectedOwnerPath(ctx, key, kind))
+	path := a.selectedOwnerPath(ctx, key, kind)
+	stamp := ownerFileStamp(path)
+	if stamp != "" && path != a.ownerPath(key, kind) {
+		stamp += "\x00" + path
+	}
+	return nil, stamp
 }
 
 func ownerFileStamp(p string) string {
@@ -288,7 +293,8 @@ func (a Source) OwnerArtwork(ctx context.Context, req frontend.ArtworkRequest, k
 			return nil, "", core.ErrNotFound
 		}
 	}
-	if err != nil || t == nil || t.Key != req.Item || (!personal && t.Type != core.TypeSeason && !t.IsReleased(a.now()) && !frontend.LocalMovieArtworkAllowed(ctx, req.Viewer, req.Item)) {
+	if err != nil || t == nil || t.Key != req.Item || (!personal && !t.IsReleased(a.now()) && !frontend.LocalMovieArtworkAllowed(ctx, req.Viewer, req.Item) &&
+		!a.undatedOwnerSeason(ctx, t)) {
 		return nil, "", core.ErrNotFound
 	}
 	return a.ReadTitleOwnerArtwork(ctx, t, kind)
@@ -402,17 +408,21 @@ func (a Source) OwnerArtworkVersionContext(ctx context.Context, t *core.Title, k
 	}
 	ctx = frontend.WithArtworkTitle(ctx, t)
 	stamp := ""
-	if t.ManualArtwork != 0 {
-		stamp = a.manualArtworkStamp(ctx, t.Key, kind)
+	if t.ManualArtwork&artworkBit(kind) != 0 {
+		stamp = a.manualArtworkRevision(ctx, t.Key, kind).renderVersion()
 	}
 	if stamp == "" {
 		_, stamp = a.ownerImage(ctx, t.Key, kind)
-		if stamp == "" {
-			return ""
-		}
+	}
+	return opaqueOwnerArtworkVersion(stamp)
+}
+
+func opaqueOwnerArtworkVersion(stamp string) string {
+	if stamp == "" {
+		return ""
 	}
 	sum := sha256.Sum256([]byte(stamp))
-	return fmt.Sprintf("%x", sum[:8])
+	return fmt.Sprintf("%x", sum[:16])
 }
 
 // OwnerStatus only runs when an owner opens the integration. Work is bounded;
@@ -529,6 +539,35 @@ func manualArtworkKind(kind string) bool {
 
 type manualArtworkPageKey struct{}
 
+type ownerArtworkRevision struct {
+	stamp  string
+	titled bool
+	skip   bool
+}
+
+func (r ownerArtworkRevision) renderVersion() string {
+	if r.titled && r.skip {
+		return r.stamp + "\x00skip-title-layers"
+	}
+	return r.stamp
+}
+
+func (a Source) ownerArtworkRevisions() string {
+	titled := `COALESCE(json_extract(asset.payload,'$.Source.art.language'),'')<>'xx'`
+	skip := `json_extract(app.payload,'$.SkipTitleOverlays')=1`
+	if store.DialectOf(a.ManualArtworkDB) == store.Postgres {
+		titled = `COALESCE(CAST(asset.payload AS JSON)->'Source'->'art'->>'language','')<>'xx'`
+		skip = `CAST(app.payload AS JSON)->>'SkipTitleOverlays'='true'`
+	}
+	return `SELECT current.key,current.kind,current.stamp,
+		CASE WHEN asset.asset IS NOT NULL AND ` + titled + ` THEN 1 ELSE 0 END,
+		CASE WHEN ` + skip + ` THEN 1 ELSE 0 END
+		FROM catalog_manual_artwork current
+		LEFT JOIN artwork_mediux_asset asset ON current.stamp LIKE 'mediux:%' AND
+			asset.target=current.key AND asset.kind=current.kind AND asset.applied=current.stamp AND asset.reverted=0
+		LEFT JOIN artwork_mediux_application app ON app.id=asset.application`
+}
+
 func (a Source) WithOwnerCollectionArtworkPage(ctx context.Context, keys []core.RatingKey) context.Context {
 	return a.withOwnerArtworkKeys(ctx, keys)
 }
@@ -547,9 +586,9 @@ func (a Source) withOwnerArtworkKeys(ctx context.Context, keys []core.RatingKey)
 	if a.ManualArtworkDB == nil || a.OwnerEnabled != nil && !a.OwnerEnabled() {
 		return ctx
 	}
-	stamps := make(map[core.RatingKey]map[string]string)
+	stamps := make(map[core.RatingKey]map[string]ownerArtworkRevision)
 	for _, key := range keys {
-		stamps[ownerStorageKey(key)] = make(map[string]string)
+		stamps[ownerStorageKey(key)] = make(map[string]ownerArtworkRevision)
 	}
 	if len(stamps) == 0 {
 		return ctx
@@ -562,9 +601,10 @@ func (a Source) withOwnerArtworkKeys(ctx context.Context, keys []core.RatingKey)
 	if err != nil {
 		return ctx
 	}
-	query := `SELECT key,kind,stamp FROM catalog_manual_artwork WHERE key IN (SELECT value FROM json_each(?))`
+	base := a.ownerArtworkRevisions()
+	query := base + ` WHERE current.key IN (SELECT value FROM json_each(?))`
 	if store.DialectOf(a.ManualArtworkDB) == store.Postgres {
-		query = `SELECT key,kind,stamp FROM catalog_manual_artwork WHERE key IN (SELECT CAST(value AS BIGINT) FROM json_array_elements_text(CAST(? AS JSON)))`
+		query = base + ` WHERE current.key IN (SELECT CAST(value AS BIGINT) FROM json_array_elements_text(CAST(? AS JSON)))`
 	}
 	rows, err := store.QueryRead(ctx, store.CatalogueReader(ctx, a.ManualArtworkDB), query, string(encoded))
 	if err != nil {
@@ -574,10 +614,11 @@ func (a Source) withOwnerArtworkKeys(ctx context.Context, keys []core.RatingKey)
 	for rows.Next() {
 		var key core.RatingKey
 		var kind, stamp string
-		if err := rows.Scan(&key, &kind, &stamp); err != nil {
+		var titled, skip int
+		if err := rows.Scan(&key, &kind, &stamp, &titled, &skip); err != nil {
 			return ctx
 		}
-		stamps[key][kind] = stamp
+		stamps[key][kind] = ownerArtworkRevision{stamp, titled != 0, skip != 0}
 	}
 	if rows.Err() != nil {
 		return ctx
@@ -586,17 +627,23 @@ func (a Source) withOwnerArtworkKeys(ctx context.Context, keys []core.RatingKey)
 }
 
 func (a Source) manualArtworkStamp(ctx context.Context, key core.RatingKey, kind string) string {
+	return a.manualArtworkRevision(ctx, key, kind).stamp
+}
+
+func (a Source) manualArtworkRevision(ctx context.Context, key core.RatingKey, kind string) ownerArtworkRevision {
 	if a.ManualArtworkDB == nil || !manualArtworkKind(kind) || a.OwnerEnabled != nil && !a.OwnerEnabled() {
-		return ""
+		return ownerArtworkRevision{}
 	}
 	key = ownerStorageKey(key)
-	page, _ := ctx.Value(manualArtworkPageKey{}).(map[core.RatingKey]map[string]string)
+	page, _ := ctx.Value(manualArtworkPageKey{}).(map[core.RatingKey]map[string]ownerArtworkRevision)
 	if stamps, ok := page[key]; ok {
 		return stamps[kind]
 	}
 	var stamp string
-	_ = a.ManualArtworkDB.QueryRowContext(ctx, `SELECT stamp FROM catalog_manual_artwork WHERE key=? AND kind=?`, key, kind).Scan(&stamp)
-	return stamp
+	var titled, skip int
+	_ = a.ManualArtworkDB.QueryRowContext(ctx, a.ownerArtworkRevisions()+` WHERE current.key=? AND current.kind=?`,
+		key, kind).Scan(&key, &kind, &stamp, &titled, &skip)
+	return ownerArtworkRevision{stamp, titled != 0, skip != 0}
 }
 
 func (a Source) UploadManualArtwork(w http.ResponseWriter, r *http.Request, viewer *core.Viewer, key core.RatingKey, kind string) error {

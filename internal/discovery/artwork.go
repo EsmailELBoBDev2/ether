@@ -35,7 +35,15 @@ func (d *Features) SelectArtwork(ctx context.Context, viewer *core.User, t *core
 		}
 		return version
 	}
-	if (cfg.Enabled && (out.Title.Type != core.TypeEpisode || cfg.BadgesOnEpisodes()) && (out.Title.PosterPath != "" || (out.Title.Type == core.TypeEpisode && out.Title.StillPath != ""))) || (d.Overlays.CustomPostersEnabled() && (out.Title.Type == core.TypeMovie || out.Title.Type == core.TypeShow)) {
+	slot, path := frontend.ImagePoster, out.Title.PosterPath
+	if out.Title.Type == core.TypeEpisode {
+		slot, path = frontend.ImageStill, out.Title.StillPath
+	}
+	owner := d.Overlays.OwnerArtworkVersion(ctx, out.Title, slot) != ""
+	hasBase := path != "" || out.PinnedChildPath != "" || owner
+	hasOverlays := cfg.Enabled && (out.Title.Type != core.TypeEpisode || cfg.BadgesOnEpisodes())
+	customPosters := d.Overlays.CustomPostersEnabled() && (out.Title.Type == core.TypeMovie || out.Title.Type == core.TypeShow)
+	if hasOverlays && hasBase || customPosters {
 		out.PosterVersion = overlayVersion()
 	}
 	if cfg.Enabled {

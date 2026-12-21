@@ -427,7 +427,14 @@ func (im *Images) GetMediUXImage(ctx context.Context, rawURL string) ([]byte, st
 	client := *im.guardedClient
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	sum := sha256.Sum256([]byte(rawURL))
-	data, ct, err := im.getImmutableURL(ctx, "mediux/"+hex.EncodeToString(sum[:]), &client, rawURL)
+	cacheKey := hex.EncodeToString(sum[:])
+	if strings.HasPrefix(u.Path, "/assets/w300/") {
+		if !mediuxThumbnailPath.MatchString(u.Path) {
+			return nil, "", ErrInvalidPath
+		}
+		return im.getImmutableURLWithPolicy(ctx, "mediux-thumb-v1/"+cacheKey, &client, rawURL, &mediuxThumbnailPolicy)
+	}
+	data, ct, err := im.getImmutableURL(ctx, "mediux/"+cacheKey, &client, rawURL)
 	return im.rasterizeURLImage(ctx, data, ct, err)
 }
 
@@ -659,7 +666,22 @@ func (im *Images) loadShared(ctx context.Context, key string, load func(context.
 }
 
 func (im *Images) getImmutableURL(ctx context.Context, key string, client *http.Client, rawURL string) ([]byte, string, error) {
+	return im.getImmutableURLWithPolicy(ctx, key, client, rawURL, nil)
+}
+
+func (im *Images) getImmutableURLWithPolicy(ctx context.Context, key string, client *http.Client, rawURL string, policy *imageFetchPolicy) ([]byte, string, error) {
 	defer im.recordVaultUse(ctx, key)
+	read := func() ([]byte, string, bool) {
+		if policy == nil {
+			return im.readDisk(key)
+		}
+		entry, ok := im.readDiskEntry(key)
+		if !ok {
+			return nil, "", false
+		}
+		ct := policy.contentType(entry.data)
+		return entry.data, ct, ct != ""
+	}
 	im.mu.Lock()
 	if img, ok := im.items.Get(key); ok {
 		im.mu.Unlock()
@@ -677,7 +699,7 @@ func (im *Images) getImmutableURL(ctx context.Context, key string, client *http.
 	im.mu.Unlock()
 
 	// A disk hit needs no download slot, even when the CDN queue is full.
-	if data, ct, ok := im.readDisk(key); ok {
+	if data, ct, ok := read(); ok {
 		img := &memImage{key: key, data: data, ct: ct}
 		im.mu.Lock()
 		im.addLocked(img)
@@ -726,7 +748,7 @@ func (im *Images) getImmutableURL(ctx context.Context, key string, client *http.
 		defer im.bg.Done()
 
 		// A previous flight may have filled the disk cache before we joined.
-		if data, ct, ok := im.readDisk(key); ok {
+		if data, ct, ok := read(); ok {
 			img := &memImage{key: key, data: data, ct: ct}
 			im.mu.Lock()
 			im.addLocked(img)
@@ -747,7 +769,7 @@ func (im *Images) getImmutableURL(ctx context.Context, key string, client *http.
 		if err := fctx.Err(); err != nil { // cancelled while a slot freed
 			return nil, err
 		}
-		res := im.fetchURL(fctx, client, rawURL, nil, false)
+		res := im.fetchURLWithPolicy(fctx, client, rawURL, nil, false, policy)
 		if res.err != nil {
 			if !res.hostPaused && !errors.Is(res.err, context.Canceled) && !errors.Is(res.err, context.DeadlineExceeded) {
 				if !res.permanent && !res.hasRetry {
@@ -952,6 +974,15 @@ type fetchResult struct {
 }
 
 func (im *Images) fetchURL(ctx context.Context, client *http.Client, rawURL string, old *memImage, withValidators bool) fetchResult {
+	return im.fetchURLWithPolicy(ctx, client, rawURL, old, withValidators, nil)
+}
+
+type imageFetchPolicy struct {
+	maxBytes    int
+	contentType func([]byte) string
+}
+
+func (im *Images) fetchURLWithPolicy(ctx context.Context, client *http.Client, rawURL string, old *memImage, withValidators bool, policy *imageFetchPolicy) fetchResult {
 	host := urlHost(rawURL)
 	transport, _ := client.Transport.(pluginArtworkTransport)
 	noteHost := func(host string, result fetchResult) {
@@ -1046,14 +1077,21 @@ func (im *Images) fetchURL(ctx context.Context, client *http.Client, rawURL stri
 		return fetchResult{status: resp.StatusCode, err: fmt.Errorf("artwork: fetch %s: %s", rawURL, resp.Status)}
 	}
 
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxImageBytes+1))
+	limit := maxImageBytes
+	if policy != nil {
+		limit = policy.maxBytes
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, int64(limit)+1))
 	if err != nil {
 		return fetchResult{err: err}
 	}
-	if len(data) > maxImageBytes {
+	if len(data) > limit {
 		return fetchResult{status: http.StatusOK, permanent: true, err: fmt.Errorf("artwork: %s is too large", rawURL)}
 	}
 	ct := sniff(data)
+	if policy != nil {
+		ct = policy.contentType(data)
+	}
 	if _, pluginArtwork := client.Transport.(pluginArtworkTransport); pluginArtwork && len(data) != 0 {
 		ct, err = validatedPluginArtworkType(data, ct)
 		if err != nil {

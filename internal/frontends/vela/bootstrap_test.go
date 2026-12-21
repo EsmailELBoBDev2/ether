@@ -235,6 +235,97 @@ func TestVelaBootstrapRetainsRestrictedHeadAfterPublicationDuringAssembly(t *tes
 	}
 }
 
+type bootstrapCurrentIdentity struct {
+	restrictedBootstrapIdentity
+	revoked bool
+	rating  string
+}
+
+func (f *bootstrapCurrentIdentity) ResolveDevice(ctx context.Context, token string, device frontend.Device) (*frontend.Viewer, time.Time, error) {
+	if f.revoked {
+		return nil, time.Time{}, frontend.ErrUnauthorized
+	}
+	v, until, err := f.restrictedBootstrapIdentity.ResolveDevice(ctx, token, device)
+	if f.rating != "" {
+		v.MaxContentRating = f.rating
+	}
+	return v, until, err
+}
+
+func TestVelaBootstrapGETDoesNotRebuildForUnscopedHomeWork(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		change     func(*frontend.HomeRevision, *bootstrapCurrentIdentity)
+		wantStatus int
+		wantBuilds int
+	}{
+		{"unrelated completion", func(*frontend.HomeRevision, *bootstrapCurrentIdentity) {}, http.StatusOK, 1},
+		{"listing changes", func(r *frontend.HomeRevision, _ *bootstrapCurrentIdentity) { r.Listing = "current" }, http.StatusOK, 2},
+		{"policy changes", func(r *frontend.HomeRevision, _ *bootstrapCurrentIdentity) { r.Policy++ }, http.StatusOK, 2},
+		{"profile changes", func(_ *frontend.HomeRevision, id *bootstrapCurrentIdentity) { id.rating = "PG" }, http.StatusOK, 2},
+		{"grant revoked", func(_ *frontend.HomeRevision, id *bootstrapCurrentIdentity) { id.revoked = true }, http.StatusUnauthorized, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			identity := &bootstrapCurrentIdentity{}
+			revision := frontend.HomeRevision{Viewer: "viewer", Listing: "home", Policy: 1}
+			builds := 0
+			ready := false
+			source := bootstrapRevisionExperience{revision: &revision, Experience: frontendtest.Experience{
+				RowsFunc: func(ctx context.Context, _ frontend.RowRequest) ([]frontend.Row, error) {
+					builds++
+					if !ready {
+						frontend.ReportHomeWorkPending(ctx)
+						frontend.HomeWorkSettled()
+						if builds == 1 {
+							tc.change(&revision, identity)
+						}
+					}
+					return []frontend.Row{{ID: "fixture", Kind: "trending", Title: fmt.Sprintf("visit-%d", builds)}}, nil
+				},
+			}}
+			mounted, err := (Frontend{DB: store.OpenTest(t), ReplayKey: make([]byte, 32)}).Mount(ctx, frontend.Host{
+				Identity: identity, Experience: source, Sessions: frontendtest.Sessions{},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = mounted.Close(context.Background()) })
+			get := func(tag string) *httptest.ResponseRecorder {
+				req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/vela/v0/bootstrap", nil)
+				req.Header.Set("Authorization", "Bearer token")
+				req.Header.Set("X-Vela-Device-Id", "device")
+				req.Header.Set("If-None-Match", tag)
+				w := httptest.NewRecorder()
+				mounted.Handler().ServeHTTP(w, req)
+				return w
+			}
+			first := get("")
+			if first.Code != tc.wantStatus || builds != tc.wantBuilds {
+				t.Fatalf("first status=%d builds=%d, want %d and %d", first.Code, builds, tc.wantStatus, tc.wantBuilds)
+			}
+			if first.Code != http.StatusOK {
+				if first.Header().Get("ETag") != "" || strings.Contains(first.Body.String(), "visit-") {
+					t.Fatalf("revoked grant received Home: %s", first.Body)
+				}
+				return
+			}
+			if want := fmt.Sprintf(`"name":"visit-%d"`, builds); !strings.Contains(first.Body.String(), want) {
+				t.Fatalf("first response lacks current row %s: %s", want, first.Body)
+			}
+			ready = true
+			settled := get(first.Header().Get("ETag"))
+			tag := settled.Header().Get("ETag")
+			if settled.Code != http.StatusOK || tag == "" || tag == first.Header().Get("ETag") || builds != tc.wantBuilds+1 {
+				t.Fatalf("settled status=%d ETag=%q builds=%d", settled.Code, tag, builds)
+			}
+			if cached := get(tag); cached.Code != http.StatusNotModified || builds != tc.wantBuilds+1 {
+				t.Fatalf("warm status=%d builds=%d", cached.Code, builds)
+			}
+		})
+	}
+}
+
 func TestBootstrapWireEntryExpiresAtBrowseBoundary(t *testing.T) {
 	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
 	release := now.Add(10 * time.Second)

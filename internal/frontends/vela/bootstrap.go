@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -301,10 +302,6 @@ func (i *instance) bootstrap(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		out, buildErr := i.buildBootstrap(buildRequest, v, token, avatar, spoilerFree, refresh, plexHomeSwitchAllowed)
-		var payload json.RawMessage
-		if buildErr == nil {
-			payload, buildErr = json.Marshal(out)
-		}
 		// Playhead writes and ranking refreshes can race with assembly.
 		// If the listing and policy still match, serve the valid visit
 		// without caching it under a revision it may not reflect.
@@ -315,9 +312,26 @@ func (i *instance) bootstrap(w http.ResponseWriter, r *http.Request) {
 		if refreshRows {
 			reason = "assembly"
 		}
+		// Keep a visit that lacks only unfinished work until that work settles.
+		// A row dropped on an error cannot be retained.
+		dropped := lease.partial
+		lease.partial = dropped || pendingWork.Load() || expiry.Partial()
 		// Validate with fresh request reads, independent from assembly and
 		// previous attempts. Share those reads across the revision and rows.
 		finalCtx := bootstrapReadContext(request.Context())
+		checkGrant := lease.partial && !dropped && r.Method == http.MethodGet
+		if buildErr == nil && checkGrant {
+			// A completion can land while final checks run. Recheck the grant
+			// before validating a visit that may be delivered without caching.
+			current, currentToken, err := i.resolveViewer(request.WithContext(frontend.WithQuietIdentity(finalCtx)))
+			if finalCtx.Err() != nil {
+				buildErr = finalCtx.Err()
+			} else if err != nil {
+				buildErr = err
+			} else if currentToken != token || !reflect.DeepEqual(current, v) {
+				buildErr, reason = frontend.ErrRowViewStale, "viewer-inputs"
+			}
+		}
 		if buildErr == nil && cacheable {
 			after, available, revisionErr := source.HomeRevision(finalCtx, v)
 			afterSpoilerFree, sfErr := i.viewerSpoilerFree(finalCtx, v)
@@ -344,12 +358,6 @@ func (i *instance) bootstrap(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		until, checks := expiry.Until(), expiry.DeliveryChecks()
-		// A row dropped on an error is not retained. A visit that lacks only
-		// what deferred work has not produced is kept until some of that work
-		// settles (core.HomeWorkSettled): building it again before then reads
-		// the same unfinished inputs.
-		dropped := lease.partial
-		lease.partial = dropped || pendingWork.Load() || expiry.Partial()
 		if buildErr == nil && temporalCacheable && !responseexpiry.Valid(until, i.host.BrowseClock()) {
 			buildErr, reason = frontend.ErrRowViewStale, "expired"
 			refreshRows = true
@@ -357,17 +365,23 @@ func (i *instance) bootstrap(w http.ResponseWriter, r *http.Request) {
 			buildErr, reason = frontend.ErrRowViewStale, "row-evidence"
 			refreshRows = true
 		}
+		pendingPublication := false
 		if lease.partial && !dropped {
 			expiry.MarkPartial()
 			checks = expiry.Checks()
-			if frontend.HomeWorkEpochFor(buildCtx) != frontend.HomeWorkEpoch() {
-				publicationMoved = "pending-home-work"
-			}
+			pendingPublication = frontend.HomeWorkEpochFor(buildCtx) != frontend.HomeWorkEpoch()
+		}
+		if buildErr == nil && checkGrant && (freshness != i.bootstrapFreshness() || screensGeneration != i.screensGeneration()) {
+			buildErr, reason = frontend.ErrRowViewStale, "viewer-inputs"
+		}
+		var payload json.RawMessage
+		if buildErr == nil {
+			payload, buildErr = json.Marshal(out)
 		}
 		if pending != nil {
 			if lease.partial || revisionMoved {
 				slog.DebugContext(finalCtx, "Vela bootstrap assembly changed or incomplete",
-					"partial", lease.partial, "pending_work", pendingWork.Load(), "revision_moved", revisionMoved, "publication_moved", publicationMoved)
+					"partial", lease.partial, "pending_work", pendingWork.Load(), "revision_moved", revisionMoved, "publication_moved", publicationMoved, "pending_publication", pendingPublication)
 			}
 			i.bootstrapMu.Lock()
 			total := len(payload)
@@ -377,13 +391,16 @@ func (i *instance) bootstrap(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			canKeep := temporalCacheable && !dropped && total <= bootstrapBytes
-			// Use any remaining assembly attempts if a publication made this
-			// otherwise admissible visit stale. The next attempt gets a fresh
-			// memo. Playhead-only churn keeps the existing delivery path.
-			if buildErr == nil && canKeep && publicationMoved != "" && attempt+1 < bootstrapAttempts {
-				buildErr, reason = frontend.ErrRowViewStale, publicationMoved
+			// HEAD can retry to prime the wire cache. On GET only a change in
+			// this viewer's publication warrants a second full assembly.
+			retryPublication := publicationMoved
+			if pendingPublication && r.Method == http.MethodHead {
+				retryPublication = cmp.Or(retryPublication, "pending-home-work")
 			}
-			if buildErr == nil && canKeep && !revisionMoved && publicationMoved == "" {
+			if buildErr == nil && canKeep && retryPublication != "" && attempt+1 < bootstrapAttempts {
+				buildErr, reason = frontend.ErrRowViewStale, retryPublication
+			}
+			if buildErr == nil && canKeep && !revisionMoved && !pendingPublication && publicationMoved == "" {
 				pending.payload = payload
 				pending.expires = lease.expires
 				pending.until = until
@@ -405,7 +422,7 @@ func (i *instance) bootstrap(w http.ResponseWriter, r *http.Request) {
 				currentViewer, currentToken, authErr := i.viewer(request.WithContext(ctx))
 				current, available, err := source.HomeRevision(ctx, v)
 				sf, sfErr := i.viewerSpoilerFree(ctx, v)
-				if authErr == nil && currentToken == token && hashJSON(currentViewer) == hashJSON(v) && currentViewer.DefaultVelaSkinID == v.DefaultVelaSkinID &&
+				if authErr == nil && currentToken == token && reflect.DeepEqual(currentViewer, v) &&
 					err == nil && sfErr == nil && available && current.Policy == fallback.revision.Policy &&
 					sf == spoilerFree && i.plexHomeSwitchAllowed(v) == plexHomeSwitchAllowed && i.liveTVAvailable(ctx, v) == live &&
 					screensGeneration == i.screensGeneration() && sameBootstrapAccess(fallback.freshness, i.bootstrapFreshness()) {

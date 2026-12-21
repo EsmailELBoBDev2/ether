@@ -161,6 +161,7 @@ func serveWithConstructor(ctx context.Context, opts Options, construct func(cont
 				terminateShutdown(restart, service.WindowsService(), service.RestartProcess, cleanServiceStop, os.Exit)
 			},
 		}
+		stopSignal := context.AfterFunc(ctx, func() { a.startWatchShutdown(true) })
 		err = a.Run(ctx)
 		// A cluster transition deliberately replaces this App within the same
 		// process. Close its watcher cleanly before starting the replacement.
@@ -169,6 +170,7 @@ func serveWithConstructor(ctx context.Context, opts Options, construct func(cont
 		})
 		portChanged := errors.Is(err, service.ErrRestartRequested) && a.cfg.Get().Server.Port != front.port
 		a.Close()
+		stopSignal()
 		a.shutdown.finish()
 		// An App that stopped for an online move's switch (switchPending)
 		// is not a start that failed: apply cuts over below.

@@ -1599,8 +1599,7 @@ func (a *App) Run(ctx context.Context) error {
 	case runErr = <-a.privateErrors():
 	case runErr = <-a.clusterFatal: // nil channel (never ready) when standalone
 	}
-	stopUpgrade()
-	a.startWatchShutdown()
+	a.startWatchShutdown(!errors.Is(runErr, errClusterSetup))
 	a.stopStep("shutdown notifications and companion", startup.StopWork{Kind: "services"}, func() {
 		if runErr == nil {
 			a.problemsService().StopRequested()
@@ -1758,7 +1757,7 @@ func (a *App) housekeeping(ctx context.Context) {
 // Close releases every component in reverse order of construction.
 func (a *App) Close() {
 	a.closeOnce.Do(func() {
-		a.startWatchShutdown()
+		a.startWatchShutdown(a.front.Load() != nil)
 		a.stopStep("app background and request workers", startup.StopWork{Kind: "jobs"}, func() {
 			backgroundIdle := a.background.Stop()
 			workersIdle := a.workers.Stop()

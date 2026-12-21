@@ -115,8 +115,7 @@ func (a *App) runPublicRole(ctx context.Context) error {
 	case result = <-a.clusterFatal:
 	case result = <-front.errc:
 	}
-	stopUpgrade()
-	a.startWatchShutdown()
+	a.startWatchShutdown(true)
 	a.stopStep("shutdown marker and companion", startup.StopWork{Kind: "services"}, func() {
 		if ctx.Err() != nil {
 			a.problemsService().StopRequested()

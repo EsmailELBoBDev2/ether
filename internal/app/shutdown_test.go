@@ -1,10 +1,12 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"io"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"reflect"
 	"sync"
@@ -83,7 +85,7 @@ func TestShutdownWatchdogTermination(t *testing.T) {
 
 func TestShutdownDrainsWatchWritesWhileUpgradeIsPending(t *testing.T) {
 	ctx := t.Context()
-	seedDir, dir := t.TempDir(), t.TempDir()
+	seedDir := t.TempDir()
 	opts := serverStoreOptions(false)
 	opts.DataDir, opts.Logger = seedDir, quietLog()
 	old := store.WithMigrationCeiling(ctx, map[string]int{"availability_console_reads": 0, "availability_title_checks_retired": 0})
@@ -106,32 +108,71 @@ func TestShutdownDrainsWatchWritesWhileUpgradeIsPending(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := moveFile(filepath.Join(seedDir, "ether.db"), filepath.Join(dir, "ether.db")); err != nil {
-		t.Fatal(err)
-	}
-	configurePerfScale(t, dir, true, nil)
 	withoutInternet(t)
+	for _, tc := range []struct {
+		name   string
+		direct bool
+		empty  bool
+	}{
+		{name: "Run"},
+		{name: "concurrent Close", direct: true},
+		{name: "empty at stop", empty: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := copyFile(filepath.Join(seedDir, "ether.db"), filepath.Join(dir, "ether.db")); err != nil {
+				t.Fatal(err)
+			}
+			configurePerfScale(t, dir, true, nil)
+			checkShutdownWatchDrain(t, dir, viewers[0], tc.direct, tc.empty)
+		})
+	}
+}
 
+func checkShutdownWatchDrain(t *testing.T, dir string, viewer perfharness.Viewer, direct, empty bool) {
+	t.Helper()
 	synctest.Test(t, func(t *testing.T) {
-		hold := holdFirstIndexBuild(t)
-		s := startIdleServer(t, dir, viewers[0])
+		ctx := t.Context()
+		held, canceled, releaseIndex := make(chan string, 1), make(chan struct{}), make(chan struct{})
+		var holdFirst sync.Once
+		restore := store.HoldIndexBuilds(func(ctx context.Context, index string) {
+			holdFirst.Do(func() {
+				held <- index
+				select {
+				case <-ctx.Done():
+					close(canceled)
+				case <-releaseIndex:
+				}
+			})
+		})
+		t.Cleanup(restore)
+		s := startIdleServer(t, dir, viewer)
 		stopped := make(chan error, 1)
+		directStop := make(chan struct{})
+		stopDirect := sync.OnceFunc(func() { close(directStop) })
 		go func() {
+			if direct {
+				<-directStop
+				s.a.Close()
+			}
 			err := <-s.done
-			s.a.Close()
+			if !direct {
+				s.a.Close()
+			}
 			s.front.close()
 			stopped <- err
 		}()
 		var stoppedOK bool
 		defer func() {
-			close(hold.release)
+			close(releaseIndex)
+			stopDirect()
 			s.cancel()
 			if !stoppedOK {
 				<-stopped
 			}
 		}()
 		select {
-		case index := <-hold.held:
+		case index := <-held:
 			if index != "availability_releases_state" || !store.OnlineUpgrade(ctx, s.a.db).Pending() {
 				t.Fatalf("expected the deferred availability index, got %s", index)
 			}
@@ -145,47 +186,107 @@ func TestShutdownDrainsWatchWritesWhileUpgradeIsPending(t *testing.T) {
 		releaseCleanup := sync.OnceFunc(finishCleanup)
 		defer releaseCleanup()
 
-		uid := viewers[0].ID
+		uid := viewer.ID
 		mark, resume, late := core.MovieKey(1), core.MovieKey(2), core.EpisodeKey(1, 1, 1)
-		if err := s.a.state.Scrobble(ctx, uid, mark); err != nil {
-			t.Fatal(err)
-		}
-		if err := s.a.state.Progress(ctx, uid, resume, 10*time.Minute, time.Hour, "paused"); err != nil {
-			t.Fatal(err)
-		}
-		if pending := s.a.state.PendingWatchWrites(); pending != 2 {
-			t.Fatalf("upgrade writer did not hold both writes: %d pending", pending)
+		if !empty {
+			if err := s.a.state.Scrobble(ctx, uid, mark); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.a.state.Progress(ctx, uid, resume, 10*time.Minute, time.Hour, "paused"); err != nil {
+				t.Fatal(err)
+			}
+			if pending := s.a.state.PendingWatchWrites(); pending != 2 {
+				t.Fatalf("upgrade writer did not hold both writes: %d pending", pending)
+			}
 		}
 		drained := s.a.state.WatchWritesIdle()
 
+		// Let one HTTP request enter before shutdown, but delay the watch
+		// report it carries until after the old eight-second deadline.
+		inRequest := make(chan struct{})
+		report := make(chan struct{})
+		finishRequest := make(chan struct{})
+		sendReport := sync.OnceFunc(func() { close(report) })
+		endRequest := sync.OnceFunc(func() { close(finishRequest) })
+		defer sendReport()
+		defer endRequest()
+		accepted := make(chan error, 1)
+		response := make(chan int, 1)
+		s.front.gate.Open(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			close(inRequest)
+			<-report
+			err := s.a.state.Scrobble(r.Context(), uid, late)
+			accepted <- err
+			<-finishRequest
+			if err == nil {
+				w.WriteHeader(http.StatusNoContent)
+			} else {
+				w.WriteHeader(http.StatusServiceUnavailable)
+			}
+		}))
+		go func() {
+			req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/late-watch-report", nil)
+			res := httptest.NewRecorder()
+			s.front.gate.ServeHTTP(res, req)
+			response <- res.Code
+		}()
+		<-inRequest
+
 		started := time.Now()
-		// This stop does not cancel Run's parent context. Shutdown itself must
-		// cancel the upgrade writer before joining any other components.
-		s.front.errc <- http.ErrServerClosed
+		if direct {
+			stopDirect()
+		} else {
+			// A front door stop leaves Run's parent context active.
+			s.front.errc <- http.ErrServerClosed
+		}
 		select {
-		case <-drained:
+		case <-canceled:
 		case <-time.After(2 * time.Second):
-			t.Fatalf("early watch drain still has %d writes while the app worker join is held", s.a.state.PendingWatchWrites())
+			t.Fatal("shutdown did not cancel the serving upgrade writer")
+		}
+		if drained != nil {
+			select {
+			case <-drained:
+			case <-time.After(2 * time.Second):
+				t.Fatalf("early watch drain still has %d writes while the app worker join is held", s.a.state.PendingWatchWrites())
+			}
 		}
 
-		// Stage a late report during shutdown and hold it until final cleanup
-		// has started. It still has only the original shutdown window.
 		writer, err := s.a.db.BeginTx(ctx, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer writer.Rollback()
-		if err := s.a.state.Scrobble(ctx, uid, late); err != nil {
-			t.Fatal(err)
+		time.Sleep(time.Until(started.Add(8100 * time.Millisecond)))
+		sendReport()
+		if err := <-accepted; err != nil {
+			t.Fatalf("late HTTP report was rejected at %s: %v", time.Since(started), err)
 		}
 		if pending := s.a.state.PendingWatchWrites(); pending != 1 {
 			t.Fatalf("late report should be queued behind the writer: got %d", pending)
 		}
-		releaseCleanup()
-		time.Sleep(time.Second)
+		lateIdle := s.a.state.WatchWritesIdle()
+
+		// Hold both the HTTP response and final work joins across the cutoff.
+		// Sealing must start on its own and still give the accepted report
+		// a writer turn once the held transaction releases.
+		time.Sleep(time.Until(started.Add(8650 * time.Millisecond)))
+		if err := s.a.state.Scrobble(ctx, uid, core.MovieKey(3)); err == nil {
+			t.Fatal("watch admission stayed open past the service cutoff")
+		}
 		if err := writer.Rollback(); err != nil {
 			t.Fatal(err)
 		}
+		select {
+		case <-lateIdle:
+		case <-time.After(time.Until(started.Add(watchFlushLimit))):
+			t.Fatal("late HTTP report did not commit ahead of cleanup")
+		}
+		endRequest()
+		if code := <-response; code != http.StatusNoContent {
+			t.Fatalf("late request response = %d", code)
+		}
+		releaseCleanup()
 
 		const totalStopBudget = 10 * time.Second
 		select {
@@ -197,7 +298,7 @@ func TestShutdownDrainsWatchWritesWhileUpgradeIsPending(t *testing.T) {
 		case <-time.After(totalStopBudget - time.Since(started)):
 			t.Fatalf("stop exceeded %s: %s", totalStopBudget, s.log.String())
 		}
-		t.Logf("total stop with queued watch writes: %s", time.Since(started))
+		t.Logf("HTTP report accepted at 8.1s, total stop %s", time.Since(started))
 
 		opts := serverStoreOptions(true)
 		opts.DataDir, opts.Logger = dir, quietLog()
@@ -212,7 +313,11 @@ func TestShutdownDrainsWatchWritesWhileUpgradeIsPending(t *testing.T) {
 		if err := store.FinishUpgradeSnapshot(ctx, reopened); err != nil {
 			t.Fatal(err)
 		}
-		for _, key := range []core.RatingKey{mark, resume, late} {
+		keys := []core.RatingKey{late}
+		if !empty {
+			keys = append(keys, mark, resume)
+		}
+		for _, key := range keys {
 			var count, offset, completions int64
 			if err := reopened.QueryRowContext(ctx, `SELECT view_count,view_offset_ns FROM state_watch WHERE user_id=? AND rating_key=?`, uid, key).Scan(&count, &offset); err != nil {
 				t.Fatalf("read persisted watch state for %s: %v", key, err)
@@ -229,6 +334,53 @@ func TestShutdownDrainsWatchWritesWhileUpgradeIsPending(t *testing.T) {
 					key, count, time.Duration(offset), completions, wantCount, time.Duration(wantOffset), wantCount)
 			}
 		}
+	})
+}
+
+func TestSQLiteStopWatchdogSharesRequestJoinAndCleanupBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		started := time.Now()
+		terminated := make(chan time.Duration, 1)
+		progress := &shutdownProgress{
+			log:              quietLog(),
+			tracker:          startup.NewTracker("test", time.Now),
+			startBackupDrain: func() <-chan struct{} { return nil },
+			restarting:       func() bool { return false },
+			terminate:        func(bool) { terminated <- time.Since(started) },
+		}
+		if !progress.limitServiceStop(started) {
+			t.Fatal("service stop timer was not armed")
+		}
+		a := &App{shutdown: progress}
+		front := newFrontDoor(progress.tracker, progress.log)
+		entered := make(chan struct{})
+		releaseRequest := make(chan struct{})
+		defer close(releaseRequest)
+		front.gate.Open(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+			close(entered)
+			<-releaseRequest
+		}))
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
+		go front.gate.ServeHTTP(httptest.NewRecorder(), req)
+		<-entered
+		a.watchStop.admission = started.Add(watchAdmissionLimit)
+		a.drainHTTP(front, 10*time.Second)
+		if elapsed := time.Since(started); elapsed != watchAdmissionLimit {
+			t.Fatalf("HTTP drain consumed %s of the shared budget", elapsed)
+		}
+		a.stopStep("test worker joins", startup.StopWork{Kind: "jobs"}, func() {
+			time.Sleep(500 * time.Millisecond)
+		})
+		a.stopStep("test stuck cleanup", startup.StopWork{Kind: "services"}, func() {
+			select {
+			case elapsed := <-terminated:
+				if elapsed < serviceStopLimit || elapsed >= 10*time.Second {
+					t.Fatalf("service terminated after %s", elapsed)
+				}
+			case <-time.After(time.Until(started.Add(10 * time.Second))):
+				t.Fatal("watchdog missed the total service stop window")
+			}
+		})
 	})
 }
 
@@ -252,6 +404,9 @@ func TestShutdownWaitsForRequestedBackup(t *testing.T) {
 	}
 	if work := tracker.Snapshot().StopWork; work == nil || work.Kind != "backup" {
 		t.Errorf("shutdown work = %+v, want backup", work)
+	}
+	if s.limitServiceStop(time.Now()) {
+		t.Fatal("short service stop budget replaced an admitted backup")
 	}
 	s.expire(nil)
 	s.mu.Lock()

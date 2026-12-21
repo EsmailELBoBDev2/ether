@@ -108,7 +108,7 @@ func TestAllowedChannelsBatchesCurrentProgramme(t *testing.T) {
 	}
 	// Once the latest-starting overlap ends, both listing and tune see no
 	// current programme, rather than resurrecting the older long programme.
-	clock.now = guideTestNow.Add(time.Hour)
+	clock.Set(guideTestNow.Add(time.Hour))
 	listed, err := s.AllowedChannels(ctx, viewer)
 	if err != nil {
 		t.Fatal(err)

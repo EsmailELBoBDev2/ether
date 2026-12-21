@@ -30,6 +30,12 @@ type OwnedCollectionLister = core.OwnedCollectionLister
 type DownloadRemuxer = core.DownloadRemuxer
 type HomeLayoutSource = core.HomeLayoutSource
 type HomeCollectionSource = core.HomeCollectionSource
+
+// HomeCollectionEditSource reports whether an edit can reorder a Home row.
+type HomeCollectionEditSource interface {
+	HasEtherHubCollectionEdit(context.Context, *User, HubContext, Hub) bool
+}
+
 type HubItemSource = core.HubItemSource
 type ImpressionSink = core.ImpressionSink
 

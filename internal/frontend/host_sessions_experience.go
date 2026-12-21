@@ -2131,6 +2131,11 @@ type Continue interface {
 	Shelf(ctx context.Context, viewer *core.User, kind core.MediaType, limit int) ([]core.Title, map[core.RatingKey]core.WatchStatus, bool)
 }
 
+// ContinuePageSource prepares a bounded page after applying row admission.
+type ContinuePageSource interface {
+	AdmittedPage(context.Context, *User, int, func([]Title, map[RatingKey]WatchStatus) []Title) ([]Title, map[RatingKey]WatchStatus)
+}
+
 // ContinueOptions configures a Continue selector.
 type ContinueOptions struct {
 	IndexedHome         func(context.Context) bool

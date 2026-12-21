@@ -52,15 +52,11 @@ func (s *Server) readGlobalContinueHub(ctx context.Context, pr *Request, sec Sec
 	edits, _ := s.recommender().(frontend.HomeCollectionSource)
 	selector := s.continueExperience(pr)
 	resumeCtx := frontend.WithMovieResumeCutoff(ctx, s.onDeckSince())
-	small, pageAware := selector.(interface {
-		AdmittedPage(context.Context, *frontend.User, int, func([]frontend.Title, map[frontend.RatingKey]frontend.WatchStatus) []frontend.Title) ([]frontend.Title, map[frontend.RatingKey]frontend.WatchStatus)
-	})
+	small, pageAware := selector.(frontend.ContinuePageSource)
 	pageFirst := pageAware && count < plexOnDeckLimit && sec.ID == 0 && ids == nil && pr.User != nil && s.viewerRestricted(pr.User)
 	if pageFirst && edits != nil {
 		// Collection rules can reorder or remove any item in the full deck.
-		reader, known := edits.(interface {
-			HasEtherHubCollectionEdit(context.Context, *frontend.User, frontend.HubContext, frontend.Hub) bool
-		})
+		reader, known := edits.(frontend.HomeCollectionEditSource)
 		pageFirst = known && !reader.HasEtherHubCollectionEdit(ctx, pr.User, hc, hs.Hub)
 	}
 	if pageFirst {

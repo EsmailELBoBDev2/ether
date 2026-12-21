@@ -39,7 +39,7 @@ func hardwareHostIdentity() ([]string, error) {
 			stat := st.Sys().(*syscall.Stat_t)
 			facts = append(facts, fmt.Sprintf("%s:%d:%d:%d:%d", path, stat.Rdev, stat.Uid, st.Mode(), errno))
 			if strings.HasPrefix(path, "/dev/dri/") {
-				driver, _ := filepath.Readlink(filepath.Join(sysfsDRM, filepath.Base(path), "device", "driver"))
+				driver, _ := os.Readlink(filepath.Join(sysfsDRM, filepath.Base(path), "device", "driver"))
 				facts = append(facts, driver,
 					drmDeviceAttribute(path, "vendor"), drmDeviceAttribute(path, "device"),
 					drmDeviceAttribute(path, "subsystem_vendor"), drmDeviceAttribute(path, "subsystem_device"),

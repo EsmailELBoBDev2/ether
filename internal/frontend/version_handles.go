@@ -81,6 +81,11 @@ type HubVersionPageBatch interface {
 	WithHubVersionPage(context.Context, *Viewer, []Title) context.Context
 }
 
+// OnDeckReleasePageBatch prepares release facts for the admitted progress page.
+type OnDeckReleasePageBatch interface {
+	WithOnDeckReleasePage(context.Context, []Title) context.Context
+}
+
 // ReleaseMediaEstimator optionally supplies estimated media facts for a release.
 type ReleaseMediaEstimator interface {
 	EstimateReleaseMedia(*Title, Release, []string) MediaInfo

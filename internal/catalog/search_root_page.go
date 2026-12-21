@@ -384,10 +384,10 @@ func (c *Catalog) readSearchRootPage(ctx context.Context, query string, keys []c
 		// Like standalone people search, prefer the requested year only
 		// when an eligible credit matches it. The window consumes the
 		// admitted rows once, including for count-only requests.
-		year := fmt.Sprint(creditYear)
-		return sql + ", credit_year AS (SELECT admitted.*,MAX(CASE WHEN credit_score IS NOT NULL AND year=" + year +
-			" THEN 1 ELSE 0 END) OVER () AS found FROM admitted), eligible AS (SELECT credit_year.*,CASE WHEN found=0 OR year=" + year +
-			" THEN credit_score END AS eligible_credit_score FROM credit_year WHERE native_score IS NOT NULL OR found=0 OR year=" + year + ") "
+		requiredYear := fmt.Sprint(creditYear)
+		return sql + ", credit_year AS (SELECT admitted.*,MAX(CASE WHEN credit_score IS NOT NULL AND year=" + requiredYear +
+			" THEN 1 ELSE 0 END) OVER () AS found FROM admitted), eligible AS (SELECT credit_year.*,CASE WHEN found=0 OR year=" + requiredYear +
+			" THEN credit_score END AS eligible_credit_score FROM credit_year WHERE native_score IS NOT NULL OR found=0 OR year=" + requiredYear + ") "
 	}
 	match := " FROM eligible r"
 	db := c.metadataReader(ctx)

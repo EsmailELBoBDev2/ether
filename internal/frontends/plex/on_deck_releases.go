@@ -7,9 +7,7 @@ import (
 )
 
 func (s *Server) withOnDeckReleasePage(ctx context.Context, pr *Request, items []frontend.Title) context.Context {
-	pre, ok := s.svc().variants.(interface {
-		WithOnDeckReleasePage(context.Context, []frontend.Title) context.Context
-	})
+	pre, ok := s.svc().variants.(frontend.OnDeckReleasePageBatch)
 	if !ok || pr.User == nil || len(items) < 2 {
 		return ctx
 	}

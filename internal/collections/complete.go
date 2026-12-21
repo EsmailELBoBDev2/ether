@@ -285,7 +285,11 @@ func (s *Service) servedMembersBatch(ctx context.Context, rows []*specRow, user 
 // or movies it would discard. The served keys are the same as sectioning
 // afterwards; sectionFirst says when that holds.
 func (s *Service) servedSectionMembersBatch(ctx context.Context, rows []*specRow, user *core.User, sections []core.MediaType) ([][]core.RatingKey, []*memberSet, error) {
-	if err := s.preloadMembers(ctx, rows); err != nil {
+	sectionSets, fullRows, err := s.sectionMemberSets(ctx, rows, sections)
+	if err != nil {
+		return nil, nil, fmt.Errorf("collections: complete list: %w", err)
+	}
+	if err := s.preloadMembers(ctx, fullRows); err != nil {
 		return nil, nil, err
 	}
 	members := make([]*memberSet, len(rows))
@@ -307,12 +311,15 @@ func (s *Service) servedSectionMembersBatch(ctx context.Context, rows []*specRow
 		first := i < len(sections) && sectionFirst(row.spec, sections[i])
 		var ms *memberSet
 		var err error
-		if first {
+		switch {
+		case sectionSets != nil && sectionSets[i] != nil:
+			ms = sectionSets[i]
+		case first:
 			// Only plugin members carry item tokens, and a Movies or TV
 			// section keeps none of them: resolving the tokens would read
 			// every plugin member only to discard it.
 			ms, err = s.membersForRaw(ctx, row, true)
-		} else {
+		default:
 			ms, err = s.membersFor(ctx, row, true)
 		}
 		if errors.Is(err, errNotBuilt) {

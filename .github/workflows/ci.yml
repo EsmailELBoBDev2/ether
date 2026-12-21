@@ -246,6 +246,8 @@ jobs:
           - os: ubuntu-latest
             shard: app-3-tz
           - os: ubuntu-latest
+            shard: app-3-tz-v
+          - os: ubuntu-latest
             shard: transcode-matroska
           - os: ubuntu-latest
             shard: transcode-integration-a-f

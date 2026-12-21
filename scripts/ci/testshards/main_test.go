@@ -303,6 +303,73 @@ func TestLinuxAppABAndJLShards(t *testing.T) {
 	}
 }
 
+func TestLinuxAppTZShards(t *testing.T) {
+	const (
+		appPackage = "./internal/app"
+		catchAll   = "app-3-tz"
+		vShard     = "app-3-tz-v"
+	)
+	lines, err := readTable(filepath.Join("..", "..", "..", tablePath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var appLines []*line
+	partitionRows := map[string]int{}
+	for _, l := range lines {
+		if l.os != "linux" {
+			continue
+		}
+		if l.shard == catchAll || l.shard == vShard {
+			partitionRows[l.shard]++
+			if l.custom || !slices.Equal(l.packages, []string{appPackage}) {
+				t.Errorf("%s must run %s from the shard table", l, appPackage)
+			}
+		}
+		if slices.Contains(l.packages, appPackage) || slices.Contains(l.packages, appPackage+"/...") {
+			appLines = append(appLines, l)
+		}
+	}
+	for _, shard := range []string{catchAll, vShard} {
+		if partitionRows[shard] != 1 {
+			t.Errorf("%s must have one Linux row, found %d", shard, partitionRows[shard])
+		}
+	}
+
+	names, err := listTests("linux", "github.com/braedonsaunders/ether/internal/app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Include future names outside the ASCII letter ranges of the other shards.
+	names = append(names, "Test_Example", "Test1", "TestÉclair", "Test", "FuzzExample", "Example")
+	original := regexp.MustCompile(`^Test[^A-SU]`)
+	for _, name := range names {
+		inOriginal := original.MatchString(name)
+		var selected []string
+		for _, l := range appLines {
+			if !l.whole(name) && !l.some(name) {
+				continue
+			}
+			if inOriginal {
+				selected = append(selected, l.shard)
+				if l.some(name) || l.partial(name) {
+					t.Errorf("%s must run with all its subtests, found a partial selection in %s", name, l)
+				}
+			} else if l.shard == catchAll || l.shard == vShard {
+				t.Errorf("%s selects %s outside the original T-Z inventory", l, name)
+			}
+		}
+		if inOriginal {
+			wantShard := catchAll
+			if strings.HasPrefix(name, "TestV") {
+				wantShard = vShard
+			}
+			if !slices.Equal(selected, []string{wantShard}) {
+				t.Errorf("%s must run exactly once in %s, found %v", name, wantShard, selected)
+			}
+		}
+	}
+}
+
 func TestLinuxPlexQZShards(t *testing.T) {
 	const (
 		plexTree  = "./internal/frontends/plex/..."

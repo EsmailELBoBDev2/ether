@@ -110,7 +110,11 @@ linux    app-startup-constant               20m      ./internal/app             
 # T-Z took 897 s in run 50543042071; U (TestUnblockNeedsSourceManagement
 # about 210 s) runs on its own.
 linux    app-3-u                            20m      ./internal/app                 ^TestU      ^TestUpgrade
-linux    app-3-tz                           20m      ./internal/app                 ^Test[^A-SU]  -
+# Run 50724862272 hit the shared 20m cap nine seconds into Vela Plex sign-in.
+# Split the V tests from the rest to put the Vela bootstrap and tier migration
+# fixtures on different runners. The first row keeps the original catch-all.
+linux    app-3-tz                           20m      ./internal/app                 ^Test[^A-SU]  ^TestV
+linux    app-3-tz-v                         20m      ./internal/app                 ^TestV       -
 
 # internal/transcode, Linux. The non-Matroska integration shard hit the
 # 20m cap in run 49102723825.

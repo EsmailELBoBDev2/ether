@@ -824,6 +824,8 @@
 {"name":"plugin_items_track_order_desc","table":"plugin_items","def":"ON plugin_items USING btree (library_id, track_order DESC, item_ref DESC)"},
 {"name":"plugin_items_union_added_asc","table":"plugin_items","def":"ON plugin_items USING btree (library_id, NULLIF(added_at, 0), (('9005000000000000'::bigint + seq)))"},
 {"name":"plugin_items_union_added_desc","table":"plugin_items","def":"ON plugin_items USING btree (library_id, NULLIF(added_at, 0) DESC NULLS LAST, (('9005000000000000'::bigint + seq)))"},
+{"name":"plugin_items_union_popularity_asc","table":"plugin_items","def":"ON plugin_items USING btree (library_id, plugin_title_rank_popularity(fields), (('9005000000000000'::bigint + seq)))"},
+{"name":"plugin_items_union_popularity_desc","table":"plugin_items","def":"ON plugin_items USING btree (library_id, plugin_title_rank_popularity(fields) DESC NULLS LAST, (('9005000000000000'::bigint + seq)))"},
 {"name":"plugin_items_union_title_asc","table":"plugin_items","def":"ON plugin_items USING btree (library_id, sort_title, (('9005000000000000'::bigint + seq)))"},
 {"name":"plugin_items_union_title_desc","table":"plugin_items","def":"ON plugin_items USING btree (library_id, sort_title DESC NULLS LAST, (('9005000000000000'::bigint + seq)))"},
 {"name":"plugin_items_updated_asc","table":"plugin_items","def":"ON plugin_items USING btree (library_id, updated_at, item_ref)"},

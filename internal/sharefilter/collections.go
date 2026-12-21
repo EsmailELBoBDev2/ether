@@ -85,6 +85,61 @@ func CollectionLabelPredicateSQL(d store.Dialect, name, keySQL string, labels []
 	return collectionLabelPredicateSQL(d, name, keySQL, labels, deny, OwnerCollectionMatchSQL, OwnerTagMatchSQL, tagKeys...)
 }
 
+// PostgresBrowseLabels describes the live label inputs to a candidate-first
+// browse over catalog_titles t. Bind CTEArgs before PredicateArgs.
+type PostgresBrowseLabels struct {
+	CTEs          string
+	CTEArgs       []any
+	Joins         string
+	Predicate     string
+	PredicateArgs []any
+}
+
+// PostgresBrowseLabelSQL collects the matching tags and shared collection
+// members once per statement. Joining distinct keys lets PostgreSQL match
+// both the title and its inherited grants without scanning tags or parsing
+// collection names for each rejected catalogue candidate.
+func PostgresBrowseLabelSQL(labels []string, deny, ownerCollections bool) PostgresBrowseLabels {
+	prefix := "allow_label"
+	if deny {
+		prefix = "deny_label"
+	}
+	tagged := prefix + "_tags"
+	titleTag, showTag := prefix+"_title_tag", prefix+"_show_tag"
+	p := PostgresBrowseLabels{
+		CTEs: tagged + " AS MATERIALIZED (SELECT DISTINCT key FROM catalog_owner_tags WHERE tag IN (" + store.Placeholders(len(labels)) + "))",
+		Joins: " LEFT JOIN " + tagged + " " + titleTag + " ON " + titleTag + ".key=t.key" +
+			" LEFT JOIN " + tagged + " " + showTag + " ON " + showTag + ".key=t.show_key",
+	}
+	for _, label := range labels {
+		p.CTEArgs = append(p.CTEArgs, strings.ToLower(strings.TrimSpace(label)))
+	}
+	tags := func(keys, _ []string) (string, []any) {
+		if len(keys) == 0 {
+			return "EXISTS (SELECT 1 FROM " + tagged + ")", nil
+		}
+		return "(" + titleTag + ".key IS NOT NULL OR " + showTag + ".key IS NOT NULL)", nil
+	}
+	memberKey := ""
+	if ownerCollections {
+		members := prefix + "_members"
+		match, args := collectionMatchSQL(store.Postgres, "(cs.spec_json::jsonb->>'name')", labels)
+		p.CTEs += ", " + members + ` AS MATERIALIZED (
+			SELECT DISTINCT cm.key FROM collections_specs cs
+			CROSS JOIN LATERAL (SELECT key FROM collections_members WHERE spec_id=cs.id AND shared=1 OFFSET 0) cm
+			WHERE cs.owner_user_id=0 AND cs.builtin=0 AND ` + match + `)`
+		p.CTEArgs = append(p.CTEArgs, args...)
+		p.Joins += " LEFT JOIN " + members + " ON " + members + ".key=CASE WHEN t.show_key<>0 THEN t.show_key ELSE t.key END"
+		memberKey = members + ".key"
+	}
+	member := func(_ store.Dialect, key string, _ []string) (string, []any) {
+		return "(" + key + " IS NOT NULL)", nil
+	}
+	p.Predicate, p.PredicateArgs = collectionLabelPredicateSQL(store.Postgres, "t.collection_name", memberKey,
+		labels, deny, member, tags, "t.key", "t.show_key")
+	return p
+}
+
 // CollectionLabelProbeSQL is CollectionLabelPredicateSQL for a bounded set
 // of rows: owner collection membership is probed per key
 // (OwnerCollectionProbeSQL).

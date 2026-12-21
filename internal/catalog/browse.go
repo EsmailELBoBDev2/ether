@@ -237,7 +237,16 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 	if err != nil {
 		return core.Page{}, err
 	}
-	conditions, args, err := c.browseConditions(ctx, q.Filter, false, browseAllTiers, cfg, nowTS, false, q.Filter.IncludeKeys != nil, resolvedStudios)
+	labelledMovieRankPage := store.DialectOf(c.db) == store.Postgres && q.Filter.Type == core.TypeMovie && len(q.Filter.IncludeCollectionNames) > 0 &&
+		q.NoTotal && !q.CheapTotal && q.Sort == "" && q.AfterKey == 0 && len(q.SortTerms) == 0 &&
+		q.Filter.IncludeKeys == nil && q.Filter.CollectionMembers == 0 && !q.Filter.LocalOnly && c.canRankPage(q, core.TypeMovie)
+	conditionFilter := q.Filter
+	if labelledMovieRankPage {
+		// Apply these same label predicates through the live grant joins when
+		// building the ranked page. All other policy conditions stay here.
+		conditionFilter.IncludeCollectionNames, conditionFilter.ExcludeCollectionNames = nil, nil
+	}
+	conditions, args, err := c.browseConditions(ctx, conditionFilter, false, browseAllTiers, cfg, nowTS, false, q.Filter.IncludeKeys != nil, resolvedStudios)
 	if err != nil {
 		return core.Page{}, err
 	}
@@ -520,7 +529,9 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 		// This avoids reading large title payloads while rejecting candidates.
 		query = `SELECT ` + prefixedCols("t") + ` FROM catalog_titles t JOIN (SELECT t.key AS page_key FROM catalog_titles t` + hint + ` WHERE ` + pageWhere + ` ORDER BY ` + order + ", t.key ASC" + ` LIMIT ? OFFSET ?) p ON t.key=p.page_key ORDER BY ` + order + ", t.key ASC"
 	}
-	if rq, ok := c.rankPageQuery(ctx, q, pageWhere); ok && !computedAdded {
+	if labelledMovieRankPage {
+		query, pageArgs = c.postgresLabelledMovieRankPage(q.Filter, cfg, pageWhere, pageArgs)
+	} else if rq, ok := c.rankPageQuery(ctx, q, pageWhere); ok && !computedAdded {
 		query = rq
 	}
 	if computedAdded {
@@ -2650,16 +2661,7 @@ func (c *Catalog) rankPageQuery(ctx context.Context, q core.BrowseQuery, pageWhe
 // in popularity order, with LIMIT ? OFFSET ? placeholders after where's
 // arguments. dir is the rk direction.
 func (c *Catalog) rankKeysQuery(ctx context.Context, q core.BrowseQuery, where string, typ core.MediaType) (string, string, bool) {
-	if !c.rankReady.Load() || q.SortLastViewed || len(q.SecondarySorts) > 0 {
-		return "", "", false
-	}
-	if q.Sort != core.SortPopularity && q.Sort != "" {
-		return "", "", false
-	}
-	if typ != core.TypeMovie && typ != core.TypeShow {
-		return "", "", false
-	}
-	if consoleHasSparseCandidates(q.Filter) {
+	if !c.canRankPage(q, typ) {
 		return "", "", false
 	}
 	// Upcoming movies are listed without being browsable: walk every movie
@@ -2702,6 +2704,12 @@ func (c *Catalog) rankKeysQuery(ctx context.Context, q core.BrowseQuery, where s
 	}
 	return `SELECT r.key AS page_key, CAST(r.rk AS DOUBLE PRECISION) AS page_rk FROM catalog_rank r` + c.orderedJoin() + `catalog_titles t ON t.key=r.key WHERE r.type='` + string(typ) + `'` + driver + ` AND r.adult=0 AND ` + where +
 		` ORDER BY r.rk ` + dir + `, r.key ASC LIMIT ? OFFSET ?`, dir, true
+}
+
+func (c *Catalog) canRankPage(q core.BrowseQuery, typ core.MediaType) bool {
+	return c.rankReady.Load() && !q.SortLastViewed && len(q.SecondarySorts) == 0 &&
+		(q.Sort == core.SortPopularity || q.Sort == "") && (typ == core.TypeMovie || typ == core.TypeShow) &&
+		!consoleHasSparseCandidates(q.Filter)
 }
 
 // rankMergedKeys is a movies-and-series popularity page from each type's

@@ -87,7 +87,7 @@ func TestPostgresPlexHomeRecentlyAddedRestrictedMovies(t *testing.T) {
 		IncludeCollectionNames: []string{label}, ExcludeCollectionNames: []string{"Hidden"},
 		ExcludeKeys: []core.RatingKey{excluded}, Group: &core.FilterGroup{UserID: 2, Unwatched: &unwatched},
 	}, Sort: core.SortAdded, Desc: true, Limit: 2}
-	check := func(offset, total int, want ...core.RatingKey) {
+	check := func(offset, total int, want ...core.RatingKey) *store.QueryStats {
 		t.Helper()
 		q.Offset = offset
 		measured, stats := store.WithQueryStats(core.WithPlexHomeRecentlyAdded(ctx))
@@ -121,14 +121,46 @@ func TestPostgresPlexHomeRecentlyAddedRestrictedMovies(t *testing.T) {
 		if counts != 1 || pages != wantPages {
 			t.Fatalf("offset %d: got %d set-based counts and %d pages, want 1 count and %d pages", offset, counts, pages, wantPages)
 		}
+		return stats
 	}
-	check(0, 3, named, tagged)
+	exec(`ANALYZE catalog_titles`)
+	store.CaptureStatementArgs(true)
+	defer store.CaptureStatementArgs(false)
+	assertPostgresMovieLabelPlan(t, db, check(0, 3, named, tagged), "recent_labelled AS MATERIALIZED", 2)
+	// Recently Released uses the same live grants, but pages by release date
+	// without requesting a count or the Plex-specific source marker.
+	released := q
+	released.NoTotal, released.Sort, released.Filter.KnownAddedDate = true, core.SortReleased, false
+	checkReleased := func(offset int, want ...core.RatingKey) *store.QueryStats {
+		t.Helper()
+		released.Offset = offset
+		measured, stats := store.WithQueryStats(t.Context())
+		page, err := c.Browse(measured, released)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []core.RatingKey
+		for _, item := range page.Items {
+			got = append(got, item.Key)
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("released offset %d got %v want %v", offset, got, want)
+		}
+		return stats
+	}
+	assertPostgresMovieLabelPlan(t, db, checkReleased(0, named, tagged), "recent_labelled AS MATERIALIZED", 1)
+	checkReleased(2, member)
 	check(2, 3, member)
 	check(3, 3)
 	exec(`UPDATE collections_members SET shared=0 WHERE spec_id=71 AND key=?`, member)
 	check(2, 2)
+	checkReleased(2)
 	exec(`DELETE FROM catalog_owner_tags WHERE key=?`, parent)
 	check(0, 1, named) // A tag outside the movie library still suppresses the unnamed fallback.
 	exec(`DELETE FROM catalog_owner_tags WHERE key=?`, core.PluginKeyOffset+1)
+	check(0, 2, unnamed, named)
+	checkReleased(0, unnamed, named)
+	exec(`DROP INDEX catalog_titles_latest_movie_label`)
+	checkReleased(0, unnamed, named)
 	check(0, 2, unnamed, named)
 }

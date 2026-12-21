@@ -134,7 +134,7 @@ func TestPostgresEmbyMovieLatestLiveLabels(t *testing.T) {
 	store.CaptureStatementArgs(true)
 	defer store.CaptureStatementArgs(false)
 	stats := check(userPath, 0, named, tagged)
-	assertPostgresEmbyLatestPlan(t, db, stats)
+	assertPostgresMovieLabelPlan(t, db, stats, "latest_names AS", 1)
 	check(userPath, 2, alternate, ownManual)
 	check(userPath, 4, inheritedTag, inheritedMember)
 	check(userPath, 6, member)
@@ -152,14 +152,15 @@ func TestPostgresEmbyMovieLatestLiveLabels(t *testing.T) {
 	check(userPath, 0, unnamed, named)
 }
 
-func assertPostgresEmbyLatestPlan(t *testing.T, db *sql.DB, stats *store.QueryStats) {
+func assertPostgresMovieLabelPlan(t *testing.T, db *sql.DB, stats *store.QueryStats, marker string, want int) {
+	seen := 0
 	t.Helper()
 	for _, stmt := range stats.Statements() {
-		if !strings.Contains(stmt.SQL, "latest_names AS") {
+		if !strings.Contains(stmt.SQL, marker) {
 			continue
 		}
 		if stmt.Count != 1 || len(stmt.Args) != 1 {
-			t.Fatalf("expected one captured Latest page statement, got %+v", stmt)
+			t.Fatalf("expected one captured movie statement, got %+v", stmt)
 		}
 		var raw []byte
 		if err := db.QueryRowContext(t.Context(), "EXPLAIN (ANALYZE, FORMAT JSON) "+stmt.SQL, stmt.Args[0]...).Scan(&raw); err != nil {
@@ -193,10 +194,12 @@ func assertPostgresEmbyLatestPlan(t *testing.T, db *sql.DB, stats *store.QuerySt
 		}
 		visit(plan[0].Plan)
 		if !usedNameIndex || movieReads > 64 {
-			t.Fatalf("Latest should seek allowed names and grant keys, got %.0f title reads with name index used=%t in %s",
+			t.Fatalf("labelled movies should seek allowed names and grant keys, got %.0f title reads with name index used=%t in %s",
 				movieReads, usedNameIndex, raw)
 		}
-		return
+		seen++
 	}
-	t.Fatal("missing labelled Latest page statement")
+	if seen != want {
+		t.Fatalf("got %d statements containing %q, want %d", seen, marker, want)
+	}
 }

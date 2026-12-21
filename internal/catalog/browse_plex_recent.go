@@ -5,9 +5,7 @@ import (
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/config"
-	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
-	"github.com/braedonsaunders/ether/internal/sharefilter"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -26,38 +24,17 @@ func (c *Catalog) usePostgresPlexRecentMovies(ctx context.Context, q core.Browse
 // viewer's policy. The count and page use the same membership, and the page
 // reads full title rows only after sorting and applying the requested window.
 func (c *Catalog) postgresPlexRecentMovies(ctx context.Context, f core.Filter, cfg config.Catalog, nowTS int64, offset, limit int) (core.Page, error) {
-	allow := sharefilter.PostgresBrowseLabelSQL(f.IncludeCollectionNames, false, c.ownerCollectionLabels)
-	ctes, joins, predicate := allow.CTEs, allow.Joins, allow.Predicate
-	cteArgs, labelArgs := allow.CTEArgs, allow.PredicateArgs
-	if len(f.ExcludeCollectionNames) > 0 {
-		deny := sharefilter.PostgresBrowseLabelSQL(f.ExcludeCollectionNames, true, c.ownerCollectionLabels)
-		ctes += ", " + deny.CTEs
-		joins += deny.Joins
-		predicate += " AND " + deny.Predicate
-		cteArgs = append(cteArgs, deny.CTEArgs...)
-		labelArgs = append(labelArgs, deny.PredicateArgs...)
-	}
-	f.IncludeCollectionNames, f.ExcludeCollectionNames = nil, nil
+	cte, bind := c.postgresReleasedMovieKeys(f.IncludeCollectionNames)
+	// Preserve the deny checks, Plex rating overlay and the full browse policy
+	// on each candidate. Grant keys can include titles of other media types.
+	f.IncludeCollectionNames = nil
 	conditions, args, err := c.browseConditions(ctx, f, false, browseAllTiers, cfg, nowTS, false, false, nil)
 	if err != nil {
 		return core.Page{}, err
 	}
-	// These bounds already apply in browseConditions. Repeat them in the
-	// label scan so other media types and ineligible rating ranges stay out.
-	bounds := "t.type='movie' AND t.adult=0 AND t.release_known=1 AND t.released_ts<=?"
-	boundsArgs := []any{nowTS}
-	if cap := contentrating.EnforceLevelOf(f.MaxContentRating); cap != contentrating.Unrated {
-		bounds += " AND t.content_rating_rank>0 AND t.content_rating_rank<=?"
-		boundsArgs = append(boundsArgs, int(cap))
-	}
-	cte := "WITH " + ctes + `, recent_labelled AS MATERIALIZED (
-		SELECT t.key FROM catalog_titles t` + joins + ` WHERE ` + bounds + ` AND ` + predicate + `
-	)`
 	from := ` FROM recent_labelled candidate
 		CROSS JOIN LATERAL (SELECT t.key,t.released_ts FROM catalog_titles t
 			WHERE t.key=candidate.key AND ` + strings.Join(conditions, " AND ") + ` OFFSET 0) visible`
-	bind := append(cteArgs, boundsArgs...)
-	bind = append(bind, labelArgs...)
 	bind = append(bind, args...)
 
 	page := core.Page{Items: []core.Title{}, TotalExact: true}

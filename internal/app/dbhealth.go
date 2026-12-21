@@ -340,7 +340,11 @@ func (a *App) checkDatabase(ctx context.Context) (any, error) {
 		return nil, fmt.Errorf("database is not available")
 	}
 	if a.databaseIntegrityDeferred(ctx) {
-		return a.databaseHealth(), nil
+		health := a.databaseHealth()
+		// The upgrade can finish while building the status. This request
+		// still deferred instead of starting a check.
+		health.Check = &databaseCheck{Deferred: true}
+		return health, nil
 	}
 	if a.integrityChecking.CompareAndSwap(false, true) {
 		a.integrityCheckFailed.Store(nil)

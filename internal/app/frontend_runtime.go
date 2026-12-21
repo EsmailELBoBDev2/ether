@@ -560,7 +560,7 @@ func newFrontendRuntime(a *App, cfg config.Config) (*frontendRuntime, error) {
 		r.control.listeners.discovery.listen = a.opts.fixtureListenPacket
 	}
 	r.control.listeners.discoveryEndpoint = r.discoveryEndpoint
-	r.control.clientCount = a.frontendClients.count
+	r.control.clientCounts = a.frontendClients.counts
 	r.control.streamCounts = func(ctx context.Context) (map[frontend.Protocol]int, bool) {
 		if a.playback == nil {
 			return nil, false

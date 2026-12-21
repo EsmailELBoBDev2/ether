@@ -497,20 +497,31 @@ func (c *Catalog) personCreditKeysQuery(ctx context.Context, person int64, types
 	if c.personRankComplete(ctx) {
 		return personCreditKeysSQL(person, types, limit)
 	}
-	return personCreditWalkSQL("?", []any{person}, types, limit)
+	return personCreditWalkSQL("?", []any{person}, types, limit, store.DialectOf(c.db) == store.Postgres)
 }
 
 // personCreditWalkSQL is personTopCreditsSQL read from the credits and the
 // titles, for while the rank table is not complete.
-func personCreditWalkSQL(person string, personArgs []any, types []core.MediaType, limit int) (string, []any) {
+func personCreditWalkSQL(person string, personArgs []any, types []core.MediaType, limit int, postgres bool) (string, []any) {
 	in := strings.TrimSuffix(strings.Repeat("?,", len(types)), ",")
 	args := append([]any{}, personArgs...)
 	for _, t := range types {
 		args = append(args, string(t))
 	}
+	admission := `t.adult=0 AND ` + searchWithoutAlias("t.key") + ` AND t.type IN (` + in + `)`
+	order := ` ORDER BY t.popularity DESC,t.key LIMIT ?`
+	args = append(args, limit)
+	if postgres {
+		// The fallback still ranks all eligible credits for this person.
+		// Deduplicate roles before probing each title by its key.
+		return `SELECT t.key,t.popularity FROM (
+			SELECT DISTINCT cr.key FROM catalog_credits cr WHERE cr.person_tmdb=` + person + `
+		) AS credited CROSS JOIN LATERAL (
+			SELECT t.key,t.popularity FROM catalog_titles t WHERE t.key=credited.key AND ` + admission + ` OFFSET 0
+		) AS t` + order, args
+	}
 	return `SELECT DISTINCT t.key,t.popularity FROM catalog_credits cr JOIN catalog_titles t ON t.key=cr.key
-		WHERE cr.person_tmdb=` + person + ` AND t.adult=0 AND ` + searchWithoutAlias("t.key") + ` AND t.type IN (` + in + `)
-		ORDER BY t.popularity DESC,t.key LIMIT ?`, append(args, limit)
+		WHERE cr.person_tmdb=` + person + ` AND ` + admission + order, args
 }
 
 func (c *Catalog) personRankComplete(ctx context.Context) bool {

@@ -94,34 +94,42 @@ func (c *Catalog) personCredits(ctx context.Context, persons []int64, types []co
 	// argument may name the tables before it, so the person's keys come as
 	// one JSON array, and the rank row gives each key's popularity exactly.
 	person := "CAST(pj.value AS BIGINT)"
+	postgres := store.DialectOf(c.db) == store.Postgres
 	top, topArgs := personTopCreditsSQL(person, nil, types, limit)
 	rankJoin := "catalog_person_title_rank k ON k.key=kj.value AND k.person_tmdb=pj.value"
 	if !c.personRankComplete(ctx) {
 		// Until the rank table is filled after an upgrade, the credits
 		// themselves give each person's titles, and the title its
 		// popularity (personCreditKeysQuery).
-		top, topArgs = personCreditWalkSQL(person, nil, types, limit)
+		top, topArgs = personCreditWalkSQL(person, nil, types, limit, postgres)
 		rankJoin = "catalog_titles k ON k.key=kj.value"
 	}
 	from := ` FROM json_each(?) AS pj
 		CROSS JOIN json_each((SELECT json_group_array(key) FROM (` + top + `) AS top)) AS kj
 		CROSS JOIN ` + rankJoin
-	// SQLite's CROSS JOIN keeps this join order; PostgreSQL takes no ON
-	// with CROSS JOIN, and plans the inner joins from the person's keys.
-	inner := "CROSS JOIN"
-	if store.DialectOf(c.db) == store.Postgres {
+	creditJoin := ` CROSS JOIN catalog_credits cr ON cr.person_tmdb=` + person + ` AND cr.key=k.key
+		LEFT JOIN catalog_people pp ON pp.person_tmdb=cr.person_tmdb`
+	titleJoin := ` CROSS JOIN catalog_titles t ON t.key=k.key`
+	if postgres {
 		from = ` FROM json_array_elements_text(CAST(? AS JSON)) AS pj
 		CROSS JOIN LATERAL (` + top + `) AS k`
-		inner = "JOIN"
+		// Keep the top keys as the driver. Pulling these joins up lets
+		// PostgreSQL scan the credit, person or title table to match a
+		// result that already has both its person ID and its title key.
+		creditJoin = ` CROSS JOIN LATERAL (
+			SELECT kind,name,role,thumb,provider_id,ord FROM catalog_credits
+			WHERE person_tmdb=` + person + ` AND key=k.key OFFSET 0
+		) AS cr LEFT JOIN LATERAL (
+			SELECT imdb FROM catalog_people WHERE person_tmdb=` + person + ` OFFSET 0
+		) AS pp ON TRUE`
+		titleJoin = ` CROSS JOIN LATERAL (SELECT * FROM catalog_titles WHERE key=k.key OFFSET 0) AS t`
 	}
 	join := ""
 	if withTitles {
-		join = ` ` + inner + ` catalog_titles t ON t.key=k.key`
+		join = titleJoin
 	}
 	query := `SELECT ` + cols + person + ` AS person, k.key AS credit_key, k.popularity AS credit_popularity, cr.kind AS kind, cr.name AS name, cr.role AS role, cr.thumb AS thumb, cr.provider_id AS provider_id, COALESCE(pp.imdb,'') AS imdb, cr.ord AS ord` +
-		from + `
-		` + inner + ` catalog_credits cr ON cr.person_tmdb=` + person + ` AND cr.key=k.key
-		LEFT JOIN catalog_people pp ON pp.person_tmdb=cr.person_tmdb` + join
+		from + creditJoin + join
 	args := append(append(append([]any{}, gateArgs...), ratingKeyJSON(list)), topArgs...)
 	type rankedCredit struct {
 		credit     core.PersonCredit

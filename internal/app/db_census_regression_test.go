@@ -1,11 +1,17 @@
 package app
 
 import (
+	"context"
+	"math"
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/catalog"
+	"github.com/braedonsaunders/ether/internal/config"
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/perftrace"
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -68,5 +74,69 @@ func TestDatabaseCensusCatchesABackgroundWriter(t *testing.T) {
 		}) {
 			t.Errorf("the SQLite census did not record the one-second write ticker queueing behind %s", c.index)
 		}
+	})
+}
+
+func TestCensusCatalogueClockTracksAirings(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		db, err := store.Open(ctx, t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		exec := func(query string, args ...any) {
+			t.Helper()
+			if _, err := db.ExecContext(ctx, query, args...); err != nil {
+				t.Fatal(err)
+			}
+		}
+		at := perfGateNow()
+		old, upcoming := at.Add(-time.Hour).Unix(), at.Add(2*time.Minute).Unix()
+		show, season := core.ShowKey(1), core.SeasonKey(1, 1)
+		exec(`INSERT INTO catalog_titles(key,type,title,show_key,season,episode,released_ts) VALUES
+			(?,'show','Series',0,0,0,?), (?,'season','Season',?,1,0,?),
+			(?,'episode','Earlier episode',?,1,1,?), (?,'episode','Upcoming episode',?,1,2,?)`,
+			show, old, season, show, old, core.EpisodeKey(1, 1, 1), show, old, core.EpisodeKey(1, 1, 2), show, upcoming)
+		// Store the snapshot at the fixture time independent of the SQL clock.
+		exec(`UPDATE catalog_titles SET show_added_ts=? WHERE key=?`, old, show)
+		exec(`UPDATE catalog_titles SET season_added_ts=?,season_premiere_ts=? WHERE key=?`, old, old, season)
+		exec(`UPDATE catalog_show_added_cursor SET ts=?,episode_key=? WHERE id=1`, at.Add(24*time.Hour).Unix(), int64(math.MaxInt64))
+
+		c, err := catalog.New(db, nil, config.Catalog{}, nil, catalog.WithNow(censusCatalogNow))
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			c.RunFeatureWorkers(ctx)
+		}()
+		defer func() {
+			cancel()
+			<-done
+			c.Close()
+		}()
+
+		check := func(wantCursor, wantAdded int64) {
+			t.Helper()
+			synctest.Wait()
+			var cursor, showAdded, seasonAdded int64
+			if err := db.QueryRowContext(ctx, `SELECT a.ts, sh.show_added_ts, se.season_added_ts
+				FROM catalog_show_added_cursor a CROSS JOIN catalog_titles sh CROSS JOIN catalog_titles se
+				WHERE a.id=1 AND sh.key=? AND se.key=?`, show, season).Scan(&cursor, &showAdded, &seasonAdded); err != nil {
+				t.Fatal(err)
+			}
+			if cursor != wantCursor || showAdded != wantAdded || seasonAdded != wantAdded {
+				t.Fatalf("cursor, show and season dates = (%d, %d, %d), want (%d, %d, %d)",
+					cursor, showAdded, seasonAdded, wantCursor, wantAdded, wantAdded)
+			}
+		}
+		check(at.Unix(), old)
+		time.Sleep(time.Minute + time.Second)
+		check(at.Unix(), old)
+		time.Sleep(time.Minute)
+		check(upcoming, upcoming)
 	})
 }

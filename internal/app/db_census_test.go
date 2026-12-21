@@ -294,6 +294,16 @@ func (b *lockedBuffer) String() string {
 	return b.buf.String()
 }
 
+// censusCatalogNow keeps the catalogue on the route fixture's timeline.
+// synctest starts at midnight UTC on January 1, 2000, which would rewind
+// the airing cursor into the fixture's already-aired history. Keep the
+// bubble's elapsed time so future airings still come due, including after
+// a second server start in the same bubble.
+func censusCatalogNow() time.Time {
+	bubbleStart := time.Date(2000, time.January, 1, 0, 0, 0, 0, time.UTC)
+	return perfGateNow().Add(time.Since(bubbleStart))
+}
+
 // startIdleServer boots the server in dir as Serve does, inside the
 // calling bubble: New, then Run behind its front door. Only the network is
 // in memory (bubbleNet); nothing reaches the internet.
@@ -309,6 +319,7 @@ func startIdleServer(t *testing.T, dir string, owner perfharness.Viewer) *idleSe
 	s.front.serve(ln)
 	a, err := New(t.Context(), Options{
 		DataDir: dir, Logger: logger, front: s.front,
+		CatalogNow:          censusCatalogNow,
 		plextvHTTP:          &http.Client{Transport: perfMatrixPlexTV{}},
 		diskUsage:           func() (int64, int64, error) { return 1 << 40, 1 << 39, nil },
 		fixtureListen:       s.net.Listen,

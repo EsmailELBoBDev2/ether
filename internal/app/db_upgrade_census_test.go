@@ -209,9 +209,7 @@ func checkUpgradeCensus(findings *censusFindings, c upgradeCensus) {
 		default:
 			findings.countWork(censusAllowanceFailures(at+" during the build", o, c.window)...)
 		}
-		switch {
-		case strings.HasPrefix(o.Origin, "http"), o.Unattributed:
-		case o.ForegroundTurns > 0:
+		if o.ForegroundTurns > 0 && !strings.HasPrefix(o.Origin, "http") {
 			failures = append(failures, fmt.Sprintf("%s: background origin %q took %d writer turns as a client while %s was building: it would go ahead of the build%s", at, o.Origin, o.ForegroundTurns, c.index, censusTopSQL(o)))
 		}
 		if o.QueuedBehindIndexBuild > 0 && !strings.HasPrefix(o.Origin, "http") {

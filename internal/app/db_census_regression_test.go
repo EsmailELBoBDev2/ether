@@ -127,6 +127,47 @@ func TestCensusCISeparatesCountsFromPriorityAndUpgradeFailures(t *testing.T) {
 	}
 }
 
+func TestCensusForegroundWriterPriorityWithoutOrigin(t *testing.T) {
+	worker := store.CensusOrigin{
+		Origin:       "unattributed worker",
+		Unattributed: true,
+		CensusCounts: store.CensusCounts{Statements: 1, ForegroundTurns: 1},
+	}
+	for _, mode := range []struct {
+		name       string
+		reportWork bool
+	}{{name: "strict"}, {name: "report-only", reportWork: true}} {
+		t.Run(mode.name, func(t *testing.T) {
+			idle := idleCensus{backend: "sqlite", scale: "1x", window: time.Hour, origins: []store.CensusOrigin{worker}}
+			upgrade := upgradeCensus{
+				backend: "sqlite", scale: "1x", index: "test index", window: time.Hour,
+				origins: []store.CensusOrigin{worker}, stillHeld: true, finished: true,
+			}
+			idleFindings := idleCensusFindings(mode.reportWork, []idleCensus{idle})
+			upgradeFindings := censusFindings{reportWork: mode.reportWork}
+			checkUpgradeCensus(&upgradeFindings, upgrade)
+			for _, check := range []struct {
+				name, priority string
+				findings       censusFindings
+			}{
+				{"idle", "took 1 foreground writer turns", idleFindings},
+				{"online build", "took 1 writer turns as a client", upgradeFindings},
+			} {
+				failures, diagnostics := check.findings.failures, check.findings.diagnostics
+				if !slices.ContainsFunc(failures, func(f string) bool { return strings.Contains(f, check.priority) }) {
+					t.Errorf("%s writer priority was not a blocking failure: %+v", check.name, check.findings)
+				}
+				if mode.reportWork && (len(failures) != 1 || len(diagnostics) != 1 || !strings.Contains(diagnostics[0], "names no origin")) {
+					t.Errorf("%s should report only the missing origin as a diagnostic: %+v", check.name, check.findings)
+				}
+				if !mode.reportWork && (len(failures) != 2 || len(diagnostics) != 0) {
+					t.Errorf("%s should block on both findings in strict mode: %+v", check.name, check.findings)
+				}
+			}
+		})
+	}
+}
+
 func TestCensusCatalogueClockTracksAirings(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())

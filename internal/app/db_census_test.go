@@ -549,9 +549,9 @@ func checkIdleCensus(findings *censusFindings, c idleCensus) {
 				at, o.Statements, o.Origin, censusTopSQL(o)))
 		} else {
 			findings.countWork(censusAllowanceFailures(at, o, c.window)...)
-			if o.ForegroundTurns > 0 && !strings.HasPrefix(o.Origin, "http") {
-				findings.failures = append(findings.failures, fmt.Sprintf("%s: origin %q took %d foreground writer turns: background work queues as a client and goes ahead of online upgrade work", at, o.Origin, o.ForegroundTurns))
-			}
+		}
+		if o.ForegroundTurns > 0 && !strings.HasPrefix(o.Origin, "http") {
+			findings.failures = append(findings.failures, fmt.Sprintf("%s: origin %q took %d foreground writer turns: background work queues as a client and goes ahead of online upgrade work", at, o.Origin, o.ForegroundTurns))
 		}
 		if o.QueuedBehindIndexBuild+o.PassedOverIndexBuild > 0 {
 			findings.failures = append(findings.failures, fmt.Sprintf("%s: origin %q queued %d times behind an online index build and took the turn ahead of one %d times", at, o.Origin, o.QueuedBehindIndexBuild, o.PassedOverIndexBuild))

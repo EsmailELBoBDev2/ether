@@ -105,7 +105,7 @@ func (e *continuousEncoder) writeError() error {
 func (e *continuousEncoder) recoverFromEncoderFailure(child **continuousChild, tick int64) error {
 	old := *child
 	err := old.failure()
-	if !old.rtx && (!old.hardware || e.forceCPU) {
+	if !old.rtx && (!old.hardware || e.forceCPU) || e.req.Route != "" {
 		return err
 	}
 	if old.rtx {
@@ -418,6 +418,18 @@ func channelEncodeThreads(args []string, enc string, height int) []string {
 	return args
 }
 
+// pinnedEncoder reports whether enc is the backend and codec a measurement
+// asked for, and not a substitute.
+func pinnedEncoder(route, enc string, hardware bool, codec string) bool {
+	if codec == "" {
+		codec = "h264"
+	}
+	if route == "cpu" {
+		return !hardware && enc == map[string]string{"h264": "libx264", "hevc": "libx265"}[codec]
+	}
+	return hardware && enc == codec+"_"+route
+}
+
 func appendContinuousInputQueueFor(st *hardwareState, args []string, size string) []string {
 	if st != nil && st.feat.inputThreadQueue {
 		return append(args, "-thread_queue_size", size)
@@ -470,6 +482,10 @@ func (m *Manager) continuousEncodeArgsAtFor(st *hardwareState, r EncoderRequest,
 		vfParts = append(vfParts, fmt.Sprintf("scale=%d:%d", w, h))
 	}
 	vfParts = append(vfParts, "setsar=1")
+	if h > 1080 && !isVAAPI {
+		// Players assume BT.2020 for untagged 4K.
+		vfParts = append(vfParts, "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv")
+	}
 	nv12Encoder := strings.HasSuffix(enc, "_videotoolbox") || strings.HasSuffix(enc, "_qsv") || strings.HasSuffix(enc, "_nvenc")
 	switch {
 	case isVAAPI:
@@ -536,6 +552,9 @@ func (m *Manager) continuousEncodeArgsAtFor(st *hardwareState, r EncoderRequest,
 	args = append(args, "-bf", "0", "-g", strconv.Itoa(g), "-keyint_min", strconv.Itoa(g/4), "-sc_threshold", "0", "-force_key_frames", keyExpr, "-flags", "+global_header+cgop", "-c:a", "aac", "-b:a", fmt.Sprintf("%dk", max(r.Decision.AudioBitrateKbps, 128)), "-ar", "48000", "-ac", "2")
 	if len(r.Decision.AudioFilters) != 0 {
 		args = append(args, "-af", strings.Join(r.Decision.AudioFilters, ","))
+	}
+	if codec == "hevc" {
+		args = append(args, "-tag:v", "hvc1") // Apple players need it in fMP4
 	}
 	return append(args, continuousTeeArgs(r, base, startSeq, tsOffsetTick)...)
 }

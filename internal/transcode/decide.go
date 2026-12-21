@@ -709,6 +709,14 @@ func segmentedAudioPlan(a *core.StreamInfo, caps core.ClientCaps, opts core.Deci
 		return encodeAudioPlan(audioTarget(dashAudioCaps(caps), a), a, caps, 0)
 	}
 	out := outputContainer(caps, opts, video, plan.codec)
+	if a != nil && a.Codec == "aac" && plan.copy && out == ContainerFMP4 && !caps.Download &&
+		(opts.Protocol == "" || opts.Protocol == core.ProtocolHLS) && caps.Protocol == "vela" &&
+		androidClient(caps) && caps.SupportsAudio("aac") &&
+		(strings.EqualFold(a.Profile, "Main") || strings.EqualFold(a.CodecString, "mp4a.40.1")) {
+		// Android can claim AAC support and still reject the Main object type.
+		// Keep the video route and encode the selected audio to AAC-LC.
+		return encodeAudioPlan("aac", a, caps, 0)
+	}
 	if a != nil && plan.codec == "mp3" && out == ContainerFMP4 && caps.SupportsAudio("aac") && !caps.Download &&
 		(opts.Protocol == "" || opts.Protocol == core.ProtocolHLS) {
 		// A client can support MP3 files but reject the mp4a.6b sample

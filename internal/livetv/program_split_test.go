@@ -102,8 +102,9 @@ func testProgramChangeSplice(t *testing.T, demuxed bool) {
 	}
 	pdt := time.Date(2026, 11, 24, 6, 0, 0, 0, time.UTC)
 	// A live window of five 2 s segments, advancing in real time from six
-	// listed (a 12 s backlog, the relay's reserve).
-	start := time.Now()
+	// listed (a 12 s backlog, the relay's reserve). Start the provider clock
+	// on its first media playlist so database setup cannot consume program A.
+	start := sync.OnceValue(time.Now)
 	var fetchMu sync.Mutex
 	var fetched []string
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -122,7 +123,7 @@ func testProgramChangeSplice(t *testing.T, demuxed bool) {
 			serveFixtureFile(w, r, filepath.Join(dir, filepath.Base(r.URL.Path)))
 			return
 		}
-		last := min(len(segs)-1, 5+int(time.Since(start)/(2*time.Second)))
+		last := min(len(segs)-1, 5+int(time.Since(start())/(2*time.Second)))
 		first := max(0, last-5)
 		var b strings.Builder
 		fmt.Fprintf(&b, "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:%d\n", first)
@@ -168,7 +169,7 @@ func testProgramChangeSplice(t *testing.T, demuxed bool) {
 	aired := map[string]string{} // segment URI -> init in force
 	var inits []string
 	mapRE := regexp.MustCompile(`#EXT-X-MAP:URI="[^"]*/resource/([^"?]+)`)
-	for time.Since(start) < 45*time.Second {
+	for time.Since(start()) < 45*time.Second {
 		rec := httptest.NewRecorder()
 		s.ServePlaylist(rec, httptest.NewRequest(http.MethodGet, "/index.m3u8", nil).WithContext(ctx), info.ID, u)
 		cur, dur := "", 0.0

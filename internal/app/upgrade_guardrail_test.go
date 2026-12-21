@@ -458,6 +458,11 @@ func copyDatabase(t *testing.T, from string) string {
 
 func seedBeta7Library(t *testing.T, db *sql.DB, scale int) {
 	t.Helper()
+	seedBeta7LibraryWithTitleBatch(t, db, scale, beta7TitleBatch)
+}
+
+func seedBeta7LibraryWithTitleBatch(t *testing.T, db *sql.DB, scale, batchSize int) {
+	t.Helper()
 	ctx := context.Background()
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
@@ -498,41 +503,7 @@ func seedBeta7Library(t *testing.T, db *sql.DB, scale int) {
 		return title, original
 	}
 
-	title := prepare(`INSERT INTO catalog_titles
-		(key,type,tmdb_id,show_key,show_tmdb,season,episode,title,original_title,sort_title,summary,year,released_ts,
-		 content_rating,content_rating_rank,browsable,added_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-	add := func(key core.RatingKey, kind string, tmdb int64, show core.RatingKey, showTMDB int64, season, episode, n int, rating string, browsable int) {
-		text, original := name(n)
-		exec(title, int64(key), kind, tmdb, int64(show), showTMDB, season, episode, text, original, strings.ToLower(text),
-			"A "+kind+" called "+original+".", 1950+n%75, int64(315532800+n*86400),
-			rating, int(contentrating.LevelOf(rating)), browsable, int64(1700000000+n))
-	}
-	for i := 1; i <= guardMovies*scale; i++ {
-		add(core.MovieKey(int64(i)), "movie", int64(i), 0, 0, 0, 0, i, ratings[i%len(ratings)], 1)
-	}
-	// A server refreshes its planner statistics as its catalogue grows
-	// (Catalog.RunPlannerStats). Without any, SQLite takes an index that
-	// every episode shares to be as selective as a show's own, and the
-	// triggers that keep a show's and a season's dates can read every aired
-	// episode for each new title. The first shows tell the planner enough
-	// to plan the rest as a server would.
-	const statisticsAfterShows = 100
-	for i := 1; i <= guardShows*scale; i++ {
-		show := core.ShowKey(int64(i))
-		add(show, "show", int64(i), 0, 0, 0, 0, i, ratings[i%len(ratings)], 1)
-		// Beta 7 stored no rank on a season or an episode without a rating
-		// of its own; the rating projection gives them their show's.
-		add(core.SeasonKey(int64(i), 1), "season", 0, show, int64(i), 1, 0, i, "", 0)
-		for e := 1; e <= guardEpisodes; e++ {
-			add(core.EpisodeKey(int64(i), 1, e), "episode", 0, show, int64(i), 1, e, i*10+e, "", 0)
-		}
-		if i == statisticsAfterShows {
-			if _, err := tx.ExecContext(ctx, `PRAGMA analysis_limit=0; ANALYZE catalog_titles;`); err != nil {
-				t.Fatalf("seed: %v", err)
-			}
-		}
-	}
+	seedBeta7Titles(t, ctx, tx, scale, batchSize, ratings, name)
 
 	item := prepare(`INSERT INTO plugin_items
 		(item_ref,seq,plugin_id,kind_key,library_id,external_id,level,title,sort_title,year,released,rating_level,fields,
@@ -585,6 +556,124 @@ func seedBeta7Library(t *testing.T, db *sql.DB, scale int) {
 	}
 	if err := tx.Commit(); err != nil {
 		t.Fatalf("seed: %v", err)
+	}
+}
+
+// Batches let SQLite reuse its trigger frames across inserts while still
+// applying all row triggers and constraints in the original insert order.
+const beta7TitleBatch = 48
+
+func seedBeta7Titles(t *testing.T, ctx context.Context, tx *sql.Tx, scale, batchSize int, ratings []string, name func(int) (string, string)) {
+	t.Helper()
+	const insert = `INSERT INTO catalog_titles
+		(key,type,tmdb_id,show_key,show_tmdb,season,episode,title,original_title,sort_title,summary,year,released_ts,
+		 content_rating,content_rating_rank,browsable,added_at)
+		VALUES `
+	const tuple = "(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+	const columns = 17
+	query := func(rows int) string {
+		return insert + strings.Repeat(tuple+",", rows-1) + tuple
+	}
+	stmt, err := tx.PrepareContext(ctx, query(batchSize))
+	if err != nil {
+		t.Fatalf("prepare beta 7 title insert: %v", err)
+	}
+	defer stmt.Close()
+	args := make([]any, 0, batchSize*columns)
+	flush := func() {
+		t.Helper()
+		rows := len(args) / columns
+		var err error
+		switch rows {
+		case 0:
+			return
+		case batchSize:
+			_, err = stmt.ExecContext(ctx, args...)
+		default:
+			_, err = tx.ExecContext(ctx, query(rows), args...)
+		}
+		if err != nil {
+			t.Fatalf("seed beta 7 titles at key %v (%d rows): %v", args[0], rows, err)
+		}
+		args = args[:0]
+	}
+	add := func(key core.RatingKey, kind string, tmdb int64, show core.RatingKey, showTMDB int64, season, episode, n int, rating string, browsable int) {
+		text, original := name(n)
+		args = append(args, int64(key), kind, tmdb, int64(show), showTMDB, season, episode, text, original, strings.ToLower(text),
+			"A "+kind+" called "+original+".", 1950+n%75, int64(315532800+n*86400),
+			rating, int(contentrating.LevelOf(rating)), browsable, int64(1700000000+n))
+		if len(args) == cap(args) {
+			flush()
+		}
+	}
+	for i := 1; i <= guardMovies*scale; i++ {
+		add(core.MovieKey(int64(i)), "movie", int64(i), 0, 0, 0, 0, i, ratings[i%len(ratings)], 1)
+	}
+	// Give the planner real statistics once the first shows are in so
+	// the date triggers can choose the per-show episode indexes.
+	const statisticsAfterShows = 100
+	for i := 1; i <= guardShows*scale; i++ {
+		show := core.ShowKey(int64(i))
+		add(show, "show", int64(i), 0, 0, 0, 0, i, ratings[i%len(ratings)], 1)
+		// Beta 7 stored no rank on a season or an episode without a rating
+		// of its own; the rating projection gives them their show's.
+		add(core.SeasonKey(int64(i), 1), "season", 0, show, int64(i), 1, 0, i, "", 0)
+		for e := 1; e <= guardEpisodes; e++ {
+			add(core.EpisodeKey(int64(i), 1, e), "episode", 0, show, int64(i), 1, e, i*10+e, "", 0)
+		}
+		if i == statisticsAfterShows {
+			flush()
+			if _, err := tx.ExecContext(ctx, `PRAGMA analysis_limit=0; ANALYZE catalog_titles;`); err != nil {
+				t.Fatalf("analyse beta 7 titles while seeding: %v", err)
+			}
+		}
+	}
+	flush()
+}
+
+func TestUpgradeBeta7SeedBatchMatchesSingleRowInserts(t *testing.T) {
+	ctx := context.Background()
+	ceiling := beta7Ceiling(t)
+	open := func() *sql.DB {
+		t.Helper()
+		db, _, err := store.OpenWith(store.WithMigrationCeiling(ctx, ceiling),
+			store.Options{DataDir: t.TempDir(), Logger: quietLog(), DeferPlannerStats: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { db.Close() })
+		return db
+	}
+	single, batched := open(), open()
+	seedBeta7LibraryWithTitleBatch(t, single, 1, 1)
+	seedBeta7Library(t, batched, 1)
+
+	var count int
+	if err := batched.QueryRowContext(ctx, `SELECT count(*) FROM catalog_titles`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if want := guardMovies + guardShows*(2+guardEpisodes); count != want {
+		t.Errorf("batched seed has %d titles, want %d", count, want)
+	}
+	for _, query := range []string{
+		`SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY type,name`,
+		`SELECT name,seq FROM sqlite_sequence ORDER BY name`,
+		`SELECT * FROM catalog_titles ORDER BY key`,
+		`SELECT * FROM catalog_show_episodes ORDER BY show_key`,
+		`SELECT * FROM catalog_episode_library_parent ORDER BY show_key`,
+		`SELECT rowid FROM catalog_titles_fts WHERE catalog_titles_fts MATCH 'lan' ORDER BY rowid`,
+		`SELECT * FROM plugin_items ORDER BY seq`,
+		`SELECT * FROM plugin_item_fields ORDER BY item_ref,field,v_text,v_int`,
+		`SELECT * FROM plugin_item_members ORDER BY item_ref,position`,
+		`SELECT * FROM plugin_facet_number_count ORDER BY library_id,level,kind,field,bucket`,
+		`SELECT * FROM livetv_programmes ORDER BY source_id,channel_id,start_ms`,
+	} {
+		if got, want := queryLines(t, batched, query), queryLines(t, single, query); got != want {
+			t.Errorf("batched and single-row beta 7 fixtures differ for %q", query)
+		}
+	}
+	if violations := queryLines(t, batched, `PRAGMA foreign_key_check`); violations != "" {
+		t.Errorf("batched beta 7 fixture has foreign key violations:\n%s", violations)
 	}
 }
 

@@ -23,14 +23,16 @@ func TestPostgresProviderPickerUsesFullTextBeforeLibraryAdmission(t *testing.T) 
 		}
 	}
 	if _, err := s.UpsertItems(ctx, "test.picker", decl.Key, []core.KindItem{
-		{ID: "exact", Level: "book", Title: "Beacon"},
-		{ID: "prefix", Level: "book", Title: "Beacon Stories", Rating: 9},
+		{ID: "series", Level: "series", Title: "Shelf A"},
+		{ID: "exact", ParentID: "series", Level: "book", Title: "Beacon"},
+		{ID: "prefix", ParentID: "series", Level: "book", Title: "Beacon Stories", Rating: 9},
 	}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.UpsertItems(ctx, "test.other", decl.Key, []core.KindItem{
-		{ID: "otherwise-first", Level: "book", Title: "Beacon", Rating: 10},
-		{ID: "outside-library", Level: "book", Title: "Quasar"},
+		{ID: "series", Level: "series", Title: "Shelf B"},
+		{ID: "otherwise-first", ParentID: "series", Level: "book", Title: "Beacon", Rating: 10},
+		{ID: "outside-library", ParentID: "series", Level: "book", Title: "Quasar"},
 	}); err != nil {
 		t.Fatal(err)
 	}

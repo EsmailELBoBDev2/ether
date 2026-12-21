@@ -27,7 +27,8 @@ type SweepSample struct {
 	Status int
 	// OutputRows is the length of the longest list the response returned
 	// (responseOutputRows).
-	OutputRows int64 `json:",omitempty"`
+	OutputRows  int64              `json:",omitempty"`
+	OrderedPage *sweepPageEvidence `json:",omitempty"`
 }
 
 // SweepWork describes work the plan can do before returning SQL rows.
@@ -442,6 +443,7 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal, restricted View
 						}
 						res := r.doAt(ctx, "sweep-"+phase, request.client, s, step, worker.Port)
 						sample.Status, sample.OutputRows = res.Status, res.OutputRows
+						sample.OrderedPage = res.OrderedPage
 						record, work, workErr := worker.Trace(res.Tag)
 						sample.Work = work
 						if res.Skipped != "" {
@@ -995,6 +997,15 @@ func CompareRouteSweep(w io.Writer, small, large SweepResults) []SweepFailure {
 			row.s.Work.ScanRows, row.l.Work.ScanRows, row.s.Work.SortRows, row.l.Work.SortRows, row.s.Work.ReadSteps, row.l.Work.ReadSteps,
 			row.s.OutputRows, row.l.OutputRows, a.DBTime.Round(time.Microsecond), b.DBTime.Round(time.Microsecond),
 			sweepPMSComparison(row.key, a, b), sweepReportText(row.why))
+		for _, side := range []struct {
+			label string
+			page  *sweepPageEvidence
+		}{{"small", row.s.OrderedPage}, {"large", row.l.OrderedPage}} {
+			if side.page != nil {
+				fmt.Fprintf(w, "  %s ordered page | items %d | total %d | ID order SHA-256 %s\n",
+					side.label, side.page.Items, side.page.Total, side.page.OrderSHA256)
+			}
+		}
 		if len(row.issues) != 0 {
 			failure := newSweepFailure(row.key, shape, row.issues, row.s, row.l)
 			failure.writeStatements(w)

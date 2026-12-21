@@ -48,7 +48,8 @@ type Result struct {
 	// RenderedItems counts the titles a listing response rendered, by type.
 	RenderedItems map[string]int `json:"renderedItems,omitempty"`
 	// OutputRows is the longest list a sweep response returned.
-	OutputRows int64 `json:"outputRows,omitempty"`
+	OutputRows  int64              `json:"outputRows,omitempty"`
+	OrderedPage *sweepPageEvidence `json:"orderedPage,omitempty"`
 	// Set when the runner measures (Measure): the bytes on the wire, the
 	// body's size gzipped at the default level, and the server's CPU time
 	// and block IO while it answered.
@@ -440,6 +441,7 @@ func (r *Runner) doAt(ctx context.Context, phase string, c Client, s *session, s
 		}
 		if strings.HasPrefix(res.Phase, "sweep-") {
 			res.OutputRows = responseOutputRows(buf)
+			res.OrderedPage = sweepOrderedPageEvidence(st.Name, buf)
 		}
 		if st.Discover != nil {
 			r.mu.Lock()

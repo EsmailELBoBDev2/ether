@@ -2,11 +2,63 @@ package perfharness
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"encoding/xml"
 	"errors"
+	"fmt"
 	"io"
 )
+
+type sweepPageEvidence struct {
+	Items       int    `json:"items"`
+	Total       int    `json:"total"`
+	OrderSHA256 string `json:"orderSha256"`
+}
+
+// Retain exact reply totals and an order-sensitive digest for the named
+// fixture requests without putting item IDs or response bodies in CI output.
+func sweepOrderedPageEvidence(route string, body []byte) *sweepPageEvidence {
+	var hints bool
+	switch route {
+	case "GET /jellyfin/Search/Hints", "GET /emby/Search/Hints":
+		hints = true
+	case "GET /jellyfin/Items?SortBy=PremiereDate&Limit=16&Recursive=true&IncludeItemTypes=Movie%2CSeries&userId={userId}":
+	default:
+		return nil
+	}
+	type item struct {
+		ID     string `json:"Id"`
+		ItemID string `json:"ItemId"`
+	}
+	var reply struct {
+		Items       []item `json:"Items"`
+		SearchHints []item `json:"SearchHints"`
+		Total       *int   `json:"TotalRecordCount"`
+	}
+	if json.Unmarshal(body, &reply) != nil || reply.Total == nil {
+		return nil
+	}
+	rows := reply.Items
+	if hints {
+		rows = reply.SearchHints
+	}
+	if rows == nil {
+		return nil
+	}
+	ids := make([]string, len(rows))
+	for i, row := range rows {
+		ids[i] = row.ID
+		if hints {
+			ids[i] = row.ItemID
+		}
+		if ids[i] == "" {
+			return nil
+		}
+	}
+	ordered, _ := json.Marshal(ids)
+	return &sweepPageEvidence{Items: len(ids), Total: *reply.Total, OrderSHA256: fmt.Sprintf("%x", sha256.Sum256(ordered))}
+}
 
 // responseOutputRows is the length of the longest list in a response: the
 // entries of a JSON array, or the child elements of one XML element. A

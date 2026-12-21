@@ -26,6 +26,33 @@ func TestSweepFailureTimingPreservesLatestAndHintsPhases(t *testing.T) {
 	}
 }
 
+func TestRouteSweepOrderedPageEvidence(t *testing.T) {
+	hints := []byte(`{"SearchHints":[{"ItemId":"first"},{"ItemId":"second"}],"TotalRecordCount":40}`)
+	for _, route := range []string{"GET /jellyfin/Search/Hints", "GET /emby/Search/Hints"} {
+		evidence := sweepOrderedPageEvidence(route, hints)
+		if evidence == nil || evidence.Items != 2 || evidence.Total != 40 || len(evidence.OrderSHA256) != 64 {
+			t.Fatalf("%s: want two IDs and total 40, got %+v", route, evidence)
+		}
+		reversed := sweepOrderedPageEvidence(route, []byte(`{"SearchHints":[{"ItemId":"second"},{"ItemId":"first"}],"TotalRecordCount":40}`))
+		if reversed == nil || reversed.OrderSHA256 == evidence.OrderSHA256 {
+			t.Fatalf("%s: evidence did not distinguish reversed order", route)
+		}
+		if sweepOrderedPageEvidence(route, []byte(`{"SearchHints":[{"Name":"no-id"}],"TotalRecordCount":1}`)) != nil ||
+			sweepOrderedPageEvidence(route, []byte(`{"SearchHints":[]}`)) != nil {
+			t.Fatalf("%s: incomplete payload supplied ordered evidence", route)
+		}
+	}
+	const premiere = "GET /jellyfin/Items?SortBy=PremiereDate&Limit=16&Recursive=true&IncludeItemTypes=Movie%2CSeries&userId={userId}"
+	items := []byte(`{"Items":[{"Id":"first","MediaSources":[{}, {}, {}]}],"TotalRecordCount":30}`)
+	evidence := sweepOrderedPageEvidence(premiere, items)
+	if evidence == nil || evidence.Items != 1 || evidence.Total != 30 {
+		t.Fatalf("premiere: want a single page item and total 30, got %+v", evidence)
+	}
+	if sweepOrderedPageEvidence("GET /jellyfin/Items", items) != nil {
+		t.Fatal("an unrelated request collected ordered evidence")
+	}
+}
+
 func TestRestrictedPlexMovieSectionSweepRequiresThreeHubs(t *testing.T) {
 	const full = `{"MediaContainer":{"size":3,"Hub":[{},{},{}]}}`
 	const nested = `{"MediaContainer":{"size":1,"Hub":[{"Metadata":[{},{},{}]}]}}`

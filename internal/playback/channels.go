@@ -117,7 +117,11 @@ func (m *Manager) reservationCountsForMultiviewLocked(id identity, mvGroup strin
 	add := func(other identity, unit string) {
 		g := m.channelGroups[other]
 		if group != "" && g == group && other.userID == id.userID {
-			children++
+			// The single supplemental local trial must not occupy any of
+			// the three source slots the normal programme path relies on.
+			if strings.HasPrefix(id.clientID, channelTrialClientPrefix) == strings.HasPrefix(other.clientID, channelTrialClientPrefix) {
+				children++
+			}
 			return
 		}
 		if strings.HasPrefix(g, "broadcast-") {
@@ -275,6 +279,10 @@ func (m *Manager) channelSourceAllowed(ctx context.Context, s *session, r core.R
 	}
 	if r.Info.FullSeason {
 		r.Size = 0
+	}
+	if trial, _ := ctx.Value(channelUpgradeKey{}).(*channelUpgrade); trial != nil {
+		return r.ID == trial.resolution.Release.ID && r.GUID == trial.resolution.Release.GUID &&
+			releasepolicy.ChannelUpgradeListingAllowed(r, trial.request)
 	}
 	if s.title == nil || !releasepolicy.ChannelSourceAllowed(r, s.title.Runtime, s.caps.BroadcastBitrateKbps) {
 		return false

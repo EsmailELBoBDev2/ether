@@ -283,3 +283,41 @@ func TestChannelReadyUsenetSourceOrder(t *testing.T) {
 		}
 	})
 }
+
+func TestChannelUpgradeCandidateKeepsOrdinaryAndRemoteSourcesSeparate(t *testing.T) {
+	title := matrixTitle()
+	local := withParsed(rel("local:uhd", "The.Signal.1999.2160p.WEB-DL.AAC2.0.HEVC-GRP.mkv", 18000))
+	local.Protocol, local.GUID = "direct", "local-file:42"
+	local.TitleIDs, local.TitleIDsEchoed = title.IDs, true
+	idx := &nativeLocalTestIndexer{localLib: 7, localRel: local}
+	s := New(idx, fakeHealth{}, nil, testCfg(), Options{})
+	defer s.Close()
+	caps := appleTVCaps()
+	caps.BroadcastBitrateKbps = 6000
+	req := core.ResolveRequest{Title: title, Client: caps, User: &core.User{ID: 1, IsOwner: true}}
+	up := core.ChannelSourceUpgrade{MaxHeight: 2160, HDR: true}
+	if s.ChannelSourceAllowed(t.Context(), local, caps, title) {
+		t.Fatal("ordinary channel policy admitted a 4K source")
+	}
+	if _, ok := s.ChannelUpgradeCandidate(t.Context(), req, core.ChannelSourceUpgrade{MaxHeight: 1080}); ok {
+		t.Fatal("SDR-only readiness admitted a 4K candidate")
+	}
+	got, ok := s.ChannelUpgradeCandidate(t.Context(), req, up)
+	if !ok || got.ID != local.ID {
+		t.Fatalf("eligible native 4K input = %s, %v", got.ID, ok)
+	}
+	restricted := req
+	restricted.User = &core.User{ID: 2, AllowedLibraries: []core.LibraryID{8}}
+	if _, ok := s.ChannelUpgradeCandidate(t.Context(), restricted, up); ok {
+		t.Fatal("trial bypassed the viewer's local-library grant")
+	}
+	s.ObserveChannelUpgradeStall(local)
+	if _, ok := s.ChannelUpgradeCandidate(t.Context(), req, up); ok {
+		t.Fatal("recently stalled trial was retried")
+	}
+	idx.localRel.Protocol = core.ProtocolTorrent
+	idx.localRel.ID = "remote:uhd"
+	if _, ok := s.ChannelUpgradeCandidate(t.Context(), req, up); ok {
+		t.Fatal("trial opened a provider path without a yielding reservation")
+	}
+}

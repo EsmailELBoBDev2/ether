@@ -65,10 +65,9 @@ func (h *Handler) mediuxRoutes(api func(string, http.HandlerFunc)) {
 	if h.deps.MediUX == nil {
 		return
 	}
-	const base = "/api/artwork/mediux"
 	s := h.deps.MediUX
-	route := func(pattern string, handler func(http.ResponseWriter, *http.Request, int64) error) {
-		api(pattern, func(w http.ResponseWriter, r *http.Request) {
+	owner := func(handler func(http.ResponseWriter, *http.Request, int64) error) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
 			access, ok := RequestAccess(r.Context())
 			if !ok || !access.Owner || access.OwnerID <= 0 || access.OwnerAPIScope != "" {
 				writeError(w, http.StatusForbidden, "forbidden", "Owner access is required")
@@ -77,9 +76,9 @@ func (h *Handler) mediuxRoutes(api func(string, http.HandlerFunc)) {
 			if err := handler(w, r, access.OwnerID); err != nil {
 				h.writeMediUXError(w, err)
 			}
-		})
+		}
 	}
-	route("GET "+base+"/sets", func(w http.ResponseWriter, r *http.Request, owner int64) error {
+	api("GET /api/artwork/mediux/sets", owner(func(w http.ResponseWriter, r *http.Request, owner int64) error {
 		q := r.URL.Query()
 		target, err := core.ParseRatingKey(q.Get("targetKey"))
 		if err != nil {
@@ -87,24 +86,24 @@ func (h *Handler) mediuxRoutes(api func(string, http.HandlerFunc)) {
 		}
 		result, err := s.List(r.Context(), owner, MediUXQuery{Target: target, Creator: q.Get("creator"), Language: q.Get("language"), Search: q.Get("q"), Sort: q.Get("sort"), Cursor: q.Get("cursor")})
 		return mediuxJSON(w, result, err)
-	})
-	route("POST "+base+"/preview", func(w http.ResponseWriter, r *http.Request, owner int64) error {
+	}))
+	api("POST /api/artwork/mediux/preview", owner(func(w http.ResponseWriter, r *http.Request, owner int64) error {
 		var body MediUXPreviewRequest
 		if err := mediuxDecode(w, r, &body, 2<<20); err != nil {
 			return err
 		}
 		result, err := s.Preview(r.Context(), owner, body)
 		return mediuxJSON(w, result, err)
-	})
-	route("POST "+base+"/apply", func(w http.ResponseWriter, r *http.Request, owner int64) error {
+	}))
+	api("POST /api/artwork/mediux/apply", owner(func(w http.ResponseWriter, r *http.Request, owner int64) error {
 		var body MediUXApplyRequest
 		if err := mediuxDecode(w, r, &body, 512<<10); err != nil {
 			return err
 		}
 		result, err := s.Apply(r.Context(), owner, body)
 		return mediuxJSON(w, result, err)
-	})
-	route("GET "+base+"/applications", func(w http.ResponseWriter, r *http.Request, owner int64) error {
+	}))
+	api("GET /api/artwork/mediux/applications", owner(func(w http.ResponseWriter, r *http.Request, owner int64) error {
 		var target core.RatingKey
 		if raw := r.URL.Query().Get("targetKey"); raw != "" {
 			var err error
@@ -115,20 +114,20 @@ func (h *Handler) mediuxRoutes(api func(string, http.HandlerFunc)) {
 		}
 		res, err := s.Applications(r.Context(), owner, target)
 		return mediuxJSON(w, res, err)
-	})
-	route("PATCH "+base+"/applications/{id}", func(w http.ResponseWriter, r *http.Request, owner int64) error {
+	}))
+	api("PATCH /api/artwork/mediux/applications/{id}", owner(func(w http.ResponseWriter, r *http.Request, owner int64) error {
 		var body MediUXUpdateRequest
 		if err := mediuxDecode(w, r, &body, 4096); err != nil {
 			return err
 		}
 		res, err := s.Update(r.Context(), owner, r.PathValue("id"), body)
 		return mediuxJSON(w, res, err)
-	})
-	route("DELETE "+base+"/applications/{id}", func(w http.ResponseWriter, r *http.Request, owner int64) error {
+	}))
+	api("DELETE /api/artwork/mediux/applications/{id}", owner(func(w http.ResponseWriter, r *http.Request, owner int64) error {
 		res, err := s.Revert(r.Context(), owner, r.PathValue("id"), nil)
 		return mediuxJSON(w, res, err)
-	})
-	route("POST "+base+"/applications/{id}/revert", func(w http.ResponseWriter, r *http.Request, owner int64) error {
+	}))
+	api("POST /api/artwork/mediux/applications/{id}/revert", owner(func(w http.ResponseWriter, r *http.Request, owner int64) error {
 		var body MediUXRevertRequest
 		if !EmptyRequestBody(r) {
 			if err := mediuxDecode(w, r, &body, 512<<10); err != nil {
@@ -137,23 +136,23 @@ func (h *Handler) mediuxRoutes(api func(string, http.HandlerFunc)) {
 		}
 		res, err := s.Revert(r.Context(), owner, r.PathValue("id"), body.AssetIDs)
 		return mediuxJSON(w, res, err)
-	})
-	route("POST "+base+"/applications/{id}/sync", func(w http.ResponseWriter, r *http.Request, owner int64) error {
+	}))
+	api("POST /api/artwork/mediux/applications/{id}/sync", owner(func(w http.ResponseWriter, r *http.Request, owner int64) error {
 		res, err := s.Sync(r.Context(), owner, r.PathValue("id"))
 		return mediuxJSON(w, res, err)
-	})
-	route("GET "+base+"/previews/{preview}/images/{asset}", func(w http.ResponseWriter, r *http.Request, owner int64) error {
+	}))
+	api("GET /api/artwork/mediux/previews/{preview}/images/{asset}", owner(func(w http.ResponseWriter, r *http.Request, owner int64) error {
 		data, ct, err := s.Image(r.Context(), owner, r.PathValue("preview"), r.PathValue("asset"), r.URL.Query().Get("size") == "full")
 		return mediuxImage(w, data, ct, err)
-	})
-	route("GET "+base+"/thumbnails/{kind}/{id}", func(w http.ResponseWriter, r *http.Request, _ int64) error {
+	}))
+	api("GET /api/artwork/mediux/thumbnails/{kind}/{id}", owner(func(w http.ResponseWriter, r *http.Request, _ int64) error {
 		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 		if err != nil {
 			return mediux.ErrInput
 		}
 		data, ct, err := s.Thumbnail(r.Context(), mediux.Ref{Kind: mediux.Kind(r.PathValue("kind")), ID: id})
 		return mediuxImage(w, data, ct, err)
-	})
+	}))
 }
 
 func mediuxDecode(w http.ResponseWriter, r *http.Request, dst any, limit int64) error {

@@ -118,6 +118,7 @@ admin/collections_api.go collectionRoutes PUT /api/collections/{id}/favorite | a
 admin/flows.go flowsRoutes * /api/flows | mount
 admin/flows.go flowsRoutes * /api/flows/ | mount
 admin/flows.go flowsRoutes * /api/flows/hooks/ | protocol
+admin/manual_titles.go manualTitleRoutes DELETE /api/catalog/title/{key}/manual-artwork/{kind} | action
 admin/manual_titles.go manualTitleRoutes GET /api/catalog/title/{key}/edits | read
 admin/manual_titles.go manualTitleRoutes GET /api/catalog/title/{key}/manual-artwork/{kind} | read
 admin/manual_titles.go manualTitleRoutes GET /api/catalog/title/{key}/manual-hierarchy | read
@@ -131,6 +132,10 @@ admin/manual_titles.go manualTitleRoutes POST /api/metadata/manual-files | actio
 admin/manual_titles.go manualTitleRoutes POST /api/metadata/manual-titles | action
 admin/manual_titles.go manualTitleRoutes POST /api/metadata/manual-titles/link-preview | action
 admin/manual_titles.go manualTitleRoutes PUT /api/metadata/manual-files/match | action
+admin/mediux.go mediuxRoutes GET /api/artwork/mediux/applications | read
+admin/mediux.go mediuxRoutes GET /api/artwork/mediux/previews/{preview}/images/{asset} | read
+admin/mediux.go mediuxRoutes GET /api/artwork/mediux/sets | read
+admin/mediux.go mediuxRoutes GET /api/artwork/mediux/thumbnails/{kind}/{id} | read
 admin/pages_api.go pageRoutes GET /api/collections/{id}/usage | read
 admin/pages_api.go pageRoutes GET /api/pages | read
 admin/pages_api.go pageRoutes GET /api/pages/{key} | read

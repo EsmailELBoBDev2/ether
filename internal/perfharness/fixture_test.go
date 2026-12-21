@@ -250,6 +250,13 @@ func TestGenerateMatchesLiveTriggers(t *testing.T) {
 		delete(tables, name+"_delta")
 		tables[name] = `SELECT ` + dims + `,SUM(n) FROM (SELECT ` + dims + `,n FROM ` + name + ` UNION ALL SELECT ` + dims + `,d FROM ` + name + `_delta) GROUP BY ` + dims + ` HAVING SUM(n)<>0`
 	}
+	// The rebuild backfills the tally and groups its staged corrections.
+	// Live writes can leave a different set of raw deltas.
+	// Compare each folded jump bucket, including empty and unaired buckets.
+	tables["catalog_jump_delta"] = `SELECT type,value,SUM(n) FROM (
+ SELECT type,value,n FROM catalog_facet_tally WHERE facet='first'
+ UNION ALL SELECT type,value,d FROM catalog_jump_delta
+ ) counts GROUP BY type,value`
 	// The facet presence mirrors the folded tally, compared above as the
 	// sums a read takes; the live tally is not folded. Live vocabulary rows
 	// wait in the queue for the catalogue's fold loop to name them.
@@ -283,6 +290,7 @@ func TestGenerateMatchesLiveTriggers(t *testing.T) {
 		}
 	}
 	dump := func(db *sql.DB, q string) []string {
+		t.Helper()
 		rows, err := db.QueryContext(ctx, q)
 		if err != nil {
 			t.Fatal(q, err)
@@ -301,8 +309,34 @@ func TestGenerateMatchesLiveTriggers(t *testing.T) {
 			}
 			out = append(out, fmt.Sprint(vals...))
 		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(q, err)
+		}
 		slices.Sort(out)
 		return out
+	}
+	// Like logical restore, validate each local summary before comparing the
+	// folded counts. Every raw row counts toward the budget, including when
+	// signed changes cancel. Empty buckets must exist for future writes.
+	const jumpSummaryMismatch = `WITH RECURSIVE positions(i) AS (
+ SELECT 1 UNION ALL SELECT i+1 FROM positions WHERE i<28
+ ), types(type) AS (VALUES ('movie'),('show'),('show_unaired')),
+ buckets AS (
+  SELECT type,substr('#ABCDEFGHIJKLMNOPQRSTUVWXYZ~',i,1) AS value FROM types CROSS JOIN positions
+ ), raw AS (
+  SELECT type,value,COUNT(*) AS pending,SUM(d) AS d
+  FROM catalog_facet_tally_delta WHERE facet='first' GROUP BY type,value
+ )
+ SELECT COALESCE(b.type,j.type,r.type),COALESCE(b.value,j.value,r.value),
+        COALESCE(r.pending,0),j.pending,COALESCE(r.d,0),j.d
+ FROM buckets b FULL JOIN catalog_jump_delta j USING(type,value)
+ FULL JOIN raw r USING(type,value)
+ WHERE b.type IS NULL OR j.pending IS NOT COALESCE(r.pending,0) OR j.d IS NOT COALESCE(r.d,0)`
+	if diff := dump(rebuilt, jumpSummaryMismatch); len(diff) != 0 {
+		t.Errorf("rebuilt jump summary mismatch (type, bucket, expected pending, actual pending, expected delta, actual delta): %q", diff)
+	}
+	if diff := dump(live, jumpSummaryMismatch); len(diff) != 0 {
+		t.Errorf("live jump summary mismatch (type, bucket, expected pending, actual pending, expected delta, actual delta): %q", diff)
 	}
 	nonEmpty := 0
 	for name, q := range tables {

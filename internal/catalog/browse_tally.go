@@ -761,9 +761,10 @@ func (c *Catalog) tallyTotal(ctx context.Context, f core.Filter, where string, a
 		dims, dimArgs, member, memberArgs = s.genreDims()
 	}
 	unsettled, unsettledArgs := c.tallyUnsettled(s, f)
+	keyed := s.unaired && store.DialectOf(c.db) == store.Postgres
 	rows, rowArgs := s.tallyRows("", table, dims, dimArgs)
 	query := `SELECT (SELECT CAST(COALESCE(SUM(n),0) AS BIGINT) FROM (` + rows + `) tally)
- + (SELECT COUNT(CASE WHEN ` + where + ` THEN 1 END) - COUNT(CASE WHEN ` + member + ` THEN 1 END)` + s.unairedCount(member) + ` FROM catalog_titles t WHERE t.key IN (` + unsettled + `))`
+ + (SELECT COUNT(CASE WHEN ` + where + ` THEN 1 END) - COUNT(CASE WHEN ` + member + ` THEN 1 END)` + s.unairedCount(member) + tallyCorrectionFrom(unsettled, "", keyed) + `)`
 	all := make([]any, 0, len(rowArgs)+len(args)+2*len(memberArgs)+len(unsettledArgs))
 	all = append(append(append(append(all, rowArgs...), args...), memberArgs...), s.unairedArgs(memberArgs)...)
 	all = append(all, unsettledArgs...)
@@ -905,6 +906,19 @@ func (s tallyShape) rankDims(dims string, dimArgs []any, member string, memberAr
 		memberArgs = append(memberArgs, s.lo, s.hi)
 	}
 	return dims, dimArgs, member, memberArgs
+}
+
+// tallyCorrectionFrom starts the PostgreSQL correction from the exception
+// keys once the unaired tally is ready. An IN subquery lets the planner
+// hash those keys and scan the whole catalogue to find their titles. The
+// lateral lookup keeps the title read keyed. DISTINCT preserves IN semantics
+// when several arms return the same key.
+func tallyCorrectionFrom(unsettled, join string, keyed bool) string {
+	if keyed {
+		return ` FROM (SELECT DISTINCT key FROM (` + unsettled + `) AS arms) AS u
+ CROSS JOIN LATERAL (SELECT * FROM catalog_titles AS title WHERE title.key=u.key OFFSET 0) AS t ` + join + ` WHERE TRUE`
+	}
+	return ` FROM catalog_titles t ` + join + ` WHERE t.key IN (` + unsettled + `)`
 }
 
 // tallyUnsettled is U: the titles of s's types where the listing's predicate

@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -104,6 +105,111 @@ func TestTallyUnairedBackfillAndClock(t *testing.T) {
 	check(true, 2, 1)
 	exec("DELETE FROM catalog_titles WHERE key=?", episode)
 	check(true, 1, 0)
+}
+
+func TestTallyUnairedBrowseCorrections(t *testing.T) {
+	c := newChunkTestCatalog(t)
+	ctx := t.Context()
+	pg := store.DialectOf(c.db) == store.Postgres
+	now := time.Unix(horizonOf(t, c), 0).UTC()
+	c.SetNow(func() time.Time { return now })
+	airAt := now.Add(2 * time.Hour)
+	release := now.Add(-72 * time.Hour).Unix()
+	aired, due, never := core.ShowKey(1), core.ShowKey(2), core.ShowKey(3)
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := c.db.ExecContext(ctx, query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`CREATE TABLE IF NOT EXISTS availability_releases(rating_key BIGINT NOT NULL, state TEXT NOT NULL)`)
+	for _, show := range []core.RatingKey{aired, due, never} {
+		exec(`INSERT INTO catalog_titles(key,type,title,sort_title,released_ts,browsable) VALUES(?,'show','Series','Series',?,1)`, show, release)
+		exec(`INSERT INTO catalog_genres(key,genre) VALUES(?,'Drama')`, show)
+	}
+	exec(`UPDATE catalog_titles SET last_air_ts=? WHERE key=?`, release, aired)
+	exec(`INSERT INTO catalog_titles(key,type,title,sort_title,show_key,season,episode,released_ts,browsable)
+ VALUES(?,'episode','Episode','Episode',?,1,1,?,1)`, core.EpisodeKey(2, 1, 1), due, airAt.Unix())
+	exec(`INSERT INTO catalog_genres(key,genre) VALUES(?,'Comedy')`, due)
+	if _, err := c.foldLibraryTallies(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// Leave both signs of the genre change in the live delta log.
+	exec(`DELETE FROM catalog_genres WHERE key=? AND genre='Drama'`, aired)
+	exec(`INSERT INTO catalog_genres(key,genre) VALUES(?,'Comedy')`, aired)
+	if pg {
+		// The due series can also appear in the restage queue, including
+		// repeated entries for the same series. Apply its correction once.
+		exec(`INSERT INTO catalog_tally_unaired_pending(key) VALUES(?),(?)`, due, due)
+		store.CaptureStatementArgs(true)
+		defer store.CaptureStatementArgs(false)
+	}
+	filter := core.Filter{Type: core.TypeShow, GateShowAired: true, ShowGateCutoff: now.Add(-24 * time.Hour).Unix()}
+	shape, ok := c.tallyShape(filter)
+	if !ok || !shape.unaired {
+		t.Fatal("expected the ready unaired tally")
+	}
+	check := func(wantTotal, wantDrama int, checkPlan bool) {
+		t.Helper()
+		filter.GateNow = now.Unix()
+		measured, stats := store.WithQueryStats(ctx)
+		where, args, err := c.browseWhere(measured, filter)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if total, ok, err := c.tallyTotal(measured, filter, where, args); err != nil || !ok || total != wantTotal {
+			t.Fatalf("gated total=%d, used tally=%v, err=%v, want %d", total, ok, err, wantTotal)
+		}
+		genres, ok, err := c.facetFromTally(measured, filter, "genre", where, args)
+		wantGenres := []core.FacetValue{{Key: "Comedy", Count: wantTotal}}
+		if wantDrama > 0 {
+			wantGenres = append(wantGenres, core.FacetValue{Key: "Drama", Count: wantDrama})
+		}
+		if err != nil || !ok || !reflect.DeepEqual(genres, wantGenres) {
+			t.Fatalf("gated genres=%v, used tally=%v, err=%v, want %v", genres, ok, err, wantGenres)
+		}
+		drama := filter
+		drama.Genres = []string{"Drama"}
+		where, args, err = c.browseWhere(measured, drama)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if total, ok, err := c.tallyTotal(measured, drama, where, args); err != nil || !ok || total != wantDrama {
+			t.Fatalf("exact genre total=%d, used tally=%v, err=%v, want %d", total, ok, err, wantDrama)
+		}
+		if !pg || !checkPlan {
+			return
+		}
+		plans := 0
+		for _, stmt := range stats.Statements() {
+			if !strings.Contains(stmt.SQL, "FROM catalog_browse_tally_delta") {
+				continue
+			}
+			if len(stmt.Args) != 1 {
+				t.Fatalf("expected one argument set for tally query, got %d", len(stmt.Args))
+			}
+			plan := explainPlanLines(t, ctx, c, stmt.SQL, stmt.Args[0]...)
+			keySeek := func(_, cond string) bool { return strings.Contains(cond, "key =") }
+			if !postgresIndexSeek(plan, "catalog_titles title", keySeek) {
+				t.Fatalf("tally correction did not seek the exception title by key:\n%s", plan)
+			}
+			if strings.Contains(stmt.SQL, "SELECT genre AS value") && !postgresIndexSeek(plan, "catalog_genres pair", keySeek) {
+				t.Fatalf("genre correction did not seek the exception title's genres by key:\n%s", plan)
+			}
+			plans++
+		}
+		if plans != 3 {
+			t.Fatalf("explained %d tally queries, want 3", plans)
+		}
+	}
+	check(1, 0, false)
+	now = airAt.Add(2 * time.Hour)
+	check(2, 1, true)
+	if _, err := c.foldLibraryTallies(ctx); err != nil {
+		t.Fatal(err)
+	}
+	check(2, 1, false)
 }
 
 func TestTallyUnairedAiringDoesNotWaitForTitleWriter(t *testing.T) {

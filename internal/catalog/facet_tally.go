@@ -244,9 +244,17 @@ func (c *Catalog) facetFromTallyMatching(ctx context.Context, f core.Filter, fac
  UNION ALL SELECT ` + tf.titleValue + `, -1 FROM catalog_titles t ` + tf.join + ` WHERE t.key IN (` + extraKeySQL + `) AND (` + where + `) AND (` + extraHiddenSQL + `)` + titleMatch
 	}
 	tally, tallyArgs := s.tallyRows(tf.value+` AS value, `, tf.table, dims+tallyMatch, dimArgs)
+	join := tf.join
+	keyed := facet == "genre" && s.unaired && store.DialectOf(c.db) == store.Postgres
+	if keyed {
+		// Read every nonempty genre of each exception title by key. A regular
+		// join can still hash the entire genre table even with keyed titles.
+		join = `CROSS JOIN LATERAL (SELECT genre FROM catalog_genres AS pair WHERE pair.key=t.key AND pair.genre<>'' OFFSET 0) AS g`
+	}
+	correctionFrom := tallyCorrectionFrom(unsettled, join, keyed)
 	q := cte + `SELECT value, CAST(SUM(n) AS BIGINT) FROM (
  ` + tally + `
- UNION ALL SELECT ` + tf.titleValue + `, (CASE WHEN ` + where + ` THEN 1 ELSE 0 END) - (CASE WHEN ` + member + ` THEN 1 ELSE 0 END)` + s.unairedTerm(member) + ` FROM catalog_titles t ` + tf.join + ` WHERE t.key IN (` + unsettled + `)` + titleMatch + extraArm + `
+ UNION ALL SELECT ` + tf.titleValue + `, (CASE WHEN ` + where + ` THEN 1 ELSE 0 END) - (CASE WHEN ` + member + ` THEN 1 ELSE 0 END)` + s.unairedTerm(member) + correctionFrom + titleMatch + extraArm + `
 ) s GROUP BY value HAVING SUM(n)>0 ` + order
 	all := append([]any{}, valuesArgs...)
 	all = append(append(append(append(all, tallyArgs...), args...), memberArgs...), s.unairedArgs(memberArgs)...)

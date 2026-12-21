@@ -1146,6 +1146,13 @@ WHERE v.viewer_id=? AND v.view_id=v.library_id`, user.ID).Scan(&admitted); err !
 	}
 	stopCheckpoints()
 	server.Close()
+	var planEvidenceTime time.Duration
+	if os.Getenv(PerfGateEnv) == "1" && (name == "small" || name == "large") &&
+		store.DialectOf(a.db) == store.SQLite && len(viewers) > perfharness.RestrictedViewer {
+		started := time.Now()
+		logPerfShareLabelPlans(t, ctx, a, name, viewers[perfharness.RestrictedViewer].ID)
+		planEvidenceTime = time.Since(started)
+	}
 	a.Close()
 	if keep := os.Getenv("ETHER_PERF_GATE_KEEP"); keep != "" {
 		// Keep the trace and database for etherperf audit.
@@ -1169,7 +1176,7 @@ WHERE v.viewer_id=? AND v.view_id=v.library_id`, user.ID).Scan(&admitted); err !
 	if t.Failed() {
 		t.Log(appLog.String())
 	}
-	t.Logf("%s: replayed in %s", name, time.Since(start).Round(time.Millisecond))
+	t.Logf("%s: replayed in %s", name, (time.Since(start) - planEvidenceTime).Round(time.Millisecond))
 	return rows
 }
 

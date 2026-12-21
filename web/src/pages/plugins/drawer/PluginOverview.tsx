@@ -157,8 +157,6 @@ interface PluginLiveEventsState {
   reload: () => void;
 }
 
-const LIVE_EVENTS_LIMIT = 12;
-
 function usePluginLiveEvents(
   detail: PluginDetail,
   onFeeds?: (feeds?: PluginFeedOverview[]) => void,
@@ -192,7 +190,7 @@ function usePluginLiveEvents(
     setLoading(true);
     setError("");
 
-    const path = `/plugins/${encodeURIComponent(detail.id)}/live-events?limit=${LIVE_EVENTS_LIMIT}`;
+    const path = `/plugins/${encodeURIComponent(detail.id)}/live-events?allLive=1`;
 
     void (async () => {
       try {

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/braedonsaunders/ether/internal/screens"
 	"net/http"
 	"sort"
 	"strconv"
@@ -17,6 +16,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/httpjson"
 	"github.com/braedonsaunders/ether/internal/liveevents"
 	"github.com/braedonsaunders/ether/internal/plugins"
+	"github.com/braedonsaunders/ether/internal/screens"
 )
 
 const (
@@ -167,6 +167,7 @@ func (a *App) handlePluginLiveEvents(w http.ResponseWriter, r *http.Request, plu
 		}
 		limit = n
 	}
+	allLive := r.URL.Query().Get("allLive") == "1"
 
 	rec, err := a.pluginsRT.mgr.Get(r.Context(), pluginID)
 	if err != nil {
@@ -179,15 +180,15 @@ func (a *App) handlePluginLiveEvents(w http.ResponseWriter, r *http.Request, plu
 	}
 
 	if r.Method == http.MethodPost {
-		a.servePluginLiveEventsStream(w, r, rec, limit)
+		a.servePluginLiveEventsStream(w, r, rec, limit, allLive)
 		return
 	}
 
-	overview := a.buildPluginLiveEventsOverview(r.Context(), rec, limit)
+	overview := a.buildPluginLiveEventsOverview(r.Context(), rec, limit, allLive)
 	httpjson.Write(w, http.StatusOK, overview)
 }
 
-func (a *App) servePluginLiveEventsStream(w http.ResponseWriter, r *http.Request, rec plugins.Record, limit int) {
+func (a *App) servePluginLiveEventsStream(w http.ResponseWriter, r *http.Request, rec plugins.Record, limit int, allLive bool) {
 	fl, ok := w.(http.Flusher)
 	if !ok {
 		httpjson.Write(w, http.StatusInternalServerError, map[string]any{"code": "streaming_unsupported", "message": "streaming not supported"})
@@ -206,7 +207,7 @@ func (a *App) servePluginLiveEventsStream(w http.ResponseWriter, r *http.Request
 		if err != nil {
 			latest = rec
 		}
-		ov := a.buildPluginLiveEventsOverview(ctx, latest, limit)
+		ov := a.buildPluginLiveEventsOverview(ctx, latest, limit, allLive)
 		b, err := json.Marshal(ov)
 		if err != nil {
 			return false
@@ -298,7 +299,7 @@ func (a *App) servePluginLiveEventsStream(w http.ResponseWriter, r *http.Request
 	}
 }
 
-func (a *App) buildPluginLiveEventsOverview(ctx context.Context, rec plugins.Record, limit int) pluginLiveEventsOverview {
+func (a *App) buildPluginLiveEventsOverview(ctx context.Context, rec plugins.Record, limit int, allLive bool) pluginLiveEventsOverview {
 	resolve := func(raw, fallback string) string {
 		if key, ok := strings.CutPrefix(raw, "$t:"); ok && a.pluginsRT != nil && a.pluginsRT.mgr != nil {
 			if text, found := a.pluginsRT.mgr.ResolveText(ctx, rec.ID, key, "en"); found && strings.TrimSpace(text) != "" {
@@ -458,10 +459,12 @@ func (a *App) buildPluginLiveEventsOverview(ctx context.Context, rec plugins.Rec
 		return aEv.ID < bEv.ID
 	})
 
-	shown := liveUpcoming
-	if len(shown) > limit {
-		shown = shown[:limit]
+	// Live and delayed events sort first. The drawer includes all of them,
+	// and upcoming events can fill the remaining preview slots.
+	if allLive {
+		limit = max(limit, liveCount)
 	}
+	shown := liveUpcoming[:min(len(liveUpcoming), limit)]
 
 	var watchByID map[string][]core.WatchTarget
 	if a.liveWatchMatcher != nil && len(shown) > 0 {

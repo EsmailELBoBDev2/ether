@@ -1232,7 +1232,7 @@ func (i *instance) notePersonalDelivery(r *http.Request, v *frontend.Viewer, she
 	}
 	dev := device(r)
 	if shelf.row.Handle == "" {
-		i.queuePersonalCredit(r, v, dev, shelf.placement, shelf.viewID, shelf.row, titles)
+		i.queuePersonalCredits(r, v, dev, []personalDelivery{{shelf, titles}})
 		return
 	}
 	i.queuePersonalImpressions(r.Context(), v, dev, []string{shelf.row.Handle})
@@ -1278,33 +1278,64 @@ func (i *instance) reportPersonalImpression(ctx context.Context, v *frontend.Vie
 	}
 }
 
-func (i *instance) queuePersonalCredit(r *http.Request, v *frontend.Viewer, dev frontend.Device, placement frontend.Placement, viewID string, row frontend.Row, titles []frontend.Title) {
-	rowID := row.ID
-	if v == nil || dev.ID == "" || rowID == "" || len(titles) == 0 || i.host.Experience == nil {
+func (i *instance) queuePersonalCredits(r *http.Request, v *frontend.Viewer, dev frontend.Device, deliveries []personalDelivery) {
+	if v == nil || dev.ID == "" || len(deliveries) == 0 || i.host.Experience == nil {
 		return
 	}
-	if placement == "" {
-		placement = frontend.PlacementHome
+	credits := make([]personalCredit, 0, len(deliveries))
+	for _, delivery := range deliveries {
+		shelf, titles := delivery.shelf, delivery.titles
+		row := shelf.row
+		if row.ID == "" || len(titles) == 0 {
+			continue
+		}
+		placement := shelf.placement
+		if placement == "" {
+			placement = frontend.PlacementHome
+		}
+		// Keep only the title entries actually sent in this response.
+		row.Entries = make([]frontend.RowEntry, 0, min(len(titles), personalRowFetch))
+		for n := range titles[:min(len(titles), personalRowFetch)] {
+			title := titles[n]
+			row.Entries = append(row.Entries, frontend.RowEntry{Kind: frontend.RowEntryTitle, Title: &title})
+		}
+		credits = append(credits, personalCredit{request: r, viewer: *v, device: dev, placement: placement, viewID: shelf.viewID, rowID: row.ID, row: row})
 	}
-	// Keep only the title entries actually sent in this response.
-	row.Entries = make([]frontend.RowEntry, 0, min(len(titles), personalRowFetch))
-	for n := range titles[:min(len(titles), personalRowFetch)] {
-		title := titles[n]
-		row.Entries = append(row.Entries, frontend.RowEntry{Kind: frontend.RowEntryTitle, Title: &title})
+	if len(credits) == 0 {
+		return
 	}
 	i.personal.mu.Lock()
+	defer i.personal.mu.Unlock()
 	if i.life.Err() != nil {
-		i.personal.mu.Unlock()
 		return
 	}
-	credit := personalCredit{request: r, done: perftrace.BeginBackgroundWork(r.Context()), viewer: *v, device: dev, placement: placement, viewID: viewID, rowID: rowID, row: row}
+	added := false
+	for _, credit := range credits {
+		credit.done = perftrace.BeginBackgroundWork(r.Context())
+		if i.enqueuePersonalCreditLocked(credit) {
+			added = true
+		}
+	}
+	// A Recommendations response can deliver several shelves at once. Arm the
+	// existing burst timer once for the response, even though each shelf still
+	// has its own receipt and claim.
+	if added {
+		if i.personal.issueTimer != nil {
+			i.personal.issueTimer.Stop()
+		}
+		i.personal.issueTimer = time.AfterFunc(personalHandleDelay, func() {
+			i.startBackground(func(context.Context) { i.flushPersonalCredits() })
+		})
+	}
+}
+
+func (i *instance) enqueuePersonalCreditLocked(credit personalCredit) bool {
 	// Repeated Latest requests for the same shelf share one pending receipt.
 	for n, pending := range i.personal.pending {
-		if pending.viewer.ID == v.ID && pending.device.ID == dev.ID && pending.placement == placement && pending.viewID == viewID && pending.rowID == rowID {
+		if pending.viewer.ID == credit.viewer.ID && pending.device.ID == credit.device.ID && pending.placement == credit.placement && pending.viewID == credit.viewID && pending.rowID == credit.rowID {
 			i.personal.pending[n] = credit
-			i.personal.mu.Unlock()
 			pending.done()
-			return
+			return false
 		}
 	}
 	if len(i.personal.pending) >= 128 {
@@ -1316,13 +1347,7 @@ func (i *instance) queuePersonalCredit(r *http.Request, v *frontend.Viewer, dev 
 		i.personal.creditsReady = make(chan struct{})
 	}
 	i.personal.pending = append(i.personal.pending, credit)
-	if i.personal.issueTimer != nil {
-		i.personal.issueTimer.Stop()
-	}
-	i.personal.issueTimer = time.AfterFunc(personalHandleDelay, func() {
-		i.startBackground(func(context.Context) { i.flushPersonalCredits() })
-	})
-	i.personal.mu.Unlock()
+	return true
 }
 
 func (i *instance) flushPersonalCredits() {
@@ -1801,14 +1826,14 @@ type recommendationWindow struct {
 	categories, items int
 }
 
-type recommendationCategory struct {
+type personalDelivery struct {
 	shelf  personalShelf
 	titles []frontend.Title
 }
 
-func (window recommendationWindow) selectCategories(v *frontend.Viewer, viewID string, rows []frontend.Row, plugin bool) []recommendationCategory {
+func (window recommendationWindow) selectCategories(v *frontend.Viewer, viewID string, rows []frontend.Row, plugin bool) []personalDelivery {
 	shelves := shelvesFromRows(v, rows, frontend.PlacementLibrary, viewID)
-	selected := make([]recommendationCategory, 0, min(max(window.categories, 0), len(shelves)))
+	selected := make([]personalDelivery, 0, min(max(window.categories, 0), len(shelves)))
 	for _, shelf := range shelves {
 		if len(selected) >= window.categories {
 			break
@@ -1825,7 +1850,7 @@ func (window recommendationWindow) selectCategories(v *frontend.Viewer, viewID s
 		if window.items >= 0 && len(titles) > window.items {
 			titles = titles[:window.items]
 		}
-		selected = append(selected, recommendationCategory{shelf, titles})
+		selected = append(selected, personalDelivery{shelf, titles})
 	}
 	return selected
 }
@@ -1894,7 +1919,8 @@ func (i *instance) recommendations(w http.ResponseWriter, r *http.Request, want 
 	if scoped {
 		ctx = frontend.WithPluginLibraryOpen(ctx)
 	}
-	rows, plugin, err := i.personalLibraryRows(ctx, v, device(r), viewID, &window)
+	dev := device(r)
+	rows, plugin, err := i.personalLibraryRows(ctx, v, dev, viewID, &window)
 	if errors.Is(err, frontend.ErrNotFound) {
 		jsonReply(w, []any{})
 		return
@@ -1910,9 +1936,13 @@ func (i *instance) recommendations(w http.ResponseWriter, r *http.Request, want 
 	selected := window.selectCategories(v, viewID, rows, plugin)
 	var allTitles, plain, wide []frontend.Title
 	var keys, genreKeys []frontend.RatingKey
+	var pendingCredits []personalDelivery
 	seen := map[frontend.RatingKey]bool{}
 	for _, category := range selected {
 		shelf, titles := category.shelf, category.titles
+		if shelf.row.Handle == "" && len(titles) > 0 {
+			pendingCredits = append(pendingCredits, category)
+		}
 		isWide := shelf.row.Layout.Present.Layout == frontend.RowStyleWide && !shelf.row.Layout.Present.CleanBackdrop && !shelf.row.RankedTop10 && supportsCardArtwork(r)
 		switch {
 		case isWide:
@@ -1962,10 +1992,13 @@ func (i *instance) recommendations(w http.ResponseWriter, r *http.Request, want 
 		}), wide)
 	}
 	r = i.withLibraryCardArtwork(r, v, viewID)
+	i.queuePersonalCredits(r, v, dev, pendingCredits)
 	categories := make([]any, 0, len(selected))
 	for _, category := range selected {
 		shelf, titles := category.shelf, category.titles
-		i.notePersonalDelivery(r, v, shelf, titles)
+		if shelf.row.Handle != "" {
+			i.notePersonalDelivery(r, v, shelf, titles)
+		}
 		items := make([]any, 0, len(titles))
 		cardRequest := withRowCardArtwork(r, shelf.row)
 		images := plainImages

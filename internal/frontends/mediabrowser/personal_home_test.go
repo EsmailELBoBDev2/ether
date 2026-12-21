@@ -3,6 +3,7 @@ package mediabrowser
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/experience"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/frontendtest"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
@@ -98,6 +100,165 @@ func TestPersonalDeliveryKeepsDeferredSQLOnItsRequest(t *testing.T) {
 	}
 	if firstStats.Queries() != 3 || secondStats.Queries() != 3 {
 		t.Fatalf("request query counts = %d, %d; want 3 each", firstStats.Queries(), secondStats.Queries())
+	}
+}
+
+func TestRecommendationsKeepDeliveredReceiptClaimsOnTheirRequest(t *testing.T) {
+	ctx := t.Context()
+	db := store.OpenTest(t)
+	now := time.Unix(1000, 0)
+	generation := int64(1)
+	impressions := map[int64][]core.NeutralImpression{}
+	policy := experience.RowInteractionPolicy{Impression: func(viewer *core.User, imp core.NeutralImpression) {
+		impressions[viewer.ID] = append(impressions[viewer.ID], imp)
+	}}
+	receipts, err := experience.NewReceipts(experience.ReceiptOptions{
+		DB: db, VelaTokenKey: make([]byte, 32), TTL: time.Minute, MaxPerDevice: 10,
+		Now: func() time.Time { return now },
+		Active: func(_ context.Context, id int64) (*core.User, error) {
+			return &core.User{ID: id}, nil
+		},
+		Allowed: func(context.Context, *core.User, core.Device, core.Protocol, experience.ReceiptSubject) bool {
+			return true
+		},
+		Generation: func(context.Context, *core.User, core.Device, core.Protocol) (int64, error) {
+			return generation, nil
+		},
+		AllowedAction: func(_ context.Context, _ *core.User, _ core.Device, _ core.Protocol, subject experience.ReceiptSubject, kind frontend.RowInteractionKind) bool {
+			return policy.AllowedAction(subject, kind)
+		},
+		Record: func(ctx context.Context, viewer *core.User, _ core.Device, _ core.Protocol, subject experience.ReceiptSubject, kind frontend.RowInteractionKind) error {
+			return policy.Record(ctx, viewer, subject, kind)
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows []frontend.Row
+	for n := range 7 {
+		rows = append(rows, frontend.Row{
+			ID: fmt.Sprintf("shelf-%d", n), Kind: "picks", Title: "Movie Picks",
+			Purpose: frontend.RowRecommendation, Rank: n,
+			Items: []frontend.Title{
+				{Key: core.MovieKey(int64(n + 1)), Type: core.TypeMovie, Title: "Delivered"},
+				{Key: core.MovieKey(int64(n + 100)), Type: core.TypeMovie, Title: "Outside window"},
+			},
+		})
+	}
+	var batches []int
+	exp := creditTestExperience{
+		Experience: frontendtest.Experience{
+			ViewsFunc: func(context.Context, *frontend.Viewer) ([]frontend.View, error) {
+				return []frontend.View{{ID: "1", LibraryID: frontend.LibraryMovies, Type: core.TypeMovie}}, nil
+			},
+			RowsFunc:                 func(context.Context, frontend.RowRequest) ([]frontend.Row, error) { return rows, nil },
+			ReportRowInteractionFunc: receipts.Report,
+		},
+		issue: func(ctx context.Context, req frontend.RowRequest, rows []frontend.Row) ([]frontend.Row, error) {
+			batches = append(batches, len(rows))
+			subjects := make([]experience.ReceiptSubject, 0, len(rows))
+			for _, row := range rows {
+				imp := &core.NeutralImpression{RowID: row.ID, Kind: row.Kind, Title: row.Title, Rank: row.Rank, Purpose: row.Purpose, Placement: string(req.Placement), ViewID: req.ViewID}
+				for _, entry := range row.Entries {
+					imp.Items = append(imp.Items, entry.Title.Key)
+				}
+				subjects = append(subjects, experience.ReceiptSubject{Kind: "row", ID: row.ID, Rank: row.Rank, Purpose: row.Purpose, Impression: imp})
+			}
+			handles, err := receipts.IssueBatch(ctx, req.Viewer, req.Device, "jellyfin", subjects)
+			if err != nil {
+				return nil, err
+			}
+			for n, handle := range handles {
+				rows[n].Handle = handle
+			}
+			return rows, nil
+		},
+	}
+	first, second := &frontend.Viewer{ID: 1}, &frontend.Viewer{ID: 2}
+	inst, err := (Jellyfin{MachineID: "test"}).Mount(ctx, frontend.Host{
+		Identity: frontendtest.Identity{ResolveFunc: func(_ context.Context, token string) (*frontend.Viewer, error) {
+			if token == "second" {
+				return second, nil
+			}
+			return first, nil
+		}},
+		Experience: exp,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = inst.Close(context.Background()) })
+	i := inst.(*instance)
+	for n, token := range []string{"first", "second"} {
+		work := &lifecycle.Activity{}
+		request, stats := store.WithQueryStats(perftrace.WithBackgroundWork(ctx, work))
+		stats.TrackAllStatements()
+		r := httptest.NewRequest(http.MethodGet, "/Movies/Recommendations?categoryLimit=6&itemLimit=1", nil).WithContext(request)
+		r.Header.Set("X-Emby-Token", token)
+		r.Header.Set("X-Emby-Device-Id", "tv")
+		r.Header.Set("X-Emby-Client", "Infuse")
+		w := httptest.NewRecorder()
+		inst.Handler().ServeHTTP(w, r)
+		var categories []struct{ Items []json.RawMessage }
+		if err := json.Unmarshal(w.Body.Bytes(), &categories); err != nil || w.Code != http.StatusOK || len(categories) != 6 {
+			t.Fatalf("status=%d body=%s err=%v", w.Code, w.Body, err)
+		}
+		if idle := work.Idle(); idle != nil {
+			select {
+			case <-idle:
+			case <-time.After(5 * time.Second):
+				t.Fatal("recommendation delivery did not settle")
+			}
+		}
+		viewerID := int64(n + 1)
+		if len(batches) != n+1 || batches[n] != 6 || len(impressions[viewerID]) != 6 {
+			t.Fatalf("viewer %d batches=%v impressions=%d", viewerID, batches, len(impressions[viewerID]))
+		}
+		for row, imp := range impressions[viewerID] {
+			if len(categories[row].Items) != 1 || !slices.Equal(imp.Items, []core.RatingKey{core.MovieKey(int64(row + 1))}) || imp.ViewID != "1" || imp.Placement != "library" || imp.Surface != "jellyfin" || !imp.ObservedAt.Equal(now) {
+				t.Fatalf("viewer %d category %d impression=%+v", viewerID, row, imp)
+			}
+		}
+		var claimStatements int64
+		for _, stat := range stats.Statements() {
+			if strings.HasPrefix(stat.SQL, "INSERT INTO experience_receipt_token_claims(") {
+				claimStatements += stat.Count
+			}
+		}
+		if stats.Writes() != 6 || claimStatements != 6 {
+			t.Fatalf("viewer %d writes=%d receipt claims=%d, want six each", viewerID, stats.Writes(), claimStatements)
+		}
+	}
+
+	item := ids.RatingKeyGUID(core.MovieKey(1))
+	handle := i.credits.receipt(first.ID, "tv", item)
+	other := i.credits.receipt(second.ID, "tv", item)
+	if handle == "" || other == "" || handle == other || i.credits.receipt(first.ID, "tv", ids.RatingKeyGUID(core.MovieKey(100))) != "" {
+		t.Fatal("play credits were not scoped to the viewer and the delivered items")
+	}
+	report := frontend.RowInteraction{Viewer: first, Device: core.Device{ID: "tv"}, Protocol: "jellyfin", Handle: handle, Kind: frontend.RowImpression}
+	if err := receipts.Report(ctx, report); err != nil || len(impressions[first.ID]) != 6 {
+		t.Fatalf("impression replay: %v, recorded %d", err, len(impressions[first.ID]))
+	}
+	report.Viewer = second
+	if err := receipts.Report(ctx, report); !errors.Is(err, frontend.ErrInteractionReceipt) {
+		t.Fatalf("another viewer's impression: %v", err)
+	}
+	play := httptest.NewRequest(http.MethodPost, "/Sessions/Playing", nil).WithContext(ctx)
+	play.Header.Set("X-Emby-Device-Id", "tv")
+	i.creditPlay(play, first, item)
+	i.creditPlay(play, first, item)
+	generation++
+	i.creditPlay(play, second, item)
+	if i.credits.receipt(second.ID, "tv", item) != "" {
+		t.Fatal("stale play credit was retained")
+	}
+	var exposures, plays int
+	if err := db.QueryRowContext(ctx, `SELECT
+		COUNT(CASE WHEN action='impression' THEN 1 END),
+		COUNT(CASE WHEN action='play' THEN 1 END)
+		FROM experience_receipt_token_claims`).Scan(&exposures, &plays); err != nil || exposures != 12 || plays != 1 {
+		t.Fatalf("durable claims: impressions=%d plays=%d err=%v", exposures, plays, err)
 	}
 }
 

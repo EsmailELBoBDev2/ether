@@ -12,19 +12,23 @@ import (
 	"time"
 )
 
-// startAfter leaves the marker of an earlier run behind, starts Ether on a
-// host whose current boot is boot, and returns what that start reported and
-// logged.
-func startAfter(t *testing.T, version, boot string, previous runMarker) ([]Problem, string) {
+// startAfter leaves the marker of an earlier run behind and returns what the
+// new start reported and logged.
+func startAfter(t *testing.T, current, previous runMarker) ([]Problem, string) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "problems.running")
 	var logs bytes.Buffer
 	s, c := newTestService(t, Options{
-		RunMarker: path, Version: version,
-		BootID: func(context.Context) string { return boot },
+		RunMarker: path, Version: current.Version,
+		BootID: func(context.Context) string { return current.Boot },
 		Logger: slog.New(slog.NewTextHandler(&logs, nil)),
 	})
-	previous.Started = c.t.Add(-time.Hour)
+	if current.BootSession != "" {
+		s.readBootIDs = func(context.Context) (string, string) { return current.Boot, current.BootSession }
+	}
+	if previous.Started.IsZero() {
+		previous.Started = c.t.Add(-time.Hour)
+	}
 	if !previous.Stopping.IsZero() {
 		previous.Stopping = c.t.Add(-10 * time.Second)
 	}
@@ -36,6 +40,14 @@ func startAfter(t *testing.T, version, boot string, previous runMarker) ([]Probl
 		t.Fatal(err)
 	}
 	s.startRunMarker(t.Context())
+	if current.BootSession != "" {
+		data, err := os.ReadFile(path)
+		var saved runMarker
+		if err != nil || json.Unmarshal(data, &saved) != nil ||
+			saved.Boot != current.Boot || saved.BootSession != current.BootSession {
+			t.Fatalf("current boot evidence was not saved: %q, err=%v", data, err)
+		}
+	}
 	page, err := s.List(t.Context(), Query{})
 	if err != nil {
 		t.Fatal(err)
@@ -79,7 +91,7 @@ func TestUncleanStopIsOnlyACrashWithoutAStopRequest(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			found, logs := startAfter(t, "1.0.0", tc.boot, tc.previous)
+			found, logs := startAfter(t, runMarker{Boot: tc.boot, Version: "1.0.0"}, tc.previous)
 			if len(found) != 1 {
 				t.Fatalf("want one problem, got %+v; logs: %s", found, logs)
 			}
@@ -111,10 +123,85 @@ func TestUncleanStopWithoutABootIdentityRaisesNothing(t *testing.T) {
 		"stop cut short, can't tell": {"", runMarker{Boot: "earlier-boot", Version: "1.0.0", Stopping: time.Unix(1, 0)}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			found, logs := startAfter(t, "1.0.0", tc.boot, tc.previous)
+			found, logs := startAfter(t, runMarker{Boot: tc.boot, Version: "1.0.0"}, tc.previous)
 			if len(found) != 0 || !strings.Contains(logs, "its host boot identity is unavailable") {
 				t.Fatalf("want only the warning, got %+v; logs: %s", found, logs)
 			}
+		})
+	}
+}
+
+func TestRunMarkerUsesBootSessionsAcrossClockCorrections(t *testing.T) {
+	const (
+		oldTime = "134000000000000000"
+		newTime = "134000001000000000"
+		session = "windows:boot-one"
+	)
+	// Simulate a clock that has gone back far enough to put the previous
+	// start after the current one. A restart can still be identified by its ID.
+	future := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	asked := time.Unix(1, 0)
+	for _, tc := range []struct {
+		name            string
+		current         runMarker
+		previous        runMarker
+		want            string
+		wantStopHeading string
+	}{
+		{"clock moved forward", runMarker{Boot: newTime, BootSession: session},
+			runMarker{Boot: oldTime, BootSession: session}, TypeServerCrashed, ""},
+		{"clock moved backward", runMarker{Boot: oldTime, BootSession: session},
+			runMarker{Boot: newTime, BootSession: session, Started: future}, TypeServerCrashed, ""},
+		{"different session with the old date", runMarker{Boot: oldTime, BootSession: "windows:boot-two"},
+			runMarker{Boot: oldTime, BootSession: session, Started: future}, TypeHostRestarted, ""},
+		{"different session without boot dates", runMarker{BootSession: "darwin:boot-two"},
+			runMarker{BootSession: "darwin:boot-one"}, TypeHostRestarted, ""},
+		{"legacy marker on the same boot", runMarker{Boot: oldTime, BootSession: session},
+			runMarker{Boot: oldTime}, TypeServerCrashed, ""},
+		{"legacy marker with a changed date", runMarker{Boot: newTime, BootSession: session},
+			runMarker{Boot: oldTime}, "", ""},
+		{"native session unavailable and date changed", runMarker{Boot: newTime},
+			runMarker{Boot: oldTime, BootSession: session}, "", ""},
+		{"only changed dates available", runMarker{Boot: newTime},
+			runMarker{Boot: oldTime}, "", ""},
+		{"different boot ID sources", runMarker{BootSession: "darwin:boot-two"},
+			runMarker{BootSession: session}, "", ""},
+		{"same session during a cut-short stop", runMarker{Boot: newTime, BootSession: session},
+			runMarker{Boot: oldTime, BootSession: session, Stopping: asked}, TypeForcedStop, "Ether was stopped before it finished closing"},
+		{"legacy marker with a cut-short stop", runMarker{Boot: newTime, BootSession: session},
+			runMarker{Boot: oldTime, Stopping: asked}, TypeForcedStop, "Ether was stopped before it finished closing"},
+		{"new session during a cut-short stop", runMarker{Boot: oldTime, BootSession: "windows:boot-two"},
+			runMarker{Boot: oldTime, BootSession: session, Stopping: asked}, TypeForcedStop, "The computer restarted before Ether finished closing"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.previous.Plays = []InterruptedPlay{{ID: "play-1", Title: &TitleRef{Title: "Example title"}}}
+			found, logs := startAfter(t, tc.current, tc.previous)
+			if tc.want == "" {
+				if len(found) != 0 || !strings.Contains(logs, "its host boot identity is unavailable") {
+					t.Fatalf("want only the warning, got %+v; logs: %s", found, logs)
+				}
+				return
+			}
+			if len(found) != 1 || found[0].Type != tc.want {
+				t.Fatalf("want one %s problem, got %+v; logs: %s", tc.want, found, logs)
+			}
+			p := found[0]
+			if tc.wantStopHeading != "" && p.Headline != tc.wantStopHeading {
+				t.Fatalf("headline = %q, want %q", p.Headline, tc.wantStopHeading)
+			}
+			for _, step := range p.Timeline {
+				if step.Kind != KindOccurrence {
+					continue
+				}
+				if step.Detail["interruptedPlays"] != "1" || step.Detail["Play 1"] != "Example title" {
+					t.Fatalf("interrupted play evidence = %+v", step.Detail)
+				}
+				if tc.previous.Started == future && step.Detail["restartedAt"] != "" {
+					t.Fatalf("unexpected boot date after clock correction: %q", step.Detail["restartedAt"])
+				}
+				return
+			}
+			t.Fatalf("missing occurrence in %+v", p.Timeline)
 		})
 	}
 }

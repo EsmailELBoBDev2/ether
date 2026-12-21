@@ -247,10 +247,11 @@ type Options struct {
 
 // Service detects, stores and serves problems.
 type Service struct {
-	opts Options
-	db   *sql.DB
-	log  *slog.Logger
-	now  func() time.Time
+	opts        Options
+	db          *sql.DB
+	log         *slog.Logger
+	now         func() time.Time
+	readBootIDs func(context.Context) (boot, session string)
 
 	mu           sync.Mutex
 	mutes        map[string]bool
@@ -292,14 +293,15 @@ func New(opts Options) *Service {
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
-	if opts.BootID == nil {
-		opts.BootID = hostBootID
+	readBootIDs := hostBootIDs
+	if bootID := opts.BootID; bootID != nil {
+		readBootIDs = func(ctx context.Context) (string, string) { return bootID(ctx), "" }
 	}
 	if opts.Logger == nil {
 		opts.Logger = slog.Default()
 	}
 	s := &Service{
-		opts: opts, db: opts.DB, log: opts.Logger, now: opts.Now,
+		opts: opts, db: opts.DB, log: opts.Logger, now: opts.Now, readBootIDs: readBootIDs,
 		mutes: map[string]bool{}, pending: map[string]pendingSignals{}, playFailures: map[string]Occurrence{}, focus: map[string]focusState{},
 		snapshots: make(chan snapshotJob, 64),
 	}

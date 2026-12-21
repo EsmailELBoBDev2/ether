@@ -132,7 +132,8 @@ func (s *Service) orderedStudioPoster(ctx context.Context, source studioPosterSo
 
 func (cfg Settings) wantsStudioTitle(t *core.Title) bool {
 	return t != nil && t.Type != core.TypeEpisode && sanitizeLabel(t.Title) != "" &&
-		cfg.ArtworkMode == ArtworkModeTextless && (cfg.Layers != nil && cfg.Layers.Logo != nil || cfg.usesLandscapeLook()) &&
+		cfg.ArtworkMode == ArtworkModeTextless &&
+		(cfg.Layers != nil && (cfg.Layers.Logo != nil || cfg.Layers.TitleText != nil) || cfg.usesLandscapeLook()) &&
 		(cfg.Canvas == nil || !cfg.Canvas.isHidden("logo"))
 }
 
@@ -148,17 +149,30 @@ func studioTitleTreatment(cfg Settings, t *core.Title, textless bool, hasLogo bo
 		}
 		return cfg, ""
 	}
-	cfg.Vignette = ""
+	keepShade := cfg.Layers != nil && cfg.Layers.ShadeOnOriginal
+	if !keepShade {
+		cfg.Vignette = ""
+	}
 	if cfg.Layers != nil {
 		layers := *cfg.Layers
-		layers.TopShade, layers.BottomShade = nil, nil
-		if layers.Info != nil && layers.Info.Kind == "bar" {
-			layers.Info = nil
-			cfg.RatingLayout = RatingLayoutOff
+		if !keepShade {
+			layers.TopShade, layers.BottomShade = nil, nil
+		}
+		if layers.Info != nil && layers.Info.Plate != nil {
+			// Retain the rating and detail facts at their existing position.
+			// The opaque body of a full-width plate can obscure a printed name.
+			info := *layers.Info
+			info.Y = 1 - info.Plate.Bottom - info.Plate.Height/2
+			info.Kind, info.Plate = "clean", nil
+			info.Size = min(info.Size, .044)
+			layers.Info = &info
+		}
+		if layers.Notch != nil && layers.Notch.Position == "center" && cfg.RibbonShape == RibbonShapeNotch {
+			cfg.RibbonShape = RibbonShapeOff
 		}
 		cfg.Layers = &layers
 	}
-	if cfg.usesLandscapeLook() {
+	if cfg.usesLandscapeLook() && !keepShade {
 		canvas := *cfg.Canvas
 		look := *canvas.LandscapeLook
 		look.Shade = "off"

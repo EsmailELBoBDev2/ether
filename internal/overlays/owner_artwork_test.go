@@ -43,27 +43,49 @@ func TestStudioImportedTitleFallback(t *testing.T) {
 			Font:        "oswald",
 			Logo:        &LogoBox{MaxWidth: .8, MaxHeight: .3},
 			BottomShade: &ShadeBand{Height: .5, Opacity: 1},
-			Info:        &InfoLine{Kind: "bar"},
+			Info:        &InfoLine{Kind: "bar", Plate: &BarPlate{Height: .08}},
 		},
 	}
 	treated, label := studioTitleTreatment(cfg, title, true, false)
 	if label != title.Title || treated.Layers.BottomShade == nil {
 		t.Fatalf("textless treatment = %q, %+v", label, treated.Layers)
 	}
-	s := New(nil, Options{})
-	defer s.Close()
-	sprite, err := s.paintTitleLogo(label, treated.Layers)
+	sprite, err := renderTitleText(label, defaultTitleTextStyle(), image.Rect(0, 0, 500, 750))
 	if err != nil || sprite == nil || alphaBounds(toRGBA(sprite)).Empty() {
 		t.Fatalf("missing title lettering: %v", err)
 	}
-	painted := image.NewRGBA(image.Rect(0, 0, 100, 150))
-	paintLogoBoxImage(painted, sprite, *treated.Layers.Logo)
-	if alphaBounds(painted).Empty() {
-		t.Fatal("the title box did not paint the generated title")
-	}
 	original, label := studioTitleTreatment(cfg, title, false, false)
-	if label != "" || original.Layers.BottomShade != nil || original.Layers.Info != nil ||
-		original.RatingLayout != RatingLayoutOff || cfg.Layers.BottomShade == nil {
+	if label != "" || original.Layers.BottomShade != nil || original.Layers.Info.Kind != "clean" ||
+		original.Layers.Info.Plate != nil || cfg.Layers.BottomShade == nil || cfg.Layers.Info.Plate == nil {
 		t.Fatalf("original artwork treatment = %q, %+v", label, original.Layers)
+	}
+	cfg.Layers.ShadeOnOriginal = true
+	original, _ = studioTitleTreatment(cfg, title, false, false)
+	if original.Layers.BottomShade == nil || original.Vignette != VignetteDark || original.Layers.Info.Plate != nil {
+		t.Fatalf("original shade opt-in = %+v", original.Layers)
+	}
+}
+
+func TestStudioTitleTextLaysOutShortLongAndJapaneseTitles(t *testing.T) {
+	bounds := image.Rect(0, 0, 500, 750)
+	style := defaultTitleTextStyle()
+	for _, title := range []string{
+		"Tears of Steel",
+		"After the Last Signal: Across the City at the End of the World",
+		"鋼鉄の涙 夜明けの街",
+	} {
+		t.Run(title, func(t *testing.T) {
+			layer, err := renderTitleText(title, style, bounds)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ink := alphaBounds(layer)
+			if ink.Empty() || !ink.In(image.Rect(58, 305, 446, 545)) {
+				t.Fatalf("title ink falls outside the title box: %v", ink)
+			}
+			if title == "Tears of Steel" && (ink.Dy() < 158 || ink.Dy() > 174 || ink.Dx() < 291 || ink.Dx() > 312) {
+				t.Fatalf("expected the measured two-line title treatment, got %v", ink)
+			}
+		})
 	}
 }

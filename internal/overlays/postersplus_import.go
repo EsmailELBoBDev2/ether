@@ -683,6 +683,8 @@ func mapPostersPlusDesign(params map[string]string) postersPlusImport {
 				Bottom:    m.num("logo_bottom_ratio", .28, 0, 1),
 				Anchor:    anchor,
 			}
+			style := defaultTitleTextStyle()
+			layers().TitleText = &style
 			m.row("Logo size and position", "ready", "")
 			if kind := m.get("logo_shadow", "off"); logoShadows[kind][0] > 0 {
 				layers().Logo.Shadow = kind
@@ -891,6 +893,9 @@ func mapPostersPlusDesign(params map[string]string) postersPlusImport {
 		m.row("Label font: "+font, "skipped", "instance")
 	default:
 		m.row("Label font: "+font, "skipped", "font")
+	}
+	if !original && !textless && (d.Vignette == VignetteDark || d.Canvas.LandscapeLook != nil && d.Canvas.LandscapeLook.Shade != "off") {
+		m.row("Vignette", "adjusted", "printed_title")
 	}
 
 	// Everything else the link sets is listed so nothing is silently lost.

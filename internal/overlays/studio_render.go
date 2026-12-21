@@ -13,7 +13,6 @@ import (
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/overlays/landscapelook"
-	"github.com/braedonsaunders/ether/internal/overlays/posterink"
 
 	xdraw "golang.org/x/image/draw"
 	"golang.org/x/image/font"
@@ -970,7 +969,11 @@ func (s *Service) paintStudio(ctx context.Context, dst *image.RGBA, elements Pos
 	var titleLogo image.Image
 	if elements.titleFallback != "" {
 		var err error
-		titleLogo, err = s.paintTitleLogo(elements.titleFallback, cfg.Layers)
+		style := defaultTitleTextStyle()
+		if exact.TitleText != nil {
+			style = *exact.TitleText
+		}
+		titleLogo, err = renderTitleText(elements.titleFallback, style, dst.Bounds())
 		if err != nil {
 			return err
 		}
@@ -1023,15 +1026,11 @@ func (s *Service) paintStudio(ctx context.Context, dst *image.RGBA, elements Pos
 				landscapePlan.PaintLogo(target)
 				return nil
 			}
+			if titleLogo != nil {
+				draw.Draw(target, target.Bounds(), titleLogo, titleLogo.Bounds().Min, draw.Over)
+				return nil
+			}
 			if cfg.Layers != nil && cfg.Layers.Logo != nil {
-				if titleLogo != nil {
-					box := *cfg.Layers.Logo
-					if box.Shadow == "" {
-						box.Shadow = "soft"
-					}
-					paintLogoBoxImage(target, titleLogo, box)
-					return nil
-				}
 				paintLogoBox(target, logoBytes, *cfg.Layers.Logo)
 				return nil
 			}
@@ -1200,44 +1199,6 @@ func (s *Service) paintStudio(ctx context.Context, dst *image.RGBA, elements Pos
 		})
 	}
 	return paintStudioLayers(ctx, dst, cfg.Canvas, layers)
-}
-
-func (s *Service) paintTitleLogo(title string, layers *DesignLayers) (image.Image, error) {
-	const width, lineHeight = 600, 74
-	face, err := s.labelFace(layers, 56)
-	if err != nil {
-		return nil, err
-	}
-	defer face.Close()
-	lines := []string{title}
-	if font.MeasureString(face, title).Ceil() > width {
-		words := strings.Fields(title)
-		space := font.MeasureString(face, " ")
-		advances := make([]fixed.Int26_6, len(words))
-		var total fixed.Int26_6
-		for i, word := range words {
-			advances[i] = font.MeasureString(face, word) + space
-			total += advances[i]
-		}
-		best, balance := 0, total
-		var left fixed.Int26_6
-		for i, advance := range advances[:max(0, len(advances)-1)] {
-			left += advance
-			right := total - left
-			if d := max(left, right) - min(left, right); d < balance {
-				best, balance = i+1, d
-			}
-		}
-		if best > 0 {
-			lines = []string{strings.Join(words[:best], " "), strings.Join(words[best:], " ")}
-		}
-	}
-	sprite := image.NewRGBA(image.Rect(0, 0, width, len(lines)*lineHeight))
-	style := posterink.LineStyle{Face: face, Align: posterink.Center, Ink: color.NRGBA{255, 255, 255, 255}}
-	for i, line := range lines {
-		posterink.PaintInfoLabel(sprite, image.Rect(0, i*lineHeight, width, (i+1)*lineHeight), line, style)
-	}
-	return sprite, nil
 }
 
 // planRatingOverflow keeps long source lists readable in layouts with one

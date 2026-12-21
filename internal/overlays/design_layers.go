@@ -25,14 +25,17 @@ import (
 // heights of its height, unless a field says otherwise.
 type DesignLayers struct {
 	// Font is the label font for every text the layers draw.
-	Font        string      `json:"font,omitempty"`
-	Logo        *LogoBox    `json:"logo,omitempty"`
-	TopShade    *ShadeBand  `json:"topShade,omitempty"`
-	BottomShade *ShadeBand  `json:"bottomShade,omitempty"`
-	Info        *InfoLine   `json:"info,omitempty"`
-	Sash        *SashLayer  `json:"sash,omitempty"`
-	Notch       *NotchLayer `json:"notch,omitempty"`
-	Marks       *MarksLayer `json:"marks,omitempty"`
+	Font        string          `json:"font,omitempty"`
+	Logo        *LogoBox        `json:"logo,omitempty"`
+	TitleText   *TitleTextStyle `json:"titleText,omitempty"`
+	TopShade    *ShadeBand      `json:"topShade,omitempty"`
+	BottomShade *ShadeBand      `json:"bottomShade,omitempty"`
+	// ShadeOnOriginal allows broad shade bands on fallback artwork with a printed title.
+	ShadeOnOriginal bool        `json:"shadeOnOriginal,omitempty"`
+	Info            *InfoLine   `json:"info,omitempty"`
+	Sash            *SashLayer  `json:"sash,omitempty"`
+	Notch           *NotchLayer `json:"notch,omitempty"`
+	Marks           *MarksLayer `json:"marks,omitempty"`
 	// Tint is how the poster's own colour is picked, for any part that uses
 	// it. Nil picks with the defaults.
 	Tint *TintLayer `json:"tint,omitempty"`
@@ -92,6 +95,10 @@ func cloneDesignLayers(l *DesignLayers) *DesignLayers {
 		v := *l.Logo
 		out.Logo = &v
 	}
+	if l.TitleText != nil {
+		v := *l.TitleText
+		out.TitleText = &v
+	}
 	if l.TopShade != nil {
 		v := *l.TopShade
 		out.TopShade = &v
@@ -137,6 +144,9 @@ func normalizeDesignLayers(l *DesignLayers) *DesignLayers {
 	}
 	out := cloneDesignLayers(l)
 	out.Font = strings.ToLower(strings.TrimSpace(out.Font))
+	if out.TitleText != nil {
+		out.TitleText.normalize()
+	}
 	if b := out.Logo; b != nil {
 		b.Anchor = strings.ToLower(strings.TrimSpace(b.Anchor))
 		if b.Anchor == "" {
@@ -191,6 +201,9 @@ func validateDesignLayers(l *DesignLayers) error {
 	}
 	if l.ArtGain != 0 && !inRange(l.ArtGain, .5, 1) {
 		return errors.New("art gain is out of range")
+	}
+	if l.TitleText != nil && !l.TitleText.valid() {
+		return errors.New("title text style is out of range")
 	}
 	if l.Notch != nil {
 		if err := validateNotchLayer(l.Notch); err != nil {

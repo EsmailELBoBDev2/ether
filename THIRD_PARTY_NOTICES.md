@@ -384,7 +384,7 @@ The standalone Top 10 raster experiment in `docs/research/top10-prototype`
 includes Anton, Copyright 2020 The Anton Project Authors, under the SIL Open
 Font License 1.1. Source: https://github.com/google/fonts/tree/main/ofl/anton.
 The full licence is [OFL.txt](docs/research/top10-prototype/OFL.txt).
-The ranked artwork compositor also bundles this font under `internal/overlays`,
+The ranked artwork compositor and Posters Studio title text use this font under `internal/overlays`,
 with the complete licence in `internal/overlays/anton-OFL.txt`.
 
 ## Posters Studio label fonts
@@ -400,6 +400,14 @@ under the SIL Open Font License 1.1, with its complete licence beside it as
 - Oswald, Copyright 2016 The Oswald Project Authors (https://github.com/googlefonts/OswaldFont)
 - Rubik, Copyright 2015 The Rubik Project Authors (https://github.com/googlefonts/rubik)
 - Space Grotesk, Copyright 2020 The Space Grotesk Project Authors (https://github.com/floriankarsten/space-grotesk)
+
+Japanese title text uses Ether Poster Japanese, a static weight-800 instance
+of Noto Sans JP from Google Fonts revision `13cc1d90bcbb733213b3c23e8d40ee8cd604d37b`
+(`ofl/notosansjp/NotoSansJP[wght].ttf`, SHA-256
+`c2f3b4d463500a2ddcd3849cded1fceeb9fd6d1c32e6cbecd568453ba50fc68f`).
+The build uses fontTools 4.61.1. Modified family and PostScript names use
+Ether Poster Japanese, respecting Adobe's reserved name Source. The licence
+is in `internal/overlays/labelfonts/notosansjp-OFL.txt`.
 
 `scripts/fonts/build_poster_label_fonts.py` builds them from
 https://github.com/google/fonts: variable fonts are instanced at weight 700,

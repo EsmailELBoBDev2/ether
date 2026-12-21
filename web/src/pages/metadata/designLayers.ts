@@ -33,9 +33,9 @@ export const TITLE_TEXT_DEFAULT: Required<TitleText> = {
   font: "anton",
   uppercase: true,
   maxLines: 2,
-  size: 0.14,
-  lineHeight: 0.85,
-  bottom: 0.285,
+  size: 0.118,
+  lineHeight: 1,
+  bottom: 0.286,
   shadow: 0.006,
 };
 

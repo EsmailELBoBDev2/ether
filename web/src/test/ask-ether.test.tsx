@@ -1,4 +1,4 @@
-import { act, fireEvent, screen, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { setMockAgentEnabled } from "../mock/extend/agent";
@@ -183,6 +183,7 @@ describe("Ask Ether", () => {
         description: "Blocklist Example.Movie.2024.",
         status: "pending",
       };
+      let historyStatus = approval.status;
       const decide = vi.fn((body: { decision: string }) => {
         approval.status = body.decision;
         return Response.json({ status: approval.status, approvalId: approval.approvalId });
@@ -196,8 +197,15 @@ describe("Ask Ether", () => {
                 threads: [{ id: "mcp-thread", title: approval.categoryLabel }],
               });
             case "/ether/api/agent/threads/mcp-thread/messages":
+              historyStatus = approval.status;
               return Response.json({
-                messages: [{ id: "mcp-message", role: "assistant", parts: [approval] }],
+                messages: [
+                  {
+                    id: "mcp-message",
+                    role: "assistant",
+                    parts: [{ ...approval, status: historyStatus }],
+                  },
+                ],
               });
             case "/ether/api/agent/approvals/mcp-approval":
               expect(init?.method).toBe("POST");
@@ -220,7 +228,10 @@ describe("Ask Ether", () => {
       expect(await within(dialog).findByText(approval.description)).toBeInTheDocument();
       expect(within(dialog).queryByPlaceholderText("Ask Ether…")).toBeNull();
       await user.click(within(dialog).getByRole("button", { name: label }));
-      expect(await within(dialog).findByText(result)).toBeInTheDocument();
+      await waitFor(() => {
+        expect(historyStatus).toBe(decision);
+        expect(within(dialog).getByText(result)).toBeInTheDocument();
+      });
       expect(decide).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ decision }));
       expect(calls(fake, "POST", "/agent/turn")).toHaveLength(0);
     },

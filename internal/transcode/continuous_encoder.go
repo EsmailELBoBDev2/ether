@@ -24,6 +24,7 @@ var _ ContinuousRunner = (*Manager)(nil)
 
 type continuousEncoder struct {
 	speed   atomic.Uint64
+	retunes continuousRetunes
 	skipped int64 // input ticks lost to restarts; scheduler only
 	*continuousProcess
 	closeOnce     sync.Once
@@ -247,6 +248,7 @@ func (m *Manager) StartEncoder(ctx context.Context, r EncoderRequest) (Continuou
 	enc.workers.Add(1)
 	go func() {
 		defer enc.workers.Done()
+		defer enc.retunes.end()
 		defer releaseLookahead()
 		defer cleanup()
 		defer func() {
@@ -329,7 +331,10 @@ func (m *Manager) StartEncoder(ctx context.Context, r EncoderRequest) (Continuou
 				seq := int64(len(startup)) + (absTick-steady)/g
 				var next *continuousChild
 				var swapErr error
-				if enc.wantBoundarySwap(child) {
+				if change := enc.retunes.take(); change != nil {
+					child.drainInputsAndWait(enc, seq)
+					next, swapErr = enc.exchange(change, seq, tick, mediaTick)
+				} else if enc.wantBoundarySwap(child) {
 					child.drainInputsAndWait(enc, seq)
 					next, swapErr = enc.startGeneration(seq, tick, mediaTick)
 				} else {
@@ -529,6 +534,9 @@ func (m *Manager) continuousEncodeArgsAtFor(st *hardwareState, r EncoderRequest,
 		args = append(args, "-realtime", "1")
 	}
 	if enc == "libx264" {
+		if r.faster {
+			args = append(args, "-preset", "superfast") // the last one counts
+		}
 		// A live provider output starts its client one short cushion behind
 		// the first picture; ten frames of lookahead keep mbtree while taking
 		// a third of a second off every segment's publish lag.

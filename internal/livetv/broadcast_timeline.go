@@ -93,7 +93,9 @@ func (t *broadcastTimeline) currentLocked() *deliverySpan {
 // follow records what index has published since the last call. When index is
 // not the one being followed, the viewer moves to it at its first segment that
 // starts where the old media ends; until there is one they stay where they are.
-func (t *broadcastTimeline) follow(index transcode.SegmentIndex) {
+//
+// A viewer's first segment is never before from.
+func (t *broadcastTimeline) follow(index transcode.SegmentIndex, from int64) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.closed || index == nil {
@@ -134,6 +136,9 @@ func (t *broadcastTimeline) follow(index transcode.SegmentIndex) {
 	}
 	if span == nil {
 		segments := index.Window(time.Time{}, deliveryEnd)
+		for len(segments) > 0 && segments[0].Seq < from {
+			segments = segments[1:]
+		}
 		if len(segments) == 0 || !t.openLocked(index, segments[0], segments[0].Seq, 0) {
 			return
 		}
@@ -380,7 +385,13 @@ func (s *Service) followOutput(ss *session, index transcode.SegmentIndex) {
 			index = current
 		}
 	}
-	ss.delivery.follow(index)
+	from := int64(0)
+	if lease != nil {
+		lease.mu.Lock()
+		from = lease.from
+		lease.mu.Unlock()
+	}
+	ss.delivery.follow(index, from)
 	if end, _, ok := ss.delivery.end(); ok && lease != nil {
 		ss.delivery.keepFrom(s.deliveryFloor(lease, end))
 	}

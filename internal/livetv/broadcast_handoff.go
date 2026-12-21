@@ -198,7 +198,7 @@ func (f *steadyFeed) follow() error {
 	if err != nil {
 		return err
 	}
-	f.media.follow(index)
+	f.media.follow(index, f.lease.from)
 	if end, _, ok := f.media.end(); ok {
 		f.media.keepFrom(f.s.deliveryFloor(f.lease, end))
 	}

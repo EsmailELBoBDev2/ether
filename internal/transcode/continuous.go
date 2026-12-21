@@ -115,6 +115,7 @@ type EncoderRequest struct {
 	// StartSeq is the initial media sequence number for a rendition joining
 	// an already-running broadcast. Zero starts at segment 0.
 	StartSeq int64
+	faster   bool // see RetuneStep
 }
 
 // ContinuousEncoder never restarts and never changes output parameters.

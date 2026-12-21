@@ -507,10 +507,9 @@ func (s *Service) startBroadcastAttempt(ctx context.Context, ss *session, failed
 		}
 		outputHeight, bitrate = steadyRendition(format, full, caps)
 	} else {
-		hardware := s.steadyHardware()
 		picture, format = s.libraryPictureFor(key)
-		outputHeight, bitrate = picture.rendition(hardware, caps)
-		baseHeight, baseBitrate = baselineRendition(hardware, caps)
+		outputHeight, bitrate = picture.rendition(caps)
+		baseHeight, baseBitrate = baselineRendition(picture.hardware, caps)
 		baseHeight = min(baseHeight, picture.height)
 	}
 	var attrs []any
@@ -743,7 +742,7 @@ func (s *Service) launchBroadcast(ctx context.Context, ss *session, l broadcastL
 		var planner broadcastPlanner
 		if c.Kind == "virtual" {
 			// The source limit follows the baseline, never an upgraded picture.
-			_, sourceKbps := baselineFull(s.steadyHardware())
+			_, sourceKbps := baselineFull(l.picture.hardware)
 			planner = &scheduleBroadcastPlanner{s: s, channel: c, user: inputUser, caps: core.ClientCaps{MaxHeight: format.Height, VideoCodecs: []string{"h264"}, AudioCodecs: []string{"aac"}}, format: format, runner: runner, sourceKbps: sourceKbps}
 		} else {
 			ss.mu.Lock()

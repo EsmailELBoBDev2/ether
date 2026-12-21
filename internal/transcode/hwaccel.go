@@ -752,7 +752,7 @@ func (d hwDetector) detectDevices(ctx context.Context, mode, vaapiDevice string,
 	case missingEncoder != "":
 		reason = fmt.Sprintf("%s is not included in this FFmpeg build, so video conversion uses the CPU.", accelDisplayName(missingEncoder))
 	case missingDevice == "/dev/dri":
-		reason = "No graphics device was found under /dev/dri, so video conversion uses the CPU."
+		reason = noGraphicsDeviceReason
 	case missingDevice != "":
 		reason = fmt.Sprintf("Graphics device %s was not found, so video conversion uses the CPU.", missingDevice)
 	case missingIntelDevice:
@@ -766,6 +766,8 @@ func (d hwDetector) detectDevices(ctx context.Context, mode, vaapiDevice string,
 	}
 	return cpu, reason
 }
+
+const noGraphicsDeviceReason = "No graphics device was found under /dev/dri, so video conversion uses the CPU."
 
 const vaapiMain10 = "hevc_vaapi/main10"
 

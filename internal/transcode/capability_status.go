@@ -81,3 +81,10 @@ func (m *Manager) RetestHardware() {
 		m.notifyChange()
 	}
 }
+
+// NoGraphicsFound reports that detection saw no graphics device at all, as
+// opposed to one that is unsupported, misconfigured or switched off.
+func (m *Manager) NoGraphicsFound() bool {
+	st := m.hardware()
+	return st != nil && st.hw.Name == AccelNone && st.reason == noGraphicsDeviceReason
+}

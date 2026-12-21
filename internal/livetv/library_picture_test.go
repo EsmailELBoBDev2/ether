@@ -41,7 +41,7 @@ func TestLibraryUpgradeKeepsLimitedViewersOnTheirBaseline(t *testing.T) {
 		{0, 5000, rendition{720, 3000}}, {720, 0, rendition{720, 3000}}, {0, 3000, rendition{720, 3000}},
 		{0, 2500, rendition{480, 2500}}, {0, 2000, rendition{480, 2000}},
 	} {
-		h, kbps := p.rendition(false, core.ClientCaps{MaxHeight: tc.maxHeight, MaxBitrateKbps: tc.maxKbps})
+		h, kbps := p.rendition(core.ClientCaps{MaxHeight: tc.maxHeight, MaxBitrateKbps: tc.maxKbps})
 		if (rendition{h, kbps}) != tc.want {
 			t.Errorf("caps %d/%d: %dp %d kbps, want %+v", tc.maxHeight, tc.maxKbps, h, kbps, tc.want)
 		}
@@ -121,7 +121,7 @@ func TestChannelPictureReportsWhatIsSent(t *testing.T) {
 	b := &broadcast{ctx: context.Background(), format: transcode.RawFormat{Width: 1920, Height: 1080},
 		picture: libraryPicture{height: 1080, kbps: 6000, limit: core.ChannelPictureUntested, reason: "full"},
 		renditions: map[string]*broadcastRendition{
-			"full": {height: 1080, encoder: publishedEncoder{kbps: 5800}}, "small": {height: 480, viewers: 1, encoder: publishedEncoder{kbps: 1400}}}}
+			"full": {height: 1080, encoder: publishedEncoder{height: 1080, kbps: 5800}}, "small": {height: 480, viewers: 1, encoder: publishedEncoder{height: 480, kbps: 1400}}}}
 	s.broadcasts.outputs = map[broadcastKey]*broadcast{{channelID: "c"}: b}
 	defer func() { s.broadcasts.outputs = nil }()
 	if got, ok := s.ChannelPicture("c"); !ok || got.Height != 480 || got.BitrateKbps != 1400 || got.Limit != core.ChannelPictureViewer {
@@ -138,17 +138,20 @@ func TestChannelPictureReportsWhatIsSent(t *testing.T) {
 
 type publishedEncoder struct {
 	transcode.ContinuousEncoder
-	kbps int
+	height, kbps int
 }
 
-func (e publishedEncoder) Segments() transcode.SegmentIndex { return publishedIndex{kbps: e.kbps} }
+func (e publishedEncoder) Segments() transcode.SegmentIndex {
+	return publishedIndex{height: e.height, kbps: e.kbps}
+}
 
 type publishedIndex struct {
 	transcode.SegmentIndex
-	kbps int
+	height, kbps int
 }
 
-func (i publishedIndex) PublishedKbps() int { return i.kbps }
+func (i publishedIndex) PublishedKbps() int              { return i.kbps }
+func (i publishedIndex) Format() (string, int, int, int) { return "", 0, i.height, 0 }
 
 func TestEveryPictureLimitHasAReason(t *testing.T) {
 	for _, limit := range []core.ChannelPictureLimit{
@@ -159,5 +162,54 @@ func TestEveryPictureLimitHasAReason(t *testing.T) {
 		if pictureReason(limit, 1080) == "" {
 			t.Errorf("limit %q has no reason", limit)
 		}
+	}
+}
+
+// A re-detected graphics card between choosing the picture and starting the
+// output must not widen the source limit.
+func TestPictureKeepsTheHostItStartedOn(t *testing.T) {
+	tc := &pictureTranscoder{hw: core.HWAccel{Name: "none"}, cores: 8, known: true}
+	s := testService(t, Options{Transcoder: tc})
+	p := s.newLibraryPicture(false)
+	tc.hw = core.HWAccel{Name: transcode.AccelNVENC, Encoders: []string{"h264_nvenc"}}
+	if _, kbps := baselineFull(p.hardware); kbps != 3000 {
+		t.Fatalf("source limit after a new detection = %d, want 3000", kbps)
+	}
+	if h, kbps := p.rendition(core.ClientCaps{}); h != 720 || kbps != 3000 {
+		t.Fatalf("rendition after a new detection = %dp %d", h, kbps)
+	}
+}
+
+func TestChannelPictureCoversEveryOutput(t *testing.T) {
+	s := testService(t, Options{})
+	output := func(published int) *broadcast {
+		return &broadcast{ctx: context.Background(), format: transcode.RawFormat{Width: 1280, Height: 720},
+			picture:    libraryPicture{height: 720, kbps: 3000, limit: core.ChannelPictureProcessor, reason: "processor"},
+			renditions: map[string]*broadcastRendition{"r": {height: 720, viewers: 1, encoder: publishedEncoder{height: published, kbps: 2900}}}}
+	}
+	defer func() { s.broadcasts.outputs = nil }()
+	s.broadcasts.outputs = map[broadcastKey]*broadcast{{channelID: "personal", viewerID: 7}: output(720), {channelID: "recovery", recoveryID: "x"}: output(720)}
+	for _, id := range []string{"personal", "recovery"} {
+		if got, ok := s.ChannelPicture(id); !ok || got.Height != 720 || got.BitrateKbps != 2900 {
+			t.Fatalf("%s: %+v %v", id, got, ok)
+		}
+	}
+	s.broadcasts.outputs = map[broadcastKey]*broadcast{{channelID: "enhanced"}: output(1440)}
+	if got, _ := s.ChannelPicture("enhanced"); got.Height != 1440 || got.Reason != "processor" {
+		t.Fatalf("enhanced output: %+v, want the published 1440p", got)
+	}
+}
+
+type noGraphicsTranscoder struct{ pictureTranscoder }
+
+func (*noGraphicsTranscoder) NoGraphicsFound() bool { return true }
+
+func TestProcessorReasonMentionsAMissingCardOnlyWhenKnown(t *testing.T) {
+	software := pictureTranscoder{hw: core.HWAccel{Name: "none"}, cores: 4, known: true}
+	if p := testService(t, Options{Transcoder: &software}).newLibraryPicture(false); p.reason != pictureOnProcessor {
+		t.Fatalf("reason = %q", p.reason)
+	}
+	if p := testService(t, Options{Transcoder: &noGraphicsTranscoder{software}}).newLibraryPicture(false); p.reason != pictureNoGraphics {
+		t.Fatalf("reason without a card = %q", p.reason)
 	}
 }

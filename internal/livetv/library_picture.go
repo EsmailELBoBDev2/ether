@@ -63,6 +63,7 @@ func baselineRendition(hardware bool, caps core.ClientCaps) (height, kbps int) {
 // libraryPicture is a library channel's working height, its full-quality
 // bitrate, and what keeps it there.
 type libraryPicture struct {
+	hardware     bool // the baseline's host class, sampled once when the channel starts
 	height, kbps int
 	upgraded     bool // better than the baseline
 	limit        core.ChannelPictureLimit
@@ -71,9 +72,9 @@ type libraryPicture struct {
 
 // rendition is one viewer's rendition of a channel showing p: the upgrade when
 // their limits allow all of it, their baseline rendition otherwise.
-func (p libraryPicture) rendition(hardware bool, caps core.ClientCaps) (height, kbps int) {
-	height, kbps = baselineRendition(hardware, caps)
-	fullHeight, fullKbps := baselineFull(hardware)
+func (p libraryPicture) rendition(caps core.ClientCaps) (height, kbps int) {
+	height, kbps = baselineRendition(p.hardware, caps)
+	fullHeight, fullKbps := baselineFull(p.hardware)
 	if p.upgraded && height == fullHeight && kbps == fullKbps &&
 		(caps.MaxHeight <= 0 || caps.MaxHeight >= p.height) &&
 		(caps.MaxBitrateKbps <= 0 || caps.MaxBitrateKbps >= p.kbps) {
@@ -102,10 +103,11 @@ func librarySoftwareCost(heights ...int) float64 {
 // Why a channel's picture is what it is, as the owner reads it beside the
 // height and bitrate. Nothing here claims a speed that was not measured.
 const (
-	pictureNoGraphics     = "This computer is using its processor for channel encoding."
-	pictureNoVideoEncoder = "This computer's graphics card can't encode this video, so its processor does."
-	pictureStartedBusy    = "This computer was busy when the channel started."
-	pictureOtherChannels  = "Other channels are already using this computer's processor."
+	pictureOnProcessor    = "Playing on the processor."
+	pictureNoGraphics     = "Playing on the processor. No graphics card was found."
+	pictureNoVideoEncoder = "The graphics card can't make this kind of video, so the processor does it."
+	pictureStartedBusy    = "The server was busy when this channel started."
+	pictureOtherChannels  = "Other channels are using the processor right now."
 )
 
 // pictureReason is the sentence for a limit. height is the best ready copy's
@@ -113,23 +115,23 @@ const (
 func pictureReason(limit core.ChannelPictureLimit, height int) string {
 	switch limit {
 	case core.ChannelPictureUnlimited:
-		return "This computer passed the 4K channel test."
+		return "This server can handle 4K channels."
 	case core.ChannelPictureProcessor:
-		return "This computer's processor didn't pass the 4K channel test."
+		return "This server's processor isn't fast enough for 4K channels."
 	case core.ChannelPictureGraphics:
-		return "This computer's graphics card didn't pass the 4K channel test."
+		return "This server's graphics card isn't fast enough for 4K channels."
 	case core.ChannelPictureUntested:
-		return "4K requires a channel playback test on this computer."
+		return "Ether hasn't checked yet whether this server can handle 4K."
 	case core.ChannelPictureMemory:
-		return "There isn't enough free memory for 4K."
+		return "The server doesn't have enough free memory for 4K."
 	case core.ChannelPictureSource:
-		return fmt.Sprintf("The best ready copy of this programme is %dp.", height)
+		return fmt.Sprintf("The best copy available is %dp.", height)
 	case core.ChannelPictureViewer:
-		return "Every device watching asked for a smaller picture."
+		return "Everyone watching is on a smaller picture."
 	case core.ChannelPictureBusy:
-		return fmt.Sprintf("This computer is busy. The picture goes back to %dp when it can keep up.", height)
+		return fmt.Sprintf("The server is busy. The picture goes back to %dp when it can keep up.", height)
 	case core.ChannelPictureNextStart:
-		return "A device that can show 4K joined later. The channel can use 4K the next time it starts."
+		return "4K starts the next time this channel does."
 	}
 	return ""
 }
@@ -163,9 +165,12 @@ func (r *broadcastRegistry) libraryLoad() float64 {
 
 // newLibraryPicture chooses the picture of a channel that is about to start.
 func (s *Service) newLibraryPicture(upgrades bool) libraryPicture {
-	if s.steadyHardware() {
-		p := libraryPicture{height: 1080, kbps: baselineHardwareKbps, limit: core.ChannelPictureUntested, reason: pictureReason(core.ChannelPictureUntested, 0)}
-		hw := s.transcoder().HWAccel()
+	hw := core.HWAccel{}
+	if tc := s.transcoder(); tc != nil {
+		hw = tc.HWAccel()
+	}
+	if hw.Name != "" && hw.Name != "none" {
+		p := libraryPicture{hardware: true, height: 1080, kbps: baselineHardwareKbps, limit: core.ChannelPictureUntested, reason: pictureReason(core.ChannelPictureUntested, 0)}
 		if !slices.Contains(hw.Encoders, "h264_"+hw.Name) {
 			p.limit, p.reason = core.ChannelPictureProcessor, pictureNoVideoEncoder
 			return p
@@ -175,7 +180,10 @@ func (s *Service) newLibraryPicture(upgrades bool) libraryPicture {
 		}
 		return p
 	}
-	p := libraryPicture{height: 720, kbps: baselineSoftwareKbps, limit: core.ChannelPictureProcessor, reason: pictureNoGraphics}
+	p := libraryPicture{height: 720, kbps: baselineSoftwareKbps, limit: core.ChannelPictureProcessor, reason: pictureOnProcessor}
+	if source, ok := s.transcoder().(interface{ NoGraphicsFound() bool }); ok && source.NoGraphicsFound() {
+		p.reason = pictureNoGraphics
+	}
 	capacity, ok := s.transcoder().(interface {
 		ContinuousBudget() (cores float64, hardware bool)
 		ContinuousBudgetKnown() bool
@@ -214,29 +222,75 @@ func (s *Service) libraryPictureFor(key broadcastKey) (libraryPicture, transcode
 }
 
 // ChannelPicture reports the best picture a running library channel sends and
-// what limits it. ok is false when the channel is not running.
+// what limits it, across its shared, personal and recovery outputs. ok is false
+// when none is running.
 func (s *Service) ChannelPicture(channelID string) (core.ChannelPicture, bool) {
-	b := s.broadcasts.running(broadcastKey{channelID: channelID})
-	if b == nil || b.providerBacked || b.picture.height <= 0 {
-		return core.ChannelPicture{}, false
+	var best core.ChannelPicture
+	found := false
+	for _, b := range s.broadcasts.channelOutputs(channelID) {
+		if b.providerBacked || b.picture.height <= 0 {
+			continue
+		}
+		if p := b.sentPicture(); !found || p.Height > best.Height || p.Height == best.Height && p.BitrateKbps > best.BitrateKbps {
+			best, found = p, true
+		}
 	}
-	var top *broadcastRendition
+	return best, found
+}
+
+// channelOutputs lists a channel's running outputs under every key.
+func (r *broadcastRegistry) channelOutputs(channelID string) []*broadcast {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []*broadcast
+	for key, b := range r.outputs {
+		if key.channelID != channelID || b == nil {
+			continue
+		}
+		b.mu.Lock()
+		if !b.closed && (b.ctx == nil || b.ctx.Err() == nil) {
+			out = append(out, b)
+		}
+		b.mu.Unlock()
+	}
+	return out
+}
+
+// sentPicture is the best rendition someone is watching. Its height comes from
+// the published media, which an enhanced rendition can change.
+func (b *broadcast) sentPicture() core.ChannelPicture {
 	b.mu.Lock()
+	var watched []*broadcastRendition
 	for _, r := range b.renditions {
-		if r.viewers > 0 && (top == nil || r.height > top.height || r.height == top.height && r.kbps > top.kbps) {
-			top = r
+		if r.viewers > 0 {
+			watched = append(watched, r)
 		}
 	}
 	b.mu.Unlock()
-	if top == nil {
-		return core.ChannelPicture{Height: b.picture.height, Limit: b.picture.limit, Reason: b.picture.reason}, true
+	sent := core.ChannelPicture{Height: b.picture.height, Limit: b.picture.limit, Reason: b.picture.reason}
+	if len(watched) == 0 {
+		return sent
 	}
-	height, kbps := min(top.height, b.format.Height), 0
-	if published, ok := top.encoder.Segments().(interface{ PublishedKbps() int }); ok {
-		kbps = published.PublishedKbps()
+	sent.Height = 0
+	for _, r := range watched {
+		index := r.encoder.Segments()
+		if index == nil {
+			continue
+		}
+		_, _, height, _ := index.Format()
+		if height <= 0 {
+			height = min(r.height, b.format.Height)
+		}
+		kbps := 0
+		if published, ok := index.(interface{ PublishedKbps() int }); ok {
+			kbps = published.PublishedKbps()
+		}
+		if height > sent.Height || height == sent.Height && kbps > sent.BitrateKbps {
+			sent.Height, sent.BitrateKbps = height, kbps
+		}
 	}
-	if height == b.picture.height {
-		return core.ChannelPicture{Height: height, BitrateKbps: kbps, Limit: b.picture.limit, Reason: b.picture.reason}, true
+	if sent.Height > 0 && sent.Height < b.picture.height {
+		sent.Limit, sent.Reason = core.ChannelPictureViewer, pictureReason(core.ChannelPictureViewer, 0)
 	}
-	return core.ChannelPicture{Height: height, BitrateKbps: kbps, Limit: core.ChannelPictureViewer, Reason: pictureReason(core.ChannelPictureViewer, 0)}, true
+	return sent
 }

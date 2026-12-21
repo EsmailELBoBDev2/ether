@@ -25,6 +25,9 @@ const (
 	pluginShelfLastGoodTTL           = time.Minute
 	pluginShelfLastGoodMaxEntries    = 16
 	pluginShelfLastGoodMaxEntryBytes = 512 << 10
+	// Give the saved catalogue prefix a bounded read on cold Home.
+	// The whole screen shares this budget across all plugin libraries.
+	pluginShelfRetainedReadBudget = 100 * time.Millisecond
 )
 
 type pluginShelfSnapshot struct {
@@ -138,6 +141,12 @@ func (s *Server) readPluginShelfRows(ctx context.Context, pr *Request, sec Secti
 			return finishedPluginShelfRows(ctx, landed)
 		}
 	}
+	var retained *pluginShelfRead
+	if known && clientHomeBuild(ctx) && !ownerOpen && len(candidates) == 0 && !valid() {
+		if saved, ok := reader.(frontend.PluginLibraryRetainedRowsReader); ok {
+			retained = s.readRetainedPluginHomeRows(ctx, pr.User, dev, sec, saved)
+		}
+	}
 	read, err := s.startPluginShelfRead(ctx, readKey, func(work context.Context, read *pluginShelfRead) {
 		work, expiry, _ := responseexpiry.Fork(work)
 		var pending atomic.Bool
@@ -148,7 +157,7 @@ func (s *Server) readPluginShelfRows(ctx context.Context, pr *Request, sec Secti
 		}
 		read.result, read.err = result, err
 		read.until, read.checks = expiry.Until(), expiry.Checks()
-		read.partial = pending.Load() || expiry.Partial()
+		read.partial = result.Pending || pending.Load() || expiry.Partial()
 		if known && err == nil && !read.partial && !result.ScanTruncated {
 			read.retained = retainPluginShelfRows(result.Rows)
 		}
@@ -175,6 +184,18 @@ func (s *Server) readPluginShelfRows(ctx context.Context, pr *Request, sec Secti
 		return frontend.PluginShelfRows{}, false, err
 	}
 	defer s.releasePluginShelfRead(readKey, read)
+	if retained != nil {
+		select {
+		case <-read.done:
+			if read.err != nil && pluginShelfErrorStatus(read.err) != http.StatusServiceUnavailable ||
+				read.err == nil && !read.partial && !read.result.ScanTruncated {
+				return finishedPluginShelfRows(ctx, read)
+			}
+		default:
+			s.finishPluginShelfReadDetached(readKey, read, true)
+		}
+		return finishedPluginShelfRows(ctx, retained)
+	}
 	deferForHome := func() (frontend.PluginShelfRows, bool, error) {
 		s.finishPluginShelfReadDetached(readKey, read, true)
 		frontend.ReportHomeWorkPending(ctx)
@@ -234,6 +255,28 @@ func (s *Server) readPluginShelfRows(ctx context.Context, pr *Request, sec Secti
 		}
 		return finishedPluginShelfRows(ctx, read)
 	}
+}
+
+func (s *Server) readRetainedPluginHomeRows(ctx context.Context, user *frontend.User, dev frontend.Device, sec Section, reader frontend.PluginLibraryRetainedRowsReader) *pluginShelfRead {
+	deadline, err := reqmemo.Do(ctx, "plex:retained-plugin-home-deadline", func() (time.Time, error) {
+		return time.Now().Add(pluginShelfRetainedReadBudget), nil
+	})
+	if err != nil || !time.Now().Before(deadline) {
+		return nil
+	}
+	bounded, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	readCtx, expiry, _ := responseexpiry.Fork(s.exp().NoProviderWait(bounded))
+	result, err := reader.PluginLibraryRetainedRows(readCtx, user, dev, sec.IDString(), "")
+	if err != nil || bounded.Err() != nil || !result.Retained || len(result.Rows) == 0 {
+		return nil
+	}
+	expiry.MarkPartial()
+	until, checks := expiry.Until(), expiry.Checks()
+	if !responseexpiry.Valid(until, s.now()) || !checks.Valid(readCtx) || bounded.Err() != nil {
+		return nil
+	}
+	return &pluginShelfRead{result: result, until: until, checks: checks, partial: true}
 }
 
 // finishedPluginShelfRows answers from a read that has finished.

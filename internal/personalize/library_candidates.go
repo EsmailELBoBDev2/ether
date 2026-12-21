@@ -425,6 +425,7 @@ func (e *Engine) readLibraryTopRatedType(ctx context.Context, user *core.User, i
 	if len(titles) > 0 {
 		popular, err := e.opts.BrowsePageLibrary(ctx, id, core.BrowseQuery{
 			Filter: core.Filter{Type: section}, Sort: core.SortPopularity, Desc: true, Limit: 200, NoTotal: true,
+			VoteCountSample: true,
 		})
 		if err != nil {
 			return nil

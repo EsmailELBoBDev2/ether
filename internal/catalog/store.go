@@ -599,6 +599,14 @@ const listCast = 3
 const episodeAirStampSQL = "COALESCE(p.air_ts,CASE WHEN e.earliest_ts=t.released_ts THEN 0 ELSE t.released_ts END)"
 
 func (c *Catalog) readTitleFactRows(ctx context.Context, items []core.Title, idx map[core.RatingKey][]int, args []any, set factSet, visit func(titleFactRow) error) error {
+	var now time.Time
+	if set&factAirAdded != 0 {
+		now, _ = c.snapshotTimeAndGeneration(ctx)
+	}
+	return c.readTitleFactRowsAt(ctx, now, items, idx, args, set, visit)
+}
+
+func (c *Catalog) readTitleFactRowsAt(ctx context.Context, now time.Time, items []core.Title, idx map[core.RatingKey][]int, args []any, set factSet, visit func(titleFactRow) error) error {
 	keys := args
 	pg := store.DialectOf(c.db) == store.Postgres
 	var ph string
@@ -648,7 +656,6 @@ func (c *Catalog) readTitleFactRows(ctx context.Context, items []core.Title, idx
 	if !pg && episodeAir && added {
 		// A full hydration needs both projections, on disjoint title
 		// types. Reuse the title lookup and evaluate only its projection.
-		now, _ := c.snapshotTimeAndGeneration(ctx)
 		keyedParts[len(parts)] = airAddedArgs(now)
 		addedStamp := "COALESCE(CAST((" + c.airAddedProjection() + ") AS TEXT),'')"
 		tag := "CASE WHEN t.type='episode' THEN 'episode_air' ELSE 'air_added' END"
@@ -678,7 +685,6 @@ func (c *Catalog) readTitleFactRows(ctx context.Context, items []core.Title, idx
 		}
 	}
 	if added {
-		now, _ := c.snapshotTimeAndGeneration(ctx)
 		stamp := "COALESCE(CAST((" + c.airAddedProjection() + ") AS TEXT),'')"
 		from := sqliteTitles + ` WHERE t.type IN ('show','season')`
 		bind := airAddedArgs(now)
@@ -966,7 +972,7 @@ func (c *Catalog) hydrateFactBatch(ctx context.Context, items []core.Title, idx 
 		return err
 	}
 	if len(args) > 0 {
-		if err := c.readTitleFactRows(ctx, items, idx, args, set, visit); err != nil {
+		if err := c.readPageLibraryFacts(ctx, items, idx, args, set, visit); err != nil {
 			return err
 		}
 	}
@@ -2520,6 +2526,7 @@ func (c *Catalog) queryHistoryTitles(ctx context.Context, sqlGated bool, q strin
 }
 
 type listDisplayFactsKey struct{}
+type voteCountSampleKey struct{}
 
 // queryTitlesRows hydrates titles before the caller projects episode orders.
 // With rowsOnly, movies and shows stay as rows for candidate search to
@@ -2561,6 +2568,9 @@ func (c *Catalog) queryTitlesRowsWithHistory(ctx context.Context, sqlGated, rows
 		return nil, err
 	}
 	_ = rows.Close()
+	if sqlGated && ctx.Value(voteCountSampleKey{}) == true {
+		return out, nil
+	}
 	if sqlGated && !rowsOnly && viewedAt == nil && deferLibraryRowFacts(ctx, out) {
 		return out, nil
 	}

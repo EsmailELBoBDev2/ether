@@ -73,7 +73,7 @@ func TestRouteSweepMaterialScaleBudgets(t *testing.T) {
 		{"warm DB time at limit", "warm", "", func(l *SweepSample) { l.Trace.DBTime = 200 * time.Millisecond }},
 		{"warm DB time over", "warm", sweepDBVerdict, func(l *SweepSample) { l.Trace.DBTime = 200*time.Millisecond + 1 }},
 		{"warm response at limit", "warm", "", func(l *SweepSample) { l.ResponseTime = 2 * time.Second }},
-		{"warm response over", "warm", sweepTimeVerdict, func(l *SweepSample) { l.ResponseTime = 2*time.Second + 1 }},
+		{"warm response over", "warm", "large " + sweepTimeVerdict, func(l *SweepSample) { l.ResponseTime = 2*time.Second + 1 }},
 		{"cold timing is evidence", "cold", "", func(l *SweepSample) {
 			l.Trace.DBTime, l.ResponseTime = 3*time.Second, 4*time.Second
 		}},
@@ -203,5 +203,33 @@ func TestRouteSweepHardFailuresSurviveScaleComparison(t *testing.T) {
 	skipped := SweepResults{key: {Skip: "fixture skip"}}
 	if failures := CompareRouteSweep(io.Discard, skipped, skipped); len(failures) != 0 {
 		t.Errorf("same explicit skip at both sizes failed: %+v", failures)
+	}
+}
+
+func TestRouteSweepChecksStatusAndSlowSmallResponse(t *testing.T) {
+	key := SweepKey{Phase: "warm"}
+	ok := SweepSample{Status: 200, ExpectedStatus: new(int)}
+	expectedConflict := http.StatusConflict
+	conflict := SweepSample{Status: expectedConflict, ExpectedStatus: &expectedConflict}
+	for _, tc := range []struct {
+		name         string
+		small, large SweepSample
+		want         []string
+	}{
+		{"response mismatch", ok, SweepSample{Status: 204, ExpectedStatus: new(int)}, []string{"HTTP status differs across scales (200 → 204)"}},
+		{"unexpected 4xx on both sides", SweepSample{Status: 403, ExpectedStatus: new(int)}, SweepSample{Status: 403, ExpectedStatus: new(int)}, []string{"small: request failed (HTTP 403)", "large: request failed (HTTP 403)"}},
+		{"expected 4xx on both sides", conflict, conflict, nil},
+		{"slow small with successful large", SweepSample{Status: 200, ResponseTime: 2*time.Second + 1}, ok, []string{"small " + sweepTimeVerdict}},
+		{"slow small with failed large", SweepSample{Status: 200, ResponseTime: 2*time.Second + 1}, SweepSample{Status: 503}, []string{"small " + sweepTimeVerdict, "large: request failed (HTTP 503)"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			failures := CompareRouteSweep(io.Discard, SweepResults{key: tc.small}, SweepResults{key: tc.large})
+			if len(tc.want) == 0 && len(failures) == 0 {
+				return
+			}
+			if len(failures) != 1 || !slices.Equal(failures[0].Verdicts, tc.want) {
+				t.Fatalf("wanted verdicts %v, got %+v", tc.want, failures)
+			}
+		})
 	}
 }

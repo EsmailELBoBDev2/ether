@@ -25,6 +25,9 @@ type SweepSample struct {
 	Skip   string
 	Shape  string
 	Status int
+	// A present zero means the step expected a 2xx response. Older parts
+	// omitted this field and recorded rejected statuses in Issue.
+	ExpectedStatus *int `json:",omitempty"`
 	// ResponseTime covers the request through the end of its body.
 	// Older shard parts and intentionally open streams omit it.
 	ResponseTime time.Duration `json:",omitempty"`
@@ -441,6 +444,7 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal, restricted View
 						sample.Issue = "cold request did not settle"
 					} else if request.skip == "" && pathOK {
 						step := sweepFixtureContract(request)
+						sample.ExpectedStatus = &step.ExpectedStatus
 						step.Name = request.key.Method + " " + request.key.Pattern
 						if phase == "cold" && worker.BeforeCold != nil {
 							worker.BeforeCold()
@@ -930,6 +934,9 @@ func CompareRouteSweep(w io.Writer, small, large SweepResults) []SweepFailure {
 		if s.Skip == "" && l.Skip == "" && s.Shape != l.Shape {
 			issues = append(issues, "different fixture request shapes across scales")
 		}
+		if sweepComparable(s, l) && s.Status != l.Status {
+			issues = append(issues, fmt.Sprintf("HTTP status differs across scales (%d → %d)", s.Status, l.Status))
+		}
 		if s.Issue != "" {
 			issues = append(issues, "small: "+s.Issue)
 		}
@@ -949,6 +956,9 @@ func CompareRouteSweep(w io.Writer, small, large SweepResults) []SweepFailure {
 				if scale.sample.Issue == "" && !sweepHasResponse(scale.sample) {
 					issues = append(issues, fmt.Sprintf("%s: request failed (HTTP %d)", scale.name, scale.sample.Status))
 				}
+				if key.Phase == "warm" && scale.sample.ResponseTime > 2*time.Second {
+					issues = append(issues, scale.name+" "+sweepTimeVerdict)
+				}
 				if budget := sweepClientBudget(key, scale.sample); budget != "" {
 					issues = append(issues, scale.name+": "+budget)
 				}
@@ -957,7 +967,7 @@ func CompareRouteSweep(w io.Writer, small, large SweepResults) []SweepFailure {
 				}
 			}
 		}
-		if sweepComparable(s, l) {
+		if sweepComparable(s, l) && s.Status == l.Status {
 			issues = appendSweepScaleIssues(issues, key.Phase, s, l)
 		}
 		verdict := "ok"

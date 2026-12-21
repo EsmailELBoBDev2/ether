@@ -3,6 +3,7 @@ package app
 import (
 	"os"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -106,7 +107,7 @@ func TestHomePlaylistCardsPostgresBoundsMembershipRead(t *testing.T) {
 	exec(`INSERT INTO state_playlist_items(playlist_id,position,rating_key) VALUES (1,0,?),(1,1,?)`, movie, movie)
 	store.CaptureStatementArgs(true)
 	t.Cleanup(func() { store.CaptureStatementArgs(false) })
-	measure := func() (scanRows, readSteps int64) {
+	measure := func(requireMembershipSeek bool) (scanRows, readSteps int64) {
 		t.Helper()
 		exec(`ANALYZE state_playlist_items`)
 		measured, stats := store.WithQueryStats(ctx)
@@ -118,20 +119,46 @@ func TestHomePlaylistCardsPostgresBoundsMembershipRead(t *testing.T) {
 		if len(statements) != 1 || statements[0].Count != 1 {
 			t.Fatalf("expected a single summary statement, got %+v", statements)
 		}
+		if requireMembershipSeek {
+			plan, err := sweepPostgresPlan(ctx, db, statements[0].SQL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if count := homePlaylistMemberSeeks(t, plan); count != 1 {
+				t.Fatalf("summary used %d member seeks, want 1", count)
+			}
+		}
 		work, err := newRouteSweepPlans(db).measure(ctx, statements)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return work.ScanRows, work.ReadSteps
 	}
-	smallScan, smallSteps := measure()
+	smallScan, smallSteps := measure(false)
 	// Grow only membership outside the requested page, including another
 	// playlist belonging to the same viewer.
 	exec(`INSERT INTO state_playlist_items(playlist_id,position,rating_key)
 		SELECT p.id,seq.pos,? FROM state_playlists p CROSS JOIN generate_series(1,16384) AS seq(pos)
 		WHERE p.id IN (2,3)`, movie)
-	largeScan, largeSteps := measure()
-	if largeScan > smallScan+32 || largeSteps > smallSteps+32 {
-		t.Fatalf("off-page members increased scan rows %d -> %d or read steps %d -> %d", smallScan, largeScan, smallSteps, largeSteps)
+	largeScan, largeSteps := measure(true)
+	t.Logf("all-plan estimated scan rows %d -> %d, actual read steps %d -> %d", smallScan, largeScan, smallSteps, largeSteps)
+	if largeSteps > smallSteps+32 {
+		t.Fatalf("off-page members increased actual read steps %d -> %d", smallSteps, largeSteps)
 	}
+}
+
+func homePlaylistMemberSeeks(t *testing.T, node sweepPostgresNode) int {
+	t.Helper()
+	seeks := 0
+	if node.Relation == "state_playlist_items" {
+		if (node.Type != "Index Scan" && node.Type != "Index Only Scan") ||
+			!strings.Contains(node.IndexCond, "playlist_id = p.id") {
+			t.Fatalf("expected keyed playlist member lookup, got %s on %s with condition %q", node.Type, node.Index, node.IndexCond)
+		}
+		seeks++
+	}
+	for _, child := range node.Children {
+		seeks += homePlaylistMemberSeeks(t, child)
+	}
+	return seeks
 }

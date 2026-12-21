@@ -14,10 +14,14 @@ const (
 	sweepSortVerdict  = "estimated temporary sort input grows beyond the scale budget"
 	sweepStepsVerdict = "measured read steps grow beyond the scale budget"
 	sweepDBVerdict    = "warm database time grows beyond the scale budget"
-	sweepTimeVerdict  = "large warm response takes more than 2 seconds"
+	sweepTimeVerdict  = "warm response takes more than 2 seconds"
 )
 
 func sweepHasResponse(sample SweepSample) bool {
+	if sample.ExpectedStatus != nil {
+		res := Result{Status: sample.Status, ExpectedStatus: *sample.ExpectedStatus}
+		return sample.Status < http.StatusInternalServerError && res.outcome().success()
+	}
 	return sample.Status > 0 && sample.Status < http.StatusInternalServerError
 }
 
@@ -93,7 +97,6 @@ func appendSweepScaleIssues(issues []string, phase string, small, large SweepSam
 		{sort, sweepSortVerdict},
 		{steps, sweepStepsVerdict},
 		{phase == "warm" && float64(large.Trace.DBTime) > 5*float64(small.Trace.DBTime)+float64(100*time.Millisecond), sweepDBVerdict},
-		{phase == "warm" && large.ResponseTime > 2*time.Second, sweepTimeVerdict},
 	} {
 		if check.fails {
 			issues = append(issues, check.verdict)

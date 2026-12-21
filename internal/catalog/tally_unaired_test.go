@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -150,6 +151,10 @@ func TestTallyUnairedBrowseCorrections(t *testing.T) {
 	if !ok || !shape.unaired {
 		t.Fatal("expected the ready unaired tally")
 	}
+	// PostgreSQL can fetch several genres for this title in one heap visit
+	// using the primary-key bitmap. Require the same outer key in both
+	// the heap recheck and its bitmap child.
+	genreBitmap := regexp.MustCompile(`Bitmap Heap Scan on catalog_genres pair [^\n]+\n\s+Recheck Cond: \(key = title\.key\)\n(?:\s+Filter: [^\n]+\n)?\s+->\s+Bitmap Index Scan on catalog_genres_pkey [^\n]+\n\s+Index Cond: \(key = title\.key\)`)
 	check := func(wantTotal, wantDrama int, checkPlan bool) {
 		t.Helper()
 		filter.GateNow = now.Unix()
@@ -194,7 +199,8 @@ func TestTallyUnairedBrowseCorrections(t *testing.T) {
 			if !postgresIndexSeek(plan, "catalog_titles title", keySeek) {
 				t.Fatalf("tally correction did not seek the exception title by key:\n%s", plan)
 			}
-			if strings.Contains(stmt.SQL, "SELECT genre AS value") && !postgresIndexSeek(plan, "catalog_genres pair", keySeek) {
+			if strings.Contains(stmt.SQL, "SELECT genre AS value") &&
+				!postgresIndexSeek(plan, "catalog_genres pair", keySeek) && !genreBitmap.MatchString(plan) {
 				t.Fatalf("genre correction did not seek the exception title's genres by key:\n%s", plan)
 			}
 			plans++

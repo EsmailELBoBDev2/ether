@@ -173,6 +173,9 @@ func (m *Manager) applyPlaybackProgressWithAction(sessions []*session, watching 
 		m.observeProgressDomainEvents(s, prevState, prevPausedAt, prevPos, prevProgressAt, state, newPos, now)
 		m.noteTimelineStall(s, now)
 		m.observeTimelineStall(s, now, nil, playbackSpeedEvidence{})
+		if stateChanged && s.caps.Protocol == "vela" && state == "playing" {
+			m.reg.poke()
+		}
 		if stateChanged || adapter != nil {
 			m.emitEvent("progress", s, nil)
 		}

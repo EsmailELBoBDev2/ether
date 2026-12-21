@@ -1116,7 +1116,7 @@ func (s surfaceLiveTV) LiveViewers(ctx context.Context) []*frontend.PlaySession 
 		return nil
 	}
 	var out []*frontend.PlaySession
-	for _, ps := range (ownerPlayback{Playback: s.app.playback, app: s.app}).Sessions(ctx) {
+	for _, ps := range s.app.frontendActivitySessions(ctx) {
 		if ps != nil && ps.LiveChannel != nil && ps.Archive == nil && !liveProgrammeSource(ps) {
 			out = append(out, ps)
 		}

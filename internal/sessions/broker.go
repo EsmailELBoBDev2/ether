@@ -1973,7 +1973,7 @@ func (b *Broker) Open(ctx context.Context, req frontend.OpenRequest) (openedSess
 	if b.cluster != nil {
 		b.cluster.ownershipChanged(ctx)
 	}
-	b.publish(ctx, sessionEvent("SessionStarted", session, nil))
+	b.publish(ctx, activePlaybackEvent("SessionStarted", s, nil))
 	if b.deps.Logger != nil {
 		b.deps.Logger.InfoContext(ctx, "session open timing",
 			"protocol", string(req.Protocol),
@@ -2406,6 +2406,7 @@ func (b *Broker) Report(ctx context.Context, a frontend.SessionAccess, id string
 				TouchLiveSession(context.Context, *core.Viewer, string) error
 			}); ok {
 				liveCtx := core.WithLiveApp(ctx, string(s.public.Protocol))
+				liveCtx = core.WithVelaLivePlayback(liveCtx, core.VelaLivePlayback{State: t.State, Position: t.Position, Sequence: t.Sequence})
 				if t.AudioShaping != nil {
 					liveCtx = core.WithLiveAudioShaping(liveCtx, &core.LiveAudioShapingReport{State: *t.AudioShaping, Sequence: t.Sequence})
 				}
@@ -2415,7 +2416,7 @@ func (b *Broker) Report(ctx context.Context, a frontend.SessionAccess, id string
 				}
 			}
 		}
-		b.publish(ctx, sessionEvent("SessionUpdated", s.public, &t))
+		b.publish(ctx, activePlaybackEvent("SessionUpdated", s, &t))
 		if t.State == "stopped" {
 			return b.stopLocked(ctx, s)
 		}
@@ -2538,6 +2539,7 @@ func (b *Broker) Report(ctx context.Context, a frontend.SessionAccess, id string
 	}
 	if s.public.Protocol != "vela" {
 		b.applyTimelineEffects(ctx, s, v, t)
+		b.publish(ctx, activePlaybackEvent("SessionUpdated", s, &t))
 	} else {
 		b.enqueueTimelineEffect(s, v, t, notify)
 		reserved = false
@@ -2984,7 +2986,7 @@ func (b *Broker) stopSessionLocked(ctx context.Context, s *brokerSession, retire
 		}
 		b.settleRetirement(context.WithoutCancel(ctx), s, err == nil)
 		b.cleanupSampleReceipt(ctx, s)
-		b.publish(ctx, sessionEvent("SessionStopped", s.public, nil))
+		b.publish(ctx, activePlaybackEvent("SessionStopped", s, nil))
 		return err
 	}
 	// A superseded playback may share the replacement's source.
@@ -2997,7 +2999,7 @@ func (b *Broker) stopSessionLocked(ctx context.Context, s *brokerSession, retire
 	// Receipt retirement must follow encoder release. The queue may have
 	// closed during shutdown, when cleanup can fall back to the writer.
 	b.cleanupSampleReceipt(ctx, s)
-	b.publish(ctx, sessionEvent("SessionStopped", s.public, nil))
+	b.publish(ctx, activePlaybackEvent("SessionStopped", s, nil))
 	return nil
 }
 

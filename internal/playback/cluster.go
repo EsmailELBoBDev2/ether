@@ -65,6 +65,7 @@ CREATE INDEX playback_live_sessions_updated ON playback_live_sessions(updated_at
 // Registry row kinds.
 const (
 	unitSession     = "session"
+	unitVelaPaused  = "vela-paused" // visible on peers, with no stream reservation
 	unitPending     = "pending"
 	unitUsenetClaim = "usenet-claim"
 	unitGroup       = "group"
@@ -275,6 +276,11 @@ func clusterClientID(id identity) string {
 
 func groupID(group string) string { return "group/" + group }
 
+type sharedPlaybackSnapshot struct {
+	*core.PlaySession
+	VelaLive *core.VelaLivePlayback `json:"velaLive,omitempty"`
+}
+
 // sharedSnapshot is the JSON stored for other nodes' status pages: no open
 // source and no NZB or alternates.
 func sharedSnapshot(ps *core.PlaySession) string {
@@ -288,7 +294,7 @@ func sharedSnapshot(ps *core.PlaySession) string {
 		res := core.Resolution{Title: cp.Resolution.Title, Release: cp.Resolution.Release, ResolvedAt: cp.Resolution.ResolvedAt, AutoSelectionReason: cp.Resolution.AutoSelectionReason}
 		cp.Resolution = &res
 	}
-	b, err := json.Marshal(&cp)
+	b, err := json.Marshal(sharedPlaybackSnapshot{PlaySession: &cp, VelaLive: cp.VelaLive})
 	if err != nil {
 		return ""
 	}
@@ -326,15 +332,22 @@ func (r *registry) desired() []unitRow {
 	now := m.now()
 	for _, s := range sessions {
 		l := m.sessionLiveness(s, now)
-		if s.rawTicket || s.ident.decisionHead || !l.CountsForLimit() {
+		if s.rawTicket || s.ident.decisionHead {
 			continue
+		}
+		kind := unitSession
+		if !l.CountsForLimit() {
+			if s.ident.surface != "vela" || l.Expired || l.State != core.SessionLivenessPaused {
+				continue
+			}
+			kind = unitVelaPaused
 		}
 		ps := s.snapshot(now)
 		ps.Liveness = l.State
 		usenet := s.current().usesUsenet()
 		ps.UsenetSlot = &usenet
 		rows = append(rows, unitRow{id: ps.ID, user: ps.UserID, client: clusterClientID(s.ident), grp: ps.PlaybackGroup,
-			kind: unitSession, data: sharedSnapshot(ps), started: ps.StartedAt.UnixMilli()})
+			kind: kind, data: sharedSnapshot(ps), started: ps.StartedAt.UnixMilli()})
 	}
 	for _, e := range exts {
 		var ps *core.PlaySession
@@ -479,7 +492,7 @@ func remoteCounts(rows []unitRow, id identity) (user, total int) {
 	broadcastUnits := map[string]bool{}
 	viewers := map[string]bool{}
 	for _, u := range rows {
-		if u.kind == unitUsenetClaim {
+		if u.kind == unitUsenetClaim || u.kind == unitVelaPaused {
 			continue
 		}
 		// A raw read keeps the other node’s sessions serving.
@@ -638,7 +651,7 @@ func (r *registry) remoteSessions(ctx context.Context) []*core.PlaySession {
 	}
 	registered := make(map[string]bool)
 	for _, u := range rows {
-		if u.kind == unitSession {
+		if u.kind == unitSession || u.kind == unitVelaPaused {
 			registered[u.id] = true
 		}
 	}
@@ -648,9 +661,11 @@ func (r *registry) remoteSessions(ctx context.Context) []*core.PlaySession {
 			continue
 		}
 		var ps core.PlaySession
-		if json.Unmarshal([]byte(u.data), &ps) != nil {
+		snapshot := sharedPlaybackSnapshot{PlaySession: &ps}
+		if json.Unmarshal([]byte(u.data), &snapshot) != nil {
 			continue
 		}
+		ps.VelaLive = snapshot.VelaLive
 		ps.Node = u.node
 		out = append(out, &ps)
 	}
@@ -677,7 +692,12 @@ func (m *Manager) RemoteSessions(ctx context.Context) []*core.PlaySession {
 // of any kind (a session, a Prepare still resolving or a live TV channel).
 func (r *registry) admitted(ctx context.Context) (bool, error) {
 	rows, err := r.remoteRows(ctx, r.db, r.liveNodes(ctx), false)
-	return len(rows) > 0, err
+	for _, u := range rows {
+		if u.kind != unitVelaPaused {
+			return true, err
+		}
+	}
+	return false, err
 }
 
 // Admitted reports whether playback holds an admission on this node or, in

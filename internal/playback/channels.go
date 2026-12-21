@@ -262,6 +262,12 @@ func (m *Manager) beginChannel(u *core.User, caps core.ClientCaps, group, output
 	}
 	return nil
 }
+
+// RefreshLiveActivity schedules a cluster snapshot for an existing tune.
+func (m *Manager) RefreshLiveActivity(ctx context.Context) {
+	m.reg.pokeContext(ctx)
+}
+
 func (m *Manager) EndChannel(group string) {
 	m.mu.Lock()
 	delete(m.externalGroups, group)

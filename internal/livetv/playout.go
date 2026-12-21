@@ -59,6 +59,9 @@ type DirectStream struct {
 }
 
 type session struct {
+	velaLive             *core.VelaLivePlayback // immutable observations replaced under mu
+	velaEventMu          sync.Mutex
+	velaReplaced         bool                         // a Go Live successor retained the public Vela ID
 	observedAudioEffects core.AudioEffects            // guarded by mu
 	audioShaping         *core.LiveAudioShapingReport // guarded by mu
 	archiveProgress      archiveProgress
@@ -312,6 +315,7 @@ func (s *Service) sessionSnapshotLocked(ss *session, now time.Time) core.PlaySes
 
 func (s *Service) sessionSnapshotLockedWithUsage(ss *session, now time.Time, usage map[providerLoginKey]int) core.PlaySession {
 	p := ss.view
+	p.VelaLive = ss.velaLive
 	if programme := ss.info.Programme; programme != nil {
 		p.TitleName = programme.Item.Title
 		if d := programme.End.Sub(programme.Start); d > 0 {
@@ -445,6 +449,9 @@ func (ss *session) releaseClosedLocked(s *Service, expired, clientStopped bool) 
 	ss.catchUp = nil
 	snap.LastActive = end
 	ss.mu.Unlock()
+	if snap.VelaLive != nil && snap.VelaLive.SessionID != "" {
+		s.emitDirectVelaPlayback(context.Background(), ss, "SessionStopped", nil)
+	}
 	if broadcast != nil {
 		broadcast.close()
 	}
@@ -666,6 +673,7 @@ func (s *Service) tuneWithSession(ctx context.Context, u *core.User, channelID s
 	}
 	s.nextSubscription++
 	ss := &session{
+		velaLive:      velaDirectLivePlayback(ctx, attemptID, c),
 		channelPIN:    pin,
 		tuneStartedAt: started,
 		copyFirst:     copyFirst,

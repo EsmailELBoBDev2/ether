@@ -354,7 +354,7 @@ func (b *Broker) openLive(ctx context.Context, req frontend.OpenRequest, p broke
 	if b.cluster != nil {
 		b.cluster.ownershipChanged(ctx)
 	}
-	b.publish(ctx, sessionEvent("SessionStarted", session, nil))
+	b.publish(ctx, activePlaybackEvent("SessionStarted", s, nil))
 	return copySession(session), nil
 }
 

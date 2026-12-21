@@ -504,7 +504,16 @@ type ViewerReports interface {
 	ReportPlay(context.Context, *Viewer, string, string, string) error
 }
 
+// VelaPlayback joins a public Vela session and device to its current play.
+type VelaPlayback struct {
+	SessionID string
+	DeviceID  string
+	Playback  *PlaySession
+}
+
 type Host struct {
+	// VelaPlayback reads visible Vela activity for the authenticated requester.
+	VelaPlayback            func(context.Context, *Viewer) []VelaPlayback
 	HomePlaylists           HomePlaylistReader
 	ReportHomeSourceFailure func(HomeSourceIssue)
 	ViewerReports           ViewerReports

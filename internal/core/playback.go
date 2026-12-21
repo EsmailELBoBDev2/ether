@@ -413,8 +413,10 @@ type PlaybackArchive struct {
 
 type PlaySession struct {
 	// StartupMediaServed reports source media or a complete encoded media segment.
-	StartupMediaServed bool   `json:"-"`
-	LiveGenres         string `json:"-"` // Normalized guide genres when the channel was tuned.
+	StartupMediaServed bool `json:"-"`
+	// VelaLive contains accepted player telemetry for the Plex projection.
+	VelaLive   *VelaLivePlayback `json:"-"`
+	LiveGenres string            `json:"-"` // Normalized guide genres when the channel was tuned.
 	// InputFailure is the last source or encoder failure that interrupted this play.
 	InputFailure string `json:"-"`
 	// DeliveredOutput describes the most recent output that served media.

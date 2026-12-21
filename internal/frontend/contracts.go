@@ -1950,6 +1950,9 @@ type Event struct {
 	ActorViewerID int64
 	Item          core.RatingKey
 	SessionID     string
+	// PlaybackID identifies the underlying Vela playback or tune. It is
+	// independent of the public SessionID and carries no media authorization.
+	PlaybackID string `json:",omitempty"`
 	// SubjectKind and SubjectID identify non-title user data such as a
 	// favorite person, collection or channel. Item remains the title key.
 	SubjectKind     string
@@ -2055,6 +2058,8 @@ type ScopedMedia interface {
 type EventScope struct {
 	Viewer *core.Viewer
 	Owner  bool
+	// VelaPlaybackOnly selects Vela lifecycle events for Now Playing.
+	VelaPlaybackOnly bool
 	// CommandsOnly keeps unrelated events out of a playback control socket.
 	CommandsOnly bool
 	// EchoDeviceID opts a Silo event listener into device-level echo

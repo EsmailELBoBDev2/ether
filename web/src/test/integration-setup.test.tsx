@@ -591,6 +591,29 @@ it("folds uncovered media kinds into a single-catalog-integration plugin card wh
   expect(within(section).getByRole("link", { name: "Fizz Shorts" })).toBeVisible();
 });
 
+it.each(["Napisy24", "NapiProjekt"])(
+  "enables %s directly from its off-by-default card",
+  async (name) => {
+    const { fake } = renderApp("/services/overview");
+    const card = await screen.findByRole("article", { name });
+    const toggle = within(card).getByRole("switch", { name: `${name} enabled` });
+    expect(within(card).getByText("Off")).toBeVisible();
+    expect(toggle).not.toBeChecked();
+    expect(within(card).getByText("Polish subtitles. No account needed.")).toBeVisible();
+    expect(within(card).queryByRole("button", { name: `Set up ${name}` })).toBeNull();
+
+    await waitFor(() => expect(toggle).toBeEnabled());
+    fireEvent.click(toggle);
+    await waitFor(() => expect(toggle).toBeChecked());
+    expect(within(card).getByText("On")).toBeVisible();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(calls(fake, "PUT", `/config/${name.toLowerCase()}`).map(({ body }) => body)).toEqual([
+      { enabled: true },
+    ]);
+    expect(calls(fake, "POST", `/test/${name.toLowerCase()}`)).toHaveLength(0);
+  },
+);
+
 it.each(["Napisy24", "NapiProjekt"])("tests %s with no account fields", async (name) => {
   renderApp(`/services/${name.toLowerCase()}`, {}, (f) => {
     f.state.config.napisy24 = { enabled: true };

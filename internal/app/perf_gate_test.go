@@ -1185,7 +1185,8 @@ func runPerfScaleWithSeed(t *testing.T, name string, scale perfharness.Scale, qu
 	if steps := os.Getenv("ETHER_PERF_GATE_STEPS"); steps != "" {
 		cs = perfharness.OnlySteps(cs, strings.Split(steps, ","))
 	}
-	if len(perfharness.OnlySteps(cs, []string{"live guide grid 3h", "live hubs"})) > 0 {
+	live := len(perfharness.OnlySteps(cs, []string{"/livetv/dvrs", "live guide grid 3h", "live hubs"})) > 0
+	if live {
 		// The next App open detects the same lineup and programme window at
 		// both scales before serving the authenticated client replay.
 		guideTx, err := a.db.BeginTx(ctx, nil)
@@ -1201,11 +1202,33 @@ func runPerfScaleWithSeed(t *testing.T, name string, scale perfharness.Scale, qu
 		}
 	}
 	a.Close()
+	if live {
+		// Plex only exposes the guide to servers with an entitled owner.
+		// Use the matrix's offline Plex account on the serving App only.
+		options.plextvHTTP = &http.Client{Transport: perfMatrixPlexTV{}}
+		cfg, err := config.Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = cfg.Update(func(c *config.Config) error {
+			c.Plex.Token, c.Plex.Claimed = "fixture-plex-owner", true
+			return nil
+		})
+		cfg.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	a, err = New(ctx, options)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer a.Close()
+	if live {
+		if err := a.registrar.RefreshOwner(ctx); err != nil {
+			t.Fatalf("%s: refresh fixture Plex subscription: %v", name, err)
+		}
+	}
 	a.catalog.FreezeCacheMinute()
 	if scale.PluginItems > 0 {
 		if _, err := perfharness.PublishPluginShelfFixture(ctx, a.pluginsRT.kindCatalog, dir); err != nil {

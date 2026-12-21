@@ -214,7 +214,7 @@ func ImportQualityProfile(data []byte) (QualityImport, error) {
 	}
 	var language string
 	if json.Unmarshal(native.Language, &language) == nil {
-		switch name := strings.ToLower(strings.TrimSpace(language)); name {
+		switch name := importedProfileLanguageName(language); name {
 		case "", "unknown":
 		case core.ProfileLanguageAny:
 			p.Language = core.ProfileLanguageAny
@@ -318,6 +318,15 @@ func qualityGateMatch(gate string, info core.ReleaseInfo) bool {
 		return false
 	}
 	return info.Height == 0 || info.MatchesResolution(height)
+}
+
+// Imported profiles use the French enum for either of its regional aliases.
+func importedProfileLanguageName(name string) string {
+	name = strings.ToLower(strings.TrimSpace(name))
+	if formatLanguageName(name) == "french" {
+		return "french"
+	}
+	return name
 }
 
 func knownLanguageName(name string) bool {

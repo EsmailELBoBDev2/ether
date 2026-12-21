@@ -96,6 +96,7 @@ var languages = []struct{ token, name string }{
 	{"PT-PT", LanguagePortuguesePortugal}, {"PT PT", LanguagePortuguesePortugal}, {"PTPT", LanguagePortuguesePortugal},
 	{"DUAL ÁUDIO", "portuguese"}, {"DUAL-ÁUDIO", "portuguese"},
 	{"ES-ES", LanguageSpanishSpain}, {"ES-MX", LanguageSpanishLatino}, {"ES-419", LanguageSpanishLatino},
+	{"FR-FR", LanguageFrenchFrance}, {"FR-CA", LanguageFrenchCanada},
 	{"EN-US", "english"}, {"EN-GB", "english"},
 	// Regional releases spell out languages as English names or endonyms.
 	// These use the same metadata floor and subtitle-position rules as scene tags.

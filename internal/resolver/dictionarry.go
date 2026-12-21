@@ -852,7 +852,7 @@ func applyDictionarryLanguages(imp *QualityImport, languages []dictionarryLangRu
 		}
 	}
 	for _, rule := range languages {
-		name := strings.ToLower(strings.TrimSpace(rule.name))
+		name := importedProfileLanguageName(rule.name)
 		if positive == 1 && (rule.kind == "simple" || rule.kind == "must") &&
 			(name == core.ProfileLanguageAny || name == core.ProfileLanguageOriginal ||
 				knownLanguageName(name) && releaseparse.KnownLanguage(name)) {

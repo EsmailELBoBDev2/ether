@@ -157,6 +157,13 @@ func NewRuntimeRowViews(d RuntimeRowViews) (*RowViewService, error) {
 	}
 	options := RowViewOptions{
 		DB: d.DB, TTL: 15 * time.Minute, Active: d.Active, Receipts: receipts,
+		bootstrapListingRevision: func(ctx context.Context, req frontend.RowViewRequest) (string, error) {
+			revision, err := d.rowViewRevision(ctx, req.Viewer)
+			if err != nil {
+				return "", err
+			}
+			return d.placementRevision(ctx, req.Placement, req.Viewer, revision), nil
+		},
 		ScopePlacement: func(ctx context.Context, u *core.User, placement frontend.Placement, viewID string) context.Context {
 			if placement == frontend.PlacementLibrary && viewID != "" && d.ScopeLibrary != nil {
 				return d.ScopeLibrary(ctx, u, viewID)

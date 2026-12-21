@@ -54,6 +54,7 @@ func (s *RowViewService) newVelaVisit(req frontend.RowViewRequest, scope string,
 	now := s.o.Now()
 	expires := now.Add(s.o.TTL).UnixMilli()
 	manifestExpiry := expires
+	var manifestRevision string
 	views := make([]frontend.RowView, 0, len(candidates))
 	s.visitMu.Lock()
 	defer s.visitMu.Unlock()
@@ -68,6 +69,9 @@ func (s *RowViewService) newVelaVisit(req frontend.RowViewRequest, scope string,
 		var snap RowViewSnapshot
 		if err := json.Unmarshal([]byte(candidate.payload), &snap); err != nil {
 			return nil, err
+		}
+		if len(views) == 0 {
+			manifestRevision = snap.Revision
 		}
 		digest := velaRowDigest(snap)
 		key := candidate.scope + string(digest[:])
@@ -93,7 +97,7 @@ func (s *RowViewService) newVelaVisit(req frontend.RowViewRequest, scope string,
 		views = append(views, frontend.RowView{ExpiresAt: time.UnixMilli(row.expires), ID: row.ref.Snapshot, Key: snap.Row.ID, Title: snap.Row.Title, Kind: snap.Row.Kind, Purpose: snap.Row.Purpose, Layout: snap.Row.Layout, Rank: snap.Row.Rank})
 	}
 	if len(views) > 0 {
-		s.velaManifests.Add(scope, velaVisitManifest{views, manifestExpiry, pending, epoch})
+		s.velaManifests.Add(scope, velaVisitManifest{views, manifestExpiry, pending, epoch, manifestRevision})
 	} else {
 		s.velaManifests.Remove(scope)
 	}
@@ -101,15 +105,15 @@ func (s *RowViewService) newVelaVisit(req frontend.RowViewRequest, scope string,
 }
 
 type velaVisitManifest struct {
-	views   []frontend.RowView
-	expires int64
-	pending bool
-	epoch   uint64
+	views    []frontend.RowView
+	expires  int64
+	pending  bool
+	epoch    uint64
+	revision string
 }
 
-// cachedVelaVisit returns the visit for scope and whether it was built while
-// deferred work was unfinished.
-func (s *RowViewService) cachedVelaVisit(scope string) ([]frontend.RowView, bool) {
+// cachedVelaVisit returns the live manifest for scope.
+func (s *RowViewService) cachedVelaVisit(scope string) (velaVisitManifest, bool) {
 	s.visitMu.Lock()
 	defer s.visitMu.Unlock()
 	if s.velaManifests != nil {
@@ -117,13 +121,13 @@ func (s *RowViewService) cachedVelaVisit(scope string) ([]frontend.RowView, bool
 			(!entry.pending || entry.epoch == frontend.HomeWorkEpoch()) {
 			for _, view := range entry.views {
 				if !s.velaRows.Contains(view.ID) {
-					return nil, false
+					return velaVisitManifest{}, false
 				}
 			}
-			return entry.views, entry.pending
+			return entry, true
 		}
 	}
-	return nil, false
+	return velaVisitManifest{}, false
 }
 
 func (s *RowViewService) cachedVelaRow(id string) (storedVisit, bool) {

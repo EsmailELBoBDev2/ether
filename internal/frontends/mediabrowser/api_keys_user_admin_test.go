@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"sync"
 	"testing"
@@ -304,6 +305,10 @@ func mountAdminTestInstance(t *testing.T, protocol frontend.Protocol, logBuf *by
 		Log:         logger,
 		Now:         func() time.Time { return now },
 		Config:      func() frontend.Settings { return frontend.Settings{"publicViewerPicker": true} },
+		ViewerCapabilities: func(context.Context, *frontend.Viewer, frontend.Device, netip.Addr) (frontend.ViewerCapabilities, error) {
+			canPlayRemote := true
+			return frontend.ViewerCapabilities{CanPlayRemote: &canPlayRemote}, nil
+		},
 	}
 	var (
 		inst frontend.Instance
@@ -755,6 +760,34 @@ func TestUserAdminSecurityRefusals(t *testing.T) {
 		if w := call("member-grant", tc.method, tc.path, tc.body); w.Code != http.StatusForbidden {
 			t.Fatalf("member %s %s: got %d, want 403", tc.method, tc.path, w.Code)
 		}
+	}
+}
+
+func TestUserPolicyRejectsUnappliedRestrictions(t *testing.T) {
+	for _, protocol := range []string{"jellyfin", "emby"} {
+		t.Run(protocol, func(t *testing.T) {
+			inst, _, viewers := mountAdminTestInstance(t, frontend.Protocol(protocol), nil, nil)
+			memberGUID, _ := ids.GUID(ids.User, 2)
+			for _, body := range []string{
+				`{"MaxParentalRating":10,"IsHidden":true}`,
+				`{"BlockedTags":["explicit"],"IsHidden":true}`,
+				`{"EnableRemoteAccess":false,"IsHidden":true}`,
+				`{"EnableAllFolders":false,"EnabledFolders":[],"IsHidden":true}`,
+				`{"EnableAllFolders":false,"IsHidden":true}`,
+			} {
+				r := httptest.NewRequest(http.MethodPost, "/Users/"+memberGUID+"/Policy", strings.NewReader(body))
+				r.Header.Set("X-Emby-Token", "owner-grant")
+				w := httptest.NewRecorder()
+				inst.Handler().ServeHTTP(w, r)
+				if w.Code != http.StatusUnprocessableEntity {
+					t.Fatalf("%s: got %d, want 422: %s", body, w.Code, w.Body.String())
+				}
+				viewer, err := viewers.GetViewer(t.Context(), 2)
+				if err != nil || viewer.User.Hidden {
+					t.Fatalf("%s partially applied: %+v, %v", body, viewer, err)
+				}
+			}
+		})
 	}
 }
 

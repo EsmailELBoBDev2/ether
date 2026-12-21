@@ -443,14 +443,13 @@ func (i *instance) updateUserPolicy(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			if len(libs) == 0 {
-				// Empty AllowedLibraries means all libraries in Ether; keep access
-				// intact and log once rather than widening access to all libraries.
-				i.warnUnsupportedPolicyField("EnabledFolders(empty)")
-			} else {
-				update.AllowedLibraries = &libs
+				mediaBrowserProblem(w, r, http.StatusUnprocessableEntity, "Select at least one folder or enable all folders.")
+				return
 			}
+			update.AllowedLibraries = &libs
 		} else if hasEnableAll && !enableAll {
-			i.warnUnsupportedPolicyField("EnableAllFolders(false without EnabledFolders)")
+			mediaBrowserProblem(w, r, http.StatusUnprocessableEntity, "EnabledFolders is required when EnableAllFolders is false.")
+			return
 		}
 	}
 
@@ -468,6 +467,21 @@ func (i *instance) updateUserPolicy(w http.ResponseWriter, r *http.Request) {
 		}
 		if cur, ok := currentLower[lower]; ok && policyValuesEqual(cur, f.val) {
 			continue
+		}
+		switch lower {
+		case "maxparentalrating":
+			if f.val == nil && currentLower[lower] == nil {
+				continue
+			}
+		case "blockedtags":
+			if tags, ok := f.val.([]any); ok && len(tags) == 0 && currentLower[lower] == nil {
+				continue
+			}
+		}
+		switch lower {
+		case "maxparentalrating", "blockedtags", "enableremoteaccess":
+			mediaBrowserProblem(w, r, http.StatusUnprocessableEntity, f.name+" can only be changed in Ether's viewer settings.")
+			return
 		}
 		i.warnUnsupportedPolicyField(f.name)
 	}

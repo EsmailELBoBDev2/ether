@@ -155,3 +155,13 @@ func TestTVDBLookupOnlyAcceptsCanonicalAPIPath(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestMediUXThumbURLsKeepTheGridOnCDNRenditions(t *testing.T) {
+	for _, useJPEG := range []bool{true, false} {
+		art := Art{ID: "01939ed5-056e-7804-9199-2f2bd6380ffe", JPEG: useJPEG, Extension: "jpg"}
+		url, err := art.ImageURL(true, false)
+		if err != nil || url != "https://img.mediux.io/assets/w300/01939ed5-056e-7804-9199-2f2bd6380ffe.avif" {
+			t.Fatalf("JPEG export=%t: %q, %v", useJPEG, url, err)
+		}
+	}
+}

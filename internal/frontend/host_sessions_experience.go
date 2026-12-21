@@ -2102,7 +2102,8 @@ type ContinueOptions struct {
 	IndexedHome         func(context.Context) bool
 	PreloadRatings      func(context.Context, *core.User, []core.Title) context.Context
 	ShowOnDeck          func(context.Context, core.RatingKey) (*core.Title, map[core.RatingKey]core.WatchStatus)
-	PrepareShowOnDeck   func(context.Context, []core.RatingKey) context.Context
+	WithOnDeckContext   func(context.Context, []core.RatingKey) context.Context
+	PrepareShowOnDeck   func(context.Context, []core.RatingKey)
 	PrefetchTitles      func(context.Context, []core.RatingKey)
 	Filter              func(context.Context, *core.User, []core.Title) []core.Title
 	State               core.State

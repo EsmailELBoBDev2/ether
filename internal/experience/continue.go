@@ -18,9 +18,12 @@ type Continue struct {
 	ownedEpisodeSources func(context.Context, *core.Viewer, []core.RatingKey) (map[string][]core.RatingKey, error)
 	// ShowOnDeck provides the surface-specific selector for history-eligible shows.
 	ShowOnDeck func(context.Context, core.RatingKey) (*core.Title, map[core.RatingKey]core.WatchStatus)
+	// WithOnDeckContext gives both title prefetch and episode selection the
+	// same bounded history window for request-local reads.
+	WithOnDeckContext func(context.Context, []core.RatingKey) context.Context
 	// PrepareShowOnDeck batches the history candidates before selection. It
-	// returns the context used to select episodes from that window.
-	PrepareShowOnDeck func(context.Context, []core.RatingKey) context.Context
+	// runs after prefetching the parent titles.
+	PrepareShowOnDeck func(context.Context, []core.RatingKey)
 	// PrefetchTitles, when set, loads titles Visible will look up (the
 	// walk's shows) in one batch for the rest of the request.
 	PrefetchTitles func(context.Context, []core.RatingKey)
@@ -162,13 +165,17 @@ func (c Continue) advanceSeries(ctx context.Context, viewer *core.User, titles [
 	if len(recent) == 0 {
 		return titles
 	}
+	indexed := c.NextEpisodes != nil && c.IndexedHome != nil && c.IndexedHome(ctx)
+	onDeck := c.ShowOnDeck != nil && !indexed
+	if onDeck && c.WithOnDeckContext != nil {
+		ctx = c.WithOnDeckContext(ctx, shows)
+	}
 	if c.PrefetchTitles != nil && len(shows) > 0 {
 		c.PrefetchTitles(ctx, shows)
 	}
-	indexed := c.NextEpisodes != nil && c.IndexedHome != nil && c.IndexedHome(ctx)
-	if c.ShowOnDeck != nil && !indexed {
+	if onDeck {
 		if c.PrepareShowOnDeck != nil {
-			ctx = c.PrepareShowOnDeck(ctx, shows)
+			c.PrepareShowOnDeck(ctx, shows)
 		}
 		type deckCandidate struct {
 			episode core.Title

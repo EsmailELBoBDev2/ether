@@ -97,16 +97,7 @@ func (s *Server) continueExperienceForSection(pr *Request, scope Section) fronte
 		return vis.Listed(frontend.WithCatalogViewer(ctx, pr.User), eps), nil
 	}
 	deck := s.exp().NewContinueDeck(deckOpts)
-	opts := frontend.ContinueOptions{ShowOnDeck: deck.Select, State: s.state(), Now: s.now, FavoriteShowsFor: s.favoriteShowsFor(),
-		PrepareShowOnDeck: func(ctx context.Context, shows []frontend.RatingKey) context.Context {
-			if members, ok := s.catalog().(interface {
-				WithProgressSeriesMembership(context.Context, []frontend.RatingKey) context.Context
-			}); ok {
-				ctx = members.WithProgressSeriesMembership(ctx, shows)
-			}
-			deck.Prepare(ctx, shows)
-			return ctx
-		},
+	opts := frontend.ContinueOptions{ShowOnDeck: deck.Select, PrepareShowOnDeck: deck.Prepare, State: s.state(), Now: s.now, FavoriteShowsFor: s.favoriteShowsFor(),
 		Grandchildren: func(ctx context.Context, k frontend.RatingKey) ([]frontend.Title, error) {
 			return s.metadataGrandchildren(frontend.WithNoContainerExpand(ctx), pr, k)
 		},
@@ -167,6 +158,13 @@ func (s *Server) continueExperienceForSection(pr *Request, scope Section) fronte
 	// Keep Get's normal freshness and policy checks after this stored preload.
 	if pre, ok := s.catalog().(frontend.StoredTitlePreloader); ok {
 		opts.PrefetchTitles = pre.PreloadStored
+	}
+	// The stored-title preload can resolve each show's library default while
+	// loading episode orders. Give it the same membership batch as the deck.
+	if members, ok := s.catalog().(interface {
+		WithProgressSeriesMembership(context.Context, []frontend.RatingKey) context.Context
+	}); ok {
+		opts.WithOnDeckContext = members.WithProgressSeriesMembership
 	}
 	if s.discovery() != nil && s.discovery().Personal != nil {
 		opts.Filter = s.discovery().Personal.FilterContinue

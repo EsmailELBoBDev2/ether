@@ -50,7 +50,7 @@ func (*Service) NewContinueDeck(o frontend.ContinueDeckOptions) frontend.Continu
 func (s *Service) NewContinue(o frontend.ContinueOptions) frontend.Continue {
 	c := Continue{
 		IndexedHome: o.IndexedHome, ownedEpisodeSources: s.ownedEpisodeSources,
-		ShowOnDeck: o.ShowOnDeck, PrepareShowOnDeck: o.PrepareShowOnDeck, PrefetchTitles: o.PrefetchTitles,
+		ShowOnDeck: o.ShowOnDeck, WithOnDeckContext: o.WithOnDeckContext, PrepareShowOnDeck: o.PrepareShowOnDeck, PrefetchTitles: o.PrefetchTitles,
 		Filter: o.Filter, State: o.State, Now: o.Now, Grandchildren: o.Grandchildren,
 		NextEpisode: o.NextEpisode, NextEpisodes: o.NextEpisodes, Visible: o.Visible, Listed: o.Listed, PrepareVisibility: o.PrepareVisibility, PreloadRatings: o.PreloadRatings,
 		SameDayUnavailable: o.SameDayUnavailable, PrepareAvailability: o.PrepareAvailability, GetTitles: o.GetTitles, SectionAllowed: o.SectionAllowed,

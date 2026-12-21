@@ -371,6 +371,9 @@ type session struct {
 	startupRecovering     bool
 	startupFailed         bool
 
+	decisionTracks           plexDecisionTracks // guarded by mu
+	decisionSelectionVersion int64              // allocated before the decision opens a source
+
 	startupDeliveryInterrupted bool   // guarded by mu
 	startupDeliveryEpoch       uint64 // guarded by mu
 
@@ -888,6 +891,7 @@ func (s *session) snapshot(now time.Time) *core.PlaySession {
 		ps.Resolution = &res
 		ps.QualityFallback = cmp.Or(s.clientLinkQuality, res.QualityFallback)
 		ps.Source = g.src
+		ps.SourceGeneration = g.n
 		ps.Info = g.infoSnapshot()
 		ps.AudioFallback = g.audioFallback
 		ps.SegmentStart = segmentStart(s.title, res.Release, g.src, ps.Info.Duration)

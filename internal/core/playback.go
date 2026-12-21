@@ -465,6 +465,9 @@ type PlaySession struct {
 	Info            MediaInfo
 	StartedAt       time.Time
 
+	// SourceGeneration identifies the exact local source snapshot.
+	SourceGeneration int `json:"-"`
+
 	// Status for the admin dashboard and /status/sessions, filled on the
 	// snapshots Playback returns.
 	TitleName        string       // "Movie (2024)" or "Show - S01E02 - Episode"

@@ -1964,6 +1964,16 @@ func (s *Server) handleDecision(w http.ResponseWriter, r *http.Request) {
 	decideStarted := time.Now()
 	t, ps, dec, err := s.prepare(ctx, pr, &p)
 	decideDur := time.Since(decideStarted)
+	responseWritten := false
+	if err == nil && r.Method == http.MethodGet {
+		if tracks, ok := s.playback().(interface {
+			NotePlexDecisionTracks(context.Context, *frontend.PlaySession, string, string, bool)
+		}); ok {
+			defer func() {
+				tracks.NotePlexDecisionTracks(ctx, ps, p.sessionID, pr.SessionID, responseWritten)
+			}()
+		}
+	}
 	if decisionAdmissionInterrupted(w, r, requestCtx, ctx, err) {
 		return
 	}
@@ -2038,7 +2048,7 @@ func (s *Server) handleDecision(w http.ResponseWriter, r *http.Request) {
 		"other_ms", max(0, total-sourceWaitDur-ownerGateDur-encoderGateDur-decideDur-renderTime).Milliseconds(),
 		"total_ms", total.Milliseconds(),
 	)
-	s.write(w, r, mc)
+	responseWritten = s.writeStatus(w, r, http.StatusOK, mc)
 }
 
 // playbackAdmissionTimeout leaves a margin before the proxy's 60-second read timeout.
@@ -3688,12 +3698,16 @@ func (s *Server) handleTranscodeStop(w http.ResponseWriter, r *http.Request) {
 	}
 	id := sanitizeSessionID(r.URL.Query().Get("session"))
 	pr := FromContext(r.Context())
+	explicitStop := r.Method == http.MethodGet || r.Method == http.MethodPost
 	if e, ok := s.transcodes.get(id); !ok || pr.User == nil || e.userID != pr.User.ID || e.clientID != pr.ClientID {
 		// The encoder binding may already be gone, or the request may land
 		// on another cluster node. Resolve the authenticated broker session.
 		if rt, b := s.brokerRuntime(), s.broker(); rt != nil && b != nil && pr.User != nil && id != "" {
 			access := s.plexAccess(pr)
 			if sid, err := rt.PlexSessionForPlayback(r.Context(), access, 0, pr.SessionID, id); err == nil && sid == id {
+				if explicitStop && pr.SessionID != "" {
+					access.PlexDecisionStop = &frontend.PlexDecisionStop{PlaybackID: pr.SessionID}
+				}
 				if err := b.Stop(r.Context(), access, sid); err != nil {
 					s.writeErr(w, r, err)
 					return
@@ -3778,6 +3792,9 @@ func (s *Server) handleTranscodeStop(w http.ResponseWriter, r *http.Request) {
 						if b := s.broker(); b != nil {
 							access := s.plexAccess(pr)
 							access.Item = e.key
+							if explicitStop {
+								access.PlexDecisionStop = &frontend.PlexDecisionStop{PlaybackID: e.playbackID, SourceID: e.playID}
+							}
 							if err := b.Stop(r.Context(), access, sid); err != nil {
 								s.writeErr(w, r, err)
 								return

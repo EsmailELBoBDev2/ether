@@ -501,12 +501,12 @@ func (s *Server) write(w http.ResponseWriter, r *http.Request, v any) {
 	s.writeStatus(w, r, http.StatusOK, v)
 }
 
-func (s *Server) writeStatus(w http.ResponseWriter, r *http.Request, status int, v any) {
+func (s *Server) writeStatus(w http.ResponseWriter, r *http.Request, status int, v any) bool {
 	pr := FromContext(r.Context())
 	if err := pr.versionErr; err != nil {
 		s.log.Warn("version flow unavailable", "err", err)
 		writeHTTPError(w, http.StatusServiceUnavailable)
-		return
+		return false
 	}
 	if pr.episodeBrowsePartial || (pr.enrichment != nil && (pr.enrichment.partial.Load() || pr.enrichment.unavailable.Load())) {
 		w.Header().Set("Cache-Control", "no-store")
@@ -520,13 +520,13 @@ func (s *Server) writeStatus(w http.ResponseWriter, r *http.Request, status int,
 	if err != nil {
 		s.log.Error("encode response", "path", r.URL.Path, "err", err)
 		writeHTTPError(w, http.StatusInternalServerError)
-		return
+		return false
 	}
 	var offset, total *int
 	if mc, ok := v.(*model.MediaContainer); ok {
 		offset, total = mc.Offset, mc.TotalSize
 	}
-	s.writeBody(w, r, status, body, nil, offset, total)
+	return s.writeBody(w, r, status, body, nil, offset, total)
 }
 
 // encodeResponse renders a response model in the client's format.
@@ -631,7 +631,7 @@ func (s *Server) encodeResponse(r *http.Request, v any) ([]byte, error) {
 // writeBody writes an encoded body, gzip-compressed when the client accepts
 // it and the body is worth compressing. gz, when set, is body already
 // compressed (a cached Home screen).
-func (s *Server) writeBody(w http.ResponseWriter, r *http.Request, status int, body, gz []byte, offset, total *int) {
+func (s *Server) writeBody(w http.ResponseWriter, r *http.Request, status int, body, gz []byte, offset, total *int) bool {
 	pr := FromContext(r.Context())
 	h := w.Header()
 	h.Set("Content-Type", pr.Format.ContentType())
@@ -657,20 +657,21 @@ func (s *Server) writeBody(w http.ResponseWriter, r *http.Request, status int, b
 		}
 		w.WriteHeader(status)
 		if r.Method == http.MethodHead {
-			return
+			return true
 		}
 		if gz != nil {
-			_, _ = w.Write(gz)
-			return
+			n, err := w.Write(gz)
+			return err == nil && n == len(gz)
 		}
-		_ = writeGzip(w, body)
-		return
+		return writeGzip(w, body) == nil
 	}
 	h.Set("Content-Length", strconv.Itoa(len(body)))
 	w.WriteHeader(status)
 	if r.Method != http.MethodHead {
-		_, _ = w.Write(body)
+		n, err := w.Write(body)
+		return err == nil && n == len(body)
 	}
+	return true
 }
 
 func acceptsGzip(r *http.Request) bool {

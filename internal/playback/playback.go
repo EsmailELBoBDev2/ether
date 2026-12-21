@@ -1994,6 +1994,9 @@ func (m *Manager) prepare(ctx context.Context, id identity, user *core.User, cap
 	if core.PlexDecision(ctx) {
 		s.decisionPending.Store(true)
 		ctx = core.WithPlexDecisionHistory(ctx, s.retainDecisionHistory)
+		if m.resume != nil && !id.decisionHead {
+			s.decisionSelectionVersion = m.resume.nextSelectionVersion(s.startedAt)
+		}
 	}
 	timelineCtx := ctx
 	ctx = core.WithLocalStartupWaitObserver(ctx, func(waited time.Duration) {

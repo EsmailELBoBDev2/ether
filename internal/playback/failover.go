@@ -4957,28 +4957,13 @@ func (m *Manager) saveResume(ctx context.Context, s *session, g *generation) {
 		}
 		return
 	}
-	selector := ""
-	if isAutoVersionSelector(s.prefer) && core.IsExplicitVersionSlotSelector(g.res.VersionSelector) {
-		selector = g.res.VersionSelector
-	}
-	if s.prefer != "" && !isAutoVersionSelector(s.prefer) && g.res.MatchesVersion(s.prefer) {
-		if g.res.VersionSelector != "" && !isAutoVersionSelector(g.res.VersionSelector) {
-			selector = g.res.VersionSelector
-		} else {
-			// A slot's listed release opened exactly records the slot.
-			selector = s.recordedSelector(g.res)
-		}
-		if selector == core.VersionCopySelector {
-			selector = g.releaseID()
-		}
-	}
 	rec := resumeRecord{
 		userID:           s.ident.userID,
 		key:              s.ident.key,
 		release:          g.res.Release,
 		profile:          s.profileKey,
 		originalLanguage: s.originalLanguage,
-		versionSelector:  selector,
+		versionSelector:  resumeVersionSelector(s, g),
 		size:             g.src.Size(),
 		duration:         info.Duration,
 		healthVerified:   g.res.HealthVerified,
@@ -5082,6 +5067,25 @@ func (m *Manager) saveResume(ctx context.Context, s *session, g *generation) {
 			nzb = next
 		}
 	}()
+}
+
+func resumeVersionSelector(s *session, g *generation) string {
+	selector := ""
+	if isAutoVersionSelector(s.prefer) && core.IsExplicitVersionSlotSelector(g.res.VersionSelector) {
+		selector = g.res.VersionSelector
+	}
+	if s.prefer != "" && !isAutoVersionSelector(s.prefer) && g.res.MatchesVersion(s.prefer) {
+		if g.res.VersionSelector != "" && !isAutoVersionSelector(g.res.VersionSelector) {
+			selector = g.res.VersionSelector
+		} else {
+			// A slot's listed release opened exactly records the slot.
+			selector = s.recordedSelector(g.res)
+		}
+		if selector == core.VersionCopySelector {
+			selector = g.releaseID()
+		}
+	}
+	return selector
 }
 
 type playingResumeWrite struct {

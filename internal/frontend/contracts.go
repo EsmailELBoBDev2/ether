@@ -2025,10 +2025,18 @@ type SessionAccess struct {
 	Owner    bool
 	// Item scopes playback control when a client can reuse its session ID.
 	Item RatingKey
+	// PlexDecisionStop is set by the Plex universal stop route for the
+	// binding it matched. Generic session retirement leaves it unset.
+	PlexDecisionStop *PlexDecisionStop
 	// VisibleOnly restricts Sessions() to actively playing or explicitly
 	// paused sessions (for activity/device lists), hiding freshly opened
 	// Starting sessions before their first media byte.
 	VisibleOnly bool
+}
+
+type PlexDecisionStop struct {
+	PlaybackID string
+	SourceID   string
 }
 
 // ScopedMedia serves a stream only to the authenticated device that owns it.

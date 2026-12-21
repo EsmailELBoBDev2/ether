@@ -2849,8 +2849,21 @@ func (b *Broker) Stop(ctx context.Context, a frontend.SessionAccess, id string) 
 	if viewer.ID != s.public.ViewerID {
 		viewer, err = b.deps.ActiveViewer(ctx, s.public.ViewerID)
 	}
-	if err == nil && viewer != nil && !s.live && s.format != "" && !b.owners.StaleFor(s.ownerSurface(), s.public.ViewerID, s.clientID, s.public.Item, s.playbackID) && b.currentMediaPolicy(ctx, viewer, s) {
-		b.recordSourceHistory(ctx, s)
+	if err == nil && viewer != nil && !s.live && !b.owners.StaleFor(s.ownerSurface(), s.public.ViewerID, s.clientID, s.public.Item, s.playbackID) {
+		if s.format != "" {
+			if b.currentMediaPolicy(ctx, viewer, s) {
+				b.recordSourceHistory(ctx, s)
+			}
+		} else if stop := a.PlexDecisionStop; stop != nil && !a.Owner && s.public.Protocol == "plex" &&
+			(stop.PlaybackID != "" || stop.SourceID != "") &&
+			(stop.PlaybackID == "" || stop.PlaybackID == s.playbackID) &&
+			(stop.SourceID == "" || stop.SourceID == s.playID) {
+			if tracks, ok := b.Playback().(interface {
+				RememberStoppedPlexDecision(context.Context, string, string, string)
+			}); ok && b.currentMediaPolicy(ctx, viewer, s) {
+				tracks.RememberStoppedPlexDecision(ctx, s.playID, s.public.ID, s.playbackID)
+			}
+		}
 	}
 	return b.stopLocked(ctx, s)
 }
@@ -2881,7 +2894,13 @@ func (b *Broker) forwardStop(ctx context.Context, a frontend.SessionAccess, id s
 		if a.Item != 0 && a.Item != r.session.Item {
 			return nil
 		}
-		payload, err := json.Marshal(remoteStop{Node: r.node, ID: id, ActorID: v.ID, DeviceID: a.Device.ID, Protocol: a.Protocol, Owner: owner, Item: a.Item})
+		var plexDecisionStop *frontend.PlexDecisionStop
+		if stop := a.PlexDecisionStop; stop != nil && r.sourceID != "" &&
+			(stop.SourceID == "" || stop.SourceID == r.sourceID) &&
+			(stop.PlaybackID == "" || stop.PlaybackID == r.session.ClientSessionID) {
+			plexDecisionStop = &frontend.PlexDecisionStop{PlaybackID: r.session.ClientSessionID, SourceID: r.sourceID}
+		}
+		payload, err := json.Marshal(remoteStop{Node: r.node, ID: id, ActorID: v.ID, DeviceID: a.Device.ID, Protocol: a.Protocol, Owner: owner, Item: a.Item, PlexDecisionStop: plexDecisionStop})
 		if err != nil {
 			return err
 		}

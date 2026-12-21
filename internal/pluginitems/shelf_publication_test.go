@@ -69,7 +69,7 @@ func TestShelfPublicationRestartsAndRechecksCandidates(t *testing.T) {
 				t.Helper()
 				pending := false
 				readCtx := core.WithHomeWorkPending(ctx, func() { pending = true })
-				pages, err := g.s.BrowseShelfPages(readCtx, scope, persist, []BrowseQuery{q})
+				pages, err := g.s.BrowseShelfPages(readCtx, scope, persist, false, []BrowseQuery{q})
 				if err != nil || len(pages) != 1 {
 					t.Fatalf("browse %s: %v %v", scope, pages, err)
 				}
@@ -99,6 +99,11 @@ func TestShelfPublicationRestartsAndRechecksCandidates(t *testing.T) {
 				t.Fatalf("initial publication has %d rows, pending %t", len(complete), pending)
 			}
 			g.drain()
+			retainedPages, err := g.s.BrowseShelfPages(ctx, "tab-a", false, true, []BrowseQuery{query})
+			if err != nil || len(retainedPages) != 1 || !retainedPages[0].Retained || retainedPages[0].NextCursor != "" ||
+				!slices.Equal(keys(retainedPages[0].Items), keys(complete)) {
+				t.Fatalf("retained-only catalogue read: %v, err %v", retainedPages, err)
+			}
 			g.exec(`UPDATE plugin_shelf_library SET epoch=epoch+1 WHERE library_id=?`, shelfGuardLibrary)
 			g.exec(`UPDATE plugin_shelf_policy SET since=(SELECT epoch FROM plugin_shelf_library WHERE library_id=?) WHERE library_id=?`, shelfGuardLibrary, shelfGuardLibrary)
 			g.s.Close()

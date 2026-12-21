@@ -39,15 +39,21 @@ type shelfPublishedItem struct {
 
 // BrowseShelfPages keeps only catalogue candidate identities. A recovering
 // page still runs every current query predicate over those candidates.
-func (s *Service) BrowseShelfPages(ctx context.Context, scope string, publish bool, queries []BrowseQuery) ([]BrowsePage, error) {
-	if scope == "" || len(queries) == 0 || len(queries) > shelfPublicationMaxRows {
+func (s *Service) BrowseShelfPages(ctx context.Context, scope string, publish, retainedOnly bool, queries []BrowseQuery) ([]BrowsePage, error) {
+	unavailable := func() ([]BrowsePage, error) {
+		if retainedOnly {
+			return make([]BrowsePage, len(queries)), nil
+		}
 		return s.BrowseBatch(ctx, queries)
+	}
+	if scope == "" || len(queries) == 0 || len(queries) > shelfPublicationMaxRows {
+		return unavailable()
 	}
 	viewer := queries[0].ViewerID
 	for _, q := range queries {
 		if q.ShelfPolicy == nil || viewer <= 0 || q.ViewerID != viewer || q.Limit <= 0 || q.Limit > shelfPublicationMaxItems || !q.NoTotal || q.CheapTotal ||
 			q.Cursor != "" || q.Offset != 0 || q.ParentRef != "" || q.MemberRefs != nil || q.Hidden {
-			return s.BrowseBatch(ctx, queries)
+			return unavailable()
 		}
 	}
 	readCtx, done, err := s.beginCatalogueReadWithGenreReceipt(ctx, true)
@@ -56,12 +62,21 @@ func (s *Service) BrowseShelfPages(ctx context.Context, scope string, publish bo
 	}
 	defer done()
 	observed := time.Now().UnixMilli()
-	readCtx = core.WithHomeWorkPending(readCtx, func() { core.ReportHomeWorkPending(ctx) })
-	pages, err := s.BrowseBatch(readCtx, queries)
-	if err != nil {
-		return nil, err
+	var pages []BrowsePage
+	if retainedOnly {
+		pages = make([]BrowsePage, len(queries))
+		for i, q := range queries {
+			col, kind, _, _ := parseBrowseSort(q)
+			pages[i].admissionPending = kind != "field" && kind != "last_viewed" && slices.Contains(shelfRatingSorts, col)
+		}
+	} else {
+		readCtx = core.WithHomeWorkPending(readCtx, func() { core.ReportHomeWorkPending(ctx) })
+		pages, err = s.BrowseBatch(readCtx, queries)
+		if err != nil {
+			return nil, err
+		}
 	}
-	pending := slices.ContainsFunc(pages, func(page BrowsePage) bool { return page.admissionPending })
+	pending := retainedOnly || slices.ContainsFunc(pages, func(page BrowsePage) bool { return page.admissionPending })
 	if !pending && !publish {
 		return pages, nil
 	}

@@ -316,6 +316,12 @@ type PluginLibraryRowsReader interface {
 	PluginLibraryRows(ctx context.Context, viewer *core.Viewer, device core.Device, viewID, tab string) (PluginShelfRows, error)
 }
 
+// PluginLibraryRetainedRowsReader serves a bounded catalogue prefix while a
+// protocol starts the ordinary library rows build separately.
+type PluginLibraryRetainedRowsReader interface {
+	PluginLibraryRetainedRows(ctx context.Context, viewer *core.Viewer, device core.Device, viewID, tab string) (PluginShelfRows, error)
+}
+
 // PluginShelfRows carries scan completeness even if layout omitted an
 // incomplete or empty row.
 type PluginShelfRows struct {

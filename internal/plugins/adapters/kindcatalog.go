@@ -933,16 +933,23 @@ func (c *KindCatalog) QueueLibraryOpen(ctx context.Context, lib core.Library) {
 // pluginitems store and never invokes the plugin runtime.
 func (c *KindCatalog) browseShelfPages(ctx context.Context, lib core.Library, rec pluginitems.KindRecord, queries []frontend.ItemQuery, plans []pluginitems.BrowseQuery) ([]pluginitems.BrowsePage, error) {
 	scope, publish := experience.PluginShelfPublication(ctx)
+	retainedOnly := experience.PluginShelfRetainedOnly(ctx)
 	if scope == "" {
+		if retainedOnly {
+			return make([]pluginitems.BrowsePage, len(plans)), nil
+		}
 		return c.items.BrowseBatch(ctx, plans)
 	}
 	// The catalogue query and declaration determine candidate membership.
 	// Surface layout, locale and personal history are applied afterwards.
 	raw, err := json.Marshal([]any{scope, lib, rec.DeclHash, rec.SchemaVersion, core.PlexSaferRating(ctx), queries})
 	if err != nil {
+		if retainedOnly {
+			return make([]pluginitems.BrowsePage, len(plans)), nil
+		}
 		return c.items.BrowseBatch(ctx, plans)
 	}
-	return c.items.BrowseShelfPages(ctx, fmt.Sprintf("%x", sha256.Sum256(raw)), publish, plans)
+	return c.items.BrowseShelfPages(ctx, fmt.Sprintf("%x", sha256.Sum256(raw)), publish, retainedOnly, plans)
 }
 
 func (c *KindCatalog) Browse(ctx context.Context, lib core.Library, q frontend.ItemQuery, cursor string, limit int) (experience.PluginBrowsePage, error) {

@@ -113,6 +113,7 @@ func TestUnlistedKindPreservesStateAndFiltersDiscovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	album.Fields = map[string]json.RawMessage{"genre": json.RawMessage(`"Hidden"`)}
+	album.ETag = "same-etag"
 	track.Fields = map[string]json.RawMessage{"genre": json.RawMessage(`"Hidden"`)}
 	if _, err := h.items.UpsertItems(ctx, plugin, kind, []core.KindItem{
 		album, track,
@@ -121,8 +122,9 @@ func TestUnlistedKindPreservesStateAndFiltersDiscovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	album.Hidden = true
-	if _, err := h.items.UpsertItems(ctx, plugin, kind, []core.KindItem{album}); err != nil {
-		t.Fatal(err)
+	undo, err := h.items.KindUpsertWithUndo(ctx, plugin, kind, []core.KindItem{album}, true)
+	if err != nil || len(undo.Previous) != 1 || undo.Previous[0].Hidden {
+		t.Fatalf("same-ETag hide did not capture the listed item: %+v, %v", undo, err)
 	}
 	page, err := h.catalog.Browse(ctx, lib, frontend.ItemQuery{}, "", 10)
 	if err != nil || page.Total != 1 || len(page.Items) != 1 || page.Items[0].Title != "Visible album" {
@@ -156,8 +158,7 @@ func TestUnlistedKindPreservesStateAndFiltersDiscovery(t *testing.T) {
 		t.Fatalf("direct playback: %v", err)
 	}
 	_ = media.Closer.Close()
-	album.Hidden = false
-	if _, err := h.items.UpsertItems(ctx, plugin, kind, []core.KindItem{album}); err != nil {
+	if _, err := h.items.UpsertItems(ctx, plugin, kind, undo.Previous); err != nil {
 		t.Fatal(err)
 	}
 	children, err = h.catalog.Children(ctx, album.Key, false, "", 10)

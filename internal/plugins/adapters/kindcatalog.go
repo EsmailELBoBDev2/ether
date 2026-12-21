@@ -4404,7 +4404,7 @@ func (c *KindCatalog) ShelfFacetBuckets(ctx context.Context, lib core.Library, f
 	if err != nil {
 		return nil, err
 	}
-	if discovery {
+	if discovery && lib.Source != core.LibraryCollection {
 		// Existing app facet reads apply the same discovery predicate to
 		// counts. The raw shelf tally includes unlisted catalogue items.
 		buckets, err := c.FacetBucketsAtLevel(ctx, lib, "", field)

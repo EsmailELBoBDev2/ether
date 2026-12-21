@@ -202,8 +202,12 @@ export function createMediuxMock(resolve: (key: string) => Target | null) {
           setTypes: ["show", "collection"],
         });
       const p = preview(target, id, b.setType);
-      if (/ya?ml|^\w+:\s/m.test(input) && !/mediux\.io\/(show|movie|collection)-set/.test(input))
+      if (/ya?ml|^\w+:\s/m.test(input) && !/mediux\.io\/(show|movie|collection)-set/.test(input)) {
+        // Pasted YAML: no MediUX set behind it, so setId "0" and no sync.
         p.syncAvailable = false;
+        p.set = { ...p.set, setId: "0", application: undefined };
+        p.assets = p.assets.map((a) => ({ ...a, id: `${p.previewId}:${a.id}`, setId: "0" }));
+      }
       const { targetKey: _targetKey, ...out } = p as MediuxPreview & { targetKey: string };
       return { status: 200, body: out };
     }
@@ -216,15 +220,15 @@ export function createMediuxMock(resolve: (key: string) => Target | null) {
       };
       const p = previews.get(b.previewId);
       if (!p) return err(410, "preview_expired", "This preview expired. Open the set again.");
-      const existing = [...applications.values()].find((a) => a.setId === p.set.setId);
-      const id = existing?.id ?? `app${nextApp++}`;
+      // Every apply is a new record, as on the server; the newest one is current.
+      const id = `app${nextApp++}`;
       const app: MediuxApplication = {
         id,
         setId: p.set.setId,
         setType: p.set.setType,
         creator: p.set.creator,
         title: p.set.title,
-        appliedAt: "2026-12-21T12:00:00Z",
+        appliedAt: new Date(Date.UTC(2026, 11, 21, 12, nextApp)).toISOString(),
         dateUpdated: p.set.dateUpdated,
         autoSync: p.syncAvailable && b.autoSync,
         skipTitleOverlays: b.skipTitleOverlays,
@@ -274,7 +278,11 @@ export function createMediuxMock(resolve: (key: string) => Target | null) {
           }
         }
         if (!ids.length) app.autoSync = false;
-        if (app.assets.every((a) => a.status !== "applied")) applications.delete(app.id);
+        // Fully restored records stay, with nothing left to sync.
+        if (app.assets.every((a) => a.status === "reverted")) {
+          app.autoSync = false;
+          app.syncAvailable = false;
+        }
         return { status: 200, body: { application: app, restored, conflicts: [] } };
       }
     }

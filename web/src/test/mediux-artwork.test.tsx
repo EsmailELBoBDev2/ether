@@ -1,6 +1,14 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
-import { parseSetFilter } from "../lib/mediux";
+import { describe, expect, it, vi } from "vitest";
+import { ApiError } from "../lib/api";
+import {
+  currentApplications,
+  mediuxApi,
+  onePerSlot,
+  parseSetFilter,
+  type MediuxApplication,
+  type MediuxAsset,
+} from "../lib/mediux";
 import { calls } from "./harness";
 import { renderAppWith } from "./routes";
 
@@ -101,5 +109,134 @@ describe("MediUX sets in the Title artwork drawer", () => {
     expect(parseSetFilter("textless")).toEqual({ language: "xx" });
     expect(parseSetFilter("@RedHeadJedi de")).toEqual({ creator: "RedHeadJedi", language: "de" });
     expect(parseSetFilter("minimal dark")).toEqual({ q: "minimal dark" });
+  });
+
+  it("shows owner text for MediUX error codes and keeps the typed body", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        Response.json(
+          { error: { code: "preview_expired", message: "preview 42 expired", details: { id: "42" } } },
+          { status: 410 },
+        ),
+      ),
+    );
+    const err = await mediuxApi
+      .apply({ previewId: "42", assetIds: [], autoSync: false, skipTitleOverlays: false })
+      .catch((e: unknown) => e);
+    vi.unstubAllGlobals();
+    expect(err).toBeInstanceOf(ApiError);
+    expect((err as ApiError).code).toBe("preview_expired");
+    expect((err as ApiError).message).toBe(
+      "This preview expired. Open the set again to refresh it.",
+    );
+  });
+
+  it("keeps the newest record that still holds images, per set and per pasted YAML", () => {
+    const app = (
+      id: string,
+      setId: string,
+      appliedAt: string,
+      status: "applied" | "reverted" = "applied",
+    ): MediuxApplication => ({
+      id,
+      setId,
+      setType: "show",
+      creator: { username: "c" },
+      title: "t",
+      appliedAt,
+      autoSync: false,
+      skipTitleOverlays: true,
+      syncAvailable: setId !== "0",
+      assets: [
+        { assetId: `${id}:p`, kind: "poster", targetKey: "k", targetLabel: "P", imageUrl: "", status },
+      ],
+    });
+    const current = currentApplications([
+      app("new", "7", "2026-12-21T12:05:00Z"),
+      app("old", "7", "2026-12-21T12:00:00Z"),
+      app("gone", "8", "2026-12-21T12:09:00Z", "reverted"),
+      app("y1", "0", "2026-12-21T12:01:00Z"),
+      app("y2", "0", "2026-12-21T12:02:00Z"),
+    ]);
+    expect(current.get("show:7")?.id).toBe("new");
+    expect(current.has("show:8")).toBe(false);
+    expect([...current.keys()].filter((k) => k.startsWith("yaml:"))).toEqual([
+      "yaml:y1",
+      "yaml:y2",
+    ]);
+    const fallback = currentApplications([
+      app("old", "7", "2026-12-21T12:00:00Z"),
+      app("new", "7", "2026-12-21T12:05:00Z", "reverted"),
+    ]);
+    expect(fallback.get("show:7")?.id).toBe("old");
+  });
+
+  it("chooses one image per slot when a set offers duplicates", () => {
+    const asset = (id: string, kind: MediuxAsset["kind"], seasonNumber?: number): MediuxAsset => ({
+      id,
+      setId: "1",
+      kind,
+      targetKey: "k",
+      targetLabel: id,
+      imageUrl: "",
+      allowed: true,
+      seasonNumber,
+    });
+    const assets = [
+      asset("p1", "poster"),
+      asset("p2", "poster"),
+      asset("s1a", "season_poster", 1),
+      asset("s1b", "season_poster", 1),
+      asset("s2", "season_poster", 2),
+    ];
+    expect([...onePerSlot(assets, assets.map((a) => a.id))]).toEqual(["p1", "s1a", "s2"]);
+    expect([...onePerSlot(assets, ["p1", "p2"], new Set(["p2"]))]).toEqual(["p2"]);
+  });
+
+  it("shows a fully restored set as not applied, with nothing to restore or sync", async () => {
+    const { fake, drawer } = await openTitleArtwork();
+    fireEvent.click(await within(drawer).findByRole("button", { name: /by RedHeadJedi/ }, WAIT));
+    await within(drawer).findByRole("checkbox", { name: "Poster" }, WAIT);
+    fireEvent.click(within(drawer).getByRole("button", { name: "Apply set" }));
+    await within(drawer).findByText("Applied · Auto-sync", {}, WAIT);
+    expect(within(drawer).getByRole("button", { name: "Sync now" })).toBeEnabled();
+
+    fireEvent.click(within(drawer).getByRole("button", { name: "Revert set" }));
+    await waitFor(() =>
+      expect(calls(fake, "POST", "/artwork/mediux/applications/app1/revert")).toHaveLength(1),
+    );
+    await waitFor(() => expect(within(drawer).queryByText(/^Applied/)).toBeNull(), WAIT);
+    expect(within(drawer).queryByRole("button", { name: "Sync now" })).toBeNull();
+    expect(within(drawer).getByRole("button", { name: "Revert set" })).toBeDisabled();
+  });
+
+  it("keeps each pasted YAML application as its own card and never previews set 0", async () => {
+    const { fake, drawer } = await openTitleArtwork();
+    for (const id of ["31415", "27182"]) {
+      fireEvent.click(within(drawer).getByRole("button", { name: "Import URL / YAML" }));
+      fireEvent.change(
+        await within(drawer).findByLabelText("MediUX link, set ID, boxset ID or YAML"),
+        { target: { value: `show:\n  ${id}:\n    url_poster: x` } },
+      );
+      fireEvent.click(within(drawer).getByRole("button", { name: "Preview set" }));
+      const apply = await within(drawer).findByRole("button", { name: "Apply set" }, WAIT);
+      await waitFor(() => expect(apply).toBeEnabled(), WAIT);
+      expect(within(drawer).getByRole("switch", { name: /Auto-sync/ })).toBeDisabled();
+      fireEvent.click(apply);
+      await waitFor(
+        () => expect(within(drawer).getByRole("button", { name: "Sync now" })).toBeDisabled(),
+        WAIT,
+      );
+    }
+    expect(within(drawer).getAllByText("Pasted YAML")).toHaveLength(1);
+    const cards = within(drawer).getAllByText("Applied");
+    expect(cards).toHaveLength(2);
+
+    const previews = calls(fake, "POST", "/artwork/mediux/preview").length;
+    fireEvent.click(within(drawer).getAllByRole("button", { name: /by MediUX creator/ })[0]!);
+    expect(await within(drawer).findByText(/Pasted YAML isn't kept/, {}, WAIT)).toBeInTheDocument();
+    expect(calls(fake, "POST", "/artwork/mediux/preview")).toHaveLength(previews);
+    expect(within(drawer).getByRole("button", { name: "Revert set" })).toBeEnabled();
   });
 });

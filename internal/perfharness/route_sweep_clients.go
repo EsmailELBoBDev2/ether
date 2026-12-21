@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"maps"
 	"net/http"
 	"regexp"
 	"strings"
@@ -48,7 +49,41 @@ func sweepRestrictedRequest(request sweepRequest) bool {
 	if sweepRestrictedSurfaces[request.key.Surface] {
 		return request.key.Method == http.MethodGet || request.key.Method == http.MethodHead
 	}
-	return sweepHomeRequest(request)
+	return sweepHomeRequest(request) || sweepRestrictedPlexDecision(request)
+}
+
+func sweepRestrictedPlexDecision(request sweepRequest) bool {
+	if request.key.Surface != "plex" || request.client.Name != "plex-appletv" ||
+		(request.key.Method != http.MethodGet && request.key.Method != http.MethodHead) {
+		return false
+	}
+	return request.key.Pattern == plexDecisionFixture ||
+		request.key.Pattern == "/{ttype:video|music|audio|subtitles}/:/transcode/universal/decision"
+}
+
+const restrictedPlexDecisionMovie = "restrictedPlexDecisionMovie"
+
+func (r *Runner) discoverRestrictedPlexDecision(ctx context.Context, viewer Viewer, client Client) error {
+	prepared := r.session(viewer, client)
+	delete(prepared.vars, restrictedPlexDecisionMovie)
+	discovery := &session{Viewer: prepared.Viewer, vars: maps.Clone(prepared.vars)}
+	delete(discovery.vars, "movieSection")
+	delete(discovery.vars, "movieKey")
+	for _, step := range []Step{
+		{Name: "restricted decision section", Path: "/library/sections", Discover: discoverPlexSections},
+		{Name: "restricted decision movie", Path: "/library/sections/{movieSection}/all?type=1&sort=titleSort&X-Plex-Container-Start=0&X-Plex-Container-Size=60", Discover: discoverPlexItem("movieKey", "movie")},
+	} {
+		result := r.do(ctx, "sweep-setup", client, discovery, step)
+		if result.Status != http.StatusOK || result.Err != "" {
+			return fmt.Errorf("%s discovery for %s failed (HTTP %d)", step.Name, client.Name, result.Status)
+		}
+	}
+	movie := discovery.vars["movieKey"]
+	if movie == "" {
+		return fmt.Errorf("restricted decision discovery for %s returned no visible movie", client.Name)
+	}
+	prepared.vars[restrictedPlexDecisionMovie] = movie
+	return nil
 }
 
 func sweepHomeRequest(request sweepRequest) bool {

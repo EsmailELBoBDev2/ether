@@ -47,6 +47,67 @@ func TestSweepPlexShowSectionRequestsIncludeRestrictedViewer(t *testing.T) {
 	}
 }
 
+func TestSweepRestrictedPlexDecisionDiscoversOwnMovie(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body string
+		want string
+	}{
+		{"visible movie", `{"MediaContainer":{"Metadata":[{"type":"movie","ratingKey":"202"}]}}`, "202"},
+		{"owner-only movie", `{"MediaContainer":{"Metadata":[]}}`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mux := http.NewServeMux()
+			for path, body := range map[string]string{
+				"/library/sections":       `{"MediaContainer":{"Directory":[{"type":"movie","key":"2"}]}}`,
+				"/library/sections/2/all": tc.body,
+			} {
+				mux.HandleFunc("GET "+path, func(w http.ResponseWriter, req *http.Request) {
+					if req.Header.Get("X-Plex-Token") != "restricted-token" {
+						t.Error("movie discovery used the owner's identity")
+						http.Error(w, "wrong viewer", http.StatusForbidden)
+						return
+					}
+					_, _ = io.WriteString(w, body)
+				})
+			}
+			server := httptest.NewServer(mux)
+			defer server.Close()
+			address, err := url.Parse(server.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			port, err := strconv.Atoi(address.Port())
+			if err != nil {
+				t.Fatal(err)
+			}
+			viewer := Viewer{ID: 2, Username: "restricted", PlexToken: "restricted-token"}
+			runner := NewRunner(port, true, []Viewer{viewer})
+			defer runner.Close()
+			client := plexClient("plex-appletv", "Plex for Apple TV", "tvOS", "Apple TV")
+			prepared := runner.session(viewer, client)
+			prepared.vars["movieSection"] = "1"
+			prepared.vars["movieKey"] = "101"
+			prepared.vars[restrictedPlexDecisionMovie] = "101"
+			for _, method := range []string{http.MethodGet, http.MethodHead} {
+				for _, pattern := range []string{plexDecisionFixture, "/{ttype:video|music|audio|subtitles}/:/transcode/universal/decision"} {
+					request := sweepRequest{key: MatrixRouteKey{"plex", method, pattern}, client: client}
+					if !sweepRestrictedRequest(request) {
+						t.Errorf("missing restricted replay for %s %s", method, pattern)
+					}
+				}
+			}
+			err = runner.discoverRestrictedPlexDecision(t.Context(), viewer, client)
+			if got := prepared.vars[restrictedPlexDecisionMovie]; got != tc.want || (err == nil) != (tc.want != "") {
+				t.Fatalf("restricted key = %q, err = %v, want %q", got, err, tc.want)
+			}
+			if prepared.vars["movieSection"] != "1" || prepared.vars["movieKey"] != "101" {
+				t.Fatal("decision discovery changed other sweep fixture bindings")
+			}
+		})
+	}
+}
+
 func TestRouteSweepRegisteredConsoleCatalogSearchColdAndWarm(t *testing.T) {
 	const path = "/ether/api/catalog/search"
 	mux := http.NewServeMux()

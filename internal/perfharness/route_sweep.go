@@ -254,11 +254,17 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal, restricted View
 	}
 	if restricted.ID != 0 {
 		// A restricted viewer's Home runs policy checks the owner's never
-		// does. Replay every Home request, and every read of a surface that
-		// is all per-viewer catalogue, as that viewer too.
+		// does. Replay Home, named Plex decision fixtures and reads of
+		// surfaces with per-viewer catalogues as that viewer too.
 		for _, request := range slices.Clone(requests) {
 			if request.skip == "" && sweepRestrictedRequest(request) {
 				switch request.key.Surface {
+				case "plex":
+					if sweepRestrictedPlexDecision(request) {
+						// Construct the request anew even if the registered
+						// fallback already bound the owner's fixture variables.
+						request.step.Path = strings.Replace(plexDecisionFixture, "{movieKey}", "{"+restrictedPlexDecisionMovie+"}", 1)
+					}
 				case "jellyfin", "emby":
 					// Registered fallback steps bind parameters immediately,
 					// including the user ID in the path and query.
@@ -283,6 +289,14 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal, restricted View
 		requests = slices.DeleteFunc(requests, func(request sweepRequest) bool {
 			return !include(request.sampleKey("cold"))
 		})
+	}
+	for _, request := range requests {
+		if request.restricted && sweepRestrictedPlexDecision(request) {
+			if err := r.discoverRestrictedPlexDecision(ctx, restricted, request.client); err != nil {
+				return nil, err
+			}
+			break
+		}
 	}
 	if r.sweepReversed {
 		slices.Reverse(requests)

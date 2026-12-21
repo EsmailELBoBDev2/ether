@@ -379,6 +379,14 @@ func (a Source) readEntry(ctx context.Context, req frontend.ArtworkRequest, entr
 		}
 		return a.remote(ctx, entry.programmePath, width)
 	case entry.ownerKind != "":
+		if entry.discovery && a.Discovery != nil {
+			if t, err := a.title(ctx, req.Item); err == nil && a.visible(ctx, req.Viewer, t) {
+				ctx := a.Discovery.WithArtworkCredits(ctx, t)
+				if data, ct, err := a.Discovery.RenderArtworkSized(ctx, req.Viewer, t, "poster", req.Device.Language, kitimages.PosterWidthBucket(width)); err == nil {
+					return data, ct, nil
+				}
+			}
+		}
 		return a.OwnerArtwork(ctx, req, entry.ownerKind)
 	case entry.channel != nil:
 		// Recheck this channel only. Listing every channel here made a home

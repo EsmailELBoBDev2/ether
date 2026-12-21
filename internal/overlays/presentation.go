@@ -49,7 +49,16 @@ func (s *Service) inspectWithAspect(ctx context.Context, u *core.User, t *core.T
 	if cfg.hasCreditsLayer() {
 		out.Layers = append(out.Layers, creditsLayerReport(t, cfg, out.Elements.CreditsLabel, lang))
 	}
-	if cfg.ArtworkMode == ArtworkModeTextless {
+	kind := studioArtworkKind(t, landscape)
+	skipped := s.skipTitleLayers(ctx, t, kind)
+	if !skipped && kind == "backdrop" && t.BackdropPath == "" {
+		skipped = s.skipTitleLayers(ctx, t, "poster")
+	}
+	if skipped {
+		for _, key := range []string{"logo", "vignette"} {
+			out.Layers = append(out.Layers, LayerReport{Key: key, State: "skipped", Labels: []string{}, Reason: "custom_artwork"})
+		}
+	} else if cfg.ArtworkMode == ArtworkModeTextless {
 		out.Layers = append(out.Layers, s.logoLayerReport(ctx, u, t, cfg, lang, landscape))
 	}
 	return out

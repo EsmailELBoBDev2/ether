@@ -93,3 +93,33 @@ func TestLocalAssetsFollowFolder(t *testing.T) {
 		t.Fatalf("followed a linked title folder: %q", got)
 	}
 }
+
+func TestMediUXKometaAssetFolderSpecialsAndCollections(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	show := &core.Title{Key: core.ShowKey(4), Type: core.TypeShow, Title: "Series", Year: 2022}
+	for _, tc := range []struct {
+		title *core.Title
+		kind  string
+		file  string
+	}{
+		{&core.Title{Key: core.SeasonKey(4, 0), Type: core.TypeSeason}, "poster", "Series (2022)/Season00.png"},
+		{&core.Title{Key: core.EpisodeKey(4, 0, 2), Type: core.TypeEpisode, Episode: 2}, "still", "Series (2022)/S00E02.webp"},
+		{&core.Title{Key: core.CollectionKey(44), Title: "My collection"}, "backdrop", "My collection/background.jpg"},
+		{show, "logo", "Series (2022)/logo.png"},
+	} {
+		path := filepath.Join(root, tc.file)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("art"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var assets LocalAssets
+		if got := assets.PathFor(t.Context(), root, tc.title, show, tc.kind); got != path {
+			t.Errorf("%s resolved to %q, want %s", tc.kind, got, tc.file)
+		}
+	}
+}

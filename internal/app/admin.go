@@ -447,6 +447,7 @@ func (a *App) buildAdmin() http.Handler {
 			return a.images.GetCatalogPoster(ctx, title, title.PosterPath, title.Language, width)
 		},
 		TitlePosters:          a.titlePosters(),
+		MediUX:                a.mediuxArtwork(),
 		OwnerArtwork:          a.artwork,
 		PlexWatch:             a.plexWatchAPI(),
 		Trakt:                 a.traktAPI(),

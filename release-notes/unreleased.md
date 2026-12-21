@@ -25,3 +25,4 @@
 - Jellyfin and Emby can open item details from older version links and report when the selected release is unavailable.
 - The plugin live-events drawer shows all games that are live or delayed, including those beyond the usual preview limit.
 - The empty Add Site picker explains where to get site definitions and opens the settings to add a source.
+- Browse MediUX sets in Posters Studio and choose posters, season artwork, and episode title cards. Ether keeps the previous artwork so you can restore it later. Thanks to Kakasanti (@drondeseries) for proposing and shaping the integration.

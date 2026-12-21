@@ -706,9 +706,13 @@ func storedPostingDriver(arm storedPostingArm) string {
 // PostgreSQL the same reads in one fixed statement,
 // renderPostgresPostingRanks), and as the previous release ranked until then.
 func (c *Catalog) renderStoredPostingRanks(ctx context.Context, arms []storedPostingArm, visible string, visibleArgs []any, prefix int, count bool) storedLexemeRankSource {
+	return c.renderPostingRanks(ctx, arms, visible, visibleArgs, prefix, count, false)
+}
+
+func (c *Catalog) renderPostingRanks(ctx context.Context, arms []storedPostingArm, visible string, visibleArgs []any, prefix int, count, picker bool) storedLexemeRankSource {
 	if c.storedRankReady(ctx) {
 		if store.DialectOf(c.db) == store.Postgres {
-			return c.renderPostgresPostingRanks(arms, visible, visibleArgs, prefix, count)
+			return c.renderPostgresPostingRanks(arms, visible, visibleArgs, prefix, count, picker)
 		}
 		return c.renderRankedPostingRanks(arms, visible, visibleArgs, prefix, count)
 	}

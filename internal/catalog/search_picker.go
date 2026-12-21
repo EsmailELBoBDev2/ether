@@ -32,7 +32,7 @@ func (c *Catalog) titlePickerRanks(ctx context.Context, q searchQuery, movie, sh
 	// scorer rejects enough to leave a short page, use its full budget.
 	window := min(searchMaxCandidates, 4*limit)
 	for {
-		source := c.renderStoredPostingRanks(ctx, arms, "", nil, window, false).groupTitles()
+		source := c.renderPostingRanks(ctx, arms, "", nil, window, false, true).groupTitles()
 		hits, err := c.readLexemeRankSource(ctx, source, UnmatchedTitleName, window)
 		if err != nil || len(hits) == 0 {
 			return nil, nil, nil, err

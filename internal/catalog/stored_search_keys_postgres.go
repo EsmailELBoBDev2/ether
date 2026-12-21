@@ -21,7 +21,7 @@ import (
 // add to the statement. Each read is a subquery the planner cannot pull up
 // (LIMIT, or OFFSET 0), so every arm row drives its own index range: pulled
 // up, a whole-list read joins the arm rows to the posting table instead.
-func (c *Catalog) renderPostgresPostingRanks(arms []storedPostingArm, visible string, visibleArgs []any, prefix int, count bool) storedLexemeRankSource {
+func (c *Catalog) renderPostgresPostingRanks(arms []storedPostingArm, visible string, visibleArgs []any, prefix int, count, picker bool) storedLexemeRankSource {
 	type block struct {
 		kinds     string
 		franchise bool
@@ -45,7 +45,7 @@ func (c *Catalog) renderPostgresPostingRanks(arms []storedPostingArm, visible st
 	var chunks []string
 	var args []any
 	for _, b := range blocks {
-		sql, bind := c.renderPostgresPostingBlock(b.arms, b.kinds, b.franchise, visible, visibleArgs, prefix, count)
+		sql, bind := c.renderPostgresPostingBlock(b.arms, b.kinds, b.franchise, visible, visibleArgs, prefix, count, picker)
 		chunks = append(chunks, sql)
 		args = append(args, bind...)
 	}
@@ -174,7 +174,7 @@ func postgresArmGram(alias string) string {
 	return alias + ".gram>=a.lo AND " + alias + ".gram<a.hi AND (a.strict=0 OR " + alias + ".gram>a.lo)"
 }
 
-func (c *Catalog) renderPostgresPostingBlock(arms []storedPostingArm, kinds string, franchise bool, visible string, visibleArgs []any, prefix int, count bool) (string, []any) {
+func (c *Catalog) renderPostgresPostingBlock(arms []storedPostingArm, kinds string, franchise bool, visible string, visibleArgs []any, prefix int, count, picker bool) (string, []any) {
 	rows := newPostgresPostingArms(arms)
 	from, args := rows.from()
 	tail := func(kind string) (string, []any) {
@@ -244,21 +244,35 @@ func (c *Catalog) renderPostgresPostingBlock(arms []storedPostingArm, kinds stri
 	read := max(storedPostingCompleteRead, prefix)
 	completeWhere, completeArgs := tail(kind)
 	walkWhere, walkArgs := tail(kind)
-	args = append(args, read+1, read, read)
+	start := " CROSS JOIN LATERAL (SELECT COUNT(*) AS n FROM (SELECT 1 FROM catalog_search_postings c WHERE " +
+		postgresArmGram("c") + " LIMIT ?) AS posting_probe) AS probe CROSS JOIN LATERAL ("
+	complete := "(SELECT c.gram,c.key FROM catalog_search_postings c WHERE probe.n<=? AND " + postgresArmGram("c") +
+		" LIMIT ?) AS posting_hits CROSS JOIN LATERAL (SELECT * FROM catalog_search_postings WHERE gram=posting_hits.gram AND key=posting_hits.key OFFSET 0) AS p"
+	end := ") AS r"
+	args = append(args, read+1, read)
+	if picker {
+		// The bounded probe already visits every posting in a short range.
+		// Keep its rank columns for the complete branch and reuse its count
+		// to select the same tier walk for longer ranges.
+		start = " CROSS JOIN LATERAL (WITH picker_postings AS MATERIALIZED (" +
+			"SELECT c.key,c.tier,c.impact,c.kind,c.year FROM catalog_search_postings c WHERE " + postgresArmGram("c") +
+			" LIMIT ?) SELECT matches.* FROM (SELECT COUNT(*) AS n FROM picker_postings) AS probe CROSS JOIN LATERAL ("
+		complete = "(SELECT * FROM picker_postings WHERE probe.n<=? OFFSET 0) AS p"
+		end = ") AS matches) AS r"
+	} else {
+		args = append(args, read)
+	}
 	args = append(args, completeArgs...)
 	args = append(args, prefix, read)
 	args = append(args, walkArgs...)
 	args = append(args, prefix, prefix)
-	return "SELECT r.key,r.name_rank,r.score FROM " + from +
-		" CROSS JOIN LATERAL (SELECT COUNT(*) AS n FROM (SELECT 1 FROM catalog_search_postings c WHERE " + postgresArmGram("c") +
-		" LIMIT ?) AS posting_probe) AS probe CROSS JOIN LATERAL (" +
-		"SELECT * FROM (" + columns + " FROM (SELECT c.gram,c.key FROM catalog_search_postings c WHERE probe.n<=? AND " +
-		postgresArmGram("c") + " LIMIT ?) AS posting_hits CROSS JOIN LATERAL (SELECT * FROM catalog_search_postings WHERE gram=posting_hits.gram AND key=posting_hits.key OFFSET 0) AS p" +
+	return "SELECT r.key,r.name_rank,r.score FROM " + from + start +
+		"SELECT * FROM (" + columns + " FROM " + complete +
 		join + " WHERE " + completeWhere + " GROUP BY 1,2,3 ORDER BY score DESC,key LIMIT ?) AS posting_complete" +
 		" UNION ALL SELECT * FROM (SELECT w.key,w.name_rank,w.score FROM (SELECT tier FROM generate_series(0," +
 		strconv.Itoa(len(storedPostingBase)-1) + ") AS tier WHERE probe.n>? AND a.driver<>'' AND (a.tiers>>tier)&1=1) AS tiers" +
 		" CROSS JOIN LATERAL (" + columns + " FROM catalog_search_postings p" + join +
 		" WHERE p.gram=a.driver AND p.tier=tiers.tier AND (a.ranged=0 OR EXISTS (SELECT 1 FROM catalog_search_postings x WHERE x.key=p.key AND " +
 		postgresArmGram("x") + " LIMIT 1 OFFSET 0)) AND " + walkWhere +
-		" ORDER BY p.impact DESC,p.key LIMIT ?) AS w ORDER BY w.score DESC,w.key LIMIT ?) AS posting_walk) AS r", args
+		" ORDER BY p.impact DESC,p.key LIMIT ?) AS w ORDER BY w.score DESC,w.key LIMIT ?) AS posting_walk" + end, args
 }

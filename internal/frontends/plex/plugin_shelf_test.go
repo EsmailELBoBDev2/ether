@@ -30,6 +30,15 @@ type retainedPluginShelfTestExperience struct {
 	retained func(context.Context, *frontend.Viewer, frontend.Device, string, string) (frontend.PluginShelfRows, error)
 }
 
+func (e *retainedPluginShelfTestExperience) PublishedViews(ctx context.Context) ([]frontend.View, error) {
+	views, err := e.revisionedPluginShelfExperience.PublishedViews(ctx)
+	// Pin-independent Home can read every visible library. This fixture
+	// publishes only the native and plugin libraries its readers model.
+	return slices.DeleteFunc(views, func(view frontend.View) bool {
+		return view.ID != "1" && view.ID != "9"
+	}), err
+}
+
 func (e *retainedPluginShelfTestExperience) PluginLibraryRetainedRows(ctx context.Context, v *frontend.Viewer, dev frontend.Device, view, tab string) (frontend.PluginShelfRows, error) {
 	return e.retained(ctx, v, dev, view, tab)
 }
@@ -315,7 +324,11 @@ func TestColdAppleTVHomeServesAuthorizedRetainedPluginShelves(t *testing.T) {
 				exp := &retainedPluginShelfTestExperience{
 					revisionedPluginShelfExperience: &revisionedPluginShelfExperience{pluginShelfTestExperience: &pluginShelfTestExperience{
 						kindVideoHubExperience: &kindVideoHubExperience{Experience: base.experienceService()},
-						read: func(ctx context.Context, v *frontend.Viewer, _ frontend.Device, _, _ string) ([]frontend.Row, error) {
+						read: func(ctx context.Context, v *frontend.Viewer, _ frontend.Device, view, tab string) ([]frontend.Row, error) {
+							if v.ID != tc.viewer.ID || view != "9" || tab != "" {
+								t.Errorf("ordinary read used viewer %d, library %q, tab %q", v.ID, view, tab)
+								return nil, frontend.ErrForbidden
+							}
 							ordinaryReads.Add(1)
 							select {
 							case <-release:

@@ -88,7 +88,8 @@ func isSweepTimingPhase(phase string) bool {
 		}
 	}
 	switch stage {
-	case "authentication", "admission", "admission_timeout", "handler", "publication_wait", "page_assembly_wait", "page_assembly",
+	case "dispatch", "authentication", "admission", "admission_timeout", "handler", "publication_wait", "page_assembly_wait", "page_assembly",
+		"latest_candidates", "activity_user_data", "activity_page_facts", "activity_artwork", "activity_render_items",
 		"section_hubs_cache_lookup", "section_hubs_cache_validation", "section_hubs_candidate_facts", "section_hubs_continue_watching",
 		"section_hubs_discovery", "section_hubs_finalize", "section_hubs_layout", "section_hubs_playlists",
 		"section_hubs_recently_added", "section_hubs_response", "section_hubs_revision", "section_hubs_revision_failed",
@@ -97,7 +98,11 @@ func isSweepTimingPhase(phase string) bool {
 		"hub_search_people_join", "hub_search_render", "hub_search_response", "hub_search_scope", "hub_search_selection",
 		"hub_search_show_counts", "hub_search_supplements", "hub_search_versions",
 		"search_hints_artwork", "search_hints_assembly", "search_hints_catch_up", "search_hints_filters", "search_hints_live",
-		"search_hints_people", "search_hints_response", "search_hints_titles", "search_hints_wait_live", "search_hints_wait_people", "search_hints_wait_titles":
+		"search_hints_people", "search_hints_response", "search_hints_titles", "search_hints_wait_live", "search_hints_wait_people", "search_hints_wait_titles",
+		"search_hints_titles_admission", "search_hints_titles_credit_candidates", "search_hints_titles_rank_setup",
+		"search_hints_titles_page_rank", "search_hints_titles_frequency_total", "search_hints_titles_exact_total",
+		"search_hints_titles_leading_results", "search_hints_titles_title_details", "search_hints_titles_index_candidates",
+		"search_hints_titles_discovery_candidates", "search_hints_titles_live_policy":
 		return true
 	}
 	return false

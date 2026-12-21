@@ -7,7 +7,24 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
+
+func TestSweepFailureTimingPreservesLatestAndHintsPhases(t *testing.T) {
+	for _, stage := range []string{"latest_candidates", "search_hints_wait_titles"} {
+		trace := TraceRecord{Status: http.StatusServiceUnavailable}
+		trace.SetSweepFailureTiming("catalogue_deadline", stage, map[string]time.Duration{
+			stage: time.Second, "search_hints_titles_exact_total": 500 * time.Millisecond,
+			"search_hints_titles_page_rank": 200 * time.Millisecond, "search_hints_titles_private_value": time.Second,
+		})
+		failure := trace.FailureTiming
+		if failure == nil || failure.Phase != stage || failure.Reason != "catalogue_deadline" || len(failure.Phases) != 3 ||
+			failure.Phases["search_hints_titles_exact_total"] != 500*time.Millisecond ||
+			failure.Phases["search_hints_titles_page_rank"] != 200*time.Millisecond {
+			t.Fatalf("unexpected sanitized failure timing: %+v", failure)
+		}
+	}
+}
 
 func TestRestrictedPlexMovieSectionSweepRequiresThreeHubs(t *testing.T) {
 	const full = `{"MediaContainer":{"size":3,"Hub":[{},{},{}]}}`

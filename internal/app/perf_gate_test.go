@@ -88,7 +88,11 @@ func TestPerformanceGate(t *testing.T) {
 	small := runPerfScale(t, "small", smallScale, mode == "quick")
 	var seed *perfScaleSeed
 	if mode != "quick" {
-		seed = &perfScaleSeed{scale: largeScale}
+		localSQLite := os.Getenv(PerfGatePGEnv) == "" && os.Getenv("ETHER_DEPLOYMENT_FILE") == "" && !(config.Database{}).Effective(os.Getenv).IsPostgres()
+		seed = &perfScaleSeed{
+			scale:         largeScale,
+			preparedShelf: mode == "1" && localSQLite && largeScale.PluginItems > 0,
+		}
 	}
 	large := runPerfScaleWithSeed(t, "large", largeScale, mode == "quick", seed)
 	var report bytes.Buffer
@@ -665,12 +669,15 @@ func openPerfScaleCatalogue(t *testing.T, ctx context.Context, dir string, scale
 	return db
 }
 
-// perfScaleSeed holds the generated catalogue before either pass mints
-// credentials or opens an App. Only the closed, checkpointed SQLite file is
-// cloned. Config, keys, plugin publication and imports belong to each pass.
+// perfScaleSeed holds the closed, checkpointed SQLite fixture before either
+// pass mints credentials or serves any requests. Mode 1 also builds the initial
+// plugin shelf cells and their fixed fixture collection here. Neither pass can
+// update the seed. Layout, app caches and later policy changes belong to each
+// pass, as do settings, keys, playback state changes and traces.
 type perfScaleSeed struct {
-	scale perfharness.Scale
-	path  string
+	scale         perfharness.Scale
+	preparedShelf bool
+	path          string
 }
 
 func (s *perfScaleSeed) openClone(t *testing.T, ctx context.Context, dir, name string) *sql.DB {
@@ -679,6 +686,25 @@ func (s *perfScaleSeed) openClone(t *testing.T, ctx context.Context, dir, name s
 		start := time.Now()
 		seedDir := t.TempDir()
 		db := openPerfScaleCatalogue(t, ctx, seedDir, s.scale, false)
+		if s.preparedShelf {
+			if err := db.Close(); err != nil {
+				t.Fatal(err)
+			}
+			started := time.Now()
+			preparePerfShelfSeed(t, ctx, seedDir)
+			t.Logf("%s: published initial plugin shelves in the clean seed in %s", name, time.Since(started).Round(time.Millisecond))
+			var err error
+			db, err = store.Open(ctx, seedDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The preparation App opened auth but issued no credentials.
+			// Each replay App generates its own cast signing key at startup.
+			if _, err := db.ExecContext(ctx, `DELETE FROM auth_cast_signing_key`); err != nil {
+				db.Close()
+				t.Fatal(err)
+			}
+		}
 		checkpointErr := store.CheckpointFull(ctx, db)
 		if err := errors.Join(checkpointErr, db.Close()); err != nil {
 			t.Fatalf("%s: close clean catalogue seed: %v", name, err)
@@ -696,6 +722,36 @@ func (s *perfScaleSeed) openClone(t *testing.T, ctx context.Context, dir, name s
 		t.Fatal(err)
 	}
 	return db
+}
+
+func preparePerfShelfSeed(t *testing.T, ctx context.Context, dir string) {
+	t.Helper()
+	configurePerfScale(t, dir, false, freePorts(t, 3))
+	var appLog bytes.Buffer
+	a, err := New(ctx, Options{
+		DataDir: dir, CatalogNow: perfGateNow, fixtureNow: perfGateNow,
+		Logger:               slog.New(slog.NewTextHandler(&appLog, &slog.HandlerOptions{Level: slog.LevelWarn})),
+		fixturePerfTracePath: filepath.Join(dir, "setup-trace.jsonl"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		a.Close()
+		if t.Failed() {
+			t.Log(appLog.String())
+		}
+	}()
+	viewers, err := perfharness.FixtureViewers(ctx, a.db, perfharness.RestrictedViewer+1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := publishPerfPluginShelfAdmission(ctx, a, dir, viewers, 1); err != nil {
+		t.Fatalf("publish clean seed plugin shelves: %v", err)
+	}
+	if err := a.waitForIdle(ctx); err != nil {
+		t.Fatalf("settle clean seed plugin shelves: %v", err)
+	}
 }
 
 func seedPerfScale(t *testing.T, ctx context.Context, dir, name string, scale perfharness.Scale, sweep bool, seed *perfScaleSeed) ([]perfharness.Viewer, map[string]int) {
@@ -781,6 +837,115 @@ func TestPerfScaleSeedClonesAreIndependent(t *testing.T) {
 	}
 }
 
+func TestPerfPreparedShelfSeedParity(t *testing.T) {
+	t.Setenv("ETHER_PERF_GATE_FIXTURES", "")
+	t.Setenv(config.DatabaseURLEnv, "")
+	t.Setenv("ETHER_DEPLOYMENT_FILE", "")
+	ctx := t.Context()
+	scale := perfharness.SmallScale.Divide(1000)
+	scale.HistoryPerViewer, scale.InProgressPerViewer = 12, 4
+	scale.PluginItems = 125
+
+	// Build the ordinary per-pass fixture as the reference. Compare the
+	// actual admitted items for every viewer and view, including the collection.
+	controlDir := t.TempDir()
+	configurePerfScale(t, controlDir, false, freePorts(t, 3))
+	viewers, _ := seedPerfScale(t, ctx, controlDir, "control", scale, false, nil)
+	control, err := New(ctx, Options{DataDir: controlDir, CatalogNow: perfGateNow, fixtureNow: perfGateNow, Logger: discardLog()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer control.Close()
+	if err := publishPerfPluginShelfFixture(ctx, control, controlDir, viewers, 1); err != nil {
+		t.Fatal(err)
+	}
+	want := perfShelfSeedEntries(t, control.db)
+	control.Close()
+
+	seed := &perfScaleSeed{scale: scale, preparedShelf: true}
+	var firstKey string
+	for _, name := range []string{"first", "repeat"} {
+		dir := t.TempDir()
+		configurePerfScale(t, dir, false, freePorts(t, 3))
+		db := seed.openClone(t, ctx, dir, name)
+		defer db.Close()
+		var credentials, layouts int
+		err := db.QueryRowContext(ctx, `SELECT
+			(SELECT COUNT(*) FROM auth_tokens WHERE source='etherperf') +
+			(SELECT COUNT(*) FROM identity_grants) +
+			(SELECT COUNT(*) FROM identity_links WHERE provider='local' AND password_hash<>'') +
+			(SELECT COUNT(*) FROM auth_cast_signing_key),
+			(SELECT COUNT(*) FROM personalize_pages WHERE page='home')`).Scan(&credentials, &layouts)
+		if err != nil || credentials != 0 || layouts != 0 {
+			t.Fatalf("%s clone inherited replay setup: credentials=%d layouts=%d err=%v", name, credentials, layouts, err)
+		}
+		if got := perfShelfSeedEntries(t, db); !slices.Equal(got, want) {
+			t.Fatalf("%s clone differs from the independently published fixture (%d vs %d admitted items)", name, len(got), len(want))
+		}
+		if _, err := perfharness.MintCredentials(ctx, db, perfharness.RestrictedViewer+1); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+		a, err := New(ctx, Options{DataDir: dir, CatalogNow: perfGateNow, fixtureNow: perfGateNow, Logger: discardLog()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer a.Close()
+		if err := mountPerfPreparedShelves(ctx, a, dir); err != nil {
+			t.Fatal(err)
+		}
+		if got := perfShelfSeedEntries(t, a.db); !slices.Equal(got, want) {
+			t.Fatalf("%s App mounted a different plugin shelf generation", name)
+		}
+		key := a.cfg.KeyFingerprint()
+		if key == "" || key == firstKey {
+			t.Fatalf("%s App did not create a fresh credential key", name)
+		}
+		firstKey = key
+		// Mutate the clone after mounting. The repeat must start with the
+		// original cells and no credentials or saved Home layout.
+		if _, err := a.db.ExecContext(ctx, `DELETE FROM plugin_shelf_entry`); err != nil {
+			t.Fatal(err)
+		}
+		a.Close()
+	}
+}
+
+func perfShelfSeedEntries(t *testing.T, db *sql.DB) []string {
+	t.Helper()
+	rows, err := db.QueryContext(t.Context(), `SELECT v.viewer_id, v.view_id, v.library_id, e.item_ref
+		FROM plugin_shelf_viewer v
+		JOIN plugin_shelf_library l ON l.library_id=v.library_id AND l.built=l.epoch
+		JOIN plugin_shelf_cell c ON c.library_id=v.library_id AND c.policy_id=v.policy_id
+		JOIN plugin_shelf_entry e ON e.library_id=c.library_id AND e.cell=c.cell_id
+		ORDER BY v.viewer_id, v.view_id, e.item_ref`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var entries []string
+	var root, collection bool
+	for rows.Next() {
+		var viewer, view, library int64
+		var key string
+		if err := rows.Scan(&viewer, &view, &library, &key); err != nil {
+			t.Fatal(err)
+		}
+		root = root || view == library
+		collection = collection || view != library
+		entries = append(entries, fmt.Sprintf("%d/%d/%s", viewer, view, key))
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if !root || !collection {
+		t.Fatalf("fixture requires completed library and collection shelves: library=%t collection=%t", root, collection)
+	}
+	return entries
+}
+
 func runPerfScale(t *testing.T, name string, scale perfharness.Scale, quick bool, routeReplay ...perfRouteReplay) []*perfharness.Row {
 	return runPerfScaleWithSeed(t, name, scale, quick, nil, routeReplay...)
 }
@@ -857,10 +1022,17 @@ func runPerfScaleWithSeed(t *testing.T, name string, scale perfharness.Scale, qu
 	defer a.Close()
 	if !sweep && scale.PluginItems > 0 {
 		shelves := time.Now()
-		if err := publishPerfPluginShelfFixture(ctx, a, dir, viewers, 1); err != nil {
-			t.Fatalf("%s: %v", name, err)
+		if seed != nil && seed.preparedShelf {
+			if err := mountPerfPreparedShelves(ctx, a, dir); err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			t.Logf("%s: mounted plugin shelves from the clean seed in %s", name, time.Since(shelves).Round(time.Millisecond))
+		} else {
+			if err := publishPerfPluginShelfFixture(ctx, a, dir, viewers, 1); err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			t.Logf("%s: published the plugin shelf fixture for %d viewers in %s", name, len(viewers), time.Since(shelves).Round(time.Millisecond))
 		}
-		t.Logf("%s: published the plugin shelf fixture for %d viewers in %s", name, len(viewers), time.Since(shelves).Round(time.Millisecond))
 	}
 	// Cache keys without the wall-clock minute, so a replay that crosses a
 	// minute hits and misses as one that does not: the comparison is of
@@ -1193,34 +1365,53 @@ WHERE v.viewer_id=? AND v.view_id=v.library_id`, user.ID).Scan(&admitted); err !
 // holds the items of a library factor times smaller: a scaling sweep grows
 // the library and keeps each viewer's own data the same size.
 func publishPerfPluginShelfFixture(ctx context.Context, a *App, dir string, viewers []perfharness.Viewer, factor int) error {
+	lib, err := publishPerfPluginShelfAdmission(ctx, a, dir, viewers, factor)
+	if err != nil {
+		return err
+	}
+	return placePerfPluginHomeFacets(ctx, a, lib)
+}
+
+func mountPerfPreparedShelves(ctx context.Context, a *App, dir string) error {
 	lib, err := registerPerfPluginShelfFixture(ctx, a, dir)
 	if err != nil {
 		return err
 	}
+	if err := store.DrainOnlineWork(ctx, a.db); err != nil {
+		return err
+	}
+	return placePerfPluginHomeFacets(ctx, a, lib)
+}
+
+func publishPerfPluginShelfAdmission(ctx context.Context, a *App, dir string, viewers []perfharness.Viewer, factor int) (core.Library, error) {
+	lib, err := registerPerfPluginShelfFixture(ctx, a, dir)
+	if err != nil {
+		return core.Library{}, err
+	}
 	var items int
 	if err := a.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM plugin_items WHERE library_id=?`, lib.ID).Scan(&items); err != nil {
-		return err
+		return core.Library{}, err
 	}
 	collection, err := seedPerfPluginShelfCollection(ctx, a, lib, viewers[0].ID, items/max(factor, 1))
 	if err != nil {
-		return err
+		return core.Library{}, err
 	}
 	adapter := a.pluginsRT.kindCatalog
 	for _, entry := range viewers {
 		viewer, err := a.users.PolicyUser(ctx, entry.ID)
 		if err != nil {
-			return err
+			return core.Library{}, err
 		}
 		if viewer == nil || !viewer.AllowsLibrary(lib.ID) {
 			if entry.Restricted {
 				continue // A restricted viewer's library grants are its own.
 			}
-			return fmt.Errorf("fixture viewer %d cannot open plugin library %d", entry.ID, lib.ID)
+			return core.Library{}, fmt.Errorf("fixture viewer %d cannot open plugin library %d", entry.ID, lib.ID)
 		}
 		policy := a.pluginShelfViewerPolicy(viewer)
 		for _, view := range []core.Library{lib, collection} {
 			if err := adapter.PublishViewerShelfAdmission(ctx, view, viewer.ID, policy); err != nil {
-				return err
+				return core.Library{}, err
 			}
 		}
 	}
@@ -1228,9 +1419,9 @@ func publishPerfPluginShelfFixture(ctx context.Context, a *App, dir string, view
 	// gate never calls Run, so nothing serves online work: run it here, in
 	// the same bounded steps the server runs after it listens.
 	if err := store.DrainOnlineWork(ctx, a.db); err != nil {
-		return err
+		return core.Library{}, err
 	}
-	return placePerfPluginHomeFacets(ctx, a, lib)
+	return lib, nil
 }
 
 func registerPerfPluginShelfFixture(ctx context.Context, a *App, dir string) (core.Library, error) {

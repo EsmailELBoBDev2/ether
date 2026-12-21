@@ -561,7 +561,10 @@ func runParity(t *testing.T, row parityRow, before bool, keepAdd func(context.Co
 		f.clock.add(parityGap)
 	}
 	s.Close()
-	return trace
+	// The mock server may still be finishing a request after the service closes.
+	mu.Lock()
+	defer mu.Unlock()
+	return parityTrace{Steps: slices.Clone(trace.Steps)}
 }
 
 // parityService is the fixture's service with polls enough for an answer

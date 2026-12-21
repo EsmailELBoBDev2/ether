@@ -184,13 +184,15 @@ linux    livetv-m-z                         35m      ./internal/livetv/...      
 # of collection views and declared shelves.
 linux    pluginitems-a-l                    20m      ./internal/pluginitems         ^(Test[A-L]|Fuzz|Example)  -
 linux    pluginitems-m-p                    20m      ./internal/pluginitems         ^Test[M-P]  -
-linux    pluginitems-q-z                    20m      ./internal/pluginitems         ^Test[^A-P]  ^TestShelf|^TestTabSearchScale35k$
+linux    pluginitems-q-s                    20m      ./internal/pluginitems         ^Test[Q-S]  ^TestShelf|^TestTabSearchScale35k$
+linux    pluginitems-t-z                    20m      ./internal/pluginitems         ^Test[^A-S]  ^TestShelf|^TestTabSearchScale35k$
 # Run 50876529392 reached the cap 24 seconds into the growth test. Run the
 # row, backfill and backlog bounds separately from growth and upgrade.
 linux    pluginitems-shelf                  20m      ./internal/pluginitems         ^TestShelf  ^TestShelfFacetWalkMatchesExactPredicate$|^TestShelfAdmission(MatchesExactPredicate|CollectionReadPlan|SelectiveFacetReadBound|CollectionFacetReadBound|DeclaredShelvesMatchExactPredicate|LabelBandsMatchExactPredicate|ViewerHistoryMatchesExactPredicate|RowsPerItemBound|BackfillChunkBound|MarkBacklogBound)$
 linux    pluginitems-shelf-maintenance      20m      ./internal/pluginitems         ^TestShelfAdmission(RowsPerItemBound|BackfillChunkBound|MarkBacklogBound)$  -
 linux    pluginitems-shelf-read             20m      ./internal/pluginitems         ^TestShelfAdmission(MatchesExactPredicate|CollectionReadPlan|SelectiveFacetReadBound)$  -
-linux    pluginitems-shelf-view             20m      ./internal/pluginitems         ^TestShelfAdmission(CollectionFacetReadBound|DeclaredShelvesMatchExactPredicate|LabelBandsMatchExactPredicate|ViewerHistoryMatchesExactPredicate)$  -
+linux    pluginitems-shelf-view             20m      ./internal/pluginitems         ^TestShelfAdmission(DeclaredShelvesMatchExactPredicate|LabelBandsMatchExactPredicate|ViewerHistoryMatchesExactPredicate)$  -
+linux    pluginitems-collection-facet       20m      ./internal/pluginitems         ^TestShelfAdmissionCollectionFacetReadBound$  -
 # The two scale tests took 980 s together in run 50543042071 (M-Z 827 s):
 # a runner each, and M-Z in two.
 linux    pluginitems-facet-walk             20m      ./internal/pluginitems         ^TestShelfFacetWalkMatchesExactPredicate$  -

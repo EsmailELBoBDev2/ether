@@ -337,7 +337,9 @@ jobs:
           - os: ubuntu-latest
             shard: pluginitems-m-p
           - os: ubuntu-latest
-            shard: pluginitems-q-z
+            shard: pluginitems-q-s
+          - os: ubuntu-latest
+            shard: pluginitems-t-z
           - os: ubuntu-latest
             shard: pluginitems-shelf
           - os: ubuntu-latest
@@ -346,6 +348,8 @@ jobs:
             shard: pluginitems-shelf-read
           - os: ubuntu-latest
             shard: pluginitems-shelf-view
+          - os: ubuntu-latest
+            shard: pluginitems-collection-facet
           - os: ubuntu-latest
             shard: pluginitems-facet-walk
           - os: ubuntu-latest

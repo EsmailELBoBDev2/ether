@@ -47,6 +47,7 @@ type probeRangeReadsKey struct{}
 // generation; the old one is retired and closed once in-flight reads end.
 type generation struct {
 	startupMediaServed bool // guarded by sess.mu
+	channelUpgrade     atomic.Pointer[channelUpgrade]
 
 	startupProbeProgress atomic.Pointer[core.SourceProgress]
 	probeRangeReads      atomic.Pointer[probeRangeReads]

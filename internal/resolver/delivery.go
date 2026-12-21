@@ -20,9 +20,10 @@ type deliverySample struct {
 	stallAt   time.Time
 }
 type deliveryState struct {
-	mu      sync.Mutex
-	samples map[string]deliverySample
-	slow    map[playbackSourceKey]int64
+	mu                 sync.Mutex
+	samples            map[string]deliverySample
+	slow               map[playbackSourceKey]int64
+	channelTrialStalls map[string]time.Time
 }
 
 func (s *Service) ObserveSlowPlaybackSource(title core.RatingKey, r core.Release) {

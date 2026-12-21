@@ -1086,6 +1086,8 @@ func (s *Service) sanitizePluginLibraryQuery(ctx context.Context, lib core.Libra
 		Person:      q.Filter.Person,
 		TabRules:    q.Filter.TabRules,
 		TabFallback: q.Filter.TabFallback,
+		// A tag link must narrow a plugin library too; the walk applies it.
+		TagNames: q.Filter.TagNames,
 	}
 	if len(q.Filter.Genres) > 0 && (declared["genre"] || declared["genres"] || declared["tags"]) {
 		f.Genres = q.Filter.Genres

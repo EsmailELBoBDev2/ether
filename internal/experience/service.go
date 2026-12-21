@@ -2414,6 +2414,11 @@ func (s *Service) rootWindow(ctx context.Context, v *core.User, device core.Devi
 				(view.PluginID != "" && q.Filter.Group != nil)) {
 				continue
 			}
+			// Tag links match provider keywords, which plugin titles do not
+			// carry; skip them rather than walk every plugin title per click.
+			if view.PluginID != "" && len(q.Filter.TagNames) > 0 {
+				continue
+			}
 			libQuery := inner
 			if view.KindKey == "" && len(q.Types) > 0 {
 				libQuery.Types = nil

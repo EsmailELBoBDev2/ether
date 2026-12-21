@@ -337,11 +337,7 @@ func (g *countingWatchGuide) WatchCandidates(ctx context.Context, viewer *core.U
 
 func TestWatchTargetsBatchSharedBroadcasterFallback(t *testing.T) {
 	ctx := t.Context()
-	db, err := store.Open(ctx, t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
+	db := store.OpenTest(t)
 
 	now := time.Date(2026, 11, 22, 19, 0, 0, 0, time.UTC)
 	ch := livetv.Channel{
@@ -444,6 +440,41 @@ func TestWatchTargetsBatchSharedBroadcasterFallback(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("window limit", func(t *testing.T) {
+		const batchSize = 32
+		events := make([]core.LiveEvent, 0, batchSize+1)
+		for i := range batchSize - 1 {
+			event := earlier
+			event.ID = fmt.Sprintf("%s:%d", earlier.ID, i)
+			events = append(events, event)
+		}
+		overflow := later
+		overflow.ID += ":overflow"
+		events = append(events, later, overflow)
+		viewer := &core.User{ID: 5, MaxContentRating: "TV-PG"}
+		for _, size := range []int{batchSize, batchSize + 1} {
+			guide := &countingWatchGuide{GuideSource: NewLiveTVGuideSource(ltv)}
+			matcher := NewWatchMatcher(WatchMatcherOptions{Guide: guide, Now: func() time.Time { return now }})
+			targets, err := matcher.WatchTargetsBatch(ctx, events[:size], viewer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := 1 + (size-1)/batchSize; guide.queries != want {
+				t.Fatalf("%d windows used %d guide lookups, want %d", size, guide.queries, want)
+			}
+			for i, event := range events[:size] {
+				got := targets[event.ID]
+				if i < batchSize-1 {
+					if len(got) != 1 || got[0].ChannelID != ch.ID || !got[0].IsAvailable() {
+						t.Fatalf("%d windows: event %s targets = %+v, want available %s", size, event.ID, got, ch.ID)
+					}
+				} else if len(got) != 0 {
+					t.Fatalf("%d windows: event %s targets = %+v, want blocked", size, event.ID, got)
+				}
+			}
+		}
+	})
 }
 
 func TestWatchMatchingRealisticGuideTitles(t *testing.T) {

@@ -195,6 +195,99 @@ func TestTimelineKeepsCallerAccountingThroughCoalescing(t *testing.T) {
 	}
 }
 
+func TestTimelineAliasBeforeFirstWrite(t *testing.T) {
+	for _, scenario := range []string{"pending source", "destination sequence conflict", "committed source", "destination rejects write"} {
+		t.Run(scenario, func(t *testing.T) {
+			ctx := t.Context()
+			db := store.OpenTest(t)
+			if store.DialectOf(db) != store.SQLite {
+				t.Skip("direct persistence at alias time uses SQLite transaction isolation")
+			}
+			svc := &Service{db: db}
+			seedTimelineRekeyRows(t, db, "into", 1, 2, 1000)
+			destination := readTimelineRekeyRows(t, db, "into")
+			if scenario == "committed source" {
+				seedTimelineRekeyRows(t, db, "from", 1, 1, 2000)
+			}
+			source := readTimelineRekeyRows(t, db, "from")
+			if scenario == "destination rejects write" {
+				if _, err := db.ExecContext(ctx, `CREATE TRIGGER reject_timeline_destination BEFORE INSERT ON stats_play_timeline
+					WHEN NEW.play_id='into' AND NEW.message='entry 3' BEGIN SELECT RAISE(ABORT, 'rejected'); END`); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			request, cancel := context.WithCancel(perftrace.WithOrigin(ctx, "http plex"))
+			request, requestStats := store.WithQueryStats(request)
+			alias := timelineCmd{aliasFrom: "from", aliasInto: "into", aliasAttribution: captureTimelineAttribution(request)}
+			var batch []TimelineWrite
+			for i := int64(1); i <= 5; i++ {
+				entry := TimelineEntry{
+					Seq: int64(len(source) + 1), AtMS: 3000 - i,
+					Type: "event", Kind: "decision", Level: "info", Message: fmt.Sprintf("entry %d", i), Detail: "details",
+				}
+				source = append(source, entry)
+				batch = append(batch, TimelineWrite{
+					PlayID: "from", At: time.UnixMilli(entry.AtMS), Type: entry.Type, Kind: entry.Kind,
+					Level: entry.Level, Message: entry.Message, Detail: entry.Detail, attribution: captureTimelineAttribution(request),
+				})
+			}
+			cancel()
+			flushCtx, flushStats := store.WithQueryStats(ctx)
+			seqByPlay := map[string]int64{"into": 2}
+			wantWrites := int64(5)
+			if scenario == "destination sequence conflict" {
+				seqByPlay["into"] = 1 // A peer already wrote sequence 2.
+				wantWrites++
+			}
+			moved, err := svc.flushTimelineBatch(flushCtx, batch, seqByPlay, func(id string) string { return id }, alias)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if moved != (scenario == "pending source" || scenario == "destination sequence conflict") {
+				t.Fatalf("moved directly = %t in %s", moved, scenario)
+			}
+			if flushStats.Queries() != 0 || flushStats.WriteTransactions() != 0 {
+				t.Errorf("timeline SQL was charged to the flush caller")
+			}
+			if moved {
+				if requestStats.Writes() != wantWrites || requestStats.WriteTransactions() != 1 {
+					t.Fatalf("request writes = %d in %d transactions, want %d in 1", requestStats.Writes(), requestStats.WriteTransactions(), wantWrites)
+				}
+			} else {
+				if got := readTimelineRekeyRows(t, db, "from"); !slices.Equal(got, source) {
+					t.Fatalf("source before rekey = %+v, want %+v", got, source)
+				}
+				err := svc.rekeyTimelineRows(timelineStatementContext(ctx, alias.aliasAttribution), "from", "into", seqByPlay)
+				if scenario == "destination rejects write" {
+					if err == nil {
+						t.Fatal("rekey should fail while destination rejects a row")
+					}
+					if got := readTimelineRekeyRows(t, db, "from"); !slices.Equal(got, source) {
+						t.Fatalf("source after rejected rekey = %+v, want %+v", got, source)
+					}
+					if got := readTimelineRekeyRows(t, db, "into"); !slices.Equal(got, destination) {
+						t.Fatalf("destination after rejected rekey = %+v, want %+v", got, destination)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			for i := range source {
+				source[i].Seq = int64(len(destination) + i + 1)
+			}
+			if want, got := append(destination, source...), readTimelineRekeyRows(t, db, "into"); !slices.Equal(got, want) {
+				t.Fatalf("destination = %+v, want %+v", got, want)
+			}
+			if got := readTimelineRekeyRows(t, db, "from"); len(got) != 0 {
+				t.Fatalf("source still has %d rows", len(got))
+			}
+		})
+	}
+}
+
 func TestTimelineRekeyBatchesWithAliasAttribution(t *testing.T) {
 	ctx := t.Context()
 	db := store.OpenTest(t)

@@ -741,44 +741,34 @@ func (s *Service) runTimelineWriter(ctx context.Context) {
 		return id
 	}
 	batch := make([]TimelineWrite, 0, timelineBatchMax)
-	flush := func() {
+	timer := time.NewTimer(timelineBatchWindow)
+	timer.Stop()
+	defer timer.Stop()
+	var tick <-chan time.Time
+	flushNow := func(alias timelineCmd) bool {
+		timer.Stop()
+		tick = nil
 		if len(batch) == 0 {
-			return
+			return false
 		}
-		err := store.RetryWrite(ctx, time.Second, func(attempt context.Context) error {
-			err := s.writeTimelineBatch(attempt, batch, seqByPlay, canonical)
-			if err != nil {
-				// The transaction rolled back across all of the batch's plays.
-				for _, w := range batch {
-					delete(seqByPlay, canonical(w.PlayID))
-				}
-			}
-			return err
-		})
+		moved, err := s.flushTimelineBatch(ctx, batch, seqByPlay, canonical, alias)
 		if err != nil {
 			s.opts.Logger.Warn("playback timeline batch unfinished", "entries", len(batch), "err", err)
 		}
 		clear(batch)
 		batch = batch[:0]
-	}
-	timer := time.NewTimer(timelineBatchWindow)
-	timer.Stop()
-	defer timer.Stop()
-	var tick <-chan time.Time
-	flushNow := func() {
-		timer.Stop()
-		tick = nil
-		flush()
+		return moved
 	}
 	for ctx.Err() == nil {
 		select {
 		case cmd, ok := <-s.timelineCh:
 			if !ok {
-				flushNow()
+				flushNow(timelineCmd{})
 				return
 			}
 			if from, into := cmd.aliasFrom, canonical(cmd.aliasInto); from != "" && from != into {
-				flushNow()
+				cmd.aliasInto = into
+				moved := flushNow(cmd)
 				aliases[from] = into
 				if len(aliases) > maxSessionAliases {
 					for k := range aliases {
@@ -788,23 +778,25 @@ func (s *Service) runTimelineWriter(ctx context.Context) {
 						}
 					}
 				}
-				err := store.RetryWrite(timelineStatementContext(ctx, cmd.aliasAttribution), time.Second, func(attempt context.Context) error {
-					err := s.rekeyTimelineRows(attempt, from, into, seqByPlay)
+				if !moved {
+					err := store.RetryWrite(timelineStatementContext(ctx, cmd.aliasAttribution), time.Second, func(attempt context.Context) error {
+						err := s.rekeyTimelineRows(attempt, from, into, seqByPlay)
+						if err != nil {
+							delete(seqByPlay, from)
+							delete(seqByPlay, into)
+						}
+						return err
+					})
 					if err != nil {
-						delete(seqByPlay, from)
-						delete(seqByPlay, into)
+						s.opts.Logger.Warn("playback timeline alias unfinished", "err", err)
 					}
-					return err
-				})
-				if err != nil {
-					s.opts.Logger.Warn("playback timeline alias unfinished", "err", err)
 				}
 			}
 			if cmd.write != nil {
 				batch = append(batch, *cmd.write)
 			}
 			if len(batch) >= timelineBatchMax || cmd.flush != nil {
-				flushNow()
+				flushNow(timelineCmd{})
 			} else if len(batch) > 0 && tick == nil {
 				timer.Reset(timelineBatchWindow)
 				tick = timer.C
@@ -813,7 +805,7 @@ func (s *Service) runTimelineWriter(ctx context.Context) {
 				close(cmd.flush)
 			}
 		case <-tick:
-			flushNow()
+			flushNow(timelineCmd{})
 		case <-ctx.Done():
 			s.opts.Logger.Warn("playback timeline closed with pending writes", "entries", len(batch)+len(s.timelineCh))
 		}
@@ -883,14 +875,64 @@ func (s *Service) insertTimelineRow(
 	return cur, nil
 }
 
-func (s *Service) writeTimelineBatch(ctx context.Context, batch []TimelineWrite, seqByPlay map[string]int64, canonical func(string) string) error {
+func (s *Service) flushTimelineBatch(ctx context.Context, batch []TimelineWrite, seqByPlay map[string]int64, canonical func(string) string, alias timelineCmd) (bool, error) {
+	// The alias is already decided. Write directly to it only when this
+	// whole batch would move together and both operations have the same
+	// accounting owner. Keep the existing two steps for mixed batches.
+	if alias.aliasFrom != "" && seqByPlay[alias.aliasFrom] == 0 && canonical(alias.aliasFrom) == alias.aliasFrom && store.DialectOf(s.db) == store.SQLite {
+		owner := store.CaptureQueryAttribution(alias.aliasAttribution)
+		if !slices.ContainsFunc(batch, func(w TimelineWrite) bool {
+			return w.PlayID != alias.aliasFrom || store.CaptureQueryAttribution(w.attribution) != owner
+		}) {
+			attempt, cancel := context.WithTimeout(ctx, time.Second)
+			moved, err := s.writeTimelineBatch(attempt, batch, seqByPlay, canonical, alias.aliasInto)
+			cancel()
+			if err == nil {
+				if moved {
+					delete(seqByPlay, alias.aliasFrom)
+				}
+				return moved, nil
+			}
+			// A rejected destination must leave the source entries available
+			// for the regular rekey. Retry the original batch under its own ID.
+			delete(seqByPlay, alias.aliasFrom)
+			delete(seqByPlay, alias.aliasInto)
+		}
+	}
+	err := store.RetryWrite(ctx, time.Second, func(attempt context.Context) error {
+		_, err := s.writeTimelineBatch(attempt, batch, seqByPlay, canonical, "")
+		if err != nil {
+			for _, w := range batch {
+				delete(seqByPlay, canonical(w.PlayID))
+			}
+		}
+		return err
+	})
+	return false, err
+}
+
+func (s *Service) writeTimelineBatch(ctx context.Context, batch []TimelineWrite, seqByPlay map[string]int64, canonical func(string) string, aliasInto string) (bool, error) {
 	// The first entry opens the shared transaction. Each statement belongs
 	// to the entry that drives it, including retention for that play.
-	tx, err := s.db.BeginTx(timelineStatementContext(ctx, batch[0].attribution), nil)
+	batchCtx := timelineStatementContext(ctx, batch[0].attribution)
+	tx, err := s.db.BeginTx(batchCtx, nil)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	moved := false
+	if aliasInto != "" {
+		// Check inside the SQLite write transaction. Previously committed
+		// source history still goes through the ordinary ordered rekey.
+		var exists bool
+		if err := tx.QueryRowContext(batchCtx, `SELECT EXISTS(SELECT 1 FROM stats_play_timeline WHERE play_id=?)`, batch[0].PlayID).Scan(&exists); err != nil {
+			return false, err
+		}
+		if !exists {
+			canonical = func(string) string { return aliasInto }
+			moved = true
+		}
+	}
 
 	type timelineTail struct {
 		seq int64
@@ -909,7 +951,7 @@ func (s *Service) writeTimelineBatch(ctx context.Context, batch []TimelineWrite,
 		entryCtx := timelineStatementContext(ctx, w.attribution)
 		cur, err := s.insertTimelineRow(entryCtx, tx, seqByPlay, playID, w.At.UnixMilli(), entryType, w.Kind, normalizeTimelineLevel(w.Level), clampTimelineText(w.Message), clampTimelineText(w.Detail))
 		if err != nil {
-			return err
+			return false, err
 		}
 		touched[playID] = timelineTail{seq: cur, ctx: entryCtx}
 	}
@@ -919,11 +961,11 @@ func (s *Service) writeTimelineBatch(ctx context.Context, batch []TimelineWrite,
 				`DELETE FROM stats_play_timeline WHERE play_id=? AND seq>? AND seq<=?`,
 				playID, timelineKeepHead, tail.seq-timelineKeepTail,
 			); err != nil {
-				return err
+				return false, err
 			}
 		}
 	}
-	return tx.Commit()
+	return moved, tx.Commit()
 }
 
 func (s *Service) rekeyTimelineRows(ctx context.Context, from, into string, seqByPlay map[string]int64) error {

@@ -764,10 +764,18 @@ export function policyPermits(
 }
 
 /** Live viewing and provider usage (GET /livetv/usage). */
+export type ChannelUsage = {
+  channelId: string;
+  viewers: number;
+  pictureHeight?: number;
+  pictureBitrateKbps?: number;
+  pictureReason?: string;
+};
+
 export type LiveUsage = {
   sessions: number;
   viewers: number;
-  watching: { channelId: string; viewers: number }[];
+  watching: ChannelUsage[];
   sources: {
     sourceId: string;
     /** Provider connections Ether holds now, and the most it may hold (0: no limit). */

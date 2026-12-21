@@ -35,3 +35,35 @@ func TestChannelSourcePolicy(t *testing.T) {
 		})
 	}
 }
+
+func TestChannelUpgradeExactMediaGate(t *testing.T) {
+	r := core.Release{Name: "Movie.2024.1080p.BluRay.Remux.HEVC.mkv"}
+	info := core.MediaInfo{Container: "mkv", Duration: time.Hour, Streams: []core.StreamInfo{
+		{Type: "video", Codec: "hevc", Profile: "Main 10", Width: 1920, Height: 1080, BitDepth: 10, ColorTransfer: "bt709"},
+	}}
+	sdr := core.ChannelSourceUpgrade{MaxHeight: 1080}
+	advanced := core.ChannelSourceUpgrade{MaxHeight: 2160, HDR: true}
+	if ChannelSourceAllowed(r, time.Hour, 6000) || !ChannelUpgradeMediaAllowed(r, r.Name, info, sdr) {
+		t.Fatal("an SDR remux should require the optional path")
+	}
+	info.Streams[0].ColorTransfer = ""
+	if ChannelUpgradeMediaAllowed(r, r.Name, info, sdr) {
+		t.Fatal("unknown transfer passed as SDR")
+	}
+	info.Streams[0].ColorTransfer = "smpte2084"
+	if ChannelUpgradeMediaAllowed(r, r.Name, info, sdr) || !ChannelUpgradeMediaAllowed(r, r.Name, info, advanced) {
+		t.Fatal("HDR readiness did not govern 1080p HDR")
+	}
+	info.Streams[0].Width, info.Streams[0].Height = 3840, 2160
+	info.Streams[0].ColorTransfer = "bt709"
+	if ChannelUpgradeMediaAllowed(r, r.Name, info, sdr) || !ChannelUpgradeMediaAllowed(r, r.Name, info, advanced) {
+		t.Fatal("readiness checked the tag instead of the actual 4K file")
+	}
+	if ChannelUpgradeMediaAllowed(r, "Movie.2024.2160p.BDISO", info, advanced) {
+		t.Fatal("disc source passed the optional gate")
+	}
+	info.Streams[0].Stereo3D = "SBS"
+	if ChannelUpgradeMediaAllowed(r, r.Name, info, advanced) {
+		t.Fatal("stereoscopic source passed the optional gate")
+	}
+}

@@ -188,6 +188,7 @@ func TestRouteSweepFingerprintEvidence(t *testing.T) {
 
 	// An absent fingerprint is reported with zero calls at that scale.
 	delete(large.Work.Statements, "update items set title = ?")
+	large.Work.Statements["select grew"] = small.Work.Statements["select grew"]
 	for i := range 30 {
 		delete(large.Work.Statements, fmt.Sprintf("select item_%02d", i))
 	}
@@ -230,8 +231,13 @@ func TestRouteSweepReadsPerOutputRow(t *testing.T) {
 	}{
 		{"a full listing reads the same per entry", sample(1_000, 10), sample(10_000, 100), false},
 		{"each entry of a full listing reads more", sample(1_000, 10), sample(20_000, 100), true},
-		{"a page reads more", sample(1_000, 24), sample(1_001, 24), true},
-		{"a shorter response reads more", sample(1_000, 24), sample(1_001, 12), true},
+		{"a page reads one extra step", sample(1_000, 24), sample(1_001, 24), false},
+		{"a page at the budget", sample(1_000, 24), sample(2_200, 24), false},
+		{"a page over the budget", sample(1_000, 24), sample(2_201, 24), true},
+		{"a shorter response gets no output allowance", sample(1_000, 24), sample(2_201, 12), true},
+		{"a previously empty response gets no output allowance", sample(1_000, 0), sample(2_201, 120), true},
+		{"a growing listing at the budget", sample(1_000, 10), sample(10_200, 100), false},
+		{"a growing listing over the budget", sample(1_000, 10), sample(10_201, 100), true},
 		{"reads stay flat", sample(1_000, 24), sample(1_000, 24), false},
 	} {
 		failures := CompareRouteSweep(io.Discard, tc.small, tc.large)
@@ -276,7 +282,9 @@ func TestRouteSweepDecisionChecksOnlyOneProvenClaim(t *testing.T) {
 	}
 	grew := claim
 	grew.Trace.Queries++
-	check("query growth", key, claim, grew, true)
+	check("one additional query", key, claim, grew, false)
+	grew.Trace.Queries = 21
+	check("material query growth", key, claim, grew, true)
 	check("one scale only", key, SweepSample{Status: 200}, claim, true)
 	for _, change := range []func(*SweepSample){
 		func(s *SweepSample) { s.Trace.Writes++ },

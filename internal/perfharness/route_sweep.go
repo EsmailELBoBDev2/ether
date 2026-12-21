@@ -25,6 +25,9 @@ type SweepSample struct {
 	Skip   string
 	Shape  string
 	Status int
+	// ResponseTime covers the request through the end of its body.
+	// Older shard parts and intentionally open streams omit it.
+	ResponseTime time.Duration `json:",omitempty"`
 	// OutputRows is the length of the longest list the response returned
 	// (responseOutputRows).
 	OutputRows  int64                 `json:",omitempty"`
@@ -444,6 +447,9 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal, restricted View
 						}
 						res := r.doAt(ctx, "sweep-"+phase, request.client, s, step, worker.Port)
 						sample.Status, sample.OutputRows = res.Status, res.OutputRows
+						if step.Stream == 0 {
+							sample.ResponseTime = res.Dur
+						}
 						sample.OrderedPage = res.OrderedPage
 						sample.SectionHubs = res.sectionHubs
 						record, work, workErr := worker.Trace(res.Tag)
@@ -940,24 +946,19 @@ func CompareRouteSweep(w io.Writer, small, large SweepResults) []SweepFailure {
 			ok     bool
 		}{{"small", s, sok}, {"large", l, lok}} {
 			if scale.ok && scale.sample.Skip == "" {
+				if scale.sample.Issue == "" && !sweepHasResponse(scale.sample) {
+					issues = append(issues, fmt.Sprintf("%s: request failed (HTTP %d)", scale.name, scale.sample.Status))
+				}
+				if budget := sweepClientBudget(key, scale.sample); budget != "" {
+					issues = append(issues, scale.name+": "+budget)
+				}
 				if loops := sweepItemLoops(scale.sample.Work); loops != "" {
 					issues = append(issues, scale.name+": "+sweepLoopVerdict+": "+loops)
 				}
 			}
 		}
-		if sok && lok && s.Skip == "" && l.Skip == "" && s.Issue == "" && l.Issue == "" {
-			if s.Trace.Queries != l.Trace.Queries {
-				issues = append(issues, sweepCountVerdict)
-			}
-			if sweepReadsGrow(s.Work.ScanRows, l.Work.ScanRows, s.OutputRows, l.OutputRows) {
-				issues = append(issues, sweepScanVerdict)
-			}
-			if l.Work.SortRows > s.Work.SortRows {
-				issues = append(issues, sweepSortVerdict)
-			}
-			if sweepReadsGrow(s.Work.ReadSteps, l.Work.ReadSteps, s.OutputRows, l.OutputRows) {
-				issues = append(issues, sweepStepsVerdict)
-			}
+		if sweepComparable(s, l) {
+			issues = appendSweepScaleIssues(issues, key.Phase, s, l)
 		}
 		verdict := "ok"
 		if len(issues) > 0 {
@@ -997,8 +998,12 @@ func CompareRouteSweep(w io.Writer, small, large SweepResults) []SweepFailure {
 			row.key.Surface, sweepReportText(row.key.Client), row.key.Method, sweepReportText(row.key.Pattern), sweepReportText(shape), row.key.Phase,
 			row.s.Status, row.l.Status, a.Queries, b.Queries, a.Writes, b.Writes, a.WriteTransactions, b.WriteTransactions, a.Rows, b.Rows,
 			row.s.Work.ScanRows, row.l.Work.ScanRows, row.s.Work.SortRows, row.l.Work.SortRows, row.s.Work.ReadSteps, row.l.Work.ReadSteps,
-			row.s.OutputRows, row.l.OutputRows, a.DBTime.Round(time.Microsecond), b.DBTime.Round(time.Microsecond),
+			row.s.OutputRows, row.l.OutputRows, a.DBTime, b.DBTime,
 			sweepPMSComparison(row.key, a, b), sweepReportText(row.why))
+		if row.s.ResponseTime > 0 || row.l.ResponseTime > 0 {
+			fmt.Fprintf(w, "  Response time (small/large) %s / %s\n",
+				sweepResponseTime(row.s.ResponseTime), sweepResponseTime(row.l.ResponseTime))
+		}
 		for _, side := range []struct {
 			label   string
 			page    *sweepPageEvidence
@@ -1016,10 +1021,10 @@ func CompareRouteSweep(w io.Writer, small, large SweepResults) []SweepFailure {
 					side.label, side.section.JSON, side.section.Hubs, side.section.Partial)
 			}
 		}
+		evidence := newSweepFailure(row.key, shape, row.issues, row.s, row.l)
+		evidence.writeNotes(w)
 		if len(row.issues) != 0 {
-			failure := newSweepFailure(row.key, shape, row.issues, row.s, row.l)
-			failure.writeStatements(w)
-			failures = append(failures, failure)
+			failures = append(failures, evidence)
 		}
 	}
 	reportSweepClientCounts(w, small, large)

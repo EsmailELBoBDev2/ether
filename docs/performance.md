@@ -310,6 +310,53 @@ on a sequential scan of a catalogue or watch table or a bitmap heap scan
 without an index condition. Writes, and statements PostgreSQL cannot
 prepare without parameter types, are listed as not checked.
 
+### Route scaling sweep
+
+The route sweep compares each registration or client request variant in the
+same cache phase on both library sizes. The report shows the raw work at
+each size, including improvements. Its exact-difference notes name changed
+counts and show the SQL fingerprints that changed, even when totals match.
+When the fingerprint display reaches its existing cap, writes and material
+growth take priority, and the report counts the omitted fingerprints.
+
+The comparison fails on the following limits. Equality at a limit passes.
+
+| Metric | Limit at the large size |
+|---|---|
+| Statement calls | 1.5 × small + 20 |
+| SQL result rows, estimated scan rows, estimated temporary sort input, measured read steps | max(2, large output rows ÷ small output rows) × small + 200, or + 2000 for cold and first passes |
+| Warm database time | 5 × small + 100 ms |
+| Warm HTTP response time | 2 s, from request start through the last byte, for responses with a completion time |
+
+The output allowance applies only to row and read-work metrics when both
+responses have a positive list length and the large response returns more
+entries. All other responses use the 2× factor. The statement, scan, sort
+and read-step limits also apply per SQL fingerprint so reductions elsewhere
+in the request cannot hide a growing scan. SQL result rows are rows the
+driver returned. Measured read steps are SQLite VM instructions or
+PostgreSQL scan work, and are compared within each backend. The timing
+comparison uses the sweep's one warm sample per size. Cold timings stay
+visible for diagnosis. An intentionally open stream retains its observation
+window and has no HTTP completion time.
+
+The Vela restricted viewer's warm bootstrap HEAD request has a separate
+ceiling of 25 statements at **each** size on either backend. Per-item SQL,
+writes on reads, failed HTTP or response contracts, missing scan evidence,
+unmeasured cases, mismatched fixture requests and coverage gaps remain
+independent failures. Matching explicit fixture skips still appear as skips.
+The PostgreSQL full-mirror plan check and the other gates keep their own
+assertions.
+
+To replay saved results, use the merge entry point of `TestRouteScalingSweep`
+with `ETHER_ROUTE_SWEEP_MERGE` and the original part filenames, backend,
+shard count, partition and fixture digest. Compare the small and large
+samples as recorded. Keep their issues and skips. Missing or invalid parts
+and missing counterparts still fail coverage. Older parts supply the raw
+database time and work metrics but omit HTTP completion time, so they can
+only re-evaluate the recorded metrics and existing request outcomes. The
+merged text and failure JSON alone are insufficient for replay because they
+lack the full fingerprint inputs and cannot restore missing coverage.
+
 ### The idle database census
 
 Every gate above measures a request. The idle census measures what the

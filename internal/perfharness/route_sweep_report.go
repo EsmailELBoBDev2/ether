@@ -15,10 +15,6 @@ import (
 
 const (
 	sweepWriteVerdict    = "write on read"
-	sweepCountVerdict    = "statement count differs"
-	sweepScanVerdict     = "estimated scan rows grow"
-	sweepSortVerdict     = "estimated temporary sort input grows"
-	sweepStepsVerdict    = "measured read steps grow"
 	maxSweepFingerprints = 25
 	maxSweepSQLBytes     = 300
 )
@@ -46,6 +42,7 @@ type SweepFailure struct {
 	SmallSectionHubs   *sweepSectionEvidence  `json:"small_section_hubs,omitempty"`
 	LargeSectionHubs   *sweepSectionEvidence  `json:"large_section_hubs,omitempty"`
 	Omitted            int                    `json:"omitted_fingerprints,omitempty"`
+	notes              []string
 }
 
 type sweepFailureTiming struct {
@@ -114,10 +111,12 @@ type sweepFingerprintDiff struct {
 	Fingerprint string          `json:"fingerprint"`
 	SQL         string          `json:"sql"`
 	Count       *sweepScalePair `json:"count,omitempty"`
+	Arguments   *sweepScalePair `json:"arguments,omitempty"`
 	ScanRows    *sweepScalePair `json:"scan_rows,omitempty"`
 	SortRows    *sweepScalePair `json:"sort_rows,omitempty"`
 	ReadSteps   *sweepScalePair `json:"read_steps,omitempty"`
 	WriteCalls  *sweepScalePair `json:"write_calls,omitempty"`
+	material    bool
 }
 
 type sweepScalePair struct {
@@ -126,6 +125,13 @@ type sweepScalePair struct {
 }
 
 var sweepSQLLine = strings.NewReplacer("\n", " ", "\r", " ", "\t", " ")
+
+func sweepResponseTime(d time.Duration) string {
+	if d <= 0 {
+		return "—"
+	}
+	return d.String()
+}
 
 func newSweepFailure(key SweepKey, shape string, issues []string, small, large SweepSample) SweepFailure {
 	failure := SweepFailure{
@@ -140,18 +146,34 @@ func newSweepFailure(key SweepKey, shape string, issues []string, small, large S
 		failure.Verdicts = append(failure.Verdicts, RedactSweepReportText(issue))
 	}
 	write := slices.Contains(issues, sweepWriteVerdict)
-	scan := slices.Contains(issues, sweepScanVerdict)
-	sort := slices.Contains(issues, sweepSortVerdict)
-	steps := slices.Contains(issues, sweepStepsVerdict)
-	failedHTTP := small.Status >= 500 || large.Status >= 500
-	if !failedHTTP && !write && !scan && !sort && !steps && !slices.Contains(issues, sweepCountVerdict) {
-		return failure
-	}
 	if write && max(small.Trace.WriteTransactions, large.Trace.WriteTransactions) > 0 {
 		failure.WriteTransactions = &sweepScalePair{small.Trace.WriteTransactions, large.Trace.WriteTransactions}
 	}
+	comparable := sweepComparable(small, large)
+	if comparable {
+		a, b := small.Trace, large.Trace
+		for _, metric := range []struct {
+			label        string
+			small, large int64
+		}{
+			{"HTTP status", int64(small.Status), int64(large.Status)},
+			{"statements", a.Queries, b.Queries},
+			{"writes", a.Writes, b.Writes},
+			{"write transactions", a.WriteTransactions, b.WriteTransactions},
+			{"SQL rows", a.Rows, b.Rows},
+			{"estimated scan rows", small.Work.ScanRows, large.Work.ScanRows},
+			{"estimated sort rows", small.Work.SortRows, large.Work.SortRows},
+			{"read steps", small.Work.ReadSteps, large.Work.ReadSteps},
+			{"output rows", small.OutputRows, large.OutputRows},
+		} {
+			if metric.small != metric.large {
+				failure.notes = append(failure.notes, fmt.Sprintf("%s %d/%d", metric.label, metric.small, metric.large))
+			}
+		}
+	}
 
 	// Match by the entire normalized statement before clipping the display.
+	budget := routeSweepBudget(key.Phase, small, large)
 	fingerprints := make(map[string]struct{}, len(small.Work.Statements)+len(large.Work.Statements))
 	for sql := range small.Work.Statements {
 		fingerprints[sql] = struct{}{}
@@ -165,20 +187,27 @@ func newSweepFailure(key SweepKey, shape string, issues []string, small, large S
 		if s.Count != l.Count || (small.Status >= 500 && s.Count > 0) || (large.Status >= 500 && l.Count > 0) {
 			diff.Count = &sweepScalePair{s.Count, l.Count}
 		}
-		if scan && l.ScanRows > s.ScanRows || failedHTTP && s.ScanRows != l.ScanRows {
+		if s.Arguments != l.Arguments {
+			diff.Arguments = &sweepScalePair{int64(s.Arguments), int64(l.Arguments)}
+		}
+		if s.ScanRows != l.ScanRows {
 			diff.ScanRows = &sweepScalePair{s.ScanRows, l.ScanRows}
 		}
-		if sort && l.SortRows > s.SortRows || failedHTTP && s.SortRows != l.SortRows {
+		if s.SortRows != l.SortRows {
 			diff.SortRows = &sweepScalePair{s.SortRows, l.SortRows}
 		}
-		if steps && l.ReadSteps > s.ReadSteps || failedHTTP && s.ReadSteps != l.ReadSteps {
+		if s.ReadSteps != l.ReadSteps {
 			diff.ReadSteps = &sweepScalePair{s.ReadSteps, l.ReadSteps}
 		}
 		if write && (s.Write || l.Write) {
 			diff.WriteCalls = &sweepScalePair{s.Count, l.Count}
 		}
-		if diff.Count == nil && diff.ScanRows == nil && diff.SortRows == nil && diff.ReadSteps == nil && diff.WriteCalls == nil {
+		if diff == (sweepFingerprintDiff{}) {
 			continue
+		}
+		if comparable {
+			count, scan, sort, steps := budget.statementGrowth(s, l)
+			diff.material = count || scan || sort || steps
 		}
 		id := sha256.Sum256([]byte(sql))
 		diff.Fingerprint = fmt.Sprintf("%x", id[:12])
@@ -188,15 +217,17 @@ func newSweepFailure(key SweepKey, shape string, issues []string, small, large S
 		}
 		failure.FingerprintDiffs = append(failure.FingerprintDiffs, diff)
 	}
-	// Keep write and plan evidence ahead of count-only entries when capped.
+	// Keep write and material evidence ahead of other differences when capped.
 	priority := func(d sweepFingerprintDiff) int {
 		switch {
 		case d.WriteCalls != nil:
 			return 0
-		case d.ScanRows != nil || d.SortRows != nil || d.ReadSteps != nil:
+		case d.material:
 			return 1
-		default:
+		case d.ScanRows != nil || d.SortRows != nil || d.ReadSteps != nil:
 			return 2
+		default:
+			return 3
 		}
 	}
 	slices.SortFunc(failure.FingerprintDiffs, func(a, b sweepFingerprintDiff) int {
@@ -207,6 +238,15 @@ func newSweepFailure(key SweepKey, shape string, issues []string, small, large S
 		failure.FingerprintDiffs = failure.FingerprintDiffs[:maxSweepFingerprints]
 	}
 	return failure
+}
+
+func (failure SweepFailure) writeNotes(w io.Writer) {
+	if len(failure.notes) > 0 {
+		fmt.Fprintf(w, "  Exact differences (small/large) · %s\n", strings.Join(failure.notes, " · "))
+	} else if len(failure.Verdicts) == 0 && len(failure.FingerprintDiffs) > 0 {
+		fmt.Fprintln(w, "  Exact differences by statement (small/large)")
+	}
+	failure.writeStatements(w)
 }
 
 func (failure SweepFailure) writeStatements(w io.Writer) {
@@ -225,7 +265,7 @@ func (failure SweepFailure) writeStatements(w io.Writer) {
 			label string
 			pair  *sweepScalePair
 		}{
-			{"calls", diff.Count}, {"est. scan rows", diff.ScanRows},
+			{"calls", diff.Count}, {"different arguments", diff.Arguments}, {"est. scan rows", diff.ScanRows},
 			{"est. sort rows", diff.SortRows}, {"read steps", diff.ReadSteps}, {"write calls", diff.WriteCalls},
 		} {
 			if metric.pair != nil {

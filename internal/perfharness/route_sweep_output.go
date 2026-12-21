@@ -138,19 +138,3 @@ func longestXMLList(body []byte) int64 {
 		}
 	}
 }
-
-// sweepReadsGrow reports whether the larger sweep size read more rows than
-// its output explains. Rows read may grow in proportion to the rows a
-// response returns, so a full listing passes while each entry costs the same
-// reads; the row fails when the reads per output row grow. A response whose
-// output did not grow, a page among them, still fails on any growth.
-func sweepReadsGrow(smallReads, largeReads, smallOutput, largeOutput int64) bool {
-	if largeReads <= smallReads {
-		return false
-	}
-	if smallOutput <= 0 || largeOutput <= smallOutput {
-		return true
-	}
-	// largeReads/largeOutput > smallReads/smallOutput, without division.
-	return largeReads*smallOutput > smallReads*largeOutput
-}

@@ -38,6 +38,10 @@ func TestAutomaticRemovalAuditRequiresConfirmation(t *testing.T) {
 			const id = "555"
 			var calls atomic.Int32
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tc.kind == config.DebridAllDebrid && r.Method == http.MethodGet && r.URL.Path == "/v4.1/magnet/status" {
+					fmt.Fprintf(w, `{"status":"success","data":{"magnets":{"id":555,"hash":%q,"statusCode":1}}}`, testHash)
+					return
+				}
 				if r.Method != http.MethodDelete && !(tc.kind == config.DebridAllDebrid && r.Method == http.MethodPost && r.URL.Path == "/v4/magnet/delete") {
 					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
 				}
@@ -61,6 +65,7 @@ func TestAutomaticRemovalAuditRequiresConfirmation(t *testing.T) {
 			proof := proofStrong
 			if tc.kind == config.DebridAllDebrid {
 				proof = proofADFresh
+				a.deferred = true
 			}
 			a.ack(claimAnswer{itemID: id, itemKind: itemTorrent, origin: originCreated, proof: proof})
 			flushClaims(t, scope.w)
@@ -141,6 +146,10 @@ func TestRemovalLastCheckAtTheWire(t *testing.T) {
 				var once sync.Once
 				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					if r.Method == http.MethodGet {
+						if k.kind == config.DebridAllDebrid && r.URL.Path == "/v4.1/magnet/status" {
+							fmt.Fprintf(w, `{"status":"success","data":{"magnets":{"id":555,"hash":%q,"statusCode":1}}}`, testHash)
+							return
+						}
 						http.NotFound(w, r)
 						return
 					}
@@ -174,6 +183,7 @@ func TestRemovalLastCheckAtTheWire(t *testing.T) {
 				proof := proofStrong
 				if k.kind == config.DebridAllDebrid {
 					proof = proofADFresh
+					a.deferred = true
 				}
 				a.ack(claimAnswer{itemID: "555", itemKind: itemTorrent, origin: originCreated, proof: proof})
 				a.noteTrial(reasonUncachedTrial)

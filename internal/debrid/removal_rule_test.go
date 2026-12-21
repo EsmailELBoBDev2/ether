@@ -53,7 +53,7 @@ func ruleAnswer(kind string) (claimAnswer, bool) {
 	case config.DebridRealDebrid, config.DebridTorrin:
 		return claimAnswer{itemID: "T1", itemKind: itemTorrent, origin: originCreated, proof: proofStrong}, false
 	case config.DebridAllDebrid:
-		return claimAnswer{itemID: "T1", itemKind: itemTorrent, origin: originCreated, proof: proofPartial, noDate: true}, false
+		return claimAnswer{itemID: "T1", itemKind: itemTorrent, origin: originCreated, proof: proofADFresh, baselineAt: claimTestNow, baselineComplete: true, noDate: true}, false
 	case config.DebridTorBox:
 		return claimAnswer{itemID: "T1", itemKind: itemTorrent}, true
 	case config.DebridPremiumize:
@@ -306,7 +306,7 @@ var ruleClasses = []struct {
 	deletes bool
 }{
 	{config.DebridRealDebrid, true},
-	{config.DebridAllDebrid, false},
+	{config.DebridAllDebrid, true},
 	{config.DebridTorBox, false},
 	{config.DebridTorrin, true},
 	{config.DebridDebridLink, false},
@@ -664,7 +664,7 @@ func fakeDelete(ctx context.Context, deletes *atomic.Int32) error {
 func TestRemovalRuleOtherClaims(t *testing.T) {
 	other := strings.Repeat("cd", 20)
 	cutoff := claimTestNow.Add(-claimCleanupWindow)
-	for _, kind := range deletingKinds {
+	for _, kind := range deletingKindsWithAllDebrid {
 		for _, tc := range []struct {
 			name  string
 			upper bool // the trial's hash given in capitals

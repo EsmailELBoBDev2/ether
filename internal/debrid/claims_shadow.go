@@ -32,8 +32,9 @@ type claimFacts struct {
 	withinWindow bool // still inside the cleanup window
 }
 
-// Only this installation's own uncached trial with strong creation proof
-// can qualify. A listing or timestamp cannot exclude another creator.
+// Only this installation's own uncached trial can qualify. AllDebrid
+// needs the bounded baseline and exact upload receipt; other providers
+// need a creation receipt. A listing or timestamp alone is insufficient.
 func gateWouldRemove(reason claimReason, f claimFacts) (bool, string) {
 	switch {
 	case reason != reasonUncachedTrial && reason != reasonQueuedTrial:

@@ -248,16 +248,18 @@ func TestRemovalCrashRestartRequiresStrongCreationProof(t *testing.T) {
 	for _, tc := range []struct {
 		name, kind, proof string
 		baseline          bool
+		status            int
 		wantDeletes       int32
 	}{
-		{"realdebrid-strong", config.DebridRealDebrid, proofStrong, false, 1},
-		{"alldebrid-old-partial", config.DebridAllDebrid, proofPartial, true, 0},
-		{"alldebrid-fresh", config.DebridAllDebrid, proofADFresh, true, 1},
-		{"alldebrid-missing-baseline", config.DebridAllDebrid, proofADFresh, false, 0},
-		{"torbox-partial", config.DebridTorBox, proofPartial, false, 0},
+		{"realdebrid-strong", config.DebridRealDebrid, proofStrong, false, 0, 1},
+		{"alldebrid-old-partial", config.DebridAllDebrid, proofPartial, true, 0, 0},
+		{"alldebrid-fresh", config.DebridAllDebrid, proofADFresh, true, 1, 1},
+		{"alldebrid-fresh-but-now-ready", config.DebridAllDebrid, proofADFresh, true, 4, 0},
+		{"alldebrid-missing-baseline", config.DebridAllDebrid, proofADFresh, false, 0, 0},
+		{"torbox-partial", config.DebridTorBox, proofPartial, false, 0, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var deletes atomic.Int32
+			var reads, deletes atomic.Int32
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch {
 				case r.Method == http.MethodGet && r.URL.Path == "/torrents/info/77":
@@ -266,7 +268,8 @@ func TestRemovalCrashRestartRequiresStrongCreationProof(t *testing.T) {
 					deletes.Add(1)
 					w.WriteHeader(http.StatusNoContent)
 				case r.Method == http.MethodGet && r.URL.Path == "/v4.1/magnet/status" && r.URL.Query().Get("id") == "77":
-					fmt.Fprintf(w, `{"status":"success","data":{"magnets":{"id":77,"hash":%q,"statusCode":1}}}`, testHash)
+					reads.Add(1)
+					fmt.Fprintf(w, `{"status":"success","data":{"magnets":{"id":77,"hash":%q,"statusCode":%d}}}`, testHash, tc.status)
 				case r.Method == http.MethodPost && r.URL.Path == "/v4/magnet/delete":
 					if err := r.ParseForm(); err != nil || r.PostForm.Get("id") != "77" {
 						t.Errorf("delete did not name the saved item: %v", err)
@@ -304,6 +307,9 @@ VALUES ('earlier', ?, ?, ?, ?, ?, 'trial', 'acked', ?, ?, '77', 'torrent', 'crea
 			svc.Close()
 			if got := deletes.Load(); got != tc.wantDeletes {
 				t.Fatalf("provider deletes %d, want %d", got, tc.wantDeletes)
+			}
+			if got, want := reads.Load(), int32(boolInt(tc.status != 0)); got != want {
+				t.Fatalf("AllDebrid final status calls %d, want %d", got, want)
 			}
 			if row := readCrashRow(t, db); tc.wantDeletes == 0 && (row.due != 0 || row.removeState != removeKept || row.removedBy != "") {
 				t.Fatalf("persisted unproven claim was not kept: %+v", row)

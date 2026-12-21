@@ -144,7 +144,7 @@ func TestRemovalAdoptedItemIsKept(t *testing.T) {
 		name  string
 		nodes int
 	}{{"standalone", 0}, {"one cluster node", 1}, {"two cluster nodes", 2}}
-	for _, kind := range deletingKinds {
+	for _, kind := range deletingKindsWithAllDebrid {
 		for _, topo := range topologies {
 			for _, row := range []struct {
 				name    string
@@ -229,7 +229,7 @@ func (e *adoptEnv) crashed() {
 // since the trial (its record of the item, read after the start's own
 // record).
 func TestRemovalAdoptedItemIsKeptAtStart(t *testing.T) {
-	for _, kind := range deletingKinds {
+	for _, kind := range deletingKindsWithAllDebrid {
 		for _, row := range []struct {
 			name    string
 			nodes   int

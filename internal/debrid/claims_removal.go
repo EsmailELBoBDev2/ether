@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/lane"
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -429,16 +430,17 @@ func (a *claimAttempt) markRemoving(ctx context.Context) bool {
 	}
 }
 
-// mustRecord reports an inline decision in a cluster, or with Keep's
-// protection installed: another node's claims are not in memory and
-// Keep's records are never read on a Play's path, so the delete is
-// deferred, recorded and checked again off the caller. With the
-// protection installed a non-joinable caller yielding to Play records
+// mustRecord reports a decision that must be recorded off the caller.
+// This covers a cluster, Keep protection, and AllDebrid's final status read.
+// With Keep's protection installed a non-joinable caller yielding to Play records
 // and decides it on its own goroutine instead, through the same steps: it
 // may wait, and a deferred delete at its priority would be refused while
 // the account is busy.
 func (a *claimAttempt) mustRecord() bool {
-	if a == nil || a.scope.svc == nil || a.scope.svc.clusterNode() == nil && a.scope.svc.keepProtection() == nil {
+	if a == nil || a.scope.svc == nil {
+		return false
+	}
+	if a.scope.kind != config.DebridAllDebrid && a.scope.svc.clusterNode() == nil && a.scope.svc.keepProtection() == nil {
 		return false
 	}
 	a.mu.Lock()
@@ -580,13 +582,17 @@ var errRemovalKept = errors.New("debrid: removal kept at the last check")
 // lastCheck carries the checks that wait for nothing (the window, sharing,
 // a Play's use or take-up) to the request that deletes the item.
 func (a *claimAttempt) lastCheck(ctx context.Context, reason claimReason, id string) context.Context {
-	return context.WithValue(ctx, removeGuardKey{}, func() bool {
+	wire := context.WithValue(ctx, removeGuardKey{}, func() bool {
 		if a.ownsIntent() && (ctx.Err() != nil || a.closing()) {
 			return false // interrupted: nothing leaves, the record stays
 		}
 		return snapshotRemoval(ctx, a, reason, id).key.Would() && !a.isTaken() &&
 			!a.scope.svc.followsQueued(a.scope.providerID, a.scope.accountFP, a.scope.hash, id)
 	})
+	if a.scope.kind == config.DebridAllDebrid {
+		wire = context.WithValue(wire, adRemovalHashKey{}, a.scope.hash)
+	}
+	return wire
 }
 
 // guardRemove runs a delete's last check, if it carries one.
@@ -833,7 +839,8 @@ ORDER BY sent_at, claim_id`,
 			a.mu.Lock()
 			issued := a.issued
 			a.mu.Unlock()
-			if issued && !sameItem(ctx, e.p, id, d.hash) {
+			// AllDebrid checks id, hash and uncached status after pacing.
+			if issued && d.kind != config.DebridAllDebrid && !sameItem(ctx, e.p, id, d.hash) {
 				return false
 			}
 			lease := s.mayRemove(d.provider)

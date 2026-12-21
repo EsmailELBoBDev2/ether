@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { describe, expect, it, vi } from "vitest";
 import { installLiveHardwareMock } from "../mock/hwaccel";
 import { HardwareStatus } from "../pages/playback/Hardware";
-import { renderApp } from "./harness";
+import { calls, renderApp } from "./harness";
 
 const WAIT = { timeout: 4000 };
 const GEN9_REASON =
@@ -99,6 +99,37 @@ describe("Live hardware acceleration detection (#1313, #1314)", () => {
     expect(await screen.findByText("Intel VA-API", {}, WAIT)).toBeInTheDocument();
     expect(screen.getByText("/dev/dri/renderD128")).toBeInTheDocument();
     expect(screen.queryByText(/restart/i)).not.toBeInTheDocument();
+  });
+
+  it("shows the measured automatic limit and saves a manual unlimited limit", async () => {
+    const { fake } = renderApp("/playback/transcoding", {}, (server) =>
+      installLiveHardwareMock(server, new URLSearchParams("hwaccel=nvidia&encoderLimit=automatic")),
+    );
+
+    expect(await screen.findByText("Automatic (4)", {}, WAIT)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "More options: Converting for the app" }));
+    const mode = screen.getByRole("button", { name: "Simultaneous transcodes mode" });
+    expect(mode).toHaveTextContent("Automatic");
+    expect(screen.queryByRole("spinbutton", { name: "Simultaneous transcodes" })).toBeNull();
+    fireEvent.click(mode);
+    fireEvent.click(await screen.findByRole("option", { name: "Manual" }));
+    const limit = screen.getByRole("spinbutton", { name: "Simultaneous transcodes" });
+    fireEvent.change(limit, { target: { value: "0" } });
+    fireEvent.blur(limit);
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+
+    await waitFor(() =>
+      expect(calls(fake, "PUT", "/config/transcode")[0]?.body).toMatchObject({ maxTranscodes: 0 }),
+    );
+    expect(await screen.findByText("No limit", {}, WAIT)).toBeInTheDocument();
+  });
+
+  it("shows the fallback while an automatic measurement is unavailable", async () => {
+    renderApp("/playback/transcoding", {}, (server) =>
+      installLiveHardwareMock(server, new URLSearchParams("hwaccel=software&encoderLimit=automatic")),
+    );
+
+    expect(await screen.findByText("Automatic (2, default limit)", {}, WAIT)).toBeInTheDocument();
   });
 
   it("backs off from 500ms polling on status error and stops fast polling once testing ends", async () => {

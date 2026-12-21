@@ -80,6 +80,8 @@ export type Hardware = {
   playbackError?: string;
   filtersProbed?: boolean;
   videoEncoderLimit?: number;
+  videoEncoderLimitAutomatic?: boolean;
+  videoEncoderLimitMeasured?: boolean;
   hardwareToneMap?: boolean;
   hardwareVerdicts?: {
     operation: string;
@@ -517,9 +519,15 @@ export function HardwareStatus({ state }: { state?: AsyncState<Hardware | null> 
             {ffmpeg ? <HardwareField label={t("FFmpeg")}>{ffmpeg}</HardwareField> : null}
             {typeof data.videoEncoderLimit === "number" ? (
               <HardwareField label={t("Streams at once")}>
-                {data.videoEncoderLimit > 0
-                  ? new Intl.NumberFormat().format(data.videoEncoderLimit)
-                  : t("No limit")}
+                {data.videoEncoderLimitAutomatic
+                  ? data.videoEncoderLimitMeasured
+                    ? t("Automatic ({count})", { count: data.videoEncoderLimit })
+                    : t("Automatic ({count}, default limit)", {
+                        count: data.videoEncoderLimit,
+                      })
+                  : data.videoEncoderLimit > 0
+                    ? new Intl.NumberFormat().format(data.videoEncoderLimit)
+                    : t("No limit")}
               </HardwareField>
             ) : null}
           </dl>

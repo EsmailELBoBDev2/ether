@@ -56,6 +56,7 @@ export type FieldDef = { environmentLock?: string; visibleWhen?: FieldVisibility
       max?: number;
       step?: number;
       unit?: string;
+      automaticValue?: number;
     }
   | {
       key: string;
@@ -203,6 +204,7 @@ interface ServedField {
   max?: number;
   step?: number;
   unit?: ExtendText;
+  automaticValue?: number;
   numeric?: boolean;
   required?: boolean;
   options?: { value: string; label: ExtendText }[];
@@ -247,6 +249,7 @@ function fieldDefFromServed(f: ServedField): FieldDef {
         max: f.max,
         step: f.step,
         unit: f.unit ? textOf(f.unit) : undefined,
+        automaticValue: f.automaticValue,
       };
     case "bytes": {
       const unit = f.unit ? textOf(f.unit) : "GiB";
@@ -641,31 +644,53 @@ function SchemaFieldBody({
           }
         />
       );
-    case "number":
+    case "number": {
+      const automatic = def.automaticValue !== undefined && value === def.automaticValue;
       return (
         <SettingsRow
           className={rowClassName}
-          title={<label htmlFor={id}>{def.label}</label>}
+          title={<label htmlFor={automatic ? `${id}-mode` : id}>{def.label}</label>}
           description={description}
           control={
             <span className="flex items-center gap-2">
-              <NumberInput
-                id={id}
-                aria-label={def.label}
-                aria-invalid={resolvedError ? true : undefined}
-                className="w-28"
-                value={Number(value ?? 0)}
-                min={def.min}
-                max={def.max}
-                step={def.step ?? "any"}
-                disabled={isDisabled}
-                onChange={onChange}
-              />
-              {def.unit ? <span className="text-sm text-fg-muted">{def.unit}</span> : null}
+              {def.automaticValue !== undefined ? (
+                <Select
+                  id={`${id}-mode`}
+                  aria-label={t("{label} mode", { label: def.label })}
+                  value={automatic ? "automatic" : "manual"}
+                  disabled={isDisabled}
+                  onChange={(e) =>
+                    onChange(
+                      e.currentTarget.value === "automatic"
+                        ? def.automaticValue
+                        : Math.max(def.min ?? 0, 1),
+                    )
+                  }
+                >
+                  <option value="automatic">{t("Automatic")}</option>
+                  <option value="manual">{t("Manual")}</option>
+                </Select>
+              ) : null}
+              {!automatic ? (
+                <NumberInput
+                  id={id}
+                  aria-label={def.label}
+                  aria-invalid={resolvedError ? true : undefined}
+                  className="w-28"
+                  value={Number(value ?? 0)}
+                  min={def.min}
+                  max={def.max}
+                  step={def.step ?? "any"}
+                  disabled={isDisabled}
+                  onChange={onChange}
+                />
+              ) : null}
+              {!automatic && def.unit ? <span className="text-sm text-fg-muted">{def.unit}</span> : null}
             </span>
           }
         />
       );
+    }
     case "bytes": {
       const unit = UNIT_BYTES[def.unit];
       return (

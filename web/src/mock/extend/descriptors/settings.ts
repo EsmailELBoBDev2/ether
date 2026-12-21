@@ -1002,11 +1002,12 @@ export const descriptors: Descriptor<SettingsSchemaMeta>[] = [
                 },
                 help: {
                   source:
-                    "How many videos can be converted at once. Leave the default unless several people watch together and the computer struggles.",
+                    "Automatic uses the hardware test to set the number of conversions. Set a manual limit, or enter 0 for no limit.",
                 },
                 kind: "number",
                 min: 0,
                 step: 1,
+                automaticValue: -1,
               },
               {
                 key: "pauseReleaseMinutes",

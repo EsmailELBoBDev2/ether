@@ -2,7 +2,6 @@ package transcode
 
 import (
 	"context"
-	"strconv"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
@@ -22,21 +21,22 @@ func (m *Manager) encoderLimitLocked() int {
 	if n := m.cfg.MaxTranscodes; n != config.AutomaticTranscodes {
 		return max(0, n)
 	}
-	return m.automaticEncoderLimit(hoststat.CPUAllowance(), hoststat.OptionalMemoryLimit())
+	limit, _ := m.automaticEncoderLimit(hoststat.CPUAllowance(), hoststat.OptionalMemoryLimit())
+	return limit
 }
 
 // automaticEncoderLimit counts how many 1080p encodes fit with the headroom a
 // channel needs. Without a trustworthy check it is the former fixed default.
-func (m *Manager) automaticEncoderLimit(cpu hoststat.CPULimit, memory int64) int {
+func (m *Manager) automaticEncoderLimit(cpu hoststat.CPULimit, memory int64) (limit int, measured bool) {
 	c := m.channelCheck.result.Load()
 	if c == nil || cpu.Cores < c.Cores*0.95 {
-		return leastAutomaticEncodes
+		return leastAutomaticEncodes, false
 	}
 	tier, _ := c.Tier("h264", 1080)
 	if verdict, _ := c.Judge("h264", 1080); verdict != ChannelFast {
-		return leastAutomaticEncodes
+		return leastAutomaticEncodes, false
 	}
-	limit := int(tier.Speed / ChannelSpeedNeeded)
+	limit = int(tier.Speed / ChannelSpeedNeeded)
 	cores := max(tier.Cores, leastChannelCores)
 	if tier.Cores < leastChannelCores {
 		cores = unmeasuredCost * (channelInputCores + ChannelWork{Codec: "h264", Height: 1080, WorkingHeight: 1080}.cores(tier.Backend != AccelNone && tier.Backend != ""))
@@ -48,7 +48,7 @@ func (m *Manager) automaticEncoderLimit(cpu hoststat.CPULimit, memory int64) int
 	if c.Sessions > 0 {
 		limit = min(limit, c.Sessions)
 	}
-	return min(max(limit, leastAutomaticEncodes), mostAutomaticEncodes)
+	return min(max(limit, leastAutomaticEncodes), mostAutomaticEncodes), true
 }
 
 // measureEncoderSessions finds how many encodes an NVIDIA driver runs at once;
@@ -80,16 +80,20 @@ func (m *Manager) measureEncoderSessions(ctx context.Context, backend string) in
 	return leastAutomaticEncodes
 }
 
-// EncoderLimitLabel is the limit as the owner sees it.
-func (m *Manager) EncoderLimitLabel() string {
+// EncoderLimitStatus reports the enforced limit and whether an automatic
+// choice was based on a usable hardware measurement.
+type EncoderLimitStatus struct {
+	Effective int
+	Automatic bool
+	Measured  bool
+}
+
+func (m *Manager) EncoderLimitStatus() EncoderLimitStatus {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	switch n := m.encoderLimitLocked(); {
-	case m.cfg.MaxTranscodes == config.AutomaticTranscodes:
-		return "Automatic (" + strconv.Itoa(n) + ")"
-	case n == 0:
-		return "No limit"
-	default:
-		return strconv.Itoa(n)
+	if n := m.cfg.MaxTranscodes; n != config.AutomaticTranscodes {
+		return EncoderLimitStatus{Effective: max(0, n)}
 	}
+	n, measured := m.automaticEncoderLimit(hoststat.CPUAllowance(), hoststat.OptionalMemoryLimit())
+	return EncoderLimitStatus{Effective: n, Automatic: true, Measured: measured}
 }

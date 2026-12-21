@@ -1,6 +1,12 @@
 package config
 
-import "testing"
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
 
 func TestFormerDefaultEncoderLimitBecomesAutomaticOnce(t *testing.T) {
 	for _, tc := range []struct {
@@ -26,5 +32,88 @@ func TestFormerDefaultEncoderLimitBecomesAutomaticOnce(t *testing.T) {
 	}
 	if d := Defaults(t.TempDir()); d.Transcode.MaxTranscodes != AutomaticTranscodes {
 		t.Fatalf("new installs start with %d", d.Transcode.MaxTranscodes)
+	}
+}
+
+func TestEncoderLimitEnvironment(t *testing.T) {
+	for _, tc := range []struct {
+		raw  string
+		want int
+	}{{"automatic", AutomaticTranscodes}, {"2", 2}, {"0", 0}} {
+		t.Run(tc.raw, func(t *testing.T) {
+			t.Setenv(MaxTranscodesEnv, tc.raw)
+			s, err := Open(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := s.Read().Transcode.MaxTranscodes; got != tc.want {
+				t.Fatalf("effective encoder limit %d, want %d", got, tc.want)
+			}
+			if got := s.EnvironmentLock("transcode.maxTranscodes"); got != MaxTranscodesEnv {
+				t.Fatalf("environment lock %q, want %q", got, MaxTranscodesEnv)
+			}
+			if err := s.Update(func(c *Config) error {
+				c.Server.FriendlyName = "Encoder limit fixture"
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			written, err := os.ReadFile(s.Path())
+			if err != nil {
+				t.Fatal(err)
+			}
+			var cfg Config
+			if err := json.Unmarshal(written, &cfg); err != nil || cfg.Transcode.MaxTranscodes != AutomaticTranscodes {
+				t.Fatalf("the environment limit was persisted as %d: %v", cfg.Transcode.MaxTranscodes, err)
+			}
+		})
+	}
+	for _, raw := range []string{"-2", "wide open", "2.5"} {
+		t.Run(raw, func(t *testing.T) {
+			t.Setenv(MaxTranscodesEnv, raw)
+			if _, err := Open(t.TempDir()); err == nil || !strings.Contains(err.Error(), MaxTranscodesEnv) {
+				t.Fatalf("bad encoder limit %q: %v", raw, err)
+			}
+		})
+	}
+}
+
+func TestEncoderLimitMigrationSurvivesReopenAndUnrelatedSave(t *testing.T) {
+	t.Setenv(MaxTranscodesEnv, "")
+	for _, tc := range []struct {
+		name, stored, previous string
+		want                   int
+	}{
+		{"untouched two", `{"transcode":{"maxTranscodes":2}}`, "", AutomaticTranscodes},
+		{"pinned two", `{"transcode":{"maxTranscodes":2}}`, `{"transcode":{"maxTranscodes":4}}`, 2},
+		{"unlimited", `{"transcode":{"maxTranscodes":0}}`, "", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(tc.stored), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if tc.previous != "" {
+				if err := os.WriteFile(filepath.Join(dir, previousSettingsFile), []byte(tc.previous), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for range 2 {
+				store, err := Open(dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got := store.Read().Transcode
+				if got.MaxTranscodes != tc.want || !got.AutomaticLimitMigrated {
+					t.Fatalf("limit %d (migrated %v), want %d", got.MaxTranscodes, got.AutomaticLimitMigrated, tc.want)
+				}
+				if err := store.Update(func(c *Config) error {
+					c.Server.FriendlyName = "Encoder limit fixture"
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
 	}
 }

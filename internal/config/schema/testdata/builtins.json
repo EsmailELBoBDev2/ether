@@ -945,8 +945,9 @@
               }
             },
             {
+              "automaticValue": -1,
               "help": {
-                "source": "How many videos can be converted at once. Leave the default unless several people watch together and the computer struggles."
+                "source": "Automatic uses the hardware test to set the number of conversions. Set a manual limit, or enter 0 for no limit."
               },
               "key": "maxTranscodes",
               "kind": "number",

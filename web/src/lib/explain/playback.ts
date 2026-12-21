@@ -610,12 +610,10 @@ export const entries: Record<string, Explain> = {
       return t("Most devices play your files directly, so conversions are rare.");
     },
     get suggestion() {
-      return t(
-        "Keep 2 unless several people regularly watch together and the server has spare power.",
-      );
+      return t("Start with Automatic. Use a manual limit to reserve capacity for other work.");
     },
     get default() {
-      return t("2.");
+      return t("Automatic. Uses 2 until there is a reliable hardware test result.");
     },
     related: ["hwAccel", "maxStreams", "pauseReleaseMinutes", "videoTranscoding"],
   },

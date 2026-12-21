@@ -75,6 +75,9 @@ type Step struct {
 	sweepVariant   string
 	sweepSkip      string
 	OwnerOnly      bool // in the matrix, replay this step with the owner account
+
+	// nonOwnerExpectedStatus overrides ExpectedStatus for a signed-in non-owner.
+	nonOwnerExpectedStatus int
 }
 
 // client is one real client's request sequence against one protocol.
@@ -569,7 +572,8 @@ func infuseJellyfin() Client {
 		{Name: "/Items/Latest movies", Class: classHome, Path: "/Items/Latest?fields=" + f + "&limit=20&parentId={moviesView}&userId={userId}"},
 		{Name: "/Items/Latest shows", Class: classHome, Path: "/Items/Latest?fields=" + f + "&limit=20&parentId={showsView}&userId={userId}"},
 		{Name: "/UserViews/GroupingOptions", Class: classStatic, Path: "/UserViews/GroupingOptions?userId={userId}"},
-		{Name: "/Library/VirtualFolders", Class: classStatic, Path: "/Library/VirtualFolders?userId={userId}"},
+		// Jellyfin lists virtual folders for the owner and denies other signed-in viewers.
+		{Name: "/Library/VirtualFolders", Class: classStatic, Path: "/Library/VirtualFolders?userId={userId}", ExpectedStatus: http.StatusOK, nonOwnerExpectedStatus: http.StatusForbidden},
 		{Name: "/DisplayPreferences/usersettings", Class: classStatic, Path: "/DisplayPreferences/usersettings?client=emby&userId={userId}"},
 		{Name: "movies p1 SortName", Class: classBrowse, Path: "/Items?excludeLocationTypes=Virtual&fields=" + f + "&includeItemTypes=Movie&limit=50&parentId={moviesView}&recursive=true&sortBy=SortName&sortOrder=Ascending&startIndex=0&userId={userId}", Discover: combineDiscover(discoverMBItem("movieId", "Movie"), discoverMBItemBatch("movieIds100", "Movie", 100))},
 		{Name: "movies deep SortName", Class: classBrowse, Path: "/Items?excludeLocationTypes=Virtual&fields=" + f + "&includeItemTypes=Movie&limit=50&parentId={moviesView}&recursive=true&sortBy=SortName&sortOrder=Ascending&startIndex=6000&userId={userId}"},

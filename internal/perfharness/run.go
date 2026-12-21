@@ -273,7 +273,11 @@ func (r *Runner) doAt(ctx context.Context, phase string, c Client, s *session, s
 	}
 	r.mu.Unlock()
 	tag := phase + "|" + c.Name + "|" + st.Name + "|" + strconv.FormatInt(r.seq.Add(1), 10)
-	res := Result{SchemaVersion: 2, Phase: phase, Client: c.Name, Surface: c.Surface, Step: st.Name, Class: st.Class, Viewer: s.Viewer.Username, Tag: tag, ExpectedStatus: st.ExpectedStatus}
+	expectedStatus := st.ExpectedStatus
+	if !s.Viewer.Owner && st.nonOwnerExpectedStatus != 0 {
+		expectedStatus = st.nonOwnerExpectedStatus
+	}
+	res := Result{SchemaVersion: 2, Phase: phase, Client: c.Name, Surface: c.Surface, Step: st.Name, Class: st.Class, Viewer: s.Viewer.Username, Tag: tag, ExpectedStatus: expectedStatus}
 	routePath := c.Prefix + st.Path
 	if r.shared {
 		routePath = c.SharedPrefix + routePath

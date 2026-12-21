@@ -2,9 +2,19 @@ package catalog
 
 import (
 	"context"
+	"database/sql"
+	"fmt"
+	"os"
+	"reflect"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/braedonsaunders/ether/internal/config"
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
+	"modernc.org/libc"
+	sqlite3 "modernc.org/sqlite/lib"
 
 	// Their triggers on catalog_titles compile into the title upsert too.
 	// A package that adds one belongs here.
@@ -90,4 +100,113 @@ func TestCommitWorkQueuesKeepTitleUpsertInStmtCache(t *testing.T) {
 		t.Fatalf("title upsert prepares to %d KiB; with %d KiB of headroom it no longer fits the %d KiB statement cache",
 			size>>10, headroom>>10, store.SQLiteStatementCacheBytes>>10)
 	}
+}
+
+func TestSQLiteTitleRefreshReusesFullUpsert(t *testing.T) {
+	if os.Getenv(store.TestPostgresEnv) != "" {
+		t.Skip("SQLite statement cache")
+	}
+	db := store.OpenTest(t)
+	ctx := store.WithSQLiteBackgroundWriter(t.Context())
+	aired := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+	c, err := New(db, nil, config.Catalog{}, nil, WithNow(func() time.Time { return aired.AddDate(1, 0, 0) }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.Close)
+
+	const showID = 1771
+	const episodeCount = backgroundSummaryRows + 2
+	show := core.Title{Key: core.ShowKey(showID), Type: core.TypeShow, IDs: core.IDs{TMDB: showID}, Title: "Series", Released: aired}
+	season := core.Title{Key: core.SeasonKey(showID, 1), Type: core.TypeSeason, ShowKey: show.Key, ShowIDs: show.IDs,
+		Season: 1, Title: "Season One", ShowTitle: show.Title, Released: aired}
+	seed := []core.Title{show, season}
+	episodes := make([]core.Title, 0, episodeCount)
+	for n := 1; n <= episodeCount; n++ {
+		ep := core.Title{Key: core.EpisodeKey(showID, 1, n), Type: core.TypeEpisode, ShowKey: show.Key, ShowIDs: show.IDs,
+			Season: 1, Episode: n, Title: fmt.Sprintf("Episode %d", n), ShowTitle: show.Title, SeasonTitle: season.Title, Released: aired.AddDate(0, 0, n)}
+		episodes = append(episodes, ep)
+		if n%2 == 1 {
+			seed = append(seed, ep)
+		}
+	}
+	opts := upsertOpts{browsable: true, preserveDetailed: true}
+	if err := c.upsertMany(ctx, seed, opts); err != nil {
+		t.Fatal(err)
+	}
+	wantRuns := sqliteTitleUpsertRuns(t, db)
+
+	// The same summary write handles the stored series and alternating
+	// stored and new episodes, across multiple background summary chunks.
+	show.Summary = "Refreshed series overview"
+	items := []upsertItem{{t: show, o: opts}}
+	for i := range episodes {
+		episodes[i].Summary = "New episode overview"
+		items = append(items, upsertItem{t: episodes[i], o: opts})
+	}
+	if err := c.upsertSummaryChunks(ctx, items); err != nil {
+		t.Fatal(err)
+	}
+	wantRuns += len(items)
+	if got := sqliteTitleUpsertRuns(t, db); got != wantRuns {
+		t.Fatalf("after mixed series and episode summaries, retained full upsert ran %d times, want %d", got, wantRuns)
+	}
+
+	// The season refresh updates every stored episode's date and publishes
+	// the header in the last chunk. Its writes share the same upsert.
+	for i := range episodes {
+		episodes[i].Released = episodes[i].Released.AddDate(0, 0, 7)
+	}
+	season.ChildCount = len(episodes)
+	publish := upsertItem{t: season, o: upsertOpts{detail: true}}
+	if err := c.upsertSeasonChunks(ctx, episodes, upsertOpts{airDates: true}, &publish, nil); err != nil {
+		t.Fatal(err)
+	}
+	wantRuns += len(episodes) + 1
+	if got := sqliteTitleUpsertRuns(t, db); got != wantRuns {
+		t.Fatalf("after stored season refresh, retained full upsert ran %d times, want %d", got, wantRuns)
+	}
+}
+
+// Read the VM's run count on the one physical connection in store.OpenTest's
+// SQLite fixture. Eviction destroys the counter with the statement, so the
+// retained VM's count covers only executions that shared that statement.
+func sqliteTitleUpsertRuns(t *testing.T, db *sql.DB) int {
+	t.Helper()
+	conn, err := db.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	var runs int
+	err = conn.Raw(func(raw any) error {
+		// As in store.sqliteNativeHandle, the pinned driver keeps sqlite3*
+		// private. Inspect it only while this test owns the SQL connection.
+		inner := reflect.ValueOf(raw).Elem().FieldByName("inner")
+		if !inner.IsValid() || inner.Kind() != reflect.Interface || inner.IsNil() {
+			return fmt.Errorf("unexpected cached SQLite connection %T", raw)
+		}
+		native := inner.Elem()
+		if native.Kind() != reflect.Pointer || native.Elem().Kind() != reflect.Struct {
+			return fmt.Errorf("unexpected SQLite driver connection %s", native.Type())
+		}
+		handle := native.Elem().FieldByName("db")
+		if !handle.IsValid() || handle.Kind() != reflect.Uintptr || handle.Uint() == 0 {
+			return fmt.Errorf("SQLite driver connection %s has no native database handle", native.Type())
+		}
+		tls := libc.NewTLS()
+		defer tls.Close()
+		query := strings.TrimSpace(titleUpsertSQL(false))
+		for stmt := sqlite3.Xsqlite3_next_stmt(tls, uintptr(handle.Uint()), 0); stmt != 0; stmt = sqlite3.Xsqlite3_next_stmt(tls, uintptr(handle.Uint()), stmt) {
+			if strings.TrimSpace(libc.GoString(sqlite3.Xsqlite3_sql(tls, stmt))) == query {
+				runs = int(sqlite3.Xsqlite3_stmt_status(tls, stmt, sqlite3.SQLITE_STMTSTATUS_RUN, 0))
+				break
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return runs
 }

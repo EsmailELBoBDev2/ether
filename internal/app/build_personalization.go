@@ -214,6 +214,7 @@ func (a *App) buildPersonalization(ctx context.Context, cfg config.Config) error
 	}
 	a.built = make(chan struct{})
 	personalizeOptions := personalize.Options{
+		CollectionTitlesWatched:       experience.NewTitleWatchLookup(a.state, a.catalog.CachedGetMany, a.catalog.WatchedTitles, a.catalog.AiredEpisodeTallies),
 		CatalogRegion:                 func() string { return a.cfg.Read().Catalog.Region },
 		ScheduleMaintenanceExternally: true,
 		Ready:                         a.built,

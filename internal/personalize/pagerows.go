@@ -128,7 +128,7 @@ func (e *Engine) pageRows(ctx context.Context, pl *pagePlan, m *userModel, owner
 			resolved.Source = core.RowSource{Kind: SourceCollection, Params: map[string]string{"collection": r.seasonalCollection}}
 			fill = &resolved
 		}
-		base := e.pageRowBase(ctx, fill, m, owner)
+		base := e.pageRowBase(ctx, fill, m, owner, r.Look.HideWatched)
 		if base == nil {
 			continue
 		}
@@ -461,7 +461,7 @@ func (e *Engine) libraryItems(ctx context.Context, base *pageRowBase, lib core.P
 }
 
 // pageRowBase finds or builds the pool for a page row's source and options.
-func (e *Engine) pageRowBase(ctx context.Context, row *core.Row, m *userModel, owner []*candRow) *pageRowBase {
+func (e *Engine) pageRowBase(ctx context.Context, row *core.Row, m *userModel, owner []*candRow, hideWatched bool) *pageRowBase {
 	src := row.Source
 	genre := src.Param("genre", "")
 	fromModel := func(kind string) *pageRowBase {
@@ -551,6 +551,9 @@ func (e *Engine) pageRowBase(ctx context.Context, row *core.Row, m *userModel, o
 		want := KindCollectionPrefix + src.Param("collection", "")
 		for _, c := range owner {
 			if c.kind == want {
+				if hideWatched && c.unwatched != nil {
+					c = c.unwatched
+				}
 				base = &pageRowBase{kind: c.kind, title: c.title, reason: c.reason, items: c.items, typed: splitTyped(c.items, 200), keepOrder: true, source: core.RowSourceOwner, hub: c.hub, scoped: c.scoped}
 			}
 		}

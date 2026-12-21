@@ -7,6 +7,9 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend/kit/rowtext"
 )
 
+// TitleWatchLookup returns the fully watched titles in a viewer's candidate set.
+type TitleWatchLookup func(context.Context, *User, []Title) (map[RatingKey]bool, error)
+
 // HomeSituation carries local time for row ranking and client context for impressions.
 type HomeSituation struct {
 	Device        string   // Device class recorded with impressions.

@@ -143,9 +143,11 @@ type Options struct {
 	Users UserSource
 	// Collections supplies owner-designed collection rows.
 	Collections core.CollectionLayoutSource
-	LLM         recommend.LLMSource
-	Trakt       recommend.TraktSource
-	Playlists   core.Playlists
+	// CollectionTitlesWatched selects the viewer's unwatched window in curated Home rows.
+	CollectionTitlesWatched core.TitleWatchLookup
+	LLM                     recommend.LLMSource
+	Trakt                   recommend.TraktSource
+	Playlists               core.Playlists
 	// Base answers detail-page Related rows (internal/recommend).
 	Base core.Recommender
 	// Dependencies constructs consumers of this engine's scorer before any
@@ -901,6 +903,10 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 		observe = nil
 	}
 	owner, ownerVer := e.ownerRows(ctx, &u, hc, section, pl, wait, m)
+	if e.refillHomeCollections(ctx, &u, hc, section, pl, m, owner) {
+		// Watch changes can move the window independently of the saved collection.
+		ownerVer = -1
+	}
 	// Rows the page builds for itself (another window, chosen libraries,
 	// one row per library) join the owner rows: the same gates, dedupe and
 	// ranking apply to them.
@@ -909,6 +915,7 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 		scopedLibrary = core.LibraryID(hc.SectionID)
 	}
 	owner = append(owner, e.pageRows(ctx, pl, m, owner, &u, section, scopedLibrary)...)
+	useUnwatchedHomeCollections(pl, owner)
 	day := dayOf(hc.Now, e.loc)
 	intent, intentVer := e.intentFor(u.ID, hc.Now)
 	tune := resolveTuning(pl)

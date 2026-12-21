@@ -9,7 +9,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/paging"
@@ -213,7 +212,7 @@ func (i *instance) libraryActivity(w http.ResponseWriter, r *http.Request, lates
 		perftrace.CataloguePhase(r.Context(), "latest_candidates")
 		ctx := r.Context()
 		if i.protocol == "emby" && r.PathValue("userId") != "" && view != "" {
-			ctx = core.WithScopedEmbyLatest(ctx)
+			ctx = frontend.WithScopedEmbyLatest(ctx)
 		}
 		var rows []frontend.LatestItem
 		if grouped, ok := i.host.Experience.(frontend.LibraryActivityGrouping); ok {

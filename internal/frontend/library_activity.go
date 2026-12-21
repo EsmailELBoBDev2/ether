@@ -3,6 +3,8 @@ package frontend
 import (
 	"context"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/core"
 )
 
 type latestPlayedFilterKey struct{}
@@ -33,6 +35,11 @@ func WithLatestTypes(ctx context.Context, query ItemQuery) context.Context {
 func LatestTypes(ctx context.Context) ItemQuery {
 	query, _ := ctx.Value(latestTypesKey{}).(ItemQuery)
 	return query
+}
+
+// WithScopedEmbyLatest marks a Latest request with an explicit user and library.
+func WithScopedEmbyLatest(ctx context.Context) context.Context {
+	return core.WithScopedEmbyLatest(ctx)
 }
 
 // LatestItem carries date added. For a grouped series that is the latest

@@ -259,7 +259,7 @@ func (c *Catalog) personPrefixSQL(terms namematch.Terms, limit int) (string, []a
 	if store.DialectOf(c.db) == store.Postgres {
 		expr := personPrefixExpression(terms, "'", ":*", " & ", " | ")
 		predicate := ` WHERE p.credits>0 AND ` + postgresPersonLexemes + ` @@ CAST(? AS tsquery)`
-		if c.pgSearchReady.Load() {
+		if len(terms.Split) > 1 && c.pgSearchReady.Load() {
 			// The longest split token is also present in the compact and joined
 			// forms, so the trigram can narrow the probe without filtering out
 			// valid prefix matches. The tsquery still decides which names match.
@@ -274,6 +274,9 @@ func (c *Catalog) personPrefixSQL(terms namematch.Terms, limit int) (string, []a
 					[]any{expr, store.PostgresSearchPattern(longest), limit}
 			}
 		}
+		// A single token already gives the lexeme GIN index the exact prefix.
+		// A hex substring can collect many unrelated postings before the
+		// lexeme recheck, even when the caller only needs one candidate page.
 		return people + predicate + ` LIMIT ?`, []any{expr, limit}
 	}
 	expr := personPrefixExpression(terms, `"`, "*", " ", " OR ")

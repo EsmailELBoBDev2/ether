@@ -78,11 +78,15 @@ func TestSearchLeafFallbackBatchesSeriesFactsAndLibraryMembership(t *testing.T) 
 	}
 
 	var seriesReads, memberReads int64
+	membershipProbe := "SELECT t.key FROM keys CROSS JOIN catalog_titles t ON t.key=keys.value"
+	if store.DialectOf(c.db) == store.Postgres {
+		membershipProbe = "CROSS JOIN LATERAL (SELECT t.key FROM catalog_titles t WHERE t.key=keys.key"
+	}
 	for _, stmt := range stats.Statements() {
 		switch {
 		case strings.Contains(stmt.SQL, "WITH wanted(key,through_season)"):
 			seriesReads += stmt.Count
-		case strings.Contains(stmt.SQL, "SELECT t.key FROM keys CROSS JOIN catalog_titles"):
+		case strings.Contains(stmt.SQL, membershipProbe):
 			memberReads += stmt.Count
 		}
 	}

@@ -246,6 +246,13 @@ func (v Visibility) VisibleTitles(ctx context.Context, viewer *core.User, titles
 // keys that have different title projections.
 func (v Visibility) VisibleTitleMask(ctx context.Context, viewer *core.User, titles []core.Title) []bool {
 	ctx = v.PrepareTitles(core.WithCatalogViewer(ctx, viewer), viewer, titles)
+	return v.PreparedVisibleTitleMask(ctx, viewer, titles)
+}
+
+// PreparedVisibleTitleMask applies visibility to titles whose evidence was
+// prepared for this pass, including any per-title library scopes.
+func (v Visibility) PreparedVisibleTitleMask(ctx context.Context, viewer *core.User, titles []core.Title) []bool {
+	ctx = core.WithCatalogViewer(ctx, viewer)
 	type group struct {
 		ctx    context.Context
 		scope  core.Filter

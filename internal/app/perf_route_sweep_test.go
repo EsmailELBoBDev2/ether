@@ -747,7 +747,13 @@ func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts O
 		}
 		return workers, nil
 	}
-	results, err := runner.SweepRoutes(ctx, viewers[0], viewers[1], viewers[perfharness.RestrictedViewer], inventory, filepath.Join("..", "conform", "profiles"), routeSweepSkips(), readTools, shard.includes, setup, progress)
+	restricted := viewers[perfharness.RestrictedViewer]
+	policy, err := initial.users.PolicyUser(ctx, restricted.ID)
+	if err != nil {
+		t.Fatalf("reading restricted viewer share: %v", err)
+	}
+	restricted.AllowedLibraries = policy.AllowedLibraries
+	results, err := runner.SweepRoutes(ctx, viewers[0], viewers[1], restricted, inventory, filepath.Join("..", "conform", "profiles"), routeSweepSkips(), readTools, shard.includes, setup, progress)
 	t.Logf("route sweep setup (%d workers): %s", workerCount, stats)
 	if err != nil {
 		t.Error(err)

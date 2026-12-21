@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/braedonsaunders/ether/internal/conform"
+	"github.com/braedonsaunders/ether/internal/core"
 )
 
 func TestSweepPlexShowSectionRequestsIncludeRestrictedViewer(t *testing.T) {
@@ -103,6 +104,82 @@ func TestSweepRestrictedPlexDecisionDiscoversOwnMovie(t *testing.T) {
 			}
 			if prepared.vars["movieSection"] != "1" || prepared.vars["movieKey"] != "101" {
 				t.Fatal("decision discovery changed other sweep fixture bindings")
+			}
+		})
+	}
+}
+
+func TestSweepRestrictedPluginHubsUseViewerShare(t *testing.T) {
+	const hidden = `{"MediaContainer":{"Directory":[{"key":"1"}]}}`
+	const visible = `{"MediaContainer":{"Directory":[{"key":"100"},{"key":"101"}]}}`
+	for _, tc := range []struct {
+		name      string
+		libraries []core.LibraryID
+		list      string
+		status    int
+		wantOK    bool
+		wantError bool
+	}{
+		{name: "allowed", libraries: []core.LibraryID{100, 101}, list: visible, status: 200, wantOK: true},
+		{name: "denied", libraries: []core.LibraryID{1, 2}, list: hidden, status: 404, wantOK: true},
+		{name: "unexpected access", libraries: []core.LibraryID{1, 2}, list: hidden, status: 200},
+		{name: "advertised outside share", libraries: []core.LibraryID{1, 2}, list: visible, wantError: true},
+		{name: "missing within share", libraries: []core.LibraryID{100, 101}, list: hidden, wantError: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mux := http.NewServeMux()
+			checkViewer := func(req *http.Request) {
+				if req.Header.Get("X-Plex-Token") != "restricted-token" {
+					t.Error("restricted fixture used another viewer's credentials")
+				}
+			}
+			mux.HandleFunc("GET /library/sections", func(w http.ResponseWriter, req *http.Request) {
+				checkViewer(req)
+				_, _ = io.WriteString(w, tc.list)
+			})
+			mux.HandleFunc("GET /hubs/sections/{id}", func(w http.ResponseWriter, req *http.Request) {
+				checkViewer(req)
+				if id := req.PathValue("id"); id != "100" && id != "101" {
+					t.Errorf("queried unrelated section %s", id)
+				}
+				w.WriteHeader(tc.status)
+			})
+			server := httptest.NewServer(mux)
+			defer server.Close()
+			port, err := strconv.Atoi(strings.TrimPrefix(server.URL, "http://127.0.0.1:"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			viewer := Viewer{ID: 2, Username: "restricted", PlexToken: "restricted-token", AllowedLibraries: tc.libraries}
+			runner := NewRunner(port, true, []Viewer{viewer})
+			defer runner.Close()
+			client := plexClient("plex-appletv", "Plex for Apple TV", "tvOS", "Apple TV")
+			prepared := runner.session(viewer, client)
+			prepared.vars["pluginSection"] = "100"
+			prepared.vars["pluginCollectionSection"] = "101"
+			var requests []sweepRequest
+			for _, step := range client.Steps {
+				if step.Name == "plugin Recommended" || step.Name == "plugin collection Recommended" {
+					requests = append(requests, sweepRequest{
+						key:    MatrixRouteKey{Surface: "plex", Method: sweepMethod(step)},
+						client: client, step: step, restricted: true,
+					})
+				}
+			}
+			if len(requests) != 2 {
+				t.Fatalf("found %d plugin sections, want 2", len(requests))
+			}
+			err = runner.prepareRestrictedPluginHubs(t.Context(), viewer, requests)
+			if (err != nil) != tc.wantError {
+				t.Fatalf("unexpected section discovery result: %v", err)
+			}
+			if tc.wantError {
+				return
+			}
+			for _, request := range requests {
+				if res := runner.do(t.Context(), "sweep-cold", client, prepared, request.step); res.outcome().success() != tc.wantOK {
+					t.Errorf("%s: status %d, expected %d, error %q", request.step.Name, res.Status, res.ExpectedStatus, res.Err)
+				}
 			}
 		})
 	}

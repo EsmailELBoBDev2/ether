@@ -290,6 +290,9 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal, restricted View
 			return !include(request.sampleKey("cold"))
 		})
 	}
+	if err := r.prepareRestrictedPluginHubs(ctx, restricted, requests); err != nil {
+		return nil, err
+	}
 	for _, request := range requests {
 		if request.restricted && sweepRestrictedPlexDecision(request) {
 			if err := r.discoverRestrictedPlexDecision(ctx, restricted, request.client); err != nil {
@@ -443,7 +446,8 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal, restricted View
 						sample.Work = work
 						if res.Skipped != "" {
 							sample.Issue = "missing fixture parameter " + strings.TrimPrefix(res.Skipped, "missing ")
-						} else if !res.outcome().success() || res.Status >= 500 || res.Status == http.StatusNotFound {
+						} else if !res.outcome().success() || res.Status >= 500 ||
+							(res.Status == http.StatusNotFound && restrictedPluginHubSection(request) == "") {
 							// The outcome may contain arbitrary response data. Keep
 							// the shared report limited to status and error category.
 							sample.Issue = fmt.Sprintf("request failed (HTTP %d)", res.Status)

@@ -7,7 +7,11 @@ import (
 	"maps"
 	"net/http"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
+
+	"github.com/braedonsaunders/ether/internal/core"
 )
 
 func (request sweepRequest) priority() int {
@@ -83,6 +87,69 @@ func (r *Runner) discoverRestrictedPlexDecision(ctx context.Context, viewer View
 		return fmt.Errorf("restricted decision discovery for %s returned no visible movie", client.Name)
 	}
 	prepared.vars[restrictedPlexDecisionMovie] = movie
+	return nil
+}
+
+func restrictedPluginHubSection(request sweepRequest) string {
+	if !request.restricted || request.key.Surface != "plex" || request.skip != "" ||
+		(request.key.Method != http.MethodGet && request.key.Method != http.MethodHead) {
+		return ""
+	}
+	path, _, _ := strings.Cut(request.step.Path, "?")
+	switch path {
+	case "/hubs/sections/{pluginSection}":
+		return "pluginSection"
+	case "/hubs/sections/{pluginCollectionSection}":
+		return "pluginCollectionSection"
+	}
+	return ""
+}
+
+// Discover section access with the measured viewer. Only the explicit share
+// policy can turn an absent owner section into a required denial.
+func (r *Runner) prepareRestrictedPluginHubs(ctx context.Context, viewer Viewer, requests []sweepRequest) error {
+	discovered := make(map[string][]plexSectionDirectory)
+	for i := range requests {
+		request := &requests[i]
+		variable := restrictedPluginHubSection(*request)
+		if variable == "" {
+			continue
+		}
+		client := request.client
+		prepared := r.session(viewer, client)
+		ownerSection := prepared.vars[variable]
+		id, err := strconv.ParseInt(ownerSection, 10, 64)
+		if err != nil || id <= 0 {
+			return fmt.Errorf("%s: missing owner fixture section %s", client.Name, variable)
+		}
+		sections, ok := discovered[client.Name]
+		if !ok {
+			discovery := &session{Viewer: prepared.Viewer, vars: maps.Clone(prepared.vars)}
+			res := r.do(ctx, "sweep-setup", client, discovery, Step{
+				Name: "restricted plugin section discovery",
+				Path: "/library/sections",
+				Accept: func(body []byte) bool {
+					sections, ok = readPlexSections(body)
+					return ok
+				},
+			})
+			if res.Status != http.StatusOK || res.Err != "" {
+				return fmt.Errorf("%s: restricted plugin section discovery failed (HTTP %d)", client.Name, res.Status)
+			}
+			discovered[client.Name] = sections
+		}
+		visible := slices.ContainsFunc(sections, func(section plexSectionDirectory) bool { return section.Key == ownerSection })
+		allowed := len(viewer.AllowedLibraries) == 0 || slices.Contains(viewer.AllowedLibraries, core.LibraryID(id))
+		if visible != allowed {
+			return fmt.Errorf("%s: restricted viewer section %s (%d) visible=%t, share allows=%t", client.Name, variable, id, visible, allowed)
+		}
+		if allowed {
+			request.step.ExpectedStatus = http.StatusOK
+		} else {
+			request.step.ExpectedStatus = http.StatusNotFound
+			request.step.Name += " (outside viewer share)"
+		}
+	}
 	return nil
 }
 

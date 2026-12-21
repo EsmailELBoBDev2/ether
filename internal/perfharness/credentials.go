@@ -24,8 +24,10 @@ type Viewer struct {
 	Username   string
 	Owner      bool
 	Restricted bool
-	PlexToken  string
-	Stremio    string
+	// AllowedLibraries is the effective policy captured by route sweep setup.
+	AllowedLibraries []core.LibraryID
+	PlexToken        string
+	Stremio          string
 	// Xtream is an IPTV app password (the username is derived from it);
 	// MCP is a read-scoped MCP grant, minted for the owner only.
 	Xtream                                 string

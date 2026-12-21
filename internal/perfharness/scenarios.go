@@ -297,20 +297,30 @@ func plexClient(name, product, platform, device string) Client {
 	}, plexLibrarySteps(page)...)}
 }
 
-func discoverPlexSections(vars map[string]string, body []byte) {
+type plexSectionDirectory struct {
+	Key   string `json:"key"`
+	Type  string `json:"type"`
+	Title string `json:"title"`
+}
+
+func readPlexSections(body []byte) ([]plexSectionDirectory, bool) {
 	var c struct {
-		MediaContainer struct {
-			Directory []struct {
-				Key   string `json:"key"`
-				Type  string `json:"type"`
-				Title string `json:"title"`
-			} `json:"Directory"`
+		MediaContainer *struct {
+			Directory []plexSectionDirectory `json:"Directory"`
 		} `json:"MediaContainer"`
 	}
-	if json.Unmarshal(body, &c) != nil {
+	if json.Unmarshal(body, &c) != nil || c.MediaContainer == nil {
+		return nil, false
+	}
+	return c.MediaContainer.Directory, true
+}
+
+func discoverPlexSections(vars map[string]string, body []byte) {
+	sections, ok := readPlexSections(body)
+	if !ok {
 		return
 	}
-	for _, d := range c.MediaContainer.Directory {
+	for _, d := range sections {
 		switch d.Title {
 		case "Field Clips":
 			setOnce(vars, "pluginSection", d.Key)

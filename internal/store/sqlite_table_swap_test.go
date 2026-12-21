@@ -18,6 +18,33 @@ import (
 
 const swapRankRows = 25_000 // above analyzeCopyRows: swapped, not indexed in place
 
+func TestSwapRoomUsesDatabaseDirectory(t *testing.T) {
+	ctx := context.Background()
+	dir := filepath.Join(t.TempDir(), "Library #100% 日本語")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", sqliteFileURI(filepath.Join(dir, "ether.db")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if _, err := db.ExecContext(ctx, `CREATE TABLE items (id INTEGER PRIMARY KEY); INSERT INTO items VALUES (1);`); err != nil {
+		t.Fatal(err)
+	}
+	var pageSize int64
+	if err := db.QueryRowContext(ctx, `PRAGMA page_size`).Scan(&pageSize); err != nil {
+		t.Fatal(err)
+	}
+	room, need, err := swapRoom(ctx, db, "items")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !room || need != swapDiskFactor*pageSize {
+		t.Fatalf("swapRoom: room=%t, need=%d; want room for %d bytes", room, need, swapDiskFactor*pageSize)
+	}
+}
+
 // swapRankRegistry registers a large derived WITHOUT ROWID table like
 // catalog_person_title_rank: kept by a trigger on another table, read by a
 // view, with one named index that the next migration replaces.

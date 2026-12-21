@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -539,7 +540,9 @@ func swapRoom(ctx context.Context, q queryer, table string) (ok bool, need int64
 	if path == "" {
 		return true, need, nil
 	}
-	_, free, err := datafs.Usage(path)
+	// The copy and WAL grow in the database directory. On Windows the
+	// filesystem capacity API requires a directory path.
+	_, free, err := datafs.Usage(filepath.Dir(path))
 	if err != nil {
 		return false, need, err
 	}

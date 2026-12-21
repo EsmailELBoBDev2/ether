@@ -20,6 +20,10 @@ const (
 	parkedDecoderAfter   = 2 * time.Second
 )
 
+// unmeasuredCost discounts the model until this server is measured: the model
+// comes from difficult pictures on an old processor.
+const unmeasuredCost = 0.5
+
 func channelScale(height, fpsNum, fpsDen int) float64 {
 	fps := 30.0
 	if fpsNum > 0 && fpsDen > 0 {
@@ -47,6 +51,7 @@ type channelLedger struct {
 	mu       sync.Mutex
 	now      func() time.Time
 	limit    func() hoststat.CPULimit
+	factor   float64 // this server's measured cost against the model
 	grants   map[*ChannelGrant]struct{}
 	decoders map[*decoderCharge]struct{}
 	onDemand map[*onDemandCharge]struct{}
@@ -63,7 +68,7 @@ type onDemandCharge struct {
 }
 
 func newChannelLedger() *channelLedger {
-	return &channelLedger{now: time.Now, limit: hoststat.CPUAllowance,
+	return &channelLedger{factor: unmeasuredCost, now: time.Now, limit: hoststat.CPUAllowance,
 		grants: map[*ChannelGrant]struct{}{}, decoders: map[*decoderCharge]struct{}{}, onDemand: map[*onDemandCharge]struct{}{}}
 }
 
@@ -93,25 +98,25 @@ func (l *channelLedger) usageLocked(yielded bool) (channels, others float64) {
 	return channels, others
 }
 
-func (l *channelLedger) overLocked(extra float64, yielded bool) bool {
+func (l *channelLedger) overLocked(extra, another float64, yielded bool) bool {
 	limit := l.limit()
 	channels, others := l.usageLocked(yielded)
 	channels += extra
-	return !limit.Complete || channels > limit.Cores*continuousHostShare || channels+others > limit.Cores
+	return !limit.Complete || channels > limit.Cores*continuousHostShare || channels+others+another > limit.Cores
 }
 
-// optionalFitsLocked also keeps room for a programme change on this channel
-// and for one more ordinary channel.
+// optionalFitsLocked keeps the channel, with a programme change, inside Live
+// TV's share, and room for one more ordinary channel on the whole server.
 func (l *channelLedger) optionalFitsLocked(work ChannelWork, cores float64, hardware bool) bool {
-	overlap := channelInputCores * channelScale(work.WorkingHeight, work.FPSNum, work.FPSDen)
-	another := 2*channelInputCores + ChannelWork{Codec: "h264", Height: 720, WorkingHeight: 720}.cores(hardware)
-	return !l.overLocked(cores+overlap+another, true)
+	overlap := channelInputCores * l.factor * channelScale(work.WorkingHeight, work.FPSNum, work.FPSDen)
+	another := l.factor * (2*channelInputCores + ChannelWork{Codec: "h264", Height: 720, WorkingHeight: 720}.cores(hardware))
+	return !l.overLocked(cores+overlap, another, true)
 }
 
 // relieveLocked asks optional renditions to yield, the costliest first, until
 // the rest fits.
 func (l *channelLedger) relieveLocked() {
-	for l.overLocked(0, false) {
+	for l.overLocked(0, 0, false) {
 		var worst *ChannelGrant
 		for g := range l.grants {
 			if g.work.Kind == ChannelWorkOptional && !g.yielding && (worst == nil || g.cores > worst.cores) {
@@ -134,7 +139,7 @@ func (l *channelLedger) relieve() {
 func (l *channelLedger) addDecoder(f RawFormat) *decoderCharge {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	d := &decoderCharge{cores: channelInputCores * channelScale(f.Height, f.FPSNum, f.FPSDen), lastTake: l.now()}
+	d := &decoderCharge{cores: l.factor * channelInputCores * channelScale(f.Height, f.FPSNum, f.FPSDen), lastTake: l.now()}
 	l.decoders[d] = struct{}{}
 	l.relieveLocked()
 	return d
@@ -159,7 +164,7 @@ func (l *channelLedger) addOnDemand(c Command, threads int) func() {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	steady := onDemandSteadyCores * channelScale(height, 30, 1)
+	steady := l.factor * onDemandSteadyCores * channelScale(height, 30, 1)
 	o := &onDemandCharge{steady: steady, burst: max(steady, float64(threads)), started: l.now()}
 	l.onDemand[o] = struct{}{}
 	l.relieveLocked()

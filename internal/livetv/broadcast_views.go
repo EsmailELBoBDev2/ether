@@ -28,6 +28,9 @@ func awaitBroadcastCushion(ctx context.Context, lease *broadcastLease, firstPlay
 	targets := 0
 	if !firstPlayable || core.LiveHandover(ctx) {
 		targets = 3
+		if lease.broadcast.picture.quickStart {
+			targets = 2
+		}
 	}
 	firstLimit := max(12*time.Second, segment*4)
 	cushionLimit := max(3*time.Second, segment*time.Duration(targets)+2*time.Second)

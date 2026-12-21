@@ -14,6 +14,7 @@ import (
 func ledgerManager(cores float64) (*Manager, *channelLedger, *time.Time) {
 	now := time.Unix(1000, 0)
 	l := newChannelLedger()
+	l.factor = 1
 	l.now = func() time.Time { return now }
 	l.limit = func() hoststat.CPULimit { return hoststat.CPULimit{Cores: cores, Complete: true} }
 	m := &Manager{channels: l, stop: make(chan struct{})}
@@ -41,7 +42,7 @@ func TestOptionalChannelWorkNeedsRoom(t *testing.T) {
 	for _, tc := range []struct {
 		cores float64
 		want  bool
-	}{{2, false}, {4, false}, {6, false}, {8, true}, {16, true}} {
+	}{{2, false}, {4, false}, {6, true}, {8, true}, {16, true}} {
 		m, l, _ := ledgerManager(tc.cores)
 		l.addDecoder(raw1080)
 		g, err := m.ReserveChannelWork(optional1080)
@@ -77,7 +78,7 @@ func TestOptionalChannelWorkIsReservedAtomically(t *testing.T) {
 	}
 	wg.Wait()
 	l.mu.Lock()
-	over := l.overLocked(0, true)
+	over := l.overLocked(0, 0, true)
 	l.mu.Unlock()
 	if granted == 0 || granted == 50 || over {
 		t.Fatalf("granted %d of 50, over the limit: %v", granted, over)
@@ -241,48 +242,6 @@ func TestRetakenChannelSlotReleasesTheFirst(t *testing.T) {
 	defer m.mu.Unlock()
 	if m.downloadEncodes != 0 || len(m.slotHolders) != 0 || calibrationHolds() != before {
 		t.Fatalf("left behind: %d slots, %d holders, %d calibration holds", m.downloadEncodes, len(m.slotHolders), calibrationHolds()-before)
-	}
-}
-
-// A better picture and the ordinary one it replaces use one encoder slot, as the
-// ordinary one alone would, in whichever order they start and stop.
-func TestSharedChannelSlot(t *testing.T) {
-	m, _, _ := ledgerManager(16)
-	m.cfg.MaxTranscodes = 1
-	g, err := m.ReserveChannelWork(optional1080)
-	if err != nil {
-		t.Fatal(err)
-	}
-	g.ShareSlot()
-	inUse := func() int { m.mu.Lock(); defer m.mu.Unlock(); return m.downloadEncodes }
-	_, _, better, err := m.acquireChannelSlot(context.Background(), EncoderRequest{Grant: g})
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _, ordinary, err := m.acquireChannelSlot(context.Background(), EncoderRequest{Grant: g})
-	if err != nil || inUse() != 1 {
-		t.Fatalf("second encoder: %v with %d slots", err, inUse())
-	}
-	better()
-	better()
-	if inUse() != 1 {
-		t.Fatal("slot freed while the ordinary encoder runs")
-	}
-	ordinary()
-	if inUse() != 0 {
-		t.Fatal("slot kept with no encoder running")
-	}
-	_, playback, err := m.acquirePrioritySlot(context.Background(), SlotViewer, false)
-	if err != nil {
-		t.Fatalf("playback after the channel stopped: %v", err)
-	}
-	if _, _, _, err := m.acquireChannelSlot(context.Background(), EncoderRequest{Grant: g}); err == nil {
-		t.Fatal("took a slot past the limit")
-	}
-	playback()
-	g.Release()
-	if inUse() != 0 {
-		t.Fatalf("%d slots left", inUse())
 	}
 }
 

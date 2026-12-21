@@ -21,9 +21,10 @@ const (
 	baselineHardwareKbps = 6000 // 1080p, and the source limit of a host with hardware
 )
 
-// libraryUpgradesReady offers pictures better than the baseline. The picture is
-// chosen once, when a channel starts, and stays until it stops.
-const libraryUpgradesReady = true
+// libraryUpgradesReady offers pictures better than the baseline. It stays off
+// until a better rendition gives its encoder back when another viewer needs it:
+// without that, viewers with different limits can need one encoder more.
+const libraryUpgradesReady = false
 
 // baselineFull is the baseline's working height and full bitrate.
 func baselineFull(hardware bool) (height, kbps int) {
@@ -67,9 +68,8 @@ type libraryPicture struct {
 	hardware     bool // the baseline's host class, sampled once when the channel starts
 	height, kbps int
 	upgraded     bool // better than the baseline
-	// grant is what the better picture holds for as long as its channel runs:
-	// processor time, and one encoder slot shared with the baseline's full
-	// rendition, whose viewers it takes over.
+	quickStart   bool // made well above real time, so a tune needs less buffered
+	// grant is the processor time the better picture holds while its channel runs.
 	grant  *transcode.ChannelGrant
 	limit  core.ChannelPictureLimit
 	reason string
@@ -86,30 +86,6 @@ func (p libraryPicture) rendition(caps core.ClientCaps) (height, kbps int) {
 		return p.height, p.kbps
 	}
 	return min(height, p.height), kbps
-}
-
-// sharesSlot reports a rendition for viewers without a lower limit. The better
-// picture and the baseline's are one encoder's worth of viewers.
-func (p libraryPicture) sharesSlot(height, kbps int) bool {
-	fullHeight, fullKbps := baselineFull(p.hardware)
-	return height == p.height && kbps == p.kbps || height == fullHeight && kbps == fullKbps
-}
-
-// Software cost of a library channel, in cores at 30 fps. The live chain's 2.0
-// cores at 1080p split into decode and scaling, which hardware encoding leaves
-// on the CPU, and the encode itself. A programme change briefly runs a second
-// decoder.
-const (
-	libraryDecodeCores = steadyHardwareCores1080p30
-	libraryEncodeCores = steadySoftwareCores1080p30 - steadyHardwareCores1080p30
-)
-
-func librarySoftwareCost(heights ...int) float64 {
-	cost := 2 * libraryDecodeCores
-	for _, h := range heights {
-		cost += libraryEncodeCores * float64(h*h) / (1080 * 1080)
-	}
-	return cost
 }
 
 // Why a channel's picture is what it is, as the owner reads it beside the
@@ -148,95 +124,76 @@ func pictureReason(limit core.ChannelPictureLimit, height int) string {
 	return ""
 }
 
-// libraryLoad is the modelled software cost of every running output: library
-// channels by the renditions they encode, others by their working picture.
-func (r *broadcastRegistry) libraryLoad() float64 {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	load := 0.0
-	for _, b := range r.outputs {
-		b.mu.Lock()
-		switch {
-		case b.closed:
-		case b.providerBacked:
-			load += steadyCost(b.format, false)
-		default:
-			heights := make([]int, 0, len(b.renditions))
-			for _, rendition := range b.renditions {
-				heights = append(heights, min(rendition.height, b.format.Height))
-			}
-			if len(heights) == 0 {
-				heights = append(heights, b.format.Height)
-			}
-			load += librarySoftwareCost(heights...)
-		}
-		b.mu.Unlock()
-	}
-	return load
-}
-
-// newLibraryPicture chooses the picture of a channel that is about to start.
+// newLibraryPicture chooses the picture of a channel that is about to start. It
+// reads this server's stored channel check and never starts or waits for one.
 func (s *Service) newLibraryPicture(upgrades bool) libraryPicture {
 	hw := core.HWAccel{}
 	if tc := s.transcoder(); tc != nil {
 		hw = tc.HWAccel()
 	}
-	if hw.Name != "" && hw.Name != "none" {
-		p := libraryPicture{hardware: true, height: 1080, kbps: baselineHardwareKbps, limit: core.ChannelPictureUntested, reason: pictureReason(core.ChannelPictureUntested, 0)}
-		if !slices.Contains(hw.Encoders, "h264_"+hw.Name) {
-			p.limit, p.reason = core.ChannelPictureProcessor, pictureNoVideoEncoder
+	p := libraryPicture{limit: core.ChannelPictureUntested, reason: pictureReason(core.ChannelPictureUntested, 0)}
+	p.hardware = hw.Name != "" && hw.Name != "none"
+	p.height, p.kbps = baselineFull(p.hardware)
+	switch {
+	case p.hardware && !slices.Contains(hw.Encoders, "h264_"+hw.Name):
+		p.limit, p.reason = core.ChannelPictureProcessor, pictureNoVideoEncoder
+	case !p.hardware:
+		p.limit, p.reason = core.ChannelPictureProcessor, pictureOnProcessor
+		if source, ok := s.transcoder().(interface{ NoGraphicsFound() bool }); ok && source.NoGraphicsFound() {
+			p.reason = pictureNoGraphics
+		}
+	}
+	source, ok := s.transcoder().(interface {
+		ChannelCapability() (transcode.ChannelCapability, bool)
+	})
+	if !upgrades || !ok || p.reason == pictureNoVideoEncoder {
+		return p
+	}
+	// Everything below can only improve on the baseline, and only on evidence. A
+	// missing or implausible result leaves the baseline and is measured again.
+	measured, _ := source.ChannelCapability()
+	verdict, speed := measured.Judge("h264", 1080)
+	if verdict == transcode.ChannelFast {
+		if s.broadcasts.steadyStrained() || !s.reserveLibraryPicture(&p, 1080) {
+			if !p.hardware {
+				p.reason = pictureOtherChannels
+			}
 			return p
 		}
-		if upgrades && s.reserveLibraryPicture(&p) {
-			p.kbps, p.upgraded = steadyBitrateFloor(1080), true
-		}
-		return p
-	}
-	p := libraryPicture{height: 720, kbps: baselineSoftwareKbps, limit: core.ChannelPictureProcessor, reason: pictureOnProcessor}
-	if source, ok := s.transcoder().(interface{ NoGraphicsFound() bool }); ok && source.NoGraphicsFound() {
-		p.reason = pictureNoGraphics
-	}
-	capacity, ok := s.transcoder().(interface {
-		ContinuousBudget() (cores float64, hardware bool)
-		ContinuousBudgetKnown() bool
-	})
-	if !upgrades || !ok || !capacity.ContinuousBudgetKnown() {
-		return p
-	}
-	if s.broadcasts.steadyStrained() {
-		p.reason = pictureStartedBusy
-		return p
-	}
-	budget, _ := capacity.ContinuousBudget()
-	load := s.broadcasts.libraryLoad()
-	switch {
-	// Leave room for one more channel: a running picture is not taken back.
-	case load+librarySoftwareCost(1080)+librarySoftwareCost(720) <= budget && s.reserveLibraryPicture(&p):
 		p.height, p.kbps, p.upgraded = 1080, steadyBitrateFloor(1080), true
+		p.quickStart = !p.hardware && speed >= 2
 		p.limit, p.reason = core.ChannelPictureUntested, pictureReason(core.ChannelPictureUntested, 0)
-	case load+librarySoftwareCost(720) <= budget:
-		p.kbps, p.upgraded = steadyBitrateFloor(720), true
-		if load > 0 && librarySoftwareCost(1080)+librarySoftwareCost(720) <= budget {
-			p.reason = pictureOtherChannels
+		return p
+	}
+	if verdict == transcode.ChannelSlow && !p.hardware {
+		if speed > 0 {
+			p.reason = pictureSpeed(1080, speed)
+		}
+		if small, _ := measured.Judge("h264", 720); small == transcode.ChannelFast && s.reserveLibraryPicture(&p, 720) {
+			p.kbps, p.upgraded = steadyBitrateFloor(720), true
 		}
 	}
 	return p
 }
 
-// reserveLibraryPicture reserves a better 1080p picture in one step, against
+// pictureSpeed says what the channel check measured.
+func pictureSpeed(height int, speed float64) string {
+	return fmt.Sprintf("This server can make %dp at %.1fx speed.", height, speed)
+}
+
+// reserveLibraryPicture reserves a better picture in one step, against
 // every running channel and on-demand encode.
-func (s *Service) reserveLibraryPicture(p *libraryPicture) bool {
+func (s *Service) reserveLibraryPicture(p *libraryPicture, height int) bool {
 	source, ok := s.transcoder().(interface {
 		ReserveChannelWork(transcode.ChannelWork) (*transcode.ChannelGrant, error)
 	})
 	if !ok {
 		return false
 	}
-	grant, err := source.ReserveChannelWork(transcode.ChannelWork{Kind: transcode.ChannelWorkOptional, Codec: "h264", Height: 1080, WorkingHeight: 1080, FPSNum: 30, FPSDen: 1})
+	grant, err := source.ReserveChannelWork(transcode.ChannelWork{Kind: transcode.ChannelWorkOptional, Codec: "h264", Height: height, WorkingHeight: height, FPSNum: 30, FPSDen: 1})
 	if err != nil {
 		return false
 	}
-	grant.ShareSlot()
 	p.grant = grant
 	return true
 }

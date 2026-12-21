@@ -2,10 +2,8 @@ package livetv
 
 import (
 	"context"
-	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/transcode"
@@ -60,7 +58,7 @@ type pictureTranscoder struct {
 	fakeContinuousTranscoder
 	hw       core.HWAccel
 	cores    float64 // CPU allowance
-	known    bool
+	measured *transcode.ChannelCapability
 	full     bool // on-demand playback holds the processor
 	reserved atomic.Int32
 }
@@ -69,7 +67,12 @@ func (p *pictureTranscoder) HWAccel() core.HWAccel { return p.hw }
 func (p *pictureTranscoder) ContinuousBudget() (float64, bool) {
 	return p.cores * .6, p.hw.Name != "none"
 }
-func (p *pictureTranscoder) ContinuousBudgetKnown() bool { return p.known }
+func (p *pictureTranscoder) ChannelCapability() (transcode.ChannelCapability, bool) {
+	if p.measured == nil {
+		return transcode.ChannelCapability{}, false
+	}
+	return *p.measured, true
+}
 func (p *pictureTranscoder) ReserveChannelWork(transcode.ChannelWork) (*transcode.ChannelGrant, error) {
 	if p.full {
 		return nil, transcode.ErrNoChannelCapacity
@@ -78,43 +81,58 @@ func (p *pictureTranscoder) ReserveChannelWork(transcode.ChannelWork) (*transcod
 	return &transcode.ChannelGrant{}, nil
 }
 
+func measuredAt(small, full float64) *transcode.ChannelCapability {
+	return &transcode.ChannelCapability{Cores: 4, Tiers: []transcode.ChannelTier{{Codec: "h264", Height: 720, Speed: small, Cores: 1}, {Codec: "h264", Height: 1080, Speed: full, Cores: 2}}}
+}
+
 func TestNewLibraryPicture(t *testing.T) {
 	software := core.HWAccel{Name: "none"}
 	nvenc := core.HWAccel{Name: transcode.AccelNVENC, Encoders: []string{"h264_nvenc"}}
 	decodeOnly := core.HWAccel{Name: transcode.AccelVAAPI, Encoders: []string{"hevc_vaapi"}}
+	untested := pictureReason(core.ChannelPictureUntested, 0)
 	for _, tc := range []struct {
 		name         string
 		hw           core.HWAccel
 		cores        float64
-		known        bool
-		upgrades     bool
-		channels     int // software 1080p library channels already running
+		measured     *transcode.ChannelCapability
+		full         bool // nothing can be reserved
 		height, kbps int
-		limit        core.ChannelPictureLimit
+		reason       string
 	}{
-		{"upgrades off, processor", software, 64, true, false, 0, 720, 3000, core.ChannelPictureProcessor},
-		{"upgrades off, hardware", nvenc, 64, true, false, 0, 1080, 6000, core.ChannelPictureUntested},
-		{"2 processors", software, 2, true, true, 0, 720, 3000, core.ChannelPictureProcessor},
-		{"4 processors", software, 4, true, true, 0, 720, 5000, core.ChannelPictureProcessor},
-		{"8 processors", software, 8, true, true, 0, 1080, 8000, core.ChannelPictureUntested},
-		{"8 processors, second channel", software, 8, true, true, 1, 720, 5000, core.ChannelPictureProcessor},
-		{"16 processors, second channel", software, 16, true, true, 1, 1080, 8000, core.ChannelPictureUntested},
-		{"incomplete processor limit", software, 64, false, true, 0, 720, 3000, core.ChannelPictureProcessor},
-		{"hardware", nvenc, 4, true, true, 0, 1080, 8000, core.ChannelPictureUntested},
-		{"hardware without an H.264 encoder", decodeOnly, 64, true, true, 0, 1080, 6000, core.ChannelPictureProcessor},
+		{"six cores, not measured", software, 6, nil, false, 720, 3000, pictureOnProcessor},
+		{"two cores, not measured", software, 2, nil, false, 720, 3000, pictureOnProcessor},
+		{"fast six cores", software, 6, measuredAt(20, 9.1), false, 1080, 8000, untested},
+		{"six cores, 40 times too low", software, 6, measuredAt(.5, 9.1/40), false, 720, 3000, pictureOnProcessor},
+		{"two cores, 40 times too low", software, 2, measuredAt(.05, .6/40), false, 720, 3000, pictureOnProcessor},
+		{"old four cores", software, 4, measuredAt(2, 1.1), false, 720, 5000, "This server can make 1080p at 1.1x speed."},
+		{"very old four cores", software, 4, measuredAt(1.2, .9), false, 720, 3000, "This server can make 1080p at 0.9x speed."},
+		{"processor taken by other work", software, 16, measuredAt(20, 9), true, 720, 3000, pictureOtherChannels},
+		{"hardware, not measured", nvenc, 4, nil, false, 1080, 6000, untested},
+		{"hardware", nvenc, 4, measuredAt(12, 9), false, 1080, 8000, untested},
+		{"hardware, 40 times too low", nvenc, 4, measuredAt(.3, 9.0/40), false, 1080, 6000, untested},
+		{"hardware taken", nvenc, 4, measuredAt(12, 9), true, 1080, 6000, untested},
+		{"hardware without an H.264 encoder", decodeOnly, 64, nil, false, 1080, 6000, pictureNoVideoEncoder},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := testService(t, Options{Transcoder: &pictureTranscoder{hw: tc.hw, cores: tc.cores, known: tc.known}})
-			s.broadcasts.outputs = map[broadcastKey]*broadcast{}
-			for n := range tc.channels {
-				s.broadcasts.outputs[broadcastKey{channelID: string(rune('a' + n))}] = &broadcast{
-					format: transcode.RawFormat{Width: 1920, Height: 1080, FPSNum: 30, FPSDen: 1}}
+			if tc.measured != nil {
+				tc.measured.Cores = tc.cores
+				for i := range tc.measured.Tiers {
+					tc.measured.Tiers[i].Backend = tc.hw.Name
+				}
 			}
-			p := s.newLibraryPicture(tc.upgrades)
-			s.broadcasts.outputs = nil
-			baseHeight, baseKbps := baselineFull(tc.hw.Name != "none")
-			if p.height != tc.height || p.kbps != tc.kbps || p.limit != tc.limit || p.reason == "" || p.upgraded != (p.height != baseHeight || p.kbps != baseKbps) {
-				t.Fatalf("picture = %+v, want %dp %d kbps, limit %q", p, tc.height, tc.kbps, tc.limit)
+			s := testService(t, Options{Transcoder: &pictureTranscoder{hw: tc.hw, cores: tc.cores, measured: tc.measured, full: tc.full}})
+			p := s.newLibraryPicture(true)
+			if floor, kbps := baselineFull(p.hardware); p.height < floor || p.kbps < kbps {
+				t.Fatalf("below the baseline: %dp %d kbps", p.height, p.kbps)
+			}
+			if p.height != tc.height || p.kbps != tc.kbps || p.reason != tc.reason {
+				t.Fatalf("picture = %dp %d kbps %q, want %dp %d kbps %q", p.height, p.kbps, p.reason, tc.height, tc.kbps, tc.reason)
+			}
+			if p.upgraded != (p.grant != nil) {
+				t.Fatalf("upgraded=%v without a matching reservation", p.upgraded)
+			}
+			if off := s.newLibraryPicture(false); off.upgraded || off.grant != nil {
+				t.Fatalf("upgrades off gave %+v", off)
 			}
 		})
 	}
@@ -180,7 +198,7 @@ func TestEveryPictureLimitHasAReason(t *testing.T) {
 // A re-detected graphics card between choosing the picture and starting the
 // output must not widen the source limit.
 func TestPictureKeepsTheHostItStartedOn(t *testing.T) {
-	tc := &pictureTranscoder{hw: core.HWAccel{Name: "none"}, cores: 8, known: true}
+	tc := &pictureTranscoder{hw: core.HWAccel{Name: "none"}, cores: 8}
 	s := testService(t, Options{Transcoder: tc})
 	p := s.newLibraryPicture(false)
 	tc.hw = core.HWAccel{Name: transcode.AccelNVENC, Encoders: []string{"h264_nvenc"}}
@@ -246,65 +264,17 @@ type noGraphicsTranscoder struct{ pictureTranscoder }
 func (*noGraphicsTranscoder) NoGraphicsFound() bool { return true }
 
 func TestProcessorReasonMentionsAMissingCardOnlyWhenKnown(t *testing.T) {
-	if p := testService(t, Options{Transcoder: &pictureTranscoder{hw: core.HWAccel{Name: "none"}, cores: 4, known: true}}).newLibraryPicture(false); p.reason != pictureOnProcessor {
+	if p := testService(t, Options{Transcoder: &pictureTranscoder{hw: core.HWAccel{Name: "none"}, cores: 4}}).newLibraryPicture(false); p.reason != pictureOnProcessor {
 		t.Fatalf("reason = %q", p.reason)
 	}
-	if p := testService(t, Options{Transcoder: &noGraphicsTranscoder{pictureTranscoder{hw: core.HWAccel{Name: "none"}, cores: 4, known: true}}}).newLibraryPicture(false); p.reason != pictureNoGraphics {
+	if p := testService(t, Options{Transcoder: &noGraphicsTranscoder{pictureTranscoder{hw: core.HWAccel{Name: "none"}, cores: 4}}}).newLibraryPicture(false); p.reason != pictureNoGraphics {
 		t.Fatalf("reason without a card = %q", p.reason)
 	}
 }
 
 func TestSoftware1080pNeedsItsReservation(t *testing.T) {
-	tc := &pictureTranscoder{hw: core.HWAccel{Name: "none"}, cores: 16, known: true, full: true}
+	tc := &pictureTranscoder{hw: core.HWAccel{Name: "none"}, cores: 16, measured: measuredAt(5, 2.5), full: true}
 	if p := testService(t, Options{Transcoder: tc}).newLibraryPicture(true); p.height != 720 || p.grant != nil {
 		t.Fatalf("picture without a reservation = %+v", p)
-	}
-}
-
-// Viewers tuning one cold channel together share the picture reserved for it.
-func TestColdLibraryTunesShareOneReservation(t *testing.T) {
-	runner := &mvSeqRunner{segment: 2 * time.Second, readyIndex: true}
-	tc := &pictureTranscoder{hw: core.HWAccel{Name: "none"}, cores: 16, known: true}
-	tc.runner = runner
-	s := testService(t, Options{Transcoder: tc})
-	c, err := s.SaveChannel(t.Context(), Channel{Name: "Cold", Number: "92", Kind: "virtual", OffAir: true, Enabled: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	caps := []core.ClientCaps{{}, {}, {MaxBitrateKbps: 3000}, {MaxBitrateKbps: 2500}, {MaxBitrateKbps: 2000}}
-	viewers := make([]*session, len(caps))
-	errs := make([]error, len(caps))
-	var wg sync.WaitGroup
-	for n := range caps {
-		viewers[n] = &session{info: SessionInfo{ID: string(rune('a' + n)), Channel: c}, user: core.User{ID: 1, IsOwner: true}, caps: caps[n]}
-		wg.Go(func() { errs[n] = s.startBroadcast(t.Context(), viewers[n]) })
-	}
-	wg.Wait()
-	sent := map[[2]int]int{}
-	for n, err := range errs {
-		if err != nil {
-			t.Fatalf("viewer %d: %v", n, err)
-		}
-		defer viewers[n].broadcast.close()
-		if viewers[n].broadcast.broadcast != viewers[0].broadcast.broadcast {
-			t.Fatal("viewers of one channel got separate outputs")
-		}
-	}
-	runner.mu.Lock()
-	for _, req := range runner.requests {
-		sent[[2]int{req.Decision.MaxHeight, req.Decision.BitrateKbps}]++
-		if req.Source.Height != 1080 {
-			t.Errorf("working picture %dp, want 1080p", req.Source.Height)
-		}
-	}
-	runner.mu.Unlock()
-	want := map[[2]int]int{{1080, 8000}: 1, {720, 3000}: 1, {480, 2500}: 1, {480, 2000}: 1}
-	if len(sent) != len(want) || tc.reserved.Load() != 1 {
-		t.Fatalf("encoders %v with %d reservations, want %v with one", sent, tc.reserved.Load(), want)
-	}
-	for rendition := range want {
-		if sent[rendition] != 1 {
-			t.Fatalf("encoders %v, want %v", sent, want)
-		}
 	}
 }

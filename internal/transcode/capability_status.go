@@ -77,6 +77,7 @@ func (m *Manager) RetestHardware() {
 	m.mu.Lock()
 	scheduled := m.scheduleHWDetectLocked(true)
 	m.mu.Unlock()
+	m.retestChannels()
 	if scheduled {
 		m.notifyChange()
 	}

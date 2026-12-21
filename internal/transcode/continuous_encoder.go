@@ -8,6 +8,7 @@ import (
 	"io"
 	"math"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/hoststat"
 	"github.com/braedonsaunders/ether/internal/logredact"
 )
 
@@ -155,6 +157,12 @@ func (m *Manager) StartEncoder(ctx context.Context, r EncoderRequest) (Continuou
 	ctx, slot, release, e := m.acquireChannelSlot(ctx, r)
 	if e != nil {
 		return nil, e
+	}
+	if r.Grant == nil && m.channels != nil {
+		// Ordinary renditions hold no reservation of their own; count them.
+		r.Grant = m.chargeChannelEncoder(r)
+		releaseSlot := release
+		release = func() { releaseSlot(); r.Grant.Release() }
 	}
 	ok := false
 	defer func() {
@@ -397,6 +405,19 @@ func (m *Manager) appendContinuousInputQueue(args []string, size string) []strin
 	return appendContinuousInputQueueFor(m.hardware(), args, size)
 }
 
+// channelEncodeThreads lets a software picture above 720p use idle cores, so a
+// channel fills its opening buffer about as fast as a smaller one.
+func channelEncodeThreads(args []string, enc string, height int) []string {
+	if enc != "libx264" || height <= 720 {
+		return args
+	}
+	threads := min(8, int(hoststat.CPUAllowance().Cores)/2)
+	if i := slices.Index(args, "-threads"); i >= 0 && i+1 < len(args) && threads > 4 {
+		args[i+1] = strconv.Itoa(threads)
+	}
+	return args
+}
+
 func appendContinuousInputQueueFor(st *hardwareState, args []string, size string) []string {
 	if st != nil && st.feat.inputThreadQueue {
 		return append(args, "-thread_queue_size", size)
@@ -486,7 +507,7 @@ func (m *Manager) continuousEncodeArgsAtFor(st *hardwareState, r EncoderRequest,
 		spec.Rate = rateControl{TargetKbps: budget, MaxrateKbps: budget, BufsizeKbps: budget * max(1, segment)}
 	}
 
-	args = append(args, planEncodeArgs(spec, picturePlan{w: w, h: h, outRange: rangeSDR}, enc, codec, isVAAPI)...)
+	args = append(args, channelEncodeThreads(planEncodeArgs(spec, picturePlan{w: w, h: h, outRange: rangeSDR}, enc, codec, isVAAPI), enc, h)...)
 	if strings.HasSuffix(enc, "_videotoolbox") {
 		args = append(args, "-realtime", "1")
 	}

@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
 	"github.com/braedonsaunders/ether/internal/livetv"
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -432,6 +434,90 @@ func TestGuideTabsStableAcrossCalendarDayAndChannelFiltering(t *testing.T) {
 	nextDayTitles := filterTitles(readProviderGuideFilters(t, f))
 	if !slices.Equal(nextDayTitles, []string{"Next Day Doc"}) {
 		t.Fatalf("next calendar day tabs = %v, want [Next Day Doc]", nextDayTitles)
+	}
+}
+
+func TestLiveGuideDiscoveryBatchesChannelAndProgrammeReads(t *testing.T) {
+	const visible = 300
+	const genre = "Quantum Workshop"
+	const restrictedGenre = "Restricted Feature"
+	var playlist, guide strings.Builder
+	playlist.WriteString("#EXTM3U\n")
+	guide.WriteString("<tv>")
+	for i := 1; i <= visible+1; i++ {
+		id := fmt.Sprintf("ch%d", i)
+		fmt.Fprintf(&playlist, "#EXTINF:-1 tvg-id=%q tvg-chno=%q,Channel %d\nhttp://127.0.0.1:9/%s.m3u8\n", id, fmt.Sprint(i), i, id)
+		fmt.Fprintf(&guide, `<channel id=%q><display-name>Channel %d</display-name></channel>`, id, i)
+		rating := "G"
+		if i > visible {
+			rating = "R"
+		}
+		fmt.Fprintf(&guide, `<programme channel=%q start="20261018110000 +0000" stop="20261018130000 +0000"><title>Show %d</title><category>%s</category><rating><value>%s</value></rating></programme>`, id, i, genre, rating)
+	}
+	guide.WriteString(`<programme channel="ch1" start="20261018140000 +0000" stop="20261018150000 +0000"><title>Restricted</title><category>` + restrictedGenre + `</category><rating><value>R</value></rating></programme></tv>`)
+	f, _ := newClockLiveFixture(t, func() time.Time { return fixedNow }, livetv.Source{
+		ID: "batched", Name: "Batched", Playlist: playlist.String(), Guide: guide.String(),
+	})
+	viewer := &frontend.User{ID: 99, MaxContentRating: "G"}
+	genreKey := "ether.category." + liveGenreID(genre)
+	restrictedKey := "ether.category." + liveGenreID(restrictedGenre)
+	checkMembership := func(t *testing.T, members map[string]model.StringList) {
+		t.Helper()
+		if len(members) != visible {
+			t.Fatalf("genre membership covers %d channels, want %d", len(members), visible)
+		}
+		for id, keys := range members {
+			if !slices.Contains(keys, genreKey) || slices.Contains(keys, restrictedKey) {
+				t.Fatalf("unexpected genre keys for channel %s: %v", id, keys)
+			}
+		}
+	}
+	for _, tc := range []struct {
+		name  string
+		build func(*testing.T, context.Context)
+	}{
+		{"provider guide tabs", func(t *testing.T, ctx context.Context) {
+			dayStart, dayEnd, queryFrom := liveGuideDayWindow(fixedNow)
+			day, err := f.srv.buildLiveGuideDay(ctx, viewer, dayStart, dayEnd, queryFrom)
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkMembership(t, day.channelGenres)
+		}},
+		{"guide hubs", func(t *testing.T, ctx context.Context) {
+			snapshot, err := f.srv.buildLiveDiscovery(ctx, viewer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkMembership(t, snapshot.genres)
+			items := snapshot.buckets[0].items
+			if len(items) != liveDiscoveryItemsMax {
+				t.Fatalf("On Now has %d items, want %d", len(items), liveDiscoveryItemsMax)
+			}
+			for i, p := range items {
+				if got := snapshot.channels[p.ChannelID].Number; got != fmt.Sprint(i+1) {
+					t.Fatalf("On Now item %d has channel number %q, want %d", i, got, i+1)
+				}
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, stats := store.WithQueryStats(t.Context())
+			stats.TrackAllStatements()
+			tc.build(t, ctx)
+			var channels, programmes int64
+			for _, stmt := range stats.Statements() {
+				if strings.HasPrefix(stmt.SQL, `SELECT id, data FROM livetv_channels WHERE id IN (`) {
+					channels += stmt.Count
+				}
+				if strings.Contains(stmt.SQL, `GROUP BY ch.source_id, ch.channel_id`) {
+					programmes += stmt.Count
+				}
+			}
+			if channels != 3 || programmes != 3 {
+				t.Fatalf("guide read batches: channels=%d programmes=%d, want 3 each", channels, programmes)
+			}
+		})
 	}
 }
 

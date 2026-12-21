@@ -999,6 +999,13 @@ func (s surfaceLiveTV) GuideForChannels(ctx context.Context, u *frontend.User, f
 	}
 	return h.GuideForChannels(s.withApp(ctx), u, from, until, channelIDs)
 }
+func (s surfaceLiveTV) GuideForChannelBatches(ctx context.Context, u *frontend.User, from, until time.Time, batches [][]string) ([][]frontend.LiveTVProgramme, error) {
+	h, ok := s.host().(frontend.LiveTVGuideBatchReader)
+	if !ok {
+		return nil, core.ErrNotAvailable
+	}
+	return h.GuideForChannelBatches(s.withApp(ctx), u, from, until, batches)
+}
 func (s surfaceLiveTV) GuideWindow(ctx context.Context, u *frontend.User, from, until time.Time) ([]frontend.LiveTVProgramme, error) {
 	h := s.host()
 	if h == nil {

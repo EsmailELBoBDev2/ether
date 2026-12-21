@@ -71,10 +71,18 @@ type LiveProgramme struct {
 
 const (
 	MaxLiveGuideExportChannels = 32
+	MaxLiveGuideBatchChannels  = 128
 	MaxLiveGuideSpan           = 7 * 24 * time.Hour
 )
 
 var ErrLiveGuideQuery = errors.New("invalid live guide query")
+
+// LiveTVGuideBatchReader combines reads for several channel batches, returning
+// one ordered programme slice per input batch. Channel IDs are distinct across
+// the batches, up to MaxLiveGuideBatchChannels IDs in total.
+type LiveTVGuideBatchReader interface {
+	GuideForChannelBatches(ctx context.Context, u *User, from, until time.Time, batches [][]string) ([][]LiveTVProgramme, error)
+}
 
 type LiveGuideQuery struct {
 	// PerChannelLimit applies Limit separately to each of at most

@@ -3,9 +3,39 @@ package problems
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/events"
 )
+
+func TestRTXSeekCompatibilityFallbackDoesNotOpenProblem(t *testing.T) {
+	const seekReason = "RTX Video: fractional-rate seek trimming disables native keyframe scheduling; ordinary transcoder required"
+	for _, tc := range []struct {
+		name, from, to, reason string
+		wantProblem            bool
+	}{
+		{"fractional-rate seek", "nvenc-ngx-vsr", "ffmpeg", seekReason, false},
+		{"native run failed", "nvenc-ngx-vsr", "ffmpeg", "native VSR run failed before producing segments", true},
+		{"different accelerator", "nvenc", "ffmpeg", seekReason, true},
+		{"different destination", "nvenc-ngx-vsr", "libx264", seekReason, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ev := envelope(t, events.EventPlaybackTranscodeFallback, time.Time{}, events.PlaybackTranscodeFallbackPayload{
+				SessionID:   "session-1",
+				FromHWAccel: tc.from,
+				ToEncoder:   tc.to,
+				Reason:      tc.reason,
+			})
+			o, ok := rules[ev.Type].build(ev, decode(ev))
+			if ok != tc.wantProblem {
+				t.Fatalf("fallback produced a problem = %v, want %v", ok, tc.wantProblem)
+			}
+			if ok && (o.Type != TypeTranscodeFallback || o.Detail["reason"] != tc.reason || len(o.Correlate) == 0 || o.Correlate[0] != "session-1") {
+				t.Fatalf("fallback problem lost diagnostics: %+v", o)
+			}
+		})
+	}
+}
 
 // A fallback carries the complete redacted command; the 300-byte detail clip
 // cut it before the encoder arguments in a support bundle.

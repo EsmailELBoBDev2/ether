@@ -211,8 +211,14 @@ var rules = map[string]rule{
 			return Occurrence{}, false
 		}
 		hw := cmp.Or(p.str("fromHWAccel"), "hardware")
+		reason := p.str("reason")
+		// RTX Video selects ordinary FFmpeg for this seek before launching a native encoder.
+		if hw == "nvenc-ngx-vsr" && p.str("toEncoder") == "ffmpeg" &&
+			reason == "RTX Video: fractional-rate seek trimming disables native keyframe scheduling; ordinary transcoder required" {
+			return Occurrence{}, false
+		}
 		o := Occurrence{Type: TypeTranscodeFallback, Subject: Subject{Kind: "encoder", ID: hw, Name: hwName(hw)}, Device: p.device(), Viewer: p.viewer(), Title: p.title(),
-			Detail: p.detail("fromHWAccel", "toEncoder", "reason", "activeTranscodes", "sourceVideo"), Facts: map[string]string{"reason": p.str("reason")},
+			Detail: p.detail("fromHWAccel", "toEncoder", "reason", "activeTranscodes", "sourceVideo"), Facts: map[string]string{"reason": reason},
 			Correlate: []string{p.str("sessionId"), p.str("playId")}}
 		// The complete failing command and FFmpeg's error, already redacted
 		// by the transcoder: a support bundle must confirm the cause alone.
@@ -222,7 +228,7 @@ var rules = map[string]rule{
 		if v := p.str("ffmpegArgs"); v != "" {
 			o.Detail["ffmpegArgs"] = clip(Scrub(v), 6000)
 		}
-		o.Text = fmt.Sprintf("Video conversion fell back from %s to the processor: %s", hwName(hw), cmp.Or(p.str("reason"), "the graphics chip failed"))
+		o.Text = fmt.Sprintf("Video conversion fell back from %s to the processor: %s", hwName(hw), cmp.Or(reason, "the graphics chip failed"))
 		return o, true
 	}},
 	events.EventIndexerServiceOutage: {build: func(ev events.Envelope, p payload) (Occurrence, bool) {

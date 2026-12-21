@@ -126,6 +126,51 @@ func TestPostgresAppUpgradeShards(t *testing.T) {
 	}
 }
 
+func TestPostgresDebridShards(t *testing.T) {
+	const debrid = "github.com/braedonsaunders/ether/internal/debrid"
+	lines := postgresShardLines(t, "debrid")
+	var shards []string
+	for _, l := range lines {
+		shards = append(shards, l.shard)
+	}
+	if want := []string{"debrid-a-j", "debrid-k-q", "debrid-rest"}; !slices.Equal(shards, want) {
+		t.Fatalf("PostgreSQL debrid shards = %v, want %v", shards, want)
+	}
+
+	packages, err := importPaths("linux", []string{debrid + "/..."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	counts := map[string]int{}
+	for _, pkg := range packages {
+		names, err := listTests("linux", pkg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range names {
+			var selected []string
+			for _, l := range lines {
+				if l.some(name) || l.partial(name) {
+					t.Errorf("%s.%s must run with all its subtests in %s", pkg, name, l.shard)
+				}
+				if l.whole(name) {
+					selected = append(selected, l.shard)
+					counts[l.shard]++
+				}
+			}
+			if len(selected) != 1 {
+				t.Errorf("%s.%s must run exactly once, found %v", pkg, name, selected)
+			}
+		}
+	}
+	for _, shard := range shards {
+		if counts[shard] == 0 {
+			t.Errorf("%s selects no tests", shard)
+		}
+		t.Logf("%s selects %d entries", shard, counts[shard])
+	}
+}
+
 func TestPostgresLiveTVShards(t *testing.T) {
 	const (
 		livetv = "github.com/braedonsaunders/ether/internal/livetv"

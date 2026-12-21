@@ -5,3 +5,4 @@
 - CI reports database work counts while keeping request failures, latency limits, and upgrade correctness blocking.
 - Go and PostgreSQL checks keep database work reports alongside each test run.
 - CI reports database work limits for Roku search and episode preparation.
+- CI reports the Jellyfin guide’s database work while still checking what viewers see.

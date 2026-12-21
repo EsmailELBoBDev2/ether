@@ -3425,14 +3425,6 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 		generic = append(generic, candidateQuery{id: rowPrefix + "rating", title: "Top Rated", purpose: frontend.RowRecommendation, kind: "topRated",
 			q: frontend.ItemQuery{Sort: core.SortRating, Desc: true, Limit: rowLimit, SuppressExpand: true, NoTotal: true}})
 	}
-	pages, err := browseShelves(generic)
-	if err != nil {
-		return frontend.PluginShelfRows{}, false, isDefaultTab, err
-	}
-	for i, cq := range generic {
-		appendRow(cq.id, cq.title, cq.purpose, cq.layout, cq.kind, pages[i])
-	}
-
 	// 5. Facet shelves: a few from the first declared facet, then a few from
 	// the next non-people string facet (such as genres or tags). Buckets come
 	// from the precomputed facet tallies behind FacetBuckets; each facet's
@@ -3441,6 +3433,8 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 	// shelves rotate daily and equal-size buckets never fall back to A-Z.
 	// Probing stays bounded per facet so viewer restrictions never walk
 	// hundreds of buckets.
+	queries := generic
+	facetEnds := make([]int, 0, 2)
 	if pres != nil && len(p.Facets) > 0 && len(rows) < maxCandidates {
 		now := s.pluginRowsNow(ctx)
 		day := now.Local().Format("2006-01-02")
@@ -3449,9 +3443,6 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 			shelfFacets = append(shelfFacets, facet)
 		}
 		for _, facet := range shelfFacets {
-			if len(rows) >= maxCandidates {
-				break
-			}
 			var buckets []frontend.FacetBucket
 			var bErr error
 			if index, ok := pres.(interface {
@@ -3467,7 +3458,6 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 			}
 			pool := dailyFacetPool(buckets, lib.ID, facet.ID, day, pluginFacetPoolSize)
 			pool = pool[:min(len(pool), pluginFacetProbes)]
-			queries := make([]candidateQuery, 0, len(pool))
 			for _, b := range pool {
 				title := b.Label
 				if isOriginFacetKey(facet.ID) {
@@ -3481,21 +3471,29 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 					},
 				})
 			}
-			pages, err := browseShelves(queries)
-			if err != nil {
-				return frontend.PluginShelfRows{}, false, isDefaultTab, err
-			}
-			added := 0
-			for i, candidate := range queries {
-				if added == pluginFacetShelves || len(rows) == maxCandidates {
-					break
-				}
-				if len(pages[i].Items) > 0 {
-					appendRow(candidate.id, candidate.title, candidate.purpose, candidate.layout, candidate.kind, pages[i])
-					added++
-				}
+			facetEnds = append(facetEnds, len(queries))
+		}
+	}
+	// A single batch shares catalogue checks and title counts for the
+	// library's standard shelves and both bounded facet pools.
+	pages, err := browseShelves(queries)
+	if err != nil {
+		return frontend.PluginShelfRows{}, false, isDefaultTab, err
+	}
+	for i, cq := range generic {
+		appendRow(cq.id, cq.title, cq.purpose, cq.layout, cq.kind, pages[i])
+	}
+	start := len(generic)
+	for _, end := range facetEnds {
+		added := 0
+		for i := start; i < end && added < pluginFacetShelves && len(rows) < maxCandidates; i++ {
+			if len(pages[i].Items) > 0 {
+				candidate := queries[i]
+				appendRow(candidate.id, candidate.title, candidate.purpose, candidate.layout, candidate.kind, pages[i])
+				added++
 			}
 		}
+		start = end
 	}
 	return finish()
 }

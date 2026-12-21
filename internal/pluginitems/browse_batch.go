@@ -42,12 +42,12 @@ func (s *Service) BrowseBatch(ctx context.Context, queries []BrowseQuery) ([]Bro
 	if queries[0].ShelfPolicy != nil {
 		var done func()
 		var err error
-		ctx, done, err = s.beginCatalogueRead(ctx)
-		ctx = context.WithValue(ctx, shelfAdmissionMemoKey{}, make(map[string]*shelfIndexRead))
+		ctx, done, err = s.beginCatalogueReadWithGenreReceipt(ctx, true)
 		if err != nil {
 			return nil, err
 		}
 		defer done()
+		ctx = context.WithValue(ctx, shelfAdmissionMemoKey{}, make(map[string]*shelfIndexRead))
 	}
 	out := make([]BrowsePage, len(queries))
 	libID := queries[0].LibraryID

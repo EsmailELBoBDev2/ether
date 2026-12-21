@@ -86,7 +86,9 @@ func setupTestAppIn(t *testing.T, dir string, complete bool, opts Options, confi
 	}
 	s := &clusterSetup{state: "idle", stop: make(chan struct{}, 1), check: func(context.Context, clusterconfig.SetupRequest) error { return nil }}
 	opts.DataDir = dir
-	opts.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+	if opts.Logger == nil {
+		opts.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+	}
 	opts.clusterSetup = s
 	if opts.plextvHTTP == nil {
 		opts.plextvHTTP = &http.Client{Transport: fakePlexTVTransport{}}
@@ -172,6 +174,61 @@ func TestSetupQueuesOnlyAfterBackupWithoutSwitchingLiveConfig(t *testing.T) {
 	a.clusterSetupHandler().ServeHTTP(w, req)
 	if w.Code != 409 {
 		t.Fatal("duplicate setup not rejected")
+	}
+}
+
+func TestSetupBackupFailureIsLoggedAndRetrySurvivesDisconnect(t *testing.T) {
+	var logs lockedBuffer
+	a := setupTestAppWith(t, true, Options{Logger: slog.New(slog.NewTextHandler(&logs, nil))})
+	s := a.opts.clusterSetup
+	dir := a.opts.DataDir
+	backupDir := filepath.Join(dir, "backups")
+	// A regular file at the backup path gives Create a real filesystem error.
+	if err := os.WriteFile(backupDir, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	apply := func(ctx context.Context) *httptest.ResponseRecorder {
+		req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/setup/apply",
+			strings.NewReader(`{"mode":"create","databaseUrl":"postgres://db/ether"}`))
+		w := httptest.NewRecorder()
+		a.clusterSetupHandler().ServeHTTP(w, req)
+		return w
+	}
+
+	w := apply(t.Context())
+	if w.Code != http.StatusInternalServerError ||
+		!strings.Contains(w.Body.String(), "Could not create the automatic backup.") ||
+		strings.Contains(w.Body.String(), "mkdir") {
+		t.Fatalf("backup failure response: %d %s", w.Code, w.Body)
+	}
+	if got := logs.String(); !strings.Contains(got, "cluster setup: automatic backup failed") ||
+		!strings.Contains(got, "err=\"mkdir") || !strings.Contains(got, "backups") {
+		t.Fatalf("no underlying backup error in the log: %s", got)
+	}
+	if s.checking || s.request != nil || len(s.stop) != 0 || a.nodeDraining() {
+		t.Fatal("failed backup left cluster setup queued or playback draining")
+	}
+	if _, err := os.Stat(filepath.Join(dir, clusterSetupFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("failed backup left a setup marker: %v", err)
+	}
+	if err := os.Remove(backupDir); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, disconnect := context.WithCancel(t.Context())
+	defer disconnect()
+	s.check = func(context.Context, clusterconfig.SetupRequest) error {
+		// The preflight succeeded just as the browser disconnected.
+		disconnect()
+		return nil
+	}
+	w = apply(ctx)
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("apply after disconnect: %d %s", w.Code, w.Body)
+	}
+	snaps, err := a.backups.List()
+	if err != nil || len(snaps) != 1 || s.request == nil || len(s.stop) != 1 {
+		t.Fatalf("retry did not snapshot and then queue setup: %d snapshots, err=%v", len(snaps), err)
 	}
 }
 

@@ -694,10 +694,7 @@ func (a *App) handleDatabaseTransition(kind string) http.HandlerFunc {
 			fail(500, extend.T("Ether could not save the setup request. Check that its data folder is writable and has free space.").Source)
 			return
 		}
-		bctx, finish := context.WithTimeout(context.WithoutCancel(r.Context()), 30*time.Minute)
-		_, err = a.backups.Create(bctx)
-		finish()
-		if err != nil {
+		if err := a.createDatabaseChangeBackup(r.Context()); err != nil {
 			message := extend.T("Could not create the automatic backup. Check the backup directory and try again.").Source
 			if ferr := s.move.fail(message); ferr != nil {
 				a.log.Error("could not save database move failure", "err", ferr)
@@ -715,4 +712,13 @@ func (a *App) handleDatabaseTransition(kind string) http.HandlerFunc {
 		}
 		s.stop <- struct{}{}
 	}
+}
+
+// createDatabaseChangeBackup lets the requested backup finish if the
+// front end disconnects, while bounding how long it can hold up the change.
+func (a *App) createDatabaseChangeBackup(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Minute)
+	defer cancel()
+	_, err := a.backups.Create(ctx)
+	return err
 }

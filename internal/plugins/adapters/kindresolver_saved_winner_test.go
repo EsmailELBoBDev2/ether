@@ -126,6 +126,57 @@ func TestKindResolveStereoOptInAcrossVersionsAndSavedWinner(t *testing.T) {
 	}
 }
 
+func TestFreshSameIDResolveRevokesSavedStereoOptIn(t *testing.T) {
+	for _, tc := range []struct {
+		name, flag string
+		keep       bool
+	}{
+		{name: "omitted"},
+		{name: "false", flag: `"allowStereo":false,`},
+		{name: "unchanged", flag: `"allowStereo":true,`, keep: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newSavedWinnerEnv(t, nil, savedWinnerPriorityFixture{
+				resolve: func(context.Context) (plugins.Response, error) {
+					return plugins.Response{Status: 200, Body: json.RawMessage(
+						`{` + tc.flag + `"sources":[{"id":"stereo","label":"Concert.3D.HSBS.1080p","pattern":"range","mime":"video/mp4","url":"https://media.example/fresh.mp4"}]}`)}, nil
+				},
+			})
+			ctx := t.Context()
+			saved := core.PlayableSource{ID: "stereo", Label: "Concert.3D.HSBS.1080p", MIME: "video/mp4",
+				Pattern: "range", URL: "https://media.example/saved.mp4", ResolveAllowStereo: true}
+			env.save(t, saved)
+			versions, err := env.kr.KindVersions(ctx, env.viewer, env.item.Key, []string{"range"}, true)
+			if err != nil || len(versions) != 2 || env.resolve.Load() != 1 ||
+				(versions[0].Availability != core.VersionUnavailable) != tc.keep {
+				t.Fatalf("fresh versions = %+v, resolve calls=%d, err=%v", versions, env.resolve.Load(), err)
+			}
+			winner, ok, _, err := env.h.items.GetPartResolutionForOpen(ctx, env.item.Ref, nil)
+			if err != nil || ok != tc.keep || ok && (winner.URL != saved.URL || !winner.ResolveAllowStereo) {
+				t.Fatalf("saved winner = %+v, present=%v, err=%v", winner, ok, err)
+			}
+			media, err := env.kr.OpenKind(ctx, env.viewer, env.item.Key, []string{"range"})
+			if tc.keep {
+				if err != nil || media == nil {
+					t.Fatalf("unchanged winner could not open: %v", err)
+				}
+				defer media.Closer.Close()
+				if !media.Release.KindAllowStereo {
+					t.Fatal("unchanged winner lost its opt-in")
+				}
+			} else {
+				if media != nil {
+					_ = media.Closer.Close()
+					t.Fatal("opened a stereo winner after the opt-in was revoked")
+				}
+				if !errors.Is(err, core.ErrNotAvailable) {
+					t.Fatalf("revoked stereo winner needs manual selection: %v", err)
+				}
+			}
+		})
+	}
+}
+
 func TestUnlistedKindPreservesStateAndFiltersDiscovery(t *testing.T) {
 	env := newSavedWinnerEnv(t, nil)
 	ctx := t.Context()

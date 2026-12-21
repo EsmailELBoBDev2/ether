@@ -3621,8 +3621,8 @@ WHERE plugin_resolutions.negative != 1 OR plugin_resolutions.expires_at <= ?`,
 // preserved while still positive, unless the new list omits it: a plugin's
 // fresh answer is authoritative, so a winner it no longer offers is cleared
 // (otherwise a stale pick, e.g. a last-resort copy, is renewed on every
-// resolve). Two sources are the same when their non-empty ids match or when
-// same (optional, supplied by the caller for release-id matching) says so.
+// resolve). The source's resolve-time stereo policy must still match, even
+// when the non-empty ids or the caller's optional release-id matcher agree.
 func (s *Service) SavePartCandidates(ctx context.Context, ref core.ItemRef, partIdx *int, sources []core.PlayableSource, same func(saved, cand core.PlayableSource) bool, ids ...CandidateParts) error {
 	return s.savePartCandidates(ctx, ref, partIdx, sources, same, false, ids)
 }
@@ -3734,6 +3734,9 @@ func candidatesHoldSource(saved core.PlayableSource, cands []core.PlayableSource
 		return true
 	}
 	for _, c := range cands {
+		if saved.ResolveAllowStereo != c.ResolveAllowStereo {
+			continue
+		}
 		if saved.ID != "" && c.ID == saved.ID {
 			return true
 		}

@@ -537,7 +537,9 @@ func (a Source) RevertMediUX(ctx context.Context, owner int64, id string, assets
 	if len(assets) != 0 && chosen != len(assets) {
 		return MediUXApplication{}, 0, nil, core.ErrNotFound
 	}
-	if len(assets) == 0 {
+	if len(assets) == 0 || !slices.ContainsFunc(app.Assets, func(asset MediUXAppliedAsset) bool {
+		return asset.Status == "applied"
+	}) {
 		app.AutoSync = false
 		app.Reverted = true
 	}

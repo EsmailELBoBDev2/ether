@@ -361,16 +361,23 @@ const (
 )
 
 func comparePerfScales(w *bytes.Buffer, small, large []*perfharness.Row) []gateFailure {
-	bySmall := map[string]*perfharness.Row{}
+	const (
+		statementFactor = 1.5
+		statementSlack  = 20
+		warmCeiling     = 2 * time.Second
+	)
+	bySmall := map[[2]string]*perfharness.Row{}
 	for _, r := range small {
-		bySmall[r.Client+" "+r.Step] = r
+		bySmall[[2]string{r.Client, r.Step}] = r
 	}
 	var failures []gateFailure
 	var statements bytes.Buffer
 	fmt.Fprintln(w, "| client | step | queries S max→L min | rows S max→L min | db S→L | warm p50 S→L | L owner cold q/rows/db | L viewer first q/rows/db | verdict |")
 	fmt.Fprintln(w, "|---|---|---:|---:|---:|---:|---:|---:|---|")
 	for _, l := range large {
-		s := bySmall[l.Client+" "+l.Step]
+		key := [2]string{l.Client, l.Step}
+		s := bySmall[key]
+		delete(bySmall, key)
 		if s == nil || l.Class == "playback" {
 			if l.ColdHome {
 				failures = append(failures, gateFailure{key: l.Client + " | " + l.Step, why: "missing small-catalogue Home sample", strict: true})
@@ -381,21 +388,38 @@ func comparePerfScales(w *bytes.Buffer, small, large []*perfharness.Row) []gateF
 		var why, notes []string
 		requiredHub := strings.HasPrefix(l.Step, "plugin ") || l.Step == "/hubs/sections/movies" || l.Step == "/hubs/sections/shows" || l.Step == "/hubs/items/movie.toprated.genre"
 		phases := map[string]bool{}
-		smallSamples := s.StatementSamples
-		switch {
-		case l.ColdHome:
-			if len(l.Errors)+len(s.Errors) > 0 || l.ColdWork.Samples != 1 || s.ColdWork.Samples != 1 {
-				why = append(why, "missing successful cold Home sample on one or both scales")
-				if strings.HasPrefix(l.Step, "plugin ") {
-					if len(s.Errors) > 0 {
-						why = append(why, "small "+s.Errors[0])
-					}
-					if len(l.Errors) > 0 {
-						why = append(why, "large "+l.Errors[0])
-					}
+		changedPhases := map[string]bool{}
+		observedSmall := s
+		compareStatements := func(name, phase string, observed, baseline, measured int64) {
+			if float64(measured) > statementFactor*float64(baseline)+statementSlack {
+				why = append(why, fmt.Sprintf("%s grow with the library (%d → %d)", name, baseline, measured))
+				if phase != "warm" {
+					phases[phase] = true
 				}
-			} else if s.ColdWork.Queries != l.ColdWork.Queries {
-				why = append(why, fmt.Sprintf("cold Home statements differ between scales (%d → %d)", s.ColdWork.Queries, l.ColdWork.Queries))
+			} else if observed != measured {
+				notes = append(notes, fmt.Sprintf("%s %d → %d", name, observed, measured))
+			}
+			if observed != measured {
+				changedPhases[phase] = true
+				if phase == "warm" {
+					// The aggregate also includes cold requests.
+					changedPhases["cold"] = true
+				}
+			}
+		}
+		coldHome := l.ColdHome || s.ColdHome
+		missingColdHome := false
+		if coldHome {
+			missingColdHome = len(l.Errors)+len(s.Errors) > 0 || l.ColdWork.Samples != 1 || s.ColdWork.Samples != 1 ||
+				!hasGatePhase(s, "cold") || !hasGatePhase(l, "cold")
+			if missingColdHome {
+				why = append(why, "missing successful cold Home sample on one or both scales")
+				if len(s.Errors) > 0 {
+					why = append(why, "small "+s.Errors[0])
+				}
+				if len(l.Errors) > 0 {
+					why = append(why, "large "+l.Errors[0])
+				}
 			}
 			for _, samples := range [][]perfharness.StatementSample{s.StatementSamples, l.StatementSamples} {
 				for _, sample := range samples {
@@ -405,6 +429,10 @@ func comparePerfScales(w *bytes.Buffer, small, large []*perfharness.Row) []gateF
 					}
 				}
 			}
+		}
+		switch {
+		case missingColdHome:
+			// The coverage failure above already accounts for the missing work.
 		case requiredHub && l.Step == "/hubs/items/movie.toprated.genre" && s.Status == "SKIP" && l.Status != "SKIP" && l.Status != "ERROR" && l.Status != "INCOMPLETE":
 			// The small library's Movies hubs need not rank a Top-Rated genre
 			// row into their first page; the large library must.
@@ -424,9 +452,17 @@ func comparePerfScales(w *bytes.Buffer, small, large []*perfharness.Row) []gateF
 				// passes and one that rescans per page does not.
 				f := float64(l.Bytes) / float64(s.Bytes)
 				scale := func(w perfharness.Work) perfharness.Work {
-					return perfharness.Work{Queries: int64(float64(w.Queries) * f), Rows: int64(float64(w.Rows) * f), DBTime: time.Duration(float64(w.DBTime) * f)}
+					w.Queries = int64(float64(w.Queries) * f)
+					w.Rows = int64(float64(w.Rows) * f)
+					return w
 				}
-				s = &perfharness.Row{RowsMax: int64(float64(s.RowsMax) * f), QueriesMax: int64(float64(s.QueriesMax) * f), DBTime: time.Duration(float64(s.DBTime) * f), WarmP50: s.WarmP50, FirstWork: scale(s.FirstWork), ColdWork: scale(s.ColdWork), StatementSamples: s.StatementSamples}
+				s = &perfharness.Row{
+					RowsMax:    int64(float64(s.RowsMax) * f),
+					QueriesMax: int64(float64(s.QueriesMax) * f),
+					DBTime:     time.Duration(float64(s.DBTime) * f),
+					ColdWork:   scale(s.ColdWork),
+					FirstWork:  scale(s.FirstWork),
+				}
 			}
 			// A pass may or may not be answered by a cache (a generation or
 			// minute bucket can turn over between passes), so the large
@@ -450,11 +486,12 @@ func comparePerfScales(w *bytes.Buffer, small, large []*perfharness.Row) []gateF
 			case float64(l.RowsMin) > gateRowsFactor*float64(s.RowsMax)+gateRowsSlack:
 				why = append(why, fmt.Sprintf("rows read grow with the library (%d → %d)", s.RowsMax, l.RowsMin))
 			}
-			if perfharness.StatementsGrow(s.QueriesMax, l.QueriesMin) {
-				why = append(why, fmt.Sprintf("statements grow with the library (%d → %d)", s.QueriesMax, l.QueriesMin))
-			}
+			compareStatements("statements", "warm", observedSmall.QueriesMax, s.QueriesMax, l.QueriesMin)
 			if l.DBTime > time.Duration(gateDBFactor*float64(s.DBTime))+gateDBSlack {
-				notes = append(notes, fmt.Sprintf("db time %s → %s", s.DBTime, l.DBTime))
+				why = append(why, fmt.Sprintf("database time grows with the library (%s → %s)", s.DBTime, l.DBTime))
+			}
+			if l.WarmP50 > warmCeiling && !l.Export {
+				why = append(why, fmt.Sprintf("warm p50 %s over %s", l.WarmP50, warmCeiling))
 			}
 			// A warm pass may be answered by a cache that hides a walk;
 			// the owner's cold pass and a second viewer's first pass are
@@ -463,44 +500,51 @@ func comparePerfScales(w *bytes.Buffer, small, large []*perfharness.Row) []gateF
 			for _, pass := range []struct {
 				name, phase string
 				s, l        perfharness.Work
-			}{{"the owner's cold-pass", "cold", s.ColdWork, l.ColdWork}, {"a second viewer's first-pass", "first", s.FirstWork, l.FirstWork}} {
-				if !hasGatePhase(s, pass.phase) || !hasGatePhase(l, pass.phase) {
+				observed    int64
+			}{
+				{"the owner's cold-pass", "cold", s.ColdWork, l.ColdWork, observedSmall.ColdWork.Queries},
+				{"a second viewer's first-pass", "first", s.FirstWork, l.FirstWork, observedSmall.FirstWork.Queries},
+			} {
+				if pass.s.Samples == 0 || pass.l.Samples == 0 {
 					continue
 				}
 				if l.RowsBound == 0 && !page && float64(pass.l.Rows) > gateRowsFactor*float64(pass.s.Rows)+gateColdRowsSlack {
 					why = append(why, fmt.Sprintf("%s rows grow with the library (%d → %d)", pass.name, pass.s.Rows, pass.l.Rows))
 					phases[pass.phase] = true
 				}
-				if perfharness.StatementsGrow(pass.s.Queries, pass.l.Queries) {
-					why = append(why, fmt.Sprintf("%s statements grow with the library (%d → %d)", pass.name, pass.s.Queries, pass.l.Queries))
-					phases[pass.phase] = true
-				}
+				compareStatements(pass.name+" statements", pass.phase, pass.observed, pass.s.Queries, pass.l.Queries)
 			}
 		}
 		if len(why) > 0 {
 			verdict = "FAIL: " + strings.Join(why, "; ")
-			failures = append(failures, gateFailure{key: l.Client + " | " + l.Step, why: strings.Join(why, "; "), strict: l.ColdHome})
-			for _, scale := range []struct {
-				name    string
-				samples []perfharness.StatementSample
-			}{{"small", smallSamples}, {"large", l.StatementSamples}} {
-				for _, sample := range scale.samples {
-					if len(phases) == 0 || phases[sample.Phase] {
-						writeGateStatements(&statements, scale.name, sample)
-					}
+			failures = append(failures, gateFailure{key: l.Client + " | " + l.Step, why: strings.Join(why, "; "), strict: coldHome})
+		}
+		if len(notes) > 0 {
+			verdict += " (" + strings.Join(notes, "; ") + ")"
+		}
+		for _, scale := range []struct {
+			name    string
+			samples []perfharness.StatementSample
+		}{{"small", observedSmall.StatementSamples}, {"large", l.StatementSamples}} {
+			for _, sample := range scale.samples {
+				if changedPhases[sample.Phase] || (len(why) > 0 && (len(phases) == 0 || phases[sample.Phase])) {
+					writeGateStatements(&statements, scale.name, sample)
 				}
 			}
-		} else if len(notes) > 0 {
-			verdict = "ok (" + strings.Join(notes, "; ") + ")"
 		}
 		work := func(w perfharness.Work) string {
-			if w.Queries == 0 {
+			if w.Samples == 0 {
 				return "–"
 			}
 			return fmt.Sprintf("%d / %d / %s", w.Queries, w.Rows, w.DBTime.Round(time.Microsecond*100))
 		}
-		fmt.Fprintf(w, "| %s | %s | %d → %d | %d → %d | %s → %s | %s → %s | %s | %s | %s |\n", l.Client, l.Step, s.QueriesMax, l.QueriesMin, s.RowsMax, l.RowsMin,
-			s.DBTime.Round(time.Microsecond*100), l.DBTime.Round(time.Microsecond*100), s.WarmP50.Round(time.Microsecond*100), l.WarmP50.Round(time.Microsecond*100), work(l.ColdWork), work(l.FirstWork), verdict)
+		fmt.Fprintf(w, "| %s | %s | %d → %d | %d → %d | %s → %s | %s → %s | %s | %s | %s |\n", l.Client, l.Step, observedSmall.QueriesMax, l.QueriesMin, observedSmall.RowsMax, l.RowsMin,
+			observedSmall.DBTime.Round(time.Microsecond*100), l.DBTime.Round(time.Microsecond*100), observedSmall.WarmP50.Round(time.Microsecond*100), l.WarmP50.Round(time.Microsecond*100), work(l.ColdWork), work(l.FirstWork), verdict)
+	}
+	for _, s := range small {
+		if s.ColdHome && bySmall[[2]string{s.Client, s.Step}] != nil {
+			failures = append(failures, gateFailure{key: s.Client + " | " + s.Step, why: "missing large-catalogue Home sample", strict: true})
+		}
 	}
 	w.Write(statements.Bytes())
 	return failures

@@ -1170,7 +1170,28 @@ jobs:
         if: always()
         shell: bash
         run: |
-          if [ -f "$RUNNER_TEMP/perf-gate.md" ]; then cat "$RUNNER_TEMP/perf-gate.md" >> "$GITHUB_STEP_SUMMARY"; fi
+          report="$RUNNER_TEMP/perf-gate.md"
+          {
+            printf '### Library-scale performance report\n\n'
+            if [ -s "$report" ]; then
+              # The saved report contains the first comparison. Only print
+              # numeric totals so report text cannot enter the job summary.
+              awk -F '[|]' '
+                NR > 2 && /^\| / && NF >= 10 && $4 ~ /^ [0-9]+ → [0-9]+ $/ {
+                  rows++
+                  if ($10 ~ /^ FAIL: /) failed++
+                }
+                END {
+                  printf "The first comparison marked %d of %d rows as failed.\n", failed, rows
+                }
+              ' "$report"
+              printf 'These counts come before any reruns or checks for known issues.\n'
+            else
+              printf 'The performance gate did not write a comparison report.\n'
+            fi
+            printf '\nDownload `perf-gate-%d-%d` from this run for the full report and sanitized evidence.\n' \
+              "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Prepare sanitized performance evidence
         if: always()
         run: python3 scripts/perf-gate-artifacts.py "$RUNNER_TEMP"

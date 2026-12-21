@@ -4,13 +4,15 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"github.com/braedonsaunders/ether/internal/core"
-	"github.com/braedonsaunders/ether/internal/store"
-	"github.com/braedonsaunders/ether/internal/transcode"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/store"
+	"github.com/braedonsaunders/ether/internal/testutil/perfbudget"
+	"github.com/braedonsaunders/ether/internal/transcode"
 )
 
 func TestBroadcastRequestCost(t *testing.T) {
@@ -85,7 +87,7 @@ func TestBroadcastRequestCost(t *testing.T) {
 						t.Fatalf("status %d: %s", w.Code, w.Body.String())
 					}
 					if stats.Queries() > 2 {
-						t.Fatalf("request scales with schedule: %d queries", stats.Queries())
+						perfbudget.Exceeded(t, "%s with %d titles used %d queries, want at most 2", kind, n, stats.Queries())
 					}
 					for _, statement := range stats.Statements() {
 						if strings.Contains(statement.SQL, "resolver_availability") {

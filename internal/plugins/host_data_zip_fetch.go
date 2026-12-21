@@ -34,6 +34,22 @@ type remoteZIPReader struct {
 	left      int64
 }
 
+// zipReadWriter writes into the caller's buffer and tracks bytes delivered
+// separately from bytes consumed while validating the range body.
+type zipReadWriter struct {
+	dst     []byte
+	written int
+}
+
+func (w *zipReadWriter) Write(p []byte) (int, error) {
+	n := copy(w.dst[w.written:], p)
+	w.written += n
+	if n < len(p) {
+		return n, io.ErrShortWrite
+	}
+	return n, nil
+}
+
 func (r *remoteZIPReader) ReadAt(p []byte, offset int64) (int, error) {
 	total := r.meta.ContentLength
 	if offset < 0 || offset > total || int64(len(p)) > total-offset {
@@ -47,20 +63,20 @@ func (r *remoteZIPReader) ReadAt(p []byte, offset int64) (int, error) {
 	if int64(prefix) > r.left {
 		return 0, errDataExceedsSizeLimit
 	}
-	out := bytes.NewBuffer(p[:0:prefix])
+	out := zipReadWriter{dst: p[:prefix]}
 	opts := fetchOptions{applyHostLimit: true, rangeValidator: ifRangeHeaderValue(r.meta), rangeSource: r.meta.RangeSource}
-	for out.Len() < prefix {
+	for out.written < prefix {
 		if err := wasm.ChargeUnits(r.ctx, wasm.FetchManyUnitsPerRequest); err != nil {
-			return out.Len(), err
+			return out.written, err
 		}
-		n, err := r.host.fetchCacheRangePart(r.ctx, r.req, out, r.meta, offset+int64(out.Len()), offset+int64(prefix), opts, make([]byte, 64<<10))
+		n, err := r.host.fetchCacheRangePart(r.ctx, r.req, &out, r.meta, offset+int64(out.written), offset+int64(prefix), opts, make([]byte, 64<<10))
 		r.left -= n
 		r.host.noteFetchTraffic(r.req, n)
 		if errors.Is(err, errFetchCacheRangeFallback) {
-			return out.Len(), errInvalidCacheRange
+			return out.written, errInvalidCacheRange
 		}
 		if err != nil {
-			return out.Len(), err
+			return out.written, err
 		}
 	}
 	return prefix + copy(p[prefix:], r.endRecord), nil

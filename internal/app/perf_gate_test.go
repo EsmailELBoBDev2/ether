@@ -1085,6 +1085,9 @@ func runPerfScaleWithSeed(t *testing.T, name string, scale perfharness.Scale, qu
 			if err := a.catalog.PutViewerRules(ctx, user.ID, rules); err != nil {
 				t.Fatal(err)
 			}
+			if _, err := stockRestrictedMovieDetail(ctx, a, perfGateNow()); err != nil {
+				t.Fatal(err)
+			}
 			// The new rules are a new policy. Online work moves the items it
 			// admits into its cells before the replay reads them.
 			if err := store.DrainOnlineWork(ctx, a.db); err != nil {

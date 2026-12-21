@@ -433,14 +433,18 @@ func (s surfaceIdentity) VerifyRefreshDevice(ctx context.Context, token string, 
 	return s.grants.VerifyRefreshDevice(ctx, string(s.surface), token, device)
 }
 func (s surfaceIdentity) Refresh(ctx context.Context, token string, device core.Device) (string, string, error) {
-	if err := s.allowApp(ctx, s.poll, "refresh", s.surfaceAppName(device)); err != nil {
-		return "", "", err
-	}
-	access, refresh, err := s.grants.Refresh(ctx, string(s.surface), token, device)
+	access, refresh, _, err := s.RefreshDevice(ctx, token, device)
 	if err == nil {
 		_, _ = s.Resolve(ctx, access)
 	}
 	return access, refresh, err
+}
+
+func (s surfaceIdentity) RefreshDevice(ctx context.Context, token string, device core.Device) (string, string, time.Time, error) {
+	if err := s.allowApp(ctx, s.poll, "refresh", s.surfaceAppName(device)); err != nil {
+		return "", "", time.Time{}, err
+	}
+	return s.grants.RefreshWithExpiry(ctx, string(s.surface), token, device)
 }
 func (s surfaceIdentity) QuickConnectInitiate(ctx context.Context, device core.Device) (string, string, error) {
 	if s.policy.ExternalIdentity {

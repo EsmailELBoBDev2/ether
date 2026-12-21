@@ -15,7 +15,7 @@ import { usePageTitle } from "../../lib/document-title";
 import { useAsync, useInterval } from "../../lib/hooks";
 import { isRuleComplete } from "../../lib/rules";
 import { editCollectionHref, newCollectionHref } from "../collections/links";
-import { ChangeArtworkButton, useCanChangeArtwork } from "../metadata/studio/TitleArtworkDrawer";
+import { ArtworkActionsMenu, useCanChangeArtwork } from "../metadata/studio/TitleArtworkDrawer";
 import { asObj } from "../settings/SchemaForm";
 import { librariesApi, type Library, type LibrarySyncRequest } from "./api";
 import { LibrarySourceIcon } from "./CatalogueSources";
@@ -347,8 +347,9 @@ export function LibraryPage() {
         actions={
           <>
             {collectionArtwork?.key ? (
-              <ChangeArtworkButton
+              <ArtworkActionsMenu
                 key={collectionArtwork.key}
+                label={t("Collection actions")}
                 target={{
                   key: collectionArtwork.key,
                   type: "collection",

@@ -1,4 +1,12 @@
-import { Button, SearchSelect, Spinner, SubtabNav, cn, toast } from "@braedonsaunders/appkit-ui";
+import {
+  Button,
+  SearchSelect,
+  Spinner,
+  SubtabNav,
+  cn,
+  toast,
+  type ContextMenuEntry,
+} from "@braedonsaunders/appkit-ui";
 import { ChevronDown, ImageIcon, Pin, Puzzle, RotateCcw, Trash2, Upload } from "lucide-react";
 import {
   useEffect,
@@ -12,6 +20,7 @@ import {
 import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
 import { useAppOptional } from "../../../app-context";
+import { ActionMenu } from "../../../components/ActionMenu";
 import { Artwork } from "../../../components/Artwork";
 import { Drawer } from "../../../components/Drawer";
 import { ErrorPanel, MutationError } from "../../../components/feedback";
@@ -59,29 +68,50 @@ export function appendArtworkRevision(url: string | undefined, revision: number)
   return url && revision ? url + (url.includes("?") ? "&" : "?") + "refresh=" + revision : url;
 }
 
-/** A Libraries action that opens the drawer on the item already in view. */
-export function ChangeArtworkButton({ target, onSaved }: { target: Part; onSaved: () => void }) {
+/** The actions for a season, episode or collection already in view. */
+export function ArtworkActionsMenu({
+  target,
+  label,
+  items = [],
+  onSaved,
+}: {
+  target?: Part;
+  label?: string;
+  items?: ContextMenuEntry[];
+  onSaved: () => void;
+}) {
   const [open, setOpen] = useState(false);
-  const button = useRef<HTMLButtonElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
   return (
     <>
-      <Button
-        ref={button}
-        size="sm"
+      <ActionMenu
+        triggerRef={trigger}
+        label={label}
         variant="outline"
-        aria-haspopup="dialog"
-        onClick={() => setOpen(true)}
-      >
-        <ImageIcon size={14} aria-hidden />
-        {t("Change artwork…")}
-      </Button>
-      <TitleArtworkDrawer
-        open={open}
-        fixedTarget={target}
-        restoreFocusTo={() => button.current}
-        onClose={() => setOpen(false)}
-        onSaved={onSaved}
+        scrollable
+        items={[
+          ...(target
+            ? [
+                {
+                  key: "artwork",
+                  label: t("Change artwork…"),
+                  icon: ImageIcon,
+                  onSelect: () => setOpen(true),
+                },
+              ]
+            : []),
+          ...items,
+        ]}
       />
+      {target ? (
+        <TitleArtworkDrawer
+          open={open}
+          fixedTarget={target}
+          restoreFocusTo={() => trigger.current}
+          onClose={() => setOpen(false)}
+          onSaved={onSaved}
+        />
+      ) : null}
     </>
   );
 }

@@ -448,6 +448,7 @@
 {"name":"flows_definitions_enabled","table":"flows_definitions","def":"ON flows_definitions USING btree (enabled)"},
 {"name":"flows_definitions_webhook","table":"flows_definitions","def":"ON flows_definitions USING btree (webhook_token_hash) WHERE (webhook_token_hash \u003c\u003e ''::text)"},
 {"name":"flows_event_dispositions_flow","table":"flows_event_dispositions","def":"ON flows_event_dispositions USING btree (flow_id)"},
+{"name":"flows_event_dispositions_recorded","table":"flows_event_dispositions","def":"ON flows_event_dispositions USING btree (recorded_at_ms, id)"},
 {"name":"flows_runs_corr","table":"flows_runs","def":"ON flows_runs USING btree (flow_id, correlation_key, started_at_ms) WHERE (status = ANY (ARRAY['pending'::text, 'running'::text, 'waiting'::text]))"},
 {"name":"flows_runs_corr_enqueue","table":"flows_runs","def":"ON flows_runs USING btree (flow_id, correlation_key, enqueue_seq, started_at_ms, id) WHERE (status = ANY (ARRAY['pending'::text, 'running'::text, 'waiting'::text]))"},
 {"name":"flows_runs_deadline","table":"flows_runs","def":"ON flows_runs USING btree (deadline_at_ms) WHERE ((status = 'waiting'::text) AND (deadline_at_ms \u003e 0))"},

@@ -1728,8 +1728,9 @@ func (s *SQLStore) CommitOutboxEvent(ctx context.Context, outboxID int64, ackedA
 		}
 		if run.admission != nil {
 			res, err := tx.ExecContext(ctx,
-				`INSERT INTO flows_event_dispositions(id, flow_id) VALUES(?, ?) ON CONFLICT(id) DO NOTHING`,
-				run.admission.id, run.FlowID,
+				`INSERT INTO flows_event_dispositions(id, flow_id, recorded_at_ms, event_id)
+				 VALUES(?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`,
+				run.admission.id, run.FlowID, timeToMS(ackedAt), run.admission.eventID,
 			)
 			if err != nil {
 				return 0, 0, err
@@ -2277,5 +2278,32 @@ func (s *SQLStore) PruneHistory(ctx context.Context, olderThan time.Time, maxRun
 		)
 	}
 
-	return total, nil
+	return total, s.pruneEventDispositions(ctx, now)
+}
+
+func (s *SQLStore) pruneEventDispositions(ctx context.Context, now time.Time) error {
+	// Rows written by older versions have no timestamp. Adopt them a batch
+	// at a time and give them a full replay window before they can expire.
+	if _, err := store.ExecIfAny(ctx, s.db,
+		`SELECT 1 FROM flows_event_dispositions WHERE recorded_at_ms=0`, nil,
+		`UPDATE flows_event_dispositions SET recorded_at_ms=? WHERE id IN (
+			SELECT id FROM flows_event_dispositions WHERE recorded_at_ms=0 ORDER BY id LIMIT ?
+		)`, timeToMS(now), store.PruneBatch,
+	); err != nil {
+		return err
+	}
+
+	cutoff := timeToMS(now.Add(-defaultOutboxMaxAge))
+	// Keep dispositions that still have a run or an outbox envelope, even
+	// if the event was admitted long ago. Pending envelopes do not expire.
+	const eligible = `FROM flows_event_dispositions d
+		WHERE d.recorded_at_ms>0 AND d.recorded_at_ms<?
+		  AND NOT EXISTS (SELECT 1 FROM flows_runs r WHERE r.id=d.id)
+		  AND NOT EXISTS (SELECT 1 FROM events_outbox o WHERE o.event_id=d.event_id)`
+	_, err := store.PruneBatchedIfAny(ctx, s.db, `SELECT 1 `+eligible, []any{cutoff},
+		`DELETE FROM flows_event_dispositions WHERE id IN (
+			SELECT d.id `+eligible+` ORDER BY d.recorded_at_ms, d.id LIMIT ?
+		)`, cutoff,
+	)
+	return err
 }

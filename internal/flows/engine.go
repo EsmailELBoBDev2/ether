@@ -796,7 +796,7 @@ func (e *Engine) ingestEvent(ctx context.Context, ev events.Envelope, outboxID i
 						}
 					}
 					if _, ok := e.store.(outboxCommitStore); ok {
-						admission = &eventAdmission{id: runID}
+						admission = &eventAdmission{id: runID, eventID: ev.ID}
 					}
 				}
 

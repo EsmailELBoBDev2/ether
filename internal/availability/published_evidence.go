@@ -35,6 +35,7 @@ type publishedEvidenceMemo struct {
 	checked         map[core.RatingKey]core.PublishedDiscoveryEvidence
 	shows, releases []core.RatingKey // remembered, unread
 	queued          map[core.RatingKey]bool
+	pages           map[*core.PublishedShowPage]bool
 }
 
 // requestEvidenceMemoKey names the request memo entry holding a request's
@@ -57,7 +58,7 @@ func requestEvidenceMemo(ctx context.Context) *core.SearchMemo {
 // reuse raw gate evidence. Title policy, scope, dates and playback pins are
 // still evaluated for each projection. Fresh policy proofs use an unmarked
 // context.
-func (s *Service) readPublishedEvidence(ctx context.Context, reader publishedEvidenceReader, shows, releases []core.RatingKey, f core.Filter) (map[core.RatingKey]core.PublishedDiscoveryEvidence, error) {
+func (s *Service) readPublishedEvidence(ctx context.Context, reader publishedEvidenceReader, shows, releases []core.RatingKey, f core.Filter, input discoverySnapshot) (map[core.RatingKey]core.PublishedDiscoveryEvidence, error) {
 	scope, _ := ctx.Value(publishedEvidenceMemoKey{}).(publishedEvidenceScope)
 	if scope.memo == nil {
 		return reader.PublishedDiscoveryEvidence(ctx, shows, releases, f)
@@ -87,14 +88,39 @@ func (s *Service) readPublishedEvidence(ctx context.Context, reader publishedEvi
 	batch.mu.Lock()
 	newShows, newReleases := batch.shows, batch.releases
 	if len(newShows)+len(newReleases) > 0 {
+		readShows := newShows
+		if page := core.PublishedShowPageFrom(ctx); len(newShows) > 0 && len(newReleases) == 0 && page != nil && !batch.pages[page] {
+			if batch.pages == nil {
+				batch.pages = make(map[*core.PublishedShowPage]bool)
+			}
+			batch.pages[page] = true
+			var extra []core.RatingKey
+			seen := make(map[core.RatingKey]bool)
+			for _, title := range page.Titles {
+				if _, checked := batch.checked[title.Key]; checked || batch.queued[title.Key] || seen[title.Key] || !input.needsEvidence(title) {
+					continue
+				}
+				seen[title.Key] = true
+				extra = append(extra, title.Key)
+			}
+			if len(extra) > 0 {
+				readShows = slices.Concat(newShows, extra)
+			}
+		}
 		batch.mu.Unlock()
-		found, err := reader.PublishedDiscoveryEvidence(ctx, newShows, newReleases, f)
+		found, err := reader.PublishedDiscoveryEvidence(ctx, readShows, newReleases, f)
+		if err != nil && len(readShows) > len(newShows) && ctx.Err() == nil {
+			// Keep the original read and its fallback independent of errors
+			// on the additional page candidates.
+			readShows = newShows
+			found, err = reader.PublishedDiscoveryEvidence(ctx, newShows, newReleases, f)
+		}
 		if err != nil {
 			// Nothing was read: the titles stay remembered for the next read.
 			return nil, err
 		}
 		batch.mu.Lock()
-		for _, keys := range [][]core.RatingKey{newShows, newReleases} {
+		for _, keys := range [][]core.RatingKey{readShows, newReleases} {
 			for _, key := range keys {
 				batch.checked[key] = found[key]
 				delete(batch.queued, key)
@@ -102,6 +128,14 @@ func (s *Service) readPublishedEvidence(ctx context.Context, reader publishedEvi
 		}
 		batch.shows = slices.Delete(batch.shows, 0, len(newShows))
 		batch.releases = slices.Delete(batch.releases, 0, len(newReleases))
+		if len(readShows) > len(newShows) {
+			// Another check may have queued one of the additional shows
+			// while the page read was in flight.
+			batch.shows = slices.DeleteFunc(batch.shows, func(key core.RatingKey) bool {
+				_, checked := batch.checked[key]
+				return checked
+			})
+		}
 	}
 	defer batch.mu.Unlock()
 	found := make(map[core.RatingKey]core.PublishedDiscoveryEvidence, len(shows)+len(releases))

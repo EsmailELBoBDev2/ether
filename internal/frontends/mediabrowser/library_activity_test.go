@@ -17,23 +17,30 @@ import (
 
 type activityFake struct {
 	frontendtest.Experience
-	viewer      *frontend.Viewer
-	latestViews []string
-	played      []bool
-	unfiltered  int
-	resumeCalls int
-	resumeItems []frontend.Title
-	lowerBound  bool
-	lastExact   bool
+	viewer       *frontend.Viewer
+	latestViews  []string
+	played       []bool
+	unfiltered   int
+	resumeCalls  int
+	resumeItems  []frontend.Title
+	lowerBound   bool
+	lastExact    bool
+	scopedLatest bool
+	latestLimit  int
 }
 
 func (f *activityFake) LatestAdded(ctx context.Context, v *frontend.Viewer, d frontend.Device, view string, limit int) ([]frontend.LatestItem, error) {
+	f.scopedLatest = core.ScopedEmbyLatest(ctx)
 	if played, ok := frontend.LatestPlayedFilter(ctx); ok {
 		f.played = append(f.played, played)
 	} else {
 		f.unfiltered++
 	}
-	if v != f.viewer || d.ID != "tv" || limit != 20 {
+	wantLimit := f.latestLimit
+	if wantLimit == 0 {
+		wantLimit = 20
+	}
+	if v != f.viewer || d.ID != "tv" || limit != wantLimit {
 		return nil, frontend.ErrNotFound
 	}
 	if view != "1" && view != "2" {
@@ -254,6 +261,39 @@ func TestLatestDefaultsHidePlayedOnBothFrontends(t *testing.T) {
 		if w.Code != 400 {
 			t.Fatal(tc.name, w.Code)
 		}
+	}
+}
+
+func TestScopedLatestCatalogueSelectionUsesEmbyUserPathAndParent(t *testing.T) {
+	viewer := &frontend.Viewer{ID: 1}
+	identity := frontendtest.Identity{ResolveFunc: func(context.Context, string) (*frontend.Viewer, error) { return viewer, nil }}
+	viewID, _ := ids.GUID(ids.View, 1)
+	userID, _ := ids.GUID(ids.User, viewer.ID)
+	for _, tc := range []struct {
+		name   string
+		front  frontend.Frontend
+		path   string
+		query  string
+		scoped bool
+	}{
+		{"Emby user path", Emby{MachineID: "test"}, "/Users/" + userID + "/Items/Latest", "", true},
+		{"Emby user query", Emby{MachineID: "test"}, "/Items/Latest", "&UserId=" + userID, false},
+		{"Jellyfin user path", Jellyfin{MachineID: "test"}, "/Users/" + userID + "/Items/Latest", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			exp := &activityFake{viewer: viewer, latestLimit: 16}
+			inst, err := tc.front.Mount(t.Context(), frontend.Host{Identity: identity, Experience: exp})
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := httptest.NewRequest("GET", tc.path+"?ParentId="+viewID+"&Limit=16&Fields=PrimaryImageAspectRatio"+tc.query, nil)
+			r.Header.Set("Authorization", `MediaBrowser Token="grant", DeviceId="tv"`)
+			w := httptest.NewRecorder()
+			inst.Handler().ServeHTTP(w, r)
+			if w.Code != 200 || len(exp.latestViews) != 1 || exp.scopedLatest != tc.scoped {
+				t.Fatalf("status %d, views %v, scoped Latest %t (want %t)", w.Code, exp.latestViews, exp.scopedLatest, tc.scoped)
+			}
+		})
 	}
 }
 

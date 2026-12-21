@@ -171,8 +171,8 @@ func (s *Server) notePlexEncoder(id string, format frontend.StreamFormat, dec fr
 }
 
 func (s *Server) notePlexStartOffset(playID string, offset time.Duration) {
-	if recorder, ok := s.playback().(interface{ NotePlexStartOffset(string, time.Duration) }); ok {
-		recorder.NotePlexStartOffset(playID, offset)
+	if recorder, ok := s.playback().(frontend.PlaybackStartOffsetRecorder); ok {
+		recorder.NotePlaybackStartOffset(playID, offset)
 	}
 }
 

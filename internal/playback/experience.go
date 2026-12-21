@@ -5,7 +5,10 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend"
 )
+
+var _ frontend.PlaybackStartOffsetRecorder = (*Manager)(nil)
 
 // Viewer-experience accounting: how long a play took to show a picture and
 // how often it stalled afterwards. It runs only where client timelines are
@@ -351,10 +354,10 @@ func (m *Manager) NotePlayRequest(id string, at time.Time) {
 	}
 }
 
-// NotePlexStartOffset records the encoder's starting position in the client's
+// NotePlaybackStartOffset records the encoder's starting position in the client's
 // timeline. A negative offset or a replacement that changes the origin makes
 // advance ambiguous.
-func (m *Manager) NotePlexStartOffset(id string, offset time.Duration) {
+func (m *Manager) NotePlaybackStartOffset(id string, offset time.Duration) {
 	if s := m.lookup(id); s != nil {
 		s.mu.Lock()
 		s.exp.notePlexStartOffset(offset)

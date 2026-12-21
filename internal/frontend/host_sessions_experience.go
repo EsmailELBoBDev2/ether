@@ -1529,6 +1529,12 @@ type FailedStartRecorder interface {
 	NoteFailedStart(sessionID, reason string)
 }
 
+// PlaybackStartOffsetRecorder records where a delivery starts in the client's
+// timeline for first-picture accounting. A negative offset marks an unknown origin.
+type PlaybackStartOffsetRecorder interface {
+	NotePlaybackStartOffset(sessionID string, offset time.Duration)
+}
+
 // SourceRestorer restores a PlaySession snapshot on a node after failover.
 type SourceRestorer interface {
 	RestoreSource(context.Context, string, core.PlaySession) error

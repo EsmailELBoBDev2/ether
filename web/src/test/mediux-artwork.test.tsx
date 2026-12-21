@@ -10,12 +10,12 @@ import {
   type MediuxAsset,
 } from "../lib/mediux";
 import { calls } from "./harness";
-import { renderAppWith } from "./routes";
+import { renderAppWith, type ExtraRoute } from "./routes";
 
 const WAIT = { timeout: 4000 };
 
-async function openTitleArtwork() {
-  const rendered = renderAppWith("/metadata/artwork", () => undefined);
+async function openTitleArtwork(extra: ExtraRoute = () => undefined) {
+  const rendered = renderAppWith("/metadata/artwork", extra);
   fireEvent.click(await screen.findByRole("button", { name: "Poster studio actions" }, WAIT));
   fireEvent.click(await screen.findByRole("menuitem", { name: "Title artwork…" }, WAIT));
   const drawer = await screen.findByRole("dialog", { name: "Title artwork" });
@@ -57,6 +57,9 @@ describe("MediUX sets in the Title artwork drawer", () => {
     const notice = await within(drawer).findByText("MediUX set applied", {}, WAIT);
     expect(notice.closest('[role="status"]')).toBeVisible();
     expect(within(drawer).getByRole("button", { name: "Apply set" })).toBeVisible();
+    expect(within(drawer).queryByRole("img", { name: "Current image for Poster" })).toBeNull();
+    expect(within(drawer).getByRole("button", { name: "Restore previous Poster" })).toBeVisible();
+    expect(within(drawer).getByRole("img", { name: "Current image for ClearLogo" })).toBeVisible();
     fireEvent.click(within(drawer).getByRole("button", { name: "Revert set" }));
     await waitFor(() =>
       expect(calls(fake, "POST", "/artwork/mediux/applications/pv1/revert").at(-1)?.body).toEqual({
@@ -68,6 +71,77 @@ describe("MediUX sets in the Title artwork drawer", () => {
     );
     expect(within(drawer).getByRole("checkbox", { name: "Poster" })).toBeChecked();
     expect(within(drawer).getByRole("checkbox", { name: "Backdrop" })).not.toBeChecked();
+  });
+
+  it("shows the provider-specific unavailable state and retries the sets request", async () => {
+    let searches = 0;
+    const { drawer } = await openTitleArtwork((_method, path) => {
+      if (path !== "/artwork/mediux/sets") return;
+      if (++searches === 1)
+        return Response.json({ error: { code: "upstream_unavailable" } }, { status: 503 });
+    });
+    const alert = await within(drawer).findByRole("alert", {}, WAIT);
+    expect(within(alert).getByText("Can’t reach MediUX")).toBeVisible();
+    expect(within(alert).queryByText("Something went wrong")).toBeNull();
+    fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+    expect(await within(drawer).findByRole("button", { name: /by RedHeadJedi/ })).toBeVisible();
+    expect(searches).toBe(2);
+  });
+
+  it("mounts and requests missing artwork only for an expanded season", async () => {
+    vi.stubGlobal("IntersectionObserver", undefined);
+    try {
+      const imagePath = "/artwork/mediux/previews/long-show/images/";
+      const asset = (id: string, season: number, reason?: string): MediuxAsset => ({
+        id,
+        targetLabel: id,
+        setId: "18492",
+        kind: "title_card",
+        seasonNumber: season,
+        imageUrl: "/ether/api" + imagePath + id,
+        allowed: !reason,
+        reason,
+      });
+      const assets = [
+        asset("Present", 1),
+        asset("Ambiguous", 1, "ambiguous_target"),
+        ...[1, 2, 3].flatMap((season) =>
+          Array.from({ length: 15 }, (_, i) =>
+            asset(`Missing-${season}-${i + 1}`, season, "not_in_library"),
+          ),
+        ),
+      ];
+      const { fake, drawer } = await openTitleArtwork((_method, path) => {
+        if (path === "/artwork/mediux/preview")
+          return {
+            previewId: "long-show",
+            set: { setId: "18492", setType: "show", creator: { username: "RedHeadJedi" } },
+            assets,
+            syncAvailable: true,
+          };
+        if (path.startsWith(imagePath))
+          return new Response("image", { headers: { "Content-Type": "image/png" } });
+      });
+      const missingRequests = () => calls(fake, "GET", imagePath + "Missing-");
+      fireEvent.click(await within(drawer).findByRole("button", { name: /by RedHeadJedi/ }, WAIT));
+      fireEvent.click(await within(drawer).findByRole("button", { name: /^Choose images/ }, WAIT));
+      const season1 = within(drawer).getByRole("region", { name: "Season 1" });
+      const season2 = within(drawer).getByRole("region", { name: "Season 2" });
+      expect(within(season1).getByText("Matches more than one item")).toBeVisible();
+      expect(within(season1).queryByText("Missing-1-1")).toBeNull();
+      expect(missingRequests()).toHaveLength(0);
+      fireEvent.click(within(season1).getByRole("button", { name: "Show 15 not in your library" }));
+      expect(within(season1).getByRole("checkbox", { name: "Apply Missing-1-1" })).toBeDisabled();
+      expect(within(season2).queryByText("Missing-2-1")).toBeNull();
+      await waitFor(() => expect(missingRequests()).toHaveLength(15), WAIT);
+      expect(missingRequests().every(({ path }) => path.startsWith(imagePath + "Missing-1-"))).toBe(
+        true,
+      );
+      fireEvent.click(within(season1).getByRole("button", { name: "Hide 15 not in your library" }));
+      expect(within(season1).queryByText("Missing-1-1")).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("uses the returned application after restoring one image and syncing", async () => {

@@ -2,7 +2,6 @@ import { Badge, Button, Checkbox, Spinner, Switch, Textarea, cn } from "@braedon
 import { AlertTriangle, ChevronRight, RotateCcw, Search } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Artwork } from "../../../components/Artwork";
 import { ErrorPanel, MutationError } from "../../../components/feedback";
 import { t, tn } from "../../../i18n";
 import { useLocale } from "../../../i18n/react";
@@ -21,11 +20,13 @@ import {
   type MediuxApplication,
   type MediuxAsset,
   type MediuxAssetKind,
+  type MediuxAssetStatus,
   type MediuxConflict,
   type MediuxPreview,
   type MediuxSetCard,
   type MediuxSetType,
 } from "../../../lib/mediux";
+import { MediuxThumbnail, MediuxThumbnailScope } from "./MediuxThumbnail";
 
 /**
  * A card in the list. `viewKey` separates cards that share no MediUX set:
@@ -82,6 +83,20 @@ function reasonLabel(reason: string | undefined): string {
       return t("Can't be applied here");
   }
 }
+
+function MediuxLoadError({ error, onRetry }: { error: unknown; onRetry: () => void }) {
+  const unreachable = error instanceof ApiError && error.code === "upstream_unavailable";
+  return (
+    <ErrorPanel
+      error={error}
+      messageAsTitle={unreachable}
+      retryLabel={unreachable ? t("Retry") : undefined}
+      onRetry={onRetry}
+    />
+  );
+}
+
+const absentFromCatalogue = (asset: MediuxAsset) => asset.reason === "not_in_library";
 
 /** Chips for a collapsed card, from the card's own counts (before any preview loads). */
 function countChips(card: MediuxSetCard): string[] {
@@ -545,7 +560,7 @@ export function MediuxSets({
     </div>
   );
 
-  return (
+  const content = (
     <div className="space-y-3">
       {importOpen ? (
         <ImportPanel
@@ -599,7 +614,7 @@ export function MediuxSets({
       ) : null}
 
       {sets.error && !cards.length ? (
-        <ErrorPanel error={sets.error} onRetry={() => void sets.reload()} />
+        <MediuxLoadError error={sets.error} onRetry={() => void sets.reload()} />
       ) : sets.loading && !cards.length ? (
         <div className="py-10 text-center">
           <Spinner size={20} label={t("Loading MediUX sets")} />
@@ -680,6 +695,7 @@ export function MediuxSets({
         : null}
     </div>
   );
+  return <MediuxThumbnailScope>{content}</MediuxThumbnailScope>;
 }
 
 function conflictList(e: unknown): MediuxConflict[] {
@@ -763,16 +779,12 @@ function ExpandedSet({
     all: assets.filter((a) => a.kind === kind),
     allowed: assets.filter((a) => a.kind === kind && a.allowed),
   })).filter((g) => g.all.length > 0);
-  const thumbs =
-    card.thumbs && card.thumbs.length
-      ? card.thumbs
-      : [
-          assets.find((a) => a.kind === "poster" || a.kind === "collection_poster"),
-          assets.find((a) => a.kind === "season_poster"),
-          assets.find((a) => a.kind === "title_card" || a.kind === "backdrop"),
-        ]
-          .filter((a): a is MediuxAsset => Boolean(a))
-          .map((a) => ({ kind: a.kind, label: a.targetLabel, imageUrl: a.imageUrl }));
+  const catalogueAssets = assets.filter((asset) => !absentFromCatalogue(asset));
+  const thumbs = [
+    catalogueAssets.find((a) => a.kind === "poster" || a.kind === "collection_poster"),
+    catalogueAssets.find((a) => a.kind === "season_poster"),
+    catalogueAssets.find((a) => a.kind === "title_card" || a.kind === "backdrop"),
+  ].filter((asset): asset is MediuxAsset => Boolean(asset));
   const statusById = new Map(app?.assets.map((a) => [a.assetId, a.status]) ?? []);
   const conflictIds = new Set(conflicts.map((c) => c.assetId));
   const syncAvailable = preview
@@ -814,26 +826,27 @@ function ExpandedSet({
       </header>
 
       {thumbs.length ? (
-        <div className="flex gap-2" aria-hidden={state.loading}>
+        <div className="flex gap-2">
           {thumbs.slice(0, 3).map((thumb) => {
             const landscape = thumb.kind === "title_card" || thumb.kind === "backdrop";
             return (
               <figure
-                key={`${thumb.kind}:${thumb.imageUrl}`}
+                key={thumb.id}
                 className={cn(
                   "relative h-28 min-w-0 shrink overflow-hidden rounded-lg bg-bg-subtle sm:h-32",
                   landscape ? "aspect-video" : "aspect-[2/3]",
                 )}
               >
-                <Artwork
+                <MediuxThumbnail
                   src={thumb.imageUrl}
-                  alt={thumb.label}
+                  identity={thumb.id}
+                  alt={thumb.targetLabel}
                   className="h-full w-full"
                   imgClassName="object-cover"
                 />
                 {thumb.kind !== "poster" && thumb.kind !== "collection_poster" ? (
                   <figcaption className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 to-transparent px-2 pb-1.5 pt-4 text-[11px] font-medium text-white">
-                    {thumb.label}
+                    {thumb.targetLabel}
                   </figcaption>
                 ) : null}
               </figure>
@@ -842,13 +855,12 @@ function ExpandedSet({
         </div>
       ) : null}
 
-      {state.loading ? (
+      {state.error ? <MediuxLoadError error={state.error} onRetry={onRetry} /> : null}
+      {state.loading && !preview ? (
         <div className="py-4 text-center">
           <Spinner size={18} label={t("Loading set images")} />
         </div>
-      ) : state.error ? (
-        <ErrorPanel error={state.error} onRetry={onRetry} />
-      ) : (
+      ) : preview || !state.error ? (
         <>
           {pasted && !preview ? null : (
             <fieldset className="grid grid-cols-1 gap-x-4 gap-y-2.5 sm:grid-cols-2">
@@ -883,6 +895,8 @@ function ExpandedSet({
 
           <AssetChooser
             assets={assets}
+            currentRevision={preview?.previewId}
+            previewStale={state.stale === true}
             selected={state.selected}
             statusById={statusById}
             conflictIds={conflictIds}
@@ -926,7 +940,7 @@ function ExpandedSet({
             </div>
           </div>
         </>
-      )}
+      ) : null}
     </section>
   );
 }
@@ -965,6 +979,8 @@ function GroupCheckbox({
 /** Per-image choice: every image in the set, by season, with what it replaces. */
 function AssetChooser({
   assets,
+  currentRevision,
+  previewStale,
   selected,
   statusById,
   conflictIds,
@@ -974,8 +990,10 @@ function AssetChooser({
   onRevert,
 }: {
   assets: MediuxAsset[];
+  currentRevision?: string;
+  previewStale: boolean;
   selected: Set<string>;
-  statusById: Map<string, string>;
+  statusById: Map<string, MediuxAssetStatus>;
   conflictIds: Set<string>;
   busy: boolean;
   canRevert: boolean;
@@ -984,13 +1002,14 @@ function AssetChooser({
 }) {
   const { locale } = useLocale();
   const [open, setOpen] = useState(false);
+  const [showMissing, setShowMissing] = useState<Set<string>>(new Set());
   const panelId = useId();
   const sections = useMemo(() => {
-    const out: { key: string; label: string; items: MediuxAsset[] }[] = [];
+    const out: { key: string; label: string; items: MediuxAsset[]; missing: MediuxAsset[] }[] = [];
     const add = (key: string, label: string, item: MediuxAsset) => {
       let s = out.find((x) => x.key === key);
-      if (!s) out.push((s = { key, label, items: [] }));
-      s.items.push(item);
+      if (!s) out.push((s = { key, label, items: [], missing: [] }));
+      (absentFromCatalogue(item) ? s.missing : s.items).push(item);
     };
     const sorted = [...assets].sort(
       (a, b) =>
@@ -1006,7 +1025,7 @@ function AssetChooser({
     }
     return out;
   }, [assets, locale]);
-  if (assets.length <= 1) return null;
+  if (!assets.length || (assets.length === 1 && !absentFromCatalogue(assets[0]!))) return null;
   // Choosing an image replaces any other choice for the same slot.
   const toggle = (id: string) => {
     const next = new Set(selected);
@@ -1044,16 +1063,17 @@ function AssetChooser({
       </button>
       {open ? (
         <div id={panelId} className="mt-3 space-y-4">
-          {sections.map((section) => (
-            <div key={section.key} className="space-y-2">
-              <h4 className="text-xs font-semibold uppercase tracking-wide text-fg-muted">
-                {section.label}
-              </h4>
+          {sections.map((section) => {
+            const missingOpen = showMissing.has(section.key);
+            const missingId = `${panelId}-${section.key}-missing`;
+            const tiles = (items: MediuxAsset[]) => (
               <ul className="grid grid-cols-4 gap-2 sm:grid-cols-6">
-                {section.items.map((asset) => (
+                {items.map((asset) => (
                   <AssetTile
                     key={asset.id}
                     asset={asset}
+                    currentRevision={currentRevision}
+                    previewStale={previewStale}
                     selected={selected.has(asset.id)}
                     status={statusById.get(asset.id)}
                     conflict={conflictIds.has(asset.id)}
@@ -1064,8 +1084,45 @@ function AssetChooser({
                   />
                 ))}
               </ul>
-            </div>
-          ))}
+            );
+            return (
+              <section key={section.key} aria-label={section.label} className="space-y-2">
+                <h4 className="text-xs font-semibold uppercase tracking-wide text-fg-muted">
+                  {section.label}
+                </h4>
+                {section.items.length ? tiles(section.items) : null}
+                {section.missing.length ? (
+                  <>
+                    <button
+                      type="button"
+                      aria-expanded={missingOpen}
+                      aria-controls={missingId}
+                      className="rounded text-left text-xs text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                      onClick={() =>
+                        setShowMissing((prev) => {
+                          const next = new Set(prev);
+                          if (next.has(section.key)) next.delete(section.key);
+                          else next.add(section.key);
+                          return next;
+                        })
+                      }
+                    >
+                      {missingOpen
+                        ? t("Hide {count} not in your library", {
+                            count: String(section.missing.length),
+                          })
+                        : t("Show {count} not in your library", {
+                            count: String(section.missing.length),
+                          })}
+                    </button>
+                    <div id={missingId} hidden={!missingOpen}>
+                      {missingOpen ? tiles(section.missing) : null}
+                    </div>
+                  </>
+                ) : null}
+              </section>
+            );
+          })}
         </div>
       ) : null}
     </div>
@@ -1074,6 +1131,8 @@ function AssetChooser({
 
 function AssetTile({
   asset,
+  currentRevision,
+  previewStale,
   selected,
   status,
   conflict,
@@ -1083,8 +1142,10 @@ function AssetTile({
   onRevert,
 }: {
   asset: MediuxAsset;
+  currentRevision?: string;
+  previewStale: boolean;
   selected: boolean;
-  status?: string;
+  status?: MediuxAssetStatus;
   conflict: boolean;
   busy: boolean;
   canRevert: boolean;
@@ -1094,11 +1155,12 @@ function AssetTile({
   const landscape =
     asset.kind === "title_card" || asset.kind === "backdrop" || asset.kind === "logo";
   const edited = conflict || status === "edited_after";
+  const applied = status === undefined ? asset.applied : status === "applied";
   // Images of a pasted-YAML record: shown for restoring, not for choosing.
   const record = asset.reason === "pasted";
   return (
     <li className={cn("min-w-0 space-y-1", landscape && "col-span-2")}>
-      <label
+      <div
         className={cn(
           "relative block overflow-hidden rounded-lg border-2",
           record
@@ -1120,33 +1182,38 @@ function AssetTile({
                 : undefined
         }
       >
-        <Artwork
+        <MediuxThumbnail
           src={asset.imageUrl}
+          identity={asset.id}
           alt={asset.targetLabel}
           className={landscape ? "aspect-video" : "aspect-[2/3]"}
           imgClassName={asset.kind === "logo" ? "object-contain" : "object-cover"}
         />
         {record ? null : (
-          <Checkbox
-            className="absolute left-1.5 top-1.5"
-            checked={selected}
-            disabled={!asset.allowed || busy}
-            aria-label={t("Apply {image}", { image: asset.targetLabel })}
-            onChange={onToggle}
-          />
+          <label className="absolute inset-0 cursor-inherit">
+            <Checkbox
+              className="absolute left-1.5 top-1.5"
+              checked={selected}
+              disabled={!asset.allowed || busy}
+              aria-label={t("Apply {image}", { image: asset.targetLabel })}
+              onChange={onToggle}
+            />
+          </label>
         )}
-      </label>
+      </div>
       <div className="flex min-w-0 flex-wrap items-start justify-between gap-x-2 gap-y-1">
         <p className="min-w-0 flex-1 basis-16 break-words text-[11px] text-fg-muted">
           {asset.targetLabel}
         </p>
-        {asset.current?.imageUrl ? (
+        {!applied && !(previewStale && asset.applied) && asset.current?.imageUrl ? (
           <figure
             aria-label={t("Current image")}
             className="flex max-w-full items-center gap-1 rounded border border-border px-1 py-0.5"
           >
-            <Artwork
+            <MediuxThumbnail
               src={asset.current.imageUrl}
+              compact
+              identity={`${currentRevision}:${asset.current.imageUrl}`}
               alt={t("Current image for {image}", { image: asset.targetLabel })}
               className={landscape ? "aspect-video w-9 shrink-0" : "aspect-[2/3] w-5 shrink-0"}
               imgClassName="object-cover"

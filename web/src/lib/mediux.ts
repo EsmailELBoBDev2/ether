@@ -107,7 +107,7 @@ export function mediuxErrorText(code: string): string | null {
     case "limit_exceeded":
       return t("MediUX is limiting requests right now. Try again in a minute.");
     case "upstream_unavailable":
-      return t("MediUX can't be reached right now. Try again shortly.");
+      return t("Can’t reach MediUX");
     case "edited_after":
       return t("An image changed after you previewed it. Nothing was overwritten.");
     case "forbidden":

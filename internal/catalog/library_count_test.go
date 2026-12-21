@@ -1,6 +1,7 @@
 package catalog_test
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -15,9 +16,7 @@ import (
 func TestRestrictedMovieLibraryCountUsesLiveLabelSet(t *testing.T) {
 	ctx := t.Context()
 	db := openCollectionLibraryCatalogDB(t)
-	if store.DialectOf(db) != store.SQLite {
-		t.Skip("SQLite library count")
-	}
+	dialect := store.DialectOf(db)
 	c, err := catalog.New(db, nil, config.Catalog{}, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -52,12 +51,13 @@ func TestRestrictedMovieLibraryCountUsesLiveLabelSet(t *testing.T) {
 
 	filter := core.Filter{Type: core.TypeMovie, ManualLibraryID: 17, MaxContentRating: "PG",
 		IncludeCollectionNames: []string{"  FEATURED Clips  "}}
-	check := func(want int) {
+	candidates := []core.RatingKey{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}
+	check := func(want ...core.RatingKey) {
 		t.Helper()
 		request, stats := store.WithQueryStats(ctx)
 		got, err := c.CountLibraryBrowse(request, filter)
-		if err != nil || got != want {
-			t.Fatalf("library count = %d, %v, want %d", got, err, want)
+		if err != nil || got != len(want) {
+			t.Fatalf("library count = %d, %v, want %d for movies %v", got, err, len(want), want)
 		}
 		var counts int64
 		for _, stmt := range stats.Statements() {
@@ -65,26 +65,141 @@ func TestRestrictedMovieLibraryCountUsesLiveLabelSet(t *testing.T) {
 				continue
 			}
 			counts += stmt.Count
-			if !strings.HasPrefix(stmt.SQL, "WITH library_count_label_tags AS MATERIALIZED") ||
-				strings.Contains(stmt.SQL, "catalog_owner_tags ot") {
+			if dialect == store.SQLite && (!strings.HasPrefix(stmt.SQL, "WITH library_count_label_tags AS MATERIALIZED") ||
+				strings.Contains(stmt.SQL, "catalog_owner_tags ot")) {
 				t.Fatalf("expected a statement-local tag set: %s", stmt.SQL)
 			}
 		}
 		if counts != 1 {
 			t.Fatalf("executed %d exact library counts, want 1", counts)
 		}
+		keyFilter := filter
+		keyFilter.IncludeKeys = candidates
+		matched, err := c.MatchTitleKeys(ctx, keyFilter)
+		if err != nil || len(matched) != got {
+			t.Fatalf("matched movies = %v, %v, want %v", matched, err, want)
+		}
+		for _, key := range want {
+			if !matched[key] {
+				t.Errorf("movie %d missing from matches %v", key, matched)
+			}
+		}
 	}
-	check(3)
+	check(1, 2, 3)
 	exec(`INSERT INTO catalog_owner_tags(key,tag) VALUES(?,'featured clips')`, core.PluginKeyOffset+1)
-	check(2) // A tag outside the movie library disables the unnamed fallback.
+	check(1, 3) // A tag outside the movie library disables the unnamed fallback.
 	exec(`INSERT INTO catalog_owner_tags(key,tag) VALUES (1,'featured clips'),(50,'featured clips')`)
-	check(3) // The name and tag overlap on movie 1 and count it once.
+	check(1, 3, 5) // The name and tag overlap on movie 1 and count it once.
 	exec(`UPDATE collections_members SET shared=1 WHERE spec_id=71 AND key=4`)
-	check(4)
+	check(1, 3, 4, 5)
 	exec(`UPDATE catalog_titles SET manual_library=17 WHERE key=6`)
-	check(5)
+	check(1, 3, 4, 5, 6)
 	c.SetNow(func() time.Time { return now.Add(2 * time.Minute) })
-	check(6)
+	check(1, 3, 4, 5, 6, 8)
 	exec(`DELETE FROM catalog_owner_tags WHERE tag='featured clips'`)
-	check(6) // The unnamed movie returns and the tag-only movie drops out.
+	check(1, 2, 3, 4, 6, 8) // The unnamed movie returns and the tag-only movie drops out.
+	exec(`UPDATE collections_members SET shared=0 WHERE spec_id=71 AND key=3`)
+	check(1, 2, 4, 6, 8)
+}
+
+func TestRestrictedShowLibraryCountMatchesLiveAdmission(t *testing.T) {
+	ctx := t.Context()
+	db := openCollectionLibraryCatalogDB(t)
+	c, err := catalog.New(db, nil, config.Catalog{}, nil, catalog.WithLibraryPolicies(catalog.LibraryPolicies{
+		ShowRules: []core.LibraryExclusion{{
+			Name: "Hide French series", Match: "all", Scope: core.VisibilityEverywhere,
+			Rules: []core.CollectionRule{{Field: "language", Op: "is", Value: json.RawMessage(`"fr"`)}},
+		}},
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.Close)
+	now := time.Unix(1_800_000_000, 0)
+	c.SetNow(func() time.Time { return now })
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := now.Add(-72 * time.Hour).Unix()
+	recent := now.Add(-time.Hour).Unix()
+	future := now.Add(time.Hour).Unix()
+	pg := int(contentrating.EnforceLevelOf("TV-PG"))
+	mature := int(contentrating.EnforceLevelOf("TV-MA"))
+	var candidates []core.RatingKey
+	for i, show := range []struct {
+		name, collection, language string
+		released, lastAir          int64
+		ratingRank, manualLibrary  int
+	}{
+		{"Settled", "", "en", old, old, pg, 0},
+		{"Aired season", "", "en", old, 0, pg, 0},
+		{"Awaiting first episode", "", "en", old, 0, pg, 0},
+		{"Recent premiere", "", "en", recent, 0, pg, 0},
+		{"This manual library", "", "en", old, 0, pg, 17},
+		{"Other manual library", "", "en", old, 0, pg, 18},
+		{"Hidden by owner tag", "", "en", old, old, pg, 0},
+		{"Hidden by shared owner collection", "Other", "en", old, old, pg, 0},
+		{"Hidden by inherited rules", "", "fr", old, old, pg, 0},
+		{"Over cap", "", "en", old, old, mature, 0},
+		{"Future title", "", "en", now.Add(48 * time.Hour).Unix(), old, pg, 0},
+		{"Unknown release", "", "en", 0, old, pg, 0},
+		{"Hidden by collection name", "  HIDDEN  ", "en", old, old, pg, 0},
+		{"Private collection member", "Other", "en", old, old, pg, 0},
+	} {
+		key := core.ShowKey(int64(i + 1))
+		manualType := ""
+		if show.manualLibrary != 0 {
+			manualType = "show"
+		}
+		exec(`INSERT INTO catalog_titles(key,type,title,collection_name,language,released_ts,last_air_ts,
+			content_rating_rank,manual_type,manual_library,browsable,detail)
+			VALUES (?,'show',?,?,?,?,?,?,?,?,1,1)`, key, show.name, show.collection, show.language,
+			show.released, show.lastAir, show.ratingRank, manualType, show.manualLibrary)
+		candidates = append(candidates, key)
+	}
+	exec(`INSERT INTO catalog_titles(key,type,show_key,season,released_ts) VALUES (?,'season',?,1,?)`, core.SeasonKey(2, 1), core.ShowKey(2), old)
+	exec(`INSERT INTO catalog_titles(key,type,show_key,season,episode,released_ts) VALUES
+		(?,'episode',?,1,1,?),(?,'episode',?,1,1,?)`, core.EpisodeKey(3, 1, 1), core.ShowKey(3), future, core.EpisodeKey(4, 1, 1), core.ShowKey(4), recent)
+	exec(`CREATE TABLE IF NOT EXISTS availability_releases(rating_key BIGINT NOT NULL,state TEXT NOT NULL)`)
+	exec(`INSERT INTO catalog_owner_tags(key,tag) VALUES (?,'hidden')`, core.ShowKey(7))
+	exec(`INSERT INTO collections_specs(id,spec_json,owner_user_id) VALUES (71,'{"name":" Hidden "}',0),(72,'{"name":"Hidden"}',42)`)
+	exec(`INSERT INTO collections_members(spec_id,pos,key,shared) VALUES (71,0,?,1),(72,0,?,1)`, core.ShowKey(8), core.ShowKey(14))
+
+	filter := core.Filter{Type: core.TypeShow, CatalogViewerID: 42, ManualLibraryID: 17, MaxContentRating: "TV-14",
+		ExcludeContentRatings: []string{"TV-MA", "NC-17"}, ExcludeCollectionNames: []string{"Hidden"},
+		GateShowAired: true, ShowGateCutoff: now.Add(-24 * time.Hour).Unix()}
+	check := func(want ...int64) {
+		t.Helper()
+		filter.GateNow = now.Unix()
+		total, err := c.CountLibraryBrowse(ctx, filter)
+		if err != nil || total != len(want) {
+			t.Fatalf("library count = %d, %v, want %d for shows %v", total, err, len(want), want)
+		}
+		keyFilter := filter
+		keyFilter.IncludeKeys = candidates
+		matched, err := c.MatchTitleKeys(ctx, keyFilter)
+		if err != nil || len(matched) != total {
+			t.Fatalf("matched shows = %v, %v, want %d matches", matched, err, total)
+		}
+		for _, id := range want {
+			if !matched[core.ShowKey(id)] {
+				t.Errorf("show %d missing from matches %v", id, matched)
+			}
+		}
+	}
+	check(1, 2, 5, 14)
+	exec(`INSERT INTO availability_releases(rating_key,state) VALUES (?,'verified')`, core.EpisodeKey(4, 1, 1))
+	check(1, 2, 4, 5, 14)
+	now = now.Add(2 * time.Hour)
+	check(1, 2, 3, 4, 5, 14)
+	exec(`DELETE FROM catalog_owner_tags WHERE key=? AND tag='hidden'`, core.ShowKey(7))
+	exec(`UPDATE collections_members SET shared=0 WHERE spec_id=71`)
+	check(1, 2, 3, 4, 5, 7, 8, 14)
+	exec(`INSERT INTO catalog_owner_tags(key,tag) VALUES (?,'hidden')`, core.ShowKey(1))
+	exec(`DELETE FROM availability_releases WHERE rating_key=?`, core.EpisodeKey(4, 1, 1))
+	exec(`UPDATE catalog_titles SET manual_library=18 WHERE key=?`, core.ShowKey(5))
+	check(2, 3, 7, 8, 14)
 }

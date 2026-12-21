@@ -1498,6 +1498,7 @@ func (i *instance) search(w http.ResponseWriter, r *http.Request) {
 	q := itemQuery(r)
 	parent := libraryParents(r)
 	if len(parent) == 1 && strings.EqualFold(parent[0], catchUpViewID()) {
+		perftrace.CataloguePhase(r.Context(), "search_hints_catch_up")
 		var hints []any
 		total := 0
 		if lib, ok := i.host.LiveTV.(frontend.CatchUpLibrary); ok && strings.TrimSpace(terms[0]) != "" {
@@ -1516,6 +1517,7 @@ func (i *instance) search(w http.ResponseWriter, r *http.Request) {
 		i.replyItems(w, r, map[string]any{"SearchHints": append([]any{}, hints...), "TotalRecordCount": total})
 		return
 	}
+	perftrace.CataloguePhase(r.Context(), "search_hints_filters")
 	if err := i.resolveFilters(r, v, &q); err != nil {
 		i.replyItems(w, r, map[string]any{"SearchHints": []any{}, "TotalRecordCount": 0})
 		return

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/perftrace"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -207,6 +208,7 @@ func (c *Catalog) readSearchRootPage(ctx context.Context, query string, keys []c
 		}
 		return page, nil
 	}
+	perftrace.CatalogueBranchPhase(ctx, "admission")
 	where, policyArgs, err := c.searchRootAdmission(ctx, filters, "r.key")
 	if err != nil {
 		return page, err
@@ -223,6 +225,7 @@ func (c *Catalog) readSearchRootPage(ctx context.Context, query string, keys []c
 	var creditArgs []any
 	var creditYear int
 	if len(filters) > 0 && !IsStoredTitleIDSearch(query) && !IsPersonIDSearch(query) {
+		perftrace.CatalogueBranchPhase(ctx, "credit_candidates")
 		types := make([]core.MediaType, 0, len(filters))
 		for _, filter := range filters {
 			types = append(types, filter.Type)
@@ -232,6 +235,7 @@ func (c *Catalog) readSearchRootPage(ctx context.Context, query string, keys []c
 			return page, err
 		}
 	}
+	perftrace.CatalogueBranchPhase(ctx, "rank_setup")
 	hasCredits := credits != ""
 	storedArms, _ := ctx.Value(storedLexemeSourceKey{}).([]storedPostingArm)
 	countArms := consolidateSingleTermPostings(parseSearchQuery(query), storedArms)
@@ -355,6 +359,7 @@ func (c *Catalog) readSearchRootPage(ctx context.Context, query string, keys []c
 		return page, err
 	}
 	if anchor != 0 && leading == nil {
+		perftrace.CatalogueBranchPhase(ctx, "page_rank")
 		setPageRank(false)
 		scoredSQL, bind, err := c.storedSearchScored(ctx, order, now, pivot, admitted, nativeAdmitted, hasCredits, args, policyArgs, pluginRanks)
 		if err != nil {
@@ -366,12 +371,14 @@ func (c *Catalog) readSearchRootPage(ctx context.Context, query string, keys []c
 	var matchedLive []byte
 	var frequency storedFrequencyCount
 	if credits == "" && episodeParents.sql == "" && len(keys) == 0 && anchor == 0 {
+		perftrace.CatalogueBranchPhase(ctx, "frequency_total")
 		frequency, err = c.readStoredFrequencyTotal(ctx, countArms, liveRanks, filters, &page)
 		if err != nil {
 			return page, err
 		}
 	}
 	if frequency.coverage == "" || len(frequency.extras) > 0 || len(pluginRanks) > 0 {
+		perftrace.CatalogueBranchPhase(ctx, "exact_total")
 		if frequency.coverage != "" {
 			// Keep covered keys in the extras: a franchise may supply
 			// stronger name evidence for a title already counted.
@@ -441,11 +448,13 @@ func (c *Catalog) readSearchRootPage(ctx context.Context, query string, keys []c
 		}
 	}
 	if leading != nil {
+		perftrace.CatalogueBranchPhase(ctx, "leading_results")
 		items, err := leading(ctx, page.Named, page.Total)
 		if err != nil {
 			return page, err
 		}
 		if len(items) > 0 {
+			perftrace.CatalogueBranchPhase(ctx, "page_rank")
 			liveRanks, err := c.rankLiveSearchRoots(ctx, query, append(slices.Clone(items), live...), order, now, pivot, len(items))
 			if err != nil {
 				return page, err
@@ -462,6 +471,7 @@ func (c *Catalog) readSearchRootPage(ctx context.Context, query string, keys []c
 	}
 
 	if anchor != 0 {
+		perftrace.CatalogueBranchPhase(ctx, "page_rank")
 		setPageRank(false)
 		scoredSQL, bind, err := c.storedSearchScored(ctx, order, now, pivot, admitted, nativeAdmitted, hasCredits, args, policyArgs, pluginRanks)
 		if err != nil {
@@ -472,6 +482,7 @@ func (c *Catalog) readSearchRootPage(ctx context.Context, query string, keys []c
 	if limit <= 0 || offset >= page.Total {
 		return page, nil
 	}
+	perftrace.CatalogueBranchPhase(ctx, "page_rank")
 	sqlOffset, sqlLimit := max(0, offset), limit
 	if len(liveRanks) > 0 {
 		sqlOffset, sqlLimit = 0, limit+min(max(0, offset), math.MaxInt-limit)
@@ -581,6 +592,7 @@ func (c *Catalog) storedSearchScored(ctx context.Context, order core.SearchPageO
 }
 
 func (c *Catalog) hydrateSearchRanks(ctx context.Context, query string, page core.CanonicalSearchPage, ranked []rootSearchRank) (core.CanonicalSearchPage, error) {
+	perftrace.CatalogueBranchPhase(ctx, "title_details")
 	selected := make([]core.RatingKey, 0, len(ranked))
 	for _, row := range ranked {
 		if row.live == nil && !row.key.IsPluginKey() {
@@ -719,6 +731,7 @@ func (c *Catalog) rankLiveSearchRoots(ctx context.Context, query string, live []
 // sources before reading display metadata for a single page.
 func (c *Catalog) StoredRootSearchPage(ctx context.Context, query string, types []core.MediaType, filters []core.Filter, order core.SearchPageOrder, offset, limit int,
 	pluginRanks []core.StoredPluginSearchRank, pluginLive []core.Title, leading core.SearchLeadingResults, authorizeLive func(context.Context, []core.Title) ([]core.Title, error)) (core.CanonicalSearchPage, bool, error) {
+	perftrace.CatalogueBranchPhase(ctx, "index_candidates")
 	var live []core.Title
 	if len(filters) > 0 {
 		if IsStoredTitleIDSearch(query) || IsPersonIDSearch(query) {
@@ -748,6 +761,7 @@ func (c *Catalog) StoredRootSearchPage(ctx context.Context, query string, types 
 				return core.CanonicalSearchPage{}, true, err
 			}
 			ctx = context.WithValue(ctx, storedLexemeSourceKey{}, rankSource)
+			perftrace.CatalogueBranchPhase(ctx, "discovery_candidates")
 			live, err = c.liveSearchRoots(ctx, query, types)
 			if err != nil {
 				return core.CanonicalSearchPage{}, true, err
@@ -756,6 +770,7 @@ func (c *Catalog) StoredRootSearchPage(ctx context.Context, query string, types 
 	}
 	var err error
 	if len(live) > 0 && authorizeLive != nil {
+		perftrace.CatalogueBranchPhase(ctx, "live_policy")
 		live, err = authorizeLive(ctx, live)
 		if err != nil {
 			return core.CanonicalSearchPage{}, true, err

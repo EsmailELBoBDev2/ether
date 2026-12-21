@@ -9,6 +9,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/libraryfilter"
+	"github.com/braedonsaunders/ether/internal/perftrace"
 )
 
 // All indexed clients use one page/count contract. An adapter needs to
@@ -63,6 +64,7 @@ func (s *Service) indexedResolvedTitles(ctx context.Context, v *core.User, query
 }
 
 func (s *Service) searchStoredRoots(ctx context.Context, v *core.User, query string, types []core.MediaType, scope core.Library, q frontend.ItemQuery, keywordOnly bool) (frontend.SearchPage, bool, bool, error) {
+	perftrace.CatalogueBranchPhase(ctx, "source_policy")
 	ctx, pending := core.WithSearchPending(ctx)
 	if s.d.Protocol == "silo" && !core.IsShortSearch(query) {
 		ctx = core.WithColdSearch(ctx)
@@ -311,11 +313,13 @@ func (s *Service) searchStoredRoots(ctx context.Context, v *core.User, query str
 	if !keywordOnly && s.d.Protocol != "vela" && !pluginScope && !catalog.IsStoredTitleIDSearch(query) && !catalog.IsPersonIDSearch(query) {
 		leading = s.searchLeadingResults(v, query, types, q, scope, authorizeLive)
 	}
+	perftrace.CatalogueBranchPhase(ctx, "catalogue")
 	page, ok, err := s.d.StoredRootSearchPage(ctx, query, types, filters, order, max(0, q.Offset), limit, pluginRanks, pluginLive, leading, authorizeLive)
 	if err != nil || !ok {
 		return frontend.SearchPage{}, false, false, err
 	}
 
+	perftrace.CatalogueBranchPhase(ctx, "plugin_details")
 	if err := s.hydrateStoredPluginSearchPage(ctx, &page, libs, q); err != nil {
 		return frontend.SearchPage{}, false, true, err
 	}

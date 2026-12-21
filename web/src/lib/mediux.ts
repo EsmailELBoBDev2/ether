@@ -239,9 +239,13 @@ export function isPastedSet(setId: string | number | null | undefined): boolean 
   return setId == null || String(setId) === "" || String(setId) === "0";
 }
 
-/** An application still holds images when any of them was not restored. */
+/**
+ * An application is active while at least one of its images is still in place.
+ * Images changed since (edited_after) belong to whoever changed them, so a
+ * record with only those has nothing to restore or sync.
+ */
 export function applicationActive(app: MediuxApplication): boolean {
-  return app.assets.some((a) => a.status !== "reverted");
+  return app.assets.some((a) => a.status === "applied");
 }
 
 /** List identity for an application's set: pasted YAML records stand alone. */
@@ -250,9 +254,9 @@ export function applicationSetKey(app: MediuxApplication): string {
 }
 
 /**
- * One current application per set: the newest record that still holds
- * images. Fully restored records drop out, so they never read as Applied
- * and never offer restore or sync.
+ * One current application per set: the newest active record. Records with
+ * nothing in place drop out, so they never read as Applied and never offer
+ * restore or sync.
  */
 export function currentApplications(apps: MediuxApplication[]): Map<string, MediuxApplication> {
   const out = new Map<string, MediuxApplication>();
@@ -261,8 +265,8 @@ export function currentApplications(apps: MediuxApplication[]): Map<string, Medi
     if (!applicationActive(app)) return;
     const key = applicationSetKey(app);
     const cur = out.get(key);
-    // Later records win ties: the list is in the order the server returned it.
-    if (!cur || time(app) >= time(cur)) out.set(key, app);
+    // The server lists newest first, so the earlier record wins a tie.
+    if (!cur || time(app) > time(cur)) out.set(key, app);
   });
   return out;
 }

@@ -122,6 +122,11 @@ function defaultSelection(preview: MediuxPreview, app?: MediuxApplication): Set<
   );
 }
 
+/** The owner's choices carried onto a newer preview of the same set. */
+function keepSelection(preview: MediuxPreview, selected: Set<string>): Set<string> {
+  return new Set(preview.assets.filter((a) => a.allowed && selected.has(a.id)).map((a) => a.id));
+}
+
 /** A pasted-YAML application can't be previewed again; show what it applied. */
 function assetsFromApplication(app: MediuxApplication): MediuxAsset[] {
   return app.assets.map((a) => ({
@@ -154,6 +159,11 @@ type Expanded = {
   key: string;
   card: SetCard;
   preview: MediuxPreview | null;
+  /**
+   * The preview can't be applied any more: it was used, or the artwork it was
+   * checked against has changed. It stays on screen until a fresh one loads.
+   */
+  stale?: boolean;
   error: unknown;
   loading: boolean;
   selected: Set<string>;
@@ -285,13 +295,22 @@ export function MediuxSets({
     }
     setExpanded(base);
     if (known || pasted) return;
+    loadPreview(
+      key,
+      { input: input?.input ?? card.setId, setType: input?.setType ?? card.setType },
+      (preview) => defaultSelection(preview, app),
+    );
+  };
+  const loadPreview = (
+    key: string,
+    source: { input: string; setType?: MediuxSetType },
+    select: (preview: MediuxPreview, selected: Set<string>) => Set<string>,
+  ) => {
+    previewCtl.current?.abort();
     const ctl = new AbortController();
     previewCtl.current = ctl;
     mediuxApi
-      .preview(
-        { targetKey, input: input?.input ?? card.setId, setType: input?.setType ?? card.setType },
-        ctl.signal,
-      )
+      .preview({ targetKey, ...source }, ctl.signal)
       .then((preview) => {
         if (ctl.signal.aborted) return;
         setExpanded((cur) =>
@@ -299,8 +318,9 @@ export function MediuxSets({
             ? {
                 ...cur,
                 preview,
+                stale: false,
                 loading: false,
-                selected: defaultSelection(preview, app),
+                selected: select(preview, cur.selected),
                 autoSync: preview.syncAvailable ? cur.autoSync : false,
               }
             : cur,
@@ -312,6 +332,25 @@ export function MediuxSets({
       });
   };
   useEffect(() => () => previewCtl.current?.abort(), []);
+
+  // The card open right now, for actions that finish after it changed.
+  const openKey = useRef<string | null>(null);
+  openKey.current = expanded?.key ?? null;
+
+  /**
+   * A preview ID is good for one apply, and only while the artwork it was
+   * checked against stands. After either changes, get a new one for the set
+   * and keep the owner's choices. Pasted YAML has no set to preview again, so
+   * its card becomes a record of what was applied.
+   */
+  const renewPreview = (
+    { key, card }: Expanded,
+    select: (preview: MediuxPreview, selected: Set<string>) => Set<string> = keepSelection,
+  ) => {
+    if (isPastedSet(card.setId) || openKey.current !== key) return;
+    setExpanded((cur) => (cur?.key === key ? { ...cur, stale: true } : cur));
+    loadPreview(key, { input: card.setId, setType: card.setType }, select);
+  };
 
   const loadMore = async () => {
     if (!cursor) return;
@@ -331,18 +370,27 @@ export function MediuxSets({
 
   const refreshAfter = (app: MediuxApplication) => {
     // A pasted preview becomes its application's own card once applied.
-    if (expanded && isPastedSet(expanded.card.setId) && !expanded.card.application) {
+    if (expanded?.preview && isPastedSet(expanded.card.setId)) {
       const viewKey = applicationSetKey(app);
       setImported((cur) => cur.filter((c) => cardKey(c) !== expanded.key));
-      setExpanded((cur) => (cur ? { ...cur, key: viewKey, card: { ...cur.card, viewKey } } : cur));
+      setExpanded((cur) =>
+        cur?.key === expanded.key
+          ? { ...cur, key: viewKey, card: { ...cur.card, viewKey }, preview: null, autoSync: false }
+          : cur,
+      );
     }
-    apps.setData([...(apps.data ?? []).filter((a) => a.id !== app.id), app]);
+    // Newest first, as the server lists them.
+    apps.setData((prev) =>
+      prev?.some((a) => a.id === app.id)
+        ? prev.map((a) => (a.id === app.id ? app : a))
+        : [app, ...(prev ?? [])],
+    );
     void apps.reload();
     onApplied();
   };
 
   const apply = async () => {
-    if (!expanded?.preview) return;
+    if (!expanded?.preview || expanded.stale) return;
     setBusy("apply");
     setActionError(null);
     setConflicts([]);
@@ -354,12 +402,22 @@ export function MediuxSets({
         skipTitleOverlays: expanded.skipTitleOverlays,
       });
       refreshAfter(res.application);
+      renewPreview(expanded);
       toast.success(t("MediUX set applied"), {
         description: t("by {creator}", { creator: expanded.card.creator.username }),
       });
     } catch (e) {
       const list = conflictList(e);
-      if (list.length) setConflicts(list);
+      if (list.length) {
+        setConflicts(list);
+        // Leave changed images unticked: replacing them takes a deliberate choice.
+        const changed = new Set(list.map((c) => c.assetId));
+        renewPreview(
+          expanded,
+          (preview, selected) =>
+            new Set([...keepSelection(preview, selected)].filter((id) => !changed.has(id))),
+        );
+      }
       setActionError(e);
     } finally {
       setBusy(null);
@@ -374,6 +432,7 @@ export function MediuxSets({
       const res = await mediuxApi.revert(expandedApp.id, assetIds);
       setConflicts(res.conflicts ?? []);
       refreshAfter(res.application);
+      if (expanded) renewPreview(expanded);
       toast.success(
         tn(res.restored, "Restored {count} image", "Restored {count} images"),
         res.conflicts?.length
@@ -401,6 +460,7 @@ export function MediuxSets({
       const res = await mediuxApi.sync(expandedApp.id);
       setConflicts(res.conflicts ?? []);
       refreshAfter(res.application);
+      if (expanded) renewPreview(expanded, (preview) => defaultSelection(preview, res.application));
       toast.success(
         res.changed
           ? tn(res.changed, "{count} new image from MediUX", "{count} new images from MediUX")
@@ -454,7 +514,13 @@ export function MediuxSets({
           </Button>
         ) : null}
         <Button
-          disabled={!expanded?.preview || expanded.selected.size === 0 || busy != null}
+          disabled={
+            !expanded?.preview ||
+            expanded.stale ||
+            expanded.error != null ||
+            expanded.selected.size === 0 ||
+            busy != null
+          }
           onClick={() => void apply()}
         >
           {busy === "apply" ? t("Applying…") : t("Apply set")}
@@ -544,8 +610,14 @@ export function MediuxSets({
                     busy={busy != null}
                     onCollapse={() => setExpanded(null)}
                     onRetry={() => {
-                      setExpanded(null);
-                      openCard(card);
+                      setExpanded({ ...expanded, error: null, loading: true });
+                      loadPreview(
+                        key,
+                        { input: card.setId, setType: card.setType },
+                        expanded.preview
+                          ? keepSelection
+                          : (preview) => defaultSelection(preview, expandedApp),
+                      );
                     }}
                     onSelect={(selected) =>
                       setExpanded((cur) => (cur ? { ...cur, selected } : cur))
@@ -744,29 +816,29 @@ function ExpandedSet({
         <ErrorPanel error={state.error} onRetry={onRetry} />
       ) : (
         <>
-{pasted && !preview ? null : (
-          <fieldset className="grid grid-cols-1 gap-x-4 gap-y-2.5 sm:grid-cols-2">
-            <legend className="sr-only">{t("Images to apply")}</legend>
-            {groups.map((g) => {
-              const ids = g.allowed.map((a) => a.id);
-              const picked = ids.filter((id) => state.selected.has(id)).length;
-              const slots = new Set(g.allowed.map(assetSlot)).size;
-              const plural =
-                g.kind === "season_poster" ||
-                g.kind === "title_card" ||
-                g.kind === "collection_poster";
-              return (
-                <GroupCheckbox
-                  key={g.kind}
-                  label={groupLabel(g.kind, plural ? g.allowed.length : undefined)}
-                  checked={picked > 0 && picked === slots}
-                  indeterminate={picked > 0 && picked < slots}
-                  disabled={ids.length === 0 || busy}
-                  onChange={(on) => toggleGroup(ids, on)}
-                />
-              );
-            })}
-          </fieldset>
+          {pasted && !preview ? null : (
+            <fieldset className="grid grid-cols-1 gap-x-4 gap-y-2.5 sm:grid-cols-2">
+              <legend className="sr-only">{t("Images to apply")}</legend>
+              {groups.map((g) => {
+                const ids = g.allowed.map((a) => a.id);
+                const picked = ids.filter((id) => state.selected.has(id)).length;
+                const slots = new Set(g.allowed.map(assetSlot)).size;
+                const plural =
+                  g.kind === "season_poster" ||
+                  g.kind === "title_card" ||
+                  g.kind === "collection_poster";
+                return (
+                  <GroupCheckbox
+                    key={g.kind}
+                    label={groupLabel(g.kind, plural ? g.allowed.length : undefined)}
+                    checked={picked > 0 && picked === slots}
+                    indeterminate={picked > 0 && picked < slots}
+                    disabled={ids.length === 0 || busy}
+                    onChange={(on) => toggleGroup(ids, on)}
+                  />
+                );
+              })}
+            </fieldset>
           )}
 
           {pasted && !preview ? (
@@ -999,9 +1071,9 @@ function AssetTile({
             ? "border-transparent"
             : !asset.allowed
               ? "cursor-not-allowed border-transparent opacity-50"
-            : selected
-              ? "cursor-pointer border-primary"
-              : "cursor-pointer border-transparent",
+              : selected
+                ? "cursor-pointer border-primary"
+                : "cursor-pointer border-transparent",
           edited && "border-amber-500",
         )}
         title={
@@ -1009,9 +1081,9 @@ function AssetTile({
             ? undefined
             : !asset.allowed
               ? reasonLabel(asset.reason)
-            : edited
-              ? reasonLabel("edited_after")
-              : undefined
+              : edited
+                ? reasonLabel("edited_after")
+                : undefined
         }
       >
         <Artwork

@@ -53,7 +53,7 @@ describe("MediUX sets in the Title artwork drawer", () => {
     await within(drawer).findByText("Applied · Auto-sync", {}, WAIT);
     fireEvent.click(within(drawer).getByRole("button", { name: "Revert set" }));
     await waitFor(() =>
-      expect(calls(fake, "POST", "/artwork/mediux/applications/app1/revert").at(-1)?.body).toEqual({
+      expect(calls(fake, "POST", "/artwork/mediux/applications/pv1/revert").at(-1)?.body).toEqual({
         assetIds: [],
       }),
     );
@@ -116,7 +116,13 @@ describe("MediUX sets in the Title artwork drawer", () => {
       "fetch",
       vi.fn(async () =>
         Response.json(
-          { error: { code: "preview_expired", message: "preview 42 expired", details: { id: "42" } } },
+          {
+            error: {
+              code: "preview_expired",
+              message: "preview 42 expired",
+              details: { id: "42" },
+            },
+          },
           { status: 410 },
         ),
       ),
@@ -132,12 +138,12 @@ describe("MediUX sets in the Title artwork drawer", () => {
     );
   });
 
-  it("keeps the newest record that still holds images, per set and per pasted YAML", () => {
+  it("keeps the newest record with an image in place, per set and per pasted YAML", () => {
     const app = (
       id: string,
       setId: string,
       appliedAt: string,
-      status: "applied" | "reverted" = "applied",
+      status: "applied" | "reverted" | "edited_after" = "applied",
     ): MediuxApplication => ({
       id,
       setId,
@@ -149,7 +155,14 @@ describe("MediUX sets in the Title artwork drawer", () => {
       skipTitleOverlays: true,
       syncAvailable: setId !== "0",
       assets: [
-        { assetId: `${id}:p`, kind: "poster", targetKey: "k", targetLabel: "P", imageUrl: "", status },
+        {
+          assetId: `${id}:p`,
+          kind: "poster",
+          targetKey: "k",
+          targetLabel: "P",
+          imageUrl: "",
+          status,
+        },
       ],
     });
     const current = currentApplications([
@@ -170,6 +183,15 @@ describe("MediUX sets in the Title artwork drawer", () => {
       app("new", "7", "2026-12-21T12:05:00Z", "reverted"),
     ]);
     expect(fallback.get("show:7")?.id).toBe("old");
+    // Newest first from the server, so the first of two equal times is current.
+    const tie = currentApplications([
+      app("second", "7", "2026-12-21T12:00:00Z"),
+      app("first", "7", "2026-12-21T12:00:00Z"),
+    ]);
+    expect(tie.get("show:7")?.id).toBe("second");
+    expect(currentApplications([app("x", "7", "2026-12-21T12:00:00Z", "edited_after")]).size).toBe(
+      0,
+    );
   });
 
   it("chooses one image per slot when a set offers duplicates", () => {
@@ -190,7 +212,12 @@ describe("MediUX sets in the Title artwork drawer", () => {
       asset("s1b", "season_poster", 1),
       asset("s2", "season_poster", 2),
     ];
-    expect([...onePerSlot(assets, assets.map((a) => a.id))]).toEqual(["p1", "s1a", "s2"]);
+    expect([
+      ...onePerSlot(
+        assets,
+        assets.map((a) => a.id),
+      ),
+    ]).toEqual(["p1", "s1a", "s2"]);
     expect([...onePerSlot(assets, ["p1", "p2"], new Set(["p2"]))]).toEqual(["p2"]);
   });
 
@@ -204,7 +231,7 @@ describe("MediUX sets in the Title artwork drawer", () => {
 
     fireEvent.click(within(drawer).getByRole("button", { name: "Revert set" }));
     await waitFor(() =>
-      expect(calls(fake, "POST", "/artwork/mediux/applications/app1/revert")).toHaveLength(1),
+      expect(calls(fake, "POST", "/artwork/mediux/applications/pv1/revert")).toHaveLength(1),
     );
     await waitFor(() => expect(within(drawer).queryByText(/^Applied/)).toBeNull(), WAIT);
     expect(within(drawer).queryByRole("button", { name: "Sync now" })).toBeNull();
@@ -213,7 +240,11 @@ describe("MediUX sets in the Title artwork drawer", () => {
 
   it("keeps each pasted YAML application as its own card and never previews set 0", async () => {
     const { fake, drawer } = await openTitleArtwork();
-    for (const id of ["31415", "27182"]) {
+    // Different images, so both records stay in place.
+    for (const [id, skip] of [
+      ["31415", "Backdrop"],
+      ["27182", "Poster"],
+    ] as const) {
       fireEvent.click(within(drawer).getByRole("button", { name: "Import URL / YAML" }));
       fireEvent.change(
         await within(drawer).findByLabelText("MediUX link, set ID, boxset ID or YAML"),
@@ -223,6 +254,7 @@ describe("MediUX sets in the Title artwork drawer", () => {
       const apply = await within(drawer).findByRole("button", { name: "Apply set" }, WAIT);
       await waitFor(() => expect(apply).toBeEnabled(), WAIT);
       expect(within(drawer).getByRole("switch", { name: /Auto-sync/ })).toBeDisabled();
+      fireEvent.click(within(drawer).getByRole("checkbox", { name: skip }));
       fireEvent.click(apply);
       await waitFor(
         () => expect(within(drawer).getByRole("button", { name: "Sync now" })).toBeDisabled(),
@@ -230,13 +262,82 @@ describe("MediUX sets in the Title artwork drawer", () => {
       );
     }
     expect(within(drawer).getAllByText("Pasted YAML")).toHaveLength(1);
+    expect(within(drawer).getByRole("button", { name: "Apply set" })).toBeDisabled();
     const cards = within(drawer).getAllByText("Applied");
     expect(cards).toHaveLength(2);
 
     const previews = calls(fake, "POST", "/artwork/mediux/preview").length;
-    fireEvent.click(within(drawer).getAllByRole("button", { name: /by MediUX creator/ })[0]!);
+    fireEvent.click(
+      within(drawer).getByRole("button", { name: /by MediUX creator/, expanded: false }),
+    );
     expect(await within(drawer).findByText(/Pasted YAML isn't kept/, {}, WAIT)).toBeInTheDocument();
     expect(calls(fake, "POST", "/artwork/mediux/preview")).toHaveLength(previews);
     expect(within(drawer).getByRole("button", { name: "Revert set" })).toBeEnabled();
+  });
+
+  it("applies, restores, applies again and changes the selection without closing the card", async () => {
+    const { fake, drawer } = await openTitleArtwork();
+    const applies = () => calls(fake, "POST", "/artwork/mediux/apply");
+    const button = (name: string) => within(drawer).getByRole("button", { name });
+    const ready = (name: string) => waitFor(() => expect(button(name)).toBeEnabled(), WAIT);
+    const applied = () => within(drawer).queryByText(/^Applied/);
+
+    fireEvent.click(await within(drawer).findByRole("button", { name: /by RedHeadJedi/ }, WAIT));
+    await ready("Apply set");
+    fireEvent.click(button("Apply set"));
+    await waitFor(() => expect(applied()).toBeInTheDocument(), WAIT);
+    await ready("Revert set");
+    fireEvent.click(button("Revert set"));
+    await waitFor(() => expect(applied()).toBeNull(), WAIT);
+
+    // Same choice again: a reused preview would return the restored record.
+    await ready("Apply set");
+    fireEvent.click(button("Apply set"));
+    await waitFor(() => expect(applied()).toBeInTheDocument(), WAIT);
+
+    // A different choice: a reused preview would be refused with 409.
+    await ready("Apply set");
+    fireEvent.click(within(drawer).getByRole("checkbox", { name: "Backdrop" }));
+    fireEvent.click(button("Apply set"));
+    await waitFor(() => expect(applies()).toHaveLength(3), WAIT);
+    await ready("Apply set");
+    expect(within(drawer).queryByRole("alert")).toBeNull();
+    expect(within(drawer).getByRole("checkbox", { name: "Backdrop" })).not.toBeChecked();
+    expect(applied()).toBeInTheDocument();
+
+    const bodies = applies().map((c) => c.body as { previewId: string; assetIds: string[] });
+    expect(new Set(bodies.map((b) => b.previewId)).size).toBe(3);
+    expect(bodies[1]!.assetIds).toEqual(bodies[0]!.assetIds);
+    expect(bodies[2]!.assetIds).not.toContain("18492:backdrop");
+  });
+
+  it("gets a fresh preview after a conflict and leaves the changed image unticked", async () => {
+    const { fake, drawer } = await openTitleArtwork();
+    fireEvent.click(await within(drawer).findByRole("button", { name: /by RedHeadJedi/ }, WAIT));
+    const apply = () => within(drawer).getByRole("button", { name: "Apply set" });
+    await waitFor(() => expect(apply()).toBeEnabled(), WAIT);
+    // Someone else changes the poster after this preview.
+    const targetKey = (
+      calls(fake, "POST", "/artwork/mediux/preview")[0]!.body as {
+        targetKey: string;
+      }
+    ).targetKey;
+    const other = await mediuxApi.preview({ targetKey, input: "20311", setType: "movie" });
+    await mediuxApi.apply({
+      previewId: other.previewId,
+      assetIds: ["20311:poster"],
+      autoSync: false,
+      skipTitleOverlays: true,
+    });
+    fireEvent.click(apply());
+    expect(await within(drawer).findByRole("alert", {}, WAIT)).toHaveTextContent(
+      /1 image changed after you previewed it/,
+    );
+    await waitFor(() => expect(apply()).toBeEnabled(), WAIT);
+    expect(within(drawer).getByRole("checkbox", { name: "Poster" })).not.toBeChecked();
+    expect(within(drawer).getByRole("checkbox", { name: "Backdrop" })).toBeChecked();
+    fireEvent.click(apply());
+    // Both sets are in place now: the other poster and this backdrop.
+    await waitFor(() => expect(within(drawer).getAllByText(/^Applied/)).toHaveLength(2), WAIT);
   });
 });

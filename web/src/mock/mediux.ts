@@ -45,9 +45,18 @@ const EPISODES_PER_SEASON: Record<number, number> = { 0: 2, 1: 9, 2: 7 };
 
 export function createMediuxMock(resolve: (key: string) => Target | null) {
   const applications = new Map<string, MediuxApplication>();
-  const previews = new Map<string, MediuxPreview & { targetKey: string }>();
+  const previews = new Map<
+    string,
+    MediuxPreview & { targetKey: string; versions: Map<string, number> }
+  >();
   let nextPreview = 1;
-  let nextApp = 1;
+  let clock = 0;
+  // Each image slot's version; previews remember the versions they saw.
+  const versions = new Map<string, number>();
+  const slotOf = (kind: string, targetKey: string) => `${targetKey}/${kind}`;
+  const bump = (slot: string) => versions.set(slot, (versions.get(slot) ?? 0) + 1);
+  const choices = new Map<string, string>();
+  const newestFirst = () => [...applications.values()].reverse();
 
   const seasonsOf = (target: Target) =>
     target.type === "show" ? (target.seasons?.length ? target.seasons : [0, 1, 2]) : [];
@@ -120,7 +129,7 @@ export function createMediuxMock(resolve: (key: string) => Target | null) {
     ]
       .filter((a): a is MediuxAsset => Boolean(a))
       .map((a) => ({ kind: a.kind, label: a.targetLabel, imageUrl: a.imageUrl }));
-    const app = [...applications.values()].find(
+    const app = newestFirst().find(
       (x) => x.setId === c.setId && x.assets.some((a) => a.targetKey.startsWith(target.key)),
     );
     return {
@@ -146,7 +155,7 @@ export function createMediuxMock(resolve: (key: string) => Target | null) {
     };
   }
 
-  function preview(target: Target, setId: string, setType?: MediuxSetType): MediuxPreview {
+  function preview(target: Target, setId: string, setType?: MediuxSetType) {
     const creator = CREATORS.find((c) => c.setId === setId) ?? {
       setId,
       username: "MediUX creator",
@@ -154,14 +163,15 @@ export function createMediuxMock(resolve: (key: string) => Target | null) {
     };
     const card = cardFor(target, creator);
     if (setType === "collection") card.setType = "collection";
-    const p = {
+    const p: MediuxPreview & { targetKey: string; versions: Map<string, number> } = {
       previewId: `pv${nextPreview++}`,
       set: card,
       assets: assetsFor(target, creator.setId, creator.palette, creator.textless),
       syncAvailable: true,
       targetKey: target.key,
+      versions: new Map(versions),
     };
-    const app = [...applications.values()].find((a) => a.setId === setId);
+    const app = newestFirst().find((a) => a.setId === setId);
     for (const asset of p.assets)
       asset.applied = app?.assets.some((x) => x.assetId === asset.id && x.status === "applied");
     previews.set(p.previewId, p);
@@ -208,7 +218,7 @@ export function createMediuxMock(resolve: (key: string) => Target | null) {
         p.set = { ...p.set, setId: "0", application: undefined };
         p.assets = p.assets.map((a) => ({ ...a, id: `${p.previewId}:${a.id}`, setId: "0" }));
       }
-      const { targetKey: _targetKey, ...out } = p as MediuxPreview & { targetKey: string };
+      const { targetKey: _targetKey, versions: _versions, ...out } = p;
       return { status: 200, body: out };
     }
     if (method === "POST" && rest === "apply") {
@@ -218,42 +228,60 @@ export function createMediuxMock(resolve: (key: string) => Target | null) {
         autoSync: boolean;
         skipTitleOverlays: boolean;
       };
+      // As on the server, the preview ID becomes the application's ID: the same
+      // choice again returns that record untouched, another choice is refused.
+      const choice = JSON.stringify([[...b.assetIds].sort(), b.autoSync, b.skipTitleOverlays]);
+      const used = applications.get(b.previewId);
+      if (used)
+        return choices.get(b.previewId) === choice
+          ? { status: 200, body: { application: structuredClone(used), conflicts: [] } }
+          : err(409, "edited_after", "Open a new preview before applying the set.", {
+              conflicts: null,
+            });
       const p = previews.get(b.previewId);
       if (!p) return err(410, "preview_expired", "This preview expired. Open the set again.");
-      // Every apply is a new record, as on the server; the newest one is current.
-      const id = `app${nextApp++}`;
+      const chosen = p.assets.filter((a) => b.assetIds.includes(a.id));
+      const slot = (a: MediuxAsset) => slotOf(a.kind, a.targetKey ?? p.targetKey);
+      const conflicts = chosen
+        .filter((a) => (versions.get(slot(a)) ?? 0) !== (p.versions.get(slot(a)) ?? 0))
+        .map((a) => ({ assetId: a.id, reason: "edited_after" }));
+      if (conflicts.length) return err(409, "edited_after", "Some artwork changed.", { conflicts });
+      const id = p.previewId;
+      const taken = new Set(chosen.map(slot));
+      for (const slotKey of taken) bump(slotKey);
+      for (const old of applications.values())
+        for (const a of old.assets)
+          if (a.status === "applied" && taken.has(slotOf(a.kind, a.targetKey)))
+            a.status = "edited_after";
       const app: MediuxApplication = {
         id,
         setId: p.set.setId,
         setType: p.set.setType,
         creator: p.set.creator,
         title: p.set.title,
-        appliedAt: new Date(Date.UTC(2026, 11, 21, 12, nextApp)).toISOString(),
+        appliedAt: new Date(Date.UTC(2026, 11, 21, 12, clock++)).toISOString(),
         dateUpdated: p.set.dateUpdated,
         autoSync: p.syncAvailable && b.autoSync,
         skipTitleOverlays: b.skipTitleOverlays,
         syncAvailable: p.syncAvailable,
-        assets: p.assets
-          .filter((a) => b.assetIds.includes(a.id))
-          .map((a) => ({
-            assetId: a.id,
-            kind: a.kind,
-            targetKey: a.targetKey ?? p.targetKey,
-            targetLabel: a.targetLabel,
-            imageUrl: a.imageUrl,
-            status: "applied" as const,
-          })),
+        assets: chosen.map((a) => ({
+          assetId: a.id,
+          kind: a.kind,
+          targetKey: a.targetKey ?? p.targetKey,
+          targetLabel: a.targetLabel,
+          imageUrl: a.imageUrl,
+          status: "applied" as const,
+        })),
       };
       applications.set(id, app);
-      return { status: 200, body: { application: app, conflicts: [] } };
+      choices.set(id, choice);
+      return { status: 200, body: { application: structuredClone(app), conflicts: [] } };
     }
     if (method === "GET" && rest === "applications") {
       const key = query.get("targetKey") ?? "";
       return {
         status: 200,
-        body: [...applications.values()].filter((a) =>
-          a.assets.some((x) => x.targetKey.startsWith(key)),
-        ),
+        body: newestFirst().filter((a) => a.assets.some((x) => x.targetKey.startsWith(key))),
       };
     }
     const m = /^applications\/([^/]+)(?:\/(sync|revert))?$/.exec(rest);
@@ -274,6 +302,7 @@ export function createMediuxMock(resolve: (key: string) => Target | null) {
         for (const a of app.assets) {
           if (a.status === "applied" && (!ids.length || ids.includes(a.assetId))) {
             a.status = "reverted";
+            bump(slotOf(a.kind, a.targetKey));
             restored++;
           }
         }

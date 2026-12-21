@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/textclip"
 )
@@ -31,16 +32,75 @@ func RedactSweepReportText(s string) string {
 
 // SweepFailure is the JSON record for one failing request and cache state.
 type SweepFailure struct {
-	Surface           string                 `json:"surface"`
-	Client            string                 `json:"client"`
-	Request           string                 `json:"request"`
-	Scenario          string                 `json:"scenario"`
-	Cache             string                 `json:"cache"`
-	Variant           string                 `json:"variant,omitempty"`
-	Verdicts          []string               `json:"verdicts"`
-	FingerprintDiffs  []sweepFingerprintDiff `json:"fingerprint_diffs"`
-	WriteTransactions *sweepScalePair        `json:"write_transactions,omitempty"`
-	Omitted           int                    `json:"omitted_fingerprints,omitempty"`
+	Surface            string                 `json:"surface"`
+	Client             string                 `json:"client"`
+	Request            string                 `json:"request"`
+	Scenario           string                 `json:"scenario"`
+	Cache              string                 `json:"cache"`
+	Variant            string                 `json:"variant,omitempty"`
+	Verdicts           []string               `json:"verdicts"`
+	FingerprintDiffs   []sweepFingerprintDiff `json:"fingerprint_diffs"`
+	WriteTransactions  *sweepScalePair        `json:"write_transactions,omitempty"`
+	SmallFailureTiming *sweepFailureTiming    `json:"small_failure,omitempty"`
+	LargeFailureTiming *sweepFailureTiming    `json:"large_failure,omitempty"`
+	Omitted            int                    `json:"omitted_fingerprints,omitempty"`
+}
+
+type sweepFailureTiming struct {
+	Status int                      `json:"status"`
+	Reason string                   `json:"reason,omitempty"`
+	Phase  string                   `json:"cataloguePhase,omitempty"`
+	Phases map[string]time.Duration `json:"cataloguePhases,omitempty"`
+}
+
+// SetSweepFailureTiming copies only known diagnostic codes into shard artifacts.
+// In particular, a media-error response header can contain an unknown value.
+func (trace *TraceRecord) SetSweepFailureTiming(reason, phase string, phases map[string]time.Duration) {
+	if trace.Status < 500 {
+		return
+	}
+	timing := &sweepFailureTiming{Status: trace.Status}
+	switch reason {
+	case "catalogue_busy", "catalogue_deadline", "request_canceled", "request_deadline", "handler_unavailable":
+		timing.Reason = reason
+	}
+	if isSweepTimingPhase(phase) {
+		timing.Phase = phase
+	}
+	for name, duration := range phases {
+		if isSweepTimingPhase(name) {
+			if timing.Phases == nil {
+				timing.Phases = make(map[string]time.Duration)
+			}
+			timing.Phases[name] = duration
+		}
+	}
+	trace.FailureTiming = timing
+}
+
+func isSweepTimingPhase(phase string) bool {
+	stage, suffix, failed := strings.Cut(phase, "_failed_")
+	if failed {
+		switch suffix {
+		case "error", "deadline", "canceled", "incomplete", "unavailable", "postgres_query_canceled":
+		default:
+			return false
+		}
+	}
+	switch stage {
+	case "authentication", "admission", "admission_timeout", "handler", "publication_wait", "page_assembly_wait", "page_assembly",
+		"section_hubs_cache_lookup", "section_hubs_cache_validation", "section_hubs_candidate_facts", "section_hubs_continue_watching",
+		"section_hubs_discovery", "section_hubs_finalize", "section_hubs_layout", "section_hubs_playlists",
+		"section_hubs_recently_added", "section_hubs_response", "section_hubs_revision", "section_hubs_revision_failed",
+		"section_hubs_scope", "section_hubs_shelf_preparation", "section_hubs_shelf_render", "section_recommendations",
+		"hub_search_candidates", "hub_search_list_details", "hub_search_live_tv", "hub_search_local_join", "hub_search_page_preparation",
+		"hub_search_people_join", "hub_search_render", "hub_search_response", "hub_search_scope", "hub_search_selection",
+		"hub_search_show_counts", "hub_search_supplements", "hub_search_versions",
+		"search_hints_artwork", "search_hints_assembly", "search_hints_catch_up", "search_hints_filters", "search_hints_live",
+		"search_hints_people", "search_hints_response", "search_hints_titles", "search_hints_wait_live", "search_hints_wait_people", "search_hints_wait_titles":
+		return true
+	}
+	return false
 }
 
 type sweepFingerprintDiff struct {
@@ -66,6 +126,7 @@ func newSweepFailure(key SweepKey, shape string, issues []string, small, large S
 		Request: key.Method + " " + RedactSweepReportText(key.Pattern), Scenario: RedactSweepReportText(shape),
 		Cache: key.Phase, Variant: RedactSweepReportText(key.Variant),
 		Verdicts: make([]string, 0, len(issues)), FingerprintDiffs: make([]sweepFingerprintDiff, 0),
+		SmallFailureTiming: small.Trace.FailureTiming, LargeFailureTiming: large.Trace.FailureTiming,
 	}
 	for _, issue := range issues {
 		failure.Verdicts = append(failure.Verdicts, RedactSweepReportText(issue))
@@ -74,7 +135,8 @@ func newSweepFailure(key SweepKey, shape string, issues []string, small, large S
 	scan := slices.Contains(issues, sweepScanVerdict)
 	sort := slices.Contains(issues, sweepSortVerdict)
 	steps := slices.Contains(issues, sweepStepsVerdict)
-	if !write && !scan && !sort && !steps && !slices.Contains(issues, sweepCountVerdict) {
+	failedHTTP := small.Status >= 500 || large.Status >= 500
+	if !failedHTTP && !write && !scan && !sort && !steps && !slices.Contains(issues, sweepCountVerdict) {
 		return failure
 	}
 	if write && max(small.Trace.WriteTransactions, large.Trace.WriteTransactions) > 0 {
@@ -92,16 +154,16 @@ func newSweepFailure(key SweepKey, shape string, issues []string, small, large S
 	for sql := range fingerprints {
 		s, l := small.Work.Statements[sql], large.Work.Statements[sql]
 		var diff sweepFingerprintDiff
-		if s.Count != l.Count {
+		if s.Count != l.Count || (small.Status >= 500 && s.Count > 0) || (large.Status >= 500 && l.Count > 0) {
 			diff.Count = &sweepScalePair{s.Count, l.Count}
 		}
-		if scan && l.ScanRows > s.ScanRows {
+		if scan && l.ScanRows > s.ScanRows || failedHTTP && s.ScanRows != l.ScanRows {
 			diff.ScanRows = &sweepScalePair{s.ScanRows, l.ScanRows}
 		}
-		if sort && l.SortRows > s.SortRows {
+		if sort && l.SortRows > s.SortRows || failedHTTP && s.SortRows != l.SortRows {
 			diff.SortRows = &sweepScalePair{s.SortRows, l.SortRows}
 		}
-		if steps && l.ReadSteps > s.ReadSteps {
+		if steps && l.ReadSteps > s.ReadSteps || failedHTTP && s.ReadSteps != l.ReadSteps {
 			diff.ReadSteps = &sweepScalePair{s.ReadSteps, l.ReadSteps}
 		}
 		if write && (s.Write || l.Write) {
@@ -140,6 +202,15 @@ func newSweepFailure(key SweepKey, shape string, issues []string, small, large S
 }
 
 func (failure SweepFailure) writeStatements(w io.Writer) {
+	for _, side := range []struct {
+		label  string
+		timing *sweepFailureTiming
+	}{{"small", failure.SmallFailureTiming}, {"large", failure.LargeFailureTiming}} {
+		if side.timing != nil {
+			fmt.Fprintf(w, "  %s HTTP %d | reason %q | catalogue phase %q | catalogue phases %v\n",
+				side.label, side.timing.Status, side.timing.Reason, side.timing.Phase, side.timing.Phases)
+		}
+	}
 	for _, diff := range failure.FingerprintDiffs {
 		fmt.Fprintf(w, "  SQL %s", diff.Fingerprint)
 		for _, metric := range []struct {

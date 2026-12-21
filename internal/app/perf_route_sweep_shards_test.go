@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"hash/fnv"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -13,8 +14,10 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/perfharness"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 type routeSweepShard struct {
@@ -196,4 +199,74 @@ func mergeRouteSweepShards(t *testing.T, dir string, total int) (perfharness.Swe
 		}
 	}
 	return small, large
+}
+
+func TestRouteSweepHTTPFailureEvidenceSurvivesShardMerge(t *testing.T) {
+	dir := t.TempDir()
+	report := filepath.Join(dir, "routes.md")
+	t.Setenv("ETHER_ROUTE_SWEEP_REPORT", report)
+	shardPath := filepath.Join(dir, "shard-0", filepath.Base(report))
+	if err := os.Mkdir(filepath.Dir(shardPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const private = "private_response_value"
+	key := perfharness.SweepKey{MatrixRouteKey: perfharness.MatrixRouteKey{
+		Surface: "plex", Method: "GET", Pattern: "/hubs/sections/{movieSection}",
+	}, Phase: "cold", Client: "plex-web restricted"}
+	statement, _ := store.FingerprintStatement("SELECT id FROM catalog_titles WHERE title='"+private+"'", store.Postgres)
+	small := perfharness.SweepSample{Shape: "/hubs/sections/movies", Status: http.StatusOK, OutputRows: 1,
+		Trace: perfharness.TraceRecord{Tag: "request", Status: http.StatusOK, Queries: 1, DBTime: time.Second},
+		Work: perfharness.SweepWork{ReadSteps: 1, Statements: map[string]perfharness.SweepStatementWork{
+			statement: {Count: 1, ReadSteps: 1},
+		}},
+	}
+	small.Trace.SetSweepFailureTiming(private, "section_hubs_response", nil)
+	large := small
+	large.Status = http.StatusServiceUnavailable
+	large.Trace.Status = http.StatusServiceUnavailable
+	large.Issue = "request failed (HTTP 503)"
+	large.Trace.SetSweepFailureTiming(private, private, map[string]time.Duration{private: time.Second})
+	masked, err := json.Marshal(large.Trace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(masked), private) {
+		t.Fatal("trace exported an unrecognized reason or phase")
+	}
+	large.Trace.SetSweepFailureTiming("handler_unavailable", "section_hubs_recently_added", map[string]time.Duration{
+		"section_hubs_scope": time.Millisecond, "section_hubs_recently_added": 2 * time.Second, private: time.Second,
+	})
+	writeRouteSweepShard(t, shardPath, routeSweepShard{total: 1}, perfharness.SweepResults{key: small}, perfharness.SweepResults{key: large})
+	shard, err := os.ReadFile(shardPath + ".json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mergedSmall, mergedLarge := mergeRouteSweepShards(t, dir, 1)
+	var markdown strings.Builder
+	failures := perfharness.CompareRouteSweep(&markdown, mergedSmall, mergedLarge)
+	if len(failures) != 1 || !slices.Equal(failures[0].Verdicts, []string{"large: request failed (HTTP 503)"}) {
+		t.Fatalf("want only the large HTTP failure, got %+v", failures)
+	}
+	data, err := json.Marshal(failures[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, artifact := range []string{string(shard), string(data), markdown.String()} {
+		for _, value := range []string{"handler_unavailable", "section_hubs_recently_added", "section_hubs_scope", statement} {
+			if !strings.Contains(artifact, value) {
+				t.Errorf("artifact lost %q", value)
+			}
+		}
+		if strings.Contains(artifact, private) || strings.Contains(artifact, "section_hubs_response") {
+			t.Error("artifact published private input or timing from the successful side")
+		}
+	}
+	for _, evidence := range []string{`"large_failure":{"status":503`, `"cataloguePhases"`, `"count":{"small":1,"large":1}`} {
+		if !strings.Contains(string(data), evidence) {
+			t.Errorf("failure JSON lost %s", evidence)
+		}
+	}
+	if !strings.Contains(markdown.String(), "large HTTP 503") {
+		t.Error("merged report omitted the failing side")
+	}
 }

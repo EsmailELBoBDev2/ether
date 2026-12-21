@@ -959,6 +959,7 @@ func newRouteSweepWorker(ctx context.Context, opts Options, replica routeSweepRe
 				Status: rec.Status, Queries: rec.Queries, Reads: rec.Reads, Writes: rec.Writes,
 				WriteTransactions: rec.WriteTransactions, Rows: rec.Rows, DBTime: rec.DBTime,
 			}
+			trace.SetSweepFailureTiming(rec.Reason, rec.Phase, rec.Phases)
 			if rec.Unsettled || !isMeasuredSweepTag(rec.Tag) {
 				return trace, perfharness.SweepWork{}, nil
 			}

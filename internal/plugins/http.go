@@ -882,9 +882,13 @@ func (m *Manager) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 		m.fail(w, err)
 		return
 	}
-	if rec, e := m.store.cachedRecord(r.Context(), r.PathValue("id")); e == nil {
-		settings, schema = publicPluginSettings(rec.Manifest, settings, schema)
+	rec, err := m.store.cachedRecord(r.Context(), r.PathValue("id"))
+	if err != nil {
+		m.fail(w, err)
+		return
 	}
+	presence := rec.Manifest.IntegrationSettingPresence(settings)
+	settings, schema = publicPluginSettings(rec.Manifest, settings, schema)
 	if len(schema) == 0 {
 		schema = json.RawMessage("{}")
 	}
@@ -897,7 +901,7 @@ func (m *Manager) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"settings": settings, "schema": schema})
+	writeJSON(w, http.StatusOK, map[string]any{"settings": settings, "schema": schema, "integrationSettingPresence": presence})
 }
 
 func (m *Manager) handlePutSettings(w http.ResponseWriter, r *http.Request) {

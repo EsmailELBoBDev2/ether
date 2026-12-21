@@ -2479,6 +2479,7 @@ func (c *librariesConsole) setupFor(ctx context.Context, pluginID, locale string
 	if err != nil {
 		return nil, err
 	}
+	presence := rec.Manifest.IntegrationSettingPresence(settings)
 	locks := rec.Manifest.SetupSettingLocks()
 	for key := range locks {
 		delete(settings, key)
@@ -2507,7 +2508,7 @@ func (c *librariesConsole) setupFor(ctx context.Context, pluginID, locale string
 	out := map[string]any{
 		"pluginId": pluginID, "pluginName": rec.Name, "steps": steps,
 		"blockers": blockers, "settings": settings, "schema": json.RawMessage(schema), "settingLocks": locks,
-		"kinds": kinds, "libraries": libraries,
+		"kinds": kinds, "libraries": libraries, "integrationSettingPresence": presence,
 	}
 	if intro != "" {
 		out["intro"] = intro

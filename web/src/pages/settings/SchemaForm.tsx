@@ -1607,6 +1607,7 @@ function MoreFields({
 export function CollapsibleGroup({
   group,
   value,
+  conditionValues = value,
   onChange,
   errors,
   prefix,
@@ -1615,6 +1616,7 @@ export function CollapsibleGroup({
 }: {
   group: FieldGroup;
   value: Obj;
+  conditionValues?: Obj;
   onChange: (v: Obj) => void;
   errors: Record<string, string>;
   prefix: string;
@@ -1659,7 +1661,7 @@ export function CollapsibleGroup({
             <SchemaField
               key={f.key}
               def={f}
-              formValues={value}
+              formValues={conditionValues}
               value={value[f.key]}
               path={`${prefix}.${f.key}`}
               error={errorForPath(errors, `${prefix}.${f.key}`)}
@@ -1678,6 +1680,7 @@ export function CollapsibleGroup({
 export function SchemaGroups({
   groups,
   value,
+  conditionValues = value,
   onChange,
   errors,
   prefix,
@@ -1688,6 +1691,7 @@ export function SchemaGroups({
 }: {
   groups: FieldGroup[];
   value: Obj;
+  conditionValues?: Obj;
   onChange: (v: Obj) => void;
   errors: Record<string, string>;
   prefix: string;
@@ -1735,7 +1739,7 @@ export function SchemaGroups({
               <SchemaField
                 key={f.key}
                 def={f}
-                formValues={value}
+                formValues={conditionValues}
                 value={value[f.key]}
                 path={`${prefix}.${f.key}`}
                 error={errorForPath(errors, `${prefix}.${f.key}`)}
@@ -1755,7 +1759,7 @@ export function SchemaGroups({
                   <SchemaField
                     key={`more-${f.key}`}
                     def={f}
-                    formValues={value}
+                    formValues={conditionValues}
                     value={value[f.key]}
                     path={`${prefix}.${f.key}`}
                     error={errors[`${prefix}.${f.key}`]}
@@ -1789,6 +1793,7 @@ export function SchemaGroups({
           key={g.id ?? g.title ?? `advanced-${idx}`}
           group={g}
           value={value}
+          conditionValues={conditionValues}
           onChange={onChange}
           errors={errors}
           prefix={prefix}

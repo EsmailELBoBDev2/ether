@@ -77,14 +77,14 @@ func (l Layout) PaintBadge(dst *image.RGBA, p Palette) error {
 	}
 	k := l.scale * pick(l.set.BadgeScale, 1)
 	labelScale := k * pick(l.set.BadgeLabelScale, 1)
-	f, err := face(26 * labelScale)
+	f, err := face(27 * labelScale)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
 	height := max(1, nearest(53*k))
-	ls := posterink.LineStyle{Face: f, Align: posterink.Center, Weight: 1.6 * labelScale, Tracking: 1.05 * labelScale, VerticalOffset: nearest(.8 * k)}
-	width := min(l.bounds.Dx()-nearest(105*l.scale), posterink.LabelWidth(ls, label)+nearest(53*k))
+	ls := posterink.LineStyle{Face: f, Align: posterink.Center, Weight: 1.75 * labelScale, Tracking: .25 * labelScale, VerticalOffset: nearest(1.7 * k)}
+	width := min(l.bounds.Dx()-nearest(105*l.scale), posterink.LabelWidth(ls, label)+nearest(52*k))
 	x, y := l.badgeAnchor.X, l.badgeAnchor.Y
 	if l.badgeRight {
 		x -= width
@@ -112,7 +112,8 @@ func (l Layout) PaintBadge(dst *image.RGBA, p Palette) error {
 		}
 	}
 	ls.Ink = ink
-	posterink.PaintInfoLabel(dst, r.Inset(nearest(9*k)), label, ls)
+	labelBox := r.Inset(nearest(9 * k)).Add(image.Pt(nearest(k), 0))
+	posterink.PaintInfoLabel(dst, labelBox, label, ls)
 	return nil
 }
 
@@ -130,13 +131,13 @@ func (l Layout) PaintDetails(dst *image.RGBA) error {
 		return nil
 	}
 	k := l.scale * pick(l.set.DetailsScale, 1)
-	f, err := face(35 * k)
+	f, err := face(34.875 * k)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
 	b := l.bounds
-	left, right := b.Min.X+nearest(57*l.scale), b.Max.X-nearest(44*l.scale)
+	left, right := b.Min.X+nearest(57*l.scale), b.Max.X-nearest(45*l.scale)
 	foot := b.Max.Y - nearest(43*l.scale)
 	box := image.Rect(left, foot-nearest(25*k), right, foot)
 	align := posterink.Right
@@ -147,7 +148,7 @@ func (l Layout) PaintDetails(dst *image.RGBA) error {
 		align = posterink.Center
 	}
 	style := posterink.LineStyle{
-		Face: f, Align: align, Gap: (15*pick(l.set.DetailsScale, 1) + 3.8) * l.scale, BulletSize: 10 * k, Weight: 2.05 * k, Tracking: .5 * k, VerticalOffset: nearest(k),
+		Face: f, Align: align, Gap: (15*pick(l.set.DetailsScale, 1) + 3.8) * l.scale, BulletSize: 10 * k, Weight: 1.8 * k, Tracking: .7 * k, VerticalOffset: nearest(k),
 		Ink:     color.NRGBA{R: 240, G: 241, B: 242, A: 220},
 		MarkInk: color.NRGBA{R: 188, G: 189, B: 190, A: 135},
 	}

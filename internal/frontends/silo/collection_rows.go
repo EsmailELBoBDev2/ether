@@ -29,6 +29,7 @@ func (i *instance) countCollectionCards(ctx context.Context, row frontend.Row, v
 
 func (i *instance) collectionSection(r *http.Request, v *frontend.Viewer, credential string, row frontend.Row, views []frontend.View) map[string]any {
 	var cards []any
+	var heroKeys []frontend.RatingKey
 	var keys []frontend.Title
 	for _, e := range row.Entries {
 		if e.Kind == frontend.RowEntryCollection && e.Collection != nil {
@@ -64,10 +65,17 @@ func (i *instance) collectionSection(r *http.Request, v *frontend.Viewer, creden
 		if card["poster_url"] == nil {
 			card["poster_url"] = ""
 		}
+		if c.Summary != "" {
+			card["overview"] = c.Summary
+		}
 		cards = append(cards, card)
+		heroKeys = append(heroKeys, c.Key)
 	}
 	if len(cards) == 0 {
 		return nil
+	}
+	if row.Layout.Present.Card == "landscape" {
+		i.paintCollectionHeroes(r, v, credential, cards, heroKeys)
 	}
 	return map[string]any{
 		"id": row.ID, "title": row.Title, "section_type": "collection_posters", "customized": false,
@@ -83,4 +91,46 @@ func collectionViewFor(typ frontend.MediaType, views []frontend.View) string {
 		}
 	}
 	return ""
+}
+
+// paintCollectionHeroes gives each card of a row of logos the backdrop of a
+// title it holds, so the hero shows the service's films rather than its logo.
+func (i *instance) paintCollectionHeroes(r *http.Request, v *frontend.Viewer, credential string, cards []any, keys []frontend.RatingKey) {
+	reader, ok := i.host.Experience.(frontend.CollectionReads)
+	if !ok || len(cards) != len(keys) {
+		return
+	}
+	picks := make([][]frontend.Title, len(keys))
+	var all []frontend.Title
+	for n, key := range keys {
+		page, err := reader.CollectionReadItems(r.Context(), v, key, false, -1, 0, 6)
+		if err != nil {
+			continue
+		}
+		picks[n] = page.Titles
+		all = append(all, page.Titles...)
+	}
+	if len(all) == 0 {
+		return
+	}
+	art := i.sectionArtwork(r, v, credential, all)
+	for n, card := range cards {
+		m, ok := card.(map[string]any)
+		if !ok {
+			continue
+		}
+		for _, t := range picks[n] {
+			hero := map[string]any{}
+			i.paintCatalogArtwork(r, art[t.Key], hero)
+			if u, ok := hero["backdrop_url"].(string); ok && u != "" {
+				m["backdrop_url"] = u
+				if th, ok := hero["backdrop_thumbhash"]; ok {
+					m["backdrop_thumbhash"] = th
+				} else {
+					delete(m, "backdrop_thumbhash")
+				}
+				break
+			}
+		}
+	}
 }

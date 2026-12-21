@@ -431,7 +431,7 @@ func (r *KindResolver) ResolveForMatch(ctx context.Context, lib core.Library, re
 	if r == nil || r.mgr == nil {
 		return nil, core.ErrSourceUnavailable
 	}
-	if item.Unavailable != nil {
+	if rec.Decl.MetadataOnly || item.Unavailable != nil {
 		return nil, core.ErrNotAvailable
 	}
 	lv, _, ok := rec.Decl.Level(item.Level)
@@ -547,6 +547,7 @@ func (r *KindResolver) openSingleSource(ctx context.Context, rec pluginitems.Kin
 
 func (r *KindResolver) kindPlaybackRelease(ctx context.Context, pluginID string, source core.PlayableSource, title string) core.Release {
 	rel := r.kindDiagnosticRelease(ctx, source, title)
+	rel.KindAllowStereo = source.ResolveAllowStereo
 	if rel.Protocol == core.ProtocolHTTP {
 		rel.PlaybackPluginName = r.playbackPluginName(ctx, pluginID)
 	}
@@ -885,6 +886,7 @@ func (r *KindResolver) AwaitKindSource(ctx context.Context, viewer *core.Viewer,
 	if err != nil || !playable {
 		return ctx, err
 	}
+	ctx = r.withKindStereoProfile(ctx, viewer, rec, lib, item)
 	// The opener checks source priority while it prepares the saved bytes.
 	// Preflight must not serialize those operations or reject a usable fallback.
 	if src, ok := r.reopenableSavedWinner(ctx, item, part); ok {
@@ -922,6 +924,7 @@ func (r *KindResolver) KindVersions(ctx context.Context, viewer *core.Viewer, ke
 	if err != nil || !playable {
 		return nil, err
 	}
+	ctx = r.withKindStereoProfile(ctx, viewer, rec, lib, item)
 	// Host kinds play their own files. They have no release menu, and their
 	// files are checked against the host root when playback opens them.
 	if r.catalog.lookupHostKind(rec.PluginID, rec.KindKey) != nil {
@@ -1043,10 +1046,12 @@ func (r *KindResolver) KindVersions(ctx context.Context, viewer *core.Viewer, ke
 		return nil, nil
 	}
 
-	isStereo := func(e entry) bool {
-		return releaseparse.IsStereo(releaseparse.StereoLayout(e.variant.Release, "", e.variant.Info))
+	autoAllowed := func(e entry) bool {
+		layout := releaseparse.StereoLayout(e.variant.Release, "", e.variant.Info)
+		allowStereo := item.AllowStereo || e.source.ResolveAllowStereo
+		return releaseparse.KindAutoSource(layout, allowStereo, kindStereoPolicy(ctx, allowStereo || releaseparse.IsStereo(layout)))
 	}
-	autoIdx := slices.IndexFunc(entries, func(e entry) bool { return !isStereo(e) })
+	autoIdx := slices.IndexFunc(entries, autoAllowed)
 	autoRemembered := false
 	if r.resolver != nil {
 		title := r.projectedTitle(ctx, item, rec, lib)
@@ -1054,7 +1059,7 @@ func (r *KindResolver) KindVersions(ctx context.Context, viewer *core.Viewer, ke
 		for i, e := range entries {
 			rels[i] = e.variant.Release
 		}
-		if idx, _ := r.resolver.MatchViewerChoice(ctx, viewer.ID, title, rels); idx >= 0 && !isStereo(entries[idx]) {
+		if idx, _ := r.resolver.MatchViewerChoice(ctx, viewer.ID, title, rels); idx >= 0 && autoAllowed(entries[idx]) {
 			autoIdx = idx
 			autoRemembered = true
 		}
@@ -1072,11 +1077,11 @@ func (r *KindResolver) KindVersions(ctx context.Context, viewer *core.Viewer, ke
 				labelLocalKindVariant(&pick.variant)
 			}
 		}
-		if !isStereo(*pick) {
+		if autoAllowed(*pick) {
 			autoEntry = pick.variant
 		} else {
 			autoRemembered = false
-			autoIdx = slices.IndexFunc(entries, func(e entry) bool { return !isStereo(e) })
+			autoIdx = slices.IndexFunc(entries, autoAllowed)
 			if autoIdx >= 0 {
 				autoEntry = entries[autoIdx].variant
 			}
@@ -1346,6 +1351,7 @@ func (r *KindResolver) OpenKindExcluding(ctx context.Context, viewer *core.Viewe
 	if item.Unavailable != nil {
 		return nil, core.ErrNotAvailable
 	}
+	ctx = r.withKindStereoProfile(ctx, viewer, rec, lib, item)
 	lv, _, ok := rec.Decl.Level(item.Level)
 	if !ok {
 		return nil, core.ErrNotFound
@@ -1379,7 +1385,7 @@ func (r *KindResolver) OpenKindExcluding(ctx context.Context, viewer *core.Viewe
 						live := make([]core.PlayableSource, 0, len(sources))
 						rels := make([]core.Release, 0, len(sources))
 						for _, src := range sources {
-							if r.stereoKindSource(rec.PluginID, src, item.Title) || sourceExcluded(src, item.Title, refused) || (src.ExpiresAt > 0 && nowUnix >= src.ExpiresAt) {
+							if !r.kindAutoSource(ctx, rec.PluginID, item, src) || sourceExcluded(src, item.Title, refused) || (src.ExpiresAt > 0 && nowUnix >= src.ExpiresAt) {
 								continue
 							}
 							live = append(live, src)
@@ -1482,6 +1488,7 @@ func (r *KindResolver) OpenKindPartExcluding(ctx context.Context, viewer *core.V
 	if item.Unavailable != nil {
 		return nil, core.ErrNotAvailable
 	}
+	ctx = r.withKindStereoProfile(ctx, viewer, rec, lib, item)
 	lv, _, ok := rec.Decl.Level(item.Level)
 	if !ok {
 		return nil, core.ErrNotFound
@@ -1562,6 +1569,7 @@ func (r *KindResolver) openStoredPartForViewer(ctx context.Context, viewer *core
 	if parentItem.Unavailable != nil {
 		return nil, core.ErrNotAvailable
 	}
+	ctx = r.withKindStereoProfile(ctx, viewer, rec, lib, parentItem)
 	kp := part.KindItemPart()
 	if kp.FileIndex != nil {
 		if media, ok, ferr := r.tryOpenPartFromParentRelease(ctx, rec, lib, parentItem, part.PartIndex, kp, accept, exclude); ok {
@@ -1632,7 +1640,7 @@ func (r *KindResolver) partSourceFromParent(ctx context.Context, parent core.Kin
 
 func (r *KindResolver) tryOpenPartFromParentRelease(ctx context.Context, rec pluginitems.KindRecord, lib core.Library, parent core.KindItem, partIndex int, part core.KindItemPart, accept, exclude []string) (*frontend.KindMedia, bool, error) {
 	partSrc, vaultedOnly, ok := r.partSourceFromParent(ctx, parent, part)
-	if !ok || needsPriorityProbe(r.playbackOrder(ctx, rec.PluginID), partSrc) {
+	if !ok || !r.kindAutoSource(ctx, rec.PluginID, parent, partSrc) || needsPriorityProbe(r.playbackOrder(ctx, rec.PluginID), partSrc) {
 		return nil, false, nil
 	}
 	rel := r.kindPlaybackRelease(ctx, rec.PluginID, partSrc, firstNonEmpty(part.Name, parent.Title))
@@ -2979,6 +2987,9 @@ func (r *KindResolver) loadAuthorized(ctx context.Context, viewer *core.Viewer, 
 	if err != nil {
 		return core.KindItem{}, core.Library{}, pluginitems.KindRecord{}, core.ErrNotFound
 	}
+	if rec.Decl.MetadataOnly {
+		return core.KindItem{}, core.Library{}, pluginitems.KindRecord{}, core.ErrNotAvailable
+	}
 	if r.catalog != nil && !r.catalog.IsPluginLibraryActive(ctx, lib) {
 		return core.KindItem{}, core.Library{}, pluginitems.KindRecord{}, core.ErrNotFound
 	} else if r.catalog == nil && r.mgr != nil {
@@ -3300,7 +3311,7 @@ func (r *KindResolver) reopenableSavedWinner(ctx context.Context, item core.Kind
 		return core.PlayableSource{}, false
 	}
 	refused := r.refused.get(refusedKey(item.Ref, partIdx), r.refusedNow())
-	return src, !stereoKindSource(src, item.Title) && !sourceExcluded(src, item.Title, refused) && !r.isSourceBackingOff(src)
+	return src, r.kindAutoSource(ctx, item.Ref.Plugin(), item, src) && !sourceExcluded(src, item.Title, refused) && !r.isSourceBackingOff(src)
 }
 
 func (r *KindResolver) openItemByteSourceExcluding(ctx context.Context, rec pluginitems.KindRecord, lib core.Library, item core.KindItem, partIdx *int, accept, exclude []string) (_ kindstream.ByteSource, winner core.PlayableSource, err error) {
@@ -3397,8 +3408,8 @@ func (r *KindResolver) openItemByteSourceExcluding(ctx context.Context, rec plug
 	if err != nil {
 		return nil, core.PlayableSource{}, err
 	}
-	if ok {
-		if r.stereoKindSource(rec.PluginID, cachedSrc, item.Title) || sourceExcluded(cachedSrc, item.Title, exclude) {
+	if ok && r.kindAutoSource(ctx, rec.PluginID, item, cachedSrc) {
+		if sourceExcluded(cachedSrc, item.Title, exclude) {
 			_ = r.items.InvalidatePartResolution(ctx, item.Ref, partIdx)
 		} else if r.isSourceBackingOff(cachedSrc) {
 			if !expired {
@@ -3481,7 +3492,7 @@ func (r *KindResolver) openItemByteSourceExcluding(ctx context.Context, rec plug
 	// the plugin runtime.
 	if !resolveAfterSavedFailure && (len(exclude) > 0 || backingOffCached != nil) {
 		if stored, hasStored, cerr := r.cachedCandidatesFor(ctx, item, partIdx); cerr == nil && hasStored {
-			cands := r.filterAndOrderCandidates(rec.PluginID, stored, item.Title, exclude)
+			cands := r.filterAndOrderCandidates(ctx, rec.PluginID, item, stored, exclude)
 			hasReady := slices.ContainsFunc(cands, func(s core.PlayableSource) bool { return !r.isSourceBackingOff(s) })
 			if len(cands) > 0 && (backingOffCached == nil || hasReady) {
 				candidates = stored
@@ -3533,7 +3544,7 @@ func (r *KindResolver) openItemByteSourceExcluding(ctx context.Context, rec plug
 	}
 
 	candidates, skipReason = result.sources, result.skipReason
-	cands := r.filterAndOrderCandidates(rec.PluginID, result.sources, item.Title, exclude)
+	cands := r.filterAndOrderCandidates(ctx, rec.PluginID, item, result.sources, exclude)
 	if len(cands) == 0 {
 		if backingOffCached != nil {
 			bs, oerr := kindstream.Open(ctx, *backingOffCached, ksDeps)
@@ -3668,7 +3679,7 @@ func (r *KindResolver) reaskAfterRefusal(ctx context.Context, rec pluginitems.Ki
 	if err != nil {
 		return kindResolveResult{}, took, err
 	}
-	result.sources = r.filterAndOrderCandidates(rec.PluginID, result.sources, item.Title, exclude)
+	result.sources = r.filterAndOrderCandidates(ctx, rec.PluginID, item, result.sources, exclude)
 	return result, took, nil
 }
 
@@ -4138,7 +4149,7 @@ func (r *KindResolver) isSourceBackingOff(src core.PlayableSource) bool {
 	return false
 }
 
-func (r *KindResolver) filterAndOrderCandidates(pluginID string, sources []core.PlayableSource, defaultTitle string, exclude []string) []core.PlayableSource {
+func (r *KindResolver) filterAndOrderCandidates(ctx context.Context, pluginID string, item core.KindItem, sources []core.PlayableSource, exclude []string) []core.PlayableSource {
 	if len(sources) == 0 {
 		return nil
 	}
@@ -4149,7 +4160,7 @@ func (r *KindResolver) filterAndOrderCandidates(pluginID string, sources []core.
 		if src.ExpiresAt > 0 && nowUnix >= src.ExpiresAt {
 			continue
 		}
-		if r.executableKindSource(src) || r.stereoKindSource(pluginID, src, defaultTitle) || sourceExcluded(src, defaultTitle, exclude) {
+		if r.executableKindSource(src) || !r.kindAutoSource(ctx, pluginID, item, src) || sourceExcluded(src, item.Title, exclude) {
 			continue
 		}
 		if r.isSourceBackingOff(src) {
@@ -4330,6 +4341,7 @@ func (r *KindResolver) callPluginResolve(ctx context.Context, rec pluginitems.Ki
 				return kindResolveResult{}, err
 			}
 		}
+		src.ResolveAllowStereo = resolved.AllowStereo
 		sources = append(sources, src)
 	}
 	resolved.Sources = sources
@@ -4676,21 +4688,49 @@ func releaseFromSource(src core.PlayableSource, defaultTitle, fallbackMIME strin
 	return rel, nil
 }
 
-func stereoKindSource(src core.PlayableSource, title string) bool {
-	return releaseparse.IsStereo(releaseparse.StereoLayout(playableSourceRelease(src, title), "", core.MediaInfo{}))
-}
-
 func (r *KindResolver) executableKindSource(src core.PlayableSource) bool {
 	return r.resolver.ExecutableRelease(playableSourceRelease(src, ""))
 }
 
-func (r *KindResolver) stereoKindSource(pluginID string, src core.PlayableSource, title string) bool {
-	if info, ok := r.cachedSourceProbe(pluginID, src, "", 0); ok {
-		if video := info.Video(); video != nil && video.Stereo3D != "" {
-			return releaseparse.IsStereo(video.Stereo3D)
+func (r *KindResolver) kindAutoSource(ctx context.Context, pluginID string, item core.KindItem, src core.PlayableSource) bool {
+	info, _ := r.cachedSourceProbe(pluginID, src, "", 0)
+	layout := releaseparse.StereoLayout(playableSourceRelease(src, item.Title), "", info)
+	allowStereo := item.AllowStereo || src.ResolveAllowStereo
+	if layout == "" && allowStereo && info.Video() == nil {
+		// An unprobed source can still expose its layout in container metadata.
+		return true
+	}
+	return releaseparse.KindAutoSource(layout, allowStereo, kindStereoPolicy(ctx, allowStereo || releaseparse.IsStereo(layout)))
+}
+
+type kindStereoProfileKey struct{}
+
+func kindStereoPolicy(ctx context.Context, needsProfile bool) core.KindStereoPolicy {
+	policy := core.KindStereoPolicyFrom(ctx)
+	if needsProfile && !policy.ProfileSelected {
+		if mode, ok := ctx.Value(kindStereoProfileKey{}).(func() string); ok {
+			policy.Mode = mode()
+			policy.ProfileSelected = true
 		}
 	}
-	return stereoKindSource(src, title)
+	return policy
+}
+
+func (r *KindResolver) withKindStereoProfile(ctx context.Context, viewer *core.Viewer, rec pluginitems.KindRecord, lib core.Library, item core.KindItem) context.Context {
+	policy := core.KindStereoPolicyFrom(ctx)
+	if policy.ProfileSelected || r.resolver == nil {
+		return ctx
+	}
+	mode := sync.OnceValue(func() string {
+		return r.resolver.ProfileForTitle(ctx, policy.Client, viewer, r.projectedTitle(ctx, item, rec, lib)).ThreeDMode
+	})
+	if item.AllowStereo {
+		policy.Mode = mode()
+		policy.ProfileSelected = true
+		return core.WithKindStereoPolicy(ctx, policy)
+	}
+	// Flat candidates without an opt-in need no profile lookup.
+	return context.WithValue(ctx, kindStereoProfileKey{}, mode)
 }
 
 func candidateParts(item core.KindItem, part *int, sources []core.PlayableSource) []pluginitems.CandidateParts {

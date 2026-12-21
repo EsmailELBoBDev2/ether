@@ -64,6 +64,7 @@ type fakeRelease struct {
 	BitrateKbps     int
 	HDR             bool
 	DV              bool
+	Stereo3D        string
 	AudioLanguages  []string
 	FormatStartTime *time.Duration
 	// ReadDelay makes every read take this long (a slow Usenet source).
@@ -410,7 +411,7 @@ func (t *fakeTranscoder) Probe(ctx context.Context, inputURL string) (*core.Medi
 	if codec == "" {
 		codec = "h264"
 	}
-	video := core.StreamInfo{Index: 0, Type: "video", Codec: codec, Height: height, BitrateKbps: rel.BitrateKbps, DolbyVision: rel.DV}
+	video := core.StreamInfo{Index: 0, Type: "video", Codec: codec, Height: height, BitrateKbps: rel.BitrateKbps, DolbyVision: rel.DV, Stereo3D: rel.Stereo3D}
 	if rel.HDR {
 		video.ColorTransfer = "smpte2084"
 	}

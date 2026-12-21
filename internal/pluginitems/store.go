@@ -64,7 +64,13 @@ type SyncState struct {
 	LastOutcome *SyncOutcome          `json:"lastOutcome,omitempty"`
 }
 
-const itemCols = `item_ref, seq, plugin_id, kind_key, library_id, external_id, parent_ref, level, idx, title, sort_title, summary, year, released, rating, playable, child_count, leaf_count, hints, fields, etag, unavailable, added_at, recording, updated_at, track_order`
+const itemColsBeforeFlags = `item_ref, seq, plugin_id, kind_key, library_id, external_id, parent_ref, level, idx, title, sort_title, summary, year, released, rating, playable, child_count, leaf_count, hints, fields, etag, unavailable, added_at, recording, updated_at, track_order`
+const itemCols = itemColsBeforeFlags + ", item_flags"
+
+const (
+	itemFlagAllowStereo = 1
+	itemFlagHidden      = 2
+)
 
 func prefixedItemCols(prefix string) string {
 	parts := strings.Split(itemCols, ", ")
@@ -94,17 +100,18 @@ func scanItemRowExtra(sc rowScanner, extra ...any) (core.KindItem, core.LibraryI
 		idx            int64
 		year           int64
 		playable       int
+		flags          int
 		childCount     int64
 		leafCount      int64
 		hintsRaw       string
 		fieldsRaw      string
 		unavailableRaw string
 	)
-	dest := make([]any, 0, 26+len(extra))
+	dest := make([]any, 0, 27+len(extra))
 	dest = append(dest,
 		&refStr, &seq, &pluginID, &kindKey, &libID, &it.ID, &parentRef, &it.Level, &idx,
 		&it.Title, &it.SortTitle, &it.Summary, &year, &it.Released, &it.Rating,
-		&playable, &childCount, &leafCount, &hintsRaw, &fieldsRaw, &it.ETag, &unavailableRaw, &it.AddedAt, &it.Recording, &it.UpdatedAt, &it.TrackOrder,
+		&playable, &childCount, &leafCount, &hintsRaw, &fieldsRaw, &it.ETag, &unavailableRaw, &it.AddedAt, &it.Recording, &it.UpdatedAt, &it.TrackOrder, &flags,
 	)
 	dest = append(dest, extra...)
 	if err := sc.Scan(dest...); err != nil {
@@ -129,6 +136,8 @@ func scanItemRowExtra(sc rowScanner, extra ...any) (core.KindItem, core.LibraryI
 		}
 	}
 	it.Playable = playable != 0 && it.Unavailable == nil
+	it.AllowStereo = flags&itemFlagAllowStereo != 0
+	it.Hidden = flags&itemFlagHidden != 0
 	it.ChildCount = int(childCount)
 	it.LeafCount = int(leafCount)
 	if hintsRaw != "" && hintsRaw != "{}" {
@@ -191,7 +200,7 @@ func (s *Service) hydrateArtSlice(ctx context.Context, items []core.KindItem) er
 	}
 	isPG := store.DialectOf(s.db) == store.Postgres
 	set, arg := memberRefSource(isPG, refs)
-	const cols = "item_ref, role, url, width, height"
+	const cols = "item_ref, role, url, width, height, blob_ref, revision"
 	query := `SELECT ` + cols + ` FROM plugin_item_art WHERE item_ref IN (` + set + `) ORDER BY item_ref, role`
 	if isPG {
 		// Probe the item's artwork range without restricting the available roles.
@@ -207,12 +216,11 @@ ORDER BY art.item_ref, art.role`
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var refStr, role, url string
-		var w, h int64
-		if err := rows.Scan(&refStr, &role, &url, &w, &h); err != nil {
+		var refStr string
+		var art core.KindArtRef
+		if err := rows.Scan(&refStr, &art.Role, &art.URL, &art.Width, &art.Height, &art.BlobRef, &art.Revision); err != nil {
 			return err
 		}
-		art := core.KindArtRef{Role: role, URL: url, Width: int(w), Height: int(h)}
 		for _, idx := range byRef[core.ItemRef(refStr)] {
 			items[idx].Art = append(items[idx].Art, art)
 		}
@@ -499,6 +507,7 @@ func indexShapeChanged(oldDecl, newDecl plugins.MediaKindMeta) bool {
 		fields := slices.Clone(decl.Fields)
 		for i := range fields {
 			fields[i].Rules = nil
+			fields[i].FacetValues = nil
 		}
 		return json.Marshal(struct {
 			Fields       []plugins.KindField
@@ -2981,7 +2990,8 @@ func deleteTargetsTx(ctx context.Context, tx *sql.Tx, kind KindRecord, isSQLite 
 // (spec §3.6): reads the plugin's own library back, keyset-paged across all
 // levels by external_id.
 func (s *Service) KindItems(ctx context.Context, pluginID, kindKey, cursor string, limit int) (core.KindPage, error) {
-	if _, err := s.GetKind(ctx, pluginID, kindKey); err != nil {
+	kind, err := s.GetKind(ctx, pluginID, kindKey)
+	if err != nil {
 		return core.KindPage{}, err
 	}
 	if limit <= 0 {
@@ -3009,6 +3019,7 @@ LIMIT ?`,
 	if err != nil {
 		return core.KindPage{}, err
 	}
+	applyKindPlayback(kind.Decl, items)
 	return core.KindPage{
 		Items:      items,
 		NextCursor: nextCursor,
@@ -3020,7 +3031,8 @@ LIMIT ?`,
 // fetches only the matching stored items for (pluginID, kindKey) by external_id
 // via primary-key lookups on item_ref, hydrating art only for matching rows.
 func (s *Service) KindItemsByID(ctx context.Context, pluginID, kindKey string, externalIDs []string) ([]core.KindItem, error) {
-	if _, err := s.GetKind(ctx, pluginID, kindKey); err != nil {
+	kind, err := s.GetKind(ctx, pluginID, kindKey)
+	if err != nil {
 		return nil, err
 	}
 	if len(externalIDs) == 0 {
@@ -3063,7 +3075,18 @@ func (s *Service) KindItemsByID(ctx context.Context, pluginID, kindKey string, e
 	slices.SortFunc(out, func(a, b core.KindItem) int {
 		return strings.Compare(a.ID, b.ID)
 	})
+	applyKindPlayback(kind.Decl, out)
 	return out, nil
+}
+
+// Existing rows can retain their stored playable bit after an in-place
+// declaration upgrade. Item envelopes expose the effective kind policy.
+func applyKindPlayback(decl plugins.MediaKindMeta, items []core.KindItem) {
+	if decl.MetadataOnly {
+		for i := range items {
+			items[i].Playable = false
+		}
+	}
 }
 
 // GetByRef returns one stored KindItem and its LibraryID by ItemRef.
@@ -3598,8 +3621,8 @@ WHERE plugin_resolutions.negative != 1 OR plugin_resolutions.expires_at <= ?`,
 // preserved while still positive, unless the new list omits it: a plugin's
 // fresh answer is authoritative, so a winner it no longer offers is cleared
 // (otherwise a stale pick, e.g. a last-resort copy, is renewed on every
-// resolve). Two sources are the same when their non-empty ids match or when
-// same (optional, supplied by the caller for release-id matching) says so.
+// resolve). The source's resolve-time stereo policy must still match, even
+// when the non-empty ids or the caller's optional release-id matcher agree.
 func (s *Service) SavePartCandidates(ctx context.Context, ref core.ItemRef, partIdx *int, sources []core.PlayableSource, same func(saved, cand core.PlayableSource) bool, ids ...CandidateParts) error {
 	return s.savePartCandidates(ctx, ref, partIdx, sources, same, false, ids)
 }
@@ -3711,6 +3734,9 @@ func candidatesHoldSource(saved core.PlayableSource, cands []core.PlayableSource
 		return true
 	}
 	for _, c := range cands {
+		if saved.ResolveAllowStereo != c.ResolveAllowStereo {
+			continue
+		}
 		if saved.ID != "" && c.ID == saved.ID {
 			return true
 		}

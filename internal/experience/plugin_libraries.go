@@ -3270,7 +3270,7 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 				}
 			}
 			if len(keys) > 0 {
-				pivs, err := s.d.PluginLibraries.ItemsMany(readCtx, keys)
+				pivs, err := s.d.PluginLibraries.ItemsMany(core.WithPluginDiscovery(readCtx), keys)
 				if err != nil {
 					return frontend.PluginShelfRows{}, declaredShelves, isDefaultTab, fmt.Errorf("read plugin shelf resume items: %w", err)
 				}

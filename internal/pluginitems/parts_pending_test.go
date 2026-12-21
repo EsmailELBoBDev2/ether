@@ -239,6 +239,29 @@ func TestSavePartCandidatesClearsWinnerTheListOmits(t *testing.T) {
 	}
 }
 
+func TestSavePartCandidatesClearsWinnerWhenStereoPolicyChanges(t *testing.T) {
+	ctx := t.Context()
+	s, _ := openTestService(t, Options{})
+	ref := core.NewItemRef("community.books", "book", "book-1")
+	for _, useSameID := range []bool{true, false} {
+		old := core.PlayableSource{ID: "old", Pattern: "range", ResolveAllowStereo: true}
+		if err := s.SavePartResolution(ctx, ref, nil, old); err != nil {
+			t.Fatal(err)
+		}
+		next := old
+		if !useSameID {
+			next.ID = "new"
+		}
+		next.ResolveAllowStereo = false
+		if err := s.SavePartCandidates(ctx, ref, nil, []core.PlayableSource{next}, func(_, _ core.PlayableSource) bool { return !useSameID }); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok, err := s.GetPartResolution(ctx, ref, nil); ok || err != nil {
+			t.Fatalf("revoked winner survived, sameID=%t: present=%t err=%v", useSameID, ok, err)
+		}
+	}
+}
+
 func TestSavePartCandidatesKeepsWinnerSavedAfterTheRead(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
 	s, _ := openTestService(t, Options{Now: func() time.Time { return now }})

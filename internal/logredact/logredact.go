@@ -101,9 +101,9 @@ var (
 	// Ether's own credentials: console sessions and cast delegations.
 	own = regexp.MustCompile(`\bether-(admin|cast|recovery)-[A-Za-z0-9]+`)
 	// Path capabilities and WebSocket subprotocol credentials have no key=value name.
-	pathCapability   = regexp.MustCompile(`(?i)(/(?:stremio/image|m3u/image|xtream/image|api/v2/images|sessions/lazy|ether/api/addon-relay|api/flows/hooks|ether/v1/kind-media|\.ether-media|auth/keys|vela/v0/launch|vela/v0/pad)/|/(?:sessions/media|src)/[^/\s?#"']+/)([^/\s?#"']+)`)
+	pathCapability   = regexp.MustCompile(`(?i)(/(?:stremio/image|m3u/image|xtream/image|api/v2/images|sessions/lazy|ether/api/addon-relay|api/flows/hooks|ether/v1/kind-media|\.ether-media|\.ether-art|auth/keys|vela/v0/launch|vela/v0/pad)/|/(?:sessions/media|src)/[^/\s?#"']+/)([^/\s?#"']+)`)
 	appPath          = regexp.MustCompile(`(?i)(/(?:stremio|m3u)/)([^/\s?#"']+)`)
-	opaqueCredential = regexp.MustCompile(`\b(?:eg1_(?:owner\.)?|er1_|ek1_|flwh_|ether-credential\.|silo\.ticket\.)[A-Za-z0-9_-]+`)
+	opaqueCredential = regexp.MustCompile(`\b(?:eg1_(?:owner\.)?|er1_|ek1_|ea1_|flwh_|ether-credential\.|silo\.ticket\.)[A-Za-z0-9_-]+`)
 	// JSON Web Tokens by shape (header.payload.signature, base64url), so a
 	// signed stream URL or a token under any name is masked.
 	jwt = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{4,}\.eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]+`)

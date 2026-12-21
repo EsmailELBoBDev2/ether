@@ -88,6 +88,11 @@ file listings, `timeoutMs` for Usenet availability checks, and
 route contexts expose the API revision as `hostApiVersion` in TypeScript and
 `HostAPIVersion` in Go. Continue to declare protocol 1 in the manifest.
 
+Hosted API revision 3 exposes the catalogue extensions and
+`frontend.artURL`. The item defaults preserve revision 2 behavior.
+Plugins whose behavior depends on these extensions should set top-level
+`minEther` to the first Ether release that supports them.
+
 The [Source discovery chapter](/ether/plugins/reference/host-sources) includes a
 category search example that supplies an NZB and its archive password. See
 [the wire contract](plugin-kinds.md#supply-an-nzb-from-a-category-search) for

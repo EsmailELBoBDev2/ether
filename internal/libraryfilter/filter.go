@@ -52,6 +52,7 @@ type Filter struct {
 	pluginCatalogueSQL     string
 	pluginCatalogueArgs    []any
 	pluginCataloguePreview bool
+	pluginDiscoveryScope   bool
 	dialect                store.Dialect
 	probe                  bool
 	rules                  []rule
@@ -631,6 +632,7 @@ func (f *Filter) ForSearch() *Filter {
 		pluginCatalogueSQL:     f.pluginCatalogueSQL,
 		pluginCatalogueArgs:    f.pluginCatalogueArgs,
 		pluginCataloguePreview: f.pluginCataloguePreview,
+		pluginDiscoveryScope:   f.pluginDiscoveryScope,
 	}
 	for _, g := range f.rules {
 		if !g.discovery {

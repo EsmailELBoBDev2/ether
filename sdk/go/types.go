@@ -54,6 +54,7 @@ type Manifest struct {
 	Adult         bool                 `json:"adult,omitempty"`
 	ID            string               `json:"id"`
 	Version       string               `json:"version"`
+	MinEther      string               `json:"minEther,omitempty"`
 	Name          string               `json:"name"`
 	Description   string               `json:"description,omitempty"`
 	Logo          string               `json:"logo,omitempty"`
@@ -459,6 +460,7 @@ type MediaKindMeta struct {
 	Key              string          `json:"key"`
 	Label            string          `json:"label"`
 	Media            string          `json:"media,omitempty"` // video|music|audiobook|book|podcast|photo
+	MetadataOnly     bool            `json:"metadataOnly,omitempty"`
 	Library          KindLibraryDecl `json:"library"`
 	Levels           []KindLevel     `json:"levels"`
 	Fields           []KindField     `json:"fields,omitempty"`
@@ -605,12 +607,14 @@ type KindLevel struct {
 
 // KindField is one declared item field.
 type KindField struct {
-	Key     string   `json:"key"`
-	Type    string   `json:"type"` // string|int|float|bool|date|duration|enum|strings|people
-	Label   string   `json:"label"`
-	Indexed bool     `json:"indexed,omitempty"`
-	Enum    []string `json:"enum,omitempty"`
-	Values  []string `json:"values,omitempty"`
+	Key         string   `json:"key"`
+	Type        string   `json:"type"` // string|int|float|bool|date|duration|enum|strings|people
+	Label       string   `json:"label"`
+	Indexed     bool     `json:"indexed,omitempty"`
+	Enum        []string `json:"enum,omitempty"`
+	Presence    bool     `json:"presence,omitempty"`
+	FacetValues []string `json:"facetValues,omitempty"`
+	Values      []string `json:"values,omitempty"`
 	// Rules opts a field out of rule and facet pickers when false.
 	Rules *bool `json:"rules,omitempty"`
 }

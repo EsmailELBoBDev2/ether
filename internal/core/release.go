@@ -225,6 +225,7 @@ type Release struct {
 	// PlaybackPluginName is set by the host for sources opened through a
 	// content plugin. It is separate from release discovery and indexer data.
 	PlaybackPluginName string `json:"-"`
+	KindAllowStereo    bool   `json:"-"` // This selected plugin source opted into compatible automatic 3D playback.
 	// PlaybackProvider is the actual debrid account, when known at playback.
 	PlaybackProvider string `json:"-"`
 	// PlaybackHTTPHost is the link authority for plugin sources that keep the URL separately.

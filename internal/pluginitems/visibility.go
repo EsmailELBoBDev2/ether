@@ -2,6 +2,7 @@ package pluginitems
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
@@ -10,6 +11,53 @@ import (
 	"github.com/braedonsaunders/ether/internal/plugins"
 	"github.com/braedonsaunders/ether/internal/store"
 )
+
+const hiddenFlagSQL = "(item_flags & 2) <> 0"
+
+func init() {
+	store.Register("pluginitems", 92, `CREATE INDEX plugin_items_hidden_library ON plugin_items(library_id) WHERE `+hiddenFlagSQL+`;`)
+}
+
+// HasUnlisted uses a sparse index so the usual, fully listed catalogue keeps
+// its existing fast totals and facet paths.
+func (s *Service) HasUnlisted(ctx context.Context, libraryID core.LibraryID) (bool, error) {
+	var found bool
+	err := s.catalogueReader(ctx).QueryRowContext(ctx,
+		`SELECT EXISTS(SELECT 1 FROM plugin_items WHERE library_id=? AND `+hiddenFlagSQL+`)`, libraryID).Scan(&found)
+	return found, err
+}
+
+// DiscoveryPolicy applies the plugin's unlisting decision to an existing
+// policy. The level limit bounds parent probes even for malformed older rows.
+func (s *Service) DiscoveryPolicy(ctx context.Context, lib core.Library) (*libraryfilter.Filter, error) {
+	policy, err := s.LibraryPolicy(ctx, lib)
+	if err != nil {
+		return nil, err
+	}
+	return s.ApplyDiscoveryScope(ctx, lib.ID, policy)
+}
+
+func (s *Service) ApplyDiscoveryScope(ctx context.Context, libraryID core.LibraryID, policy *libraryfilter.Filter) (*libraryfilter.Filter, error) {
+	if policy.HasPluginDiscoveryScope() {
+		return policy, nil
+	}
+	found, err := s.HasUnlisted(ctx, libraryID)
+	if err != nil || !found {
+		return policy, err
+	}
+	return policy.WithPluginDiscoveryScope(fmt.Sprintf(`
+		(i.item_flags & %[1]d) = 0 AND NOT EXISTS (
+			WITH RECURSIVE parents(ref, depth) AS (
+				SELECT i.parent_ref, 1 WHERE i.parent_ref <> ''
+				UNION ALL
+				SELECT p.parent_ref, parents.depth+1
+				FROM parents JOIN plugin_items p ON p.item_ref=parents.ref
+				WHERE parents.depth<4 AND p.parent_ref <> ''
+			)
+			SELECT 1 FROM parents JOIN plugin_items p ON p.item_ref=parents.ref
+			WHERE (p.item_flags & %[1]d) <> 0
+		)`, itemFlagHidden)), nil
+}
 
 // RuleFields exposes only rule facts backed by indexed storage.
 func RuleFields(decl plugins.MediaKindMeta) map[string]string {
@@ -170,7 +218,7 @@ func (s *Service) PreviewVisibility(ctx context.Context, library core.Library, s
 // ConsoleHasVisible probes the top-level library outside the request. A
 // policy that matches nothing may have to read the entire indexed scope.
 func (s *Service) ConsoleHasVisible(ctx context.Context, lib core.Library, level string) (visible, pending bool, err error) {
-	policy, err := s.LibraryPolicy(ctx, lib)
+	policy, err := s.DiscoveryPolicy(ctx, lib)
 	if err != nil {
 		return false, false, err
 	}

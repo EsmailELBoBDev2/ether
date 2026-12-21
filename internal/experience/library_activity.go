@@ -425,8 +425,9 @@ func (s *Service) latestIndexed(ctx context.Context, v *core.User, filter core.F
 		items, err = s.allowTitles(s.preparePageVisibility(ctx, v, items), v, items)
 	} else {
 		vis := withoutSectionCheck(s.d.Visibility)
-		items = vis.Available(s.preparePageVisibility(ctx, v, items), v, items)
-		items = slices.DeleteFunc(slices.Clone(items), func(t core.Title) bool { return !vis.Playable(ctx, v, &t) })
+		visibilityCtx := s.preparePageVisibility(ctx, v, items)
+		items = vis.Available(visibilityCtx, v, items)
+		items = slices.DeleteFunc(slices.Clone(items), func(t core.Title) bool { return !vis.Playable(visibilityCtx, v, &t) })
 	}
 	if err != nil {
 		return nil, err

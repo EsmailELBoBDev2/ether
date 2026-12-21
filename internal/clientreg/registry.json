@@ -130,6 +130,7 @@
     {
       "protocol": "plex",
       "name": "Plex for Fire TV",
+      "products": ["Plex for Amazon FireTV"],
       "devices": ["Fire TV"],
       "directPlay": "reported",
       "certification": "builtin"

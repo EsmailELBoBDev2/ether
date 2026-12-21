@@ -14,6 +14,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/favorites"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 	"github.com/braedonsaunders/ether/internal/stats"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 type homeAiring struct {
@@ -284,10 +285,17 @@ func (s *Service) liveHomeScores(ctx context.Context, viewer int64, now time.Tim
 			args = append(args, boundaryHour)
 		}
 		args = append(args, (boundaryHour+1)*3600)
-		rows, err = s.o.DB.QueryContext(ctx, `SELECT channel_id,SUM(watched_ms) FROM (
+		plays, prefix := "stats_plays", ""
+		if store.DialectOf(s.o.DB) == store.SQLite {
+			// Keep the boundary lookup a time range seek at every history size.
+			// A table scan can evaluate the cutoff as a per-row filter instead.
+			plays += " INDEXED BY stats_plays_history_started"
+			prefix = store.SQLiteOnly
+		}
+		rows, err = s.o.DB.QueryContext(ctx, prefix+`SELECT channel_id,SUM(watched_ms) FROM (
         SELECT channel_id,watched_ms FROM `+hours+`
         UNION ALL
-        SELECT channel_id,watched_ms FROM stats_plays WHERE started>=? AND started<`+boundaryEnd+`
+        SELECT channel_id,watched_ms FROM `+plays+` WHERE started>=? AND started<`+boundaryEnd+`
             AND channel_id<>'' AND watched_ms>=30000 AND attempt_ms IS NULL
         ) AS recent GROUP BY channel_id HAVING SUM(watched_ms)>0`, args...)
 	}

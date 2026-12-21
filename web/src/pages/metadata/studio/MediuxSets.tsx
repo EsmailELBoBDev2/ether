@@ -1,0 +1,1079 @@
+import {
+  Badge,
+  Button,
+  Checkbox,
+  Spinner,
+  Switch,
+  Textarea,
+  cn,
+  toast,
+} from "@braedonsaunders/appkit-ui";
+import { AlertTriangle, ChevronRight, RotateCcw, Search } from "lucide-react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { Artwork } from "../../../components/Artwork";
+import { ErrorPanel, MutationError } from "../../../components/feedback";
+import { t, tn } from "../../../i18n";
+import { useLocale } from "../../../i18n/react";
+import { ApiError } from "../../../lib/api";
+import { useAsync, useDebouncedValue } from "../../../lib/hooks";
+import {
+  MEDIUX_GROUPS,
+  ambiguousSetTypes,
+  mediuxApi,
+  parseSetFilter,
+  type MediuxApplication,
+  type MediuxAsset,
+  type MediuxAssetKind,
+  type MediuxConflict,
+  type MediuxPreview,
+  type MediuxSetCard,
+  type MediuxSetType,
+} from "../../../lib/mediux";
+
+/** A set card's identity in the list: imported and browsed cards share it. */
+const cardKey = (card: Pick<MediuxSetCard, "setType" | "setId">) => `${card.setType}:${card.setId}`;
+
+function groupLabel(kind: MediuxAssetKind, count?: number): string {
+  switch (kind) {
+    case "poster":
+      return t("Poster");
+    case "backdrop":
+      return t("Backdrop");
+    case "logo":
+      return t("ClearLogo");
+    case "season_poster":
+      return count == null
+        ? t("Season Posters")
+        : t("Season Posters ({count})", { count: String(count) });
+    case "title_card":
+      return count == null
+        ? t("Episode Title Cards")
+        : t("Episode Title Cards ({count})", { count: String(count) });
+    case "collection_poster":
+      return count == null
+        ? t("Movie posters")
+        : t("Movie posters ({count})", { count: String(count) });
+  }
+}
+
+function setTypeLabel(type: MediuxSetType): string {
+  return {
+    movie: t("Movie set"),
+    show: t("Show set"),
+    collection: t("Collection set"),
+    boxset: t("Boxset"),
+  }[type];
+}
+
+function reasonLabel(reason: string | undefined): string {
+  switch (reason) {
+    case "not_in_library":
+      return t("Not in your library");
+    case "ambiguous_target":
+      return t("Matches more than one item");
+    case "edited_after":
+      return t("Changed since this set was applied");
+    default:
+      return t("Can't be applied here");
+  }
+}
+
+/** Chips for a collapsed card, from the card's own counts (before any preview loads). */
+function countChips(card: MediuxSetCard): string[] {
+  const c = card.counts ?? {};
+  const chips: string[] = [];
+  if (c.poster) chips.push(t("Poster"));
+  if (c.backdrop) chips.push(t("Backdrop"));
+  if (c.seasonPosters) chips.push(tn(c.seasonPosters, "{count} Season", "{count} Seasons"));
+  if (c.titleCards) chips.push(tn(c.titleCards, "{count} Title Card", "{count} Title Cards"));
+  if (c.collectionPosters)
+    chips.push(tn(c.collectionPosters, "{count} Movie Poster", "{count} Movie Posters"));
+  if (c.logo) chips.push(t("ClearLogo"));
+  return chips;
+}
+
+/** Default picks for a fresh preview: every eligible image except the ClearLogo. */
+function defaultSelection(preview: MediuxPreview, app?: MediuxApplication): Set<string> {
+  if (app) {
+    const applied = new Set(app.assets.filter((a) => a.status === "applied").map((a) => a.assetId));
+    return new Set(preview.assets.filter((a) => a.allowed && applied.has(a.id)).map((a) => a.id));
+  }
+  return new Set(preview.assets.filter((a) => a.allowed && a.kind !== "logo").map((a) => a.id));
+}
+
+function cardFromApplication(app: MediuxApplication): MediuxSetCard {
+  return {
+    setId: app.setId,
+    setType: app.setType,
+    title: app.title,
+    creator: app.creator,
+    dateUpdated: app.dateUpdated,
+    counts: {},
+    application: { id: app.id, autoSync: app.autoSync, skipTitleOverlays: app.skipTitleOverlays },
+  };
+}
+
+type Expanded = {
+  key: string;
+  card: MediuxSetCard;
+  preview: MediuxPreview | null;
+  error: unknown;
+  loading: boolean;
+  selected: Set<string>;
+  autoSync: boolean;
+  skipTitleOverlays: boolean;
+};
+
+/**
+ * MediUX Sets tab of the Title artwork drawer: browse or import a set, choose
+ * the images to apply, and restore what was there before. Footer actions are
+ * portalled into the drawer footer so they sit where every drawer's actions do.
+ */
+export function MediuxSets({
+  targetKey,
+  importOpen,
+  onImportOpenChange,
+  footer,
+  onApplied,
+}: {
+  targetKey: string;
+  importOpen: boolean;
+  onImportOpenChange: (open: boolean) => void;
+  footer: HTMLElement | null;
+  onApplied: () => void;
+}) {
+  const filterId = useId();
+  const [filter, setFilter] = useState("");
+  const debounced = useDebouncedValue(filter, 250);
+  const query = useMemo(() => parseSetFilter(debounced), [debounced]);
+  const [extra, setExtra] = useState<MediuxSetCard[]>([]);
+  const [cursor, setCursor] = useState<string | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [expanded, setExpanded] = useState<Expanded | null>(null);
+  const [busy, setBusy] = useState<null | "apply" | "revert" | "sync">(null);
+  const [actionError, setActionError] = useState<unknown>(null);
+  const [conflicts, setConflicts] = useState<MediuxConflict[]>([]);
+  const [imported, setImported] = useState<MediuxSetCard[]>([]);
+
+  const sets = useAsync(
+    async (signal) => {
+      const res = await mediuxApi.sets({ targetKey, sort: "popular", ...query }, signal);
+      return res;
+    },
+    [targetKey, query.q, query.creator, query.language],
+    targetKey,
+  );
+  const apps = useAsync(
+    async (signal) => (await mediuxApi.applications(targetKey, signal)) ?? [],
+    [targetKey],
+    targetKey,
+  );
+
+  useEffect(() => {
+    setExtra([]);
+    setCursor(sets.data?.nextCursor ?? null);
+  }, [sets.data]);
+
+  useEffect(() => {
+    setExpanded(null);
+    setImported([]);
+    setActionError(null);
+    setConflicts([]);
+  }, [targetKey]);
+
+  const appBySet = useMemo(() => {
+    const map = new Map<string, MediuxApplication>();
+    for (const app of apps.data ?? []) map.set(cardKey(app), app);
+    return map;
+  }, [apps.data]);
+
+  // Applied sets first (they are this title's state), then imports, then browse results.
+  const cards = useMemo(() => {
+    const seen = new Set<string>();
+    const out: MediuxSetCard[] = [];
+    const push = (card: MediuxSetCard) => {
+      const key = cardKey(card);
+      if (seen.has(key)) return;
+      seen.add(key);
+      const app = appBySet.get(key);
+      out.push(
+        app
+          ? {
+              ...card,
+              application: {
+                id: app.id,
+                autoSync: app.autoSync,
+                skipTitleOverlays: app.skipTitleOverlays,
+              },
+            }
+          : card,
+      );
+    };
+    for (const app of apps.data ?? []) {
+      const browsed = [...imported, ...(sets.data?.sets ?? []), ...extra].find(
+        (c) => cardKey(c) === cardKey(app),
+      );
+      push(browsed ?? cardFromApplication(app));
+    }
+    for (const card of imported) push(card);
+    for (const card of sets.data?.sets ?? []) push(card);
+    for (const card of extra) push(card);
+    return out;
+  }, [apps.data, appBySet, imported, sets.data, extra]);
+
+  const previewCtl = useRef<AbortController | null>(null);
+  const openCard = (
+    card: MediuxSetCard,
+    input?: { input: string; setType?: MediuxSetType },
+    known?: MediuxPreview,
+  ) => {
+    const key = cardKey(card);
+    if (expanded?.key === key && !known) {
+      setExpanded(null);
+      return;
+    }
+    previewCtl.current?.abort();
+    const app = appBySet.get(key);
+    setActionError(null);
+    setConflicts([]);
+    const base: Expanded = {
+      key,
+      card,
+      preview: known ?? null,
+      error: null,
+      loading: !known,
+      selected: known ? defaultSelection(known, app) : new Set(),
+      autoSync: app ? app.autoSync : true,
+      skipTitleOverlays: app ? app.skipTitleOverlays : true,
+    };
+    if (known && !known.syncAvailable) base.autoSync = false;
+    setExpanded(base);
+    if (known) return;
+    const ctl = new AbortController();
+    previewCtl.current = ctl;
+    mediuxApi
+      .preview(
+        { targetKey, input: input?.input ?? card.setId, setType: input?.setType ?? card.setType },
+        ctl.signal,
+      )
+      .then((preview) => {
+        if (ctl.signal.aborted) return;
+        setExpanded((cur) =>
+          cur?.key === key
+            ? {
+                ...cur,
+                preview,
+                loading: false,
+                selected: defaultSelection(preview, app),
+                autoSync: preview.syncAvailable ? cur.autoSync : false,
+              }
+            : cur,
+        );
+      })
+      .catch((error) => {
+        if (ctl.signal.aborted) return;
+        setExpanded((cur) => (cur?.key === key ? { ...cur, error, loading: false } : cur));
+      });
+  };
+  useEffect(() => () => previewCtl.current?.abort(), []);
+
+  const loadMore = async () => {
+    if (!cursor) return;
+    setLoadingMore(true);
+    try {
+      const res = await mediuxApi.sets({ targetKey, sort: "popular", ...query, cursor });
+      setExtra((cur) => [...cur, ...(res.sets ?? [])]);
+      setCursor(res.nextCursor ?? null);
+    } catch (e) {
+      setActionError(e);
+    } finally {
+      setLoadingMore(false);
+    }
+  };
+
+  const expandedApp = expanded ? appBySet.get(expanded.key) : undefined;
+
+  const refreshAfter = (app: MediuxApplication) => {
+    apps.setData([...(apps.data ?? []).filter((a) => a.id !== app.id), app]);
+    void apps.reload();
+    onApplied();
+  };
+
+  const apply = async () => {
+    if (!expanded?.preview) return;
+    setBusy("apply");
+    setActionError(null);
+    setConflicts([]);
+    try {
+      const res = await mediuxApi.apply({
+        previewId: expanded.preview.previewId,
+        assetIds: [...expanded.selected],
+        autoSync: expanded.autoSync,
+        skipTitleOverlays: expanded.skipTitleOverlays,
+      });
+      refreshAfter(res.application);
+      toast.success(t("MediUX set applied"), {
+        description: t("by {creator}", { creator: expanded.card.creator.username }),
+      });
+    } catch (e) {
+      const list = conflictList(e);
+      if (list.length) setConflicts(list);
+      setActionError(e);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const revert = async (assetIds?: string[]) => {
+    if (!expandedApp) return;
+    setBusy("revert");
+    setActionError(null);
+    try {
+      const res = await mediuxApi.revert(expandedApp.id, assetIds);
+      setConflicts(res.conflicts ?? []);
+      refreshAfter(res.application);
+      toast.success(
+        tn(res.restored, "Restored {count} image", "Restored {count} images"),
+        res.conflicts?.length
+          ? {
+              description: tn(
+                res.conflicts.length,
+                "{count} image changed since and was kept",
+                "{count} images changed since and were kept",
+              ),
+            }
+          : undefined,
+      );
+    } catch (e) {
+      setActionError(e);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const syncNow = async () => {
+    if (!expandedApp) return;
+    setBusy("sync");
+    setActionError(null);
+    try {
+      const res = await mediuxApi.sync(expandedApp.id);
+      setConflicts(res.conflicts ?? []);
+      refreshAfter(res.application);
+      toast.success(
+        res.changed
+          ? tn(res.changed, "{count} new image from MediUX", "{count} new images from MediUX")
+          : t("Already up to date"),
+      );
+    } catch (e) {
+      setActionError(e);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const updateApp = async (patch: { autoSync?: boolean; skipTitleOverlays?: boolean }) => {
+    setExpanded((cur) => (cur ? { ...cur, ...patch } : cur));
+    if (!expandedApp) return;
+    try {
+      const res = await mediuxApi.update(expandedApp.id, patch);
+      refreshAfter(res.application);
+    } catch (e) {
+      setExpanded((cur) =>
+        cur
+          ? {
+              ...cur,
+              autoSync: expandedApp.autoSync,
+              skipTitleOverlays: expandedApp.skipTitleOverlays,
+            }
+          : cur,
+      );
+      setActionError(e);
+    }
+  };
+
+  const footerActions = (
+    <div className="flex w-full flex-wrap items-center justify-between gap-2">
+      <Button
+        variant="outline"
+        disabled={!expandedApp || busy != null}
+        onClick={() => void revert()}
+      >
+        <RotateCcw size={14} aria-hidden="true" />
+        {busy === "revert" ? t("Restoring…") : t("Revert set")}
+      </Button>
+      <div className="flex flex-wrap gap-2">
+        {expandedApp ? (
+          <Button variant="outline" disabled={busy != null} onClick={() => void syncNow()}>
+            {busy === "sync" ? t("Checking…") : t("Sync now")}
+          </Button>
+        ) : null}
+        <Button
+          disabled={!expanded?.preview || expanded.selected.size === 0 || busy != null}
+          onClick={() => void apply()}
+        >
+          {busy === "apply" ? t("Applying…") : t("Apply set")}
+        </Button>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="space-y-3">
+      {importOpen ? (
+        <ImportPanel
+          targetKey={targetKey}
+          onCancel={() => onImportOpenChange(false)}
+          onPreview={(preview, input) => {
+            onImportOpenChange(false);
+            setImported((cur) => [
+              preview.set,
+              ...cur.filter((c) => cardKey(c) !== cardKey(preview.set)),
+            ]);
+            openCard(preview.set, input, preview);
+          }}
+        />
+      ) : null}
+
+      <div className="relative">
+        <label htmlFor={filterId} className="sr-only">
+          {t("Filter MediUX sets")}
+        </label>
+        <Search
+          size={14}
+          aria-hidden="true"
+          className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-fg-subtle"
+        />
+        <input
+          id={filterId}
+          type="search"
+          value={filter}
+          onChange={(e) => setFilter(e.target.value)}
+          placeholder={t("Filter by creator, language, textless…")}
+          className="h-9 w-full rounded-lg border border-border bg-surface pl-8 pr-3 text-sm text-fg shadow-xs placeholder:text-fg-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+        />
+      </div>
+
+      {actionError && !(actionError instanceof ApiError && actionError.code === "edited_after") ? (
+        <MutationError error={actionError} />
+      ) : null}
+      {conflicts.length ? (
+        <p
+          role="alert"
+          className="flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-fg"
+        >
+          <AlertTriangle size={14} className="mt-0.5 shrink-0 text-amber-500" aria-hidden="true" />
+          {tn(
+            conflicts.length,
+            "{count} image changed after you previewed it. Nothing was overwritten; review the marked image and try again.",
+            "{count} images changed after you previewed them. Nothing was overwritten; review the marked images and try again.",
+          )}
+        </p>
+      ) : null}
+
+      {sets.error && !cards.length ? (
+        <ErrorPanel error={sets.error} onRetry={() => void sets.reload()} />
+      ) : sets.loading && !cards.length ? (
+        <div className="py-10 text-center">
+          <Spinner size={20} label={t("Loading MediUX sets")} />
+        </div>
+      ) : !cards.length ? (
+        <p className="py-8 text-center text-sm text-fg-muted">
+          {debounced.trim()
+            ? t("No MediUX sets match this filter.")
+            : t("MediUX has no sets for this title yet.")}
+        </p>
+      ) : (
+        <ul className="space-y-2" aria-label={t("MediUX sets")}>
+          {cards.map((card) => {
+            const key = cardKey(card);
+            const open = expanded?.key === key;
+            return (
+              <li key={key}>
+                {open && expanded ? (
+                  <ExpandedSet
+                    card={card}
+                    state={expanded}
+                    app={expandedApp}
+                    conflicts={conflicts}
+                    busy={busy != null}
+                    onCollapse={() => setExpanded(null)}
+                    onRetry={() => {
+                      setExpanded(null);
+                      openCard(card);
+                    }}
+                    onSelect={(selected) =>
+                      setExpanded((cur) => (cur ? { ...cur, selected } : cur))
+                    }
+                    onAutoSync={(autoSync) => void updateApp({ autoSync })}
+                    onSkipTitles={(skipTitleOverlays) => void updateApp({ skipTitleOverlays })}
+                    onRevertAsset={(id) => void revert([id])}
+                  />
+                ) : (
+                  <CollapsedSet card={card} onOpen={() => openCard(card)} />
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+
+      {cursor ? (
+        <div className="flex justify-center">
+          <Button variant="ghost" size="sm" disabled={loadingMore} onClick={() => void loadMore()}>
+            {loadingMore ? t("Loading…") : t("Show more sets")}
+          </Button>
+        </div>
+      ) : null}
+
+      {footer ? createPortal(footerActions, footer) : null}
+    </div>
+  );
+}
+
+function conflictList(e: unknown): MediuxConflict[] {
+  if (!(e instanceof ApiError) || e.status !== 409) return [];
+  const details = (e.body as { error?: { details?: { conflicts?: unknown } } } | null)?.error
+    ?.details?.conflicts;
+  return Array.isArray(details)
+    ? details.filter(
+        (c): c is MediuxConflict =>
+          typeof c === "object" && c !== null && typeof (c as MediuxConflict).assetId === "string",
+      )
+    : [{ assetId: "", reason: "edited_after" }];
+}
+
+function AppliedBadge({ application }: { application: MediuxSetCard["application"] }) {
+  if (!application) return null;
+  return (
+    <Badge variant="success" className="shrink-0">
+      {application.autoSync ? t("Applied · Auto-sync") : t("Applied")}
+    </Badge>
+  );
+}
+
+function CollapsedSet({ card, onOpen }: { card: MediuxSetCard; onOpen: () => void }) {
+  return (
+    <button
+      type="button"
+      aria-expanded={false}
+      onClick={onOpen}
+      className="flex w-full flex-wrap items-center gap-2 rounded-xl border border-border bg-surface px-4 py-3 text-left transition-colors hover:border-border-strong hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+    >
+      <span className="text-sm text-fg-muted">
+        {t("by")} <span className="font-semibold text-fg">{card.creator.username}</span>
+      </span>
+      <AppliedBadge application={card.application} />
+      {card.setType === "collection" || card.setType === "boxset" ? (
+        <Badge variant="info">{setTypeLabel(card.setType)}</Badge>
+      ) : null}
+      {card.textless ? <Badge variant="outline">{t("Textless")}</Badge> : null}
+      {countChips(card).map((chip) => (
+        <Badge key={chip} variant="outline" className="font-normal">
+          {chip}
+        </Badge>
+      ))}
+      <ChevronRight size={14} aria-hidden="true" className="ml-auto text-fg-subtle" />
+    </button>
+  );
+}
+
+function ExpandedSet({
+  card,
+  state,
+  app,
+  conflicts,
+  busy,
+  onCollapse,
+  onRetry,
+  onSelect,
+  onAutoSync,
+  onSkipTitles,
+  onRevertAsset,
+}: {
+  card: MediuxSetCard;
+  state: Expanded;
+  app: MediuxApplication | undefined;
+  conflicts: MediuxConflict[];
+  busy: boolean;
+  onCollapse: () => void;
+  onRetry: () => void;
+  onSelect: (selected: Set<string>) => void;
+  onAutoSync: (on: boolean) => void;
+  onSkipTitles: (on: boolean) => void;
+  onRevertAsset: (assetId: string) => void;
+}) {
+  const { preview } = state;
+  const headingId = useId();
+  const assets = preview?.assets ?? [];
+  const groups = MEDIUX_GROUPS.map((kind) => ({
+    kind,
+    all: assets.filter((a) => a.kind === kind),
+    allowed: assets.filter((a) => a.kind === kind && a.allowed),
+  })).filter((g) => g.all.length > 0);
+  const thumbs =
+    card.thumbs && card.thumbs.length
+      ? card.thumbs
+      : [
+          assets.find((a) => a.kind === "poster" || a.kind === "collection_poster"),
+          assets.find((a) => a.kind === "season_poster"),
+          assets.find((a) => a.kind === "title_card" || a.kind === "backdrop"),
+        ]
+          .filter((a): a is MediuxAsset => Boolean(a))
+          .map((a) => ({ kind: a.kind, label: a.targetLabel, imageUrl: a.imageUrl }));
+  const statusById = new Map(app?.assets.map((a) => [a.assetId, a.status]) ?? []);
+  const conflictIds = new Set(conflicts.map((c) => c.assetId));
+  const syncAvailable = preview ? preview.syncAvailable : (app?.syncAvailable ?? false);
+
+  const toggleGroup = (ids: string[], on: boolean) => {
+    const next = new Set(state.selected);
+    for (const id of ids) {
+      if (on) next.add(id);
+      else next.delete(id);
+    }
+    onSelect(next);
+  };
+
+  return (
+    <section
+      aria-labelledby={headingId}
+      className="space-y-4 rounded-xl border border-primary/70 bg-surface p-4 shadow-sm ring-1 ring-primary/30"
+    >
+      <header className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          aria-expanded
+          onClick={onCollapse}
+          className="rounded text-left text-sm text-fg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+        >
+          <span id={headingId}>
+            {t("by")} <span className="font-semibold text-fg">{card.creator.username}</span>
+          </span>
+        </button>
+        <AppliedBadge application={card.application} />
+        {card.setType !== "show" && card.setType !== "movie" ? (
+          <Badge variant="info">{setTypeLabel(card.setType)}</Badge>
+        ) : null}
+        <span className="ml-auto font-mono text-xs text-fg-subtle">#{card.setId}</span>
+      </header>
+
+      {thumbs.length ? (
+        <div className="flex gap-2" aria-hidden={state.loading}>
+          {thumbs.slice(0, 3).map((thumb) => {
+            const landscape = thumb.kind === "title_card" || thumb.kind === "backdrop";
+            return (
+              <figure
+                key={`${thumb.kind}:${thumb.imageUrl}`}
+                className={cn(
+                  "relative h-28 min-w-0 shrink overflow-hidden rounded-lg bg-bg-subtle sm:h-32",
+                  landscape ? "aspect-video" : "aspect-[2/3]",
+                )}
+              >
+                <Artwork
+                  src={thumb.imageUrl}
+                  alt={thumb.label}
+                  className="h-full w-full"
+                  imgClassName="object-cover"
+                />
+                {thumb.kind !== "poster" && thumb.kind !== "collection_poster" ? (
+                  <figcaption className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 to-transparent px-2 pb-1.5 pt-4 text-[11px] font-medium text-white">
+                    {thumb.label}
+                  </figcaption>
+                ) : null}
+              </figure>
+            );
+          })}
+        </div>
+      ) : null}
+
+      {state.loading ? (
+        <div className="py-4 text-center">
+          <Spinner size={18} label={t("Loading set images")} />
+        </div>
+      ) : state.error ? (
+        <ErrorPanel error={state.error} onRetry={onRetry} />
+      ) : (
+        <>
+          <fieldset className="grid grid-cols-1 gap-x-4 gap-y-2.5 sm:grid-cols-2">
+            <legend className="sr-only">{t("Images to apply")}</legend>
+            {groups.map((g) => {
+              const ids = g.allowed.map((a) => a.id);
+              const picked = ids.filter((id) => state.selected.has(id)).length;
+              const plural =
+                g.kind === "season_poster" ||
+                g.kind === "title_card" ||
+                g.kind === "collection_poster";
+              return (
+                <GroupCheckbox
+                  key={g.kind}
+                  label={groupLabel(g.kind, plural ? g.allowed.length : undefined)}
+                  checked={picked > 0 && picked === ids.length}
+                  indeterminate={picked > 0 && picked < ids.length}
+                  disabled={ids.length === 0 || busy}
+                  onChange={(on) => toggleGroup(ids, on)}
+                />
+              );
+            })}
+          </fieldset>
+
+          <AssetChooser
+            assets={assets}
+            selected={state.selected}
+            statusById={statusById}
+            conflictIds={conflictIds}
+            busy={busy}
+            canRevert={Boolean(app)}
+            onSelect={onSelect}
+            onRevert={onRevertAsset}
+          />
+
+          <div className="space-y-2.5 border-t border-border pt-3">
+            <label className="flex items-center justify-between gap-3 text-sm text-fg">
+              <span>
+                {card.setType === "show" || card.setType === "boxset"
+                  ? t("Auto-sync new seasons & episode cards")
+                  : t("Auto-sync updates to this set")}
+                {!syncAvailable ? (
+                  <span className="block text-xs text-fg-muted">
+                    {t("Pasted YAML can't be checked for new images.")}
+                  </span>
+                ) : null}
+              </span>
+              <Switch
+                checked={syncAvailable && state.autoSync}
+                disabled={!syncAvailable || busy}
+                onChange={(e) => onAutoSync(e.currentTarget.checked)}
+              />
+            </label>
+            <label className="flex items-center justify-between gap-3 text-sm text-fg">
+              <span>{t("Skip title/logo overlays on MediUX art")}</span>
+              <Switch
+                checked={state.skipTitleOverlays}
+                disabled={busy}
+                onChange={(e) => onSkipTitles(e.currentTarget.checked)}
+              />
+            </label>
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
+
+function GroupCheckbox({
+  label,
+  checked,
+  indeterminate,
+  disabled,
+  onChange,
+}: {
+  label: string;
+  checked: boolean;
+  indeterminate: boolean;
+  disabled: boolean;
+  onChange: (on: boolean) => void;
+}) {
+  const ref = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (ref.current) ref.current.indeterminate = indeterminate;
+  }, [indeterminate]);
+  return (
+    <label className={cn("flex items-center gap-2 text-sm text-fg", disabled && "opacity-60")}>
+      <Checkbox
+        ref={ref}
+        checked={checked}
+        disabled={disabled}
+        aria-checked={indeterminate ? "mixed" : checked}
+        onChange={(e) => onChange(e.currentTarget.checked)}
+      />
+      {label}
+    </label>
+  );
+}
+
+/** Per-image choice: every image in the set, by season, with what it replaces. */
+function AssetChooser({
+  assets,
+  selected,
+  statusById,
+  conflictIds,
+  busy,
+  canRevert,
+  onSelect,
+  onRevert,
+}: {
+  assets: MediuxAsset[];
+  selected: Set<string>;
+  statusById: Map<string, string>;
+  conflictIds: Set<string>;
+  busy: boolean;
+  canRevert: boolean;
+  onSelect: (selected: Set<string>) => void;
+  onRevert: (assetId: string) => void;
+}) {
+  const { locale } = useLocale();
+  const [open, setOpen] = useState(false);
+  const panelId = useId();
+  const sections = useMemo(() => {
+    const out: { key: string; label: string; items: MediuxAsset[] }[] = [];
+    const add = (key: string, label: string, item: MediuxAsset) => {
+      let s = out.find((x) => x.key === key);
+      if (!s) out.push((s = { key, label, items: [] }));
+      s.items.push(item);
+    };
+    const sorted = [...assets].sort(
+      (a, b) =>
+        (a.seasonNumber ?? -1) - (b.seasonNumber ?? -1) ||
+        (a.episodeNumber ?? -1) - (b.episodeNumber ?? -1),
+    );
+    for (const a of sorted) {
+      if (a.kind === "season_poster" || a.kind === "title_card") {
+        const n = a.seasonNumber ?? 0;
+        add(`s${n}`, n === 0 ? t("Specials") : t("Season {number}", { number: String(n) }), a);
+      } else if (a.kind === "collection_poster") add("movies", t("Movies"), a);
+      else add("title", t("Title"), a);
+    }
+    return out;
+  }, [assets, locale]);
+  if (assets.length <= 1) return null;
+  const toggle = (id: string) => {
+    const next = new Set(selected);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    onSelect(next);
+  };
+  return (
+    <div>
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-controls={panelId}
+        onClick={() => setOpen((v) => !v)}
+        className="inline-flex items-center gap-1 rounded-md text-sm font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+      >
+        <ChevronRight
+          size={14}
+          aria-hidden="true"
+          className={cn("transition-transform", open && "rotate-90")}
+        />
+        {t("Choose images ({selected} of {total})", {
+          selected: String(selected.size),
+          total: String(assets.filter((a) => a.allowed).length),
+        })}
+      </button>
+      {open ? (
+        <div id={panelId} className="mt-3 space-y-4">
+          {sections.map((section) => (
+            <div key={section.key} className="space-y-2">
+              <h4 className="text-xs font-semibold uppercase tracking-wide text-fg-muted">
+                {section.label}
+              </h4>
+              <ul className="grid grid-cols-4 gap-2 sm:grid-cols-6">
+                {section.items.map((asset) => (
+                  <AssetTile
+                    key={asset.id}
+                    asset={asset}
+                    selected={selected.has(asset.id)}
+                    status={statusById.get(asset.id)}
+                    conflict={conflictIds.has(asset.id)}
+                    busy={busy}
+                    canRevert={canRevert}
+                    onToggle={() => toggle(asset.id)}
+                    onRevert={() => onRevert(asset.id)}
+                  />
+                ))}
+              </ul>
+            </div>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function AssetTile({
+  asset,
+  selected,
+  status,
+  conflict,
+  busy,
+  canRevert,
+  onToggle,
+  onRevert,
+}: {
+  asset: MediuxAsset;
+  selected: boolean;
+  status?: string;
+  conflict: boolean;
+  busy: boolean;
+  canRevert: boolean;
+  onToggle: () => void;
+  onRevert: () => void;
+}) {
+  const landscape =
+    asset.kind === "title_card" || asset.kind === "backdrop" || asset.kind === "logo";
+  const edited = conflict || status === "edited_after";
+  return (
+    <li className={cn("min-w-0 space-y-1", landscape && "col-span-2")}>
+      <label
+        className={cn(
+          "relative block overflow-hidden rounded-lg border-2",
+          !asset.allowed
+            ? "cursor-not-allowed border-transparent opacity-50"
+            : selected
+              ? "cursor-pointer border-primary"
+              : "cursor-pointer border-transparent",
+          edited && "border-amber-500",
+        )}
+        title={
+          !asset.allowed
+            ? reasonLabel(asset.reason)
+            : edited
+              ? reasonLabel("edited_after")
+              : undefined
+        }
+      >
+        <Artwork
+          src={asset.imageUrl}
+          alt={asset.targetLabel}
+          className={landscape ? "aspect-video" : "aspect-[2/3]"}
+          imgClassName={asset.kind === "logo" ? "object-contain" : "object-cover"}
+        />
+        <Checkbox
+          className="absolute left-1.5 top-1.5"
+          checked={selected}
+          disabled={!asset.allowed || busy}
+          aria-label={t("Apply {image}", { image: asset.targetLabel })}
+          onChange={onToggle}
+        />
+        {asset.current?.imageUrl ? (
+          <span
+            className={cn(
+              "absolute bottom-1 right-1 overflow-hidden rounded border border-white/40 shadow",
+              landscape ? "w-1/5" : "w-1/4",
+            )}
+            title={t("Current image")}
+          >
+            <Artwork
+              src={asset.current.imageUrl}
+              alt={t("Current image for {image}", { image: asset.targetLabel })}
+              className={landscape ? "aspect-video" : "aspect-[2/3]"}
+              imgClassName="object-cover"
+            />
+          </span>
+        ) : null}
+      </label>
+      <p className="truncate text-[11px] text-fg-muted" title={asset.targetLabel}>
+        {asset.targetLabel}
+      </p>
+      {!asset.allowed ? (
+        <p className="text-[11px] text-fg-subtle">{reasonLabel(asset.reason)}</p>
+      ) : edited ? (
+        <p className="text-[11px] text-amber-600 dark:text-amber-400">
+          {reasonLabel("edited_after")}
+        </p>
+      ) : null}
+      {canRevert && status === "applied" ? (
+        <button
+          type="button"
+          disabled={busy}
+          onClick={onRevert}
+          className="inline-flex items-center gap-1 rounded text-[11px] font-medium text-primary hover:underline disabled:opacity-50"
+          aria-label={t("Restore previous {image}", { image: asset.targetLabel })}
+        >
+          <RotateCcw size={11} aria-hidden="true" />
+          {t("Restore")}
+        </button>
+      ) : null}
+    </li>
+  );
+}
+
+/** "Import URL / YAML": a MediUX link, set or boxset ID, or a Kometa YAML export. */
+function ImportPanel({
+  targetKey,
+  onCancel,
+  onPreview,
+}: {
+  targetKey: string;
+  onCancel: () => void;
+  onPreview: (preview: MediuxPreview, input: { input: string; setType?: MediuxSetType }) => void;
+}) {
+  const id = useId();
+  const [value, setValue] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const [choices, setChoices] = useState<MediuxSetType[] | null>(null);
+  const submit = async (setType?: MediuxSetType) => {
+    const input = value.trim();
+    if (!input) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const preview = await mediuxApi.preview({ targetKey, input, setType });
+      setChoices(null);
+      onPreview(preview, { input, setType });
+    } catch (e) {
+      const ambiguous = ambiguousSetTypes(e);
+      if (ambiguous) setChoices(ambiguous);
+      else setError(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <form
+      className="space-y-2 rounded-xl border border-border bg-bg-subtle p-3"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void submit();
+      }}
+    >
+      <label htmlFor={id} className="block text-sm font-medium text-fg">
+        {t("MediUX link, set ID, boxset ID or YAML")}
+      </label>
+      <Textarea
+        id={id}
+        autoFocus
+        rows={3}
+        value={value}
+        onChange={(e) => {
+          setValue(e.target.value);
+          setChoices(null);
+        }}
+        placeholder="https://mediux.io/show-set/18492"
+        className="font-mono text-xs"
+      />
+      {error ? <MutationError error={error} /> : null}
+      {choices ? (
+        <div role="group" aria-label={t("Which kind of set is this?")} className="space-y-1.5">
+          <p className="text-xs text-fg-muted">
+            {t("This ID matches more than one set. Pick one:")}
+          </p>
+          <div className="flex flex-wrap gap-2">
+            {choices.map((type) => (
+              <Button
+                key={type}
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={busy}
+                onClick={() => void submit(type)}
+              >
+                {setTypeLabel(type)}
+              </Button>
+            ))}
+          </div>
+        </div>
+      ) : null}
+      <div className="flex justify-end gap-2">
+        <Button type="button" size="sm" variant="ghost" onClick={onCancel}>
+          {t("Cancel")}
+        </Button>
+        <Button type="submit" size="sm" disabled={!value.trim() || busy}>
+          {busy ? t("Loading…") : t("Preview set")}
+        </Button>
+      </div>
+    </form>
+  );
+}

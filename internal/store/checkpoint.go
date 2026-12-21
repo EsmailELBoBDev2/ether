@@ -24,6 +24,8 @@ const walCheckpointInterval = time.Second
 // from being recycled, even if PASSIVE has already copied all of its pages.
 const activeWALLimit = 2 * journalSizeLimit
 
+const walFrameHeaderBytes = 24
+
 type checkpointFenceKey struct{}
 
 // Checkpoint copies WAL frames back into the database using PASSIVE only.
@@ -63,6 +65,8 @@ func walCheckpoint(ctx context.Context, conn *sql.Conn, mode string) (busy, logF
 	}
 	var query string
 	switch mode {
+	case "NOOP":
+		query = `PRAGMA wal_checkpoint(NOOP)`
 	case "PASSIVE":
 		query = `PRAGMA wal_checkpoint(PASSIVE)`
 	case "TRUNCATE":
@@ -237,10 +241,6 @@ func checkpointLargeWAL(ctx context.Context, db *sql.DB) (walProgress, error) {
 		return walProgress{}, err
 	}
 	defer conn.Close()
-	var version int64
-	if err := conn.QueryRowContext(ctx, `PRAGMA data_version`).Scan(&version); err != nil {
-		return walProgress{}, err
-	}
 	busy, frames, copied, err := walCheckpoint(ctx, conn, "PASSIVE")
 	if err != nil {
 		return walProgress{}, err
@@ -254,9 +254,9 @@ func checkpointLargeWAL(ctx context.Context, db *sql.DB) (walProgress, error) {
 	if err := conn.QueryRowContext(ctx, `PRAGMA page_size`).Scan(&pageSize); err != nil {
 		return walProgress{}, err
 	}
-	state := walProgress{frames: frames, pending: frames - copied, frameBytes: pageSize + 24}
+	state := walProgress{frames: frames, pending: frames - copied, frameBytes: pageSize + walFrameHeaderBytes}
 	if int64(frames)*state.frameBytes > journalSizeLimit && state.pending == 0 {
-		done, _, err := tryReclaimWAL(ctx, conn, version)
+		done, _, err := tryReclaimWAL(ctx, conn, state.frameBytes)
 		if done || err != nil {
 			return walProgress{}, err
 		}
@@ -264,11 +264,16 @@ func checkpointLargeWAL(ctx context.Context, db *sql.DB) (walProgress, error) {
 	return state, nil
 }
 
+// maxReclaimTail bounds how much checkpoint I/O can run under the writer
+// fence after PASSIVE has copied the WAL.
+const maxReclaimTail = 256 << 10
+
 // The fence prevents an in-process writer from appending frames between the
-// data-version check and TRUNCATE. SQLite's native busy handler stays off:
-// a reader or an external writer wins immediately. PASSIVE did the copying
-// before taking this fence, so it never queues a large copy behind writers.
-func tryReclaimWAL(ctx context.Context, conn *sql.Conn, version int64) (truncated, blocked bool, err error) {
+// NOOP check and TRUNCATE. Give up if writers have added a large tail, but
+// permit a short commit in that gap so steady foreground writes don't keep
+// chunk writers held indefinitely. A reader or external writer wins
+// immediately because SQLite's busy handler is off during the attempt.
+func tryReclaimWAL(ctx context.Context, conn *sql.Conn, frameBytes int64) (truncated, blocked bool, err error) {
 	gate := connGate(conn)
 	if gate == nil {
 		return false, false, nil
@@ -288,11 +293,11 @@ func tryReclaimWAL(ctx context.Context, conn *sql.Conn, version int64) (truncate
 	// is not an event for the reclaimer, whose own truncate this may be: a
 	// truncate that a reader stopped would otherwise run again at once.
 	defer gate.releaseTurn(false)
-	var current int64
-	if err := conn.QueryRowContext(ctx, `PRAGMA data_version`).Scan(&current); err != nil || version != current {
+	busy, frames, copied, err := walCheckpoint(ctx, conn, "NOOP")
+	if err != nil || busy != 0 || frames < 0 || int64(frames-copied)*frameBytes > maxReclaimTail {
 		return false, false, err
 	}
-	busy, _, _, err := walCheckpoint(context.WithValue(ctx, checkpointFenceKey{}, gate), conn, "TRUNCATE")
+	busy, _, _, err = walCheckpoint(context.WithValue(ctx, checkpointFenceKey{}, gate), conn, "TRUNCATE")
 	if err != nil || busy != 0 {
 		return false, err == nil && busy != 0, err
 	}

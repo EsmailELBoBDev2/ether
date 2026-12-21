@@ -3,8 +3,80 @@ package store
 import (
 	"context"
 	"runtime"
+	"sync"
 	"testing"
 )
+
+func TestWALReclaimBoundsWorkAfterConcurrentCommit(t *testing.T) {
+	const shortWrite = `INSERT INTO hold_rows(id,v) VALUES (10000,x'cafe')`
+	for _, tc := range []struct {
+		name     string
+		write    string
+		truncate bool
+	}{
+		{"short tail", shortWrite, true},
+		{"large tail", holdRows, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, gate, _ := openHoldDB(t)
+			ctx := t.Context()
+			if _, err := db.ExecContext(ctx, holdRows); err != nil {
+				t.Fatal(err)
+			}
+			// Keep a reader on the copied prefix so the next writer must
+			// append to this WAL instead of restarting it.
+			unpin := sync.OnceFunc(pinSnapshot(t, db))
+			defer unpin()
+			conn, err := db.Conn(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			var pageSize int64
+			if err := conn.QueryRowContext(ctx, `PRAGMA page_size`).Scan(&pageSize); err != nil {
+				t.Fatal(err)
+			}
+			frameBytes := pageSize + walFrameHeaderBytes
+			busy, frames, prefix, err := walCheckpoint(ctx, conn, "PASSIVE")
+			if err != nil || busy != 0 || frames != prefix || int64(prefix)*frameBytes <= maxReclaimTail {
+				t.Fatalf("initial copy: busy=%d frames=%d copied=%d (%d bytes, want >%d) err=%v",
+					busy, frames, prefix, int64(prefix)*frameBytes, maxReclaimTail, err)
+			}
+			// Commit on a different connection between the copy and the
+			// truncate attempt, as a foreground writer can on a live pool.
+			if _, err := db.ExecContext(ctx, tc.write); err != nil {
+				t.Fatal(err)
+			}
+			busy, frames, copied, err := walCheckpoint(ctx, conn, "NOOP")
+			tail := int64(frames-copied) * frameBytes
+			if err != nil || busy != 0 || copied != prefix || tail <= 0 || (tail <= maxReclaimTail) != tc.truncate {
+				t.Fatalf("after append: busy=%d frames=%d copied=%d (want %d) tail=%d bytes err=%v",
+					busy, frames, copied, prefix, tail, err)
+			}
+			t.Logf("PASSIVE copied %d bytes; the writer appended %d bytes", int64(prefix)*frameBytes, tail)
+			unpin()
+			truncated, blocked, err := tryReclaimWAL(ctx, conn, frameBytes)
+			if err != nil || blocked || truncated != tc.truncate {
+				t.Fatalf("truncate=%v blocked=%v err=%v, want truncate=%v", truncated, blocked, err, tc.truncate)
+			}
+			if size := measuredWAL(t, gate); (size == 0) != tc.truncate {
+				t.Errorf("WAL size=%d after truncate=%v", size, truncated)
+			}
+			if tc.truncate {
+				var value string
+				if err := db.QueryRowContext(ctx, `SELECT hex(v) FROM hold_rows WHERE id=10000`).Scan(&value); err != nil || value != "CAFE" {
+					t.Fatalf("short commit after reclaim: value=%q err=%v", value, err)
+				}
+			} else {
+				busy, remaining, checkpointed, err := walCheckpoint(ctx, conn, "NOOP")
+				if err != nil || busy != 0 || remaining != frames || checkpointed != prefix {
+					t.Fatalf("large tail after declined reclaim: busy=%d frames=%d copied=%d err=%v, want frames=%d copied=%d",
+						busy, remaining, checkpointed, err, frames, prefix)
+				}
+			}
+		})
+	}
+}
 
 // A bulk writer between batches (WaitWALBudget) waits only for a WAL over
 // its budget that this process can truncate, and then only until it has

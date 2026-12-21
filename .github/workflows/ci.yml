@@ -911,7 +911,7 @@ jobs:
         run: |
           shard_count=12
           matrix=$(jq -cn --argjson count "$shard_count" '{shard: [range($count)], total: [$count]}')
-          pg_partition=pg-balanced-v1
+          pg_partition=pg-balanced-v2
           pg_matrix=$(jq -c --arg partition "$pg_partition" '. + {partition: [$partition]}' <<< "$matrix")
           printf 'matrix=%s\nshard-count=%s\n' "$matrix" "$shard_count" >> "$GITHUB_OUTPUT"
           printf 'pg-matrix=%s\npg-partition=%s\n' "$pg_matrix" "$pg_partition" >> "$GITHUB_OUTPUT"

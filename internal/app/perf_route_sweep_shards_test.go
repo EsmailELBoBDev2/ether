@@ -30,7 +30,7 @@ type routeSweepShard struct {
 	only *regexp.Regexp
 }
 
-const routeSweepPGBalancedPartition = "pg-balanced-v1"
+const routeSweepPGBalancedPartition = "pg-balanced-v2"
 
 func readRouteSweepShard(t *testing.T) routeSweepShard {
 	t.Helper()
@@ -69,7 +69,7 @@ func readRouteSweepShard(t *testing.T) routeSweepShard {
 		t.Fatalf("ETHER_ROUTE_SWEEP_SHARD must be a zero-based index and shard count, for example 0/12")
 	}
 	if partition == routeSweepPGBalancedPartition && n != 12 {
-		t.Fatal("pg-balanced-v1 requires exactly 12 route sweep shards")
+		t.Fatalf("%s requires exactly 12 route sweep shards", partition)
 	}
 	return routeSweepShard{index: i, total: n, partition: partition}
 }
@@ -101,18 +101,25 @@ func (shard routeSweepShard) includes(key perfharness.SweepKey) bool {
 	if shard.total == 1 {
 		return true
 	}
+	pattern := perfharness.RedactSweepReportText(key.Pattern)
 	hash := fnv.New64a()
-	fmt.Fprintln(hash, key.Surface, key.Method, perfharness.RedactSweepReportText(key.Pattern), key.Client, key.Variant)
+	fmt.Fprintln(hash, key.Surface, key.Method, pattern, key.Client, key.Variant)
 	owner := int(hash.Sum64() % uint64(shard.total))
-	// In the hosted PG replay, bucket 11 had 24 database recreations and
-	// timed out. Buckets 4 and 8 each had 12. Move the Emby and Vela commands
-	// from bucket 11 to those two shards, respectively. Preserve every other
-	// hash assignment, including reads and the original residents of 4 and 8.
-	if shard.partition == routeSweepPGBalancedPartition && owner == 11 && key.Method != http.MethodGet && key.Method != http.MethodHead {
-		switch key.Surface {
-		case "emby":
+	// Hosted PG buckets 10 and 11 timed out after 27 and 24 small-scale
+	// database recreations. Redistribute groups of commands that caused
+	// those resets to buckets with measured replay headroom. Bucket 4 had
+	// the shortest completed replay and takes the largest share.
+	if shard.partition == routeSweepPGBalancedPartition && key.Method != http.MethodGet && key.Method != http.MethodHead {
+		switch {
+		case owner == 10 && key.Surface == "emby" && strings.HasPrefix(pattern, "/emby/Users/"):
+			owner = 0
+		case owner == 10 && key.Surface == "jellyfin" && strings.HasPrefix(key.Client, "Capture "):
+			owner = 1
+		case owner == 10 && (key.Surface == "emby" || key.Surface == "jellyfin"):
 			owner = 4
-		case "vela":
+		case owner == 11 && key.Surface == "emby":
+			owner = 4
+		case owner == 11 && key.Surface == "vela":
 			owner = 8
 		}
 	}
@@ -247,22 +254,41 @@ func TestRouteSweepPartitionOwnershipAndSnapshots(t *testing.T) {
 			Client:         client, Variant: variant,
 		}
 	}
-	emby := key("emby", http.MethodDelete, "/emby/Playlists/{matrixPlaylist}", "emby-sdk", "")
-	vela := key("vela", http.MethodPut, "/vela/v0/surfaces/matrixsports.scorebug/setting", "vela",
-		fmt.Sprintf("%x", sha256.Sum256([]byte("{\"enabled\":true}\n\n"))))
-	jellyfin := key("jellyfin", http.MethodPost, "/jellyfin/Sessions/Capabilities?PlayableMediaTypes=Video&SupportsMediaControl=true", "infuse-jellyfin", "")
+	variantForBody := func(body string) string {
+		return fmt.Sprintf("%x", sha256.Sum256([]byte(body+"\n\n")))
+	}
+	commands := []struct {
+		key              perfharness.SweepKey
+		savedOwner       int
+		owner10, owner11 int
+	}{
+		{key("emby", http.MethodPost, "/emby/Users/{userId}/Configuration", "emby-sdk",
+			variantForBody(`{"SubtitleMode":"Always","SubtitleLanguagePreference":"en"}`)), 10, 0, 4},
+		{key("jellyfin", http.MethodPost, "/jellyfin/Users/{userId}/PlayedItems/{movieId}", "Capture swiftfin", ""), -1, 1, 11},
+		{key("jellyfin", http.MethodPost, "/jellyfin/Users/{userId}/PlayedItems/{movieId}", "infuse-jellyfin", ""), 10, 4, 11},
+		{key("emby", http.MethodDelete, "/emby/Auth/Keys/{mbScratchKey}", "emby-sdk", ""), 10, 4, 4},
+		{key("emby", http.MethodDelete, "/emby/Playlists/{matrixPlaylist}", "emby-sdk", ""), 11, 4, 4},
+		{key("vela", http.MethodPut, "/vela/v0/surfaces/matrixsports.scorebug/setting", "vela",
+			variantForBody(`{"enabled":true}`)), 11, 10, 8},
+		{key("jellyfin", http.MethodPost, "/jellyfin/Sessions/Capabilities?PlayableMediaTypes=Video&SupportsMediaControl=true", "infuse-jellyfin", ""), 11, 4, 11},
+	}
 	restricted := key("vela", http.MethodHead, "/vela/v0/bootstrap", "vela restricted", "")
 	credential := key("plex", http.MethodGet, "/hubs?X-Plex-Token=example-fixture-token", "plex-appletv restricted", "fixture-variant")
-	requests := []perfharness.SweepKey{emby, vela, jellyfin, restricted, credential}
-	// Populate every legacy bucket, including the original residents of the
-	// receiving shards and commands on the same surfaces outside bucket 11.
+	requests := []perfharness.SweepKey{restricted, credential}
 	for n := range 128 {
-		variant := strconv.Itoa(n)
-		requests = append(requests,
-			key("emby", emby.Method, emby.Pattern, emby.Client, variant),
-			key("vela", vela.Method, vela.Pattern, vela.Client, variant),
-			key("vela", http.MethodGet, "/vela/v0/screens/fixture-"+variant, "vela", ""),
-		)
+		variant := restricted
+		variant.Variant = strconv.Itoa(n)
+		requests = append(requests, variant)
+	}
+	// Populate every legacy bucket, including the original residents of the
+	// receiving shards and variants of each command outside its old bucket.
+	for _, command := range commands {
+		requests = append(requests, command.key)
+		for n := range 128 {
+			variant := command.key
+			variant.Variant = strconv.Itoa(n)
+			requests = append(requests, variant)
+		}
 	}
 	for _, partition := range []string{"", routeSweepPGBalancedPartition} {
 		name := "legacy SQLite"
@@ -298,19 +324,22 @@ func TestRouteSweepPartitionOwnershipAndSnapshots(t *testing.T) {
 					return shard.includes(request)
 				})
 				want := legacy
-				switch request {
-				case emby, vela, jellyfin:
-					if legacy != 11 {
-						t.Fatalf("saved request %v had legacy shard %d, want 11", request, legacy)
+				for _, command := range commands {
+					if request.MatrixRouteKey != command.key.MatrixRouteKey || request.Client != command.key.Client {
+						continue
 					}
-				}
-				if partition != "" && legacy == 11 {
-					switch request.MatrixRouteKey {
-					case emby.MatrixRouteKey:
-						want = 4
-					case vela.MatrixRouteKey:
-						want = 8
+					if command.savedOwner >= 0 && request == command.key && legacy != command.savedOwner {
+						t.Fatalf("saved request %v had legacy shard %d, want %d", request, legacy, command.savedOwner)
 					}
+					if partition != "" {
+						switch legacy {
+						case 10:
+							want = command.owner10
+						case 11:
+							want = command.owner11
+						}
+					}
+					break
 				}
 				phases := []string{"cold"}
 				if request.Method == http.MethodGet || request.Method == http.MethodHead {

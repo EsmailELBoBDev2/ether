@@ -20,7 +20,8 @@ func memoizePlexReadPattern(pattern string) bool {
 	if strings.HasPrefix(pattern, "/library/parts/") || strings.HasPrefix(pattern, "/library/streams/") {
 		return false
 	}
-	return strings.HasPrefix(pattern, "/library") ||
+	return pattern == "/status/sessions" ||
+		strings.HasPrefix(pattern, "/library") ||
 		strings.HasPrefix(pattern, "/hubs") ||
 		strings.HasPrefix(pattern, "/search") ||
 		strings.HasPrefix(pattern, "/playlists") ||

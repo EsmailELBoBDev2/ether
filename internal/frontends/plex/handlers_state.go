@@ -772,11 +772,12 @@ func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 	pr := FromContext(ctx)
 	ctx = frontend.WithWatchOrigin(ctx, frontend.WatchOrigin{SuppressMetadataRefresh: true, Surface: "plex", SessionID: pr.SessionID, ClientID: pr.ClientID})
 	entries := s.sessionEntries(ctx)
-	sort.Slice(entries, func(i, j int) bool { return entries[i].sessionKey < entries[j].sessionKey })
 	now := s.now()
 	entries = slices.DeleteFunc(entries, func(e playEntry) bool {
 		return !e.playingSeen || s.isAwaySessionEntry(e, now) || (!pr.User.IsOwner && e.user.ID != pr.User.ID)
 	})
+	entries, velaLive := s.appendVelaSessions(ctx, pr.User, entries)
+	sort.Slice(entries, func(i, j int) bool { return entries[i].sessionKey < entries[j].sessionKey })
 
 	// Native titles have viewer-independent stored rows. Plugin and virtual
 	// items still resolve with the session's own viewer.
@@ -835,6 +836,11 @@ func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 			Model:    e.client.Model,
 			Version:  e.client.Version,
 		}
+		itemRender := render
+		if e.vela != nil {
+			// The broker snapshot supplies this client's delivered media facts.
+			itemRender.media = false
+		}
 		var md model.Metadata
 		var sessionTitle *frontend.Title
 		if e.key.Kind() == frontend.KindPlaylist {
@@ -845,20 +851,25 @@ func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 			md = s.playlistMetadata(withRequest(ctx, viewer), pl, false)
 		} else if title, ok := pluginTitles[e.user.ID][e.key]; ok {
 			sessionTitle = &title
-			md = s.metadata(withRequest(ctx, viewer), viewer, sessionTitle, renderOpts{media: true, session: true})
+			md = s.metadata(withRequest(ctx, viewer), viewer, sessionTitle, renderOpts{media: itemRender.media, session: true})
 		} else if title, ok := titles[e.key]; ok && !spokenAudioClass(title.MediaClass) {
 			sessionTitle = &title
-			s.metadataInto(pageCtx, viewer, sessionTitle, render, &md)
+			s.metadataInto(pageCtx, viewer, sessionTitle, itemRender, &md)
 		} else {
 			t, err := s.metadataTitle(frontend.WithNoContainerExpand(ctx), viewer, e.key)
 			if err != nil || t == nil {
 				continue
 			}
 			sessionTitle = t
-			md = s.metadata(ctx, viewer, t, renderOpts{media: true, session: true})
+			md = s.metadata(ctx, viewer, t, renderOpts{media: itemRender.media, session: true})
 		}
 		var activeTE *transcodeEntry
-		if e.node == "" {
+		if e.vela != nil {
+			if sessionTitle != nil && !s.visibleOrWatchlistTitle(ctx, pr, sessionTitle) {
+				continue
+			}
+			applyVelaSessionMedia(&md, sessionTitle, e)
+		} else if e.node == "" {
 			if te, ok := s.activeTranscodeForSession(e); ok {
 				activeTE = te
 				if sessionTitle != nil {
@@ -925,6 +936,11 @@ func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 		if md.Session.ID == "" {
 			md.Session.ID = e.client.ClientID
 		}
+		if e.vela != nil {
+			md.Session.Bandwidth = plannedBandwidth(e.vela.Info, snapshotDeliveryDecision(e.vela))
+			mc.Metadata = append(mc.Metadata, md)
+			continue
+		}
 		if e.node != "" {
 			md.TranscodeSession = e.remoteTS
 		} else if activeTE != nil {
@@ -939,7 +955,7 @@ func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 		}
 		mc.Metadata = append(mc.Metadata, md)
 	}
-	mc.Metadata = append(mc.Metadata, s.liveStatusSessions(r, pr.User)...)
+	mc.Metadata = append(mc.Metadata, s.liveStatusSessions(r, pr.User, velaLive)...)
 	mc.Size = len(mc.Metadata)
 	s.write(w, r, mc)
 }

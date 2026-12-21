@@ -41,6 +41,9 @@ type playEntry struct {
 	// Set on entries another cluster node serves (read from plex_sessions).
 	node     string
 	remoteTS *model.TranscodeSess
+
+	// Set only on read-only Vela projections, never on Plex tracker rows.
+	vela *frontend.PlaySession
 }
 
 // sessionActivities reads and writes the mounted broker. A server that is
@@ -394,12 +397,18 @@ func (s *Server) handleWebsocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer c.Close()
-	sub, ok := s.notifier.subscribe(notificationFilters(r), FromContext(r.Context()).User, notificationLanguage(r))
+	viewer := FromContext(r.Context()).User
+	sub, ok := s.notifier.subscribe(notificationFilters(r), viewer, notificationLanguage(r))
 	if !ok {
 		_ = c.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseGoingAway, "server shutting down"), time.Now().Add(time.Second))
 		return
 	}
 	defer s.notifier.unsubscribe(sub)
+	vela := s.velaPlayingEvents(r.Context(), viewer, sub)
+	write := func(msg notification) error {
+		_ = c.SetWriteDeadline(time.Now().Add(10 * time.Second))
+		return c.WriteMessage(websocket.TextMessage, msg.data)
+	}
 	readDone := make(chan struct{})
 	go func() {
 		defer close(readDone)
@@ -437,8 +446,15 @@ func (s *Server) handleWebsocket(w http.ResponseWriter, r *http.Request) {
 			if s.activeViewer(r.Context(), sub.userID) == nil {
 				return
 			}
-			_ = c.SetWriteDeadline(time.Now().Add(10 * time.Second))
-			if err := c.WriteMessage(websocket.TextMessage, msg.data); err != nil {
+			if err := write(msg); err != nil {
+				return
+			}
+		case event, ok := <-vela:
+			if !ok {
+				vela = nil
+				continue
+			}
+			if msg, ok := velaPlayingNotification(event); ok && write(msg) != nil {
 				return
 			}
 		}

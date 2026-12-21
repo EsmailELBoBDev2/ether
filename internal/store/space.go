@@ -121,10 +121,10 @@ var ErrCompactBlocked = errors.New("store: database compaction cannot start")
 
 // PlanCompact reports what Compact would cost on db.
 func PlanCompact(ctx context.Context, db *sql.DB) (CompactPlan, error) {
-	return planCompact(ctx, db, datafs.Usage, datafs.SameVolume)
+	return planCompact(ctx, db, datafs.Usage, datafs.SameVolumeChecked)
 }
 
-func planCompact(ctx context.Context, db *sql.DB, usage func(string) (int64, int64, error), sameVolume func(string, string) bool) (CompactPlan, error) {
+func planCompact(ctx context.Context, db *sql.DB, usage func(string) (int64, int64, error), sameVolume func(string, string) (bool, error)) (CompactPlan, error) {
 	if db == nil || DialectOf(db) == Postgres {
 		return CompactPlan{}, nil
 	}
@@ -147,7 +147,7 @@ func planCompact(ctx context.Context, db *sql.DB, usage func(string) (int64, int
 	p.EstimateSeconds = max(5, (size*compactSecondsPerGB+(1<<30)-1)>>30)
 	diskDir := filepath.Dir(path)
 	if _, p.DiskFreeBytes, err = usage(diskDir); err != nil {
-		return p, err
+		return p, fmt.Errorf("measure SQLite database volume %q: %w", diskDir, err)
 	}
 	var configuredTemp sql.NullString
 	if err := db.QueryRowContext(ctx, `PRAGMA temp_store_directory`).Scan(&configuredTemp); err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -160,7 +160,11 @@ func planCompact(ctx context.Context, db *sql.DB, usage func(string) (int64, int
 	if _, p.TempFreeBytes, err = usage(tempDir); err != nil {
 		return p, fmt.Errorf("measure SQLite temporary volume %q: %w", tempDir, err)
 	}
-	p.checkSpace(sameVolume(diskDir, tempDir))
+	shared, err := sameVolume(diskDir, tempDir)
+	if err != nil {
+		return p, fmt.Errorf("compare SQLite database and temporary volumes: %w", err)
+	}
+	p.checkSpace(shared)
 	return p, nil
 }
 

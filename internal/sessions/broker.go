@@ -1975,7 +1975,7 @@ func (b *Broker) Open(ctx context.Context, req frontend.OpenRequest) (openedSess
 	}
 	b.publish(ctx, sessionEvent("SessionStarted", session, nil))
 	if b.deps.Logger != nil {
-		b.deps.Logger.Info("session open timing",
+		b.deps.Logger.InfoContext(ctx, "session open timing",
 			"protocol", string(req.Protocol),
 			"session", id,
 			"decision", string(p.decision.Kind),

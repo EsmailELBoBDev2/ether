@@ -1550,6 +1550,13 @@ type PlaybackStartOffsetRecorder interface {
 	NotePlaybackStartOffset(sessionID string, offset time.Duration)
 }
 
+// PlaybackDecisionTracks binds a completed decision response to its source
+// and retains the selected track facts if the client explicitly stops it.
+type PlaybackDecisionTracks interface {
+	NoteDecisionTracks(context.Context, *PlaySession, string, string, bool)
+	RememberStoppedDecisionTracks(context.Context, string, string, string)
+}
+
 // SourceRestorer restores a PlaySession snapshot on a node after failover.
 type SourceRestorer interface {
 	RestoreSource(context.Context, string, core.PlaySession) error

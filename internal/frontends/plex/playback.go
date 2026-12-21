@@ -1966,11 +1966,9 @@ func (s *Server) handleDecision(w http.ResponseWriter, r *http.Request) {
 	decideDur := time.Since(decideStarted)
 	responseWritten := false
 	if err == nil && r.Method == http.MethodGet {
-		if tracks, ok := s.playback().(interface {
-			NotePlexDecisionTracks(context.Context, *frontend.PlaySession, string, string, bool)
-		}); ok {
+		if tracks, ok := s.playback().(frontend.PlaybackDecisionTracks); ok {
 			defer func() {
-				tracks.NotePlexDecisionTracks(ctx, ps, p.sessionID, pr.SessionID, responseWritten)
+				tracks.NoteDecisionTracks(ctx, ps, p.sessionID, pr.SessionID, responseWritten)
 			}()
 		}
 	}
@@ -3706,7 +3704,7 @@ func (s *Server) handleTranscodeStop(w http.ResponseWriter, r *http.Request) {
 			access := s.plexAccess(pr)
 			if sid, err := rt.PlexSessionForPlayback(r.Context(), access, 0, pr.SessionID, id); err == nil && sid == id {
 				if explicitStop && pr.SessionID != "" {
-					access.PlexDecisionStop = &frontend.PlexDecisionStop{PlaybackID: pr.SessionID}
+					access.DecisionStop = &frontend.StoppedDecisionSource{PlaybackID: pr.SessionID}
 				}
 				if err := b.Stop(r.Context(), access, sid); err != nil {
 					s.writeErr(w, r, err)
@@ -3793,7 +3791,7 @@ func (s *Server) handleTranscodeStop(w http.ResponseWriter, r *http.Request) {
 							access := s.plexAccess(pr)
 							access.Item = e.key
 							if explicitStop {
-								access.PlexDecisionStop = &frontend.PlexDecisionStop{PlaybackID: e.playbackID, SourceID: e.playID}
+								access.DecisionStop = &frontend.StoppedDecisionSource{PlaybackID: e.playbackID, SourceID: e.playID}
 							}
 							if err := b.Stop(r.Context(), access, sid); err != nil {
 								s.writeErr(w, r, err)

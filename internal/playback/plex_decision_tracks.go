@@ -12,9 +12,9 @@ type plexDecisionTracks struct {
 	playbackID string
 }
 
-// NotePlexDecisionTracks binds a successful GET response to its local source
+// NoteDecisionTracks binds a successful GET response to its local source
 // generation. An interrupted response invalidates any evidence it replaced.
-func (m *Manager) NotePlexDecisionTracks(ctx context.Context, decided *core.PlaySession, sessionID, playbackID string, written bool) {
+func (m *Manager) NoteDecisionTracks(ctx context.Context, decided *core.PlaySession, sessionID, playbackID string, written bool) {
 	if decided == nil || decided.Source == nil || !core.PlexDecision(ctx) || core.PlexDecisionHEAD(ctx) {
 		return
 	}
@@ -32,10 +32,10 @@ func (m *Manager) NotePlexDecisionTracks(ctx context.Context, decided *core.Play
 	}
 }
 
-// RememberStoppedPlexDecision is called only for the authenticated Plex
+// RememberStoppedDecisionTracks is called only for the authenticated Plex
 // universal stop. Keep the selected file and its track facts in the existing
 // source cache. Delivery remains responsible for watch and resolver history.
-func (m *Manager) RememberStoppedPlexDecision(ctx context.Context, id, sessionID, playbackID string) {
+func (m *Manager) RememberStoppedDecisionTracks(ctx context.Context, id, sessionID, playbackID string) {
 	m.mu.Lock()
 	s := m.sessions[id]
 	if m.closed || s == nil || (m.byIdent[s.ident] != s && (!s.hasAlias || m.byIdent[s.alias] != s)) {

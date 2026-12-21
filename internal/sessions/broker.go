@@ -2854,14 +2854,12 @@ func (b *Broker) Stop(ctx context.Context, a frontend.SessionAccess, id string) 
 			if b.currentMediaPolicy(ctx, viewer, s) {
 				b.recordSourceHistory(ctx, s)
 			}
-		} else if stop := a.PlexDecisionStop; stop != nil && !a.Owner && s.public.Protocol == "plex" &&
+		} else if stop := a.DecisionStop; stop != nil && !a.Owner && s.public.Protocol == "plex" &&
 			(stop.PlaybackID != "" || stop.SourceID != "") &&
 			(stop.PlaybackID == "" || stop.PlaybackID == s.playbackID) &&
 			(stop.SourceID == "" || stop.SourceID == s.playID) {
-			if tracks, ok := b.Playback().(interface {
-				RememberStoppedPlexDecision(context.Context, string, string, string)
-			}); ok && b.currentMediaPolicy(ctx, viewer, s) {
-				tracks.RememberStoppedPlexDecision(ctx, s.playID, s.public.ID, s.playbackID)
+			if tracks, ok := b.Playback().(frontend.PlaybackDecisionTracks); ok && b.currentMediaPolicy(ctx, viewer, s) {
+				tracks.RememberStoppedDecisionTracks(ctx, s.playID, s.public.ID, s.playbackID)
 			}
 		}
 	}
@@ -2894,13 +2892,13 @@ func (b *Broker) forwardStop(ctx context.Context, a frontend.SessionAccess, id s
 		if a.Item != 0 && a.Item != r.session.Item {
 			return nil
 		}
-		var plexDecisionStop *frontend.PlexDecisionStop
-		if stop := a.PlexDecisionStop; stop != nil && r.sourceID != "" &&
+		var decisionStop *frontend.StoppedDecisionSource
+		if stop := a.DecisionStop; stop != nil && r.sourceID != "" &&
 			(stop.SourceID == "" || stop.SourceID == r.sourceID) &&
 			(stop.PlaybackID == "" || stop.PlaybackID == r.session.ClientSessionID) {
-			plexDecisionStop = &frontend.PlexDecisionStop{PlaybackID: r.session.ClientSessionID, SourceID: r.sourceID}
+			decisionStop = &frontend.StoppedDecisionSource{PlaybackID: r.session.ClientSessionID, SourceID: r.sourceID}
 		}
-		payload, err := json.Marshal(remoteStop{Node: r.node, ID: id, ActorID: v.ID, DeviceID: a.Device.ID, Protocol: a.Protocol, Owner: owner, Item: a.Item, PlexDecisionStop: plexDecisionStop})
+		payload, err := json.Marshal(remoteStop{Node: r.node, ID: id, ActorID: v.ID, DeviceID: a.Device.ID, Protocol: a.Protocol, Owner: owner, Item: a.Item, DecisionStop: decisionStop})
 		if err != nil {
 			return err
 		}

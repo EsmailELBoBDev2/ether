@@ -42,7 +42,7 @@ type remoteStop struct {
 	Protocol           frontend.Protocol
 	Owner              bool
 	Item               core.RatingKey
-	PlexDecisionStop   *frontend.PlexDecisionStop `json:",omitempty"`
+	DecisionStop       *frontend.StoppedDecisionSource `json:",omitempty"`
 }
 
 type remoteReport struct {
@@ -379,7 +379,7 @@ func (c *brokerCluster) receiveStop(payload []byte) {
 	if err != nil || actor == nil {
 		return
 	}
-	if err := c.broker.Stop(context.WithValue(ctx, forwardedBrokerControl{}, true), frontend.SessionAccess{Viewer: actor, Protocol: msg.Protocol, Device: core.Device{ID: msg.DeviceID}, Owner: msg.Owner, Item: msg.Item, PlexDecisionStop: msg.PlexDecisionStop}, msg.ID); err != nil && c.broker.deps.OnEventError != nil {
+	if err := c.broker.Stop(context.WithValue(ctx, forwardedBrokerControl{}, true), frontend.SessionAccess{Viewer: actor, Protocol: msg.Protocol, Device: core.Device{ID: msg.DeviceID}, Owner: msg.Owner, Item: msg.Item, DecisionStop: msg.DecisionStop}, msg.ID); err != nil && c.broker.deps.OnEventError != nil {
 		c.broker.deps.OnEventError(err)
 	}
 }

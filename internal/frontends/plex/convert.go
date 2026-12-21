@@ -77,6 +77,8 @@ type renderOpts struct {
 	// section overrides canonical librarySection* item attributes when
 	// rendering rows scoped to a specific library section.
 	section *Section
+	// batchOnDeckVersions prepares saved versions for the admitted deck page.
+	batchOnDeckVersions bool
 }
 
 // metadataKey is the item's "key": children list for containers, the item
@@ -2499,6 +2501,9 @@ func (s *Server) renderTitles(ctx context.Context, pr *Request, ts []frontend.Ti
 		}
 		if o.media {
 			ctx = s.withHubVersionPage(ctx, pr, ts)
+			if o.batchOnDeckVersions {
+				ctx = s.withOnDeckVersionCandidates(ctx, pr, ts)
+			}
 			if buildingHomeScreen(ctx) {
 				ctx = s.withStoredKindMedia(ctx, pr, ts)
 			}

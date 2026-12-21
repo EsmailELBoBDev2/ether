@@ -2425,7 +2425,7 @@ func (s *Server) sectionOnDeck(w http.ResponseWriter, r *http.Request, sec Secti
 	mc := s.sectionContainer(sec)
 	mc.Title2 = "On Deck"
 	mc.Mixed = model.Ptr(true)
-	mc.Metadata = s.onDeckItems(ctx, pr, items, state, false)
+	mc.Metadata = s.onDeckItems(ctx, pr, items, state, false, false)
 	mc.Size = len(mc.Metadata)
 	s.write(w, r, mc)
 }
@@ -2515,7 +2515,7 @@ func (s *Server) handleOnDeck(w http.ResponseWriter, r *http.Request) {
 		}
 		mc := libraryContainer()
 		mc.Mixed = model.Ptr(true)
-		mc.Metadata = s.onDeckItems(ctx, pr, page.Items, state, r.URL.Path == "/hubs/home/onDeck")
+		mc.Metadata = s.onDeckItems(ctx, pr, page.Items, state, r.URL.Path == "/hubs/home/onDeck", true)
 		if r.URL.Query().Get("includeMeta") == "1" {
 			mc.Meta = &model.Meta{}
 			for _, section := range s.userSections(pr.User) {
@@ -2554,7 +2554,7 @@ func (s *Server) handleOnDeck(w http.ResponseWriter, r *http.Request) {
 	items = items[start:end]
 	mc := libraryContainer()
 	mc.Mixed = model.Ptr(true)
-	mc.Metadata = s.onDeckItems(ctx, pr, items, state, r.URL.Path == "/hubs/home/onDeck")
+	mc.Metadata = s.onDeckItems(ctx, pr, items, state, r.URL.Path == "/hubs/home/onDeck", true)
 	if r.URL.Query().Get("includeMeta") == "1" {
 		mc.Meta = &model.Meta{}
 		for _, section := range s.userSections(pr.User) {
@@ -2569,10 +2569,10 @@ func (s *Server) handleOnDeck(w http.ResponseWriter, r *http.Request) {
 // onDeckItems renders On Deck the way PMS does: movies as list items,
 // episodes in full (tag ids, Guid, Rating, streams), with the section key on
 // the home route and the section UUID on the other routes.
-func (s *Server) onDeckItems(ctx context.Context, pr *Request, items []frontend.Title, state map[frontend.RatingKey]frontend.WatchStatus, home bool) []model.Metadata {
+func (s *Server) onDeckItems(ctx context.Context, pr *Request, items []frontend.Title, state map[frontend.RatingKey]frontend.WatchStatus, home, batchVersions bool) []model.Metadata {
 	ctx = reqmemo.WithPageSnapshot(ctx)
 	items = s.takeVisible(ctx, pr.User, items, len(items))
-	md := s.renderTitles(ctx, pr, items, renderOpts{detail: true, media: true, detailEpisodes: true, state: state, progress: true})
+	md := s.renderTitles(ctx, pr, items, renderOpts{detail: true, media: true, detailEpisodes: true, state: state, progress: true, batchOnDeckVersions: batchVersions})
 	for i := range md {
 		md[i].Guid = nil
 		md[i].GuidLead = nil
@@ -2587,6 +2587,30 @@ func (s *Server) onDeckItems(ctx context.Context, pr *Request, items []frontend.
 		}
 	}
 	return md
+}
+
+type onDeckVersionCandidatePreloader interface {
+	WithOnDeckVersionCandidates(context.Context, []frontend.Title) context.Context
+}
+
+func (s *Server) withOnDeckVersionCandidates(ctx context.Context, pr *Request, items []frontend.Title) context.Context {
+	pre, ok := s.svc().variants.(onDeckVersionCandidatePreloader)
+	if !ok || pr.User == nil || len(items) < 2 {
+		return ctx
+	}
+	now := s.now()
+	var playable []frontend.Title
+	for _, title := range items {
+		if !isPlayable(title.Type) || s.isExpKindKey(title.Key) ||
+			!s.host.FutureRelease(ctx, title, now).IsZero() {
+			continue
+		}
+		caps := s.clientCapsForKey(pr, title.Key)
+		if caps.Protocol == "plex" && !caps.Download {
+			playable = append(playable, title)
+		}
+	}
+	return pre.WithOnDeckVersionCandidates(ctx, playable)
 }
 
 func (s *Server) sectionRecentlyViewed(w http.ResponseWriter, r *http.Request, sec Section) {

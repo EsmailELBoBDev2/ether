@@ -269,6 +269,23 @@ func (s surfaceEditions) WithHubVersionPage(ctx context.Context, viewer *core.Vi
 	return ctx
 }
 
+func (s surfaceEditions) WithOnDeckVersionCandidates(ctx context.Context, titles []core.Title) context.Context {
+	if s.app == nil || s.app.availability == nil || s.app.resolver == nil {
+		return ctx
+	}
+	var keys []core.RatingKey
+	for i := range titles {
+		title := &titles[i]
+		if kind := title.Key.Kind(); kind != core.KindMovie && kind != core.KindEpisode {
+			continue
+		}
+		if !s.app.isKindPlaybackKey(title.Key) && !s.stepAsideHolds("plex", title) {
+			keys = append(keys, title.Key)
+		}
+	}
+	return s.app.availability.WithVersionCandidatePage(ctx, keys)
+}
+
 func (s surfaceEditions) EstimateReleaseMedia(t *core.Title, rel core.Release, wanted []string) core.MediaInfo {
 	if s.app == nil || s.app.resolver == nil {
 		return core.MediaInfo{}

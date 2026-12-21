@@ -1260,7 +1260,10 @@ func (s *Service) Candidates(ctx context.Context, t *core.Title) []core.Release 
 // excludes mere observations. A positive cache verdict can also qualify a
 // torrent; actual playback readiness is checked separately by the resolver.
 func (s *Service) VersionCandidates(ctx context.Context, t *core.Title) []core.Release {
-	return s.candidates(ctx, t.Key, "", 24, true)
+	if out, ok := s.versionCandidatesFromPage(ctx, t.Key); ok {
+		return out
+	}
+	return s.candidates(ctx, t.Key, "", versionCandidateLimit, true)
 }
 
 // Candidate finds a persisted copy for a replayed explicit release selection.
@@ -1284,28 +1287,23 @@ func (s *Service) candidates(ctx context.Context, key core.RatingKey, id string,
 	}
 	if versions {
 		policy := s.policy()
-		filter += ` AND ((a.state='verified' AND a.policy=? AND a.verified_at>0) OR
+		filter += ` AND ((` + versionCandidateVerified + `) OR
 			(a.protocol='torrent' AND EXISTS (
 				SELECT 1 FROM catalog_release_evidence ev
-				WHERE ev.rating_key=a.rating_key AND ev.release_id=a.id AND ev.source_id=a.source_id
-				AND ev.policy=? AND ev.cached=1 AND ev.cache_until>? AND ev.info_hash<>''
+				WHERE ` + versionCandidateEvidence + `
 			)))`
 		args = append(args, policy, policy, s.now().Unix())
 	}
-	allowed := []string{"(source_id='probe' AND generation='probe')"}
-	for _, feed := range s.feedSources() {
-		allowed = append(allowed, "(source_id=? AND generation=?)")
-		args = append(args, feed.ID, feed.Generation)
-	}
+	allowed, args := candidateSourceFilter("", s.candidateSources(), args)
 	args = append(args, limit)
 	order := `a.verified_at DESC,a.last_seen DESC`
 	if versions {
 		// The bounded set must not rotate when a recheck refreshes
 		// verified_at or a search refreshes last_seen: the oldest saved
 		// copies stay in it, and the id breaks every tie.
-		order = `a.first_seen,a.id,a.source_id`
+		order = versionCandidateOrder
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT a.payload FROM availability_releases a WHERE `+filter+` AND (`+strings.Join(allowed, " OR ")+`) ORDER BY `+order+` LIMIT ?`, args...)
+	rows, err := s.db.QueryContext(ctx, `SELECT a.payload FROM availability_releases a WHERE `+filter+` AND `+allowed+` ORDER BY `+order+` LIMIT ?`, args...)
 	if err != nil {
 		return nil
 	}

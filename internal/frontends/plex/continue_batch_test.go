@@ -102,6 +102,20 @@ func TestContinueColdSeriesQueries(t *testing.T) {
 	}
 }
 
+type recordingOnDeckVersionPreloader struct {
+	testEditions
+	pages [][]string
+}
+
+func (p *recordingOnDeckVersionPreloader) WithOnDeckVersionCandidates(ctx context.Context, titles []core.Title) context.Context {
+	keys := make([]string, 0, len(titles))
+	for _, title := range titles {
+		keys = append(keys, title.Key.String())
+	}
+	p.pages = append(p.pages, keys)
+	return ctx
+}
+
 func TestProgressShelvesBatchInheritedShareLabels(t *testing.T) {
 	db := store.OpenTest(t)
 	cat, err := catalog.New(db, nil, config.Catalog{}, nil)
@@ -123,6 +137,8 @@ func TestProgressShelvesBatchInheritedShareLabels(t *testing.T) {
 	})
 	f := newFixture(func(d *testServerDeps) { setDepsPolicy(d, policy) })
 	defer f.srv.Close()
+	versions := &recordingOnDeckVersionPreloader{testEditions: testEditions{src: f.resolver}}
+	f.srv.setVariants(versions)
 	var allowed []string
 	for i, label := range []string{"Revoked", "Visible", "Visible", "Visible", "Hidden"} {
 		id := int64(i + 200)
@@ -147,6 +163,7 @@ func TestProgressShelvesBatchInheritedShareLabels(t *testing.T) {
 		filter = phase.filter
 		for _, path := range []string{"/hubs/continueWatching", "/hubs/continueWatching/items", "/library/onDeck", "/hubs/home/onDeck"} {
 			t.Run(filter+"/"+path, func(t *testing.T) {
+				versions.pages = nil
 				ctx, stats := store.WithQueryStats(t.Context())
 				stats.TrackAllStatements()
 				req := httptest.NewRequest(http.MethodGet, path, nil).WithContext(ctx)
@@ -172,6 +189,16 @@ func TestProgressShelvesBatchInheritedShareLabels(t *testing.T) {
 				}
 				if !slices.Equal(keys, phase.keys) {
 					t.Fatalf("got %v, want %v", keys, phase.keys)
+				}
+				switch path {
+				case "/library/onDeck", "/hubs/home/onDeck":
+					if len(versions.pages) != 1 || !slices.Equal(versions.pages[0], phase.keys) {
+						t.Fatalf("saved version preload saw %v, want one admitted page %v", versions.pages, phase.keys)
+					}
+				default:
+					if len(versions.pages) != 0 {
+						t.Fatalf("unexpected On Deck preload: %v", versions.pages)
+					}
 				}
 				var batches int64
 				for _, stmt := range stats.Statements() {

@@ -102,17 +102,24 @@ jobs:
         if: inputs.backend == 'postgres'
         env:
           PG_CONTAINER: ${{ job.services.postgres.id }}
+          PGPASSWORD: ether
         shell: bash
         run: |
           cd "$RUNNER_TEMP/route-sweep-fixtures"
           start=$SECONDS
+          image=$(docker inspect --format '{{.Image}}' "$PG_CONTAINER")
 
           restore_fixture() {
             local scale="$1" database="ether_gate_route_${1}_fixture"
-            docker cp "$scale.dump" "$PG_CONTAINER:/tmp/$scale.dump" || return
             docker exec "$PG_CONTAINER" createdb -U ether "$database" || return
-            docker exec -e PGOPTIONS="-c synchronous_commit=off -c maintenance_work_mem=128MB" "$PG_CONTAINER" \
-              pg_restore -U ether --exit-on-error --jobs=2 --dbname="$database" "/tmp/$scale.dump" || return
+            # Parallel restore needs a seekable archive. Read the verified
+            # download through a read-only mount so cold clones do not share
+            # disk space with another copy of each dump.
+            docker run --rm --pull=never --network "container:$PG_CONTAINER" \
+              --mount "type=bind,source=$PWD/$scale.dump,target=/fixture.dump,readonly" \
+              --env PGPASSWORD --env PGOPTIONS="-c synchronous_commit=off -c maintenance_work_mem=128MB" \
+              --entrypoint pg_restore "$image" --host=127.0.0.1 -U ether \
+              --exit-on-error --jobs=2 --dbname="$database" /fixture.dump || return
             docker exec "$PG_CONTAINER" vacuumdb -U ether --analyze-only --jobs=2 "$database"
           }
           restore_fixture small &
@@ -124,6 +131,8 @@ jobs:
           wait "$large" || status=1
           if [ "$status" -ne 0 ]; then exit "$status"; fi
           printf 'Restored and analyzed both fixtures in %ss\n' "$((SECONDS - start))"
+          stat --format='%n: %s bytes' small.dump large.dump || true
+          docker exec "$PG_CONTAINER" sh -c 'df -hT "$PGDATA"; df -i "$PGDATA"' || true
       - name: Replay client requests at both library sizes
         id: replay
         env:
@@ -169,6 +178,12 @@ jobs:
           overwrite: true
           retention-days: 14
           if-no-files-found: warn
+      - name: Report PostgreSQL disk space after a failed replay
+        if: ${{ failure() && inputs.backend == 'postgres' && steps.replay.outcome == 'failure' }}
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        shell: bash
+        run: docker exec "$PG_CONTAINER" sh -c 'df -hT "$PGDATA"; df -i "$PGDATA"' || true
 
   # The idle database census (internal/app/db_census_test.go): the whole
   # server on both fixtures, idle on a fake clock, must not write, begin

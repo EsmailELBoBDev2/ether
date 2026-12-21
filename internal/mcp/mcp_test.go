@@ -20,6 +20,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/livetv"
+	"github.com/braedonsaunders/ether/internal/llm"
 	"github.com/braedonsaunders/ether/internal/mcp"
 	"github.com/braedonsaunders/ether/internal/resolver"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -258,6 +259,94 @@ func postRPC(t *testing.T, h http.Handler, token string, method string, params a
 	var body map[string]any
 	_ = json.Unmarshal(rec.Body.Bytes(), &body)
 	return rec, body
+}
+
+func TestMCPApprovalInConsoleWithoutModel(t *testing.T) {
+	for _, decision := range []string{"approved", "rejected"} {
+		t.Run(decision, func(t *testing.T) {
+			services := &stubServices{}
+			catalogue := newTestCatalogue(t, services)
+			agentStore := agent.NewStore(store.OpenTest(t))
+			console := agent.New(agent.Options{
+				Model: llm.NewClient(llm.ClientOptions{}), Catalogue: catalogue, Store: agentStore,
+			}).Handler()
+			server, err := mcp.New(mcp.Options{
+				Catalogue: catalogue,
+				Approvals: agentStore,
+				Authenticate: func(context.Context, string) (tools.Principal, error) {
+					return tools.Principal{ViewerID: 1, IsOwner: true, Surface: "mcp", Scopes: []string{"full"}}, nil
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, rpc := postRPC(t, server.Handler(), "tok-full", "tools/call", map[string]any{
+				"name":      "release_blocklist",
+				"arguments": map[string]any{"releaseId": "rel-1"},
+			})
+			result, _ := rpc["result"].(map[string]any)
+			proposal, _ := result["structuredContent"].(map[string]any)
+			id, _ := proposal["approvalId"].(string)
+			if proposal["status"] != "pending_approval" || id == "" || len(services.blocked) != 0 {
+				t.Fatalf("expected a pending proposal with no mutation, got %v, blocked %v", rpc, services.blocked)
+			}
+
+			request := func(method, path, body string, out any) {
+				t.Helper()
+				rec := httptest.NewRecorder()
+				console.ServeHTTP(rec, httptest.NewRequest(method, path, strings.NewReader(body)))
+				if rec.Code != http.StatusOK {
+					t.Fatalf("%s %s returned %d: %s", method, path, rec.Code, rec.Body)
+				}
+				if err := json.Unmarshal(rec.Body.Bytes(), out); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var status agent.Status
+			request(http.MethodGet, "/status", "", &status)
+			if status.Enabled {
+				t.Fatal("expected an unconfigured model")
+			}
+			var history struct{ Threads []agent.Thread }
+			request(http.MethodGet, "/threads", "", &history)
+			if len(history.Threads) != 1 || history.Threads[0].Title != "Blocklist a release" {
+				t.Fatalf("expected the proposal in history, got %+v", history.Threads)
+			}
+			messagesPath := "/threads/" + history.Threads[0].ID + "/messages"
+			assertApprovalCard := func(want string) {
+				t.Helper()
+				var thread struct{ Messages []agent.Message }
+				request(http.MethodGet, messagesPath, "", &thread)
+				if len(thread.Messages) != 1 {
+					t.Fatalf("expected one approval transcript message, got %d", len(thread.Messages))
+				}
+				var parts []struct{ Type, ApprovalID, Status string }
+				if err := json.Unmarshal(thread.Messages[0].Parts, &parts); err != nil {
+					t.Fatal(err)
+				}
+				for _, part := range parts {
+					if part.Type == "approval-request" && part.ApprovalID == id && part.Status == want {
+						return
+					}
+				}
+				t.Fatalf("expected a %s card for %s, got %s", want, id, thread.Messages[0].Parts)
+			}
+			assertApprovalCard("pending")
+			var decided struct{ Status string }
+			request(http.MethodPost, "/approvals/"+id, `{"decision":"`+decision+`"}`, &decided)
+			if decided.Status != decision {
+				t.Fatalf("decision status = %q, want %q", decided.Status, decision)
+			}
+			assertApprovalCard(decision)
+			if decision == "approved" {
+				if len(services.blocked) != 1 || services.blocked[0] != "rel-1" {
+					t.Fatalf("expected rel-1 to be blocklisted, got %v", services.blocked)
+				}
+			} else if len(services.blocked) != 0 {
+				t.Fatalf("rejected approval blocklisted %v", services.blocked)
+			}
+		})
+	}
 }
 
 func TestMCPBoundaryAuthResourcesAndScopes(t *testing.T) {

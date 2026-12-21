@@ -18,3 +18,4 @@
 - A cluster node can resume playback when another node holds the saved Usenet file.
 - Plex and Jellyfin identify machine-translated subtitles before you pick a track.
 - The logs now explain why a video conversion stayed on the local node.
+- Owners can approve or decline pending MCP actions from the console without configuring a language model.

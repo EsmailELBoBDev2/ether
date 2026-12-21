@@ -710,6 +710,9 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 	if q.StartAt != 0 && q.AdjacentTo != 0 {
 		return core.Page{}, errors.New("experience: incompatible item anchors")
 	}
+	// Judged on the request alone: a library's own scope (an anime genre
+	// rule) must not narrow its plain recursive listings.
+	facetListing := facetListingRequest(q)
 	if indexedStudioReleaseQuery(q) {
 		ctx = core.WithNoContainerExpand(core.WithPublishedAvailability(s.NoProviderWait(ctx)))
 		q.SuppressExpand = true
@@ -912,6 +915,9 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 			return core.Page{}, core.ErrNotFound
 		}
 		return core.Page{Items: []core.Title{}, Total: 0, TotalExact: true}, nil
+	}
+	if typ, ok := facetListingTypes(library.Type, facetListing); ok {
+		q.Types = typ
 	}
 	// The viewer may have a plugin that serves this kind, but the
 	// catalogue libraries cannot match a plugin-only IncludeItemTypes.
@@ -5231,4 +5237,32 @@ func wantsPluginPerson(f core.Filter) bool {
 		}
 	}
 	return false
+}
+
+// facetListingRequest reports an untyped recursive MediaBrowser listing by
+// a studio, genre or tag. Jellyfin Web's studio, genre and tag pages send no
+// IncludeItemTypes, and in Jellyfin a show's seasons and episodes carry none
+// of those facets.
+func facetListingRequest(q frontend.ItemQuery) bool {
+	if !q.MediaBrowserTypes || !q.Recursive || len(q.Types) != 0 || len(q.UnservedTypes) != 0 {
+		return false
+	}
+	f := q.Filter
+	return len(f.Genres) > 0 || f.Studio != "" || len(f.Studios) > 0 || len(f.TagNames) > 0 || len(f.Tags) > 0
+}
+
+// facetListingTypes narrows a facet listing to the library's titles.
+// Expanding every matching series into its seasons and episodes ran the
+// Netflix studio page past the catalogue deadline.
+func facetListingTypes(libraryType core.MediaType, facetListing bool) ([]core.MediaType, bool) {
+	if !facetListing {
+		return nil, false
+	}
+	switch libraryType {
+	case core.TypeShow:
+		return []core.MediaType{core.TypeShow}, true
+	case "":
+		return []core.MediaType{core.TypeMovie, core.TypeShow}, true
+	}
+	return nil, false
 }

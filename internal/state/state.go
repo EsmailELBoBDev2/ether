@@ -370,16 +370,20 @@ func New(db *sql.DB, opts Options) *State {
 	return s
 }
 
+// ClosePendingWatchWrites seals the SQLite queue and flushes accepted writes
+// while subscribers and the database are still available.
+func (s *State) ClosePendingWatchWrites(ctx context.Context) error {
+	if s.pending == nil {
+		return nil
+	}
+	return s.pending.close(ctx)
+}
+
 // Close writes progress still held from a database outage (bounded by
 // ctx) and drains queued subscriber notifications.
 func (s *State) Close(ctx context.Context) error {
 	s.hiddenInvalidator.Close()
-	var closeErr error
-	if s.pending != nil {
-		if err := s.pending.close(ctx); err != nil {
-			closeErr = err
-		}
-	}
+	closeErr := s.ClosePendingWatchWrites(ctx)
 	if s.progress != nil {
 		if err := s.progress.Close(ctx); err != nil && closeErr == nil {
 			closeErr = err

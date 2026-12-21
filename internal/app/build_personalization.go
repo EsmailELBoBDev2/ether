@@ -125,13 +125,7 @@ func (a *App) buildPersonalization(ctx context.Context, cfg config.Config) error
 	if err != nil {
 		return fmt.Errorf("favorites playlists: %w", err)
 	}
-	a.closers = append(a.closers, func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := a.state.Close(ctx); err != nil {
-			a.log.Warn("state: watch progress lost at shutdown", "err", err)
-		}
-	})
+	a.closers = append(a.closers, a.shutdownCloser("watch state", "clients", a.closeWatchState))
 	a.trakt = trakt.New(trakt.Options{
 		Config:           cfg.Trakt,
 		State:            a.state,

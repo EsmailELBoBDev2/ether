@@ -11,6 +11,22 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
+// Give serving upgrade work its own cancellation so it can yield before
+// the rest of shutdown waits for HTTP, clients or component joins.
+func (a *App) startUpgradeWorkers(ctx context.Context, background *backgroundGroup) context.CancelFunc {
+	ctx, stop := context.WithCancel(ctx)
+	a.watchStop.mu.Lock()
+	if a.watchStop.stopping {
+		stop()
+	} else {
+		a.watchStop.stopUpgrade = stop
+	}
+	a.watchStop.mu.Unlock()
+	background.run(ctx, "upgrade work", a.runUpgradeWork)
+	background.run(ctx, "online work", a.serveOnlineWork)
+	return stop
+}
+
 // runUpgradeWork is owned by the server's shutdown group. A separate
 // sampler keeps session enumeration out of the SQLite page-cache callback.
 //

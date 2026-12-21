@@ -505,8 +505,9 @@ type App struct {
 	stopPrewarm       context.CancelFunc
 	prewarmDone       chan struct{}
 	// tracker reports this start's progress on the startup status page.
-	tracker  *startup.Tracker
-	shutdown *shutdownProgress
+	tracker   *startup.Tracker
+	shutdown  *shutdownProgress
+	watchStop watchShutdown
 	// restored is the report of a restore applied (or rolled back) at this
 	// start; boundNow is set when this start bound the front door.
 	restored *backup.Report
@@ -1395,8 +1396,8 @@ func (a *App) Run(ctx context.Context) error {
 		a.opts.clusterSetup.move.serving(a)
 	}
 	background.run(ctx, "update checks", func(ctx context.Context) { a.runUpdates(ctx) })
-	background.run(ctx, "upgrade work", func(ctx context.Context) { a.runUpgradeWork(ctx) })
-	background.run(ctx, "online work", func(ctx context.Context) { a.serveOnlineWork(ctx) })
+	stopUpgrade := a.startUpgradeWorkers(ctx, &background)
+	defer stopUpgrade()
 	a.catalog.WarmSearch(ctx)
 	defer a.serving.Store(false)
 	uiURL := fmt.Sprintf("http://localhost:%d/ether/", front.activeConsolePort())
@@ -1598,6 +1599,7 @@ func (a *App) Run(ctx context.Context) error {
 	case runErr = <-a.privateErrors():
 	case runErr = <-a.clusterFatal: // nil channel (never ready) when standalone
 	}
+	a.startWatchShutdown(!errors.Is(runErr, errClusterSetup))
 	a.stopStep("shutdown notifications and companion", startup.StopWork{Kind: "services"}, func() {
 		if runErr == nil {
 			a.problemsService().StopRequested()
@@ -1755,6 +1757,7 @@ func (a *App) housekeeping(ctx context.Context) {
 // Close releases every component in reverse order of construction.
 func (a *App) Close() {
 	a.closeOnce.Do(func() {
+		a.startWatchShutdown(a.front.Load() != nil)
 		a.stopStep("app background and request workers", startup.StopWork{Kind: "jobs"}, func() {
 			backgroundIdle := a.background.Stop()
 			workersIdle := a.workers.Stop()

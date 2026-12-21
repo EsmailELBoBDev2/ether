@@ -1,6 +1,7 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
-import { parseSetFilter } from "../lib/mediux";
+import { describe, expect, it, vi } from "vitest";
+import { ApiError } from "../lib/api";
+import { mediuxApi, parseSetFilter } from "../lib/mediux";
 import { calls } from "./harness";
 import { renderAppWith } from "./routes";
 
@@ -101,5 +102,26 @@ describe("MediUX sets in the Title artwork drawer", () => {
     expect(parseSetFilter("textless")).toEqual({ language: "xx" });
     expect(parseSetFilter("@RedHeadJedi de")).toEqual({ creator: "RedHeadJedi", language: "de" });
     expect(parseSetFilter("minimal dark")).toEqual({ q: "minimal dark" });
+  });
+
+  it("shows owner text for MediUX error codes and keeps the typed body", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        Response.json(
+          { error: { code: "preview_expired", message: "preview 42 expired", details: { id: "42" } } },
+          { status: 410 },
+        ),
+      ),
+    );
+    const err = await mediuxApi
+      .apply({ previewId: "42", assetIds: [], autoSync: false, skipTitleOverlays: false })
+      .catch((e: unknown) => e);
+    vi.unstubAllGlobals();
+    expect(err).toBeInstanceOf(ApiError);
+    expect((err as ApiError).code).toBe("preview_expired");
+    expect((err as ApiError).message).toBe(
+      "This preview expired. Open the set again to refresh it.",
+    );
   });
 });

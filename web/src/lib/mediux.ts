@@ -1,4 +1,5 @@
-import { apiFetch, ApiError } from "./api";
+import { t } from "../i18n";
+import { apiFetch as rawApiFetch, ApiError } from "./api";
 
 /**
  * Owner API for MediUX artwork sets (#1760). Shapes follow the agreed
@@ -89,6 +90,44 @@ export type MediuxSetsQuery = {
   sort?: "popular" | "updated";
   cursor?: string;
 };
+
+/** Owner-facing text for each MediUX error code; the response body stays on the error. */
+export function mediuxErrorText(code: string): string | null {
+  switch (code) {
+    case "invalid_input":
+      return t("That doesn't look like a MediUX set link, set ID or YAML.");
+    case "ambiguous_input":
+      return t("That ID matches more than one kind of set. Choose which one you meant.");
+    case "not_found":
+      return t("MediUX has no set with that ID, or it was removed.");
+    case "preview_expired":
+      return t("This preview expired. Open the set again to refresh it.");
+    case "unsupported_image":
+      return t("MediUX sent an image Ether can't use.");
+    case "limit_exceeded":
+      return t("MediUX is limiting requests right now. Try again in a minute.");
+    case "upstream_unavailable":
+      return t("MediUX can't be reached right now. Try again shortly.");
+    case "edited_after":
+      return t("An image changed after you previewed it. Nothing was overwritten.");
+    case "forbidden":
+      return t("You don't have permission to change artwork.");
+    default:
+      return null;
+  }
+}
+
+async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
+  try {
+    return await rawApiFetch<T>(path, init);
+  } catch (err) {
+    if (err instanceof ApiError) {
+      const text = mediuxErrorText(err.code);
+      if (text) err.message = text;
+    }
+    throw err;
+  }
+}
 
 const BASE = "/artwork/mediux";
 const json = (body: unknown): RequestInit => ({

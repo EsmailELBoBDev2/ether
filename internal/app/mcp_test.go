@@ -79,6 +79,7 @@ func TestMCPBuiltinToolsAndEndToEndWorkflow(t *testing.T) {
 	}{
 		{"audit_log_list", true},
 		{"backup_list", true},
+		{"catalog_search", true},
 		{"client_diagnostics", true},
 		{"start_fresh", false},
 		{"arr_options", true},
@@ -676,9 +677,14 @@ func TestMCPBuiltinToolsAndEndToEndWorkflow(t *testing.T) {
 	if len(results) == 0 {
 		t.Fatalf("catalog_search returned no results: %v", searchRes)
 	}
-	foundKey := results[0].(map[string]any)["key"].(string)
+	first := results[0].(map[string]any)
+	foundKey := first["key"].(string)
 	if foundKey != fmt.Sprint(int64(movieKey)) {
 		t.Fatalf("catalog_search key = %q, want %d", foundKey, movieKey)
+	}
+	wantSelection := map[string]any{"key": float64(movieKey), "title": "Heat"}
+	if first["type"] != "movie" || first["title"] != "Heat" || !reflect.DeepEqual(first["selection"], wantSelection) {
+		t.Fatalf("catalog_search summary or selection changed: %v", first)
 	}
 
 	histRes := mcpCall("playback_history", map[string]any{"sinceHours": 24})

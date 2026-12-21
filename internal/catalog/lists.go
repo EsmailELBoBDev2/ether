@@ -267,6 +267,7 @@ func searchTitleYear(query string) (string, int) {
 
 func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, types []core.MediaType, limit, year int, unfiltered, skipTMDB bool) ([]core.Title, error) {
 	scope, localLibrary := localSearchScope(ctx)
+	mcpSummary := ctx.Value(mcpTitleSearchKey{}) == true
 	// Stored local files use the library's browse predicate before the
 	// result cut. Streamed release checks would discard them before then.
 	skipRelease := unfiltered || localLibrary
@@ -377,7 +378,7 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 			if err := c.finishCandidates(ctx, cand, items, partial, windowFacts, deferEpisodes); err != nil {
 				return nil, err
 			}
-		} else if deferredLocal || hydrateLocalLate {
+		} else if (deferredLocal || hydrateLocalLate) && !mcpSummary {
 			// The page's library titles in full, read once in a batch and
 			// cached as Get caches them, so the frontend's own reads of
 			// these titles (visibility, playability, a show's seasons) hit
@@ -442,7 +443,7 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 		var at []int
 		for i, t := range items {
 			if t.Type != core.TypeMovie && localKeys[t.Key] &&
-				(t.Type != core.TypeShow || !core.SearchSummaryFacts(ctx)) {
+				(t.Type != core.TypeShow || (!mcpSummary && !core.SearchSummaryFacts(ctx))) {
 				stored = append(stored, t)
 				at = append(at, i)
 			}
@@ -538,7 +539,8 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 	searchScope, scoped := searchLibraryScope(ctx)
 	leadingOnly := scoped && scopedLeadingOnly(query)
 	var ix *titleIndex
-	picker := ctx.Value(titlePickerKey{}) != nil && !scoped && !localLibrary && !core.ScopedSearch(ctx) &&
+	coldToolSearch := mcpSummary && c.searchIx.ix.Load() == nil
+	picker := (ctx.Value(titlePickerKey{}) != nil || coldToolSearch) && !scoped && !localLibrary && !core.ScopedSearch(ctx) &&
 		!wantSeason && !wantEpisode && (wantMovie || wantTV) && !joinedTitleSeparator.MatchString(query) && c.StoredSearchReady(ctx)
 	if picker {
 		waitSearchLoads(ctx, nil, c.startTailLoad())

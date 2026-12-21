@@ -7,6 +7,14 @@ import (
 )
 
 type titlePickerKey struct{}
+type mcpTitleSearchKey struct{}
+
+// WithMCPTitleSearch serves compact title summaries. With a cold movie and
+// show snapshot it can use the stored picker, and root results need only the
+// scalar fields and the facts read by the search policy.
+func WithMCPTitleSearch(ctx context.Context) context.Context {
+	return context.WithValue(ctx, mcpTitleSearchKey{}, true)
+}
 
 // WithTitlePicker requests movie and show matches for the console. A picker
 // needs the usual local and provider scores, but no child-name snapshot.

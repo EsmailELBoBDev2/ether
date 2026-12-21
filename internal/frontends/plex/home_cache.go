@@ -201,6 +201,7 @@ func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string,
 			body, gz, offset, total, partial := e.body, e.gz, e.offset, e.total, e.partial
 			impressions, warm, section := e.impressions, e.warm, e.section
 			c.mu.Unlock()
+			perftrace.CacheHit(ctx)
 			if partial {
 				writeHomePartialHeaders(w)
 			}

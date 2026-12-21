@@ -4,6 +4,7 @@ package perftrace
 import (
 	"context"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/lifecycle"
@@ -12,6 +13,20 @@ import (
 type requestKey struct{}
 type intentionalWaitKey struct{}
 type backgroundWorkKey struct{}
+type cacheHitKey struct{}
+
+// WithCacheHitTracking observes a request that serves a cached response or
+// Home snapshot. It does not change the response sent to the client.
+func WithCacheHitTracking(ctx context.Context) (context.Context, *atomic.Bool) {
+	hit := &atomic.Bool{}
+	return context.WithValue(ctx, cacheHitKey{}, hit), hit
+}
+
+func CacheHit(ctx context.Context) {
+	if hit, ok := ctx.Value(cacheHitKey{}).(*atomic.Bool); ok {
+		hit.Store(true)
+	}
+}
 
 func WithBackgroundWork(ctx context.Context, work *lifecycle.Activity) context.Context {
 	return context.WithValue(ctx, backgroundWorkKey{}, work)

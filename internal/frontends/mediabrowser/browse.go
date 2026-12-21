@@ -717,26 +717,18 @@ func (i *instance) browseRoutes() error {
 		if i.writeLiveGuideItem(w, r, v, token, wireID) {
 			return
 		}
-		key, err := ids.ParseRatingKeyGUID(wireID)
-		versionID := ""
-		releaseID := ""
+		target, currentVersion, err := i.resolveItem(r, v, wireID)
 		if err != nil {
-			if i.host.VersionHandles != nil {
-				if scope, ok := i.listScope(r, v); ok {
-					if target, e := i.host.VersionHandles.Resolve(i.identityContext(r), scope, wireID); e == nil && target.Item != 0 {
-						key, versionID, releaseID, err = target.Item, wireID, target.Release, nil
-					} else if target, ok := i.resolveListedItem(r, scope, wireID); ok {
-						key, versionID, releaseID, err = target.Item, wireID, target.Release, nil
-					}
-				}
-			}
-			if err != nil {
-				if i.writePersonItem(w, r, v, wireID) {
-					return
-				}
-				http.NotFound(w, r)
+			if i.writePersonItem(w, r, v, wireID) {
 				return
 			}
+			http.NotFound(w, r)
+			return
+		}
+		key := target.Item
+		versionID, releaseID := "", ""
+		if currentVersion {
+			versionID, releaseID = wireID, target.Release
 		}
 		if i.writeThemeDetail(w, r, v, wireID) {
 			return
@@ -1440,7 +1432,7 @@ func (i *instance) children(w http.ResponseWriter, r *http.Request) {
 		// decoration. The experience still schedules cold detail refresh.
 		r = r.WithContext(frontend.WithPublishedAvailability(i.host.Experience.NoProviderWait(r.Context())))
 	}
-	key, err := ids.ParseRatingKeyGUID(r.PathValue("id"))
+	key, err := i.resolveItemKey(r, v, r.PathValue("id"))
 	if err != nil {
 		http.NotFound(w, r)
 		return
@@ -1699,7 +1691,7 @@ func (i *instance) items(w http.ResponseWriter, r *http.Request) {
 		i.writePlaylists(w, r, v, q)
 		return
 	}
-	if err := navigationQuery(r, &q, false); err != nil {
+	if _, err := i.navigationWithVersion(r, v, &q, false); err != nil {
 		http.Error(w, "Invalid navigation anchor", http.StatusBadRequest)
 		return
 	}
@@ -1869,7 +1861,7 @@ func (i *instance) items(w http.ResponseWriter, r *http.Request) {
 			rand.Shuffle(len(shuffled), func(a, b int) { shuffled[a], shuffled[b] = shuffled[b], shuffled[a] })
 			page.Items = shuffled
 		}
-	} else if key, e := ids.ParseRatingKeyGUID(parent[0]); e == nil {
+	} else if key, e := i.resolveItemKey(r, v, parent[0]); e == nil {
 		r = collectionChildSort(r, key, &q)
 		if key.Kind() == frontend.KindShow && q.Recursive && len(q.Types) == 1 && q.Types[0] == frontend.TypeEpisode {
 			i.seriesPlayQuery(r, v, &q)
@@ -1932,7 +1924,7 @@ func (i *instance) itemCollections(w http.ResponseWriter, r *http.Request) {
 	start := max(0, queryInt(r, "StartIndex", 0))
 	items := []any{}
 	total := 0
-	key, err := ids.ParseRatingKeyGUID(r.PathValue("id"))
+	key, err := i.resolveItemKey(r, v, r.PathValue("id"))
 	if err == nil && key.Kind() == frontend.KindMovie && i.host.Experience != nil {
 		ctx := i.host.Experience.NoProviderWait(r.Context())
 		req := frontend.ItemRequest{Viewer: v, Device: device(r), Key: key, IntroOnly: true}
@@ -1965,10 +1957,20 @@ func (i *instance) writeItemsByID(w http.ResponseWriter, r *http.Request, v *fro
 	}
 	var keys []frontend.RatingKey
 	seen := map[frontend.RatingKey]bool{}
+	r = r.WithContext(withListVersionScope(r.Context()))
+	versionLookups := 0
 	for _, value := range values {
 		for _, id := range strings.Split(value, ",") {
-			key, err := ids.ParseRatingKeyGUID(strings.TrimSpace(id))
-			if err != nil || seen[key] || len(keys) >= maxItemsByID {
+			if len(keys) == maxItemsByID {
+				break
+			}
+			id = strings.TrimSpace(id)
+			key, err := ids.ParseRatingKeyGUID(id)
+			if err != nil && id != "" && versionLookups < maxItemsByID {
+				versionLookups++
+				key, err = i.resolveItemKey(r, v, id)
+			}
+			if err != nil || seen[key] {
 				continue
 			}
 			seen[key] = true
@@ -2022,7 +2024,7 @@ func (i *instance) similar(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unavailable", 503)
 		return
 	}
-	key, err := ids.ParseRatingKeyGUID(r.PathValue("id"))
+	key, err := i.resolveItemKey(r, v, r.PathValue("id"))
 	if err != nil {
 		http.NotFound(w, r)
 		return
@@ -2062,7 +2064,7 @@ func (i *instance) ancestors(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unavailable", 503)
 		return
 	}
-	key, err := ids.ParseRatingKeyGUID(r.PathValue("id"))
+	key, err := i.resolveItemKey(r, v, r.PathValue("id"))
 	if err != nil {
 		http.NotFound(w, r)
 		return
@@ -2207,7 +2209,7 @@ func (i *instance) episodes(w http.ResponseWriter, r *http.Request) {
 	if showID == "" {
 		anchors := route.Query(r.URL.Query(), "StartItemId")
 		if len(anchors) == 1 {
-			if anchor, e := ids.ParseRatingKeyGUID(anchors[0]); e == nil && anchor.Kind() == frontend.KindEpisode {
+			if anchor, e := i.resolveItemKey(r, v, anchors[0]); e == nil && anchor.Kind() == frontend.KindEpisode {
 				if show := i.seriesForItem(r, v, anchor); show != 0 {
 					showID = ids.RatingKeyGUID(show)
 				}
@@ -2218,7 +2220,7 @@ func (i *instance) episodes(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	key, err := ids.ParseRatingKeyGUID(showID)
+	key, err := i.resolveItemKey(r, v, showID)
 	if err != nil {
 		http.NotFound(w, r)
 		return

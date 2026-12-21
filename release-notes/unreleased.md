@@ -19,3 +19,4 @@
 - Plex and Jellyfin identify machine-translated subtitles before you pick a track.
 - The logs now explain why a video conversion stayed on the local node.
 - Owners can approve or decline pending MCP actions from the console without configuring a language model.
+- Slow PGS subtitle reads in Vela can report that the window is still loading while the video continues.

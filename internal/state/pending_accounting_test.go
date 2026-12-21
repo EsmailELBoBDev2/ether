@@ -3,6 +3,7 @@ package state
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -47,6 +48,20 @@ func TestPendingProgressAccountingSurvivesCancellationAndRetry(t *testing.T) {
 		}
 		if deadline, ok := attempt.Deadline(); !ok || time.Until(deadline) > 250*time.Millisecond {
 			t.Error("worker lost its attempt deadline")
+		} else if attempts == 1 {
+			// The watch transaction already holds the store's writer gate.
+			// A second writer with the same attempt context and accounting
+			// queues behind it until the attempt expires.
+			contender, err := db.BeginTx(attempt, nil)
+			if err == nil {
+				_ = contender.Rollback()
+			}
+			if !errors.Is(err, store.ErrWriteGateBusy) || !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("competing writer did not reach its deadline at the store gate: %v", err)
+			}
+			if stats.WaitTimes().WriterGate <= 0 {
+				t.Error("competing writer did not wait in the store's writer queue")
+			}
 		}
 		if attempts == 1 {
 			select {

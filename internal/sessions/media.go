@@ -193,7 +193,7 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 			return "", core.ErrNotAvailable
 		}
 		if req.ReencodeVideo || req.MaxHeight != nil {
-			if req.ReencodeVideo && a.Protocol != "silo" {
+			if req.ReencodeVideo && a.Protocol != "silo" && a.Protocol != "vela" {
 				return "", core.ErrNotAvailable
 			}
 			return b.replanLive(ctx, viewer, s, req.MaxHeight, req.ReencodeVideo)

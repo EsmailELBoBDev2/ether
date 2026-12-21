@@ -78,6 +78,7 @@ type playSession struct {
 	channelID        string
 	liveProgrammeKey string
 	liveEvent        *frontend.LiveEventRef
+	liveDecoderRetry bool
 	client           client
 	declaredCaps     frontend.ClientCaps
 	// active is the admitted version handle and the release the session
@@ -1624,7 +1625,7 @@ func (i *instance) command(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	case "replan":
-		ok, changed := i.replanLiveSession(w, r, v, s, id, b.MaxHeight)
+		ok, changed := i.replanLiveSession(w, r, v, s, id, b.MaxHeight, false)
 		if !ok {
 			return
 		}
@@ -2046,6 +2047,38 @@ func (i *instance) observe(w http.ResponseWriter, r *http.Request) {
 		}
 		previous, previousHandoff := s.plan["state"], s.plan["serverHandoff"]
 		s.plan["state"] = state
+		// An explicit live decoder failure needs a fresh media URL and generation.
+		// TryLock avoids waiting on a command that may need the observation lock.
+		if clientError != nil && clientError.Class == "decoder" && (b.State == "buffering" || b.State == "playing") &&
+			s.channelID != "" && !archive && !s.liveDecoderRetry && s.commandMu.TryLock() {
+			defer s.commandMu.Unlock()
+			reporting = false
+			s.observationMu.RUnlock()
+			s.mu.Unlock()
+			s.observationMu.Lock()
+			defer s.observationMu.Unlock()
+			s.mu.Lock()
+			if stale(w, s, b.SourceGeneration, b.SeekGeneration) {
+				return
+			}
+			if !s.ended.IsZero() || s.sequence != b.Sequence {
+				send(w, 200, object{"accepted": true})
+				return
+			}
+			s.liveDecoderRetry = true
+			s.commandActive = true
+			defer func() { s.commandActive = false }()
+			ok, changed := i.replanLiveSession(w, r, v, s, r.PathValue("id"), nil, true)
+			if !ok {
+				return
+			}
+			if changed {
+				s.plan["state"] = "recovering"
+				s.publish("plan")
+			}
+			send(w, 200, object{"accepted": true})
+			return
+		}
 		adapted, current := i.adaptDirectPlayback(w, r, v, s, playerFailed)
 		if !current {
 			return

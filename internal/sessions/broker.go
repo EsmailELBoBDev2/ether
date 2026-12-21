@@ -2394,7 +2394,7 @@ func (b *Broker) Report(ctx context.Context, a frontend.SessionAccess, id string
 			if playback, ok := b.deps.Playback.(interface{ NotePlayerFailure(string) }); ok {
 				playback.NotePlayerFailure(s.playID)
 			}
-		} else {
+		} else if !s.live {
 			// An error report can still echo "playing" from the attempt
 			// that just failed. Let the next valid sample confirm playback.
 			return nil

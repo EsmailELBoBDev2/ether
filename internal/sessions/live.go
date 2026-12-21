@@ -316,7 +316,7 @@ func (b *Broker) openLive(ctx context.Context, req frontend.OpenRequest, p broke
 		}
 		defer ownerUnlock()
 	}
-	s := &brokerSession{public: copySession(session), grant: grant, playID: liveID, clientID: p.request.Caps.ClientID, caps: p.request.Caps, opts: p.request.Intent.Options, decision: p.decision, live: true, directLive: directRef, multiviewGroup: mvGroup, multiviewTile: mvTile, baseMaxHeight: p.baseMaxHeight, knownVideoHeight: liveVideoHeight(tunedMedia)}
+	s := &brokerSession{public: copySession(session), grant: grant, playID: liveID, clientID: p.request.Caps.ClientID, caps: p.request.Caps, opts: p.request.Intent.Options, decision: p.decision, allowTranscoding: p.request.Intent.AllowTranscoding, live: true, directLive: directRef, multiviewGroup: mvGroup, multiviewTile: mvTile, baseMaxHeight: p.baseMaxHeight, knownVideoHeight: liveVideoHeight(tunedMedia)}
 	if b.cluster != nil && !b.policy(session.Protocol).ExternalAdmission {
 		if err := b.cluster.store.put(ctx, session, liveID, *viewer, b.deps.Now()); err != nil {
 			_ = b.deps.Live.Stop(ctx, viewer, liveID)

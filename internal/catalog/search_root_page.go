@@ -310,10 +310,13 @@ func (c *Catalog) readSearchRootPage(ctx context.Context, query string, keys []c
 		prefix, args = rankSQL(c.renderStoredPostingRanks(ctx, storedArms, postingPolicy, postingPolicyArgs, window, false))
 		nativeAdmitted = episodeParents.sql == "" && len(keys) == 0 && (credits == "" || postgres)
 	}
-	nativeJoin := " FROM ranks r JOIN catalog_titles t ON t.key=r.key"
 	now := c.now()
-	admitted := func(popularity, sortNumber, sortSecondary, sortTitle, sortTitleSecondary, affinity string, applyPolicy bool) string {
-		nativeFrom := nativeJoin
+	admitted := func(popularity, sortNumber, sortSecondary, sortTitle, sortTitleSecondary, affinity string, applyPolicy, postingRelevance bool) string {
+		key, year := "t.key", "t.year"
+		nativeFrom := " FROM ranks r JOIN catalog_titles t ON t.key=r.key"
+		if postgres {
+			nativeFrom = " FROM ranks r CROSS JOIN LATERAL (SELECT t.* FROM catalog_titles t WHERE t.key=r.key OFFSET 0) AS t"
+		}
 		if applyPolicy {
 			if postgres {
 				// The exact total needs every matched key, but the broad
@@ -328,12 +331,25 @@ func (c *Catalog) readSearchRootPage(ctx context.Context, query string, keys []c
 				}
 				nativeFrom = " FROM ranks r CROSS JOIN LATERAL (SELECT t.* FROM catalog_titles t" +
 					" WHERE t.key=r.key AND (" + policy + ") OFFSET 0) AS t"
+				if postingRelevance {
+					// The posting walk has already admitted these titles and
+					// supplies their full relevance rank. Only credited keys
+					// need a row for credit policy, affinity, or year.
+					nativeOnly := "(r.native_score IS NOT NULL AND r.credit_score IS NULL)"
+					key = "r.key"
+					nativeFrom = " FROM ranks r LEFT JOIN LATERAL (SELECT t.* FROM catalog_titles t" +
+						" WHERE NOT " + nativeOnly + " AND t.key=r.key AND (" + policy + ") OFFSET 0) AS t ON TRUE" +
+						" WHERE " + nativeOnly + " OR t.key IS NOT NULL"
+				}
 			} else {
 				nativeFrom += " WHERE " + where
 			}
+		} else if postingRelevance {
+			key, year, popularity = "r.key", "0", "CAST(0 AS DOUBLE PRECISION)"
+			nativeFrom = " FROM ranks r"
 		}
-		union := "SELECT t.key,r.name_rank,r.native_score,r.credit_score," + popularity + " AS popularity," + sortNumber +
-			" AS sort_num," + sortSecondary + " AS sort_secondary," + sortTitle + " AS sort_title," + sortTitleSecondary + " AS sort_title_secondary," + affinity + " AS affinity,r.credit_ceiling,t.year AS year,CAST(0 AS BIGINT) AS collection_library" + nativeFrom
+		union := "SELECT " + key + ",r.name_rank,r.native_score,r.credit_score," + popularity + " AS popularity," + sortNumber +
+			" AS sort_num," + sortSecondary + " AS sort_secondary," + sortTitle + " AS sort_title," + sortTitleSecondary + " AS sort_title_secondary," + affinity + " AS affinity,r.credit_ceiling," + year + " AS year,CAST(0 AS BIGINT) AS collection_library" + nativeFrom
 		if len(pluginRanks) > 0 {
 			var sources []string
 			for _, source := range pluginRanks {
@@ -441,7 +457,7 @@ func (c *Catalog) readSearchRootPage(ctx context.Context, query string, keys []c
 			countArgs = append(countArgs, bound...)
 			dest = append(dest, &matchedLive)
 		}
-		if err := db.QueryRowContext(ctx, admitted("CAST(0 AS DOUBLE PRECISION)", "0.0", "0", "''", "''", "0", true)+countSQL+match, countArgs...).Scan(dest...); err != nil {
+		if err := db.QueryRowContext(ctx, admitted("CAST(0 AS DOUBLE PRECISION)", "0.0", "0", "''", "''", "0", true, false)+countSQL+match, countArgs...).Scan(dest...); err != nil {
 			return page, err
 		}
 		page.Total += count
@@ -559,7 +575,7 @@ func (c *Catalog) readSearchRootPage(ctx context.Context, query string, keys []c
 }
 
 func (c *Catalog) storedSearchScored(ctx context.Context, order core.SearchPageOrder, now time.Time, pivot int64,
-	admitted func(string, string, string, string, string, string, bool) string, nativeAdmitted, hasCredits bool, args, policyArgs []any, pluginRanks []core.StoredPluginSearchRank,
+	admitted func(string, string, string, string, string, string, bool, bool) string, nativeAdmitted, hasCredits bool, args, policyArgs []any, pluginRanks []core.StoredPluginSearchRank,
 ) (string, []any, error) {
 	viewer := int64(0)
 	if core.SearchAffinity(ctx) != nil {
@@ -595,11 +611,13 @@ func (c *Catalog) storedSearchScored(ctx context.Context, order core.SearchPageO
 	// Ranked by stored rank, equal native scores are in key order
 	// (renderRankedPostingRanks); credited-only titles keep popularity.
 	popularity := "t.popularity"
-	if len(arms) > 0 && c.storedRankReady(ctx) {
+	storedRanks := len(arms) > 0 && c.storedRankReady(ctx)
+	if storedRanks {
 		popularity = "CASE WHEN r.native_score IS NULL THEN t.popularity ELSE 0 END"
 	}
 	applyPolicy := !nativeAdmitted || hasCredits
-	scoredSQL := admitted(popularity, sortNumber, sortSecondary, sortTitle, sortTitleSecondary, affinitySQL, applyPolicy) + `, scored AS (
+	postingRelevance := store.DialectOf(c.db) == store.Postgres && nativeAdmitted && storedRanks && order.Sort == ""
+	scoredSQL := admitted(popularity, sortNumber, sortSecondary, sortTitle, sortTitleSecondary, affinitySQL, applyPolicy, postingRelevance) + `, scored AS (
 			SELECT key,name_rank,popularity,native_score,eligible_credit_score,sort_num,sort_secondary,sort_title,sort_title_secondary,collection_library,
 			native_score+` + nativeAffinity + ` AS native,
 			CASE WHEN eligible_credit_score IS NOT NULL THEN ` + minimum + `(credit_ceiling,

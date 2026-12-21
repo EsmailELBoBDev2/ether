@@ -233,6 +233,19 @@ func (c *Catalog) renderPostgresPostingBlock(arms []storedPostingArm, kinds stri
 		score = "CASE WHEN a.coverage=1 THEN CASE WHEN p.tier<=2 THEN 1.0 ELSE 0.5 END WHEN a.tier<=" +
 			strconv.Itoa(postingNameStart) + " THEN 1.0 ELSE 0.5 END"
 	}
+	if franchise && count {
+		// Each matching posting for a collection has the same members.
+		// Take the two count ranks' maxima before walking the member index.
+		// The root count takes those same maxima across each member's hits.
+		where, bind := tail("'movie'")
+		args = append(args, bind...)
+		return "SELECT member.key,collections.name_rank,collections.score FROM (" +
+			"SELECT r.key,MAX(r.name_rank) AS name_rank,MAX(r.score) AS score FROM " + from +
+			" CROSS JOIN LATERAL (SELECT p.key," + name + " AS name_rank," + score + " AS score" +
+			" FROM catalog_search_postings p WHERE " + postgresArmGram("p") + " AND " + where + " OFFSET 0) AS r GROUP BY r.key" +
+			") AS collections CROSS JOIN LATERAL (SELECT key FROM catalog_search_franchise_members" +
+			" WHERE collection_id=collections.key OFFSET 0) AS member", args
+	}
 	// Rows are looked up per posting by key (OFFSET 0 keeps each lookup a
 	// probe): the arm's gram is a parameter of the row, so the planner cannot
 	// see how short its range is, and would otherwise join whole tables.
@@ -241,13 +254,8 @@ func (c *Catalog) renderPostgresPostingBlock(arms []storedPostingArm, kinds stri
 		join, key = "", "p.key"
 	}
 	if franchise {
-		if count {
-			join = " CROSS JOIN LATERAL (SELECT key FROM catalog_search_franchise_members WHERE collection_id=p.key OFFSET 0) AS member"
-			key, kind = "member.key", "'movie'"
-		} else {
-			join = " CROSS JOIN LATERAL (SELECT * FROM catalog_titles WHERE collection_id=p.key OFFSET 0) AS t"
-			kind = "t.type"
-		}
+		join = " CROSS JOIN LATERAL (SELECT * FROM catalog_titles WHERE collection_id=p.key OFFSET 0) AS t"
+		kind = "t.type"
 	}
 	columns := "SELECT " + key + " AS key," + name + " AS name_rank," + score + " AS score"
 	if count || prefix <= 0 {

@@ -91,7 +91,8 @@ func TestPostgresRestrictedRootSearchKeepsExactTotalsAndRankedPages(t *testing.T
 			{offset: 3, limit: 2, keys: []core.RatingKey{second}},
 			{offset: 0, limit: 0},
 		} {
-			page, handled, err := c.StoredRootSearchPage(ctx, query, types, filters, core.SearchPageOrder{}, tc.offset, tc.limit, nil, nil, leading, nil)
+			readCtx, stats := store.WithQueryStats(ctx)
+			page, handled, err := c.StoredRootSearchPage(readCtx, query, types, filters, core.SearchPageOrder{}, tc.offset, tc.limit, nil, nil, leading, nil)
 			var keys []core.RatingKey
 			for _, item := range page.Items {
 				keys = append(keys, item.Key)
@@ -100,10 +101,34 @@ func TestPostgresRestrictedRootSearchKeepsExactTotalsAndRankedPages(t *testing.T
 				t.Fatalf("offset %d limit %d: keys=%v total=%d exact=%d named=%v handled=%v err=%v, want %v with total 4 and exact 1",
 					tc.offset, tc.limit, keys, page.Total, page.ExactTitlePrefix, page.Named, handled, err, tc.keys)
 			}
+			if tc.limit > 0 {
+				var creditOnlyTitleRead bool
+				for _, stmt := range stats.Statements() {
+					creditOnlyTitleRead = creditOnlyTitleRead || (strings.Contains(stmt.SQL, "FROM ranks r LEFT JOIN LATERAL") &&
+						strings.Contains(stmt.SQL, "WHERE NOT (r.native_score IS NOT NULL AND r.credit_score IS NULL) AND t.key=r.key"))
+				}
+				if !creditOnlyTitleRead {
+					t.Fatal("ranked page must skip the second title lookup for already admitted postings without credits")
+				}
+			}
 		}
 	}
 
 	t.Run("complete posting range", check)
+	t.Run("relevance without credit matches", func(t *testing.T) {
+		readCtx, stats := store.WithQueryStats(ctx)
+		page, handled, err := c.StoredRootSearchPage(readCtx, "Starlight Alpha", types, filters, core.SearchPageOrder{}, 0, 1, nil, nil, nil, nil)
+		if err != nil || !handled || len(page.Items) != 1 || page.Items[0].Key != first || page.Items[0].Title != firstTitle.Title {
+			t.Fatalf("items=%+v handled=%v err=%v, want hydrated title %q", page.Items, handled, err, firstTitle.Title)
+		}
+		for _, stmt := range stats.Statements() {
+			if strings.Contains(stmt.SQL, "stored_scored AS") && strings.Contains(stmt.SQL, " FROM ranks r)") {
+				return
+			}
+		}
+		t.Fatal("ranked page must read directly from posting ranks when no credits require title facts")
+	})
+
 	// More than a complete range of higher-ranked titles lack a grant.
 	// They must consume neither the title page nor the exact total.
 	var ungranted []core.Title
@@ -146,4 +171,52 @@ func TestPostgresRestrictedRootSearchKeepsExactTotalsAndRankedPages(t *testing.T
 			t.Fatalf("keys=%v total=%d handled=%v err=%v, want %v", keys, page.Total, handled, err, want)
 		}
 	})
+}
+
+func TestPostgresRootSearchCountExpandsEachFranchiseOnce(t *testing.T) {
+	c := newChunkTestCatalog(t)
+	if store.DialectOf(c.db) != store.Postgres {
+		t.Skip("PostgreSQL root search")
+	}
+	t.Cleanup(c.Close)
+	ctx := t.Context()
+	c.RunPostgresStoredLexicon(ctx)
+	const collection = 710
+	a, b := core.MovieKey(711), core.MovieKey(712)
+	if _, err := c.db.ExecContext(ctx, `INSERT INTO catalog_search_franchise_members(key,collection_id)
+		VALUES (?,?),(?,?)`, a, collection, b, collection); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.db.ExecContext(ctx, `INSERT INTO catalog_search_postings(gram,key,tier,kind,year,undated,band)
+		VALUES ('f:n:star',?,0,'movie',0,0,0),('f:n:starlight',?,2,'movie',0,0,0)`, collection, collection); err != nil {
+		t.Fatal(err)
+	}
+	source := c.renderPostgresPostingRanks([]storedPostingArm{
+		{gram: "f:n:star", kinds: "'movie'", franchise: true, tier: postingCorrection, nameRank: ExactTitleName},
+		{gram: "f:n:star", gramEnd: "f:n:stas", gramStrict: true, kinds: "'movie'", franchise: true, tier: postingNameStart},
+	}, "", nil, 0, true, false)
+	rows, err := c.db.QueryContext(ctx, source.sql+" ORDER BY member.key", source.args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var keys []core.RatingKey
+	for rows.Next() {
+		var key core.RatingKey
+		var name core.TitleNameRank
+		var score float64
+		if err := rows.Scan(&key, &name, &score); err != nil {
+			t.Fatal(err)
+		}
+		if name != ExactTitleName || score != 1 {
+			t.Fatalf("member %d has count rank (%d, %g), want (%d, 1)", key, name, score, ExactTitleName)
+		}
+		keys = append(keys, key)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(keys, []core.RatingKey{a, b}) {
+		t.Fatalf("count source returned %v, want one row each for %d and %d", keys, a, b)
+	}
 }

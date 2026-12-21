@@ -362,6 +362,25 @@ func (i *instance) writeFacetItem(w http.ResponseWriter, r *http.Request, v *fro
 	i.writeFacetDetail(w, id, title, kind)
 }
 
+// writeFacetIDItem answers a detail request for a studio or genre id. Jellyfin
+// Web reads the item behind a studio or genre link before it lists that
+// studio's or genre's titles, and waits on that read.
+func (i *instance) writeFacetIDItem(w http.ResponseWriter, r *http.Request, v *frontend.Viewer, wireID string) bool {
+	id := strings.ToLower(wireID)
+	if !guidLike(id) || i.host.Experience == nil {
+		return false
+	}
+	id = strings.ReplaceAll(id, "-", "")
+	for _, kind := range []string{"studio", "genre"} {
+		facet, err := i.host.Experience.ResolveFacet(r.Context(), v, device(r), "", kind, id)
+		if err == nil && facet.Title != "" {
+			i.writeFacetDetail(w, wireID, facet.Title, kind)
+			return true
+		}
+	}
+	return false
+}
+
 func (i *instance) lookupFacetName(r *http.Request, viewer *frontend.Viewer, kind, name string) (string, bool) {
 	reader, ok := i.host.Experience.(frontend.NamedFacetLookup)
 	if !ok || name == "" || len(name) > 1024 {

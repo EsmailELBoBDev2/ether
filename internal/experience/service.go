@@ -4743,6 +4743,13 @@ func matchesFilter(t core.Title, f core.Filter) bool {
 	if f.Type != "" && t.Type != f.Type {
 		return false
 	}
+	if len(f.TagNames) > 0 && !slices.ContainsFunc(t.Keywords, func(k string) bool {
+		return slices.ContainsFunc(f.TagNames, func(name string) bool { return strings.EqualFold(strings.TrimSpace(name), k) })
+	}) {
+		// Owner tags are not on a title in memory: here a tag name matches
+		// the title's keywords only, never every title.
+		return false
+	}
 	if f.YearFrom > 0 && t.Year < f.YearFrom {
 		return false
 	}

@@ -63,6 +63,13 @@ type StoredHistoryTitleReader interface {
 	StoredHistoryTitles(context.Context, []RatingKey) ([]Title, error)
 }
 
+// RankedHistoryTitleReader resolves a ranked history window in one batch using
+// the catalogue's normal refresh and visibility rules, preserving input order
+// for titles it returns. Callers still apply viewer policy before exposing them.
+type RankedHistoryTitleReader interface {
+	RankedHistoryTitles(context.Context, []RatingKey) []Title
+}
+
 // StoredHistoryTitles reads a history window without discovery or persistent
 // writes. The second result reports whether the catalogue supports the read.
 func (h Host) StoredHistoryTitles(ctx context.Context, keys []RatingKey) ([]Title, bool, error) {
@@ -124,6 +131,12 @@ type SearchListDetailsCatalog interface {
 // of shows drawn from several catalogue projections in a single read.
 type SearchShowCountsCatalog interface {
 	DeferSearchShowCounts(context.Context) (context.Context, func([]Title) error)
+}
+
+// SearchLeafFactsCatalog prepares shared facts for child reads across a batch
+// of search results. Callers pass the returned context to their child readers.
+type SearchLeafFactsCatalog interface {
+	PrepareSearchLeafFacts(context.Context, []RatingKey) context.Context
 }
 
 // LocalSearchMembershipCatalog finds indexed title matches in the requested

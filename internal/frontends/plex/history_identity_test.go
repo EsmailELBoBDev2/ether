@@ -135,9 +135,27 @@ func (e *historyTopLocalMovies) ReadLocalMovieTitles(_ context.Context, _ *core.
 	return nil, nil
 }
 
+type rankedHistoryCatalog struct {
+	*fakeCatalog
+	reads [][]frontend.RatingKey
+}
+
+func (c *rankedHistoryCatalog) RankedHistoryTitles(_ context.Context, keys []frontend.RatingKey) []frontend.Title {
+	c.reads = append(c.reads, slices.Clone(keys))
+	var titles []frontend.Title
+	for _, key := range keys {
+		if title, ok := c.titles[key]; ok {
+			titles = append(titles, title)
+		}
+	}
+	return titles
+}
+
 func TestHistoryTopBatchesLocalAdmissionInRankOrder(t *testing.T) {
 	f := newFixture(func(d *testServerDeps) { setDepsPolicy(d, keywordPolicy{blocked: "blocked"}) })
 	defer f.srv.Close()
+	cat := &rankedHistoryCatalog{fakeCatalog: f.catalog}
+	f.srv.setCatalog(cat)
 	db := store.OpenTest(t)
 	state := watchstate.New(db, watchstate.Options{Now: func() time.Time { return fixedNow }})
 	f.srv.setState(state)
@@ -169,6 +187,9 @@ func TestHistoryTopBatchesLocalAdmissionInRankOrder(t *testing.T) {
 		}
 	}
 	wantChecked := []core.RatingKey{hidden.Key, alien.Key, fightClub.Key}
+	if len(cat.reads) != 1 || !slices.Equal(cat.reads[0], wantChecked) {
+		t.Fatalf("catalogue reads = %v, want one ranked batch %v", cat.reads, wantChecked)
+	}
 	if len(exp.reads) != 1 || !slices.Equal(exp.reads[0], wantChecked) {
 		t.Fatalf("local admission reads = %v, want one ranked batch %v", exp.reads, wantChecked)
 	}

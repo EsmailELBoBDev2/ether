@@ -2842,9 +2842,7 @@ func (s *Server) applyListLeafCountsOpts(ctx context.Context, pr *Request, items
 // The stored episode batch can leave a show to its ordinary reader. Prepare
 // facts across those search cards before the individual readers expand them.
 func (s *Server) prepareSearchLeafFacts(ctx context.Context, titles []frontend.Title, episodes showEpisodes) context.Context {
-	reader, ok := s.catalog().(interface {
-		PrepareSearchLeafFacts(context.Context, []frontend.RatingKey) context.Context
-	})
+	reader, ok := s.catalog().(frontend.SearchLeafFactsCatalog)
 	if !ok {
 		return ctx
 	}

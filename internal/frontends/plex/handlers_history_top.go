@@ -146,9 +146,7 @@ func (s *Server) handleHistoryTop(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) rankedHistoryTitles(ctx context.Context, keys []frontend.RatingKey) []frontend.Title {
-	if catalog, ok := s.catalog().(interface {
-		RankedHistoryTitles(context.Context, []frontend.RatingKey) []frontend.Title
-	}); ok && len(keys) > 0 && !slices.ContainsFunc(keys, s.isExpKindKey) {
+	if catalog, ok := s.catalog().(frontend.RankedHistoryTitleReader); ok && len(keys) > 0 && !slices.ContainsFunc(keys, s.isExpKindKey) {
 		return catalog.RankedHistoryTitles(ctx, keys)
 	}
 	return s.getTitles(ctx, keys)

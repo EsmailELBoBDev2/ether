@@ -848,6 +848,14 @@ func (s surfaceLiveTV) VisibleTo(ctx context.Context, u *frontend.User) bool {
 	visible, _ := s.app.livetv.AppAvailability(s.withApp(ctx), u)
 	return visible
 }
+
+func (s surfaceLiveTV) VisibleToMany(ctx context.Context, viewers []*frontend.Viewer) map[int64]bool {
+	if !s.appsOffered() {
+		return nil
+	}
+	return s.app.livetv.AppAvailabilityMany(s.withApp(ctx), viewers)
+}
+
 func (s surfaceLiveTV) ServeXMLTV(w http.ResponseWriter, r *http.Request, u *frontend.User) {
 	if h := s.host(); h != nil {
 		if s.surface != "" {

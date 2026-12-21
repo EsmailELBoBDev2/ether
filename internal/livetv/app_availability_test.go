@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -45,7 +46,7 @@ func TestAppAvailabilityOffersLiveTVUntilViewerCheckCompletes(t *testing.T) {
 }
 
 func TestAppAvailabilityShutdownReleasesQueuedChecks(t *testing.T) {
-	// Queue two real reads before scheduling the worker so shutdown always
+	// Queue single and batched reads before starting the worker so shutdown always
 	// races outstanding work, independent of scheduler timing.
 	s := &Service{o: Options{DB: store.OpenTest(t)}}
 	s.hasChannels.Store(true)
@@ -55,14 +56,20 @@ func TestAppAvailabilityShutdownReleasesQueuedChecks(t *testing.T) {
 	s.appAvailabilityContext, s.appAvailabilityCancel = context.WithCancel(t.Context())
 	defer s.appAvailabilityCancel()
 	ctx := core.WithLiveApp(t.Context(), "vela")
-	var checks []*appAvailabilityCheck
-	for _, id := range []int64{7, 8} {
-		viewer := &core.User{ID: id}
-		_, check, err := s.readAppAvailability(ctx, viewer, availabilityAudience(ctx, viewer))
-		if err != nil || check == nil {
-			t.Fatalf("queue viewer %d: check=%v err=%v", id, check, err)
+	viewer := &core.User{ID: 7}
+	_, check, err := s.readAppAvailability(ctx, viewer, availabilityAudience(ctx, viewer))
+	if err != nil || check == nil {
+		t.Fatalf("queue viewer %d: check=%v err=%v", viewer.ID, check, err)
+	}
+	checks := []*appAvailabilityCheck{check}
+	page := []*core.User{{ID: 8}, {ID: 9}}
+	s.AppAvailabilityMany(ctx, page)
+	for _, viewer := range page {
+		entry := s.appAvailability.entries[availabilityAudience(ctx, viewer)]
+		if entry == nil || entry.check == nil {
+			t.Fatalf("missing queued batch check for %d", viewer.ID)
 		}
-		checks = append(checks, check)
+		checks = append(checks, entry.check)
 	}
 	idle := s.AppAvailabilityIdle()
 	if idle == nil {
@@ -85,10 +92,81 @@ func TestAppAvailabilityShutdownReleasesQueuedChecks(t *testing.T) {
 			t.Fatal("shutdown stranded a viewer check")
 		}
 	}
-	viewer := &core.User{ID: 9}
-	_, check, err := s.readAppAvailability(ctx, viewer, availabilityAudience(ctx, viewer))
+	viewer = &core.User{ID: 10}
+	_, check, err = s.readAppAvailability(ctx, viewer, availabilityAudience(ctx, viewer))
 	if !errors.Is(err, context.Canceled) || check != nil || s.AppAvailabilityIdle() != nil {
 		t.Fatalf("read after shutdown: check=%v err=%v", check, err)
+	}
+}
+
+func TestManagedAvailabilityBatchPreparesViewerHome(t *testing.T) {
+	now := time.Date(2026, 2, 19, 12, 0, 0, 0, time.UTC)
+	s := testService(t, Options{Now: func() time.Time { return now }})
+	ctx := core.WithLiveApp(t.Context(), "jellyfin")
+	channel, err := s.SaveChannel(ctx, Channel{ID: "news", Name: "News", Group: "News", Number: "1", Kind: "iptv", Enabled: true, GuideID: "news-guide", GuideSourceID: "guide", StreamURL: "https://example.invalid/news"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	insertRatedCatchUpProgramme(t, s, channel, "Current news", "PG", now.Add(-time.Hour), 2*time.Hour)
+	insertRatedCatchUpProgramme(t, s, channel, "Later news", "R", now.Add(time.Hour), time.Hour)
+	allowed := &core.User{ID: 7, MaxContentRating: "PG"}
+	ratingBlocked := &core.User{ID: 8, MaxContentRating: "G"}
+	disabled := &core.User{ID: 9}
+	if err := s.SavePolicy(ctx, Policy{UserID: disabled.ID, Disabled: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	unblock := make(chan struct{})
+	release := sync.OnceFunc(func() { close(unblock) })
+	defer release()
+	s.appAvailability.enqueue(func() { <-unblock })
+	listCtx, stats := store.WithQueryStats(ctx)
+	stats.TrackAllStatements()
+	before := s.policyReads.Load()
+	viewers := []*core.User{allowed, ratingBlocked, disabled}
+	if visible := s.AppAvailabilityMany(listCtx, viewers); !visible[allowed.ID] || !visible[ratingBlocked.ID] || !visible[disabled.ID] {
+		t.Fatalf("list did not return the cold availability flags: %v", visible)
+	}
+	if rev := s.HomeOnNowRevision(ctx, allowed); rev != "" {
+		t.Fatalf("Home published a revision before its list check finished: %q", rev)
+	}
+	idle := s.AppAvailabilityIdle()
+	if idle == nil {
+		t.Fatal("list did not queue Home preparation")
+	}
+	release()
+	select {
+	case <-idle:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+
+	if reads := s.policyReads.Load() - before; reads != 1 {
+		t.Fatalf("list worker read policy %d times, want one batch", reads)
+	}
+	var guideReads int64
+	for _, statement := range stats.Statements() {
+		if strings.Contains(statement.SQL, "WITH ch(source_id, channel_id)") {
+			guideReads += statement.Count
+		}
+	}
+	if guideReads != 1 {
+		t.Fatalf("list request recorded %d guide reads, want one batch", guideReads)
+	}
+	if visible := s.AppAvailabilityMany(ctx, viewers); !visible[allowed.ID] || visible[ratingBlocked.ID] || visible[disabled.ID] {
+		t.Fatalf("list mixed viewer policies: %v", visible)
+	}
+	onNow, airings, err := s.HomeOnNow(ctx, allowed, now, now.Add(3*time.Hour), homeChannelLimit)
+	if err != nil || len(onNow) != 1 || len(airings) != 1 || airings[0].Item.Title != "Current news" {
+		t.Fatalf("Home did not reuse the prepared On Now selection: %v, %v, %v", onNow, airings, err)
+	}
+	rows, err := s.HomeLiveRows(ctx, allowed, now, now.Add(time.Hour), homeChannelLimit, "live-news")
+	if err != nil || len(rows["live-news"].Channels) != 1 || len(rows["live-news"].Programmes) != 1 || rows["live-news"].Programmes[0].Item.Title != "Current news" {
+		t.Fatalf("Home did not reuse the prepared ranking: %v, %v", rows, err)
+	}
+	later := now.Add(time.Hour)
+	if channels, _, err := s.HomeOnNow(ctx, allowed, later, later.Add(time.Hour), homeChannelLimit); err != nil || len(channels) != 0 {
+		t.Fatalf("Home retained an admission decision across an airing change: %v, %v", channels, err)
 	}
 }
 

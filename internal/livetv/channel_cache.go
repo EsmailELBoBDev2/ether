@@ -65,6 +65,9 @@ type channelSnapshot struct {
 // caller's; the channels' nested slices are shared and must not be written
 // in place.
 func (s *Service) allChannels(ctx context.Context) ([]Channel, error) {
+	if batch, _ := ctx.Value(appAvailabilityBatchKey{}).(*appAvailabilityBatch); batch != nil {
+		return slices.Clone(batch.channels), nil
+	}
 	list, _, err := s.channelSnapshot(ctx)
 	if err != nil {
 		return nil, err

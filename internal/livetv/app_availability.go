@@ -182,7 +182,23 @@ func (s *Service) WaitForAppAvailability(ctx context.Context, u *core.User) erro
 }
 
 func (s *Service) readAppAvailability(ctx context.Context, u *core.User, key appAudience) (appAvailability, *appAvailabilityCheck, error) {
-	inputs, err := reqmemo.Do(ctx, fmt.Sprintf("livetv-app-revision:%p", s), func() (appAvailabilityInputs, error) {
+	inputs, err := s.appAvailabilityInputs(ctx)
+	if !inputs.available {
+		return appAvailability{}, nil, err
+	}
+	if err != nil {
+		return appAvailability{visible: true}, nil, err
+	}
+	cache := &s.appAvailability
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	return s.readAppAvailabilityLocked(u, key, inputs.revision, func(work appAvailabilityWork) {
+		cache.enqueueLocked(func() { s.runAvailabilityCheck(ctx, work, nil) })
+	})
+}
+
+func (s *Service) appAvailabilityInputs(ctx context.Context) (appAvailabilityInputs, error) {
+	return reqmemo.Do(ctx, fmt.Sprintf("livetv-app-revision:%p", s), func() (appAvailabilityInputs, error) {
 		var in appAvailabilityInputs
 		// The cheap existence probe detects the first channel committed by a peer.
 		in.available = s.Enabled()
@@ -194,16 +210,19 @@ func (s *Service) readAppAvailability(ctx context.Context, u *core.User, key app
 			Scan(&in.revision.lineup, &in.revision.policy)
 		return in, err
 	})
-	if !inputs.available {
-		return appAvailability{}, nil, err
-	}
-	if err != nil {
-		return appAvailability{visible: true}, nil, err
-	}
-	revision := inputs.revision
+}
+
+type appAvailabilityWork struct {
+	key    appAudience
+	entry  *appAvailabilityEntry
+	check  *appAvailabilityCheck
+	viewer core.User
+}
+
+// readAppAvailabilityLocked registers the same per-audience check for a single
+// reader or a managed user page. The caller holds the availability lock.
+func (s *Service) readAppAvailabilityLocked(u *core.User, key appAudience, revision appAvailabilityRevision, enqueue func(appAvailabilityWork)) (appAvailability, *appAvailabilityCheck, error) {
 	cache := &s.appAvailability
-	cache.mu.Lock()
-	defer cache.mu.Unlock()
 
 	// The worker takes this same lock for its last dequeue. A read that
 	// raced cancellation must not leave work behind after that point.
@@ -234,28 +253,29 @@ func (s *Service) readAppAvailability(ctx context.Context, u *core.User, key app
 	due := time.Since(entry.checked) >= appAvailabilityAge ||
 		entry.guideWait && cache.guidesWarmed.Load() != entry.guideSeen
 	if entry.check == nil && due {
-		viewer := *u
 		check := &appAvailabilityCheck{done: make(chan struct{})}
 		// The check runs on the availability worker, but the request that
 		// found it due started it: its statements are that request's.
-		requester := ctx
 		cache.active.Add()
-		cache.enqueueLocked(func() {
-			defer cache.active.Done()
-			if err := s.appAvailabilityContext.Err(); err != nil {
-				cache.mu.Lock()
-				entry.check = nil
-				check.err = err
-				close(check.done)
-				cache.mu.Unlock()
-				return
-			}
-			s.updateAppAvailability(requester, key, entry, check, &viewer)
-		})
+		enqueue(appAvailabilityWork{key: key, entry: entry, check: check, viewer: *u})
 		entry.check = check
 		cache.entries[key] = entry
 	}
 	return entry.availability, entry.check, nil
+}
+
+func (s *Service) runAvailabilityCheck(requester context.Context, work appAvailabilityWork, batch *appAvailabilityBatch) {
+	cache := &s.appAvailability
+	defer cache.active.Done()
+	if err := s.appAvailabilityContext.Err(); err != nil {
+		cache.mu.Lock()
+		work.entry.check = nil
+		work.check.err = err
+		close(work.check.done)
+		cache.mu.Unlock()
+		return
+	}
+	s.updateAppAvailability(requester, work.key, work.entry, work.check, &work.viewer, batch)
 }
 
 // enqueueLocked hands a check to the worker; the caller holds c.mu.
@@ -289,10 +309,13 @@ func (c *appAvailabilityCache) next() func() {
 	return work
 }
 
-func (s *Service) updateAppAvailability(requester context.Context, key appAudience, entry *appAvailabilityEntry, check *appAvailabilityCheck, u *core.User) {
-	base := store.CarryQueryStats(perftrace.WithOrigin(s.appAvailabilityContext, "live tv app availability"), requester)
+func (s *Service) updateAppAvailability(requester context.Context, key appAudience, entry *appAvailabilityEntry, check *appAvailabilityCheck, u *core.User, batch *appAvailabilityBatch) {
+	base := store.CarryQueryStats(perftrace.WithOrigin(s.appAvailabilityContext, availabilityOrigin), requester)
 	ctx, cancel := context.WithTimeout(core.WithLiveApp(base, key.app), 10*time.Second)
 	defer cancel()
+	if batch != nil {
+		ctx = context.WithValue(ctx, appAvailabilityBatchKey{}, batch)
+	}
 	// A guide published while this check runs may not be in its result.
 	warmed := s.appAvailability.guidesWarmed.Load()
 	ctx, policy, err := s.withPolicy(ctx, u)
@@ -300,7 +323,7 @@ func (s *Service) updateAppAvailability(requester context.Context, key appAudien
 	var homeReady bool
 	var homePartial, livePartial atomic.Bool
 	if err == nil && !policy.Disabled {
-		now := s.o.Now()
+		now := s.availabilityNow(ctx)
 		homeCtx := core.WithHomeWorkPending(ctx, func() { homePartial.Store(true) })
 		home, _, homeErr := s.OnNowN(homeCtx, u, now, now.Add(24*time.Hour), homeChannelLimit)
 		homeReady = homeErr == nil
@@ -320,7 +343,7 @@ func (s *Service) updateAppAvailability(requester context.Context, key appAudien
 		// Ranking warms cold virtual guides too. Rows ranked without them
 		// are as incomplete as an On Now selection still waiting on a guide.
 		liveCtx := core.WithHomeWorkPending(ctx, func() { livePartial.Store(true) })
-		liveRows, liveHistory, _ = s.rankLiveHome(liveCtx, u, channels, s.o.Now())
+		liveRows, liveHistory, _ = s.rankLiveHome(liveCtx, u, channels, s.availabilityNow(ctx))
 		if len(liveRows) > 0 && !livePartial.Load() {
 			hash := sha256.New()
 			fmt.Fprintln(hash, liveHistory)

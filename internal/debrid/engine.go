@@ -2332,6 +2332,13 @@ func (f *remoteFile) fetchRun(ctx context.Context, first int64, fls []*blockFlig
 	if preempt != nil {
 		httpCtx = context.WithValue(httpCtx, fetchPreemptKey{}, preempt)
 	}
+	abandoned := func() bool {
+		// The warm and request contexts are siblings. Owner cancellation
+		// can reach the warm child first, while reqCtx still appears live.
+		// A stall cancels only the warm child and promotes the same run.
+		return reqCtx.Err() != nil || warm != nil &&
+			(runCtx.Err() != nil || (warm.ctx.Err() != nil && !warm.stalled.Load()))
+	}
 	i := 0
 	fail := func(err error) {
 		if core.IsSubtitleRead(ctx) {
@@ -2339,7 +2346,7 @@ func (f *remoteFile) fetchRun(ctx context.Context, first int64, fls []*blockFlig
 			// run an independent request before treating this as a failure.
 			err = errors.Join(errRunCancelled, err)
 		}
-		if reqCtx.Err() != nil {
+		if abandoned() {
 			err = errRunCancelled // the run was abandoned; waiters fetch again
 		}
 		// Retire the entire failed tail before waking any reader. A caller
@@ -2370,8 +2377,8 @@ func (f *remoteFile) fetchRun(ctx context.Context, first int64, fls []*blockFlig
 			}
 		}()
 	}
-	if err := reqCtx.Err(); err != nil {
-		fail(err)
+	if abandoned() {
+		fail(errRunCancelled)
 		return
 	}
 	// A planned warm occupies the same speculative slots as read-ahead,
@@ -2409,8 +2416,8 @@ func (f *remoteFile) fetchRun(ctx context.Context, first int64, fls []*blockFlig
 			}
 		}
 	}
-	if err := reqCtx.Err(); err != nil {
-		fail(err)
+	if abandoned() {
+		fail(errRunCancelled)
 		return
 	}
 
@@ -2418,7 +2425,7 @@ func (f *remoteFile) fetchRun(ctx context.Context, first int64, fls []*blockFlig
 	defer func() {
 		f.e.logRangeTraffic(ctx, mode)
 		origin := core.SourceReadOrigin(ctx)
-		f.e.log.Debug("debrid source run ended", "release", f.id, "origin", origin.Component, "reason", origin.Reason, "mode", mode.String(), "offset", first*f.e.block, "cancelled", ctx.Err() != nil || reqCtx.Err() != nil)
+		f.e.log.Debug("debrid source run ended", "release", f.id, "origin", origin.Component, "reason", origin.Reason, "mode", mode.String(), "offset", first*f.e.block, "cancelled", ctx.Err() != nil || abandoned())
 	}()
 	start := first * f.e.block
 	prefix, _ := ctx.Value(resumedWarmPrefixKey{}).([]byte)
@@ -2493,7 +2500,7 @@ func (f *remoteFile) fetchRun(ctx context.Context, first int64, fls []*blockFlig
 		}
 	}
 	recoverWarm := func() bool {
-		if warm == nil || urgent || !warm.stalled.Load() || reqCtx.Err() != nil {
+		if warm == nil || urgent || !warm.stalled.Load() || abandoned() {
 			return false
 		}
 		stopWire()
@@ -2521,7 +2528,7 @@ func (f *remoteFile) fetchRun(ctx context.Context, first int64, fls []*blockFlig
 		body = &analysisBody{ReadCloser: body, counters: &f.analysis, totals: &f.e.svc.analysisTotals, ctx: reqCtx}
 	}
 	if err != nil {
-		if ctx.Err() == nil && reqCtx.Err() == nil && !errors.Is(err, ErrProviderMediaRefused) {
+		if ctx.Err() == nil && !abandoned() && !errors.Is(err, ErrProviderMediaRefused) {
 			f.e.log.Warn("debrid range failed", "release", f.id, "offset", start, "origin", core.SourceReadOrigin(ctx).Component, "reason", core.SourceReadOrigin(ctx).Reason, "mode", mode.String(), "err", sanitize(err))
 		}
 		fail(err)
@@ -2604,7 +2611,7 @@ func (f *remoteFile) fetchRun(ctx context.Context, first int64, fls []*blockFlig
 			if err != nil && warm == nil {
 				traffic.discarded.Add(int64(n + partial))
 			}
-			if err == nil || reqCtx.Err() != nil || core.IsSubtitleRead(ctx) || bodyRetries >= maxRangeAttempts-1 || errors.Is(err, errFirstByteStalled) {
+			if err == nil || abandoned() || core.IsSubtitleRead(ctx) || bodyRetries >= maxRangeAttempts-1 || errors.Is(err, errFirstByteStalled) {
 				// A first byte that outlasted the plugin first-byte wait used the
 				// retry budget already; asking again would hold for it again.
 				break
@@ -2653,7 +2660,7 @@ func (f *remoteFile) fetchRun(ctx context.Context, first int64, fls []*blockFlig
 			break
 		}
 		if err != nil {
-			if ctx.Err() != nil || reqCtx.Err() != nil {
+			if ctx.Err() != nil || abandoned() {
 				if (warm != nil || resuming) && filled > 0 && filled < len(buf) {
 					fls[i].prefix = buf[:filled:filled]
 				}

@@ -45,7 +45,7 @@ func TestHomeDuringUpgradeIsConstantAndCached(t *testing.T) {
 	sizes := []int{1, 10}
 	byScale := map[int]map[routeKey]measured{}
 	for _, scale := range sizes {
-		f := newHomeUpgradeFixture(t, scale, false)
+		f := newHomeUpgradeFixture(t, scale, homeUpgradeFixtureOptions{})
 		ctx := context.Background()
 		if !store.OnlineUpgrade(ctx, f.a.db).Pending() {
 			t.Fatalf("size %d: the upgrade left nothing pending; the fixture no longer exercises it", scale)

@@ -848,9 +848,7 @@ export const SUBSOURCE: FieldGroup[] = localized(() => [
 export const NAPISY24: FieldGroup[] = localized(() => [
   {
     title: "Napisy24",
-    description: t(
-      "Find Polish subtitles on Napisy24 by title.",
-    ),
+    description: t("Find Polish subtitles on Napisy24 by title."),
     fields: [],
   },
 ]);

@@ -669,6 +669,22 @@ func (e *Engine) ApplyEtherHubCollection(ctx context.Context, user *core.User, h
 	if len(hub.Items) == 0 || hub.CollectionEdited {
 		return hub
 	}
+	pl, row := e.etherHubCollectionRow(ctx, user, hc, hub)
+	return e.applyEtherCollections(ctx, pl, user, hc, []core.HomeRow{row})[0].Hub
+}
+
+// HasEtherHubCollectionEdit lets a bounded producer select a page when the
+// configured collection leaves the source row intact.
+func (e *Engine) HasEtherHubCollectionEdit(ctx context.Context, user *core.User, hc core.HubContext, hub core.Hub) bool {
+	cs, ok := e.opts.Collections.(etherCollections)
+	if !ok || ctx.Value(rawEtherRowsKey{}) != nil || hub.CollectionEdited {
+		return false
+	}
+	pl, row := e.etherHubCollectionRow(ctx, user, hc, hub)
+	return e.editedEtherSpec(ctx, cs, pl, row) != nil
+}
+
+func (e *Engine) etherHubCollectionRow(ctx context.Context, user *core.User, hc core.HubContext, hub core.Hub) (*pagePlan, core.HomeRow) {
 	section := e.pageSection("", hc.SectionID)
 	if hc.SectionID != 0 && !hc.HomeScoped {
 		section = fmt.Sprintf("library:%d", hc.SectionID)
@@ -681,7 +697,7 @@ func (e *Engine) ApplyEtherHubCollection(ctx context.Context, user *core.User, h
 	if kind != "" {
 		row.Kind = kind
 	}
-	return e.applyEtherCollections(ctx, pl, user, hc, []core.HomeRow{row})[0].Hub
+	return pl, row
 }
 
 var _ core.HomeCollectionSource = (*Engine)(nil)

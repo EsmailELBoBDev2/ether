@@ -59,6 +59,11 @@ func (s *Service) NewContinue(o frontend.ContinueOptions) frontend.Continue {
 	if o.EpisodeOrder != nil {
 		c.EpisodeOrder = o.EpisodeOrder
 	}
+	if source, ok := s.d.Catalog.(interface {
+		ContinueAnchorShows(context.Context, []core.RatingKey) (map[core.RatingKey]core.RatingKey, error)
+	}); ok {
+		c.continueAnchorShows = source.ContinueAnchorShows
+	}
 	return c
 }
 func (*Service) NewRowSelection(o frontend.RowSelectionOptions) frontend.RowSelection {

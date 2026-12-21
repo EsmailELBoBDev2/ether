@@ -90,10 +90,11 @@ func TestRouteScalingSweep(t *testing.T) {
 	// from competing with the new app's deadline-bound playback store open.
 	// Serving and measuring requests still run concurrently.
 	var sqliteSetup chan struct{}
-	if os.Getenv(PerfGatePGEnv) == "" {
+	postgres := os.Getenv(PerfGatePGEnv) != ""
+	if !postgres {
 		sqliteSetup = make(chan struct{}, 1)
 	}
-	replay := func(t *testing.T, name string, scale perfharness.Scale) perfharness.SweepResults {
+	replay := func(t *testing.T, name string, scale perfharness.Scale, startReplay func()) perfharness.SweepResults {
 		var results perfharness.SweepResults
 		progress := func(key perfharness.SweepKey, sample perfharness.SweepSample) {
 			if partial == nil {
@@ -111,20 +112,17 @@ func TestRouteScalingSweep(t *testing.T) {
 			}
 		}
 		runPerfScale(t, "route_"+name, scale, false, func(ctx context.Context, initial *App, opts Options, viewers []perfharness.Viewer, _ string) {
-			results = replayScalingRoutes(t, ctx, initial, opts, viewers, scale, workerCount, shard, sqliteSetup, progress)
+			results = replayScalingRoutes(t, ctx, initial, opts, viewers, scale, workerCount, shard, sqliteSetup, startReplay, progress)
 		})
 		return results
 	}
 	var s, l perfharness.SweepResults
-	scalesOK := t.Run("scales", func(t *testing.T) {
-		t.Run("small", func(t *testing.T) {
-			t.Parallel()
-			s = replay(t, "small", small)
-		})
-		t.Run("large", func(t *testing.T) {
-			t.Parallel()
-			l = replay(t, "large", large)
-		})
+	scalesOK := runRouteSweepScales(t, postgres, func(t *testing.T, name string, startReplay func()) {
+		if name == "large" {
+			l = replay(t, name, large, startReplay)
+			return
+		}
+		s = replay(t, name, small, startReplay)
 	})
 	if s == nil || l == nil {
 		return // A scale already reported its setup failure. Keep the partial report.
@@ -133,6 +131,29 @@ func TestRouteScalingSweep(t *testing.T) {
 		writeRouteSweepShard(t, path, shard, s, l)
 	}
 	reportRouteSweep(t, path, s, l)
+}
+
+func runRouteSweepScales(t *testing.T, postgres bool, replay func(*testing.T, string, func())) bool {
+	t.Helper()
+	order := []string{"small", "large"}
+	if postgres {
+		order[0], order[1] = order[1], order[0]
+	}
+	return t.Run("scales", func(t *testing.T) {
+		for _, name := range order {
+			t.Run(name, func(t *testing.T) {
+				if postgres && name == "large" {
+					// Hold the small scale until the large template and its
+					// replicas are ready. The large FILE_COPY otherwise
+					// competes with small-scale replay and its own resets.
+					replay(t, name, t.Parallel)
+					return
+				}
+				t.Parallel()
+				replay(t, name, nil)
+			})
+		}
+	})
 }
 
 // routeSweepHousehold is the number of users, owner included, at both sweep
@@ -549,7 +570,7 @@ func checkRouteSweepHousehold(ctx context.Context, db *sql.DB, scale perfharness
 // stuck worker; queue depth and slow fixture disks are not pass criteria.
 const routeSweepHangTimeout = perfSweepSettleTimeout
 
-func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts Options, viewers []perfharness.Viewer, scale perfharness.Scale, workerCount int, shard routeSweepShard, sqliteSetup chan struct{}, progress func(perfharness.SweepKey, perfharness.SweepSample)) perfharness.SweepResults {
+func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts Options, viewers []perfharness.Viewer, scale perfharness.Scale, workerCount int, shard routeSweepShard, sqliteSetup chan struct{}, startReplay func(), progress func(perfharness.SweepKey, perfharness.SweepSample)) perfharness.SweepResults {
 	t.Helper()
 	if len(viewers) < 2 {
 		t.Fatal("route sweep requires an owner and a separate viewer")
@@ -741,6 +762,11 @@ func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts O
 			if err != nil {
 				return nil, err
 			}
+			if startReplay != nil {
+				if err := replica.prepare(); err != nil {
+					return nil, fmt.Errorf("preparing sweep worker %d: %w", n, err)
+				}
+			}
 			worker, closeWorker := newRouteSweepWorker(ctx, workerOpts, replica, plans, checkReplicaRoutes, sqliteSetup, stats, scale.PluginItems > 0)
 			workers = append(workers, worker)
 			closeWorkers = append(closeWorkers, closeWorker)
@@ -753,7 +779,14 @@ func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts O
 		t.Fatalf("reading restricted viewer share: %v", err)
 	}
 	restricted.AllowedLibraries = policy.AllowedLibraries
-	results, err := runner.SweepRoutes(ctx, viewers[0], viewers[1], restricted, inventory, filepath.Join("..", "conform", "profiles"), routeSweepSkips(), readTools, shard.includes, setup, progress)
+	setupAndStart := func() ([]perfharness.SweepWorker, error) {
+		workers, err := setup()
+		if err == nil && startReplay != nil {
+			startReplay()
+		}
+		return workers, err
+	}
+	results, err := runner.SweepRoutes(ctx, viewers[0], viewers[1], restricted, inventory, filepath.Join("..", "conform", "profiles"), routeSweepSkips(), readTools, shard.includes, setupAndStart, progress)
 	t.Logf("route sweep setup (%d workers): %s", workerCount, stats)
 	if err != nil {
 		t.Error(err)
@@ -1230,6 +1263,9 @@ func routeSweepTagRoute(tag string) string {
 // planner.
 type routeSweepReplica struct {
 	url string
+	// prepare copies a PostgreSQL serving replica during setup, before the
+	// other scale can begin. The first cold start consumes this pristine copy.
+	prepare func() error
 	// restore runs before each cold start. A cold start is a cold App: a new
 	// process state, pools and caches. With keep, no request of the previous
 	// cold life wrote, and the replica may be reused; otherwise it becomes
@@ -1330,22 +1366,41 @@ func routeSweepSnapshot(t *testing.T, ctx context.Context, dir, database string)
 		dsn := cloneURL.String()
 		t.Cleanup(func() { cleanup(clone) })
 		created := false
+		prepared := false
+		recreate := func() error {
+			reset, cancel := context.WithTimeout(ctx, routeSweepHangTimeout)
+			defer cancel()
+			created = false
+			if err := dropRouteSweepDatabase(reset, admin, clone); err != nil {
+				return err
+			}
+			if _, err := admin.ExecContext(reset, "CREATE DATABASE "+sweepQuoteIdentifier(clone)+" TEMPLATE "+sweepQuoteIdentifier(name)+strategy); err != nil {
+				return fmt.Errorf("cloning sweep database: %w", err)
+			}
+			created = true
+			return nil
+		}
 		return routeSweepReplica{
 			url: dsn,
+			prepare: func() error {
+				err := recreate()
+				prepared = err == nil
+				return err
+			},
 			restore: func(keep bool) (routeSweepRestore, error) {
+				if prepared {
+					if err := ctx.Err(); err != nil {
+						return 0, err
+					}
+					prepared = false
+					return routeSweepRecreated, nil
+				}
 				if keep && created {
 					return routeSweepReused, nil
 				}
-				reset, cancel := context.WithTimeout(ctx, routeSweepHangTimeout)
-				defer cancel()
-				created = false
-				if err := dropRouteSweepDatabase(reset, admin, clone); err != nil {
+				if err := recreate(); err != nil {
 					return 0, err
 				}
-				if _, err := admin.ExecContext(reset, "CREATE DATABASE "+sweepQuoteIdentifier(clone)+" TEMPLATE "+sweepQuoteIdentifier(name)+strategy); err != nil {
-					return 0, fmt.Errorf("cloning sweep database: %w", err)
-				}
-				created = true
 				return routeSweepRecreated, nil
 			},
 			watch: func(ctx context.Context, a *App) (func() ([]string, error), error) {

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/releaseparse"
 )
 
 // Broadcast selection must never promote a verified REMUX above a source
@@ -78,6 +79,47 @@ func TestChannelSourceAdmission(t *testing.T) {
 			t.Fatal("substitution spent discovery API calls")
 		}
 	})
+}
+
+func TestPreloadedChannelSourceRanksNormalProviders(t *testing.T) {
+	for name, protocol := range map[string]string{"debrid": core.ProtocolTorrent, "usenet": core.ProtocolUsenet} {
+		t.Run(name, func(t *testing.T) {
+			s := New(&fakeIndexer{}, fakeHealth{}, nil, testCfg(), Options{})
+			defer s.Close()
+			title := matrixTitle()
+			caps := webCaps()
+			caps.BroadcastBitrateKbps, caps.MaxBitrateKbps = 3000, 3000
+			small := rel("cold", "The.Signal.1999.720p.WEB-DL.H.264-GRP", 1400)
+			full := rel("full", "The.Signal.1999.1080p.WEB-DL.H.264-GRP", 8500)
+			tied := rel("larger", "The.Signal.1999.1080p.WEB-DL.H.264-OTHER", 9000)
+			hdr := rel("hdr", "The.Signal.1999.1080p.WEB-DL.HDR.H.265-GRP", 3200)
+			for _, r := range []*core.Release{&small, &full, &tied, &hdr} {
+				r.Protocol, r.PubDate = protocol, time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+				r.Info = releaseparse.Parse(r.Name)
+			}
+			profile := SelectProfile(testCfg().Quality, caps, nil)
+			profile.MinHeight, profile.MinSizeMBPerMin, profile.MaxSizeMBPerMin = 720, 0, 0
+			req := core.ResolveRequest{Title: title, Client: caps}
+			choices := []core.Release{tied, full, hdr, small}
+			trace := Trace{}
+			cold, _, err := s.rankCandidates(t.Context(), req, searchRequestFor(title), profile, choices, &trace, "")
+			if err != nil || len(cold) != 1 || cold[0].rel.ID != small.ID {
+				t.Fatalf("ordinary source envelope: %+v, %v, trace=%+v", cold, err, trace.Candidates)
+			}
+			req.Client.BroadcastPreloadSource = true
+			early, _, err := s.rankCandidates(t.Context(), req, searchRequestFor(title), profile, choices, nil, "")
+			if err != nil || len(early) != 3 || early[0].rel.ID != full.ID || early[1].rel.ID != tied.ID {
+				t.Fatalf("expected both normal HD sources, with the smaller tie first: %+v, %v", early, err)
+			}
+			if s.playShareKey(t.Context(), req, profile) == s.playShareKey(t.Context(), core.ResolveRequest{Title: title, Client: caps}, profile) {
+				t.Fatal("cold and early source searches shared eligibility")
+			}
+			s.ObserveSourceStall(full, 100_000)
+			if s.ChannelSourceAllowed(t.Context(), full, req.Client, title) {
+				t.Fatal("recent provider stall was ignored during preparation")
+			}
+		})
+	}
 }
 
 func TestChannelReadyUsenetSourceOrder(t *testing.T) {
@@ -282,42 +324,4 @@ func TestChannelReadyUsenetSourceOrder(t *testing.T) {
 			t.Fatalf("remembered viewer-choice torrent = (%s, %v), want (%s, true)", got.ID, ok, torrent.ID)
 		}
 	})
-}
-
-func TestChannelUpgradeCandidateKeepsOrdinaryAndRemoteSourcesSeparate(t *testing.T) {
-	title := matrixTitle()
-	local := withParsed(rel("local:uhd", "The.Signal.1999.2160p.WEB-DL.AAC2.0.HEVC-GRP.mkv", 18000))
-	local.Protocol, local.GUID = "direct", "local-file:42"
-	local.TitleIDs, local.TitleIDsEchoed = title.IDs, true
-	idx := &nativeLocalTestIndexer{localLib: 7, localRel: local}
-	s := New(idx, fakeHealth{}, nil, testCfg(), Options{})
-	defer s.Close()
-	caps := appleTVCaps()
-	caps.BroadcastBitrateKbps = 6000
-	req := core.ResolveRequest{Title: title, Client: caps, User: &core.User{ID: 1, IsOwner: true}}
-	up := core.ChannelSourceUpgrade{MaxHeight: 2160, HDR: true}
-	if s.ChannelSourceAllowed(t.Context(), local, caps, title) {
-		t.Fatal("ordinary channel policy admitted a 4K source")
-	}
-	if _, ok := s.ChannelUpgradeCandidate(t.Context(), req, core.ChannelSourceUpgrade{MaxHeight: 1080}); ok {
-		t.Fatal("SDR-only readiness admitted a 4K candidate")
-	}
-	got, ok := s.ChannelUpgradeCandidate(t.Context(), req, up)
-	if !ok || got.ID != local.ID {
-		t.Fatalf("eligible native 4K input = %s, %v", got.ID, ok)
-	}
-	restricted := req
-	restricted.User = &core.User{ID: 2, AllowedLibraries: []core.LibraryID{8}}
-	if _, ok := s.ChannelUpgradeCandidate(t.Context(), restricted, up); ok {
-		t.Fatal("trial bypassed the viewer's local-library grant")
-	}
-	s.ObserveChannelUpgradeStall(local)
-	if _, ok := s.ChannelUpgradeCandidate(t.Context(), req, up); ok {
-		t.Fatal("recently stalled trial was retried")
-	}
-	idx.localRel.Protocol = core.ProtocolTorrent
-	idx.localRel.ID = "remote:uhd"
-	if _, ok := s.ChannelUpgradeCandidate(t.Context(), req, up); ok {
-		t.Fatal("trial opened a provider path without a yielding reservation")
-	}
 }

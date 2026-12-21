@@ -29,41 +29,49 @@ func TestChannelSourcePolicy(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := core.Release{Name: tc.name, Info: tc.info, Size: tc.size}
-			if got := ChannelSourceAllowed(r, 2*time.Hour, 6000); got != tc.allowed {
+			if got := ChannelSourceAllowed(r, 2*time.Hour, core.ClientCaps{BroadcastBitrateKbps: 6000}); got != tc.allowed {
 				t.Fatalf("allowed=%v want %v", got, tc.allowed)
 			}
 		})
 	}
 }
 
-func TestChannelUpgradeExactMediaGate(t *testing.T) {
-	r := core.Release{Name: "Movie.2024.1080p.BluRay.Remux.HEVC.mkv"}
-	info := core.MediaInfo{Container: "mkv", Duration: time.Hour, Streams: []core.StreamInfo{
-		{Type: "video", Codec: "hevc", Profile: "Main 10", Width: 1920, Height: 1080, BitDepth: 10, ColorTransfer: "bt709"},
-	}}
-	sdr := core.ChannelSourceUpgrade{MaxHeight: 1080}
-	advanced := core.ChannelSourceUpgrade{MaxHeight: 2160, HDR: true}
-	if ChannelSourceAllowed(r, time.Hour, 6000) || !ChannelUpgradeMediaAllowed(r, r.Name, info, sdr) {
-		t.Fatal("an SDR remux should require the optional path")
+func TestPreloadedChannelSourcePolicy(t *testing.T) {
+	caps := core.ClientCaps{BroadcastBitrateKbps: 3000, BroadcastPreloadSource: true}
+	for _, tc := range []struct {
+		name    string
+		allowed bool
+	}{
+		{"Film.1999.1080p.WEB-DL.x264-GRP", true},
+		{"Film.1999.1080p.BluRay.REMUX.x264-GRP", true},
+		{"Film.1999.1080p.WEB-DL.HDR10.x265-GRP", false},
+		{"Film.1999.1080p.WEB-DL.HLG.x265-GRP", false},
+		{"Film.1999.1080p.WEB-DL.DV.x265-GRP", false},
+		{"Film.1999.1080p.BDMV-GRP", false},
+		{"Film.1999.1080p.3D.HSBS.x264-GRP", false},
+		{"Film.1999.2160p.WEB-DL.x265-GRP", false},
+	} {
+		r := core.Release{Name: tc.name, Size: 12_000_000_000}
+		if got := ChannelSourceAllowed(r, 90*time.Minute, caps); got != tc.allowed {
+			t.Errorf("%s allowed=%v, want %v", tc.name, got, tc.allowed)
+		}
 	}
-	info.Streams[0].ColorTransfer = ""
-	if ChannelUpgradeMediaAllowed(r, r.Name, info, sdr) {
-		t.Fatal("unknown transfer passed as SDR")
+	r := core.Release{Name: "Film.1999.Pack", Size: 18_000_000_000}
+	info := core.MediaInfo{Container: "mkv", Streams: []core.StreamInfo{{Type: "video", Width: 1920, Height: 1080, ColorTransfer: "bt709"}}}
+	if !ChannelPreloadMediaAllowed(r, "Film.mkv", info) {
+		t.Fatal("actual 1080p SDR member was blocked")
 	}
-	info.Streams[0].ColorTransfer = "smpte2084"
-	if ChannelUpgradeMediaAllowed(r, r.Name, info, sdr) || !ChannelUpgradeMediaAllowed(r, r.Name, info, advanced) {
-		t.Fatal("HDR readiness did not govern 1080p HDR")
+	v := &info.Streams[0]
+	v.ColorTransfer = "arib-std-b67"
+	if ChannelPreloadMediaAllowed(r, "Film.mkv", info) {
+		t.Fatal("opened HLG escaped the listing check")
 	}
-	info.Streams[0].Width, info.Streams[0].Height = 3840, 2160
-	info.Streams[0].ColorTransfer = "bt709"
-	if ChannelUpgradeMediaAllowed(r, r.Name, info, sdr) || !ChannelUpgradeMediaAllowed(r, r.Name, info, advanced) {
-		t.Fatal("readiness checked the tag instead of the actual 4K file")
+	v.ColorTransfer, v.DolbyVision = "bt709", true
+	if ChannelPreloadMediaAllowed(r, "Film.mkv", info) {
+		t.Fatal("opened Dolby Vision escaped the listing check")
 	}
-	if ChannelUpgradeMediaAllowed(r, "Movie.2024.2160p.BDISO", info, advanced) {
-		t.Fatal("disc source passed the optional gate")
-	}
-	info.Streams[0].Stereo3D = "SBS"
-	if ChannelUpgradeMediaAllowed(r, r.Name, info, advanced) {
-		t.Fatal("stereoscopic source passed the optional gate")
+	v.DolbyVision, v.Width, v.Height = false, 3840, 2160
+	if ChannelPreloadMediaAllowed(r, "Film.mkv", info) {
+		t.Fatal("opened UHD escaped the listing check")
 	}
 }

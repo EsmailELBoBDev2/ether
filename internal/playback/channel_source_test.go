@@ -72,3 +72,51 @@ func TestChannelColdAdmission(t *testing.T) {
 		})
 	})
 }
+
+type channelPreloadTestTranscoder struct{ *fakeTranscoder }
+
+func (tr channelPreloadTestTranscoder) Probe(ctx context.Context, input string) (*core.MediaInfo, error) {
+	info, err := tr.fakeTranscoder.Probe(ctx, input)
+	if err == nil {
+		if v := info.Video(); v != nil {
+			v.Width = v.Height * 16 / 9
+		}
+	}
+	return info, err
+}
+
+func TestPreloadedChannelUsesNormalOpenAndKeepsColdSource(t *testing.T) {
+	const group = "broadcast-channel-source-test"
+	duration := 90 * time.Minute
+	ordinary := mkv("small", 1_000_000_000, duration)
+	ordinary.Height = 720
+	hdr := mkv("mislabeled", 7_500_000_000, duration)
+	hdr.HDR = true
+	heavy := mkv("full", 8_000_000_000, duration)
+	h := newHarness(t, []*fakeRelease{ordinary, hdr, heavy}, []string{hdr.ID, heavy.ID, ordinary.ID})
+	h.m.deps.Transcoder = channelPreloadTestTranscoder{h.tr}
+	caps := defaultCaps("same-channel-input")
+	caps.BroadcastBitrateKbps = 3000
+	caps.MaxBitrateKbps = 3000
+	cold, err := h.m.PrepareChannel(t.Context(), owner, movieKey, caps, group)
+	if err != nil || cold.SourceReleaseID() != ordinary.ID {
+		t.Fatalf("ordinary cold source: %v, %v", cold, err)
+	}
+	defer h.m.Stop(cold.ID)
+	h.m.waitResumeSaves()
+	caps.BroadcastPreloadSource = true
+	preloaded, err := h.m.PrepareChannel(t.Context(), owner, movieKey, caps, group)
+	if err != nil || preloaded.SourceReleaseID() != heavy.ID || preloaded.ID == cold.ID {
+		t.Fatalf("expected the full SDR copy after rejecting the mislabeled HDR file: %v, %v", preloaded, err)
+	}
+	defer h.m.Stop(preloaded.ID)
+	if stillCold, ok := h.m.Session(cold.ID); !ok || stillCold.SourceReleaseID() != ordinary.ID {
+		t.Fatal("next-programme preparation displaced the ordinary source")
+	}
+	h.m.Stop(preloaded.ID)
+	caps.BroadcastPreloadSource = false
+	preparedAgain, err := h.m.PrepareChannel(t.Context(), owner, movieKey, caps, group)
+	if err != nil || preparedAgain.ID != cold.ID || preparedAgain.SourceReleaseID() != ordinary.ID {
+		t.Fatalf("ordinary recovery reused an early source: %v, %v", preparedAgain, err)
+	}
+}

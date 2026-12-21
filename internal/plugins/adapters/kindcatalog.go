@@ -3069,7 +3069,7 @@ func (c *KindCatalog) projectItems(ctx context.Context, rec pluginitems.KindReco
 	}
 	var memberCounts, partCounts map[core.ItemRef]int
 	if experience.PluginShelfCandidates(ctx) {
-		memberCounts, partCounts, _ = c.items.ShelfItemCounts(ctx, refs)
+		memberCounts, partCounts, _ = c.items.ShelfItemCounts(ctx, listRefs, refs)
 	} else {
 		memberCounts, _ = c.items.CountMembersMany(ctx, listRefs)
 		partCounts, _ = c.items.CountPartsMany(ctx, refs)

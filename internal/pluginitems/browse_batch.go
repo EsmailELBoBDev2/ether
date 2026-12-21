@@ -159,6 +159,11 @@ func (s *Service) BrowseBatch(ctx context.Context, queries []BrowseQuery) ([]Bro
 						continue
 					}
 					refsByEntry[ei] = append(refsByEntry[ei], ref)
+					// The extra key only tells us there is another page.
+					// The cursor uses the last item on the requested page.
+					if len(refsByEntry[ei]) > eligible[ei].limit {
+						continue
+					}
 					if _, ok := seenRef[ref]; !ok {
 						seenRef[ref] = struct{}{}
 						uniqueRefs = append(uniqueRefs, ref)
@@ -233,12 +238,11 @@ func (s *Service) BrowseBatch(ctx context.Context, queries []BrowseQuery) ([]Bro
 	return out, nil
 }
 
-// Each SQLite compound member reads one bounded page. Keeping the release
-// ranges as sibling arms avoids re-expanding earlier ranges through CTE counts.
-// The caller keeps the first limit+1 refs per shelf before hydrating any items.
+// Each SQLite compound member reads one bounded page. A release range can
+// contribute only the slots left by earlier ranges on the same shelf.
 func sqliteBrowseBatchSQL(entries []browseBatchEntry, active []int) (string, []any) {
-	var arms []string
-	var args []any
+	var ctes, arms []string
+	var cteArgs, armArgs []any
 	for _, ei := range active {
 		e := &entries[ei]
 		plan := e.plan
@@ -258,17 +262,37 @@ func sqliteBrowseBatchSQL(entries []browseBatchEntry, active []int) (string, []a
 				refDesc = "arm.item_ref"
 			}
 		}
+		var counts []string
 		for ri, span := range ranges {
 			page, pageArgs := plan.pageSQLAndArgs(false, "i.item_ref,i."+e.col, span.where, span.args,
 				browseOrderBy(e.col, e.desc), e.limit+1)
+			if len(counts) > 0 {
+				// SQLite can skip the inner walk when this limit is zero.
+				page = "SELECT * FROM (" + page + ") dates LIMIT (? - " + strings.Join(counts, " - ") + ")"
+				pageArgs = append(pageArgs, e.limit+1)
+			}
+			source := "(" + page + ")"
+			if ri+1 < len(ranges) {
+				// Count and return the same bounded rows without running the
+				// ordered walk again for each use of the range.
+				name := fmt.Sprintf("shelf%d_dates%d", ei, ri)
+				ctes = append(ctes, name+" AS MATERIALIZED ("+page+")")
+				cteArgs = append(cteArgs, pageArgs...)
+				counts = append(counts, "(SELECT COUNT(*) FROM "+name+")")
+				source, pageArgs = name, nil
+			}
 			arms = append(arms, "SELECT ? AS shelf_idx, arm.item_ref, ? AS range_idx, "+sortAsc+
-				" AS sort_asc, "+sortDesc+" AS sort_desc, "+refDesc+" AS ref_desc FROM ("+page+") arm")
-			args = append(args, ei, ri)
-			args = append(args, pageArgs...)
+				" AS sort_asc, "+sortDesc+" AS sort_desc, "+refDesc+" AS ref_desc FROM "+source+" arm")
+			armArgs = append(armArgs, ei, ri)
+			armArgs = append(armArgs, pageArgs...)
 		}
 	}
-	return strings.Join(arms, "\nUNION ALL\n") +
-		"\nORDER BY shelf_idx, range_idx, sort_asc, sort_desc DESC, ref_desc DESC, item_ref", args
+	query := strings.Join(arms, "\nUNION ALL\n") +
+		"\nORDER BY shelf_idx, range_idx, sort_asc, sort_desc DESC, ref_desc DESC, item_ref"
+	if len(ctes) > 0 {
+		query = "WITH " + strings.Join(ctes, ",\n") + "\n" + query
+	}
+	return query, append(cteArgs, armArgs...)
 }
 
 func postgresBrowseBatchSQL(entries []browseBatchEntry, active []int) (string, []any) {

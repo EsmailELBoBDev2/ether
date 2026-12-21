@@ -12,18 +12,22 @@ import (
 
 type sweepPageEvidence struct {
 	Items       int    `json:"items"`
-	Total       int    `json:"total"`
+	Total       *int   `json:"total,omitempty"`
 	OrderSHA256 string `json:"orderSha256"`
 }
 
 // Retain exact reply totals and an order-sensitive digest for the named
 // fixture requests without putting item IDs or response bodies in CI output.
 func sweepOrderedPageEvidence(route string, body []byte) *sweepPageEvidence {
-	var hints bool
+	var hints, latest bool
 	switch route {
-	case "GET /jellyfin/Search/Hints", "GET /emby/Search/Hints":
+	case "GET /jellyfin/Search/Hints", "GET /emby/Search/Hints",
+		"GET /jellyfin/Search/Hints?searchTerm=star&limit=24&userId={userId}",
+		"GET /emby/Search/Hints?SearchTerm=star&Limit=24&UserId={userId}":
 		hints = true
 	case "GET /jellyfin/Items?SortBy=PremiereDate&Limit=16&Recursive=true&IncludeItemTypes=Movie%2CSeries&userId={userId}":
+	case "GET /emby/Users/{userId}/Items/Latest?ParentId={moviesView}&Limit=16&Fields=PrimaryImageAspectRatio":
+		latest = true
 	default:
 		return nil
 	}
@@ -31,17 +35,25 @@ func sweepOrderedPageEvidence(route string, body []byte) *sweepPageEvidence {
 		ID     string `json:"Id"`
 		ItemID string `json:"ItemId"`
 	}
-	var reply struct {
-		Items       []item `json:"Items"`
-		SearchHints []item `json:"SearchHints"`
-		Total       *int   `json:"TotalRecordCount"`
-	}
-	if json.Unmarshal(body, &reply) != nil || reply.Total == nil {
-		return nil
-	}
-	rows := reply.Items
-	if hints {
-		rows = reply.SearchHints
+	var rows []item
+	var total *int
+	if latest {
+		if json.Unmarshal(body, &rows) != nil {
+			return nil
+		}
+	} else {
+		var reply struct {
+			Items       []item `json:"Items"`
+			SearchHints []item `json:"SearchHints"`
+			Total       *int   `json:"TotalRecordCount"`
+		}
+		if json.Unmarshal(body, &reply) != nil || reply.Total == nil {
+			return nil
+		}
+		rows, total = reply.Items, reply.Total
+		if hints {
+			rows = reply.SearchHints
+		}
 	}
 	if rows == nil {
 		return nil
@@ -57,7 +69,7 @@ func sweepOrderedPageEvidence(route string, body []byte) *sweepPageEvidence {
 		}
 	}
 	ordered, _ := json.Marshal(ids)
-	return &sweepPageEvidence{Items: len(ids), Total: *reply.Total, OrderSHA256: fmt.Sprintf("%x", sha256.Sum256(ordered))}
+	return &sweepPageEvidence{Items: len(ids), Total: total, OrderSHA256: fmt.Sprintf("%x", sha256.Sum256(ordered))}
 }
 
 // responseOutputRows is the length of the longest list in a response: the

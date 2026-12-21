@@ -1002,8 +1002,11 @@ func CompareRouteSweep(w io.Writer, small, large SweepResults) []SweepFailure {
 			page  *sweepPageEvidence
 		}{{"small", row.s.OrderedPage}, {"large", row.l.OrderedPage}} {
 			if side.page != nil {
-				fmt.Fprintf(w, "  %s ordered page | items %d | total %d | ID order SHA-256 %s\n",
-					side.label, side.page.Items, side.page.Total, side.page.OrderSHA256)
+				fmt.Fprintf(w, "  %s ordered page | items %d | ID order SHA-256 %s", side.label, side.page.Items, side.page.OrderSHA256)
+				if side.page.Total != nil {
+					fmt.Fprintf(w, " | total %d", *side.page.Total)
+				}
+				fmt.Fprintln(w)
 			}
 		}
 		if len(row.issues) != 0 {

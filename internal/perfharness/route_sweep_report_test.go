@@ -28,9 +28,13 @@ func TestSweepFailureTimingPreservesLatestAndHintsPhases(t *testing.T) {
 
 func TestRouteSweepOrderedPageEvidence(t *testing.T) {
 	hints := []byte(`{"SearchHints":[{"ItemId":"first"},{"ItemId":"second"}],"TotalRecordCount":40}`)
-	for _, route := range []string{"GET /jellyfin/Search/Hints", "GET /emby/Search/Hints"} {
+	for _, route := range []string{
+		"GET /jellyfin/Search/Hints", "GET /emby/Search/Hints",
+		"GET /jellyfin/Search/Hints?searchTerm=star&limit=24&userId={userId}",
+		"GET /emby/Search/Hints?SearchTerm=star&Limit=24&UserId={userId}",
+	} {
 		evidence := sweepOrderedPageEvidence(route, hints)
-		if evidence == nil || evidence.Items != 2 || evidence.Total != 40 || len(evidence.OrderSHA256) != 64 {
+		if evidence == nil || evidence.Items != 2 || evidence.Total == nil || *evidence.Total != 40 || len(evidence.OrderSHA256) != 64 {
 			t.Fatalf("%s: want two IDs and total 40, got %+v", route, evidence)
 		}
 		reversed := sweepOrderedPageEvidence(route, []byte(`{"SearchHints":[{"ItemId":"second"},{"ItemId":"first"}],"TotalRecordCount":40}`))
@@ -45,11 +49,16 @@ func TestRouteSweepOrderedPageEvidence(t *testing.T) {
 	const premiere = "GET /jellyfin/Items?SortBy=PremiereDate&Limit=16&Recursive=true&IncludeItemTypes=Movie%2CSeries&userId={userId}"
 	items := []byte(`{"Items":[{"Id":"first","MediaSources":[{}, {}, {}]}],"TotalRecordCount":30}`)
 	evidence := sweepOrderedPageEvidence(premiere, items)
-	if evidence == nil || evidence.Items != 1 || evidence.Total != 30 {
+	if evidence == nil || evidence.Items != 1 || evidence.Total == nil || *evidence.Total != 30 {
 		t.Fatalf("premiere: want a single page item and total 30, got %+v", evidence)
 	}
 	if sweepOrderedPageEvidence("GET /jellyfin/Items", items) != nil {
 		t.Fatal("an unrelated request collected ordered evidence")
+	}
+	const latest = "GET /emby/Users/{userId}/Items/Latest?ParentId={moviesView}&Limit=16&Fields=PrimaryImageAspectRatio"
+	evidence = sweepOrderedPageEvidence(latest, []byte(`[{"Id":"first"},{"Id":"second"}]`))
+	if evidence == nil || evidence.Items != 2 || evidence.Total != nil || len(evidence.OrderSHA256) != 64 {
+		t.Fatalf("scoped Latest: want two IDs and no wire total, got %+v", evidence)
 	}
 }
 

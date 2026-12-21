@@ -20,3 +20,7 @@
 - The logs now explain why a video conversion stayed on the local node.
 - Owners can approve or decline pending MCP actions from the console without configuring a language model.
 - Slow PGS subtitle reads in Vela can report that the window is still loading while the video continues.
+- TorBox playback retries an expired link with a short delay and can switch to another approved server when a replacement fails.
+- Digital-release lists show eligible older films without a known digital release date and keep page totals consistent with discovery.
+- Jellyfin and Emby can open item details from older version links and report when the selected release is unavailable.
+- The plugin live-events drawer shows all games that are live or delayed, including those beyond the usual preview limit.

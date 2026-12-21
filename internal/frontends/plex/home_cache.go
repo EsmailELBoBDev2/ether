@@ -22,6 +22,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/responseexpiry"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
+	"github.com/braedonsaunders/ether/internal/perftrace"
 )
 
 // Plex Home (/hubs, /hubs/promoted, /hubs/sections/{id}) is served from
@@ -154,14 +155,24 @@ func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string,
 		uncached()
 		return
 	}
+	section := isSectionHome(route)
+	if section {
+		traceSectionHubPhase(ctx, "section_hubs_revision")
+	}
 	rev, ok, err := s.homeRevision(ctx, pr.User)
 	if err != nil {
+		if section {
+			perftrace.CataloguePhase(ctx, "section_hubs_revision_failed")
+		}
 		s.writeErr(w, r, err)
 		return
 	}
 	if !ok {
 		uncached()
 		return
+	}
+	if section {
+		traceSectionHubPhase(ctx, "section_hubs_cache_validation")
 	}
 	key := s.homeKey(route, r, pr)
 	hard, soft := s.homeResponseStamps(ctx, pr, rev, route)
@@ -179,7 +190,7 @@ func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string,
 	if valid {
 		age := now.Sub(e.builtAt)
 		refreshing := e.flight != nil && e.flight.hard == hard
-		sectionChanged := isSectionHome(route) && rev.ScopedSectionHubs && e.soft != soft
+		sectionChanged := section && rev.ScopedSectionHubs && e.soft != soft
 		if smallHost || age < homeMaxStale || refreshing || sectionChanged {
 			e.usedAt = now
 			if !head {

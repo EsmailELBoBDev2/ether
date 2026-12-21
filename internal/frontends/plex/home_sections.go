@@ -162,7 +162,7 @@ func (s *Server) sectionHubs(w http.ResponseWriter, r *http.Request, promotedOnl
 	if !ok {
 		return
 	}
-	perftrace.CataloguePhase(r.Context(), "section_hubs")
+	traceSectionHubPhase(r.Context(), "section_hubs_cache_lookup")
 	selection := homeHubSelection{onlyTransient: r.URL.Query().Get("onlyTransient") == "1"}
 	finalize := func(r *http.Request, mc *model.MediaContainer) {
 		finalizeHomeHubs(FromContext(r.Context()), mc, countParam(r, 12), func(row model.Hub) bool {
@@ -205,10 +205,12 @@ func (s *Server) sectionHubs(w http.ResponseWriter, r *http.Request, promotedOnl
 			r = r.WithContext(context.WithValue(ctx, manageSectionHubsKey{}, true))
 		}
 		finish := func(b homeBuild) homeBuild {
+			traceSectionHubPhase(ctx, "section_hubs_finalize")
 			finalize(r, b.mc)
 			if manage {
 				b.served = nil
 			}
+			traceSectionHubPhase(ctx, "section_hubs_response")
 			return b
 		}
 		if sec.ID == catchUpSectionID {
@@ -342,6 +344,14 @@ func pluginRowContext(id string) string {
 	return strings.ToLower(parts[2])
 }
 
+// Keep the phase that was active when the request stopped, even when the
+// builder continues assembling fallback rows on the canceled context.
+func traceSectionHubPhase(ctx context.Context, phase string) {
+	if ctx.Err() == nil {
+		perftrace.CataloguePhase(ctx, phase)
+	}
+}
+
 func (s *Server) buildSectionHubs(r *http.Request, sec Section, promotedOnly bool) homeBuild {
 	batch := &shelfBatch{}
 	ctx := withStoredPolicy(context.WithValue(r.Context(), shelfBatchKey{}, batch))
@@ -378,6 +388,7 @@ func (s *Server) buildSectionHubs(r *http.Request, sec Section, promotedOnly boo
 	if !isVideoSection(sec) {
 		return homeBuild{mc: mc, section: sec.ID}
 	}
+	traceSectionHubPhase(ctx, "section_hubs_scope")
 	if scope, ok := s.sectionBrowseScope(ctx, sec, pr.User, frontend.Filter{Type: sec.Type}); ok {
 		ctx = frontend.WithLibraryVisibilityScope(ctx, scope)
 	}
@@ -398,6 +409,7 @@ func (s *Server) buildSectionHubs(r *http.Request, sec Section, promotedOnly boo
 	var specs []hubSpec
 
 	if !promotedOnly && !metadataOptionOn(r.URL.Query().Get("excludeContinueWatching")) {
+		traceSectionHubPhase(ctx, "section_hubs_continue_watching")
 		cw := s.continueHub(ctx, pr, cwSection, sec, visibleCount)
 		if !isKindSection(sec) {
 			// Built-in Movies/TV keep their hide rules (#719); custom video
@@ -407,6 +419,7 @@ func (s *Server) buildSectionHubs(r *http.Request, sec Section, promotedOnly boo
 		specs = append(specs, cw)
 	}
 	incomplete := false
+	traceSectionHubPhase(ctx, "section_hubs_recently_added")
 	if ra, err := s.recentlyAddedHub(ctx, pr, sec, visibleCount, s.recentlyAddedHomeSkip(ctx, pr, pc, sectionName)); err == nil {
 		if ra.ID != "" {
 			specs = append(specs, ra)
@@ -417,11 +430,12 @@ func (s *Server) buildSectionHubs(r *http.Request, sec Section, promotedOnly boo
 	}
 	var sectionPlaylist *model.Hub
 	if !promotedOnly && r.URL.Query().Get("includeLibraryPlaylists") == "1" {
+		traceSectionHubPhase(ctx, "section_hubs_playlists")
 		if h, ok := s.sectionPlaylistsHub(ctx, pr, sec.ID, visibleCount); ok {
 			sectionPlaylist = &h
 		}
 	}
-	perftrace.CataloguePhase(ctx, "section_recommendations")
+	traceSectionHubPhase(ctx, "section_recommendations")
 	outcome := homeComplete
 	if s.recommender() != nil {
 		hubs, err := s.recommendSectionFor(ctx, pr, sec, pc, s.saferFetchCount(pr.User, candidateCount))
@@ -440,6 +454,7 @@ func (s *Server) buildSectionHubs(r *http.Request, sec Section, promotedOnly boo
 	}
 	// Mixed discovery rows (watchlist, Rediscover) share one membership
 	// lookup before they keep only this section's titles.
+	traceSectionHubPhase(ctx, "section_hubs_discovery")
 	var discoverySpecs []hubSpec
 	var discoveryTitles []frontend.Title
 	for _, hs := range s.discoveryHubsFor(ctx, pr, visibleCount, true, vis) {
@@ -470,7 +485,7 @@ func (s *Server) buildSectionHubs(r *http.Request, sec Section, promotedOnly boo
 			specs = append(specs, spec)
 		}
 	}
-	perftrace.CataloguePhase(ctx, "render")
+	traceSectionHubPhase(ctx, "section_hubs_candidate_facts")
 	var candidates []frontend.Title
 	for _, spec := range specs {
 		if !spec.membershipChecked {
@@ -481,6 +496,7 @@ func (s *Server) buildSectionHubs(r *http.Request, sec Section, promotedOnly boo
 	if !buildingHomeScreen(ctx) {
 		ctx = s.withRatingBatch(ctx, pr.User, candidates)
 	}
+	traceSectionHubPhase(ctx, "section_hubs_shelf_preparation")
 	pages := make([]hubRender, 0, len(specs))
 	for _, spec := range specs {
 		pages = append(pages, s.prepareHomeHub(ctx, pr, spec, hc, vis))
@@ -552,7 +568,9 @@ func (s *Server) buildSectionHubs(r *http.Request, sec Section, promotedOnly boo
 			"candidateRows", len(specs), "eligibleRows", len(rows), "rows", len(mc.Hub))
 		return homeBuild{mc: &mc, served: served, section: sec.ID, outcome: outcome, skipCache: incomplete}
 	}
+	traceSectionHubPhase(ctx, "section_hubs_shelf_render")
 	painted := s.paintHomePages(ctx, pr, pages)
+	traceSectionHubPhase(ctx, "section_hubs_layout")
 	return assemble(painted)
 }
 

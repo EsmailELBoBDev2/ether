@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -15,9 +17,80 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
 	"github.com/braedonsaunders/ether/internal/overlays"
+	"github.com/braedonsaunders/ether/internal/perftrace"
 	"github.com/braedonsaunders/ether/internal/personalize"
 	"github.com/braedonsaunders/ether/internal/watchlist"
 )
+
+func TestRestrictedPlexWebSectionHubsTraceStages(t *testing.T) {
+	const privateText = "private-dependency-detail"
+	const token = "restricted-section-token"
+	viewer := core.User{ID: 3, Username: "restricted", AllowedLibraries: []core.LibraryID{core.LibraryMovies}}
+	for _, tt := range []struct {
+		name     string
+		readErr  error
+		status   int
+		phase    string
+		previous []string
+	}{
+		{
+			name: "cold response", status: http.StatusOK, phase: "section_hubs_response",
+			previous: []string{"section_hubs_revision", "section_hubs_cache_validation", "section_hubs_scope",
+				"section_hubs_continue_watching", "section_hubs_recently_added", "section_hubs_playlists",
+				"section_recommendations", "section_hubs_discovery", "section_hubs_candidate_facts",
+				"section_hubs_shelf_preparation", "section_hubs_shelf_render", "section_hubs_layout", "section_hubs_finalize"},
+		},
+		{
+			name: "revision read failed", readErr: fmt.Errorf("%s: %w", privateText, context.DeadlineExceeded),
+			status: http.StatusServiceUnavailable, phase: "section_hubs_revision_failed",
+			previous: []string{"section_hubs_revision"},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFixture(func(d *testServerDeps) {
+				setDepsAuth(d, &fakeAuth{users: map[string]core.User{token: viewer}})
+				d.HomeCache = &testHomeCache{Revision: func(context.Context, *frontend.User) (frontend.HomeRevision, error) {
+					return frontend.HomeRevision{Viewer: "stable"}, tt.readErr
+				}}
+			})
+			defer f.srv.Close()
+			ctx, timing := perftrace.WithCatalogueTiming(t.Context())
+			req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/hubs/sections/1?count=12&includeMeta=1&excludeFields=summary&includeLibraryPlaylists=1", nil)
+			req.RemoteAddr = "192.168.1.50:51000"
+			req.Header.Set("X-Plex-Token", token)
+			req.Header.Set("X-Plex-Client-Identifier", "client-1")
+			req.Header.Set("X-Plex-Product", "Plex Web")
+			req.Header.Set("X-Plex-Platform", "Chrome")
+			req.Header.Set("Accept", "application/json")
+			rec := httptest.NewRecorder()
+			f.srv.ServeHTTP(rec, req)
+
+			if rec.Code != tt.status {
+				t.Fatalf("status = %d, want %d", rec.Code, tt.status)
+			}
+			if tt.readErr != nil && (rec.Header().Get("Retry-After") != notAvailableRetryAfter || rec.Header().Get("X-Ether-Home-Partial") != "") {
+				t.Errorf("failure response headers = %v", rec.Header())
+			}
+			phase, phases := timing.Snapshot()
+			if phase != tt.phase {
+				t.Errorf("final phase = %q, want %q", phase, tt.phase)
+			}
+			for _, want := range tt.previous {
+				if _, ok := phases[want]; !ok {
+					t.Errorf("phase timings are missing %q: %v", want, phases)
+				}
+			}
+			for name := range phases {
+				if strings.Contains(name, privateText) || strings.Contains(name, token) {
+					t.Errorf("phase contains dependency or request data: %q", name)
+				}
+			}
+			if strings.Contains(rec.Body.String(), privateText) {
+				t.Error("response contains dependency error text")
+			}
+		})
+	}
+}
 
 func saveAutomaticMoviesPage(t *testing.T, engine *personalize.Engine, extra ...string) {
 	t.Helper()

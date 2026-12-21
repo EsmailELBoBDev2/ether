@@ -458,10 +458,10 @@ func copyDatabase(t *testing.T, from string) string {
 
 func seedBeta7Library(t *testing.T, db *sql.DB, scale int) {
 	t.Helper()
-	seedBeta7LibraryWithTitleBatch(t, db, scale, beta7TitleBatch)
+	seedBeta7LibraryWithBatch(t, db, scale, beta7SeedBatch)
 }
 
-func seedBeta7LibraryWithTitleBatch(t *testing.T, db *sql.DB, scale, batchSize int) {
+func seedBeta7LibraryWithBatch(t *testing.T, db *sql.DB, scale, batchSize int) {
 	t.Helper()
 	ctx := context.Background()
 	tx, err := db.BeginTx(ctx, nil)
@@ -469,20 +469,6 @@ func seedBeta7LibraryWithTitleBatch(t *testing.T, db *sql.DB, scale, batchSize i
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
-	prepare := func(query string) *sql.Stmt {
-		t.Helper()
-		stmt, err := tx.PrepareContext(ctx, query)
-		if err != nil {
-			t.Fatalf("seed: %v\n%s", err, query)
-		}
-		return stmt
-	}
-	exec := func(stmt *sql.Stmt, args ...any) {
-		t.Helper()
-		if _, err := stmt.ExecContext(ctx, args...); err != nil {
-			t.Fatalf("seed: %v (%v)", err, args)
-		}
-	}
 	// Beta 7 ranked every rating on the scale this build uses and said so.
 	if _, err := tx.ExecContext(ctx, `INSERT INTO catalog_meta(k,v) VALUES('content_rating_ranked','3')
 		ON CONFLICT(k) DO UPDATE SET v=excluded.v`); err != nil {
@@ -505,18 +491,18 @@ func seedBeta7LibraryWithTitleBatch(t *testing.T, db *sql.DB, scale, batchSize i
 
 	seedBeta7Titles(t, ctx, tx, scale, batchSize, ratings, name)
 
-	item := prepare(`INSERT INTO plugin_items
+	item := newBeta7SeedInsert(t, ctx, tx, batchSize, `plugin_items
 		(item_ref,seq,plugin_id,kind_key,library_id,external_id,level,title,sort_title,year,released,rating_level,fields,
-		 added_at,updated_at,seen_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-	field := prepare(`INSERT INTO plugin_item_fields(item_ref,field,v_text,v_int,v_real) VALUES (?,?,?,?,0)`)
-	member := prepare(`INSERT INTO plugin_item_members(item_ref,position,member_ref) VALUES (?,?,?)`)
-	tally := prepare(`INSERT INTO plugin_facet_number_count(library_id,level,kind,field,bucket,cnt,search_label) VALUES (?,?,?,?,?,?,?)`)
+		 added_at,updated_at,seen_at)`, 16)
+	field := newBeta7SeedInsert(t, ctx, tx, batchSize, `plugin_item_fields(item_ref,field,v_text,v_int,v_real)`, 5)
+	member := newBeta7SeedInsert(t, ctx, tx, batchSize, `plugin_item_members(item_ref,position,member_ref)`, 3)
+	tally := newBeta7SeedInsert(t, ctx, tx, batchSize, `plugin_facet_number_count(library_id,level,kind,field,bucket,cnt,search_label)`, 7)
 	genres := []string{"Drama", "Comédie", "Mystery", "Western", "Noir", "Ciencia ficción", "Romance", "Thriller"}
 	// Fixed-width ids keep the references in the order they were added.
 	ref := func(n int) string { return string(core.NewItemRef("fixture", "film", fmt.Sprintf("%07d", n))) }
 	const library = 7
-	for n := 1; n <= guardPluginItems*scale; n++ {
+	lastItem := guardPluginItems * scale
+	for n := 1; n <= lastItem; n++ {
 		text, _ := name(n)
 		first, second := genres[n%len(genres)], genres[(n+3)%len(genres)]
 		fields, err := json.Marshal(map[string]any{"genres": []string{first, second}, "studio": "Studio " + words[n%len(words)]})
@@ -524,21 +510,30 @@ func seedBeta7LibraryWithTitleBatch(t *testing.T, db *sql.DB, scale, batchSize i
 			t.Fatal(err)
 		}
 		added := int64(1700000000 + n)
-		exec(item, ref(n), n, "fixture", "film", library, fmt.Sprintf("%07d", n), "movie", text, strings.ToLower(text),
+		itemRef := ref(n)
+		item.add(itemRef, n, "fixture", "film", library, fmt.Sprintf("%07d", n), "movie", text, strings.ToLower(text),
 			1950+n%75, int64(315532800+n*86400), n%5, string(fields), added, added, added)
-		exec(field, ref(n), "genre", first, 0)
-		exec(field, ref(n), "genre", second, 0)
-		exec(field, ref(n), "runtime", "", 60+n%120)
+		field.add(itemRef, "genre", first, 0, 0)
+		field.add(itemRef, "genre", second, 0, 0)
+		field.add(itemRef, "runtime", "", 60+n%120, 0)
 		if n%3 == 0 {
-			exec(member, ref(n), 0, ref(n-1))
-			exec(member, ref(n), 1, ref(n-2))
+			member.add(itemRef, 0, ref(n-1))
+			member.add(itemRef, 1, ref(n-2))
 		}
-		exec(tally, library, "movie", "int", "budget", n, 1+n%3, strconv.Itoa(n))
+		tally.add(library, "movie", "int", "budget", n, 1+n%3, strconv.Itoa(n))
+		if n%batchSize == 0 || n == lastItem {
+			// The legacy field triggers look up the item. Insert the items
+			// first, then write fields, list members and budget tallies in order.
+			item.flush()
+			field.flush()
+			member.flush()
+			tally.flush()
+		}
 	}
 
 	// A Live TV guide. Its programmes are stored as a guide import writes
 	// them: what a migration reads of one is in its data.
-	programme := prepare(`INSERT INTO livetv_programmes(source_id,channel_id,start_ms,end_ms,data) VALUES (?,?,?,?,?)`)
+	programme := newBeta7SeedInsert(t, ctx, tx, batchSize, `livetv_programmes(source_id,channel_id,start_ms,end_ms,data)`, 5)
 	kinds := []string{"episode", "movie", ""}
 	shelves := []string{"Sports", "News", "Kids", "Film", "Series", "Documentary"}
 	const halfHour = 30 * 60 * 1000
@@ -552,58 +547,67 @@ func seedBeta7LibraryWithTitleBatch(t *testing.T, db *sql.DB, scale, batchSize i
 			t.Fatal(err)
 		}
 		start := int64(1700000000000) + int64(n)*halfHour
-		exec(programme, "guide", fmt.Sprintf("channel-%02d", n%40), start, start+halfHour, string(data))
+		programme.add("guide", fmt.Sprintf("channel-%02d", n%40), start, start+halfHour, string(data))
+		if n%batchSize == 0 {
+			programme.flush()
+		}
 	}
+	programme.flush()
 	if err := tx.Commit(); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 }
 
-// Batches let SQLite reuse its trigger frames across inserts while still
-// applying all row triggers and constraints in the original insert order.
-const beta7TitleBatch = 48
+// Batches let SQLite reuse its trigger frames within a statement. Every
+// insert still runs the legacy schema's row triggers and constraints.
+const beta7SeedBatch = 48
+
+type beta7SeedInsert struct {
+	t         *testing.T
+	ctx       context.Context
+	tx        *sql.Tx
+	target    string
+	tuple     string
+	columns   int
+	batchSize int
+	args      []any
+}
+
+func newBeta7SeedInsert(t *testing.T, ctx context.Context, tx *sql.Tx, batchSize int, target string, columns int) *beta7SeedInsert {
+	return &beta7SeedInsert{
+		t: t, ctx: ctx, tx: tx, target: target, tuple: "(" + store.Placeholders(columns) + ")",
+		columns: columns, batchSize: batchSize, args: make([]any, 0, batchSize*columns),
+	}
+}
+
+func (b *beta7SeedInsert) add(args ...any) {
+	b.args = append(b.args, args...)
+}
+
+func (b *beta7SeedInsert) flush() {
+	b.t.Helper()
+	for args := range store.Chunks(b.args, b.batchSize*b.columns) {
+		rows := len(args) / b.columns
+		query := "INSERT INTO " + b.target + " VALUES " + strings.Repeat(b.tuple+",", rows-1) + b.tuple
+		if _, err := b.tx.ExecContext(b.ctx, query, args...); err != nil {
+			b.t.Fatalf("seed beta 7 %s at %v (%d rows): %v", b.target, args[0], rows, err)
+		}
+	}
+	b.args = b.args[:0]
+}
 
 func seedBeta7Titles(t *testing.T, ctx context.Context, tx *sql.Tx, scale, batchSize int, ratings []string, name func(int) (string, string)) {
 	t.Helper()
-	const insert = `INSERT INTO catalog_titles
+	titles := newBeta7SeedInsert(t, ctx, tx, batchSize, `catalog_titles
 		(key,type,tmdb_id,show_key,show_tmdb,season,episode,title,original_title,sort_title,summary,year,released_ts,
-		 content_rating,content_rating_rank,browsable,added_at)
-		VALUES `
-	const tuple = "(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
-	const columns = 17
-	query := func(rows int) string {
-		return insert + strings.Repeat(tuple+",", rows-1) + tuple
-	}
-	stmt, err := tx.PrepareContext(ctx, query(batchSize))
-	if err != nil {
-		t.Fatalf("prepare beta 7 title insert: %v", err)
-	}
-	defer stmt.Close()
-	args := make([]any, 0, batchSize*columns)
-	flush := func() {
-		t.Helper()
-		rows := len(args) / columns
-		var err error
-		switch rows {
-		case 0:
-			return
-		case batchSize:
-			_, err = stmt.ExecContext(ctx, args...)
-		default:
-			_, err = tx.ExecContext(ctx, query(rows), args...)
-		}
-		if err != nil {
-			t.Fatalf("seed beta 7 titles at key %v (%d rows): %v", args[0], rows, err)
-		}
-		args = args[:0]
-	}
+		 content_rating,content_rating_rank,browsable,added_at)`, 17)
 	add := func(key core.RatingKey, kind string, tmdb int64, show core.RatingKey, showTMDB int64, season, episode, n int, rating string, browsable int) {
 		text, original := name(n)
-		args = append(args, int64(key), kind, tmdb, int64(show), showTMDB, season, episode, text, original, strings.ToLower(text),
+		titles.add(int64(key), kind, tmdb, int64(show), showTMDB, season, episode, text, original, strings.ToLower(text),
 			"A "+kind+" called "+original+".", 1950+n%75, int64(315532800+n*86400),
 			rating, int(contentrating.LevelOf(rating)), browsable, int64(1700000000+n))
-		if len(args) == cap(args) {
-			flush()
+		if len(titles.args) == batchSize*titles.columns {
+			titles.flush()
 		}
 	}
 	for i := 1; i <= guardMovies*scale; i++ {
@@ -622,13 +626,13 @@ func seedBeta7Titles(t *testing.T, ctx context.Context, tx *sql.Tx, scale, batch
 			add(core.EpisodeKey(int64(i), 1, e), "episode", 0, show, int64(i), 1, e, i*10+e, "", 0)
 		}
 		if i == statisticsAfterShows {
-			flush()
+			titles.flush()
 			if _, err := tx.ExecContext(ctx, `PRAGMA analysis_limit=0; ANALYZE catalog_titles;`); err != nil {
 				t.Fatalf("analyse beta 7 titles while seeding: %v", err)
 			}
 		}
 	}
-	flush()
+	titles.flush()
 }
 
 func TestUpgradeBeta7SeedBatchMatchesSingleRowInserts(t *testing.T) {
@@ -645,7 +649,7 @@ func TestUpgradeBeta7SeedBatchMatchesSingleRowInserts(t *testing.T) {
 		return db
 	}
 	single, batched := open(), open()
-	seedBeta7LibraryWithTitleBatch(t, single, 1, 1)
+	seedBeta7LibraryWithBatch(t, single, 1, 1)
 	seedBeta7Library(t, batched, 1)
 
 	var count int
@@ -655,9 +659,21 @@ func TestUpgradeBeta7SeedBatchMatchesSingleRowInserts(t *testing.T) {
 	if want := guardMovies + guardShows*(2+guardEpisodes); count != want {
 		t.Errorf("batched seed has %d titles, want %d", count, want)
 	}
+	const fixtureCounts = `SELECT (SELECT count(*) FROM plugin_items),
+		(SELECT count(*) FROM plugin_item_fields),
+		(SELECT count(*) FROM plugin_item_members),
+		(SELECT count(*) FROM plugin_facet_number_count WHERE library_id=7 AND level='movie' AND kind='int' AND field='budget'),
+		(SELECT count(*) FROM livetv_programmes)`
+	wantCounts := fmt.Sprintf("%d|%d|%d|%d|%d|\n",
+		guardPluginItems, 3*guardPluginItems, 2*(guardPluginItems/3), guardPluginItems, guardProgrammes)
+	if got := queryLines(t, batched, fixtureCounts); got != wantCounts {
+		t.Errorf("batched seed counts (items, fields, members, budget tallies, programmes) = %s, want %s",
+			strings.TrimSpace(got), strings.TrimSpace(wantCounts))
+	}
 	for _, query := range []string{
 		`SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY type,name`,
 		`SELECT name,seq FROM sqlite_sequence ORDER BY name`,
+		`SELECT tbl,idx,stat FROM sqlite_stat1 WHERE tbl='catalog_titles' ORDER BY idx`,
 		`SELECT * FROM catalog_titles ORDER BY key`,
 		`SELECT * FROM catalog_show_episodes ORDER BY show_key`,
 		`SELECT * FROM catalog_episode_library_parent ORDER BY show_key`,
@@ -665,8 +681,10 @@ func TestUpgradeBeta7SeedBatchMatchesSingleRowInserts(t *testing.T) {
 		`SELECT * FROM plugin_items ORDER BY seq`,
 		`SELECT * FROM plugin_item_fields ORDER BY item_ref,field,v_text,v_int`,
 		`SELECT * FROM plugin_item_members ORDER BY item_ref,position`,
+		`SELECT * FROM plugin_facet_number_member ORDER BY item_ref,field,kind,bucket`,
 		`SELECT * FROM plugin_facet_number_count ORDER BY library_id,level,kind,field,bucket`,
-		`SELECT * FROM livetv_programmes ORDER BY source_id,channel_id,start_ms`,
+		`SELECT * FROM plugin_facet_number_block ORDER BY library_id,level,kind,field,frequency,start_key`,
+		`SELECT rowid,* FROM livetv_programmes ORDER BY source_id,channel_id,start_ms`,
 	} {
 		if got, want := queryLines(t, batched, query), queryLines(t, single, query); got != want {
 			t.Errorf("batched and single-row beta 7 fixtures differ for %q", query)

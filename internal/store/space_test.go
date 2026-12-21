@@ -5,7 +5,12 @@ import (
 	"database/sql"
 	"errors"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
+
+	"modernc.org/libc"
+	sqlite3 "modernc.org/sqlite/lib"
 )
 
 func TestCompactSpaceBudgetForLargeDatabase(t *testing.T) {
@@ -25,6 +30,10 @@ func TestCompactSpaceBudgetForLargeDatabase(t *testing.T) {
 		{
 			name: "shared volume can fund both copies", shared: true,
 			diskFree: 2 * oneCopy, tempFree: 2 * oneCopy, wantDisk: 2 * oneCopy,
+		},
+		{
+			name: "lower shared volume measurement is one byte short", shared: true,
+			diskFree: 2 * oneCopy, tempFree: 2*oneCopy - 1, wantDisk: 2 * oneCopy, wantBlocked: "disk",
 		},
 		{
 			name:     "separate volumes fund one copy each",
@@ -54,6 +63,112 @@ func TestCompactSpaceBudgetForLargeDatabase(t *testing.T) {
 				t.Fatalf("plan %+v, want disk=%d temp=%d blocked=%q", plan, tc.wantDisk, tc.wantTemp, tc.wantBlocked)
 			}
 		})
+	}
+}
+
+func TestPlanCompactMeasuresSelectedSQLiteVolume(t *testing.T) {
+	dbDir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", sqliteFileURI(filepath.Join(dbDir, "ether.db")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TABLE keep(id INTEGER PRIMARY KEY)`); err != nil {
+		t.Fatal(err)
+	}
+	tempDir, err := compactTempDir("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	probeErr := errors.New("volume probe failed")
+	for _, tc := range []struct {
+		name, failed      string
+		shared, wantReady bool
+	}{
+		{name: "distinct volumes", wantReady: true},
+		{name: "shared volume", shared: true},
+		{name: "database measurement error", failed: "database volume"},
+		{name: "temp measurement error", failed: "temporary volume"},
+		{name: "identity error with successful measurements", failed: "compare SQLite"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var measured []string
+			usage := func(dir string) (int64, int64, error) {
+				measured = append(measured, dir)
+				if len(measured) == 1 && tc.failed == "database volume" || len(measured) == 2 && tc.failed == "temporary volume" {
+					return 0, 0, probeErr
+				}
+				return 1 << 30, 400 << 20, nil
+			}
+			var compared bool
+			identity := func(disk, temp string) (bool, error) {
+				compared = true
+				if disk != dbDir || temp != tempDir {
+					t.Fatalf("compared %q and %q, want %q and %q", disk, temp, dbDir, tempDir)
+				}
+				if tc.failed == "compare SQLite" {
+					return false, probeErr
+				}
+				return tc.shared, nil
+			}
+			plan, err := planCompact(t.Context(), db, usage, identity)
+			if tc.failed == "" {
+				if err != nil || plan.Ready != tc.wantReady || tc.shared && plan.Blocked != "disk" {
+					t.Fatalf("plan %+v, err %v, want ready=%v", plan, err, tc.wantReady)
+				}
+			} else if !errors.Is(err, probeErr) || !strings.Contains(err.Error(), tc.failed) || plan.Ready {
+				t.Fatalf("plan %+v, err %v, want %s error and no admission", plan, err, tc.failed)
+			}
+			wantMeasured := []string{dbDir, tempDir}
+			if tc.failed == "database volume" {
+				wantMeasured = wantMeasured[:1]
+			}
+			if !slices.Equal(measured, wantMeasured) || compared != (tc.failed == "" || tc.failed == "compare SQLite") {
+				t.Fatalf("measured %v, want %v, compared=%v", measured, wantMeasured, compared)
+			}
+		})
+	}
+}
+
+// Open a disposable database via the same public C API the driver uses.
+// Its file control supplies the VFS answer without accessing driver internals.
+func sqliteVFSTempFilename(t *testing.T, dbPath string) func() string {
+	t.Helper()
+	tls := libc.NewTLS()
+	t.Cleanup(tls.Close)
+	path, err := libc.CString(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer libc.Xfree(tls, path)
+	out := libc.Xcalloc(tls, 1, 8)
+	if out == 0 {
+		t.Fatal("allocate SQLite output pointer")
+	}
+	t.Cleanup(func() { libc.Xfree(tls, out) })
+	rc := sqlite3.Xsqlite3_open_v2(tls, path, out, sqlite3.SQLITE_OPEN_READWRITE|sqlite3.SQLITE_OPEN_CREATE, 0)
+	handle := libc.AtomicLoadPUintptr(out)
+	if handle != 0 {
+		t.Cleanup(func() { sqlite3.Xsqlite3_close_v2(tls, handle) })
+	}
+	if rc != sqlite3.SQLITE_OK {
+		t.Fatalf("SQLite open %q returned %d", dbPath, rc)
+	}
+	return func() string {
+		t.Helper()
+		libc.AtomicStorePUintptr(out, 0)
+		rc := sqlite3.Xsqlite3_file_control(tls, handle, 0, sqlite3.SQLITE_FCNTL_TEMPFILENAME, out)
+		name := libc.AtomicLoadPUintptr(out)
+		if name != 0 {
+			defer sqlite3.Xsqlite3_free(tls, name)
+		}
+		if rc != sqlite3.SQLITE_OK || name == 0 {
+			t.Fatalf("SQLite temp filename returned %d", rc)
+		}
+		return libc.GoString(name)
 	}
 }
 

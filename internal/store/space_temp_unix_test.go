@@ -4,102 +4,75 @@ package store
 
 import (
 	"database/sql"
-	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
-func TestCompactTempDirFollowsSQLiteSearchOrder(t *testing.T) {
-	root := t.TempDir()
-	configured, sqlite, system := t.TempDir(), t.TempDir(), t.TempDir()
-	t.Setenv("SQLITE_TMPDIR", sqlite)
-	t.Setenv("TMPDIR", system)
-
-	check := func(override, want string) {
-		t.Helper()
-		got, err := compactTempDir(override)
-		if err != nil || got != want {
-			t.Fatalf("compactTempDir(%q) = %q, %v, want %q", override, got, err, want)
+func TestCompactTempDirMatchesUnixVFS(t *testing.T) {
+	const childDB = "ETHER_TEST_COMPACT_DB"
+	if path := os.Getenv(childDB); path != "" {
+		vfsFilename := sqliteVFSTempFilename(t, path)
+		check := func(want, configured string) {
+			t.Helper()
+			vfsDir := filepath.Dir(vfsFilename())
+			planDir, err := compactTempDir(configured)
+			if err != nil || planDir != want || vfsDir != want {
+				t.Fatalf("planner chose %q (%v), SQLite chose %q, want %q", planDir, err, vfsDir, want)
+			}
 		}
-	}
-	check(configured, configured)
-	check(filepath.Join(root, "missing"), sqlite)
-	t.Setenv("SQLITE_TMPDIR", filepath.Join(root, "missing"))
-	check("", system)
-}
+		want := os.Getenv("ETHER_TEST_COMPACT_EXPECTED")
+		check(want, "")
+		changed := os.Getenv("ETHER_TEST_COMPACT_CHANGED")
+		t.Setenv("SQLITE_TMPDIR", changed)
+		t.Setenv("TMPDIR", changed)
+		check(want, "")
 
-func TestPlanCompactMeasuresSelectedSQLiteVolume(t *testing.T) {
-	dbDir, err := filepath.EvalSymlinks(t.TempDir())
+		// SQLite's explicit directory overrides its saved environment.
+		db, err := sql.Open("sqlite", sqliteFileURI(path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		if _, err := db.Exec(`PRAGMA temp_store_directory = '` + strings.ReplaceAll(changed, "'", "''") + `'`); err != nil {
+			t.Fatal(err)
+		}
+		var configured string
+		if err := db.QueryRow(`PRAGMA temp_store_directory`).Scan(&configured); err != nil {
+			t.Fatal(err)
+		}
+		check(changed, configured)
+		return
+	}
+
+	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	goTemp, sqliteTemp := t.TempDir(), t.TempDir()
-	notDirectory := filepath.Join(dbDir, "not-a-directory")
+	dbDir, sqliteTemp, systemTemp, changed := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
+	notDirectory := filepath.Join(dbDir, "file")
 	if err := os.WriteFile(notDirectory, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	db, err := sql.Open("sqlite", sqliteFileURI(filepath.Join(dbDir, "ether.db")))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { db.Close() })
-	if _, err := db.Exec(`CREATE TABLE keep(id INTEGER PRIMARY KEY)`); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("TMPDIR", goTemp)
-
-	measureErr := errors.New("capacity unavailable")
-	for _, tc := range []struct {
-		name, sqliteSetting, selected string
-		separate, wantReady           bool
-		measureErr                    error
-	}{
-		{name: "SQLite override uses a separate volume", sqliteSetting: sqliteTemp, selected: sqliteTemp, separate: true, wantReady: true},
-		{name: "SQLite override shares the database volume", sqliteSetting: sqliteTemp, selected: sqliteTemp},
-		{name: "unset SQLite override falls back to TMPDIR", selected: goTemp, separate: true},
-		{name: "unusable SQLite override falls back to TMPDIR", sqliteSetting: notDirectory, selected: goTemp, separate: true},
-		{name: "selected volume cannot be measured", sqliteSetting: sqliteTemp, selected: sqliteTemp, separate: true, measureErr: measureErr},
+	for _, tc := range []struct{ name, sqlite, want string }{
+		{name: "SQLite override wins", sqlite: sqliteTemp, want: sqliteTemp},
+		{name: "no SQLite override", want: systemTemp},
+		{name: "invalid SQLite override", sqlite: notDirectory, want: systemTemp},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("SQLITE_TMPDIR", tc.sqliteSetting)
-			var measured []string
-			usage := func(dir string) (int64, int64, error) {
-				measured = append(measured, dir)
-				switch dir {
-				case dbDir:
-					return 1 << 30, 400 << 20, nil
-				case sqliteTemp:
-					return 1 << 30, 400 << 20, tc.measureErr
-				case goTemp:
-					return 1 << 30, 128 << 20, nil
-				default:
-					t.Fatalf("unexpected volume measurement: %s", dir)
-					return 0, 0, nil
-				}
+			cmd := exec.CommandContext(t.Context(), exe, "-test.run=^TestCompactTempDirMatchesUnixVFS$")
+			cmd.Env = append(slices.DeleteFunc(os.Environ(), func(s string) bool { return strings.HasPrefix(s, "SQLITE_TMPDIR=") }),
+				"TMPDIR="+systemTemp,
+				childDB+"="+filepath.Join(dbDir, tc.name+".db"),
+				"ETHER_TEST_COMPACT_EXPECTED="+tc.want, "ETHER_TEST_COMPACT_CHANGED="+changed)
+			if tc.sqlite != "" {
+				cmd.Env = append(cmd.Env, "SQLITE_TMPDIR="+tc.sqlite)
 			}
-			sameVolume := func(disk, temp string) bool {
-				if disk != dbDir || temp != tc.selected {
-					t.Fatalf("compared volumes %q and %q, want %q and %q", disk, temp, dbDir, tc.selected)
-				}
-				return !tc.separate
-			}
-			plan, err := planCompact(t.Context(), db, usage, sameVolume)
-			if !errors.Is(err, tc.measureErr) || plan.Ready != tc.wantReady {
-				t.Fatalf("plan %+v, err %v, want ready=%v err=%v", plan, err, tc.wantReady, tc.measureErr)
-			}
-			if tc.measureErr == nil && !tc.wantReady {
-				wantBlocked := "temp"
-				if !tc.separate {
-					wantBlocked = "disk"
-				}
-				if plan.Blocked != wantBlocked {
-					t.Errorf("blocked=%q, want %q", plan.Blocked, wantBlocked)
-				}
-			}
-			if !slices.Equal(measured, []string{dbDir, tc.selected}) {
-				t.Fatalf("measured %v, want database plus %q", measured, tc.selected)
+			if output, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("SQLite VFS subprocess: %v\n%s", err, output)
 			}
 		})
 	}

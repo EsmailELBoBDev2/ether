@@ -16,6 +16,7 @@ func TestSelectNumberedEpisodeTitle(t *testing.T) {
 		{"House - S06E14 - 5 to 9.mkv", core.ReleaseTarget{ShowTitles: []string{"House"}, ShowYear: 2004, Season: 6, Episode: 5, EpisodeTitle: "Lucky Thirteen"}, false},
 		{"House - S06E14 - 5 to 9.mkv", core.ReleaseTarget{ShowTitles: []string{"House"}, ShowYear: 2004, Season: 6, Episode: 14, EpisodeTitle: "5 to 9"}, true},
 		{"Black Mirror - S01E02 - 15 Million Merits.mkv", core.ReleaseTarget{ShowTitles: []string{"Black Mirror"}, ShowYear: 2011, Season: 1, Episode: 2, EpisodeTitle: "15 Million Merits"}, true},
+		{"Black Mirror - S01E02 - 15 Million Merits.1080p.WEB-DL.mkv", core.ReleaseTarget{ShowTitles: []string{"Black Mirror"}, ShowYear: 2011, Season: 1, Episode: 2, EpisodeTitle: "15 Million Merits"}, true},
 	} {
 		got, err := ChooseFile([]File{{Path: tc.name, Size: 1 << 30}}, &tc.target)
 		if tc.want && (err != nil || got.Path != tc.name) || !tc.want && !errors.Is(err, core.ErrWrongContent) {

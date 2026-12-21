@@ -43,12 +43,13 @@ type Frontend struct {
 	NewDiscSessions      func(context.Context) frontend.DiscMenuSessions
 	// DiscMenusEnabled is checked dynamically so a settings change does not
 	// require remounting the frontend.
-	DiscMenusEnabled func() bool
-	DiscSources      DiscSourceBackend
-	AssetsDir        string
-	DB               *sql.DB
-	ReplayKey        []byte
-	Skins            *SkinStore
+	DiscMenusEnabled  func() bool
+	DiscSources       DiscSourceBackend
+	AttachedSubtitles AttachedSubtitleReader
+	AssetsDir         string
+	DB                *sql.DB
+	ReplayKey         []byte
+	Skins             *SkinStore
 }
 
 const DefaultPort = 8098
@@ -244,7 +245,7 @@ func (f Frontend) Mount(ctx context.Context, host frontend.Host) (frontend.Insta
 		return nil, errors.New("vela requires identity, experience and sessions")
 	}
 	ctx, cancel := context.WithCancel(ctx)
-	i := &instance{host: host, ctx: ctx, cancel: cancel, mux: http.NewServeMux(), sessions: map[string]*playSession{}, replays: map[string]*replay{}, assets: f.AssetsDir, skins: f.Skins}
+	i := &instance{host: host, ctx: ctx, cancel: cancel, mux: http.NewServeMux(), sessions: map[string]*playSession{}, replays: map[string]*replay{}, assets: f.AssetsDir, skins: f.Skins, attachedSubtitles: f.AttachedSubtitles}
 	seal, err := encryption(f.ReplayKey)
 	if err != nil {
 		cancel()
@@ -314,6 +315,7 @@ type instance struct {
 	trickplayPublishInterval time.Duration
 
 	host                 frontend.Host
+	attachedSubtitles    AttachedSubtitleReader
 	ctx                  context.Context
 	cancel               context.CancelFunc
 	mux                  *http.ServeMux

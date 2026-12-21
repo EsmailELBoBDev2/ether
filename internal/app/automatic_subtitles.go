@@ -9,6 +9,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontends/vela"
 	"github.com/braedonsaunders/ether/internal/langfeat"
 	"github.com/braedonsaunders/ether/internal/langtag"
 	"github.com/braedonsaunders/ether/internal/playback"
@@ -16,6 +17,48 @@ import (
 	"github.com/braedonsaunders/ether/internal/subtitles"
 	"github.com/braedonsaunders/ether/internal/trackprefs"
 )
+
+// velaAttachedSubtitles reads the live source so an attachment that finishes
+// during or after the opening response is visible on the next plan refresh.
+func (a *App) velaAttachedSubtitles(b *sessions.Broker) vela.AttachedSubtitleReader {
+	return func(ctx context.Context, access frontend.SessionAccess, id string, item core.RatingKey, revision string, known []core.StreamInfo, publish func(string, []core.StreamInfo)) {
+		if b == nil || a.playback == nil || access.Protocol != "vela" || access.Viewer == nil || access.Owner || revision == "" {
+			return
+		}
+		// The usual refresh has nothing to offer. Only acquire the owner gate
+		// and check media policy when the local source has a candidate.
+		ps, ok := a.playback.Session(b.PlayIDFor(id))
+		if !ok || ps == nil || ps.UserID != access.Viewer.ID || ps.Key != item || frontend.PlaybackSourceRevision(ps) != revision || len(unlistedSidecars(ps.Info, known)) == 0 {
+			return
+		}
+		_ = b.WithManualSubtitleSource(ctx, access, item, frontend.SubtitlePlaybackTarget{SessionID: id}, func(_ string, current *core.PlaySession) error {
+			if current == nil || current.ID != ps.ID || frontend.PlaybackSourceRevision(current) != revision {
+				return core.ErrSourceChanged
+			}
+			return a.playback.WithSourceSelection(ctx, current.ID, core.SourceRevision(current), func(info core.MediaInfo) error {
+				if tracks := unlistedSidecars(info, known); len(tracks) > 0 {
+					publish(revision, tracks)
+				}
+				return nil
+			})
+		})
+	}
+}
+
+func unlistedSidecars(info core.MediaInfo, known []core.StreamInfo) []core.StreamInfo {
+	var tracks []core.StreamInfo
+	for _, track := range info.Streams {
+		if track.Index < 0 || track.Type != "subtitle" || !track.External || !strings.HasPrefix(track.ExternalURL, "ether-subtitle:") || !frontend.IsTextSubtitle(track.Codec) {
+			continue
+		}
+		if !slices.ContainsFunc(known, func(st core.StreamInfo) bool { return st.Index == track.Index }) {
+			track.ExternalURL = ""
+			track.Default = false
+			tracks = append(tracks, track)
+		}
+	}
+	return tracks
+}
 
 // automaticSubtitleWork runs in the shared broker's bounded playback worker.
 func (a *App) automaticSubtitleWork(ctx context.Context, b *sessions.Broker, start sessions.PlayingSubtitleSession) {

@@ -1268,6 +1268,7 @@ func (i *instance) command(w http.ResponseWriter, r *http.Request) {
 		var subID any = s.plan["selectedSubtitleTrackId"]
 		localSubtitle := false
 		externalImage := false
+		externalText := false
 		burnImage := true
 		if len(b.SubtitleTrackID) > 0 {
 			n := -1
@@ -1287,6 +1288,7 @@ func (i *instance) command(w http.ResponseWriter, r *http.Request) {
 				delivery := subtitleDelivery(s.plan, track)
 				localSubtitle = delivery["kind"] == "embedded"
 				externalImage = delivery["kind"] == "external" && (delivery["format"] == "pgs" || delivery["format"] == "vobsub")
+				externalText = s.fullTextSidecar(n, delivery)
 				if b.BurnImageSubtitles && (!s.canBurn || (!externalImage && delivery["kind"] != "burn-in")) {
 					problem(w, 400, "request", "invalid_subtitle_track")
 					return
@@ -1310,8 +1312,9 @@ func (i *instance) command(w http.ResponseWriter, r *http.Request) {
 		previousID, _ := s.plan["selectedSubtitleTrackId"].(string)
 		previousDelivery := subtitleDelivery(s.plan, previousID)
 		previousBitmap := previousDelivery["format"] == "pgs" || previousDelivery["format"] == "vobsub"
+		previousSidecar := s.fullTextSidecar(s.desiredSubtitleIndex(), previousDelivery)
 		turningOff := sub != nil && *sub < 0
-		sidecarOnly := previousDelivery["kind"] != "burn-in" && (externalImage || (turningOff && (previousBitmap || previousID == "")))
+		sidecarOnly := previousDelivery["kind"] != "burn-in" && (externalImage || externalText || (turningOff && (previousBitmap || previousSidecar || previousID == "")))
 		if audio == nil && (sidecarOnly || (localSubtitle && s.client.usesEmbeddedSubtitles(currentPath))) {
 			if s.desiredSubtitleIndex() != *sub {
 				s.setSubtitleSelection(*sub, subID)

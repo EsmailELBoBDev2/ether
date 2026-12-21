@@ -413,6 +413,19 @@ func (a *claimAttempt) ack(ans claimAnswer) {
 		return
 	}
 	s := a.scope
+	if s.entry != nil {
+		key := s.entry.config().APIKey
+		if providerCredentialEcho(key, ans.itemID) || providerCredentialEcho(key, ans.altID) {
+			// The receipt supplies no usable item identity or removal authority.
+			ans = claimAnswer{}
+		}
+		for field, value := range ans.evidence {
+			if providerCredentialEcho(key, field) || providerCredentialEcho(key, value) {
+				ans = claimAnswer{}
+				break
+			}
+		}
+	}
 	a.mu.Lock()
 	if !a.sent || a.answered {
 		a.mu.Unlock()
@@ -603,6 +616,9 @@ func (a *claimAttempt) fail(err error) {
 func (a *claimAttempt) notAdded(itemID string) {
 	if a == nil {
 		return
+	}
+	if e := a.scope.entry; e != nil && providerCredentialEcho(e.config().APIKey, itemID) {
+		itemID = ""
 	}
 	a.mu.Lock()
 	if !a.sent || a.answered {

@@ -193,3 +193,113 @@ func TestDebriderRefusesCredentialInRedirectTarget(t *testing.T) {
 		t.Fatalf("redirect status %d", resp.StatusCode)
 	}
 }
+
+func TestDebriderMediaFailureMovesToExactFile(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		status   int
+		retry    string
+		midplay  bool
+		failures int32
+	}{
+		{name: "403 before first byte", status: http.StatusForbidden, failures: 2},
+		{name: "503 after playback", status: http.StatusServiceUnavailable, midplay: true, failures: 2},
+		{name: "503 with Retry-After", status: http.StatusServiceUnavailable, retry: "90", failures: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const total = 2 * testBlock
+			const feature = "Feature/Movie.mkv"
+			var lookups, rejected, fallback atomic.Int32
+			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case debriderLookup:
+					lookups.Add(1)
+					row := debriderFixtureResult(testHash, feature)
+					row["files"].([]map[string]any)[0]["size"] = total
+					_ = json.NewEncoder(w).Encode(map[string]any{"result": []any{row}})
+				case "/cache/check":
+					fmt.Fprint(w, `{"status":"success","response":[true]}`)
+				case "/transfer/directdl":
+					fmt.Fprintf(w, `{"status":"success","content":[{"path":"Sample/Movie.mkv","size":%d,"link":"https://other.example/sample"},{"path":%q,"size":%d,"link":"https://other.example/feature"}]}`, total, feature, total)
+				default:
+					t.Errorf("unexpected API request: %s %s", r.Method, r.URL.Path)
+				}
+			}))
+			defer api.Close()
+			svc := NewService(config.Debrid{ChunkBytes: testBlock, ReadAheadChunks: -1, Providers: []config.DebridProvider{
+				{ID: "dbr", Kind: config.DebridDebrider, Enabled: true, APIKey: testKey},
+				{ID: "pm", Kind: config.DebridPremiumize, Enabled: true, APIKey: "pm-key", Priority: 1},
+			}}, Options{ProviderOptions: fastOpts(api.URL)})
+			defer svc.Close()
+			media := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				var start, end int
+				n, err := fmt.Sscanf(r.Header.Get("Range"), "bytes=%d-%d", &start, &end)
+				if n != 2 || err != nil || start < 0 || end < start || end >= total {
+					t.Errorf("unexpected byte range: %d-%d", start, end)
+					return nil, errors.New("invalid fixture range")
+				}
+				h := make(http.Header)
+				var marker string
+				switch r.URL.Host {
+				case "debrider.app":
+					if r.URL.Query().Get("api_key") != testKey {
+						t.Error("Debrider media request did not authenticate")
+					}
+					if !tc.midplay || start != 0 {
+						rejected.Add(1)
+						if tc.retry != "" {
+							h.Set("Retry-After", tc.retry)
+						}
+						return &http.Response{Request: r, StatusCode: tc.status, Header: h, Body: http.NoBody}, nil
+					}
+					marker = "d"
+				case "other.example":
+					if r.URL.Path != "/feature" || r.URL.RawQuery != "" {
+						t.Error("fallback requested a sibling file or exposed the previous API key")
+					}
+					fallback.Add(1)
+					marker = "p"
+				default:
+					t.Errorf("unexpected media host: %s", r.URL.Host)
+					return nil, errors.New("unexpected fixture host")
+				}
+				data := strings.Repeat(marker, end-start+1)
+				h.Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, total))
+				return &http.Response{Request: r, StatusCode: http.StatusPartialContent, Header: h,
+					Body: io.NopCloser(strings.NewReader(data)), ContentLength: int64(len(data))}, nil
+			})}
+			engine := newFixtureEngine(svc, EngineOptions{HTTPClient: media, HedgeClient: media, HedgeDelay: -1, BlockSize: testBlock})
+			defer engine.Close()
+			ctx := core.WithExplicitPlay(t.Context())
+			rel := core.Release{ID: "media-fallback", Protocol: core.ProtocolTorrent, InfoHash: testHash, Name: "Movie.mkv"}
+			raw, err := svc.Acquire(ctx, rel)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p, err := DecodePayload(raw)
+			if err != nil || p.Provider != "dbr" || p.Path != feature {
+				t.Fatal("initial lookup did not produce the Debrider feature")
+			}
+			src, err := engine.Open(ctx, rel.ID, raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer src.Close()
+			stream := src.(*httpSource)
+			b := make([]byte, 1)
+			var offset int64
+			if tc.midplay {
+				if n, err := stream.ReadAtContext(ctx, b, 0); n != 1 || err != nil || string(b) != "d" {
+					t.Fatalf("first Debrider block: n=%d err=%v", n, err)
+				}
+				offset = testBlock
+			}
+			if n, err := stream.ReadAtContext(ctx, b, offset); n != 1 || err != nil || string(b) != "p" {
+				t.Fatalf("fallback body: n=%d byte=%q err=%v", n, b, err)
+			}
+			if lookups.Load() != 1 || rejected.Load() != tc.failures || fallback.Load() != 1 {
+				t.Fatalf("wire attempts: %d lookups, %d media refusals, %d other media requests", lookups.Load(), rejected.Load(), fallback.Load())
+			}
+		})
+	}
+}

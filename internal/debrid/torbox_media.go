@@ -3,6 +3,7 @@ package debrid
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptrace"
@@ -275,27 +276,48 @@ func (t torBoxMediaTransport) RoundTrip(req *http.Request) (*http.Response, erro
 	return nil, &torBoxHostThrottle{origin, until}
 }
 
+type providerMediaCredentialKey struct{}
+
 func (e *Engine) doMediaRequest(hc *http.Client, req *http.Request) (*http.Response, error) {
 	route, _ := req.Context().Value(providerMediaKey{}).(mediaRoute)
+	key, _ := req.Context().Value(providerMediaCredentialKey{}).(string)
+	if providerCredentialEcho(key, req.URL.String()) {
+		return nil, errProviderCredentialEcho
+	}
+	client := *hc
 	if route.key == config.DebridTorBox {
 		atConnection := e.ownedPrimary && (hc == e.hc || hc == e.hcReplay || req.Context().Value(speedDialKey{}) != nil) ||
 			e.ownedHedge && (hc == e.hedge || hc == e.hedgeReplay)
-		return e.torBoxMedia.client(hc, e.now, atConnection, e.noteMediaRequest).Do(req)
-	}
-	client := *hc
-	if route.key == config.DebridDebrider {
-		key, _ := req.Context().Value(debriderMediaKey{}).(string)
-		authenticated, err := debriderMediaClient(hc, req, key)
-		if err != nil {
-			return nil, err
+		client = *e.torBoxMedia.client(hc, e.now, atConnection, e.noteMediaRequest)
+	} else {
+		if route.key == config.DebridDebrider {
+			authenticated, err := debriderMediaClient(hc, req, key)
+			if err != nil {
+				return nil, err
+			}
+			client = *authenticated
 		}
-		client = *authenticated
+		next := hc.Transport
+		if next == nil {
+			next = defaultMediaTransport
+		}
+		client.Transport = mediaRequestLogger{next, e}
 	}
-	next := hc.Transport
-	if next == nil {
-		next = defaultMediaTransport
+	if key != "" {
+		previous := client.CheckRedirect
+		client.CheckRedirect = func(next *http.Request, via []*http.Request) error {
+			if providerCredentialEcho(key, next.URL.String()) {
+				return http.ErrUseLastResponse
+			}
+			if previous != nil {
+				return previous(next, via)
+			}
+			if len(via) >= 10 {
+				return errors.New("stopped after 10 redirects")
+			}
+			return nil
+		}
 	}
-	client.Transport = mediaRequestLogger{next, e}
 	return client.Do(req)
 }
 

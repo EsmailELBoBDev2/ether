@@ -172,6 +172,7 @@ func TestEasyDebridRenewalRefusesChangedFile(t *testing.T) {
 		{"changed size", `{"filename":"movie.mkv","size":122,"url":"https://cdn.example/file"}`},
 		{"user info", `{"filename":"movie.mkv","size":123,"url":"https://user:pass@cdn.example/file"}`},
 		{"private IP", `{"filename":"movie.mkv","size":123,"url":"https://127.0.0.1/file"}`},
+		{"configured credential", `{"filename":"movie.mkv","size":123,"url":"https://cdn.example/file?token=test%2Dkey%2D123"}`},
 		{"conflicting duplicates", `{"filename":"movie.mkv","size":123,"url":"https://cdn.example/good"},{"filename":"movie.mkv","size":122,"url":"https://cdn.example/wrong"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

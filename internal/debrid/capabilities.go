@@ -36,18 +36,15 @@ type cachedFileLister interface {
 	cachedFiles(context.Context, string) ([]File, error)
 }
 
-func cachedPlaybackOnly(p Provider) bool {
-	switch p.(type) {
-	case *easyDebrid, *debrider:
-		return true
-	}
-	return false
+func cachedPlaybackOnly(kind string) bool {
+	info, _ := LookupKind(kind)
+	return info.Capabilities.CachedPlaybackOnly
 }
 
 // Bound the total attempt, including slot waits and any follow-up link call.
 // Leave most of a caller's remaining time for other accounts.
 func (e *entry) cachedPlaybackContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	if !cachedPlaybackOnly(e.p) {
+	if !cachedPlaybackOnly(e.config().Kind) {
 		return ctx, func() {}
 	}
 	timeout := 2 * time.Second

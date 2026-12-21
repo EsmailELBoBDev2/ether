@@ -263,6 +263,9 @@ func (p *easyDebrid) Link(ctx context.Context, h Handle) (DirectLink, error) {
 		if ip, err := netip.ParseAddr(u.Hostname()); err == nil && !safefetch.IsPublicIP(ip) {
 			return DirectLink{}, fmt.Errorf("easydebrid: non-public stream URL: %w", ErrTransient)
 		}
+		if providerCredentialEcho(p.key, f.URL) {
+			return DirectLink{}, errProviderCredentialEcho
+		}
 		link = DirectLink{URL: f.URL, Size: f.Size, Expires: p.opts.Now().Add(cachedDebridLinkTTL)}
 		link.refreshAt = shortLinkRefresh(link.Expires, cachedDebridLinkTTL)
 	}

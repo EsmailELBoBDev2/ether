@@ -23,7 +23,13 @@ const (
 	debriderPath    = "/d1/hash:"
 )
 
-type debriderMediaKey struct{}
+func debriderMediaRefused(status int) bool {
+	switch status {
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusGone, http.StatusTooManyRequests:
+		return true
+	}
+	return status >= 500
+}
 
 // debriderMediaClient adds the credential to the first HTTPS request for
 // the documented media origin and route. net/http would otherwise send

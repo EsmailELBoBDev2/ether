@@ -565,6 +565,9 @@ func cleanDiagnosticValues(s, key string, trackerForms []string) string {
 	for _, secret := range appendDiagnosticSecretForms(keyForms[:0], key) {
 		s = strings.ReplaceAll(s, secret, "[redacted]")
 	}
+	if providerCredentialEcho(key, s) {
+		s = "[redacted provider response]"
+	}
 	if len(s) > 512 {
 		s = textclip.Bytes(s, 512)
 	}
@@ -602,6 +605,59 @@ func scrubProviderError(ctx context.Context, err *error, key string) {
 			*err = scrubbedProviderError{message: message, cause: *err}
 		}
 	}
+}
+
+var errProviderCredentialEcho = fmt.Errorf("debrid: provider returned an unsafe response: %w", ErrTransient)
+
+// Match the configured credential in a provider response, including URL
+// escapes. Treat short credentials as whole values or URL components.
+func providerCredentialEcho(key, value string) bool {
+	if key == "" || value == "" {
+		return false
+	}
+	contains := func(s string) bool {
+		if len(key) >= 4 {
+			return strings.Contains(s, key)
+		}
+		return s == key || slices.Contains(strings.FieldsFunc(s, func(r rune) bool {
+			return strings.ContainsRune("/&=?@:#", r)
+		}), key)
+	}
+	if contains(value) {
+		return true
+	}
+	if strings.ContainsAny(value, "%+") {
+		for _, unescape := range []func(string) (string, error){url.PathUnescape, url.QueryUnescape} {
+			if decoded, err := unescape(value); err == nil && contains(decoded) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func guardProviderFiles(key string, files []File) error {
+	for _, f := range files {
+		if providerCredentialEcho(key, f.ID) || providerCredentialEcho(key, f.Path) ||
+			providerCredentialEcho(key, f.Link) || providerCredentialEcho(key, f.MIMEType) {
+			return errProviderCredentialEcho
+		}
+	}
+	return nil
+}
+
+func readProviderAccount(ctx context.Context, p Provider, key string) (Account, error) {
+	a, err := p.Account(ctx)
+	scrubProviderError(ctx, &err, key)
+	if providerCredentialEcho(key, a.User) {
+		// A redacted ID must never be used to match accounts across keys.
+		if err == nil {
+			err = errProviderCredentialEcho
+		}
+		return Account{}, err
+	}
+	a.Warning = cleanProviderDiagnostic(ctx, a.Warning, key)
+	return a, err
 }
 
 // logProviderResponse records a failed provider response only when a playback
@@ -1857,23 +1913,55 @@ func namesOtherClassicEpisode(filePath string, wantSeason, wantEp int) bool {
 	return false
 }
 
-// sameFile chooses the file a payload already names (link refresh after
-// re-adding a torrent, or on another provider): same base name and size,
-// else the only file of that size.
+// renewalFile requires exact file identity when either service uses the
+// cached file path as its only stable ID. Other services retain their
+// compatibility with provider-specific root folders.
+func renewalFile(p Payload, kind string) func([]File) (File, error) {
+	if !cachedPlaybackOnly(p.Kind) && !cachedPlaybackOnly(kind) {
+		return sameFile(p)
+	}
+	return func(files []File) (File, error) {
+		var match File
+		n := 0
+		for _, f := range files {
+			if f.Path == p.Path && f.Size == p.Size {
+				match = f
+				n++
+			}
+		}
+		if n == 1 {
+			return match, nil
+		}
+		return File{}, errFileMissing
+	}
+}
+
+// sameFile matches by path and size, with a fallback for providers that
+// expose different root folders or filenames for the same torrent.
 func sameFile(p Payload) func([]File) (File, error) {
 	return func(files []File) (File, error) {
 		name := strings.ToLower(p.Name())
-		var bySize []File
+		want := strings.ReplaceAll(p.Path, "\\", "/")
+		var exact, byName, bySize []File
 		for _, f := range files {
 			if f.Size != p.Size {
 				continue
 			}
-			if strings.ToLower(path.Base(strings.ReplaceAll(f.Path, "\\", "/"))) == name {
-				return f, nil
+			pathname := strings.ReplaceAll(f.Path, "\\", "/")
+			if pathname == want {
+				exact = append(exact, f)
+			}
+			if strings.ToLower(path.Base(pathname)) == name {
+				byName = append(byName, f)
 			}
 			bySize = append(bySize, f)
 		}
-		if len(bySize) == 1 {
+		switch {
+		case len(exact) == 1:
+			return exact[0], nil
+		case len(exact) == 0 && len(byName) == 1:
+			return byName[0], nil
+		case len(bySize) == 1:
 			return bySize[0], nil
 		}
 		return File{}, fmt.Errorf("%s: %w", p.Name(), errFileMissing)

@@ -69,7 +69,7 @@ func (e *Engine) SpeedTest(ctx context.Context, id string, playback bool, expect
 			return r
 		}
 		refresh, cancel := context.WithTimeout(ctx, 4*time.Second)
-		dl, err := account.p.Link(refresh, p.handle())
+		dl, err := account.link(refresh, p.handle())
 		if err == nil || refresh.Err() == nil {
 			e.svc.observe(account, err)
 		}

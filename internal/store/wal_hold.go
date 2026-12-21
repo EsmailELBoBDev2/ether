@@ -502,10 +502,6 @@ func (g *writeGate) reclaimOnce(ctx context.Context, hold *walHold) error {
 	}); err != nil {
 		return err
 	}
-	var version int64
-	if err := conn.QueryRowContext(ctx, `PRAGMA data_version`).Scan(&version); err != nil {
-		return err
-	}
 	busy, frames, copied, err := walCheckpoint(ctx, conn, "PASSIVE")
 	if err != nil {
 		return err
@@ -523,8 +519,12 @@ func (g *writeGate) reclaimOnce(ctx context.Context, hold *walHold) error {
 		g.reportStuckHold(hold, size, sizeErr)
 		return nil
 	}
+	var pageSize int64
+	if err := conn.QueryRowContext(ctx, `PRAGMA page_size`).Scan(&pageSize); err != nil {
+		return err
+	}
 	// The fence's release measures the truncated WAL and ends the hold.
-	_, blocked, err := tryReclaimWAL(ctx, conn, version)
+	_, blocked, err := tryReclaimWAL(ctx, conn, pageSize+walFrameHeaderBytes)
 	if blocked {
 		g.reportStuckHold(hold, size, sizeErr)
 	}

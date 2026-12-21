@@ -6,6 +6,53 @@ import (
 	"testing"
 )
 
+func TestWALReclaimBoundsWorkAfterConcurrentCommit(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		write    string
+		truncate bool
+	}{
+		{"short tail", `INSERT INTO hold_rows(v) VALUES (zeroblob(10))`, true},
+		{"large tail", holdRows, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, gate, _ := openHoldDB(t)
+			ctx := t.Context()
+			conn, err := db.Conn(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			var pageSize int64
+			if err := conn.QueryRowContext(ctx, `PRAGMA page_size`).Scan(&pageSize); err != nil {
+				t.Fatal(err)
+			}
+			busy, frames, copied, err := walCheckpoint(ctx, conn, "PASSIVE")
+			if err != nil || busy != 0 || frames == 0 || frames != copied {
+				t.Fatalf("initial copy: busy=%d frames=%d copied=%d err=%v", busy, frames, copied, err)
+			}
+			// Commit on a different connection between the copy and the
+			// truncate attempt, as a foreground writer can on a live pool.
+			if _, err := db.ExecContext(ctx, tc.write); err != nil {
+				t.Fatal(err)
+			}
+			busy, frames, copied, err = walCheckpoint(ctx, conn, "NOOP")
+			frameBytes := pageSize + walFrameHeaderBytes
+			tail := int64(frames-copied) * frameBytes
+			if err != nil || busy != 0 || tail <= 0 || (tail <= maxReclaimTail) != tc.truncate {
+				t.Fatalf("unexpected WAL tail: bytes=%d busy=%d err=%v", tail, busy, err)
+			}
+			truncated, blocked, err := tryReclaimWAL(ctx, conn, frameBytes)
+			if err != nil || blocked || truncated != tc.truncate {
+				t.Fatalf("truncate=%v blocked=%v err=%v, want truncate=%v", truncated, blocked, err, tc.truncate)
+			}
+			if size := measuredWAL(t, gate); (size == 0) != tc.truncate {
+				t.Errorf("WAL size=%d after truncate=%v", size, truncated)
+			}
+		})
+	}
+}
+
 // A bulk writer between batches (WaitWALBudget) waits only for a WAL over
 // its budget that this process can truncate, and then only until it has
 // been: it waits on the WAL hold's events, never on a clock, and never

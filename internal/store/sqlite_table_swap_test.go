@@ -566,20 +566,24 @@ func swapSteadyWrite(ctx context.Context, db *sql.DB, n int) error {
 
 // steadyWriter writes client transactions back to back until stopped.
 type steadyWriter struct {
-	stop   chan struct{}
-	done   sync.WaitGroup
+	stop   func()
 	writes atomic.Int64
 	err    atomic.Pointer[error]
 }
 
-func startSteadyWriter(db *sql.DB, from int) *steadyWriter {
-	w := &steadyWriter{stop: make(chan struct{})}
-	w.done.Add(1)
+func startSteadyWriter(t *testing.T, db *sql.DB, from int) *steadyWriter {
+	t.Helper()
+	stop, done := make(chan struct{}), make(chan struct{})
+	w := &steadyWriter{stop: sync.OnceFunc(func() {
+		close(stop)
+		<-done
+	})}
+	t.Cleanup(w.stop)
 	go func() {
-		defer w.done.Done()
+		defer close(done)
 		for n := from; ; n++ {
 			select {
-			case <-w.stop:
+			case <-stop:
 				return
 			default:
 			}
@@ -593,14 +597,11 @@ func startSteadyWriter(db *sql.DB, from int) *steadyWriter {
 	return w
 }
 
-func (w *steadyWriter) halt(t *testing.T) int64 {
+func (w *steadyWriter) checkError(t *testing.T) {
 	t.Helper()
-	close(w.stop)
-	w.done.Wait()
 	if err := w.err.Load(); err != nil {
 		t.Fatalf("client write: %v", *err)
 	}
-	return w.writes.Load()
 }
 
 // swapCursor is the copy's cursor and whether the copy is complete; ok is
@@ -666,14 +667,25 @@ func TestIndexSwapCompletesUnderSteadyWriter(t *testing.T) {
 	viewSQL := onlineSchemaSQL(t, db, "view", "swapsteady_best")
 	resumeOnline(t, db)
 
-	writer := startSteadyWriter(db, 1)
+	// The serving loop supplies checkpoint opportunities even when the
+	// last writer or reader can't send a reclaim event.
+	checkpointDone := make(chan struct{})
+	go func() {
+		defer close(checkpointDone)
+		RunCheckpointer(t.Context(), db, nil, func(err error) { t.Errorf("checkpoint: %v", err) })
+	}()
+	t.Cleanup(func() { <-checkpointDone })
+	writer := startSteadyWriter(t, db, 1)
 	cursor := &monotonicCursor{t: t, db: db, table: "swapsteady"}
 	var writesAtCopy []int64
 	turns := drainOnline(t, db, func(turn int) {
+		writer.checkError(t)
 		cursor.check(turn)
 		writesAtCopy = append(writesAtCopy, writer.writes.Load())
 	})
-	writes := writer.halt(t)
+	writer.stop()
+	writer.checkError(t)
+	writes := writer.writes.Load()
 
 	if status := OnlineUpgrade(ctx, db); status.Pending() || status.Done != 1 {
 		t.Fatalf("the upgrade ended at %+v after %d turns", status, turns)

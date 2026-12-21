@@ -971,6 +971,10 @@ type ClientCaps struct {
 	// output target without declaring that it can play DTS audio.
 	SegmentedDTSOff bool `json:"segmentedDTSOff,omitempty"`
 
+	// MatroskaHLSLimitEAC3To51 marks a Plex player that stalls on copied
+	// E-AC-3 above 5.1 in Matroska HLS.
+	MatroskaHLSLimitEAC3To51 bool `json:"matroskaHlsLimitEac3To51,omitempty"`
+
 	// AlwaysEncodeVideo forces every transcoded or remuxed video stream for
 	// this client onto the encoded path (keyframes on segment boundaries)
 	// instead of stream-copying video. Direct play of the original file is

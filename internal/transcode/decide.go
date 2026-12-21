@@ -1187,7 +1187,21 @@ func decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 	remux.VideoCopy = true
 	remuxAudio.apply(&remux, a, caps)
 	remuxKbps := deliveryRates(info, remux).total
-	interleaveCopy := preferInterleaveRemux && remux.AudioCopy && !stripDV && !convertDV
+	if hls && !caps.Download && copyContainer == ContainerMatroska && videoCopyable && !burn &&
+		caps.MatroskaHLSLimitEAC3To51 && remuxAudio.copy && a != nil && a.Codec == "eac3" && a.Channels > 6 &&
+		!caps.OwnerPlayback.SupportsAudio(a.Codec) {
+		// Use the planner's normal Dolby preference and channel limits. Offer
+		// the conversion only if it can retain 5.1 and still copy the picture.
+		codec := audioTarget(caps, a)
+		if codec == "eac3" || codec == "ac3" {
+			surround := encodeAudioPlan(codec, a, caps, 0)
+			kbps := remuxKbps - remuxAudio.kbps + surround.kbps
+			if surround.channels == 6 && (bitrateCap == 0 || kbps <= bitrateCap) {
+				remuxAudio, remuxKbps = surround, kbps
+			}
+		}
+	}
+	interleaveCopy := preferInterleaveRemux && remuxAudio.copy && !stripDV && !convertDV
 	if opts.DirectStream && videoCopyable && !burn && (bitrateCap == 0 || remuxKbps <= bitrateCap) &&
 		(!directOK || !preferInterleaveRemux || interleaveCopy || convertDV) {
 		d.Kind = core.DecisionRemux

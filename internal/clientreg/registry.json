@@ -1734,6 +1734,25 @@
       "match": {"field": "product", "op": "contains", "value": "plex for android"}
     },
     {
+      "id": "plex-fire-tv-karat-eac3-51",
+      "role": "quirk",
+      "notes": "Plex for Amazon FireTV 2026.24.1 on Fire TV Stick 4K Plus stalled at zero with copied 7.1 E-AC-3 in Matroska HLS. The same source advanced with copied video and converted audio.",
+      "quirks": ["plex-fire-tv-karat-eac3-51"],
+      "match": {
+        "all": [
+          {"field": "product", "op": "equals", "value": "Plex for Amazon FireTV"},
+          {"field": "platform", "op": "equals", "value": "Android"},
+          {
+            "any": [
+              {"field": "device", "op": "equals", "value": "AFTMA08C15"},
+              {"field": "model", "op": "equals", "value": "AFTMA08C15"},
+              {"field": "model", "op": "equals", "value": "karat"}
+            ]
+          }
+        ]
+      }
+    },
+    {
       "id": "plex-android-mobile",
       "role": "segmented-audio",
       "notes": "Plex for Android (Mobile), also the app uncertified Android boxes run, lists E-AC-3, AC-3 and DTS in its HLS target whatever the device decodes. Segmented Matroska with copied E-AC-3 froze after the first segment on Pixel phones (PR #395) and plays converted to AAC. Direct play of the original file is the app's own decision and is untouched.",

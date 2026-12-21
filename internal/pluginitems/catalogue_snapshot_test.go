@@ -2,9 +2,13 @@ package pluginitems
 
 import (
 	"context"
+	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/libraryfilter"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -81,6 +85,60 @@ func TestShelfSnapshotReadsGenreReceiptWithRevision(t *testing.T) {
 			}
 			if got := stats.Reads(); got != 1 {
 				t.Fatalf("revision and genre receipt reads = %d, want 1", got)
+			}
+		})
+	}
+}
+
+func TestShelfBrowseReadsGenreReceiptWithRevision(t *testing.T) {
+	s, db := openTestService(t, Options{})
+	ctx := t.Context()
+	const pluginID = "community.books"
+	decl := sampleBookDecl()
+	kind, err := s.UpsertKind(ctx, pluginID, 10, decl, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpsertItems(ctx, pluginID, decl.Key, []core.KindItem{
+		{ID: "allowed", Level: "book", Title: "Allowed", Playable: true},
+		{ID: "blocked", Level: "book", Title: "Blocked", Playable: true,
+			Fields: map[string]json.RawMessage{"tags": rawJSON(t, []string{"Horror"})}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	query := BrowseQuery{LibraryID: kind.LibraryID, Level: "book", Sort: "title", ShelfPolicy: &TitleRankPolicy{
+		Decl: decl, LevelTypes: map[core.MediaType][]string{core.TypeMovie: {"book"}},
+		Viewer: libraryfilter.PluginTitlePolicy{BlockedGenres: []string{"Horror"}},
+	}}
+	for _, state := range []string{"indexed", "pending"} {
+		t.Run(state, func(t *testing.T) {
+			ctx := t.Context()
+			if state == "pending" {
+				if _, err := db.ExecContext(ctx, `DELETE FROM schema_migrations WHERE component=? AND version=1`, titleGenreBackfill); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := db.ExecContext(ctx, `DELETE FROM plugin_title_genres`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			read, stats := store.WithQueryStats(ctx)
+			page, err := s.Browse(read, query)
+			if err != nil || len(page.Items) != 1 || page.Items[0].Title != "Allowed" || page.Total != 1 || !page.TotalExact {
+				t.Fatalf("shelf page = %+v, err=%v", page, err)
+			}
+			var combined, standalone int64
+			for _, stmt := range stats.Statements() {
+				if !strings.Contains(stmt.SQL, "FROM schema_migrations") {
+					continue
+				}
+				if strings.Contains(stmt.SQL, "FROM plugin_catalogue_revision") {
+					combined += stmt.Count
+				} else {
+					standalone += stmt.Count
+				}
+			}
+			if combined != 1 || standalone != 0 {
+				t.Fatalf("genre receipt reads = %d combined, %d standalone, want 1 combined", combined, standalone)
 			}
 		})
 	}

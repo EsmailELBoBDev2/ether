@@ -931,7 +931,7 @@ func (s *Service) Browse(ctx context.Context, q BrowseQuery) (BrowsePage, error)
 	if q.LibraryID <= 0 {
 		return BrowsePage{}, fmt.Errorf("pluginitems: library_id is required")
 	}
-	ctx, done, err := s.beginCatalogueRead(ctx)
+	ctx, done, err := s.beginCatalogueReadWithGenreReceipt(ctx, q.ShelfPolicy != nil)
 	if err != nil {
 		return BrowsePage{}, err
 	}

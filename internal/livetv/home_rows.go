@@ -266,15 +266,30 @@ func (s *Service) liveHomeScores(ctx context.Context, viewer int64, now time.Tim
 		}
 		rows.Close()
 	}
-	hours, args, err = stats.LiveHomeHours(ctx, s.o.DB, hour-7*24+1, hour)
+	boundaryHour := hour - 7*24
+	hours, args, err = stats.LiveHomeHours(ctx, s.o.DB, boundaryHour+1, hour)
 	if err == nil {
+		cutoff := now.Unix() - 7*24*3600
+		boundaryEnd := `?`
+		args = append(args, cutoff)
+		// Before the Unix epoch, integer division can put this range in two buckets.
+		if cutoff >= 0 {
+			// An empty hour proves there are no qualifying plays only after the
+			// rollup backfill. Check both in the same snapshot as the raw read.
+			// A NULL upper bound makes the raw index range empty. Any rollup
+			// cell keeps the exact raw cutoff, since the hour may straddle it.
+			boundaryEnd = `(SELECT CASE WHEN EXISTS(SELECT 1 FROM stats_live_home WHERE hour=?)
+                OR NOT EXISTS(SELECT 1 FROM schema_migrations WHERE component='stats_live_home_backfill' AND version=1)
+                THEN CAST(? AS BIGINT) END)`
+			args = append(args, boundaryHour)
+		}
+		args = append(args, (boundaryHour+1)*3600)
 		rows, err = s.o.DB.QueryContext(ctx, `SELECT channel_id,SUM(watched_ms) FROM (
         SELECT channel_id,watched_ms FROM `+hours+`
         UNION ALL
-        SELECT channel_id,watched_ms FROM stats_plays WHERE started>=? AND started<?
+        SELECT channel_id,watched_ms FROM stats_plays WHERE started>=? AND started<`+boundaryEnd+`
             AND channel_id<>'' AND watched_ms>=30000 AND attempt_ms IS NULL
-        ) AS recent GROUP BY channel_id HAVING SUM(watched_ms)>0`,
-			append(args, now.Unix()-7*24*3600, (hour-7*24+1)*3600)...)
+        ) AS recent GROUP BY channel_id HAVING SUM(watched_ms)>0`, args...)
 	}
 	if err == nil {
 		defer rows.Close()

@@ -162,6 +162,9 @@ func (a *App) maintainMediaCache(ctx context.Context) error {
 }
 
 func (a *App) maintainDatabase(ctx context.Context) error {
+	if a.databaseIntegrityDeferred(ctx) {
+		return errIntegrityDeferred
+	}
 	if !a.integrityChecking.CompareAndSwap(false, true) {
 		return fmt.Errorf("a database integrity check is already running")
 	}
@@ -421,6 +424,9 @@ func (a *App) maintenancePass(ctx context.Context, quietest *int) error {
 		if req != nil && !manual {
 			continue
 		}
+		if task.id == "database" && a.databaseIntegrityDeferred(ctx) {
+			continue
+		}
 		if !manual && row.NextRun == nil {
 			continue
 		}
@@ -518,6 +524,9 @@ func (a *App) performMaintenance(ctx context.Context, now time.Time, task mainte
 	workErr := work.Err()
 	cancel()
 	<-done
+	if errors.Is(runErr, errIntegrityDeferred) {
+		return nil
+	}
 	if finishRetention && ctx.Err() == nil && errors.Is(workErr, context.DeadlineExceeded) {
 		runErr = errors.Join(runErr, workErr)
 	} else if workErr != nil {

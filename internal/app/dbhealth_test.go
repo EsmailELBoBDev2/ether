@@ -2,6 +2,9 @@ package app
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
@@ -12,6 +15,62 @@ import (
 	"github.com/braedonsaunders/ether/internal/state"
 	"github.com/braedonsaunders/ether/internal/store"
 )
+
+func TestSQLiteIntegrityChecksDeferWhileUpgradeIsPending(t *testing.T) {
+	ctx := t.Context()
+	opts := serverStoreOptions(false)
+	opts.DataDir, opts.Logger = t.TempDir(), quietLog()
+	legacy := store.WithMigrationCeiling(ctx, map[string]int{"availability_console_reads": 0, "availability_title_checks_retired": 0})
+	db, _, err := store.OpenWith(legacy, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	opts.OnlineUpgrade, opts.DeferMigrationScan = true, true
+	db, _, err = store.OpenWith(ctx, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	a := &App{db: db, log: quietLog(), cluster: cluster.NewSolo(cluster.Local{}, nil)}
+	defer a.background.Close()
+	last := store.Integrity{OK: true, Checked: time.Now()}
+	a.recordIntegrity(last)
+	if !store.OnlineUpgrade(ctx, db).Pending() {
+		t.Fatal("fixture has no pending online migration")
+	}
+	status, err := a.checkDatabase(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	health := status.(databaseHealth)
+	check, err := json.Marshal(health.Check)
+	if err != nil || string(check) != `{"deferred":true}` {
+		t.Fatalf("manual check returned %s, err %v", check, err)
+	}
+	if err := a.maintainDatabase(ctx); !errors.Is(err, errIntegrityDeferred) {
+		t.Fatalf("maintenance check during upgrade: %v", err)
+	}
+	if _, err := a.checkUpgrade(ctx, filepath.Join(opts.DataDir, "ether.db")); !errors.Is(err, errIntegrityDeferred) {
+		t.Fatalf("automatic check during upgrade: %v", err)
+	}
+	if a.integrityChecking.Load() || a.background.Idle() != nil || health.Integrity == nil || !health.Integrity.Checked.Equal(last.Checked) {
+		t.Fatalf("deferral started a reader or replaced the last integrity result: %+v", health)
+	}
+
+	if err := store.FinishOnlineUpgrade(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	if a.databaseIntegrityDeferred(ctx) {
+		t.Fatal("check is still deferred after the upgrade")
+	}
+	res, err := a.checkUpgrade(ctx, filepath.Join(opts.DataDir, "ether.db"))
+	if err != nil || !res.OK || res.Skipped {
+		t.Fatalf("post-upgrade integrity check: %+v, %v", res, err)
+	}
+}
 
 func TestDatabaseHealthReportsHeldProgress(t *testing.T) {
 	if h := (&App{cluster: cluster.NewSolo(cluster.Local{}, nil)}).databaseHealth(); h.Clustered || h.State != "ok" || !h.Reachable {

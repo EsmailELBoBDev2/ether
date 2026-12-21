@@ -962,6 +962,11 @@ Manual subtitle choices and subtitles-off settings take precedence.
   selects it for you.
 - OpenSubtitles downloads count toward its daily quota. Ether limits automatic
   downloads to one per viewer, title and language.
+- Napisy24 and NapiProjekt supply Polish subtitles. Both are off by default
+  and work without an account. Napisy24 searches by title and lists the
+  available releases. NapiProjekt searches by file fingerprint. For a stream,
+  Ether reads up to the first 10 MiB in the background when a viewer's subtitle
+  rules ask for Polish, once per file.
 - When a stream is converted, text subtitles are sent alongside the video
   rather than burned into it.
 

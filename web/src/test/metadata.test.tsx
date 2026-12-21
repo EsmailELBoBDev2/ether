@@ -270,9 +270,9 @@ describe("Metadata poster studio", () => {
         font: "anton",
         uppercase: false,
         maxLines: 2,
-        size: 0.14,
-        lineHeight: 0.85,
-        bottom: 0.285,
+        size: 0.118,
+        lineHeight: 1,
+        bottom: 0.286,
         shadow: 0,
       },
       info: { ...layers.info, color: "" },
@@ -335,9 +335,9 @@ describe("Metadata poster studio", () => {
     expect(controls.getByRole("switch", { name: "Uppercase" })).toBeChecked();
     for (const [name, value] of [
       ["Max lines", 2],
-      ["Size", 14],
-      ["Line height", 85],
-      ["Bottom", 28.5],
+      ["Size", 11.8],
+      ["Line height", 100],
+      ["Bottom", 28.6],
       ["Shadow offset", 0.6],
     ] as const)
       expect(number(name)).toHaveValue(value);

@@ -162,7 +162,7 @@ describe("exact ratings and ribbon sections", () => {
     const { RibbonLayerControls } = await import("../pages/metadata/studio/DesignSectionControls");
     const onChange = vi.fn();
     const { rerender } = render(<RibbonLayerControls layers={undefined} onChange={onChange} />);
-    expect(screen.queryByRole("switch", { name: "Exact notch" })).toBeNull();
+    expect(screen.getByRole("switch", { name: "Exact notch" })).not.toBeChecked();
     fireEvent.click(screen.getByRole("switch", { name: "Diagonal sash" }));
     const on = onChange.mock.calls[0]![0] as DesignLayers;
     expect(on.sash).toEqual({

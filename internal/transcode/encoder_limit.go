@@ -18,22 +18,18 @@ const (
 // encoderLimitLocked is how many videos may be converted at once: the owner's
 // number, 0 for no limit, or what this server's stored check supports.
 func (m *Manager) encoderLimitLocked() int {
-	if n := m.cfg.MaxTranscodes; n != config.AutomaticTranscodes {
-		return max(0, n)
-	}
-	limit, _ := m.automaticEncoderLimit(hoststat.CPUAllowance(), hoststat.OptionalMemoryLimit())
-	return limit
+	return m.encoderLimitStatusLocked().Effective
 }
 
 // automaticEncoderLimit counts how many 1080p encodes fit with the headroom a
 // channel needs. Without a trustworthy check it is the former fixed default.
 func (m *Manager) automaticEncoderLimit(cpu hoststat.CPULimit, memory int64) (limit int, measured bool) {
-	c := m.channelCheck.result.Load()
-	if c == nil || cpu.Cores < c.Cores*0.95 {
+	c, ok := m.channelCapability(cpu.Cores)
+	if !ok {
 		return leastAutomaticEncodes, false
 	}
 	tier, _ := c.Tier("h264", 1080)
-	if verdict, _ := c.Judge("h264", 1080); verdict != ChannelFast {
+	if verdict, _ := c.Judge("h264", 1080); verdict != ChannelFast || (tier.Backend == AccelNVENC && c.Sessions == 0) {
 		return leastAutomaticEncodes, false
 	}
 	limit = int(tier.Speed / ChannelSpeedNeeded)
@@ -58,6 +54,9 @@ func (m *Manager) measureEncoderSessions(ctx context.Context, backend string) in
 		return 0
 	}
 	st := m.hardware()
+	if st.hw.Name != AccelNVENC {
+		return 0
+	}
 	for _, sessions := range []int{mostAutomaticEncodes, 12, 8, 5, 3} {
 		args := []string{"-v", "error", "-nostdin", "-f", "lavfi", "-i", "color=size=640x360:rate=30,format=yuv420p"}
 		for range sessions {
@@ -91,6 +90,10 @@ type EncoderLimitStatus struct {
 func (m *Manager) EncoderLimitStatus() EncoderLimitStatus {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.encoderLimitStatusLocked()
+}
+
+func (m *Manager) encoderLimitStatusLocked() EncoderLimitStatus {
 	if n := m.cfg.MaxTranscodes; n != config.AutomaticTranscodes {
 		return EncoderLimitStatus{Effective: max(0, n)}
 	}

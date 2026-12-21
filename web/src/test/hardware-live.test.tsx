@@ -131,14 +131,12 @@ describe("Live hardware acceleration detection (#1313, #1314)", () => {
       ),
     );
 
-    expect(
-      await screen.findByText("Automatic (2, default limit)", { selector: "dd" }, WAIT),
-    ).toBeInTheDocument();
+    expect(await screen.findByText("Using the default limit.", {}, WAIT)).toBeInTheDocument();
     fireEvent.click(
       await screen.findByRole("button", { name: "More options: Converting for the app" }),
     );
     expect(screen.getByRole("button", { name: "Simultaneous transcodes mode" })).toHaveTextContent(
-      "Automatic (2, default limit)",
+      "Automatic (2)",
     );
   });
 
@@ -151,7 +149,7 @@ describe("Live hardware acceleration detection (#1313, #1314)", () => {
       await screen.findByRole("button", { name: "More options: Converting for the app" }),
     );
     const mode = screen.getByRole("button", { name: "Simultaneous transcodes mode" });
-    expect(mode).toHaveTextContent("Manual (2)");
+    expect(mode).toHaveTextContent("Manual");
     expect(screen.getByRole("spinbutton", { name: "Simultaneous transcodes" })).toHaveValue(2);
     fireEvent.change(screen.getByRole("spinbutton", { name: "Simultaneous transcodes" }), {
       target: { value: "7" },
@@ -159,7 +157,7 @@ describe("Live hardware acceleration detection (#1313, #1314)", () => {
     fireEvent.click(mode);
     fireEvent.click(await screen.findByRole("option", { name: "Automatic" }));
     fireEvent.click(mode);
-    fireEvent.click(await screen.findByRole("option", { name: "Manual (7)" }));
+    fireEvent.click(await screen.findByRole("option", { name: "Manual" }));
     expect(screen.getByRole("spinbutton", { name: "Simultaneous transcodes" })).toHaveValue(7);
   });
 

@@ -51,7 +51,7 @@ type channelLedger struct {
 	mu       sync.Mutex
 	now      func() time.Time
 	limit    func() hoststat.CPULimit
-	factor   float64 // this server's measured cost against the model
+	cost     func() float64 // this server's cost against the model
 	grants   map[*ChannelGrant]struct{}
 	decoders map[*decoderCharge]struct{}
 	onDemand map[*onDemandCharge]struct{}
@@ -68,7 +68,7 @@ type onDemandCharge struct {
 }
 
 func newChannelLedger() *channelLedger {
-	return &channelLedger{factor: unmeasuredCost, now: time.Now, limit: hoststat.CPUAllowance,
+	return &channelLedger{cost: func() float64 { return unmeasuredCost }, now: time.Now, limit: hoststat.CPUAllowance,
 		grants: map[*ChannelGrant]struct{}{}, decoders: map[*decoderCharge]struct{}{}, onDemand: map[*onDemandCharge]struct{}{}}
 }
 
@@ -108,8 +108,8 @@ func (l *channelLedger) overLocked(extra, another float64, yielded bool) bool {
 // optionalFitsLocked keeps the channel, with a programme change, inside Live
 // TV's share, and room for one more ordinary channel on the whole server.
 func (l *channelLedger) optionalFitsLocked(work ChannelWork, cores float64, hardware bool) bool {
-	overlap := channelInputCores * l.factor * channelScale(work.WorkingHeight, work.FPSNum, work.FPSDen)
-	another := l.factor * (2*channelInputCores + ChannelWork{Codec: "h264", Height: 720, WorkingHeight: 720}.cores(hardware))
+	overlap := channelInputCores * l.cost() * channelScale(work.WorkingHeight, work.FPSNum, work.FPSDen)
+	another := l.cost() * (2*channelInputCores + ChannelWork{Codec: "h264", Height: 720, WorkingHeight: 720}.cores(hardware))
 	return !l.overLocked(cores+overlap, another, true)
 }
 
@@ -139,7 +139,7 @@ func (l *channelLedger) relieve() {
 func (l *channelLedger) addDecoder(f RawFormat) *decoderCharge {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	d := &decoderCharge{cores: l.factor * channelInputCores * channelScale(f.Height, f.FPSNum, f.FPSDen), lastTake: l.now()}
+	d := &decoderCharge{cores: l.cost() * channelInputCores * channelScale(f.Height, f.FPSNum, f.FPSDen), lastTake: l.now()}
 	l.decoders[d] = struct{}{}
 	l.relieveLocked()
 	return d
@@ -164,7 +164,7 @@ func (l *channelLedger) addOnDemand(c Command, threads int) func() {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	steady := l.factor * onDemandSteadyCores * channelScale(height, 30, 1)
+	steady := l.cost() * onDemandSteadyCores * channelScale(height, 30, 1)
 	o := &onDemandCharge{steady: steady, burst: max(steady, float64(threads)), started: l.now()}
 	l.onDemand[o] = struct{}{}
 	l.relieveLocked()

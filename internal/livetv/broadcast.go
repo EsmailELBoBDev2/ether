@@ -96,6 +96,18 @@ type broadcastRendition struct {
 	// started is set on the first tick queued to this rendition; see
 	// tickCycle for why that tick must be in phase with tick zero.
 	started bool
+	// Below is guarded by broadcast.mu, except health, which only the
+	// rendition's watcher uses.
+	decision core.Decision // what it started as
+	caps     core.ClientCaps
+	grant    *transcode.ChannelGrant
+	own      pictureStep // what it started with, and never exceeds
+	now      pictureStep // what it encodes
+	busy     bool        // held below own because the server could not keep up
+	stepSeq  int64       // first segment of the current step
+	change   *stepChange
+	fixed    int // viewers whose limit is below own
+	health   pictureHealth
 }
 type broadcastMomentInput struct {
 	fallback bool
@@ -342,6 +354,11 @@ type broadcast struct {
 	steadyBitrate int
 	// picture is a library output's picture, chosen when it starts.
 	picture libraryPicture
+	// ladder is a library channel's shared pictures; empty for other outputs,
+	// which keep a rendition for each limit.
+	ladder       pictureLadder
+	pictureGrant *transcode.ChannelGrant // reserved with the picture, for its first encoder
+	away         map[string]*awayPicture // renditions viewers are waiting to return to
 	// airedProgramme latches at the first programme picture. Before it, a
 	// cold programme holds the opening look until coldHoldUntil rather
 	// than falling to the screen (whose styled card is the off-air scene).
@@ -469,7 +486,7 @@ func (b *broadcast) dropIdleRenditions() bool {
 	}
 	b.mu.Unlock()
 	for _, r := range idle {
-		_ = r.encoder.Close()
+		b.closeEncoder(r)
 	}
 	return len(idle) > 0
 }
@@ -531,6 +548,9 @@ func (b *broadcast) addRendition(ctx context.Context, id string, decision core.D
 	return r.encoder.Segments(), nil
 }
 
+// broadcastRenditionLimit bounds the encoders one channel can run.
+const broadcastRenditionLimit = 3
+
 func (b *broadcast) attachRendition(ctx context.Context, id string, decision core.Decision, caps ...core.ClientCaps) (*broadcastRendition, bool, error) {
 	b.startMu.Lock()
 	defer b.startMu.Unlock()
@@ -543,12 +563,10 @@ func (b *broadcast) attachRendition(ctx context.Context, id string, decision cor
 		b.mu.Unlock()
 		return nil, false, core.ErrNotFound
 	}
+	step := decisionStep(decision)
 	if r := b.renditions[id]; r != nil {
 		wasIdle := r.viewers <= 0
-		r.viewers++
-		b.viewers++
-		b.hadViewer = true
-		b.lastViewer = time.Now()
+		b.joinLocked(r, step)
 		enc := r.encoder
 		b.mu.Unlock()
 		if wasIdle {
@@ -558,7 +576,6 @@ func (b *broadcast) attachRendition(ctx context.Context, id string, decision cor
 		}
 		return r, true, nil
 	}
-	startSeq := b.nextStartSeqLocked()
 	var idle []*broadcastRendition
 	for rid, r := range b.renditions {
 		if r.viewers <= 0 {
@@ -570,63 +587,158 @@ func (b *broadcast) attachRendition(ctx context.Context, id string, decision cor
 	}
 	b.mu.Unlock()
 	for _, r := range idle {
-		_ = r.encoder.Close()
+		b.closeEncoder(r)
 	}
+	b.mu.Lock()
+	crowded := b.shared() && !step.same(b.ladder.full) && b.smallerFullLocked()
+	b.mu.Unlock()
+	var r *broadcastRendition
+	err := fmt.Errorf("both smaller channel pictures are running: %w", transcode.ErrTooManyTranscodes)
+	if !crowded {
+		r, err = b.startRendition(ctx, id, decision, clientCaps, 1)
+	}
+	if b.shared() && errors.Is(err, transcode.ErrTooManyTranscodes) && ctx.Err() == nil && step.same(b.ladder.full) {
+		b.mu.Lock()
+		merged := b.mergeableLocked(decision.AppliedAudioEffects())
+		b.mu.Unlock()
+		if merged != nil {
+			b.dropRendition(merged.id, merged)
+			b.closeEncoder(merged)
+			r, err = b.startRendition(ctx, id, decision, clientCaps, 1)
+		}
+	}
+	if !b.shared() || !errors.Is(err, transcode.ErrTooManyTranscodes) || ctx.Err() != nil {
+		return r, false, err
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	other := b.makeRoomLocked(step, decision.AppliedAudioEffects(), clientCaps)
+	if other == nil {
+		return nil, false, err
+	}
+	b.joinLocked(other, viewerLimit(clientCaps, step, other))
+	return other, true, nil
+}
+
+// viewerLimit is the most a viewer of step may get from r. The full picture is
+// lowered to their own limit rather than to the smaller step they asked for.
+func viewerLimit(caps core.ClientCaps, step pictureStep, r *broadcastRendition) pictureStep {
+	if r.headingLocked().within(step) || caps.MaxBitrateKbps <= 0 {
+		return step
+	}
+	return pictureStep{height: r.own.height, kbps: caps.MaxBitrateKbps}
+}
+
+// joinLocked adds a viewer who may get at most step from r.
+func (b *broadcast) joinLocked(r *broadcastRendition, step pictureStep) {
+	r.viewers++
+	if !r.own.within(step) {
+		r.fixed++
+	}
+	b.viewers++
+	b.hadViewer = true
+	b.lastViewer = time.Now()
+}
+
+// closeEncoder waits for r's encoder to exit, then returns its reservation.
+func (b *broadcast) closeEncoder(r *broadcastRendition) {
+	_ = r.encoder.Close()
+	b.mu.Lock()
+	grant := r.grant
+	r.grant = nil
+	b.mu.Unlock()
+	grant.Release()
+}
+
+// reserveRendition takes the reservation a new encoder runs under.
+func (b *broadcast) reserveRendition(step pictureStep) (*transcode.ChannelGrant, error) {
+	if step.optional {
+		b.mu.Lock()
+		grant := b.pictureGrant
+		b.pictureGrant = nil
+		b.mu.Unlock()
+		if grant != nil {
+			return grant, nil
+		}
+	}
+	reserver, ok := b.runner.(channelReserver)
+	if !ok {
+		return nil, nil
+	}
+	grant, err := reserver.ReserveChannelWork(b.channelWork(step))
+	if errors.Is(err, transcode.ErrNoChannelCapacity) {
+		err = fmt.Errorf("%w: %w", err, transcode.ErrTooManyTranscodes)
+	}
+	return grant, err
+}
+
+// startRendition starts one encoder. startMu is held.
+func (b *broadcast) startRendition(ctx context.Context, id string, decision core.Decision, clientCaps core.ClientCaps, viewers int) (*broadcastRendition, error) {
 	b.mu.Lock()
 	if b.closed || b.ctx.Err() != nil {
 		b.mu.Unlock()
-		return nil, false, core.ErrNotFound
+		return nil, core.ErrNotFound
 	}
-	limit := 3
-	if b.picture.upgraded {
-		// The upgrade never takes a limited viewer's place.
-		limit++
-	}
-	if len(b.renditions) >= limit {
+	if len(b.renditions) >= broadcastRenditionLimit {
 		b.mu.Unlock()
-		return nil, false, fmt.Errorf("channel rendition limit reached: %w", transcode.ErrTooManyTranscodes)
+		return nil, fmt.Errorf("channel rendition limit reached: %w", transcode.ErrTooManyTranscodes)
 	}
-	if next := b.nextStartSeqLocked(); next > startSeq {
-		startSeq = next
-	}
+	startSeq := b.nextStartSeqLocked()
 	b.mu.Unlock()
+	r := &broadcastRendition{decision: decision, caps: clientCaps, audioEffects: decision.AppliedAudioEffects()}
+	step := decisionStep(decision)
+	step.optional = step.same(b.ladder.full) && b.ladder.full.optional
+	r.own, r.now = step, step
+	grant, err := b.reserveRendition(step)
+	if err != nil {
+		return nil, err
+	}
 	lifetime, cancel := context.WithCancel(b.ctx)
 	stop := context.AfterFunc(ctx, cancel)
-	encoder, err := b.runner.StartEncoder(lifetime, transcode.EncoderRequest{SessionID: id, Source: b.format, Decision: decision, ClientCaps: clientCaps, SegmentDuration: b.segment, DVRWindow: b.dvr, DVRCache: b.dvrCache, DVRLiveWindow: b.dvrLiveWindow, LiveSource: b.burstNoWait, StartSeq: startSeq})
+	encoder, err := b.runner.StartEncoder(lifetime, transcode.EncoderRequest{SessionID: id, Grant: grant, Source: b.format, Decision: decision, ClientCaps: clientCaps, SegmentDuration: b.segment, DVRWindow: b.dvr, DVRCache: b.dvrCache, DVRLiveWindow: b.dvrLiveWindow, LiveSource: b.burstNoWait, StartSeq: startSeq})
 	stop()
 	if err != nil {
 		cancel()
+		grant.Release()
 		if errors.Is(err, context.Canceled) && ctx.Err() != nil {
 			err = ctx.Err()
 		}
-		return nil, false, err
+		return nil, err
 	}
 	if ctx.Err() != nil || b.ctx.Err() != nil {
 		cancel()
 		encoder.Close()
+		grant.Release()
 		if ctx.Err() != nil {
-			return nil, false, ctx.Err()
+			return nil, ctx.Err()
 		}
-		return nil, false, context.Canceled
+		return nil, context.Canceled
 	}
-	r := &broadcastRendition{audioEffects: decision.AppliedAudioEffects(), startSeq: startSeq, originDone: make(chan struct{}), height: decision.MaxHeight, kbps: decision.BitrateKbps, id: id, encoder: encoder, queue: newBroadcastFrameQueue((b.format.FPSNum + b.format.FPSDen - 1) / b.format.FPSDen), cancel: cancel, viewers: 1}
+	r.grant, r.startSeq, r.originDone, r.height, r.kbps, r.id, r.encoder, r.cancel, r.viewers = grant, startSeq, make(chan struct{}), decision.MaxHeight, decision.BitrateKbps, id, encoder, cancel, viewers
+	r.queue = newBroadcastFrameQueue((b.format.FPSNum + b.format.FPSDen - 1) / b.format.FPSDen)
 	b.mu.Lock()
 	if b.closed || b.ctx.Err() != nil {
 		b.mu.Unlock()
 		cancel()
-		encoder.Close()
-		return nil, false, core.ErrNotFound
+		b.closeEncoder(r)
+		return nil, core.ErrNotFound
 	}
 	b.renditions[id] = r
-	b.viewers++
-	b.hadViewer = true
-	b.lastViewer = time.Now()
+	if viewers > 0 {
+		b.viewers += viewers
+		b.hadViewer = true
+		b.lastViewer = time.Now()
+	}
 	b.wg.Add(2)
+	if b.shared() {
+		b.wg.Add(1)
+		go func() { defer b.wg.Done(); b.watchPicture(lifetime, r) }()
+	}
 	b.mu.Unlock()
 	r.queue.guarantee(broadcastGuaranteedPictures, rawPictureBytes(b.format))
 	go func() {
 		defer b.wg.Done()
-		defer encoder.Close()
+		defer b.closeEncoder(r)
 		defer r.queue.close()
 		write := encoder.Write
 		if shared, ok := encoder.(interface {
@@ -698,7 +810,7 @@ func (b *broadcast) attachRendition(ctx context.Context, id string, decision cor
 				"publishedLead", time.Until(last.Start.Add(last.Duration)))
 		}
 	}()
-	return r, false, nil
+	return r, nil
 }
 func (b *broadcast) dropRendition(id string, r *broadcastRendition) {
 	b.mu.Lock()
@@ -707,10 +819,13 @@ func (b *broadcast) dropRendition(id string, r *broadcastRendition) {
 		delete(b.renditions, id)
 		r.cancel()
 		b.lastViewer = time.Now()
+		if b.shared() {
+			b.awayLocked(r.id, r.decision, r.caps, pictureReturn)
+		}
 	}
 	b.mu.Unlock()
 }
-func (b *broadcast) releaseRendition(id string, attached *broadcastRendition) {
+func (b *broadcast) releaseRendition(id string, attached *broadcastRendition, fixed bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.viewers > 0 {
@@ -718,13 +833,19 @@ func (b *broadcast) releaseRendition(id string, attached *broadcastRendition) {
 	}
 	b.lastViewer = time.Now()
 	if r := b.renditions[id]; r != nil && (attached == nil || attached == r) {
-		r.viewers--
 		b.lastViewer = time.Now()
-		if r.viewers <= 0 && len(b.renditions) > 1 {
-			b.noteRenditionSeqLocked(r)
-			delete(b.renditions, id)
-			r.cancel()
-		}
+		b.leaveLocked(r, fixed)
+	}
+}
+func (b *broadcast) leaveLocked(r *broadcastRendition, fixed bool) {
+	r.viewers--
+	if fixed {
+		r.fixed--
+	}
+	if r.viewers <= 0 && len(b.renditions) > 1 {
+		b.noteRenditionSeqLocked(r)
+		delete(b.renditions, r.id)
+		r.cancel()
 	}
 }
 func (b *broadcast) idle(now time.Time) bool {

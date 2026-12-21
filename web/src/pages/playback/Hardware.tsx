@@ -113,10 +113,7 @@ export type Hardware = {
 
 export function automaticEncoderLimitText(data: Hardware | null): string | undefined {
   if (!data?.videoEncoderLimitAutomatic || typeof data.videoEncoderLimit !== "number") return;
-  const count = data.videoEncoderLimit;
-  return data.videoEncoderLimitMeasured
-    ? t("Automatic ({count})", { count })
-    : t("Automatic ({count}, default limit)", { count });
+  return t("Automatic ({count})", { count: data.videoEncoderLimit });
 }
 
 /** True when the server runs on Linux hardware that can use a VA-API render device. */
@@ -531,6 +528,11 @@ export function HardwareStatus({ state }: { state?: AsyncState<Hardware | null> 
                   (data.videoEncoderLimit > 0
                     ? new Intl.NumberFormat().format(data.videoEncoderLimit)
                     : t("No limit"))}
+                {data.videoEncoderLimitAutomatic && !data.videoEncoderLimitMeasured ? (
+                  <span className="block text-xs text-fg-muted">
+                    {t("Using the default limit.")}
+                  </span>
+                ) : null}
               </HardwareField>
             ) : null}
           </dl>

@@ -527,7 +527,6 @@ function NumberLimitControl({
 }) {
   const manual = useRef(2);
   const mode = value === automaticValue ? "automatic" : value === 0 ? "unlimited" : "manual";
-  const manualValue = mode === "manual" ? value : manual.current;
   return (
     <span className="flex items-center gap-2">
       <Select
@@ -551,7 +550,7 @@ function NumberLimitControl({
         }}
       >
         <option value="automatic">{automaticLabel ?? t("Automatic")}</option>
-        <option value="manual">{t("Manual ({count})", { count: manualValue })}</option>
+        <option value="manual">{t("Manual")}</option>
         <option value="unlimited">{t("No limit")}</option>
       </Select>
       {mode === "manual" ? (

@@ -11,9 +11,7 @@ import (
 func TestGroupStartRecoversPanickingJob(t *testing.T) {
 	var g Group
 	if !g.Start(func(context.Context) {
-		// Assigning to a nil map triggers a runtime panic without a memory fault.
-		var entries map[string]int
-		entries["job"] = 1
+		writeJobEntry(nil)
 	}) {
 		t.Fatal("Start refused the job")
 	}
@@ -29,4 +27,9 @@ func TestGroupStartRecoversPanickingJob(t *testing.T) {
 	if idle := g.Stop(); idle != nil {
 		<-idle
 	}
+}
+
+// A nil destination panics on assignment without causing a memory fault.
+func writeJobEntry(entries map[string]int) {
+	entries["job"] = 1
 }

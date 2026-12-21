@@ -77,6 +77,24 @@ func TestComparePerfScalesReportsOriginalExportWork(t *testing.T) {
 	}
 }
 
+func TestComparePerfScalesMissingRequiredPlexHubPages(t *testing.T) {
+	for _, step := range []string{"hub more", "hub more p2"} {
+		t.Run(step, func(t *testing.T) {
+			for _, status := range []string{"SKIP", "ok"} {
+				s, l := perfComparisonRow("warm", 10), perfComparisonRow("warm", 10)
+				s.Step, l.Step, s.Status, l.Status = step, step, status, status
+				s.SkipCount, l.SkipCount = 1, 1
+				s.Skipped, l.Skipped = "missing {hubMore}", "missing {hubMore}"
+				failures := comparePerfScalesWithPolicy(&bytes.Buffer{}, []*perfharness.Row{s}, []*perfharness.Row{l}, true)
+				if len(failures) != 1 || !failures[0].strict || !failures[0].coverage ||
+					!strings.Contains(failures[0].why, "required Movies hub page missing") {
+					t.Errorf("status %s: expected a blocking missing-page failure, got %+v", status, failures)
+				}
+			}
+		})
+	}
+}
+
 func TestComparePerfScalesMissingRequiredColdHome(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

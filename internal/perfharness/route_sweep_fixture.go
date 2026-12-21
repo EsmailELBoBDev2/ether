@@ -179,6 +179,10 @@ func DiscoverStockedPlexHub(vars map[string]string, body []byte) {
 // DiscoverFullPlexHubPages selects a section shelf for Mode 1's two full
 // pages. The ordinary sweep also accepts a nonempty partial second page.
 func DiscoverFullPlexHubPages(vars map[string]string, body []byte) {
+	// A Home fallback or a previous pass cannot stand in for this Movies
+	// response. Rediscover both links together and leave them unset on a miss.
+	delete(vars, "hubMore")
+	delete(vars, "hubMoreP2")
 	discoverMovieHubPages(vars, body, true)
 }
 

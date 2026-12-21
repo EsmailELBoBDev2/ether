@@ -442,6 +442,7 @@ func comparePerfScalesWithPolicy(w *bytes.Buffer, small, large []*perfharness.Ro
 			workIssues = &diagnostics
 		}
 		requiredHub := strings.HasPrefix(l.Step, "plugin ") || l.Step == "/hubs/sections/movies" || l.Step == "/hubs/sections/shows" || l.Step == "/hubs/items/movie.toprated.genre"
+		requiredHubPage := l.Client == "plex-appletv" && (l.Step == "hub more" || l.Step == "hub more p2")
 		phases := map[string]bool{}
 		changedPhases := map[string]bool{}
 		observedSmall := s
@@ -508,6 +509,9 @@ func comparePerfScalesWithPolicy(w *bytes.Buffer, small, large []*perfharness.Ro
 		switch {
 		case coverage:
 			// The coverage failure already accounts for the unavailable work.
+		case requiredHubPage && (s.SkipCount > 0 || l.SkipCount > 0):
+			why = append(why, fmt.Sprintf("required Movies hub page missing from the replay (small %d skipped: %q, large %d skipped: %q)", s.SkipCount, s.Skipped, l.SkipCount, l.Skipped))
+			coverage = true
 		case l.Step == "/hubs/items/movie.toprated.genre" && s.Status == "SKIP" && s.Skipped == "missing {movieGenreHub}" && l.Status != "SKIP":
 			// The small library's Movies hubs need not rank a Top-Rated genre
 			// row into their first page; the large library must.

@@ -53,3 +53,31 @@ func TestDiscoverFullPlexHubPages(t *testing.T) {
 		}
 	}
 }
+
+func TestDiscoverFullPlexHubPagesClearsStaleLinks(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{"short shelf", `{"MediaContainer":{"Hub":[
+			{"hubIdentifier":"movie.acclaimed@7","key":"/hubs/items/movie.acclaimed","more":true,"totalSize":47}
+		]}}`},
+		{"invalid response", `{"MediaContainer":`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			vars := map[string]string{"movieSection": "7"}
+			discoverPlexHubMore(vars, []byte(`{"MediaContainer":{"Hub":[
+				{"hubIdentifier":"plugin:8:latest","key":"/hubs/items/plugin:8:latest","more":true}
+			]}}`))
+			if vars["hubMore"] == "" || vars["hubMoreP2"] == "" {
+				t.Fatal("expected global Home to supply both initial links")
+			}
+			DiscoverFullPlexHubPages(vars, []byte(tc.body))
+			for _, name := range []string{"hubMore", "hubMoreP2"} {
+				if link, ok := vars[name]; ok {
+					t.Errorf("%s retained the global Home link %q", name, link)
+				}
+			}
+		})
+	}
+}

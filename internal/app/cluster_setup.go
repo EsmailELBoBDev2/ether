@@ -475,9 +475,8 @@ func (a *App) clusterSetupHandler() http.Handler {
 				return
 			}
 			// The supported snapshot includes settings, the credential key and local data.
-			bctx, bcancel := context.WithTimeout(r.Context(), 5*time.Minute)
-			defer bcancel()
-			if _, err := a.backups.Create(bctx); err != nil {
+			if err := a.createDatabaseChangeBackup(r.Context()); err != nil {
+				a.log.Warn("cluster setup: automatic backup failed", "err", err)
 				fail(w, 500, "Could not create the automatic backup. Check the backup directory and try again.")
 				return
 			}

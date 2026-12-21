@@ -821,7 +821,18 @@ jobs:
             run: '^Test[K-Q]'
           - package: debrid
             shard: debrid-rest
-            skip: '^Test[A-Q]'
+            skip: '^Test[A-Q]|^TestRemovalRuleKeepProtection$'
+          # The removal matrix alone used 16m27s by the package timeout
+          # in run 50919896687. Each case opens its own PostgreSQL schema.
+          - package: debrid
+            shard: debrid-removal-immediate
+            run: '^TestRemovalRuleKeepProtection$/^immediate$'
+          - package: debrid
+            shard: debrid-removal-deferred
+            run: '^TestRemovalRuleKeepProtection$/^deferred$'
+          - package: debrid
+            shard: debrid-removal-recovery
+            run: '^TestRemovalRuleKeepProtection$/^(startup|ready-loser|blocked-link|queued)$'
           # Plugin items: the 35k tab search, the shelf guards and the rest
           # each took about a third of the package (891 s locally); with the
           # facet walk equivalence test the package hit its cap in run

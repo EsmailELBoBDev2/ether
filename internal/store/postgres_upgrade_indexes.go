@@ -81,7 +81,7 @@ func deferredPostgresIndexes(m migration) []upgradeIndex {
 		"state_completed_home_window", "livetv_home_guide_indexes", "state_playlist_home",
 		"plugin_shelf_projection_seek", "plugin_projected_text_seek",
 		"debrid_vault_health_index", "pluginitems_viewer_rating_index", "vault_library_indexes", "vault_list_indexes",
-		"catalog_rule_rating", "collections_air_window":
+		"catalog_rule_rating", "collections_air_window", "collections_schedule_bound":
 		if m.version != 1 {
 			return nil
 		}

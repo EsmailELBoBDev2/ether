@@ -170,6 +170,7 @@ type dueScan struct {
 	revision    int64
 	kinds       uint64
 	maintenance bool
+	deferred    bool // next is a bound from storage, without a list of deadlines
 	// A pass that read its collections before an invalidation must not
 	// replace the schedule after it.
 	generation uint64
@@ -240,20 +241,28 @@ func (s *Service) runDue(ctx context.Context, maintenance bool, spacing time.Dur
 	s.mu.Lock()
 	scan := s.scan
 	s.mu.Unlock()
-	now := s.now()
+	now := s.now().Round(0)
 	kinds := s.kindRegistry().revision()
 	revision, revisionErr := s.scheduleRevision(ctx)
 	full := !queueOK || revisionErr != nil || revision != scan.revision ||
-		scan.checked.IsZero() || now.Before(scan.checked) || maintenance != scan.maintenance || kinds != scan.kinds
-	if !full && len(queued) == 0 && (len(scan.deadlines) == 0 || now.Before(scan.next)) {
+		scan.checked.IsZero() || now.Before(scan.checked) || maintenance != scan.maintenance || kinds != scan.kinds ||
+		(scan.deferred && (len(queued) != 0 || !now.Before(scan.next)))
+	if !full && len(queued) == 0 && (scan.deferred || len(scan.deadlines) == 0 || now.Before(scan.next)) {
 		return 0
+	}
+	next := dueScan{checked: now, revision: revision, kinds: kinds, maintenance: maintenance, generation: scan.generation}
+	if full && queueOK && revisionErr == nil && len(queued) == 0 {
+		if until := s.scheduleQuietUntil(ctx, now, maintenance); ctx.Err() == nil && now.Before(until) {
+			next.next, next.deferred = until, true
+			s.recordScan(next)
+			return 0
+		}
 	}
 	deadlines, rows, err := s.scheduledRows(ctx, now, scan, queued, full)
 	if err != nil {
 		s.log.Warn("collections: scheduler", "err", err)
 		return 0
 	}
-	next := dueScan{checked: now, revision: revision, kinds: kinds, maintenance: maintenance, generation: scan.generation}
 	noteDue := func(id int64, at time.Time) {
 		if len(next.deadlines) == 0 || at.Before(next.next) {
 			next.next = at

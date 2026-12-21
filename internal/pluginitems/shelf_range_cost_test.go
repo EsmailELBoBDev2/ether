@@ -58,9 +58,9 @@ func TestSQLiteShelfBatchStopsAtFilledReleaseRange(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = reader.Close() })
-	steps := func() int64 {
+	steps := func(q BrowseQuery) int64 {
 		t.Helper()
-		plan, _ := g.statements(short)
+		plan, _ := g.statements(q)
 		if !plan.shelfAdmission.served {
 			t.Fatal("expected an indexed shelf walk")
 		}
@@ -68,7 +68,7 @@ func TestSQLiteShelfBatchStopsAtFilledReleaseRange(t *testing.T) {
 		// item checks if the batch walked them.
 		plan.baseWhere += " AND i.title <> 'Skipped'"
 		query, args := sqliteBrowseBatchSQL([]browseBatchEntry{
-			{plan: plan, col: "released", desc: true, limit: short.Limit},
+			{plan: plan, col: "released", desc: true, limit: q.Limit},
 		}, []int{0})
 		for i, arg := range args {
 			value, err := driver.DefaultParameterConverter.ConvertValue(arg)
@@ -83,7 +83,10 @@ func TestSQLiteShelfBatchStopsAtFilledReleaseRange(t *testing.T) {
 		}
 		return n
 	}
-	before := steps()
+	secondRange := short
+	secondRange.Limit = 3 // Three positive dates and one negative date fill the page and its lookahead.
+	before := steps(short)
+	beforeSecondRange := steps(secondRange)
 	for start := 100; start < 400; start += 100 {
 		var older []core.KindItem
 		for i := start; i < start+100; i++ {
@@ -97,8 +100,11 @@ func TestSQLiteShelfBatchStopsAtFilledReleaseRange(t *testing.T) {
 	}
 	g.drain()
 	g.requireBuilt()
-	if after := steps(); after > before+32 {
+	if after := steps(short); after > before+32 {
 		t.Fatalf("adding 300 rejected rows to unused release ranges grew the batch from %d to %d VM steps", before, after)
+	}
+	if after := steps(secondRange); after > beforeSecondRange+32 {
+		t.Fatalf("adding 300 rejected rows after the second range filled the batch grew it from %d to %d VM steps", beforeSecondRange, after)
 	}
 }
 

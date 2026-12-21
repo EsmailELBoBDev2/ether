@@ -238,11 +238,10 @@ func (s *Service) BrowseBatch(ctx context.Context, queries []BrowseQuery) ([]Bro
 	return out, nil
 }
 
-// Each SQLite compound member reads one bounded page. A release range can
-// contribute only the slots left by earlier ranges on the same shelf.
+// Each SQLite compound member reads one bounded shelf page.
 func sqliteBrowseBatchSQL(entries []browseBatchEntry, active []int) (string, []any) {
-	var ctes, arms []string
-	var cteArgs, armArgs []any
+	var arms []string
+	var args []any
 	for _, ei := range active {
 		e := &entries[ei]
 		plan := e.plan
@@ -253,8 +252,8 @@ func sqliteBrowseBatchSQL(entries []browseBatchEntry, active []int) (string, []a
 		if e.col == "released" {
 			ranges = releaseBrowseRanges(plan, browseCursor{}, e.desc)
 		}
-		// The page reads plugin_items as i. Name each bounded page arm so
-		// the compound's own columns never read as the table's.
+		// Qualify the sort keys with the page alias, distinct from the
+		// item alias used inside the page.
 		sortAsc, sortDesc, refDesc := "arm."+e.col, "NULL", "NULL"
 		if e.desc {
 			sortAsc, sortDesc = "NULL", sortAsc
@@ -262,37 +261,33 @@ func sqliteBrowseBatchSQL(entries []browseBatchEntry, active []int) (string, []a
 				refDesc = "arm.item_ref"
 			}
 		}
-		var counts []string
+		args = append(args, ei)
+		pages := make([]string, 0, len(ranges))
 		for ri, span := range ranges {
 			page, pageArgs := plan.pageSQLAndArgs(false, "i.item_ref,i."+e.col, span.where, span.args,
 				browseOrderBy(e.col, e.desc), e.limit+1)
-			if len(counts) > 0 {
-				// SQLite can skip the inner walk when this limit is zero.
-				page = "SELECT * FROM (" + page + ") dates LIMIT (? - " + strings.Join(counts, " - ") + ")"
-				pageArgs = append(pageArgs, e.limit+1)
+			if len(ranges) > 1 {
+				page = "SELECT dates.*, ? AS range_idx FROM (" + page + ") dates"
+				args = append(args, ri)
 			}
-			source := "(" + page + ")"
-			if ri+1 < len(ranges) {
-				// Count and return the same bounded rows without running the
-				// ordered walk again for each use of the range.
-				name := fmt.Sprintf("shelf%d_dates%d", ei, ri)
-				ctes = append(ctes, name+" AS MATERIALIZED ("+page+")")
-				cteArgs = append(cteArgs, pageArgs...)
-				counts = append(counts, "(SELECT COUNT(*) FROM "+name+")")
-				source, pageArgs = name, nil
-			}
-			arms = append(arms, "SELECT ? AS shelf_idx, arm.item_ref, ? AS range_idx, "+sortAsc+
-				" AS sort_asc, "+sortDesc+" AS sort_desc, "+refDesc+" AS ref_desc FROM "+source+" arm")
-			armArgs = append(armArgs, ei, ri)
-			armArgs = append(armArgs, pageArgs...)
+			pages = append(pages, page)
+			args = append(args, pageArgs...)
 		}
+		page, rangeIdx := pages[0], "0"
+		if len(pages) > 1 {
+			// SQLite streams UNION ALL in arm order when it has no ORDER BY.
+			// One shared limit skips later ranges when the page fills. OFFSET
+			// 0 keeps the outer ORDER BY from flattening into this compound.
+			// Each range appears once, avoiding repeated CTE expansion.
+			page = strings.Join(pages, " UNION ALL ") + " LIMIT ? OFFSET 0"
+			args = append(args, e.limit+1)
+			rangeIdx = "arm.range_idx"
+		}
+		arms = append(arms, "SELECT ? AS shelf_idx, arm.item_ref, "+rangeIdx+" AS range_idx, "+sortAsc+
+			" AS sort_asc, "+sortDesc+" AS sort_desc, "+refDesc+" AS ref_desc FROM ("+page+") arm")
 	}
-	query := strings.Join(arms, "\nUNION ALL\n") +
-		"\nORDER BY shelf_idx, range_idx, sort_asc, sort_desc DESC, ref_desc DESC, item_ref"
-	if len(ctes) > 0 {
-		query = "WITH " + strings.Join(ctes, ",\n") + "\n" + query
-	}
-	return query, append(cteArgs, armArgs...)
+	return strings.Join(arms, "\nUNION ALL\n") +
+		"\nORDER BY shelf_idx, range_idx, sort_asc, sort_desc DESC, ref_desc DESC, item_ref", args
 }
 
 func postgresBrowseBatchSQL(entries []browseBatchEntry, active []int) (string, []any) {

@@ -488,9 +488,18 @@ func (i *instance) childItems(w http.ResponseWriter, r *http.Request) {
 		artworkBatch = frontend.MaxImagePageTitles
 	}
 	artwork := i.batchCardArtwork(r, v, token, page.Items, artworkBatch)
+	var seasonRollup map[int]map[string]any
+	if !episode {
+		seasonRollup = i.seasonWatchRollup(r, v, key)
+	}
 	items := make([]any, 0, len(page.Items))
 	for _, t := range page.Items {
 		item := i.titleDTO(r, t, states[t.Key])
+		if t.Type == "season" {
+			if data, ok := seasonRollup[t.Season]; ok {
+				item["user_data"] = data
+			}
+		}
 		item["season_number"] = t.Season
 		item["episode_number"] = t.Episode
 		item["is_specials"] = t.Season == 0
@@ -823,3 +832,55 @@ type captureWriter struct {
 func (c *captureWriter) Header() http.Header         { return c.header }
 func (c *captureWriter) Write(b []byte) (int, error) { return c.body.Write(b) }
 func (c *captureWriter) WriteHeader(status int)      { c.status = status }
+
+// seasonWatchRollup reads the series' episodes and the viewer's watch state
+// once, so the season picker and its "mark season watched" action know which
+// seasons are already watched. A failure leaves seasons without user_data.
+func (i *instance) seasonWatchRollup(r *http.Request, v *frontend.Viewer, show frontend.RatingKey) map[int]map[string]any {
+	page, err := i.host.Experience.Children(r.Context(), v, device(r), show, frontend.ItemQuery{Recursive: true, Types: []frontend.MediaType{"episode"}})
+	if err != nil || len(page.Items) == 0 {
+		return nil
+	}
+	keys := make([]frontend.RatingKey, 0, len(page.Items))
+	for _, t := range page.Items {
+		keys = append(keys, t.Key)
+	}
+	states, err := i.host.Experience.UserData(r.Context(), v, keys)
+	if err != nil {
+		return nil
+	}
+	return rollupSeasons(page.Items, states)
+}
+
+func rollupSeasons(episodes []frontend.Title, states map[frontend.RatingKey]frontend.WatchStatus) map[int]map[string]any {
+	type counts struct{ total, watched, progressing int }
+	bySeason := map[int]*counts{}
+	for _, t := range episodes {
+		if t.Type != "episode" {
+			continue
+		}
+		c := bySeason[t.Season]
+		if c == nil {
+			c = &counts{}
+			bySeason[t.Season] = c
+		}
+		c.total++
+		st := states[t.Key]
+		switch {
+		case st.ViewCount > 0:
+			c.watched++
+		case st.ViewOffset > 0:
+			c.progressing++
+		}
+	}
+	out := make(map[int]map[string]any, len(bySeason))
+	for n, c := range bySeason {
+		out[n] = map[string]any{
+			"played":            c.total > 0 && c.watched == c.total,
+			"watched_count":     c.watched,
+			"unplayed_count":    c.total - c.watched,
+			"in_progress_count": c.progressing,
+		}
+	}
+	return out
+}

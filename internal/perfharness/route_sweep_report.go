@@ -43,6 +43,8 @@ type SweepFailure struct {
 	WriteTransactions  *sweepScalePair        `json:"write_transactions,omitempty"`
 	SmallFailureTiming *sweepFailureTiming    `json:"small_failure,omitempty"`
 	LargeFailureTiming *sweepFailureTiming    `json:"large_failure,omitempty"`
+	SmallSectionHubs   *sweepSectionEvidence  `json:"small_section_hubs,omitempty"`
+	LargeSectionHubs   *sweepSectionEvidence  `json:"large_section_hubs,omitempty"`
 	Omitted            int                    `json:"omitted_fingerprints,omitempty"`
 }
 
@@ -132,6 +134,7 @@ func newSweepFailure(key SweepKey, shape string, issues []string, small, large S
 		Cache: key.Phase, Variant: RedactSweepReportText(key.Variant),
 		Verdicts: make([]string, 0, len(issues)), FingerprintDiffs: make([]sweepFingerprintDiff, 0),
 		SmallFailureTiming: small.Trace.FailureTiming, LargeFailureTiming: large.Trace.FailureTiming,
+		SmallSectionHubs: small.SectionHubs, LargeSectionHubs: large.SectionHubs,
 	}
 	for _, issue := range issues {
 		failure.Verdicts = append(failure.Verdicts, RedactSweepReportText(issue))

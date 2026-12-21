@@ -50,6 +50,7 @@ type Result struct {
 	// OutputRows is the longest list a sweep response returned.
 	OutputRows  int64              `json:"outputRows,omitempty"`
 	OrderedPage *sweepPageEvidence `json:"orderedPage,omitempty"`
+	sectionHubs *sweepSectionEvidence
 	// Set when the runner measures (Measure): the bytes on the wire, the
 	// body's size gzipped at the default level, and the server's CPU time
 	// and block IO while it answered.
@@ -419,10 +420,17 @@ func (r *Runner) doAt(ctx context.Context, phase string, c Client, s *session, s
 	if delay, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && delay > 0 {
 		res.retryAfter = true
 	}
-	if st.ColdHome && resp.Header.Get("X-Ether-Home-Partial") == "1" {
+	partialHome := resp.Header.Get("X-Ether-Home-Partial") == "1"
+	if st.requiredSectionHubs > 0 && bodyComplete {
+		evidence := readSweepSectionEvidence(buf, partialHome)
+		res.sectionHubs = &evidence
+	}
+	if st.ColdHome && partialHome {
 		res.Err = sweepColdHomeIncomplete
-	} else if st.requireCompleteHome && resp.Header.Get("X-Ether-Home-Partial") == "1" {
+	} else if st.requiredSectionHubs > 0 && partialHome {
 		res.Err = sweepSectionIncomplete
+	} else if st.requiredSectionHubs > 0 && (res.sectionHubs == nil || !res.sectionHubs.JSON || res.sectionHubs.Hubs != st.requiredSectionHubs) {
+		res.Err = sweepProtocolRejected
 	} else if st.Accept != nil && !st.Accept(buf) {
 		res.Err = sweepProtocolRejected
 	}

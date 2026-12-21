@@ -27,8 +27,9 @@ type SweepSample struct {
 	Status int
 	// OutputRows is the length of the longest list the response returned
 	// (responseOutputRows).
-	OutputRows  int64              `json:",omitempty"`
-	OrderedPage *sweepPageEvidence `json:",omitempty"`
+	OutputRows  int64                 `json:",omitempty"`
+	OrderedPage *sweepPageEvidence    `json:",omitempty"`
+	SectionHubs *sweepSectionEvidence `json:",omitempty"`
 }
 
 // SweepWork describes work the plan can do before returning SQL rows.
@@ -444,6 +445,7 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal, restricted View
 						res := r.doAt(ctx, "sweep-"+phase, request.client, s, step, worker.Port)
 						sample.Status, sample.OutputRows = res.Status, res.OutputRows
 						sample.OrderedPage = res.OrderedPage
+						sample.SectionHubs = res.sectionHubs
 						record, work, workErr := worker.Trace(res.Tag)
 						sample.Work = work
 						if res.Skipped != "" {
@@ -998,15 +1000,20 @@ func CompareRouteSweep(w io.Writer, small, large SweepResults) []SweepFailure {
 			row.s.OutputRows, row.l.OutputRows, a.DBTime.Round(time.Microsecond), b.DBTime.Round(time.Microsecond),
 			sweepPMSComparison(row.key, a, b), sweepReportText(row.why))
 		for _, side := range []struct {
-			label string
-			page  *sweepPageEvidence
-		}{{"small", row.s.OrderedPage}, {"large", row.l.OrderedPage}} {
+			label   string
+			page    *sweepPageEvidence
+			section *sweepSectionEvidence
+		}{{"small", row.s.OrderedPage, row.s.SectionHubs}, {"large", row.l.OrderedPage, row.l.SectionHubs}} {
 			if side.page != nil {
 				fmt.Fprintf(w, "  %s ordered page | items %d | ID order SHA-256 %s", side.label, side.page.Items, side.page.OrderSHA256)
 				if side.page.Total != nil {
 					fmt.Fprintf(w, " | total %d", *side.page.Total)
 				}
 				fmt.Fprintln(w)
+			}
+			if side.section != nil {
+				fmt.Fprintf(w, "  %s movie section | JSON decoded %t | top-level hubs %d | partial %t\n",
+					side.label, side.section.JSON, side.section.Hubs, side.section.Partial)
 			}
 		}
 		if len(row.issues) != 0 {

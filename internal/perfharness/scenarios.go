@@ -55,7 +55,7 @@ type Step struct {
 	// WritesBound overrides protocol allowances, including an explicit zero.
 	WritesBound         *int64
 	ColdHome            bool
-	requireCompleteHome bool // require a complete response without changing its cache key
+	requiredSectionHubs int // exact complete shelf count, with the ordinary cache key
 	// Export marks a step whose response is the whole library by design
 	// (an IPTV app's VOD list): its work grows with what it renders, so
 	// the gate compares work per response byte instead of per request.

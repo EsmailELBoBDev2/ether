@@ -220,6 +220,24 @@ func DiscoverStockedPlexHub(vars map[string]string, body []byte) {
 	}
 }
 
+type sweepSectionEvidence struct {
+	JSON    bool
+	Hubs    int
+	Partial bool
+}
+
+func readSweepSectionEvidence(body []byte, partial bool) sweepSectionEvidence {
+	var page struct {
+		MediaContainer struct {
+			Hub []json.RawMessage
+		}
+	}
+	if json.Unmarshal(body, &page) != nil {
+		return sweepSectionEvidence{Partial: partial}
+	}
+	return sweepSectionEvidence{JSON: true, Hubs: len(page.MediaContainer.Hub), Partial: partial}
+}
+
 // Fixture-backed reads must exercise the populated route, including the
 // second hub page. Leave ordinary sweep status and body checks in place.
 func sweepFixtureContract(request sweepRequest) Step {
@@ -228,15 +246,7 @@ func sweepFixtureContract(request sweepRequest) Step {
 	case request.restricted && request.key.Surface == "plex" && request.key.Method == http.MethodGet &&
 		step.Path == plexMovieSectionHubs && (request.client.Name == "plex-web" || request.client.Name == "plex-android"):
 		step.ExpectedStatus = http.StatusOK
-		step.requireCompleteHome = true
-		step.Accept = func(body []byte) bool {
-			var page struct {
-				MediaContainer struct {
-					Hub []json.RawMessage
-				}
-			}
-			return json.Unmarshal(body, &page) == nil && len(page.MediaContainer.Hub) == 3
-		}
+		step.requiredSectionHubs = 3
 	case step.Path == "{hubMore}" || step.Path == "{hubMoreP2}" ||
 		strings.Contains(step.Path, "{studio}"):
 		step.ExpectedStatus = http.StatusOK

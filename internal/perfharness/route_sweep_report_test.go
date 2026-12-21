@@ -1,9 +1,12 @@
 package perfharness
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -64,8 +67,10 @@ func TestRouteSweepOrderedPageEvidence(t *testing.T) {
 
 func TestRestrictedPlexMovieSectionSweepRequiresThreeHubs(t *testing.T) {
 	const full = `{"MediaContainer":{"size":3,"Hub":[{},{},{}]}}`
-	const nested = `{"MediaContainer":{"size":1,"Hub":[{"Metadata":[{},{},{}]}]}}`
+	const privateTitle = "private fixture title"
+	const nested = `{"MediaContainer":{"size":1,"Hub":[{"Metadata":[{"title":"` + privateTitle + `"},{},{}]}]}}`
 	var covered int
+	var checked Step
 	for _, client := range MatrixClients(false, false) {
 		if client.Name != "plex-web" && client.Name != "plex-android" {
 			continue
@@ -76,22 +81,72 @@ func TestRestrictedPlexMovieSectionSweepRequiresThreeHubs(t *testing.T) {
 			}
 			covered++
 			request := sweepRequest{key: MatrixRouteKey{Surface: "plex", Method: http.MethodGet}, client: client, step: step, restricted: true}
-			checked := sweepFixtureContract(request)
+			checked = sweepFixtureContract(request)
 			if checked.Path != plexMovieSectionHubs || checked.ExpectedStatus != http.StatusOK ||
-				checked.ColdHome || !checked.requireCompleteHome || checked.Accept == nil {
+				checked.ColdHome || checked.requiredSectionHubs != 3 {
 				t.Fatalf("%s lost the exact regular-cache fixture contract", client.Name)
 			}
-			if !checked.Accept([]byte(full)) || checked.Accept([]byte(nested)) {
-				t.Errorf("%s did not check the top-level Hub array", client.Name)
-			}
 			request.restricted = false
-			if sweepFixtureContract(request).requireCompleteHome {
+			if sweepFixtureContract(request).requiredSectionHubs != 0 {
 				t.Errorf("%s changed the owner request", client.Name)
 			}
 		}
 	}
 	if covered != 2 {
 		t.Fatalf("expected Web and Android requests, got %d", covered)
+	}
+	for _, tc := range []struct {
+		name, body, issue string
+		want              sweepSectionEvidence
+	}{
+		{"complete", full, "", sweepSectionEvidence{JSON: true, Hubs: 3}},
+		{"partial", full, sweepSectionIncomplete, sweepSectionEvidence{JSON: true, Hubs: 3, Partial: true}},
+		{"nested", nested, sweepProtocolRejected, sweepSectionEvidence{JSON: true, Hubs: 1}},
+		{"invalid JSON", privateTitle, sweepProtocolRejected, sweepSectionEvidence{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if tc.want.Partial {
+					w.Header().Set("X-Ether-Home-Partial", "1")
+				}
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer server.Close()
+			port := server.Listener.Addr().(*net.TCPAddr).Port
+			runner := NewRunner(port, false, []Viewer{{ID: 1, Owner: true}})
+			state := &session{vars: map[string]string{"movieSection": "1"}}
+			key := SweepKey{MatrixRouteKey: MatrixRouteKey{Surface: "plex", Method: http.MethodGet, Pattern: checked.Path}, Phase: "warm"}
+			client := plexClient("plex-web", "Plex Web", "Chrome", "Windows")
+			res := runner.doAt(t.Context(), "sweep-warm", client, state, checked, port)
+			if res.Status != http.StatusOK || res.Err != tc.issue || res.sectionHubs == nil || *res.sectionHubs != tc.want {
+				t.Fatalf("unexpected section outcome: status=%d issue=%q evidence=%+v", res.Status, res.Err, res.sectionHubs)
+			}
+			sample := SweepSample{Status: res.Status, SectionHubs: res.sectionHubs, Issue: res.Err}
+			encoded, err := json.Marshal(sample)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var decoded SweepSample
+			if err := json.Unmarshal(encoded, &decoded); err != nil || decoded.SectionHubs == nil || *decoded.SectionHubs != tc.want {
+				t.Fatalf("section counts lost in shard JSON: %v", err)
+			}
+			var report strings.Builder
+			failures := CompareRouteSweep(&report, SweepResults{key: sample}, SweepResults{key: decoded})
+			want := fmt.Sprintf("JSON decoded %t | top-level hubs %d | partial %t", tc.want.JSON, tc.want.Hubs, tc.want.Partial)
+			if strings.Count(report.String(), want) != 2 || strings.Contains(report.String(), privateTitle) || strings.Contains(string(encoded), privateTitle) {
+				t.Fatal("aggregate evidence was lost or response content was retained")
+			}
+			if tc.issue != "" {
+				if len(failures) != 1 || !strings.Contains(report.String(), tc.issue) {
+					t.Fatal("section failure disappeared from the merged report")
+				}
+				failure := failures[0]
+				if failure.SmallSectionHubs == nil || *failure.SmallSectionHubs != tc.want ||
+					failure.LargeSectionHubs == nil || *failure.LargeSectionHubs != tc.want {
+					t.Fatal("section evidence disappeared from the merged failures")
+				}
+			}
+		})
 	}
 }
 

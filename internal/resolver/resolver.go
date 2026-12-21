@@ -4964,7 +4964,6 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		}
 		starved := upscaled || lowBitrate
 		keys := keysFor(rel, starved, rc)
-		keys.preload = req.Client.PreloadsChannelSource()
 		if addonOrdered && keys.addonOrder <= 0 {
 			keys.addonOrder = addonPos
 		}

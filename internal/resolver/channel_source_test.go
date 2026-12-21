@@ -93,7 +93,8 @@ func TestPreloadedChannelSourceRanksNormalProviders(t *testing.T) {
 			full := rel("full", "The.Signal.1999.1080p.WEB-DL.H.264-GRP", 8500)
 			tied := rel("larger", "The.Signal.1999.1080p.WEB-DL.H.264-OTHER", 9000)
 			hdr := rel("hdr", "The.Signal.1999.1080p.WEB-DL.HDR.H.265-GRP", 3200)
-			for _, r := range []*core.Release{&small, &full, &tied, &hdr} {
+			unknown := rel("unknown", "The.Signal.1999.1080p.WEB-DL.H.264-UNSIZED", 0)
+			for _, r := range []*core.Release{&small, &full, &tied, &hdr, &unknown} {
 				r.Protocol, r.PubDate = protocol, time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 				r.Info = releaseparse.Parse(r.Name)
 			}
@@ -107,9 +108,11 @@ func TestPreloadedChannelSourceRanksNormalProviders(t *testing.T) {
 				t.Fatalf("ordinary source envelope: %+v, %v, trace=%+v", cold, err, trace.Candidates)
 			}
 			req.Client.BroadcastPreloadSource = true
-			early, _, err := s.rankCandidates(t.Context(), req, searchRequestFor(title), profile, choices, nil, "")
-			if err != nil || len(early) != 3 || early[0].rel.ID != full.ID || early[1].rel.ID != tied.ID {
-				t.Fatalf("expected both normal HD sources, with the smaller tie first: %+v, %v", early, err)
+			for _, input := range [][]core.Release{{unknown, full, hdr, small, tied}, {tied, full, small, unknown, hdr}, {full, unknown, tied, hdr, small}} {
+				early, _, err := s.rankCandidates(t.Context(), req, searchRequestFor(title), profile, input, nil, "")
+				if err != nil || len(early) != 4 || early[0].rel.ID != tied.ID || early[1].rel.ID != full.ID || early[2].rel.ID != unknown.ID {
+					t.Fatalf("expected normal movie ordering across known and unknown sizes: %+v, %v", early, err)
+				}
 			}
 			if s.playShareKey(t.Context(), req, profile) == s.playShareKey(t.Context(), core.ResolveRequest{Title: title, Client: caps}, profile) {
 				t.Fatal("cold and early source searches shared eligibility")

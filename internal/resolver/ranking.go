@@ -50,7 +50,6 @@ type rankKeys struct {
 	size        float64 // size in 200 MB steps
 	reliability float64 // learned indexer grab success
 	chapters    int
-	preload     bool
 }
 
 // Plex compares positive audio evidence only after picture quality.
@@ -157,7 +156,7 @@ func compareCandidateRanks(a, b candidate, chapterTiebreak bool) bool {
 	}
 	// A pack's size is the whole season's, so it compares with no
 	// single-episode release.
-	if !x.preload && !y.preload && x.pack == y.pack && x.size != y.size {
+	if x.pack == y.pack && x.size != y.size {
 		return x.size > y.size
 	}
 	// Tie-breaks.
@@ -175,10 +174,7 @@ func compareCandidateRanks(a, b candidate, chapterTiebreak bool) bool {
 	if x.pack != y.pack {
 		return !x.pack
 	}
-	if chapterTiebreak && x.chapters != y.chapters {
-		return x.chapters > y.chapters
-	}
-	return x.preload && y.preload && a.rel.Size > 0 && b.rel.Size > 0 && a.rel.Size < b.rel.Size
+	return chapterTiebreak && x.chapters > y.chapters
 }
 
 // compareFallbackRanks orders the profile gates shared by playback and plugin scoring.

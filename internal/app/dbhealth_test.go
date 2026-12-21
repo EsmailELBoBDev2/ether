@@ -2,16 +2,123 @@ package app
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/cluster"
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/state"
 	"github.com/braedonsaunders/ether/internal/store"
 )
+
+func TestSQLiteIntegrityChecksDeferWhileUpgradeIsPending(t *testing.T) {
+	ctx := t.Context()
+	opts := serverStoreOptions(false)
+	opts.DataDir, opts.Logger = t.TempDir(), quietLog()
+	legacy := store.WithMigrationCeiling(ctx, map[string]int{"availability_console_reads": 0, "availability_title_checks_retired": 0})
+	db, _, err := store.OpenWith(legacy, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	opts.OnlineUpgrade, opts.DeferMigrationScan = true, true
+	db, _, err = store.OpenWith(ctx, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	a := &App{db: db, log: quietLog(), cluster: cluster.NewSolo(cluster.Local{}, nil)}
+	defer a.background.Close()
+	last := store.Integrity{OK: true, Checked: time.Now()}
+	a.recordIntegrity(last)
+	if !store.OnlineUpgrade(ctx, db).Pending() {
+		t.Fatal("fixture has no pending online migration")
+	}
+	status, err := a.checkDatabase(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	health := status.(databaseHealth)
+	check, err := json.Marshal(health.Check)
+	if err != nil || string(check) != `{"deferred":true}` {
+		t.Fatalf("manual check returned %s, err %v", check, err)
+	}
+	if err := a.maintainDatabase(ctx); !errors.Is(err, errIntegrityDeferred) {
+		t.Fatalf("maintenance check during upgrade: %v", err)
+	}
+	if _, err := a.checkUpgrade(ctx, filepath.Join(opts.DataDir, "ether.db")); !errors.Is(err, errIntegrityDeferred) {
+		t.Fatalf("automatic check during upgrade: %v", err)
+	}
+	if a.integrityChecking.Load() || a.background.Idle() != nil || health.Integrity == nil || !health.Integrity.Checked.Equal(last.Checked) {
+		t.Fatalf("deferral started a reader or replaced the last integrity result: %+v", health)
+	}
+	t.Run("maintenance queue remains available", func(t *testing.T) {
+		cfg, err := config.Open(opts.DataDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer cfg.Close()
+		if err := cfg.Update(func(c *config.Config) error {
+			c.Updates.MaintenanceStart, c.Updates.MaintenanceEnd = "00:00", "00:00"
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		a.cfg = cfg
+		a.maintenance.wake = make(chan struct{}, 1)
+		var vaultRuns int
+		a.vaultCompact = func(context.Context) error { vaultRuns++; return nil }
+		now := time.Now().Truncate(time.Second)
+		due, lastRun := now.Add(-time.Minute), now.Add(-24*time.Hour)
+		for id, next := range map[string]time.Time{"retention": now.Add(time.Hour), "database": due, "vault": due} {
+			if err := a.saveMaintenance(ctx, id, lastRun, next, "", nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := a.requestMaintenance(ctx, "database", true); !errors.Is(err, errIntegrityDeferred) || a.maintenance.request != nil {
+			t.Fatalf("deferred database request claimed the queue: request=%+v, err=%v", a.maintenance.request, err)
+		}
+		// The upgrade may appear after a manual request has been queued.
+		a.maintenance.request = &maintenanceRequest{id: "database", confirmed: true}
+		quietest := 0
+		if err := a.maintenancePass(ctx, &quietest); err != nil || vaultRuns != 1 || a.maintenance.request != nil {
+			t.Fatalf("scheduled vault task blocked by deferred database maintenance: runs=%d, request=%+v, err=%v", vaultRuns, a.maintenance.request, err)
+		}
+		if _, err := a.requestMaintenance(ctx, "vault", true); err != nil {
+			t.Fatalf("manual vault task blocked: %v", err)
+		}
+		if err := a.maintenancePass(ctx, &quietest); err != nil || vaultRuns != 2 {
+			t.Fatalf("manual vault task did not run: runs=%d, err=%v", vaultRuns, err)
+		}
+		var gotLast, gotNext int64
+		var failure string
+		if err := db.QueryRowContext(ctx, `SELECT last_run,next_due,failure FROM maintenance_task WHERE id='database'`).Scan(&gotLast, &gotNext, &failure); err != nil {
+			t.Fatal(err)
+		}
+		if gotLast != lastRun.Unix() || gotNext != due.Unix() || failure != "" {
+			t.Fatalf("deferred database task changed its schedule: last=%d next=%d failure=%q", gotLast, gotNext, failure)
+		}
+	})
+
+	if err := store.FinishOnlineUpgrade(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	if a.databaseIntegrityDeferred(ctx) {
+		t.Fatal("check is still deferred after the upgrade")
+	}
+	res, err := a.checkUpgrade(ctx, filepath.Join(opts.DataDir, "ether.db"))
+	if err != nil || !res.OK || res.Skipped {
+		t.Fatalf("post-upgrade integrity check: %+v, %v", res, err)
+	}
+}
 
 func TestDatabaseHealthReportsHeldProgress(t *testing.T) {
 	if h := (&App{cluster: cluster.NewSolo(cluster.Local{}, nil)}).databaseHealth(); h.Clustered || h.State != "ok" || !h.Reachable {

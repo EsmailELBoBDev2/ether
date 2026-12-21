@@ -132,6 +132,9 @@ func (a *App) serveOnlineWork(ctx context.Context) {
 }
 
 func (a *App) checkUpgrade(ctx context.Context, path string) (store.Integrity, error) {
+	if a.databaseIntegrityDeferred(ctx) {
+		return store.Integrity{}, errIntegrityDeferred
+	}
 	scan, cancel := context.WithCancel(ctx)
 	var playing atomic.Bool
 	done := make(chan struct{})

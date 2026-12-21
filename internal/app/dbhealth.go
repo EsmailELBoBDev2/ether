@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -203,11 +204,21 @@ type databaseUpgradeStep struct {
 	Table     string `json:"table,omitempty"`
 }
 
-// databaseCheck is a database check that runs now ("running"), or the last
-// one that could not run ("failed", with why).
+// databaseCheck describes a deferred or running check, or the last check
+// that could not run.
 type databaseCheck struct {
-	State string `json:"state"`
-	Error string `json:"error,omitempty"`
+	State    string `json:"state,omitempty"`
+	Error    string `json:"error,omitempty"`
+	Deferred bool   `json:"deferred,omitempty"`
+}
+
+var errIntegrityDeferred = errors.New("database check deferred until the SQLite upgrade finishes")
+
+// A full SQLite integrity reader pins a snapshot. Upgrade chunks can hit
+// their WAL hold before the scan reaches its own WAL-growth cutoff.
+func (a *App) databaseIntegrityDeferred(ctx context.Context) bool {
+	return a.db != nil && store.DialectOf(a.db) == store.SQLite &&
+		(store.OnlineUpgrade(ctx, a.db).Pending() || a.catalog.ClientSortPending())
 }
 
 func (a *App) databaseUpgrade() *databaseUpgrade {
@@ -324,9 +335,12 @@ func (a *App) storageStatus(context.Context) any {
 // server stopped, the database closed) never changes the last result; it is
 // reported in Check instead. quick_check is a read: requests keep reading
 // and writing meanwhile.
-func (a *App) checkDatabase(context.Context) (any, error) {
+func (a *App) checkDatabase(ctx context.Context) (any, error) {
 	if a.db == nil {
 		return nil, fmt.Errorf("database is not available")
+	}
+	if a.databaseIntegrityDeferred(ctx) {
+		return a.databaseHealth(), nil
 	}
 	if a.integrityChecking.CompareAndSwap(false, true) {
 		a.integrityCheckFailed.Store(nil)
@@ -344,6 +358,9 @@ func (a *App) checkDatabase(context.Context) (any, error) {
 func (a *App) runDatabaseCheck(ctx context.Context) {
 	defer a.publishDashboard()
 	defer a.integrityChecking.Store(false)
+	if a.databaseIntegrityDeferred(ctx) {
+		return
+	}
 	res, err := store.QuickCheck(ctx, store.BackgroundDB(a.db))
 	if err == nil {
 		err = ctx.Err()
@@ -365,6 +382,9 @@ func (a *App) runDatabaseCheck(ctx context.Context) {
 
 // databaseCheckState is the Check of the database status.
 func (a *App) databaseCheckState() *databaseCheck {
+	if a.databaseIntegrityDeferred(context.Background()) {
+		return &databaseCheck{Deferred: true}
+	}
 	if a.integrityChecking.Load() {
 		return &databaseCheck{State: "running"}
 	}

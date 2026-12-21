@@ -97,6 +97,8 @@ type Variant struct {
 }
 type Artwork struct {
 	Posters        []Variant `json:"posters"`
+	Stills         []Variant `json:"stills,omitempty"`
+	PinnedStill    string    `json:"pinnedStill,omitempty"`
 	Backdrops      []Variant `json:"backdrops"`
 	PinnedPoster   string    `json:"pinnedPoster,omitempty"`
 	PinnedBackdrop string    `json:"pinnedBackdrop,omitempty"`
@@ -156,6 +158,10 @@ type Options struct {
 	PosterSources             func(context.Context) PosterSources
 	OwnerPosterVersion        func(*core.Title) string
 	OwnerPosterVersionContext func(context.Context, *core.Title) string
+	OwnerArtworkVersion       func(context.Context, *core.Title, string) string
+	OwnerArtwork              func(context.Context, *core.Title, string) ([]byte, string, error)
+	SkipTitleLayers           func(context.Context, *core.Title, string) bool
+	CollectionSubject         func(context.Context, *core.User, core.RatingKey) (*core.Title, error)
 	CatalogueRatings          func() bool
 	CatalogRegion             func() string
 	Ratings                   *ratings.Service
@@ -435,17 +441,17 @@ func validVariantPath(path string) bool {
 }
 
 func (s *Service) SaveArtwork(ctx context.Context, key core.RatingKey, v Artwork) error {
-	if len(v.Posters) > 50 || len(v.Backdrops) > 50 {
+	if len(v.Posters) > 50 || len(v.Backdrops) > 50 || len(v.Stills) > 50 {
 		return errors.New("maximum 50 artwork variants")
 	}
-	for _, list := range [][]Variant{v.Posters, v.Backdrops} {
+	for _, list := range [][]Variant{v.Posters, v.Backdrops, v.Stills} {
 		for _, a := range list {
 			if !validVariantPath(a.Path) || len(a.Tags) > 20 {
 				return errors.New("invalid artwork variant")
 			}
 		}
 	}
-	for _, p := range []string{v.PinnedPoster, v.PinnedBackdrop} {
+	for _, p := range []string{v.PinnedPoster, v.PinnedBackdrop, v.PinnedStill} {
 		if p != "" && !validVariantPath(p) {
 			return errors.New("invalid pinned artwork")
 		}
@@ -677,7 +683,16 @@ func (s *Service) resolveArtwork(ctx context.Context, u *core.User, t *core.Titl
 	return res
 }
 
-func (s *Service) ownerPosterVersion(ctx context.Context, title *core.Title) string {
+func (s *Service) OwnerArtworkVersion(ctx context.Context, title *core.Title, kind string) string {
+	if title == nil {
+		return ""
+	}
+	if s.o.OwnerArtworkVersion != nil {
+		return s.o.OwnerArtworkVersion(ctx, title, kind)
+	}
+	if kind != "poster" {
+		return ""
+	}
 	if s.o.OwnerPosterVersionContext != nil {
 		return s.o.OwnerPosterVersionContext(ctx, title)
 	}
@@ -694,16 +709,18 @@ func (s *Service) usesExternalPosterOverride(ctx context.Context, t *core.Title)
 	if t == nil || (t.Type != core.TypeMovie && t.Type != core.TypeShow) {
 		return false
 	}
-	if s.ownerPosterVersion(ctx, t) != "" {
-		return true
-	}
+	owner := s.OwnerArtworkVersion(ctx, t, "poster") != ""
 	if !s.CustomPostersEnabled() {
-		return false
+		return owner
 	}
 	if s.o.PosterSources == nil {
 		return true
 	}
 	ps := s.o.PosterSources(ctx)
+	if len(ps.Order) == 0 {
+		return owner
+	}
+
 	configured := make(map[string]bool, len(ps.Sources))
 	for _, src := range ps.Sources {
 		if src.Configured {
@@ -715,6 +732,9 @@ func (s *Service) usesExternalPosterOverride(ctx context.Context, t *core.Title)
 			return false
 		}
 		if id == "owner" {
+			if owner {
+				return true
+			}
 			continue
 		}
 		if configured[id] {
@@ -733,6 +753,11 @@ func validClearlogo(data []byte) bool {
 }
 
 func (s *Service) loadClearlogo(ctx context.Context, t *core.Title) []byte {
+	if t != nil && t.ManualArtwork&core.ManualLogo != 0 {
+		if data, _, err := s.ownerArtwork(ctx, t, "logo"); err == nil && validClearlogo(data) {
+			return data
+		}
+	}
 	if t == nil || t.LogoPath == "" || t.Type == core.TypeEpisode {
 		return nil
 	}
@@ -776,13 +801,18 @@ func (s *Service) VersionWithReleaseLabel(ctx context.Context, u *core.User, t *
 	cfg, _ := s.resolvedSettings(ctx)
 	ctx = context.WithValue(ctx, previewSettingsKey{}, cfg)
 	p, b := s.Paths(ctx, u, t, lang)
+	ownerStamp := s.OwnerArtworkVersion(ctx, t, studioArtworkKind(t, false))
 	if t.Type == core.TypeEpisode && !cfg.BadgesOnEpisodes() {
-		raw, _ := json.Marshal([]string{t.StillPath, b, t.LogoPath})
+		raw, _ := json.Marshal([]string{s.stillPath(ctx, t), b, t.LogoPath, ownerStamp})
 		hash := sha256.Sum256(raw)
 		return hex.EncodeToString(hash[:8]), ""
 	}
 	if t.Type == core.TypeEpisode {
-		p = t.StillPath
+		p = s.stillPath(ctx, t)
+	} else if t.Type == core.TypeSeason && !cfg.Enabled {
+		if pinned := s.PinnedChildArtworkPath(ctx, t); pinned != "" {
+			p = pinned
+		}
 	}
 	// Artwork grants identify the title before the image request negotiates
 	// its viewer region. Keep the descriptor stable across those requests.
@@ -817,8 +847,8 @@ func (s *Service) VersionWithReleaseLabel(ctx context.Context, u *core.User, t *
 	if gen := s.PosterGeneration(); gen > 0 {
 		parts = append(parts, gen)
 	}
-	if stamp := s.ownerPosterVersion(ctx, t); stamp != "" {
-		parts = append(parts, stamp)
+	if ownerStamp != "" {
+		parts = append(parts, ownerStamp)
 	}
 	raw, _ := json.Marshal(parts)
 	hash := sha256.Sum256(raw)
@@ -871,67 +901,86 @@ func (s *Service) PosterSized(ctx context.Context, u *core.User, t *core.Title, 
 	}
 	preview, _ := ctx.Value(canvasPreviewKey{}).(*canvasPreview)
 	if preview == nil && episodeBadgesOff(t, cfg) {
-		return s.metadataImage(ctx, t, t.StillPath, width)
+		if data, ct, err := s.ownerArtwork(ctx, t, "still"); err == nil {
+			return data, ct, nil
+		}
+		return s.metadataImage(ctx, t, s.stillPath(ctx, t), width)
 	}
 	ctx = context.WithValue(ctx, previewSettingsKey{}, cfg)
 	evalCfg := cfg
 	if preview != nil && cfg.Canvas != nil {
 		evalCfg.Enabled = true
 	}
-	logoHidden := preview == nil && cfg.Canvas != nil && cfg.Canvas.isHidden("logo")
-	extOverride := s.usesExternalPosterOverride(ctx, t)
-	var art resolvedArtwork
-	if evalCfg.Enabled {
-		art = s.resolveArtwork(ctx, u, t, evalCfg, lang, !extOverride && !logoHidden, artworkTargetPoster)
-	} else {
-		art = resolvedArtwork{Poster: t.PosterPath, FallbackPoster: t.PosterPath}
-	}
-	path := art.Poster
-	posterIsTextless := art.PosterTextless && !extOverride && !logoHidden
-	if logoHidden {
-		path = art.FallbackPoster
-	}
-	if t.Type == core.TypeEpisode {
-		path = t.StillPath
-		art.FallbackPoster = t.StillPath
-		posterIsTextless = false
-	}
-
 	wantStudio := preview != nil || (cfg.UsesStudioCompositor() && cfg.Enabled)
-	var logoBytes []byte
-	if wantStudio && evalCfg.ArtworkMode == ArtworkModeTextless && posterIsTextless {
-		logoBytes = s.loadClearlogo(ctx, t)
-		if len(logoBytes) == 0 {
-			path = art.FallbackPoster
-			posterIsTextless = false
-		}
-	}
-
 	sourceCtx, sourceWidth := ctx, width
 	if t.Type != core.TypeEpisode && evalCfg.Enabled {
 		sourceCtx = kitimages.WithPosterRenderSource(ctx)
 		sourceWidth = kitimages.PortraitCanvasWidth(ctx, width)
 	}
 
-	var data []byte
+	var data, logoBytes []byte
 	var ct string
-	if posterIsTextless && len(logoBytes) > 0 {
-		data, ct, err = s.posterInput(sourceCtx, t, path, sourceWidth)
-		if err != nil && art.FallbackPoster != "" && art.FallbackPoster != path {
-			logoBytes = nil
+	ownerKind := studioArtworkKind(t, false)
+	var ownerSelected bool
+	if source := s.orderedStudioPosterSource(t); source != nil {
+		var result artwork.PosterImage
+		result, logoBytes, err = s.orderedStudioPoster(sourceCtx, source, u, t, evalCfg, lang, sourceWidth, wantStudio)
+		data, ct, ownerSelected = result.Data, result.ContentType, result.Source == "owner"
+	} else {
+		logoHidden := preview == nil && cfg.Canvas != nil && cfg.Canvas.isHidden("logo")
+		extOverride := s.usesExternalPosterOverride(ctx, t)
+		var art resolvedArtwork
+		if evalCfg.Enabled {
+			art = s.resolveArtwork(ctx, u, t, evalCfg, lang, !extOverride && !logoHidden, artworkTargetPoster)
+		} else {
+			art = resolvedArtwork{Poster: t.PosterPath, FallbackPoster: t.PosterPath}
+			if t.Type == core.TypeSeason {
+				art = s.resolveArtwork(ctx, u, t, evalCfg, lang, false, artworkTargetPoster)
+			}
+		}
+		path := art.Poster
+		posterIsTextless := art.PosterTextless && !extOverride && !logoHidden
+		if logoHidden {
 			path = art.FallbackPoster
+		}
+		if t.Type == core.TypeEpisode {
+			path = s.stillPath(ctx, t)
+			art.FallbackPoster = path
+			posterIsTextless = false
+		}
+
+		if wantStudio && evalCfg.ArtworkMode == ArtworkModeTextless && posterIsTextless {
+			logoBytes = s.loadClearlogo(ctx, t)
+			if len(logoBytes) == 0 {
+				path = art.FallbackPoster
+				posterIsTextless = false
+			}
+		}
+
+		if t.Type != core.TypeMovie && t.Type != core.TypeShow || t.Key.Kind() == core.KindCollection || t.Key.Kind() == core.KindSmart {
+			data, ct, _ = s.ownerArtwork(ctx, t, ownerKind)
+		}
+		ownerSelected = len(data) > 0
+		if ownerSelected {
+			logoBytes = nil
+		} else if posterIsTextless && len(logoBytes) > 0 {
+			data, ct, err = s.posterInput(sourceCtx, t, path, sourceWidth)
+			if err != nil && art.FallbackPoster != "" && art.FallbackPoster != path {
+				logoBytes = nil
+				path = art.FallbackPoster
+				if p, ok := s.o.Images.(posterSource); ok {
+					data, ct, err = p.GetPoster(sourceCtx, t, path, sourceWidth)
+				} else {
+					data, ct, err = s.posterInput(sourceCtx, t, path, sourceWidth)
+				}
+			}
+		} else {
+			logoBytes = nil
 			if p, ok := s.o.Images.(posterSource); ok {
 				data, ct, err = p.GetPoster(sourceCtx, t, path, sourceWidth)
 			} else {
 				data, ct, err = s.posterInput(sourceCtx, t, path, sourceWidth)
 			}
-		}
-	} else {
-		logoBytes = nil
-		if p, ok := s.o.Images.(posterSource); ok {
-			data, ct, err = p.GetPoster(sourceCtx, t, path, sourceWidth)
-		} else {
-			data, ct, err = s.posterInput(sourceCtx, t, path, sourceWidth)
 		}
 	}
 	if err != nil {
@@ -939,6 +988,10 @@ func (s *Service) PosterSized(ctx context.Context, u *core.User, t *core.Title, 
 			return nil, "", err
 		}
 		data, logoBytes = nil, nil
+	}
+	if ownerSelected && s.skipTitleLayers(ctx, t, ownerKind) {
+		cfg = withoutTitleLayers(cfg)
+		logoBytes = nil
 	}
 	plan := s.presentation(ctx, u, t, cfg, lang)
 	if wantStudio {
@@ -1176,13 +1229,32 @@ func (s *Service) LandscapeCard(ctx context.Context, u *core.User, t *core.Title
 			path = art.FallbackPoster
 		}
 	}
-	if path == "" && preview == nil {
+	ownerKind := studioArtworkKind(t, true)
+	if t.Type == core.TypeEpisode {
+		path, fallbackPath = s.stillPath(ctx, t), t.StillPath
+		artworkIsTextless = false
+	}
+	wantStudio := preview != nil || (cfg.UsesStudioCompositor() && cfg.Enabled)
+	var logoBytes []byte
+	data, ct, err := s.ownerArtwork(ctx, t, ownerKind)
+	if err != nil && ownerKind == "backdrop" && art.Backdrop == "" {
+		ownerKind = "poster"
+		if source := s.orderedStudioPosterSource(t); source != nil {
+			var result artwork.PosterImage
+			result, logoBytes, err = s.orderedStudioPoster(ctx, source, u, t, evalCfg, lang, width, wantStudio)
+			data, ct = result.Data, result.ContentType
+			if result.Source != "owner" {
+				ownerKind = ""
+			}
+		} else {
+			data, ct, err = s.ownerArtwork(ctx, t, ownerKind)
+		}
+	}
+	if path == "" && len(data) == 0 && preview == nil {
 		return nil, "", core.ErrNotAvailable
 	}
 
-	wantStudio := preview != nil || (cfg.UsesStudioCompositor() && cfg.Enabled)
-	var logoBytes []byte
-	if wantStudio && evalCfg.ArtworkMode == ArtworkModeTextless && artworkIsTextless {
+	if len(data) == 0 && wantStudio && evalCfg.ArtworkMode == ArtworkModeTextless && artworkIsTextless {
 		logoBytes = s.loadClearlogo(ctx, t)
 		if len(logoBytes) == 0 && fallbackPath != "" {
 			path = fallbackPath
@@ -1190,7 +1262,14 @@ func (s *Service) LandscapeCard(ctx context.Context, u *core.User, t *core.Title
 		}
 	}
 
-	data, ct, err := s.metadataImage(ctx, t, path, width)
+	if len(data) == 0 {
+		data, ct, err = s.metadataImage(ctx, t, path, width)
+	} else if ownerKind != "" {
+		logoBytes = nil
+		if s.skipTitleLayers(ctx, t, ownerKind) {
+			cfg = withoutTitleLayers(cfg)
+		}
+	}
 	if err != nil && artworkIsTextless && fallbackPath != "" && fallbackPath != path {
 		logoBytes = nil
 		path = fallbackPath

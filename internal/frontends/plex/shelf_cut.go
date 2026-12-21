@@ -637,7 +637,7 @@ func (s *Server) serveShelfGeneration(w http.ResponseWriter, r *http.Request) bo
 		if err != nil {
 			return false
 		}
-		mc = s.collectionItemsContainer(c, key)
+		mc = s.collectionItemsContainer(r.Context(), c, key)
 	}
 	mc.Metadata = s.renderTitles(withShelfMembers(r.Context(), titles), pr, titles, renderOpts{media: true, availabilityInSQL: true})
 	mc.Size = len(mc.Metadata)

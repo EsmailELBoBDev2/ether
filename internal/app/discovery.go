@@ -195,7 +195,7 @@ func (a *App) buildDiscovery() {
 		deps.Visibility = vis
 		return discoveryLibraryAllowed(experience.BindLibraryTitleScope(vis, deps))(ctx, u, titles)
 	}
-	a.overlays = overlays.New(a.db, overlays.Options{CacheDir: filepath.Join(a.localCacheRoot(), "overlays"), BackgroundDisk: true, PlaybackBusy: func() bool { return a.transcoder.LocalEncodingCount() > 0 }, Images: a.images, PosterSources: a.posterSources, OwnerPosterVersionContext: a.orderedOwnerPosterVersion, Allowed: a.safety.ScheduledAllowedInContext, Ratings: a.ratings, CatalogueRatings: a.catalog.TMDBConfigured, CatalogRegion: func() string { return a.cfg.Read().Catalog.Region }, FactsFor: a.overlayFacts, PreparePage: a.prepareOverlayPage, CreditsPage: a.catalog.CreditsPage, ReleaseEvidence: a.posterReleaseEvidence, Variants: a.artworkVariants, PluginBadges: a.overlayPluginBadgeSets, Taste: func(ctx context.Context, u *core.User) []string {
+	a.overlays = overlays.New(a.db, overlays.Options{CacheDir: filepath.Join(a.localCacheRoot(), "overlays"), BackgroundDisk: true, PlaybackBusy: func() bool { return a.transcoder.LocalEncodingCount() > 0 }, Images: a.images, PosterSources: a.posterSources, OwnerArtworkVersion: a.studioOwnerArtworkVersion, OwnerArtwork: a.studioOwnerArtwork, SkipTitleLayers: a.studioSkipTitleLayers, CollectionSubject: a.studioCollectionSubject, Allowed: a.safety.ScheduledAllowedInContext, Ratings: a.ratings, CatalogueRatings: a.catalog.TMDBConfigured, CatalogRegion: func() string { return a.cfg.Read().Catalog.Region }, FactsFor: a.overlayFacts, PreparePage: a.prepareOverlayPage, CreditsPage: a.catalog.CreditsPage, ReleaseEvidence: a.posterReleaseEvidence, Variants: a.artworkVariants, PluginBadges: a.overlayPluginBadgeSets, Taste: func(ctx context.Context, u *core.User) []string {
 		p, err := a.personalize.Taste(ctx, u)
 		if err != nil {
 			return nil
@@ -474,6 +474,13 @@ func (a *App) discoveryHandlers(m map[string]http.Handler) {
 	m["discovery"] = discovery
 	m["discovery/ratings"] = a.ratings.Router(a.catalog)
 	m["discovery/overlays"] = a.overlays.Router(a.catalog, func(r *http.Request, id int64) (*core.User, error) {
+		if id == 0 {
+			owner, err := a.users.Owner(r.Context())
+			if err != nil {
+				return nil, err
+			}
+			return a.safety.UserPolicy(owner), nil
+		}
 		u, err := a.users.User(r.Context(), id)
 		if err != nil {
 			return nil, err
@@ -590,6 +597,9 @@ func (a *App) artworkVariants(ctx context.Context, t *core.Title, lang string) (
 	}
 	for _, img := range images.Backdrops {
 		out.Backdrops = append(out.Backdrops, overlays.Variant{Path: img.FilePath, Language: img.ISO639})
+	}
+	for _, img := range images.Still {
+		out.Stills = append(out.Stills, overlays.Variant{Path: img.FilePath, Language: img.ISO639})
 	}
 	return out, nil
 }

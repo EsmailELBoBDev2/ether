@@ -862,7 +862,8 @@ export type ArtworkExplanation = {
   episodeBadgesOff?: boolean;
   layers: {
     key: "status" | "quality" | "ratings" | "details" | (string & {});
-    state: "ready" | "unavailable" | "off" | "overflow";
+    /** "skipped": suppressed on custom artwork that already carries its own title. */
+    state: "ready" | "unavailable" | "off" | "overflow" | "skipped";
     overflow?: string[];
     labels: string[];
     reason: string;
@@ -875,7 +876,7 @@ export function explanationURL(
   user: number | null,
   lang: string,
   nonce: number,
-  opts?: { library?: string; client?: string },
+  opts?: { library?: string; client?: string; aspect?: "portrait" | "landscape" },
 ) {
   return previewURL(settings, key, user, lang, nonce, opts)
     .replace("/ether/api", "")

@@ -25,7 +25,7 @@ CREATE INDEX collections_specs_refresh_bound ON collections_specs((%s));`
 	store.RegisterAfter(function, "collections")
 	store.RegisterAfter(scheduleBoundComponent, function)
 	store.RegisterDialect(function, 1, store.SQLite, "")
-	store.RegisterDialect(function, 1, store.Postgres, `CREATE FUNCTION collection_refresh_bound(spec_json TEXT,last_built_at BIGINT,build_hash TEXT,partial_build INT)
+	store.RegisterDialect(function, 1, store.Postgres, `CREATE FUNCTION collection_refresh_bound(spec_json TEXT,last_built_at BIGINT,build_hash TEXT,partial_build BIGINT)
 		RETURNS BIGINT LANGUAGE SQL IMMUTABLE STRICT AS $$ SELECT `+earliestStoredRefresh(`(spec_json::jsonb->>'refresh') COLLATE "C"`)+` $$;`)
 	store.RegisterDialect(scheduleBoundComponent, 1, store.Postgres, fmt.Sprintf(indexes, postgresScheduleBound))
 }

@@ -182,6 +182,10 @@ jobs:
           - os: ubuntu-latest
             shard: app-upgrade
           - os: ubuntu-latest
+            shard: app-upgrade-swaps
+          - os: ubuntu-latest
+            shard: app-upgrade-older-swaps
+          - os: ubuntu-latest
             shard: app-upgrade-backfill
           - os: ubuntu-latest
             shard: app-upgrade-constant

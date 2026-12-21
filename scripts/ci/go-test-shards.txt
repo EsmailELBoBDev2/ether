@@ -39,7 +39,11 @@ linux    app-2-mi-mz                        20m      ./internal/app             
 # upgrade on each. With them, M-O hit the 20m cap in run 50495855140.
 # The bounded-backfill guard is over half of this shard (910 s in run
 # 50543042071); it runs on a runner of its own.
-linux    app-upgrade                        20m      ./internal/app                 ^Test(Upgrade|Online)  ^TestUpgradeWorkBeforeListeningIsConstant$|^TestOnlineUpgradeFromOlderReleasesMatchesOffline$|^TestOnlineBackfillChunksAreBounded$
+# Run 50713188381 hit the 20m package cap while swap parity was still
+# active at 7m4s. The two swap parity tests each get their own runner.
+linux    app-upgrade                        20m      ./internal/app                 ^Test(Upgrade|Online)  ^TestUpgradeWorkBeforeListeningIsConstant$|^TestOnlineUpgradeFromOlderReleasesMatchesOffline$|^TestOnlineBackfillChunksAreBounded$|^TestOnlineUpgradeBySwapsMatchesOfflineUpgrade$|^TestOnlineUpgradeFromOlderReleasesBySwapsMatchesOffline$
+linux    app-upgrade-swaps                  20m      ./internal/app                 ^TestOnlineUpgradeBySwapsMatchesOfflineUpgrade$  -
+linux    app-upgrade-older-swaps            20m      ./internal/app                 ^TestOnlineUpgradeFromOlderReleasesBySwapsMatchesOffline$  -
 linux    app-upgrade-backfill               20m      ./internal/app                 ^TestOnlineBackfillChunksAreBounded$  -
 # One test that seeds and upgrades a library at 1x and 10x: 760-1010 s
 # under -race, and 20m in run 50524023763. It cannot be split further.

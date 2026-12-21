@@ -95,23 +95,7 @@ print("All bundled architectures have a macOS deployment target <= 13.0")
 PY
 
 if [ -n "${SIGN_IDENTITY:-}" ]; then
-  echo "==> codesigning ($SIGN_IDENTITY)"
-  # Sign nested binaries first, then the bundle. Hardened runtime +
-  # timestamp are required for notarisation.
-  # Only the server runs plugins. wazero compiles them to machine code in
-  # memory; without this entitlement the hardened runtime kills the server
-  # (SIGKILL) at the first plugin call. allow-jit alone is not enough.
-  codesign --force --options runtime --timestamp \
-    --entitlements packaging/macos/ether-server.entitlements \
-    --sign "$SIGN_IDENTITY" "$RES/ether"
-  for bin in "$RES/ffmpeg" "$RES/ffprobe" "$RES/dovi_tool" "$MACOS/ether-tray"; do
-    codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$bin"
-  done
-  codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$APP"
-  codesign --verify --deep --strict "$APP"
-  codesign -d --entitlements - --xml "$RES/ether" 2>/dev/null |
-    grep -q allow-unsigned-executable-memory ||
-    { echo "build-app: the server lost its plugin entitlement" >&2; exit 1; }
+  packaging/macos/sign-app.sh "$APP"
 else
   # lipo invalidates input signatures. Apple Silicon needs a valid ad-hoc
   # signature even when no Developer ID is available for distribution.

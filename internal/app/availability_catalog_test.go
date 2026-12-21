@@ -75,13 +75,13 @@ func TestDigitalListLibraryPagesMatchViewerDiscovery(t *testing.T) {
 		homeDays   int
 		shared     bool
 	}{
-		{"A Older with no date", -121, false, 0, true},
-		{"B Older with a scheduled date", -200, true, 30, true},
-		{"C Digital offset reached", -12, true, -7, true},
-		{"D Exactly 120 days old", -120, true, 0, true},
-		{"E Older with a checked missing date", -125, true, 0, true},
-		{"F Digital offset still pending", -14, true, -6, true},
-		{"G Outside the shared list", -200, false, 0, false},
+		{"Alpha older with no date", -121, false, 0, true},
+		{"Bravo older with a scheduled date", -200, true, 30, true},
+		{"Charlie digital offset reached", -12, true, -7, true},
+		{"Delta exactly 120 days old", -120, true, 0, true},
+		{"Echo older with a checked missing date", -125, true, 0, true},
+		{"Foxtrot digital offset still pending", -14, true, -6, true},
+		{"Golf outside the shared list", -200, false, 0, false},
 	} {
 		title := core.Title{Key: core.MovieKey(int64(i + 1)), Type: core.TypeMovie, Title: movie.name,
 			Released: now.AddDate(0, 0, movie.cinemaDays), Popularity: 100, VoteCount: 500}

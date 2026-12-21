@@ -2819,6 +2819,10 @@ func (s *Server) handleRecentlyAdded(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	seenKeys := map[frontend.RatingKey]bool{}
+	browseCtx := ctx
+	if r.URL.Path == "/hubs/home/recentlyAdded" {
+		browseCtx = frontend.WithPlexHomeRecentlyAdded(ctx)
+	}
 	appendUnique := func(batch []frontend.Title) {
 		for _, item := range batch {
 			if seenKeys[item.Key] {
@@ -2873,7 +2877,7 @@ func (s *Server) handleRecentlyAdded(w http.ResponseWriter, r *http.Request) {
 			child := q.Filter
 			q.Filter.ChildVisibility = &child
 		}
-		page, err := s.catalogBrowse(ctx, q)
+		page, err := s.catalogBrowse(browseCtx, q)
 		if err != nil {
 			s.writeErr(w, r, err)
 			return

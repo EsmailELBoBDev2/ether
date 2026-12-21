@@ -233,6 +233,10 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 			return core.Page{Items: []core.Title{}, Total: offset}, nil
 		}
 	}
+	if c.usePostgresPlexRecentMovies(ctx, q) {
+		return c.postgresPlexRecentMovies(ctx, q.Filter, cfg, nowTS, offset, limit)
+	}
+
 	resolvedStudios, err := c.resolveRareStudios(ctx, q.Filter.Studios)
 	if err != nil {
 		return core.Page{}, err

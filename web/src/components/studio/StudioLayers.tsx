@@ -322,11 +322,8 @@ export function StudioLayers({
                   {node.label}
                 </span>
                 {node.status ? (
-                  <span className="mt-0.5 flex w-full min-w-0 items-center gap-1">
-                    <span
-                      title={node.status.hint}
-                      className="shrink-0 rounded border border-border bg-bg-subtle px-1 py-px text-[10px] font-medium leading-tight text-fg-muted"
-                    >
+                  <span className="mt-0.5 flex w-full min-w-0 flex-wrap items-center gap-1">
+                    <span className="max-w-full break-words rounded border border-border bg-bg-subtle px-1 py-px text-[10px] font-medium leading-tight text-fg-muted">
                       {node.status.label}
                     </span>
                     {node.subtitle ? (
@@ -335,6 +332,11 @@ export function StudioLayers({
                         className="min-w-0 truncate text-[10px] leading-tight text-fg-muted"
                       >
                         {node.subtitle}
+                      </span>
+                    ) : null}
+                    {node.status.hint ? (
+                      <span className="w-full break-words text-[10px] leading-tight text-fg-muted">
+                        {node.status.hint}
                       </span>
                     ) : null}
                   </span>

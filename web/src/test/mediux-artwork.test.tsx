@@ -35,6 +35,9 @@ describe("MediUX sets in the Title artwork drawer", () => {
     fireEvent.click(await within(drawer).findByRole("button", { name: /by RedHeadJedi/ }, WAIT));
     const poster = await within(drawer).findByRole("checkbox", { name: "Poster" }, WAIT);
     expect(poster).toBeChecked();
+    fireEvent.click(within(drawer).getByRole("button", { name: /^Choose images/ }));
+    const currentArt = await within(drawer).findByRole("img", { name: "Current image for Poster" });
+    expect(within(currentArt.closest("figure")!).getByText("Current")).toBeVisible();
     expect(within(drawer).getByRole("checkbox", { name: "ClearLogo" })).not.toBeChecked();
     fireEvent.click(within(drawer).getByRole("checkbox", { name: "Backdrop" }));
     expect(within(drawer).getByRole("switch", { name: /Skip title\/logo overlays/ })).toBeChecked();
@@ -51,12 +54,46 @@ describe("MediUX sets in the Title artwork drawer", () => {
     expect(apply.assetIds).not.toContain("18492:logo");
 
     await within(drawer).findByText("Applied · Auto-sync", {}, WAIT);
+    const notice = await within(drawer).findByText("MediUX set applied", {}, WAIT);
+    expect(notice.closest('[role="status"]')).toBeVisible();
+    expect(within(drawer).getByRole("button", { name: "Apply set" })).toBeVisible();
     fireEvent.click(within(drawer).getByRole("button", { name: "Revert set" }));
     await waitFor(() =>
       expect(calls(fake, "POST", "/artwork/mediux/applications/pv1/revert").at(-1)?.body).toEqual({
         assetIds: [],
       }),
     );
+    await waitFor(() =>
+      expect(within(drawer).getByRole("button", { name: "Apply set" })).toBeEnabled(),
+    );
+    expect(within(drawer).getByRole("checkbox", { name: "Poster" })).toBeChecked();
+    expect(within(drawer).getByRole("checkbox", { name: "Backdrop" })).not.toBeChecked();
+  });
+
+  it("uses the returned application after restoring one image and syncing", async () => {
+    const { drawer } = await openTitleArtwork();
+    const inDrawer = within(drawer);
+    fireEvent.click(await inDrawer.findByRole("button", { name: /by RedHeadJedi/ }, WAIT));
+    expect(await inDrawer.findByRole("checkbox", { name: "Poster" }, WAIT)).toBeChecked();
+    expect(inDrawer.getByRole("checkbox", { name: "Backdrop" })).toBeChecked();
+    fireEvent.click(inDrawer.getByRole("button", { name: /^Choose images/ }));
+    fireEvent.click(inDrawer.getByRole("button", { name: "Apply set" }));
+    fireEvent.click(await inDrawer.findByRole("button", { name: "Restore previous Poster" }, WAIT));
+
+    await waitFor(() => {
+      expect(inDrawer.getByRole("button", { name: "Apply set" })).toBeEnabled();
+      expect(inDrawer.getByRole("checkbox", { name: "Poster" })).not.toBeChecked();
+      expect(inDrawer.getByRole("checkbox", { name: "Backdrop" })).toBeChecked();
+    }, WAIT);
+    expect(inDrawer.queryByRole("button", { name: "Restore previous Poster" })).toBeNull();
+    fireEvent.click(inDrawer.getByRole("button", { name: "Sync now" }));
+    await inDrawer.findByText("Already up to date", {}, WAIT);
+    await waitFor(
+      () => expect(inDrawer.getByRole("button", { name: "Apply set" })).toBeEnabled(),
+      WAIT,
+    );
+    expect(inDrawer.getByRole("checkbox", { name: "Poster" })).not.toBeChecked();
+    expect(inDrawer.getByRole("checkbox", { name: "Backdrop" })).toBeChecked();
   });
 
   it("asks which kind of set a bare ID is before previewing an import", async () => {
@@ -85,7 +122,12 @@ describe("MediUX sets in the Title artwork drawer", () => {
     await within(drawer).findByText("Applied · Auto-sync", {}, WAIT);
     fireEvent.click(within(drawer).getByRole("button", { name: "Close" }));
     fireEvent.click(await screen.findByRole("tab", { name: /Layers/ }, WAIT));
-    expect((await screen.findAllByText("Auto-skipped", {}, WAIT)).length).toBeGreaterThan(0);
+    const skipped = (await screen.findAllByText("Auto-skipped", {}, WAIT))[0]!;
+    const layer = skipped.closest("button")!;
+    expect(
+      within(layer).getByText("Skipped because this artwork already shows the title"),
+    ).toBeVisible();
+    expect(layer).toHaveAccessibleName(/Skipped because this artwork already shows the title/);
   });
 
   it("offers Poster, Season, Title Card and Backdrop formats beside the view modes", async () => {

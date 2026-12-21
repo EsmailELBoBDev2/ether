@@ -1,13 +1,4 @@
-import {
-  Badge,
-  Button,
-  Checkbox,
-  Spinner,
-  Switch,
-  Textarea,
-  cn,
-  toast,
-} from "@braedonsaunders/appkit-ui";
+import { Badge, Button, Checkbox, Spinner, Switch, Textarea, cn } from "@braedonsaunders/appkit-ui";
 import { AlertTriangle, ChevronRight, RotateCcw, Search } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -112,13 +103,20 @@ function countChips(card: MediuxSetCard): string[] {
  */
 function defaultSelection(preview: MediuxPreview, app?: MediuxApplication): Set<string> {
   if (app) {
-    const applied = new Set(app.assets.filter((a) => a.status === "applied").map((a) => a.assetId));
-    const ids = preview.assets.filter((a) => a.allowed && applied.has(a.id)).map((a) => a.id);
-    if (ids.length) return onePerSlot(preview.assets, ids);
+    const selected = appliedSelection(preview, app);
+    if (selected.size) return selected;
   }
   return onePerSlot(
     preview.assets,
     preview.assets.filter((a) => a.allowed && a.kind !== "logo").map((a) => a.id),
+  );
+}
+
+function appliedSelection(preview: MediuxPreview, app: MediuxApplication): Set<string> {
+  const applied = new Set(app.assets.filter((a) => a.status === "applied").map((a) => a.assetId));
+  return onePerSlot(
+    preview.assets,
+    preview.assets.filter((a) => a.allowed && applied.has(a.id)).map((a) => a.id),
   );
 }
 
@@ -199,6 +197,7 @@ export function MediuxSets({
   const [expanded, setExpanded] = useState<Expanded | null>(null);
   const [busy, setBusy] = useState<null | "apply" | "revert" | "sync">(null);
   const [actionError, setActionError] = useState<unknown>(null);
+  const [notice, setNotice] = useState<{ message: string; detail?: string } | null>(null);
   const [conflicts, setConflicts] = useState<MediuxConflict[]>([]);
   const [imported, setImported] = useState<SetCard[]>([]);
 
@@ -225,6 +224,7 @@ export function MediuxSets({
     setExpanded(null);
     setImported([]);
     setActionError(null);
+    setNotice(null);
     setConflicts([]);
   }, [targetKey]);
 
@@ -268,6 +268,7 @@ export function MediuxSets({
     known?: MediuxPreview,
   ) => {
     const key = cardKey(card);
+    setNotice(null);
     if (expanded?.key === key && !known) {
       setExpanded(null);
       return;
@@ -340,15 +341,23 @@ export function MediuxSets({
   /**
    * A preview ID is good for one apply, and only while the artwork it was
    * checked against stands. After either changes, get a new one for the set
-   * and keep the owner's choices. Pasted YAML has no set to preview again, so
-   * its card becomes a record of what was applied.
+   * and reconcile the picks for the action. A pasted YAML card becomes a
+   * record of the applied images.
    */
   const renewPreview = (
     { key, card }: Expanded,
     select: (preview: MediuxPreview, selected: Set<string>) => Set<string> = keepSelection,
   ) => {
     if (isPastedSet(card.setId) || openKey.current !== key) return;
-    setExpanded((cur) => (cur?.key === key ? { ...cur, stale: true } : cur));
+    setExpanded((cur) =>
+      cur?.key === key
+        ? {
+            ...cur,
+            stale: true,
+            selected: cur.preview ? select(cur.preview, cur.selected) : cur.selected,
+          }
+        : cur,
+    );
     loadPreview(key, { input: card.setId, setType: card.setType }, select);
   };
 
@@ -393,6 +402,7 @@ export function MediuxSets({
     if (!expanded?.preview || expanded.stale) return;
     setBusy("apply");
     setActionError(null);
+    setNotice(null);
     setConflicts([]);
     try {
       const res = await mediuxApi.apply({
@@ -403,8 +413,9 @@ export function MediuxSets({
       });
       refreshAfter(res.application);
       renewPreview(expanded);
-      toast.success(t("MediUX set applied"), {
-        description: t("by {creator}", { creator: expanded.card.creator.username }),
+      setNotice({
+        message: t("MediUX set applied"),
+        detail: t("by {creator}", { creator: expanded.card.creator.username }),
       });
     } catch (e) {
       const list = conflictList(e);
@@ -428,23 +439,27 @@ export function MediuxSets({
     if (!expandedApp) return;
     setBusy("revert");
     setActionError(null);
+    setNotice(null);
     try {
       const res = await mediuxApi.revert(expandedApp.id, assetIds);
       setConflicts(res.conflicts ?? []);
       refreshAfter(res.application);
-      if (expanded) renewPreview(expanded);
-      toast.success(
-        tn(res.restored, "Restored {count} image", "Restored {count} images"),
-        res.conflicts?.length
-          ? {
-              description: tn(
-                res.conflicts.length,
-                "{count} image changed since and was kept",
-                "{count} images changed since and were kept",
-              ),
-            }
+      if (expanded) {
+        const select = assetIds?.length
+          ? (preview: MediuxPreview) => appliedSelection(preview, res.application)
+          : keepSelection;
+        renewPreview(expanded, select);
+      }
+      setNotice({
+        message: tn(res.restored, "Restored {count} image", "Restored {count} images"),
+        detail: res.conflicts?.length
+          ? tn(
+              res.conflicts.length,
+              "{count} image changed since and was kept",
+              "{count} images changed since and were kept",
+            )
           : undefined,
-      );
+      });
     } catch (e) {
       setActionError(e);
     } finally {
@@ -456,16 +471,17 @@ export function MediuxSets({
     if (!expandedApp) return;
     setBusy("sync");
     setActionError(null);
+    setNotice(null);
     try {
       const res = await mediuxApi.sync(expandedApp.id);
       setConflicts(res.conflicts ?? []);
       refreshAfter(res.application);
-      if (expanded) renewPreview(expanded, (preview) => defaultSelection(preview, res.application));
-      toast.success(
-        res.changed
+      if (expanded) renewPreview(expanded, (preview) => appliedSelection(preview, res.application));
+      setNotice({
+        message: res.changed
           ? tn(res.changed, "{count} new image from MediUX", "{count} new images from MediUX")
           : t("Already up to date"),
-      );
+      });
     } catch (e) {
       setActionError(e);
     } finally {
@@ -493,7 +509,7 @@ export function MediuxSets({
     }
   };
 
-  const footerActions = (
+  const footerButtons = (
     <div className="flex w-full flex-wrap items-center justify-between gap-2">
       <Button
         variant="outline"
@@ -608,7 +624,10 @@ export function MediuxSets({
                     app={expandedApp}
                     conflicts={conflicts}
                     busy={busy != null}
-                    onCollapse={() => setExpanded(null)}
+                    onCollapse={() => {
+                      setExpanded(null);
+                      setNotice(null);
+                    }}
                     onRetry={() => {
                       setExpanded({ ...expanded, error: null, loading: true });
                       loadPreview(
@@ -643,7 +662,22 @@ export function MediuxSets({
         </div>
       ) : null}
 
-      {footer ? createPortal(footerActions, footer) : null}
+      {footer
+        ? createPortal(
+            <div className="w-full">
+              <div role="status" aria-atomic="true" className="text-xs text-fg-muted">
+                {notice ? (
+                  <p className="pb-2">
+                    <span className="font-medium text-fg">{notice.message}</span>
+                    {notice.detail ? <span> · {notice.detail}</span> : null}
+                  </p>
+                ) : null}
+              </div>
+              {footerButtons}
+            </div>,
+            footer,
+          )
+        : null}
     </div>
   );
 }
@@ -1101,26 +1135,28 @@ function AssetTile({
             onChange={onToggle}
           />
         )}
+      </label>
+      <div className="flex min-w-0 flex-wrap items-start justify-between gap-x-2 gap-y-1">
+        <p className="min-w-0 flex-1 basis-16 break-words text-[11px] text-fg-muted">
+          {asset.targetLabel}
+        </p>
         {asset.current?.imageUrl ? (
-          <span
-            className={cn(
-              "absolute bottom-1 right-1 overflow-hidden rounded border border-white/40 shadow",
-              landscape ? "w-1/5" : "w-1/4",
-            )}
-            title={t("Current image")}
+          <figure
+            aria-label={t("Current image")}
+            className="flex max-w-full items-center gap-1 rounded border border-border px-1 py-0.5"
           >
             <Artwork
               src={asset.current.imageUrl}
               alt={t("Current image for {image}", { image: asset.targetLabel })}
-              className={landscape ? "aspect-video" : "aspect-[2/3]"}
+              className={landscape ? "aspect-video w-9 shrink-0" : "aspect-[2/3] w-5 shrink-0"}
               imgClassName="object-cover"
             />
-          </span>
+            <figcaption className="min-w-0 break-words text-[10px] leading-tight text-fg-muted">
+              {t("Current")}
+            </figcaption>
+          </figure>
         ) : null}
-      </label>
-      <p className="truncate text-[11px] text-fg-muted" title={asset.targetLabel}>
-        {asset.targetLabel}
-      </p>
+      </div>
       {record ? (
         status === "reverted" ? (
           <p className="text-[11px] text-fg-subtle">{t("Restored")}</p>

@@ -2636,7 +2636,7 @@ func (s *Server) renderTitles(ctx context.Context, pr *Request, ts []frontend.Ti
 		if order.homeGroups != nil {
 			ctx = context.WithValue(ctx, homeLeafOrderKey{}, order)
 		}
-		s.applyListLeafCountsOpts(ctx, pr, out, ts, o.storedOnly)
+		s.applyListLeafCountsOpts(ctx, pr, out, ts, o.storedOnly, o.searchIdentity)
 	}
 	return out
 }
@@ -2730,7 +2730,7 @@ func (s *Server) applyOwnedListLeafCounts(ctx context.Context, pr *Request, item
 	return true
 }
 
-func (s *Server) applyListLeafCountsOpts(ctx context.Context, pr *Request, items []model.Metadata, ts []frontend.Title, storedOnly bool) {
+func (s *Server) applyListLeafCountsOpts(ctx context.Context, pr *Request, items []model.Metadata, ts []frontend.Title, storedOnly, search bool) {
 	if s.state() == nil || pr.User == nil || len(items) == 0 {
 		return
 	}
@@ -2801,6 +2801,9 @@ func (s *Server) applyListLeafCountsOpts(ctx context.Context, pr *Request, items
 		} else {
 			memo, states = s.prefetchListEpisodes(ctx, pr, subset)
 		}
+		if search {
+			ctx = s.prepareSearchLeafFacts(ctx, subset, memo)
+		}
 		s.applyLeafCountsWith(ctx, pr, items, subset, memo, states)
 	}
 	byKey := make(map[string]int, len(items))
@@ -2829,6 +2832,26 @@ func (s *Server) applyListLeafCountsOpts(ctx context.Context, pr *Request, items
 			items[i].ViewedLeafCount = model.Ptr(viewed)
 		}
 	}
+}
+
+// The stored episode batch can leave a show to its ordinary reader. Prepare
+// facts across those search cards before the individual readers expand them.
+func (s *Server) prepareSearchLeafFacts(ctx context.Context, titles []frontend.Title, episodes showEpisodes) context.Context {
+	reader, ok := s.catalog().(interface {
+		PrepareSearchLeafFacts(context.Context, []frontend.RatingKey) context.Context
+	})
+	if !ok {
+		return ctx
+	}
+	var shows []frontend.RatingKey
+	for i := range titles {
+		t := &titles[i]
+		show := titleShow(t)
+		if _, loaded := episodes[show]; show != 0 && (t.Type == frontend.TypeSeason || !loaded) {
+			shows = append(shows, show)
+		}
+	}
+	return reader.PrepareSearchLeafFacts(ctx, shows)
 }
 
 type hubLeafCounts struct {

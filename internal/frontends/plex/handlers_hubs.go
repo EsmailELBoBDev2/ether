@@ -4038,7 +4038,7 @@ func searchScore(i, n int) float64 {
 func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	r, leave := s.enterSearch(r, r.URL.Query().Get("query"))
 	defer leave()
-	ctx := r.Context()
+	ctx := reqmemo.WithPageSnapshot(r.Context())
 	pr := FromContext(ctx)
 	q := r.URL.Query()
 	limit := 50
@@ -4216,6 +4216,7 @@ func (s *Server) handleLibrarySearch(w http.ResponseWriter, r *http.Request) {
 	// /library/search renders titles as list items (no trailers, keywords,
 	// or full cast). Request visibility-only candidate rows here and hydrate
 	// list facts only for the <= limit titles that survive final ranking.
+	ctx = reqmemo.WithPageSnapshot(ctx)
 	searchCtx, listDetails := s.hubSearchCandidates(frontend.WithSearchListFacts(ctx), pr.User)
 	var result frontend.SearchResults
 	var err error
@@ -4286,9 +4287,6 @@ func (s *Server) handleLibrarySearch(w http.ResponseWriter, r *http.Request) {
 			}
 			res = filtered
 		}
-	}
-	if !reqmemo.Active(ctx) {
-		ctx = reqmemo.With(ctx)
 	}
 	// Both sets of results use the same series policy. Keep the parents
 	// available when the final flat page is rendered as well.

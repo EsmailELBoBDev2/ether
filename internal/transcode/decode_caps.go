@@ -29,6 +29,15 @@ type decodeKey struct {
 	operation, variant                   string
 }
 
+type decodeObservation struct {
+	probe decodeProbeFunc
+	force bool
+}
+
+type decodeProbeFunc func(context.Context) (bool, string)
+
+const maxDecodeVerdicts = 256
+
 // sourceDecodeKey is the capability a source needs. Stored facts from an
 // index (Radarr/Sonarr report codec and bit depth, never the profile or pixel
 // format) are completed from codec and depth, so they share the verdict of an
@@ -162,10 +171,13 @@ func (f features) decodeAdmission(hw core.HWAccel, v *core.StreamInfo, budget ti
 		return live && !softwareFormat, softwareFormat
 	}
 	if c, ok := f.decode.(*decodeProbeCache); ok {
-		k := sourceDecodeKey(hw, v)
-		supported, reason := c.request(k, nil, budget)
+		k := c.key(hw, v)
+		supported, reason := c.requestDecode(k, budget)
 		if supported || !live {
 			return supported, false
+		}
+		if c.nonblocking {
+			return false, true
 		}
 		detail := strings.TrimPrefix(reason, "stored: ")
 		if reason == unsupportedDecodeReason || k.codec == "mpeg4" || unsupportedHardwareDecode(detail) {
@@ -220,13 +232,16 @@ type decodeProbeCache struct {
 	identity             func(context.Context) string
 	deviceIdentity       string
 	now                  func() time.Time
-	probes               map[decodeKey]func() (bool, string)
+	probes               map[decodeKey]decodeProbeFunc
 	retries              map[decodeKey]capabilityRetry
 	lastConfirmation     map[decodeKey]time.Time
 	toneRevision         uint64
 	freshToneRevision    uint64
 	force                map[decodeKey]bool
 	retestAll            bool
+	nonblocking          bool
+	analysis             func(context.Context) (context.Context, func() bool)
+	observed             map[decodeKey]decodeObservation
 	skipStored           map[decodeKey]bool
 	queue                []decodeKey
 	running              bool
@@ -235,6 +250,7 @@ type decodeProbeCache struct {
 	wg                   sync.WaitGroup
 	runner               Runner
 	ffmpeg, ffprobe, dir string
+	doviTool             string
 	encoders             map[string]bool
 }
 
@@ -243,19 +259,47 @@ func newDecodeProbeCache(r Runner, ffmpeg, ffprobe, dir string, encoders map[str
 	return &decodeProbeCache{
 		results: make(map[decodeKey]bool), pending: make(map[decodeKey]chan struct{}),
 		reasons: make(map[decodeKey]string), logged: make(map[decodeKey]bool), pendingLogged: make(map[decodeKey]bool),
-		now: time.Now, probes: make(map[decodeKey]func() (bool, string)), retries: make(map[decodeKey]capabilityRetry),
+		now: time.Now, probes: make(map[decodeKey]decodeProbeFunc), retries: make(map[decodeKey]capabilityRetry),
 		lastConfirmation: make(map[decodeKey]time.Time), force: make(map[decodeKey]bool),
 		ctx: ctx, cancel: cancel, runner: r, ffmpeg: ffmpeg, ffprobe: ffprobe, dir: dir, encoders: encoders,
 	}
 }
 
 func (c *decodeProbeCache) supports(hw core.HWAccel, v *core.StreamInfo) bool {
-	ok, _ := c.request(sourceDecodeKey(hw, v), nil, 0)
+	ok, _ := c.requestDecode(c.key(hw, v), 0)
 	return ok
 }
 
+func (c *decodeProbeCache) key(hw core.HWAccel, v *core.StreamInfo) decodeKey {
+	k := sourceDecodeKey(hw, v)
+	if !c.nonblocking {
+		return k
+	}
+	k.variant = "1080p"
+	if v.Width > 1920 || v.Height > 1080 {
+		k.variant = "2160p"
+	}
+	profile := core.EffectiveDolbyVisionProfile(v)
+	if profile == 5 {
+		k.variant += ":dv5"
+	} else if profile == 8 && v.DolbyVisionCompatibilityID == 1 {
+		k.variant += ":dv81"
+	} else if profile == 8 && v.DolbyVisionCompatibilityID == 4 {
+		k.variant += ":dv84"
+	} else if v.ColorTransfer == "arib-std-b67" || core.DolbyVisionBaseRange(v) == rangeHLG {
+		k.variant += ":hlg"
+	} else if v.ColorTransfer == "smpte2084" || core.DolbyVisionBaseRange(v) == rangeHDR10 {
+		k.variant += ":hdr"
+	}
+	return k
+}
+
 // A validated verdict remains available while a controlled confirmation runs.
-func (c *decodeProbeCache) request(k decodeKey, probe func() (bool, string), budget time.Duration) (bool, string) {
+func (c *decodeProbeCache) request(k decodeKey, probe decodeProbeFunc, budget time.Duration) (bool, string) {
+	return c.requestWithLegacy(k, k, probe, budget)
+}
+
+func (c *decodeProbeCache) requestWithLegacy(k, legacy decodeKey, probe decodeProbeFunc, budget time.Duration) (bool, string) {
 	c.mu.Lock()
 	if until, rejected := c.unsupported[k]; rejected && c.now().Before(until) {
 		c.mu.Unlock()
@@ -263,6 +307,22 @@ func (c *decodeProbeCache) request(k decodeKey, probe func() (bool, string), bud
 	}
 	ok, known := c.results[k]
 	reason := c.reasons[k]
+	if c.nonblocking {
+		if (!known || !ok && !c.now().Before(c.retries[k].at)) && c.pending[k] == nil {
+			// Playback only records an observation. The manager's idle worker
+			// decides whether to queue a check and owns its cancellation.
+			c.observeLocked(k, probe, false)
+		}
+		if !known || !ok && k.operation == "" && !strings.HasPrefix(strings.TrimPrefix(reason, "stored: "), decodeFailurePrefix) {
+			// A missing sample encoder or an unverified fixture does not
+			// overturn previously measured decode support.
+			if _, exists := c.results[legacy]; exists {
+				ok, reason = c.results[legacy], c.reasons[legacy]
+			}
+		}
+		c.mu.Unlock()
+		return ok, reason
+	}
 	if !known || (!ok && !c.now().Before(c.retries[k].at)) {
 		if c.enqueueLocked(k, false) && probe != nil {
 			c.probes[k] = probe
@@ -295,6 +355,15 @@ func (c *decodeProbeCache) request(k decodeKey, probe func() (bool, string), bud
 	return false, reason
 }
 
+func (c *decodeProbeCache) requestDecode(k decodeKey, budget time.Duration) (bool, string) {
+	if c.nonblocking {
+		legacy := k
+		legacy.variant = ""
+		return c.requestWithLegacy(k, legacy, nil, 0)
+	}
+	return c.request(k, nil, budget)
+}
+
 const unsupportedDecodeReason = "The graphics hardware does not support this video format"
 
 // Keep runtime rejections separate from synthetic results. A smaller sample
@@ -307,7 +376,7 @@ func (f features) rememberUnsupportedDecode(hw core.HWAccel, v *core.StreamInfo)
 	if !ok || v == nil || v.Codec == "" || sourceChromaAssumed(hw, v) {
 		return
 	}
-	k := sourceDecodeKey(hw, v)
+	k := c.key(hw, v)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.unsupported == nil {
@@ -332,7 +401,13 @@ func (c *decodeProbeCache) enqueueLocked(k decodeKey, force bool) bool {
 	if c.ctx.Err() != nil || c.pending[k] != nil {
 		return false
 	}
-	if _, known := c.results[k]; !known && (len(c.results)+len(c.pending) >= 128 || len(c.queue) >= 16) {
+	limit := 16
+	verdictLimit := 128
+	if c.nonblocking {
+		limit = 64
+		verdictLimit = maxDecodeVerdicts
+	}
+	if _, known := c.results[k]; !known && (len(c.results)+len(c.pending) >= verdictLimit || len(c.queue) >= limit) {
 		return false
 	}
 	c.force[k] = force
@@ -346,8 +421,46 @@ func (c *decodeProbeCache) enqueueLocked(k decodeKey, force bool) bool {
 	return true
 }
 
+func (c *decodeProbeCache) checkObserved() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for key, observation := range c.observed {
+		if _, known := c.results[key]; !known && len(c.results) >= maxDecodeVerdicts {
+			delete(c.observed, key)
+			continue
+		}
+		if c.enqueueLocked(key, observation.force) {
+			if observation.probe != nil {
+				c.probes[key] = observation.probe
+			}
+			delete(c.observed, key)
+		}
+	}
+}
+
+func (c *decodeProbeCache) observeLocked(key decodeKey, probe decodeProbeFunc, force bool) {
+	if _, known := c.results[key]; !known && len(c.results) >= maxDecodeVerdicts {
+		return
+	}
+	if existing, ok := c.observed[key]; ok {
+		if probe != nil {
+			existing.probe = probe
+		}
+		existing.force = existing.force || force
+		c.observed[key] = existing
+		return
+	}
+	if len(c.observed) >= 128 {
+		return
+	}
+	if c.observed == nil {
+		c.observed = make(map[decodeKey]decodeObservation)
+	}
+	c.observed[key] = decodeObservation{probe: probe, force: force}
+}
+
 func (c *decodeProbeCache) supportsWithin(hw core.HWAccel, v *core.StreamInfo, budget time.Duration) bool {
-	ok, _ := c.request(sourceDecodeKey(hw, v), nil, budget)
+	ok, _ := c.requestDecode(c.key(hw, v), budget)
 	return ok
 }
 
@@ -355,12 +468,18 @@ func (c *decodeProbeCache) reject(hw core.HWAccel, v *core.StreamInfo) {
 	if v == nil {
 		return
 	}
-	k := sourceDecodeKey(hw, v)
+	k := c.key(hw, v)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	// The failing playback retries locally. Only a controlled probe can
 	// change the verdict shared by other sessions.
-	if c.results[k] && !c.now().Before(c.lastConfirmation[k]) && c.enqueueLocked(k, true) {
+	if c.now().Before(c.lastConfirmation[k]) {
+		return
+	}
+	if c.nonblocking {
+		c.observeLocked(k, nil, true)
+		c.lastConfirmation[k] = c.now().Add(time.Minute)
+	} else if c.results[k] && c.enqueueLocked(k, true) {
 		c.lastConfirmation[k] = c.now().Add(time.Minute)
 	}
 }
@@ -433,9 +552,22 @@ func (c *decodeProbeCache) useStoredResult(k decodeKey, force bool) bool {
 }
 
 func (c *decodeProbeCache) route(hw core.HWAccel, v *core.StreamInfo) string {
-	k := sourceDecodeKey(hw, v)
+	k := c.key(hw, v)
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.nonblocking {
+		if until, rejected := c.unsupported[k]; rejected && c.now().Before(until) {
+			return ""
+		}
+		if yes, known := c.results[k]; !known ||
+			!yes && !strings.HasPrefix(strings.TrimPrefix(c.reasons[k], "stored: "), decodeFailurePrefix) {
+			legacy := k
+			legacy.variant = ""
+			if _, exists := c.results[legacy]; exists {
+				k = legacy
+			}
+		}
+	}
 	if !c.results[k] {
 		return ""
 	}
@@ -474,19 +606,21 @@ func (c *decodeProbeCache) work() {
 		c.queue = c.queue[1:]
 		force, probe := c.force[k], c.probes[k]
 		c.mu.Unlock()
-		c.buildOnce.Do(c.identifyBuild)
-		var ok, known bool
-		var reason string
-		var retry capabilityRetry
-		if c.useStoredResult(k, force) {
-			ok, reason, retry, known = c.loadResult(k)
+		ok, reason, retry, known, complete := c.checkOne(k, force, probe)
+		if !complete {
+			c.mu.Lock()
+			c.running = false
+			for key, done := range c.pending {
+				close(done)
+				delete(c.pending, key)
+			}
+			c.queue = nil
+			clear(c.probes)
+			clear(c.force)
+			c.mu.Unlock()
+			return
 		}
 		if !known {
-			if probe == nil {
-				ok, reason = c.probe(k)
-			} else {
-				ok, reason = probe()
-			}
 			if c.ctx.Err() == nil {
 				c.mu.Lock()
 				if previous := c.retries[k]; previous.attempts > retry.attempts {
@@ -526,12 +660,43 @@ func (c *decodeProbeCache) work() {
 		close(c.pending[k])
 		delete(c.pending, k)
 		delete(c.force, k)
+		delete(c.probes, k)
 		onChange := c.onChange
 		c.mu.Unlock()
 		if published && onChange != nil {
 			onChange()
 		}
 	}
+}
+
+func (c *decodeProbeCache) checkOne(k decodeKey, force bool, probe decodeProbeFunc) (ok bool, reason string, retry capabilityRetry, known, complete bool) {
+	tryStored := c.useStoredResult(k, force)
+	for c.ctx.Err() == nil {
+		quiet := c.ctx
+		finish := func() bool { return c.ctx.Err() == nil }
+		if c.analysis != nil {
+			quiet, finish = c.analysis(c.ctx)
+			if finish == nil {
+				break
+			}
+		}
+		c.buildOnce.Do(func() { c.identifyBuildFor(quiet) })
+		if tryStored && quiet.Err() == nil {
+			ok, reason, retry, known = c.loadResult(k)
+		}
+		if !known && quiet.Err() == nil {
+			if probe == nil {
+				ok, reason = c.probe(quiet, k)
+			} else {
+				ok, reason = probe(quiet)
+			}
+		}
+		if finish() {
+			return ok, reason, retry, known, true
+		}
+		// Playback preempted this sample. It established no device verdict.
+	}
+	return false, "", capabilityRetry{}, false, false
 }
 
 // Only profiles whose synthetic encoding we can reproduce are admitted. Missing
@@ -634,7 +799,7 @@ func decodeSample(k decodeKey) (encoder, pixel, profile string) {
 
 const decodeFailurePrefix = "hardware decode/download probe failed: "
 
-func (c *decodeProbeCache) probe(k decodeKey) (bool, string) {
+func (c *decodeProbeCache) probe(ctx context.Context, k decodeKey) (bool, string) {
 	enc, pixel, profile := decodeSample(k)
 	if k.accel == AccelVAAPI && enc == "libaom-av1" && !c.encoders[enc] {
 		enc = "libsvtav1"
@@ -647,8 +812,15 @@ func (c *decodeProbeCache) probe(k decodeKey) (bool, string) {
 		return false, "cannot create decode sample directory"
 	}
 	defer os.RemoveAll(dir)
+	dolbyProfile := dolbyDecodeSampleProfile(k.variant)
 	sample := filepath.Join(dir, "sample.mkv")
-	ctx, cancel := context.WithTimeout(c.ctx, 8*time.Second)
+	if dolbyProfile != "" {
+		if c.doviTool == "" || enc != "libx265" {
+			return false, "Dolby Vision sample generator unavailable"
+		}
+		sample = filepath.Join(dir, "sample.hevc")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	detail := ""
 	run := func(args []string) bool {
@@ -663,9 +835,20 @@ func (c *decodeProbeCache) probe(k decodeKey) (bool, string) {
 		}
 		return err == nil && (contains(args, "libsvtav1") || probeStderrClean(stderr.String()))
 	}
-	// 256x256 clears every hardware decoder's minimum frame size; NVDEC
-	// rejects HEVC narrower than 144 pixels.
-	args := []string{"-f", "lavfi", "-i", "color=size=256x256:rate=25,format=" + pixel, "-frames:v", "2", "-an", "-c:v", enc, "-threads", "1", "-pix_fmt", pixel, "-profile:v", profile}
+	size := "256x256"
+	switch {
+	case strings.HasPrefix(k.variant, "2160p"):
+		size = "3840x2160"
+	case strings.HasPrefix(k.variant, "1080p"):
+		size = "1920x1080"
+	}
+	args := []string{"-f", "lavfi", "-i", "color=size=" + size + ":rate=25,format=" + pixel, "-frames:v", "2", "-an", "-c:v", enc, "-threads", "1", "-pix_fmt", pixel, "-profile:v", profile}
+	switch {
+	case strings.HasSuffix(k.variant, ":hdr"), dolbyProfile == "8.1":
+		args = append(args, "-color_primaries", "bt2020", "-colorspace", "bt2020nc", "-color_trc", "smpte2084")
+	case strings.HasSuffix(k.variant, ":hlg"), dolbyProfile == "8.4":
+		args = append(args, "-color_primaries", "bt2020", "-colorspace", "bt2020nc", "-color_trc", "arib-std-b67")
+	}
 	switch enc {
 	case "libx264":
 		args = append(args, "-preset", "ultrafast")
@@ -687,17 +870,30 @@ func (c *decodeProbeCache) probe(k decodeKey) (bool, string) {
 	if !run(append(args, "-y", sample)) {
 		return false, "sample encoding failed: " + detail
 	}
+	if dolbyProfile != "" {
+		sample = c.injectDolbyDecodeMetadata(ctx, dir, sample, dolbyProfile)
+		if sample == "" {
+			return false, "Dolby Vision sample generation or RPU validation failed"
+		}
+	}
 	// Verify what the software encoder actually emitted; -profile is often a
 	// ceiling (x264 can emit Baseline when asked for High).
 	var facts bytes.Buffer
-	if err := c.runner.Run(ctx, Command{Path: c.ffprobe, Args: []string{"-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name,profile,pix_fmt", "-of", "json", sample}, Stdout: &facts, Background: true}); err != nil {
+	entries := "stream=codec_name,profile,pix_fmt"
+	if c.nonblocking {
+		entries += ",width,height,color_transfer"
+	}
+	if err := c.runner.Run(ctx, Command{Path: c.ffprobe, Args: []string{"-v", "error", "-select_streams", "v:0", "-show_entries", entries, "-of", "json", sample}, Stdout: &facts, Background: true}); err != nil {
 		return false, "sample encode or profile verification failed"
 	}
 	var generated struct {
 		Streams []struct {
-			Codec   string `json:"codec_name"`
-			Profile string `json:"profile"`
-			Pixel   string `json:"pix_fmt"`
+			Codec    string `json:"codec_name"`
+			Profile  string `json:"profile"`
+			Pixel    string `json:"pix_fmt"`
+			Width    int    `json:"width"`
+			Height   int    `json:"height"`
+			Transfer string `json:"color_transfer"`
 		} `json:"streams"`
 	}
 	if json.Unmarshal(facts.Bytes(), &generated) != nil || len(generated.Streams) != 1 {
@@ -710,6 +906,9 @@ func (c *decodeProbeCache) probe(k decodeKey) (bool, string) {
 	}
 	if actual.Codec != k.codec || strings.ToLower(actual.Profile) != expectedProfile || actual.Pixel != pixel {
 		return false, "sample encode or profile verification failed"
+	}
+	if c.nonblocking && !decodeSampleMatchesSizeAndTransfer(size, actual.Width, actual.Height, actual.Transfer, k.variant) {
+		return false, "sample size or color transfer verification failed"
 	}
 	accel, frame := k.accel, k.accel
 	switch k.accel {

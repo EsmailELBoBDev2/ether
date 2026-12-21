@@ -76,6 +76,9 @@ func (m *Manager) RetestHardware() {
 	}
 	m.mu.Lock()
 	scheduled := m.scheduleHWDetectLocked(true)
+	if scheduled {
+		m.hwRetestEpoch.Add(1)
+	}
 	m.mu.Unlock()
 	if scheduled {
 		m.notifyChange()

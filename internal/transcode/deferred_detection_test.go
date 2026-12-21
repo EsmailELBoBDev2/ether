@@ -1,9 +1,12 @@
 package transcode
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
@@ -13,14 +16,24 @@ import (
 // runner, as a server does.
 func newDeferredManager(t *testing.T, fr *fakeRunner) *Manager {
 	t.Helper()
-	dir := t.TempDir()
+	return newDeferredManagerIn(t, fr, t.TempDir())
+}
+
+func newDeferredManagerIn(t *testing.T, fr *fakeRunner, dir string, opts ...Option) *Manager {
+	t.Helper()
+	return newDeferredManagerConfigured(t, fr, dir, config.Transcode{}, opts...)
+}
+
+func newDeferredManagerConfigured(t *testing.T, fr *fakeRunner, dir string, cfg config.Transcode, opts ...Option) *Manager {
+	t.Helper()
 	for _, name := range []string{"ffmpeg", "ffprobe"} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	m, err := New(config.Transcode{TempDir: filepath.Join(dir, "tmp")}, testLogger(t),
-		WithRunner(fr), withFinder(finder{goos: "darwin", exeDir: dir, isExec: isExecutable}), WithDeferredDetection())
+	cfg.TempDir = filepath.Join(dir, "tmp")
+	m, err := New(cfg, testLogger(t),
+		append([]Option{WithRunner(fr), withFinder(finder{goos: "darwin", exeDir: dir, isExec: isExecutable}), WithDeferredDetection()}, opts...)...)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -34,7 +47,7 @@ func (f *fakeRunner) commands() int {
 	return len(f.runCalls) + len(f.probeCalls) + len(f.starts)
 }
 
-func TestDeferredDetectionRunsNoFFmpegUntilWorkNeedsIt(t *testing.T) {
+func TestDeferredPlaybackDoesNotStartDetection(t *testing.T) {
 	fr := newFakeRunner()
 	m := newDeferredManager(t, fr)
 	if n := fr.commands(); n != 0 {
@@ -56,34 +69,94 @@ func TestDeferredDetectionRunsNoFFmpegUntilWorkNeedsIt(t *testing.T) {
 		t.Fatalf("a Direct Play decision started detection (%d commands)", fr.commands())
 	}
 
-	// A decision that encodes waits for the detection it starts, and
-	// plans with what it found.
 	hdr := mustParse(t, "mkv_hevc_hdr10.json")
 	d := m.Decide(hdr, plexWeb, allow())
 	if d.Kind == core.DecisionDirectPlay {
 		t.Fatalf("decision = %s, want an encode", d.Kind)
 	}
-	if !m.HardwareDetected() || fr.commands() == 0 {
-		t.Fatal("an encoding decision did not wait for detection")
+	if m.HardwareDetected() || fr.commands() != 0 {
+		t.Fatal("an encoding decision started hardware detection")
 	}
-	if got := m.HWAccel().Name; got != AccelVideoToolbox {
-		t.Fatalf("hardware = %q after detection, want %q", got, AccelVideoToolbox)
+	if got := m.HWAccel().Name; got != AccelNone {
+		t.Fatalf("hardware = %q before detection, want %q", got, AccelNone)
 	}
-	if m.Capability().Testing {
-		t.Fatal("the capability card still shows the check after it finished")
+	route, _ := liveDecodeAdmission(m.currentHardware(), hdr.Video())
+	if route != "" || m.hwDetect.epoch != 0 || fr.commands() != 0 {
+		t.Fatalf("playback selected route %q or queued detection", route)
 	}
 }
 
-func TestDeferredDetectionStartsOnRequest(t *testing.T) {
+func awaitHardwareDetection(t *testing.T, m *Manager) {
+	t.Helper()
+	select {
+	case <-m.hwReady:
+	case <-time.After(5 * time.Second):
+		t.Fatal("background detection did not finish")
+	}
+}
+
+func TestDeferredDetectionStartsAtStartup(t *testing.T) {
 	fr := newFakeRunner()
 	m := newDeferredManager(t, fr)
 	m.StartHardwareDetection()
 	m.StartHardwareDetection()
+	awaitHardwareDetection(t, m)
 	if got := m.HWAccel().Name; got != AccelVideoToolbox {
 		t.Fatalf("hardware = %q, want %q", got, AccelVideoToolbox)
 	}
 	if m.currentHardware().pending {
 		t.Fatal("the detected state is still marked pending")
+	}
+}
+
+func TestDeferredPlaybackDoesNotWaitForActiveDetection(t *testing.T) {
+	fr := newFakeRunner()
+	stopBeforeInput := errors.New("fake decoder refused to open input")
+	fr.startError = stopBeforeInput
+	entered, resume := make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() { close(resume) })
+	fr.runFunc = func(ctx context.Context, cmd Command) error {
+		if argValue(cmd.Args, "-hwaccel") == "" && hasArg(cmd.Args, "-version") {
+			close(entered)
+			select {
+			case <-resume:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		return errUnhandled
+	}
+	m := newDeferredManager(t, fr)
+	info := mustParse(t, "mkv_hevc_hdr10.json")
+	m.StartHardwareDetection()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("startup worker did not enter the first probe")
+	}
+	finished := make(chan error, 1)
+	go func() {
+		m.Decide(info, plexWeb, allow())
+		_, err := m.StartDecoder(t.Context(), DecoderRequest{
+			SessionID: "first-channel", Live: true, InputURL: "local.ts", InputVideo: info.Video(),
+			Format: RawFormat{Width: 1920, Height: 1080, FPSNum: 25, FPSDen: 1, SampleRate: 48000, Channels: 2, PixelFormat: "yuv420p"},
+		})
+		finished <- err
+	}()
+	select {
+	case err := <-finished:
+		if !errors.Is(err, stopBeforeInput) {
+			t.Fatalf("opening the channel returned %v, want the fake decoder error", err)
+		}
+		fr.mu.Lock()
+		ranSoftware := len(fr.starts) == 1 && !hasHardwareDecode(fr.starts[0])
+		checks := len(fr.runCalls)
+		fr.mu.Unlock()
+		if got := m.HWAccel().Name; got != AccelNone || checks != 1 || !ranSoftware {
+			t.Fatalf("while detection was blocked, software decoder = %t, hardware = %q, probe commands = %d", ranSoftware, got, checks)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("playback waited for the startup probe")
 	}
 }
 
@@ -106,10 +179,7 @@ func TestDeferredDetectionFailureKeepsExecutables(t *testing.T) {
 	m := newDeferredManager(t, fr)
 	path := m.FFmpegPath()
 	m.StartHardwareDetection()
-	_ = m.HWAccel()
-	if !m.HardwareDetected() {
-		t.Fatal("detection did not finish")
-	}
+	awaitHardwareDetection(t, m)
 	if m.FFmpegPath() != path {
 		t.Fatalf("FFmpeg path = %q after detection, want %q", m.FFmpegPath(), path)
 	}

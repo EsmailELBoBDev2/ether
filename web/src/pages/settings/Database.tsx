@@ -6,7 +6,7 @@ import {
   SettingsSection,
 } from "@braedonsaunders/appkit-ui";
 import { ArrowRight, Database } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   DatabaseMoveProgress,
   databaseMoveCleanup,
@@ -38,6 +38,7 @@ export function DatabaseSettings() {
   const status = useAsync(databaseApi.status, []);
   // The database check below reads this too, so the card and the check say the same.
   const databaseStatus = useDatabaseStatus();
+  const checked = databaseStatusHealth(databaseStatus.data?.value);
   const [live, setLive] = useState<DatabaseAttempt>();
   const [open, setOpen] = useState<boolean>();
   const [phase, setPhase] = useState<Phase>();
@@ -52,6 +53,12 @@ export function DatabaseSettings() {
       : undefined;
   const running = move?.state === "running";
   const shownPhase = phase ?? (move ? "progress" : "connection");
+  const wasDeferred = useRef(false);
+  useEffect(() => {
+    if (wasDeferred.current && !checked.checkDeferred) void status.reload();
+    wasDeferred.current = checked.checkDeferred;
+  }, [checked.checkDeferred, status.reload]);
+  useInterval(() => status.reloadIfIdle(), checked.checkDeferred && !running ? 3000 : null);
 
   useInterval(
     () => {
@@ -131,7 +138,6 @@ export function DatabaseSettings() {
     data.health === "ok" ? t("Healthy") : data.health ? t("Needs attention") : t("Not reported");
   // An update still finishing, or a step of one that did not work, reads as it
   // does in the health drawer.
-  const checked = databaseStatusHealth(databaseStatus.data?.value);
   const updateBadge = checked.updateStuck || checked.updateFinishing ? checked.health : null;
   const moveStatus =
     move?.state === "running"

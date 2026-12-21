@@ -22,6 +22,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/extend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
+	"github.com/braedonsaunders/ether/internal/livestat"
 	"github.com/braedonsaunders/ether/internal/problems"
 	"github.com/braedonsaunders/ether/internal/startup"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -541,12 +542,13 @@ func (a *App) databaseHandler() http.Handler {
 		defer cancel()
 		var bytes int64
 		var size *int64
-		query := `SELECT page_size * page_count FROM pragma_page_size(), pragma_page_count()`
 		if a.dbConfig.IsPostgres() {
-			query = `SELECT COALESCE(SUM(pg_total_relation_size(c.oid)),0)::bigint FROM pg_class c
+			query := `SELECT COALESCE(SUM(pg_total_relation_size(c.oid)),0)::bigint FROM pg_class c
 				JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=current_schema() AND c.relkind IN ('r','m')`
-		}
-		if err := a.db.QueryRowContext(ctx, query).Scan(&bytes); err == nil {
+			if err := a.db.QueryRowContext(ctx, query).Scan(&bytes); err == nil {
+				size = &bytes
+			}
+		} else if bytes, err := livestat.Size(filepath.Join(a.opts.DataDir, "ether.db")); err == nil {
 			size = &bytes
 		}
 		st := databaseMoveStatus{State: "idle"}

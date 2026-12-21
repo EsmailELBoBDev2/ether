@@ -8,6 +8,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/livestat"
 	"github.com/braedonsaunders/ether/internal/perfharness"
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -34,6 +35,14 @@ func TestQuietSQLiteUpgradeFinishesTableCopyBeforeIntegrityCheck(t *testing.T) {
 	if _, err := db.ExecContext(ctx, `WITH RECURSIVE rows(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM rows WHERE n<?)
 		INSERT INTO catalog_titles(key,type,title,imdb,tvdb)
 		SELECT n,'movie','Quiet upgrade title '||n,printf('tt%010d',n),n FROM rows`, titles); err != nil {
+		t.Fatal(err)
+	}
+	// Leave enough free pages to survive allocations made by the index copy.
+	// This makes physical reclamation observable in the main file.
+	if _, err := db.ExecContext(ctx, `CREATE TABLE free_pages_fixture(payload BLOB);
+		WITH RECURSIVE rows(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM rows WHERE n<8192)
+		INSERT INTO free_pages_fixture SELECT zeroblob(4096) FROM rows;
+		DROP TABLE free_pages_fixture;`); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.CheckpointFull(ctx, db); err != nil {
@@ -71,6 +80,10 @@ func TestQuietSQLiteUpgradeFinishesTableCopyBeforeIntegrityCheck(t *testing.T) {
 		defer releaseCopyTurn()
 		a := s.a
 		checkPath := filepath.Join(dir, "ether.db")
+		beforeBytes, err := livestat.Size(checkPath)
+		if err != nil {
+			t.Fatal(err)
+		}
 		select {
 		case <-copyStarted:
 		case <-time.After(90 * time.Second):
@@ -108,6 +121,9 @@ func TestQuietSQLiteUpgradeFinishesTableCopyBeforeIntegrityCheck(t *testing.T) {
 		if a.integrityChecking.Load() || a.integrity.Load() != nil || !store.MigrationScanPending(checkPath) {
 			t.Fatal("automatic integrity checking ran before the copy completed")
 		}
+		if !a.upgradeSpacePending.Load() {
+			t.Fatal("space cleanup ceased being due during the table copy")
+		}
 		releaseBackground()
 
 		deadline := time.Now().Add(90 * time.Second)
@@ -127,6 +143,22 @@ func TestQuietSQLiteUpgradeFinishesTableCopyBeforeIntegrityCheck(t *testing.T) {
 			t.Fatalf("catalogue upgrade did not complete: initial %+v, final %+v", before, final)
 		}
 
+		deadline = time.Now().Add(45 * time.Second)
+		for a.upgradeSpacePending.Load() && time.Now().Before(deadline) {
+			if a.integrityChecking.Load() || a.integrity.Load() != nil {
+				t.Fatal("integrity checking started before space cleanup completed")
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		afterBytes, err := livestat.Size(checkPath)
+		if err != nil || a.upgradeSpacePending.Load() || beforeBytes-afterBytes < 4<<20 {
+			t.Fatalf("cleanup did not shrink the main file before checking: before=%d after=%d pending=%v err=%v",
+				beforeBytes, afterBytes, a.upgradeSpacePending.Load(), err)
+		}
+		t.Logf("main file before integrity check shrank from %d to %d bytes", beforeBytes, afterBytes)
+		if a.integrity.Load() != nil || a.integrityChecking.Load() {
+			t.Fatal("quiet integrity check did not wait for the space cleanup")
+		}
 		deadline = time.Now().Add(45 * time.Second)
 		for a.integrity.Load() == nil && time.Now().Before(deadline) {
 			time.Sleep(time.Second)

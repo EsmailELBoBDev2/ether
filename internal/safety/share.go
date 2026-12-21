@@ -323,8 +323,7 @@ func (s *Service) CollectionsExcludedByShareLabels(ctx context.Context, viewer *
 }
 
 // taggedLabelPasses reads one title's label decision on the caller's
-// context. Pages that check many titles read them in one batch first
-// (PrepareTitlePolicy), so this runs for point checks only.
+// context when no matching verdict from PrepareTitlePolicy is available.
 func (s *Service) taggedLabelPasses(ctx context.Context, t *core.Title, f compiledFilter) bool {
 	predicate, args := s.taggedLabelPredicate(f)
 	args = append(args, t.CollectionName, int64(t.Key), int64(t.ShowKey))

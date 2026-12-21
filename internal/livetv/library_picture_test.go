@@ -2,7 +2,10 @@ package livetv
 
 import (
 	"context"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/transcode"
@@ -55,9 +58,11 @@ func TestLibraryUpgradeKeepsLimitedViewersOnTheirBaseline(t *testing.T) {
 
 type pictureTranscoder struct {
 	fakeContinuousTranscoder
-	hw    core.HWAccel
-	cores float64 // CPU allowance
-	known bool
+	hw       core.HWAccel
+	cores    float64 // CPU allowance
+	known    bool
+	full     bool // on-demand playback holds the processor
+	reserved atomic.Int32
 }
 
 func (p *pictureTranscoder) HWAccel() core.HWAccel { return p.hw }
@@ -65,6 +70,13 @@ func (p *pictureTranscoder) ContinuousBudget() (float64, bool) {
 	return p.cores * .6, p.hw.Name != "none"
 }
 func (p *pictureTranscoder) ContinuousBudgetKnown() bool { return p.known }
+func (p *pictureTranscoder) ReserveChannelWork(transcode.ChannelWork) (*transcode.ChannelGrant, error) {
+	if p.full {
+		return nil, transcode.ErrNoChannelCapacity
+	}
+	p.reserved.Add(1)
+	return &transcode.ChannelGrant{}, nil
+}
 
 func TestNewLibraryPicture(t *testing.T) {
 	software := core.HWAccel{Name: "none"}
@@ -234,11 +246,65 @@ type noGraphicsTranscoder struct{ pictureTranscoder }
 func (*noGraphicsTranscoder) NoGraphicsFound() bool { return true }
 
 func TestProcessorReasonMentionsAMissingCardOnlyWhenKnown(t *testing.T) {
-	software := pictureTranscoder{hw: core.HWAccel{Name: "none"}, cores: 4, known: true}
-	if p := testService(t, Options{Transcoder: &software}).newLibraryPicture(false); p.reason != pictureOnProcessor {
+	if p := testService(t, Options{Transcoder: &pictureTranscoder{hw: core.HWAccel{Name: "none"}, cores: 4, known: true}}).newLibraryPicture(false); p.reason != pictureOnProcessor {
 		t.Fatalf("reason = %q", p.reason)
 	}
-	if p := testService(t, Options{Transcoder: &noGraphicsTranscoder{software}}).newLibraryPicture(false); p.reason != pictureNoGraphics {
+	if p := testService(t, Options{Transcoder: &noGraphicsTranscoder{pictureTranscoder{hw: core.HWAccel{Name: "none"}, cores: 4, known: true}}}).newLibraryPicture(false); p.reason != pictureNoGraphics {
 		t.Fatalf("reason without a card = %q", p.reason)
+	}
+}
+
+func TestSoftware1080pNeedsItsReservation(t *testing.T) {
+	tc := &pictureTranscoder{hw: core.HWAccel{Name: "none"}, cores: 16, known: true, full: true}
+	if p := testService(t, Options{Transcoder: tc}).newLibraryPicture(true); p.height != 720 || p.grant != nil {
+		t.Fatalf("picture without a reservation = %+v", p)
+	}
+}
+
+// Viewers tuning one cold channel together share the picture reserved for it.
+func TestColdLibraryTunesShareOneReservation(t *testing.T) {
+	runner := &mvSeqRunner{segment: 2 * time.Second, readyIndex: true}
+	tc := &pictureTranscoder{hw: core.HWAccel{Name: "none"}, cores: 16, known: true}
+	tc.runner = runner
+	s := testService(t, Options{Transcoder: tc})
+	c, err := s.SaveChannel(t.Context(), Channel{Name: "Cold", Number: "92", Kind: "virtual", OffAir: true, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	caps := []core.ClientCaps{{}, {}, {MaxBitrateKbps: 3000}, {MaxBitrateKbps: 2500}, {MaxBitrateKbps: 2000}}
+	viewers := make([]*session, len(caps))
+	errs := make([]error, len(caps))
+	var wg sync.WaitGroup
+	for n := range caps {
+		viewers[n] = &session{info: SessionInfo{ID: string(rune('a' + n)), Channel: c}, user: core.User{ID: 1, IsOwner: true}, caps: caps[n]}
+		wg.Go(func() { errs[n] = s.startBroadcast(t.Context(), viewers[n]) })
+	}
+	wg.Wait()
+	sent := map[[2]int]int{}
+	for n, err := range errs {
+		if err != nil {
+			t.Fatalf("viewer %d: %v", n, err)
+		}
+		defer viewers[n].broadcast.close()
+		if viewers[n].broadcast.broadcast != viewers[0].broadcast.broadcast {
+			t.Fatal("viewers of one channel got separate outputs")
+		}
+	}
+	runner.mu.Lock()
+	for _, req := range runner.requests {
+		sent[[2]int{req.Decision.MaxHeight, req.Decision.BitrateKbps}]++
+		if req.Source.Height != 1080 {
+			t.Errorf("working picture %dp, want 1080p", req.Source.Height)
+		}
+	}
+	runner.mu.Unlock()
+	want := map[[2]int]int{{1080, 8000}: 1, {720, 3000}: 1, {480, 2500}: 1, {480, 2000}: 1}
+	if len(sent) != len(want) || tc.reserved.Load() != 1 {
+		t.Fatalf("encoders %v with %d reservations, want %v with one", sent, tc.reserved.Load(), want)
+	}
+	for rendition := range want {
+		if sent[rendition] != 1 {
+			t.Fatalf("encoders %v, want %v", sent, want)
+		}
 	}
 }

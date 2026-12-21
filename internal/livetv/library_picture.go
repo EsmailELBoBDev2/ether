@@ -3,6 +3,7 @@ package livetv
 import (
 	"fmt"
 	"slices"
+	"sync"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/transcode"
@@ -20,9 +21,9 @@ const (
 	baselineHardwareKbps = 6000 // 1080p, and the source limit of a host with hardware
 )
 
-// libraryUpgradesReady keeps every library channel on its baseline picture
-// until an upgrade can be reserved against, and yield to, other encoding work.
-const libraryUpgradesReady = false
+// libraryUpgradesReady offers pictures better than the baseline. The picture is
+// chosen once, when a channel starts, and stays until it stops.
+const libraryUpgradesReady = true
 
 // baselineFull is the baseline's working height and full bitrate.
 func baselineFull(hardware bool) (height, kbps int) {
@@ -66,8 +67,12 @@ type libraryPicture struct {
 	hardware     bool // the baseline's host class, sampled once when the channel starts
 	height, kbps int
 	upgraded     bool // better than the baseline
-	limit        core.ChannelPictureLimit
-	reason       string
+	// grant is what the better picture holds for as long as its channel runs:
+	// processor time, and one encoder slot shared with the baseline's full
+	// rendition, whose viewers it takes over.
+	grant  *transcode.ChannelGrant
+	limit  core.ChannelPictureLimit
+	reason string
 }
 
 // rendition is one viewer's rendition of a channel showing p: the upgrade when
@@ -81,6 +86,13 @@ func (p libraryPicture) rendition(caps core.ClientCaps) (height, kbps int) {
 		return p.height, p.kbps
 	}
 	return min(height, p.height), kbps
+}
+
+// sharesSlot reports a rendition for viewers without a lower limit. The better
+// picture and the baseline's are one encoder's worth of viewers.
+func (p libraryPicture) sharesSlot(height, kbps int) bool {
+	fullHeight, fullKbps := baselineFull(p.hardware)
+	return height == p.height && kbps == p.kbps || height == fullHeight && kbps == fullKbps
 }
 
 // Software cost of a library channel, in cores at 30 fps. The live chain's 2.0
@@ -175,7 +187,7 @@ func (s *Service) newLibraryPicture(upgrades bool) libraryPicture {
 			p.limit, p.reason = core.ChannelPictureProcessor, pictureNoVideoEncoder
 			return p
 		}
-		if upgrades {
+		if upgrades && s.reserveLibraryPicture(&p) {
 			p.kbps, p.upgraded = steadyBitrateFloor(1080), true
 		}
 		return p
@@ -199,7 +211,7 @@ func (s *Service) newLibraryPicture(upgrades bool) libraryPicture {
 	load := s.broadcasts.libraryLoad()
 	switch {
 	// Leave room for one more channel: a running picture is not taken back.
-	case load+librarySoftwareCost(1080)+librarySoftwareCost(720) <= budget:
+	case load+librarySoftwareCost(1080)+librarySoftwareCost(720) <= budget && s.reserveLibraryPicture(&p):
 		p.height, p.kbps, p.upgraded = 1080, steadyBitrateFloor(1080), true
 		p.limit, p.reason = core.ChannelPictureUntested, pictureReason(core.ChannelPictureUntested, 0)
 	case load+librarySoftwareCost(720) <= budget:
@@ -211,14 +223,77 @@ func (s *Service) newLibraryPicture(upgrades bool) libraryPicture {
 	return p
 }
 
+// reserveLibraryPicture reserves a better 1080p picture in one step, against
+// every running channel and on-demand encode.
+func (s *Service) reserveLibraryPicture(p *libraryPicture) bool {
+	source, ok := s.transcoder().(interface {
+		ReserveChannelWork(transcode.ChannelWork) (*transcode.ChannelGrant, error)
+	})
+	if !ok {
+		return false
+	}
+	grant, err := source.ReserveChannelWork(transcode.ChannelWork{Kind: transcode.ChannelWorkOptional, Codec: "h264", Height: 1080, WorkingHeight: 1080, FPSNum: 30, FPSDen: 1})
+	if err != nil {
+		return false
+	}
+	grant.ShareSlot()
+	p.grant = grant
+	return true
+}
+
+// baseline is the picture the same host shows without an upgrade.
+func (p libraryPicture) baseline() libraryPicture {
+	p.height, p.kbps = baselineFull(p.hardware)
+	p.upgraded, p.grant = false, nil
+	p.limit, p.reason = core.ChannelPictureProcessor, pictureStartedBusy
+	return p
+}
+
+func (s *Service) libraryFormat(p libraryPicture) transcode.RawFormat {
+	return transcode.RawFormat{Width: p.height * 16 / 9, Height: p.height, FPSNum: 30, FPSDen: 1, SampleRate: 48000, Channels: 2, PixelFormat: s.broadcastPixelFormat()}
+}
+
+// lockLibraryStart serialises starting one output, so viewers who tune a cold
+// channel together all get the picture that was reserved for it.
+func (s *Service) lockLibraryStart(key broadcastKey) func() {
+	s.libraryStartMu.Lock()
+	if s.libraryStarts == nil {
+		s.libraryStarts = map[broadcastKey]*libraryStart{}
+	}
+	start := s.libraryStarts[key]
+	if start == nil {
+		start = &libraryStart{}
+		s.libraryStarts[key] = start
+	}
+	start.waiting++
+	s.libraryStartMu.Unlock()
+	start.mu.Lock()
+	return func() {
+		start.mu.Unlock()
+		s.libraryStartMu.Lock()
+		if start.waiting--; start.waiting == 0 {
+			delete(s.libraryStarts, key)
+		}
+		s.libraryStartMu.Unlock()
+	}
+}
+
+type libraryStart struct {
+	mu      sync.Mutex
+	waiting int
+}
+
 // libraryPictureFor is the picture of the running output for key, or of a new
-// one.
+// one. A new picture's reservation belongs to the caller; a running one's stays
+// with its output.
 func (s *Service) libraryPictureFor(key broadcastKey) (libraryPicture, transcode.RawFormat) {
 	if running := s.broadcasts.running(key); running != nil && running.picture.height > 0 {
-		return running.picture, running.format
+		p := running.picture
+		p.grant = nil
+		return p, running.format
 	}
 	p := s.newLibraryPicture(libraryUpgradesReady)
-	return p, transcode.RawFormat{Width: p.height * 16 / 9, Height: p.height, FPSNum: 30, FPSDen: 1, SampleRate: 48000, Channels: 2, PixelFormat: s.broadcastPixelFormat()}
+	return p, s.libraryFormat(p)
 }
 
 // ChannelPicture reports the best picture a running library channel sends and

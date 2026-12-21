@@ -3,6 +3,7 @@ package transcode
 import (
 	"context"
 	"errors"
+	"sync"
 	"time"
 )
 
@@ -51,6 +52,21 @@ type ChannelGrant struct {
 	slot     *transcodeSlot
 	slotDone func() // releases slot and what was taken with it
 	extra    bool
+	shared   int // encoders using slot when several may; see ShareSlot
+	share    bool
+}
+
+// ShareSlot lets every encoder started under this grant count as one against the
+// encoder limit. It is for a better picture and the ordinary one it replaces:
+// both serve viewers who would share a single encoder without the better one.
+// The slot is free whenever none of them runs. Call it before the first encoder.
+func (g *ChannelGrant) ShareSlot() {
+	if g.m == nil {
+		return
+	}
+	g.m.mu.Lock()
+	g.share = true
+	g.m.mu.Unlock()
 }
 
 // Yielded is closed when optional work must be given up. The holder either
@@ -82,7 +98,7 @@ func (g *ChannelGrant) SetExtra(extra bool) {
 // Release returns the reservation. Call it once the encoder has exited; later
 // calls do nothing.
 func (g *ChannelGrant) Release() {
-	if g == nil {
+	if g == nil || g.m == nil {
 		return
 	}
 	l := g.m.channels
@@ -211,8 +227,15 @@ func (m *Manager) acquireChannelSlot(ctx context.Context, r EncoderRequest) (con
 		m.mu.Lock()
 		slot := g.slot
 		held := slot != nil && !slot.released
+		share := g.share
+		if held && share {
+			g.shared++
+		}
 		m.mu.Unlock()
 		if held {
+			if share {
+				return ctx, slot, sync.OnceFunc(g.leaveSlot), nil
+			}
 			return ctx, slot, func() {}, nil
 		}
 	}
@@ -224,9 +247,30 @@ func (m *Manager) acquireChannelSlot(ctx context.Context, r EncoderRequest) (con
 	// A slot that playback took still owes what was acquired with it.
 	previous := g.slotDone
 	g.slot, g.slotDone = slot, release
+	share := g.share
+	if share {
+		g.shared = 1
+	}
 	m.mu.Unlock()
 	if previous != nil {
 		previous()
 	}
+	if share {
+		return ctx, slot, sync.OnceFunc(g.leaveSlot), nil
+	}
 	return ctx, slot, func() {}, nil
+}
+
+// leaveSlot ends one encoder's use of a shared slot.
+func (g *ChannelGrant) leaveSlot() {
+	g.m.mu.Lock()
+	g.shared--
+	var release func()
+	if g.shared == 0 {
+		release, g.slot, g.slotDone = g.slotDone, nil, nil
+	}
+	g.m.mu.Unlock()
+	if release != nil {
+		release()
+	}
 }

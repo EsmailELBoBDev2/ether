@@ -470,6 +470,8 @@ func (s *Service) startBroadcastAttempt(ctx context.Context, ss *session, failed
 	var outputHeight, bitrate int
 	var admitted *steadyAdmission
 	var picture libraryPicture
+	started := func() {}
+	defer func() { started() }()
 	var baseHeight, baseBitrate int
 	if c.Kind == "iptv" {
 		if refused != "" {
@@ -507,6 +509,7 @@ func (s *Service) startBroadcastAttempt(ctx context.Context, ss *session, failed
 		}
 		outputHeight, bitrate = steadyRendition(format, full, caps)
 	} else {
+		started = sync.OnceFunc(s.lockLibraryStart(key))
 		picture, format = s.libraryPictureFor(key)
 		outputHeight, bitrate = picture.rendition(caps)
 		baseHeight, baseBitrate = baselineRendition(picture.hardware, caps)
@@ -541,8 +544,15 @@ func (s *Service) startBroadcastAttempt(ctx context.Context, ss *session, failed
 		// The better rendition needs an encoder of its own. Without one, share
 		// the baseline rendition instead of refusing the viewer.
 		launch.outputHeight, launch.bitrate = baseHeight, baseBitrate
+		if s.broadcasts.running(key) == nil {
+			// The first attempt returned its reservation with its output.
+			launch.picture = picture.baseline()
+			launch.format = s.libraryFormat(launch.picture)
+			launch.outputHeight, launch.bitrate = baselineRendition(picture.hardware, caps)
+		}
 		lease, info, err = s.launchBroadcast(startCtx, ss, launch)
 	}
+	started()
 	if err != nil {
 		return nil, err
 	}
@@ -699,10 +709,13 @@ type broadcastLaunch struct {
 // closed otherwise.
 func (s *Service) launchBroadcast(ctx context.Context, ss *session, l broadcastLaunch) (*broadcastLease, core.MediaInfo, error) {
 	c, user, caps, key, runner, format, outputHeight, bitrate, admitted := l.channel, l.user, l.caps, l.key, l.runner, l.format, l.outputHeight, l.bitrate, l.admitted
-	consumed := false
+	consumed, granted := false, false
 	defer func() {
 		if admitted != nil && !consumed {
 			admitted.link.close(s)
+		}
+		if !granted {
+			l.picture.grant.Release()
 		}
 	}()
 	rate := float64(format.FPSNum) / float64(format.FPSDen)
@@ -778,7 +791,14 @@ func (s *Service) launchBroadcast(ctx context.Context, ss *session, l broadcastL
 		}
 		b.dvrCache = s.liveDVRCache()
 		b.providerBacked = c.Kind == "iptv"
-		if b.picture = l.picture; b.picture.height > 0 {
+		if b.picture = l.picture; b.picture.grant != nil {
+			granted = true
+			context.AfterFunc(b.ctx, func() {
+				b.wg.Wait() // its encoders have exited
+				b.picture.grant.Release()
+			})
+		}
+		if b.picture.height > 0 {
 			budget, _ := s.continuousBudget()
 			s.sessionLog(ss).Info("library channel picture selected", "height", b.picture.height, "bitrate_kbps", b.picture.kbps, "upgraded", b.picture.upgraded, "limit", b.picture.limit, "cpu_budget", formatCores(budget))
 		}

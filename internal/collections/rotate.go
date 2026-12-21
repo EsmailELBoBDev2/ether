@@ -161,13 +161,13 @@ func (s *Service) recordPluginRefresh(row *specRow, retryNeeded bool) (firstFail
 
 // dueScan keeps each collection's next deadline in display order. Reaching
 // one deadline only requires reading the rows that are due. Local changes
-// and cluster hints reset it. The tab revision also catches imports that
+// and cluster hints reset it. The schedule revision also catches imports that
 // write through a separate transaction.
 type dueScan struct {
 	deadlines   []collectionDeadline
 	next        time.Time
 	checked     time.Time
-	revision    string
+	revision    int64
 	kinds       uint64
 	maintenance bool
 	// A pass that read its collections before an invalidation must not
@@ -242,7 +242,7 @@ func (s *Service) runDue(ctx context.Context, maintenance bool, spacing time.Dur
 	s.mu.Unlock()
 	now := s.now()
 	kinds := s.kindRegistry().revision()
-	_, revision, revisionErr := s.CollectionTabState(ctx)
+	revision, revisionErr := s.scheduleRevision(ctx)
 	full := !queueOK || revisionErr != nil || revision != scan.revision ||
 		scan.checked.IsZero() || now.Before(scan.checked) || maintenance != scan.maintenance || kinds != scan.kinds
 	if !full && len(queued) == 0 && (len(scan.deadlines) == 0 || now.Before(scan.next)) {

@@ -323,6 +323,10 @@ func TestScheduledEmptyPluginPicksCheckDeadlineWithoutWriting(t *testing.T) {
 	if built := svc.RunDueRebuilds(ctx); built != 0 {
 		t.Fatalf("rebuilt before the next live deadline: %d", built)
 	}
+	_, tabBefore, err := svc.CollectionTabState(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
 	now = now.Add(time.Second)
 	if built := svc.RunDueRebuilds(ctx); built != 1 {
 		t.Fatalf("published %d builds at the next live deadline, want 1", built)
@@ -332,12 +336,37 @@ func TestScheduledEmptyPluginPicksCheckDeadlineWithoutWriting(t *testing.T) {
 		mustInt(t, live.ID)).Scan(&storedRef); err != nil || storedRef != string(ref) {
 		t.Fatalf("published reference = %q, %v", storedRef, err)
 	}
+	if _, tabAfter, err := svc.CollectionTabState(ctx); err != nil || tabAfter == tabBefore {
+		t.Fatalf("publishing membership did not advance the tab revision: %q, %v", tabAfter, err)
+	}
+
+	census = store.StartCensus()
+	defer census.Stop()
+	built = svc.RunDueRebuilds(ctx)
+	census.Stop()
+	if built != 0 {
+		t.Fatalf("idle pass after the published build rebuilt %d collections", built)
+	}
+	for _, origin := range census.Origins() {
+		for _, stmt := range origin.SQL {
+			if strings.Contains(stmt.SQL, "ORDER BY builtin ASC, id ASC") {
+				t.Fatalf("publishing membership invalidated the whole schedule: %s", stmt.SQL)
+			}
+		}
+	}
 
 	if results := svc.BulkAction(ctx, []string{live.ID}, "rebuild"); results[0] != nil {
 		t.Fatal(results[0])
 	}
 	if built := svc.RunDueRebuilds(ctx); built != 1 {
 		t.Fatalf("explicit rebuild did not run ahead of the deadline: %d", built)
+	}
+	// Reset the stored build outside the service so no in-process cache is notified.
+	if _, err := db.ExecContext(ctx, `UPDATE collections_specs SET last_built_at=0 WHERE id=?`, mustInt(t, live.ID)); err != nil {
+		t.Fatal(err)
+	}
+	if built := svc.RunDueRebuilds(ctx); built != 1 {
+		t.Fatalf("stored deadline change did not trigger a build: %d", built)
 	}
 }
 

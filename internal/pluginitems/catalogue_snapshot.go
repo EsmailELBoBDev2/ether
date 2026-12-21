@@ -77,9 +77,11 @@ func (s *Service) catalogueReader(ctx context.Context) queryer {
 	return store.CatalogueReader(ctx, s.db)
 }
 
+const catalogueRevisionRows = ` FROM plugin_catalogue_revision d CROSS JOIN plugin_catalogue_schema_revision s WHERE d.id = 1 AND s.id = 1`
+
 func readCatalogueRevision(ctx context.Context, q queryer) (catalogueRevision, error) {
 	var rev catalogueRevision
-	err := q.QueryRowContext(ctx, `SELECT d.revision, s.revision FROM plugin_catalogue_revision d CROSS JOIN plugin_catalogue_schema_revision s WHERE d.id = 1 AND s.id = 1`).Scan(&rev.data, &rev.schema)
+	err := q.QueryRowContext(ctx, `SELECT d.revision, s.revision`+catalogueRevisionRows).Scan(&rev.data, &rev.schema)
 	return rev, err
 }
 
@@ -91,6 +93,10 @@ func (s *Service) catalogueRevision(ctx context.Context) (catalogueRevision, err
 }
 
 func (s *Service) beginCatalogueRead(ctx context.Context) (context.Context, func(), error) {
+	return s.beginCatalogueReadWithGenreReceipt(ctx, false)
+}
+
+func (s *Service) beginCatalogueReadWithGenreReceipt(ctx context.Context, includeGenreReceipt bool) (context.Context, func(), error) {
 	if s.snapshot(ctx) != nil {
 		return ctx, func() {}, nil
 	}
@@ -102,12 +108,25 @@ func (s *Service) beginCatalogueRead(ctx context.Context) (context.Context, func
 	if err != nil {
 		return ctx, nil, err
 	}
-	rev, err := readCatalogueRevision(ctx, tx)
+	snapshot := &catalogueSnapshot{service: s, tx: tx}
+	if includeGenreReceipt {
+		// A shelf batch checks the genre projection when building its
+		// visibility predicates. Read the receipt with the revision.
+		var ready bool
+		err = tx.QueryRowContext(ctx, `SELECT d.revision, s.revision,
+			EXISTS(SELECT 1 FROM schema_migrations WHERE component=? AND version=?)`+catalogueRevisionRows,
+			titleGenreBackfill, 1).Scan(&snapshot.revision.data, &snapshot.revision.schema, &ready)
+		if err == nil {
+			snapshot.applied.Store(migrationReceipt{titleGenreBackfill, 1}, ready)
+		}
+	} else {
+		snapshot.revision, err = readCatalogueRevision(ctx, tx)
+	}
 	if err != nil {
 		_ = tx.Rollback()
 		return ctx, nil, err
 	}
-	return context.WithValue(ctx, catalogueSnapshotKey{}, &catalogueSnapshot{service: s, tx: tx, revision: rev}), func() { _ = tx.Rollback() }, nil
+	return context.WithValue(ctx, catalogueSnapshotKey{}, snapshot), func() { _ = tx.Rollback() }, nil
 }
 
 // CommittedCatalogueRevision supplies the committed data identity for external

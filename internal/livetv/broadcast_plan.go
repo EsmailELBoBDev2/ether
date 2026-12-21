@@ -23,6 +23,9 @@ type programmeSourceState struct {
 // scheduleBroadcastPlanner snapshots the channel recipe and owns bounded
 // release exclusions for its currently prepared airings.
 type scheduleBroadcastPlanner struct {
+	// sourceKbps is the ordinary source limit; it never follows an upgrade.
+	sourceKbps int
+
 	sourceMu sync.Mutex
 	sources  map[string]*programmeSourceState
 

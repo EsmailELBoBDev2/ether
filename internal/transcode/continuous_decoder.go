@@ -25,6 +25,7 @@ type decoderBuffer struct {
 }
 
 type continuousDecoder struct {
+	took func() // notes that playout took a picture
 	*continuousProcess
 	frames            chan RawFrame
 	readErr           error
@@ -234,6 +235,11 @@ func (m *Manager) startRawDecoderFor(st *hardwareState, ctx context.Context, r D
 		releaseFrames()
 	}
 	d.continuousProcess, d.frames = p, make(chan RawFrame, capacity)
+	if l := m.channels; l != nil {
+		charge := l.addDecoder(f)
+		d.took = func() { l.decoderTook(charge) }
+		go func() { <-p.done; l.removeDecoder(charge) }()
+	}
 	// Read both sockets independently: muxer scheduling may deliver many audio
 	// blocks before the next picture. Bounded queues propagate prewarm pressure.
 	vq := make(chan decoderBuffer, videoCapacity)
@@ -595,6 +601,9 @@ func (d *continuousDecoder) Next(ctx context.Context) (RawFrame, error) {
 	case f, ok := <-d.frames:
 		if !ok {
 			return RawFrame{}, d.readErr
+		}
+		if d.took != nil {
+			d.took()
 		}
 		return f, nil
 	}

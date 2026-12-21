@@ -152,7 +152,7 @@ func (m *Manager) StartEncoder(ctx context.Context, r EncoderRequest) (Continuou
 		return nil, errors.New("transcode: continuous output requires AAC")
 	}
 	startSchedulerWatch(m.log)
-	ctx, slot, release, e := m.acquirePrioritySlotForGroup(ctx, SlotViewer, false, r.ClientCaps.MultiviewGroup)
+	ctx, slot, release, e := m.acquireChannelSlot(ctx, r)
 	if e != nil {
 		return nil, e
 	}

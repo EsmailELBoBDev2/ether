@@ -316,6 +316,8 @@ func (m *Manager) stageExternalSubtitle(dir string, info core.MediaInfo, source 
 
 // Manager runs ffmpeg for Ether. It implements core.Transcoder.
 type Manager struct {
+	channels       *channelLedger // processor time of Live TV against on-demand work
+	channelWatch   sync.Once
 	replayOpenings replayOpenings
 	openingSpeeds  openingSpeeds
 	encodeSpeedsMu sync.Mutex
@@ -438,7 +440,8 @@ func New(cfg config.Transcode, logger *slog.Logger, opts ...Option) (*Manager, e
 		gate = &hostHardwareCapacity
 	}
 	m.hwGate = gate
-	m.runner = hardwareRunner{Runner: o.runner, gate: gate, log: m.log}
+	m.channels = newChannelLedger()
+	m.runner = hardwareRunner{Runner: o.runner, gate: gate, log: m.log, channels: m.channels}
 	m.throttleSeconds.Store(int64(cfg.ThrottleSeconds))
 	m.pauseRetention.Store(int64(o.pauseRetention))
 	m.tempDir = cfg.TempDir

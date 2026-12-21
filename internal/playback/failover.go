@@ -231,6 +231,9 @@ func (m *Manager) openInitial(ctx context.Context, s *session, profile core.Qual
 }
 
 func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile core.QualityProfile, admit func(*generation) error) (selected *generation, err error) {
+	if trial, _ := ctx.Value(channelUpgradeKey{}).(*channelUpgrade); trial != nil {
+		return m.openChannelUpgrade(ctx, s, profile, trial, admit)
+	}
 	ctx = core.WithOnDemandPlay(releasehealth.WithPlayback(ctx), s.addonPlay)
 	ctx = withEpisodeRuntimeReprobe(ctx, m.titleWithEffectiveRuntime(s.title))
 	var reportedMissing sync.Map
@@ -2139,6 +2142,7 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 			return nil, err
 		}
 	}
+	trial, _ := ctx.Value(channelUpgradeKey{}).(*channelUpgrade)
 	if err == nil && g != nil && !pinned && s.caps.BroadcastBitrateKbps > 0 {
 		// Resolve may only know a pack's size. Admit the selected file using
 		// its actual byte size, never the aggregate pack or an unknown size.
@@ -2148,7 +2152,12 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 		if video := g.infoSnapshot().Video(); video != nil {
 			file.Info.Height = max(file.Info.Height, core.ResolutionTier(video.Width, video.Height))
 		}
-		if !m.channelSourceAllowed(ctx, s, file) {
+		allowed := m.channelSourceAllowed(ctx, s, file)
+		if trial != nil {
+			allowed = !releasepolicy.ChannelSourceAllowed(file, s.title.Runtime, s.caps.BroadcastBitrateKbps) &&
+				releasepolicy.ChannelUpgradeMediaAllowed(file, g.src.Name(), g.infoSnapshot(), trial.request)
+		}
+		if !allowed {
 			m.dropGeneration(g)
 			budgetErr := fmt.Errorf("%w: selected file exceeds channel delivery budget", core.ErrNotAvailable)
 			if ctx.Err() == nil {
@@ -4921,6 +4930,9 @@ func (m *Manager) loadResumeResolution(ctx context.Context, userID int64, key co
 
 // saveResume remembers the release now serving a session.
 func (m *Manager) saveResume(ctx context.Context, s *session, g *generation) {
+	if g.channelUpgrade.Load() != nil {
+		return
+	}
 	info := g.infoSnapshot()
 	if g.res != nil {
 		m.noteSelectionProbe(s.ident.key, g.res, info)

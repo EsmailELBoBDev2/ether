@@ -805,6 +805,14 @@ func (m *Manager) copyRange(ctx context.Context, w io.Writer, g *generation, off
 	tracker := core.ReadRetirementFrom(ctx)
 	inputRequest, _ := ctx.Value(encoderInputKey{}).(encoderInputRequestScope)
 	input := inputRequest.scope
+	trial := g.channelUpgrade.Load()
+	if trial != nil {
+		trialRead, stopRead := context.WithCancel(ctx)
+		stop := context.AfterFunc(g.ctx, stopRead)
+		defer stopRead()
+		defer stop()
+		ctx = trialRead
+	}
 	if tracker != nil || input != nil {
 		if err := ctx.Err(); err != nil {
 			return 0, err, nil
@@ -1039,6 +1047,9 @@ func (m *Manager) copyRange(ctx context.Context, w io.Writer, g *generation, off
 				err = errDirectReadDeadline
 			}
 			cancelRead()
+			if trial != nil && n > 0 && warmed == 0 && !background && !core.IsPlaybackProbe(ctx) {
+				trial.noteRead(pos, int64(n), readAt, time.Now())
+			}
 			if stats, _ := ctx.Value(probeRangeReadsKey{}).(*probeRangeReads); stats != nil {
 				stats.reads.Add(1)
 				stats.bytes.Add(int64(n))

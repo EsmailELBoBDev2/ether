@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"math"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -464,6 +465,8 @@ type hardwareRunner struct {
 	Runner
 	gate *hardwareCapacity
 	log  *slog.Logger
+	// channels is charged for software encodes that Live TV must leave room for.
+	channels *channelLedger
 }
 
 func (r hardwareRunner) Start(c Command) (Process, error) {
@@ -510,6 +513,21 @@ func (r hardwareRunner) startUsing(ctx context.Context, c Command, start func(Co
 	}
 	if err != nil {
 		return nil, err
+	}
+	if r.channels != nil && !c.channelWork && softwareEncode(c) {
+		// Charge before launch, so optional channel pictures start yielding
+		// ahead of the first encoded picture. Never refuse or delay the encode.
+		uncharge := r.channels.addOnDemand(c, softwareThreadBudget(c.hardwareLoad.width, c.hardwareLoad.height, runtime.GOMAXPROCS(0)))
+		launch := start
+		start = func(c Command) (Process, error) {
+			p, err := launch(c)
+			if p == nil {
+				uncharge()
+				return p, err
+			}
+			go func() { <-p.Done(); uncharge() }()
+			return p, err
+		}
 	}
 	p, err := start(c)
 	if res == nil {

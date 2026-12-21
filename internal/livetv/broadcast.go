@@ -81,6 +81,7 @@ type broadcastPlanner interface {
 	plans(time.Time) (broadcastPlan, *broadcastPlan)
 }
 type broadcastRendition struct {
+	kbps         int // bitrate ceiling
 	audioEffects core.AudioEffects
 	startSeq     int64
 	origin       time.Time
@@ -339,6 +340,8 @@ type broadcast struct {
 	// steadyBitrate is a provider output's full-quality bitrate ceiling,
 	// shared by every viewer that joins it.
 	steadyBitrate int
+	// picture is a library output's picture, chosen when it starts.
+	picture libraryPicture
 	// airedProgramme latches at the first programme picture. Before it, a
 	// cold programme holds the opening look until coldHoldUntil rather
 	// than falling to the screen (whose styled card is the off-air scene).
@@ -574,7 +577,12 @@ func (b *broadcast) attachRendition(ctx context.Context, id string, decision cor
 		b.mu.Unlock()
 		return nil, false, core.ErrNotFound
 	}
-	if len(b.renditions) >= 3 {
+	limit := 3
+	if b.picture.upgraded {
+		// The upgrade never takes a limited viewer's place.
+		limit++
+	}
+	if len(b.renditions) >= limit {
 		b.mu.Unlock()
 		return nil, false, fmt.Errorf("channel rendition limit reached: %w", transcode.ErrTooManyTranscodes)
 	}
@@ -601,7 +609,7 @@ func (b *broadcast) attachRendition(ctx context.Context, id string, decision cor
 		}
 		return nil, false, context.Canceled
 	}
-	r := &broadcastRendition{audioEffects: decision.AppliedAudioEffects(), startSeq: startSeq, originDone: make(chan struct{}), height: decision.MaxHeight, id: id, encoder: encoder, queue: newBroadcastFrameQueue((b.format.FPSNum + b.format.FPSDen - 1) / b.format.FPSDen), cancel: cancel, viewers: 1}
+	r := &broadcastRendition{audioEffects: decision.AppliedAudioEffects(), startSeq: startSeq, originDone: make(chan struct{}), height: decision.MaxHeight, kbps: decision.BitrateKbps, id: id, encoder: encoder, queue: newBroadcastFrameQueue((b.format.FPSNum + b.format.FPSDen - 1) / b.format.FPSDen), cancel: cancel, viewers: 1}
 	b.mu.Lock()
 	if b.closed || b.ctx.Err() != nil {
 		b.mu.Unlock()

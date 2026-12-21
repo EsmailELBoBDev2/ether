@@ -28,6 +28,8 @@ type titleUnionBoundaries struct {
 	binds             [][]any
 }
 
+const boundaryReleaseIndex = "catalog_titles_type_browse_count"
+
 func (b *titleUnionBoundaries) add(query string, args ...any) {
 	for i, p := range b.parts {
 		if p == query && reflect.DeepEqual(b.binds[i], args) {
@@ -77,7 +79,7 @@ func (c *Catalog) titleUnionFilterKey(f core.Filter, now int64) string {
 // Release check deadlines are tracked separately by the evidence dependency.
 func (c *Catalog) titleUnionClock(ctx context.Context, filters []core.Filter, cfg config.Catalog, now time.Time, order core.SortOrder, native core.TitleBrowseRank) titleUnionClock {
 	ts := now.Unix()
-	clock := titleUnionClock{at: ts, membership: c.homeBoundarySeeks(ctx)}
+	clock := titleUnionClock{at: ts, membership: titleUnionBoundaries{releaseIndex: c.indexedBy(boundaryReleaseIndex)}}
 	var hasMovies, hasShows bool
 	for _, f := range filters {
 		movie, show := f.Type != core.TypeShow, f.Type != core.TypeMovie
@@ -89,7 +91,8 @@ func (c *Catalog) titleUnionClock(ctx context.Context, filters []core.Filter, cf
 			c.addAvailabilityBoundaries(&clock.membership, f, movie, show, ts)
 			if movie && cfg.ReleaseMode == config.ModeDigital && !(f.DigitalDiscovery && f.HiddenMovieSeq != 0) {
 				cutoff := homeReleaseCutoff(now)
-				if clock.membership.releaseIndex != "" {
+				// Only the small-host path uses every cinema date as a conservative deadline.
+				if core.SmallHostHomeRead(ctx) && clock.membership.releaseIndex != "" {
 					clock.membership.releases("movie", ts, ts-cutoff+1)
 				} else {
 					clock.membership.add("SELECT MIN(t.released_ts)+? AS boundary FROM catalog_titles t WHERE t.type='movie' AND t.release_known=1 AND t.adult=0 AND t.released_ts>=? AND NOT EXISTS (SELECT 1 FROM catalog_home_release h WHERE h.key=t.key AND h.checked=1 AND h.earliest_ts<>0 LIMIT 1 OFFSET 0)",
@@ -192,7 +195,7 @@ func (c *Catalog) addBrowseEvidenceBoundaries(ctx context.Context, b *titleUnion
 func (c *Catalog) homeBoundarySeeks(ctx context.Context) titleUnionBoundaries {
 	var b titleUnionBoundaries
 	if core.SmallHostHomeRead(ctx) {
-		b.releaseIndex = c.indexedBy("catalog_titles_type_browse_count")
+		b.releaseIndex = c.indexedBy(boundaryReleaseIndex)
 	}
 	return b
 }

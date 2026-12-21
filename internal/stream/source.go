@@ -38,8 +38,8 @@ const (
 
 // cursor follows one sequential reader.
 type cursor struct {
-	requestBegin   int64 // foreground start; next includes bytes still being read
-	next           int64 // offset after the last byte read
+	requestBegin   int64 // foreground start
+	next           int64 // end of foreground demand, including bytes still being read
 	window         int64 // current read-ahead window
 	windowCap      int64 // budget for the latest demand read
 	frontier       int64 // scheduler frontier, including its current claim
@@ -50,8 +50,9 @@ type cursor struct {
 	backoffBlocked bool // paused during provider backoff; resumes once active read succeeds
 
 	// Playback read-ahead (playahead.go).
-	consumed int64 // sequential bytes this reader has read
-	playNext int64 // playback read-ahead covered up to here
+	consumed  int64  // sequential bytes requested by this reader
+	playNext  int64  // playback read-ahead covered up to here
+	playLogID uint64 // assigned only by the play-ahead loop with debug enabled
 
 	// tally is the playback session whose reads last moved this cursor; its
 	// read-ahead fetches are counted for that session (session_tally.go).
@@ -104,9 +105,13 @@ type source struct {
 	playRate        atomic.Int64       // playback bytes per second; 0 = unknown
 	lastRead        atomic.Int64       // UnixNano of the last demand read
 	playPaused      atomic.Bool        // true while viewer playback is paused
+	playWaiting     atomic.Bool        // loop waits for new work, outside provider backoff
 	playPauseCancel context.CancelFunc // cancels in-flight play-ahead batch/run on pause; protected by mu
 	playWake        chan struct{}      // coalesced wakeups of the playback read-ahead loop
 	playRunning     bool               // protected by mu
+
+	playLog  *playLog                      // owned by the play-ahead loop
+	playLead atomic.Pointer[readAheadLead] // position and length from one playback report
 
 	meter      deliveryMeter  // network delivery for this source (delivery.go)
 	sessions   sessionTallies // per playback session: bytes served and fetched (session_tally.go)
@@ -374,8 +379,9 @@ func (s *source) readAtOpts(parent context.Context, p []byte, off int64, ahead b
 	ahead = ahead && !core.EncoderWarmPending(parent) && !core.IsPlaybackProbe(parent) && core.UsenetReadAheadAllowed(parent) && !s.isTailProbe(off, int64(len(want)), size)
 	var cur *cursor
 	var afterJump bool
+	tally := s.sessions.of(core.PlaybackReadFrom(parent).PlayID)
 	if ahead {
-		cur, afterJump = s.readAheadPast(off, int64(len(want)), aheadPast)
+		cur, afterJump = s.readAheadPast(off, int64(len(want)), aheadPast, tally)
 	}
 
 	baseCtx := core.WithStreamKey(parent, s)
@@ -387,11 +393,7 @@ func (s *source) readAtOpts(parent context.Context, p []byte, off int64, ahead b
 	defer stop()
 	defer cancel()
 	fo := s.fo
-	tally := s.sessions.of(core.PlaybackReadFrom(parent).PlayID)
 	fo.tally, fo.reader = tally, tally
-	if cur != nil && tally != nil {
-		cur.tally.Store(tally)
-	}
 	if cur != nil && prio == core.PriorityLive && core.UsenetPlaybackDemandFrom(parent).Report != nil {
 		s.observeThroughputRead(parent, cur, afterJump)
 		fo.throughputCursor = cur
@@ -651,11 +653,11 @@ func (s *source) isTailProbe(off, n, size int64) bool {
 
 // readAhead updates the reader cursors and schedules background fetches
 // ahead of a sequential reader.
-func (s *source) readAhead(off, n int64) { s.readAheadPast(off, n, 0) }
+func (s *source) readAhead(off, n int64) { s.readAheadPast(off, n, 0, nil) }
 
 // readAheadPast is readAhead with read-ahead starting no earlier than past
 // (0: off+n). Bytes up to past are skipped, not consumed.
-func (s *source) readAheadPast(off, n, past int64) (*cursor, bool) {
+func (s *source) readAheadPast(off, n, past int64, tally *sessionTally) (*cursor, bool) {
 	now := time.Now()
 	end := off + n
 	opts := s.e.opts
@@ -730,6 +732,11 @@ func (s *source) readAheadPast(off, n, past int64) (*cursor, bool) {
 	c.used = now
 	c.blocked = false // a new demand read permits retrying a failed layout check
 	c.backoffBlocked = false
+	// A read behind the cursor may wake the planner but still belongs to
+	// a different viewer, so it cannot claim the cursor's future bytes.
+	if end == c.next {
+		c.tally.Store(tally)
+	}
 	afterJump := c.raisedAfter > c.delivered
 	s.mu.Unlock()
 	s.kickReadAhead()
@@ -1159,6 +1166,10 @@ type rangeOpts struct {
 
 // prefetchRangeN is prefetchRange as o says.
 func (e *Engine) prefetchRangeN(ctx context.Context, rel *release, p *plan, releaseID string, offset, length int64, o rangeOpts) error {
+	yield := core.PlaybackReserveYield(ctx)
+	if yield != nil && yield() {
+		return context.Canceled
+	}
 	ctx = core.WithUsenetCacheFill(core.WithInterruptiblePrefetch(ctx))
 	if offset < 0 {
 		offset = 0
@@ -1225,6 +1236,12 @@ func (e *Engine) prefetchRangeN(ctx context.Context, rel *release, p *plan, rele
 		}
 		if rctx.Err() != nil {
 			break
+		}
+		// A reader can appear while waiting for a slot, before playback
+		// reports its next position. Only the old reserve yields.
+		if yield != nil && yield() {
+			wg.Wait()
+			return context.Canceled
 		}
 		wg.Add(1)
 		go func(j job) {

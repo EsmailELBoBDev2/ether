@@ -350,6 +350,7 @@ type Manager struct {
 	analysisBufs         sync.Pool
 	swapLatency          swapLatencyWindow
 	reserveConfigVersion atomic.Uint64
+	readAheadLeadMu      sync.Mutex // before Manager.mu or session.mu; serializes shared lead changes
 	warmBytes            atomic.Int64
 	remoteDelivery       atomic.Pointer[func(RemoteDeliveryEvent)]
 	articlePrefix        atomic.Bool // config Usenet.ServeArticlePrefix
@@ -966,13 +967,15 @@ var errDraining = fmt.Errorf("%w: this server is restarting for an update; try a
 
 // SetConfig applies a new config snapshot (stream limits).
 func (m *Manager) SetConfig(cfg config.Config) {
+	m.readAheadLeadMu.Lock()
+	defer m.readAheadLeadMu.Unlock()
 	m.cfgMu.Lock()
 	previousReadAhead := m.cfg.Cache.PlaybackReadAhead()
 	previousDebridReadAhead := m.cfg.Debrid.ReadAheadChunks
 	previousDebridChunk := m.cfg.Debrid.ChunkBytes
 	m.cfg = cfg
 	m.articlePrefix.Store(cfg.Usenet.ServeArticlePrefix)
-	m.reserveConfigVersion.Add(1)
+	version := m.reserveConfigVersion.Add(1)
 	m.cfgMu.Unlock()
 	m.mu.Lock()
 	for _, entry := range m.warm {
@@ -987,7 +990,16 @@ func (m *Manager) SetConfig(cfg config.Config) {
 	}
 	m.mu.Unlock()
 	for _, s := range sessions {
-		s.reserve.stop()
+		s.mu.Lock()
+		s.reserve.mu.Lock()
+		if s.reserve.configVersion < version {
+			s.reserve.clearLocked(false)
+		}
+		s.reserve.mu.Unlock()
+		if s.cur != nil && (cfg.Cache.Mode == "off" || cfg.Cache.PlaybackReadAhead() < previousReadAhead) {
+			withdrawReadAheadLead(s.cur.src)
+		}
+		s.mu.Unlock()
 	}
 }
 
@@ -2727,6 +2739,7 @@ func (m *Manager) setSurfacePrepared(id string, prepared bool) bool {
 		s.switchFrom = ""
 	}
 	if prepared {
+		s.reserveRevision++
 		s.addonPlay.Cancel()
 		s.stoppedBySurface = true
 		s.cancelReadAheadPreparationLocked()
@@ -2740,7 +2753,11 @@ func (m *Manager) setSurfacePrepared(id string, prepared bool) bool {
 			s.setViewerStateLocked("", now)
 		}
 	}
+	g := s.cur
 	s.mu.Unlock()
+	if prepared {
+		m.withdrawSessionReadAheadLead(s, g)
+	}
 	if !s.decisionPending.Load() {
 		m.reg.poke()
 	}
@@ -3069,6 +3086,7 @@ func (m *Manager) finishSessionStop(ctx context.Context, s *session, g *generati
 	}
 	s.mu.Unlock()
 	s.reserve.stop()
+	m.releaseReadAheadLead(s)
 	// Announce detach before source/transcoder cleanup so open consoles and
 	// cluster peers drop the ended stream immediately even if Close blocks.
 	if !s.ident.decisionHead {
@@ -3214,6 +3232,7 @@ func (m *Manager) SetVelaOpeningDecisionContext(ctx context.Context, id string, 
 		if prev := s.deliveryDecision; prev == nil || prev.Kind != d.Kind || prev.VideoCopy != d.VideoCopy ||
 			prev.VideoCodec != d.VideoCodec || prev.MaxHeight != d.MaxHeight || prev.BitrateKbps != d.BitrateKbps ||
 			prev.Container != d.Container {
+			s.reserveRevision++
 			s.outputViewing = outputViewingClock{}
 		}
 		s.deliveryDecision = &d
@@ -3232,7 +3251,11 @@ func (m *Manager) SetVelaOpeningDecisionContext(ctx context.Context, id string, 
 			s.replacementRestartHeight = 0
 			s.directRestartReason = ""
 		}
+		g := s.cur
 		s.mu.Unlock()
+		if d.Kind != core.DecisionDirectPlay {
+			m.withdrawSessionReadAheadLead(s, g)
+		}
 		if first {
 			m.log.InfoContext(ctx, "playback chapters", "session", s.id, "client_id", s.ident.clientID,
 				"chapters", chapters, "source", chapterSource)
@@ -3330,6 +3353,9 @@ func (m *Manager) Timeline(userID int64, key core.RatingKey, state string) {
 		}
 	}
 	if state == "stopped" || state == "paused" {
+		for _, s := range list {
+			m.releaseReadAheadLead(s)
+		}
 		m.reg.poke()
 		if state == "stopped" {
 			m.kickPins()
@@ -3433,11 +3459,12 @@ func (m *Manager) releaseAwaySession(s *session) {
 		return
 	}
 	s.awayReleased = true
+	s.reserveRevision++
 	s.cancelReadAheadPreparationLocked()
 	s.releaseSourcePausedBuffersLocked()
+	s.reserve.stop()
 	id := s.id
 	s.mu.Unlock()
-	s.reserve.stop()
 	if m.deps.HLSLookup != nil {
 		if hls, ok := m.deps.HLSLookup(id); ok && hls != nil {
 			if releaser, ok := hls.(core.AwayResourceReleaser); ok {

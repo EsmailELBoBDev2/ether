@@ -104,10 +104,9 @@ func (s *Service) LookupKeepItem(ctx context.Context, providerID, credentialFP s
 // {"error":"unknown_ressource","error_code":7} and TorBox 404
 // ITEM_NOT_FOUND, measured after a delete; as documented and not measured,
 // AllDebrid's HTTP 200 MAGNET_INVALID_ID error (it answers errors with
-// 200), Offcloud 404 with an
-// {"error":...} the classifier reads as not found (its file documents the
-// error object, not this wording), and Torrin 404 "job not found". A queue
-// entry missing from TorBox's queue may have become a torrent: Unknown.
+// 200), and Torrin 404 "job not found". Offcloud has no confirmed
+// item-specific absence response. A queue entry missing from TorBox's
+// queue may have become a torrent: Unknown.
 func keepLookup(ctx context.Context, p Provider, kind ItemKind, id string) KeepLookup {
 	var reply apiReply
 	get := apiRequest{method: http.MethodGet, reply: &reply}
@@ -138,6 +137,9 @@ func keepLookup(ctx context.Context, p Provider, kind ItemKind, id string) KeepL
 				}
 				switch keepTBID(q.ID) {
 				case id:
+					if !reInfoHash.MatchString(strings.ToLower(q.Hash)) || hash != "" && !strings.EqualFold(hash, q.Hash) {
+						return KeepLookup{Err: errKeepLookupAnswer}
+					}
 					hash, state, err = q.Hash, ObservedTransfer, nil
 				case "":
 					if errors.Is(err, errKeepNotQueued) {
@@ -170,23 +172,24 @@ func keepLookup(ctx context.Context, p Provider, kind ItemKind, id string) KeepL
 			hash, state, err = rows[0].Hash, classifyKeepRow(rows[0]), nil
 		}
 	case *offcloud:
-		data, derr := p.do(ctx, apiRequest{method: http.MethodPost, path: "/cloud/status", reply: &reply}, map[string]string{"requestId": id})
+		data, derr := p.do(ctx, apiRequest{method: http.MethodPost, path: "/cloud/status"}, map[string]string{"requestId": id})
 		if derr != nil {
-			gone, err = keepGone(&reply, derr, http.StatusNotFound, func(b []byte) bool {
-				// Classified as if on a 200, whose fallback is not gone: only
-				// the not-found wording itself reads as gone.
-				var e ocError
-				return json.Unmarshal(b, &e) == nil && errors.Is(ocClassify(http.StatusOK, e), ErrGone)
-			}), derr
+			err = derr
 			break
 		}
-		var wrap struct{ Status json.RawMessage }
+		var wrap struct {
+			Status    json.RawMessage
+			RequestID *string `json:"requestId"`
+		}
+		if json.Unmarshal(data, &wrap) != nil || wrap.RequestID != nil && *wrap.RequestID != id {
+			break
+		}
 		var inner struct {
 			Status    string
 			RequestID *string `json:"requestId"`
 		}
 		status := ""
-		if json.Unmarshal(data, &wrap) == nil && json.Unmarshal(wrap.Status, &status) != nil && json.Unmarshal(wrap.Status, &inner) == nil &&
+		if json.Unmarshal(wrap.Status, &status) != nil && json.Unmarshal(wrap.Status, &inner) == nil &&
 			(inner.RequestID == nil || *inner.RequestID == id) { // a status naming another request is not this one's
 			status = inner.Status
 		}
@@ -201,9 +204,14 @@ func keepLookup(ctx context.Context, p Provider, kind ItemKind, id string) KeepL
 			break
 		}
 		for _, r := range rows {
-			if h, skip := keepCloudHash(r.OriginalLink); r.RequestID == id && !skip {
-				hash, state, err = h, classifyKeepRow(keepCloudRow{Status: status}), nil
+			if r.RequestID != id {
+				continue
 			}
+			h, skip := keepCloudHash(r.OriginalLink)
+			if skip || !reInfoHash.MatchString(h) || hash != "" && hash != h {
+				return KeepLookup{Err: errKeepLookupAnswer}
+			}
+			hash, state, err = h, classifyKeepRow(keepCloudRow{Status: status}), nil
 		}
 	case *torrin:
 		job, jerr := p.readJob(ctx, id, &reply) // refuses an answer for another id

@@ -185,6 +185,8 @@ func (o *Observation) walk(ctx context.Context, p Provider) error {
 		}
 	case *allDebrid:
 		get.path = "/v4.1/magnet/status"
+		var reply apiReply
+		get.reply = &reply
 		raw, err := p.do(ctx, get)
 		if err != nil {
 			return err
@@ -199,6 +201,9 @@ func (o *Observation) walk(ctx context.Context, p Provider) error {
 				id = "" // not an exact id: the row cannot be identified
 			}
 			add(ObservedTorrent, r.Hash, id, classifyKeepRow(r))
+		}
+		if reply.status == http.StatusPartialContent {
+			return ErrListIncomplete
 		}
 	case *torBox:
 		// The queue is read before the list, so an item promoted from one to
@@ -280,7 +285,8 @@ func (o *Observation) walk(ctx context.Context, p Provider) error {
 		var before time.Time
 		for page := 0; page < 16; page++ {
 			var rows []torrinJob
-			if _, err := p.do(ctx, get, &rows); err != nil {
+			status, err := p.do(ctx, get, &rows)
+			if err != nil {
 				return err
 			}
 			if rows == nil {
@@ -293,7 +299,7 @@ func (o *Observation) walk(ctx context.Context, p Provider) error {
 					kept = false
 				}
 			}
-			if !kept {
+			if !kept || status == http.StatusPartialContent {
 				return ErrListIncomplete
 			}
 			if len(rows) < 50 {

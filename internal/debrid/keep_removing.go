@@ -153,6 +153,7 @@ func (s *Service) RecoverKeepRemovals(ctx context.Context, clock func(context.Co
 			res = s.LookupKeepItem(ctx, r.provider, r.account, kind, id)
 		}
 		gone, why, final := keepRemovingOutcome(res, r.hash)
+		var settleErr error
 		if final {
 			changed, err := s.settleRemoving(ctx, r.claim, r.started, gone, now)
 			if err == nil {
@@ -168,12 +169,16 @@ func (s *Service) RecoverKeepRemovals(ctx context.Context, clock func(context.Co
 				}
 				continue
 			}
+			settleErr = err
 		}
 		next := now.Add(keepRemovingBackoff)
 		if err := s.writeRemovingLookup(ctx, r.claim, r.started, next); err != nil {
-			return page, err
+			return page, errors.Join(settleErr, err)
 		}
 		page.NextAt = earliest(page.NextAt, next)
+		if settleErr != nil {
+			return page, settleErr
+		}
 	}
 	return page, nil
 }

@@ -285,6 +285,41 @@ func TestKeepRemovalRecoveryBackoffWriteFails(t *testing.T) {
 	}
 }
 
+func TestKeepRemovalRecoveryReportsSettlementFailure(t *testing.T) {
+	db := store.OpenTest(t)
+	ctx := t.Context()
+	const refusal = "test refuses removal settlement"
+	statements := []string{
+		`CREATE TRIGGER refuse_settlement BEFORE UPDATE OF remove_state ON debrid_claims BEGIN SELECT RAISE(ABORT, '` + refusal + `'); END`,
+	}
+	if store.DialectOf(db) == store.Postgres {
+		statements = []string{
+			`CREATE FUNCTION refuse_settlement() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION '` + refusal + `'; END; $$`,
+			`CREATE TRIGGER refuse_settlement BEFORE UPDATE OF remove_state ON debrid_claims FOR EACH ROW EXECUTE FUNCTION refuse_settlement()`,
+		}
+	}
+	for _, stmt := range statements {
+		if _, err := db.ExecContext(ctx, stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s, _ := recoveryService(t, db, map[string]lookupAnswer{"/torrents/info/5": {404, `{"error":"unknown_ressource","error_code":7}`}})
+	now := time.Date(2026, 12, 19, 16, 0, 0, 0, time.UTC)
+	insertClaim(t, db, removingClaim{id: "settle-failed", provider: "rd", kind: config.DebridRealDebrid, account: s.entryByID("rd").accountFP(),
+		hash: testHash, install: "another", itemKind: itemTorrent, item: "5", state: removeStarting, started: now.Add(-time.Hour).UnixMilli()})
+	page, err := s.RecoverKeepRemovals(ctx, func(context.Context) (time.Time, error) { return now, nil }, "", 10)
+	next := now.Add(keepRemovingBackoff)
+	if err == nil || !strings.Contains(err.Error(), refusal) || page.Removed != 0 || len(page.Leftovers) != 0 || !page.NextAt.Equal(next) {
+		t.Fatalf("recovery with refused settlement = %+v, %v", page, err)
+	}
+	var state string
+	var lookupAt int64
+	if err := db.QueryRowContext(ctx, `SELECT remove_state, remove_lookup_at FROM debrid_claims WHERE claim_id='settle-failed'`).Scan(&state, &lookupAt); err != nil ||
+		state != removeStarting || lookupAt != next.UnixMilli() {
+		t.Fatalf("claim after refusal = %s, lookup at %d, %v", state, lookupAt, err)
+	}
+}
+
 // Records are read in pages by claim id; a full page names the cursor of
 // the next, the last page none. A record settled between pages does not
 // move the others.

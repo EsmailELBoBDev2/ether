@@ -241,14 +241,7 @@ func (p *debridLink) loadList(ctx context.Context) (map[string]string, error) {
 }
 
 func dlComplete(t *dlTorrent) bool {
-	return dlFinished(t.Status, t.DownloadPercent)
-}
-
-// dlFinished is Debrid-Link's completion rule, Play's and Keep's: a status
-// of 100 or more (its documented values combine like flags), or a progress
-// of 100 or more.
-func dlFinished(status, percent int) bool {
-	return status >= dlStatusFinished || percent >= 100
+	return t.DownloadPercent >= 100 || t.Status == dlStatusFinished
 }
 
 // torrent lists one torrent with all its files (?ids= never zips them).

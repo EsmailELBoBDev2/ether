@@ -54,7 +54,7 @@ func keepDLRows(data []byte) ([]keepDLRow, bool) {
 
 // keepDLState is Debrid-Link's state rule. A server in maintenance, or a
 // status that is negative or not an integer, is Unknown (no failure is
-// invented). Then Play's completion rule, dlFinished, decides Finished: a
+// invented). Keep then considers the item Finished with a
 // status of 100 or more whatever the progress, or a progress of 100 or
 // more. Otherwise a progress from 0 to under 100 is moving, and anything
 // else (not a number, below 0, or under 100 but 100 once rounded) is
@@ -73,7 +73,7 @@ func keepDLState(srvMaint bool, status, percent json.RawMessage) ObservedState {
 		return ObservedUnknown
 	}
 	pct, ok := keepDLPercent(percent)
-	if dlFinished(st, pct) { // pct is 0 when not ok: the status alone decides
+	if st >= dlStatusFinished || pct >= 100 { // pct is 0 when not ok: the status alone decides
 		return ObservedFinished
 	}
 	if !ok {
@@ -82,7 +82,7 @@ func keepDLState(srvMaint bool, status, percent json.RawMessage) ObservedState {
 	return ObservedTransfer
 }
 
-// keepDLPercent reads a Debrid-Link progress exactly, for dlFinished: 0 when
+// keepDLPercent reads a Debrid-Link progress exactly: 0 when
 // absent, 100 when it is 100 or more, otherwise its whole part. ok is false
 // (and the progress 0) for a value that is not a number, is below 0, or is
 // under 100 but 100 once rounded.

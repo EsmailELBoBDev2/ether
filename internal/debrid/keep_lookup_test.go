@@ -87,8 +87,8 @@ func lookupService(t *testing.T, kind string, answers map[string]lookupAnswer) (
 // answer comes with, is exactly that answer, and the provider's own
 // classifier reads it as gone and as nothing else. Real-Debrid's 404
 // unknown_ressource and TorBox's 404 ITEM_NOT_FOUND were measured after a
-// delete; AllDebrid's 200 MAGNET_INVALID_ID, Offcloud's 404 not-found
-// error and Torrin's 404 "job not found" are documented, not measured. Every neighbour (the same
+// delete; AllDebrid's 200 MAGNET_INVALID_ID and Torrin's 404 "job not found"
+// are documented. Offcloud has no confirmed absence response. Every neighbour (the same
 // status with another code, the same code with another status, an empty,
 // HTML or cut body, an auth error, a throttle) and every answer naming
 // another id is Unknown, whatever Play makes of it.
@@ -161,7 +161,8 @@ func TestKeepLookupAnswers(t *testing.T) {
 
 		{config.DebridOffcloud, "finished", "7", map[string]lookupAnswer{ocStatus: {200, `{"status":{"status":"downloaded","requestId":"7"}}`}, ocHistory: ocHeld}, KeepPresent, ObservedFinished},
 		{config.DebridOffcloud, "flat status", "7", map[string]lookupAnswer{ocStatus: {200, `{"status":"downloading"}`}, ocHistory: ocHeld}, KeepPresent, ObservedTransfer},
-		{config.DebridOffcloud, "not found", "7", map[string]lookupAnswer{ocStatus: {404, `{"error":"not found"}`}}, KeepGone, 0},
+		{config.DebridOffcloud, "not found", "7", map[string]lookupAnswer{ocStatus: {404, `{"error":"not found"}`}}, KeepUnknown, 0},
+		{config.DebridOffcloud, "route not found", "7", map[string]lookupAnswer{ocStatus: {404, `{"error":"route not found"}`}}, KeepUnknown, 0},
 		{config.DebridOffcloud, "not found, empty body", "7", map[string]lookupAnswer{ocStatus: {404, ``}}, KeepUnknown, 0},
 		{config.DebridOffcloud, "no auth on a 404", "7", map[string]lookupAnswer{ocStatus: {404, `{"error":"NOAUTH"}`}}, KeepUnknown, 0},
 		{config.DebridOffcloud, "plan on a 404", "7", map[string]lookupAnswer{ocStatus: {404, `{"not_available":"cloud"}`}}, KeepUnknown, 0},
@@ -171,6 +172,8 @@ func TestKeepLookupAnswers(t *testing.T) {
 		{config.DebridOffcloud, "empty object on a 404", "7", map[string]lookupAnswer{ocStatus: {404, `{}`}}, KeepUnknown, 0},
 		{config.DebridOffcloud, "cut 404", "7", map[string]lookupAnswer{ocStatus: {404, cutBody + `{"error":"not found"}`}}, KeepUnknown, 0},
 		{config.DebridOffcloud, "status of another request", "7", map[string]lookupAnswer{ocStatus: {200, `{"status":{"status":"downloaded","requestId":"8"}}`}, ocHistory: ocHeld}, KeepUnknown, 0},
+		{config.DebridOffcloud, "flat status of another request", "7", map[string]lookupAnswer{ocStatus: {200, `{"status":"downloaded","requestId":"8"}`}, ocHistory: ocHeld}, KeepUnknown, 0},
+		{config.DebridOffcloud, "flat status of expected request", "7", map[string]lookupAnswer{ocStatus: {200, `{"status":"downloaded","requestId":"7"}`}, ocHistory: ocHeld}, KeepPresent, ObservedFinished},
 		{config.DebridOffcloud, "404 page", "7", map[string]lookupAnswer{ocStatus: {404, `<html>`}}, KeepUnknown, 0},
 		{config.DebridOffcloud, "not found off 404", "7", map[string]lookupAnswer{ocStatus: {200, `{"error":"not found"}`}}, KeepUnknown, 0},
 		{config.DebridOffcloud, "unreadable status", "7", map[string]lookupAnswer{ocStatus: {200, `{"status":5}`}, ocHistory: ocHeld}, KeepUnknown, 0},
@@ -208,6 +211,40 @@ func TestKeepLookupAnswers(t *testing.T) {
 				t.Fatalf("an id the provider cannot address sent %d requests", requests.Load())
 			}
 		})
+	}
+}
+
+func TestKeepLookupDuplicateIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		kind   string
+		ns     ItemKind
+		path   string
+		format string
+	}{
+		{config.DebridTorBox, ObservedQueue, "/queued/getqueued", `{"success":true,"data":[{"id":7,"hash":"%s"},{"id":7,"hash":"%s"}]}`},
+		{config.DebridOffcloud, ObservedTorrent, "/cloud/history", `[{"requestId":"7","originalLink":"magnet:?xt=urn:btih:%s"},{"requestId":"7","originalLink":"magnet:?xt=urn:btih:%s"}]`},
+	} {
+		other := strings.Repeat("cd", 20)
+		for _, hashes := range []struct {
+			name, first, second string
+			want                KeepAnswer
+		}{
+			{"conflict", testHash, other, KeepUnknown},
+			{"conflict reversed", other, testHash, KeepUnknown},
+			{"same hash", testHash, strings.ToUpper(testHash), KeepPresent},
+		} {
+			t.Run(tc.kind+"/"+hashes.name, func(t *testing.T) {
+				s, e, _ := lookupService(t, tc.kind, map[string]lookupAnswer{
+					tc.path:         {200, fmt.Sprintf(tc.format, hashes.first, hashes.second)},
+					"/cloud/status": {200, `{"status":"downloaded","requestId":"7"}`},
+				})
+				got := s.LookupKeepItem(t.Context(), "id-"+tc.kind, e.accountFP(), tc.ns, "7")
+				if got.Answer != hashes.want || hashes.want == KeepUnknown && (got.Hash != "" || !errors.Is(got.Err, errKeepLookupAnswer)) ||
+					hashes.want == KeepPresent && (got.Hash != testHash || got.Err != nil) {
+					t.Fatalf("duplicate lookup = %+v, want %v", got, hashes.want)
+				}
+			})
+		}
 	}
 }
 

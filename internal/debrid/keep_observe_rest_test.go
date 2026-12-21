@@ -19,20 +19,19 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
-// Play and Keep share Debrid-Link's one completion rule: a status of 100 or
-// more (its values combine like flags), or a progress of 100.
-func TestDebridLinkCompletionShared(t *testing.T) {
+func TestDebridLinkCompletionKeepsPlayBehavior(t *testing.T) {
 	for _, c := range []struct {
 		status, percent int
-		finished        bool
+		play, keep      bool
 	}{
-		{99, 40, false},
-		{100, 40, true},
-		{101, 40, true},
-		{4, 40, false},
-		{4, 100, true}, // progress alone
-		{0, 100, true},
-		{0, 0, false},
+		{99, 40, false, false},
+		{100, 40, true, true},
+		{101, 40, false, true},
+		{101, 100, true, true},
+		{4, 40, false, false},
+		{4, 100, true, true},
+		{0, 100, true, true},
+		{0, 0, false, false},
 	} {
 		play := dlComplete(&dlTorrent{Status: c.status, DownloadPercent: c.percent})
 		var r keepDLRow
@@ -40,8 +39,40 @@ func TestDebridLinkCompletionShared(t *testing.T) {
 			t.Fatal(err)
 		}
 		keep := classifyKeepRow(r)
-		if play != c.finished || (keep == ObservedFinished) != c.finished || keep != ObservedFinished && keep != ObservedTransfer {
-			t.Errorf("status %d, progress %d: Play complete %t, Keep %v, want finished %t", c.status, c.percent, play, keep, c.finished)
+		if play != c.play || (keep == ObservedFinished) != c.keep || keep != ObservedFinished && keep != ObservedTransfer {
+			t.Errorf("status %d, progress %d: Play complete %t, Keep %v, want Play complete %t and Keep finished %t", c.status, c.percent, play, keep, c.play, c.keep)
+		}
+	}
+}
+
+func TestKeepObservationPartialContent(t *testing.T) {
+	for _, tc := range []struct {
+		kind        string
+		empty, held string
+	}{
+		{config.DebridAllDebrid, obsEmpty["/v4.1/magnet/status"],
+			`{"status":"success","data":{"magnets":[{"id":7,"hash":"` + testHash + `","statusCode":4}]}}`},
+		{config.DebridTorrin, obsEmpty[torrinJobsPath], `[{"id":"7","info_hash":"` + testHash + `","status":"complete"}]`},
+	} {
+		for _, body := range []struct {
+			name, payload string
+			rows          int
+		}{
+			{"empty", tc.empty, 0},
+			{"positive row", tc.held, 1},
+		} {
+			t.Run(tc.kind+"/"+body.name, func(t *testing.T) {
+				s, _ := obsService(t, []string{tc.kind}, func(_ string, _ *http.Request) (int, string) {
+					return http.StatusPartialContent, body.payload
+				})
+				got := s.ObserveKeepAccounts(t.Context(), func(context.Context) (time.Time, error) { return obsTime, nil })[0]
+				if got.Coverage != CoveragePartial || !errors.Is(got.Err, ErrListIncomplete) || got.CanProveAbsence() || len(got.Rows) != body.rows {
+					t.Fatalf("partial listing: coverage %v, error %v, can prove absence %t, rows %v", got.Coverage, got.Err, got.CanProveAbsence(), got.Rows)
+				}
+				if body.rows == 1 && (!got.CanShowPresence() || got.Rows[0] != (ObservedItem{ObservedTorrent, "7", testHash, ObservedFinished})) {
+					t.Fatalf("partial listing lost its positive evidence: %v", got.Rows)
+				}
+			})
 		}
 	}
 }

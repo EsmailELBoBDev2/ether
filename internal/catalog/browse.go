@@ -618,6 +618,11 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 		if items, err = c.titlesInKeyOrder(ctx, keys); err != nil {
 			return core.Page{}, err
 		}
+	case c.usePostgresMovieTitlePage(q, conditions, indexedClientPage || core.BoundedItemTotals(ctx)):
+		query := c.postgresMovieTitlePage(conditions)
+		if items, err = c.queryPagedTitles(ctx, query, append(args, limit, offset)...); err != nil {
+			return core.Page{}, err
+		}
 	case titleHint != "":
 		scope := titlePageScope{filter: ckey, viewer: q.Filter.CatalogViewerID, gen: gen, minute: minBucket}
 		keys, err := c.smallTitlePageKeys(ctx, titleHint, c.genreProbe(pageWhere, q.Filter), pageArgs, offset, limit, scope, cacheable)

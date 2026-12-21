@@ -1257,6 +1257,42 @@ func (a Source) List(ctx context.Context, req frontend.ArtworkRequest) ([]fronte
 	return out, complete, nil
 }
 
+// ListChannelPage resolves the current logo descriptors for a page of channels
+// before loading their metadata in bounded batches. Missing or unauthorized
+// channels are omitted, as with an unsuccessful List call.
+func (a Source) ListChannelPage(ctx context.Context, viewer *core.Viewer, device core.Device, channels []string) map[string][]frontend.Image {
+	const batchSize = 128
+	withMetadata := a.Metadata != nil && frontend.ArtworkMetadataWanted(ctx) && !frontend.CollectionCardArtwork(ctx)
+	out := make(map[string][]frontend.Image, len(channels))
+	for keys := range slices.Chunk(channels, batchSize) {
+		var lookups []artworkMetadataLookup
+		for _, id := range keys {
+			if _, listed := out[id]; listed {
+				continue
+			}
+			req := frontend.ArtworkRequest{Viewer: viewer, Device: device, Channel: id}
+			entries, complete, err := a.entries(ctx, req)
+			if err != nil || !complete {
+				continue
+			}
+			out[id] = make([]frontend.Image, 0, len(entries))
+			for _, entry := range entries {
+				if withMetadata {
+					lookups = append(lookups, artworkMetadataLookup{request: req, image: entry.image})
+				} else {
+					out[id] = append(out[id], entry.image)
+				}
+			}
+		}
+		batchCtx := a.meta.Preload(ctx, lookups)
+		for _, lookup := range lookups {
+			id := lookup.request.Channel
+			out[id] = append(out[id], a.Metadata(batchCtx, lookup.request, lookup.image))
+		}
+	}
+	return out
+}
+
 var _ frontend.Artwork = Source{}
 
 func (a Source) generatedPoster(ctx context.Context, t, virtualSeason *core.Title, kind string) (artwork.TitlePoster, bool) {

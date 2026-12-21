@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -2218,19 +2219,31 @@ func (s *surfaceExperience) loadRows(ctx context.Context, req frontend.RowReques
 	}
 	channelCtx := core.WithLiveApp(ctx, string(s.protocol))
 	channelImages := s.protocol != "stremio" || issue
-	if batch, ok := s.artwork.(interface {
+	prepare, canPrepare := s.artwork.(interface {
 		PrepareChannelArtwork(context.Context, *core.Viewer, []string) (context.Context, error)
-	}); ok && active != nil && channelImages {
+	})
+	batch, canBatch := s.artwork.(interface {
+		ListChannelPage(context.Context, *core.Viewer, core.Device, []string) map[string][]frontend.Image
+	})
+	var channelPage map[string][]frontend.Image
+	if active != nil && channelImages && (canPrepare || canBatch) {
 		var ids []string
+		seen := make(map[string]bool)
 		for _, row := range rows {
 			for _, entry := range row.Entries {
-				if entry.LiveChannel != nil {
-					ids = append(ids, entry.LiveChannel.ID)
+				if channel := entry.LiveChannel; channel != nil && !seen[channel.ID] {
+					seen[channel.ID] = true
+					ids = append(ids, channel.ID)
 				}
 			}
 		}
-		if prepared, err := batch.PrepareChannelArtwork(channelCtx, active, ids); err == nil {
-			channelCtx = prepared
+		if canPrepare {
+			if prepared, err := prepare.PrepareChannelArtwork(channelCtx, active, ids); err == nil {
+				channelCtx = prepared
+			}
+		}
+		if canBatch {
+			channelPage = batch.ListChannelPage(channelCtx, active, req.Device, ids)
 		}
 	}
 	for _, row := range rows {
@@ -2245,8 +2258,11 @@ func (s *surfaceExperience) loadRows(ctx context.Context, req frontend.RowReques
 				channel.Logo = ""
 				// Stremio Home snapshots feed title-only catalogues.
 				if active != nil && s.artwork != nil && channelImages {
-					images, complete, e := s.artwork.List(channelCtx, frontend.ArtworkRequest{Viewer: active, Device: req.Device, Channel: channel.ID})
-					if e == nil && complete {
+					if canBatch {
+						if images, ok := channelPage[channel.ID]; ok {
+							channel.Images = slices.Clone(images)
+						}
+					} else if images, complete, err := s.artwork.List(channelCtx, frontend.ArtworkRequest{Viewer: active, Device: req.Device, Channel: channel.ID}); err == nil && complete {
 						channel.Images = images
 					}
 				}

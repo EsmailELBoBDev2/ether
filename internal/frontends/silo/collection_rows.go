@@ -93,22 +93,32 @@ func collectionViewFor(typ frontend.MediaType, views []frontend.View) string {
 	return ""
 }
 
+// collectionPreviewTitles is how many leading titles a card may take its
+// preview from: the first one the viewer may open that has a backdrop.
+const collectionPreviewTitles = 6
+
 // paintCollectionHeroes gives each card of a row of logos the backdrop of a
 // title it holds, so the hero shows the service's films rather than its logo.
+// A collection with no eligible title keeps its own artwork.
 func (i *instance) paintCollectionHeroes(r *http.Request, v *frontend.Viewer, credential string, cards []any, keys []frontend.RatingKey) {
-	reader, ok := i.host.Experience.(frontend.CollectionReads)
+	reader, ok := i.host.Experience.(frontend.CollectionPreviews)
 	if !ok || len(cards) != len(keys) {
 		return
 	}
-	picks := make([][]frontend.Title, len(keys))
+	picks, err := reader.CollectionPreviewTitles(r.Context(), v, keys, collectionPreviewTitles)
+	if err != nil {
+		i.logSectionError("collection-previews", frontend.PlacementHome, "", "", err)
+		return
+	}
 	var all []frontend.Title
-	for n, key := range keys {
-		page, err := reader.CollectionReadItems(r.Context(), v, key, false, -1, 0, 6)
-		if err != nil {
-			continue
+	seen := map[frontend.RatingKey]bool{}
+	for _, key := range keys {
+		for _, t := range picks[key] {
+			if !seen[t.Key] {
+				seen[t.Key] = true
+				all = append(all, t)
+			}
 		}
-		picks[n] = page.Titles
-		all = append(all, page.Titles...)
 	}
 	if len(all) == 0 {
 		return
@@ -119,7 +129,7 @@ func (i *instance) paintCollectionHeroes(r *http.Request, v *frontend.Viewer, cr
 		if !ok {
 			continue
 		}
-		for _, t := range picks[n] {
+		for _, t := range picks[keys[n]] {
 			hero := map[string]any{}
 			i.paintCatalogArtwork(r, art[t.Key], hero)
 			if u, ok := hero["backdrop_url"].(string); ok && u != "" {

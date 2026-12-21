@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/homepublish"
 )
 
@@ -52,6 +53,67 @@ func TestVelaMaterializedCollectionDoesNotRepublishHome(t *testing.T) {
 	after, err := homepublish.Revision(ctx, h.db)
 	if err != nil || before != after || builds != 0 {
 		t.Fatalf("saved members started a second publication: revision=%d→%d pending=%d err=%v", before, after, builds, err)
+	}
+}
+
+func TestPlexMoviesHomeOverlapReadsMaterializedCollection(t *testing.T) {
+	cols := &materializedCollections{}
+	h := newHarness(t, func(o *Options) { o.Collections = cols })
+	viewer := &core.User{ID: 7, MaxContentRating: "PG"}
+	title := h.cat.titles[movieKey(8, 0)]
+	cols.rowsByViewer = map[int64]*core.CollectionRow{
+		viewer.ID: {CollectionID: "6", Hub: core.Hub{ID: "collection.6", Type: core.TypeMovie, Items: []core.Title{title}}},
+	}
+	mustSavePage(t, h.e, rpage(core.PageHome, prow(KindCollectionPrefix+"6", core.PlacementPinned, 1)))
+	ctx := frontend.WithSectionHubScope(core.WithPublishedCollectionReads(t.Context()), frontend.SectionHubScope{
+		Library: core.LibraryMovies, Media: core.TypeMovie,
+	})
+	for _, by := range []struct {
+		name string
+		ctx  context.Context
+	}{
+		{"section recency", context.WithValue(ctx, appPageKeysOnlyKey{}, true)},
+		{"section recommendations", context.WithValue(ctx, homeLeadReadKey{}, true)},
+	} {
+		t.Run(by.name, func(t *testing.T) {
+			plan := h.e.planFor(by.ctx, viewer.ID, surfHome)
+			rows, version := h.e.ownerRows(by.ctx, viewer, hubContext(testNow, core.DeviceTV), "", plan, false, nil)
+			if version >= 0 || len(rows) != 1 || len(rows[0].items) != 1 || rows[0].items[0].t.Key != title.Key {
+				t.Fatalf("movie overlap read got %d rows at owner revision %d", len(rows), version)
+			}
+			h.e.mu.Lock()
+			builds := len(h.e.owner)
+			h.e.mu.Unlock()
+			if builds != 0 {
+				t.Errorf("movie overlap read started %d owner publications", builds)
+			}
+		})
+	}
+}
+
+func TestPlexMoviesHomeOverlapPreservesPendingTitleWork(t *testing.T) {
+	title := core.Title{Key: core.MovieKey(42), Type: core.TypeMovie}
+	h := newHarness(t, func(o *Options) {
+		o.AppPageRows = func(ctx context.Context, _ *core.User, key core.PageKey, hc core.HubContext, _ int) ([]core.HomeRow, bool, error) {
+			if key != core.PageHome || hc.SectionID != 0 || !PlexMoviesHomeKeysOnly(ctx) {
+				t.Fatal("Movies overlap did not request Home title keys")
+			}
+			core.ReportHomeWorkPending(ctx)
+			return []core.HomeRow{{Kind: KindRecentlyAdded, Items: []core.Title{title}}}, true, nil
+		}
+	})
+	pending := false
+	ctx := frontend.WithSectionHubScope(core.WithHomeWorkPending(t.Context(), func() { pending = true }), frontend.SectionHubScope{
+		Library: core.LibraryMovies, Media: core.TypeMovie,
+	})
+	if PlexMoviesHomeKeysOnly(ctx) {
+		t.Fatal("normal Movies reads should still be able to build full Home rows")
+	}
+	hc := hubContext(testNow, core.DeviceTV)
+	hc.SectionID = int(core.LibraryMovies)
+	keys := h.e.RecentlyAddedHomeSkip(ctx, &core.User{ID: 7, MaxContentRating: "PG"}, hc, string(libPage(core.LibraryMovies)))
+	if !keys[title.Key] || !pending {
+		t.Errorf("Movies Home overlap keys %v, pending %t", keys, pending)
 	}
 }
 

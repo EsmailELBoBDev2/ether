@@ -516,7 +516,7 @@ func (a *App) experienceAdditionalRows(ctx context.Context, req frontend.RowRequ
 			return a.discoveryPersonal.Hubs(ctx, viewer, limit)
 		}}
 	}
-	if a.livetv != nil && a.cfg.Read().LiveTV.AppsOffered() {
+	if a.livetv != nil && a.cfg.Read().LiveTV.AppsOffered() && !personalize.PlexMoviesHomeKeysOnly(ctx) {
 		composer.Live = experienceHomeLive{Service: a.livetv}
 	}
 	return composer.Rows(ctx, req)

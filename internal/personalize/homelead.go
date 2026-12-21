@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/reqmemo"
 )
 
@@ -216,6 +217,17 @@ type appPageKeysOnlyKey struct{}
 func AppPageKeysOnly(ctx context.Context) bool {
 	keysOnly, _ := ctx.Value(appPageKeysOnlyKey{}).(bool)
 	return keysOnly
+}
+
+// PlexMoviesHomeKeysOnly identifies the title lookup for a Movies section's
+// Recently Added overlap. Live guide rows cannot supply movie rating keys.
+func PlexMoviesHomeKeysOnly(ctx context.Context) bool {
+	return AppPageKeysOnly(ctx) && plexMoviesSectionScope(ctx)
+}
+
+func plexMoviesSectionScope(ctx context.Context) bool {
+	scope := frontend.SectionHubScopeFrom(ctx)
+	return scope.Library == core.LibraryMovies && scope.Media == core.TypeMovie
 }
 
 // RecentlyAddedHomeSkip returns the Home titles a library page's Recently

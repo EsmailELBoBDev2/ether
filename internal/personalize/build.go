@@ -1575,7 +1575,10 @@ func (e *Engine) ownerRows(ctx context.Context, user *core.User, hc core.HubCont
 		return nil, 0
 	}
 	requests, scopeKey := e.ownerRowScopes(pl, user)
-	if !wait && core.LiveApp(ctx) == "vela" && core.LocalResponse(ctx) {
+	leadRead, _ := ctx.Value(homeLeadReadKey{}).(bool)
+	movieOverlap := plexMoviesSectionScope(ctx) && (AppPageKeysOnly(ctx) || leadRead)
+	if !wait && (core.LiveApp(ctx) == "vela" && core.LocalResponse(ctx) ||
+		movieOverlap && core.PublishedCollectionReads(ctx)) {
 		if rows, complete := e.materializedOwnerRows(ctx, user, section, placed, requests, model); complete {
 			// A materialized collection already has a shared publication and
 			// its own refresh schedule. Publishing a viewer's copy would move
@@ -1612,7 +1615,6 @@ func (e *Engine) ownerRows(ctx context.Context, user *core.User, hc core.HubCont
 	sources := e.ownerSourcesFor(user, revisions, requests)
 	day := hc.Now.Format("2006-01-02")
 	prevDay := hc.Now.AddDate(0, 0, -1).Format("2006-01-02")
-	leadRead, _ := ctx.Value(homeLeadReadKey{}).(bool)
 	cachedOnly := false
 	e.mu.Lock()
 	if pl.seasonalOnly != "" {

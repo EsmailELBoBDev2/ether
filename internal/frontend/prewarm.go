@@ -63,8 +63,9 @@ type PlayMetadataProber interface {
 	ProbePlayMetadata(context.Context, *User, RatingKey, ClientCaps) error
 }
 
-// PlexTapPreparationTimeout is the lifetime of the selected file lookup.
-const PlexTapPreparationTimeout = core.PlexTapPreparationTimeout
+// SelectedSourcePreparationTimeout is the shared lifetime of the selected
+// queue item's file lookup and the track reads waiting on it.
+const SelectedSourcePreparationTimeout = core.SelectedSourcePreparationTimeout
 
 // WithQueuePlayProbe marks a probe bounded by a shared queue-item deadline.
 func WithQueuePlayProbe(ctx context.Context) context.Context {

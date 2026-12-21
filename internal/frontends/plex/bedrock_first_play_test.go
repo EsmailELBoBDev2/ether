@@ -979,8 +979,8 @@ func TestDirectPlayFirstPlayExposesEmbeddedSubtitlesAndSelectsAlwaysOn(t *testin
 				select {
 				case deadline := <-observer.joining:
 					close(pick.release)
-					if deadline.Before(started.Add(core.PlexTapPreparationTimeout)) {
-						t.Errorf("metadata loses the selected probe before it finishes: budget %v, want at least %v", deadline.Sub(started), core.PlexTapPreparationTimeout)
+					if deadline.Before(started.Add(core.SelectedSourcePreparationTimeout)) {
+						t.Errorf("metadata loses the selected probe before it finishes: budget %v, want at least %v", deadline.Sub(started), core.SelectedSourcePreparationTimeout)
 					}
 					meta1 = <-metaDone
 					pq = <-queueDone

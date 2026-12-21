@@ -64,6 +64,10 @@ func (e *adoptEnv) trial(take func(*adoptEnv)) {
 	t := e.t
 	t.Helper()
 	hold, entered, recording, record := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
+	releaseClaim := sync.OnceFunc(func() { close(hold) })
+	releaseRemoval := sync.OnceFunc(func() { close(record) })
+	defer releaseClaim()
+	defer releaseRemoval()
 	var o1, o2 sync.Once
 	setBeforeWrite(e.a.claims, func(ctx context.Context) bool {
 		kind, _ := ctx.Value(claimOpKindKey{}).(string)
@@ -86,12 +90,20 @@ func (e *adoptEnv) trial(take func(*adoptEnv)) {
 	}
 	e.f.clock.add(listTTL - 5*time.Second)
 	e.a.claims.write("hold", `SELECT 1`)
-	<-entered
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("claim writer did not reach the hold")
+	}
 	if err := e.f.run(core.WithExplicitPlay(t.Context()), e.a); !errors.Is(err, core.ErrNotCached) || e.f.adds.Load() != 1 {
 		t.Fatalf("trial: %v, adds %d", err, e.f.adds.Load())
 	}
-	close(hold)
-	<-recording // the delete's own record is being written
+	releaseClaim()
+	select {
+	case <-recording: // the delete's own record is being written
+	case <-time.After(5 * time.Second):
+		t.Fatal("the eligible trial did not record a removal intent")
+	}
 	if e.f.removes.Load() != 0 {
 		t.Fatal("deleted before its record")
 	}
@@ -103,7 +115,7 @@ func (e *adoptEnv) trial(take func(*adoptEnv)) {
 	if take != nil {
 		take(e)
 	}
-	close(record)
+	releaseRemoval()
 	waitFor(t, "the delete's decision", func() bool { return e.saw("removed", "kept") })
 	flushClaims(t, e.a.claims)
 }
@@ -562,7 +574,7 @@ func TestRemovalPrivatePlayAdopts(t *testing.T) {
 			e := newAdoptEnv(t, r.kind, r.nodes)
 			var took, claimErr error
 			var committed bool
-			e.trial(func(e *adoptEnv) {
+			play := func(e *adoptEnv) {
 				p := Payload{InfoHash: testHash, Magnet: bareMagnet(testHash), Private: true}
 				if r.held {
 					p.TorrentID = "77"
@@ -576,7 +588,32 @@ func TestRemovalPrivatePlayAdopts(t *testing.T) {
 						AND item_id = '77' AND state = 'acked'
 					)`, e.b.active()[0].accountFP(), testHash).Scan(&committed)
 				}
-			})
+			}
+			wantProof, wantState := proofStrong, removeKept
+			var attemptedRemoval atomic.Bool
+			switch r.kind {
+			case "torbox":
+				// The one-second timestamp proof cannot start a removal.
+				// Exercise the same cross-node private Play on the retained ID.
+				wantProof, wantState = proofPartial, ""
+				setBeforeWrite(e.a.claims, func(ctx context.Context) bool {
+					if ctx.Value(claimOpKindKey{}) == "removing" {
+						attemptedRemoval.Store(true)
+					}
+					return true
+				})
+				if err := e.f.run(core.WithExplicitPlay(t.Context()), e.a); !errors.Is(err, core.ErrNotCached) || pendingTorrent(err) != "77" || e.f.adds.Load() != 1 {
+					t.Fatalf("TorBox trial: %v, adds %d", err, e.f.adds.Load())
+				}
+				e.f.listed.Store(true)
+				e.f.clock.add(6 * time.Second)
+				play(e)
+			case "alldebrid":
+				wantProof = proofADFresh
+				e.trial(play)
+			default:
+				e.trial(play)
+			}
 			if !errors.Is(took, core.ErrPrivateUncached) {
 				t.Fatalf("the private Play answered %v", took)
 			}
@@ -601,9 +638,14 @@ func TestRemovalPrivatePlayAdopts(t *testing.T) {
 			if got := e.f.removes.Load(); got != 0 {
 				t.Fatalf("deleted the item a private Play adopted (%d)", got)
 			}
-			var removeState string
-			if err := e.db.QueryRowContext(t.Context(), `SELECT remove_state FROM debrid_claims ORDER BY sent_at, claim_id LIMIT 1`).Scan(&removeState); err != nil || removeState != removeKept {
-				t.Fatalf("trial's row %q (%v), want %q", removeState, err, removeKept)
+			if r.kind == "torbox" && (attemptedRemoval.Load() || e.f.adds.Load() != 1) {
+				t.Fatalf("retained TorBox item: removal intent attempted=%t, adds=%d", attemptedRemoval.Load(), e.f.adds.Load())
+			}
+			var proof, removeState string
+			var started int64
+			err := e.db.QueryRowContext(t.Context(), `SELECT proof, remove_state, remove_started_at FROM debrid_claims ORDER BY sent_at, claim_id LIMIT 1`).Scan(&proof, &removeState, &started)
+			if err != nil || proof != wantProof || removeState != wantState || (started != 0) != (wantState == removeKept) {
+				t.Fatalf("trial's proof=%q removal=%q started=%d (%v), want proof=%q removal=%q", proof, removeState, started, err, wantProof, wantState)
 			}
 		})
 	}

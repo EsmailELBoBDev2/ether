@@ -20,10 +20,9 @@ type deliverySample struct {
 	stallAt   time.Time
 }
 type deliveryState struct {
-	mu                 sync.Mutex
-	samples            map[string]deliverySample
-	slow               map[playbackSourceKey]int64
-	channelTrialStalls map[string]time.Time
+	mu      sync.Mutex
+	samples map[string]deliverySample
+	slow    map[playbackSourceKey]int64
 }
 
 func (s *Service) ObserveSlowPlaybackSource(title core.RatingKey, r core.Release) {
@@ -255,15 +254,18 @@ func (s *Service) ChannelSourceAllowed(ctx context.Context, r core.Release, caps
 		return true
 	}
 	if probe, ok := s.probedMediaIn(ctx, r); ok {
+		if caps.PreloadsChannelSource() && probe.Video() != nil && !releasepolicy.ChannelPreloadMediaAllowed(r, "", probe) {
+			return false
+		}
 		r.Info.Stereo3D = releaseparse.StereoLayout(r, "", probe)
 	}
-	if title == nil || title.Runtime <= 0 || !releasepolicy.ChannelSourceAllowed(r, title.Runtime, caps.BroadcastBitrateKbps) {
+	if title == nil || !releasepolicy.ChannelSourceAllowed(r, title.Runtime, caps) {
 		return false
 	}
 	// Pack and direct-link listings may not have an individual file size.
 	// Playback rechecks this gate with the selected file before admission.
-	if r.Size <= 0 {
-		return true
+	if r.Size <= 0 || title.Runtime <= 0 {
+		return caps.PreloadsChannelSource() || title.Runtime > 0
 	}
 	required := float64(r.Size) / title.Runtime.Seconds()
 	now := s.now()

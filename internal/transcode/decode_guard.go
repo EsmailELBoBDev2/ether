@@ -44,7 +44,7 @@ func (m *Manager) guardDecode(spec *runSpec, release string) {
 	// The VCN 3 decoder can hang on a UHD Main10 VOD opening even at
 	// offset zero. Pick software decode before FFmpeg submits frames.
 	// The process watchdog cannot recover a wedged GPU.
-	if !spec.LiveInput && isUHDMain10HEVC(v) && amdVAAPIMain10Unsafe(vaapiDevice(spec.Accel)) {
+	if !spec.LiveInput && isUHDMain10HEVC(v) && spec.Features.drmGraphics(spec.Accel).main10Unsafe() {
 		spec.SoftwareDecode = true
 		return
 	}

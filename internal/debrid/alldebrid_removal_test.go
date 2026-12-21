@@ -118,7 +118,7 @@ func TestAllDebridRemovalUsesFreshBaselineAfterPacing(t *testing.T) {
 			scope := claimTestScope(db, config.DebridAllDebrid, true)
 			req := acquireReq(true)
 			req.claims = scope
-			acq, err := p.Acquire(t.Context(), req)
+			acq, err := p.Acquire(core.WithExplicitPlay(t.Context()), req)
 			scope.settle(acq, err)
 			settleRemovals(t, scope)
 			wantErr := tc.wantErr

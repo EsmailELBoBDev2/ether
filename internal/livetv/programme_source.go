@@ -35,6 +35,23 @@ func (r *programmeSourceResult) close() {
 		r.release()
 	}
 }
+
+// sourceStateLocked is an airing's source history, created on first use.
+func (p *scheduleBroadcastPlanner) sourceStateLocked(id string) *programmeSourceState {
+	if p.sources == nil {
+		p.sources = map[string]*programmeSourceState{}
+	}
+	state := p.sources[id]
+	if state == nil {
+		if len(p.sources) >= 16 {
+			clear(p.sources)
+		}
+		state = &programmeSourceState{excluded: map[core.RatingKey][]string{}}
+		p.sources[id] = state
+	}
+	return state
+}
+
 func (p *scheduleBroadcastPlanner) programmeCaps() core.ClientCaps {
 	caps := p.caps
 	caps.BroadcastBitrateKbps = 3000
@@ -56,20 +73,13 @@ func (p *scheduleBroadcastPlanner) programmeCaps() core.ClientCaps {
 // After an on-air failure, discovery can prepare one new substitute per
 // attempt while the channel keeps publishing.
 func (p *scheduleBroadcastPlanner) openProgrammeSources(parent context.Context, c Channel, programme Programme, plan broadcastPlan, plannedAt []time.Time) (transcode.Decoder, func(), error) {
+	if winner := p.openBestCopy(parent, c, programme, plan, plannedAt); winner != nil {
+		return p.airProgrammeSource(parent, programme, plan, winner)
+	}
 	ctx, cancel := context.WithTimeout(parent, programmeSourceDeadline)
 	defer cancel()
 	p.sourceMu.Lock()
-	if p.sources == nil {
-		p.sources = map[string]*programmeSourceState{}
-	}
-	state := p.sources[plan.id]
-	if state == nil {
-		if len(p.sources) >= 16 {
-			clear(p.sources)
-		}
-		state = &programmeSourceState{excluded: map[core.RatingKey][]string{}}
-		p.sources[plan.id] = state
-	}
+	state := p.sourceStateLocked(plan.id)
 	state.release = ""
 	recoveryTried := state.recoveryTried
 	p.sourceMu.Unlock()
@@ -233,7 +243,53 @@ settled:
 	if winner == nil {
 		return nil, nil, last
 	}
+	return p.airProgrammeSource(parent, programme, plan, winner)
+}
+
+const (
+	// A programme's best copy may use the time before it airs, but must leave
+	// enough to open the ordinary copy as always.
+	bestCopyReserve = 30 * time.Second
+	bestCopyLeast   = 15 * time.Second
+	bestCopyMost    = time.Minute
+)
+
+// openBestCopy opens an upcoming programme's best copy, chosen as for a movie
+// and without the ordinary channel limit on its size. nil means that there is
+// no time for it, or that it did not open: the ordinary copy is used.
+func (p *scheduleBroadcastPlanner) openBestCopy(parent context.Context, c Channel, programme Programme, plan broadcastPlan, plannedAt []time.Time) *programmeSourceResult {
+	spare := min(bestCopyMost, programme.Start.Sub(p.s.o.Now())-bestCopyReserve)
+	if spare < bestCopyLeast || programme.Item.Key == 0 || programme.Item.BreakReleaseID != "" ||
+		p.s.knownUnavailable(parent, programme.Item.Key) || !p.s.allowed(parent, &p.user, c, &programme) {
+		return nil
+	}
 	p.sourceMu.Lock()
+	if state := p.sources[plan.id]; state != nil && (state.recoveryTried != nil || len(state.excluded[programme.Item.Key]) > 0) {
+		p.sourceMu.Unlock()
+		return nil // it already failed once for this airing
+	}
+	p.sourceMu.Unlock()
+	ctx, cancel := context.WithTimeout(parent, spare)
+	defer cancel()
+	caps := p.programmeCaps()
+	caps.BroadcastPreloadSource = true
+	result := p.openProgrammeCandidate(ctx, parent, c, programme, programme, plan, plannedAt, caps, false)
+	if result.err != nil {
+		p.s.o.Logger.Info("library channel uses the ordinary copy", "channel", c.ID, "programme", programme.ID, "reason", result.err)
+		return nil
+	}
+	attrs := []any{"channel", c.ID, "programme", programme.ID, "release", result.releaseID, "bitrate_kbps", result.info.BitrateKbps}
+	if v := result.info.Video(); v != nil {
+		attrs = append(attrs, "height", v.Height, "codec", v.Codec)
+	}
+	p.s.o.Logger.Info("library channel prepared the best copy", attrs...)
+	return &result
+}
+
+// airProgrammeSource hands an opened source to the channel.
+func (p *scheduleBroadcastPlanner) airProgrammeSource(parent context.Context, programme Programme, plan broadcastPlan, winner *programmeSourceResult) (transcode.Decoder, func(), error) {
+	p.sourceMu.Lock()
+	state := p.sourceStateLocked(plan.id)
 	state.key, state.release = winner.candidate.Item.Key, winner.releaseID
 	p.sourceMu.Unlock()
 	if winner.candidate.Item.Key != programme.Item.Key {

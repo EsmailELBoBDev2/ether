@@ -199,6 +199,7 @@ func (s *Service) playShareKey(ctx context.Context, req core.ResolveRequest, pro
 		QualityRuleMaxBitrate int                 `json:"qmb,omitempty"`
 		UploadBudgetCap       int                 `json:"ubc,omitempty"`
 		BroadcastBitrate      int                 `json:"bb,omitempty"`
+		BroadcastPreload      bool                `json:"bpr,omitempty"`
 		DeviceMaxHeight       int                 `json:"dmh,omitempty"`
 		DeviceMaxHeightKnown  bool                `json:"dmhk,omitempty"`
 		DVProfilesForced      bool                `json:"dvf,omitempty"`
@@ -225,6 +226,7 @@ func (s *Service) playShareKey(ctx context.Context, req core.ResolveRequest, pro
 		QualityRuleMaxBitrate: req.Client.QualityRuleMaxBitrateKbps,
 		UploadBudgetCap:       req.Client.UploadBudgetCapKbps,
 		BroadcastBitrate:      req.Client.BroadcastBitrateKbps,
+		BroadcastPreload:      req.Client.PreloadsChannelSource(),
 		DeviceMaxHeight:       req.Client.DeviceMaxHeight,
 		DeviceMaxHeightKnown:  req.Client.DeviceMaxHeightCaptured,
 		DVProfilesForced:      req.Client.DVProfilesForced,

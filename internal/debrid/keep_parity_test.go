@@ -43,10 +43,12 @@ import (
 //   - the removals so far;
 //   - after each add, the class of the error it returned.
 //
-// The one intended difference is the file chooser for an episode: where
+// The file chooser for an episode has one intended difference: where
 // Keep's chooser refuses a file the old chooser would take, the add must
 // end as the old code ends when its own chooser refuses (the recorded
 // conversation shows the old code a file its chooser refuses).
+// Current cleanup rules also change the two provider traces described in
+// parityCleanupTrace. All other steps still compare with the recorded base.
 //
 // The expected traces, testdata/keep_parity.golden.json, were recorded by
 // this file, copied onto a clean checkout of commit
@@ -360,6 +362,7 @@ func runParity(t *testing.T, row parityRow, before bool, keepAdd func(context.Co
 	var s *Service
 	var mu sync.Mutex
 	var trace parityTrace
+	var addReturned chan struct{}
 	reads, selected := 0, false
 	item, listedOnce := "77", false
 	normalize := func(v string) string {
@@ -481,6 +484,19 @@ func runParity(t *testing.T, row parityRow, before bool, keepAdd func(context.Co
 	})
 	s = parityService(t, f, db, row.remove)
 	keepAll(s)
+	if !before && row.kind == "alldebrid" && !row.download {
+		// Observe the deferred status read and delete after the add has
+		// finished updating its caches, so their snapshots are reproducible.
+		setBeforeWrite(s.claims, func(ctx context.Context) bool {
+			if ctx.Value(claimOpKindKey{}) == "removing" {
+				mu.Lock()
+				done := addReturned
+				mu.Unlock()
+				<-done
+			}
+			return true
+		})
+	}
 	rel := keepFilm()
 	if row.episode {
 		rel = keepEpisode()
@@ -514,15 +530,17 @@ func runParity(t *testing.T, row parityRow, before bool, keepAdd func(context.Co
 		}
 		mu.Lock()
 		readsBefore := reads
+		addReturned = make(chan struct{})
 		mu.Unlock()
 		err := keepAdd(ctx, s, s.active()[0].config().ID, req)
+		close(addReturned)
 		if refusal != nil {
 			if rerr := refusal(err); rerr != nil {
 				t.Error(rerr)
 			}
 		}
 		flushClaims(t, s.claims)
-		if row.remove {
+		if row.remove || row.kind == "alldebrid" && !row.download {
 			// A removal decided once the add's claim is known runs off the
 			// add: it is over before the state is read.
 			s.cleanups.Wait()
@@ -614,6 +632,7 @@ func TestKeepAddMatchesBase(t *testing.T) {
 			if !ok {
 				t.Fatal("no recorded trace")
 			}
+			w = parityCleanupTrace(t, row, w, want)
 			got := runParity(t, row, false, parityKeepAdd)
 			if refused := parityDeviations[row.name()]; refused != "" {
 				checkDeviation(t, got, w, refused)
@@ -642,6 +661,40 @@ func TestKeepAddMatchesBase(t *testing.T) {
 			}
 		})
 	}
+}
+
+// parityCleanupTrace applies the two audited cleanup changes to the old
+// traces while continuing to compare every request, state snapshot and
+// return. These were single-state cached-only trials in the base.
+func parityCleanupTrace(t *testing.T, row parityRow, base parityTrace, goldens map[string]parityTrace) parityTrace {
+	t.Helper()
+	if row.download || len(row.states) != 1 || len(base.Steps) < 2 {
+		return base
+	}
+	i := len(base.Steps) - 2
+	remove, result := base.Steps[i], base.Steps[i+1]
+	switch {
+	case row.kind == "alldebrid" && remove.Request == "POST /v4/magnet/delete? form id=77":
+		// A fresh receipt still permits the delete. It now follows an exact
+		// status read and both requests see the acquisition's settled caches.
+		read := result
+		read.Request, read.Err, read.Removes = "GET /v4.1/magnet/status?id=77", "", 0
+		remove = read
+		remove.Request = "POST /v4/magnet/delete? form id=77"
+		base.Steps = append(slices.Clone(base.Steps[:i]), read, remove, result)
+	case row.kind == "torbox" && strings.HasPrefix(remove.Request, "POST /torrents/controltorrent?"):
+		// TorBox's time-based proof no longer permits the delete. The
+		// counterpart that retained this item already records its pending
+		// error, caches and item ID. The prefix remains the cached-only wire.
+		download := row
+		download.download = true
+		kept := goldens[download.name()].Steps
+		if len(kept) == 0 || kept[len(kept)-1].Request != "add returned" || kept[len(kept)-1].Removes != 0 {
+			t.Fatalf("no retained result for %s", download.name())
+		}
+		base.Steps = append(slices.Clone(base.Steps[:i]), kept[len(kept)-1])
+	}
+	return base
 }
 
 // parityDeviations are the conversations where a Keep add here stops at a

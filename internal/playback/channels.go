@@ -2,6 +2,7 @@ package playback
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -9,6 +10,9 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/releasepolicy"
 )
+
+// A policy refusal is specific to this channel request, not source health.
+var errChannelSourceLimit = errors.New("source outside channel policy")
 
 // PrepareChannel is an internal playout operation. One viewing session may
 // overlap at most three programme sources for continuity. The server and user
@@ -28,6 +32,11 @@ func (m *Manager) prepareChannelRelease(ctx context.Context, u *core.User, key c
 	}
 	if len(group) < 16 || len(group) > 128 || strings.ContainsAny(group, "/\\\x00\r\n") {
 		return nil, fmt.Errorf("invalid channel session")
+	}
+	if caps.PreloadsChannelSource() {
+		caps.MaxHeight = releasepolicy.ChannelSourceMaxHeight
+		caps.MaxBitrateKbps = 0
+		caps.BroadcastReadyRelease = ""
 	}
 	id := m.prepareIdentity(u.ID, key, caps, release, release != "", release != "")
 	m.mu.Lock()
@@ -117,11 +126,7 @@ func (m *Manager) reservationCountsForMultiviewLocked(id identity, mvGroup strin
 	add := func(other identity, unit string) {
 		g := m.channelGroups[other]
 		if group != "" && g == group && other.userID == id.userID {
-			// The single supplemental local trial must not occupy any of
-			// the three source slots the normal programme path relies on.
-			if strings.HasPrefix(id.clientID, channelTrialClientPrefix) == strings.HasPrefix(other.clientID, channelTrialClientPrefix) {
-				children++
-			}
+			children++
 			return
 		}
 		if strings.HasPrefix(g, "broadcast-") {
@@ -280,11 +285,7 @@ func (m *Manager) channelSourceAllowed(ctx context.Context, s *session, r core.R
 	if r.Info.FullSeason {
 		r.Size = 0
 	}
-	if trial, _ := ctx.Value(channelUpgradeKey{}).(*channelUpgrade); trial != nil {
-		return r.ID == trial.resolution.Release.ID && r.GUID == trial.resolution.Release.GUID &&
-			releasepolicy.ChannelUpgradeListingAllowed(r, trial.request)
-	}
-	if s.title == nil || !releasepolicy.ChannelSourceAllowed(r, s.title.Runtime, s.caps.BroadcastBitrateKbps) {
+	if s.title == nil || !releasepolicy.ChannelSourceAllowed(r, s.title.Runtime, s.caps) {
 		return false
 	}
 	if policy, ok := m.deps.Resolver.(interface {
@@ -322,7 +323,7 @@ func (m *Manager) ChannelReadyRelease(ctx context.Context, u *core.User, key cor
 		return "", false
 	}
 	rec, err := m.resume.get(ctx, u.ID, key)
-	if err != nil || rec == nil || rec.size <= 0 || rec.duration <= 0 || m.now().Before(rec.updatedAt) || m.now().Sub(rec.updatedAt) > 5*time.Minute || !sourceFitsBitrate(rec.size, rec.duration, 0, caps.BroadcastBitrateKbps) {
+	if err != nil || rec == nil || rec.size <= 0 || rec.duration <= 0 || m.now().Before(rec.updatedAt) || m.now().Sub(rec.updatedAt) > 5*time.Minute || !sourceFitsBitrate(rec.size, rec.duration, 0, caps.ChannelSourceBitrateLimit()) {
 		return "", false
 	}
 	remembered, ok := m.deps.Resolver.(interface {

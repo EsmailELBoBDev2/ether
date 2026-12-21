@@ -12,6 +12,7 @@ type DiscoveryArtworkSelection struct {
 	Title                                       *core.Title
 	Enabled                                     bool
 	BackdropPath                                string
+	PinnedChildPath                             string
 	BackdropPinned                              bool
 	ReleaseFrame                                bool
 	ReleaseLabel                                string

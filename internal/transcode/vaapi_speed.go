@@ -109,6 +109,7 @@ type vaapiSpeedCache struct {
 	mu           sync.Mutex
 	wg           sync.WaitGroup
 	runs         map[vaapiSpeedKey]*vaapiSpeedEntry
+	observed     map[vaapiSpeedKey]bool
 	liveSDR      *vaapiSpeedEntry
 	liveSDRScope context.Context
 	last         *VAAPIToneDecision
@@ -219,9 +220,35 @@ func (c *vaapiSpeedCache) measuredLowerUnavailable(key vaapiSpeedKey, vulkanUnav
 // Start calibration on demand. Serial measurements avoid benchmarking routes
 // against other calibration jobs.
 func (c *vaapiSpeedCache) demand(key vaapiSpeedKey) (vaapiSpeedResult, <-chan struct{}) {
+	if c.m.opts.hardwareCachePath != "" || c.m.opts.hardwareSource != nil {
+		if result, ok := c.measured(key); ok {
+			return result, nil
+		}
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.observed == nil {
+			c.observed = make(map[vaapiSpeedKey]bool)
+		}
+		if len(c.observed) < 128 {
+			c.observed[key] = true
+		}
+		return vaapiSpeedResult{}, nil
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.demandLocked(key, true)
+}
+
+func (c *vaapiSpeedCache) checkObserved() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	// Serial calibration already owns an idle gate. Start at most one new
+	// demand per scheduler pass so this queue remains bounded under churn.
+	for key := range c.observed {
+		c.demandLocked(key, true)
+		delete(c.observed, key)
+		break
+	}
 }
 
 func (c *vaapiSpeedCache) demandLocked(key vaapiSpeedKey, sessionDemand bool) (vaapiSpeedResult, <-chan struct{}) {
@@ -268,11 +295,14 @@ func (c *vaapiSpeedCache) demandLocked(key vaapiSpeedKey, sessionDemand bool) (v
 	entry := &vaapiSpeedEntry{done: make(chan struct{})}
 	c.runs[key] = entry
 	c.wg.Go(func() {
-		defer close(entry.done)
+		defer func() {
+			close(entry.done)
+			c.m.hardwareSpeedRevision.Add(1)
+		}()
 		for {
-			method := c.toneMethod(key.vaapiToneKey)
+			method := c.toneMethod(key)
 			revision := st.toneCapabilityRevision()
-			ctx, finish := vaapiCalibration.waitIdle(c.ctx)
+			ctx, finish := vaapiCalibration.waitIdleFor(c.ctx, c.m.opts.hardwareCachePath == "")
 			if finish == nil {
 				return
 			}
@@ -345,18 +375,20 @@ func vaapiToneScaleDownload(w, h int) []string {
 	return []string{vaapiScale(w, h, "p010le"), "hwdownload", "format=p010le"}
 }
 
-func (c *vaapiSpeedCache) toneMethod(key vaapiToneKey) vaapiToneMethod {
+func (c *vaapiSpeedCache) toneMethod(key vaapiSpeedKey) vaapiToneMethod {
 	st := c.state()
 	switch st.hw.Name {
 	case AccelQSV:
 		hw := st.hw
 		hw.Encoders = []string{key.encoder}
 		if st.feat.qsvToneMap != nil {
-			return vaapiToneMethod(st.feat.qsvToneMap.method(hw, st.feat, true))
+			return vaapiToneMethod(qsvToneMethodAt(st.feat, hw, true, key.input))
 		}
 	case AccelVAAPI:
 		if st.feat.vaapiToneMap != nil {
-			return st.feat.vaapiToneMap(key)
+			candidate := key.vaapiToneKey
+			candidate.probeHeight = key.input
+			return st.feat.vaapiToneMap(candidate)
 		}
 	}
 	return ""

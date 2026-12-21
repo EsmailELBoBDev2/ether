@@ -65,6 +65,19 @@ import {
   updateCustomElement,
   updateObjectPlacement,
 } from "./elements";
+import {
+  LayerFontControl,
+  LogoBoxControls,
+  ShadeBandControls,
+  TitleTextControls,
+} from "./DesignLayerControls";
+import {
+  DesignSectionControls,
+  RatingsLayerControls,
+  RibbonLayerControls,
+} from "./DesignSectionControls";
+import { withLayerSection } from "../designLayers";
+import { LandscapeControls } from "./LandscapeControls";
 import type { PosterInspectorProps } from "./types";
 
 const RIBBON_SWATCHES = [
@@ -734,6 +747,14 @@ export function PosterInspector({
       </p>
     ) : null;
 
+  const landscapeLook = settings.canvas?.landscapeLook;
+  const usesLegacyRibbon =
+    !landscapeLook ||
+    settings.ribbonContent === "network" ||
+    settings.ribbonContent === "network_and_label";
+  const setLandscapeLook = (look: typeof landscapeLook) =>
+    commitPatch({ canvas: { ...settings.canvas, landscapeLook: look } });
+
   if (selectedId && selectedLayer) {
     const isCustom = !isBuiltinLayerId(selectedId);
     const customEl = selectedLayer.custom;
@@ -879,63 +900,78 @@ export function PosterInspector({
 
         {/* Element-specific controls */}
         <InspectorSection title={selectedLayer.name} open>
+          {landscapeLook &&
+          (selectedLayer.kind === "landscape-shade" ||
+            selectedLayer.kind === "ribbon" ||
+            selectedLayer.kind === "logo" ||
+            selectedLayer.kind === "ratings") ? (
+            <LandscapeControls
+              look={landscapeLook}
+              layer={selectedLayer.kind}
+              disabled={disabled}
+              onChange={setLandscapeLook}
+            />
+          ) : null}
           {selectedLayer.kind === "ribbon" ? (
             <>
-              <VisualCardGrid<Exclude<RibbonShape, "" | "off">>
-                label={t("Shape")}
-                columns={3}
-                disabled={disabled}
-                value={
-                  settings.ribbonShape && settings.ribbonShape !== "off"
-                    ? settings.ribbonShape
-                    : "notch"
-                }
-                options={[
-                  {
-                    value: "notch",
-                    label: t("Top notch"),
-                    preview: <RibbonShapePreview shape="notch" />,
-                  },
-                  {
-                    value: "sash",
-                    label: t("Corner sash"),
-                    preview: <RibbonShapePreview shape="sash" />,
-                  },
-                  {
-                    value: "pill",
-                    label: t("Corner pill"),
-                    preview: <RibbonShapePreview shape="pill" />,
-                  },
-                  {
-                    value: "banner",
-                    label: t("Banner"),
-                    preview: <RibbonShapePreview shape="banner" />,
-                  },
-                  {
-                    value: "top_strip",
-                    label: t("Top strip"),
-                    preview: <RibbonShapePreview shape="top_strip" />,
-                  },
-                  {
-                    value: "bottom_strip",
-                    label: t("Bottom strip"),
-                    preview: <RibbonShapePreview shape="bottom_strip" />,
-                  },
-                ]}
-                onChange={(ribbonShape) => commitPatch({ status: true, ribbonShape })}
-              />
+              {usesLegacyRibbon ? (
+                <>
+                  <VisualCardGrid<Exclude<RibbonShape, "" | "off">>
+                    label={t("Shape")}
+                    columns={3}
+                    disabled={disabled}
+                    value={
+                      settings.ribbonShape && settings.ribbonShape !== "off"
+                        ? settings.ribbonShape
+                        : "notch"
+                    }
+                    options={[
+                      {
+                        value: "notch",
+                        label: t("Top notch"),
+                        preview: <RibbonShapePreview shape="notch" />,
+                      },
+                      {
+                        value: "sash",
+                        label: t("Corner sash"),
+                        preview: <RibbonShapePreview shape="sash" />,
+                      },
+                      {
+                        value: "pill",
+                        label: t("Corner pill"),
+                        preview: <RibbonShapePreview shape="pill" />,
+                      },
+                      {
+                        value: "banner",
+                        label: t("Banner"),
+                        preview: <RibbonShapePreview shape="banner" />,
+                      },
+                      {
+                        value: "top_strip",
+                        label: t("Top strip"),
+                        preview: <RibbonShapePreview shape="top_strip" />,
+                      },
+                      {
+                        value: "bottom_strip",
+                        label: t("Bottom strip"),
+                        preview: <RibbonShapePreview shape="bottom_strip" />,
+                      },
+                    ]}
+                    onChange={(ribbonShape) => commitPatch({ status: true, ribbonShape })}
+                  />
 
-              <SegmentedToggle<Exclude<RibbonFinish, "">>
-                label={t("Finish")}
-                disabled={disabled}
-                value={settings.ribbonFinish || "frosted"}
-                options={[
-                  { value: "frosted", label: t("Frosted") },
-                  { value: "filled", label: t("Filled") },
-                ]}
-                onChange={(ribbonFinish) => commitPatch({ ribbonFinish })}
-              />
-
+                  <SegmentedToggle<Exclude<RibbonFinish, "">>
+                    label={t("Finish")}
+                    disabled={disabled}
+                    value={settings.ribbonFinish || "frosted"}
+                    options={[
+                      { value: "frosted", label: t("Frosted") },
+                      { value: "filled", label: t("Filled") },
+                    ]}
+                    onChange={(ribbonFinish) => commitPatch({ ribbonFinish })}
+                  />
+                </>
+              ) : null}
               <SegmentedToggle<Exclude<RibbonContent, "">>
                 label={t("Ribbon content")}
                 disabled={disabled}
@@ -1000,46 +1036,56 @@ export function PosterInspector({
                 </div>
               ) : null}
 
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-medium text-fg-muted">{t("Ribbon color")}</span>
-                  {settings.ribbonColor && settings.ribbonColor !== "auto" ? (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      disabled={disabled}
-                      className="h-6 px-1.5 text-[11px]"
-                      onClick={() => {
-                        setRibbonColorResetTick((n) => n + 1);
-                        commitPatch({
-                          ribbonColor: settings.ribbonTrigger === "status" ? "auto" : "",
-                        });
-                      }}
-                    >
-                      {t("Auto")}
-                    </Button>
-                  ) : null}
+              {usesLegacyRibbon ? (
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-medium text-fg-muted">
+                      {t("Ribbon color")}
+                    </span>
+                    {settings.ribbonColor && settings.ribbonColor !== "auto" ? (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        disabled={disabled}
+                        className="h-6 px-1.5 text-[11px]"
+                        onClick={() => {
+                          setRibbonColorResetTick((n) => n + 1);
+                          commitPatch({
+                            ribbonColor: settings.ribbonTrigger === "status" ? "auto" : "",
+                          });
+                        }}
+                      >
+                        {t("Auto")}
+                      </Button>
+                    ) : null}
+                  </div>
+                  <div className={cn("flex", disabled && "pointer-events-none opacity-55")}>
+                    <ColorPicker
+                      key={`ribbon-color-${ribbonColorResetTick}`}
+                      label={
+                        settings.ribbonColor === "auto"
+                          ? t("Auto")
+                          : settings.ribbonColor || t("Auto")
+                      }
+                      value={
+                        settings.ribbonColor === "auto"
+                          ? settings.accent
+                          : settings.ribbonColor || settings.accent
+                      }
+                      swatches={RIBBON_SWATCHES}
+                      onChange={(ribbonColor) => commitPatch({ ribbonColor })}
+                    />
+                  </div>
                 </div>
-                <div className={cn("flex", disabled && "pointer-events-none opacity-55")}>
-                  <ColorPicker
-                    key={`ribbon-color-${ribbonColorResetTick}`}
-                    label={
-                      settings.ribbonColor === "auto"
-                        ? t("Auto")
-                        : settings.ribbonColor || t("Auto")
-                    }
-                    value={
-                      settings.ribbonColor === "auto"
-                        ? settings.accent
-                        : settings.ribbonColor || settings.accent
-                    }
-                    swatches={RIBBON_SWATCHES}
-                    onChange={(ribbonColor) => commitPatch({ ribbonColor })}
-                  />
-                </div>
-              </div>
-
+              ) : null}
+              {!landscapeLook ? (
+                <RibbonLayerControls
+                  layers={settings.layers}
+                  disabled={disabled}
+                  onChange={(layers) => commitPatch({ layers })}
+                />
+              ) : null}
               <LayerEvidence
                 explanation={explanation}
                 loading={explanationLoading}
@@ -1199,6 +1245,12 @@ export function PosterInspector({
 
               {hasAgeMarks && !hasVisibleStandaloneAge ? ageStyleControl : null}
               {ageShieldFallback}
+              <DesignSectionControls
+                section="marks"
+                layers={settings.layers}
+                disabled={disabled}
+                onChange={(layers) => commitPatch({ layers })}
+              />
               <LayerEvidence
                 explanation={explanation}
                 loading={explanationLoading}
@@ -1223,71 +1275,83 @@ export function PosterInspector({
 
           {selectedLayer.kind === "ratings" ? (
             <>
-              <VisualCardGrid<Exclude<RatingLayout, "" | "off">>
-                label={t("Layout")}
-                columns={2}
-                disabled={disabled}
-                value={
-                  settings.ratingLayout && settings.ratingLayout !== "off"
-                    ? settings.ratingLayout
-                    : "frosted_bar"
-                }
-                options={[
-                  {
-                    value: "frosted_bar",
-                    label: t("Frosted bar"),
-                    preview: <RatingLayoutPreview layout="frosted_bar" />,
-                  },
-                  {
-                    value: "score_bar",
-                    label: t("Score bar"),
-                    preview: <RatingLayoutPreview layout="score_bar" />,
-                  },
-                  {
-                    value: "pills",
-                    label: t("Source pills"),
-                    preview: <RatingLayoutPreview layout="pills" />,
-                  },
-                  {
-                    value: "minimalist",
-                    label: t("Minimalist"),
-                    preview: <RatingLayoutPreview layout="minimalist" />,
-                  },
-                  {
-                    value: "info_strip",
-                    label: t("Soft info strip"),
-                    preview: <RatingLayoutPreview layout="info_strip" />,
-                  },
-                  {
-                    value: "clean",
-                    label: t("Clean type"),
-                    preview: <RatingLayoutPreview layout="clean" />,
-                  },
-                ]}
-                onChange={(ratingLayout) => commitPatch({ ratings: true, ratingLayout })}
-              />
+              {landscapeLook ? (
+                <SwitchRow
+                  id="inspector-landscape-score"
+                  label={t("Combined score")}
+                  checked={settings.ratings}
+                  disabled={disabled}
+                  onChange={(ratings) => commitPatch({ ratings })}
+                />
+              ) : (
+                <>
+                  <VisualCardGrid<Exclude<RatingLayout, "" | "off">>
+                    label={t("Layout")}
+                    columns={2}
+                    disabled={disabled}
+                    value={
+                      settings.ratingLayout && settings.ratingLayout !== "off"
+                        ? settings.ratingLayout
+                        : "frosted_bar"
+                    }
+                    options={[
+                      {
+                        value: "frosted_bar",
+                        label: t("Frosted bar"),
+                        preview: <RatingLayoutPreview layout="frosted_bar" />,
+                      },
+                      {
+                        value: "score_bar",
+                        label: t("Score bar"),
+                        preview: <RatingLayoutPreview layout="score_bar" />,
+                      },
+                      {
+                        value: "pills",
+                        label: t("Source pills"),
+                        preview: <RatingLayoutPreview layout="pills" />,
+                      },
+                      {
+                        value: "minimalist",
+                        label: t("Minimalist"),
+                        preview: <RatingLayoutPreview layout="minimalist" />,
+                      },
+                      {
+                        value: "info_strip",
+                        label: t("Soft info strip"),
+                        preview: <RatingLayoutPreview layout="info_strip" />,
+                      },
+                      {
+                        value: "clean",
+                        label: t("Clean type"),
+                        preview: <RatingLayoutPreview layout="clean" />,
+                      },
+                    ]}
+                    onChange={(ratingLayout) => commitPatch({ ratings: true, ratingLayout })}
+                  />
 
-              <SegmentedToggle<Overlays["ratingStyle"]>
-                label={t("Score display")}
-                disabled={disabled}
-                value={settings.ratingStyle}
-                options={[
-                  { value: "combined", label: t("Combined score") },
-                  { value: "sources", label: t("Each source") },
-                ]}
-                onChange={(ratingStyle) => commitPatch({ ratingStyle })}
-              />
+                  <SegmentedToggle<Overlays["ratingStyle"]>
+                    label={t("Score display")}
+                    disabled={disabled}
+                    value={settings.ratingStyle}
+                    options={[
+                      { value: "combined", label: t("Combined score") },
+                      { value: "sources", label: t("Each source") },
+                    ]}
+                    onChange={(ratingStyle) => commitPatch({ ratingStyle })}
+                  />
 
-              <SegmentedToggle<"icon" | "text">
-                label={t("Show the source as")}
-                disabled={disabled}
-                value={settings.ratingSourceFormat ?? "text"}
-                options={[
-                  { value: "icon", label: t("Icon") },
-                  { value: "text", label: t("Text") },
-                ]}
-                onChange={(ratingSourceFormat) => commitPatch({ ratingSourceFormat })}
-              />
+                  <SegmentedToggle<"icon" | "text">
+                    label={t("Show the source as")}
+                    disabled={disabled}
+                    value={settings.ratingSourceFormat ?? "text"}
+                    options={[
+                      { value: "icon", label: t("Icon") },
+                      { value: "text", label: t("Text") },
+                    ]}
+                    onChange={(ratingSourceFormat) => commitPatch({ ratingSourceFormat })}
+                  />
+                </>
+              )}
 
               <div className="border-t border-border/70 pt-3">
                 <RatingBadgeSources
@@ -1297,81 +1361,85 @@ export function PosterInspector({
                 />
               </div>
 
-              <SegmentedToggle<Exclude<RatingPalette, "">>
-                label={t("Color theme")}
-                disabled={disabled}
-                value={settings.ratingPalette || "tiered"}
-                options={[
-                  { value: "tiered", label: t("Tiered") },
-                  { value: "poster", label: t("Poster tint") },
-                  { value: "accent", label: t("Custom accent") },
-                ]}
-                onChange={(ratingPalette) => commitPatch({ ratingPalette })}
-              />
-
-              <div className={cn("flex", disabled && "pointer-events-none opacity-55")}>
-                <ColorPicker
-                  label={t("Accent color")}
-                  value={settings.accent || "#d4a574"}
-                  swatches={ACCENT_SWATCHES}
-                  onChange={(accent) => commitPatch({ accent })}
-                />
-              </div>
-
-              <SegmentedToggle<Overlays["style"]>
-                label={t("Finish")}
-                disabled={disabled}
-                value={settings.style}
-                options={[
-                  { value: "glass", label: t("Glass") },
-                  { value: "solid", label: t("Solid") },
-                  { value: "minimal", label: t("Minimal") },
-                ]}
-                onChange={(style) => commitPatch({ style })}
-              />
-
-              <SegmentedToggle<Overlays["position"]>
-                label={t("Placement")}
-                disabled={disabled}
-                value={settings.position}
-                options={[
-                  { value: "bottom", label: t("Bottom") },
-                  { value: "top", label: t("Top") },
-                ]}
-                onChange={(position) => commitPatch({ position })}
-              />
-
-              <SegmentedToggle<Overlays["size"]>
-                label={t("Badge size")}
-                disabled={disabled}
-                value={settings.size}
-                options={[
-                  { value: "small", label: t("Small"), title: t("Small") },
-                  { value: "medium", label: t("Medium"), title: t("Medium") },
-                  { value: "large", label: t("Large"), title: t("Large") },
-                  { value: "extra-large", label: t("XL"), title: t("Extra large") },
-                ]}
-                onChange={(size) => commitPatch({ size })}
-              />
-
-              <div className="space-y-2 pt-1">
-                <label className="flex cursor-pointer items-center gap-2 text-xs text-fg">
-                  <Checkbox
+              {!landscapeLook ? (
+                <>
+                  <SegmentedToggle<Exclude<RatingPalette, "">>
+                    label={t("Color theme")}
                     disabled={disabled}
-                    checked={!settings.hideDenominator}
-                    onChange={(e) => commitPatch({ hideDenominator: !e.currentTarget.checked })}
+                    value={settings.ratingPalette || "tiered"}
+                    options={[
+                      { value: "tiered", label: t("Tiered") },
+                      { value: "poster", label: t("Poster tint") },
+                      { value: "accent", label: t("Custom accent") },
+                    ]}
+                    onChange={(ratingPalette) => commitPatch({ ratingPalette })}
                   />
-                  {t("Show denominator")}
-                </label>
-                <label className="flex cursor-pointer items-center gap-2 text-xs text-fg">
-                  <Checkbox
+
+                  <div className={cn("flex", disabled && "pointer-events-none opacity-55")}>
+                    <ColorPicker
+                      label={t("Accent color")}
+                      value={settings.accent || "#d4a574"}
+                      swatches={ACCENT_SWATCHES}
+                      onChange={(accent) => commitPatch({ accent })}
+                    />
+                  </div>
+
+                  <SegmentedToggle<Overlays["style"]>
+                    label={t("Finish")}
                     disabled={disabled}
-                    checked={!settings.hideDot}
-                    onChange={(e) => commitPatch({ hideDot: !e.currentTarget.checked })}
+                    value={settings.style}
+                    options={[
+                      { value: "glass", label: t("Glass") },
+                      { value: "solid", label: t("Solid") },
+                      { value: "minimal", label: t("Minimal") },
+                    ]}
+                    onChange={(style) => commitPatch({ style })}
                   />
-                  {t("Show leading dot")}
-                </label>
-              </div>
+
+                  <SegmentedToggle<Overlays["position"]>
+                    label={t("Placement")}
+                    disabled={disabled}
+                    value={settings.position}
+                    options={[
+                      { value: "bottom", label: t("Bottom") },
+                      { value: "top", label: t("Top") },
+                    ]}
+                    onChange={(position) => commitPatch({ position })}
+                  />
+
+                  <SegmentedToggle<Overlays["size"]>
+                    label={t("Badge size")}
+                    disabled={disabled}
+                    value={settings.size}
+                    options={[
+                      { value: "small", label: t("Small"), title: t("Small") },
+                      { value: "medium", label: t("Medium"), title: t("Medium") },
+                      { value: "large", label: t("Large"), title: t("Large") },
+                      { value: "extra-large", label: t("XL"), title: t("Extra large") },
+                    ]}
+                    onChange={(size) => commitPatch({ size })}
+                  />
+
+                  <div className="space-y-2 pt-1">
+                    <label className="flex cursor-pointer items-center gap-2 text-xs text-fg">
+                      <Checkbox
+                        disabled={disabled}
+                        checked={!settings.hideDenominator}
+                        onChange={(e) => commitPatch({ hideDenominator: !e.currentTarget.checked })}
+                      />
+                      {t("Show denominator")}
+                    </label>
+                    <label className="flex cursor-pointer items-center gap-2 text-xs text-fg">
+                      <Checkbox
+                        disabled={disabled}
+                        checked={!settings.hideDot}
+                        onChange={(e) => commitPatch({ hideDot: !e.currentTarget.checked })}
+                      />
+                      {t("Show leading dot")}
+                    </label>
+                  </div>
+                </>
+              ) : null}
 
               <div className="space-y-2 border-t border-border/70 pt-3">
                 <SwitchRow
@@ -1392,6 +1460,11 @@ export function PosterInspector({
                   layerKey="details"
                 />
               </div>
+              <RatingsLayerControls
+                layers={settings.layers}
+                disabled={disabled}
+                onChange={(layers) => commitPatch({ layers })}
+              />
             </>
           ) : null}
 
@@ -1417,17 +1490,26 @@ export function PosterInspector({
                 onChange={(artworkMode) => commitPatch({ artworkMode: artworkMode as ArtworkMode })}
               />
 
-              <SegmentedToggle<Exclude<LogoSize, "">>
-                label={t("Logo size")}
-                disabled={disabled}
-                value={settings.logoSize || "medium"}
-                options={[
-                  { value: "small", label: t("Small") },
-                  { value: "medium", label: t("Medium") },
-                  { value: "large", label: t("Large") },
-                ]}
-                onChange={(logoSize) => commitPatch({ logoSize })}
-              />
+              {!landscapeLook ? (
+                <SegmentedToggle<Exclude<LogoSize, "">>
+                  label={t("Logo size")}
+                  disabled={disabled}
+                  value={settings.logoSize || "medium"}
+                  options={[
+                    { value: "small", label: t("Small") },
+                    { value: "medium", label: t("Medium") },
+                    { value: "large", label: t("Large") },
+                  ]}
+                  onChange={(logoSize) => commitPatch({ logoSize })}
+                />
+              ) : null}
+              {!landscapeLook ? (
+                <LogoBoxControls
+                  layers={settings.layers}
+                  disabled={disabled}
+                  onChange={(layers) => commitPatch({ layers })}
+                />
+              ) : null}
             </>
           ) : null}
 
@@ -1456,6 +1538,18 @@ export function PosterInspector({
                   { value: "none", label: t("None"), preview: <VignettePreview mode="none" /> },
                 ]}
                 onChange={(vignette) => commitPatch({ vignette: vignette as VignetteMode })}
+              />
+
+              <ShadeBandControls
+                layers={settings.layers}
+                disabled={disabled}
+                onChange={(layers) => commitPatch({ layers })}
+              />
+              <DesignSectionControls
+                section="tint"
+                layers={settings.layers}
+                disabled={disabled}
+                onChange={(layers) => commitPatch({ layers })}
               />
 
               <ScrubNumber
@@ -1758,6 +1852,23 @@ export function PosterInspector({
   // Nothing selected — Poster overview
   return (
     <div className="flex w-full min-w-0 flex-col items-stretch">
+      <InspectorSection title={t("Landscape composition")} open>
+        <SwitchRow
+          id="inspector-landscape-composition"
+          label={t("Editable landscape composition")}
+          checked={Boolean(landscapeLook)}
+          disabled={disabled}
+          onChange={(enabled) => setLandscapeLook(enabled ? { shade: "black" } : undefined)}
+        />
+        {landscapeLook ? (
+          <LandscapeControls
+            look={landscapeLook}
+            layer="landscape-shade"
+            disabled={disabled}
+            onChange={setLandscapeLook}
+          />
+        ) : null}
+      </InspectorSection>
       <InspectorSection title={t("Artwork & delivery")} open>
         <VisualCardGrid<"textless" | "original">
           label={t("Artwork mode")}
@@ -1779,6 +1890,26 @@ export function PosterInspector({
           onChange={(artworkMode) => commitPatch({ artworkMode: artworkMode as ArtworkMode })}
         />
 
+        <LayerFontControl
+          layers={settings.layers}
+          disabled={disabled}
+          onChange={(layers) => commitPatch({ layers })}
+        />
+        <ScrubNumber
+          label={t("Artwork brightness")}
+          value={Math.round((settings.layers?.artGain ?? 1) * 100)}
+          min={50}
+          max={100}
+          step={1}
+          unit="%"
+          disabled={disabled}
+          onChange={(v) =>
+            commitPatch({
+              layers: withLayerSection(settings.layers, "artGain", v === 100 ? undefined : v / 100),
+            })
+          }
+        />
+
         {settings.artworkMode === "textless" ? (
           <SegmentedToggle<Exclude<LogoSize, "">>
             label={t("Clearlogo size")}
@@ -1792,6 +1923,12 @@ export function PosterInspector({
             onChange={(logoSize) => commitPatch({ logoSize })}
           />
         ) : null}
+
+        <TitleTextControls
+          layers={settings.layers}
+          disabled={disabled}
+          onChange={(layers) => commitPatch({ layers })}
+        />
 
         <VisualCardGrid<"tinted" | "dark" | "none">
           label={t("Backdrop vignette")}

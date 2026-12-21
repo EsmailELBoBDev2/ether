@@ -1030,43 +1030,74 @@ func applySQLiteStep(ctx context.Context, db *sql.DB, log *slog.Logger, progress
 // of using its per-show index. A fresh database has no statistics; every index is then
 // estimated alike and nothing is analysed. Statistics that count no rows
 // are no statistics either, nor is a targeted ANALYZE of a partial index
-// alone (such as catalog_unicode_fold) whole-table statistics. ANALYZE of an
-// empty table records zero counts for its partial indexes only (catalog/43
-// does that on a new database); its other indexes never gain a row, so every
-// later migration analysed them again and reloaded the whole database's
-// statistics each time.
+// alone (such as catalog_unicode_fold) whole-table statistics.
 func analyseNewIndexes(ctx context.Context, tx *sql.Tx) error {
 	var stats int
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_schema WHERE name='sqlite_stat1'`).Scan(&stats); err != nil || stats == 0 {
 		return err
 	}
-	// Each migration asks, so the question must not cost the schema times
-	// the statistics: the subqueries are uncorrelated and built once.
-	rows, err := tx.QueryContext(ctx, `SELECT name FROM sqlite_schema WHERE type='index'
-		AND tbl_name IN (
-			SELECT s.tbl FROM sqlite_stat1 s
-			WHERE CAST(s.stat AS INTEGER) > 0
+	// Only look up whole-table statistics on tables with a missing index.
+	rows, err := tx.QueryContext(ctx, `WITH missing AS MATERIALIZED (
+		SELECT tbl_name, name FROM main.sqlite_schema WHERE type='index'
+		AND name NOT IN (SELECT idx FROM main.sqlite_stat1 WHERE idx IS NOT NULL)
+	)
+	SELECT m.tbl_name, m.name, i.partial FROM missing m
+	CROSS JOIN pragma_index_list(m.tbl_name, 'main') i
+	WHERE i.name = m.name
+		AND m.tbl_name IN (
+			SELECT s.tbl FROM main.sqlite_stat1 s
+			WHERE s.tbl IN (SELECT tbl_name FROM missing)
+			  AND CAST(s.stat AS INTEGER) > 0
 			  AND (s.idx IS NULL OR s.idx = s.tbl OR EXISTS (
-				SELECT 1 FROM pragma_index_list(s.tbl) i
-				WHERE i.partial = 0 AND i.name = s.idx
+				SELECT 1 FROM pragma_index_list(s.tbl, 'main') existing
+				WHERE existing.partial = 0 AND existing.name = s.idx
 			  ))
-		)
-		AND name NOT IN (SELECT idx FROM sqlite_stat1 WHERE idx IS NOT NULL)`)
+		)`)
 	if err != nil {
 		return err
 	}
-	var names []string
+	type index struct {
+		table, name string
+		partial     bool
+	}
+	var missing []index
 	for rows.Next() {
-		var n string
-		if err := rows.Scan(&n); err != nil {
+		var idx index
+		if err := rows.Scan(&idx.table, &idx.name, &idx.partial); err != nil {
 			rows.Close()
 			return err
 		}
-		names = append(names, n)
+		missing = append(missing, idx)
 	}
 	rows.Close()
-	if err := rows.Err(); err != nil || len(names) == 0 {
+	if err := rows.Err(); err != nil {
 		return err
+	}
+	// An earlier migration can empty a table while its existing statistics
+	// still claim it has rows. ANALYZE writes no entry for an empty full
+	// index but still reloads the database's statistics on this connection.
+	// Check each affected table once in this transaction. A partial index
+	// can record zero, so let SQLite analyse it even on an empty table.
+	hasRows := make(map[string]bool)
+	var names []string
+	for _, idx := range missing {
+		if !idx.partial {
+			populated, checked := hasRows[idx.table]
+			if !checked {
+				query := `SELECT EXISTS(SELECT 1 FROM main.` + quoteIdent(idx.table) + ` NOT INDEXED)`
+				if err := tx.QueryRowContext(ctx, query).Scan(&populated); err != nil {
+					return err
+				}
+				hasRows[idx.table] = populated
+			}
+			if !populated {
+				continue
+			}
+		}
+		names = append(names, idx.name)
+	}
+	if len(names) == 0 {
+		return nil
 	}
 	var limit int
 	if err := tx.QueryRowContext(ctx, `PRAGMA analysis_limit`).Scan(&limit); err != nil {
@@ -1076,7 +1107,7 @@ func analyseNewIndexes(ctx context.Context, tx *sql.Tx) error {
 		return err
 	}
 	for _, n := range names {
-		if _, err := tx.ExecContext(ctx, `ANALYZE "`+strings.ReplaceAll(n, `"`, `""`)+`"`); err != nil {
+		if _, err := tx.ExecContext(ctx, `ANALYZE `+quoteIdent(n)); err != nil {
 			return err
 		}
 	}

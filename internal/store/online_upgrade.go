@@ -492,6 +492,12 @@ func recordSQLiteMigration(ctx context.Context, tx *sql.Tx, m migration) error {
 	}
 	WorkProgress(ctx, "statistics", 0, 0)
 	defer accountPart(ctx, "statistics")()
+	// A marker-only migration writes to the progress table and creates no
+	// library indexes. It should not reload the database's statistics for
+	// indexes that were already missing them.
+	if m.sqliteApply == nil && isBackfillMarker(m.sqlFor(SQLite)) {
+		return nil
+	}
 	if err := analyseNewIndexes(ctx, tx); err != nil {
 		return fmt.Errorf("statistics: %w", err)
 	}

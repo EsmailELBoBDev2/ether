@@ -37,14 +37,27 @@ import (
 // the migration that owes it was applied in this build's form.
 const backfillStart = "pending"
 
+const backfillPendingPrefix = createMigrationProgress + `;
+INSERT INTO schema_migration_progress(component,version,cursor) VALUES('`
+
 // BackfillPending is the statement that marks the backfill component as
 // owed. Put it at the end of the script of the migration whose structure the
 // backfill fills, for each engine.
 func BackfillPending(component string) string {
-	return createMigrationProgress + `;
-INSERT INTO schema_migration_progress(component,version,cursor) VALUES('` + component + `',1,'` + backfillStart + `')
+	return backfillPendingPrefix + component + `',1,'` + backfillStart + `')
  ON CONFLICT(component,version) DO NOTHING;
 `
+}
+
+// isBackfillMarker reports whether the entire script only marks a backfill
+// as owed. Scripts with schema changes around the marker still need analysis.
+func isBackfillMarker(script string) bool {
+	tail, ok := strings.CutPrefix(script, backfillPendingPrefix)
+	if !ok {
+		return false
+	}
+	component, _, _ := strings.Cut(tail, "'")
+	return script == BackfillPending(component)
 }
 
 // BackfillHold is the statement a PostgreSQL trigger function runs first

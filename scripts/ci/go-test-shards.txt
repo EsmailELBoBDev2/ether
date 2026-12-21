@@ -167,6 +167,10 @@ linux    catalog-s-z                        20m      ./internal/catalog         
 linux    catalog-plex-history               20m      ./internal/catalog             ^TestPlexOnDeckWindowMatchesWholeHistory$  -
 linux    catalog-large                      custom   ./internal/catalog             Large|^TestSearchQualityGate$|^TestSearchGateWriteSnapshot$  -
 
+# The collections package used the full race budget in run 50902875922.
+linux    collections-a-l                    20m      ./internal/collections/...    ^(Test[A-L]|Fuzz|Example)  -
+linux    collections-m-z                    20m      ./internal/collections/...    ^Test[^A-L]  -
+
 # internal/livetv, Linux: its broadcast tests run real ffmpeg; under -race
 # the package alone took 35 minutes in run 50543042071 while the migrated
 # test image was rebuilt per migration ceiling (one image per set now), and

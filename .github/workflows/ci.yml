@@ -327,6 +327,10 @@ jobs:
           - os: ubuntu-latest
             shard: rest-a-c
           - os: ubuntu-latest
+            shard: collections-a-l
+          - os: ubuntu-latest
+            shard: collections-m-z
+          - os: ubuntu-latest
             shard: rest-p
           - os: ubuntu-latest
             shard: adapters-k
@@ -615,7 +619,7 @@ jobs:
               pkgs=$(go list ./... | grep -vE '/ether/internal/(app|transcode|playback|usenet|plex|frontends|catalog|resolver|debrid|livetv)($|/)')
               case "$SHARD" in
                 rest)      pkgs=$(printf '%s\n' "$pkgs" | grep -vE '/ether/internal/[a-cn-z]') ;;
-                rest-a-c)  pkgs=$(printf '%s\n' "$pkgs" | grep -E '/ether/internal/[a-c]') ;;
+                rest-a-c)  pkgs=$(printf '%s\n' "$pkgs" | grep -E '/ether/internal/[a-c]' | grep -vE '/ether/internal/collections($|/)') ;;
                 rest-p)    pkgs=$(printf '%s\n' "$pkgs" | grep -E '/ether/internal/p' | grep -vE '/ether/internal/(pluginitems|plugins/adapters)$') ;;
                 rest-n-z)  pkgs=$(printf '%s\n' "$pkgs" | grep -E '/ether/internal/[noq-z]') ;;
               esac

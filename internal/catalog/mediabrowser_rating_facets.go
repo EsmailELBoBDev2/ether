@@ -49,7 +49,10 @@ func (c *Catalog) readLabelledMovieRatings(ctx context.Context, f core.Filter) (
 	scope := c.sqliteMovieLabelScope(f, strings.Join(conds, " AND "), args, now)
 	query := scope.with + " SELECT t.content_rating, COUNT(*), MIN(t.content_rating_rank)" +
 		scope.from + scope.where + " AND t.content_rating<>'' GROUP BY t.content_rating"
-	rows, err := store.QueryRead(ctx, c.metadataReader(ctx), query, scope.args...)
+	db := c.metadataReader(ctx)
+	rows, err := readSQLiteMovieLabels(query, func(query string) (*store.ReadRows, error) {
+		return store.QueryRead(ctx, db, query, scope.args...)
+	})
 	if err != nil {
 		return nil, err
 	}

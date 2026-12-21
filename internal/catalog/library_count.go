@@ -66,9 +66,7 @@ func (c *Catalog) countLabelledLibrary(ctx context.Context, f core.Filter, cfg c
 	}
 	if dialect == store.SQLite && f.Type == core.TypeMovie && len(allowLabels) > 0 {
 		scope := c.sqliteMovieLabelScope(labelFilter, strings.Join(conditions, " AND "), args, now)
-		var count int
-		err = store.ScanRead(ctx, c.metadataReader(ctx), scope.countSQL(), scope.args, &count)
-		return count, err
+		return scope.count(ctx, c.metadataReader(ctx))
 	}
 
 	var ctes []string

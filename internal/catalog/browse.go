@@ -308,7 +308,7 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 		}
 	case sqliteLabelledMoviePage:
 		// Live label membership is outside the dimensions kept by the tally.
-		if err := store.ScanRead(ctx, c.sqliteCatalogueReader(ctx), labelledMovies.countSQL(), labelledMovies.args, &total); err != nil {
+		if total, err = labelledMovies.count(ctx, c.sqliteCatalogueReader(ctx)); err != nil {
 			return core.Page{}, err
 		}
 	default:
@@ -589,7 +589,11 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 	switch {
 	case sqliteLabelledMoviePage:
 		query := c.sqliteMovieLabelPageSQL(labelledMovies, q, cfg)
-		if items, err = c.queryPagedTitles(ctx, query, append(labelledMovies.args, limit, offset)...); err != nil {
+		pageArgs := append(labelledMovies.args, limit, offset)
+		items, err = readSQLiteMovieLabels(query, func(query string) ([]core.Title, error) {
+			return c.queryPagedTitles(ctx, query, pageArgs...)
+		})
+		if err != nil {
 			return core.Page{}, err
 		}
 	case labelledLatestMoviePage:

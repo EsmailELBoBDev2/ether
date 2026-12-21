@@ -116,6 +116,7 @@ var tierPinnedIndexes = func() map[string]bool {
 		"network_index_facets_year":                  true,
 		"network_index_facets_rating":                true,
 		"catalog_titles_show":                        true,
+		sqliteMovieLabelNameIndex:                    true,
 		"catalog_titles_show_seasons":                true,
 		"catalog_titles_episode_aired":               true,
 		"catalog_titles_season_episode_aired":        true,

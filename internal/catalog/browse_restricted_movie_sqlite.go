@@ -10,7 +10,11 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
-const sqliteMovieLabelNameIndex = "catalog_titles_movie_label_name"
+const (
+	sqliteMovieLabelNameIndex = "catalog_titles_movie_label_name"
+	sqliteMovieLabelShowIndex = "catalog_titles_show"
+	sqliteMovieLabelTagIndex  = "catalog_owner_tags_value"
+)
 
 func init() {
 	const component = "catalog_sqlite_movie_label"
@@ -43,27 +47,26 @@ type sqliteLabelledMovies struct {
 }
 
 // Find candidate keys from the live grants before visiting rank or applying
-// the remaining browse predicates. Leave the name lookups unhinted so they
-// also work while the online migration is pending.
+// the remaining browse predicates.
 func (c *Catalog) sqliteMovieLabelScope(f core.Filter, where string, args []any, nowTS int64) sqliteLabelledMovies {
-	allow, labelArgs := sqliteMovieLabelPostings("movie_allow", f.IncludeCollectionNames, c.ownerCollectionLabels)
-	ctes := allow
+	ctes, labelArgs := c.sqliteMovieLabelPostings("movie_allow", f.IncludeCollectionNames)
+	byShow := "CROSS JOIN catalog_titles t" + c.indexedBy(sqliteMovieLabelShowIndex) + " ON t.show_key=g.key WHERE +t.type='movie'"
 	grants := `SELECT key FROM movie_allow_tags
 		UNION SELECT t.key FROM movie_allow_tags g
-		CROSS JOIN catalog_titles t ON t.show_key=g.key WHERE +t.type='movie'`
+		` + byShow
 	if c.ownerCollectionLabels {
 		// Owner collection membership uses the title key only if it has no
 		// show key. Tags can match either key regardless.
 		grants += `
 		UNION SELECT t.key FROM movie_allow_members g
-		CROSS JOIN catalog_titles t ON t.key=g.key WHERE t.type='movie' AND t.show_key=0
+			CROSS JOIN catalog_titles t NOT INDEXED ON t.key=g.key WHERE t.type='movie' AND t.show_key=0
 		UNION SELECT t.key FROM movie_allow_members g
-		CROSS JOIN catalog_titles t ON t.show_key=g.key WHERE +t.type='movie' AND g.key<>0`
+			` + byShow + " AND g.key<>0"
 	}
 
 	var denyArgs []any
 	if len(f.ExcludeCollectionNames) > 0 {
-		deny, bind := sqliteMovieLabelPostings("movie_deny", f.ExcludeCollectionNames, c.ownerCollectionLabels)
+		deny, bind := c.sqliteMovieLabelPostings("movie_deny", f.ExcludeCollectionNames)
 		ctes += ", " + deny
 		labelArgs = append(labelArgs, bind...)
 		match, bind := store.FoldInSQL(store.SQLite, "TRIM(t.collection_name)", foldedMovieLabels(f.ExcludeCollectionNames))
@@ -87,7 +90,9 @@ func (c *Catalog) sqliteMovieLabelScope(f core.Filter, where string, args []any,
 		bounds += " AND t.content_rating_rank>0 AND t.content_rating_rank<=?"
 		boundArgs = append(boundArgs, int(level))
 	}
-	names, nameArgs := sqliteMovieLabelKeys(f.IncludeCollectionNames, bounds, boundArgs)
+	// Keep the name seek even when statistics make a broad release or
+	// rating index look cheaper to SQLite.
+	names, nameArgs := sqliteMovieLabelKeys(f.IncludeCollectionNames, c.indexedBy(sqliteMovieLabelNameIndex), bounds, boundArgs)
 	ctes += ", labelled_movies AS MATERIALIZED (" + grants + " UNION " + names + ")"
 	labelArgs = append(labelArgs, nameArgs...)
 	labelArgs = append(labelArgs, args...)
@@ -100,7 +105,7 @@ func (c *Catalog) sqliteMovieLabelScope(f core.Filter, where string, args []any,
 	}
 }
 
-func sqliteMovieLabelKeys(labels []string, bounds string, boundArgs []any) (string, []any) {
+func sqliteMovieLabelKeys(labels []string, hint, bounds string, boundArgs []any) (string, []any) {
 	var ascii, unicode []string
 	for _, label := range foldedMovieLabels(labels) {
 		if store.IsASCII(label) {
@@ -110,15 +115,15 @@ func sqliteMovieLabelKeys(labels []string, bounds string, boundArgs []any) (stri
 		}
 	}
 	foldedName := "(" + sqliteMovieLabelName("t.collection_name") + ")"
-	from := "SELECT t.key FROM catalog_titles t WHERE " + bounds + " AND "
+	titles := "catalog_titles t" + hint + " WHERE " + bounds + " AND "
 	// A matching tag on any key disables the unnamed-title fallback.
 	// Drive the blank lookup from this global test so there is no title
 	// range to read when the lookup is disabled.
 	keys := `SELECT t.key FROM (SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM movie_allow_tags)) blank
-		CROSS JOIN catalog_titles t WHERE ` + bounds + " AND " + foldedName + "=''"
+		CROSS JOIN ` + titles + foldedName + "=''"
 	args := append([]any(nil), boundArgs...)
 	if len(ascii) > 0 {
-		keys += " UNION " + from + foldedName + " IN (" + placeholders(len(ascii)) + ")"
+		keys += " UNION SELECT t.key FROM " + titles + foldedName + " IN (" + placeholders(len(ascii)) + ")"
 		args = append(args, boundArgs...)
 		for _, label := range ascii {
 			args = append(args, label)
@@ -126,7 +131,7 @@ func sqliteMovieLabelKeys(labels []string, bounds string, boundArgs []any) (stri
 	}
 	if len(unicode) > 0 {
 		match, bind := store.FoldInSQL(store.SQLite, "TRIM(t.collection_name)", unicode)
-		keys += " UNION " + from + foldedName + " IS NULL AND " + match
+		keys += " UNION SELECT t.key FROM " + titles + foldedName + " IS NULL AND " + match
 		args = append(args, boundArgs...)
 		args = append(args, bind...)
 	}
@@ -141,14 +146,15 @@ func foldedMovieLabels(labels []string) []string {
 	return folded
 }
 
-func sqliteMovieLabelPostings(prefix string, labels []string, ownerCollections bool) (string, []any) {
+func (c *Catalog) sqliteMovieLabelPostings(prefix string, labels []string) (string, []any) {
 	folded := foldedMovieLabels(labels)
-	ctes := prefix + "_tags AS MATERIALIZED (SELECT DISTINCT key FROM catalog_owner_tags WHERE tag IN (" + placeholders(len(folded)) + "))"
+	ctes := prefix + "_tags AS MATERIALIZED (SELECT DISTINCT key FROM catalog_owner_tags" +
+		c.indexedBy(sqliteMovieLabelTagIndex) + " WHERE tag IN (" + placeholders(len(folded)) + "))"
 	args := make([]any, 0, len(folded)*2)
 	for _, label := range folded {
 		args = append(args, label)
 	}
-	if ownerCollections {
+	if c.ownerCollectionLabels {
 		match, bind := store.FoldInSQL(store.SQLite, "TRIM(json_extract(cs.spec_json, '$.name'))", folded)
 		ctes += ", " + prefix + `_members AS MATERIALIZED (
 			SELECT DISTINCT cm.key FROM collections_specs cs
@@ -160,8 +166,34 @@ func sqliteMovieLabelPostings(prefix string, labels []string, ownerCollections b
 	return ctes, args
 }
 
-func (s sqliteLabelledMovies) countSQL() string {
-	return s.with + " SELECT COUNT(*)" + s.from + s.where
+func (s sqliteLabelledMovies) count(ctx context.Context, db store.Querier) (int, error) {
+	return readSQLiteMovieLabels(s.with+" SELECT COUNT(*)"+s.from+s.where, func(query string) (int, error) {
+		var count int
+		err := store.ScanRead(ctx, db, query, s.args, &count)
+		return count, err
+	})
+}
+
+// An online migration or tier swap can leave a named index temporarily
+// unavailable. Retry the same read with just the missing hint removed.
+func readSQLiteMovieLabels[T any](query string, read func(string) (T, error)) (T, error) {
+	for {
+		result, err := read(query)
+		if err == nil {
+			return result, nil
+		}
+		_, missing, _ := strings.Cut(err.Error(), "no such index: ")
+		index, _, _ := strings.Cut(missing, " ")
+		switch index {
+		case sqliteMovieLabelNameIndex, sqliteMovieLabelShowIndex, sqliteMovieLabelTagIndex:
+			hint := " INDEXED BY " + index + " "
+			if strings.Contains(query, hint) {
+				query = strings.ReplaceAll(query, hint, " ")
+				continue
+			}
+		}
+		return result, err
+	}
 }
 
 func (c *Catalog) sqliteMovieLabelPageSQL(s sqliteLabelledMovies, q core.BrowseQuery, cfg config.Catalog) string {

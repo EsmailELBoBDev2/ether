@@ -233,7 +233,7 @@ func TestSQLiteSparseMovieLabelReadsStayBounded(t *testing.T) {
 		KnownAddedDate: true, IncludeCollectionNames: []string{" Kids "}}
 	store.CaptureStatementArgs(true)
 	t.Cleanup(func() { store.CaptureStatementArgs(false) })
-	measure := func(measureSteps bool) [3]int64 {
+	measure := func(measureSteps, checkSeeks bool) [3]int64 {
 		t.Helper()
 		pageCtx, pageStats := store.WithQueryStats(ctx)
 		page, err := c.Browse(pageCtx, core.BrowseQuery{Filter: f, Sort: core.SortAdded, Desc: true, Limit: 10})
@@ -264,6 +264,9 @@ func TestSQLiteSparseMovieLabelReadsStayBounded(t *testing.T) {
 				if stmt.Count != 1 || len(stmt.Args) != 1 {
 					t.Fatalf("expected one execution per labelled read, got %+v", stmt)
 				}
+				if checkSeeks {
+					checkSQLiteSparseMovieLabelSeeks(t, db, stmt.SQL, stmt.Args[0])
+				}
 				steps, err := store.SQLiteStatementSteps(ctx, db, stmt.SQL, stmt.Args[0])
 				if err != nil {
 					t.Fatal(err)
@@ -278,9 +281,9 @@ func TestSQLiteSparseMovieLabelReadsStayBounded(t *testing.T) {
 		return work
 	}
 	seed(1, 64)
-	small := measure(true)
+	small := measure(true, false)
 	seed(65, 4096)
-	large := measure(true)
+	large := measure(true, true)
 	for i, steps := range large {
 		if steps > small[i]+128 {
 			t.Errorf("read %d grew from %d to %d SQLite steps after adding unrelated movies", i, small[i], steps)
@@ -288,5 +291,41 @@ func TestSQLiteSparseMovieLabelReadsStayBounded(t *testing.T) {
 	}
 	// The same queries must serve exact results before the index is built.
 	exec(`DROP INDEX catalog_titles_movie_label_name`)
-	measure(false)
+	measure(false, false)
+}
+
+func checkSQLiteSparseMovieLabelSeeks(t *testing.T, db *sql.DB, query string, args []any) {
+	t.Helper()
+	rows, err := db.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+query, args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var plan []string
+	var names, parents, tags int
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		plan = append(plan, detail)
+		if !strings.HasPrefix(detail, "SEARCH ") {
+			continue
+		}
+		switch {
+		case strings.Contains(detail, "catalog_titles_movie_label_name (<expr>=?)"):
+			names++
+		case strings.Contains(detail, "catalog_titles_show (show_key=?)"):
+			parents++
+		case strings.Contains(detail, "catalog_owner_tags_value (tag=?)"):
+			tags++
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if names != 2 || parents != 2 || tags != 1 {
+		t.Errorf("expected seeks for blank and named movies, both inherited grants, and the tag label, got:\n%s", strings.Join(plan, "\n"))
+	}
 }

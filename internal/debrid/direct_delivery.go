@@ -21,7 +21,7 @@ func (s *httpSource) DirectURL() (core.DirectSourceLink, bool) {
 	if unavailable || !directKind(p) || (!p.IsDirect() && p.Provider == "") || p.OnReplayEdge || p.Zip != nil || !f.e.svc.fresh(p) {
 		return core.DirectSourceLink{}, false
 	}
-	if p.directUnresolved || p.DirectRedirectUnsafe || f.e.svc.providerPayloadCredentialEcho(p) {
+	if p.directUnresolved || p.DirectRedirectUnsafe || !f.e.svc.safeProviderPayloadLinks(p) {
 		return core.DirectSourceLink{}, false
 	}
 	dest, err := url.Parse(p.URL)

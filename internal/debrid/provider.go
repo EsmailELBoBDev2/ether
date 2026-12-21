@@ -608,6 +608,9 @@ func scrubProviderError(ctx context.Context, err *error, key string) {
 }
 
 var errProviderCredentialEcho = fmt.Errorf("debrid: provider returned an unsafe response: %w", ErrTransient)
+var errMalformedProviderLink = fmt.Errorf("debrid: provider returned a malformed URL: %w", ErrTransient)
+
+type providerResponseCredentialKey struct{}
 
 // Match the configured credential in a provider response, including URL
 // escapes. Treat short credentials as whole values or URL components.
@@ -626,21 +629,66 @@ func providerCredentialEcho(key, value string) bool {
 	if contains(value) {
 		return true
 	}
-	if strings.ContainsAny(value, "%+") {
-		for _, unescape := range []func(string) (string, error){url.PathUnescape, url.QueryUnescape} {
-			if decoded, err := unescape(value); err == nil && contains(decoded) {
-				return true
-			}
+	if strings.Contains(value, "%") {
+		if decoded := decodeValidPercentEscapes(value); contains(decoded) ||
+			decoded != value && strings.Contains(decoded, "%") && contains(decodeValidPercentEscapes(decoded)) {
+			return true
+		}
+	}
+	if strings.Contains(value, "+") {
+		if decoded := decodeValidPercentEscapes(strings.ReplaceAll(value, "+", " ")); contains(decoded) {
+			return true
 		}
 	}
 	return false
 }
 
+// Decode each valid escape for redaction even when another part of the
+// response has an invalid escape. URL admission still rejects malformed URLs.
+func decodeValidPercentEscapes(s string) string {
+	var out strings.Builder
+	out.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] == '%' && i+2 < len(s) {
+			if b, err := strconv.ParseUint(s[i+1:i+3], 16, 8); err == nil {
+				out.WriteByte(byte(b))
+				i += 2
+				continue
+			}
+		}
+		out.WriteByte(s[i])
+	}
+	return out.String()
+}
+
+func guardProviderURL(key, raw string, absolute bool) error {
+	if raw == "" {
+		return nil
+	}
+	if providerCredentialEcho(key, raw) {
+		return errProviderCredentialEcho
+	}
+	// url.Parse checks escapes in the path but leaves query escapes alone.
+	if strings.Contains(raw, "%") {
+		if _, err := url.PathUnescape(raw); err != nil {
+			return errMalformedProviderLink
+		}
+	}
+	u, err := url.Parse(raw)
+	if err != nil || absolute && (u.Hostname() == "" || u.User != nil || u.Scheme != "https" && u.Scheme != "http") {
+		return errMalformedProviderLink
+	}
+	return nil
+}
+
 func guardProviderFiles(key string, files []File) error {
 	for _, f := range files {
 		if providerCredentialEcho(key, f.ID) || providerCredentialEcho(key, f.Path) ||
-			providerCredentialEcho(key, f.Link) || providerCredentialEcho(key, f.MIMEType) {
+			providerCredentialEcho(key, f.MIMEType) {
 			return errProviderCredentialEcho
+		}
+		if err := guardProviderURL(key, f.Link, false); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -1920,20 +1968,22 @@ func renewalFile(p Payload, kind string) func([]File) (File, error) {
 	if !cachedPlaybackOnly(p.Kind) && !cachedPlaybackOnly(kind) {
 		return sameFile(p)
 	}
-	return func(files []File) (File, error) {
-		var match File
-		n := 0
-		for _, f := range files {
-			if f.Path == p.Path && f.Size == p.Size {
-				match = f
-				n++
-			}
+	return func(files []File) (File, error) { return exactFile(files, p.Path, p.Size) }
+}
+
+func exactFile(files []File, path string, size int64) (File, error) {
+	var match File
+	n := 0
+	for _, f := range files {
+		if f.Path == path && f.Size == size {
+			match = f
+			n++
 		}
-		if n == 1 {
-			return match, nil
-		}
-		return File{}, errFileMissing
 	}
+	if n == 1 {
+		return match, nil
+	}
+	return File{}, errFileMissing
 }
 
 // sameFile matches by path and size, with a fallback for providers that

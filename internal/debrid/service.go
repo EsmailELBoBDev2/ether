@@ -1585,7 +1585,7 @@ func (s *Service) storedPayload(ctx context.Context, key string) (Payload, bool)
 	if pending, ok := s.verdictWriter.payload(key); ok && pending.removes(p) {
 		return Payload{}, false
 	}
-	if err == nil && s.providerPayloadCredentialEcho(p) {
+	if err == nil && !s.safeProviderPayloadLinks(p) {
 		return Payload{}, false
 	}
 	if err == nil && p.Private && p.InfoHash != "" {
@@ -1596,7 +1596,7 @@ func (s *Service) storedPayload(ctx context.Context, key string) (Payload, bool)
 }
 
 func (s *Service) savePayload(ctx context.Context, p Payload) {
-	if s.providerPayloadCredentialEcho(p) {
+	if !s.safeProviderPayloadLinks(p) {
 		return
 	}
 	s.rememberCDNEdge(ctx, p)
@@ -1611,16 +1611,16 @@ func (s *Service) savePayload(ctx context.Context, p Payload) {
 	}
 }
 
-func (s *Service) providerPayloadCredentialEcho(p Payload) bool {
+func (s *Service) safeProviderPayloadLinks(p Payload) bool {
 	if p.Provider == "" || p.IsDirect() {
-		return false
+		return true
 	}
 	for _, account := range s.Config().Providers {
 		if account.ID == p.Provider {
-			return providerCredentialEcho(account.APIKey, p.URL) || providerCredentialEcho(account.APIKey, p.Link)
+			return guardProviderURL(account.APIKey, p.URL, true) == nil && guardProviderURL(account.APIKey, p.Link, false) == nil
 		}
 	}
-	return false
+	return true
 }
 
 // ---------------------------------------------------------------------------
@@ -2692,6 +2692,7 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 	cfg := s.Config()
 	hash := base.InfoHash
 	account := e.config()
+	ctx = context.WithValue(ctx, providerResponseCredentialKey{}, account.APIKey)
 	linkOnly := cachedPlaybackOnly(e.config().Kind)
 	_, trialAdd := e.p.(pacedProvider)
 	var remembered learnedAnswer
@@ -2964,8 +2965,8 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 			switch {
 			case providerCredentialEcho(account.APIKey, acq.TorrentID):
 				err = errProviderCredentialEcho
-			case acq.direct != nil && providerCredentialEcho(account.APIKey, acq.direct.URL):
-				err = errProviderCredentialEcho
+			case err == nil && acq.direct != nil:
+				err = guardProviderURL(account.APIKey, acq.direct.URL, true)
 			}
 		} else if providerCredentialEcho(account.APIKey, pendingTorrent(err)) {
 			err = errProviderCredentialEcho
@@ -3241,7 +3242,7 @@ func (s *Service) Refresh(ctx context.Context, p Payload, force bool) (Payload, 
 		if stored, ok := s.storedPayload(ctx, p.Key); ok && (stored.IsPluginProvider() || config.DebridKindAllowed(stored.Kind)) && s.fresh(stored) && s.checkMediaPaused(stored.Provider, stored.URL) == nil && stored.Path == p.Path && stored.sameStreamEncoding(p) {
 			return stored, nil
 		}
-		if s.fresh(p) && !s.providerPayloadCredentialEcho(p) && s.checkMediaPaused(p.Provider, p.URL) == nil {
+		if s.fresh(p) && s.safeProviderPayloadLinks(p) && s.checkMediaPaused(p.Provider, p.URL) == nil {
 			return p, nil
 		}
 	}
@@ -3389,13 +3390,15 @@ func (e *entry) find(ctx context.Context, hash string) (string, error) {
 
 func (e *entry) link(ctx context.Context, h Handle) (dl DirectLink, err error) {
 	key := e.config().APIKey
-	if providerCredentialEcho(key, h.Link) {
-		return DirectLink{}, errProviderCredentialEcho
+	if err := guardProviderURL(key, h.Link, false); err != nil {
+		return DirectLink{}, err
 	}
 	defer func() {
 		scrubProviderError(ctx, &err, key)
-		if err == nil && providerCredentialEcho(key, dl.URL) {
-			dl, err = DirectLink{}, errProviderCredentialEcho
+		if err == nil {
+			if err = guardProviderURL(key, dl.URL, true); err != nil {
+				dl = DirectLink{}
+			}
 		}
 	}()
 	if _, paced := e.p.(pacedProvider); e.api != nil && !paced {

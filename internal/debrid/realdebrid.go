@@ -404,6 +404,9 @@ func (p *realDebrid) listPage(ctx context.Context, offset, limit int, remaining 
 		return nil, total, err
 	}
 	*remaining -= reply.size
+	if p.listHasCredentialEcho(page) {
+		return nil, 0, errProviderCredentialEcho
+	}
 	if len(page) > limit || (page == nil && reply.status != http.StatusNoContent) {
 		return nil, total, fmt.Errorf("%w: response rows do not match the request (HTTP %d)", errListUnsettled, reply.status)
 	}
@@ -518,9 +521,16 @@ func (p *realDebrid) loadRecent(ctx context.Context) (rdList, error) {
 	if err := p.do(ctx, apiRequest{method: http.MethodGet, path: "/torrents", query: url.Values{"limit": {"100"}}, reply: &reply}, &items); err != nil {
 		return rdList{}, err
 	}
+	if p.listHasCredentialEcho(items) {
+		return rdList{}, errProviderCredentialEcho
+	}
 	l := rdListOf(items)
 	l.more = rdMore(items, reply)
 	return l, nil
+}
+
+func (p *realDebrid) listHasCredentialEcho(items []rdListItem) bool {
+	return slices.ContainsFunc(items, func(item rdListItem) bool { return providerCredentialEcho(p.key, item.ID) })
 }
 
 // rdMore reports whether an account holds more than the rows a recent page
@@ -608,6 +618,9 @@ func (p *realDebrid) reconcileAdd(ctx context.Context, hash string, since time.T
 	if err := p.do(ctx, apiRequest{method: http.MethodGet, path: "/torrents", query: url.Values{"limit": {"100"}}, reply: &reply}, &items); err != nil {
 		return "", err
 	}
+	if p.listHasCredentialEcho(items) {
+		return "", errProviderCredentialEcho
+	}
 	id := ""
 	for _, it := range items {
 		if strings.TrimSpace(it.ID) != "" && strings.EqualFold(it.Hash, hash) {
@@ -620,6 +633,9 @@ func (p *realDebrid) reconcileAdd(ctx context.Context, hash string, since time.T
 		if id, err = p.list.findSince(ctx, p.opts.Now, hash, since, p.loadAll); err != nil {
 			return "", err
 		}
+	}
+	if providerCredentialEcho(p.key, id) {
+		return "", errProviderCredentialEcho
 	}
 	if id == "" {
 		return "", errRDAddUnconfirmed
@@ -712,6 +728,7 @@ func rdUnconfirmedAnswer(err error) string {
 
 func (p *realDebrid) Acquire(ctx context.Context, req AcquireRequest) (*Acquired, error) {
 	req.provider = p
+	ctx = context.WithValue(ctx, providerResponseCredentialKey{}, p.key)
 	return p.pace.acquireRemembered(ctx, req, p.opts.Now, p.acquire)
 }
 
@@ -760,6 +777,13 @@ func (p *realDebrid) acquire(ctx context.Context, req AcquireRequest) (_ *Acquir
 			att := req.claims.begin()
 			err := p.do(att.bind(ctx), add, &out)
 			switch {
+			case err == nil && providerCredentialEcho(p.key, out.ID):
+				// The add may have committed but its receipt names no safe
+				// item. Keep only the reconciliation marker.
+				att.ack(claimAnswer{})
+				at := p.opts.Now()
+				p.pace.writeAnswer(ctx, key, learnedAnswer{verdict: answerReconcile}, at)
+				return nil, errProviderCredentialEcho
 			case err == nil && out.ID != "":
 				id, added = out.ID, true
 				// A Real-Debrid add answered 201 made a new item: the id is
@@ -796,6 +820,9 @@ func (p *realDebrid) acquire(ctx context.Context, req AcquireRequest) (_ *Acquir
 				return nil, err
 			}
 		}
+	}
+	if providerCredentialEcho(p.key, id) {
+		return nil, errProviderCredentialEcho
 	}
 	defer func() {
 		if err == nil {

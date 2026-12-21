@@ -9,11 +9,14 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -85,6 +88,8 @@ func TestProviderLinkCredentialEcho(t *testing.T) {
 			for _, raw := range []string{
 				"https://cdn.example/stream?" + url.Values{"signed": {responseCanary}}.Encode(),
 				"https://cdn.example/" + url.PathEscape(responseCanary) + "/stream",
+				"https://cdn.example/stream?unrelated=%zz&signed=%73" + url.QueryEscape(responseCanary[1:]),
+				"https://cdn.example/stream?signed=%2573" + url.QueryEscape(url.QueryEscape(responseCanary[1:])),
 			} {
 				fake.link = DirectLink{URL: raw, Size: 1234}
 				dl, err := e.link(t.Context(), Handle{})
@@ -97,11 +102,110 @@ func TestProviderLinkCredentialEcho(t *testing.T) {
 				t.Fatal("unrelated stream signature was refused or modified")
 			}
 			fake.link = DirectLink{}
-			fake.err = fmt.Errorf("echo %%73%s: %w", url.QueryEscape(responseCanary[1:]), ErrRateLimited)
+			fake.err = fmt.Errorf("unrelated %%zz, echo %%73%s: %w", url.QueryEscape(responseCanary[1:]), ErrRateLimited)
 			if _, err = e.link(t.Context(), Handle{}); !errors.Is(err, ErrRateLimited) || providerCredentialEcho(responseCanary, err.Error()) {
 				t.Fatal("typed provider error lost classification or exposed its credential")
 			}
 		})
+	}
+}
+
+func TestMalformedProviderLinksStayOutOfPayloadsAndRedirects(t *testing.T) {
+	for _, raw := range []string{
+		"https://cdn.example/%zz/stream?token=%73" + url.QueryEscape(responseCanary[1:]),
+		"https://cdn.example/stream?unrelated=%zz",
+	} {
+		fake := &credentialLinkProvider{link: DirectLink{URL: raw, Size: 1234}}
+		cfg := config.DebridProvider{Kind: config.DebridTorBox, APIKey: responseCanary}
+		e := newEntry(cfg, 1)
+		e.p = fake
+		if link, err := e.link(t.Context(), Handle{}); err == nil || link.URL != "" || providerCredentialEcho(responseCanary, err.Error()) {
+			t.Fatal("malformed provider link escaped the payload boundary")
+		}
+		calls := 0
+		hc := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			calls++
+			return &http.Response{StatusCode: http.StatusFound, Body: http.NoBody, Request: r,
+				Header: http.Header{"Location": {raw}}}, nil
+		})}
+		engine := NewEngine(nil, EngineOptions{HTTPClient: hc, HedgeClient: hc})
+		func() {
+			defer engine.Close()
+			ctx := context.WithValue(t.Context(), providerMediaKey{}, mediaRoute{key: config.DebridTorBox})
+			ctx = context.WithValue(ctx, providerMediaCredentialKey{}, responseCanary)
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://initial.example/file", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp, err := engine.doMediaRequest(hc, req)
+			if resp != nil || err != errMalformedProviderLink || calls != 1 {
+				t.Fatal("malformed redirect was followed or returned a raw transport error")
+			}
+		}()
+	}
+}
+
+func TestRealDebridEchoedAddIDNeverBecomesTorrentIdentity(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/torrents" {
+			_, _ = w.Write([]byte("[]")) // Initial held-item lookup before add.
+			return
+		}
+		if r.Method != http.MethodPost || r.URL.Path != "/torrents/addMagnet" {
+			t.Errorf("unexpected request following unsafe add receipt: %s", r.Method)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]string{"id": "%73" + url.QueryEscape(responseCanary[1:]) + "%zz"})
+	}))
+	defer srv.Close()
+	db := store.OpenTest(t)
+	cfg := config.DebridProvider{ID: "rd", Kind: config.DebridRealDebrid, Enabled: true, APIKey: responseCanary}
+	svc := NewService(config.Debrid{Providers: []config.DebridProvider{cfg}}, Options{DB: db, ProviderOptions: fastOpts(srv.URL)})
+	t.Cleanup(svc.Close)
+	ctx := core.WithExplicitPlay(t.Context())
+	rel := core.Release{ID: "echoed-add", Protocol: core.ProtocolTorrent, Name: "Movie.mkv", InfoHash: testHash}
+	if raw, err := svc.Acquire(ctx, rel); !errors.Is(err, errProviderCredentialEcho) || raw != nil {
+		t.Fatal("the echoed ID became a playable torrent")
+	}
+	e := svc.active()[0]
+	p := e.p.(*realDebrid)
+	if id, _ := p.list.known(p.opts.Now(), testHash); id != "" {
+		t.Fatal("the echoed ID entered account inventory memory")
+	}
+	a := e.api.answer(ctx, answerKey{hash: testHash}, time.Now())
+	if a.torrentID != "" || a.verdict != answerReconcile {
+		t.Fatal("ambiguous add did not keep a credential-free reconciliation marker")
+	}
+	svc.Close()
+	var rows, unsafe int
+	if err := db.QueryRow(`SELECT COUNT(*), COUNT(NULLIF(torrent_id, '')) FROM debrid_answers WHERE info_hash=?`, testHash).
+		Scan(&rows, &unsafe); err != nil || rows != 1 || unsafe != 0 {
+		t.Fatalf("durable answers: %d rows with %d IDs, err=%v", rows, unsafe, err)
+	}
+	var claimState, id string
+	if err := db.QueryRow(`SELECT state, item_id FROM debrid_claims`).Scan(&claimState, &id); err != nil || claimState != claimUnclear || id != "" {
+		t.Fatalf("unsafe add did not remain unconfirmed: state=%q err=%v", claimState, err)
+	}
+}
+
+func TestRememberedAnswersRefuseCredentialEchoBeforePersistence(t *testing.T) {
+	db := store.OpenTest(t)
+	pace := (&accountPaces{answers: &answerStore{db: db}}).forAccount(config.DebridRealDebrid, responseCanary, time.Now)
+	ctx := context.WithValue(t.Context(), providerResponseCredentialKey{}, responseCanary)
+	key := answerKey{hash: testHash}
+	pace.writeAnswer(ctx, key, learnedAnswer{verdict: answerPending, torrentID: responseCanary}, time.Now())
+	acq, err := pace.acquireLocked(ctx, AcquireRequest{InfoHash: testHash}, time.Now,
+		func(context.Context, AcquireRequest) (*Acquired, error) {
+			return &Acquired{TorrentID: "%73" + url.QueryEscape(responseCanary[1:])}, nil
+		})
+	if acq != nil || !errors.Is(err, errProviderCredentialEcho) || pace.answer(ctx, key, time.Now()).verdict != "" {
+		t.Fatal("unsafe provider result entered remembered answers")
+	}
+	var rows int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM debrid_answers`).Scan(&rows); err != nil || rows != 0 {
+		t.Fatalf("unsafe answer persisted: rows=%d err=%v", rows, err)
 	}
 }
 

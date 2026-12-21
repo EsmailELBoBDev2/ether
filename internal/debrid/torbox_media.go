@@ -278,11 +278,28 @@ func (t torBoxMediaTransport) RoundTrip(req *http.Request) (*http.Response, erro
 
 type providerMediaCredentialKey struct{}
 
+type providerRedirectTransport struct{ next http.RoundTripper }
+
+func (t providerRedirectTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := t.next.RoundTrip(req)
+	if err == nil && resp != nil && resp.StatusCode/100 == 3 {
+		// The HTTP client parses Location before CheckRedirect. Reject
+		// malformed values here before net/http quotes them in errors.
+		if err := guardProviderURL("", resp.Header.Get("Location"), false); err != nil {
+			if resp.Body != nil {
+				resp.Body.Close()
+			}
+			return nil, errMalformedProviderLink
+		}
+	}
+	return resp, err
+}
+
 func (e *Engine) doMediaRequest(hc *http.Client, req *http.Request) (*http.Response, error) {
 	route, _ := req.Context().Value(providerMediaKey{}).(mediaRoute)
 	key, _ := req.Context().Value(providerMediaCredentialKey{}).(string)
-	if providerCredentialEcho(key, req.URL.String()) {
-		return nil, errProviderCredentialEcho
+	if err := guardProviderURL(key, req.URL.String(), true); err != nil {
+		return nil, err
 	}
 	client := *hc
 	if route.key == config.DebridTorBox {
@@ -318,7 +335,12 @@ func (e *Engine) doMediaRequest(hc *http.Client, req *http.Request) (*http.Respo
 			return nil
 		}
 	}
-	return client.Do(req)
+	client.Transport = providerRedirectTransport{next: client.Transport}
+	resp, err := client.Do(req)
+	if errors.Is(err, errMalformedProviderLink) {
+		return nil, errMalformedProviderLink
+	}
+	return resp, err
 }
 
 func (e *Engine) torBoxHostPaused(provider, raw string) bool {

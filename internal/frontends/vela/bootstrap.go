@@ -324,7 +324,7 @@ func (i *instance) bootstrap(w http.ResponseWriter, r *http.Request) {
 				buildErr = revisionErr
 			} else if sfErr != nil {
 				buildErr = sfErr
-			} else if changed := bootstrapInputsChanged(available, freshness, i.bootstrapFreshness(), screensGeneration != i.screensGeneration(), afterSpoilerFree != spoilerFree, i.plexHomeSwitchAllowed(v) != plexHomeSwitchAllowed); changed != "" {
+			} else if changed := bootstrapInputsChanged(available, freshness, i.bootstrapFreshness(), screensGeneration != i.screensGeneration(), afterSpoilerFree != spoilerFree, i.plexHomeSwitchAllowed(v) != plexHomeSwitchAllowed, i.liveTVAvailable(finalCtx, v) != live); changed != "" {
 				buildErr, reason = frontend.ErrRowViewStale, changed
 			} else if before != after {
 				revisionMoved = before.Listing != "" && before.Listing == after.Listing && before.Policy == after.Policy
@@ -394,7 +394,7 @@ func (i *instance) bootstrap(w http.ResponseWriter, r *http.Request) {
 				sf, sfErr := i.viewerSpoilerFree(ctx, v)
 				if authErr == nil && currentToken == token && hashJSON(currentViewer) == hashJSON(v) && currentViewer.DefaultVelaSkinID == v.DefaultVelaSkinID &&
 					err == nil && sfErr == nil && available && current.Policy == fallback.revision.Policy &&
-					sf == spoilerFree && i.plexHomeSwitchAllowed(v) == plexHomeSwitchAllowed &&
+					sf == spoilerFree && i.plexHomeSwitchAllowed(v) == plexHomeSwitchAllowed && i.liveTVAvailable(ctx, v) == live &&
 					screensGeneration == i.screensGeneration() && sameBootstrapAccess(fallback.freshness, i.bootstrapFreshness()) {
 					varyLanguage(w)
 					cacheWithRevision(w, r, fallback.payload, fallback.revision.Viewer)
@@ -429,7 +429,7 @@ func (i *instance) bootstrap(w http.ResponseWriter, r *http.Request) {
 
 // bootstrapInputsChanged names the inputs that moved between the start and
 // the end of an assembly, or returns "" when none did.
-func bootstrapInputsChanged(available bool, before, after frontend.PageFreshness, screens, spoilerFree, plexHomeSwitch bool) string {
+func bootstrapInputsChanged(available bool, before, after frontend.PageFreshness, screens, spoilerFree, plexHomeSwitch, liveTV bool) string {
 	var changed []string
 	if !available {
 		changed = append(changed, "home-revision")
@@ -460,6 +460,11 @@ func bootstrapInputsChanged(available bool, before, after frontend.PageFreshness
 	}
 	if plexHomeSwitch {
 		changed = append(changed, "plex-home-switch")
+	}
+	if liveTV {
+		// The availability worker can resolve a cold viewer's optimistic
+		// Live TV capability without changing any Home row revisions.
+		changed = append(changed, "live-tv")
 	}
 	return strings.Join(changed, "+")
 }

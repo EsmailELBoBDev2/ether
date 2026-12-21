@@ -94,6 +94,75 @@ func (restrictedBootstrapIdentity) GrantScopeCurrent(context.Context, string, fr
 	return &frontend.Viewer{ID: 1, Username: "viewer", MaxContentRating: "PG-13"}, nil
 }
 
+type stableBootstrapExperience struct{ frontendtest.Experience }
+
+func (stableBootstrapExperience) HomeRevision(context.Context, *frontend.Viewer) (frontend.HomeRevision, bool, error) {
+	return frontend.HomeRevision{Viewer: "viewer", Listing: "home", Policy: 1}, true, nil
+}
+
+func TestVelaBootstrapReusesRestrictedHeadAfterLiveTVSettles(t *testing.T) {
+	ctx := context.Background()
+	db := store.OpenTest(t)
+	visible := true
+	builds := 0
+	source := stableBootstrapExperience{frontendtest.Experience{
+		RowsFunc: func(_ context.Context, req frontend.RowRequest) ([]frontend.Row, error) {
+			if req.Placement != frontend.PlacementHome || req.Viewer.MaxContentRating != "PG-13" {
+				t.Fatalf("unexpected bootstrap row request: placement=%q rating=%q", req.Placement, req.Viewer.MaxContentRating)
+			}
+			builds++
+			// Live TV initially advertises availability while its audience
+			// check runs. An empty result can settle without changing rows.
+			visible = false
+			return nil, nil
+		},
+	}}
+	mounted, err := (Frontend{DB: db, ReplayKey: make([]byte, 32)}).Mount(ctx, frontend.Host{
+		Identity: restrictedBootstrapIdentity{}, Experience: source, Sessions: frontendtest.Sessions{},
+		LiveTV: frontendtest.LiveTV{VisibleToFunc: func(context.Context, *frontend.User) bool { return visible }},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = mounted.Close(ctx) })
+	request := func(method, tag string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, "/vela/v0/bootstrap", nil)
+		req.Header.Set("Authorization", "Bearer token")
+		req.Header.Set("X-Vela-Device-Id", "device")
+		req.Header.Set("If-None-Match", tag)
+		w := httptest.NewRecorder()
+		mounted.Handler().ServeHTTP(w, req)
+		return w
+	}
+
+	first := request(http.MethodHead, "")
+	tag := first.Header().Get("ETag")
+	if first.Code != http.StatusOK || tag == "" || builds != 2 {
+		t.Fatalf("cold HEAD status=%d ETag=%q assemblies=%d, want one retry with settled availability", first.Code, tag, builds)
+	}
+	warm := request(http.MethodHead, tag)
+	if warm.Code != http.StatusNotModified || warm.Header().Get("ETag") != tag || builds != 2 {
+		t.Fatalf("warm HEAD status=%d ETag=%q assemblies=%d, want cached 304", warm.Code, warm.Header().Get("ETag"), builds)
+	}
+	get := request(http.MethodGet, "")
+	if get.Code != http.StatusOK || get.Header().Get("ETag") != tag || builds != 2 {
+		t.Fatalf("GET status=%d ETag=%q assemblies=%d, want the same cached document", get.Code, get.Header().Get("ETag"), builds)
+	}
+	var wire struct {
+		Capabilities struct {
+			Features struct {
+				LiveTV *struct{ Available bool }
+			}
+		}
+	}
+	if err := json.Unmarshal(get.Body.Bytes(), &wire); err != nil {
+		t.Fatal(err)
+	}
+	if live := wire.Capabilities.Features.LiveTV; live == nil || live.Available {
+		t.Fatal("bootstrap did not report settled Live TV availability")
+	}
+}
+
 func TestBootstrapWireEntryExpiresAtBrowseBoundary(t *testing.T) {
 	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
 	release := now.Add(10 * time.Second)

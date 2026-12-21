@@ -33,6 +33,11 @@ type homeUpgradeFixture struct {
 	routes []homeUpgradeRoute
 }
 
+type homeUpgradeFixtureOptions struct {
+	buildModels  bool
+	accountPages bool
+}
+
 type homeUpgradeRoute struct {
 	name, path string
 	h          http.Handler
@@ -57,12 +62,18 @@ type homeUpgradeRead struct {
 	took       time.Duration
 }
 
-func newHomeUpgradeFixture(t *testing.T, scale int, buildModels bool) *homeUpgradeFixture {
+func newHomeUpgradeFixture(t *testing.T, scale int, opts homeUpgradeFixtureOptions) *homeUpgradeFixture {
 	t.Helper()
 	ctx := context.Background()
+	started := time.Now()
 	dir := beta7Library(t, scale)
+	t.Logf("size %d: seeded beta 7 library in %s", scale, time.Since(started))
 	f := &homeUpgradeFixture{path: filepath.Join(dir, "ether.db")}
-	t.Cleanup(store.AccountSQLiteWork(f.path))
+	// Page accounting disables memory mapping and adds schema probes to
+	// statement preparation. Only the manual page-cost probe needs it.
+	if opts.accountPages {
+		t.Cleanup(store.AccountSQLiteWork(f.path))
+	}
 	a := setupTestAppIn(t, dir, true, Options{}, nil)
 	f.a = a
 	// This fixture leaves the online upgrade pending during Home reads. On
@@ -113,19 +124,24 @@ func newHomeUpgradeFixture(t *testing.T, scale int, buildModels bool) *homeUpgra
 	if err != nil {
 		t.Fatal(err)
 	}
+	started = time.Now()
+	watchCtx, watchStats := store.WithQueryStats(ctx)
+	watchStats.TrackLongestStatement()
+	var watched, paused []core.RatingKey
 	for i := int64(1); i <= 40; i++ {
-		if err := a.state.Scrobble(ctx, owner.ID, core.MovieKey(i)); err != nil {
-			t.Fatal(err)
-		}
-		if err := a.state.Scrobble(ctx, owner.ID, core.EpisodeKey(i, 1, 1)); err != nil {
+		watched = append(watched, core.MovieKey(i), core.EpisodeKey(i, 1, 1))
+	}
+	for _, key := range watched {
+		if err := a.state.Scrobble(watchCtx, owner.ID, key); err != nil {
 			t.Fatal(err)
 		}
 	}
+	const resume, duration = 10 * time.Minute, time.Hour
 	for i := int64(41); i <= 60; i++ {
-		if err := a.state.Progress(ctx, owner.ID, core.MovieKey(i), 10*time.Minute, time.Hour, "paused"); err != nil {
-			t.Fatal(err)
-		}
-		if err := a.state.Progress(ctx, owner.ID, core.EpisodeKey(i, 1, 2), 10*time.Minute, time.Hour, "paused"); err != nil {
+		paused = append(paused, core.MovieKey(i), core.EpisodeKey(i, 1, 2))
+	}
+	for _, key := range paused {
+		if err := a.state.Progress(watchCtx, owner.ID, key, resume, duration, "paused"); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -133,17 +149,34 @@ func newHomeUpgradeFixture(t *testing.T, scale int, buildModels bool) *homeUpgra
 	// so the watch revision it is stamped with stays put.
 	drain, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	for a.state.PendingWatchWrites() > 0 {
+	for idle := a.state.WatchWritesIdle(); idle != nil; idle = a.state.WatchWritesIdle() {
 		select {
 		case <-drain.Done():
-			t.Fatalf("watch writes did not commit: %d pending", a.state.PendingWatchWrites())
-		case <-time.After(10 * time.Millisecond):
+			longest, elapsed := watchStats.LongestStatement()
+			t.Fatalf("size %d: watch writes did not commit: %d pending after %s, %d transactions started, waits %+v, longest statement %s (%s)",
+				scale, a.state.PendingWatchWrites(), time.Since(started), watchStats.WriteTransactions(), watchStats.WaitTimes(), longest, elapsed)
+		case <-idle:
 		}
 	}
 	if err := a.state.Flush(drain); err != nil {
+		t.Fatalf("size %d: flush committed watch events: %v", scale, err)
+	}
+	t.Logf("size %d: watch writes committed and events flushed in %s", scale, time.Since(started))
+	statuses, err := a.state.GetMany(ctx, owner.ID, append(watched, paused...))
+	if err != nil {
 		t.Fatal(err)
 	}
-	if buildModels {
+	for _, key := range watched {
+		if got := statuses[key]; got.ViewCount != 1 || got.ViewOffset != 0 {
+			t.Fatalf("size %d: scrobble for %s persisted count %d and offset %s", scale, key, got.ViewCount, got.ViewOffset)
+		}
+	}
+	for _, key := range paused {
+		if got := statuses[key]; got.ViewCount != 0 || got.ViewOffset != resume || got.Duration != duration {
+			t.Fatalf("size %d: progress for %s persisted count %d, offset %s and duration %s", scale, key, got.ViewCount, got.ViewOffset, got.Duration)
+		}
+	}
+	if opts.buildModels {
 		if err := a.personalize.Rebuild(ctx, &core.User{ID: -1}); err != nil {
 			t.Logf("generic rebuild: %v", err)
 		}
@@ -278,7 +311,9 @@ func TestHomeUpgradeProbe(t *testing.T) {
 				store.SetCallSiteDepth(depth)
 				defer store.SetCallSiteDepth(1)
 			}
-			f := newHomeUpgradeFixture(t, scale, os.Getenv("PROBE_WORKERS") != "")
+			f := newHomeUpgradeFixture(t, scale, homeUpgradeFixtureOptions{
+				buildModels: os.Getenv("PROBE_WORKERS") != "", accountPages: true,
+			})
 			ctx := context.Background()
 			t.Logf("scale %d upgrade: %+v", scale, store.OnlineUpgrade(ctx, f.a.db))
 			probe := func(phase string) {

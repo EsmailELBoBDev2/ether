@@ -11,10 +11,15 @@ import (
 func TestGroupStartRecoversPanickingJob(t *testing.T) {
 	var g Group
 	if !g.Start(func(context.Context) {
-		var p *struct{ n int }
-		_ = p.n
+		// Assigning to a nil map triggers a runtime panic without a memory fault.
+		var entries map[string]int
+		entries["job"] = 1
 	}) {
 		t.Fatal("Start refused the job")
+	}
+	// Start's deferred recovery runs before the job is marked done.
+	if idle := g.Idle(); idle != nil {
+		<-idle
 	}
 	ran := make(chan struct{})
 	if !g.Start(func(context.Context) { close(ran) }) {

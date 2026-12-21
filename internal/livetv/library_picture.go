@@ -105,6 +105,11 @@ func (s *Service) newLibraryPicture(upgrades bool) libraryPicture {
 	source, ok := s.transcoder().(interface {
 		ChannelCapability() (transcode.ChannelCapability, bool)
 	})
+	// With one encoder, everyone has to share one picture. Keep the one that
+	// fits an app limited to 720p.
+	if limited, ok := s.transcoder().(interface{ VideoEncoderLimit() int }); ok && limited.VideoEncoderLimit() == 1 {
+		upgrades = false
+	}
 	if !upgrades || !ok || p.reason == pictureNoVideoEncoder {
 		return p
 	}

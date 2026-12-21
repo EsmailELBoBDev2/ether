@@ -771,15 +771,19 @@ jobs:
           - package: pluginitems
             shard: pluginitems-tab-search
             run: '^TestTabSearchScale35k$'
-          # Live TV combines real broadcast runs with fresh PostgreSQL schemas
-          # for database fixtures. Give each half its own package budget.
-          # A-L took 1032 s of the cap in run 50543042071.
+          # Live TV combines real broadcast runs with fresh PostgreSQL schemas.
+          # E-L reached the 20-minute cap during schema setup in run 50812242850.
+          # Run the import tests with E-H to balance the two new shards.
           - package: livetv
             shard: livetv-a-d
             run: '^(Test[A-D]|Fuzz|Example)'
           - package: livetv
-            shard: livetv-e-l
-            run: '^Test[E-L]'
+            shard: livetv-e-h-import
+            run: '^Test([E-H]|Import)'
+          - package: livetv
+            shard: livetv-i-l
+            run: '^Test[I-L]'
+            skip: '^TestImport'
           - package: livetv
             shard: livetv-m-z
             run: '^Test[^A-L]'

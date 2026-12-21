@@ -11,12 +11,8 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-func TestPostgresAppUpgradeShards(t *testing.T) {
-	const (
-		upgrade   = "app-upgrade"
-		older     = "app-upgrade-older"
-		preListen = "app-upgrade-pre-listen"
-	)
+func postgresShardLines(t *testing.T, packageName string) []*line {
+	t.Helper()
 	var workflow struct {
 		Jobs struct {
 			Postgres struct {
@@ -42,12 +38,12 @@ func TestPostgresAppUpgradeShards(t *testing.T) {
 		t.Fatal(err)
 	}
 	matrix := workflow.Jobs.Postgres.Strategy.Matrix
-	if slices.Contains(matrix.Package, "app") {
-		t.Fatal("the PostgreSQL base matrix would run app separately from its shards")
+	if slices.Contains(matrix.Package, packageName) {
+		t.Fatalf("the PostgreSQL base matrix would run %s separately from its shards", packageName)
 	}
-	var appLines []*line
+	var lines []*line
 	for _, row := range matrix.Include {
-		if row.Package != "app" {
+		if row.Package != packageName {
 			continue
 		}
 		l := &line{shard: row.Shard}
@@ -63,8 +59,18 @@ func TestPostgresAppUpgradeShards(t *testing.T) {
 				t.Fatalf("%s -skip: %v", row.Shard, err)
 			}
 		}
-		appLines = append(appLines, l)
+		lines = append(lines, l)
 	}
+	return lines
+}
+
+func TestPostgresAppUpgradeShards(t *testing.T) {
+	const (
+		upgrade   = "app-upgrade"
+		older     = "app-upgrade-older"
+		preListen = "app-upgrade-pre-listen"
+	)
+	appLines := postgresShardLines(t, "app")
 
 	const app = "github.com/braedonsaunders/ether/internal/app"
 	packages, err := importPaths("linux", []string{app + "/..."})
@@ -114,6 +120,58 @@ func TestPostgresAppUpgradeShards(t *testing.T) {
 				}
 			}
 			if inUpgrade && !slices.Equal(selected, []string{want}) {
+				t.Errorf("%s.%s must run exactly once in %s, found %v", pkg, name, want, selected)
+			}
+		}
+	}
+}
+
+func TestPostgresLiveTVShards(t *testing.T) {
+	const (
+		livetv = "github.com/braedonsaunders/ether/internal/livetv"
+		early  = "livetv-e-h-import"
+		late   = "livetv-i-l"
+	)
+	lines := postgresShardLines(t, "livetv")
+	packages, err := importPaths("linux", []string{livetv + "/..."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := regexp.MustCompile(`^Test[E-L]`)
+	earlyTests := regexp.MustCompile(`^Test([E-H]|Import)`)
+	for _, pkg := range packages {
+		names, err := listTests("linux", pkg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if pkg == livetv {
+			// Cover the unused J and K initials as well as future import tests.
+			names = append(names, "TestJFutureLiveTVCase", "TestKFutureLiveTVCase", "TestImportFutureLiveTVCase")
+		}
+		for _, name := range names {
+			inOriginal := original.MatchString(name)
+			var selected []string
+			for _, l := range lines {
+				if !l.whole(name) && !l.some(name) {
+					continue
+				}
+				if inOriginal {
+					selected = append(selected, l.shard)
+					if l.some(name) || l.partial(name) {
+						t.Errorf("%s.%s must run with all its subtests in %s", pkg, name, l.shard)
+					}
+				} else if l.shard == early || l.shard == late {
+					t.Errorf("%s selects %s.%s outside the original E-L shard", l.shard, pkg, name)
+				}
+			}
+			if !inOriginal {
+				continue
+			}
+			want := late
+			if earlyTests.MatchString(name) {
+				want = early
+			}
+			if !slices.Equal(selected, []string{want}) {
 				t.Errorf("%s.%s must run exactly once in %s, found %v", pkg, name, want, selected)
 			}
 		}

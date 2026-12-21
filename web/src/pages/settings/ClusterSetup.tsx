@@ -192,7 +192,8 @@ function SetupWizard({
           );
           return;
         }
-        if (state.message) setMessage(translateSetupMessage(state.message));
+        if (state.state !== "backing_up" && state.message)
+          setMessage(translateSetupMessage(state.message));
       } catch (e) {
         // A joined server now requires the cluster owner's credential.
         if (!signal.aborted && e instanceof ApiError && (e.status === 401 || e.status === 403)) {
@@ -416,7 +417,9 @@ function SetupWizard({
           <div className="space-y-4 py-8 text-center" role="status">
             <Server size={36} className="mx-auto animate-pulse text-primary" />
             <h3 className="text-base font-semibold text-fg">{t("Starting your cluster node")}</h3>
-            <p className="text-sm text-fg-muted">{message}</p>
+            <p className="text-sm text-fg-muted">
+              {backingUp ? t("Creating a backup of this server…") : message}
+            </p>
             <p className="text-xs text-fg-muted">
               {t(
                 "The connection may be unavailable while data is copied. This page reconnects automatically.",

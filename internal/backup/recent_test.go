@@ -14,7 +14,15 @@ import (
 func TestDatabaseChangeReusesOnlyCurrentCompleteBackup(t *testing.T) {
 	ctx := t.Context()
 	dir := t.TempDir()
-	db, err := store.Open(ctx, dir)
+	// Exercise the real SQLite pool and backup schema without migrating the
+	// unrelated catalogue. The cluster setup tests cover the full schema.
+	ceiling := store.KnownMigrations()
+	for component := range ceiling {
+		if component != "backup" {
+			ceiling[component] = 0
+		}
+	}
+	db, err := store.Open(store.WithMigrationCeiling(ctx, ceiling), dir)
 	if err != nil {
 		t.Fatal(err)
 	}

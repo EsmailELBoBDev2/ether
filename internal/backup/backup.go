@@ -491,8 +491,8 @@ func (s *Service) create(ctx context.Context, forChange bool) (Snapshot, error) 
 	defer done()
 	started := time.Now()
 	snap, dest, encrypted, reused, err := s.createDetailed(ctx, forChange)
-	if reused {
-		return snap, nil
+	if reused || errors.Is(err, ErrInProgress) {
+		return snap, err
 	}
 	durMS := max(time.Since(started).Milliseconds(), int64(0))
 	if err != nil {

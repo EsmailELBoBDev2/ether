@@ -393,7 +393,7 @@ func (a *App) clusterSetupHandler() http.Handler {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		state, message, params := s.state, s.message, s.params
-		if s.move != nil {
+		if s.move != nil && state != "backing_up" {
 			move := s.move.snapshot()
 			if move.Kind == "promote" && move.State == "failed" {
 				state, message, params = move.State, move.Message, move.Params

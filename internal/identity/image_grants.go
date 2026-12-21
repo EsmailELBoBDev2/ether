@@ -224,6 +224,18 @@ func (s *ImageGrantService) authorized(ctx context.Context, viewer *core.Viewer,
 			return nil
 		}
 	}
+	// The grant is sealed by this server for this viewer and this item, and
+	// the item still lists artwork of the same kind for the viewer. A row can
+	// hand out a different rendition of that artwork than the item listing
+	// (seen on Silo home rows); Silo keeps the card and never asks again,
+	// so serve it rather than leave the card blank.
+	if s.surface == "silo" && (image.Kind == frontend.ImagePoster || image.Kind == frontend.ImageBackdrop || image.Kind == frontend.ImageLogo) {
+		for _, candidate := range images {
+			if candidate.Kind == image.Kind {
+				return nil
+			}
+		}
+	}
 	return core.ErrUnauthorized
 }
 
@@ -600,6 +612,16 @@ func (s *ImageGrantService) writeGrantedImage(w http.ResponseWriter, r *http.Req
 			data, contentType, err = kitimages.RasterVariant(ctx, cache, data, contentType, transform)
 		}
 	}
+	if err != nil && s.artwork != nil && channel == "" && item != 0 {
+		// A row can hold a rendition the item no longer lists (an older
+		// localized or pack copy). When that copy cannot be read, serve the
+		// item's current artwork of the same kind instead of a blank card.
+		if current, ok := s.currentItemImage(ctx, viewer, device, item, img); ok {
+			if d, ct, e := s.artwork.Read(core.WithLiveApp(ctx, string(s.surface)), grantedArtworkRequest(viewer, device, item, channel, current), current, transform); e == nil {
+				data, contentType, err = d, ct, nil
+			}
+		}
+	}
 	if err != nil {
 		// Vela falls back to initials for missing viewer avatars and can
 		// render live screens without logos or thumbnails. Keep failures
@@ -713,4 +735,28 @@ func grantedArtworkRequest(viewer *core.Viewer, device core.Device, item core.Ra
 		return channelImageRequest(viewer, device, channel, image)
 	}
 	return frontend.ArtworkRequest{Viewer: viewer, Device: device, Item: item}
+}
+
+// currentItemImage returns the item's current artwork of img's kind when it
+// differs from img (poster, backdrop or logo only).
+func (s *ImageGrantService) currentItemImage(ctx context.Context, viewer *core.Viewer, device core.Device, item core.RatingKey, img frontend.Image) (frontend.Image, bool) {
+	if img.Kind != frontend.ImagePoster && img.Kind != frontend.ImageBackdrop && img.Kind != frontend.ImageLogo {
+		return frontend.Image{}, false
+	}
+	experience := s.experience()
+	scoped, ok := experience.(frontend.ItemArtwork)
+	if experience == nil || !ok {
+		return frontend.Image{}, false
+	}
+	authCtx := frontend.WithArtworkKinds(frontend.WithoutArtworkMetadata(ctx), map[string]bool{img.Kind: true})
+	images, _, err := scoped.ItemArtwork(authCtx, viewer, device, item)
+	if err != nil {
+		return frontend.Image{}, false
+	}
+	for _, candidate := range images {
+		if candidate.Kind == img.Kind && !frontend.SameImage(candidate, img) {
+			return candidate, true
+		}
+	}
+	return frontend.Image{}, false
 }

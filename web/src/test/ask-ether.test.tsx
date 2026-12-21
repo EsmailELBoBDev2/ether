@@ -155,7 +155,7 @@ describe("Ask Ether", () => {
     expect(transcript).toContain('"status":"stored"');
   });
 
-  it("shows one connect card and nothing else when no model is configured", async () => {
+  it("shows the model setup card without a composer when no model is configured", async () => {
     setMockAgentEnabled(false);
     renderApp("/");
     const dialog = await openAskEther();
@@ -167,6 +167,64 @@ describe("Ask Ether", () => {
     expect(within(dialog).queryByPlaceholderText("Ask Ether…")).toBeNull();
     expect(within(dialog).queryByRole("button", { name: "Send" })).toBeNull();
   });
+
+  it.each([
+    ["Approve", "approved", "Applied"],
+    ["Decline", "rejected", "Declined. Nothing changed."],
+  ] as const)(
+    "can %s an MCP approval from history without a model",
+    async (label, decision, result) => {
+      setMockAgentEnabled(false);
+      const user = userEvent.setup();
+      const approval = {
+        type: "approval-request",
+        approvalId: "mcp-approval",
+        categoryLabel: "Blocklist a release",
+        description: "Blocklist Example.Movie.2024.",
+        status: "pending",
+      };
+      const decide = vi.fn((body: { decision: string }) => {
+        approval.status = body.decision;
+        return Response.json({ status: approval.status, approvalId: approval.approvalId });
+      });
+      const { fake } = renderApp("/", {}, (fake) => {
+        const fetch = fake.fetch;
+        fake.fetch = async (input, init) => {
+          switch (String(input)) {
+            case "/ether/api/agent/threads":
+              return Response.json({
+                threads: [{ id: "mcp-thread", title: approval.categoryLabel }],
+              });
+            case "/ether/api/agent/threads/mcp-thread/messages":
+              return Response.json({
+                messages: [{ id: "mcp-message", role: "assistant", parts: [approval] }],
+              });
+            case "/ether/api/agent/approvals/mcp-approval":
+              expect(init?.method).toBe("POST");
+              return decide(JSON.parse(String(init?.body)));
+            default:
+              return fetch(input, init);
+          }
+        };
+      });
+
+      const dialog = await openAskEther();
+      await within(dialog).findByText("Connect a model");
+      await user.click(within(dialog).getByRole("button", { name: "Conversation options" }));
+      await user.click(await screen.findByText("Earlier conversations"));
+      const history = await screen.findByRole("dialog", { name: "Earlier conversations" });
+      await user.click(
+        await within(history).findByRole("button", { name: approval.categoryLabel }),
+      );
+
+      expect(await within(dialog).findByText(approval.description)).toBeInTheDocument();
+      expect(within(dialog).queryByPlaceholderText("Ask Ether…")).toBeNull();
+      await user.click(within(dialog).getByRole("button", { name: label }));
+      expect(await within(dialog).findByText(result)).toBeInTheDocument();
+      expect(decide).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ decision }));
+      expect(calls(fake, "POST", "/agent/turn")).toHaveLength(0);
+    },
+  );
 
   it.each([
     ["/", "What needs my attention?"],

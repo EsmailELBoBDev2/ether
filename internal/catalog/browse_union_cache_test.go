@@ -14,6 +14,86 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
+func TestTitleUnionPopularityUsesCurrentValuesAfterIndexSwap(t *testing.T) {
+	ctx := core.WithBoundedItemTotals(t.Context())
+	c := newChunkTestCatalog(t)
+	t.Cleanup(c.Close)
+	movie := core.MovieKey
+	released := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC).Unix()
+	for _, row := range []struct {
+		id            int64
+		title         string
+		popularity    float64
+		manualLibrary core.LibraryID
+	}{
+		{1, "Zulu", 1, 0},
+		{2, "Alpha", 10, 0},
+		{3, "Zero One", 0, 0},
+		{4, "Negative", -1, 0},
+		{5, "Zero Two", 0, 0},
+		{6, "Other Library", 99, 30},
+		{7, "Second Library", 20, 20},
+	} {
+		manualType := ""
+		if row.manualLibrary != 0 {
+			manualType = "movie"
+		}
+		if _, err := c.db.ExecContext(ctx, `INSERT INTO catalog_titles
+			(key,type,title,sort_title,released_ts,browsable,detail,year_source,popularity,manual_type,manual_library)
+			VALUES (?,'movie',?,?,?,1,1,'primary',?,?,?)`, movie(row.id), row.title, strings.ToLower(row.title),
+			released, row.popularity, manualType, row.manualLibrary); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := c.RebuildRank(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.ReplacePopularityIndexes(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// A popularity-only write can move a movie across a page boundary before
+	// the periodic rank rebuild. It also creates a tie across both sources.
+	if _, err := c.db.ExecContext(ctx, `UPDATE catalog_titles SET popularity=10 WHERE key=?`, movie(1)); err != nil {
+		t.Fatal(err)
+	}
+	filters := []core.Filter{
+		{Type: core.TypeMovie, ManualLibraryID: 10},
+		{Type: core.TypeMovie, ManualLibraryID: 20, IncludeKeys: []core.RatingKey{movie(2), movie(7)}},
+	}
+	plugin := core.PluginKey(1)
+	pluginRank := core.TitleBrowseRank{
+		SQL:            "SELECT CAST(? AS BIGINT) AS rating_key, CAST(10 AS DOUBLE PRECISION) AS sort_value, 'aardvark' AS sort_title",
+		Args:           []any{plugin},
+		MembershipSQL:  "SELECT CAST(? AS BIGINT) AS rating_key",
+		MembershipArgs: []any{plugin},
+		PluginLibrary:  40,
+	}
+	for _, order := range []struct {
+		desc bool
+		keys []core.RatingKey
+	}{
+		{true, []core.RatingKey{movie(7), movie(1), movie(2), plugin, movie(4), movie(3), movie(5)}},
+		{false, []core.RatingKey{movie(4), movie(1), movie(2), plugin, movie(7), movie(3), movie(5)}},
+	} {
+		const limit = 2
+		for offset := 0; offset <= len(order.keys)+1; offset += limit {
+			page, err := c.BrowseTitleUnion(ctx, core.BrowseQuery{Sort: core.SortPopularity, Desc: order.desc, Offset: offset, Limit: limit}, filters, pluginRank)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []core.RatingKey
+			for _, title := range page.Items {
+				got = append(got, title.Key)
+			}
+			total := len(order.keys)
+			want := order.keys[min(offset, total):min(offset+limit, total)]
+			if !page.TotalExact || page.Total != total || !slices.Equal(got, want) {
+				t.Fatalf("desc=%t offset=%d: got keys %v, total %d (exact %t); want keys %v, exact total %d", order.desc, offset, got, page.Total, page.TotalExact, want, total)
+			}
+		}
+	}
+}
+
 func TestTitleUnionSharesPersonCreditAcrossLibraries(t *testing.T) {
 	ctx := core.WithBoundedItemTotals(t.Context())
 	c := newChunkTestCatalog(t)

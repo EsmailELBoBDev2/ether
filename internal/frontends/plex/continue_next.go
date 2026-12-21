@@ -161,9 +161,7 @@ func (s *Server) continueExperienceForSection(pr *Request, scope Section) fronte
 	}
 	// The stored-title preload can resolve each show's library default while
 	// loading episode orders. Give it the same membership batch as the deck.
-	if members, ok := s.catalog().(interface {
-		WithProgressSeriesMembership(context.Context, []frontend.RatingKey) context.Context
-	}); ok {
+	if members, ok := s.catalog().(frontend.ProgressSeriesMembershipCatalog); ok {
 		opts.WithOnDeckContext = members.WithProgressSeriesMembership
 	}
 	if s.discovery() != nil && s.discovery().Personal != nil {

@@ -89,6 +89,12 @@ type ContinueEpisodesCatalog interface {
 	ContinueEpisodes(context.Context, []RatingKey) (map[RatingKey]*Title, error)
 }
 
+// ProgressSeriesMembershipCatalog prepares library membership for a batch of
+// shows in progress while preserving the caller's visibility policy.
+type ProgressSeriesMembershipCatalog interface {
+	WithProgressSeriesMembership(context.Context, []RatingKey) context.Context
+}
+
 // HomeGroupEpisodeCatalog reads the episodes used to group shows on home pages.
 type HomeGroupEpisodeCatalog interface {
 	HomeGroupEpisodes(context.Context, []RatingKey) (map[RatingKey][]Title, error)

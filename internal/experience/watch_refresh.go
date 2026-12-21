@@ -61,13 +61,17 @@ func BindHomeInvalidation(watch *state.State) frontend.HomeInvalidationSubscribe
 // update client state without manufacturing a library metadata frame.
 func subscribeWatchRefresh(ctx context.Context, watch *state.State, refresh func(context.Context, int64, core.RatingKey), explicitOnly bool) func() {
 	var mu sync.Mutex
+	var running sync.WaitGroup
 	active := true
 	unsubscribe := watch.SubscribeWithReadContext(ctx, func(ctx context.Context, ev state.Event) {
 		mu.Lock()
-		defer mu.Unlock()
 		if !active || ctx.Err() != nil {
+			mu.Unlock()
 			return
 		}
+		running.Add(1)
+		mu.Unlock()
+		defer running.Done()
 		// A Plex-account import is not a local playback timeline. Refresh the
 		// library for the mark, resume position or rating, and do not treat
 		// it as an upload.
@@ -95,11 +99,12 @@ func subscribeWatchRefresh(ctx context.Context, watch *state.State, refresh func
 		}
 	})
 	return func() {
-		// State may already have copied a subscriber before removing it. Fence that
-		// copy and wait for an executing refresh before returning from unmount.
+		// State may already have queued an event for this subscriber. Shut off
+		// admission before waiting so no further callback can join the drain.
 		mu.Lock()
 		active = false
 		mu.Unlock()
+		running.Wait()
 		unsubscribe()
 	}
 }

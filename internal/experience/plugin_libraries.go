@@ -34,6 +34,7 @@ type PluginBrowsePage struct {
 	Total      int
 	TotalExact bool
 	NextCursor string
+	Retained   bool
 }
 
 // PluginItemView is a projected plugin item with its owning library, raw art
@@ -3102,6 +3103,24 @@ func resolvePluginContinueScope(p PluginPresentation, activeShelves []PluginShel
 
 type pluginShelfCandidatesKey struct{}
 type pluginShelfPolicyKey struct{}
+type pluginShelfPublicationKey struct{}
+type pluginShelfRetainedOnlyKey struct{}
+
+type pluginShelfPublication struct {
+	scope string
+	write bool
+}
+
+// PluginShelfPublication identifies the current viewer and tab before device
+// layout, localization and watch state are applied. Those are assembled fresh.
+func PluginShelfPublication(ctx context.Context) (scope string, write bool) {
+	p, _ := ctx.Value(pluginShelfPublicationKey{}).(pluginShelfPublication)
+	return p.scope, p.write
+}
+
+func PluginShelfRetainedOnly(ctx context.Context) bool {
+	return ctx.Value(pluginShelfRetainedOnlyKey{}) != nil
+}
 
 // PluginShelfPolicy returns the viewer policy compiled by the host for shelves.
 func PluginShelfPolicy(ctx context.Context) (libraryfilter.PluginTitlePolicy, bool) {
@@ -3127,7 +3146,10 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 		maxCandidates = 16
 		rowLimit      = 20
 	)
-	s.queueOwnerLibraryOpen(ctx, v, lib)
+	retainedOnly := PluginShelfRetainedOnly(ctx)
+	if !retainedOnly {
+		s.queueOwnerLibraryOpen(ctx, v, lib)
+	}
 	tabID = strings.TrimSpace(tabID)
 	firstRecTabID := pluginFirstRecommendedTabID(p.Tabs)
 	isDefaultTab := tabID == "" || tabID == firstRecTabID
@@ -3182,6 +3204,19 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 		}
 	}
 	readCtx = context.WithValue(readCtx, pluginShelfPolicyKey{}, policy)
+	pending, retained := retainedOnly, false
+	if v.ID > 0 {
+		_, preview := ctx.Value(pluginRowsTimeKey{}).(time.Time)
+		raw, _ := json.Marshal([]any{"plugin-shelf-v1", v.ID, v.UUID, v.CreatedAt, v.IsOwner,
+			v.Delegated, v.PlexRestricted, v.MaxContentRating, v.AllowedLibraries, lib.ID, targetTabID})
+		key := sha256.Sum256(raw)
+		readCtx = context.WithValue(readCtx, pluginShelfPublicationKey{}, pluginShelfPublication{scope: hex.EncodeToString(key[:]), write: !preview && !retainedOnly})
+		readCtx = core.WithHomeWorkPending(readCtx, func() {
+			pending = true
+			responseexpiry.From(ctx).MarkPartial()
+			core.ReportHomeWorkPending(ctx)
+		})
+	}
 	var rows []frontend.Row
 	appendRow := func(id, title string, purpose frontend.RowPurpose, layout, kind string, page core.Page) {
 		items := page.Items
@@ -3222,7 +3257,7 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 	contScope := resolvePluginContinueScope(p, activeShelves)
 	watching := contScope.titleMedia != core.MediaClassBook &&
 		contScope.titleMedia != core.MediaClassAudiobook && contScope.titleMedia != core.MediaClassPodcast
-	if s.d.State != nil && contScope.allow {
+	if !retainedOnly && s.d.State != nil && contScope.allow {
 		sts, err := s.d.State.InProgress(ctx, v.ID, 200)
 		if err != nil {
 			return frontend.PluginShelfRows{}, declaredShelves, isDefaultTab, fmt.Errorf("read plugin shelf resume state: %w", err)
@@ -3282,7 +3317,7 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 		if rows == nil {
 			rows = []frontend.Row{}
 		}
-		return frontend.PluginShelfRows{Rows: rows}, declaredShelves, isDefaultTab, nil
+		return frontend.PluginShelfRows{Rows: rows, Pending: pending, Retained: retained}, declaredShelves, isDefaultTab, nil
 	}
 
 	// The library's own rows every page can place (Recently added, New,
@@ -3331,7 +3366,7 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 		}
 		for i, candidate := range queries {
 			q := candidate.q
-			if canBatch && !q.Sort.IsLastViewed() {
+			if retainedOnly || canBatch && !q.Sort.IsLastViewed() {
 				continue
 			}
 			q.Filter.MaxContentRating = policy.RatingCap
@@ -3353,6 +3388,7 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 		results := make([]core.Page, len(pages))
 		for i, page := range pages {
 			results[i] = core.Page{Items: page.Items, Total: page.Total, TotalExact: page.TotalExact}
+			retained = retained || page.Retained
 		}
 		return results, nil
 	}
@@ -3505,6 +3541,10 @@ func (s *Service) pluginLibraryCandidateRowsForTab(ctx context.Context, v *core.
 // applied. tab "" is the first rows tab.
 func (s *Service) PluginLibraryRows(ctx context.Context, viewer *core.Viewer, dev core.Device, viewID, tab string) (frontend.PluginShelfRows, error) {
 	return s.PluginLibraryRowsAt(ctx, viewer, dev, viewID, tab, time.Time{})
+}
+
+func (s *Service) PluginLibraryRetainedRows(ctx context.Context, viewer *core.Viewer, dev core.Device, viewID, tab string) (frontend.PluginShelfRows, error) {
+	return s.PluginLibraryRowsAt(context.WithValue(ctx, pluginShelfRetainedOnlyKey{}, true), viewer, dev, viewID, tab, time.Time{})
 }
 
 type pluginRowsTimeKey struct{}

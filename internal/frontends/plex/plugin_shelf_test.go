@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/responseexpiry"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
 	"github.com/go-chi/chi/v5"
 )
@@ -21,6 +23,15 @@ import (
 type pluginShelfTestExperience struct {
 	*kindVideoHubExperience
 	read func(context.Context, *frontend.Viewer, frontend.Device, string, string) ([]frontend.Row, error)
+}
+
+type retainedPluginShelfTestExperience struct {
+	*revisionedPluginShelfExperience
+	retained func(context.Context, *frontend.Viewer, frontend.Device, string, string) (frontend.PluginShelfRows, error)
+}
+
+func (e *retainedPluginShelfTestExperience) PluginLibraryRetainedRows(ctx context.Context, v *frontend.Viewer, dev frontend.Device, view, tab string) (frontend.PluginShelfRows, error) {
+	return e.retained(ctx, v, dev, view, tab)
 }
 
 func (e *pluginShelfTestExperience) PluginLibraryRows(ctx context.Context, v *frontend.Viewer, dev frontend.Device, view, tab string) (frontend.PluginShelfRows, error) {
@@ -252,6 +263,159 @@ func TestPluginRecommendedWaitsForColdShelvesWithinResponseBudget(t *testing.T) 
 		assertComplete(<-restrictedFirst, false)
 		synctest.Wait()
 		assertComplete(<-start(&slowViewer, time.Second), false)
+	})
+}
+
+func TestColdAppleTVHomeServesAuthorizedRetainedPluginShelves(t *testing.T) {
+	const rowID = "plugin:9:shelf:featured"
+	restricted := &frontend.User{ID: ownerUser.ID + 1, MaxContentRating: "PG", AllowedLibraries: []frontend.LibraryID{1, 9}}
+	denied := &frontend.User{ID: ownerUser.ID + 2, AllowedLibraries: []frontend.LibraryID{1}}
+	for _, tc := range []struct {
+		name    string
+		viewer  *frontend.User
+		revoked bool
+	}{
+		{name: "owner", viewer: &ownerUser},
+		{name: "restricted", viewer: restricted},
+		{name: "forbidden library", viewer: denied},
+		{name: "revoked saved rows", viewer: restricted, revoked: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				movie := frontend.Title{Key: frontend.MovieKey(100), Type: frontend.TypeMovie, Title: "Healthy Movie", ContentRating: "PG", Year: 2025}
+				items := kindClipItems()
+				for i := range items {
+					items[i].ContentRating = "PG"
+				}
+				base := testServerDeps{
+					Catalog: &fakeCatalog{titles: map[frontend.RatingKey]frontend.Title{movie.Key: movie}},
+					Recommender: presentLayout{
+						fakeRecommender: &fakeRecommender{section: map[frontend.MediaType][]frontend.Hub{
+							frontend.TypeMovie: {{ID: "movie.featured", Title: "Featured Movies", Type: frontend.TypeMovie, Items: []frontend.Title{movie}, Promoted: true}},
+						}},
+						stamp: "retained-home",
+						order: []string{"movie.featured", rowID},
+						present: map[string]frontend.RowPresentation{
+							rowID: {Library: 9, ExplicitLibrary: true},
+						},
+					},
+				}
+				release := make(chan struct{})
+				var savedReads, ordinaryReads atomic.Int32
+				rows := func(v *frontend.Viewer, fresh bool) []frontend.Row {
+					visible := slices.Clone(items)
+					if !v.IsOwner {
+						visible = visible[:1]
+					}
+					if fresh {
+						visible[0].Title = "Newly Indexed Clip"
+					}
+					return []frontend.Row{{ID: rowID, Title: "Featured", Items: visible}}
+				}
+				exp := &retainedPluginShelfTestExperience{
+					revisionedPluginShelfExperience: &revisionedPluginShelfExperience{pluginShelfTestExperience: &pluginShelfTestExperience{
+						kindVideoHubExperience: &kindVideoHubExperience{Experience: base.experienceService()},
+						read: func(ctx context.Context, v *frontend.Viewer, _ frontend.Device, _, _ string) ([]frontend.Row, error) {
+							ordinaryReads.Add(1)
+							select {
+							case <-release:
+								return rows(v, true), nil
+							case <-ctx.Done():
+								return nil, ctx.Err()
+							}
+						},
+					}},
+					retained: func(ctx context.Context, v *frontend.Viewer, _ frontend.Device, view, tab string) (frontend.PluginShelfRows, error) {
+						if v.ID != tc.viewer.ID || view != "9" || tab != "" {
+							return frontend.PluginShelfRows{}, frontend.ErrForbidden
+						}
+						savedReads.Add(1)
+						if tc.revoked {
+							responseexpiry.From(ctx).Depend(responseexpiry.Checks{func(context.Context) bool { return false }})
+						}
+						return frontend.PluginShelfRows{Rows: rows(v, false), Retained: true, Pending: true}, nil
+					},
+				}
+				base.Experience = exp
+				srv := newTestServer(base)
+				defer srv.Close()
+				serve := func() *httptest.ResponseRecorder {
+					ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+					defer cancel()
+					ctx = withRequest(ctx, &Request{User: tc.viewer, Format: model.JSON, Product: "Plex for Apple TV", Platform: "tvOS", Device: "Apple TV"})
+					const path = "/hubs?contentDirectoryID=1,9&pinnedContentDirectoryID=1,9&count=12&includeMeta=1&excludeFields=summary"
+					rr := httptest.NewRecorder()
+					srv.handleHubs(rr, httptest.NewRequestWithContext(ctx, http.MethodGet, path, nil))
+					return rr
+				}
+				first := serve()
+				visible := tc.viewer != denied && !tc.revoked
+				body := first.Body.String()
+				if first.Code != http.StatusOK || !strings.Contains(body, movie.Title) || strings.Contains(body, items[0].Title) != visible ||
+					strings.Contains(body, items[1].Title) != (visible && tc.viewer.IsOwner) {
+					t.Fatalf("first Home: status=%d headers=%v body=%s", first.Code, first.Header(), body)
+				}
+				if tc.viewer != denied && (first.Header().Get("X-Ether-Home-Partial") != "1" || first.Header().Get("Cache-Control") != "no-store") {
+					t.Fatalf("an incomplete Home lost its refresh markers: %v", first.Header())
+				}
+				synctest.Wait()
+				wantReads := int32(1)
+				if tc.viewer == denied {
+					wantReads = 0
+				}
+				srv.pluginShelfLastGood.mu.Lock()
+				completeSnapshots := len(srv.pluginShelfLastGood.entries)
+				srv.pluginShelfLastGood.mu.Unlock()
+				if savedReads.Load() != wantReads || ordinaryReads.Load() != wantReads || completeSnapshots != 0 {
+					t.Fatalf("saved reads=%d ordinary reads=%d complete snapshots=%d", savedReads.Load(), ordinaryReads.Load(), completeSnapshots)
+				}
+				close(release)
+				synctest.Wait()
+				if tc.viewer != denied {
+					current := serve()
+					if current.Code != http.StatusOK || current.Header().Get("X-Ether-Home-Partial") != "" ||
+						!strings.Contains(current.Body.String(), "Newly Indexed Clip") || strings.Contains(current.Body.String(), items[0].Title) {
+						t.Fatalf("Home after the current rows landed: status=%d body=%s", current.Code, current.Body.String())
+					}
+				}
+			})
+		})
+	}
+}
+
+func TestColdHomeRetainedPluginLookupSharesOneBoundedDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		base := testServerDeps{Catalog: &fakeCatalog{}}
+		var reads int
+		exp := &retainedPluginShelfTestExperience{
+			revisionedPluginShelfExperience: &revisionedPluginShelfExperience{pluginShelfTestExperience: &pluginShelfTestExperience{
+				kindVideoHubExperience: &kindVideoHubExperience{Experience: base.experienceService()},
+				read: func(ctx context.Context, _ *frontend.Viewer, _ frontend.Device, _, _ string) ([]frontend.Row, error) {
+					<-ctx.Done()
+					return nil, ctx.Err()
+				},
+			}},
+			retained: func(ctx context.Context, _ *frontend.Viewer, _ frontend.Device, _, _ string) (frontend.PluginShelfRows, error) {
+				reads++
+				<-ctx.Done()
+				return frontend.PluginShelfRows{}, ctx.Err()
+			},
+		}
+		base.Experience = exp
+		srv := newTestServer(base)
+		defer srv.Close()
+		ctx := reqmemo.With(context.WithValue(t.Context(), homePluginReadKey{}, &atomic.Bool{}))
+		pr := &Request{User: &ownerUser, Product: "Plex for Apple TV", Platform: "tvOS"}
+		started := time.Now()
+		for _, id := range []int{9, 10} {
+			got, _, err := srv.readPluginShelfRows(ctx, pr, Section{ID: id}, exp, nil)
+			if err != nil || len(got.Rows) != 0 {
+				t.Fatalf("expired retained read returned %v, %v", got, err)
+			}
+		}
+		if elapsed := time.Since(started); reads != 1 || elapsed != pluginShelfRetainedReadBudget {
+			t.Fatalf("cold Home spent %v in %d retained reads", elapsed, reads)
+		}
 	})
 }
 

@@ -61,6 +61,9 @@ func (a *App) pruners() []pruner {
 	})
 	add("agent", a.agentRT != nil && a.agentRT.svc != nil, func(ctx context.Context) (int64, error) { return a.agentRT.svc.Prune(ctx) })
 	add("plugins", a.pluginsRT != nil && a.pluginsRT.mgr != nil, func(ctx context.Context) (int64, error) { return a.pluginsRT.mgr.Prune(ctx) })
+	add("plugin_shelf_publications", a.pluginsRT != nil && a.pluginsRT.pluginitems != nil, func(ctx context.Context) (int64, error) {
+		return a.pluginsRT.pluginitems.PruneShelfPublications(ctx)
+	})
 	add("migrate", a.migration != nil, func(ctx context.Context) (int64, error) { return a.migration.Prune(ctx) })
 	add("debrid", a.debrid != nil, func(ctx context.Context) (int64, error) { return a.debrid.Prune(ctx) })
 	add("experience", a.db != nil, func(ctx context.Context) (int64, error) { return experience.PruneRowViews(ctx, a.db) })

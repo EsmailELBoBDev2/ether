@@ -82,15 +82,18 @@ type BrowseQuery struct {
 	Cursor      string // opaque keyset cursor
 	Offset      int
 	Limit       int
-	seek        bool // keep the ordered item scan for an offset boundary
+	seek        bool           // keep the ordered item scan for an offset boundary
+	shelfRefs   []core.ItemRef // bounded last-complete candidates, checked by the full current predicate
 }
 
 // BrowsePage is a keyset page of plugin items.
 type BrowsePage struct {
-	Items      []core.KindItem `json:"items"`
-	Total      int             `json:"total"`
-	TotalExact bool            `json:"-"`
-	NextCursor string          `json:"nextCursor,omitempty"`
+	Items            []core.KindItem `json:"items"`
+	Total            int             `json:"total"`
+	TotalExact       bool            `json:"-"`
+	NextCursor       string          `json:"nextCursor,omitempty"`
+	Retained         bool            `json:"-"`
+	admissionPending bool
 }
 
 // FacetCount is a single facet value and item count.
@@ -220,6 +223,7 @@ type browseDriver struct {
 type browseQueryPlan struct {
 	driver           *browseDriver
 	collectionDriver *browseDriver
+	admissionPending bool
 	shelfAdmission   shelfAdmissionRead
 	shelfDigital     *shelfDigitalRelease
 	collectionID     int64
@@ -627,7 +631,7 @@ func (s *Service) buildBrowsePlan(
 				}
 				if admission.building {
 					core.ReportHomeWorkPending(ctx)
-					return browseQueryPlan{empty: true, viewerID: viewerID}, nil
+					return browseQueryPlan{empty: true, admissionPending: true, viewerID: viewerID}, nil
 				}
 				if admission.served && len(admission.cells) == 0 {
 					return browseQueryPlan{empty: true, viewerID: viewerID}, nil
@@ -676,7 +680,7 @@ func (s *Service) buildBrowsePlan(
 	if seqSQL == "" && !q.Hidden {
 		seqSQL, seqArgs = q.Policy.PluginRatingCandidateSeqs(viewerID)
 	}
-	if seqSQL != "" && (q.MemberRefs != nil || q.CollectionID > 0) {
+	if seqSQL != "" && (q.MemberRefs != nil || q.shelfRefs != nil || q.CollectionID > 0) {
 		// The complete policy predicate below evaluates each picked item.
 	} else if seqSQL != "" && q.seek {
 		if driver != nil {
@@ -698,16 +702,23 @@ func (s *Service) buildBrowsePlan(
 		}
 	}
 
-	if q.MemberRefs != nil {
-		if len(q.MemberRefs) == 0 {
+	if refs := q.MemberRefs; refs != nil || q.shelfRefs != nil {
+		if q.shelfRefs != nil {
+			refs = q.shelfRefs
+		}
+		if len(refs) == 0 {
 			return browseQueryPlan{empty: true}, nil
 		}
 		if driver != nil && driver.existsSQL != "" {
 			filterWhere.WriteString(driver.existsSQL)
 			filterArgs = append(filterArgs, driver.existsArgs...)
 		}
-		query, refs := memberRefSource(isPG, q.MemberRefs)
-		driver = &browseDriver{cteSQL: query, cteArgs: []any{refs}, estCount: len(q.MemberRefs), memberRefs: true}
+		query, encoded := memberRefSource(isPG, refs)
+		driver = &browseDriver{cteSQL: query, cteArgs: []any{encoded}, estCount: len(refs), memberRefs: true}
+		if q.CollectionID > 0 && q.shelfRefs != nil {
+			collectionDriver = driver
+			driver = nil
+		}
 	}
 
 	if driver != nil && (q.CollectionID > 0 || col == "seq" && !driver.memberRefs) {
@@ -719,7 +730,7 @@ func (s *Service) buildBrowsePlan(
 	// Base filter predicate.
 	var bw strings.Builder
 	baseArgs := []any{int64(q.LibraryID)}
-	if !isPG && col != "seq" && (q.MemberRefs != nil || driveFromFields && parentRef == "" && kind != "field" && !q.seek) {
+	if !isPG && col != "seq" && (q.MemberRefs != nil || q.shelfRefs != nil || driveFromFields && parentRef == "" && kind != "field" && !q.seek) {
 		bw.WriteString(`i.library_id + 0 = ?`)
 	} else {
 		bw.WriteString(`i.library_id = ?`)
@@ -799,12 +810,12 @@ func (s *Service) buildBrowsePlan(
 		}
 		if admission.building {
 			core.ReportHomeWorkPending(ctx)
-			return browseQueryPlan{empty: true, viewerID: viewerID}, nil
+			return browseQueryPlan{empty: true, admissionPending: true, viewerID: viewerID}, nil
 		}
 		if admission.served && len(admission.cells) == 0 {
 			return browseQueryPlan{empty: true, viewerID: viewerID}, nil
 		}
-		if !admission.served && !q.Hidden && q.NoTotal && q.CollectionID == 0 && q.MemberRefs == nil && kind != "last_viewed" && kind != "field" {
+		if !admission.served && !q.Hidden && q.NoTotal && q.CollectionID == 0 && q.MemberRefs == nil && q.shelfRefs == nil && kind != "last_viewed" && kind != "field" {
 			for _, policy := range []*libraryfilter.Filter{q.TabPolicy, q.Policy} {
 				sql, args := policy.PluginShelfViewerRefs(viewerID)
 				if sql == "" {
@@ -865,7 +876,7 @@ func (s *Service) buildBrowsePlan(
 	if err := s.appendVisibilityForViewer(ctx, &bw, &baseArgs, q.LibraryID, q.TabPolicy, false, viewerID); err != nil {
 		return browseQueryPlan{}, err
 	}
-	if q.CollectionID > 0 && !admission.served && col != "rating_key" {
+	if q.CollectionID > 0 && q.shelfRefs == nil && !admission.served && col != "rating_key" {
 		required := q.ScopePolicy.PluginRequiredTextFacets()
 		required = append(required, q.TabPolicy.PluginRequiredTextFacets()...)
 		if !q.Hidden {
@@ -1000,7 +1011,7 @@ func (s *Service) Browse(ctx context.Context, q BrowseQuery) (BrowsePage, error)
 	}
 	if plan.empty {
 		if q.NoTotal && !q.CheapTotal {
-			return BrowsePage{Items: []core.KindItem{}, Total: 0, TotalExact: false}, nil
+			return BrowsePage{Items: []core.KindItem{}, admissionPending: plan.admissionPending}, nil
 		}
 		return BrowsePage{Items: []core.KindItem{}, Total: 0, TotalExact: true}, nil
 	}

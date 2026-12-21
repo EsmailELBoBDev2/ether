@@ -316,11 +316,21 @@ type PluginLibraryRowsReader interface {
 	PluginLibraryRows(ctx context.Context, viewer *core.Viewer, device core.Device, viewID, tab string) (PluginShelfRows, error)
 }
 
+// PluginLibraryRetainedRowsReader serves a bounded catalogue prefix while a
+// protocol starts the ordinary library rows build separately.
+type PluginLibraryRetainedRowsReader interface {
+	PluginLibraryRetainedRows(ctx context.Context, viewer *core.Viewer, device core.Device, viewID, tab string) (PluginShelfRows, error)
+}
+
 // PluginShelfRows carries scan completeness even if layout omitted an
 // incomplete or empty row.
 type PluginShelfRows struct {
 	Rows          []Row
 	ScanTruncated bool
+	// Pending means deferred catalogue work can change these rows.
+	Pending bool
+	// Retained means the current policy admitted saved candidates while pending.
+	Retained bool
 }
 
 // RowEntryKind identifies a neutral entry independently of wire formats.

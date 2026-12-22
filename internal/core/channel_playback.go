@@ -1,6 +1,6 @@
 package core
 
-// PreloadsChannelSource reports early preparation of a scheduled programme.
+// PreloadsChannelSource reports a request for a larger source of a scheduled programme.
 func (c ClientCaps) PreloadsChannelSource() bool {
 	return c.BroadcastBitrateKbps > 0 && c.BroadcastPreloadSource
 }
@@ -15,6 +15,12 @@ func (c ClientCaps) ChannelPreloadMaxHeight() int {
 		return 2160
 	}
 	return 1080
+}
+
+// OpensReadyUHDChannelSource reports a tune that already selected an exact
+// native 4K candidate from local readiness evidence.
+func (c ClientCaps) OpensReadyUHDChannelSource() bool {
+	return c.BroadcastReadyRelease != "" && c.ChannelPreloadMaxHeight() == 2160
 }
 
 // ChannelSourceBitrateLimit is the ordinary source limit during tune and recovery.

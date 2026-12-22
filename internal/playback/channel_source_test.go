@@ -128,3 +128,55 @@ func TestPreloadedChannelUsesNormalOpenAndKeepsColdSource(t *testing.T) {
 		t.Fatalf("ordinary recovery reused an early source: %v, %v", preparedAgain, err)
 	}
 }
+
+type readyUHDTestResolver struct {
+	*fakeResolver
+}
+
+func (r readyUHDTestResolver) ResolveReadyChannel(ctx context.Context, req core.ResolveRequest) (*core.Resolution, error) {
+	if req.Client.BroadcastReadyRelease == "" || req.Client.MaxHeight != 2160 || req.Client.MaxBitrateKbps != 0 {
+		return nil, core.ErrNotAvailable
+	}
+	req.Prefer = req.Client.BroadcastReadyRelease
+	return r.Resolve(ctx, req)
+}
+
+func TestReadyUHDChannelOpeningRequiresProbedNativePicture(t *testing.T) {
+	for _, height := range []int{1080, 2160} {
+		t.Run(core.ResolutionLabel(0, height), func(t *testing.T) {
+			ordinary := mkv("ordinary", 500_000_000, 90*time.Minute)
+			ordinary.Height = 720
+			candidate := mkv("selected", 8_000_000_000, 90*time.Minute)
+			candidate.Height, candidate.Codec = height, "hevc"
+			h := newHarness(t, []*fakeRelease{ordinary, candidate}, []string{ordinary.ID, candidate.ID})
+			h.m.deps.Resolver = readyUHDTestResolver{h.resolver}
+			h.m.deps.Transcoder = channelPreloadTestTranscoder{h.tr}
+			const group = "broadcast-ready-uhd-test"
+			caps := defaultCaps("ordinary-channel-input")
+			caps.BroadcastBitrateKbps = 3000
+			fallback, err := h.m.PrepareChannel(t.Context(), owner, movieKey, caps, group)
+			if err != nil || fallback.SourceReleaseID() != ordinary.ID {
+				t.Fatalf("ordinary opening: %v (%v)", fallback, err)
+			}
+			defer h.m.Stop(fallback.ID)
+
+			caps.ClientID = "ready-uhd-channel-input"
+			caps.BroadcastPreloadSource, caps.BroadcastSourceMaxHeight = true, 2160
+			caps.BroadcastReadyRelease = candidate.ID
+			selected, err := h.m.PrepareChannel(t.Context(), owner, movieKey, caps, group)
+			if height == 1080 {
+				if err == nil {
+					t.Fatalf("upscaled input could open as native 4K: %v", selected)
+				}
+			} else {
+				if err != nil || selected.Info.Video().Height != 2160 || selected.SourceReleaseID() != candidate.ID {
+					t.Fatalf("native 4K opening: %v (%v)", selected, err)
+				}
+				defer h.m.Stop(selected.ID)
+			}
+			if active, ok := h.m.Session(fallback.ID); !ok || active.SourceReleaseID() != ordinary.ID {
+				t.Fatal("ready 4K preparation interrupted the ordinary opening")
+			}
+		})
+	}
+}

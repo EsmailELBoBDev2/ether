@@ -26,6 +26,24 @@ func (m *Manager) PrepareChannel(ctx context.Context, u *core.User, key core.Rat
 func (m *Manager) PrepareChannelRelease(ctx context.Context, u *core.User, key core.RatingKey, caps core.ClientCaps, group, release string) (*core.PlaySession, error) {
 	return m.prepareChannelRelease(ctx, u, key, caps, group, release)
 }
+
+func channelSourceCaps(caps core.ClientCaps) core.ClientCaps {
+	if height := caps.ChannelPreloadMaxHeight(); height > 0 {
+		caps.MaxHeight = height
+		caps.MaxBitrateKbps = 0
+		if height == 2160 {
+			// These describe the source decoder. Viewer output is negotiated
+			// by the fixed channel ladder.
+			caps.VideoCodecs = []string{"h264", "hevc"}
+			caps.HDR10, caps.DolbyVision = true, true
+			caps.DVProfiles = []int{7, 8}
+		} else {
+			caps.BroadcastReadyRelease = ""
+		}
+	}
+	return caps
+}
+
 func (m *Manager) prepareChannelRelease(ctx context.Context, u *core.User, key core.RatingKey, caps core.ClientCaps, group, release string) (*core.PlaySession, error) {
 	if u == nil {
 		return nil, core.ErrUnauthorized
@@ -33,18 +51,7 @@ func (m *Manager) prepareChannelRelease(ctx context.Context, u *core.User, key c
 	if len(group) < 16 || len(group) > 128 || strings.ContainsAny(group, "/\\\x00\r\n") {
 		return nil, fmt.Errorf("invalid channel session")
 	}
-	if height := caps.ChannelPreloadMaxHeight(); height > 0 {
-		caps.MaxHeight = height
-		caps.MaxBitrateKbps = 0
-		caps.BroadcastReadyRelease = ""
-		if height == 2160 {
-			// These are source decoder facts. The viewer's output is negotiated
-			// by the fixed channel ladder, after base-layer and colour checks.
-			caps.VideoCodecs = []string{"h264", "hevc"}
-			caps.HDR10, caps.DolbyVision = true, true
-			caps.DVProfiles = []int{7, 8}
-		}
-	}
+	caps = channelSourceCaps(caps)
 	id := m.prepareIdentity(u.ID, key, caps, release, release != "", release != "")
 	m.mu.Lock()
 	if m.channelGroups == nil {
@@ -289,6 +296,9 @@ func (m *Manager) channelSourceAllowed(ctx context.Context, s *session, r core.R
 	if s.caps.BroadcastBitrateKbps <= 0 {
 		return true
 	}
+	if s.caps.OpensReadyUHDChannelSource() && r.ID != s.caps.BroadcastReadyRelease {
+		return false
+	}
 	if r.Info.FullSeason {
 		r.Size = 0
 	}
@@ -319,6 +329,7 @@ func (m *Manager) ChannelReadyRelease(ctx context.Context, u *core.User, key cor
 	if err != nil || title == nil {
 		return "", false
 	}
+	caps = channelSourceCaps(caps)
 	req := core.ResolveRequest{Title: title, Client: caps, User: u, Exclude: caps.BroadcastExclude}
 	r, ok := ready.ReadyChannelRelease(ctx, req)
 	if ok {

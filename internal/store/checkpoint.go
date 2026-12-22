@@ -62,18 +62,37 @@ func CheckpointUpgradeSpace(ctx context.Context, db *sql.DB, path string) (bool,
 	if freePages > vacuumSlackPages {
 		return false, nil
 	}
-	if physicalBytes > logicalBytes && freePages > 0 && runtime.GOOS == "windows" {
+	if physicalBytes > logicalBytes && runtime.GOOS == "windows" {
 		// Windows SQLite can silently leave a mapped file oversized and
-		// mark that WAL prefix copied. Releasing one page from the reuse
-		// slack puts a fresh logical database size in the WAL.
-		return false, retrySQLiteMainFileTruncation(ctx, db)
+		// mark that WAL prefix copied. Put a fresh logical database size
+		// in the WAL so a later checkpoint retries the truncation.
+		return false, retrySQLiteMainFileTruncation(ctx, db, freePages)
 	}
 	return physicalBytes == logicalBytes, nil
 }
 
-func retrySQLiteMainFileTruncation(ctx context.Context, db *sql.DB) error {
-	_, err := db.ExecContext(MaintenanceWrite(ctx), `PRAGMA incremental_vacuum(1)`)
-	return err
+func retrySQLiteMainFileTruncation(ctx context.Context, db *sql.DB, freePages int64) error {
+	ctx = MaintenanceWrite(ctx)
+	if freePages > 0 {
+		_, err := db.ExecContext(ctx, `PRAGMA incremental_vacuum(1)`)
+		return err
+	}
+	// An external mapping can outlast the reuse slack. Allocate and release
+	// a page in this transaction so incremental_vacuum can still record
+	// the logical end of the database. No scratch table is committed.
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `
+		CREATE TABLE main.__ether_upgrade_reclaim_page (id INTEGER PRIMARY KEY);
+		DROP TABLE main.__ether_upgrade_reclaim_page;
+		PRAGMA incremental_vacuum(1);
+	`); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func passiveCheckpoint(ctx context.Context, db *sql.DB) (bool, error) {

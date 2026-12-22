@@ -50,7 +50,7 @@ func TestUpgradeSpaceCheckpointRequiresThePhysicalMainFileToShrink(t *testing.T)
 	if complete, err := CheckpointUpgradeSpace(ctx, db, path); err != nil || complete {
 		t.Fatalf("oversized main file marked complete=%v, err=%v", complete, err)
 	}
-	if err := retrySQLiteMainFileTruncation(ctx, db); err != nil {
+	if err := retrySQLiteMainFileTruncation(ctx, db, 1); err != nil {
 		t.Fatal(err)
 	}
 	if complete, err := CheckpointUpgradeSpace(ctx, db, path); err != nil || !complete {
@@ -307,4 +307,66 @@ func TestConvertAutoVacuumThenReleaseFreePages(t *testing.T) {
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM space_test_t`).Scan(&rows); err != nil || rows != 1000 {
 		t.Fatalf("rows %d err %v", rows, err)
 	}
+}
+
+func TestUpgradeSpaceCheckpointRearmsWithoutFreePages(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "ether.db")
+	db, err := sql.Open("sqlite", sqliteFileURI(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.ExecContext(ctx, `PRAGMA auto_vacuum=INCREMENTAL; PRAGMA journal_mode=WAL;
+		CREATE TABLE kept(id INTEGER PRIMARY KEY); INSERT INTO kept VALUES(17);`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	want, err := livestat.Size(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Model the physical tail a Windows mapping left behind. The logical
+	// database and its schema are fully checkpointed with no free pages.
+	if err := os.Truncate(path, want+4*4096); err != nil {
+		t.Fatal(err)
+	}
+	db, err = sql.Open("sqlite", sqliteFileURI(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := CheckpointFull(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	if size, err := livestat.Size(path); err != nil || size == want {
+		t.Fatalf("a checkpoint unexpectedly removed the oversized tail: size=%d err=%v", size, err)
+	}
+	var free int64
+	if err := db.QueryRowContext(ctx, `PRAGMA freelist_count`).Scan(&free); err != nil || free != 0 {
+		t.Fatalf("fixture must have zero free pages: pages=%d err=%v", free, err)
+	}
+
+	if err := retrySQLiteMainFileTruncation(ctx, db, free); err != nil {
+		t.Fatal(err)
+	}
+	if complete, err := CheckpointUpgradeSpace(ctx, db, path); err != nil || !complete {
+		t.Fatalf("zero-free-page checkpoint: complete=%v err=%v", complete, err)
+	}
+	if size, err := livestat.Size(path); err != nil || size != want {
+		t.Fatalf("reclaimed main file: size=%d want=%d err=%v", size, want, err)
+	}
+	var id, scratchTables int64
+	if err := db.QueryRowContext(ctx, `SELECT id FROM kept`).Scan(&id); err != nil || id != 17 {
+		t.Fatalf("the original row changed: id=%d err=%v", id, err)
+	}
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_schema WHERE name='__ether_upgrade_reclaim_page'`).Scan(&scratchTables); err != nil || scratchTables != 0 {
+		t.Fatalf("scratch page left a schema object: tables=%d err=%v", scratchTables, err)
+	}
+	if err := db.QueryRowContext(ctx, `PRAGMA freelist_count`).Scan(&free); err != nil || free != 0 {
+		t.Fatalf("scratch page left free pages: pages=%d err=%v", free, err)
+	}
+	t.Logf("checkpoint shrank %d to %d bytes with zero free pages and no other writes", want+4*4096, want)
 }

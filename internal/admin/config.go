@@ -13,6 +13,8 @@ import (
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/config"
+	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/fanart"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/clientnet"
 	"github.com/braedonsaunders/ether/internal/playback"
 	"github.com/braedonsaunders/ether/internal/plextv"
@@ -93,6 +95,10 @@ func (h *Handler) configEnvironmentLocks() map[string]string {
 		locks["catalog.tvdbDisabled"] = tvdb.APIKeyEnv
 		locks["catalog.tvdbBuiltIn"] = tvdb.APIKeyEnv
 	}
+	if fanart.EnvKey() != "" {
+		locks["catalog.fanartKey"] = fanart.APIKeyEnv
+		locks["catalog.fanartDisabled"] = fanart.APIKeyEnv
+	}
 	if entries, _ := config.EnvTrustedProxies(); entries != nil {
 		locks["server.trustedProxyCIDRs"] = config.TrustedProxiesEnv
 	}
@@ -125,6 +131,9 @@ func (h *Handler) environmentLockedSettings() []string {
 	}
 	if tvdb.EnvKey() != "" {
 		paths = append(paths, "catalog.tvdbKey")
+	}
+	if fanart.EnvKey() != "" {
+		paths = append(paths, "catalog.fanartKey", "catalog.fanartDisabled")
 	}
 	if entries, _ := config.EnvTrustedProxies(); entries != nil {
 		paths = append(paths, "server.trustedProxyCIDRs")
@@ -191,7 +200,9 @@ func (h *Handler) saveConfig(prepare func(config.Config) (config.Config, []Field
 				}
 			}
 		}
-		rollPosters := bumpPosters(next, prev)
+		rollPosters := bumpPosters(next, prev) ||
+			slices.Contains(next.Posters.EffectiveOrder(), string(core.MetadataFanart)) &&
+				(next.Catalog.FanartKey != prev.Catalog.FanartKey || next.Catalog.FanartDisabled != prev.Catalog.FanartDisabled)
 		keepMachine, keepClient := c.Server.MachineIdentifier, c.Plex.ClientIdentifier
 		livePlex := c.Plex
 		oldPlex := livePlex
@@ -323,6 +334,12 @@ func (h *Handler) validateEnvironmentLocks(next, prev config.Config) []FieldErro
 	}
 	if tvdb.EnvKey() != "" && next.Catalog.TVDBBuiltIn != prev.Catalog.TVDBBuiltIn {
 		errs = append(errs, FieldError{Field: "catalog.tvdbBuiltIn", Message: "set by environment (" + tvdb.APIKeyEnv + ")"})
+	}
+	if fanart.EnvKey() != "" && next.Catalog.FanartKey != prev.Catalog.FanartKey {
+		errs = append(errs, FieldError{Field: "catalog.fanartKey", Message: "set by environment (" + fanart.APIKeyEnv + ")"})
+	}
+	if fanart.EnvKey() != "" && next.Catalog.FanartDisabled != prev.Catalog.FanartDisabled {
+		errs = append(errs, FieldError{Field: "catalog.fanartDisabled", Message: "set by environment (" + fanart.APIKeyEnv + ")"})
 	}
 	if env, _ := config.EnvTrustedProxies(); env != nil && !slices.Equal(next.Server.TrustedProxyCIDRs, prev.Server.TrustedProxyCIDRs) {
 		errs = append(errs, FieldError{Field: "server.trustedProxyCIDRs", Message: "set by environment (" + config.TrustedProxiesEnv + ")"})

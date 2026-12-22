@@ -311,3 +311,32 @@ func TestBadgesRespectPositionAndPreserveSource(t *testing.T) {
 		t.Fatal("top position altered bottom artwork")
 	}
 }
+
+func TestFanartPosterAndBackdropPinsRoundTrip(t *testing.T) {
+	db, err := store.OpenMemory(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	s := New(db, Options{})
+	key := core.MovieKey(603)
+	poster := "https://assets.fanart.tv/fanart/movies/603/movieposter/matrix.jpg"
+	backdrop := "https://assets.fanart.tv/fanart/movies/603/moviebackground/matrix.jpg"
+	art := Artwork{
+		PinnedPoster:   poster,
+		PinnedBackdrop: backdrop,
+		Posters:        []Variant{{Path: poster, Language: "en"}},
+		Backdrops:      []Variant{{Path: backdrop}},
+	}
+	if err := s.SaveArtwork(t.Context(), key, art); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Artwork(t.Context(), key)
+	if err != nil || !reflect.DeepEqual(got, art) {
+		t.Fatalf("round trip = %+v, %v", got, err)
+	}
+	art.PinnedPoster = poster + "?api_key=private"
+	if err := s.SaveArtwork(t.Context(), key, art); err == nil {
+		t.Fatal("accepted a poster URL containing a credential")
+	}
+}

@@ -17,6 +17,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/diagnostics"
+	"github.com/braedonsaunders/ether/internal/fanart"
 	"github.com/braedonsaunders/ether/internal/hoststat"
 	"github.com/braedonsaunders/ether/internal/livestat"
 	"github.com/braedonsaunders/ether/internal/logfile"
@@ -179,7 +180,7 @@ func supportSecrets(cfg config.Config) []string {
 			out = append(out, v)
 		}
 	}
-	for _, key := range []string{tmdb.EnvKey(), tvdb.EnvKey(), tmdb.EnvDefaultKey(), tvdb.EnvDefaultKey(), strings.TrimSpace(tmdb.BundledKey), strings.TrimSpace(tvdb.BundledKey)} {
+	for _, key := range []string{tmdb.EnvKey(), tvdb.EnvKey(), fanart.EnvKey(), tmdb.EnvDefaultKey(), tvdb.EnvDefaultKey(), strings.TrimSpace(tmdb.BundledKey), strings.TrimSpace(tvdb.BundledKey)} {
 		if key != "" {
 			out = append(out, key)
 		}

@@ -201,7 +201,7 @@ export interface FakeOptions {
   envTrustedProxies?: string[];
   /** Simulates ETHER_PUBLIC_URL with this URL (or an invalid value when "invalid"). */
   envPublicUrl?: string;
-  envMetadataKeys?: ("tmdb" | "tvdb")[];
+  envMetadataKeys?: ("tmdb" | "tvdb" | "fanart")[];
   envMetadataEndpoints?: MetadataEndpoints;
   /** Simulates a read-only ETHER_CLIENTS_DIR ("ro" = pre-seeded, "ro-missing" = missing clients). */
   clientsDir?: "ro" | "ro-missing";
@@ -1015,6 +1015,26 @@ export function createFakeServer(opts: FakeOptions = {}) {
         movies: true,
         shows: true,
         mediaTypes: ["movie", "show"],
+      },
+      {
+        id: "fanart",
+        name: "Fanart.tv",
+        configured: Boolean(
+          opts.envMetadataKeys?.includes("fanart") ||
+          (!state.config.catalog.fanartDisabled && state.config.catalog.fanartKey),
+        ),
+        enabled: Boolean(
+          opts.envMetadataKeys?.includes("fanart") ||
+          (!state.config.catalog.fanartDisabled && state.config.catalog.fanartKey),
+        ),
+        keySource: opts.envMetadataKeys?.includes("fanart")
+          ? "environment"
+          : state.config.catalog.fanartKey
+            ? "owner"
+            : "none",
+        movies: false,
+        shows: false,
+        mediaTypes: [],
       },
       ...(() => {
         const installed = extendMock.metadataSourcePlugins();
@@ -3304,7 +3324,10 @@ export function createFakeServer(opts: FakeOptions = {}) {
     };
   }
 
-  const metadata = createMetadataMock(() => state.config.posters);
+  const metadata = createMetadataMock(
+    () => state.config.posters,
+    () => !!metadataSources().find((source) => source.id === "fanart")?.configured,
+  );
   const mediux = createMediuxMock((key) => {
     const title = byKey.get(key);
     if (!title) return null;
@@ -7448,7 +7471,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
       }
       case "PUT /config":
         state.config = body as EtherConfig;
-        for (const key of ["tmdbKey", "tvdbKey"] as const) {
+        for (const key of ["tmdbKey", "tvdbKey", "fanartKey"] as const) {
           if (state.config.catalog[key]) state.config.catalog[key] = "••••";
         }
         return json({ config: state.config });
@@ -8152,9 +8175,14 @@ export function createFakeServer(opts: FakeOptions = {}) {
         });
       }
       case "POST /test/tvdb":
+      case "POST /test/fanart":
       case "POST /test/tmdb": {
         const key = (body as { key?: string } | null)?.key?.trim();
-        const source = route.endsWith("/tmdb") ? "tmdb" : "tvdb";
+        const source = route.endsWith("/tmdb")
+          ? "tmdb"
+          : route.endsWith("/fanart")
+            ? "fanart"
+            : "tvdb";
         const configured = metadataSources().some(
           (entry) => entry.id === source && entry.configured,
         );
@@ -11193,7 +11221,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
         ) {
           mockRetier = { scanned: 0, total: 49000 };
         }
-        for (const field of ["tmdbKey", "tvdbKey"]) {
+        for (const field of ["tmdbKey", "tvdbKey", "fanartKey"]) {
           if (catalog[field] && (body as Record<string, unknown>)?.[field]) catalog[field] = "••••";
         }
       }

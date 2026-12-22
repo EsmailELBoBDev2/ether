@@ -48,6 +48,7 @@ func init() {
 
 type Settings struct {
 	landscapeTarget   bool
+	containArtwork    bool          // verified owner artwork, resolved before composition
 	CreditsLocal      bool          `json:"creditsLocal,omitempty"`
 	StatusFrame       *StatusFrame  `json:"statusFrame,omitempty"`
 	Enabled           bool          `json:"enabled"`
@@ -1107,6 +1108,9 @@ func (s *Service) compositeStudioSized(ctx context.Context, data []byte, element
 	parts := []any{elements, elements.titleFallback, labels, len(logoBytes) > 0, pixelStyle(settings, len(labels) > 0), studioPixelStyle(settings), studioPosterRendererVersion, width}
 	if settings.usesLandscapeLook() {
 		parts = append(parts, "landscape-look-v1")
+		if settings.containArtwork {
+			parts = append(parts, "contain-artwork")
+		}
 	}
 	if elements.networkImage != nil {
 		parts = append(parts, elements.networkDigest)
@@ -1237,7 +1241,7 @@ func (s *Service) renderStudioPoster(ctx context.Context, data []byte, elements 
 		}
 		frameBounds := image.Rect(0, 0, w, h)
 		content := frameBounds
-		contained := preview != nil && preview.MediuxAttribution != nil
+		contained := settings.containArtwork || preview != nil && preview.MediuxAttribution != nil
 		if contained && settings.Layers != nil {
 			content = frameBounds.Inset(settings.Layers.Border.inset(frameBounds))
 		}
@@ -1361,7 +1365,13 @@ func (s *Service) LandscapeCard(ctx context.Context, u *core.User, t *core.Title
 	if len(data) == 0 {
 		data, ct, err = s.metadataImage(ctx, t, path, width)
 	} else if ownerKind != "" {
-		s.creditMediuxArtwork(ctx, preview, t, ownerKind, data)
+		// Applied artwork must use the same fit in the editor and in clients.
+		// Only the selected owner's original bytes can establish provenance.
+		if preview != nil {
+			s.creditMediuxArtwork(ctx, preview, t, ownerKind, data)
+		} else if wantStudio && cfg.usesLandscapeLook() && s.o.MediuxAttribution != nil {
+			cfg.containArtwork = s.o.MediuxAttribution(ctx, t, ownerKind, data) != nil
+		}
 		logoBytes = nil
 		artworkIsTextless = false
 		if s.skipTitleLayers(ctx, t, ownerKind) {

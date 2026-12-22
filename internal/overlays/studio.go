@@ -450,6 +450,9 @@ func Presets() []Preset {
 				Quality:      boolPtr(false),
 				Ratings:      boolPtr(false),
 				Details:      boolPtr(false),
+				AgeRating:    boolPtr(false),
+				Canvas:       &CanvasDesign{},
+				Layers:       &DesignLayers{},
 				ArtworkMode:  ArtworkModeOriginal,
 				Vignette:     VignetteNone,
 				RatingLayout: RatingLayoutOff,
@@ -592,9 +595,21 @@ func ApplyOverride(base Settings, ov StyleOverride) Settings {
 	return normalizeSettings(out)
 }
 
+func customPresetByID(presets []Preset, presetID string) (Preset, bool) {
+	for _, custom := range presets {
+		if strings.EqualFold(custom.ID, presetID) {
+			return custom, true
+		}
+	}
+	return Preset{}, false
+}
+
 // ApplyPreset merges a named preset onto base settings. Unknown preset IDs
 // return base unchanged and false.
 func ApplyPreset(base Settings, presetID string) (Settings, bool) {
+	if custom, ok := customPresetByID(base.CustomPresets, presetID); ok {
+		return ApplyOverride(base, custom.Override), true
+	}
 	p, ok := presetByID(presetID)
 	if !ok {
 		return base, false
@@ -647,7 +662,9 @@ func ResolveSettings(base Settings, library, client string) Settings {
 	resolved.Rules = nil // avoid recursive resolution on the resolved copy
 	resolved.CustomPresets = nil
 	if best.Preset != "" {
-		if applied, ok := ApplyPreset(resolved, best.Preset); ok {
+		if custom, ok := customPresetByID(base.CustomPresets, best.Preset); ok {
+			resolved = ApplyOverride(resolved, custom.Override)
+		} else if applied, ok := ApplyPreset(resolved, best.Preset); ok {
 			// Rules inherit the saved design style unless they explicitly override it.
 			if best.Preset != "release_frame" {
 				applied.RatingSourceFormat = resolved.RatingSourceFormat
@@ -655,13 +672,6 @@ func ResolveSettings(base Settings, library, client string) Settings {
 				applied.AgeStyle = resolved.AgeStyle
 			}
 			resolved = applied
-		} else {
-			for _, cp := range base.CustomPresets {
-				if strings.EqualFold(cp.ID, best.Preset) {
-					resolved = ApplyOverride(resolved, cp.Override)
-					break
-				}
-			}
 		}
 	}
 	resolved = ApplyOverride(resolved, best.Override)
@@ -955,7 +965,9 @@ func validateStudioSettings(v Settings) error {
 		if len(p.ID) > 64 || utf8.RuneCountInString(p.Name) > 80 || utf8.RuneCountInString(p.Description) > 200 {
 			return fmt.Errorf("custom preset %d exceeds maximum length", i)
 		}
-		if _, builtin := presetByID(p.ID); builtin {
+		// These three names were available to custom designs before their
+		// built-in counterparts shipped. Keep existing rules bound to them.
+		if _, builtin := presetByID(p.ID); builtin && p.ID != "dark_matte" && p.ID != "logoless_clean" && p.ID != "logoless_border" {
 			return fmt.Errorf("custom preset %q conflicts with a built-in preset", p.ID)
 		}
 		if customPresetIDs[p.ID] {

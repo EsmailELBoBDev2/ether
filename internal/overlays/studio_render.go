@@ -64,7 +64,7 @@ func (e PosterElements) hasVisualContent(cfg Settings, hasLogo bool) bool {
 			return true
 		}
 	}
-	if cfg.Layers.hasFraming() || (visible("vignette") && cfg.Layers.hasMatte()) {
+	if cfg.Layers.hasFraming() || (visible("vignette") && cfg.Layers.hasVisibleShade()) {
 		return true
 	}
 	if e.Frame != nil || (visible("ratings") && cfg.RatingLayout == RatingLayoutInfoStrip && cfg.ShowAgeRating() && e.ContentRating != "") {

@@ -116,16 +116,16 @@ func (l *DesignLayers) hasFraming() bool {
 	return l != nil && (l.Frame.active() || l.Border != nil && l.Border.Width > 0)
 }
 
-func (l *DesignLayers) hasMatte() bool {
-	return l != nil && (l.TopShade.hasMatte() || l.BottomShade.hasMatte())
+func (l *DesignLayers) hasVisibleShade() bool {
+	return l != nil && (l.TopShade.hasVisibleShade() || l.BottomShade.hasVisibleShade())
 }
 
 func (f *ArtFrame) active() bool {
 	return f != nil && (f.Zoom != 0 && f.Zoom != 1 || f.ShiftX != 0 || f.ShiftY != 0)
 }
 
-func (b *ShadeBand) hasMatte() bool {
-	return b != nil && b.Matte > 0 && b.Opacity > 0
+func (b *ShadeBand) hasVisibleShade() bool {
+	return b != nil && (b.Height > 0 || b.Matte > 0) && b.Opacity > 0
 }
 
 func cloneDesignLayers(l *DesignLayers) *DesignLayers {

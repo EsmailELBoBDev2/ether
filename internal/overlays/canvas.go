@@ -408,7 +408,7 @@ func (v Settings) hasDesign() bool {
 		v.showsCreditsLayer() ||
 		(visible("logo") && v.ArtworkMode == ArtworkModeTextless) ||
 		v.ArtworkMode == ArtworkModeTextlessOnly ||
-		(visible("vignette") && (v.Vignette == VignetteDark || v.Vignette == VignetteTinted || v.Layers.hasMatte())) ||
+		(visible("vignette") && (v.Vignette == VignetteDark || v.Vignette == VignetteTinted || v.Layers.hasVisibleShade())) ||
 		v.Layers.hasFraming() ||
 		(visible("ribbon") && v.Status && v.RibbonShape != RibbonShapeOff) ||
 		(visible("marks") && v.Quality && v.QualityStyle != QualityStyleOff) ||

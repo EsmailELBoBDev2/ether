@@ -82,8 +82,8 @@ func waitForSubtitleIndex(ctx context.Context, t *testing.T, a *App, item core.R
 }
 
 // The first play downloads the viewer's subtitle. The running play keeps that
-// one track, and after a restart with the provider down the next play lists,
-// selects and serves the file.
+// one track. On the reloaded page, also after a restart with the provider down,
+// the file is listed and selected, and the next play serves it.
 func TestDownloadedSubtitleStaysListedJellyfin(t *testing.T) {
 	for _, tc := range []struct {
 		protocol core.Protocol
@@ -94,12 +94,14 @@ func TestDownloadedSubtitleStaysListedJellyfin(t *testing.T) {
 				c := newMountedClient(ctx, t, a, viewer, tc.protocol, tc.product)
 				page := "/Items/" + ids.RatingKeyGUID(item)
 				type source struct {
-					DefaultSubtitleStreamIndex *int
-					MediaStreams               []struct {
+					Id                                                  string
+					DefaultAudioStreamIndex, DefaultSubtitleStreamIndex *int
+					MediaStreams                                        []struct {
 						Index                       int
 						Type, Language, DeliveryUrl string
 					}
 				}
+				var shown source
 				read := func(name, body string) (string, int, string) {
 					t.Helper()
 					var doc struct {
@@ -121,8 +123,10 @@ func TestDownloadedSubtitleStaysListedJellyfin(t *testing.T) {
 					if dutch < 0 || src.DefaultSubtitleStreamIndex == nil || *src.DefaultSubtitleStreamIndex != dutch {
 						t.Fatalf("%s does not list and select Dutch: %s", name, body)
 					}
+					shown = src
 					return doc.PlaySessionId, dutch, text
 				}
+				c.call(http.MethodGet, page, "")
 				play, index, text := read("first play", c.call(http.MethodPost, page+"/PlaybackInfo", `{"IsPlayback":true}`))
 				if cues := c.call(http.MethodGet, text, ""); !strings.Contains(cues, "Automatische ondertiteling") {
 					t.Fatalf("first play text: %s", cues)
@@ -148,8 +152,16 @@ func TestDownloadedSubtitleStaysListedJellyfin(t *testing.T) {
 				}
 				c.call(http.MethodPost, "/Sessions/Playing/Stopped", `{"ItemId":"`+ids.RatingKeyGUID(item)+`","PlaySessionId":"`+play+`","PositionTicks":10000000}`)
 
+				if _, got, _ := read("reloaded page", c.call(http.MethodGet, page, "")); got != index {
+					t.Fatalf("Dutch is track %d on the reloaded page, %d in the play", got, index)
+				}
 				searches, downloads := stopProvider()
-				_, _, text = read("second play", c.call(http.MethodPost, page+"/PlaybackInfo", `{"IsPlayback":true}`))
+				if _, got, _ := read("page after a restart", c.call(http.MethodGet, page, "")); got != index {
+					t.Fatalf("Dutch is track %d on the page after a restart, %d in the play", got, index)
+				}
+				// The app posts what the page has selected.
+				body := fmt.Sprintf(`{"IsPlayback":true,"MediaSourceId":%q,"AudioStreamIndex":%d,"SubtitleStreamIndex":%d}`, shown.Id, *shown.DefaultAudioStreamIndex, *shown.DefaultSubtitleStreamIndex)
+				_, _, text = read("second play", c.call(http.MethodPost, page+"/PlaybackInfo", body))
 				if cues := c.call(http.MethodGet, text, ""); !strings.Contains(cues, "Automatische ondertiteling") {
 					t.Fatalf("second play text: %s", cues)
 				}

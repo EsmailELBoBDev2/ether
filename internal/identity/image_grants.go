@@ -224,18 +224,6 @@ func (s *ImageGrantService) authorized(ctx context.Context, viewer *core.Viewer,
 			return nil
 		}
 	}
-	// The grant is sealed by this server for this viewer and this item, and
-	// the item still lists artwork of the same kind for the viewer. A row can
-	// hand out a different rendition of that artwork than the item listing
-	// (seen on Silo home rows); Silo keeps the card and never asks again,
-	// so serve it rather than leave the card blank.
-	if s.surface == "silo" && (image.Kind == frontend.ImagePoster || image.Kind == frontend.ImageBackdrop || image.Kind == frontend.ImageLogo) {
-		for _, candidate := range images {
-			if candidate.Kind == image.Kind {
-				return nil
-			}
-		}
-	}
 	return core.ErrUnauthorized
 }
 
@@ -474,11 +462,25 @@ func (s *ImageGrantService) Serve(w http.ResponseWriter, r *http.Request, secret
 		}
 	}
 	r = artworkRowsRequest(r, img)
-	if err = s.authorized(r.Context(), viewer, device, core.RatingKey(claims.Item), claims.Channel, img); err != nil {
-		http.NotFound(w, r)
-		return
+	item := core.RatingKey(claims.Item)
+	if err = s.authorized(r.Context(), viewer, device, item, claims.Channel, img); err != nil {
+		if s.surface != "silo" || item == 0 || claims.Channel != "" || !errors.Is(err, core.ErrUnauthorized) {
+			http.NotFound(w, r)
+			return
+		}
+		// The row may outlive the artwork it sealed. Serve only a current
+		// descriptor that passes the ordinary exact authorization.
+		current, ok := s.currentItemImage(r.Context(), viewer, device, item, img)
+		if !ok || s.authorized(r.Context(), viewer, device, item, "", current) != nil {
+			http.NotFound(w, r)
+			return
+		}
+		img = current
+		ctx := kitimages.TrackCachePolicy(r.Context())
+		kitimages.MarkNoStore(ctx)
+		r = artworkRowsRequest(r.WithContext(ctx), img)
 	}
-	s.writeGrantedImage(w, r, viewer, device, core.RatingKey(claims.Item), claims.Channel, img)
+	s.writeGrantedImage(w, r, viewer, device, item, claims.Channel, img)
 }
 
 // artworkRowsRequest lets an image read authorize and list its title from
@@ -574,9 +576,9 @@ func (s *ImageGrantService) writeGrantedImage(w http.ResponseWriter, r *http.Req
 	// artwork descriptors authorize a selection and can resolve to new pixels
 	// after a provider refresh. Collage grants must revalidate because their
 	// selection can become unauthorized when the viewer's policy changes.
-	immutable := (s.artwork == nil && !strings.HasPrefix(img.Path, frontend.LibraryLiveThumbPrefix) &&
+	immutable := !kitimages.NoStore(r.Context()) && ((s.artwork == nil && !strings.HasPrefix(img.Path, frontend.LibraryLiveThumbPrefix) &&
 		!strings.HasPrefix(img.Path, frontend.PluginImagePrefix) && !strings.HasPrefix(img.Path, frontend.PersonalPosterPrefix) && !strings.HasPrefix(img.Path, frontend.LibraryCollagePrefix)) ||
-		strings.HasPrefix(img.Path, frontend.ImmutableArtworkPrefix)
+		strings.HasPrefix(img.Path, frontend.ImmutableArtworkPrefix))
 	var etag string
 	if immutable {
 		etag = imageETag(img, width, height, format+strconv.Itoa(quality), blur)
@@ -610,16 +612,6 @@ func (s *ImageGrantService) writeGrantedImage(w http.ResponseWriter, r *http.Req
 		cache, _ := s.images.(kitimages.VariantCache)
 		if err == nil && transform.Fit && (cache != nil || s.surface == "vela") && !strings.HasPrefix(contentType, "image/svg") {
 			data, contentType, err = kitimages.RasterVariant(ctx, cache, data, contentType, transform)
-		}
-	}
-	if err != nil && s.artwork != nil && channel == "" && item != 0 {
-		// A row can hold a rendition the item no longer lists (an older
-		// localized or pack copy). When that copy cannot be read, serve the
-		// item's current artwork of the same kind instead of a blank card.
-		if current, ok := s.currentItemImage(ctx, viewer, device, item, img); ok {
-			if d, ct, e := s.artwork.Read(core.WithLiveApp(ctx, string(s.surface)), grantedArtworkRequest(viewer, device, item, channel, current), current, transform); e == nil {
-				data, contentType, err = d, ct, nil
-			}
 		}
 	}
 	if err != nil {
@@ -740,7 +732,8 @@ func grantedArtworkRequest(viewer *core.Viewer, device core.Device, item core.Ra
 // currentItemImage returns the item's current artwork of img's kind when it
 // differs from img (poster, backdrop or logo only).
 func (s *ImageGrantService) currentItemImage(ctx context.Context, viewer *core.Viewer, device core.Device, item core.RatingKey, img frontend.Image) (frontend.Image, bool) {
-	if img.Kind != frontend.ImagePoster && img.Kind != frontend.ImageBackdrop && img.Kind != frontend.ImageLogo {
+	if (img.Kind != frontend.ImagePoster && img.Kind != frontend.ImageBackdrop && img.Kind != frontend.ImageLogo) ||
+		img.Subject != "" || frontend.IsRankedArtworkPath(img.Path) || strings.HasPrefix(img.Path, frontend.LibraryCollagePrefix) {
 		return frontend.Image{}, false
 	}
 	experience := s.experience()
@@ -749,12 +742,12 @@ func (s *ImageGrantService) currentItemImage(ctx context.Context, viewer *core.V
 		return frontend.Image{}, false
 	}
 	authCtx := frontend.WithArtworkKinds(frontend.WithoutArtworkMetadata(ctx), map[string]bool{img.Kind: true})
-	images, _, err := scoped.ItemArtwork(authCtx, viewer, device, item)
-	if err != nil {
+	images, complete, err := scoped.ItemArtwork(authCtx, viewer, device, item)
+	if err != nil || !complete {
 		return frontend.Image{}, false
 	}
 	for _, candidate := range images {
-		if candidate.Kind == img.Kind && !frontend.SameImage(candidate, img) {
+		if candidate.Kind == img.Kind && candidate.Subject == img.Subject && !frontend.SameImage(candidate, img) {
 			return candidate, true
 		}
 	}

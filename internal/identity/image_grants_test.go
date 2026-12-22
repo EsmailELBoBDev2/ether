@@ -479,29 +479,29 @@ func TestImageGrantServeSkipsMetadataAndAuthorizesVariants(t *testing.T) {
 type rowArtworkExperience struct {
 	frontendtest.Experience
 	current frontend.Image
+	denied  bool
 }
 
 func (e *rowArtworkExperience) ItemArtwork(context.Context, *core.Viewer, core.Device, core.RatingKey) ([]frontend.Image, bool, error) {
+	if e.denied {
+		return nil, true, core.ErrUnauthorized
+	}
 	return []frontend.Image{e.current}, true, nil
 }
 
 type staleArtworkSource struct {
 	frontendtest.Artwork
-	stale string
-	read  []string
+	read []string
 }
 
 func (f *staleArtworkSource) Read(_ context.Context, _ frontend.ArtworkRequest, image frontend.Image, _ frontend.ArtworkTransform) ([]byte, string, error) {
 	f.read = append(f.read, image.Path)
-	if image.Path == f.stale {
-		return nil, "", errors.New("upstream copy unavailable")
-	}
 	return []byte(image.Path), "image/png", nil
 }
 
 // A Silo row can seal a poster rendition the item no longer lists. Silo
-// keeps the card and never asks again, so the grant still serves: the copy
-// it names when that reads, the item's current poster when it does not.
+// keeps the card and never asks again. Serve only the rendition the viewer
+// can see now and never read a descriptor that is no longer authorized.
 func TestSiloRowPosterServesCurrentArtwork(t *testing.T) {
 	ctx := context.Background()
 	db := store.OpenTest(t)
@@ -517,8 +517,9 @@ func TestSiloRowPosterServesCurrentArtwork(t *testing.T) {
 	experience := &rowArtworkExperience{}
 	// The row seals the rendition the item listed then; the item lists
 	// another one by the time the client fetches it.
-	serve := func(surface frontend.Protocol, row frontend.Image, source *staleArtworkSource) *httptest.ResponseRecorder {
+	serve := func(surface frontend.Protocol, row frontend.Image, source *staleArtworkSource, revoke bool) *httptest.ResponseRecorder {
 		experience.current = row
+		experience.denied = false
 		credential, err := grants.Issue(ctx, 1, nil, string(surface), device)
 		if err != nil {
 			t.Fatal(err)
@@ -532,23 +533,26 @@ func TestSiloRowPosterServesCurrentArtwork(t *testing.T) {
 			t.Fatal(err)
 		}
 		experience.current = current
+		experience.denied = revoke
 		w := httptest.NewRecorder()
 		s.Serve(w, httptest.NewRequest("GET", "/", nil), secret)
 		return w
 	}
 	row := frontend.Image{Kind: frontend.ImagePoster, Path: "/row-copy", Tag: "v1"}
-	if w := serve("silo", row, &staleArtworkSource{}); w.Code != 200 || w.Body.String() != "/row-copy" {
-		t.Fatalf("readable row copy: %d %q", w.Code, w.Body.String())
-	}
-	source := &staleArtworkSource{stale: "/row-copy"}
-	if w := serve("silo", row, source); w.Code != 200 || w.Body.String() != "/current" {
-		t.Fatalf("unreadable row copy: %d %q (read %v)", w.Code, w.Body.String(), source.read)
+	source := &staleArtworkSource{}
+	if w := serve("silo", row, source, false); w.Code != 200 || w.Body.String() != "/current" ||
+		len(source.read) != 1 || source.read[0] != "/current" || !strings.Contains(w.Header().Get("Cache-Control"), "no-store") {
+		t.Fatalf("stale row copy: %d %q (read %v, cache %q)", w.Code, w.Body.String(), source.read, w.Header().Get("Cache-Control"))
 	}
 	backdrop := frontend.Image{Kind: frontend.ImageBackdrop, Path: "/row-backdrop"}
-	if w := serve("silo", backdrop, &staleArtworkSource{}); w.Code != 404 {
+	if w := serve("silo", backdrop, &staleArtworkSource{}, false); w.Code != 404 {
 		t.Fatalf("kind the item does not list: %d", w.Code)
 	}
-	if w := serve("jellyfin", row, &staleArtworkSource{}); w.Code != 404 {
+	if w := serve("jellyfin", row, &staleArtworkSource{}, false); w.Code != 404 {
 		t.Fatalf("other surfaces keep exact matching: %d", w.Code)
+	}
+	source = &staleArtworkSource{}
+	if w := serve("silo", row, source, true); w.Code != 404 || len(source.read) != 0 {
+		t.Fatalf("revoked item: %d (read %v)", w.Code, source.read)
 	}
 }

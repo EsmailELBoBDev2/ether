@@ -812,7 +812,7 @@ func (s *resumeStore) rememberedResolution(userID int64, key core.RatingKey, pro
 				file.Info.Height = max(file.Info.Height, core.ResolutionTier(video.Width, video.Height))
 			}
 		}
-		if !releasepolicy.ChannelSourceAllowed(file, got.duration, caps) || (caps.PreloadsChannelSource() && got.probe != nil && !releasepolicy.ChannelPreloadMediaAllowed(file, "", got.probe.info)) {
+		if !releasepolicy.ChannelSourceAllowed(file, got.duration, caps) || (caps.PreloadsChannelSource() && got.probe != nil && !releasepolicy.ChannelPreloadMediaAllowed(file, "", got.probe.info, caps)) {
 			return nil
 		}
 	}

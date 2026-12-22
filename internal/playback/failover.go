@@ -2158,7 +2158,7 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 		if video := info.Video(); video != nil {
 			file.Info.Height = max(file.Info.Height, core.ResolutionTier(video.Width, video.Height))
 		}
-		preloadDenied := s.caps.PreloadsChannelSource() && !releasepolicy.ChannelPreloadMediaAllowed(file, g.src.Name(), info)
+		preloadDenied := s.caps.PreloadsChannelSource() && !releasepolicy.ChannelPreloadMediaAllowed(file, g.src.Name(), info, s.caps)
 		if preloadDenied || !m.channelSourceAllowed(ctx, s, file) {
 			m.dropGeneration(g)
 			budgetErr := fmt.Errorf("%w: %w", core.ErrNotAvailable, errChannelSourceLimit)

@@ -11,8 +11,9 @@ import (
 
 var channelDisc = regexp.MustCompile(`(?i)(?:^|[ ._/\[\]()-])(?:ISO|BDISO|DVDISO|BDMV|BD25|BD50|BD66|BD100|DVD5|DVD9|(?:COMPLETE|FULL)[ ._-]*(?:BLURAY|BLU-RAY|UHD)|DISC[ ._-]*IMAGE)(?:$|[ ._/\[\]()-])`)
 var channelHDR = regexp.MustCompile(`(?i)(?:^|[ ._/\[\]()-])(?:HLG|HDR|HDR10(?:\+|PLUS)?)(?:$|[ ._/\[\]()-])`)
+var channel8K = regexp.MustCompile(`(?i)(?:^|[ ._/\[\]()-])(?:8K|4320[PI])(?:$|[ ._/\[\]()-])`)
 
-// ChannelSourceMaxHeight is the highest source resolution allowed for scheduled channels.
+// ChannelSourceMaxHeight is the ordinary channel source ceiling.
 const ChannelSourceMaxHeight = 1080
 
 // ChannelSourceAllowed applies the source envelope for virtual TV. Tune and
@@ -26,10 +27,14 @@ func ChannelSourceAllowed(r core.Release, duration time.Duration, caps core.Clie
 		return false
 	}
 	parsed := releaseparse.Parse(r.Name)
-	if max(r.Info.Height, parsed.Height) > ChannelSourceMaxHeight || !channelContainerAllowed(r.Name, r.Info.Container) {
+	preloadHeight := caps.ChannelPreloadMaxHeight()
+	if max(r.Info.Height, parsed.Height) > max(ChannelSourceMaxHeight, preloadHeight) || !channelContainerAllowed(r.Name, r.Info.Container) || channel8K.MatchString(r.Name) {
 		return false
 	}
-	if caps.PreloadsChannelSource() {
+	if preloadHeight > ChannelSourceMaxHeight {
+		return true // the opened file must still pass the real colour and container checks
+	}
+	if preloadHeight > 0 {
 		return !(r.Info.HDR10 || r.Info.DolbyVision || parsed.HDR10 || parsed.DolbyVision || channelHDR.MatchString(r.Name))
 	}
 	if r.Info.Source == core.SourceRemux || parsed.Source == core.SourceRemux {
@@ -47,16 +52,27 @@ func channelContainerAllowed(name, container string) bool {
 
 // ChannelPreloadMediaAllowed checks the opened file, including a pack member
 // whose dimensions, container or color were not apparent from its listing.
-func ChannelPreloadMediaAllowed(r core.Release, name string, info core.MediaInfo) bool {
-	if !channelContainerAllowed(name, info.Container) || releaseparse.IsStereo(releaseparse.StereoLayout(r, name, info)) {
+func ChannelPreloadMediaAllowed(r core.Release, name string, info core.MediaInfo, caps core.ClientCaps) bool {
+	if !channelContainerAllowed(name, info.Container) || channel8K.MatchString(name) || releaseparse.IsStereo(releaseparse.StereoLayout(r, name, info)) {
 		return false
 	}
 	parsed := releaseparse.Parse(name)
-	if parsed.Height > ChannelSourceMaxHeight || parsed.HDR10 || parsed.DolbyVision || channelHDR.MatchString(name) {
+	height := caps.ChannelPreloadMaxHeight()
+	v := info.Video()
+	if info.Estimated || v == nil || v.Width <= 0 || v.Height <= 0 || max(v.Height, parsed.Height) > height {
 		return false
 	}
-	v := info.Video()
-	if info.Estimated || v == nil || v.Width <= 0 || v.Height <= 0 || v.Width > 1920 || v.Height > ChannelSourceMaxHeight || v.DolbyVision || (v.HDR10Plus != nil && *v.HDR10Plus) {
+	if height == 2160 {
+		if v.Width > 4096 {
+			return false
+		}
+		if !v.DolbyVision && !parsed.DolbyVision && !r.Info.DolbyVision && !releaseparse.Parse(r.Name).DolbyVision {
+			return true
+		}
+		profile := core.EffectiveDolbyVisionProfile(v)
+		return (profile == 7 || profile == 8) && core.DolbyVisionBaseRange(v) != ""
+	}
+	if v.Width > 1920 || parsed.HDR10 || parsed.DolbyVision || channelHDR.MatchString(name) || v.DolbyVision || (v.HDR10Plus != nil && *v.HDR10Plus) {
 		return false
 	}
 	return v.ColorTransfer != "smpte2084" && v.ColorTransfer != "arib-std-b67"

@@ -21,19 +21,19 @@ import (
 
 // identity is what makes two Prepare calls the same playback.
 type identity struct {
-	userID           int64
-	clientID         string
-	key              core.RatingKey
-	surface          string
-	variant          string
-	exact            bool
-	staticRead       bool
-	discNavigation   bool
-	automaticVersion bool
-	replacement      bool // staged Auto source while the current delivery is still open
-	versionHandover  bool // capacity reservation for a switch ready to commit
-	decisionHead     bool // a capability probe cannot supply a viewing reservation
-	broadcastPreload bool // an early programme source cannot stand in for an ordinary tune
+	userID                 int64
+	clientID               string
+	key                    core.RatingKey
+	surface                string
+	variant                string
+	exact                  bool
+	staticRead             bool
+	discNavigation         bool
+	automaticVersion       bool
+	replacement            bool // staged Auto source while the current delivery is still open
+	versionHandover        bool // capacity reservation for a switch ready to commit
+	decisionHead           bool // a capability probe cannot supply a viewing reservation
+	broadcastPreloadHeight int  // separate ordinary, SDR preload and UHD preload sources
 }
 
 type probeRangeReads struct {

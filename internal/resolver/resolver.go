@@ -299,8 +299,11 @@ type Trace struct {
 	// ranked is the order validation was offered candidates in, handed to
 	// the history worker as is (search_history.go traceRanks); rankedLead is
 	// its first entry as offered when an optimistic start replaced it.
-	ranked     []candidate
-	rankedLead *candidate
+	// rankedOffset is how many rows of an earlier pass come before the ones
+	// ranked refers to.
+	rankedOffset int
+	ranked       []candidate
+	rankedLead   *candidate
 }
 
 // DiscoveryTrace records only the origin and number of returned releases.

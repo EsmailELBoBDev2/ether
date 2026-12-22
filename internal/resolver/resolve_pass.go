@@ -349,6 +349,7 @@ func (pass *resolvePass) settleTrace() {
 				}
 			}
 			pass.trace.Candidates = append(pass.route.first.Candidates, pass.trace.Candidates...)
+			pass.trace.rankedOffset = len(pass.route.first.Candidates)
 			pass.trace.Discovery = append(pass.route.first.Discovery, pass.trace.Discovery...)
 			pass.trace.SearchDuration += pass.route.first.SearchDuration
 			pass.trace.TotalDuration += pass.route.first.TotalDuration

@@ -123,3 +123,39 @@ INSERT INTO catalog_titles(key,type,title,show_key,season,episode,released_ts,fe
 		t.Fatalf("dropped after %d were named: %+v, %v", named, res.shows[show], err)
 	}
 }
+
+// A new database has no statistics until its first few thousand titles. The
+// date added of a show, which collections read for every show at once, must not
+// walk all episodes by date meanwhile.
+func TestDateAddedStaysWithItsShowWithoutStatistics(t *testing.T) {
+	ctx := t.Context()
+	db, err := store.OpenMemory(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	unix := time.Now().Unix()
+	rows, err := db.QueryContext(ctx, `EXPLAIN QUERY PLAN SELECT t.key,`+airAddedProjectionOf(ctx, db)+` FROM catalog_titles t WHERE t.key=?`,
+		unix, unix, unix, unix, unix, int64(core.ShowKey(1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	episodes := 0
+	for rows.Next() {
+		var id, parent, unused int
+		var step string
+		if err := rows.Scan(&id, &parent, &unused, &step); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(step, " e ") || strings.Contains(step, " air_ep ") {
+			episodes++
+			if !strings.Contains(step, "(show_key=?") {
+				t.Errorf("episodes are not read by their show: %s", step)
+			}
+		}
+	}
+	if err := rows.Err(); err != nil || episodes != 2 {
+		t.Fatalf("%d reads of episodes, want 2: %v", episodes, err)
+	}
+}

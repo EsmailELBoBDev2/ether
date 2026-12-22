@@ -53,7 +53,27 @@ type airAddedMemo struct {
 }
 
 func cachedAirAddedTimes(ctx context.Context, db *sql.DB, keys []core.RatingKey, now time.Time, generation ...uint64) (map[core.RatingKey]time.Time, error) {
-	return readAirAddedTimes(ctx, db, airAddedSQL, keys, now, generation...)
+	if len(keys) == 0 {
+		return map[core.RatingKey]time.Time{}, nil
+	}
+	return readAirAddedTimes(ctx, db, airAddedProjectionOf(ctx, db), keys, now, generation...)
+}
+
+// airAddedProjectionOf is airAddedProjection for a reader that has no Catalog.
+// It names the index too: in a new database, before its first statistics,
+// SQLite takes the one on type and date and walks every episode for each show.
+// Without that index an upgrade is still to build it, and the previous
+// release's serve the query.
+func airAddedProjectionOf(ctx context.Context, db *sql.DB) string {
+	if store.DialectOf(db) != store.SQLite {
+		return airAddedSQL
+	}
+	var there bool
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE type='index' AND name=?)`, titleChildrenIndex).Scan(&there); err != nil || !there {
+		return airAddedSQL
+	}
+	hint := " INDEXED BY " + titleChildrenIndex + " "
+	return airAddedProjection(hint, hint)
 }
 
 func readAirAddedTimes(ctx context.Context, db *sql.DB, projection string, keys []core.RatingKey, now time.Time, generation ...uint64) (map[core.RatingKey]time.Time, error) {

@@ -34,13 +34,14 @@ Releases that pass every filter are sorted by the first key that differs:
 | S3 | Custom format score | `CompareCustomFormatScore` | Sum of every matching format's score on this profile. |
 | S4 | Preferred protocol | `CompareProtocol` | The owner's source preference (Usenet or debrid). "Automatic" has none. |
 | S5 | Indexer priority | `CompareIndexerPriority` | The indexer's Priority setting, lower first. |
-| T1 | Played fine recently | Ether | A release that streamed without trouble breaks a tie in the preceding keys. |
-| T2 | Indexer reliability | Ether | Learned grab success rate of the indexer. |
-| T3 | Single episode over season pack | Ether | Only when the preceding keys tie. |
-| T4 | Source class | Ether | For the remaining ties, torrents reporting seeders or peers precede Usenet, then torrents with no reported swarm activity and other sources. The owner's source preference and faster-source routing can still pick an equivalent release from another class. |
-| T5 | Seeders, then peers, or age | `ComparePeersIfTorrent`, `CompareAgeIfUsenet` | Rounded log10 of torrent seeders and peers. Known Usenet ages use buckets (< 1 h, ≤ 24 h, ≤ 7 days, then −round(log10 days)) and precede missing ages. |
-| T6 | Size | `CompareSize` | Larger first in 200 MB steps within the same source class and release shape. A whole season's size and a single episode's size never compete. |
-| T7 | Starts fastest | Ether routing | Among equivalent releases, a cached debrid copy or the source with the faster measured startup goes first (`routing.go`), packs included. Quality is never traded for speed. |
+| T1 | Release identity | Ether | Prefer the candidate whose language evidence agrees with the intended title when multiple shows share a name. |
+| T2 | Single episode over season pack | Ether | Only when the preceding keys tie. |
+| T3 | Source class | Ether | Torrents reporting seeders or peers precede Usenet, then torrents with no reported swarm activity and other sources. The owner's source preference and faster-source routing can still pick an equivalent release from another class. |
+| T4 | Seeders, then peers, or age | `ComparePeersIfTorrent`, `CompareAgeIfUsenet` | Rounded log10 of torrent seeders and peers. Known Usenet ages use buckets (< 1 h, ≤ 24 h, ≤ 7 days, then −round(log10 days)) and precede missing ages. |
+| T5 | Size | `CompareSize` | Larger first in 200 MB steps within the same source class and release shape. |
+| T6 | Played fine recently | Ether | A release that streamed without trouble breaks a tie in the preceding keys. |
+| T7 | Indexer reliability | Ether | Learned grab success rate of the indexer. |
+| T8 | Starts fastest | Ether routing | Among equivalent releases, a cached debrid copy or the source with the faster measured startup goes first (`routing.go`), packs included. |
 
 The standard keys come from `DownloadDecisionComparer` in Radarr (`develop`): quality,
 custom format score, protocol, indexer priority, indexer flags, peers if
@@ -104,8 +105,8 @@ preferences. A **tie-break** only decides between otherwise equal releases.
 | Fits the connection | Gate G3 | A release the connection can't carry stalls or forces a transcode down. |
 | Series year differs but names no other show | Streaming format (penalty) | Probably right, so it stays playable, but a correctly labelled release of the same quality goes first. |
 | Usenet post older than the provider's retention | Streaming format (penalty) | Likely expired; validation would catch it, at a cost in start time. |
-| Played fine recently | Tie-break T1 | Evidence about the past, not about this release's quality. |
-| Known cached on debrid, measured startup | Tie-break T7 | Starts faster within the same quality tier. |
+| Played fine recently | Tie-break T6 | Previous successful playback. |
+| Known cached on debrid, measured startup | Tie-break T8 | Starts faster within the same quality tier. |
 
 ## Built-in custom formats
 
@@ -286,7 +287,7 @@ Owner decisions on this design (v0.3.6):
    single-episode releases compete on quality, custom format score and the
    later keys like any release. Routing evidence (measured startup, cached
    on debrid) decides between equivalent ones. With the preceding keys tied,
-   the single episode comes first at T3. There is no pack format or
+   the single episode comes first at T2. There is no pack format or
    penalty, so streaming episodes out of Usenet season packs (#378) can
    pick a pack when it is the better release.
 3. **Grading upscales and starved encodes on imported TRaSH profiles:**
@@ -310,7 +311,7 @@ Owner decisions on this design (v0.3.6):
   from TRaSH Guides, Profilarr, or paste the JSON.
 - **Ordering** starts with Radarr/Sonarr's quality, custom format score,
   preferred protocol and indexer priority. Ether compares seeders, age and
-  size within their source class after the shared tie-breaks.
+  size within their source class before using previous playback and indexer reliability.
 - **What Ether adds:** it won't play something the device can't decode,
   that the connection can't carry, or in a language the viewer doesn't
   accept; it grades starved encodes and upscales one resolution down; and a

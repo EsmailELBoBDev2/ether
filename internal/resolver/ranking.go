@@ -19,8 +19,8 @@ import (
 //	gates       Only-play fallback tier, accepted audio language, fits the connection
 //	standard    quality position, revision, custom format score, preferred
 //	            protocol, audio-language rank, source-delivery hint, indexer priority
-//	tie-breaks  identity, recent playback, indexer reliability, single episode
-//	            over season pack, source class, seeders/peers or age, size
+//	tie-breaks  identity, single episode over season pack, source class,
+//	            seeders/peers or age, size, recent playback, indexer reliability
 //
 // Sonarr's season-pack, episode-count and first-episode keys are left out:
 // Sonarr prefers packs because it downloads whole seasons, while Ether
@@ -152,18 +152,11 @@ func compareCandidateRanks(a, b candidate, chapterTiebreak bool) bool {
 	if x.priority != y.priority {
 		return x.priority < y.priority
 	}
-	// Compare shared evidence before the keys that only make sense within
-	// a source or release shape. Switching keys based on the other
-	// candidate creates cycles and makes the winner depend on input order.
 	if a.identityConflict != b.identityConflict {
 		return !a.identityConflict
 	}
-	if a.verified != b.verified {
-		return a.verified
-	}
-	if x.reliability != y.reliability {
-		return x.reliability > y.reliability
-	}
+	// Fix the source and shape before comparing their measurements.
+	// Switching keys based on the other candidate creates cycles.
 	if x.pack != y.pack {
 		return !x.pack
 	}
@@ -204,6 +197,14 @@ func compareCandidateRanks(a, b candidate, chapterTiebreak bool) bool {
 	// Sizes compare only within the same source and release shape.
 	if !x.channelTrial && x.size != y.size {
 		return x.size > y.size
+	}
+	// Remembered playback only breaks a tie among candidates with the
+	// same rank. A higher-ranked source still gets its first attempt.
+	if a.verified != b.verified {
+		return a.verified
+	}
+	if x.reliability != y.reliability {
+		return x.reliability > y.reliability
 	}
 	if chapterTiebreak && x.chapters != y.chapters {
 		return x.chapters > y.chapters

@@ -2,6 +2,8 @@ package arrdownload
 
 import (
 	"context"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -55,6 +57,8 @@ func TestArrStreamArticlePrefix(t *testing.T) {
 		{"head", "HEAD", "bytes=3-10", "", true, false, false, 206, 0},
 		{"multipart", "GET", "bytes=3-4,8-10", "", true, false, false, 206, 0},
 		{"unsatisfiable", "GET", "bytes=99-", "", true, false, false, 416, 0},
+		{"relayed", "GET", "bytes=3-10", "3456789a", true, false, false, 206, 0},
+		{"download", "GET", "bytes=3-10", "3456789a", true, false, false, 206, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := httptest.NewRecorder()
@@ -73,6 +77,12 @@ func TestArrStreamArticlePrefix(t *testing.T) {
 			url := Prefix + "home/stream/grab/0?token=" + StreamToken("stream-secret", "grab", "0")
 			r := httptest.NewRequest(tc.method, url, nil)
 			r.Header.Set("Range", tc.rangeHeader)
+			switch tc.name {
+			case "relayed":
+				r.Header.Set(core.DeliveryHopHeader, "peer")
+			case "download":
+				r = r.WithContext(core.WithDownloadRange(r.Context()))
+			}
 			var aborted any
 			func() {
 				defer func() { aborted = recover() }()
@@ -96,5 +106,30 @@ func TestArrStreamArticlePrefix(t *testing.T) {
 				t.Fatalf("multipart type = %q", rec.Header().Get("Content-Type"))
 			}
 		})
+	}
+}
+
+func TestArrStreamCorruptPrefixAbortsHTTPBody(t *testing.T) {
+	src := &arrPrefixMedia{
+		media:   media{strings.NewReader("0123456789abcdef")},
+		confirm: func() ([]byte, error) { return nil, core.ErrArticleCorrupt },
+	}
+	server := httptest.NewServer(Handler{Backend: arrPrefixBackend{src: src}, ArticlePrefixEnabled: func() bool { return true }})
+	defer server.Close()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet,
+		server.URL+Prefix+"home/stream/grab/0?token="+StreamToken("stream-secret", "grab", "0"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Range", "bytes=3-10")
+	resp, err := server.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	got, err := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusPartialContent || resp.ContentLength != 8 ||
+		string(got) != "34" || !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("status=%d length=%d body=%q err=%v", resp.StatusCode, resp.ContentLength, got, err)
 	}
 }

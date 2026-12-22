@@ -135,6 +135,12 @@ func isJellyfinWebClient(product string) bool {
 		isDesktopMediaBrowserClient(product)
 }
 
+// jellyfinDetailMenuClient reports the apps that start playback from Jellyfin
+// Web's detail page. The Android app names itself "Jellyfin for Android".
+func jellyfinDetailMenuClient(product string) bool {
+	return isJellyfinWebClient(product) || strings.EqualFold(product, "Jellyfin for Android")
+}
+
 // Square is a frame in Jellyfin Web. Its explicit square artwork preference
 // is Disc, so use that slot only for an existing image with known square pixels.
 func isSquareImage(img frontend.Image) bool {

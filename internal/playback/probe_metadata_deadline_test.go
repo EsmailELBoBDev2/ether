@@ -115,6 +115,74 @@ func TestPlexSharedAutoProbeWaitsForStartupFailover(t *testing.T) {
 	})
 }
 
+func TestPlexQueueTimeoutKeepsSelectedSourceForPlay(t *testing.T) {
+	for _, timing := range []string{"join ongoing check", "reuse completed check"} {
+		t.Run(timing, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				h := newBubbleHarness(t, []*fakeRelease{mkv("selected", 20<<20, time.Minute)}, []string{"selected"})
+				checked := make(chan struct{})
+				finish := make(chan struct{})
+				closeFinish := sync.OnceFunc(func() { close(finish) })
+				defer closeFinish()
+				h.m.deps.AugmentMedia = func(ctx context.Context, _ *core.Title, _ *core.User, _ *core.Resolution, _ core.MediaSource, _ *core.MediaInfo) {
+					if !core.PlexTapPreparation(ctx) {
+						return
+					}
+					close(checked)
+					select {
+					case <-finish:
+					case <-ctx.Done():
+					}
+				}
+				caps := defaultCaps("shield")
+				caps.Protocol, caps.Product = "plex", "Plex for Android (TV)"
+				play := core.WithExplicitPlay(t.Context())
+				started := time.Now()
+				queue, cancel := context.WithTimeout(core.WithQueuePlayProbe(play), core.SelectedSourcePreparationTimeout)
+				defer cancel()
+				queueDone := make(chan error, 1)
+				go func() { queueDone <- h.m.ProbePlexPlayHeaders(queue, owner, movieKey, caps, "", true) }()
+				select {
+				case <-checked:
+				case err := <-queueDone:
+					t.Fatalf("queue returned before the selected source was checked: %v", err)
+				}
+				if err := <-queueDone; !errors.Is(err, context.DeadlineExceeded) || time.Since(started) != core.SelectedSourcePreparationTimeout {
+					t.Fatalf("queue wait = %s, %v", time.Since(started), err)
+				}
+				synctest.Wait()
+				if !h.m.HasActivePrepare(owner, movieKey, caps) {
+					t.Fatal("the selected source was abandoned when the queue stopped waiting")
+				}
+				if timing == "reuse completed check" {
+					time.Sleep(250 * time.Millisecond)
+					closeFinish()
+					synctest.Wait()
+					if _, release, ok := h.m.WarmProbeRelease(owner, caps, movieKey); !ok || release != "selected" {
+						t.Fatalf("published probe = %q, %t", release, ok)
+					}
+				} else {
+					go func() {
+						time.Sleep(250 * time.Millisecond)
+						closeFinish()
+					}()
+				}
+				ps, err := h.m.Prepare(play, owner, movieKey, caps)
+				if err != nil {
+					t.Fatalf("decision after queue timeout: %v", err)
+				}
+				if ps.Resolution.Release.ID != "selected" || ps.Info.Estimated {
+					t.Fatalf("decision did not adopt the checked source: %+v", ps)
+				}
+				if resolves, probes := counts(h); resolves != 1 || probes != 1 {
+					t.Fatalf("queue and decision used %d resolves and %d probes, want one each", resolves, probes)
+				}
+				h.m.Stop(ps.ID)
+			})
+		})
+	}
+}
+
 func TestProbeMetadataWaitsUntilCallerDeadline(t *testing.T) {
 	for _, tc := range []struct {
 		name    string

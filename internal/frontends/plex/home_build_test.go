@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -22,6 +23,7 @@ import (
 // which takes takes.
 type homeBuildFixture struct {
 	srv      *Server
+	mu       sync.Mutex // guards rev, which a running build reads at its end
 	rev      experience.HomeRevision
 	fresh    frontend.PageFreshness
 	takes    time.Duration
@@ -36,7 +38,11 @@ type homeBuildFixture struct {
 func newHomeBuildFixture(t *testing.T) *homeBuildFixture {
 	h := &homeBuildFixture{user: &ownerUser, rev: experience.HomeRevision{ScopedSectionHubs: true, Viewer: "1.1.1.1.1.1.1.0", Ranking: "a"}}
 	f := newFixture(func(d *testServerDeps) {
-		d.HomeCache = &testHomeCache{Revision: func(context.Context, *core.User) (experience.HomeRevision, error) { return h.rev, nil }}
+		d.HomeCache = &testHomeCache{Revision: func(context.Context, *core.User) (experience.HomeRevision, error) {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			return h.rev, nil
+		}}
 	})
 	h.srv = f.srv
 	h.srv.mutateHost(func(host *frontend.Host) {
@@ -45,6 +51,12 @@ func newHomeBuildFixture(t *testing.T) *homeBuildFixture {
 		host.BeginPageBuild = func() func() { h.building.Add(1); return func() { h.building.Add(-1) } }
 	})
 	return h
+}
+
+func (h *homeBuildFixture) changeRev(change func(*experience.HomeRevision)) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	change(&h.rev)
 }
 
 // get asks for Home with a deadline as the server's own, and returns the build
@@ -288,7 +300,7 @@ func TestCatalogueLossKeepsHomeUnlessTheViewerHasLimits(t *testing.T) {
 				if got, _ := h.get(t, limit); got != 0 {
 					t.Fatalf("build %d before it was done", got)
 				}
-				tc.change(&h.rev)
+				h.changeRev(tc.change)
 				got, took := h.get(t, limit)
 				if tc.stays && (got != 1 || took != 5*time.Second) || !tc.stays && got != 0 {
 					t.Fatalf("second request: build %d after %s", got, took)
@@ -297,11 +309,11 @@ func TestCatalogueLossKeepsHomeUnlessTheViewerHasLimits(t *testing.T) {
 					return
 				}
 				// The finished one is shown, and the slow new one is there next time.
-				tc.change(&h.rev)
+				h.changeRev(tc.change)
 				if got, took := h.get(t, limit); got != 1 || took != homePatience {
 					t.Errorf("finished Home: build %d after %s", got, took)
 				}
-				tc.change(&h.rev)
+				h.changeRev(tc.change)
 				time.Sleep(10 * time.Second)
 				h.get(t, limit)
 				time.Sleep(limit)

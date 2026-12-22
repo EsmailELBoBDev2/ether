@@ -392,6 +392,64 @@ describe("Metadata › Posters", () => {
     );
   });
 
+  it.each([
+    {
+      unavailable: "Fanart.tv",
+      choice: { path: "/tmdb-new.jpg", language: "fr" },
+    },
+    {
+      unavailable: "TMDB",
+      choice: {
+        path: "https://assets.fanart.tv/fanart/movies/1/movieposter/new.jpg",
+        language: "fr",
+      },
+    },
+  ])(
+    "keeps saved artwork and tags when $unavailable is unavailable",
+    async ({ unavailable, choice }) => {
+      const tmdbPoster = { path: "/tmdb-saved.jpg", language: "en", tags: ["TMDB poster tag"] };
+      const fanartPoster = {
+        path: "https://assets.fanart.tv/fanart/movies/1/movieposter/saved.jpg",
+        tags: ["Fanart poster tag"],
+      };
+      const saved = {
+        posters: [tmdbPoster, fanartPoster],
+        backdrops: [
+          { path: "/tmdb-backdrop.jpg", tags: ["TMDB backdrop tag"] },
+          {
+            path: "https://assets.fanart.tv/fanart/movies/1/moviebackground/saved.jpg",
+            tags: ["Fanart backdrop tag"],
+          },
+        ],
+        stills: [{ path: "/existing-still.jpg", tags: ["Still tag"] }],
+        pinnedPoster: unavailable === "Fanart.tv" ? fanartPoster.path : tmdbPoster.path,
+        pinnedBackdrop: "/tmdb-backdrop.jpg",
+      };
+      const baseline = metadataRoutes();
+      const { fake } = renderAppWith(
+        "/metadata/artwork",
+        (method, path, body) => {
+          if (path.startsWith("/discovery/overlays/variants/")) return { posters: [choice] };
+          if (method === "GET" && path.startsWith("/discovery/overlays/artwork/")) return saved;
+          return baseline(method, path, body);
+        },
+        { envMetadataKeys: ["fanart"] },
+      );
+      fireEvent.click(await screen.findByRole("button", { name: "Artwork" }, WAIT));
+      const drawer = await screen.findByRole("dialog", { name: "Title artwork" }, WAIT);
+      fireEvent.click(await within(drawer).findByRole("tab", { name: "TMDB & Fanart.tv" }, WAIT));
+      fireEvent.click(await within(drawer).findByRole("button", { name: "Pin poster (fr)" }, WAIT));
+      fireEvent.click(within(drawer).getByRole("button", { name: "Save title artwork" }));
+      await waitFor(() =>
+        expect(calls(fake, "PUT", "/discovery/overlays/artwork/").at(-1)?.body).toEqual({
+          ...saved,
+          posters: [...saved.posters, choice],
+          pinnedPoster: choice.path,
+        }),
+      );
+    },
+  );
+
   it("labels Fanart and TMDB choices, saves tags, and can select an automatic backdrop", async () => {
     const baseline = metadataRoutes();
     const { fake } = renderAppWith(

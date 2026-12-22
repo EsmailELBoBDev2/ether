@@ -596,12 +596,25 @@ function VariantLabels({
   );
 }
 
-function savedVariants(variants: Variant[] | undefined, pinned: string | undefined) {
-  const manual = variants?.find(
-    (variant) => variant.path === pinned && isFanartVariant(variant.path),
-  );
-  const catalogue = variants?.filter((variant) => !isFanartVariant(variant.path)) ?? [];
-  return manual ? [manual, ...catalogue.slice(0, 49)] : catalogue.slice(0, 50);
+function savedVariants(
+  saved: Variant[] | undefined,
+  discovered: Variant[] | undefined,
+  pinned: string | undefined,
+) {
+  // Discovery can return only the providers that answered. Keep saved
+  // variants and their tags, and reserve a slot for a new pin.
+  const variants = [...(saved ?? [])];
+  const paths = new Set(variants.map((variant) => variant.path));
+  const newPin = discovered?.find((variant) => variant.path === pinned && !paths.has(variant.path));
+  for (const variant of discovered ?? []) {
+    if (variants.length >= 50) break;
+    const reserve = newPin && variant.path !== newPin.path && !paths.has(newPin.path) ? 1 : 0;
+    if (variants.length + reserve >= 50 || paths.has(variant.path)) continue;
+    if (isFanartVariant(variant.path) && variant.path !== pinned) continue;
+    variants.push(variant);
+    paths.add(variant.path);
+  }
+  return variants;
 }
 
 /** Catalogue alternates for a title, season poster or episode still. */
@@ -646,14 +659,7 @@ function CatalogueChoices({
       .then(([current, loaded]) => {
         if (ctl.signal.aborted) return;
         setChoices(loaded);
-        setArt({
-          ...current,
-          posters: (loaded.posters ?? []).map((v) => ({
-            ...v,
-            tags: current.posters?.find((p) => p.path === v.path)?.tags ?? [],
-          })),
-          backdrops: loaded.backdrops,
-        });
+        setArt(current);
       })
       .catch((e) => {
         if (!ctl.signal.aborted) setLoadError(e);
@@ -673,8 +679,8 @@ function CatalogueChoices({
             ? { pinnedStill: art.pinnedStill ?? "" }
             : {
                 ...art,
-                posters: savedVariants(art.posters, art.pinnedPoster),
-                backdrops: savedVariants(art.backdrops, art.pinnedBackdrop),
+                posters: savedVariants(art.posters, choices?.posters, art.pinnedPoster),
+                backdrops: savedVariants(art.backdrops, choices?.backdrops, art.pinnedBackdrop),
               };
       await apiFetch(`/discovery/overlays/artwork/${target.key}`, {
         method: "PUT",
@@ -835,12 +841,20 @@ function CatalogueChoices({
                           placeholder={t("Drama, actor name")}
                           value={art.posters?.find((p) => p.path === variant.path)?.tags ?? []}
                           onChange={(tags) =>
-                            setArt((current) => ({
-                              ...current,
-                              posters: current.posters?.map((p) =>
-                                p.path === variant.path ? { ...p, tags: tags.map(String) } : p,
-                              ),
-                            }))
+                            setArt((current) => {
+                              const posters = current.posters ?? [];
+                              const values = tags.map(String);
+                              return {
+                                ...current,
+                                posters: posters.some((poster) => poster.path === variant.path)
+                                  ? posters.map((poster) =>
+                                      poster.path === variant.path
+                                        ? { ...poster, tags: values }
+                                        : poster,
+                                    )
+                                  : [...posters, { ...variant, tags: values }],
+                              };
+                            })
                           }
                         />
                       </div>

@@ -408,6 +408,18 @@ func compileDictionarryArchiveForDB(ctx context.Context, archiveBytes []byte, db
 		}
 	}
 
+	// The tar end marker can precede the gzip checksum. Read through the
+	// gzip trailer under the same expansion limit before using the data.
+	if _, err := io.Copy(io.Discard, limited); err != nil {
+		return nil, fmt.Errorf("%w: corrupt gzip archive", ErrDictionarryUnavailable)
+	}
+	if limited.N == 0 {
+		return nil, fmt.Errorf("%w: uncompressed archive exceeds size limit", ErrDictionarryUnavailable)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, errors.Join(ErrDictionarryUnavailable, err)
+	}
+
 	if foundPCD && schemaDep != "" && !strings.HasPrefix(schemaDep, "1.") {
 		return nil, fmt.Errorf("%w: unsupported Dictionarry schema version %q", ErrDictionarryUnavailable, schemaDep)
 	}
@@ -832,6 +844,9 @@ func (r *dictionarryReader) buildImport(
 		return QualityImport{}, false, err
 	}
 	imp, err := ImportQualityProfile(raw)
+	if errors.Is(err, errUnsupportedProfileQualities) {
+		return QualityImport{}, false, nil
+	}
 	if err != nil {
 		return QualityImport{}, false, err
 	}

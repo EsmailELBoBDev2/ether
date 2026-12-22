@@ -15,6 +15,9 @@ const (
 	sqliteImportProgressInterval = 100
 	sqliteImportCancelledOffset  = 4
 	sqliteImportTickBudgetOffset = 8
+	sqliteImportMaxStatementSQL  = 256 << 10
+	sqliteImportMaxExprDepth     = 100
+	sqliteImportMaxListItems     = 128
 )
 
 var (
@@ -100,7 +103,8 @@ func withSQLiteDataImport(ctx context.Context, schema string, operations []strin
 			{sqlite3.SQLITE_LIMIT_ATTACHED, 0},
 			{sqlite3.SQLITE_LIMIT_COLUMN, 128},
 			{sqlite3.SQLITE_LIMIT_LENGTH, 64 << 10},
-			{sqlite3.SQLITE_LIMIT_EXPR_DEPTH, 100},
+			{sqlite3.SQLITE_LIMIT_SQL_LENGTH, sqliteImportMaxStatementSQL},
+			{sqlite3.SQLITE_LIMIT_EXPR_DEPTH, sqliteImportMaxExprDepth},
 			{sqlite3.SQLITE_LIMIT_COMPOUND_SELECT, 16},
 			{sqlite3.SQLITE_LIMIT_LIKE_PATTERN_LENGTH, 4096},
 			{sqlite3.SQLITE_LIMIT_TRIGGER_DEPTH, 16},
@@ -161,7 +165,9 @@ func runSQLiteImportOperation(ctx context.Context, tls *libc.TLS, handle, state 
 		ticks := state + sqliteImportTickBudgetOffset
 		libc.AtomicStorePInt32(ticks, left/interval)
 		sqlite3.Xsqlite3_progress_handler(tls, handle, interval, sqliteCallback(sqliteImportProgress), state)
-		rc := sqlite3.Xsqlite3_prepare_v2(tls, handle, at, int32(end-at), out, tail)
+		// The buffer already ends in NUL. SQLite can prepare the next
+		// statement in place without copying the rest of the operation.
+		rc := sqlite3.Xsqlite3_prepare_v2(tls, handle, at, -1, out, tail)
 		if rc == sqlite3.SQLITE_OK {
 			until := libc.AtomicLoadPUintptr(tail)
 			stmt := libc.AtomicLoadPUintptr(out)
@@ -232,7 +238,7 @@ func sqliteImportReadAuthorize(_ *libc.TLS, _ uintptr, action int32, arg1, arg2,
 
 func sqliteImportPolicy(action int32, object, argument, database string) int32 {
 	switch action {
-	case sqlite3.SQLITE_SELECT, sqlite3.SQLITE_TRANSACTION, sqlite3.SQLITE_SAVEPOINT:
+	case sqlite3.SQLITE_SELECT, sqlite3.SQLITE_TRANSACTION:
 		return sqlite3.SQLITE_OK
 	case sqlite3.SQLITE_READ, sqlite3.SQLITE_INSERT, sqlite3.SQLITE_UPDATE, sqlite3.SQLITE_DELETE:
 		if database == "main" && !strings.HasPrefix(strings.ToLower(object), "sqlite_") {
@@ -263,6 +269,7 @@ func sqliteImportDataShape(sqlText string) bool {
 	var target string
 	var selected, values, from, fromTables bool
 	var relations, depth int
+	var commas [sqliteImportMaxExprDepth + 1]int
 	readSource := func() bool {
 		relations++
 		table := tokens.table()
@@ -271,10 +278,11 @@ func sqliteImportDataShape(sqlText string) bool {
 	for tok := tokens.next(); tok != ""; tok = tokens.next() {
 		switch strings.ToUpper(tok) {
 		case "(":
-			if fromTables {
+			if fromTables || depth == sqliteImportMaxExprDepth {
 				return false
 			}
 			depth++
+			commas[depth] = 0
 		case ")":
 			depth--
 		case "INTO":
@@ -313,8 +321,15 @@ func sqliteImportDataShape(sqlText string) bool {
 				return false
 			}
 		case ",":
-			if fromTables && !readSource() {
-				return false
+			if fromTables {
+				if !readSource() {
+					return false
+				}
+			} else {
+				commas[depth]++
+				if commas[depth] >= sqliteImportMaxListItems {
+					return false
+				}
 			}
 		case "WHERE", "LIMIT":
 			if depth == 0 {

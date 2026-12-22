@@ -27,6 +27,7 @@ func TestSQLiteImportPolicy(t *testing.T) {
 		{sqlite3.SQLITE_ATTACH, "", "", "", false},
 		{sqlite3.SQLITE_DETACH, "", "", "", false},
 		{sqlite3.SQLITE_PRAGMA, "temp_store", "", "", false},
+		{sqlite3.SQLITE_SAVEPOINT, "BEGIN", "fixture", "", false},
 		{sqlite3.SQLITE_CREATE_VTABLE, "items", "", "main", false},
 		{sqlite3.SQLITE_CREATE_TEMP_TABLE, "items", "", "temp", false},
 		{sqlite3.SQLITE_UPDATE, "sqlite_schema", "sql", "main", false},
@@ -101,13 +102,14 @@ func TestSQLiteDataImportBoundsOperationShape(t *testing.T) {
 	// remain valid, as do constant multi-row VALUES.
 	normal := "INSERT INTO [items] (\"name\") VALUES ('order'), ('owner''s copy'); /* ordinary select comment */"
 	lookup := `INSERT INTO items SELECT label.name FROM labels label, kinds kind WHERE kind.name = 'lookup';`
-	if err := WithSQLiteDataImport(ctx, schema, []string{normal, lookup}, func(conn *sql.Conn) error {
+	filter := `UPDATE items SET name = 'selected' WHERE name IN ('order', 'source');`
+	if err := WithSQLiteDataImport(ctx, schema, []string{normal, lookup, filter}, func(conn *sql.Conn) error {
 		var count int
-		if err := conn.QueryRowContext(ctx, "SELECT count(name) FROM items").Scan(&count); err != nil {
+		if err := conn.QueryRowContext(ctx, "SELECT count(name) FROM items WHERE name = 'selected'").Scan(&count); err != nil {
 			return err
 		}
-		if count != 3 {
-			t.Fatalf("imported %d rows, want 3", count)
+		if count != 2 {
+			t.Fatalf("updated %d rows, want 2", count)
 		}
 		return nil
 	}); err != nil {
@@ -121,6 +123,9 @@ func TestSQLiteDataImportBoundsOperationShape(t *testing.T) {
 		{"sorted lookup", "INSERT INTO items SELECT name FROM labels ORDER BY name;", errSQLiteImportShape},
 		{"return rows", "INSERT INTO items VALUES ('label') RETURNING name;", errSQLiteImportRows},
 		{"unclosed transaction", "BEGIN; INSERT INTO items VALUES ('label');", nil},
+		{"savepoint", "SAVEPOINT fixture; RELEASE fixture;", nil},
+		{"long expression list", "UPDATE items SET name = 'selected' WHERE name IN (" + strings.Repeat("'fixture',", sqliteImportMaxListItems) + "'last');", errSQLiteImportShape},
+		{"many value rows", "INSERT INTO items VALUES " + strings.Repeat("('fixture'),", sqliteImportMaxListItems) + "('last');", errSQLiteImportShape},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			result := WithSQLiteDataImport(ctx, schema, []string{tc.operation}, func(*sql.Conn) error {
@@ -131,5 +136,21 @@ func TestSQLiteDataImportBoundsOperationShape(t *testing.T) {
 				t.Fatalf("operation returned %v, want rejection", result)
 			}
 		})
+	}
+}
+
+func TestSQLiteDataImportBoundsStatementLength(t *testing.T) {
+	const schema = `CREATE TABLE items (name TEXT);`
+	const statement = `INSERT INTO items VALUES ('example');`
+	operations := []string{strings.Repeat(statement, sqliteImportMaxStatementSQL/len(statement)+1)}
+	if err := WithSQLiteDataImport(t.Context(), schema, operations, func(*sql.Conn) error { return nil }); err != nil {
+		t.Fatalf("operation of individually small statements was refused: %v", err)
+	}
+	operations[0] = "INSERT INTO items /*" + strings.Repeat(" ", sqliteImportMaxStatementSQL) + "*/ VALUES ('example');"
+	if err := WithSQLiteDataImport(t.Context(), schema, operations, func(*sql.Conn) error {
+		t.Fatal("read ran after oversized statement")
+		return nil
+	}); err == nil {
+		t.Fatal("oversized statement was accepted")
 	}
 }

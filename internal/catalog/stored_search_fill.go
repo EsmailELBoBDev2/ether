@@ -54,8 +54,6 @@ const (
 	fillAppendBatch = 50_000
 )
 
-const fillFrequencyColumns = "gram,documents,movies,shows,seasons,episodes,undated_movies,undated_shows"
-
 const sqliteFillStopNoting = `
 DROP TRIGGER IF EXISTS catalog_search_fill_queued;
 DROP TRIGGER IF EXISTS catalog_search_fill_requeued;

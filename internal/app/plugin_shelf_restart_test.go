@@ -178,10 +178,16 @@ func TestPluginShelfRestartAcrossClientRoutes(t *testing.T) {
 				map[string]string{"Authorization": fmt.Sprintf(`MediaBrowser Client="Fixture", Device="TV", DeviceId=%q, Version="10.9.0", Token=%q`, device.ID, token)}, false})
 		}
 	}
+	unlistedIndexPending := false
 	call := func(a *App, c check) (int, string, http.Header) {
 		t.Helper()
 		request, cancel := context.WithTimeout(ctx, 4*time.Second)
 		defer cancel()
+		var stats *store.QueryStats
+		if unlistedIndexPending {
+			request, stats = store.WithQueryStats(request)
+			stats.TrackAllStatements()
+		}
 		r := httptest.NewRequestWithContext(request, c.method, c.path, strings.NewReader(c.body))
 		r.Host = "localhost:32400"
 		r.RemoteAddr = "127.0.0.1:40100"
@@ -189,7 +195,16 @@ func TestPluginShelfRestartAcrossClientRoutes(t *testing.T) {
 			r.Header.Set(name, value)
 		}
 		w := httptest.NewRecorder()
+		started := time.Now()
 		a.Handler().ServeHTTP(w, r)
+		if stats != nil {
+			for _, stat := range stats.Statements() {
+				if strings.Contains(stat.SQL, "(item_flags & 2) <> 0") {
+					t.Fatalf("%s searched for unlisted items with the index pending", c.name)
+				}
+			}
+			t.Logf("%s with pluginitems/92 pending: HTTP %d in %s", c.name, w.Code, time.Since(started))
+		}
 		return w.Code, w.Body.String(), w.Header()
 	}
 	assert := func(stage string, c check, a *App, refreshed bool) {
@@ -203,7 +218,7 @@ func TestPluginShelfRestartAcrossClientRoutes(t *testing.T) {
 			t.Errorf("finished Plex Home still has refresh headers: %v", headers)
 		}
 		if status != 200 || !strings.Contains(body, "Shared Shelf Film") || strings.Contains(body, "Owner Only Shelf Film") != c.owner ||
-			strings.Contains(body, "New Shelf Film") != refreshed {
+			strings.Contains(body, "New Shelf Film") != refreshed || strings.Contains(body, "Unlisted Upgrade Film") {
 			t.Errorf("%s %s: HTTP %d partial=%q, %s", stage, c.name, status, partial, body[:min(len(body), 1800)])
 		}
 	}
@@ -277,4 +292,20 @@ func TestPluginShelfRestartAcrossClientRoutes(t *testing.T) {
 		t.Fatal("ordinary Home work did not finish")
 	}
 	assert("after ordinary Home work", checks[0], a, true)
+	if t.Failed() {
+		return
+	}
+
+	a.Close()
+	a = open()
+	holdPluginUnlistedIndex(t, a)
+	if _, err := a.pluginsRT.pluginitems.UpsertItems(ctx, pluginID, kind, []core.KindItem{{
+		ID: "unlisted", Level: kind, Title: "Unlisted Upgrade Film", Playable: true, Hidden: true, Released: 1711929600,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	unlistedIndexPending = true
+	for _, c := range checks {
+		assert("cold with the visibility index held back", c, a, true)
+	}
 }

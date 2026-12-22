@@ -431,14 +431,20 @@ func (c *librariesConsole) decorateLocalized(ctx context.Context, lib core.Libra
 					dto.StoredItems = &stored
 					n, containers := kindLibraryCounts(decl, tally, stored)
 					dto.ItemCount, dto.ContainerCount = &n, containers
-					unlisted, _ := items.HasUnlisted(ctx, lib.ID)
-					if unlisted {
+					var unlisted, pending bool
+					var statusErr error
+					if stored > 0 {
+						unlisted, pending, statusErr = items.UnlistedStatus(ctx, lib.ID)
+					}
+					if unlisted || pending || statusErr != nil {
 						dto.ItemCount, dto.ContainerCount = nil, nil
 					}
 					switch {
 					case n == 0 || emptyByPolicy:
 						dto.NoVisibleTitles = true
-					case unlisted || len(lib.Rules) > 0 || lib.VisibilityDefault == "hide":
+					case pending:
+						dto.VisibilityPending = true
+					case statusErr == nil && (unlisted || len(lib.Rules) > 0 || lib.VisibilityDefault == "hide"):
 						if len(decl.Levels) > 0 {
 							visible, pending, err := items.ConsoleHasVisible(ctx, lib, decl.Levels[0].Key)
 							dto.VisibilityPending = pending

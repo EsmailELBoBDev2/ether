@@ -279,6 +279,11 @@ func searchBegunByBeta(t *testing.T, dir string, _ *sql.DB) {
 	ctx := t.Context()
 	db := openAsServer(t, dir)
 	defer db.Close()
+	// This fixture represents work after the server finishes its safety copy.
+	// Without a reflink, that copy also keeps checkpoints fenced until done.
+	if err := store.FinishUpgradeSnapshot(ctx, db); err != nil {
+		t.Fatal(err)
+	}
 	if err := catalog.BackfillSQLiteStoredSearch(ctx, db, nil); err != nil {
 		t.Fatal(err)
 	}

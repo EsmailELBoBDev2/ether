@@ -401,6 +401,7 @@ func (e *Engine) trimHotBuffer() {
 			return
 		case <-ticker.C:
 			e.hot.trim()
+			e.dropUnreadSegments(time.Now().Add(-hotIdle))
 		}
 	}
 }
@@ -434,6 +435,23 @@ func (e *Engine) prefetchParallel() int  { return int(e.prefetchPar.Load()) }
 // parallelism. At the defaults, or below them, it keeps fetching in batches.
 func (e *Engine) rollingPlayAhead() bool {
 	return e.readAheadParallel() > defaultReadAheadParallel || e.prefetchParallel() > defaultPrefetchParallel
+}
+
+// dropUnreadSegments gives back the buffered segments of releases no source
+// has open. A source opened meanwhile waits for e.mu and refills from disk.
+func (e *Engine) dropUnreadSegments(before time.Time) {
+	if e.hot.usage() == 0 {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	open := make(map[string]bool)
+	for digest, el := range e.releases {
+		if el.Value.(*release).refs > 0 {
+			open[digest] = true
+		}
+	}
+	e.hot.evictUnread(before, open)
 }
 
 // Close cancels every in-flight fetch, makes open sources fail and waits

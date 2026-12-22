@@ -134,6 +134,20 @@ func (s *Service) appAvailabilityFor(ctx context.Context, u *core.User) appAvail
 
 func (s *Service) homeAvailability(ctx context.Context, u *core.User) (appAvailability, error) {
 	value, err := s.cachedAppAvailability(ctx, u)
+	if err == nil && value.visible && !value.homeReady && core.LiveApp(ctx) == "plex" && core.HomeWorkObserved(ctx) {
+		// Plex reads the Live TV revision before building its shelves. The
+		// availability worker can finish during the rest of that build, while
+		// the request still holds the pending result from the revision read.
+		inputs, readErr := s.appAvailabilityInputs(ctx)
+		if readErr == nil {
+			cache := &s.appAvailability
+			cache.mu.Lock()
+			if entry := cache.entries[availabilityAudience(ctx, u)]; entry != nil && entry.revision == inputs.revision {
+				value = entry.availability
+			}
+			cache.mu.Unlock()
+		}
+	}
 	if errors.Is(err, core.ErrPreparing) || err == nil && value.visible && !value.homeReady {
 		core.ReportHomeWorkPending(ctx)
 		return value, nil

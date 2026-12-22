@@ -12,6 +12,7 @@ import { Pencil, Plus, ShieldCheck, Trash2, UserMinus } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Drawer } from "../../components/Drawer";
+import { NativeColorPicker } from "../../components/ColorPicker";
 import { ErrorPanel, LoadingRows } from "../../components/feedback";
 import { SubtabNav, useRouteTab } from "../../components/layout";
 import { localized, t, tn } from "../../i18n";
@@ -414,7 +415,7 @@ export function RoleEditor({
   };
   return (
     <div className="space-y-5">
-      <div className="grid gap-3 sm:grid-cols-[1fr_auto]">
+      <div className="grid items-end gap-3 sm:grid-cols-[1fr_auto]">
         <label className="space-y-1 text-sm">
           <span className="text-fg-muted">{t("Name")}</span>
           <Input
@@ -423,15 +424,12 @@ export function RoleEditor({
             onChange={(e) => onChange({ ...draft, name: e.currentTarget.value })}
           />
         </label>
-        <label className="space-y-1 text-sm">
-          <span className="text-fg-muted">{t("Colour")}</span>
-          <input
-            type="color"
-            className="block h-9 w-16 cursor-pointer rounded-md border border-border bg-surface"
-            value={draft.color || "#888888"}
-            onChange={(e) => onChange({ ...draft, color: e.currentTarget.value })}
-          />
-        </label>
+        <NativeColorPicker
+          className="h-10"
+          label={t("Colour")}
+          value={draft.color || "#888888"}
+          onChange={(color) => onChange({ ...draft, color })}
+        />
       </div>
       {owner ? (
         <label className="flex items-start gap-3 rounded-lg border border-border p-3 text-sm">

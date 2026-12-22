@@ -238,9 +238,6 @@ func automaticSubtitleBrokerFlow(t *testing.T, protocol core.Protocol, fixture a
 	if fixture.velaTransport == "hls" {
 		transcoder = subtitleHLSTranscoder{encoder}
 	}
-	// The first New in a test process migrates the shared SQLite image.
-	startupCtx, cancelStartup := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancelStartup()
 	var logOutput io.Writer = io.Discard
 	var startupWait time.Duration
 	published := make(subtitlePublicationLog, 1)
@@ -253,7 +250,9 @@ func automaticSubtitleBrokerFlow(t *testing.T, protocol core.Protocol, fixture a
 		startupWait = 30 * time.Second
 		unblockFile()
 	}
-	a, err := New(startupCtx, Options{DataDir: dir, Logger: slog.New(slog.NewTextHandler(logOutput, nil)), FixtureMedia: media, FixtureTranscoder: transcoder, fixtureStartupSubtitleWait: startupWait, plextvHTTP: &http.Client{Transport: fakePlexTVTransport{}}, diskUsage: func() (int64, int64, error) { return 1 << 40, 1 << 39, nil }})
+	// Give the shared SQLite image the test's full setup time. Cancelling its
+	// first migration forces the next subtest to start it from scratch.
+	a, err := New(t.Context(), Options{DataDir: dir, Logger: slog.New(slog.NewTextHandler(logOutput, nil)), FixtureMedia: media, FixtureTranscoder: transcoder, fixtureStartupSubtitleWait: startupWait, plextvHTTP: &http.Client{Transport: fakePlexTVTransport{}}, diskUsage: func() (int64, int64, error) { return 1 << 40, 1 << 39, nil }})
 	if err != nil {
 		t.Fatal(err)
 	}

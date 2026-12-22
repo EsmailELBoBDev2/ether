@@ -32,7 +32,11 @@ export interface TabSet {
 }
 
 /** The live state of one tab (its id by default): a dot on the tab, the words on its page. */
-export type PageStatus = Pick<HealthItem, "level" | "summary"> & { id: string };
+export type PageStatus = Pick<HealthItem, "level" | "summary"> & {
+  id: string;
+  /** Opens the place to fix it, from the line on the page. */
+  onOpen?: () => void;
+};
 
 // Keep the header and page content aligned across both scrolling and split pages.
 export const pageGutters = "mx-auto w-full max-w-(--breakpoint-2xl) px-4 sm:px-6";
@@ -95,7 +99,17 @@ export function PageStatusLine({ status, active }: { status?: PageStatus[]; acti
     <p role="status" className="flex items-center gap-2 text-sm text-fg-muted">
       <StatusDot level={own.level} className="size-2 [&>span]:size-2" />
       <span className="sr-only">{LEVEL_LABEL[own.level]}</span>
-      {own.summary}
+      {own.onOpen ? (
+        <button
+          type="button"
+          onClick={own.onOpen}
+          className="rounded-sm text-start font-medium text-fg underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 max-md:min-h-10"
+        >
+          {own.summary}
+        </button>
+      ) : (
+        own.summary
+      )}
     </p>
   );
 }

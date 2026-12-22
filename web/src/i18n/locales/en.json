@@ -12200,10 +12200,6 @@
   "m_18bba2491661ed": "Leave empty.",
   "m_18bc29dc70eab2": "Apps can ask for less in their own quality settings.",
   "m_18bd55e69b5f1d": "Except when any matches",
-  "m_18bd61d9fec216": {
-    "one": "{count} needs a guide",
-    "other": "{count} need a guide"
-  },
   "m_18bd817048dd75": "Owner token (X-Plex-Token)",
   "m_18be0bd9e87648": "Turn on external ratings and save to check a title's scores.",
   "m_18be6703972afd": "Listening",
@@ -12228,6 +12224,10 @@
   "m_18c720223b100d": "Leave at 1. The most you can offer is 5.",
   "m_18c906385f1e3e": "Managed local shelf",
   "m_18c9c3aea6acfd": "The provider could not find the model or address.",
+  "m_18ca7d83d4e206": {
+    "one": "{count} channel needs a guide",
+    "other": "{count} channels need a guide"
+  },
   "m_18ca8cb423c46c": "Group collections by",
   "m_18cac20f7cbd3e": "Downloads at once per viewer",
   "m_18cb5aae13b5b6": "Cooling down",

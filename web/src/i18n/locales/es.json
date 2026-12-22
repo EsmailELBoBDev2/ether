@@ -12442,11 +12442,6 @@
   "m_18bba2491661ed": "Déjalo vacío.",
   "m_18bc29dc70eab2": "Las aplicaciones pueden pedir menos en sus propios ajustes de calidad.",
   "m_18bd55e69b5f1d": "Excepto si alguna coincide",
-  "m_18bd61d9fec216": {
-    "many": "{count} necesitan guía",
-    "one": "{count} necesita guía",
-    "other": "{count} necesitan guía"
-  },
   "m_18bd817048dd75": "Token del propietario (X-Plex-Token)",
   "m_18be0bd9e87648": "Activa las valoraciones externas y guarda para comprobar las puntuaciones de un título.",
   "m_18be6703972afd": "Escuchando",
@@ -12472,6 +12467,11 @@
   "m_18c720223b100d": "Deja el valor en 1. Puedes ofrecer hasta 5 versiones.",
   "m_18c906385f1e3e": "Estantería local gestionada",
   "m_18c9c3aea6acfd": "El proveedor no encontró el modelo o la dirección.",
+  "m_18ca7d83d4e206": {
+    "one": "{count} canal necesita guía",
+    "many": "{count} canales necesitan guía",
+    "other": "{count} canales necesitan guía"
+  },
   "m_18ca8cb423c46c": "Agrupar colecciones por",
   "m_18cac20f7cbd3e": "Descargas simultáneas por espectador",
   "m_18cb5aae13b5b6": "En espera",

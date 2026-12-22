@@ -1232,9 +1232,9 @@ it("organises per-app visibility, status filters and header guide-mapping link w
     "aria-selected",
     "true",
   );
-  // A channel without a guide marks the Guide tab, and its mapping view says how many.
+  // A channel without a guide marks the Guide tab; the first line there opens its mapping.
   const guideTab = within(topTabs).getByRole("tab", { name: "Guide Needs attention" });
-  expect(guideTab).toHaveAttribute("title", "1 needs a guide");
+  expect(guideTab).toHaveAttribute("title", "1 channel needs a guide");
 
   const filter = screen.getByRole("button", { name: "Filter" });
   fireEvent.click(filter);
@@ -1263,7 +1263,7 @@ it("organises per-app visibility, status filters and header guide-mapping link w
   const onNow = await screen.findByRole("region", { name: "On now" }, WAIT);
   expect(within(onNow).getByRole("button", { name: /BBC One on now:/ })).toBeInTheDocument();
 
-  fireEvent.click(screen.getByRole("radio", { name: "Channel mapping · 1" }));
+  fireEvent.click(screen.getByRole("button", { name: "1 channel needs a guide" }));
   expect(
     await screen.findByRole("button", { name: /Map guide for ITV1/ }, WAIT),
   ).toBeInTheDocument();

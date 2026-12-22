@@ -1126,7 +1126,11 @@ export default function LiveTV() {
                   {
                     id: "guide",
                     level: "warn",
-                    summary: tn(missingCount, "{count} needs a guide", "{count} need a guide"),
+                    summary: tn(
+                      missingCount,
+                      "{count} channel needs a guide",
+                      "{count} channels need a guide",
+                    ),
                   },
                 ]
               : []

@@ -12442,11 +12442,6 @@
   "m_18bba2491661ed": "Lascia il campo vuoto.",
   "m_18bc29dc70eab2": "Le app possono chiedere meno nelle proprie impostazioni di qualità.",
   "m_18bd55e69b5f1d": "Tranne quando una corrisponde",
-  "m_18bd61d9fec216": {
-    "many": "{count} richiedono una guida",
-    "one": "{count} richiede una guida",
-    "other": "{count} richiedono una guida"
-  },
   "m_18bd817048dd75": "Token del proprietario (X-Plex-Token)",
   "m_18be0bd9e87648": "Attiva le valutazioni esterne e salva per controllare i punteggi di un titolo.",
   "m_18be6703972afd": "In ascolto",
@@ -12472,6 +12467,11 @@
   "m_18c720223b100d": "Lascia il valore a 1. Puoi offrire fino a 5 versioni.",
   "m_18c906385f1e3e": "Scaffale locale gestito",
   "m_18c9c3aea6acfd": "Il fornitore non ha trovato il modello o l’indirizzo.",
+  "m_18ca7d83d4e206": {
+    "one": "{count} canale richiede una guida",
+    "many": "{count} canali richiedono una guida",
+    "other": "{count} canali richiedono una guida"
+  },
   "m_18ca8cb423c46c": "Raggruppa collezioni per",
   "m_18cac20f7cbd3e": "Download simultanei per spettatore",
   "m_18cb5aae13b5b6": "In attesa di riprovare",

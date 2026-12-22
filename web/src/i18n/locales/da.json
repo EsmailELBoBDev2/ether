@@ -12190,10 +12190,6 @@
   "m_18bba2491661ed": "Lad feltet stå tomt.",
   "m_18bc29dc70eab2": "Apps kan bede om mindre i deres egne kvalitetsindstillinger.",
   "m_18bd55e69b5f1d": "Undtagen når en matcher",
-  "m_18bd61d9fec216": {
-    "one": "{count} mangler guide",
-    "other": "{count} mangler guide"
-  },
   "m_18bd817048dd75": "Ejertoken (X-Plex-Token)",
   "m_18be0bd9e87648": "Slå eksterne vurderinger til, og gem for at tjekke en titels scorer.",
   "m_18be6703972afd": "Lytter",
@@ -12218,6 +12214,10 @@
   "m_18c720223b100d": "Behold værdien 1. Du kan højst tilbyde 5 versioner.",
   "m_18c906385f1e3e": "Administreret lokal hylde",
   "m_18c9c3aea6acfd": "Udbyderen kunne ikke finde modellen eller adressen.",
+  "m_18ca7d83d4e206": {
+    "one": "{count} kanal mangler guide",
+    "other": "{count} kanaler mangler guide"
+  },
   "m_18ca8cb423c46c": "Gruppér samlinger efter",
   "m_18cac20f7cbd3e": "Downloads på én gang pr. seer",
   "m_18cb5aae13b5b6": "Køler af",

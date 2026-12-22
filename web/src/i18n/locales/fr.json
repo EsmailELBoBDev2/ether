@@ -12442,11 +12442,6 @@
   "m_18bba2491661ed": "Laissez ce champ vide.",
   "m_18bc29dc70eab2": "Les applications peuvent demander moins dans leurs propres réglages de qualité.",
   "m_18bd55e69b5f1d": "Sauf si l’une correspond",
-  "m_18bd61d9fec216": {
-    "many": "{count} sans guide",
-    "one": "{count} sans guide",
-    "other": "{count} sans guide"
-  },
   "m_18bd817048dd75": "Jeton du propriétaire (X-Plex-Token)",
   "m_18be0bd9e87648": "Activez les notes externes et enregistrez pour vérifier les scores d’un titre.",
   "m_18be6703972afd": "À l’écoute",
@@ -12472,6 +12467,11 @@
   "m_18c720223b100d": "Laissez la valeur à 1. Vous pouvez proposer jusqu’à 5 versions.",
   "m_18c906385f1e3e": "Étagère locale gérée",
   "m_18c9c3aea6acfd": "Le fournisseur n’a pas trouvé le modèle ou l’adresse.",
+  "m_18ca7d83d4e206": {
+    "one": "{count} chaîne sans guide",
+    "many": "{count} chaînes sans guide",
+    "other": "{count} chaînes sans guide"
+  },
   "m_18ca8cb423c46c": "Regrouper les collections par",
   "m_18cac20f7cbd3e": "Téléchargements simultanés par spectateur",
   "m_18cb5aae13b5b6": "En pause",

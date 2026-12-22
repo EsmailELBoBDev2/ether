@@ -12190,10 +12190,6 @@
   "m_18bba2491661ed": "Laat leeg.",
   "m_18bc29dc70eab2": "Apps kunnen in hun eigen kwaliteitsinstellingen om minder vragen.",
   "m_18bd55e69b5f1d": "Behalve wanneer er een overeenkomt",
-  "m_18bd61d9fec216": {
-    "one": "{count} mist een gids",
-    "other": "{count} missen een gids"
-  },
   "m_18bd817048dd75": "Eigenaarstoken (X-Plex-Token)",
   "m_18be0bd9e87648": "Schakel externe beoordelingen in en sla op om de scores van een titel te controleren.",
   "m_18be6703972afd": "Luistert",
@@ -12218,6 +12214,10 @@
   "m_18c720223b100d": "Laat de waarde op 1 staan. Je kunt maximaal 5 versies aanbieden.",
   "m_18c906385f1e3e": "Beheerde lokale plank",
   "m_18c9c3aea6acfd": "De aanbieder kon het model of adres niet vinden.",
+  "m_18ca7d83d4e206": {
+    "one": "{count} zender mist een gids",
+    "other": "{count} zenders missen een gids"
+  },
   "m_18ca8cb423c46c": "Collecties groeperen op",
   "m_18cac20f7cbd3e": "Gelijktijdige downloads per kijker",
   "m_18cb5aae13b5b6": "Afkoelen",

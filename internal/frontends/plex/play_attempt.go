@@ -56,11 +56,8 @@ func (s *Server) reportPlayResponseFailure(r *http.Request, status int, header h
 	if attempt.reported.Load() || status < 400 || r.Context().Err() != nil {
 		return
 	}
-	// A 416 answers a byte-range request on a stream that already started:
-	// Plex for Roku re-requests start.mkv from a few KB in to test seeking,
-	// keeps playing the first connection, and moves on. That is not a new
-	// play attempt, so it is not a failed play in History.
-	if status == http.StatusRequestedRangeNotSatisfiable && r.Header.Get("Range") != "" {
+	// Roku can probe seeking while the original progressive response plays.
+	if status == http.StatusRequestedRangeNotSatisfiable && header.Get("X-Ether-Media-Error") == "range_while_streaming" {
 		return
 	}
 	switch header.Get("X-Ether-Media-Error") {

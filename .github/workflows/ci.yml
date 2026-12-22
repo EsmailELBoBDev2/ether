@@ -365,6 +365,8 @@ jobs:
           - os: windows-latest
             shard: app-g-p
           - os: windows-latest
+            shard: app-prism-late
+          - os: windows-latest
             shard: app-q-z
           - os: windows-latest
             shard: transcode-playback

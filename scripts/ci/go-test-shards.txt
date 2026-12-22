@@ -219,7 +219,8 @@ linux    adapters-other                     20m      ./internal/plugins/adapters
 # playback. The candidate migration matrix and the upgrade guardrails have
 # runners of their own; production runs on Windows, so they run here too.
 windows  app-a-f                            25m      ./internal/app/...             ^Test[A-F]  -
-windows  app-g-p                            25m      ./internal/app/...             ^Test[G-P]  ^TestPrismUpgradeCandidateMigrationFailures$|^TestOnline
+windows  app-g-p                            25m      ./internal/app/...             ^Test[G-P]  ^TestPrismUpgradeCandidateMigrationFailures$|^TestPrismUpgrade(SQLiteLateFailureRecovery|LateFailureStepRunsBeforeListening|SQLiteFailureAfterListening|FinalStepFailure)$|^TestOnline
+windows  app-prism-late                     25m      ./internal/app                 ^TestPrismUpgrade(SQLiteLateFailureRecovery|LateFailureStepRunsBeforeListening|SQLiteFailureAfterListening|FinalStepFailure)$  -
 windows  app-q-z                            25m      ./internal/app/...             -           ^Test[A-P]|^TestUpgrade
 windows  transcode-playback                 25m      ./internal/transcode/...,./internal/playback/...  -  -
 windows  app-migrations                     25m      ./internal/app                 ^TestPrismUpgradeCandidateMigrationFailures$  -

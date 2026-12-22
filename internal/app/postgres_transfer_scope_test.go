@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -23,8 +24,16 @@ func TestPostgresTransferInventory(t *testing.T) {
 func TestPostgresTransferInventoryFrom041(t *testing.T) {
 	targetURL := moveTarget(t)
 	old := openPostgresURL(t, targetURL)
-	seedInTx(t, old, func(q sqlQuery) { applyReleasePostgres(t, q, "v0.4.1") })
-	old.Close()
+	defer old.Close()
+	dump, err := os.ReadFile(filepath.Join("testdata", "release-postgres", "v0.4.1.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedInTx(t, old, func(q sqlQuery) {
+		if _, err := q.ExecContext(t.Context(), string(dump)); err != nil {
+			t.Fatal(err)
+		}
+	})
 	db, _, err := store.OpenWith(t.Context(), store.Options{URL: targetURL, Logger: quietLog()})
 	if err != nil {
 		t.Fatal(err)

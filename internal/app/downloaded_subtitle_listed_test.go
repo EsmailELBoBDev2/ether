@@ -270,3 +270,49 @@ func TestPlexKeepsPlayingSubtitleAfterSearchExpires(t *testing.T) {
 	}
 	automaticSubtitleBrokerFlow(t, "plex", fixture)
 }
+
+// Jellyfin for Android's native player parses a subtitle file as its announced
+// codec and showed no cue when SubRip arrived as WebVTT. The web player in the
+// same app and every other client keep WebVTT.
+func TestJellyfinAndroidSubtitleMatchesItsCodec(t *testing.T) {
+	automaticSubtitleBrokerFlow(t, "jellyfin", automaticSubtitleFixture{mounted: func(ctx context.Context, a *App, viewer *core.Viewer, item core.RatingKey, _ func() (int32, int32)) {
+		const external = `"SubtitleProfiles":[{"Format":"srt","Method":"External"},{"Format":"subrip","Method":"External"},{"Format":"vtt","Method":"External"}]`
+		for _, tc := range []struct{ product, profile, format string }{
+			{"Jellyfin for Android", `"Name":"Jellyfin for Android",`, "srt"},
+			{"Jellyfin for Android", "", "vtt"},
+			{"Jellyfin for Android", `"Name":"Jellyfin for Android External Player",`, "vtt"},
+			{"Jellyfin Web", "", "vtt"},
+			{"Infuse-Direct", "", "vtt"},
+		} {
+			c := newMountedClient(ctx, t, a, viewer, "jellyfin", tc.product)
+			body := c.call(http.MethodPost, "/Items/"+ids.RatingKeyGUID(item)+"/PlaybackInfo", `{"IsPlayback":true,"DeviceProfile":{`+tc.profile+external+`}}`)
+			var doc struct {
+				MediaSources []struct {
+					MediaStreams []struct{ Language, Codec, DeliveryMethod, DeliveryUrl string }
+				}
+			}
+			if err := json.Unmarshal([]byte(body), &doc); err != nil || len(doc.MediaSources) == 0 {
+				t.Fatalf("%+v: %v %s", tc, err, body)
+			}
+			found := false
+			for _, st := range doc.MediaSources[0].MediaStreams {
+				if st.Language != "nl" {
+					continue
+				}
+				found = true
+				path, _, _ := strings.Cut(st.DeliveryUrl, "?")
+				if st.DeliveryMethod != "External" || !strings.HasSuffix(path, "."+tc.format) {
+					t.Fatalf("%+v: %+v", tc, st)
+				}
+				text := c.call(http.MethodGet, st.DeliveryUrl, "")
+				if !strings.Contains(text, "Automatische ondertiteling") || strings.HasPrefix(text, "WEBVTT") != (tc.format == "vtt") ||
+					strings.Contains(text, "00:00:00,000 -->") != (tc.format == "srt") {
+					t.Fatalf("%+v got %q", tc, text)
+				}
+			}
+			if !found {
+				t.Fatalf("%+v: no Dutch in %s", tc, body)
+			}
+		}
+	}})
+}

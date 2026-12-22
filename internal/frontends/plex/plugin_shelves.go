@@ -65,9 +65,14 @@ func (c *pluginShelfSnapshots) store(key string, snapshot pluginShelfSnapshot) {
 }
 
 type pluginShelfRead struct {
-	done    chan struct{}
-	cancel  context.CancelFunc
-	waiters int
+	done              chan struct{}
+	cancel            context.CancelFunc
+	waiters           int
+	epoch             uint64
+	replacesOlderRead bool
+	// A newer read replaced this one after Home work settled. Existing
+	// waiters can finish, but the old read can no longer settle Home work.
+	superseded bool
 	// detached records that a Home screen did not wait and holds the read
 	// until it finishes (finishPluginShelfReadDetached). settleHome asks
 	// that read to settle Home work when it lands.
@@ -222,6 +227,16 @@ func (s *Server) readPluginShelfRows(ctx context.Context, pr *Request, sec Secti
 				cutoff, stop = frontend.HomeResponseCutoff(ctx)
 				defer stop()
 			}
+			// A Home request that just replaced a pre-settlement read can
+			// take its fresh result within the same short budget as fallback.
+			if cutoff == nil && read.replacesOlderRead {
+				deadline, err := pluginHomeReadDeadline(ctx)
+				if err == nil && time.Now().Before(deadline) {
+					timer := time.NewTimer(time.Until(deadline))
+					defer timer.Stop()
+					cutoff = timer.C
+				}
+			}
 			if cutoff == nil {
 				return deferForHome()
 			}
@@ -257,10 +272,14 @@ func (s *Server) readPluginShelfRows(ctx context.Context, pr *Request, sec Secti
 	}
 }
 
-func (s *Server) readRetainedPluginHomeRows(ctx context.Context, user *frontend.User, dev frontend.Device, sec Section, reader frontend.PluginLibraryRetainedRowsReader) *pluginShelfRead {
-	deadline, err := reqmemo.Do(ctx, "plex:retained-plugin-home-deadline", func() (time.Time, error) {
+func pluginHomeReadDeadline(ctx context.Context) (time.Time, error) {
+	return reqmemo.Do(ctx, "plex:retained-plugin-home-deadline", func() (time.Time, error) {
 		return time.Now().Add(pluginShelfRetainedReadBudget), nil
 	})
+}
+
+func (s *Server) readRetainedPluginHomeRows(ctx context.Context, user *frontend.User, dev frontend.Device, sec Section, reader frontend.PluginLibraryRetainedRowsReader) *pluginShelfRead {
+	deadline, err := pluginHomeReadDeadline(ctx)
 	if err != nil || !time.Now().Before(deadline) {
 		return nil
 	}
@@ -303,12 +322,22 @@ func (s *Server) startPluginShelfRead(ctx context.Context, key string, load func
 	if s.pluginShelvesClosed {
 		return nil, context.Canceled
 	}
-	if read := s.pluginShelfReads[key]; read != nil {
-		read.waiters++
-		return read, nil
+	epoch := frontend.HomeWorkEpoch()
+	older := s.pluginShelfReads[key]
+	if older != nil {
+		if older.epoch == epoch {
+			older.waiters++
+			return older, nil
+		}
+		// The worker may hold a catalogue snapshot from before the settled
+		// work was visible. A new request must start from the current inputs.
+		older.superseded = true
+		if older.detached && older.waiters == 1 {
+			older.cancel()
+		}
 	}
 	work, cancel := context.WithTimeout(frontend.DetachQueryStats(context.WithoutCancel(ctx)), pluginShelfReadHangGuard)
-	read := &pluginShelfRead{done: make(chan struct{}), cancel: cancel, waiters: 1}
+	read := &pluginShelfRead{done: make(chan struct{}), cancel: cancel, waiters: 1, epoch: epoch, replacesOlderRead: older != nil}
 	if s.pluginShelfReads == nil {
 		s.pluginShelfReads = make(map[string]*pluginShelfRead)
 	}
@@ -377,7 +406,7 @@ func (s *Server) finishPluginShelfReadDetached(key string, read *pluginShelfRead
 			s.releasePluginShelfRead(key, read)
 		}
 		s.pluginShelfReadsMu.Lock()
-		settle := read.settleHome && !(read.finished && read.partial)
+		settle := !read.superseded && read.settleHome && !(read.finished && read.partial)
 		if settle && read.finished {
 			s.landPluginShelfRead(key, read)
 		}
@@ -436,8 +465,10 @@ func (s *Server) releasePluginShelfRead(key string, read *pluginShelfRead) {
 	s.pluginShelfReadsMu.Lock()
 	defer s.pluginShelfReadsMu.Unlock()
 	read.waiters--
-	if read.waiters == 0 && s.pluginShelfReads[key] == read {
-		delete(s.pluginShelfReads, key)
+	if read.waiters == 0 {
+		if s.pluginShelfReads[key] == read {
+			delete(s.pluginShelfReads, key)
+		}
 		read.cancel()
 	}
 }

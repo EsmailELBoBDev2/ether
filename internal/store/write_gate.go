@@ -56,14 +56,15 @@ type writeGate struct {
 	// While any hold is active, other writers queue until maintUntil
 	// instead of failing at writeGateWait. Unlike pausedUntil it is not
 	// cleared by a holder's release, only when the last hold ends.
-	maintRefs   int
-	maintUntil  time.Time
-	mu          sync.Mutex
-	holder      string
-	started     time.Time
-	watchdog    *time.Timer
-	ioErrors    int64
-	lastIOError *sqliteIOError
+	maintRefs          int
+	maintUntil         time.Time
+	mu                 sync.Mutex
+	holder             string
+	started            time.Time
+	watchdog           *time.Timer
+	ioErrors           int64
+	lastIOError        *sqliteIOError
+	nextUpgradeScratch time.Time
 	// online is the upgrade work this database file's last open left for
 	// after the server listens; nil when there is none (see online_upgrade.go).
 	online atomic.Pointer[onlineUpgrade]

@@ -131,6 +131,7 @@ type sqliteConn struct {
 	freeEntries      int
 	freeOverhead     int
 	backgroundRetire bool
+	mmapSuspended    bool
 	discarded        atomic.Bool
 	// gate admits one writer at a time among this process's connections to
 	// the database.

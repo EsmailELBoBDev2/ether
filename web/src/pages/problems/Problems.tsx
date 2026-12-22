@@ -5,7 +5,8 @@ import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { useApp } from "../../app-context";
 import { useMediaQuery } from "../../lib/hooks";
 import { ActionMenu } from "../../components/ActionMenu";
-import { DomainPage, useRouteTab, type PageTab } from "../../components/layout";
+import { DomainPage, useRouteTab } from "../../components/layout";
+import type { PageTab } from "../../components/PageHeader";
 import { t, tc, tn } from "../../i18n";
 import { errorMessage } from "../../lib/api";
 import {
@@ -19,7 +20,7 @@ import AuditLog from "../AuditLog";
 import Logs from "../Logs";
 import { ProblemList, type ProblemFilters } from "./ProblemList";
 import { RecordProblem } from "./RecordProblem";
-import { ServerChecksDrawer, ServerChecksStatus } from "./ServerChecks";
+import { ServerChecksDrawer } from "./ServerChecks";
 
 type ProblemsTab = "open" | "resolved" | "logs" | "audit-log";
 
@@ -61,7 +62,6 @@ export default function Problems() {
   const navigate = useNavigate();
   const checksOpen = owner && params.get("checks") === "1";
   const recordOpen = canReadLogs && params.get("record") === "1";
-  const [checksRevision, setChecksRevision] = useState(0);
   const [listRevision, setListRevision] = useState(0);
   const [resolveRevision, setResolveRevision] = useState(0);
   const [filters, setFilters] = useState<ProblemFilters>({});
@@ -99,10 +99,7 @@ export default function Problems() {
       },
       { preventScrollReset: true },
     );
-  const setChecks = (on: boolean) => {
-    if (!on) setChecksRevision((r) => r + 1);
-    setFlag("checks", on);
-  };
+  const setChecks = (on: boolean) => setFlag("checks", on);
   if (tabs.length === 0) return <Navigate to="/" replace />;
   return (
     <DomainPage
@@ -165,11 +162,6 @@ export default function Problems() {
               />
             ) : null}
           </>
-        ) : undefined
-      }
-      status={
-        owner ? (
-          <ServerChecksStatus onOpen={() => setChecks(true)} revision={checksRevision} />
         ) : undefined
       }
     >

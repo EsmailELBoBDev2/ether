@@ -13,7 +13,8 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Drawer } from "../../components/Drawer";
 import { ErrorPanel, LoadingRows } from "../../components/feedback";
-import { SubtabNav, useRouteTab } from "../../components/layout";
+import { useRouteTab } from "../../components/layout";
+import { PageSections } from "../../components/PageHeader";
 import { localized, t, tn } from "../../i18n";
 import { api, errorMessage } from "../../lib/api";
 import {
@@ -163,7 +164,7 @@ export default function Admins() {
 
   return (
     <div className="space-y-4">
-      <SubtabNav
+      <PageSections
         ariaLabel={t("{page} sections", { page: t("Administrators") })}
         active={tab}
         onSelect={(next) => {

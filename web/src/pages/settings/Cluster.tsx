@@ -1,4 +1,5 @@
-import { DomainPage, PageTabBar, Section, pageGutters } from "../../components/layout";
+import { DomainPage, Section } from "../../components/layout";
+import { pageGutters } from "../../components/PageHeader";
 import { Workspace } from "../../components/workspace";
 import { SaveBarHost } from "../../components/SaveBar";
 import { ConfigSection } from "../../components/ConfigSection";
@@ -579,20 +580,17 @@ export function ClusterOverview() {
           <ActionMenu variant="outline" label={t("Cluster actions")} items={headerMenuItems} />
         </div>
       }
-      tabs={
-        <PageTabBar
-          overflow
-          ariaLabel={t("Cluster")}
-          active={tab}
-          onSelect={(key) => setTab(key as typeof tab)}
-          tabs={[
-            { key: "overview", label: t("Overview") },
-            { key: "nodes", label: t("Nodes") },
-            { key: "recovery", label: t("Recovery history") },
-            { key: "tokens", label: t("Join tokens") },
-          ]}
-        />
-      }
+      tabs={{
+        ariaLabel: t("Cluster"),
+        active: tab,
+        onSelect: (key) => setTab(key as typeof tab),
+        tabs: [
+          { key: "overview", label: t("Overview") },
+          { key: "nodes", label: t("Nodes") },
+          { key: "recovery", label: t("Recovery history") },
+          { key: "tokens", label: t("Join tokens") },
+        ],
+      }}
     >
       <div
         className={cn(

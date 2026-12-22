@@ -28,7 +28,8 @@ import {
   TestButton,
   type TestState,
 } from "../../components/fields";
-import { Section, SubtabNav } from "../../components/layout";
+import { Section } from "../../components/layout";
+import { PageSections } from "../../components/PageHeader";
 import { SortableList } from "../../components/Sortable";
 import { SaveBar, useDraft } from "../../components/SaveBar";
 import { SettingsRow } from "../../components/SettingsRow";
@@ -692,7 +693,7 @@ export function IndexerList({
 
   return (
     <>
-      <SubtabNav
+      <PageSections
         ariaLabel={t("Indexers")}
         active={definitionsTab ? "definitions" : "indexers"}
         onSelect={(key) => setParams(key === "definitions" ? { section: key } : {})}

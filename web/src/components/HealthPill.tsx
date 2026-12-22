@@ -102,6 +102,7 @@ export function HealthPill({
   items,
   verdict,
   label,
+  title,
   className,
   onNavigate,
 }: {
@@ -109,6 +110,8 @@ export function HealthPill({
   verdict: HealthVerdict;
   /** Names the pill where nothing around it says what it reports on. */
   label?: (status: string) => string;
+  /** The drawer's title when it covers one page rather than the whole server. */
+  title?: string;
   className?: string;
   /** Runs when a health item is followed to its page. */
   onNavigate?: () => void;
@@ -133,6 +136,7 @@ export function HealthPill({
         onClose={() => setOpen(false)}
         items={items}
         verdict={verdict}
+        title={title}
         onNavigate={onNavigate}
       />
     </>
@@ -145,12 +149,14 @@ export function HealthDrawer({
   onClose,
   items,
   verdict,
+  title = t("Server health"),
   onNavigate,
 }: {
   open: boolean;
   onClose: () => void;
   items: HealthItem[];
   verdict: HealthVerdict;
+  title?: string;
   onNavigate?: () => void;
 }) {
   const problems = healthProblems(items);
@@ -176,7 +182,7 @@ export function HealthDrawer({
       </section>
     ) : null;
   return (
-    <Drawer open={open} onClose={onClose} title={t("Server health")} size="md" disableFullscreen>
+    <Drawer open={open} onClose={onClose} title={title} size="md" disableFullscreen>
       <div className="space-y-5">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
           <LevelBadge level={verdict.level} label={verdict.label} />

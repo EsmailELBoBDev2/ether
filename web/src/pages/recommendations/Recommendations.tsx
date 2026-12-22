@@ -2719,13 +2719,13 @@ function PageEditor({
           </Button>
           <Button
             size="sm"
-            className="h-8 gap-1.5 px-1.5 max-sm:w-8"
+            className="h-8 gap-1.5 px-1.5 max-md:min-w-10"
             aria-label={t("Add a row")}
             title={t("Add a row")}
             disabled={!draft}
             onClick={openRecommendedAdd}
           >
-            <Plus size={15} aria-hidden />
+            <Plus size={14} aria-hidden />
             <span className="hidden sm:inline">{t("Add a row")}</span>
           </Button>
           <ActionMenu
@@ -3277,7 +3277,7 @@ function PageEditor({
       <Workspace
         title={workspaceTitle}
         actions={toolbar}
-        status={!settingsOpen && !drawer && !collectionPlacement ? scopePrompt : null}
+        notices={!settingsOpen && !drawer && !collectionPlacement ? scopePrompt : null}
       >
         {selecting &&
         !childSetup &&

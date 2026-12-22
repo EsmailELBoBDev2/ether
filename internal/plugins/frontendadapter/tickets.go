@@ -260,12 +260,6 @@ func (t *TicketIssuer) Validate(token string, viewerID int64, itemID, adapter st
 	return t.ValidateScope(token, viewerID, itemID, adapter, nil, "")
 }
 
-// ValidatePart checks that token is live and matches the presented viewer,
-// item, adapter and optional part scope.
-func (t *TicketIssuer) ValidatePart(token string, viewerID int64, itemID, adapter string, partIndex *int) (StreamGrant, error) {
-	return t.ValidateScope(token, viewerID, itemID, adapter, partIndex, "")
-}
-
 // ValidateScope checks that token is live and matches the presented viewer,
 // item, adapter, optional part index, and optional resolver source scope.
 func (t *TicketIssuer) ValidateScope(token string, viewerID int64, itemID, adapter string, partIndex *int, source string) (StreamGrant, error) {

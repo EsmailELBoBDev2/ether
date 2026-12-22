@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/core"
 )
 
 const (
@@ -24,6 +26,14 @@ var (
 	ErrLimit       = errors.New("mediux: import exceeds limits")
 	ErrImage       = errors.New("mediux: unsupported image")
 )
+
+type LibraryOptions struct {
+	LibraryID core.LibraryID `json:"libraryId"`
+	Type      core.MediaType `json:"type"`
+	Creators  []string       `json:"creators"`
+	Language  string         `json:"language"`
+	Slots     []AssetKind    `json:"slots"`
+}
 
 type Kind string
 

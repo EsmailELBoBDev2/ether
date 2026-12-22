@@ -42,7 +42,8 @@ import (
 //
 // When there is no hold. A hold exists only while something in this process
 // can end it. Under the pre-migrate snapshot fence nothing checkpoints, so
-// no hold begins and the WAL grows as it did before, until the copy is done.
+// checkpoint holds cannot start. Over budget, bulk writers and background
+// chunks wait for the copy itself instead.
 // While the gate is in maintenance mode the open path writes the WAL back
 // itself (CheckpointBulkWrite after an offline chunk, CheckpointFull at the
 // end, which fails the open if another checkpoint is running), so no hold
@@ -101,6 +102,11 @@ func runChunkTxOn(ctx context.Context, db *sql.DB, on chunkBeginner, write func(
 	gate := gateOfDB(ctx, db)
 	begin := context.WithValue(WithSQLiteBackgroundWriter(ctx), sqliteChunkWriterKey{}, true)
 	for {
+		if QueryStatsFrom(ctx) == nil {
+			if err := gate.waitSnapshotWAL(ctx); err != nil {
+				return err
+			}
+		}
 		if err := gate.awaitWAL(ctx); err != nil {
 			return err
 		}
@@ -127,6 +133,39 @@ func runChunkTxOn(ctx context.Context, db *sql.DB, on chunkBeginner, write func(
 			}
 			return tx.Commit()
 		}()
+	}
+}
+
+// waitSnapshotWAL pauses only between bulk turns, before taking a slot or
+// connection. A checkpoint cannot end the wait while the copy is fenced.
+func (g *writeGate) waitSnapshotWAL(ctx context.Context) error {
+	if g == nil {
+		return nil
+	}
+	f := g.snapshot.Load()
+	if f == nil {
+		return nil
+	}
+	done := f.copying.Load()
+	if done == nil {
+		return nil
+	}
+	if size, err := g.walSize(); err == nil && size <= g.walBudget.Load() {
+		return nil
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-*done:
+		if g.snapshot.Load() == f {
+			// Shutdown stopped the copy before releasing the fence. Stop
+			// this batch even if its own worker has yet to be cancelled.
+			return context.Canceled
+		}
+		// Let the usual reclaimer deal with the WAL before more bulk
+		// writes can append. The copy could not do this while fenced.
+		g.holdForBulkWrite()
+		return ctx.Err()
 	}
 }
 

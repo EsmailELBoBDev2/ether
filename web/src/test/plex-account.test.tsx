@@ -70,7 +70,7 @@ describe("plex claim actions", () => {
     await waitFor(() => expect(calls(fake, "POST", "/plex/claim")).toHaveLength(1), WAIT);
     expect(calls(fake, "POST", "/plex/pin").filter((c) => c.path === "/plex/pin")).toHaveLength(1);
     expect(
-      (await screen.findAllByText("Claimed by Plex account Braedon", {}, WAIT)).length,
+      (await screen.findAllByText("Claimed by Plex account Morgan", {}, WAIT)).length,
     ).toBeGreaterThan(0);
     expect(screen.queryByRole("switch", { name: "Claimed" })).toBeNull();
     expect(screen.queryByLabelText("Owner token")).toBeNull();
@@ -108,7 +108,7 @@ describe("plex claim actions", () => {
     const dialog = await screen.findByRole("dialog", {}, WAIT);
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     expect(calls(fake, "PUT", "/config/plex")).toHaveLength(0);
-    expect(screen.getAllByText("Claimed by Plex account Braedon").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Claimed by Plex account Morgan").length).toBeGreaterThan(0);
   });
 
   it("signs the server out after confirmation", async () => {

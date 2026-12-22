@@ -4,14 +4,13 @@ import (
 	"context"
 	"net/http"
 
-	artworkservice "github.com/braedonsaunders/ether/internal/artwork/service"
 	"github.com/braedonsaunders/ether/internal/mediux"
 )
 
 type mediuxLibraryService interface {
 	MediUXLibraryList(context.Context, int64) (any, error)
 	MediUXLibraryLanguages(context.Context) (any, error)
-	MediUXLibraryStart(context.Context, int64, artworkservice.MediUXLibraryOptions) (any, error)
+	MediUXLibraryStart(context.Context, int64, mediux.LibraryOptions) (any, error)
 	MediUXLibraryUpdate(context.Context, int64, string, string, []string) (any, error)
 	MediUXLibraryImage(context.Context, int64, string, string, bool) ([]byte, string, error)
 }
@@ -28,7 +27,7 @@ func mediuxLibraryRoutes(api func(string, http.HandlerFunc), service mediuxLibra
 		return mediuxJSON(w, result, err)
 	}))
 	api("POST /api/artwork/mediux/libraries", remote(func(w http.ResponseWriter, r *http.Request, owner int64) error {
-		var options artworkservice.MediUXLibraryOptions
+		var options mediux.LibraryOptions
 		if err := mediuxDecode(w, r, &options, 4096); err != nil {
 			return err
 		}

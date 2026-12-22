@@ -496,14 +496,6 @@ const TitleMatchScore = 0.96
 // filmography immediately rather than waiting on descriptive AI search.
 const PersonMatchScore = 0.935
 
-// HasTitleMatch reports whether keyword results contain a title matching the
-// query at or above TitleMatchScore.
-func HasTitleMatch(keyword []core.Title) bool {
-	return slices.ContainsFunc(keyword, func(t core.Title) bool {
-		return t.SearchScore >= TitleMatchScore
-	})
-}
-
 // HasPersonOrTitleMatch reports whether keyword results contain an exact or
 // near-exact title or person match.
 func HasPersonOrTitleMatch(keyword []core.Title) bool {

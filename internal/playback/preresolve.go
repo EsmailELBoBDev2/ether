@@ -1034,9 +1034,6 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 	}
 	timeout := 45 * time.Second
 	tap := playProbe && opts.MetadataOnly && caps.Protocol == "plex"
-	if tap {
-		timeout = core.SelectedSourcePreparationTimeout
-	}
 	id := identity{userID: user.ID, clientID: caps.ClientID, key: key, surface: m.playbackSurface(string(caps.Protocol))}
 	if tap {
 		id.variant, id.exact = opts.ExactVersion, opts.ExactVersion != ""
@@ -1282,8 +1279,8 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 	}
 	e := &warmEntry{nextEpisode: previous != 0, offset: opts.StartOffset, profileKey: profileKey(profileObj), profileObj: profileObj, caps: caps, done: make(chan struct{}), finished: make(chan struct{}), opened: make(chan struct{}), sourced: make(chan struct{}), foreground: fg, play: markPlay, playProbe: playProbe, plexTap: tap, promoted: promoted, openingPrefetch: prefetchBytes > 0, started: now, expires: now.Add(preResolveTTL)}
 	if tap {
-		// Keep the service lifetime independent of any one HTTP request, but
-		// let the selected file's header reader use the queue's remaining time.
+		// The queue can stop waiting before we publish the source for Play.
+		// Its deadline only limits the extra wait for Matroska track headers.
 		if deadline, ok := requestCtx.Deadline(); ok && core.QueuePlayProbe(requestCtx) {
 			warmParent = context.WithValue(warmParent, queueTrackDeadline{}, deadline)
 		}

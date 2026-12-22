@@ -436,6 +436,9 @@
     "mdblist": {
       "enabled": false
     },
+    "mediux": {
+      "disabled": false
+    },
     "plexServers": {
       "enabled": true
     },

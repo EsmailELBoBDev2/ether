@@ -31,9 +31,9 @@ func BeginLongRead(db *sql.DB, _ string) func() {
 }
 
 // WaitWALBudget is the bulk writers' back-pressure between batches. It
-// returns at once when the WAL is within its budget, or when nothing in this
-// process can truncate it (under the pre-migrate snapshot fence, in
-// maintenance): there is nothing to wait for then. Otherwise the WAL holds
+// returns at once within budget or in maintenance. Under the pre-migrate
+// snapshot fence only background bulk writers wait for the copy to end.
+// Once checkpoints are allowed again the WAL holds
 // chunk turns, as the end of a chunk's turn over the budget does
 // (wal_hold.go), and the writer waits for that hold to end. The gate's
 // reclaimer copies and truncates the WAL after each event that could let it
@@ -47,6 +47,11 @@ func WaitWALBudget(ctx context.Context, db *sql.DB) error {
 		return nil
 	}
 	gate := gateOfDB(ctx, db)
+	if SQLiteBackgroundWriter(ctx) && QueryStatsFrom(ctx) == nil {
+		if err := gate.waitSnapshotWAL(ctx); err != nil {
+			return err
+		}
+	}
 	if gate.holdForBulkWrite() {
 		if err := gate.awaitWAL(ctx); err != nil {
 			return ctx.Err()

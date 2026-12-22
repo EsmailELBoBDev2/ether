@@ -179,12 +179,13 @@ func TestPluginShelfRestartAcrossClientRoutes(t *testing.T) {
 		}
 	}
 	unlistedIndexPending := false
+	checkShelfAdmission := false
 	call := func(a *App, c check) (int, string, http.Header) {
 		t.Helper()
 		request, cancel := context.WithTimeout(ctx, 4*time.Second)
 		defer cancel()
 		var stats *store.QueryStats
-		if unlistedIndexPending {
+		if unlistedIndexPending || checkShelfAdmission && c.name == "Console" {
 			request, stats = store.WithQueryStats(request)
 			stats.TrackAllStatements()
 		}
@@ -198,12 +199,20 @@ func TestPluginShelfRestartAcrossClientRoutes(t *testing.T) {
 		started := time.Now()
 		a.Handler().ServeHTTP(w, r)
 		if stats != nil {
+			admitted := false
 			for _, stat := range stats.Statements() {
-				if strings.Contains(stat.SQL, "(item_flags & 2) <> 0") {
+				if unlistedIndexPending && strings.Contains(stat.SQL, "(item_flags & 2) <> 0") {
 					t.Fatalf("%s searched for unlisted items with the index pending", c.name)
 				}
+				if strings.Contains(stat.SQL, " AS shelf_idx") && strings.Contains(stat.SQL, "plugin_shelf_entry") &&
+					strings.Contains(stat.SQL, "(i.item_flags & 2) = 0") {
+					admitted = true
+				}
 			}
-			t.Logf("%s with pluginitems/92 pending: HTTP %d in %s", c.name, w.Code, time.Since(started))
+			if checkShelfAdmission && c.name == "Console" && !admitted {
+				t.Fatal("the mounted shelf preview did not use the published admission index with live unlisting")
+			}
+			t.Logf("%s with pluginitems/92 pending=%t: HTTP %d in %s", c.name, unlistedIndexPending, w.Code, time.Since(started))
 		}
 		return w.Code, w.Body.String(), w.Header()
 	}
@@ -305,7 +314,25 @@ func TestPluginShelfRestartAcrossClientRoutes(t *testing.T) {
 		t.Fatal(err)
 	}
 	unlistedIndexPending = true
+	checkShelfAdmission = true
 	for _, c := range checks {
 		assert("cold with the visibility index held back", c, a, true)
+	}
+	if err := store.Migrate(ctx, a.db); err != nil {
+		t.Fatal(err)
+	}
+	unlistedIndexPending = false
+	assert("after the visibility index is ready", checks[1], a, true)
+	if _, err := a.pluginsRT.pluginitems.UpsertItems(ctx, pluginID, kind, []core.KindItem{{
+		ID: "new", Level: kind, Title: "New Shelf Film", Playable: true, Hidden: true, Released: 1709251200,
+		Fields: map[string]json.RawMessage{"contentRating": json.RawMessage(`"PG"`)},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.DrainOnlineWork(ctx, a.db); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range checks {
+		assert("after unlisting a previously visible film", c, a, false)
 	}
 }

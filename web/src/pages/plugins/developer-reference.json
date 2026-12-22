@@ -492,10 +492,6 @@
     "code": "// LiveEvent state values (A2 live event contract).\nconst (\n\tLiveEventStatePre       = \"pre\"\n\tLiveEventStateIn        = \"in\"\n\tLiveEventStatePost      = \"post\"\n\tLiveEventStateDelayed   = \"delayed\"\n\tLiveEventStatePostponed = \"postponed\"\n\tLiveEventStateCanceled  = \"canceled\"\n)"
   },
   {
-    "path": "internal/core/liveevent.go#ValidLiveEventState",
-    "code": "// ValidLiveEventState reports whether s is a defined LiveEventStatus.State value.\nfunc ValidLiveEventState(s string) bool {\n\tswitch s {\n\tcase LiveEventStatePre, LiveEventStateIn, LiveEventStatePost,\n\t\tLiveEventStateDelayed, LiveEventStatePostponed, LiveEventStateCanceled:\n\t\treturn true\n\tdefault:\n\t\treturn false\n\t}\n}"
-  },
-  {
     "path": "internal/core/liveevent.go#LiveEventBroadcastTV",
     "code": "// LiveEvent broadcast kind values.\nconst (\n\tLiveEventBroadcastTV     = \"tv\"\n\tLiveEventBroadcastStream = \"stream\"\n\tLiveEventBroadcastRadio  = \"radio\"\n)"
   },
@@ -3622,10 +3618,6 @@
   {
     "path": "internal/plugins/host_flows.go#isSafePluginRoute",
     "code": "func isSafePluginRoute(p string) bool {\n\tif p == \"\" || len(p) \u003e 256 {\n\t\treturn false\n\t}\n\tif !strings.HasPrefix(p, \"/\") || strings.HasPrefix(p, \"//\") {\n\t\treturn false\n\t}\n\tif strings.ContainsAny(p, \"\\r\\n\\\\\") || strings.Contains(p, \"://\") {\n\t\treturn false\n\t}\n\tfor _, seg := range strings.Split(p, \"/\") {\n\t\tif seg == \"..\" {\n\t\t\treturn false\n\t\t}\n\t}\n\treturn true\n}"
-  },
-  {
-    "path": "internal/plugins/host_flows.go#*Manager.SetFlowsBackends",
-    "code": "// SetFlowsBackends wires the Events bus, Events schema registry, and Flows\n// action registry after Manager construction and immediately registers all\n// currently installed enabled plugins' events and actions.\nfunc (m *Manager) SetFlowsBackends(bus *events.Bus, reg *events.Registry, actions flows.ActionRegistry) {\n\tm.mu.Lock()\n\tm.deps.EventBus = bus\n\tm.deps.EventRegistry = reg\n\tm.deps.FlowActions = actions\n\tm.mu.Unlock()\n\n\tif reg == nil \u0026\u0026 actions == nil {\n\t\treturn\n\t}\n\tctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)\n\tdefer cancel()\n\tif recs, err := m.store.list(ctx); err == nil {\n\t\tfor _, r := range recs {\n\t\t\tm.syncFlowsPlugin(ctx, r)\n\t\t}\n\t}\n}"
   },
   {
     "path": "internal/plugins/host_flows.go#*Manager.flowsEventBus",

@@ -771,7 +771,7 @@ and one-time join tokens. No terminal commands are required for setup.
 
 ### What you need
 
-- **PostgreSQL 14 or newer**, with a dedicated, empty database for Ether.
+- **PostgreSQL 14 or newer**. A dedicated, empty database for Ether is recommended.
   Any collation works; Ether sorts text the same way as on a single server
   whatever the database was created with:
 

@@ -15,14 +15,6 @@ const mediuxLibrarySelection = "library"
 
 var ErrMediUXLibraryActive = errors.New("mediux: this library already has an application")
 
-type MediUXLibraryOptions struct {
-	LibraryID core.LibraryID     `json:"libraryId"`
-	Type      core.MediaType     `json:"type"`
-	Creators  []string           `json:"creators"`
-	Language  string             `json:"language"`
-	Slots     []mediux.AssetKind `json:"slots"`
-}
-
 type MediUXLibrarySample struct {
 	Key     string           `json:"key"`
 	Title   string           `json:"title"`
@@ -34,7 +26,7 @@ type MediUXLibrarySample struct {
 
 type MediUXLibraryJob struct {
 	ID               string                `json:"id"`
-	Options          MediUXLibraryOptions  `json:"options"`
+	Options          mediux.LibraryOptions `json:"options"`
 	Library          string                `json:"library"`
 	Phase            string                `json:"phase"`
 	Scanned          int                   `json:"scanned"`

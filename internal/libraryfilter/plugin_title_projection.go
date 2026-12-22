@@ -177,6 +177,10 @@ func (f *Filter) PluginShelfStatic() *Filter {
 		return false
 	}
 	out := *f
+	// Unlisting is checked on each candidate read, including retained refs.
+	// Including it here would change the published program when the sparse
+	// detection index becomes ready or the first item is unlisted.
+	out.pluginDiscoverySQL = ""
 	out.rules = make([]rule, 0, len(f.rules))
 	for _, rule := range f.rules {
 		if dynamic(rule.rules) {

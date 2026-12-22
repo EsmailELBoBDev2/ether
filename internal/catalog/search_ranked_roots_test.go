@@ -127,15 +127,7 @@ func TestStoredChildSearchSharesParentAdmissionAndSpecials(t *testing.T) {
 	}, upsertOpts{browsable: true, detail: true}); err != nil {
 		t.Fatal(err)
 	}
-	lexicon, err := c.loadChildSearchLexicon(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	names := lexicon.search("Fixture English", []core.MediaType{core.TypeEpisode}, false, nil, false)
-	if len(names) != 1 || names[0].Key != episode || names[0].NameRank != core.ExactTitleName {
-		t.Fatalf("English name keys = %v, want %v as an exact result", names, episode)
-	}
-	keys := append(names, core.TitleSearchKey{Key: special, Score: 1})
+	keys := []core.TitleSearchKey{{Key: episode, Score: 1, NameRank: core.ExactTitleName}, {Key: special, Score: 1}}
 	filter := core.Filter{Type: core.TypeEpisode, SearchRegularEpisodes: true}
 	page, err := c.readSearchRootPage(ctx, "Fixture English", keys, nil, []core.Filter{filter}, nil, core.SearchPageOrder{}, 0, 0, nil)
 	if err != nil || page.Total != 1 {

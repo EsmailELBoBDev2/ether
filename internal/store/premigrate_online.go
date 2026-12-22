@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"modernc.org/sqlite"
@@ -38,9 +39,9 @@ import (
 //
 // The fence survives a crash and a restart: the marker is durable before
 // the first migration writes, a start that finds it puts the fence back
-// before it opens the pool, and the copy starts again. Backfills and index
-// builds wait for the copy, so the WAL holds only the schema changes and
-// what clients write in the meantime.
+// before it opens the pool, and the copy starts again. Upgrade backfills
+// and index builds wait for the copy. Other bulk work yields between
+// batches once the WAL crosses its budget. Clients can keep writing.
 //
 // What it cannot survive is another program checkpointing the file first: an
 // older Ether started on the database before the copy finished, or a tool.
@@ -51,10 +52,11 @@ import (
 const snapshotCopying = "copying pre-migrate snapshot\n"
 
 type fencedSnapshot struct {
-	path string
-	mark string
-	mu   sync.Mutex // one copier
-	hold *sql.DB
+	path    string
+	mark    string
+	copying atomic.Pointer[chan struct{}] // the serving copier's completion signal
+	mu      sync.Mutex                    // one copier
+	hold    *sql.DB
 }
 
 func (g *writeGate) snapshotFenced() bool {
@@ -216,6 +218,16 @@ func finishFencedSnapshot(ctx context.Context, gate *writeGate, db *sql.DB, mark
 	defer f.mu.Unlock()
 	if gate.snapshot.Load() != f {
 		return nil
+	}
+	// An interrupted fence may be installed before the server listens.
+	// No writer can depend on a copy that has yet to start.
+	if db != nil {
+		done := make(chan struct{})
+		f.copying.Store(&done)
+		defer func() {
+			f.copying.Swap(nil)
+			close(done)
+		}()
 	}
 	_ = os.Remove(tmp)
 	// A volume without room for a second copy gives up the snapshot of an

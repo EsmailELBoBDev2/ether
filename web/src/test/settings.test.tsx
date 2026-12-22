@@ -173,13 +173,13 @@ describe("Settings", () => {
             enabled: true,
             status: {
               connectUrls: [
-                "http://192.168.68.65:32550/jellyfin",
-                "http://192.168.68.65:8096",
+                "http://192.168.1.65:32550/jellyfin",
+                "http://192.168.1.65:8096",
                 "http://100.65.221.123:8096",
                 "http://[fd79:f184::1]:8096",
                 "http://10.255.0.2:8096",
               ],
-              addresses: ["http://192.168.68.65:8096"],
+              addresses: ["http://192.168.1.65:8096"],
             },
           },
         ];
@@ -191,7 +191,7 @@ describe("Settings", () => {
     });
 
     expect(
-      await screen.findByRole("link", { name: "http://192.168.68.65:8096" }, WAIT),
+      await screen.findByRole("link", { name: "http://192.168.1.65:8096" }, WAIT),
     ).toBeVisible();
     expect(screen.getByText("Also reachable at")).toBeVisible();
     expect(screen.getByText("Tailscale")).toBeVisible();
@@ -708,7 +708,7 @@ describe("Settings", () => {
   it("keeps Plex account and connection settings inside its enabled app tab", async () => {
     renderApp("/apps/plex");
     expect(await screen.findByRole("button", { name: "Sign out of Plex" }, WAIT)).toBeVisible();
-    expect(screen.getAllByText("Claimed by Plex account Braedon").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Claimed by Plex account Morgan").length).toBeGreaterThan(0);
     expect(screen.queryByRole("switch", { name: "Claimed" })).toBeNull();
     expect(screen.queryByLabelText("Owner token")).toBeNull();
     expect(screen.queryByLabelText("Allow remote access")).toBeNull();
@@ -793,7 +793,7 @@ describe("Settings", () => {
     );
     const input = await screen.findByLabelText("Custom server URLs", {}, WAIT);
     fireEvent.change(input, {
-      target: { value: "[http://10.0.0.43:32450](http://10.0.0.43:32450/)" },
+      target: { value: "[http://10.20.30.40:32450](http://10.20.30.40:32450/)" },
     });
     expect(
       (

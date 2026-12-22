@@ -270,10 +270,21 @@ func ReportPendingEpisodeList(ctx context.Context, show RatingKey) bool {
 }
 
 type homeWorkPendingKey struct{}
+type homePageWorkPendingKey struct{}
 
 // WithHomeWorkPending observes deferred work that can change a home page.
 func WithHomeWorkPending(ctx context.Context, pending func()) context.Context {
 	return context.WithValue(ctx, homeWorkPendingKey{}, pending)
+}
+
+// WithHomePageWorkPending allows a Home build to defer an unfinished input.
+// An ordinary browse may also observe work without permitting that omission.
+func WithHomePageWorkPending(ctx context.Context, pending func()) context.Context {
+	return context.WithValue(WithHomeWorkPending(ctx, pending), homePageWorkPendingKey{}, true)
+}
+
+func HomePageWorkObserved(ctx context.Context) bool {
+	return ctx.Value(homePageWorkPendingKey{}) == true
 }
 
 // HomeWorkObserved reports whether ctx builds a home page that may leave out

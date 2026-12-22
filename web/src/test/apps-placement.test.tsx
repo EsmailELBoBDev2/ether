@@ -14,7 +14,7 @@ describe("Apps Plex placement", () => {
     expect(screen.queryByText(/127\.0\.0\.1/)).not.toBeInTheDocument();
     expect(screen.getByRole("spinbutton", { name: "Port" })).toHaveValue(32400);
     expect(screen.getByRole("heading", { name: "Connect a device" })).toBeInTheDocument();
-    expect(screen.getAllByText("Claimed by Plex account Braedon").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Claimed by Plex account Morgan").length).toBeGreaterThan(0);
     expect(screen.queryByLabelText("Owner token")).not.toBeInTheDocument();
     expect(screen.queryByRole("switch", { name: "Claimed" })).not.toBeInTheDocument();
     await openSection("Remote access", "Plex settings");

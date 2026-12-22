@@ -128,6 +128,22 @@ func TestShelfPublicationRestartsAndRechecksCandidates(t *testing.T) {
 			got, pending = read("tab-a", otherQuery, false)
 			assertRows("other viewer", got, pending, true, nil)
 
+			var survivors []core.RatingKey
+			for _, item := range complete[1:] {
+				survivors = append(survivors, item.Key)
+			}
+			// Keep the publication and admission rows untouched so the saved
+			// candidate must pass the current unlisting predicate itself.
+			g.exec(`UPDATE plugin_items SET item_flags=item_flags | ? WHERE item_ref=?`, itemFlagHidden, complete[0].Ref)
+			unlistedQuery := query
+			unlistedQuery.Policy, err = g.s.ApplyDiscoveryScope(ctx, query.LibraryID, query.Policy)
+			if err != nil || !unlistedQuery.Policy.HasPluginDiscoveryScope() {
+				t.Fatalf("live unlisting policy missing: %v", err)
+			}
+			got, pending = read("tab-a", unlistedQuery, false)
+			assertRows("unlisted candidate", got, pending, true, survivors)
+			g.exec(`UPDATE plugin_items SET item_flags=item_flags & ? WHERE item_ref=?`, ^itemFlagHidden, complete[0].Ref)
+
 			// A catalogue write removes the item, without changing the viewer
 			// epoch. Every saved candidate must pass the live scoped query.
 			if collection {
@@ -135,12 +151,6 @@ func TestShelfPublicationRestartsAndRechecksCandidates(t *testing.T) {
 				g.collect(func(n int) bool { return shelfGuardRef(n) != complete[0].Ref })
 			} else if err := g.s.DeleteItems(ctx, shelfGuardPlugin, shelfGuardKind, []string{complete[0].Ref.External()}); err != nil {
 				t.Fatal(err)
-			}
-			var survivors []core.RatingKey
-			for _, item := range complete {
-				if item.Ref != complete[0].Ref {
-					survivors = append(survivors, item.Key)
-				}
 			}
 			got, pending = read("tab-a", query, true)
 			assertRows("removed candidate", got, pending, true, survivors)

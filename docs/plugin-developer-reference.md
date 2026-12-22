@@ -75,11 +75,13 @@ bound with per-query caching and a separate per-viewer rate limit.
 Agents can read `/ether/plugins/reference/llms.txt` for the entry guide and topic
 index, or `llms-full.txt` for every authored chapter and generated declaration.
 The Reference header's “Copy for your AI assistant” button fetches the full text
-only when clicked. Both files are static Vite public assets, included in the
-embedded console build; no server index or background work is involved.
-`go generate ./internal/plugins/devreference` updates all three artifacts. The
-same `TestReferenceMatchesContract` CI gate checks both text files for drift,
-including changes to authored guides and `sdk/AGENTS.md`.
+only when clicked. Both files are static and part of the embedded console
+build; no server index or background work is involved.
+`go generate ./internal/plugins/devreference` updates `developer-reference.json`
+and `llms.txt`, and the `TestReferenceMatchesContract` CI gate checks both for
+drift, including changes to authored guides and `sdk/AGENTS.md`. The console
+build writes `llms-full.txt` from the same files
+(`web/scripts/plugin-reference.ts`), so it is not checked in.
 
 Hosted API revision 2 (Ether 0.3.32) adds `detach` and `timeoutMs` for Usenet
 file listings, `timeoutMs` for Usenet availability checks, and

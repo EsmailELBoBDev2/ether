@@ -133,7 +133,7 @@ type ServiceDeps struct {
 	PageExclusions func(context.Context, *core.User, core.MediaType) LibraryPageExclusions
 	// ViewerRules is the revision of a viewer's own catalogue rules and
 	// whether the rules that apply to them (their own or the household's)
-	// judge titles on their facts. Optional; ExportPolicy stamps it.
+	// judge titles on their facts. Optional.
 	ViewerRules             func(*core.User) (revision int64, judged bool)
 	FlatPluginBrowseRules   func(*core.User) (*libraryfilter.Filter, time.Time, time.Time, bool)
 	PluginBrowsePolicyEpoch func(context.Context, *core.User, core.LibraryID) (string, error)

@@ -129,7 +129,7 @@ func (a *App) maintainPollBuckets(ctx context.Context) {
 		return
 	}
 	const batch = 1000
-	ctx = store.WithBackgroundDB(ctx)
+	ctx = store.BulkMaintenanceWrite(ctx)
 	for schedule.Wait(ctx, time.Now, time.Minute) {
 		for ctx.Err() == nil {
 			n, err := a.frontends.pollLimiter.Cleanup(ctx, batch)

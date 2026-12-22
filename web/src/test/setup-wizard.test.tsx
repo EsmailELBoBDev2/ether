@@ -1307,6 +1307,34 @@ describe("database step", () => {
     expect(calls(fake, "POST", "/database/check")).toHaveLength(0);
   });
 
+  it("translates a refused PostgreSQL transfer and shows the offending name", async () => {
+    const message =
+      "Another program uses or is linked to {name} in this database. Remove that link or choose a separate database.";
+    const name = '"target"."catalog_titles"';
+    const fake = atDatabaseStep();
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) =>
+      String(input).endsWith("/database/check")
+        ? Promise.resolve(
+            Response.json(
+              { error: { code: "database_move", message, params: { name } } },
+              { status: 400 },
+            ),
+          )
+        : fake.fetch(input, init),
+    );
+    await screen.findByRole("heading", { name: "Where should Ether keep its data?" });
+    fireEvent.click(screen.getByRole("button", { name: /PostgreSQL/ }));
+    fireEvent.change(screen.getByLabelText("Database host"), { target: { value: "db.lan" } });
+    const testConnection = screen.getByRole("button", { name: "Test connection" });
+    const move = screen.getByRole("button", { name: "Move to PostgreSQL" });
+    await act(async () => {
+      await loadLocale("fr");
+    });
+    fireEvent.click(testConnection);
+    expect(await screen.findByText(french(message).replace("{name}", name))).toBeVisible();
+    expect(move).toBeDisabled();
+  });
+
   it("tests PostgreSQL, switches without a backup stage, and continues on it", async () => {
     const fake = atDatabaseStep();
     await screen.findByRole("heading", { name: "Where should Ether keep its data?" });

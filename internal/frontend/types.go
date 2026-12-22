@@ -340,6 +340,14 @@ func IsTitleTrackDetail(ctx context.Context, key RatingKey) bool {
 	return core.IsTitleTrackDetail(ctx, key)
 }
 
+func WithVersionPicker(ctx context.Context, key RatingKey) context.Context {
+	return core.WithVersionPicker(ctx, key)
+}
+
+func IsVersionPicker(ctx context.Context, key RatingKey) bool {
+	return core.IsVersionPicker(ctx, key)
+}
+
 func WithCachedTitleTracks(ctx context.Context, key RatingKey) context.Context {
 	return core.WithCachedTitleTracks(ctx, key)
 }

@@ -593,10 +593,18 @@ func databaseReply(w http.ResponseWriter, status int, body any) {
 	_ = json.NewEncoder(w).Encode(body)
 }
 
+func databaseErrorReply(w http.ResponseWriter, status int, code, message string, params map[string]string) {
+	body := map[string]any{"code": code, "message": message}
+	if len(params) != 0 {
+		body["params"] = params
+	}
+	databaseReply(w, status, map[string]any{"error": body})
+}
+
 func (a *App) handleDatabaseTransition(kind string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		fail := func(status int, message string) {
-			databaseReply(w, status, map[string]any{"error": map[string]string{"code": "database_move", "message": message}})
+			databaseErrorReply(w, status, "database_move", message, nil)
 		}
 		allowed := a.moveAvailable()
 		if kind == "promote" {
@@ -639,7 +647,7 @@ func (a *App) handleDatabaseTransition(kind string) http.HandlerFunc {
 		}
 		cancel()
 		if err != nil {
-			fail(400, clusterconfig.SetupError(err))
+			databaseErrorReply(w, 400, "database_move", clusterconfig.SetupError(err), clusterconfig.SetupErrorParams(err))
 			return
 		}
 		if kind == "check" {

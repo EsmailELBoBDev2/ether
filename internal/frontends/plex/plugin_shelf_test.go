@@ -214,10 +214,14 @@ func TestPluginRecommendedWaitsForColdShelvesWithinResponseBudget(t *testing.T) 
 				if view != "9" || (viewer.ID != ownerUser.ID && viewer.ID != restricted.ID && viewer.ID != slowViewer.ID) {
 					return nil, frontend.ErrForbidden
 				}
-				select {
-				case <-ctx.Done():
-					return nil, ctx.Err()
-				case <-release:
+				if viewer.ID == slowViewer.ID {
+					select {
+					case <-ctx.Done():
+						return nil, ctx.Err()
+					case <-release:
+					}
+				} else {
+					time.Sleep(time.Millisecond)
 				}
 				visible := items
 				if !viewer.IsOwner {
@@ -247,18 +251,21 @@ func TestPluginRecommendedWaitsForColdShelvesWithinResponseBudget(t *testing.T) 
 		if rr := <-start(denied, time.Second); rr.Code != http.StatusNotFound {
 			t.Fatalf("viewer without a section grant: status=%d body=%s", rr.Code, rr.Body.String())
 		}
-		ownerFirst := start(&ownerUser, 2*time.Second)
-		restrictedFirst := start(restricted, 2*time.Second)
-		slowFirst := start(&slowViewer, time.Second)
+		ownerFirst := start(&ownerUser, 15*time.Second)
+		restrictedFirst := start(restricted, 15*time.Second)
+		started := time.Now()
+		slowFirst := start(&slowViewer, 15*time.Second)
 		synctest.Wait()
 		select {
 		case rr := <-slowFirst:
 			t.Fatalf("Recommended returned before the cold read or cutoff: status=%d body=%s", rr.Code, rr.Body.String())
 		default:
 		}
-		time.Sleep(time.Second - 50*time.Millisecond)
 		if rr := <-slowFirst; rr.Code != http.StatusOK || rr.Header().Get("X-Ether-Home-Partial") != "1" || rr.Header().Get("Cache-Control") != "no-store" {
 			t.Fatalf("Recommended at cutoff: status=%d headers=%v body=%s", rr.Code, rr.Header(), rr.Body.String())
+		}
+		if waited := time.Since(started); waited != pluginShelfHomeReadBudget {
+			t.Errorf("a blocked plugin held Recommended for %s, want %s", waited, pluginShelfHomeReadBudget)
 		}
 		close(release)
 		assertComplete := func(rr *httptest.ResponseRecorder, wantPrivate bool) {
@@ -451,8 +458,36 @@ func TestColdHomeRetainedPluginLookupSharesOneBoundedDeadline(t *testing.T) {
 				t.Fatalf("expired retained read returned %v, %v", got, err)
 			}
 		}
-		if elapsed := time.Since(started); reads != 1 || elapsed != pluginShelfRetainedReadBudget {
+		if elapsed := time.Since(started); reads != 1 || elapsed != pluginShelfHomeReadBudget {
 			t.Fatalf("cold Home spent %v in %d retained reads", elapsed, reads)
+		}
+	})
+}
+
+func TestColdHomeOrdinaryPluginReadsShareOneDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		base := testServerDeps{Catalog: &fakeCatalog{}}
+		exp := &revisionedPluginShelfExperience{pluginShelfTestExperience: &pluginShelfTestExperience{
+			kindVideoHubExperience: &kindVideoHubExperience{Experience: base.experienceService()},
+			read: func(ctx context.Context, _ *frontend.Viewer, _ frontend.Device, _, _ string) ([]frontend.Row, error) {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			},
+		}}
+		base.Experience = exp
+		srv := newTestServer(base)
+		defer srv.Close()
+		ctx := reqmemo.WithPageSnapshot(context.WithValue(t.Context(), homePluginReadKey{}, &atomic.Bool{}))
+		pr := &Request{User: &ownerUser}
+		started := time.Now()
+		for _, id := range []int{9, 10} {
+			got, _, err := srv.readPluginShelfRows(ctx, pr, Section{ID: id}, exp, nil)
+			if err != nil || len(got.Rows) != 0 {
+				t.Fatalf("blocked shelf %d returned %v, %v", id, got, err)
+			}
+		}
+		if elapsed := time.Since(started); elapsed != pluginShelfHomeReadBudget {
+			t.Fatalf("two blocked shelves held Home for %s, want %s", elapsed, pluginShelfHomeReadBudget)
 		}
 	})
 }
@@ -812,8 +847,8 @@ func TestPluginShelfUsesRecentRowsDuringSlowRead(t *testing.T) {
 }
 
 // A cold start has no published plugin rows and its first read can be slow.
-// Home never waits on that read: it answers at once with its other rows and
-// is rebuilt with the plugin rows once the read lands.
+// Home answers with its other rows within the shelf budget and is rebuilt
+// with the plugin rows once the read lands.
 func TestColdPluginShelfReadDoesNotHoldHome(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		movie := frontend.Title{Key: frontend.MovieKey(100), Type: frontend.TypeMovie, Title: "Healthy Movie", Year: 2025}
@@ -855,8 +890,9 @@ func TestColdPluginShelfReadDoesNotHoldHome(t *testing.T) {
 		for _, path := range paths {
 			start := time.Now()
 			rr := serve(path)
-			// The read never finishes on its own: any wait would block here.
-			if waited := time.Since(start); rr.Code != http.StatusOK || waited != 0 || strings.Contains(rr.Body.String(), "Opening Cut") {
+			if waited := time.Since(start); rr.Code != http.StatusOK || waited > pluginShelfHomeReadBudget ||
+				rr.Header().Get("X-Ether-Home-Partial") != "1" || rr.Header().Get("Cache-Control") != "no-store" ||
+				strings.Contains(rr.Body.String(), "Opening Cut") {
 				t.Fatalf("%s during a cold plugin read: status=%d waited=%v body=%s", path, rr.Code, waited, rr.Body.String())
 			}
 		}

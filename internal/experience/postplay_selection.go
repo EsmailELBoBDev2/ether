@@ -128,28 +128,3 @@ func (s PostPlaySelection) RelatedRows(ctx context.Context, viewer *core.User, c
 	}
 	return out, nil
 }
-
-// AssemblePostPlay retains next-up, personal picks and related row ordering.
-// Rendering runs at each original boundary, before fetching the next source.
-func AssemblePostPlay[P any](ctx context.Context, selection PostPlaySelection, viewer *core.User, key core.RatingKey, count int,
-	next func() (core.RatingKey, P, bool), picks func(PostPlayRow) (P, bool), render func(core.Hub) P) ([]P, error) {
-	var out []P
-	seen := map[core.RatingKey]bool{key: true}
-	if key, row, ok := next(); ok {
-		out = append(out, row)
-		seen[key] = true
-	}
-	if row := selection.Row(ctx, viewer, count, seen); len(row.Items) > 0 {
-		if projected, ok := picks(row); ok {
-			out = append(out, projected)
-		}
-	}
-	related, err := selection.RelatedRows(ctx, viewer, count, seen)
-	if err != nil {
-		return out, err
-	}
-	for _, row := range related {
-		out = append(out, render(row))
-	}
-	return out, nil
-}

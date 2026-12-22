@@ -1974,37 +1974,6 @@ func compatibleBookMIME(declared, sniffed string) bool {
 // ---------------------------------------------------------------------------
 // Transcode bridge & HTTP serving helpers for Slice J (spec §15.1)
 
-// Seeker wraps any ByteSource as an io.ReadSeekCloser so it can be passed to
-// http.ServeContent, standard library readers, or transcode pipelines.
-func Seeker(src ByteSource) io.ReadSeekCloser {
-	if rsc, ok := src.(io.ReadSeekCloser); ok {
-		return rsc
-	}
-	return &byteSourceSeeker{
-		src:  src,
-		sr:   io.NewSectionReader(src, 0, src.Size()),
-		size: src.Size(),
-	}
-}
-
-type byteSourceSeeker struct {
-	src  ByteSource
-	sr   *io.SectionReader
-	size int64
-}
-
-func (b *byteSourceSeeker) Read(p []byte) (int, error) {
-	return b.sr.Read(p)
-}
-
-func (b *byteSourceSeeker) Seek(offset int64, whence int) (int64, error) {
-	return b.sr.Seek(offset, whence)
-}
-
-func (b *byteSourceSeeker) Close() error {
-	return b.src.Close()
-}
-
 // Handler returns an http.Handler that serves a ByteSource with full HTTP Range
 // support (206 Partial Content, Accept-Ranges: bytes, Content-Type, and
 // Content-Length).

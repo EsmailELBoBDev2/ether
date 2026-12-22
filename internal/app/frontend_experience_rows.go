@@ -148,6 +148,10 @@ func (a *App) productionExperienceRows(ctx context.Context, req frontend.RowRequ
 		(a.trakt == nil || !a.trakt.Connected(ctx, req.Viewer.ID)) {
 		return nil, nil
 	}
+	// AdditionalRows supplies every live channel row.
+	if req.Placement == frontend.PlacementHome && req.Purpose == frontend.RowLive {
+		return nil, nil
+	}
 	// Next Up is viewer history even when a taste model is ready. Building
 	// discovery candidates here visits dozens of unrelated catalogue windows.
 	if req.Purpose == frontend.RowNextUp {

@@ -349,6 +349,13 @@ func WithArtworkRows(ctx context.Context) context.Context {
 	return context.WithValue(ctx, artworkRowsKey{}, &ArtworkRows{})
 }
 
+// WithFreshArtworkRows drops the title and local-library admissions from an
+// earlier authorization pass before checking the same request again.
+func WithFreshArtworkRows(ctx context.Context) context.Context {
+	ctx = context.WithValue(ctx, artworkTitleKey{}, (*core.Title)(nil))
+	return context.WithValue(ctx, artworkRowsKey{}, &ArtworkRows{})
+}
+
 // ArtworkRowsFrom returns WithArtworkRows' holder, or nil.
 func ArtworkRowsFrom(ctx context.Context) *ArtworkRows {
 	if ctx == nil {

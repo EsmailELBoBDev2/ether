@@ -1302,7 +1302,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		ps, err = b.prepareSurface(prepareCtx, playback, v, req.Item, req.Caps, release, prepareExact)
 		if err != nil && !errors.Is(err, core.ErrPrepareSlow) && allowListedLookup && !req.Intent.KeepVersion && prepareExact && versionHandle != "" && !autoRelease && !core.IsAutoVersionSelector(selector) {
 			offered = b.listedVersionOffer(req.Item, release, versionDeliveryFacts(chosen, offered))
-			audio := ""
+			audio := req.Intent.AudioLanguage
 			if track, _ := selectedOfferedAudio(&req.Intent, offered.PlaybackFacts()); track != nil {
 				audio = track.Language
 			}
@@ -1480,7 +1480,9 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 	if ps.Resolution != nil {
 		fulfilled = ps.Resolution.VersionSelector
 	}
-	applyLanguageSlotAudio(&req.Intent, ps.Info, fulfilled, chosenID, selector, req.Version)
+	if pickedLanguageTrack(req.Intent, ps.Info) < 0 {
+		applyLanguageSlotAudio(&req.Intent, ps.Info, fulfilled, chosenID, selector, req.Version)
+	}
 	if err := b.selectPlanTracks(ctx, &req, title, ps); err != nil {
 		return frontend.PlayPlan{}, err
 	}

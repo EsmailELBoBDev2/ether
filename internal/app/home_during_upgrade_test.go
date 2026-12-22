@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/testutil/perfbudget"
@@ -46,7 +47,10 @@ func TestHomeDuringUpgradeIsConstantAndCached(t *testing.T) {
 	sizes := []int{1, 10}
 	byScale := map[int]map[routeKey]measured{}
 	measure := func(t *testing.T, scale int) {
-		f := newHomeUpgradeFixture(t, scale, homeUpgradeFixtureOptions{counts: homeUpgradeCounts})
+		// Keep the browse boundary in the same second across requests. A
+		// clock tick between routes costs a boundary probe at either size.
+		now := time.Now()
+		f := newHomeUpgradeFixture(t, scale, homeUpgradeFixtureOptions{counts: homeUpgradeCounts, now: func() time.Time { return now }})
 		ctx := context.Background()
 		var titles int
 		if err := f.a.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM catalog_titles WHERE type IN ('movie','show')`).Scan(&titles); err != nil || titles != scale*(homeUpgradeCounts.movies+homeUpgradeCounts.shows) {

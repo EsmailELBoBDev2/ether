@@ -1929,6 +1929,9 @@ func (m *Manager) runFlight(ctx context.Context, f *flight, fk flightKey, user *
 }
 
 func (m *Manager) prepare(ctx context.Context, id identity, user *core.User, caps core.ClientCaps, prefer string, exact, deferSupersession bool, kind *core.KindInput, f *flight, reuseID string) (_ *session, prepareErr error) {
+	if caps.Download || caps.OriginalDownload {
+		ctx = core.WithoutStartupArticle(ctx)
+	}
 	prepareAt := time.Now()
 	if telemetry.Enabled() {
 		spanCtx, span := telemetry.Start(ctx, telemetry.Interactive, "playback.prepare")

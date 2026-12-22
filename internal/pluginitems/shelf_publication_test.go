@@ -100,9 +100,8 @@ func TestShelfPublicationRestartsAndRechecksCandidates(t *testing.T) {
 			}
 			g.drain()
 			retainedPages, err := g.s.BrowseShelfPages(ctx, "tab-a", false, true, []BrowseQuery{query})
-			if err != nil || len(retainedPages) != 1 || !retainedPages[0].Retained || retainedPages[0].NextCursor != "" ||
-				!slices.Equal(keys(retainedPages[0].Items), keys(complete)) {
-				t.Fatalf("retained-only catalogue read: %v, err %v", retainedPages, err)
+			if err != nil || len(retainedPages) != 1 || retainedPages[0].Retained || len(retainedPages[0].Items) != 0 {
+				t.Fatalf("ready policy returned a retained result: %v, err %v", retainedPages, err)
 			}
 			g.exec(`UPDATE plugin_shelf_library SET epoch=epoch+1 WHERE library_id=?`, shelfGuardLibrary)
 			g.exec(`UPDATE plugin_shelf_policy SET since=(SELECT epoch FROM plugin_shelf_library WHERE library_id=?) WHERE library_id=?`, shelfGuardLibrary, shelfGuardLibrary)
@@ -115,6 +114,11 @@ func TestShelfPublicationRestartsAndRechecksCandidates(t *testing.T) {
 				t.Fatal(err)
 			}
 			g = openShelfGuard(t, db, shelfGuardDecl())
+			retainedPages, err = g.s.BrowseShelfPages(ctx, "tab-a", false, true, []BrowseQuery{query})
+			if err != nil || len(retainedPages) != 1 || !retainedPages[0].Retained || retainedPages[0].NextCursor != "" ||
+				!slices.Equal(keys(retainedPages[0].Items), keys(complete)) {
+				t.Fatalf("retained-only catalogue read: %v, err %v", retainedPages, err)
+			}
 			got, pending := read("tab-a", query, true)
 			assertRows("reopened", got, pending, true, keys(complete))
 			got, pending = read("tab-b", query, false)

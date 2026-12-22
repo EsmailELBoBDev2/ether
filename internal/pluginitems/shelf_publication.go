@@ -110,6 +110,15 @@ func (s *Service) BrowseShelfPages(ctx context.Context, scope string, publish, r
 	if err != nil || len(raw) > shelfPublicationMaxBytes {
 		return pages, nil
 	}
+	if retainedOnly {
+		// The response budget can race the ordinary reader. Once this
+		// policy is ready, let that reader take the request instead of
+		// replaying an older prefix while a fresh result is available.
+		index, err := s.shelfIndex(readCtx, q.LibraryID, program)
+		if err != nil || !index.building {
+			return pages, err
+		}
+	}
 	var refs [][]shelfPublishedItem
 	if json.Unmarshal([]byte(raw), &refs) != nil || len(refs) != len(queries) {
 		return pages, nil

@@ -470,6 +470,15 @@ func (i *instance) finishPlayback(w http.ResponseWriter, r *http.Request, v *fro
 	}
 	openedAt := time.Now()
 	support.BindSession(r, s.ID)
+	access := i.access(r, v)
+	startupSubtitle := !b.Queued && !b.discAuthored && item != 0
+	if startupSubtitle {
+		requestedAt, _ := r.Context().Value(playbackRequestTimeKey{}).(time.Time)
+		if requestedAt.IsZero() {
+			requestedAt = started
+		}
+		frontend.BeginStartupSubtitle(r.Context(), i.host.Sessions, access, s.ID, &plan, requestedAt)
+	}
 	if b.ChannelID != "" && s.Media != nil && !s.Media.Estimated {
 		plan.Media = *s.Media
 	}
@@ -526,7 +535,7 @@ func (i *instance) finishPlayback(w http.ResponseWriter, r *http.Request, v *fro
 		languages := requestDevice(r).Language
 		stream.VelaOpeningReason = func(reason string) string { return openingVariantReason(reason, languages) }
 	}
-	url, e := i.host.Sessions.StartStream(r.Context(), i.access(r, v), s.ID, stream)
+	url, e := i.host.Sessions.StartStream(r.Context(), access, s.ID, stream)
 	if e != nil {
 		stop()
 		i.failFor(w, v, e, r)
@@ -580,14 +589,14 @@ func (i *instance) finishPlayback(w http.ResponseWriter, r *http.Request, v *fro
 	}
 	_, trackChanges := i.host.Sessions.(frontend.StreamDecisionReader)
 	canBurn := !audioOnly && trackChanges && plan.Transcoding && !plan.VideoTranscodingOff && plan.HLS && (b.Client.HLS || b.Client.MSE)
-	if !b.Queued && !b.discAuthored && item != 0 {
-		frontend.AddStartupSubtitle(r.Context(), i.host.Sessions, i.access(r, v), s.ID, &plan)
+	if startupSubtitle {
+		frontend.AddStartupSubtitle(r.Context(), i.host.Sessions, access, s.ID, &plan)
 	}
 	selectedSubIndex := plan.SubtitleStream()
 	if subtitleSet {
 		selectedSubIndex = options.SubtitleStream
 	}
-	audio, subs, selectedAudio, selectedSub := i.playbackTracks(r.Context(), i.access(r, v), s.ID, plan.Media, plan.Decision, selectedSubIndex, b.Client.usesEmbeddedSubtitles(path), b.Client, canBurn)
+	audio, subs, selectedAudio, selectedSub := i.playbackTracks(r.Context(), access, s.ID, plan.Media, plan.Decision, selectedSubIndex, b.Client.usesEmbeddedSubtitles(path), b.Client, canBurn)
 	tracksReady := time.Now()
 	p := object{"sessionId": s.ID, "revision": uint64(1), "sourceGeneration": uint64(1), "seekGeneration": uint64(1), "state": "ready", "positionSeconds": pos.Seconds(), "durationSeconds": plan.Media.Duration.Seconds(), "paths": []object{path}, "selectedPathId": "primary", "audioTracks": audio, "subtitleTracks": subs, "selectedSubtitleTrackId": selectedSub, "chapters": chapters(plan.Media), "fallback": object{"state": "unsupported"}}
 	if opening.Rung.ID != "" {

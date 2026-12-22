@@ -831,6 +831,7 @@ func (i *instance) resolvedRedirectPrefix(r *http.Request) string {
 }
 
 type requestReceivedKey struct{}
+type playbackRequestTimeKey struct{}
 
 func (i *instance) serverNow() time.Time {
 	if i.host.Now != nil {
@@ -840,6 +841,7 @@ func (i *instance) serverNow() time.Time {
 }
 
 func (i *instance) serve(w http.ResponseWriter, r *http.Request) {
+	playbackRequestTime := time.Now()
 	received := i.serverNow()
 	if i.host.ClientLaunch != nil && i.host.ClientLaunch.Scoped(r.URL.Path) {
 		i.host.ClientLaunch.ServeHTTP(w, r.WithContext(i.identityContext(r)))
@@ -890,6 +892,9 @@ func (i *instance) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Pattern == "POST /vela/v0/titles/{id}/watch" || r.Pattern == "POST /vela/v0/playback" {
 		r = r.WithContext(context.WithValue(r.Context(), requestReceivedKey{}, received))
+	}
+	if r.Pattern == "POST /vela/v0/playback" {
+		r = r.WithContext(context.WithValue(r.Context(), playbackRequestTimeKey{}, playbackRequestTime))
 	}
 	if r.Pattern == "" || r.Pattern == "/vela/v0/" || (r.Method != "POST" && r.Method != "PATCH" && r.Method != "DELETE") {
 		i.mux.ServeHTTP(w, r)

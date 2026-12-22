@@ -31,6 +31,9 @@ type AutomaticPlayback struct {
 	Preferences                Preferences
 	Streams                    []core.StreamInfo
 	Release                    string
+	// Foreground marks a play response that waits for the lookup. The queue
+	// and the decision of one Play share a single allowance per lookup.
+	Foreground bool
 }
 
 // NeededAutomaticLanguages is conservative when playback or language evidence is

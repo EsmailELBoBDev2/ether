@@ -405,3 +405,39 @@ func TestPreparedSubtitleOfferKeepsItsRevision(t *testing.T) {
 	}
 	r.Close()
 }
+
+func TestPreparedSubtitleSlowSearchDelaysOnePlayOnce(t *testing.T) {
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	defer server.Close()
+	defer close(release)
+	s := New(Options{
+		Config: config.OpenSubtitles{Enabled: true, APIKey: "offline"}, CacheDir: t.TempDir(),
+		BaseURL: server.URL, HTTPClient: server.Client(),
+	})
+	var work lifecycle.Group
+	defer work.Close()
+	p := automaticFixture()
+	p.Foreground = true
+	src := PreparedTrackSource{ReleaseID: "copy"}
+	budget := NewAutomaticBudget(store.OpenTest(t))
+	s.PrepareTracks(t.Context(), work.Start, budget, p, src, time.Now().Add(20*time.Millisecond))
+	// The decision's own allowance would outlast this test. It must return
+	// because the queue already used the wait for this lookup.
+	if tracks := s.PrepareTracks(t.Context(), work.Start, budget, p, src, time.Now().Add(time.Hour)); len(tracks) != 0 {
+		t.Fatalf("pending search returned tracks: %v", tracks)
+	}
+	s.prepared.mu.Lock()
+	lookup := s.prepared.lookups[s.preparedLookupKey(p, src, NeededAutomaticLanguages(p)[0])]
+	s.prepared.mu.Unlock()
+	select {
+	case <-lookup.done:
+		t.Fatal("second response waited for the search to end")
+	default:
+	}
+}

@@ -54,7 +54,7 @@ func (s subtitleSurface) ProjectSourceTracks(ctx context.Context, request fronte
 		Preferences: subtitles.Preferences{Mode: rules.SubtitleMode, Style: rules.SubtitleStyle}, Streams: info.Streams}
 	deadline := request.BackgroundUntil
 	if !request.RequestedAt.IsZero() {
-		p.AtStart = true
+		p.AtStart, p.Foreground = true, true
 		deadline = frontend.StartupTrackDeadline(request.RequestedAt, request.SourceOpenedAt)
 	}
 	if request.Access.Protocol == "plex" {

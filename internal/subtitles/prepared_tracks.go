@@ -36,6 +36,7 @@ type preparedTrackLookupKey struct {
 type preparedTrackLookup struct {
 	done      chan struct{}
 	until     time.Time
+	waitUntil time.Time // the first play response's deadline
 	candidate *Candidate
 	settled   bool
 }
@@ -116,10 +117,20 @@ func (s *Service) PrepareTracks(ctx context.Context, start func(func(context.Con
 				continue
 			}
 		} else {
+			wait := ctx
+			if p.Foreground {
+				var cancel context.CancelFunc
+				wait, cancel = context.WithDeadline(ctx, s.prepared.responseDeadline(lookup, deadline))
+				defer cancel()
+			}
 			select {
 			case <-lookup.done:
-			case <-ctx.Done():
-				return tracks
+			default:
+				select {
+				case <-lookup.done:
+				case <-wait.Done():
+					return tracks
+				}
 			}
 		}
 		if lookup.candidate != nil && ctx.Err() == nil {
@@ -129,6 +140,20 @@ func (s *Service) PrepareTracks(ctx context.Context, start func(func(context.Con
 		}
 	}
 	return tracks
+}
+
+// responseDeadline keeps a slow search from delaying one Play twice, once in
+// its queue request and again in its decision.
+func (t *preparedTracks) responseDeadline(lookup *preparedTrackLookup, deadline time.Time) time.Time {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if lookup.waitUntil.IsZero() {
+		lookup.waitUntil = deadline
+	}
+	if lookup.waitUntil.Before(deadline) {
+		return lookup.waitUntil
+	}
+	return deadline
 }
 
 func (s *Service) preparedLookupKey(p AutomaticPlayback, src PreparedTrackSource, lang string) preparedTrackLookupKey {

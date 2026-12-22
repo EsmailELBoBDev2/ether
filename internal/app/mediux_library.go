@@ -199,7 +199,7 @@ func (m *ownerMediUX) MediUXLibraryImage(ctx context.Context, owner int64, id, k
 			continue
 		}
 		if !placeholder {
-			return m.fetchArtwork(ctx, sample.Image, true, false)
+			return m.fetchMediuxThumbnail(ctx, sample.Image)
 		}
 		return m.fetchMediuxPlaceholder(ctx, sample.Image)
 	}

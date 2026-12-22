@@ -67,6 +67,8 @@ func (f *mediuxLibraryTransport) RoundTrip(req *http.Request) (*http.Response, e
 	case "/assets/original/" + routeSweepMediUXPosterID + ".jpg":
 		header.Set("Content-Type", "image/jpeg")
 		body = bytes.NewReader(f.poster)
+	case "/assets/w300/" + routeSweepMediUXPosterID + ".avif", "/assets/placeholder/" + routeSweepMediUXPosterID + ".avif":
+		return &http.Response{StatusCode: http.StatusNotFound, Header: header, Body: http.NoBody}, nil
 	default:
 		return nil, fmt.Errorf("unexpected Mediux lookup %s", path)
 	}
@@ -164,6 +166,15 @@ func TestMediUXLibraryPreviewApplyAdditionAndUndo(t *testing.T) {
 	if job.Phase != "ready" || job.WithSets != 3 || job.Scanned != count || job.Eligible != 2 || len(job.Samples) != 2 || job.Samples[0].Creator != "fav" {
 		t.Fatalf("preview = %+v", job)
 	}
+	sample := httptest.NewRequest(http.MethodGet, endpoint+"/"+job.ID+"/images/"+job.Samples[0].Key, nil).WithContext(ctx)
+	sample.RemoteAddr = "127.0.0.1:1000"
+	sample.Header.Set("X-Ether-Admin-Token", "test-owner")
+	sampleImage := httptest.NewRecorder()
+	a.Handler().ServeHTTP(sampleImage, sample)
+	if sampleImage.Code != http.StatusOK || sampleImage.Header().Get("Content-Type") != "image/jpeg" ||
+		!bytes.Equal(sampleImage.Body.Bytes(), jpegData.Bytes()) {
+		t.Fatalf("library sample original fallback: %d %s", sampleImage.Code, sampleImage.Header().Get("Content-Type"))
+	}
 	if _, err := a.artwork.ReadMediUXApplication(ctx, ownerID, artworkservice.MediUXLibraryChild(job.ID, core.MovieKey(6100))); err != core.ErrNotFound {
 		t.Fatalf("preview wrote artwork: %v", err)
 	}
@@ -228,9 +239,14 @@ func TestMediUXLibraryPreviewApplyAdditionAndUndo(t *testing.T) {
 	assertStamp(6103, "owner:later")
 	transport.mu.Lock()
 	defer transport.mu.Unlock()
-	for _, path := range []string{"/movies/6101/sets", "/movies/6102/sets", "/movie-set/10"} {
+	for _, path := range []string{"/movies/6101/sets", "/movies/6102/sets", "/movie-set/10", "/config"} {
 		if count := transport.calls[path]; count != 0 {
 			t.Errorf("unexpected lookup %s (%d calls)", path, count)
+		}
+	}
+	for _, path := range []string{"/assets/w300/" + routeSweepMediUXPosterID + ".avif", "/assets/placeholder/" + routeSweepMediUXPosterID + ".avif"} {
+		if count := transport.calls[path]; count != 1 {
+			t.Errorf("missing rendition %s was requested %d times, want 1", path, count)
 		}
 	}
 	if count := transport.calls["/movies/6100/sets"]; count != 1 {

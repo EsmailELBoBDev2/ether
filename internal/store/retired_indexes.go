@@ -90,9 +90,29 @@ func IndexRetired(d Dialect, name string) bool {
 
 var indexStatementStart = regexp.MustCompile(`(?i)\b(?:CREATE\s+(?:UNIQUE\s+)?|DROP\s+)INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+(?:NOT\s+)?EXISTS\s+)?"?([A-Za-z_][A-Za-z_0-9]*)"?`)
 
+// retiredScripts remembers what WithoutRetired answered: planning an upgrade
+// reads every migration's script many times.
+var retiredScripts sync.Map // retiredScript -> string
+
+type retiredScript struct {
+	dialect Dialect
+	script  string
+}
+
 // WithoutRetired is script without the statements that create or drop an
-// index retired on d. Everything else in it stays byte for byte.
+// index retired on d. Everything else in it stays byte for byte. The names
+// are registered by init functions, before anything asks.
 func WithoutRetired(d Dialect, script string) string {
+	key := retiredScript{d, script}
+	if out, ok := retiredScripts.Load(key); ok {
+		return out.(string)
+	}
+	out := withoutRetired(d, script)
+	retiredScripts.Store(key, out)
+	return out
+}
+
+func withoutRetired(d Dialect, script string) string {
 	var out strings.Builder
 	rest, changed := script, false
 	for {

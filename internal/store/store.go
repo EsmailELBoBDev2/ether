@@ -921,26 +921,37 @@ func migrateSQLitePlan(ctx context.Context, db *sql.DB, log *slog.Logger, progre
 	if _, err := db.ExecContext(ctx, createMigrationsTable); err != nil {
 		return err
 	}
+	// Asking what is recorded writes nothing, and until the schema is
+	// complete a connection prepares for title writes at every checkout.
+	read := withoutSQLiteSession(ctx)
 	applied := func(m migration) (bool, error) {
 		var n int
-		err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations WHERE component=? AND version=?`,
+		err := db.QueryRowContext(read, `SELECT COUNT(*) FROM schema_migrations WHERE component=? AND version=?`,
 			m.component, m.version).Scan(&n)
 		if err != nil || n > 0 || len(m.sqliteIndexes) == 0 {
 			return n > 0, err
 		}
-		return sqliteIndexesReady(ctx, db, m.sqliteIndexes)
+		return sqliteIndexesReady(read, db, m.sqliteIndexes)
+	}
+	recorded, err := recordedMigrations(read, db)
+	if err != nil {
+		return err
 	}
 	// Counted up front for progress; each is checked again right before it
 	// runs, because a migration may record another as applied.
 	var pending []migration
 	for _, m := range steps {
-		done, err := applied(m)
-		if err != nil {
-			return err
+		if recorded[migrationVersion{m.component, m.version}] {
+			continue
 		}
-		if !done {
-			pending = append(pending, m)
+		if len(m.sqliteIndexes) != 0 {
+			if ready, err := sqliteIndexesReady(read, db, m.sqliteIndexes); err != nil {
+				return err
+			} else if ready {
+				continue
+			}
 		}
+		pending = append(pending, m)
 	}
 	for i, m := range pending {
 		if done, err := applied(m); err != nil {
@@ -1009,6 +1020,9 @@ func applySQLiteStep(ctx context.Context, db *sql.DB, log *slog.Logger, progress
 			return fmt.Errorf("migration %s/%d: %w", m.component, m.version, err)
 		}
 		return nil
+	}
+	if schemaOnly(m) {
+		ctx = withoutSQLiteSession(ctx)
 	}
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {

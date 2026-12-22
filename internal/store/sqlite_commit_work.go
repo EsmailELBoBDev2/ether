@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -158,6 +159,27 @@ func (c *sqliteConn) setupSession(ctx context.Context) {
 		c.watched = append(c.watched, work.Tables...)
 	}
 	c.sessionReady = ready
+}
+
+type withoutSessionKey struct{}
+
+// withoutSQLiteSession takes a writer connection as it is: the caller writes
+// no row that commit work follows, so the connection need not prepare for it.
+// The next checkout without this prepares it. Schema migrations use it: while
+// some of a work's tables do not exist yet, the setup of every work runs
+// again at each checkout, and there are over a thousand migrations.
+func withoutSQLiteSession(ctx context.Context) context.Context {
+	return context.WithValue(ctx, withoutSessionKey{}, true)
+}
+
+// schemaOnly reports whether m's script changes the schema and no row.
+func schemaOnly(m migration) bool {
+	if m.sqliteApply != nil || m.sqliteChunk != nil {
+		return false
+	}
+	return !slices.ContainsFunc(topLevelStatements(m.sqlFor(SQLite)), func(statement string) bool {
+		return splitWrittenTable.MatchString(statement) || strings.HasPrefix(strings.ToUpper(statement), "WITH")
+	})
 }
 
 // setupPlanSession gives a read-only connection the TEMP tables of the

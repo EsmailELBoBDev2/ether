@@ -171,6 +171,11 @@ func (g *writeGate) swapTurn(ctx context.Context, db *sql.DB, table string, requ
 	}
 	if copying {
 		g.noteSwapProgress()
+		if !g.mustSwap(table) {
+			// Another run began it. A copy is worth its time only for a table
+			// whose own builds hold the writer for too long, and none has here.
+			return false, w.abandon(ctx, db, "its indexes are built in place first")
+		}
 		return false, w.continueSwap(ctx, db)
 	}
 	if requested != nil {

@@ -403,6 +403,17 @@ func (g *writeGate) swapsForIndex(table string, rows int64) bool {
 	return time.Duration(g.swaps.holds[table]*float64(rows)) > longestIndexHold
 }
 
+// mustSwap reports whether this process has measured a build on table, without
+// which it begins no swap of it.
+func (g *writeGate) mustSwap(table string) bool {
+	if g.swaps.everyTable.Load() {
+		return true
+	}
+	g.swaps.mu.Lock()
+	defer g.swaps.mu.Unlock()
+	return g.swaps.holds[table] != 0
+}
+
 // createIndexAnalyzedTx is CreateIndexAnalyzed inside the caller's
 // transaction: the index and statistics from every one of its rows. The
 // connection's analysis limit is put back before the transaction ends.

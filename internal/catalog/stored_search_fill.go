@@ -181,12 +181,8 @@ func (f *storedFill) Next(ctx context.Context) (done bool, err error) {
 var errStoredFillComplete = errors.New("the stored search index is complete")
 
 func (f *storedFill) clear(tables ...[]string) func() func(context.Context) (bool, error) {
-	drop := func(ctx context.Context) (done bool, err error) {
-		err = store.RunChunkTx(ctx, f.db, func(tx *sql.Tx) error {
-			done, err = store.DropSQLiteTables(ctx, tx, slices.Concat(tables...)...)
-			return err
-		})
-		return done && err == nil, err
+	drop := func(ctx context.Context) (bool, error) {
+		return store.DropSQLiteTablesTurn(ctx, f.db, slices.Concat(tables...)...)
 	}
 	return func() func(context.Context) (bool, error) { return drop }
 }

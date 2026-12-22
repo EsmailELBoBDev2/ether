@@ -264,6 +264,40 @@ func (p *SQLiteTurnPace) Step(step OnlineStep) OnlineStep {
 	}
 }
 
+// DropSQLiteTablesTurn takes a turn of DropSQLiteTables. It first reads what
+// the turn drops, holding nothing: from a cold disk that is what takes long.
+func DropSQLiteTablesTurn(ctx context.Context, db *sql.DB, tables ...string) (done bool, err error) {
+	for _, table := range tables {
+		var ddl string
+		if err := db.QueryRowContext(ctx, `SELECT COALESCE((SELECT sql FROM main.sqlite_schema WHERE type='table' AND name=?),'')`, table).Scan(&ddl); err != nil {
+			return false, err
+		}
+		if ddl == "" {
+			continue
+		}
+		if !strings.HasPrefix(strings.ToUpper(ddl), "CREATE VIRTUAL") {
+			from := quoteIdent(table) + " NOT INDEXED"
+			var index string
+			if err := db.QueryRowContext(ctx, sqliteTableIndex, table).Scan(&index); err == nil {
+				from = quoteIdent(table) + " INDEXED BY " + quoteIdent(index)
+			} else if !errors.Is(err, sql.ErrNoRows) {
+				return false, err
+			}
+			var rows int64
+			// A partial index cannot be named without its terms: it is small.
+			_ = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+from).Scan(&rows)
+		}
+		break
+	}
+	err = RunChunkTx(ctx, db, func(tx *sql.Tx) error {
+		done, err = DropSQLiteTables(ctx, tx, tables...)
+		return err
+	})
+	return done && err == nil, err
+}
+
+const sqliteTableIndex = `SELECT name FROM main.sqlite_schema WHERE type='index' AND tbl_name=? AND sql IS NOT NULL ORDER BY name LIMIT 1`
+
 // DropSQLiteTables drops the first of tables that exists, one b-tree in each
 // turn: SQLite visits every page of a b-tree it drops, about 1.6 s for each GB.
 // It reports whether none is left.
@@ -275,7 +309,7 @@ func DropSQLiteTables(ctx context.Context, tx *sql.Tx, tables ...string) (bool, 
 			continue
 		}
 		var index string
-		err := tx.QueryRowContext(ctx, `SELECT name FROM main.sqlite_schema WHERE type='index' AND tbl_name=? AND sql IS NOT NULL LIMIT 1`, table).Scan(&index)
+		err := tx.QueryRowContext(ctx, sqliteTableIndex, table).Scan(&index)
 		switch {
 		case err == nil:
 			_, err = tx.ExecContext(ctx, `DROP INDEX main.`+quoteIdent(index))

@@ -775,10 +775,8 @@ func (c *Catalog) tierCleanup(ctx context.Context, p *TierMigration) error {
 		if !c.waitTierUnpaused(ctx, p) {
 			return ctx.Err()
 		}
-		if err := store.RunChunkTx(ctx, c.db, func(tx *sql.Tx) (err error) {
-			done, err = store.DropSQLiteTables(ctx, tx, tierOldFTS, tierOldTable)
-			return err
-		}); err != nil {
+		var err error
+		if done, err = store.DropSQLiteTablesTurn(ctx, c.db, tierOldFTS, tierOldTable); err != nil {
 			return fmt.Errorf("catalog: tier migration: drop the old rows: %w", err)
 		}
 	}

@@ -76,6 +76,7 @@ func TestTorBoxAuthenticatedTokenURL(t *testing.T) {
 
 func TestTorBoxTokenServerRelay(t *testing.T) {
 	const host = "first.edge.tb-cdn.future"
+	const alternate = "second.edge.tb-cdn.future"
 	const path = "/abc/01234567-89ab-cdef-0123-456789abcdef"
 	key := url.QueryEscape(responseCanary)
 	data := bytes.Repeat([]byte("test bytes\n"), 20_000)
@@ -109,7 +110,7 @@ func TestTorBoxTokenServerRelay(t *testing.T) {
 	})}
 	wire := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		sends.Add(1)
-		if r.URL.Host != host || r.URL.Path != path || r.URL.Query().Get("token") != responseCanary || r.Header.Get("Referer") != "" {
+		if (r.URL.Host != host && r.URL.Host != alternate) || r.URL.Path != path || r.URL.Query().Get("token") != responseCanary || r.Header.Get("Referer") != "" {
 			t.Error("TorBox relay used an unexpected route")
 			return nil, errors.New("unexpected media request")
 		}
@@ -163,9 +164,14 @@ func TestTorBoxTokenServerRelay(t *testing.T) {
 	if !svc.hasProviderLinkProof(p) || svc.hasProviderLinkProof(Payload{Provider: p.Provider, Kind: p.Kind, URL: p.URL, TorBoxTokenHost: host}) {
 		t.Fatal("cold playback accepted or lost provider provenance")
 	}
-	replayed := svc.replayProviderLink(p, "https://second.edge.tb-cdn.future"+path+"?token=")
+	replayed := svc.replayProviderLink(p, "https://"+alternate+path+"?token=")
 	if replayed.URL == "" || !svc.hasProviderLinkProof(replayed) || replayed.TorBoxTokenHost != host {
 		t.Fatal("approved edge did not preserve the original authority")
+	}
+	probeCtx := e.providerMediaContext(ctx, replayed.Provider, replayed.URL)
+	probeCtx = svc.withProviderLinkDNS(probeCtx, replayed, replayed.URL)
+	if got := e.probeLink(probeCtx, replayed.URL, 0, int64(len(data))); got != probeApproved {
+		t.Fatal("approved alternate did not serve bytes")
 	}
 	known := svc.replayProviderLink(p, "https://nexus-001.tb-cdn.earth"+path+"?token=")
 	if known.URL == "" || svc.replayProviderLink(known, "https://foreign.tb-cdn.another"+path+"?token=").URL != "" {

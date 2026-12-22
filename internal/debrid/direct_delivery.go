@@ -9,6 +9,15 @@ import (
 	"github.com/braedonsaunders/ether/internal/egress"
 )
 
+func (s *httpSource) MediaRelayReason() string {
+	s.f.mu.Lock()
+	defer s.f.mu.Unlock()
+	if s.f.pl.Kind == config.DebridTorBox {
+		return "TorBox files always play through Ether."
+	}
+	return ""
+}
+
 // DirectURL implements core.DirectURLSource. The link is the file's current
 // route and must still be fresh by the engine's own margin: an expired
 // signature is worse for a client than a relayed read, because a player has no
@@ -53,8 +62,6 @@ func directKind(p Payload) bool {
 	switch p.Kind {
 	case KindHTTP:
 		return p.PlainAddonStream && !p.MediaLink && !p.PluginStream && p.StreamProvider == "" && len(p.Headers) == 0
-	case config.DebridTorBox:
-		return p.TorBoxTokenHost == "" && !urlHasToken(p.URL)
 	case config.DebridDebridge:
 		return p.Redirectable
 	}

@@ -408,7 +408,7 @@ export const descriptors: Descriptor<SettingsSchemaMeta>[] = [
               {
                 help: {
                   source:
-                    "This setting applies to all playback apps. In Auto, an app can play straight from the source to save upload bandwidth or start sooner. Ether does not count this traffic in its bandwidth stats.",
+                    "This setting applies to all playback apps. In Auto, an app can play straight from the source to save upload bandwidth or start sooner. Ether does not count this traffic in its bandwidth stats. TorBox files always play through Ether.",
                 },
                 key: "mediaDelivery",
                 kind: "select",

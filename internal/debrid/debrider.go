@@ -39,8 +39,13 @@ func debriderMediaClient(base *http.Client, req *http.Request, key string) (*htt
 		req.URL.RawQuery != "" || req.URL.ForceQuery || key == "" {
 		return nil, fmt.Errorf("debrider: invalid authenticated media route: %w", ErrTransient)
 	}
-	req.URL.RawQuery = url.Values{"api_key": {key}}.Encode()
 	client := *base
+	next := client.Transport
+	if next == nil {
+		next = defaultMediaTransport
+	}
+	client.Transport = providerRedirectTransport{next: next, key: key, tokenTarget: req.URL.String(), debrider: true}
+	previous := base.CheckRedirect
 	client.CheckRedirect = func(next *http.Request, via []*http.Request) error {
 		decoded, err := url.QueryUnescape(next.URL.RawQuery)
 		if len(via) >= 10 || next.URL.Scheme != "https" || next.URL.User != nil || err != nil ||
@@ -48,8 +53,9 @@ func debriderMediaClient(base *http.Client, req *http.Request, key string) (*htt
 			return http.ErrUseLastResponse
 		}
 		next.Header.Del("Referer")
-		if base.CheckRedirect != nil {
-			return base.CheckRedirect(next, via)
+		*next = *next.WithContext(context.WithValue(next.Context(), providerMediaRedirectKey{}, true))
+		if previous != nil {
+			return previous(next, via)
 		}
 		return nil
 	}

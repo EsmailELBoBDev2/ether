@@ -282,6 +282,7 @@ type providerMediaRedirectKey struct{}
 type providerRedirectTransport struct {
 	next             http.RoundTripper
 	key, tokenTarget string
+	debrider         bool
 }
 
 func (t providerRedirectTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -291,16 +292,20 @@ func (t providerRedirectTransport) RoundTrip(req *http.Request) (*http.Response,
 	out := req
 	redirected, _ := req.Context().Value(providerMediaRedirectKey{}).(bool)
 	if !redirected && t.tokenTarget != "" && req.URL.String() == t.tokenTarget {
-		raw, ok := torBoxTokenSlot(t.tokenTarget, "", t.key)
-		if !ok || t.key == "" {
-			return nil, errProviderCredentialEcho
-		}
-		dest, err := url.Parse(raw)
-		if err != nil {
-			return nil, errMalformedProviderLink
-		}
 		out = req.Clone(req.Context())
-		out.URL = dest
+		if t.debrider {
+			out.URL.RawQuery = url.Values{"api_key": {t.key}}.Encode()
+		} else {
+			raw, ok := torBoxTokenSlot(t.tokenTarget, "", t.key)
+			if !ok || t.key == "" {
+				return nil, errProviderCredentialEcho
+			}
+			dest, err := url.Parse(raw)
+			if err != nil {
+				return nil, errMalformedProviderLink
+			}
+			out.URL = dest
+		}
 		out.Header.Del("Referer")
 	}
 	resp, err := t.next.RoundTrip(out)
@@ -375,18 +380,18 @@ func (e *Engine) doMediaRequest(hc *http.Client, req *http.Request) (*http.Respo
 			e.ownedHedge && (hc == e.hedge || hc == e.hedgeReplay)
 		client = *e.torBoxMedia.client(hc, e.now, atConnection, e.noteMediaRequest)
 	} else {
-		if route.key == config.DebridDebrider {
-			authenticated, err := debriderMediaClient(hc, req, key)
-			if err != nil {
-				return nil, err
-			}
-			client = *authenticated
-		}
 		next := hc.Transport
 		if next == nil {
 			next = defaultMediaTransport
 		}
 		client.Transport = mediaRequestLogger{next, e}
+		if route.key == config.DebridDebrider {
+			authenticated, err := debriderMediaClient(&client, req, key)
+			if err != nil {
+				return nil, err
+			}
+			client = *authenticated
+		}
 	}
 	var tokenTarget string
 	if route.key == config.DebridTorBox {

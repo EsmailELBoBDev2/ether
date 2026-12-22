@@ -59,7 +59,7 @@ func Builtins() []Builtin {
 		}}},
 		{ID: "mediaDelivery", ConfigKey: "server", Label: extend.T("Media delivery"), Schema: Schema{Groups: []Group{
 			{ID: "delivery", Title: extend.T("Media delivery"), Fields: []Field{
-				{Key: "mediaDelivery", Label: extend.T("Delivery"), Kind: KindSelect, Help: extend.T("This setting applies to all playback apps. In Auto, an app can play straight from the source to save upload bandwidth or start sooner. Ether does not count this traffic in its bandwidth stats."), Options: []Option{{Value: "relay", Label: extend.T("Relay through Ether")}, {Value: "auto", Label: extend.T("Auto")}, {Value: "redirect", Label: extend.T("Redirect to the source")}}},
+				{Key: "mediaDelivery", Label: extend.T("Delivery"), Kind: KindSelect, Help: extend.T("This setting applies to all playback apps. In Auto, an app can play straight from the source to save upload bandwidth or start sooner. Ether does not count this traffic in its bandwidth stats. TorBox files always play through Ether."), Options: []Option{{Value: "relay", Label: extend.T("Relay through Ether")}, {Value: "auto", Label: extend.T("Auto")}, {Value: "redirect", Label: extend.T("Redirect to the source")}}},
 			}},
 		}}},
 		// CACHE

@@ -308,3 +308,58 @@ func TestProviderClaimCredentialEchoDoesNotGrantOwnership(t *testing.T) {
 		t.Fatal("unsafe receipt persisted or granted ownership")
 	}
 }
+
+func TestProviderMediaRequestContract(t *testing.T) {
+	fixtures := map[string]struct{ route, authQuery string }{
+		config.DebridRealDebrid: {"https://42.download.real-debrid.com/d/opaque-link/Movie.mkv", ""},
+		config.DebridTorBox:     {"https://nexus-001.wnam.tb-cdn.io/123/01234567-89ab-cdef-0123-456789abcdef?token=", "token"},
+		config.DebridTorrin:     {"https://cdn.torrin.app/download/opaque-link/Movie.mkv", ""},
+		config.DebridAllDebrid:  {"https://n1.alldebrid.com/dl/opaque-link/Movie.mkv", ""},
+		config.DebridPremiumize: {"https://cdn.premiumize.me/file/opaque-link/Movie.mkv?sig=media-signature", ""},
+		config.DebridDebridLink: {"https://cdn.debrid-link.com/d/opaque-link/Movie.mkv", ""},
+		config.DebridOffcloud:   {"https://files.offcloud.com/cloud/download/opaque-link/Movie.mkv", ""},
+		config.DebridDebridge:   {"https://debridge.example.com/streams/opaque-link?signature=media-signature", ""},
+		config.DebridEasyDebrid: {"https://cdn.easydebrid.com/download/opaque-link?signature=media-signature", ""},
+		config.DebridDebrider:   {"https://debrider.app" + debriderPath + testHash + "/Movie.mkv", "api_key"},
+	}
+	for _, kind := range config.DebridKinds {
+		t.Run(kind, func(t *testing.T) {
+			f, ok := fixtures[kind]
+			if !ok {
+				t.Fatal("missing media contract")
+			}
+			const mediaByte = "a"
+			client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				echo := providerCredentialEcho(responseCanary, r.URL.String())
+				if echo != (f.authQuery != "") || f.authQuery != "" && r.URL.Query().Get(f.authQuery) != responseCanary ||
+					r.Header.Get("Authorization") != "" || r.Header.Get("Referer") != "" || r.Header.Get("Range") != "bytes=0-0" {
+					t.Error("incorrect provider media request")
+				}
+				return &http.Response{StatusCode: http.StatusPartialContent, Header: http.Header{"Content-Range": {"bytes 0-0/1"}},
+					ContentLength: 1, Request: r, Body: io.NopCloser(strings.NewReader(mediaByte))}, nil
+			})}
+			e := NewEngine(nil, EngineOptions{HTTPClient: client, HedgeClient: client})
+			defer e.Close()
+			ctx := context.WithValue(t.Context(), providerMediaKey{}, mediaRoute{key: kind})
+			ctx = context.WithValue(ctx, providerMediaCredentialKey{}, responseCanary)
+			if kind == config.DebridTorBox {
+				ctx = context.WithValue(ctx, torBoxTokenTargetKey{}, f.route)
+			}
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, f.route, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Range", "bytes=0-0")
+			resp, err := e.doMediaRequest(client, req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			body, err := io.ReadAll(resp.Body)
+			if err != nil || resp.StatusCode != http.StatusPartialContent || string(body) != mediaByte ||
+				providerCredentialEcho(responseCanary, resp.Request.URL.String()) {
+				t.Fatal("media byte did not reach the relay safely")
+			}
+		})
+	}
+}

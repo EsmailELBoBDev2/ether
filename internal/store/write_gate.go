@@ -584,6 +584,11 @@ func (g *writeGate) acquire(ctx context.Context) (err error) {
 		// and a hold on background writers does not park it.
 		censusRequestBackgroundTurn(ctx)
 	case lowPriority:
+		if ctx.Value(bulkMaintenanceWriterKey{}) != nil {
+			if err := g.waitSnapshotWAL(ctx); err != nil {
+				return writerWaitError(err)
+			}
+		}
 		if err := g.waitBackgroundHold(ctx); err != nil {
 			return err
 		}

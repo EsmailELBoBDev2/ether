@@ -26,6 +26,9 @@ const pruneYield = 5 * time.Millisecond
 //
 // Multi-column keys use a row value: (a,b) IN (SELECT a,b ...).
 func PruneBatched(ctx context.Context, db *sql.DB, del string, args ...any) (int64, error) {
+	if SQLiteBackgroundWriter(ctx) {
+		ctx = BulkMaintenanceWrite(ctx)
+	}
 	args = append(args[:len(args):len(args)], PruneBatch)
 	var total int64
 	for {
@@ -68,6 +71,14 @@ func HasWork(ctx context.Context, db *sql.DB, rows string, args ...any) (bool, e
 // PostgreSQL work routed through WorkDB uses the background pool.
 func MaintenanceWrite(ctx context.Context) context.Context {
 	return WithBackgroundDB(ctx)
+}
+
+type bulkMaintenanceWriterKey struct{}
+
+// BulkMaintenanceWrite marks independent retention and cleanup jobs. Their
+// writer turns can pause while an upgrade snapshot prevents checkpoints.
+func BulkMaintenanceWrite(ctx context.Context) context.Context {
+	return MaintenanceWrite(context.WithValue(ctx, bulkMaintenanceWriterKey{}, true))
 }
 
 // PruneBatchedIfAny is PruneBatched for idle maintenance: it deletes only

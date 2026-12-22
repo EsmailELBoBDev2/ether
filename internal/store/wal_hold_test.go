@@ -452,6 +452,184 @@ func openAsServer(ctx context.Context, dir string, online bool) (*sql.DB, error)
 	return db, err
 }
 
+type snapshotWaitContext struct {
+	context.Context
+	entered func()
+}
+
+func (c snapshotWaitContext) Done() <-chan struct{} {
+	c.entered()
+	return c.Context.Done()
+}
+
+func TestSnapshotWALPausesBulkWriters(t *testing.T) {
+	for _, outcome := range []string{"publish", "copy fails", "stop and restart"} {
+		t.Run(outcome, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			dir, gate := holdLibrary(t)
+			addMigrations(migration{component: "hold", version: 2, registered: true,
+				sql: `CREATE TABLE small_upgrade(id INTEGER PRIMARY KEY)`})
+			db, err := openAsServer(ctx, dir, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			if !UpgradeSnapshotPending(ctx, db) {
+				t.Fatal("fixture did not install the snapshot fence")
+			}
+			if size := measuredWAL(t, gate); size > holdBudget {
+				t.Fatalf("WAL already exceeds the budget: %d bytes", size)
+			}
+			if err := WaitWALBudget(WithSQLiteBackgroundWriter(ctx), db); err != nil {
+				t.Fatalf("background bulk writer paused under budget: %v", err)
+			}
+			if _, err := db.ExecContext(ctx, holdRows); err != nil {
+				t.Fatal(err)
+			}
+			if size := measuredWAL(t, gate); size <= holdBudget {
+				t.Fatalf("fixture did not exceed the budget: %d bytes", size)
+			}
+			if err := WaitWALBudget(WithSQLiteBackgroundWriter(ctx), db); err != nil {
+				t.Fatalf("background writer waited before the copy started: %v", err)
+			}
+			if _, err := db.ExecContext(BulkMaintenanceWrite(ctx), `INSERT INTO small_upgrade VALUES (0)`); err != nil {
+				t.Fatalf("maintenance waited before the copy started: %v", err)
+			}
+			if outcome == "copy fails" {
+				// The copy cannot remove or replace this nonempty directory.
+				tmp := filepath.Join(dir, "ether.db"+PreMigrateSuffix+".tmp")
+				if err := os.MkdirAll(filepath.Join(tmp, "obstruction"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// Pause the real copier on entry to SQLite after it has published
+			// the wait signal. Its context is independent of the writers'.
+			copyCtx, cancelCopy := context.WithCancel(ctx)
+			defer cancelCopy()
+			copyStarted, releaseCopy := make(chan struct{}), make(chan struct{})
+			unblockCopy := sync.OnceFunc(func() { close(releaseCopy) })
+			defer unblockCopy()
+			copyResult := make(chan error, 1)
+			copyWait := snapshotWaitContext{copyCtx, sync.OnceFunc(func() {
+				close(copyStarted)
+				<-releaseCopy
+			})}
+			go func() { copyResult <- FinishUpgradeSnapshot(copyWait, db) }()
+			select {
+			case <-copyStarted:
+				if gate.snapshot.Load().copying.Load() == nil {
+					t.Fatal("copier has not published its wait signal")
+				}
+			case err := <-copyResult:
+				t.Fatalf("copy returned before writers could observe it: %v", err)
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+
+			// Both entry points must wait before they can take a writer turn.
+			start := func(run func(context.Context) error) <-chan error {
+				t.Helper()
+				entered, result := make(chan struct{}), make(chan error, 1)
+				wait := snapshotWaitContext{ctx, sync.OnceFunc(func() { close(entered) })}
+				go func() { result <- run(wait) }()
+				select {
+				case <-entered:
+				case err := <-result:
+					t.Fatalf("background writer did not wait: %v", err)
+				case <-ctx.Done():
+					t.Fatal(ctx.Err())
+				}
+				return result
+			}
+			bulk := start(func(ctx context.Context) error { return WaitWALBudget(WithSQLiteBackgroundWriter(ctx), db) })
+			chunk := start(func(ctx context.Context) error {
+				return RunChunkTx(ctx, db, func(tx *sql.Tx) error {
+					_, err := tx.ExecContext(ctx, `INSERT INTO small_upgrade VALUES (2)`)
+					return err
+				})
+			})
+			cleanup := start(func(ctx context.Context) error {
+				_, err := db.ExecContext(BulkMaintenanceWrite(ctx), `DELETE FROM small_upgrade WHERE id=0`)
+				return err
+			})
+			if err := WaitWALBudget(ctx, db); err != nil {
+				t.Fatalf("foreground writer paused: %v", err)
+			}
+			if _, err := db.ExecContext(ctx, `INSERT INTO small_upgrade VALUES (1)`); err != nil {
+				t.Fatalf("foreground write while both background writers wait: %v", err)
+			}
+			before := measuredWAL(t, gate)
+			if n := holdCount(gate); n != 0 {
+				t.Fatalf("%d checkpoint holds began before the fence came down", n)
+			}
+			for _, result := range []<-chan error{bulk, chunk, cleanup} {
+				select {
+				case err := <-result:
+					t.Fatalf("background writer returned before the copy ended: %v", err)
+				default:
+				}
+			}
+
+			var wantErr error
+			if outcome == "stop and restart" {
+				cancelCopy()
+				wantErr = context.Canceled
+			}
+			unblockCopy()
+			select {
+			case err := <-copyResult:
+				if !errors.Is(err, wantErr) {
+					t.Fatalf("snapshot copy returned %v, wanted %v", err, wantErr)
+				}
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			for _, result := range []<-chan error{bulk, chunk, cleanup} {
+				select {
+				case err := <-result:
+					if !errors.Is(err, wantErr) {
+						t.Fatalf("background writer returned %v, wanted %v", err, wantErr)
+					}
+				case <-ctx.Done():
+					t.Fatal(ctx.Err())
+				}
+			}
+			checkDB, wantSum := db, 3
+			if wantErr != nil {
+				if ctx.Err() != nil || !UpgradeSnapshotPending(ctx, db) || measuredWAL(t, gate) != before {
+					t.Fatal("cancelling only the copier must preserve the fence and stop waiting bulk writes")
+				}
+				if err := db.Close(); err != nil {
+					t.Fatal(err)
+				}
+				reopened, err := openAsServer(ctx, dir, true)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer reopened.Close()
+				if err := FinishUpgradeSnapshot(ctx, reopened); err != nil {
+					t.Fatal(err)
+				}
+				if err := WaitWALBudget(WithSQLiteBackgroundWriter(ctx), reopened); err != nil {
+					t.Fatal(err)
+				}
+				checkDB, wantSum = reopened, 1
+			}
+			if UpgradeSnapshotPending(ctx, checkDB) {
+				t.Fatal("snapshot fence remains after the copy ended")
+			}
+			if after := measuredWAL(t, gate); after >= before || after > holdBudget {
+				t.Fatalf("WAL should shrink below budget: before=%d after=%d", before, after)
+			}
+			var rows, sum int
+			if err := checkDB.QueryRowContext(ctx, `SELECT COUNT(*), SUM(id) FROM small_upgrade`).Scan(&rows, &sum); err != nil || rows != 2 || sum != wantSum {
+				t.Fatalf("rows = %d, sum = %d, want 2 rows and sum %d: %v", rows, sum, wantSum, err)
+			}
+		})
+	}
+}
+
 // Under the pre-migrate snapshot fence nothing checkpoints, so no hold may
 // begin: nothing could end it before the fence comes down, and the fence
 // comes down only after the open returns. A server whose migrations, or

@@ -11,6 +11,31 @@ import (
 // TestTierPinnedIndexesCoverIndexedBy: every catalog_titles index a query
 // pins goes through c.indexedBy (which the tier swap turns off while it
 // rebuilds them) and is in tierPinnedIndexes, rebuilt first.
+// A tier migration that an earlier release began goes on with the indexes of
+// this one: without those retired since, and with those built since.
+func TestTierMigrationKeepsToThisReleasesIndexes(t *testing.T) {
+	c := admissionCatalog(t)
+	ctx := t.Context()
+	if err := c.setMeta(ctx, tierMetaIndex, `[{"Name":"catalog_titles_type_status","SQL":"CREATE INDEX catalog_titles_type_status ON catalog_titles(type,status)"},
+		{"Name":"catalog_titles_sort","SQL":"CREATE INDEX catalog_titles_sort ON catalog_titles(sort_title)"}]`); err != nil {
+		t.Fatal(err)
+	}
+	defs, err := c.tierIndexDefs(ctx)
+	if err != nil || len(defs) != 1 || defs[0].Name != "catalog_titles_sort" {
+		t.Fatalf("the list goes on with %+v, %v", defs, err)
+	}
+	if _, err := c.db.ExecContext(ctx, `DROP INDEX `+titleChildrenIndex+`; CREATE INDEX `+tierTempIndex+`catalog_titles_type_status ON catalog_titles(type,status)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.tierMissingIndexes(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var built, left int
+	if err := c.db.QueryRowContext(ctx, `SELECT COUNT(*) FILTER (WHERE name=?), COUNT(*) FILTER (WHERE name LIKE '%type_status') FROM sqlite_schema`, titleChildrenIndex).Scan(&built, &left); err != nil || built != 1 || left != 0 {
+		t.Fatalf("built %d, retired left %d, %v", built, left, err)
+	}
+}
+
 func TestTierPinnedIndexesCoverIndexedBy(t *testing.T) {
 	files, err := filepath.Glob("*.go")
 	if err != nil {

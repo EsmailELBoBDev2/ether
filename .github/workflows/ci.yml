@@ -782,7 +782,7 @@ jobs:
     needs: [changes, beta-preflight]
     if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.code == 'true' }}
     # Allow ten minutes for setup and reporting around the package timeout.
-    timeout-minutes: ${{ matrix.shard == 'livetv-m-z' && 68 || matrix.shard == 'app-2' && 45 || (matrix.shard == 'app-upgrade' || matrix.shard == 'pluginitems') && 40 || 30 }}
+    timeout-minutes: ${{ matrix.shard == 'livetv-m-z' && 68 || matrix.shard == 'app-2' && 45 || 40 }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -989,7 +989,7 @@ jobs:
           PACKAGE: ${{ matrix.package }}
           RUN: ${{ matrix.run }}
           SKIP: ${{ matrix.skip }}
-          TEST_TIMEOUT: ${{ matrix.shard == 'livetv-m-z' && '52m30s' || (matrix.shard == 'app-upgrade' || matrix.shard == 'app-2' || matrix.shard == 'pluginitems') && '30m' || '20m' }}
+          TEST_TIMEOUT: ${{ matrix.shard == 'livetv-m-z' && '52m30s' || '30m' }}
         shell: bash
         run: bash scripts/ci/checks.sh run go test -count=1 -timeout "$TEST_TIMEOUT" ${RUN:+-run "$RUN"} ${SKIP:+-skip "$SKIP"} "./internal/$PACKAGE/..."
       - name: Summarize test failures

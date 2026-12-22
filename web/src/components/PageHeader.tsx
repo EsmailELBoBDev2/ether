@@ -85,8 +85,8 @@ function AlarmDot({ status }: { status: (PageStatus | undefined)[] }) {
   if (!alarm) return null;
   return (
     <>
-      <StatusDot level={alarm.level} className="size-2 [&>span]:size-2" />
-      <span className="sr-only">{` ${LEVEL_LABEL[alarm.level]}`}</span>
+      <StatusDot level={alarm.level} className="size-2 [&>span]:size-2" />{" "}
+      <span className="sr-only">{LEVEL_LABEL[alarm.level]}</span>
     </>
   );
 }
@@ -344,7 +344,10 @@ export function HeaderTabs({
       <TabCount count={tab.count} />
       <AlarmDot status={[tab.status]} />
       {sectionOf(tab) ? (
-        <span className="truncate font-normal text-fg-muted">{` · ${sectionOf(tab)}`}</span>
+        <>
+          {" "}
+          <span className="truncate font-normal text-fg-muted">· {sectionOf(tab)}</span>
+        </>
       ) : null}
     </>
   );

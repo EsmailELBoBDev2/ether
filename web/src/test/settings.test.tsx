@@ -1041,7 +1041,9 @@ describe("Settings", () => {
     fireEvent.click(screen.getAllByRole("button", { name: "Display language" })[0]!);
     fireEvent.click(await screen.findByRole("menuitemradio", { name: /Deutsch/ }));
     expect(await screen.findByLabelText(german("Client ID"), {}, WAIT)).toHaveValue("keep-me");
-    expect(screen.getByRole("tab", { name: german("Language model") })).toBeInTheDocument();
+    expect(
+      await screen.findByRole("tab", { name: german("Language model") }, WAIT),
+    ).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: german("Overview") })).toBeInTheDocument();
     expect(screen.queryByRole("tab", { name: "Language model" })).toBeNull();
   });

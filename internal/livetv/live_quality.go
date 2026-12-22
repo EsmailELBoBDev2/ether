@@ -50,11 +50,11 @@ func (s *Service) limitSession(ctx context.Context, ss *session, quality fronten
 	ss.mu.Unlock()
 
 	b := lease.broadcast
-	step := b.ladder.step(caps)
+	step := b.steps().step(caps)
 	if quality.MaxHeight > 0 && (caps.MaxHeight <= 0 || quality.MaxHeight < caps.MaxHeight) {
 		wanted := caps
 		wanted.MaxHeight = quality.MaxHeight
-		if liked := b.ladder.step(wanted); b.makes(liked) || s.encodersToSpare() {
+		if liked := b.steps().step(wanted); b.makes(liked) || s.encodersToSpare() {
 			step = liked
 		}
 	}
@@ -65,7 +65,16 @@ func (s *Service) limitSession(ctx context.Context, ss *session, quality fronten
 	key, running := s.broadcasts.keyOf(b)
 	runner, ok := s.transcoder().(transcode.ContinuousRunner)
 	if running && ok {
-		next, info, err := s.launchBroadcast(ctx, ss, broadcastLaunch{channel: c, user: user, caps: caps, key: key, runner: runner, format: b.format, outputHeight: step.height, bitrate: step.kbps, picture: b.picture, late: true})
+		launch := broadcastLaunch{channel: c, user: user, caps: caps, key: key, runner: runner, format: b.format, outputHeight: step.height, bitrate: step.kbps, picture: b.pictureNow(), late: true}
+		next, info, err := s.launchBroadcast(ctx, ss, launch)
+		if err != nil && kbps < lastShareKbps && b.steps().full.height > 1080 {
+			// Before a 4K picture is squeezed into this limit, the channel goes to
+			// 1080p, as it would for a new viewer with a higher one.
+			launch.caps.MaxBitrateKbps = lastShareKbps
+			if next, info, err = s.launchBroadcast(ctx, ss, launch); err == nil {
+				next.limitTo(kbps, pictureStep{})
+			}
+		}
 		if err == nil {
 			ss.mu.Lock()
 			if ss.closed || ss.broadcast != lease {
@@ -136,6 +145,7 @@ func (l *broadcastLease) limitTo(kbps int, step pictureStep) bool {
 	if step != (pictureStep{}) && (step.height != r.own.height || step.kbps != r.own.kbps) {
 		return false
 	}
+	l.startBefore = nextSegment(r)
 	b.unlimitLocked(r, l.limit)
 	l.limit, l.fromSet = kbps, kbps >= r.own.kbps // decided again for a viewer who has seen nothing
 	b.limitLocked(r, kbps)

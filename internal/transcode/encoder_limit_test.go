@@ -26,8 +26,9 @@ func TestAutomaticEncoderLimit(t *testing.T) {
 		measured bool
 	}{
 		{"not checked yet", nil, 16, 64 * gb, 2, false},
-		{"M5 Max graphics", check(AccelVideoToolbox, 18, 9.2, 0.13, 0), 18, 64 * gb, 6, true},
-		{"M5 Max processor", check(AccelNone, 18, 13.5, 0.47, 0), 18, 64 * gb, 9, true},
+		{"M5 Max graphics", check(AccelVideoToolbox, 18, 9.2, 0.13, 0), 18, 64 * gb, 7, true},
+		{"M5 Max processor", check(AccelNone, 18, 13.5, 0.47, 0), 18, 64 * gb, 10, true},
+		{"RTX 4080", check(AccelNVENC, 24, 5.62, 0.01, 16), 24, 64 * gb, 4, true},
 		{"older Quick Sync", check(AccelQSV, 4, 1.7, 0.03, 0), 4, 16 * gb, 2, true},
 		{"fast card, driver allows 3", check(AccelNVENC, 12, 20, 0.2, 3), 12, 32 * gb, 3, true},
 		{"fast card, driver unmeasured", check(AccelNVENC, 12, 20, 0.2, 0), 12, 32 * gb, 2, false},

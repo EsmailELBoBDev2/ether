@@ -340,6 +340,75 @@ func TestFullPictureIsLoweredOnlyWhileAViewerNeedsIt(t *testing.T) {
 	})
 }
 
+// A viewer who joins a picture above their limit starts at once on what is there,
+// if it is at most twice the limit. Nothing made after they joined exceeds it.
+func TestLimitedViewerStartsOnMediaAlreadyThere(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		kbps  int
+		waits bool
+	}{{"twice the limit", 6000, false}, {"more than twice", 6100, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				h := newStepChannel(t, 1)
+				defer h.stop()
+				full, err := h.tune(t.Context(), "full", 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				h.runner.mu.Lock()
+				h.runner.hold = true
+				media := h.runner.encoders[0].media
+				h.runner.mu.Unlock()
+				size := func(from, kbps int) {
+					media.mu.Lock()
+					defer media.mu.Unlock()
+					for i := from; i < len(media.segments); i++ {
+						media.segments[i].Bytes = kbps * 1000 / 8 * 2
+					}
+				}
+				size(0, tc.kbps)
+				joined := make(chan *session, 1)
+				go func() {
+					ss, err := h.tune(t.Context(), "limited", 3000)
+					if err != nil {
+						t.Error(err)
+					}
+					joined <- ss
+				}()
+				synctest.Wait()
+				if waiting := len(joined) == 0; waiting != tc.waits {
+					t.Errorf("waiting=%v at %d kbps", waiting, tc.kbps)
+				}
+				if !tc.waits {
+					ss := <-joined
+					if n := strings.Count(h.playlist(t, ss), "#EXTINF"); n != 3 {
+						t.Errorf("starts with %d segments", n)
+					}
+					// The same size again, but made after they joined.
+					media.mu.Lock()
+					last := media.segments[2]
+					media.publish(h.tag, last.Generation, 3, last.Start.Add(2*time.Second), 1)
+					media.mu.Unlock()
+					size(3, tc.kbps)
+					if n := strings.Count(h.playlist(t, ss), "#EXTINF"); n != 3 {
+						t.Errorf("lists %d segments after one above the limit", n)
+					}
+					joined <- ss
+				}
+				h.runner.release()
+				synctest.Wait()
+				ss := <-joined
+				if runs := h.runs(t, ss); runs[len(runs)-1].kbps != 3000 {
+					t.Errorf("goes on with %+v", runs)
+				}
+				full.broadcast.close()
+				ss.broadcast.close()
+			})
+		})
+	}
+}
+
 // An encoder that falls behind works at a lower bitrate and the same size. A
 // return that fails soon after waits twice as long; a refused one changes nothing.
 func TestBusyPictureIsLoweredAndBacksOff(t *testing.T) {
@@ -640,7 +709,7 @@ func TestLateQualityAppliesBeforeTheFirstSegment(t *testing.T) {
 			t.Fatalf("peak %d", h.runner.peak)
 		}
 	})
-	t.Run("already small enough", func(t *testing.T) {
+	t.Run("what is there is at most twice the limit", func(t *testing.T) {
 		h, ss := tune(t, 1, software)
 		defer h.stop()
 		h.runner.mu.Lock()
@@ -649,7 +718,7 @@ func TestLateQualityAppliesBeforeTheFirstSegment(t *testing.T) {
 		h.runner.mu.Unlock()
 		media.mu.Lock()
 		for i := range media.segments {
-			media.segments[i].Bytes = []int{1_300_000, 900_000, 800_000}[i] // 5200, 3600 and 3200 kbps
+			media.segments[i].Bytes = []int{2_100_000, 1_900_000, 800_000}[i] // 8400, 7600 and 3200 kbps
 		}
 		media.mu.Unlock()
 		choose(t, h, 4000, 720)

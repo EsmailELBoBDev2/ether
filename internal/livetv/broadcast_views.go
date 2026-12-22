@@ -28,7 +28,7 @@ func awaitBroadcastCushion(ctx context.Context, lease *broadcastLease, firstPlay
 	targets := 0
 	if !firstPlayable || core.LiveHandover(ctx) {
 		targets = 3
-		if lease.broadcast.picture.quickStart {
+		if lease.broadcast.pictureNow().quickStart {
 			targets = 2
 		}
 	}

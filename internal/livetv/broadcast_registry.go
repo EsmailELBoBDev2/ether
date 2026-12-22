@@ -44,6 +44,7 @@ type broadcastLease struct {
 	limit             int   // the viewer's bitrate limit on a shared picture; 0 for none
 	from              int64 // first segment within it, once fromSet
 	fromSet           bool
+	startBefore       int64 // media before this existed when the limit was set
 }
 
 func (r *broadcastRegistry) hasActive() bool {
@@ -160,6 +161,9 @@ func (r *broadcastRegistry) acquireOutput(ctx context.Context, key broadcastKey,
 		if r.yieldIdleForCapacity(ctx, b) || reclaimed {
 			rendition, reused, err = b.attachRendition(ctx, id, decision, caps...)
 		}
+		if errors.Is(err, transcode.ErrTooManyTranscodes) && ctx.Err() == nil && len(caps) > 0 {
+			rendition, err = b.attachReduced(ctx, decision, caps[0], err)
+		}
 	}
 	b.mu.Lock()
 	if b.attaching > 0 {
@@ -183,6 +187,7 @@ func (r *broadcastRegistry) acquireOutput(ctx context.Context, key broadcastKey,
 	if b.shared() && len(caps) > 0 {
 		lease.height, lease.limit = rendition.own.height, caps[0].MaxBitrateKbps
 	}
+	lease.startBefore = nextSegment(rendition)
 	lease.fromSet = lease.limit <= 0 || lease.limit >= rendition.own.kbps
 	return lease, nil
 }
@@ -191,14 +196,15 @@ func (r *broadcastRegistry) acquireOutput(ctx context.Context, key broadcastKey,
 // limit, so they are never started on what it was before.
 func (l *broadcastLease) awaitLimit(ctx context.Context) error {
 	for {
-		_, ready, change, err := l.firstAllowed()
-		if ready || err != nil {
-			return err
-		}
+		// Looked up first: a segment that arrives during the check ends the wait.
 		index := l.attached.encoder.Segments()
 		after := int64(-1)
 		if latest, ok := index.Latest(); ok {
 			after = latest.Seq
+		}
+		_, ready, change, err := l.firstAllowed()
+		if ready || err != nil {
+			return err
 		}
 		// Whichever comes first: the change, or the next segment.
 		wait, cancel := context.WithCancel(ctx)
@@ -259,19 +265,38 @@ func (l *broadcastLease) firstAllowed() (from int64, ready bool, change *stepCha
 	return l.from, true, nil, nil
 }
 
+// startExcess is how far above a viewer's limit the media they start on may be.
+// It is there at once, and on a line that only just carries the limit it takes no
+// longer to fetch than the lowered media takes to be made.
+const startExcess = 2
+
+func nextSegment(r *broadcastRendition) int64 {
+	if latest, ok := r.encoder.Segments().Latest(); ok {
+		return latest.Seq + 1
+	}
+	return 0
+}
+
 // allowanceLocked reports which segments the viewer may be sent. Until a lowered
-// encoder's own media arrives, that is only what measures within their limit.
+// encoder's own media arrives, that is what measures within their limit, and what
+// was already there and is not far above it.
 func (l *broadcastLease) allowanceLocked() func(transcode.Segment) bool {
 	b, r := l.broadcast, l.attached
 	if r == nil || l.limit <= 0 || !b.shared() {
 		return func(transcode.Segment) bool { return true }
 	}
 	b.mu.Lock()
-	limit, own, now, seq := l.limit, r.own.kbps, r.now.kbps, r.stepSeq
+	limit, own, now, seq, startBefore := l.limit, r.own.kbps, r.now.kbps, r.stepSeq, l.startBefore
 	b.mu.Unlock()
 	return func(segment transcode.Segment) bool {
-		return own <= limit || now <= limit && segment.Seq >= seq ||
-			segment.Bytes > 0 && segment.Duration > 0 && float64(segment.Bytes)*8/1000 <= float64(limit)*segment.Duration.Seconds()
+		if own <= limit || now <= limit && segment.Seq >= seq {
+			return true
+		}
+		most := limit
+		if segment.Seq < startBefore {
+			most *= startExcess
+		}
+		return segment.Bytes > 0 && segment.Duration > 0 && float64(segment.Bytes)*8/1000 <= float64(most)*segment.Duration.Seconds()
 	}
 }
 
@@ -330,6 +355,7 @@ func (l *broadcastLease) renditionOutput(allowFallback bool) (transcode.SegmentI
 	b.watchLocked(fallback, l.limit)
 	l.rendition = fallback.id
 	l.attached = fallback
+	l.startBefore = 0
 	return fallback.encoder.Segments(), nil
 }
 func (l *broadcastLease) close() {

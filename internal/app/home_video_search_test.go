@@ -14,6 +14,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/identity"
 	"github.com/braedonsaunders/ether/internal/libraries"
+	"github.com/braedonsaunders/ether/internal/perftrace"
 	"github.com/braedonsaunders/ether/internal/plugins"
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -120,8 +121,8 @@ func TestHomeVideoLibrarySearchDuringStoredLexiconFill(t *testing.T) {
 								t.Fatalf("%s query %q returned HTTP %d, want film=%t: %s", surface, query, w.Code, want, w.Body.String())
 							}
 						}
-						requestCtx, stats := store.WithQueryStats(ctx)
-						stats.TrackAllStatements()
+						requestCtx, timing := perftrace.WithCatalogueTiming(ctx)
+						requestCtx, finish := perftrace.WithCatalogueBranch(requestCtx, "vela_search")
 						generation++
 						body := fmt.Sprintf(`{"query":%q,"mode":"fast","generation":%d,"limit":20}`, query, generation)
 						req := httptest.NewRequestWithContext(requestCtx, http.MethodPost, "/vela/v0/search", strings.NewReader(body))
@@ -130,15 +131,13 @@ func TestHomeVideoLibrarySearchDuringStoredLexiconFill(t *testing.T) {
 						req.Header.Set("X-Vela-Device-Id", device.ID)
 						w := httptest.NewRecorder()
 						vela.Handler().ServeHTTP(w, req)
+						finish()
 						assertFilm("Vela", w, wantFilm)
-						if query == film {
-							var storedPage bool
-							for _, st := range stats.Statements() {
-								storedPage = storedPage || strings.Contains(st.SQL, "stored_scored AS")
-							}
-							if storedPage != ready {
-								t.Fatalf("mounted Vela selected stored page=%t with readiness=%t", storedPage, ready)
-							}
+						_, phases := timing.Snapshot()
+						// Empty admitted results can skip the stored page SELECT.
+						_, usedStored := phases["vela_search_source_policy"]
+						if usedStored != ready {
+							t.Fatalf("mounted Vela selected stored search=%t with readiness=%t: %v", usedStored, ready, phases)
 						}
 
 						req = httptest.NewRequest(http.MethodGet, "/Search/Hints?IncludePeople=false&Limit=20&SearchTerm="+url.QueryEscape(query), nil)

@@ -15,7 +15,7 @@ export function preferredWebPlayer(): WebPlayerID {
   }
 }
 
-/** The 32-hex item id Vela and Jellyfin use for a rating key (kind Item = 1, then the key). */
+/** The 32-hex item id Jellyfin uses for a rating key (kind Item = 1, then the key). */
 export function itemGUID(ratingKey: string): string | undefined {
   if (!/^[1-9]\d{0,18}$/.test(ratingKey)) return undefined;
   const key = BigInt(ratingKey);
@@ -44,7 +44,7 @@ export async function openWebPlayer(id: WebPlayerID, item?: string): Promise<boo
       throw new Error("Invalid player address");
     const args = new URLSearchParams(target.hash.slice(1));
     args.set("console", window.location.origin + "/ether/");
-    if (item) args.set("item", item);
+    if (item && id === "jellyfin") args.set("item", item);
     target.hash = args.toString();
     tab.location.replace(target.href);
     return true;

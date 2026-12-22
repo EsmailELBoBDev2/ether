@@ -113,7 +113,7 @@ afterEach(() => {
 
 describe("Activity drawer web player", () => {
   it.each([
-    ["vela", ["vela", "jellyfin"], "vela", episode.title],
+    ["jellyfin", ["vela", "jellyfin"], "jellyfin", episode.title],
     ["jellyfin", ["vela", "jellyfin"], "jellyfin", "Night Shift · S2 E7"],
     ["vela", ["jellyfin"], "jellyfin", launchLabel],
   ] satisfies [WebPlayerID, WebPlayerID[], WebPlayerID, string][])(
@@ -144,6 +144,8 @@ describe("Activity drawer web player", () => {
   it.each([
     ["delegated administrator", { delegated: true }],
     ["no players", { offered: [] }],
+    ["selected Vela even with Jellyfin available", { offered: ["vela", "jellyfin"] }],
+    ["Vela only", { offered: ["vela"] }],
     ["live channel even with a title key", { live: true }],
     ["missing title", { resolvedKey: null }],
     ["different resolved key", { resolvedKey: "675" }],
@@ -173,7 +175,7 @@ describe("Activity drawer web player", () => {
       finish = resolve;
     });
     const { tab, open } = mockTab();
-    const { issueCode } = renderPlay({ launch: () => pending });
+    const { issueCode } = renderPlay({ offered: ["jellyfin"], launch: () => pending });
     const dialog = within(await screen.findByRole("dialog", { name: episode.title }));
     const title = await dialog.findByRole("button", { name: episode.title });
     const triggers = [title, ...dialog.getAllByRole("button", { name: launchLabel })];
@@ -187,7 +189,7 @@ describe("Activity drawer web player", () => {
 
     finish(
       typeof target === "string"
-        ? Response.json({ available: true, players: [{ id: "vela", url: target }] })
+        ? Response.json({ available: true, players: [{ id: "jellyfin", url: target }] })
         : target,
     );
     expect(await dialog.findByRole("alert")).toHaveTextContent(

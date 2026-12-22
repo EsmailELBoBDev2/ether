@@ -597,20 +597,22 @@ export function PlayDrawer({
       ? releaseTitleHref(media.key)
       : null;
   const item = !isLivePlay && media ? itemGUID(media.key) : undefined;
+  const chosenPlayer = () =>
+    players?.find((option) => option.id === preferredWebPlayer()) ?? players?.[0];
   async function launchPlayer() {
-    if (!id || !item || !players?.length || launchInFlight.current) return;
-    const player = players.find((option) => option.id === preferredWebPlayer()) ?? players[0]!;
+    if (!id || !item || chosenPlayer()?.id !== "jellyfin" || launchInFlight.current) return;
     launchInFlight.current = true;
     setOpeningPlayer(true);
     setPlayerFailure(null);
     try {
-      if (!(await openWebPlayer(player.id, item))) setPlayerFailure({ playId: id, item });
+      if (!(await openWebPlayer("jellyfin", item))) setPlayerFailure({ playId: id, item });
     } finally {
       launchInFlight.current = false;
       setOpeningPlayer(false);
     }
   }
-  const onOpenPlayer = item && players?.length ? () => void launchPlayer() : undefined;
+  const onOpenPlayer =
+    item && chosenPlayer()?.id === "jellyfin" ? () => void launchPlayer() : undefined;
   const playerFailed = playerFailure?.playId === id && playerFailure.item === item;
   const releaseId = live?.releaseId || p?.releaseId;
   const canBlockRelease = useCanBlockRelease();

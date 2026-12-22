@@ -354,7 +354,21 @@ func OpenOnlineMove(ctx context.Context, o OnlineMoveOptions) (_ *OnlineMove, er
 	}
 	m := &OnlineMove{o: o, log: log, src: o.Source, byName: map[string]*moveTable{}, repairs: newMoveRepairs(false)}
 	m.progress(OnlineMoveProgress{Stage: "prepare"})
-	pg, _, err := OpenWith(ctx, Options{Driver: Postgres.String(), URL: o.TargetURL, Logger: log})
+	probe, err := OpenPostgresMonitor(o.TargetURL)
+	if err != nil {
+		return nil, err
+	}
+	check, cancel := context.WithTimeout(ctx, 15*time.Second)
+	schema, err := checkPostgresTransferTarget(check, probe)
+	if err == nil {
+		err = checkPendingTransferNames(check, probe, schema)
+	}
+	cancel()
+	probe.Close()
+	if err != nil {
+		return nil, err
+	}
+	pg, _, err := OpenWith(context.WithValue(ctx, postgresTransferSchemaKey{}, schema), Options{Driver: Postgres.String(), URL: o.TargetURL, Logger: log})
 	if err != nil {
 		return nil, fmt.Errorf("store: open the target: %w", err)
 	}
@@ -557,8 +571,21 @@ func ConfirmOnlineMove(ctx context.Context, db *sql.DB) error {
 	if DialectOf(db) != Postgres {
 		return nil
 	}
-	_, err := db.ExecContext(ctx, `DROP TABLE IF EXISTS `+moveStateTable+`, `+moveTablesTable+`, `+moveKeysTable)
-	return err
+	schema, err := postgresTransferSchema(ctx, db)
+	if err != nil {
+		return err
+	}
+	table := postgresTransferName(schema, moveStateTable)
+	var exists bool
+	if err := db.QueryRowContext(ctx, `SELECT to_regclass(?) IS NOT NULL`, table).Scan(&exists); err != nil || !exists {
+		return err
+	}
+	var switched bool
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM `+table+` WHERE id=1 AND phase=?)`, movePhaseSwitched).Scan(&switched); err != nil || !switched {
+		return err
+	}
+	_, err = db.ExecContext(ctx, `DROP TABLE `+table+` RESTRICT`)
+	return restrictPostgresTransfer(err)
 }
 
 // UseSource points the move at another pool on the same SQLite file: the
@@ -579,14 +606,27 @@ func mapsEqual(a, b map[string]int) bool {
 }
 
 func dropMoveTables(ctx context.Context, tx *sql.Tx) error {
-	_, err := tx.ExecContext(ctx, `DROP TABLE IF EXISTS `+moveStateTable+`, `+moveTablesTable+`, `+moveKeysTable)
-	return err
+	schema, err := postgresTransferSchema(ctx, tx)
+	if err != nil {
+		return err
+	}
+	table := postgresTransferName(schema, moveStateTable)
+	var exists bool
+	if err := tx.QueryRowContext(ctx, `SELECT to_regclass(?) IS NOT NULL`, table).Scan(&exists); err != nil || !exists {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `DROP TABLE IF EXISTS `+table+`, `+postgresTransferName(schema, moveTablesTable)+
+		`, `+postgresTransferName(schema, moveKeysTable)+` RESTRICT`)
+	return restrictPostgresTransfer(err)
 }
 
 // start begins a new move: marks the target, turns its triggers off,
 // installs change capture on SQLite.
 func (m *OnlineMove) start(ctx context.Context) error {
 	tx := m.tx()
+	if _, err := checkPostgresTransferTarget(ctx, tx); err != nil {
+		return err
+	}
 	all, err := schemaTables(ctx, tx)
 	if err != nil {
 		return err
@@ -729,6 +769,9 @@ func (m *OnlineMove) loadTriggers(ctx context.Context, recorded []restoreStateTr
 	}
 	out := make([]suspendedTrigger, 0, len(recorded))
 	for _, r := range recorded {
+		if !postgresTransferTriggers[r.Table+":"+r.Name] {
+			continue
+		}
 		t, ok := byName[r.Table+"."+r.Name]
 		if !ok {
 			return fmt.Errorf("store: trigger %s on %s is gone", r.Name, r.Table)
@@ -1101,7 +1144,7 @@ func AbortOnlineMove(ctx context.Context, source *sql.DB, targetURL string, log 
 	if targetURL == "" {
 		return captureErr
 	}
-	pg, _, err := OpenWith(ctx, Options{Driver: Postgres.String(), URL: targetURL, Logger: log})
+	pg, err := OpenPostgresMonitor(targetURL)
 	if err != nil {
 		return errors.Join(captureErr, err)
 	}
@@ -1120,6 +1163,9 @@ func AbortOnlineMove(ctx context.Context, source *sql.DB, targetURL string, log 
 	targetErr := func() error {
 		defer run.rollback()
 		if _, err := run.begin(ctx); err != nil {
+			return err
+		}
+		if _, err := checkPostgresTransferTarget(ctx, run.tx); err != nil {
 			return err
 		}
 		marked, err := restoreMarked(ctx, run.tx)

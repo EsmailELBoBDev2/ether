@@ -346,11 +346,12 @@ func (t restoreStateTrigger) trigger() suspendedTrigger {
 	return suspendedTrigger{table: t.Table, name: t.Name, qualified: t.Qualified, enabled: t.Enabled}
 }
 
-// schemaTables lists every base table in the schema except the migration
-// ledger and the restore records.
+// schemaTables lists Ether's existing tables in the target schema.
 func schemaTables(ctx context.Context, q queryer) ([]string, error) {
 	rows, err := q.QueryContext(ctx, `SELECT c.relname FROM pg_class c
-		WHERE c.relnamespace=current_schema()::regnamespace AND c.relkind IN ('r','p') AND NOT c.relispartition
+		WHERE c.relnamespace=current_schema()::regnamespace AND c.relkind='r' AND NOT c.relispartition
+		AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid='pg_class'::regclass AND d.objid=c.oid
+			AND d.refclassid='pg_extension'::regclass AND d.deptype='e')
 		ORDER BY c.relname`)
 	if err != nil {
 		return nil, err
@@ -362,7 +363,7 @@ func schemaTables(ctx context.Context, q queryer) ([]string, error) {
 		if err := rows.Scan(&name); err != nil {
 			return nil, err
 		}
-		if name != "schema_migrations" && name != logicalRestoreState && name != logicalRestoreIndexes {
+		if (name != "schema_migrations" && postgresTransferTables[name]) || name == logicalImportReceipts {
 			out = append(out, name)
 		}
 	}
@@ -449,6 +450,10 @@ func finishRestore(ctx context.Context, tx *sql.Tx) error {
 // since the restore began (ErrRestoreSchemaChanged): the recorded rows,
 // triggers and indexes belong to the earlier schema.
 func resetRestore(ctx context.Context, run *restoreRun) error {
+	schema, err := checkPostgresTransferTarget(ctx, run.tx)
+	if err != nil {
+		return err
+	}
 	state, err := readRestoreState(ctx, run.tx)
 	if err != nil {
 		return err
@@ -471,19 +476,22 @@ func resetRestore(ctx context.Context, run *restoreRun) error {
 	if err != nil {
 		return err
 	}
-	for start := 0; start < len(tables); start += restoreStepTables {
-		names := make([]string, 0, restoreStepTables)
-		for _, table := range tables[start:min(start+restoreStepTables, len(tables))] {
-			names = append(names, quoteIdent(table))
+	if len(tables) > 0 {
+		names := make([]string, 0, len(tables))
+		for _, table := range tables {
+			names = append(names, "ONLY "+postgresTransferName(schema, table))
 		}
-		if _, err := run.tx.ExecContext(ctx, `TRUNCATE `+strings.Join(names, ",")+` CASCADE`); err != nil {
-			return fmt.Errorf("clear unfinished restore: %w", err)
+		if _, err := run.tx.ExecContext(ctx, `TRUNCATE `+strings.Join(names, ",")+` RESTRICT`); err != nil {
+			return fmt.Errorf("clear unfinished restore: %w", restrictPostgresTransfer(err))
 		}
 		if _, err := run.step(ctx); err != nil {
 			return err
 		}
 	}
 	for _, seed := range state.Seeds {
+		if !slices.Contains(tables, seed.Table) {
+			continue
+		}
 		generated, err := generatedColumns(ctx, run.tx, Postgres, seed.Table)
 		if err != nil {
 			return err
@@ -499,8 +507,9 @@ func resetRestore(ctx context.Context, run *restoreRun) error {
 			}
 		}
 		list := strings.Join(cols, ",")
-		if _, err := run.tx.ExecContext(ctx, `INSERT INTO `+quoteIdent(seed.Table)+`(`+list+`) OVERRIDING SYSTEM VALUE
-			SELECT `+list+` FROM json_populate_recordset(NULL::`+quoteIdent(seed.Table)+`, CAST(? AS json))`, string(seed.Rows)); err != nil {
+		table := postgresTransferName(schema, seed.Table)
+		if _, err := run.tx.ExecContext(ctx, `INSERT INTO `+table+`(`+list+`) OVERRIDING SYSTEM VALUE
+			SELECT `+list+` FROM json_populate_recordset(NULL::`+table+`, CAST(? AS json))`, string(seed.Rows)); err != nil {
 			return fmt.Errorf("put back %s: %w", seed.Table, err)
 		}
 	}
@@ -529,9 +538,17 @@ func resetRestore(ctx context.Context, run *restoreRun) error {
 // setRestoreTriggers applies change to each trigger, committing after every
 // few tables.
 func setRestoreTriggers(ctx context.Context, run *restoreRun, triggers []restoreStateTrigger, change func(suspendedTrigger, *sql.Tx) error) error {
+	schema, err := postgresTransferSchema(ctx, run.tx)
+	if err != nil {
+		return err
+	}
 	tables := 0
 	last := ""
 	for _, t := range triggers {
+		if !postgresTransferTriggers[t.Table+":"+t.Name] {
+			continue
+		}
+		t.Qualified = postgresTransferName(schema, t.Table)
 		if t.Table != last {
 			last = t.Table
 			if tables++; tables%restoreStepTables == 0 {
@@ -544,7 +561,7 @@ func setRestoreTriggers(ctx context.Context, run *restoreRun, triggers []restore
 			return err
 		}
 	}
-	_, err := run.step(ctx)
+	_, err = run.step(ctx)
 	return err
 }
 

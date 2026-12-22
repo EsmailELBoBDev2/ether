@@ -191,11 +191,20 @@ func openPostgres(ctx context.Context, rawURL string, log *slog.Logger, gate Mig
 	}
 	commits := &postgresCatalogueCommitObserver{}
 	watchCommit := stdlib.OptionBeforeConnect(commits.configure)
-	reader := postgresAuxPool(cfg, "catalogue", PostgresCatalogueCapacity, watchCommit)
+	connect := []stdlib.OptionOpenDB{watchCommit}
+	if schema, ok := ctx.Value(postgresTransferSchemaKey{}).(string); ok {
+		// A migration can drop an obsolete unqualified name. Limit these
+		// sessions to the validated schema, with SQL after connecting.
+		connect = append(connect, stdlib.OptionAfterConnect(func(ctx context.Context, conn *pgx.Conn) error {
+			_, err := conn.Exec(ctx, `SELECT set_config('search_path',$1,false)`, quoteIdent(schema))
+			return err
+		}))
+	}
+	reader := postgresAuxPool(cfg, "catalogue", PostgresCatalogueCapacity, connect...)
 	workers := postgresWorkPools{
-		background: postgresAuxPool(cfg, "background", 4, watchCommit),
-		locks:      postgresAuxPool(cfg, "session-lock", 4, watchCommit),
-		workerLock: postgresAuxPool(cfg, "worker-lock", 1, watchCommit),
+		background: postgresAuxPool(cfg, "background", 4, connect...),
+		locks:      postgresAuxPool(cfg, "session-lock", 4, connect...),
+		workerLock: postgresAuxPool(cfg, "worker-lock", 1, connect...),
 	}
 	var db *sql.DB
 	db = sql.OpenDB(newPGConnector(cfg, func() error {
@@ -203,7 +212,7 @@ func openPostgres(ctx context.Context, rawURL string, log *slog.Logger, gate Mig
 		postgresWorkers.Delete(db)
 		postgresCatalogueCommitObservers.Delete(db)
 		return errors.Join(reader.Close(), workers.background.Close(), workers.locks.Close(), workers.workerLock.Close())
-	}, watchCommit))
+	}, connect...))
 	db.SetMaxOpenConns(16 - PostgresCatalogueCapacity)
 	db.SetMaxIdleConns(8)
 	db.SetConnMaxIdleTime(5 * time.Minute)

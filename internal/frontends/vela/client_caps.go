@@ -83,9 +83,11 @@ func (i *instance) clientCapabilities(r *http.Request, v *frontend.Viewer, c cli
 	if strings.EqualFold(c.Device.Platform, "web") {
 		// A browser that says it plays AAC has not said how many speakers it
 		// has. Surround sent to a stereo one can lose the center, the voices.
-		result.Client.TranscodeAACMaxChannels = 2
+		// Vela on LG TVs is a web app too, and plays surround.
 		if c.AudioOutput != nil && c.AudioOutput.MaxChannels > 0 {
 			result.Client.TranscodeAACMaxChannels = c.AudioOutput.MaxChannels
+		} else if !strings.Contains(r.UserAgent(), "Web0S") {
+			result.Client.TranscodeAACMaxChannels = 2
 		}
 	}
 	result.Client.AwaitAdmissionIndex = result.Client.AwaitAdmissionIndex || (c.Features.AdaptiveHLS && (c.HLS || c.MSE))

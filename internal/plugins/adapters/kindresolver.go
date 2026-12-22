@@ -3423,6 +3423,7 @@ func (r *KindResolver) openItemByteSourceExcluding(ctx context.Context, rec plug
 	var backingOffCached *core.PlayableSource
 	var cachedBudgetErr error
 	var resolveAfterSavedFailure bool
+	var refreshFallback *kindResolveResult
 	cachedSrc, ok, expired, err := r.savedWinnerForOpen(ctx, item, partIdx)
 	fromParent := false
 	if !ok && partIdx != nil && (order.Sources != nil || order.Releases != nil) {
@@ -3477,6 +3478,7 @@ func (r *KindResolver) openItemByteSourceExcluding(ctx context.Context, rec plug
 					return saveAndReturn(attempt.bytes, attempt.src)
 				}
 				bs, oerr = attempt.bytes, attempt.err
+				refreshFallback = attempt.fallback
 			} else {
 				bs, oerr = kindstream.Open(openCtx, cachedSrc, ksDeps)
 			}
@@ -3501,12 +3503,13 @@ func (r *KindResolver) openItemByteSourceExcluding(ctx context.Context, rec plug
 				return nil, core.PlayableSource{}, ctx.Err()
 			}
 			if r.log != nil {
-				r.log.Warn("cached kind resolution failed to open; falling back to re-resolve",
+				r.log.Warn("cached kind resolution failed to open",
 					"plugin", rec.PluginID,
 					"library", lib.Key,
 					"item", item.ID,
 					"source", logredact.Source(cachedSrc.ID),
 					"pattern", logredact.Source(cachedSrc.Pattern),
+					"using_refreshed_offers", refreshFallback != nil,
 					"took", time.Since(cachedStart).Round(time.Millisecond),
 					"err", oerr,
 				)
@@ -3514,15 +3517,21 @@ func (r *KindResolver) openItemByteSourceExcluding(ctx context.Context, rec plug
 			if errors.Is(oerr, core.ErrBudgetExhausted) {
 				cachedBudgetErr = oerr
 			}
-			var grabRefusal *newznab.GrabRefusal
-			// A vault miss invalidates the saved row. Keep expired rows on
-			// transient open failures so a later play can still try the vault.
-			if !expired || errors.Is(oerr, core.ErrSourceUnavailable) {
-				_ = r.items.InvalidateExactResolution(ctx, item.Ref, partIdx)
-			}
-			if !errors.As(oerr, &grabRefusal) {
-				r.deleteCandidates(fk)
-				resolveAfterSavedFailure = true
+			if refreshFallback != nil {
+				// Discovery has already offered a replacement. Keep its menu
+				// and exclude the copy whose vault open failed for this Play.
+				exclude = mergeExclude(exclude, []string{playableSourceRelease(cachedSrc, item.Title).ID})
+			} else {
+				var grabRefusal *newznab.GrabRefusal
+				// A vault miss invalidates the saved row. Keep expired rows on
+				// transient open failures so a later play can still try the vault.
+				if !expired || errors.Is(oerr, core.ErrSourceUnavailable) {
+					_ = r.items.InvalidateExactResolution(ctx, item.Ref, partIdx)
+				}
+				if !errors.As(oerr, &grabRefusal) {
+					r.deleteCandidates(fk)
+					resolveAfterSavedFailure = true
+				}
 			}
 		}
 	}
@@ -3530,7 +3539,7 @@ func (r *KindResolver) openItemByteSourceExcluding(ctx context.Context, rec plug
 	// 2. On failover or provider backoff, try remaining candidates from the
 	// stored candidate list of the original kind resolve before re-calling
 	// the plugin runtime.
-	if !resolveAfterSavedFailure && (len(exclude) > 0 || backingOffCached != nil) {
+	if refreshFallback == nil && !resolveAfterSavedFailure && (len(exclude) > 0 || backingOffCached != nil) {
 		if stored, hasStored, cerr := r.cachedCandidatesFor(ctx, item, partIdx); cerr == nil && hasStored {
 			cands := r.filterAndOrderCandidates(ctx, rec.PluginID, item, stored, exclude)
 			hasReady := slices.ContainsFunc(cands, func(s core.PlayableSource) bool { return !r.isSourceBackingOff(s) })
@@ -3558,7 +3567,12 @@ func (r *KindResolver) openItemByteSourceExcluding(ctx context.Context, rec plug
 	}
 	// A matching outcome from this request can carry a pending fallback.
 	// Keep it even when the persisted winner and candidate cache went stale.
-	if outcome, ok := ctx.Value(kindOpenResultKey{fk}).(kindOpenOutcome); ok && slices.Equal(outcome.exclude, exclude) {
+	if refreshFallback != nil {
+		result = *refreshFallback
+		if len(result.parts) > 0 && partIdx == nil && r.items != nil {
+			_, _ = r.items.SaveParts(ctx, item.Ref, result.parts, "resolve")
+		}
+	} else if outcome, ok := ctx.Value(kindOpenResultKey{fk}).(kindOpenOutcome); ok && slices.Equal(outcome.exclude, exclude) {
 		result, err = outcome.result, outcome.err
 	} else if resolveAfterSavedFailure || len(exclude) > 0 {
 		result, err = r.resolveSourcesFlight(withHostRefused(ctx, hostRefused), rec, lib, item, partIdx, "", accept, exclude)

@@ -156,6 +156,7 @@ type priorityOpen struct {
 	bytes      kindstream.ByteSource
 	src        core.PlayableSource
 	parts      []core.KindItemPart
+	fallback   *kindResolveResult
 	err        error
 }
 
@@ -210,11 +211,13 @@ func (r *KindResolver) openWithSourcePriority(ctx context.Context, rec pluginite
 		candidates := r.filterAndOrderCandidates(resolveCtx, rec.PluginID, item, answer.sources, exclude)
 		savedRelease := playableSourceRelease(saved, item.Title)
 		rank, subrank := sourceRank(order, saved)
+		hasAlternative := false
 		candidates = slices.DeleteFunc(candidates, func(candidate core.PlayableSource) bool {
 			rel := playableSourceRelease(candidate, item.Title)
 			if r.isSourceBackingOff(candidate) || r.videoRetryPaused(item, partIdx, rel.ID) || rel.ID == savedRelease.ID {
 				return true
 			}
+			hasAlternative = true
 			if preferredToSaved(order, candidate, saved) {
 				return false
 			}
@@ -222,11 +225,17 @@ func (r *KindResolver) openWithSourcePriority(ctx context.Context, rec pluginite
 			return !refreshVideo || crank != rank || csubrank != subrank ||
 				rel.Info.ResolutionTier() <= savedRelease.Info.ResolutionTier()
 		})
+		if refreshVideo && len(candidates) == 0 && hasAlternative {
+			// This discovery can replace a failed vault open even though it
+			// cannot displace a working winner on priority or picture quality.
+			return priorityOpen{fallback: &answer, skipReason: answer.skipReason, err: core.ErrNotAvailable}
+		}
 		bs, src, err := kindstream.OpenSources(probeCtx, candidates, r.kindstreamDeps(ctx, rec, lib, item, partIdx, nil))
 		return priorityOpen{bytes: bs, src: src, parts: answer.parts, skipReason: answer.skipReason, err: err}
 	})
 	probeDeadline := probeCtx.Done()
 	var skipReason string
+	var fallback *kindResolveResult
 	for savedDone != nil || preferredDone != nil {
 		select {
 		case <-ctx.Done():
@@ -239,6 +248,7 @@ func (r *KindResolver) openWithSourcePriority(ctx context.Context, rec pluginite
 		case preferred := <-preferredDone:
 			preferredDone, probeDeadline = nil, nil
 			skipReason = preferred.skipReason
+			fallback = preferred.fallback
 			if preferred.err == nil {
 				if result.bytes != nil {
 					_ = result.bytes.Close()
@@ -250,5 +260,6 @@ func (r *KindResolver) openWithSourcePriority(ctx context.Context, rec pluginite
 		}
 	}
 	result.skipReason = skipReason
+	result.fallback = fallback
 	return result, false
 }

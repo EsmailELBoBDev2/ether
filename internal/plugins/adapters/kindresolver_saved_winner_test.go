@@ -413,14 +413,60 @@ func TestAwaitKindSourceResolvesWhenSavedWinnerExpired(t *testing.T) {
 
 type savedVideoNZBs struct {
 	adapters.PluginNZBStore
+	missing string
 }
 
 func (savedVideoNZBs) PluginReleaseIndexer(context.Context, core.Release) (string, string) {
 	return "", ""
 }
 
-func (savedVideoNZBs) RequestPluginNZB(_ context.Context, ref string, _ core.Release) ([]byte, string, error) {
+func (v savedVideoNZBs) RequestPluginNZB(_ context.Context, ref string, _ core.Release) ([]byte, string, error) {
+	if v.missing != "" && ref == v.missing {
+		return nil, "", core.ErrSourceUnavailable
+	}
 	return []byte(ref), "", nil
+}
+
+type savedVideoIndexer struct {
+	kindFailoverIndexer
+	searches atomic.Int32
+}
+
+func (i *savedVideoIndexer) Search(ctx context.Context, req core.SearchRequest) ([]core.Release, error) {
+	i.searches.Add(1)
+	return i.kindFailoverIndexer.Search(ctx, req)
+}
+
+func TestExpiredVideoVaultMissUsesSameTierDiscoveryOnce(t *testing.T) {
+	indexer := &savedVideoIndexer{}
+	var e *savedWinnerEnv
+	e = newSavedWinnerEnv(t, func(d *adapters.KindResolverDeps) {
+		d.Engine = kindFailoverEngine{}
+		d.PluginNZBs = savedVideoNZBs{missing: "old-ref"}
+		d.Indexer = indexer
+	}, savedWinnerPriorityFixture{sources: "search", resolve: func(ctx context.Context) (plugins.Response, error) {
+		if _, err := e.kr.ResolveSourcesWithResult(ctx, e.item.Ref.Plugin(), core.SourceQuery{Kind: "indexer_search", Query: "Fixture"}); err != nil {
+			return plugins.Response{}, err
+		}
+		return plugins.Response{Status: http.StatusOK, Body: json.RawMessage(`{"ttlSec":600,"sources":[{"id":"replacement","pattern":"release","mime":"video/x-matroska","release":{"nzbRef":"replacement-ref","candidate":{"title":"Fixture.2025.1080p.WEB-DL.H264-ALT","resolution":1080}}}]}`)}, nil
+	}})
+	e.save(t, core.PlayableSource{
+		ID: "saved", Pattern: "release", MIME: "video/x-matroska", ExpiresAt: time.Now().Add(-time.Hour).Unix(),
+		Release: &core.ReleaseHint{
+			NZBRef:    "old-ref",
+			Candidate: &core.SourceCandidate{Title: "Fixture.2025.1080p.WEB-DL.H264-OLD", Resolution: 1080},
+		},
+	})
+	if got := e.play(t); got != "replacement-ref" {
+		t.Fatalf("played %q, want same-tier replacement", got)
+	}
+	if resolves, searches := e.resolve.Load(), indexer.searches.Load(); resolves != 1 || searches != 1 {
+		t.Fatalf("discovery used %d plugin resolves and %d indexer searches, want one of each", resolves, searches)
+	}
+	if candidates, ok, err := e.h.items.GetPartCandidates(t.Context(), e.item.Ref, nil); err != nil || !ok ||
+		len(candidates) != 1 || candidates[0].ID != "replacement" {
+		t.Fatalf("fresh version menu was not retained: %v, found %v, error %v", candidates, ok, err)
+	}
 }
 
 func TestLegacyExpiredVideoWinnerRefreshesVersionOffers(t *testing.T) {

@@ -90,9 +90,13 @@ func validRedirect(s string) bool {
 	if u.Scheme != "http" {
 		return false
 	}
-	h := strings.ToLower(u.Hostname())
-	return h == "localhost" || h == "127.0.0.1"
+	return isLoopbackRedirectHost(u.Hostname())
 }
+func isLoopbackRedirectHost(host string) bool {
+	h := strings.ToLower(host)
+	return h == "localhost" || h == "127.0.0.1" || h == "::1"
+}
+
 func (p *Pairing) OAuthHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
@@ -293,8 +297,7 @@ func (p *Pairing) authorizationDetails(w http.ResponseWriter, r *http.Request) {
 	var redirectLocal bool
 	if u, err := url.Parse(redirectURI); err == nil && u.Host != "" {
 		redirectHost = u.Host
-		h := strings.ToLower(u.Hostname())
-		redirectLocal = h == "localhost" || h == "127.0.0.1" || h == "::1"
+		redirectLocal = isLoopbackRedirectHost(u.Hostname())
 	}
 	writeJSON(w, 200, map[string]any{
 		"name":          name,

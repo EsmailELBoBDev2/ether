@@ -214,7 +214,8 @@ func (e *Engine) buildAndPublish(ctx context.Context, userID int64, requestedAt 
 	}
 	bctx, cancel := context.WithTimeout(ctx, e.opts.BuildTimeout)
 	defer cancel()
-	previous, err := e.loadPublishedModel(bctx, userID)
+	// A page that gave up on this read queued the build: join the read.
+	previous, err := e.loadModelForRequest(bctx, userID)
 	if err != nil {
 		return nil, err
 	}

@@ -3,6 +3,7 @@ package personalize
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -214,5 +215,127 @@ func TestModelPublishedUnderOlderRulesIsRebuilt(t *testing.T) {
 				rebuilt = upgraded.readyViewerModel(ctx, viewer)
 			}
 		})
+	}
+}
+
+// coldPeer returns an engine that has none of the published models in
+// memory, with every slot for reading one taken until release is called.
+func coldPeer(t *testing.T, h *harness) (peer *Engine, release func()) {
+	t.Helper()
+	peer, err := New(h.e.opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(peer.Close)
+	for range cap(peer.coldSlots) {
+		peer.coldSlots <- struct{}{}
+	}
+	release = sync.OnceFunc(func() {
+		for range cap(peer.coldSlots) {
+			<-peer.coldSlots
+		}
+	})
+	t.Cleanup(release)
+	return peer, release
+}
+
+func (e *Engine) coldLoadOf(id int64) *coldLoad {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.coldLoads[id]
+}
+
+func TestFirstModelReadOutlivesItsRequest(t *testing.T) {
+	h := newHarness(t, nil)
+	const viewerID = 7
+	if _, err := h.e.publishRecommendationModel(t.Context(), viewerID, samplePublication(viewerID, testNow, "Original"), nil); err != nil {
+		t.Fatal(err)
+	}
+	peer, release := coldPeer(t, h)
+	request, cancel := context.WithCancel(t.Context())
+	cancel()
+	if model, err := peer.loadModelForRequest(request, viewerID); model != nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("an ended request got %+v, %v", model, err)
+	}
+	load := peer.coldLoadOf(viewerID)
+	if load == nil {
+		t.Fatal("the read ended with its request")
+	}
+	_, _ = peer.loadModelForRequest(request, viewerID)
+	if peer.coldLoadOf(viewerID) != load {
+		t.Fatal("a second request started a second read")
+	}
+
+	// Later requests share the read. One that joins it also sees a model
+	// published after the read began.
+	joined := make(chan *userModel, 2)
+	for range cap(joined) {
+		go func() {
+			model, err := peer.loadModelForRequest(t.Context(), viewerID)
+			if err != nil {
+				t.Error(err)
+			}
+			joined <- model
+		}()
+	}
+	revision, err := h.e.publishRecommendationModel(t.Context(), viewerID, samplePublication(viewerID, testNow, "Updated"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+	for range cap(joined) {
+		if model := <-joined; model == nil || model.version != revision || model.rows[0].items[0].t.Title != "Updated" {
+			t.Fatalf("a request that joined the read got %+v, want revision %d", model, revision)
+		}
+	}
+	if load.model == nil || peer.coldLoadOf(viewerID) != nil {
+		t.Fatal("the read did not finish and leave")
+	}
+}
+
+func TestModelBuildJoinsAFirstModelRead(t *testing.T) {
+	h := newHarness(t, nil)
+	peer, _ := coldPeer(t, h)
+	read := errors.New("the read already running")
+	load := &coldLoad{done: make(chan struct{}), err: read}
+	close(load.done)
+	peer.mu.Lock()
+	peer.coldLoads[7] = load
+	peer.mu.Unlock()
+	if _, err := peer.buildAndStore(t.Context(), 7); !errors.Is(err, read) {
+		t.Fatalf("the build read the model itself: %v", err)
+	}
+}
+
+func TestPanicInAFirstModelReadEndsOnlyThatRead(t *testing.T) {
+	h := newHarness(t, nil)
+	peer, release := coldPeer(t, h)
+	release()
+	load := &coldLoad{done: make(chan struct{})}
+	peer.runColdLoad(nil, 7, load) //nolint:staticcheck // the nil context panics
+	if load.err == nil || load.model != nil {
+		t.Fatalf("the read ended with %+v, %v", load.model, load.err)
+	}
+	<-load.done
+}
+
+func TestCloseEndsAFirstModelRead(t *testing.T) {
+	h := newHarness(t, nil)
+	peer, _ := coldPeer(t, h)
+	request, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, _ = peer.loadModelForRequest(request, 7)
+	load := peer.coldLoadOf(7)
+	if load == nil {
+		t.Fatal("no read is waiting")
+	}
+	peer.Close()
+	select {
+	case <-load.done:
+	default:
+		t.Fatal("Close returned before the read ended")
+	}
+	if !errors.Is(load.err, context.Canceled) {
+		t.Fatalf("the read ended with %v", load.err)
 	}
 }

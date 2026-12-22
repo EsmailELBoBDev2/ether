@@ -41,6 +41,7 @@ import (
 	"log/slog"
 	"net/url"
 	"reflect"
+	"runtime"
 	"slices"
 	"sort"
 	"strconv"
@@ -286,6 +287,8 @@ type Engine struct {
 	coldDeadline  time.Time // non-zero after the first cold-model wait starts
 	models        map[int64]*userModel
 	modelUsed     map[int64]time.Time // last request that read a viewer's model
+	coldLoads     map[int64]*coldLoad
+	coldSlots     chan struct{}
 	pageModels    map[int64]pageModel
 	users         map[int64]core.User
 	lastCtx       map[int64]core.HubContext
@@ -391,7 +394,8 @@ func New(opts Options) (*Engine, error) {
 	e := &Engine{
 		opts: opts, log: opts.Logger, catalog: opts.Catalog, state: opts.State, llm: opts.LLM, trakt: opts.Trakt,
 		store: st, loc: opts.Location, rowKinds: NewRowKindRegistry(),
-		models: map[int64]*userModel{}, modelUsed: map[int64]time.Time{}, users: map[int64]core.User{}, lastCtx: map[int64]core.HubContext{},
+		models: map[int64]*userModel{}, modelUsed: map[int64]time.Time{},
+		coldLoads: map[int64]*coldLoad{}, coldSlots: make(chan struct{}, max(2, runtime.GOMAXPROCS(0)/4)), users: map[int64]core.User{}, lastCtx: map[int64]core.HubContext{},
 		flights: map[int64]*flight{}, debounce: map[int64]*time.Timer{}, debounceForce: map[int64]bool{}, owner: map[string]*ownerEntry{}, ownerGood: map[string]ownerGoodEntry{},
 		hubKinds: map[string]string{}, active: map[playKey]*activePlay{}, closedPlays: map[playKey]closedPlay{}, memo: map[memoKey]*memoEntry{},
 		queue: make(chan int64, 1024), events: make(chan state.Event, 4096), deliveries: make(chan deliveredPlay, 256), evSync: make(chan chan struct{}),

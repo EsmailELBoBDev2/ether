@@ -3,6 +3,7 @@ package personalize
 import (
 	"context"
 	"fmt"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"time"
@@ -122,6 +123,74 @@ func (e *Engine) installPublishedModel(id int64, previous *userModel, known uint
 	return model
 }
 
+// coldLoad reads the stored model of a viewer who has none in memory.
+type coldLoad struct {
+	done  chan struct{}
+	model *userModel // read after done closes, as is err
+	err   error
+}
+
+// loadModelForRequest reads a viewer's published model. A model can be a
+// document of many megabytes, which a slow disk reads for longer than a
+// request may take. The first read of one therefore belongs to the engine: it
+// goes on when the request ends, and the next request finds the model.
+func (e *Engine) loadModelForRequest(ctx context.Context, id int64) (*userModel, error) {
+	e.mu.Lock()
+	if e.models[id] != nil || e.closed || e.opts.DB == nil {
+		e.mu.Unlock()
+		return e.loadPublishedModel(ctx, id)
+	}
+	load, joined := e.coldLoads[id]
+	if !joined {
+		load = &coldLoad{done: make(chan struct{})}
+		e.coldLoads[id] = load
+		// The request's context stays behind: its permissions and reader
+		// lease end with it. The read needs only the viewer's id.
+		loadCtx := e.ctx
+		if wantsTasteDetail(ctx) {
+			loadCtx = withTasteDetail(loadCtx)
+		}
+		e.wg.Go(func() { e.runColdLoad(loadCtx, id, load) })
+	}
+	e.mu.Unlock()
+	select {
+	case <-load.done:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	if joined && load.err == nil {
+		// That read may have begun before a publication this request must
+		// see. A model at the current revision is not read again.
+		return e.loadPublishedModel(ctx, id)
+	}
+	return load.model, load.err
+}
+
+func (e *Engine) runColdLoad(ctx context.Context, id int64, load *coldLoad) {
+	defer func() {
+		// A request's panic would end only that request.
+		if v := recover(); v != nil {
+			load.model, load.err = nil, fmt.Errorf("read published recommendations: panic: %v", v)
+			e.log.Error("personalize: reading published recommendations panicked", "viewer", id, "panic", v, "stack", string(debug.Stack()))
+		}
+		e.mu.Lock()
+		delete(e.coldLoads, id)
+		e.mu.Unlock()
+		close(load.done)
+	}()
+	// Each load holds a stored document and its decoded model in memory.
+	select {
+	case e.coldSlots <- struct{}{}:
+		defer func() { <-e.coldSlots }()
+	case <-ctx.Done():
+		load.err = ctx.Err()
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, e.opts.BuildTimeout)
+	defer cancel()
+	load.model, load.err = e.loadPublishedModel(ctx, id)
+}
+
 func (e *Engine) readPublishedModel(ctx context.Context, id int64) {
 	if id > 0 && e.opts.DB != nil {
 		e.mu.Lock()
@@ -129,7 +198,7 @@ func (e *Engine) readPublishedModel(ctx context.Context, id int64) {
 		e.mu.Unlock()
 	}
 	_, err := reqmemo.Do(ctx, fmt.Sprintf("personalize:published:%p:%d:%t", e, id, id > 0 && wantsTasteDetail(ctx)), func() (*userModel, error) {
-		return e.loadPublishedModel(ctx, id)
+		return e.loadModelForRequest(ctx, id)
 	})
 	if err != nil && ctx.Err() == nil {
 		e.log.Debug("personalize: read published recommendations", "viewer", id, "err", err)

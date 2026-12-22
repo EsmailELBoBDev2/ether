@@ -474,6 +474,88 @@ func TestPageRowsBatchRecentlyAddedAcrossRules(t *testing.T) {
 	}
 }
 
+func TestHomeRecentlyAddedKeepsPersonalVideosInDedicatedRows(t *testing.T) {
+	const movies, videos = core.LibraryID(1), core.LibraryID(3)
+	movieKey, videoKey := core.MovieKey(101), core.LocalKey(301)
+	pl := &pagePlan{key: core.PageHome, libraries: map[core.LibraryID]core.PageLibrary{
+		movies: {ID: movies, Name: "Movies", MediaType: core.TypeMovie, Caps: []string{core.CapMovies, core.CapAdded}},
+		videos: {ID: videos, Name: "Family videos", MediaType: core.TypeHomeVideo, Caps: []string{core.CapAdded}},
+	}}
+	for _, tc := range []struct {
+		id    string
+		scope core.RowScope
+	}{
+		{"global", core.RowScope{}},
+		{"combined", core.RowScope{Libraries: []core.LibraryID{movies, videos}}},
+		{"family", core.RowScope{Libraries: []core.LibraryID{videos}}},
+		{"split", core.RowScope{PerLibrary: true}},
+	} {
+		row := prow(KindRecentlyAdded, core.PlacementAuto, 0)
+		row.ID, row.Scope = tc.id, tc.scope
+		pl.derived = append(pl.derived, &rule{RowID: row.ID, Status: "eligible", row: &row})
+	}
+	for _, app := range []string{"plex", "vela", "jellyfin", "emby", "stremio", "silo"} {
+		t.Run(app, func(t *testing.T) {
+			for _, tc := range []struct {
+				name  string
+				user  core.User
+				visit core.LibraryID
+				want  map[string]core.RatingKey
+			}{
+				{"owner", core.User{ID: 1, IsOwner: true}, 0,
+					map[string]core.RatingKey{"global": movieKey, "combined": movieKey, "family": videoKey, "split@1": movieKey, "split@3": videoKey}},
+				{"movies only", core.User{ID: 2, AllowedLibraries: []core.LibraryID{movies}}, 0,
+					map[string]core.RatingKey{"global": movieKey, "combined": movieKey, "split@1": movieKey}},
+				{"videos only", core.User{ID: 3, AllowedLibraries: []core.LibraryID{videos}}, 0,
+					map[string]core.RatingKey{"family": videoKey, "split@3": videoKey}},
+				{"scoped visit", core.User{ID: 1, IsOwner: true}, videos,
+					map[string]core.RatingKey{"family": videoKey, "split@3": videoKey}},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					var personalReads, wantPersonalReads int
+					for _, key := range tc.want {
+						if key == videoKey {
+							wantPersonalReads++
+						}
+					}
+					engine := &Engine{catalog: &recentBatchCatalog{}, opts: Options{
+						BrowsePageLibrary: func(_ context.Context, id core.LibraryID, _ core.BrowseQuery) (core.Page, error) {
+							if id != movies || !tc.user.AllowsLibrary(id) {
+								t.Fatalf("unexpected catalogue library read: %d", id)
+							}
+							return core.Page{Items: []core.Title{{Key: movieKey, Type: core.TypeMovie}}}, nil
+						},
+						PersonalRecent: func(_ context.Context, viewer *core.User, id core.LibraryID, _ int) ([]core.Title, error) {
+							if id != videos || viewer.ID != tc.user.ID || !viewer.AllowsLibrary(id) {
+								t.Fatalf("unexpected personal library read: viewer %d library %d", viewer.ID, id)
+							}
+							personalReads++
+							return []core.Title{{Key: videoKey, Type: core.TypeMovie, LibraryID: videos}}, nil
+						},
+					}}
+					rows := engine.pageRows(core.WithLiveApp(t.Context(), app), pl, emptyModel(), nil, &tc.user, "", tc.visit)
+					for _, row := range rows {
+						if expected, ok := tc.want[row.id]; !ok || len(row.items) != 1 || row.items[0].t.Key != expected {
+							var got []core.RatingKey
+							for _, item := range row.items {
+								got = append(got, item.t.Key)
+							}
+							t.Fatalf("unexpected keys in %s: %v, want one item with key %d", row.id, got, expected)
+						}
+						delete(tc.want, row.id)
+					}
+					if len(tc.want) != 0 {
+						t.Fatalf("missing rows: %v", tc.want)
+					}
+					if personalReads != wantPersonalReads {
+						t.Fatalf("personal library reads = %d, want %d", personalReads, wantPersonalReads)
+					}
+				})
+			}
+		})
+	}
+}
+
 func TestSuppressedEngineRowWhenThePageBuildsItsOwn(t *testing.T) {
 	day := prow(KindTrending, core.PlacementAuto, 0)
 	day.Source.Params = map[string]string{"window": "day"}

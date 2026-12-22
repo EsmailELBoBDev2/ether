@@ -241,9 +241,11 @@ func (e *Engine) prepareHomeRecentlyAdded(browseCtx context.Context, pl *pagePla
 
 func (e *Engine) homeRecentWindows(ctx context.Context, pl *pagePlan, r *rule, user *core.User, library core.LibraryID) []homeRecentWindow {
 	libs := pl.scopeLibraries(r.row, user, e.sourceNeeds(KindRecentlyAdded))
-	if r.row.Scope.PerLibrary {
+	scope := r.row.Scope
+	if scope.PerLibrary {
 		libs = libs[:min(len(libs), core.MaxRowsPerLibraryRow)]
 	}
+	dedicated := scope.PerLibrary || len(scope.Libraries) == 1
 	var windows []homeRecentWindow
 	for _, lib := range libs {
 		if library != 0 && library != lib.ID {
@@ -251,9 +253,19 @@ func (e *Engine) homeRecentWindows(ctx context.Context, pl *pagePlan, r *rule, u
 		}
 		window := homeRecentWindow{library: lib}
 		if lib.MediaType == core.TypeHomeVideo && lib.Plugin == "" {
-			if e.opts.PersonalRecent != nil {
-				window.titles, _ = e.opts.PersonalRecent(ctx, user, lib.ID, pageRowListLen)
+			// Decide from the row's configuration. A shared row can appear
+			// to have one library left after applying the viewer's grants.
+			if !dedicated || e.opts.PersonalRecent == nil {
+				continue
 			}
+			titles, err := e.opts.PersonalRecent(ctx, user, lib.ID, pageRowListLen)
+			if err != nil {
+				if e.log != nil {
+					e.log.WarnContext(ctx, "read personal recently added shelf", "library_id", lib.ID, "err", err)
+				}
+				continue
+			}
+			window.titles = titles
 		} else if lib.Plugin == "" {
 			window.titles = e.browseHomeRecentlyAdded(ctx, lib)
 		}

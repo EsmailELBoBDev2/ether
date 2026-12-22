@@ -101,6 +101,62 @@ func TestPollLeavesUnchangedLinksAlone(t *testing.T) {
 	}
 }
 
+// A link that no scan could check against today's allowed folders is not taken
+// for an unchanged one later.
+func TestIncompleteScanLeavesLinksUnchecked(t *testing.T) {
+	restarted := func(allowed ...string) *linkedLibrary {
+		l := newLinkedLibrary(t, false)
+		l.poll()
+		l.scanner = newScanner(l.state, l.library)
+		l.scanner.LinkPaths = func(context.Context, Root) LinkPaths { return LinkPaths{Mounts: l.allowed} }
+		l.allowed = allowed
+		return l
+	}
+	refused := func(l *linkedLibrary) {
+		t.Helper()
+		if r, followed := l.poll(); followed != 3 || len(r.Skipped) != 3 {
+			t.Fatalf("%d links followed and %d refused, want all 3 outside the allowed folders", followed, len(r.Skipped))
+		}
+	}
+	t.Run("a folder that cannot be read", func(t *testing.T) {
+		l := restarted()
+		l.scanner.readDirFn = func(abs string) ([]os.DirEntry, error) {
+			if filepath.Base(abs) == "Movies" {
+				return nil, os.ErrPermission
+			}
+			return readDirOS(abs)
+		}
+		if r, followed := l.poll(); followed != 0 || !r.Incomplete {
+			t.Fatalf("the first scan followed %d links, incomplete %t", followed, r.Incomplete)
+		}
+		l.scanner.readDirFn = nil
+		refused(l)
+	})
+	t.Run("a mount that is away", func(t *testing.T) {
+		l := restarted()
+		l.rename(l.mount, l.mount+"-away")
+		l.poll()
+		l.rename(l.mount+"-away", l.mount)
+		refused(l)
+	})
+	t.Run("folders allowed for one incomplete scan", func(t *testing.T) {
+		l := newLinkedLibrary(t, false)
+		l.poll()
+		outside := filepath.Join(l.base, "outside")
+		writeOld(t, filepath.Join(outside, "file.mkv"), "Four")
+		l.allowed = append(l.allowed, outside)
+		l.link(filepath.Join(outside, "file.mkv"), "Four.mkv")
+		l.link(filepath.Join(l.mount, "nothing.mkv"), "Broken.mkv")
+		if r, _ := l.poll(); !r.Incomplete || r.Changes["Movies/Four.mkv"] != Added {
+			t.Fatalf("the wider scan: incomplete %t, %v", r.Incomplete, r.Changes)
+		}
+		l.allowed = l.allowed[:1]
+		if r, _ := l.poll(); len(r.Skipped) != 2 {
+			t.Fatalf("refused %v, want the broken link and the one outside", r.Skipped)
+		}
+	})
+}
+
 // What happens behind a link is noticed by the next poll exactly as when
 // every link is followed in full. A mount that is away deletes nothing.
 func TestPollNoticesEveryChangeBehindLinks(t *testing.T) {
@@ -135,7 +191,7 @@ func TestPollNoticesEveryChangeBehindLinks(t *testing.T) {
 			writeOld(l.t, other, "Four")
 			l.link(other, "One.mkv")
 		}}, map[string]Op{"Movies/One.mkv": Modified}, 4},
-		{"the link points outside the allowed folders", []func(*linkedLibrary){func(l *linkedLibrary) {
+		{"the link points outside to a file of the same size and time", []func(*linkedLibrary){func(l *linkedLibrary) {
 			other := filepath.Join(l.base, "outside", "file.mkv")
 			writeOld(l.t, other, "One")
 			l.link(other, "One.mkv")

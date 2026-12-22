@@ -310,8 +310,8 @@ type Scanner struct {
 	limiter   deviceLimiter
 	pendingMu sync.Mutex
 	pending   map[string]pendingSample
-	// linkScopes holds, per root, the allowed folders its links were last
-	// checked against. Guarded by pendingMu.
+	// linkScopes holds, per root, the allowed folders all its links were
+	// checked against, set by a complete scan. Guarded by pendingMu.
 	linkScopes map[string]string
 }
 
@@ -497,7 +497,11 @@ func (s *Scanner) scan(ctx context.Context, root Root, onlyDir, onlyDiskRel stri
 	scope := run.links.scope()
 	s.pendingMu.Lock()
 	// Windows follows folder junctions differently from the resolver.
-	run.linksChecked = !run.force && !targeted && runtime.GOOS != "windows" && s.linkScopes[root.ID] == scope
+	checked := s.linkScopes[root.ID] == scope
+	run.linksChecked = checked && !run.force && !targeted && runtime.GOOS != "windows"
+	if !checked {
+		delete(s.linkScopes, root.ID)
+	}
 	s.pendingMu.Unlock()
 	run.sum.Status = status
 	run.class = run.detectClass(status)
@@ -580,7 +584,7 @@ func (s *Scanner) scan(ctx context.Context, root Root, onlyDir, onlyDiskRel stri
 		}
 	}
 	sum, err := run.finish(ctx)
-	if err == nil && !run.offline && !targeted {
+	if err == nil && !run.offline && !targeted && !sum.Incomplete {
 		s.pendingMu.Lock()
 		if s.linkScopes == nil {
 			s.linkScopes = make(map[string]string)

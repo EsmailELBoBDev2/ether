@@ -286,7 +286,7 @@ func (run *scanRun) unchangedLink(rel, diskRel, abs string, prior map[string]Ent
 		return Entry{}, false
 	}
 	e, err := run.entryFor(rel, diskRel, abs, p.Kind)
-	if err != nil || e.Key != p.Key || p.version().Changed(e.version()) || p.DiskRelPath != diskRel {
+	if err != nil || e.Key != p.Key || e.Size != p.Size || !e.ModTime.Equal(p.ModTime) || e.DiskRelPath != p.DiskRelPath {
 		return Entry{}, false
 	}
 	return e, true

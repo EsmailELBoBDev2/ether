@@ -52,7 +52,7 @@ type Filter struct {
 	pluginCatalogueSQL     string
 	pluginCatalogueArgs    []any
 	pluginCataloguePreview bool
-	pluginDiscoveryScope   bool
+	pluginDiscoverySQL     string
 	dialect                store.Dialect
 	probe                  bool
 	rules                  []rule
@@ -632,7 +632,7 @@ func (f *Filter) ForSearch() *Filter {
 		pluginCatalogueSQL:     f.pluginCatalogueSQL,
 		pluginCatalogueArgs:    f.pluginCatalogueArgs,
 		pluginCataloguePreview: f.pluginCataloguePreview,
-		pluginDiscoveryScope:   f.pluginDiscoveryScope,
+		pluginDiscoverySQL:     f.pluginDiscoverySQL,
 	}
 	for _, g := range f.rules {
 		if !g.discovery {
@@ -860,7 +860,7 @@ func (f *Filter) Facts() core.TitleFacts {
 
 // Passive reports that the filter hides nothing.
 func (f *Filter) Passive() bool {
-	return f == nil || (f.pluginCatalogueSQL == "" && len(f.rules) == 0 && f.movieFallback != "hide" && f.showFallback != "hide")
+	return f == nil || (!f.hasPluginCatalogueScope() && len(f.rules) == 0 && f.movieFallback != "hide" && f.showFallback != "hide")
 }
 
 // FallbackForType returns "show" or "hide" for the given media type.

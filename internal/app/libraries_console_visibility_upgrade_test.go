@@ -127,7 +127,7 @@ func TestLibrariesConsolePendingUnlistedIndex(t *testing.T) {
 		t.Logf("libraries list pending=%t: %d DB queries, %d result rows, %d unlisted item probes in %s", pending, stats.Queries(), stats.Rows(), scans, time.Since(start))
 		return byID
 	}
-	checkDiscovery := func(pending bool) {
+	checkDiscovery := func(pending bool, want []string) {
 		t.Helper()
 		policyCtx, stats := store.WithQueryStats(ctx)
 		stats.TrackAllStatements()
@@ -148,13 +148,13 @@ func TestLibrariesConsolePendingUnlistedIndex(t *testing.T) {
 		for _, item := range page.Items {
 			got = append(got, item.ID)
 		}
-		if !slices.Equal(got, []string{"visible-book"}) || !page.TotalExact || page.Total != 1 {
+		if !slices.Equal(got, want) || !page.TotalExact || page.Total != len(want) {
 			t.Fatalf("discovery pending=%t items=%v total=%d exact=%t", pending, got, page.Total, page.TotalExact)
 		}
 		facetCtx, facetStats := store.WithQueryStats(ctx)
 		facetStats.TrackAllStatements()
 		buckets, err := a.pluginsRT.kindCatalog.ShelfFacetBuckets(facetCtx, mixed, "genre", 10)
-		if err != nil || len(buckets) != 1 || buckets[0].Label != "Public" || buckets[0].Count != 1 {
+		if err != nil || len(buckets) != len(want) || len(buckets) > 0 && (buckets[0].Label != "Public" || buckets[0].Count != 1) {
 			t.Fatalf("shelf facets pending=%t: buckets=%+v, error=%v", pending, buckets, err)
 		}
 		for _, stat := range facetStats.Statements() {
@@ -174,7 +174,7 @@ func TestLibrariesConsolePendingUnlistedIndex(t *testing.T) {
 	if dto := pending[empty.ID]; !dto.NoVisibleTitles || dto.VisibilityPending || dto.ItemCount == nil || *dto.ItemCount != 0 {
 		t.Fatalf("known empty library lost its exact zero: %+v", dto)
 	}
-	checkDiscovery(true)
+	checkDiscovery(true, []string{"visible-book"})
 	if found, err := items.HasUnlisted(ctx, mixed.ID); err != nil || !found {
 		t.Fatalf("exact pending fallback: found=%t error=%v", found, err)
 	}
@@ -189,5 +189,12 @@ func TestLibrariesConsolePendingUnlistedIndex(t *testing.T) {
 	if dto := ready[mixed.ID]; dto.NoVisibleTitles || dto.ItemCount != nil || dto.ContainerCount != nil {
 		t.Fatalf("completed mixed library advertised unlisted counts or false emptiness: %+v", dto)
 	}
-	checkDiscovery(false)
+	checkDiscovery(false, []string{"visible-book"})
+	if _, err := items.UpsertItems(ctx, mixed.PluginID, decl.Key, []core.KindItem{{
+		ID: "visible", Title: "Visible series", Level: "series", Hidden: true,
+		Fields: map[string]json.RawMessage{"genre": json.RawMessage(`"Public"`)},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	checkDiscovery(false, nil)
 }

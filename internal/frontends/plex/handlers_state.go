@@ -204,14 +204,15 @@ func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	tids := s.transcodes.forClient(user.ID, pr.ClientID, key)
+	deliveryTranscodes := s.timelineDeliveryTranscodes(pr, key, ps, tids)
 	tid := trackID(user.ID, pr.ClientID, pr.SessionID)
 	// A broken progressive response must not turn a client's terminal EOF
 	// estimate into a completion. Keep the last client-reported playhead;
 	// encoder output can be buffered ahead of what the viewer actually saw.
 	failedProgressive := false
-	for _, id := range tids {
+	for _, entry := range deliveryTranscodes {
 		if s.transcoder() != nil {
-			if session, ok := s.plexHLSSession(id); ok {
+			if session, ok := s.plexHLSSession(entry.id); ok {
 				if failed, ok := session.(frontend.ProgressiveFailureSession); ok && failed.ProgressiveFailed() {
 					failedProgressive = true
 				}
@@ -264,8 +265,8 @@ func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
 	}
 	// A failed start cannot write a resume point or consume the completion latch.
 	// Source bytes include ffmpeg read-ahead; conversions require output evidence.
-	stalled := s.checkStartStall(pr, key, state, offset, tids)
-	undelivered := !impossible && !failedProgressive && stalled == "" && s.playbackNeverDelivered(ps, tids, offset, state)
+	stalled := s.checkStartStall(pr, key, state, offset, deliveryTranscodes)
+	undelivered := !impossible && !failedProgressive && stalled == "" && s.playbackNeverDelivered(ps, deliveryTranscodes, offset, state)
 	if foreign {
 		// The session still shows what the client reports; only the
 		// title's watch state, history and taste are left untouched.

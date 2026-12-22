@@ -850,6 +850,9 @@ func (m *Manager) tryAddonLink(ctx context.Context, before Manifest, link string
 	if err != nil {
 		return AddonConfigResult{}, &ValidationError{[]FieldError{{"link", "The plugin answered with something Ether can't read."}}}
 	}
+	if before.IsStremioOnly() && !man.IsStremioOnly() {
+		return AddonConfigResult{}, stremioOnlyError("link")
+	}
 	res := AddonConfigResult{Name: man.Name}
 	was := map[string]bool{}
 	for _, c := range before.Catalogs {
@@ -957,7 +960,7 @@ func (m *Manager) SaveAddonConfig(ctx context.Context, id string, ch AddonConfig
 		m.broadcast(ctx)
 		return m.store.record(ctx, id)
 	}
-	p, err := m.PreviewInstall(ctx, Source{Kind: "url", URL: link})
+	p, err := m.PreviewInstall(ctx, Source{Kind: "url", URL: link, stremioOnly: true})
 	if err != nil {
 		return Record{}, err
 	}

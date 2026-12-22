@@ -802,13 +802,9 @@ func (m *Manager) handleAddonPreview(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, out)
 		return
 	}
-	p, err := m.PreviewInstall(r.Context(), Source{Kind: "url", URL: base, LAN: privateHost(base)})
+	p, err := m.PreviewInstall(r.Context(), Source{Kind: "url", URL: base, LAN: privateHost(base), stremioOnly: true})
 	if err != nil {
 		m.failAddon(w, err)
-		return
-	}
-	if !p.Manifest.IsStremioOnly() {
-		writeErr(w, http.StatusBadRequest, "invalid", "This link is an Ether plugin, not a Stremio one. Install it from Plugins.", nil)
 		return
 	}
 	man := p.Manifest

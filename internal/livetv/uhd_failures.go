@@ -18,6 +18,7 @@ type uhdFailures struct {
 	mu    sync.Mutex
 	last  time.Time
 	until time.Time
+	works bool // the owner's notice, if any, was withdrawn since the last pause
 }
 
 func (f *uhdFailures) paused(now time.Time) bool {
@@ -32,15 +33,28 @@ func (f *uhdFailures) failed(started, now time.Time) (until time.Time, pause boo
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	recent := !f.last.IsZero() && now.Sub(f.last) < uhdFailuresWithin
-	if now.Before(f.until) || recent && started.Before(f.last) {
+	if now.Before(f.until) || recent && !started.After(f.last) {
 		return f.until, false
 	}
 	if !recent {
 		f.last = now
 		return f.until, false
 	}
-	f.last, f.until = time.Time{}, now.Add(uhdPause)
+	f.last, f.until, f.works = time.Time{}, now.Add(uhdPause), false
 	return f.until, true
+}
+
+// noteUHDPicture is called when a 4K channel has made its first piece. The first
+// one after a pause, or after a restart, withdraws the owner's notice.
+func (s *Service) noteUHDPicture() {
+	f := &s.uhdFailures
+	f.mu.Lock()
+	first := !f.works && !s.o.Now().Before(f.until)
+	f.works = f.works || first
+	f.mu.Unlock()
+	if first && s.o.UHDWorks != nil {
+		go s.o.UHDWorks()
+	}
 }
 
 func (s *Service) noteUHDFailure(started time.Time) {

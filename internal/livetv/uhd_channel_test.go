@@ -597,8 +597,8 @@ func TestWatchingViewerRejoinsWithoutAnOpeningCushion(t *testing.T) {
 // ten minutes, pauses 4K for an hour and tells the owner once.
 func TestRepeatedUHDFailuresPauseUHD(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		var told atomic.Int32
-		s := &Service{o: Options{Now: time.Now, Logger: slog.New(slog.DiscardHandler), UHDPaused: func(time.Time) { told.Add(1) }}}
+		var told, closed atomic.Int32
+		s := &Service{o: Options{Now: time.Now, Logger: slog.New(slog.DiscardHandler), UHDPaused: func(time.Time) { told.Add(1) }, UHDWorks: func() { closed.Add(1) }}}
 		expect := func(what string, paused bool, notices int32) {
 			t.Helper()
 			synctest.Wait()
@@ -621,10 +621,74 @@ func TestRepeatedUHDFailuresPauseUHD(t *testing.T) {
 		s.noteUHDFailure(late)
 		expect("a later channel fails soon after", true, 1)
 		s.noteUHDFailure(late)
-		expect("another failure during the pause", true, 1)
+		s.noteUHDPicture() // from a channel that began before the pause
+		expect("another failure and a picture during the pause", true, 1)
+		if closed.Load() != 0 {
+			t.Fatal("the notice was withdrawn during the pause")
+		}
 		time.Sleep(uhdPause)
 		expect("an hour later", false, 1)
+		s.noteUHDPicture()
+		s.noteUHDPicture()
+		synctest.Wait()
+		if closed.Load() != 1 {
+			t.Fatalf("the notice was withdrawn %d times", closed.Load())
+		}
 		s.noteUHDFailure(time.Now())
 		expect("one failure after the pause", false, 1)
 	})
+}
+
+// Channels that start side by side and all fail are one failure, however long each
+// took to fail. One that starts afterwards and fails is the second.
+func TestOverlappingUHDStartsCountOnce(t *testing.T) {
+	release := make(chan struct{})
+	runner := &waitingUHDRunner{mvSeqRunner: &mvSeqRunner{segment: 2 * time.Second, readyIndex: true}, waiting: make(chan struct{}, 2), release: release}
+	tc := &uhdTranscoder{plays: true}
+	tc.hw, tc.cores, tc.measured, tc.runner = uhdHardware, 32, uhdMeasured(2.4), runner
+	s := testService(t, Options{Transcoder: tc})
+	start := func(number string) *session {
+		c, err := s.SaveChannel(t.Context(), Channel{Name: "UHD " + number, Number: number, Kind: "virtual", OffAir: true, Enabled: true})
+		if err != nil {
+			t.Error(err)
+		}
+		ss := &session{info: SessionInfo{ID: number, Channel: c}, user: core.User{ID: 1, IsOwner: true}, caps: core.ClientCaps{VideoCodecs: []string{"hevc", "h264"}}}
+		if err := s.startBroadcast(t.Context(), ss); err != nil {
+			t.Errorf("channel %s: %v", number, err)
+		}
+		return ss
+	}
+	var wg sync.WaitGroup
+	for _, number := range []string{"91", "92"} {
+		wg.Go(func() { start(number).broadcast.close() })
+	}
+	<-runner.waiting
+	<-runner.waiting // both are starting in 4K
+	close(release)
+	wg.Wait()
+	if s.uhdFailures.paused(s.o.Now()) {
+		t.Fatal("two channels that failed side by side paused 4K")
+	}
+	start("93").broadcast.close()
+	if !s.uhdFailures.paused(s.o.Now()) {
+		t.Fatal("a later failed start did not pause 4K")
+	}
+}
+
+type waitingUHDRunner struct {
+	*mvSeqRunner
+	waiting chan struct{}
+	release chan struct{}
+}
+
+func (r *waitingUHDRunner) StartEncoder(ctx context.Context, req transcode.EncoderRequest) (transcode.ContinuousEncoder, error) {
+	if req.Decision.MaxHeight > 1080 {
+		select {
+		case r.waiting <- struct{}{}:
+		default:
+		}
+		<-r.release
+		return nil, errors.New("hevc_nvenc: device lost")
+	}
+	return r.mvSeqRunner.StartEncoder(ctx, req)
 }

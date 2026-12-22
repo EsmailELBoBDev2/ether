@@ -488,6 +488,7 @@ type Options struct {
 	VODChanged       func()                                                      // provider index or connection changed
 	VODSourceChanged func(providerID string, refreshIfStale bool)                // one Xtream source's VOD index or state changed
 	UHDPaused        func(until time.Time)                                       // 4K channels are held back after repeated failures
+	UHDWorks         func()                                                      // a 4K channel plays, so an earlier pause is over
 	SessionsChanged  func()                                                      // viewer live sessions started, stopped or expired
 	SessionExpired   func(string)                                                // called with the live session ID after idle expiration
 	ObserveSession   func(session *core.PlaySession, ended bool, problem string) // called on media delivery, stop/expiry and tune failure

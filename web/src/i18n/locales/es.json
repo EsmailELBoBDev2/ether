@@ -12167,6 +12167,7 @@
   "m_184e2291015e12": "Color final de la barra desde la puntuación {score}",
   "m_184e33c0ff4633": "Orden predeterminado",
   "m_184e92a994dd30": "Fuente de guía",
+  "m_184f0f245c0c6c": "El hardware gráfico dejó de generar vídeo 4K dos veces en poco tiempo, así que los canales nuevos empiezan en 1080p. Ether volverá a probar 4K dentro de una hora. Si sigue ocurriendo, actualiza el controlador de gráficos.",
   "m_184f8eed14a39d": "Limita cuántos títulos conserva o intenta precargar Ether a la vez.",
   "m_185014b2f15258": "Original reproduce el idioma propio de cada título junto con los idiomas de audio del espectador. Cualquiera acepta todos los idiomas.",
   "m_1850bc9040b107": {
@@ -14773,7 +14774,6 @@
   "m_1da3a50257e1a7": "Envía por el proxy las peticiones de la cuenta Plex.",
   "m_1da3a5de9bac0e": "{amount} {currency} por reproducción este mes",
   "m_1da3a9935fc09f": "Próxima comprobación: {time}",
-  "m_1da3d06e4eaee9": "La tarjeta gráfica dejó de generar vídeo 4K dos veces en poco tiempo, así que los canales nuevos empiezan en 1080p. Ether volverá a probar 4K dentro de una hora. Si sigue ocurriendo, actualiza el controlador de gráficos.",
   "m_1da4f2686ad0dd": "Cargando Simkl",
   "m_1da52805dcb0ad": "Nunca empezó",
   "m_1da612ecf55101": "Condición de la regla",

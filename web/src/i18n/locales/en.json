@@ -11931,6 +11931,7 @@
   "m_184e2291015e12": "Bar end colour from score {score}",
   "m_184e33c0ff4633": "Default sort",
   "m_184e92a994dd30": "Guide source",
+  "m_184f0f245c0c6c": "The graphics hardware stopped making 4K video twice in a short time, so new channels start at 1080p. Ether tries 4K again in an hour. If this keeps happening, update the graphics driver.",
   "m_184f8eed14a39d": "Limits how many titles Ether keeps or tries to preload at a time.",
   "m_185014b2f15258": "Original plays each title's own language alongside the viewer's audio languages. Any accepts every language.",
   "m_1850bc9040b107": {
@@ -14507,7 +14508,6 @@
   "m_1da3a50257e1a7": "Send Plex account requests through the proxy.",
   "m_1da3a5de9bac0e": "{amount} {currency} per play this month",
   "m_1da3a9935fc09f": "Next check: {time}",
-  "m_1da3d06e4eaee9": "The graphics card stopped making 4K video twice in a short time, so new channels start at 1080p. Ether tries 4K again in an hour. If this keeps happening, update the graphics driver.",
   "m_1da4f2686ad0dd": "Loading Simkl",
   "m_1da52805dcb0ad": "Never started",
   "m_1da612ecf55101": "Rule condition",

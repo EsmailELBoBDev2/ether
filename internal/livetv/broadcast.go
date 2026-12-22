@@ -357,6 +357,7 @@ type broadcast struct {
 	// ladder is a library channel's shared pictures; empty for other outputs,
 	// which keep a rendition for each limit.
 	ladder       pictureLadder
+	uhdWorks     func()                         // a 4K encoder made its first piece
 	uhdFailed    func()                         // a 4K encoder stopped
 	reduced      atomic.Pointer[libraryPicture] // the 1080p picture a 4K channel went to
 	renditionID  func(height, kbps int, effects core.AudioEffects) string
@@ -836,6 +837,9 @@ func (b *broadcast) startRendition(ctx context.Context, id string, decision core
 		b.mu.Unlock()
 		if err != nil {
 			return
+		}
+		if b.picture.height > 1080 && decision.MaxHeight > 1080 && b.uhdWorks != nil {
+			b.uhdWorks()
 		}
 		last := first
 		for _, count := range []int64{1, 3, 6} {

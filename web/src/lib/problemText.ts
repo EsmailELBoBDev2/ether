@@ -116,7 +116,7 @@ export const PROBLEM_TEXT: Record<string, (p: Params) => string> = {
   "problems.livetv.source_degraded.summary": (p) => t("Video from {name} often arrives damaged or freezes. Another source for this channel may work better.", p),
   "problems.livetv.uhd_paused.done.kept": (p) => t("Kept channels playing at 1080p", p),
   "problems.livetv.uhd_paused.headline": (p) => t("4K channels are paused for an hour", p),
-  "problems.livetv.uhd_paused.summary": (p) => t("The graphics card stopped making 4K video twice in a short time, so new channels start at 1080p. Ether tries 4K again in an hour. If this keeps happening, update the graphics driver.", p),
+  "problems.livetv.uhd_paused.summary": (p) => t("The graphics hardware stopped making 4K video twice in a short time, so new channels start at 1080p. Ether tries 4K again in an hour. If this keeps happening, update the graphics driver.", p),
   "problems.playback.admission_denied.done.applied": (p) => t("Applied the viewer's rules as set", p),
   "problems.playback.admission_denied.fix.rules": (p) => t("Review this viewer's rules", p),
   "problems.playback.admission_denied.headline": (p) => t("{name} keeps being turned away", p),

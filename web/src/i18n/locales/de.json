@@ -11921,6 +11921,7 @@
   "m_184e2291015e12": "Balken-Endfarbe ab Wertung {score}",
   "m_184e33c0ff4633": "Standardsortierung",
   "m_184e92a994dd30": "Programmquelle",
+  "m_184f0f245c0c6c": "Die Grafikhardware hat in kurzer Zeit zweimal aufgehört, 4K-Video zu erzeugen. Neue Kanäle starten deshalb in 1080p. Ether versucht 4K in einer Stunde erneut. Falls das öfter passiert, aktualisieren Sie den Grafiktreiber.",
   "m_184f8eed14a39d": "Begrenzt, wie viele Titel Ether gleichzeitig behält oder vorzuladen versucht.",
   "m_185014b2f15258": "Original spielt die eigene Sprache jedes Titels neben den Audiosprachen des Zuschauers ab. Beliebig akzeptiert jede Sprache.",
   "m_1850bc9040b107": {
@@ -14489,7 +14490,6 @@
   "m_1da3a50257e1a7": "Leitet Anfragen für das Plex-Konto über den Proxy.",
   "m_1da3a5de9bac0e": "{amount} {currency} pro Wiedergabe in diesem Monat",
   "m_1da3a9935fc09f": "Nächste Prüfung: {time}",
-  "m_1da3d06e4eaee9": "Die Grafikkarte hat in kurzer Zeit zweimal aufgehört, 4K-Video zu erzeugen. Neue Kanäle starten deshalb in 1080p. Ether versucht 4K in einer Stunde erneut. Falls das öfter passiert, aktualisieren Sie den Grafiktreiber.",
   "m_1da4f2686ad0dd": "Simkl wird geladen",
   "m_1da52805dcb0ad": "Nie gestartet",
   "m_1da612ecf55101": "Regelbedingung",

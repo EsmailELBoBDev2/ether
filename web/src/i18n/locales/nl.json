@@ -11921,6 +11921,7 @@
   "m_184e2291015e12": "Eindkleur van de balk vanaf score {score}",
   "m_184e33c0ff4633": "Standaardvolgorde",
   "m_184e92a994dd30": "Gidsbron",
+  "m_184f0f245c0c6c": "De grafische hardware stopte in korte tijd twee keer met het maken van 4K-video, dus nieuwe kanalen starten in 1080p. Ether probeert 4K over een uur opnieuw. Werk het grafische stuurprogramma bij als dit blijft gebeuren.",
   "m_184f8eed14a39d": "Beperkt hoeveel titels Ether tegelijk bewaart of probeert vooraf te laden.",
   "m_185014b2f15258": "Origineel speelt de eigen taal van elke titel naast de audiotalen van de kijker. Elke accepteert iedere taal.",
   "m_1850bc9040b107": {
@@ -14489,7 +14490,6 @@
   "m_1da3a50257e1a7": "Stuur Plex-accountverzoeken via de proxy.",
   "m_1da3a5de9bac0e": "{amount} {currency} per weergave deze maand",
   "m_1da3a9935fc09f": "Volgende controle: {time}",
-  "m_1da3d06e4eaee9": "De grafische kaart stopte in korte tijd twee keer met het maken van 4K-video, dus nieuwe kanalen starten in 1080p. Ether probeert 4K over een uur opnieuw. Werk het grafische stuurprogramma bij als dit blijft gebeuren.",
   "m_1da4f2686ad0dd": "Simkl laden",
   "m_1da52805dcb0ad": "Nooit gestart",
   "m_1da612ecf55101": "Regelvoorwaarde",

@@ -31,6 +31,7 @@ var postgresCatalogueReaders sync.Map // primary *sql.DB -> catalogue *sql.DB
 type postgresWorkPools struct {
 	background *sql.DB
 	locks      *sql.DB
+	workerLock *sql.DB
 }
 
 var postgresWorkers sync.Map // primary *sql.DB -> postgresWorkPools
@@ -194,13 +195,14 @@ func openPostgres(ctx context.Context, rawURL string, log *slog.Logger, gate Mig
 	workers := postgresWorkPools{
 		background: postgresAuxPool(cfg, "background", 4, watchCommit),
 		locks:      postgresAuxPool(cfg, "session-lock", 4, watchCommit),
+		workerLock: postgresAuxPool(cfg, "worker-lock", 1, watchCommit),
 	}
 	var db *sql.DB
 	db = sql.OpenDB(newPGConnector(cfg, func() error {
 		postgresCatalogueReaders.Delete(db)
 		postgresWorkers.Delete(db)
 		postgresCatalogueCommitObservers.Delete(db)
-		return errors.Join(reader.Close(), workers.background.Close(), workers.locks.Close())
+		return errors.Join(reader.Close(), workers.background.Close(), workers.locks.Close(), workers.workerLock.Close())
 	}, watchCommit))
 	db.SetMaxOpenConns(16 - PostgresCatalogueCapacity)
 	db.SetMaxIdleConns(8)

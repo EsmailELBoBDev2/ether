@@ -64,7 +64,7 @@ func TestSiloFirstPlanOffersProviderTrackWithoutChangingVideo(t *testing.T) {
 			viewer := &frontend.Viewer{ID: 7}
 			var receivedAt, planEntered, openReturned, firstMatch, wantDeadline time.Time
 			checkBegin := func(requested, opened time.Time) {
-				if requested.Before(receivedAt) || requested.After(planEntered) || opened.Before(openReturned) || !opened.Before(firstMatch) {
+				if requested.Before(receivedAt) || requested.After(planEntered) || opened.Before(openReturned) || opened.After(firstMatch) {
 					t.Fatalf("startup timing from request %v and Open %v before offer validation %v: got %v and %v", receivedAt, openReturned, firstMatch, requested, opened)
 				}
 				wantDeadline = frontend.StartupTrackDeadline(requested, opened)

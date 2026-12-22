@@ -16,6 +16,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/egress"
 	"github.com/braedonsaunders/ether/internal/httpclient"
+	"golang.org/x/sync/singleflight"
 )
 
 const (
@@ -26,9 +27,10 @@ const (
 )
 
 type Client struct {
-	http  *http.Client
-	now   func() time.Time
-	slots chan struct{}
+	http    *http.Client
+	now     func() time.Time
+	slots   chan struct{}
+	reading singleflight.Group
 
 	mu    sync.Mutex
 	cache map[string]response
@@ -85,6 +87,36 @@ func (c *Client) open(ctx context.Context, path, tag string) (*http.Response, er
 }
 
 func (c *Client) fetch(ctx context.Context, path string, maxBytes int64) ([]byte, error) {
+	return readShared(ctx, &c.reading, path, func() ([]byte, error) {
+		return c.fetchResponse(ctx, path, maxBytes)
+	})
+}
+
+func readShared[T any](ctx context.Context, group *singleflight.Group, path string, read func() (T, error)) (T, error) {
+	var zero T
+	for ctx.Err() == nil {
+		reply := group.DoChan(path, func() (any, error) { return read() })
+		select {
+		case <-ctx.Done():
+			return zero, ctx.Err()
+		case result := <-reply:
+			if err := ctx.Err(); err != nil {
+				return zero, err
+			}
+			if result.Err == nil {
+				return result.Val.(T), nil
+			}
+			// If the leader was canceled, a caller that still needs the
+			// response can retry without using a canceled request.
+			if !result.Shared || !errors.Is(result.Err, context.Canceled) && !errors.Is(result.Err, context.DeadlineExceeded) {
+				return zero, result.Err
+			}
+		}
+	}
+	return zero, ctx.Err()
+}
+
+func (c *Client) fetchResponse(ctx context.Context, path string, maxBytes int64) ([]byte, error) {
 	select {
 	case c.slots <- struct{}{}:
 		defer func() { <-c.slots }()
@@ -119,6 +151,9 @@ func (c *Client) fetch(ctx context.Context, path string, maxBytes int64) ([]byte
 	case http.StatusOK:
 		body, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
 		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			return nil, err
 		}
 		if int64(len(body)) > maxBytes {
@@ -259,6 +294,13 @@ func (c *Client) ShowIDForTVDB(ctx context.Context, id int64) (int64, error) {
 	if id <= 0 {
 		return 0, ErrInput
 	}
+	path := "/shows/tvdb/" + strconv.FormatInt(id, 10)
+	return readShared(ctx, &c.reading, path, func() (int64, error) {
+		return c.lookupTVDB(ctx, path)
+	})
+}
+
+func (c *Client) lookupTVDB(ctx context.Context, path string) (int64, error) {
 	select {
 	case c.slots <- struct{}{}:
 		defer func() { <-c.slots }()
@@ -271,7 +313,7 @@ func (c *Client) ShowIDForTVDB(ctx context.Context, id int64) (int64, error) {
 	if blocked {
 		return 0, ErrUnavailable
 	}
-	resp, err := c.open(ctx, "/shows/tvdb/"+strconv.FormatInt(id, 10), "")
+	resp, err := c.open(ctx, path, "")
 	if err != nil {
 		return 0, err
 	}

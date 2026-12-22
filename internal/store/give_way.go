@@ -18,13 +18,17 @@ import (
 const (
 	giveWayEvery = 20 * time.Millisecond // work between two looks at the clients
 	giveWayPause = time.Second           // longest pause at one look
-	giveWayTotal = 5 * time.Minute       // longest pause of one statement
+	giveWayTotal = 2 * time.Minute       // longest pause of one statement
+	// giveWayAfter is what a statement may work before it gives way: where
+	// the disk is quick, most are done by then and disturb nobody.
+	giveWayAfter = 500 * time.Millisecond
 	giveWayPoll  = 10 * time.Millisecond
 )
 
 type givingRead struct {
 	ctx    context.Context
 	busy   func() bool
+	start  time.Time
 	since  time.Time
 	waited time.Duration
 }
@@ -51,7 +55,7 @@ func (r *givingRead) giveWay() error {
 	if now.Sub(r.since) < giveWayEvery {
 		return nil
 	}
-	if r.waited < giveWayTotal && r.busy() {
+	if now.Sub(r.start)-r.waited >= giveWayAfter && r.waited < giveWayTotal && r.busy() {
 		end := now.Add(min(giveWayPause, giveWayTotal-r.waited))
 		poll := time.NewTicker(giveWayPoll)
 		defer poll.Stop()
@@ -114,12 +118,16 @@ func LongRead(ctx context.Context, db *sql.DB) (giveWay string, id int64, done f
 		case <-poll.C:
 		}
 	}
+	// A paused read keeps its snapshot, and with it the WAL.
+	endRead := BeginLongRead(db, "one of Ether's own long reads")
 	id = givingReadID.Add(1)
-	givingReads.Store(id, &givingRead{ctx: ctx, since: time.Now(), busy: func() bool {
+	now := time.Now()
+	givingReads.Store(id, &givingRead{ctx: ctx, start: now, since: now, busy: func() bool {
 		return gate.clients.Load().ClientBusy() && !urgent()
 	}})
 	return condition, id, sync.OnceFunc(func() {
 		givingReads.Delete(id)
+		endRead()
 		release()
 	}), nil
 }

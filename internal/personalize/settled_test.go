@@ -56,7 +56,19 @@ func TestOnlyWhatCanWaitWaitsForTheStartToSettle(t *testing.T) {
 	if corrected.err != nil {
 		t.Fatal(corrected.err)
 	}
+	// A stored model that is not in memory yet is held back as well.
+	e.mu.Lock()
+	delete(e.models, viewerID)
+	e.mu.Unlock()
 	held := e.ensureModel(viewerID)
+	for i := range 2 {
+		other := e.ensureModel(int64(100 + i))
+		e.waitForModel(int64(100+i), other)
+		<-other.done
+	}
+	if built(held) {
+		t.Fatal("a stored model was rebuilt before the start settled")
+	}
 	close(settled)
 	<-held.done
 	if held.err != nil {

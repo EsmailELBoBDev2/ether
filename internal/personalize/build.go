@@ -190,6 +190,13 @@ func (e *Engine) worker(ctx context.Context) {
 }
 
 func (e *Engine) runModelFlight(ctx context.Context, id int64) (again bool) {
+	if !e.settled() {
+		// A stored model counts as one that is there. Right after a start
+		// it is not in memory yet.
+		if _, err := e.loadModelForRequest(ctx, id); err != nil {
+			e.log.Debug("personalize: read published recommendations", "viewer", id, "err", err)
+		}
+	}
 	e.mu.Lock()
 	f := e.flights[id]
 	if f == nil || f.started {

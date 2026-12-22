@@ -11,16 +11,19 @@ import (
 func TestGivingReadIsBounded(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		start := time.Now()
-		r := &givingRead{ctx: t.Context(), since: start, busy: func() bool { return true }}
-		if err := r.giveWay(); err != nil || time.Since(start) != 0 {
-			t.Fatalf("paused before it had worked: %v, %v", time.Since(start), err)
+		r := &givingRead{ctx: t.Context(), start: start, since: start, busy: func() bool { return true }}
+		for worked := time.Duration(0); worked < giveWayAfter; worked += giveWayEvery {
+			if err := r.giveWay(); err != nil || r.waited != 0 {
+				t.Fatalf("paused after %v of work: %v, %v", worked, r.waited, err)
+			}
+			time.Sleep(giveWayEvery)
 		}
 		for r.waited < giveWayTotal {
-			time.Sleep(giveWayEvery)
 			before := r.waited
 			if err := r.giveWay(); err != nil || r.waited == before || r.waited-before > giveWayPause {
 				t.Fatalf("one pause took %v: %v", r.waited-before, err)
 			}
+			time.Sleep(giveWayEvery)
 		}
 		end := time.Now()
 		time.Sleep(giveWayEvery)
@@ -29,10 +32,11 @@ func TestGivingReadIsBounded(t *testing.T) {
 		}
 	})
 	synctest.Test(t, func(t *testing.T) {
-		ctx, stop := context.WithTimeout(t.Context(), giveWayEvery+giveWayPoll/2)
+		ctx, stop := context.WithTimeout(t.Context(), giveWayAfter+giveWayPoll/2)
 		defer stop()
-		r := &givingRead{ctx: ctx, since: time.Now(), busy: func() bool { return true }}
-		time.Sleep(giveWayEvery)
+		now := time.Now()
+		r := &givingRead{ctx: ctx, start: now, since: now, busy: func() bool { return true }}
+		time.Sleep(giveWayAfter)
 		if err := r.giveWay(); !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("a stop did not end the pause: %v", err)
 		}

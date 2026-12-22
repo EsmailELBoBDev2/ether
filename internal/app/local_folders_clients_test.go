@@ -28,6 +28,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 	"github.com/braedonsaunders/ether/internal/identity"
+	"github.com/braedonsaunders/ether/internal/libraries"
 	"github.com/braedonsaunders/ether/internal/localmedia"
 	"github.com/braedonsaunders/ether/internal/localmedia/identify"
 	"github.com/braedonsaunders/ether/internal/plextv"
@@ -1189,6 +1190,76 @@ func TestLocalFoldersClientsEndToEnd(t *testing.T) {
 		}
 		if plexBirthdayThumb == "" {
 			t.Fatalf("Birthday personal video not found in 2019 folder: %+v", leavesDoc.MediaContainer.Metadata)
+		}
+	})
+
+	t.Run("home_videos_web", func(t *testing.T) {
+		for _, legacy := range []bool{true, false} {
+			name := "New Home Videos"
+			present := libraries.DefaultCataloguePresentations(core.TypeHomeVideo)
+			if legacy {
+				name = "Existing Home Videos"
+				present.MediaBrowser.CollectionType = "movies"
+			} else if present.MediaBrowser.CollectionType != "homevideos" {
+				t.Fatalf("new library default = %q", present.MediaBrowser.CollectionType)
+			}
+			lib, err := a.libraries.Create(ctx, name, core.TypeHomeVideo, nil, "", present, libraries.WithCatalogueSources([]string{}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			rootDir := t.TempDir()
+			clip := writeTimedFixtureFile(t, rootDir, "Birthday.mp4", personalMP4Bytes, settledOld)
+			probesByPath[filepath.Clean(clip)] = probesByPath[filepath.Clean(birthdayPath)]
+			root, err := svc.CreateRoot(ctx, lib.ID, rootDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ingestProbeAllowed.Store(true)
+			_, err = runner.ScanRoot(ctx, strconv.FormatInt(root.ID, 10))
+			ingestProbeAllowed.Store(false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			libGUID, err := ids.GUID(ids.View, int64(lib.ID))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, client := range []struct {
+				prefix, views string
+				headers       map[string]string
+			}{
+				{"/jellyfin", "/UserViews?userId=" + userGUID, jfHeaders},
+				{"/emby", "/Users/" + userGUID + "/Views", emHeaders},
+			} {
+				type item struct{ ID, Name, Type, CollectionType string }
+				get := func(path string) []item {
+					t.Helper()
+					code, _, raw := doReq(http.MethodGet, client.prefix+path, "", client.headers)
+					var page struct{ Items []item }
+					if err := json.Unmarshal(raw, &page); code != http.StatusOK || err != nil {
+						t.Fatalf("%s %s got %d: %s (decode %v)", client.prefix, path, code, raw, err)
+					}
+					return page.Items
+				}
+				views := get(client.views)
+				if !slices.ContainsFunc(views, func(it item) bool { return it.ID == libGUID && it.Name == name && it.CollectionType == "homevideos" }) {
+					t.Fatalf("%s %s lacks the Home Videos collection: %+v", client.prefix, name, views)
+				}
+				itemsPath := "/Items?userId=" + userGUID + "&parentId=" + libGUID + "&sortBy=SortName&sortOrder=Ascending&includeItemTypes="
+				if client.prefix == "/emby" {
+					itemsPath = "/Users/" + userGUID + itemsPath
+				}
+				// Jellyfin Web's homevideos Folders view includes all four
+				// photo/home-video kinds. Its Videos tab selects Video only.
+				for _, types := range []string{"Folder,Photo,PhotoAlbum,Video", "Video"} {
+					if items := get(itemsPath + types); len(items) != 1 || items[0].Name != "Birthday" || items[0].Type != "Video" {
+						t.Fatalf("%s %s (%s) got %+v, want one Video", client.prefix, name, types, items)
+					}
+				}
+				if movies := get(itemsPath + "Movie"); len(movies) != 0 {
+					t.Fatalf("%s %s returned personal files as Movies: %+v", client.prefix, name, movies)
+				}
+			}
 		}
 	})
 

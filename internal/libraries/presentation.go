@@ -434,6 +434,9 @@ func ResolveCataloguePresentations(mediaType core.MediaType, stored core.Present
 	if isShow {
 		velaType, plexBase, mbType, stremioType, xtreamCat, siloType = "shows", "show", "tvshows", "series", "series", "tvshows"
 	}
+	if mediaType == core.TypeHomeVideo {
+		mbType = "homevideos"
+	}
 	avail := core.Presentations{
 		Vela:         &core.VelaPresentation{Type: velaType},
 		Plex:         &core.PlexPresentation{Base: plexBase},

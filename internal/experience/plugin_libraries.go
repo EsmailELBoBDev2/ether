@@ -511,6 +511,12 @@ func (s *Service) storedLibraryView(ctx context.Context, v *core.User, lib core.
 	if !ok {
 		return frontend.View{}, nil
 	}
+	// Older personal-folder libraries were saved with the Movies
+	// presentation. Their leaves are Video on MediaBrowser.
+	if lib.MediaType == core.TypeHomeVideo && native == "movies" &&
+		(s.d.Protocol == "jellyfin" || s.d.Protocol == "emby") {
+		native = "homevideos"
+	}
 	if v != nil && v.MaxContentRating != "" {
 		present, err := s.libraryHasRatedItems(ctx, v, lib, mt)
 		if err != nil {

@@ -1,6 +1,6 @@
 # Ether on Kubernetes
 
-This chart packages the v0.3.5 deployment runtime. Use an image that implements
+This chart needs the deployment runtime from v0.3.5 or newer. Use an image that implements
 `ETHER_DEPLOYMENT_FILE`, role isolation, authenticated private transport and the
 probe/drain contract below. Older Ether images are incompatible. The integration
 runtime composes server,

@@ -25,6 +25,7 @@ import (
 var configSections = map[string]string{
 	"vela":         "vela",
 	"posters":      "posters",
+	"mediux":       "mediux",
 	"plexservers":  "plexServers",
 	"availability": "availability",
 	"downloads":    "downloads",
@@ -482,7 +483,7 @@ func (h *Handler) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	hasCache, hasPlexServers, hasLLM, hasOutboundRules, hasDatabase := false, false, false, false, false
+	hasCache, hasPlexServers, hasLLM, hasOutboundRules, hasDatabase, hasMediUX := false, false, false, false, false, false
 	for field, raw := range fields {
 		if strings.EqualFold(field, "outbound") {
 			var section map[string]json.RawMessage
@@ -497,6 +498,7 @@ func (h *Handler) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 		hasPlexServers = hasPlexServers || strings.EqualFold(field, "plexServers")
 		hasLLM = hasLLM || strings.EqualFold(field, "llm")
 		hasDatabase = hasDatabase || strings.EqualFold(field, "database")
+		hasMediUX = hasMediUX || strings.EqualFold(field, "mediux")
 	}
 	errs, err := h.saveConfig(func(prev config.Config) (config.Config, []FieldError, error) {
 		var candidate config.Config
@@ -517,6 +519,9 @@ func (h *Handler) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 		}
 		if !hasDatabase {
 			candidate.Database = prev.Database
+		}
+		if !hasMediUX {
+			candidate.MediUX = prev.MediUX
 		}
 		candidate, errs := UnredactConfig(candidate, prev)
 		if !hasLLM && prev.LLM.UsingBuiltIn() {

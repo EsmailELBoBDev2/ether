@@ -42,6 +42,7 @@ var sectionScopes = map[string]Scope{
 	"trakt":           Shared,
 	"simkl":           Shared,
 	"mdblist":         Shared,
+	"mediux":          Shared,
 	"plexServers":     Shared,
 	"openSubtitles":   Shared,
 	"subdl":           Shared,

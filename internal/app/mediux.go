@@ -11,12 +11,14 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/admin"
 	artworkservice "github.com/braedonsaunders/ether/internal/artwork/service"
 	"github.com/braedonsaunders/ether/internal/catalog"
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/mediux"
@@ -29,6 +31,8 @@ type ownerMediUX struct {
 	app          *App
 	client       *mediux.Client
 	previewStore *artworkservice.Source
+	remoteMu     sync.Mutex
+	remoteWork   map[context.Context]context.CancelCauseFunc
 }
 
 func (a *App) mediuxArtwork() admin.MediUXService {
@@ -43,8 +47,42 @@ func (a *App) mediuxArtwork() admin.MediUXService {
 			previews = &fixture
 		}
 		a.mediuxService = &ownerMediUX{app: a, client: mediux.NewWithTransport(a.opts.fixtureMediUXTransport), previewStore: previews}
+		a.cfg.Subscribe(a.mediuxService.configChanged)
 	})
 	return a.mediuxService
+}
+
+func (m *ownerMediUX) BeginRemote(ctx context.Context) (context.Context, func(), error) {
+	m.remoteMu.Lock()
+	defer m.remoteMu.Unlock()
+	if m.app.cfg.Read().MediUX.Disabled {
+		return nil, nil, admin.ErrMediUXDisabled
+	}
+	work, cancel := context.WithCancelCause(ctx)
+	if m.remoteWork == nil {
+		m.remoteWork = make(map[context.Context]context.CancelCauseFunc)
+	}
+	m.remoteWork[work] = cancel
+	return work, func() {
+		m.remoteMu.Lock()
+		delete(m.remoteWork, work)
+		m.remoteMu.Unlock()
+		cancel(nil)
+	}, nil
+}
+
+func (m *ownerMediUX) configChanged(cfg config.Config) {
+	if !cfg.MediUX.Disabled {
+		return
+	}
+	m.remoteMu.Lock()
+	defer m.remoteMu.Unlock()
+	if m.app.cfg.Read().MediUX.Disabled {
+		for _, cancel := range m.remoteWork {
+			cancel(admin.ErrMediUXDisabled)
+		}
+		clear(m.remoteWork)
+	}
 }
 
 func artworkOwner(owner int64) *core.Viewer { return &core.Viewer{ID: owner, IsOwner: true} }
@@ -621,6 +659,9 @@ func (m *ownerMediUX) Apply(ctx context.Context, owner int64, req admin.MediUXAp
 	images, err := m.download(ctx, assets)
 	if err != nil {
 		return nil, err
+	}
+	if m.app.cfg.Read().MediUX.Disabled {
+		return nil, admin.ErrMediUXDisabled
 	}
 	app, conflicts, err := m.app.artwork.ApplyMediUX(ctx, owner, p, images, choice, req.AutoSync, req.SkipTitleOverlays)
 	if err != nil {

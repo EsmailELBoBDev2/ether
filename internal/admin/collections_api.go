@@ -578,6 +578,9 @@ func (h *Handler) handlePreviewCollection(w http.ResponseWriter, r *http.Request
 	}
 	p, err := preview(ctx, spec, n)
 	if err != nil {
+		if errors.Is(err, context.Canceled) && errors.Is(r.Context().Err(), context.Canceled) {
+			return
+		}
 		h.writeServiceError(w, err)
 		return
 	}

@@ -522,8 +522,7 @@ the account limit. [Usenet streaming speed settings](user-guide.md#usenet-stream
 ## Usenet release health
 
 Set `ETHER_RELEASE_BLOCKLIST_URLS` to comma- or newline-separated feed URLs.
-These subscriptions are read-only in **Sources › Usenet › Usenet release
-health**. Owners can add their own feeds by default. Ether uses up to eight
+These subscriptions are read-only in **Sources › Usenet › Release health**. Owners can add their own feeds by default. Ether uses up to eight
 distinct URLs, with operator feeds taking priority. Add
 `release-health.owner-blocklists` to the policy file's `disable` list or
 `ETHER_POLICY_DISABLE` to disallow owner feeds, including previously saved
@@ -535,7 +534,7 @@ uses a single hub. Set `ETHER_RELEASE_HEALTH_DEFAULTS` to a comma-separated
 list of `lookup`, `report`, and `playEvents` to turn on the corresponding
 switches by default. `playEvents` publishes the `playback.release.outcome`
 event for Flows. Switches omitted from the list default to off. Owners
-can change each switch in **Sources › Usenet › Usenet release health**,
+can change each switch in **Sources › Usenet › Release health**,
 and saved choices take precedence over the operator defaults.
 Hub requests send release digests and provider hostnames. Reports also send
 confirmed outcomes and timestamps. See [Usenet release health](user-guide.md#usenet-release-health)

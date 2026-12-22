@@ -50,14 +50,14 @@ Artwork selection, rendering, palettes and queues now live in
 `internal/artwork/service`; discovery localization and overlay selection live in
 `internal/discovery`. Application composition constructs those services directly.
 The Plex adapter is constructed on mount and owns its watch-state subscription.
-Other legacy dependencies remain migration debt to remove while preserving Plex
-behavior.
+This extraction still requires the focused and Plex parity gates. Other legacy
+dependencies remain migration debt to remove while preserving Plex behavior.
 
 The import boundary for implementations under `internal/frontends` (including
 `internal/frontends/plex`) is recorded in
 [`internal/frontend/depguard_test.go`](../internal/frontend/depguard_test.go).
-Protocol adapters and shared contracts do not establish native-client
-certification, complete conformance or performance parity.
+Protocol adapters and shared contracts also do not establish native-client certification, complete
+conformance or performance parity.
 
 [Jellyfin and Emby support](user-guide.md#jellyfin-and-emby-apps) and
 [Silo support](user-guide.md#silo-apps) remain in development. The user guide
@@ -162,7 +162,7 @@ Its requirements must be checked against the final build and security receipts;
 they are not a claim that mixed-version or lifecycle acceptance is complete.
 
 The Apps overview enables protocols and reports status. Ports are set under
-**Server › General › How apps connect**, not on app pages. The **Away from home**
+**General › How apps connect**, not on app pages. The **Away from home**
 section (public host name, public port, custom server URLs and your own
 certificate) applies to every app, not only Plex. Enabled protocols expose
 configuration tabs, with changes edited in place. Drawers are for records. There

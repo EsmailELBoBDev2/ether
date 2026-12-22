@@ -102,4 +102,24 @@ INSERT INTO catalog_titles(key,type,title,show_key,season,episode,released_ts,fe
 		t.Fatal("the index answers the query; the fixture no longer exercises the second try")
 	}
 	count("with one that does not fit")
+	// The upgrade drops an index after a request has chosen its name, and the
+	// catalogue has forgotten the old indexes by the time the query runs.
+	named := 0
+	res, err := c.queryAiredCountsBy(ctx, c.db, time.Now(), []core.RatingKey{show}, func(index string) string {
+		hint := c.oldIndexedBy(index)
+		if hint != "" {
+			named++
+		}
+		if index == "catalog_titles_episode_counts" {
+			if _, err := c.db.ExecContext(ctx, `DROP INDEX catalog_titles_show; DROP INDEX catalog_titles_show_seasons; DROP INDEX catalog_titles_episode_counts`); err != nil {
+				t.Fatal(err)
+			}
+			c.titleIndexesMissing.Store(nil)
+			c.titleIndexesOld.Store(nil)
+		}
+		return hint
+	})
+	if err != nil || named != 3 || res.shows[show].episodes != 2 {
+		t.Fatalf("dropped after %d were named: %+v, %v", named, res.shows[show], err)
+	}
 }

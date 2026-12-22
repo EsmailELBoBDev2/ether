@@ -224,8 +224,15 @@ func (c *Catalog) loadAiredCounts(ctx context.Context, now time.Time, keys []cor
 // building the ones of this release: without statistics SQLite would otherwise
 // read every season of the catalogue for a few shows, and each Home waits for it.
 func (c *Catalog) queryAiredCounts(ctx context.Context, reader *sql.DB, now time.Time, showKeys []core.RatingKey) (airedResult, error) {
-	result, err := queryAiredCounts(ctx, c.db, reader, now, showKeys, c.oldIndexedBy)
-	if err != nil && c.titleIndexesOld.Load() != nil &&
+	return c.queryAiredCountsBy(ctx, reader, now, showKeys, c.oldIndexedBy)
+}
+
+// queryAiredCountsBy asks once more without hints when one cannot be used: the
+// upgrade can drop an index at any time after its name was chosen, and nothing
+// but the error says so.
+func (c *Catalog) queryAiredCountsBy(ctx context.Context, reader *sql.DB, now time.Time, showKeys []core.RatingKey, indexedBy func(string) string) (airedResult, error) {
+	result, err := queryAiredCounts(ctx, c.db, reader, now, showKeys, indexedBy)
+	if err != nil && store.DialectOf(c.db) == store.SQLite &&
 		(strings.Contains(err.Error(), "no such index") || strings.Contains(err.Error(), "no query solution")) {
 		return queryAiredCounts(ctx, c.db, reader, now, showKeys, nil)
 	}

@@ -802,6 +802,7 @@
 {"name":"plugin_items_browse","table":"plugin_items","def":"ON plugin_items USING btree (library_id, parent_ref, sort_title, item_ref)"},
 {"name":"plugin_items_children_track_order_asc","table":"plugin_items","def":"ON plugin_items USING btree (library_id, parent_ref, track_order, item_ref)"},
 {"name":"plugin_items_children_track_order_desc","table":"plugin_items","def":"ON plugin_items USING btree (library_id, parent_ref, track_order DESC, item_ref DESC)"},
+{"name":"plugin_items_hidden_library","table":"plugin_items","def":"ON plugin_items USING btree (library_id) WHERE ((item_flags \u0026 (2)::bigint) \u003c\u003e 0)"},
 {"name":"plugin_items_idx","table":"plugin_items","def":"ON plugin_items USING btree (library_id, idx, item_ref)"},
 {"name":"plugin_items_level_added_asc","table":"plugin_items","def":"ON plugin_items USING btree (library_id, level, added_at, item_ref)"},
 {"name":"plugin_items_level_added_desc","table":"plugin_items","def":"ON plugin_items USING btree (library_id, level, added_at DESC, item_ref)"},

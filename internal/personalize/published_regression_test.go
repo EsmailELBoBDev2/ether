@@ -339,3 +339,36 @@ func TestCloseEndsAFirstModelRead(t *testing.T) {
 		t.Fatalf("the read ended with %v", load.err)
 	}
 }
+
+// The models of the viewers seen last are in memory before they ask, the shared
+// one after the first, and nothing more is read once a client is in the way.
+func TestLoadModelsReadsOneAfterAnother(t *testing.T) {
+	h := newHarness(t, nil)
+	for _, id := range []int64{genericID, 7, 8, 9} {
+		if _, err := h.e.publishRecommendationModel(t.Context(), id, samplePublication(id, testNow, "Stored"), nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	peer, release := coldPeer(t, h)
+	release()
+	running, begun := 0, 0
+	stop := errors.New("a client waits")
+	err := peer.LoadModels(t.Context(), []int64{7, 8, 9}, func(context.Context) (func(), error) {
+		if running != 0 {
+			t.Error("two at once")
+		}
+		if begun == 3 {
+			return nil, stop
+		}
+		running, begun = running+1, begun+1
+		return func() { running-- }, nil
+	})
+	if !errors.Is(err, stop) || running != 0 {
+		t.Fatalf("ended with %v, %d running", err, running)
+	}
+	peer.mu.Lock()
+	defer peer.mu.Unlock()
+	if peer.models[7] == nil || peer.models[genericID] == nil || peer.models[8] == nil || peer.models[9] != nil {
+		t.Fatalf("in memory: %v", peer.models)
+	}
+}

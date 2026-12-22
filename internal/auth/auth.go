@@ -16,6 +16,7 @@
 package auth
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -2157,6 +2158,27 @@ func (s *Service) ActiveUser(ctx context.Context, id int64) (*core.User, error) 
 		return u, nil
 	}
 	return nil, core.ErrUnauthorized
+}
+
+// RecentViewers returns up to limit viewers who may use the server now and were
+// seen since, the latest first.
+func (s *Service) RecentViewers(since time.Time, limit int) []int64 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var recent []*row
+	for _, r := range s.users {
+		if r.Active && !r.LastSeen.Before(since) {
+			recent = append(recent, r)
+		}
+	}
+	slices.SortFunc(recent, func(a, b *row) int {
+		return cmp.Or(b.LastSeen.Compare(a.LastSeen), cmp.Compare(a.ID, b.ID))
+	})
+	ids := make([]int64, 0, limit)
+	for _, r := range recent[:min(limit, len(recent))] {
+		ids = append(ids, r.ID)
+	}
+	return ids
 }
 
 // PolicyUser reads durable membership and restrictions without the process cache.

@@ -1420,6 +1420,7 @@ func (a *App) Run(ctx context.Context) error {
 		background.run(ctx, "debrid claim shadow", func(ctx context.Context) { debrid.RunClaimShadow(ctx, a.log.With("component", "debrid")) })
 	}
 	background.run(ctx, "keep", a.keepRunner.Run)
+	background.run(ctx, "recommendations ahead", a.loadHomesAhead)
 	background.run(ctx, "warm playback policy", func(ctx context.Context) { a.warmPlaybackPolicy(ctx) })
 	background.run(ctx, "catalog sort title repair", a.whenSettled(a.catalog.RunSortTitleRepair))
 	background.run(ctx, "repair source aliases", a.whenSettled(a.repairSourceAliases))

@@ -166,6 +166,34 @@ func (e *Engine) loadModelForRequest(ctx context.Context, id int64) (*userModel,
 	return load.model, load.err
 }
 
+// LoadModels reads the stored models of viewers who are likely to ask for a page
+// soon, one after another, so that their first page finds them in memory. A page
+// that asks meanwhile joins the read. before runs before each one, and an error
+// from it ends the work.
+func (e *Engine) LoadModels(ctx context.Context, viewers []int64, before func(context.Context) (done func(), err error)) error {
+	for i, id := range viewers {
+		ids := []int64{id}
+		if i == 0 {
+			ids = append(ids, genericID) // every page needs the shared one too
+		}
+		for _, id := range ids {
+			done, err := before(ctx)
+			if err != nil {
+				return err
+			}
+			_, err = e.loadModelForRequest(ctx, id)
+			done()
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if err != nil {
+				e.log.Debug("personalize: load recommendations ahead", "viewer", id, "err", err)
+			}
+		}
+	}
+	return nil
+}
+
 func (e *Engine) runColdLoad(ctx context.Context, id int64, load *coldLoad) {
 	defer func() {
 		// A request's panic would end only that request.

@@ -261,21 +261,6 @@ func (s *Server) SetMaxConns(n int) {
 	s.mu.Unlock()
 }
 
-// SetRefusal changes the greeting sent to connections over MaxConns
-// (code 0 restores 502 "too many connections").
-func (s *Server) SetRefusal(code int, text string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.opts.RefuseCode, s.opts.RefuseText = code, text
-}
-
-// SetTeardownDelay changes Options.TeardownDelay.
-func (s *Server) SetTeardownDelay(d time.Duration) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.opts.TeardownDelay = d
-}
-
 // SetCredentials changes the required login (empty username = no auth).
 func (s *Server) SetCredentials(user, pass string) {
 	s.mu.Lock()
@@ -309,13 +294,6 @@ func (s *Server) Stats() Stats {
 		st.BodyRequests[k] = v
 	}
 	return st
-}
-
-// ResetStats zeroes the counters (Active is kept).
-func (s *Server) ResetStats() {
-	s.mu.Lock()
-	s.stats = Stats{Active: s.stats.Active, MaxActive: s.stats.Active, Commands: map[string]int{}, BodyRequests: map[string]int{}}
-	s.mu.Unlock()
 }
 
 // BodyRequests is how often BODY/ARTICLE asked for id.

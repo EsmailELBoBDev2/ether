@@ -240,21 +240,6 @@ func probeDuration(raw string) time.Duration {
 	return 0
 }
 
-// HasPersonalItems reports whether libraryID currently holds any personal video
-// items visible to ctx's viewer. One indexed probe.
-func (s *Service) HasPersonalItems(ctx context.Context, libraryID core.LibraryID) (bool, error) {
-	if s == nil || !libraryAllowed(ctx, libraryID) {
-		return false, nil
-	}
-	var one int
-	err := s.db.QueryRowContext(ctx,
-		`SELECT 1 FROM local_personal WHERE library_id=? LIMIT 1`, int64(libraryID)).Scan(&one)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	return err == nil && one == 1, err
-}
-
 // CountPersonalItems counts the personal video leaves of libraryID visible to
 // ctx's viewer.
 func (s *Service) CountPersonalItems(ctx context.Context, libraryID core.LibraryID) (int, error) {
@@ -420,21 +405,6 @@ func (s *Service) ListPersonalDirectoryFiltered(ctx context.Context, libraryID c
 		Scope: parentPath, Folders: includeFolders, Videos: includeItems,
 		ByDate: sortByMtimeDesc, Desc: sortByMtimeDesc, Limit: limit, Offset: offset,
 	})
-}
-
-// ListPersonalFolders lists personal subfolders under parentPath ("" for root),
-// optionally recursively across the folder subtree, paged in SQL.
-func (s *Service) ListPersonalFolders(ctx context.Context, libraryID core.LibraryID, parentPath string, recursive bool, limit, offset int) ([]PersonalFolder, int, error) {
-	page, err := s.browsePersonalPath(ctx, libraryID, PersonalBrowse{
-		Scope: parentPath, Folders: true, Recursive: recursive, Limit: limit, Offset: offset,
-	})
-	return page.Folders, page.FolderTotal, err
-}
-
-// ListPersonalVideos lists all personal video leaves of a library across every
-// folder, ordered by title or mtime descending, paged in SQL.
-func (s *Service) ListPersonalVideos(ctx context.Context, libraryID core.LibraryID, sortByMtimeDesc bool, limit, offset int) ([]PersonalItem, int, error) {
-	return s.ListPersonalSubtreeVideos(ctx, libraryID, "", sortByMtimeDesc, limit, offset)
 }
 
 // ListPersonalSubtreeVideos lists personal video leaves recursively under

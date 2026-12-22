@@ -942,25 +942,6 @@ func (s *Service) UpsertDirs(ctx context.Context, rootID int64, dirs []DirFinger
 	})
 }
 
-func (s *Service) ListDirs(ctx context.Context, rootID int64) ([]DirFingerprint, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT relpath, mtime, entry_count, names_hash, disk_relpath FROM local_dirs WHERE root_id=? ORDER BY relpath`, rootID)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
-	var out []DirFingerprint
-	for rows.Next() {
-		var d DirFingerprint
-		var mt int64
-		if err := rows.Scan(&d.RelPath, &mt, &d.EntryCount, &d.NamesHash, &d.DiskRelPath); err != nil {
-			return nil, err
-		}
-		d.ModTime = nanoOrZero(mt)
-		out = append(out, d)
-	}
-	return out, rows.Err()
-}
-
 // inBatches runs fn over [0,n) in BatchSize chunks, yielding between them.
 func (s *Service) inBatches(ctx context.Context, n int, fn func(ctx context.Context, lo, hi int) error) error {
 	for lo := 0; lo < n; lo += s.batch {

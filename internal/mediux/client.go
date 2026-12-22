@@ -42,10 +42,6 @@ type response struct {
 	readAt  time.Time
 }
 
-func New() *Client {
-	return NewWithTransport(nil)
-}
-
 // NewWithTransport lets integration fixtures replay public API responses.
 // Requests still use the canonical host and the same redirect policy.
 func NewWithTransport(transport http.RoundTripper) *Client {

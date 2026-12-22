@@ -105,13 +105,6 @@ func NewDictionarry(o DictionarryOptions) *Dictionarry {
 	return &Dictionarry{o: o}
 }
 
-// ForArchive returns a cached Dictionarry client for a custom database archive
-// URL, sharing this client's HTTP settings and TTL so the last good catalogue
-// survives temporary GitHub outages.
-func (d *Dictionarry) ForArchive(archiveURL string) *Dictionarry {
-	return d.ForDatabase("", archiveURL)
-}
-
 // ForDatabase returns a cached Dictionarry client for a custom database ID and
 // archive URL, scoping custom format IDs under dbID so fork formats never
 // collide with official Dictionarry formats.

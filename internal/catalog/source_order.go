@@ -130,15 +130,6 @@ func (c *Catalog) canProjectAlternateOrders() bool {
 
 type metadataGroupLoader func(context.Context, int64, string) (*tmdb.EpisodeGroup, error)
 
-func (c *Catalog) SetMetadataEpisodeGroup(load func(context.Context, int64, string) (*tmdb.EpisodeGroup, error)) {
-	if load == nil {
-		c.episodeGroupLoader.Store(nil)
-		return
-	}
-	fn := metadataGroupLoader(load)
-	c.episodeGroupLoader.Store(&fn)
-}
-
 func (c *Catalog) metadataEpisodeGroup(ctx context.Context, id int64, group string) (*tmdb.EpisodeGroup, error) {
 	if load := c.episodeGroupLoader.Load(); load != nil {
 		return (*load)(ctx, id, group)

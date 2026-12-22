@@ -175,6 +175,19 @@ func (s *Service) prepareTrackLookup(start func(func(context.Context)) bool, bud
 	t.mu.Unlock()
 	title := *p.Title
 	if !start(func(parent context.Context) {
+		var candidate *Candidate
+		ttl := preparedTrackRetryDelay
+		settled := false
+		defer func() {
+			t.mu.Lock()
+			t.workers--
+			if lookup.until.IsZero() {
+				lookup.candidate, lookup.until = candidate, s.now().Add(ttl)
+				lookup.settled = settled
+				close(lookup.done)
+			}
+			t.mu.Unlock()
+		}()
 		ctx, cancel := context.WithTimeout(context.WithValue(parent, automaticHTTPKey{}, budget), 15*time.Second)
 		defer cancel()
 		ctx = context.WithValue(ctx, subtitleSearchOnlyKey{}, true)
@@ -188,22 +201,11 @@ func (s *Service) prepareTrackLookup(start func(func(context.Context)) bool, bud
 		})
 		hash, size := s.lookupVideoHash(&title, p.Release)
 		candidates, err := s.searchProviders(ctx, &title, key.lang, p.Release, hash, size)
-		var candidate *Candidate
-		ttl := offerTTL
-		settled := err == nil && ctx.Err() == nil && s.preparedProviderGeneration() == key.providerGeneration
-		if settled {
+		if err == nil && ctx.Err() == nil && s.preparedProviderGeneration() == key.providerGeneration {
 			candidate, _ = automaticCandidate(p.Release, key.lang, p.Preferences, candidates)
-		} else {
-			ttl = preparedTrackRetryDelay // provider errors are transient
+			ttl = offerTTL
+			settled = true
 		}
-		t.mu.Lock()
-		t.workers--
-		if lookup.until.IsZero() {
-			lookup.candidate, lookup.until = candidate, s.now().Add(ttl)
-			lookup.settled = settled
-			close(lookup.done)
-		}
-		t.mu.Unlock()
 	}) {
 		t.mu.Lock()
 		delete(t.lookups, key)

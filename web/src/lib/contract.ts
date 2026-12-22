@@ -201,8 +201,6 @@ export type CollectionSort =
 
 export type Refresh = "live" | "hourly" | "daily" | "weekly";
 export type ArtworkMode = "auto" | "collage" | "backdrop" | "tmdb" | "custom";
-export type DeviceClass = "tv" | "mobile" | "web" | "desktop";
-
 export type PluginCollectionKind = `plugin:${string}:${string}`;
 
 export type CollectionOrder =
@@ -570,8 +568,6 @@ export interface TasteProfile {
   };
   overrides: TasteOverride[];
 }
-
-export type Daypart = "morning" | "afternoon" | "evening" | "late";
 
 interface RankerFeature {
   name: string;

@@ -62,18 +62,6 @@ export type PosterEditorCanvasProps = {
   onLayersMeasured?: (layers: CanvasLayer[], previews?: AgeStylePreviews) => void;
 };
 
-export type LooksStripProps = {
-  settings: Overlays;
-  title: TitleCard | null;
-  user: number | null;
-  lang: string;
-  nonce: number;
-  scopeLibrary?: string;
-  scopeClient?: string;
-  disabled?: boolean;
-  onApplyLook: (presetId: string) => void;
-};
-
 export type ElementPaletteProps = {
   settings: Overlays;
   disabled?: boolean;

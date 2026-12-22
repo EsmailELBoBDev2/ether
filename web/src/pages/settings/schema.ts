@@ -212,23 +212,6 @@ export function clusterServerGroups(): FieldGroup[] {
   ];
 }
 
-export const CLUSTER_WEIGHT: FieldGroup[] = localized(() => [
-  {
-    title: "",
-    fields: [
-      {
-        key: "clusterWeight",
-        label: t("Node weight"),
-        kind: "number",
-        min: 0,
-        max: 100,
-        step: 1,
-        help: t("Share of provider connections, relative to other nodes."),
-      },
-    ],
-  },
-]);
-
 export const PLEX: FieldGroup[] = localized(() => [
   {
     id: "posters",
@@ -1026,19 +1009,6 @@ export const SPIKE: FieldGroup[] = localized(() => [
     ],
   },
 ]);
-
-export const QUALITY_SOURCES = [
-  "remux",
-  "bluray",
-  "webdl",
-  "webrip",
-  "hdtv",
-  "dvd",
-  "screener",
-  "cam",
-];
-export const QUALITY_CODECS = ["av1", "hevc", "h264", "vp9", "mpeg2"];
-export const QUALITY_AUDIO = ["truehd", "dtshd", "eac3", "ac3", "dts", "aac", "flac", "opus"];
 
 export const MARKERS: FieldGroup[] = localized(() => [
   {

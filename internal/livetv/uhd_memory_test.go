@@ -104,7 +104,7 @@ func TestUHDChannelMemory(t *testing.T) {
 	}
 	time.Sleep(25 * time.Second) // over the change
 	report("change of programme")
-	for _, ms := range []int64{500, 800, 1000, 1500, 2500} {
+	for _, ms := range []int64{1000, 3000, 4500, 6000} {
 		mark := logs.len()
 		stall.Store(ms)
 		time.Sleep(time.Duration(ms) * time.Millisecond)

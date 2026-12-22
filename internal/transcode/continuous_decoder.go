@@ -236,13 +236,7 @@ func (m *Manager) startRawDecoderFor(st *hardwareState, ctx context.Context, r D
 	if e != nil {
 		return nil, e
 	}
-	reading, assembled := 8, 8
-	if r.Live {
-		assembled = 0
-	}
-	if f.LargePicture() {
-		reading, assembled = 4, 2 // the programme's own lookahead holds the rest
-	}
+	reading, assembled := decoderLookahead(f, r.Live)
 	videoCapacity, releaseVideo := ReserveRawLookahead(f, 2, reading)
 	capacity, releaseFrames := ReserveRawLookahead(f, 0, assembled)
 	d.releaseLookahead = func() {

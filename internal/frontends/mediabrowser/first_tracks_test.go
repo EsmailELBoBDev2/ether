@@ -123,7 +123,7 @@ func assertFirstPlaybackTracks(t *testing.T, protocol frontend.Protocol, product
 		{Index: 0, Type: "video", Codec: "h264"},
 		{Index: 1, Type: "audio", Codec: "aac", Language: "en", Channels: 2, Default: true},
 		{Index: 2, Type: "audio", Codec: "eac3", Language: "nl", Channels: 6},
-		{Index: 3, Type: "subtitle", Codec: "mov_text", Language: "en"},
+		{Index: 3, Type: "subtitle", Codec: "mov_text", Language: "en", DefaultDisposition: new(true)},
 	}}
 	search := &pageTrackSearch{}
 	broker := &playbackTrackSearch{track: frontend.StreamInfo{
@@ -240,5 +240,8 @@ func assertFirstPlaybackTracks(t *testing.T, protocol frontend.Protocol, product
 		nlSubtitle.Index != 4 || nlSubtitle.Type != "Subtitle" || nlSubtitle.Language != "nl" ||
 		nlSubtitle.IsDefault != automatic || nlSubtitle.DeliveryUrl != "/sessions/media/session/scoped/subtitles/4.vtt" {
 		t.Fatalf("first PlaybackInfo lost real tracks or sidecar delivery: %s", w.Body)
+	}
+	if embedded := source.MediaStreams[3]; embedded.Index != 3 || embedded.IsDefault == automatic {
+		t.Fatalf("default flags disagree with the startup choice: %s", w.Body)
 	}
 }

@@ -98,8 +98,15 @@ func TestRouteScalingSweep(t *testing.T) {
 	if !postgres {
 		sqliteSetup = make(chan struct{}, 1)
 	}
-	replay := func(t *testing.T, name string, scale perfharness.Scale, startReplay func()) perfharness.SweepResults {
+	var planned [2]string
+	replay := func(t *testing.T, name string, scale perfharness.Scale, startReplay func(), planDigest *string) perfharness.SweepResults {
 		var results perfharness.SweepResults
+		var plan func(perfharness.SweepKey)
+		if shard.partition == routeSweepPGSplitPartition {
+			keys := make(map[perfharness.SweepKey]struct{})
+			plan = func(key perfharness.SweepKey) { keys[key] = struct{}{} }
+			defer func() { *planDigest = routeSweepKeyDigest(maps.Keys(keys)) }()
+		}
 		progress := func(key perfharness.SweepKey, sample perfharness.SweepSample) {
 			if partial == nil {
 				return
@@ -116,23 +123,23 @@ func TestRouteScalingSweep(t *testing.T) {
 			}
 		}
 		runPerfScale(t, "route_"+name, scale, false, func(ctx context.Context, initial *App, opts Options, viewers []perfharness.Viewer, _ string) {
-			results = replayScalingRoutes(t, ctx, initial, opts, viewers, scale, workerCount, shard, sqliteSetup, startReplay, progress)
+			results = replayScalingRoutes(t, ctx, initial, opts, viewers, scale, workerCount, shard, sqliteSetup, startReplay, plan, progress)
 		})
 		return results
 	}
 	var s, l perfharness.SweepResults
 	scalesOK := runRouteSweepScales(t, postgres, func(t *testing.T, name string, startReplay func()) {
 		if name == "large" {
-			l = replay(t, name, large, startReplay)
+			l = replay(t, name, large, startReplay, &planned[1])
 			return
 		}
-		s = replay(t, name, small, startReplay)
+		s = replay(t, name, small, startReplay, &planned[0])
 	})
 	if s == nil || l == nil {
 		return // A scale already reported its setup failure. Keep the partial report.
 	}
 	if shard.total > 1 && scalesOK {
-		writeRouteSweepShard(t, path, shard, s, l)
+		writeRouteSweepShard(t, path, shard, s, l, planned)
 	}
 	reportRouteSweep(t, path, s, l)
 }
@@ -762,7 +769,7 @@ func TestRouteSweepMediUXFixturesSurviveColdOpen(t *testing.T) {
 	check(http.MethodGet, mediuxAdminBase+"/sets?targetKey="+movie.Key.String(), false, http.StatusUnauthorized, "application/json", nil)
 }
 
-func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts Options, viewers []perfharness.Viewer, scale perfharness.Scale, workerCount int, shard routeSweepShard, sqliteSetup chan struct{}, startReplay func(), progress func(perfharness.SweepKey, perfharness.SweepSample)) perfharness.SweepResults {
+func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts Options, viewers []perfharness.Viewer, scale perfharness.Scale, workerCount int, shard routeSweepShard, sqliteSetup chan struct{}, startReplay func(), plan func(perfharness.SweepKey), progress func(perfharness.SweepKey, perfharness.SweepSample)) perfharness.SweepResults {
 	t.Helper()
 	if len(viewers) < 2 {
 		t.Fatal("route sweep requires an owner and a separate viewer")
@@ -983,7 +990,7 @@ func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts O
 		}
 		return workers, err
 	}
-	results, err := runner.SweepRoutes(ctx, viewers[0], viewers[1], restricted, inventory, filepath.Join("..", "conform", "profiles"), routeSweepSkips(), readTools, shard.includes, setupAndStart, progress)
+	results, err := runner.SweepRoutes(ctx, viewers[0], viewers[1], restricted, inventory, filepath.Join("..", "conform", "profiles"), routeSweepSkips(), readTools, shard.includes, plan, setupAndStart, progress)
 	t.Logf("route sweep setup (%d workers): %s", workerCount, stats)
 	if err != nil {
 		t.Error(err)

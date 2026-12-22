@@ -185,20 +185,52 @@ func (b *broadcast) attachReduced(ctx context.Context, decision core.Decision, c
 	}
 	b.startMu.Lock()
 	defer b.startMu.Unlock()
-	effects := decision.AppliedAudioEffects()
-	b.mu.Lock()
-	uhd := false
-	for _, r := range b.renditions {
-		uhd = uhd || r.own.height > 1080 && r.audioEffects == effects
-	}
-	b.mu.Unlock()
-	if !uhd || !b.reduce(core.ChannelPictureViewer, pictureUHDShared) {
+	if b.reduced.Load() == nil {
+		b.mu.Lock()
+		uhd := false
+		for _, r := range b.renditions {
+			uhd = uhd || r.own.height > 1080 && r.audioEffects == decision.AppliedAudioEffects()
+		}
+		b.mu.Unlock()
+		if !uhd || !b.reduce(core.ChannelPictureViewer, pictureUHDShared) {
+			return nil, refused
+		}
+	} else if b.picture.height <= 1080 {
 		return nil, refused
 	}
+	// Someone else may have done it since this viewer was refused.
 	full := b.steps().full
 	decision.MaxHeight, decision.BitrateKbps, decision.VideoCodec = full.height, full.kbps, pictureCodec(full.height)
-	return b.startRendition(ctx, b.renditionID(full.height, full.kbps, effects), decision, caps)
+	r, _, err := b.attachLocked(ctx, b.renditionID(full.height, full.kbps, decision.AppliedAudioEffects()), decision, caps)
+	return r, err
 }
+
+// reducedStep is what a viewer who was to get 4K shares instead.
+func (b *broadcast) reducedStep(decision core.Decision, caps core.ClientCaps) (string, core.Decision) {
+	step := b.steps().step(caps)
+	decision.MaxHeight, decision.BitrateKbps, decision.VideoCodec = step.height, step.kbps, pictureCodec(step.height)
+	return b.renditionID(step.height, step.kbps, decision.AppliedAudioEffects()), decision
+}
+
+// continueReduced replaces a 4K encoder that stopped, without waiting for its
+// viewers to ask: every second counts against what their players hold.
+func (b *broadcast) continueReduced(decision core.Decision) {
+	b.startMu.Lock()
+	defer b.startMu.Unlock()
+	if !b.reduce(core.ChannelPictureGraphics, pictureUHDStopped) || b.renditionID == nil {
+		return
+	}
+	id, decision := b.reducedStep(decision, core.ClientCaps{})
+	r, err := b.startRendition(b.ctx, id, decision, core.ClientCaps{})
+	if err != nil {
+		b.logger.Warn("1080p encoder did not start yet", "reason", err) // the next request tries again
+		return
+	}
+	// Hold it until they have come over.
+	time.AfterFunc(reducedHold, func() { b.releaseRendition(id, r, 0) })
+}
+
+const reducedHold = 10 * time.Second
 
 // wantLocked is what r should encode, given everyone watching it.
 func (b *broadcast) wantLocked(r *broadcastRendition, busy bool) pictureStep {

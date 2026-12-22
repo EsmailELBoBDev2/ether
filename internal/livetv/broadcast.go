@@ -557,6 +557,15 @@ func (b *broadcast) attachRendition(ctx context.Context, id string, decision cor
 	if len(caps) > 0 {
 		clientCaps = caps[0]
 	}
+	return b.attachLocked(ctx, id, decision, clientCaps)
+}
+
+// attachLocked is attachRendition with startMu held.
+func (b *broadcast) attachLocked(ctx context.Context, id string, decision core.Decision, clientCaps core.ClientCaps) (*broadcastRendition, bool, error) {
+	if decision.MaxHeight > 1080 && b.reduced.Load() != nil {
+		// Chosen before the channel went to 1080p. It never goes back up.
+		id, decision = b.reducedStep(decision, clientCaps)
+	}
 	b.mu.Lock()
 	if b.closed || b.ctx.Err() != nil {
 		b.mu.Unlock()
@@ -783,9 +792,7 @@ func (b *broadcast) startRendition(ctx context.Context, id string, decision core
 				b.logger.Warn("broadcast rendition write stopped", "rendition", id, "reason", err)
 				if b.picture.height > 1080 && decision.MaxHeight > 1080 && lifetime.Err() == nil {
 					b.uhdFailed.Store(true)
-					b.startMu.Lock()
-					b.reduce(core.ChannelPictureGraphics, pictureUHDStopped)
-					b.startMu.Unlock()
+					b.continueReduced(decision)
 				}
 				b.dropRendition(id, r)
 				return

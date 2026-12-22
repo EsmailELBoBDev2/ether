@@ -882,6 +882,11 @@ func (s *Service) launchBroadcast(ctx context.Context, ss *session, l broadcastL
 	if err != nil {
 		return nil, core.MediaInfo{}, err
 	}
+	if got := lease.height; lease.broadcast.shared() && got > 0 && got != outputHeight {
+		// Sharing another picture, which may also be in another codec.
+		v := &info.Streams[0]
+		v.Codec, v.Profile, v.Width, v.Height = pictureCodec(got), pictureProfile(got), got*16/9, got
+	}
 	return lease, info, nil
 }
 

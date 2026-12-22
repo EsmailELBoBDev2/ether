@@ -196,14 +196,15 @@ func (r *broadcastRegistry) acquireOutput(ctx context.Context, key broadcastKey,
 // limit, so they are never started on what it was before.
 func (l *broadcastLease) awaitLimit(ctx context.Context) error {
 	for {
-		_, ready, change, err := l.firstAllowed()
-		if ready || err != nil {
-			return err
-		}
+		// Looked up first: a segment that arrives during the check ends the wait.
 		index := l.attached.encoder.Segments()
 		after := int64(-1)
 		if latest, ok := index.Latest(); ok {
 			after = latest.Seq
+		}
+		_, ready, change, err := l.firstAllowed()
+		if ready || err != nil {
+			return err
 		}
 		// Whichever comes first: the change, or the next segment.
 		wait, cancel := context.WithCancel(ctx)

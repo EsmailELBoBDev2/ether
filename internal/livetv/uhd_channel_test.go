@@ -506,3 +506,55 @@ func TestUHDChannelNeedsRoomForOtherEncoders(t *testing.T) {
 		}
 	}
 }
+
+// Joins that were decided before the channel went to 1080p, and several refused at
+// the same moment, all end in the one 1080p picture. Nothing starts 4K again, also
+// when encoders are free.
+func TestNothingRaisesAReducedUHDChannel(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newStepOutput(newStagedChannel(t), 1)
+		defer h.stop()
+		b := h.b
+		b.picture = libraryPicture{hardware: true, height: 2160, kbps: uhdKbps, upgraded: true}
+		b.ladder = b.picture.ladder()
+		b.format.Width, b.format.Height = 3840, 2160
+		b.renditionID = func(height, kbps int, _ core.AudioEffects) string { return fmt.Sprintf("%d-%d", height, kbps) }
+		uhd := core.Decision{VideoCodec: "hevc", MaxHeight: 2160, BitrateKbps: uhdKbps}
+		hd := core.Decision{VideoCodec: "h264", MaxHeight: 1080, BitrateKbps: 8000}
+		join := func(decision core.Decision, caps core.ClientCaps) (*broadcastLease, error) {
+			return h.reg.acquire(t.Context(), broadcastKey{channelID: h.c.ID}, b.renditionID(decision.MaxHeight, decision.BitrateKbps, 0), decision,
+				func() (*broadcast, error) { return nil, errors.New("already running") }, caps)
+		}
+		if _, err := join(uhd, core.ClientCaps{}); err != nil {
+			t.Fatal(err)
+		}
+		var wg sync.WaitGroup
+		for range 4 {
+			wg.Go(func() {
+				if _, err := join(hd, core.ClientCaps{MaxHeight: 1080}); err != nil {
+					t.Errorf("an app without 4K was refused: %v", err)
+				}
+			})
+		}
+		wg.Wait()
+		h.runner.mu.Lock()
+		h.runner.limit = 4 // encoders become free
+		h.runner.mu.Unlock()
+		for _, caps := range []core.ClientCaps{{}, {MaxBitrateKbps: 6000}} { // stale 4K decisions
+			lease, err := join(uhd, caps)
+			if err != nil || lease.height != 1080 {
+				t.Fatalf("stale 4K join: %+v, %v", lease, err)
+			}
+		}
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		if len(b.renditions) != 1 || b.renditions["1080-8000"] == nil {
+			t.Errorf("runs %v", b.renditions)
+		}
+		h.runner.mu.Lock()
+		defer h.runner.mu.Unlock()
+		if n := len(h.runner.encoders); n != 2 || h.runner.encoders[1].req.Decision.VideoCodec != "h264" {
+			t.Errorf("%d encoders were started", n)
+		}
+	})
+}

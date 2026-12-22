@@ -1241,8 +1241,7 @@ func flightKey(req core.ResolveRequest, profile core.QualityProfile) string {
 }
 
 func playbackSearch(ctx context.Context) bool {
-	return (core.IndexerPurpose(ctx) == core.IndexerPurposePlayback || core.ExplicitPlay(ctx)) &&
-		!core.SpeculativeIndexerWork(ctx) && !core.UnattendedIndexerSearch(ctx)
+	return core.AttendedPlay(ctx)
 }
 
 // A remembered miss must not delay an interactive lookup. Cached candidates

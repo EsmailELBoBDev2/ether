@@ -112,7 +112,8 @@ var transferTableDDL = regexp.MustCompile(`(?is)^(CREATE|DROP|ALTER)\s+(?:UNLOGG
 // migration can still need a name during setup, even if it later drops
 // the table. Protect any such name occupied independently of that history.
 func checkPendingTransferNames(ctx context.Context, q queryer, schema string) error {
-	rows, err := q.QueryContext(ctx, `SELECT relname FROM pg_class WHERE relnamespace=current_schema()::regnamespace`)
+	rows, err := q.QueryContext(ctx, `SELECT relname FROM pg_class WHERE relnamespace=current_schema()::regnamespace
+		AND relkind IN ('r','p','f','v','m')`)
 	if err != nil {
 		return err
 	}
@@ -127,9 +128,7 @@ func checkPendingTransferNames(ctx context.Context, q queryer, schema string) er
 		if name == "schema_migrations" {
 			ledger = true
 		}
-		if !postgresTransferTable(name) {
-			occupied[name] = true
-		}
+		occupied[name] = true
 	}
 	if err := rows.Err(); err != nil || len(occupied) == 0 {
 		return err

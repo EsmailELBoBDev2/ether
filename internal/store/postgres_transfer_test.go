@@ -59,6 +59,7 @@ func TestPostgresTransferPendingMigrationCollisions(t *testing.T) {
 		name, statement string
 	}{
 		{"before_create", "CREATE TABLE before_create(id integer)"},
+		{"libraries", "CREATE TABLE libraries(id integer)"},
 		{"before_drop", "DROP TABLE IF EXISTS before_drop"},
 		{"before_rename", "ALTER TABLE known_old_name RENAME TO before_rename"},
 		{"rename_source", "ALTER TABLE rename_source RENAME TO new_name"},

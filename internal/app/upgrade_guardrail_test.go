@@ -58,6 +58,14 @@ const (
 	guardProgrammes  = 800 // of the Live TV guide
 )
 
+type beta7LibraryCounts struct {
+	movies, shows, pluginItems, programmes int
+}
+
+var guardLibraryCounts = beta7LibraryCounts{
+	movies: guardMovies, shows: guardShows, pluginItems: guardPluginItems, programmes: guardProgrammes,
+}
+
 // The same work may read a few more pages on a larger library: every lookup
 // passes one more level of a deeper tree, and pages come off the free list
 // in a different order. It may not read in proportion to it.
@@ -415,6 +423,11 @@ func beta7Ceiling(t *testing.T) map[string]int {
 // them.
 func beta7Library(t *testing.T, scale int) string {
 	t.Helper()
+	return beta7LibraryWithCounts(t, scale, guardLibraryCounts)
+}
+
+func beta7LibraryWithCounts(t *testing.T, scale int, counts beta7LibraryCounts) string {
+	t.Helper()
 	built := t.TempDir()
 	ctx := context.Background()
 	db, _, err := store.OpenWith(store.WithMigrationCeiling(ctx, beta7Ceiling(t)),
@@ -422,7 +435,7 @@ func beta7Library(t *testing.T, scale int) string {
 	if err != nil {
 		t.Fatalf("create the beta 7 database: %v", err)
 	}
-	seedBeta7Library(t, db, scale)
+	seedBeta7LibraryRows(t, db, scale, beta7SeedBatch, counts)
 	// Beta 7 gave every table complete planner statistics (planner_statistics/1).
 	if _, err := db.ExecContext(ctx, `PRAGMA analysis_limit=0; ANALYZE;`); err != nil {
 		db.Close()
@@ -460,6 +473,11 @@ func seedBeta7Library(t *testing.T, db *sql.DB, scale int) {
 
 func seedBeta7LibraryWithBatch(t *testing.T, db *sql.DB, scale, batchSize int) {
 	t.Helper()
+	seedBeta7LibraryRows(t, db, scale, batchSize, guardLibraryCounts)
+}
+
+func seedBeta7LibraryRows(t *testing.T, db *sql.DB, scale, batchSize int, counts beta7LibraryCounts) {
+	t.Helper()
 	ctx := context.Background()
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
@@ -486,7 +504,7 @@ func seedBeta7LibraryWithBatch(t *testing.T, db *sql.DB, scale, batchSize int) {
 		return title, original
 	}
 
-	seedBeta7Titles(t, ctx, tx, scale, batchSize, ratings, name)
+	seedBeta7Titles(t, ctx, tx, counts.movies*scale, counts.shows*scale, batchSize, ratings, name)
 
 	item := newBeta7SeedInsert(t, ctx, tx, batchSize, `plugin_items
 		(item_ref,seq,plugin_id,kind_key,library_id,external_id,level,title,sort_title,year,released,rating_level,fields,
@@ -498,7 +516,7 @@ func seedBeta7LibraryWithBatch(t *testing.T, db *sql.DB, scale, batchSize int) {
 	// Fixed-width ids keep the references in the order they were added.
 	ref := func(n int) string { return string(core.NewItemRef("fixture", "film", fmt.Sprintf("%07d", n))) }
 	const library = 7
-	lastItem := guardPluginItems * scale
+	lastItem := counts.pluginItems * scale
 	for n := 1; n <= lastItem; n++ {
 		text, _ := name(n)
 		first, second := genres[n%len(genres)], genres[(n+3)%len(genres)]
@@ -534,7 +552,7 @@ func seedBeta7LibraryWithBatch(t *testing.T, db *sql.DB, scale, batchSize int) {
 	kinds := []string{"episode", "movie", ""}
 	shelves := []string{"Sports", "News", "Kids", "Film", "Series", "Documentary"}
 	const halfHour = 30 * 60 * 1000
-	for n := 1; n <= guardProgrammes*scale; n++ {
+	for n := 1; n <= counts.programmes*scale; n++ {
 		text, _ := name(n)
 		data, err := json.Marshal(map[string]any{"item": map[string]any{
 			"title": text, "mediaType": kinds[n%len(kinds)], "rating": ratings[n%len(ratings)],
@@ -593,7 +611,7 @@ func (b *beta7SeedInsert) flush() {
 	b.args = b.args[:0]
 }
 
-func seedBeta7Titles(t *testing.T, ctx context.Context, tx *sql.Tx, scale, batchSize int, ratings []string, name func(int) (string, string)) {
+func seedBeta7Titles(t *testing.T, ctx context.Context, tx *sql.Tx, movies, shows, batchSize int, ratings []string, name func(int) (string, string)) {
 	t.Helper()
 	titles := newBeta7SeedInsert(t, ctx, tx, batchSize, `catalog_titles
 		(key,type,tmdb_id,show_key,show_tmdb,season,episode,title,original_title,sort_title,summary,year,released_ts,
@@ -607,13 +625,13 @@ func seedBeta7Titles(t *testing.T, ctx context.Context, tx *sql.Tx, scale, batch
 			titles.flush()
 		}
 	}
-	for i := 1; i <= guardMovies*scale; i++ {
+	for i := 1; i <= movies; i++ {
 		add(core.MovieKey(int64(i)), "movie", int64(i), 0, 0, 0, 0, i, ratings[i%len(ratings)], 1)
 	}
 	// Give the planner real statistics once the first shows are in so
 	// the date triggers can choose the per-show episode indexes.
 	const statisticsAfterShows = 100
-	for i := 1; i <= guardShows*scale; i++ {
+	for i := 1; i <= shows; i++ {
 		show := core.ShowKey(int64(i))
 		add(show, "show", int64(i), 0, 0, 0, 0, i, ratings[i%len(ratings)], 1)
 		// Beta 7 stored no rank on a season or an episode without a rating

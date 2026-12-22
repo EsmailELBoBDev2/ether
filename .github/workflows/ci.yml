@@ -283,6 +283,8 @@ jobs:
           - os: ubuntu-latest
             shard: app-3-si-sz
           - os: ubuntu-latest
+            shard: app-3-sqlite
+          - os: ubuntu-latest
             shard: app-source-offer-repair
           - os: ubuntu-latest
             shard: app-startup-constant

@@ -2,6 +2,7 @@
 package homepublish
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -67,6 +68,9 @@ type envelope struct {
 	Version int             `json:"version"`
 	Payload json.RawMessage `json:"payload"`
 }
+
+// envelopeStart is how an envelope of this version begins.
+var envelopeStart = fmt.Appendf(nil, `{"version":%d,"payload":`, documentVersion)
 
 type Stamp struct {
 	Revision uint64
@@ -242,7 +246,14 @@ func decode[T any](document string, dst *T) bool {
 		return false
 	}
 	var doc envelope
-	if err := json.Unmarshal(raw, &doc); err != nil || doc.Version != documentVersion || len(doc.Payload) == 0 || string(doc.Payload) == "null" {
+	if payload, ok := bytes.CutPrefix(raw, envelopeStart); ok && bytes.HasSuffix(payload, []byte("}")) {
+		// As publish writes it. Reading the envelope apart would go over a
+		// document of many megabytes twice more.
+		doc = envelope{Version: documentVersion, Payload: payload[:len(payload)-1]}
+	} else if err := json.Unmarshal(raw, &doc); err != nil {
+		return false
+	}
+	if doc.Version != documentVersion || len(doc.Payload) == 0 || string(doc.Payload) == "null" {
 		return false
 	}
 	// Decode into a temporary value so a corrupt payload cannot leave the

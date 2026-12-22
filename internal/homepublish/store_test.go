@@ -88,3 +88,22 @@ func TestViewerPurgeRemovesOnlyOwnedArtifactsAndInvalidatesHome(t *testing.T) {
 		}
 	}
 }
+
+// The quick way past the envelope reads what the general one does.
+func TestEnvelopeForms(t *testing.T) {
+	for document, want := range map[string]string{
+		`{"version":1,"payload":{"Title":"as written"}}`:        "as written",
+		`{ "version": 1, "payload": {"Title":"spaced"} }`:       "spaced",
+		`{"payload":{"Title":"other order"},"version":1}`:       "other order",
+		`{"version":1,"payload":{"Title":"more"},"later":true}`: "",
+		`{"version":1,"payload":{"Title":"cut"}`:                "",
+		`{"version":1,"payload":null}`:                          "",
+		`{"version":1,"payload":}`:                              "",
+		`{"version":10,"payload":{"Title":"newer"}}`:            "",
+	} {
+		var got sampleDocument
+		if ok := decode(document, &got); ok != (want != "") || got.Title != want {
+			t.Errorf("%s: read %t, %q, want %q", document, ok, got.Title, want)
+		}
+	}
+}

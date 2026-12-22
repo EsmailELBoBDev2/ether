@@ -412,6 +412,9 @@ func listPostgresTriggers(ctx context.Context, tx *sql.Tx, includeDisabled bool)
 			rows.Close()
 			return nil, err
 		}
+		if !postgresTransferTriggers[t.table+":"+t.name] {
+			continue
+		}
 		t.writes = functionWrites(fn, bodies)
 		out = append(out, t)
 	}

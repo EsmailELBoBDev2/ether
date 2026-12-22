@@ -89,11 +89,11 @@ func listLogicalTables(ctx context.Context, q queryer, d Dialect, liveCopy bool)
 	// Ordinary tables only: a virtual table (a full-text index) and its
 	// shadow tables are derived from the tables they index; a restore
 	// rebuilds them by replaying their triggers (restore.go).
-	query := `SELECT name FROM pragma_table_list WHERE schema='main' AND type='table' AND name NOT LIKE 'sqlite\_%' ESCAPE '\' ORDER BY name`
 	if d == Postgres {
-		query = `SELECT table_name FROM information_schema.tables WHERE table_schema=current_schema() AND table_type='BASE TABLE' ORDER BY table_name`
+		tables, err := schemaTables(ctx, q)
+		return slices.DeleteFunc(tables, func(name string) bool { return omitLogicalTable(name, liveCopy) }), err
 	}
-	rows, err := q.QueryContext(ctx, query)
+	rows, err := q.QueryContext(ctx, `SELECT name FROM pragma_table_list WHERE schema='main' AND type='table' AND name NOT LIKE 'sqlite\_%' ESCAPE '\' ORDER BY name`)
 	if err != nil {
 		return nil, err
 	}
@@ -561,6 +561,11 @@ func importLogical(ctx context.Context, db *sql.DB, r io.Reader, digest string, 
 	if err != nil {
 		return err
 	}
+	if d == Postgres {
+		if _, err := checkPostgresTransferTarget(ctx, db); err != nil {
+			return err
+		}
+	}
 	have, err := AppliedMigrations(ctx, db)
 	if err != nil {
 		return err
@@ -602,6 +607,9 @@ func importLogical(ctx context.Context, db *sql.DB, r io.Reader, digest string, 
 	}
 	defer run.rollback()
 	if run.split {
+		if _, err := checkPostgresTransferTarget(ctx, tx); err != nil {
+			return err
+		}
 		marked, err := restoreMarked(ctx, tx)
 		if err != nil {
 			return err

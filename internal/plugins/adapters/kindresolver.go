@@ -3383,8 +3383,12 @@ func (r *KindResolver) openItemByteSourceExcluding(ctx context.Context, rec plug
 	ksDeps := r.kindstreamDeps(ctx, rec, lib, item, partIdx, skipped)
 	fk := flightKeyForItem(item.Ref, partIdx)
 	order := r.playbackOrder(ctx, rec.PluginID)
+	var refreshFallback *priorityFallback
 
 	saveAndReturn := func(bs kindstream.ByteSource, winning core.PlayableSource) (kindstream.ByteSource, core.PlayableSource, error) {
+		if refreshFallback != nil {
+			r.pauseHigherVideoRetry(ctx, item, partIdx, refreshFallback.failures, winning)
+		}
 		r.savePluginAudiobookParts(ctx, item, partIdx, bs)
 		if winning.Size <= 0 && bs.Size() > 0 {
 			winning.Size = bs.Size()
@@ -3423,7 +3427,6 @@ func (r *KindResolver) openItemByteSourceExcluding(ctx context.Context, rec plug
 	var backingOffCached *core.PlayableSource
 	var cachedBudgetErr error
 	var resolveAfterSavedFailure bool
-	var refreshFallback *kindResolveResult
 	cachedSrc, ok, expired, err := r.savedWinnerForOpen(ctx, item, partIdx)
 	fromParent := false
 	if !ok && partIdx != nil && (order.Sources != nil || order.Releases != nil) {
@@ -3568,7 +3571,7 @@ func (r *KindResolver) openItemByteSourceExcluding(ctx context.Context, rec plug
 	// A matching outcome from this request can carry a pending fallback.
 	// Keep it even when the persisted winner and candidate cache went stale.
 	if refreshFallback != nil {
-		result = *refreshFallback
+		result = refreshFallback.answer
 		if len(result.parts) > 0 && partIdx == nil && r.items != nil {
 			_, _ = r.items.SaveParts(ctx, item.Ref, result.parts, "resolve")
 		}

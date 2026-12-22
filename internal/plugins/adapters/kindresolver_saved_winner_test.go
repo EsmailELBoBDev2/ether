@@ -528,6 +528,15 @@ func TestExpiredVideoVaultMissUsesSameTierDiscoveryOnce(t *testing.T) {
 			if resolves != tc.wantQueries || searches != tc.wantQueries || higherOpens != wantHigherOpens {
 				t.Fatalf("want %d discovers at each boundary and %d higher opens", tc.wantQueries, wantHigherOpens)
 			}
+			if tc.higherErr == core.ErrSourceUnavailable {
+				if got := e.play(t); got != "replacement-ref" {
+					t.Fatalf("immediate replay = %q, want saved replacement", got)
+				}
+				if engine.higherOpens.Load() != 1 || e.resolve.Load() != 1 || indexer.searches.Load() != 1 {
+					t.Fatalf("immediate replay retried discovery or the unavailable upgrade: resolves=%d, searches=%d, higher opens=%d",
+						e.resolve.Load(), indexer.searches.Load(), engine.higherOpens.Load())
+				}
+			}
 			if hints := refusalHints.Load(); (hints == 1) != tc.wantRefusal {
 				t.Fatalf("explicit refusal hints sent in %d discovery calls, want one: %v", hints, tc.wantRefusal)
 			}

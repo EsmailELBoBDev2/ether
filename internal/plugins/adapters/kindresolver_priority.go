@@ -156,8 +156,13 @@ type priorityOpen struct {
 	bytes      kindstream.ByteSource
 	src        core.PlayableSource
 	parts      []core.KindItemPart
-	fallback   *kindResolveResult
+	fallback   *priorityFallback
 	err        error
+}
+
+type priorityFallback struct {
+	answer   kindResolveResult
+	failures []kindstream.SourceFailure
 }
 
 func startPriorityOpen(ctx context.Context, open func() priorityOpen) <-chan priorityOpen {
@@ -240,13 +245,13 @@ func (r *KindResolver) openWithSourcePriority(ctx context.Context, rec pluginite
 			// Open only the alternatives that the probe did not try. The
 			// discovery already published the full menu independently.
 			answer.sources = alternatives
-			result.fallback = &answer
+			result.fallback = &priorityFallback{answer: answer, failures: skipped.attempts}
 		}
 		return result
 	})
 	probeDeadline := probeCtx.Done()
 	var skipReason string
-	var fallback *kindResolveResult
+	var fallback *priorityFallback
 	for savedDone != nil || preferredDone != nil {
 		select {
 		case <-ctx.Done():

@@ -596,20 +596,36 @@ function VariantLabels({
   );
 }
 
+const MAX_SAVED_VARIANTS = 50;
+
 function savedVariants(
   saved: Variant[] | undefined,
   discovered: Variant[] | undefined,
   pinned: string | undefined,
 ) {
   // Discovery can return only the providers that answered. Keep saved
-  // variants and their tags, and reserve a slot for a new pin.
+  // variants and tags, using an untagged alternative's slot for a new pin.
   const variants = [...(saved ?? [])];
+  const newPin = discovered?.find(
+    (variant) => variant.path === pinned && !variants.some((saved) => saved.path === pinned),
+  );
+  const limit = MAX_SAVED_VARIANTS - (newPin ? 1 : 0);
+  while (variants.length > limit) {
+    const alternative = variants.findLastIndex(
+      (variant) => variant.path !== pinned && !variant.tags?.length,
+    );
+    if (alternative < 0) {
+      if (variants.length > MAX_SAVED_VARIANTS) return null;
+      break;
+    }
+    variants.splice(alternative, 1);
+  }
+
   const paths = new Set(variants.map((variant) => variant.path));
-  const newPin = discovered?.find((variant) => variant.path === pinned && !paths.has(variant.path));
   for (const variant of discovered ?? []) {
-    if (variants.length >= 50) break;
+    if (variants.length >= MAX_SAVED_VARIANTS) break;
     const reserve = newPin && variant.path !== newPin.path && !paths.has(newPin.path) ? 1 : 0;
-    if (variants.length + reserve >= 50 || paths.has(variant.path)) continue;
+    if (variants.length + reserve >= MAX_SAVED_VARIANTS || paths.has(variant.path)) continue;
     if (isFanartVariant(variant.path) && variant.path !== pinned) continue;
     variants.push(variant);
     paths.add(variant.path);
@@ -672,16 +688,24 @@ function CatalogueChoices({
     setSaveError(null);
     try {
       // Seasons and episodes patch their one slot so other choices stay untouched.
-      const body =
-        target.type === "season"
-          ? { pinnedPoster: art.pinnedPoster ?? "" }
-          : target.type === "episode"
-            ? { pinnedStill: art.pinnedStill ?? "" }
-            : {
-                ...art,
-                posters: savedVariants(art.posters, choices?.posters, art.pinnedPoster),
-                backdrops: savedVariants(art.backdrops, choices?.backdrops, art.pinnedBackdrop),
-              };
+      let body: Art;
+      if (target.type === "season") {
+        body = { pinnedPoster: art.pinnedPoster ?? "" };
+      } else if (target.type === "episode") {
+        body = { pinnedStill: art.pinnedStill ?? "" };
+      } else {
+        const posters = savedVariants(art.posters, choices?.posters, art.pinnedPoster);
+        const backdrops = savedVariants(art.backdrops, choices?.backdrops, art.pinnedBackdrop);
+        if (!posters || !backdrops) {
+          throw new Error(
+            t(
+              "You can save tags on up to {count} posters. Clear the tags on one saved poster to make room.",
+              { count: MAX_SAVED_VARIANTS },
+            ),
+          );
+        }
+        body = { ...art, posters, backdrops };
+      }
       await apiFetch(`/discovery/overlays/artwork/${target.key}`, {
         method: "PUT",
         body: JSON.stringify(body),
@@ -696,21 +720,24 @@ function CatalogueChoices({
   };
 
   const actions = (
-    <div className="flex w-full flex-wrap items-center justify-between gap-2">
-      <Button
-        variant="ghost"
-        disabled={!choices}
-        onClick={() => setArt({ ...art, pinnedPoster: "", pinnedBackdrop: "", pinnedStill: "" })}
-      >
-        <RotateCcw size={14} /> {t("Use automatic choices")}
-      </Button>
-      <div className="flex flex-wrap gap-2">
-        <Button variant="outline" onClick={onCancel}>
-          {t("Cancel")}
+    <div className="w-full space-y-2">
+      {saveError ? <MutationError error={saveError} /> : null}
+      <div className="flex w-full flex-wrap items-center justify-between gap-2">
+        <Button
+          variant="ghost"
+          disabled={!choices}
+          onClick={() => setArt({ ...art, pinnedPoster: "", pinnedBackdrop: "", pinnedStill: "" })}
+        >
+          <RotateCcw size={14} /> {t("Use automatic choices")}
         </Button>
-        <Button disabled={!choices || saving} onClick={() => void save()}>
-          {saving ? t("Saving…") : t("Save title artwork")}
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          <Button variant="outline" onClick={onCancel}>
+            {t("Cancel")}
+          </Button>
+          <Button disabled={!choices || saving} onClick={() => void save()}>
+            {saving ? t("Saving…") : t("Save title artwork")}
+          </Button>
+        </div>
       </div>
     </div>
   );
@@ -758,7 +785,6 @@ function CatalogueChoices({
 
   return (
     <div className="space-y-6">
-      {saveError ? <MutationError error={saveError} /> : null}
       <section className="space-y-3" aria-label={stills ? t("Episode stills") : t("Posters")}>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-sm font-semibold text-fg">

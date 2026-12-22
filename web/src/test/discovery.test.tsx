@@ -450,6 +450,51 @@ describe("Metadata › Posters", () => {
     },
   );
 
+  it.each([
+    { scenario: "makes room by removing an untagged alternative", untagged: true },
+    { scenario: "explains the limit when every saved poster is tagged", untagged: false },
+  ])("$scenario when tagging a new pin at the 50-poster limit", async ({ untagged }) => {
+    const posters = Array.from({ length: 50 }, (_, index) => ({
+      path: `/saved-${index}.jpg`,
+      tags: untagged && index === 12 ? [] : [`Saved tag ${index}`],
+    }));
+    const choice = { path: "/new-poster.jpg", language: "fr" };
+    const baseline = metadataRoutes();
+    const { fake } = renderAppWith("/metadata/artwork", (method, path, body) => {
+      if (path.startsWith("/discovery/overlays/variants/")) return { posters: [choice] };
+      if (method === "GET" && path.startsWith("/discovery/overlays/artwork/")) return { posters };
+      return baseline(method, path, body);
+    });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Artwork" }, WAIT));
+    const drawer = await screen.findByRole("dialog", { name: "Title artwork" }, WAIT);
+    fireEvent.click(await within(drawer).findByRole("tab", { name: "TMDB" }, WAIT));
+    fireEvent.click(await within(drawer).findByRole("button", { name: "Pin poster (fr)" }, WAIT));
+    fireEvent.change(within(drawer).getByLabelText("Tags"), { target: { value: "New tag" } });
+    fireEvent.click(within(drawer).getByRole("button", { name: "Save title artwork" }));
+
+    if (untagged) {
+      await waitFor(() =>
+        expect(calls(fake, "PUT", "/discovery/overlays/artwork/").at(-1)?.body).toEqual({
+          posters: [
+            ...posters.filter((variant) => variant.tags.length),
+            { ...choice, tags: ["New tag"] },
+          ],
+          backdrops: [],
+          pinnedPoster: choice.path,
+        }),
+      );
+    } else {
+      expect(
+        await within(drawer).findByText(
+          "You can save tags on up to 50 posters. Clear the tags on one saved poster to make room.",
+        ),
+      ).toBeVisible();
+      expect(calls(fake, "PUT", "/discovery/overlays/artwork/")).toHaveLength(0);
+      expect(within(drawer).getByLabelText("Tags")).toHaveValue("New tag");
+    }
+  });
+
   it("labels Fanart and TMDB choices, saves tags, and can select an automatic backdrop", async () => {
     const baseline = metadataRoutes();
     const { fake } = renderAppWith(

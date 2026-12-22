@@ -944,7 +944,7 @@ func (c *Catalog) collectionDetailKeys(ctx context.Context, now int64, after cor
 	}
 	if tables["collections_specs"] {
 		sources = append(sources, `(t.type='show' AND EXISTS (SELECT 1 FROM collections_specs s
-			WHERE s.id=cm.spec_id AND s.enabled=1 AND s.last_built_at>0))`)
+			WHERE s.id=cm.spec_id AND s.last_built_at>0))`)
 	}
 	if len(sources) == 0 {
 		return nil, nil

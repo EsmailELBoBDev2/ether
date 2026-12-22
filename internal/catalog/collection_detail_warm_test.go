@@ -22,7 +22,7 @@ func openCollectionLibraryCatalogDB(t *testing.T) *sql.DB {
 	db := store.OpenTest(t)
 	for _, query := range []string{
 		`CREATE TABLE collections_specs (id BIGINT PRIMARY KEY, spec_json TEXT NOT NULL, owner_user_id BIGINT NOT NULL DEFAULT 0, builtin INTEGER NOT NULL DEFAULT 0,
-			enabled INTEGER NOT NULL DEFAULT 1, last_built_at BIGINT NOT NULL DEFAULT 0)`,
+			last_built_at BIGINT NOT NULL DEFAULT 0)`,
 		`CREATE TABLE collections_members (spec_id BIGINT NOT NULL, pos INTEGER NOT NULL, key BIGINT NOT NULL, shared INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (spec_id, pos))`,
 		`INSERT INTO schema_migrations(component,version) VALUES('collections',3)`,
 	} {

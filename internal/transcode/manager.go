@@ -341,6 +341,7 @@ type Manager struct {
 	hardwareSourceDone      chan struct{}
 	channels                *channelLedger // processor time of Live TV against on-demand work
 	channelWatch            sync.Once
+	channelCheck            channelCheck
 	replayOpenings          replayOpenings
 	openingSpeeds           openingSpeeds
 	encodeSpeedsMu          sync.Mutex
@@ -464,6 +465,7 @@ func New(cfg config.Transcode, logger *slog.Logger, opts ...Option) (*Manager, e
 	}
 	m.hwGate = gate
 	m.channels = newChannelLedger()
+	m.channels.cost = m.channelCost
 	m.runner = hardwareRunner{Runner: o.runner, gate: gate, log: m.log, channels: m.channels}
 	m.throttleSeconds.Store(int64(cfg.ThrottleSeconds))
 	m.pauseRetention.Store(int64(o.pauseRetention))
@@ -1126,7 +1128,8 @@ func (m *Manager) transcodeFullLocked(group, except string) bool {
 			return false
 		}
 	}
-	return m.cfg.MaxTranscodes > 0 && m.encodingLocked(except) >= m.cfg.MaxTranscodes
+	limit := m.encoderLimitLocked()
+	return limit > 0 && m.encodingLocked(except) >= limit
 }
 
 func validArchiveInput(raw string) bool {

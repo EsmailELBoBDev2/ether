@@ -14,6 +14,7 @@ import (
 func ledgerManager(cores float64) (*Manager, *channelLedger, *time.Time) {
 	now := time.Unix(1000, 0)
 	l := newChannelLedger()
+	l.cost = func() float64 { return 1 }
 	l.now = func() time.Time { return now }
 	l.limit = func() hoststat.CPULimit { return hoststat.CPULimit{Cores: cores, Complete: true} }
 	m := &Manager{channels: l, stop: make(chan struct{})}
@@ -41,7 +42,7 @@ func TestOptionalChannelWorkNeedsRoom(t *testing.T) {
 	for _, tc := range []struct {
 		cores float64
 		want  bool
-	}{{2, false}, {4, false}, {6, false}, {8, true}, {16, true}} {
+	}{{2, false}, {4, false}, {6, true}, {8, true}, {16, true}} {
 		m, l, _ := ledgerManager(tc.cores)
 		l.addDecoder(raw1080)
 		g, err := m.ReserveChannelWork(optional1080)
@@ -77,7 +78,7 @@ func TestOptionalChannelWorkIsReservedAtomically(t *testing.T) {
 	}
 	wg.Wait()
 	l.mu.Lock()
-	over := l.overLocked(0)
+	over := l.overLocked(0, 0, true)
 	l.mu.Unlock()
 	if granted == 0 || granted == 50 || over {
 		t.Fatalf("granted %d of 50, over the limit: %v", granted, over)
@@ -146,11 +147,11 @@ func TestParkedDecoderAndLowerLimit(t *testing.T) {
 	d := l.addDecoder(raw1080)
 	*now = now.Add(time.Minute)
 	l.mu.Lock()
-	parked, _ := l.usageLocked()
+	parked, _ := l.usageLocked(true)
 	l.mu.Unlock()
 	l.decoderTook(d)
 	l.mu.Lock()
-	airing, _ := l.usageLocked()
+	airing, _ := l.usageLocked(true)
 	l.mu.Unlock()
 	if parked != 0 || airing != channelInputCores {
 		t.Fatalf("parked %v, airing %v", parked, airing)
@@ -179,12 +180,24 @@ func TestPlaybackTakesOnlyAnExtraChannelSlot(t *testing.T) {
 	if _, _, err := m.acquirePrioritySlot(context.Background(), SlotViewer, false); err == nil || yielded(g) {
 		t.Fatalf("took the slot a baseline rendition would hold: err=%v", err)
 	}
+	// Playback that can wait gets it once the encoder has exited, not before.
+	got := make(chan func(), 1)
+	go func() {
+		_, release, err := m.acquirePrioritySlot(context.Background(), SlotViewer, true)
+		if err != nil {
+			t.Error(err)
+		}
+		got <- release
+	}()
 	g.SetExtra(true)
-	_, release, err := m.acquirePrioritySlot(context.Background(), SlotViewer, false)
-	if err != nil || !yielded(g) {
-		t.Fatalf("playback waited for an extra channel encoder: %v", err)
+	<-g.Conceded()
+	select {
+	case <-got:
+		t.Fatal("playback started beside the encoder it replaces")
+	case <-time.After(20 * time.Millisecond):
 	}
 	g.Release()
+	release := <-got
 	m.mu.Lock()
 	inUse := m.downloadEncodes
 	m.mu.Unlock()
@@ -192,4 +205,59 @@ func TestPlaybackTakesOnlyAnExtraChannelSlot(t *testing.T) {
 		t.Fatalf("%d slots in use after the exchange, want playback's 1", inUse)
 	}
 	release()
+}
+
+func TestYieldedWorkIsChargedUntilItStops(t *testing.T) {
+	m, l, _ := ledgerManager(16)
+	g, err := m.ReserveChannelWork(optional1080)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.mu.Lock()
+	g.yieldLocked()
+	running, _ := l.usageLocked(true)
+	l.mu.Unlock()
+	if running != g.cores {
+		t.Fatalf("a yielding encoder counts %v cores, want %v until it stops", running, g.cores)
+	}
+	g.Release()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if after, _ := l.usageLocked(true); after != 0 {
+		t.Fatalf("%v cores left after release", after)
+	}
+}
+
+// An encoder that lost its slot and takes another must return everything it
+// acquired with the first one.
+func TestRetakenChannelSlotReleasesTheFirst(t *testing.T) {
+	m, _, _ := ledgerManager(16)
+	before := calibrationHolds()
+	g, err := m.ReserveChannelWork(optional1080)
+	if err != nil {
+		t.Fatal(err)
+	}
+	take := func() {
+		t.Helper()
+		if _, _, _, err := m.acquireChannelSlot(context.Background(), EncoderRequest{Grant: g}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	take()
+	m.mu.Lock()
+	m.releaseSlotLocked(g.slot)
+	m.mu.Unlock()
+	take()
+	g.Release()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.downloadEncodes != 0 || len(m.slotHolders) != 0 || calibrationHolds() != before {
+		t.Fatalf("left behind: %d slots, %d holders, %d calibration holds", m.downloadEncodes, len(m.slotHolders), calibrationHolds()-before)
+	}
+}
+
+func calibrationHolds() int {
+	vaapiCalibration.mu.Lock()
+	defer vaapiCalibration.mu.Unlock()
+	return vaapiCalibration.active
 }

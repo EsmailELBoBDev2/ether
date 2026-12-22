@@ -2605,6 +2605,7 @@ func (m *Manager) WaitWarmProbe(ctx context.Context, user *core.User, caps core.
 
 func warmSelectionMatches(e *warmEntry, profile core.QualityProfile, caps core.ClientCaps) bool {
 	return e.profileKey == profileKey(profile) &&
+		e.caps.ChannelPreloadMaxHeight() == caps.ChannelPreloadMaxHeight() &&
 		releaseparse.EffectiveThreeDMode(profile.ThreeDMode, e.caps) == releaseparse.EffectiveThreeDMode(profile.ThreeDMode, caps) &&
 		slices.Equal(e.caps.VideoCodecs, caps.VideoCodecs) &&
 		reflect.DeepEqual(e.caps.OriginalPlayback, caps.OriginalPlayback) &&

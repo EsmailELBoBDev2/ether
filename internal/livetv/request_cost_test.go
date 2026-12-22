@@ -53,7 +53,7 @@ func TestBroadcastRequestCost(t *testing.T) {
 				s.mu.Unlock()
 				tag := s.programmePolicy(context.Background(), Programme{Item: c.Items[0]})
 				seg := transcode.Segment{PolicyTags: []any{tag}, Seq: 0, Start: now.Add(-12 * time.Second), Duration: 12 * time.Second}
-				idx := costIndex{seg: seg}
+				idx := &costIndex{seg: seg}
 				enc := &costEncoder{index: idx}
 				originDone := make(chan struct{})
 				close(originDone)

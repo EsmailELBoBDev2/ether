@@ -325,9 +325,6 @@ type Manager struct {
 	sourceAccounting  sourceAccounting
 	throughputMu      sync.Mutex
 	throughputSamples []throughputSample
-
-	channelUpgradeLocalPayload func(context.Context, core.Release) ([]byte, error) // guarded by mu
-
 	// sourceCleanupBudget, when set, is the shutdown wait for in-flight
 	// source cleanup. Production leaves it nil and uses
 	// sourceCleanupShutdownWait. Tests install an already-expired context
@@ -1087,11 +1084,7 @@ func (m *Manager) reserve(ctx context.Context, user *core.User, caps core.Client
 	if strings.HasPrefix(group, "broadcast-") {
 		userLimit = 0
 	} // Viewer admission already reserved this output.
-	childLimit := 3
-	if group != "" && strings.HasPrefix(id.clientID, channelTrialClientPrefix) {
-		childLimit = 1
-	}
-	if group != "" && children >= childLimit {
+	if group != "" && children >= 3 {
 		m.mu.Unlock()
 		return fmt.Errorf("%w: channel source overlap limit", core.ErrStreamLimit)
 	}
@@ -1183,6 +1176,10 @@ func userLabel(u *core.User) string {
 
 func (m *Manager) prepareIdentity(userID int64, key core.RatingKey, caps core.ClientCaps, prefer string, exact, deferSupersession bool) identity {
 	id := identity{userID: userID, clientID: caps.ClientID, key: key, surface: m.playbackSurface(string(caps.Protocol)), staticRead: caps.StaticRead}
+	id.broadcastPreloadHeight = caps.ChannelPreloadMaxHeight()
+	if caps.OpensReadyUHDChannelSource() {
+		id.broadcastReadyRelease = caps.BroadcastReadyRelease
+	}
 	if deferSupersession && (exact || !isAutoVersionSelector(prefer)) {
 		id.variant, id.exact = prefer, exact
 	}
@@ -1358,9 +1355,7 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 				id.variant = ""
 			}
 		}
-		if _, trial := ctx.Value(channelUpgradeKey{}).(*channelUpgrade); !trial {
-			m.lastCaps[user.ID] = caps
-		}
+		m.lastCaps[user.ID] = caps
 		s := m.byIdent[id]
 		if id.variant == "" && !id.exact && !id.discNavigation && id.clientID != "" && m.channelGroups[id] == "" &&
 			isAutoVersionSelector(prefer) && !fits(s, prefer) {
@@ -2246,9 +2241,6 @@ func (m *Manager) prepare(ctx context.Context, id identity, user *core.User, cap
 }
 
 func (m *Manager) recordPreparedSource(ctx context.Context, s *session, g *generation) {
-	if g.channelUpgrade.Load() != nil {
-		return
-	}
 	m.saveResume(ctx, s, g)
 	if rec, ok := m.deps.Cache.(core.CacheProvenanceRecorder); ok {
 		rec.RecordProvenance(core.CacheProvenance{ReleaseID: g.releaseID(), RatingKey: s.title.Key, File: g.src.Name(), Size: g.src.Size(), Source: releaseLabel(g.res.Release), Indexer: g.res.Release.Indexer, Origin: sourceOrigin(g.src, g.res.Release), Title: cacheTitle(*s.title), Cause: core.CacheCausePlaying, Play: true})

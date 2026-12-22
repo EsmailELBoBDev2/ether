@@ -119,6 +119,9 @@ type Service struct {
 	personalClocks        map[personalKey]*personalClock
 	broadcasts            broadcastRegistry
 	broadcastReclaimMu    sync.Mutex
+	libraryStartMu        sync.Mutex
+	uhdFailed             atomic.Bool // a 4K channel could not start; 1080p until the server restarts
+	libraryStarts         map[broadcastKey]*libraryStart
 	broadcastProviders    map[string]map[string]string
 	providerWait          providerWaitQueue
 	chanSnap              channelSnapshot // decoded lineup shared by request paths (channel_cache.go)

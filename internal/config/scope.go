@@ -177,6 +177,7 @@ var mixedSections = map[string]map[string]Scope{
 		"tempDir":                Local,
 		"pauseReleaseMinutes":    Local,
 		"maxTranscodes":          Local, // sized to this node's hardware
+		"automaticLimitMigrated": Local, // whether maxTranscodes was upgraded here
 		"acceptRemoteTranscodes": Local,
 		"remoteMaxBitrateKbps":   Shared,
 		"remoteUploadBudgetKbps": Shared,

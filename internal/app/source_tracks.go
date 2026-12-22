@@ -41,7 +41,7 @@ func (s subtitleSurface) ProjectSourceTracks(ctx context.Context, request fronte
 	}
 	user, title := request.Access.Viewer, request.Title
 	src := subtitles.PreparedTrackSource{ReleaseID: request.ReleaseID, Revision: request.SourceRevision, Size: cmp.Or(info.FileSize, info.Size)}
-	rel := core.Release{ID: request.ReleaseID, Name: request.ReleaseName}
+	rel := core.Release{ID: request.ReleaseID, Name: request.ReleaseName, GUID: request.ReleaseGUID}
 	info.Streams = append(core.CloneMediaInfo(info).Streams, s.CachedReleaseSidecars(ctx, title, user, info, rel)...)
 	if s.app.trackprefs == nil || s.app.cfg == nil || request.ManualSubtitle || !s.app.subtitles.Enabled() {
 		return info

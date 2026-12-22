@@ -1063,7 +1063,7 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 						}
 						if slot.delivery == frontend.SubtitleRendition || slot.delivery == frontend.SubtitleExternal {
 							slot.vttReqIdx = len(reqs)
-							reqs = append(reqs, frontend.SubtitleURLRequest{Index: stream.Index, Format: "vtt"})
+							reqs = append(reqs, frontend.SubtitleURLRequest{Index: stream.Index, Format: jellyfinTextFormat(dev, body.DeviceProfile, stream)})
 						}
 						slots = append(slots, slot)
 					}

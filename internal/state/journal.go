@@ -171,11 +171,11 @@ func (s *State) journalEvents(ctx context.Context, tx *sql.Tx, events []Event, f
 		// stale position never reaches Plex after the title was finished
 		// or marked unwatched.
 		supersede := `UPDATE state_sync_journal SET superseded=1, claimed_by='', claimed_at=0
-			WHERE user_id=? AND rating_key=? AND aspect=? AND delivered_at=0 AND superseded=0 AND dead=0`
+			WHERE user_id=? AND rating_key=? AND aspect=? AND delivered_at=0 AND superseded=0`
 		args := []any{ev.UserID, int64(ev.Key), string(aspect)}
 		if aspect == SyncWatch {
 			supersede = `UPDATE state_sync_journal SET superseded=1, claimed_by='', claimed_at=0
-			WHERE user_id=? AND rating_key=? AND aspect IN (?,?) AND delivered_at=0 AND superseded=0 AND dead=0`
+				WHERE user_id=? AND rating_key=? AND aspect IN (?,?) AND delivered_at=0 AND superseded=0`
 			args = append(args, string(SyncOffset))
 		}
 		if _, err := tx.ExecContext(ctx, supersede, args...); err != nil {
@@ -421,8 +421,8 @@ func (s *State) RetryDeadSync(ctx context.Context, userID int64, reasons []strin
 	if len(reasons) == 0 {
 		return nil
 	}
-	q := `UPDATE state_sync_journal SET dead=0, attempts=0, next_attempt=0, claimed_by='', claimed_at=0
-		WHERE user_id=? AND delivered_at=0 AND superseded=0 AND last_error IN (`
+	q := `UPDATE state_sync_journal AS old SET dead=0, attempts=0, next_attempt=0, claimed_by='', claimed_at=0
+		WHERE old.user_id=? AND old.delivered_at=0 AND old.superseded=0 AND old.last_error IN (`
 	args := []any{userID}
 	for i, reason := range reasons {
 		if i > 0 {
@@ -431,7 +431,11 @@ func (s *State) RetryDeadSync(ctx context.Context, userID int64, reasons []strin
 		q += "?"
 		args = append(args, reason)
 	}
-	q += ")"
+	// Older servers left dead intents unsuperseded. A retry must not send
+	// one after the newer intent that replaced it, even if it was delivered.
+	q += `) AND NOT EXISTS (SELECT 1 FROM state_sync_journal AS newer
+		WHERE newer.user_id=old.user_id AND newer.rating_key=old.rating_key AND newer.seq>old.seq
+		  AND (newer.aspect=old.aspect OR (old.aspect='offset' AND newer.aspect='watch')))`
 	_, err := s.db.ExecContext(ctx, q, args...)
 	return err
 }

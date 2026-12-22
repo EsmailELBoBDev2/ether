@@ -16,12 +16,10 @@ import (
 	"github.com/braedonsaunders/ether/internal/experience"
 	"github.com/braedonsaunders/ether/internal/identity"
 	"github.com/braedonsaunders/ether/internal/livetv"
-	"github.com/braedonsaunders/ether/internal/localmedia"
 	"github.com/braedonsaunders/ether/internal/markers"
 	"github.com/braedonsaunders/ether/internal/operatorpolicy"
 	"github.com/braedonsaunders/ether/internal/playback"
 	"github.com/braedonsaunders/ether/internal/plexguide"
-	"github.com/braedonsaunders/ether/internal/plugins/adapters"
 )
 
 func (a *App) buildLiveTV() error {
@@ -30,9 +28,6 @@ func (a *App) buildLiveTV() error {
 	}
 	if err := a.buildOnAir(); err != nil {
 		return err
-	}
-	if a.playback != nil {
-		a.playback.SetChannelUpgradeLocalPayload(a.channelUpgradeLocalPayload)
 	}
 	var tc core.Transcoder
 	if a.transcoder != nil {
@@ -56,7 +51,7 @@ func (a *App) buildLiveTV() error {
 	}
 	svc, err := livetv.New(livetv.Options{CatchUpTitleAdmission: a.catchUpTitleAdmission, WorkAllowed: workAllowed, AdmitWork: a.admitLiveTVWork, PlacedVODSearch: a.searchPlacedVOD, PlacedGuide: placedGuide, CheckProfilePIN: func(ctx context.Context, viewer int64, pin core.LivePIN) error {
 		return identity.CheckLivePIN(ctx, a.db, viewer, pin)
-	}, OperatorPolicy: a.cfg.OperatorPolicy(), ActivityChanged: a.onair.SetEnabled, SessionsChanged: a.notifySessionsChanged, SessionExpired: a.liveTVSessionExpired, VelaPlaybackEvent: a.publishVelaDirectLiveEvent, ObserveSession: func(p *core.PlaySession, ended bool, problem string) {
+	}, OperatorPolicy: a.cfg.OperatorPolicy(), ActivityChanged: a.onair.SetEnabled, SessionsChanged: a.notifySessionsChanged, UHDPaused: a.reportUHDPaused, UHDWorks: a.resolveUHDPaused, SessionExpired: a.liveTVSessionExpired, VelaPlaybackEvent: a.publishVelaDirectLiveEvent, ObserveSession: func(p *core.PlaySession, ended bool, problem string) {
 		if a.stats == nil || p == nil {
 			return
 		}
@@ -106,8 +101,6 @@ func (a *App) buildLiveTV() error {
 		if err != nil {
 			return err
 		}
-		// This background warm uses the ordinary channel source envelope.
-		// The measured source path is driven separately by the playout clock.
 		a.playback.Prewarm(ctx, u, key, core.ClientCaps{Product: "Ether Live TV", ClientID: "ether-channel-prewarm", MaxHeight: 1080, MaxBitrateKbps: 6000, BroadcastBitrateKbps: 6000, VideoCodecs: []string{"h264", "hevc"}, AudioCodecs: []string{"aac", "ac3", "eac3"}, Containers: []string{"mp4", "mkv"}}, core.PrewarmOptions{Reason: core.PrewarmDetail, StartOffset: at, DuringPlayback: true, PrefetchBytes: 32 << 20})
 		return nil
 	}, TimeshiftMinutes: func() int { return a.cfg.Read().LiveTV.EffectiveTimeshiftMinutes() },
@@ -132,28 +125,6 @@ func (a *App) buildLiveTV() error {
 	}))
 	a.subscribeLiveTVWorker()
 	return nil
-}
-
-// The optional decoder trial only gets native video files. In particular, a
-// .strm file must not resolve a provider link from this background path.
-func (a *App) channelUpgradeLocalPayload(ctx context.Context, release core.Release) ([]byte, error) {
-	local := a.localMediaService()
-	fileID, ok := localmedia.ParseGUID(release.GUID)
-	if local == nil || !ok || !release.GrantedLocalFile() {
-		return nil, core.ErrNotAvailable
-	}
-	file, err := local.GetFile(ctx, fileID)
-	if err != nil || file.Kind != localmedia.KindVideo {
-		return nil, core.ErrNotAvailable
-	}
-	root, err := local.GetRoot(ctx, file.RootID)
-	if err != nil || root.Network {
-		return nil, core.ErrNotAvailable
-	}
-	if err := local.CheckIndexedRelease(ctx, release.GUID, release.ID); err != nil {
-		return nil, err
-	}
-	return (adapters.LocalPayload{LocalRef: release.GUID, ReleaseID: release.ID}).Encode(), nil
 }
 
 func (a *App) subscribeLiveTVConfig(svc *livetv.Service) {

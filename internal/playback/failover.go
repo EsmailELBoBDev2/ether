@@ -231,9 +231,6 @@ func (m *Manager) openInitial(ctx context.Context, s *session, profile core.Qual
 }
 
 func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile core.QualityProfile, admit func(*generation) error) (selected *generation, err error) {
-	if trial, _ := ctx.Value(channelUpgradeKey{}).(*channelUpgrade); trial != nil {
-		return m.openChannelUpgrade(ctx, s, profile, trial, admit)
-	}
 	ctx = core.WithOnDemandPlay(releasehealth.WithPlayback(ctx), s.addonPlay)
 	ctx = withEpisodeRuntimeReprobe(ctx, m.titleWithEffectiveRuntime(s.title))
 	var reportedMissing sync.Map
@@ -388,6 +385,12 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 	var preparedFallback *core.Resolution
 	var preparedFacts *probeCache
 	var preparedResume bool
+	if s.caps.PreloadsChannelSource() && auto && res != nil && !m.hasAuthoritativeAutoChoice(ctx, s, res.Release.ID) {
+		// A tune may have saved a source selected under the smaller envelope.
+		// Give normal resolution its chance before using that ready source.
+		preparedFallback, preparedFacts, preparedResume = res, cached, fromResume
+		res, cached, fromResume = nil, nil, false
+	}
 	var recheckLocalFallback bool
 	var preparedTried []string
 	var setAsideSlowID string
@@ -765,7 +768,10 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 			copyAlternate := slices.ContainsFunc(alternates, func(r core.Release) bool {
 				return videoCopyAlternates[r.ID] && !slices.Contains(tried, r.ID)
 			})
-			if !recheckLocalFallback && !localAlternate && !copyAlternate {
+			earlyAlternates := s.caps.PreloadsChannelSource() && (attempt == 0 || slices.ContainsFunc(alternates, func(r core.Release) bool {
+				return !slices.Contains(tried, r.ID)
+			}))
+			if !earlyAlternates && !recheckLocalFallback && !localAlternate && !copyAlternate {
 				res, cached, fromResume = preparedFallback, preparedFacts, preparedResume
 				preparedFallback = nil
 			}
@@ -1343,7 +1349,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 			m.log.WarnContext(ctx, "release failed to open", "session", s.id, "release", res.Release.Name, "err", err)
 		}
 		var mismatch *runtimeMismatchError
-		if core.SourceRetryAt(err).IsZero() && !leadInterrupted && isSlot && !errors.As(err, &mismatch) && !isPlaybackFileFailure(err) && !errors.Is(err, core.ErrLocalRootOffline) && !errors.Is(err, releasehealth.ErrBlocked) && !errors.Is(err, core.ErrVersionUnavailable) && !errors.Is(err, core.ErrReleaseIdentity) {
+		if core.SourceRetryAt(err).IsZero() && !leadInterrupted && isSlot && !errors.Is(err, errChannelSourceLimit) && !errors.As(err, &mismatch) && !isPlaybackFileFailure(err) && !errors.Is(err, core.ErrLocalRootOffline) && !errors.Is(err, releasehealth.ErrBlocked) && !errors.Is(err, core.ErrVersionUnavailable) && !errors.Is(err, core.ErrReleaseIdentity) {
 			m.noteStaleRelease(s.ident.key, res.Release.ID, s.title, "", err.Error())
 		}
 		if auto && !pinned && (leadInterrupted || shouldRememberTransientOpenFailure(err, fromResume)) {
@@ -1766,7 +1772,8 @@ func (m *Manager) nextResolutionWithSetAside(ctx context.Context, s *session, tr
 	}
 	u := m.effectiveResolveUser(ctx, s.user)
 	req.User = &u
-	if !strictPin && pref == "" && s.caps.BroadcastReadyRelease != "" {
+	openReadyUHD := s.caps.OpensReadyUHDChannelSource()
+	if openReadyUHD || (!strictPin && pref == "" && s.caps.BroadcastReadyRelease != "") {
 		ready, ok := m.deps.Resolver.(interface {
 			ResolveReadyChannel(context.Context, core.ResolveRequest) (*core.Resolution, error)
 		})
@@ -1774,7 +1781,7 @@ func (m *Manager) nextResolutionWithSetAside(ctx context.Context, s *session, tr
 			return nil, core.ErrNotAvailable
 		}
 		req.Prefer, req.PreferredOnly = s.caps.BroadcastReadyRelease, false
-		if !exact && isAutoVersionSelector(prefer) {
+		if !openReadyUHD && !exact && isAutoVersionSelector(prefer) {
 			req.Prefer = ""
 		}
 		// A freshly verified source may already have its exact payload on
@@ -1982,8 +1989,8 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 		}
 		ctx = core.WithOwnerPinnedRelease(ctx, res.Release.ID)
 	}
-	if !pinned && (slices.Contains(s.caps.BroadcastExclude, res.Release.ID) || !m.channelSourceAllowed(ctx, s, res.Release)) {
-		return nil, fmt.Errorf("%w: source exceeds channel delivery budget", core.ErrNotAvailable)
+	if (!pinned || s.caps.OpensReadyUHDChannelSource()) && (slices.Contains(s.caps.BroadcastExclude, res.Release.ID) || !m.channelSourceAllowed(ctx, s, res.Release)) {
+		return nil, fmt.Errorf("%w: %w", core.ErrNotAvailable, errChannelSourceLimit)
 	}
 	if !pinned && m.titleReleaseRejected(ctx, s.ident.key, res.Release) {
 		return nil, core.ErrReleaseRejected
@@ -2148,24 +2155,22 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 			return nil, err
 		}
 	}
-	trial, _ := ctx.Value(channelUpgradeKey{}).(*channelUpgrade)
-	if err == nil && g != nil && !pinned && s.caps.BroadcastBitrateKbps > 0 {
+	if err == nil && g != nil && s.caps.BroadcastBitrateKbps > 0 && (!pinned || s.caps.PreloadsChannelSource()) {
 		// Resolve may only know a pack's size. Admit the selected file using
 		// its actual byte size, never the aggregate pack or an unknown size.
 		file := res.Release
 		file.Size, file.Info.FullSeason = g.src.Size(), false
-		file.Info.Stereo3D = releaseparse.StereoLayout(file, g.src.Name(), g.infoSnapshot())
-		if video := g.infoSnapshot().Video(); video != nil {
-			file.Info.Height = max(file.Info.Height, core.ResolutionTier(video.Width, video.Height))
+		info := g.infoSnapshot()
+		file.Info.Stereo3D = releaseparse.StereoLayout(file, g.src.Name(), info)
+		sourceTier := 0
+		if video := info.Video(); video != nil {
+			sourceTier = core.ResolutionTier(video.Width, video.Height)
+			file.Info.Height = max(file.Info.Height, sourceTier)
 		}
-		allowed := m.channelSourceAllowed(ctx, s, file)
-		if trial != nil {
-			allowed = !releasepolicy.ChannelSourceAllowed(file, s.title.Runtime, s.caps.BroadcastBitrateKbps) &&
-				releasepolicy.ChannelUpgradeMediaAllowed(file, g.src.Name(), g.infoSnapshot(), trial.request)
-		}
-		if !allowed {
+		preloadDenied := s.caps.PreloadsChannelSource() && !releasepolicy.ChannelPreloadMediaAllowed(file, g.src.Name(), info, s.caps)
+		if preloadDenied || (s.caps.OpensReadyUHDChannelSource() && sourceTier != 2160) || !m.channelSourceAllowed(ctx, s, file) {
 			m.dropGeneration(g)
-			budgetErr := fmt.Errorf("%w: selected file exceeds channel delivery budget", core.ErrNotAvailable)
+			budgetErr := fmt.Errorf("%w: %w", core.ErrNotAvailable, errChannelSourceLimit)
 			if ctx.Err() == nil {
 				m.recordTimelineContext(ctx, s, TimelineEvent{
 					Kind:    "candidate",
@@ -4918,7 +4923,7 @@ func (m *Manager) loadResumeResolution(ctx context.Context, userID int64, key co
 		m.log.Warn("resume lookup failed", "err", err)
 		return nil
 	}
-	if rec == nil || m.releaseNeedsStallVerification(key, rec.releaseID) || m.releaseBlocked(ctx, rec.releaseID) || (!allowOldProfile && rec.profile != profileKey(profile)) || !rememberedOriginalAudioCurrent(profile, rec.originalLanguage, originalLanguage, rec.release) || !offlineSourceFits(rec.release, caps, rec.size, rec.duration) || !m.resumeSourceAllowed(rec.release) || !sourceFitsBitrate(rec.size, rec.duration, 0, caps.BroadcastBitrateKbps) {
+	if rec == nil || m.releaseNeedsStallVerification(key, rec.releaseID) || m.releaseBlocked(ctx, rec.releaseID) || (!allowOldProfile && rec.profile != profileKey(profile)) || !rememberedOriginalAudioCurrent(profile, rec.originalLanguage, originalLanguage, rec.release) || !offlineSourceFits(rec.release, caps, rec.size, rec.duration) || !m.resumeSourceAllowed(rec.release) || !sourceFitsBitrate(rec.size, rec.duration, 0, caps.ChannelSourceBitrateLimit()) {
 		return nil
 	}
 	if caps.BroadcastBitrateKbps > 0 && (rec.size <= 0 || rec.duration <= 0) {
@@ -4927,7 +4932,7 @@ func (m *Manager) loadResumeResolution(ctx context.Context, userID int64, key co
 	if caps.BroadcastBitrateKbps > 0 {
 		file := rec.release
 		file.Size = rec.size
-		if !releasepolicy.ChannelSourceAllowed(file, rec.duration, caps.BroadcastBitrateKbps) {
+		if !releasepolicy.ChannelSourceAllowed(file, rec.duration, caps) {
 			return nil
 		}
 	}
@@ -4942,9 +4947,6 @@ func (m *Manager) loadResumeResolution(ctx context.Context, userID int64, key co
 
 // saveResume remembers the release now serving a session.
 func (m *Manager) saveResume(ctx context.Context, s *session, g *generation) {
-	if g.channelUpgrade.Load() != nil {
-		return
-	}
 	info := g.infoSnapshot()
 	if g.res != nil {
 		m.noteSelectionProbe(s.ident.key, g.res, info)

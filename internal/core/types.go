@@ -833,6 +833,12 @@ type ClientCaps struct {
 	BroadcastBitrateKbps  int      `json:"-"`
 	BroadcastExclude      []string `json:"-"`
 	BroadcastReadyRelease string   `json:"-"`
+	// BroadcastPreloadSource prepares a larger channel source ahead of time,
+	// so the ordinary channel limit on source size does not apply.
+	BroadcastPreloadSource bool `json:"-"`
+	// BroadcastSourceMaxHeight is 2160 only for a fixed 4K channel whose
+	// source decoder can convert HDR to SDR. It applies to early preparation.
+	BroadcastSourceMaxHeight int `json:"-"`
 
 	// ClientAttemptID groups refusals for a client-chosen playback session.
 	ClientAttemptID string `json:"-"`

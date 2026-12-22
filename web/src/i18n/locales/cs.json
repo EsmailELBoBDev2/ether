@@ -750,9 +750,9 @@
   "m_0185883da00b43": "Obvyklý vzhled této řady",
   "m_01867332f1cafb": "Zapněte přednačítání a uložte změny, abyste viděli výběr Etheru.",
   "m_018876d0484141": {
-    "one": "Chybí {count} databázový index. Ether čeká, až skončí jiná práce na indexech nebo schématu databáze, a pak ho obnoví; znovu to zkusí i příští kontrola databáze. Do té doby může být něco pomalejší.",
     "few": "Chybí {count} databázové indexy. Ether čeká, až skončí jiná práce na indexech nebo schématu databáze, a pak je obnoví; znovu to zkusí i příští kontrola databáze. Do té doby může být něco pomalejší.",
     "many": "Chybí {count} databázového indexu. Ether čeká, až skončí jiná práce na indexech nebo schématu databáze, a pak je obnoví; znovu to zkusí i příští kontrola databáze. Do té doby může být něco pomalejší.",
+    "one": "Chybí {count} databázový index. Ether čeká, až skončí jiná práce na indexech nebo schématu databáze, a pak ho obnoví; znovu to zkusí i příští kontrola databáze. Do té doby může být něco pomalejší.",
     "other": "Chybí {count} databázových indexů. Ether čeká, až skončí jiná práce na indexech nebo schématu databáze, a pak je obnoví; znovu to zkusí i příští kontrola databáze. Do té doby může být něco pomalejší."
   },
   "m_01897119be6de3": "Stream by překročil aktuální limit kvality",
@@ -1317,9 +1317,9 @@
   "m_0289d417aabbd3": "Filmy a seriály zdůrazňující hlasy asijsko-amerických a tichomořských ostrovanů (Kometa MDBList).",
   "m_028a1b9a752fcb": "mimo domov",
   "m_028b0892437e5c": {
-    "one": "{count} sezóna",
     "few": "{count} sezóny",
     "many": "{count} sezón",
+    "one": "{count} sezóna",
     "other": "{count} sezóny"
   },
   "m_028b67fb3c6f36": "Odeslat zprávu",
@@ -1345,6 +1345,7 @@
   "m_0296a20aa8f93c": "Vydání projdou kontrolou, ale přehrávání se pak zasekne.",
   "m_02972cc316c23f": "720 pixelů.",
   "m_0297b82795c20e": "Zadejte telefonní číslo s předvolbou země nebo odkaz wa.me.",
+  "m_0298bb343166a1": "U podporovaných videí lze použít RTX Video.",
   "m_0299aa5f1366dc": "Ocenění",
   "m_029ae133c37f83": "Test připojení se nezdařil",
   "m_029cd1785f9efc": "Ether přehraje torrent pouze tehdy, když jej služba debrid může okamžitě poskytnout. Torrent mimo mezipaměť zůstane na účtu ke stažení a vydání se zatím přeskočí. Při vypnutí odešle stisknutí Přehrát bez vydání v mezipaměti nejvhodnější vydání první službě debrid, která je přijme, a přehrávač nahlásí stahování.",
@@ -1427,7 +1428,6 @@
   },
   "m_02bdfbab4723d1": "Plex nemá typ knihovny pro knihy.",
   "m_02bf83e654ef07": "Nový kodér",
-  "m_02c1e35cdfc94c": "Ponechte 2, pokud pravidelně nesleduje více lidí najednou a server nemá volný výkon.",
   "m_02c3246ac842ef": "Proč spuštění selhala",
   "m_02c33a7e699a53": "Smazat položku",
   "m_02c3d5e294dde5": "Smazat každodenní bloky",
@@ -1701,9 +1701,9 @@
   "m_033c0e3f33af11": "{source}: {list}",
   "m_033c0ffa896e8e": "Skryto v aplikacích {app}. Diváci mohou dokončit to, co právě sledují.",
   "m_033d000464b92b": {
-    "one": "{count} obrázek se po vašem náhledu změnil. Nic nebylo přepsáno; zkontrolujte označený obrázek a zkuste to znovu.",
     "few": "{count} obrázky se po vašem náhledu změnily. Nic nebylo přepsáno; zkontrolujte označené obrázky a zkuste to znovu.",
     "many": "{count} obrázku se po vašem náhledu změnilo. Nic nebylo přepsáno; zkontrolujte označené obrázky a zkuste to znovu.",
+    "one": "{count} obrázek se po vašem náhledu změnil. Nic nebylo přepsáno; zkontrolujte označený obrázek a zkuste to znovu.",
     "other": "{count} obrázků se po vašem náhledu změnilo. Nic nebylo přepsáno; zkontrolujte označené obrázky a zkuste to znovu."
   },
   "m_033d838430bc5f": "Chybí",
@@ -1849,9 +1849,9 @@
   "m_038d3ded8e28df": "Změní časový úsek na jednorázový pořad pro zvolený den. Přehraje se jen ve vybraném datu. Zapnutí vybere dnešek, datum můžete změnit v poli Datum.",
   "m_038d6f0a0d4317": "Pouze historie PMS ({count})",
   "m_038dc78cc53160": {
-    "one": "Chyběl {count} index databáze. Ether ho obnovuje na pozadí a do dokončení může být něco pomalejší.",
     "few": "Chyběly {count} indexy databáze. Ether je obnovuje na pozadí a do dokončení může být něco pomalejší.",
     "many": "Chybělo {count} indexu databáze. Ether je obnovuje na pozadí a do dokončení může být něco pomalejší.",
+    "one": "Chyběl {count} index databáze. Ether ho obnovuje na pozadí a do dokončení může být něco pomalejší.",
     "other": "Chybělo {count} indexů databáze. Ether je obnovuje na pozadí a do dokončení může být něco pomalejší."
   },
   "m_038dd2ada9efe7": "Změny pro některé lidi nebo zařízení v každé knihovně",
@@ -2018,6 +2018,7 @@
   "m_03dd984bcc0a7b": "typ souboru",
   "m_03deacbbd311d9": "Co je k dispozici na službě ve vašem regionu",
   "m_03decd8a1b448d": "Načítání Trakt",
+  "m_03df0333e1293e": "Používá se výchozí limit.",
   "m_03df288cad65cd": "Vymazat mezipaměť? Odstraní se vše, včetně začátků uložených pro rozkoukané tituly; při dalším přehrání se znovu uloží. Nejprve zastavte přehrávání.",
   "m_03df8302b49711": "Volba Vždy zapnuto se nehodí pro domácnost, která potřebuje titulky jen zřídka.",
   "m_03e0409b2c2d28": "{name} se používá",
@@ -2502,6 +2503,7 @@
   "m_04cfad9ac7c212": "Klíč API tohoto indexeru.",
   "m_04cfc3767af270": "{percent} z {length}",
   "m_04d0318611caf1": "Veřejná databáze profilů Dictionarry, kterou používá aplikace Profilarr. Ether ji stáhne; Profilarr nepotřebujete.",
+  "m_04d06748726c06": "Omezuje počet souběžných převodů videa. Když jsou všechna místa obsazená, stream vyžadující převod čeká, až se jedno uvolní.",
   "m_04d09a0aca17c7": "Adresa služby FlareSolverr, kterou Ether používá pro weby ověřující prohlížeč.",
   "m_04d20bc274e35c": "{name} se nepodařilo nainstalovat",
   "m_04d290465f4df3": "Změny na vašem serveru stále vyžadují vaše schválení.",
@@ -3227,7 +3229,6 @@
   "m_064cf27492eeb4": "Online",
   "m_064d1064c1d1f6": "Otevřít Diváky",
   "m_064d5d7a6b3b36": "Účet u poskytovatele",
-  "m_064d71b5809d72": "Omezí počet současně převáděných videí. Pokud jsou všechna místa obsazená, stream, který potřebuje převod, čeká na uvolnění místa. 0 znamená bez limitu.",
   "m_064e6dd6b7194b": "Heslo se nepodařilo uložit. Zkuste jiné uživatelské jméno.",
   "m_064e795a99e4c9": "Nepoužívané definice",
   "m_064ff264d340fc": "Nahlásili jste problém s knihovnou. Časová osa ukazuje, co zařízení a Ether během nahrávání dělaly.",
@@ -3605,9 +3606,9 @@
   "m_0703ff93220709": "Zobrazí seznamy skladeb ve Vela, aby je diváci mohli vytvářet a přehrávat. Vypnutí je skryje a již uložené seznamy zachová.",
   "m_07042bc29e739d": "Čte historii sledování",
   "m_07043058a1b6b5": {
-    "one": "Potvrzena {count} dávka",
     "few": "Potvrzeny {count} dávky",
     "many": "Potvrzeno {count} dávek",
+    "one": "Potvrzena {count} dávka",
     "other": "Potvrzeno {count} dávek"
   },
   "m_07046c3da235c0": "Jak velké jsou zobrazené titulky.",
@@ -4544,6 +4545,7 @@
   "m_08dea3f56ac295": "Zastavují se doplňky",
   "m_08def8163a0697": "Maraton seriálu",
   "m_08df25b7cc85a5": "Katalog, který doplněk nabízí knihovnám, s počtem položek a stavem. Synchronizovat nyní znovu načte katalog z doplňku.",
+  "m_08e061d33b9535": "Kanály hrají dál v 1080p",
   "m_08e0f891ed7c26": "Vánoční filmy",
   "m_08e161aa889d60": "Vysoká",
   "m_08e164e340384f": "Další stránka",
@@ -6677,7 +6679,6 @@
   "m_0d26766da01b18": "Cesta ke spustitelnému souboru NVEnc",
   "m_0d26884a6551e6": "Preferováno",
   "m_0d282ee8840b30": "Webový přehrávač není k dispozici",
-  "m_0d2836414fa9fe": "Zjištěno · nečinné",
   "m_0d287bf60eef26": "datum přidání",
   "m_0d28a6cf5bac94": "Zapněte ho, abyste ho mohli používat.",
   "m_0d2a813afff09a": "Nic se nenačítá. Pokud všechny kopie titulu pocházejí od blokované skupiny, titul nemá žádné přehratelné vydání.",
@@ -7566,6 +7567,7 @@
   "m_0ee923db1a5e21": "Žádný divák nepřipojil Trakt: nic se nenačítá.",
   "m_0ee993ff04e4e4": "spouští se s převodem pro čistý obraz",
   "m_0eea1f97963d70": "Dotazy DNS z jiných míst než ze serveru nebyly zaznamenány.",
+  "m_0eeb4e40f3b923": "Automaticky. Dokud není k dispozici spolehlivý výsledek testu hardwaru, používá se limit 2.",
   "m_0eec8947af5e58": "Připojí účet Simkl tohoto diváka po povolení Simkl v sekci Integrace. Pokud přístup vyprší nebo je odebrán, připojte účet znovu.",
   "m_0eec9207ad6094": "Povolí přístup ke knihovně {library}",
   "m_0eece8c569cb8f": "Zámek PIN",
@@ -7966,6 +7968,7 @@
   "m_0f9ebf2c62b6ee": "Nejlepší vydání je často poškozené nebo pomalé a musíte čekat na další.",
   "m_0f9f113f8c0335": "Šablona URL plakátu",
   "m_0f9f78acb317c1": "Udržel přehrávání, kde to šlo",
+  "m_0fa00d7dc44db0": "Začněte s automatickým režimem. Ručním limitem můžete vyhradit kapacitu pro jiné úlohy.",
   "m_0fa0b2d680c03e": "Pulzování",
   "m_0fa114f2bd0f53": "z rozpočtu",
   "m_0fa2652cc6a8c9": "Zadejte úplný odkaz https:// na veřejný seznam.",
@@ -9347,9 +9350,9 @@
   "m_122be4351f2d77": "Bez stropu.",
   "m_122daa41231f74": "Úklid po aktualizaci",
   "m_122e936e2575b3": {
-    "one": "Plakáty: {size} · {count} plakát",
     "few": "Plakáty: {size} · {count} plakáty",
     "many": "Plakáty: {size} · {count} plakátů",
+    "one": "Plakáty: {size} · {count} plakát",
     "other": "Plakáty: {size} · {count} plakátů"
   },
   "m_122ef520c3f426": "Ether toto video nedokázal přečíst. Zkontrolujte, že jde o funkční soubor s videem.",
@@ -9967,9 +9970,9 @@
   "m_13678ae8368f4d": "Rámeček vydání",
   "m_136941a5645282": "e-mail discord webhook push upozornění oznámení email alerts",
   "m_136a46416fa720": {
-    "one": "{count} další zdroj",
     "few": "{count} další zdroje",
     "many": "{count} dalšího zdroje",
+    "one": "{count} další zdroj",
     "other": "{count} dalších zdrojů"
   },
   "m_136b33665ff706": "Minimální počet hlasů",
@@ -10439,9 +10442,9 @@
   "m_146441e3b28881": "{viewer} na {device}",
   "m_1464a151ebae01": "0 automatické zálohy vypne.",
   "m_1464a5d14565f0": {
-    "one": "Poslední obnovení nemohlo použít nové streamy pro {names}. Kanál dál přehrává své dřívější streamy.",
     "few": "Poslední obnovení nemohlo použít nové streamy pro {count} kanály: {names}. Dál přehrávají své dřívější streamy.",
     "many": "Poslední obnovení nemohlo použít nové streamy pro {count} kanálu: {names}. Dál přehrávají své dřívější streamy.",
+    "one": "Poslední obnovení nemohlo použít nové streamy pro {names}. Kanál dál přehrává své dřívější streamy.",
     "other": "Poslední obnovení nemohlo použít nové streamy pro {count} kanálů: {names}. Dál přehrávají své dřívější streamy."
   },
   "m_1464cb1baed281": "Chcete-li používat webhooky Plex, připojte tento server ke svému účtu.",
@@ -10722,9 +10725,9 @@
   "m_1501583e38f70e": "Importovat ze Stremia",
   "m_15019bad9d57e4": "Použijte konfiguraci do 1 MiB s nejvýše 64 účty.",
   "m_1501a01fd1783c": {
-    "one": "{count} obrázek se mezitím změnil a byl zachován",
     "few": "{count} obrázky se mezitím změnily a byly zachovány",
     "many": "{count} obrázku se mezitím změnilo a bylo zachováno",
+    "one": "{count} obrázek se mezitím změnil a byl zachován",
     "other": "{count} obrázků se mezitím změnilo a bylo zachováno"
   },
   "m_1501f61d06a89b": "{day} v {time}",
@@ -11225,9 +11228,9 @@
   "m_15f1faa3e6dd42": "Obnovená záloha má vlastní přihlášení, proto se pro pokračování přihlaste znovu. Zprávu o obnově najdete na stránce Zálohy.",
   "m_15f26c6d40e700": "Jakmile se titul ze seznamu ke zhlédnutí poprvé stane přehratelným, Ether pošle jedno upozornění do vašich oznamovacích kanálů. U seriálu posílá jedno upozornění na každý nový díl bez ohledu na počet sledujících. Neúspěšné doručení zkusí později.",
   "m_15f2cbd474ee63": {
-    "one": "Obnoven {count} obrázek",
     "few": "Obnoveny {count} obrázky",
     "many": "Obnoveno {count} obrázku",
+    "one": "Obnoven {count} obrázek",
     "other": "Obnoveno {count} obrázků"
   },
   "m_15f3354c4589b6": "6 hodin. Prázdná nebo nulová hodnota také znamená 6 hodin.",
@@ -12217,6 +12220,7 @@
   "m_17c9f6f9b5d04f": "Filmy v jazyce {language} pro vás",
   "m_17cadc628af2e9": "Nový zdroj průvodce",
   "m_17cc29686354d9": "MediUX pro celou knihovnu",
+  "m_17cc4dc668e677": "Kanály ve 4K jsou na hodinu pozastaveny",
   "m_17cd675b91d54e": "Typ plánu",
   "m_17cdee1b29c04a": "Při hledání titulků nabídne titulky ze zvuku. Teprve po výběru Ether získá zvuk titulu a pošle ho serveru pro rozpoznávání řeči, který vytvoří časované titulky. Automatické spouštění zde není.",
   "m_17ce8ebeb2cbae": "Doplněk Stremio",
@@ -12473,6 +12477,7 @@
   "m_184e2291015e12": "Koncová barva pruhu od skóre {score}",
   "m_184e33c0ff4633": "Výchozí řazení",
   "m_184e92a994dd30": "Zdroj průvodce",
+  "m_184f0f245c0c6c": "Grafický hardware během krátké doby dvakrát přestal vytvářet 4K video, proto se nové kanály spouštějí v 1080p. Ether zkusí 4K znovu za hodinu. Pokud se to opakuje, aktualizujte grafický ovladač.",
   "m_184f8eed14a39d": "Omezuje, kolik titulů Ether uchová nebo zkusí přednačíst najednou.",
   "m_185014b2f15258": "Původní přehrává vlastní jazyk každého titulu společně s jazyky zvuku diváka. Libovolné přijímá každý jazyk.",
   "m_1850bc9040b107": {
@@ -12726,9 +12731,9 @@
   "m_18c906385f1e3e": "Spravovaná místní police",
   "m_18c9c3aea6acfd": "Poskytovatel nenašel model nebo adresu.",
   "m_18ca7d83d4e206": {
-    "one": "{count} kanál potřebuje program",
     "few": "{count} kanály potřebují program",
     "many": "{count} kanálu potřebuje program",
+    "one": "{count} kanál potřebuje program",
     "other": "{count} kanálů potřebuje program"
   },
   "m_18ca8cb423c46c": "Seskupit kolekce podle",
@@ -12939,9 +12944,9 @@
   "m_191e06ac471741": "ID doplňku, který poskytuje tento indexer.",
   "m_191e51e341ad53": "Funkce",
   "m_191ea8c421a737": {
-    "one": "{count} nový obrázek z MediUX",
     "few": "{count} nové obrázky z MediUX",
     "many": "{count} nového obrázku z MediUX",
+    "one": "{count} nový obrázek z MediUX",
     "other": "{count} nových obrázků z MediUX"
   },
   "m_19201276bea694": "Vyčistit média v mezipaměti",
@@ -13394,6 +13399,7 @@
   "m_1a17cde9dd4908": "Heslo aplikace vytvoříte ve svém účtu v části Připojit aplikace.",
   "m_1a1814c852d199": "Zkoušel to dál každou minutu",
   "m_1a186d58623c4f": "Grafický procesor teď nemůže toto video plynule přehrávat.",
+  "m_1a18b7506383d9": "Automaticky ({count})",
   "m_1a1962c6002610": "Obrázek bez textu s bílým rámečkem",
   "m_1a198b70da70a8": "Nad pravidlo {n}: {name}",
   "m_1a19ae5f5f47d8": "Návrat z přestávky",
@@ -13544,9 +13550,9 @@
   "m_1a6655a7f47bc8": "Kontroluji flow…",
   "m_1a67e1bee57d54": "4.",
   "m_1a686a73408ac6": {
-    "one": "{count} obrázek epizody",
     "few": "{count} obrázky epizod",
     "many": "{count} obrázků epizod",
+    "one": "{count} obrázek epizody",
     "other": "{count} obrázku epizody"
   },
   "m_1a6914f2820c9e": "Připojit se k existujícímu clusteru",
@@ -13686,7 +13692,6 @@
   "m_1aa9103c95b90b": "Peacock Originály",
   "m_1aa92a0715ce45": "Přehrát jen tento zvuk",
   "m_1aaa08ca39fc1f": "Úložiště mezipaměti",
-  "m_1aab053b366a09": "Kolik videí lze převádět najednou. Výchozí hodnotu nechte, pokud se nedívá víc lidí najednou a počítač to nezvládá.",
   "m_1aab4f56504d05": "Vydání držená v pohotovosti",
   "m_1aaba345be6106": "Změněno přeskakování titulů z domovské stránky",
   "m_1aabd04546227e": "Vypněte a zapněte automatické mapování portů nebo aktualizujte přesměrování routeru na aktuální naslouchací port Etheru.",
@@ -14410,6 +14415,7 @@
   "m_1c39eacee8e5ef": "Zobrazit v Kolekcích",
   "m_1c3b1d4a7a6c19": "Poloviční rychlost",
   "m_1c3c09ee1844a3": "Dokumenty",
+  "m_1c3d2aecae911c": "Zvolte, kolik videí může Ether převádět najednou. Automatický režim používá výsledek testu hardwaru.",
   "m_1c3d82be2abdf6": "Pojmenujte tento krok",
   "m_1c3de6b19c1c00": "{list} (seriály)",
   "m_1c3e36505d7e41": "Zobrazovaný název tohoto účtu debrid.",
@@ -14783,7 +14789,6 @@
   "m_1cee3449acf1f4": "Software",
   "m_1cefecb40c7755": "Seznam se nepodařilo načíst: {error}. Zadejte hodnoty oddělené čárkami.",
   "m_1cf087fc3f49b3": "Zkontrolujte údaje a zkuste to znovu.",
-  "m_1cf0e3a9182828": "2.",
   "m_1cf117df1a5611": "Přestal používat tento indexer, dokud se jeho limit neobnoví",
   "m_1cf145a0bed78d": "Nepodařilo se stáhnout seznam kanálů. {cause}",
   "m_1cf245279df355": "Vyprší {date} ({when})",
@@ -14927,6 +14932,7 @@
   "m_1d3ab0d7476f93": "Volitelně omezte toto pravidlo na jeden typ médií pro hledání i stahování. Hudba a Knihy platí pro druhy pluginů, pokud jsou známé.",
   "m_1d3ac86620eaf5": "Filmy na Netflixu",
   "m_1d3b99d23709b4": "Přidáno. Otestujete to v dalším kroku.",
+  "m_1d3bf9f7e9af09": "Režim: {label}",
   "m_1d3c0ccb8ee5cb": "Vyberte profil nebo nastavte alespoň jeden limit.",
   "m_1d3c47697c30ca": "Zahodit změny",
   "m_1d3c790f1682d3": "Náhled: {name}",

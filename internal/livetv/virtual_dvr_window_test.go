@@ -62,7 +62,7 @@ func TestVirtualChannelDVRPublishesItsRewindWindow(t *testing.T) {
 		channel.DVRMinutes = dvrMinutes
 		originDone := make(chan struct{})
 		close(originDone)
-		rendition := &broadcastRendition{encoder: &costEncoder{index: dvrIndex{segments: segments}}, originDone: originDone, origin: segments[0].Start}
+		rendition := &broadcastRendition{encoder: &costEncoder{index: &dvrIndex{segments: segments}}, originDone: originDone, origin: segments[0].Start}
 		b := &broadcast{segment: 4 * time.Second, renditions: map[string]*broadcastRendition{"r": rendition}}
 		s.setBroadcastTimeshift(b, channel)
 		ss := &session{ctx: context.Background(), user: u, ready: true, info: SessionInfo{ID: "dvr", UserID: u.ID, Channel: channel},

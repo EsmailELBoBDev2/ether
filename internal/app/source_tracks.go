@@ -105,7 +105,7 @@ func (a *App) openPreparedSubtitle(ctx context.Context, ps *core.PlaySession, id
 	if ps == nil || ps.PreparedOnly || a.playback == nil || a.subtitles == nil {
 		return nil, "", core.ErrNotFound
 	}
-	ctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	revision := core.SourceRevision(ps)
 	lease, err := a.playback.LeaseStartingSubtitleSource(ctx, ps.ID, revision)
@@ -118,7 +118,18 @@ func (a *App) openPreparedSubtitle(ctx context.Context, ps *core.PlaySession, id
 	defer lease.Close()
 	defer context.AfterFunc(lease.Context, cancel)()
 	src := subtitles.PreparedTrackSource{Revision: revision, ReleaseID: lease.Session.Source.ReleaseID(), Size: lease.Session.Source.Size()}
-	return a.subtitles.OpenPreparedTrack(ctx, subtitles.NewAutomaticBudget(a.db), ps.UserID, ps.Key, ps.ID, src, id, format)
+	start := func(fetch func(context.Context)) bool {
+		return a.background.Start(func(parent context.Context) {
+			sourceCtx, stop := context.WithCancel(parent)
+			defer stop()
+			defer context.AfterFunc(lease.Context, stop)()
+			if lease.Context.Err() != nil {
+				stop()
+			}
+			fetch(sourceCtx)
+		})
+	}
+	return a.subtitles.OpenPreparedTrack(ctx, start, subtitles.NewAutomaticBudget(a.db), ps.UserID, ps.Key, ps.ID, src, id, format)
 }
 
 func (s subtitleSurface) OpenPreparedSubtitle(ctx context.Context, access frontend.SessionAccess, playID, id, format string) (io.ReadCloser, string, error) {

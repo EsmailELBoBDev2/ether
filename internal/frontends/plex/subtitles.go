@@ -917,6 +917,7 @@ func (s *Server) handleTranscodeSubtitles(w http.ResponseWriter, r *http.Request
 	var reader io.ReadCloser
 	var actual string
 	if prepared, ok := timeline.(frontend.PreparedSubtitleReader); ok && frontend.IsPreparedSourceTrack(st.ExternalURL) {
+		w.Header().Set("Cache-Control", "no-store")
 		if r.Method == http.MethodHead {
 			w.Header().Set("Content-Type", subtitleContentTypes[format])
 			w.WriteHeader(http.StatusOK)

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -123,12 +124,12 @@ func TestPreparedSubtitleSearchDoesNotDownload(t *testing.T) {
 				viewer int64
 				source PreparedTrackSource
 			}{{p.Viewer + 1, source}, {p.Viewer, PreparedTrackSource{ReleaseID: "copy", Revision: "replaced"}}} {
-				if _, _, err := s.OpenPreparedTrack(t.Context(), budget, forbidden.viewer, p.Title.Key, "play", forbidden.source, id, "vtt"); !errors.Is(err, core.ErrNotFound) {
+				if _, _, err := s.OpenPreparedTrack(t.Context(), work.Start, budget, forbidden.viewer, p.Title.Key, "play", forbidden.source, id, "vtt"); !errors.Is(err, core.ErrNotFound) {
 					t.Fatalf("unbound track was served: %v", err)
 				}
 			}
 			for range 2 {
-				r, format, err := s.OpenPreparedTrack(t.Context(), budget, p.Viewer, p.Title.Key, "play", source, id, "vtt")
+				r, format, err := s.OpenPreparedTrack(t.Context(), work.Start, budget, p.Viewer, p.Title.Key, "play", source, id, "vtt")
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -142,6 +143,70 @@ func TestPreparedSubtitleSearchDoesNotDownload(t *testing.T) {
 				t.Fatalf("downloads=%d, want one on the first authorized read", f.downloads.Load())
 			}
 		})
+	}
+}
+
+func TestPreparedSubtitleFetchSurvivesResponseCancellation(t *testing.T) {
+	f := newOSFake(t)
+	fetching, release := make(chan struct{}), make(chan struct{})
+	var signal, finish sync.Once
+	f.body = func(int64) []byte {
+		signal.Do(func() { close(fetching) })
+		<-release
+		return []byte("1\n00:00:01,000 --> 00:00:02,000\nHallo\n\n")
+	}
+	s := newSvc(t, f, config.OpenSubtitles{}, t.TempDir())
+	budget := NewAutomaticBudget(store.OpenTest(t))
+	var work lifecycle.Group
+	defer work.Close()
+	defer finish.Do(func() { close(release) })
+	p := automaticFixture()
+	src := PreparedTrackSource{ReleaseID: "copy", Revision: "a"}
+	tracks := s.PrepareTracks(t.Context(), work.Start, budget, p, src, time.Now().Add(3*time.Second))
+	if len(tracks) != 1 {
+		t.Fatalf("tracks=%v", tracks)
+	}
+	id := tracks[0].ExternalURL
+	open := func(ctx context.Context) (string, error) {
+		r, _, err := s.OpenPreparedTrack(ctx, work.Start, budget, p.Viewer, p.Title.Key, "play", src, id, "vtt")
+		if err != nil {
+			return "", err
+		}
+		defer r.Close()
+		buf, err := io.ReadAll(r)
+		return string(buf), err
+	}
+	firstCtx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	type response struct {
+		body string
+		err  error
+	}
+	first := make(chan response, 1)
+	go func() {
+		body, err := open(firstCtx)
+		first <- response{body, err}
+	}()
+	select {
+	case <-fetching:
+	case <-time.After(3 * time.Second):
+		t.Fatal("file request did not reach the provider")
+	}
+	cancel()
+	select {
+	case got := <-first:
+		if got.err != nil || got.body != "WEBVTT\n\n" {
+			t.Fatalf("canceled response: %+v", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("response did not return while the file was held")
+	}
+	finish.Do(func() { close(release) })
+	nextCtx, stop := context.WithTimeout(t.Context(), 3*time.Second)
+	defer stop()
+	body, err := open(nextCtx)
+	if err != nil || !strings.Contains(body, "Hallo") || f.downloads.Load() != 1 || f.files.Load() != 1 {
+		t.Fatalf("later read: body=%q err=%v downloads=%d files=%d", body, err, f.downloads.Load(), f.files.Load())
 	}
 }
 
@@ -189,10 +254,10 @@ func TestPreparedSubtitleOfferKeepsItsRevision(t *testing.T) {
 	if first == second || first == page || second == page || f.searches.Load() != 1 {
 		t.Fatalf("distinct revision offers should share one provider search: %d", f.searches.Load())
 	}
-	if _, _, err := s.OpenPreparedTrack(t.Context(), budget, p.Viewer, p.Title.Key, "play-b", b, first, "srt"); !errors.Is(err, core.ErrNotFound) {
+	if _, _, err := s.OpenPreparedTrack(t.Context(), work.Start, budget, p.Viewer, p.Title.Key, "play-b", b, first, "srt"); !errors.Is(err, core.ErrNotFound) {
 		t.Fatalf("the old offer reached a replacement source: %v", err)
 	}
-	r, _, err := s.OpenPreparedTrack(t.Context(), budget, p.Viewer, p.Title.Key, "play-a", a, first, "srt")
+	r, _, err := s.OpenPreparedTrack(t.Context(), work.Start, budget, p.Viewer, p.Title.Key, "play-a", a, first, "srt")
 	if err != nil {
 		t.Fatal(err)
 	}

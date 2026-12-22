@@ -101,7 +101,7 @@ func (s *Service) PinnedChildArtworkPath(ctx context.Context, t *core.Title) str
 }
 
 type studioPosterSource interface {
-	GetPosterForStudio(context.Context, *core.Title, string, int, func(context.Context) string) (artwork.PosterImage, error)
+	GetPosterForStudio(context.Context, *core.Title, string, string, int, func(context.Context) string) (artwork.PosterImage, error)
 }
 
 func (s *Service) orderedStudioPosterSource(t *core.Title) studioPosterSource {
@@ -114,8 +114,13 @@ func (s *Service) orderedStudioPosterSource(t *core.Title) studioPosterSource {
 
 func (s *Service) orderedStudioPoster(ctx context.Context, source studioPosterSource, u *core.User, t *core.Title, cfg Settings, lang string, width int, studio bool) (artwork.PosterImage, []byte, error) {
 	path := t.PosterPath
+	var fanartPin string
 	if cfg.Enabled {
-		path = s.resolveArtwork(ctx, u, t, cfg, lang, false, artworkTargetPoster).FallbackPoster
+		art := s.resolveArtwork(ctx, u, t, cfg, lang, false, artworkTargetPoster)
+		path = art.FallbackPoster
+		if art.PosterPinned && fanartArtworkPath(path) && validVariantPath(path) {
+			fanartPin, path = path, t.PosterPath
+		}
 	}
 	var logo []byte
 	var textless func(context.Context) string
@@ -139,7 +144,7 @@ func (s *Service) orderedStudioPoster(ctx context.Context, source studioPosterSo
 			return ""
 		}
 	}
-	image, err := source.GetPosterForStudio(ctx, t, path, width, textless)
+	image, err := source.GetPosterForStudio(ctx, t, path, fanartPin, width, textless)
 	if !image.Textless {
 		logo = nil
 	}

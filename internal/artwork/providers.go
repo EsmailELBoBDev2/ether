@@ -65,13 +65,13 @@ type PosterImage struct {
 
 // GetPoster never sends provider URLs to a client.
 func (im *Images) GetPoster(ctx context.Context, t *core.Title, fallback string, w int) ([]byte, string, error) {
-	result, err := im.GetPosterForStudio(ctx, t, fallback, w, nil)
+	result, err := im.GetPosterForStudio(ctx, t, fallback, "", w, nil)
 	return result.Data, result.ContentType, err
 }
 
 // GetPosterForStudio reads the effective order once. A textless variant is
 // only considered if the catalogue source is reached.
-func (im *Images) GetPosterForStudio(ctx context.Context, t *core.Title, fallback string, w int, textless func(context.Context) string) (PosterImage, error) {
+func (im *Images) GetPosterForStudio(ctx context.Context, t *core.Title, fallback, fanartPin string, w int, textless func(context.Context) string) (PosterImage, error) {
 	tryTextless := func(ctx context.Context) PosterImage {
 		if textless != nil {
 			path := textless(ctx)
@@ -81,6 +81,22 @@ func (im *Images) GetPosterForStudio(ctx context.Context, t *core.Title, fallbac
 					return PosterImage{Data: data, ContentType: ct, Source: "tmdb", Textless: true}
 				}
 			}
+		}
+		return PosterImage{}
+	}
+	tryFanartPin := func(ctx context.Context) PosterImage {
+		if fanartPin == "" {
+			return PosterImage{}
+		}
+		// A selected image takes the first automatic catalogue slot. An
+		// owner upload or another source earlier in the configured order
+		// still wins. Check whether the selected image is known textless.
+		path := fanartPin
+		fanartPin = ""
+		isTextless := textless != nil && textless(ctx) == path
+		textless = nil
+		if data, ct, err := im.GetCatalogPoster(ctx, nil, path, "", w); err == nil && len(data) != 0 {
+			return PosterImage{Data: data, ContentType: ct, Source: "fanart", Textless: isTextless}
 		}
 		return PosterImage{}
 	}
@@ -102,6 +118,11 @@ func (im *Images) GetPosterForStudio(ctx context.Context, t *core.Title, fallbac
 				}
 				attempt = ctx
 			}
+			if source == "tmdb" || source == "fanart" {
+				if result := tryFanartPin(attempt); len(result.Data) != 0 {
+					return result, nil
+				}
+			}
 			if source == "tmdb" {
 				if result := tryTextless(bounded); len(result.Data) != 0 {
 					return result, nil
@@ -121,6 +142,9 @@ func (im *Images) GetPosterForStudio(ctx context.Context, t *core.Title, fallbac
 				return PosterImage{Data: data, ContentType: ct, Source: source}, nil
 			}
 		}
+	}
+	if result := tryFanartPin(ctx); len(result.Data) != 0 {
+		return result, nil
 	}
 	if result := tryTextless(ctx); len(result.Data) != 0 {
 		return result, nil

@@ -924,7 +924,7 @@ func (s *Server) handleTranscodeSubtitles(w http.ResponseWriter, r *http.Request
 			return
 		}
 		access := s.plexStreamAccess(pr.User)
-		access.Device.ID, access.Item = pr.ClientID, entry.key
+		access.Device.ID, access.Item = cmp.Or(pr.ClientID, entry.clientID), entry.key
 		reader, actual, err = prepared.OpenPreparedSubtitle(r.Context(), access, entry.playID, st.ExternalURL, subtitleFormat(format))
 	} else {
 		reader, actual, err = timeline.OpenFormatFrom(st.ExternalURL, subtitleFormat(format), source)

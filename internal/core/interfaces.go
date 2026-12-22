@@ -1372,6 +1372,9 @@ type StreamInfo struct {
 	ProviderTitle  string `json:"providerTitle,omitempty"`
 	External       bool   `json:"external,omitempty"` // sidecar subtitle (OpenSubtitles)
 	ExternalURL    string `json:"externalUrl,omitempty"`
+	// PreparedSubtitleCacheURL lets a selection follow a provider track
+	// between its prepared and materialized representation.
+	PreparedSubtitleCacheURL string `json:"-"`
 
 	// DolbyVisionProfile is the DV profile (5, 7, 8...) from the DOVI
 	// configuration record; 0 when unknown or not Dolby Vision.

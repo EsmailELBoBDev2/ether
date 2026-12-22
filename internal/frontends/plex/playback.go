@@ -1811,7 +1811,7 @@ func (s *Server) prepare(ctx context.Context, pr *Request, p *playRequest) (resu
 			subtitleMode = "burn"
 		}
 		info, selected := s.projectPreparedPlexTracks(ctx, pr, t, ps.Info, ps.Resolution.Release, frontend.PlaybackSourceRevision(ps),
-			pr.sourceTrackRequestAt, sourceOpenedAt, sel, p.manualSubtitle, subtitleMode)
+			ps.ID, pr.sourceTrackRequestAt, sourceOpenedAt, sel, p.manualSubtitle, subtitleMode)
 		ps = sessionWithPreparedInfo(ps, info)
 		p.subSel, p.subSet, p.subStream = selected.subtitle, selected.subtitleSet, selected.subtitleStream
 		if !dec.BurnSubtitles && p.subStream != nil && frontend.IsPreparedSourceTrack(p.subStream.ExternalURL) {
@@ -1820,6 +1820,13 @@ func (s *Server) prepare(ctx context.Context, pr *Request, p *playRequest) (resu
 		}
 	}
 	admitted = true
+	if p.subStream != nil && frontend.IsPreparedSourceTrack(p.subStream.ExternalURL) && !p.manualSubtitle && !dec.BurnSubtitles && !pr.sourceTrackRequestAt.IsZero() {
+		if starter, ok := s.svc().subtitles.(frontend.PreparedSubtitleStarter); ok {
+			access := s.plexStreamAccess(pr.User)
+			access.Device.ID, access.Item = pr.ClientID, p.key
+			starter.StartPreparedSubtitle(access, ps.ID, frontend.PlaybackSourceRevision(ps), p.subStream.ExternalURL)
+		}
+	}
 	s.logClientIdentity(pr, p.caps)
 	if v := ps.Info.Video(); v != nil {
 		s.log.Debug("playback media decision", "key", p.key, "client", pr.ClientID, "device", pr.Device, "model", pr.Model, "platformVersion", pr.PlatformVersion, "video", v.Codec, "videoProfile", v.Profile, "height", v.Height, "bitDepth", v.BitDepth, "transfer", v.ColorTransfer, "dvProfile", v.DolbyVisionProfile, "dvLevel", v.DolbyVisionLevel, "dvCompatibility", v.DolbyVisionCompatibilityID, "kind", dec.Kind, "outputContainer", dec.Container, "videoCopy", dec.VideoCopy, "audioCopy", dec.AudioCopy, "hdrCap", p.caps.HDR10, "dvCap", p.caps.DolbyVision,

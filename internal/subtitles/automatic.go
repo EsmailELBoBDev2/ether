@@ -131,6 +131,7 @@ type AutomaticTarget struct {
 	// ranges. Without it only cached hashes are used.
 	Source         *AutomaticSource
 	PreparedSource PreparedTrackSource
+	UsePrepared    func(context.Context, AutomaticPlayback, core.StreamInfo) error
 }
 
 var errAutomaticProviderPaused = errors.New("automatic subtitle provider paused")
@@ -181,6 +182,14 @@ func sameAutomaticPlayback(expected, current AutomaticPlayback) bool {
 }
 
 func (s *Service) runAutomaticLanguage(ctx context.Context, budget *AutomaticBudget, target AutomaticTarget, p AutomaticPlayback, lang string) error {
+	if target.UsePrepared != nil {
+		if track, ok := s.preparedAutomaticTrack(ctx, p, target.PreparedSource, lang); ok {
+			return target.UsePrepared(ctx, p, track)
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	attach := func(st core.StreamInfo) error {
 		if err := ctx.Err(); err != nil {
 			return err

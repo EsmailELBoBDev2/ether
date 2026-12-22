@@ -12,7 +12,7 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-var entryName = regexp.MustCompile(`^(movie|show)-([0-9]+)-set-([0-9]+)$`)
+var entryName = regexp.MustCompile(`^(movie|show)-([0-9]+)-set-([0-9]+)(?:-boxset-[0-9]+)?$`)
 
 func ParseYAML(data []byte) (Set, error) {
 	if len(data) == 0 {

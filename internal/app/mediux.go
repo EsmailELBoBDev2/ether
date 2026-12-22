@@ -107,7 +107,7 @@ func mediuxCard(set mediux.Set, summary bool) mediuxSetCard {
 	if set.Language != "" {
 		card.Languages = append(card.Languages, set.Language)
 	}
-	available := make(map[mediux.AssetKind]bool)
+	available := make(map[mediux.AssetKind]mediux.Asset)
 	for _, asset := range mediuxAssets(set) {
 		kind := string(asset.Kind)
 		switch asset.Kind {
@@ -119,7 +119,10 @@ func mediuxCard(set mediux.Set, summary bool) mediuxSetCard {
 			kind = "collectionPosters"
 		}
 		card.Counts[kind]++
-		available[mediuxRepresentativeKind(asset.Kind)] = true
+		rep := mediuxRepresentativeKind(asset.Kind)
+		if _, found := available[rep]; !found {
+			available[rep] = asset
+		}
 		if lang := asset.Art.Language; lang != "" && !slices.Contains(card.Languages, lang) {
 			card.Languages = append(card.Languages, lang)
 		}
@@ -128,11 +131,26 @@ func mediuxCard(set mediux.Set, summary bool) mediuxSetCard {
 	if set.Ref.ID > 0 {
 		for _, kind := range []mediux.AssetKind{mediux.Poster, mediux.Backdrop, mediux.SeasonPoster, mediux.TitleCard} {
 			show := set.Kind == mediux.Show
-			if !available[kind] && !(summary && (show || kind == mediux.Poster || kind == mediux.Backdrop)) {
+			asset, found := available[kind]
+			if !found && !(summary && (show || kind == mediux.Poster || kind == mediux.Backdrop)) {
 				continue
 			}
-			card.Thumbs = append(card.Thumbs, map[string]string{"kind": string(kind), "label": set.Title,
-				"imageUrl": fmt.Sprintf("%s/thumbnails/%s/%d?kind=%s", mediuxAdminBase, set.Kind, set.Ref.ID, kind)})
+			ref := set.Ref
+			username := ""
+			if summary {
+				username = set.Creator.Username
+			} else if credit := artworkservice.MediuxAssetAttribution(asset, set.Ref, set.Creator, ""); credit != nil {
+				username = credit.CreatorUsername
+			}
+			if ref.Kind == mediux.Boxset && asset.Set.ID > 0 {
+				ref = asset.Set
+			}
+			thumb := map[string]string{"kind": string(kind), "label": set.Title,
+				"imageUrl": fmt.Sprintf("%s/thumbnails/%s/%d?kind=%s", mediuxAdminBase, ref.Kind, ref.ID, kind)}
+			if username != "" {
+				thumb["creatorUsername"] = username
+			}
+			card.Thumbs = append(card.Thumbs, thumb)
 		}
 	}
 	return card
@@ -272,6 +290,10 @@ func (m *ownerMediUX) Preview(ctx context.Context, owner int64, req admin.MediUX
 	if err != nil {
 		return nil, err
 	}
+	m.client.ResolveCreators(ctx, &set)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	assets, err := m.resolve(ctx, owner, key, set)
 	if err != nil {
 		return nil, err
@@ -298,10 +320,15 @@ func (m *ownerMediUX) savePreview(ctx context.Context, owner int64, key core.Rat
 		wire := map[string]any{"id": asset.ID, "assetId": asset.ID, "setId": strconv.FormatInt(asset.Source.Set.ID, 10),
 			"kind": asset.Source.Kind, "targetLabel": asset.Label, "imageUrl": imageURL, "fullUrl": imageURL + "?size=full",
 			"titled": asset.Source.Art.Language != "xx", "allowed": asset.Block == "", "applied": asset.Applied}
+		addMediuxCredit(wire, asset.Source, set.Ref, set.Creator, "")
 		if asset.Key != 0 {
 			wire["targetKey"] = asset.Key.String()
 			if asset.Current != "" {
-				wire["current"] = map[string]string{"imageUrl": "/ether/api/catalog/title/" + asset.Key.String() + "/manual-artwork/" + artworkSlot(asset.Source.Kind), "source": asset.Current}
+				current := map[string]any{"imageUrl": "/ether/api/catalog/title/" + asset.Key.String() + "/manual-artwork/" + artworkSlot(asset.Source.Kind), "source": asset.Current}
+				if asset.CurrentAttribution != nil {
+					current["mediuxAttribution"] = asset.CurrentAttribution
+				}
+				wire["current"] = current
 			} else if asset.Source.Kind == mediux.Poster || asset.Source.Kind == mediux.SeasonPoster {
 				wire["current"] = map[string]string{"imageUrl": "/ether/api/catalog/poster/" + asset.Key.String() + "?w=342", "source": "automatic"}
 			}
@@ -723,12 +750,29 @@ func (m *ownerMediUX) Revert(ctx context.Context, owner int64, id string, assets
 func mediuxApplicationWire(app artworkservice.MediUXApplication) map[string]any {
 	assets := make([]map[string]any, 0, len(app.Assets))
 	for _, asset := range app.Assets {
-		assets = append(assets, map[string]any{"assetId": asset.ID, "kind": asset.Source.Kind, "targetKey": asset.Key.String(),
-			"targetLabel": asset.Label, "status": asset.Status, "imageUrl": "/ether/api/catalog/title/" + asset.Key.String() + "/manual-artwork/" + artworkSlot(asset.Source.Kind)})
+		wire := map[string]any{"assetId": asset.ID, "kind": asset.Source.Kind, "targetKey": asset.Key.String(),
+			"targetLabel": asset.Label, "status": asset.Status, "imageUrl": "/ether/api/catalog/title/" + asset.Key.String() + "/manual-artwork/" + artworkSlot(asset.Source.Kind)}
+		if asset.Status == "applied" {
+			revision := ""
+			if strings.HasPrefix(asset.Version, "mediux:"+app.ID+":") {
+				revision = asset.Version
+			}
+			addMediuxCredit(wire, asset.Source, app.Set, app.Header.Creator, revision)
+		}
+		assets = append(assets, wire)
 	}
 	return map[string]any{"id": app.ID, "targetKey": app.Target.String(), "setId": strconv.FormatInt(app.Set.ID, 10), "setType": app.Set.Kind,
 		"creator": app.Header.Creator, "title": app.Header.Title, "dateUpdated": app.Header.UpdatedAt, "appliedAt": app.AppliedAt,
 		"autoSync": false, "skipTitleOverlays": app.SkipTitleOverlays, "syncAvailable": app.SyncAvailable(), "assets": assets}
+}
+
+func addMediuxCredit(wire map[string]any, asset mediux.Asset, parent mediux.Ref, creator mediux.Creator, revision string) {
+	if credit := artworkservice.MediuxAssetAttribution(asset, parent, creator, revision); credit != nil {
+		if asset.Creator != nil && asset.Creator.Username != "" {
+			creator = *asset.Creator
+		}
+		wire["creator"], wire["mediuxAttribution"] = creator, credit
+	}
 }
 
 func mediuxOperationError(err error, conflicts []artworkservice.MediUXConflict) error {

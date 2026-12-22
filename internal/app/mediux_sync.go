@@ -22,6 +22,10 @@ func (m *ownerMediUX) Sync(ctx context.Context, owner int64, id string) (any, er
 	if err != nil {
 		return nil, err
 	}
+	m.client.ResolveCreators(ctx, &set)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	assets, err := m.resolve(ctx, owner, app.Target, set)
 	if err != nil {
 		return nil, err

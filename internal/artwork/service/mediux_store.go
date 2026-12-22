@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/artwork"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/mediux"
@@ -46,14 +47,15 @@ func init() {
 }
 
 type MediUXPreviewAsset struct {
-	ID      string
-	Source  mediux.Asset
-	Key     core.RatingKey
-	Label   string
-	Block   string
-	Version string
-	Current string
-	Applied bool
+	ID                 string
+	Source             mediux.Asset
+	Key                core.RatingKey
+	Label              string
+	Block              string
+	Version            string
+	Current            string
+	Applied            bool
+	CurrentAttribution *artwork.MediuxAttribution `json:"-"`
 }
 
 type MediUXPreview struct {
@@ -204,6 +206,7 @@ func (a Source) MediUXArtworkVersions(ctx context.Context, assets []MediUXPrevie
 		}
 	}
 	ctx = a.withOwnerArtworkKeys(ctx, keys)
+	wantedCredits := make(map[core.RatingKey]bool)
 	for i := range assets {
 		asset := &assets[i]
 		if asset.Key == 0 {
@@ -217,9 +220,24 @@ func (a Source) MediUXArtworkVersions(ctx context.Context, assets []MediUXPrevie
 			asset.Applied = mediuxStampMatches(stamp, asset.Source.Set, asset.Source.Art.ID)
 			if len(stamp) >= len("mediux:") && stamp[:len("mediux:")] == "mediux:" {
 				asset.Current = "mediux"
+				wantedCredits[ownerStorageKey(asset.Key)] = true
 			}
 		} else if stamp := ownerFileStamp(a.ownerPath(asset.Key, kind)); stamp != "" {
 			asset.Version, asset.Current = stamp, "upload"
+		}
+	}
+	if len(wantedCredits) != 0 {
+		keys = keys[:0]
+		for key := range wantedCredits {
+			keys = append(keys, key)
+		}
+		credits := a.currentMediuxCredits(ctx, keys)
+		for i := range assets {
+			asset := &assets[i]
+			slot := ownerArtworkSlot{ownerStorageKey(asset.Key), mediuxSlot(asset.Source.Kind)}
+			if credit := credits[slot]; credit != nil && credit.Revision == asset.Version {
+				asset.CurrentAttribution = credit
+			}
 		}
 	}
 	return assets

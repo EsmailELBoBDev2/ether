@@ -61,6 +61,7 @@ func (r Ref) path() (string, error) {
 }
 
 type Creator struct {
+	ID       string `json:"id,omitempty"`
 	Username string `json:"username"`
 }
 
@@ -128,10 +129,11 @@ type Target struct {
 }
 
 type Asset struct {
-	Set    Ref       `json:"set"`
-	Kind   AssetKind `json:"kind"`
-	Target Target    `json:"target"`
-	Art    Art       `json:"art"`
+	Set     Ref       `json:"set"`
+	Kind    AssetKind `json:"kind"`
+	Target  Target    `json:"target"`
+	Art     Art       `json:"art"`
+	Creator *Creator  `json:"creator,omitempty"`
 }
 
 type Set struct {
@@ -182,6 +184,10 @@ func (p entitySet) set(ref Ref, remaining *int) (Set, error) {
 		return Set{}, ErrUnavailable
 	}
 	set := Set{Ref: ref, Header: p.Header}
+	var creator *Creator
+	if p.Creator.Username != "" {
+		creator = &p.Creator
+	}
 	add := func(kind AssetKind, target Target, art *Art) {
 		if art != nil && *remaining >= 0 {
 			if art.Language == "" {
@@ -189,7 +195,7 @@ func (p entitySet) set(ref Ref, remaining *int) (Set, error) {
 				copy.Language = p.Language
 				art = &copy
 			}
-			set.Assets = append(set.Assets, Asset{Set: ref, Kind: kind, Target: target, Art: *art})
+			set.Assets = append(set.Assets, Asset{Set: ref, Kind: kind, Target: target, Art: *art, Creator: creator})
 			*remaining--
 		}
 	}
@@ -250,6 +256,8 @@ func (p entitySet) set(ref Ref, remaining *int) (Set, error) {
 			if kind != string(Movie) && kind != string(Show) && kind != string(Collection) {
 				return Set{}, ErrUnavailable
 			}
+			// The API omits a member's creator when it shares the boxset's
+			// creator. Mediux boxsets only group the owner's own sets.
 			if member.Creator.Username == "" {
 				member.Creator = p.Creator
 			}

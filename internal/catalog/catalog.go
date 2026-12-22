@@ -464,10 +464,12 @@ type Catalog struct {
 	// titleIndexesMissing holds the indexes an upgrade has still to build,
 	// nil once all are in (title_indexes.go).
 	titleIndexesMissing atomic.Pointer[map[string]bool]
-	onStatusChange      func(progressOnly bool)
-	onSyncEvent         func(SyncEvent)
-	onTitlesAdded       func([]core.Title)
-	onMetadataError     func(MetadataErrorEvent)
+	// titleIndexesOld holds the retired indexes that are still there meanwhile.
+	titleIndexesOld atomic.Pointer[map[string]bool]
+	onStatusChange  func(progressOnly bool)
+	onSyncEvent     func(SyncEvent)
+	onTitlesAdded   func([]core.Title)
+	onMetadataError func(MetadataErrorEvent)
 }
 
 // SyncEvent describes a catalogue sync lifecycle transition.

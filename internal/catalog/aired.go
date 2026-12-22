@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -171,7 +172,7 @@ func applyAiredCounts(ctx context.Context, db *sql.DB, now time.Time, items []*c
 func (c *Catalog) loadAiredCounts(ctx context.Context, now time.Time, keys []core.RatingKey, generation uint64) (airedResult, error) {
 	reader := c.metadataReader(ctx)
 	if c.airedCache == nil || pageTitleSnapshotsEnabled(ctx) {
-		return queryAiredCounts(ctx, c.db, reader, now, keys, c.indexedBy)
+		return c.queryAiredCounts(ctx, reader, now, keys)
 	}
 	second := now.Unix()
 	var missing []core.RatingKey
@@ -188,7 +189,7 @@ func (c *Catalog) loadAiredCounts(ctx context.Context, now time.Time, keys []cor
 	res := airedResult{seasons: make(map[airedSeasonID]seasonAired), shows: make(map[core.RatingKey]showAired)}
 	if len(missing) != 0 {
 		var err error
-		res, err = queryAiredCounts(ctx, c.db, reader, now, missing, c.indexedBy)
+		res, err = c.queryAiredCounts(ctx, reader, now, missing)
 		if err != nil {
 			return airedResult{}, err
 		}
@@ -219,6 +220,17 @@ func (c *Catalog) loadAiredCounts(ctx context.Context, now time.Time, keys []cor
 	return res, nil
 }
 
+// queryAiredCounts names an index for each part even while an upgrade is still
+// building the ones of this release: without statistics SQLite would otherwise
+// read every season of the catalogue for a few shows, and each Home waits for it.
+func (c *Catalog) queryAiredCounts(ctx context.Context, reader *sql.DB, now time.Time, showKeys []core.RatingKey) (airedResult, error) {
+	result, err := queryAiredCounts(ctx, c.db, reader, now, showKeys, c.oldIndexedBy)
+	if err != nil && c.titleIndexesOld.Load() != nil && strings.Contains(err.Error(), "no such index") {
+		return queryAiredCounts(ctx, c.db, reader, now, showKeys, nil)
+	}
+	return result, err
+}
+
 func queryAiredCounts(ctx context.Context, db, reader *sql.DB, now time.Time, showKeys []core.RatingKey, indexedBy func(string) string) (airedResult, error) {
 	showFilter := "s.show_key IN (" + jsonIntegerRows(db) + ")"
 	showArgs := []any{ratingKeyJSON(showKeys)}
@@ -230,6 +242,11 @@ func queryAiredCounts(ctx context.Context, db, reader *sql.DB, now time.Time, sh
 		seasonHint = indexedBy("catalog_titles_show_seasons")
 		episodeHint = indexedBy("catalog_titles_show")
 		airedHint = indexedBy("catalog_titles_episode_counts")
+	}
+	// Without an index to name, at least keep SQLite from seeking by type.
+	seasonType := "s.type"
+	if seasonHint == "" && store.DialectOf(db) != store.Postgres {
+		seasonType = "+s.type"
 	}
 	// The canonical mirror shares catalog_titles with the cached provider
 	// orders. Keep manual seasons and episodes, which also have allocated keys.
@@ -243,7 +260,7 @@ func queryAiredCounts(ctx context.Context, db, reader *sql.DB, now time.Time, sh
 		seasonEpisodeRows("s", episodeHint) + " AND air_ep.key<5000000000000000)>=s.child_count THEN 1 ELSE 0 END ELSE 0 END"
 	seasonSQL := "SELECT s.show_key,s.season," + dates.premiere + " AS premiere," + dates.added + " AS added," + dates.eligible + " AS eligible" +
 		"," + mirrorComplete + " AS mirror_complete" +
-		" FROM catalog_titles s" + seasonHint + " WHERE s.type='season' AND " + header + " AND " + showFilter
+		" FROM catalog_titles s" + seasonHint + " WHERE " + seasonType + "='season' AND " + header + " AND " + showFilter
 	if store.DialectOf(db) == store.Postgres {
 		// Aggregate counts avoid walking each aired episode. The date
 		// projections still use the indexed first and last episode ranges.

@@ -1,8 +1,11 @@
 package catalog
 
 import (
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -34,4 +37,58 @@ func TestTitleIndexHintReturnsWithItsRepair(t *testing.T) {
 	if hint := c.indexedBy(titleChildrenIndex); hint == "" {
 		t.Fatal("no query names the index after its repair")
 	}
+}
+
+// Until an upgrade has built the index that replaces them, the season counts
+// name the previous release's indexes, and need no statistics to stay with the
+// shows they were asked for. An index that goes meanwhile fails no request.
+func TestSeasonCountsKeepTheOldIndexesDuringAnUpgrade(t *testing.T) {
+	ctx := t.Context()
+	c := newChunkTestCatalog(t)
+	if store.DialectOf(c.db) != store.SQLite {
+		t.Skip("PostgreSQL takes no hints")
+	}
+	const show = core.RatingKey(2000000000000001)
+	if _, err := c.db.ExecContext(ctx, `DROP INDEX `+titleChildrenIndex+`;
+CREATE INDEX catalog_titles_show ON catalog_titles(show_key, season, episode);
+CREATE INDEX catalog_titles_show_seasons ON catalog_titles(show_key, season) WHERE type='season';
+CREATE INDEX catalog_titles_episode_counts ON catalog_titles(show_key, season, release_known, released_ts, adult) WHERE type='episode' AND adult IS NOT NULL;
+INSERT INTO catalog_titles(key,type,title,show_key,season,released_ts,child_count,fetched_at) VALUES
+ (3000000000010001,'season','Season 1',2000000000000001,1,1577836800,2,1);
+INSERT INTO catalog_titles(key,type,title,show_key,season,episode,released_ts,fetched_at) VALUES
+ (4000000000010001,'episode','One',2000000000000001,1,1,1577836800,1),
+ (4000000000010002,'episode','Two',2000000000000001,1,2,1578441600,1)`); err != nil {
+		t.Fatal(err)
+	}
+	c.titleIndexesMissing.Store(&map[string]bool{})
+	if err := c.LoadTitleIndexes(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if hint := c.indexedBy("catalog_titles_show_seasons"); hint != "" {
+		t.Fatalf("a hint names an index that is not there: %q", hint)
+	}
+	count := func(when string) {
+		t.Helper()
+		res, err := c.queryAiredCounts(ctx, c.db, time.Now(), []core.RatingKey{show})
+		if err != nil || res.shows[show].episodes != 2 || res.shows[show].seasons != 1 {
+			t.Fatalf("%s: %+v, %v", when, res.shows[show], err)
+		}
+	}
+	for _, index := range []string{"catalog_titles_show", "catalog_titles_show_seasons", "catalog_titles_episode_counts"} {
+		if hint := c.oldIndexedBy(index); !strings.Contains(hint, index) {
+			t.Errorf("no hint for %s, which is still there: %q", index, hint)
+		}
+	}
+	count("with the old indexes")
+	if _, err := c.db.ExecContext(ctx, `DROP INDEX catalog_titles_episode_counts`); err != nil {
+		t.Fatal(err)
+	}
+	count("after one was dropped")
+	if err := c.LoadTitleIndexes(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if hint := c.oldIndexedBy("catalog_titles_episode_counts"); hint != "" {
+		t.Errorf("a hint names a dropped index: %q", hint)
+	}
+	count("with two of them")
 }

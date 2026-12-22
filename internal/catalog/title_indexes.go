@@ -310,6 +310,20 @@ func (c *Catalog) titleIndexReady(ctx context.Context, index string) (bool, erro
 	return missing == nil || !(*missing)[index], nil
 }
 
+// oldIndexedBy is indexedBy, but names the retired index itself while the one
+// that replaces it is still to be built. It is for queries that a planner
+// without statistics gets badly wrong. The upgrade can drop the index before
+// LoadTitleIndexes has seen its replacement: the caller asks again without it.
+func (c *Catalog) oldIndexedBy(index string) string {
+	if hint := c.indexedBy(index); hint != "" {
+		return hint
+	}
+	if old := c.titleIndexesOld.Load(); old != nil && (*old)[index] {
+		return " INDEXED BY " + index + " "
+	}
+	return ""
+}
+
 // LoadTitleIndexes reads which of newTitleIndexes the schema holds, so that
 // queries take their hints as the upgrade builds them. It reads the schema
 // only, and nothing once all of them are there.
@@ -317,7 +331,7 @@ func (c *Catalog) LoadTitleIndexes(ctx context.Context) error {
 	if store.DialectOf(c.db) == store.Postgres || c.titleIndexesMissing.Load() == nil {
 		return nil
 	}
-	missing := map[string]bool{}
+	missing, old := map[string]bool{}, map[string]bool{}
 	for _, name := range newTitleIndexes {
 		missing[name] = true
 	}
@@ -332,15 +346,20 @@ func (c *Catalog) LoadTitleIndexes(ctx context.Context) error {
 			return err
 		}
 		delete(missing, name)
+		if _, retired := retiredTitleIndexes[name]; retired {
+			old[name] = true
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return err
 	}
 	if len(missing) == 0 {
 		c.titleIndexesMissing.Store(nil)
+		c.titleIndexesOld.Store(nil)
 		return nil
 	}
 	c.titleIndexesMissing.Store(&missing)
+	c.titleIndexesOld.Store(&old)
 	// The upgrade reads them again as it builds. A repair does it for one
 	// that was lost.
 	store.OnIndexRepaired(c.db, func() {

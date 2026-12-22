@@ -418,7 +418,9 @@ func (m *Manager) continuousDecoderArgsFor(st *hardwareState, r DecoderRequest, 
 	if r.Seeked {
 		args = append(args, "-probesize", "262144", "-analyzeduration", "500000")
 	}
-	videoFilter := fmt.Sprintf("scale=%d:%d,fps=%d/%d,setsar=1,", f.Width, f.Height, f.FPSNum, f.FPSDen)
+	// Keep the film's shape: a wide or 4:3 source gets bars, never a stretch.
+	fitWidth, fitHeight := liveFit(f)
+	videoFilter := fmt.Sprintf("scale=w=%s:h=%s,setsar=1,%s:color=black,fps=%d/%d,", fitWidth, fitHeight, livePad("pad", f), f.FPSNum, f.FPSDen)
 	if library != nil {
 		var input []string
 		input, videoFilter = library.args(r)

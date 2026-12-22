@@ -222,6 +222,11 @@ func newVelaMultiviewHarness(t *testing.T, live *mvBrokerLiveFake) (http.Handler
 
 func newVelaLiveHarness(t *testing.T, live *mvBrokerLiveFake, liveTV frontend.LiveTV) (http.Handler, *sessions.Broker) {
 	t.Helper()
+	return newVelaLiveHarnessWithCapabilities(t, live, liveTV, frontendtest.Capabilities{})
+}
+
+func newVelaLiveHarnessWithCapabilities(t *testing.T, live *mvBrokerLiveFake, liveTV frontend.LiveTV, capabilities frontend.Capabilities) (http.Handler, *sessions.Broker) {
+	t.Helper()
 	ctx := context.Background()
 	active := func(_ context.Context, id int64) (*core.Viewer, error) { return &core.Viewer{ID: id}, nil }
 	events := sessions.NewEventBus(nil, active)
@@ -259,7 +264,7 @@ func newVelaLiveHarness(t *testing.T, live *mvBrokerLiveFake, liveTV frontend.Li
 		Experience:   frontendtest.Experience{},
 		Sessions:     sessions.BindSurface(broker, "vela"),
 		LiveTV:       liveTV,
-		Capabilities: frontendtest.Capabilities{},
+		Capabilities: capabilities,
 		Now:          func() time.Time { return time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC) },
 	}
 	inst, err := (Frontend{DB: db, ReplayKey: make([]byte, 32)}).Mount(ctx, host)

@@ -491,7 +491,7 @@ func (t *preparedTracks) matchOffer(viewer int64, title core.RatingKey, src Prep
 		matches = src.Revision == entry.source.Revision
 	}
 	return entry, ok && entry.viewer == viewer && entry.key.title == title && matches &&
-		entry.key.providerGeneration == gen && now.Before(entry.until)
+		entry.key.providerGeneration == gen
 }
 
 func (s *Service) fetchPreparedTrack(ctx context.Context, budget *AutomaticBudget, entry preparedTrackOffer, fileID string) {

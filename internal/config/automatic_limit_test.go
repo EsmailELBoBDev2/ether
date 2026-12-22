@@ -20,6 +20,10 @@ func TestFormerDefaultEncoderLimitBecomesAutomaticOnce(t *testing.T) {
 		{"2 chosen instead of another number", `{"transcode":{"maxTranscodes":2}}`, `{"transcode":{"maxTranscodes":5}}`, 2},
 		{"2 before and after another change", `{"transcode":{"maxTranscodes":2}}`, `{"transcode":{"maxTranscodes":2}}`, AutomaticTranscodes},
 		{"2 chosen after the update", `{"transcode":{"maxTranscodes":2,"automaticLimitMigrated":true}}`, "", 2},
+		{"automatic saved as two", `{"transcode":{"maxTranscodes":2,"automaticLimitMigrated":true,"automaticEncoderLimit":true}}`, "", AutomaticTranscodes},
+		{"beta 9 edit while on automatic", `{"transcode":{"maxTranscodes":2}}`, `{"transcode":{"maxTranscodes":2,"automaticLimitMigrated":true,"automaticEncoderLimit":true}}`, AutomaticTranscodes},
+		{"beta 9 edit while on manual two", `{"transcode":{"maxTranscodes":2}}`, `{"transcode":{"maxTranscodes":2,"automaticLimitMigrated":true}}`, 2},
+		{"beta 9 sets unlimited", `{"transcode":{"maxTranscodes":0}}`, `{"transcode":{"maxTranscodes":2,"automaticLimitMigrated":true,"automaticEncoderLimit":true}}`, 0},
 		{"damaged earlier copy", `{"transcode":{"maxTranscodes":2}}`, `{`, AutomaticTranscodes},
 	} {
 		cfg, _, err := decodeStartupConfig(Defaults(t.TempDir()), []byte(tc.stored), []byte(tc.previous))
@@ -58,14 +62,7 @@ func TestEncoderLimitEnvironment(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			written, err := os.ReadFile(s.Path())
-			if err != nil {
-				t.Fatal(err)
-			}
-			var cfg Config
-			if err := json.Unmarshal(written, &cfg); err != nil || cfg.Transcode.MaxTranscodes != AutomaticTranscodes {
-				t.Fatalf("the environment limit was persisted as %d: %v", cfg.Transcode.MaxTranscodes, err)
-			}
+			assertStoredEncoderLimit(t, s.Path(), 2, true)
 		})
 	}
 	for _, raw := range []string{"-2", "wide open", "2.5"} {
@@ -78,6 +75,26 @@ func TestEncoderLimitEnvironment(t *testing.T) {
 	}
 }
 
+func assertStoredEncoderLimit(t *testing.T, path string, want int, automatic bool) {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var disk struct {
+		Transcode struct {
+			MaxTranscodes         int  `json:"maxTranscodes"`
+			AutomaticEncoderLimit bool `json:"automaticEncoderLimit"`
+		} `json:"transcode"`
+	}
+	if err := json.Unmarshal(b, &disk); err != nil {
+		t.Fatal(err)
+	}
+	if got := disk.Transcode; got.MaxTranscodes != want || got.AutomaticEncoderLimit != automatic {
+		t.Fatalf("stored limit = %d, automatic = %v, want %d, %v", got.MaxTranscodes, got.AutomaticEncoderLimit, want, automatic)
+	}
+}
+
 func TestEncoderLimitMigrationSurvivesReopenAndUnrelatedSave(t *testing.T) {
 	t.Setenv(MaxTranscodesEnv, "")
 	for _, tc := range []struct {
@@ -85,6 +102,7 @@ func TestEncoderLimitMigrationSurvivesReopenAndUnrelatedSave(t *testing.T) {
 		want                   int
 	}{
 		{"untouched two", `{"transcode":{"maxTranscodes":2}}`, "", AutomaticTranscodes},
+		{"first Automatic build", `{"transcode":{"maxTranscodes":-1,"automaticLimitMigrated":true}}`, "", AutomaticTranscodes},
 		{"pinned two", `{"transcode":{"maxTranscodes":2}}`, `{"transcode":{"maxTranscodes":4}}`, 2},
 		{"unlimited", `{"transcode":{"maxTranscodes":0}}`, "", 0},
 	} {
@@ -106,6 +124,15 @@ func TestEncoderLimitMigrationSurvivesReopenAndUnrelatedSave(t *testing.T) {
 				got := store.Read().Transcode
 				if got.MaxTranscodes != tc.want || !got.AutomaticLimitMigrated {
 					t.Fatalf("limit %d (migrated %v), want %d", got.MaxTranscodes, got.AutomaticLimitMigrated, tc.want)
+				}
+				diskLimit := tc.want
+				if tc.want == AutomaticTranscodes {
+					diskLimit = 2
+				}
+				assertStoredEncoderLimit(t, store.Path(), diskLimit, tc.want == AutomaticTranscodes)
+				snapshot, err := Read(dir)
+				if err != nil || snapshot.Transcode.MaxTranscodes != tc.want {
+					t.Fatalf("read-only limit %d: %v", snapshot.Transcode.MaxTranscodes, err)
 				}
 				if err := store.Update(func(c *Config) error {
 					c.Server.FriendlyName = "Encoder limit fixture"

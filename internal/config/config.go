@@ -1659,6 +1659,7 @@ func decodeOverDefaults(defaults Config, b []byte) (Config, bool, error) {
 	upgradeFrontendPublishedAddresses(file)
 	keepStoredAutoUpdate(file)
 	migrateMediaDelivery(file)
+	decodeStoredEncoderLimit(file)
 	doc := toDoc(defaults)
 	mergeDoc(doc, file)
 	cfg, err := fromDoc(doc)
@@ -1684,6 +1685,24 @@ func keepStoredAutoUpdate(file map[string]any) {
 // AutomaticTranscodes lets Ether work out how many videos it can convert at once.
 const AutomaticTranscodes = -1
 
+const automaticTranscodesFallback = 2
+
+// Only persisted settings use a positive fallback and a mode marker. The
+// settings API and runtime still use AutomaticTranscodes for Automatic.
+func decodeStoredEncoderLimit(file map[string]any) (needsRewrite bool) {
+	transcode, _ := file["transcode"].(map[string]any)
+	number, _ := transcode["maxTranscodes"].(json.Number)
+	automatic, _ := transcode["automaticEncoderLimit"].(bool)
+	if number == json.Number(strconv.Itoa(AutomaticTranscodes)) {
+		// Re-save files written by the first Automatic implementation.
+		return true
+	}
+	if automatic && number == json.Number(strconv.Itoa(automaticTranscodesFallback)) {
+		transcode["maxTranscodes"] = json.Number(strconv.Itoa(AutomaticTranscodes))
+	}
+	return false
+}
+
 // migrateAutomaticLimit turns the former default of 2 into the automatic limit
 // once. That default was written to every settings file, so it does not show a
 // choice; any other number does, and so does a 2 that replaced one.
@@ -1702,11 +1721,18 @@ func migrateAutomaticLimit(file map[string]any, previous []byte) bool {
 	}
 	var before struct {
 		Transcode struct {
-			MaxTranscodes *json.Number `json:"maxTranscodes"`
+			MaxTranscodes          *json.Number `json:"maxTranscodes"`
+			AutomaticLimitMigrated bool         `json:"automaticLimitMigrated"`
+			AutomaticEncoderLimit  bool         `json:"automaticEncoderLimit"`
 		} `json:"transcode"`
 	}
-	if json.Unmarshal(previous, &before) == nil && before.Transcode.MaxTranscodes != nil && before.Transcode.MaxTranscodes.String() != "2" {
-		return true
+	if json.Unmarshal(previous, &before) == nil && before.Transcode.MaxTranscodes != nil {
+		prior := before.Transcode
+		// A rollback writer drops both markers. Its previous-settings
+		// copy can still distinguish Automatic from an explicit two.
+		if prior.MaxTranscodes.String() != "2" || (prior.AutomaticLimitMigrated && !prior.AutomaticEncoderLimit) {
+			return true
+		}
 	}
 	transcode["maxTranscodes"] = json.Number(strconv.Itoa(AutomaticTranscodes))
 	return true
@@ -1783,6 +1809,9 @@ func decodeStartupConfig(defaults Config, b, previous []byte) (Config, bool, err
 		dropped = true
 	}
 	if migrateExtrasDefaultOn(file) {
+		dropped = true
+	}
+	if decodeStoredEncoderLimit(file) {
 		dropped = true
 	}
 	if migrateAutomaticLimit(file, previous) {
@@ -1979,18 +2008,29 @@ func (s *Store) save() error {
 }
 
 func (s *Store) saveCfg(cfg Config) error {
+	type storedTranscode struct {
+		Transcode
+		AutomaticEncoderLimit bool `json:"automaticEncoderLimit,omitempty"`
+	}
+	transcode := storedTranscode{Transcode: cfg.Transcode}
+	if transcode.MaxTranscodes == AutomaticTranscodes {
+		transcode.MaxTranscodes = automaticTranscodesFallback
+		transcode.AutomaticEncoderLimit = true
+	}
 	// Keep the retired names on disk until the library database has them.
-	var doc any = cfg
-	if s.legacyMoviesLibraryName != "" || s.legacyTVShowsLibraryName != "" {
-		type legacyServer struct {
-			Server
-			MoviesLibraryName  string `json:"moviesLibraryName,omitempty"`
-			TVShowsLibraryName string `json:"tvShowsLibraryName,omitempty"`
-		}
-		doc = struct {
-			Config
-			Server legacyServer `json:"server"`
-		}{cfg, legacyServer{cfg.Server, s.legacyMoviesLibraryName, s.legacyTVShowsLibraryName}}
+	type legacyServer struct {
+		Server
+		MoviesLibraryName  string `json:"moviesLibraryName,omitempty"`
+		TVShowsLibraryName string `json:"tvShowsLibraryName,omitempty"`
+	}
+	doc := struct {
+		Config
+		Server    legacyServer    `json:"server"`
+		Transcode storedTranscode `json:"transcode"`
+	}{
+		Config:    cfg,
+		Server:    legacyServer{cfg.Server, s.legacyMoviesLibraryName, s.legacyTVShowsLibraryName},
+		Transcode: transcode,
 	}
 	b, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {

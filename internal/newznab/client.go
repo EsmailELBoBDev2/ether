@@ -3506,7 +3506,7 @@ func (c *Client) fetchNZB(ctx context.Context, r core.Release) ([]byte, bool, er
 			if errors.Is(err, core.ErrNotMediaFile) {
 				return nil, reserved, err
 			}
-			if isPluginSearchNZB(r) {
+			if isPluginNZB(ctx) || isPluginSearchNZB(r) {
 				return nil, reserved, errPluginNZB
 			}
 		}
@@ -3589,8 +3589,10 @@ func (c *Client) fetchNZB(ctx context.Context, r core.Release) ([]byte, bool, er
 		return nil, true, fmt.Errorf("newznab: response for %q is not an NZB: the indexer sent %s", r.Name, kind)
 	}
 	body = nzb
-	if err := c.keepPlaybackNZB(ctx, r, body); errors.Is(err, core.ErrNotMediaFile) {
-		return nil, true, err
+	if err := c.keepPlaybackNZB(ctx, r, body); err != nil {
+		if errors.Is(err, core.ErrNotMediaFile) || isPluginNZB(ctx) {
+			return nil, true, err
+		}
 	}
 	return body, true, nil
 }

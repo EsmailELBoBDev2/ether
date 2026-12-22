@@ -1,10 +1,13 @@
 package flows
 
 import (
+	"context"
+	"log/slog"
 	"testing"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/events"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 func TestOutboxDrainsPastDeletedFlowInTriggerSnapshot(t *testing.T) {
@@ -88,8 +91,10 @@ func TestFlowDispositionPrunePreservesReplayWindowAndOutbox(t *testing.T) {
 		t.Fatal(err)
 	}
 	clk.Set(old)
-	if _, err := outbox.Enqueue(ctx, newTestEvent("pending", "fixture.event", events.Correlation{}, nil)); err != nil {
-		t.Fatal(err)
+	for _, id := range []string{"pending", "legacy"} {
+		if _, err := outbox.Enqueue(ctx, newTestEvent(id, "fixture.event", events.Correlation{}, nil)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	clk.Set(now)
 
@@ -119,8 +124,8 @@ func TestFlowDispositionPrunePreservesReplayWindowAndOutbox(t *testing.T) {
 		t.Fatalf("duplicate event within the replay window recreated a run: %v", err)
 	}
 
-	pending, err := outbox.ListPending(ctx, 1)
-	if err != nil || len(pending) != 1 {
+	pending, err := outbox.ListPending(ctx, 2)
+	if err != nil || len(pending) != 2 || pending[0].EventID != "pending" || pending[1].EventID != "legacy" {
 		t.Fatalf("pending envelope: %v, %v", pending, err)
 	}
 	if err := outbox.Ack(ctx, pending[0].ID, now); err != nil {
@@ -139,6 +144,83 @@ func TestFlowDispositionPrunePreservesReplayWindowAndOutbox(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("recent", false)
-	check("legacy", false)
+	check("legacy", true)
 	check("active", true)
+	admit("legacy", clk.Now(), RunPending)
+	if _, err := st.GetRun(ctx, EventRunID(f.ID, "trigger", "legacy")); err != ErrNotFound {
+		t.Fatalf("old pending legacy event recreated a run: %v", err)
+	}
+	if err := outbox.Ack(ctx, pending[1].ID, clk.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.PruneHistory(ctx, time.Time{}, 0); err != nil {
+		t.Fatal(err)
+	}
+	check("legacy", false)
+}
+
+func TestFlowDispositionIndexBuildsAfterPopulatedOpen(t *testing.T) {
+	ctx := t.Context()
+	opts := store.Options{DataDir: t.TempDir(), Logger: slog.New(slog.DiscardHandler)}
+	if target, ok := store.NewTestPostgresTarget(t); ok {
+		opts.URL = target
+	}
+	open := func(ctx context.Context, opts store.Options) *SQLStore {
+		t.Helper()
+		db, _, err := store.OpenWith(ctx, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { db.Close() })
+		return NewSQLStore(db)
+	}
+	previous := open(store.WithMigrationCeiling(ctx, map[string]int{"flows": 7}), opts)
+	f, err := previous.SaveFlow(ctx, Flow{Name: "Populated upgrade", Graph: Graph{SchemaVersion: SchemaVersion}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const seeded = 1500
+	if _, err := previous.db.ExecContext(ctx, `WITH RECURSIVE receipt(n) AS (
+		SELECT 1 UNION ALL SELECT n+1 FROM receipt WHERE n<?
+	) INSERT INTO flows_event_dispositions(id,flow_id)
+	SELECT 'legacy-' || CAST(n AS TEXT), ? FROM receipt`, seeded, f.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := previous.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	opts.OnlineUpgrade = true
+	opts.DeferPostgresIndexes = true
+	opts.DeferPlannerStats = true
+	opts.DeferMigrationScan = true
+	current := open(ctx, opts)
+	if ready, err := current.eventDispositionIndexReady(ctx); err != nil || ready {
+		t.Fatalf("index at populated startup: ready=%v err=%v, want deferred", ready, err)
+	}
+	assertLegacyCount := func(want int) {
+		t.Helper()
+		var count int
+		if err := current.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM flows_event_dispositions
+			WHERE recorded_at_ms=0 AND event_id=''`).Scan(&count); err != nil || count != want {
+			t.Fatalf("legacy dispositions: %d, want %d, err=%v", count, want, err)
+		}
+	}
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	if err := current.pruneEventDispositions(ctx, now); err != nil {
+		t.Fatal(err)
+	}
+	assertLegacyCount(seeded)
+	if current.dialect == store.Postgres {
+		store.RunDeferredPostgresIndexes(ctx, current.db, nil, opts.Logger)
+	} else if err := store.FinishOnlineUpgrade(ctx, current.db); err != nil {
+		t.Fatal(err)
+	}
+	if ready, err := current.eventDispositionIndexReady(ctx); err != nil || !ready {
+		t.Fatalf("index after background upgrade: ready=%v err=%v", ready, err)
+	}
+	if err := current.pruneEventDispositions(ctx, now); err != nil {
+		t.Fatal(err)
+	}
+	assertLegacyCount(seeded - store.PruneBatch)
 }

@@ -427,7 +427,7 @@ func TestBrowseAndMutationsUseViewer(t *testing.T) {
 		t.Fatal(err)
 	}
 	call := func(method, path string) *httptest.ResponseRecorder {
-		r := httptest.NewRequest(method, path, nil)
+		r := httptest.NewRequest(method, path, strings.NewReader(`{"progress_updated_at":"2026-12-21T09:00:00.000Z","series_id":"series"}`))
 		r.Header.Set("Authorization", "Bearer grant")
 		w := httptest.NewRecorder()
 		inst.Handler().ServeHTTP(w, r)

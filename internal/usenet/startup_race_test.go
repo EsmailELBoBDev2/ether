@@ -353,6 +353,41 @@ func TestStartupRaceFirstSenderWins(t *testing.T) {
 	}
 }
 
+func TestStartupRaceRefusalThenStalledBody(t *testing.T) {
+	for _, mode := range []string{"ordinary", "opening"} {
+		t.Run(mode, func(t *testing.T) {
+			const id = "mixed@x"
+			payload := bytes.Repeat([]byte("payload"), 16_000)
+			servers, providers := raceFarm(t, 4, 0)
+			providers[3].Metered = true
+			for _, server := range servers[1:] {
+				addSeg(t, server, id, payload)
+			}
+			servers[1].SetFault(onBody(nntptest.Fault{BodyDelay: 4 * time.Second}))
+			servers[2].SetFault(onBody(nntptest.Fault{Delay: 120 * time.Millisecond}))
+			f := newFetcher(t, providers, Options{})
+			ctx, cancel := context.WithTimeout(t.Context(), 7*time.Second)
+			defer cancel()
+			if mode == "opening" {
+				ctx = startupCtx(ctx)
+			}
+			start := time.Now()
+			got, err := f.Body(ctx, id, nil, core.PriorityLive)
+			elapsed := time.Since(start)
+			t.Logf("first complete BODY in %v", elapsed)
+			if err != nil || !bytes.Equal(got, payload) || elapsed >= 3*time.Second {
+				t.Fatalf("Body = %d bytes, %v after %v", len(got), err, elapsed)
+			}
+			for i, want := range []int{1, 1, 1, 0} {
+				if n := servers[i].Stats().Commands["BODY"]; n != want {
+					t.Errorf("provider %d saw %d BODY commands, want %d", i, n, want)
+				}
+			}
+			waitServerActive(t, servers[1], 0)
+		})
+	}
+}
+
 // When the first sender breaks off, the ordinary loop still finds the copy.
 func TestStartupRaceWinnerFails(t *testing.T) {
 	const id = "cut@x"
@@ -460,8 +495,8 @@ func TestStartupRaceCountsRememberedRefusals(t *testing.T) {
 	}
 }
 
-// Report incoming winner bytes as the copy opens, without counting the
-// other providers' refusals or their discarded bodies as useful progress.
+// Report incoming bytes as the copy opens without counting the same
+// article's bytes twice.
 func TestStartupRaceReportsProgress(t *testing.T) {
 	const id = "progress@x"
 	payload := bytes.Repeat([]byte("x"), 300<<10)

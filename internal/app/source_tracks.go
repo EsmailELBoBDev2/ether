@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -61,16 +62,24 @@ func (s subtitleSurface) ProjectSourceTracks(ctx context.Context, request fronte
 	}
 	budget := subtitles.NewAutomaticBudget(s.app.db)
 	tracks := s.app.subtitles.PrepareTracks(ctx, s.app.background.Start, budget, p, src, deadline)
+	checkCtx := ctx
+	if len(tracks) != 0 && !deadline.IsZero() {
+		var cancel context.CancelFunc
+		checkCtx, cancel = context.WithDeadline(ctx, deadline)
+		defer cancel()
+	}
+	tracks = slices.DeleteFunc(tracks, func(track core.StreamInfo) bool {
+		return !s.app.subtitles.CanSelectPreparedTrack(checkCtx, budget, user.ID, title.Key, request.PlayID, src, track.ExternalURL)
+	})
 	if len(tracks) != 0 && !request.SuppressAutomaticSelection && s.app.cfg.Read().OpenSubtitles.AutomaticPreferred {
-		checkCtx := ctx
-		if !deadline.IsZero() {
-			var cancel context.CancelFunc
-			checkCtx, cancel = context.WithDeadline(ctx, deadline)
-			defer cancel()
-		}
-		tracks[0].Default = s.app.subtitles.CanSelectPreparedTrack(checkCtx, budget, user.ID, title.Key, request.PlayID, src, tracks[0].ExternalURL)
+		tracks[0].Default = true
 	}
 	if request.Access.Protocol == "plex" {
+		info.Streams = slices.DeleteFunc(info.Streams, func(stream core.StreamInfo) bool {
+			return subtitles.IsPreparedTrack(stream.ExternalURL) && !slices.ContainsFunc(tracks, func(track core.StreamInfo) bool {
+				return core.PreparedSubtitleWireKey(track.ExternalURL) == core.PreparedSubtitleWireKey(stream.ExternalURL)
+			})
+		})
 		for i := range tracks {
 			tracks[i].ExternalURL = core.PreparedSubtitleWireKey(tracks[i].ExternalURL)
 			replaced := false
@@ -174,13 +183,7 @@ func (a *App) matchesPreparedSubtitle(ps *core.PlaySession, id string) bool {
 func (a *App) preparedSubtitleWorker(source context.Context) func(func(context.Context)) bool {
 	return func(fetch func(context.Context)) bool {
 		return a.background.Start(func(parent context.Context) {
-			sourceCtx, stop := context.WithCancel(parent)
-			defer stop()
-			defer context.AfterFunc(source, stop)()
-			if source.Err() != nil {
-				stop()
-			}
-			fetch(sourceCtx)
+			fetch(subtitles.WithPreparedSourceLifetime(parent, source))
 		})
 	}
 }

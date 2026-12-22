@@ -263,9 +263,8 @@ func (a *App) automaticSubtitleWork(ctx context.Context, b *sessions.Broker, sta
 			return
 		}
 		tracks := a.subtitles.PrepareTracks(ctx, a.background.Start, budget, p, target.PreparedSource, time.Now().Add(45*time.Second))
-		if len(tracks) != 0 {
-			tracks[0].Default = a.cfg.Read().OpenSubtitles.AutomaticPreferred &&
-				a.subtitles.CanSelectPreparedTrack(ctx, budget, p.Viewer, p.Title.Key, start.SourceID, target.PreparedSource, tracks[0].ExternalURL)
+		if len(tracks) != 0 && a.subtitles.CanSelectPreparedTrack(ctx, budget, p.Viewer, p.Title.Key, start.SourceID, target.PreparedSource, tracks[0].ExternalURL) {
+			tracks[0].Default = a.cfg.Read().OpenSubtitles.AutomaticPreferred
 			_ = target.Attach(ctx, p, tracks[0])
 		}
 		return

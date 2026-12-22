@@ -14,6 +14,7 @@ import (
 )
 
 type subtitleSearchOnlyKey struct{}
+type preparedSourceLifetimeKey struct{}
 
 const preparedTrackRetryDelay = 15 * time.Second
 const preparedTrackFetchTimeout = 15 * time.Second
@@ -74,6 +75,13 @@ type preparedTracks struct {
 // IsPreparedTrack identifies a provider offer whose bytes are obtained only
 // by the authenticated subtitle stream request.
 func IsPreparedTrack(id string) bool { return core.IsPreparedSourceTrack(id) }
+
+// WithPreparedSourceLifetime authorizes a fetch to spend only while its
+// original source is live. Once spent, the bounded worker can finish caching
+// the file for another authorized request.
+func WithPreparedSourceLifetime(ctx, source context.Context) context.Context {
+	return context.WithValue(ctx, preparedSourceLifetimeKey{}, source)
+}
 
 // PrepareTracks searches for missing preferred languages without fetching a
 // subtitle file or reserving any download quota. A zero deadline makes the
@@ -490,12 +498,20 @@ func (s *Service) fetchPreparedTrack(ctx context.Context, budget *AutomaticBudge
 	if s.cached(fileID, "srt") && s.cached(fileID, "vtt") {
 		return
 	}
-	a, ok, err := budget.Begin(ctx, entry.viewer, entry.key.title, entry.key.lang, s.now())
+	spendCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	if source, _ := ctx.Value(preparedSourceLifetimeKey{}).(context.Context); source != nil {
+		defer context.AfterFunc(source, cancel)()
+		if source.Err() != nil {
+			return
+		}
+	}
+	a, ok, err := budget.Begin(spendCtx, entry.viewer, entry.key.title, entry.key.lang, s.now())
 	if err != nil || !ok {
 		return
 	}
 	status := "error"
-	if spent, err := budget.Spend(ctx, a, s.now(), entry.match.ProviderID == "opensubtitles"); err == nil && spent {
+	if spent, err := budget.Spend(spendCtx, a, s.now(), entry.match.ProviderID == "opensubtitles"); err == nil && spent {
 		if work, err := s.pickPluginSubtitle(ctx, &entry.title, entry.match); err == nil {
 			if _, err = s.fetchAndCache(work, fileID, entry.match, entry.key.title); err == nil {
 				status = "attached"

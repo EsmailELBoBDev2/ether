@@ -2,6 +2,7 @@ package plex
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"time"
 
@@ -50,6 +51,7 @@ func (s *Server) projectPreparedPlexTracks(ctx context.Context, pr *Request, tit
 		Access: access, Title: title, Media: media, ReleaseID: release.ID, ReleaseName: release.Name, SourceRevision: revision, PlayID: playID,
 		RequestedAt: requested, SourceOpenedAt: opened, ManualSubtitle: manual, SuppressAutomaticSelection: !selectSidecar,
 	})
+	rejectedPrepared := false
 	if sel.subtitleSet && sel.subtitle >= 0 && sel.subtitle < len(media.Streams) && media.Streams[sel.subtitle].Type == "subtitle" {
 		prior := media.Streams[sel.subtitle]
 		pos := resolveSubtitle(&prior, sel.subtitle, info)
@@ -62,10 +64,13 @@ func (s *Server) projectPreparedPlexTracks(ctx context.Context, pr *Request, tit
 				}
 			}
 		}
-		if pos < 0 {
+		rejectedPrepared = !manual && frontend.IsPreparedSourceTrack(prior.ExternalURL) && (pos < 0 || !info.Streams[pos].Default)
+		if pos < 0 && !rejectedPrepared {
 			return media, sel
 		}
-		sel.subtitle, sel.subtitleStream = pos, &info.Streams[pos]
+		if pos >= 0 {
+			sel.subtitle, sel.subtitleStream = pos, &info.Streams[pos]
+		}
 	}
 	if !manual && selectSidecar {
 		for pos := range info.Streams {
@@ -77,7 +82,24 @@ func (s *Server) projectPreparedPlexTracks(ctx context.Context, pr *Request, tit
 					}
 				}
 				sel.subtitle, sel.subtitleSet, sel.subtitleStream = pos, true, track
-				break
+				return info, sel
+			}
+		}
+	}
+	if rejectedPrepared {
+		// An offered track that cannot be selected must not carry over
+		// from the previous play. Run the ordinary preference fallback
+		// against the real embedded tracks and existing sidecars.
+		eligible := info
+		eligible.Streams = slices.DeleteFunc(slices.Clone(info.Streams), func(track frontend.StreamInfo) bool {
+			return frontend.IsPreparedSourceTrack(track.ExternalURL)
+		})
+		fallback := s.preferredSelection(ctx, pr.User, title.Key, eligible, title.Language, selection{})
+		sel.subtitle, sel.subtitleSet, sel.subtitleStream = -1, fallback.subtitleSet, nil
+		if fallback.subtitleSet && fallback.subtitle >= 0 && fallback.subtitle < len(eligible.Streams) {
+			track := eligible.Streams[fallback.subtitle]
+			if pos := resolveSubtitle(&track, fallback.subtitle, info); pos >= 0 {
+				sel.subtitle, sel.subtitleStream = pos, &info.Streams[pos]
 			}
 		}
 	}

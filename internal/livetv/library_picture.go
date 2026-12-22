@@ -230,7 +230,7 @@ func (s *Service) uhdLibraryPicture(p *libraryPicture, measured transcode.Channe
 // picture a channel sends, untouched.
 func (s *Service) playsUHDChannel(caps core.ClientCaps) bool {
 	tc := s.transcoder()
-	if tc == nil || caps.GuidePreview || caps.MaxHeight > 0 && caps.MaxHeight < 2160 || caps.MaxBitrateKbps > 0 && caps.MaxBitrateKbps < uhdKbps {
+	if tc == nil || caps.MaxHeight > 0 && caps.MaxHeight < 2160 || caps.MaxBitrateKbps > 0 && caps.MaxBitrateKbps < uhdKbps {
 		return false
 	}
 	container := "mpegts"

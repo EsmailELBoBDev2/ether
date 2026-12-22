@@ -241,7 +241,7 @@ func TestUHDChannelAsksWhatAnAppStreams(t *testing.T) {
 		"slow connection":           {core.ClientCaps{VideoCodecs: both, AudioCodecs: []string{"aac"}, MaxHeight: 2160, MaxBitrateKbps: 12000}, false},
 		"no HEVC":                   {core.ClientCaps{VideoCodecs: []string{"h264"}, AudioCodecs: []string{"aac"}, MaxHeight: 2160}, false},
 		"HEVC files, H.264 streams": {core.ClientCaps{VideoCodecs: both, TranscodeVideoCodecs: []string{"h264"}, AudioCodecs: []string{"aac"}, Containers: []string{"mkv", "mpegts"}, MaxHeight: 2160}, false},
-		"guide preview":             {core.ClientCaps{VideoCodecs: both, AudioCodecs: []string{"aac"}, MaxHeight: 2160, GuidePreview: true}, false},
+		"guide preview":             {core.ClientCaps{VideoCodecs: both, AudioCodecs: []string{"aac"}, MaxHeight: 2160, GuidePreview: true}, true},
 	} {
 		if got := s.playsUHDChannel(tc.caps); got != tc.want {
 			t.Errorf("%s: 4K %v, want %v", name, got, tc.want)
@@ -691,4 +691,73 @@ func (r *waitingUHDRunner) StartEncoder(ctx context.Context, req transcode.Encod
 		return nil, errors.New("hevc_nvenc: device lost")
 	}
 	return r.mvSeqRunner.StartEncoder(ctx, req)
+}
+
+// previewTranscoder counts the running encoders against a limit, as a server does.
+type previewTranscoder struct {
+	*uhdTranscoder
+	limit int
+	slots *slotRunner
+}
+
+func (p *previewTranscoder) VideoEncoderLimit() int { return p.limit }
+func (p *previewTranscoder) EncodingCount() int     { return p.limit - int(p.slots.free.Load()) }
+
+// Going through ten channels in the guide shows each in 4K while an encoder is to
+// spare, never leaves one running behind, and never takes the last one for 4K.
+func TestBrowsingTheGuideLeavesNoUHDEncoders(t *testing.T) {
+	preview := core.ClientCaps{Protocol: "vela", VideoCodecs: []string{"hevc", "h264"}, MaxHeight: 2160, GuidePreview: true}
+	for _, tc := range []struct{ limit, busy, height int }{{4, 0, 2160}, {4, 2, 2160}, {4, 3, 1080}} {
+		slots := &slotRunner{ContinuousRunner: &mvSeqRunner{segment: 2 * time.Second, readyIndex: true}}
+		slots.free.Store(int32(tc.limit - tc.busy))
+		tr := &uhdTranscoder{plays: true}
+		tr.hw, tr.cores, tr.measured, tr.runner = uhdHardware, 32, uhdMeasured(2.4), slots
+		s := testService(t, Options{Transcoder: &previewTranscoder{tr, tc.limit, slots}})
+		tune := func(number int, caps core.ClientCaps) *session {
+			t.Helper()
+			c, err := s.SaveChannel(t.Context(), Channel{Name: fmt.Sprint("UHD ", number), Number: fmt.Sprint(number), Kind: "virtual", OffAir: true, Enabled: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ss := &session{info: SessionInfo{ID: fmt.Sprint(number), Channel: c}, user: core.User{ID: 1, IsOwner: true}, caps: caps}
+			if err := s.startBroadcast(t.Context(), ss); err != nil {
+				t.Fatalf("%d busy, channel %d: %v", tc.busy, number, err)
+			}
+			return ss
+		}
+		for number := range 10 {
+			ss := tune(100+number, preview)
+			if got := ss.broadcast.broadcast.format.Height; got != tc.height {
+				t.Errorf("%d busy: channel %d previews at %dp, want %dp", tc.busy, number, got, tc.height)
+			}
+			b := ss.broadcast.broadcast
+			ss.broadcast.close()
+			if tc.height == 2160 {
+				if b.ctx.Err() == nil || s.broadcasts.running(broadcastKey{channelID: ss.info.Channel.ID}) != nil {
+					t.Errorf("%d busy: channel %d was kept", tc.busy, number)
+				}
+				if used := tc.limit - tc.busy - int(slots.free.Load()); used != 0 {
+					t.Fatalf("%d busy: %d encoders left after channel %d", tc.busy, used, number)
+				}
+			} else {
+				s.broadcasts.discardCold(b)
+				b.close()
+			}
+		}
+		if tc.busy != 2 {
+			continue
+		}
+		// A 4K picture that already runs is shared without another encoder.
+		first := tune(200, core.ClientCaps{VideoCodecs: []string{"hevc", "h264"}})
+		slots.free.Store(0)
+		second := &session{info: SessionInfo{ID: "guide", Channel: first.info.Channel}, user: first.user, caps: preview}
+		if err := s.startBroadcast(t.Context(), second); err != nil || second.broadcast.attached != first.broadcast.attached {
+			t.Fatalf("a preview does not share the running 4K picture: %v", err)
+		}
+		second.broadcast.close()
+		if b := first.broadcast.broadcast; b.ctx.Err() != nil {
+			t.Error("leaving the preview ended the channel for its viewer")
+		}
+		first.broadcast.close()
+	}
 }

@@ -11,7 +11,7 @@ import {
 } from "react";
 import { Artwork } from "../../../components/Artwork";
 import { t } from "../../../i18n";
-import { consoleImage } from "../../../lib/api";
+import { ApiError, consoleImage } from "../../../lib/api";
 
 const MAX_ACTIVE_THUMBNAILS = 4;
 type Task = () => Promise<void>;
@@ -49,28 +49,24 @@ type ThumbnailProps = {
   identity: string;
   alt: string;
   className: string;
-  imgClassName?: string;
   compact?: boolean;
+  onMissing?: () => void;
 };
 
 /** Asset identity outlives the short-lived preview URL that authorizes a fetch. */
-export function MediuxThumbnail(props: ThumbnailProps) {
-  if (props.src.startsWith("data:")) return <Artwork {...props} />;
-  return <FetchedThumbnail {...props} />;
+export function MediuxThumbnail({ src, alt, className, ...props }: ThumbnailProps) {
+  if (src.startsWith("data:"))
+    return <Artwork src={src} alt={alt} className={className} imgClassName="object-contain" />;
+  return <FetchedThumbnail src={src} alt={alt} className={className} {...props} />;
 }
 
-function FetchedThumbnail({
-  src,
-  identity,
-  alt,
-  className,
-  imgClassName,
-  compact,
-}: ThumbnailProps) {
+function FetchedThumbnail({ src, identity, alt, className, compact, onMissing }: ThumbnailProps) {
   const queue = useContext(ThumbnailQueue);
   const holder = useRef<HTMLDivElement>(null);
   const source = useRef(src);
   source.current = src;
+  const missing = useRef(onMissing);
+  missing.current = onMissing;
   const [visible, setVisible] = useState(false);
   const [attempt, retry] = useState(0);
   const [loaded, setLoaded] = useState<{ identity: string; url: string }>();
@@ -98,8 +94,13 @@ function FetchedThumbnail({
         const blob = await response.blob();
         if (!blob.type.startsWith("image/")) throw new Error("Invalid thumbnail content type");
         if (!ctl.signal.aborted) setLoaded({ identity, url: URL.createObjectURL(blob) });
-      } catch {
-        if (!ctl.signal.aborted) setFailure({ identity, attempt });
+      } catch (error) {
+        if (ctl.signal.aborted) return;
+        if (error instanceof ApiError && error.status === 404 && missing.current) {
+          missing.current();
+        } else {
+          setFailure({ identity, attempt });
+        }
       }
     });
     return () => {
@@ -120,7 +121,7 @@ function FetchedThumbnail({
         <img
           src={loaded.url}
           alt={alt}
-          className={cn("size-full object-cover", imgClassName)}
+          className="size-full object-contain"
           draggable={false}
           onError={() => {
             setLoaded(undefined);

@@ -44,13 +44,10 @@ describe("MediUX sets in the Title artwork drawer", () => {
       expect(within(drawer).getByRole("tab", { name: tab })).toBeInTheDocument();
 
     fireEvent.click(await within(drawer).findByRole("button", { name: /by RedHeadJedi/ }, WAIT));
-    const poster = await within(drawer).findByRole("checkbox", { name: "Poster" }, WAIT);
+    const poster = await within(drawer).findByRole("checkbox", { name: "Apply Poster" }, WAIT);
     expect(poster).toBeChecked();
-    fireEvent.click(within(drawer).getByRole("button", { name: /^Choose images/ }));
-    const currentArt = await within(drawer).findByRole("img", { name: "Current image for Poster" });
-    expect(within(currentArt.closest("figure")!).getByText("Current")).toBeVisible();
-    expect(within(drawer).getByRole("checkbox", { name: "ClearLogo" })).not.toBeChecked();
-    fireEvent.click(within(drawer).getByRole("checkbox", { name: "Backdrop" }));
+    expect(within(drawer).getByRole("checkbox", { name: "Apply ClearLogo" })).not.toBeChecked();
+    fireEvent.click(within(drawer).getByRole("checkbox", { name: "Apply Backdrop" }));
     expect(within(drawer).getByRole("switch", { name: /Skip title\/logo overlays/ })).toBeChecked();
 
     fireEvent.click(within(drawer).getByRole("button", { name: "Apply set" }));
@@ -64,14 +61,13 @@ describe("MediUX sets in the Title artwork drawer", () => {
     expect(apply.assetIds).not.toContain("18492:backdrop");
     expect(apply.assetIds).not.toContain("18492:logo");
 
-    await within(drawer).findByText("Applied · Auto-sync", {}, WAIT);
+    await within(drawer).findByRole("button", { name: "Restore previous artwork" }, WAIT);
     const notice = await within(drawer).findByText("MediUX set applied", {}, WAIT);
     expect(notice.closest('[role="status"]')).toBeVisible();
     expect(within(drawer).getByRole("button", { name: "Apply set" })).toBeVisible();
     expect(within(drawer).queryByRole("img", { name: "Current image for Poster" })).toBeNull();
     expect(within(drawer).getByRole("button", { name: "Restore previous Poster" })).toBeVisible();
-    expect(within(drawer).getByRole("img", { name: "Current image for ClearLogo" })).toBeVisible();
-    fireEvent.click(within(drawer).getByRole("button", { name: "Revert set" }));
+    fireEvent.click(within(drawer).getByRole("button", { name: "Restore previous artwork" }));
     await waitFor(() =>
       expect(calls(fake, "POST", "/artwork/mediux/applications/pv1/revert").at(-1)?.body).toEqual({
         assetIds: [],
@@ -80,8 +76,103 @@ describe("MediUX sets in the Title artwork drawer", () => {
     await waitFor(() =>
       expect(within(drawer).getByRole("button", { name: "Apply set" })).toBeEnabled(),
     );
-    expect(within(drawer).getByRole("checkbox", { name: "Poster" })).toBeChecked();
-    expect(within(drawer).getByRole("checkbox", { name: "Backdrop" })).not.toBeChecked();
+    expect(within(drawer).getByRole("checkbox", { name: "Apply Poster" })).toBeChecked();
+    expect(within(drawer).getByRole("checkbox", { name: "Apply Backdrop" })).not.toBeChecked();
+  });
+
+  it("shows art immediately, returns to the same gallery tile, and applies only one image", async () => {
+    const { drawer, fake } = await openTitleArtwork();
+    const view = within(drawer);
+    const gallery = await view.findByRole("group", { name: "MediUX sets" }, WAIT);
+    const first = within(gallery).getByRole("button", { name: /by RedHeadJedi/ });
+    expect(within(gallery).getAllByRole("img").length).toBeGreaterThan(1);
+    expect(calls(fake, "POST", "/artwork/mediux/preview")).toHaveLength(0);
+    expect(view.queryByRole("button", { name: "Apply set" })).toBeNull();
+
+    const scroller = drawer.querySelector<HTMLElement>(".artwork-drawer-scroll")!;
+    scroller.scrollTop = 240;
+    fireEvent.click(first);
+    expect(view.getByRole("button", { name: "Back to gallery" })).toHaveFocus();
+    expect(scroller.scrollTop).toBe(0);
+    fireEvent.click(view.getByRole("button", { name: "Back to gallery" }));
+    expect(first).toHaveFocus();
+    expect(scroller.scrollTop).toBe(240);
+
+    fireEvent.change(view.getByRole("combobox", { name: "Artwork type" }), {
+      target: { value: "backdrop" },
+    });
+    const backdrop = within(gallery).getByRole("button", { name: /by RedHeadJedi/ });
+    fireEvent.click(backdrop);
+    const image = await view.findByRole("checkbox", { name: "Apply Backdrop" }, WAIT);
+    expect(image).toBeChecked();
+    fireEvent.click(
+      within(image.closest("li")!).getByRole("button", { name: "Use only this image" }),
+    );
+    await waitFor(
+      () =>
+        expect(calls(fake, "POST", "/artwork/mediux/apply")[0]?.body).toMatchObject({
+          assetIds: ["18492:backdrop"],
+          autoSync: false,
+        }),
+      WAIT,
+    );
+    await view.findByText("MediUX set applied", {}, WAIT);
+    fireEvent.click(view.getByRole("button", { name: "Back to gallery" }));
+    expect(within(gallery).getAllByRole("button")[0]).toHaveAccessibleName(/by RedHeadJedi/);
+    expect(within(gallery).getByText("Applied")).toBeVisible();
+  });
+
+  it("checks an applied set and selects changed assets for review without applying them", async () => {
+    const updatedAsset = {
+      id: "18492:poster",
+      setId: "18492",
+      targetLabel: "Updated Poster",
+      kind: "poster",
+      imageUrl: "data:image/png;base64,AA==",
+      allowed: true,
+      creator: { username: "Original Artist" },
+    };
+    const { drawer, fake } = await openTitleArtwork((method, path) => {
+      if (method !== "POST" || !/^\/artwork\/mediux\/applications\/[^/]+\/sync$/.test(path)) return;
+      return {
+        preview: {
+          previewId: "update-review",
+          set: {
+            setId: "18492",
+            setType: "movie",
+            title: "The Salt Hours",
+            creator: { username: "RedHeadJedi" },
+          },
+          assets: [
+            updatedAsset,
+            {
+              ...updatedAsset,
+              id: "18492:backdrop",
+              kind: "backdrop",
+              targetLabel: "Unchanged Backdrop",
+            },
+          ],
+          syncAvailable: true,
+        },
+        changed: 1,
+        changedAssetIds: [updatedAsset.id],
+        conflicts: [],
+      };
+    });
+    const view = within(drawer);
+    fireEvent.click(await view.findByRole("button", { name: /by RedHeadJedi/ }, WAIT));
+    await view.findByRole("checkbox", { name: "Apply Poster" }, WAIT);
+    fireEvent.click(view.getByRole("button", { name: "Apply set" }));
+    fireEvent.click(await view.findByRole("button", { name: "Check for updates" }, WAIT));
+    expect(await view.findByRole("checkbox", { name: "Apply Updated Poster" }, WAIT)).toBeChecked();
+    expect(view.getByRole("checkbox", { name: "Apply Unchanged Backdrop" })).not.toBeChecked();
+    expect(
+      within(view.getByRole("checkbox", { name: "Apply Updated Poster" }).closest("li")!).getByText(
+        "by Original Artist",
+      ),
+    ).toBeVisible();
+    expect(calls(fake, "POST", "/artwork/mediux/apply")).toHaveLength(1);
+    expect(view.queryByRole("switch", { name: /Auto-sync/ })).toBeNull();
   });
 
   it("shows the provider-specific unavailable state and retries the sets request", async () => {
@@ -107,6 +198,7 @@ describe("MediUX sets in the Title artwork drawer", () => {
         id,
         targetLabel: id,
         setId: "18492",
+        creator: { username: "RedHeadJedi" },
         kind: "title_card",
         seasonNumber: season,
         imageUrl: "/ether/api" + imagePath + id,
@@ -135,8 +227,7 @@ describe("MediUX sets in the Title artwork drawer", () => {
       });
       const missingRequests = () => calls(fake, "GET", imagePath + "Missing-");
       fireEvent.click(await within(drawer).findByRole("button", { name: /by RedHeadJedi/ }, WAIT));
-      fireEvent.click(await within(drawer).findByRole("button", { name: /^Choose images/ }, WAIT));
-      const season1 = within(drawer).getByRole("region", { name: "Season 1" });
+      const season1 = await within(drawer).findByRole("region", { name: "Season 1" }, WAIT);
       const season2 = within(drawer).getByRole("region", { name: "Season 2" });
       expect(within(season1).getByText("Matches more than one item")).toBeVisible();
       expect(within(season1).queryByText("Missing-1-1")).toBeNull();
@@ -159,26 +250,25 @@ describe("MediUX sets in the Title artwork drawer", () => {
     const { drawer } = await openTitleArtwork();
     const inDrawer = within(drawer);
     fireEvent.click(await inDrawer.findByRole("button", { name: /by RedHeadJedi/ }, WAIT));
-    expect(await inDrawer.findByRole("checkbox", { name: "Poster" }, WAIT)).toBeChecked();
-    expect(inDrawer.getByRole("checkbox", { name: "Backdrop" })).toBeChecked();
-    fireEvent.click(inDrawer.getByRole("button", { name: /^Choose images/ }));
+    expect(await inDrawer.findByRole("checkbox", { name: "Apply Poster" }, WAIT)).toBeChecked();
+    expect(inDrawer.getByRole("checkbox", { name: "Apply Backdrop" })).toBeChecked();
     fireEvent.click(inDrawer.getByRole("button", { name: "Apply set" }));
     fireEvent.click(await inDrawer.findByRole("button", { name: "Restore previous Poster" }, WAIT));
 
     await waitFor(() => {
       expect(inDrawer.getByRole("button", { name: "Apply set" })).toBeEnabled();
-      expect(inDrawer.getByRole("checkbox", { name: "Poster" })).not.toBeChecked();
-      expect(inDrawer.getByRole("checkbox", { name: "Backdrop" })).toBeChecked();
+      expect(inDrawer.getByRole("checkbox", { name: "Apply Poster" })).not.toBeChecked();
+      expect(inDrawer.getByRole("checkbox", { name: "Apply Backdrop" })).toBeChecked();
     }, WAIT);
     expect(inDrawer.queryByRole("button", { name: "Restore previous Poster" })).toBeNull();
-    fireEvent.click(inDrawer.getByRole("button", { name: "Sync now" }));
+    fireEvent.click(inDrawer.getByRole("button", { name: "Check for updates" }));
     await inDrawer.findByText("Already up to date", {}, WAIT);
     await waitFor(
       () => expect(inDrawer.getByRole("button", { name: "Apply set" })).toBeEnabled(),
       WAIT,
     );
-    expect(inDrawer.getByRole("checkbox", { name: "Poster" })).not.toBeChecked();
-    expect(inDrawer.getByRole("checkbox", { name: "Backdrop" })).toBeChecked();
+    expect(inDrawer.getByRole("checkbox", { name: "Apply Poster" })).not.toBeChecked();
+    expect(inDrawer.getByRole("checkbox", { name: "Apply Backdrop" })).toBeChecked();
   });
 
   it("asks which kind of set a bare ID is before previewing an import", async () => {
@@ -201,10 +291,10 @@ describe("MediUX sets in the Title artwork drawer", () => {
   it("marks the title logo Auto-skipped only when the server reports it", async () => {
     const { drawer } = await openTitleArtwork();
     fireEvent.click(await within(drawer).findByRole("button", { name: /by RedHeadJedi/ }, WAIT));
-    await within(drawer).findByRole("checkbox", { name: "Poster" }, WAIT);
+    await within(drawer).findByRole("checkbox", { name: "Apply Poster" }, WAIT);
     expect(screen.queryByText("Auto-skipped")).toBeNull();
     fireEvent.click(within(drawer).getByRole("button", { name: "Apply set" }));
-    await within(drawer).findByText("Applied · Auto-sync", {}, WAIT);
+    await within(drawer).findByRole("button", { name: "Restore previous artwork" }, WAIT);
     fireEvent.click(within(drawer).getByRole("button", { name: "Close" }));
     fireEvent.click(await screen.findByRole("tab", { name: /Layers/ }, WAIT));
     const skipped = (await screen.findAllByText("Auto-skipped", {}, WAIT))[0]!;
@@ -351,18 +441,18 @@ describe("MediUX sets in the Title artwork drawer", () => {
   it("shows a fully restored set as not applied, with nothing to restore or sync", async () => {
     const { fake, drawer } = await openTitleArtwork();
     fireEvent.click(await within(drawer).findByRole("button", { name: /by RedHeadJedi/ }, WAIT));
-    await within(drawer).findByRole("checkbox", { name: "Poster" }, WAIT);
+    await within(drawer).findByRole("checkbox", { name: "Apply Poster" }, WAIT);
     fireEvent.click(within(drawer).getByRole("button", { name: "Apply set" }));
-    await within(drawer).findByText("Applied · Auto-sync", {}, WAIT);
-    expect(within(drawer).getByRole("button", { name: "Sync now" })).toBeEnabled();
+    await within(drawer).findByRole("button", { name: "Restore previous artwork" }, WAIT);
+    expect(within(drawer).getByRole("button", { name: "Check for updates" })).toBeEnabled();
 
-    fireEvent.click(within(drawer).getByRole("button", { name: "Revert set" }));
+    fireEvent.click(within(drawer).getByRole("button", { name: "Restore previous artwork" }));
     await waitFor(() =>
       expect(calls(fake, "POST", "/artwork/mediux/applications/pv1/revert")).toHaveLength(1),
     );
     await waitFor(() => expect(within(drawer).queryByText(/^Applied/)).toBeNull(), WAIT);
-    expect(within(drawer).queryByRole("button", { name: "Sync now" })).toBeNull();
-    expect(within(drawer).getByRole("button", { name: "Revert set" })).toBeDisabled();
+    expect(within(drawer).queryByRole("button", { name: "Check for updates" })).toBeNull();
+    expect(within(drawer).queryByRole("button", { name: "Restore previous artwork" })).toBeNull();
   });
 
   it("keeps each pasted YAML application as its own card and never previews set 0", async () => {
@@ -380,26 +470,24 @@ describe("MediUX sets in the Title artwork drawer", () => {
       fireEvent.click(within(drawer).getByRole("button", { name: "Preview set" }));
       const apply = await within(drawer).findByRole("button", { name: "Apply set" }, WAIT);
       await waitFor(() => expect(apply).toBeEnabled(), WAIT);
-      expect(within(drawer).getByRole("switch", { name: /Auto-sync/ })).toBeDisabled();
-      fireEvent.click(within(drawer).getByRole("checkbox", { name: skip }));
+      expect(within(drawer).queryByRole("switch", { name: /Auto-sync/ })).toBeNull();
+      fireEvent.click(within(drawer).getByRole("checkbox", { name: `Apply ${skip}` }));
       fireEvent.click(apply);
       await waitFor(
-        () => expect(within(drawer).getByRole("button", { name: "Sync now" })).toBeDisabled(),
+        () => expect(within(drawer).getByText(/Pasted YAML isn't kept/)).toBeVisible(),
         WAIT,
       );
     }
-    expect(within(drawer).getAllByText("Pasted YAML")).toHaveLength(1);
     expect(within(drawer).getByRole("button", { name: "Apply set" })).toBeDisabled();
+    fireEvent.click(within(drawer).getByRole("button", { name: "Back to gallery" }));
     const cards = within(drawer).getAllByText("Applied");
     expect(cards).toHaveLength(2);
 
     const previews = calls(fake, "POST", "/artwork/mediux/preview").length;
-    fireEvent.click(
-      within(drawer).getByRole("button", { name: /by MediUX creator/, expanded: false }),
-    );
+    fireEvent.click(within(drawer).getAllByRole("button", { name: /by MediUX creator/ })[1]!);
     expect(await within(drawer).findByText(/Pasted YAML isn't kept/, {}, WAIT)).toBeInTheDocument();
     expect(calls(fake, "POST", "/artwork/mediux/preview")).toHaveLength(previews);
-    expect(within(drawer).getByRole("button", { name: "Revert set" })).toBeEnabled();
+    expect(within(drawer).getByRole("button", { name: "Restore previous artwork" })).toBeEnabled();
   });
 
   it("applies, restores, applies again and changes the selection without closing the card", async () => {
@@ -407,14 +495,15 @@ describe("MediUX sets in the Title artwork drawer", () => {
     const applies = () => calls(fake, "POST", "/artwork/mediux/apply");
     const button = (name: string) => within(drawer).getByRole("button", { name });
     const ready = (name: string) => waitFor(() => expect(button(name)).toBeEnabled(), WAIT);
-    const applied = () => within(drawer).queryByText(/^Applied/);
+    const applied = () =>
+      within(drawer).queryByRole("button", { name: "Restore previous artwork" });
 
     fireEvent.click(await within(drawer).findByRole("button", { name: /by RedHeadJedi/ }, WAIT));
     await ready("Apply set");
     fireEvent.click(button("Apply set"));
     await waitFor(() => expect(applied()).toBeInTheDocument(), WAIT);
-    await ready("Revert set");
-    fireEvent.click(button("Revert set"));
+    await ready("Restore previous artwork");
+    fireEvent.click(button("Restore previous artwork"));
     await waitFor(() => expect(applied()).toBeNull(), WAIT);
 
     // Same choice again: a reused preview would return the restored record.
@@ -424,12 +513,12 @@ describe("MediUX sets in the Title artwork drawer", () => {
 
     // A different choice: a reused preview would be refused with 409.
     await ready("Apply set");
-    fireEvent.click(within(drawer).getByRole("checkbox", { name: "Backdrop" }));
+    fireEvent.click(within(drawer).getByRole("checkbox", { name: "Apply Backdrop" }));
     fireEvent.click(button("Apply set"));
     await waitFor(() => expect(applies()).toHaveLength(3), WAIT);
     await ready("Apply set");
     expect(within(drawer).queryByRole("alert")).toBeNull();
-    expect(within(drawer).getByRole("checkbox", { name: "Backdrop" })).not.toBeChecked();
+    expect(within(drawer).getByRole("checkbox", { name: "Apply Backdrop" })).not.toBeChecked();
     expect(applied()).toBeInTheDocument();
 
     const bodies = applies().map((c) => c.body as { previewId: string; assetIds: string[] });
@@ -461,10 +550,13 @@ describe("MediUX sets in the Title artwork drawer", () => {
       /1 image changed after you previewed it/,
     );
     await waitFor(() => expect(apply()).toBeEnabled(), WAIT);
-    expect(within(drawer).getByRole("checkbox", { name: "Poster" })).not.toBeChecked();
-    expect(within(drawer).getByRole("checkbox", { name: "Backdrop" })).toBeChecked();
+    expect(within(drawer).getByRole("checkbox", { name: "Apply Poster" })).not.toBeChecked();
+    expect(within(drawer).getByRole("checkbox", { name: "Apply Backdrop" })).toBeChecked();
     fireEvent.click(apply());
     // Both sets are in place now: the other poster and this backdrop.
-    await waitFor(() => expect(within(drawer).getAllByText(/^Applied/)).toHaveLength(2), WAIT);
+    await within(drawer).findByText("MediUX set applied", {}, WAIT);
+    fireEvent.click(within(drawer).getByRole("button", { name: "Back to gallery" }));
+    const gallery = within(drawer).getByRole("group", { name: "MediUX sets" });
+    await waitFor(() => expect(within(gallery).getAllByText("Applied")).toHaveLength(2), WAIT);
   });
 });

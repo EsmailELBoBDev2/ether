@@ -615,10 +615,7 @@ function savedVariants(
     const alternative = variants.findLastIndex(
       (variant) => variant.path !== pinned && !variant.tags?.length,
     );
-    if (alternative < 0) {
-      if (variants.length > MAX_SAVED_VARIANTS) return null;
-      break;
-    }
+    if (alternative < 0) return null;
     variants.splice(alternative, 1);
   }
 

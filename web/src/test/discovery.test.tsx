@@ -495,6 +495,54 @@ describe("Metadata › Posters", () => {
     }
   });
 
+  it.each(["without tags", "after clearing its edited tags"])(
+    "blocks a new textless Fanart pin at capacity %s",
+    async (edit) => {
+      const posters = Array.from({ length: 50 }, (_, index) => ({
+        path: `/saved-${index}.jpg`,
+        language: "en",
+        tags: [`Saved tag ${index}`],
+      }));
+      const choice = { path: "https://assets.fanart.tv/fanart/movies/1/movieposter/textless.jpg" };
+      const baseline = metadataRoutes();
+      const { fake } = renderAppWith(
+        "/metadata/artwork",
+        (method, path, body) => {
+          if (path.startsWith("/discovery/overlays/variants/")) return { posters: [choice] };
+          if (method === "GET" && path.startsWith("/discovery/overlays/artwork/"))
+            return { posters };
+          return baseline(method, path, body);
+        },
+        { envMetadataKeys: ["fanart"] },
+      );
+
+      fireEvent.click(await screen.findByRole("button", { name: "Artwork" }, WAIT));
+      const drawer = await screen.findByRole("dialog", { name: "Title artwork" }, WAIT);
+      fireEvent.click(await within(drawer).findByRole("tab", { name: "TMDB & Fanart.tv" }, WAIT));
+      const pin = await within(drawer).findByRole(
+        "button",
+        { name: "Pin poster (textless)" },
+        WAIT,
+      );
+      fireEvent.click(pin);
+      if (edit === "after clearing its edited tags") {
+        const tags = within(drawer).getByLabelText("Tags");
+        fireEvent.change(tags, { target: { value: "Temporary tag" } });
+        fireEvent.change(tags, { target: { value: "" } });
+        expect(tags).toHaveValue("");
+      }
+      fireEvent.click(within(drawer).getByRole("button", { name: "Save title artwork" }));
+
+      expect(
+        await within(drawer).findByText(
+          "You can save tags on up to 50 posters. Clear the tags on one saved poster to make room.",
+        ),
+      ).toBeVisible();
+      expect(calls(fake, "PUT", "/discovery/overlays/artwork/")).toHaveLength(0);
+      expect(pin).toHaveAttribute("aria-pressed", "true");
+    },
+  );
+
   it("labels Fanart and TMDB choices, saves tags, and can select an automatic backdrop", async () => {
     const baseline = metadataRoutes();
     const { fake } = renderAppWith(

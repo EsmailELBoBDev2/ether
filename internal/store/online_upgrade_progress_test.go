@@ -1,14 +1,17 @@
 package store
 
 import (
-	"context"
 	"testing"
 	"time"
 )
 
-func TestUpgradeStepProgressEstimatesOnlyMeasuredWork(t *testing.T) {
-	ctx := context.Background()
-	db := OpenTest(t)
+func TestSQLiteUpgradeStepEstimateIgnoresPartialIndexes(t *testing.T) {
+	ctx := t.Context()
+	db, err := openSQLite(ctx, ":memory:", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
 	if _, err := db.ExecContext(ctx, `CREATE TABLE measured(id INTEGER PRIMARY KEY, value INTEGER);
 		INSERT INTO measured VALUES (1,1),(3,0),(4,0),(100,0);
 		CREATE INDEX measured_full ON measured(value);
@@ -27,9 +30,12 @@ func TestUpgradeStepProgressEstimatesOnlyMeasuredWork(t *testing.T) {
 	if sample.estimated != 4 {
 		t.Fatalf("total is %d, want 4 from the full index, excluding the partial one", sample.estimated)
 	}
+}
+
+func TestUpgradeStepProgressEstimatesOnlyMeasuredWork(t *testing.T) {
 	var progress upgradeRowProgress
 	start := time.Now()
-	progress.commit(sample, start)
+	progress.commit(upgradeRowSample{rows: 1, estimated: 4, measured: true, fromStart: true}, start)
 	progress.commit(upgradeRowSample{rows: 1}, start.Add(15*time.Second))
 	if got := progress.view(start.Add(15 * time.Second)); got.RowsDone != 2 || got.ETASeconds != 0 {
 		t.Fatalf("early progress = %+v", got)

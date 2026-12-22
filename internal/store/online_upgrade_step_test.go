@@ -1,6 +1,9 @@
 package store
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 // The console names what the online upgrade works on now (#1717): the step,
 // the kind of work, and the index it builds, removes or waits for.
@@ -45,10 +48,18 @@ func TestOnlineUpgradeNamesItsCurrentStep(t *testing.T) {
 		if c.prepare != nil {
 			c.prepare()
 		}
+		before := time.Now()
 		p.setWorking(c.working)
+		after := time.Now()
 		p.mu.Lock()
 		got := p.current()
 		p.mu.Unlock()
+		if c.want.Activity != "" {
+			if got.Started.IsZero() || got.Started.Before(before) || got.Started.After(after) {
+				t.Errorf("%s: start time %v outside the setWorking interval [%v, %v]", c.name, got.Started, before, after)
+			}
+			c.want.Started = got.Started
+		}
 		if got != c.want {
 			t.Errorf("%s: the step is %+v, want %+v", c.name, got, c.want)
 		}

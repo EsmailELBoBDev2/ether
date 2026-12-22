@@ -219,17 +219,20 @@ func (s *Server) readPluginShelfRows(ctx context.Context, pr *Request, sec Secti
 				return useSnapshot(), false, nil
 			}
 			// Recommended and pinned promoted Home can both place shelves
-			// from a cold read. Give it the remaining response budget.
+			// from a cold read. Android TV still needs time to paint its
+			// native rows after this wait, so share the short retained-read
+			// budget with its pinned Home shelves.
 			recommended, _ := ctx.Value(pluginRecommendedKey{}).(bool)
 			promotedHome, _ := ctx.Value(pluginPromotedHomeKey{}).(bool)
-			if recommended || promotedHome {
+			androidHome := promotedHome && plexAndroidTVClient(pr)
+			if recommended || (promotedHome && !androidHome) {
 				var stop func()
 				cutoff, stop = frontend.HomeResponseCutoff(ctx)
 				defer stop()
 			}
 			// A Home request that just replaced a pre-settlement read can
 			// take its fresh result within the same short budget as fallback.
-			if cutoff == nil && read.replacesOlderRead {
+			if cutoff == nil && (androidHome || read.replacesOlderRead) {
 				deadline, err := pluginHomeReadDeadline(ctx)
 				if err == nil && time.Now().Before(deadline) {
 					timer := time.NewTimer(time.Until(deadline))

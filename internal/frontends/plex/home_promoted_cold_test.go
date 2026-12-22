@@ -19,14 +19,17 @@ func TestPinnedPromotedHomeWaitsForColdPluginShelves(t *testing.T) {
 	restricted := &frontend.User{ID: ownerUser.ID + 1, MaxContentRating: "PG", AllowedLibraries: []frontend.LibraryID{1, 9}}
 	denied := &frontend.User{ID: ownerUser.ID + 2, MaxContentRating: "PG", AllowedLibraries: []frontend.LibraryID{1}}
 	for _, tc := range []struct {
-		name   string
-		viewer *frontend.User
-		slow   bool
+		name    string
+		viewer  *frontend.User
+		slow    bool
+		android bool
 	}{
 		{name: "owner", viewer: &ownerUser},
 		{name: "restricted", viewer: restricted},
 		{name: "plugin library denied", viewer: denied},
 		{name: "read passes cutoff", viewer: restricted, slow: true},
+		{name: "Android TV ready source", viewer: restricted, android: true},
+		{name: "Android TV blocked source", viewer: restricted, slow: true, android: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -76,10 +79,17 @@ func TestPinnedPromotedHomeWaitsForColdPluginShelves(t *testing.T) {
 				srv := newTestServer(base)
 				defer srv.Close()
 				serve := func() *httptest.ResponseRecorder {
-					ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+					budget := time.Second
+					pr := &Request{User: tc.viewer, Format: model.JSON, Product: "Plex for Apple TV", Platform: "tvOS"}
+					path := "/hubs/promoted?contentDirectoryID=1,2&pinnedContentDirectoryID=1,2&includeMeta=1&excludeFields=summary&count=12&includeExternalMetadata=1&includeRecentChannels=1"
+					if tc.android {
+						budget = 15 * time.Second
+						pr.Product, pr.Platform, pr.Version = "Plex for Android (TV)", "Android", "2026.24.1"
+						path = "/hubs/promoted?contentDirectoryID=1&pinnedContentDirectoryID=1&count=20&excludeContinueWatching=1&excludeFields=file,tagline&includeDetails=1&includeMeta=1&includeOnDeck=1"
+					}
+					ctx, cancel := context.WithTimeout(t.Context(), budget)
 					defer cancel()
-					ctx = withRequest(ctx, &Request{User: tc.viewer, Format: model.JSON, Product: "Plex for Apple TV", Platform: "tvOS"})
-					const path = "/hubs/promoted?contentDirectoryID=1,2&pinnedContentDirectoryID=1,2&includeMeta=1&excludeFields=summary&count=12&includeExternalMetadata=1&includeRecentChannels=1"
+					ctx = withRequest(ctx, pr)
 					rr := httptest.NewRecorder()
 					srv.handlePromotedHubs(rr, httptest.NewRequestWithContext(ctx, http.MethodGet, path, nil))
 					return rr
@@ -94,9 +104,19 @@ func TestPinnedPromotedHomeWaitsForColdPluginShelves(t *testing.T) {
 						t.Fatalf("complete Home: status=%d headers=%v body=%s", rr.Code, rr.Header(), body)
 					}
 				}
+				started := time.Now()
 				first := serve()
+				if tc.android && time.Since(started) >= time.Second {
+					t.Errorf("a blocked plugin held Android TV Home for %s", time.Since(started))
+				}
 				if tc.slow {
+					srv.pluginShelfLastGood.mu.Lock()
+					completeSnapshots := len(srv.pluginShelfLastGood.entries)
+					srv.pluginShelfLastGood.mu.Unlock()
 					close(release)
+					if completeSnapshots != 0 {
+						t.Fatalf("blocked plugin published %d complete snapshots", completeSnapshots)
+					}
 					if first.Code != http.StatusOK || first.Header().Get("X-Ether-Home-Partial") != "1" || first.Header().Get("Cache-Control") != "no-store" ||
 						!strings.Contains(first.Body.String(), movie.Title) || strings.Contains(first.Body.String(), rowID) {
 						t.Fatalf("Home at cutoff: status=%d headers=%v body=%s", first.Code, first.Header(), first.Body.String())

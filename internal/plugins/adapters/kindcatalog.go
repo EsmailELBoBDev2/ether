@@ -4432,19 +4432,21 @@ func (c *KindCatalog) ShelfFacetBuckets(ctx context.Context, lib core.Library, f
 	if err != nil {
 		return nil, err
 	}
-	discovery, err := c.items.HasUnlisted(ctx, rec.LibraryID)
-	if err != nil {
-		return nil, err
-	}
-	if discovery && lib.Source != core.LibraryCollection {
-		// Existing app facet reads apply the same discovery predicate to
-		// counts. The raw shelf tally includes unlisted catalogue items.
-		buckets, err := c.FacetBucketsAtLevel(ctx, lib, "", field)
+	if lib.Source != core.LibraryCollection {
+		discovery, pending, err := c.items.UnlistedStatus(ctx, rec.LibraryID)
 		if err != nil {
 			return nil, err
 		}
-		slices.SortStableFunc(buckets, func(a, b frontend.FacetBucket) int { return cmp.Compare(b.Count, a.Count) })
-		return buckets[:min(len(buckets), max(0, limit))], nil
+		if discovery || pending {
+			// The raw shelf tally includes unlisted items. Scope the facet
+			// counts even while the index for detecting unlisted items builds.
+			buckets, err := c.FacetBucketsAtLevel(ctx, lib, "", field)
+			if err != nil {
+				return nil, err
+			}
+			slices.SortStableFunc(buckets, func(a, b frontend.FacetBucket) int { return cmp.Compare(b.Count, a.Count) })
+			return buckets[:min(len(buckets), max(0, limit))], nil
+		}
 	}
 	buckets, err := c.items.ShelfFacetBuckets(ctx, lib, rec, field, limit)
 	if err != nil {

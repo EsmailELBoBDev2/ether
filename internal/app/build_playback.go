@@ -60,6 +60,7 @@ func (a *App) buildPlayback(ctx context.Context, cfg config.Config) error {
 		CheckResolution: a.checkReleaseResolution,
 		AddonSecrets:    a.deliveryProtectedAddonData,
 		AugmentMedia:    a.enrichSubtitles,
+		OnDetailTracks:  a.prepareDetailTracks,
 		NativeProbe: func(ctx context.Context, src core.MediaSource) (*core.MediaInfo, error) {
 			return transcode.ProbeSource(ctx, src, src.Size())
 		},

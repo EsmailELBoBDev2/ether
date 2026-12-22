@@ -23,12 +23,35 @@ type StartupSubtitleStarter interface {
 // Open only where the same request then calls AddStartupSubtitle (or stops the
 // session) once the stream has started. requested is when the play request
 // arrived, for timing logs only.
-func BeginStartupSubtitle(ctx context.Context, sessions Sessions, access SessionAccess, sessionID string, plan *PlayPlan, requested time.Time) {
+func BeginStartupSubtitle(ctx context.Context, sessions Sessions, access SessionAccess, sessionID string, plan *PlayPlan, requested time.Time, opened ...time.Time) {
 	starter, ok := sessions.(StartupSubtitleStarter)
 	if !ok || plan.Media.Estimated || plan.Media.Video() == nil {
 		return
 	}
+	if len(opened) != 0 {
+		ctx = context.WithValue(ctx, startupSourceOpenedKey{}, opened[0])
+	}
 	starter.StartPreferredSubtitle(ctx, access, sessionID, plan.ETag, requested)
+}
+
+type startupSourceOpenedKey struct{}
+
+func StartupSourceOpenedAt(ctx context.Context) time.Time {
+	opened, _ := ctx.Value(startupSourceOpenedKey{}).(time.Time)
+	return opened
+}
+
+type startupSubtitleSelectionKey struct{}
+
+// WithStartupSubtitleSelection lets an adapter keep a matching track listed
+// without making it the default on a delivery without external text support.
+func WithStartupSubtitleSelection(ctx context.Context, allowed bool) context.Context {
+	return context.WithValue(ctx, startupSubtitleSelectionKey{}, allowed)
+}
+
+func StartupSubtitleSelectionAllowed(ctx context.Context) bool {
+	allowed, explicit := ctx.Value(startupSubtitleSelectionKey{}).(bool)
+	return !explicit || allowed
 }
 
 // AddStartupSubtitle refreshes the play response with an authorized sidecar.

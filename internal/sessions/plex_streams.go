@@ -182,6 +182,25 @@ func (b *Broker) OpenSidecar(ctx context.Context, access frontend.SessionAccess,
 	if !binding.Info.External || binding.Info.ExternalURL == "" || binding.Info.Type != "subtitle" {
 		return nil, core.StreamInfo{}, core.ErrNotFound
 	}
+	if core.IsPreparedSourceTrack(binding.Info.ExternalURL) {
+		if b.deps.Playback == nil || b.deps.OpenPreparedSubtitle == nil || access.Device.ID == "" {
+			return nil, core.StreamInfo{}, core.ErrNotFound
+		}
+		ps, ok := b.deps.Playback.SessionFor(viewer.ID, access.Device.ID, binding.Key)
+		if !ok || ps == nil || ps.PreparedOnly {
+			return nil, core.StreamInfo{}, core.ErrNotFound
+		}
+		_, format := frontend.StreamServeFrom(ctx)
+		if format == "" {
+			format = "srt"
+		}
+		reader, actual, err := b.deps.OpenPreparedSubtitle(ctx, ps, binding.Info.ExternalURL, format)
+		info := binding.Info
+		if actual != "" {
+			info.Codec = actual
+		}
+		return reader, info, err
+	}
 	var sess *brokerSession
 	if binding.SessionID != "" {
 		b.mu.Lock()

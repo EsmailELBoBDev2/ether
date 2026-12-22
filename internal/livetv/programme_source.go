@@ -16,12 +16,15 @@ import (
 const programmeSourceDeadline = 12 * time.Second
 const programmeSourcePreference = 4 * time.Second
 
+// readyUHDGrace is how long an opened ordinary copy waits for a ready 4K one.
+// It is too short to notice in a tune.
+const readyUHDGrace = 150 * time.Millisecond
+
 type programmeSourceResult struct {
 	decoder    transcode.Decoder
 	release    func()
 	candidate  Programme
 	releaseID  string
-	best       bool // the title's best copy, not only the ordinary one
 	info       core.MediaInfo
 	sourceWall time.Time
 	offset     time.Duration
@@ -181,18 +184,25 @@ func (p *scheduleBroadcastPlanner) openProgrammeSources(parent context.Context, 
 	}
 	poll := time.NewTicker(time.Second)
 	defer poll.Stop()
+	uhd := p.openReadyUHD(ctx, parent, c, programme, plan, plannedAt, pinned || recovering)
+	var ordinary *programmeSourceResult // opened, while the 4K copy may still win
+	var grace <-chan time.Time
 	prefer := time.NewTimer(programmeSourcePreference)
 	defer prefer.Stop()
 	preferDone := false
 	var winner, backup *programmeSourceResult
 	last := error(core.ErrNotAvailable)
 	for winner == nil {
-		if active == 0 && backup != nil {
+		if active == 0 && uhd == nil && ordinary == nil && backup != nil {
 			winner = backup
 			backup = nil
 			break
 		}
-		if active == 0 && !pending {
+		if ordinary != nil && uhd == nil {
+			winner, ordinary = ordinary, nil
+			break
+		}
+		if active == 0 && !pending && uhd == nil {
 			break
 		}
 		select {
@@ -205,6 +215,10 @@ func (p *scheduleBroadcastPlanner) openProgrammeSources(parent context.Context, 
 					state.excluded[r.candidate.Item.Key] = append(state.excluded[r.candidate.Item.Key], r.releaseID)
 					p.sourceMu.Unlock()
 				}
+			} else if ordinary != nil {
+				r.close()
+			} else if r.candidate.Item.Key == programme.Item.Key && uhd != nil {
+				ordinary, grace = &r, time.After(readyUHDGrace)
 			} else if r.candidate.Item.Key == programme.Item.Key || preferDone {
 				winner = &r
 			} else if backup == nil {
@@ -212,6 +226,17 @@ func (p *scheduleBroadcastPlanner) openProgrammeSources(parent context.Context, 
 			} else {
 				r.close()
 			}
+		case r := <-uhd:
+			uhd = nil
+			if r.err == nil {
+				winner = &r
+			} else if r.releaseID != "" && ctx.Err() == nil {
+				p.sourceMu.Lock()
+				state.excluded[programme.Item.Key] = append(state.excluded[programme.Item.Key], r.releaseID)
+				p.sourceMu.Unlock()
+			}
+		case <-grace:
+			winner, ordinary = ordinary, nil
 		case <-prefer.C:
 			preferDone = true
 			if backup != nil {
@@ -222,7 +247,9 @@ func (p *scheduleBroadcastPlanner) openProgrammeSources(parent context.Context, 
 			pending = launchReady()
 		case <-ctx.Done():
 			last = ctx.Err()
-			if backup != nil {
+			if ordinary != nil {
+				winner, ordinary = ordinary, nil
+			} else if backup != nil {
 				winner = backup
 				backup = nil
 			}
@@ -240,6 +267,15 @@ settled:
 	}
 	if backup != nil {
 		backup.close()
+	}
+	if ordinary != nil {
+		ordinary.close()
+	}
+	if uhd != nil {
+		go func() { // it has its own session; closing it must not hold up the tune
+			r := <-uhd
+			r.close()
+		}()
 	}
 	if winner == nil {
 		return nil, nil, last
@@ -285,11 +321,6 @@ func (p *scheduleBroadcastPlanner) openBestCopy(parent context.Context, c Channe
 	caps := p.preloadCaps()
 	result := p.openProgrammeCandidate(ctx, parent, c, programme, programme, plan, plannedAt, caps, false)
 	if result.err != nil {
-		if ctx.Err() == nil { // refused, not only late
-			p.sourceMu.Lock()
-			p.sourceStateLocked(plan.id).bestFailed = true
-			p.sourceMu.Unlock()
-		}
 		p.s.o.Logger.Info("library channel uses the ordinary copy", "channel", c.ID, "programme", programme.ID, "reason", result.err)
 		return nil
 	}
@@ -298,8 +329,41 @@ func (p *scheduleBroadcastPlanner) openBestCopy(parent context.Context, c Channe
 		attrs = append(attrs, "height", v.Height, "codec", v.Codec)
 	}
 	p.s.o.Logger.Info("library channel prepared the best copy", attrs...)
-	result.best = true
 	return &result
+}
+
+// openReadyUHD opens the title's 4K copy for a 4K channel that starts in the
+// middle of it, if one is already known to be ready. It never searches. The
+// result is nil when there is nothing to wait for.
+func (p *scheduleBroadcastPlanner) openReadyUHD(ctx, parent context.Context, c Channel, programme Programme, plan broadcastPlan, plannedAt []time.Time, skip bool) <-chan programmeSourceResult {
+	ready, ok := p.s.o.Playback.(interface {
+		ChannelReadyRelease(context.Context, *core.User, core.RatingKey, core.ClientCaps) (string, bool)
+	})
+	if !ok || skip || p.format.Height <= 1080 {
+		return nil
+	}
+	p.sourceMu.Lock()
+	failed := len(p.sourceStateLocked(plan.id).excluded[programme.Item.Key]) > 0
+	p.sourceMu.Unlock()
+	if failed || !p.s.allowed(ctx, &p.user, c, &programme) {
+		return nil
+	}
+	out := make(chan programmeSourceResult, 1)
+	go func() {
+		caps := p.preloadCaps()
+		id, ok := ready.ChannelReadyRelease(ctx, &p.user, programme.Item.Key, caps)
+		if !ok {
+			out <- programmeSourceResult{err: core.ErrNotAvailable}
+			return
+		}
+		caps.BroadcastReadyRelease = id
+		result := p.openProgrammeCandidate(ctx, parent, c, programme, programme, plan, plannedAt, caps, false)
+		if result.err != nil {
+			p.broadcastLogger().Info("ready 4K copy not used", "programme", programme.ID, "reason", result.err)
+		}
+		out <- result
+	}()
+	return out
 }
 
 // airProgrammeSource hands an opened source to the channel.
@@ -316,12 +380,11 @@ func (p *scheduleBroadcastPlanner) airProgrammeSource(parent context.Context, c 
 		// The fallback duration comes from the same catalogue as the slot.
 		duration = 0
 	}
-	decoder, release := p.withBetterCopy(parent, c, plan, winner)
 	d := &overlayDecoder{source: programmeTiming{
 		duration: duration, estimated: winner.info.DurationEstimated, offset: winner.offset,
 		sourceOffset: winner.candidate.sourceOffset,
-	}, policy: p.s.programmePolicy(parent, winner.candidate), Decoder: decoder, wallStart: winner.sourceWall, format: p.format, overlays: p.prepareProgrammeOverlays(parent, programme, winner.info.Chapters)}
-	return d, release, nil
+	}, policy: p.s.programmePolicy(parent, winner.candidate), Decoder: winner.decoder, wallStart: winner.sourceWall, format: p.format, overlays: p.prepareProgrammeOverlays(parent, programme, winner.info.Chapters)}
+	return d, winner.release, nil
 }
 
 // startProgrammeDecoder opens a source up to its first picture. A 4K channel
@@ -367,6 +430,9 @@ func (p *scheduleBroadcastPlanner) openProgrammeCandidate(ctx, parent context.Co
 		group += "-viewer-" + strconv.FormatInt(p.user.ID, 10)
 	}
 	caps.ClientID = "channel-input/" + plan.id + "/" + strconv.FormatUint(uint64(candidate.Item.Key), 10)
+	if caps.OpensReadyUHDChannelSource() {
+		caps.ClientID += "/uhd" // opened beside the ordinary copy
+	}
 	var ps *core.PlaySession
 	var err error
 	if candidate.Item.BreakReleaseID != "" && len(candidate.Item.BreakPointsMS) > 0 {

@@ -18,7 +18,6 @@ type programmeSourceState struct {
 	recoveryTried map[core.RatingKey]bool
 	key           core.RatingKey
 	release       string
-	bestFailed    bool // the best copy did not open before this airing
 }
 
 // scheduleBroadcastPlanner snapshots the channel recipe and owns bounded

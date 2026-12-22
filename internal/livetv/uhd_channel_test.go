@@ -3,9 +3,14 @@ package livetv
 import (
 	"context"
 	"errors"
+	"log/slog"
+	"slices"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/transcode"
 )
@@ -58,7 +63,7 @@ type uhdTranscoder struct {
 func (u *uhdTranscoder) Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions) core.Decision {
 	if v := info.Video(); v != nil && v.Codec == "hevc" {
 		if u.plays {
-			return core.Decision{Kind: core.DecisionDirectPlay}
+			return core.Decision{Kind: core.DecisionRemux, VideoCopy: opts.DirectStream}
 		}
 		return core.Decision{Kind: core.DecisionTranscode}
 	}
@@ -76,7 +81,8 @@ func TestUHDChannelThatCannotStartPlaysAt1080p(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		viewer := &session{info: SessionInfo{ID: "v", Channel: c}, user: core.User{ID: 1, IsOwner: true}}
+		viewer := &session{info: SessionInfo{ID: "v", Channel: c}, user: core.User{ID: 1, IsOwner: true},
+			caps: core.ClientCaps{Protocol: "vela", VideoCodecs: []string{"hevc", "h264"}, MaxHeight: 2160, MaxBitrateKbps: 80000}}
 		if err := s.startBroadcast(t.Context(), viewer); err != nil {
 			t.Fatalf("broken=%v: the tune failed: %v", broken, err)
 		}
@@ -204,5 +210,125 @@ func TestUHDChannelNeedsMemoryNow(t *testing.T) {
 	tc := &smallMemoryTranscoder{pictureTranscoder{hw: uhdHardware, cores: 8, measured: uhdMeasured(2.4)}}
 	if p := testService(t, Options{Transcoder: tc}).newLibraryPicture(true, true); p.height != 1080 || p.limit != core.ChannelPictureMemory || p.grant == nil {
 		t.Fatalf("picture with too little memory = %dp limit %q", p.height, p.limit)
+	}
+}
+
+// Every route's real decision, as it reaches a channel: apps stream channels, so
+// one that takes HEVC only as a file does not get 4K.
+func TestUHDChannelAsksWhatAnAppStreams(t *testing.T) {
+	m, err := transcode.New(config.Transcode{TempDir: t.TempDir(), HWAccel: "none"}, slog.New(slog.DiscardHandler), transcode.WithoutHWDetection())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	s := testService(t, Options{Transcoder: m})
+	both := []string{"hevc", "h264"}
+	for name, tc := range map[string]struct {
+		caps core.ClientCaps
+		want bool
+	}{
+		"Vela on Android, TS": {core.ClientCaps{Protocol: "vela", Product: "Vela", Platform: "Android", VideoCodecs: both, AudioCodecs: []string{"aac"}, Containers: []string{"mp4", "mpegts", "ts", "mkv"},
+			HLSContainers: []string{"ts", "fmp4"}, HDR10: true, MaxHeight: 2160, MaxBitrateKbps: 80000}, true},
+		"Vela in a browser, fMP4":   {core.ClientCaps{Protocol: "vela", Product: "Vela", Platform: "Web", VideoCodecs: both, AudioCodecs: []string{"aac"}, Containers: []string{"mp4"}, HLSContainers: []string{"fmp4"}, MaxHeight: 2160}, true},
+		"1080p screen":              {core.ClientCaps{VideoCodecs: both, AudioCodecs: []string{"aac"}, MaxHeight: 1080}, false},
+		"slow connection":           {core.ClientCaps{VideoCodecs: both, AudioCodecs: []string{"aac"}, MaxHeight: 2160, MaxBitrateKbps: 12000}, false},
+		"no HEVC":                   {core.ClientCaps{VideoCodecs: []string{"h264"}, AudioCodecs: []string{"aac"}, MaxHeight: 2160}, false},
+		"HEVC files, H.264 streams": {core.ClientCaps{VideoCodecs: both, TranscodeVideoCodecs: []string{"h264"}, AudioCodecs: []string{"aac"}, Containers: []string{"mkv", "mpegts"}, MaxHeight: 2160}, false},
+		"guide preview":             {core.ClientCaps{VideoCodecs: both, AudioCodecs: []string{"aac"}, MaxHeight: 2160, GuidePreview: true}, false},
+	} {
+		if got := s.playsUHDChannel(tc.caps); got != tc.want {
+			t.Errorf("%s: 4K %v, want %v", name, got, tc.want)
+		}
+	}
+}
+
+type openingPlayback struct {
+	fakePlayback
+	known              bool
+	ordinary, uhd      time.Duration
+	noOrdinary, badUHD bool
+	mu                 sync.Mutex
+	stopped            []string
+}
+
+func (p *openingPlayback) ChannelReadyRelease(_ context.Context, _ *core.User, _ core.RatingKey, c core.ClientCaps) (string, bool) {
+	return "uhd", p.known && c.ChannelPreloadMaxHeight() == 2160
+}
+
+func (p *openingPlayback) PrepareChannel(ctx context.Context, _ *core.User, key core.RatingKey, c core.ClientCaps, _ string) (*core.PlaySession, error) {
+	id, wait, refuse := "ordinary", p.ordinary, p.noOrdinary
+	if c.OpensReadyUHDChannelSource() {
+		id, wait, refuse = "uhd", p.uhd, p.badUHD
+	}
+	select {
+	case <-time.After(wait):
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	if refuse {
+		return nil, core.ErrNotAvailable
+	}
+	return &core.PlaySession{ID: id, Key: key, Info: core.MediaInfo{Duration: 2 * time.Hour, Streams: []core.StreamInfo{{Type: "video", Codec: "h264"}}},
+		Resolution: &core.Resolution{Release: core.Release{ID: id}}}, nil
+}
+func (p *openingPlayback) InputURL(id string) string { return "http://source/" + id }
+func (p *openingPlayback) Stop(id string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.stopped = append(p.stopped, id)
+}
+
+// A tune starts with a 4K copy only if one is known to be ready and opens as
+// fast as the ordinary copy.
+func TestUHDChannelOpensAReadyUHDCopyFirst(t *testing.T) {
+	const s = time.Second
+	for _, tc := range []struct {
+		name   string
+		pb     *openingPlayback
+		height int
+		want   string
+		took   time.Duration
+	}{
+		{"ready", &openingPlayback{known: true, ordinary: s, uhd: s / 2}, 2160, "uhd", s / 2},
+		{"ready just after the ordinary copy", &openingPlayback{known: true, ordinary: s, uhd: s + 100*time.Millisecond}, 2160, "uhd", s + 100*time.Millisecond},
+		{"slow", &openingPlayback{known: true, ordinary: s, uhd: 5 * s}, 2160, "ordinary", s + readyUHDGrace},
+		{"does not open", &openingPlayback{known: true, ordinary: s, uhd: s / 2, badUHD: true}, 2160, "ordinary", s},
+		{"fails while the ordinary copy waits", &openingPlayback{known: true, ordinary: s, uhd: s + 50*time.Millisecond, badUHD: true}, 2160, "ordinary", s + 50*time.Millisecond},
+		{"the only copy", &openingPlayback{known: true, ordinary: s, uhd: 3 * s, noOrdinary: true}, 2160, "uhd", 3 * s},
+		{"none known", &openingPlayback{ordinary: s, uhd: 0}, 2160, "ordinary", s},
+		{"1080p channel", &openingPlayback{known: true, ordinary: s, uhd: 0}, 1080, "ordinary", s},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := transcode.RawFormat{Width: tc.height * 16 / 9, Height: tc.height, FPSNum: 30, FPSDen: 1, SampleRate: 48000, Channels: 2, PixelFormat: "nv12"}
+				runner := &broadcastFakeRunner{decoder: func(context.Context, transcode.DecoderRequest) (transcode.Decoder, error) {
+					return &broadcastFakeDecoder{format: f, closed: make(chan struct{}), value: 90}, nil
+				}}
+				now := time.Now()
+				c := testChannel()
+				p := &scheduleBroadcastPlanner{s: testService(t, Options{Playback: tc.pb, Now: time.Now}), channel: c, user: core.User{ID: 1, IsOwner: true}, format: f, runner: runner, sourceKbps: 3000}
+				if _, err := p.s.SaveChannel(t.Context(), c); err != nil {
+					t.Fatal(err)
+				}
+				now = time.Now()
+				plan := p.programme(Programme{ID: "opening", ChannelID: c.ID, Start: now.Add(-time.Minute), End: now.Add(time.Hour), Item: c.Items[0]})
+				d, release, err := plan.open(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if took := time.Since(now); took != tc.took {
+					t.Errorf("opened after %s, want %s", took, tc.took)
+				}
+				if got := p.sourceStateLocked(plan.id).release; got != tc.want {
+					t.Errorf("opened %q, want %q", got, tc.want)
+				}
+				synctest.Wait()
+				if slices.Contains(tc.pb.stopped, tc.want) {
+					t.Error("the copy on air was stopped")
+				}
+				d.Close()
+				release()
+			})
+		})
 	}
 }

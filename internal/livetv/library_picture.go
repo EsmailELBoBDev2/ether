@@ -176,15 +176,23 @@ func (s *Service) uhdLibraryPicture(p *libraryPicture, measured transcode.Channe
 		return false
 	}
 	p.limit, p.reason = core.ChannelPictureNextStart, pictureReason(core.ChannelPictureNextStart, 0)
-	if !viewer || s.uhdFailed.Load() {
+	stays := func(why string) { s.o.Logger.Info("library channel starts below 4K", "reason", why) }
+	if failed := s.uhdFailed.Load(); !viewer || failed {
+		if failed {
+			stays("the 4K encoder failed earlier")
+		} else {
+			stays("the first viewer does not take it")
+		}
 		return false
 	}
 	if room, ok := s.transcoder().(interface{ UHDChannelMemory() bool }); ok && !room.UHDChannelMemory() {
 		p.limit, p.reason = core.ChannelPictureMemory, pictureReason(core.ChannelPictureMemory, 0)
+		stays("not enough free memory")
 		return false
 	}
 	full := *p
 	if !s.reserveLibraryPicture(&full, 2160) {
+		stays("other work is using the server")
 		return false
 	}
 	p.grant.Release()
@@ -209,8 +217,10 @@ func (s *Service) playsUHDChannel(caps core.ClientCaps) bool {
 		{Index: 0, Type: "video", Codec: "hevc", Profile: "Main", Level: 150, BitDepth: 8, PixelFormat: "yuv420p", Width: 3840, Height: 2160, FrameRate: 30, BitrateKbps: uhdKbps - 192,
 			ColorTransfer: "bt709", ColorPrimaries: "bt709", ColorSpace: "bt709"},
 		{Index: 1, Type: "audio", Codec: "aac", Channels: 2, SampleRate: 48000, BitrateKbps: 128}}}
-	d := tc.Decide(picture, caps, core.DecideOptions{AudioStream: 1, SubtitleStream: -1})
-	return d.Kind == core.DecisionDirectPlay || d.VideoCopy
+	// Channels are always sent as a stream, so ask what the app takes in one, not
+	// which files it opens.
+	d := tc.Decide(picture, caps, core.DecideOptions{DirectStream: true, AudioStream: 1, SubtitleStream: -1})
+	return d.VideoCopy
 }
 
 // pictureSpeed says what the channel check measured.

@@ -35,7 +35,8 @@ type MigrationScript struct {
 
 	// Postgres is the PostgreSQL script split at its top-level semicolons.
 	// It runs in the upgrade transaction before the server listens, unless
-	// one of the two fields below is set.
+	// one of the two fields below is set. For a migration split by an online
+	// open, it contains only the startup statements (postgres_online_split.go).
 	Postgres []string
 	// PostgresCoded migrations are applied by Go code in place of the script.
 	PostgresCoded bool
@@ -53,6 +54,7 @@ type MigrationScript struct {
 func MigrationScripts(since map[string]int) []MigrationScript {
 	ms := registered()
 	_, chunked := splitPostgresChunkMigrations(ms)
+	postgresSplits := postgresSplitPlan(ms)
 	late := make(map[migrationVersion]bool, len(chunked))
 	for _, m := range chunked {
 		late[migrationVersion{m.component, m.version}] = true
@@ -76,6 +78,9 @@ func MigrationScripts(since map[string]int) []MigrationScript {
 			PostgresDeferred: late[migrationVersion{m.component, m.version}] || len(deferredPostgresIndexes(m)) != 0,
 		}
 		if !script.Released {
+			if split, ok := postgresSplits[migrationVersion{m.component, m.version}]; ok {
+				script.Postgres = sqlStatements(split.schema)
+			}
 			// An online upgrade applies an index-only migration in its place
 			// when one it has left to apply was written to run after it
 			// (admit).

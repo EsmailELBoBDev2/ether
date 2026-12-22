@@ -113,11 +113,8 @@ var upgradeRowWorkAllowed = map[store.Dialect]map[string]string{
 		"keep/3 keep_jobs_due":                              "a job of a kept title (its index)",
 	},
 	store.Postgres: {
-		"auth/18 auth_removed_plex_tokens":                               "a Plex sign-in that was removed",
-		"catalog_section_hub_commit/2 catalog_section_hub_pending":       "what a transaction that is still open has changed",
-		"catalog_stored_search_lexicon/5 catalog_search_frequency_delta": "search term counts a commit changed that the fold has not moved yet (none before this upgrade)",
-		"keep/3 keep_jobs": "a job of a kept title",
-		"plex_shelf_generations/3 plex_shelf_generations": "a published Plex shelf",
+		"auth/18 auth_removed_plex_tokens": "a Plex sign-in that was removed",
+		"keep/3 keep_jobs":                 "a job of a kept title",
 	},
 }
 

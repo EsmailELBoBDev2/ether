@@ -6,6 +6,7 @@ import (
 	"errors"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -220,9 +221,9 @@ func TestStartupRaceSkipsBusyProviderUntilNormalLoop(t *testing.T) {
 	})
 	t.Cleanup(release)
 	probe, stopProbe := context.WithTimeout(t.Context(), 2*time.Second)
-	out, raced := f.startupBodyRace(probe, "race-only@x", nil, core.PriorityLive, pools[1:], nil)
+	out := f.startupBodyRace(probe, "race-only@x", nil, core.PriorityLive, pools[1:], nil)
 	stopProbe()
-	if !raced || out.asked != 2 || len(out.missing) != 2 {
+	if out.asked != 2 || len(out.missing) != 2 {
 		t.Fatalf("race admitted %d providers and received %d refusals, want two of each", out.asked, len(out.missing))
 	}
 	if servers[1].BodyRequests("race-only@x") != 0 {
@@ -337,8 +338,8 @@ func TestStartupRaceOnlyCountsBodyRefusals(t *testing.T) {
 	})
 	f := newFetcher(t, providers, Options{UseGroup: true})
 	pools := f.order()
-	out, raced := f.startupBodyRace(t.Context(), "gone@x", []string{"example.test"}, core.PriorityLive, pools, nil)
-	if !raced || len(out.missing) != 1 || out.missing[0].p != pools[0] {
+	out := f.startupBodyRace(t.Context(), "gone@x", []string{"example.test"}, core.PriorityLive, pools, nil)
+	if len(out.missing) != 1 || out.missing[0].p != pools[0] {
 		t.Fatalf("race returned %+v, want only the provider that refused BODY", out)
 	}
 }
@@ -382,6 +383,106 @@ func TestStartupRaceCountsRememberedRefusals(t *testing.T) {
 		}
 		if s.BodyRequests(id) != want {
 			t.Fatalf("provider %d: BODY %d, want %d", i, s.BodyRequests(id), want)
+		}
+	}
+}
+
+// Report incoming winner bytes as the copy opens, without counting the
+// other providers' refusals or their discarded bodies as useful progress.
+func TestStartupRaceReportsProgress(t *testing.T) {
+	const id = "progress@x"
+	payload := bytes.Repeat([]byte("x"), 300<<10)
+	servers, providers := raceFarm(t, 4, 0)
+	addSeg(t, servers[1], id, payload)
+	addSeg(t, servers[2], id, payload)
+	servers[1].SetFault(onBody(nntptest.Fault{BodyDelay: 400 * time.Millisecond, BodyCut: 32 << 10}))
+	servers[2].SetFault(onBody(nntptest.Fault{Delay: 150 * time.Millisecond}))
+	f := newFetcher(t, providers, Options{})
+	var received atomic.Int64
+	ctx := core.WithSourceProgress(startupCtx(t.Context()), &core.SourceProgress{
+		Received: func(n int) { received.Add(int64(n)) },
+	})
+	got, err := f.Body(ctx, id, nil, core.PriorityLive)
+	if err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("Body = %d bytes, %v", len(got), err)
+	}
+	if n := received.Load(); n < int64(len(payload)) || n >= 2*int64(len(payload)) {
+		t.Fatalf("reported %d bytes for a %d-byte winner", n, len(payload))
+	}
+}
+
+// Exercise the unmetered race itself. The contributor's paid fixture uses
+// the ordinary sequential route on this stack.
+func TestStartupRaceWinnerRetryCounts(t *testing.T) {
+	const id = "break@x"
+	payload := bytes.Repeat([]byte("x"), 200<<10)
+	servers, providers := raceFarm(t, 4, 0)
+	addSeg(t, servers[1], id, payload)
+	addSeg(t, servers[3], id, []byte("other provider"))
+	servers[3].SetFault(onBody(nntptest.Fault{Delay: 300 * time.Millisecond}))
+	var asked atomic.Int64
+	servers[1].SetFault(func(cmd, _ string) nntptest.Fault {
+		return nntptest.Fault{Truncate: cmd == "BODY" && asked.Add(1) == 1}
+	})
+	f := newFetcher(t, providers, Options{})
+	pools := f.order()
+	out := f.startupBodyRace(t.Context(), id, nil, core.PriorityLive, pools[1:], nil)
+	if out.winner != pools[1] || out.part == nil || !bytes.Equal(out.part.Data, payload) {
+		t.Fatalf("race did not deliver the winning provider's retried article")
+	}
+	if n := asked.Load(); n != 2 {
+		t.Fatalf("the winning provider was asked %d times, want 2", n)
+	}
+}
+
+func TestStartupRaceCancelKeepsRefusals(t *testing.T) {
+	const id = "gone@x"
+	servers, providers := raceFarm(t, 6, 0)
+	servers[5].SetFault(onBody(nntptest.Fault{Delay: 2600 * time.Millisecond}))
+	f := newFetcher(t, providers, Options{})
+	pools := f.order()
+	deadline, stop := context.WithTimeout(t.Context(), 2*time.Second)
+	defer stop()
+	ctx, cancel := context.WithCancel(startupCtx(deadline))
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := f.Body(ctx, id, nil, core.PriorityLive)
+		done <- err
+	}()
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
+	for !slices.Contains(f.misses.get("<"+id+">"), pools[0].key) ||
+		slices.ContainsFunc(pools[1:5], func(p *pool) bool { return p.bodyMisses.Load() == 0 }) ||
+		servers[5].Stats().Commands["BODY"] == 0 {
+		select {
+		case <-deadline.Done():
+			t.Fatal("providers did not receive and answer their BODY commands")
+		case <-ticker.C:
+		}
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context canceled", err)
+		}
+	case <-deadline.Done():
+		t.Fatal("cancelled BODY did not return")
+	}
+	known := f.misses.get("<" + id + ">")
+	for i, p := range pools {
+		if got, want := slices.Contains(known, p.key), i < 5; got != want {
+			t.Errorf("provider %d remembered = %v, want %v", i, got, want)
+		}
+	}
+	servers[5].SetFault(nil)
+	if _, err := f.Body(startupCtx(deadline), id, nil, core.PriorityLive); !errors.Is(err, core.ErrArticleMissing) {
+		t.Fatalf("second Body: %v, want confirmed absence", err)
+	}
+	for i, s := range servers[:5] {
+		if n := s.BodyRequests(id); n != 1 {
+			t.Errorf("provider %d got %d BODY commands, want 1", i, n)
 		}
 	}
 }

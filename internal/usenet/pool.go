@@ -1464,26 +1464,46 @@ func (p *pool) withConn(ctx context.Context, prio core.Priority, statBatch bool,
 		ctx = context.WithValue(ctx, commandYieldKey{}, &cancel)
 		defer cancel(nil)
 	}
-	var err error
-	preferFresh := false
-	for range attempts {
+	return p.withConnAttempts(ctx, prio, attempts, false, func(preferFresh bool) (*Conn, error) {
 		if slot != nil && p.sem.stats().Size == 1 {
-			return errPlaybackCheckDeferred
+			return nil, errPlaybackCheckDeferred
 		}
 		c, getErr := p.getFor(ctx, prio, nil, nil, preferFresh)
 		if getErr != nil {
 			if context.Cause(ctx) == errPrefetchYield {
-				return errPlaybackCheckDeferred
+				return nil, errPlaybackCheckDeferred
 			}
-			return getErr
+			return nil, getErr
 		}
 		if (slot != nil && p.sem.stats().Size == 1) || !p.sem.startBackgroundCommand(c.prefetchYield, statBatch) {
 			p.put(c, prio)
-			return errPlaybackCheckDeferred
+			return nil, errPlaybackCheckDeferred
+		}
+		return c, nil
+	}, fn)
+}
+
+// withConnAttempts shares transport retry and connection return across normal
+// and startup checkouts. The startup checkout can decline a retry if it would
+// have to wait for a slot.
+func (p *pool) withConnAttempts(ctx context.Context, prio core.Priority, attempts int, startup bool, checkout func(bool) (*Conn, error), fn func(context.Context, *Conn) error) error {
+	var err error
+	preferFresh := false
+	for range attempts {
+		c, getErr := checkout(preferFresh)
+		if getErr != nil {
+			return getErr
 		}
 		reused := c.uses > 0 || !c.idleSince.IsZero()
 		c.uses++
 		err = fn(ctx, c)
+		if startup && c.bodyStarted {
+			reused = false // a socket that sent a BODY didn't fail from idle reuse
+		}
+		if err == errBodyRaceSettled {
+			p.put(c, prio)
+			return err
+		}
 		if err != nil && context.Cause(ctx) == errPrefetchYield {
 			p.put(c, prio)
 			return errPlaybackCheckDeferred

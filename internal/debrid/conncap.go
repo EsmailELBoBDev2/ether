@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -45,12 +46,20 @@ func newConnCap(limit int) *connCap {
 	return &connCap{limit: limit, now: time.Now, open: map[string]int{}, nextDial: map[string]time.Time{}, reduced: map[string]time.Time{}, freed: make(chan struct{}), waiters: map[string][]*dialWaiter{}}
 }
 
+// torBoxCDNHost reports a host name of TorBox's CDN. Its regions use several
+// endings: tb-cdn.io, .st, .cx, .pw and .earth.
+func torBoxCDNHost(host string) bool {
+	labels := strings.Split(strings.ToLower(strings.TrimSuffix(host, ".")), ".")
+	n := len(labels) - 2
+	return n >= 1 && labels[n] == "tb-cdn" && !slices.Contains(labels, "")
+}
+
 // limitLocked is addr's effective cap and, while it is reduced, when the
 // reduction ends.
 func (c *connCap) limitLocked(addr string) (int, time.Time) {
 	limit := c.limit
 	host, _, err := net.SplitHostPort(addr)
-	if err == nil && strings.HasSuffix(strings.TrimSuffix(strings.ToLower(host), "."), ".tb-cdn.io") {
+	if err == nil && torBoxCDNHost(host) {
 		limit = min(limit, torBoxCDNConnections)
 	}
 	until, ok := c.reduced[addr]

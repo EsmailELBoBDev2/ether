@@ -238,3 +238,28 @@ func TestConnCapPriorityOrdering(t *testing.T) {
 		t.Fatalf("admission leaked: waiters=%v open=%v", c.waiters, c.open)
 	}
 }
+
+func TestTorBoxCDNConnectionCap(t *testing.T) {
+	const general = torBoxCDNConnections + 1
+	for host, want := range map[string]int{
+		"nexus-001.wnam.tb-cdn.io":   torBoxCDNConnections,
+		"nexus-001.neur.tb-cdn.st":   torBoxCDNConnections,
+		"nexus-001.latm.tb-cdn.cx":   torBoxCDNConnections,
+		"nexus-001.japn.tb-cdn.pw":   torBoxCDNConnections,
+		"nexus.erth.tb-cdn.earth":    torBoxCDNConnections,
+		"nexus-001.tb-cdn.io":        torBoxCDNConnections,
+		"NEXUS-001.wnam.TB-CDN.io.":  torBoxCDNConnections,
+		"tb-cdn.io":                  general,
+		"tb-cdn.io.example.com":      general,
+		"nexus-001.xtb-cdn.io":       general,
+		".wnam.tb-cdn.io":            general,
+		"a..tb-cdn.io":               general,
+		"nexus-001.tb-cdn":           general,
+		"1.download.real-debrid.com": general,
+		"203.0.113.1":                general,
+	} {
+		if got, _ := newConnCap(general).limitLocked(net.JoinHostPort(host, "443")); got != want {
+			t.Errorf("%s: %d connections, want %d", host, got, want)
+		}
+	}
+}

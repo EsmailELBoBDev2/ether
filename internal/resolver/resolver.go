@@ -1612,7 +1612,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	}
 	if req.Client.BroadcastBitrateKbps > 0 {
 		trace.Limits.BroadcastBitrateKbps = req.Client.BroadcastBitrateKbps
-		trace.Limits.BroadcastSourceMaxHeight = releasepolicy.ChannelSourceMaxHeight
+		trace.Limits.BroadcastSourceMaxHeight = max(releasepolicy.ChannelSourceMaxHeight, req.Client.ChannelPreloadMaxHeight())
 	}
 	if debuggate.Enabled(ctx, s.logger()) {
 		s.logger().Debug("resolver: resolve start",

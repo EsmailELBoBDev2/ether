@@ -25,10 +25,17 @@ const (
 	pluginShelfLastGoodTTL           = time.Minute
 	pluginShelfLastGoodMaxEntries    = 16
 	pluginShelfLastGoodMaxEntryBytes = 512 << 10
-	// One Home screen shares this budget across saved and ordinary shelf
-	// reads from all its plugin libraries.
-	pluginShelfHomeReadBudget = 100 * time.Millisecond
+	// A detached read stays available to the refresh of the screen which
+	// left it out, even when other libraries finish first.
+	pluginShelfLandingTTL = 15 * time.Second
+	// Leave time for Plex to paint and write the ready rows.
+	pluginShelfHomeWriteMargin = 100 * time.Millisecond
+	pluginShelfHomeWait        = 3*time.Second - pluginShelfHomeWriteMargin
+	// Saved rows are a bounded lookup inside the ordinary page allowance.
+	pluginShelfRetainedLookupBudget = 100 * time.Millisecond
 )
+
+type pluginHomeDeadlineKey struct{}
 
 type pluginShelfSnapshot struct {
 	rows    []frontend.Row
@@ -86,12 +93,27 @@ type pluginShelfRead struct {
 	retained []frontend.Row
 }
 
+type pluginShelfRowsWait func() (frontend.PluginShelfRows, bool, error)
+
 // Share only source rows. Each response still applies its own page size,
 // visibility and metadata rendering.
 func (s *Server) readPluginShelfRows(ctx context.Context, pr *Request, sec Section, reader frontend.PluginLibraryRowsReader, candidates []string) (frontend.PluginShelfRows, bool, error) {
+	wait, release := s.beginPluginShelfRows(ctx, pr, sec, reader, candidates)
+	if release != nil {
+		defer release()
+	}
+	return wait()
+}
+
+// Begin the ordinary read before the page needs the result. Waiting and any
+// retained lookup use the shared grace period only when the page collects it.
+func (s *Server) beginPluginShelfRows(ctx context.Context, pr *Request, sec Section, reader frontend.PluginLibraryRowsReader, candidates []string) (pluginShelfRowsWait, func()) {
+	result := func(rows frontend.PluginShelfRows, stale bool, err error) (pluginShelfRowsWait, func()) {
+		return func() (frontend.PluginShelfRows, bool, error) { return rows, stale, err }, nil
+	}
 	rev, known, err := s.homeRevision(ctx, pr.User)
 	if err != nil {
-		return frontend.PluginShelfRows{}, false, err
+		return result(frontend.PluginShelfRows{}, false, err)
 	}
 	dev := plexDevice(pr)
 	dev.ID = ""
@@ -122,7 +144,12 @@ func (s *Server) readPluginShelfRows(ctx context.Context, pr *Request, sec Secti
 	// screen is assembling the same section's rows.
 	ownerOpen := frontend.IsPluginLibraryOpen(ctx) && pr.User != nil && pr.User.IsOwner
 	if len(candidates) == 0 && s.getHost().PageFreshness != nil && !ownerOpen && valid() {
-		return useSnapshot(), false, nil
+		return func() (frontend.PluginShelfRows, bool, error) {
+			if valid() {
+				return useSnapshot(), false, nil
+			}
+			return s.readPluginShelfRows(ctx, pr, sec, reader, candidates)
+		}, nil
 	}
 	canFallback := slices.ContainsFunc(snapshot.rows, func(row frontend.Row) bool { return matchHubID(row.ID, candidates) }) && valid()
 	readKey := key
@@ -134,24 +161,27 @@ func (s *Server) readPluginShelfRows(ctx context.Context, pr *Request, sec Secti
 	if ownerOpen {
 		readKey += "/open"
 	}
-	// The rebuild a landed read triggered takes that read's outcome: its
-	// rows, its partial rows or its error. Starting another read here would
-	// leave the screen without them again.
-	if known && clientHomeBuild(ctx) {
-		if landed := s.landedPluginShelfRead(readKey); landed != nil && responseexpiry.Valid(landed.until, s.now()) {
-			return finishedPluginShelfRows(ctx, landed)
-		}
-	}
-	var retained *pluginShelfRead
-	if known && clientHomeBuild(ctx) && !ownerOpen && len(candidates) == 0 && !valid() {
-		if saved, ok := reader.(frontend.PluginLibraryRetainedRowsReader); ok {
-			retained = s.readRetainedPluginHomeRows(ctx, pr.User, dev, sec, saved)
+	// The next Home build can reuse a detached read's rows or error.
+	if known && buildingHomeScreen(ctx) {
+		if landed := s.landedPluginShelfRead(readKey); landed != nil &&
+			responseexpiry.Valid(landed.until, s.now()) && landed.checks.Valid(ctx) {
+			return func() (frontend.PluginShelfRows, bool, error) {
+				if (landed.err == nil || landed.epoch == frontend.HomeWorkEpoch()) &&
+					responseexpiry.Valid(landed.until, s.now()) && landed.checks.Valid(ctx) {
+					return finishedPluginShelfRows(ctx, landed)
+				}
+				return s.readPluginShelfRows(ctx, pr, sec, reader, candidates)
+			}, nil
 		}
 	}
 	read, err := s.startPluginShelfRead(ctx, readKey, func(work context.Context, read *pluginShelfRead) {
 		work, expiry, _ := responseexpiry.Fork(work)
 		var pending atomic.Bool
-		work = frontend.WithHomeWorkPending(work, func() { pending.Store(true) })
+		pendingCtx := work
+		work = frontend.WithHomeWorkPending(work, func() {
+			pending.Store(true)
+			s.logHomePending(pendingCtx, sec.ID)
+		})
 		result, err := reader.PluginLibraryRows(s.exp().NoProviderWait(work), pr.User, dev, sec.IDString(), "")
 		if err == nil {
 			err = work.Err()
@@ -178,91 +208,150 @@ func (s *Server) readPluginShelfRows(ctx context.Context, pr *Request, sec Secti
 			}
 		}
 	})
-	if err != nil {
-		if errors.Is(err, frontend.ErrNotAvailable) && canFallback && ctx.Err() == nil {
-			return useSnapshot(), true, nil
+	wait := func() (frontend.PluginShelfRows, bool, error) {
+		if ctx.Err() != nil {
+			return frontend.PluginShelfRows{}, false, ctx.Err()
 		}
-		return frontend.PluginShelfRows{}, false, err
-	}
-	defer s.releasePluginShelfRead(readKey, read)
-	if retained != nil {
-		select {
-		case <-read.done:
-			if read.err != nil && pluginShelfErrorStatus(read.err) != http.StatusServiceUnavailable ||
-				read.err == nil && !read.partial && !read.result.ScanTruncated {
-				return finishedPluginShelfRows(ctx, read)
+		if err != nil {
+			if errors.Is(err, frontend.ErrNotAvailable) && canFallback && valid() {
+				return useSnapshot(), true, nil
 			}
-		default:
-			s.finishPluginShelfReadDetached(readKey, read, true)
-		}
-		return finishedPluginShelfRows(ctx, retained)
-	}
-	deferForHome := func() (frontend.PluginShelfRows, bool, error) {
-		s.finishPluginShelfReadDetached(readKey, read, true)
-		frontend.ReportHomeWorkPending(ctx)
-		return frontend.PluginShelfRows{}, false, nil
-	}
-	var cutoff <-chan time.Time
-	if known && clientHomeBuild(ctx) {
-		select {
-		case <-read.done:
-		default:
-			if valid() {
-				// The published rows are current. The read still runs to
-				// its end (an owner's visit reaches the library's open
-				// hook) and publishes its rows for the next screen.
-				s.finishPluginShelfReadDetached(readKey, read, false)
-				return useSnapshot(), false, nil
-			}
-			deadline, err := pluginHomeReadDeadline(ctx)
-			wait := time.Until(deadline)
-			if err != nil || wait <= 0 {
-				return deferForHome()
-			}
-			timer := time.NewTimer(wait)
-			defer timer.Stop()
-			cutoff = timer.C
-		}
-	}
-	// A request for a shelf the published rows still hold is answered from
-	// them at once, as Home is: the read runs on behind it and publishes its
-	// rows for the next request. The answer is not remembered as the shelf's
-	// current cut, since the read may yet replace it.
-	if canFallback {
-		select {
-		case <-read.done:
-		default:
-			s.finishPluginShelfReadDetached(readKey, read, false)
-			return useSnapshot(), true, nil
-		}
-	}
-	select {
-	case <-ctx.Done():
-		return frontend.PluginShelfRows{}, false, ctx.Err()
-	case <-cutoff:
-		return deferForHome()
-	case <-read.done:
-		if err := ctx.Err(); err != nil {
 			return frontend.PluginShelfRows{}, false, err
 		}
-		if read.err != nil && canFallback && valid() &&
-			pluginShelfErrorStatus(read.err) == http.StatusServiceUnavailable {
-			s.log.Warn("using last plugin shelf rows", "section", sec.ID, "err", read.err)
-			return useSnapshot(), true, nil
+		finish := func() (frontend.PluginShelfRows, bool, error) {
+			if err := ctx.Err(); err != nil {
+				return frontend.PluginShelfRows{}, false, err
+			}
+			if read.err != nil && canFallback && valid() &&
+				pluginShelfErrorStatus(read.err) == http.StatusServiceUnavailable {
+				s.log.Warn("using last plugin shelf rows", "section", sec.ID, "err", read.err)
+				return useSnapshot(), true, nil
+			}
+			return finishedPluginShelfRows(ctx, read)
 		}
-		return finishedPluginShelfRows(ctx, read)
+		var retained *pluginShelfRead
+		if known && clientHomeBuild(ctx) && !ownerOpen && len(candidates) == 0 && !valid() {
+			// A ready complete result or an authorization error takes precedence
+			// over the retained copy, even when collected in the same request.
+			preferOrdinary := func() bool {
+				return read.err != nil && pluginShelfErrorStatus(read.err) != http.StatusServiceUnavailable ||
+					read.err == nil && !read.partial && !read.result.ScanTruncated
+			}
+			if saved, ok := reader.(frontend.PluginLibraryRetainedRowsReader); ok {
+				select {
+				case <-read.done:
+					if preferOrdinary() {
+						return finish()
+					}
+				default:
+				}
+				retained = s.readRetainedPluginHomeRows(ctx, pr.User, dev, sec, saved)
+				if retained != nil {
+					select {
+					case <-read.done:
+						if preferOrdinary() {
+							return finish()
+						}
+					default:
+						s.finishPluginShelfReadDetached(readKey, read, true)
+					}
+					return finishedPluginShelfRows(ctx, retained)
+				}
+			}
+		}
+		deferForHome := func() (frontend.PluginShelfRows, bool, error) {
+			s.finishPluginShelfReadDetached(readKey, read, true)
+			if deferred, ok := ctx.Value(homeShelfDeferredKey{}).(*atomic.Bool); ok {
+				deferred.Store(true)
+			} else {
+				frontend.ReportHomeWorkPending(ctx)
+			}
+			s.log.DebugContext(ctx, "Plex Home deferred plugin shelves", "section", sec.ID, "reason", "shelf read deadline")
+			return frontend.PluginShelfRows{}, false, nil
+		}
+		var cutoff <-chan time.Time
+		if known && clientHomeBuild(ctx) {
+			select {
+			case <-read.done:
+			default:
+				if valid() {
+					// The published rows are current. The read still runs to
+					// its end (an owner's visit reaches the library's open
+					// hook) and publishes its rows for the next screen.
+					s.finishPluginShelfReadDetached(readKey, read, false)
+					return useSnapshot(), false, nil
+				}
+				wait := time.Until(pluginHomeReadDeadline(ctx))
+				if wait <= 0 {
+					select {
+					case <-read.done:
+						return finish()
+					default:
+						return deferForHome()
+					}
+				}
+				timer := time.NewTimer(wait)
+				defer timer.Stop()
+				cutoff = timer.C
+			}
+		}
+		// A request for a shelf the published rows still hold is answered from
+		// them at once, as Home is: the read runs on behind it and publishes its
+		// rows for the next request. The answer is not remembered as the shelf's
+		// current cut, since the read may yet replace it.
+		if canFallback && valid() {
+			select {
+			case <-read.done:
+			default:
+				s.finishPluginShelfReadDetached(readKey, read, false)
+				return useSnapshot(), true, nil
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return frontend.PluginShelfRows{}, false, ctx.Err()
+		case <-cutoff:
+			select {
+			case <-read.done:
+				return finish()
+			default:
+				return deferForHome()
+			}
+		case <-read.done:
+			return finish()
+		}
 	}
+	if read == nil {
+		return wait, nil
+	}
+	return wait, func() { s.releasePluginShelfRead(readKey, read) }
 }
 
-func pluginHomeReadDeadline(ctx context.Context) (time.Time, error) {
-	return reqmemo.Do(ctx, "plex:plugin-home-deadline", func() (time.Time, error) {
-		return time.Now().Add(pluginShelfHomeReadBudget), nil
-	})
+func pluginHomeReadDeadline(ctx context.Context) time.Time {
+	deadline, ok := ctx.Value(pluginHomeDeadlineKey{}).(time.Time)
+	if !ok {
+		deadline, _ = reqmemo.Do(ctx, "plex:plugin-home-deadline", func() (time.Time, error) {
+			return time.Now().Add(pluginShelfHomeWait), nil
+		})
+	}
+	if requestDeadline, ok := ctx.Deadline(); ok {
+		requestDeadline = requestDeadline.Add(-pluginShelfHomeWriteMargin)
+		if requestDeadline.Before(deadline) {
+			return requestDeadline
+		}
+	}
+	return deadline
 }
 
 func (s *Server) readRetainedPluginHomeRows(ctx context.Context, user *frontend.User, dev frontend.Device, sec Section, reader frontend.PluginLibraryRetainedRowsReader) *pluginShelfRead {
-	deadline, err := pluginHomeReadDeadline(ctx)
-	if err != nil || !time.Now().Before(deadline) {
+	retainedDeadline, _ := reqmemo.Do(ctx, "plex:plugin-home-retained-deadline", func() (time.Time, error) {
+		return time.Now().Add(pluginShelfRetainedLookupBudget), nil
+	})
+	deadline := pluginHomeReadDeadline(ctx)
+	if retainedDeadline.Before(deadline) {
+		deadline = retainedDeadline
+	}
+	if !time.Now().Before(deadline) {
 		return nil
 	}
 	bounded, cancel := context.WithDeadline(ctx, deadline)
@@ -345,6 +434,9 @@ func (s *Server) startPluginShelfRead(ctx context.Context, key string, load func
 			if work.Err() == nil {
 				read.finished = true
 				publish(read)
+				if read.settleHome && !read.partial {
+					s.landPluginShelfRead(key, read)
+				}
 			}
 			delete(s.pluginShelfReads, key)
 		}
@@ -354,15 +446,9 @@ func (s *Server) startPluginShelfRead(ctx context.Context, key string, load func
 	return read, nil
 }
 
-// finishPluginShelfReadDetached lets a read a Home screen did not wait for
-// run to its end. With settle, the screen was served without the read's
-// rows: the read then hands its outcome to the rebuild and settles Home
-// work, so the screen is rebuilt with them. A read stopped before its end
-// settles too: the rebuild starts a fresh read instead of keeping the
-// partial screen forever. A read that is itself partial settles nothing:
-// the work it reported pending settles when it is done, and the rebuild then
-// reads again. Settling here would rebuild every other pending screen, whose
-// own reads are partial for the same reason, again and again.
+// finishPluginShelfReadDetached keeps a timed-out read alive for Home's
+// background refresh. Each read can land independently. Only a genuine
+// upstream publication advances the shared Home work epoch.
 func (s *Server) finishPluginShelfReadDetached(key string, read *pluginShelfRead, settle bool) {
 	s.pluginShelfReadsMu.Lock()
 	defer s.pluginShelfReadsMu.Unlock()
@@ -377,6 +463,9 @@ func (s *Server) finishPluginShelfReadDetached(key string, read *pluginShelfRead
 	held := s.pluginShelfReads[key] == read
 	if held {
 		read.waiters++
+	} else if read.settleHome && read.finished && !read.partial {
+		// The worker finished between the foreground timeout and detaching.
+		s.landPluginShelfRead(key, read)
 	}
 	s.wg.Add(1)
 	s.pluginShelfWork.Add()
@@ -387,39 +476,38 @@ func (s *Server) finishPluginShelfReadDetached(key string, read *pluginShelfRead
 		if held {
 			s.releasePluginShelfRead(key, read)
 		}
-		s.pluginShelfReadsMu.Lock()
-		settle := !read.superseded && read.settleHome && !(read.finished && read.partial)
-		if settle && read.finished {
-			s.landPluginShelfRead(key, read)
-		}
-		s.pluginShelfReadsMu.Unlock()
-		if settle {
-			frontend.HomeWorkSettled()
-		}
 	}()
 }
 
 type pluginShelfLanding struct {
-	read  *pluginShelfRead
-	epoch uint64
+	read    *pluginShelfRead
+	expires time.Time
 }
 
-// landPluginShelfRead keeps a finished read for the Home rebuilds its
-// settlement causes: those run under the next Home work epoch. Any later
-// settlement means other inputs changed, so a newer build reads again.
-// The rows' own source revision is part of the key. The caller holds
-// pluginShelfReadsMu.
+// landPluginShelfRead holds a bounded set of finished reads for Home builds.
+// Each key scopes the result to its library, permissions and catalogue
+// revisions. Unrelated Home work can settle while those inputs stay current.
+// The caller holds pluginShelfReadsMu.
 func (s *Server) landPluginShelfRead(key string, read *pluginShelfRead) {
-	epoch := frontend.HomeWorkEpoch()
+	if read.superseded || read.result.ScanTruncated || read.err != nil && read.epoch != frontend.HomeWorkEpoch() {
+		return
+	}
+	now := s.now()
+	var oldest string
 	for k, landed := range s.pluginShelfLanded {
-		if landed.epoch <= epoch {
+		if !now.Before(landed.expires) {
 			delete(s.pluginShelfLanded, k)
+		} else if oldest == "" || landed.expires.Before(s.pluginShelfLanded[oldest].expires) {
+			oldest = k
 		}
+	}
+	if _, exists := s.pluginShelfLanded[key]; !exists && len(s.pluginShelfLanded) >= pluginShelfLastGoodMaxEntries {
+		delete(s.pluginShelfLanded, oldest)
 	}
 	if s.pluginShelfLanded == nil {
 		s.pluginShelfLanded = make(map[string]pluginShelfLanding)
 	}
-	s.pluginShelfLanded[key] = pluginShelfLanding{read: read, epoch: epoch + 1}
+	s.pluginShelfLanded[key] = pluginShelfLanding{read: read, expires: now.Add(pluginShelfLandingTTL)}
 }
 
 func (s *Server) landedPluginShelfRead(key string) *pluginShelfRead {
@@ -429,10 +517,8 @@ func (s *Server) landedPluginShelfRead(key string) *pluginShelfRead {
 	if !ok {
 		return nil
 	}
-	if landed.epoch != frontend.HomeWorkEpoch() {
-		if landed.epoch < frontend.HomeWorkEpoch() {
-			delete(s.pluginShelfLanded, key)
-		}
+	if !s.now().Before(landed.expires) || landed.read.err != nil && landed.read.epoch != frontend.HomeWorkEpoch() {
+		delete(s.pluginShelfLanded, key)
 		return nil
 	}
 	if landed.read.err != nil {

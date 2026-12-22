@@ -325,7 +325,7 @@ GET /plugins/runtime-limits
   body "{\"runtimeLimits\":{}}\n"
 GET /plugins/community.example.dispatch/settings
   200 Content-Type="application/json; charset=utf-8" Cache-Control="no-store"
-  body "{\"schema\":{},\"settings\":{}}\n"
+  body "{\"integrationSettingPresence\":{},\"schema\":{},\"settings\":{}}\n"
 GET /plugins/community.example.dispatch/journal
   200 Content-Type="application/json; charset=utf-8" Cache-Control="no-store"
   body "{\"entries\":[]}\n"

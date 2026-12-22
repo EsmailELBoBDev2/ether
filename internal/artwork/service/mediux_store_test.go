@@ -480,3 +480,47 @@ func TestMediUXSelectiveRestoreClosesApplicationWithNoAppliedAssets(t *testing.T
 		})
 	}
 }
+
+func TestMediUXLibraryRevertContinuesAfterAnEpisodeIsRemoved(t *testing.T) {
+	ctx := t.Context()
+	source, _, owner, show, _, episode := mediuxTwoStores(t)
+	set := mediux.Ref{Kind: mediux.Show, ID: 80}
+	// An extracted still belongs to the catalogue, so it is eligible for
+	// replacement and remains the previous image until the episode is removed.
+	extracted := mediuxTestPNG(t, 55)
+	if err := source.uploadSharedArtwork(ctx, episode, frontend.ImageStill,
+		ownerArtworkRow{extracted, "image/png", source.ownerUploadStamp(extracted)}, true); err != nil {
+		t.Fatal(err)
+	}
+	batch, err := source.CreateMediUXLibrary(ctx, owner.ID, MediUXLibraryJob{Phase: "applying"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assets := source.MediUXArtworkVersions(ctx, []MediUXPreviewAsset{
+		mediuxTestAsset("a-card", episode, set, mediux.TitleCard),
+		mediuxTestAsset("b-poster", show, set, mediux.Poster),
+	})
+	selected := mediuxTestPNG(t, 99)
+	images := []MediUXImage{
+		{Asset: assets[0], Data: selected, Type: "image/png"},
+		{Asset: assets[1], Data: selected, Type: "image/png"},
+	}
+	id := MediUXLibraryChild(batch.ID, show)
+	if _, _, err := source.ApplyMediUX(ctx, owner.ID, MediUXPreview{
+		ID: id, LibraryBatch: batch.ID, Target: show, Set: mediux.Set{Ref: set}, Assets: assets,
+	}, images, batch.ID, false, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := source.ManualArtworkDB.ExecContext(ctx, `DELETE FROM catalog_titles WHERE key=?`, episode); err != nil {
+		t.Fatal(err)
+	}
+	if app, n, conflicts, err := source.RevertMediUX(ctx, owner.ID, id, nil); err != nil || n != 2 || !app.Reverted || len(conflicts) != 0 {
+		t.Fatalf("restore = %+v, %d, %v, %v", app, n, conflicts, err)
+	}
+	for _, asset := range assets {
+		row, err := ownerRow(ctx, source.ManualArtworkDB, asset.Key, mediuxSlot(asset.Source.Kind))
+		if err != nil || row.stamp != "" {
+			t.Fatalf("unexpected applied art for %s: %q (%v)", asset.Key, row.stamp, err)
+		}
+	}
+}

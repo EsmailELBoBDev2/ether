@@ -550,7 +550,14 @@ func (a Source) RevertMediUX(ctx context.Context, owner int64, id string, assets
 			}
 		}
 		if err := writeOwnerRow(ctx, tx, asset.Key, kind, old); err != nil {
-			return MediUXApplication{}, 0, nil, err
+			if app.LibraryBatch == "" || !errors.Is(err, core.ErrNotFound) {
+				return MediUXApplication{}, 0, nil, err
+			}
+			// A removed episode has no catalogue slot for its previous still.
+			// Clear its orphaned card and keep restoring the remaining artwork.
+			if err := writeOwnerRow(ctx, tx, asset.Key, kind, ownerArtworkRow{}); err != nil {
+				return MediUXApplication{}, 0, nil, err
+			}
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE artwork_mediux_asset SET reverted=1,prior_data=NULL,prior_type='',prior_stamp='' WHERE application=? AND asset=?`,
 			id, asset.ID); err != nil {

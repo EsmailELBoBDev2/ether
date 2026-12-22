@@ -603,7 +603,7 @@ func (m *ownerMediUX) handleMediUXLibraryMatch(ctx context.Context, art artworks
 		if job.Phase == "applying" {
 			job.InitiallyApplied++
 		}
-	case errors.Is(err, artworkservice.ErrMediUXChanged), errors.Is(err, core.ErrUnsupported):
+	case errors.Is(err, artworkservice.ErrMediUXChanged), errors.Is(err, core.ErrUnsupported), errors.Is(err, core.ErrNotFound):
 		job.Skipped++
 		err = nil
 	}

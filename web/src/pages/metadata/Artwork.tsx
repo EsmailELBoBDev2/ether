@@ -64,8 +64,8 @@ import { normalizePosters, posterPayload } from "../settings/PosterAccounts";
 import { MetadataWorkspace } from "./MetadataWorkspace";
 import {
   CLIENT_OPTIONS,
-  STUDIO_PRESETS,
   applyPresetById,
+  availableBuiltinPresets,
   clientLabel,
   detectPresetId,
   explanationURL,
@@ -762,7 +762,7 @@ export function ArtworkSettings() {
     history.commit(normalized);
     return normalized;
   };
-  const allPresets = [...customPresets, ...STUDIO_PRESETS];
+  const allPresets = [...customPresets, ...availableBuiltinPresets(customPresets)];
   const overlaysActive = inferOverlaysEnabled(draft);
   const draftPresetId = detectPresetId(draft, allPresets);
   const draftLookName =
@@ -773,7 +773,7 @@ export function ArtworkSettings() {
     draft,
     activeScope.library,
     activeScope.client,
-    allPresets,
+    customPresets,
   );
   const effectiveDraftActive = inferOverlaysEnabled(effectiveDraft);
   const effectiveDraftPresetId = detectPresetId(effectiveDraft, allPresets);
@@ -785,7 +785,7 @@ export function ArtworkSettings() {
     preview,
     activeScope.library,
     activeScope.client,
-    allPresets,
+    customPresets,
   );
   const effectivePreviewActive = inferOverlaysEnabled(effectivePreview);
   const shelfCount = Math.min(
@@ -1861,6 +1861,7 @@ export function ArtworkSettings() {
                 </div>
                 <PosterInspector
                   settings={draft}
+                  customPresets={customPresets}
                   selectedId={effectiveSelectedId}
                   measuredLayers={measuredLayers}
                   ageStylePreviews={

@@ -6,7 +6,7 @@ import { t } from "../../i18n";
 import { searchSelectLabels } from "../../i18n/appkit-labels";
 import {
   CLIENT_OPTIONS,
-  STUDIO_PRESETS,
+  availableBuiltinPresets,
   clientLabel,
   type ArtworkMode,
   type QualityStyle,
@@ -26,10 +26,13 @@ export function ruleDisplayName(rule: StyleRule): string {
   return parts.length ? parts.join(" · ") : t("Custom rule");
 }
 
-export function ruleSummary(rule: StyleRule): string {
+export function ruleSummary(rule: StyleRule, customPresets: readonly StudioPreset[]): string {
   const parts: string[] = [];
   if (rule.preset) {
-    const preset = STUDIO_PRESETS.find((p) => p.id === rule.preset);
+    const id = rule.preset.toLowerCase();
+    const preset = [...customPresets, ...availableBuiltinPresets(customPresets)].find(
+      (preset) => preset.id.toLowerCase() === id,
+    );
     parts.push(preset ? preset.name : rule.preset);
   }
   const ov = rule.override;
@@ -221,7 +224,7 @@ export function StyleRuleDrawer({
                   label: p.name,
                   hint: p.description || t("Your presets"),
                 })),
-                ...STUDIO_PRESETS.map((p) => ({
+                ...availableBuiltinPresets(customPresets).map((p) => ({
                   value: p.id,
                   label: p.name,
                   hint: p.description,

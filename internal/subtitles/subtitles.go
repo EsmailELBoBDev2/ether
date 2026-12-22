@@ -143,6 +143,7 @@ type Service struct {
 	// Viewer-driven search results awaiting a pick (see ondemand.go).
 	offersMu sync.Mutex
 	offers   map[offerKey]offer
+	prepared preparedTracks
 
 	correctionMu   sync.Mutex
 	correctFlights flightGroup

@@ -2,10 +2,13 @@ package sessions
 
 import (
 	"context"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/subtitles"
 )
 
 // PlayingSubtitleSession identifies an authenticated playback session. It carries
@@ -116,7 +119,7 @@ func (b *Broker) PreferredSubtitleAtStart(ctx context.Context, a frontend.Sessio
 			b.abortEarlyStartup(early)
 		}
 	}
-	if track, ok := b.advertiseStartupSubtitle(&s, revision); ok {
+	if track, ok := b.advertiseStartupSubtitle(ctx, &s, revision); ok {
 		b.logStartupWait(a, waitStarted, result != nil, "track")
 		return track, true
 	}
@@ -124,7 +127,11 @@ func (b *Broker) PreferredSubtitleAtStart(ctx context.Context, a frontend.Sessio
 	if budget <= 0 {
 		budget = startupSubtitleWait
 	}
-	wait, cancel := context.WithTimeout(ctx, budget)
+	deadline := time.Now().Add(budget)
+	if early != nil && result != nil && !early.deadline.IsZero() && b.deps.StartupSubtitleWait <= 0 {
+		deadline = early.deadline
+	}
+	wait, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 	if result == nil {
 		if early != nil {
@@ -139,7 +146,7 @@ func (b *Broker) PreferredSubtitleAtStart(ctx context.Context, a frontend.Sessio
 		result = make(chan struct{}, 1)
 		if !b.startSubtitleWork(&s, a, revision, result, nil) {
 			// The existing worker may have published after the first check.
-			track, ok := b.advertiseStartupSubtitle(&s, revision)
+			track, ok := b.advertiseStartupSubtitle(ctx, &s, revision)
 			b.logStartupWait(a, waitStarted, false, startupWaitOutcome(ok))
 			return track, ok
 		}
@@ -151,7 +158,7 @@ func (b *Broker) PreferredSubtitleAtStart(ctx context.Context, a frontend.Sessio
 			b.logStartupWait(a, waitStarted, early != nil, "timeout")
 			return core.StreamInfo{}, false
 		}
-		track, ok := b.advertiseStartupSubtitle(&s, revision)
+		track, ok := b.advertiseStartupSubtitle(ctx, &s, revision)
 		b.logStartupWait(a, waitStarted, early != nil, startupWaitOutcome(ok))
 		return track, ok
 	case <-wait.Done():
@@ -165,7 +172,7 @@ type startupSubtitle struct {
 	track    core.StreamInfo
 }
 
-func (b *Broker) advertiseStartupSubtitle(s *brokerSession, revision string) (core.StreamInfo, bool) {
+func (b *Broker) advertiseStartupSubtitle(ctx context.Context, s *brokerSession, revision string) (core.StreamInfo, bool) {
 	epoch := b.subtitleSourceEpoch(s.playID)
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -175,15 +182,31 @@ func (b *Broker) advertiseStartupSubtitle(s *brokerSession, revision string) (co
 		return core.StreamInfo{}, false
 	}
 	track := copyStream(live.startupSubtitle.track)
+	selectTrack := !subtitles.IsPreparedTrack(track.ExternalURL) ||
+		track.Default && acceptsPreparedSubtitle(live.caps) && frontend.StartupSubtitleSelectionAllowed(ctx)
 	live.startupSubtitleID = track.ExternalURL
 	track.ExternalURL = ""
+	track.Default = false
 	// Keep any subtitle already burned into the video.
-	if !live.decision.BurnSubtitles {
+	if selectTrack && !live.decision.BurnSubtitles {
 		track.Default = true
 		// The client's echo of the answer's default is routine telemetry.
 		live.opts.SubtitleStream = track.Index
 	}
 	return track, true
+}
+
+func acceptsPreparedSubtitle(caps core.ClientCaps) bool {
+	if caps.Profiles == nil || caps.Profiles.Subtitles == nil {
+		return true
+	}
+	return slices.ContainsFunc(caps.Profiles.Subtitles, func(profile core.ClientSubtitleProfile) bool {
+		switch strings.ToLower(profile.Format) {
+		case "", "srt", "subrip", "vtt", "webvtt":
+			return strings.EqualFold(profile.Method, "external")
+		}
+		return false
+	})
 }
 
 func (b *Broker) subtitleSourceEpoch(playID string) uint64 {

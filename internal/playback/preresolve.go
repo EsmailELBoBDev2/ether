@@ -1958,6 +1958,9 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 		}
 		e.ready.Do(func() { close(e.done) })
 		m.mu.Unlock()
+		if facts != nil && e.detailPreparation && m.deps.OnDetailTracks != nil {
+			m.deps.OnDetailTracks(title, &u, caps, res.Release, facts.info)
+		}
 		if facts != nil && !facts.info.Estimated {
 			m.RecordReleaseProbe(ctx, res.Release, res.NZB, facts.info)
 		}

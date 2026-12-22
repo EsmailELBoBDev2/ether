@@ -448,23 +448,8 @@ func (s *Server) authenticateLiveGrant(r *http.Request, pr *Request) bool {
 	if !ok {
 		return false
 	}
-	if policy, ok := s.policy().(frontend.UserPolicySource); ok {
-		u = policy.UserPolicy(u)
-	}
-	if fresh, ok := s.policy().(frontend.PlaybackConfirmationPolicy); ok {
-		confirmed, err := fresh.ConfirmPlayback(r.Context(), u, pr.ClientCaps(0).Remote, s.now())
-		if err != nil && !errors.Is(err, frontend.ErrPolicyUnconfirmed) {
-			return false
-		}
-		if err == nil {
-			if confirmed == nil || confirmed.ID != u.ID {
-				return false
-			}
-			u = confirmed
-		} else if policy, ok := s.policy().(frontend.PlaybackAccessPolicy); ok && !policy.CanPlay(u, pr.ClientCaps(0).Remote, s.now()) {
-			return false
-		}
-	} else if policy, ok := s.policy().(frontend.PlaybackAccessPolicy); ok && !policy.CanPlay(u, pr.ClientCaps(0).Remote, s.now()) {
+	u = s.confirmMediaViewer(r.Context(), u, pr.Remote)
+	if u == nil {
 		return false
 	}
 	pr.User = u
@@ -475,7 +460,7 @@ func (s *Server) authenticateLiveGrant(r *http.Request, pr *Request) bool {
 // ownerOnly restricts a handler to the server owner.
 func (s *Server) ownerOnly(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if u := FromContext(r.Context()).User; u == nil || !u.IsOwner {
+		if u := FromContext(r.Context()).User; u == nil || !u.IsOwner || u.Delegated {
 			writeHTTPError(w, http.StatusForbidden)
 			return
 		}

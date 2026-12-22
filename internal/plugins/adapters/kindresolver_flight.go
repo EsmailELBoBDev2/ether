@@ -163,8 +163,12 @@ func (r *KindResolver) resolveSourcesFlight(ctx context.Context, rec pluginitems
 					if err == nil {
 						r.storeCandidates(fk, fl.result.sources)
 					}
-				} else {
+				} else if source != "" {
 					r.storeBoundCandidates(rctx, item, partIdx, fk, fl.result.sources)
+				} else if r.items != nil {
+					// An excluded reply can supply replacement sources, but
+					// it is not the item's full version list.
+					_ = r.items.PublishCandidateParts(rctx, candidateParts(item, partIdx, fl.result.sources))
 				}
 			}
 		}()

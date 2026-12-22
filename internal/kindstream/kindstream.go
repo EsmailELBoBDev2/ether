@@ -30,6 +30,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/logredact"
 	"github.com/braedonsaunders/ether/internal/newznab"
 	"github.com/braedonsaunders/ether/internal/nzb"
+	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/resolver"
 	"github.com/braedonsaunders/ether/internal/safefetch"
 	"github.com/braedonsaunders/ether/internal/stream"
@@ -458,6 +459,10 @@ func ReleaseForSource(src core.PlayableSource) core.Release {
 	if rel.ID == "" {
 		rel.ID = firstNonEmptyStr(rel.InfoHash, rel.NZBRef, rel.TorrentRef, rel.MagnetURL)
 	}
+	rel.Info = releaseparse.Parse(rel.Name)
+	if r.Candidate != nil && r.Candidate.Resolution > 0 {
+		rel.Info.Height = r.Candidate.Resolution
+	}
 	return rel
 }
 
@@ -564,8 +569,10 @@ func routeTieredSources(ctx context.Context, sources []core.PlayableSource, rout
 			continue
 		}
 		tier := *sources[i].Tier
+		picture := relFor(sources[i]).Info
 		j := i + 1
-		for j < len(sources) && sources[j].Tier != nil && *sources[j].Tier == tier {
+		for j < len(sources) && sources[j].Tier != nil && *sources[j].Tier == tier &&
+			resolver.SameVideoTier(picture, relFor(sources[j]).Info) {
 			j++
 		}
 		if j-i < 2 {
@@ -713,7 +720,8 @@ func OpenSources(ctx context.Context, sources []core.PlayableSource, deps Deps) 
 			return isConfirmedSourceFailure(a.err)
 		},
 		Equivalent: func(lead, other int) bool {
-			return sourcesEquivalent(ordered[lead], ordered[other])
+			return sourcesEquivalent(ordered[lead], ordered[other]) &&
+				resolver.SameVideoTier(rels[lead].Info, rels[other].Info)
 		},
 		SpendsGrab: func(i int) bool {
 			return grabs[i]

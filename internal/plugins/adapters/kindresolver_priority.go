@@ -85,6 +85,34 @@ func needsPriorityProbe(order plugins.PlaybackOrder, saved core.PlayableSource) 
 	return rank > 0 || subrank > 0
 }
 
+// higherRankedVideoKnown lets the normal ranked open reconsider a better
+// picture before replaying a previous automatic fallback. The plugin's order
+// and the configured source families still decide which copy leads.
+func (r *KindResolver) higherRankedVideoKnown(ctx context.Context, pluginID string, item core.KindItem, partIdx *int, saved core.PlayableSource, exclude []string, order plugins.PlaybackOrder) bool {
+	savedRelease := playableSourceRelease(saved, item.Title)
+	height := savedRelease.Info.ResolutionTier()
+	if height == 0 {
+		return false
+	}
+	sources, ok, err := r.cachedCandidatesFor(ctx, item, partIdx)
+	if err != nil || !ok {
+		return false
+	}
+	savedRank, savedSubrank := sourceRank(order, saved)
+	for _, src := range r.filterAndOrderCandidates(ctx, pluginID, item, sources, exclude) {
+		rel := playableSourceRelease(src, item.Title)
+		if rel.ID == savedRelease.ID {
+			return false
+		}
+		rank, subrank := sourceRank(order, src)
+		if (rank < savedRank || rank == savedRank && subrank <= savedSubrank) &&
+			rel.Info.ResolutionTier() > height && !r.isSourceBackingOff(src) {
+			return true
+		}
+	}
+	return false
+}
+
 type priorityOpen struct {
 	skipReason string
 	bytes      kindstream.ByteSource

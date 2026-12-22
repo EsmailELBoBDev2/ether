@@ -54,7 +54,7 @@ type raceAnswer struct {
 // startupBodyRace asks unmetered providers with spare capacity for an
 // opening BODY. The first sender wins. A skipped provider remains for the
 // normal loop, as does one that did not give a definitive reply.
-func (f *Fetcher) startupBodyRace(ctx context.Context, id string, groups []string, prio core.Priority, rest []*pool, known []string) (out raceOutcome) {
+func (f *Fetcher) startupBodyRace(ctx context.Context, id string, groups []string, prio core.Priority, rest []*pool, known []string, live *hedgeRace) (out raceOutcome) {
 	var admitted []*pool
 	for _, p := range rest {
 		if p.cfg.Backfill || p.cfg.Metered || slices.Contains(known, p.key) ||
@@ -72,7 +72,7 @@ func (f *Fetcher) startupBodyRace(ctx context.Context, id string, groups []strin
 		p.mu.Unlock()
 		admitted = append(admitted, p)
 	}
-	if len(admitted) < 2 {
+	if len(admitted) < 2 || !live.beginRefusalRace() {
 		for _, p := range admitted {
 			p.sem.Release(prio)
 			p.bodyWG.Done()

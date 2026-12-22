@@ -525,7 +525,7 @@ func (f *Fetcher) fetchPart(ctx context.Context, messageID string, groups []stri
 	if clampPriority(prio) == core.PriorityLive && !core.IsBackgroundCheck(ctx) {
 		return f.bodyLive(ctx, id, groups, progress)
 	}
-	return f.bodyChain(ctx, id, groups, prio, nil, nil)
+	return f.bodyChain(ctx, id, groups, prio, nil, nil, nil)
 }
 
 func articlePart(part *yenc.Part) core.ArticlePart {
@@ -604,7 +604,7 @@ func (f *Fetcher) logBodyFetch(p *pool, prio core.Priority, part *yenc.Part, byt
 
 // bodyChain fetches one article through the ordinary coalesced provider
 // chain. serving, when set, tracks the provider currently being asked.
-func (f *Fetcher) bodyChain(ctx context.Context, id string, groups []string, prio core.Priority, serving *atomic.Pointer[bodyServing], progress *core.ArticleProgress) (*yenc.Part, error) {
+func (f *Fetcher) bodyChain(ctx context.Context, id string, groups []string, prio core.Priority, serving *atomic.Pointer[bodyServing], progress *core.ArticleProgress, startup *hedgeRace) (*yenc.Part, error) {
 	var part *yenc.Part
 	rprio := routePriority(ctx, prio)
 	req := routeReq{prio: rprio}
@@ -613,13 +613,18 @@ func (f *Fetcher) bodyChain(ctx context.Context, id string, groups []string, pri
 		req.joinable = func(p *pool) bool { return p.joinableLimited(id, groups, rprio, articleDecodeLimit(ctx)) }
 	}
 	req.race = func(ctx context.Context, rest []*pool, known []string) raceOutcome {
-		out := f.startupBodyRace(ctx, id, groups, prio, rest, known)
+		out := f.startupBodyRace(ctx, id, groups, prio, rest, known, startup)
 		if out.winner != nil {
 			part = out.part
 		}
 		return out
 	}
 	err := f.each(ctx, id, "fetch-body", req, func(ctx context.Context, p *pool) error {
+		if startup != nil && (p.cfg.Backfill || p.cfg.Metered) {
+			if err := startup.beforePaid(ctx); err != nil {
+				return err
+			}
+		}
 		if core.IsBackgroundCheck(ctx) {
 			prio = core.PriorityPrefetch
 		}

@@ -199,6 +199,79 @@ func TestStartupRacePaidAccountsAreSequential(t *testing.T) {
 	}
 }
 
+func TestStartupStallHedgeFinishesBeforePaidFallback(t *testing.T) {
+	const id = "slow-head@x"
+	servers, providers := raceFarm(t, 3, 0)
+	providers[2].Backfill = true
+	addSeg(t, servers[1], id, []byte("unmetered"))
+	addSeg(t, servers[2], id, []byte("paid"))
+	hedgeStarted := make(chan struct{})
+	ctx, cancel := context.WithTimeout(startupCtx(t.Context()), 3*time.Second)
+	defer cancel()
+	servers[0].SetFault(func(cmd, _ string) nntptest.Fault {
+		if cmd == "BODY" {
+			select {
+			case <-hedgeStarted:
+			case <-ctx.Done():
+			}
+		}
+		return nntptest.Fault{}
+	})
+	var asked atomic.Int32
+	servers[1].SetFault(func(cmd, _ string) nntptest.Fault {
+		if cmd == "BODY" {
+			if asked.Add(1) == 1 {
+				close(hedgeStarted)
+				return nntptest.Fault{BodyDelay: 300 * time.Millisecond}
+			}
+			// The ordinary walk reaching this provider before its hedge
+			// finishes must still wait before spending paid traffic.
+			return nntptest.Fault{Code: 430, Text: "no such article"}
+		}
+		return nntptest.Fault{}
+	})
+	f := newFetcher(t, providers, Options{})
+	fastHedge(f, 50*time.Millisecond)
+	got, err := f.Body(ctx, id, nil, core.PriorityLive)
+	if err != nil || string(got) != "unmetered" {
+		t.Fatalf("Body = %q, %v", got, err)
+	}
+	if servers[2].BodyRequests(id) != 0 {
+		t.Fatal("paid fallback started while the unmetered hedge was active")
+	}
+	if st := statsFor(f, providers[1].ID); st.Hedges != 1 || st.HedgeWins != 1 {
+		t.Fatalf("unmetered hedges = %d, wins = %d", st.Hedges, st.HedgeWins)
+	}
+}
+
+func TestStartupPaidStallStaysSequential(t *testing.T) {
+	const id = "paid-only@x"
+	servers, providers := raceFarm(t, 2, 0)
+	providers[0].Metered, providers[1].Backfill = true, true
+	addSeg(t, servers[1], id, []byte("block fallback"))
+	servers[0].SetFault(onBody(nntptest.Fault{Delay: 200 * time.Millisecond}))
+	f := newFetcher(t, providers, Options{})
+	fastHedge(f, 50*time.Millisecond)
+	first := f.order()[0]
+	servers[1].SetFault(func(cmd, _ string) nntptest.Fault {
+		if cmd == "BODY" && !slices.Contains(f.misses.get("<"+id+">"), first.key) {
+			t.Error("block fallback started before the metered provider answered")
+		}
+		return nntptest.Fault{}
+	})
+	wantBody(t, f, id, "block fallback")
+	for i, server := range servers {
+		if n := server.Stats().Commands["BODY"]; n != 1 {
+			t.Errorf("provider %d received %d BODY commands, want 1", i, n)
+		}
+	}
+	for _, st := range f.Stats() {
+		if st.Hedges != 0 {
+			t.Errorf("paid provider %q launched %d hedges", st.ID, st.Hedges)
+		}
+	}
+}
+
 // A saturated provider remains undecided during the race. The normal loop
 // can wait for it once the available unmetered providers have refused.
 func TestStartupRaceSkipsBusyProviderUntilNormalLoop(t *testing.T) {
@@ -221,7 +294,7 @@ func TestStartupRaceSkipsBusyProviderUntilNormalLoop(t *testing.T) {
 	})
 	t.Cleanup(release)
 	probe, stopProbe := context.WithTimeout(t.Context(), 2*time.Second)
-	out := f.startupBodyRace(probe, "race-only@x", nil, core.PriorityLive, pools[1:], nil)
+	out := f.startupBodyRace(probe, "race-only@x", nil, core.PriorityLive, pools[1:], nil, nil)
 	stopProbe()
 	if out.asked != 2 || len(out.missing) != 2 {
 		t.Fatalf("race admitted %d providers and received %d refusals, want two of each", out.asked, len(out.missing))
@@ -338,7 +411,7 @@ func TestStartupRaceOnlyCountsBodyRefusals(t *testing.T) {
 	})
 	f := newFetcher(t, providers, Options{UseGroup: true})
 	pools := f.order()
-	out := f.startupBodyRace(t.Context(), "gone@x", []string{"example.test"}, core.PriorityLive, pools, nil)
+	out := f.startupBodyRace(t.Context(), "gone@x", []string{"example.test"}, core.PriorityLive, pools, nil, nil)
 	if len(out.missing) != 1 || out.missing[0].p != pools[0] {
 		t.Fatalf("race returned %+v, want only the provider that refused BODY", out)
 	}
@@ -426,7 +499,7 @@ func TestStartupRaceWinnerRetryCounts(t *testing.T) {
 	})
 	f := newFetcher(t, providers, Options{})
 	pools := f.order()
-	out := f.startupBodyRace(t.Context(), id, nil, core.PriorityLive, pools[1:], nil)
+	out := f.startupBodyRace(t.Context(), id, nil, core.PriorityLive, pools[1:], nil, nil)
 	if out.winner != pools[1] || out.part == nil || !bytes.Equal(out.part.Data, payload) {
 		t.Fatalf("race did not deliver the winning provider's retried article")
 	}

@@ -2238,7 +2238,6 @@ func (s *Service) rankCandidatesWith(ctx context.Context, req core.ResolveReques
 // the hosted ranking session, resolver settings and audio languages. The
 // feed evidence pass prepares it once and reuses it for every release.
 type rankEnv struct {
-	channelTrial           bool // an isolated optional-source slate
 	cacheFit               bool
 	keep                   bool
 	consolePin             *core.Release
@@ -2674,7 +2673,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 			}
 			continue
 		}
-		if !env.channelTrial && !s.ChannelSourceAllowed(ctx, sizedForEpisode(rel), req.Client, t) {
+		if !s.ChannelSourceAllowed(ctx, sizedForEpisode(rel), req.Client, t) {
 			clientRejected = true
 			ct.Rejected, ct.Reason = true, "source exceeds channel delivery budget"
 			if trace != nil {
@@ -3048,7 +3047,6 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		}
 		starved := upscaled || lowBitrate
 		keys := keysFor(rel, starved, rc)
-		keys.channelTrial = env.channelTrial
 		if addonOrdered && keys.addonOrder <= 0 {
 			keys.addonOrder = addonPos
 		}

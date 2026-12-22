@@ -1077,6 +1077,23 @@ func (s surfaceLiveTV) Session(ctx context.Context, id string, u *frontend.User)
 	}
 	return h.Session(ctx, id, u)
 }
+
+// SessionWithQuality implements frontend.LiveTVQualityNegotiator.
+func (s surfaceLiveTV) SessionWithQuality(ctx context.Context, id string, u *frontend.User, quality frontend.LiveTVPlaybackQuality) (frontend.LiveTVSessionInfo, error) {
+	if s.appsOffered() && s.app.liveTVRemote() {
+		in := liveTVWorkFor(s.withApp(ctx), u)
+		in.ID, in.Quality = id, quality
+		return callLiveTVWorker[frontend.LiveTVSessionInfo](ctx, s.app, "session", in)
+	}
+	h := s.host()
+	if h == nil {
+		return frontend.LiveTVSessionInfo{}, core.ErrNotAvailable
+	}
+	if negotiate, ok := h.(frontend.LiveTVQualityNegotiator); ok {
+		return negotiate.SessionWithQuality(ctx, id, u, quality)
+	}
+	return h.Session(ctx, id, u)
+}
 func (s surfaceLiveTV) ServeDASH(w http.ResponseWriter, r *http.Request, id string, u *frontend.User) error {
 	if s.appsOffered() && s.app.liveTVRemote() {
 		return s.app.relayLiveTVMedia(w, r, "dash", u, liveTVMediaRequest{ID: id, Surface: s.surface})
@@ -1162,6 +1179,7 @@ func (s surfaceLiveTV) LogoKey() []byte {
 var (
 	_ frontend.LiveTV                   = surfaceLiveTV{}
 	_ frontend.LiveTVGroups             = surfaceLiveTV{}
+	_ frontend.LiveTVQualityNegotiator  = surfaceLiveTV{}
 	_ frontend.LiveTVActivity           = surfaceLiveTV{}
 	_ frontend.LiveTVSearch             = surfaceLiveTV{}
 	_ frontend.LiveGuidePager           = surfaceLiveTV{}

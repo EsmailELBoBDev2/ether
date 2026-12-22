@@ -750,9 +750,9 @@
   "m_0185883da00b43": "Zwykły wygląd tego rzędu",
   "m_01867332f1cafb": "Włącz wczytywanie z wyprzedzeniem i zapisz ustawienia, aby zobaczyć wybór Ethera.",
   "m_018876d0484141": {
-    "one": "Brakuje {count} indeksu bazy danych. Ether czeka, aż skończy się inna praca nad indeksami lub schematem bazy danych, zanim go odbuduje, a następne sprawdzanie bazy danych też spróbuje ponownie. Do tego czasu niektóre rzeczy mogą działać wolniej.",
     "few": "Brakuje {count} indeksów bazy danych. Ether czeka, aż skończy się inna praca nad indeksami lub schematem bazy danych, zanim je odbuduje, a następne sprawdzanie bazy danych też spróbuje ponownie. Do tego czasu niektóre rzeczy mogą działać wolniej.",
     "many": "Brakuje {count} indeksów bazy danych. Ether czeka, aż skończy się inna praca nad indeksami lub schematem bazy danych, zanim je odbuduje, a następne sprawdzanie bazy danych też spróbuje ponownie. Do tego czasu niektóre rzeczy mogą działać wolniej.",
+    "one": "Brakuje {count} indeksu bazy danych. Ether czeka, aż skończy się inna praca nad indeksami lub schematem bazy danych, zanim go odbuduje, a następne sprawdzanie bazy danych też spróbuje ponownie. Do tego czasu niektóre rzeczy mogą działać wolniej.",
     "other": "Brakuje {count} indeksu bazy danych. Ether czeka, aż skończy się inna praca nad indeksami lub schematem bazy danych, zanim je odbuduje, a następne sprawdzanie bazy danych też spróbuje ponownie. Do tego czasu niektóre rzeczy mogą działać wolniej."
   },
   "m_01897119be6de3": "Strumień przekroczyłby bieżący limit jakości",
@@ -1317,9 +1317,9 @@
   "m_0289d417aabbd3": "Filmy i seriale przedstawiające głosy Amerykanów pochodzenia azjatyckiego i mieszkańców wysp Pacyfiku (Kometa MDBList).",
   "m_028a1b9a752fcb": "poza domem",
   "m_028b0892437e5c": {
-    "one": "{count} sezon",
     "few": "{count} sezony",
     "many": "{count} sezonów",
+    "one": "{count} sezon",
     "other": "{count} sezonu"
   },
   "m_028b67fb3c6f36": "Wyślij wiadomość",
@@ -1345,6 +1345,7 @@
   "m_0296a20aa8f93c": "Wydania przechodzą sprawdzanie, a potem zacinają się podczas odtwarzania.",
   "m_02972cc316c23f": "720 pikseli.",
   "m_0297b82795c20e": "Wpisz numer telefonu z kierunkowym kraju lub link wa.me.",
+  "m_0298bb343166a1": "RTX Video można używać z obsługiwanymi materiałami wideo.",
   "m_0299aa5f1366dc": "Nagrody",
   "m_029ae133c37f83": "Test połączenia nie powiódł się",
   "m_029cd1785f9efc": "Ether odtwarza torrent tylko wtedy, gdy usługa debrid może go udostępnić od razu. Torrent nieobecny w pamięci podręcznej zostaje na koncie do pobrania, a wydanie jest tymczasowo pomijane. Po wyłączeniu naciśnięcie „Odtwórz” dla tytułu bez zapisanej kopii wysyła najlepsze wydanie do pierwszej usługi debrid, która je przyjmie. Odtwarzacz informuje, że trwa pobieranie.",
@@ -1427,7 +1428,6 @@
   },
   "m_02bdfbab4723d1": "Plex nie obsługuje typu biblioteki książek.",
   "m_02bf83e654ef07": "Nowy koder",
-  "m_02c1e35cdfc94c": "Zostaw 2, chyba że kilka osób regularnie ogląda jednocześnie, a serwer ma zapas mocy.",
   "m_02c3246ac842ef": "Dlaczego starty się nie udały",
   "m_02c33a7e699a53": "Usuń zasób",
   "m_02c3d5e294dde5": "Wyczyść bloki na każdy dzień",
@@ -1701,9 +1701,9 @@
   "m_033c0e3f33af11": "{source}: {list}",
   "m_033c0ffa896e8e": "Ukryto w aplikacjach {app}. Widzowie mogą dokończyć to, co właśnie oglądają.",
   "m_033d000464b92b": {
-    "one": "{count} obraz zmienił się po podglądzie. Nic nie zostało nadpisane; sprawdź oznaczony obraz i spróbuj ponownie.",
     "few": "{count} obrazy zmieniły się po podglądzie. Nic nie zostało nadpisane; sprawdź oznaczone obrazy i spróbuj ponownie.",
     "many": "{count} obrazów zmieniło się po podglądzie. Nic nie zostało nadpisane; sprawdź oznaczone obrazy i spróbuj ponownie.",
+    "one": "{count} obraz zmienił się po podglądzie. Nic nie zostało nadpisane; sprawdź oznaczony obraz i spróbuj ponownie.",
     "other": "{count} obrazu zmieniło się po podglądzie. Nic nie zostało nadpisane; sprawdź oznaczone obrazy i spróbuj ponownie."
   },
   "m_033d838430bc5f": "Brak",
@@ -1849,9 +1849,9 @@
   "m_038d3ded8e28df": "Zmienia pozycję ramówki w jednorazową emisję. Program zostanie wyemitowany tylko w wybranym dniu, zamiast w powtarzających się dniach tygodnia. Po włączeniu wybierana jest dzisiejsza data. Możesz ją zmienić w polu „Data”.",
   "m_038d6f0a0d4317": "Tylko historia PMS ({count})",
   "m_038dc78cc53160": {
-    "one": "Brakowało {count} indeksu bazy danych. Ether odbudowuje go w tle, a do czasu zakończenia niektóre rzeczy mogą działać wolniej.",
     "few": "Brakowało {count} indeksów bazy danych. Ether odbudowuje je w tle, a do czasu zakończenia niektóre rzeczy mogą działać wolniej.",
     "many": "Brakowało {count} indeksów bazy danych. Ether odbudowuje je w tle, a do czasu zakończenia niektóre rzeczy mogą działać wolniej.",
+    "one": "Brakowało {count} indeksu bazy danych. Ether odbudowuje go w tle, a do czasu zakończenia niektóre rzeczy mogą działać wolniej.",
     "other": "Brakowało {count} indeksu bazy danych. Ether odbudowuje je w tle, a do czasu zakończenia niektóre rzeczy mogą działać wolniej."
   },
   "m_038dd2ada9efe7": "Zmiany dla wybranych osób lub urządzeń w każdej bibliotece",
@@ -2018,6 +2018,7 @@
   "m_03dd984bcc0a7b": "typ pliku",
   "m_03deacbbd311d9": "Co jest w serwisie w Twoim regionie",
   "m_03decd8a1b448d": "Ładowanie Trakt",
+  "m_03df0333e1293e": "Używany jest limit domyślny.",
   "m_03df288cad65cd": "Wyczyścić pamięć podręczną? Usunięte zostanie wszystko, także początki zachowane dla rozpoczętych tytułów; zostaną zapisane ponownie przy następnym odtworzeniu. Najpierw zatrzymaj odtwarzanie.",
   "m_03df8302b49711": "Tryb zawsze nie pasuje domownikom, którzy rzadko potrzebują napisów.",
   "m_03e0409b2c2d28": "{name} jest w użyciu",
@@ -2502,6 +2503,7 @@
   "m_04cfad9ac7c212": "Klucz API tego indeksatora.",
   "m_04cfc3767af270": "{percent} z {length}",
   "m_04d0318611caf1": "Publiczna baza profili Dictionarry używana przez aplikację Profilarr. Ether ją pobiera; nie potrzebujesz Profilarr.",
+  "m_04d06748726c06": "Ogranicza liczbę jednoczesnych konwersji wideo. Gdy wszystkie miejsca są zajęte, strumień wymagający konwersji czeka na zwolnienie miejsca.",
   "m_04d09a0aca17c7": "Adres FlareSolverr używany przez Ether dla witryn z weryfikacją przeglądarki.",
   "m_04d20bc274e35c": "Nie udało się zainstalować: {name}",
   "m_04d290465f4df3": "Zmiany na serwerze nadal wymagają Twojej zgody.",
@@ -3227,7 +3229,6 @@
   "m_064cf27492eeb4": "Online",
   "m_064d1064c1d1f6": "Otwórz Widzów",
   "m_064d5d7a6b3b36": "Konto u dostawcy",
-  "m_064d71b5809d72": "Ogranicza liczbę jednoczesnych konwersji wideo. Gdy wszystkie miejsca są zajęte, strumień wymagający konwersji czeka, aż miejsce się zwolni. Wartość 0 oznacza brak limitu.",
   "m_064e6dd6b7194b": "Nie udało się zapisać hasła. Spróbuj innej nazwy użytkownika.",
   "m_064e795a99e4c9": "Nieużywane definicje",
   "m_064ff264d340fc": "Zgłoszono problem z biblioteką. Oś czasu pokazuje, co urządzenie i Ether robiły podczas nagrywania.",
@@ -3605,9 +3606,9 @@
   "m_0703ff93220709": "Pokazuje playlisty w Vela, aby widzowie mogli je tworzyć i odtwarzać. Wyłączenie je ukrywa, a zapisane playlisty pozostają.",
   "m_07042bc29e739d": "Odczytuje historię oglądania",
   "m_07043058a1b6b5": {
-    "one": "Zapisano {count} partię",
     "few": "Zapisano {count} partie",
     "many": "Zapisano {count} partii",
+    "one": "Zapisano {count} partię",
     "other": "Zapisano {count} partii"
   },
   "m_07046c3da235c0": "Rozmiar wyświetlanych napisów.",
@@ -4544,6 +4545,7 @@
   "m_08dea3f56ac295": "Zatrzymywanie dodatków",
   "m_08def8163a0697": "Maraton serialu",
   "m_08df25b7cc85a5": "Katalog udostępniany bibliotekom przez wtyczkę wraz z liczbą pozycji i stanem działania. „Synchronizuj teraz” ponownie pobiera katalog z wtyczki.",
+  "m_08e061d33b9535": "Kanały działały dalej w 1080p",
   "m_08e0f891ed7c26": "Filmy świąteczne",
   "m_08e161aa889d60": "Wysoka",
   "m_08e164e340384f": "Następna strona",
@@ -6677,7 +6679,6 @@
   "m_0d26766da01b18": "Ścieżka pliku wykonywalnego NVEnc",
   "m_0d26884a6551e6": "Preferowane",
   "m_0d282ee8840b30": "Brak dostępnego odtwarzacza w przeglądarce",
-  "m_0d2836414fa9fe": "Wykryto · bezczynny",
   "m_0d287bf60eef26": "data dodania",
   "m_0d28a6cf5bac94": "Włącz go, aby z niego korzystać.",
   "m_0d2a813afff09a": "Bez dodatkowego obciążenia. Jeśli wszystkie kopie tytułu pochodzą od zablokowanych grup, tytuł będzie nieodtwarzalny.",
@@ -7566,6 +7567,7 @@
   "m_0ee923db1a5e21": "Jeśli żaden widz nie połączył Trakt, listy nie są odczytywane.",
   "m_0ee993ff04e4e4": "startuje z konwersją dla czystego obrazu",
   "m_0eea1f97963d70": "Nie zapisano zapytań DNS spoza serwera.",
+  "m_0eeb4e40f3b923": "Automatycznie. Do uzyskania wiarygodnego wyniku testu sprzętu obowiązuje limit 2.",
   "m_0eec8947af5e58": "Łączy konto Simkl widza po włączeniu Simkl w sekcji „Integracje”. Połącz ponownie, jeśli dostęp do Simkl wygaśnie lub zostanie cofnięty.",
   "m_0eec9207ad6094": "Dodaje dostęp do biblioteki {library}",
   "m_0eece8c569cb8f": "Blokada PIN",
@@ -7966,6 +7968,7 @@
   "m_0f9ebf2c62b6ee": "Najlepsze wydanie często jest wadliwe lub powolne i trzeba czekać na kolejne.",
   "m_0f9f113f8c0335": "Szablon adresu URL plakatu",
   "m_0f9f78acb317c1": "Utrzymano odtwarzanie tam, gdzie to możliwe",
+  "m_0fa00d7dc44db0": "Zacznij od trybu automatycznego. Ustaw limit ręcznie, aby zarezerwować zasoby na inne zadania.",
   "m_0fa0b2d680c03e": "Pulsowanie",
   "m_0fa114f2bd0f53": "limitu",
   "m_0fa2652cc6a8c9": "Wpisz pełny link https:// do publicznej listy.",
@@ -9347,9 +9350,9 @@
   "m_122be4351f2d77": "Bez pułapu.",
   "m_122daa41231f74": "Porządkowanie po aktualizacji",
   "m_122e936e2575b3": {
-    "one": "Plakaty: {size} · {count} plakat",
     "few": "Plakaty: {size} · {count} plakaty",
     "many": "Plakaty: {size} · {count} plakatów",
+    "one": "Plakaty: {size} · {count} plakat",
     "other": "Plakaty: {size} · {count} plakatów"
   },
   "m_122ef520c3f426": "Ether nie mógł odczytać tego wideo. Sprawdź, czy plik wideo nie jest uszkodzony.",
@@ -9967,9 +9970,9 @@
   "m_13678ae8368f4d": "Ramka premiery",
   "m_136941a5645282": "email discord webhook push alerts e-mail powiadomienia alerty",
   "m_136a46416fa720": {
-    "one": "{count} inny przekaz",
     "few": "{count} inne przekazy",
     "many": "{count} innych przekazów",
+    "one": "{count} inny przekaz",
     "other": "{count} innego przekazu"
   },
   "m_136b33665ff706": "Minimalna liczba głosów",
@@ -10439,9 +10442,9 @@
   "m_146441e3b28881": "{viewer} na {device}",
   "m_1464a151ebae01": "0 wyłącza automatyczne kopie zapasowe.",
   "m_1464a5d14565f0": {
-    "one": "Ostatnie odświeżenie nie mogło użyć nowych strumieni dla {names}. Kanał nadal odtwarza swoje wcześniejsze strumienie.",
     "few": "Ostatnie odświeżenie nie mogło użyć nowych strumieni dla {count} kanałów: {names}. Nadal odtwarzają swoje wcześniejsze strumienie.",
     "many": "Ostatnie odświeżenie nie mogło użyć nowych strumieni dla {count} kanałów: {names}. Nadal odtwarzają swoje wcześniejsze strumienie.",
+    "one": "Ostatnie odświeżenie nie mogło użyć nowych strumieni dla {names}. Kanał nadal odtwarza swoje wcześniejsze strumienie.",
     "other": "Ostatnie odświeżenie nie mogło użyć nowych strumieni dla {count} kanału: {names}. Nadal odtwarzają swoje wcześniejsze strumienie."
   },
   "m_1464cb1baed281": "Powiąż ten serwer ze swoim kontem Plex, aby używać webhooków.",
@@ -10722,9 +10725,9 @@
   "m_1501583e38f70e": "Importuj ze Stremio",
   "m_15019bad9d57e4": "Użyj konfiguracji do 1 MiB zawierającej najwyżej 64 konta.",
   "m_1501a01fd1783c": {
-    "one": "{count} obraz został w międzyczasie zmieniony i zachowany",
     "few": "{count} obrazy zostały w międzyczasie zmienione i zachowane",
     "many": "{count} obrazów zostało w międzyczasie zmienionych i zachowanych",
+    "one": "{count} obraz został w międzyczasie zmieniony i zachowany",
     "other": "{count} obrazu zostało w międzyczasie zmienionego i zachowanego"
   },
   "m_1501f61d06a89b": "{day} o {time}",
@@ -11225,9 +11228,9 @@
   "m_15f1faa3e6dd42": "Przywrócona kopia zapasowa ma własne logowania, więc zaloguj się ponownie, aby kontynuować. Raport z przywracania znajdziesz na stronie Kopie zapasowe.",
   "m_15f26c6d40e700": "Gdy tytuł z listy do obejrzenia po raz pierwszy da się odtworzyć, Ether wysyła jedno powiadomienie przez skonfigurowane kanały. Przy serialu wysyła jedno powiadomienie na nowy odcinek bez względu na liczbę obserwujących. Jeśli wysyłka się nie powiedzie, Ether ponowi ją później.",
   "m_15f2cbd474ee63": {
-    "one": "Przywrócono {count} obraz",
     "few": "Przywrócono {count} obrazy",
     "many": "Przywrócono {count} obrazów",
+    "one": "Przywrócono {count} obraz",
     "other": "Przywrócono {count} obrazu"
   },
   "m_15f3354c4589b6": "6 godzin. Puste pole i wartość zero również oznaczają 6 godzin.",
@@ -12217,6 +12220,7 @@
   "m_17c9f6f9b5d04f": "Kino w języku {language} dla Ciebie",
   "m_17cadc628af2e9": "Nowe źródło przewodnika",
   "m_17cc29686354d9": "MediUX dla całej biblioteki",
+  "m_17cc4dc668e677": "Kanały 4K są wstrzymane na godzinę",
   "m_17cd675b91d54e": "Rodzaj harmonogramu",
   "m_17cdee1b29c04a": "Podczas wyszukiwania napisów dodaje możliwość utworzenia ich z dźwięku. Dopiero po wybraniu tej opcji Ether wyodrębnia dźwięk i wysyła go do serwera mowy, który zwraca napisy ze znacznikami czasu. Nie działa według harmonogramu.",
   "m_17ce8ebeb2cbae": "Dodatek Stremio",
@@ -12473,6 +12477,7 @@
   "m_184e2291015e12": "Kolor końca paska od wyniku {score}",
   "m_184e33c0ff4633": "Domyślne sortowanie",
   "m_184e92a994dd30": "Źródło przewodnika",
+  "m_184f0f245c0c6c": "Sprzęt graficzny w krótkim czasie dwa razy przestał tworzyć obraz 4K, dlatego nowe kanały uruchamiają się w 1080p. Ether ponownie spróbuje 4K za godzinę. Jeśli problem się powtarza, zaktualizuj sterownik graficzny.",
   "m_184f8eed14a39d": "Ogranicza liczbę tytułów, które Ether jednocześnie przechowuje lub próbuje wczytać z wyprzedzeniem.",
   "m_185014b2f15258": "Oryginał odtwarza własny język każdego tytułu wraz z językami dźwięku widza. Dowolne akceptuje każdy język.",
   "m_1850bc9040b107": {
@@ -12726,9 +12731,9 @@
   "m_18c906385f1e3e": "Zarządzana półka lokalna",
   "m_18c9c3aea6acfd": "Dostawca nie znalazł modelu lub adresu.",
   "m_18ca7d83d4e206": {
-    "one": "{count} kanał wymaga przewodnika",
     "few": "{count} kanały wymagają przewodnika",
     "many": "{count} kanałów wymaga przewodnika",
+    "one": "{count} kanał wymaga przewodnika",
     "other": "{count} kanału wymaga przewodnika"
   },
   "m_18ca8cb423c46c": "Grupuj kolekcje według",
@@ -12939,9 +12944,9 @@
   "m_191e06ac471741": "Identyfikator wtyczki udostępniającej indeksator.",
   "m_191e51e341ad53": "Możliwości",
   "m_191ea8c421a737": {
-    "one": "{count} nowy obraz z MediUX",
     "few": "{count} nowe obrazy z MediUX",
     "many": "{count} nowych obrazów z MediUX",
+    "one": "{count} nowy obraz z MediUX",
     "other": "{count} nowego obrazu z MediUX"
   },
   "m_19201276bea694": "Wyczyść pamięć podręczną multimediów",
@@ -13394,6 +13399,7 @@
   "m_1a17cde9dd4908": "Utwórz hasło aplikacji w sekcji Połącz aplikacje na swoim koncie.",
   "m_1a1814c852d199": "Ponawiano próby co minutę",
   "m_1a186d58623c4f": "Procesor graficzny nie może teraz płynnie odtwarzać tego filmu.",
+  "m_1a18b7506383d9": "Automatycznie ({count})",
   "m_1a1962c6002610": "Grafika bez tekstu z białą ramką",
   "m_1a198b70da70a8": "Nad regułą {n}: {name}",
   "m_1a19ae5f5f47d8": "Powrót z przerwy",
@@ -13544,9 +13550,9 @@
   "m_1a6655a7f47bc8": "Sprawdzanie Flow…",
   "m_1a67e1bee57d54": "4.",
   "m_1a686a73408ac6": {
-    "one": "{count} plansza odcinka",
     "few": "{count} plansze odcinków",
     "many": "{count} plansz odcinków",
+    "one": "{count} plansza odcinka",
     "other": "{count} planszy odcinka"
   },
   "m_1a6914f2820c9e": "Dołącz do istniejącego klastra",
@@ -13686,7 +13692,6 @@
   "m_1aa9103c95b90b": "Peacock Oryginały",
   "m_1aa92a0715ce45": "Odtwarzaj tylko ten dźwięk",
   "m_1aaa08ca39fc1f": "Magazyn pamięci podręcznej",
-  "m_1aab053b366a09": "Ile filmów można konwertować naraz. Zostaw wartość domyślną, chyba że kilka osób ogląda razem, a komputer sobie nie radzi.",
   "m_1aab4f56504d05": "Wydania do utrzymania w gotowości",
   "m_1aaba345be6106": "Zmieniono pomijanie tytułów ze strony głównej",
   "m_1aabd04546227e": "Wyłącz i włącz automatyczne mapowanie portów lub zaktualizuj przekierowanie routera na bieżący port nasłuchiwania Ether.",
@@ -14410,6 +14415,7 @@
   "m_1c39eacee8e5ef": "Pokaż w Kolekcjach",
   "m_1c3b1d4a7a6c19": "Połowa prędkości",
   "m_1c3c09ee1844a3": "Dokumenty",
+  "m_1c3d2aecae911c": "Wybierz, ile materiałów wideo Ether może konwertować jednocześnie. Tryb automatyczny korzysta z testu sprzętu.",
   "m_1c3d82be2abdf6": "Nazwij ten krok",
   "m_1c3de6b19c1c00": "{list} (seriale)",
   "m_1c3e36505d7e41": "Wyświetlana nazwa konta debrid.",
@@ -14783,7 +14789,6 @@
   "m_1cee3449acf1f4": "Oprogramowanie",
   "m_1cefecb40c7755": "Nie udało się załadować listy: {error}. Wpisz wartości oddzielone przecinkami.",
   "m_1cf087fc3f49b3": "Sprawdź dane i spróbuj ponownie.",
-  "m_1cf0e3a9182828": "2.",
   "m_1cf117df1a5611": "Przestano używać tego indeksatora do czasu zresetowania limitu",
   "m_1cf145a0bed78d": "Nie udało się pobrać listy kanałów. {cause}",
   "m_1cf245279df355": "Wygasa {date} ({when})",
@@ -14927,6 +14932,7 @@
   "m_1d3ab0d7476f93": "Opcjonalnie ogranicz tę regułę do jednego typu mediów dla wyszukiwań i pobrań. Muzyka i Książki dotyczą rodzajów wtyczek, gdy są znane.",
   "m_1d3ac86620eaf5": "Filmy na Netflix",
   "m_1d3b99d23709b4": "Dodano. Sprawdzisz to w następnym kroku.",
+  "m_1d3bf9f7e9af09": "Tryb: {label}",
   "m_1d3c0ccb8ee5cb": "Wybierz profil lub ustaw co najmniej jeden limit.",
   "m_1d3c47697c30ca": "Odrzuć zmiany",
   "m_1d3c790f1682d3": "Podgląd: {name}",

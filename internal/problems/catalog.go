@@ -34,6 +34,7 @@ const (
 	TypeLiveProviderAuth     = "livetv.provider_auth"
 	TypeLiveProviderLimit    = "livetv.provider_limit"
 	TypeLiveGuide            = "livetv.guide"
+	TypeLiveUHDPaused        = "livetv.uhd_paused"
 	TypeLibrarySourceMissing = "library.source_missing"
 	TypeLibrarySync          = "library.sync"
 	TypeMetadata             = "library.metadata"
@@ -517,6 +518,12 @@ var catalog = map[string]spec{
 		summary:     withFact(liveLimitSummary, liveLimitSummaryBare, "max", "max"),
 		alreadyDone: []template{def("livetv.provider_limit.done.kept", "Kept the channels already playing")},
 		fixes:       []fixSpec{link(def("livetv.provider_limit.fix.limit", "Change the connection limit"), "/sources/iptv")},
+	},
+	TypeLiveUHDPaused: {severity: Warning, // resolved when a 4K channel plays again
+		headline:    fixed(def("livetv.uhd_paused.headline", "4K channels are paused for an hour")),
+		summary:     fixed(def("livetv.uhd_paused.summary", "The graphics hardware stopped making 4K video twice in a short time, so new channels start at 1080p. Ether tries 4K again in an hour. If this keeps happening, update the graphics driver.")),
+		alreadyDone: []template{def("livetv.uhd_paused.done.kept", "Kept channels playing at 1080p")},
+		fixes:       []fixSpec{link(fixChannels, "/livetv/channels")},
 	},
 	TypeLiveGuide: {severity: Warning, action: ActionRefreshGuide,
 		headline: fixed(def("livetv.guide.headline", "The guide from {name} isn't updating")),

@@ -21,6 +21,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/playback"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/resolver"
+	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/trackprefs"
 	"github.com/braedonsaunders/ether/internal/transcode"
 )
@@ -306,6 +307,11 @@ func (a *App) buildEncoder(ctx context.Context, cfg config.Config) error {
 		}), transcode.WithHardwareProbeIdle(func() bool {
 			p := ownerPlayback{Playback: a.playback, app: a}
 			return !slices.ContainsFunc(p.localSessions(), core.SessionCountsForLimit)
+		}), transcode.WithChannelCheckReady(func() bool {
+			// A database upgrade keeps the processor and disk busy for a while. One
+			// that no longer moves does not, and must not hold the check back forever.
+			upgrade := store.OnlineUpgrade(context.Background(), a.db)
+			return !upgrade.Pending() || upgrade.Stalled > 0
 		}), transcode.WithSubtitleOpener(a.openTranscodeSubtitle), transcode.WithEncoderObserver(func(sessionID string, started bool, excerpt string) {
 			if !started && excerpt != "" {
 				a.observePlayTimeline(playback.TimelineEvent{
@@ -369,6 +375,7 @@ func (a *App) buildEncoder(ctx context.Context, cfg config.Config) error {
 			go func() {
 				if a.listening.wait(ctx) {
 					tc.StartHardwareDetection()
+					tc.StartChannelCheck(ctx, transcode.CapabilityCachePath(dataDir, "channel-capability.json"))
 				}
 			}()
 		}

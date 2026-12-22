@@ -16,6 +16,36 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
+type preparedTrackTransport func(*http.Request) (*http.Response, error)
+
+func (f preparedTrackTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+func TestPreparedSubtitleSearchPanicReleasesWorkerAndWaiters(t *testing.T) {
+	s := New(Options{
+		Config: config.OpenSubtitles{Enabled: true, APIKey: "offline"}, CacheDir: t.TempDir(),
+		HTTPClient: &http.Client{Transport: preparedTrackTransport(func(*http.Request) (*http.Response, error) {
+			panic("provider transport failed")
+		})},
+	})
+	var work lifecycle.Group
+	defer work.Close()
+	p := automaticFixture()
+	key := s.preparedLookupKey(p, PreparedTrackSource{ReleaseID: "copy"}, p.Languages[0])
+	lookup := s.prepareTrackLookup(work.Start, nil, p, key)
+	select {
+	case <-lookup.done:
+	case <-time.After(time.Second):
+		t.Fatal("search panic left its waiters blocked")
+	}
+	s.prepared.mu.Lock()
+	defer s.prepared.mu.Unlock()
+	if s.prepared.workers != 0 || lookup.until.IsZero() || lookup.settled || lookup.candidate != nil {
+		t.Fatalf("search panic left workers=%d or an invalid lookup: %+v", s.prepared.workers, lookup)
+	}
+}
+
 func TestPreparedSubtitleReturnsBeforeTerminalPausePersists(t *testing.T) {
 	db := store.OpenTest(t)
 	db.SetMaxOpenConns(1)

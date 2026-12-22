@@ -50,7 +50,7 @@ type studioCreditPosterSource struct {
 	winner artwork.PosterImage
 }
 
-func (s *studioCreditPosterSource) GetPosterForStudio(context.Context, *core.Title, string, int, func(context.Context) string) (artwork.PosterImage, error) {
+func (s *studioCreditPosterSource) GetPosterForStudio(context.Context, *core.Title, string, string, int, func(context.Context) string) (artwork.PosterImage, error) {
 	return s.winner, nil
 }
 

@@ -553,6 +553,7 @@ const (
 type resolvedArtwork struct {
 	Poster           string
 	FallbackPoster   string
+	PosterPinned     bool
 	Backdrop         string
 	FallbackBackdrop string
 	BackdropPinned   bool
@@ -592,6 +593,7 @@ func (s *Service) resolveArtwork(ctx context.Context, u *core.User, t *core.Titl
 	chosenBackdrop := choose(v.Backdrops, v.PinnedBackdrop, t.BackdropPath, pref, taste)
 	res.Poster = chosenPoster
 	res.FallbackPoster = chosenPoster
+	res.PosterPinned = v.PinnedPoster != ""
 	res.Backdrop = chosenBackdrop
 	res.FallbackBackdrop = chosenBackdrop
 	res.BackdropPinned = v.PinnedBackdrop != ""

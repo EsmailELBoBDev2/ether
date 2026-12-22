@@ -612,6 +612,13 @@ func (f *Fetcher) bodyChain(ctx context.Context, id string, groups []string, pri
 	if !metered {
 		req.joinable = func(p *pool) bool { return p.joinableLimited(id, groups, rprio, articleDecodeLimit(ctx)) }
 	}
+	req.race = func(ctx context.Context, rest []*pool, known []string) (raceOutcome, bool) {
+		out, ok := f.startupBodyRace(ctx, id, groups, prio, rest, known)
+		if out.winner != nil {
+			part = out.part
+		}
+		return out, ok
+	}
 	err := f.each(ctx, id, "fetch-body", req, func(ctx context.Context, p *pool) error {
 		if core.IsBackgroundCheck(ctx) {
 			prio = core.PriorityPrefetch
@@ -1483,7 +1490,23 @@ func (f *Fetcher) eachOnce(ctx context.Context, id, kind string, req routeReq, o
 		hint = core.ProviderMissHintFrom(ctx)
 	}
 	ordered, balanced := f.orderSnapshot()
-	pools, spill := routePools(ctx, req, known, ordered, balanced)
+	routeOrder := ordered
+	var paid []*pool
+	if kind == "fetch-body" && core.IsStartupArticle(ctx) {
+		unmetered := make([]*pool, 0, len(ordered))
+		for _, p := range ordered {
+			if p.cfg.Backfill || p.cfg.Metered {
+				paid = append(paid, p)
+			} else {
+				unmetered = append(unmetered, p)
+			}
+		}
+		routeOrder = unmetered
+		paid, _ = demoteBeyondRetention(postAge(core.PostedAtFrom(ctx)), paid)
+		paid = demoteMissed(hint, paid, balanced)
+	}
+	pools, spill := routePools(ctx, req, known, routeOrder, balanced)
+	pools = append(pools, paid...)
 	blockExcluded := false
 	if unmeteredPrefetch(ctx, kind) {
 		pools = slices.DeleteFunc(slices.Clone(pools), func(p *pool) bool {
@@ -1523,6 +1546,59 @@ func (f *Fetcher) eachOnce(ctx context.Context, id, kind string, req routeReq, o
 		prevReason  string
 	)
 	debug := debuggate.Enabled(ctx, f.log)
+	// After a refusal, opening articles can race spare unmetered connections.
+	raceable := req.race != nil && startupRaceWanted(ctx, kind)
+	refusals := 0
+	race := func(from int) (served bool, err error) {
+		raceable = false
+		out, raced := req.race(ctx, pools[from:], known)
+		if cerr := ctxErr(ctx); cerr != nil && out.winner == nil {
+			core.StatTraceFrom(ctx).Update(func(s *core.StatTraceStats) { s.Undecided = true })
+			return false, cerr
+		}
+		if !raced {
+			return false, nil
+		}
+		for _, m := range out.missing {
+			// The same bookkeeping as a "no" in the loop below. The loop
+			// counts these providers when it skips them as known.
+			q := m.p
+			directMisses++
+			lastMissing = m.err
+			// A provider skipped for capacity or policy did not answer
+			// this race. Leave it eligible for the ordinary loop.
+			f.misses.add(id, q.key)
+			known = append(known, q.key)
+			if hint != nil {
+				hint.Miss(q.key)
+				if age > 0 && hint.WholeFileMiss(q.key) {
+					q.retention.noteWholeMiss(age)
+				}
+			}
+		}
+		w := out.winner
+		if w == nil {
+			return false, nil
+		}
+		evidence.NoteHost(w.cfg.Host)
+		if hint != nil {
+			hint.Hit(w.key)
+			w.retention.noteHit(age)
+		}
+		return true, nil
+	}
+	if raceable {
+		for _, p := range pools {
+			if slices.Contains(known, p.key) {
+				refusals++
+			}
+		}
+		if refusals >= startupRaceAfter {
+			if served, err := race(0); served || err != nil {
+				return err
+			}
+		}
+	}
 	var claim func()
 providers:
 	for i := 0; i < len(pools); i++ {
@@ -1673,6 +1749,11 @@ providers:
 				}
 				if debug {
 					prevReason = "missing"
+				}
+				if refusals++; raceable && refusals >= startupRaceAfter {
+					if served, err := race(i + 1); served || err != nil {
+						return err
+					}
 				}
 				break attempts
 			case errors.Is(err, ErrInvalidMessageID):

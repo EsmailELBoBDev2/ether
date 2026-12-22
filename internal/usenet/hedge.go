@@ -231,7 +231,9 @@ type bodyServing struct {
 // and goroutine; nothing waits on the hedge machinery.
 func (f *Fetcher) bodyLive(ctx context.Context, id string, groups []string, progress *core.ArticleProgress) (*yenc.Part, error) {
 	h := f.live
-	if h.policy.off || core.IsUsenetCacheFill(ctx) {
+	// Startup reads already have a refusal-triggered race. The live stall
+	// hedge can use paid providers once the primary reaches backfill.
+	if h.policy.off || core.IsUsenetCacheFill(ctx) || core.IsStartupArticle(ctx) {
 		return f.bodyChain(ctx, id, groups, core.PriorityLive, nil, progress)
 	}
 	lf := h.begin(core.StreamKey(ctx))

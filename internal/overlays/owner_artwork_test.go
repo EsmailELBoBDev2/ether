@@ -3,16 +3,21 @@ package overlays
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"image"
 	"image/color"
+	"image/draw"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/braedonsaunders/ether/internal/artwork"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/overlays/landscapelook"
 )
 
 func TestMediUXStudioSuppressesConflictingLayers(t *testing.T) {
@@ -96,6 +101,59 @@ func TestStudioCanvasCreditsOnlyResolvedMediuxArtwork(t *testing.T) {
 			}
 			if tc.withCredit && calls != 1 || !tc.withCredit && calls != 0 {
 				t.Fatalf("resolved artwork credit checked %d times", calls)
+			}
+		})
+	}
+}
+
+func TestStudioLandscapeContainsVerifiedMediuxArtwork(t *testing.T) {
+	s := New(nil, Options{})
+	defer s.Close()
+	art := image.NewRGBA(image.Rect(0, 0, 120, 240))
+	red, green, blue := color.RGBA{R: 255, A: 255}, color.RGBA{G: 255, A: 255}, color.RGBA{B: 255, A: 255}
+	draw.Draw(art, image.Rect(0, 0, 120, 50), image.NewUniform(red), image.Point{}, draw.Src)
+	draw.Draw(art, image.Rect(0, 50, 120, 190), image.NewUniform(green), image.Point{}, draw.Src)
+	draw.Draw(art, image.Rect(0, 190, 120, 240), image.NewUniform(blue), image.Point{}, draw.Src)
+	var data bytes.Buffer
+	if err := png.Encode(&data, art); err != nil {
+		t.Fatal(err)
+	}
+	cfg := Settings{
+		landscapeTarget: true,
+		Canvas:          &CanvasDesign{LandscapeLook: &landscapelook.Settings{Shade: "off"}},
+	}
+	tests := []struct {
+		name        string
+		credit      *artwork.MediuxAttribution
+		top, bottom color.RGBA
+	}{
+		{name: "verified MediUX keeps its edges even without a creator name",
+			credit: &artwork.MediuxAttribution{Revision: "active"}, top: red, bottom: blue},
+		{name: "ordinary source preserves the center crop", top: green, bottom: green},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			canvas := &canvasPreview{landscape: true, MediuxAttribution: tc.credit}
+			ctx := context.WithValue(t.Context(), canvasPreviewKey{}, canvas)
+			if _, err := s.renderStudioPoster(ctx, data.Bytes(), PosterElements{}, nil, nil, cfg, 640); err != nil {
+				t.Fatal(err)
+			}
+			if canvas.Width != 120 || canvas.Height != 68 {
+				t.Fatalf("landscape frame is %dx%d", canvas.Width, canvas.Height)
+			}
+			_, encoded, ok := strings.Cut(canvas.Base, ",")
+			if !ok {
+				t.Fatal("missing preview data")
+			}
+			frame, err := png.Decode(base64.NewDecoder(base64.StdEncoding, strings.NewReader(encoded)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			x := canvas.Width / 2
+			for y, want := range map[int]color.RGBA{2: tc.top, canvas.Height - 3: tc.bottom} {
+				if got := color.RGBAModel.Convert(frame.At(x, y)); got != want {
+					t.Fatalf("preview pixel at row %d = %v, want %v", y, got, want)
+				}
 			}
 		})
 	}

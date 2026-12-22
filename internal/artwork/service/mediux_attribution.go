@@ -72,7 +72,12 @@ func (a Source) MediuxAttribution(ctx context.Context, title *core.Title, kind s
 	if err != nil || !strings.HasSuffix(stamp, ":"+artworkDigest(data)) {
 		return nil
 	}
-	return mediuxStoredCredit(stamp, asset, app)
+	if credit := mediuxStoredCredit(stamp, asset, app); credit != nil {
+		return credit
+	}
+	// Older assets may have no creator name. The matched revision still
+	// identifies this as applied MediUX artwork for the Studio's image fit.
+	return &artwork.MediuxAttribution{Revision: stamp}
 }
 
 func (a Source) currentMediuxCredits(ctx context.Context, keys []core.RatingKey) map[ownerArtworkSlot]*artwork.MediuxAttribution {

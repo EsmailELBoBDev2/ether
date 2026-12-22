@@ -1190,9 +1190,9 @@ func (s *Service) renderPoster(ctx context.Context, data []byte, labels []string
 }
 
 func (s *Service) renderStudioPoster(ctx context.Context, data []byte, elements PosterElements, labels []string, logoBytes []byte, settings Settings, width int) ([]byte, error) {
+	preview, _ := ctx.Value(canvasPreviewKey{}).(*canvasPreview)
 	dst, e := s.decodeAndScale(ctx, data, width)
 	if e != nil {
-		preview, _ := ctx.Value(canvasPreviewKey{}).(*canvasPreview)
 		if preview == nil || ctx.Err() != nil {
 			return nil, e
 		}
@@ -1206,8 +1206,8 @@ func (s *Service) renderStudioPoster(ctx context.Context, data []byte, elements 
 		logoBytes = nil
 	}
 	if settings.usesLandscapeLook() {
-		// Normalize the landscape treatment even when a provider only has a
-		// portrait poster. Preserve the decoded pixels inside the center crop.
+		// The landscape editor uses a consistent 16:9 stage even when
+		// the selected source artwork has different proportions.
 		b := dst.Bounds()
 		w, h := b.Dx(), b.Dy()
 		if goal := (w*9 + 8) / 16; h > goal+1 {
@@ -1216,9 +1216,23 @@ func (s *Service) renderStudioPoster(ctx context.Context, data []byte, elements 
 			w = max(1, goal)
 		}
 		if w != b.Dx() || h != b.Dy() {
-			crop := image.NewRGBA(image.Rect(0, 0, w, h))
-			draw.Draw(crop, crop.Bounds(), dst, image.Pt((b.Dx()-w)/2, (b.Dy()-h)/2), draw.Src)
-			dst = crop
+			frame := image.NewRGBA(image.Rect(0, 0, w, h))
+			if preview != nil && preview.MediuxAttribution != nil {
+				// Keep the pixels at every edge of the applied artwork visible.
+				draw.Draw(frame, frame.Bounds(), image.Black, image.Point{}, draw.Src)
+				fitW, fitH := w, h
+				if w*b.Dy() < h*b.Dx() {
+					fitH = max(1, w*b.Dy()/b.Dx())
+				} else {
+					fitW = max(1, h*b.Dx()/b.Dy())
+				}
+				offset := image.Pt((w-fitW)/2, (h-fitH)/2)
+				target := image.Rect(0, 0, fitW, fitH).Add(offset)
+				scalePoster(frame, target, dst, b, draw.Over)
+			} else {
+				draw.Draw(frame, frame.Bounds(), dst, image.Pt((b.Dx()-w)/2, (b.Dy()-h)/2), draw.Src)
+			}
+			dst = frame
 		}
 	}
 	if e = s.paintStudio(ctx, dst, elements, labels, logoBytes, settings); e != nil {

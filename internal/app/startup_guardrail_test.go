@@ -244,6 +244,11 @@ func TestStartupBeforeListeningIsConstant(t *testing.T) {
 	small := startupWorkBeforeListening(t, 1)
 	large := startupWorkBeforeListening(t, 10)
 	for _, w := range []startupWork{small, large} {
+		// The health monitor asks this beside the start, on a connection of
+		// its own. It costs one load of the schema whatever the library's
+		// size, and can fall before listening in one run and after it in
+		// the other.
+		delete(w.statements, "SELECT 0 FROM sqlite_schema LIMIT 0")
 		if len(w.ffmpeg) != 0 {
 			t.Errorf("startup ran FFmpeg before the server listened:\n%s", strings.Join(w.ffmpeg, "\n"))
 		}

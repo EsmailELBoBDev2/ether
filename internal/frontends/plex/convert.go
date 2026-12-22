@@ -3041,14 +3041,25 @@ func (s *Server) applyProjectedListLeafCounts(ctx context.Context, pr *Request, 
 		if !ok || m == nil {
 			continue
 		}
-		watched := 0
+		var leaves, seasons, watched int
 		if t.Type == frontend.TypeSeason {
-			watched = tally.Seasons[t.Season].Played
+			counts := tally.Seasons[t.Season]
+			leaves, watched = counts.Aired, counts.Played
 		} else {
 			for season, counts := range tally.Seasons {
 				if season > 0 {
+					seasons++
+					leaves += counts.Aired
 					watched += counts.Played
 				}
+			}
+		}
+		// A season summary may be available before the order's episodes are
+		// mirrored. Retain its published totals until there is an aired tally.
+		if len(tally.Seasons) != 0 {
+			m.LeafCount = model.Ptr(leaves)
+			if t.Type == frontend.TypeShow {
+				m.ChildCount = model.Ptr(seasons)
 			}
 		}
 		m.ViewedLeafCount = model.Ptr(watched)
@@ -3268,7 +3279,7 @@ func (s *Server) applyLeafCountsWith(ctx context.Context, pr *Request, items []m
 		item           int
 		episodes       []frontend.Title
 		regularSeasons int
-		ownedShow      bool
+		countSeasons   bool
 		useSharedState bool
 	}
 	var pages []leafPage
@@ -3309,7 +3320,7 @@ func (s *Server) applyLeafCountsWith(ctx context.Context, pr *Request, items []m
 			continue
 		}
 		eps = s.visibleTitles(ctx, pr.User, eps)
-		ownedShow := title.Type == frontend.TypeShow && memo[title.Key].owned
+		countSeasons := title.Type == frontend.TypeShow && (memo[title.Key].owned || s.projectedLeafCountTitle(title))
 		regularSeasons := 0
 		if title.Type == frontend.TypeShow {
 			// A show's totals are its regular episodes, as the catalogue
@@ -3326,7 +3337,7 @@ func (s *Server) applyLeafCountsWith(ctx context.Context, pr *Request, items []m
 			regularSeasons = len(seenSeasons)
 			eps = regular
 			if len(eps) == 0 {
-				if ownedShow {
+				if countSeasons {
 					items[i].ViewedLeafCount = model.Ptr(0)
 					items[i].LeafCount = model.Ptr(0)
 					items[i].ChildCount = model.Ptr(0)
@@ -3347,7 +3358,7 @@ func (s *Server) applyLeafCountsWith(ctx context.Context, pr *Request, items []m
 		if !shared {
 			missingState = append(missingState, eps...)
 		}
-		pages = append(pages, leafPage{i, eps, regularSeasons, ownedShow, shared})
+		pages = append(pages, leafPage{i, eps, regularSeasons, countSeasons, shared})
 	}
 	// Grouped shows and individually scoped seasons can miss the canonical
 	// prefetch. Read their episode state together after resolving membership.
@@ -3371,7 +3382,7 @@ func (s *Server) applyLeafCountsWith(ctx context.Context, pr *Request, items []m
 		// or season reads as watched.
 		items[i].ViewedLeafCount = model.Ptr(viewed)
 		items[i].LeafCount = model.Ptr(len(eps))
-		if page.ownedShow {
+		if page.countSeasons {
 			items[i].ChildCount = model.Ptr(page.regularSeasons)
 		}
 

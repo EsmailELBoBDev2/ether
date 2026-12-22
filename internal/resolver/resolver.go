@@ -1646,7 +1646,7 @@ func (s *Service) searchRescueWithPolicy(ctx context.Context, req core.SearchReq
 		return results, "live-complete"
 	}
 	now := s.now()
-	boundMap(s.searchCache, maxSearchCache, func(e searchCacheEntry) bool { return !now.Before(e.expires) })
+	s.boundSearchCacheLocked(now, len(results))
 	private := gather.PrivateHashes()
 	s.searchCache[key] = searchCacheEntry{results: append([]core.Release(nil), results...), private: private, expires: s.now().Add(s.searchTTL()), refreshed: s.now(), req: req}
 	// Merge rescued results into the primary search cache entry so Play
@@ -1716,7 +1716,7 @@ func (s *Service) searchRescueRows(ctx context.Context, req core.SearchRequest, 
 			return results
 		}
 		now := s.now()
-		boundMap(s.searchCache, maxSearchCache, func(e searchCacheEntry) bool { return !now.Before(e.expires) })
+		s.boundSearchCacheLocked(now, len(results))
 		s.searchCache[key] = searchCacheEntry{results: append([]core.Release(nil), results...), private: private.Hashes(), expires: s.now().Add(s.searchTTL()), refreshed: s.now(), req: req}
 		s.mu.Unlock()
 		if cacheSuffix == "|rescue" {
@@ -2155,7 +2155,7 @@ func (s *Service) storePublishedSearchCacheEntry(entry searchCacheEntry, write *
 		s.mu.Unlock()
 		return
 	}
-	boundMap(s.searchCache, maxSearchCache, func(e searchCacheEntry) bool { return !now.Before(e.expires) })
+	s.boundSearchCacheLocked(now, len(entry.results))
 	ttl := s.searchTTL()
 	if entry.incomplete {
 		ttl = min(ttl, incompleteSearchTTL)

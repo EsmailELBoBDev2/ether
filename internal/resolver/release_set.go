@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/hoststat"
 	"github.com/braedonsaunders/ether/internal/lifecycle"
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -49,7 +50,22 @@ const (
 	// maxReleaseSetTitles bounds the sets held in memory; a set with a
 	// write still queued is never dropped.
 	maxReleaseSetTitles = 1024
+	// releaseSetIdle is how long an unused set stays in memory. A list or
+	// menu that needs it later reads it from the database again. A set with
+	// searched members stays as long as their search answer is valid: they
+	// carry what the database does not store, such as a plugin's reference.
+	releaseSetIdle = 10 * time.Minute
+
+	heldReleaseBytes = 2 << 10 // one release with its strings, measured
+	minHeldReleases  = 40_000
+	maxHeldReleases  = 200_000
 )
+
+// heldReleaseLimit bounds the releases all held sets keep together, by the
+// memory this process may use.
+func heldReleaseLimit() int {
+	return int(min(max(hoststat.OptionalMemoryLimit()/16/heldReleaseBytes, minHeldReleases), maxHeldReleases))
+}
 
 // releaseSetMember is one release of a title's set. rel is its descriptor
 // as stored (what a restart reads back), which is what a list ranks; full
@@ -74,7 +90,12 @@ type releaseSet struct {
 	// is completed by the next one.
 	persisted int
 	queued    bool
+	searched  int       // members that also hold the release as found
+	used      time.Time // last read by a list, a menu or a search
 }
+
+// held is the releases the set keeps in memory.
+func (set *releaseSet) held() int { return len(set.members) + set.searched }
 
 // unwritten reports members the database does not hold yet.
 func (set *releaseSet) unwritten() bool {
@@ -89,6 +110,7 @@ type releaseSetState struct {
 	loading map[core.RatingKey]bool
 	filling bool
 	reads   lifecycle.Activity
+	sweep   *time.Timer // pending dropIdleReleaseSets, nil without held sets
 }
 
 var releaseSetRevisions atomic.Uint64
@@ -125,6 +147,7 @@ func (s *Service) releaseSetFor(ctx context.Context, key core.RatingKey) ([]rele
 	}
 	s.relSets.mu.Lock()
 	if set := s.relSets.sets[key]; set != nil {
+		set.used = s.now()
 		members, rev := slices.Clone(set.members), set.revision
 		s.relSets.mu.Unlock()
 		return members, rev, len(members) > 0
@@ -157,17 +180,71 @@ func (s *Service) keepReleaseSetLocked(key core.RatingKey, set *releaseSet) {
 	if s.relSets.sets == nil {
 		s.relSets.sets = make(map[core.RatingKey]*releaseSet)
 	}
-	if len(s.relSets.sets) >= maxReleaseSetTitles {
-		for k, v := range s.relSets.sets {
-			if !v.unwritten() {
-				delete(s.relSets.sets, k)
-				if len(s.relSets.sets) < maxReleaseSetTitles/2 {
-					break
-				}
-			}
+	set.used = s.now()
+	s.relSets.sets[key] = set
+	s.boundReleaseSetsLocked(key)
+	if s.relSets.sweep == nil {
+		s.relSets.sweep = time.AfterFunc(releaseSetIdle/2, s.dropIdleReleaseSets)
+	}
+}
+
+// boundReleaseSetsLocked drops the least recently used sets once the held
+// ones pass a bound, down to three quarters of it, those with searched
+// members last. keep and sets the database does not hold completely stay.
+func (s *Service) boundReleaseSetsLocked(keep core.RatingKey) {
+	held := 0
+	for _, set := range s.relSets.sets {
+		held += set.held()
+	}
+	limit := heldReleaseLimit()
+	if held <= limit && len(s.relSets.sets) <= maxReleaseSetTitles {
+		return
+	}
+	keys := make([]core.RatingKey, 0, len(s.relSets.sets))
+	for key, set := range s.relSets.sets {
+		if key != keep && !set.unwritten() {
+			keys = append(keys, key)
 		}
 	}
-	s.relSets.sets[key] = set
+	slices.SortFunc(keys, func(a, b core.RatingKey) int {
+		x, y := s.relSets.sets[a], s.relSets.sets[b]
+		if (x.searched > 0) != (y.searched > 0) {
+			if y.searched > 0 {
+				return -1
+			}
+			return 1
+		}
+		return x.used.Compare(y.used)
+	})
+	for _, key := range keys {
+		if held <= limit*3/4 && len(s.relSets.sets) <= maxReleaseSetTitles*3/4 {
+			return
+		}
+		held -= s.relSets.sets[key].held()
+		delete(s.relSets.sets, key)
+	}
+}
+
+// dropIdleReleaseSets forgets the sets nothing used for their idle time, and
+// runs again while any is left.
+func (s *Service) dropIdleReleaseSets() {
+	searchedIdle := max(releaseSetIdle, s.searchTTL())
+	s.relSets.mu.Lock()
+	defer s.relSets.mu.Unlock()
+	now := s.now()
+	for key, set := range s.relSets.sets {
+		idle := releaseSetIdle
+		if set.searched > 0 {
+			idle = searchedIdle
+		}
+		if now.Sub(set.used) >= idle && !set.unwritten() {
+			delete(s.relSets.sets, key)
+		}
+	}
+	s.relSets.sweep = nil
+	if len(s.relSets.sets) > 0 && (s.bgCtx == nil || s.bgCtx.Err() == nil) {
+		s.relSets.sweep = time.AfterFunc(releaseSetIdle/2, s.dropIdleReleaseSets)
+	}
 }
 
 func newReleaseSet() *releaseSet {
@@ -290,6 +367,7 @@ func (s *Service) releaseSetMembersForPage(ctx context.Context, key core.RatingK
 	s.relSets.mu.Lock()
 	defer s.relSets.mu.Unlock()
 	if set := s.relSets.sets[key]; set != nil {
+		set.used = s.now()
 		return slices.Clone(set.members)
 	}
 	if page := s.currentReleaseSetPage(ctx); page != nil {
@@ -345,7 +423,8 @@ func (s *Service) ReleaseSetPublished(t *core.Title) bool {
 		return true
 	}
 	s.relSets.mu.Lock()
-	if s.relSets.sets[t.Key] != nil {
+	if set := s.relSets.sets[t.Key]; set != nil {
+		set.used = s.now()
 		s.relSets.mu.Unlock()
 		return true
 	}
@@ -529,6 +608,7 @@ func (s *Service) addToReleaseSet(key core.RatingKey, results []core.Release, lo
 		full := r
 		set.index[member] = len(set.members)
 		set.members = append(set.members, releaseSetMember{key: member, batch: batch, rel: stored, full: &full})
+		set.searched++
 		added = true
 	}
 	if !added {
@@ -540,7 +620,9 @@ func (s *Service) addToReleaseSet(key core.RatingKey, results []core.Release, lo
 	}
 	set.batches = batch
 	set.revision = releaseSetRevisions.Add(1)
+	set.used = s.now()
 	s.relSets.epoch++
+	s.boundReleaseSetsLocked(key)
 	return key
 }
 

@@ -49,7 +49,7 @@ func (a *App) buildAvailability(upgradeState func() availability.FeedUpgradeStat
 			}
 		}
 	}
-	s, err := availability.New(availability.Deps{FeedUpgradeState: upgradeState, Clustered: a.clustered(), DB: a.db, Config: a.cfg.Read, ConfigGeneration: a.cfg.Generation, Feeds: a.indexers, Catalog: a.catalog, Validator: a.resolver,
+	s, err := availability.New(availability.Deps{Settled: a.settled, FeedUpgradeState: upgradeState, Clustered: a.clustered(), DB: a.db, Config: a.cfg.Read, ConfigGeneration: a.cfg.Generation, Feeds: a.indexers, Catalog: a.catalog, Validator: a.resolver,
 		CacheCheck: a.debrid.CheckCached, CacheCheckFiles: a.debrid.CheckCachedFiles, CachedRelease: a.debrid.KnownCachedRelease, PackFiles: a.debrid.CachedPackMatcher, Search: availability.IndexerSearch(func(ctx context.Context, req core.SearchRequest) ([]core.Release, error) {
 			if a.indexers == nil {
 				return nil, nil

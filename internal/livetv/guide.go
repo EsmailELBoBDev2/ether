@@ -1273,6 +1273,44 @@ func (s *Service) refreshGuideKeys(ctx context.Context) (map[guideKey]bool, erro
 	return used, rows.Err()
 }
 
+// lastProgrammeEnds is when the stored guide of each channel in keys ends. A
+// channel without programmes is absent. It seeks each channel's last entry in
+// livetv_programmes_guide_end: grouping the whole guide instead read every
+// programme, which kept a slow disk busy for minutes after a start.
+func (s *Service) lastProgrammeEnds(ctx context.Context, keys map[guideKey]bool) (map[guideKey]int64, error) {
+	pairs := make([][2]string, 0, len(keys))
+	for k := range keys {
+		pairs = append(pairs, [2]string{k.source, k.guide})
+	}
+	arg, err := json.Marshal(pairs)
+	if err != nil {
+		return nil, err
+	}
+	set := `SELECT json_extract(value,'$[0]') AS source, json_extract(value,'$[1]') AS guide FROM json_each(?)`
+	if store.DialectOf(s.o.DB) == store.Postgres {
+		set = `SELECT value->>0 AS source, value->>1 AS guide FROM json_array_elements(CAST(? AS json))`
+	}
+	rows, err := s.o.DB.QueryContext(ctx, `SELECT k.source, k.guide,
+		(SELECT MAX(p.end_ms) FROM livetv_programmes p WHERE p.source_id=`+guideStorageFor("k.source")+` AND p.channel_id=k.guide)
+		FROM (`+set+`) k`, string(arg))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	ends := make(map[guideKey]int64, len(keys))
+	for rows.Next() {
+		var k guideKey
+		var end sql.NullInt64
+		if err := rows.Scan(&k.source, &k.guide, &end); err != nil {
+			return nil, err
+		}
+		if end.Valid {
+			ends[k] = end.Int64
+		}
+	}
+	return ends, rows.Err()
+}
+
 func (s *Service) planRefreshWith(ctx context.Context, srcs []Source, progEnds map[guideKey]int64) error {
 	if err := s.overlayRefreshStamps(ctx, srcs); err != nil {
 		return err
@@ -1306,22 +1344,12 @@ func (s *Service) planRefreshWith(ctx context.Context, srcs []Source, progEnds m
 				recordEnd(k, end)
 			}
 		} else {
-			rows, err := s.o.DB.QueryContext(ctx, `SELECT source_id, channel_id, MAX(end_ms) FROM livetv_active_programmes GROUP BY source_id, channel_id`)
+			ends, err := s.lastProgrammeEnds(ctx, used)
 			if err != nil {
 				return err
 			}
-			for rows.Next() {
-				var k guideKey
-				var end int64
-				if err = rows.Scan(&k.source, &k.guide, &end); err != nil {
-					rows.Close()
-					return err
-				}
+			for k, end := range ends {
 				recordEnd(k, end)
-			}
-			rows.Close()
-			if err = rows.Err(); err != nil {
-				return err
 			}
 		}
 	}

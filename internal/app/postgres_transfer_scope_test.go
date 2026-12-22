@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/braedonsaunders/ether/internal/clusterconfig"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -47,7 +48,8 @@ func assertPostgresTransferInventory(t *testing.T, db *sql.DB) {
 	for _, tc := range []struct {
 		want, query string
 	}{
-		{store.PostgresTransferTableCatalog, `SELECT relname FROM pg_class WHERE relnamespace=current_schema()::regnamespace AND relkind='r'`},
+		{store.PostgresTransferTableCatalog, `SELECT relname FROM pg_class WHERE relnamespace=current_schema()::regnamespace AND relkind='r'
+			AND relname NOT IN ('logical_restore_state','logical_restore_indexes','logical_import_receipts')`},
 		{store.PostgresTransferTriggerCatalog, `SELECT c.relname||':'||t.tgname FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid
 			WHERE c.relnamespace=current_schema()::regnamespace AND NOT t.tgisinternal`},
 	} {
@@ -142,6 +144,9 @@ func TestPostgresMoveKeepsSharedSchemaObjects(t *testing.T) {
 	}
 	row(target, "invites_links", 42)
 	exec(target, "DROP TABLE invites_links")
+	if err := clusterconfig.CheckDestination(ctx, dsn.String()); err != nil {
+		t.Fatalf("setup refused the shared destination before Ether created any tables: %v", err)
+	}
 	move, err = store.OpenOnlineMove(ctx, opts)
 	if err != nil {
 		t.Fatal(err)

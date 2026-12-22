@@ -370,6 +370,70 @@ func schemaTables(ctx context.Context, q queryer) ([]string, error) {
 	return out, rows.Err()
 }
 
+// CountPostgresTransferTables counts Ether's tables when checking a setup
+// destination. Tables belonging to other applications or extensions do not
+// make the destination nonempty.
+func CountPostgresTransferTables(ctx context.Context, db *sql.DB) (int, error) {
+	tables, err := schemaTables(ctx, db)
+	return len(tables), err
+}
+
+// Each foreign-key component has to be truncated together. Packing
+// independent components keeps the usual transaction's lock count bounded.
+func restoreTableBatches(ctx context.Context, q queryer, tables []string) ([][]string, error) {
+	parent := make(map[string]string, len(tables))
+	for _, table := range tables {
+		parent[table] = table
+	}
+	root := func(table string) string {
+		for parent[table] != table {
+			table = parent[table]
+		}
+		return table
+	}
+	rows, err := q.QueryContext(ctx, `SELECT c.relname,p.relname
+		FROM pg_constraint f JOIN pg_class c ON c.oid=f.conrelid JOIN pg_class p ON p.oid=f.confrelid
+		WHERE f.contype='f' AND c.relnamespace=current_schema()::regnamespace AND p.relnamespace=c.relnamespace`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var child, referenced string
+		if err := rows.Scan(&child, &referenced); err != nil {
+			return nil, err
+		}
+		if parent[child] != "" && parent[referenced] != "" {
+			parent[root(child)] = root(referenced)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	groups := map[string][]string{}
+	for _, table := range tables {
+		key := root(table)
+		groups[key] = append(groups[key], table)
+	}
+	var batches [][]string
+	var batch []string
+	for _, table := range tables {
+		group := groups[table]
+		if len(group) == 0 {
+			continue
+		}
+		if len(batch) > 0 && len(batch)+len(group) > restoreStepTables {
+			batches = append(batches, batch)
+			batch = nil
+		}
+		batch = append(batch, group...)
+	}
+	if len(batch) != 0 {
+		batches = append(batches, batch)
+	}
+	return batches, nil
+}
+
 // occupiedTables returns the tables that hold at least one row, a few
 // tables per step so the read does not lock the whole schema at once.
 func occupiedTables(ctx context.Context, run *restoreRun, tables []string) ([]string, error) {
@@ -476,13 +540,17 @@ func resetRestore(ctx context.Context, run *restoreRun) error {
 	if err != nil {
 		return err
 	}
-	if len(tables) > 0 {
-		names := make([]string, 0, len(tables))
-		for _, table := range tables {
+	batches, err := restoreTableBatches(ctx, run.tx, tables)
+	if err != nil {
+		return err
+	}
+	for _, batch := range batches {
+		names := make([]string, 0, len(batch))
+		for _, table := range batch {
 			names = append(names, "ONLY "+postgresTransferName(schema, table))
 		}
 		if _, err := run.tx.ExecContext(ctx, `TRUNCATE `+strings.Join(names, ",")+` RESTRICT`); err != nil {
-			return fmt.Errorf("clear unfinished restore: %w", restrictPostgresTransfer(err))
+			return fmt.Errorf("clear unfinished restore: %w", restrictPostgresTransfer(err, batch[0]))
 		}
 		if _, err := run.step(ctx); err != nil {
 			return err

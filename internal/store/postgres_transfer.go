@@ -13,6 +13,14 @@ import (
 
 type postgresTransferSchemaKey struct{}
 
+// PostgresTransferConflict identifies an object the owner must resolve before
+// a move or restore can proceed. Name comes from the inspected schema.
+type PostgresTransferConflict struct{ Name string }
+
+func (e *PostgresTransferConflict) Error() string {
+	return fmt.Sprintf("PostgreSQL object %s conflicts with the transfer", e.Name)
+}
+
 func postgresTransferSchema(ctx context.Context, q queryer) (string, error) {
 	var schema string
 	err := q.QueryRowContext(ctx, `SELECT COALESCE(current_schema(),'')`).Scan(&schema)
@@ -103,7 +111,22 @@ func checkPostgresTransferTarget(ctx context.Context, q queryer) (string, error)
 }
 
 func transferCollision(schema, name string) error {
-	return fmt.Errorf("the PostgreSQL target has %s without Ether's migration records. Use a separate database", postgresTransferName(schema, name))
+	return fmt.Errorf("target has no matching Ether migration records: %w", &PostgresTransferConflict{Name: postgresTransferName(schema, name)})
+}
+
+// CheckPostgresTransferDestination checks whether a destination can run
+// Ether's migrations, before the move opens it for writes.
+func CheckPostgresTransferDestination(ctx context.Context, db *sql.DB) error {
+	_, err := checkPostgresTransferDestination(ctx, db)
+	return err
+}
+
+func checkPostgresTransferDestination(ctx context.Context, q queryer) (string, error) {
+	schema, err := checkPostgresTransferTarget(ctx, q)
+	if err != nil {
+		return "", err
+	}
+	return schema, checkPendingTransferNames(ctx, q, schema)
 }
 
 var transferTableDDL = regexp.MustCompile(`(?is)^(CREATE|DROP|ALTER)\s+(?:UNLOGGED\s+)?TABLE\s+(?:IF\s+(?:NOT\s+)?EXISTS\s+)?"?([a-z_][a-z_0-9]*)"?(?:\s+RENAME\s+TO\s+"?([a-z_][a-z_0-9]*)"?)?`)
@@ -156,7 +179,7 @@ func checkPendingTransferNames(ctx context.Context, q queryer, schema string) er
 				if renamed != "" && occupied[renamed] && !created[renamed] {
 					name = renamed
 				}
-				return fmt.Errorf("a pending Ether migration needs the PostgreSQL name %s. Use a separate database", postgresTransferName(schema, name))
+				return fmt.Errorf("a pending Ether migration needs this name: %w", &PostgresTransferConflict{Name: postgresTransferName(schema, name)})
 			}
 			switch strings.ToUpper(ddl[1]) {
 			case "CREATE":
@@ -199,7 +222,7 @@ func checkPostgresTransferLinks(ctx context.Context, q queryer) error {
 }
 
 func linkedPostgresTable(name string) error {
-	return fmt.Errorf("Another program's table is linked to Ether's (%s). Remove that link or use a separate database.", name)
+	return fmt.Errorf("another program's table is linked to Ether: %w", &PostgresTransferConflict{Name: name})
 }
 
 func checkPostgresTransferTriggers(ctx context.Context, q queryer) error {
@@ -215,16 +238,16 @@ func checkPostgresTransferTriggers(ctx context.Context, q queryer) error {
 			return err
 		}
 		if postgresTransferTables[table] && name != moveAccountTrigger && !postgresTransferTriggers[table+":"+name] {
-			return fmt.Errorf("another program's trigger %q is attached to Ether's table %q. Remove that link or use a separate database", name, table)
+			return fmt.Errorf("another program's trigger is attached to Ether: %w", &PostgresTransferConflict{Name: postgresTransferName(table, name)})
 		}
 	}
 	return rows.Err()
 }
 
-func restrictPostgresTransfer(err error) error {
+func restrictPostgresTransfer(err error, table string) error {
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && (pgErr.Code == "0A000" || pgErr.Code == "2BP01") {
-		return linkedPostgresTable(pgErr.Detail)
+		return errors.Join(linkedPostgresTable(table), err)
 	}
 	return err
 }

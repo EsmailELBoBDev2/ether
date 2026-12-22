@@ -203,6 +203,9 @@ func checkDestination(ctx context.Context, db *sql.DB) error {
 	if err != nil {
 		return err
 	}
+	if err := store.CheckPostgresTransferDestination(ctx, db); err != nil {
+		return err
+	}
 	if tables != 0 {
 		// An earlier move or setup that failed leaves Ether's empty tables
 		// behind; copying into them again is safe.
@@ -225,8 +228,8 @@ func inspectDestination(ctx context.Context, db *sql.DB) (int, error) {
 	if v < 140000 {
 		return 0, setupNotice(extend.T("Use PostgreSQL 14 or newer.").Source)
 	}
-	var tables int
-	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = current_schema() AND c.relkind IN ('r', 'p')`).Scan(&tables); err != nil {
+	tables, err := store.CountPostgresTransferTables(ctx, db)
+	if err != nil {
 		return 0, setupNotice(extend.T("Ether could not inspect the PostgreSQL schema. Check the connection and permissions.").Source)
 	}
 	return tables, nil

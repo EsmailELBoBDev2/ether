@@ -3,6 +3,7 @@ package store
 import (
 	"bytes"
 	"database/sql"
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -33,7 +34,8 @@ func TestPostgresMoveRefusesNamesBeforeMigrating(t *testing.T) {
 			if move != nil {
 				move.Close()
 			}
-			if err == nil || !strings.Contains(err.Error(), name) || !strings.Contains(err.Error(), "separate database") {
+			var conflict *PostgresTransferConflict
+			if !errors.As(err, &conflict) || !strings.Contains(conflict.Name, name) {
 				t.Fatalf("same-name table should refuse before migrations: %v", err)
 			}
 			var row string
@@ -44,6 +46,25 @@ func TestPostgresMoveRefusesNamesBeforeMigrating(t *testing.T) {
 				t.Fatal("refusal wrote Ether migrations to the target")
 			}
 		})
+	}
+}
+
+func TestPostgresRestoreBatchesKeepForeignKeysTogether(t *testing.T) {
+	pgURL(t)
+	db := OpenTest(t)
+	ctx := t.Context()
+	tables := []string{"storetest_child"}
+	for i := 0; i < restoreStepTables; i++ {
+		tables = append(tables, fmt.Sprintf("independent_%d", i))
+	}
+	tables = append(tables, "storetest_links")
+	batches, err := restoreTableBatches(ctx, db, tables)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(batches) != 2 || len(batches[0]) != restoreStepTables || len(batches[1]) != 2 ||
+		batches[1][0] != "storetest_child" || batches[1][1] != "storetest_links" {
+		t.Fatalf("linked tables split across restore batches: %v", batches)
 	}
 }
 

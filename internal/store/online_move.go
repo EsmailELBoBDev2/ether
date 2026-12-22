@@ -359,10 +359,7 @@ func OpenOnlineMove(ctx context.Context, o OnlineMoveOptions) (_ *OnlineMove, er
 		return nil, err
 	}
 	check, cancel := context.WithTimeout(ctx, 15*time.Second)
-	schema, err := checkPostgresTransferTarget(check, probe)
-	if err == nil {
-		err = checkPendingTransferNames(check, probe, schema)
-	}
+	schema, err := checkPostgresTransferDestination(check, probe)
 	cancel()
 	probe.Close()
 	if err != nil {
@@ -585,7 +582,7 @@ func ConfirmOnlineMove(ctx context.Context, db *sql.DB) error {
 		return err
 	}
 	_, err = db.ExecContext(ctx, `DROP TABLE `+table+` RESTRICT`)
-	return restrictPostgresTransfer(err)
+	return restrictPostgresTransfer(err, table)
 }
 
 // UseSource points the move at another pool on the same SQLite file: the
@@ -617,7 +614,7 @@ func dropMoveTables(ctx context.Context, tx *sql.Tx) error {
 	}
 	_, err = tx.ExecContext(ctx, `DROP TABLE IF EXISTS `+table+`, `+postgresTransferName(schema, moveTablesTable)+
 		`, `+postgresTransferName(schema, moveKeysTable)+` RESTRICT`)
-	return restrictPostgresTransfer(err)
+	return restrictPostgresTransfer(err, table)
 }
 
 // start begins a new move: marks the target, turns its triggers off,

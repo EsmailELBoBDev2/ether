@@ -127,7 +127,7 @@ func dropMoveAccounting(ctx context.Context, tx *sql.Tx) error {
 		}
 	}
 	_, err = tx.ExecContext(ctx, `DROP FUNCTION `+function+`() RESTRICT`)
-	return restrictPostgresTransfer(err)
+	return restrictPostgresTransfer(err, function)
 }
 
 type moveTotals struct {

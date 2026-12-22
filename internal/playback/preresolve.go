@@ -983,6 +983,12 @@ func waitFlightDone(ctx context.Context, done <-chan struct{}, deadline time.Tim
 	}
 }
 
+// nextEpisodeSearcher is a resolver that can search for an episode ahead of
+// Play, within core.NextEpisodeAllowance.
+type nextEpisodeSearcher interface {
+	SearchNextEpisode(ctx context.Context, title *core.Title) bool
+}
+
 func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.RatingKey, caps core.ClientCaps, opts core.PrewarmOptions, metadata, playProbe bool, report func(core.PrefetchResult)) core.PrewarmAdmission {
 	requested := time.Now()
 	if key.IsPluginKey() {
@@ -1587,6 +1593,13 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 						(errors.Is(err, core.ErrNotAvailable) || errors.Is(err, core.ErrNoSources)) {
 						// The only copy must remain playable.
 						res, err = m.deps.Resolver.Resolve(resolveCtx, retryReq)
+					}
+					if res == nil && reason == core.PrewarmNextEpisode && ctx.Err() == nil {
+						// Nothing Ether knows could be prepared. Look for the
+						// episode once instead of leaving it to Play.
+						if searcher, ok := m.deps.Resolver.(nextEpisodeSearcher); ok && searcher.SearchNextEpisode(ctx, title) {
+							res, err = m.deps.Resolver.Resolve(resolveCtx, req)
+						}
 					}
 					if (err != nil || res == nil) && !id.exact && reason == core.PrewarmDetail && caps.BroadcastBitrateKbps == 0 {
 						// A detail page for a title the viewer played keeps that

@@ -108,7 +108,7 @@ func WarmingUsesKnownSources(ctx context.Context) bool {
 	case IndexerPurposeKeep, IndexerPurposeAvailability, IndexerPurposeFeed:
 		return false
 	}
-	if KeepWork(ctx) {
+	if KeepWork(ctx) || AdmittedBackgroundSearch(ctx) {
 		return false
 	}
 	if IsUnattendedSearch(ctx) {
@@ -163,7 +163,8 @@ func CachedIndexerSearch(ctx context.Context) bool {
 // ExplicitCachedIndexerSearch reports a request restricted to cached answers
 // by its caller, independently of the unattended search policy.
 func ExplicitCachedIndexerSearch(ctx context.Context) bool {
-	return ctx.Value(cachedIndexerSearchKey{}) != nil
+	cached, _ := ctx.Value(cachedIndexerSearchKey{}).(bool)
+	return cached
 }
 
 // BackgroundFileProbeTimeout limits work a viewer is not waiting on.

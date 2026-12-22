@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/newznab"
 	"github.com/braedonsaunders/ether/internal/resolver"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // nextEpisodeChain is the real path from "nearly finished" to measured
@@ -27,6 +29,7 @@ type nextEpisodeChain struct {
 	caps      core.ClientCaps
 	allowance *core.NextEpisodeAllowance
 
+	copies   atomic.Int32 // releases the indexer has of each episode
 	mu       sync.Mutex
 	requests []string
 }
@@ -58,6 +61,7 @@ func newNextEpisodeChain(t *testing.T, copies int, ix config.Indexer, prefetch b
 		allowance: &core.NextEpisodeAllowance{},
 	}
 	c.caps.Protocol = "plex"
+	c.copies.Store(int32(copies))
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		switch q.Get("t") {
@@ -71,7 +75,7 @@ func newNextEpisodeChain(t *testing.T, copies int, ix config.Indexer, prefetch b
 		}
 		c.note("search " + q.Get("ep"))
 		fmt.Fprint(w, `<rss xmlns:newznab="http://www.newznab.com/DTD/2010/feeds/attributes/"><channel>`)
-		for n := range copies {
+		for n := range int(c.copies.Load()) {
 			ep := q.Get("ep")
 			name := fmt.Sprintf("Boundary.Bay.S04E%02s.1080p.WEB-DL.H.264-GRP%d", ep, n)
 			link := fmt.Sprintf("http://%s/api?t=get&amp;id=e%s-%d", r.Host, ep, n)
@@ -81,7 +85,12 @@ func newNextEpisodeChain(t *testing.T, copies int, ix config.Indexer, prefetch b
 	}))
 	t.Cleanup(server.Close)
 	ix.ID, ix.Name, ix.URL, ix.APIKey, ix.Enabled = "ix", "Indexer One", server.URL, "k", true
-	c.fleet = newznab.NewManager(nil, []config.Indexer{ix}, newznab.Options{})
+	db, err := store.OpenMemory(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	c.fleet = newznab.NewManager(db, []config.Indexer{ix}, newznab.Options{})
 	t.Cleanup(c.fleet.Close)
 	c.resolver = resolver.New(c.fleet, chainHealth{}, nil, config.Defaults(t.TempDir()), resolver.Options{})
 	t.Cleanup(func() { _ = c.resolver.Close() })
@@ -144,6 +153,15 @@ func (c *nextEpisodeChain) prepare(t *testing.T) []string {
 	return c.take()
 }
 
+// forget drops the prepared file, as another device's report finds it.
+func (c *nextEpisodeChain) forget() {
+	c.h.m.mu.Lock()
+	defer c.h.m.mu.Unlock()
+	clear(c.h.m.warm)
+	clear(c.h.m.warmMisses)
+	clear(c.h.m.warmRequests)
+}
+
 func (c *nextEpisodeChain) measured() bool {
 	info, ok := c.h.m.WarmProbeInfo(owner, c.caps, c.e2)
 	return ok && !info.Estimated && len(info.Streams) > 0
@@ -166,13 +184,7 @@ func TestNextEpisodeAttemptsShareOneDownload(t *testing.T) {
 	var asked []string
 	for range 4 {
 		asked = append(asked, c.prepare(t)...)
-		// Forget the prepared file, as a later progress report from another
-		// device would find it.
-		c.h.m.mu.Lock()
-		clear(c.h.m.warm)
-		clear(c.h.m.warmMisses)
-		clear(c.h.m.warmRequests)
-		c.h.m.mu.Unlock()
+		c.forget()
 	}
 	if len(asked) != 1 {
 		t.Fatalf("four attempts asked %v, want one NZB", asked)
@@ -185,5 +197,65 @@ func TestNextEpisodeOffAsksNothing(t *testing.T) {
 	c.play(t)
 	if got := c.prepare(t); len(got) != 0 {
 		t.Fatalf("asked %v with the preparation off", got)
+	}
+}
+
+func TestNextEpisodeNeverSearchedIsFound(t *testing.T) {
+	c := newNextEpisodeChain(t, 1, config.Indexer{}, true)
+	c.play(t)
+	if got := c.prepare(t); !slices.Equal(got, []string{"search 2", "nzb e2-0"}) || !c.measured() {
+		t.Fatalf("asked %v, measured %v; want one search, one NZB and measured tracks", got, c.measured())
+	}
+	if got := c.prepare(t); len(got) != 0 {
+		t.Fatalf("a prepared episode asked again: %v", got)
+	}
+}
+
+func TestNextEpisodeAttemptsShareOneSearch(t *testing.T) {
+	c := newNextEpisodeChain(t, 0, config.Indexer{}, true)
+	var asked []string
+	for range 4 {
+		asked = append(asked, c.prepare(t)...)
+		c.forget()
+	}
+	if !slices.Equal(asked, []string{"search 2"}) {
+		t.Fatalf("four attempts asked %v, want one search", asked)
+	}
+}
+
+// A search that found nothing must not answer for Play, which asks again.
+func TestNextEpisodeEmptySearchLeavesPlayAlone(t *testing.T) {
+	c := newNextEpisodeChain(t, 1, config.Indexer{}, true)
+	c.play(t)
+	c.copies.Store(0)
+	if got := c.prepare(t); !slices.Equal(got, []string{"search 2"}) {
+		t.Fatalf("asked %v", got)
+	}
+	c.copies.Store(1)
+	ctx := core.WithIndexerPurpose(core.WithExplicitPlay(t.Context()), core.IndexerPurposePlayback)
+	if _, err := c.h.m.Prepare(ctx, owner, c.e2, c.caps); err != nil {
+		t.Fatalf("Play after an empty search: %v (asked %v)", err, c.take())
+	}
+}
+
+// The indexer allows three requests a day, and Play used most of them: the rest is
+// Play's, and later reports do not try again.
+func TestNextEpisodeLeavesAShortDailyLimitToPlay(t *testing.T) {
+	c := newNextEpisodeChain(t, 1, config.Indexer{DailyLimit: 3}, true)
+	c.play(t)
+	for range 3 {
+		if got := c.prepare(t); len(got) != 0 {
+			t.Fatalf("asked %v with the daily limit nearly used", got)
+		}
+		c.forget()
+	}
+}
+
+func TestNextEpisodeNotReleasedAsksNothing(t *testing.T) {
+	c := newNextEpisodeChain(t, 1, config.Indexer{}, true)
+	c.play(t)
+	c.h.catalog.titles[c.e2].Released = c.h.clock.Now().Add(48 * time.Hour)
+	if got := c.prepare(t); len(got) != 0 {
+		t.Fatalf("asked %v for an episode that is not out", got)
 	}
 }

@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"errors"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -276,10 +277,11 @@ func WithNextEpisodePreparation(ctx context.Context, previous RatingKey, playing
 }
 
 // NextEpisodeAllowance is what preparing one episode ahead may cost at the
-// indexers: one NZB (or .torrent file). Every attempt for the episode, from
-// any device, shares it, so repeated progress reports cannot spend more.
+// indexers: one search and one NZB (or .torrent file). Every attempt for the
+// episode, from any device, shares it, so repeated progress reports cannot
+// spend more.
 type NextEpisodeAllowance struct {
-	downloaded atomic.Bool
+	searched, downloaded atomic.Bool
 }
 
 // TakeDownload claims the episode's one download. ReturnDownload gives it
@@ -296,6 +298,34 @@ func WithNextEpisodeAllowance(ctx context.Context, a *NextEpisodeAllowance) cont
 func NextEpisodeAllowanceFrom(ctx context.Context) *NextEpisodeAllowance {
 	a, _ := ctx.Value(nextEpisodeAllowanceKey{}).(*NextEpisodeAllowance)
 	return a
+}
+
+// WithNextEpisodeSearch claims the episode's one search and returns the
+// context to run it with: each indexer is asked its primary query once, as
+// background use. ok is false when the search is spent or not allowed.
+func WithNextEpisodeSearch(ctx context.Context) (_ context.Context, ok bool) {
+	a := NextEpisodeAllowanceFrom(ctx)
+	if !NextEpisodeDownload(ctx) || !a.searched.CompareAndSwap(false, true) {
+		return ctx, false
+	}
+	var mu sync.Mutex
+	asked := map[string]bool{}
+	ctx = context.WithValue(ctx, cachedIndexerSearchKey{}, false)
+	return WithAdmittedBackgroundSearch(WithQuotaBudget(ctx, func(ctx context.Context, resource, source string, n int64) error {
+		switch {
+		case n < 0, resource == "debrid", resource == "hit" && IndexerPurpose(ctx) == IndexerPurposeCaps:
+			return nil
+		case resource != "hit" && resource != "search":
+			return ErrBudgetExhausted
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if asked[source] {
+			return ErrBudgetExhausted
+		}
+		asked[source] = true
+		return nil
+	})), true
 }
 
 // NextEpisodeDownload reports next-episode preparation that may spend its

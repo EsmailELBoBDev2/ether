@@ -365,15 +365,7 @@ func isPublicRegistrableHost(host string) bool {
 	if _, err := netip.ParseAddr(host); err == nil {
 		return false
 	}
-	if host == "localhost" ||
-		strings.HasSuffix(host, ".localhost") ||
-		strings.HasSuffix(host, ".local") ||
-		strings.HasSuffix(host, ".lan") ||
-		strings.HasSuffix(host, ".home.arpa") ||
-		strings.HasSuffix(host, ".internal") {
-		return false
-	}
-	return true
+	return !isLocalDNSName(host)
 }
 
 func isSafeStrictSubdomain(initHost, nextHost string) bool {

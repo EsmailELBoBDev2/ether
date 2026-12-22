@@ -1804,17 +1804,19 @@ func (s *Server) prepare(ctx context.Context, pr *Request, p *playRequest) (resu
 	if frontend.IsPlaybackNegotiationProbe(ctx) {
 		return t, ps, dec, nil
 	}
-	if !pr.sourceTrackRequestAt.IsZero() && ps.Resolution != nil && !dec.BurnSubtitles {
+	if !pr.sourceTrackRequestAt.IsZero() && ps.Resolution != nil {
 		sel := selection{subtitle: p.subSel, subtitleSet: p.subSet, subtitleStream: p.subStream}
+		subtitleMode := p.subtitles
+		if dec.BurnSubtitles {
+			subtitleMode = "burn"
+		}
 		info, selected := s.projectPreparedPlexTracks(ctx, pr, t, ps.Info, ps.Resolution.Release, frontend.PlaybackSourceRevision(ps),
-			pr.sourceTrackRequestAt, sourceOpenedAt, sel, p.manualSubtitle, p.subtitles)
-		if len(info.Streams) > len(ps.Info.Streams) {
-			ps = sessionWithPreparedInfo(ps, info)
-			p.subSel, p.subSet, p.subStream = selected.subtitle, selected.subtitleSet, selected.subtitleStream
-			if p.subStream != nil && frontend.IsPreparedSourceTrack(p.subStream.ExternalURL) {
-				p.subtitles = "sidecar"
-				subtitleReason = "viewer preferences"
-			}
+			pr.sourceTrackRequestAt, sourceOpenedAt, sel, p.manualSubtitle, subtitleMode)
+		ps = sessionWithPreparedInfo(ps, info)
+		p.subSel, p.subSet, p.subStream = selected.subtitle, selected.subtitleSet, selected.subtitleStream
+		if !dec.BurnSubtitles && p.subStream != nil && frontend.IsPreparedSourceTrack(p.subStream.ExternalURL) {
+			p.subtitles = "sidecar"
+			subtitleReason = "viewer preferences"
 		}
 	}
 	admitted = true

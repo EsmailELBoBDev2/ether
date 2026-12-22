@@ -43,6 +43,49 @@ CREATE TABLE move_parent(id BIGINT PRIMARY KEY, name TEXT NOT NULL UNIQUE, v DOU
 CREATE TABLE move_child(pid BIGINT NOT NULL REFERENCES move_parent(id) ON DELETE CASCADE, k TEXT NOT NULL, val TEXT, PRIMARY KEY(pid, k));
 CREATE TABLE move_text(k TEXT PRIMARY KEY, n BIGINT NOT NULL DEFAULT 0);`
 
+func TestPostgresMoveRowFallbackReleasesEachSavepoint(t *testing.T) {
+	pgURL(t)
+	db := OpenTest(t)
+	ctx, stats := WithQueryStats(t.Context())
+	stats.TrackAllStatements()
+	if _, err := db.ExecContext(ctx, `CREATE TABLE move_retry(id BIGINT PRIMARY KEY, name TEXT NOT NULL UNIQUE);
+		INSERT INTO move_retry VALUES(1,'taken');`); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	table := &moveTable{name: "move_retry", dstCols: []string{"id", "name"}, pk: []int{0}}
+	move := &OnlineMove{}
+	rows := []moveRow{
+		{key: "2", vals: []any{int64(2), "taken"}},
+		{key: "3", vals: []any{int64(3), "taken"}},
+		{key: "4", vals: []any{int64(4), "new"}},
+	}
+	refused, err := move.writeRows(ctx, tx, table, rows)
+	if err != nil || !slices.Equal(refused, []string{"2", "3"}) {
+		t.Fatalf("refused rows = %v, err=%v", refused, err)
+	}
+	var released int64
+	for _, statement := range stats.Statements() {
+		if statement.SQL == "RELEASE SAVEPOINT ether_move_row" {
+			released += statement.Count
+		}
+	}
+	if released != int64(len(rows)) {
+		t.Errorf("row savepoints released = %d, want %d", released, len(rows))
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM move_retry WHERE id IN (1,4)`).Scan(&count); err != nil || count != 2 {
+		t.Fatalf("original and accepted rows = %d, err=%v", count, err)
+	}
+}
+
 type moveFixture struct {
 	src    *sql.DB
 	target string

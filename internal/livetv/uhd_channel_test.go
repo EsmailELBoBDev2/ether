@@ -558,3 +558,31 @@ func TestNothingRaisesAReducedUHDChannel(t *testing.T) {
 		}
 	})
 }
+
+// Someone who is already watching gets the next piece as soon as it exists. Only a
+// new viewer waits for an opening cushion.
+func TestWatchingViewerRejoinsWithoutAnOpeningCushion(t *testing.T) {
+	for _, watching := range []bool{true, false} {
+		synctest.Test(t, func(t *testing.T) {
+			h := newStepChannel(t, 1)
+			defer h.stop()
+			h.b.segment = 4 * time.Second // longer than what the encoder has published
+			ss, err := h.tune(t.Context(), "viewer", 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if watching {
+				h.playlist(t, ss)
+			}
+			began := time.Now()
+			if err := h.s.awaitBroadcastStart(t.Context(), ss, ss.broadcast, h.c, ss.caps); err != nil {
+				t.Fatal(err)
+			}
+			if waited := time.Since(began); (waited == 0) != watching {
+				t.Errorf("watching=%v: waited %s", watching, waited)
+			}
+			ss.broadcast.close()
+			ss.delivery.close()
+		})
+	}
+}

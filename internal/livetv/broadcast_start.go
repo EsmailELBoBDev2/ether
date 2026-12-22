@@ -434,7 +434,7 @@ func (s *Service) startBroadcastWithRelaySeed(ctx context.Context, ss *session, 
 	if err := ss.live(ctx); err != nil {
 		return err
 	}
-	started := s.o.Now()
+	started := time.Now()
 	failed, err := s.startBroadcastAttempt(ctx, ss, nil, relaySeed)
 	if errors.Is(err, errUHDStart) && ss.live(ctx) == nil {
 		// Whatever went wrong with 4K, this tune still gets its channel. Only an
@@ -843,7 +843,7 @@ func (s *Service) launchBroadcast(ctx context.Context, ss *session, l broadcastL
 		b.dvrCache = s.liveDVRCache()
 		b.providerBacked = c.Kind == "iptv"
 		b.picture, b.pictureGrant = l.picture, l.picture.grant
-		started := s.o.Now()
+		started := time.Now()
 		b.uhdWorks = s.noteUHDPicture
 		b.uhdFailed = func() { s.noteUHDFailure(started) }
 		b.picture.grant = nil

@@ -631,10 +631,8 @@ func TestKeepRemovingUsesIndex(t *testing.T) {
 	}
 }
 
-// Step 12's indexes are built after the server listens, so every read they
-// serve must be correct before they exist: with both dropped, removing
-// records are paged and settled, and a queued entry's started removal is
-// found by its queue id, exactly as with them.
+// On a database with the recorded migration, a missing index awaiting
+// repair must still leave the removal reads correct.
 func TestKeepReadsWithoutStep12Indexes(t *testing.T) {
 	db := store.OpenTest(t)
 	ctx := t.Context()
@@ -662,6 +660,77 @@ func TestKeepReadsWithoutStep12Indexes(t *testing.T) {
 		if got, err := s.RemovalStarted(ctx, acct, id); err != nil || got != want {
 			t.Errorf("RemovalStarted(queue id %s) = %v, %v; want %v", id, got, err, want)
 		}
+	}
+}
+
+func TestKeepRemovalReadsWaitForUpgrade(t *testing.T) {
+	for _, state := range []string{"indexes pending", "indexes and retry column pending"} {
+		t.Run(state, func(t *testing.T) {
+			ctx := t.Context()
+			openCtx := ctx
+			if state == "indexes and retry column pending" {
+				openCtx = store.WithMigrationCeiling(ctx, map[string]int{"debrid": 11})
+			}
+			db, err := store.OpenMemory(openCtx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = db.Close() })
+			if state == "indexes pending" {
+				for _, q := range []string{"DROP INDEX debrid_claims_removing", "DROP INDEX debrid_claims_queued",
+					"DELETE FROM schema_migrations WHERE component='debrid' AND version=12"} {
+					if _, err := db.ExecContext(ctx, q); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+
+			s, requests := recoveryService(t, db, map[string]lookupAnswer{"/torrents/info/2": {404, `{"error":"unknown_ressource","error_code":7}`}})
+			acct := s.entryByID("rd").accountFP()
+			now := time.Date(2026, 12, 19, 16, 0, 0, 0, time.UTC)
+			clock := func(context.Context) (time.Time, error) { return now, nil }
+			insertClaim(t, db, removingClaim{id: "due", provider: "rd", kind: config.DebridRealDebrid, account: acct,
+				hash: testHash, install: claimTestInstall, itemKind: itemTorrent, item: "2", state: removeStarting, started: now.Add(-time.Hour).UnixMilli()})
+			insertClaim(t, db, removingClaim{id: "queued", provider: "rd", kind: config.DebridRealDebrid, account: acct,
+				hash: testHash, install: "prior", itemKind: itemQueued, state: removeStarting, started: now.UnixMilli()})
+			if _, err := db.ExecContext(ctx, "UPDATE debrid_claims SET alt_id='77' WHERE claim_id='queued'"); err != nil {
+				t.Fatal(err)
+			}
+			assertReceiptOnly := func(stats *store.QueryStats) {
+				t.Helper()
+				statements := stats.Statements()
+				if stats.Queries() != 1 || len(statements) != 1 || !strings.Contains(statements[0].SQL, "schema_migrations") {
+					t.Fatalf("want only the migration receipt probe, got %+v", statements)
+				}
+			}
+			probe, stats := store.WithQueryStats(ctx)
+			stats.TrackAllStatements()
+			page, err := s.RecoverKeepRemovals(probe, clock, "", 10, nil)
+			if err != nil || page.Removed != 0 || page.Next != "" || !page.NextAt.Equal(now.Add(keepRemovalUpgradeRetry)) || len(requests()) != 0 {
+				t.Fatalf("pending recovery: %+v, %v", page, err)
+			}
+			assertReceiptOnly(stats)
+			otherHash := strings.Repeat("f", 40)
+			probe, stats = store.WithQueryStats(ctx)
+			stats.TrackAllStatements()
+			if blocked, err := s.KeepAdoptionRemovalStarted(probe, acct, "78", otherHash); !blocked || err != nil {
+				t.Fatalf("pending adoption must wait: %v, %v", blocked, err)
+			}
+			assertReceiptOnly(stats)
+
+			if err := store.Migrate(ctx, db); err != nil {
+				t.Fatal(err)
+			}
+			for id, want := range map[string]bool{"77": true, "78": false} {
+				if blocked, err := s.KeepAdoptionRemovalStarted(ctx, acct, id, otherHash); blocked != want || err != nil {
+					t.Fatalf("adoption after upgrade for %s: %v, %v, want %v", id, blocked, err, want)
+				}
+			}
+			page, err = s.RecoverKeepRemovals(ctx, clock, "", 10, nil)
+			if err != nil || page.Removed != 1 || fmt.Sprint(requests()) != "[GET /torrents/info/2]" {
+				t.Fatalf("recovery after upgrade: %+v, %v", page, err)
+			}
+		})
 	}
 }
 

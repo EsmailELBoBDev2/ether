@@ -16,8 +16,8 @@ import (
 
 // Step 12 holds plain indexes only, so it is built after the server
 // listens: on PostgreSQL by the deferred index builder (it is on its list),
-// on SQLite by the upgrade's index-only path where that path exists. Every
-// read below is correct, only slower, while an index is missing.
+// on SQLite by the upgrade's index-only path where that path exists. Keep
+// waits for the receipt before walking the indexed removal records.
 func init() {
 	store.Register("debrid", 12, `CREATE INDEX debrid_claims_removing ON debrid_claims(claim_id) WHERE `+keepRemovingRows+`;
 CREATE INDEX debrid_claims_queued ON debrid_claims(account_fp, alt_id, item_kind, item_id) WHERE `+removalQueuedRows+`;`)
@@ -46,6 +46,9 @@ const (
 	// keepRemovingBackoff is the wait after a lookup of a record that
 	// decided nothing; the next lookup time is written on the record.
 	keepRemovingBackoff = 5 * time.Minute
+	// Retry the receipt while an online upgrade is building the index. Once
+	// ready, recovery returns to the deadlines on actual removing records.
+	keepRemovalUpgradeRetry = time.Minute
 )
 
 // KeepRemovalPage is one page of removing records RecoverKeepRemovals worked.
@@ -54,7 +57,7 @@ type KeepRemovalPage struct {
 	Leftovers []KeepLeftover // settled kept, each with its reason
 	Next      string         // the cursor of the next page; "" after the last
 	// NextAt is the earliest moment, on the clock given, at which a record
-	// this page left removing may be decided; zero when it left none.
+	// this page left removing may be decided, or when to recheck its schema.
 	NextAt time.Time
 }
 
@@ -121,6 +124,25 @@ func (s *Service) RecoverKeepRemovals(ctx context.Context, clock func(context.Co
 	if fence == nil && s.clusterNode() != nil {
 		return page, errors.New("debrid: clustered removal recovery needs a leader fence")
 	}
+	ready, err := store.Applied(ctx, s.db, "debrid", 12)
+	if err != nil {
+		return page, err
+	}
+	if ready {
+		// The page also reads the retry clock column from step 13.
+		ready, err = store.Applied(ctx, s.db, "debrid", 13)
+		if err != nil {
+			return page, err
+		}
+	}
+	now, err := clock(ctx)
+	if err != nil {
+		return page, err
+	}
+	if !ready {
+		page.NextAt = now.Add(keepRemovalUpgradeRetry)
+		return page, nil
+	}
 	var exec func(context.Context, string, ...any) (sql.Result, error)
 	if fence != nil {
 		exec = func(writeCtx context.Context, query string, args ...any) (sql.Result, error) {
@@ -135,10 +157,6 @@ func (s *Service) RecoverKeepRemovals(ctx context.Context, clock func(context.Co
 			})
 			return result, err
 		}
-	}
-	now, err := clock(ctx)
-	if err != nil {
-		return page, err
 	}
 	rows, err := s.db.QueryContext(ctx, keepRemovingQuery, after, limit)
 	if err != nil {

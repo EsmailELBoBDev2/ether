@@ -191,6 +191,15 @@ func (s *Service) keepRemovalEntries() []*entry {
 // kind that could name the item. Keep's account reads lack a current
 // credential binding, so they cannot prove two configured keys independent.
 func (s *Service) KeepAdoptionRemovalStarted(ctx context.Context, credentialFP, itemID, hash string) (bool, error) {
+	if s == nil || s.db == nil || credentialFP == "" || itemID == "" {
+		return true, errRemovalQuery
+	}
+	// Even the current credential's queued ID lookup needs its step 12
+	// partial index. Adoption must wait for both indexes to be committed.
+	ready, err := store.Applied(ctx, s.db, "debrid", 12)
+	if err != nil || !ready {
+		return true, err
+	}
 	var kind string
 	entries := s.keepRemovalEntries()
 	for _, e := range entries {
@@ -218,10 +227,6 @@ func (s *Service) KeepAdoptionRemovalStarted(ctx context.Context, credentialFP, 
 	}
 	// A prior credential can be gone from configuration while its intent
 	// still authorizes a delete. Walk only the indexed outstanding states.
-	ready, err := store.Applied(ctx, s.db, "debrid", 12)
-	if err != nil || !ready {
-		return true, err
-	}
 	const bound = 64
 	var count, matches int
 	err = s.db.QueryRowContext(ctx, `SELECT COUNT(*), COUNT(CASE WHEN provider_kind=? AND

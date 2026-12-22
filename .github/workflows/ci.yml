@@ -191,6 +191,8 @@ jobs:
           - os: ubuntu-latest
             shard: app-1-ab-adapter-arr
           - os: ubuntu-latest
+            shard: app-1-ab-admin-app
+          - os: ubuntu-latest
             shard: app-1-c
           - os: ubuntu-latest
             shard: app-1-de

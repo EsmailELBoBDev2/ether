@@ -15,12 +15,13 @@ describe("MediUX integration setting", () => {
       ),
     ).toBeVisible();
     const toggle = within(card).getByRole("switch", { name: "MediUX enabled" });
-    const open = within(card).getByRole("button", { name: "Open title artwork" });
+    const open = within(card).getByRole("button", { name: "Choose artwork" });
     expect(toggle).toBeChecked();
+    expect(within(card).getByText("On")).toBeVisible();
 
     open.focus();
     fireEvent.click(open);
-    let drawer = await screen.findByRole("dialog", { name: "Title artwork" }, wait);
+    const drawer = await screen.findByRole("dialog", { name: "Title artwork" }, wait);
     expect(
       await within(drawer).findByRole("tab", { name: "MediUX Sets", selected: true }, wait),
     ).toBeVisible();
@@ -30,20 +31,9 @@ describe("MediUX integration setting", () => {
     fireEvent.click(toggle);
     await waitFor(() => expect(toggle).not.toBeChecked(), wait);
     expect(calls(fake, "PUT", "/config/mediux")[0]?.body).toEqual({ disabled: true });
-    fireEvent.click(open);
-    drawer = await screen.findByRole("dialog", { name: "Title artwork" }, wait);
-    expect(
-      await within(drawer).findByRole("tab", { name: "TMDB", selected: true }, wait),
-    ).toBeVisible();
-    expect(within(drawer).queryByRole("tab", { name: "MediUX Sets" })).toBeNull();
-    expect(within(drawer).queryByRole("button", { name: "Import URL / YAML" })).toBeNull();
+    expect(within(card).getByText("Off")).toBeVisible();
+    expect(within(card).queryByRole("button", { name: "Choose artwork" })).toBeNull();
     expect(calls(fake, "GET", "/artwork/mediux/sets")).toHaveLength(0);
-    fireEvent.click(within(drawer).getByRole("button", { name: "Close" }));
-
-    await waitFor(
-      () => expect(screen.queryByRole("dialog", { name: "Title artwork" })).toBeNull(),
-      wait,
-    );
     fireEvent.click(toggle);
     await waitFor(() => expect(toggle).toBeChecked(), wait);
     expect(calls(fake, "PUT", "/config/mediux")[1]?.body).toEqual({ disabled: false });

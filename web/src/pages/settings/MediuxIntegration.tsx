@@ -1,4 +1,4 @@
-import { toast } from "@braedonsaunders/appkit-ui";
+import { Badge, toast } from "@braedonsaunders/appkit-ui";
 import { useRef, useState } from "react";
 import { IntegrationAppCard } from "../../components/IntegrationAppCard";
 import { t } from "../../i18n";
@@ -39,16 +39,23 @@ export function MediuxIntegration({
         identity={{ id: "mediux", name: "MediUX" }}
         description={description}
         details={<p>{description}</p>}
+        status={
+          <Badge variant={enabled ? "success" : "secondary"}>{enabled ? t("On") : t("Off")}</Badge>
+        }
         enabled={enabled}
         onToggle={(next) => void toggle(next)}
         disabled={locked}
         busy={saving}
-        configureLabel={t("Open title artwork")}
-        onConfigure={() => {
-          trigger.current =
-            document.activeElement instanceof HTMLElement ? document.activeElement : null;
-          setOpen(true);
-        }}
+        configureLabel={t("Choose artwork")}
+        onConfigure={
+          enabled
+            ? () => {
+                trigger.current =
+                  document.activeElement instanceof HTMLElement ? document.activeElement : null;
+                setOpen(true);
+              }
+            : undefined
+        }
       />
       <TitleArtworkDrawer
         open={open}

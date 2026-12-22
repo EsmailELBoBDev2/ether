@@ -35,7 +35,9 @@ func (pass *resolvePass) trySavedChoices() passAnswer {
 				}
 				pass.choiceReason = "your saved version choice"
 				pass.rememberedVersion = true
-				return answered(s.resolution(pass.title.Key, pass.candidates[i:i+1], 0, payload, &pass.trace), nil)
+				res := s.resolution(pass.title.Key, pass.candidates[i:i+1], 0, payload, &pass.trace)
+				pass.addBackups(res, pass.candidates[i], pass.candidates)
+				return answered(res, nil)
 			}
 			break
 		}
@@ -59,7 +61,9 @@ func (pass *resolvePass) trySavedChoices() passAnswer {
 				}
 				pass.choiceReason = "your saved series version preference"
 				pass.rememberedVersion = true
-				return answered(s.resolution(pass.title.Key, matched, idx, payload, &pass.trace), nil)
+				res := s.resolution(pass.title.Key, matched, idx, payload, &pass.trace)
+				pass.addBackups(res, matched[idx], slices.Concat(matched, pass.candidates))
+				return answered(res, nil)
 			}
 		}
 	}
@@ -438,5 +442,79 @@ func (pass *resolvePass) favorRequestedCodec(batch []candidate) {
 		sort.SliceStable(batch, func(i, j int) bool {
 			return strings.EqualFold(batch[i].rel.Info.VideoCodec, pass.req.PreferVideoCodec) && !strings.EqualFold(batch[j].rel.Info.VideoCodec, pass.req.PreferVideoCodec)
 		})
+	}
+}
+
+// addBackups lines up Auto's other copies behind a saved version, so playback
+// can switch without a search when the file dies. They only take over from a
+// file that fails: playback keeps a saved version that works.
+func (pass *resolvePass) addBackups(res *core.Resolution, saved candidate, ranked []candidate) {
+	s := pass.s
+	slate := []candidate{saved}
+	for _, c := range ranked {
+		if !slices.ContainsFunc(slate, func(o candidate) bool { return o.rel.ID == c.rel.ID || repostCandidatesMatch(o, c) }) {
+			slate = append(slate, c)
+		}
+	}
+	res.Alternates = s.resolutionSkipping(pass.title.Key, slate, 0, res.NZB, true, func(c candidate) bool {
+		return c.trace >= 0 && c.trace < len(pass.trace.Candidates) && pass.trace.Candidates[c.trace].Rejected
+	}).Alternates
+}
+
+// addKnownBackups does the same for a saved version that plays before any
+// search. It ranks what is already known, from local facts, and never delays
+// Play. When that yields no backup it searches in the background, as Auto
+// would have.
+func (pass *resolvePass) addKnownBackups(res *core.Resolution, saved candidate) {
+	s := pass.s
+	known, _ := s.peekSearchCacheFor(pass.search)
+	if prepared := preparedAutoSource(pass.ctx); prepared != nil {
+		// A recheck brings the backups an earlier request found.
+		core.NotePrivate(pass.ctx, prepared.Alternates)
+		for _, r := range append([]core.Release{prepared.Release}, prepared.Alternates...) {
+			known = withRelease(known, r)
+		}
+	}
+	for _, r := range pass.localFiles {
+		known = withRelease(known, r)
+	}
+	if len(known) > 0 {
+		ctx := core.WithLocalResponse(pass.ctx)
+		usenetFirst := pass.route != nil && !pass.route.only
+		if usenetFirst {
+			ctx = context.WithValue(ctx, usenetRoutingKey{}, (*usenetRouting)(nil))
+		}
+		// These rows are not part of this Play's decision, so they keep their own trace.
+		var trace Trace
+		ranked, _, err := s.rankCandidatesLocal(ctx, pass.req, pass.search, pass.profile, known, &trace, "", false)
+		if err != nil {
+			ranked = nil
+		}
+		for i := range ranked {
+			ranked[i].trace = -1
+		}
+		groups := [][]candidate{ranked}
+		if usenetFirst {
+			groups = make([][]candidate, 2)
+			for _, c := range ranked {
+				if protocolOf(c.rel) == core.ProtocolUsenet || c.rel.GrantedLocalFile() {
+					groups[0] = append(groups[0], c)
+				} else {
+					groups[1] = append(groups[1], c)
+				}
+			}
+		}
+		var backups []core.Release
+		for _, group := range groups {
+			pass.addBackups(res, saved, group)
+			backups = append(backups, res.Alternates...)
+		}
+		res.Alternates = backups[:min(len(backups), s.maxCandidates())]
+	}
+	// prepareSearch has not run yet, so read the recheck mark from the context.
+	recheck, _ := pass.ctx.Value(playProbeRecheckKey{}).(bool)
+	if len(res.Alternates) == 0 && !recheck && playbackSearch(pass.ctx) && !pass.req.PreferredOnly &&
+		!core.DiscNavigation(pass.ctx) && !channelAvailabilityCheck(pass.ctx) {
+		s.startSearchRefill(pass.title, pass.search, core.IndexerPurposePlayback)
 	}
 }

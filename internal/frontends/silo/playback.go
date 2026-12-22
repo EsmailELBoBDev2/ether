@@ -249,6 +249,13 @@ func (i *instance) playbackStart(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Bad Request", 400)
 		return
 	}
+	audioOrdinal, audioLanguage := b.Audio, ""
+	if b.Audio != nil && offer.Target.EstimatedAudio != "" {
+		// The client chose from the languages listed before the probe. That
+		// position says nothing about the file's tracks, even if the probe
+		// has finished since.
+		audioOrdinal, audioLanguage = nil, offer.Target.AudioLanguageAt(*b.Audio)
+	}
 	pos := time.Duration(b.Position * float64(time.Second))
 	if liveFile {
 		// The live edge is the only start. A file position would seek a tuner.
@@ -258,7 +265,7 @@ func (i *instance) playbackStart(w http.ResponseWriter, r *http.Request) {
 		b.Position = float64(pos) / float64(time.Second)
 	}
 	// The playback start is the viewer pressing Play.
-	plan, err := i.host.Sessions.Plan(r.Context(), frontend.PlanRequest{Viewer: v, Device: d, Protocol: "silo", Item: key, Channel: channel, Version: versionHandle, ListedRelease: offer.Target.ListedRelease, DetailSource: offer.Target.DetailSource, ExpectedSourceETag: offer.Target.ETag, Caps: cap.Client, Intent: frontend.PlayIntent{ExactVersion: versionHandle != "", AllowVersionFallback: true, KeepVersion: b.AllowAlternates != nil && !*b.AllowAlternates, Options: options, AllowTranscoding: &hls, AudioOrdinal: b.Audio, SubtitleOrdinal: b.Subtitle, Position: pos, PlaybackID: b.Attempt, ClientSessionID: b.InstallationID, DeclaredCaps: channel == "" && len(videoCodecs) > 0, ViewerPlay: true}})
+	plan, err := i.host.Sessions.Plan(r.Context(), frontend.PlanRequest{Viewer: v, Device: d, Protocol: "silo", Item: key, Channel: channel, Version: versionHandle, ListedRelease: offer.Target.ListedRelease, DetailSource: offer.Target.DetailSource, ExpectedSourceETag: offer.Target.ETag, Caps: cap.Client, Intent: frontend.PlayIntent{ExactVersion: versionHandle != "", AllowVersionFallback: true, KeepVersion: b.AllowAlternates != nil && !*b.AllowAlternates, Options: options, AllowTranscoding: &hls, AudioOrdinal: audioOrdinal, AudioLanguage: audioLanguage, SubtitleOrdinal: b.Subtitle, Position: pos, PlaybackID: b.Attempt, ClientSessionID: b.InstallationID, DeclaredCaps: channel == "" && len(videoCodecs) > 0, ViewerPlay: true}})
 	if err != nil {
 		if writePlaybackSourceProblem(w, err, r.Header.Get("Accept-Language")) {
 			return

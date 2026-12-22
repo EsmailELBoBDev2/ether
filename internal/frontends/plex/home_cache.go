@@ -73,6 +73,8 @@ type homeBuild struct {
 	// partial is set when an input was still pending (frontend.ReportHomeWorkPending).
 	// The screen is stored and served until that work finishes.
 	partial bool
+
+	posterRatings *posterRatingPage
 }
 
 type homeBuildFunc func(ctx context.Context, r *http.Request) homeBuild
@@ -250,10 +252,13 @@ func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string,
 	s.collectHomeEntryFacts(r, b, e)
 	// Publish before the response can reach another device and before browse
 	// prewarming or impression recording schedules follow-up work.
-	if !b.skipCache && cacheable && pr.versionErr == nil {
-		s.storeHome(buildCtx, e)
+	submitRatings := pr.versionErr == nil
+	if !b.skipCache && cacheable && submitRatings {
+		submitRatings = s.storeHome(buildCtx, e)
 	}
-	s.writeBody(w, r, http.StatusOK, e.body, e.gz, e.offset, e.total)
+	if s.writeBody(w, r, http.StatusOK, e.body, e.gz, e.offset, e.total) && submitRatings {
+		b.submitPosterRatings()
+	}
 	s.recordCompactImpressions(pr, s.hubContext(pr, e.section), e.impressions)
 	s.warmKey(ctx, pr, e.warm)
 }
@@ -363,8 +368,8 @@ func (s *Server) buildHomeScreen(r *http.Request, build homeBuildFunc) homeBuild
 	if b.err != nil {
 		return b
 	}
+	b.posterRatings = posterRatings
 	for _, h := range b.mc.Hub {
-		posterRatings.submit(h.Metadata)
 		for _, item := range h.Metadata {
 			if key, err := frontend.ParseRatingKey(item.RatingKey); err == nil && key.IsPluginKey() {
 				b.pluginItems = true
@@ -372,6 +377,15 @@ func (s *Server) buildHomeScreen(r *http.Request, build homeBuildFunc) homeBuild
 		}
 	}
 	return b
+}
+
+func (b homeBuild) submitPosterRatings() {
+	if b.posterRatings == nil || len(b.posterRatings.candidates) == 0 {
+		return
+	}
+	for _, h := range b.mc.Hub {
+		b.posterRatings.submit(h.Metadata)
+	}
 }
 
 // writeHomeBuild writes an uncached build exactly as the handler always did.
@@ -384,7 +398,9 @@ func (s *Server) writeHomeBuild(w http.ResponseWriter, r *http.Request, b homeBu
 		writeHomePartialHeaders(w)
 	}
 	pr := FromContext(r.Context())
-	s.write(w, r, b.mc)
+	if s.writeStatus(w, r, http.StatusOK, b.mc) {
+		b.submitPosterRatings()
+	}
 	if pr.versionErr == nil {
 		s.recordCompactImpressions(pr, s.hubContext(pr, b.section), s.impressionHubs(pr, b.mc.Hub, b.served))
 	}
@@ -579,9 +595,9 @@ func detachedTemplate(r *http.Request, pr *Request) (*http.Request, Request) {
 	return t, *pr
 }
 
-func (s *Server) storeHome(ctx context.Context, e *homeEntry) {
+func (s *Server) storeHome(ctx context.Context, e *homeEntry) bool {
 	if e.outcome == homeFailed || !responseexpiry.Valid(e.until, s.now()) || !e.checks.Valid(ctx) {
-		return
+		return false
 	}
 	e.size = int64(len(e.body)+len(e.gz)) + 2048
 	for _, r := range e.impressions {
@@ -591,20 +607,20 @@ func (s *Server) storeHome(ctx context.Context, e *homeEntry) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if ctx.Err() != nil || e.size > homeCacheMaxBytes/8 {
-		return
+		return false
 	}
 	old := c.entries[e.key]
 	if e.flight != nil {
 		// A refresh may only publish while its entry still owns the flight.
 		if old == nil || old.flight != e.flight {
-			return
+			return false
 		}
 		e.usedAt, e.tmpl, e.pr, e.smallHost = old.usedAt, old.tmpl, old.pr, old.smallHost
 	}
 	if old != nil {
 		// Compare build starts so a slow build cannot undo a newer publication.
 		if old.generation > e.generation || old.hard.recommendations > e.hard.recommendations {
-			return
+			return false
 		}
 		c.bytes -= old.size
 		if e.flight != nil || old.hard.matches(e.hard, old.pluginItems) {
@@ -628,6 +644,7 @@ func (s *Server) storeHome(ctx context.Context, e *homeEntry) {
 	}
 	c.entries[e.key] = e
 	c.bytes += e.size
+	return true
 }
 
 func (s *Server) queueHomeRefresh(key string, expected *homeEntry) {
@@ -729,7 +746,9 @@ func (s *Server) refreshHome(key string) {
 		generation: generation, scope: e.scope, build: build, flight: flight, until: expiry.Until(), checks: expiry.Checks()})
 	if err == nil {
 		s.collectHomeEntryFacts(r, b, entry)
-		s.storeHome(ctx, entry)
+		if s.storeHome(ctx, entry) {
+			b.submitPosterRatings()
+		}
 	}
 }
 

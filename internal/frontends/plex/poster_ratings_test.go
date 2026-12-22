@@ -16,6 +16,8 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/discovery"
 	"github.com/braedonsaunders/ether/internal/experience"
+	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
 	"github.com/braedonsaunders/ether/internal/overlays"
 	"github.com/braedonsaunders/ether/internal/ratings"
 )
@@ -206,4 +208,78 @@ func TestHomePosterRatingsRefreshWithoutOpeningTitle(t *testing.T) {
 		t.Fatalf("provider calls: %d, want 1", calls.Load())
 	}
 	t.Logf("owner poster %s (%d bytes) -> %s (%d bytes); neighboring poster unchanged", first[key], before.Body.Len(), next[key], after.Body.Len())
+}
+
+type recordingPosterRatings struct {
+	frontend.DiscoveryOverlays
+	queued []core.RatingKey
+}
+
+func (*recordingPosterRatings) NeedsPosterRating(context.Context, *core.Title) bool { return true }
+
+func (q *recordingPosterRatings) QueuePosterRating(title core.Title) bool {
+	q.queued = append(q.queued, title.Key)
+	return true
+}
+
+func TestHomePosterRatingsSkipSupersededRefresh(t *testing.T) {
+	f := newFixture(func(d *testServerDeps) {
+		d.HomeCache = &testHomeCache{Revision: func(context.Context, *core.User) (experience.HomeRevision, error) {
+			return experience.HomeRevision{Viewer: "same"}, nil
+		}}
+	})
+	defer f.srv.Close()
+	if rec := f.get(t, "/hubs/promoted?count=12"); rec.Code != http.StatusOK {
+		t.Fatalf("seed Home: %d %s", rec.Code, rec.Body.String())
+	}
+	queue := &recordingPosterRatings{}
+	d := (&discovery.Features{Ratings: ratings.New(nil, ratings.Options{})}).Frontend()
+	d.Overlays = queue
+	f.srv.setDiscovery(d)
+
+	cache := f.srv.homeCache()
+	var key string
+	supersede := true
+	var replacement homeEntry
+	cache.mu.Lock()
+	if len(cache.entries) != 1 {
+		cache.mu.Unlock()
+		t.Fatal("expected one retained Home screen")
+	}
+	for k, entry := range cache.entries {
+		key = k
+		entry.build = func(ctx context.Context, _ *http.Request) homeBuild {
+			notePosterRating(ctx, &fightClub, fightClub.Key.String())
+			notePosterRating(ctx, &alien, alien.Key.String())
+			if supersede {
+				// A newer foreground screen with the same stamp inherits
+				// the old flight. Generation still prevents the old publish.
+				cache.mu.Lock()
+				replacement = *cache.entries[key]
+				cache.generation++
+				replacement.generation = cache.generation
+				replacement.flight = nil
+				cache.mu.Unlock()
+				f.srv.storeHome(ctx, &replacement)
+			}
+			return homeBuild{mc: &model.MediaContainer{Hub: []model.Hub{{
+				HubIdentifier: "trending.week.movie",
+				Metadata:      []model.Metadata{{RatingKey: fightClub.Key.String(), Thumb: "/poster"}},
+			}}}}
+		}
+	}
+	cache.mu.Unlock()
+
+	f.srv.refreshHome(key)
+	cache.mu.Lock()
+	retained := cache.entries[key]
+	cache.mu.Unlock()
+	if retained != &replacement || len(queue.queued) != 0 {
+		t.Fatalf("superseded refresh replaced retained screen = %t, ratings queued = %v", retained != &replacement, queue.queued)
+	}
+	supersede = false
+	f.srv.refreshHome(key)
+	if len(queue.queued) != 1 || queue.queued[0] != fightClub.Key {
+		t.Fatalf("published refresh queued %v, want the visible poster %s", queue.queued, fightClub.Key)
+	}
 }

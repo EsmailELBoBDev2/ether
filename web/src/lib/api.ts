@@ -339,6 +339,7 @@ export async function apiFetch<T>(
             fields?: FieldError[];
             phase?: string;
             minEther?: string;
+            params?: Record<string, string>;
           };
     } | null;
     const rawErr = body?.error;
@@ -368,7 +369,14 @@ export async function apiFetch<T>(
             }
           : field,
     );
-    const error = new ApiError(res.status, errCode, errMsg, fields);
+    const setupParams =
+      errCode === "database_move" || errCode === "cluster_setup" ? errObj?.params : undefined;
+    const error = new ApiError(
+      res.status,
+      errCode,
+      setupParams ? t(errMsg, setupParams) : errMsg,
+      fields,
+    );
     error.phase = errObj?.phase;
     error.body = data;
     if (

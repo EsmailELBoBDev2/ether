@@ -14927,6 +14927,7 @@
   "m_1dcd4db85ef759": "mesi",
   "m_1dcd5a3ca886a8": "Nessuna scena nei titoli di coda trovata",
   "m_1dcea479b4e0c7": "Non impostato: viene usato il limite dichiarato dall’app o quello integrato.",
+  "m_1dced9575c4d8e": "Un altro programma usa {name} in questo database o è collegato a tale oggetto. Rimuovi il collegamento o scegli un database separato.",
   "m_1dcf9ae6c14e8f": "Aumentalo se hai un chip grafico potente. Tienilo basso su una macchina piccola.",
   "m_1dd10780b2c78b": "Ultimo invio {time} · {status}.",
   "m_1dd1089102c784": "Conflitto di registrazione",

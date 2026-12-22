@@ -14625,6 +14625,7 @@
   "m_1dcd4db85ef759": "ay",
   "m_1dcd5a3ca886a8": "Jenerik sahnesi bulunamadı",
   "m_1dcea479b4e0c7": "Ayarlanmadığında uygulamanın bildirdiği veya yerleşik sınır kullanılır.",
+  "m_1dced9575c4d8e": "Başka bir program bu veritabanındaki {name} nesnesini kullanıyor veya bu nesneye bağlı. Bağlantıyı kaldırın ya da ayrı bir veritabanı seçin.",
   "m_1dcf9ae6c14e8f": "Güçlü grafik yongası olan sunucuda sınırı yükseltmek veya küçük bilgisayarda düşük tutmak için.",
   "m_1dd10780b2c78b": "Son gönderim {time} · {status}.",
   "m_1dd1089102c784": "Kayıt çakışması",

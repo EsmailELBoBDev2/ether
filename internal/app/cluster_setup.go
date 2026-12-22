@@ -456,7 +456,7 @@ func (a *App) clusterSetupHandler() http.Handler {
 			err := check(cctx, req)
 			cancel()
 			if err != nil {
-				fail(w, 400, err.Error())
+				databaseErrorReply(w, 400, "cluster_setup", clusterconfig.SetupError(err), clusterconfig.SetupErrorParams(err))
 				return
 			}
 			if r.URL.Path == "/setup/check" {

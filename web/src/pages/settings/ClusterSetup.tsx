@@ -187,7 +187,7 @@ function SetupWizard({
           setStep(0);
           setError(
             state.message
-              ? translateSetupMessage(state.message)
+              ? translateSetupMessage(state.message, state.params)
               : t("Cluster setup failed. Try again."),
           );
           return;

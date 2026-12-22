@@ -2,10 +2,12 @@ package app
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -13,9 +15,56 @@ import (
 	"testing"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/clusterconfig"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/store"
 )
+
+func TestDatabaseTransferCheckNamesAnOccupiedTable(t *testing.T) {
+	target, ok := store.NewTestPostgresTarget(t)
+	if !ok {
+		t.Skip("requires a disposable PostgreSQL target")
+	}
+	db, err := sql.Open(store.PostgresDriverName, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.ExecContext(t.Context(), "CREATE TABLE catalog_titles (example TEXT)"); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(config.DatabaseURLEnv, "")
+	t.Setenv(config.DatabaseModeEnv, "")
+	a := setupTestApp(t, true)
+	a.opts.clusterSetup.move = &databaseMove{status: databaseMoveStatus{State: "idle"}}
+	a.opts.clusterSetup.check = clusterconfig.CheckSetup
+	for _, tc := range []struct {
+		handler http.Handler
+		route   string
+		code    string
+	}{
+		{a.handleDatabaseTransition("check"), "/database/check", "database_move"},
+		{a.clusterSetupHandler(), "/setup/check", "cluster_setup"},
+	} {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, tc.route,
+			strings.NewReader(`{"mode":"create","databaseUrl":`+quoteJSON(target)+`}`))
+		res := httptest.NewRecorder()
+		tc.handler.ServeHTTP(res, req)
+		var body struct {
+			Error struct {
+				Code    string
+				Message string
+				Params  map[string]string
+			}
+		}
+		if err := json.Unmarshal(res.Body.Bytes(), &body); err != nil || res.Code != http.StatusBadRequest ||
+			body.Error.Code != tc.code || !strings.Contains(body.Error.Message, "{name}") ||
+			len(body.Error.Params) != 1 || !strings.Contains(body.Error.Params["name"], "catalog_titles") ||
+			strings.Contains(res.Body.String(), target) {
+			t.Fatalf("%s did not return the named transfer notice: status %d, error code %q", tc.route, res.Code, body.Error.Code)
+		}
+	}
+}
 
 // A fresh server switched to PostgreSQL from the setup wizard keeps what
 // setup wrote so far, skips the backup, and the wizard carries on against

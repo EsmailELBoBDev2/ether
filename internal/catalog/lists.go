@@ -1474,6 +1474,9 @@ const (
 	// An expired list is still shown while a fresh one loads, so it stays for
 	// a day without use: the first page of the next morning has it.
 	listStale = 24 * time.Hour
+	// Expired similar titles are shown the same way. Without them a page shows
+	// the title's stored recommendations while they load.
+	similarStale = time.Hour
 	// maxListTitles bounds the titles all kept lists hold, about 3 KB each.
 	maxListTitles = 20_000
 )
@@ -1503,12 +1506,19 @@ func (c *Catalog) keepListLocked(key string, entry listEntry) {
 }
 
 // DropStaleLists forgets the lists nothing has asked for since they expired
-// listStale ago: also those of viewer rules that no longer exist.
+// listStale ago: also those of viewer rules that no longer exist. It also
+// forgets old similar titles, and the episode lists no request can use again.
 func (c *Catalog) DropStaleLists() {
 	c.listMu.Lock()
-	defer c.listMu.Unlock()
 	now := c.now()
 	maps.DeleteFunc(c.listCache, func(_ string, e listEntry) bool { return now.Sub(e.expires) >= listStale })
+	maps.DeleteFunc(c.similarCache, func(_ core.RatingKey, e listEntry) bool { return now.Sub(e.expires) >= similarStale })
+	c.listMu.Unlock()
+
+	c.cacheMu.Lock()
+	gen, minute := c.writeGen.Load(), c.minuteBucket()
+	maps.DeleteFunc(c.grandCache, func(_ core.RatingKey, e cachedBrowse) bool { return e.gen != gen || e.minute != minute })
+	c.cacheMu.Unlock()
 }
 
 func (c *Catalog) refreshCachedList(ctx context.Context, cacheKey string, tmdbReady bool, sources []core.MetadataSource, list string, t core.MediaType, limit int) ([]core.Title, error) {

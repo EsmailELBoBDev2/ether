@@ -52,3 +52,47 @@ func TestKeptListsStayBounded(t *testing.T) {
 		t.Fatalf("%d lists are left, want only the fresh one", len(c.listCache))
 	}
 }
+
+// The watchlist check reads every followed show's episodes. A list no request
+// can use again must not stay in memory until 256 shows are held, nor similar
+// titles until 4,096 titles are.
+func TestUnusableEpisodeAndSimilarListsGo(t *testing.T) {
+	c := newChunkTestCatalog(t)
+	now := c.now()
+	c.SetNow(func() time.Time { return now })
+	episodes := func(show int64) {
+		c.grandCache[core.ShowKey(show)] = cachedBrowse{gen: c.writeGen.Load(), minute: c.minuteBucket()}
+	}
+	similar := func(movie int64) {
+		if c.similarCache == nil {
+			c.similarCache = map[core.RatingKey]listEntry{}
+		}
+		c.similarCache[core.MovieKey(movie)] = listEntry{expires: now.Add(c.listTTL)}
+	}
+	episodes(1)
+	c.DropStaleLists()
+	if len(c.grandCache) != 1 {
+		t.Fatal("an episode list still in use went")
+	}
+	c.writeGen.Add(1)
+	episodes(2)
+	c.DropStaleLists()
+	if _, ok := c.grandCache[core.ShowKey(2)]; !ok || len(c.grandCache) != 1 {
+		t.Fatalf("%d episode lists are left after a catalogue write, want only the newer one", len(c.grandCache))
+	}
+	similar(1)
+	now = now.Add(c.listTTL + similarStale - time.Minute)
+	similar(2)
+	c.DropStaleLists()
+	if len(c.grandCache) != 0 {
+		t.Fatal("an episode list of an earlier minute is still held")
+	}
+	if len(c.similarCache) != 2 {
+		t.Fatal("expired similar titles went before their hour was over")
+	}
+	now = now.Add(2 * time.Minute)
+	c.DropStaleLists()
+	if _, ok := c.similarCache[core.MovieKey(2)]; !ok || len(c.similarCache) != 1 {
+		t.Fatalf("%d similar lists are left, want only the newer one", len(c.similarCache))
+	}
+}

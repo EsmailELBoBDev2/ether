@@ -338,8 +338,9 @@ func deliveryInitNumber(name string) (int, bool) {
 	if name == transcode.InitSegmentName {
 		return 1, true
 	}
-	version, ok := strings.CutPrefix(name, "init-")
-	if version, ok = strings.CutSuffix(version, ".mp4"); !ok {
+	version, named := strings.CutPrefix(name, "init-")
+	version, mp4 := strings.CutSuffix(version, ".mp4")
+	if !named || !mp4 {
 		return 0, false
 	}
 	n, err := strconv.Atoi(version)

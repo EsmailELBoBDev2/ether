@@ -502,3 +502,11 @@ func TestSteadyFeedFetchMovesItsWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestDeliveryInitNumber(t *testing.T) {
+	for name, want := range map[string]int{"init.mp4": 1, "init-2.mp4": 2, "resource/init-12.mp4": 12, "2.mp4": 0, "init-2": 0, "init-1.mp4": 0, "init-02.mp4": 0, "init-x.mp4": 0} {
+		if n, ok := deliveryInitNumber(name); ok != (want > 0) || ok && n != want {
+			t.Errorf("%s: %d, %v, want %d", name, n, ok, want)
+		}
+	}
+}

@@ -311,13 +311,12 @@ func TestUHDChannelOpensAReadyUHDCopyFirst(t *testing.T) {
 				runner := &broadcastFakeRunner{decoder: func(context.Context, transcode.DecoderRequest) (transcode.Decoder, error) {
 					return &broadcastFakeDecoder{format: f, closed: make(chan struct{}), value: 90}, nil
 				}}
-				now := time.Now()
 				c := testChannel()
 				p := &scheduleBroadcastPlanner{s: testService(t, Options{Playback: tc.pb, Now: time.Now}), channel: c, user: core.User{ID: 1, IsOwner: true}, format: f, runner: runner, sourceKbps: 3000}
 				if _, err := p.s.SaveChannel(t.Context(), c); err != nil {
 					t.Fatal(err)
 				}
-				now = time.Now()
+				now := time.Now()
 				plan := p.programme(Programme{ID: "opening", ChannelID: c.ID, Start: now.Add(-time.Minute), End: now.Add(time.Hour), Item: c.Items[0]})
 				d, release, err := plan.open(t.Context())
 				if err != nil {

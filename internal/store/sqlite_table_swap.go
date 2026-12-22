@@ -1051,8 +1051,7 @@ func (w tableSwap) exchangeTx(ctx context.Context, tx *sql.Tx, plan swapPlan) (e
 // carries them change, never what a page holds, and the renames in the same
 // transaction make every connection read the schema again.
 func (w tableSwap) renameIndexes(ctx context.Context, tx *sql.Tx, plan swapPlan) (err error) {
-	type edit struct{ from, to, sql string }
-	var edits []edit
+	var edits []SQLiteIndexRename
 	for _, k := range plan.Kept {
 		// The table's index, on the retired table now, first: its name is
 		// the copy's next.
@@ -1065,10 +1064,34 @@ func (w tableSwap) renameIndexes(ctx context.Context, tx *sql.Tx, plan swapPlan)
 		if err != nil {
 			return err
 		}
-		edits = append(edits, edit{from: k.Name, to: retiredName, sql: retiredSQL}, edit{from: k.Temp, to: k.Name, sql: k.SQL})
+		edits = append(edits, SQLiteIndexRename{From: k.Name, To: retiredName, SQL: retiredSQL}, SQLiteIndexRename{From: k.Temp, To: k.Name, SQL: k.SQL})
 	}
 	for _, b := range plan.Built {
-		edits = append(edits, edit{from: b.Name, to: b.Name, sql: b.SQL})
+		edits = append(edits, SQLiteIndexRename{From: b.Name, To: b.Name, SQL: b.SQL})
+	}
+	return editSQLiteSchema(ctx, tx, edits, func() error {
+		_, err := tx.ExecContext(ctx, `UPDATE main.sqlite_schema SET sql=? WHERE type='table' AND name=?`, plan.Create, w.table)
+		return err
+	})
+}
+
+// SQLiteIndexRename gives the index From the name To and the statement SQL,
+// which must say of the index what is true: only names may differ.
+type SQLiteIndexRename struct{ From, To, SQL string }
+
+// RenameSQLiteIndexes renames indexes, in order. SQLite has no statement for
+// it (tableSwap.renameIndexes). Every connection reads the schema again.
+func RenameSQLiteIndexes(ctx context.Context, tx *sql.Tx, renames []SQLiteIndexRename) error {
+	if len(renames) == 0 {
+		return nil
+	}
+	return editSQLiteSchema(ctx, tx, renames, func() error { return nil })
+}
+
+func editSQLiteSchema(ctx context.Context, tx *sql.Tx, renames []SQLiteIndexRename, then func() error) (err error) {
+	var version int64
+	if err := tx.QueryRowContext(ctx, `PRAGMA main.schema_version`).Scan(&version); err != nil {
+		return err
 	}
 	if _, err := tx.ExecContext(ctx, `PRAGMA writable_schema=ON`); err != nil {
 		return err
@@ -1078,19 +1101,22 @@ func (w tableSwap) renameIndexes(ctx context.Context, tx *sql.Tx, plan swapPlan)
 			err = rerr
 		}
 	}()
-	for _, e := range edits {
-		res, err := tx.ExecContext(ctx, `UPDATE main.sqlite_schema SET name=?, sql=? WHERE type='index' AND name=?`, e.to, e.sql, e.from)
+	for _, r := range renames {
+		res, err := tx.ExecContext(ctx, `UPDATE main.sqlite_schema SET name=?, sql=? WHERE type='index' AND name=?`, r.To, r.SQL, r.From)
 		if err != nil {
-			return fmt.Errorf("rename index %s: %w", e.from, err)
+			return fmt.Errorf("rename index %s: %w", r.From, err)
 		}
 		if n, err := res.RowsAffected(); err != nil || n != 1 {
 			if err == nil {
-				err = fmt.Errorf("index %s is not in the schema", e.from)
+				err = fmt.Errorf("index %s is not in the schema", r.From)
 			}
 			return err
 		}
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE main.sqlite_schema SET sql=? WHERE type='table' AND name=?`, plan.Create, w.table)
+	if err := then(); err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, fmt.Sprintf(`PRAGMA main.schema_version=%d`, version+1))
 	return err
 }
 

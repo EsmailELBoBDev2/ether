@@ -1077,6 +1077,9 @@ func upgradedSchema(t *testing.T, db *sql.DB) map[string]string {
 		if err := rows.Scan(&kind, &name, &table, &statement); err != nil {
 			t.Fatal(err)
 		}
+		// SQLite quotes the names of an FTS table's own tables one way when it
+		// creates them and another when it renames them.
+		statement = strings.ReplaceAll(statement, "'"+name+"'", name)
 		schema[kind+" "+name] = table + ": " + strings.ReplaceAll(schemaSpace.ReplaceAllString(statement, " "), `"`, "")
 	}
 	if err := rows.Err(); err != nil {

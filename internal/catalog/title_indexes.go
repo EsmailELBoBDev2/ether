@@ -338,8 +338,15 @@ func (c *Catalog) LoadTitleIndexes(ctx context.Context) error {
 	}
 	if len(missing) == 0 {
 		c.titleIndexesMissing.Store(nil)
-	} else {
-		c.titleIndexesMissing.Store(&missing)
+		return nil
 	}
+	c.titleIndexesMissing.Store(&missing)
+	// The upgrade reads them again as it builds. A repair does it for one
+	// that was lost.
+	store.OnIndexRepaired(c.db, func() {
+		if err := c.LoadTitleIndexes(context.Background()); err != nil && c.log != nil {
+			c.log.Warn("catalog: read the title indexes", "err", err)
+		}
+	})
 	return nil
 }

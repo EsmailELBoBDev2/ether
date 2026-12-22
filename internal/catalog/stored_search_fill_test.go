@@ -16,8 +16,7 @@ import (
 // The online fill stores what live writes would have stored: the same names,
 // postings, counts and spellings, whatever clients change while it runs. And it
 // does so wherever it is stopped, between two stages or in the middle of one,
-// and whether the server starts again online (a new fill) or offline (the
-// chunks), also in a library where an earlier beta had begun its own fill.
+// also in a library where an earlier beta had begun its own fill.
 func TestStoredSearchFillMatchesLiveWrites(t *testing.T) {
 	if store.DialectOf(newChunkTestCatalog(t).db) != store.SQLite {
 		t.Skip("PostgreSQL fills in its own way")
@@ -26,17 +25,15 @@ func TestStoredSearchFillMatchesLiveWrites(t *testing.T) {
 	library := filepath.Join(t.TempDir(), "library.db")
 	storedFillLibrary(t, library)
 	// Every slice of an uninterrupted run is a place to stop.
-	slices := storedFillRun(t, library, 0, "", false)
+	slices := storedFillRun(t, library, 0, false)
 	t.Logf("a fill has %d slices", slices)
 	for stop := 1; stop <= slices; stop++ {
-		for _, again := range []string{"online", "offline"} {
-			for _, begun := range []bool{false, true} {
-				name := fmt.Sprintf("stopped after slice %d, again %s", stop, again)
-				if begun {
-					name += ", begun by an earlier beta"
-				}
-				t.Run(name, func(t *testing.T) { storedFillRun(t, library, stop, again, begun) })
+		for _, begun := range []bool{false, true} {
+			name := fmt.Sprintf("stopped after slice %d", stop)
+			if begun {
+				name += ", begun by an earlier beta"
 			}
+			t.Run(name, func(t *testing.T) { storedFillRun(t, library, stop, begun) })
 		}
 	}
 }
@@ -73,7 +70,7 @@ func storedFillLibrary(t *testing.T, path string) {
 
 // storedFillRun fills a copy of library, stopping after slice number stop (0
 // for not at all), and returns how many slices the fill took.
-func storedFillRun(t *testing.T, library string, stop int, again string, begun bool) int {
+func storedFillRun(t *testing.T, library string, stop int, begun bool) int {
 	t.Helper()
 	ctx := t.Context()
 	dir := t.TempDir()
@@ -161,16 +158,12 @@ func storedFillRun(t *testing.T, library string, stop int, again string, begun b
 		write(movie(50, "Renamed while stopped"))
 		// A new process has its own list of the files it uses.
 		store.ForgetActiveSideFiles()
-		if again == "online" {
-			err = online()
-		} else {
-			err = nil
-		}
+		err = online()
 	}
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The chunks follow a fill, and are all of an offline upgrade.
+	// The chunks follow a fill.
 	for cursor, done := "resumed", false; !done; {
 		tx, err := db.BeginTx(ctx, nil)
 		if err != nil {
@@ -180,16 +173,6 @@ func storedFillRun(t *testing.T, library string, stop int, again string, begun b
 			t.Fatal(err)
 		}
 		if err := tx.Commit(); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if again == "offline" {
-		// The next online start deletes the file the stopped one left.
-		side, err := store.OpenSQLiteSideFile(ctx, db)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := side.Close(); err != nil {
 			t.Fatal(err)
 		}
 	}

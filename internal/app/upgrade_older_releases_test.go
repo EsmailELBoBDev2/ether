@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -166,22 +167,40 @@ func TestOnlineUpgradeFromOlderReleasesBySwapsMatchesOffline(t *testing.T) {
 
 // An upgrade that is stopped again and again, wherever it is, and goes on from
 // what is on disk then, online or offline, ends as one that was never stopped.
-// The first run stops after its first turn, the next after its fourth, and so
+// The first run stops after its first turn, the next a few turns later, and so
 // on: every kind of step is stopped before, between and after its turns, and a
 // step that starts over has the turns to finish in the end. Every stop leaves
 // the files as a killed process does: the database with its log, and whatever
-// lies beside it. After every restart, and between the turns that follow it, a
-// new title and a changed one are saved, and a search finds both.
+// lies beside it. After every restart, and between turns that follow it, a new
+// title and a changed one are saved, and a search finds both.
 func TestUpgradeFromOlderReleasesStoppedAnywhereMatchesOffline(t *testing.T) {
 	stopped := errors.New("stopped")
+	releases := map[string]olderRelease{}
 	for _, release := range olderReleases() {
+		releases[release.name] = release
+	}
+	for _, start := range []struct {
+		name, release string
+		// left puts the database, closed, in a state that something
+		// unfinished left it in before the upgrade.
+		left func(t *testing.T, dir string)
+		// step is how many turns more each run has than the one before.
+		step int
+	}{
 		// The oldest and the newest: their upgrades have every step between.
-		if release.name != "v0.2.48" && release.name != "v0.4.1" {
-			continue
-		}
-		t.Run(release.name, func(t *testing.T) {
+		{name: "v0.2.48", release: "v0.2.48", step: 5},
+		{name: "v0.4.1", release: "v0.4.1", step: 3},
+		{name: "search begun by an earlier beta", release: "v0.4.1", step: 5, left: searchBegunByBeta},
+		{name: "tier migration paused while it copies", release: "v0.4.1", step: 11, left: func(t *testing.T, dir string) { pauseTierMigration(t, dir, false) }},
+		{name: "tier migration paused after the exchange", release: "v0.4.1", step: 11, left: func(t *testing.T, dir string) { pauseTierMigration(t, dir, true) }},
+	} {
+		t.Run(start.name, func(t *testing.T) {
 			t.Parallel()
-			dir := release.sqlite(t)
+			dir := releases[start.release].sqlite(t)
+			reference := copyDatabase(t, dir)
+			if start.left != nil {
+				start.left(t, dir)
+			}
 			offline := func(dir string) *sql.DB {
 				options := serverStoreOptions(false)
 				options.DataDir, options.Logger = dir, quietLog()
@@ -191,7 +210,7 @@ func TestUpgradeFromOlderReleasesStoppedAnywhereMatchesOffline(t *testing.T) {
 				}
 				return db
 			}
-			want := offline(copyDatabase(t, dir))
+			want := offline(reference)
 			defer want.Close()
 			saveDuringUpgrade(t, want)(true)
 			same := func(how string, db *sql.DB) {
@@ -206,14 +225,25 @@ func TestUpgradeFromOlderReleasesStoppedAnywhereMatchesOffline(t *testing.T) {
 					}
 				})
 			}
-			for stops, turns := 0, 1; ; stops, turns = stops+1, turns+3 {
+			// An offline tool may be the first to open it.
+			atOnce := offline(killedDatabase(t, dir))
+			saveDuringUpgrade(t, atOnce)(true)
+			same("offline at once", atOnce)
+			for stops, turns := 0, 1; ; stops, turns = stops+1, turns+start.step {
+				if stops%2 == 1 {
+					// A start that ends before anything runs.
+					openAsServer(t, dir).Close()
+				}
 				db := openAsServer(t, dir)
 				save := saveDuringUpgrade(t, db)
 				save(true)
 				var image string
 				left := turns
 				err := store.FinishOnlineUpgrade(store.WithOnlineTurn(t.Context(), func() error {
-					save(false)
+					// The turns after a restart have what it found to put right.
+					if turns-left < 6 || left%5 == 0 {
+						save(false)
+					}
 					if left--; left > 0 {
 						return nil
 					}
@@ -229,12 +259,126 @@ func TestUpgradeFromOlderReleasesStoppedAnywhereMatchesOffline(t *testing.T) {
 					t.Fatalf("after %d stops: %v", stops, err)
 				}
 				dir = image
-				if stops%4 == 0 {
+				if stops%2 == 0 {
 					// An offline tool finds the same files.
 					same(fmt.Sprintf("offline after %d stops", stops+1), offline(killedDatabase(t, dir)))
 				}
 			}
 		})
+	}
+}
+
+// searchBegunByBeta leaves the database in dir as a beta did that was stopped
+// after the first batch of its own fill of stored search: with 256 titles
+// stored, both cursors at the last of them, and the rest owed. One of the 256
+// is the title saveDuringUpgrade adds: a fill that starts over comes to the
+// very same cursor.
+func searchBegunByBeta(t *testing.T, dir string) {
+	t.Helper()
+	ctx := t.Context()
+	db := openAsServer(t, dir)
+	defer db.Close()
+	if err := catalog.BackfillSQLiteStoredSearch(ctx, db, nil); err != nil {
+		t.Fatal(err)
+	}
+	const last = `(SELECT MAX(key) FROM (SELECT key FROM catalog_titles ORDER BY key LIMIT 255))`
+	for _, statement := range []string{
+		`DELETE FROM catalog_search_postings WHERE key>` + last,
+		`DELETE FROM catalog_search_lexemes WHERE key>` + last,
+		`UPDATE catalog_search_lexicon_progress SET last_key=` + last + `,pending=1`,
+		`UPDATE schema_migration_progress SET cursor=CAST(` + last + ` AS TEXT) WHERE component='catalog_stored_search_lexicon' AND version=1`,
+	} {
+		res, err := db.ExecContext(ctx, statement)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			t.Fatalf("%q changed nothing", statement)
+		}
+	}
+	if err := store.CheckpointFull(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// pauseTierMigration leaves the database in dir as the owner's pause of a tier
+// migration does (catalog/tier_swap.go): with the copy of catalog_titles filled
+// beside it, or, exchanged, in its place. Then its indexes have temporary names
+// and the old table, still there, has the real ones.
+func pauseTierMigration(t *testing.T, dir string, exchanged bool) {
+	t.Helper()
+	db := openSQLiteRW(t, filepath.Join(dir, "ether.db"))
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	exec := func(statement string, args ...any) {
+		t.Helper()
+		if _, err := db.Exec(statement, args...); err != nil {
+			t.Fatalf("%.80s: %v", statement, err)
+		}
+	}
+	type object struct{ Name, SQL string }
+	objects := func(where string) (out []object) {
+		t.Helper()
+		rows, err := db.Query(`SELECT name,sql FROM sqlite_schema WHERE sql IS NOT NULL AND ` + where + ` ORDER BY name`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var o object
+			if err := rows.Scan(&o.Name, &o.SQL); err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, o)
+		}
+		return out
+	}
+	beside := func(sql, name string) string {
+		// The copy's statement: another name for the object, the copy for the table.
+		sql = strings.Replace(sql, name, "tierkeep_"+name, 1)
+		return regexp.MustCompile(`(?i)\bON\s+"?catalog_titles"?(\s|\()`).ReplaceAllString(sql, "ON catalog_titles_keep$1")
+	}
+	indexes := objects(`type='index' AND tbl_name='catalog_titles'`)
+	triggers := objects(`type='trigger' AND tbl_name='catalog_titles'`)
+	exec(strings.Replace(objects(`name='catalog_titles'`)[0].SQL, "catalog_titles", "catalog_titles_keep", 1))
+	exec(strings.Replace(objects(`name='catalog_titles_fts'`)[0].SQL, "catalog_titles_fts", "catalog_titles_fts_keep", 1))
+	for _, trigger := range triggers {
+		if strings.Contains(trigger.SQL, "catalog_titles_fts") {
+			exec(strings.ReplaceAll(beside(trigger.SQL, trigger.Name), "catalog_titles_fts", "catalog_titles_fts_keep"))
+		}
+	}
+	for _, index := range indexes {
+		exec(beside(index.SQL, index.Name))
+	}
+	var columns string
+	if err := db.QueryRow(`SELECT group_concat(name) FROM pragma_table_info('catalog_titles')`).Scan(&columns); err != nil {
+		t.Fatal(err)
+	}
+	exec(`INSERT INTO catalog_titles_keep(` + columns + `) SELECT ` + columns + ` FROM catalog_titles`)
+	exec(`CREATE TRIGGER catalog_tier_capture_delete AFTER DELETE ON catalog_titles BEGIN DELETE FROM catalog_titles_keep WHERE key=old.key; END`)
+	raw, err := json.Marshal(indexes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta := map[string]string{"tier_migrate_armed": "1", "tier_migrate_paused": "1", "tier_migrate_indexes": string(raw),
+		"tier_migrate_phase": "copy", "tier_migrate_cursor": "0"}
+	if exchanged {
+		meta["tier_migrate_phase"], meta["tier_migrate_unpinned"] = "cleanup", "1"
+		exec(`PRAGMA legacy_alter_table=ON`)
+		for _, trigger := range objects(`type='trigger' AND tbl_name IN ('catalog_titles','catalog_titles_keep')`) {
+			exec(`DROP TRIGGER ` + trigger.Name)
+		}
+		for _, names := range [][2]string{{"catalog_titles", "catalog_titles_tierold"}, {"catalog_titles_keep", "catalog_titles"},
+			{"catalog_titles_fts", "catalog_titles_fts_tierold"}, {"catalog_titles_fts_keep", "catalog_titles_fts"}} {
+			exec(`ALTER TABLE ` + names[0] + ` RENAME TO ` + names[1])
+		}
+		for _, trigger := range triggers {
+			exec(trigger.SQL)
+		}
+		exec(`PRAGMA legacy_alter_table=OFF`)
+	}
+	for k, v := range meta {
+		exec(`INSERT INTO catalog_meta(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, k, v)
 	}
 }
 

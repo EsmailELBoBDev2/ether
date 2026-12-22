@@ -126,13 +126,10 @@ type TierMigration struct {
 
 type tierMigrationState struct {
 	running atomic.Bool
-	// hintsOff leaves INDEXED BY pins out while the swap rebuilds the
-	// pinned indexes (indexedBy).
-	hintsOff atomic.Bool
-	mu       sync.Mutex
-	backup   TierBackupFunc
-	done     func()
-	wake     chan struct{}
+	mu      sync.Mutex
+	backup  TierBackupFunc
+	done    func()
+	wake    chan struct{}
 }
 
 // SetTierBackup wires the backup check the tier migration waits for.
@@ -323,6 +320,13 @@ func (c *Catalog) migrateTiers(ctx context.Context) error {
 	p.LastError = ""
 	if p.StartedAt.IsZero() {
 		p.StartedAt = c.now().UTC()
+	}
+	// It rewrites what an upgrade builds, so it waits for the end of one. (An
+	// upgrade ends what it finds half done: settleTierSwap.)
+	for store.OnlineUpgrade(ctx, c.db).Pending() {
+		if !c.waitTier(ctx, tierPausePoll) {
+			return ctx.Err()
+		}
 	}
 	if !c.waitTierUnpaused(ctx, &p) {
 		return ctx.Err()

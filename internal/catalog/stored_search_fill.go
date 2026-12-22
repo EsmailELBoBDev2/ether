@@ -39,9 +39,8 @@ import (
 // before the upgrade. There is one rule for a fill that stops before that,
 // wherever it stops and however the server starts again: it is started over.
 // Nothing it computed is used again, so nothing has to prove which library, or
-// which release's fill, it came from. The next fill begins with begin; the
-// chunked fill of an offline upgrade finds the marks of an unfinished one
-// (fillChanged) and begins with resetStoredFill.
+// which release's fill, it came from. An offline upgrade runs the same fill,
+// from its beginning to its end.
 const (
 	fillPostings    = "catalog_search_postings_fill"
 	fillEntries     = "catalog_search_entries_fill"
@@ -87,10 +86,15 @@ var (
 
 // sqliteFillEmpty empties the live tables and the checkpoint. Clients' writes go
 // on maintaining the tables, so that every trigger and every commit work finds
-// what it expects. entry names their unique index. remove drops the live tables
-// or renames them.
-func sqliteFillEmpty(entry, remove string) string {
-	return remove + sqliteSearchPostingTable("catalog_search_postings", entry) + storedSearchPostingSchema(store.SQLite) + sqliteStoredPostingTriggers + `
+// what it expects. The tables they replace get other names, for the stage
+// "replaced" to drop.
+func sqliteFillEmpty() string {
+	return postingsDropTriggers + `
+DROP INDEX IF EXISTS ` + fillLiveEntry + `; -- of a fill that stopped: the empty table needs the name
+ALTER TABLE catalog_search_postings RENAME TO catalog_search_postings` + fillOld + `;
+ALTER TABLE catalog_search_frequency RENAME TO catalog_search_frequency` + fillOld + `;
+ALTER TABLE catalog_search_spellings RENAME TO catalog_search_spellings` + fillOld + `;
+` + sqliteSearchPostingTable("catalog_search_postings", fillLiveEntry) + storedSearchPostingSchema(store.SQLite) + sqliteStoredPostingTriggers + `
 UPDATE catalog_search_lexicon_progress SET last_key=0,pending=1 WHERE id=1;
 `
 }
@@ -99,12 +103,7 @@ func sqliteFillBegin() string {
 	note := func(kind, key string) string {
 		return "INSERT INTO " + fillChanged + "(kind,key) VALUES(" + kind + "," + key + ") ON CONFLICT(kind,key) DO UPDATE SET key=excluded.key;"
 	}
-	return sqliteFillAbandon + sqliteFillEmpty(fillLiveEntry, postingsDropTriggers+`
-DROP INDEX IF EXISTS `+fillLiveEntry+`; -- of a fill that stopped: the empty table needs the name
-ALTER TABLE catalog_search_postings RENAME TO catalog_search_postings`+fillOld+`;
-ALTER TABLE catalog_search_frequency RENAME TO catalog_search_frequency`+fillOld+`;
-ALTER TABLE catalog_search_spellings RENAME TO catalog_search_spellings`+fillOld+`;
-`) + `
+	return sqliteFillAbandon + sqliteFillEmpty() + `
 CREATE TABLE ` + fillPostings + sqliteSearchPostingColumns + `
 ` + store.SQLiteIndexAsTable(fillEntries, "key BIGINT NOT NULL,gram TEXT NOT NULL,tier INTEGER NOT NULL,impact INTEGER NOT NULL", "key,gram") + `
 CREATE TABLE ` + fillFrequency + searchFrequencyColumns + ` WITHOUT ROWID;
@@ -123,20 +122,6 @@ func init() {
 	for _, table := range slices.Concat([]string{fillChanged}, fillReplaced, fillTables) {
 		store.RegisterLocalTable(table)
 	}
-}
-
-// resetStoredFill makes what an unfinished fill left a library with nothing
-// stored, for the chunked fill to start from its first title.
-func resetStoredFill(ctx context.Context, tx *sql.Tx) error {
-	var unfinished bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE type='table' AND name='`+fillChanged+`')`).Scan(&unfinished); err != nil || !unfinished {
-		return err
-	}
-	return renameInPlace(ctx, tx, sqliteFillAbandon+sqliteFillEmpty(fillEntry, `
-DROP TABLE IF EXISTS catalog_search_postings;
-DROP TABLE IF EXISTS catalog_search_frequency;
-DROP TABLE IF EXISTS catalog_search_spellings;
-`))
 }
 
 // storedFill is a run of the online fill of catalog_stored_search_lexicon/1.

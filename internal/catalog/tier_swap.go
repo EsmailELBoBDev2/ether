@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"math"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -33,15 +32,17 @@ import (
 //     write to a row already behind the copy cursor: inserts always,
 //     updates of kept rows and of rows Get just opened (detail=1),
 //     deletes. The schema does not change while they run.
-//   - swap: queries stop pinning indexes (c.indexedBy); one short
-//     transaction re-reads every Tier A key, renames the tables (the old
-//     one aside), moves the triggers and recounts the tallies. Readers see
-//     the old table or the new one, never neither.
-//   - cleanup: each temporary index is replaced by one under its real name
-//     (the pinned ones first, then pins come back), and the old FTS table
-//     and the old table are dropped, each read first so its drop walks
-//     cached pages. Then the dependent rows of removed titles are deleted
-//     a page of keys a transaction.
+//   - swap: one short transaction re-reads every Tier A key, renames the
+//     tables (the old one aside) and their indexes, moves the triggers and
+//     recounts the tallies. Readers see the old table or the new one, never
+//     neither, and every index under its own name.
+//   - cleanup: the old FTS table and the old table are dropped, a b-tree a
+//     turn. Then the dependent rows of removed titles are deleted a page of
+//     keys a transaction.
+//
+// An upgrade never meets a migration under way: a release that has migrations
+// to apply first throws a copy away or finishes an exchange (settleTierSwap),
+// and the job waits until the upgrade is done.
 //
 // Between batches the job runs a TRUNCATE checkpoint when the WAL file has
 // passed its budget: readers that never pause keep SQLite from restarting
@@ -52,124 +53,17 @@ import (
 // a VACUUM (an owner decision, not part of this job).
 
 const (
-	tierKeepTable = "catalog_titles_keep"
-	tierKeepFTS   = "catalog_titles_fts_keep"
-	tierOldTable  = "catalog_titles_tierold"
-	tierOldFTS    = "catalog_titles_fts_tierold"
-	tierTempIndex = "tierkeep_"
-	tierMetaPhase = "tier_migrate_phase"
-	tierMetaIndex = "tier_migrate_indexes"
-	tierMetaHints = "tier_migrate_unpinned"
-	// tierHintGrace lets queries that named a pinned index finish before
-	// the swap moves it.
-	tierHintGrace  = 2 * time.Second
+	tierKeepTable  = "catalog_titles_keep"
+	tierKeepFTS    = "catalog_titles_fts_keep"
+	tierOldTable   = "catalog_titles_tierold"
+	tierOldFTS     = "catalog_titles_fts_tierold"
+	tierTempIndex  = "tierkeep_"
+	tierMetaPhase  = "tier_migrate_phase"
+	tierMetaIndex  = "tier_migrate_indexes"
 	tierCopyPage   = 2000
 	tierCopyStart  = 1000
 	tierOrphanPage = 2000
 )
-
-// tierPinnedIndexes are the catalog_titles indexes queries name in INDEXED
-// BY (through c.indexedBy). Queries go unpinned from just before the swap
-// until cleanup has rebuilt these, first, under their own names.
-// TestTierPinnedIndexesCoverIndexedBy keeps this list complete.
-var tierPinnedIndexes = func() map[string]bool {
-	indexes := map[string]bool{
-		keysetIndex:                                  true,
-		"catalog_season_air_cursor":                  true,
-		"catalog_season_added_asc":                   true,
-		"catalog_season_added_desc":                  true,
-		"catalog_season_premiere_asc":                true,
-		"catalog_season_premiere_desc":               true,
-		"catalog_season_popularity_asc":              true,
-		"catalog_season_popularity_desc":             true,
-		"catalog_episode_seek_year_asc":              true,
-		"catalog_episode_seek_year_desc":             true,
-		"catalog_episode_seek_sequence":              true,
-		"catalog_episode_show_title_asc":             true,
-		"catalog_episode_show_title_desc":            true,
-		"catalog_episode_show_title_tie_asc":         true,
-		"catalog_episode_show_title_tie_desc":        true,
-		"catalog_episode_title_index":                true,
-		"catalog_season_title_index":                 true,
-		"catalog_season_title_page_asc":              true,
-		"catalog_season_title_page_desc":             true,
-		"catalog_titles_season_key":                  true,
-		"catalog_season_show_key_page":               true,
-		"catalog_episode_number_asc":                 true,
-		"catalog_episode_number_desc":                true,
-		"catalog_season_number_asc":                  true,
-		"catalog_season_number_desc":                 true,
-		"catalog_browse_mixed_year":                  true,
-		"catalog_titles_shuffle_order":               true,
-		"catalog_titles_console_pop_page":            true,
-		"catalog_titles_console_language_votes_page": true,
-		"catalog_titles_console_year_title_page":     true,
-		"catalog_titles_type_browse_year":            true,
-		"catalog_titles_type_browse_sort":            true,
-		"catalog_titles_type_browse_count":           true,
-		"catalog_titles_type_browse_rating_adult":    true,
-		"catalog_keywords_console_lower":             true,
-		"network_index_release":                      true,
-		"network_index_score":                        true,
-		"network_index_keyword_score":                true,
-		networkRuleFactNumericIndex:                  true,
-		"network_index_rule_facts_text":              true,
-		"network_index_facets_year":                  true,
-		"network_index_facets_rating":                true,
-		"catalog_titles_show":                        true,
-		sqliteMovieLabelNameIndex:                    true,
-		"catalog_titles_show_seasons":                true,
-		"catalog_titles_episode_aired":               true,
-		"catalog_titles_season_episode_aired":        true,
-		"catalog_titles_season_aired_count":          true,
-		"catalog_titles_episode_counts":              true,
-		"catalog_titles_episode_name_asc":            true,
-		"catalog_titles_episode_name_desc":           true,
-		"catalog_titles_episode_date_asc":            true,
-		"catalog_titles_episode_date_desc":           true,
-		"catalog_titles_episode_release":             true,
-		"catalog_titles_latest_movie":                true,
-		"catalog_titles_episode_recent":              true,
-		"catalog_plex_show_order":                    true,
-		"catalog_titles_show_last_air":               true,
-		"catalog_titles_union_movie_added":           true,
-		"catalog_titles_union_movie_unknown_added":   true,
-		"catalog_titles_union_movie_added_asc":       true,
-		"catalog_titles_union_show_added":            true,
-		"catalog_titles_union_show_added_asc":        true,
-		"catalog_titles_union_rating":                true,
-		"catalog_titles_union_year":                  true,
-		"catalog_titles_warm_stale":                  true,
-		"catalog_titles_warm_queue_movie":            true,
-		"catalog_titles_warm_queue_show":             true,
-		"catalog_titles_rating_sweep":                true,
-	}
-	for _, column := range []string{"popularity", "rating", "runtime_sec", "fetched_at"} {
-		for _, dir := range []string{"_asc", "_desc"} {
-			indexes["catalog_episode_seek_"+column+dir] = true
-		}
-	}
-	indexes["catalog_franchise_member_order"] = true
-	indexes["plex_deck_premieres_by_entity"] = true
-	indexes["catalog_episode_release_asc"] = true
-	indexes["catalog_episode_release_desc"] = true
-	indexes["catalog_episode_count_keys"] = true
-	indexes["catalog_episode_parent_count"] = true
-	indexes["catalog_episode_parent_airing"] = true
-	indexes["catalog_episode_parent_admission"] = true
-	for _, order := range episodeScopedOrders {
-		for _, parent := range episodeParentIndexPrefixes {
-			indexes[order.index+parent.suffix] = true
-		}
-	}
-	for _, name := range newTitleIndexes {
-		indexes[name] = true
-	}
-	for _, name := range scopedNameIndexes {
-		indexes[name] = true
-	}
-	return indexes
-}()
 
 const tierCursorSQL = `(SELECT CAST(v AS INTEGER) FROM catalog_meta WHERE k='` + tierMetaCursor + `')`
 
@@ -621,19 +515,14 @@ type tierIndexDef struct {
 }
 
 // tierIndexDefs are catalog_titles' explicit indexes. The first call reads
-// them from the schema and stores them; later calls (after the swap, when
-// the schema holds temporary names) read the stored list. An index retired
-// since the list was stored is not in it any more.
+// them from the schema and stores them; later calls read the stored list.
 func (c *Catalog) tierIndexDefs(ctx context.Context) ([]tierIndexDef, error) {
-	kept := func(defs []tierIndexDef) []tierIndexDef {
-		return slices.DeleteFunc(defs, func(d tierIndexDef) bool { return store.IndexRetired(store.SQLite, d.Name) })
-	}
 	if raw := c.getMeta(ctx, tierMetaIndex); raw != "" {
 		var defs []tierIndexDef
 		if err := json.Unmarshal([]byte(raw), &defs); err != nil {
 			return nil, err
 		}
-		return kept(defs), nil
+		return defs, nil
 	}
 	rows, err := c.db.QueryContext(ctx, `SELECT name, sql FROM sqlite_master WHERE type='index' AND tbl_name='catalog_titles' AND sql IS NOT NULL ORDER BY name`)
 	if err != nil {
@@ -652,7 +541,6 @@ func (c *Catalog) tierIndexDefs(ctx context.Context) ([]tierIndexDef, error) {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	defs = kept(defs)
 	raw, err := json.Marshal(defs)
 	if err != nil {
 		return nil, err
@@ -673,57 +561,6 @@ func (c *Catalog) tierIndexDefs(ctx context.Context) ([]tierIndexDef, error) {
 	return defs, tx.Commit()
 }
 
-// tierMissingIndexes completes the swapped table's indexes with those the
-// stored list does not have: an upgrade may have built them on the old table
-// after the list was stored, and its receipts say they are there. What the
-// copy holds under a temporary name for a retired index is dropped.
-func (c *Catalog) tierMissingIndexes(ctx context.Context) error {
-	rows, err := c.db.QueryContext(ctx, `SELECT name FROM main.sqlite_schema WHERE type='index' AND tbl_name='catalog_titles' AND sql IS NOT NULL`)
-	if err != nil {
-		return err
-	}
-	have := map[string]bool{}
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			rows.Close()
-			return err
-		}
-		have[name] = true
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	for name := range have {
-		if original, temporary := strings.CutPrefix(name, tierTempIndex); temporary && store.IndexRetired(store.SQLite, original) {
-			if _, err := c.db.ExecContext(ctx, `DROP INDEX IF EXISTS "`+name+`"`); err != nil {
-				return err
-			}
-		}
-	}
-	built, err := store.Applied(ctx, c.db, TitleIndexMigration, 2)
-	if err != nil {
-		return err
-	}
-	if built {
-		expected, err := store.ExpectedIndexes(store.SQLite)
-		if err != nil {
-			return err
-		}
-		for _, index := range expected {
-			if have[index.Name] || have[tierTempIndex+index.Name] || !slices.Contains(newTitleIndexes, index.Name) {
-				continue
-			}
-			if err := store.CreateIndexAnalyzed(ctx, c.db, index.Name, `CREATE INDEX IF NOT EXISTS `+index.Name+` `+index.Def); err != nil {
-				return fmt.Errorf("catalog: tier migration: build %s: %w", index.Name, err)
-			}
-		}
-	}
-	c.titleIndexesMissing.Store(&map[string]bool{})
-	return c.LoadTitleIndexes(ctx)
-}
-
 // tierSwap puts the copy in catalog_titles' place in one transaction.
 func (c *Catalog) tierSwap(ctx context.Context, p *TierMigration) error {
 	if err := c.deferTierWhileMoving(ctx); err != nil {
@@ -735,18 +572,13 @@ func (c *Catalog) tierSwap(ctx context.Context, p *TierMigration) error {
 	if err := c.tierWALBudget(ctx); err != nil {
 		return err
 	}
-	// The pinned indexes are rebuilt under their names after the swap;
-	// until then queries go unpinned (indexedBy), from a moment before the
-	// swap so no query naming one is in flight when it moves.
-	if err := c.setTierHintsOff(ctx, true); err != nil {
-		return err
-	}
 	// Stop selecting rank-backed paths before the rename. Keep the durable
 	// marker until commit so a rolled-back swap still describes the old DB.
 	c.rankReady.Store(false)
 	c.writeGen.Add(1)
-	if !waitGap(ctx, tierHintGrace) {
-		return ctx.Err()
+	defs, err := c.tierIndexDefs(ctx)
+	if err != nil {
+		return err
 	}
 	conn, err := c.db.Conn(ctx)
 	if err != nil {
@@ -826,6 +658,20 @@ func (c *Catalog) tierSwap(ctx context.Context, p *TierMigration) error {
 		if d := time.Since(b); d >= 100*time.Millisecond {
 			slow[fmt.Sprintf("%.60s", q)] = d.Round(time.Millisecond).String()
 		}
+	}
+	// The copy's indexes take the names of the old table's.
+	renames := make([]store.SQLiteIndexRename, 0, 2*len(defs))
+	for _, d := range defs {
+		aside := d.Name + "_tierold"
+		old, err := retargetIndex(d.SQL, aside, tierOldTable)
+		if err != nil {
+			return err
+		}
+		renames = append(renames, store.SQLiteIndexRename{From: d.Name, To: aside, SQL: old},
+			store.SQLiteIndexRename{From: tierTempIndex + d.Name, To: d.Name, SQL: d.SQL})
+	}
+	if err := store.RenameSQLiteIndexes(ctx, tx, renames); err != nil {
+		return fmt.Errorf("catalog: tier migration: swap: %w", err)
 	}
 	tallyBegan := time.Now()
 	if err := clearUnairedOffline(ctx, tx, store.SQLite); err != nil {
@@ -923,99 +769,18 @@ func (c *Catalog) tierCopyLate(ctx context.Context, tx *sql.Tx, late *tierTouche
 	return nil
 }
 
-// tierCleanup gives every index its real name again and drops the old
-// table and FTS table, in bounded transactions.
+// tierCleanup drops the old table and FTS table, in bounded turns.
 func (c *Catalog) tierCleanup(ctx context.Context, p *TierMigration) error {
-	defs, err := c.tierIndexDefs(ctx)
-	if err != nil {
-		return err
-	}
-	// The pinned indexes first: queries are unpinned until they exist.
-	ordered := make([]tierIndexDef, 0, len(defs))
-	for _, pinned := range []bool{true, false} {
-		for _, d := range defs {
-			if tierPinnedIndexes[d.Name] == pinned {
-				ordered = append(ordered, d)
-			}
-		}
-	}
-	if err := c.tierMissingIndexes(ctx); err != nil {
-		return err
-	}
-	for i, d := range ordered {
-		if i > 0 && tierPinnedIndexes[ordered[i-1].Name] && !tierPinnedIndexes[d.Name] {
-			if err := c.setTierHintsOff(ctx, false); err != nil {
-				return err
-			}
-		}
+	for done := false; !done; {
 		if !c.waitTierUnpaused(ctx, p) {
 			return ctx.Err()
 		}
-		if err := c.tierWALBudget(ctx); err != nil {
+		if err := store.RunChunkTx(ctx, c.db, func(tx *sql.Tx) (err error) {
+			done, err = store.DropSQLiteTables(ctx, tx, tierOldFTS, tierOldTable)
 			return err
+		}); err != nil {
+			return fmt.Errorf("catalog: tier migration: drop the old rows: %w", err)
 		}
-		temp := tierTempIndex + d.Name
-		var exists int
-		if err := c.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name=?`, temp).Scan(&exists); err != nil {
-			return err
-		}
-		if exists == 0 {
-			continue // done before a restart
-		}
-		tx, err := c.db.BeginTx(ctx, nil)
-		if err != nil {
-			return err
-		}
-		// The copy now has the live table name. Replay the original DDL,
-		// including its formatting, to restore the exact schema definition.
-		for _, s := range []string{`DROP INDEX IF EXISTS "` + d.Name + `"`, d.SQL, `DROP INDEX "` + temp + `"`} {
-			if _, err := tx.ExecContext(ctx, s); err != nil {
-				tx.Rollback()
-				return fmt.Errorf("catalog: tier migration: rename index %s: %w", d.Name, err)
-			}
-		}
-		if err := tx.Commit(); err != nil {
-			return err
-		}
-	}
-	if err := c.LoadTitleIndexes(ctx); err != nil {
-		return err
-	}
-	if err := c.setTierHintsOff(ctx, false); err != nil {
-		return err
-	}
-	if _, err := c.db.ExecContext(ctx, `DROP TABLE IF EXISTS `+tierOldFTS); err != nil {
-		return err
-	}
-	// The old table has no index or trigger left. Dropping it frees its
-	// pages (a few trunk pages of WAL) but reads every one under the
-	// writer lock, so it is read first, outside it, and the drop walks
-	// cached pages. Deleting its rows instead would write the whole table
-	// to the WAL.
-	for _, t := range []struct{ table, read string }{
-		{tierOldFTS, `SELECT COUNT(*), COALESCE(SUM(LENGTH(block)),0) FROM ` + tierOldFTS + `_data`},
-		{tierOldTable, `SELECT COUNT(*), COALESCE(SUM(LENGTH(summary)+LENGTH(title)),0) FROM ` + tierOldTable},
-	} {
-		if !c.waitTierUnpaused(ctx, p) {
-			return ctx.Err()
-		}
-		var exists int
-		if err := c.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?`, t.table).Scan(&exists); err != nil {
-			return err
-		}
-		if exists == 0 {
-			continue
-		}
-		var n, bytes int64
-		_ = c.db.QueryRowContext(ctx, t.read).Scan(&n, &bytes)
-		if err := c.tierWALBudget(ctx); err != nil {
-			return err
-		}
-		began := time.Now()
-		if _, err := c.db.ExecContext(ctx, `DROP TABLE `+t.table); err != nil {
-			return fmt.Errorf("catalog: tier migration: drop %s: %w", t.table, err)
-		}
-		c.log.Info("catalog: tier migration dropped the old rows", "table", t.table, "rows", n, "hold", time.Since(began).Round(time.Millisecond))
 	}
 	// Full statistics: a sampled ANALYZE misestimates the type prefix
 	// (store.RefreshStatistics).
@@ -1023,6 +788,87 @@ func (c *Catalog) tierCleanup(ctx context.Context, p *TierMigration) error {
 		c.log.Warn("catalog: tier migration: statistics", "err", err)
 	}
 	return c.setTierPhase(ctx, c.db, "orphans")
+}
+
+func init() { store.RegisterSQLiteSettle(settleTierSwap) }
+
+// settleTierSwap ends what a tier migration of an earlier release left half
+// done, before this release's first migration. A copy is thrown away: the
+// migration makes it again after the upgrade, of the upgraded table. An
+// exchanged table keeps its place: the old one goes, whose indexes still had
+// the real names, and its own take them.
+func settleTierSwap(ctx context.Context, db *sql.DB) error {
+	var phase string
+	var known bool
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE type='table' AND name='catalog_meta')`).Scan(&known); err != nil || !known {
+		return err
+	}
+	if err := db.QueryRowContext(ctx, `SELECT COALESCE((SELECT v FROM catalog_meta WHERE k='`+tierMetaPhase+`'),'')`).Scan(&phase); err != nil {
+		return err
+	}
+	run := func(write func(*sql.Tx) error) error {
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		if err := write(tx); err != nil {
+			return fmt.Errorf("catalog: end the earlier tier migration (%s): %w", phase, err)
+		}
+		return tx.Commit()
+	}
+	drop := func(tables ...string) error {
+		for done := false; !done; {
+			if err := run(func(tx *sql.Tx) (err error) {
+				done, err = store.DropSQLiteTables(ctx, tx, tables...)
+				return err
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	switch phase {
+	case "", "copy", "swap":
+		if err := run(func(tx *sql.Tx) error {
+			_, err := tx.ExecContext(ctx, `DROP TRIGGER IF EXISTS catalog_tier_capture_insert;
+DROP TRIGGER IF EXISTS catalog_tier_capture_update;
+DROP TRIGGER IF EXISTS catalog_tier_capture_delete;
+DELETE FROM catalog_meta WHERE k IN ('`+tierMetaPhase+`','`+tierMetaIndex+`') OR k='`+tierMetaCursor+`' AND '`+phase+`'<>'';`)
+			return err
+		}); err != nil {
+			return err
+		}
+		return drop(tierKeepTable, tierKeepFTS)
+	case "cleanup":
+		if err := drop(tierOldFTS, tierOldTable); err != nil {
+			return err
+		}
+		return run(func(tx *sql.Tx) error {
+			var raw string
+			if err := tx.QueryRowContext(ctx, `SELECT v FROM catalog_meta WHERE k='`+tierMetaIndex+`'`).Scan(&raw); err != nil {
+				return err
+			}
+			var defs []tierIndexDef
+			if err := json.Unmarshal([]byte(raw), &defs); err != nil {
+				return err
+			}
+			var renames []store.SQLiteIndexRename
+			for _, d := range defs {
+				if ddl, err := schemaSQL(ctx, tx, "index", tierTempIndex+d.Name); err != nil {
+					return err
+				} else if ddl != "" {
+					renames = append(renames, store.SQLiteIndexRename{From: tierTempIndex + d.Name, To: d.Name, SQL: d.SQL})
+				}
+			}
+			if err := store.RenameSQLiteIndexes(ctx, tx, renames); err != nil {
+				return err
+			}
+			_, err := tx.ExecContext(ctx, `UPDATE catalog_meta SET v='orphans' WHERE k='`+tierMetaPhase+`'`)
+			return err
+		})
+	}
+	return nil // The schema is whole again.
 }
 
 // tierDeleteOrphans deletes the dependent rows of titles the swap left
@@ -1102,32 +948,12 @@ func (c *Catalog) tierDeleteOrphans(ctx context.Context, p *TierMigration) error
 	return c.setTierPhase(ctx, c.db, "swept")
 }
 
-// setTierHintsOff turns INDEXED BY pins off (or on again) for this process
-// and records it, so a restart in the middle keeps them off.
-func (c *Catalog) setTierHintsOff(ctx context.Context, off bool) error {
-	v := ""
-	if off {
-		v = "1"
-		c.tier.hintsOff.Store(true)
-	}
-	if err := c.setMeta(ctx, tierMetaHints, v); err != nil {
-		return err
-	}
-	c.tier.hintsOff.Store(off)
-	return nil
-}
-
 func (c *Catalog) deferTierWhileMoving(ctx context.Context) error {
 	active, err := store.MoveCaptureInstalled(ctx, c.db)
 	if err == nil && active {
 		return store.ErrMoveTableRebuildDeferred
 	}
 	return err
-}
-
-// loadTierHints restores the pin switch a tier migration left off.
-func (c *Catalog) loadTierHints(ctx context.Context) {
-	c.tier.hintsOff.Store(c.getMeta(ctx, tierMetaHints) != "")
 }
 
 // tierWALBudget applies shared pending-frame/long-reader backpressure between

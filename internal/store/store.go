@@ -298,6 +298,16 @@ func RegisterSQLiteChunks(component string, version int, chunk func(context.Cont
 	panic("store: RegisterSQLiteChunks migration is not registered")
 }
 
+// sqliteSettles end work on the schema that a release left half done.
+var sqliteSettles []func(context.Context, *sql.DB) error
+
+// RegisterSQLiteSettle adds one of them. It runs whenever a database has
+// migrations to apply, before the first, and must cost nothing when there is
+// nothing to end. Call it from init.
+func RegisterSQLiteSettle(settle func(context.Context, *sql.DB) error) {
+	sqliteSettles = append(sqliteSettles, settle)
+}
+
 // SQLiteFill is one run of a fill (RegisterSQLiteFill). Next takes the next
 // slice of the work, so that other online work has its turn between two of
 // them, and reports whether any is left. Close releases what the run holds; a
@@ -307,14 +317,13 @@ type SQLiteFill interface {
 	Close() error
 }
 
-// RegisterSQLiteFill gives an online upgrade a faster way to do what a chunked
-// migration's chunks do after its first. begin starts a run after the server
-// listens; the chunks follow it and find nothing left.
+// RegisterSQLiteFill registers what does the work of a chunked migration after
+// its first chunk, which installs the schema: after the server listens, or at
+// once in an offline upgrade. begin starts a run. The chunks follow it and find
+// nothing left. They do the work only in a database that has no file.
 //
-// A run that ends early, at any point and for any reason, is started over, by
-// a new run or by the chunks (an offline upgrade holds the writer throughout
-// and runs the chunks only). So the first thing a run commits is that nothing
-// is stored yet, and whatever it leaves behind says that it did not finish.
+// A run that ends early, at any point and for any reason, is started over by a
+// new run. So the first thing a run commits is that nothing is stored yet.
 func RegisterSQLiteFill(component string, version int, begin func(*sql.DB) SQLiteFill) {
 	regMu.Lock()
 	defer regMu.Unlock()
@@ -989,6 +998,13 @@ func migrateSQLitePlan(ctx context.Context, db *sql.DB, log *slog.Logger, progre
 			}
 		}
 		pending = append(pending, m)
+	}
+	if len(pending) != 0 {
+		for _, settle := range sqliteSettles {
+			if err := settle(ctx, db); err != nil {
+				return err
+			}
+		}
 	}
 	for i, m := range pending {
 		if done, err := applied(m); err != nil {

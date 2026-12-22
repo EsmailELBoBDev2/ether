@@ -210,7 +210,7 @@ func (c *Catalog) rankTitleUnion(ctx context.Context, plan titleUnionPlan, q cor
 	var args []any
 	for i, rank := range plan.sources {
 		if i == 0 && plan.moviePopularityWhere != "" && after == nil &&
-			prefix <= core.ItemTotalMatchLimit && !c.tier.hintsOff.Load() {
+			prefix <= core.ItemTotalMatchLimit {
 			candidate, values := c.moviePopularityRankPage(plan.moviePopularityWhere, rank.Args, prefix)
 			parts = append(parts, "SELECT * FROM ("+candidate+order+" LIMIT ?) source_page")
 			args = append(args, values...)

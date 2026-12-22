@@ -247,10 +247,14 @@ func TestNextBrowseBoundaryKeepsDigitalFallbackPolicy(t *testing.T) {
 		if want := now.Add(6 * time.Second); err != nil || !got.Equal(want) {
 			t.Fatalf("regular digital boundary after small-host read = %v, err %v, want %v", got, err, want)
 		}
-		c.tier.hintsOff.Store(true)
+		missing := map[string]bool{}
+		for _, name := range newTitleIndexes {
+			missing[name] = true
+		}
+		c.titleIndexesMissing.Store(&missing)
 		got, err = c.NextLineupBoundary(smallHost, now, availability)
 		if want := now.Add(6 * time.Second); err != nil || !got.Equal(want) {
-			t.Fatalf("digital boundary with index hints disabled = %v, err %v, want %v", got, err, want)
+			t.Fatalf("digital boundary while the title indexes are missing = %v, err %v, want %v", got, err, want)
 		}
 	}
 }

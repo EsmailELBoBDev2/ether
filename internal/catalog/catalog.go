@@ -761,7 +761,6 @@ func New(db *sql.DB, client TMDB, cfg config.Catalog, log *slog.Logger, opts ...
 	if err := c.reloadOwnerIncludes(ctx); err != nil {
 		return nil, err
 	}
-	c.loadTierHints(ctx)
 	if err := c.rankRatings(ctx); err != nil {
 		return nil, err
 	}

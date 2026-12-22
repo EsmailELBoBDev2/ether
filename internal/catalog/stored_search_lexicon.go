@@ -324,9 +324,6 @@ func (c *Catalog) installSQLiteStoredLexiconChunk(ctx context.Context, tx *sql.T
 		}
 		return "ready", false, ensureSQLiteStoredLexiconSchema(ctx, tx)
 	}
-	if err := resetStoredFill(ctx, tx); err != nil {
-		return "", false, err
-	}
 	// An interrupted r10 backfill may already have the old schema and
 	// cursor. Replace its triggers before resuming the first unfilled batch.
 	if err := ensureSQLiteStoredLexiconSchema(ctx, tx); err != nil {

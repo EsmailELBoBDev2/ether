@@ -104,20 +104,6 @@ func (a *App) runIndexRepair(pass func(context.Context, *sql.DB, *slog.Logger) (
 		if n != 0 || err != nil {
 			a.publishDashboard()
 		}
-		if a.catalog == nil {
-			return
-		}
-		// Queries name an index again once the repair has built it.
-		for store.IndexRepair(a.db).Rebuilding != "" {
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(time.Second):
-			}
-		}
-		if err := a.catalog.LoadTitleIndexes(ctx); err != nil && ctx.Err() == nil {
-			a.log.Warn("catalog: read the title indexes", "err", err)
-		}
 	})
 }
 

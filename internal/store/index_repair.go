@@ -571,6 +571,9 @@ type indexRepairState struct {
 	// has moved past tried runs again: the session may be free by now, and
 	// whoever released it has already told.
 	released, tried uint64
+	// repaired is called after a repair of an SQLite index committed
+	// (OnIndexRepaired).
+	repaired func()
 }
 
 var indexRepairs sync.Map // *sql.DB -> *indexRepairState
@@ -594,6 +597,16 @@ func (s *indexRepairState) settle(name string) {
 	s.status.Rebuilding = ""
 	delete(s.failed, name)
 	s.status.Missing = slices.DeleteFunc(s.status.Missing, func(n string) bool { return n == name })
+}
+
+// OnIndexRepaired has f called each time a repair has built a missing SQLite
+// index or found it there: after its commit, whenever its turn comes. A later
+// call replaces f.
+func OnIndexRepaired(db *sql.DB, f func()) {
+	state := indexRepairOf(db)
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	state.repaired = f
 }
 
 // fail records that the build of name failed with err. It stays missing,
@@ -975,6 +988,12 @@ func sqliteIndexRepairTurn(plan indexPlan, state *indexRepairState, ix ExpectedI
 		state.settle(ix.Name)
 		if built {
 			log.Info("database: rebuilt a missing index", "index", ix.Name, "table", ix.Table, "took", time.Since(began).Round(time.Millisecond))
+		}
+		state.mu.Lock()
+		repaired := state.repaired
+		state.mu.Unlock()
+		if repaired != nil {
+			repaired()
 		}
 		return true, nil
 	}

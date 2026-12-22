@@ -66,7 +66,7 @@ func TestRestrictedEpisodeCountMatchesChildProbe(t *testing.T) {
 			t.Fatalf("reference: %d %v", want, err)
 		}
 		for _, off := range []bool{false, true} {
-			c.tier.hintsOff.Store(off)
+			c.titleIndexesMissing.Store(&map[string]bool{titleChildrenIndex: off})
 			c.writeGen.Add(1)
 			measured, stats := store.WithQueryStats(ctx)
 			got, err := c.CountStoredEpisodes(measured, f)

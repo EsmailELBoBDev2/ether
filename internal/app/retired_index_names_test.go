@@ -34,7 +34,7 @@ var retiredNameFiles = map[string]bool{
 //
 // The catalogue is the exception. Its queries name the order they want through
 // Catalog.indexedBy, which resolves a retired name (title_indexes.go), and
-// TestTierPinnedIndexesCoverIndexedBy keeps them from writing INDEXED BY
+// TestQueriesPinIndexesThroughIndexedBy keeps them from writing INDEXED BY
 // themselves.
 func TestNoQueryNamesARetiredIndex(t *testing.T) {
 	root := ".."

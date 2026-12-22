@@ -1552,14 +1552,19 @@ func OnlineBackfills(ctx context.Context, db *sql.DB) []OnlineBackfill {
 }
 
 // FinishOnlineUpgrade completes everything db's online upgrade deferred, in
-// the caller: the snapshot copy, every backfill and every index. Tests and
-// offline tools use it. A server never does; its online work queue does the
-// same work between requests. It does not wait out a failure: it tries what failed
-// again at once and returns the first failure of this call, which leaves the
-// migration unrecorded and the upgrade pending.
+// the caller: the snapshot copy, every backfill, every index and what earlier
+// rebuilds of tables left. Tests and offline tools use it. A server never does;
+// its online work queue does the same work between requests. It does not wait
+// out a failure: it tries what failed again at once and returns the first
+// failure of this call, which leaves the migration unrecorded and the upgrade
+// pending.
 func FinishOnlineUpgrade(ctx context.Context, db *sql.DB) error {
 	for {
 		if err := FinishUpgradeSnapshot(ctx, db); err != nil {
+			return err
+		}
+		// A server resumes them itself (ServeOnlineWork).
+		if err := resumeSwaps(ctx, db); err != nil {
 			return err
 		}
 		p := onlineUpgradeOf(ctx, db)

@@ -993,7 +993,8 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 				} else if subtitleService := i.host.Sessions; subtitleService != nil {
 					subAccess := frontend.SessionAccess{Viewer: v, Device: dev, Protocol: i.protocol}
 					subStarted := time.Now()
-					frontend.AddStartupSubtitle(r.Context(), subtitleService, subAccess, session.ID, &plan)
+					subCtx := frontend.WithStartupTrackDeadline(r.Context(), requested, openedAt)
+					frontend.AddStartupSubtitle(subCtx, subtitleService, subAccess, session.ID, &plan)
 					timings.subtitle = time.Since(subStarted)
 					media.Streams = plan.Media.Streams
 					streams := i.mediaStreams(media.Streams)

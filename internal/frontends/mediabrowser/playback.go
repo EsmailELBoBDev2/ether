@@ -881,7 +881,8 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 		timings.decision = string(plan.Decision.Kind)
 		openStarted := time.Now()
 		session, err := i.host.Sessions.Open(r.Context(), frontend.OpenRequest{Protocol: i.protocol, PlanID: plan.ID, Viewer: v, Device: dev})
-		timings.open = time.Since(openStarted)
+		openedAt := time.Now()
+		timings.open = openedAt.Sub(openStarted)
 		if err != nil {
 			if channel != "" {
 				i.liveTuneError(w, r, err)
@@ -912,7 +913,7 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 			if channel == "" {
 				// The preferred subtitle lookup runs beside the stream start;
 				// AddStartupSubtitle below claims it once the stream is up.
-				frontend.BeginStartupSubtitle(r.Context(), i.host.Sessions, frontend.SessionAccess{Viewer: v, Device: dev, Protocol: i.protocol}, session.ID, &plan, requested)
+				frontend.BeginStartupSubtitle(r.Context(), i.host.Sessions, frontend.SessionAccess{Viewer: v, Device: dev, Protocol: i.protocol}, session.ID, &plan, requested, openedAt)
 			}
 			format := frontend.StreamDirect
 			audioOnly := channel == "" && plan.Media.Video() == nil && plan.Media.HasPlayableMedia()

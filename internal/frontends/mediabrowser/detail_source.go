@@ -166,6 +166,46 @@ func defaultFilePath(source map[string]any, key frontend.RatingKey, path string)
 	return ""
 }
 
+// Warm only the source this page opens. Other rows are choices, and browse
+// estimates cannot identify a file to match with a provider subtitle.
+func (i *instance) warmListedSourceTracks(r *http.Request, scope frontend.VersionScope, d *frontend.ItemDetail, releaseID string) {
+	for n, version := range d.Versions {
+		if releaseID == "" {
+			if n != 0 || (len(d.Versions) > 1 && !frontend.IsAutoVersionSelector(version.ID)) {
+				return
+			}
+		} else if version.ID != releaseID && version.ReleaseID != releaseID {
+			continue
+		}
+		i.warmSourceTracks(r, scope, d, version.Media, version.ReleaseID, version.Display.ReleaseName, version.ETag)
+		return
+	}
+}
+
+func (i *instance) warmRankedSourceTracks(r *http.Request, scope frontend.VersionScope, d *frontend.ItemDetail, variants []frontend.ReleaseVariant, releaseID string) {
+	for _, variant := range variants {
+		if releaseID == "" && variant.Auto || releaseID != "" && !variant.Auto &&
+			(variant.ID == releaseID || variant.Release.ID == releaseID) {
+			i.warmSourceTracks(r, scope, d, variant.PlaybackFacts(), variant.Release.ID, frontend.ReleaseDisplayName(variant.Release), "")
+			return
+		}
+	}
+}
+
+func (i *instance) warmSourceTracks(r *http.Request, scope frontend.VersionScope, d *frontend.ItemDetail, media frontend.MediaInfo, id, name, revision string) {
+	if i.host.Subtitles == nil || r.Method != http.MethodGet || (d.Title.Type != "movie" && d.Title.Type != "episode") ||
+		d.Unavailable != nil || (d.CanPlay != nil && !*d.CanPlay) || media.Estimated || media.StreamListIncomplete || media.Video() == nil ||
+		name == "" || (revision == "" && (id == "" || strings.HasPrefix(id, frontend.VersionSelectorPrefix))) {
+		return
+	}
+	// The shared projector can search while the page is open. The actual
+	// play session publishes the track with its own authorized URL.
+	frontend.ProjectSourceTracks(i.identityContext(r), i.host.Subtitles, frontend.SourceTrackRequest{
+		Access: frontend.SessionAccess{Viewer: scope.Viewer, Device: scope.Device, Protocol: scope.Protocol},
+		Title:  d.Title, Media: media, ReleaseID: id, ReleaseName: name, SourceRevision: revision,
+	})
+}
+
 // completeDetailSources keeps the item-level tracks aligned with its default
 // source. Other versions keep their own estimates and probed metadata.
 func (i *instance) completeDetailSources(r *http.Request, dto map[string]any, detail frontend.ItemDetail, sources []any) {

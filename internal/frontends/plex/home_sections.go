@@ -190,9 +190,6 @@ func (s *Server) sectionHubs(w http.ResponseWriter, r *http.Request, promotedOnl
 		scope.Media = ""
 	}
 	r = r.WithContext(frontend.WithSectionHubScope(frontend.WithPublishedAvailability(s.exp().NoProviderWait(r.Context())), scope))
-	if !manage && isPluginKindSection(sec) {
-		r = r.WithContext(context.WithValue(r.Context(), pluginRecommendedKey{}, true))
-	}
 	route := "hubs/sections/" + strconv.Itoa(sec.ID)
 	if promotedOnly {
 		route += "/promoted"
@@ -966,13 +963,7 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 			for _, spec := range progress {
 				pages = append(pages, s.prepareHomeHub(ctx, pr, spec, hubCtx{}, s.visibilityCtx(ctx)))
 			}
-			pluginCtx := ctx
-			if promotedOnly && pinnedLibraries != nil {
-				// The Designer can place plugin shelves on this Home even when
-				// the client pinned only its native libraries.
-				pluginCtx = context.WithValue(ctx, pluginPromotedHomeKey{}, true)
-			}
-			plan := s.preparePluginSectionHubs(pluginCtx, pr, sec, count)
+			plan := s.preparePluginSectionHubs(ctx, pr, sec, count)
 			pluginUncacheable = pluginUncacheable || plan.uncacheable
 			if plan.err != nil {
 				pluginErr = plan.err

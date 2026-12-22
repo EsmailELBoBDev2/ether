@@ -27,7 +27,7 @@ func TestPinnedPromotedHomeWaitsForColdPluginShelves(t *testing.T) {
 		{name: "owner", viewer: &ownerUser},
 		{name: "restricted", viewer: restricted},
 		{name: "plugin library denied", viewer: denied},
-		{name: "read passes cutoff", viewer: restricted, slow: true},
+		{name: "Apple TV blocked source", viewer: restricted, slow: true},
 		{name: "Android TV ready source", viewer: restricted, android: true},
 		{name: "Android TV blocked source", viewer: restricted, slow: true, android: true},
 	} {
@@ -79,11 +79,10 @@ func TestPinnedPromotedHomeWaitsForColdPluginShelves(t *testing.T) {
 				srv := newTestServer(base)
 				defer srv.Close()
 				serve := func() *httptest.ResponseRecorder {
-					budget := time.Second
+					budget := 15 * time.Second
 					pr := &Request{User: tc.viewer, Format: model.JSON, Product: "Plex for Apple TV", Platform: "tvOS"}
 					path := "/hubs/promoted?contentDirectoryID=1,2&pinnedContentDirectoryID=1,2&includeMeta=1&excludeFields=summary&count=12&includeExternalMetadata=1&includeRecentChannels=1"
 					if tc.android {
-						budget = 15 * time.Second
 						pr.Product, pr.Platform, pr.Version = "Plex for Android (TV)", "Android", "2026.24.1"
 						path = "/hubs/promoted?contentDirectoryID=1&pinnedContentDirectoryID=1&count=20&excludeContinueWatching=1&excludeFields=file,tagline&includeDetails=1&includeMeta=1&includeOnDeck=1"
 					}
@@ -106,8 +105,8 @@ func TestPinnedPromotedHomeWaitsForColdPluginShelves(t *testing.T) {
 				}
 				started := time.Now()
 				first := serve()
-				if tc.android && time.Since(started) >= time.Second {
-					t.Errorf("a blocked plugin held Android TV Home for %s", time.Since(started))
+				if waited := time.Since(started); tc.slow && waited != pluginShelfHomeReadBudget {
+					t.Errorf("a blocked plugin held Home for %s, want %s", waited, pluginShelfHomeReadBudget)
 				}
 				if tc.slow {
 					srv.pluginShelfLastGood.mu.Lock()

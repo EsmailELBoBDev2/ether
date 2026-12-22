@@ -267,6 +267,7 @@ type Summary struct {
 	BrokenLinkCount     int
 	RejectedLinkTargets []string
 	Incomplete          bool // an I/O error prevented a complete walk
+	linksFollowed       int  // links resolved to their destination in a listing
 }
 
 type pendingSample struct {
@@ -309,6 +310,9 @@ type Scanner struct {
 	limiter   deviceLimiter
 	pendingMu sync.Mutex
 	pending   map[string]pendingSample
+	// linkScopes holds, per root, the allowed folders its links were last
+	// checked against. Guarded by pendingMu.
+	linkScopes map[string]string
 }
 
 func (s *Scanner) now() time.Time {
@@ -449,6 +453,7 @@ type scanRun struct {
 	offline       bool
 	ignoreStack   []cachedIgnore
 	links         LinkResolver
+	linksChecked  bool // every link was checked against today's allowed folders
 	sampleVolumes map[uint64]bool
 	indexedDirs   map[string]map[string]IndexedFile
 	indexedKeys   map[string]int
@@ -489,6 +494,11 @@ func (s *Scanner) scan(ctx context.Context, root Root, onlyDir, onlyDiskRel stri
 		}
 	}
 	run.links = NewLinkResolver(roots, paths)
+	scope := run.links.scope()
+	s.pendingMu.Lock()
+	// Windows follows folder junctions differently from the resolver.
+	run.linksChecked = !run.force && !targeted && runtime.GOOS != "windows" && s.linkScopes[root.ID] == scope
+	s.pendingMu.Unlock()
 	run.sum.Status = status
 	run.class = run.detectClass(status)
 	if s.IndexedSource != nil {
@@ -569,7 +579,16 @@ func (s *Scanner) scan(ctx context.Context, root Root, onlyDir, onlyDiskRel stri
 			})
 		}
 	}
-	return run.finish(ctx)
+	sum, err := run.finish(ctx)
+	if err == nil && !run.offline && !targeted {
+		s.pendingMu.Lock()
+		if s.linkScopes == nil {
+			s.linkScopes = make(map[string]string)
+		}
+		s.linkScopes[root.ID] = scope
+		s.pendingMu.Unlock()
+	}
+	return sum, err
 }
 
 func (run *scanRun) detectClass(status RootStatus) DeviceClass {

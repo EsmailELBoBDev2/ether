@@ -169,6 +169,8 @@ type Options struct {
 	fixtureCluster func(cluster.Cluster) cluster.Cluster
 	// fixtureNow supplies a shared clock to time-sensitive fixture services.
 	fixtureNow func() time.Time
+	// fixtureMediUXTransport supplies recorded API and CDN responses to tests.
+	fixtureMediUXTransport http.RoundTripper
 	// fixtureLibraryNow controls the library snapshot clock independently.
 	fixtureLibraryNow    func() time.Time
 	fixturePerfTracePath string

@@ -123,6 +123,8 @@ type ImagesOptions struct {
 	DiskBytes int64
 	// HTTPClient fetches images (default: 20 s timeout).
 	HTTPClient *http.Client
+	// MediUXFixtureTransport supplies recorded CDN responses in integration tests.
+	MediUXFixtureTransport http.RoundTripper
 	// Guard guards untrusted URL fetches; nil uses a zero safefetch.Guard.
 	Guard *safefetch.Guard
 	// ImageURL builds TMDB URLs (default image.tmdb.org).
@@ -425,6 +427,9 @@ func (im *Images) GetMediUXImage(ctx context.Context, rawURL string) ([]byte, st
 		return nil, "", ErrInvalidPath
 	}
 	client := *im.guardedClient
+	if im.o.MediUXFixtureTransport != nil {
+		client.Transport = im.o.MediUXFixtureTransport
+	}
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	sum := sha256.Sum256([]byte(rawURL))
 	cacheKey := hex.EncodeToString(sum[:])

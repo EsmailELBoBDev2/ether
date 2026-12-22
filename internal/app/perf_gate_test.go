@@ -1146,6 +1146,7 @@ func runPerfScaleWithSeed(t *testing.T, name string, scale perfharness.Scale, qu
 	options := Options{DataDir: dir, CatalogNow: perfGateNow, fixtureNow: perfGateNow, Logger: slog.New(slog.NewTextHandler(&appLog, &slog.HandlerOptions{Level: slog.LevelWarn}))}
 	if sweep {
 		options.plextvHTTP = &http.Client{Transport: perfMatrixPlexTV{}}
+		options.fixtureMediUXTransport = routeSweepMediUXTransport(t)
 		// The route sweep uses the same synthetic upload URL as the matrix.
 		options.urlImages = staticUntrustedImages{byURL: map[string]struct {
 			data []byte

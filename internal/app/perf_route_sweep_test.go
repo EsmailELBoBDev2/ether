@@ -7,12 +7,14 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"database/sql"
+	_ "embed"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
 	"image/jpeg"
+	"io"
 	"io/fs"
 	"maps"
 	"net"
@@ -36,8 +38,10 @@ import (
 	"github.com/braedonsaunders/ether/internal/identity"
 	"github.com/braedonsaunders/ether/internal/livetv"
 	"github.com/braedonsaunders/ether/internal/localmedia"
+	"github.com/braedonsaunders/ether/internal/mediux"
 	"github.com/braedonsaunders/ether/internal/perfharness"
 	"github.com/braedonsaunders/ether/internal/personalize"
+	"github.com/braedonsaunders/ether/internal/plextv"
 	"github.com/braedonsaunders/ether/internal/plugins"
 	"github.com/braedonsaunders/ether/internal/plugins/catalogue"
 	"github.com/braedonsaunders/ether/internal/plugins/studio"
@@ -583,6 +587,181 @@ func checkRouteSweepHousehold(ctx context.Context, db *sql.DB, scale perfharness
 // stuck worker; queue depth and slow fixture disks are not pass criteria.
 const routeSweepHangTimeout = perfSweepSettleTimeout
 
+const routeSweepMediUXSetID = "52895"
+const routeSweepMediUXPosterID = "82600c88-25c0-4a47-8fe6-72f6b5ed697a"
+
+// The public movie-set capture was pared down to the fields the client reads.
+// Only the movie identity is replaced with the shared sweep anchor.
+const routeSweepMediUXHeader = `"id":52895,"title":"Set #52895","creator":{"username":"sexten"},"language":"en","downloadCount":18,"downloadAverage":18,"updatedAt":"2026-06-12T03:17:56.000Z"`
+
+//go:embed testdata/route-sweep-mediux/poster.avif
+var routeSweepMediUXPoster []byte
+
+type routeSweepMediUXLoopback struct {
+	base      *url.URL
+	transport http.RoundTripper
+}
+
+func (f routeSweepMediUXLoopback) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.URL.Scheme != "https" || (r.URL.Host != mediux.APIHost && r.URL.Host != mediux.ImageHost) {
+		return nil, fmt.Errorf("unexpected MediUX fixture origin")
+	}
+	local := r.Clone(r.Context())
+	local.Host = r.URL.Host
+	local.URL.Scheme, local.URL.Host = f.base.Scheme, f.base.Host
+	return f.transport.RoundTrip(local)
+}
+
+func routeSweepMediUXTransport(t *testing.T) http.RoundTripper {
+	t.Helper()
+	listPath := fmt.Sprintf("/movies/%d/sets", perfharness.SweepAnchorMovie)
+	setBody := fmt.Sprintf(`{"data":{"kind":"movieSet",%s,"movie":{"id":%d,"title":"Aaa Sweep Feature","poster":{"id":%q,"extension":"jpg","language":"en"}}}}`,
+		routeSweepMediUXHeader, perfharness.SweepAnchorMovie, routeSweepMediUXPosterID)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.RawQuery != "" {
+			http.NotFound(w, r)
+			return
+		}
+		switch r.Host + r.URL.Path {
+		case mediux.APIHost + listPath:
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data":[{` + routeSweepMediUXHeader + `}]}`))
+		case mediux.APIHost + "/movie-set/" + routeSweepMediUXSetID:
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(setBody))
+		case mediux.ImageHost + "/assets/w300/" + routeSweepMediUXPosterID + ".avif":
+			w.Header().Set("Content-Type", "image/avif")
+			_, _ = w.Write(routeSweepMediUXPoster)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	base, err := url.Parse(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return routeSweepMediUXLoopback{base, server.Client().Transport}
+}
+
+func seedRouteSweepMediUX(ctx context.Context, a *App, owner perfharness.Viewer) (map[perfharness.MatrixRouteKey]perfharness.Step, error) {
+	target := core.MovieKey(perfharness.SweepAnchorMovie).String()
+	body := fmt.Sprintf(`{"input":%q,"setType":"movie","targetKey":%q}`, routeSweepMediUXSetID, target)
+	req := httptest.NewRequest(http.MethodPost, mediuxAdminBase+"/preview", strings.NewReader(body)).WithContext(ctx)
+	req.RemoteAddr = "127.0.0.1:1000"
+	req.Header.Set("X-Ether-Admin-Token", owner.PlexToken)
+	req.Header.Set("X-Ether-Request", "1")
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	a.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		return nil, fmt.Errorf("creating owner MediUX preview: HTTP %d: %s", rec.Code, rec.Body.String())
+	}
+	var preview struct {
+		PreviewID string
+		Set       mediuxSetCard
+		Assets    []struct {
+			ID, ImageURL, TargetKey string
+			Allowed                 bool
+		}
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &preview); err != nil {
+		return nil, fmt.Errorf("decoding owner MediUX preview: %w", err)
+	}
+	if preview.PreviewID == "" || len(preview.Assets) != 1 || !preview.Assets[0].Allowed ||
+		preview.Assets[0].TargetKey != target || preview.Set.SetID != routeSweepMediUXSetID || len(preview.Set.Thumbs) != 1 {
+		return nil, fmt.Errorf("owner MediUX preview did not resolve a single poster for %s", target)
+	}
+	asset := preview.Assets[0]
+	if asset.ID == "" || asset.ImageURL != mediuxAdminBase+"/previews/"+preview.PreviewID+"/images/"+asset.ID {
+		return nil, fmt.Errorf("owner MediUX preview omitted its scoped image link")
+	}
+	thumbnail := preview.Set.Thumbs[0]["imageUrl"]
+	if thumbnail != mediuxAdminBase+"/thumbnails/movie/"+routeSweepMediUXSetID {
+		return nil, fmt.Errorf("MediUX set omitted its thumbnail link")
+	}
+	read := func(path string, accept func([]byte) bool) perfharness.Step {
+		return perfharness.Step{Path: strings.TrimPrefix(path, "/ether/api"), Class: "static", ExpectedStatus: http.StatusOK, Accept: accept}
+	}
+	isPoster := func(body []byte) bool { return bytes.Equal(body, routeSweepMediUXPoster) }
+	hasSet := func(body []byte) bool {
+		var list struct{ Sets []mediuxSetCard }
+		return json.Unmarshal(body, &list) == nil && len(list.Sets) == 1 &&
+			list.Sets[0].SetID == routeSweepMediUXSetID && list.Sets[0].SetType == mediux.Movie
+	}
+	return map[perfharness.MatrixRouteKey]perfharness.Step{
+		{Surface: "console", Method: http.MethodGet, Pattern: mediuxAdminBase + "/sets"}:                              read(mediuxAdminBase+"/sets?targetKey="+target, hasSet),
+		{Surface: "console", Method: http.MethodGet, Pattern: mediuxAdminBase + "/previews/{preview}/images/{asset}"}: read(asset.ImageURL, isPoster),
+		{Surface: "console", Method: http.MethodGet, Pattern: mediuxAdminBase + "/thumbnails/{kind}/{id}"}:            read(thumbnail, isPoster),
+	}, nil
+}
+
+func TestRouteSweepMediUXFixturesSurviveColdOpen(t *testing.T) {
+	ctx := t.Context()
+	if target, ok := store.NewTestPostgresTarget(t); ok {
+		t.Setenv(config.DatabaseURLEnv, target)
+	}
+	dir := t.TempDir()
+	options := Options{fixtureNow: perfGateNow, fixtureMediUXTransport: routeSweepMediUXTransport(t)}
+	initial := setupTestAppIn(t, dir, true, options, nil)
+	if err := initial.users.SetOwner(ctx, plextv.Account{ID: 42, Username: "owner"}, "test-owner"); err != nil {
+		t.Fatal(err)
+	}
+	owner, err := initial.users.Owner(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	movie := core.Title{Key: core.MovieKey(perfharness.SweepAnchorMovie), Type: core.TypeMovie, Title: "Aaa Sweep Feature",
+		IDs: core.IDs{TMDB: perfharness.SweepAnchorMovie}, Released: perfGateNow().AddDate(-1, 0, 0)}
+	if err := initial.catalog.UpsertTitle(ctx, movie, true); err != nil {
+		t.Fatal(err)
+	}
+	reads, err := seedRouteSweepMediUX(ctx, initial, perfharness.Viewer{ID: owner.ID, PlexToken: "test-owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	initial.Close()
+	cold := setupTestAppIn(t, dir, true, options, nil)
+	server := httptest.NewServer(cold.Handler())
+	defer server.Close()
+
+	check := func(method, path string, authorized bool, status int, contentType string, accept func([]byte) bool) {
+		t.Helper()
+		req, err := http.NewRequestWithContext(ctx, method, server.URL+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if authorized {
+			req.Header.Set("X-Ether-Admin-Token", "test-owner")
+			req.Header.Set("X-Ether-Request", "1")
+		}
+		resp, err := server.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		data, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.StatusCode != status || !strings.HasPrefix(resp.Header.Get("Content-Type"), contentType) || accept != nil && !accept(data) {
+			t.Errorf("%s %s returned HTTP %d, %q, %d bytes", method, path, resp.StatusCode, resp.Header.Get("Content-Type"), len(data))
+		}
+	}
+	for key, step := range reads {
+		contentType := "image/avif"
+		if key.Pattern == mediuxAdminBase+"/sets" {
+			contentType = "application/json"
+		}
+		path := "/ether/api" + step.Path
+		check(http.MethodGet, path, true, http.StatusOK, contentType, step.Accept)
+		check(http.MethodHead, path, true, http.StatusOK, contentType, func(body []byte) bool { return len(body) == 0 })
+	}
+	check(http.MethodGet, mediuxAdminBase+"/sets", true, http.StatusBadRequest, "application/json", nil)
+	check(http.MethodGet, mediuxAdminBase+"/previews/unknown/images/unknown", true, http.StatusGone, "application/json", nil)
+	check(http.MethodGet, mediuxAdminBase+"/sets?targetKey="+movie.Key.String(), false, http.StatusUnauthorized, "application/json", nil)
+}
+
 func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts Options, viewers []perfharness.Viewer, scale perfharness.Scale, workerCount int, shard routeSweepShard, sqliteSetup chan struct{}, startReplay func(), progress func(perfharness.SweepKey, perfharness.SweepSample)) perfharness.SweepResults {
 	t.Helper()
 	if len(viewers) < 2 {
@@ -613,8 +792,13 @@ func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts O
 	if err := seedRouteSweepApp(ctx, initial, viewers, opts.DataDir, scale); err != nil {
 		t.Fatal(err)
 	}
+	mediuxReads, err := seedRouteSweepMediUX(ctx, initial, viewers[0])
+	if err != nil {
+		t.Fatal(err)
+	}
 	port := server.Listener.Addr().(*net.TCPAddr).Port
 	runner := perfharness.NewRunner(port, true, viewers)
+	runner.SetSweepReadFixtures(mediuxReads)
 	runner.ReverseSweepOrder(os.Getenv(routeSweepReverseEnv) == "1")
 	defer runner.Close()
 	runner.SetRequestTime(perfGateNow())

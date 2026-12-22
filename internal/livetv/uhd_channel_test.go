@@ -666,11 +666,11 @@ func TestOverlappingUHDStartsCountOnce(t *testing.T) {
 	<-runner.waiting // both are starting in 4K
 	close(release)
 	wg.Wait()
-	if s.uhdFailures.paused(s.o.Now()) {
+	if s.uhdFailures.paused(time.Now()) {
 		t.Fatal("two channels that failed side by side paused 4K")
 	}
 	start("93").broadcast.close()
-	if !s.uhdFailures.paused(s.o.Now()) {
+	if !s.uhdFailures.paused(time.Now()) {
 		t.Fatal("a later failed start did not pause 4K")
 	}
 }

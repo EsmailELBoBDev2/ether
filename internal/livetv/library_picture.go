@@ -200,7 +200,7 @@ func (s *Service) uhdLibraryPicture(p *libraryPicture, measured transcode.Channe
 		return false
 	}
 	p.limit, p.reason = core.ChannelPictureNextStart, pictureReason(core.ChannelPictureNextStart, 0)
-	if s.uhdFailures.paused(s.o.Now()) {
+	if s.uhdFailures.paused(time.Now()) {
 		p.limit, p.reason = core.ChannelPictureGraphics, pictureUHDPaused
 		stays("4K encoders failed twice within a short time")
 		return false

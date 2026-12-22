@@ -49,7 +49,7 @@ func (f *uhdFailures) failed(started, now time.Time) (until time.Time, pause boo
 func (s *Service) noteUHDPicture() {
 	f := &s.uhdFailures
 	f.mu.Lock()
-	first := !f.works && !s.o.Now().Before(f.until)
+	first := !f.works && !time.Now().Before(f.until)
 	f.works = f.works || first
 	f.mu.Unlock()
 	if first && s.o.UHDWorks != nil {
@@ -58,7 +58,7 @@ func (s *Service) noteUHDPicture() {
 }
 
 func (s *Service) noteUHDFailure(started time.Time) {
-	now := s.o.Now()
+	now := time.Now()
 	until, pause := s.uhdFailures.failed(started, now)
 	if !pause {
 		return

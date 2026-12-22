@@ -537,6 +537,11 @@ func (s *Service) startBroadcastAttempt(ctx context.Context, ss *session, failed
 		noUHD := ss.noUHD
 		ss.mu.Unlock()
 		uhd := !noUHD && s.playsUHDChannel(caps)
+		if uhd && caps.GuidePreview && s.broadcasts.running(key) == nil && !s.encodersToSpare() {
+			// Browsing the guide never takes the last encoder for 4K.
+			s.sessionLog(ss).Info("library channel starts below 4K", "reason", "a guide preview would take the last encoder")
+			uhd = false
+		}
 		picture, format = s.libraryPictureFor(key, uhd)
 		if picture.height > 1080 && picture.grant != nil {
 			defer func() {
@@ -578,7 +583,8 @@ func (s *Service) startBroadcastAttempt(ctx context.Context, ss *session, failed
 	}
 	launch := broadcastLaunch{channel: c, user: user, caps: caps, key: key, runner: runner, format: format, outputHeight: outputHeight, bitrate: bitrate, admitted: admitted, picture: picture, logAttrs: attrs}
 	lease, info, err := s.launchBroadcast(startCtx, ss, launch)
-	if errors.Is(err, transcode.ErrTooManyTranscodes) && baseBitrate > 0 && (outputHeight != baseHeight || bitrate != baseBitrate) && s.broadcasts.running(key) == nil {
+	if errors.Is(err, transcode.ErrTooManyTranscodes) && baseBitrate > 0 && (outputHeight != baseHeight || bitrate != baseBitrate) && outputHeight <= 1080 && s.broadcasts.running(key) == nil {
+		// A 4K start that finds no encoder is tried again by the caller at 1080p.
 		// The channel could not start with its better picture. Start the ordinary one.
 		launch.outputHeight, launch.bitrate = baseHeight, baseBitrate
 		// The first attempt returned its reservation with its output.
@@ -589,6 +595,10 @@ func (s *Service) startBroadcastAttempt(ctx context.Context, ss *session, failed
 	started()
 	if err != nil {
 		return nil, err
+	}
+	// Browsing past a 4K channel must not leave its encoder running.
+	if caps.GuidePreview && picture.height > 1080 {
+		lease.discardWhenUnused = true
 	}
 	attached, keepWarm := false, false
 	defer func() {
@@ -606,10 +616,11 @@ func (s *Service) startBroadcastAttempt(ctx context.Context, ss *session, failed
 				return nil, ctx.Err()
 			}
 			if c.Kind == "virtual" && initialTune && caps.GuidePreview && errors.Is(err, errBroadcastFirstMediaPending) && !lease.joined {
+				// A slow 4K start ends with this request instead.
 				// Let the guide show its pending state while the existing
 				// broadcast keeps preparing. Its normal idle deadline
 				// releases the output if the viewer leaves instead.
-				keepWarm = true
+				keepWarm = !lease.discardWhenUnused
 				return nil, core.ErrPrepareSlow
 			}
 			if c.Kind == "virtual" && errors.Is(err, core.ErrNotAvailable) {

@@ -253,7 +253,14 @@ func (m *Manager) acquireChannelSlot(ctx context.Context, r EncoderRequest) (con
 			return ctx, slot, func() {}, nil
 		}
 	}
-	ctx, slot, release, err := m.acquirePrioritySlotForGroup(ctx, SlotViewer, false, r.ClientCaps.MultiviewGroup)
+	var slot *transcodeSlot
+	var release func()
+	var err error
+	if r.KeepOneFree {
+		ctx, slot, release, err = m.acquireSpareSlot(ctx, r.ClientCaps.MultiviewGroup)
+	} else {
+		ctx, slot, release, err = m.acquirePrioritySlotForGroup(ctx, SlotViewer, false, r.ClientCaps.MultiviewGroup)
+	}
 	if err != nil || g == nil {
 		return ctx, slot, release, err
 	}

@@ -731,7 +731,7 @@ func (b *broadcast) startRendition(ctx context.Context, id string, decision core
 	lifetime, cancel := context.WithCancel(b.ctx)
 	stop := context.AfterFunc(ctx, cancel)
 	encoder, err := b.runner.StartEncoder(lifetime, transcode.EncoderRequest{SessionID: id, Grant: grant, Source: b.format, Decision: decision, ClientCaps: clientCaps, SegmentDuration: b.segment, DVRWindow: b.dvr, DVRCache: b.dvrCache, DVRLiveWindow: b.dvrLiveWindow, LiveSource: b.burstNoWait, StartSeq: startSeq,
-		HardwareOnly: b.picture.hardware && decision.MaxHeight > 1080})
+		HardwareOnly: b.picture.hardware && decision.MaxHeight > 1080, KeepOneFree: clientCaps.GuidePreview && decision.MaxHeight > 1080 && b.shared()})
 	stop()
 	if err != nil {
 		cancel()

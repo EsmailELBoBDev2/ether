@@ -575,9 +575,10 @@ routing setting (`auto`, `usenet`, `debrid`), measured protocol startup
 times (fed by both core and plugin release opens), known-cached debrid
 copies, Usenet backoff, and stall-backed delivery demotion — and lets
 candidates in the same tier overtake each other after the grace period
-or take widened slots. Sources in different tiers always keep the
-plugin's tier order (Ether never swaps a lower tier ahead of a higher
-tier), and omitting `tier` keeps the plugin's exact order.
+or take widened slots. Different tiers and sources without a tier keep
+the plugin's starting order. If a higher-resolution video is still
+opening after eight seconds, a ready lower-resolution copy can take
+over, including across tier boundaries.
 
 Patterns:
 

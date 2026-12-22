@@ -1067,9 +1067,10 @@ type PlayableSource struct {
 	// Tier optionally marks interchangeable sources of the same quality tier.
 	// Sources sharing a non-nil Tier may be reordered by Ether's source routing
 	// (owner preference, measured startup, and stall demotion) and may overtake
-	// each other after the ranked open grace period. Sources in different tiers
-	// keep the plugin's tier order; when Tier is nil, the plugin's exact order
-	// is kept.
+	// each other after the ranked open grace period. Distinct tiers and sources
+	// without a tier keep the plugin's starting order. After eight seconds, a
+	// ready lower-resolution video can take over from a higher-resolution
+	// video that is still opening, including across tier boundaries.
 	Tier *int  `json:"tier,omitempty"`
 	Size int64 `json:"size,omitempty"`
 	// SizeApproximate marks Size as an approximate hint (for example from a

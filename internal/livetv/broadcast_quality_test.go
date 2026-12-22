@@ -543,10 +543,13 @@ func TestSpareEncoderIsOfferedToPlayback(t *testing.T) {
 // restarts nothing, and the first segment sent is within it.
 func TestLateQualityAppliesBeforeTheFirstSegment(t *testing.T) {
 	tune := func(t *testing.T, limit int, picture libraryPicture) (*stepChannel, *session) {
-		h := newStepChannel(t, limit)
+		transcoder := &spareTranscoder{limit: limit}
+		h := newStepOutput(newStagedChannel(t, transcoder), limit)
+		transcoder.runner, transcoder.steps = h.runner, h.runner
 		h.b.picture, h.b.ladder = picture, picture.ladder()
-		h.s.setTranscoder(&fakeContinuousTranscoder{runner: h.runner})
+		h.s.broadcasts.mu.Lock()
 		h.s.broadcasts.outputs = h.reg.outputs
+		h.s.broadcasts.mu.Unlock()
 		ss, err := h.tune(t.Context(), "plex", 0)
 		if err != nil {
 			t.Fatal(err)
@@ -609,6 +612,25 @@ func TestLateQualityAppliesBeforeTheFirstSegment(t *testing.T) {
 			t.Fatalf("%d viewers counted for two", viewers)
 		}
 	})
+	t.Run("the size they chose, with encoders to spare", func(t *testing.T) {
+		h, ss := tune(t, 3, hardware)
+		defer h.stop()
+		if _, err := h.tune(t.Context(), "other", 0); err != nil {
+			t.Fatal(err)
+		}
+		choose(t, h, 20000, 720)
+		if got := h.runs(t, ss); len(got) != 1 || got[0].height != 720 || got[0].kbps != 5000 {
+			t.Fatalf("chose 720p at 20000 and was sent %+v", got)
+		}
+	})
+	t.Run("the running picture, when a movie needs the encoder", func(t *testing.T) {
+		h, ss := tune(t, 2, hardware)
+		defer h.stop()
+		choose(t, h, 20000, 720)
+		if got := h.runs(t, ss); len(got) != 1 || got[0].height != 1080 || h.runner.peak != 1 {
+			t.Fatalf("chose 720p at 20000 and was sent %+v with %d encoders", got, h.runner.peak)
+		}
+	})
 	t.Run("no encoder free", func(t *testing.T) {
 		h, ss := tune(t, 1, hardware)
 		defer h.stop()
@@ -637,6 +659,54 @@ func TestLateQualityAppliesBeforeTheFirstSegment(t *testing.T) {
 		}
 		h.runner.release()
 	})
+	t.Run("no picture fits and others share the only encoder", func(t *testing.T) {
+		h, ss := tune(t, 1, software)
+		defer h.stop()
+		other, err := h.tune(t.Context(), "other", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		choose(t, h, 2000, 720)
+		within(t, h, ss, 2000)
+		if h.watching(other) != 2000 || h.runner.peak != 1 {
+			t.Fatalf("the other viewer is on %d", h.watching(other))
+		}
+	})
+	t.Run("too large before the change", func(t *testing.T) {
+		h, ss := tune(t, 1, software)
+		defer h.stop()
+		h.runner.mu.Lock()
+		h.runner.hold = true
+		media := h.runner.encoders[0].media
+		h.runner.mu.Unlock()
+		media.mu.Lock()
+		for i := range media.segments {
+			media.segments[i].Bytes = 800_000
+		}
+		media.mu.Unlock()
+		choose(t, h, 4000, 720)
+		h.playlist(t, ss)
+		media.mu.Lock()
+		last := media.segments[2]
+		media.publish(h.tag, last.Generation, 3, last.Start.Add(2*time.Second), 1)
+		media.segments[3].Bytes = 1_250_000 // 5000 kbps
+		media.mu.Unlock()
+		if body := h.playlist(t, ss); strings.Count(body, "#EXTINF") != 3 {
+			t.Errorf("listed a segment above the limit:\n%s", body)
+		}
+		h.runner.release()
+		for h.running() != "4000" {
+			time.Sleep(time.Millisecond)
+		}
+		// The lowered media follows, numbered on without a gap.
+		body := h.playlist(t, ss)
+		if !strings.Contains(body, "relay/2.m4s") || !strings.Contains(body, "#EXT-X-DISCONTINUITY\n") || !strings.Contains(body, "relay/3.m4s") {
+			t.Errorf("does not continue:\n%s", body)
+		}
+		if _, got := get(func(w http.ResponseWriter, r *http.Request) { h.s.serveBroadcastFMP4(w, r, ss, 3) }); !strings.HasSuffix(got, "m4s 4") {
+			t.Errorf("segment 3 is %q", got)
+		}
+	})
 	t.Run("nothing small enough yet", func(t *testing.T) {
 		h, ss := tune(t, 1, software)
 		defer h.stop()
@@ -663,6 +733,19 @@ func TestLateQualityAppliesBeforeTheFirstSegment(t *testing.T) {
 			t.Fatalf("running %s", h.running())
 		}
 	})
+}
+
+type spareTranscoder struct {
+	fakeContinuousTranscoder
+	limit int
+	steps *stepRunner
+}
+
+func (t *spareTranscoder) VideoEncoderLimit() int { return t.limit }
+func (t *spareTranscoder) EncodingCount() int {
+	t.steps.mu.Lock()
+	defer t.steps.mu.Unlock()
+	return t.steps.live
 }
 
 func (r *stepRunner) release() {

@@ -233,31 +233,46 @@ func (l *broadcastLease) firstAllowed() (from int64, ready bool, change *stepCha
 	}
 	b, r := l.broadcast, l.attached
 	b.mu.Lock()
-	limit, now, seq := l.limit, r.now, r.stepSeq
 	change = r.change
+	refused := change == nil && l.limit > 0 && r.now.kbps > l.limit
 	gone := b.closed || b.renditions[r.id] != r
 	b.mu.Unlock()
 	if gone {
 		return 0, false, nil, errBroadcastRetired // it ended for another reason; join again
 	}
+	allowed := l.allowanceLocked()
 	segments := r.encoder.Segments().Window(time.Time{}, deliveryEnd)
 	found := -1
 	for i := len(segments) - 1; i >= 0; i-- {
-		segment := segments[i]
-		small := segment.Bytes > 0 && segment.Duration > 0 && float64(segment.Bytes)*8/1000 <= float64(limit)*segment.Duration.Seconds()
-		if limit > 0 && limit < r.own.kbps && !small && (now.kbps > limit || segment.Seq < seq) {
+		if !allowed(segments[i]) {
 			break
 		}
 		found = i
 	}
 	if found < 0 {
-		if len(segments) > 0 && change == nil && now.kbps > limit {
+		if len(segments) > 0 && refused {
 			return 0, false, nil, fmt.Errorf("channel bitrate could not be lowered: %w", transcode.ErrTooManyTranscodes)
 		}
 		return 0, false, change, nil
 	}
 	l.from, l.fromSet = segments[found].Seq, true
 	return l.from, true, nil, nil
+}
+
+// allowanceLocked reports which segments the viewer may be sent. Until a lowered
+// encoder's own media arrives, that is only what measures within their limit.
+func (l *broadcastLease) allowanceLocked() func(transcode.Segment) bool {
+	b, r := l.broadcast, l.attached
+	if r == nil || l.limit <= 0 || !b.shared() {
+		return func(transcode.Segment) bool { return true }
+	}
+	b.mu.Lock()
+	limit, own, now, seq := l.limit, r.own.kbps, r.now.kbps, r.stepSeq
+	b.mu.Unlock()
+	return func(segment transcode.Segment) bool {
+		return own <= limit || now <= limit && segment.Seq >= seq ||
+			segment.Bytes > 0 && segment.Duration > 0 && float64(segment.Bytes)*8/1000 <= float64(limit)*segment.Duration.Seconds()
+	}
 }
 
 // keyOf is the key a running output is registered under.

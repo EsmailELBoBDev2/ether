@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 
 	"github.com/braedonsaunders/ether/internal/atomicfile"
 	"github.com/braedonsaunders/ether/internal/livestat"
@@ -33,6 +34,18 @@ func (a *App) releaseUpgradeSpace(ctx context.Context, path string) error {
 	if err != nil || pending {
 		return err
 	}
+	mode, err := store.SQLiteAutoVacuum(ctx, a.db)
+	if err != nil {
+		return err
+	}
+	if mode == store.SQLiteAutoVacuumNone {
+		// Keep the durable marker until conversion, but allow the delayed
+		// integrity check and the owner's explicit compaction to proceed.
+		a.upgradeSpacePending.Store(false)
+		a.publishDashboard()
+		return nil
+	}
+	before, beforeErr := livestat.Size(path)
 	if _, err := store.ReleaseFreePages(store.MaintenanceWrite(ctx), a.db); err != nil {
 		return err
 	}
@@ -40,13 +53,27 @@ func (a *App) releaseUpgradeSpace(ctx context.Context, path string) error {
 	if err != nil || !checkpointed {
 		return err
 	}
-	if err := os.Remove(path + upgradeSpaceSuffix); err != nil && !errors.Is(err, os.ErrNotExist) {
-		a.log.Warn("database: could not clear post-upgrade space cleanup marker", "err", err)
-	}
+	a.clearUpgradeSpaceMarker(path)
 	a.upgradeSpacePending.Store(false)
-	if bytes, err := livestat.Size(path); err == nil {
-		a.log.Info("database: returned free space after the upgrade", "database_bytes", bytes)
+	if bytes, err := livestat.Size(path); err == nil && beforeErr == nil && bytes < before {
+		a.log.Info("database: returned free space after the upgrade", "database_bytes", bytes, "freed_bytes", before-bytes)
 	}
 	a.publishDashboard()
 	return nil
+}
+
+func (a *App) clearUpgradeSpaceMarker(path string) {
+	if err := os.Remove(path + upgradeSpaceSuffix); err != nil && !errors.Is(err, os.ErrNotExist) {
+		a.log.Warn("database: could not clear post-upgrade space cleanup marker", "err", err)
+	}
+}
+
+func (a *App) finishLegacyUpgradeSpace(ctx context.Context) {
+	path := filepath.Join(a.opts.DataDir, "ether.db")
+	if _, err := os.Stat(path + upgradeSpaceSuffix); err != nil {
+		return
+	}
+	if checkpointed, err := store.CheckpointUpgradeSpace(ctx, a.db); err == nil && checkpointed {
+		a.clearUpgradeSpaceMarker(path)
+	}
 }

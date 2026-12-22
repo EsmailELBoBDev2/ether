@@ -169,7 +169,9 @@ func (a *App) maintainDatabase(ctx context.Context) error {
 		return fmt.Errorf("a database integrity check is already running")
 	}
 	defer a.integrityChecking.Store(false)
-	a.maybeAutoCompact(ctx)
+	if a.maybeAutoCompact(ctx) {
+		return errCompactionDeferred
+	}
 	err := store.Maintain(ctx, store.BackgroundDB(a.db))
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -535,6 +537,17 @@ func (a *App) performMaintenance(ctx context.Context, now time.Time, task mainte
 	<-done
 	if errors.Is(runErr, errIntegrityDeferred) {
 		return nil
+	}
+	if errors.Is(runErr, errCompactionDeferred) {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		next := now.Add(task.interval)
+		cfg := a.cfg.Read().Updates
+		if end := updater.MaintenanceWindowClose(now, cfg); !end.IsZero() {
+			next = nextMaintenanceOpening(end.Add(time.Second), cfg)
+		}
+		return a.saveMaintenance(ctx, task.id, valueTime(row.LastRun), next, "", nil)
 	}
 	if finishRetention && ctx.Err() == nil && errors.Is(workErr, context.DeadlineExceeded) {
 		runErr = errors.Join(runErr, workErr)

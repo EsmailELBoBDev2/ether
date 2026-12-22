@@ -38,6 +38,7 @@ import (
 // run in PruneBatch-row transactions so autovacuum keeps up; Ether never runs
 // VACUUM FULL, which locks tables.
 const (
+	SQLiteAutoVacuumNone  = 0
 	autoVacuumIncremental = 2
 	// vacuumStepPages is one incremental_vacuum write transaction.
 	vacuumStepPages = 512
@@ -48,6 +49,13 @@ const (
 	vacuumStepPause = 5 * time.Millisecond
 )
 
+// SQLiteAutoVacuum reports how an SQLite database releases unused pages.
+func SQLiteAutoVacuum(ctx context.Context, db *sql.DB) (int, error) {
+	var mode int
+	err := db.QueryRowContext(ctx, `PRAGMA auto_vacuum`).Scan(&mode)
+	return mode, err
+}
+
 // ReleaseFreePages returns free pages beyond vacuumSlackPages to the
 // filesystem in vacuumStepPages steps and reports how many it returned. A
 // database still in auto_vacuum NONE (not converted yet) returns none.
@@ -56,8 +64,7 @@ func ReleaseFreePages(ctx context.Context, db *sql.DB) (int64, error) {
 	if db == nil || DialectOf(db) == Postgres {
 		return 0, nil
 	}
-	var mode int
-	if err := db.QueryRowContext(ctx, `PRAGMA auto_vacuum`).Scan(&mode); err != nil || mode != autoVacuumIncremental {
+	if mode, err := SQLiteAutoVacuum(ctx, db); err != nil || mode != autoVacuumIncremental {
 		return 0, err
 	}
 	var released int64
@@ -118,6 +125,7 @@ type CompactPlan struct {
 
 // ErrCompactBlocked is returned by Compact when its plan is not ready.
 var ErrCompactBlocked = errors.New("store: database compaction cannot start")
+var ErrCompactForeground = errors.New("store: automatic database compaction yielded to a foreground writer")
 
 // PlanCompact reports what Compact would cost on db.
 func PlanCompact(ctx context.Context, db *sql.DB) (CompactPlan, error) {
@@ -201,6 +209,16 @@ func (p *CompactPlan) checkSpace(sharedVolume bool) {
 // 2.6 ms, max 100 ms; all 60 writes succeeded, the longest after 15.5 s.
 // Before the gate pause, 6 of 186 writes failed on busy_timeout.
 func Compact(ctx context.Context, db *sql.DB) (CompactPlan, error) {
+	return compact(ctx, db, false)
+}
+
+// CompactWhenIdle permits a foreground writer, such as a sign-in, to
+// interrupt the automatic rewrite. A manual compaction keeps its writer turn.
+func CompactWhenIdle(ctx context.Context, db *sql.DB) (CompactPlan, error) {
+	return compact(ctx, db, true)
+}
+
+func compact(ctx context.Context, db *sql.DB, idle bool) (CompactPlan, error) {
 	p, err := PlanCompact(ctx, db)
 	if err != nil {
 		return p, err
@@ -211,7 +229,7 @@ func Compact(ctx context.Context, db *sql.DB) (CompactPlan, error) {
 	// Writers queue for the estimate twice over plus a minute (a loaded
 	// machine ran 6x slower than idle), then fail as before.
 	until := time.Now().Add(2*time.Duration(p.EstimateSeconds)*time.Second + time.Minute)
-	if err := vacuumIncremental(ctx, db, until); err != nil {
+	if err := vacuumIncremental(ctx, db, until, idle); err != nil {
 		return p, err
 	}
 	return PlanCompact(ctx, db)
@@ -224,7 +242,7 @@ func sqlitePath(ctx context.Context, db *sql.DB) (string, error) {
 	return path, err
 }
 
-func vacuumIncremental(ctx context.Context, db *sql.DB, until time.Time) error {
+func vacuumIncremental(ctx context.Context, db *sql.DB, until time.Time, idle bool) error {
 	conn, err := db.Conn(ctx)
 	if err != nil {
 		return err
@@ -261,16 +279,27 @@ func vacuumIncremental(ctx context.Context, db *sql.DB, until time.Time) error {
 	// SQLite holds its write lock for the whole VACUUM. Holding this
 	// process's write gate too makes Ether's own writers queue on it until
 	// the VACUUM ends (up to until) instead of failing on busy_timeout.
+	vacuumCtx := ctx
+	var foreground func()
+	if idle {
+		cancelCtx, cancel := context.WithCancelCause(ctx)
+		defer cancel(nil)
+		vacuumCtx = cancelCtx
+		foreground = func() { cancel(ErrCompactForeground) }
+	}
 	resume := func() {}
 	if gate != nil {
-		if resume, err = gate.pause(ctx, until); err != nil {
+		if resume, err = gate.pause(ctx, until, foreground); err != nil {
 			return err
 		}
 	}
 	start := time.Now()
-	_, err = conn.ExecContext(ctx, `VACUUM`)
+	_, err = conn.ExecContext(vacuumCtx, `VACUUM`)
 	resume()
 	if err != nil {
+		if errors.Is(context.Cause(vacuumCtx), ErrCompactForeground) {
+			return ErrCompactForeground
+		}
 		return err
 	}
 	vacuumed := time.Now()

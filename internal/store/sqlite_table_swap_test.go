@@ -633,7 +633,7 @@ func swapSteadyWrite(ctx context.Context, db *sql.DB, n int) error {
 	return tx.Commit()
 }
 
-// steadyWriter writes client transactions back to back until stopped.
+// steadyWriter writes client transactions back to back within the WAL budget.
 type steadyWriter struct {
 	stop   func()
 	writes atomic.Int64
@@ -657,7 +657,13 @@ func startSteadyWriter(t *testing.T, ctx context.Context, fail context.CancelCau
 				return
 			default:
 			}
-			err := swapSteadyWrite(ctx, db, n)
+			// Keep the synthetic stream from filling the WAL while the
+			// statistics copy pins a snapshot. Wait before opening the
+			// foreground transaction, with no connection or writer turn.
+			err := WaitWALBudget(ctx, db)
+			if err == nil {
+				err = swapSteadyWrite(ctx, db, n)
+			}
 			if err != nil && ctx.Err() != nil {
 				return
 			}
@@ -733,8 +739,8 @@ func (m *monotonicCursor) check(int) {
 }
 
 // #1744: a steady writer never starves the swap. Every copy turn moves the
-// cursor forward by at most its paced chunk while clients write back to
-// back, the swap completes, and the table ends with the rows the clients
+// cursor forward by at most its paced chunk while clients keep writing,
+// the swap completes, and the table ends with the rows the clients
 // wrote and the schema an offline upgrade gives.
 func TestIndexSwapCompletesUnderSteadyWriter(t *testing.T) {
 	ctx, fail := fixtureWriterContext(t)

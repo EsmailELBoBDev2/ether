@@ -94,8 +94,9 @@ func (t *broadcastTimeline) currentLocked() *deliverySpan {
 // not the one being followed, the viewer moves to it at its first segment that
 // starts where the old media ends; until there is one they stay where they are.
 //
-// A viewer's first segment is never before from.
-func (t *broadcastTimeline) follow(index transcode.SegmentIndex, from int64) {
+// A viewer's first segment is never before from, and none that allowed refuses is
+// ever listed: the next one that may be follows without a gap in their numbers.
+func (t *broadcastTimeline) follow(index transcode.SegmentIndex, from int64, allowed func(transcode.Segment) bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.closed || index == nil {
@@ -103,7 +104,7 @@ func (t *broadcastTimeline) follow(index transcode.SegmentIndex, from int64) {
 	}
 	span := t.currentLocked()
 	if span != nil && span.index != index {
-		t.followLocked(span) // take everything the old output finished
+		t.followLocked(span, allowed) // take everything the old output finished
 		span = t.currentLocked()
 		segments := index.Window(span.end.Add(-time.Second), deliveryEnd)
 		join, clock := -1, time.Duration(0)
@@ -144,7 +145,7 @@ func (t *broadcastTimeline) follow(index transcode.SegmentIndex, from int64) {
 		}
 		span = t.currentLocked()
 	}
-	t.followLocked(span)
+	t.followLocked(span, allowed)
 }
 
 // growing reports that the span's encoder can still add to it.
@@ -153,13 +154,16 @@ func (d *deliverySpan) growing() bool {
 	return ok && media.Live()
 }
 
-func (t *broadcastTimeline) followLocked(span *deliverySpan) {
+func (t *broadcastTimeline) followLocked(span *deliverySpan, allowed func(transcode.Segment) bool) {
 	for _, segment := range span.index.Window(span.end.Add(-span.clock), deliveryEnd) {
 		if segment.Seq <= span.last {
 			continue
 		}
-		if segment.Generation != span.generation {
-			next := segment.Seq + span.shift
+		if allowed != nil && !allowed(segment) {
+			continue
+		}
+		if segment.Generation != span.generation || segment.Seq != span.last+1 {
+			next := span.last + span.shift + 1
 			span.final = true
 			if !t.openLocked(span.index, segment, next, span.clock) {
 				span.final = false
@@ -385,13 +389,20 @@ func (s *Service) followOutput(ss *session, index transcode.SegmentIndex) {
 			index = current
 		}
 	}
-	from := int64(0)
-	if lease != nil {
+	from, allowed := int64(0), (func(transcode.Segment) bool)(nil)
+	if lease != nil && lease.broadcast.shared() {
 		lease.mu.Lock()
-		from = lease.from
+		allowed = lease.allowanceLocked()
 		lease.mu.Unlock()
 	}
-	ss.delivery.follow(index, from)
+	if lease != nil && lease.broadcast.shared() && !ss.delivery.started() {
+		first, ready, _, err := lease.firstAllowed()
+		if !ready || err != nil {
+			return // nothing within this viewer's limit yet
+		}
+		from = first
+	}
+	ss.delivery.follow(index, from, allowed)
 	if end, _, ok := ss.delivery.end(); ok && lease != nil {
 		ss.delivery.keepFrom(s.deliveryFloor(lease, end))
 	}

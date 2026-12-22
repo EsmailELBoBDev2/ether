@@ -932,7 +932,7 @@ export const api = {
       availableAddons: res?.availableAddons ?? [],
     };
   },
-  previewAddonCatalogImport: (req: { url?: string; addonId?: string }) =>
+  previewAddonCatalogImport: (req: { url?: string; addonId?: string; lan?: boolean }) =>
     post<AddonCatalogPreview>("/collections/addon-imports/preview", req),
   applyAddonCatalogImport: (req: AddonCatalogImportRequest) =>
     post<AddonCatalogImportResult>("/collections/addon-imports", req),

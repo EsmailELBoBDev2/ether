@@ -20,6 +20,7 @@ type AddonInstall struct {
 	Name    string
 	Roles   []Capability
 	Offline []string
+	LAN     bool // the owner approved access to this local origin
 	// Exclusive turns every other role off on a newly created record
 	// (migrations keep exactly what the legacy entry did).
 	Exclusive bool
@@ -30,8 +31,7 @@ func stremioOnlyError(field string) error {
 }
 
 // InstallAddon installs the add-on at link, or finds it when that link is
-// already installed, and switches the requested roles on. A private host
-// is trusted as LAN: the owner pasted it.
+// already installed, and switches the requested roles on.
 func (m *Manager) InstallAddon(ctx context.Context, in AddonInstall) (Record, error) {
 	mgr := m
 	id, base, err := StremioInstallID(in.Link)
@@ -41,7 +41,9 @@ func (m *Manager) InstallAddon(ctx context.Context, in AddonInstall) (Record, er
 	existing, getErr := mgr.Get(ctx, id)
 	created := getErr != nil
 	if created {
-		src := Source{Kind: "url", URL: base, LAN: privateHost(base), stremioOnly: true}
+		// Offline is used by migrations of add-ons the owner already configured.
+		lan := in.LAN || (len(in.Offline) > 0 && privateHost(base))
+		src := Source{Kind: "url", URL: base, LAN: lan, stremioOnly: true}
 		preview, err := mgr.PreviewInstall(ctx, src)
 		if err != nil && len(in.Offline) > 0 {
 			raw, merr := offlineManifest(base, in.Name, in.Offline)
@@ -117,7 +119,7 @@ func AddonHost(rec Record) string {
 // PreviewAddonURL reads a Stremio add-on's manifest from link without
 // installing it (or returns the already-installed record for the same link).
 // Only the redacted host is returned; the full link is never exposed.
-func (m *Manager) PreviewAddonURL(ctx context.Context, link string) (id, host string, installed *Record, man Manifest, err error) {
+func (m *Manager) PreviewAddonURL(ctx context.Context, link string, lan bool) (id, host string, installed *Record, man Manifest, err error) {
 	id, base, err := StremioInstallID(link)
 	if err != nil {
 		return "", "", nil, Manifest{}, &ValidationError{Fields: []FieldError{{Field: "url", Message: "That is not a Stremio add-on install link."}}}
@@ -128,7 +130,7 @@ func (m *Manager) PreviewAddonURL(ctx context.Context, link string) (id, host st
 	if rec, gerr := m.Get(ctx, id); gerr == nil {
 		return id, host, &rec, rec.Manifest, nil
 	}
-	p, err := m.PreviewInstall(ctx, Source{Kind: "url", URL: base, LAN: privateHost(base), stremioOnly: true})
+	p, err := m.PreviewInstall(ctx, Source{Kind: "url", URL: base, LAN: lan, stremioOnly: true})
 	if err != nil {
 		return id, host, nil, Manifest{}, err
 	}
@@ -166,8 +168,7 @@ func offlineManifest(base, name string, resources []string) (json.RawMessage, er
 	return json.Marshal(stremio.Manifest{ID: "legacy." + strings.ReplaceAll(u.Hostname(), ".", "-"), Version: "0.0.0", Name: name, Types: types, IDPrefixes: []string{"tt"}, Resources: res, Catalogs: catalogs})
 }
 
-// privateHost reports a link whose host is a loopback, private or
-// link-local address, or resolves only to such addresses.
+// privateHost recognizes the local hosts used by previously configured add-ons.
 func privateHost(link string) bool {
 	u, err := url.Parse(link)
 	if err != nil {
@@ -191,7 +192,7 @@ func privateHost(link string) bool {
 		}
 	}
 	for _, ip := range ips {
-		if !(ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast()) {
+		if !(ip.IsLoopback() || ip.IsPrivate()) {
 			return false
 		}
 	}

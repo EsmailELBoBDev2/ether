@@ -123,6 +123,9 @@ type homeCache struct {
 	bytes          int64
 	generation     uint64
 	queue          chan string
+	builds         map[string]*homeWork // for clients, by key
+	slots          chan struct{}
+	viewers        map[int64]int // builds that hold or wait for a slot
 	refreshRunning bool
 }
 
@@ -130,6 +133,9 @@ func newHomeCache() *homeCache {
 	return &homeCache{
 		entries: make(map[string]*homeEntry),
 		queue:   make(chan string, homeRefreshQueue),
+		builds:  make(map[string]*homeWork),
+		slots:   make(chan struct{}, homeBuildSlots),
+		viewers: make(map[int64]int),
 	}
 }
 
@@ -229,48 +235,11 @@ func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string,
 		s.writeHomeHead(w, r)
 		return
 	}
-	c.generation++
-	generation := c.generation
 	c.mu.Unlock()
 	if e != nil {
 		s.logHomeRebuild(ctx, route, e, hard)
 	}
-	buildCtx, expiry, cacheable := s.getHost().TrackBrowseExpiry(withSectionHubGateRevision(ctx, rev))
-	r = r.WithContext(buildCtx)
-	b := s.buildHomeScreen(r, build)
-	if b.err != nil {
-		writePluginShelfError(w, b.err)
-		return
-	}
-	tmpl, prc := detachedTemplate(r, pr)
-	entry := homeEntry{key: key, route: route, hard: hard, soft: soft,
-		generation: generation, smallHost: smallHost, scope: frontend.SectionHubScopeFrom(ctx), build: build, tmpl: tmpl, pr: prc, pluginItems: b.pluginItems}
-	entry.until, entry.checks = expiry.Until(), expiry.Checks()
-	e, err = s.prepareHomeEntry(r, b, entry)
-	if err != nil {
-		s.log.Error("encode response", "path", r.URL.Path, "err", err)
-		writeHTTPError(w, http.StatusInternalServerError)
-		return
-	}
-	publishHomePartial(r, e.body)
-	if b.skipCache || b.partial || b.outcome == homeFailed {
-		writeHomePartialHeaders(w)
-	}
-	s.collectHomeEntryFacts(r, b, e)
-	// Publish before the response can reach another device and before browse
-	// prewarming or impression recording schedules follow-up work.
-	submitRatings := pr.versionErr == nil
-	if !b.skipCache && cacheable && submitRatings {
-		submitRatings = s.storeHome(buildCtx, e)
-		if submitRatings && b.deferredShelf {
-			s.queueHomeRefresh(key, e)
-		}
-	}
-	if s.writeBody(w, r, http.StatusOK, e.body, e.gz, e.offset, e.total) && submitRatings {
-		b.submitPosterRatings()
-	}
-	s.recordCompactImpressions(pr, s.hubContext(pr, e.section), e.impressions)
-	s.warmKey(ctx, pr, e.warm)
+	s.serveHomeBuild(w, r, homeShape{key: key, route: route, build: build, last: e}, rev, hard, soft)
 }
 
 // writeHomePartialHeaders tells the client not to keep a screen that lacks
@@ -526,6 +495,7 @@ func (s *Server) homeRecommendationRevision(viewerID int64) uint64 {
 
 type homeStamp struct {
 	authorization    string
+	rights           string // the part of it that says what the viewer may or wants to see
 	recommendations  uint64
 	sectionCatalogue uint64
 	kindSync         uint64
@@ -579,6 +549,8 @@ func (s *Server) homeStamps(ctx context.Context, pr *Request, rev frontend.HomeR
 		homeStampPart("settings", config) + homeStampPart("libraries", libs) + homeStampPart("restricted", restricted) +
 		homeStampPart("delegated", pr.User.Delegated) + homeStampPart("account", string(userJSON)) + homeStampPart("sections", gateHard) +
 		homeStampPart("grants", grants) + homeStampPart("accounts", accounts) + homeStampPart("safety", safety) + homeStampPart("episode order", episodeOrder)
+	rights := fmt.Sprintf("%t|%t|%s|%q|%q|%q|%d|%d|%d|%d|%d", restricted, pr.User.Delegated, userJSON, rev.ViewerVisibility, rev.ViewerHidden,
+		rev.SectionGatePolicy, grants, accounts, safety, libs, config)
 	if !section {
 		// Changes to the evidence behind Newly Available rows need a new
 		// response even when ordinary activity can refresh behind the screen.
@@ -586,19 +558,21 @@ func (s *Server) homeStamps(ctx context.Context, pr *Request, rev frontend.HomeR
 	}
 	if restricted {
 		hard += homeStampPart("policy", rev.Policy)
+		rights += "|" + strconv.FormatInt(rev.Policy, 36)
 	} else if !section || !rev.ScopedSectionHubs {
 		soft += "|" + strconv.FormatInt(rev.Policy, 36)
 	}
 	if live, ok := s.svc().liveTV.(frontend.LiveHomeShelves); ok && s.liveTVEnabled() {
 		soft += "|" + live.LiveHomeRevision(ctx, pr.User)
 	}
+	hard += homeStampPart("rights", rights)
 	hc := s.hubContext(pr, 0)
 	soft += "|" + hc.Daypart + "|" + strconv.FormatBool(hc.Weekend) + "|" + hc.Now.Format("2006-01-02T15")
 	recommendations := rev.Recommendations
 	if recommendations == 0 {
 		recommendations = s.homeRecommendationRevision(pr.User.ID)
 	}
-	stamp := homeStamp{authorization: hard, kindSync: kindSync, recommendations: recommendations}
+	stamp := homeStamp{authorization: hard, rights: rights, kindSync: kindSync, recommendations: recommendations}
 	if section && !rev.ScopedSectionHubs {
 		stamp.sectionCatalogue = catalog
 	}
@@ -882,6 +856,11 @@ func (s *Server) BackgroundBusy() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	n += len(c.queue)
+	for _, work := range c.builds {
+		if work.waiting == 0 {
+			n++
+		}
+	}
 	for _, e := range c.entries {
 		if e.queued || e.flight != nil {
 			n++

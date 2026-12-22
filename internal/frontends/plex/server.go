@@ -666,6 +666,9 @@ func (s *Server) bindHost(h frontend.Host) {
 	if h.PageFreshness != nil {
 		curHost.PageFreshness = h.PageFreshness
 	}
+	if h.BeginPageBuild != nil {
+		curHost.BeginPageBuild = h.BeginPageBuild
+	}
 	if h.BrowseBoundary != nil {
 		curHost.BrowseBoundary = h.BrowseBoundary
 	}

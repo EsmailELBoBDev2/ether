@@ -671,11 +671,14 @@ type Host struct {
 	// PageFreshness invalidates cached browse bodies. Nil disables the cache.
 	// LineupPolicy returns the viewer's cached rules revision and whether
 	// catalogue changes can alter the policy's admission decisions.
-	LineupPolicy           func(viewerID int64) (revision int64, judged bool)
-	LineupBoundary         func(context.Context, time.Time) (time.Time, error)
-	BrowseBoundary         func(context.Context, time.Time) (time.Time, error)
-	ObserveLineupBuild     func(context.Context, func(context.Context) error) error
-	PageFreshness          func() PageFreshness
+	LineupPolicy       func(viewerID int64) (revision int64, judged bool)
+	LineupBoundary     func(context.Context, time.Time) (time.Time, error)
+	BrowseBoundary     func(context.Context, time.Time) (time.Time, error)
+	ObserveLineupBuild func(context.Context, func(context.Context) error) error
+	PageFreshness      func() PageFreshness
+	// BeginPageBuild counts a page that is being built as a waiting client until
+	// done is called, also when its request has ended. Nil counts nothing.
+	BeginPageBuild         func() (done func())
 	RecommendationRevision func(viewerID int64) uint64
 	// CollectionRevision changes independently of the catalogue generation.
 	CollectionRevision func(context.Context) (string, error)

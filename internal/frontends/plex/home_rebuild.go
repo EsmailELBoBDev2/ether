@@ -66,8 +66,9 @@ func (s *Server) logHomeRebuild(ctx context.Context, route string, e *homeEntry,
 	if !responseexpiry.Valid(e.until, s.now()) {
 		attrs = append(attrs, "expired", s.now().Sub(e.until).Round(time.Second))
 	}
-	if failed := e.checks.Failed(ctx); failed != "" {
-		attrs = append(attrs, "check", failed)
+	if failed := e.checks.Failed(ctx); len(failed) != 0 {
+		slices.Sort(failed)
+		attrs = append(attrs, "check", strings.Join(slices.Compact(failed), ", "))
 	}
 	if age >= homeMaxStale {
 		attrs = append(attrs, "tooOld", true)

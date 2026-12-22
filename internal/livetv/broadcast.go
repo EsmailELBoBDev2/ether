@@ -30,6 +30,9 @@ const broadcastPrewarm = 20 * time.Second
 const programmePrewarm = 3 * time.Minute
 const broadcastStall = 1500 * time.Millisecond
 
+// broadcastMostLate is how far a 4K title may run behind the schedule.
+const broadcastMostLate = 10 * time.Second
+
 // broadcastStallReport is a pipeline delay worth naming in the log: a
 // quarter of the client's margin at 2 s segments.
 const broadcastStallReport = 250 * time.Millisecond
@@ -131,9 +134,12 @@ type broadcastInput struct {
 	wallStart               time.Time
 	parkedDuration          atomic.Int64
 	fpsNum, fpsDen          int
+	shifts                  bool          // a late picture moves this input's clock
+	shifted                 time.Duration // by this much so far
 	overlays                *programmeOverlays
 	started                 time.Time
-	lastFrameAt             time.Time
+	lastFrameAt             time.Time // on the output's clock
+	lastPictureAt           time.Time // the same picture in real time
 	stalledNoted            bool
 	plan                    broadcastPlan
 	decoder                 transcode.Decoder
@@ -228,9 +234,16 @@ func (i *broadcastInput) run(plan broadcastPlan) {
 			// Admit the first picture even when opening/decoding took longer
 			// than one frame. Otherwise a reader below real time discards every
 			// picture forever, so playout never starts its running stall timer.
-			if !i.readyAt.IsZero() && at.Add(frameDur).Before(now) {
-				frame.ReleaseVideo()
-				continue
+			if late := now.Sub(at.Add(frameDur)); late > 0 && !i.readyAt.IsZero() {
+				// A 4K decoder is hardly faster than the film. Dropping pictures
+				// until it is on time again would stop the film for seconds, so
+				// the film goes on where it is, a little behind the schedule.
+				if !i.shifts || i.shifted+late > broadcastMostLate {
+					frame.ReleaseVideo()
+					continue
+				}
+				i.shifted += late
+				i.parkedDuration.Add(int64(late))
 			}
 		}
 		if i.readyAt.IsZero() {
@@ -1141,6 +1154,14 @@ func (b *broadcast) run() {
 		if b.idle(now) {
 			return
 		}
+		if b.tick == 0 && b.format.LargePicture() && b.origin.Before(now) && now.Sub(b.created) < broadcastColdProgrammeWait {
+			// The output starts with its first picture. Otherwise that one
+			// stands still for as long as the 4K source took to open.
+			if !b.introUntil.IsZero() {
+				b.introUntil = b.introUntil.Add(now.Sub(b.origin))
+			}
+			b.origin = now
+		}
 		scheduled := b.origin.Add(b.format.FrameTime(b.tick))
 		// A live input's burst spends its provider backlog, the server
 		// reserve: it stops at its target lead, not at a published edge
@@ -1604,7 +1625,7 @@ func (b *broadcast) step(now time.Time) bool {
 						b.lastPodFrame = frame.RetainVideo()
 					}
 					b.freshAt = now
-					b.current.lastFrameAt = now
+					b.current.lastFrameAt, b.current.lastPictureAt = now, time.Now()
 					fresh = true
 					mode = current.id
 				}
@@ -1761,6 +1782,9 @@ func (b *broadcast) step(now time.Time) bool {
 		stalledFor = now.Sub(b.current.lastFrameAt)
 		if liveProgramme {
 			stalledFor = pictureAge
+		} else if current.mediaKey != 0 {
+			// The output's clock runs faster than real time while it starts.
+			stalledFor = min(stalledFor, time.Since(b.current.lastPictureAt))
 		}
 	}
 	stalled := stalledFor >= broadcastStall
@@ -2208,6 +2232,7 @@ func newSharedBroadcastInput(parent context.Context, plan broadcastPlan, d trans
 		input.wallStart = decoder.wallStart
 		input.fpsNum = decoder.format.FPSNum
 		input.fpsDen = decoder.format.FPSDen
+		input.shifts = plan.mediaKey != 0 && format.LargePicture()
 	}
 	return input
 }

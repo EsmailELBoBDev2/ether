@@ -1007,6 +1007,7 @@ func withRouteSweepSetup(ctx context.Context, slot chan struct{}, setup func() e
 }
 
 func newRouteSweepWorker(ctx context.Context, opts Options, replica routeSweepReplica, plans *routeSweepPlans, checkRoutes func(*App) error, sqliteSetup chan struct{}, stats *routeSweepSetupStats, pluginShelf bool) (perfharness.SweepWorker, func()) {
+	opts.fixtureSweepNotifications = true
 	var serving sync.RWMutex
 	var active, current *App
 	var stopApp context.CancelFunc
@@ -1118,7 +1119,7 @@ func newRouteSweepWorker(ctx context.Context, opts Options, replica routeSweepRe
 			a.perf.mu.Lock()
 			a.perf.asyncTrace = true
 			a.perf.sweepCollect = true
-			a.perf.sweepSettle = func(wait context.Context) bool { return a.waitForIdle(wait) == nil }
+			a.perf.sweepSettle = a.settleRouteSweepApp
 			a.perf.sweepTrace = func(rec PerfTraceRecord) {
 				recent[rec.Tag] = rec
 			}
@@ -1207,6 +1208,16 @@ func newRouteSweepWorker(ctx context.Context, opts Options, replica routeSweepRe
 		closeApp()
 		server.Close()
 	}
+}
+
+func (a *App) settleRouteSweepApp(ctx context.Context) bool {
+	if a.waitForIdle(ctx) != nil {
+		return false
+	}
+	if wait := a.perf.sweepNotificationEnqueues; wait != nil {
+		return wait(ctx) == nil && a.waitForIdle(ctx) == nil
+	}
+	return true
 }
 
 // routeSweepUnattributed fails a request during which the database ran

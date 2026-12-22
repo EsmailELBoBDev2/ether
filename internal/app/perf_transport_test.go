@@ -15,6 +15,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/config"
+	"github.com/braedonsaunders/ether/internal/events"
+	"github.com/braedonsaunders/ether/internal/notify"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -105,5 +108,102 @@ func TestPerfObserverSettlementTransport(t *testing.T) {
 			}
 			t.Logf("async=%v client_error=%v trace_queries=%d rows=%d", async, clientErr, rec.Queries, rec.Rows)
 		})
+	}
+}
+
+func TestRouteSweepJoinsPlaybackFailureNotificationEnqueues(t *testing.T) {
+	if target, ok := store.NewTestPostgresTarget(t); ok {
+		t.Setenv(config.DatabaseURLEnv, target)
+	}
+	a := setupTestAppIn(t, t.TempDir(), true, Options{fixtureSweepNotifications: true}, nil)
+	if a.perf.sweepNotificationEnqueues == nil {
+		t.Fatal("sweep fixture missed the failure notification bridge")
+	}
+	if err := a.waitForIdle(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	blocked, release := make(chan struct{}), make(chan struct{})
+	finish := sync.OnceFunc(func() { close(release) })
+	holdFirst := sync.OnceFunc(func() {
+		close(blocked)
+		<-release
+	})
+	defer a.notifications.Subscribe(func(ev notify.Event) {
+		if ev.Kind == "playback.error" {
+			holdFirst()
+		}
+	})()
+	defer finish()
+
+	traces := make(chan PerfTraceRecord, 1)
+	probe := make(chan bool, 1)
+	a.perf.mu.Lock()
+	a.perf.asyncTrace = true
+	a.perf.sweepCollect = true
+	a.perf.sweepTrace = func(rec PerfTraceRecord) { traces <- rec }
+	a.perf.sweepSettle = func(ctx context.Context) bool {
+		// With one callback held and another queued, even a short settlement
+		// must hit its deadline. The real sweep wait then records both reads.
+		check, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+		probe <- a.settleRouteSweepApp(check)
+		cancel()
+		return a.settleRouteSweepApp(ctx)
+	}
+	a.perf.mu.Unlock()
+	srv := httptest.NewServer(a.perf.wrap("emby", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		for range 2 {
+			if err := a.eventBus.PublishTyped(events.EventPlaybackSessionFailed,
+				events.PlaybackSessionFailedPayload{Error: "fixture playback failure"}, events.WithPlaybackQueryStats(r.Context())); err != nil {
+				t.Error(err)
+			}
+		}
+		_, _ = io.WriteString(w, "ok")
+	})))
+	defer srv.Close()
+	defer finish()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/emby/Items/fixture/PlaybackInfo", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set(PerfTagHeader, "sweep-cold|notify")
+	response, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatalf("HTTP response waited for notification settlement: %v", err)
+	}
+	body, err := io.ReadAll(response.Body)
+	response.Body.Close()
+	if err != nil || response.StatusCode != http.StatusOK || string(body) != "ok" {
+		t.Fatalf("response status %d, body %q, error %v", response.StatusCode, body, err)
+	}
+	select {
+	case <-blocked:
+	case <-ctx.Done():
+		t.Fatal("notification observer did not enter")
+	}
+	select {
+	case settled := <-probe:
+		if settled {
+			t.Fatal("sweep settled with the observer held and a second event queued")
+		}
+	case <-ctx.Done():
+		t.Fatal("sweep did not observe the bounded wait")
+	}
+	finish()
+	select {
+	case rec := <-traces:
+		var count, open int64
+		for _, stmt := range rec.Statements {
+			if stmt.SQL == "SELECT config FROM notify_channels ORDER BY id" {
+				count += stmt.Count
+				open += stmt.Open
+			}
+		}
+		if rec.Unsettled || rec.Status != http.StatusOK || count != 2 || open != 0 {
+			t.Fatalf("trace status=%d unsettled=%t notification queries=%d open=%d", rec.Status, rec.Unsettled, count, open)
+		}
+	case <-ctx.Done():
+		t.Fatal("sweep trace did not finish after observer release")
 	}
 }

@@ -108,13 +108,17 @@ func (a *App) buildInsights() {
 		activityFailures.Wait()
 	})
 	failureBridge, err := a.startNotifyEventsBridge(context.Background(), a.eventBus, notify.BridgeOptions{
-		EventTypes: []string{events.EventPlaybackSessionFailed},
+		EventTypes:    []string{events.EventPlaybackSessionFailed},
+		TrackEnqueues: a.opts.fixtureSweepNotifications,
 	})
 	if err != nil {
 		a.log.Warn("notifications: could not subscribe to playback failures", "err", err)
 	}
 	if failureBridge != nil {
 		a.closers = append(a.closers, failureBridge.Close)
+		if a.opts.fixtureSweepNotifications {
+			a.perf.sweepNotificationEnqueues = failureBridge.WaitForEnqueues
+		}
 	}
 	notifyPlayback := func(ev playback.Event) {
 		if ev.Kind != "error" || failureBridge == nil {

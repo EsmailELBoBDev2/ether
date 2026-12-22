@@ -56,4 +56,37 @@ describe("MediUX integration setting", () => {
     expect(calls(fake, "GET", "/artwork/mediux/sets")).toHaveLength(0);
     expect(calls(fake, "GET", "/artwork/mediux/applications")).toHaveLength(0);
   });
+
+  it("reports installed artwork, rather than checked titles, after stopping a library job", async () => {
+    const url = "/artwork/mediux/libraries";
+    let phase = "applying";
+    const job = () => ({
+      id: "library-job",
+      options: { libraryId: 0, type: "show" },
+      phase,
+      started: true,
+      total: 172,
+      done: 84,
+      initiallyApplied: 49,
+      samples: [],
+    });
+    renderAppWith("/services", (method, path) => {
+      if (method === "GET" && path === url) {
+        return { enabled: true, libraries: [], jobs: [job()] };
+      }
+      if (method === "GET" && path === `${url}/languages`) return { languages: [] };
+      if (method === "POST" && path === `${url}/library-job`) {
+        phase = "stopped";
+        return job();
+      }
+    });
+    const card = await screen.findByRole("article", { name: "MediUX" }, wait);
+    fireEvent.click(within(card).getByRole("button", { name: "Use for a whole library…" }));
+    const drawer = await screen.findByRole("dialog", { name: "MediUX for a whole library" }, wait);
+    expect(await within(drawer).findByText("84 of 172 done", {}, wait)).toBeVisible();
+    fireEvent.click(within(drawer).getByRole("button", { name: "Stop" }));
+    expect(
+      await within(drawer).findByText("Stopped. 49 of 172 titles have the new artwork.", {}, wait),
+    ).toBeVisible();
+  });
 });

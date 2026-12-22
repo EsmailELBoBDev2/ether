@@ -1373,11 +1373,10 @@ func isVideo(p string) bool {
 	return videoExts[strings.ToLower(path.Ext(p))]
 }
 
-// playableVideo is shared by automatic selection and video-only selectors.
-// A filename must name a supported video, and a specific provider MIME type
-// must agree. Providers commonly report generic binary data for valid videos.
-func playableVideo(f File) bool {
-	if !isVideo(f.Path) || isExtra(f.Path) || f.Size <= 0 {
+// mediaVideo requires a supported extension and an agreeing provider MIME
+// type. Providers commonly report generic binary data for valid videos.
+func mediaVideo(f File) bool {
+	if !isVideo(f.Path) || f.Size <= 0 {
 		return false
 	}
 	if strings.TrimSpace(f.MIMEType) == "" {
@@ -1390,16 +1389,8 @@ func playableVideo(f File) bool {
 
 // isExtra reports samples, trailers and featurettes.
 func isExtra(p string) bool {
-	lower := strings.ToLower(strings.ReplaceAll(p, "\\", "/"))
-	for _, tok := range strings.FieldsFunc(lower, func(r rune) bool {
-		return r == '/' || r == '.' || r == '-' || r == '_' || r == ' ' || r == '[' || r == ']' || r == '(' || r == ')'
-	}) {
-		switch tok {
-		case "sample", "samples", "trailer", "trailers", "featurette", "featurettes", "extras":
-			return true
-		}
-	}
-	return false
+	info := nzb.Classify(p)
+	return info.Sample || info.Extra || info.PossibleExtra
 }
 
 // chooseNonVideoFile selects a non-video file (or single-volume wrapper
@@ -1595,16 +1586,31 @@ func chooseFile(files []File, target *core.ReleaseTarget, allowUnnumbered bool) 
 		return chooseNonVideoFile(files, target)
 	}
 
-	featureCount := 0
-	for _, f := range files {
-		if playableVideo(f) {
-			featureCount++
+	var features []File
+	eligible := make([]bool, len(files))
+	possible, possibleCount := 0, 0
+	for i, f := range files {
+		if !mediaVideo(f) {
+			continue
+		}
+		info := nzb.Classify(f.Path)
+		switch {
+		case info.Sample || info.Extra:
+		case info.PossibleExtra:
+			possible, possibleCount = i, possibleCount+1
+		default:
+			eligible[i] = true
+			features = append(features, f)
 		}
 	}
-	if featureCount == 0 {
+	if len(features) == 0 && possibleCount == 1 {
+		eligible[possible] = true
+		features = append(features, files[possible])
+	}
+	if len(features) == 0 {
 		return File{}, fmt.Errorf("%w (%s)", errNoVideo, torrentFileSummary(files))
 	}
-	movieMatches := func(f File) bool { return featureCount <= 1 || movieFileMatches(f.Path, target) }
+	movieMatches := func(f File) bool { return len(features) <= 1 || movieFileMatches(f.Path, target) }
 
 	if target != nil && (target.FileIndex != nil || target.ExactFile != "") {
 		if target.FileIndex != nil {
@@ -1613,7 +1619,7 @@ func chooseFile(files []File, target *core.ReleaseTarget, allowUnnumbered bool) 
 				return File{}, fmt.Errorf("debrid: fileIndex %d outside file list of %d (%s): %w", i, len(files), torrentFileSummary(files), core.ErrWrongContent)
 			}
 			f := files[i]
-			if !playableVideo(f) {
+			if !eligible[i] {
 				return File{}, fmt.Errorf("debrid: selected file %q is not a main video: %w", f.Path, errNoVideo)
 			}
 			if !exactMatch(f) || !movieMatches(f) || contradictsBroadcastFile(f.Path, target) {
@@ -1623,11 +1629,14 @@ func chooseFile(files []File, target *core.ReleaseTarget, allowUnnumbered bool) 
 		}
 		var chosen File
 		count := 0
-		for _, f := range files {
-			if exactMatch(f) && !playableVideo(f) {
+		for i, f := range files {
+			if !exactMatch(f) {
+				continue
+			}
+			if !eligible[i] {
 				return File{}, fmt.Errorf("debrid: selected file %q is not a main video: %w", f.Path, errNoVideo)
 			}
-			if playableVideo(f) && exactMatch(f) && movieMatches(f) && !contradictsBroadcastFile(f.Path, target) {
+			if movieMatches(f) && !contradictsBroadcastFile(f.Path, target) {
 				chosen = f
 				count++
 			}
@@ -1640,8 +1649,8 @@ func chooseFile(files []File, target *core.ReleaseTarget, allowUnnumbered bool) 
 
 	if target != nil && target.CrosswalkPack != nil {
 		var matches []File
-		for _, f := range files {
-			if !playableVideo(f) || !fileIdentityMatches(f, target) {
+		for _, f := range features {
+			if !fileIdentityMatches(f, target) {
 				continue
 			}
 			normPath := strings.ReplaceAll(f.Path, "\\", "/")
@@ -1665,27 +1674,19 @@ func chooseFile(files []File, target *core.ReleaseTarget, allowUnnumbered bool) 
 		copy.Episode = target.AddonSpecialEpisode
 		target = &copy
 	}
-	if f, ok := sourceNamedFile(files, target); ok && !releaseparse.IsStereo(releaseparse.StereoName(f.Path)) {
+	if f, ok := sourceNamedFile(features, target); ok && !releaseparse.IsStereo(releaseparse.StereoName(f.Path)) {
 		return f, nil
 	}
 	var videos []File
-	identityMismatch := false
-	for _, f := range files {
+	for _, f := range features {
 		if target != nil && (!movieMatches(f) || !fileCourMatchesTarget(f.Path, target) || !fileIdentityMatches(f, target)) {
-			identityMismatch = identityMismatch || playableVideo(f)
 			continue
 		}
-		if playableVideo(f) {
-			videos = append(videos, f)
-		}
+		videos = append(videos, f)
 	}
 	if len(videos) == 0 {
-		if identityMismatch {
-			// The torrent may be correct for a different series. A mismatch
-			// must never permanently blacklist it for that title as well.
-			return File{}, fmt.Errorf("debrid: different series or episode title (%s): %w", torrentFileSummary(files), core.ErrWrongContent)
-		}
-		return File{}, fmt.Errorf("%w (%s)", errNoVideo, torrentFileSummary(files))
+		// A mismatch must never permanently blacklist a torrent for another title.
+		return File{}, fmt.Errorf("debrid: different series or episode title (%s): %w", torrentFileSummary(files), core.ErrWrongContent)
 	}
 	stereo := make(map[string]bool, len(videos))
 	for _, f := range videos {
@@ -1845,7 +1846,7 @@ func sourceNamedFile(files []File, target *core.ReleaseTarget) (File, bool) {
 	var match File
 	count := 0
 	for _, f := range files {
-		if playableVideo(f) && strings.EqualFold(basename(f.Path), basename(target.FileName)) {
+		if strings.EqualFold(basename(f.Path), basename(target.FileName)) {
 			match = f
 			count++
 		}
@@ -1855,7 +1856,7 @@ func sourceNamedFile(files []File, target *core.ReleaseTarget) (File, bool) {
 	}
 	var peers []File
 	for _, f := range files {
-		if playableVideo(f) && fileCourMatchesTarget(f.Path, target) && fileIdentityMatches(f, target) {
+		if fileCourMatchesTarget(f.Path, target) && fileIdentityMatches(f, target) {
 			peers = append(peers, f)
 		}
 	}

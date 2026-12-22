@@ -5145,7 +5145,11 @@ func (s *Service) orderCandidates(cands []candidate, title *core.Title, trace *T
 
 func (s *Service) orderPreferenceCandidates(cands []candidate, title *core.Title, trace *Trace) []candidate {
 	sort.SliceStable(cands, func(i, j int) bool {
-		return compareCandidatesWithChapters(cands[i], cands[j])
+		a, b := cands[i], cands[j]
+		if compareCandidatesWithChapters(a, b) {
+			return true
+		}
+		return !compareCandidatesWithChapters(b, a) && a.rel.ID < b.rel.ID
 	})
 	cands = s.routeSources(cands, title, trace)
 	// Source preferences may reorder quality peers, but cannot promote an

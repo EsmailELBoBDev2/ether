@@ -14,9 +14,11 @@ import (
 )
 
 var (
-	reYear                 = regexp.MustCompile(`\b(188[89]|189\d|19\d{2}|20\d{2})\b`)
-	reTemporadaSE          = regexp.MustCompile(`(?i)(^|[^\p{L}\p{N}])T(\d{1,2})E(\d{1,3})\b`)
-	reSE                   = regexp.MustCompile(`(?i)\bS(\d{1,4})(?:[\s\p{So}\x{FE0F}\x{200D}-]*E|[\s-]+(?:Episode|Ep)\s*)(\d{1,4})((?:\s*(?:Episode\s*|Ep\s*|E)\d{1,4})*)(?:\s*-\s*(?:Episode\s*|Ep\s*|E)?(\d{1,4}))?(?:v(\d))?\b`)
+	reYear        = regexp.MustCompile(`\b(188[89]|189\d|19\d{2}|20\d{2})\b`)
+	reTemporadaSE = regexp.MustCompile(`(?i)(^|[^\p{L}\p{N}])T(\d{1,2})E(\d{1,3})\b`)
+	// A bare range end must be joined to the episode marker. A spaced
+	// dash can introduce a numeric subtitle ("S06E14 - 5 to 9").
+	reSE                   = regexp.MustCompile(`(?i)\bS(\d{1,4})(?:[\s\p{So}\x{FE0F}\x{200D}-]*E|[\s-]+(?:Episode|Ep)\s*)(\d{1,4})((?:\s*(?:Episode\s*|Ep\s*|E)\d{1,4})*)(?:(?:-|\s*-\s*(?:Episode\s*|Ep\s*|E))(\d{1,4}))?(?:v(\d))?\b`)
 	reSpanishCapUnderscore = regexp.MustCompile(`(?i)\b(Cap(?:[ií]tulo)?[.\s]*\d{1,4})_(\d{1,4})\b`)
 	reSpanishEpisode       = regexp.MustCompile(`(?i)\b(?:Cap|Cap[ií]tulo)\s*(\d{3,4})(?:\s*(?:-|al|a)\s*(?:Cap(?:[ií]tulo)?\s*)?(\d{1,4}))?\b`)
 	reSpanishShortEpisode  = regexp.MustCompile(`(?i)\b(?:Cap|Cap[ií]tulo)\s*0?([1-9]\d?)(?:\s*(?:-|al|a)\s*(?:Cap(?:[ií]tulo)?\s*)?0?([1-9]\d?))?\b`)
@@ -209,10 +211,10 @@ func parseName(name string) core.ReleaseInfo {
 		}
 	}
 	info.Height = parseHeight(upper)
-	source := parseSource(upper)
 	// Short anime disc tags count only in release metadata. Do not mistake
 	// "BD" in a title or an upload group for its source.
 	metadata := spaced[max(floor, 0):]
+	source := parseSource(upper, floor >= 0 && tokenIndex(metadata, "WEB") >= 0)
 	if source == "" && (tokenIndex(metadata, "BD") >= 0 || tokenIndex(metadata, "BDMUX") >= 0) {
 		source = core.SourceBluRay
 	}
@@ -921,11 +923,14 @@ func parseSEEpisode(spaced string) (seasons, episodes []int, at int, ok bool) {
 		}
 		if m[4] != "" && len(eps) == 1 {
 			last, _ := strconv.Atoi(m[4])
-			if last > first && last-first <= 30 && rangeTailPresent(spaced, m[0]) {
+			// Allow long seasons while bounding expansion of untrusted
+			// release names. A huge range is insufficient episode evidence.
+			const maxRangeEpisodes = 1000
+			if last > first && last-first < maxRangeEpisodes {
 				for n := first + 1; n <= last; n++ {
 					eps = append(eps, n)
 				}
-			} else if last != first {
+			} else if last < first {
 				eps = append(eps, last)
 			}
 		}
@@ -1279,10 +1284,6 @@ func submatches(s string, loc []int) []string {
 	return out
 }
 
-func rangeTailPresent(spaced, match string) bool {
-	return strings.Contains(strings.ToUpper(match), "-")
-}
-
 func dedupeInts(in []int) []int {
 	out := in[:0:0]
 	for i, v := range in {
@@ -1553,7 +1554,7 @@ func parseHeight(upper string) int {
 // "Remux-2160p"), never inside another word ("~ RemuxDoc", an uploader).
 var reRemux = regexp.MustCompile(`(^|[ \-\[(])(BD|UHD|BR)?REMUX($|[ \-\])])`)
 
-func parseSource(upper string) core.Source {
+func parseSource(upper string, metadataWeb bool) core.Source {
 	switch {
 	case reRemux.MatchString(upper):
 		return core.SourceRemux
@@ -1561,7 +1562,7 @@ func parseSource(upper string) core.Source {
 		return core.SourceBluRay
 	case containsAny(upper, "WEBRIP", "WEB-RIP", " WEB RIP ", "WEB-DLRIP", "WEBDLRIP", "HDRIP", "HD-RIP"):
 		return core.SourceWEBRip
-	case containsAny(upper, "WEB-DL", "WEBDL", " WEB DL", " WEB "):
+	case containsAny(upper, "WEB-DL", "WEBDL", " WEB DL"):
 		return core.SourceWEBDL
 	case strings.Contains(upper, " HDTV") || strings.Contains(upper, "HDTV ") ||
 		containsAny(upper, " PDTV ", " DSR ", " DSRIP ", " TVRIP ", " SATRIP ", " DTHRIP ", " SDTV "):
@@ -1570,6 +1571,8 @@ func parseSource(upper string) core.Source {
 		return core.SourceScreener
 	case containsAny(upper, "DVDRIP", "DVD-RIP", " DVD ", " DVDR ", " DVD5 ", " DVD9 ", " DVD-5 ", " DVD-9 ", " VHSRIP ", " LDRIP ", " LASERDISC "):
 		return core.SourceDVD
+	case metadataWeb:
+		return core.SourceWEBDL
 	case containsAny(upper, "HDCAM", " HD CAM", " CAM ", " CAM-", "CAMRIP", "HQCAM", "HDTS", "HD-TS", "TSRIP", "HDTC", "HD-TC", " TELESYNC", " TELECINE", " TS ", " TC ", "-TS ", "-TC "):
 		return core.SourceCam
 	case strings.HasSuffix(strings.TrimSpace(upper), "CAM"):
@@ -1598,13 +1601,15 @@ func parseVideoCodec(upper string) string {
 	return ""
 }
 
+var reDTSX = regexp.MustCompile(`\bDTS[ :\-]?X\b`)
+
 func parseAudio(upper string) (string, bool) {
 	atmos := strings.Contains(upper, "ATMOS")
 	// Fix spaced variants: DTS-HD MA etc are contiguous enough.
 	switch {
 	case containsAny(upper, "TRUEHD", "TRUE-HD", "TRUE HD"):
 		return "truehd", atmos
-	case containsAny(upper, "DTS-HD", "DTSHD", "DTS HD", "DTS-HDMA", "DTSX", "DTS-X"):
+	case containsAny(upper, "DTS-HD", "DTSHD", "DTS HD") || reDTSX.MatchString(upper):
 		return "dtshd", atmos
 	case containsAny(upper, "EAC3", "E-AC3", "E AC3", "DDP", "DD+", " DD PLUS"):
 		return "eac3", atmos

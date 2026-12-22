@@ -249,7 +249,7 @@ func validateCanvas(d *CanvasDesign) error {
 		return errors.New("Choose an available network logo backing")
 	}
 	switch d.CreditsIcon {
-	case "", "film", "star", "text":
+	case "", "film", "star", "clapper", "popcorn", "sparkles", "ticket", "text":
 	default:
 		return errors.New("invalid poster design")
 	}
@@ -407,7 +407,9 @@ func (v Settings) hasDesign() bool {
 		(v.hasNetworkLayer() && visible("network")) ||
 		v.showsCreditsLayer() ||
 		(visible("logo") && v.ArtworkMode == ArtworkModeTextless) ||
-		(visible("vignette") && (v.Vignette == VignetteDark || v.Vignette == VignetteTinted)) ||
+		v.ArtworkMode == ArtworkModeTextlessOnly ||
+		(visible("vignette") && (v.Vignette == VignetteDark || v.Vignette == VignetteTinted || v.Layers.hasMatte())) ||
+		v.Layers.hasFraming() ||
 		(visible("ribbon") && v.Status && v.RibbonShape != RibbonShapeOff) ||
 		(visible("marks") && v.Quality && v.QualityStyle != QualityStyleOff) ||
 		(visible("ratings") && (v.Ratings || v.Details) && v.RatingLayout != RatingLayoutOff) ||
@@ -451,7 +453,8 @@ type canvasPreview struct {
 	numericAgeText    string
 	AgeStylePreviews  map[string]string `json:"ageStylePreviews,omitempty"`
 	landscape         bool
-	Base              string                     `json:"base"` // data:image/jpeg;base64,...
+	Base              string                     `json:"base"`             // data:image/jpeg;base64,...
+	Border            *BorderLayer               `json:"border,omitempty"` // width in output pixels
 	Width             int                        `json:"width"`
 	Height            int                        `json:"height"`
 	Tint              string                     `json:"tint,omitempty"`         // #rrggbb sampled dark tint
@@ -506,7 +509,7 @@ func paintStudioLayers(ctx context.Context, dst *image.RGBA, design *CanvasDesig
 	under := dst
 	if preview != nil && slices.ContainsFunc(layers, func(l studioLayer) bool { return l.paintOver != nil }) {
 		under = image.NewRGBA(dst.Bounds())
-		copy(under.Pix, dst.Pix)
+		draw.Draw(under, under.Bounds(), dst, dst.Bounds().Min, draw.Src)
 	}
 	w, h := dst.Bounds().Dx(), dst.Bounds().Dy()
 	if preview != nil {

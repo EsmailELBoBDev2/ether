@@ -126,8 +126,11 @@ func TestStudioLandscapeContainsVerifiedMediuxArtwork(t *testing.T) {
 		name        string
 		credit      *artwork.MediuxAttribution
 		top, bottom color.RGBA
+		borderWidth int
 	}{
 		{name: "verified MediUX keeps its edges even without a creator name",
+			credit: &artwork.MediuxAttribution{Revision: "active"}, top: red, bottom: blue},
+		{name: "MediUX and border preserve the same edges", borderWidth: 40,
 			credit: &artwork.MediuxAttribution{Revision: "active"}, top: red, bottom: blue},
 		{name: "ordinary source preserves the center crop", top: green, bottom: green},
 	}
@@ -135,10 +138,17 @@ func TestStudioLandscapeContainsVerifiedMediuxArtwork(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			canvas := &canvasPreview{landscape: true, MediuxAttribution: tc.credit}
 			ctx := context.WithValue(t.Context(), canvasPreviewKey{}, canvas)
+			cfg := cfg
+			inset := 0
+			if tc.borderWidth != 0 {
+				border := &BorderLayer{Width: tc.borderWidth, Color: "#ffffff"}
+				cfg.Layers = &DesignLayers{Border: border}
+				inset = border.inset(image.Rect(0, 0, 120, 68))
+			}
 			if _, err := s.renderStudioPoster(ctx, data.Bytes(), PosterElements{}, nil, nil, cfg, 640); err != nil {
 				t.Fatal(err)
 			}
-			if canvas.Width != 120 || canvas.Height != 68 {
+			if canvas.Width != 120-2*inset || canvas.Height != 68-2*inset {
 				t.Fatalf("landscape frame is %dx%d", canvas.Width, canvas.Height)
 			}
 			_, encoded, ok := strings.Cut(canvas.Base, ",")

@@ -596,8 +596,9 @@ func (s *Service) resolveArtwork(ctx context.Context, u *core.User, t *core.Titl
 	res.FallbackBackdrop = chosenBackdrop
 	res.BackdropPinned = v.PinnedBackdrop != ""
 
-	if cfg.ArtworkMode != ArtworkModeTextless || t.Type == core.TypeEpisode ||
-		(t.LogoPath == "" && !cfg.wantsStudioTitle(t)) {
+	wantsTextless := cfg.ArtworkMode == ArtworkModeTextlessOnly ||
+		(cfg.ArtworkMode == ArtworkModeTextless && (t.LogoPath != "" || cfg.wantsStudioTitle(t)))
+	if !wantsTextless || t.Type == core.TypeEpisode {
 		return res
 	}
 
@@ -933,7 +934,7 @@ func (s *Service) PosterSized(ctx context.Context, u *core.User, t *core.Title, 
 		data, ct, ownerSelected = result.Data, result.ContentType, result.Source == "owner"
 		posterIsTextless = result.Textless
 	} else {
-		logoHidden := preview == nil && cfg.Canvas != nil && cfg.Canvas.isHidden("logo")
+		logoHidden := evalCfg.ArtworkMode != ArtworkModeTextlessOnly && preview == nil && cfg.Canvas != nil && cfg.Canvas.isHidden("logo")
 		extOverride := s.usesExternalPosterOverride(ctx, t)
 		var art resolvedArtwork
 		if evalCfg.Enabled {
@@ -970,7 +971,7 @@ func (s *Service) PosterSized(ctx context.Context, u *core.User, t *core.Title, 
 		if ownerSelected {
 			logoBytes = nil
 			posterIsTextless = false
-		} else if posterIsTextless && (len(logoBytes) > 0 || evalCfg.wantsStudioTitle(t)) {
+		} else if posterIsTextless && (evalCfg.ArtworkMode == ArtworkModeTextlessOnly || len(logoBytes) > 0 || evalCfg.wantsStudioTitle(t)) {
 			data, ct, err = s.posterInput(sourceCtx, t, path, sourceWidth)
 			if err != nil && art.FallbackPoster != "" && art.FallbackPoster != path {
 				logoBytes = nil
@@ -1216,22 +1217,29 @@ func (s *Service) renderStudioPoster(ctx context.Context, data []byte, elements 
 		} else if goal := (h*16 + 4) / 9; w > goal+1 {
 			w = max(1, goal)
 		}
-		if w != b.Dx() || h != b.Dy() {
-			frame := image.NewRGBA(image.Rect(0, 0, w, h))
-			if preview != nil && preview.MediuxAttribution != nil {
-				// Keep the pixels at every edge of the applied artwork visible.
-				draw.Draw(frame, frame.Bounds(), image.Black, image.Point{}, draw.Src)
-				fitW, fitH := w, h
-				if w*b.Dy() < h*b.Dx() {
-					fitH = max(1, w*b.Dy()/b.Dx())
+		frameBounds := image.Rect(0, 0, w, h)
+		content := frameBounds
+		contained := preview != nil && preview.MediuxAttribution != nil
+		if contained && settings.Layers != nil {
+			content = frameBounds.Inset(settings.Layers.Border.inset(frameBounds))
+		}
+		if frameBounds != b || content != frameBounds {
+			frame := image.NewRGBA(frameBounds)
+			if contained {
+				// Fit before adding the border so every edge remains visible
+				// inside the editable overlay area.
+				draw.Draw(frame, frameBounds, image.Black, image.Point{}, draw.Src)
+				fitW, fitH := content.Dx(), content.Dy()
+				if fitW*b.Dy() < fitH*b.Dx() {
+					fitH = max(1, fitW*b.Dy()/b.Dx())
 				} else {
-					fitW = max(1, h*b.Dx()/b.Dy())
+					fitW = max(1, fitH*b.Dx()/b.Dy())
 				}
-				offset := image.Pt((w-fitW)/2, (h-fitH)/2)
+				offset := content.Min.Add(image.Pt((content.Dx()-fitW)/2, (content.Dy()-fitH)/2))
 				target := image.Rect(0, 0, fitW, fitH).Add(offset)
 				scalePoster(frame, target, dst, b, draw.Over)
 			} else {
-				draw.Draw(frame, frame.Bounds(), dst, image.Pt((b.Dx()-w)/2, (b.Dy()-h)/2), draw.Src)
+				draw.Draw(frame, frameBounds, dst, image.Pt((b.Dx()-w)/2, (b.Dy()-h)/2), draw.Src)
 			}
 			dst = frame
 		}
@@ -1272,7 +1280,7 @@ func (s *Service) LandscapeCard(ctx context.Context, u *core.User, t *core.Title
 	if preview != nil && cfg.Canvas != nil {
 		evalCfg.Enabled = true
 	}
-	logoHidden := preview == nil && cfg.Canvas != nil && cfg.Canvas.isHidden("logo")
+	logoHidden := evalCfg.ArtworkMode != ArtworkModeTextlessOnly && preview == nil && cfg.Canvas != nil && cfg.Canvas.isHidden("logo")
 	var art resolvedArtwork
 	if evalCfg.Enabled {
 		art = s.resolveArtwork(ctx, u, t, evalCfg, lang, !logoHidden, artworkTargetLandscape)

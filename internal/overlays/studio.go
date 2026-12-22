@@ -16,8 +16,9 @@ import (
 // preset-driven poster studios. When left empty on Settings, Ether preserves its
 // classic pill badge compositor so existing configurations remain unchanged.
 const (
-	ArtworkModeOriginal = "original"
-	ArtworkModeTextless = "textless"
+	ArtworkModeOriginal     = "original"
+	ArtworkModeTextless     = "textless"
+	ArtworkModeTextlessOnly = "textless_only"
 
 	VignetteNone   = "none"
 	VignetteDark   = "dark"
@@ -27,6 +28,7 @@ const (
 	RatingSourceText = "text"
 
 	RatingLayoutPills      = "pills"
+	RatingLayoutOutlined   = "outlined_pills"
 	RatingLayoutFrostedBar = "frosted_bar"
 	RatingLayoutScoreBar   = "score_bar"
 	RatingLayoutMinimalist = "minimalist"
@@ -62,13 +64,16 @@ const (
 	RibbonFinishFrosted = "frosted"
 	RibbonFinishFilled  = "filled"
 
-	QualityStylePills      = "pills"
-	QualityStyleBookmark   = "bookmark"
-	QualityStyleEdgePill   = "edge_pill"
-	QualityStyleQualityAge = "quality_age"
-	QualityStyleIconRow    = "icon_row"
-	QualityStyleAgeOnly    = "age_only"
-	QualityStyleOff        = "off"
+	QualityStylePills        = "pills"
+	QualityStyleBookmark     = "bookmark"
+	QualityStyleEdgePill     = "edge_pill"
+	QualityStyleQualityAge   = "quality_age"
+	QualityStyleIconRow      = "icon_row"
+	QualityStyleMediaBadges  = "media_badges"
+	QualityStyleGlassStack   = "glass_stack"
+	QualityStyleMinimalIcons = "minimal_icons"
+	QualityStyleAgeOnly      = "age_only"
+	QualityStyleOff          = "off"
 
 	AgeRatingBadge  = "badge"
 	AgeRatingText   = "text"
@@ -178,6 +183,80 @@ func boolPtr(v bool) *bool { return &v }
 // Presets returns the built-in curated Poster Studio presets.
 func Presets() []Preset {
 	presets := []Preset{
+		{
+			ID:          "dark_matte",
+			Name:        "Dark Matte",
+			Description: "Dark bottom matte and white clearlogo",
+			Override: StyleOverride{
+				Enabled:            boolPtr(true),
+				Status:             boolPtr(false),
+				Quality:            boolPtr(true),
+				Ratings:            boolPtr(true),
+				Details:            boolPtr(false),
+				AgeRating:          boolPtr(false),
+				HideDenominator:    boolPtr(true),
+				ArtworkMode:        ArtworkModeTextless,
+				Vignette:           VignetteDark,
+				RibbonShape:        RibbonShapeOff,
+				QualityStyle:       QualityStyleEdgePill,
+				RatingStyle:        "combined",
+				RatingSourceFormat: RatingSourceIcon,
+				RatingLayout:       RatingLayoutOutlined,
+				RatingPalette:      RatingPaletteTiered,
+				Position:           "top",
+				Style:              "solid",
+				Size:               "small",
+				Layers: &DesignLayers{
+					Frame:       &ArtFrame{ShiftY: -0.04},
+					TopShade:    &ShadeBand{Height: 0.16, Opacity: 0.55, Fade: "smooth"},
+					BottomShade: &ShadeBand{Matte: 0.12, Height: 0.30, Opacity: 0.96, Fade: "smooth"},
+					Logo:        &LogoBox{MaxWidth: 0.72, MaxHeight: 0.16, Bottom: 0.08, Anchor: "center", CapHeight: 0.18, ColorMode: "white", Shadow: "soft"},
+					TitleText:   &TitleTextStyle{Font: "bebasneue", Uppercase: true, MaxLines: 2, Size: 0.095, LineHeight: 0.92, Bottom: 0.11, Shadow: 0.004},
+				},
+			},
+		},
+		{
+			ID:          "logoless_clean",
+			Name:        "Logoless",
+			Description: "Textless artwork",
+			Override: StyleOverride{
+				Enabled:      boolPtr(true),
+				Status:       boolPtr(false),
+				Quality:      boolPtr(false),
+				Ratings:      boolPtr(false),
+				Details:      boolPtr(false),
+				AgeRating:    boolPtr(false),
+				ArtworkMode:  ArtworkModeTextlessOnly,
+				Vignette:     VignetteNone,
+				RibbonShape:  RibbonShapeOff,
+				QualityStyle: QualityStyleOff,
+				RatingLayout: RatingLayoutOff,
+				Canvas:       &CanvasDesign{},
+				Layers:       &DesignLayers{},
+			},
+		},
+		{
+			ID:          "logoless_border",
+			Name:        "Logoless Border",
+			Description: "Textless artwork with a white border",
+			Override: StyleOverride{
+				Enabled:      boolPtr(true),
+				Status:       boolPtr(false),
+				Quality:      boolPtr(false),
+				Ratings:      boolPtr(false),
+				Details:      boolPtr(false),
+				AgeRating:    boolPtr(false),
+				ArtworkMode:  ArtworkModeTextlessOnly,
+				Vignette:     VignetteNone,
+				RibbonShape:  RibbonShapeOff,
+				QualityStyle: QualityStyleOff,
+				RatingLayout: RatingLayoutOff,
+				Canvas:       &CanvasDesign{},
+				Layers: &DesignLayers{
+					Border: &BorderLayer{Width: 8, Color: "#ffffff"},
+				},
+			},
+		},
 		{
 			ID: "release_frame", Name: "Release frame",
 			Description: "A frame for release updates and a soft strip for scores and age",
@@ -789,9 +868,9 @@ func validateStudioSettings(v Settings) error {
 		return err
 	}
 	switch v.ArtworkMode {
-	case "", ArtworkModeOriginal, ArtworkModeTextless:
+	case "", ArtworkModeOriginal, ArtworkModeTextless, ArtworkModeTextlessOnly:
 	default:
-		return errors.New("artworkMode must be original or textless")
+		return errors.New("artworkMode must be original, textless, or textless_only")
 	}
 	switch v.LogoSize {
 	case "", "small", "medium", "large":
@@ -809,9 +888,9 @@ func validateStudioSettings(v Settings) error {
 		return errors.New("Show the rating source as an icon or text")
 	}
 	switch v.RatingLayout {
-	case "", RatingLayoutInfoStrip, RatingLayoutPills, RatingLayoutFrostedBar, RatingLayoutScoreBar, RatingLayoutMinimalist, RatingLayoutClean, RatingLayoutOff:
+	case "", RatingLayoutInfoStrip, RatingLayoutPills, RatingLayoutOutlined, RatingLayoutFrostedBar, RatingLayoutScoreBar, RatingLayoutMinimalist, RatingLayoutClean, RatingLayoutOff:
 	default:
-		return errors.New("ratingLayout must be pills, frosted_bar, score_bar, minimalist, clean, or off")
+		return errors.New("ratingLayout must be pills, outlined_pills, frosted_bar, score_bar, minimalist, clean, or off")
 	}
 	switch v.RatingPalette {
 	case "", RatingPaletteTiered, RatingPalettePoster, RatingPaletteAccent:
@@ -845,9 +924,9 @@ func validateStudioSettings(v Settings) error {
 		return errors.New("ribbonColor must be artwork or a six-digit hex color")
 	}
 	switch v.QualityStyle {
-	case "", QualityStylePills, QualityStyleBookmark, QualityStyleEdgePill, QualityStyleQualityAge, QualityStyleIconRow, QualityStyleAgeOnly, QualityStyleOff:
+	case "", QualityStylePills, QualityStyleBookmark, QualityStyleEdgePill, QualityStyleQualityAge, QualityStyleIconRow, QualityStyleMediaBadges, QualityStyleGlassStack, QualityStyleMinimalIcons, QualityStyleAgeOnly, QualityStyleOff:
 	default:
-		return errors.New("qualityStyle must be pills, bookmark, edge_pill, quality_age, icon_row, age_only, or off")
+		return errors.New("qualityStyle must be pills, bookmark, edge_pill, quality_age, icon_row, media_badges, glass_stack, minimal_icons, age_only, or off")
 	}
 	switch v.AgeRatingFormat {
 	case "", AgeRatingBadge, AgeRatingText, AgeRatingNumber, AgeRatingCheck:

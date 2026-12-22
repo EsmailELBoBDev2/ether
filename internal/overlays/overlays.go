@@ -27,6 +27,7 @@ import (
 	"image/draw"
 	"image/png"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -444,6 +445,20 @@ func validVariantPath(path string) bool {
 		u.User == nil && !u.ForceQuery && u.RawQuery == "" && u.Fragment == "" && u.Path != ""
 }
 
+func fanartArtworkPath(path string) bool {
+	return strings.HasPrefix(path, "https://assets.fanart.tv/")
+}
+
+// Fanart entries saved by the picker carry tags and language information
+// for an explicit pin. They are separate from the ordered Fanart source.
+func automaticSavedVariants(variants []Variant) []Variant {
+	isFanart := func(v Variant) bool { return fanartArtworkPath(v.Path) }
+	if !slices.ContainsFunc(variants, isFanart) {
+		return variants
+	}
+	return slices.DeleteFunc(slices.Clone(variants), isFanart)
+}
+
 func (s *Service) SaveArtwork(ctx context.Context, key core.RatingKey, v Artwork) error {
 	if len(v.Posters) > 50 || len(v.Backdrops) > 50 || len(v.Stills) > 50 {
 		return errors.New("maximum 50 artwork variants")
@@ -589,8 +604,9 @@ func (s *Service) resolveArtwork(ctx context.Context, u *core.User, t *core.Titl
 	if cfg.Localize {
 		pref = selection.New(lang, t.Language)
 	}
-	chosenPoster := choose(v.Posters, v.PinnedPoster, t.PosterPath, pref, taste)
-	chosenBackdrop := choose(v.Backdrops, v.PinnedBackdrop, t.BackdropPath, pref, taste)
+	posters, backdrops := automaticSavedVariants(v.Posters), automaticSavedVariants(v.Backdrops)
+	chosenPoster := choose(posters, v.PinnedPoster, t.PosterPath, pref, taste)
+	chosenBackdrop := choose(backdrops, v.PinnedBackdrop, t.BackdropPath, pref, taste)
 	res.Poster = chosenPoster
 	res.FallbackPoster = chosenPoster
 	res.PosterPinned = v.PinnedPoster != ""
@@ -632,7 +648,7 @@ func (s *Service) resolveArtwork(ctx context.Context, u *core.User, t *core.Titl
 			}
 			return
 		}
-		if textless := chooseTextless(v.Posters, taste); textless != "" {
+		if textless := chooseTextless(posters, taste); textless != "" {
 			res.Poster = textless
 			res.PosterTextless = true
 			return
@@ -660,7 +676,7 @@ func (s *Service) resolveArtwork(ctx context.Context, u *core.User, t *core.Titl
 			}
 			return
 		}
-		if textless := chooseTextless(v.Backdrops, taste); textless != "" {
+		if textless := chooseTextless(backdrops, taste); textless != "" {
 			res.Backdrop = textless
 			res.BackdropTextless = true
 			return

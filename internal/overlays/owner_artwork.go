@@ -3,7 +3,6 @@ package overlays
 import (
 	"context"
 	"maps"
-	"strings"
 
 	"github.com/braedonsaunders/ether/internal/artwork"
 	"github.com/braedonsaunders/ether/internal/core"
@@ -119,7 +118,7 @@ func (s *Service) orderedStudioPoster(ctx context.Context, source studioPosterSo
 	if cfg.Enabled {
 		art := s.resolveArtwork(ctx, u, t, cfg, lang, false, artworkTargetPoster)
 		path = art.FallbackPoster
-		if art.PosterPinned && strings.HasPrefix(path, "https://assets.fanart.tv/") && validVariantPath(path) {
+		if art.PosterPinned && fanartArtworkPath(path) && validVariantPath(path) {
 			fanartPin, path = path, t.PosterPath
 		}
 	}

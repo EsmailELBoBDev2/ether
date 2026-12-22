@@ -187,6 +187,9 @@ func init() {
 
 func TestNextLineupBoundarySQLiteEvaluatesEachCandidateOnce(t *testing.T) {
 	c := newChunkTestCatalog(t)
+	if store.DialectOf(c.db) != store.SQLite {
+		t.Skip("counts evaluations with a SQLite function")
+	}
 	t.Cleanup(c.Close)
 	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
 	first := now.Add(time.Minute)

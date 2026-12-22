@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -17,10 +18,12 @@ import (
 // in batches of titles writes the whole index again for every batch. This one
 // writes it once (store.SQLiteSideFile), in stages:
 //
-//   - begin says that nothing is stored: it empties the live tables and sets
-//     the checkpoint (catalog_search_lexicon_progress) to the first title. It
-//     creates the new tables beside the live ones and starts noting every
-//     title and franchise a client changes from then on.
+//   - clear drops what an earlier fill left.
+//   - begin says that nothing is stored: it puts empty tables in the live
+//     ones' place, for the stage "replaced" to drop those, and sets the checkpoint
+//     (catalog_search_lexicon_progress) to the first title. It creates the
+//     new tables beside the live ones and starts noting every title and
+//     franchise a client changes from then on.
 //   - names stores the names of the titles in key order, which is the order of
 //     every index on them.
 //   - compute works out the postings, the frequency of each gram and the
@@ -45,6 +48,7 @@ const (
 	fillFrequency   = "catalog_search_frequency_fill"
 	fillSpellings   = "catalog_search_spellings_fill"
 	fillChanged     = "catalog_search_fill_changed"
+	fillOld         = "_old" // what begin renames a live table to
 	fillLiveEntry   = "catalog_search_postings_live"
 	fillEntry       = "catalog_search_postings_entry"
 	fillTitleBatch  = 20_000
@@ -69,17 +73,24 @@ DROP TABLE IF EXISTS ` + fillEntries + `;
 DROP TABLE IF EXISTS ` + fillFrequency + `;
 DROP TABLE IF EXISTS ` + fillSpellings + `;
 DROP TABLE IF EXISTS ` + fillChanged + `;
+DROP TABLE IF EXISTS catalog_search_postings` + fillOld + `;
+DROP TABLE IF EXISTS catalog_search_frequency` + fillOld + `;
+DROP TABLE IF EXISTS catalog_search_spellings` + fillOld + `;
 `
+
+// The tables above that can be large: the live ones that begin replaced, and
+// those of a fill. fillChanged is not one: it says that a fill did not finish.
+var (
+	fillReplaced = []string{"catalog_search_postings" + fillOld, "catalog_search_frequency" + fillOld, "catalog_search_spellings" + fillOld}
+	fillTables   = []string{fillPostings, fillEntries, fillFrequency, fillSpellings}
+)
 
 // sqliteFillEmpty empties the live tables and the checkpoint. Clients' writes go
 // on maintaining the tables, so that every trigger and every commit work finds
-// what it expects. entry names their unique index.
-func sqliteFillEmpty(entry string) string {
-	return `
-DROP TABLE IF EXISTS catalog_search_postings;
-DROP TABLE IF EXISTS catalog_search_frequency;
-DROP TABLE IF EXISTS catalog_search_spellings;
-` + sqliteSearchPostingTable("catalog_search_postings", entry) + storedSearchPostingSchema(store.SQLite) + sqliteStoredPostingTriggers + `
+// what it expects. entry names their unique index. remove drops the live tables
+// or renames them.
+func sqliteFillEmpty(entry, remove string) string {
+	return remove + sqliteSearchPostingTable("catalog_search_postings", entry) + storedSearchPostingSchema(store.SQLite) + sqliteStoredPostingTriggers + `
 UPDATE catalog_search_lexicon_progress SET last_key=0,pending=1 WHERE id=1;
 `
 }
@@ -88,7 +99,11 @@ func sqliteFillBegin() string {
 	note := func(kind, key string) string {
 		return "INSERT INTO " + fillChanged + "(kind,key) VALUES(" + kind + "," + key + ") ON CONFLICT(kind,key) DO UPDATE SET key=excluded.key;"
 	}
-	return sqliteFillAbandon + sqliteFillEmpty(fillLiveEntry) + `
+	return sqliteFillAbandon + sqliteFillEmpty(fillLiveEntry, postingsDropTriggers+`
+ALTER TABLE catalog_search_postings RENAME TO catalog_search_postings`+fillOld+`;
+ALTER TABLE catalog_search_frequency RENAME TO catalog_search_frequency`+fillOld+`;
+ALTER TABLE catalog_search_spellings RENAME TO catalog_search_spellings`+fillOld+`;
+`) + `
 CREATE TABLE ` + fillPostings + sqliteSearchPostingColumns + `
 ` + store.SQLiteIndexAsTable(fillEntries, "key BIGINT NOT NULL,gram TEXT NOT NULL,tier INTEGER NOT NULL,impact INTEGER NOT NULL", "key,gram") + `
 CREATE TABLE ` + fillFrequency + searchFrequencyColumns + ` WITHOUT ROWID;
@@ -104,7 +119,7 @@ CREATE TRIGGER catalog_search_fill_alias_moved AFTER UPDATE OF old_key ON catalo
 }
 
 func init() {
-	for _, table := range []string{fillPostings, fillEntries, fillFrequency, fillSpellings, fillChanged} {
+	for _, table := range slices.Concat([]string{fillChanged}, fillReplaced, fillTables) {
 		store.RegisterLocalTable(table)
 	}
 }
@@ -116,7 +131,11 @@ func resetStoredFill(ctx context.Context, tx *sql.Tx) error {
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE type='table' AND name='`+fillChanged+`')`).Scan(&unfinished); err != nil || !unfinished {
 		return err
 	}
-	return renameInPlace(ctx, tx, sqliteFillAbandon+sqliteFillEmpty(fillEntry))
+	return renameInPlace(ctx, tx, sqliteFillAbandon+sqliteFillEmpty(fillEntry, `
+DROP TABLE IF EXISTS catalog_search_postings;
+DROP TABLE IF EXISTS catalog_search_frequency;
+DROP TABLE IF EXISTS catalog_search_spellings;
+`))
 }
 
 // storedFill is a run of the online fill of catalog_stored_search_lexicon/1.
@@ -146,7 +165,7 @@ func (f *storedFill) Next(ctx context.Context) (done bool, err error) {
 		name  string
 		begin func() func(context.Context) (bool, error)
 	}{
-		{"begin", f.begin}, {"names", f.names}, {"compute", f.compute}, {"append", f.append},
+		{"clear", f.clear(fillReplaced, fillTables)}, {"begin", f.begin}, {"replaced", f.clear(fillReplaced)}, {"names", f.names}, {"compute", f.compute}, {"append", f.append},
 		{"exchange", f.exchange}, {"finish", f.finish},
 	}
 	stage := stages[f.stage]
@@ -175,6 +194,17 @@ func (f *storedFill) Next(ctx context.Context) (done bool, err error) {
 
 var errStoredFillComplete = errors.New("the stored search index is complete")
 
+func (f *storedFill) clear(tables ...[]string) func() func(context.Context) (bool, error) {
+	drop := func(ctx context.Context) (done bool, err error) {
+		err = store.RunChunkTx(ctx, f.db, func(tx *sql.Tx) error {
+			done, err = store.DropSQLiteTables(ctx, tx, slices.Concat(tables...)...)
+			return err
+		})
+		return done && err == nil, err
+	}
+	return func() func(context.Context) (bool, error) { return drop }
+}
+
 func (f *storedFill) begin() func(context.Context) (bool, error) {
 	return func(ctx context.Context) (bool, error) {
 		side, err := store.OpenSQLiteSideFile(ctx, f.db)
@@ -182,10 +212,12 @@ func (f *storedFill) begin() func(context.Context) (bool, error) {
 			return false, err
 		}
 		f.side = side
+		defer side.Detach() // It replaces tables.
 		return side.Turn(ctx, func(ctx context.Context, tx *sql.Tx) (bool, error) {
 			// A run of an earlier beta may have a cursor and an older
 			// schema: complete it first, as the first chunk would.
-			if _, err := tx.ExecContext(ctx, storedLexiconSchema+storedLexiconCovering); err != nil {
+			if _, err := tx.ExecContext(ctx, storedLexiconSchema+storedLexiconCovering+
+				"CREATE TABLE IF NOT EXISTS catalog_search_postings"+sqliteSearchPostingColumns+storedSearchPostingSchema(store.SQLite)); err != nil {
 				return false, err
 			}
 			var pending int

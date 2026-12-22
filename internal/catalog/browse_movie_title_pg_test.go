@@ -111,7 +111,7 @@ func TestPostgresMovieTitleOffsetPage(t *testing.T) {
 				if n.Relation == "catalog_titles" && n.Kind == "Seq Scan" {
 					t.Errorf("catalogue sequential scan on offset %d", q.Offset)
 				}
-				if n.Index == "catalog_titles_type_browse_sort" {
+				if n.Index == "catalog_plex_cover_sort_title_asc" {
 					walked += n.Rows * n.Loops
 				}
 				for _, child := range n.Plans {

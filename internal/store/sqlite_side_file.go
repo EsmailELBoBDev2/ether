@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -68,10 +69,10 @@ func OpenSQLiteSideFile(ctx context.Context, db *sql.DB) (_ *SQLiteSideFile, err
 	if live == "" {
 		return nil, ErrNoSideFile
 	}
-	if err := removeSideFiles(ctx, db, filepath.Dir(live)); err != nil {
+	if err := removeSideFiles(ctx, db, live); err != nil {
 		return nil, err
 	}
-	name := filepath.Base(live) + ".side-" + rand.Text()
+	name := filepath.Base(live) + sideFileMark + rand.Text()
 	s := &SQLiteSideFile{live: db, path: filepath.Join(filepath.Dir(live), name)}
 	if err := RunBackgroundTx(ctx, db, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS `+sideFilesTable+`(name TEXT PRIMARY KEY)`); err != nil {
@@ -109,9 +110,16 @@ func OpenSQLiteSideFile(ctx context.Context, db *sql.DB) (_ *SQLiteSideFile, err
 	return s, s.Exec(ctx, `ATTACH `+quoteText(sqliteFileURI(live)+"?mode=ro")+` AS live`)
 }
 
+// sideFileMark is between the database's name and 26 random letters and digits.
+const sideFileMark = ".side-"
+
+var sideFileRandom = regexp.MustCompile(`^[A-Z2-7]{26}$`)
+
 // removeSideFiles deletes the side files an earlier run of this or another
-// process left: exactly those named in the database.
-func removeSideFiles(ctx context.Context, db *sql.DB, dir string) error {
+// process left: exactly those named in the database at live. A name that is
+// not made from this database's own is only forgotten: the database is a copy
+// and the file, if there is one, is the original's or nobody's.
+func removeSideFiles(ctx context.Context, db *sql.DB, live string) error {
 	if exists, err := sqliteTableExists(ctx, db, sideFilesTable); err != nil || !exists {
 		return err
 	}
@@ -133,8 +141,14 @@ func removeSideFiles(ctx context.Context, db *sql.DB, dir string) error {
 		return err
 	}
 	for _, name := range names {
-		path := filepath.Join(dir, name)
-		if _, active := activeSideFiles.Load(path); active || name != filepath.Base(name) {
+		if random, own := strings.CutPrefix(name, filepath.Base(live)+sideFileMark); !own || !sideFileRandom.MatchString(random) {
+			if err := forgetSideFileName(ctx, db, name); err != nil {
+				return err
+			}
+			continue
+		}
+		path := filepath.Join(filepath.Dir(live), name)
+		if _, active := activeSideFiles.Load(path); active {
 			continue
 		}
 		if err := forgetSideFile(ctx, db, path); err != nil {
@@ -169,7 +183,7 @@ func forgetSideFileName(ctx context.Context, db *sql.DB, name string) error {
 // Close deletes the side file.
 func (s *SQLiteSideFile) Close() error {
 	var errs []error
-	s.detach()
+	s.Detach()
 	if s.conn != nil {
 		errs = append(errs, s.conn.Close())
 	}
@@ -215,7 +229,7 @@ func (s *SQLiteSideFile) Turn(ctx context.Context, step OnlineStep) (done bool, 
 		}
 		s.writer = conn
 		if _, err := conn.ExecContext(ctx, `ATTACH `+quoteText(sqliteFileURI(s.path)+"?mode=ro")+` AS side`); err != nil {
-			s.detach()
+			s.Detach()
 			return false, err
 		}
 	}
@@ -226,9 +240,10 @@ func (s *SQLiteSideFile) Turn(ctx context.Context, step OnlineStep) (done bool, 
 	return done && err == nil, err
 }
 
-// detach gives the writer connection up. The pool does not get it back: a turn
-// may have replaced a table that its session's TEMP triggers are on.
-func (s *SQLiteSideFile) detach() {
+// Detach gives the writer connection up; the next turn takes another. The pool
+// does not get it back: a turn may have replaced a table that its session's
+// TEMP triggers are on, and those follow the old one.
+func (s *SQLiteSideFile) Detach() {
 	if s.writer != nil {
 		_ = s.writer.Raw(func(any) error { return driver.ErrBadConn })
 		_ = s.writer.Close()
@@ -247,6 +262,29 @@ func (p *SQLiteTurnPace) Step(step OnlineStep) OnlineStep {
 		p.pace.observe(time.Since(began))
 		return done, err
 	}
+}
+
+// DropSQLiteTables drops the first of tables that exists, one b-tree in each
+// turn: SQLite visits every page of a b-tree it drops, about 1.6 s for each GB.
+// It reports whether none is left.
+func DropSQLiteTables(ctx context.Context, tx *sql.Tx, tables ...string) (bool, error) {
+	for _, table := range tables {
+		if exists, err := sqliteTableExists(ctx, tx, table); err != nil {
+			return false, err
+		} else if !exists {
+			continue
+		}
+		var index string
+		err := tx.QueryRowContext(ctx, `SELECT name FROM main.sqlite_schema WHERE type='index' AND tbl_name=? AND sql IS NOT NULL LIMIT 1`, table).Scan(&index)
+		switch {
+		case err == nil:
+			_, err = tx.ExecContext(ctx, `DROP INDEX main.`+quoteIdent(index))
+		case errors.Is(err, sql.ErrNoRows):
+			_, err = tx.ExecContext(ctx, `DROP TABLE main.`+quoteIdent(table))
+		}
+		return false, err
+	}
+	return true, nil
 }
 
 // SQLiteIndexAsTable is index as a table of its own, for a fill to append to in

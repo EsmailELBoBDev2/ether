@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -509,7 +508,7 @@ func forgetOnlineProgress(ctx context.Context, db *sql.DB, path string, complete
 	if !complete {
 		return nil
 	}
-	return removeSideFiles(ctx, db, filepath.Dir(path))
+	return removeSideFiles(ctx, db, path)
 }
 
 // recordSQLiteMigration records m in tx, and gives its new indexes their

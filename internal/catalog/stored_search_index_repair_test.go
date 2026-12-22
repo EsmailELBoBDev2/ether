@@ -28,8 +28,10 @@ func TestSQLitePostingsUpgradeRetiresDamagedIndex(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer tx.Rollback()
-		if _, done, err := rebuildSQLitePostings(t.Context(), tx, "retire:4"); err != nil || !done {
-			t.Fatalf("old retirement cursor did not finish the drop: done=%v err=%v", done, err)
+		for cursor, done := "retire:4", false; !done; {
+			if cursor, done, err = rebuildSQLitePostings(t.Context(), tx, cursor); err != nil {
+				t.Fatalf("old retirement cursor did not finish the drop: %v", err)
+			}
 		}
 		var leftovers int
 		if err := tx.QueryRow(`SELECT count(*) FROM sqlite_schema WHERE tbl_name=?`, postingsRetired).Scan(&leftovers); err != nil || leftovers != 0 {

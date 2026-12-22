@@ -308,8 +308,13 @@ func rebuildSQLitePostings(ctx context.Context, tx *sql.Tx, cursor string) (stri
 		if !sqlitePostingsInRankOrder(live) {
 			return "", false, errPostingsReplacementMissing
 		}
-		_, err = tx.ExecContext(ctx, `DROP TABLE IF EXISTS main.`+postingsRetired)
-		return "", err == nil, err
+		// One b-tree a turn. Each cursor names the next, so it advances.
+		done, err := store.DropSQLiteTables(ctx, tx, postingsRetired)
+		if err != nil || done {
+			return "", done, err
+		}
+		dropped, _ := strconv.ParseInt(strings.TrimPrefix(cursor, "retire:"), 10, 64)
+		return "retire:" + strconv.FormatInt(dropped+1, 10), false, nil
 	}
 	return "", false, fmt.Errorf("catalog: unknown posting move cursor %q", cursor)
 }

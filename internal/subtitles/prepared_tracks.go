@@ -16,6 +16,7 @@ import (
 type subtitleSearchOnlyKey struct{}
 
 const preparedTrackRetryDelay = 15 * time.Second
+const preparedTrackFetchTimeout = 15 * time.Second
 
 // PreparedTrackSource identifies a concrete copy, including the file revision
 // when it has already opened. Neither field is a client-supplied URL.
@@ -242,9 +243,10 @@ func (s *Service) preparedTrack(key preparedTrackLookupKey, lookup *preparedTrac
 }
 
 // OpenPreparedTrack may be called only for a currently authorized playback.
-// Failed download attempts produce a valid empty track and are never repeated
-// by the same play. No download happens during PrepareTracks.
-func (s *Service) OpenPreparedTrack(ctx context.Context, budget *AutomaticBudget, viewer int64, title core.RatingKey, playID string, src PreparedTrackSource, id, format string) (io.ReadCloser, string, error) {
+// The authorized request can start one fetch for this play. The registered
+// worker can finish after the response times out, but ends with the source.
+// No download happens during PrepareTracks.
+func (s *Service) OpenPreparedTrack(ctx context.Context, start func(func(context.Context)) bool, budget *AutomaticBudget, viewer int64, title core.RatingKey, playID string, src PreparedTrackSource, id, format string) (io.ReadCloser, string, error) {
 	if playID == "" || !IsPreparedTrack(id) || (format != "vtt" && format != "srt") {
 		return nil, "", core.ErrNotFound
 	}
@@ -262,11 +264,11 @@ func (s *Service) OpenPreparedTrack(ctx context.Context, budget *AutomaticBudget
 		t.mu.Unlock()
 		return nil, "", core.ErrNotFound
 	}
-	fileID := cacheID(&core.Title{Key: title}, entry.match.languageMatch.actual, entry.match.FileID)
+	fileID := cacheID(&entry.title, entry.match.languageMatch.actual, entry.match.FileID)
 	attempt := preparedTrackAttempt{playID, id}
 	read := t.attempts[attempt]
 	var leader bool
-	if read == nil {
+	if read == nil && start != nil && ctx.Err() == nil {
 		if t.attempts == nil {
 			t.attempts = make(map[preparedTrackAttempt]*preparedTrackRead)
 		}
@@ -288,36 +290,57 @@ func (s *Service) OpenPreparedTrack(ctx context.Context, budget *AutomaticBudget
 		}
 	}
 	t.mu.Unlock()
+	if s.cached(fileID, "srt") && s.cached(fileID, "vtt") {
+		if leader {
+			close(read.done)
+		}
+		if ctx.Err() != nil || s.preparedProviderGeneration() != gen {
+			return emptyPreparedTrack(format)
+		}
+		return s.OpenFormatAtStart(fileID, format, src.ReleaseID)
+	}
 	if leader {
-		defer close(read.done)
-	} else if read != nil {
+		if !start(func(parent context.Context) {
+			defer close(read.done)
+			fetchCtx, cancel := context.WithTimeout(context.WithValue(parent, automaticHTTPKey{}, budget), preparedTrackFetchTimeout)
+			defer cancel()
+			if fetchCtx.Err() == nil && s.preparedProviderGeneration() == gen {
+				s.fetchPreparedTrack(fetchCtx, budget, entry, fileID)
+			}
+		}) {
+			close(read.done)
+		}
+	}
+	if read != nil {
 		select {
 		case <-read.done:
 		case <-ctx.Done():
 			return emptyPreparedTrack(format)
 		}
 	}
-	if s.cached(fileID, "srt") && s.cached(fileID, "vtt") {
+	if ctx.Err() == nil && s.preparedProviderGeneration() == gen && s.cached(fileID, "srt") && s.cached(fileID, "vtt") {
 		return s.OpenFormatAtStart(fileID, format, src.ReleaseID)
 	}
-	if leader && ctx.Err() == nil && s.preparedProviderGeneration() == gen {
-		ctx = context.WithValue(ctx, automaticHTTPKey{}, budget)
-		if a, ok, err := budget.Begin(ctx, viewer, title, entry.key.lang, now); err == nil && ok {
-			status := "error"
-			if spent, err := budget.Spend(ctx, a, s.now(), entry.match.ProviderID == "opensubtitles"); err == nil && spent {
-				if work, err := s.pickPluginSubtitle(ctx, &entry.title, entry.match); err == nil {
-					if _, err = s.fetchAndCache(work, fileID, entry.match, title); err == nil {
-						status = "attached"
-					}
-				}
-			}
-			_ = budget.Finish(ctx, a, status)
-			if status == "attached" {
-				return s.OpenFormatAtStart(fileID, format, src.ReleaseID)
+	return emptyPreparedTrack(format)
+}
+
+func (s *Service) fetchPreparedTrack(ctx context.Context, budget *AutomaticBudget, entry preparedTrackOffer, fileID string) {
+	if s.cached(fileID, "srt") && s.cached(fileID, "vtt") {
+		return
+	}
+	a, ok, err := budget.Begin(ctx, entry.viewer, entry.key.title, entry.key.lang, s.now())
+	if err != nil || !ok {
+		return
+	}
+	status := "error"
+	if spent, err := budget.Spend(ctx, a, s.now(), entry.match.ProviderID == "opensubtitles"); err == nil && spent {
+		if work, err := s.pickPluginSubtitle(ctx, &entry.title, entry.match); err == nil {
+			if _, err = s.fetchAndCache(work, fileID, entry.match, entry.key.title); err == nil {
+				status = "attached"
 			}
 		}
 	}
-	return emptyPreparedTrack(format)
+	_ = budget.Finish(ctx, a, status)
 }
 
 func emptyPreparedTrack(format string) (io.ReadCloser, string, error) {

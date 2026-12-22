@@ -220,7 +220,11 @@ func (b *Broker) serveSubtitle(w http.ResponseWriter, r *http.Request, s *broker
 	// player-blocking request independently of offline extraction.
 	started := time.Now()
 	ctx := r.Context()
-	if r.URL.Query().Get("ether_full") != "1" || !mediaBrowserEmbeddedSubtitle(s, stream) {
+	prepared := stream.External && core.IsPreparedSourceTrack(stream.ExternalURL)
+	if prepared {
+		// Empty responses can become usable after the authorized fetch finishes.
+		w.Header().Set("Cache-Control", "no-store")
+	} else if r.URL.Query().Get("ether_full") != "1" || !mediaBrowserEmbeddedSubtitle(s, stream) {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, 3*time.Second)
 		defer cancel()
@@ -270,7 +274,7 @@ func (b *Broker) serveSubtitle(w http.ResponseWriter, r *http.Request, s *broker
 	const maxSubtitle = 32 << 20
 	var raw []byte
 	if stream.External {
-		if r.Method == http.MethodHead && core.IsPreparedSourceTrack(stream.ExternalURL) {
+		if r.Method == http.MethodHead && prepared {
 			w.WriteHeader(http.StatusOK)
 			return
 		}

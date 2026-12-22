@@ -5179,9 +5179,12 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	if r.Method == http.MethodHead && frontend.IsPreparedSourceTrack(binding.Info.ExternalURL) {
-		w.WriteHeader(http.StatusOK)
-		return
+	if frontend.IsPreparedSourceTrack(binding.Info.ExternalURL) {
+		w.Header().Set("Cache-Control", "no-store")
+		if r.Method == http.MethodHead {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
 	}
 	if binding.Info.Type == "lyrics" {
 		s.serveLyricStream(w, r, pr.User, binding.Key)

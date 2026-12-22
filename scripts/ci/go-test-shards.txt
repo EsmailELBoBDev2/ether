@@ -118,7 +118,9 @@ linux    app-migrations-collections         20m      ./internal/app             
 linux    app-migrations-personalize-viewer  20m      ./internal/app                 ^TestPrismUpgradeCandidateMigrationFailures$/^(sqlite|postgres)$/^(personalize|viewer_policy)$  -
 # Q/R and S(a-h) together hit the 20m cap in run 50170515472. Restore
 # tests boot the app repeatedly.
-linux    app-3-qr                           20m      ./internal/app                 ^Test[QR]   ^TestRestore
+# Run 50958320551 reached 20m in TestRecoveryGlobalLimits.
+linux    app-3-qr                           20m      ./internal/app                 ^Test[QR]   ^Test(Restore|Recovery)
+linux    app-3-recovery                     20m      ./internal/app                 ^TestRecovery  -
 linux    app-3-restore                      20m      ./internal/app                 ^TestRestore  -
 linux    app-3-sa-sh                        20m      ./internal/app                 ^TestS[A-Ha-h]  ^TestShutdownDrainsWatchWritesWhileUpgradeIsPending$
 linux    app-shutdown-upgrade               20m      ./internal/app                 ^TestShutdownDrainsWatchWritesWhileUpgradeIsPending$  -
@@ -233,7 +235,9 @@ windows  transcode-playback                 25m      ./internal/transcode/...,./
 windows  app-migrations                     25m      ./internal/app                 ^TestPrismUpgradeCandidateMigrationFailures$  -
 # Run 50724862272 hit the shared 25m cap with all four older-release swap
 # cases still running. Give the full swap test its own runner.
-windows  app-upgrade                        25m      ./internal/app                 ^Test(Upgrade|Online)  ^TestOnlineUpgradeFromOlderReleasesBySwapsMatchesOffline$
+# Run 50958320551 reached 25m with both pre-listen release cases still running.
+windows  app-upgrade                        25m      ./internal/app                 ^Test(Upgrade|Online)  ^TestOnlineUpgradeFromOlderReleasesBySwapsMatchesOffline$|^TestUpgradeFromReleaseWorkBeforeListeningIsConstant$
+windows  app-upgrade-pre-listen             25m      ./internal/app                 ^TestUpgradeFromReleaseWorkBeforeListeningIsConstant$  -
 windows  app-upgrade-older-swaps            25m      ./internal/app                 ^TestOnlineUpgradeFromOlderReleasesBySwapsMatchesOffline$  -
 
 # macOS, without the race detector. The whole module on one runner hit

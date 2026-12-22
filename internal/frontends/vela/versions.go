@@ -77,7 +77,9 @@ func (i *instance) versions(w http.ResponseWriter, r *http.Request) {
 		fail(w, err, r)
 		return
 	}
-	proj, err := i.titleVersionsProjection(frontend.WithTitleTrackDetail(r.Context(), d.Title.Key), v, dev, d.Title, declared.Client, activeVersion{intent: versionDeliveryIntent(c, negotiated)})
+	ctx := frontend.WithTitleTrackDetail(r.Context(), d.Title.Key)
+	ctx = frontend.WithVersionPicker(ctx, d.Title.Key)
+	proj, err := i.titleVersionsProjection(ctx, v, dev, d.Title, declared.Client, activeVersion{intent: versionDeliveryIntent(c, negotiated)})
 	if err != nil {
 		fail(w, err, r)
 		return
@@ -335,7 +337,14 @@ func (i *instance) titleVersionsProjection(ctx context.Context, v *frontend.View
 	if activeHandle == "" {
 		req.PresentedAudioLanguages = language.ProbedAudioLanguages(active.media)
 	}
-	ctx = frontend.WithLocalResponse(frontend.WithColdDetail(ctx, title.Key))
+	ctx = frontend.WithColdDetail(ctx, title.Key)
+	pluginVideo := title.Key.IsPluginKey() && (title.MediaClass == frontend.MediaClassVideo ||
+		title.MediaClass == "" && (title.Type == frontend.TypeMovie || title.Type == frontend.TypeEpisode))
+	// Explicitly opening the video version picker can refresh its offers.
+	// Session snapshots and other detail projections read the saved menu.
+	if !pluginVideo || !frontend.IsVersionPicker(ctx, title.Key) {
+		ctx = frontend.WithLocalResponse(ctx)
+	}
 	var variants []frontend.ReleaseVariant
 	var err error
 	if slots, ok := i.host.Editions.(frontend.VersionSlots); ok {
@@ -360,7 +369,7 @@ func (i *instance) titleVersionsProjection(ctx context.Context, v *frontend.View
 	autoID := ""
 	autoIdx := -1
 	anyRemembered := false
-	cold := false
+	cold := pluginVideo && len(variants) == 0
 	usedLabels := make(map[string]bool, len(variants))
 	for _, variant := range variants {
 		selector := variantSelectorID(variant)

@@ -26,6 +26,7 @@ type versionsEditionsFake struct {
 	clearCalls   int
 	lastCleared  string
 	slotRequests int
+	awaitPicker  bool
 }
 
 func (f *versionsEditionsFake) Editions(context.Context, *frontend.Viewer, frontend.Device, frontend.RatingKey) ([]frontend.Version, error) {
@@ -47,10 +48,14 @@ func (f *versionsEditionsFake) Variants(ctx context.Context, req frontend.Resolv
 	return f.VersionSlots(ctx, req, max, true)
 }
 
-func (f *versionsEditionsFake) VersionSlots(_ context.Context, _ frontend.ResolveRequest, _ int, _ bool) ([]frontend.ReleaseVariant, error) {
+func (f *versionsEditionsFake) VersionSlots(ctx context.Context, _ frontend.ResolveRequest, _ int, _ bool) ([]frontend.ReleaseVariant, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.slotRequests++
+	if f.awaitPicker && frontend.LocalResponse(ctx) {
+		return nil, nil
+	}
+	f.awaitPicker = false
 	out := append([]frontend.ReleaseVariant(nil), f.slots...)
 	if f.choice == nil {
 		for i := range out {
@@ -755,6 +760,67 @@ func TestPluginVersionsEndpointW152ShapeAndClearChoice(t *testing.T) {
 	handler.ServeHTTP(wClear, velaReq("DELETE", "/vela/v0/titles/"+titleID+"/versions/choice", `{"idempotencyKey":"clear-plugin-1"}`))
 	if wClear.Code != 200 || editions.clearCalls != 1 {
 		t.Fatalf("DELETE choice = %d clearCalls=%d body=%s", wClear.Code, editions.clearCalls, wClear.Body.String())
+	}
+}
+
+func TestPluginVideoPickerFillsColdSessionVersions(t *testing.T) {
+	key := frontend.PluginKey(77)
+	const (
+		playingID = "rel-dv-remux"
+		otherID   = "kind:1080p"
+		playing   = "00000000-0000-4000-8000-000000000201"
+		other     = "00000000-0000-4000-8000-000000000202"
+	)
+	editions := &versionsEditionsFake{
+		awaitPicker: true,
+		slots: []frontend.ReleaseVariant{
+			{ID: playingID, Release: frontend.Release{ID: playingID, Info: frontend.ReleaseInfo{Height: 2160}}},
+			{ID: otherID, Release: frontend.Release{ID: otherID, Info: frontend.ReleaseInfo{Height: 1080}}},
+		},
+	}
+	handles := &versionsHandlesFake{item: key, toUUID: map[string]string{playingID: playing, otherID: other}}
+	handler := mountVersionsVela(t, key, editions, handles, &versionsSessionsFake{})
+	titleID := ids.RatingKeyGUID(key)
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, velaReq("POST", "/vela/v0/playback", `{"idempotencyKey":"plugin-play","titleId":"`+titleID+`","client":{"device":{"id":"dev-1"},"hls":true}}`))
+	if w.Code != 200 {
+		t.Fatalf("POST playback %d: %s", w.Code, w.Body.String())
+	}
+	var plan struct{ SessionID string }
+	if err := json.Unmarshal(w.Body.Bytes(), &plan); err != nil {
+		t.Fatal(err)
+	}
+	sessionPath := "/vela/v0/sessions/" + plan.SessionID
+	// Let the initial cold, local projection run before the picker refresh.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		editions.mu.Lock()
+		coldRead := editions.slotRequests != 0 && editions.awaitPicker
+		editions.mu.Unlock()
+		if coldRead {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("session did not read the cold menu locally")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, velaReq("GET", "/vela/v0/titles/"+titleID+"/versions", ""))
+	if w.Code != 200 || !strings.Contains(w.Body.String(), other) {
+		t.Fatalf("title picker %d: %s", w.Code, w.Body.String())
+	}
+	deadline = time.Now().Add(2 * time.Second)
+	for {
+		w = httptest.NewRecorder()
+		handler.ServeHTTP(w, velaReq("GET", sessionPath, ""))
+		if w.Code == 200 && strings.Contains(w.Body.String(), other) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("session did not publish the refreshed version menu: %d %s", w.Code, w.Body.String())
+		}
+		time.Sleep(time.Millisecond)
 	}
 }
 

@@ -392,17 +392,17 @@ func fileEpisodes(filename, releaseName string) []int {
 // the file holds only the requested episode, when the requested episode is
 // the first it names, or when it does not name the requested episode at
 // all — acceptance of such a release is the resolver's decision, never
-// widened here. A season pack's selected file is normally a single
-// episode, so packs never offset.
+// widened here. A season pack's name says nothing about the selected file,
+// so in a pack only the file's own name counts.
 func segmentStart(t *core.Title, r core.Release, src core.MediaSource, probed time.Duration) time.Duration {
-	if t == nil || t.KindLevel != "" || t.Type != core.TypeEpisode || r.Info.FullSeason {
+	if t == nil || t.KindLevel != "" || t.Type != core.TypeEpisode {
 		return 0
 	}
 	var episodes []int
 	if src != nil {
 		episodes = releaseparse.Parse(src.Name()).Episodes
 	}
-	if len(episodes) == 0 {
+	if len(episodes) == 0 && !r.Info.FullSeason {
 		episodes = r.Info.Episodes
 		if len(episodes) < 2 {
 			episodes = releaseparse.Parse(r.Name).Episodes

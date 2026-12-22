@@ -361,7 +361,7 @@ func (a *App) saveMaintenance(ctx context.Context, id string, ran, due time.Time
 func (a *App) runMaintenance(ctx context.Context) {
 	// Scheduled maintenance is background work: its writes queue behind
 	// request writers.
-	ctx = store.MaintenanceWrite(ctx)
+	ctx = store.BulkMaintenanceWrite(ctx)
 	c := &a.maintenance
 	wake := make(chan struct{}, 1)
 	c.mu.Lock()

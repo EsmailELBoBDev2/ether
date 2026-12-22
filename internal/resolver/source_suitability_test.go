@@ -56,13 +56,26 @@ func TestViewerWantedExplicitDubAccepted(t *testing.T) {
 }
 
 func TestProfileAllowCamIsTheOnlyCamSwitch(t *testing.T) {
-	r := core.Release{Name: "Primetime.2026.1080p.WEB-DL.HDCAM", Info: core.ReleaseInfo{Source: core.SourceWEBDL}}
 	title := &core.Title{Language: "en"}
-	if reason := sourceSuitability(r, title, core.QualityProfile{}, false); reason != "cam not allowed" {
-		t.Fatalf("refusing profile reason=%q", reason)
-	}
-	if reason := sourceSuitability(r, title, core.QualityProfile{AllowCam: true}, false); reason != "" {
-		t.Fatalf("allowing profile reason=%q", reason)
+	for _, tt := range []struct {
+		name, denied string
+	}{
+		{"Primetime.2026.1080p.WEB-DL.HDCAM", "cam not allowed"},
+		{"Primetime.2026.1080p.WEB-DL.LiNE.x264-GRP", "cam not allowed"},
+		{"Primetime.2026.1080p.WEB-DL.MiC.x264-GRP", "cam not allowed"},
+		{"Primetime.2026.1080p.WEB-DL.R6.x264-GRP", "screener not allowed"},
+		{"The.Thin.Red.Line.1998.1080p.BluRay.x264-GRP", ""},
+		{"Primetime.2026.1080p.WEB-DL.x264-MiC", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := core.Release{Name: tt.name, Info: core.ReleaseInfo{Source: core.SourceWEBDL}} // saved before reparsing
+			if reason := sourceSuitability(r, title, core.QualityProfile{}, false); reason != tt.denied {
+				t.Fatalf("refusing profile reason=%q, want %q", reason, tt.denied)
+			}
+			if reason := sourceSuitability(r, title, core.QualityProfile{AllowCam: true}, false); reason != "" {
+				t.Fatalf("allowing profile reason=%q", reason)
+			}
+		})
 	}
 }
 

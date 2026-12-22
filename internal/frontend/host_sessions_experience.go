@@ -2412,12 +2412,7 @@ func PickAudio(info core.MediaInfo, langs []string) int {
 			if st.Type != "audio" {
 				continue
 			}
-			tier := langtag.MatchTier(lang, st.Language)
-			if lang == info.PreferredAudioLanguage {
-				for _, tag := range trackmatch.Describe(st).Languages {
-					tier = max(tier, langtag.MatchTier(lang, tag))
-				}
-			}
+			tier := audioLanguageTier(lang, st, lang == info.PreferredAudioLanguage)
 			if tier == 0 {
 				continue
 			}
@@ -2758,4 +2753,42 @@ func (noopExperience) LibraryGUIDs() LibraryGUIDs                         { retu
 func (noopExperience) LibraryMetadata() LibraryMetadata                   { return nil }
 func (noopExperience) Markers(context.Context, RatingKey, MediaInfo) ([]MarkerRange, error) {
 	return nil, nil
+}
+
+// audioLanguageTier ranks one audio stream for a wanted language. When the
+// viewer wants a regional variant (fr-FR), a variant named in the track title
+// (VFF, VFQ, "French (Canada)") decides the match through the extended
+// BCP-47 rank, so the exact variant beats an untagged track, which beats
+// another region. A generic want keeps the plain language tier, and the
+// viewer's preferred language also matches one that only the title names.
+func audioLanguageTier(want string, st core.StreamInfo, preferred bool) int {
+	if tag, ok := langtag.ParseCompatible(want); !ok || tag.Region == "" {
+		tier := langtag.MatchTier(want, st.Language)
+		if preferred {
+			for _, tag := range trackmatch.Describe(st).Languages {
+				tier = max(tier, langtag.MatchTier(want, tag))
+			}
+		}
+		return tier
+	}
+	tags := trackmatch.Describe(st).Languages
+	if len(tags) == 0 {
+		tags = []string{st.Language}
+	}
+	// A region is more specific than the bare code of the same language beside
+	// it. Other languages on a mixed track keep their bare code.
+	regional := map[string]bool{}
+	for _, raw := range tags {
+		if tag, ok := langtag.ParseCompatible(raw); ok && tag.Region != "" {
+			regional[tag.Primary] = true
+		}
+	}
+	best := 0
+	for _, raw := range tags {
+		if tag, ok := langtag.ParseCompatible(raw); ok && tag.Region == "" && regional[tag.Primary] {
+			continue
+		}
+		best = max(best, langtag.MatchRank(want, raw))
+	}
+	return best
 }

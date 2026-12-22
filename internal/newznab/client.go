@@ -1209,7 +1209,8 @@ func cacheKey(c *Client, req core.SearchRequest) string {
 	// v8: Brazilian/Portuguese release language variants (PT.BR, PTBR, Dublado/Legendado, slash/plus delimiters).
 	// v9: discard misses accepted from invalid feeds and separate typed lookup keys.
 	// v10: Newznab "language" attributes as indexer-stated audio languages.
-	fmt.Fprint(h, "release-parse-v10|")
+	// v11: cinema-copy tags and R6 screeners use the existing pre-release policy.
+	fmt.Fprint(h, "release-parse-v11|")
 	if mode := c.currentSearchCatMode(); mode != searchCatDefault {
 		fmt.Fprintf(h, "catmode:%d|", mode)
 	}

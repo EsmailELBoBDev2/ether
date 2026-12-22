@@ -537,6 +537,17 @@ func sweepReadRegistration(key MatrixRouteKey) bool {
 }
 
 func (r *Runner) sweepStep(client Client, s *session, key MatrixRouteKey, relative string) Step {
+	fixture := key
+	if fixture.Method == http.MethodHead {
+		fixture.Method = http.MethodGet
+	}
+	if step, ok := r.sweepReadFixtures[fixture]; ok {
+		step.Method = key.Method
+		if key.Method == http.MethodHead {
+			step.Accept = nil
+		}
+		return step
+	}
 	mount := client.SharedPrefix + client.Prefix
 	if path := sweepSpecialPath(key); path != "" {
 		return Step{Name: "sweep " + key.Pattern, Method: key.Method, Class: classStatic, Path: path}

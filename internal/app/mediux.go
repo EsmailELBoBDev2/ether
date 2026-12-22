@@ -26,15 +26,24 @@ import (
 const mediuxAdminBase = "/ether/api/artwork/mediux"
 
 type ownerMediUX struct {
-	app    *App
-	client *mediux.Client
+	app          *App
+	client       *mediux.Client
+	previewStore *artworkservice.Source
 }
 
 func (a *App) mediuxArtwork() admin.MediUXService {
 	if a.artwork == nil || a.images == nil || a.catalog == nil || a.collections == nil {
 		return nil
 	}
-	a.mediuxOnce.Do(func() { a.mediuxService = &ownerMediUX{app: a, client: mediux.New()} })
+	a.mediuxOnce.Do(func() {
+		previews := a.artwork
+		if a.opts.fixtureMediUXTransport != nil && a.opts.fixtureNow != nil {
+			fixture := *previews
+			fixture.Now = a.opts.fixtureNow
+			previews = &fixture
+		}
+		a.mediuxService = &ownerMediUX{app: a, client: mediux.NewWithTransport(a.opts.fixtureMediUXTransport), previewStore: previews}
+	})
 	return a.mediuxService
 }
 
@@ -218,7 +227,7 @@ func (m *ownerMediUX) Preview(ctx context.Context, owner int64, req admin.MediUX
 	head := set
 	head.Assets = nil
 	head.Members = nil
-	p, err := m.app.artwork.SaveMediUXPreview(ctx, owner, artworkservice.MediUXPreview{Set: head, Target: key, Assets: assets})
+	p, err := m.previewStore.SaveMediUXPreview(ctx, owner, artworkservice.MediUXPreview{Set: head, Target: key, Assets: assets})
 	if err != nil {
 		return nil, err
 	}
@@ -536,7 +545,7 @@ func (m *ownerMediUX) Thumbnail(ctx context.Context, ref mediux.Ref) ([]byte, st
 }
 
 func (m *ownerMediUX) Image(ctx context.Context, owner int64, id, asset string, full bool) ([]byte, string, error) {
-	p, err := m.app.artwork.LoadMediUXPreview(ctx, owner, id)
+	p, err := m.previewStore.LoadMediUXPreview(ctx, owner, id)
 	if err != nil {
 		return nil, "", mediuxOperationError(err, nil)
 	}
@@ -592,7 +601,7 @@ func (m *ownerMediUX) Apply(ctx context.Context, owner int64, req admin.MediUXAp
 	if !errors.Is(err, core.ErrNotFound) {
 		return nil, mediuxOperationError(err, nil)
 	}
-	p, err := m.app.artwork.LoadMediUXPreview(ctx, owner, req.PreviewID)
+	p, err := m.previewStore.LoadMediUXPreview(ctx, owner, req.PreviewID)
 	if err != nil {
 		return nil, mediuxOperationError(err, nil)
 	}

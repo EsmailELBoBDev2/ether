@@ -43,7 +43,17 @@ type response struct {
 }
 
 func New() *Client {
-	return newClient(egress.Client(egress.CapMetadata, 12*time.Second), time.Now)
+	return NewWithTransport(nil)
+}
+
+// NewWithTransport lets integration fixtures replay public API responses.
+// Requests still use the canonical host and the same redirect policy.
+func NewWithTransport(transport http.RoundTripper) *Client {
+	client := egress.Client(egress.CapMetadata, 12*time.Second)
+	if transport != nil {
+		client.Transport = transport
+	}
+	return newClient(client, time.Now)
 }
 
 func newClient(httpClient *http.Client, now func() time.Time) *Client {

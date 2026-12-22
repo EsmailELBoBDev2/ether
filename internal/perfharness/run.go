@@ -133,7 +133,9 @@ type Runner struct {
 	// sweepReversed runs the route sweep's requests in reverse order
 	// (ReverseSweepOrder).
 	sweepReversed bool
-	matrixRoutes  map[string][]matrixRoute
+	// Concrete reads for registrations whose arguments the app fixture produces.
+	sweepReadFixtures map[MatrixRouteKey]Step
+	matrixRoutes      map[string][]matrixRoute
 
 	mu       sync.Mutex
 	results  []Result
@@ -197,6 +199,12 @@ func (r *Runner) saveBody(res Result, body []byte) {
 // ReverseSweepOrder runs the route sweep's requests last to first, so a
 // check can show that no cold sample depends on what ran before it.
 func (r *Runner) ReverseSweepOrder(on bool) { r.sweepReversed = on }
+
+// SetSweepReadFixtures supplies concrete requests for registered read routes.
+// Their route identity, phases and budget checks still come from the inventory.
+func (r *Runner) SetSweepReadFixtures(steps map[MatrixRouteKey]Step) {
+	r.sweepReadFixtures = steps
+}
 
 // NewRunner drives a server whose main port is basePort. With shared set,
 // Jellyfin, Emby and Silo are reached under their path prefixes on that

@@ -50,6 +50,7 @@ type options struct {
 	hardwareCachePath                 string
 	hardwareIdentity                  func() ([]string, error)
 	hardwareProbeIdle                 func() bool
+	channelCheckReady                 func() bool
 	hardwareSource                    *Manager
 	memoryCache                       *ramcache.Cache
 	cpuLoad                           func() float64
@@ -173,6 +174,12 @@ func WithHardwareCapabilityCache(path string) Option {
 // Live TV relay as well as the encodes tracked by Manager.
 func WithHardwareProbeIdle(idle func() bool) Option {
 	return func(o *options) { o.hardwareProbeIdle = idle }
+}
+
+// WithChannelCheckReady lets the host hold the channel speed check back while
+// other background work would falsify it. Playback keeps using the stored result.
+func WithChannelCheckReady(ready func() bool) Option {
+	return func(o *options) { o.channelCheckReady = ready }
 }
 
 // WithHardwareCapabilitySource lets a node-local executor use the server's

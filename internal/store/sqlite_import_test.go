@@ -103,7 +103,7 @@ func TestSQLiteDataImportBoundsOperationShape(t *testing.T) {
 	lookup := `INSERT INTO items SELECT label.name FROM labels label, kinds kind WHERE kind.name = 'lookup';`
 	if err := WithSQLiteDataImport(ctx, schema, []string{normal, lookup}, func(conn *sql.Conn) error {
 		var count int
-		if err := conn.QueryRowContext(ctx, "SELECT count(*) FROM items").Scan(&count); err != nil {
+		if err := conn.QueryRowContext(ctx, "SELECT count(name) FROM items").Scan(&count); err != nil {
 			return err
 		}
 		if count != 3 {

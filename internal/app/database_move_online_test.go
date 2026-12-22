@@ -943,7 +943,7 @@ func TestDatabaseMoveOnlineResumesAfterRestart(t *testing.T) {
 	}
 	serving := h.waitApp()
 	clients.halt(t)
-	assertPostgresTransferInventory(t, serving.db)
+	assertPostgresTransferInventory(t, serving.db, "")
 	logSwitch(t, h.logs.String())
 	if !strings.Contains(h.logs.String(), "database move: resuming the copy") {
 		t.Fatal("the move started over instead of resuming")

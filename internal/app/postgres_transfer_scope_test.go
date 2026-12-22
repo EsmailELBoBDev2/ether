@@ -19,7 +19,7 @@ func TestPostgresTransferInventory(t *testing.T) {
 		t.Skip("requires disposable PostgreSQL")
 	}
 	db := store.OpenTest(t)
-	assertPostgresTransferInventory(t, db)
+	assertPostgresTransferInventory(t, db, "")
 }
 
 func TestPostgresTransferInventoryFrom041(t *testing.T) {
@@ -40,10 +40,12 @@ func TestPostgresTransferInventoryFrom041(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	assertPostgresTransferInventory(t, db)
+	// The shipped stats/33 populated the labels eagerly and installed
+	// triggers without the watermark table that newer installations use.
+	assertPostgresTransferInventory(t, db, "stats_history_labels_fill")
 }
 
-func assertPostgresTransferInventory(t *testing.T, db *sql.DB) {
+func assertPostgresTransferInventory(t *testing.T, db *sql.DB, legacyAbsent string) {
 	t.Helper()
 	for _, tc := range []struct {
 		want, query string
@@ -70,11 +72,12 @@ func assertPostgresTransferInventory(t *testing.T, db *sql.DB) {
 			t.Fatal(err)
 		}
 		want := strings.Fields(tc.want)
+		want = slices.DeleteFunc(want, func(name string) bool { return name == legacyAbsent })
 		slices.Sort(want)
 		slices.Sort(got)
 		if !slices.Equal(want, got) {
 			t.Fatalf("PostgreSQL transfer ownership differs from installed schema\nmissing: %v\nextra: %v",
-				transferCatalogDifference(got, want), transferCatalogDifference(want, got))
+				transferCatalogDifference(want, got), transferCatalogDifference(got, want))
 		}
 		t.Logf("matched %d PostgreSQL objects", len(want))
 	}

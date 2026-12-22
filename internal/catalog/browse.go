@@ -2286,8 +2286,8 @@ func (c *Catalog) FacetFilter(ctx context.Context, f core.Filter, facet string) 
 		values, _, err := c.jumpTally(ctx, f)
 		return values, err
 	}
-	if facet == "genre" && !core.IndexedFacetReads(ctx) && c.cacheableLabelledGenres(f) {
-		return c.labelledGenres(ctx, f)
+	if (facet == "genre" || facet == "studioAll") && !core.IndexedFacetReads(ctx) && c.cacheableLabelledFacet(f) {
+		return c.labelledFacet(ctx, f, facet)
 	}
 	gen := c.writeGen.Load()
 	minBucket := c.minuteBucket()

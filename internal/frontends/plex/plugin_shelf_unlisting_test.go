@@ -77,7 +77,6 @@ func TestDetachedShelfRowsKeepTheirAuthorization(t *testing.T) {
 		}
 		currentCtx := frontend.WithHomeResponseBudget(t.Context(), time.Second)
 		currentCtx = context.WithValue(currentCtx, homePluginReadKey{}, &atomic.Bool{})
-		currentCtx = context.WithValue(currentCtx, pluginPromotedHomeKey{}, true)
 		assertCurrent(read(currentCtx, &current))
 	})
 }

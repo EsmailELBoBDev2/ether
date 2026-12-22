@@ -41,28 +41,46 @@ func (i *instance) subtitle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	vals := route.Query(r.URL.Query(), "PlaySessionId")
-	if len(vals) != 1 || vals[0] == "" {
+	explicit := len(vals) == 1 && vals[0] != ""
+	access := frontend.SessionAccess{Viewer: viewer, Device: device(r), Protocol: i.protocol}
+	// Infuse ignores DeliveryUrl and reads the stock Jellyfin path without a
+	// PlaySessionId. As for /Videos/{id}/stream, take this device's one
+	// player session of the item then.
+	if !explicit && (len(vals) > 1 || access.Device.ID == "") {
 		http.Error(w, "Missing session", 400)
 		return
 	}
-	access := frontend.SessionAccess{Viewer: viewer, Device: device(r), Protocol: i.protocol}
 	sessions, err := i.host.Sessions.Sessions(r.Context(), access)
 	if err != nil {
 		http.Error(w, "Unavailable", 503)
 		return
 	}
-	found := false
+	sessionID := ""
 	for _, s := range sessions {
-		if s.ID == vals[0] && s.Item == key && s.Protocol == i.protocol {
-			found = true
-			break
+		if s.Item != key || s.Protocol != i.protocol {
+			continue
 		}
+		if explicit {
+			if s.ID == vals[0] {
+				sessionID = s.ID
+				break
+			}
+			continue
+		}
+		if s.StaticRead || s.Channel != "" || s.Device.ID != access.Device.ID {
+			continue
+		}
+		if sessionID != "" {
+			http.Error(w, "Ambiguous session", 409)
+			return
+		}
+		sessionID = s.ID
 	}
-	if !found {
+	if sessionID == "" {
 		http.NotFound(w, r)
 		return
 	}
-	url, err := service.SubtitleURL(r.Context(), access, vals[0], index, format)
+	url, err := service.SubtitleURL(r.Context(), access, sessionID, index, format)
 	if err != nil {
 		http.NotFound(w, r)
 		return

@@ -378,14 +378,13 @@ family, with its complete licence in `internal/onair/fonts/data/archivoblack-OFL
 It is subset with the same script and renamed EtherAir12, retaining its
 original licence metadata. Monoton is not bundled.
 
-## Research prototype font: Anton
+## Ranked artwork and title font: Anton
 
-The standalone Top 10 raster experiment in `docs/research/top10-prototype`
-includes Anton, Copyright 2020 The Anton Project Authors, under the SIL Open
-Font License 1.1. Source: https://github.com/google/fonts/tree/main/ofl/anton.
-The full licence is [OFL.txt](docs/research/top10-prototype/OFL.txt).
-The ranked artwork compositor and Posters Studio title text use this font under `internal/overlays`,
-with the complete licence in `internal/overlays/anton-OFL.txt`.
+The ranked artwork compositor and Posters Studio title text use Anton,
+Copyright 2020 The Anton Project Authors, under the SIL Open Font License 1.1.
+The font is under `internal/overlays`, with the complete licence in
+`internal/overlays/anton-OFL.txt`.
+Source: https://github.com/google/fonts/tree/main/ofl/anton.
 
 Posters Studio title text defaults to Bebas Neue Regular 2.000, Copyright
 2010 Dharma Type, under the SIL Open Font License 1.1. The unmodified font

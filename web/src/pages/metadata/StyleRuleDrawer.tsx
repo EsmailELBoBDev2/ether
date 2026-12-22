@@ -245,7 +245,7 @@ export function StyleRuleDrawer({
                 options={[
                   { value: "", label: t("Inherit") },
                   { value: "textless", label: t("Textless + clearlogo") },
-                  { value: "textless_only", label: t("Logoless (textless only)") },
+                  { value: "textless_only", label: t("Logoless") },
                   { value: "original", label: t("Original art") },
                 ]}
                 onChange={(v) => setOverride({ artworkMode: v as ArtworkMode })}
@@ -269,6 +269,7 @@ export function StyleRuleDrawer({
                   { value: "minimalist", label: t("Minimalist") },
                   { value: "clean", label: t("Clean text") },
                   { value: "pills", label: t("Source pills") },
+                  { value: "outlined_pills", label: t("Outlined pills") },
                   { value: "off", label: t("Off") },
                 ]}
                 onChange={(v) =>

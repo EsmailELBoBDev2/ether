@@ -6,9 +6,11 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"reflect"
 	"testing"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 func solidPNGBytes(t *testing.T, w, h int, c color.NRGBA) []byte {
@@ -180,6 +182,66 @@ func TestLogoBoxRecolorAndAlign(t *testing.T) {
 	rPix := canvasLeft.RGBAAt(alphaBounds(canvasLeft).Min.X+5, alphaBounds(canvasLeft).Min.Y+5)
 	if rPix.R != 255 || rPix.G != 0 || rPix.B != 0 {
 		t.Fatalf("hex recolor pixel = %+v, want red", rPix)
+	}
+}
+
+func TestStudioFramingSettingsRoundTrip(t *testing.T) {
+	ctx := t.Context()
+	db := store.OpenTest(t)
+	original := solidPNGBytes(t, 50, 75, color.NRGBA{R: 40, G: 70, B: 100, A: 255})
+	textless := solidPNGBytes(t, 50, 75, color.NRGBA{R: 10, G: 150, B: 80, A: 255})
+	svc := New(db, Options{Images: staticOverlayImages{images: map[string][]byte{
+		"/original.png": original,
+		"/textless.png": textless,
+	}}})
+	t.Cleanup(svc.Close)
+	title := &core.Title{Key: core.MovieKey(42), Type: core.TypeMovie, PosterPath: "/original.png", LogoPath: "/logo.png"}
+	if err := svc.SaveArtwork(ctx, title.Key, Artwork{
+		Posters: []Variant{{Path: "/original.png", Language: "en"}, {Path: "/textless.png"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	saved, _ := ApplyPreset(Settings{
+		Canvas: &CanvasDesign{Text: "Previous design"},
+		Layers: &DesignLayers{Border: &BorderLayer{Width: 20}},
+	}, "logoless_clean")
+	if err := svc.SaveSettings(ctx, saved); err != nil {
+		t.Fatal(err)
+	}
+	first, ct, err := svc.PosterSized(ctx, nil, title, "en", 500)
+	if err != nil || ct != "image/png" || !bytes.Equal(first, textless) {
+		t.Fatalf("Logoless preset didn't serve the untouched textless image: mime=%q err=%v", ct, err)
+	}
+	saved.Layers = &DesignLayers{
+		Frame:       &ArtFrame{Zoom: 1.05, ShiftX: 0.03},
+		Border:      &BorderLayer{Width: 12, Color: "#EA0020"},
+		BottomShade: &ShadeBand{Matte: .13, Height: .17, Opacity: .8},
+	}
+	saved.QualityStyle = QualityStyleGlassStack
+	saved.RatingLayout = RatingLayoutOutlined
+	if err := svc.SaveSettings(ctx, saved); err != nil {
+		t.Fatal(err)
+	}
+	reopened := New(db, svc.o)
+	t.Cleanup(reopened.Close)
+	got, err := reopened.Settings(ctx)
+	if err != nil || !got.Enabled || got.ArtworkMode != ArtworkModeTextlessOnly ||
+		got.QualityStyle != QualityStyleGlassStack || got.RatingLayout != RatingLayoutOutlined ||
+		!reflect.DeepEqual(got.Layers, normalizeDesignLayers(saved.Layers)) {
+		t.Fatalf("saved Studio settings changed on read: %+v, %v", got, err)
+	}
+	data, _, err := reopened.PosterSized(ctx, nil, title, "en", 500)
+	if err != nil {
+		t.Fatal(err)
+	}
+	poster, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, g, b, _ := poster.At(4, 4).RGBA()
+	if r < 0xc000 || g > 0x1800 || b > 0x4800 {
+		t.Fatalf("saved border did not render: RGB %04x %04x %04x", r, g, b)
 	}
 }
 

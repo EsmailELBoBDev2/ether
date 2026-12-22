@@ -5,7 +5,7 @@ export type ArtworkMode = "" | "original" | "textless" | "textless_only";
 export type LogoSize = "" | "small" | "medium" | "large";
 export type VignetteMode = "" | "none" | "dark" | "tinted";
 export type RatingLayout =
-  "" | "pills" | "frosted_bar" | "score_bar" | "minimalist" | "clean" | "info_strip" | "off";
+  "" | "pills" | "outlined_pills" | "frosted_bar" | "score_bar" | "minimalist" | "clean" | "info_strip" | "off";
 export type RatingPalette = "" | "tiered" | "poster" | "accent";
 export type RibbonShape =
   "" | "pill" | "notch" | "sash" | "banner" | "top_strip" | "bottom_strip" | "off";
@@ -426,8 +426,10 @@ export function inferOverlaysEnabled(s: Overlays): boolean {
   if (s.artworkMode === "textless" && !isHidden("logo")) return true;
   if (s.artworkMode === "textless_only") return true;
   if (s.layers?.frame || s.layers?.border?.width) return true;
-  if (!isHidden("vignette") && (s.layers?.topShade?.matte || s.layers?.bottomShade?.matte))
-    return true;
+  if (
+    !isHidden("vignette") &&
+    [s.layers?.topShade, s.layers?.bottomShade].some((shade) => shade?.matte && shade.opacity > 0)
+  ) return true;
   if (s.status && s.ribbonShape !== "off" && !isHidden("ribbon")) return true;
   if (s.quality && s.qualityStyle !== "off" && !isHidden("marks")) return true;
   if (
@@ -446,7 +448,7 @@ export const STUDIO_PRESETS: StudioPreset[] = localized(() => [
   {
     id: "dark_matte",
     name: t("Dark Matte"),
-    description: t("Textless art · dark bottom matte · uniform white clearlogo · crisp badges"),
+    description: t("Dark bottom matte and white clearlogo"),
     override: {
       enabled: true,
       status: false,
@@ -461,7 +463,7 @@ export const STUDIO_PRESETS: StudioPreset[] = localized(() => [
       qualityStyle: "edge_pill",
       ratingStyle: "combined",
       ratingSourceFormat: "icon",
-      ratingLayout: "pills",
+      ratingLayout: "outlined_pills",
       ratingPalette: "tiered",
       position: "top",
       style: "solid",
@@ -501,7 +503,7 @@ export const STUDIO_PRESETS: StudioPreset[] = localized(() => [
   {
     id: "logoless_clean",
     name: t("Logoless"),
-    description: t("Clean textless posters on all titles · no clearlogo or overlays"),
+    description: t("Textless artwork"),
     override: {
       enabled: true,
       status: false,
@@ -519,7 +521,7 @@ export const STUDIO_PRESETS: StudioPreset[] = localized(() => [
   {
     id: "logoless_border",
     name: t("Logoless Border"),
-    description: t("Textless poster · crisp white border · no logo"),
+    description: t("Textless artwork with a white border"),
     override: {
       enabled: true,
       status: false,

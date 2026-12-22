@@ -372,8 +372,9 @@ export function LogoBoxControls({
             }
           />
           {box.colorMode === "hex" ? (
-            <div className={disabled ? "pointer-events-none opacity-55" : "flex"}>
+            <div className="flex">
               <ColorPicker
+                disabled={disabled}
                 label={t("Logo tint")}
                 value={box.colorHex || "#ffffff"}
                 swatches={BORDER_SWATCHES}
@@ -513,28 +514,25 @@ export function PosterFramingControls({
         }
       />
       {border && border.width > 0 ? (
-        <div className="flex items-end gap-2">
-          <div className="flex-1">
-            <ScrubNumber
-              label={t("Width")}
-              ariaLabel={t("Border width")}
-              value={border.width}
-              min={1}
-              max={40}
-              step={1}
-              unit="px"
-              disabled={disabled}
-              onChange={(w) => setBorder({ width: Math.round(w) })}
-            />
-          </div>
-          <div className={disabled ? "pointer-events-none opacity-55" : "flex"}>
-            <ColorPicker
-              label={t("Color")}
-              value={border.color || "#ffffff"}
-              swatches={BORDER_SWATCHES}
-              onChange={(color) => setBorder({ color })}
-            />
-          </div>
+        <div className="grid grid-cols-2 gap-2">
+          <ScrubNumber
+            label={t("Width")}
+            ariaLabel={t("Border width")}
+            value={border.width}
+            min={1}
+            max={40}
+            step={1}
+            unit="px"
+            disabled={disabled}
+            onChange={(w) => setBorder({ width: Math.round(w) })}
+          />
+          <ColorPicker
+            label={t("Border color")}
+            value={border.color || "#ffffff"}
+            swatches={BORDER_SWATCHES}
+            disabled={disabled}
+            onChange={(color) => setBorder({ color })}
+          />
         </div>
       ) : null}
     </div>

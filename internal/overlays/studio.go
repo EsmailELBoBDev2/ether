@@ -28,6 +28,7 @@ const (
 	RatingSourceText = "text"
 
 	RatingLayoutPills      = "pills"
+	RatingLayoutOutlined   = "outlined_pills"
 	RatingLayoutFrostedBar = "frosted_bar"
 	RatingLayoutScoreBar   = "score_bar"
 	RatingLayoutMinimalist = "minimalist"
@@ -185,7 +186,7 @@ func Presets() []Preset {
 		{
 			ID:          "dark_matte",
 			Name:        "Dark Matte",
-			Description: "Textless art with dark bottom matte, uniform white clearlogo, and crisp badges",
+			Description: "Dark bottom matte and white clearlogo",
 			Override: StyleOverride{
 				Enabled:            boolPtr(true),
 				Status:             boolPtr(false),
@@ -200,13 +201,13 @@ func Presets() []Preset {
 				QualityStyle:       QualityStyleEdgePill,
 				RatingStyle:        "combined",
 				RatingSourceFormat: RatingSourceIcon,
-				RatingLayout:       RatingLayoutPills,
+				RatingLayout:       RatingLayoutOutlined,
 				RatingPalette:      RatingPaletteTiered,
 				Position:           "top",
 				Style:              "solid",
 				Size:               "small",
 				Layers: &DesignLayers{
-					Frame:       &ArtFrame{Zoom: 1, ShiftY: -0.04},
+					Frame:       &ArtFrame{ShiftY: -0.04},
 					TopShade:    &ShadeBand{Height: 0.16, Opacity: 0.55, Fade: "smooth"},
 					BottomShade: &ShadeBand{Matte: 0.12, Height: 0.30, Opacity: 0.96, Fade: "smooth"},
 					Logo:        &LogoBox{MaxWidth: 0.72, MaxHeight: 0.16, Bottom: 0.08, Anchor: "center", CapHeight: 0.18, ColorMode: "white", Shadow: "soft"},
@@ -217,7 +218,7 @@ func Presets() []Preset {
 		{
 			ID:          "logoless_clean",
 			Name:        "Logoless",
-			Description: "Clean textless posters on all titles with no clearlogo or overlays",
+			Description: "Textless artwork",
 			Override: StyleOverride{
 				Enabled:      boolPtr(true),
 				Status:       boolPtr(false),
@@ -230,12 +231,14 @@ func Presets() []Preset {
 				RibbonShape:  RibbonShapeOff,
 				QualityStyle: QualityStyleOff,
 				RatingLayout: RatingLayoutOff,
+				Canvas:       &CanvasDesign{},
+				Layers:       &DesignLayers{},
 			},
 		},
 		{
 			ID:          "logoless_border",
 			Name:        "Logoless Border",
-			Description: "Textless poster with a crisp white border and no logo",
+			Description: "Textless artwork with a white border",
 			Override: StyleOverride{
 				Enabled:      boolPtr(true),
 				Status:       boolPtr(false),
@@ -248,6 +251,7 @@ func Presets() []Preset {
 				RibbonShape:  RibbonShapeOff,
 				QualityStyle: QualityStyleOff,
 				RatingLayout: RatingLayoutOff,
+				Canvas:       &CanvasDesign{},
 				Layers: &DesignLayers{
 					Border: &BorderLayer{Width: 8, Color: "#ffffff"},
 				},
@@ -884,9 +888,9 @@ func validateStudioSettings(v Settings) error {
 		return errors.New("Show the rating source as an icon or text")
 	}
 	switch v.RatingLayout {
-	case "", RatingLayoutInfoStrip, RatingLayoutPills, RatingLayoutFrostedBar, RatingLayoutScoreBar, RatingLayoutMinimalist, RatingLayoutClean, RatingLayoutOff:
+	case "", RatingLayoutInfoStrip, RatingLayoutPills, RatingLayoutOutlined, RatingLayoutFrostedBar, RatingLayoutScoreBar, RatingLayoutMinimalist, RatingLayoutClean, RatingLayoutOff:
 	default:
-		return errors.New("ratingLayout must be pills, frosted_bar, score_bar, minimalist, clean, or off")
+		return errors.New("ratingLayout must be pills, outlined_pills, frosted_bar, score_bar, minimalist, clean, or off")
 	}
 	switch v.RatingPalette {
 	case "", RatingPaletteTiered, RatingPalettePoster, RatingPaletteAccent:

@@ -129,6 +129,20 @@ describe("exact Studio layers", () => {
       width: 8,
       color: "#ffffff",
     });
+    const { container, unmount } = render(
+      <PosterFramingControls
+        layers={{ border: { width: 8, color: "#ffffff" } }}
+        disabled
+        onChange={onChange}
+      />,
+    );
+    const border = within(container);
+    const color = border.getByRole("button", { name: "Border color" });
+    const width = border.getByRole("spinbutton", { name: "Border width" });
+    expect(color).toBeDisabled();
+    expect(width).toBeDisabled();
+    expect(width.closest(".grid-cols-2")).toContainElement(color);
+    unmount();
     rerender(
       <PosterFramingControls
         layers={normalizeDesignLayers({ frame: { zoom: 1.2, shiftY: -0.05 } })}

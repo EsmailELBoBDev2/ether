@@ -594,6 +594,11 @@ function RatingLayoutPreview({ layout }: { layout: Exclude<RatingLayout, "" | "o
             fillOpacity="0.3"
           />
         </>
+      ) : layout === "outlined_pills" ? (
+        <>
+          <rect x="4" y="19.5" width="16" height="7" rx="3.5" fill="#161a24" stroke="#f5c451" />
+          <rect x="22" y="19.5" width="18" height="7" rx="3.5" fill="#161a24" stroke="#f5c451" />
+        </>
       ) : layout === "minimalist" ? (
         <>
           <circle cx="9" cy="23" r="2" fill="#f5c451" />
@@ -1527,6 +1532,11 @@ export function PosterInspector({
                         value: "pills",
                         label: t("Source pills"),
                         preview: <RatingLayoutPreview layout="pills" />,
+                      },
+                      {
+                        value: "outlined_pills",
+                        label: t("Outlined pills"),
+                        preview: <RatingLayoutPreview layout="outlined_pills" />,
                       },
                       {
                         value: "minimalist",

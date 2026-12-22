@@ -1271,16 +1271,16 @@ func (s *Service) paintStudio(ctx context.Context, dst *image.RGBA, elements Pos
 		}
 	}
 
+	if elements.Frame != nil {
+		addBuiltin("status-frame", "status-frame", false, func(target *image.RGBA) error {
+			return s.paintStatusFrame(target, cfg.StatusFrame, elements.Frame, sc, scale)
+		})
+	}
 	if cfg.Layers != nil && cfg.Layers.Border != nil && cfg.Layers.Border.Width > 0 {
 		border := *cfg.Layers.Border
 		addBuiltin("border", "border", false, func(target *image.RGBA) error {
 			paintPosterBorder(target, &border)
 			return nil
-		})
-	}
-	if elements.Frame != nil {
-		addBuiltin("status-frame", "status-frame", false, func(target *image.RGBA) error {
-			return s.paintStatusFrame(target, cfg.StatusFrame, elements.Frame, sc, scale)
 		})
 	}
 	return paintStudioLayers(ctx, dst, cfg.Canvas, layers)
@@ -2469,24 +2469,25 @@ func (s *Service) paintStudioPills(dst *image.RGBA, elements PosterElements, cfg
 	for _, it := range items {
 		r := it.rect
 		ink := color.NRGBA{R: 248, G: 249, B: 251, A: 255}
-		if cfg.Style == "solid" {
+		marker := scoreColor
+		if cfg.RatingLayout == RatingLayoutOutlined {
+			lineColor := scoreColor
+			lineColor.A = 235
+			paintCanvasPlate(dst, r, radius, color.NRGBA{A: 218}, lineColor, max(1, int(math.Round(scale))))
+		} else if cfg.Style == "solid" {
 			fill := customAccent
 			fill.A = 242
 			rounded(dst, r, radius, fill)
 			ink = readableInk(fill)
-			if markerW > 0 {
-				cy := r.Min.Y + r.Dy()/2
-				cx := r.Min.X + padX + dotR
-				rounded(dst, image.Rect(cx-dotR, cy-dotR, cx+dotR, cy+dotR), dotR, ink)
-			}
+			marker = ink
 		} else {
 			rounded(dst, r, radius, color.NRGBA{R: 255, G: 255, B: 255, A: 72})
 			rounded(dst, r.Inset(1), max(1, radius-1), color.NRGBA{R: tint.R, G: tint.G, B: tint.B, A: 212})
-			if markerW > 0 {
-				cy := r.Min.Y + r.Dy()/2
-				cx := r.Min.X + padX + dotR
-				rounded(dst, image.Rect(cx-dotR, cy-dotR, cx+dotR, cy+dotR), dotR, scoreColor)
-			}
+		}
+		if markerW > 0 {
+			cy := r.Min.Y + r.Dy()/2
+			cx := r.Min.X + padX + dotR
+			rounded(dst, image.Rect(cx-dotR, cy-dotR, cx+dotR, cy+dotR), dotR, marker)
 		}
 		it.line.paint(dst, face, r.Min.X+padX+markerW, r, ink, false)
 	}

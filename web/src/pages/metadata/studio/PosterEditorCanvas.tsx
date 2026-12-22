@@ -382,7 +382,7 @@ export function PosterEditorCanvas({
     const objects = effectiveSettings.canvas?.objects ?? {};
     const customIds = new Set((effectiveSettings.canvas?.elements ?? []).map((el) => el.id));
     for (const baseLayer of canvas.layers) {
-      if (consumed.has(baseLayer.id)) continue;
+      if (consumed.has(baseLayer.id) || baseLayer.kind === "border") continue;
       if (isBuiltinLayerId(baseLayer.id) || customIds.has(baseLayer.id)) continue;
       const placement = objects[baseLayer.id];
       if (placement?.hidden) continue;
@@ -908,6 +908,10 @@ export function PosterEditorCanvas({
     [editingId, liveItems],
   );
 
+  const posterBorder = effectiveSettings.layers?.border?.width
+    ? canvas?.layers.find((layer) => layer.kind === "border")
+    : undefined;
+
   return (
     <div
       className="relative flex h-full min-h-0 w-full flex-1 flex-col overflow-hidden"
@@ -989,6 +993,14 @@ export function PosterEditorCanvas({
                   }}
                 />
               ))}
+              {posterBorder ? (
+                <img
+                  src={posterBorder.src}
+                  alt=""
+                  draggable={false}
+                  className="pointer-events-none absolute inset-0 size-full"
+                />
+              ) : null}
             </div>
 
             <StudioSelectionOverlay

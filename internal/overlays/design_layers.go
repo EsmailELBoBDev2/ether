@@ -110,14 +110,22 @@ type ShadeBand struct {
 const logoDefaultCapHeight = 170.0 / 750.0
 
 // designLayersRendererVersion changes whenever an exact layer's pixels do.
-const designLayersRendererVersion = 8
+const designLayersRendererVersion = 6
 
 func (l *DesignLayers) hasFraming() bool {
-	return l != nil && (l.Frame != nil || l.Border != nil && l.Border.Width > 0)
+	return l != nil && (l.Frame.active() || l.Border != nil && l.Border.Width > 0)
 }
 
 func (l *DesignLayers) hasMatte() bool {
-	return l != nil && (l.TopShade != nil && l.TopShade.Matte > 0 || l.BottomShade != nil && l.BottomShade.Matte > 0)
+	return l != nil && (l.TopShade.hasMatte() || l.BottomShade.hasMatte())
+}
+
+func (f *ArtFrame) active() bool {
+	return f != nil && (f.Zoom != 0 && f.Zoom != 1 || f.ShiftX != 0 || f.ShiftY != 0)
+}
+
+func (b *ShadeBand) hasMatte() bool {
+	return b != nil && b.Matte > 0 && b.Opacity > 0
 }
 
 func cloneDesignLayers(l *DesignLayers) *DesignLayers {
@@ -623,15 +631,12 @@ func dimArt(img *image.RGBA, gain float64) {
 // applyArtFrame zooms and shifts the base artwork in place, filling exposed
 // edges with opaque black.
 func applyArtFrame(dst *image.RGBA, frame *ArtFrame) {
-	if frame == nil {
+	if !frame.active() {
 		return
 	}
 	zoom := frame.Zoom
 	if zoom == 0 {
 		zoom = 1
-	}
-	if zoom == 1 && frame.ShiftX == 0 && frame.ShiftY == 0 {
-		return
 	}
 	b := dst.Bounds()
 	w, h := b.Dx(), b.Dy()

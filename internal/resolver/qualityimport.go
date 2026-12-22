@@ -23,6 +23,8 @@ const (
 	AppSonarr = "sonarr"
 )
 
+var errUnsupportedProfileQualities = errors.New("quality profile: none of its enabled qualities can be streamed")
+
 // QualityImport is a TRaSH quality profile translated into Ether's terms. It
 // keeps the profile's format references (formatItems) so the referenced
 // custom formats can be resolved before the profile is saved.
@@ -197,7 +199,7 @@ func ImportQualityProfile(data []byte) (QualityImport, error) {
 	}
 	if len(p.AllowedQualities) == 0 {
 		if len(imp.Skipped) > 0 {
-			return QualityImport{}, fmt.Errorf("quality profile: none of its enabled qualities can be streamed (%s)", strings.Join(imp.Skipped, ", "))
+			return QualityImport{}, fmt.Errorf("%w (%s)", errUnsupportedProfileQualities, strings.Join(imp.Skipped, ", "))
 		}
 		return QualityImport{}, fmt.Errorf("quality profile: no playable qualities enabled")
 	}

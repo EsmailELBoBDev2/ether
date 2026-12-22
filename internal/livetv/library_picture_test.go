@@ -64,7 +64,7 @@ func (p *pictureTranscoder) ReserveChannelWork(transcode.ChannelWork) (*transcod
 }
 
 func measuredAt(small, full float64) *transcode.ChannelCapability {
-	return &transcode.ChannelCapability{Cores: 4, Tiers: []transcode.ChannelTier{{Codec: "h264", Height: 720, Speed: small, Cores: 1}, {Codec: "h264", Height: 1080, Speed: full, Cores: 2}}}
+	return &transcode.ChannelCapability{UHD: 1, Cores: 4, Tiers: []transcode.ChannelTier{{Codec: "h264", Height: 720, Speed: small, Cores: 1}, {Codec: "h264", Height: 1080, Speed: full, Cores: 2}}}
 }
 
 func TestNewLibraryPicture(t *testing.T) {

@@ -188,6 +188,9 @@ func (s *Service) uhdLibraryPicture(p *libraryPicture, measured transcode.Channe
 	if !p.hardware {
 		p.limit = core.ChannelPictureProcessor
 	}
+	if !measured.UHDChecked() {
+		p.limit = core.ChannelPictureUntested
+	}
 	p.reason = pictureReason(p.limit, 0)
 	if verdict != transcode.ChannelFast {
 		return false

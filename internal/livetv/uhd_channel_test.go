@@ -21,6 +21,7 @@ import (
 
 func uhdMeasured(speed float64) *transcode.ChannelCapability {
 	c := measuredAt(12, 9)
+	c.UHD = 1
 	c.Tiers = append(c.Tiers, transcode.ChannelTier{Codec: "hevc", Height: 2160, Backend: transcode.AccelNVENC, Speed: speed, Cores: .4})
 	for i := range c.Tiers {
 		c.Tiers[i].Backend = transcode.AccelNVENC

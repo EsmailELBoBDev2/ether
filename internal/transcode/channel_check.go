@@ -48,8 +48,14 @@ type ChannelCapability struct {
 	// Checked is the full identity of the check, which includes the Ether
 	// release. Another one asks for a new check; the result stays usable.
 	Checked string `json:"checked"`
-	UHD     int    `json:"uhd,omitempty"` // version of the 4K part, 0 before there was one
+	// UHD is the version of the 4K part, 0 while that has no final answer.
+	UHD int `json:"uhd,omitempty"`
+	// uhdDoubt is why 4K did not pass, if a quieter server might give another answer.
+	uhdDoubt string
 }
+
+// UHDChecked reports a final answer about 4K.
+func (c ChannelCapability) UHDChecked() bool { return c.UHD != 0 }
 
 // Tier returns the result for one picture height.
 func (c ChannelCapability) Tier(codec string, height int) (ChannelTier, bool) {
@@ -227,19 +233,31 @@ func (m *Manager) settleChannelCheck(ctx context.Context, path string, id channe
 	if id.check == "" {
 		return false // the hardware itself is still being checked
 	}
-	result, err := m.measureChannels(ctx, func() bool { return m.channelIdentity() == id })
+	keep := func(result ChannelCapability, uhd int) {
+		result.Checked, result.UHD = id.check, uhd
+		m.channelCheck.result.Store(&verifiedCapability{id.hardware, result})
+		if err := WriteCapabilityCache(path, channelCheckFormat, key, result); err != nil {
+			m.log.Warn("channel check could not be stored", "err", err)
+		}
+	}
+	result, err := m.measureChannels(ctx, func() bool { return m.channelIdentity() == id }, func(c ChannelCapability) {
+		// An earlier full answer for this hardware is worth more than half a new one.
+		if old := m.channelCheck.result.Load(); old == nil || old.hardware != id.hardware || !old.UHDChecked() {
+			keep(c, 0)
+		}
+	})
 	if ctx.Err() != nil || errors.Is(err, errChannelHardwareChanged) {
 		return false
+	}
+	if errors.Is(err, errUHDUndecided) {
+		m.log.Info("4K channels stay unchecked until the next start; the server was busy each time", "err", err)
+		return true
 	}
 	if err != nil {
 		m.log.Info("channel check could not finish; channels keep their ordinary picture", "err", err)
 		return true
 	}
-	result.Checked, result.UHD = id.check, uhdCheckVersion
-	m.channelCheck.result.Store(&verifiedCapability{id.hardware, result})
-	if err := WriteCapabilityCache(path, channelCheckFormat, key, result); err != nil {
-		m.log.Warn("channel check could not be stored", "err", err)
-	}
+	keep(result, uhdCheckVersion)
 	for _, t := range result.Tiers {
 		m.log.Info("channel check", "height", t.Height, "codec", t.Codec, "backend", t.Backend, "speed", fmt.Sprintf("%.2fx", t.Speed), "cores", fmt.Sprintf("%.2f", t.Cores), "allowance", result.Cores)
 	}
@@ -247,6 +265,15 @@ func (m *Manager) settleChannelCheck(ctx context.Context, path string, id channe
 }
 
 var errChannelHardwareChanged = errors.New("the graphics hardware or its settings changed")
+
+// errUHDUndecided ends a check whose smaller pictures were kept.
+var errUHDUndecided = errors.New("no fair 4K measurement")
+
+const (
+	uhdTries = 6 // on a busy server, before 4K waits for the next start
+	// channelCheckWait looks again soon, so a finished upgrade or play is noticed.
+	channelCheckWait = 30 * time.Second
+)
 
 func (m *Manager) channelVerdict() ChannelVerdict {
 	c, _ := m.ChannelCapability()
@@ -264,6 +291,8 @@ func (m *Manager) channelCheckBlocker() string {
 		return "video is being converted"
 	case !m.hardwareChecksIdle():
 		return "someone is playing"
+	case m.opts.channelCheckReady != nil && !m.opts.channelCheckReady():
+		return "the database is being upgraded"
 	}
 	return ""
 }
@@ -274,8 +303,10 @@ func (m *Manager) busyForCheck() bool {
 	return m.opts.cpuLoad != nil && m.opts.cpuLoad() >= 50
 }
 
-func (m *Manager) measureChannels(ctx context.Context, unchanged func() bool) (ChannelCapability, error) {
-	for attempt := 0; ; attempt++ {
+// measureChannels returns a result that counts. If only 4K was disturbed, it hands
+// the smaller pictures to partial, for use now, and measures again.
+func (m *Manager) measureChannels(ctx context.Context, unchanged func() bool, partial func(ChannelCapability)) (ChannelCapability, error) {
+	for attempt, undecided := 0, 0; ; {
 		if !unchanged() {
 			return ChannelCapability{}, errChannelHardwareChanged
 		}
@@ -285,14 +316,24 @@ func (m *Manager) measureChannels(ctx context.Context, unchanged func() bool) (C
 		}
 		var result ChannelCapability
 		err := errors.New("the server is busy")
-		if blocker := m.channelCheckBlocker(); blocker != "" {
-			m.log.Debug("channel check waits", "reason", blocker, "attempt", attempt+1)
+		blocked := m.channelCheckBlocker()
+		if blocked != "" {
+			m.log.Debug("channel check waits", "reason", blocked, "attempt", attempt+1)
 		} else {
+			attempt++
 			m.channelCheck.runs.Add(1)
 			busy := m.busyForCheck()
-			if result, err = m.measureOnce(run); err == nil && busy {
+			result, err = m.measureOnce(run)
+			// The check itself loads the server, so only what began beside it counts.
+			busy = busy || m.channelCheckBlocker() != ""
+			if err == nil && busy {
 				if verdict, speed := result.Judge("h264", 1080); verdict != ChannelFast {
 					err = fmt.Errorf("%.1fx at 1080p while other programs kept the processor busy", speed)
+				} else if result.uhdDoubt != "" {
+					undecided++
+					err = fmt.Errorf("%w: %s while the server was busy", errUHDUndecided, result.uhdDoubt)
+				}
+				if err != nil {
 					m.log.Info("channel check will be repeated", "reason", err)
 				}
 			}
@@ -303,13 +344,25 @@ func (m *Manager) measureChannels(ctx context.Context, unchanged func() bool) (C
 		}
 		if err == nil && undisturbed {
 			return result, nil
-		} else if undisturbed && attempt >= 3 && m.channelCheckBlocker() == "" && !m.busyForCheck() {
+		}
+		if undisturbed && errors.Is(err, errUHDUndecided) {
+			if undecided == 1 {
+				partial(result)
+			}
+			if undecided >= uhdTries {
+				return ChannelCapability{}, err
+			}
+		} else if undisturbed && blocked == "" && attempt >= 4 && m.channelCheckBlocker() == "" && !m.busyForCheck() {
 			return ChannelCapability{}, err
+		}
+		wait := channelCheckWait
+		if blocked == "" {
+			wait = min(channelCheckWait<<min(max(attempt-1, 0), 5), 10*time.Minute)
 		}
 		select {
 		case <-ctx.Done():
 			return ChannelCapability{}, ctx.Err()
-		case <-time.After(min(30*time.Second<<min(attempt, 5), 10*time.Minute)):
+		case <-time.After(wait):
 		}
 	}
 }
@@ -346,10 +399,18 @@ func (m *Manager) measureChannelsOnce(ctx context.Context) (ChannelCapability, e
 		result.Tiers = append(result.Tiers, tier)
 	}
 	result.Sessions = m.measureEncoderSessions(ctx, result.Tiers[len(result.Tiers)-1].Backend)
-	if tier, err := m.measureUHD(ctx, dir, result); err == nil {
+	tier, err := m.measureUHD(ctx, dir, result)
+	switch {
+	case err == nil:
 		result.Tiers = append(result.Tiers, tier)
-	} else if ctx.Err() == nil {
+		if verdict, _ := result.Judge("hevc", 2160); verdict != ChannelFast {
+			result.uhdDoubt = fmt.Sprintf("%.1fx at 4K", tier.Speed)
+		}
+	case ctx.Err() == nil:
 		m.log.Info("this server keeps its channels at 1080p", "reason", err)
+		if !errors.Is(err, errNoUHD) {
+			result.uhdDoubt = err.Error()
+		}
 	}
 	return result, nil
 }
@@ -366,6 +427,9 @@ const (
 // limit in force now, which may be lower than when the check ran.
 func (m *Manager) UHDChannelMemory() bool { return hoststat.OptionalMemoryLimit() >= uhdMemory }
 
+// errNoUHD marks a limit that a quieter server would not change.
+var errNoUHD = errors.New("4K is not tried")
+
 // measureUHD times a 4K channel from a 4K HDR film: decoding, conversion to
 // SDR, both raw copies and HEVC. Its failure says nothing about smaller pictures.
 func (m *Manager) measureUHD(ctx context.Context, dir string, measured ChannelCapability) (ChannelTier, error) {
@@ -374,7 +438,7 @@ func (m *Manager) measureUHD(ctx context.Context, dir string, measured ChannelCa
 	case full.Speed < uhdNeeds1080:
 		return ChannelTier{}, fmt.Errorf("1080p runs at %.1fx", full.Speed)
 	case !m.UHDChannelMemory():
-		return ChannelTier{}, errors.New("not enough memory for raw 4K pictures")
+		return ChannelTier{}, fmt.Errorf("%w: not enough memory for raw 4K pictures", errNoUHD)
 	}
 	clip := filepath.Join(dir, "uhd.mkv")
 	run, cancel := context.WithTimeout(ctx, 3*time.Minute)

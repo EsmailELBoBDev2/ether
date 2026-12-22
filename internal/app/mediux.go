@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/admin"
+	"github.com/braedonsaunders/ether/internal/artwork"
 	artworkservice "github.com/braedonsaunders/ether/internal/artwork/service"
 	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/config"
@@ -145,8 +146,9 @@ func mediuxCard(set mediux.Set, summary bool) mediuxSetCard {
 			if ref.Kind == mediux.Boxset && asset.Set.ID > 0 {
 				ref = asset.Set
 			}
+			imageURL := mediuxThumbnailURL(ref, kind)
 			thumb := map[string]string{"kind": string(kind), "label": set.Title,
-				"imageUrl": fmt.Sprintf("%s/thumbnails/%s/%d?kind=%s", mediuxAdminBase, ref.Kind, ref.ID, kind)}
+				"imageUrl": imageURL, "describeUrl": imageURL + "&describe=1"}
 			if username != "" {
 				thumb["creatorUsername"] = username
 			}
@@ -319,7 +321,8 @@ func (m *ownerMediUX) savePreview(ctx context.Context, owner int64, key core.Rat
 		imageURL := mediuxAdminBase + "/previews/" + p.ID + "/images/" + asset.ID
 		wire := map[string]any{"id": asset.ID, "assetId": asset.ID, "setId": strconv.FormatInt(asset.Source.Set.ID, 10),
 			"kind": asset.Source.Kind, "targetLabel": asset.Label, "imageUrl": imageURL, "fullUrl": imageURL + "?size=full",
-			"titled": asset.Source.Art.Language != "xx", "allowed": asset.Block == "", "applied": asset.Applied}
+			"placeholderUrl": imageURL + "?size=placeholder",
+			"titled":         asset.Source.Art.Language != "xx", "allowed": asset.Block == "", "applied": asset.Applied}
 		addMediuxCredit(wire, asset.Source, set.Ref, set.Creator, "")
 		if asset.Key != 0 {
 			wire["targetKey"] = asset.Key.String()
@@ -609,39 +612,31 @@ func (m *ownerMediUX) fetchArtwork(ctx context.Context, art mediux.Art, thumb, l
 	if err != nil {
 		return nil, "", err
 	}
+	return m.fetchMediuxURL(ctx, src)
+}
+
+func (m *ownerMediUX) fetchMediuxURL(ctx context.Context, src string) ([]byte, string, error) {
 	data, ct, err := m.app.images.GetMediUXImage(ctx, src)
+	if errors.Is(err, artwork.ErrNotFound) {
+		return nil, "", mediux.ErrNotFound
+	}
 	if err != nil && ctx.Err() == nil {
 		return nil, "", mediux.ErrUnavailable
 	}
 	return data, ct, err
 }
 
-func (m *ownerMediUX) Thumbnail(ctx context.Context, ref mediux.Ref, kind mediux.AssetKind) ([]byte, string, error) {
-	switch kind {
-	case "", mediux.Poster, mediux.Backdrop, mediux.SeasonPoster, mediux.TitleCard:
-	default:
-		return nil, "", mediux.ErrInput
-	}
-	set, err := m.client.Set(ctx, ref)
-	if err != nil {
-		return nil, "", err
-	}
-	for _, asset := range mediuxAssets(set) {
-		if kind == "" || mediuxRepresentativeKind(asset.Kind) == kind {
-			return m.fetchArtwork(ctx, asset.Art, true, asset.Kind == mediux.Logo)
-		}
-	}
-	return nil, "", core.ErrNotFound
-}
-
-func (m *ownerMediUX) Image(ctx context.Context, owner int64, id, asset string, full bool) ([]byte, string, error) {
+func (m *ownerMediUX) Image(ctx context.Context, owner int64, id, asset, size string) ([]byte, string, error) {
 	p, err := m.previewStore.LoadMediUXPreview(ctx, owner, id)
 	if err != nil {
 		return nil, "", mediuxOperationError(err, nil)
 	}
 	for _, item := range p.Assets {
 		if item.ID == asset {
-			return m.fetchArtwork(ctx, item.Source.Art, !full, item.Source.Kind == mediux.Logo)
+			if size == "placeholder" {
+				return m.fetchMediuxPlaceholder(ctx, item.Source.Art)
+			}
+			return m.fetchArtwork(ctx, item.Source.Art, size != "full", item.Source.Kind == mediux.Logo)
 		}
 	}
 	return nil, "", core.ErrNotFound

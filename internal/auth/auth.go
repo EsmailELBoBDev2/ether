@@ -485,7 +485,7 @@ func (s *Service) unknownTokenRefresher() func(context.Context) error {
 	return fn
 }
 
-// Generation changes when a household member loses access.
+// Generation changes when cached household access or viewer settings change.
 func (s *Service) Generation() uint64 {
 	if s == nil {
 		return 0
@@ -819,7 +819,7 @@ func (s *Service) reload(ctx context.Context) error {
 			s.tokenGen[h]++
 		}
 	}
-	changed := !plexDefaultsEqual(s.plexDefaults, defaults) || userThumbsChanged(oldUsers, users) || userActiveChanged(oldUsers, users) || userLanguagesChanged(oldUsers, users)
+	changed := !plexDefaultsEqual(s.plexDefaults, defaults) || userThumbsChanged(oldUsers, users) || userAccessChanged(oldUsers, users) || userLanguagesChanged(oldUsers, users)
 	s.users, s.byPlex, s.tokens, s.serverTokens, s.ownerPlexID, s.plexDefaults = users, byPlex, tokens, serverTokens, owner, defaults
 	s.activeHomeProfiles = activeHomeProfiles
 	s.hasCachedHome = hasCachedHome
@@ -874,10 +874,7 @@ func userLanguagesChanged(prev, next map[int64]*row) bool {
 	return false
 }
 
-func userActiveChanged(prev, next map[int64]*row) bool {
-	if len(prev) == 0 {
-		return false
-	}
+func userAccessChanged(prev, next map[int64]*row) bool {
 	for id, cur := range next {
 		old := prev[id]
 		if old == nil {
@@ -886,7 +883,11 @@ func userActiveChanged(prev, next map[int64]*row) bool {
 			}
 			continue
 		}
-		if old.Active != cur.Active {
+		if old.Active != cur.Active || old.IsOwner != cur.IsOwner || old.OwnerEnabled != cur.OwnerEnabled ||
+			old.Home != cur.Home || old.Restricted != cur.Restricted || old.PlexShared != cur.PlexShared ||
+			old.PlexID != cur.PlexID || old.Hidden != cur.Hidden || old.StreamLimit != cur.StreamLimit ||
+			old.MaxContentRating != cur.MaxContentRating || !slices.Equal(old.AllowedLibraries, cur.AllowedLibraries) ||
+			!slices.Equal(old.PlexSections, cur.PlexSections) {
 			return true
 		}
 	}

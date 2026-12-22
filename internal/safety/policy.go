@@ -7,8 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-
 	"net/http"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -199,6 +199,8 @@ func New(ctx context.Context, db *sql.DB) (*Service, error) {
 
 // reload replaces the cached policies with the stored ones.
 func (s *Service) reload(ctx context.Context) error {
+	s.policyWriteMu.Lock()
+	defer s.policyWriteMu.Unlock()
 	rows, err := s.db.QueryContext(ctx, `SELECT user_id,policy FROM safety_policies`)
 	if err != nil {
 		return err
@@ -221,7 +223,10 @@ func (s *Service) reload(ctx context.Context) error {
 		return err
 	}
 	s.mu.Lock()
-	s.policies = policies
+	if !reflect.DeepEqual(s.policies, policies) {
+		s.policies = policies
+		s.gen.Add(1)
+	}
 	s.mu.Unlock()
 	return nil
 }
@@ -234,7 +239,6 @@ func (s *Service) Refresh(ctx context.Context) error {
 	if err := s.reload(ctx); err != nil {
 		return err
 	}
-	s.gen.Add(1)
 	s.invalMu.Lock()
 	iv := s.inval
 	s.invalMu.Unlock()

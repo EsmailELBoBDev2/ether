@@ -279,7 +279,13 @@ function TimelineStep({
                         ? t("{value} ms", { value })
                         : key === "outcome"
                           ? supportOutcomeText(value)
-                          : value}
+                          : key === "network.location"
+                            ? value === "lan"
+                              ? t("At home")
+                              : value === "wan"
+                                ? t("Away from home")
+                                : t("Unknown")
+                            : value}
                   </dd>
                 </div>
               );

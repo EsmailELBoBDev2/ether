@@ -12,8 +12,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/lru"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 )
 
@@ -398,33 +400,49 @@ func (p positionalPool) offered(r core.Release) core.Release {
 	return full
 }
 
+// descriptorPoolCache keeps the pools read last. One holds each release of
+// its title several times, so they are bounded by those.
 type descriptorPoolCache struct {
 	mu    sync.Mutex
-	pools map[[32]byte]positionalPool
+	pools *lru.Cache[[32]byte, positionalPool]
+	used  time.Time
 }
 
-func (c *descriptorPoolCache) get(key [32]byte) (positionalPool, bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	p, ok := c.pools[key]
-	return p, ok
-}
-
-func (c *descriptorPoolCache) put(key [32]byte, p positionalPool) {
+func (c *descriptorPoolCache) get(key [32]byte, now time.Time) (positionalPool, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.pools == nil {
-		c.pools = make(map[[32]byte]positionalPool)
+		return positionalPool{}, false
 	}
-	if len(c.pools) >= 256 {
-		clear(c.pools)
+	c.used = now
+	return c.pools.Get(key)
+}
+
+func (c *descriptorPoolCache) put(key [32]byte, p positionalPool, now time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.pools == nil {
+		c.pools = lru.New(lru.Options[[32]byte, positionalPool]{MaxEntries: 256, MaxCost: int64(heldReleaseLimit() / 2),
+			Cost: func(_ [32]byte, p positionalPool) int64 {
+				return int64(1 + len(p.strict) + len(p.rows) + len(p.stereo) + len(p.members) + len(p.full))
+			}})
 	}
-	c.pools[key] = p
+	c.used = now
+	c.pools.Add(key, p)
 }
 
 func (c *descriptorPoolCache) reset() {
 	c.mu.Lock()
-	clear(c.pools)
+	c.pools = nil
+	c.mu.Unlock()
+}
+
+// dropIdle forgets the pools once no menu read one for releaseSetIdle.
+func (c *descriptorPoolCache) dropIdle(now time.Time) {
+	c.mu.Lock()
+	if now.Sub(c.used) >= releaseSetIdle {
+		c.pools = nil
+	}
 	c.mu.Unlock()
 }
 
@@ -518,7 +536,7 @@ func (s *Service) positionalMenuPool(ctx context.Context, req core.ResolveReques
 	if memo {
 		key, memo = s.positionalPoolKey(t.Key, revision, req, profile, langs, pinID+"\x00"+strconv.FormatBool(known), local, higher)
 		if memo {
-			if p, ok := s.descriptorPools.get(key); ok {
+			if p, ok := s.descriptorPools.get(key, s.now()); ok {
 				return p
 			}
 		}
@@ -579,7 +597,7 @@ func (s *Service) positionalMenuPool(ctx context.Context, req core.ResolveReques
 	}
 	p.ranks = stableMenuRanks(profile, pinID, p.strict, p.rows, p.stereo)
 	if memo {
-		s.descriptorPools.put(key, p)
+		s.descriptorPools.put(key, p, s.now())
 	}
 	return p
 }

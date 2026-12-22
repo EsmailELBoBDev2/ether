@@ -227,8 +227,8 @@ func (s *Service) boundReleaseSetsLocked(keep core.RatingKey) {
 	}
 }
 
-// dropIdleReleaseSets forgets the sets nothing used for their idle time, and
-// runs again while any is left.
+// dropIdleReleaseSets forgets the sets nothing used for their idle time and
+// the pools ranked from them, and runs again while any set is left.
 func (s *Service) dropIdleReleaseSets() {
 	searchedIdle := max(releaseSetIdle, s.searchTTL())
 	s.relSets.mu.Lock()
@@ -243,6 +243,7 @@ func (s *Service) dropIdleReleaseSets() {
 			delete(s.relSets.sets, key)
 		}
 	}
+	s.descriptorPools.dropIdle(now)
 	s.relSets.sweep = nil
 	if len(s.relSets.sets) > 0 && (s.bgCtx == nil || s.bgCtx.Err() == nil) {
 		s.relSets.sweep = time.AfterFunc(releaseSetIdle/2, s.dropIdleReleaseSets)

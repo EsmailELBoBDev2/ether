@@ -12,6 +12,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -34,7 +35,9 @@ func storeReleaseSets(t *testing.T, titles, each int) (*Service, *fakeIndexer, *
 		for n := range each {
 			// Not in name order: the stored order is what a menu keeps.
 			id := fmt.Sprintf("indexer:%d-%d", title, (n*7)%each)
-			data, _ := json.Marshal(core.Release{ID: id, Name: "Some.Movie.2024.1080p.WEB-DL.H.264-" + id})
+			name := fmt.Sprintf("Some.Movie.2024.1080p.WEB-DL.H.264-GRP%d", n)
+			data, _ := json.Marshal(core.Release{ID: id, GUID: id, Name: name, Protocol: core.ProtocolUsenet, NZBURL: "https://indexer.example/nzb",
+				Size: 8 << 30, PubDate: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC), Info: releaseparse.Parse(name)})
 			if _, err := tx.ExecContext(t.Context(), `INSERT INTO resolver_release_set(rating_key,member,batch,seq,release_json) VALUES(?,?,1,?,?)`,
 				int64(core.MovieKey(int64(title+1))), id, n, string(data)); err != nil {
 				t.Fatal(err)
@@ -207,5 +210,58 @@ func TestSearchAnswersStayBoundedByReleases(t *testing.T) {
 	}
 	if _, ok := svc.peekSearchCache(searchCacheKey(request(titles - 2))); !ok {
 		t.Fatal("a recent answer was dropped")
+	}
+}
+
+// A version menu ranks a title's releases into a pool of its own for every
+// device and profile. The pools are bounded by the releases they repeat, and a
+// title read again after its pool went shows the same order.
+func TestRankedPoolsStayBounded(t *testing.T) {
+	previous := debug.SetMemoryLimit(1 << 30)
+	t.Cleanup(func() { debug.SetMemoryLimit(previous) })
+	const titles, each = 60, 300
+	svc, indexer, clock := storeReleaseSets(t, titles, each)
+	read := func(title int) []string {
+		t.Helper()
+		req := core.ResolveRequest{Title: &core.Title{Key: core.MovieKey(int64(title + 1)), Type: core.TypeMovie, Title: "Some Movie", Year: 2024, Runtime: 2 * time.Hour},
+			Client: core.ClientCaps{Protocol: "plex", ClientID: "device"}, User: &core.User{ID: 1}}
+		profile := decideProfile(svc.qualityCfg(), req.Client, req.User, titleTarget(req.Title, svc.membershipFor(t.Context(), req.Title))).profile
+		var order []string
+		for _, c := range svc.positionalMenuPool(t.Context(), req, profile, nil, nil, false).ordered() {
+			order = append(order, c.rel.ID)
+		}
+		return order
+	}
+	first := read(0)
+	if len(first) == 0 {
+		t.Fatal("the menu ranks no release")
+	}
+	for title := 1; title < titles; title++ {
+		read(title)
+	}
+	held := func() (pools int, cost int64) {
+		svc.descriptorPools.mu.Lock()
+		defer svc.descriptorPools.mu.Unlock()
+		if svc.descriptorPools.pools == nil {
+			return 0, 0
+		}
+		return svc.descriptorPools.pools.Len(), svc.descriptorPools.pools.Cost()
+	}
+	if pools, cost := held(); pools == 0 || pools == titles || cost > int64(heldReleaseLimit()/2) {
+		t.Fatalf("%d of %d pools stay with %d releases, limit %d", pools, titles, cost, heldReleaseLimit()/2)
+	}
+	if again := read(0); !slices.Equal(first, again) {
+		t.Fatalf("the menu changed its order: %v, want %v", again, first)
+	}
+	clock.advance(releaseSetIdle)
+	svc.dropIdleReleaseSets()
+	if pools, _ := held(); pools != 0 {
+		t.Fatalf("%d pools stay on an idle server", pools)
+	}
+	if again := read(0); !slices.Equal(first, again) {
+		t.Fatal("the menu changed its order after idling")
+	}
+	if n := indexer.searches.Load(); n != 0 {
+		t.Fatalf("reading menus caused %d indexer searches", n)
 	}
 }

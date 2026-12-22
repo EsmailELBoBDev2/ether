@@ -158,6 +158,9 @@ func (r *broadcastRegistry) acquireOutput(ctx context.Context, key broadcastKey,
 		if r.yieldIdleForCapacity(ctx, b) || reclaimed {
 			rendition, reused, err = b.attachRendition(ctx, id, decision, caps...)
 		}
+		if errors.Is(err, transcode.ErrTooManyTranscodes) && ctx.Err() == nil && len(caps) > 0 {
+			rendition, err = b.attachReduced(ctx, decision, caps[0], err)
+		}
 	}
 	b.mu.Lock()
 	if b.attaching > 0 {

@@ -11,6 +11,7 @@ import (
 const (
 	leastAutomaticEncodes = 2
 	mostAutomaticEncodes  = 16
+	automaticSpeedNeeded  = 1.25      // times real time that each of them must keep
 	automaticCPUShare     = 0.75      // of the processor allowance, for all encodes together
 	encodeMemory          = 400 << 20 // one 1080p conversion with its buffers
 )
@@ -32,7 +33,7 @@ func (m *Manager) automaticEncoderLimit(cpu hoststat.CPULimit, memory int64) (li
 	if verdict, _ := c.Judge("h264", 1080); verdict != ChannelFast || (tier.Backend == AccelNVENC && c.Sessions == 0) {
 		return leastAutomaticEncodes, false
 	}
-	limit = int(tier.Speed / ChannelSpeedNeeded)
+	limit = int(tier.Speed / automaticSpeedNeeded)
 	cores := max(tier.Cores, leastChannelCores)
 	if tier.Cores < leastChannelCores {
 		cores = unmeasuredCost * (channelInputCores + ChannelWork{Codec: "h264", Height: 1080, WorkingHeight: 1080}.cores(tier.Backend != AccelNone && tier.Backend != ""))

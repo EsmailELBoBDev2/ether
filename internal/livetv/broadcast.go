@@ -357,7 +357,9 @@ type broadcast struct {
 	// ladder is a library channel's shared pictures; empty for other outputs,
 	// which keep a rendition for each limit.
 	ladder       pictureLadder
-	uhdFailed    *atomic.Bool            // set when a 4K encoder stops
+	uhdFailed    *atomic.Bool                   // set when a 4K encoder stops
+	reduced      atomic.Pointer[libraryPicture] // the 1080p picture a 4K channel went to
+	renditionID  func(height, kbps int, effects core.AudioEffects) string
 	pictureGrant *transcode.ChannelGrant // reserved with the picture, for its first encoder
 	// airedProgramme latches at the first programme picture. Before it, a
 	// cold programme holds the opening look until coldHoldUntil rather
@@ -591,7 +593,7 @@ func (b *broadcast) attachRendition(ctx context.Context, id string, decision cor
 	}
 	// No encoder is free. The full picture is worth ending a spare smaller one
 	// for, and so is not lowering it; everyone else shares what runs.
-	full := b.ladder.step(clientCaps).same(b.ladder.full)
+	full := b.steps().step(clientCaps).same(b.steps().full)
 	effects := decision.AppliedAudioEffects()
 	b.mu.Lock()
 	if place := b.placeLocked(effects, clientCaps); place != nil && !full && !b.isFull(place) {
@@ -654,7 +656,7 @@ func (b *broadcast) closeEncoder(r *broadcastRendition) {
 
 // reserveRendition takes the reservation a new encoder runs under.
 func (b *broadcast) reserveRendition(step pictureStep) (*transcode.ChannelGrant, error) {
-	if step.height == b.ladder.full.height {
+	if step.height == b.steps().full.height {
 		b.mu.Lock()
 		grant := b.pictureGrant
 		b.pictureGrant = nil
@@ -689,7 +691,7 @@ func (b *broadcast) startRendition(ctx context.Context, id string, decision core
 	b.mu.Unlock()
 	r := &broadcastRendition{audioEffects: decision.AppliedAudioEffects()}
 	step := pictureStep{height: decision.MaxHeight, kbps: decision.BitrateKbps}
-	step.optional = step.same(b.ladder.full) && b.ladder.full.optional
+	step.optional = step.same(b.steps().full) && b.steps().full.optional
 	r.own = step
 	if limit := clientCaps.MaxBitrateKbps; b.shared() && limit > 0 {
 		r.limits = map[int]int{limit: 1}
@@ -767,9 +769,10 @@ func (b *broadcast) startRendition(ctx context.Context, id string, decision core
 			if err != nil {
 				b.logger.Warn("broadcast rendition write stopped", "rendition", id, "reason", err)
 				if b.picture.height > 1080 && decision.MaxHeight > 1080 && lifetime.Err() == nil {
-					// Its size cannot change. Everyone joins again, at 1080p.
 					b.uhdFailed.Store(true)
-					b.cancel()
+					b.startMu.Lock()
+					b.reduce(core.ChannelPictureGraphics, pictureUHDStopped)
+					b.startMu.Unlock()
 				}
 				b.dropRendition(id, r)
 				return

@@ -58,6 +58,8 @@ const (
 	pictureLowered        = "The server is busy, so the picture is softer for now."
 	pictureFewEncoders    = "720p, so a movie can be converted at the same time."
 	pictureFewFor4K       = "Too few videos can be converted at the same time here for a 4K channel."
+	pictureUHDStopped     = "The graphics card stopped making 4K, so this channel continues at 1080p."
+	pictureUHDShared      = "Someone's app can't play 4K, and the server had no room for a second picture."
 	pictureOtherChannels  = "Other channels are using the processor right now."
 )
 
@@ -312,7 +314,7 @@ type libraryStart struct {
 // with its output.
 func (s *Service) libraryPictureFor(key broadcastKey, uhd bool) (libraryPicture, transcode.RawFormat) {
 	if running := s.broadcasts.running(key); running != nil && running.picture.height > 0 {
-		p := running.picture
+		p := running.pictureNow()
 		p.grant = nil
 		return p, running.format
 	}
@@ -366,7 +368,8 @@ func (b *broadcast) sentPicture() core.ChannelPicture {
 		}
 	}
 	b.mu.Unlock()
-	sent := core.ChannelPicture{Limit: b.picture.limit, Reason: b.picture.reason}
+	picture := b.pictureNow()
+	sent := core.ChannelPicture{Limit: picture.limit, Reason: picture.reason}
 	for _, r := range watched {
 		index := r.encoder.Segments()
 		if index == nil {
@@ -392,7 +395,7 @@ func (b *broadcast) sentPicture() core.ChannelPicture {
 	b.mu.Unlock()
 	if sent.Height > 0 && busy {
 		sent.Limit, sent.Reason = core.ChannelPictureBusy, pictureLowered
-	} else if sent.Height > 0 && sent.Height < b.picture.height {
+	} else if sent.Height > 0 && sent.Height < picture.height {
 		sent.Limit, sent.Reason = core.ChannelPictureViewer, pictureReason(core.ChannelPictureViewer, 0)
 	}
 	return sent

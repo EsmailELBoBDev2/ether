@@ -117,24 +117,108 @@ type stepChange struct {
 
 func (b *broadcast) shared() bool { return b.ladder.full.kbps > 0 }
 
+// pictureNow is the channel's picture: the one it started with, or 1080p once a
+// 4K channel had to go to it.
+func (b *broadcast) pictureNow() libraryPicture {
+	if p := b.reduced.Load(); p != nil {
+		return *p
+	}
+	return b.picture
+}
+
+func (b *broadcast) steps() pictureLadder {
+	if p := b.reduced.Load(); p != nil {
+		return p.ladder()
+	}
+	return b.ladder
+}
+
+// reduce ends a 4K channel's 4K encoder for good and leaves its slot to the
+// 1080p one that replaces it. The channel runs on; viewers go over at one marked
+// break in their playlist. startMu is held.
+func (b *broadcast) reduce(limit core.ChannelPictureLimit, reason string) bool {
+	b.mu.Lock()
+	if b.closed || b.ctx.Err() != nil || b.picture.height <= 1080 || b.reduced.Load() != nil {
+		b.mu.Unlock()
+		return false
+	}
+	p := b.picture
+	p.height, p.kbps, p.upgraded = 1080, steadyBitrateFloor(1080), false
+	p.limit, p.reason = limit, reason
+	b.reduced.Store(&p)
+	var ended []*broadcastRendition
+	var grants []*transcode.ChannelGrant
+	for id, r := range b.renditions {
+		if r.own.height <= 1080 {
+			continue
+		}
+		b.noteRenditionSeqLocked(r)
+		delete(b.renditions, id)
+		ended = append(ended, r)
+		if r.grant != nil {
+			grants = append(grants, r.grant)
+			r.grant = nil // its slot outlives the encoder
+		}
+		r.cancel()
+	}
+	b.lastViewer = time.Now()
+	b.mu.Unlock()
+	for _, r := range ended {
+		_ = r.encoder.Close()
+	}
+	b.mu.Lock()
+	if b.pictureGrant == nil && len(grants) > 0 && !b.closed && b.ctx.Err() == nil {
+		b.pictureGrant, grants = grants[0], grants[1:]
+	}
+	b.mu.Unlock()
+	for _, g := range grants {
+		g.Release()
+	}
+	b.logger.Info("4K channel goes on at 1080p", "reason", reason)
+	return true
+}
+
+// attachReduced lets in a viewer who cannot have 4K when no encoder is left: the
+// channel goes to 1080p for everyone. refused is returned if that does not help.
+func (b *broadcast) attachReduced(ctx context.Context, decision core.Decision, caps core.ClientCaps, refused error) (*broadcastRendition, error) {
+	if caps.MaxHeight > 0 && caps.MaxHeight < 1080 || caps.MaxBitrateKbps > 0 && caps.MaxBitrateKbps < lastShareKbps || b.renditionID == nil {
+		return nil, refused
+	}
+	b.startMu.Lock()
+	defer b.startMu.Unlock()
+	effects := decision.AppliedAudioEffects()
+	b.mu.Lock()
+	uhd := false
+	for _, r := range b.renditions {
+		uhd = uhd || r.own.height > 1080 && r.audioEffects == effects
+	}
+	b.mu.Unlock()
+	if !uhd || !b.reduce(core.ChannelPictureViewer, pictureUHDShared) {
+		return nil, refused
+	}
+	full := b.steps().full
+	decision.MaxHeight, decision.BitrateKbps, decision.VideoCodec = full.height, full.kbps, pictureCodec(full.height)
+	return b.startRendition(ctx, b.renditionID(full.height, full.kbps, effects), decision, caps)
+}
+
 // wantLocked is what r should encode, given everyone watching it.
 func (b *broadcast) wantLocked(r *broadcastRendition, busy bool) pictureStep {
 	want := r.own
 	if busy && b.isFull(r) {
-		want = b.ladder.busy
+		want = b.steps().busy
 	}
 	want.faster = busy
 	for limit := range r.limits {
 		if limit < want.kbps {
 			want.kbps = limit
-			want.optional = want.optional && limit > b.ladder.busy.kbps
+			want.optional = want.optional && limit > b.steps().busy.kbps
 		}
 	}
 	return want
 }
 
 // isFull reports the encoder of the channel's full picture.
-func (b *broadcast) isFull(r *broadcastRendition) bool { return r.own.same(b.ladder.full) }
+func (b *broadcast) isFull(r *broadcastRendition) bool { return r.own.same(b.steps().full) }
 
 // headingLocked is the step r's next segments will be made at.
 func (r *broadcastRendition) headingLocked() (step pictureStep, busy bool) {

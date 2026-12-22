@@ -787,6 +787,16 @@ func (s *Service) launchBroadcast(ctx context.Context, ss *session, l broadcastL
 		}
 		inputUser = *owner
 	}
+	renditionID := func(height, kbps int, effects core.AudioEffects) string {
+		id := "channel-" + c.ID + "-" + strconv.Itoa(height) + "-" + strconv.Itoa(kbps)
+		if effects != 0 {
+			id += "-audio-" + strconv.Itoa(int(effects))
+		}
+		if c.Personal != nil {
+			id += "-viewer-" + strconv.FormatInt(user.ID, 10)
+		}
+		return id
+	}
 	create := func() (*broadcast, error) {
 		var planner broadcastPlanner
 		if c.Kind == "virtual" {
@@ -829,6 +839,7 @@ func (s *Service) launchBroadcast(ctx context.Context, ss *session, l broadcastL
 		b.providerBacked = c.Kind == "iptv"
 		b.picture, b.pictureGrant, b.uhdFailed = l.picture, l.picture.grant, &s.uhdFailed
 		b.picture.grant = nil
+		b.renditionID = renditionID
 		if c.Kind == "virtual" && b.picture.height > 0 {
 			b.ladder = b.picture.ladder()
 		}
@@ -846,13 +857,7 @@ func (s *Service) launchBroadcast(ctx context.Context, ss *session, l broadcastL
 		s.setBroadcastTimeshift(b, c)
 		return b, nil
 	}
-	id := "channel-" + c.ID + "-" + strconv.Itoa(outputHeight) + "-" + strconv.Itoa(bitrate)
-	if effects := decision.AppliedAudioEffects(); effects != 0 {
-		id += "-audio-" + strconv.Itoa(int(effects))
-	}
-	if c.Personal != nil {
-		id += "-viewer-" + strconv.FormatInt(user.ID, 10)
-	}
+	id := renditionID(outputHeight, bitrate, decision.AppliedAudioEffects())
 	if c.Kind == "iptv" {
 		s.sessionLog(ss).Info("live playback path selected", append([]any{"path", "steady", "width", format.Width, "height", format.Height, "fps", rate, "rendition_height", outputHeight, "bitrate_kbps", bitrate}, l.logAttrs...)...)
 	}

@@ -3,8 +3,10 @@ package livetv
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -358,37 +360,123 @@ func (e *dyingEncoder) Write(ctx context.Context, f transcode.RawFrame) error {
 	return e.ContinuousEncoder.Write(ctx, f)
 }
 
-// A picture keeps its size, so a 4K channel whose encoder stops ends, and its
-// viewers join again at 1080p.
-func TestUHDEncoderThatStopsOnAirGoesTo1080p(t *testing.T) {
-	runner := &dyingUHDRunner{mvSeqRunner: &mvSeqRunner{segment: 2 * time.Second, readyIndex: true}}
-	tc := &uhdTranscoder{plays: true}
-	tc.hw, tc.cores, tc.measured, tc.runner = uhdHardware, 8, uhdMeasured(2.4), runner
-	s := testService(t, Options{Transcoder: tc})
-	c, err := s.SaveChannel(t.Context(), Channel{Name: "UHD", Number: "93", Kind: "virtual", OffAir: true, Enabled: true})
+// slotRunner has a fixed number of encoders. One is free again only once the
+// encoder that had it closed.
+type slotRunner struct {
+	transcode.ContinuousRunner
+	free atomic.Int32
+}
+
+type slotEncoder struct {
+	transcode.ContinuousEncoder
+	once sync.Once
+	free *atomic.Int32
+}
+
+func (e *slotEncoder) Close() error {
+	err := e.ContinuousEncoder.Close()
+	e.once.Do(func() { e.free.Add(1) })
+	return err
+}
+
+func (r *slotRunner) StartEncoder(ctx context.Context, req transcode.EncoderRequest) (transcode.ContinuousEncoder, error) {
+	if r.free.Add(-1) < 0 {
+		r.free.Add(1)
+		return nil, transcode.ErrTooManyTranscodes
+	}
+	enc, err := r.ContinuousRunner.StartEncoder(ctx, req)
 	if err != nil {
-		t.Fatal(err)
+		r.free.Add(1)
+		return nil, err
 	}
-	viewer := &session{info: SessionInfo{ID: "v", Channel: c}, user: core.User{ID: 1, IsOwner: true}, caps: core.ClientCaps{VideoCodecs: []string{"hevc", "h264"}}}
-	if err := s.startBroadcast(t.Context(), viewer); err != nil {
-		t.Fatal(err)
-	}
-	old := viewer.broadcast
-	if old.broadcast.format.Height != 2160 {
-		t.Fatalf("started at %dp", old.broadcast.format.Height)
-	}
-	runner.dead.Store(true)
-	select {
-	case <-old.broadcast.ctx.Done():
-	case <-time.After(20 * time.Second):
-		t.Fatal("the 4K output went on without its encoder")
-	}
-	if err := s.startBroadcast(t.Context(), viewer); err != nil {
-		t.Fatalf("joining again: %v", err)
-	}
-	defer viewer.broadcast.close()
-	if got := viewer.broadcast.broadcast.format.Height; got != 1080 {
-		t.Errorf("joined again at %dp", got)
+	return &slotEncoder{ContinuousEncoder: enc, free: &r.free}, nil
+}
+
+// A 4K channel goes to 1080p once, on the same running channel and in the same
+// encoder's place, when its encoder stops or when someone without 4K finds no
+// encoder left. Everyone stays, and nobody is refused.
+func TestUHDChannelGoesOnAt1080p(t *testing.T) {
+	uhd := core.ClientCaps{VideoCodecs: []string{"hevc", "h264"}}
+	h264 := core.ClientCaps{VideoCodecs: []string{"h264"}, MaxHeight: 1080}
+	for _, tc := range []struct {
+		name   string
+		slots  int32
+		dies   bool
+		joiner core.ClientCaps
+		sizes  string // what runs afterwards
+		kbps   int
+	}{
+		{"its encoder stops", 1, true, uhd, "1080", 8000},
+		{"an app without 4K finds no encoder", 1, false, h264, "1080", 8000},
+		{"with a limit it is lowered to", 1, false, core.ClientCaps{MaxHeight: 1080, MaxBitrateKbps: 4000}, "1080", 4000},
+		{"another encoder is free", 2, false, h264, "2160 1080", 0},
+		{"an app with 4K joins", 1, false, uhd, "2160", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dying := &dyingUHDRunner{mvSeqRunner: &mvSeqRunner{segment: 2 * time.Second, readyIndex: true}}
+			runner := &slotRunner{ContinuousRunner: dying}
+			runner.free.Store(tc.slots)
+			tr := &uhdTranscoder{plays: true}
+			tr.hw, tr.cores, tr.measured, tr.runner = uhdHardware, 8, uhdMeasured(2.4), runner
+			s := testService(t, Options{Transcoder: tr})
+			c, err := s.SaveChannel(t.Context(), Channel{Name: "UHD", Number: "93", Kind: "virtual", OffAir: true, Enabled: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			tune := func(id string, caps core.ClientCaps) *session {
+				t.Helper()
+				ss := &session{info: SessionInfo{ID: id, Channel: c}, user: core.User{ID: 1, IsOwner: true}, caps: caps}
+				if err := s.startBroadcast(t.Context(), ss); err != nil {
+					t.Fatalf("%s was refused: %v", id, err)
+				}
+				return ss
+			}
+			first := tune("first", uhd)
+			b := first.broadcast.broadcast
+			if b.format.Height != 2160 || first.broadcast.attached.own.height != 2160 {
+				t.Fatalf("started at %dp", first.broadcast.attached.own.height)
+			}
+			if tc.dies {
+				dying.dead.Store(true)
+				for deadline := time.Now().Add(20 * time.Second); b.reduced.Load() == nil; time.Sleep(10 * time.Millisecond) {
+					if time.Now().After(deadline) {
+						t.Fatal("the channel went on without its encoder")
+					}
+				}
+			}
+			second := tune("second", tc.joiner)
+			defer second.broadcast.close()
+			if _, err := first.broadcast.output(); err != nil { // as the next playlist request does
+				first.broadcast.close()
+				if err := s.startBroadcast(t.Context(), first); err != nil {
+					t.Fatalf("the first viewer lost the channel: %v", err)
+				}
+			}
+			defer first.broadcast.close()
+			if first.broadcast.broadcast != b || second.broadcast.broadcast != b || b.ctx.Err() != nil {
+				t.Fatal("the channel started again")
+			}
+			b.mu.Lock()
+			var sizes []int
+			for _, r := range b.renditions {
+				sizes = append(sizes, r.own.height)
+				if tc.kbps > 0 && b.wantLocked(r, false).kbps != tc.kbps {
+					t.Errorf("sent at %d kbps, want %d", b.wantLocked(r, false).kbps, tc.kbps)
+				}
+			}
+			b.mu.Unlock()
+			slices.Sort(sizes)
+			slices.Reverse(sizes)
+			if got := strings.Trim(fmt.Sprint(sizes), "[]"); got != tc.sizes {
+				t.Errorf("runs %s, want %s", got, tc.sizes)
+			}
+			if s.uhdFailed.Load() != tc.dies {
+				t.Errorf("4K remembered as failed: %v", s.uhdFailed.Load())
+			}
+			if third, _ := s.libraryPictureFor(broadcastKey{channelID: c.ID}, true); tc.sizes == "1080" && third.height != 1080 {
+				t.Errorf("offers %dp again", third.height)
+			}
+		})
 	}
 }
 

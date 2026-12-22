@@ -175,12 +175,16 @@ func wantFailed(t *testing.T, db *sql.DB, want ...string) {
 // name and what it failed with, as the serving loop does for every turn.
 // The name is "" when nothing is due.
 func onlineTurn(db *sql.DB, now time.Time) (string, error) {
+	return onlineTurnContext(context.Background(), db, now)
+}
+
+func onlineTurnContext(ctx context.Context, db *sql.DB, now time.Time) (string, error) {
 	w := onlineWorkOf(db)
 	key, step, _ := w.take(now, false)
 	if step == nil {
 		return "", nil
 	}
-	done, err := step(context.Background(), db)
+	done, err := step(ctx, db)
 	w.finish(key, done, err)
 	return key, err
 }

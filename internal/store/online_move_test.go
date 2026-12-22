@@ -44,6 +44,8 @@ CREATE TABLE move_child(pid BIGINT NOT NULL REFERENCES move_parent(id) ON DELETE
 CREATE TABLE move_text(k TEXT PRIMARY KEY, n BIGINT NOT NULL DEFAULT 0);`
 
 type moveFixture struct {
+	ctx    context.Context
+	fail   context.CancelCauseFunc
 	src    *sql.DB
 	target string
 	pg     *sql.DB
@@ -52,7 +54,7 @@ type moveFixture struct {
 
 func newMoveFixture(t *testing.T, rows int) *moveFixture {
 	t.Helper()
-	ctx := context.Background()
+	ctx, fail := fixtureWriterContext(t)
 	target := moveTestTarget(t)
 	dir := t.TempDir()
 	src, err := Open(ctx, dir)
@@ -91,7 +93,7 @@ func newMoveFixture(t *testing.T, rows int) *moveFixture {
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
-	return &moveFixture{src: src, target: target, pg: pg, dir: dir}
+	return &moveFixture{ctx: ctx, fail: fail, src: src, target: target, pg: pg, dir: dir}
 }
 
 // moveWriter changes every table while a move runs: inserts, updates,
@@ -102,28 +104,28 @@ type moveWriter struct {
 	writes atomic.Int64
 	// pause, held, stops the writer between two writes.
 	pause sync.Mutex
-	stop  chan struct{}
+	stop  context.CancelFunc
 	done  chan error
 	join  sync.Once
 	err   error
 }
 
-func startMoveWriter(t *testing.T, db *sql.DB, first int64) *moveWriter {
+func startMoveWriter(t *testing.T, f *moveFixture, db *sql.DB, first int64) *moveWriter {
 	t.Helper()
-	w := &moveWriter{db: db, stop: make(chan struct{}), done: make(chan error, 1)}
+	runFixtureCheckpointer(t, f.src)
+	ctx, stop := context.WithCancel(WithSQLiteBackgroundWriter(f.ctx))
+	w := &moveWriter{db: db, stop: stop, done: make(chan error, 1)}
 	t.Cleanup(func() { w.halt(t) })
 	w.next.Store(first)
+	wal := filepath.Join(f.dir, "ether.db-wal")
 	go func() {
 		// Background work at full speed, like a catalogue import: it can
 		// outpace the replay, and the move holds it for its final
 		// convergence.
 		// halt cancels a write the move holds.
-		ctx, cancel := context.WithCancel(WithSQLiteBackgroundWriter(context.Background()))
-		defer cancel()
-		go func() { <-w.stop; cancel() }()
 		for i := 0; ; i++ {
 			select {
-			case <-w.stop:
+			case <-ctx.Done():
 				w.done <- nil
 				return
 			default:
@@ -140,7 +142,11 @@ func startMoveWriter(t *testing.T, db *sql.DB, first int64) *moveWriter {
 				w.done <- nil
 				return
 			}
+			if err == nil {
+				err = checkFixtureWAL(wal)
+			}
 			if err != nil {
+				f.fail(err)
 				w.done <- err
 				return
 			}
@@ -186,7 +192,7 @@ func (w *moveWriter) step(ctx context.Context, i int) error {
 func (w *moveWriter) halt(t *testing.T) {
 	t.Helper()
 	w.join.Do(func() {
-		close(w.stop)
+		w.stop()
 		w.err = <-w.done
 	})
 	if w.err != nil {
@@ -253,7 +259,7 @@ func compareMoveContents(t *testing.T, src, dst *sql.DB) {
 
 func runMove(t *testing.T, f *moveFixture, o OnlineMoveOptions) (*OnlineMove, *OnlineMoveReport) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := f.ctx
 	o.Source, o.TargetURL = f.src, f.target
 	m, err := OpenOnlineMove(ctx, o)
 	if err != nil {
@@ -261,14 +267,14 @@ func runMove(t *testing.T, f *moveFixture, o OnlineMoveOptions) (*OnlineMove, *O
 	}
 	t.Cleanup(m.Close)
 	if err := m.Run(ctx); err != nil {
-		t.Fatal(err)
+		t.Fatal(errors.Join(err, context.Cause(ctx)))
 	}
 	return m, nil
 }
 
 func cutover(t *testing.T, f *moveFixture, m *OnlineMove) *OnlineMoveReport {
 	t.Helper()
-	ctx := context.Background()
+	ctx := f.ctx
 	report, err := m.Cutover(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -282,9 +288,9 @@ func cutover(t *testing.T, f *moveFixture, m *OnlineMove) *OnlineMoveReport {
 
 func TestOnlineMoveConvergesUnderWrites(t *testing.T) {
 	f := newMoveFixture(t, 3000)
-	w := startMoveWriter(t, f.src, 3000)
+	w := startMoveWriter(t, f, f.src, 3000)
 	var walResets atomic.Int64
-	walPath := f.dir + "/ether.db-wal"
+	walPath := filepath.Join(f.dir, "ether.db-wal")
 	m, _ := runMove(t, f, OnlineMoveOptions{ChunkRows: 200, ReplayRows: 300, AfterChunk: func(string, int64) error {
 		// The WAL stays bounded: between two chunks nothing of the copy
 		// holds a read snapshot, so with the writer paused a TRUNCATE
@@ -293,7 +299,7 @@ func TestOnlineMoveConvergesUnderWrites(t *testing.T) {
 		w.pause.Lock()
 		defer w.pause.Unlock()
 		var busy, logged, done int
-		if err := f.src.QueryRow(`PRAGMA wal_checkpoint(TRUNCATE)`).Scan(&busy, &logged, &done); err != nil {
+		if err := f.src.QueryRowContext(f.ctx, `PRAGMA wal_checkpoint(TRUNCATE)`).Scan(&busy, &logged, &done); err != nil {
 			return err
 		}
 		if busy != 0 && logged == -1 {
@@ -311,8 +317,8 @@ func TestOnlineMoveConvergesUnderWrites(t *testing.T) {
 		return nil
 	}})
 	// Writes continue during the verification and the catch-up too.
-	if err := m.Run(context.Background()); err != nil {
-		t.Fatal(err)
+	if err := m.Run(f.ctx); err != nil {
+		t.Fatal(errors.Join(err, context.Cause(f.ctx)))
 	}
 	w.halt(t)
 	if walResets.Load() == 0 {
@@ -497,7 +503,7 @@ func TestOnlineMoveRecordsASecondHandlesWrites(t *testing.T) {
 	for _, c := range conns {
 		c.Close()
 	}
-	w := startMoveWriter(t, other, 2000)
+	w := startMoveWriter(t, f, other, 2000)
 	m, _ := runMove(t, f, OnlineMoveOptions{ChunkRows: 150})
 	w.halt(t)
 	if w.writes.Load() < 50 {
@@ -589,8 +595,8 @@ func TestOnlineMoveTrimReclaimsWALWithASecondHandle(t *testing.T) {
 
 func TestOnlineMoveResumesAfterCrash(t *testing.T) {
 	f := newMoveFixture(t, 2000)
-	ctx := context.Background()
-	w := startMoveWriter(t, f.src, 2000)
+	ctx := f.ctx
+	w := startMoveWriter(t, f, f.src, 2000)
 	chunks := 0
 	m, err := OpenOnlineMove(ctx, OnlineMoveOptions{Source: f.src, TargetURL: f.target, ChunkRows: 150, AfterChunk: func(table string, rows int64) error {
 		chunks++
@@ -653,7 +659,7 @@ func init() {
 // journal carries the writes made meanwhile.
 func TestOnlineMoveResumesInsideItsEnding(t *testing.T) {
 	f := newMoveFixture(t, 800)
-	ctx := context.Background()
+	ctx := f.ctx
 	// A receipt of a component this build no longer registers (the app's
 	// retired title_match) stays behind on SQLite: the target keeps its own
 	// receipts, so startup on PostgreSQL migrates nothing again.
@@ -673,7 +679,8 @@ func TestOnlineMoveResumesInsideItsEnding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := startMoveWriter(t, f.src, 800)
+	t.Cleanup(m.Close)
+	w := startMoveWriter(t, f, f.src, 800)
 	if err := m.Run(ctx); !errors.Is(err, errCrash) {
 		t.Fatalf("Run = %v", err)
 	}

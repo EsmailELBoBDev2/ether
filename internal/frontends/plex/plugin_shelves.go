@@ -25,9 +25,9 @@ const (
 	pluginShelfLastGoodTTL           = time.Minute
 	pluginShelfLastGoodMaxEntries    = 16
 	pluginShelfLastGoodMaxEntryBytes = 512 << 10
-	// Give the saved catalogue prefix a bounded read on cold Home.
-	// The whole screen shares this budget across all plugin libraries.
-	pluginShelfRetainedReadBudget = 100 * time.Millisecond
+	// One Home screen shares this budget across saved and ordinary shelf
+	// reads from all its plugin libraries.
+	pluginShelfHomeReadBudget = 100 * time.Millisecond
 )
 
 type pluginShelfSnapshot struct {
@@ -65,11 +65,10 @@ func (c *pluginShelfSnapshots) store(key string, snapshot pluginShelfSnapshot) {
 }
 
 type pluginShelfRead struct {
-	done              chan struct{}
-	cancel            context.CancelFunc
-	waiters           int
-	epoch             uint64
-	replacesOlderRead bool
+	done    chan struct{}
+	cancel  context.CancelFunc
+	waiters int
+	epoch   uint64
 	// A newer read replaced this one after Home work settled. Existing
 	// waiters can finish, but the old read can no longer settle Home work.
 	superseded bool
@@ -86,9 +85,6 @@ type pluginShelfRead struct {
 	partial  bool
 	retained []frontend.Row
 }
-
-type pluginRecommendedKey struct{}
-type pluginPromotedHomeKey struct{}
 
 // Share only source rows. Each response still applies its own page size,
 // visibility and metadata rendering.
@@ -218,31 +214,14 @@ func (s *Server) readPluginShelfRows(ctx context.Context, pr *Request, sec Secti
 				s.finishPluginShelfReadDetached(readKey, read, false)
 				return useSnapshot(), false, nil
 			}
-			// Recommended and pinned promoted Home can both place shelves
-			// from a cold read. Android TV still needs time to paint its
-			// native rows after this wait, so share the short retained-read
-			// budget with its pinned Home shelves.
-			recommended, _ := ctx.Value(pluginRecommendedKey{}).(bool)
-			promotedHome, _ := ctx.Value(pluginPromotedHomeKey{}).(bool)
-			androidHome := promotedHome && plexAndroidTVClient(pr)
-			if recommended || (promotedHome && !androidHome) {
-				var stop func()
-				cutoff, stop = frontend.HomeResponseCutoff(ctx)
-				defer stop()
-			}
-			// A Home request that just replaced a pre-settlement read can
-			// take its fresh result within the same short budget as fallback.
-			if cutoff == nil && (androidHome || read.replacesOlderRead) {
-				deadline, err := pluginHomeReadDeadline(ctx)
-				if err == nil && time.Now().Before(deadline) {
-					timer := time.NewTimer(time.Until(deadline))
-					defer timer.Stop()
-					cutoff = timer.C
-				}
-			}
-			if cutoff == nil {
+			deadline, err := pluginHomeReadDeadline(ctx)
+			wait := time.Until(deadline)
+			if err != nil || wait <= 0 {
 				return deferForHome()
 			}
+			timer := time.NewTimer(wait)
+			defer timer.Stop()
+			cutoff = timer.C
 		}
 	}
 	// A request for a shelf the published rows still hold is answered from
@@ -276,8 +255,8 @@ func (s *Server) readPluginShelfRows(ctx context.Context, pr *Request, sec Secti
 }
 
 func pluginHomeReadDeadline(ctx context.Context) (time.Time, error) {
-	return reqmemo.Do(ctx, "plex:retained-plugin-home-deadline", func() (time.Time, error) {
-		return time.Now().Add(pluginShelfRetainedReadBudget), nil
+	return reqmemo.Do(ctx, "plex:plugin-home-deadline", func() (time.Time, error) {
+		return time.Now().Add(pluginShelfHomeReadBudget), nil
 	})
 }
 
@@ -340,7 +319,7 @@ func (s *Server) startPluginShelfRead(ctx context.Context, key string, load func
 		}
 	}
 	work, cancel := context.WithTimeout(frontend.DetachQueryStats(context.WithoutCancel(ctx)), pluginShelfReadHangGuard)
-	read := &pluginShelfRead{done: make(chan struct{}), cancel: cancel, waiters: 1, epoch: epoch, replacesOlderRead: older != nil}
+	read := &pluginShelfRead{done: make(chan struct{}), cancel: cancel, waiters: 1, epoch: epoch}
 	if s.pluginShelfReads == nil {
 		s.pluginShelfReads = make(map[string]*pluginShelfRead)
 	}

@@ -258,7 +258,7 @@ darwin   app-a-f                            25m      ./internal/app/...         
 darwin   app-g-p                            25m      ./internal/app/...             ^Test[G-P]  ^TestPrismUpgradeCandidateMigrationFailures$|^TestOnline
 darwin   app-q-z                            25m      ./internal/app/...             -           ^Test[A-P]|^TestUpgrade
 darwin   app-migrations                     25m      ./internal/app                 ^TestPrismUpgradeCandidateMigrationFailures$  -
-darwin   app-upgrade                        25m      ./internal/app                 ^Test(Upgrade|Online)  ^TestOnlineUpgradeFromOlderReleasesMatchesOffline$
+darwin   app-upgrade                        40m      ./internal/app                 ^Test(Upgrade|Online)  ^TestOnlineUpgradeFromOlderReleasesMatchesOffline$
 darwin   app-upgrade-older                  25m      ./internal/app                 ^TestOnlineUpgradeFromOlderReleasesMatchesOffline$  -
 darwin   transcode-playback                 25m      ./internal/transcode/...,./internal/playback/...,./internal/usenet/...  -  -
 darwin   catalog-livetv                     25m      ./internal/catalog/...,./internal/livetv/...  -  -

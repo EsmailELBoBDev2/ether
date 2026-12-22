@@ -370,7 +370,9 @@ func automaticSubtitleBrokerFlow(t *testing.T, protocol core.Protocol, fixture a
 		}
 		fixture.mounted(ctx, a, viewer, title.Key, func() (int32, int32) {
 			provider.Close()
-			a.subtitles = subtitles.New(subtitles.Options{Config: cfg.Read().OpenSubtitles, CacheDir: filepath.Join(dir, "subtitles"), BaseURL: provider.URL, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+			// Forgets every search result and offer, as a restart does.
+			// Replacing a.subtitles would race with an ending play.
+			a.subtitles.UpdateConfig(cfg.Read().OpenSubtitles)
 			return searches.Load(), downloads.Load()
 		})
 		return

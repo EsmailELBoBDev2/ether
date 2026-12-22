@@ -153,13 +153,17 @@ func newHomeUpgradeFixture(t *testing.T, scale int, opts homeUpgradeFixtureOptio
 	for i := int64(41); i <= 60; i++ {
 		paused = append(paused, core.MovieKey(i), core.EpisodeKey(i, 1, 2))
 	}
+	// Commit each pause through the synchronous timeline path. This keeps
+	// its started-history row and notifications without leaving 40 writes
+	// competing with the event drain on a race-instrumented upgrade.
 	for _, key := range paused {
-		if err := a.state.Progress(watchCtx, owner.ID, key, resume, duration, "paused"); err != nil {
-			t.Fatal(err)
+		publish, err := a.state.AcceptProgress(watchCtx, owner.ID, key, resume, duration, "paused")
+		if err != nil {
+			t.Fatalf("size %d: commit pause for %s: %v", scale, key, err)
 		}
+		publish()
 	}
-	// Watch writes commit in the background. Home reads after they have,
-	// so the watch revision it is stamped with stays put.
+	// Drain outstanding work before Home takes its watch revision.
 	drain, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	for idle := a.state.WatchWritesIdle(); idle != nil; idle = a.state.WatchWritesIdle() {

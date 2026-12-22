@@ -402,6 +402,7 @@ func (e *Engine) trimHotBuffer() {
 		case <-ticker.C:
 			e.hot.trim()
 			e.dropUnreadSegments(time.Now().Add(-hotIdle))
+			e.dropUnusedReleases(time.Now().Add(-releaseIdle))
 		}
 	}
 }
@@ -452,6 +453,17 @@ func (e *Engine) dropUnreadSegments(before time.Time) {
 		}
 	}
 	e.hot.evictUnread(before, open)
+}
+
+// releaseIdle is how long a parsed release stays after its last source
+// closed. One with a hundred thousand articles holds tens of megabytes. A
+// later open parses the NZB again and takes the stored layout.
+const releaseIdle = 15 * time.Minute
+
+func (e *Engine) dropUnusedReleases(before time.Time) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.dropReleasesLocked(before)
 }
 
 // Close cancels every in-flight fetch, makes open sources fail and waits
@@ -749,15 +761,27 @@ func (e *Engine) retainRelease(rel *release, aliases ...string) *release {
 func (e *Engine) release(rel *release) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	rel.refs--
+	rel.unrefLocked()
 	e.trimReleasesLocked()
 }
 
-func (e *Engine) trimReleasesLocked() {
-	for el := e.relLRU.Back(); el != nil && e.relLRU.Len() > e.opts.MaxReleases; {
+// unrefLocked drops one reference. Callers hold e.mu.
+func (rel *release) unrefLocked() {
+	if rel.refs--; rel.refs <= 0 {
+		rel.unused = time.Now()
+	}
+}
+
+func (e *Engine) trimReleasesLocked() { e.dropReleasesLocked(time.Time{}) }
+
+// dropReleasesLocked drops parsed releases no source has open: the least
+// recently used past MaxReleases, and any unused since before.
+func (e *Engine) dropReleasesLocked(before time.Time) {
+	for el := e.relLRU.Back(); el != nil; {
 		prev := el.Prev()
 		rel := el.Value.(*release)
-		if rel.refs <= 0 && rel.repairMu.TryLock() {
+		drop := e.relLRU.Len() > e.opts.MaxReleases || rel.unused.Before(before)
+		if drop && rel.refs <= 0 && rel.repairMu.TryLock() {
 			rel.trimmed = true
 			e.relLRU.Remove(el)
 			delete(e.releases, rel.digest)

@@ -43,6 +43,7 @@ type release struct {
 	partSize atomic.Int64 // first learned uniform part size, shared default
 
 	refs    int                 // guarded by e.mu
+	unused  time.Time           // when refs last fell to zero, guarded by e.mu
 	trimmed bool                // guarded by e.mu; this instance can never publish again
 	aliases map[string]struct{} // external IDs, guarded by e.mu
 

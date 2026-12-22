@@ -632,6 +632,12 @@ func (b *broadcast) watchLocked(r *broadcastRendition, limit int) {
 	if !b.shared() {
 		return
 	}
+	b.limitLocked(r, limit)
+	b.updateExtraLocked()
+}
+
+// limitLocked counts one viewer's bitrate limit on r and lowers it if needed.
+func (b *broadcast) limitLocked(r *broadcastRendition, limit int) {
 	if limit > 0 {
 		if r.limits == nil {
 			r.limits = map[int]int{}
@@ -641,7 +647,14 @@ func (b *broadcast) watchLocked(r *broadcastRendition, limit int) {
 	if heading, busy := r.headingLocked(); b.wantLocked(r, busy).kbps < heading.kbps {
 		b.settleLocked(r, busy)
 	}
-	b.updateExtraLocked()
+}
+
+func (b *broadcast) unlimitLocked(r *broadcastRendition, limit int) {
+	if r.limits[limit] > 1 {
+		r.limits[limit]--
+	} else {
+		delete(r.limits, limit)
+	}
 }
 
 // closeEncoder waits for r's encoder to exit, then returns its reservation.
@@ -855,11 +868,7 @@ func (b *broadcast) releaseRendition(id string, attached *broadcastRendition, li
 }
 func (b *broadcast) leaveLocked(r *broadcastRendition, limit int) {
 	r.viewers--
-	if r.limits[limit] > 1 {
-		r.limits[limit]--
-	} else {
-		delete(r.limits, limit)
-	}
+	b.unlimitLocked(r, limit)
 	if r.viewers <= 0 && len(b.renditions) > 1 {
 		b.noteRenditionSeqLocked(r)
 		delete(b.renditions, r.id)

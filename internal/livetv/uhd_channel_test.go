@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -405,12 +406,14 @@ func TestUHDChannelGoesOnAt1080p(t *testing.T) {
 		joiner core.ClientCaps
 		sizes  string // what runs afterwards
 		kbps   int
+		alone  bool
 	}{
-		{"its encoder stops", 1, true, uhd, "1080", 8000},
-		{"an app without 4K finds no encoder", 1, false, h264, "1080", 8000},
-		{"with a limit it is lowered to", 1, false, core.ClientCaps{MaxHeight: 1080, MaxBitrateKbps: 4000}, "1080", 4000},
-		{"another encoder is free", 2, false, h264, "2160 1080", 0},
-		{"an app with 4K joins", 1, false, uhd, "2160", 0},
+		{"its encoder stops with one viewer", 1, true, uhd, "1080", 8000, true},
+		{"its encoder stops and someone joins", 1, true, uhd, "1080", 8000, false},
+		{"an app without 4K finds no encoder", 1, false, h264, "1080", 8000, false},
+		{"with a limit it is lowered to", 1, false, core.ClientCaps{MaxHeight: 1080, MaxBitrateKbps: 4000}, "1080", 4000, false},
+		{"another encoder is free", 2, false, h264, "2160 1080", 0, false},
+		{"an app with 4K joins", 1, false, uhd, "2160", 0, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dying := &dyingUHDRunner{mvSeqRunner: &mvSeqRunner{segment: 2 * time.Second, readyIndex: true}}
@@ -444,15 +447,30 @@ func TestUHDChannelGoesOnAt1080p(t *testing.T) {
 					}
 				}
 			}
-			second := tune("second", tc.joiner)
-			defer second.broadcast.close()
-			if _, err := first.broadcast.output(); err != nil { // as the next playlist request does
-				first.broadcast.close()
-				if err := s.startBroadcast(t.Context(), first); err != nil {
-					t.Fatalf("the first viewer lost the channel: %v", err)
+			second := first
+			if !tc.alone {
+				second = tune("second", tc.joiner)
+				defer second.broadcast.close()
+			}
+			// The first viewer only goes on asking for its playlist.
+			var body string
+			for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+				code, text := get(func(w http.ResponseWriter, r *http.Request) { s.serveBroadcastPlaylist(w, r, first) })
+				first.mu.Lock()
+				lease := first.broadcast
+				first.mu.Unlock()
+				if _, err := lease.output(); code == http.StatusOK && err == nil {
+					body = text
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("the first viewer lost the channel: %d %s", code, text)
 				}
 			}
 			defer first.broadcast.close()
+			if !strings.Contains(body, "#EXTINF") {
+				t.Errorf("the first viewer has nothing to play:\n%s", body)
+			}
 			if first.broadcast.broadcast != b || second.broadcast.broadcast != b || b.ctx.Err() != nil {
 				t.Fatal("the channel started again")
 			}

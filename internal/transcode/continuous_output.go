@@ -287,8 +287,9 @@ func (s *continuousSegmentIndex) refresh() {
 		segment.PolicyTags = s.policyTags[s.next]
 		segment.Generation = generation
 		delete(s.policyTags, s.next)
+		segment.Bytes = s.enc.store.size(s.ts(s.next))
 		s.segments = append(s.segments, segment)
-		s.notePublishedLocked(s.enc.store.size(s.ts(s.next)), segment.Duration)
+		s.notePublishedLocked(segment.Bytes, segment.Duration)
 		s.next++
 		s.evictLocked()
 		close(s.changed)

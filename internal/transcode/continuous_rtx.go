@@ -64,6 +64,12 @@ type continuousChild struct {
 	releaseLookahead func()
 }
 
+// How long an encoder that cannot use the processor waits for a busy card.
+const (
+	hardwareOnlyWait  = 50 * time.Millisecond
+	hardwareOnlyWaits = 10
+)
+
 func (m *Manager) continuousRTXPlanFor(r EncoderRequest, holdingPermit bool) (continuousRTXPlan, continuousRTXAttemptKey, bool) {
 	if m == nil {
 		return continuousRTXPlan{}, continuousRTXAttemptKey{}, false
@@ -595,6 +601,11 @@ func (e *continuousEncoder) startOrdinaryChild(startSeq, startTick, tsOffsetTick
 		cmd := Command{Path: hw.ffmpeg, Args: args, Dir: e.dir, Stdout: e.stream,
 			hardwareLoad: hardwareLoad{width: w, height: h}, hardwareDevice: accel.Device, hardwareTry: true}
 		p, err = e.m.startContinuousCommand(e.ctx, cmd, false, sockets, nil, e.speedObserver)
+		// A short hardware check on a small card must not cost a channel its picture.
+		for wait := 0; wait < hardwareOnlyWaits && e.req.HardwareOnly && errors.Is(err, errHardwareCapacity) && !errors.Is(err, errHardwareCoolingDown) && e.ctx.Err() == nil; wait++ {
+			time.Sleep(hardwareOnlyWait)
+			p, err = e.m.startContinuousCommand(e.ctx, cmd, false, sockets, nil, e.speedObserver)
+		}
 		if err == nil || !hardware || e.ctx.Err() != nil {
 			break
 		}

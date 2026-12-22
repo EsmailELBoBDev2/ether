@@ -53,6 +53,7 @@ type liveTVWorkRequest struct {
 	Recording       frontend.LiveRecordingOptions
 	Series          bool
 	Direct          *frontend.DirectLiveTarget
+	Quality         frontend.LiveTVPlaybackQuality
 }
 
 func liveTVWorkFor(ctx context.Context, viewer *core.User) liveTVWorkRequest {
@@ -469,6 +470,11 @@ func (a *App) liveTVControl(ctx context.Context, method string, in liveTVWorkReq
 	case "stop":
 		return nil, h.Stop(ctx, in.ID, u)
 	case "session":
+		if in.Quality != (frontend.LiveTVPlaybackQuality{}) {
+			if negotiate, ok := h.(frontend.LiveTVQualityNegotiator); ok {
+				return negotiate.SessionWithQuality(ctx, in.ID, u, in.Quality)
+			}
+		}
 		return h.Session(ctx, in.ID, u)
 	case "sessions":
 		return h.Sessions(ctx, u), nil

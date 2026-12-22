@@ -738,6 +738,7 @@ type broadcastLaunch struct {
 	admitted     *steadyAdmission
 	picture      libraryPicture // library channels only
 	logAttrs     []any
+	late         bool // the viewer is already tuned; do not wait for media within a new limit
 }
 
 // launchBroadcast starts (or joins) the output and attaches one rendition
@@ -864,6 +865,19 @@ func (s *Service) launchBroadcast(ctx context.Context, ss *session, l broadcastL
 	lease, err := s.broadcasts.acquire(ctx, key, id, decision, create, caps)
 	if err != nil && outputHeight > 1080 && ctx.Err() == nil && !errors.Is(err, transcode.ErrTooManyTranscodes) && !errors.Is(err, core.ErrNotFound) && !errors.Is(err, context.Canceled) {
 		err = fmt.Errorf("%w: %w", errUHDEncoder, err)
+	}
+	if err == nil && !l.late {
+		if err = lease.awaitLimit(ctx); err != nil {
+			lease.close()
+			if errors.Is(err, errBroadcastRetired) && ctx.Err() == nil {
+				// That encoder ended for playback. Join whatever serves this viewer now.
+				if lease, err = s.broadcasts.acquire(ctx, key, id, decision, create, caps); err == nil {
+					if err = lease.awaitLimit(ctx); err != nil {
+						lease.close()
+					}
+				}
+			}
+		}
 	}
 	if err != nil {
 		return nil, core.MediaInfo{}, err

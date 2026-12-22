@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"fmt"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -315,7 +314,8 @@ func (b *broadcast) placeLocked(effects core.AudioEffects, caps core.ClientCaps)
 				fits = r
 			}
 		} else if b.isFull(r) {
-			if caps.MaxBitrateKbps >= lastShareKbps {
+			// A 4K picture is never lowered to someone's limit; see attachReduced.
+			if caps.MaxBitrateKbps >= lastShareKbps && r.own.height <= 1080 {
 				full = r
 			}
 		} else if lower == nil || !better(h, lower) {
@@ -544,42 +544,4 @@ func (b *broadcast) stepPicture(now time.Time, r *broadcastRendition, sample pic
 // steady reports that nothing is wrong right now.
 func (h *pictureHealth) steady(now time.Time) bool {
 	return !now.Before(h.settled) && h.slowSince.IsZero() && h.late == 0
-}
-
-// awaitLimit waits until r's media is within a viewer's bitrate limit, and returns
-// the first such segment.
-func (b *broadcast) awaitLimit(ctx context.Context, r *broadcastRendition, limit int) (int64, error) {
-	for {
-		b.mu.Lock()
-		change, now, seq := r.change, r.now, r.stepSeq
-		gone := b.closed || b.renditions[r.id] != r
-		b.mu.Unlock()
-		if gone {
-			return 0, errBroadcastRetired // it ended for another reason; join again
-		}
-		if change == nil && now.kbps > limit {
-			return 0, fmt.Errorf("channel bitrate could not be lowered: %w", transcode.ErrTooManyTranscodes)
-		}
-		if change == nil {
-			index := r.encoder.Segments()
-			for {
-				latest, ok := index.Latest()
-				if ok && latest.Seq >= seq {
-					return seq, nil
-				}
-				after := int64(-1)
-				if ok {
-					after = latest.Seq
-				}
-				if _, err := index.Wait(ctx, after); err != nil {
-					return 0, err
-				}
-			}
-		}
-		select {
-		case <-ctx.Done():
-			return 0, ctx.Err()
-		case <-change.done:
-		}
-	}
 }

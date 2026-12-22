@@ -93,6 +93,9 @@ func TestOneRealEncoderServesBothViewers(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s was refused: %v", id, err)
 		}
+		if err := lease.awaitLimit(ctx); err != nil {
+			t.Fatal(err)
+		}
 		if _, err := lease.broadcast.renditions[lease.rendition].encoder.Segments().Wait(ctx, -1); err != nil {
 			t.Fatal(err)
 		}
@@ -128,7 +131,12 @@ func TestOneRealEncoderServesBothViewers(t *testing.T) {
 	full := tune("full", b.ladder.full, 0)
 	waitFor(full, 1)
 	limited := tune("full", b.ladder.full, 3000)
-	if got := waitFor(limited, 1); got[0] != (pictureStep{height: 360, kbps: 3000}) {
+	waitFor(limited, 1)
+	first := limited.delivery.window(time.Time{}, deliveryEnd)[0]
+	if rate := float64(first.Bytes) * 8 / 1000 / first.Duration.Seconds(); first.Bytes == 0 || rate > 3000 {
+		t.Fatalf("the limited viewer starts on %.0f kbps", rate)
+	}
+	if got := waitFor(limited, 2); got[len(got)-1] != (pictureStep{height: 360, kbps: 3000}) {
 		t.Fatalf("the limited viewer was sent %+v", got)
 	}
 	waitFor(full, 2)

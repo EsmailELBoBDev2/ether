@@ -107,9 +107,13 @@ type stagedChannel struct {
 	now time.Time
 }
 
-func newStagedChannel(t *testing.T) *stagedChannel {
+func newStagedChannel(t *testing.T, transcoder ...core.Transcoder) *stagedChannel {
 	now := time.Unix(50_000, 0).UTC()
-	s := testService(t, Options{Now: func() time.Time { return now }})
+	options := Options{Now: func() time.Time { return now }}
+	if len(transcoder) > 0 {
+		options.Transcoder = transcoder[0]
+	}
+	s := testService(t, options)
 	c, err := s.SaveChannel(t.Context(), testChannel())
 	if err != nil {
 		t.Fatal(err)

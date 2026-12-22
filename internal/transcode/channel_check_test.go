@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -65,7 +67,7 @@ func TestStoredChannelCheckFollowsTheHardware(t *testing.T) {
 		t.Fatal(err)
 	}
 	e := newRealEnv(t, WithoutHWDetection())
-	e.m.opts.cpuLoad = func() float64 { return 100 } // never quiet enough to measure
+	e.m.channelCheck.measure = func(context.Context) (ChannelCapability, error) { return ChannelCapability{}, errors.New("not now") }
 	set := fakeIdentity(e.m, channelIdentity{})
 	usable := func() bool { _, ok := e.m.ChannelCapability(); return ok }
 	e.m.StartChannelCheck(t.Context(), path)
@@ -91,15 +93,12 @@ func TestStoredChannelCheckFollowsTheHardware(t *testing.T) {
 	if !usable() {
 		t.Fatal("an Ether update dropped a speed that still holds")
 	}
-	if n := e.m.channelCheck.runs.Load(); n != 0 {
-		t.Fatalf("measured %d times on a busy server", n)
-	}
 }
 
 // A check that was running while the hardware changed must not be published.
 func TestChannelCheckIsDroppedWhenHardwareChanges(t *testing.T) {
 	m, _, _ := ledgerManager(8)
-	m.opts.cpuLoad = func() float64 { return 100 }
+	m.channelCheck.measure = func(context.Context) (ChannelCapability, error) { return storedCheck(9, ""), nil }
 	changed := false
 	if _, err := m.measureChannels(t.Context(), func() bool { defer func() { changed = true }(); return !changed }); !errors.Is(err, errChannelHardwareChanged) {
 		t.Fatalf("err = %v, want the hardware change", err)
@@ -128,13 +127,29 @@ func TestChannelVerdictDoubtsImplausibleResults(t *testing.T) {
 	}
 }
 
-func TestBusyServerIsNotMeasured(t *testing.T) {
-	m, _, _ := ledgerManager(8)
-	m.opts.cpuLoad = func() float64 { return 100 }
-	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
-	defer cancel()
-	if _, err := m.measureChannels(ctx, func() bool { return true }); err == nil || m.channelCheck.runs.Load() != 0 {
-		t.Fatalf("measured a busy server: %d runs, err %v", m.channelCheck.runs.Load(), err)
+// Other load can only lower a speed: a pass counts, a poor result does not.
+func TestBusyServerKeepsOnlyAPassedCheck(t *testing.T) {
+	for name, tc := range map[string]struct {
+		speed, load float64
+		kept        bool
+	}{
+		"passes on a busy server":   {6, 100, true},
+		"poor on a busy server":     {0.9, 100, false},
+		"poor on an idle server":    {0.9, 5, true},
+		"doubtful on a busy server": {0.1, 100, false},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			m, _, _ := ledgerManager(8)
+			m.log = slog.New(slog.DiscardHandler)
+			m.opts.cpuLoad = func() float64 { return tc.load }
+			m.channelCheck.measure = func(context.Context) (ChannelCapability, error) { return storedCheck(tc.speed, ""), nil }
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			defer cancel()
+			_, err := m.measureChannels(ctx, func() bool { return true })
+			if kept := err == nil; kept != tc.kept {
+				t.Fatalf("%s: kept %v (%v), want %v", name, kept, err, tc.kept)
+			}
+		})
 	}
 }
 

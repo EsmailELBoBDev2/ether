@@ -96,6 +96,14 @@ type channelCheck struct {
 	runs   atomic.Int64 // attempted checks
 	// identity replaces the verified hardware identity in tests.
 	identity func() channelIdentity
+	measure  func(context.Context) (ChannelCapability, error) // replaces the pipeline in tests
+}
+
+func (m *Manager) measureOnce(ctx context.Context) (ChannelCapability, error) {
+	if m.channelCheck.measure != nil {
+		return m.channelCheck.measure(ctx)
+	}
+	return m.measureChannelsOnce(ctx)
 }
 
 // channelIdentity says what a check is valid for. All of it is read from
@@ -234,13 +242,24 @@ func (m *Manager) channelVerdict() ChannelVerdict {
 	return verdict
 }
 
-// quietForCheck reports that no picture is being decoded or encoded, and that
-// other programs leave the processor mostly free.
-func (m *Manager) quietForCheck() bool {
+// channelCheckBlocker names what keeps the check from running now.
+func (m *Manager) channelCheckBlocker() string {
 	m.channels.mu.Lock()
 	idle := len(m.channels.decoders) == 0 && len(m.channels.onDemand) == 0 && len(m.channels.grants) == 0
 	m.channels.mu.Unlock()
-	return idle && (m.opts.cpuLoad == nil || m.opts.cpuLoad() < 40)
+	switch {
+	case !idle:
+		return "video is being converted"
+	case !m.hardwareChecksIdle():
+		return "someone is playing"
+	}
+	return ""
+}
+
+// busyForCheck reports that other programs hold much of the processor. That can
+// only lower a measured speed: a pass still counts, a poor result does not.
+func (m *Manager) busyForCheck() bool {
+	return m.opts.cpuLoad != nil && m.opts.cpuLoad() >= 50
 }
 
 func (m *Manager) measureChannels(ctx context.Context, unchanged func() bool) (ChannelCapability, error) {
@@ -254,9 +273,17 @@ func (m *Manager) measureChannels(ctx context.Context, unchanged func() bool) (C
 		}
 		var result ChannelCapability
 		err := errors.New("the server is busy")
-		if m.quietForCheck() && m.hardwareChecksIdle() {
+		if blocker := m.channelCheckBlocker(); blocker != "" {
+			m.log.Debug("channel check waits", "reason", blocker, "attempt", attempt+1)
+		} else {
 			m.channelCheck.runs.Add(1)
-			result, err = m.measureChannelsOnce(run)
+			busy := m.busyForCheck()
+			if result, err = m.measureOnce(run); err == nil && busy {
+				if verdict, speed := result.Judge("h264", 1080); verdict != ChannelFast {
+					err = fmt.Errorf("%.1fx at 1080p while other programs kept the processor busy", speed)
+					m.log.Info("channel check will be repeated", "reason", err)
+				}
+			}
 		}
 		undisturbed := finish()
 		if !unchanged() {
@@ -264,13 +291,13 @@ func (m *Manager) measureChannels(ctx context.Context, unchanged func() bool) (C
 		}
 		if err == nil && undisturbed {
 			return result, nil
-		} else if undisturbed && attempt >= 3 && m.quietForCheck() {
+		} else if undisturbed && attempt >= 3 && m.channelCheckBlocker() == "" && !m.busyForCheck() {
 			return ChannelCapability{}, err
 		}
 		select {
 		case <-ctx.Done():
 			return ChannelCapability{}, ctx.Err()
-		case <-time.After(30 * time.Second):
+		case <-time.After(min(30*time.Second<<min(attempt, 5), 10*time.Minute)):
 		}
 	}
 }

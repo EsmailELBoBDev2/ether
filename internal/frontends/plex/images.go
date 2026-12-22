@@ -284,7 +284,7 @@ func (s *Server) serveItemImage(w http.ResponseWriter, r *http.Request, key fron
 			pr := FromContext(ctx)
 			req := frontend.ArtworkRequest{Viewer: pr.User, Item: key}
 			d := s.discovery()
-			if policy, ok := reader.(interface{ UsesOrderedPosters() bool }); ok && policy.UsesOrderedPosters() &&
+			if policy, ok := reader.(frontend.ArtworkPosterOrdering); ok && policy.UsesOrderedPosters() &&
 				kind == frontend.ImagePoster && title != nil && !key.IsPluginKey() &&
 				(title.Type == frontend.TypeMovie || title.Type == frontend.TypeShow) && d != nil &&
 				d.SelectArtwork(ctx, pr.User, title, pr.Language).PosterVersion != "" {

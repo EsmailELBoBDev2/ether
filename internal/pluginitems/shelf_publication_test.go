@@ -158,6 +158,12 @@ func TestShelfPublicationRestartsAndRechecksCandidates(t *testing.T) {
 				t.Fatalf("ready page: %v, pending %t", keys(fresh), pending)
 			}
 			g.drain()
+			g.exec(`UPDATE plugin_shelf_library SET epoch=epoch+1 WHERE library_id=?`, shelfGuardLibrary)
+			g.exec(`UPDATE plugin_shelf_policy SET since=(SELECT epoch FROM plugin_shelf_library WHERE library_id=?) WHERE library_id=?`, shelfGuardLibrary, shelfGuardLibrary)
+			g.label([]int{1}, true)
+			got, pending = read("tab-a", query, false)
+			assertRows("owner label changed", got, pending, true, nil)
+			g.drain()
 			g.exec(`UPDATE plugin_shelf_publications SET expires=0`)
 			if removed, err := g.s.PruneShelfPublications(ctx); err != nil || removed != 1 {
 				t.Fatalf("expired publications pruned = %d, err = %v", removed, err)

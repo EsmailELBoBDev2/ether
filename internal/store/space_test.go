@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/livestat"
 	"modernc.org/libc"
@@ -369,4 +370,19 @@ func TestUpgradeSpaceCheckpointRearmsWithoutFreePages(t *testing.T) {
 		t.Fatalf("scratch page left free pages: pages=%d err=%v", free, err)
 	}
 	t.Logf("checkpoint shrank %d to %d bytes with zero free pages and no other writes", want+4*4096, want)
+}
+
+func TestUpgradeSpaceThrottlesScratchRearms(t *testing.T) {
+	var gate writeGate
+	now := time.Now()
+	if !gate.allowUpgradeScratch(now) {
+		t.Fatal("the first scratch attempt must be immediate")
+	}
+	if gate.allowUpgradeScratch(now.Add(walCheckpointInterval)) ||
+		gate.allowUpgradeScratch(now.Add(onlineRetryCap-time.Nanosecond)) {
+		t.Fatal("the scratch transaction retried before the maintenance interval")
+	}
+	if !gate.allowUpgradeScratch(now.Add(onlineRetryCap)) {
+		t.Fatal("the scratch transaction could not retry at the interval boundary")
+	}
 }

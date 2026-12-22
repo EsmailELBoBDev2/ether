@@ -66,9 +66,28 @@ func CheckpointUpgradeSpace(ctx context.Context, db *sql.DB, path string) (bool,
 		// Windows SQLite can silently leave a mapped file oversized and
 		// mark that WAL prefix copied. Put a fresh logical database size
 		// in the WAL so a later checkpoint retries the truncation.
+		if freePages == 0 && !gateOfDB(ctx, db).allowUpgradeScratch(time.Now()) {
+			return false, nil
+		}
 		return false, retrySQLiteMainFileTruncation(ctx, db, freePages)
 	}
 	return physicalBytes == logicalBytes, nil
+}
+
+// A persistent mapping can outlast the reuse slack. Limit the scratch
+// transaction's schema work to the online maintenance retry interval. The
+// regular checkpoint and file-size checks still run on every call.
+func (g *writeGate) allowUpgradeScratch(now time.Time) bool {
+	if g == nil {
+		return true
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if now.Before(g.nextUpgradeScratch) {
+		return false
+	}
+	g.nextUpgradeScratch = now.Add(onlineRetryCap)
+	return true
 }
 
 func retrySQLiteMainFileTruncation(ctx context.Context, db *sql.DB, freePages int64) error {

@@ -1331,7 +1331,7 @@ export default function Setup() {
     return (
       <div className="mx-auto w-full max-w-2xl space-y-4 p-6">
         <EtherMark size={40} />
-        <h1 className="text-xl font-semibold">{t("Everything is set up")}</h1>
+        <h1 className="text-xl font-semibold">{t("Ready to finish setup")}</h1>
         <p>{t("Finish setup to leave setup mode. Your settings are saved.")}</p>
         <MutationError error={error} />
         <div className="flex flex-wrap gap-2">
@@ -1571,6 +1571,13 @@ export default function Setup() {
                 "People at home use the address on each app. People away from home use Plex, or a private network tool (Tailscale).",
               )}
             </p>
+            {apps.length > 0 && apps.every(({ id }) => !frontends[id]) ? (
+              <Alert variant="warning" role="status">
+                <AlertDescription>
+                  {t("No apps are enabled. You can turn them on later from Apps.")}
+                </AlertDescription>
+              </Alert>
+            ) : null}
             <div className="grid gap-4 md:grid-cols-2">
               {apps.map((item) => (
                 <IntegrationAppCard

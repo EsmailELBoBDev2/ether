@@ -11,6 +11,7 @@ import {
   type HealthItem,
   type HealthLevel,
 } from "../lib/health";
+import { canReadProblems, useProblemCounts } from "../lib/problems";
 import { Meter } from "./charts";
 import { LEVEL_LABEL, LevelBadge, StatusDot, UpgradeStepLine } from "./status";
 
@@ -18,6 +19,7 @@ import { LEVEL_LABEL, LevelBadge, StatusDot, UpgradeStepLine } from "./status";
 export interface HealthVerdict {
   level: HealthLevel;
   label: string;
+  openProblems?: number;
   /** A sentence for the detail drawer when the label alone is not enough. */
   hint?: string;
 }
@@ -28,8 +30,7 @@ export function healthProblems(items: HealthItem[]): HealthItem[] {
 }
 
 /**
- * One verdict for a set of health items. The console header and the Overview
- * both show it, so they can never disagree.
+ * The verdict for the live health checks.
  */
 export function healthVerdict(
   items: HealthItem[],
@@ -73,14 +74,24 @@ export function healthVerdict(
   return { level: "ok", label: hasExemptDiagnostic(items) ? t("Operational") : t("All healthy") };
 }
 
-/** The verdict for this server, from the dashboard every page already holds. */
-export function useServerVerdict(): HealthVerdict {
+/** Combine live checks with recorded problems the viewer can read. */
+export function useServerVerdict({ prioritizeOpenProblems = false } = {}): HealthVerdict {
   const { health, dashboard, dashboardError, boot } = useApp();
-  return healthVerdict(health, {
+  const counts = useProblemCounts(canReadProblems(boot.admins));
+  const verdict = healthVerdict(health, {
     settingUp: !boot.setupComplete,
     failed: Boolean(dashboardError),
     pending: !dashboard,
   });
+  const open = counts?.open ?? 0;
+  if (open && (prioritizeOpenProblems || verdict.level === "ok")) {
+    return {
+      level: "warn",
+      label: tn(open, "{count} problem", "{count} problems"),
+      openProblems: open,
+    };
+  }
+  return verdict;
 }
 
 /**
@@ -170,6 +181,11 @@ export function HealthDrawer({
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
           <LevelBadge level={verdict.level} label={verdict.label} />
           {verdict.hint ? <p className="text-sm text-fg-muted">{verdict.hint}</p> : null}
+          {verdict.openProblems ? (
+            <Link to="/problems" onClick={follow} className="text-sm text-primary underline">
+              {t("Problems")}
+            </Link>
+          ) : null}
         </div>
         {group(t("Needs attention"), problems, true)}
         {group(t("To set up"), setupGaps)}

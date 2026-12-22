@@ -297,12 +297,8 @@ function closeMobileDrawer(el: HTMLElement | null) {
  * verdict as the Overview.
  */
 function HealthIndicator({ mobile = false }: { mobile?: boolean } = {}) {
-  const { boot } = useApp();
-  const verdict = useServerVerdict();
-  const counts = useProblemCounts(canReadProblems(boot.admins));
+  const verdict = useServerVerdict({ prioritizeOpenProblems: true });
   const ref = useRef<HTMLSpanElement>(null);
-  const open = counts?.open ?? 0;
-  const label = open ? tn(open, "{count} problem", "{count} problems") : verdict.label;
   return (
     <span
       ref={ref}
@@ -312,12 +308,12 @@ function HealthIndicator({ mobile = false }: { mobile?: boolean } = {}) {
     >
       <Link
         to="/problems"
-        aria-label={t("Server health: {status}", { status: label })}
-        data-problems-open={open || undefined}
+        aria-label={t("Server health: {status}", { status: verdict.label })}
+        data-problems-open={verdict.openProblems}
         onClick={mobile ? () => closeMobileDrawer(ref.current) : undefined}
         className="inline-flex min-h-10 shrink-0 items-center whitespace-nowrap rounded-full transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 md:min-h-0"
       >
-        <LevelBadge level={open ? "warn" : verdict.level} label={label} />
+        <LevelBadge level={verdict.level} label={verdict.label} />
       </Link>
     </span>
   );
@@ -987,10 +983,13 @@ function Gate({ onReady }: { onReady: (animation?: boolean, version?: string) =>
       </DatabaseGate>
     );
   }
+  // Setup access can authenticate the console without an owner session.
+  const canDiscoverWebPlayers =
+    boot.authenticated && (boot.authRequired || boot.setupComplete) && !boot.admins;
   return (
     <DatabaseGate>
       <AppProvider boot={boot} reloadBoot={loadBoot}>
-        <WebPlayerAvailability enabled={!boot.admins}>
+        <WebPlayerAvailability enabled={canDiscoverWebPlayers}>
           <Shell />
         </WebPlayerAvailability>
         {(boot.authenticated || !boot.authRequired) && boot.hasSeasons ? <SeasonLayer /> : null}

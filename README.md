@@ -63,7 +63,7 @@ Ether is a Plex server to one app and a Jellyfin server to another, at the same 
 | **Stremio** | Main HTTPS port | Any Stremio app. Each viewer creates a private addon install link in the viewer portal (`/ether/me`). **Requires an `https://` server address** (except `http://127.0.0.1` on the same machine): use your `https://*.plex.direct:32400` address when Plex is claimed, Tailscale HTTPS, or a reverse proxy with TLS. |
 | **Files (WebDAV)** | Main port | Infuse, VLC, Kodi, and rclone. Each viewer creates a read-only WebDAV app password in `/ether/me`. |
 | **M3U & XMLTV** | Main port | Channels DVR, TiviMate, and IPTV players. Each viewer creates private `playlist.m3u` and `guide.xml` links in `/ether/me`. |
-| **IPTV apps (Xtream)** | Main port (`/xtream`) | TiviMate, Televizo, IPTV Smarters and other Xtream-compatible players get Live TV, movies and series. Off by default; turn it on under **Apps**, then create a revocable login per device (one connection each). No timeshift or catch-up. |
+| **IPTV apps (Xtream)** | Main port (`/xtream`) | TiviMate, Televizo, IPTV Smarters and other Xtream-compatible players get Live TV through the Xtream player API. To play allowed movies and TV episodes, load the `get.php` M3U playlist. Off by default. Turn it on under **Apps**, then create a revocable login per device (one connection each). No timeshift or catch-up. |
 | **DLNA** | Local network | LAN TVs and media players with a ContentDirectory browser, governed by the owner-selected guest viewer's library and rating rules. |
 
 - **Viewers are protocol-neutral:** Ether keeps its own viewer accounts, and Plex is optional. If you connect Plex, people you share your Plex server with appear automatically as Ether viewers and can approve Jellyfin Quick Connect or Silo device pairing in `/ether/me` using their Plex sign-in.
@@ -145,8 +145,8 @@ Everything is managed through `/ether/`, a fast, keyboard-friendly web console w
 
 The sidebar groups everything by what you are doing:
 - **Overview, Activity & Viewers** at the top for live sessions, 30-day playback history, and household accounts.
-- **Library:** **Catalog** (browser, three New releases modes, and ordered show/hide **Rules**), **Collections**, **Home** (Home Designer), **Live TV**, **Calendar**, and **Metadata** (Ratings, Artwork, Episode order).
-- **Streaming:** **Sources** (Debrid, Usenet, Indexers, Stats on one level), **Releases** (Profiles, Rules, Check quality, Searching, Blocklist, Pinned, History), **Cache**, and **Playback**.
+- **Library:** **Libraries** (browser and ordered show/hide **Rules**), **Collections**, **Home Screens** (Home Designer), **Live TV**, **Calendar**, and **Metadata** (Ratings, Artwork, Episode order).
+- **Streaming:** **Sources** (Debrid, Usenet, Indexers, Stats on one level), **Releases** (Profiles, Rules, Who gets what, Searching, Blocklist, Pinned, History), **Cache**, and **Playback**.
 - **Connect:** **Apps**, **Integrations**, and **Plugins**.
 - **Automate:** **Notifications** and **Flows**.
 - **System:** **General** (every app's port and address under **How apps connect**, plus an optional outbound HTTP/SOCKS5 proxy for source traffic, including Live TV/IPTV), **Cluster**, and **Maintenance** (Backups & import, Updates, Health, Logs). Press ⌘K (Ctrl+K elsewhere) to search pages and individual settings; choosing a setting opens its page, expands **More options** if needed, and highlights the row.
@@ -158,9 +158,9 @@ Each profile opens in a drawer organized in the order Ether evaluates candidates
 1. **Never play:** resolution and runtime-based size bounds for movies and episodes, *Allow CAM*, *Allow HDR*, *Allow Dolby Vision*, and *Only play* / *Never play* rules.
 2. **What matters most:** a single numbered, drag-to-reorder ranking ladder (*Prefer* rules, *Audio language*, *Connection fit*, *Resolution*, *Release type*, *HDR*, *Played fine recently*, *Video codec*, *Audio format*, *Larger file*).
 
-**Releases › Rules** pick a profile per device, app, platform or viewer (first match wins) and can apply to movies, shows or both; a rule for both uses the same-named profile of each media. **Check quality**, a tab of its own, shows the quality a viewer gets in a given app, at home or away, for a movie or a show, and which rule decided. A profile’s editor sets the Away default, and **Remote bitrate limit** sets a shared limit in Mbps. **Which source goes first** applies to every profile: *Start fastest*, *Usenet first*, *Debrid first*, *Always Usenet*, or *Always cached debrid*. The **Version menu** sets how many same-quality versions to offer.
+**Releases › Rules** pick a profile per device, app, platform or viewer (first match wins) and can apply to movies, shows or both; a rule for both uses the same-named profile of each media. **Releases › Who gets what** shows the quality a viewer gets in a given app, at home or away, for a movie or a show, and which rule decided. A profile’s editor sets the Away default, and **Remote bitrate limit** sets a shared limit in Mbps. **Which source goes first** applies to every profile: *Start fastest*, *Usenet first*, *Debrid first*, *Always Usenet*, or *Always cached debrid*. The **Version menu** sets how many same-quality versions to offer.
 
-In **Catalog › Settings**, **New releases** offers three modes: **When they can play** (recommended: new movies appear once Ether finds a playable release matching your quality profile), **On digital release** (a digital or physical release date has passed), or **Right away**. **Upcoming content** lists unreleased movies and episodes, and is off by default. Content ratings across **Catalog › Settings › Rules** and viewer content rating limits use a unified age-level model so equivalent ratings (`PG`, `TV-PG`, regional `6+`/`7+`) match together.
+In **Integrations › TMDB**, **New releases** offers three modes: **When they can play** (recommended: new movies appear once Ether finds a playable release matching your quality profile), **On digital release** (a digital or physical release date has passed), or **Right away**. **Upcoming content** lists unreleased movies and episodes, and is off by default. Content ratings across library **Rules** and viewer content rating limits use a unified age-level model so equivalent ratings (`PG`, `TV-PG`, regional `6+`/`7+`) match together.
 
 ### Taste intelligence and viewer accounts
 Inspect what the personalization engine has learned for each viewer alongside age-level rating limits, time windows, stream limits, cross-app subtitle preferences, and read-only **From Plex** defaults (language preferences, share filters, and download permissions synced from `plex.tv`). Add local viewers or share one-time invite links from the **Add viewer** drawer.
@@ -272,7 +272,7 @@ services:
     environment:
       TZ: Etc/UTC
       # ETHER_PORT: "32450"       # already running Plex on 32400? pick another port
-      # ETHER_TMDB_API_KEY: ""    # optional: TMDB key from the environment (overrides Catalog settings)
+      # ETHER_TMDB_API_KEY: ""    # optional: TMDB key from the environment (overrides Integrations › TMDB)
       # ETHER_TVDB_API_KEY: ""    # optional: TheTVDB key from the environment (overrides the console)
       # ETHER_TRUSTED_PROXIES: "" # optional: reverse proxies to trust, e.g. "10.42.0.0/16" (replaces the console list)
       # ETHER_PUBLIC_URL: ""      # optional: the one public address behind a proxy, e.g. "https://alice.example.com:443" (replaces the saved Plex address settings)
@@ -308,7 +308,7 @@ Open **`http://localhost:32400/ether/`** and complete the setup wizard. If Plex 
 
 ## Things to know first
 
-- **What Ether is not:** Ether is not a local-file media server. It does not scan folders of video files on your disk, and it does not replace Plex Media Server, Jellyfin, or Emby for your personal media collection. Ether also ships no media content, no Usenet providers, no debrid accounts, no indexers, and no tracker definitions.
+- **Media and sources.** Ether scans the [local folders you add](docs/local-files.md) and can play their files alongside streaming sources. Ether ships no media content, Usenet access, debrid accounts, indexers, or tracker definitions.
 - **What accounts you need:**
   1. Catalogue metadata and artwork come from TMDB. Official builds include a TMDB key; custom builds without a bundled key need a free [**TMDB API key**](https://www.themoviedb.org/settings/api).
   2. At least one **streaming source** (a Usenet provider, a [debrid account](docs/user-guide.md#stream-torrents-through-debrid), or both).

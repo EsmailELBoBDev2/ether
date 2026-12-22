@@ -437,11 +437,6 @@
 .metadata-controls section > div {
   min-width: 0;
 }
-.metadata-backdrops {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
-}
 .metadata-table {
   width: 100%;
   text-align: left;
@@ -493,11 +488,6 @@
   .metadata-custom-color {
     width: 40px;
     height: 40px;
-  }
-}
-@media (max-width: 639px) {
-  .metadata-backdrops {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 @media (max-width: 600px) {

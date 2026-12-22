@@ -35,7 +35,7 @@ var sensitive = map[string]bool{
 	"xetherdeliverytoken": true, "plugintoken": true, "sharetoken": true, "downloadtoken": true,
 	"credential": true, "xetherplugincredential": true, "xetherbackuppassword": true, "xetherpick": true, "xembytoken": true, "xembyauthorization": true, "xmediabrowsertoken": true, "xroomtoken": true, "jointoken": true, "roomaccesstoken": true, "opentoken": true, "ticket": true, "code": true, "devicecode": true, "pincode": true, "codeverifier": true, "invite": true, "secrets": true, "tag": true, "imagetags": true, "backdropimagetags": true,
 	"username": true, "password": true, "passwd": true, "pwd": true, "pw": true, "newpw": true, "currentpw": true, "currentpassword": true, "pass": true, "passkey": true, "authkey": true, "torrentpass": true,
-	"secret": true, "clientsecret": true, "apikey": true, "xapikey": true, "apitoken": true,
+	"secret": true, "clientsecret": true, "apikey": true, "xapikey": true, "apitoken": true, "fanartkey": true, "clientkey": true,
 	"authorization": true, "proxyauthorization": true, "cookie": true, "setcookie": true,
 	"rsskey": true,
 	"setup":  true,
@@ -92,7 +92,7 @@ var (
 	// the line, token headers and Authorization (in its canonical spelling,
 	// so prose such as "authorization: failed" is left alone) one value.
 	cookie      = regexp.MustCompile(`(?i)\b(cookie|set-cookie)(\s*:\s*\[?|:\[)([^\]\r\n]+)`)
-	tokenHeader = regexp.MustCompile(`(?i)\b(x-plex-token|x-ether-admin-token|x-ether-recovery-token|x-ether-stream-token|x-ether-read-token|x-ether-resolve-token|x-ether-viewer-token|x-ether-delivery-token|x-ether-plugin-credential|x-ether-backup-password|x-ether-pick|x-emby-token|x-mediabrowser-token|x-room-token|x-api-key)(\s*:\s*\[?|:\[)([^\s\],;"]+)`)
+	tokenHeader = regexp.MustCompile(`(?i)\b(x-plex-token|x-ether-admin-token|x-ether-recovery-token|x-ether-stream-token|x-ether-read-token|x-ether-resolve-token|x-ether-viewer-token|x-ether-delivery-token|x-ether-plugin-credential|x-ether-backup-password|x-ether-pick|x-emby-token|x-mediabrowser-token|x-room-token|x-api-key|api-key|client-key)(\s*:\s*\[?|:\[)([^\s\],;"]+)`)
 	authHeader  = regexp.MustCompile(`\b(Authorization|Proxy-Authorization)(: ?\[?|:\[)((?:[A-Za-z]+ )?[^\s\],;"]+)`)
 	// scheme://user:password@host
 	userinfo = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@]*):([^@/\s]+)@`)

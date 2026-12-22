@@ -64,6 +64,9 @@ func (e PosterElements) hasVisualContent(cfg Settings, hasLogo bool) bool {
 			return true
 		}
 	}
+	if cfg.Layers.hasFraming() || (visible("vignette") && cfg.Layers.hasMatte()) {
+		return true
+	}
 	if e.Frame != nil || (visible("ratings") && cfg.RatingLayout == RatingLayoutInfoStrip && cfg.ShowAgeRating() && e.ContentRating != "") {
 		return true
 	}
@@ -258,6 +261,7 @@ type topZonePlan struct {
 	qualityCertificate image.Image
 	qualityRect        image.Rectangle
 	qualityFont        float64
+	qualityScale       float64
 	qualityLineFonts   []float64
 	qualityText        string
 	qualityChips       []string
@@ -570,6 +574,77 @@ func (s *Service) planTopZoneWithPreview(w, h int, elements PosterElements, cfg 
 				totalW += cw
 			}
 			return totalW, height, padX, 0, fs, "", cand.tokens, totalW <= maxW, nil
+		case QualityStyleMediaBadges:
+			if len(cand.tokens) == 0 {
+				return 0, 0, 0, 0, 0, "", nil, false, nil
+			}
+			fs = math.Max(10, 16*scale*fontScale)
+			face, ferr := s.renderFace(fs)
+			if ferr != nil {
+				return 0, 0, 0, 0, 0, "", nil, false, ferr
+			}
+			defer face.Close()
+			gap := max(4, sc(6*fontScale))
+			padX = max(6, sc(8*fontScale))
+			height = max(36, sc(42*fontScale))
+			minTileW := max(36, sc(46*fontScale))
+			totalW := 0
+			for i, tok := range cand.tokens {
+				tw := qualityInlineWidth(face, tok, max(14, sc(16*fontScale)), max(3, sc(5*fontScale))) + 2*padX
+				cw := max(minTileW, tw)
+				if i > 0 {
+					totalW += gap
+				}
+				totalW += cw
+			}
+			return totalW, height, padX, 0, fs, "", cand.tokens, totalW <= maxW, nil
+		case QualityStyleGlassStack:
+			if len(cand.tokens) == 0 {
+				return 0, 0, 0, 0, 0, "", nil, false, nil
+			}
+			fs = math.Max(10, 14*scale*fontScale)
+			face, ferr := s.renderFace(fs)
+			if ferr != nil {
+				return 0, 0, 0, 0, 0, "", nil, false, ferr
+			}
+			defer face.Close()
+			padX = max(7, sc(9*fontScale))
+			rowH := max(21, sc(26*fontScale))
+			vGap := max(4, sc(5*fontScale))
+			iconH := max(11, sc(13*fontScale))
+			iconGap := max(4, sc(5*fontScale))
+			maxRowW := 0
+			for _, tok := range cand.tokens {
+				rw := qualityInlineWidth(face, tok, iconH, iconGap) + 2*padX
+				if rw > maxRowW {
+					maxRowW = rw
+				}
+			}
+			totalH := len(cand.tokens)*rowH + (len(cand.tokens)-1)*vGap
+			return maxRowW, totalH, padX, 0, fs, "", cand.tokens, maxRowW <= maxW, nil
+		case QualityStyleMinimalIcons:
+			if len(cand.tokens) == 0 {
+				return 0, 0, 0, 0, 0, "", nil, false, nil
+			}
+			fs = math.Max(10, 14*scale*fontScale)
+			face, ferr := s.renderFace(fs)
+			if ferr != nil {
+				return 0, 0, 0, 0, 0, "", nil, false, ferr
+			}
+			defer face.Close()
+			itemGap := max(8, sc(11*fontScale))
+			height = max(20, sc(25*fontScale))
+			iconH := max(12, sc(14*fontScale))
+			iconGap := max(3, sc(4*fontScale))
+			totalW := 0
+			for i, tok := range cand.tokens {
+				iw := qualityInlineWidth(face, tok, iconH, iconGap)
+				if i > 0 {
+					totalW += itemGap
+				}
+				totalW += iw
+			}
+			return totalW, height, iconGap, 0, fs, "", cand.tokens, totalW <= maxW, nil
 		case QualityStyleAgeOnly:
 			ageLabel := strings.ToUpper(strings.TrimSpace(cand.age))
 			if ageLabel == "" {
@@ -655,12 +730,13 @@ func (s *Service) planTopZoneWithPreview(w, h int, elements PosterElements, cfg 
 		return plan, nil
 	}
 
-	commit := func(cand qualityCandidate, qRect image.Rectangle, fs float64, text string, chips []string, padX, splitX int) {
+	commit := func(cand qualityCandidate, qRect image.Rectangle, fs float64, text string, chips []string, padX, splitX int, fontScale float64) {
 		plan.qualityStyle = qStyle
 		plan.qualityTokens = cand.tokens
 		plan.qualityAge = cand.age
 		plan.qualityRect = qRect
 		plan.qualityFont = fs
+		plan.qualityScale = scale * fontScale
 		plan.qualityText = text
 		plan.qualityChips = chips
 		plan.qualityPadX = padX
@@ -681,7 +757,7 @@ func (s *Service) planTopZoneWithPreview(w, h int, elements PosterElements, cfg 
 			if fits {
 				qRect := image.Rect(qualityRight-pw, qualityY, qualityRight, qualityY+ph)
 				if topRibbonRect.Empty() || !qRect.Overlaps(topRibbonRect) {
-					commit(cands[0], qRect, fs, text, chips, padX, splitX)
+					commit(cands[0], qRect, fs, text, chips, padX, splitX, fScale)
 					return plan, nil
 				}
 			}
@@ -699,7 +775,7 @@ func (s *Service) planTopZoneWithPreview(w, h int, elements PosterElements, cfg 
 					return plan, err
 				}
 				if fits {
-					commit(cand, image.Rect(qualityRight-pw, yBelow, qualityRight, yBelow+ph), fs, text, chips, padX, splitX)
+					commit(cand, image.Rect(qualityRight-pw, yBelow, qualityRight, yBelow+ph), fs, text, chips, padX, splitX, fScale)
 					return plan, nil
 				}
 			}
@@ -718,7 +794,7 @@ func (s *Service) planTopZoneWithPreview(w, h int, elements PosterElements, cfg 
 				if fits {
 					qRect := image.Rect(qualityRight-pw, qualityY, qualityRight, qualityY+ph)
 					if topRibbonRect.Empty() || !qRect.Overlaps(topRibbonRect) {
-						commit(cand, qRect, fs, text, chips, padX, splitX)
+						commit(cand, qRect, fs, text, chips, padX, splitX, fScale)
 						return plan, nil
 					}
 				}
@@ -738,7 +814,7 @@ func (s *Service) planTopZoneWithPreview(w, h int, elements PosterElements, cfg 
 		}
 		if fits || cand.age == "" {
 			pw = min(pw, availFullW)
-			commit(cand, image.Rect(qualityRight-pw, yBelow, qualityRight, yBelow+ph), fs, text, chips, padX, splitX)
+			commit(cand, image.Rect(qualityRight-pw, yBelow, qualityRight, yBelow+ph), fs, text, chips, padX, splitX, 0.85)
 			return plan, nil
 		}
 	}
@@ -845,6 +921,33 @@ func scoreTierColor(score float64, palette string, sampledAccent, customAccent c
 }
 
 func (s *Service) paintStudio(ctx context.Context, dst *image.RGBA, elements PosterElements, _ []string, logoBytes []byte, cfg Settings) error {
+	var border *BorderLayer
+	if cfg.Layers != nil {
+		applyArtFrame(dst, cfg.Layers.Frame)
+		dimArt(dst, cfg.Layers.ArtGain)
+		border = cfg.Layers.Border
+	}
+	px := border.inset(dst.Bounds())
+	if px == 0 {
+		return s.paintStudioInterior(ctx, dst, elements, logoBytes, cfg)
+	}
+
+	// All artwork layers, including user placements, share the interior's
+	// origin. The rebased view shares the rendered poster's pixels and stride.
+	inner := dst.SubImage(dst.Bounds().Inset(px)).(*image.RGBA)
+	inner.Rect = inner.Rect.Sub(inner.Rect.Min)
+	hexColor := border.hexColor()
+	if preview, _ := ctx.Value(canvasPreviewKey{}).(*canvasPreview); preview != nil {
+		preview.Border = &BorderLayer{Width: px, Color: hexColor}
+	}
+	if err := s.paintStudioInterior(ctx, inner, elements, logoBytes, cfg); err != nil {
+		return err
+	}
+	paintPosterBorder(dst, px, hexColor)
+	return nil
+}
+
+func (s *Service) paintStudioInterior(ctx context.Context, dst *image.RGBA, elements PosterElements, logoBytes []byte, cfg Settings) error {
 	w, h := dst.Bounds().Dx(), dst.Bounds().Dy()
 	if w <= 0 || h <= 0 {
 		return nil
@@ -859,9 +962,6 @@ func (s *Service) paintStudio(ctx context.Context, dst *image.RGBA, elements Pos
 	preview, _ := ctx.Value(canvasPreviewKey{}).(*canvasPreview)
 	isPreview := preview != nil
 
-	if cfg.Layers != nil {
-		dimArt(dst, cfg.Layers.ArtGain)
-	}
 	tint, posterAccent := samplePosterColor(dst)
 	if preview != nil {
 		preview.Tint = formatHexColor(tint)
@@ -982,6 +1082,9 @@ func (s *Service) paintStudio(ctx context.Context, dst *image.RGBA, elements Pos
 		logo := titleLogo
 		if cfg.ArtworkMode == ArtworkModeTextless && len(logoBytes) > 0 {
 			logo = decodeLandscapeLogo(logoBytes)
+			if logo != nil && exact.Logo != nil {
+				logo = tintStudioLogo(logo, nil, *exact.Logo, posterAccent)
+			}
 		}
 		content := landscapelook.Content{Label: topPlan.ribbonText, Logo: logo}
 		if cfg.Details {
@@ -1031,7 +1134,7 @@ func (s *Service) paintStudio(ctx context.Context, dst *image.RGBA, elements Pos
 				return nil
 			}
 			if cfg.Layers != nil && cfg.Layers.Logo != nil {
-				paintLogoBox(target, logoBytes, *cfg.Layers.Logo)
+				paintLogoBox(target, logoBytes, *cfg.Layers.Logo, posterAccent)
 				return nil
 			}
 			paintClearlogo(target, logoBytes, cfg.LogoSize, logoBottomReserve, scale)
@@ -1082,7 +1185,7 @@ func (s *Service) paintStudio(ctx context.Context, dst *image.RGBA, elements Pos
 			if exact.Marks != nil {
 				return s.paintMarks(target, exact, elements.QualityTokens)
 			}
-			return s.paintPlannedQuality(target, topPlan, cfg, tint, scoreColor, customAccent, scale)
+			return s.paintPlannedQuality(ctx, target, topPlan, cfg, tint, scoreColor, customAccent, scale)
 		})
 		layers[len(layers)-1].ageShieldFallback = shieldFallback && topPlan.showsAge
 	}
@@ -1658,7 +1761,7 @@ func qualityChipColors(tok string, tint color.NRGBA) (fill, border, ink color.NR
 	}
 }
 
-func (s *Service) paintPlannedQuality(dst *image.RGBA, plan topZonePlan, cfg Settings, tint, scoreColor, customAccent color.NRGBA, scale float64) error {
+func (s *Service) paintPlannedQuality(ctx context.Context, dst *image.RGBA, plan topZonePlan, cfg Settings, tint, scoreColor, customAccent color.NRGBA, scale float64) error {
 	bg := color.NRGBA{R: tint.R, G: tint.G, B: tint.B, A: 220}
 	border := color.NRGBA{R: 255, G: 255, B: 255, A: 92}
 	ink := color.NRGBA{R: 250, G: 251, B: 253, A: 255}
@@ -1729,6 +1832,72 @@ func (s *Service) paintPlannedQuality(dst *image.RGBA, plan topZonePlan, cfg Set
 			rounded(dst, r.Inset(1), max(1, radius-1), chipFill)
 			drawCenteredText(dst, face, tok, r, chipInk)
 			rightX -= cw + gap
+		}
+	case QualityStyleMediaBadges:
+		face, err := s.renderFace(plan.qualityFont)
+		if err != nil {
+			return err
+		}
+		defer face.Close()
+		sc := func(v float64) int { return max(1, int(math.Round(v*plan.qualityScale))) }
+		gap, radius := max(4, sc(6)), max(6, sc(8))
+		iconH, iconGap := max(14, sc(16)), max(3, sc(5))
+		barH := max(2, sc(2.5))
+		rightX := plan.qualityRect.Max.X
+		for i := len(plan.qualityChips) - 1; i >= 0; i-- {
+			tok := plan.qualityChips[i]
+			contentWidth := qualityInlineWidth(face, tok, iconH, iconGap)
+			width := max(max(36, sc(46)), contentWidth+2*plan.qualityPadX)
+			rect := image.Rect(rightX-width, plan.qualityRect.Min.Y, rightX, plan.qualityRect.Max.Y)
+			accent := qualityAccentColor(tok)
+			drawSoftDropShadow(dst, rect, radius, max(2, sc(3)), 140)
+			rounded(dst, rect, radius, color.NRGBA{R: accent.R, G: accent.G, B: accent.B, A: 110})
+			inner := rect.Inset(1)
+			rounded(dst, inner, max(1, radius-1), color.NRGBA{R: 11, G: 15, B: 22, A: 234})
+			bar := image.Rect(inner.Min.X+2, inner.Min.Y, inner.Max.X-2, inner.Min.Y+barH)
+			draw.Draw(dst, bar, image.NewUniform(accent), image.Point{}, draw.Over)
+			content := image.Rect(inner.Min.X+2, bar.Max.Y, inner.Max.X-2, inner.Max.Y)
+			paintQualityInline(ctx, dst, content, face, tok, iconH, iconGap, accent, ink)
+			rightX -= width + gap
+		}
+	case QualityStyleGlassStack, QualityStyleMinimalIcons:
+		face, err := s.renderFace(plan.qualityFont)
+		if err != nil {
+			return err
+		}
+		defer face.Close()
+		sc := func(v float64) int { return max(1, int(math.Round(v*plan.qualityScale))) }
+		if plan.qualityStyle == QualityStyleGlassStack {
+			rowH, rowGap := max(21, sc(26)), max(4, sc(5))
+			iconH, iconGap := max(11, sc(13)), max(4, sc(5))
+			for i, tok := range plan.qualityChips {
+				y := plan.qualityRect.Min.Y + i*(rowH+rowGap)
+				rect := image.Rect(plan.qualityRect.Min.X, y, plan.qualityRect.Max.X, y+rowH)
+				accent := qualityAccentColor(tok)
+				drawSoftDropShadow(dst, rect, rowH/2, max(2, sc(2)), 130)
+				rounded(dst, rect, rowH/2, color.NRGBA{R: accent.R, G: accent.G, B: accent.B, A: 145})
+				rounded(dst, rect.Inset(1), rowH/2-1, color.NRGBA{R: 12, G: 16, B: 24, A: 226})
+				textRect := image.Rect(rect.Min.X+plan.qualityPadX, rect.Min.Y, rect.Max.X-plan.qualityPadX, rect.Max.Y)
+				paintQualityInline(ctx, dst, textRect, face, tok, iconH, iconGap, accent, ink)
+			}
+			break
+		}
+		itemGap, iconH := max(8, sc(11)), max(12, sc(14))
+		rightX := plan.qualityRect.Max.X
+		for i := len(plan.qualityChips) - 1; i >= 0; i-- {
+			tok := plan.qualityChips[i]
+			width := qualityInlineWidth(face, tok, iconH, plan.qualityPadX)
+			rect := image.Rect(rightX-width, plan.qualityRect.Min.Y, rightX, plan.qualityRect.Max.Y)
+			shadow := color.NRGBA{A: 190}
+			paintQualityInline(ctx, dst, rect.Add(image.Pt(0, 1)), face, tok, iconH, plan.qualityPadX, shadow, shadow)
+			paintQualityInline(ctx, dst, rect, face, tok, iconH, plan.qualityPadX, ink, ink)
+			rightX -= width + itemGap
+			if i > 0 {
+				divX := rightX + itemGap/2
+				insetY := max(3, rect.Dy()/5)
+				divider := image.Rect(divX, rect.Min.Y+insetY, divX+1, rect.Max.Y-insetY)
+				draw.Draw(dst, divider, image.NewUniform(color.NRGBA{R: 255, G: 255, B: 255, A: 92}), image.Point{}, draw.Over)
+			}
 		}
 	case QualityStyleAgeOnly:
 		if plan.qualityCertificate != nil {
@@ -2237,9 +2406,11 @@ func (s *Service) planStudioPillRow(w, h int, elements PosterElements, cfg Setti
 		face.Close()
 		// Lay out the explicit order from the top of the strip, then anchor
 		// the last row at the bottom of the poster.
-		offset := h - margin - pillH - y
-		for i := range items {
-			items[i].rect = items[i].rect.Add(image.Pt(0, offset))
+		if cfg.RatingLayout != RatingLayoutOutlined || cfg.Position != "top" {
+			offset := h - margin - pillH - y
+			for i := range items {
+				items[i].rect = items[i].rect.Add(image.Pt(0, offset))
+			}
 		}
 		if len(items) > len(bestItems) {
 			bestItems, bestFS, bestPadX, bestMarker = items, fs, padX, markerW
@@ -2279,24 +2450,25 @@ func (s *Service) paintStudioPills(dst *image.RGBA, elements PosterElements, cfg
 	for _, it := range items {
 		r := it.rect
 		ink := color.NRGBA{R: 248, G: 249, B: 251, A: 255}
-		if cfg.Style == "solid" {
+		marker := scoreColor
+		if cfg.RatingLayout == RatingLayoutOutlined {
+			lineColor := scoreColor
+			lineColor.A = 235
+			paintCanvasPlate(dst, r, radius, color.NRGBA{A: 218}, lineColor, max(1, int(math.Round(scale))))
+		} else if cfg.Style == "solid" {
 			fill := customAccent
 			fill.A = 242
 			rounded(dst, r, radius, fill)
 			ink = readableInk(fill)
-			if markerW > 0 {
-				cy := r.Min.Y + r.Dy()/2
-				cx := r.Min.X + padX + dotR
-				rounded(dst, image.Rect(cx-dotR, cy-dotR, cx+dotR, cy+dotR), dotR, ink)
-			}
+			marker = ink
 		} else {
 			rounded(dst, r, radius, color.NRGBA{R: 255, G: 255, B: 255, A: 72})
 			rounded(dst, r.Inset(1), max(1, radius-1), color.NRGBA{R: tint.R, G: tint.G, B: tint.B, A: 212})
-			if markerW > 0 {
-				cy := r.Min.Y + r.Dy()/2
-				cx := r.Min.X + padX + dotR
-				rounded(dst, image.Rect(cx-dotR, cy-dotR, cx+dotR, cy+dotR), dotR, scoreColor)
-			}
+		}
+		if markerW > 0 {
+			cy := r.Min.Y + r.Dy()/2
+			cx := r.Min.X + padX + dotR
+			rounded(dst, image.Rect(cx-dotR, cy-dotR, cx+dotR, cy+dotR), dotR, marker)
 		}
 		it.line.paint(dst, face, r.Min.X+padX+markerW, r, ink, false)
 	}

@@ -25,6 +25,14 @@ func (s *Service) ownerArtwork(ctx context.Context, t *core.Title, kind string) 
 	return s.o.OwnerArtwork(ctx, t, kind)
 }
 
+// Credit the owner image that actually won source selection. This is called
+// only for the Studio canvas, before composition can alter the original bytes.
+func (s *Service) creditMediuxArtwork(ctx context.Context, preview *canvasPreview, t *core.Title, kind string, data []byte) {
+	if preview != nil && s.o.MediuxAttribution != nil && len(data) != 0 {
+		preview.MediuxAttribution = s.o.MediuxAttribution(ctx, t, kind, data)
+	}
+}
+
 func (s *Service) skipTitleLayers(ctx context.Context, t *core.Title, kind string) bool {
 	return s.o.SkipTitleLayers != nil && s.o.SkipTitleLayers(ctx, t, kind)
 }
@@ -111,7 +119,15 @@ func (s *Service) orderedStudioPoster(ctx context.Context, source studioPosterSo
 	}
 	var logo []byte
 	var textless func(context.Context) string
-	if studio && cfg.ArtworkMode == ArtworkModeTextless && (cfg.Canvas == nil || !cfg.Canvas.isHidden("logo")) {
+	if studio && cfg.ArtworkMode == ArtworkModeTextlessOnly {
+		textless = func(ctx context.Context) string {
+			art := s.resolveArtwork(ctx, u, t, cfg, lang, true, artworkTargetPoster)
+			if art.PosterTextless {
+				return art.Poster
+			}
+			return ""
+		}
+	} else if studio && cfg.ArtworkMode == ArtworkModeTextless && (cfg.Canvas == nil || !cfg.Canvas.isHidden("logo")) {
 		textless = func(ctx context.Context) string {
 			art := s.resolveArtwork(ctx, u, t, cfg, lang, true, artworkTargetPoster)
 			if art.PosterTextless {

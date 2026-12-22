@@ -66,6 +66,7 @@ type Config struct {
 	Trakt         Trakt         `json:"trakt"`
 	Simkl         Simkl         `json:"simkl"`
 	MDBList       MDBList       `json:"mdblist"`
+	MediUX        MediUX        `json:"mediux"`
 	PlexServers   PlexServers   `json:"plexServers"`
 	OpenSubtitles OpenSubtitles `json:"openSubtitles"`
 	SubDL         SubDL         `json:"subdl"`
@@ -101,6 +102,12 @@ type Config struct {
 	// Outbound is this computer's optional proxy for source traffic.
 	Outbound      Outbound `json:"outbound"`
 	SetupComplete bool     `json:"setupComplete"`
+}
+
+// MediUX controls importing and updating artwork from the public service.
+// Older configurations default to allowing it.
+type MediUX struct {
+	Disabled bool `json:"disabled"`
 }
 
 // DiscMenus contains the global disc-menu preference and optional runtimes.
@@ -740,6 +747,8 @@ type Catalog struct {
 	TMDBKey           string                  `json:"tmdbKey"`      // owner override
 	TMDBDisabled      bool                    `json:"tmdbDisabled"` // explicit opt-out, including the bundled key
 	TVDBDisabled      bool                    `json:"tvdbDisabled,omitempty"`
+	FanartKey         string                  `json:"fanartKey,omitempty"`
+	FanartDisabled    bool                    `json:"fanartDisabled,omitempty"`
 	// TVDBBuiltIn records that the owner turned TheTVDB on with the key Ether
 	// ships. A build's key only makes TheTVDB available: it never turns the
 	// source on, so it never changes a server's provider or episode order.

@@ -12,7 +12,7 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-var entryName = regexp.MustCompile(`^(movie|show)-([0-9]+)-set-([0-9]+)$`)
+var entryName = regexp.MustCompile(`^(movie|show)-([0-9]+)-set-([0-9]+)(?:-boxset-[0-9]+)?$`)
 
 func ParseYAML(data []byte) (Set, error) {
 	if len(data) == 0 {
@@ -201,7 +201,8 @@ func yamlArt(raw string) (Art, error) {
 	default:
 		return Art{}, ErrInput
 	}
-	if _, err := art.ImageURL(false, false); err != nil {
+	// A JPG export identifies the asset but not its original extension.
+	if _, err := art.ImageURL(art.JPEG); err != nil {
 		return Art{}, ErrInput
 	}
 	return art, nil

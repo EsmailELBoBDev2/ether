@@ -195,7 +195,7 @@ func (a *App) buildDiscovery() {
 		deps.Visibility = vis
 		return discoveryLibraryAllowed(experience.BindLibraryTitleScope(vis, deps))(ctx, u, titles)
 	}
-	a.overlays = overlays.New(a.db, overlays.Options{CacheDir: filepath.Join(a.localCacheRoot(), "overlays"), BackgroundDisk: true, PlaybackBusy: func() bool { return a.transcoder.LocalEncodingCount() > 0 }, Images: a.images, PosterSources: a.posterSources, OwnerArtworkVersion: a.studioOwnerArtworkVersion, OwnerArtwork: a.studioOwnerArtwork, SkipTitleLayers: a.studioSkipTitleLayers, CollectionSubject: a.studioCollectionSubject, Allowed: a.safety.ScheduledAllowedInContext, Ratings: a.ratings, CatalogueRatings: a.catalog.TMDBConfigured, CatalogRegion: func() string { return a.cfg.Read().Catalog.Region }, FactsFor: a.overlayFacts, PreparePage: a.prepareOverlayPage, CreditsPage: a.catalog.CreditsPage, ReleaseEvidence: a.posterReleaseEvidence, Variants: a.artworkVariants, PluginBadges: a.overlayPluginBadgeSets, Taste: func(ctx context.Context, u *core.User) []string {
+	a.overlays = overlays.New(a.db, overlays.Options{CacheDir: filepath.Join(a.localCacheRoot(), "overlays"), BackgroundDisk: true, PlaybackBusy: func() bool { return a.transcoder.LocalEncodingCount() > 0 }, Images: a.images, PosterSources: a.posterSources, OwnerArtworkVersion: a.studioOwnerArtworkVersion, OwnerArtwork: a.studioOwnerArtwork, MediuxAttribution: a.studioMediuxAttribution, SkipTitleLayers: a.studioSkipTitleLayers, CollectionSubject: a.studioCollectionSubject, Allowed: a.safety.ScheduledAllowedInContext, Ratings: a.ratings, CatalogueRatings: a.catalog.TMDBConfigured, CatalogRegion: func() string { return a.cfg.Read().Catalog.Region }, FactsFor: a.overlayFacts, PreparePage: a.prepareOverlayPage, CreditsPage: a.catalog.CreditsPage, ReleaseEvidence: a.posterReleaseEvidence, Variants: a.artworkVariants, PickerVariants: a.posterPickerVariants, PluginBadges: a.overlayPluginBadgeSets, Taste: func(ctx context.Context, u *core.User) []string {
 		p, err := a.personalize.Taste(ctx, u)
 		if err != nil {
 			return nil
@@ -577,7 +577,7 @@ func (a *App) artworkVariants(ctx context.Context, t *core.Title, lang string) (
 		default:
 			if t != nil && a.catalog != nil {
 				for _, source := range a.catalog.MetadataSources().Configured() {
-					if source.ID() == core.MetadataTMDB || source.ID() == core.MetadataTVDB {
+					if source.ID() == core.MetadataTMDB || source.ID() == core.MetadataTVDB || source.ID() == core.MetadataFanart {
 						continue
 					}
 					if got := a.sourceArtworkVariants(ctx, t, source); got != nil {
@@ -602,6 +602,39 @@ func (a *App) artworkVariants(ctx context.Context, t *core.Title, lang string) (
 		out.Stills = append(out.Stills, overlays.Variant{Path: img.FilePath, Language: img.ISO639})
 	}
 	return out, nil
+}
+
+// The Studio picker can offer manual pins from Fanart.tv even when it is not
+// in the automatic poster order.
+func (a *App) posterPickerVariants(ctx context.Context, t *core.Title, lang string) (overlays.Artwork, error) {
+	out, err := a.artworkVariants(ctx, t, lang)
+	if t == nil || t.Type != core.TypeMovie && t.Type != core.TypeShow && t.Type != core.TypeSeason {
+		return out, err
+	}
+	source := a.catalog.MetadataSources().Get(core.MetadataFanart)
+	bounded, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	images := a.sourceArtworkVariants(bounded, t, source)
+	if images == nil || len(images.Posters) == 0 && len(images.Backdrops) == 0 {
+		return out, err
+	}
+	out.Posters = appendFanartVariants(out.Posters, images.Posters)
+	out.Backdrops = appendFanartVariants(out.Backdrops, images.Backdrops)
+	return out, nil
+}
+
+func appendFanartVariants(dst []overlays.Variant, images []core.ArtworkImageFile) []overlays.Variant {
+	seen := make(map[string]bool, len(dst)+len(images))
+	for _, variant := range dst {
+		seen[variant.Path] = true
+	}
+	for _, image := range images {
+		if !seen[image.FilePath] {
+			dst = append(dst, overlays.Variant{Path: image.FilePath, Language: image.ISO639})
+			seen[image.FilePath] = true
+		}
+	}
+	return dst
 }
 
 // Keep one release's facts together: never combine 4K from one stream/release

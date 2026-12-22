@@ -124,8 +124,8 @@ export function createMediuxMock(resolve: (key: string) => Target | null) {
     const thumbs = [
       assets.find((a) => a.kind === "poster"),
       assets.find((a) => a.kind === "season_poster" && a.seasonNumber === 1),
-      assets.find((a) => a.kind === "title_card" && a.seasonNumber === 1) ??
-        assets.find((a) => a.kind === "backdrop"),
+      assets.find((a) => a.kind === "title_card" && a.seasonNumber === 1),
+      assets.find((a) => a.kind === "backdrop"),
     ]
       .filter((a): a is MediuxAsset => Boolean(a))
       .map((a) => ({ kind: a.kind, label: a.targetLabel, imageUrl: a.imageUrl }));
@@ -166,7 +166,10 @@ export function createMediuxMock(resolve: (key: string) => Target | null) {
     const p: MediuxPreview & { targetKey: string; versions: Map<string, number> } = {
       previewId: `pv${nextPreview++}`,
       set: card,
-      assets: assetsFor(target, creator.setId, creator.palette, creator.textless),
+      assets: assetsFor(target, creator.setId, creator.palette, creator.textless).map((asset) => ({
+        ...asset,
+        creator: card.creator,
+      })),
       syncAvailable: true,
       targetKey: target.key,
       versions: new Map(versions),
@@ -261,7 +264,7 @@ export function createMediuxMock(resolve: (key: string) => Target | null) {
         title: p.set.title,
         appliedAt: new Date(Date.UTC(2026, 11, 21, 12, clock++)).toISOString(),
         dateUpdated: p.set.dateUpdated,
-        autoSync: p.syncAvailable && b.autoSync,
+        autoSync: false,
         skipTitleOverlays: b.skipTitleOverlays,
         syncAvailable: p.syncAvailable,
         assets: chosen.map((a) => ({
@@ -270,6 +273,7 @@ export function createMediuxMock(resolve: (key: string) => Target | null) {
           targetKey: a.targetKey ?? p.targetKey,
           targetLabel: a.targetLabel,
           imageUrl: a.imageUrl,
+          creator: p.set.creator,
           status: "applied" as const,
         })),
       };
@@ -289,13 +293,15 @@ export function createMediuxMock(resolve: (key: string) => Target | null) {
       const app = applications.get(decodeURIComponent(m[1]!));
       if (!app) return err(404, "not_found", "No such application");
       if (method === "PATCH" && !m[2]) {
-        const b = body as { autoSync?: boolean; skipTitleOverlays?: boolean };
-        if (b.autoSync !== undefined) app.autoSync = app.syncAvailable && b.autoSync;
+        const b = body as { skipTitleOverlays?: boolean };
         if (b.skipTitleOverlays !== undefined) app.skipTitleOverlays = b.skipTitleOverlays;
         return { status: 200, body: { application: app } };
       }
       if (method === "POST" && m[2] === "sync")
-        return { status: 200, body: { application: app, changed: 0, conflicts: [] } };
+        return {
+          status: 200,
+          body: { application: app, preview: null, changed: 0, changedAssetIds: [], conflicts: [] },
+        };
       if (method === "POST" && m[2] === "revert") {
         const ids = (body as { assetIds?: string[] }).assetIds ?? [];
         let restored = 0;

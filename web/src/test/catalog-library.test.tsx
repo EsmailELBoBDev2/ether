@@ -33,7 +33,9 @@ describe("Catalog library explanations, overrides, and search affordances", () =
     fireEvent.click(metadata);
     fireEvent.click(await screen.findByRole("button", { name: "Change artwork…" }));
     const artwork = await screen.findByRole("dialog", { name: "Title artwork" });
-    expect(within(artwork).getByRole("tab", { name: "MediUX Sets", selected: true })).toBeVisible();
+    expect(
+      await within(artwork).findByRole("tab", { name: "MediUX Sets", selected: true }),
+    ).toBeVisible();
     expect(within(artwork).getByText(hiddenMovie.title)).toBeVisible();
     expect(within(artwork).queryByRole("button", { name: /^Change title/ })).toBeNull();
     await waitFor(() =>

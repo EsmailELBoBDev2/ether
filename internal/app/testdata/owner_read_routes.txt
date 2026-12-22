@@ -142,6 +142,11 @@ admin/mediux.go mediuxRoutes POST /api/artwork/mediux/applications/{id}/revert |
 admin/mediux.go mediuxRoutes POST /api/artwork/mediux/applications/{id}/sync | action
 admin/mediux.go mediuxRoutes POST /api/artwork/mediux/apply | action
 admin/mediux.go mediuxRoutes POST /api/artwork/mediux/preview | action
+admin/mediux_library.go mediuxLibraryRoutes GET /api/artwork/mediux/libraries | read
+admin/mediux_library.go mediuxLibraryRoutes GET /api/artwork/mediux/libraries/languages | read
+admin/mediux_library.go mediuxLibraryRoutes GET /api/artwork/mediux/libraries/{job}/images/{key} | read
+admin/mediux_library.go mediuxLibraryRoutes POST /api/artwork/mediux/libraries | action
+admin/mediux_library.go mediuxLibraryRoutes POST /api/artwork/mediux/libraries/{job} | action
 admin/pages_api.go pageRoutes GET /api/collections/{id}/usage | read
 admin/pages_api.go pageRoutes GET /api/pages | read
 admin/pages_api.go pageRoutes GET /api/pages/{key} | read

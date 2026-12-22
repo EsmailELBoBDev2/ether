@@ -26,11 +26,26 @@ export type MediuxSetCard = {
       number
     >
   >;
-  thumbs?: { kind: MediuxAssetKind; label: string; imageUrl: string }[];
+  thumbs?: {
+    kind: MediuxAssetKind;
+    label: string;
+    imageUrl: string;
+    creatorUsername?: string;
+    describeUrl?: string;
+    placeholderUrl?: string;
+  }[];
   application?: { id: string; autoSync: boolean; skipTitleOverlays: boolean };
 };
 
 export type MediuxImageSource = "automatic" | "tmdb" | "manual" | "mediux" | "upload";
+
+export type MediuxAttribution = {
+  creatorUsername: string;
+  creatorURL?: string;
+  setId?: string;
+  setType?: MediuxSetType;
+  revision?: string;
+};
 
 export type MediuxAsset = {
   id: string;
@@ -38,10 +53,13 @@ export type MediuxAsset = {
   kind: MediuxAssetKind;
   targetKey?: string;
   targetLabel: string;
+  creator?: MediuxSetCard["creator"];
+  mediuxAttribution?: MediuxAttribution;
   seasonNumber?: number;
   episodeNumber?: number;
   imageUrl: string;
   fullUrl?: string;
+  placeholderUrl?: string;
   titled?: boolean;
   allowed: boolean;
   reason?: string;
@@ -75,6 +93,8 @@ export type MediuxApplication = {
     kind: MediuxAssetKind;
     targetKey: string;
     targetLabel: string;
+    creator?: MediuxSetCard["creator"];
+    mediuxAttribution?: MediuxAttribution;
     imageUrl: string;
     status: MediuxAssetStatus;
   }[];
@@ -172,7 +192,9 @@ export const mediuxApi = {
   sync: (id: string) =>
     apiFetch<{
       application: MediuxApplication;
+      preview: MediuxPreview | null;
       changed: number;
+      changedAssetIds: string[];
       conflicts?: MediuxConflict[] | null;
     }>(`${BASE}/applications/${encodeURIComponent(id)}/sync`, json({})),
   revert: (id: string, assetIds?: string[]) =>

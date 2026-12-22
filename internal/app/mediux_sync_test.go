@@ -55,7 +55,7 @@ func TestMediUXSyncPreservesSelection(t *testing.T) {
 
 func TestMediUXSetIDsUseStringsForConsolePreview(t *testing.T) {
 	ref := mediux.Ref{Kind: mediux.Show, ID: 27426}
-	card := mediuxCard(mediux.Set{Ref: ref})
+	card := mediuxCard(mediux.Set{Ref: ref}, true)
 	app := mediuxApplicationWire(artworkservice.MediUXApplication{Set: ref})
 	if card.SetID != "27426" || app["setId"] != card.SetID {
 		t.Fatalf("browse and application IDs diverged: %q and %#v", card.SetID, app["setId"])

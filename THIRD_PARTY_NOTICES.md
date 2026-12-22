@@ -513,3 +513,10 @@ CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
+
+## Posters Studio media marks
+
+The supplied SVG artwork was rasterized to PNG and is used as monochrome masks in quality badges. The Dolby assets are cropped to their original double-D symbols. The marks identify media formats. All trademarks belong to their respective owners.
+
+- Dolby Vision and Dolby Atmos, Dolby Laboratories. The [Dolby Vision SVG](https://commons.wikimedia.org/wiki/File:Dolby_Vision_%28logo%29.svg) and [Dolby Atmos SVG](https://commons.wikimedia.org/wiki/File:Dolby_Atmos_%28logo%29.svg) are marked public domain as text and simple shapes (PD-textlogo).
+- HDR10+ logo, Samsung Group. The [original SVG](https://commons.wikimedia.org/wiki/File:HDR10%2B_Logo.svg) and its monochrome rendering are available under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).

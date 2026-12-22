@@ -15,6 +15,10 @@ type mediuxAuthFixture struct {
 	calls int
 }
 
+func (s *mediuxAuthFixture) BeginRemote(ctx context.Context) (context.Context, func(), error) {
+	return ctx, func() {}, nil
+}
+
 func (s *mediuxAuthFixture) Preview(_ context.Context, _ int64, _ MediUXPreviewRequest) (any, error) {
 	s.calls++
 	return nil, mediux.AmbiguousError{Types: []mediux.Kind{mediux.Show, mediux.Boxset}}

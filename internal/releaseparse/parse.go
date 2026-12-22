@@ -409,7 +409,7 @@ func parseGroup(raw string) (stem, group, container string) {
 
 // theatreCopyTags are whole-token tags that mark a cinema recording.
 var theatreCopyTags = []string{
-	"MD", "LD",
+	"MD", "LD", "LINE", "MIC",
 	"HD-CAM", "HQ-CAM", "NEWCAM",
 	"TS-RIP", "TCRIP", "TC-RIP",
 	"PDVD", "PREDVD", "PRE-DVD", "PREDVDRIP", "HDPRE",
@@ -437,14 +437,17 @@ func overrideSource(source core.Source, spaced string, floor int, group string) 
 	if group != "" {
 		tags = strings.TrimSuffix(strings.TrimRight(tags, " "), "-"+strings.ToUpper(group))
 	}
-	for _, tag := range theatreCopyTags {
-		if tokenIndex(tags, tag) >= 0 {
-			return core.SourceCam
+	if floor >= 0 {
+		for _, tag := range theatreCopyTags {
+			if tokenIndex(tags, tag) >= 0 {
+				return core.SourceCam
+			}
 		}
 	}
-	// Screeners, R5 retail telecines and workprints are pre-release copies
+	// Screeners, R5/R6 releases and workprints are pre-release copies
 	// whatever disc or web tag rides along ("Movie.2024.SCREENER.WEBRip").
-	if containsAny(metadata, "SCREENER", "DVDSCR", "BDSCR", "WEBSCR", " SCR ", " R5 ", " WORKPRINT ") {
+	if containsAny(metadata, "SCREENER", "DVDSCR", "BDSCR", "WEBSCR", " SCR ", " R5 ", " WORKPRINT ") ||
+		(floor >= 0 && tokenIndex(tags, "R6") >= 0) {
 		return core.SourceScreener
 	}
 	return source

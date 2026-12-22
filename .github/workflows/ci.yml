@@ -271,6 +271,8 @@ jobs:
           - os: ubuntu-latest
             shard: app-3-qr
           - os: ubuntu-latest
+            shard: app-3-restricted-routes
+          - os: ubuntu-latest
             shard: app-3-recovery
           - os: ubuntu-latest
             shard: app-3-restore

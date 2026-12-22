@@ -119,7 +119,10 @@ linux    app-migrations-personalize-viewer  20m      ./internal/app             
 # Q/R and S(a-h) together hit the 20m cap in run 50170515472. Restore
 # tests boot the app repeatedly.
 # Run 50958320551 reached 20m in TestRecoveryGlobalLimits.
-linux    app-3-qr                           20m      ./internal/app                 ^Test[QR]   ^Test(Restore|Recovery)
+# Run 50979473090 reached 20m in RulesMigration after the restricted
+# movie and route sweep fixtures. Give those app starts a separate shard.
+linux    app-3-qr                           20m      ./internal/app                 ^Test[QR]   ^Test(Restore|Recovery|Restricted|Route|Rules)
+linux    app-3-restricted-routes            20m      ./internal/app                 ^Test(Restricted|Route|Rules)  -
 linux    app-3-recovery                     20m      ./internal/app                 ^TestRecovery  -
 linux    app-3-restore                      20m      ./internal/app                 ^TestRestore  -
 linux    app-3-sa-sh                        20m      ./internal/app                 ^TestS[A-Ha-h]  ^TestShutdownDrainsWatchWritesWhileUpgradeIsPending$

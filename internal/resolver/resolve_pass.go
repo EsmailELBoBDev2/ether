@@ -80,10 +80,12 @@ type resolvePass struct {
 	// Choices made before this request. nil when there is none that applies.
 	pin          *Pin
 	pinID        string
-	titleChoice  *ViewerChoice // the version the viewer saved for this title
-	choiceFailed bool          // tryTitleChoice checked titleChoice and it did not play
-	showChoice   *ViewerChoice // the version the viewer saved for the series
-	offer        core.Release  // the concrete release behind a menu entry
+	titleChoice  *ViewerChoice              // the version the viewer saved for this title
+	choiceFailed bool                       // tryTitleChoice checked titleChoice and it did not play
+	showChoice   *ViewerChoice              // the version the viewer saved for the series
+	seriesTried  bool                       // showChoice had its turn ahead of Auto's order
+	besideSeries map[string]*candidateCheck // checks made before or beside a slow showChoice
+	offer        core.Release               // the concrete release behind a menu entry
 	pickedSlot   bool
 	offerFailed  bool
 
@@ -479,6 +481,15 @@ func (pass *resolvePass) cancelLosingChecks() {
 	var winner *core.StagedHealth
 	if pass.resolved != nil {
 		winner = pass.resolved.StagedHealth
+	}
+	for _, check := range pass.besideSeries {
+		select {
+		case <-check.done:
+			if stage := check.result.stagedHealth; stage != nil {
+				pass.playChecks.noteStaged(stage) // one begun by the search has not
+			}
+		default: // kept running for later use
+		}
 	}
 	pass.playChecks.cancelLosingStages(winner)
 }

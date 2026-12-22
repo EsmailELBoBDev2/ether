@@ -173,9 +173,16 @@ func startMoveWriter(t *testing.T, f *moveFixture, db *sql.DB, first int64) *mov
 				return
 			default:
 			}
+			// Keep the 128 MiB fixture guard as a failure check. Pace the
+			// producer at the normal WAL budget, before it takes admission
+			// or the pause mutex the copy uses to check its checkpoints.
+			err := WaitWALBudget(ctx, db)
 			// The checkpoint callback needs pause even when the move has
 			// held background work. Wait for admission before locking it.
-			section, err := BackgroundSection(ctx, db)
+			var section context.Context
+			if err == nil {
+				section, err = BackgroundSection(ctx, db)
+			}
 			if err == nil {
 				w.pause.Lock()
 				err = w.step(section, i)
@@ -821,6 +828,33 @@ func TestOnlineMoveVerifiesJournalDeltas(t *testing.T) {
 	}
 	t.Logf("journal reads per chunk: %v; journal entries retained: %d; final delta: %d entries, %d key", reads, retained, report.Replayed, report.Rechecked)
 	compareMoveContents(t, f.src, f.pg)
+}
+
+func TestOnlineMoveStopsCopyWhenSQLiteLosesCapture(t *testing.T) {
+	f := newMoveFixture(t, 5)
+	chunks := 0
+	m, err := OpenOnlineMove(f.ctx, OnlineMoveOptions{
+		Source: f.src, TargetURL: f.target, ChunkRows: 1,
+		AfterChunk: func(table string, _ int64) error {
+			if table != "move_text" {
+				return nil
+			}
+			chunks++
+			if chunks > 1 {
+				return errors.New("continued copying after capture stopped")
+			}
+			_, err := f.src.ExecContext(f.ctx, `CREATE TABLE move_text_new AS SELECT * FROM move_text;
+				DROP TABLE move_text; ALTER TABLE move_text_new RENAME TO move_text`)
+			return err
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(m.Close)
+	if err := m.Run(f.ctx); !errors.Is(err, ErrMoveCaptureLost) || !strings.Contains(err.Error(), "changes to move_text are no longer recorded") || chunks != 1 {
+		t.Fatalf("copy after capture loss: %d chunks, %v", chunks, err)
+	}
 }
 
 func TestOnlineMoveVerificationReportsMismatchWithoutRowData(t *testing.T) {

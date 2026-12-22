@@ -79,6 +79,8 @@ var (
 	ErrMoveNoKey = errors.New("store: a copied table has no primary key")
 	// ErrMoveUpgradePending means SQLite still has online upgrade work.
 	ErrMoveUpgradePending = errors.New("store: SQLite is still finishing a database update")
+	// ErrMoveTierStaged means SQLite has a catalogue tier copy or cleanup in progress.
+	ErrMoveTierStaged = fmt.Errorf("%w: resume and finish the SQLite catalogue tier migration before moving to PostgreSQL", ErrMoveUpgradePending)
 )
 
 // Move phases, persisted in ether_online_move.
@@ -351,6 +353,9 @@ func OpenOnlineMove(ctx context.Context, o OnlineMoveOptions) (_ *OnlineMove, er
 	}
 	if OnlineUpgrade(ctx, o.Source).Pending() {
 		return nil, ErrMoveUpgradePending
+	}
+	if err := rejectStagedSQLiteTier(ctx, o.Source); err != nil {
+		return nil, err
 	}
 	m := &OnlineMove{o: o, log: log, src: o.Source, byName: map[string]*moveTable{}, repairs: newMoveRepairs(false)}
 	m.progress(OnlineMoveProgress{Stage: "prepare"})

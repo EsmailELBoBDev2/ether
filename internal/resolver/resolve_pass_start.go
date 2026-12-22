@@ -301,6 +301,7 @@ func (pass *resolvePass) tryTitleChoice() passAnswer {
 					}
 					pass.choiceReason = "your saved version choice"
 					pass.rememberedVersion = true
+					pass.addKnownBackups(out.resolution, cands[0])
 					return answered(out.resolution, nil)
 				}
 				pass.choiceFailed = true

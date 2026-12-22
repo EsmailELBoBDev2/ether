@@ -74,7 +74,7 @@ func (pass *resolvePass) prepareCandidates() passAnswer {
 // health check to run behind playback.
 func (pass *resolvePass) tryOptimisticStart() passAnswer {
 	s := pass.s
-	if pass.config.OptimisticStart && !pass.preferTried && vault.KeyOf(pass.candidates[0].rel) == "" &&
+	if pass.config.OptimisticStart && !pass.preferTried && !pass.candidates[0].fetchedBesideSaved() && vault.KeyOf(pass.candidates[0].rel) == "" &&
 		!s.stagedHealthFor(pass.ctx, pass.candidates[0].rel, core.IsOwnerPinnedRelease(pass.ctx, pass.candidates[0].rel.ID)) {
 		if pass.candidates[0].rel.OpensOnDemand() && !core.OnDemandAllowedAt(pass.ctx, pass.candidates[0].rel, 0) {
 			// Nothing ranked below the add-on stream may stand in for it.

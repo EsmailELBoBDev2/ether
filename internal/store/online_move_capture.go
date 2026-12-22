@@ -512,6 +512,12 @@ func installCapture(ctx context.Context, db *sql.DB, tables []*moveTable, armed 
 	capture := newMoveCapture(tables)
 	ctx = withoutCapture(ctx)
 	if err := RunBackgroundTx(ctx, db, func(tx *sql.Tx) error {
+		// The catalogue may have staged its SQLite-only copy while the
+		// PostgreSQL destination was being prepared. Serialize this check
+		// with the first guarded write of the tier migration.
+		if err := rejectStagedSQLiteTier(ctx, tx); err != nil {
+			return err
+		}
 		if err := clearJournal(ctx, tx); err != nil {
 			return err
 		}
@@ -532,6 +538,25 @@ func installCapture(ctx context.Context, db *sql.DB, tables []*moveTable, armed 
 		return tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(seq),0) FROM `+moveJournal).Scan(&head)
 	})
 	return head, err
+}
+
+func rejectStagedSQLiteTier(ctx context.Context, q queryer) error {
+	var hasMeta, staged bool
+	if err := q.QueryRowContext(ctx, `SELECT
+		EXISTS(SELECT 1 FROM main.sqlite_schema WHERE type='table' AND name='catalog_meta'),
+		EXISTS(SELECT 1 FROM main.sqlite_schema WHERE type='table' AND name IN ('catalog_titles_keep','catalog_titles_tierold'))`).Scan(&hasMeta, &staged); err != nil {
+		return err
+	}
+	if hasMeta && !staged {
+		if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM main.catalog_meta WHERE
+			k='tier_migrate_phase' AND v IN ('copy','swap','cleanup','orphans'))`).Scan(&staged); err != nil {
+			return err
+		}
+	}
+	if staged {
+		return ErrMoveTierStaged
+	}
+	return nil
 }
 
 // clearJournal empties the journal and restarts its numbering.
@@ -621,6 +646,24 @@ func MoveCaptureInstalled(ctx context.Context, db *sql.DB) (bool, error) {
 	return n > 0, err
 }
 
+// ErrMoveTableRebuildDeferred means replacing a SQLite table would remove
+// the triggers that record changes for a database move.
+var ErrMoveTableRebuildDeferred = errors.New("store: table rebuild deferred until the database move ends")
+
+// GuardMoveTableReplacement checks the durable capture marker inside the
+// SQLite writer transaction that would replace a table. The same writer
+// lock serializes the check with installing the capture.
+func GuardMoveTableReplacement(ctx context.Context, tx *sql.Tx) error {
+	var active bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM main.ether_move_capture)`).Scan(&active); err != nil {
+		return err
+	}
+	if active {
+		return ErrMoveTableRebuildDeferred
+	}
+	return nil
+}
+
 // RemoveMoveCapture turns off an online move's change capture and empties
 // its journal: a move that failed or was abandoned, or a backup restored
 // from the middle of one. A server that is not moving calls it at start.
@@ -649,9 +692,21 @@ func RemoveMoveCapture(ctx context.Context, db *sql.DB) error {
 // captureIntact reports whether SQLite still records the changes to every
 // copied table with the capture installed for them.
 func captureIntact(ctx context.Context, db *sql.DB, tables []*moveTable) error {
-	g := gateOfDB(ctx, db)
+	current, err := activeMoveCapture(gateOfDB(ctx, db))
+	if err != nil {
+		return err
+	}
+	if current.script != newMoveCapture(tables).script {
+		return fmt.Errorf("%w: the copied tables changed since SQLite began recording", ErrMoveCaptureLost)
+	}
+	return nil
+}
+
+// activeMoveCapture is the cheap check between copy and replay chunks. The
+// write gate records loss as soon as a writer detects a missing trigger.
+func activeMoveCapture(g *writeGate) (*moveCapture, error) {
 	if g == nil {
-		return fmt.Errorf("%w: the database is not a file", ErrMoveCaptureLost)
+		return nil, fmt.Errorf("%w: the database is not a file", ErrMoveCaptureLost)
 	}
 	current := g.capture.Load()
 	if current == nil {
@@ -659,12 +714,9 @@ func captureIntact(ctx context.Context, db *sql.DB, tables []*moveTable) error {
 		if lost := g.captureLost.Load(); lost != nil {
 			why = *lost
 		}
-		return fmt.Errorf("%w: %s", ErrMoveCaptureLost, why)
+		return nil, fmt.Errorf("%w: %s", ErrMoveCaptureLost, why)
 	}
-	if current.script != newMoveCapture(tables).script {
-		return fmt.Errorf("%w: the copied tables changed since SQLite began recording", ErrMoveCaptureLost)
-	}
-	return nil
+	return current, nil
 }
 
 // parseKey reads a journal key: SQL literals (quote() output) separated by

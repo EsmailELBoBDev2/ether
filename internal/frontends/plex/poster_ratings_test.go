@@ -30,7 +30,7 @@ func (s rowPosterImages) Get(context.Context, string, int) ([]byte, string, erro
 	return s.catalogue, "image/png", nil
 }
 
-func (s rowPosterImages) GetPosterForStudio(_ context.Context, title *core.Title, _ string, _ int, _ func(context.Context) string) (artwork.PosterImage, error) {
+func (s rowPosterImages) GetPosterForStudio(_ context.Context, title *core.Title, _, _ string, _ int, _ func(context.Context) string) (artwork.PosterImage, error) {
 	if title.Key == fightClub.Key {
 		return artwork.PosterImage{Data: s.owner, ContentType: "image/png", Source: "owner"}, nil
 	}

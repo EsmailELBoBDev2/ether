@@ -363,6 +363,9 @@ END`,
 // tierPrepareCopy creates catalog_titles_keep, its FTS table and triggers,
 // and the capture triggers on catalog_titles, in one transaction.
 func (c *Catalog) tierPrepareCopy(ctx context.Context) error {
+	if err := c.deferTierWhileMoving(ctx); err != nil {
+		return err
+	}
 	if c.getMeta(ctx, tierMetaPhase) == "copy" {
 		return nil
 	}
@@ -375,6 +378,9 @@ func (c *Catalog) tierPrepareCopy(ctx context.Context) error {
 		return err
 	}
 	defer tx.Rollback()
+	if err := store.GuardMoveTableReplacement(ctx, tx); err != nil {
+		return err
+	}
 	def, err := schemaSQL(ctx, tx, "table", "catalog_titles")
 	if err != nil {
 		return err
@@ -456,6 +462,9 @@ func (c *Catalog) tierCopyBatch(ctx context.Context, tables map[string]bool, col
 		return 0, false, err
 	}
 	defer tx.Rollback()
+	if err := store.GuardMoveTableReplacement(ctx, tx); err != nil {
+		return 0, false, err
+	}
 	var cursorRaw string
 	if err := tx.QueryRowContext(ctx, `SELECT v FROM catalog_meta WHERE k=?`, tierMetaCursor).Scan(&cursorRaw); err != nil {
 		return 0, false, err
@@ -648,7 +657,20 @@ func (c *Catalog) tierIndexDefs(ctx context.Context) ([]tierIndexDef, error) {
 	if err != nil {
 		return nil, err
 	}
-	return defs, c.setMeta(ctx, tierMetaIndex, string(raw))
+	// Record the SQLite index plan under the same gate as the copy. A
+	// move may have armed after the index definitions were read.
+	tx, err := c.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	if err := store.GuardMoveTableReplacement(ctx, tx); err != nil {
+		return nil, err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO catalog_meta(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, tierMetaIndex, string(raw)); err != nil {
+		return nil, err
+	}
+	return defs, tx.Commit()
 }
 
 // tierMissingIndexes completes the swapped table's indexes with those the
@@ -704,6 +726,9 @@ func (c *Catalog) tierMissingIndexes(ctx context.Context) error {
 
 // tierSwap puts the copy in catalog_titles' place in one transaction.
 func (c *Catalog) tierSwap(ctx context.Context, p *TierMigration) error {
+	if err := c.deferTierWhileMoving(ctx); err != nil {
+		return err
+	}
 	if !c.waitTierUnpaused(ctx, p) {
 		return ctx.Err()
 	}
@@ -740,6 +765,9 @@ func (c *Catalog) tierSwap(ctx context.Context, p *TierMigration) error {
 		return err
 	}
 	defer tx.Rollback()
+	if err := store.GuardMoveTableReplacement(ctx, tx); err != nil {
+		return err
+	}
 	tables, err := existingTables(ctx, tx, store.SQLite)
 	if err != nil {
 		return err
@@ -1087,6 +1115,14 @@ func (c *Catalog) setTierHintsOff(ctx context.Context, off bool) error {
 	}
 	c.tier.hintsOff.Store(off)
 	return nil
+}
+
+func (c *Catalog) deferTierWhileMoving(ctx context.Context) error {
+	active, err := store.MoveCaptureInstalled(ctx, c.db)
+	if err == nil && active {
+		return store.ErrMoveTableRebuildDeferred
+	}
+	return err
 }
 
 // loadTierHints restores the pin switch a tier migration left off.

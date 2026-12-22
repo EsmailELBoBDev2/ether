@@ -119,7 +119,10 @@ linux    app-migrations-personalize-viewer  20m      ./internal/app             
 # Q/R and S(a-h) together hit the 20m cap in run 50170515472. Restore
 # tests boot the app repeatedly.
 # Run 50958320551 reached 20m in TestRecoveryGlobalLimits.
-linux    app-3-qr                           20m      ./internal/app                 ^Test[QR]   ^Test(Restore|Recovery)
+# Run 50979473090 reached 20m in RulesMigration after the restricted
+# movie and route sweep fixtures. Give those app starts a separate shard.
+linux    app-3-qr                           20m      ./internal/app                 ^Test[QR]   ^Test(Restore|Recovery|Restricted|Route|Rules)
+linux    app-3-restricted-routes            20m      ./internal/app                 ^Test(Restricted|Route|Rules)  -
 linux    app-3-recovery                     20m      ./internal/app                 ^TestRecovery  -
 linux    app-3-restore                      20m      ./internal/app                 ^TestRestore  -
 linux    app-3-sa-sh                        20m      ./internal/app                 ^TestS[A-Ha-h]  ^TestShutdownDrainsWatchWritesWhileUpgradeIsPending$
@@ -127,7 +130,10 @@ linux    app-shutdown-upgrade               20m      ./internal/app             
 # In runs 50812242850 and 50823326727 the earlier S cases used about 912s
 # before source-offer repair started. Keep its SQLite and PostgreSQL cases
 # together under their own 20m race budget (233.40s measured in isolation).
-linux    app-3-si-sz                        20m      ./internal/app                 ^TestS([^A-Ha-h]|$)  ^Test(StartupBeforeListeningIsConstant|SourceOfferMigrationFailureRepair)$
+# Run 50979473090 reached 20m just two seconds into Stremio. The SQLite
+# upgrade and restore fixtures build separate databases under the race detector.
+linux    app-3-si-sz                        20m      ./internal/app                 ^TestS([^A-Ha-h]|$)  ^Test(StartupBeforeListeningIsConstant$|SourceOfferMigrationFailureRepair$|SQLite)
+linux    app-3-sqlite                       20m      ./internal/app                 ^TestSQLite  -
 linux    app-source-offer-repair            20m      ./internal/app                 ^TestSourceOfferMigrationFailureRepair$  -
 # The startup guardrail seeds a library at 1x and 10x on the current schema
 # and starts a server on each. It was still running after 7m34s when S(i-z)

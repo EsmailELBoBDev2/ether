@@ -56,14 +56,21 @@ export function MetadataCatalogue({
   const policyLocks = useAppOptional()?.boot.locked;
   const keyFixed = policyLocks?.includes(`catalog.${provider.key}`);
   const switchFixed = policyLocks?.includes(
-    source === "tvdb" ? "catalog.tvdbDisabled" : "catalog.tmdbDisabled",
+    source === "tvdb"
+      ? "catalog.tvdbDisabled"
+      : source === "fanart"
+        ? "catalog.fanartDisabled"
+        : "catalog.tmdbDisabled",
   );
   const ready = bundled || fromEnvironment || secretConfigured(storedKey);
   const effectiveKey = key ?? storedKey;
   const allowEmptyTest = (bundled && enabled) || fromEnvironment;
   const busy = saving || test.status === "running";
   const switchLocked =
-    locked || switchFixed || (source === "tvdb" && (fromEnvironment || hasDefault));
+    locked ||
+    switchFixed ||
+    (source === "tvdb" && (fromEnvironment || hasDefault)) ||
+    (source === "fanart" && fromEnvironment);
   const actionLabel = enabled
     ? t("Manage {app}", { app: provider.name })
     : t("Set up {app}", { app: provider.name });
@@ -136,11 +143,9 @@ export function MetadataCatalogue({
         ? t("Ether includes a key. You can use your own.")
         : t("Use your own key");
   const emptyKeyDisconnects =
-    source === "tvdb" &&
+    ((source === "tvdb" && !hasDefault && !builtInAvailable) || source === "fanart") &&
     enabled &&
     !fromEnvironment &&
-    !hasDefault &&
-    !builtInAvailable &&
     !effectiveKey.trim();
   const fields = (
     <>
@@ -289,7 +294,7 @@ const attributionLink = (href: string, name: string) => (
   </a>
 );
 
-/** The credit TMDB's and TheTVDB's terms ask for, on the source's own page beside its logo. */
+/** The credit each source's terms ask for, on the source's own page beside its logo. */
 export function MetadataAttribution({ source }: { source: BuiltinMetadataSource }) {
   return (
     <p className="text-xs text-fg-muted">
@@ -297,12 +302,16 @@ export function MetadataAttribution({ source }: { source: BuiltinMetadataSource 
         ? tx("This product uses the {tmdb} API but is not endorsed or certified by TMDB.", {
             tmdb: attributionLink("https://www.themoviedb.org", "TMDB"),
           })
-        : tx(
-            "Metadata provided by {tvdb}. Please consider adding missing information or subscribing.",
-            {
-              tvdb: attributionLink("https://thetvdb.com/subscribe", "TheTVDB"),
-            },
-          )}
+        : source === "tvdb"
+          ? tx(
+              "Metadata provided by {tvdb}. Please consider adding missing information or subscribing.",
+              {
+                tvdb: attributionLink("https://thetvdb.com/subscribe", "TheTVDB"),
+              },
+            )
+          : tx("Artwork provided by {fanart}.", {
+              fanart: attributionLink("https://fanart.tv", "Fanart.tv"),
+            })}
     </p>
   );
 }

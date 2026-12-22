@@ -392,8 +392,22 @@ describe("Metadata › Posters", () => {
     );
   });
 
-  it("pins one title's poster in a drawer from the header actions menu", async () => {
-    const { fake } = renderAppWith("/metadata/artwork", metadataRoutes());
+  it("labels Fanart and TMDB choices, saves tags, and can select an automatic backdrop", async () => {
+    const baseline = metadataRoutes();
+    const { fake } = renderAppWith(
+      "/metadata/artwork",
+      (method, path, body) =>
+        path.startsWith("/discovery/overlays/variants/")
+          ? {
+              posters: [
+                { path: "/a.jpg", language: "en" },
+                { path: "https://assets.fanart.tv/fanart/movies/1/movieposter/alternate.jpg" },
+              ],
+              backdrops: [{ path: "/bd.jpg" }],
+            }
+          : baseline(method, path, body),
+      { envMetadataKeys: ["fanart"] },
+    );
     const menuBtn = await screen.findByRole("button", { name: "Poster studio actions" }, WAIT);
     fireEvent.click(menuBtn);
     fireEvent.click(await screen.findByRole("menuitem", { name: "Title artwork…" }, WAIT));
@@ -409,15 +423,33 @@ describe("Metadata › Posters", () => {
     await within(drawer).findByRole("button", {
       name: new RegExp(`^Change title: ${title.title}`),
     });
-    fireEvent.click(within(drawer).getByRole("tab", { name: "TMDB" }));
-    fireEvent.click(await within(drawer).findByRole("button", { name: "Pin poster (en)" }));
-    fireEvent.click(within(drawer).getByRole("button", { name: "Backdrop" }));
-    fireEvent.click(await screen.findByRole("option", { name: /Backdrop 1/ }, WAIT));
+    fireEvent.click(await within(drawer).findByRole("tab", { name: "TMDB & Fanart.tv" }));
+    fireEvent.click(await within(drawer).findByRole("button", { name: "TMDB (1)" }));
+    expect(
+      within(within(drawer).getByRole("region", { name: "Posters" })).getByText("TMDB"),
+    ).toBeVisible();
+    expect(within(drawer).queryByLabelText("Tags")).toBeNull();
+    fireEvent.click(within(drawer).getByRole("button", { name: "Pin poster (en)" }));
+    fireEvent.change(within(drawer).getByLabelText("Tags"), { target: { value: "Drama, Actor" } });
+    const backdrop = within(drawer).getByRole("region", { name: "Backdrop" });
+    const automatic = within(backdrop).getByRole("button", { name: "Automatic textless backdrop" });
+    const manual = within(backdrop).getByRole("button", { name: "Pin backdrop 1 (textless)" });
+    expect(within(backdrop).getAllByRole("button")[0]).toBe(automatic);
+    expect(automatic).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(manual);
+    expect(automatic).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(automatic);
+    expect(automatic).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(manual);
     fireEvent.click(within(drawer).getByRole("button", { name: "Save title artwork" }));
     await waitFor(() =>
       expect(
         calls(fake, "PUT", `/discovery/overlays/artwork/${title.key}`).at(-1)?.body,
-      ).toMatchObject({ pinnedPoster: "/a.jpg", pinnedBackdrop: "/bd.jpg" }),
+      ).toMatchObject({
+        pinnedPoster: "/a.jpg",
+        pinnedBackdrop: "/bd.jpg",
+        posters: [{ path: "/a.jpg", tags: ["Drama", "Actor"] }],
+      }),
     );
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Title artwork" })).toBeNull());
   });

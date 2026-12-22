@@ -629,3 +629,27 @@ it.each(["Napisy24", "NapiProjekt"])("tests %s with no account fields", async (n
   fireEvent.click(test);
   expect((await screen.findAllByText(/Connected/)).length).toBeGreaterThan(0);
 });
+
+it("tests and stores the Fanart.tv key and lists it as a poster source", async () => {
+  const { fake } = renderApp("/services/overview");
+  const toggle = await screen.findByRole("switch", { name: "Fanart.tv enabled" });
+  expect(toggle).not.toBeChecked();
+  fireEvent.click(toggle);
+  const dialog = await screen.findByRole("dialog", { name: "Set up Fanart.tv" });
+  fireEvent.change(within(dialog).getByLabelText("API key"), {
+    target: { value: "fixture-personal-key" },
+  });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Test" }));
+  await waitFor(() => expect(calls(fake, "POST", "/test/fanart")).toHaveLength(1));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Save and enable" }));
+  const manage = await screen.findByRole("link", { name: "Manage Fanart.tv" });
+  expect(toggle).toBeChecked();
+  expect(fake.state.config.catalog.fanartKey).toBe("••••");
+  const res = await fake.fetch("/ether/api/discovery/overlays/poster-sources");
+  const { sources, order } = await res.json();
+  expect(sources).toContainEqual(expect.objectContaining({ id: "fanart", configured: true }));
+  expect(order).not.toContain("fanart");
+  fireEvent.click(manage);
+  expect(await screen.findByRole("heading", { name: "Fanart.tv" })).toBeVisible();
+  expect(screen.getByText(/^Artwork provided by/)).toBeVisible();
+});

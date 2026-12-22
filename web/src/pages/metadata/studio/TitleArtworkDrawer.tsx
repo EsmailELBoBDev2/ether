@@ -32,7 +32,14 @@ import { useLocale } from "../../../i18n/react";
 import { API_BASE, api, apiFetch } from "../../../lib/api";
 import type { TitleCard } from "../../../lib/contract";
 import { useAsync } from "../../../lib/hooks";
+import { metadataSources } from "../../../lib/metadataSources";
 import { titleScheduleApi } from "../../libraries/browser/titleSchedule";
+import {
+  ArtworkGallery,
+  ArtworkGalleryFilter,
+  ArtworkGalleryFilters,
+  ArtworkGalleryTile,
+} from "./ArtworkGallery";
 import { MediuxSets } from "./MediuxSets";
 
 export type TitleArtworkTab = "mediux" | "tmdb" | "plugins" | "upload";
@@ -119,14 +126,6 @@ export function ArtworkActionsMenu({
 /** A collection the server can address with a rating key (not every collection has one). */
 type CollectionTarget = { key: string; name: string };
 
-function displayLanguage(locale: string, code: string) {
-  try {
-    return new Intl.DisplayNames([locale], { type: "language" }).of(code) ?? code;
-  } catch {
-    return code;
-  }
-}
-
 const seasonLabel = (n: number) =>
   n === 0 ? t("Specials") : t("Season {number}", { number: String(n) });
 
@@ -206,14 +205,27 @@ export function TitleArtworkDrawer({
     [pickerOpen],
   );
 
+  const sources = useAsync(
+    (signal) => (open ? metadataSources(signal) : Promise.resolve([])),
+    [open],
+  );
+  const fanartConfigured = sources.data?.some(
+    ({ id, configured }) => id === "fanart" && configured,
+  );
+
   const tabs = useMemo(
     () => [
       { key: "mediux", label: t("MediUX Sets") },
-      { key: "tmdb", label: t("TMDB") },
+      {
+        key: "tmdb",
+        label: fanartConfigured
+          ? t("{first} & {second}", { first: "TMDB", second: "Fanart.tv" })
+          : t("TMDB"),
+      },
       { key: "plugins", label: t("Plugins") },
       { key: "upload", label: t("Upload") },
     ],
-    [locale],
+    [locale, fanartConfigured],
   );
 
   const target =
@@ -404,7 +416,7 @@ export function TitleArtworkDrawer({
               )}
             </p>
           ) : tab === "tmdb" ? (
-            <TmdbChoices
+            <CatalogueChoices
               target={target}
               lang={lang}
               footer={footerEl}
@@ -508,8 +520,57 @@ function PartPicker({
   );
 }
 
-/** TMDB's alternates for the title, a season poster or an episode still, with pins. */
-function TmdbChoices({
+const FANART_IMAGES = "https://assets.fanart.tv/fanart/";
+
+function variantThumbSrc(path: string, tmdbSize: string): string {
+  if (isFanartVariant(path)) {
+    const size = tmdbSize === "w185" ? "preview" : "bigpreview";
+    return `https://assets.fanart.tv/${size}/${path.slice(FANART_IMAGES.length)}`;
+  }
+  return path.startsWith("https://artworks.thetvdb.com/")
+    ? path
+    : `https://image.tmdb.org/t/p/${tmdbSize}${path}`;
+}
+
+function isFanartVariant(path: string): boolean {
+  return path.startsWith(FANART_IMAGES);
+}
+
+function variantSource(path: string) {
+  if (isFanartVariant(path)) return "Fanart.tv";
+  if (path.startsWith("https://artworks.thetvdb.com/")) return "TVDB";
+  return "TMDB";
+}
+
+function VariantLabels({
+  variant,
+  unknownLanguage,
+}: {
+  variant: Variant;
+  unknownLanguage?: boolean;
+}) {
+  return (
+    <span className="pointer-events-none absolute inset-x-1.5 bottom-1.5 z-10 flex flex-wrap gap-1 text-[10px] font-medium text-white">
+      {!variant.language && !unknownLanguage ? (
+        <span className="rounded bg-black/70 px-1.5 py-0.5">{t("Textless")}</span>
+      ) : null}
+      <span className="ml-auto rounded bg-black/70 px-1.5 py-0.5">
+        {variantSource(variant.path)}
+      </span>
+    </span>
+  );
+}
+
+function savedVariants(variants: Variant[] | undefined, pinned: string | undefined) {
+  const manual = variants?.find(
+    (variant) => variant.path === pinned && isFanartVariant(variant.path),
+  );
+  const catalogue = variants?.filter((variant) => !isFanartVariant(variant.path)) ?? [];
+  return manual ? [manual, ...catalogue.slice(0, 49)] : catalogue.slice(0, 50);
+}
+
+/** Catalogue alternates for a title, season poster or episode still. */
+function CatalogueChoices({
   target,
   lang,
   footer,
@@ -522,12 +583,19 @@ function TmdbChoices({
   onCancel: () => void;
   onSaved: () => void;
 }) {
-  const { locale } = useLocale();
+  const tagsInputId = useId();
   const [art, setArt] = useState<Art>({ posters: [], backdrops: [] });
   const [choices, setChoices] = useState<Art | null>(null);
   const [loadError, setLoadError] = useState<unknown>(null);
   const [saveError, setSaveError] = useState<unknown>(null);
   const [saving, setSaving] = useState(false);
+  const [sourceFilter, setSourceFilter] = useState("all");
+  const [textlessOnly, setTextlessOnly] = useState(false);
+
+  useEffect(() => {
+    setSourceFilter("all");
+    setTextlessOnly(false);
+  }, [target.key]);
 
   useEffect(() => {
     const ctl = new AbortController();
@@ -568,7 +636,11 @@ function TmdbChoices({
           ? { pinnedPoster: art.pinnedPoster ?? "" }
           : target.type === "episode"
             ? { pinnedStill: art.pinnedStill ?? "" }
-            : art;
+            : {
+                ...art,
+                posters: savedVariants(art.posters, art.pinnedPoster),
+                backdrops: savedVariants(art.backdrops, art.pinnedBackdrop),
+              };
       await apiFetch(`/discovery/overlays/artwork/${target.key}`, {
         method: "PUT",
         body: JSON.stringify(body),
@@ -613,72 +685,150 @@ function TmdbChoices({
   const stills = target.type === "episode";
   const posterList = stills ? (choices.stills ?? []) : (choices.posters ?? []);
   const pinnedKey: "pinnedPoster" | "pinnedStill" = stills ? "pinnedStill" : "pinnedPoster";
+  const counts = new Map<string, number>();
+  for (const variant of posterList) {
+    const name = variantSource(variant.path);
+    counts.set(name, (counts.get(name) ?? 0) + 1);
+  }
+  const textlessCount = posterList.filter((variant) => !variant.language).length;
+  const showSourceFilters = !stills && counts.size > 1;
+  const showTextlessFilter = !stills && textlessCount > 0 && textlessCount < posterList.length;
+  const visiblePosters = stills
+    ? posterList
+    : posterList.filter(
+        (variant) =>
+          (sourceFilter === "all" || sourceFilter === variantSource(variant.path)) &&
+          (!textlessOnly || !variant.language),
+      );
+  const availableBackdrops = choices.backdrops ?? [];
+  const savedBackdrop = art.pinnedBackdrop;
+  const unavailableBackdrop =
+    savedBackdrop && !availableBackdrops.some((variant) => variant.path === savedBackdrop)
+      ? { path: savedBackdrop }
+      : null;
+  const backdrops: Variant[] = unavailableBackdrop
+    ? [unavailableBackdrop, ...availableBackdrops]
+    : availableBackdrops;
+  const pinMarker = (
+    <>
+      <Pin size={11} aria-hidden /> {t("Pinned")}
+    </>
+  );
 
   return (
     <div className="space-y-6">
       {saveError ? <MutationError error={saveError} /> : null}
       <section className="space-y-3" aria-label={stills ? t("Episode stills") : t("Posters")}>
-        <h3 className="text-sm font-semibold text-fg">
-          {stills ? t("Episode still") : t("Poster")}
-        </h3>
-        {posterList.length ? (
-          <div className={cn("grid gap-3", stills ? "grid-cols-2" : "grid-cols-2 sm:grid-cols-4")}>
-            {posterList.map((variant) => {
-              const pinned = art[pinnedKey] === variant.path;
-              return (
-                <div key={variant.path} className="space-y-2">
-                  <button
-                    type="button"
-                    aria-pressed={pinned}
-                    aria-label={
-                      stills
-                        ? t("Pin still {path}", { path: variant.path })
-                        : variant.language
-                          ? t("Pin poster ({language})", { language: variant.language })
-                          : t("Pin poster (textless)")
-                    }
-                    className={cn(
-                      "relative block w-full overflow-hidden rounded-lg border-2",
-                      pinned ? "border-primary" : "border-transparent",
-                    )}
-                    onClick={() => setArt({ ...art, [pinnedKey]: pinned ? "" : variant.path })}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-sm font-semibold text-fg">
+            {stills ? t("Episode still") : t("Poster")}
+          </h3>
+          {showSourceFilters || showTextlessFilter ? (
+            <ArtworkGalleryFilters label={t("Filter by source")}>
+              {showSourceFilters ? (
+                <>
+                  <ArtworkGalleryFilter
+                    active={sourceFilter === "all"}
+                    onClick={() => setSourceFilter("all")}
                   >
-                    <Artwork
-                      src={`https://image.tmdb.org/t/p/${stills ? "w300" : "w185"}${variant.path}`}
-                      alt={
-                        stills
-                          ? t("Episode still")
-                          : variant.language
-                            ? t("Poster ({language})", { language: variant.language })
-                            : t("Poster (textless)")
-                      }
-                      className={stills ? "aspect-video" : "aspect-[2/3]"}
-                    />
-                    {pinned ? (
-                      <span className="absolute left-1.5 top-1.5 inline-flex items-center gap-1 rounded bg-primary px-1.5 py-0.5 text-[11px] font-medium text-primary-fg">
-                        <Pin size={11} /> {t("Pinned")}
-                      </span>
-                    ) : null}
-                  </button>
-                  {!stills && target.type === "title" ? (
-                    <ListInput
-                      ariaLabel={t("Focus tags for {path}", { path: variant.path })}
-                      placeholder={t("Drama, actor name")}
-                      value={art.posters?.find((p) => p.path === variant.path)?.tags ?? []}
-                      onChange={(tags) =>
-                        setArt((current) => ({
-                          ...current,
-                          posters:
-                            current.posters?.map((p) =>
-                              p.path === variant.path ? { ...p, tags: tags.map(String) } : p,
-                            ) ?? [],
-                        }))
-                      }
-                    />
-                  ) : null}
-                </div>
+                    {t("All ({count})", { count: posterList.length })}
+                  </ArtworkGalleryFilter>
+                  {[...counts].map(([source, count]) => (
+                    <ArtworkGalleryFilter
+                      key={source}
+                      active={sourceFilter === source}
+                      onClick={() => setSourceFilter(source)}
+                    >
+                      {t("{source} ({count})", { source, count })}
+                    </ArtworkGalleryFilter>
+                  ))}
+                </>
+              ) : null}
+              {showTextlessFilter ? (
+                <ArtworkGalleryFilter
+                  active={textlessOnly}
+                  onClick={() => setTextlessOnly((on) => !on)}
+                >
+                  {t("{source} ({count})", { source: t("Textless"), count: textlessCount })}
+                </ArtworkGalleryFilter>
+              ) : null}
+            </ArtworkGalleryFilters>
+          ) : null}
+        </div>
+        {visiblePosters.length ? (
+          <ArtworkGallery columns={stills ? 2 : 4}>
+            {visiblePosters.map((variant) => {
+              const pinned = art[pinnedKey] === variant.path;
+              const description = stills
+                ? t("Episode still")
+                : variant.language
+                  ? t("Poster ({language})", { language: variant.language })
+                  : t("Poster (textless)");
+              return (
+                <ArtworkGalleryTile
+                  key={variant.path}
+                  selected={pinned}
+                  marker={pinned ? pinMarker : undefined}
+                  action={{
+                    "aria-pressed": pinned,
+                    "aria-label": stills
+                      ? t("Pin still {path}", { path: variant.path })
+                      : variant.language
+                        ? t("Pin poster ({language})", { language: variant.language })
+                        : t("Pin poster (textless)"),
+                    onClick: () => setArt({ ...art, [pinnedKey]: pinned ? "" : variant.path }),
+                  }}
+                  image={
+                    <>
+                      <Artwork
+                        src={variantThumbSrc(variant.path, stills ? "w300" : "w185")}
+                        fallbackSrc={isFanartVariant(variant.path) ? variant.path : undefined}
+                        alt={description}
+                        className={stills ? "aspect-video" : "aspect-[2/3]"}
+                      />
+                      {!stills ? <VariantLabels variant={variant} /> : null}
+                    </>
+                  }
+                  caption={
+                    pinned && target.type === "title" ? (
+                      <div className="space-y-1.5">
+                        <label htmlFor={tagsInputId} className="block text-xs font-medium text-fg">
+                          {t("Tags")}
+                        </label>
+                        <ListInput
+                          id={tagsInputId}
+                          placeholder={t("Drama, actor name")}
+                          value={art.posters?.find((p) => p.path === variant.path)?.tags ?? []}
+                          onChange={(tags) =>
+                            setArt((current) => ({
+                              ...current,
+                              posters: current.posters?.map((p) =>
+                                p.path === variant.path ? { ...p, tags: tags.map(String) } : p,
+                              ),
+                            }))
+                          }
+                        />
+                      </div>
+                    ) : null
+                  }
+                />
               );
             })}
+          </ArtworkGallery>
+        ) : posterList.length > 0 ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-bg-subtle px-3 py-2.5 text-xs text-fg-muted">
+            <span>{t("No posters match the current filters.")}</span>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                setSourceFilter("all");
+                setTextlessOnly(false);
+              }}
+            >
+              {t("Show all")}
+            </Button>
           </div>
         ) : (
           <p className="flex items-center gap-2 text-sm text-fg-muted">
@@ -690,62 +840,61 @@ function TmdbChoices({
         )}
       </section>
       {target.type === "title" ? (
-        <section className="space-y-2">
-          <label htmlFor="pinned-backdrop" className="block text-sm font-semibold text-fg">
-            {t("Backdrop")}
-          </label>
-          <div className="metadata-backdrops">
-            {choices.backdrops?.map((v, index) => (
-              <button
-                type="button"
-                key={v.path}
-                aria-label={
-                  v.language
-                    ? t("Pin backdrop {number} ({language})", {
-                        number: index + 1,
-                        language: v.language,
-                      })
-                    : t("Pin backdrop {number} (textless)", { number: index + 1 })
-                }
-                aria-pressed={art.pinnedBackdrop === v.path}
-                onClick={() =>
-                  setArt({
-                    ...art,
-                    pinnedBackdrop: art.pinnedBackdrop === v.path ? "" : v.path,
-                  })
-                }
-                className={cn(
-                  "overflow-hidden rounded-lg border-2",
-                  art.pinnedBackdrop === v.path ? "border-primary" : "border-transparent",
-                )}
-              >
-                <Artwork
-                  src={`https://image.tmdb.org/t/p/w300${v.path}`}
-                  alt={t("Backdrop {number}", { number: index + 1 })}
-                  className="aspect-video"
+        <section className="space-y-3" aria-label={t("Backdrop")}>
+          <h3 className="text-sm font-semibold text-fg">{t("Backdrop")}</h3>
+          <ArtworkGallery columns={3}>
+            <ArtworkGalleryTile
+              selected={!savedBackdrop}
+              action={{
+                "aria-label": t("Automatic textless backdrop"),
+                "aria-pressed": !savedBackdrop,
+                onClick: () => setArt({ ...art, pinnedBackdrop: "" }),
+              }}
+              image={
+                <span className="grid aspect-video place-content-center gap-2 bg-bg-subtle text-center text-xs font-medium text-fg">
+                  <ImageIcon size={18} aria-hidden className="mx-auto text-fg-muted" />
+                  {t("Automatic")}
+                </span>
+              }
+            />
+            {backdrops.map((variant, index) => {
+              const pinned = savedBackdrop === variant.path;
+              return (
+                <ArtworkGalleryTile
+                  key={variant.path}
+                  selected={pinned}
+                  marker={pinned ? pinMarker : undefined}
+                  action={{
+                    "aria-label":
+                      unavailableBackdrop === variant
+                        ? t("Pinned")
+                        : variant.language
+                          ? t("Pin backdrop {number} ({language})", {
+                              number: index + 1,
+                              language: variant.language,
+                            })
+                          : t("Pin backdrop {number} (textless)", { number: index + 1 }),
+                    "aria-pressed": pinned,
+                    onClick: () => setArt({ ...art, pinnedBackdrop: variant.path }),
+                  }}
+                  image={
+                    <>
+                      <Artwork
+                        src={variantThumbSrc(variant.path, "w300")}
+                        fallbackSrc={isFanartVariant(variant.path) ? variant.path : undefined}
+                        alt={t("Backdrop {number}", { number: index + 1 })}
+                        className="aspect-video"
+                      />
+                      <VariantLabels
+                        variant={variant}
+                        unknownLanguage={unavailableBackdrop === variant}
+                      />
+                    </>
+                  }
                 />
-              </button>
-            ))}
-          </div>
-          <SearchSelect
-            id="pinned-backdrop"
-            ariaLabel={t("Backdrop")}
-            value={art.pinnedBackdrop || ""}
-            options={[
-              { value: "", label: t("Automatic textless backdrop") },
-              ...(art.pinnedBackdrop &&
-              !(choices.backdrops ?? []).some((v) => v.path === art.pinnedBackdrop)
-                ? [{ value: art.pinnedBackdrop, label: t("Pinned") }]
-                : []),
-              ...(choices.backdrops ?? []).map((v, index) => ({
-                value: v.path,
-                label: t("Backdrop {number}", { number: index + 1 }),
-                hint: v.language ? displayLanguage(locale, v.language) : t("Textless"),
-              })),
-            ]}
-            onChange={(pinnedBackdrop) => setArt({ ...art, pinnedBackdrop })}
-            {...searchSelectLabels()}
-          />
+              );
+            })}
+          </ArtworkGallery>
         </section>
       ) : null}
       <FooterPortal target={footer}>{actions}</FooterPortal>

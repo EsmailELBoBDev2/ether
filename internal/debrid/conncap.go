@@ -24,7 +24,7 @@ const resetCooldown = 3 * time.Minute
 
 // connCap counts open connections per dial address and makes a dial wait,
 // after asking the transports to drop idle connections, rather than exceed
-// the limit.
+// the limit. A dial that waits only for its spacing leaves them alone.
 type connCap struct {
 	limit     int
 	closeIdle func()
@@ -228,10 +228,13 @@ func (c *connCap) acquire(ctx context.Context, addr string) error {
 			until = c.nextDial[addr]
 		}
 		waited = true
+		full := c.open[addr] >= lim
 		freed := c.freed
 		c.mu.Unlock()
-		if !asked && c.closeIdle != nil {
-			// Idle keep-alives are the cheapest connections to give back.
+		if full && !asked && c.closeIdle != nil {
+			// Idle keep-alives are the cheapest connections to give back. A
+			// dial that only waits for its spacing needs no slot: closing
+			// them for it makes the next requests dial again too.
 			asked = true
 			go c.closeIdle()
 		}

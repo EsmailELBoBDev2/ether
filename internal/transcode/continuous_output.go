@@ -110,6 +110,7 @@ type continuousSegmentIndex struct {
 	policyTags               map[int64][]any
 	enc                      *continuousEncoder
 	mu                       sync.Mutex
+	generations              []continuousGeneration // oldest first; one per encoder run with listed media
 	segments                 []Segment
 	startSeq                 int64
 	next                     int64
@@ -174,7 +175,7 @@ func newContinuousSegmentIndex(e *continuousEncoder) *continuousSegmentIndex {
 		bandwidth = videoBitrate(core.MediaInfo{}, d) + max(d.AudioBitrateKbps, 128)
 	}
 	startSeq := max(e.req.StartSeq, 0)
-	return &continuousSegmentIndex{enc: e, startSeq: startSeq, next: startSeq, policySeq: startSeq, duration: time.Second * time.Duration(g*f.FPSDen) / time.Duration(f.FPSNum), changed: make(chan struct{}), kicks: make(chan struct{}, 1), width: w, height: h, bandwidth: bandwidth * 1000}
+	return &continuousSegmentIndex{generations: []continuousGeneration{newContinuousGeneration(startSeq)}, enc: e, startSeq: startSeq, next: startSeq, policySeq: startSeq, duration: time.Second * time.Duration(g*f.FPSDen) / time.Duration(f.FPSNum), changed: make(chan struct{}), kicks: make(chan struct{}, 1), width: w, height: h, bandwidth: bandwidth * 1000}
 }
 
 // kick refreshes the index as soon as the store receives a file.
@@ -235,7 +236,8 @@ func (s *continuousSegmentIndex) refresh() {
 				}
 			}
 			s.codecs = strings.Join(codecs, ",")
-			s.initRaw = append(s.initRaw[:0], b...)
+			s.initRaw = bytes.Clone(b)
+			s.noteInitLocked()
 		}
 	}
 	// A machine suspend can outlast the live window. Recover the retained
@@ -270,6 +272,10 @@ func (s *continuousSegmentIndex) refresh() {
 		if !ok {
 			break
 		}
+		generation, ready := s.publishingGenerationLocked()
+		if !ready {
+			break
+		}
 		// Only the muxers' shared finished prefix is visible, so a viewer can
 		// change delivery format at any boundary.
 		segment := s.segment(s.next)
@@ -279,9 +285,11 @@ func (s *continuousSegmentIndex) refresh() {
 		}
 		s.noteLagLocked(segment, received)
 		segment.PolicyTags = s.policyTags[s.next]
+		segment.Generation = generation
 		delete(s.policyTags, s.next)
+		segment.Bytes = s.enc.store.size(s.ts(s.next))
 		s.segments = append(s.segments, segment)
-		s.notePublishedLocked(s.enc.store.size(s.ts(s.next)), segment.Duration)
+		s.notePublishedLocked(segment.Bytes, segment.Duration)
 		s.next++
 		s.evictLocked()
 		close(s.changed)
@@ -296,15 +304,45 @@ func (s *continuousSegmentIndex) liveCount() int {
 	return max(6, continuousWindow(s.enc.req.DVRLiveWindow, cut))
 }
 
+// fetchGrace keeps a segment readable after it leaves the offered window, for a
+// player still fetching from the last playlist that listed it.
+const fetchGrace = 30 * time.Second
+
+// memoryCount is how many segments the store keeps in memory. An output without
+// rewind has no other copy, so it covers the live window, the grace after it and
+// the shorter opening segments.
+func (s *continuousSegmentIndex) memoryCount() int {
+	cut := s.enc.req.SegmentDuration
+	if cut <= 0 {
+		cut = s.duration
+	}
+	grace := continuousWindow(fetchGrace, cut)
+	if s.enc.req.DVRWindow > 0 {
+		return max(grace, s.liveCount())
+	}
+	_, opening, _ := continuousLadder(s.enc.req.Source, cut, s.enc.req.LiveSource)
+	return grace + s.liveCount() + len(opening) + 1
+}
+
 func (s *continuousSegmentIndex) evictLocked() {
 	if len(s.segments) == 0 {
 		return
 	}
 	latest := s.segments[len(s.segments)-1]
-	liveCount := s.liveCount()
+	liveCount, window := s.liveCount(), s.enc.req.DVRWindow
+	if window > 0 {
+		window += fetchGrace
+	} else {
+		// Opening segments are short: count time, not segments.
+		cut := s.enc.req.SegmentDuration
+		if cut <= 0 {
+			cut = s.duration
+		}
+		window = time.Duration(liveCount)*cut + fetchGrace
+	}
 	for len(s.segments) > 1 {
 		first := s.segments[0]
-		evict := LiveDVREvict(len(s.segments), liveCount, first.Start.Add(first.Duration).Sub(s.start), latest.Start.Add(latest.Duration).Sub(s.start), s.enc.req.DVRWindow)
+		evict := LiveDVREvict(len(s.segments), liveCount, first.Start.Add(first.Duration).Sub(s.start), latest.Start.Add(latest.Duration).Sub(s.start), window)
 		if !evict && s.enc.store.dvr != nil && len(s.segments) > liveCount {
 			evict = first.Seq < s.enc.store.dvr.Floor() || !s.enc.store.retained(s.ts(first.Seq)) || !s.enc.store.retained(s.mp4(first.Seq))
 		}
@@ -314,6 +352,9 @@ func (s *continuousSegmentIndex) evictLocked() {
 		s.segments = s.segments[1:]
 		s.enc.store.remove(s.ts(first.Seq))
 		s.enc.store.remove(s.mp4(first.Seq))
+	}
+	for len(s.generations) > 1 && s.generations[1].firstSeq <= s.segments[0].Seq {
+		s.generations = s.generations[1:]
 	}
 }
 
@@ -437,7 +478,7 @@ func (s *continuousSegmentIndex) Playable(segments []Segment, fmp4, warm bool) b
 		}
 	}
 	store := s.enc.store
-	if fmp4 && !store.retained("init.mp4") {
+	if fmp4 && !s.hasInit(segments[0].Generation) {
 		return false
 	}
 	for _, segment := range segments {
@@ -459,7 +500,10 @@ func (s *continuousSegmentIndex) ServeFMP4(w http.ResponseWriter, r *http.Reques
 	s.serve(w, r, seq, true)
 }
 func (s *continuousSegmentIndex) ServeInit(w http.ResponseWriter, r *http.Request) {
-	s.serveFile(w, r, "init.mp4", true)
+	s.mu.Lock()
+	init, _ := s.newestInitLocked()
+	s.mu.Unlock()
+	serveContinuousInit(w, r, init, "video/mp4")
 }
 
 // Apple players stop a live item whose playlist gains no segment for 1.5
@@ -538,15 +582,17 @@ func continuousWindow(window, duration time.Duration) int {
 	return max(1, int((window+duration-1)/duration))
 }
 
-// recordPolicy follows the encoder tick clock, including short startup GOPs.
+// recordPolicy follows the clock of the media being encoded, including short
+// startup GOPs: tick counts the pictures the segments are really made of.
 // Tags are accumulated before media can publish and released with DVR eviction.
 func (s *continuousSegmentIndex) recordPolicy(tick int64, tags []any) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	baseStart, _ := continuousSegmentFrames(s.enc.req.Source, s.enc.req.SegmentDuration, s.enc.req.LiveSource, s.startSeq)
 	start, frames := continuousSegmentFrames(s.enc.req.Source, s.enc.req.SegmentDuration, s.enc.req.LiveSource, s.policySeq)
-	if tick >= (start-baseStart)+frames {
+	for tick >= (start-baseStart)+frames {
 		s.policySeq++
+		start, frames = continuousSegmentFrames(s.enc.req.Source, s.enc.req.SegmentDuration, s.enc.req.LiveSource, s.policySeq)
 	}
 	if s.policyTags == nil {
 		s.policyTags = make(map[int64][]any)

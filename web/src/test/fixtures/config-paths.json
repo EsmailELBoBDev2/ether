@@ -473,6 +473,7 @@
   "transcode.abrLadder",
   "transcode.abrLadderUnderCopy",
   "transcode.acceptRemoteTranscodes",
+  "transcode.automaticLimitMigrated",
   "transcode.fastStart",
   "transcode.fastStartMaxHeight",
   "transcode.fastStartSegment",

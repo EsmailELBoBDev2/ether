@@ -2,6 +2,7 @@ package resolver
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -9,6 +10,57 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 )
+
+func TestReadyUHDChannelOpeningUsesAuthorizedNativeAndCachedSources(t *testing.T) {
+	ctx := t.Context()
+	title := matrixTitle()
+	local := withParsed(rel("local-uhd", "The.Signal.1999.2160p.WEB-DL.H.265-GRP.mkv", 8000))
+	local.Protocol, local.GUID = "direct", "local-file:42"
+	local.TitleIDs, local.TitleIDsEchoed = title.IDs, true
+	ordinary := withParsed(rel("ordinary", "The.Signal.1999.1080p.WEB-DL.H.264-GRP", 2400))
+	remote := withParsed(rel("cached-uhd", "The.Signal.1999.2160p.WEB-DL.H.265-GRP", 8000))
+	remote.Protocol, remote.InfoHash = core.ProtocolTorrent, hashA
+	idx := &nativeLocalTestIndexer{localLib: 7, localRel: local, remote: remote}
+	cfg := testCfg()
+	cfg.Quality.Default = "4K"
+	s := New(idx, fakeHealth{}, nil, cfg, Options{})
+	defer s.Close()
+	s.rememberSearchResults(searchRequestFor(title), []core.Release{ordinary, remote})
+	s.markVerified(ctx, ordinary.ID)
+	req := core.ResolveRequest{Title: title, User: &core.User{ID: 2, AllowedLibraries: []core.LibraryID{7}}, Client: webCaps()}
+	req.Client.BroadcastBitrateKbps = 6000
+	req.Client.BroadcastPreloadSource, req.Client.BroadcastSourceMaxHeight = true, 2160
+	req.Client.MaxHeight, req.Client.MaxBitrateKbps = 2160, 0
+	req.Client.VideoCodecs = []string{"h264", "hevc"}
+
+	if got, ok := s.ReadyChannelRelease(ctx, req); !ok || got.ID != local.ID {
+		t.Fatalf("authorized local inventory: %q (%v)", got.ID, ok)
+	}
+	req.Client.BroadcastReadyRelease = local.ID
+	if got, err := s.ResolveReadyChannel(ctx, req); err != nil || got.Release.ID != local.ID {
+		t.Fatalf("exact local source: %#v (%v)", got, err)
+	}
+	req.User = &core.User{ID: 2, AllowedLibraries: []core.LibraryID{8}}
+	if got, err := s.ResolveReadyChannel(ctx, req); !errors.Is(err, core.ErrNotAvailable) {
+		t.Fatalf("revoked local grant was still usable: %#v (%v)", got, err)
+	}
+	req.Client.BroadcastReadyRelease = ""
+	if got, ok := s.ReadyChannelRelease(ctx, req); ok {
+		t.Fatalf("unready remote or non-UHD source returned: %q", got.ID)
+	}
+	s.SetSourceSignals(cachedSet{hashA: true})
+	if got, ok := s.ReadyChannelRelease(ctx, req); !ok || got.ID != remote.ID {
+		t.Fatalf("cached debrid source: %q (%v)", got.ID, ok)
+	}
+	req.Client.BroadcastReadyRelease = remote.ID
+	if got, err := s.ResolveReadyChannel(ctx, req); err != nil || got.Release.ID != remote.ID {
+		t.Fatalf("exact debrid source: %#v (%v)", got, err)
+	}
+	s.ObserveSourceStall(remote, 100_000)
+	if got, err := s.ResolveReadyChannel(ctx, req); !errors.Is(err, core.ErrNotAvailable) {
+		t.Fatalf("stall should leave the ordinary tune in charge: %#v (%v)", got, err)
+	}
+}
 
 // Broadcast selection must never promote a verified REMUX above a source
 // that can actually feed the clock; throughput never relaxes the envelope.

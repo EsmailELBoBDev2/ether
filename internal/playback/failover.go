@@ -1772,7 +1772,8 @@ func (m *Manager) nextResolutionWithSetAside(ctx context.Context, s *session, tr
 	}
 	u := m.effectiveResolveUser(ctx, s.user)
 	req.User = &u
-	if !strictPin && pref == "" && s.caps.BroadcastReadyRelease != "" {
+	openReadyUHD := s.caps.OpensReadyUHDChannelSource()
+	if openReadyUHD || (!strictPin && pref == "" && s.caps.BroadcastReadyRelease != "") {
 		ready, ok := m.deps.Resolver.(interface {
 			ResolveReadyChannel(context.Context, core.ResolveRequest) (*core.Resolution, error)
 		})
@@ -1780,7 +1781,7 @@ func (m *Manager) nextResolutionWithSetAside(ctx context.Context, s *session, tr
 			return nil, core.ErrNotAvailable
 		}
 		req.Prefer, req.PreferredOnly = s.caps.BroadcastReadyRelease, false
-		if !exact && isAutoVersionSelector(prefer) {
+		if !openReadyUHD && !exact && isAutoVersionSelector(prefer) {
 			req.Prefer = ""
 		}
 		// A freshly verified source may already have its exact payload on
@@ -1982,7 +1983,7 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 		}
 		ctx = core.WithOwnerPinnedRelease(ctx, res.Release.ID)
 	}
-	if !pinned && (slices.Contains(s.caps.BroadcastExclude, res.Release.ID) || !m.channelSourceAllowed(ctx, s, res.Release)) {
+	if (!pinned || s.caps.OpensReadyUHDChannelSource()) && (slices.Contains(s.caps.BroadcastExclude, res.Release.ID) || !m.channelSourceAllowed(ctx, s, res.Release)) {
 		return nil, fmt.Errorf("%w: %w", core.ErrNotAvailable, errChannelSourceLimit)
 	}
 	if !pinned && m.titleReleaseRejected(ctx, s.ident.key, res.Release) {
@@ -2155,11 +2156,13 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 		file.Size, file.Info.FullSeason = g.src.Size(), false
 		info := g.infoSnapshot()
 		file.Info.Stereo3D = releaseparse.StereoLayout(file, g.src.Name(), info)
+		sourceTier := 0
 		if video := info.Video(); video != nil {
-			file.Info.Height = max(file.Info.Height, core.ResolutionTier(video.Width, video.Height))
+			sourceTier = core.ResolutionTier(video.Width, video.Height)
+			file.Info.Height = max(file.Info.Height, sourceTier)
 		}
 		preloadDenied := s.caps.PreloadsChannelSource() && !releasepolicy.ChannelPreloadMediaAllowed(file, g.src.Name(), info, s.caps)
-		if preloadDenied || !m.channelSourceAllowed(ctx, s, file) {
+		if preloadDenied || (s.caps.OpensReadyUHDChannelSource() && sourceTier != 2160) || !m.channelSourceAllowed(ctx, s, file) {
 			m.dropGeneration(g)
 			budgetErr := fmt.Errorf("%w: %w", core.ErrNotAvailable, errChannelSourceLimit)
 			if ctx.Err() == nil {

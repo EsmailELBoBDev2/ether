@@ -827,7 +827,7 @@ type ClientCaps struct {
 	BroadcastBitrateKbps  int      `json:"-"`
 	BroadcastExclude      []string `json:"-"`
 	BroadcastReadyRelease string   `json:"-"`
-	// BroadcastPreloadSource prepares a channel's next programme ahead of time,
+	// BroadcastPreloadSource prepares a larger channel source ahead of time,
 	// so the ordinary channel limit on source size does not apply.
 	BroadcastPreloadSource bool `json:"-"`
 	// BroadcastSourceMaxHeight is 2160 only for a fixed 4K channel whose

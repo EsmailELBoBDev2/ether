@@ -557,7 +557,7 @@ func (a *App) experienceHomeFallback(ctx context.Context, req frontend.RowReques
 		}
 		return a.catalog.Browse(ctx, q)
 	}
-	return experience.ColdHomeRows(ctx, req.Viewer, libraries, visibility, req.Limit, keys, browse)
+	return experience.ColdHomeRows(ctx, req.Viewer, libraries, visibility, req.Limit, keys, browse, a.personalRecentTitlesExcluding)
 }
 
 // experienceHeroFallback reads only the remaining slots, with art and policy

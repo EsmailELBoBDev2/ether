@@ -250,7 +250,11 @@ func (e *Engine) homeRecentWindows(ctx context.Context, pl *pagePlan, r *rule, u
 			continue
 		}
 		window := homeRecentWindow{library: lib}
-		if lib.Plugin == "" {
+		if lib.MediaType == core.TypeHomeVideo && lib.Plugin == "" {
+			if e.opts.PersonalRecent != nil {
+				window.titles, _ = e.opts.PersonalRecent(ctx, user, lib.ID, pageRowListLen)
+			}
+		} else if lib.Plugin == "" {
 			window.titles = e.browseHomeRecentlyAdded(ctx, lib)
 		}
 		windows = append(windows, window)

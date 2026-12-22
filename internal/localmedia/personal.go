@@ -467,20 +467,40 @@ func (s *Service) browsePersonalPath(ctx context.Context, libraryID core.Library
 // ListRecentPersonal returns the most-recent personal video leaves of libraryID
 // ordered by file mtime descending (standing Recently added fallback when no
 // release date exists). Uses local_personal_mtime index.
-func (s *Service) ListRecentPersonal(ctx context.Context, libraryID core.LibraryID, limit int) ([]PersonalItem, error) {
+func (s *Service) ListRecentPersonal(ctx context.Context, libraryID core.LibraryID, limit int, excluded ...core.RatingKey) ([]PersonalItem, error) {
 	if s == nil || !libraryAllowed(ctx, libraryID) {
 		return nil, nil
 	}
 	limit, _ = normalizePersonalPageBounds(limit, 0)
+	args := []any{int64(libraryID)}
+	var ids []int64
+	for _, key := range excluded {
+		if id, ok := key.LocalFileID(); ok {
+			ids = append(ids, id)
+		}
+	}
+	var omit string
+	if len(ids) > 0 {
+		bind, err := json.Marshal(ids)
+		if err != nil {
+			return nil, err
+		}
+		keys := "SELECT value FROM json_each(?)"
+		if store.DialectOf(s.db) == store.Postgres {
+			keys = "SELECT CAST(value AS BIGINT) FROM json_array_elements_text(CAST(? AS JSON))"
+		}
+		omit = " AND p.file_id NOT IN (" + keys + ")"
+		args = append(args, string(bind))
+	}
 	return queryPersonalItems(ctx, s.db,
 		`SELECT p.file_id, f.root_id, p.library_id, p.parent_path, f.relpath, p.folder_chain, p.title, f.size, p.mtime, f.probe, COALESCE(pf.id, 0), f.mtime, f.key_volume, f.key_index,
 		COALESCE(f.identity_mtime,f.mtime), COALESCE(f.identity_volume,f.key_volume), COALESCE(f.identity_index,f.key_index)
 		FROM local_personal p
 		JOIN local_files f ON f.id=p.file_id
 		LEFT JOIN local_personal_folders pf ON pf.library_id=p.library_id AND pf.path=p.parent_path
-		WHERE p.library_id=?
+		WHERE p.library_id=?`+omit+`
 		ORDER BY p.mtime DESC, p.file_id DESC
-		LIMIT ?`, int64(libraryID), limit)
+		LIMIT ?`, append(args, limit)...)
 }
 
 // PersonalRecentByIDs hydrates just the personal video keys on a recent page.

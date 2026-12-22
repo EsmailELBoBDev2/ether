@@ -637,6 +637,10 @@ func (a *App) cachedOrLocalPersonalGetMany(ctx context.Context, keys []core.Rati
 }
 
 func (a *App) personalRecentTitles(ctx context.Context, viewer *core.User, libID core.LibraryID, limit int) ([]core.Title, error) {
+	return a.personalRecentTitlesExcluding(ctx, viewer, libID, limit, nil)
+}
+
+func (a *App) personalRecentTitlesExcluding(ctx context.Context, viewer *core.User, libID core.LibraryID, limit int, excluded []core.RatingKey) ([]core.Title, error) {
 	if a == nil || viewer == nil || libID <= 0 || a.spikeLibrary != nil {
 		return nil, nil
 	}
@@ -645,10 +649,13 @@ func (a *App) personalRecentTitles(ctx context.Context, viewer *core.User, libID
 		return nil, nil
 	}
 	active, _, err := a.authorizePersonalLibrary(ctx, viewer, libID, false, false)
-	if err != nil {
+	if errors.Is(err, core.ErrNotFound) {
 		return nil, nil
 	}
-	items, err := svc.ListRecentPersonal(core.WithCatalogViewer(ctx, active), libID, limit)
+	if err != nil {
+		return nil, err
+	}
+	items, err := svc.ListRecentPersonal(core.WithCatalogViewer(ctx, active), libID, limit, excluded...)
 	if err != nil {
 		return nil, err
 	}

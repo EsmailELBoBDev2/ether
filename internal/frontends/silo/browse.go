@@ -530,7 +530,7 @@ func (i *instance) sections(w http.ResponseWriter, r *http.Request) {
 	for _, projectedSection := range projected {
 		row := projectedSection.row
 		if projectedSection.collection {
-			if section := i.collectionSection(r, row, views, collectionArt); section != nil {
+			if section := i.collectionSection(r, v, credential, row, views, collectionArt); section != nil {
 				for key, value := range projectedSection.metadata {
 					if key != "item_limit" {
 						section[key] = value

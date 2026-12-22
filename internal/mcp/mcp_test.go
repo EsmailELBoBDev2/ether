@@ -273,6 +273,9 @@ func TestMCPApprovalInConsoleWithoutModel(t *testing.T) {
 			server, err := mcp.New(mcp.Options{
 				Catalogue: catalogue,
 				Approvals: agentStore,
+				ExternalOrigin: func(*http.Request) string {
+					return "https://ether.example.test"
+				},
 				Authenticate: func(context.Context, string) (tools.Principal, error) {
 					return tools.Principal{ViewerID: 1, IsOwner: true, Surface: "mcp", Scopes: []string{"full"}}, nil
 				},
@@ -286,6 +289,9 @@ func TestMCPApprovalInConsoleWithoutModel(t *testing.T) {
 			})
 			result, _ := rpc["result"].(map[string]any)
 			proposal, _ := result["structuredContent"].(map[string]any)
+			if got := proposal["consoleUrl"]; got != "https://ether.example.test/ether/" {
+				t.Fatalf("approval link = %v", got)
+			}
 			id, _ := proposal["approvalId"].(string)
 			if proposal["status"] != "pending_approval" || id == "" || len(services.blocked) != 0 {
 				t.Fatalf("expected a pending proposal with no mutation, got %v, blocked %v", rpc, services.blocked)
@@ -344,6 +350,46 @@ func TestMCPApprovalInConsoleWithoutModel(t *testing.T) {
 				}
 			} else if len(services.blocked) != 0 {
 				t.Fatalf("rejected approval blocklisted %v", services.blocked)
+			}
+		})
+	}
+}
+
+func TestMCPConsoleNavigationOrigin(t *testing.T) {
+	for _, tc := range []struct{ name, external, want string }{
+		{"direct", "", "http://127.0.0.1:32400/ether/releases"},
+		{"proxy", "https://ether.example.test", "https://ether.example.test/ether/releases"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server, err := mcp.New(mcp.Options{
+				Catalogue: newTestCatalogue(t, &stubServices{}),
+				ExternalOrigin: func(*http.Request) string {
+					return tc.external
+				},
+				Authenticate: func(context.Context, string) (tools.Principal, error) {
+					return tools.Principal{ViewerID: 1, IsOwner: true, Surface: "mcp", Scopes: []string{"read"}}, nil
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			rec, _ := postRPC(t, server.Handler(), "fixture", "tools/call", map[string]any{
+				"name": "navigate", "arguments": map[string]any{"route": "/releases"},
+			})
+			var reply struct {
+				Result struct {
+					Structured struct {
+						URL   string `json:"consoleUrl"`
+						Links []struct{ URL string }
+					} `json:"structuredContent"`
+				}
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &reply); err != nil {
+				t.Fatal(err)
+			}
+			got := reply.Result.Structured
+			if rec.Code != http.StatusOK || got.URL != tc.want || len(got.Links) != 1 || got.Links[0].URL != tc.want {
+				t.Fatalf("expected navigation and quick link to %s: %d %s", tc.want, rec.Code, rec.Body)
 			}
 		})
 	}

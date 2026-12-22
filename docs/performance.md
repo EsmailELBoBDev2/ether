@@ -300,8 +300,8 @@ dated, non-adult titles (1,073,442 movies and 205,326 series), every series
 with its seasons and the episodes of the 300 series a household opened
 (the catalogue stores episodes when a season is opened), 1.69M catalogue
 rows in all, against a tenth of it. It takes too long for every push, so
-`.github/workflows/perf-nightly.yml` runs it nightly on main and on demand
-(`workflow_dispatch`, any ref). It uses the same debt file and thresholds.
+`.github/workflows/perf-nightly.yml` measures beta nightly and can measure
+any ref on demand (`workflow_dispatch`). It uses the same debt file and thresholds.
 
 The nightly workflow runs the same pair on PostgreSQL too
 (`ETHER_PERF_GATE_PG=postgres://…`): each library is copied into a schema

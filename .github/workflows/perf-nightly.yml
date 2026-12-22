@@ -3,7 +3,7 @@ name: Nightly full-mirror performance gate
 # The per-push gate (ci.yml, performance) compares a 54k and a 540k row
 # library. This one compares a full TMDB mirror (1.28M titles with long-tail
 # detail rows, 1.69M catalogue rows) against a tenth of it. It takes too long
-# for every push, so it runs nightly on main and on demand
+# for every push, so it measures beta nightly and can also run on demand
 # (docs/performance.md).
 on:
   schedule:
@@ -13,10 +13,10 @@ on:
       ref:
         description: Branch, tag or commit to measure
         required: false
-        default: main
+        default: beta
 
 concurrency:
-  group: ${{ github.workflow }}-${{ inputs.ref || 'main' }}
+  group: ${{ github.workflow }}-${{ inputs.ref || 'beta' }}
   cancel-in-progress: false
 
 permissions:
@@ -30,7 +30,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.ref || 'main' }}
+          ref: ${{ inputs.ref || 'beta' }}
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -76,7 +76,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.ref || 'main' }}
+          ref: ${{ inputs.ref || 'beta' }}
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:

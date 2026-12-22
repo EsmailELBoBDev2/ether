@@ -169,6 +169,17 @@ func NewPollLimiter(db *sql.DB, window time.Duration, perIP, perHandleIP int, no
 	return l, nil
 }
 
+// NewAppLoginLimiter isolates recurring app authentication from interactive
+// sign-in while retaining the same shared buckets across cluster nodes.
+func NewAppLoginLimiter(db *sql.DB, window time.Duration, perIP, perSurfaceIP int, now func() time.Time) (*LoginLimiter, error) {
+	l, err := NewLoginLimiter(db, window, perIP, perSurfaceIP, now)
+	if err != nil {
+		return nil, err
+	}
+	l.namespace = "app-login"
+	return l, nil
+}
+
 func rateKey(kind string, parts ...string) string {
 	h := sha256.New()
 	for _, part := range append([]string{kind}, parts...) {
@@ -211,6 +222,27 @@ func (l *LoginLimiter) IPExceeded(ctx context.Context, ip netip.Addr) (bool, err
 		return false, err
 	}
 	return attempts >= l.perIP, nil
+}
+
+// RetryAfter reports exhaustion of either applicable bucket without recording
+// an attempt. Recurring app requests only record attempts when lookup fails.
+func (l *LoginLimiter) RetryAfter(ctx context.Context, identity string, ip netip.Addr) (time.Duration, error) {
+	if !ip.IsValid() || len(identity) > 1024 {
+		return 0, errors.New("identity: invalid limiter key")
+	}
+	now := l.now().UnixMilli()
+	window := l.window.Milliseconds()
+	addr := rateAddress(ip)
+	var started sql.NullInt64
+	err := l.db.QueryRowContext(ctx, `SELECT MAX(window_start) FROM identity_rate_buckets
+WHERE namespace=? AND window_start>? AND
+	((bucket_key=? AND attempts>=?) OR (bucket_key=? AND attempts>=?))`,
+		l.namespace, now-window, rateKey(l.namespace, "ip", addr), l.perIP,
+		rateKey(l.namespace, "identity-ip", identity, addr), l.perIdentityIP).Scan(&started)
+	if err != nil || !started.Valid {
+		return 0, err
+	}
+	return time.Duration(started.Int64+window-now) * time.Millisecond, nil
 }
 
 // AllowWithRetry records the same attempt as Allow and reports the remaining

@@ -127,14 +127,38 @@ func TestPostgresAppUpgradeShards(t *testing.T) {
 }
 
 func TestPostgresDebridShards(t *testing.T) {
-	const debrid = "github.com/braedonsaunders/ether/internal/debrid"
+	const (
+		debrid  = "github.com/braedonsaunders/ether/internal/debrid"
+		removal = "TestRemovalRuleKeepProtection"
+	)
 	lines := postgresShardLines(t, "debrid")
 	var shards []string
 	for _, l := range lines {
 		shards = append(shards, l.shard)
 	}
-	if want := []string{"debrid-a-j", "debrid-k-q", "debrid-rest"}; !slices.Equal(shards, want) {
+	if want := []string{"debrid-a-j", "debrid-k-q", "debrid-rest", "debrid-removal-immediate", "debrid-removal-deferred", "debrid-removal-recovery"}; !slices.Equal(shards, want) {
 		t.Fatalf("PostgreSQL debrid shards = %v, want %v", shards, want)
+	}
+
+	// The removal matrix names its rows by path first, then by the
+	// remaining dimensions. Keep every row under each path in one shard.
+	for path, want := range map[string]string{
+		"immediate": "debrid-removal-immediate", "deferred": "debrid-removal-deferred",
+		"startup": "debrid-removal-recovery", "ready-loser": "debrid-removal-recovery",
+		"blocked-link": "debrid-removal-recovery", "queued": "debrid-removal-recovery",
+	} {
+		var selected []string
+		for _, l := range lines {
+			if l.whole(removal) {
+				t.Fatalf("%s runs the entire removal matrix in addition to the split shards", l.shard)
+			}
+			if l.some(removal) && len(l.run.elems) == 2 && !l.skip.set() && l.run.elems[1].MatchString(path) {
+				selected = append(selected, l.shard)
+			}
+		}
+		if !slices.Equal(selected, []string{want}) {
+			t.Errorf("%s/%s must run exactly once in %s, found %v", removal, path, want, selected)
+		}
 	}
 
 	packages, err := importPaths("linux", []string{debrid + "/..."})
@@ -150,6 +174,10 @@ func TestPostgresDebridShards(t *testing.T) {
 		for _, name := range names {
 			var selected []string
 			for _, l := range lines {
+				if pkg == debrid && name == removal && l.some(name) {
+					counts[l.shard]++
+					continue
+				}
 				if l.some(name) || l.partial(name) {
 					t.Errorf("%s.%s must run with all its subtests in %s", pkg, name, l.shard)
 				}
@@ -158,7 +186,7 @@ func TestPostgresDebridShards(t *testing.T) {
 					counts[l.shard]++
 				}
 			}
-			if len(selected) != 1 {
+			if !(pkg == debrid && name == removal) && len(selected) != 1 {
 				t.Errorf("%s.%s must run exactly once, found %v", pkg, name, selected)
 			}
 		}

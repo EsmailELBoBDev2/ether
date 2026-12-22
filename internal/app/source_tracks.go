@@ -11,6 +11,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/langtag"
 	"github.com/braedonsaunders/ether/internal/playback"
 	"github.com/braedonsaunders/ether/internal/subtitles"
 	"github.com/braedonsaunders/ether/internal/trackprefs"
@@ -71,6 +72,20 @@ func (s subtitleSurface) ProjectSourceTracks(ctx context.Context, request fronte
 	tracks = slices.DeleteFunc(tracks, func(track core.StreamInfo) bool {
 		return !s.app.subtitles.CanSelectPreparedTrack(checkCtx, budget, user.ID, title.Key, request.PlayID, src, track.ExternalURL)
 	})
+	if request.Access.Protocol == "plex" && len(tracks) == 0 {
+		// A running play keeps its track when the search result has expired
+		// and the viewer's rules still ask for it.
+		needed := subtitles.NeededAutomaticLanguages(p)
+		for _, stream := range info.Streams {
+			if subtitles.IsPreparedTrack(stream.ExternalURL) && stream.PreparedSubtitleCacheURL != "" &&
+				slices.ContainsFunc(needed, func(lang string) bool { return langtag.MatchTier(lang, stream.Language) > 0 }) &&
+				s.app.subtitles.CanSelectPreparedTrack(checkCtx, budget, user.ID, title.Key, request.PlayID, src, stream.ExternalURL) {
+				stream.Default = false
+				tracks = append(tracks, stream)
+				break
+			}
+		}
+	}
 	if len(tracks) != 0 && !request.SuppressAutomaticSelection && s.app.cfg.Read().OpenSubtitles.AutomaticPreferred {
 		tracks[0].Default = true
 	}

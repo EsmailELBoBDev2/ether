@@ -74,6 +74,10 @@ type automaticSubtitleFixture struct {
 	translate         bool
 	lateSidecar       bool
 	velaTransport     string
+	// mounted replaces the broker flow with calls to a mounted frontend.
+	// stopProvider takes the provider down and restarts the subtitle service.
+	now     func() time.Time // the subtitle service's clock
+	mounted func(ctx context.Context, a *App, viewer *core.Viewer, item core.RatingKey, stopProvider func() (searches, downloads int32))
 }
 
 type subtitleHLSTranscoder struct{ *operabilityTranscoder }
@@ -83,6 +87,15 @@ func (t subtitleHLSTranscoder) Decide(info core.MediaInfo, caps core.ClientCaps,
 	d := t.operabilityTranscoder.Decide(info, caps, opts)
 	// Vela declares fragmented MP4 HLS, while the shared fixture emits MPEG-TS.
 	d.Container, d.AudioStream, d.SubtitleStream = "fmp4", 1, -1
+	return d
+}
+
+// trackDecisionTranscoder plays the tracks it was asked for, as the real one does.
+type trackDecisionTranscoder struct{ *operabilityTranscoder }
+
+func (t trackDecisionTranscoder) Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions) core.Decision {
+	d := t.operabilityTranscoder.Decide(info, caps, opts)
+	d.AudioStream, d.SubtitleStream = opts.AudioStream, opts.SubtitleStream
 	return d
 }
 
@@ -238,6 +251,9 @@ func automaticSubtitleBrokerFlow(t *testing.T, protocol core.Protocol, fixture a
 	if fixture.velaTransport == "hls" {
 		transcoder = subtitleHLSTranscoder{encoder}
 	}
+	if fixture.mounted != nil {
+		transcoder = trackDecisionTranscoder{encoder}
+	}
 	var logOutput io.Writer = io.Discard
 	var startupWait time.Duration
 	published := make(subtitlePublicationLog, 1)
@@ -293,7 +309,7 @@ func automaticSubtitleBrokerFlow(t *testing.T, protocol core.Protocol, fixture a
 	}))
 	defer provider.Close()
 	defer unblockSearch()
-	a.subtitles = subtitles.New(subtitles.Options{Config: cfg.Read().OpenSubtitles, CacheDir: filepath.Join(dir, "subtitles"), BaseURL: provider.URL, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	a.subtitles = subtitles.New(subtitles.Options{Config: cfg.Read().OpenSubtitles, CacheDir: filepath.Join(dir, "subtitles"), BaseURL: provider.URL, Now: fixture.now, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	if err = a.users.SetOwner(ctx, plextv.Account{ID: 42, Username: "fixture-owner"}, "test-owner"); err != nil {
 		t.Fatal(err)
 	}
@@ -345,6 +361,18 @@ func automaticSubtitleBrokerFlow(t *testing.T, protocol core.Protocol, fixture a
 	}
 	if fixture.velaTransport != "" {
 		assertVelaLateProviderSubtitle(t, ctx, a, encoder, viewer, title.Key, fixture.velaTransport, unblockSearch, published)
+		return
+	}
+	if fixture.mounted != nil {
+		rules.SubtitleLanguages = []string{"nl"}
+		if err = a.trackprefs.PutRules(ctx, viewer.ID, rules); err != nil {
+			t.Fatal(err)
+		}
+		fixture.mounted(ctx, a, viewer, title.Key, func() (int32, int32) {
+			provider.Close()
+			a.subtitles = subtitles.New(subtitles.Options{Config: cfg.Read().OpenSubtitles, CacheDir: filepath.Join(dir, "subtitles"), BaseURL: provider.URL, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+			return searches.Load(), downloads.Load()
+		})
 		return
 	}
 	b := a.frontends.broker

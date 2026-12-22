@@ -4817,6 +4817,22 @@ class PlayableAudioFacts(TypedDict, total=False):
     channels: int
 
 
+class _SourceSubtitleRequired(TypedDict):
+    url: str
+    language: str
+
+
+class SourceSubtitle(_SourceSubtitleRequired, total=False):
+    """One external subtitle file (SubRip or WebVTT) of a PlayableSource.
+
+    ``url`` must be inside the plugin's network grants. ``language`` is a
+    BCP 47 or ISO 639 tag, empty when unknown; ``label`` is the track name.
+    """
+
+    label: str
+    forced: bool
+
+
 class PlayableSource(TypedDict, total=False):
     """One candidate way to acquire bytes for a content-kind item.
 
@@ -4854,6 +4870,7 @@ class PlayableSource(TypedDict, total=False):
     container: ContainerRef
     release: ReleaseHint
     parts: List[Dict[str, Any]]
+    subtitles: List[SourceSubtitle]
 
 
 class KindResolveClient(TypedDict, total=False):

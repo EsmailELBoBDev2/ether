@@ -1698,6 +1698,18 @@ export interface PlayableSource {
     fileCount?: number;
   };
   parts?: KindItemPart[];
+  /** External subtitle files (SubRip or WebVTT) offered with this source. Each URL must be inside the plugin's network grants. */
+  subtitles?: SourceSubtitle[];
+}
+
+/** One external subtitle file of a PlayableSource. */
+export interface SourceSubtitle {
+  url: string;
+  /** BCP 47 or ISO 639 tag; empty when unknown. */
+  language: string;
+  /** Track name players show. */
+  label?: string;
+  forced?: boolean;
 }
 
 export interface KindResolveClient extends Record<string, unknown> {

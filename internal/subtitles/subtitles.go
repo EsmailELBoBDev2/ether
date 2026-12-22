@@ -28,6 +28,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
@@ -150,6 +151,11 @@ type Service struct {
 	ffmpeg         string
 
 	addonSubtitleSealer config.FieldSealer
+	// pluginURLs authorizes a plugin's subtitle file URLs against its
+	// network grants at fetch time; nil refuses them.
+	pluginURLs atomic.Pointer[PluginURLAuthorizer]
+	// addonClient overrides addonSubtitleClient in tests.
+	addonClient *http.Client
 }
 
 // New builds the subtitle service and cache.
@@ -347,6 +353,7 @@ type Candidate struct {
 	PluginSubtitleID string
 	PluginFormat     string
 	addonOrigin      string
+	addonPlugin      string
 	providerOrder    int
 	// providerKey is the Napisy24 or NapiProjekt lookup a pick downloads by.
 	providerKey string
@@ -805,8 +812,19 @@ func acquireDownloadHost(ctx context.Context, host string) (func(), error) {
 }
 
 func (s *Service) download(ctx context.Context, c Candidate) ([]byte, error) {
+	if c.addonPlugin != "" {
+		raw, err := s.fetchPluginSubtitle(ctx, c.addonPlugin, c.DownloadURL)
+		if err != nil {
+			return nil, err
+		}
+		return unzipSubtitleCandidate(raw, c)
+	}
 	if c.addonOrigin != "" {
-		raw, err := fetchAddonSubtitle(ctx, c.addonOrigin, c.DownloadURL)
+		client := s.addonClient
+		if client == nil {
+			client = addonSubtitleClient
+		}
+		raw, err := fetchAddonSubtitle(ctx, client, c.addonOrigin, c.DownloadURL)
 		if err != nil {
 			return nil, err
 		}

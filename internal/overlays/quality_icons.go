@@ -149,11 +149,17 @@ func paintQualityInline(ctx context.Context, dst *image.RGBA, rect image.Rectang
 		width := qualityInlineWidth(face, token, iconH, iconGap)
 		left := rect.Min.X + (rect.Dx()-width)/2
 		iconRect := image.Rect(left, rect.Min.Y, left+iconH, rect.Max.Y)
+		label := qualityBadgeText(token)
 		if icon := qualityIconName(token); icon == "dv" || icon == "atmos" {
 			accent = ink
+			// The typeface's ascent and descent include empty space around
+			// these labels. Align the symbol to their actual ink instead.
+			inkBounds, _ := font.BoundString(face, label)
+			inkCenter := baselineY(face, rect) + ((inkBounds.Min.Y + inkBounds.Max.Y) / 2).Round()
+			iconRect = iconRect.Add(image.Pt(0, inkCenter-rect.Min.Y-rect.Dy()/2))
 		}
 		paintQualityGlyph(dst, iconRect, glyph, accent)
-		token = qualityBadgeText(token)
+		token = label
 		rect.Min.X = left + iconH + iconGap
 		rect.Max.X = left + width
 	}

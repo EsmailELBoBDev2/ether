@@ -434,6 +434,34 @@ func TestQualityIconStylesValidateAndRender(t *testing.T) {
 	}
 }
 
+func TestDolbyGlyphCentersOnLabelInk(t *testing.T) {
+	s := New(nil, Options{})
+	defer s.Close()
+	white := color.NRGBA{R: 255, G: 255, B: 255, A: 255}
+	for _, tc := range []struct {
+		fontSize float64
+		iconH    int
+	}{{10, 12}, {14, 13}, {16, 16}} {
+		face, err := s.renderFace(tc.fontSize)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer face.Close()
+		for _, token := range []string{"DV", "ATMOS"} {
+			const gap = 5
+			w := qualityInlineWidth(face, token, tc.iconH, gap)
+			dst := image.NewRGBA(image.Rect(0, 0, w, 38))
+			paintQualityInline(t.Context(), dst, dst.Bounds(), face, token, tc.iconH, gap, white, white)
+			glyph := alphaBounds(dst.SubImage(image.Rect(0, 0, tc.iconH, 38)).(*image.RGBA))
+			word := alphaBounds(dst.SubImage(image.Rect(tc.iconH+gap, 0, w, 38)).(*image.RGBA))
+			difference := glyph.Min.Y + glyph.Max.Y - word.Min.Y - word.Max.Y
+			if glyph.Empty() || word.Empty() || difference < -2 || difference > 2 {
+				t.Fatalf("%s at %.1fpx: glyph %v and label %v are not vertically centered", token, tc.fontSize, glyph, word)
+			}
+		}
+	}
+}
+
 func TestOutlinedRatingPillsHonorPlacement(t *testing.T) {
 	s := New(nil, Options{})
 	defer s.Close()

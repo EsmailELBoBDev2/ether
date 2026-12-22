@@ -22,9 +22,10 @@ import (
 // SQLite builds an index in one statement that cannot be split, and holds
 // the writer from its start to its commit: about as long as the table is
 // large. On a busy server every writer waits behind it (#1744). So an online
-// upgrade gives a table that holds more than analyzeCopyRows rows its new
-// indexes by rebuilding the table beside itself, in turns that each hold the
-// writer for a bounded time whatever the table's size:
+// upgrade gives a table whose builds would hold the writer longer than
+// longestIndexHold its new indexes by rebuilding the table beside itself, in
+// turns that each hold the writer for a bounded time whatever the table's
+// size:
 //
 //  1. One turn creates <table>_swap, a copy of the table's definition, with
 //     the indexes the table keeps (under temporary names) and every index the
@@ -1485,6 +1486,9 @@ type swapRegistry struct {
 	stats map[string]*TableSwapStats
 	// everyTable swaps tables of any size (SwapEveryTable).
 	everyTable atomic.Bool
+	// holds is how many nanoseconds per row the last index build on each
+	// table held the writer (noteIndexHold).
+	holds map[string]float64
 	// progress is when a swap last took a turn.
 	progress time.Time
 }

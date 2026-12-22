@@ -438,6 +438,7 @@ func TestOnlineIndexSwapRebuildsLargeTable(t *testing.T) {
 	if status := OnlineUpgrade(ctx, db); status.Steps != 1 {
 		t.Fatalf("after the open the upgrade is %+v, want the index migration left", status)
 	}
+	SwapEveryTable(ctx, db)
 	resumeOnline(t, db)
 	// A few turns, a client write after each, then the server stops.
 	writes := 0
@@ -530,6 +531,7 @@ func TestOnlineIndexSwapIsFinishedOffline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	SwapEveryTable(ctx, db)
 	resumeOnline(t, db)
 	for range 3 {
 		if key, err := onlineTurn(db, time.Now()); key == "" || err != nil {
@@ -741,6 +743,7 @@ func TestIndexSwapCompletesUnderSteadyWriter(t *testing.T) {
 	db := mustOpenOnline(t, path)
 	triggerSQL := onlineSchemaSQL(t, db, "trigger", "swapsteady_scored")
 	viewSQL := onlineSchemaSQL(t, db, "view", "swapsteady_best")
+	SwapEveryTable(ctx, db)
 	resumeOnline(t, db)
 
 	// The serving loop supplies checkpoint opportunities even when the
@@ -843,6 +846,7 @@ func TestIndexSwapResumesAfterKillMidCopy(t *testing.T) {
 	// The process dies, so nothing of this handle runs again; its
 	// connections close at the end of the test as the kernel would.
 	t.Cleanup(func() { killed.Close() })
+	SwapEveryTable(ctx, killed)
 	resumeOnline(t, killed)
 	var cursor int64
 	n := 0
@@ -907,6 +911,7 @@ func TestIndexSwapStartsOverWhenTheTableIsReplaced(t *testing.T) {
 	ctx := context.Background()
 	path := swapSteadyRegistry(t)
 	db := mustOpenOnline(t, path)
+	SwapEveryTable(ctx, db)
 	resumeOnline(t, db)
 	for {
 		if key, err := onlineTurn(db, time.Now()); key == "" || err != nil {
@@ -990,6 +995,7 @@ func TestIndexSwapKeepsExternalContentFTS(t *testing.T) {
 	released := copyReleased(t, path)
 
 	db := mustOpenOnline(t, path)
+	SwapEveryTable(ctx, db)
 	resumeOnline(t, db)
 	write := 0
 	drainOnline(t, db, func(int) {
@@ -1082,4 +1088,24 @@ func TestUniqueIndexIsBuiltInPlace(t *testing.T) {
 	}
 	wantNoSwapLeft(t, db, "swapuniq")
 	wantIntegrity(t, db)
+}
+
+// The first index of a large table is built in place and times it; the next
+// is built by a swap only when that says it would hold the writer too long.
+func TestSwapOnlyWhenABuildWouldHoldTheWriter(t *testing.T) {
+	g := &writeGate{}
+	const rows = 1_000_000
+	if g.swapsForIndex("titles", rows) {
+		t.Fatal("a table nothing was built on yet is swapped")
+	}
+	g.noteIndexHold("titles", rows, time.Second)
+	if g.swapsForIndex("titles", rows) {
+		t.Fatal("a build that holds the writer for a second is swapped")
+	}
+	if !g.swapsForIndex("titles", 10*rows) {
+		t.Fatal("a build that would hold the writer for ten seconds is not swapped")
+	}
+	if g.swapsForIndex("credits", 10*rows) {
+		t.Fatal("one table's build decides for another")
+	}
 }

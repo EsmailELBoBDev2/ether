@@ -97,7 +97,10 @@ type onlineStep struct {
 	needs []*onlineStep
 	// The fields below are guarded by onlineUpgrade.mu.
 	finished bool
-	want     *SQLiteIndex // an index the backfill asked for before it continues
+	// failed is set once a turn of an index-only migration failed: the
+	// steps that let it go first no longer wait (resume).
+	failed bool
+	want   *SQLiteIndex // an index the backfill asked for before it continues
 	// op is the statement of an index-only migration being run now, and
 	// swap the table it rebuilds beside itself instead, for the console
 	// (UpgradeStep).
@@ -885,8 +888,17 @@ func (s *onlineStep) status(now time.Time) UpgradeStep {
 // The repairs come last, as they do offline: they drain what the migrations
 // queued, so they wait for every step that can still run, a failing one
 // included.
+//
+// Index-only migrations go first: a release that builds and drops indexes
+// leaves fewer than it found, and every row a backfill writes updates each of
+// them. One that fails no longer holds the backfills back.
 func (p *onlineUpgrade) resume(db *sql.DB) {
 	steps := p.startable()
+	p.mu.Lock()
+	if indexes := slices.DeleteFunc(slices.Clone(steps), func(s *onlineStep) bool { return s.kind != onlineIndexes || s.failed }); len(indexes) != 0 {
+		steps = indexes
+	}
+	p.mu.Unlock()
 	for _, s := range steps {
 		submitOnlineTurn(db, stepWorkKey(s), p.work(s))
 	}
@@ -927,6 +939,13 @@ func (p *onlineUpgrade) work(s *onlineStep) onlineUnit {
 			done, err = runOnlineStep(ctx, db, p.step(db, s))
 		}
 		if err != nil {
+			p.mu.Lock()
+			first := s.kind == onlineIndexes && !s.failed && ctx.Err() == nil
+			s.failed = s.failed || first
+			p.mu.Unlock()
+			if first {
+				p.resume(db)
+			}
 			return false, fmt.Errorf("migration %s: %w", name, err)
 		}
 		p.mu.Lock()

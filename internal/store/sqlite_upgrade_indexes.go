@@ -35,6 +35,12 @@ type SQLiteIndex struct {
 //     its pages in memory and holds the writer for CPU work only. Its turn
 //     is admitted only while no foreground writer waits (withSQLiteIdleWriter):
 //     a waiting foreground writer always goes before the next index.
+//   - A table whose last build shows that the next would hold the writer
+//     longer than longestIndexHold is rebuilt beside itself instead, in
+//     short turns (sqlite_table_swap.go). That writes the whole table and
+//     every index on it again, and takes far longer: building an index in
+//     place holds the writer for about a second per million titles, while a
+//     swap of 460,000 titles and their indexes took six minutes.
 //
 // One build is one turn, so the writer is never held for more than one
 // index. The index and its statistics commit together (CreateIndexAnalyzed
@@ -233,13 +239,12 @@ func indexBuildTarget(ddl string) (table, shape string, err error) {
 // buildIndexTurn takes one writer turn toward index and reports done once
 // the index exists. Nothing interrupts a turn but the end of ctx.
 //
-// On a table larger than analyzeCopyRows an online server gives the table
-// its new indexes by rebuilding it beside itself (sqlite_table_swap.go), a
-// bounded turn at a time; done stays false until the swap is in. A table
-// that cannot be swapped is read first, holding nothing, and built in one
-// turn that waits until no foreground writer does, for at most
-// idlePromoteAfter of them (write_gate.go). Each index built in place logs
-// one line.
+// A table larger than analyzeCopyRows is read first, holding nothing, and
+// built in one turn that waits until no foreground writer does, for at most
+// idlePromoteAfter of them (write_gate.go). A table too large for that
+// (longestIndexHold) gets its new indexes by being rebuilt beside itself
+// (sqlite_table_swap.go), a bounded turn at a time; done stays false until
+// the swap is in. Each index built in place logs one line.
 func buildIndexTurn(ctx context.Context, db *sql.DB, index SQLiteIndex) (bool, error) {
 	done, _, err := buildIndexTurnIf(ctx, db, index, nil)
 	return done, err
@@ -293,8 +298,11 @@ func buildIndexTurnIf(ctx context.Context, db *sql.DB, index SQLiteIndex, wanted
 	}
 	turn := ctx
 	if rows > analyzeCopyRows || (gate != nil && gate.swaps.everyTable.Load() && rows > 0) {
+		if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+quoteIdent(table)).Scan(&rows); err != nil {
+			return false, false, fmt.Errorf("count %s: %w", table, err)
+		}
 		// A unique index is built in place (uniqueIndexDDL).
-		if gate != nil && !uniqueIndexDDL(index.DDL) {
+		if gate != nil && !uniqueIndexDDL(index.DDL) && gate.swapsForIndex(table, rows) {
 			why, err := gate.swapRefusal(ctx, db, table)
 			if err != nil {
 				return false, false, err
@@ -353,6 +361,9 @@ func buildIndexTurnIf(ctx context.Context, db *sql.DB, index SQLiteIndex, wanted
 		return false, false, fmt.Errorf("build index %s: %w", index.Name, err)
 	}
 	if built {
+		if gate != nil {
+			gate.noteIndexHold(table, rows, held)
+		}
 		storeLog().Info("store: built an index", "table", table, "index", index.Name, "rows", rows, "held", held.Round(time.Millisecond))
 		if gate != nil && gate.indexBuilds.promoted.Load() != promoted {
 			storeLog().Warn("store: an index build waited for a quiet moment that did not come; it went ahead of the writers waiting",
@@ -360,6 +371,36 @@ func buildIndexTurnIf(ctx context.Context, db *sql.DB, index SQLiteIndex, wanted
 		}
 	}
 	return true, built, nil
+}
+
+// longestIndexHold is how long one index build may hold the writer. A viewer
+// who saves something meanwhile waits that long.
+const longestIndexHold = 5 * time.Second
+
+// noteIndexHold records how long a build on table held the writer per row, on
+// this server's disk and processor.
+func (g *writeGate) noteIndexHold(table string, rows int64, held time.Duration) {
+	if rows <= analyzeCopyRows {
+		return
+	}
+	g.swaps.mu.Lock()
+	defer g.swaps.mu.Unlock()
+	if g.swaps.holds == nil {
+		g.swaps.holds = map[string]float64{}
+	}
+	g.swaps.holds[table] = float64(held) / float64(rows)
+}
+
+// swapsForIndex reports whether table's next index is built by a swap: when
+// its last build says that one in place would hold the writer longer than
+// longestIndexHold. The first index of a table is built in place, and measures.
+func (g *writeGate) swapsForIndex(table string, rows int64) bool {
+	if g.swaps.everyTable.Load() {
+		return true
+	}
+	g.swaps.mu.Lock()
+	defer g.swaps.mu.Unlock()
+	return time.Duration(g.swaps.holds[table]*float64(rows)) > longestIndexHold
 }
 
 // createIndexAnalyzedTx is CreateIndexAnalyzed inside the caller's

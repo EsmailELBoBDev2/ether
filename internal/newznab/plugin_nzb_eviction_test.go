@@ -21,22 +21,21 @@ import (
 
 type heldPluginDescriptorVault struct {
 	vault.Store
-	firstPut   atomic.Bool
-	putStarted chan struct{}
-	releasePut chan struct{}
-	committed  func()
-	holdAll    bool
-	fail       bool
+	startOnce      sync.Once
+	putStarted     chan struct{}
+	releasePut     chan struct{}
+	committed      func()
+	holdQueuedOnly bool
+	fail           bool
 }
 
 func (v *heldPluginDescriptorVault) Hold(ids ...string) func() { return vault.Hold(v.Store, ids...) }
 
 func (v *heldPluginDescriptorVault) Put(ctx context.Context, req vault.PutRequest) (vault.Key, error) {
-	first := v.firstPut.CompareAndSwap(false, true)
-	if first {
-		close(v.putStarted)
-	}
-	if first || v.holdAll {
+	// The playback queue carries the originating grab's fetch record. The
+	// plugin's inline persistence uses its own request context.
+	if !v.holdQueuedOnly || fetchRecordFrom(ctx) != nil {
+		v.startOnce.Do(func() { close(v.putStarted) })
 		select {
 		case <-ctx.Done():
 			return "", ctx.Err()
@@ -66,6 +65,7 @@ func TestPluginPlaybackWaitsForDurableNativeNZB(t *testing.T) {
 	for _, name := range []string{"first play", "write fails", "canceled then replayed", "joins queued movie write", "movie shares failing plugin write"} {
 		t.Run(name, func(t *testing.T) {
 			const indexer = "fixture-indexer"
+			joinsQueued := name == "joins queued movie write"
 			ctx := core.WithIndexerPurpose(t.Context(), core.IndexerPurposePlayback)
 			var wireGrabs atomic.Int32
 			wireStarted, releaseWire := make(chan struct{}), make(chan struct{})
@@ -88,7 +88,7 @@ func TestPluginPlaybackWaitsForDurableNativeNZB(t *testing.T) {
 			t.Cleanup(server.Close)
 			t.Cleanup(releaseHTTP)
 			db := store.OpenTest(t)
-			if name == "joins queued movie write" && store.DialectOf(db) != store.SQLite {
+			if joinsQueued && store.DialectOf(db) != store.SQLite {
 				t.Skip("ordinary PostgreSQL playback already commits before releasing its grab")
 			}
 			lib, err := vault.Open(ctx, vault.Options{DB: db, Dir: t.TempDir()})
@@ -102,7 +102,7 @@ func TestPluginPlaybackWaitsForDurableNativeNZB(t *testing.T) {
 			durable := make(chan struct{})
 			wrapped := &heldPluginDescriptorVault{
 				Store: lib, putStarted: make(chan struct{}), releasePut: make(chan struct{}),
-				committed: sync.OnceFunc(func() { close(durable) }), holdAll: name != "joins queued movie write",
+				committed: sync.OnceFunc(func() { close(durable) }), holdQueuedOnly: joinsQueued,
 				fail: name == "write fails" || name == "movie shares failing plugin write",
 			}
 			m := NewManager(db, []config.Indexer{{ID: indexer, Name: "Fixture", URL: server.URL, Enabled: true}},
@@ -110,13 +110,22 @@ func TestPluginPlaybackWaitsForDurableNativeNZB(t *testing.T) {
 			t.Cleanup(m.Close)
 			release := sync.OnceFunc(func() { close(wrapped.releasePut) })
 			t.Cleanup(release)
+			waitForHeldPut := func() {
+				t.Helper()
+				select {
+				case <-wrapped.putStarted:
+				case <-time.After(5 * time.Second):
+					t.Fatal("descriptor write did not start")
+				}
+			}
 			hint := core.Release{IndexerID: indexer, GUID: "fixture", Protocol: core.ProtocolUsenet}
-			if name == "joins queued movie write" {
+			if joinsQueued {
 				movie := hint
 				movie.ID = releaseID(indexer, movie.GUID, "")
 				if payload, err := m.FetchNZB(ctx, movie); err != nil || string(payload) != fakeNZB {
 					t.Fatalf("ordinary movie grab failed while queuing persistence: %v", err)
 				}
+				waitForHeldPut()
 			}
 			type result struct {
 				data []byte
@@ -182,14 +191,19 @@ func TestPluginPlaybackWaitsForDurableNativeNZB(t *testing.T) {
 				}
 				release()
 			}
-			select {
-			case <-wrapped.putStarted:
-			case <-time.After(5 * time.Second):
-				t.Fatal("descriptor write did not start")
+			if !joinsQueued {
+				waitForHeldPut()
 			}
 			var got result
-			if name == "joins queued movie write" {
+			if joinsQueued {
 				got = wait()
+				if got.err == nil {
+					select {
+					case <-durable:
+					default:
+						t.Fatal("plugin descriptor returned before its inline write committed")
+					}
+				}
 			} else if name == "movie shares failing plugin write" {
 				got = wait()
 			} else {

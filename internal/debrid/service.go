@@ -1612,7 +1612,7 @@ func (s *Service) savePayload(ctx context.Context, p Payload) {
 }
 
 func (s *Service) safeProviderPayloadLinks(p Payload) bool {
-	if p.Kind == config.DebridTorBox && (p.TorBoxTokenHost != "" || urlHasToken(p.URL)) {
+	if torBoxTokenPayload(p) {
 		if !s.hasProviderLinkProof(p) {
 			return false
 		}

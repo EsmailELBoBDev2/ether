@@ -96,7 +96,7 @@ func withProviderProxyDNS(ctx context.Context, approved, target string) context.
 func providerLinkMAC(key []byte, p Payload, account string) []byte {
 	mac := hmac.New(sha256.New, key)
 	fmt.Fprintf(mac, "%q %q %q", p.Provider, p.Kind, p.URL)
-	if p.Kind == config.DebridTorBox && (p.TorBoxTokenHost != "" || urlHasToken(p.URL)) {
+	if torBoxTokenPayload(p) {
 		fmt.Fprintf(mac, " %q %q %q", "torbox-token-v1", p.TorBoxTokenHost, accountFingerprint(p.Kind, account))
 	}
 	return mac.Sum(nil)
@@ -104,7 +104,7 @@ func providerLinkMAC(key []byte, p Payload, account string) []byte {
 
 func (s *Service) attestProviderLink(provider Provider, p *Payload) {
 	p.ProviderLinkProof = ""
-	if p.Kind == config.DebridTorBox && (p.TorBoxTokenHost != "" || urlHasToken(p.URL)) {
+	if torBoxTokenPayload(*p) {
 		if tb, ok := provider.(*torBox); ok && len(s.opts.ProviderLinkKey) != 0 && tb.key != "" &&
 			fixedAPIHost(tb.opts.BaseURL) == fixedAPIHost(torBoxBase) {
 			p.ProviderLinkProof = hex.EncodeToString(providerLinkMAC(s.opts.ProviderLinkKey, *p, tb.key))
@@ -121,7 +121,7 @@ func (s *Service) hasProviderLinkProof(p Payload) bool {
 }
 
 func (s *Service) torBoxTokenAccount(p Payload) string {
-	if s == nil || p.Kind != config.DebridTorBox || (p.TorBoxTokenHost == "" && !urlHasToken(p.URL)) {
+	if s == nil || !torBoxTokenPayload(p) {
 		return ""
 	}
 	if e := s.entryByID(p.Provider); e != nil && e.config().Kind == config.DebridTorBox {
@@ -134,7 +134,7 @@ func (s *Service) verifyProviderLink(p Payload, account string) bool {
 	if s == nil || len(s.opts.ProviderLinkKey) == 0 || p.ProviderLinkProof == "" {
 		return false
 	}
-	if p.Kind == config.DebridTorBox && (p.TorBoxTokenHost != "" || urlHasToken(p.URL)) && account == "" {
+	if torBoxTokenPayload(p) && account == "" {
 		return false
 	}
 	proof, err := hex.DecodeString(p.ProviderLinkProof)
@@ -142,6 +142,9 @@ func (s *Service) verifyProviderLink(p Payload, account string) bool {
 }
 
 func (s *Service) withProviderLinkDNS(ctx context.Context, p Payload, target string) context.Context {
+	if torBoxTokenPayload(p) {
+		ctx = context.WithValue(ctx, torBoxMediaProofKey{}, p)
+	}
 	account := s.torBoxTokenAccount(p)
 	if p.URL == target && s.verifyProviderLink(p, account) {
 		ctx = safefetch.WithProxyDNSOrigin(ctx, target)
@@ -158,7 +161,7 @@ func (s *Service) withProviderLinkDNS(ctx context.Context, p Payload, target str
 func (s *Service) replayProviderLink(p Payload, target string) Payload {
 	account := s.torBoxTokenAccount(p)
 	verified := s.verifyProviderLink(p, account)
-	if p.TorBoxTokenHost != "" && (!verified || !torBoxRelayEdge(p.TorBoxTokenHost, target)) {
+	if torBoxTokenPayload(p) && !verified || p.TorBoxTokenHost != "" && !torBoxRelayEdge(p.TorBoxTokenHost, target) {
 		return Payload{}
 	}
 	p.URL, p.ProviderLinkProof, p.OnReplayEdge = target, "", true

@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
@@ -285,6 +286,24 @@ type providerRedirectTransport struct {
 	debrider         bool
 }
 
+type protectedMediaBody struct {
+	io.ReadCloser
+	ctx context.Context
+	key string
+}
+
+func (b protectedMediaBody) Read(p []byte) (n int, err error) {
+	n, err = b.ReadCloser.Read(p)
+	scrubProviderError(b.ctx, &err, b.key)
+	return n, err
+}
+
+func (b protectedMediaBody) Close() (err error) {
+	err = b.ReadCloser.Close()
+	scrubProviderError(b.ctx, &err, b.key)
+	return err
+}
+
 func (t providerRedirectTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if err := guardProviderURL(t.key, req.URL.String(), true); err != nil {
 		return nil, err
@@ -314,6 +333,9 @@ func (t providerRedirectTransport) RoundTrip(req *http.Request) (*http.Response,
 	}
 	if resp != nil && out != req {
 		resp.Request = req
+	}
+	if resp != nil && resp.Body != nil && t.tokenTarget != "" {
+		resp.Body = protectedMediaBody{resp.Body, req.Context(), t.key}
 	}
 	if err == nil && resp != nil && resp.StatusCode/100 == 3 {
 		// The HTTP client parses Location before CheckRedirect. Reject
@@ -371,6 +393,12 @@ func providerMediaClient(client *http.Client, key, tokenTarget string) *http.Cli
 func (e *Engine) doMediaRequest(hc *http.Client, req *http.Request) (*http.Response, error) {
 	route, _ := req.Context().Value(providerMediaKey{}).(mediaRoute)
 	key, _ := req.Context().Value(providerMediaCredentialKey{}).(string)
+	if p, ok := req.Context().Value(torBoxMediaProofKey{}).(Payload); ok {
+		key = e.svc.torBoxTokenAccount(p)
+		if route.key != config.DebridTorBox || p.URL != req.URL.String() || !e.svc.verifyProviderLink(p, key) {
+			return nil, errProviderCredentialEcho
+		}
+	}
 	if err := guardProviderURL(key, req.URL.String(), true); err != nil {
 		return nil, err
 	}

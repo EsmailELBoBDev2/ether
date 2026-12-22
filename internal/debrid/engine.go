@@ -1250,6 +1250,9 @@ func (f *remoteFile) lockLink(ctx context.Context) error {
 // A soft refresh must not interrupt a working media URL while the account
 // API refuses new requests. Hard expiry and actual link failures still relink.
 func (f *remoteFile) usableMediaLink(p Payload) bool {
+	if !f.currentTorBoxLink(p) {
+		return false
+	}
 	if f.e.svc.fresh(p) {
 		return true
 	}
@@ -1260,6 +1263,10 @@ func (f *remoteFile) usableMediaLink(p Payload) bool {
 	healthy := f.mediaHealthyKey == mediaPauseKey(p.Provider, p.URL)
 	f.mu.Unlock()
 	return healthy && f.e.accountCooldown(p.Provider) != nil
+}
+
+func (f *remoteFile) currentTorBoxLink(p Payload) bool {
+	return !torBoxTokenPayload(p) || f.e.svc.hasProviderLinkProof(p)
 }
 
 // link returns the file's current link as one snapshot (its URL, provider
@@ -1288,7 +1295,7 @@ func (f *remoteFile) linkWithRecovery(ctx context.Context, force bool, recovery 
 		return p, g, nil
 	}
 	if core.IsSubtitleRead(ctx) {
-		if p.URL != "" && !force && !expired && !f.e.svc.expired(p) {
+		if p.URL != "" && !force && !expired && !f.e.svc.expired(p) && f.currentTorBoxLink(p) {
 			return p, g, nil
 		}
 		return p, g, core.ErrNotAvailable
@@ -1298,7 +1305,8 @@ func (f *remoteFile) linkWithRecovery(ctx context.Context, force bool, recovery 
 	}
 	defer func() { <-f.linkGate }()
 	p, g, expired = f.linkSnapshot()
-	if !expired && (force && len(gen) > 0 && g != gen[0] || !force && f.usableMediaLink(p)) {
+	current := f.currentTorBoxLink(p)
+	if current && !expired && (force && len(gen) > 0 && g != gen[0] || !force && f.usableMediaLink(p)) {
 		return p, g, nil
 	}
 	if isAnalysisRead(ctx) {
@@ -1308,7 +1316,11 @@ func (f *remoteFile) linkWithRecovery(ctx context.Context, force bool, recovery 
 	}
 	var out Payload
 	var err error
-	if recovery != nil && !(expired && f.torBoxMidPlay(p)) {
+	if !current {
+		stale := p
+		stale.URL, stale.Link, stale.ProviderLinkProof, stale.TorBoxTokenHost = "", "", "", ""
+		out, err = f.e.svc.Refresh(ctx, stale, true)
+	} else if recovery != nil && !(expired && f.torBoxMidPlay(p)) {
 		out, err = f.refreshDeadHostLink(ctx, p, *recovery)
 	} else if expired {
 		out, err = f.renewExpiredLink(ctx, p)
@@ -1322,7 +1334,7 @@ func (f *remoteFile) linkWithRecovery(ctx context.Context, force bool, recovery 
 		f.e.stats.errors.Add(1)
 		return Payload{}, g, err
 	}
-	if recovery == nil && f.e.torBoxBackground(ctx, p.Provider) && p.URL != "" &&
+	if current && recovery == nil && f.e.torBoxBackground(ctx, p.Provider) && p.URL != "" &&
 		(out.Provider != p.Provider || urlHost(out.URL) != urlHost(p.URL)) &&
 		(!f.e.recent.flows(out.Provider, urlHost(out.URL), f.e.now()) || f.e.torBoxHostPaused(out.Provider, out.URL)) {
 		return p, g, core.ErrSourceUnavailable

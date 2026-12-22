@@ -4,11 +4,17 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/safefetch"
 	"golang.org/x/net/publicsuffix"
 )
 
 type torBoxTokenTargetKey struct{}
+type torBoxMediaProofKey struct{}
+
+func torBoxTokenPayload(p Payload) bool {
+	return p.Kind == config.DebridTorBox && (p.TorBoxTokenHost != "" || urlHasToken(p.URL))
+}
 
 func torBoxPublicURL(u *url.URL) bool {
 	host := u.Hostname()

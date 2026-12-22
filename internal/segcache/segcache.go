@@ -739,6 +739,29 @@ func (c *Cache) Usage() (used, budget int64) {
 	return used, budget
 }
 
+// SegmentUsage excludes whole-file inventory. On a local cache it reads
+// only the counters already populated by startup accounting and writes.
+func (c *Cache) SegmentUsage() (used, budget int64) {
+	if c.shared != nil {
+		return c.shared.usage()
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.used, c.budget
+}
+
+// AccountingPending reports whether a local volume has finished its
+// initial accounting pass.
+func (c *Cache) AccountingPending() bool {
+	if c.shared != nil {
+		if fallback := c.shared.localFallback(); fallback != nil {
+			return fallback.AccountingPending()
+		}
+		return false
+	}
+	return !c.passThrough && !c.indexed.Load()
+}
+
 // UsageLimit is the most the cache may hold right now: the budget, or the
 // free-space floor's last measured cap when that is lower. -1 means
 // unbounded; 0 means the policy retains no media bytes (mode off).

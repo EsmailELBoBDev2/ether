@@ -545,7 +545,16 @@ func libraryScopeFilter(lib core.Library, req core.Filter) core.Filter {
 	if lib.Source == core.LibraryCatalog && !lib.ArrBacked() && !lib.FolderOnly() {
 		f.ManualLibraryID = lib.ID
 	}
-	if lib.MediaType != "" {
+	if lib.MediaType == core.TypeHomeVideo {
+		// A folder can contain catalogue-matched movies and shows. Keep
+		// their native types and scope the lookup to this library's files.
+		if f.Type == core.TypeHomeVideo {
+			f.Type = ""
+		}
+		if lib.Source == core.LibraryCatalog && len(f.CatalogueSources) == 0 {
+			f.CatalogueSources = []string{core.LocalCatalogueSource(lib.ID)}
+		}
+	} else if lib.MediaType != "" {
 		f.Type = lib.MediaType
 	}
 	if lib.Source == core.LibraryBuiltin || lib.Source == core.LibraryCatalog || lib.Source == core.LibraryCollection {

@@ -675,7 +675,10 @@ it("hides server-only sections for a viewer kept for imported history", async ()
   const tabs = await screen.findByRole("tablist", { name: "Viewer sections" }, WAIT);
   expect(within(tabs).queryByRole("tab", { name: "Watchlist" })).toBeNull();
   expect(within(tabs).queryByRole("tab", { name: "Alerts" })).toBeNull();
-  expect(within(tabs).getByRole("tab", { name: /^Taste/ })).toHaveAttribute("aria-selected", "true");
+  expect(within(tabs).getByRole("tab", { name: /^Taste/ })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
   // The watchlist and alerts sections inside Taste need server access.
   await screen.findByText("What Ether has learned", {}, WAIT);
   expect(screen.queryByText("New episodes from favourite shows")).toBeNull();
@@ -711,11 +714,7 @@ it("shows an unbounded responsive dashboard and ordered viewer sections", async 
 
 it("deep-links to list sub-tabs and restores hidden recommendations", async () => {
   const { fake } = renderApp("/viewers/4/lists?list=hidden");
-  await screen.findByRole(
-    "tab",
-    { name: "Lists & alerts · Not interested", selected: true },
-    WAIT,
-  );
+  await screen.findByRole("tab", { name: "Lists & alerts · Not interested", selected: true }, WAIT);
   const restore = await screen.findAllByRole(
     "button",
     { name: /Show .* in recommendations/ },

@@ -113,13 +113,13 @@ interface MenuTab extends PageTab {
 function TabMenu({
   label,
   items,
-  open: asTab,
+  open: selected,
   className,
   children,
 }: {
   label: string;
   items: MenuTab[];
-  /** The trigger is the open tab itself. */
+  /** The trigger is itself a tab, open or not. */
   open?: boolean;
   className: string;
   children: ReactNode;
@@ -153,8 +153,8 @@ function TabMenu({
         <button
           ref={trigger}
           type="button"
-          role={asTab ? "tab" : undefined}
-          aria-selected={asTab}
+          role={selected === undefined ? undefined : "tab"}
+          aria-selected={selected}
           aria-haspopup="menu"
           aria-expanded={open}
           onClick={() => setOpen(!open)}
@@ -238,9 +238,7 @@ const TAB_ON =
 
 /** Text for measuring only: drawn by CSS, so it is never on the page twice. */
 function Ink({ children, className }: { children: string | number; className?: string }) {
-  return (
-    <span data-ink={children} className={cn("before:content-[attr(data-ink)]", className)} />
-  );
+  return <span data-ink={children} className={cn("before:content-[attr(data-ink)]", className)} />;
 }
 
 /** The least a lone tab needs to stay readable beside the actions. */
@@ -347,7 +345,9 @@ export function HeaderTabs({
           {all.map((tab) => (
             <span key={tab.key} className={TAB}>
               <Ink>{tab.label}</Ink>
-              {tab.count !== undefined ? <Ink className="px-1.5 text-[11px]">{tab.count}</Ink> : null}
+              {tab.count !== undefined ? (
+                <Ink className="px-1.5 text-[11px]">{tab.count}</Ink>
+              ) : null}
               {isAlarm(tab.status) ? <span className="size-2" /> : null}
               {sectionOf(tab) ? (
                 <>
@@ -366,14 +366,14 @@ export function HeaderTabs({
       </div>
       <div role="tablist" aria-label={set.ariaLabel} className="flex min-w-0">
         {shown.map((tab) => {
-          const open = tab === all[openAt];
-          return open && (lone || sections) ? (
+          const open = tab.key === set.active;
+          return lone || (open && sections) ? (
             <TabMenu
               key={tab.key}
-              open
+              open={open}
               label={lone ? set.ariaLabel : sections!.ariaLabel}
               items={lone ? menuTabs(set, status, sections) : menuTabs(sections!)}
-              className={cn(TAB, TAB_ON, lone && "min-w-0 shrink")}
+              className={cn(TAB, open ? TAB_ON : TAB_OFF, lone && "min-w-0 shrink")}
             >
               <span className="flex min-w-0 items-center gap-1.5">{face(tab)}</span>
             </TabMenu>

@@ -2029,9 +2029,7 @@ it("searches DVR tabs, edits a retention rule and protects a recording on the ne
   const { fake } = renderAppWith("/livetv/recordings", () => undefined);
   const user = userEvent.setup();
   const toolbar = within(await screen.findByRole("group", { name: "Recordings" }));
-  expect(
-    screen.getByRole("tab", { name: "Recordings · Upcoming", selected: true }),
-  ).toBeVisible();
+  expect(screen.getByRole("tab", { name: "Recordings · Upcoming", selected: true })).toBeVisible();
   const search = toolbar.getByRole("searchbox", { name: "Search recordings" });
   await user.type(search, "TCM");
   const upcoming = within(screen.getByRole("region", { name: "Upcoming" }));

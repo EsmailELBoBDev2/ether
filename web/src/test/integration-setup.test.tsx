@@ -260,9 +260,7 @@ it("turns on TheTVDB with the built-in key without asking for one", async () => 
       "https://thetvdb.com/subscribe",
     );
     fireEvent.click(screen.getByRole("tab", { name: "TMDB" }));
-    expect(
-      await screen.findByText(/is not endorsed or certified by TMDB/),
-    ).toBeVisible();
+    expect(await screen.findByText(/is not endorsed or certified by TMDB/)).toBeVisible();
     expect(screen.getByRole("link", { name: "TMDB" })).toHaveAttribute(
       "href",
       "https://www.themoviedb.org",

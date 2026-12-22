@@ -191,6 +191,14 @@ func TestMediUXIntegrationPausesRemoteWorkAndRetainsArtwork(t *testing.T) {
 		}
 	}
 	assertPoster()
+	posterPath := "/catalog/title/" + key.String() + "/manual-artwork/poster"
+	response := serve(ctx, http.MethodGet, posterPath, "")
+	if response.Code != http.StatusOK || !bytes.Equal(response.Body.Bytes(), jpg.Bytes()) ||
+		response.Header().Get("X-Ether-Mediux-Creator") != "sexten" ||
+		response.Header().Get("X-Ether-Mediux-Creator-URL") != "https://api.mediux.io/users/sexten" ||
+		response.Header().Get("Cache-Control") != "private, no-store" {
+		t.Fatalf("applied poster response: %d %v", response.Code, response.Header())
+	}
 	if raw := request(http.MethodGet, root+"/applications?targetKey="+key.String(), "", http.StatusOK); !bytes.Contains(raw, []byte(`"autoSync":false`)) {
 		t.Fatalf("application still offers automatic sync: %s", raw)
 	}
@@ -247,4 +255,16 @@ func TestMediUXIntegrationPausesRemoteWorkAndRetainsArtwork(t *testing.T) {
 	toggle(true)
 	request(http.MethodPatch, appPath, `{"skipTitleOverlays":true}`, http.StatusOK)
 	request(http.MethodPost, appPath+"/revert", `{}`, http.StatusOK)
+	owner, err := a.users.Owner(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.artwork.Upload(ctx, frontend.ArtworkRequest{Viewer: owner, Item: key}, frontend.ImagePoster, jpg.Bytes(), "image/jpeg"); err != nil {
+		t.Fatal(err)
+	}
+	response = serve(ctx, http.MethodGet, posterPath, "")
+	if response.Code != http.StatusOK || !bytes.Equal(response.Body.Bytes(), jpg.Bytes()) ||
+		response.Header().Get("X-Ether-Mediux-Creator") != "" || response.Header().Get("X-Ether-Mediux-Creator-URL") != "" {
+		t.Fatalf("separate upload inherited attribution: %d %v", response.Code, response.Header())
+	}
 }

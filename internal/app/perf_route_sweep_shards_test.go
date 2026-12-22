@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"hash/fnv"
+	"iter"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -30,7 +32,11 @@ type routeSweepShard struct {
 	only *regexp.Regexp
 }
 
-const routeSweepPGBalancedPartition = "pg-balanced-v2"
+const (
+	routeSweepPGBalancedPartition = "pg-balanced-v2"
+	routeSweepPGSplitPartition    = "pg-balanced-v3"
+	routeSweepPGBuckets           = 12
+)
 
 func readRouteSweepShard(t *testing.T) routeSweepShard {
 	t.Helper()
@@ -38,7 +44,7 @@ func readRouteSweepShard(t *testing.T) routeSweepShard {
 	partition := os.Getenv("ETHER_ROUTE_SWEEP_PARTITION")
 	merge := os.Getenv("ETHER_ROUTE_SWEEP_MERGE") != ""
 	if partition != "" {
-		if partition != routeSweepPGBalancedPartition || raw == "" {
+		if (partition != routeSweepPGBalancedPartition && partition != routeSweepPGSplitPartition) || raw == "" {
 			t.Fatal("ETHER_ROUTE_SWEEP_PARTITION requires a known partition and ETHER_ROUTE_SWEEP_SHARD")
 		}
 		// The report job has the fixture digest but does not run PostgreSQL.
@@ -68,8 +74,11 @@ func readRouteSweepShard(t *testing.T) routeSweepShard {
 	if !ok || indexErr != nil || totalErr != nil || n < 1 || i < 0 || i >= n {
 		t.Fatalf("ETHER_ROUTE_SWEEP_SHARD must be a zero-based index and shard count, for example 0/12")
 	}
-	if partition == routeSweepPGBalancedPartition && n != 12 {
-		t.Fatalf("%s requires exactly 12 route sweep shards", partition)
+	if partition == routeSweepPGBalancedPartition && n != routeSweepPGBuckets {
+		t.Fatalf("%s requires exactly %d route sweep shards", partition, routeSweepPGBuckets)
+	}
+	if partition == routeSweepPGSplitPartition && n != 2*routeSweepPGBuckets {
+		t.Fatalf("%s requires exactly %d route sweep shards", partition, 2*routeSweepPGBuckets)
 	}
 	return routeSweepShard{index: i, total: n, partition: partition}
 }
@@ -104,12 +113,17 @@ func (shard routeSweepShard) includes(key perfharness.SweepKey) bool {
 	pattern := perfharness.RedactSweepReportText(key.Pattern)
 	hash := fnv.New64a()
 	fmt.Fprintln(hash, key.Surface, key.Method, pattern, key.Client, key.Variant)
-	owner := int(hash.Sum64() % uint64(shard.total))
+	value := hash.Sum64()
+	buckets := shard.total
+	if shard.partition == routeSweepPGSplitPartition {
+		buckets = routeSweepPGBuckets
+	}
+	owner := int(value % uint64(buckets))
 	// Hosted PG buckets 10 and 11 timed out after 27 and 24 small-scale
 	// database recreations. Redistribute groups of commands that caused
 	// those resets to buckets with measured replay headroom. Bucket 4 had
 	// the shortest completed replay and takes the largest share.
-	if shard.partition == routeSweepPGBalancedPartition && key.Method != http.MethodGet && key.Method != http.MethodHead {
+	if shard.partition != "" && key.Method != http.MethodGet && key.Method != http.MethodHead {
 		switch {
 		case owner == 10 && key.Surface == "emby" && strings.HasPrefix(pattern, "/emby/Users/"):
 			owner = 0
@@ -123,6 +137,11 @@ func (shard routeSweepShard) includes(key perfharness.SweepKey) bool {
 			owner = 8
 		}
 	}
+	// Keep each request in one half of its previous bucket, including both
+	// phases and scales. The next bit of the bucket quotient splits that work.
+	if shard.partition == routeSweepPGSplitPartition && value/uint64(buckets)%2 != 0 {
+		owner += buckets
+	}
 	return owner == shard.index
 }
 
@@ -135,7 +154,22 @@ type routeSweepShardReport struct {
 	Index, Total  int
 	Partition     string `json:",omitempty"`
 	FixtureDigest string
+	PlannedKeys   [2]string
 	Small, Large  []routeSweepShardRow
+}
+
+func routeSweepKeyDigest(keys iter.Seq[perfharness.SweepKey]) string {
+	var rows []string
+	for key := range keys {
+		rows = append(rows, fmt.Sprintf("%q %q %q %q %q %q\n", key.Surface, key.Method,
+			perfharness.RedactSweepReportText(key.Pattern), key.Client, key.Variant, key.Phase))
+	}
+	slices.Sort(rows)
+	hash := sha256.New()
+	for _, row := range rows {
+		hash.Write([]byte(row))
+	}
+	return fmt.Sprintf("%x", hash.Sum(nil))
 }
 
 func routeSweepFixtureDigest() string {
@@ -145,7 +179,7 @@ func routeSweepFixtureDigest() string {
 	return os.Getenv(routeSweepPGFixtureDigestEnv)
 }
 
-func writeRouteSweepShard(t *testing.T, path string, shard routeSweepShard, small, large perfharness.SweepResults) {
+func writeRouteSweepShard(t *testing.T, path string, shard routeSweepShard, small, large perfharness.SweepResults, planned [2]string) {
 	t.Helper()
 	entries := func(results perfharness.SweepResults) []routeSweepShardRow {
 		rows := make([]routeSweepShardRow, 0, len(results))
@@ -176,6 +210,7 @@ func writeRouteSweepShard(t *testing.T, path string, shard routeSweepShard, smal
 		Index: shard.index, Total: shard.total,
 		Partition:     shard.partition,
 		FixtureDigest: routeSweepFixtureDigest(),
+		PlannedKeys:   planned,
 		Small:         entries(small), Large: entries(large),
 	}
 	data, err := json.Marshal(report)
@@ -195,6 +230,7 @@ func mergeRouteSweepShards(t *testing.T, dir string, shard routeSweepShard) (per
 	}
 	expectedDigest := routeSweepFixtureDigest()
 	small, large := perfharness.SweepResults{}, perfharness.SweepResults{}
+	var planned [2]string
 	for index := range shard.total {
 		shard.index = index
 		file := filepath.Join(dir, fmt.Sprintf("shard-%d", index), filepath.Base(path)+".json")
@@ -218,6 +254,19 @@ func mergeRouteSweepShards(t *testing.T, dir string, shard routeSweepShard) (per
 		if report.FixtureDigest != expectedDigest {
 			t.Errorf("route sweep shard %d fixture digest mismatch: got %q, expected %q", index, report.FixtureDigest, expectedDigest)
 			continue
+		}
+		if shard.partition == routeSweepPGSplitPartition {
+			if report.PlannedKeys[0] == "" || report.PlannedKeys[1] == "" {
+				t.Errorf("route sweep shard %d is missing full-plan digests", index)
+				continue
+			}
+			if planned == [2]string{} {
+				planned = report.PlannedKeys
+			}
+			if report.PlannedKeys != planned {
+				t.Errorf("route sweep shard %d has a different request plan", index)
+				continue
+			}
 		}
 		for _, scale := range []struct {
 			name string
@@ -243,11 +292,18 @@ func mergeRouteSweepShards(t *testing.T, dir string, shard routeSweepShard) (per
 			}
 		}
 	}
+	if shard.partition == routeSweepPGSplitPartition {
+		got := [2]string{routeSweepKeyDigest(maps.Keys(small)), routeSweepKeyDigest(maps.Keys(large))}
+		if got != planned {
+			t.Errorf("merged PostgreSQL route samples do not match the unpartitioned plan: got %v, want %v", got, planned)
+		} else {
+			t.Logf("PostgreSQL route sweep covers the unpartitioned plan: small %d (%s), large %d (%s)", len(small), got[0], len(large), got[1])
+		}
+	}
 	return small, large
 }
 
 func TestRouteSweepPartitionOwnershipAndSnapshots(t *testing.T) {
-	const total = 12
 	key := func(surface, method, pattern, client, variant string) perfharness.SweepKey {
 		return perfharness.SweepKey{
 			MatrixRouteKey: perfharness.MatrixRouteKey{Surface: surface, Method: method, Pattern: pattern},
@@ -290,12 +346,16 @@ func TestRouteSweepPartitionOwnershipAndSnapshots(t *testing.T) {
 			requests = append(requests, variant)
 		}
 	}
-	for _, partition := range []string{"", routeSweepPGBalancedPartition} {
+	for _, partition := range []string{"", routeSweepPGBalancedPartition, routeSweepPGSplitPartition} {
 		name := "legacy SQLite"
 		if partition != "" {
-			name = "hosted PostgreSQL"
+			name = partition
 		}
 		t.Run(name, func(t *testing.T) {
+			total := routeSweepPGBuckets
+			if partition == routeSweepPGSplitPartition {
+				total *= 2
+			}
 			dir := t.TempDir()
 			path := filepath.Join(dir, "routes.md")
 			t.Setenv("ETHER_ROUTE_SWEEP_REPORT", path)
@@ -310,8 +370,8 @@ func TestRouteSweepPartitionOwnershipAndSnapshots(t *testing.T) {
 				t.Setenv(routeSweepPGFixtureDigestEnv, "fixture")
 				t.Setenv(routeSweepSQLiteFixtureDigestEnv, "")
 			}
-			var shards [total]routeSweepShard
-			var small, large [total]perfharness.SweepResults
+			shards := make([]routeSweepShard, total)
+			small, large := make([]perfharness.SweepResults, total), make([]perfharness.SweepResults, total)
 			for index := range total {
 				t.Setenv("ETHER_ROUTE_SWEEP_SHARD", fmt.Sprintf("%d/%d", index, total))
 				shards[index] = readRouteSweepShard(t)
@@ -319,8 +379,9 @@ func TestRouteSweepPartitionOwnershipAndSnapshots(t *testing.T) {
 			}
 			expected := make(map[perfharness.SweepKey]struct{})
 			for _, request := range requests {
-				legacy := slices.IndexFunc(shards[:], func(shard routeSweepShard) bool {
+				legacy := slices.IndexFunc(shards[:routeSweepPGBuckets], func(shard routeSweepShard) bool {
 					shard.partition = ""
+					shard.total = routeSweepPGBuckets
 					return shard.includes(request)
 				})
 				want := legacy
@@ -341,6 +402,13 @@ func TestRouteSweepPartitionOwnershipAndSnapshots(t *testing.T) {
 					}
 					break
 				}
+				if partition == routeSweepPGSplitPartition {
+					child := slices.IndexFunc(shards, func(shard routeSweepShard) bool { return shard.includes(request) })
+					if child < 0 || child%routeSweepPGBuckets != want {
+						t.Fatalf("request %v moved from prior bucket %d to shard %d", request, want, child)
+					}
+					want = child
+				}
 				phases := []string{"cold"}
 				if request.Method == http.MethodGet || request.Method == http.MethodHead {
 					phases = append(phases, "warm")
@@ -359,16 +427,17 @@ func TestRouteSweepPartitionOwnershipAndSnapshots(t *testing.T) {
 					expected[stored] = struct{}{}
 				}
 			}
+			digest := routeSweepKeyDigest(maps.Keys(expected))
 			for index, shard := range shards {
 				part := filepath.Join(dir, fmt.Sprintf("shard-%d", index), filepath.Base(path))
 				if err := os.Mkdir(filepath.Dir(part), 0o700); err != nil {
 					t.Fatal(err)
 				}
-				writeRouteSweepShard(t, part, shard, small[index], large[index])
+				writeRouteSweepShard(t, part, shard, small[index], large[index], [2]string{digest, digest})
 			}
 			t.Setenv(PerfGatePGEnv, "")
 			t.Setenv("ETHER_ROUTE_SWEEP_MERGE", dir)
-			t.Setenv("ETHER_ROUTE_SWEEP_SHARD", "0/12")
+			t.Setenv("ETHER_ROUTE_SWEEP_SHARD", fmt.Sprintf("0/%d", total))
 			mergedSmall, mergedLarge := mergeRouteSweepShards(t, dir, readRouteSweepShard(t))
 			if len(mergedSmall) != len(expected) || len(mergedLarge) != len(expected) {
 				t.Fatalf("merged %d small and %d large rows, want %d of each", len(mergedSmall), len(mergedLarge), len(expected))
@@ -417,7 +486,7 @@ func TestRouteSweepHTTPFailureEvidenceSurvivesShardMerge(t *testing.T) {
 	large.Trace.SetSweepFailureTiming("handler_unavailable", "section_hubs_recently_added", map[string]time.Duration{
 		"section_hubs_scope": time.Millisecond, "section_hubs_recently_added": 2 * time.Second, private: time.Second,
 	})
-	writeRouteSweepShard(t, shardPath, routeSweepShard{total: 1}, perfharness.SweepResults{key: small}, perfharness.SweepResults{key: large})
+	writeRouteSweepShard(t, shardPath, routeSweepShard{total: 1}, perfharness.SweepResults{key: small}, perfharness.SweepResults{key: large}, [2]string{})
 	shard, err := os.ReadFile(shardPath + ".json")
 	if err != nil {
 		t.Fatal(err)

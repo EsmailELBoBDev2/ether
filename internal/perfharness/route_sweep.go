@@ -112,7 +112,7 @@ type SweepWorker struct {
 
 // SweepRoutes measures registered reads and every client request variant.
 // The route matcher checks which handler actually served each request.
-func (r *Runner) SweepRoutes(ctx context.Context, owner, portal, restricted Viewer, inventory MatrixRoutes, profileDir string, skips map[MatrixRouteKey]string, tools []SweepTool, include func(SweepKey) bool, setup func() ([]SweepWorker, error), progress func(SweepKey, SweepSample)) (SweepResults, error) {
+func (r *Runner) SweepRoutes(ctx context.Context, owner, portal, restricted Viewer, inventory MatrixRoutes, profileDir string, skips map[MatrixRouteKey]string, tools []SweepTool, include func(SweepKey) bool, plan func(SweepKey), setup func() ([]SweepWorker, error), progress func(SweepKey, SweepSample)) (SweepResults, error) {
 	// The console forwards a slashless extension mount to its exact root.
 	// Keep the slashful registration intact so it never matches a subtree.
 	inventory = addSweepConsoleRootAliases(inventory)
@@ -293,6 +293,13 @@ func (r *Runner) SweepRoutes(ctx context.Context, owner, portal, restricted View
 	requests = slices.CompactFunc(requests, func(a, b sweepRequest) bool {
 		return a.key == b.key && a.variant == b.variant && a.restricted == b.restricted && (!a.variant || a.client.Name == b.client.Name && a.variantID() == b.variantID())
 	})
+	if plan != nil {
+		for _, request := range requests {
+			for _, phase := range request.phases() {
+				plan(request.sampleKey(phase))
+			}
+		}
+	}
 	if include != nil {
 		requests = slices.DeleteFunc(requests, func(request sweepRequest) bool {
 			return !include(request.sampleKey("cold"))

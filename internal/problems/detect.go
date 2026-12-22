@@ -861,6 +861,21 @@ func (s *Service) Get(ctx context.Context, id string) (*Problem, error) {
 	if r.Type == TypeRecorded {
 		localizeRecordedTimeline(tl)
 	}
+	if r.Type == TypeHealth {
+		// Older occurrences joined the subject to the summary with "is".
+		// Match the saved summary before repairing the timeline line so a
+		// valid sentence starting with the component name stays intact.
+		for i := range tl {
+			step := &tl[i]
+			summary := strings.TrimSuffix(step.Detail["summary"], "…")
+			if step.Kind != KindOccurrence || summary == "" {
+				continue
+			}
+			if old, ok := strings.CutPrefix(step.Text, r.Subject.Name+" is "); ok && strings.HasPrefix(old, summary) {
+				step.Text = healthTimelineText(r.Subject.Name, strings.ToLower(step.Detail["toStatus"]), old)
+			}
+		}
+	}
 	if r.Type == TypeLibrarySync && r.Subject.Kind == "library" {
 		s.resolveLibrarySyncSubject(ctx, r)
 		for i := range tl {

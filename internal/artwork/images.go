@@ -433,11 +433,17 @@ func (im *Images) GetMediUXImage(ctx context.Context, rawURL string) ([]byte, st
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	sum := sha256.Sum256([]byte(rawURL))
 	cacheKey := hex.EncodeToString(sum[:])
-	if strings.HasPrefix(u.Path, "/assets/w300/") {
+	if strings.HasPrefix(u.Path, "/assets/w300/") || strings.HasPrefix(u.Path, "/assets/placeholder/") {
 		if !mediuxThumbnailPath.MatchString(u.Path) {
 			return nil, "", ErrInvalidPath
 		}
 		return im.getImmutableURLWithPolicy(ctx, "mediux-thumb-v1/"+cacheKey, &client, rawURL, &mediuxThumbnailPolicy)
+	}
+	if strings.HasPrefix(u.Path, "/assets/original/") && strings.HasSuffix(u.Path, ".avif") {
+		if !mediuxOriginalAVIFPath.MatchString(u.Path) {
+			return nil, "", ErrInvalidPath
+		}
+		return im.getImmutableURLWithPolicy(ctx, "mediux-original-avif/"+cacheKey, &client, rawURL, &mediuxOriginalAVIFPolicy)
 	}
 	data, ct, err := im.getImmutableURL(ctx, "mediux/"+cacheKey, &client, rawURL)
 	return im.rasterizeURLImage(ctx, data, ct, err)

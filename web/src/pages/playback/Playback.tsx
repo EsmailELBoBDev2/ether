@@ -3,7 +3,8 @@ import { useMemo } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { useApp } from "../../app-context";
 import { ConfigSection } from "../../components/ConfigSection";
-import { DomainPage, SubtabNav, useRouteTab } from "../../components/layout";
+import { DomainPage, useRouteTab } from "../../components/layout";
+import { PageSections } from "../../components/PageHeader";
 import { localized, t } from "../../i18n";
 import { useLocale } from "../../i18n/react";
 import { DeviceCapabilities } from "./Devices";
@@ -162,7 +163,7 @@ export default function Playback() {
       ) : null}
       {tab === "devices" ? <DeviceCapabilities /> : null}
       {tab === "prerolls" ? (
-        <SubtabNav
+        <PageSections
           ariaLabel={t("Pre-rolls")}
           active={prerollsPart}
           onSelect={(key) =>
@@ -200,7 +201,7 @@ export default function Playback() {
         label={t("Extras")}
       />
       {tab === "subtitles" ? (
-        <SubtabNav
+        <PageSections
           ariaLabel={t("Subtitles sections")}
           active={subtitlesPart}
           onSelect={(key) =>

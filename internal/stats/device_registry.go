@@ -35,6 +35,7 @@ type deviceRequest struct {
 	allocate   bool
 	done       chan deviceResult
 	queryStats context.Context
+	settled    chan struct{}
 }
 type deviceResult struct {
 	device Device
@@ -171,6 +172,29 @@ func (r *deviceRegistry) update(device Device) {
 	case <-r.stop:
 	}
 }
+
+// waitForAllocations joins requests already accepted by the batch worker,
+// including allocations whose callers have stopped waiting for their result.
+func (r *deviceRegistry) waitForAllocations(ctx context.Context) error {
+	r.start()
+	settled := make(chan struct{})
+	select {
+	case r.requests <- deviceRequest{settled: settled}:
+	case <-r.stop:
+		return errors.New("device registry closed")
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	select {
+	case <-settled:
+		return ctx.Err()
+	case <-r.done:
+		return errors.New("device registry closed")
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 func (r *deviceRegistry) close(ctx context.Context) error {
 	r.start()
 	r.closeOnce.Do(func() { close(r.stop) })
@@ -194,9 +218,14 @@ func (r *deviceRegistry) run() {
 	defer close(r.done)
 	for {
 		var batch []deviceRequest
+		var settled chan struct{}
 		stopping := false
 		select {
 		case first := <-r.requests:
+			if first.settled != nil {
+				close(first.settled)
+				continue
+			}
 			batch = append(batch, first)
 		case <-r.stop:
 			stopping = true
@@ -215,6 +244,10 @@ func (r *deviceRegistry) run() {
 		for len(batch) < 64 {
 			select {
 			case request := <-r.requests:
+				if request.settled != nil {
+					settled = request.settled
+					goto apply
+				}
 				batch = append(batch, request)
 			default:
 				goto apply
@@ -223,6 +256,9 @@ func (r *deviceRegistry) run() {
 	apply:
 		if len(batch) > 0 {
 			r.apply(batch)
+		}
+		if settled != nil {
+			close(settled)
 		}
 		if stopping && len(r.requests) == 0 {
 			return

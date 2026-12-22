@@ -378,14 +378,13 @@ family, with its complete licence in `internal/onair/fonts/data/archivoblack-OFL
 It is subset with the same script and renamed EtherAir12, retaining its
 original licence metadata. Monoton is not bundled.
 
-## Research prototype font: Anton
+## Artwork fonts: Anton and Bebas Neue
 
-The standalone Top 10 raster experiment in `docs/research/top10-prototype`
-includes Anton, Copyright 2020 The Anton Project Authors, under the SIL Open
-Font License 1.1. Source: https://github.com/google/fonts/tree/main/ofl/anton.
-The full licence is [OFL.txt](docs/research/top10-prototype/OFL.txt).
-The ranked artwork compositor and Posters Studio title text use this font under `internal/overlays`,
-with the complete licence in `internal/overlays/anton-OFL.txt`.
+The ranked artwork compositor and Posters Studio title text use Anton,
+Copyright 2020 The Anton Project Authors, under the SIL Open Font License 1.1.
+Source: https://github.com/google/fonts/tree/main/ofl/anton. The font is in
+`internal/overlays`, with the complete licence in
+`internal/overlays/anton-OFL.txt`.
 
 Posters Studio title text defaults to Bebas Neue Regular 2.000, Copyright
 2010 Dharma Type, under the SIL Open Font License 1.1. The unmodified font
@@ -513,3 +512,10 @@ CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
+
+## Posters Studio media marks
+
+The supplied SVG artwork was rasterized to PNG and is used as monochrome masks in quality badges. The Dolby assets are cropped to their original double-D symbols. The marks identify media formats. All trademarks belong to their respective owners.
+
+- Dolby Vision and Dolby Atmos, Dolby Laboratories. The [Dolby Vision SVG](https://commons.wikimedia.org/wiki/File:Dolby_Vision_%28logo%29.svg) and [Dolby Atmos SVG](https://commons.wikimedia.org/wiki/File:Dolby_Atmos_%28logo%29.svg) are marked public domain as text and simple shapes (PD-textlogo).
+- HDR10+ logo, Samsung Group. The [original SVG](https://commons.wikimedia.org/wiki/File:HDR10%2B_Logo.svg) and its monochrome rendering are available under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).

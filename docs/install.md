@@ -133,7 +133,7 @@ if you connect Jellyfin apps to `http://HOST:32400/jellyfin`, or you can
 optionally publish dedicated per-app ports: `-p 8096:8096` (Jellyfin),
 `-p 8097:8097` (Emby), `-p 8090:8090` (Silo), `-p 8098:8098` (Vela, when
 enabled under **Apps › Vela › Port**), and an optional owner console port such
-as `-p 8099:8099` (configured under **Server › General › Owner console port**
+as `-p 8099:8099` (configured under **General › Owner console port**
 or `ETHER_CONSOLE_PORT`).
 
 In bridge mode Ether sees only its container address (such as `172.17.0.2`),
@@ -324,6 +324,7 @@ from support bundles.
 | `ETHER_DEBRID_PROVIDERS` | Optional JSON array of debrid accounts by stable ID. See [Provider declarations in the environment](hosting.md#provider-declarations-in-the-environment). |
 | `ETHER_TMDB_API_KEY` | TMDB v3 API key or v4 read access token. The TMDB switch still controls whether TMDB is used. |
 | `ETHER_TVDB_API_KEY` | TheTVDB API key. TheTVDB is enabled while a key is available. |
+| `ETHER_FANART_API_KEY` | Fanart.tv API key. Fanart.tv is on while this is set, and its key and switch are read-only in the console. |
 | `ETHER_TMDB_BASE_URL` | Base URL for TMDB API requests (default `https://api.themoviedb.org/3`). |
 | `ETHER_TVDB_BASE_URL` | Base URL for TheTVDB API requests (default `https://api4.thetvdb.com/v4`). |
 | `ETHER_MDBLIST_BASE_URL` | Base URL for MDBList API requests (default `https://api.mdblist.com`). |
@@ -451,7 +452,7 @@ already.
 ## Remote access / port forwarding
 
 Ether's main listener defaults to **TCP 32400**. Other frontends can have
-their own listeners; **Server › General › How apps connect** lists every
+their own listeners; **General › How apps connect** lists every
 enabled app's port, local address and remote address. The following
 discovery and address-publication instructions apply to the **Plex frontend**
 for remote access outside your LAN:
@@ -630,7 +631,7 @@ neither is exposed on the Plex port:
   your reverse proxy (for example `https://vela.example.com`) at `http://ETHER_HOST:8098`
   and add `https://vela.example.com` under **Apps › Vela › Published addresses**
   so pairing links, QR codes, the viewer portal, and PWA manifests use it.
-- **Owner console dedicated port:** open **Server › General › Owner console
+- **Owner console dedicated port:** open **General › Owner console
   port** (or set `ETHER_CONSOLE_PORT`, for example `8099`), turn on *Dedicated
   console port*, and optionally turn off *Serve `/ether` on Ether's main port*.
   Point your reverse proxy (for example `https://ether-admin.example.com`) at
@@ -664,7 +665,7 @@ Ether can send indexers, Stremio addons, plugins, Live TV/IPTV, debrid, Usenet,
 metadata, extras, and Plex account services through one proxy on this computer.
 Plex client/media traffic, updates, UPnP, and remote access stay on the normal
 connection. The setting is off until you turn it on, under
-**Server › General › How Ether reaches the internet**. Enter one proxy address,
+**General › How Ether reaches the internet**. Enter one proxy address,
 or pick a layout from **Common setups**, then choose **Test connection**. A
 username and password, under **More options**, are stored with Ether's other
 secrets and are not put in the address.
@@ -713,7 +714,7 @@ certificate issuance. It never includes debrid or Usenet traffic, stream
 relays, or requests served by Ether's Plex frontend. **Test connection** shows
 the public address plex.tv account calls use when this route is enabled.
 
-Under **Settings › Outbound internet › Proxy rules**, choose a separate
+Under **General › How Ether reaches the internet › Proxy rules**, choose a separate
 connection for a hostname. A host rule overrides the request's route even
 when the route proxy is off. Use an exact hostname or a leading dot
 (`.example.com` matches `example.com` and its subdomains). An exact match wins,
@@ -795,14 +796,31 @@ and one-time join tokens. No terminal commands are required for setup.
   from several addresses at once. Keep every node behind the same internet
   connection. The Cluster page warns when the address nodes use for indexers,
   debrid and Usenet differs. Set the same proxy on every node under
-  **Server › General › How Ether reaches the internet**. Usenet uses SOCKS5 or
+  **General › How Ether reaches the internet**. Usenet uses SOCKS5 or
   an HTTP CONNECT tunnel, and the provider certificate is still checked.
   A proxy that is down fails the connection; Ether does not fall back to a
   direct address. Plex, updates and the router stay on the normal connection.
 
+### Budget PostgreSQL connections
+
+Each open Ether store can use up to 25 PostgreSQL connections. That includes 12
+general, 4 catalogue, 4 background, 4 session-lock and 1 worker-lock. Size the budget
+for the largest number of nodes that can be running together, including any
+extra instances during a deployment. Four active nodes can use up to 100
+connections, or 125 with one replacement running before the old node exits.
+These are pool limits. Idle nodes generally use fewer connections.
+
+Compare that demand with `max_connections` after subtracting
+`superuser_reserved_connections`, `reserved_connections` where configured,
+and space for other applications, monitoring and operator sessions. If the
+budget is tight, update one node at a time and wait for the old instance to
+exit before starting its replacement. For Kubernetes, count replicas across
+all enabled role pools.
+[PostgreSQL connection settings](https://www.postgresql.org/docs/18/runtime-config-connection.html).
+
 ### Start a cluster from an existing server
 
-1. Finish this server's normal setup, then open **Server › Cluster** and choose
+1. Finish this server's normal setup, then open **Cluster** and choose
    **Create cluster**.
 2. Enter the empty database's host, port, name, user, password and TLS setting.
    Choose **Test connection and continue**. Ether checks connectivity, the
@@ -829,7 +847,7 @@ configuration.
 1. On the **Cluster** page of a running node, choose **Create join token**,
    pick its validity (at most an hour), create it and copy the token.
 2. Install and open Ether on the new machine. Choose **Join a cluster instead**
-   from initial setup, or open **Server › Cluster › Join cluster**.
+   from initial setup, or open **Cluster › Join cluster**.
 3. Paste the token. If this server was already configured, explicitly confirm
    replacing its identity and shared settings. Its existing history is backed
    up and is not merged into the cluster. An optional database URL override
@@ -929,8 +947,7 @@ debrid file is a per-node setting and is not divided: it only changes how
 quickly a single stream fills. Indexer daily limits are counted in the shared
 database, so together the nodes never exceed an indexer's quota.
 
-To give a node a larger share, raise its **Node weight** in **Cluster › Manage
-this node** or on that node's *General* page (`server.clusterWeight` in its `config.json`). A node at `2`
+To give a node a larger share, raise its **Node weight** on that node's **General** page (`server.clusterWeight` in its `config.json`). A node at `2`
 gets twice the share of a node at the default of `1`. Weights are listed on
 the Cluster page.
 
@@ -979,15 +996,15 @@ before redirecting clients.
 Scheduled backups run on whichever node leads and are saved on that node.
 The backup list on any node shows every node's backups and which node holds
 each one; download a backup from the node that holds it. To keep them in one
-place, set a **Shared backup folder** on *Backups & import*: a folder every
+place, set a **Shared backup folder** under **Maintenance › Backups**: a folder every
 node reaches at the same path, such as a network share.
 
 Listing, creating, and downloading snapshots and changing their schedule
-require the owner account after setup is complete. In **Backups & import › Backups**, enter
+require the owner account after setup is complete. In **Maintenance › Backups**, enter
 a password of at least 12 characters before downloading. Downloads use the
 encrypted `.etherbackup` format. Ether does not store the password.
 
-Restore from **Backups & import**: choose **Restore** on a snapshot, or
+Restore from **Maintenance › Backups**: choose **Restore** on a snapshot, or
 upload a downloaded file with the same password. Ether first checks the
 backup (password, checksums, database) into `<data directory>/restored-<timestamp>`
 and shows what will change and who is watching. On a standalone server,
@@ -1225,7 +1242,7 @@ chose.
 | Message or log line | Cause and fix |
 | :--- | :--- |
 | `listen tcp :32400: bind: address already in use` | Another server (usually Plex Media Server) is already listening on port `32400`. Set `ETHER_PORT=32450` (or `server.port` in `config.json`) and open `http://localhost:32450/ether/`. |
-| `Another server on this computer is using port 8096; Ether still works at http://...:32400/jellyfin` | Existing Jellyfin server holds port `8096`. Connect Jellyfin clients to the `/jellyfin` path on Ether's main port, or pick a free port for Jellyfin under **Server › General › How apps connect**. |
+| `Another server on this computer is using port 8096; Ether still works at http://...:32400/jellyfin` | Existing Jellyfin server holds port `8096`. Connect Jellyfin clients to the `/jellyfin` path on Ether's main port, or pick a free port for Jellyfin under **General › How apps connect**. |
 | `Host not found (DNS lookup failed). Check the hostname.` | The Usenet provider or indexer hostname could not be resolved by this machine's DNS resolver. Check the hostname for typos in **Sources › Usenet** or **Sources › Indexers**, or check container DNS settings. |
 | `Connection refused. Check the host and port.` / `TLS connection failed. Check the port and TLS setting.` | The provider host is reachable, but the port or TLS toggle does not match the provider's NNTP endpoint (typically `563` or `443` with TLS on, `119` with TLS off). |
 | `Login rejected. Check the username and password.` (NNTP `481` / `502`) | The Usenet provider rejected the credentials or account state. Verify the username and password in **Sources › Usenet** and confirm the subscription is active. |

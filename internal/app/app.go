@@ -1520,7 +1520,9 @@ func (a *App) Run(ctx context.Context) error {
 	}
 	if parityRunCatalogueWorkers() {
 		if m, ok := a.mediuxArtwork().(*ownerMediUX); ok {
-			background.run(ctx, "MediUX artwork sync", func(ctx context.Context) { a.cluster.RunAsLeader(ctx, "MediUX artwork sync", m.runSync) })
+			background.run(ctx, "MediUX library artwork", func(ctx context.Context) {
+				a.cluster.RunAsLeader(ctx, "MediUX library artwork", m.runMediUXLibraries)
+			})
 		}
 		background.run(ctx, "watchlist sync", func(ctx context.Context) { a.cluster.RunAsLeader(ctx, "watchlist sync", a.watchlist.Run) })
 		background.run(ctx, "watchlist added checks", func(ctx context.Context) { a.watchlist.RunAddedChecks(ctx) })

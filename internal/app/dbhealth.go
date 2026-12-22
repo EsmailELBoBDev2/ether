@@ -185,6 +185,8 @@ type databaseUpgrade struct {
 	// "component/version: cause" each. The server keeps trying them, and the
 	// upgrade does not finish while one is listed.
 	Failed []string `json:"failed,omitempty"`
+	// IndexMismatch is a failure of online work, separate from Integrity.
+	IndexMismatch string `json:"indexMismatch,omitempty"`
 	// Step is what the upgrade is doing now, when it is doing something.
 	Step *databaseUpgradeStep `json:"step,omitempty"`
 	// LongestEstimate is the pending step with the longest usable estimate.
@@ -230,7 +232,7 @@ func (a *App) databaseUpgrade() *databaseUpgrade {
 	if !status.Pending() {
 		return nil
 	}
-	upgrade := &databaseUpgrade{Steps: status.Steps, Done: status.Done, Failed: status.Failed}
+	upgrade := &databaseUpgrade{Steps: status.Steps, Done: status.Done, Failed: status.Failed, IndexMismatch: status.IndexMismatch}
 	upgrade.Step = describeDatabaseUpgradeStep(status.Step)
 	upgrade.LongestEstimate = describeDatabaseUpgradeStep(status.LongestEstimate)
 	if upgrade.Step == nil && status.Snapshot {

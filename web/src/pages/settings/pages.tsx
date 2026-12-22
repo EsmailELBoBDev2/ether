@@ -123,9 +123,9 @@ export function ServicesPage() {
       base="/services"
       tabs={tabs}
       active={tab}
-      tabActions={
+      actions={
         tab === "overview" ? (
-          <div className="relative w-[min(15rem,calc(100vw-2rem))]">
+          <div className="relative w-28 sm:w-60">
             <Search
               size={13}
               className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-fg-subtle"

@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/braedonsaunders/ether/internal/debrid"
 	"github.com/braedonsaunders/ether/internal/events"
@@ -476,7 +478,7 @@ var rules = map[string]rule{
 		}
 		s := Subject{Kind: "component", ID: comp, Name: componentName(comp)}
 		o := Occurrence{Type: TypeHealth, Subject: s, Detail: p.detail("component", "fromStatus", "toStatus", "summary"), Facts: map[string]string{"summary": p.str("summary")}}
-		o.Text = fmt.Sprintf("%s is %s", s.Name, cmp.Or(p.str("summary"), to))
+		o.Text = healthTimelineText(s.Name, to, p.str("summary"))
 		return o, true
 	}},
 }
@@ -653,6 +655,18 @@ func metricName(m string) string {
 		return "downloads"
 	}
 	return "searches"
+}
+
+func healthTimelineText(name, status, summary string) string {
+	summary = strings.TrimSpace(summary)
+	switch word := strings.ToLower(summary); word {
+	case "":
+		return name + " is " + status
+	case status, "degraded", "down", "unknown":
+		return name + " is " + word
+	}
+	first, size := utf8.DecodeRuneInString(summary)
+	return string(unicode.ToUpper(first)) + summary[size:]
 }
 
 func componentName(c string) string {

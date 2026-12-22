@@ -2,47 +2,51 @@ package app
 
 import (
 	"context"
-	"errors"
-	"time"
 
 	artworkservice "github.com/braedonsaunders/ether/internal/artwork/service"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/mediux"
-	"github.com/braedonsaunders/ether/internal/store"
 )
 
+// Sync checks an applied set on the owner's request. It prepares a regular
+// preview for confirmation and never applies artwork itself.
 func (m *ownerMediUX) Sync(ctx context.Context, owner int64, id string) (any, error) {
-	app, count, conflicts, err := m.sync(ctx, owner, id, false)
-	if conflicts == nil {
-		conflicts = []artworkservice.MediUXConflict{}
-	}
-	return map[string]any{"application": mediuxApplicationWire(app), "changed": count, "conflicts": conflicts}, err
-}
-
-func (m *ownerMediUX) sync(ctx context.Context, owner int64, id string, automatic bool) (artworkservice.MediUXApplication, int, []artworkservice.MediUXConflict, error) {
-	art := m.app.artwork
-	app, err := art.ReadMediUXApplication(ctx, owner, id)
+	app, err := m.app.artwork.ReadMediUXApplication(ctx, owner, id)
 	if err != nil {
-		return app, 0, nil, err
+		return nil, err
 	}
-	if !app.SyncAvailable() || automatic && !app.AutoSync {
-		return app, 0, nil, core.ErrUnsupported
+	if !app.SyncAvailable() {
+		return nil, core.ErrUnsupported
 	}
 	set, err := m.client.Set(ctx, app.Set)
 	if err != nil {
-		return app, 0, nil, err
+		return nil, err
+	}
+	m.client.ResolveCreators(ctx, &set)
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	assets, err := m.resolve(ctx, owner, app.Target, set)
 	if err != nil {
-		return app, 0, nil, err
+		return nil, err
 	}
 	selected, conflicts := mediuxSyncSelection(app, assets)
-	images, err := m.download(ctx, selected)
-	if err != nil {
-		return app, 0, nil, err
+	ids := make([]string, 0, len(selected))
+	for _, asset := range selected {
+		ids = append(ids, asset.ID)
 	}
-	updated, count, edits, err := art.SyncMediUX(ctx, owner, id, set.Header, images, automatic)
-	return updated, count, append(conflicts, edits...), err
+	var preview any
+	if len(ids) > 0 {
+		preview, err = m.savePreview(ctx, owner, app.Target, set, assets)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if conflicts == nil {
+		conflicts = []artworkservice.MediUXConflict{}
+	}
+	return map[string]any{"application": mediuxApplicationWire(app), "preview": preview,
+		"changed": len(ids), "changedAssetIds": ids, "conflicts": conflicts}, nil
 }
 
 // A sync can update a chosen slot or add a newly discovered season or episode
@@ -91,38 +95,4 @@ func mediuxSyncSelection(app artworkservice.MediUXApplication, assets []artworks
 		}
 	}
 	return selected, conflicts
-}
-
-func (m *ownerMediUX) runSync(ctx context.Context) {
-	timer := time.NewTimer(10 * time.Minute)
-	defer timer.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-timer.C:
-		}
-		if m.app.artwork.OwnerEnabled == nil || m.app.artwork.OwnerEnabled() {
-			m.syncDue(store.WithBackgroundDB(ctx))
-		}
-		timer.Reset(10 * time.Minute)
-	}
-}
-
-func (m *ownerMediUX) syncDue(ctx context.Context) {
-	jobs, err := m.app.artwork.DueMediUX(ctx)
-	if err != nil {
-		if ctx.Err() == nil {
-			m.app.log.Warn("Could not read scheduled MediUX updates", "error", err)
-		}
-		return
-	}
-	for _, job := range jobs {
-		jobCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-		_, _, _, err := m.sync(jobCtx, job.Owner, job.ID, true)
-		cancel()
-		if err != nil && ctx.Err() == nil && !errors.Is(err, core.ErrUnsupported) {
-			m.app.log.Warn("Could not update MediUX artwork", "application", job.ID, "error", err)
-		}
-	}
 }

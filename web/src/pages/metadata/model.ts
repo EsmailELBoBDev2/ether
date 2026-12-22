@@ -1,11 +1,19 @@
 import { localized, t } from "../../i18n";
 import { normalizeDesignLayers, type DesignLayers } from "./designLayers";
 
-export type ArtworkMode = "" | "original" | "textless";
+export type ArtworkMode = "" | "original" | "textless" | "textless_only";
 export type LogoSize = "" | "small" | "medium" | "large";
 export type VignetteMode = "" | "none" | "dark" | "tinted";
 export type RatingLayout =
-  "" | "pills" | "frosted_bar" | "score_bar" | "minimalist" | "clean" | "info_strip" | "off";
+  | ""
+  | "pills"
+  | "outlined_pills"
+  | "frosted_bar"
+  | "score_bar"
+  | "minimalist"
+  | "clean"
+  | "info_strip"
+  | "off";
 export type RatingPalette = "" | "tiered" | "poster" | "accent";
 export type RibbonShape =
   "" | "pill" | "notch" | "sash" | "banner" | "top_strip" | "bottom_strip" | "off";
@@ -23,7 +31,17 @@ export type RibbonTrigger =
 export type RibbonContent = "" | "text" | "network" | "network_and_label";
 export type NetworkLogoColor = "original" | "white" | "black" | "auto";
 export type QualityStyle =
-  "" | "pills" | "bookmark" | "edge_pill" | "quality_age" | "icon_row" | "age_only" | "off";
+  | ""
+  | "pills"
+  | "bookmark"
+  | "edge_pill"
+  | "quality_age"
+  | "icon_row"
+  | "media_badges"
+  | "glass_stack"
+  | "minimal_icons"
+  | "age_only"
+  | "off";
 export type AgeStyle = "" | "shield" | "pill" | "minimal";
 
 export type StatusFrame = {
@@ -107,7 +125,7 @@ export type LandscapeLook = {
 
 export type CanvasDesign = {
   landscapeLook?: LandscapeLook;
-  creditsIcon?: "film" | "star" | "text";
+  creditsIcon?: "film" | "star" | "clapper" | "popcorn" | "sparkles" | "ticket" | "text";
   creditsBackdrop?: CanvasTextBackdrop;
   networkColor?: NetworkLogoColor;
   networkBackdrop?: CanvasTextBackdrop;
@@ -141,6 +159,11 @@ export type AgeStylePreviews = Partial<Record<AgeStyleCard, string>>;
 
 export type CanvasPreviewResponse = {
   ageStylePreviews?: AgeStylePreviews;
+  mediuxAttribution?: {
+    creatorUsername: string;
+    creatorURL?: string;
+  };
+  border?: { width: number; color: string };
   base: string;
   width: number;
   height: number;
@@ -414,6 +437,15 @@ export function inferOverlaysEnabled(s: Overlays): boolean {
   if ((s.vignette === "dark" || s.vignette === "tinted") && !isHidden("vignette")) return true;
   if (objects?.network && !isHidden("network")) return true;
   if (s.artworkMode === "textless" && !isHidden("logo")) return true;
+  if (s.artworkMode === "textless_only") return true;
+  if (s.layers?.frame || s.layers?.border?.width) return true;
+  if (
+    !isHidden("vignette") &&
+    [s.layers?.topShade, s.layers?.bottomShade].some(
+      (shade) => shade && shade.opacity > 0 && (shade.height > 0 || (shade.matte ?? 0) > 0),
+    )
+  )
+    return true;
   if (s.status && s.ribbonShape !== "off" && !isHidden("ribbon")) return true;
   if (s.quality && s.qualityStyle !== "off" && !isHidden("marks")) return true;
   if (
@@ -429,6 +461,100 @@ export function inferOverlaysEnabled(s: Overlays): boolean {
 }
 
 export const STUDIO_PRESETS: StudioPreset[] = localized(() => [
+  {
+    id: "dark_matte",
+    name: t("Dark Matte"),
+    description: t("Dark bottom matte and white clearlogo"),
+    override: {
+      enabled: true,
+      status: false,
+      quality: true,
+      ratings: true,
+      details: false,
+      ageRating: false,
+      hideDenominator: true,
+      artworkMode: "textless",
+      vignette: "dark",
+      ribbonShape: "off",
+      qualityStyle: "edge_pill",
+      ratingStyle: "combined",
+      ratingSourceFormat: "icon",
+      ratingLayout: "outlined_pills",
+      ratingPalette: "tiered",
+      position: "top",
+      style: "solid",
+      size: "small",
+      layers: {
+        frame: { shiftY: -0.04 },
+        logo: {
+          maxWidth: 0.72,
+          maxHeight: 0.16,
+          bottom: 0.08,
+          anchor: "center",
+          capHeight: 0.18,
+          shadow: "soft",
+          colorMode: "white",
+        },
+        titleText: {
+          font: "bebasneue",
+          uppercase: true,
+          maxLines: 2,
+          size: 0.095,
+          lineHeight: 0.92,
+          bottom: 0.11,
+          shadow: 0.004,
+        },
+        topShade: { height: 0.16, opacity: 0.55, curve: 1, tint: "", fade: "smooth" },
+        bottomShade: {
+          height: 0.3,
+          opacity: 0.96,
+          curve: 1,
+          tint: "",
+          matte: 0.12,
+          fade: "smooth",
+        },
+      },
+    },
+  },
+  {
+    id: "logoless_clean",
+    name: t("Logoless"),
+    description: t("Textless artwork"),
+    override: {
+      enabled: true,
+      status: false,
+      quality: false,
+      ratings: false,
+      details: false,
+      ageRating: false,
+      artworkMode: "textless_only",
+      vignette: "none",
+      ribbonShape: "off",
+      qualityStyle: "off",
+      ratingLayout: "off",
+    },
+  },
+  {
+    id: "logoless_border",
+    name: t("Logoless Border"),
+    description: t("Textless artwork with a white border"),
+    override: {
+      enabled: true,
+      status: false,
+      quality: false,
+      ratings: false,
+      details: false,
+      ageRating: false,
+      artworkMode: "textless_only",
+      vignette: "none",
+      ribbonShape: "off",
+      qualityStyle: "off",
+      ratingLayout: "off",
+      layers: {
+        border: { width: 8, color: "#ffffff" },
+      },
+    },
+  },
   {
     id: "release_frame",
     name: t("Release frame"),
@@ -667,6 +793,11 @@ export const STUDIO_PRESETS: StudioPreset[] = localized(() => [
 
 export const STUDIO_LOOKS: StudioPreset[] = STUDIO_PRESETS;
 
+export function availableBuiltinPresets(customPresets: readonly StudioPreset[]): StudioPreset[] {
+  const customIds = new Set(customPresets.map(({ id }) => id.toLowerCase()));
+  return STUDIO_PRESETS.filter(({ id }) => !customIds.has(id.toLowerCase()));
+}
+
 export const CLIENT_OPTIONS = localized(() => [
   { value: "", label: t("All clients") },
   { value: "plex", label: "Plex" },
@@ -793,8 +924,7 @@ export function detectPresetId(
     const matches = Object.entries(p.override).every(([k, v]) => {
       if (
         v === undefined ||
-        ((k === "ratingSourceFormat" || k === "ageRatingFormat") &&
-          STUDIO_PRESETS.some((preset) => preset.id === p.id))
+        ((k === "ratingSourceFormat" || k === "ageRatingFormat") && STUDIO_PRESETS.includes(p))
       )
         return true;
       if (k === "statusFrame") {
@@ -822,7 +952,7 @@ export function resolveRuleSettings(
   base: Overlays,
   library: string,
   client: string,
-  presets: readonly StudioPreset[] = STUDIO_PRESETS,
+  customPresets: readonly StudioPreset[] = base.customPresets ?? [],
 ): Overlays {
   const lib = library.trim();
   const cli = client.trim().toLowerCase();
@@ -844,20 +974,17 @@ export function resolveRuleSettings(
   if (!best) return base;
   let resolved: Overlays = { ...base, rules: [] };
   if (best.preset) {
-    const preset = presets.find((p) => p.id === best.preset);
-    resolved = applyPresetById(resolved, best.preset, presets);
-    if (
-      !preset?.override.ratingSourceFormat ||
-      (preset.id !== "release_frame" && STUDIO_PRESETS.some((p) => p.id === preset.id))
-    ) {
-      resolved.ratingSourceFormat = base.ratingSourceFormat;
-    }
-    if (
-      (!preset?.override.ageRatingFormat && !preset?.override.ageStyle) ||
-      (preset.id !== "release_frame" && STUDIO_PRESETS.some((p) => p.id === preset.id))
-    ) {
-      resolved.ageRatingFormat = base.ageRatingFormat;
-      resolved.ageStyle = base.ageStyle;
+    const presetId = best.preset.toLowerCase();
+    const custom = customPresets.find((preset) => preset.id.toLowerCase() === presetId);
+    if (custom) {
+      resolved = applyStyleOverride(resolved, custom.override);
+    } else {
+      resolved = applyPresetById(resolved, presetId);
+      if (presetId !== "release_frame") {
+        resolved.ratingSourceFormat = base.ratingSourceFormat;
+        resolved.ageRatingFormat = base.ageRatingFormat;
+        resolved.ageStyle = base.ageStyle;
+      }
     }
   }
   return applyStyleOverride(resolved, best.override);

@@ -54,9 +54,9 @@ func TestMediUXSharedArtworkRestoreAndSync(t *testing.T) {
 	}
 
 	ref := mediux.Ref{Kind: mediux.Show, ID: 81}
-	p := MediUXPreview{Set: mediux.Set{Ref: ref}, Target: show, Assets: []MediUXPreviewAsset{
+	p := MediUXPreview{Set: mediux.Set{Ref: ref, Header: mediux.Header{Creator: mediux.Creator{Username: "set_artist"}}}, Target: show, Assets: []MediUXPreviewAsset{
 		{ID: "specials", Key: season, Source: mediux.Asset{Kind: mediux.SeasonPoster, Set: ref, Art: mediux.Art{ID: "season-id"}}},
-		{ID: "card", Key: episode, Source: mediux.Asset{Kind: mediux.TitleCard, Set: ref, Art: mediux.Art{ID: "episode-id"}}},
+		{ID: "card", Key: episode, Source: mediux.Asset{Kind: mediux.TitleCard, Set: ref, Art: mediux.Art{ID: "episode-id"}, Creator: &mediux.Creator{Username: "card_artist"}}},
 		{ID: "collection", Key: collection, Source: mediux.Asset{Kind: mediux.CollectionPoster, Set: ref, Art: mediux.Art{ID: "collection-id"}}},
 	}}
 	p.Assets = left.MediUXArtworkVersions(ctx, p.Assets)
@@ -97,6 +97,27 @@ func TestMediUXSharedArtworkRestoreAndSync(t *testing.T) {
 	if titled, skip := left.MediUXOverlayPolicy(ctx, episode, frontend.ImageStill); !titled || !skip {
 		t.Fatalf("title layer policy: titled=%t skip=%t", titled, skip)
 	}
+	episodeSubject := &core.Title{Key: episode}
+	cardCredit := left.MediuxAttribution(ctx, episodeSubject, frontend.ImageStill, selected)
+	if cardCredit == nil || cardCredit.CreatorUsername != "card_artist" || cardCredit.SetID != "81" || cardCredit.Revision == "" {
+		t.Fatalf("title card credit = %+v", cardCredit)
+	}
+	seasonCredit := left.MediuxAttribution(ctx, &core.Title{Key: season}, frontend.ImagePoster, selected)
+	if seasonCredit == nil || seasonCredit.CreatorUsername != "set_artist" {
+		t.Fatalf("old set header credit = %+v", seasonCredit)
+	}
+	collectionCredit := left.MediuxAttribution(ctx, &core.Title{Key: collection}, frontend.ImagePoster, selected)
+	if collectionCredit == nil || collectionCredit.CreatorUsername != "set_artist" {
+		t.Fatalf("collection credit = %+v", collectionCredit)
+	}
+	stale := left.MediuxAttribution(ctx, episodeSubject, frontend.ImageStill, original)
+	if stale != nil {
+		t.Fatalf("credits wrongly given to different bytes: %+v", stale)
+	}
+	previewAssets := left.MediUXArtworkVersions(ctx, []MediUXPreviewAsset{{Key: episode, Source: mediux.Asset{Kind: mediux.TitleCard}}})
+	if credit := previewAssets[0].CurrentAttribution; credit == nil || *credit != *cardCredit {
+		t.Fatalf("current preview credit = %+v", credit)
+	}
 	app, err = right.ReadMediUXApplication(ctx, owner.ID, p.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -119,6 +140,9 @@ func TestMediUXSharedArtworkRestoreAndSync(t *testing.T) {
 	}
 	if !bytes.Equal(mediuxReadListed(t, left, owner, episode, frontend.ImageStill), original) {
 		t.Fatal("restore must use the artwork chosen before the first apply")
+	}
+	if credit := left.MediuxAttribution(ctx, episodeSubject, frontend.ImageStill, original); credit != nil {
+		t.Fatalf("restored upload was credited to Mediux: %+v", credit)
 	}
 	if err := left.Upload(ctx, frontend.ArtworkRequest{Viewer: owner, Item: season}, frontend.ImagePoster, newest, pngType); err != nil {
 		t.Fatal(err)
@@ -454,5 +478,49 @@ func TestMediUXSelectiveRestoreClosesApplicationWithNoAppliedAssets(t *testing.T
 				t.Fatalf("due work after closure: %v, %v", due, err)
 			}
 		})
+	}
+}
+
+func TestMediUXLibraryRevertContinuesAfterAnEpisodeIsRemoved(t *testing.T) {
+	ctx := t.Context()
+	source, _, owner, show, _, episode := mediuxTwoStores(t)
+	set := mediux.Ref{Kind: mediux.Show, ID: 80}
+	// An extracted still belongs to the catalogue, so it is eligible for
+	// replacement and remains the previous image until the episode is removed.
+	extracted := mediuxTestPNG(t, 55)
+	if err := source.uploadSharedArtwork(ctx, episode, frontend.ImageStill,
+		ownerArtworkRow{extracted, "image/png", source.ownerUploadStamp(extracted)}, true); err != nil {
+		t.Fatal(err)
+	}
+	batch, err := source.CreateMediUXLibrary(ctx, owner.ID, MediUXLibraryJob{Phase: "applying"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assets := source.MediUXArtworkVersions(ctx, []MediUXPreviewAsset{
+		mediuxTestAsset("a-card", episode, set, mediux.TitleCard),
+		mediuxTestAsset("b-poster", show, set, mediux.Poster),
+	})
+	selected := mediuxTestPNG(t, 99)
+	images := []MediUXImage{
+		{Asset: assets[0], Data: selected, Type: "image/png"},
+		{Asset: assets[1], Data: selected, Type: "image/png"},
+	}
+	id := MediUXLibraryChild(batch.ID, show)
+	if _, _, err := source.ApplyMediUX(ctx, owner.ID, MediUXPreview{
+		ID: id, LibraryBatch: batch.ID, Target: show, Set: mediux.Set{Ref: set}, Assets: assets,
+	}, images, batch.ID, false, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := source.ManualArtworkDB.ExecContext(ctx, `DELETE FROM catalog_titles WHERE key=?`, episode); err != nil {
+		t.Fatal(err)
+	}
+	if app, n, conflicts, err := source.RevertMediUX(ctx, owner.ID, id, nil); err != nil || n != 2 || !app.Reverted || len(conflicts) != 0 {
+		t.Fatalf("restore = %+v, %d, %v, %v", app, n, conflicts, err)
+	}
+	for _, asset := range assets {
+		row, err := ownerRow(ctx, source.ManualArtworkDB, asset.Key, mediuxSlot(asset.Source.Kind))
+		if err != nil || row.stamp != "" {
+			t.Fatalf("unexpected applied art for %s: %q (%v)", asset.Key, row.stamp, err)
+		}
 	}
 }

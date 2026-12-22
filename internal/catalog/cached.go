@@ -410,7 +410,7 @@ type searchTitleSnapshots struct {
 	batchMu    sync.Mutex
 	absent     map[core.RatingKey]bool
 	titles     map[core.RatingKey]storedTitle
-	exports    map[exportCacheKey]core.Title
+	exports    map[exportCacheKey]cachedExportTitle
 	now        time.Time
 	generation uint64
 }

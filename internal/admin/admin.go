@@ -796,6 +796,7 @@ func (h *Handler) routes() *route.Mux {
 		{"debrid", h.handleTestDebrid},
 		{"tmdb", h.handleTestTMDB},
 		{"tvdb", h.handleTestTVDB},
+		{"fanart", h.handleTestFanart},
 		{"opensubtitles", h.handleTestOpenSubtitles},
 		{"subdl", h.handleTestSubDL},
 		{"subsource", h.handleTestSubSource},

@@ -200,7 +200,7 @@ func measureColdStartWrites(t *testing.T, ctx context.Context, initial *App, opt
 			}, perfharness.SweepWork{}, nil
 		},
 	}
-	results, err := runner.SweepRoutes(ctx, viewers[0], viewers[1], viewers[perfharness.RestrictedViewer], inventory, filepath.Join("..", "conform", "profiles"), routeSweepSkips(), nil, include,
+	results, err := runner.SweepRoutes(ctx, viewers[0], viewers[1], viewers[perfharness.RestrictedViewer], inventory, filepath.Join("..", "conform", "profiles"), routeSweepSkips(), nil, include, nil,
 		func() ([]perfharness.SweepWorker, error) { return []perfharness.SweepWorker{worker}, nil },
 		func(perfharness.SweepKey, perfharness.SweepSample) {})
 	if err != nil {

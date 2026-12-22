@@ -1,4 +1,4 @@
-import { act, render } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { vi } from "vitest";
 import App from "../App";
@@ -53,6 +53,21 @@ export async function settleUi(assert: () => void, { fakeMs = 1000 }: { fakeMs?:
     now?.mockRestore();
   }
   throw last;
+}
+
+/** Open one of the open tab's own tabs: they are a menu on that tab, in the page header. */
+export async function openSection(name: string, sections?: string) {
+  const tab = (await screen.findAllByRole("tab", { selected: true })).find(
+    (el) => el.getAttribute("aria-haspopup") === "menu",
+  );
+  if (!tab) throw new Error("The open tab has no tabs of its own");
+  fireEvent.click(tab);
+  const menu = await screen.findByRole("menu", sections ? { name: sections } : {});
+  fireEvent.click(within(menu).getByRole("menuitemradio", { name }));
+  // Drawers ignore Escape until the menu has faded out.
+  await settleUi(() => {
+    if (menu.isConnected) throw new Error("The menu is still closing");
+  });
 }
 
 /** Requests the app made, optionally filtered by method and path prefix. */

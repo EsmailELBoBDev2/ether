@@ -303,6 +303,24 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 	case boundedTotal:
 		total, totalExact, err = c.tallyTotal(ctx, q.Filter, where, args)
 		if err == nil && !totalExact {
+			if store.DialectOf(c.db) == store.Postgres && conditionFilter.Type == core.TypeMovie && len(conditionFilter.Genres) == 1 && studioSource == "" {
+				// A genre's keys are unique and ordered by the (genre, key)
+				// index. Drive this bounded count from that range so the
+				// generic plan can stop when enough visible titles match.
+				genre := conditionFilter.Genres[0]
+				countFilter := conditionFilter
+				countFilter.Genres = nil
+				countConditions, filterArgs, countErr := c.browseConditions(ctx, countFilter, false, browseAllTiers, cfg, nowTS, false, countFilter.IncludeKeys != nil, resolvedStudios)
+				if countErr != nil {
+					return core.Page{}, countErr
+				}
+				countFrom = ` FROM (
+					SELECT g.key FROM catalog_genres g WHERE g.genre = ? ORDER BY g.key OFFSET 0
+				) genre_keys CROSS JOIN LATERAL (
+					SELECT 1 FROM catalog_titles t WHERE t.key = genre_keys.key AND ` + strings.Join(countConditions, " AND ") + ` LIMIT 1 OFFSET 0
+				) visible_genre_title`
+				countArgs = append([]any{genre}, filterArgs...)
+			}
 			total, err = countItemMatches(ctx, c.metadataReader(ctx),
 				countFrom, countArgs)
 			totalExact = total <= itemTotalCap

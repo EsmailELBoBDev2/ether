@@ -33,7 +33,8 @@ import { SettingsRow } from "../../components/SettingsRow";
 import { ToolbarPicker } from "../../components/ToolbarPicker";
 import { ErrorPanel } from "../../components/feedback";
 import { Field, NumberInput, SecretInput } from "../../components/fields";
-import { PageTabBar, SubtabNav, pageGutters, useRouteTab } from "../../components/layout";
+import { useRouteTab } from "../../components/layout";
+import { PageSections, pageGutters } from "../../components/PageHeader";
 import { Workspace } from "../../components/workspace";
 import { localized, t, tn, tx } from "../../i18n";
 import { api, apiFetch, ApiError } from "../../lib/api";
@@ -770,7 +771,7 @@ export default function Cache() {
           />
         </>
       }
-      status={
+      notices={
         <>
           {storage && (
             <div
@@ -815,19 +816,16 @@ export default function Cache() {
           )}
         </>
       }
-      tabs={
-        <PageTabBar
-          overflow
-          ariaLabel={t("Cache sections")}
-          active={tab}
-          onSelect={(key) => navigate(`/cache/${key}`)}
-          tabs={tabs.map((tabDef) =>
-            tabDef.key === "explorer" && snap?.releases.length
-              ? { ...tabDef, count: snap.releases.length }
-              : tabDef,
-          )}
-        />
-      }
+      tabs={{
+        ariaLabel: t("Cache sections"),
+        active: tab,
+        onSelect: (key) => navigate(`/cache/${key}`),
+        tabs: tabs.map((tabDef) =>
+          tabDef.key === "explorer" && snap?.releases.length
+            ? { ...tabDef, count: snap.releases.length }
+            : tabDef,
+        ),
+      }}
     >
       <div className="workspace-scroll-pane @container flex flex-1 flex-col lg:min-h-0">
         <main
@@ -933,7 +931,7 @@ export default function Cache() {
             </div>
           ) : (
             <div className={cn(pageGutters, "space-y-5 py-4 sm:py-6")}>
-              <SubtabNav
+              <PageSections
                 ariaLabel={t("Preloading")}
                 active={showPreloadSettings ? "settings" : preloadSection!}
                 onSelect={(key) => setParams(key === "settings" ? {} : { section: key })}

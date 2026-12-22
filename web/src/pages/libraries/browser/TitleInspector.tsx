@@ -741,6 +741,7 @@ function Overview({
   onClose: () => void;
 }) {
   const isShow = title.type === "show";
+  const [posterCredit, setPosterCredit] = useState<string>();
   return (
     <>
       <div className="catalog-detail-hero">
@@ -758,6 +759,7 @@ function Overview({
             alt={t("{title} poster", { title: title.title })}
             className="aspect-[2/3] w-20 shrink-0 rounded-lg shadow-xl sm:w-28"
             eager
+            onCreatorCredit={setPosterCredit}
           />
           <div>
             <p className="catalog-eyebrow">{isShow ? t("TELEVISION") : t("MOVIE")}</p>
@@ -765,6 +767,7 @@ function Overview({
             <p>
               {[
                 title.year,
+                posterCredit,
                 title.contentRating ? formatRating(title.contentRating) : null,
                 title.runtimeMinutes ? t("{minutes} min", { minutes: title.runtimeMinutes }) : null,
               ]

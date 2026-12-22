@@ -1,6 +1,6 @@
-import { Plug, Plus } from "lucide-react";
+import { Plug } from "lucide-react";
 import { librariesApi } from "../libraries/api";
-import { AddStremioCatalogue, SourceIcon, catalogueGroups } from "../libraries/CatalogueSources";
+import { SourceIcon, catalogueGroups } from "../libraries/CatalogueSources";
 import { useStreamEvent } from "../../lib/stream";
 import { isPluginDescriptor, setPluginEnabled, textOf, useRegistry } from "../../lib/extend";
 import { InstalledPluginDrawer } from "../plugins/InstalledPluginDrawer";
@@ -46,6 +46,7 @@ import { TmdbCatalogueSettings } from "./TmdbCatalogueSettings";
 import { NewReleasesSettings } from "../libraries/browser/NewReleasesSettings";
 import type { AvailabilityConfig } from "../../lib/types";
 import { OwnerPosters } from "./OwnerPosters";
+import { MediuxIntegration } from "./MediuxIntegration";
 import { PosterAccounts } from "./PosterAccounts";
 import { RatingSources, type RatingSettings } from "../metadata/Ratings";
 import { SimklSettings } from "./SimklIntegration";
@@ -77,6 +78,7 @@ type Obj = Record<string, unknown>;
 export type ServiceTab =
   | "posterflow"
   | "tvdb"
+  | "fanart"
   | "radarr"
   | "sonarr"
   | "postersplus"
@@ -117,6 +119,7 @@ const TAB_ORDER: ServiceTab[] = [
   "custom",
   "tmdb",
   "tvdb",
+  "fanart",
   "trakt",
   "simkl",
   "mdblist",
@@ -143,6 +146,7 @@ export function integrationTabs(
   const labels: Record<ServiceTab, string> = {
     posterflow: "PosterFlow",
     tvdb: "TheTVDB",
+    fanart: "Fanart.tv",
     radarr: "Radarr",
     sonarr: "Sonarr",
     postersplus: "PostersPlus",
@@ -641,6 +645,7 @@ export function ConnectedServices({
   const metadataEndpoints = sources.data?.endpoints;
   const tmdb = metadataList?.find((source) => source.id === "tmdb");
   const tvdb = metadataList?.find((source) => source.id === "tvdb");
+  const fanart = metadataList?.find((source) => source.id === "fanart");
   // i18n: memo holds no copy — only stable config keys and stored values.
   const stored = useMemo(() => {
     if (!cfg) return null;
@@ -776,6 +781,11 @@ export function ConnectedServices({
         (secretConfigured(stored.catalog?.tvdbKey) ||
           !!tvdb?.hasDefault ||
           (!!tvdb?.bundled && stored.catalog?.tvdbBuiltIn === true))),
+    fanart:
+      fanart?.keySource === "environment" ||
+      (!!stored &&
+        stored.catalog?.fanartDisabled !== true &&
+        secretConfigured(stored.catalog?.fanartKey)),
     ratings: ratings.data?.enabled,
     posterflow: posterFlowEnabled,
     ...arr.enabled,
@@ -1170,8 +1180,8 @@ export function ConnectedServices({
       void refreshDashboard();
     });
 
-  const metadataCatalogue = (source: "tmdb" | "tvdb", manage = false) => {
-    const metadata = source === "tmdb" ? tmdb : tvdb;
+  const metadataCatalogue = (source: "tmdb" | "tvdb" | "fanart", manage = false) => {
+    const metadata = source === "tmdb" ? tmdb : source === "tvdb" ? tvdb : fanart;
     const provider = builtinMetadataSources[source];
     return (
       <MetadataCatalogue
@@ -1189,7 +1199,9 @@ export function ConnectedServices({
           await saveMetadata(
             source === "tmdb"
               ? { tmdbDisabled: !on }
-              : { tvdbDisabled: !on, ...(on && tvdb?.bundled ? { tvdbBuiltIn: true } : {}) },
+              : source === "fanart"
+                ? { fanartDisabled: !on }
+                : { tvdbDisabled: !on, ...(on && tvdb?.bundled ? { tvdbBuiltIn: true } : {}) },
           );
           if (!on && manage) navigate("/services/overview");
         }}
@@ -1199,14 +1211,18 @@ export function ConnectedServices({
             [provider.key]: key,
             ...(source === "tmdb"
               ? { tmdbDisabled: false }
-              : { tvdbDisabled: false, ...(tvdb?.bundled ? { tvdbBuiltIn: true } : {}) }),
+              : source === "fanart"
+                ? { fanartDisabled: false }
+                : { tvdbDisabled: false, ...(tvdb?.bundled ? { tvdbBuiltIn: true } : {}) }),
           })
         }
         manage={manage}
       />
     );
   };
-  const metadataCards = (["tmdb", "tvdb"] as const).map((source) => metadataCatalogue(source));
+  const metadataCards = (["tmdb", "tvdb", "fanart"] as const).map((source) =>
+    metadataCatalogue(source),
+  );
   return (
     <>
       {arr.removal ? (
@@ -1282,6 +1298,7 @@ export function ConnectedServices({
         ) : null}
       </Drawer>
       {tab === "tvdb" ? metadataCatalogue("tvdb", true) : null}
+      {tab === "fanart" ? metadataCatalogue("fanart", true) : null}
       {tab === "tmdb" || visited.has("tmdb") ? (
         <div hidden={tab !== "tmdb"}>
           <IntegrationTab
@@ -1289,6 +1306,7 @@ export function ConnectedServices({
             name="TMDB"
             enabled={!!enabled.tmdb}
             ready={Boolean(tmdb?.configured)}
+            attribution={<MetadataAttribution source="tmdb" />}
           >
             <TmdbCatalogueSettings
               active={tab === "tmdb"}
@@ -1352,11 +1370,25 @@ export function ConnectedServices({
                   }
                   ownerPosters={ownerPosters}
                   posterCards={posterCards}
+                  mediuxCard={
+                    boot.authenticated && !boot.admins && cfg ? (
+                      <MediuxIntegration
+                        enabled={cfg.mediux?.disabled !== true}
+                        locked={
+                          !!boot.environmentLocks?.["mediux.disabled"] ||
+                          !!boot.locked?.includes("mediux.disabled")
+                        }
+                        onSave={(disabled) =>
+                          config.setData((current) => ({
+                            ...(current ?? cfg),
+                            mediux: { disabled },
+                          }))
+                        }
+                      />
+                    ) : null
+                  }
                   posterSavedNote={posterSavedNote}
                   metadataCards={metadataCards}
-                  metadataAttribution={
-                    <MetadataAttribution tmdb={!!enabled.tmdb} tvdb={!!enabled.tvdb} />
-                  }
                   metadataEndpoints={metadataEndpoints}
                   onRatingsSetup={toggleRatings}
                   onPlexSetup={setupPlex}
@@ -1748,9 +1780,9 @@ function ServiceOverview({
   onToggle,
   onSetup,
   posterCards,
+  mediuxCard,
   posterSavedNote,
   metadataCards,
-  metadataAttribution,
   metadataEndpoints,
   onRatingsSetup,
   onPlexSetup,
@@ -1767,12 +1799,12 @@ function ServiceOverview({
   arrCards: ReactNode;
   ownerPosters: ReactNode;
   metadataCards: ReactNode;
-  metadataAttribution: ReactNode;
   metadataEndpoints?: MetadataEndpoints;
   onRatingsSetup: (next: boolean) => void;
   onPlexSetup: (configured: boolean) => void;
   plexServers: ReturnType<typeof usePlexServers>;
   posterCards: ReactNode;
+  mediuxCard: ReactNode;
   posterSavedNote?: ReactNode;
   stored: Record<string, Obj> | null;
   aiStatus: ReturnType<typeof languageModelStatus>;
@@ -1782,7 +1814,6 @@ function ServiceOverview({
   onToggle: (service: Service, next: boolean) => void;
   onSetup: (service: Service) => void;
 }) {
-  const [addingSource, setAddingSource] = useState(false);
   const { boot } = useApp();
   const service = (tab: Service["tab"]) => SERVICES.find((s) => s.tab === tab)!;
   const saved = (tab: Service["tab"]) => stored?.[service(tab).configKey] ?? {};
@@ -1818,23 +1849,6 @@ function ServiceOverview({
         groupTitle={t("Catalogues")}
         services={contentServices.filter((source) => source.service.role === "catalog")}
         reload={reloadContentServices}
-        footer={
-          <div className="space-y-4">
-            <Button variant="secondary" onClick={() => setAddingSource(true)}>
-              <Plus size={14} />
-              {t("Stremio add-on")}
-            </Button>
-            {metadataEndpoints?.cinemeta ? (
-              <p className="[overflow-wrap:anywhere] text-xs text-fg-muted">
-                {t("Cinemeta uses a custom endpoint ({variable}): {url}", {
-                  variable: metadataEndpoints.cinemeta.variable,
-                  url: metadataEndpoints.cinemeta.url,
-                })}
-              </p>
-            ) : null}
-            {metadataAttribution}
-          </div>
-        }
       >
         {metadataCards}
         {cataloguePlugins.map((source) => (
@@ -1859,12 +1873,6 @@ function ServiceOverview({
       </ContentIntegrationCards>
       {catalogue.error ? (
         <ErrorPanel error={catalogue.error} onRetry={() => void catalogue.reload()} />
-      ) : null}
-      {addingSource ? (
-        <AddStremioCatalogue
-          onClose={() => setAddingSource(false)}
-          onAdded={() => void catalogue.reload()}
-        />
       ) : null}
       <IntegrationGroup title={t("Watch tracking")}>
         <IntegrationAppCard
@@ -1941,6 +1949,7 @@ function ServiceOverview({
           footer={posterSavedNote}
         >
           {posterCards}
+          {mediuxCard}
           {ownerPosters}
           <IntegrationAppCard
             identity={{ id: "ratings", name: t("OMDb and MDBList") }}

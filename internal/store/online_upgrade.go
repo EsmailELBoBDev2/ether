@@ -1289,6 +1289,9 @@ type OnlineUpgradeStatus struct {
 	// as long as the server runs; one leaves the list when an attempt of it
 	// succeeds.
 	Failed []string
+	// IndexMismatch is an SQLite error from unfinished work. It is
+	// independent of the result of the last completed integrity check.
+	IndexMismatch string
 	// Stalled is how long the upgrade has gone without a turn of its work
 	// that succeeded, once that is longer than upgradeStallAfter: failures
 	// in a row, or work that never gets a turn. Zero while it moves.
@@ -1353,7 +1356,7 @@ func OnlineUpgrade(ctx context.Context, db *sql.DB) OnlineUpgradeStatus {
 	}
 	for _, step := range steps {
 		if err := onlineFailure(db, step.work); err != nil && !writeInterrupted(err) {
-			status.Failed = append(status.Failed, step.name+": "+strings.TrimPrefix(err.Error(), "migration "+step.name+": "))
+			status.addFailure(step.name, err)
 			if step.name == status.Step.Migration && status.Step.Progress != nil {
 				status.Step.Progress.ETASeconds = 0
 			}
@@ -1361,7 +1364,7 @@ func OnlineUpgrade(ctx context.Context, db *sql.DB) OnlineUpgradeStatus {
 	}
 	if repairing {
 		if err := onlineFailure(db, onlineUpgradeWork); err != nil && !writeInterrupted(err) {
-			status.Failed = append(status.Failed, strings.TrimPrefix(err.Error(), "migration "))
+			status.addFailure("", err)
 		}
 	}
 	if status.Pending() && !status.Snapshot {
@@ -1370,6 +1373,24 @@ func OnlineUpgrade(ctx context.Context, db *sql.DB) OnlineUpgradeStatus {
 		}
 	}
 	return status
+}
+
+func (s *OnlineUpgradeStatus) addFailure(step string, err error) {
+	detail := strings.TrimPrefix(err.Error(), "migration "+step+": ")
+	if step == "" {
+		detail = strings.TrimPrefix(err.Error(), "migration ")
+	}
+	mismatch := IsSQLiteIndexCorrupt(err)
+	if mismatch {
+		detail = "SQLite reported an index mismatch: " + detail
+	}
+	if step != "" {
+		detail = step + ": " + detail
+	}
+	if mismatch && s.IndexMismatch == "" {
+		s.IndexMismatch = detail
+	}
+	s.Failed = append(s.Failed, detail)
 }
 
 // OnlineBackfill is what one deferred backfill did since the database opened.

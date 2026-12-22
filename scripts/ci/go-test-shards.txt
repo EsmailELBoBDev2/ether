@@ -26,7 +26,10 @@
 # combined G-O shard timed out during the database health test.
 # Run 50724862272 hit the 20m cap nine seconds into adapter setup.
 # Give the adapter and Arr fixtures their own runner.
-linux    app-1-ab                           20m      ./internal/app                 ^Test[AB]   ^Test(Adapter|Arr)
+# Run 50958320551 exhausted the remaining A-B runner before finishing
+# the artwork tests. Separate admin and app fixtures at the same cap.
+linux    app-1-ab                           20m      ./internal/app                 ^Test[AB]   ^Test(Adapter|Arr|Admin|App)
+linux    app-1-ab-admin-app                 20m      ./internal/app                 ^Test(Admin|App)  -
 linux    app-1-ab-adapter-arr               20m      ./internal/app                 ^Test(Adapter|Arr)  -
 linux    app-1-c                            20m      ./internal/app                 ^TestC      -
 linux    app-1-de                           20m      ./internal/app                 ^Test[DE]   -

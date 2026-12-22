@@ -417,7 +417,7 @@ type Catalog struct {
 	// that read them (queryListRows), so the page's image signer, which
 	// reads the same titles right after, does not read them again; and the
 	// rows an image grant read (ArtworkRows), for the image reads after it.
-	exportCache      map[exportCacheKey]cachedStoredTitle
+	exportCache      map[exportCacheKey]cachedExportTitle
 	countCache       map[string]cachedCount
 	countReads       flight.Group[browseCountRead, int]
 	bulkCountReads   flight.Group[browseCountRead, int]

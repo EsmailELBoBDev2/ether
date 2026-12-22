@@ -255,10 +255,12 @@ func rebuildSQLitePostings(ctx context.Context, tx *sql.Tx, cursor string) (stri
 		if err != nil {
 			return "", false, err
 		}
+		if retired != "" {
+			// The retire turn validates the replacement before it deletes
+			// anything. Open can still finish if the live table is missing.
+			return "retire", false, nil
+		}
 		if ddl == "" || strings.Contains(strings.ToUpper(ddl), "WITHOUT ROWID") {
-			if retired != "" {
-				return "retire", false, nil
-			}
 			// A new database creates the table in this order.
 			return "", true, nil
 		}
@@ -272,7 +274,7 @@ func rebuildSQLitePostings(ctx context.Context, tx *sql.Tx, cursor string) (stri
 			return "", false, err
 		}
 		var last sql.NullInt64
-		if err := tx.QueryRowContext(ctx, `SELECT MAX(rowid) FROM (SELECT rowid FROM catalog_search_postings WHERE rowid>? ORDER BY rowid LIMIT ?)`,
+		if err := tx.QueryRowContext(ctx, `SELECT MAX(rowid) FROM (SELECT rowid FROM catalog_search_postings NOT INDEXED WHERE rowid>? ORDER BY rowid LIMIT ?)`,
 			after, postingsBatch).Scan(&last); err != nil {
 			return "", false, err
 		}
@@ -281,7 +283,7 @@ func rebuildSQLitePostings(ctx context.Context, tx *sql.Tx, cursor string) (stri
 		}
 		// A row a trigger already wrote holds the same values.
 		if _, err := tx.ExecContext(ctx, `INSERT INTO `+postingsNext+`(`+postingsColumns+`) SELECT `+postingsColumns+
-			` FROM catalog_search_postings WHERE rowid>? AND rowid<=? ORDER BY rowid ON CONFLICT DO NOTHING`, after, last.Int64); err != nil {
+			` FROM catalog_search_postings NOT INDEXED WHERE rowid>? AND rowid<=? ORDER BY rowid ON CONFLICT DO NOTHING`, after, last.Int64); err != nil {
 			return "", false, err
 		}
 		return "copy:" + strconv.FormatInt(last.Int64, 10), false, nil
@@ -293,11 +295,18 @@ func rebuildSQLitePostings(ctx context.Context, tx *sql.Tx, cursor string) (stri
 	case cursor == "retire" || strings.HasPrefix(cursor, "retire:"):
 		// Each chunk names the next, so every chunk advances the cursor.
 		done, _ := strconv.ParseInt(strings.TrimPrefix(cursor, "retire:"), 10, 64)
+		live, err := sqliteTableSQL(ctx, tx, "catalog_search_postings")
+		if err != nil {
+			return "", false, err
+		}
+		if !sqlitePostingsInRankOrder(live) {
+			return "", false, errPostingsReplacementMissing
+		}
 		ddl, err := sqliteTableSQL(ctx, tx, postingsRetired)
 		if err != nil || ddl == "" {
 			return "", err == nil, err
 		}
-		result, err := tx.ExecContext(ctx, `DELETE FROM `+postingsRetired+` WHERE rowid IN (SELECT rowid FROM `+postingsRetired+` LIMIT ?)`, postingsRetireBatch)
+		result, err := deleteRetiredPostings(ctx, tx)
 		if err != nil {
 			return "", false, err
 		}
@@ -308,6 +317,51 @@ func rebuildSQLitePostings(ctx context.Context, tx *sql.Tx, cursor string) (stri
 		return "", err == nil, err
 	}
 	return "", false, fmt.Errorf("catalog: unknown posting move cursor %q", cursor)
+}
+
+var errPostingsReplacementMissing = errors.New("the live search postings table is missing or incomplete. The retired copy was preserved")
+
+func sqlitePostingsInRankOrder(ddl string) bool {
+	// SQLite rewrites the name at exchange. Compare everything from the
+	// first column through the table options with the actual writer's DDL.
+	_, got, ok := strings.Cut(ddl, "(")
+	if !ok {
+		return false
+	}
+	table, _, _ := strings.Cut(sqliteSearchPostingTable(postingsNext, "catalog_search_postings_entry"), ";")
+	_, want, _ := strings.Cut(table, "(")
+	return strings.Join(strings.Fields(got), " ") == strings.Join(strings.Fields(want), " ")
+}
+
+// deleteRetiredPostings runs only after the replacement has been verified
+// in this transaction. A missing entry in a disposable secondary index
+// must not strand retirement. Keep the ordinary, bounded deletion after
+// removing only secondary indexes that still belong to the retired table.
+func deleteRetiredPostings(ctx context.Context, tx *sql.Tx) (sql.Result, error) {
+	const deleteBatch = `DELETE FROM catalog_search_postings_retired
+		WHERE rowid IN (SELECT rowid FROM catalog_search_postings_retired LIMIT ?)`
+	result, err := tx.ExecContext(ctx, deleteBatch, postingsRetireBatch)
+	if !store.IsSQLiteIndexCorrupt(err) {
+		return result, err
+	}
+	for _, index := range []string{"catalog_search_postings_impact", "catalog_search_postings_key"} {
+		var owned bool
+		if readErr := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM main.sqlite_schema
+			WHERE type='index' AND tbl_name=? AND name=?)`, postingsRetired, index).Scan(&owned); readErr != nil {
+			return nil, errors.Join(err, readErr)
+		}
+		if !owned {
+			continue
+		}
+		if _, dropErr := tx.ExecContext(ctx, "DROP INDEX main."+index); dropErr != nil {
+			return nil, fmt.Errorf("remove retired search index %q: %w", index, errors.Join(err, dropErr))
+		}
+	}
+	result, retryErr := tx.ExecContext(ctx, deleteBatch, postingsRetireBatch)
+	if retryErr != nil {
+		return nil, fmt.Errorf("retire old search postings with their secondary indexes removed: %w", retryErr)
+	}
+	return result, nil
 }
 
 // exchangeSQLitePostings puts the new posting table in the old one's place.

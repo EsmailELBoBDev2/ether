@@ -317,6 +317,50 @@ func TestSecondOccurrenceFocusesDetailUntilTheNext(t *testing.T) {
 	}
 }
 
+func TestHealthTimelineFormatsSummariesAndRetainedOccurrences(t *testing.T) {
+	for _, tc := range []struct {
+		name, component, status, summary, want string
+	}{
+		{"upgrade stall", "database_upgrade", "degraded", "the database upgrade has made no progress for 10m0s (59 of 64 steps done)", "The database upgrade has made no progress for 10m0s (59 of 64 steps done)"},
+		{"integrity", "database_integrity", "degraded", "database integrity check failed", "Database integrity check failed"},
+		{"library totals", "library_totals", "degraded", "library totals have not caught up with releases", "Library totals have not caught up with releases"},
+		{"database detail", "database", "down", "connect: connection refused", "Connect: connection refused"},
+		{"subject in summary", "database", "down", "Database is unreachable", "Database is unreachable"},
+		{"missing summary", "database", "degraded", "", "Database is degraded"},
+		{"status summary", "database", "down", "down", "Database is down"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, c := newTestService(t, Options{})
+			ctx := t.Context()
+			s.HandleEvent(ctx, envelope(t, events.EventSystemHealthChanged, c.t, events.SystemHealthChangedPayload{
+				Component: tc.component, FromStatus: "ok", ToStatus: tc.status, Summary: tc.summary,
+			}))
+			page, err := s.List(ctx, Query{})
+			if err != nil || len(page.Items) != 1 {
+				t.Fatalf("health problem = %+v, %v", page, err)
+			}
+			id := page.Items[0].ID
+			assertTimeline := func() {
+				t.Helper()
+				problem, err := s.Get(ctx, id)
+				if err != nil || len(problem.Timeline) != 1 || problem.Timeline[0].Text != tc.want {
+					t.Fatalf("timeline = %+v, %v; want %q", problem, err, tc.want)
+				}
+			}
+			assertTimeline()
+			legacy := tc.summary
+			if legacy == "" {
+				legacy = tc.status
+			}
+			legacy = page.Items[0].Subject.Name + " is " + legacy
+			if _, err := s.db.ExecContext(ctx, `UPDATE problem_timeline SET text=? WHERE problem_id=? AND kind=?`, legacy, id, KindOccurrence); err != nil {
+				t.Fatal(err)
+			}
+			assertTimeline()
+		})
+	}
+}
+
 func TestLogSnapshotScrubsAndExplainPromptIsClean(t *testing.T) {
 	ctx := context.Background()
 	at := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)

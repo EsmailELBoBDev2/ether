@@ -90,12 +90,7 @@ echo "ok same contents as CI's build"
 server="$APP/Contents/Resources/ether"
 "$server" version || fail "the server does not start"
 "$server" plugin new catalogue --lang js "$WORK/plugin" >/dev/null || fail "could not create the test plugin"
-# ETHER_BIN also installs and calls the plugin in a real headless server.
-# That server gets 30 seconds to start, which a busy machine can miss, so try
-# again. A server the hardened runtime kills fails every time.
-ran=no
-for _ in 1 2 3 4; do
-  if ETHER_BIN="$server" "$server" plugin test "$WORK/plugin"; then ran=yes; break; fi
-done
-[ "$ran" = yes ] || fail "the signed server cannot run a plugin"
+# The server binary compiles and runs the plugin itself, which is exactly what
+# the hardened runtime kills when the entitlement is missing.
+"$server" plugin test "$WORK/plugin" || fail "the signed server cannot run a plugin"
 echo "ok the signed server runs a plugin"

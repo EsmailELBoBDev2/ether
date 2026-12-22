@@ -935,13 +935,24 @@ func (r *KindResolver) KindVersions(ctx context.Context, viewer *core.Viewer, ke
 	}
 	fk := flightKeyForItem(item.Ref, partIdx)
 	speculative := core.SpeculativeIndexerWork(ctx)
+	pickerRefresh := false
+	if allowResolve && !core.LocalResponse(ctx) && core.IsVersionPicker(ctx, key) &&
+		core.IndexerPurpose(ctx) == core.IndexerPurposeDetail && !core.CachedIndexerSearch(ctx) {
+		saved, ok := r.reopenableSavedWinner(ctx, item, partIdx)
+		pickerRefresh = ok && savedKindVideo(saved, item)
+	}
 	if allowResolve && (speculative || core.CachedIndexerSearch(ctx)) && !core.LocalResponse(ctx) {
 		// A plugin can persist its own misses across tracks and requests.
 		// A detail request cannot establish that a release is missing for Play.
 		if plugin, err := r.mgr.Get(ctx, rec.PluginID); err == nil {
-			switch plugin.Manifest.EffectiveEther().Permissions.Sources {
-			case "search", "acquire":
-				allowResolve = false
+			permission := plugin.Manifest.EffectiveEther().Permissions.Sources
+			switch {
+			case permission == "search", permission == "acquire",
+				core.IsVersionPicker(ctx, key) && plugins.SourcesPermissionAllowsSearch(permission):
+				// An explicit picker may refresh an expired video menu using the
+				// detail allowance. Ordinary detail and unattended work still
+				// cannot leave a plugin-side miss that affects Play.
+				allowResolve = pickerRefresh
 			}
 		}
 	}
@@ -954,13 +965,13 @@ func (r *KindResolver) KindVersions(ctx context.Context, viewer *core.Viewer, ke
 			} else if r.detailMissActive(fk) {
 				return nil, nil
 			} else {
-				sources, err = r.resolveCandidateList(ctx, rec, lib, item, partIdx, accept)
+				sources, err = r.resolveCandidateList(ctx, rec, lib, item, partIdx, accept, pickerRefresh)
 				if ctx.Err() == nil && (err != nil || len(sources) == 0) {
 					r.noteDetailMiss(fk)
 				}
 			}
 		} else {
-			sources, err = r.resolveCandidateList(ctx, rec, lib, item, partIdx, accept)
+			sources, err = r.resolveCandidateList(ctx, rec, lib, item, partIdx, accept, pickerRefresh)
 		}
 	} else {
 		var hit bool
@@ -2582,6 +2593,13 @@ func (r *KindResolver) ResolveSources(ctx context.Context, pluginID string, q co
 	if r == nil {
 		return nil, core.ErrNotAvailable
 	}
+	if _, refreshing := ctx.Value(kindPriorityProbeKey{}).(kindSavedVideoRefresh); refreshing &&
+		core.IndexerPurpose(ctx) == core.IndexerPurposeDetail {
+		switch q.Kind {
+		case "debrid_acquire", "nzb_request", "release_files", "usenet_check":
+			return nil, core.ErrForegroundOnly
+		}
+	}
 	switch q.Kind {
 	case "indexer_search", "indexer_search_results", "indexer_search_cancel", "indexers", "debrid":
 		res, err := r.ResolveSourcesWithResult(ctx, pluginID, q)
@@ -3433,9 +3451,22 @@ func (r *KindResolver) openItemByteSourceExcluding(ctx context.Context, rec plug
 			cachedStart := time.Now()
 			var bs kindstream.ByteSource
 			var oerr error
-			if needsPriorityProbe(order, cachedSrc) {
+			refreshVideo := false
+			refreshKey := ""
+			if !userFailover && len(exclude) == 0 && !core.CachedIndexerSearch(ctx) &&
+				!core.SpeculativeIndexerWork(ctx) && savedKindVideo(cachedSrc, item) {
+				if _, known, _ := r.cachedVersionCandidates(ctx, item, partIdx); !known {
+					refreshKey = savedVideoRefreshKey(item, partIdx, playableSourceRelease(cachedSrc, item.Title).ID)
+					_, paused := r.videoRetry.Admit(refreshKey, r.now())
+					refreshVideo = paused.IsZero()
+				}
+			}
+			if refreshVideo || needsPriorityProbe(order, cachedSrc) {
 				// Keep the probe and fallback independent of either open's outcome.
-				attempt, upgraded := r.openWithSourcePriority(ctx, rec, lib, item, partIdx, accept, exclude, hostRefused, order, cachedSrc, expired)
+				attempt, upgraded := r.openWithSourcePriority(ctx, rec, lib, item, partIdx, accept, exclude, hostRefused, order, cachedSrc, expired, refreshVideo)
+				if refreshVideo && !upgraded && ctx.Err() == nil {
+					r.videoRetry.Pause(refreshKey, r.now(), kindVideoRetryDelay)
+				}
 				skipReason = attempt.skipReason
 				if upgraded {
 					openCancel()
@@ -4130,15 +4161,26 @@ func (r *KindResolver) resolveCandidates(ctx context.Context, rec pluginitems.Ki
 	return r.resolveSourcesFlight(ctx, rec, lib, item, partIdx, "", accept, nil)
 }
 
-func (r *KindResolver) resolveCandidateList(ctx context.Context, rec pluginitems.KindRecord, lib core.Library, item core.KindItem, partIdx *int, accept []string) ([]core.PlayableSource, error) {
+func (r *KindResolver) resolveCandidateList(ctx context.Context, rec pluginitems.KindRecord, lib core.Library, item core.KindItem, partIdx *int, accept []string, pickerRefresh bool) ([]core.PlayableSource, error) {
 	if sources, ok, err := r.cachedVersionCandidates(ctx, item, partIdx); ok {
 		return sources, err
 	}
 	if outcome, ok := ctx.Value(kindOpenResultKey{flightKeyForItem(item.Ref, partIdx)}).(kindOpenOutcome); ok && len(outcome.exclude) == 0 {
 		return outcome.result.sources, outcome.err
 	}
+	if pickerRefresh {
+		var cancel context.CancelFunc
+		ctx, cancel = withHardTimeout(ctx, resolver.RankedVideoLeadGrace)
+		defer cancel()
+		ctx = context.WithValue(ctx, kindPriorityProbeKey{}, kindSavedVideoRefresh{})
+	}
 	result, err := r.resolveSourcesFlight(ctx, rec, lib, item, partIdx, "", accept, nil)
 	return result.sources, err
+}
+
+func savedKindVideo(src core.PlayableSource, item core.KindItem) bool {
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(src.MIME)), "video/") ||
+		playableSourceRelease(src, item.Title).Info.ResolutionTier() > 0
 }
 
 func (r *KindResolver) isUsenetBackingOff() bool {
@@ -4255,7 +4297,12 @@ func (r *KindResolver) callPluginResolve(ctx context.Context, rec pluginitems.Ki
 		ctx, searchState = withResolveSearchState(ctx)
 	}
 	ctx = plugins.WithResolveSliceHook(ctx, searchState.beginSlice)
+	pickerRefresh, refreshing := ctx.Value(kindPriorityProbeKey{}).(kindSavedVideoRefresh)
+	pickerRefreshOnly := refreshing && core.IndexerPurpose(ctx) == core.IndexerPurposeDetail
 	ctx = plugins.WithResolveCallback(ctx, func(callbackCtx context.Context) context.Context {
+		if pickerRefreshOnly {
+			callbackCtx = context.WithValue(core.WithIndexerPurpose(callbackCtx, core.IndexerPurposeDetail), kindPriorityProbeKey{}, pickerRefresh)
+		}
 		return context.WithValue(callbackCtx, resolveSearchStateKey{}, searchState)
 	})
 	unit := resolveUnitKey{pluginID: rec.PluginID, library: lib.Key, parent: item.ParentID}

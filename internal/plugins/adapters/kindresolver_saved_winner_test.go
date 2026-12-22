@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -36,6 +37,7 @@ type savedWinnerEnv struct {
 
 type savedWinnerPriorityFixture struct {
 	order      []string
+	sources    string
 	onSavedGET func()
 	resolve    func(context.Context) (plugins.Response, error)
 }
@@ -318,6 +320,9 @@ func newSavedWinnerEnv(t *testing.T, deps func(*adapters.KindResolverDeps), fixt
 			},
 		}
 	}
+	if fixture.sources != "" {
+		manifest["ether"].(map[string]any)["permissions"].(map[string]any)["sources"] = fixture.sources
+	}
 	installStudioManifest(t, h.mgr, manifest, map[string][]byte{"i18n/en.json": []byte(`{"lib_name":"Saved"}`)})
 	if _, err := h.mgr.HostFor(pluginID).KindUpsert(ctx, "recordings", []core.KindItem{
 		{ID: "alb", Level: "album", Title: "Album"},
@@ -403,6 +408,135 @@ func TestAwaitKindSourceResolvesWhenSavedWinnerExpired(t *testing.T) {
 	e.save(t, src)
 	if got := e.play(t); got != "audio:/fresh.flac" {
 		t.Fatalf("played %q, want the fresh source after expiry", got)
+	}
+}
+
+type savedVideoNZBs struct {
+	adapters.PluginNZBStore
+}
+
+func (savedVideoNZBs) PluginReleaseIndexer(context.Context, core.Release) (string, string) {
+	return "", ""
+}
+
+func (savedVideoNZBs) RequestPluginNZB(_ context.Context, ref string, _ core.Release) ([]byte, string, error) {
+	return []byte(ref), "", nil
+}
+
+func TestLegacyExpiredVideoWinnerRefreshesVersionOffers(t *testing.T) {
+	for _, scenario := range []struct {
+		name      string
+		picker    bool
+		choice    bool
+		empty     bool
+		wantBytes string
+	}{
+		{name: "Play first", wantBytes: "fixture-0"},
+		{name: "picker first", picker: true, wantBytes: "fixture-0"},
+		{name: "remembered lower copy", picker: true, choice: true, wantBytes: "fixture-1"},
+		{name: "refresh miss keeps vaulted fallback", empty: true, wantBytes: "fixture-1"},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			ctx := t.Context()
+			now := time.Now().Truncate(time.Second)
+			expired := now.Add(-8340 * time.Second).Unix()
+			var fresh, stale []core.PlayableSource
+			for i, height := range []int{2160, 1080, 1080, 480} {
+				src := core.PlayableSource{
+					ID: fmt.Sprintf("src-%d", i), Pattern: "release", MIME: "video/x-matroska",
+					Release: &core.ReleaseHint{
+						NZBRef: fmt.Sprintf("fixture-%d", i),
+						Candidate: &core.SourceCandidate{
+							Title: fmt.Sprintf("Fixture.2025.%dp.WEB-DL.H264-SRC%d", height, i), Resolution: height,
+						},
+					},
+				}
+				fresh = append(fresh, src)
+				src.ExpiresAt = expired
+				stale = append(stale, src)
+			}
+			response := core.KindResolveResponse{TTLSec: 600, Sources: fresh}
+			if scenario.empty {
+				response.Sources = nil
+			}
+			raw, err := json.Marshal(response)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resSvc := resolver.New(nil, nil, nil, config.Defaults(""), resolver.Options{})
+			var e *savedWinnerEnv
+			e = newSavedWinnerEnv(t, func(d *adapters.KindResolverDeps) {
+				d.Now = func() time.Time { return now }
+				d.PluginNZBs = savedVideoNZBs{}
+				d.Engine = kindFailoverEngine{}
+				d.Resolver = resSvc
+			}, savedWinnerPriorityFixture{sources: "acquire", resolve: func(reqCtx context.Context) (plugins.Response, error) {
+				if core.IndexerPurpose(reqCtx) == core.IndexerPurposeDetail {
+					for _, kind := range []string{"debrid_acquire", "nzb_request", "release_files", "usenet_check"} {
+						_, err := e.kr.ResolveSourcesWithResult(reqCtx, "", core.SourceQuery{Kind: kind})
+						if !errors.Is(err, core.ErrForegroundOnly) {
+							return plugins.Response{}, fmt.Errorf("picker callback %s: %v", kind, err)
+						}
+					}
+				}
+				return plugins.Response{Status: http.StatusOK, Body: raw}, nil
+			}})
+			// The beta 9 winner writer stores a positive source and its expiry
+			// on the same row without replacing the already stored candidate JSON.
+			if err := e.h.items.SavePartCandidates(ctx, e.item.Ref, nil, stale, nil); err != nil {
+				t.Fatal(err)
+			}
+			e.save(t, stale[1])
+			src, ok, isExpired, err := e.h.items.GetPartResolutionForOpen(ctx, e.item.Ref, nil)
+			if err != nil || !ok || !isExpired || src.ID != stale[1].ID || src.ExpiresAt != expired {
+				t.Fatalf("legacy winner = %q, found %v, expired %v at %d, error %v", src.ID, ok, isExpired, src.ExpiresAt, err)
+			}
+			local := core.WithLocalResponse(ctx)
+			if vs, err := e.kr.KindVersions(local, e.viewer, e.item.Key, nil, true); err != nil || len(vs) != 0 || e.resolve.Load() != 0 {
+				t.Fatalf("local menu before discovery = %d rows, %v, %d resolves", len(vs), err, e.resolve.Load())
+			}
+			checkOffers := func(viewCtx context.Context, height int, remembered bool) []core.ReleaseVariant {
+				t.Helper()
+				vs, err := e.kr.KindVersions(viewCtx, e.viewer, e.item.Key, nil, true)
+				if err != nil || len(vs) != 5 {
+					t.Fatalf("version menu = %d rows, error %v", len(vs), err)
+				}
+				if !vs[0].Auto || vs[0].Remembered != remembered || vs[0].Release.Info.Height != height ||
+					vs[1].Release.Info.Height != 2160 || vs[2].Release.Info.Height != 1080 ||
+					vs[3].Release.Info.Height != 1080 || vs[4].Release.Info.Height != 480 {
+					t.Fatalf("version menu = %+v", vs)
+				}
+				return vs
+			}
+			if scenario.picker {
+				detail := core.WithIndexerPurpose(core.WithVersionPicker(ctx, e.item.Key), core.IndexerPurposeDetail)
+				vs := checkOffers(detail, 2160, false)
+				if scenario.choice {
+					title := &core.Title{Key: e.item.Key, Type: core.TypeMovie, Title: e.item.Title}
+					if err := resSvc.RecordViewerChoice(ctx, e.viewer.ID, title, vs[2].ID, vs[2].Release, nil); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			for range 2 {
+				if got := e.play(t); got != scenario.wantBytes {
+					t.Fatalf("played %q, want %q", got, scenario.wantBytes)
+				}
+			}
+			if !scenario.empty {
+				// The player uses the local projection immediately after opening.
+				height := 2160
+				if scenario.choice {
+					height = 1080
+				}
+				checkOffers(local, height, scenario.choice)
+			} else if e.savedID(t) != stale[1].ID {
+				t.Fatal("discovery miss discarded the saved winner")
+			}
+			if calls := e.resolve.Load(); calls != 1 {
+				t.Fatalf("plugin resolves = %d, want 1 across two plays and menu reads", calls)
+			}
+		})
 	}
 }
 

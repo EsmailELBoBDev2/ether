@@ -12,11 +12,16 @@ import (
 	"github.com/braedonsaunders/ether/internal/newznab"
 	"github.com/braedonsaunders/ether/internal/pluginitems"
 	"github.com/braedonsaunders/ether/internal/plugins"
+	"github.com/braedonsaunders/ether/internal/resolver"
 )
 
 // A preference probe has its own flight. Its misses and partial answers
 // must leave the saved winner available for the next play.
 type kindPriorityProbeKey struct{}
+
+// A saved video refresh can publish a complete menu even if the saved
+// source remains the best usable copy.
+type kindSavedVideoRefresh struct{}
 
 const kindVideoRetryDelay = 30 * time.Second
 
@@ -98,6 +103,9 @@ func (r *KindResolver) higherRankedVideoKnown(ctx context.Context, pluginID stri
 	if height == 0 {
 		return false
 	}
+	if _, paused := r.videoRetry.Admit(savedVideoRefreshKey(item, partIdx, savedRelease.ID), r.now()); !paused.IsZero() {
+		return false
+	}
 	sources, ok, err := r.cachedCandidatesFor(ctx, item, partIdx)
 	if err != nil || !ok {
 		return false
@@ -119,6 +127,10 @@ func (r *KindResolver) higherRankedVideoKnown(ctx context.Context, pluginID stri
 
 func kindVideoRetryKey(item core.KindItem, part *int, release string) string {
 	return refusedKey(item.Ref, part) + "\x00" + logredact.Fingerprint(release)
+}
+
+func savedVideoRefreshKey(item core.KindItem, part *int, release string) string {
+	return kindVideoRetryKey(item, part, "menu:"+release)
 }
 
 func (r *KindResolver) videoRetryPaused(item core.KindItem, part *int, release string) bool {
@@ -162,7 +174,7 @@ func startPriorityOpen(ctx context.Context, open func() priorityOpen) <-chan pri
 	return done
 }
 
-func (r *KindResolver) openWithSourcePriority(ctx context.Context, rec pluginitems.KindRecord, lib core.Library, item core.KindItem, partIdx *int, accept, exclude, hostRefused []string, order plugins.PlaybackOrder, saved core.PlayableSource, expired bool) (result priorityOpen, upgraded bool) {
+func (r *KindResolver) openWithSourcePriority(ctx context.Context, rec pluginitems.KindRecord, lib core.Library, item core.KindItem, partIdx *int, accept, exclude, hostRefused []string, order plugins.PlaybackOrder, saved core.PlayableSource, expired, refreshVideo bool) (result priorityOpen, upgraded bool) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	savedDone := startPriorityOpen(ctx, func() priorityOpen {
@@ -175,21 +187,40 @@ func (r *KindResolver) openWithSourcePriority(ctx context.Context, rec pluginite
 		return priorityOpen{bytes: bs, src: saved, err: err}
 	})
 	budget := min(r.candidateOpenTimeout, plugins.ResolverTotal)
+	if refreshVideo {
+		budget = min(budget, resolver.RankedVideoLeadGrace)
+	}
 	if dl, ok := ctx.Deadline(); ok {
 		budget = min(budget, time.Until(dl)-kindPreparingDeadlineMargin)
 	}
 	probeCtx, stopProbe := context.WithTimeout(ctx, budget)
 	defer stopProbe()
 	preferredDone := startPriorityOpen(probeCtx, func() priorityOpen {
-		resolveCtx := context.WithValue(withHostRefused(probeCtx, hostRefused), kindPriorityProbeKey{}, true)
+		var mode any = true
+		resolveCtx := withHostRefused(probeCtx, hostRefused)
+		if refreshVideo {
+			mode = kindSavedVideoRefresh{}
+			resolveCtx = core.WithoutLocalResponse(resolveCtx)
+		}
+		resolveCtx = context.WithValue(resolveCtx, kindPriorityProbeKey{}, mode)
 		answer, err := r.resolveSourcesFlight(resolveCtx, rec, lib, item, partIdx, "", accept, exclude)
 		if err != nil {
 			return priorityOpen{err: err}
 		}
 		candidates := r.filterAndOrderCandidates(resolveCtx, rec.PluginID, item, answer.sources, exclude)
+		savedRelease := playableSourceRelease(saved, item.Title)
+		rank, subrank := sourceRank(order, saved)
 		candidates = slices.DeleteFunc(candidates, func(candidate core.PlayableSource) bool {
-			return r.isSourceBackingOff(candidate) || !preferredToSaved(order, candidate, saved) ||
-				r.videoRetryPaused(item, partIdx, playableSourceRelease(candidate, item.Title).ID)
+			rel := playableSourceRelease(candidate, item.Title)
+			if r.isSourceBackingOff(candidate) || r.videoRetryPaused(item, partIdx, rel.ID) || rel.ID == savedRelease.ID {
+				return true
+			}
+			if preferredToSaved(order, candidate, saved) {
+				return false
+			}
+			crank, csubrank := sourceRank(order, candidate)
+			return !refreshVideo || crank != rank || csubrank != subrank ||
+				rel.Info.ResolutionTier() <= savedRelease.Info.ResolutionTier()
 		})
 		bs, src, err := kindstream.OpenSources(probeCtx, candidates, r.kindstreamDeps(ctx, rec, lib, item, partIdx, nil))
 		return priorityOpen{bytes: bs, src: src, parts: answer.parts, skipReason: answer.skipReason, err: err}

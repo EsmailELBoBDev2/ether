@@ -120,11 +120,7 @@ func TestLateFilmStaysOnAir(t *testing.T) {
 						}
 						moving = false
 					default:
-						if !tc.behind && last != 0 { // it may jump, but only ahead
-							aired += int(p[0]+100-last) % 100
-						} else {
-							aired++
-						}
+						aired++
 						if last != 0 && tc.behind && p[0] != last%100+1 {
 							t.Fatalf("tick %d: picture %d after %d", i, p[0], last)
 						}
@@ -141,10 +137,71 @@ func TestLateFilmStaysOnAir(t *testing.T) {
 				if aired < 400 {
 					t.Errorf("the film got to picture %d", aired)
 				}
-				if !tc.behind && aired < 590 {
-					t.Errorf("the film is at picture %d after 20 s, behind the schedule", aired)
+				if tick := len(runner.pairs) - 1; !tc.behind && (tick+1-int(last)+103)%100 > 6 {
+					t.Errorf("the film is at picture %d at tick %d, not on schedule", last, tick)
 				}
 			})
 		})
 	}
+}
+
+// A decoder slower than the film may fall behind only so far. Then the film is
+// opened again, where the schedule is.
+func TestSlowFilmDecoderIsOpenedAgain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := transcode.RawFormat{Width: 2048, Height: 1152, FPSNum: 30, FPSDen: 1, SampleRate: 48000, Channels: 2, PixelFormat: "yuv420p"}
+		origin := time.Now()
+		var opened []time.Duration
+		film := broadcastPlan{id: "film", element: "programme", programme: true, mediaKey: 1, start: origin.Add(-time.Minute), end: origin.Add(time.Hour), open: func(context.Context) (transcode.Decoder, func(), error) {
+			opened = append(opened, time.Since(origin))
+			return &overlayDecoder{Decoder: &numberedDecoder{broadcastFakeDecoder: &broadcastFakeDecoder{format: f, closed: make(chan struct{})}, perSecond: 20}, format: f, wallStart: time.Now()}, nil, nil
+		}}
+		b, err := newBroadcast(t.Context(), &numberRunner{}, broadcastFakePlanner{plan: film}, f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := b.addRendition(t.Context(), "main", core.Decision{}); err != nil {
+			t.Fatal(err)
+		}
+		b.start()
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		b.close()
+		if len(opened) != 2 || opened[1] < 20*time.Second {
+			t.Errorf("opened the film at %v, want once more after it fell %s behind", opened, broadcastMostLate)
+		}
+	})
+}
+
+type leadPlanner struct{ broadcastFakePlanner }
+
+func (leadPlanner) startupLead() time.Duration { return 4 * time.Second }
+
+// The output runs seconds ahead of real time. That must not use up the pause
+// before a refused film is asked for again.
+func TestRefusedFilmIsNotAskedForAtEveryPicture(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f, origin, asked := smallBroadcastFormat(), time.Now(), 0
+		film := broadcastPlan{id: "film", element: "programme", programme: true, mediaKey: 1, start: origin.Add(-time.Minute), end: origin.Add(time.Hour),
+			open: func(context.Context) (transcode.Decoder, func(), error) {
+				asked++
+				return nil, nil, core.ErrNotAvailable
+			},
+			failed: func(error) time.Time { return time.Now().Add(time.Second) }}
+		b, err := newBroadcast(t.Context(), &broadcastFakeRunner{}, leadPlanner{broadcastFakePlanner{plan: film, screenPlan: broadcastPlan{id: "screen", open: coldHoldOpen(f, 16, 0)}}}, f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := b.addRendition(t.Context(), "main", core.Decision{}); err != nil {
+			t.Fatal(err)
+		}
+		b.start()
+		time.Sleep(25 * time.Second)
+		synctest.Wait()
+		b.close()
+		// The lead itself is built up in less than its own time.
+		if asked < 10 || asked > 40 {
+			t.Errorf("asked for the film %d times in 25 s, want about once a second", asked)
+		}
+	})
 }

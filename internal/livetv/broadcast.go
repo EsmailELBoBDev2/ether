@@ -1089,6 +1089,10 @@ func (b *broadcast) noteFailure(p broadcastPlan, err error, now time.Time) {
 		retry = now.Add(time.Second)
 	} else if p.failed != nil {
 		retry = p.failed(err)
+		if p.mediaKey != 0 {
+			// The planner counts in real time, the output's clock runs ahead.
+			retry = retry.Add(max(0, time.Until(now)))
+		}
 	}
 	// Channels left in their idle grace still hold stream slots. A viewer who
 	// switches channels must not wait out that grace on a limited server.
@@ -1154,7 +1158,7 @@ func (b *broadcast) run() {
 		if b.idle(now) {
 			return
 		}
-		if b.tick == 0 && b.format.LargePicture() && b.origin.Before(now) && now.Sub(b.created) < broadcastColdProgrammeWait {
+		if b.tick == 0 && b.format.LargePicture() && b.origin.Before(now) && now.Sub(b.created) < b.openingHoldBudget() {
 			// The output starts with its first picture. Otherwise that one
 			// stands still for as long as the 4K source took to open.
 			if !b.introUntil.IsZero() {

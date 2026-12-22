@@ -16,8 +16,8 @@ import (
 const programmeSourceDeadline = 12 * time.Second
 const programmeSourcePreference = 4 * time.Second
 
-// programmeCopiesAgain is the least time between two rounds through a programme's
-// copies once all of them failed.
+// programmeCopiesAgain is the least time between two more tries of a programme's 4K
+// copy once every copy has failed.
 const programmeCopiesAgain = 30 * time.Second
 
 // uhdCopyAgain is the least time between two reopenings of a 4K copy that failed.
@@ -103,12 +103,11 @@ func (p *scheduleBroadcastPlanner) openProgrammeSources(parent context.Context, 
 		if len(candidates) == 0 {
 			p.sourceMu.Lock()
 			state.recoveryTried = nil
-			// That needs its copies too: a stall is often over soon, and
-			// without them the title stays off until it ends.
-			if now := p.s.o.Now(); len(state.excluded[programme.Item.Key]) > 0 && !now.Before(state.forgetAfter) {
-				delete(state.excluded, programme.Item.Key)
+			// Its 4K copy may be the only one, so that is opened again too.
+			// Ordinary copies that failed stay out for this airing.
+			if now := p.s.o.Now(); !now.Before(state.tryAgainAfter) {
 				state.reopenedAt = time.Time{}
-				state.forgetAfter = now.Add(programmeCopiesAgain)
+				state.tryAgainAfter = now.Add(programmeCopiesAgain)
 			}
 			p.sourceMu.Unlock()
 			recoveryTried = nil
@@ -232,7 +231,7 @@ func (p *scheduleBroadcastPlanner) openProgrammeSources(parent context.Context, 
 			if r.err == nil && uhdAgain && !preferDone && (active > 0 || pending) {
 				// It stalled on air: an ordinary copy comes first now.
 				if backup != nil {
-					backup.close()
+					go backup.close()
 				}
 				backup, again = &r, &r
 			} else if r.err == nil {
@@ -289,7 +288,7 @@ settled:
 		join()
 	}
 	if backup != nil {
-		if uhdWon {
+		if uhdWon || backup == again { // the 4K copy has its own session
 			go backup.close()
 		} else {
 			backup.close()

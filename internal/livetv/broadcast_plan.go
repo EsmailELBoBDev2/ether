@@ -19,7 +19,7 @@ type programmeSourceState struct {
 	key           core.RatingKey
 	release       string
 	reopenedAt    time.Time // when a failed 4K copy was last opened again at once
-	forgetAfter   time.Time // earliest time to try every excluded copy again
+	tryAgainAfter time.Time // earliest time for one more try after every copy failed
 }
 
 // scheduleBroadcastPlanner snapshots the channel recipe and owns bounded

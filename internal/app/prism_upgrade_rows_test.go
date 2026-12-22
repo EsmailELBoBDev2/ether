@@ -543,7 +543,7 @@ func TestPrismUpgradeFinalStepFailure(t *testing.T) {
 
 func verifyPrismMigrationFailure(t *testing.T, dialect store.Dialect, target string, targetVersion int) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := t.Context()
 	var db *sql.DB
 	if dialect == store.Postgres {
 		dsn := os.Getenv(store.TestPostgresEnv)
@@ -554,10 +554,17 @@ func verifyPrismMigrationFailure(t *testing.T, dialect store.Dialect, target str
 		applyDelivered9503(t, db, dialect)
 		seedDeliveredRows(t, db)
 	} else {
-		dir := t.TempDir()
-		buildDeliveredDB(t, dir, nil)
-		db = openSQLiteRW(t, filepath.Join(dir, "ether.db"))
+		// Replay the delivered schema and data on a single SQLite
+		// connection. This test checks statement rollback and retry;
+		// the file-backed Prism tests cover restart and recovery.
+		var err error
+		db, err = sql.Open("sqlite", "file::memory:?_pragma=foreign_keys(1)")
+		if err != nil {
+			t.Fatal(err)
+		}
 		defer db.Close()
+		db.SetMaxOpenConns(1)
+		populateDeliveredSQLite(t, db, nil)
 	}
 	before := captureUpgradeTables(t, db, dialect)
 	applied, err := store.AppliedMigrations(ctx, db)

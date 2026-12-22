@@ -1627,8 +1627,10 @@ export interface PlayableSource {
    * Optional quality-tier marker for interchangeable sources. Sources sharing
    * the same `tier` may be reordered by Ether's source routing (auto/usenet/
    * debrid, measured startup, and stall demotion) and may overtake each other
-   * after the ranked open grace period. Distinct tiers keep the plugin's tier
-   * order; omitting `tier` keeps the plugin's exact order.
+   * after the ranked open grace period. Distinct tiers and sources without a
+   * tier keep the plugin's starting order. After eight seconds, a ready
+   * lower-resolution video can take over from a higher-resolution video
+   * that is still opening, including across tier boundaries.
    */
   tier?: number;
   size?: number;

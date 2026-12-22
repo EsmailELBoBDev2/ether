@@ -1634,9 +1634,10 @@ routing setting (`auto`, `usenet`, `debrid`), measured protocol startup
 times (fed by both core and plugin release opens), known-cached debrid
 copies, Usenet backoff, and stall-backed delivery demotion — and lets
 candidates in the same tier overtake each other after the grace period
-or take widened slots. Sources in different tiers always keep the
-plugin's tier order (Ether never swaps a lower tier ahead of a higher
-tier), and omitting `tier` keeps the plugin's exact order.
+or take widened slots. Different tiers and sources without a tier keep
+the plugin's starting order. If a higher-resolution video is still
+opening after eight seconds, a ready lower-resolution copy can take
+over, including across tier boundaries.
 
 Patterns:
 
@@ -5986,7 +5987,7 @@ type PlayableAudioFacts struct {
 | `label` | `string` | may be omitted (see validation for conditions) |  |
 | `pattern` | `string` | emitted (validation may require a value) | "range" \| "download" \| "direct" \| "container" \| "release" \| "file" |
 | `mime` | `string` | emitted (validation may require a value) |  |
-| `tier` | `*int` | may be omitted (see validation for conditions) | Tier optionally marks interchangeable sources of the same quality tier. Sources sharing a non-nil Tier may be reordered by Ether's source routing (owner preference, measured startup, and stall demotion) and may overtake each other after the ranked open grace period. Sources in different tiers keep the plugin's tier order; when Tier is nil, the plugin's exact order is kept. |
+| `tier` | `*int` | may be omitted (see validation for conditions) | Tier optionally marks interchangeable sources of the same quality tier. Sources sharing a non-nil Tier may be reordered by Ether's source routing (owner preference, measured startup, and stall demotion) and may overtake each other after the ranked open grace period. Distinct tiers and sources without a tier keep the plugin's starting order. After eight seconds, a ready lower-resolution video can take over from a higher-resolution video that is still opening, including across tier boundaries. |
 | `size` | `int64` | may be omitted (see validation for conditions) |  |
 | `sizeApproximate` | `bool` | may be omitted (see validation for conditions) | SizeApproximate marks Size as an approximate hint (for example from a Usenet release_files estimate) rather than an exact byte count: kindstream applies a tolerance band instead of failing on exact byte inequality, while exact sizes (false/omitted) remain strict. |
 | `durationSec` | `float64` | may be omitted (see validation for conditions) |  |
@@ -6033,9 +6034,10 @@ type PlayableSource struct {
 	// Tier optionally marks interchangeable sources of the same quality tier.
 	// Sources sharing a non-nil Tier may be reordered by Ether's source routing
 	// (owner preference, measured startup, and stall demotion) and may overtake
-	// each other after the ranked open grace period. Sources in different tiers
-	// keep the plugin's tier order; when Tier is nil, the plugin's exact order
-	// is kept.
+	// each other after the ranked open grace period. Distinct tiers and sources
+	// without a tier keep the plugin's starting order. After eight seconds, a
+	// ready lower-resolution video can take over from a higher-resolution
+	// video that is still opening, including across tier boundaries.
 	Tier *int  `json:"tier,omitempty"`
 	Size int64 `json:"size,omitempty"`
 	// SizeApproximate marks Size as an approximate hint (for example from a
@@ -96777,8 +96779,10 @@ export interface PlayableSource {
    * Optional quality-tier marker for interchangeable sources. Sources sharing
    * the same `tier` may be reordered by Ether's source routing (auto/usenet/
    * debrid, measured startup, and stall demotion) and may overtake each other
-   * after the ranked open grace period. Distinct tiers keep the plugin's tier
-   * order; omitting `tier` keeps the plugin's exact order.
+   * after the ranked open grace period. Distinct tiers and sources without a
+   * tier keep the plugin's starting order. After eight seconds, a ready
+   * lower-resolution video can take over from a higher-resolution video
+   * that is still opening, including across tier boundaries.
    */
   tier?: number;
   size?: number;

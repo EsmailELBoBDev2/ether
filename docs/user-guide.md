@@ -1074,30 +1074,20 @@ unknown, only the season-and-episode numbering is used.
 
 ## Quality profiles for movies and shows
 
-Every quality profile ranks releases for one kind of title, **Movies** or
-**Shows**, as in Radarr and Sonarr. The **Movies | Shows** picker on
-**Releases › Profiles** shows that kind's profiles with their **At home** and
-**Away** defaults, and **Add profile** creates one of the kind shown. A movie
-profile and a show profile can share a name, such as *1080p*, and still have
-different settings. A profile's **Applies to** in its editor offers **Movies**
-or **Shows**; moving a profile to the other kind takes the rules that used it
-along, and a default it can no longer serve moves to another profile.
+A quality profile ranks releases for whatever a rule gives it: movies, shows or
+both. **Releases › Profiles** lists your profiles with the rules that use each
+one, and **Add profile** creates another.
 
-A rule under **Releases › Rules** applies to movies, to shows, or to both. A
-rule for both names a profile that exists for movies and for shows; movies
-then use the movie profile of that name and shows the show one.
+A rule under **Releases › Rules** can apply to movies, to episodes or to both,
+and to the libraries you choose. To give shows their own quality, make a profile
+for them and add a rule for **Episodes** that uses it.
 
-A new install starts with 4K, 1080p and 720p profiles for movies and the same
-three for shows, with 4K as the At home default for each. Upgrading from
-v0.3.4 or earlier: each profile there served movies and shows alike. Ether
-splits it once, when the server starts, into a movie profile and a show
-profile with the same name and settings. Rules and defaults keep the names
-they had, so every viewer, app and title gets exactly the quality it got
-before, and remembered releases and resume points stay valid. Renaming or
-removing one of the pair changes only that kind: a rule for both kinds that
-named it becomes one rule for each kind, so the other kind keeps its
-profile.
-
+A new install starts with 4K, 1080p and 720p profiles, and everyone gets 4K.
+Upgrading from v0.3.20 or earlier: profiles there served either movies or shows.
+Ether moves them once, when the server starts. A movie profile and a show profile
+with the same name become one when they rank alike. When you made them different,
+both are kept and the show one gets "(TV)" after its name. Your defaults and
+rules move to **Releases › Rules**.
 
 ### Let Ether handle Radarr and Sonarr downloads
 
@@ -1119,9 +1109,9 @@ open the imported links in a player that supports `.strm`.
 ## Import a quality profile
 
 Coming from Radarr, Sonarr, or another guide? Open **Releases › Profiles** and
-select **Movies** or **Shows**, choose **Add profile**, and pick what to start from. Movies import from Radarr's guide and shows from
-Sonarr's. Choose a profile for that media, such as
-*HD Bluray + WEB* or *[SQP] SQP-1 (2160p)*. Ether supports **TRaSH Guides**,
+choose **Add profile**, then pick what to start from. For a guide, choose
+**Movies (Radarr)** or **Episodes (Sonarr)**; a profile from either works for
+both. Then choose the profile, such as *HD Bluray + WEB* or *[SQP] SQP-1 (2160p)*. Ether supports **TRaSH Guides**,
 **Profilarr (Dictionarry)**, and pasted profile JSON. It shows what it will
 add before saving:
 
@@ -1136,9 +1126,7 @@ add before saving:
   streaming equivalent, such as Raw-HD or SDTV, are skipped. Radarr's
   "Original" language rule isn't a hard filter in Ether.
 
-Pasted JSON whose qualities name the other app is refused with a note to
-switch kinds first: a Sonarr profile pasted under **Movies** is imported under
-**Shows**. Rename the profile if you like, then choose **Add profile**; to
+Rename the profile if you like, then choose **Add profile**; to
 make it a default, choose it in the at-home or away row at the bottom of
 **Releases › Rules**. Your other profiles keep ranking releases exactly as before: they score
 the newly added formats 0, as Radarr and Sonarr do for formats a profile
@@ -1211,7 +1199,9 @@ log says what changed.
   releases a profile would reject, or **Offline download** for the download
   profile. **Search again** forgets the cached results and any "unavailable"
   cool-off for the title. Each release's menu can pin it, block it with a
-  reason, or check its health now.  **Releases › Pinned** lists the releases you pinned. An applicable owner pin selects
+  reason, check its health now.
+
+  **Releases › Pinned** lists the releases you pinned. An applicable owner pin selects
   the release for ordinary playback, even when a quality profile would rank it
   lower. Ether still checks that the source is usable and can serve the requested
   title or episode. Each pin has a mode, chosen when you save it and shown in the
@@ -1342,7 +1332,7 @@ the first stream that covers the requested time and tries the next one if it
 can't open the first. The Streams list shows how many days each stream keeps.
 
 **Stream stability** controls how much incoming media Ether keeps in reserve.
-Choose a server default in Live TV & IPTV, or override it in a channel's settings:
+Choose a server default in the Live TV settings, or override it in a channel's settings:
 
 - **Fastest** keeps the least delay from the live broadcast.
 - **Balanced**, the default, aims to keep about 12 seconds in reserve.
@@ -1855,13 +1845,15 @@ only updates the draft until you review and save.
 Open **Libraries** and choose a library. Its **Browse** tab shows the titles in
 it. Switch between posters and a list, search by title, filter by genre or
 decade, and sort by popularity, release date, rating, date added, or title.
-Select a title to inspect its artwork, overview, ratings, cast, directors and
-identity.
+Results load in pages across the full library. Select a title to inspect its
+artwork, overview, ratings, cast, directors, and catalog identity.
 
+**Find on TMDB** looks up released titles outside the library.
 **Integrations › TMDB** holds the TMDB key (read-only when the
 `ETHER_TMDB_API_KEY` environment variable sets it) and its test, language,
-region, refresh interval, **Hide obscure titles** (Off, Some or Most), new
-releases and upcoming titles. Settings apply without a restart.
+region, refresh interval, **Hide obscure titles** (Off, Some or Most; exact
+minimum popularity and votes are under **More options**), adult content option,
+new releases and upcoming titles. Settings apply without a restart.
 
 **Show upcoming episodes**, under **Upcoming content** in **Integrations › TMDB**, is
 off by default. When enabled, a season that has already started can list unaired

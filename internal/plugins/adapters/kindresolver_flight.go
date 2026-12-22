@@ -163,8 +163,17 @@ func (r *KindResolver) resolveSourcesFlight(ctx context.Context, rec pluginitems
 					if err == nil {
 						r.storeCandidates(fk, fl.result.sources)
 					}
-				} else {
+				} else if source != "" {
 					r.storeBoundCandidates(rctx, item, partIdx, fk, fl.result.sources)
+				} else if r.items != nil {
+					if err := r.items.PublishCandidateParts(rctx, candidateParts(item, partIdx, fl.result.sources)); err == nil {
+						changed, _ := r.items.AppendPartCandidates(rctx, item.Ref, partIdx, fl.result.sources, func(src core.PlayableSource) string {
+							return playableSourceRelease(src, item.Title).ID
+						})
+						if changed {
+							r.deleteCandidates(fk)
+						}
+					}
 				}
 			}
 		}()

@@ -78,13 +78,14 @@ type resolvePass struct {
 	requiredLanguage   string
 
 	// Choices made before this request. nil when there is none that applies.
-	pin         *Pin
-	pinID       string
-	titleChoice *ViewerChoice // the version the viewer saved for this title
-	showChoice  *ViewerChoice // the version the viewer saved for the series
-	offer       core.Release  // the concrete release behind a menu entry
-	pickedSlot  bool
-	offerFailed bool
+	pin          *Pin
+	pinID        string
+	titleChoice  *ViewerChoice // the version the viewer saved for this title
+	choiceFailed bool          // tryTitleChoice checked titleChoice and it did not play
+	showChoice   *ViewerChoice // the version the viewer saved for the series
+	offer        core.Release  // the concrete release behind a menu entry
+	pickedSlot   bool
+	offerFailed  bool
 
 	// Releases known without asking an indexer.
 	localFiles         []core.Release
@@ -152,6 +153,7 @@ type resolvePass struct {
 	primaryErr    error
 	optimisticErr error
 	budgetErr     error
+	moreToCheck   bool // a later slate has files this pass may not check
 	deferTimeout  bool // let lower tiers check before reporting a timeout
 }
 
@@ -203,6 +205,7 @@ var resolvePassStages = [...]func(*resolvePass) passAnswer{
 	(*resolvePass).checkPrimary,
 	(*resolvePass).checkRescue,
 	(*resolvePass).checkDowngrades,
+	(*resolvePass).reportMore,
 	(*resolvePass).settleFailure,
 }
 
@@ -233,6 +236,7 @@ func (pass *resolvePass) finish() {
 	defer pass.labelResolution()
 	defer pass.rememberAutoPick()
 	defer pass.settleTrace()
+	defer pass.reportMoreUsenet()
 	defer pass.settleUnverified()
 	defer pass.markVerifiedReuse()
 	defer pass.cancelLosingChecks()
@@ -376,6 +380,9 @@ func (pass *resolvePass) settleTrace() {
 	}
 	if pass.resolved == nil && pass.route.retry(pass.ctx, pass.resolveErr) {
 		pass.route.first = pass.trace
+		if pass.route.more != nil {
+			pass.route.more = pass.resolveErr // with what the next round can reuse
+		}
 		pass.route.failedPreference = pass.failedPreference
 		pass.route.pinStatus = pass.trace.PinStatus
 		return

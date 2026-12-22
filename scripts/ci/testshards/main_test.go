@@ -222,12 +222,15 @@ func TestLinuxUpgradePreListenShard(t *testing.T) {
 
 func TestWindowsUpgradeSwapShards(t *testing.T) {
 	const (
-		appPackage  = "./internal/app"
-		upgrade     = "app-upgrade"
-		olderSwaps  = "app-upgrade-older-swaps"
-		swapTest    = "TestOnlineUpgradeFromOlderReleasesBySwapsMatchesOffline"
-		swapPattern = "^" + swapTest + "$"
-		upgradeRun  = `^Test(Upgrade|Online)`
+		preListen      = "app-upgrade-pre-listen"
+		releaseTest    = "TestUpgradeFromReleaseWorkBeforeListeningIsConstant"
+		releasePattern = "^" + releaseTest + "$"
+		appPackage     = "./internal/app"
+		upgrade        = "app-upgrade"
+		olderSwaps     = "app-upgrade-older-swaps"
+		swapTest       = "TestOnlineUpgradeFromOlderReleasesBySwapsMatchesOffline"
+		swapPattern    = "^" + swapTest + "$"
+		upgradeRun     = `^Test(Upgrade|Online)`
 	)
 	lines, err := readTable(filepath.Join("..", "..", "..", tablePath))
 	if err != nil {
@@ -240,8 +243,12 @@ func TestWindowsUpgradeSwapShards(t *testing.T) {
 		}
 		switch l.shard {
 		case upgrade:
-			if l.custom || !slices.Equal(l.packages, []string{appPackage}) || patternText(l.run) != upgradeRun || patternText(l.skip) != swapPattern {
-				t.Errorf("%s must exclude only %s from the original upgrade selector", l, swapTest)
+			if l.custom || !slices.Equal(l.packages, []string{appPackage}) || patternText(l.run) != upgradeRun || patternText(l.skip) != swapPattern+"|"+releasePattern {
+				t.Errorf("%s must exclude only %s and %s from the original upgrade selector", l, swapTest, releaseTest)
+			}
+		case preListen:
+			if l.custom || !slices.Equal(l.packages, []string{appPackage}) || patternText(l.run) != releasePattern || l.skip.set() {
+				t.Errorf("%s must select exactly %s and all its subtests in %s", l, releaseTest, appPackage)
 			}
 		case olderSwaps:
 			if l.custom || !slices.Equal(l.packages, []string{appPackage}) || patternText(l.run) != swapPattern || l.skip.set() {
@@ -256,8 +263,10 @@ func TestWindowsUpgradeSwapShards(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Contains(names, swapTest) {
-		t.Fatalf("%s is missing from the Windows app tests", swapTest)
+	for _, name := range []string{swapTest, releaseTest} {
+		if !slices.Contains(names, name) {
+			t.Fatalf("%s is missing from the Windows app tests", name)
+		}
 	}
 	wasUpgrade := regexp.MustCompile(upgradeRun)
 	for _, name := range names {
@@ -267,6 +276,8 @@ func TestWindowsUpgradeSwapShards(t *testing.T) {
 		wantShard := upgrade
 		if name == swapTest {
 			wantShard = olderSwaps
+		} else if name == releaseTest {
+			wantShard = preListen
 		}
 		var selected []string
 		for _, l := range appLines {

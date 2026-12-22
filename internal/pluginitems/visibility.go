@@ -12,18 +12,46 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
-const hiddenFlagSQL = "(item_flags & 2) <> 0"
+const (
+	hiddenFlagSQL      = "(item_flags & 2) <> 0"
+	hiddenLibraryIndex = "plugin_items_hidden_library"
+	hiddenIndexVersion = 92
+)
 
 func init() {
-	store.Register("pluginitems", 92, `CREATE INDEX plugin_items_hidden_library ON plugin_items(library_id) WHERE `+hiddenFlagSQL+`;`)
+	store.Register("pluginitems", hiddenIndexVersion, `CREATE INDEX `+hiddenLibraryIndex+` ON plugin_items(library_id) WHERE `+hiddenFlagSQL+`;`)
 }
 
-// HasUnlisted uses a sparse index so the usual, fully listed catalogue keeps
-// its existing fast totals and facet paths.
+// HasUnlisted answers an exact probe even during an upgrade, when checking
+// for the absence of hidden items may need to read every item in the library.
 func (s *Service) HasUnlisted(ctx context.Context, libraryID core.LibraryID) (bool, error) {
+	found, pending, err := s.UnlistedStatus(ctx, libraryID)
+	if !pending || err != nil {
+		return found, err
+	}
+	return s.hasUnlisted(ctx, libraryID, false)
+}
+
+// UnlistedStatus reports when the online upgrade has yet to publish the
+// sparse index. Callers can apply visibility per item or show a pending
+// count without synchronously searching the whole library.
+func (s *Service) UnlistedStatus(ctx context.Context, libraryID core.LibraryID) (found, pending bool, err error) {
+	ready, err := s.catalogueApplied(ctx, "pluginitems", hiddenIndexVersion)
+	if err != nil || !ready {
+		return false, err == nil, err
+	}
+	found, err = s.hasUnlisted(ctx, libraryID, true)
+	return found, false, err
+}
+
+func (s *Service) hasUnlisted(ctx context.Context, libraryID core.LibraryID, ready bool) (bool, error) {
+	from := "plugin_items"
+	if ready && store.DialectOf(s.db) == store.SQLite {
+		from += " INDEXED BY " + hiddenLibraryIndex
+	}
 	var found bool
 	err := s.catalogueReader(ctx).QueryRowContext(ctx,
-		`SELECT EXISTS(SELECT 1 FROM plugin_items WHERE library_id=? AND `+hiddenFlagSQL+`)`, libraryID).Scan(&found)
+		`SELECT EXISTS(SELECT 1 FROM `+from+` WHERE library_id=? AND `+hiddenFlagSQL+`)`, libraryID).Scan(&found)
 	return found, err
 }
 
@@ -41,8 +69,8 @@ func (s *Service) ApplyDiscoveryScope(ctx context.Context, libraryID core.Librar
 	if policy.HasPluginDiscoveryScope() {
 		return policy, nil
 	}
-	found, err := s.HasUnlisted(ctx, libraryID)
-	if err != nil || !found {
+	found, pending, err := s.UnlistedStatus(ctx, libraryID)
+	if err != nil || !found && !pending {
 		return policy, err
 	}
 	return policy.WithPluginDiscoveryScope(fmt.Sprintf(`

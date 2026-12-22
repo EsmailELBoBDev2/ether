@@ -359,6 +359,7 @@ func (pass *resolvePass) checkRescue() passAnswer {
 					if errors.Is(verr, core.ErrBudgetExhausted) {
 						pass.budgetErr = errors.Join(pass.budgetErr, verr)
 					}
+					pass.moreToCheck = pass.moreToCheck || pass.leftUnchecked(pass.rescuePrimary, verr)
 					core.NoteSearchIncomplete(pass.ctx)
 				}
 			}
@@ -387,6 +388,7 @@ func (pass *resolvePass) checkDowngrades() passAnswer {
 		if errors.Is(verr, core.ErrBudgetExhausted) {
 			pass.budgetErr = errors.Join(pass.budgetErr, verr)
 		}
+		pass.moreToCheck = pass.moreToCheck || pass.leftUnchecked(pass.downgrades, verr)
 	}
 
 	// The resolver's own order: comparable quality (rescue included)
@@ -412,6 +414,64 @@ func (pass *resolvePass) checkDowngrades() passAnswer {
 		return answered(nil, pass.primaryErr)
 	}
 	return nextStage
+}
+
+// leftUnchecked reports whether another round can reach copies of this slate
+// that this one was not allowed to check. A temporary error from a checked
+// copy hides the limit, so the copies themselves are asked. Unless this round
+// ruled a copy out for good, the next one would check the same copies again.
+func (pass *resolvePass) leftUnchecked(slate []candidate, err error) bool {
+	if errors.Is(err, errOnDemandForeground) || errors.Is(err, core.ErrPreparing) || errors.Is(err, context.Canceled) ||
+		!errors.Is(err, errHealthBudget) && countGroupedMembers(slate) <= maxHealthAttempts {
+		return false
+	}
+	ruledOut, left := false, false
+	for _, c := range slate {
+		for _, member := range append([]candidate{c}, c.fallbacks...) {
+			ct := pass.trace.Candidates[member.trace]
+			switch {
+			case pass.s.isBadRelease(member.rel) || pass.s.recentlyFailedRelease(member.rel):
+				ruledOut = true
+			case !ct.Attempted && !ct.Rejected:
+				left = true
+			}
+		}
+	}
+	return ruledOut && left
+}
+
+// reportMore says when files remain that this pass was not allowed to check,
+// as checkPrimary does. The caller can run another pass for them. Under
+// Usenet first the other sources still get their turn in this round.
+func (pass *resolvePass) reportMore() passAnswer {
+	if !pass.moreToCheck || pass.ctx.Err() != nil {
+		return nextStage
+	}
+	s := pass.s
+	tried := concat(pass.lead, pass.primary, pass.rescuePrimary, pass.downgrades)
+	if i, payload, err, ok := s.uncachedOutcome(pass.ctx, tried, pass.results, &pass.trace); ok {
+		if i >= 0 {
+			return answered(s.acceptResolution(pass.ctx, pass.title.Key, tried, i, payload, &pass.trace), nil)
+		}
+		return answered(nil, err)
+	}
+	if pass.route != nil && !pass.route.only && !pass.route.fallback {
+		pass.route.more = errHealthBudget
+	}
+	pass.trace.Err = errHealthBudget.Error()
+	return answered(nil, errHealthBudget)
+}
+
+// reportMoreUsenet passes on that Usenet copies remain, once the other
+// sources had their turn and gave nothing to play or wait for.
+func (pass *resolvePass) reportMoreUsenet() {
+	err := pass.resolveErr
+	if pass.route == nil || !pass.route.fallback || pass.route.more == nil || pass.resolved != nil || pass.ctx.Err() != nil ||
+		errors.Is(err, core.ErrMoreCandidates) || errors.Is(err, core.ErrPreparing) || errors.Is(err, core.ErrForegroundOnly) ||
+		errors.Is(err, core.ErrNotCached) || errors.Is(err, core.ErrDownloadWaiting) || errors.Is(err, context.Canceled) {
+		return
+	}
+	pass.resolveErr, pass.trace.Err = pass.route.more, errHealthBudget.Error()
 }
 
 // settleFailure decides what a pass with no playable source reports, from

@@ -28,8 +28,10 @@ func TestUHDChannelNeedsA16GBMachine(t *testing.T) {
 		{"7 GiB", 7 << 30, true},
 		{"a machine with 8 GB", machine(7900 << 20), false},
 		{"a machine with 12 GB", machine(11700 << 20), false},
+		{"a machine that reports 13.6 GiB", machine(13926 << 20), false},
 		{"a machine with 16 GB", machine(15400 << 20), true},
 		{"a container with 8 GiB", container(8 << 30), false},
+		{"a container with 9 GiB", container(9 << 30), false},
 		{"a container with 10 GiB", container(10 << 30), true},
 	} {
 		debug.SetMemoryLimit(tc.limit)

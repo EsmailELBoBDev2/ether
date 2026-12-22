@@ -10,6 +10,7 @@ import (
 )
 
 type automaticHTTPKey struct{}
+type automaticTerminalPauseKey struct{}
 
 const automaticStatusTimeout = 2 * time.Second
 
@@ -26,6 +27,9 @@ func (s *Service) automaticPause(ctx context.Context, response *http.Response) e
 	wait, ok := retryafter.Parse(response.Header.Get("Retry-After"), s.now(), 0)
 	if !ok {
 		wait = time.Minute
+	}
+	if ready, _ := ctx.Value(automaticTerminalPauseKey{}).(func()); ready != nil {
+		ready()
 	}
 	pauseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), automaticStatusTimeout)
 	defer cancel()

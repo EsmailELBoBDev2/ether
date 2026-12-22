@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +15,62 @@ import (
 	"github.com/braedonsaunders/ether/internal/lifecycle"
 	"github.com/braedonsaunders/ether/internal/store"
 )
+
+func TestPreparedSubtitleReturnsBeforeTerminalPausePersists(t *testing.T) {
+	db := store.OpenTest(t)
+	db.SetMaxOpenConns(1)
+	requested := make(chan struct{})
+	respond := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(requested)
+		select {
+		case <-respond:
+		case <-r.Context().Done():
+			return
+		}
+		w.Header().Set("Retry-After", "60")
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer server.Close()
+	s := New(Options{
+		Config: config.OpenSubtitles{Enabled: true, APIKey: "offline"}, CacheDir: t.TempDir(),
+		BaseURL: server.URL, HTTPClient: server.Client(),
+	})
+	budget := NewAutomaticBudget(db)
+	var work lifecycle.Group
+	defer work.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	got := make(chan []core.StreamInfo, 1)
+	p := automaticFixture()
+	go func() {
+		got <- s.PrepareTracks(ctx, work.Start, budget, p, PreparedTrackSource{ReleaseID: "copy"}, time.Now().Add(3*time.Second))
+	}()
+	select {
+	case <-requested:
+	case <-ctx.Done():
+		t.Fatal("provider was never called")
+	}
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	close(respond)
+	select {
+	case tracks := <-got:
+		if len(tracks) != 0 {
+			t.Fatalf("paused provider returned tracks: %v", tracks)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("foreground lookup is waiting for the provider pause to be written")
+	}
+	conn.Close()
+	work.Close()
+	if paused, err := budget.openSubtitlesPaused(ctx, time.Now()); err != nil || !paused {
+		t.Fatalf("provider pause was not written: paused=%t err=%v", paused, err)
+	}
+}
 
 func TestPreparedSubtitleSearchDoesNotDownload(t *testing.T) {
 	for _, quota := range []bool{false, true} {

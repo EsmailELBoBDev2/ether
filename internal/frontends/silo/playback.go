@@ -60,9 +60,9 @@ type startRequest struct {
 			AudioPassthrough []string        `json:"audio_passthrough_codecs"`
 			HDRDetails       *siloHDRDetails `json:"hdr_details"`
 			Subtitles        struct {
-				ASSStyling      bool `json:"ass_styling"`
-				FontAttachments bool `json:"font_attachments"`
-				SidecarText     bool `json:"sidecar_text"`
+				ASSStyling      bool  `json:"ass_styling"`
+				FontAttachments bool  `json:"font_attachments"`
+				SidecarText     *bool `json:"sidecar_text"`
 				// NativeEmbedded lists the container/codec pairs the player
 				// demuxes and renders itself from the original file.
 				NativeEmbedded []struct {
@@ -278,6 +278,7 @@ func (i *instance) playbackStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	session, err := i.host.Sessions.Open(r.Context(), frontend.OpenRequest{Protocol: "silo", PlanID: plan.ID, Viewer: v, Device: d})
+	openedAt := time.Now()
 	if err != nil {
 		if writePlaybackSourceProblem(w, err, r.Header.Get("Accept-Language")) {
 			return
@@ -327,7 +328,7 @@ func (i *instance) playbackStart(w http.ResponseWriter, r *http.Request) {
 	if !liveFile {
 		// The preferred subtitle lookup runs beside the stream start;
 		// AddStartupSubtitle below claims it once the stream is up.
-		frontend.BeginStartupSubtitle(r.Context(), i.host.Sessions, access, session.ID, &plan, requested)
+		frontend.BeginStartupSubtitle(r.Context(), i.host.Sessions, access, session.ID, &plan, requested, openedAt)
 	}
 
 	format := frontend.StreamDirect
@@ -353,7 +354,15 @@ func (i *instance) playbackStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !liveFile {
-		frontend.AddStartupSubtitle(r.Context(), i.host.Sessions, access, session.ID, &plan)
+		ctx := frontend.WithStartupTrackDeadline(r.Context(), requested, openedAt)
+		delivery := "original_http"
+		if format == frontend.StreamHLS {
+			delivery = "hls"
+		}
+		if sidecarText := b.Context.Deliveries[delivery].Subtitles.SidecarText; sidecarText != nil && !*sidecarText {
+			ctx = frontend.WithStartupSubtitleSelection(ctx, false)
+		}
+		frontend.AddStartupSubtitle(ctx, i.host.Sessions, access, session.ID, &plan)
 		subtitle := plan.SubtitleStream()
 		plan.Decision = i.streamDecision(r, access, session.ID, plan.Decision)
 		plan.SelectedSubtitle = &subtitle

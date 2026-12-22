@@ -4,7 +4,10 @@ package responseexpiry
 
 import (
 	"context"
+	"reflect"
+	"runtime"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -174,6 +177,21 @@ func (checks Checks) Valid(ctx context.Context) bool {
 		}
 	}
 	return true
+}
+
+// Failed names the first check that no longer holds by the function that made
+// it, for a log. It is empty when all of them hold.
+func (checks Checks) Failed(ctx context.Context) string {
+	for _, check := range checks {
+		if !check(ctx) {
+			name := "unknown"
+			if fn := runtime.FuncForPC(reflect.ValueOf(check).Pointer()); fn != nil {
+				name = fn.Name()[strings.LastIndexByte(fn.Name(), '/')+1:]
+			}
+			return name
+		}
+	}
+	return ""
 }
 
 func (e *Expiry) Checks() Checks {

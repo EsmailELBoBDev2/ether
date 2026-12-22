@@ -232,6 +232,9 @@ func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string,
 	c.generation++
 	generation := c.generation
 	c.mu.Unlock()
+	if e != nil {
+		s.logHomeRebuild(ctx, route, e, hard)
+	}
 	buildCtx, expiry, cacheable := s.getHost().TrackBrowseExpiry(withSectionHubGateRevision(ctx, rev))
 	r = r.WithContext(buildCtx)
 	b := s.buildHomeScreen(r, build)
@@ -572,15 +575,17 @@ func (s *Server) homeStamps(ctx context.Context, pr *Request, rev frontend.HomeR
 			soft += fmt.Sprintf("|%d|%d", revisions.Generation, revisions.Admissions)
 		}
 	}
-	hard := viewer + "|" + strconv.FormatUint(availability, 36) + "|" + strconv.FormatUint(layout, 36) + "|" + strconv.FormatUint(config, 36) + "|" + strconv.FormatUint(libs, 36) + "|" + strconv.FormatBool(restricted) + "|" + strconv.FormatBool(pr.User.Delegated) + "|" + string(userJSON) + gateHard
-	hard += fmt.Sprintf("|%d|%d|%d|%d", grants, accounts, safety, episodeOrder)
+	hard := homeStampPart("viewer", viewer) + homeStampPart("availability", availability) + homeStampPart("layout", layout) +
+		homeStampPart("settings", config) + homeStampPart("libraries", libs) + homeStampPart("restricted", restricted) +
+		homeStampPart("delegated", pr.User.Delegated) + homeStampPart("account", string(userJSON)) + homeStampPart("sections", gateHard) +
+		homeStampPart("grants", grants) + homeStampPart("accounts", accounts) + homeStampPart("safety", safety) + homeStampPart("episode order", episodeOrder)
 	if !section {
 		// Changes to the evidence behind Newly Available rows need a new
 		// response even when ordinary activity can refresh behind the screen.
-		hard += "|" + rev.AvailabilityRows + "|" + rev.Ranking
+		hard += homeStampPart("new release rows", rev.AvailabilityRows) + homeStampPart("ranking", rev.Ranking)
 	}
 	if restricted {
-		hard += "|" + strconv.FormatInt(rev.Policy, 36)
+		hard += homeStampPart("policy", rev.Policy)
 	} else if !section || !rev.ScopedSectionHubs {
 		soft += "|" + strconv.FormatInt(rev.Policy, 36)
 	}
@@ -602,7 +607,7 @@ func (s *Server) homeStamps(ctx context.Context, pr *Request, rev frontend.HomeR
 
 func (s *Server) homeResponseStamps(ctx context.Context, pr *Request, rev frontend.HomeRevision, route string) (homeStamp, string) {
 	hard, soft := s.homeStamps(ctx, pr, rev, route)
-	hard.authorization += "|" + s.homePlaybackMedia(pr)
+	hard.authorization += homeStampPart("playing", s.homePlaybackMedia(pr))
 	return hard, soft
 }
 

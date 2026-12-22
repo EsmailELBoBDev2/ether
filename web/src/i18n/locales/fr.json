@@ -4444,6 +4444,7 @@
   "m_08dea3f56ac295": "Arrêt des extensions",
   "m_08def8163a0697": "Marathon de série",
   "m_08df25b7cc85a5": "Affiche un catalogue proposé par l’extension, son nombre d’éléments et son état. Synchroniser maintenant le recharge depuis l’extension.",
+  "m_08e061d33b9535": "Les chaînes ont continué en 1080p",
   "m_08e0f891ed7c26": "Films de Noël",
   "m_08e161aa889d60": "Élevée",
   "m_08e164e340384f": "Page suivante",
@@ -11950,6 +11951,7 @@
   "m_17c94d82d6713d": "Pour les personnes que les décorations distraient.",
   "m_17c9f6f9b5d04f": "Du cinéma en {language} pour vous",
   "m_17cadc628af2e9": "Nouvelle source de guide",
+  "m_17cc4dc668e677": "Les chaînes 4K sont en pause pendant une heure",
   "m_17cd675b91d54e": "Type de planification",
   "m_17cdee1b29c04a": "Propose des sous-titres créés à partir de l’audio lors de la recherche. Si le spectateur choisit cette option, Ether extrait l’audio du titre et l’envoie au serveur de transcription pour produire des sous-titres synchronisés. Aucune tâche n’est lancée à heure fixe.",
   "m_17ce8ebeb2cbae": "Extension Stremio",
@@ -12203,6 +12205,7 @@
   "m_184e2291015e12": "Couleur de fin de barre à partir du score {score}",
   "m_184e33c0ff4633": "Tri par défaut",
   "m_184e92a994dd30": "Source de guide",
+  "m_184f0f245c0c6c": "Le matériel graphique a cessé deux fois de produire de la vidéo 4K en peu de temps. Les nouvelles chaînes démarrent donc en 1080p. Ether réessaiera la 4K dans une heure. Si cela se reproduit, mettez à jour le pilote graphique.",
   "m_184f8eed14a39d": "Limite le nombre de titres qu’Ether conserve ou essaie de précharger à la fois.",
   "m_185014b2f15258": "Original lit la langue propre à chaque titre avec les langues audio du spectateur. Tous accepte chaque langue.",
   "m_1850bc9040b107": {

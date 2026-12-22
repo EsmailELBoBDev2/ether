@@ -4356,6 +4356,7 @@
   "m_08dea3f56ac295": "Eklentiler durduruluyor",
   "m_08def8163a0697": "Dizi maratonu",
   "m_08df25b7cc85a5": "Eklentinin kitaplıklara sunduğu bir katalog, öğe sayısı ve çalışma durumu. “Şimdi senkronize et” kataloğu eklentiden yeniden yükler.",
+  "m_08e061d33b9535": "Kanallar 1080p olarak oynatılmaya devam etti",
   "m_08e0f891ed7c26": "Noel Filmleri",
   "m_08e161aa889d60": "Yüksek",
   "m_08e164e340384f": "Sonraki sayfa",
@@ -11696,6 +11697,7 @@
   "m_17c94d82d6713d": "Süslemeleri dikkat dağıtıcı bulan kişiler.",
   "m_17c9f6f9b5d04f": "Sana özel {language} filmler",
   "m_17cadc628af2e9": "Yeni rehber kaynağı",
+  "m_17cc4dc668e677": "4K kanallar bir saatliğine duraklatıldı",
   "m_17cd675b91d54e": "Zamanlama türü",
   "m_17cdee1b29c04a": "İzleyici altyazı ararken sesten altyazı üretme seçeneği ekler. Yalnızca izleyici seçerse Ether içeriğin sesini çıkarır ve zaman kodlu altyazı oluşturmak için konuşma sunucusuna gönderir. Zamanlayıcıyla çalışmaz.",
   "m_17ce8ebeb2cbae": "Stremio eklentisi",
@@ -11944,6 +11946,7 @@
   "m_184e2291015e12": "{score} puandan itibaren çubuk bitiş rengi",
   "m_184e33c0ff4633": "Varsayılan sıralama",
   "m_184e92a994dd30": "Rehber kaynağı",
+  "m_184f0f245c0c6c": "Grafik donanımı kısa sürede iki kez 4K video üretmeyi bıraktı, bu yüzden yeni kanallar 1080p olarak başlıyor. Ether bir saat sonra 4K’yı yeniden deneyecek. Bu durum sürerse grafik sürücüsünü güncelleyin.",
   "m_184f8eed14a39d": "Ether’in bir seferde sakladığı veya önceden yüklemeye çalıştığı içerik sayısını sınırlar.",
   "m_185014b2f15258": "Orijinal, izleyicinin ses dilleriyle birlikte her içeriğin kendi dilini oynatır. Herhangi tüm dilleri kabul eder.",
   "m_1850bc9040b107": {

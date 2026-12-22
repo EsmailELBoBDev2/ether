@@ -434,15 +434,16 @@ func (s *Service) startBroadcastWithRelaySeed(ctx context.Context, ss *session, 
 	if err := ss.live(ctx); err != nil {
 		return err
 	}
+	started := s.o.Now()
 	failed, err := s.startBroadcastAttempt(ctx, ss, nil, relaySeed)
 	if errors.Is(err, errUHDStart) && ss.live(ctx) == nil {
 		// Whatever went wrong with 4K, this tune still gets its channel. Only an
 		// encoder that does not run says anything about the next one.
 		encoder := errors.Is(err, errUHDEncoder)
 		if encoder {
-			s.uhdFailed.Store(true)
+			s.noteUHDFailure(started)
 		}
-		s.sessionLog(ss).Warn("4K channel could not start; using 1080p", "reason", err, "until_restart", encoder)
+		s.sessionLog(ss).Warn("4K channel could not start; using 1080p", "reason", err, "encoder", encoder)
 		ss.mu.Lock()
 		ss.noUHD = true
 		ss.mu.Unlock()
@@ -841,7 +842,10 @@ func (s *Service) launchBroadcast(ctx context.Context, ss *session, l broadcastL
 		}
 		b.dvrCache = s.liveDVRCache()
 		b.providerBacked = c.Kind == "iptv"
-		b.picture, b.pictureGrant, b.uhdFailed = l.picture, l.picture.grant, &s.uhdFailed
+		b.picture, b.pictureGrant = l.picture, l.picture.grant
+		started := s.o.Now()
+		b.uhdWorks = s.noteUHDPicture
+		b.uhdFailed = func() { s.noteUHDFailure(started) }
 		b.picture.grant = nil
 		b.renditionID = renditionID
 		if c.Kind == "virtual" && b.picture.height > 0 {

@@ -4532,6 +4532,7 @@
   "m_08dea3f56ac295": "Zatrzymywanie dodatków",
   "m_08def8163a0697": "Maraton serialu",
   "m_08df25b7cc85a5": "Katalog udostępniany bibliotekom przez wtyczkę wraz z liczbą pozycji i stanem działania. „Synchronizuj teraz” ponownie pobiera katalog z wtyczki.",
+  "m_08e061d33b9535": "Kanały działały dalej w 1080p",
   "m_08e0f891ed7c26": "Filmy świąteczne",
   "m_08e161aa889d60": "Wysoka",
   "m_08e164e340384f": "Następna strona",
@@ -12194,6 +12195,7 @@
   "m_17c94d82d6713d": "Osoby, którym dekoracje przeszkadzają.",
   "m_17c9f6f9b5d04f": "Kino w języku {language} dla Ciebie",
   "m_17cadc628af2e9": "Nowe źródło przewodnika",
+  "m_17cc4dc668e677": "Kanały 4K są wstrzymane na godzinę",
   "m_17cd675b91d54e": "Rodzaj harmonogramu",
   "m_17cdee1b29c04a": "Podczas wyszukiwania napisów dodaje możliwość utworzenia ich z dźwięku. Dopiero po wybraniu tej opcji Ether wyodrębnia dźwięk i wysyła go do serwera mowy, który zwraca napisy ze znacznikami czasu. Nie działa według harmonogramu.",
   "m_17ce8ebeb2cbae": "Dodatek Stremio",
@@ -12452,6 +12454,7 @@
   "m_184e2291015e12": "Kolor końca paska od wyniku {score}",
   "m_184e33c0ff4633": "Domyślne sortowanie",
   "m_184e92a994dd30": "Źródło przewodnika",
+  "m_184f0f245c0c6c": "Sprzęt graficzny w krótkim czasie dwa razy przestał tworzyć obraz 4K, dlatego nowe kanały uruchamiają się w 1080p. Ether ponownie spróbuje 4K za godzinę. Jeśli problem się powtarza, zaktualizuj sterownik graficzny.",
   "m_184f8eed14a39d": "Ogranicza liczbę tytułów, które Ether jednocześnie przechowuje lub próbuje wczytać z wyprzedzeniem.",
   "m_185014b2f15258": "Oryginał odtwarza własny język każdego tytułu wraz z językami dźwięku widza. Dowolne akceptuje każdy język.",
   "m_1850bc9040b107": {

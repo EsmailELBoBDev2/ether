@@ -4356,6 +4356,7 @@
   "m_08dea3f56ac295": "Add-ons stoppen",
   "m_08def8163a0697": "Seriemarathon",
   "m_08df25b7cc85a5": "Een catalogus die de plug-in voor bibliotheken aanbiedt, met het aantal items en de status. Nu synchroniseren laadt de catalogus opnieuw uit de plug-in.",
+  "m_08e061d33b9535": "Kanalen bleven spelen in 1080p",
   "m_08e0f891ed7c26": "Kerstfilms",
   "m_08e161aa889d60": "Hoog",
   "m_08e164e340384f": "Volgende pagina",
@@ -11708,6 +11709,7 @@
   "m_17c94d82d6713d": "Mensen die versieringen afleidend vinden.",
   "m_17c9f6f9b5d04f": "Films in het {language} voor jou",
   "m_17cadc628af2e9": "Nieuwe gidsbron",
+  "m_17cc4dc668e677": "4K-kanalen zijn een uur gepauzeerd",
   "m_17cd675b91d54e": "Type schema",
   "m_17cdee1b29c04a": "Voegt Ondertitels uit audio toe wanneer een kijker ondertitels zoekt. Pas na keuze haalt Ether geluid uit de titel en stuurt het naar de spraakserver om ondertitels met tijdcodes te maken. Dit werkt niet volgens een timer.",
   "m_17ce8ebeb2cbae": "Stremio-add-on",
@@ -11956,6 +11958,7 @@
   "m_184e2291015e12": "Eindkleur van de balk vanaf score {score}",
   "m_184e33c0ff4633": "Standaardvolgorde",
   "m_184e92a994dd30": "Gidsbron",
+  "m_184f0f245c0c6c": "De grafische hardware stopte in korte tijd twee keer met het maken van 4K-video, dus nieuwe kanalen starten in 1080p. Ether probeert 4K over een uur opnieuw. Werk het grafische stuurprogramma bij als dit blijft gebeuren.",
   "m_184f8eed14a39d": "Beperkt hoeveel titels Ether tegelijk bewaart of probeert vooraf te laden.",
   "m_185014b2f15258": "Origineel speelt de eigen taal van elke titel naast de audiotalen van de kijker. Elke accepteert iedere taal.",
   "m_1850bc9040b107": {

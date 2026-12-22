@@ -323,6 +323,34 @@ func (a *App) checkDatabaseFolder(ctx context.Context, svc *problems.Service) {
 	svc.Recover(ctx, problems.TypeDBSharedFolder, subjectID, "The shared folder is no longer used for the database")
 }
 
+const uhdChannelsSubject = "channels-4k"
+
+// resolveUHDPaused closes that problem once a 4K channel plays again.
+func (a *App) resolveUHDPaused() {
+	svc := a.problemsService()
+	if svc == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	svc.Recover(ctx, problems.TypeLiveUHDPaused, uhdChannelsSubject, "A 4K channel played again")
+}
+
+// reportUHDPaused tells the owner that Live TV holds new channels at 1080p.
+func (a *App) reportUHDPaused(until time.Time) {
+	svc := a.problemsService()
+	if svc == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	svc.Report(ctx, problems.Occurrence{
+		Type:    problems.TypeLiveUHDPaused,
+		Subject: problems.Subject{Kind: "encoder", ID: uhdChannelsSubject, Name: "4K channels"},
+		Detail:  map[string]string{"until": until.UTC().Format(time.RFC3339)},
+	})
+}
+
 // watchDatabaseReaders raises a problem while a reader keeps the built-in
 // database's write-ahead log from being truncated, so background writers
 // wait for it (store.SetWALHoldReporter), and resolves it when they start

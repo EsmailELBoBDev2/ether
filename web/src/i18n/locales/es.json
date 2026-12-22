@@ -4444,6 +4444,7 @@
   "m_08dea3f56ac295": "Deteniendo los complementos",
   "m_08def8163a0697": "Maratón de una serie",
   "m_08df25b7cc85a5": "Muestra el catálogo que la extensión ofrece, su número de elementos y su estado. Sincronizar ahora vuelve a consultarlo.",
+  "m_08e061d33b9535": "Los canales siguieron reproduciéndose en 1080p",
   "m_08e0f891ed7c26": "Películas navideñas",
   "m_08e161aa889d60": "Alta",
   "m_08e164e340384f": "Página siguiente",
@@ -11950,6 +11951,7 @@
   "m_17c94d82d6713d": "Personas a las que distraen las decoraciones.",
   "m_17c9f6f9b5d04f": "Cine en {language} para ti",
   "m_17cadc628af2e9": "Nueva fuente de guía",
+  "m_17cc4dc668e677": "Los canales 4K están en pausa durante una hora",
   "m_17cd675b91d54e": "Tipo de horario",
   "m_17cdee1b29c04a": "Ofrece subtítulos generados desde el audio al buscar subtítulos. Solo si el espectador los elige, Ether extrae el audio y lo envía al servidor de transcripción para generar subtítulos sincronizados. No se ejecuta por horario.",
   "m_17ce8ebeb2cbae": "Complemento de Stremio",
@@ -12203,6 +12205,7 @@
   "m_184e2291015e12": "Color final de la barra desde la puntuación {score}",
   "m_184e33c0ff4633": "Orden predeterminado",
   "m_184e92a994dd30": "Fuente de guía",
+  "m_184f0f245c0c6c": "El hardware gráfico dejó de generar vídeo 4K dos veces en poco tiempo, así que los canales nuevos empiezan en 1080p. Ether volverá a probar 4K dentro de una hora. Si sigue ocurriendo, actualiza el controlador de gráficos.",
   "m_184f8eed14a39d": "Limita cuántos títulos conserva o intenta precargar Ether a la vez.",
   "m_185014b2f15258": "Original reproduce el idioma propio de cada título junto con los idiomas de audio del espectador. Cualquiera acepta todos los idiomas.",
   "m_1850bc9040b107": {

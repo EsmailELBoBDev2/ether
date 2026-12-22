@@ -4356,6 +4356,7 @@
   "m_08dea3f56ac295": "Stopper tillegg",
   "m_08def8163a0697": "Seriemaraton",
   "m_08df25b7cc85a5": "En katalog programtillegget tilbyr bibliotekene, med antall elementer og driftsstatus. Synkroniser nå laster katalogen fra programtillegget igjen.",
+  "m_08e061d33b9535": "Lot kanalene fortsette i 1080p",
   "m_08e0f891ed7c26": "Julefilmer",
   "m_08e161aa889d60": "Høy",
   "m_08e164e340384f": "Neste side",
@@ -11708,6 +11709,7 @@
   "m_17c94d82d6713d": "Personer som blir distrahert av pynt.",
   "m_17c9f6f9b5d04f": "Film på {language} for deg",
   "m_17cadc628af2e9": "Ny guidekilde",
+  "m_17cc4dc668e677": "4K-kanaler er satt på pause i en time",
   "m_17cd675b91d54e": "Type tidsplan",
   "m_17cdee1b29c04a": "Legger til Undertekster fra lyd når en seer søker etter undertekster. Først når seeren velger det, trekker Ether ut lyden og sender den til talegjenkjenningsserveren for å lage tidsbestemte undertekster. Ingenting kjøres etter en tidsplan.",
   "m_17ce8ebeb2cbae": "Stremio-tillegg",
@@ -11956,6 +11958,7 @@
   "m_184e2291015e12": "Stolpens sluttfarge fra poengsum {score}",
   "m_184e33c0ff4633": "Standardsortering",
   "m_184e92a994dd30": "Guidekilde",
+  "m_184f0f245c0c6c": "Grafikkmaskinvaren sluttet å lage 4K-video to ganger på kort tid, så nye kanaler starter i 1080p. Ether prøver 4K igjen om en time. Oppdater grafikkdriveren hvis dette fortsetter å skje.",
   "m_184f8eed14a39d": "Begrenser hvor mange titler Ether beholder eller prøver å forhåndslaste om gangen.",
   "m_185014b2f15258": "Original spiller hver tittels eget språk sammen med seerens lydspråk. Alle godtar hvert språk.",
   "m_1850bc9040b107": {

@@ -4532,6 +4532,7 @@
   "m_08dea3f56ac295": "Zastavují se doplňky",
   "m_08def8163a0697": "Maraton seriálu",
   "m_08df25b7cc85a5": "Katalog, který doplněk nabízí knihovnám, s počtem položek a stavem. Synchronizovat nyní znovu načte katalog z doplňku.",
+  "m_08e061d33b9535": "Kanály hrají dál v 1080p",
   "m_08e0f891ed7c26": "Vánoční filmy",
   "m_08e161aa889d60": "Vysoká",
   "m_08e164e340384f": "Další stránka",
@@ -12194,6 +12195,7 @@
   "m_17c94d82d6713d": "Lidé, které ruší ozdobné prvky.",
   "m_17c9f6f9b5d04f": "Filmy v jazyce {language} pro vás",
   "m_17cadc628af2e9": "Nový zdroj průvodce",
+  "m_17cc4dc668e677": "Kanály ve 4K jsou na hodinu pozastaveny",
   "m_17cd675b91d54e": "Typ plánu",
   "m_17cdee1b29c04a": "Při hledání titulků nabídne titulky ze zvuku. Teprve po výběru Ether získá zvuk titulu a pošle ho serveru pro rozpoznávání řeči, který vytvoří časované titulky. Automatické spouštění zde není.",
   "m_17ce8ebeb2cbae": "Doplněk Stremio",
@@ -12452,6 +12454,7 @@
   "m_184e2291015e12": "Koncová barva pruhu od skóre {score}",
   "m_184e33c0ff4633": "Výchozí řazení",
   "m_184e92a994dd30": "Zdroj průvodce",
+  "m_184f0f245c0c6c": "Grafický hardware během krátké doby dvakrát přestal vytvářet 4K video, proto se nové kanály spouštějí v 1080p. Ether zkusí 4K znovu za hodinu. Pokud se to opakuje, aktualizujte grafický ovladač.",
   "m_184f8eed14a39d": "Omezuje, kolik titulů Ether uchová nebo zkusí přednačíst najednou.",
   "m_185014b2f15258": "Původní přehrává vlastní jazyk každého titulu společně s jazyky zvuku diváka. Libovolné přijímá každý jazyk.",
   "m_1850bc9040b107": {

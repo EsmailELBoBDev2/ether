@@ -111,6 +111,7 @@ func planLibraryDecode(st *hardwareState, r DecoderRequest) (libraryDecode, erro
 }
 
 // gpuLibraryTone converts HDR on the GPU, before the frames are downloaded.
+// VAAPI is left to the processor: the filter exists on drivers that refuse HDR.
 func gpuLibraryTone(f features, route string, filters []string) ([]string, bool) {
 	tone := ""
 	switch {
@@ -118,9 +119,7 @@ func gpuLibraryTone(f features, route string, filters []string) ([]string, bool)
 		tone = "tonemap_videotoolbox=tonemap=hable:format=nv12:t=bt709:m=bt709:p=bt709"
 	case route == "cuda" && f.hasFilter("tonemap_cuda"):
 		tone = "tonemap_cuda=tonemap=hable:format=nv12:t=bt709:m=bt709:p=bt709"
-	case route == AccelVAAPI && f.hasFilter("tonemap_vaapi"):
-		tone = "tonemap_vaapi=format=nv12:t=bt709:m=bt709:p=bt709"
-	case route == AccelQSV && f.vppQSVTonemap && len(filters) > 0 && strings.HasPrefix(filters[0], "vpp_qsv="):
+	case route == AccelQSV && f.vppQSVTonemap && f.qsvToneMap != nil && len(filters) > 0 && strings.HasPrefix(filters[0], "vpp_qsv="):
 	default:
 		return filters, false
 	}

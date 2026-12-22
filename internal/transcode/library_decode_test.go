@@ -46,3 +46,13 @@ func TestLibraryDecodeConvertsOnlyAnHDRBase(t *testing.T) {
 		}
 	}
 }
+
+func TestVAAPIConvertsHDROnTheProcessor(t *testing.T) {
+	f := features{filters: map[string]bool{"tonemap_vaapi": true, "tonemap_cuda": true}}
+	if _, ok := gpuLibraryTone(f, AccelVAAPI, []string{"scale_vaapi=w=1:h=1:format=p010le"}); ok {
+		t.Fatal("trusted a VAAPI driver to convert HDR")
+	}
+	if _, ok := gpuLibraryTone(f, "cuda", []string{"scale_cuda=w=1:h=1:format=p010le"}); !ok {
+		t.Fatal("NVIDIA converts HDR on the card")
+	}
+}

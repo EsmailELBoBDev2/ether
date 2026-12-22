@@ -21,6 +21,7 @@ type programmeSourceResult struct {
 	release    func()
 	candidate  Programme
 	releaseID  string
+	best       bool // the title's best copy, not only the ordinary one
 	info       core.MediaInfo
 	sourceWall time.Time
 	offset     time.Duration
@@ -74,7 +75,7 @@ func (p *scheduleBroadcastPlanner) programmeCaps() core.ClientCaps {
 // attempt while the channel keeps publishing.
 func (p *scheduleBroadcastPlanner) openProgrammeSources(parent context.Context, c Channel, programme Programme, plan broadcastPlan, plannedAt []time.Time) (transcode.Decoder, func(), error) {
 	if winner := p.openBestCopy(parent, c, programme, plan, plannedAt); winner != nil {
-		return p.airProgrammeSource(parent, programme, plan, winner)
+		return p.airProgrammeSource(parent, c, programme, plan, winner)
 	}
 	ctx, cancel := context.WithTimeout(parent, programmeSourceDeadline)
 	defer cancel()
@@ -243,7 +244,7 @@ settled:
 	if winner == nil {
 		return nil, nil, last
 	}
-	return p.airProgrammeSource(parent, programme, plan, winner)
+	return p.airProgrammeSource(parent, c, programme, plan, winner)
 }
 
 const (
@@ -253,6 +254,16 @@ const (
 	bestCopyLeast   = 15 * time.Second
 	bestCopyMost    = time.Minute
 )
+
+// preloadCaps asks for a title's best copy for this channel's picture.
+func (p *scheduleBroadcastPlanner) preloadCaps() core.ClientCaps {
+	caps := p.programmeCaps()
+	caps.BroadcastPreloadSource = true
+	if p.format.Height > 1080 {
+		caps.BroadcastSourceMaxHeight = 2160
+	}
+	return caps
+}
 
 // openBestCopy opens an upcoming programme's best copy, chosen as for a movie
 // and without the ordinary channel limit on its size. nil means that there is
@@ -271,13 +282,14 @@ func (p *scheduleBroadcastPlanner) openBestCopy(parent context.Context, c Channe
 	p.sourceMu.Unlock()
 	ctx, cancel := context.WithTimeout(parent, spare)
 	defer cancel()
-	caps := p.programmeCaps()
-	caps.BroadcastPreloadSource = true
-	if p.format.Height > 1080 {
-		caps.BroadcastSourceMaxHeight = 2160
-	}
+	caps := p.preloadCaps()
 	result := p.openProgrammeCandidate(ctx, parent, c, programme, programme, plan, plannedAt, caps, false)
 	if result.err != nil {
+		if ctx.Err() == nil { // refused, not only late
+			p.sourceMu.Lock()
+			p.sourceStateLocked(plan.id).bestFailed = true
+			p.sourceMu.Unlock()
+		}
 		p.s.o.Logger.Info("library channel uses the ordinary copy", "channel", c.ID, "programme", programme.ID, "reason", result.err)
 		return nil
 	}
@@ -286,11 +298,12 @@ func (p *scheduleBroadcastPlanner) openBestCopy(parent context.Context, c Channe
 		attrs = append(attrs, "height", v.Height, "codec", v.Codec)
 	}
 	p.s.o.Logger.Info("library channel prepared the best copy", attrs...)
+	result.best = true
 	return &result
 }
 
 // airProgrammeSource hands an opened source to the channel.
-func (p *scheduleBroadcastPlanner) airProgrammeSource(parent context.Context, programme Programme, plan broadcastPlan, winner *programmeSourceResult) (transcode.Decoder, func(), error) {
+func (p *scheduleBroadcastPlanner) airProgrammeSource(parent context.Context, c Channel, programme Programme, plan broadcastPlan, winner *programmeSourceResult) (transcode.Decoder, func(), error) {
 	p.sourceMu.Lock()
 	state := p.sourceStateLocked(plan.id)
 	state.key, state.release = winner.candidate.Item.Key, winner.releaseID
@@ -303,11 +316,12 @@ func (p *scheduleBroadcastPlanner) airProgrammeSource(parent context.Context, pr
 		// The fallback duration comes from the same catalogue as the slot.
 		duration = 0
 	}
+	decoder, release := p.withBetterCopy(parent, c, plan, winner)
 	d := &overlayDecoder{source: programmeTiming{
 		duration: duration, estimated: winner.info.DurationEstimated, offset: winner.offset,
 		sourceOffset: winner.candidate.sourceOffset,
-	}, policy: p.s.programmePolicy(parent, winner.candidate), Decoder: winner.decoder, wallStart: winner.sourceWall, format: p.format, overlays: p.prepareProgrammeOverlays(parent, programme, winner.info.Chapters)}
-	return d, winner.release, nil
+	}, policy: p.s.programmePolicy(parent, winner.candidate), Decoder: decoder, wallStart: winner.sourceWall, format: p.format, overlays: p.prepareProgrammeOverlays(parent, programme, winner.info.Chapters)}
+	return d, release, nil
 }
 
 // startProgrammeDecoder opens a source up to its first picture. A 4K channel

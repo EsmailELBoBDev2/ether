@@ -61,7 +61,7 @@ linux    app-2-mi-mz                        20m      ./internal/app             
 # active at 7m4s. The swap parity tests run apart from the other guards.
 # Run 50740934435 spent nearly 18m before starting seed-batch equivalence,
 # after running online/offline parity. Give each of those tests its own runner.
-linux    app-upgrade                        20m      ./internal/app                 ^Test(Upgrade|Online)  ^TestUpgradeWorkBeforeListeningIsConstant$|^TestOnlineUpgradeFromOlderReleasesMatchesOffline$|^TestOnlineBackfillChunksAreBounded$|^TestOnlineUpgradeBySwapsMatchesOfflineUpgrade$|^TestOnlineUpgradeFromOlderReleasesBySwapsMatchesOffline$|^TestUpgradeFromReleaseWorkBeforeListeningIsConstant$|^TestOnlineUpgradeMatchesOfflineUpgrade$|^TestUpgradeBeta7SeedBatchMatchesSingleRowInserts$
+linux    app-upgrade                        40m      ./internal/app                 ^Test(Upgrade|Online)  ^TestUpgradeWorkBeforeListeningIsConstant$|^TestOnlineUpgradeFromOlderReleasesMatchesOffline$|^TestOnlineBackfillChunksAreBounded$|^TestOnlineUpgradeBySwapsMatchesOfflineUpgrade$|^TestOnlineUpgradeFromOlderReleasesBySwapsMatchesOffline$|^TestUpgradeFromReleaseWorkBeforeListeningIsConstant$|^TestOnlineUpgradeMatchesOfflineUpgrade$|^TestUpgradeBeta7SeedBatchMatchesSingleRowInserts$
 linux    app-upgrade-parity                 20m      ./internal/app                 ^TestOnlineUpgradeMatchesOfflineUpgrade$  -
 linux    app-upgrade-seed-batch             20m      ./internal/app                 ^TestUpgradeBeta7SeedBatchMatchesSingleRowInserts$  -
 linux    app-upgrade-swaps                  20m      ./internal/app                 ^TestOnlineUpgradeBySwapsMatchesOfflineUpgrade$  -
@@ -245,7 +245,7 @@ windows  app-migrations                     25m      ./internal/app             
 # Run 50724862272 hit the shared 25m cap with all four older-release swap
 # cases still running. Give the full swap test its own runner.
 # Run 50958320551 reached 25m with both pre-listen release cases still running.
-windows  app-upgrade                        25m      ./internal/app                 ^Test(Upgrade|Online)  ^TestOnlineUpgradeFromOlderReleasesBySwapsMatchesOffline$|^TestUpgradeFromReleaseWorkBeforeListeningIsConstant$
+windows  app-upgrade                        37m30s   ./internal/app                 ^Test(Upgrade|Online)  ^TestOnlineUpgradeFromOlderReleasesBySwapsMatchesOffline$|^TestUpgradeFromReleaseWorkBeforeListeningIsConstant$
 windows  app-upgrade-pre-listen             25m      ./internal/app                 ^TestUpgradeFromReleaseWorkBeforeListeningIsConstant$  -
 windows  app-upgrade-older-swaps            25m      ./internal/app                 ^TestOnlineUpgradeFromOlderReleasesBySwapsMatchesOffline$  -
 

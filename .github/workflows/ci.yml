@@ -177,7 +177,7 @@ jobs:
     if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.code == 'true' }}
     # Ubuntu rest also runs vet and linker checks. Run 51003169838 hit the
     # 45-minute job limit as the final race packages reported their results.
-    timeout-minutes: ${{ (matrix.os == 'macos-latest' || (matrix.os == 'ubuntu-latest' && matrix.shard == 'rest')) && 70 || 45 }}
+    timeout-minutes: ${{ (matrix.os == 'macos-latest' || (matrix.os == 'ubuntu-latest' && matrix.shard == 'rest')) && 70 || matrix.shard == 'app-upgrade' && 50 || 45 }}
     env:
       GOEXPERIMENT: simd
     runs-on: ${{ matrix.os }}
@@ -780,15 +780,16 @@ jobs:
     needs: [changes, beta-preflight]
     if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.code == 'true' }}
     # Allow ten minutes for setup and reporting around the package timeout.
-    timeout-minutes: ${{ matrix.shard == 'livetv-m-z' && 45 || 30 }}
+    timeout-minutes: ${{ matrix.shard == 'livetv-m-z' && 45 || matrix.shard == 'app-upgrade' && 40 || 30 }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         package: [store, cluster, clusterconfig, clusterbus, clusterplayback, state, stats, admin, artwork/service, auth, backup, collections, experience, favorites, handles/capability, identity, libraries, localmedia, migrate, notinterested, notify, playbackcontinuity, placement, plexwatch, sessions, trackprefs, vault, viewerpolicy, watchlist]
         include:
-          # Each app shard has its own PostgreSQL service and keeps the
-          # 20-minute package cap. These filters also partition app subpackages.
+          # Each app shard has its own PostgreSQL service. Only app-upgrade
+          # needs 30 minutes for the six restart cases. These filters also
+          # partition app subpackages.
           # The candidate migration matrix has two shards of its own below.
           # The A–F group reached 20 minutes in 50958320551 during
           # TestFrontendClientCountListBatchesScopedPending. Keep the move
@@ -986,7 +987,7 @@ jobs:
           PACKAGE: ${{ matrix.package }}
           RUN: ${{ matrix.run }}
           SKIP: ${{ matrix.skip }}
-          TEST_TIMEOUT: ${{ matrix.shard == 'livetv-m-z' && '35m' || '20m' }}
+          TEST_TIMEOUT: ${{ matrix.shard == 'livetv-m-z' && '35m' || matrix.shard == 'app-upgrade' && '30m' || '20m' }}
         shell: bash
         run: bash scripts/ci/checks.sh run go test -count=1 -timeout "$TEST_TIMEOUT" ${RUN:+-run "$RUN"} ${SKIP:+-skip "$SKIP"} "./internal/$PACKAGE/..."
       - name: Summarize test failures

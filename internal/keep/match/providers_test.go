@@ -25,7 +25,10 @@ func (f providerTransport) RoundTrip(r *http.Request) (*http.Response, error) { 
 // exactly once. Other kinds make no mutation, including plugin providers.
 func TestExecuteProviders(t *testing.T) {
 	measured := []string{config.DebridRealDebrid, config.DebridAllDebrid, config.DebridTorBox, config.DebridOffcloud}
-	off := []string{config.DebridTorrin, config.DebridDebridLink, config.DebridPremiumize, config.DebridDebridge, "plugin:fixture"}
+	off := []string{
+		config.DebridTorrin, config.DebridDebridLink, config.DebridPremiumize, config.DebridDebridge,
+		config.DebridEasyDebrid, config.DebridDebrider, "plugin:fixture",
+	}
 	for _, kind := range append(slices.Clone(config.DebridKinds), "plugin:fixture") {
 		on := slices.Contains(measured, kind)
 		if !on && !slices.Contains(off, kind) {

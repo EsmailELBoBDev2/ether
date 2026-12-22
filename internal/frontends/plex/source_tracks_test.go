@@ -24,8 +24,12 @@ func (c preparedPlexSubtitles) ProjectSourceTracks(_ context.Context, req fronte
 		return req.Media
 	}
 	info := core.CloneMediaInfo(req.Media)
-	track := core.StreamInfo{Type: "subtitle", Codec: "srt", Language: "nl", External: true, ExternalURL: core.PreparedSubtitleURLPrefix + "fixture",
-		Default: c.selectByDefault && !req.RequestedAt.IsZero() && !req.SuppressAutomaticSelection}
+	suffix := ".play"
+	if req.RequestedAt.IsZero() {
+		suffix = ".detail"
+	}
+	track := core.StreamInfo{Type: "subtitle", Codec: "srt", Language: "nl", External: true, ExternalURL: core.PreparedSubtitleURLPrefix + "fixture" + suffix,
+		Default: c.selectByDefault && !req.SuppressAutomaticSelection}
 	info.Streams = append(info.Streams, core.MergeSidecars(info.Streams, []core.StreamInfo{track})...)
 	return info
 }
@@ -56,11 +60,19 @@ func TestFirstPlayQueueAndDecisionOfferProviderSubtitle(t *testing.T) {
 			path := "/library/metadata/" + fightClub.Key.String()
 			uri := url.QueryEscape("server://" + f.srv.identity().MachineIdentifier + "/com.plexapp.plugins.library" + path)
 			queue := f.request(t, http.MethodPost, "/playQueues?type=video&uri="+uri, headerMap(headers...))
+			detail := f.get(t, path, headers...)
 			decision := f.get(t, "/video/:/transcode/universal/decision?path="+path+"&directPlay=1&directStream=1&hasMDE=1&subtitles=none&session=first-tracks", headers...)
+			afterDecision := f.get(t, path, headers...)
+			var wireID string
 			for _, response := range []struct {
 				name, body string
 				status     int
-			}{{"queue", queue.Body.String(), queue.Code}, {"decision", decision.Body.String(), decision.Code}} {
+			}{
+				{"queue", queue.Body.String(), queue.Code},
+				{"detail", detail.Body.String(), detail.Code},
+				{"decision", decision.Body.String(), decision.Code},
+				{"after decision", afterDecision.Body.String(), afterDecision.Code},
+			} {
 				if response.status != http.StatusOK {
 					t.Fatalf("%s status=%d: %s", response.name, response.status, response.body)
 				}
@@ -72,6 +84,13 @@ func TestFirstPlayQueueAndDecisionOfferProviderSubtitle(t *testing.T) {
 				}
 				if dutch == "" || !strings.Contains(dutch, `key="/library/streams/`) || strings.Contains(dutch, `selected="1"`) != automaticallySelect {
 					t.Fatalf("%s provider track: %q; tracks: %v", response.name, dutch, subtitleTags(response.body))
+				}
+				id := streamAttr(dutch, "id")
+				if wireID == "" {
+					wireID = id
+				}
+				if id == "" || id != wireID || streamAttr(dutch, "key") != "/library/streams/"+wireID {
+					t.Fatalf("%s changed the provider stream id: got %q, want %q", response.name, id, wireID)
 				}
 				if automaticallySelect && selectedTag(subtitleTags(response.body)) != dutch {
 					t.Fatalf("%s selected another subtitle", response.name)

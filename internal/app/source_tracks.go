@@ -55,9 +55,20 @@ func (s subtitleSurface) ProjectSourceTracks(ctx context.Context, request fronte
 		p.AtStart = true
 		deadline = frontend.StartupTrackDeadline(request.RequestedAt, request.SourceOpenedAt)
 	}
+	if request.Access.Protocol == "plex" {
+		p.Streams = s.app.subtitles.WithoutMaterializedPreparedTracks(p, src)
+	}
 	tracks := s.app.subtitles.PrepareTracks(ctx, s.app.background.Start, subtitles.NewAutomaticBudget(s.app.db), p, src, deadline)
-	if len(tracks) != 0 && p.AtStart && !request.SuppressAutomaticSelection && s.app.cfg.Read().OpenSubtitles.AutomaticPreferred {
+	if len(tracks) != 0 && !request.SuppressAutomaticSelection && s.app.cfg.Read().OpenSubtitles.AutomaticPreferred {
 		tracks[0].Default = true
+	}
+	if request.Access.Protocol == "plex" {
+		if len(tracks) > 0 {
+			info.Streams = p.Streams
+		}
+		for i := range tracks {
+			tracks[i].ExternalURL = core.PreparedSubtitleWireKey(tracks[i].ExternalURL)
+		}
 	}
 	info.Streams = append(info.Streams, core.MergeSidecars(info.Streams, tracks)...)
 	return info

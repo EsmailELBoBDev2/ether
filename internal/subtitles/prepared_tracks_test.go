@@ -254,10 +254,17 @@ func TestPreparedSubtitleOfferKeepsItsRevision(t *testing.T) {
 	if first == second || first == page || second == page || f.searches.Load() != 1 {
 		t.Fatalf("distinct revision offers should share one provider search: %d", f.searches.Load())
 	}
+	wire := core.PreparedSubtitleWireKey(first)
+	if wire == first || wire != core.PreparedSubtitleWireKey(second) || wire != core.PreparedSubtitleWireKey(page) {
+		t.Fatal("provider match changed its wire identity between source revisions")
+	}
+	if _, _, err := s.OpenPreparedTrack(t.Context(), work.Start, budget, p.Viewer, p.Title.Key, "play-c", PreparedTrackSource{ReleaseID: "copy", Revision: "c", Size: 100}, wire, "srt"); !errors.Is(err, core.ErrNotFound) {
+		t.Fatalf("revisionless detail projection weakened the wire binding: %v", err)
+	}
 	if _, _, err := s.OpenPreparedTrack(t.Context(), work.Start, budget, p.Viewer, p.Title.Key, "play-b", b, first, "srt"); !errors.Is(err, core.ErrNotFound) {
 		t.Fatalf("the old offer reached a replacement source: %v", err)
 	}
-	r, _, err := s.OpenPreparedTrack(t.Context(), work.Start, budget, p.Viewer, p.Title.Key, "play-a", a, first, "srt")
+	r, _, err := s.OpenPreparedTrack(t.Context(), work.Start, budget, p.Viewer, p.Title.Key, "play-a", a, wire, "srt")
 	if err != nil {
 		t.Fatal(err)
 	}

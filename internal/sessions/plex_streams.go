@@ -71,6 +71,13 @@ func (t *StreamTable) Bind(binding StreamBinding) (int64, error) {
 	if len(t.byID) >= maxPlexStreamRefs {
 		t.byID = map[int64]adapterStreamRef{}
 	}
+	if wire := core.PreparedSubtitleWireKey(binding.Info.ExternalURL); binding.Info.External && wire != "" {
+		// Only store the public match key. OpenPreparedSubtitle resolves it
+		// within the authorized viewer and current source for each read.
+		binding.Info.ExternalURL = wire
+		binding.PartID = 0
+		binding.DistinguishSubtitleIndex = false
+	}
 	slot := adapterStreamSlot(binding.Index, binding.Info)
 	if binding.Estimated && binding.Info.Type == "audio" {
 		// An estimate can have the same descriptor as a real track that

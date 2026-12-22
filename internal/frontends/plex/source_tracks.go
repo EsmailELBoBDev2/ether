@@ -49,7 +49,7 @@ func (s *Server) projectPreparedPlexTracks(ctx context.Context, pr *Request, tit
 		RequestedAt: requested, SourceOpenedAt: opened, ManualSubtitle: manual, SuppressAutomaticSelection: !selectSidecar,
 	})
 	if !manual && selectSidecar {
-		for pos := len(media.Streams); pos < len(info.Streams); pos++ {
+		for pos := range info.Streams {
 			track := &info.Streams[pos]
 			if track.Default && frontend.IsPreparedSourceTrack(track.ExternalURL) {
 				for i := range info.Streams {

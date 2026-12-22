@@ -144,6 +144,36 @@ func (s *Service) preparedProviderGeneration() uint64 {
 	return s.configGeneration
 }
 
+// WithoutMaterializedPreparedTracks prevents a lazy match from returning as a
+// second track under its cache file's ID after the first fetch has completed.
+func (s *Service) WithoutMaterializedPreparedTracks(p AutomaticPlayback, src PreparedTrackSource) []core.StreamInfo {
+	if p.Title == nil {
+		return p.Streams
+	}
+	known := p.Streams
+	p.Streams = nil
+	t := &s.prepared
+	var duplicates map[string]bool
+	for _, lang := range NeededAutomaticLanguages(p) {
+		key := s.preparedLookupKey(p, src, lang)
+		t.mu.Lock()
+		if lookup := t.lookups[key]; lookup != nil && lookup.candidate != nil && s.now().Before(lookup.until) {
+			if duplicates == nil {
+				duplicates = make(map[string]bool)
+			}
+			duplicates[URLPrefix+cacheID(p.Title, lookup.candidate.languageMatch.actual, lookup.candidate.FileID)] = true
+		}
+		t.mu.Unlock()
+	}
+	filtered := make([]core.StreamInfo, 0, len(known))
+	for _, st := range known {
+		if !IsPreparedTrack(st.ExternalURL) && !duplicates[st.ExternalURL] {
+			filtered = append(filtered, st)
+		}
+	}
+	return filtered
+}
+
 func (s *Service) prepareTrackLookup(start func(func(context.Context)) bool, budget *AutomaticBudget, p AutomaticPlayback, key preparedTrackLookupKey) *preparedTrackLookup {
 	t := &s.prepared
 	now := s.now()
@@ -219,27 +249,44 @@ func (s *Service) prepareTrackLookup(start func(func(context.Context)) bool, bud
 
 func (s *Service) preparedTrack(key preparedTrackLookupKey, lookup *preparedTrackLookup, title *core.Title, viewer int64, src PreparedTrackSource) (core.StreamInfo, bool) {
 	match := *lookup.candidate
-	raw, _ := json.Marshal([]any{key.title, key.copy, key.release, key.size, key.lang, key.prefs, key.providerGeneration, viewer, src.Revision, match.FileID, match.ProviderID})
-	id := fmt.Sprintf("%s%x", core.PreparedSubtitleURLPrefix, sha256.Sum256(raw))
+	raw, _ := json.Marshal([]any{key.title, viewer, key.copy, key.release, key.lang, match.FileID, match.ProviderID})
+	wire := fmt.Sprintf("%s%x", core.PreparedSubtitleURLPrefix, sha256.Sum256(raw))
+	id := preparedOfferID(wire, src.Revision, key.providerGeneration)
 	t := &s.prepared
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.offers == nil {
 		t.offers = make(map[string]preparedTrackOffer)
 	}
-	if len(t.offers) >= maxOffers {
+	if len(t.offers)+2 > maxOffers {
 		for id, offer := range t.offers {
 			if !s.now().Before(offer.until) {
 				delete(t.offers, id)
 			}
 		}
-		if _, exists := t.offers[id]; !exists && len(t.offers) >= maxOffers {
+		needed := len(t.offers)
+		for _, ref := range []string{wire, id} {
+			if _, exists := t.offers[ref]; !exists {
+				needed++
+			}
+		}
+		if needed > maxOffers {
 			return core.StreamInfo{}, false
 		}
 	}
-	t.offers[id] = preparedTrackOffer{key: key, viewer: viewer, source: src, match: match, title: *title, until: lookup.until}
+	offer := preparedTrackOffer{key: key, viewer: viewer, source: src, match: match, title: *title, until: lookup.until}
+	t.offers[id] = offer
+	if prior := t.offers[wire]; src.Revision != "" || prior.source.Revision == "" ||
+		prior.key.providerGeneration != key.providerGeneration || !s.now().Before(prior.until) {
+		t.offers[wire] = offer
+	}
 	st := sidecarStream(0, match.languageMatch.actual, selection{ProviderTitle: match.Provider, ID: strings.TrimPrefix(id, URLPrefix), Release: match.Release, Forced: match.Forced, SDH: match.HearingImp})
 	return st, true
+}
+
+func preparedOfferID(wire, revision string, generation uint64) string {
+	raw, _ := json.Marshal([]any{revision, generation})
+	return fmt.Sprintf("%s.%x", wire, sha256.Sum256(raw))
 }
 
 // OpenPreparedTrack may be called only for a currently authorized playback.
@@ -255,6 +302,12 @@ func (s *Service) OpenPreparedTrack(ctx context.Context, start func(func(context
 	gen := s.preparedProviderGeneration()
 	t.mu.Lock()
 	entry, ok := t.offers[id]
+	wire := core.PreparedSubtitleWireKey(id)
+	if wire == id {
+		if exact, found := t.offers[preparedOfferID(wire, src.Revision, gen)]; found && src.Revision != "" {
+			entry, ok = exact, true
+		}
+	}
 	matches := src.ReleaseID != "" && src.ReleaseID == entry.source.ReleaseID &&
 		(entry.source.Size == 0 || src.Size == entry.source.Size)
 	if entry.source.Revision != "" {
@@ -265,7 +318,7 @@ func (s *Service) OpenPreparedTrack(ctx context.Context, start func(func(context
 		return nil, "", core.ErrNotFound
 	}
 	fileID := cacheID(&entry.title, entry.match.languageMatch.actual, entry.match.FileID)
-	attempt := preparedTrackAttempt{playID, id}
+	attempt := preparedTrackAttempt{playID, preparedOfferID(wire, src.Revision, gen)}
 	read := t.attempts[attempt]
 	var leader bool
 	if read == nil && start != nil && ctx.Err() == nil {

@@ -1,8 +1,9 @@
 import { confirmDialog } from "@braedonsaunders/appkit-ui";
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { resetProblemSummaryForTests } from "../../lib/problems";
 import { calls, renderApp } from "../../test/harness";
+import { ProblemTimeline } from "./ProblemTimeline";
 
 vi.mock("@braedonsaunders/appkit-ui", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@braedonsaunders/appkit-ui")>()),
@@ -19,6 +20,23 @@ beforeAll(async () => {
 afterEach(() => resetProblemSummaryForTests());
 
 describe("Problems", () => {
+  it("shows home and away labels in the buffering timeline", () => {
+    render(
+      <ProblemTimeline
+        serverError={false}
+        entries={["lan", "wan"].map((location) => ({
+          at: "2026-12-22T13:00:00Z",
+          kind: "occurrence",
+          text: "Living Room TV paused to buffer during Arrival",
+          detail: { "network.location": location },
+        }))}
+      />,
+    );
+    expect(screen.getByText("At home")).toBeVisible();
+    expect(screen.getByText("Away from home")).toBeVisible();
+    expect(screen.queryByText(/^(lan|wan)$/)).toBeNull();
+  });
+
   it("lists open problems, counts them in the sidebar and turns the health pill amber", async () => {
     renderApp("/problems", { problemsEmpty: false });
     expect(await screen.findByText(TV, {}, WAIT)).toBeInTheDocument();

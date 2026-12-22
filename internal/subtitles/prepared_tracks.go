@@ -52,6 +52,11 @@ type preparedTrackAttempt struct {
 	playID, offerID string
 }
 
+type preparedTrackFetch struct {
+	viewer int64
+	fileID string
+}
+
 type preparedTrackRead struct {
 	done  chan struct{}
 	until time.Time
@@ -62,6 +67,7 @@ type preparedTracks struct {
 	lookups  map[preparedTrackLookupKey]*preparedTrackLookup
 	offers   map[string]preparedTrackOffer
 	attempts map[preparedTrackAttempt]*preparedTrackRead
+	fetches  map[preparedTrackFetch]*preparedTrackRead
 	workers  int
 }
 
@@ -358,8 +364,12 @@ func (s *Service) beginPreparedTrackFetch(ctx context.Context, start func(func(c
 		return "", nil, 0, core.ErrNotFound
 	}
 	fileID := cacheID(&entry.title, entry.match.languageMatch.actual, entry.match.FileID)
+	fetch := preparedTrackFetch{viewer, fileID}
 	attempt := preparedTrackAttempt{playID, preparedOfferID(wire, src.Revision, gen)}
-	read := t.attempts[attempt]
+	read := t.fetches[fetch]
+	if read == nil {
+		read = t.attempts[attempt]
+	}
 	var leader bool
 	if read == nil && start != nil && ctx.Err() == nil {
 		if t.attempts == nil {
@@ -379,26 +389,36 @@ func (s *Service) beginPreparedTrackFetch(ctx context.Context, start func(func(c
 		if len(t.attempts) < maxOffers {
 			read = &preparedTrackRead{done: make(chan struct{}), until: entry.until}
 			t.attempts[attempt] = read
+			if t.fetches == nil {
+				t.fetches = make(map[preparedTrackFetch]*preparedTrackRead)
+			}
+			t.fetches[fetch] = read
 			leader = true
 		}
 	}
 	t.mu.Unlock()
+	finish := func() {
+		t.mu.Lock()
+		delete(t.fetches, fetch)
+		close(read.done)
+		t.mu.Unlock()
+	}
 	if s.cached(fileID, "srt") && s.cached(fileID, "vtt") {
 		if leader {
-			close(read.done)
+			finish()
 		}
 		return fileID, nil, gen, nil
 	}
 	if leader {
 		if !start(func(parent context.Context) {
-			defer close(read.done)
+			defer finish()
 			fetchCtx, cancel := context.WithTimeout(context.WithValue(parent, automaticHTTPKey{}, budget), preparedTrackFetchTimeout)
 			defer cancel()
 			if fetchCtx.Err() == nil && s.preparedProviderGeneration() == gen {
 				s.fetchPreparedTrack(fetchCtx, budget, entry, fileID)
 			}
 		}) {
-			close(read.done)
+			finish()
 		}
 	}
 	if read != nil {
@@ -424,12 +444,16 @@ func (s *Service) CanSelectPreparedTrack(ctx context.Context, budget *AutomaticB
 	t := &s.prepared
 	t.mu.Lock()
 	entry, ok := t.matchOffer(viewer, title, src, id, gen, now)
-	attempt := t.attempts[preparedTrackAttempt{playID, preparedOfferID(core.PreparedSubtitleWireKey(id), src.Revision, gen)}]
-	t.mu.Unlock()
 	if !ok {
+		t.mu.Unlock()
 		return false
 	}
 	fileID := cacheID(&entry.title, entry.match.languageMatch.actual, entry.match.FileID)
+	attempt := t.fetches[preparedTrackFetch{viewer, fileID}]
+	if attempt == nil {
+		attempt = t.attempts[preparedTrackAttempt{playID, preparedOfferID(core.PreparedSubtitleWireKey(id), src.Revision, gen)}]
+	}
+	t.mu.Unlock()
 	if s.cached(fileID, "srt") && s.cached(fileID, "vtt") {
 		return true
 	}

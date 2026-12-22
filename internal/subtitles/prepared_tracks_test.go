@@ -168,8 +168,8 @@ func TestPreparedSubtitleFetchSurvivesResponseCancellation(t *testing.T) {
 		t.Fatalf("tracks=%v", tracks)
 	}
 	id := tracks[0].ExternalURL
-	open := func(ctx context.Context) (string, error) {
-		r, _, err := s.OpenPreparedTrack(ctx, work.Start, budget, p.Viewer, p.Title.Key, "play", src, id, "vtt")
+	open := func(ctx context.Context, playID string) (string, error) {
+		r, _, err := s.OpenPreparedTrack(ctx, work.Start, budget, p.Viewer, p.Title.Key, playID, src, id, "vtt")
 		if err != nil {
 			return "", err
 		}
@@ -185,7 +185,7 @@ func TestPreparedSubtitleFetchSurvivesResponseCancellation(t *testing.T) {
 	}
 	first := make(chan response, 1)
 	go func() {
-		body, err := open(firstCtx)
+		body, err := open(firstCtx, "play")
 		first <- response{body, err}
 	}()
 	select {
@@ -202,12 +202,31 @@ func TestPreparedSubtitleFetchSurvivesResponseCancellation(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("response did not return while the file was held")
 	}
-	finish.Do(func() { close(release) })
+	for _, playID := range []string{"", "replacement-play"} {
+		if !s.CanSelectPreparedTrack(t.Context(), budget, p.Viewer, p.Title.Key, playID, src, id) {
+			t.Fatalf("pending download is unavailable to projection for %q", playID)
+		}
+	}
 	nextCtx, stop := context.WithTimeout(t.Context(), 3*time.Second)
 	defer stop()
-	body, err := open(nextCtx)
-	if err != nil || !strings.Contains(body, "Hallo") || f.downloads.Load() != 1 || f.files.Load() != 1 {
-		t.Fatalf("later read: body=%q err=%v downloads=%d files=%d", body, err, f.downloads.Load(), f.files.Load())
+	next := make(chan response, 1)
+	go func() {
+		body, err := open(nextCtx, "replacement-play")
+		next <- response{body, err}
+	}()
+	select {
+	case got := <-next:
+		t.Fatalf("replacement returned before the pending file: %+v", got)
+	case <-time.After(50 * time.Millisecond):
+	}
+	finish.Do(func() { close(release) })
+	select {
+	case got := <-next:
+		if got.err != nil || !strings.Contains(got.body, "Hallo") || f.downloads.Load() != 1 || f.files.Load() != 1 {
+			t.Fatalf("replacement read: %+v downloads=%d files=%d", got, f.downloads.Load(), f.files.Load())
+		}
+	case <-nextCtx.Done():
+		t.Fatal("replacement did not receive the pending file")
 	}
 }
 

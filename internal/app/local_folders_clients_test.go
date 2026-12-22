@@ -1821,6 +1821,8 @@ func TestLocalFoldersClientsEndToEnd(t *testing.T) {
 		}{
 			{"plex-home-hubs", "/hubs", plexHeaders},
 			{"vela-home-rows", "/vela/v0/rows", velaHeaders},
+			{"jellyfin-global-latest", "/jellyfin/Items/Latest?userId=" + userGUID, jfHeaders},
+			{"emby-global-latest", "/emby/Users/" + userGUID + "/Items/Latest", emHeaders},
 		} {
 			gCode, _, gRaw := doReq(http.MethodGet, globalCheck.path, "", globalCheck.hdr)
 			if gCode != http.StatusOK {

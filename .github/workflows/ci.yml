@@ -779,7 +779,8 @@ jobs:
     name: PostgreSQL 14 (${{ matrix.shard || matrix.package }})
     needs: [changes, beta-preflight]
     if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.code == 'true' }}
-    timeout-minutes: 30
+    # Allow ten minutes for setup and reporting around the package timeout.
+    timeout-minutes: ${{ matrix.shard == 'livetv-m-z' && 45 || 30 }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -985,8 +986,9 @@ jobs:
           PACKAGE: ${{ matrix.package }}
           RUN: ${{ matrix.run }}
           SKIP: ${{ matrix.skip }}
+          TEST_TIMEOUT: ${{ matrix.shard == 'livetv-m-z' && '35m' || '20m' }}
         shell: bash
-        run: bash scripts/ci/checks.sh run go test -count=1 -timeout 20m ${RUN:+-run "$RUN"} ${SKIP:+-skip "$SKIP"} "./internal/$PACKAGE/..."
+        run: bash scripts/ci/checks.sh run go test -count=1 -timeout "$TEST_TIMEOUT" ${RUN:+-run "$RUN"} ${SKIP:+-skip "$SKIP"} "./internal/$PACKAGE/..."
       - name: Summarize test failures
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         shell: bash

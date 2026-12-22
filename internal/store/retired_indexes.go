@@ -30,7 +30,7 @@ type RetiredIndex struct {
 // The retired names have a lock of their own: registration reads scripts
 // (sqlFor) while it holds regMu.
 var (
-	retiredIndexMu      sync.RWMutex
+	retiredIndexMu sync.RWMutex
 	retiredIndexes = map[Dialect]map[string]bool{SQLite: {}, Postgres: {}}
 )
 

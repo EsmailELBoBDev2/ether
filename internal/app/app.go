@@ -174,6 +174,9 @@ type Options struct {
 	// fixtureLibraryNow controls the library snapshot clock independently.
 	fixtureLibraryNow    func() time.Time
 	fixturePerfTracePath string
+	// fixtureSweepNotifications tracks the playback-failure bridge's enqueue
+	// completions for the route sweep's post-response trace.
+	fixtureSweepNotifications bool
 	// fixtureEphemeralFrontendPorts binds each dedicated fixture listener to
 	// an OS-assigned loopback port at startup.
 	fixtureEphemeralFrontendPorts bool

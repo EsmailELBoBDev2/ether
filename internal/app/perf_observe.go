@@ -77,10 +77,12 @@ type perfObserver struct {
 	// settleTrace is set only by the performance gate, under mu. A blocking
 	// hydration can retain request statistics after its handler stops waiting.
 	// Settle that work before freezing a tagged trace; production leaves nil.
-	settleTrace  func(context.Context)
-	sweepSettle  func(context.Context) bool
-	sweepTrace   func(PerfTraceRecord)
-	sweepCollect bool
+	settleTrace func(context.Context)
+	sweepSettle func(context.Context) bool
+	// Set on the route sweep fixture before requests are served.
+	sweepNotificationEnqueues func(context.Context) error
+	sweepTrace                func(PerfTraceRecord)
+	sweepCollect              bool
 	// asyncTrace is gate-only: settlement must not hold the HTTP response.
 	asyncTrace bool
 	pending    sync.WaitGroup

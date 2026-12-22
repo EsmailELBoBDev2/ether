@@ -4,7 +4,6 @@ import { useCallback, useEffect, useMemo, useState, type ComponentProps } from "
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useApp } from "../../app-context";
 import { ErrorPanel, LoadingRows } from "../../components/feedback";
-import { PageTabBar } from "../../components/layout";
 import { SaveBar, useDraft } from "../../components/SaveBar";
 import { LevelBadge } from "../../components/status";
 import { Workspace } from "../../components/workspace";
@@ -386,16 +385,13 @@ export function LibraryPage() {
             ) : null}
           </>
         }
-        tabs={
-          <PageTabBar
-            ariaLabel={t("Library sections")}
-            active={tab}
-            onSelect={(key) =>
-              navigate(key === defaultTab ? `/libraries/${id}` : `/libraries/${id}/${key}`)
-            }
-            tabs={tabs}
-          />
-        }
+        tabs={{
+          ariaLabel: t("Library sections"),
+          active: tab,
+          onSelect: (key) =>
+            navigate(key === defaultTab ? `/libraries/${id}` : `/libraries/${id}/${key}`),
+          tabs,
+        }}
       >
         <div className="workspace-scroll-pane flex min-w-0 flex-1 flex-col lg:min-h-0">
           <PageContainer key={tab} className="space-y-6">

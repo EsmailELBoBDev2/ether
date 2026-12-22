@@ -30,7 +30,11 @@ describe("Sources › Debrid", () => {
     });
     renderApp("/sources/debrid");
     expect(await screen.findByRole("heading", { name: "Sources" }, WAIT)).toBeInTheDocument();
-    expect(screen.getByRole("tab", { name: "Debrid" })).toHaveAttribute("aria-selected", "true");
+    // One of the two accounts is failing: a dot on the tab, the words on its page.
+    expect(
+      await screen.findByRole("tab", { name: "Debrid Needs attention" }, WAIT),
+    ).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByText("1 of 2 accounts need attention")).toBeInTheDocument();
     expect(
       await screen.findByRole("region", { name: "Debrid providers" }, WAIT),
     ).toBeInTheDocument();

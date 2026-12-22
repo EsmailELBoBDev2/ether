@@ -198,6 +198,7 @@ export function MetadataCatalogue({
         name={provider.name}
         enabled={enabled}
         ready={ready}
+        attribution={<MetadataAttribution source={source} />}
         onToggle={(next) => void toggle(next)}
         disabled={switchLocked || busy}
       >
@@ -293,39 +294,24 @@ const attributionLink = (href: string, name: string) => (
   </a>
 );
 
-/** The attribution TMDB's, TheTVDB's and Fanart.tv's terms ask for, for the sources that are on. */
-export function MetadataAttribution({
-  tmdb,
-  tvdb,
-  fanart = false,
-}: {
-  tmdb: boolean;
-  tvdb: boolean;
-  fanart?: boolean;
-}) {
-  if (!tmdb && !tvdb && !fanart) return null;
+/** The credit each source's terms ask for, on the source's own page beside its logo. */
+export function MetadataAttribution({ source }: { source: BuiltinMetadataSource }) {
   return (
     <p className="text-xs text-fg-muted">
-      {tmdb
+      {source === "tmdb"
         ? tx("This product uses the {tmdb} API but is not endorsed or certified by TMDB.", {
             tmdb: attributionLink("https://www.themoviedb.org", "TMDB"),
           })
-        : null}
-      {tmdb && (tvdb || fanart) ? " " : null}
-      {tvdb
-        ? tx(
-            "Metadata provided by {tvdb}. Please consider adding missing information or subscribing.",
-            {
-              tvdb: attributionLink("https://thetvdb.com/subscribe", "TheTVDB"),
-            },
-          )
-        : null}
-      {tvdb && fanart ? " " : null}
-      {fanart
-        ? tx("Artwork provided by {fanart}.", {
-            fanart: attributionLink("https://fanart.tv", "Fanart.tv"),
-          })
-        : null}
+        : source === "tvdb"
+          ? tx(
+              "Metadata provided by {tvdb}. Please consider adding missing information or subscribing.",
+              {
+                tvdb: attributionLink("https://thetvdb.com/subscribe", "TheTVDB"),
+              },
+            )
+          : tx("Artwork provided by {fanart}.", {
+              fanart: attributionLink("https://fanart.tv", "Fanart.tv"),
+            })}
     </p>
   );
 }

@@ -2766,7 +2766,6 @@
   "m_05842b6a134b0a": "IMDb MovieMeter's 100 populairste films van dit moment, gesynchroniseerd vanuit MDBList.",
   "m_058505029d5fef": "Intern adres",
   "m_05856bb8e71e94": "Geen films",
-  "m_0585b28fc53daf": "Uptime-heartbeat uit",
   "m_058639ef157ba4": "Telefoons en tablets met weinig opslagruimte.",
   "m_0586870338d0de": "Verbinding met Simkl",
   "m_058709eee1b302": "Optionele TheIntroDB-sleutel",
@@ -3449,7 +3448,6 @@
     "other": "{name} stopte met het afspelen van {count} titels"
   },
   "m_06fc402b175b6d": "{done} rijen verwerkt sinds het opstarten",
-  "m_06fc9b455e11b9": "Add-on toevoegen",
   "m_06fcf22c8f50e5": "Hoeveel schijfruimte de cachebestanden van deze bibliotheek gebruiken.",
   "m_06fd8eac5675dc": "Audio in de oorspronkelijke taal",
   "m_06fe20c408f0f9": "Laag verbergen",
@@ -5180,7 +5178,6 @@
   "m_0a82020af2583a": "Ga naar",
   "m_0a823eff143e06": "Terugval op licht woordmerk",
   "m_0a8245070dcc16": "Concept sluiten",
-  "m_0a82bb903eccef": "Crashwatcher niet beschikbaar",
   "m_0a82f51148fa21": "Getinte sluier · diagonale sjerp · randpil",
   "m_0a83e6f4697642": "Er loopt al een snelheidstest voor deze provider.",
   "m_0a840c3468e062": "Een overzicht voor één persoon, bijvoorbeeld een lid van het huishouden.",
@@ -8574,7 +8571,6 @@
   "m_115e7ab8b53996": "Volgorde van indexers wijzigen mislukt",
   "m_115fca762136c1": "Later deze maand",
   "m_116084c151a615": "Schakel uit om video voor films en series nooit opnieuw te coderen. Direct afspelen, remuxen en audio- of ondertitelconversie blijven werken. Live tv wordt niet beïnvloed.",
-  "m_1161532e2a1fc6": "Stremio-add-on toevoegen",
   "m_11628c8601dbc3": "Met alleen Docker haal je de image op en maak je de container daarna opnieuw aan:",
   "m_116330d8e468b4": "De plug-in kan het gedrag veranderen zonder dat je erbij bent.",
   "m_116348ca91857c": "In cache houden",
@@ -10795,10 +10791,6 @@
     "other": "{count} afbeeldingen hersteld"
   },
   "m_15f3354c4589b6": "6 uur. Een lege waarde of nul betekent ook 6 uur.",
-  "m_15f411b45f1ec2": {
-    "one": "{count} zender in de lucht",
-    "other": "{count} zenders in de lucht"
-  },
   "m_15f44c80bdf42c": "Toevoegen aan {page}",
   "m_15f5a111e30a74": "Niets verborgen",
   "m_15f5bf0711d56c": "Eén klein verzoek per 5 minuten. De link wordt versleuteld opgeslagen en verborgen getoond. Kijklijstbewaking moet aanstaan.",
@@ -11801,7 +11793,6 @@
   "m_17ec1d40da354c": "Voorbeeldzoekopdracht ({media})",
   "m_17ed36ec4dee87": "Server opgeslagen",
   "m_17edc1f62ec977": "Verkeer naar deze namen gaat buiten de proxy om. De externe site ziet daardoor je eigen adres.",
-  "m_17edf2ea761abe": "Crashwatcher aan",
   "m_17ee18e33e9f74": "Geen gidsgegevens — geen programmering",
   "m_17eedb6cf43b5d": {
     "one": "{count} homevideo",
@@ -12210,10 +12201,6 @@
   "m_18bba2491661ed": "Laat leeg.",
   "m_18bc29dc70eab2": "Apps kunnen in hun eigen kwaliteitsinstellingen om minder vragen.",
   "m_18bd55e69b5f1d": "Behalve wanneer er een overeenkomt",
-  "m_18bd61d9fec216": {
-    "one": "{count} mist een gids",
-    "other": "{count} missen een gids"
-  },
   "m_18bd817048dd75": "Eigenaarstoken (X-Plex-Token)",
   "m_18be0bd9e87648": "Schakel externe beoordelingen in en sla op om de scores van een titel te controleren.",
   "m_18be6703972afd": "Luistert",
@@ -12238,6 +12225,10 @@
   "m_18c720223b100d": "Laat de waarde op 1 staan. Je kunt maximaal 5 versies aanbieden.",
   "m_18c906385f1e3e": "Beheerde lokale plank",
   "m_18c9c3aea6acfd": "De aanbieder kon het model of adres niet vinden.",
+  "m_18ca7d83d4e206": {
+    "one": "{count} zender mist een gids",
+    "other": "{count} zenders missen een gids"
+  },
   "m_18ca8cb423c46c": "Collecties groeperen op",
   "m_18cac20f7cbd3e": "Gelijktijdige downloads per kijker",
   "m_18cb5aae13b5b6": "Afkoelen",
@@ -15523,7 +15514,6 @@
   "m_1f8c67e8d97cfb": "home rijen pagina’s ontwerper indeling gepersonaliseerd samengesteld bibliotheek aanbevolen plex",
   "m_1f8d701561fbb9": "Kies of je inhoud voor volwassenen wilt tonen.",
   "m_1f8dfd5e0d3c69": "Gecombineerde score",
-  "m_1f8e3baa48c091": "Uptime-heartbeat aan",
   "m_1f8e47aa3b261a": "Je bent uitgenodigd",
   "m_1f8e910a78a6b9": "Opslaan importeert deze bron opnieuw met je groepskeuzes.",
   "m_1f8f51dd24c00a": "Kaartillustratie",

@@ -350,6 +350,7 @@ func (s *Server) buildHomeScreen(r *http.Request, build homeBuildFunc) homeBuild
 	ctx = frontend.WithHomeSourceReporter(ctx, s.getHost().ReportHomeSourceFailure)
 	ctx = context.WithValue(ctx, homePluginReadKey{}, &read)
 	ctx = frontend.WithFullHomeWorkPending(reqmemo.WithPageSnapshot(ctx), func() { pending.Store(true) })
+	ctx, posterRatings := s.withPosterRatingPage(ctx)
 	b := build(ctx, r.WithContext(ctx))
 	if pending.Load() {
 		// Stored like any screen, under a check that holds until pending
@@ -363,6 +364,7 @@ func (s *Server) buildHomeScreen(r *http.Request, build homeBuildFunc) homeBuild
 		return b
 	}
 	for _, h := range b.mc.Hub {
+		posterRatings.submit(h.Metadata)
 		for _, item := range h.Metadata {
 			if key, err := frontend.ParseRatingKey(item.RatingKey); err == nil && key.IsPluginKey() {
 				b.pluginItems = true

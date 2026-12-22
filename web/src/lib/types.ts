@@ -466,6 +466,7 @@ export interface ConfigResponse {
 }
 
 export interface EtherConfig {
+  mediux?: { disabled: boolean };
   prowlarr?: { disabled?: boolean };
   frontends?: Record<
     string,
@@ -626,6 +627,8 @@ export interface EtherConfig {
     tvdbKey: string;
     tvdbDisabled?: boolean;
     tvdbBuiltIn?: boolean;
+    fanartKey?: string;
+    fanartDisabled?: boolean;
     language: string;
     region: string;
     minPopularity: number;

@@ -1,6 +1,7 @@
 import { cn } from "@braedonsaunders/appkit-ui";
 import { BookOpen, Film, Headphones, Music, Podcast } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { t } from "../i18n";
 import { consoleImage, consoleImageNeedsFetch } from "../lib/api";
 import { initials } from "../lib/format";
 
@@ -52,9 +53,24 @@ export function Artwork({
   const [failedPreferred, setFailedPreferred] = useState<string | null>(null);
   const src =
     !preferredSrc || (failedPreferred === preferredSrc && fallbackSrc) ? fallbackSrc : preferredSrc;
+  // A manual artwork URL can be an upload or a MediUX application. Inspect the
+  // image response so the credit and fit apply only to the bytes actually shown.
+  const manualArtwork = Boolean(
+    src &&
+    /^\/ether\/api\/catalog\/title\/[^/]+\/manual-artwork\/(poster|backdrop|still|logo)(?:\?|$)/.test(
+      src,
+    ),
+  );
   const needsFetch =
-    consoleImageNeedsFetch(src) || Boolean(src?.startsWith("/ether/api/") && onImageResponse);
-  const [blobUrl, setBlobUrl] = useState<string | null>(null);
+    manualArtwork ||
+    consoleImageNeedsFetch(src) ||
+    Boolean(src?.startsWith("/ether/api/") && onImageResponse);
+  const [fetched, setFetched] = useState<{
+    src: string;
+    url: string;
+    mediux: boolean;
+    creator?: string;
+  } | null>(null);
   // Load/fail state is keyed by URL so a new src never inherits the old state,
   // and an image that finished loading before React attached its handler
   // (cached or data: URLs) is still revealed.
@@ -73,11 +89,18 @@ export function Artwork({
     const load = () => {
       consoleImage(src, ctl.signal)
         .then(async (response) => {
+          if (ctl.signal.aborted) return;
           onImageResponse?.(response);
+          const creator = manualArtwork
+            ? response.headers.get("X-Ether-Mediux-Creator")?.trim()
+            : undefined;
+          const mediux =
+            manualArtwork &&
+            (Boolean(creator) || response.headers.get("X-Ether-Mediux-Artwork") === "1");
           const blob = await response.blob();
           if (ctl.signal.aborted) return;
           url = URL.createObjectURL(blob);
-          setBlobUrl(url);
+          setFetched({ src, url, mediux, creator });
         })
         .catch(() => {
           if (!ctl.signal.aborted) fail();
@@ -102,12 +125,17 @@ export function Artwork({
       ctl.abort();
       io?.disconnect();
       if (url) URL.revokeObjectURL(url);
-      setBlobUrl(null);
+      setFetched(null);
     };
-  }, [needsFetch, src, eager, onImageResponse, fail]);
+  }, [needsFetch, src, eager, onImageResponse, fail, manualArtwork]);
 
-  const shown = needsFetch ? blobUrl : (src ?? null);
+  const current = fetched?.src === src ? fetched : null;
+  const shown = needsFetch ? current?.url : src;
   const failed = Boolean(src) && failedSrc === src;
+  const credit =
+    shown && !failed && current?.creator
+      ? t("by {creator}", { creator: current.creator })
+      : undefined;
   // An empty label would still take a flex gap and push the icon off centre.
   const label = title ?? (alt ? initials(alt) : "");
   const imgRef = useCallback(
@@ -118,7 +146,10 @@ export function Artwork({
   );
 
   return (
-    <div ref={holder} className={cn("relative overflow-hidden bg-bg-subtle", className)}>
+    <div
+      ref={holder}
+      className={cn("relative overflow-hidden bg-bg-subtle", credit && "flex flex-col", className)}
+    >
       {shown && !failed ? (
         <img
           ref={imgRef}
@@ -130,8 +161,21 @@ export function Artwork({
           data-loaded={loadedSrc === shown ? "true" : "false"}
           onLoad={() => setLoadedSrc(shown)}
           onError={fail}
-          className={cn("img-fade size-full object-cover", imgClassName)}
+          className={cn(
+            "img-fade size-full object-cover",
+            imgClassName,
+            current?.mediux && "object-contain",
+            credit && "min-h-0 flex-1",
+          )}
         />
+      ) : null}
+      {credit ? (
+        <span
+          className="relative z-[1] shrink-0 truncate bg-bg-subtle px-1 py-0.5 text-center text-[10px] leading-tight text-fg-muted"
+          title={credit}
+        >
+          {credit}
+        </span>
       ) : null}
       {!shown || failed ? (
         <div

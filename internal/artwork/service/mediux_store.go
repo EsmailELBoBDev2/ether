@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/artwork"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/mediux"
@@ -46,25 +47,28 @@ func init() {
 }
 
 type MediUXPreviewAsset struct {
-	ID      string
-	Source  mediux.Asset
-	Key     core.RatingKey
-	Label   string
-	Block   string
-	Version string
-	Current string
-	Applied bool
+	ID                 string
+	Source             mediux.Asset
+	Key                core.RatingKey
+	Label              string
+	Block              string
+	Version            string
+	Current            string
+	Applied            bool
+	CurrentAttribution *artwork.MediuxAttribution `json:"-"`
 }
 
 type MediUXPreview struct {
-	ID      string
-	Set     mediux.Set
-	Target  core.RatingKey
-	Expires time.Time
-	Assets  []MediUXPreviewAsset
+	LibraryBatch string
+	ID           string
+	Set          mediux.Set
+	Target       core.RatingKey
+	Expires      time.Time
+	Assets       []MediUXPreviewAsset
 }
 
 type MediUXApplication struct {
+	LibraryBatch      string `json:"LibraryBatch,omitempty"`
 	ID                string
 	Target            core.RatingKey
 	Set               mediux.Ref
@@ -99,7 +103,7 @@ func (a MediUXPreviewAsset) SyncGroup() MediUXSyncGroup {
 }
 
 func (app MediUXApplication) SyncAvailable() bool {
-	return app.Set.ID > 0 && !app.Reverted
+	return app.Set.ID > 0 && !app.Reverted && app.LibraryBatch == ""
 }
 
 type MediUXImage struct {
@@ -204,6 +208,7 @@ func (a Source) MediUXArtworkVersions(ctx context.Context, assets []MediUXPrevie
 		}
 	}
 	ctx = a.withOwnerArtworkKeys(ctx, keys)
+	wantedCredits := make(map[core.RatingKey]bool)
 	for i := range assets {
 		asset := &assets[i]
 		if asset.Key == 0 {
@@ -217,9 +222,24 @@ func (a Source) MediUXArtworkVersions(ctx context.Context, assets []MediUXPrevie
 			asset.Applied = mediuxStampMatches(stamp, asset.Source.Set, asset.Source.Art.ID)
 			if len(stamp) >= len("mediux:") && stamp[:len("mediux:")] == "mediux:" {
 				asset.Current = "mediux"
+				wantedCredits[ownerStorageKey(asset.Key)] = true
 			}
 		} else if stamp := ownerFileStamp(a.ownerPath(asset.Key, kind)); stamp != "" {
 			asset.Version, asset.Current = stamp, "upload"
+		}
+	}
+	if len(wantedCredits) != 0 {
+		keys = keys[:0]
+		for key := range wantedCredits {
+			keys = append(keys, key)
+		}
+		credits := a.currentMediuxCredits(ctx, keys)
+		for i := range assets {
+			asset := &assets[i]
+			slot := ownerArtworkSlot{ownerStorageKey(asset.Key), mediuxSlot(asset.Source.Kind)}
+			if credit := credits[slot]; credit != nil && credit.Revision == asset.Version {
+				asset.CurrentAttribution = credit
+			}
 		}
 	}
 	return assets
@@ -246,7 +266,12 @@ func (a Source) ApplyMediUX(ctx context.Context, owner int64, p MediUXPreview, i
 	} else if !errors.Is(err, core.ErrNotFound) {
 		return MediUXApplication{}, nil, err
 	}
-	app := MediUXApplication{ID: p.ID, Target: ownerStorageKey(p.Target), Set: p.Set.Ref, Header: p.Set.Header, AppliedAt: a.now(), AutoSync: autoSync, SkipTitleOverlays: skip}
+	if p.LibraryBatch != "" {
+		if err := a.checkMediUXLibraryApply(ctx, tx, owner, p); err != nil {
+			return MediUXApplication{}, nil, err
+		}
+	}
+	app := MediUXApplication{ID: p.ID, LibraryBatch: p.LibraryBatch, Target: ownerStorageKey(p.Target), Set: p.Set.Ref, Header: p.Set.Header, AppliedAt: a.now(), AutoSync: autoSync, SkipTitleOverlays: skip}
 	selected := make(map[MediUXSlot]bool, len(images))
 	for _, img := range images {
 		selected[MediUXSlot{img.Asset.Key, img.Asset.Source.Kind}] = true
@@ -378,7 +403,7 @@ type artworkQueryer interface {
 
 func (a Source) loadMediUXApplication(ctx context.Context, db artworkQueryer, owner int64, id string) (MediUXApplication, string, error) {
 	var payload, selection string
-	err := db.QueryRowContext(ctx, `SELECT payload,selection FROM artwork_mediux_application WHERE owner=? AND id=?`, owner, id).Scan(&payload, &selection)
+	err := db.QueryRowContext(ctx, `SELECT payload,selection FROM artwork_mediux_application WHERE owner=? AND id=? AND target>=0`, owner, id).Scan(&payload, &selection)
 	if errors.Is(err, sql.ErrNoRows) {
 		return MediUXApplication{}, "", core.ErrNotFound
 	}
@@ -435,7 +460,7 @@ func (a Source) ReadMediUXApplication(ctx context.Context, owner int64, id strin
 
 func (a Source) ListMediUXApplications(ctx context.Context, owner int64, target core.RatingKey) ([]MediUXApplication, error) {
 	target = ownerStorageKey(target)
-	rows, err := a.ManualArtworkDB.QueryContext(ctx, `SELECT app.id FROM artwork_mediux_application app WHERE owner=?
+	rows, err := a.ManualArtworkDB.QueryContext(ctx, `SELECT app.id FROM artwork_mediux_application app WHERE owner=? AND target>=0
 		AND (CAST(? AS BIGINT)=0 OR target=? OR EXISTS(SELECT 1 FROM artwork_mediux_asset asset LEFT JOIN catalog_titles t ON t.key=asset.target
 			WHERE (asset.target=? OR t.show_key=?) AND asset.application=app.id))
 		ORDER BY created DESC,id DESC LIMIT 40`, owner, target, target, target, target)
@@ -525,7 +550,14 @@ func (a Source) RevertMediUX(ctx context.Context, owner int64, id string, assets
 			}
 		}
 		if err := writeOwnerRow(ctx, tx, asset.Key, kind, old); err != nil {
-			return MediUXApplication{}, 0, nil, err
+			if app.LibraryBatch == "" || !errors.Is(err, core.ErrNotFound) {
+				return MediUXApplication{}, 0, nil, err
+			}
+			// A removed episode has no catalogue slot for its previous still.
+			// Clear its orphaned card and keep restoring the remaining artwork.
+			if err := writeOwnerRow(ctx, tx, asset.Key, kind, ownerArtworkRow{}); err != nil {
+				return MediUXApplication{}, 0, nil, err
+			}
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE artwork_mediux_asset SET reverted=1,prior_data=NULL,prior_type='',prior_stamp='' WHERE application=? AND asset=?`,
 			id, asset.ID); err != nil {

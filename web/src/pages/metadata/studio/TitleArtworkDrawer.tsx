@@ -29,10 +29,12 @@ import { TitleSearch } from "../../../components/pickers";
 import { t } from "../../../i18n";
 import { searchSelectLabels } from "../../../i18n/appkit-labels";
 import { useLocale } from "../../../i18n/react";
-import { API_BASE, api, apiFetch } from "../../../lib/api";
+import { API_BASE, CONFIG_SAVED, api, apiFetch } from "../../../lib/api";
 import type { TitleCard } from "../../../lib/contract";
 import { useAsync } from "../../../lib/hooks";
+import type { EtherConfig } from "../../../lib/types";
 import { titleScheduleApi } from "../../libraries/browser/titleSchedule";
+import { ArtworkGallery, ArtworkGalleryTile } from "./ArtworkGallery";
 import { MediuxSets } from "./MediuxSets";
 
 export type TitleArtworkTab = "mediux" | "tmdb" | "plugins" | "upload";
@@ -172,7 +174,7 @@ export function TitleArtworkDrawer({
   restoreFocusTo?: () => HTMLElement | null;
 }) {
   const { locale } = useLocale();
-  const [tab, setTab] = useState<TitleArtworkTab>(initialTab);
+  const [requestedTab, setTab] = useState<TitleArtworkTab>(initialTab);
   const [importOpen, setImportOpen] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   const pickerId = useId();
@@ -206,14 +208,35 @@ export function TitleArtworkDrawer({
     [pickerOpen],
   );
 
+  const mediuxSettings = useAsync(
+    async (signal) =>
+      open
+        ? (
+            await apiFetch<{ value: NonNullable<EtherConfig["mediux"]> }>("/config/mediux", {
+              signal,
+            })
+          ).value
+        : undefined,
+    [],
+    open ? "open" : "closed",
+  );
+  const reloadMediuxSettings = mediuxSettings.reload;
+  useEffect(() => {
+    if (!open) return;
+    window.addEventListener(CONFIG_SAVED, reloadMediuxSettings);
+    return () => window.removeEventListener(CONFIG_SAVED, reloadMediuxSettings);
+  }, [open, reloadMediuxSettings]);
+  const checkingMediux = mediuxSettings.loading && !mediuxSettings.data;
+  const mediuxEnabled = mediuxSettings.data?.disabled === false;
+  const tab = requestedTab === "mediux" && !mediuxEnabled ? "tmdb" : requestedTab;
   const tabs = useMemo(
     () => [
-      { key: "mediux", label: t("MediUX Sets") },
+      ...(mediuxEnabled ? [{ key: "mediux", label: t("MediUX Sets") }] : []),
       { key: "tmdb", label: t("TMDB") },
       { key: "plugins", label: t("Plugins") },
       { key: "upload", label: t("Upload") },
     ],
-    [locale],
+    [locale, mediuxEnabled],
   );
 
   const target =
@@ -223,7 +246,8 @@ export function TitleArtworkDrawer({
       : title
         ? (part ?? titleArtworkTarget(title))
         : null);
-  const usesParts = !fixedTarget && !collection && (tab === "tmdb" || tab === "upload");
+  const usesParts =
+    !checkingMediux && !fixedTarget && !collection && (tab === "tmdb" || tab === "upload");
   const parts = useShowParts(title, open && usesParts, season);
 
   const subtitle = collection
@@ -330,8 +354,9 @@ export function TitleArtworkDrawer({
       description={fixedTarget ? fixedTarget.label : titlePickerButton}
       documentTitle={target?.label}
       size="lg"
+      bodyClassName="artwork-drawer-scroll overflow-y-auto px-4 py-4 sm:px-6 sm:py-5"
       headerActions={
-        target ? (
+        target && mediuxEnabled ? (
           <Button
             size="sm"
             variant="outline"
@@ -346,17 +371,26 @@ export function TitleArtworkDrawer({
         ) : null
       }
       subtabs={
-        <SubtabNav
-          tabs={tabs}
-          active={tab}
-          onSelect={(key) => setTab(key as TitleArtworkTab)}
-          ariaLabel={t("Artwork sources")}
-        />
+        checkingMediux ? undefined : (
+          <SubtabNav
+            tabs={tabs}
+            active={tab}
+            onSelect={(key) => setTab(key as TitleArtworkTab)}
+            ariaLabel={t("Artwork sources")}
+          />
+        )
       }
       footer={<div ref={setFooterEl} className="flex w-full" />}
     >
       {titlePicker ? <div className="mb-4">{titlePicker}</div> : null}
-      {!target ? (
+      {mediuxSettings.error ? (
+        <ErrorPanel error={mediuxSettings.error} onRetry={reloadMediuxSettings} />
+      ) : null}
+      {checkingMediux ? (
+        <div className="py-8 text-center">
+          <Spinner size={20} label={t("Loading artwork choices")} />
+        </div>
+      ) : !target ? (
         <div className="space-y-4">
           <TitleSearch
             placeholder={t("Find a movie or show…")}
@@ -399,9 +433,11 @@ export function TitleArtworkDrawer({
             />
           ) : tab === "tmdb" && target.type === "collection" ? (
             <p className="py-8 text-center text-sm text-fg-muted">
-              {t(
-                "TMDB alternates are chosen per movie. Use MediUX Sets or Upload for a collection.",
-              )}
+              {mediuxEnabled
+                ? t(
+                    "TMDB alternates are chosen per movie. Use MediUX Sets or Upload for a collection.",
+                  )
+                : t("TMDB alternates are chosen per movie. Use Upload for a collection.")}
             </p>
           ) : tab === "tmdb" ? (
             <TmdbChoices
@@ -622,64 +658,61 @@ function TmdbChoices({
           {stills ? t("Episode still") : t("Poster")}
         </h3>
         {posterList.length ? (
-          <div className={cn("grid gap-3", stills ? "grid-cols-2" : "grid-cols-2 sm:grid-cols-4")}>
+          <ArtworkGallery columns={stills ? 2 : 4}>
             {posterList.map((variant) => {
               const pinned = art[pinnedKey] === variant.path;
+              const label = variant.language
+                ? t("Poster ({language})", { language: variant.language })
+                : t("Poster (textless)");
               return (
-                <div key={variant.path} className="space-y-2">
-                  <button
-                    type="button"
-                    aria-pressed={pinned}
-                    aria-label={
-                      stills
-                        ? t("Pin still {path}", { path: variant.path })
-                        : variant.language
-                          ? t("Pin poster ({language})", { language: variant.language })
-                          : t("Pin poster (textless)")
-                    }
-                    className={cn(
-                      "relative block w-full overflow-hidden rounded-lg border-2",
-                      pinned ? "border-primary" : "border-transparent",
-                    )}
-                    onClick={() => setArt({ ...art, [pinnedKey]: pinned ? "" : variant.path })}
-                  >
+                <ArtworkGalleryTile
+                  key={variant.path}
+                  image={
                     <Artwork
                       src={`https://image.tmdb.org/t/p/${stills ? "w300" : "w185"}${variant.path}`}
-                      alt={
-                        stills
-                          ? t("Episode still")
-                          : variant.language
-                            ? t("Poster ({language})", { language: variant.language })
-                            : t("Poster (textless)")
-                      }
+                      alt={stills ? t("Episode still") : label}
                       className={stills ? "aspect-video" : "aspect-[2/3]"}
                     />
-                    {pinned ? (
-                      <span className="absolute left-1.5 top-1.5 inline-flex items-center gap-1 rounded bg-primary px-1.5 py-0.5 text-[11px] font-medium text-primary-fg">
+                  }
+                  caption={
+                    !stills && target.type === "title" ? (
+                      <ListInput
+                        ariaLabel={t("Focus tags for {path}", { path: variant.path })}
+                        placeholder={t("Drama, actor name")}
+                        value={art.posters?.find((p) => p.path === variant.path)?.tags ?? []}
+                        onChange={(tags) =>
+                          setArt((current) => ({
+                            ...current,
+                            posters:
+                              current.posters?.map((p) =>
+                                p.path === variant.path ? { ...p, tags: tags.map(String) } : p,
+                              ) ?? [],
+                          }))
+                        }
+                      />
+                    ) : null
+                  }
+                  marker={
+                    pinned ? (
+                      <>
                         <Pin size={11} /> {t("Pinned")}
-                      </span>
-                    ) : null}
-                  </button>
-                  {!stills && target.type === "title" ? (
-                    <ListInput
-                      ariaLabel={t("Focus tags for {path}", { path: variant.path })}
-                      placeholder={t("Drama, actor name")}
-                      value={art.posters?.find((p) => p.path === variant.path)?.tags ?? []}
-                      onChange={(tags) =>
-                        setArt((current) => ({
-                          ...current,
-                          posters:
-                            current.posters?.map((p) =>
-                              p.path === variant.path ? { ...p, tags: tags.map(String) } : p,
-                            ) ?? [],
-                        }))
-                      }
-                    />
-                  ) : null}
-                </div>
+                      </>
+                    ) : null
+                  }
+                  selected={pinned}
+                  action={{
+                    "aria-pressed": pinned,
+                    "aria-label": stills
+                      ? t("Pin still {path}", { path: variant.path })
+                      : variant.language
+                        ? t("Pin poster ({language})", { language: variant.language })
+                        : t("Pin poster (textless)"),
+                    onClick: () => setArt({ ...art, [pinnedKey]: pinned ? "" : variant.path }),
+                  }}
+                />
               );
             })}
-          </div>
+          </ArtworkGallery>
         ) : (
           <p className="flex items-center gap-2 text-sm text-fg-muted">
             <ImageIcon size={14} />{" "}
@@ -694,39 +727,34 @@ function TmdbChoices({
           <label htmlFor="pinned-backdrop" className="block text-sm font-semibold text-fg">
             {t("Backdrop")}
           </label>
-          <div className="metadata-backdrops">
-            {choices.backdrops?.map((v, index) => (
-              <button
-                type="button"
-                key={v.path}
-                aria-label={
-                  v.language
-                    ? t("Pin backdrop {number} ({language})", {
-                        number: index + 1,
-                        language: v.language,
-                      })
-                    : t("Pin backdrop {number} (textless)", { number: index + 1 })
-                }
-                aria-pressed={art.pinnedBackdrop === v.path}
-                onClick={() =>
-                  setArt({
-                    ...art,
-                    pinnedBackdrop: art.pinnedBackdrop === v.path ? "" : v.path,
-                  })
-                }
-                className={cn(
-                  "overflow-hidden rounded-lg border-2",
-                  art.pinnedBackdrop === v.path ? "border-primary" : "border-transparent",
-                )}
-              >
-                <Artwork
-                  src={`https://image.tmdb.org/t/p/w300${v.path}`}
-                  alt={t("Backdrop {number}", { number: index + 1 })}
-                  className="aspect-video"
+          <ArtworkGallery columns={3}>
+            {(choices.backdrops ?? []).map((v, index) => {
+              const pinned = art.pinnedBackdrop === v.path;
+              return (
+                <ArtworkGalleryTile
+                  key={v.path}
+                  image={
+                    <Artwork
+                      src={`https://image.tmdb.org/t/p/w300${v.path}`}
+                      alt={t("Backdrop {number}", { number: index + 1 })}
+                      className="aspect-video"
+                    />
+                  }
+                  selected={pinned}
+                  action={{
+                    "aria-label": v.language
+                      ? t("Pin backdrop {number} ({language})", {
+                          number: index + 1,
+                          language: v.language,
+                        })
+                      : t("Pin backdrop {number} (textless)", { number: index + 1 }),
+                    "aria-pressed": pinned,
+                    onClick: () => setArt({ ...art, pinnedBackdrop: pinned ? "" : v.path }),
+                  }}
                 />
-              </button>
-            ))}
-          </div>
+              );
+            })}
+          </ArtworkGallery>
           <SearchSelect
             id="pinned-backdrop"
             ariaLabel={t("Backdrop")}

@@ -1,6 +1,6 @@
 import { Badge, Button, Checkbox, Spinner, Switch, Textarea, cn } from "@braedonsaunders/appkit-ui";
-import { AlertTriangle, ChevronRight, RotateCcw, Search } from "lucide-react";
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { AlertTriangle, ArrowLeft, RotateCcw, Search } from "lucide-react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ErrorPanel, MutationError } from "../../../components/feedback";
 import { t, tn } from "../../../i18n";
@@ -8,7 +8,6 @@ import { useLocale } from "../../../i18n/react";
 import { ApiError } from "../../../lib/api";
 import { useAsync, useDebouncedValue } from "../../../lib/hooks";
 import {
-  MEDIUX_GROUPS,
   ambiguousSetTypes,
   applicationSetKey,
   assetSlot,
@@ -26,6 +25,7 @@ import {
   type MediuxSetCard,
   type MediuxSetType,
 } from "../../../lib/mediux";
+import { ArtworkGallery, ArtworkGalleryFilters, ArtworkGalleryTile } from "./ArtworkGallery";
 import { MediuxThumbnail, MediuxThumbnailScope } from "./MediuxThumbnail";
 
 /**
@@ -36,29 +36,6 @@ type SetCard = MediuxSetCard & { viewKey?: string };
 
 /** A set card's identity in the list: imported and browsed cards share it. */
 const cardKey = (card: SetCard) => card.viewKey ?? `${card.setType}:${card.setId}`;
-
-function groupLabel(kind: MediuxAssetKind, count?: number): string {
-  switch (kind) {
-    case "poster":
-      return t("Poster");
-    case "backdrop":
-      return t("Backdrop");
-    case "logo":
-      return t("ClearLogo");
-    case "season_poster":
-      return count == null
-        ? t("Season Posters")
-        : t("Season Posters ({count})", { count: String(count) });
-    case "title_card":
-      return count == null
-        ? t("Episode Title Cards")
-        : t("Episode Title Cards ({count})", { count: String(count) });
-    case "collection_poster":
-      return count == null
-        ? t("Movie posters")
-        : t("Movie posters ({count})", { count: String(count) });
-  }
-}
 
 function setTypeLabel(type: MediuxSetType): string {
   return {
@@ -98,18 +75,21 @@ function MediuxLoadError({ error, onRetry }: { error: unknown; onRetry: () => vo
 
 const absentFromCatalogue = (asset: MediuxAsset) => asset.reason === "not_in_library";
 
-/** Chips for a collapsed card, from the card's own counts (before any preview loads). */
-function countChips(card: MediuxSetCard): string[] {
-  const c = card.counts ?? {};
-  const chips: string[] = [];
-  if (c.poster) chips.push(t("Poster"));
-  if (c.backdrop) chips.push(t("Backdrop"));
-  if (c.seasonPosters) chips.push(tn(c.seasonPosters, "{count} Season", "{count} Seasons"));
-  if (c.titleCards) chips.push(tn(c.titleCards, "{count} Title Card", "{count} Title Cards"));
-  if (c.collectionPosters)
-    chips.push(tn(c.collectionPosters, "{count} Movie Poster", "{count} Movie Posters"));
-  if (c.logo) chips.push(t("ClearLogo"));
-  return chips;
+type GalleryKind = "poster" | "backdrop" | "season_poster" | "title_card";
+
+const galleryKinds: GalleryKind[] = ["poster", "backdrop", "season_poster", "title_card"];
+
+function galleryLabel(kind: GalleryKind) {
+  switch (kind) {
+    case "poster":
+      return t("Posters");
+    case "backdrop":
+      return t("Backdrops");
+    case "season_poster":
+      return t("Season Posters");
+    case "title_card":
+      return t("Episode Title Cards");
+  }
 }
 
 /**
@@ -146,6 +126,8 @@ function assetsFromApplication(app: MediuxApplication): MediuxAsset[] {
     id: a.assetId,
     setId: app.setId,
     kind: a.kind,
+    creator: a.creator,
+    mediuxAttribution: a.mediuxAttribution,
     targetKey: a.targetKey,
     targetLabel: a.targetLabel,
     imageUrl: a.imageUrl,
@@ -180,7 +162,6 @@ type Expanded = {
   error: unknown;
   loading: boolean;
   selected: Set<string>;
-  autoSync: boolean;
   skipTitleOverlays: boolean;
 };
 
@@ -204,6 +185,14 @@ export function MediuxSets({
 }) {
   const filterId = useId();
   const [filter, setFilter] = useState("");
+  const [galleryKind, setGalleryKind] = useState<GalleryKind>("poster");
+  const [missingThumbs, setMissingThumbs] = useState<Set<string>>(() => new Set());
+  const [thumbCreators, setThumbCreators] = useState<Record<string, string>>({});
+  const root = useRef<HTMLDivElement>(null);
+  const back = useRef<HTMLButtonElement>(null);
+  const previousTile = useRef<HTMLElement | null>(null);
+  const galleryScroll = useRef(0);
+
   const debounced = useDebouncedValue(filter, 250);
   const query = useMemo(() => parseSetFilter(debounced), [debounced]);
   const [extra, setExtra] = useState<MediuxSetCard[]>([]);
@@ -237,6 +226,11 @@ export function MediuxSets({
 
   useEffect(() => {
     setExpanded(null);
+    galleryScroll.current = 0;
+    previousTile.current = null;
+    setGalleryKind("poster");
+    setMissingThumbs(new Set());
+    setThumbCreators({});
     setImported([]);
     setActionError(null);
     setNotice(null);
@@ -284,11 +278,12 @@ export function MediuxSets({
   ) => {
     const key = cardKey(card);
     setNotice(null);
-    if (expanded?.key === key && !known) {
-      setExpanded(null);
-      return;
-    }
     previewCtl.current?.abort();
+    if (!expanded) {
+      galleryScroll.current = root.current?.closest(".artwork-drawer-scroll")?.scrollTop ?? 0;
+      previousTile.current =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    }
     const app = appBySet.get(key);
     setActionError(null);
     setConflicts([]);
@@ -299,15 +294,12 @@ export function MediuxSets({
       error: null,
       loading: !known,
       selected: known ? defaultSelection(known, app) : new Set(),
-      autoSync: app ? app.autoSync && app.syncAvailable : true,
       skipTitleOverlays: app ? app.skipTitleOverlays : true,
     };
-    if (known && !known.syncAvailable) base.autoSync = false;
     // Pasted YAML isn't stored: there is no set to preview again ("0" is not a set).
     const pasted = isPastedSet(card.setId) && !input;
     if (pasted) {
       base.loading = false;
-      base.autoSync = false;
     }
     setExpanded(base);
     if (known || pasted) return;
@@ -337,7 +329,6 @@ export function MediuxSets({
                 stale: false,
                 loading: false,
                 selected: select(preview, cur.selected),
-                autoSync: preview.syncAvailable ? cur.autoSync : false,
               }
             : cur,
         );
@@ -352,6 +343,22 @@ export function MediuxSets({
   // The card open right now, for actions that finish after it changed.
   const openKey = useRef<string | null>(null);
   openKey.current = expanded?.key ?? null;
+
+  const detailOpen = expanded !== null;
+  useLayoutEffect(() => {
+    const scroll = root.current?.closest(".artwork-drawer-scroll");
+    if (scroll) scroll.scrollTop = detailOpen ? 0 : galleryScroll.current;
+    if (detailOpen) back.current?.focus({ preventScroll: true });
+    else previousTile.current?.focus({ preventScroll: true });
+  }, [detailOpen]);
+
+  const closeDetail = () => {
+    previewCtl.current?.abort();
+    setExpanded(null);
+    setNotice(null);
+    setActionError(null);
+    setConflicts([]);
+  };
 
   /**
    * A preview ID is good for one apply, and only while the artwork it was
@@ -399,7 +406,7 @@ export function MediuxSets({
       setImported((cur) => cur.filter((c) => cardKey(c) !== expanded.key));
       setExpanded((cur) =>
         cur?.key === expanded.key
-          ? { ...cur, key: viewKey, card: { ...cur.card, viewKey }, preview: null, autoSync: false }
+          ? { ...cur, key: viewKey, card: { ...cur.card, viewKey }, preview: null }
           : cur,
       );
     }
@@ -413,8 +420,8 @@ export function MediuxSets({
     onApplied();
   };
 
-  const apply = async () => {
-    if (!expanded?.preview || expanded.stale) return;
+  const apply = async (assetIds: Iterable<string> = expanded?.selected ?? []) => {
+    if (!expanded?.preview || expanded.stale || busy) return;
     setBusy("apply");
     setActionError(null);
     setNotice(null);
@@ -422,12 +429,12 @@ export function MediuxSets({
     try {
       const res = await mediuxApi.apply({
         previewId: expanded.preview.previewId,
-        assetIds: [...expanded.selected],
-        autoSync: expanded.autoSync,
+        assetIds: [...assetIds],
+        autoSync: false,
         skipTitleOverlays: expanded.skipTitleOverlays,
       });
       refreshAfter(res.application);
-      renewPreview(expanded);
+      renewPreview(expanded, (preview) => keepSelection(preview, new Set(assetIds)));
       setNotice({
         message: t("MediUX set applied"),
         detail: t("by {creator}", { creator: expanded.card.creator.username }),
@@ -482,16 +489,35 @@ export function MediuxSets({
     }
   };
 
-  const syncNow = async () => {
-    if (!expandedApp) return;
+  const checkForUpdates = async () => {
+    if (!expandedApp || !expanded || busy) return;
     setBusy("sync");
     setActionError(null);
     setNotice(null);
+    setConflicts([]);
     try {
       const res = await mediuxApi.sync(expandedApp.id);
+      if (openKey.current !== expanded.key) return;
+      if (res.preview) {
+        const preview = res.preview;
+        previewCtl.current?.abort();
+        setExpanded((cur) =>
+          cur?.key === expanded.key
+            ? {
+                ...cur,
+                preview,
+                selected: onePerSlot(
+                  preview.assets,
+                  keepSelection(preview, new Set(res.changedAssetIds)),
+                ),
+                loading: false,
+                stale: false,
+                error: null,
+              }
+            : cur,
+        );
+      }
       setConflicts(res.conflicts ?? []);
-      refreshAfter(res.application);
-      if (expanded) renewPreview(expanded, (preview) => appliedSelection(preview, res.application));
       setNotice({
         message: res.changed
           ? tn(res.changed, "{count} new image from MediUX", "{count} new images from MediUX")
@@ -504,97 +530,89 @@ export function MediuxSets({
     }
   };
 
-  const updateApp = async (patch: { autoSync?: boolean; skipTitleOverlays?: boolean }) => {
-    setExpanded((cur) => (cur ? { ...cur, ...patch } : cur));
+  const updateApp = async (skipTitleOverlays: boolean) => {
+    setExpanded((cur) => (cur ? { ...cur, skipTitleOverlays } : cur));
     if (!expandedApp) return;
     try {
-      const res = await mediuxApi.update(expandedApp.id, patch);
+      const res = await mediuxApi.update(expandedApp.id, { skipTitleOverlays });
       refreshAfter(res.application);
     } catch (e) {
       setExpanded((cur) =>
-        cur
-          ? {
-              ...cur,
-              autoSync: expandedApp.autoSync,
-              skipTitleOverlays: expandedApp.skipTitleOverlays,
-            }
-          : cur,
+        cur ? { ...cur, skipTitleOverlays: expandedApp.skipTitleOverlays } : cur,
       );
       setActionError(e);
     }
   };
 
-  const footerButtons = (
-    <div className="flex w-full flex-wrap items-center justify-between gap-2">
-      <Button
-        variant="outline"
-        disabled={!expandedApp || busy != null}
-        onClick={() => void revert()}
-      >
-        <RotateCcw size={14} aria-hidden="true" />
-        {busy === "revert" ? t("Restoring…") : t("Revert set")}
-      </Button>
-      <div className="flex flex-wrap gap-2">
-        {expandedApp ? (
-          <Button
-            variant="outline"
-            disabled={!expandedApp.syncAvailable || busy != null}
-            onClick={() => void syncNow()}
-          >
-            {busy === "sync" ? t("Checking…") : t("Sync now")}
-          </Button>
-        ) : null}
-        <Button
-          disabled={
-            !expanded?.preview ||
-            expanded.stale ||
-            expanded.error != null ||
-            expanded.selected.size === 0 ||
-            busy != null
-          }
-          onClick={() => void apply()}
-        >
-          {busy === "apply" ? t("Applying…") : t("Apply set")}
-        </Button>
-      </div>
-    </div>
-  );
+  const galleryCards = cards.flatMap((card) => {
+    const key = cardKey(card);
+    const app = appBySet.get(key);
+    const matchesKind = (kind: MediuxAssetKind) =>
+      kind === galleryKind || (galleryKind === "poster" && kind === "collection_poster");
+    const thumb = card.thumbs?.find((image) => matchesKind(image.kind));
+    const stored = app?.assets.find(
+      (asset) => asset.status === "applied" && matchesKind(asset.kind),
+    );
+    const identity = `${key}:${galleryKind}`;
+    const storedCreator = stored?.mediuxAttribution?.creatorUsername ?? stored?.creator?.username;
+    const useStored = Boolean(stored?.imageUrl && storedCreator);
+    const initialCreator = thumb?.creatorUsername ?? card.creator.username;
+    const describeSrc = useStored ? undefined : thumb?.describeUrl;
+    const imageUrl = useStored
+      ? stored?.imageUrl
+      : !missingThumbs.has(identity) && (initialCreator || describeSrc)
+        ? thumb?.imageUrl
+        : undefined;
+    if (!imageUrl && !app) return [];
+    const creator = useStored ? storedCreator : (thumbCreators[identity] ?? initialCreator);
+    return [
+      {
+        card,
+        identity,
+        imageUrl,
+        creator,
+        describeSrc,
+        placeholderSrc: useStored ? undefined : thumb?.placeholderUrl,
+      },
+    ];
+  });
+  const landscape = galleryKind === "backdrop" || galleryKind === "title_card";
 
   const content = (
-    <div className="space-y-3">
+    <div ref={root} className="space-y-3">
       {importOpen ? (
         <ImportPanel
           targetKey={targetKey}
           onCancel={() => onImportOpenChange(false)}
           onPreview={(preview, input) => {
             onImportOpenChange(false);
-            const card: SetCard = isPastedSet(preview.set.setId)
-              ? { ...preview.set, viewKey: `yaml:preview:${preview.previewId}` }
-              : preview.set;
+            const card: SetCard = {
+              ...preview.set,
+              thumbs: galleryKinds.flatMap((kind) => {
+                const asset = preview.assets.find((entry) => entry.kind === kind && entry.allowed);
+                const creatorUsername =
+                  asset?.mediuxAttribution?.creatorUsername ?? asset?.creator?.username;
+                return asset && creatorUsername
+                  ? [
+                      {
+                        kind,
+                        label: asset.targetLabel,
+                        imageUrl: asset.imageUrl,
+                        placeholderUrl: asset.placeholderUrl,
+                        creatorUsername,
+                      },
+                    ]
+                  : [];
+              }),
+              viewKey: isPastedSet(preview.set.setId)
+                ? `yaml:preview:${preview.previewId}`
+                : undefined,
+            };
             setImported((cur) => [card, ...cur.filter((c) => cardKey(c) !== cardKey(card))]);
             openCard(card, input, preview);
           }}
         />
       ) : null}
-
-      <div className="relative">
-        <label htmlFor={filterId} className="sr-only">
-          {t("Filter MediUX sets")}
-        </label>
-        <Search
-          size={14}
-          aria-hidden="true"
-          className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-fg-subtle"
-        />
-        <input
-          id={filterId}
-          type="search"
-          value={filter}
-          onChange={(e) => setFilter(e.target.value)}
-          placeholder={t("Filter by creator, language, textless…")}
-          className="h-9 w-full rounded-lg border border-border bg-surface pl-8 pr-3 text-sm text-fg shadow-xs placeholder:text-fg-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-        />
-      </div>
 
       {actionError && !(actionError instanceof ApiError && actionError.code === "edited_after") ? (
         <MutationError error={actionError} />
@@ -613,86 +631,213 @@ export function MediuxSets({
         </p>
       ) : null}
 
-      {sets.error && !cards.length ? (
-        <MediuxLoadError error={sets.error} onRetry={() => void sets.reload()} />
-      ) : sets.loading && !cards.length ? (
-        <div className="py-10 text-center">
-          <Spinner size={20} label={t("Loading MediUX sets")} />
-        </div>
-      ) : !cards.length ? (
-        <p className="py-8 text-center text-sm text-fg-muted">
-          {debounced.trim()
-            ? t("No MediUX sets match this filter.")
-            : t("MediUX has no sets for this title yet.")}
-        </p>
-      ) : (
-        <ul className="space-y-2" aria-label={t("MediUX sets")}>
-          {cards.map((card) => {
-            const key = cardKey(card);
-            const open = expanded?.key === key;
-            return (
-              <li key={key}>
-                {open && expanded ? (
-                  <ExpandedSet
-                    card={card}
-                    state={expanded}
-                    app={expandedApp}
-                    conflicts={conflicts}
-                    busy={busy != null}
-                    onCollapse={() => {
-                      setExpanded(null);
-                      setNotice(null);
-                    }}
-                    onRetry={() => {
-                      setExpanded({ ...expanded, error: null, loading: true });
-                      loadPreview(
-                        key,
-                        { input: card.setId, setType: card.setType },
-                        expanded.preview
-                          ? keepSelection
-                          : (preview) => defaultSelection(preview, expandedApp),
-                      );
-                    }}
-                    onSelect={(selected) =>
-                      setExpanded((cur) => (cur ? { ...cur, selected } : cur))
-                    }
-                    onAutoSync={(autoSync) => void updateApp({ autoSync })}
-                    onSkipTitles={(skipTitleOverlays) => void updateApp({ skipTitleOverlays })}
-                    onRevertAsset={(id) => void revert([id])}
-                  />
-                ) : (
-                  <CollapsedSet card={card} onOpen={() => openCard(card)} />
-                )}
-              </li>
-            );
-          })}
-        </ul>
-      )}
-
-      {cursor ? (
-        <div className="flex justify-center">
-          <Button variant="ghost" size="sm" disabled={loadingMore} onClick={() => void loadMore()}>
-            {loadingMore ? t("Loading…") : t("Show more sets")}
+      <div hidden={detailOpen} className="space-y-3">
+        <ArtworkGalleryFilters className="min-w-0 flex-nowrap gap-2">
+          <label htmlFor={`${filterId}-kind`} className="sr-only">
+            {t("Artwork type")}
+          </label>
+          <select
+            id={`${filterId}-kind`}
+            value={galleryKind}
+            onChange={(event) => setGalleryKind(event.currentTarget.value as GalleryKind)}
+            className="h-9 max-w-[50%] shrink-0 rounded-lg border border-border bg-surface px-2 text-sm text-fg focus-visible:ring-2 focus-visible:ring-ring/50"
+          >
+            {galleryKinds.map((kind) => (
+              <option key={kind} value={kind}>
+                {galleryLabel(kind)}
+              </option>
+            ))}
+          </select>
+          <div className="relative min-w-0 flex-1">
+            <label htmlFor={filterId} className="sr-only">
+              {t("Filter MediUX sets")}
+            </label>
+            <Search
+              size={14}
+              aria-hidden="true"
+              className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-fg-subtle"
+            />
+            <input
+              id={filterId}
+              type="search"
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+              placeholder={t("Filter by creator, language, textless…")}
+              className="h-9 w-full rounded-lg border border-border bg-surface pl-8 pr-3 text-sm text-fg shadow-xs placeholder:text-fg-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+            />
+          </div>
+        </ArtworkGalleryFilters>
+        {sets.error && !cards.length ? (
+          <MediuxLoadError error={sets.error} onRetry={() => void sets.reload()} />
+        ) : sets.loading && !galleryCards.length ? (
+          <div className="py-10 text-center">
+            <Spinner size={20} label={t("Loading MediUX sets")} />
+          </div>
+        ) : !galleryCards.length ? (
+          <p className="py-8 text-center text-sm text-fg-muted">
+            {debounced.trim()
+              ? t("No MediUX sets match this filter.")
+              : cards.length
+                ? t("No artwork of this type.")
+                : t("MediUX has no sets for this title yet.")}
+          </p>
+        ) : (
+          <ArtworkGallery columns={landscape ? 2 : 4} label={t("MediUX sets")}>
+            {galleryCards.map(
+              ({ card, identity, imageUrl, creator, describeSrc, placeholderSrc }) => (
+                <ArtworkGalleryTile
+                  key={identity}
+                  action={{
+                    "aria-label": creator
+                      ? t("{title} by {creator}", { title: card.title, creator })
+                      : card.title,
+                    onClick: (event) => {
+                      event.currentTarget.focus({ preventScroll: true });
+                      openCard(card);
+                    },
+                  }}
+                  selected={Boolean(card.application)}
+                  marker={card.application ? t("Applied") : null}
+                  image={
+                    imageUrl ? (
+                      <MediuxThumbnail
+                        src={imageUrl}
+                        identity={`${identity}:${imageUrl}`}
+                        alt={card.title}
+                        describeSrc={describeSrc}
+                        placeholderSrc={placeholderSrc}
+                        requireCreator={Boolean(describeSrc && !creator)}
+                        onCreator={(username) =>
+                          setThumbCreators((previous) => ({ ...previous, [identity]: username }))
+                        }
+                        className={landscape ? "aspect-video" : "aspect-[2/3]"}
+                        onMissing={() =>
+                          setMissingThumbs((current) => new Set(current).add(identity))
+                        }
+                      />
+                    ) : (
+                      <div
+                        className={cn(
+                          "grid place-items-center bg-bg-subtle p-2 text-center text-sm font-medium",
+                          landscape ? "aspect-video" : "aspect-[2/3]",
+                        )}
+                      >
+                        {card.title}
+                      </div>
+                    )
+                  }
+                  caption={
+                    creator ? (
+                      <p className="px-0.5 text-xs break-words text-fg-muted">
+                        {t("by {creator}", { creator })}
+                      </p>
+                    ) : null
+                  }
+                />
+              ),
+            )}
+          </ArtworkGallery>
+        )}
+        {cursor ? (
+          <div className="flex justify-center">
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={loadingMore}
+              onClick={() => void loadMore()}
+            >
+              {loadingMore ? t("Loading…") : t("Show more sets")}
+            </Button>
+          </div>
+        ) : null}
+      </div>
+      {expanded ? (
+        <>
+          <Button
+            ref={back}
+            variant="ghost"
+            size="sm"
+            disabled={busy != null}
+            onClick={closeDetail}
+          >
+            <ArrowLeft size={14} aria-hidden="true" />
+            {t("Back to gallery")}
           </Button>
-        </div>
+          <SetDetail
+            state={expanded}
+            app={expandedApp}
+            conflicts={conflicts}
+            busy={busy != null}
+            onRetry={() => {
+              setExpanded({ ...expanded, error: null, loading: true });
+              loadPreview(
+                expanded.key,
+                { input: expanded.card.setId, setType: expanded.card.setType },
+                expanded.preview
+                  ? keepSelection
+                  : (preview) => defaultSelection(preview, expandedApp),
+              );
+            }}
+            onSelect={(selected) => setExpanded((cur) => (cur ? { ...cur, selected } : cur))}
+            onSkipTitles={(skip) => void updateApp(skip)}
+            onRevertAsset={(id) => void revert([id])}
+            onApplyOnly={(id) => void apply([id])}
+          />
+          {footer
+            ? createPortal(
+                <div className="w-full space-y-2">
+                  <div role="status" aria-atomic="true" className="text-xs text-fg-muted">
+                    {notice ? (
+                      <p>
+                        <span className="font-medium text-fg">{notice.message}</span>
+                        {notice.detail ? <span> · {notice.detail}</span> : null}
+                      </p>
+                    ) : null}
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    {expandedApp ? (
+                      <div className="flex flex-wrap gap-2">
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={busy != null}
+                          onClick={() => void revert()}
+                        >
+                          <RotateCcw size={14} aria-hidden="true" />
+                          {busy === "revert" ? t("Restoring…") : t("Restore previous artwork")}
+                        </Button>
+                        {expandedApp.syncAvailable ? (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={busy != null}
+                            onClick={() => void checkForUpdates()}
+                          >
+                            {busy === "sync" ? t("Checking…") : t("Check for updates")}
+                          </Button>
+                        ) : null}
+                      </div>
+                    ) : null}
+                    <Button
+                      className="ml-auto"
+                      disabled={
+                        !expanded.preview ||
+                        expanded.stale ||
+                        expanded.error != null ||
+                        expanded.selected.size === 0 ||
+                        busy != null
+                      }
+                      onClick={() => void apply()}
+                    >
+                      {busy === "apply" ? t("Applying…") : t("Apply set")}
+                    </Button>
+                  </div>
+                </div>,
+                footer,
+              )
+            : null}
+        </>
       ) : null}
-
-      {footer
-        ? createPortal(
-            <div className="w-full">
-              <div role="status" aria-atomic="true" className="text-xs text-fg-muted">
-                {notice ? (
-                  <p className="pb-2">
-                    <span className="font-medium text-fg">{notice.message}</span>
-                    {notice.detail ? <span> · {notice.detail}</span> : null}
-                  </p>
-                ) : null}
-              </div>
-              {footerButtons}
-            </div>,
-            footer,
-          )
-        : null}
     </div>
   );
   return <MediuxThumbnailScope>{content}</MediuxThumbnailScope>;
@@ -710,234 +855,91 @@ function conflictList(e: unknown): MediuxConflict[] {
     : [{ assetId: "", reason: "edited_after" }];
 }
 
-function AppliedBadge({ application }: { application: MediuxSetCard["application"] }) {
-  if (!application) return null;
-  return (
-    <Badge variant="success" className="shrink-0">
-      {application.autoSync ? t("Applied · Auto-sync") : t("Applied")}
-    </Badge>
-  );
-}
-
-function CollapsedSet({ card, onOpen }: { card: SetCard; onOpen: () => void }) {
-  return (
-    <button
-      type="button"
-      aria-expanded={false}
-      onClick={onOpen}
-      className="flex w-full flex-wrap items-center gap-2 rounded-xl border border-border bg-surface px-4 py-3 text-left transition-colors hover:border-border-strong hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-    >
-      <span className="text-sm text-fg-muted">
-        {t("by")} <span className="font-semibold text-fg">{card.creator.username}</span>
-      </span>
-      <AppliedBadge application={card.application} />
-      {card.setType === "collection" || card.setType === "boxset" ? (
-        <Badge variant="info">{setTypeLabel(card.setType)}</Badge>
-      ) : null}
-      {card.textless ? <Badge variant="outline">{t("Textless")}</Badge> : null}
-      {countChips(card).map((chip) => (
-        <Badge key={chip} variant="outline" className="font-normal">
-          {chip}
-        </Badge>
-      ))}
-      <ChevronRight size={14} aria-hidden="true" className="ml-auto text-fg-subtle" />
-    </button>
-  );
-}
-
-function ExpandedSet({
-  card,
+function SetDetail({
   state,
   app,
   conflicts,
   busy,
-  onCollapse,
   onRetry,
   onSelect,
-  onAutoSync,
   onSkipTitles,
   onRevertAsset,
+  onApplyOnly,
 }: {
-  card: SetCard;
   state: Expanded;
   app: MediuxApplication | undefined;
   conflicts: MediuxConflict[];
   busy: boolean;
-  onCollapse: () => void;
   onRetry: () => void;
   onSelect: (selected: Set<string>) => void;
-  onAutoSync: (on: boolean) => void;
   onSkipTitles: (on: boolean) => void;
   onRevertAsset: (assetId: string) => void;
+  onApplyOnly: (assetId: string) => void;
 }) {
-  const { preview } = state;
+  const { card, preview } = state;
   const headingId = useId();
   const pasted = isPastedSet(card.setId);
-  const assets = preview?.assets ?? (pasted && app ? assetsFromApplication(app) : []);
-  const groups = MEDIUX_GROUPS.map((kind) => ({
-    kind,
-    all: assets.filter((a) => a.kind === kind),
-    allowed: assets.filter((a) => a.kind === kind && a.allowed),
-  })).filter((g) => g.all.length > 0);
-  const catalogueAssets = assets.filter((asset) => !absentFromCatalogue(asset));
-  const thumbs = [
-    catalogueAssets.find((a) => a.kind === "poster" || a.kind === "collection_poster"),
-    catalogueAssets.find((a) => a.kind === "season_poster"),
-    catalogueAssets.find((a) => a.kind === "title_card" || a.kind === "backdrop"),
-  ].filter((asset): asset is MediuxAsset => Boolean(asset));
+  const assets = preview?.assets ?? (app ? assetsFromApplication(app) : []);
   const statusById = new Map(app?.assets.map((a) => [a.assetId, a.status]) ?? []);
   const conflictIds = new Set(conflicts.map((c) => c.assetId));
-  const syncAvailable = preview
-    ? preview.syncAvailable && (!app || app.syncAvailable)
-    : (app?.syncAvailable ?? false);
-
-  const toggleGroup = (ids: string[], on: boolean) => {
-    const next = new Set(state.selected);
-    for (const id of ids) {
-      if (on) next.add(id);
-      else next.delete(id);
-    }
-    onSelect(on ? onePerSlot(assets, next, state.selected) : next);
-  };
 
   return (
-    <section
-      aria-labelledby={headingId}
-      className="space-y-4 rounded-xl border border-primary/70 bg-surface p-4 shadow-sm ring-1 ring-primary/30"
-    >
+    <section aria-labelledby={headingId} className="space-y-4">
       <header className="flex flex-wrap items-center gap-2">
-        <button
-          type="button"
-          aria-expanded
-          onClick={onCollapse}
-          className="rounded text-left text-sm text-fg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-        >
-          <span id={headingId}>
-            {t("by")} <span className="font-semibold text-fg">{card.creator.username}</span>
-          </span>
-        </button>
-        <AppliedBadge application={card.application} />
-        {card.setType !== "show" && card.setType !== "movie" ? (
-          <Badge variant="info">{setTypeLabel(card.setType)}</Badge>
-        ) : null}
-        <span className="ml-auto font-mono text-xs text-fg-subtle">
-          {pasted ? t("Pasted YAML") : `#${card.setId}`}
-        </span>
-      </header>
-
-      {thumbs.length ? (
-        <div className="flex gap-2">
-          {thumbs.slice(0, 3).map((thumb) => {
-            const landscape = thumb.kind === "title_card" || thumb.kind === "backdrop";
-            return (
-              <figure
-                key={thumb.id}
-                className={cn(
-                  "relative h-28 min-w-0 shrink overflow-hidden rounded-lg bg-bg-subtle sm:h-32",
-                  landscape ? "aspect-video" : "aspect-[2/3]",
-                )}
-              >
-                <MediuxThumbnail
-                  src={thumb.imageUrl}
-                  identity={thumb.id}
-                  alt={thumb.targetLabel}
-                  className="h-full w-full"
-                  imgClassName="object-cover"
-                />
-                {thumb.kind !== "poster" && thumb.kind !== "collection_poster" ? (
-                  <figcaption className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 to-transparent px-2 pb-1.5 pt-4 text-[11px] font-medium text-white">
-                    {thumb.targetLabel}
-                  </figcaption>
-                ) : null}
-              </figure>
-            );
-          })}
+        <div className="min-w-0">
+          <h3 id={headingId} className="break-words text-base font-semibold text-fg">
+            {card.title}
+          </h3>
+          <p className="text-sm text-fg-muted">
+            {t("by {creator}", { creator: card.creator.username })}
+          </p>
         </div>
-      ) : null}
+        {app ? <Badge variant="success">{t("Applied")}</Badge> : null}
+      </header>
 
       {state.error ? <MediuxLoadError error={state.error} onRetry={onRetry} /> : null}
       {state.loading && !preview ? (
-        <div className="py-4 text-center">
+        <div className="py-10 text-center">
           <Spinner size={18} label={t("Loading set images")} />
         </div>
-      ) : preview || !state.error ? (
+      ) : null}
+      {pasted && !preview && app ? (
+        <p className="text-xs text-fg-muted">
+          {t("Pasted YAML isn't kept. Paste it again to change which images are applied.")}
+        </p>
+      ) : null}
+      {assets.length ? (
         <>
-          {pasted && !preview ? null : (
-            <fieldset className="grid grid-cols-1 gap-x-4 gap-y-2.5 sm:grid-cols-2">
-              <legend className="sr-only">{t("Images to apply")}</legend>
-              {groups.map((g) => {
-                const ids = g.allowed.map((a) => a.id);
-                const picked = ids.filter((id) => state.selected.has(id)).length;
-                const slots = new Set(g.allowed.map(assetSlot)).size;
-                const plural =
-                  g.kind === "season_poster" ||
-                  g.kind === "title_card" ||
-                  g.kind === "collection_poster";
-                return (
-                  <GroupCheckbox
-                    key={g.kind}
-                    label={groupLabel(g.kind, plural ? g.allowed.length : undefined)}
-                    checked={picked > 0 && picked === slots}
-                    indeterminate={picked > 0 && picked < slots}
-                    disabled={ids.length === 0 || busy}
-                    onChange={(on) => toggleGroup(ids, on)}
-                  />
-                );
+          {preview ? (
+            <p className="text-sm text-fg-muted">
+              {t("Choose images ({selected} of {total})", {
+                selected: String(state.selected.size),
+                total: String(assets.filter((a) => a.allowed).length),
               })}
-            </fieldset>
-          )}
-
-          {pasted && !preview ? (
-            <p className="text-xs text-fg-muted">
-              {t("Pasted YAML isn't kept. Paste it again to change which images are applied.")}
             </p>
           ) : null}
-
           <AssetChooser
             assets={assets}
-            currentRevision={preview?.previewId}
-            previewStale={state.stale === true}
             selected={state.selected}
             statusById={statusById}
             conflictIds={conflictIds}
             busy={busy}
+            canApply={Boolean(preview && !state.stale && !state.error)}
             canRevert={Boolean(app)}
             onSelect={onSelect}
             onRevert={onRevertAsset}
+            onApplyOnly={onApplyOnly}
           />
-
-          <div className="space-y-2.5 border-t border-border pt-3">
-            <div className="flex items-center justify-between gap-3 text-sm text-fg">
-              <label htmlFor={`${headingId}-sync`} className="cursor-pointer">
-                {card.setType === "show" || card.setType === "boxset"
-                  ? t("Auto-sync new seasons & episode cards")
-                  : t("Auto-sync updates to this set")}
-                {!syncAvailable ? (
-                  <span className="block text-xs text-fg-muted">
-                    {pasted
-                      ? t("Pasted YAML can't be checked for new images.")
-                      : t("This set can't be checked for new images.")}
-                  </span>
-                ) : null}
-              </label>
-              <Switch
-                id={`${headingId}-sync`}
-                checked={syncAvailable && state.autoSync}
-                disabled={!syncAvailable || busy}
-                onChange={(e) => onAutoSync(e.currentTarget.checked)}
-              />
-            </div>
-            <div className="flex items-center justify-between gap-3 text-sm text-fg">
-              <label htmlFor={`${headingId}-skip`} className="cursor-pointer">
-                {t("Skip title/logo overlays on MediUX art")}
-              </label>
-              <Switch
-                id={`${headingId}-skip`}
-                checked={state.skipTitleOverlays}
-                disabled={busy}
-                onChange={(e) => onSkipTitles(e.currentTarget.checked)}
-              />
-            </div>
+          <div className="flex items-center justify-between gap-3 border-t border-border pt-3 text-sm text-fg">
+            <label htmlFor={`${headingId}-skip`} className="cursor-pointer">
+              {t("Skip title/logo overlays on MediUX art")}
+            </label>
+            <Switch
+              id={`${headingId}-skip`}
+              checked={state.skipTitleOverlays}
+              disabled={busy}
+              onChange={(e) => onSkipTitles(e.currentTarget.checked)}
+            />
           </div>
         </>
       ) : null}
@@ -945,63 +947,31 @@ function ExpandedSet({
   );
 }
 
-function GroupCheckbox({
-  label,
-  checked,
-  indeterminate,
-  disabled,
-  onChange,
-}: {
-  label: string;
-  checked: boolean;
-  indeterminate: boolean;
-  disabled: boolean;
-  onChange: (on: boolean) => void;
-}) {
-  const ref = useRef<HTMLInputElement>(null);
-  useEffect(() => {
-    if (ref.current) ref.current.indeterminate = indeterminate;
-  }, [indeterminate]);
-  return (
-    <label className={cn("flex items-center gap-2 text-sm text-fg", disabled && "opacity-60")}>
-      <Checkbox
-        ref={ref}
-        checked={checked}
-        disabled={disabled}
-        aria-checked={indeterminate ? "mixed" : checked}
-        onChange={(e) => onChange(e.currentTarget.checked)}
-      />
-      {label}
-    </label>
-  );
-}
-
-/** Per-image choice: every image in the set, by season, with what it replaces. */
+/** Per-image choice, grouped by catalogue subject. */
 function AssetChooser({
   assets,
-  currentRevision,
-  previewStale,
   selected,
   statusById,
   conflictIds,
   busy,
+  canApply,
   canRevert,
   onSelect,
   onRevert,
+  onApplyOnly,
 }: {
   assets: MediuxAsset[];
-  currentRevision?: string;
-  previewStale: boolean;
   selected: Set<string>;
   statusById: Map<string, MediuxAssetStatus>;
   conflictIds: Set<string>;
   busy: boolean;
+  canApply: boolean;
   canRevert: boolean;
   onSelect: (selected: Set<string>) => void;
   onRevert: (assetId: string) => void;
+  onApplyOnly: (assetId: string) => void;
 }) {
   const { locale } = useLocale();
-  const [open, setOpen] = useState(false);
   const [showMissing, setShowMissing] = useState<Set<string>>(new Set());
   const panelId = useId();
   const sections = useMemo(() => {
@@ -1025,7 +995,6 @@ function AssetChooser({
     }
     return out;
   }, [assets, locale]);
-  if (!assets.length || (assets.length === 1 && !absentFromCatalogue(assets[0]!))) return null;
   // Choosing an image replaces any other choice for the same slot.
   const toggle = (id: string) => {
     const next = new Set(selected);
@@ -1041,116 +1010,93 @@ function AssetChooser({
     onSelect(next);
   };
   return (
-    <div>
-      <button
-        type="button"
-        aria-expanded={open}
-        aria-controls={panelId}
-        onClick={() => setOpen((v) => !v)}
-        className="inline-flex items-center gap-1 rounded-md text-sm font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-      >
-        <ChevronRight
-          size={14}
-          aria-hidden="true"
-          className={cn("transition-transform", open && "rotate-90")}
-        />
-        {assets.every((a) => a.reason === "pasted")
-          ? t("Applied images ({count})", { count: String(assets.length) })
-          : t("Choose images ({selected} of {total})", {
-              selected: String(selected.size),
-              total: String(assets.filter((a) => a.allowed).length),
-            })}
-      </button>
-      {open ? (
-        <div id={panelId} className="mt-3 space-y-4">
-          {sections.map((section) => {
-            const missingOpen = showMissing.has(section.key);
-            const missingId = `${panelId}-${section.key}-missing`;
-            const tiles = (items: MediuxAsset[]) => (
-              <ul className="grid grid-cols-4 gap-2 sm:grid-cols-6">
-                {items.map((asset) => (
-                  <AssetTile
-                    key={asset.id}
-                    asset={asset}
-                    currentRevision={currentRevision}
-                    previewStale={previewStale}
-                    selected={selected.has(asset.id)}
-                    status={statusById.get(asset.id)}
-                    conflict={conflictIds.has(asset.id)}
-                    busy={busy}
-                    canRevert={canRevert}
-                    onToggle={() => toggle(asset.id)}
-                    onRevert={() => onRevert(asset.id)}
-                  />
-                ))}
-              </ul>
-            );
-            return (
-              <section key={section.key} aria-label={section.label} className="space-y-2">
-                <h4 className="text-xs font-semibold uppercase tracking-wide text-fg-muted">
-                  {section.label}
-                </h4>
-                {section.items.length ? tiles(section.items) : null}
-                {section.missing.length ? (
-                  <>
-                    <button
-                      type="button"
-                      aria-expanded={missingOpen}
-                      aria-controls={missingId}
-                      className="rounded text-left text-xs text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-                      onClick={() =>
-                        setShowMissing((prev) => {
-                          const next = new Set(prev);
-                          if (next.has(section.key)) next.delete(section.key);
-                          else next.add(section.key);
-                          return next;
-                        })
-                      }
-                    >
-                      {missingOpen
-                        ? t("Hide {count} not in your library", {
-                            count: String(section.missing.length),
-                          })
-                        : t("Show {count} not in your library", {
-                            count: String(section.missing.length),
-                          })}
-                    </button>
-                    <div id={missingId} hidden={!missingOpen}>
-                      {missingOpen ? tiles(section.missing) : null}
-                    </div>
-                  </>
-                ) : null}
-              </section>
-            );
-          })}
-        </div>
-      ) : null}
+    <div className="space-y-5">
+      {sections.map((section) => {
+        const missingOpen = showMissing.has(section.key);
+        const missingId = `${panelId}-${section.key}-missing`;
+        const tiles = (items: MediuxAsset[]) => (
+          <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+            {items.map((asset) => (
+              <AssetTile
+                key={asset.id}
+                asset={asset}
+                selected={selected.has(asset.id)}
+                status={statusById.get(asset.id)}
+                conflict={conflictIds.has(asset.id)}
+                busy={busy}
+                canApply={canApply}
+                canRevert={canRevert}
+                onToggle={() => toggle(asset.id)}
+                onRevert={() => onRevert(asset.id)}
+                onApplyOnly={() => onApplyOnly(asset.id)}
+              />
+            ))}
+          </ul>
+        );
+        return (
+          <section key={section.key} aria-label={section.label} className="space-y-2">
+            <h4 className="text-xs font-semibold uppercase tracking-wide text-fg-muted">
+              {section.label}
+            </h4>
+            {section.items.length ? tiles(section.items) : null}
+            {section.missing.length ? (
+              <>
+                <button
+                  type="button"
+                  aria-expanded={missingOpen}
+                  aria-controls={missingId}
+                  className="rounded text-left text-xs text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                  onClick={() =>
+                    setShowMissing((prev) => {
+                      const next = new Set(prev);
+                      if (next.has(section.key)) next.delete(section.key);
+                      else next.add(section.key);
+                      return next;
+                    })
+                  }
+                >
+                  {missingOpen
+                    ? t("Hide {count} not in your library", {
+                        count: String(section.missing.length),
+                      })
+                    : t("Show {count} not in your library", {
+                        count: String(section.missing.length),
+                      })}
+                </button>
+                <div id={missingId} hidden={!missingOpen}>
+                  {missingOpen ? tiles(section.missing) : null}
+                </div>
+              </>
+            ) : null}
+          </section>
+        );
+      })}
     </div>
   );
 }
 
 function AssetTile({
   asset,
-  currentRevision,
-  previewStale,
   selected,
   status,
   conflict,
   busy,
+  canApply,
   canRevert,
   onToggle,
   onRevert,
+  onApplyOnly,
 }: {
   asset: MediuxAsset;
-  currentRevision?: string;
-  previewStale: boolean;
   selected: boolean;
   status?: MediuxAssetStatus;
   conflict: boolean;
   busy: boolean;
+  canApply: boolean;
   canRevert: boolean;
   onToggle: () => void;
   onRevert: () => void;
+  onApplyOnly: () => void;
 }) {
   const landscape =
     asset.kind === "title_card" || asset.kind === "backdrop" || asset.kind === "logo";
@@ -1158,6 +1104,7 @@ function AssetTile({
   const applied = status === undefined ? asset.applied : status === "applied";
   // Images of a pasted-YAML record: shown for restoring, not for choosing.
   const record = asset.reason === "pasted";
+  const creator = asset.mediuxAttribution?.creatorUsername ?? asset.creator?.username;
   return (
     <li className={cn("min-w-0 space-y-1", landscape && "col-span-2")}>
       <div
@@ -1166,10 +1113,10 @@ function AssetTile({
           record
             ? "border-transparent"
             : !asset.allowed
-              ? "cursor-not-allowed border-transparent opacity-50"
+              ? "border-transparent opacity-60"
               : selected
-                ? "cursor-pointer border-primary"
-                : "cursor-pointer border-transparent",
+                ? "border-primary"
+                : "border-transparent",
           edited && "border-amber-500",
         )}
         title={
@@ -1182,47 +1129,40 @@ function AssetTile({
                 : undefined
         }
       >
-        <MediuxThumbnail
-          src={asset.imageUrl}
-          identity={asset.id}
-          alt={asset.targetLabel}
-          className={landscape ? "aspect-video" : "aspect-[2/3]"}
-          imgClassName={asset.kind === "logo" ? "object-contain" : "object-cover"}
-        />
+        {creator ? (
+          <MediuxThumbnail
+            src={asset.imageUrl}
+            placeholderSrc={asset.placeholderUrl}
+            identity={asset.id}
+            alt={asset.targetLabel}
+            className={landscape ? "aspect-video" : "aspect-[2/3]"}
+          />
+        ) : (
+          <div
+            className={cn(
+              "grid place-items-center bg-bg-subtle p-5 text-center text-xs text-fg-muted",
+              landscape ? "aspect-video" : "aspect-[2/3]",
+            )}
+          >
+            {t("Artwork preview unavailable")}
+          </div>
+        )}
         {record ? null : (
-          <label className="absolute inset-0 cursor-inherit">
+          <label className="pointer-events-none absolute inset-0">
             <Checkbox
-              className="absolute left-1.5 top-1.5"
+              className="pointer-events-auto absolute left-1.5 top-1.5"
               checked={selected}
-              disabled={!asset.allowed || busy}
+              disabled={!asset.allowed || busy || !canApply}
               aria-label={t("Apply {image}", { image: asset.targetLabel })}
               onChange={onToggle}
             />
           </label>
         )}
       </div>
-      <div className="flex min-w-0 flex-wrap items-start justify-between gap-x-2 gap-y-1">
-        <p className="min-w-0 flex-1 basis-16 break-words text-[11px] text-fg-muted">
-          {asset.targetLabel}
-        </p>
-        {!applied && !(previewStale && asset.applied) && asset.current?.imageUrl ? (
-          <figure
-            aria-label={t("Current image")}
-            className="flex max-w-full items-center gap-1 rounded border border-border px-1 py-0.5"
-          >
-            <MediuxThumbnail
-              src={asset.current.imageUrl}
-              compact
-              identity={`${currentRevision}:${asset.current.imageUrl}`}
-              alt={t("Current image for {image}", { image: asset.targetLabel })}
-              className={landscape ? "aspect-video w-9 shrink-0" : "aspect-[2/3] w-5 shrink-0"}
-              imgClassName="object-cover"
-            />
-            <figcaption className="min-w-0 break-words text-[10px] leading-tight text-fg-muted">
-              {t("Current")}
-            </figcaption>
-          </figure>
-        ) : null}
+      <div className="min-w-0 break-words text-xs text-fg-muted">
+        <p className="font-medium text-fg">{asset.targetLabel}</p>
+        {creator ? <p>{t("by {creator}", { creator })}</p> : null}
+        {applied ? <p>{t("Current artwork")}</p> : null}
       </div>
       {record ? (
         status === "reverted" ? (
@@ -1234,6 +1174,16 @@ function AssetTile({
         <p className="text-[11px] text-amber-600 dark:text-amber-400">
           {reasonLabel("edited_after")}
         </p>
+      ) : null}
+      {asset.allowed && canApply && !applied ? (
+        <button
+          type="button"
+          disabled={busy}
+          onClick={onApplyOnly}
+          className="rounded text-left text-xs font-medium text-primary hover:underline disabled:opacity-50"
+        >
+          {t("Use only this image")}
+        </button>
       ) : null}
       {canRevert && status === "applied" ? (
         <button

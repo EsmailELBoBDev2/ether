@@ -46,6 +46,7 @@ import { TmdbCatalogueSettings } from "./TmdbCatalogueSettings";
 import { NewReleasesSettings } from "../libraries/browser/NewReleasesSettings";
 import type { AvailabilityConfig } from "../../lib/types";
 import { OwnerPosters } from "./OwnerPosters";
+import { MediuxIntegration } from "./MediuxIntegration";
 import { PosterAccounts } from "./PosterAccounts";
 import { RatingSources, type RatingSettings } from "../metadata/Ratings";
 import { SimklSettings } from "./SimklIntegration";
@@ -1352,6 +1353,23 @@ export function ConnectedServices({
                   }
                   ownerPosters={ownerPosters}
                   posterCards={posterCards}
+                  mediuxCard={
+                    boot.authenticated && !boot.admins && cfg ? (
+                      <MediuxIntegration
+                        enabled={cfg.mediux?.disabled !== true}
+                        locked={
+                          !!boot.environmentLocks?.["mediux.disabled"] ||
+                          !!boot.locked?.includes("mediux.disabled")
+                        }
+                        onSave={(disabled) =>
+                          config.setData((current) => ({
+                            ...(current ?? cfg),
+                            mediux: { disabled },
+                          }))
+                        }
+                      />
+                    ) : null
+                  }
                   posterSavedNote={posterSavedNote}
                   metadataCards={metadataCards}
                   metadataAttribution={
@@ -1748,6 +1766,7 @@ function ServiceOverview({
   onToggle,
   onSetup,
   posterCards,
+  mediuxCard,
   posterSavedNote,
   metadataCards,
   metadataAttribution,
@@ -1773,6 +1792,7 @@ function ServiceOverview({
   onPlexSetup: (configured: boolean) => void;
   plexServers: ReturnType<typeof usePlexServers>;
   posterCards: ReactNode;
+  mediuxCard: ReactNode;
   posterSavedNote?: ReactNode;
   stored: Record<string, Obj> | null;
   aiStatus: ReturnType<typeof languageModelStatus>;
@@ -1941,6 +1961,7 @@ function ServiceOverview({
           footer={posterSavedNote}
         >
           {posterCards}
+          {mediuxCard}
           {ownerPosters}
           <IntegrationAppCard
             identity={{ id: "ratings", name: t("OMDb and MDBList") }}

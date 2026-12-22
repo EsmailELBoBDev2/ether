@@ -129,6 +129,13 @@ func (a *App) studioOwnerArtwork(ctx context.Context, t *core.Title, kind string
 	return a.artwork.ReadTitleOwnerArtwork(ctx, t, kind)
 }
 
+func (a *App) studioMediuxAttribution(ctx context.Context, t *core.Title, kind string, data []byte) *artwork.MediuxAttribution {
+	if a.artwork == nil {
+		return nil
+	}
+	return a.artwork.MediuxAttribution(ctx, t, kind, data)
+}
+
 func (a *App) studioSkipTitleLayers(ctx context.Context, t *core.Title, kind string) bool {
 	if a.artwork == nil || t.ManualArtwork&studioArtworkBit(kind) == 0 && t.Key.Kind() != core.KindCollection && t.Key.Kind() != core.KindSmart {
 		return false

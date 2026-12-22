@@ -912,6 +912,13 @@ export function PosterEditorCanvas({
     [editingId, liveItems],
   );
 
+  const credit = canvas?.mediuxAttribution;
+  const creatorLink =
+    credit?.creatorURL?.startsWith("https://api.mediux.io/") ||
+    credit?.creatorURL?.startsWith("https://mediux.io/")
+      ? credit.creatorURL
+      : undefined;
+
   return (
     <div
       className="relative flex h-full min-h-0 w-full flex-1 flex-col overflow-hidden"
@@ -985,7 +992,7 @@ export function PosterEditorCanvas({
                   src={canvas.base}
                   alt={title.title}
                   draggable={false}
-                  className="block h-full w-full select-none object-cover"
+                  className={`block h-full w-full select-none ${credit ? "object-contain" : "object-cover"}`}
                 />
                 {liveItems.map((item) => (
                   <img
@@ -1055,6 +1062,24 @@ export function PosterEditorCanvas({
           </div>
         ) : null}
       </StudioViewport>
+      {credit?.creatorUsername ? (
+        <p className="min-w-0 shrink-0 break-words px-4 pb-3 text-center text-xs text-fg-muted">
+          <span>MediUX</span>
+          {" · "}
+          {creatorLink ? (
+            <a
+              className="text-fg underline"
+              href={creatorLink}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              {t("by {creator}", { creator: credit.creatorUsername })}
+            </a>
+          ) : (
+            t("by {creator}", { creator: credit.creatorUsername })
+          )}
+        </p>
+      ) : null}
     </div>
   );
 }

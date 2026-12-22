@@ -54,8 +54,9 @@ func TestUHDChannelNeedsTheServerAndTheViewer(t *testing.T) {
 		}
 		s := testService(t, Options{Transcoder: &pictureTranscoder{hw: uhdHardware, cores: 8, measured: tc.measured}})
 		if tc.failed {
-			s.noteUHDFailure(time.Now())
-			s.noteUHDFailure(time.Now())
+			first := time.Now()
+			s.noteUHDFailure(first)
+			s.noteUHDFailure(first.Add(time.Minute)) // a later start, whatever the clock's resolution
 		}
 		if p := s.newLibraryPicture(true, tc.viewer); p.height != tc.height || p.limit != tc.limit || p.reason == "" {
 			t.Errorf("%s: %dp limit %q reason %q, want %dp %q", tc.name, p.height, p.limit, p.reason, tc.height, tc.limit)
@@ -644,6 +645,8 @@ func TestRepeatedUHDFailuresPauseUHD(t *testing.T) {
 		}
 		s.noteUHDFailure(time.Now())
 		expect("one failure after the pause", false, 1)
+		s.noteUHDFailure(time.Now())
+		expect("a start in the same clock tick as the failure", false, 1)
 	})
 }
 
@@ -676,6 +679,9 @@ func TestOverlappingUHDStartsCountOnce(t *testing.T) {
 	wg.Wait()
 	if s.uhdFailures.paused(time.Now()) {
 		t.Fatal("two channels that failed side by side paused 4K")
+	}
+	for !time.Now().After(s.uhdFailures.last) { // some clocks tick slowly
+		time.Sleep(time.Millisecond)
 	}
 	start("93").broadcast.close()
 	if !s.uhdFailures.paused(time.Now()) {

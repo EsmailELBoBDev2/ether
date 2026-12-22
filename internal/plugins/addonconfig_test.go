@@ -1,7 +1,12 @@
 package plugins
 
 import (
+	"context"
 	"encoding/base64"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"testing"
 )
@@ -85,5 +90,48 @@ func TestAddonConfigRoundTrip(t *testing.T) {
 	// An opaque (encrypted) segment is not mistaken for settings.
 	if _, ok := decodeSegment("D-mSYoc6t9wPXbV0sGnTXoeqtnYkqvz3l0dA"); ok {
 		t.Fatal("opaque segment decoded as settings")
+	}
+}
+
+func TestStremioManifestOnlyPreview(t *testing.T) {
+	m := newTestEnv(t).m
+	src := Source{
+		Kind: "url", URL: "https://addon.example/manifest.json", stremioOnly: true,
+		Manifest: []byte(`{"id":"fixture","version":"1.0.0","name":"Fixture","ether":{}}`),
+	}
+	var validation *ValidationError
+	if _, err := m.PreviewInstall(context.Background(), src); !errors.As(err, &validation) {
+		t.Fatalf("expected a manifest validation error, got %v", err)
+	}
+}
+
+func TestAddonConfigSaveKeepsPlainStremioRecord(t *testing.T) {
+	m := newTestEnv(t).m
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var name string
+		switch r.URL.Path {
+		case "/lang=en/manifest.json":
+			name = "Original"
+		case "/lang=fr/manifest.json":
+			name = "Updated"
+		default:
+			http.NotFound(w, r)
+			return
+		}
+		fmt.Fprintf(w, `{"id":"fixture","version":"1.0.0","name":%q,"resources":["catalog"],"types":["movie"],"catalogs":[{"type":"movie","id":"films","name":"Films"}]}`, name)
+	}))
+	defer srv.Close()
+	m.client = srv.Client()
+	ctx := context.Background()
+	rec, err := m.InstallAddon(ctx, AddonInstall{Link: srv.URL + "/lang=en/manifest.json"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, err := m.SaveAddonConfig(ctx, rec.ID, AddonConfigChange{Link: srv.URL + "/lang=fr/manifest.json"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.ID != rec.ID || saved.Name != "Updated" || !saved.Manifest.IsStremioOnly() {
+		t.Fatalf("unexpected saved record: %s %s", saved.ID, saved.Name)
 	}
 }

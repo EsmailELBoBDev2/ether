@@ -25,6 +25,10 @@ type AddonInstall struct {
 	Exclusive bool
 }
 
+func stremioOnlyError(field string) error {
+	return &ValidationError{Fields: []FieldError{{Field: field, Message: "Use Plugins to install an Ether plugin."}}}
+}
+
 // InstallAddon installs the add-on at link, or finds it when that link is
 // already installed, and switches the requested roles on. A private host
 // is trusted as LAN: the owner pasted it.
@@ -37,7 +41,7 @@ func (m *Manager) InstallAddon(ctx context.Context, in AddonInstall) (Record, er
 	existing, getErr := mgr.Get(ctx, id)
 	created := getErr != nil
 	if created {
-		src := Source{Kind: "url", URL: base, LAN: privateHost(base)}
+		src := Source{Kind: "url", URL: base, LAN: privateHost(base), stremioOnly: true}
 		preview, err := mgr.PreviewInstall(ctx, src)
 		if err != nil && len(in.Offline) > 0 {
 			raw, merr := offlineManifest(base, in.Name, in.Offline)
@@ -124,12 +128,9 @@ func (m *Manager) PreviewAddonURL(ctx context.Context, link string) (id, host st
 	if rec, gerr := m.Get(ctx, id); gerr == nil {
 		return id, host, &rec, rec.Manifest, nil
 	}
-	p, err := m.PreviewInstall(ctx, Source{Kind: "url", URL: base, LAN: privateHost(base)})
+	p, err := m.PreviewInstall(ctx, Source{Kind: "url", URL: base, LAN: privateHost(base), stremioOnly: true})
 	if err != nil {
 		return id, host, nil, Manifest{}, err
-	}
-	if !p.Manifest.IsStremioOnly() {
-		return id, host, nil, Manifest{}, &ValidationError{Fields: []FieldError{{Field: "url", Message: "This link is an Ether plugin, not a Stremio add-on."}}}
 	}
 	return id, host, nil, p.Manifest, nil
 }

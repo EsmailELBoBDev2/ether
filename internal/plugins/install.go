@@ -50,6 +50,8 @@ type Source struct {
 	Verified bool
 	// LAN allows a private-network manifest URL (owner confirmed).
 	LAN bool
+	// stremioOnly allows a remote manifest without an Ether package.
+	stremioOnly bool
 }
 
 // Preview is what the install sheet shows before the owner confirms.
@@ -229,6 +231,14 @@ func (m *Manager) loadSource(ctx context.Context, src Source) (raw json.RawMessa
 			files["manifest.json"] = src.Manifest
 			return src.Manifest, files, nil
 		}
+		if src.stremioOnly {
+			b, _, err := m.loadURLManifest(ctx, src)
+			if err != nil {
+				return nil, nil, err
+			}
+			files["manifest.json"] = b
+			return b, files, nil
+		}
 		if len(src.Pkg) > 0 {
 			if src.SHA256 != "" {
 				if err := verifyArtifactDigest(src.Pkg, src.SHA256); err != nil {
@@ -254,19 +264,9 @@ func (m *Manager) loadSource(ctx context.Context, src Source) (raw json.RawMessa
 		}
 		// Install links are Stremio-style: stremio://, a configure page
 		// or a manifest URL, with configuration in the path or query.
-		base, err := stremio.NormalizeURL(src.URL)
+		b, manURL, err := m.loadURLManifest(ctx, src)
 		if err != nil {
 			return nil, nil, err
-		}
-		manURL := stremio.ManifestURL(base)
-		b, err := m.fetch(ctx, manURL, src.LAN, 1<<20)
-		if err != nil {
-			return nil, nil, err
-		}
-		if src.SHA256 != "" {
-			if err := verifyArtifactDigest(b, src.SHA256); err != nil {
-				return nil, nil, err
-			}
 		}
 		files["manifest.json"] = b
 		// Sibling files the manifest points at (strings, schema, entry)
@@ -275,6 +275,24 @@ func (m *Manager) loadSource(ctx context.Context, src Source) (raw json.RawMessa
 	default:
 		return nil, nil, fmt.Errorf("plugins: unknown source kind %q", src.Kind)
 	}
+}
+
+func (m *Manager) loadURLManifest(ctx context.Context, src Source) ([]byte, string, error) {
+	base, err := stremio.NormalizeURL(src.URL)
+	if err != nil {
+		return nil, "", err
+	}
+	manURL := stremio.ManifestURL(base)
+	b, err := m.fetch(ctx, manURL, src.LAN, 1<<20)
+	if err != nil {
+		return nil, "", err
+	}
+	if src.SHA256 != "" {
+		if err := verifyArtifactDigest(b, src.SHA256); err != nil {
+			return nil, "", err
+		}
+	}
+	return b, manURL, nil
 }
 
 func (m *Manager) fetchSiblings(ctx context.Context, manURL string, manRaw []byte, files map[string][]byte, lan bool) map[string][]byte {
@@ -549,13 +567,14 @@ const (
 )
 
 func previewSourceCacheKey(src Source) string {
-	if len(src.Pkg) > 0 || (src.Kind != "url" && src.Kind != "catalogue") {
+	if len(src.Pkg) > 0 || len(src.Manifest) > 0 || (src.Kind != "url" && src.Kind != "catalogue") {
 		return ""
 	}
 	if strings.TrimSpace(src.URL) == "" {
 		return ""
 	}
-	return src.Kind + "\x00" + strings.TrimSpace(src.URL) + "\x00" + strings.ToLower(strings.TrimSpace(src.SHA256))
+	return fmt.Sprintf("%s\x00%s\x00%s\x00%t\x00%t", src.Kind, strings.TrimSpace(src.URL),
+		strings.ToLower(strings.TrimSpace(src.SHA256)), src.LAN, src.stremioOnly)
 }
 
 func (m *Manager) loadSourceCached(ctx context.Context, src Source) ([]byte, map[string][]byte, error) {
@@ -653,6 +672,9 @@ func (m *Manager) PreviewInstall(ctx context.Context, src Source) (*Preview, err
 	man, err := ParseManifest(raw)
 	if err != nil {
 		return nil, err
+	}
+	if src.stremioOnly && !man.IsStremioOnly() {
+		return nil, stremioOnlyError("url")
 	}
 	if src.Kind == "catalogue" && man.MarketplaceAdult() && !src.catalogueUpdate {
 		if cat, ok := m.getCatalogue().(interface{ ShowAdultContent() bool }); ok && !cat.ShowAdultContent() {
@@ -901,6 +923,9 @@ func (m *Manager) Install(ctx context.Context, p *Preview, opts InstallOptions) 
 		return Record{}, curErr
 	}
 	existing := curErr == nil
+	if p.source.stremioOnly && (!man.IsStremioOnly() || (existing && !cur.Manifest.IsStremioOnly())) {
+		return Record{}, stremioOnlyError("url")
+	}
 	if existing && p.source.Kind == "catalogue" && cur.MarketplaceID != "" && cur.MarketplaceID != p.source.MarketplaceID {
 		return Record{}, ErrNotFound
 	}
@@ -1195,6 +1220,9 @@ func (m *Manager) checkUpdate(ctx context.Context, r Record) (*Preview, bool, er
 	}
 	g, _ := m.store.grants(ctx, id)
 	src := Source{Kind: sourceKind, URL: r.SourceURL, LAN: g.LAN, Verified: r.Verified}
+	if sourceKind == "url" && r.Manifest.IsStremioOnly() {
+		src.stremioOnly = true
+	}
 	if sourceKind == "catalogue" {
 		src.ID = r.ID
 		src.MarketplaceID = r.MarketplaceID

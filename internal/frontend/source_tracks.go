@@ -16,7 +16,7 @@ type SourceTrackRequest struct {
 	Title                                      *Title
 	Media                                      MediaInfo
 	ReleaseID, ReleaseName                     string
-	SourceRevision                             string
+	SourceRevision, PlayID                     string
 	RequestedAt, SourceOpenedAt                time.Time
 	BackgroundUntil                            time.Time // optional wait for a detached detail observer
 	ManualSubtitle, SuppressAutomaticSelection bool
@@ -24,6 +24,10 @@ type SourceTrackRequest struct {
 
 type PreparedSubtitleReader interface {
 	OpenPreparedSubtitle(ctx context.Context, access SessionAccess, playID, id, format string) (io.ReadCloser, string, error)
+}
+
+type PreparedSubtitleStarter interface {
+	StartPreparedSubtitle(access SessionAccess, playID, revision, id string)
 }
 
 func IsPreparedSourceTrack(id string) bool { return core.IsPreparedSourceTrack(id) }

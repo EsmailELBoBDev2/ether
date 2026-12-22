@@ -182,10 +182,10 @@ type startupSubtitle struct {
 func (b *Broker) advertiseStartupSubtitle(ctx context.Context, s *brokerSession, revision string) (core.StreamInfo, bool) {
 	epoch := b.subtitleSourceEpoch(s.playID)
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	live := b.sessions[s.public.ID]
 	if live == nil || live.autoSubtitleIdentity != s.autoSubtitleIdentity || live.playID != s.playID || live.manualSubtitle ||
 		epoch == 0 || live.subtitleStartEpoch != epoch || live.startupSubtitle == nil || live.startupSubtitle.revision != revision {
+		b.mu.Unlock()
 		return core.StreamInfo{}, false
 	}
 	track := copyStream(live.startupSubtitle.track)
@@ -199,6 +199,11 @@ func (b *Broker) advertiseStartupSubtitle(ctx context.Context, s *brokerSession,
 		track.Default = true
 		// The client's echo of the answer's default is routine telemetry.
 		live.opts.SubtitleStream = track.Index
+	}
+	preparedID := live.startupSubtitleID
+	b.mu.Unlock()
+	if track.Default && subtitles.IsPreparedTrack(preparedID) && b.deps.StartPreparedSubtitle != nil {
+		b.deps.StartPreparedSubtitle(s.playID, revision, preparedID)
 	}
 	return track, true
 }

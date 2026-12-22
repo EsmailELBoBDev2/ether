@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +18,7 @@ import (
 type preparedPlexSubtitles struct {
 	testSubtitleCatalog
 	selectByDefault bool
+	materializedURL string
 }
 
 func (c preparedPlexSubtitles) ProjectSourceTracks(_ context.Context, req frontend.SourceTrackRequest) frontend.MediaInfo {
@@ -28,8 +30,14 @@ func (c preparedPlexSubtitles) ProjectSourceTracks(_ context.Context, req fronte
 	if req.RequestedAt.IsZero() {
 		suffix = ".detail"
 	}
-	track := core.StreamInfo{Type: "subtitle", Codec: "srt", Language: "nl", External: true, ExternalURL: core.PreparedSubtitleURLPrefix + "fixture" + suffix,
-		Default: c.selectByDefault && !req.SuppressAutomaticSelection}
+	track := core.StreamInfo{Type: "subtitle", Codec: "srt", Language: "nl", External: true,
+		ExternalURL: core.PreparedSubtitleWireKey(core.PreparedSubtitleURLPrefix + "fixture" + suffix),
+		Default:     c.selectByDefault && !req.SuppressAutomaticSelection, PreparedSubtitleCacheURL: c.materializedURL}
+	if c.materializedURL != "" {
+		info.Streams = slices.DeleteFunc(info.Streams, func(st core.StreamInfo) bool {
+			return st.ExternalURL == c.materializedURL
+		})
+	}
 	info.Streams = append(info.Streams, core.MergeSidecars(info.Streams, []core.StreamInfo{track})...)
 	return info
 }
@@ -76,23 +84,23 @@ func TestFirstPlayQueueAndDecisionOfferProviderSubtitle(t *testing.T) {
 				if response.status != http.StatusOK {
 					t.Fatalf("%s status=%d: %s", response.name, response.status, response.body)
 				}
-				var dutch string
+				var dutch []string
 				for _, tag := range subtitleTags(response.body) {
 					if streamAttr(tag, "languageCode") == "nld" || streamAttr(tag, "languageCode") == "dut" {
-						dutch = tag
+						dutch = append(dutch, tag)
 					}
 				}
-				if dutch == "" || !strings.Contains(dutch, `key="/library/streams/`) || strings.Contains(dutch, `selected="1"`) != automaticallySelect {
+				if len(dutch) != 1 || !strings.Contains(dutch[0], `key="/library/streams/`) || strings.Contains(dutch[0], `selected="1"`) != automaticallySelect {
 					t.Fatalf("%s provider track: %q; tracks: %v", response.name, dutch, subtitleTags(response.body))
 				}
-				id := streamAttr(dutch, "id")
+				id := streamAttr(dutch[0], "id")
 				if wireID == "" {
 					wireID = id
 				}
-				if id == "" || id != wireID || streamAttr(dutch, "key") != "/library/streams/"+wireID {
+				if id == "" || id != wireID || streamAttr(dutch[0], "key") != "/library/streams/"+wireID {
 					t.Fatalf("%s changed the provider stream id: got %q, want %q", response.name, id, wireID)
 				}
-				if automaticallySelect && selectedTag(subtitleTags(response.body)) != dutch {
+				if automaticallySelect && selectedTag(subtitleTags(response.body)) != dutch[0] {
 					t.Fatalf("%s selected another subtitle", response.name)
 				}
 				var selectedAudio []string
@@ -107,6 +115,34 @@ func TestFirstPlayQueueAndDecisionOfferProviderSubtitle(t *testing.T) {
 			}
 			if strings.Contains(decision.Body.String(), `decision="burn"`) {
 				t.Fatal("provider subtitle changed the video delivery")
+			}
+		})
+	}
+}
+
+func TestPreparedPlexTrackKeepsMaterializedSubtitleSelection(t *testing.T) {
+	const cached = "ether-subtitle:dutch-cache"
+	media := core.MediaInfo{Streams: []core.StreamInfo{
+		{Index: 0, Type: "video", Codec: "h264"},
+		{Index: 1, Type: "subtitle", Language: "fr", Codec: "srt", External: true, ExternalURL: "ether-subtitle:french"},
+		{Index: 2, Type: "subtitle", Language: "nl", Codec: "srt", External: true, ExternalURL: cached},
+		{Index: 3, Type: "subtitle", Language: "de", Codec: "srt", External: true, ExternalURL: "ether-subtitle:german"},
+	}}
+	for _, tc := range []struct {
+		name, mode string
+		automatic  bool
+	}{{"automatic", "sidecar", true}, {"listed only", "sidecar", false}, {"burn", "burn", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, subs := newSubtitleFixture(t)
+			f.srv.setSubtitles(preparedPlexSubtitles{testSubtitleCatalog: testSubtitleCatalog{src: subs},
+				selectByDefault: tc.automatic, materializedURL: cached})
+			pr := &Request{User: &ownerUser, ClientID: "test-client"}
+			info, sel := f.srv.projectPreparedPlexTracks(t.Context(), pr, &fightClub, media,
+				core.Release{ID: "debrid-459"}, "", "", time.Now(), time.Now(),
+				selection{subtitleSet: true, subtitle: 2}, false, tc.mode)
+			if !sel.subtitleSet || sel.subtitle < 0 || sel.subtitle >= len(info.Streams) ||
+				info.Streams[sel.subtitle].Language != "nl" || !core.IsPreparedSourceTrack(info.Streams[sel.subtitle].ExternalURL) {
+				t.Fatalf("selection %+v did not follow the materialized Dutch track: %v", sel, info.Streams)
 			}
 		})
 	}

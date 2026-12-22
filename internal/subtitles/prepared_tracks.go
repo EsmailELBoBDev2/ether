@@ -138,6 +138,30 @@ func (s *Service) preparedTrackMiss(p AutomaticPlayback, src PreparedTrackSource
 	return lookup != nil && lookup.settled && lookup.candidate == nil && s.now().Before(lookup.until)
 }
 
+func (s *Service) preparedAutomaticTrack(ctx context.Context, p AutomaticPlayback, src PreparedTrackSource, lang string) (core.StreamInfo, bool) {
+	if src.ReleaseID == "" && src.Revision == "" {
+		return core.StreamInfo{}, false
+	}
+	key := s.preparedLookupKey(p, src, lang)
+	t := &s.prepared
+	t.mu.Lock()
+	lookup := t.lookups[key]
+	valid := lookup != nil && (lookup.until.IsZero() || s.now().Before(lookup.until))
+	t.mu.Unlock()
+	if !valid {
+		return core.StreamInfo{}, false
+	}
+	select {
+	case <-lookup.done:
+	case <-ctx.Done():
+		return core.StreamInfo{}, false
+	}
+	if lookup.candidate == nil || s.preparedProviderGeneration() != key.providerGeneration {
+		return core.StreamInfo{}, false
+	}
+	return s.preparedTrack(key, lookup, p.Title, p.Viewer, src)
+}
+
 func (s *Service) preparedProviderGeneration() uint64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -281,6 +305,7 @@ func (s *Service) preparedTrack(key preparedTrackLookupKey, lookup *preparedTrac
 		t.offers[wire] = offer
 	}
 	st := sidecarStream(0, match.languageMatch.actual, selection{ProviderTitle: match.Provider, ID: strings.TrimPrefix(id, URLPrefix), Release: match.Release, Forced: match.Forced, SDH: match.HearingImp})
+	st.PreparedSubtitleCacheURL = URLPrefix + cacheID(title, match.languageMatch.actual, match.FileID)
 	return st, true
 }
 
@@ -290,32 +315,47 @@ func preparedOfferID(wire, revision string, generation uint64) string {
 }
 
 // OpenPreparedTrack may be called only for a currently authorized playback.
-// The authorized request can start one fetch for this play. The registered
-// worker can finish after the response times out, but ends with the source.
-// No download happens during PrepareTracks.
+// Join an already selected track's fetch, or start the same fetch on demand.
 func (s *Service) OpenPreparedTrack(ctx context.Context, start func(func(context.Context)) bool, budget *AutomaticBudget, viewer int64, title core.RatingKey, playID string, src PreparedTrackSource, id, format string) (io.ReadCloser, string, error) {
-	if playID == "" || !IsPreparedTrack(id) || (format != "vtt" && format != "srt") {
+	if format != "vtt" && format != "srt" {
 		return nil, "", core.ErrNotFound
+	}
+	fileID, ready, gen, err := s.beginPreparedTrackFetch(ctx, start, budget, viewer, title, playID, src, id)
+	if err != nil {
+		return nil, "", err
+	}
+	if ready != nil {
+		select {
+		case <-ready:
+		case <-ctx.Done():
+			return emptyPreparedTrack(format)
+		}
+	}
+	if ctx.Err() == nil && s.preparedProviderGeneration() == gen && s.cached(fileID, "srt") && s.cached(fileID, "vtt") {
+		return s.OpenFormatAtStart(fileID, format, src.ReleaseID)
+	}
+	return emptyPreparedTrack(format)
+}
+
+// StartPreparedTrack begins the optional fetch for a track selected by a
+// currently authorized Play. It uses the same attempt as a later stream GET.
+func (s *Service) StartPreparedTrack(ctx context.Context, start func(func(context.Context)) bool, budget *AutomaticBudget, viewer int64, title core.RatingKey, playID string, src PreparedTrackSource, id string) {
+	_, _, _, _ = s.beginPreparedTrackFetch(ctx, start, budget, viewer, title, playID, src, id)
+}
+
+func (s *Service) beginPreparedTrackFetch(ctx context.Context, start func(func(context.Context)) bool, budget *AutomaticBudget, viewer int64, title core.RatingKey, playID string, src PreparedTrackSource, id string) (string, <-chan struct{}, uint64, error) {
+	if playID == "" || !IsPreparedTrack(id) {
+		return "", nil, 0, core.ErrNotFound
 	}
 	t := &s.prepared
 	now := s.now()
 	gen := s.preparedProviderGeneration()
 	t.mu.Lock()
-	entry, ok := t.offers[id]
 	wire := core.PreparedSubtitleWireKey(id)
-	if wire == id {
-		if exact, found := t.offers[preparedOfferID(wire, src.Revision, gen)]; found && src.Revision != "" {
-			entry, ok = exact, true
-		}
-	}
-	matches := src.ReleaseID != "" && src.ReleaseID == entry.source.ReleaseID &&
-		(entry.source.Size == 0 || src.Size == entry.source.Size)
-	if entry.source.Revision != "" {
-		matches = src.Revision == entry.source.Revision
-	}
-	if !ok || entry.viewer != viewer || entry.key.title != title || !matches || entry.key.providerGeneration != gen || !now.Before(entry.until) {
+	entry, ok := t.matchOffer(viewer, title, src, id, gen, now)
+	if !ok {
 		t.mu.Unlock()
-		return nil, "", core.ErrNotFound
+		return "", nil, 0, core.ErrNotFound
 	}
 	fileID := cacheID(&entry.title, entry.match.languageMatch.actual, entry.match.FileID)
 	attempt := preparedTrackAttempt{playID, preparedOfferID(wire, src.Revision, gen)}
@@ -347,10 +387,7 @@ func (s *Service) OpenPreparedTrack(ctx context.Context, start func(func(context
 		if leader {
 			close(read.done)
 		}
-		if ctx.Err() != nil || s.preparedProviderGeneration() != gen {
-			return emptyPreparedTrack(format)
-		}
-		return s.OpenFormatAtStart(fileID, format, src.ReleaseID)
+		return fileID, nil, gen, nil
 	}
 	if leader {
 		if !start(func(parent context.Context) {
@@ -365,16 +402,64 @@ func (s *Service) OpenPreparedTrack(ctx context.Context, start func(func(context
 		}
 	}
 	if read != nil {
+		return fileID, read.done, gen, nil
+	}
+	return fileID, nil, gen, nil
+}
+
+func (s *Service) MatchesPreparedTrack(viewer int64, title core.RatingKey, src PreparedTrackSource, id string) bool {
+	gen := s.preparedProviderGeneration()
+	t := &s.prepared
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	_, ok := t.matchOffer(viewer, title, src, id, gen, s.now())
+	return ok
+}
+
+// CanSelectPreparedTrack checks that the offered cues are cached, already
+// being fetched for this play, or still eligible for their one download.
+func (s *Service) CanSelectPreparedTrack(ctx context.Context, budget *AutomaticBudget, viewer int64, title core.RatingKey, playID string, src PreparedTrackSource, id string) bool {
+	gen := s.preparedProviderGeneration()
+	now := s.now()
+	t := &s.prepared
+	t.mu.Lock()
+	entry, ok := t.matchOffer(viewer, title, src, id, gen, now)
+	attempt := t.attempts[preparedTrackAttempt{playID, preparedOfferID(core.PreparedSubtitleWireKey(id), src.Revision, gen)}]
+	t.mu.Unlock()
+	if !ok {
+		return false
+	}
+	fileID := cacheID(&entry.title, entry.match.languageMatch.actual, entry.match.FileID)
+	if s.cached(fileID, "srt") && s.cached(fileID, "vtt") {
+		return true
+	}
+	if attempt != nil {
 		select {
-		case <-read.done:
-		case <-ctx.Done():
-			return emptyPreparedTrack(format)
+		case <-attempt.done:
+			// A successful worker can finish between the first cache
+			// check and observing its completion.
+			return s.cached(fileID, "srt") && s.cached(fileID, "vtt")
+		default:
+			return true
 		}
 	}
-	if ctx.Err() == nil && s.preparedProviderGeneration() == gen && s.cached(fileID, "srt") && s.cached(fileID, "vtt") {
-		return s.OpenFormatAtStart(fileID, format, src.ReleaseID)
+	return budget.canStartPreparedDownload(ctx, viewer, title, entry.key.lang, now, entry.match.ProviderID == "opensubtitles")
+}
+
+func (t *preparedTracks) matchOffer(viewer int64, title core.RatingKey, src PreparedTrackSource, id string, gen uint64, now time.Time) (preparedTrackOffer, bool) {
+	entry, ok := t.offers[id]
+	if core.PreparedSubtitleWireKey(id) == id && src.Revision != "" {
+		if exact, found := t.offers[preparedOfferID(id, src.Revision, gen)]; found {
+			entry, ok = exact, true
+		}
 	}
-	return emptyPreparedTrack(format)
+	matches := src.ReleaseID != "" && src.ReleaseID == entry.source.ReleaseID &&
+		(entry.source.Size == 0 || src.Size == entry.source.Size)
+	if entry.source.Revision != "" {
+		matches = src.Revision == entry.source.Revision
+	}
+	return entry, ok && entry.viewer == viewer && entry.key.title == title && matches &&
+		entry.key.providerGeneration == gen && now.Before(entry.until)
 }
 
 func (s *Service) fetchPreparedTrack(ctx context.Context, budget *AutomaticBudget, entry preparedTrackOffer, fileID string) {

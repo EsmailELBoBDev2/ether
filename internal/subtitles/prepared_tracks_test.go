@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -207,6 +208,108 @@ func TestPreparedSubtitleFetchSurvivesResponseCancellation(t *testing.T) {
 	body, err := open(nextCtx)
 	if err != nil || !strings.Contains(body, "Hallo") || f.downloads.Load() != 1 || f.files.Load() != 1 {
 		t.Fatalf("later read: body=%q err=%v downloads=%d files=%d", body, err, f.downloads.Load(), f.files.Load())
+	}
+}
+
+func TestPreparedSubtitleEagerAndPlayingShareDownload(t *testing.T) {
+	for _, delay := range []time.Duration{200 * time.Millisecond, 2500 * time.Millisecond, 6 * time.Second} {
+		for _, playingFirst := range []bool{true, false} {
+			t.Run(delay.String()+"/playing-first="+strconv.FormatBool(playingFirst), func(t *testing.T) {
+				f := newOSFake(t)
+				fetching := make(chan struct{})
+				var signal sync.Once
+				f.body = func(int64) []byte {
+					signal.Do(func() { close(fetching) })
+					time.Sleep(delay)
+					return []byte("1\n00:00:01,000 --> 00:00:02,000\nHallo\n\n")
+				}
+				s := newSvc(t, f, config.OpenSubtitles{}, t.TempDir())
+				budget := NewAutomaticBudget(store.OpenTest(t))
+				var work lifecycle.Group
+				defer work.Close()
+				p := automaticFixture()
+				src := PreparedTrackSource{ReleaseID: "copy", Revision: "a"}
+				tracks := s.PrepareTracks(t.Context(), work.Start, budget, p, src, time.Now().Add(3*time.Second))
+				if len(tracks) != 1 || f.downloads.Load() != 0 {
+					t.Fatalf("prepared tracks=%v downloads=%d", tracks, f.downloads.Load())
+				}
+				id := tracks[0].ExternalURL
+				eager := func() {
+					s.StartPreparedTrack(t.Context(), work.Start, budget, p.Viewer, p.Title.Key, "play", src, id)
+				}
+				playing := func() {
+					t.Helper()
+					err := s.RunAutomatic(t.Context(), budget, AutomaticTarget{
+						Current:        func(context.Context) (AutomaticPlayback, error) { return p, nil },
+						Attach:         func(context.Context, AutomaticPlayback, core.StreamInfo) error { return nil },
+						PreparedSource: src,
+						UsePrepared: func(ctx context.Context, _ AutomaticPlayback, picked core.StreamInfo) error {
+							if picked.ExternalURL != id {
+								t.Fatalf("playing chose %s, want %s", picked.ExternalURL, id)
+							}
+							s.StartPreparedTrack(ctx, work.Start, budget, p.Viewer, p.Title.Key, "play", src, picked.ExternalURL)
+							return nil
+						},
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				if playingFirst {
+					playing()
+				} else {
+					eager()
+				}
+				select {
+				case <-fetching:
+				case <-time.After(3 * time.Second):
+					t.Fatal("Play did not start a provider fetch before any subtitle GET")
+				}
+				if playingFirst {
+					eager()
+				} else {
+					playing()
+				}
+				ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+				defer cancel()
+				r, _, err := s.OpenPreparedTrack(ctx, work.Start, budget, p.Viewer, p.Title.Key, "play", src, id, "vtt")
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer r.Close()
+				body, err := io.ReadAll(r)
+				if err != nil || !strings.Contains(string(body), "Hallo") || f.searches.Load() != 1 || f.downloads.Load() != 1 || f.files.Load() != 1 {
+					t.Fatalf("body=%q err=%v searches=%d downloads=%d files=%d", body, err, f.searches.Load(), f.downloads.Load(), f.files.Load())
+				}
+			})
+		}
+	}
+}
+
+func TestPreparedSubtitleDoesNotPreselectUncachedSpentAttempt(t *testing.T) {
+	f := newOSFake(t)
+	f.quota = true
+	s := newSvc(t, f, config.OpenSubtitles{}, t.TempDir())
+	budget := NewAutomaticBudget(store.OpenTest(t))
+	var work lifecycle.Group
+	defer work.Close()
+	p := automaticFixture()
+	src := PreparedTrackSource{ReleaseID: "copy", Revision: "a"}
+	tracks := s.PrepareTracks(t.Context(), work.Start, budget, p, src, time.Now().Add(3*time.Second))
+	if len(tracks) != 1 {
+		t.Fatalf("tracks=%v", tracks)
+	}
+	id := tracks[0].ExternalURL
+	if !s.CanSelectPreparedTrack(t.Context(), budget, p.Viewer, p.Title.Key, "first-play", src, id) {
+		t.Fatal("first play may spend on its selected track")
+	}
+	r, _, err := s.OpenPreparedTrack(t.Context(), work.Start, budget, p.Viewer, p.Title.Key, "first-play", src, id, "vtt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Close()
+	if f.downloads.Load() != 1 || s.CanSelectPreparedTrack(t.Context(), budget, p.Viewer, p.Title.Key, "second-play", src, id) {
+		t.Fatalf("uncached provider refusal remains selectable on a second play, downloads=%d", f.downloads.Load())
 	}
 }
 

@@ -240,14 +240,32 @@ func (a *App) automaticSubtitleWork(ctx context.Context, b *sessions.Broker, sta
 	}, Source: automaticSubtitleSource(lease),
 		PreparedSource: subtitles.PreparedTrackSource{ReleaseID: lease.Session.Source.ReleaseID(), Revision: start.SourceRevision, Size: lease.Session.Source.Size()},
 	}
+	budget := subtitles.NewAutomaticBudget(a.db)
+	target.UsePrepared = func(ctx context.Context, p subtitles.AutomaticPlayback, track core.StreamInfo) error {
+		if !a.subtitles.CanSelectPreparedTrack(ctx, budget, p.Viewer, p.Title.Key, start.SourceID, target.PreparedSource, track.ExternalURL) {
+			return nil
+		}
+		if start.Access.Protocol == "plex" {
+			track.ExternalURL = core.PreparedSubtitleWireKey(track.ExternalURL)
+			track.Default = selectTrack != nil
+		}
+		if err := target.Attach(ctx, p, track); err != nil {
+			return err
+		}
+		if track.Default {
+			a.subtitles.StartPreparedTrack(ctx, a.preparedSubtitleWorker(lease.Context), budget, p.Viewer, p.Title.Key, start.SourceID, target.PreparedSource, track.ExternalURL)
+		}
+		return nil
+	}
 	if atStart {
 		p, err := current(ctx)
 		if err != nil || lease.Session.Info.Estimated || lease.Session.Info.StreamListIncomplete {
 			return
 		}
-		tracks := a.subtitles.PrepareTracks(ctx, a.background.Start, subtitles.NewAutomaticBudget(a.db), p, target.PreparedSource, time.Now().Add(45*time.Second))
+		tracks := a.subtitles.PrepareTracks(ctx, a.background.Start, budget, p, target.PreparedSource, time.Now().Add(45*time.Second))
 		if len(tracks) != 0 {
-			tracks[0].Default = a.cfg.Read().OpenSubtitles.AutomaticPreferred
+			tracks[0].Default = a.cfg.Read().OpenSubtitles.AutomaticPreferred &&
+				a.subtitles.CanSelectPreparedTrack(ctx, budget, p.Viewer, p.Title.Key, start.SourceID, target.PreparedSource, tracks[0].ExternalURL)
 			_ = target.Attach(ctx, p, tracks[0])
 		}
 		return
@@ -258,7 +276,7 @@ func (a *App) automaticSubtitleWork(ctx context.Context, b *sessions.Broker, sta
 			target.NoMatch = func(lang string) { missing = append(missing, lang) }
 		}
 		lookupCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
-		err = a.subtitles.RunAutomatic(lookupCtx, subtitles.NewAutomaticBudget(a.db), target)
+		err = a.subtitles.RunAutomatic(lookupCtx, budget, target)
 		cancel()
 		if err != nil && ctx.Err() == nil {
 			a.log.Warn("automatic subtitle unavailable", "viewer", start.Access.Viewer.ID, "key", start.Item, "status", "error")

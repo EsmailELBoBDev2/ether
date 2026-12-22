@@ -10,6 +10,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/playback"
 	"github.com/braedonsaunders/ether/internal/subtitles"
 	"github.com/braedonsaunders/ether/internal/trackprefs"
 )
@@ -58,16 +59,32 @@ func (s subtitleSurface) ProjectSourceTracks(ctx context.Context, request fronte
 	if request.Access.Protocol == "plex" {
 		p.Streams = s.app.subtitles.WithoutMaterializedPreparedTracks(p, src)
 	}
-	tracks := s.app.subtitles.PrepareTracks(ctx, s.app.background.Start, subtitles.NewAutomaticBudget(s.app.db), p, src, deadline)
+	budget := subtitles.NewAutomaticBudget(s.app.db)
+	tracks := s.app.subtitles.PrepareTracks(ctx, s.app.background.Start, budget, p, src, deadline)
 	if len(tracks) != 0 && !request.SuppressAutomaticSelection && s.app.cfg.Read().OpenSubtitles.AutomaticPreferred {
-		tracks[0].Default = true
+		checkCtx := ctx
+		if !deadline.IsZero() {
+			var cancel context.CancelFunc
+			checkCtx, cancel = context.WithDeadline(ctx, deadline)
+			defer cancel()
+		}
+		tracks[0].Default = s.app.subtitles.CanSelectPreparedTrack(checkCtx, budget, user.ID, title.Key, request.PlayID, src, tracks[0].ExternalURL)
 	}
 	if request.Access.Protocol == "plex" {
-		if len(tracks) > 0 {
-			info.Streams = p.Streams
-		}
 		for i := range tracks {
 			tracks[i].ExternalURL = core.PreparedSubtitleWireKey(tracks[i].ExternalURL)
+			replaced := false
+			streams := info.Streams[:0]
+			for _, stream := range info.Streams {
+				if stream.ExternalURL != tracks[i].ExternalURL && stream.ExternalURL != tracks[i].PreparedSubtitleCacheURL {
+					streams = append(streams, stream)
+				} else if !replaced {
+					tracks[i].Index = stream.Index
+					streams = append(streams, tracks[i])
+					replaced = true
+				}
+			}
+			info.Streams = streams
 		}
 	}
 	info.Streams = append(info.Streams, core.MergeSidecars(info.Streams, tracks)...)
@@ -116,31 +133,87 @@ func (a *App) openPreparedSubtitle(ctx context.Context, ps *core.PlaySession, id
 	if ps == nil || ps.PreparedOnly || a.playback == nil || a.subtitles == nil {
 		return nil, "", core.ErrNotFound
 	}
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	wait := 10 * time.Second
+	switch ps.Client.Protocol {
+	case "plex", "vela":
+		wait = 9 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
 	revision := core.SourceRevision(ps)
-	lease, err := a.playback.LeaseStartingSubtitleSource(ctx, ps.ID, revision)
-	if err != nil && ps.ViewerState == "paused" {
-		lease, err = a.playback.LeaseManualSubtitleSource(ctx, ps.ID, revision)
-	}
+	lease, err := a.leasePreparedSubtitle(ctx, ps, revision)
 	if err != nil {
 		return nil, "", err
 	}
 	defer lease.Close()
 	defer context.AfterFunc(lease.Context, cancel)()
-	src := subtitles.PreparedTrackSource{Revision: revision, ReleaseID: lease.Session.Source.ReleaseID(), Size: lease.Session.Source.Size()}
-	start := func(fetch func(context.Context)) bool {
+	src := preparedSubtitleSource(lease, revision)
+	return a.subtitles.OpenPreparedTrack(ctx, a.preparedSubtitleWorker(lease.Context), subtitles.NewAutomaticBudget(a.db), ps.UserID, ps.Key, ps.ID, src, id, format)
+}
+
+func (a *App) leasePreparedSubtitle(ctx context.Context, ps *core.PlaySession, revision string) (*playback.SubtitleSource, error) {
+	lease, err := a.playback.LeaseStartingSubtitleSource(ctx, ps.ID, revision)
+	if err != nil && ps.ViewerState == "paused" {
+		lease, err = a.playback.LeaseManualSubtitleSource(ctx, ps.ID, revision)
+	}
+	return lease, err
+}
+
+func preparedSubtitleSource(lease *playback.SubtitleSource, revision string) subtitles.PreparedTrackSource {
+	return subtitles.PreparedTrackSource{Revision: revision, ReleaseID: lease.Session.Source.ReleaseID(), Size: lease.Session.Source.Size()}
+}
+
+func (a *App) matchesPreparedSubtitle(ps *core.PlaySession, id string) bool {
+	if ps == nil || ps.PreparedOnly || ps.Source == nil || a.subtitles == nil {
+		return false
+	}
+	src := subtitles.PreparedTrackSource{Revision: core.SourceRevision(ps), ReleaseID: ps.Source.ReleaseID(), Size: ps.Source.Size()}
+	return a.subtitles.MatchesPreparedTrack(ps.UserID, ps.Key, src, id)
+}
+
+func (a *App) preparedSubtitleWorker(source context.Context) func(func(context.Context)) bool {
+	return func(fetch func(context.Context)) bool {
 		return a.background.Start(func(parent context.Context) {
 			sourceCtx, stop := context.WithCancel(parent)
 			defer stop()
-			defer context.AfterFunc(lease.Context, stop)()
-			if lease.Context.Err() != nil {
+			defer context.AfterFunc(source, stop)()
+			if source.Err() != nil {
 				stop()
 			}
 			fetch(sourceCtx)
 		})
 	}
-	return a.subtitles.OpenPreparedTrack(ctx, start, subtitles.NewAutomaticBudget(a.db), ps.UserID, ps.Key, ps.ID, src, id, format)
+}
+
+func (a *App) startPreparedSubtitle(playID, revision, id string) {
+	if a.playback == nil || a.subtitles == nil || revision == "" || !subtitles.IsPreparedTrack(id) {
+		return
+	}
+	a.background.Start(func(parent context.Context) {
+		ps, ok := a.playback.Session(playID)
+		if !ok || ps == nil || ps.PreparedOnly {
+			return
+		}
+		ctx, cancel := context.WithTimeout(parent, time.Second)
+		defer cancel()
+		lease, err := a.leasePreparedSubtitle(ctx, ps, revision)
+		if err != nil {
+			return
+		}
+		defer lease.Close()
+		src := preparedSubtitleSource(lease, revision)
+		a.subtitles.StartPreparedTrack(ctx, a.preparedSubtitleWorker(lease.Context), subtitles.NewAutomaticBudget(a.db), ps.UserID, ps.Key, playID, src, id)
+	})
+}
+
+func (s subtitleSurface) StartPreparedSubtitle(access frontend.SessionAccess, playID, revision, id string) {
+	if access.Viewer == nil || access.Device.ID == "" || access.Item == 0 || s.app.playback == nil {
+		return
+	}
+	ps, ok := s.app.playback.Session(playID)
+	if ok && ps != nil && ps.UserID == access.Viewer.ID && ps.ClientID == access.Device.ID && ps.Key == access.Item {
+		s.app.startPreparedSubtitle(playID, revision, id)
+	}
 }
 
 func (s subtitleSurface) OpenPreparedSubtitle(ctx context.Context, access frontend.SessionAccess, playID, id, format string) (io.ReadCloser, string, error) {

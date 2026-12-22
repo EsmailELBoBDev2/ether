@@ -108,7 +108,7 @@ func TestPollNoticesEveryChangeBehindLinks(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		steps []func(*linkedLibrary)
-		want  map[string]Op // changes of the last step
+		want  map[string]Op // changes of the last step, nil when the filesystem decides
 		files int
 	}{
 		{"the file grows", []func(*linkedLibrary){func(l *linkedLibrary) { writeOld(l.t, one(l), "One, longer") }}, map[string]Op{"Movies/One.mkv": Modified}, 4},
@@ -117,6 +117,13 @@ func TestPollNoticesEveryChangeBehindLinks(t *testing.T) {
 			writeOld(l.t, other, "0ne")
 			l.rename(other, one(l))
 		}}, map[string]Op{"Movies/One.mkv": Modified}, 4},
+		// Some filesystems give the new file the number of the deleted one.
+		{"it is deleted and written again with the same size and time", []func(*linkedLibrary){func(l *linkedLibrary) {
+			if err := os.Remove(one(l)); err != nil {
+				l.t.Fatal(err)
+			}
+			writeOld(l.t, one(l), "0ne")
+		}}, nil, 4},
 		{"only its time changes", []func(*linkedLibrary){func(l *linkedLibrary) {
 			at := testNow.Add(-2 * time.Hour)
 			if err := os.Chtimes(one(l), at, at); err != nil {
@@ -192,7 +199,7 @@ func TestPollNoticesEveryChangeBehindLinks(t *testing.T) {
 					got = now
 				}
 			}
-			if !reflect.DeepEqual(got.Changes, tc.want) || len(got.Sizes) != tc.files {
+			if tc.want != nil && !reflect.DeepEqual(got.Changes, tc.want) || len(got.Sizes) != tc.files {
 				t.Fatalf("the poll reports %v with %d files left, want %v and %d", got.Changes, len(got.Sizes), tc.want, tc.files)
 			}
 		})

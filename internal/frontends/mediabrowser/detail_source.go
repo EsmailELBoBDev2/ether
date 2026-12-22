@@ -202,7 +202,7 @@ func (i *instance) warmSourceTracks(r *http.Request, scope frontend.VersionScope
 	// play session publishes the track with its own authorized URL.
 	frontend.ProjectSourceTracks(i.identityContext(r), i.host.Subtitles, frontend.SourceTrackRequest{
 		Access: frontend.SessionAccess{Viewer: scope.Viewer, Device: scope.Device, Protocol: scope.Protocol},
-		Title:  d.Title, Media: media, ReleaseID: id, ReleaseName: name, SourceRevision: revision,
+		Title:  &d.Title, Media: media, ReleaseID: id, ReleaseName: name, SourceRevision: revision,
 	})
 }
 

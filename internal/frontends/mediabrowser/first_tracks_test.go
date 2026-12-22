@@ -191,8 +191,8 @@ func assertFirstPlaybackTracks(t *testing.T, protocol frontend.Protocol, product
 	}
 	req := search.requests[0]
 	if req.Access.Viewer.ID != viewer.ID || req.Access.Device.ID != "device" || req.Access.Protocol != protocol ||
-		req.Title.Key != key || req.ReleaseID != "release" || req.ReleaseName != "First.Tracks.2026" || req.SourceRevision != "revision" ||
-		!req.RequestedAt.IsZero() || !req.OpenedAt.IsZero() {
+		req.Title == nil || req.Title.Key != key || req.ReleaseID != "release" || req.ReleaseName != "First.Tracks.2026" || req.SourceRevision != "revision" ||
+		!req.RequestedAt.IsZero() || !req.SourceOpenedAt.IsZero() {
 		t.Fatalf("unbound detail search: %+v", req)
 	}
 	if !strings.Contains(page.Body.String(), `"Language":"nl"`) || strings.Contains(page.Body.String(), "/subtitles/4.vtt") {

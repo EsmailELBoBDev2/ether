@@ -50,11 +50,13 @@ const (
 	// maxReleaseSetTitles bounds the sets held in memory; a set with a
 	// write still queued is never dropped.
 	maxReleaseSetTitles = 1024
-	// releaseSetIdle is how long an unused set stays in memory. A list or
+	// releaseSetIdle is how long an unused set stays in memory. After that a
+	// Plex list card shows no versions once, until the set is read again, so
+	// it covers the usual pause between visits to Home. A list or
 	// menu that needs it later reads it from the database again. A set with
 	// searched members stays as long as their search answer is valid: they
 	// carry what the database does not store, such as a plugin's reference.
-	releaseSetIdle = 10 * time.Minute
+	releaseSetIdle = time.Hour
 
 	heldReleaseBytes = 2 << 10 // one release with its strings, measured
 	minHeldReleases  = 40_000

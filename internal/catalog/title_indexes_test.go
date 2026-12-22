@@ -134,6 +134,9 @@ func TestDateAddedStaysWithItsShowWithoutStatistics(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
+	if store.DialectOf(db) != store.SQLite {
+		t.Skip("PostgreSQL takes no hints")
+	}
 	unix := time.Now().Unix()
 	rows, err := db.QueryContext(ctx, `EXPLAIN QUERY PLAN SELECT t.key,`+airAddedProjectionOf(ctx, db)+` FROM catalog_titles t WHERE t.key=?`,
 		unix, unix, unix, unix, unix, int64(core.ShowKey(1)))

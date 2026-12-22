@@ -419,8 +419,10 @@ const (
 	// uhdNeeds1080 is the 1080p speed below which 4K, with four times the
 	// pixels, is not worth trying.
 	uhdNeeds1080 = 3
-	// uhdMemory leaves room for the raw 4K pictures between the processes.
-	uhdMemory = 4 << 30
+	// uhdMemory leaves room for the raw 4K pictures between the processes: a
+	// channel's raw pictures were measured at up to 3 GB. Ether may use about
+	// half of what a machine reports, 7 to 8 GiB with 16 GB.
+	uhdMemory = 6 << 30
 )
 
 // UHDChannelMemory reports room for a 4K channel's raw pictures under the memory

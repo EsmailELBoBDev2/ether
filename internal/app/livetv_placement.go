@@ -266,12 +266,8 @@ func (p *liveTVPlacer) step(ctx context.Context) {
 	if p.unlock != nil {
 		return
 	}
-	try := store.TrySharedSessionLock
-	if dedicated {
-		try = store.TrySessionLock
-	}
 	attempt, cancel := context.WithTimeout(ctx, time.Second)
-	release, acquired, err := try(attempt, a.db, liveTVPlacementLock)
+	release, acquired, err := store.TryWorkerSessionLock(attempt, a.db, liveTVPlacementLock, !dedicated)
 	cancel()
 	if err != nil {
 		return

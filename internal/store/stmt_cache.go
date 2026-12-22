@@ -131,6 +131,7 @@ type sqliteConn struct {
 	freeEntries      int
 	freeOverhead     int
 	backgroundRetire bool
+	mmapSuspended    bool
 	discarded        atomic.Bool
 	// gate admits one writer at a time among this process's connections to
 	// the database.
@@ -658,9 +659,13 @@ func (c *stmtConn) Close() error {
 	c.sqliteConn, c.closed = nil, true
 	if c.inTx {
 		// database/sql dropped the checkout with its transaction open.
-		// Closing the connection rolls it back.
-		c.endTx()
-		c.returned = false
+		// Close rolls it back. Keep the writer's turn through native close,
+		// even if this handle would normally be retired off the request path.
+		defer c.endTx()
+		if conn != nil {
+			return c.pool.closeAbandonedWriter(conn)
+		}
+		return nil
 	}
 	if conn == nil {
 		return nil

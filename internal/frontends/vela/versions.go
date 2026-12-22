@@ -554,7 +554,14 @@ func (i *instance) titleVersionsProjection(ctx context.Context, v *frontend.View
 		}
 		auto["label"] = label
 		if activeReleaseID == "" {
-			addVersionTracks(auto, listed[autoIdx])
+			variant := listed[autoIdx]
+			if frontend.IsVersionPicker(ctx, title.Key) {
+				variant.Info = frontend.ProjectSourceTracks(ctx, i.host.Subtitles, frontend.SourceTrackRequest{
+					Access: frontend.SessionAccess{Viewer: v, Device: dev, Protocol: "vela"},
+					Title:  &title, Media: variant.Info, ReleaseID: variant.Release.ID, ReleaseName: variant.Release.Name,
+				})
+			}
+			addVersionTracks(auto, variant)
 		}
 	}
 

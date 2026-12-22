@@ -1646,6 +1646,19 @@ func (i *instance) detail(w http.ResponseWriter, r *http.Request) {
 		cacheDetail(w, r, object{"items": extras}, pending)
 		return
 	}
+	if (d.CanPlay == nil || *d.CanPlay) && len(d.Versions) > 0 {
+		version := d.Versions[0]
+		// The page may search providers for the displayed copy. Only Play
+		// may fetch a matching subtitle for the source it actually opens.
+		media := frontend.ProjectSourceTracks(r.Context(), i.host.Subtitles, frontend.SourceTrackRequest{
+			Access: i.access(r, v), Title: &d.Title, Media: version.Media,
+			ReleaseID: version.ReleaseID, ReleaseName: version.Display.ReleaseName, SourceRevision: version.ETag,
+		})
+		if d.TracksEstimated && !media.Estimated && !media.StreamListIncomplete && len(media.Streams) > 0 {
+			d.Tracks = media.Streams
+			d.TracksEstimated = false
+		}
+	}
 	ts, e := i.titlesWithUserData(r, v, t, []frontend.Title{d.Title}, map[frontend.RatingKey]frontend.WatchStatus{d.Title.Key: d.UserData}, true)
 	if e != nil {
 		fail(w, e, r)

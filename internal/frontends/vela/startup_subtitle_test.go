@@ -2,25 +2,86 @@ package vela
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/frontendtest"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 )
+
+type velaDetailSubtitleCatalog struct {
+	frontend.SubtitleCatalog
+	project func(frontend.SourceTrackRequest) frontend.MediaInfo
+}
+
+func (s velaDetailSubtitleCatalog) ProjectSourceTracks(_ context.Context, req frontend.SourceTrackRequest) frontend.MediaInfo {
+	return s.project(req)
+}
+
+func TestVelaFirstTitleDetailPreparesTracksForDisplayedCopy(t *testing.T) {
+	key := core.MovieKey(14)
+	canPlay := true
+	detail := frontend.ItemDetail{
+		Title: frontend.Title{Key: key, Type: core.TypeMovie, Title: "Film"}, CanPlay: &canPlay, TracksEstimated: true,
+		Versions: []frontend.Version{{
+			ID: "auto", ReleaseID: "release", ETag: "revision",
+			Display: frontend.VersionDisplay{ReleaseName: "Film.2026.1080p"},
+			Media: frontend.MediaInfo{Streams: []frontend.StreamInfo{
+				{Type: "video", Codec: "h264"}, {Type: "audio", Index: 1, Codec: "aac", Language: "nld"},
+			}},
+		}},
+	}
+	calls := 0
+	i := &instance{host: frontend.Host{
+		Identity: identityFake{},
+		Experience: frontendtest.Experience{ItemFunc: func(context.Context, frontend.ItemRequest) (frontend.ItemDetail, error) {
+			return detail, nil
+		}},
+		Subtitles: velaDetailSubtitleCatalog{project: func(req frontend.SourceTrackRequest) frontend.MediaInfo {
+			calls++
+			if req.Title == nil || req.Title.Key != key || req.Access.Viewer.ID != 1 || req.Access.Device.ID != "device" ||
+				req.Access.Protocol != "vela" || req.Media.Video() == nil || req.ReleaseID != "release" ||
+				req.ReleaseName != "Film.2026.1080p" || req.SourceRevision != "revision" ||
+				!req.RequestedAt.IsZero() || !req.SourceOpenedAt.IsZero() || !req.BackgroundUntil.IsZero() {
+				t.Fatalf("title request must prepare one authorized copy without waiting: %+v", req)
+			}
+			req.Media.Streams = append(slices.Clone(req.Media.Streams), frontend.StreamInfo{
+				Type: "subtitle", Index: 2, Codec: "srt", Language: "nld", External: true, ExternalURL: "provider-secret",
+			})
+			return req.Media
+		}},
+	}}
+	w, out := detailColdRead(t, i, key, "", "")
+	if w.Code != 200 || calls != 1 || !strings.Contains(string(out["mediaSummary"]), `"subtitles":[{"codec":"srt","index":2,"language":"nld"}]`) ||
+		strings.Contains(w.Body.String(), "provider-secret") {
+		t.Fatalf("first title: %d %d %s", w.Code, calls, w.Body)
+	}
+	canPlay = false
+	w, _ = detailColdRead(t, i, key, "", "")
+	if w.Code != 200 || calls != 1 {
+		t.Fatalf("playback-denied title prepared tracks: %d %d %s", w.Code, calls, w.Body)
+	}
+}
 
 type velaStartupSubtitleSessions struct {
 	sessionFake
 	calls *[]string
 	auto  bool
+	begin func(requested, opened time.Time)
 }
 
-func (s velaStartupSubtitleSessions) StartPreferredSubtitle(_ context.Context, _ frontend.SessionAccess, id, rev string, requested time.Time) bool {
+func (s velaStartupSubtitleSessions) StartPreferredSubtitle(ctx context.Context, _ frontend.SessionAccess, id, rev string, requested time.Time) bool {
 	if id != "session" || rev != "source" || requested.IsZero() {
 		return false
 	}
+	s.begin(requested, frontend.StartupSourceOpenedAt(ctx))
 	*s.calls = append(*s.calls, "begin")
 	return true
 }
@@ -42,7 +103,14 @@ func TestVelaFirstPlanOffersProviderTrackWithoutChangingVideo(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newDVHarness()
 			var calls []string
-			h.i.host.Sessions = velaStartupSubtitleSessions{calls: &calls, auto: tc.auto, sessionFake: sessionFake{
+			receivedAt := time.Now()
+			var openReturned time.Time
+			checkBegin := func(requested, opened time.Time) {
+				if !requested.Equal(receivedAt) || opened.Before(openReturned) || opened.After(time.Now()) {
+					t.Fatalf("startup timing from request %v and Open %v: got %v and %v", receivedAt, openReturned, requested, opened)
+				}
+			}
+			h.i.host.Sessions = velaStartupSubtitleSessions{calls: &calls, auto: tc.auto, begin: checkBegin, sessionFake: sessionFake{
 				PlanFunc: func(context.Context, frontend.PlanRequest) (frontend.PlayPlan, error) {
 					return frontend.PlayPlan{
 						ID: "plan", ETag: "source",
@@ -59,6 +127,7 @@ func TestVelaFirstPlanOffersProviderTrackWithoutChangingVideo(t *testing.T) {
 				},
 				OpenFunc: func(context.Context, frontend.OpenRequest) (frontend.Session, error) {
 					calls = append(calls, "open")
+					openReturned = time.Now()
 					return frontend.Session{ID: "session"}, nil
 				},
 				StartStreamFunc: func(_ context.Context, _ frontend.SessionAccess, _ string, req frontend.StreamRequest) (string, error) {
@@ -75,12 +144,26 @@ func TestVelaFirstPlanOffersProviderTrackWithoutChangingVideo(t *testing.T) {
 					return "/sessions/media/session/grant/subtitles/3.vtt", nil
 				},
 			}}
-			w, got := h.post("/playback", object{
+			raw, err := json.Marshal(object{
 				"titleId": ids.RatingKeyGUID(core.MovieKey(1)), "positionSeconds": 0,
 				"client": dvClient(nil, nil),
 			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := httptest.NewRequest(http.MethodPost, "/vela/v0/playback", nil)
+			r.Header.Set("X-Vela-Device-Id", "apple-tv")
+			r.Header.Set("Authorization", "Bearer access")
+			ctx := context.WithValue(r.Context(), playbackRequestTimeKey{}, receivedAt)
+			ctx = context.WithValue(ctx, bodyKey{}, json.RawMessage(raw))
+			w := httptest.NewRecorder()
+			h.i.playback(w, r.WithContext(ctx))
 			if w.Code != 200 || !slices.Equal(calls, []string{"open", "begin", "start", "attach"}) {
 				t.Fatalf("playback: %d, calls %v, %s", w.Code, calls, w.Body)
+			}
+			var got map[string]any
+			if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+				t.Fatal(err)
 			}
 			tracks, _ := got["subtitleTracks"].([]any)
 			if len(tracks) != 1 {

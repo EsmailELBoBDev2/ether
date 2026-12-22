@@ -426,6 +426,7 @@ func (i *instance) finishPlayback(w http.ResponseWriter, r *http.Request, v *fro
 		return
 	}
 	s, e := i.host.Sessions.Open(r.Context(), frontend.OpenRequest{Protocol: "vela", PlanID: plan.ID, Viewer: v, Device: requestDevice(r)})
+	openedAt := time.Now()
 	if e != nil {
 		var capErr *frontend.ProviderConnectionCapError
 		if errors.As(e, &capErr) {
@@ -468,7 +469,6 @@ func (i *instance) finishPlayback(w http.ResponseWriter, r *http.Request, v *fro
 		stop()
 		return
 	}
-	openedAt := time.Now()
 	support.BindSession(r, s.ID)
 	access := i.access(r, v)
 	startupSubtitle := !b.Queued && !b.discAuthored && item != 0
@@ -477,7 +477,7 @@ func (i *instance) finishPlayback(w http.ResponseWriter, r *http.Request, v *fro
 		if requestedAt.IsZero() {
 			requestedAt = started
 		}
-		frontend.BeginStartupSubtitle(r.Context(), i.host.Sessions, access, s.ID, &plan, requestedAt)
+		frontend.BeginStartupSubtitle(r.Context(), i.host.Sessions, access, s.ID, &plan, requestedAt, openedAt)
 	}
 	if b.ChannelID != "" && s.Media != nil && !s.Media.Estimated {
 		plan.Media = *s.Media

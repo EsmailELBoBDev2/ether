@@ -78,6 +78,9 @@ type Source struct {
 	Generated interface {
 		Title(context.Context, artwork.TitlePoster) ([]byte, string, error)
 	}
+	// RefreshArtworkAccess rechecks the viewer and local-library admission
+	// after a cold localization lookup. Nil leaves recovery disabled.
+	RefreshArtworkAccess func(context.Context, frontend.ArtworkRequest) (context.Context, *core.User, error)
 }
 type artworkVirtualSeasonKey struct{}
 
@@ -286,10 +289,10 @@ func (a Source) ChannelImage(viewer *core.Viewer, channel livetv.Channel) fronte
 }
 
 func (a Source) entries(ctx context.Context, req frontend.ArtworkRequest) ([]frontendArtworkEntry, bool, error) {
-	return a.entriesForPageViewer(ctx, req, nil)
+	return a.entriesForPageViewer(ctx, req, nil, nil)
 }
 
-func (a Source) entriesForPageViewer(ctx context.Context, req frontend.ArtworkRequest, pageViewer *core.User) ([]frontendArtworkEntry, bool, error) {
+func (a Source) entriesForPageViewer(ctx context.Context, req frontend.ArtworkRequest, pageViewer *core.User, coldTitle **core.Title) ([]frontendArtworkEntry, bool, error) {
 	if req.Viewer != nil && (req.Item.IsHomeNetwork() || frontend.CollectionCardArtwork(ctx) && req.Item.Kind() == core.KindSmart) {
 		return a.collectionCardEntries(ctx, req)
 	}
@@ -447,6 +450,9 @@ func (a Source) entriesForPageViewer(ctx context.Context, req frontend.ArtworkRe
 				ctx = s.Discovery.WithArtworkCredits(ctx, title)
 			}
 			selected = s.Discovery.SelectArtwork(ctx, req.Viewer, title, req.Device.Language)
+			if coldTitle != nil && selected.Enabled && selected.Title == title {
+				*coldTitle = title
+			}
 		}
 	}
 	addOwner := func(kind, slot string) bool {
@@ -1090,7 +1096,7 @@ func (a Source) ListPage(ctx context.Context, viewer *core.Viewer, device core.D
 	var lookups []artworkMetadataLookup
 	for i := range titles {
 		req := frontend.ArtworkRequest{Viewer: viewer, Device: device, Item: titles[i].Key}
-		entries, _, err := a.entriesForPageViewer(frontend.WithArtworkTitle(ctx, &titles[i]), req, pageViewer)
+		entries, _, err := a.entriesForPageViewer(frontend.WithArtworkTitle(ctx, &titles[i]), req, pageViewer, nil)
 		if errors.Is(err, core.ErrNotFound) {
 			continue
 		}

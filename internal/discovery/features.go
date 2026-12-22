@@ -35,6 +35,7 @@ type Features struct {
 	queue             []*discoveryJob // oldest first; nil when drained
 	wake              chan struct{}
 	cache             *lru.Cache[discoveryKey, discoveryEntry]
+	headroomBudget    int64
 	pending           map[discoveryKey]bool
 }
 type discoveryJob struct {
@@ -113,6 +114,7 @@ func (d *Features) init() {
 	d.once.Do(func() {
 		d.wake = make(chan struct{}, 1)
 		d.cache = lru.New(lru.Options[discoveryKey, discoveryEntry]{MaxCost: discoveryCacheMax, Cost: discoveryCost})
+		d.headroomBudget = discoveryCacheMax
 		d.pending = map[discoveryKey]bool{}
 	})
 }
@@ -160,13 +162,28 @@ func (d *Features) Run(ctx context.Context) {
 		return
 	}
 	d.init()
+	memory := hoststat.NewCacheMemory()
+	measure := func() {
+		_, available := memory.Budget()
+		d.resizeCache(available)
+	}
+	measure()
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
 	for {
+		select {
+		case <-ticker.C:
+			measure()
+		default:
+		}
 		job := d.next()
 		if job == nil {
 			select {
 			case <-ctx.Done():
 				return
 			case <-d.wake:
+			case <-ticker.C:
+				measure()
 			}
 			continue
 		}
@@ -205,7 +222,18 @@ func (d *Features) Run(ctx context.Context) {
 // which follows the memory available now. d.mu is held.
 func (d *Features) store(key discoveryKey, v discoveryEntry) {
 	d.cache.Add(key, v)
-	for budget := discoveryCacheBudget(); d.cache.Cost() > budget; {
+	d.trimCache()
+}
+
+func (d *Features) resizeCache(headroom int64) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.headroomBudget = max(0, headroom) / 64
+	d.trimCache()
+}
+
+func (d *Features) trimCache() {
+	for budget := min(discoveryCacheBudget(), d.headroomBudget); d.cache.Cost() > budget; {
 		oldest, _, ok := d.cache.Oldest()
 		if !ok {
 			return
@@ -220,18 +248,25 @@ func (d *Features) CachedLocalized(t *core.Title, lang string) *core.Title {
 	if lang == "" {
 		return nil
 	}
-	key := discoveryKey{
-		item: t.Key, show: t.ShowKey, ids: t.IDs, showIDs: t.ShowIDs,
-		mediaType: t.Type, order: t.EpisodeOrder, updated: t.UpdatedAt.UTC(),
-		locale: lang, original: t.Language, season: t.Season, episode: t.Episode,
-		fields: localizationFields(t),
-	}
-	fields := d.cached(key, func(job *discoveryJob) {
+	fields := d.cached(localizedKey(t, lang), func(job *discoveryJob) {
 		job.title, job.lang = *t, lang
 	}).text
 	if fields == nil {
 		return nil
 	}
+	return fields.apply(t)
+}
+
+func localizedKey(t *core.Title, lang string) discoveryKey {
+	return discoveryKey{
+		item: t.Key, show: t.ShowKey, ids: t.IDs, showIDs: t.ShowIDs,
+		mediaType: t.Type, order: t.EpisodeOrder, updated: t.UpdatedAt.UTC(),
+		locale: lang, original: t.Language, season: t.Season, episode: t.Episode,
+		fields: localizationFields(t),
+	}
+}
+
+func (fields localizedFields) apply(t *core.Title) *core.Title {
 	out := *t
 	out.Title, out.Summary, out.Tagline = fields.title, fields.summary, fields.tagline
 	out.PosterPath, out.BackdropPath, out.LogoPath = fields.poster, fields.backdrop, fields.logo

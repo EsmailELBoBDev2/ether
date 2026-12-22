@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"html"
 	"io/fs"
+	"slices"
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/artwork"
@@ -14,6 +15,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend"
 	kitimages "github.com/braedonsaunders/ether/internal/frontend/kit/images"
 	"github.com/braedonsaunders/ether/internal/livetv"
+	"github.com/braedonsaunders/ether/internal/reqmemo"
 )
 
 // Read re-enumerates under current policy and descriptors before touching bytes.
@@ -137,9 +139,30 @@ func (a Source) Read(ctx context.Context, req frontend.ArtworkRequest, img front
 	if req.Item.IsHomeNetwork() {
 		ctx = context.WithValue(ctx, includeNetworkFallbackKey{}, true)
 	}
-	entries, _, err := a.entries(ctx, req)
+	var title *core.Title
+	var coldTitle **core.Title
+	if (img.Kind == frontend.ImagePoster || img.Kind == frontend.ImageThumb) && req.Device.Language != "" &&
+		!metadataRead(ctx) && a.RefreshArtworkAccess != nil && a.Discovery != nil && a.Discovery.RecoverArtworkFn != nil {
+		coldTitle = &title
+	}
+	entries, _, err := a.entriesForPageViewer(ctx, req, nil, coldTitle)
 	if err != nil {
 		return nil, "", err
+	}
+	if title != nil && !slices.ContainsFunc(entries, func(e frontendArtworkEntry) bool { return frontend.SameImage(e.image, img) }) {
+		if recovered, ok := a.Discovery.RecoverArtworkFn(ctx, title, req.Device.Language); ok {
+			// The lookup may have crossed provider I/O. Recheck durable access
+			// and the current title before comparing the same image descriptor.
+			ctx = context.WithValue(frontend.WithFreshRequestMemo(reqmemo.With(recovered)), visMemoKey{}, &visMemo{})
+			ctx, req.Viewer, err = a.RefreshArtworkAccess(ctx, req)
+			if err != nil {
+				return nil, "", err
+			}
+			entries, _, err = a.entries(ctx, req)
+			if err != nil {
+				return nil, "", err
+			}
+		}
 	}
 	for _, entry := range entries {
 		if !frontend.SameImage(entry.image, img) {

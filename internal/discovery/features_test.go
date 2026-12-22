@@ -114,6 +114,31 @@ func TestDiscoveryCacheFollowsAvailableMemory(t *testing.T) {
 	}
 }
 
+func TestDiscoveryCacheTrimsWhenFreeMemoryDrops(t *testing.T) {
+	d := &Features{}
+	d.init()
+	first, firstEntry := homeEntry(0)
+	second, secondEntry := homeEntry(1)
+	d.store(first, firstEntry)
+	d.store(second, secondEntry)
+	d.cache.Get(first)
+
+	d.resizeCache(64 * discoveryCost(first, firstEntry))
+	if _, ok := d.cache.Peek(first); !ok || d.cache.Len() != 1 {
+		t.Fatalf("cache should retain only the most recently read entry, got %d entries", d.cache.Len())
+	}
+	d.resizeCache(0)
+	d.store(second, secondEntry)
+	if d.cache.Len() != 0 {
+		t.Fatal("no free headroom should leave the cache empty")
+	}
+	d.resizeCache(64 * discoveryCost(second, secondEntry))
+	d.store(second, secondEntry)
+	if _, ok := d.cache.Peek(second); !ok {
+		t.Fatal("cache did not resume retaining entries when headroom returned")
+	}
+}
+
 func TestDiscoveryQueueGrowsOnDemand(t *testing.T) {
 	d := &Features{}
 	d.init()

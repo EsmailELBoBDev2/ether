@@ -535,7 +535,7 @@ func (s *Service) forgetSearchLocked(req core.SearchRequest) {
 	}
 	s.liveMu.Unlock()
 	if s.vault != nil {
-		boundMap(s.searchCache, maxSearchCache, func(e searchCacheEntry) bool { return !s.now().Before(e.expires) })
+		s.boundSearchCacheLocked(s.now(), 0)
 		s.searchCache[key] = searchCacheEntry{forgotten: true}
 	}
 }

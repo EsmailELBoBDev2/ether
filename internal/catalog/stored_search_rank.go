@@ -198,7 +198,7 @@ func (c *Catalog) storedRankReady(ctx context.Context) bool {
 //     catalog_search_postings, puts the posting triggers on it and gives it
 //     statistics from the old table's. Readers and writers name the table,
 //     so they move with the rename, in one transaction.
-//  4. "retire" chunks empty the retired table, and the last drops it.
+//  4. "retire" drops the old table once the replacement is live.
 //
 // Reads are answered from the old table until the exchange, from the new
 // one after it: the same rows either way.
@@ -207,10 +207,6 @@ const (
 	postingsRetired = "catalog_search_postings_retired"
 	postingsBatch   = 5000
 	postingsColumns = "gram,tier,impact,key,kind,year,undated,band"
-	// A retired row leaves the table and three indexes, the key index in
-	// an order unrelated to the rowid's: about a page of log per row. A
-	// thousand rows change about as many entries as a copy chunk.
-	postingsRetireBatch = 1000
 )
 
 func postingsSyncTriggers() string {
@@ -301,8 +297,10 @@ func rebuildSQLitePostings(ctx context.Context, tx *sql.Tx, cursor string) (stri
 		}
 		return "retire", false, nil
 	case cursor == "retire" || strings.HasPrefix(cursor, "retire:"):
-		// Each chunk names the next, so every chunk advances the cursor.
-		done, _ := strconv.ParseInt(strings.TrimPrefix(cursor, "retire:"), 10, 64)
+		// Older releases recorded retire:<batch> after each row deletion.
+		// The exchange already committed in either case. Dropping the
+		// retired B-trees avoids deleting each index entry and works even
+		// when a retired index is missing an entry.
 		live, err := sqliteTableSQL(ctx, tx, "catalog_search_postings")
 		if err != nil {
 			return "", false, err
@@ -310,18 +308,7 @@ func rebuildSQLitePostings(ctx context.Context, tx *sql.Tx, cursor string) (stri
 		if !sqlitePostingsInRankOrder(live) {
 			return "", false, errPostingsReplacementMissing
 		}
-		ddl, err := sqliteTableSQL(ctx, tx, postingsRetired)
-		if err != nil || ddl == "" {
-			return "", err == nil, err
-		}
-		result, err := deleteRetiredPostings(ctx, tx)
-		if err != nil {
-			return "", false, err
-		}
-		if n, err := result.RowsAffected(); err != nil || n != 0 {
-			return "retire:" + strconv.FormatInt(done+1, 10), false, err
-		}
-		_, err = tx.ExecContext(ctx, `DROP TABLE `+postingsRetired)
+		_, err = tx.ExecContext(ctx, `DROP TABLE IF EXISTS main.`+postingsRetired)
 		return "", err == nil, err
 	}
 	return "", false, fmt.Errorf("catalog: unknown posting move cursor %q", cursor)
@@ -339,37 +326,6 @@ func sqlitePostingsInRankOrder(ddl string) bool {
 	table, _, _ := strings.Cut(sqliteSearchPostingTable(postingsNext, "catalog_search_postings_entry"), ";")
 	_, want, _ := strings.Cut(table, "(")
 	return strings.Join(strings.Fields(got), " ") == strings.Join(strings.Fields(want), " ")
-}
-
-// deleteRetiredPostings runs only after the replacement has been verified
-// in this transaction. A missing entry in a disposable secondary index
-// must not strand retirement. Keep the ordinary, bounded deletion after
-// removing only secondary indexes that still belong to the retired table.
-func deleteRetiredPostings(ctx context.Context, tx *sql.Tx) (sql.Result, error) {
-	const deleteBatch = `DELETE FROM catalog_search_postings_retired
-		WHERE rowid IN (SELECT rowid FROM catalog_search_postings_retired LIMIT ?)`
-	result, err := tx.ExecContext(ctx, deleteBatch, postingsRetireBatch)
-	if !store.IsSQLiteIndexCorrupt(err) {
-		return result, err
-	}
-	for _, index := range []string{"catalog_search_postings_impact", "catalog_search_postings_key"} {
-		var owned bool
-		if readErr := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM main.sqlite_schema
-			WHERE type='index' AND tbl_name=? AND name=?)`, postingsRetired, index).Scan(&owned); readErr != nil {
-			return nil, errors.Join(err, readErr)
-		}
-		if !owned {
-			continue
-		}
-		if _, dropErr := tx.ExecContext(ctx, "DROP INDEX main."+index); dropErr != nil {
-			return nil, fmt.Errorf("remove retired search index %q: %w", index, errors.Join(err, dropErr))
-		}
-	}
-	result, retryErr := tx.ExecContext(ctx, deleteBatch, postingsRetireBatch)
-	if retryErr != nil {
-		return nil, fmt.Errorf("retire old search postings with their secondary indexes removed: %w", retryErr)
-	}
-	return result, nil
 }
 
 // exchangeSQLitePostings puts the new posting table in the old one's place.

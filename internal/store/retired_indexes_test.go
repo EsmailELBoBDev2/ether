@@ -4,13 +4,13 @@ import "testing"
 
 // A migration keeps everything it does but what it did to a retired index.
 func TestWithoutRetired(t *testing.T) {
-	retiredMu.Lock()
+	retiredIndexMu.Lock()
 	retiredIndexes[SQLite]["test_gone"] = true
-	retiredMu.Unlock()
+	retiredIndexMu.Unlock()
 	t.Cleanup(func() {
-		retiredMu.Lock()
+		retiredIndexMu.Lock()
 		delete(retiredIndexes[SQLite], "test_gone")
-		retiredMu.Unlock()
+		retiredIndexMu.Unlock()
 	})
 	for _, tc := range []struct{ name, script, want string }{
 		{"other statements stay", "ALTER TABLE a ADD COLUMN b;\nCREATE INDEX test_gone ON a(b);\nCREATE INDEX kept ON a(b);", "ALTER TABLE a ADD COLUMN b;\n\nCREATE INDEX kept ON a(b);"},

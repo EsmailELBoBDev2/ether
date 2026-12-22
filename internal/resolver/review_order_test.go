@@ -22,7 +22,7 @@ func TestOrdinaryCandidateOrder(t *testing.T) {
 		{"singles and packs",
 			candidate{keys: rankKeys{size: 12}},
 			candidate{keys: rankKeys{size: 4}, verified: true},
-			candidate{keys: rankKeys{size: 120, pack: true}, verified: true}, []string{"b", "c", "a"}},
+			candidate{keys: rankKeys{size: 120, pack: true}, verified: true}, []string{"a", "b", "c"}},
 		{"unknown Usenet age",
 			candidate{keys: rankKeys{usenet: true, hasAge: true, age: 2, size: 4}},
 			candidate{keys: rankKeys{usenet: true, hasAge: true, age: 1, size: 12}},

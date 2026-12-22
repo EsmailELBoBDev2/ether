@@ -1587,28 +1587,29 @@ func chooseFile(files []File, target *core.ReleaseTarget, allowUnnumbered bool) 
 	}
 
 	var features []File
-	eligible := make([]bool, len(files))
+	explicitVideo := make([]bool, len(files))
 	possible, possibleCount := 0, 0
 	for i, f := range files {
 		if !mediaVideo(f) {
 			continue
 		}
 		info := nzb.Classify(f.Path)
-		switch {
-		case info.Sample || info.Extra:
-		case info.PossibleExtra:
-			possible, possibleCount = i, possibleCount+1
-		default:
-			eligible[i] = true
-			features = append(features, f)
+		if info.Sample || info.Extra {
+			continue
 		}
+		if info.PossibleExtra {
+			// An exact file can carry a supplemental word in its name.
+			// Keep such files behind features for automatic selection.
+			explicitVideo[i] = target != nil && target.ExactFile != ""
+			possible, possibleCount = i, possibleCount+1
+			continue
+		}
+		explicitVideo[i] = true
+		features = append(features, f)
 	}
 	if len(features) == 0 && possibleCount == 1 {
-		eligible[possible] = true
+		explicitVideo[possible] = true
 		features = append(features, files[possible])
-	}
-	if len(features) == 0 {
-		return File{}, fmt.Errorf("%w (%s)", errNoVideo, torrentFileSummary(files))
 	}
 	movieMatches := func(f File) bool { return len(features) <= 1 || movieFileMatches(f.Path, target) }
 
@@ -1619,7 +1620,7 @@ func chooseFile(files []File, target *core.ReleaseTarget, allowUnnumbered bool) 
 				return File{}, fmt.Errorf("debrid: fileIndex %d outside file list of %d (%s): %w", i, len(files), torrentFileSummary(files), core.ErrWrongContent)
 			}
 			f := files[i]
-			if !eligible[i] {
+			if !explicitVideo[i] {
 				return File{}, fmt.Errorf("debrid: selected file %q is not a main video: %w", f.Path, errNoVideo)
 			}
 			if !exactMatch(f) || !movieMatches(f) || contradictsBroadcastFile(f.Path, target) {
@@ -1633,7 +1634,7 @@ func chooseFile(files []File, target *core.ReleaseTarget, allowUnnumbered bool) 
 			if !exactMatch(f) {
 				continue
 			}
-			if !eligible[i] {
+			if !explicitVideo[i] {
 				return File{}, fmt.Errorf("debrid: selected file %q is not a main video: %w", f.Path, errNoVideo)
 			}
 			if movieMatches(f) && !contradictsBroadcastFile(f.Path, target) {
@@ -1647,6 +1648,9 @@ func chooseFile(files []File, target *core.ReleaseTarget, allowUnnumbered bool) 
 		return chosen, nil
 	}
 
+	if len(features) == 0 {
+		return File{}, fmt.Errorf("%w (%s)", errNoVideo, torrentFileSummary(files))
+	}
 	if target != nil && target.CrosswalkPack != nil {
 		var matches []File
 		for _, f := range features {

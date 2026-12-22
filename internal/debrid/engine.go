@@ -774,6 +774,11 @@ func (e *Engine) acquireFile(ctx context.Context, releaseID string, payload []by
 	if p.Target != nil && p.Path != "" && (!fileIdentityMatches(File{Path: p.Path}, p.Target) || !chosenFileMatchesTarget(p.Path, p.Target)) {
 		return nil, fmt.Errorf("debrid: payload file %q does not match target episode: %w", p.Path, core.ErrReleaseRejected)
 	}
+	if e.svc != nil && !p.IsPluginProvider() && !e.svc.safeProviderPayloadLinks(p) {
+		// Older payloads may name a file correctly but carry a link that no
+		// longer passes admission. Keep the identity for a fresh relink.
+		p.URL, p.Link, p.ProviderLinkProof = "", "", ""
+	}
 	if core.IsUnattendedMedia(ctx) {
 		if err := e.checkBackgroundMediaPause(p.Provider, p.URL); err != nil {
 			return nil, err

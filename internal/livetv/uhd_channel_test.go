@@ -14,7 +14,6 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/transcode"
 )
@@ -222,15 +221,17 @@ func TestUHDChannelNeedsMemoryNow(t *testing.T) {
 	}
 }
 
+// decidingTranscoder takes the real playback decision, which needs no FFmpeg.
+type decidingTranscoder struct{ fakeContinuousTranscoder }
+
+func (*decidingTranscoder) Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions) core.Decision {
+	return transcode.Decide(info, caps, opts, transcode.Policy{})
+}
+
 // Every route's real decision, as it reaches a channel: apps stream channels, so
 // one that takes HEVC only as a file does not get 4K.
 func TestUHDChannelAsksWhatAnAppStreams(t *testing.T) {
-	m, err := transcode.New(config.Transcode{TempDir: t.TempDir(), HWAccel: "none"}, slog.New(slog.DiscardHandler), transcode.WithoutHWDetection())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer m.Close()
-	s := testService(t, Options{Transcoder: m})
+	s := testService(t, Options{Transcoder: &decidingTranscoder{}})
 	both := []string{"hevc", "h264"}
 	for name, tc := range map[string]struct {
 		caps core.ClientCaps

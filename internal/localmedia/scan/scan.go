@@ -497,7 +497,7 @@ func (s *Scanner) scan(ctx context.Context, root Root, onlyDir, onlyDiskRel stri
 	scope := run.links.scope()
 	s.pendingMu.Lock()
 	// Windows follows folder junctions differently from the resolver.
-	checked := s.linkScopes[root.ID] == scope
+	checked := scope != "" && s.linkScopes[root.ID] == scope
 	run.linksChecked = checked && !run.force && !targeted && runtime.GOOS != "windows"
 	if !checked {
 		delete(s.linkScopes, root.ID)

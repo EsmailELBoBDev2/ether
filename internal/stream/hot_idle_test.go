@@ -55,7 +55,11 @@ func TestHotBufferIsGivenBackAfterPlayback(t *testing.T) {
 	if n := held(filmDigest); n < buffered {
 		t.Fatalf("a play just stopped kept %d of %d buffered segments", n, buffered)
 	}
+	// Some clocks stand still for longer than all these reads take.
 	stopped := time.Now()
+	for last := stopped; !stopped.After(last); stopped = time.Now() {
+		time.Sleep(time.Millisecond)
+	}
 	read(other, 10_000)
 	_ = other.Close()
 	e.wg.Wait()

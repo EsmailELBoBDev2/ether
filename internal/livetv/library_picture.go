@@ -59,6 +59,7 @@ const (
 	pictureFewEncoders    = "720p, so a movie can be converted at the same time."
 	pictureFewFor4K       = "Too few videos can be converted at the same time here for a 4K channel."
 	pictureUHDStopped     = "The graphics card stopped making 4K, so this channel continues at 1080p."
+	pictureUHDPaused      = "4K failed twice in a short time, so new channels start at 1080p for an hour."
 	pictureUHDShared      = "Someone's app can't play 4K, and the server had no room for a second picture."
 	pictureOtherChannels  = "Other channels are using the processor right now."
 )
@@ -199,12 +200,13 @@ func (s *Service) uhdLibraryPicture(p *libraryPicture, measured transcode.Channe
 		return false
 	}
 	p.limit, p.reason = core.ChannelPictureNextStart, pictureReason(core.ChannelPictureNextStart, 0)
-	if failed := s.uhdFailed.Load(); !viewer || failed {
-		if failed {
-			stays("the 4K encoder failed earlier")
-		} else {
-			stays("the first viewer does not take it")
-		}
+	if s.uhdFailures.paused(s.o.Now()) {
+		p.limit, p.reason = core.ChannelPictureGraphics, pictureUHDPaused
+		stays("4K encoders failed twice within a short time")
+		return false
+	}
+	if !viewer {
+		stays("the first viewer does not take it")
 		return false
 	}
 	if room, ok := s.transcoder().(interface{ UHDChannelMemory() bool }); ok && !room.UHDChannelMemory() {

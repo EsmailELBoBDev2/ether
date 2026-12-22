@@ -120,7 +120,7 @@ type Service struct {
 	broadcasts            broadcastRegistry
 	broadcastReclaimMu    sync.Mutex
 	libraryStartMu        sync.Mutex
-	uhdFailed             atomic.Bool // a 4K channel could not start; 1080p until the server restarts
+	uhdFailures           uhdFailures // 4K encoders that stopped or did not start
 	libraryStarts         map[broadcastKey]*libraryStart
 	broadcastProviders    map[string]map[string]string
 	providerWait          providerWaitQueue

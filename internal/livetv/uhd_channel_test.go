@@ -43,7 +43,7 @@ func TestUHDChannelNeedsTheServerAndTheViewer(t *testing.T) {
 		{"too slow", uhdMeasured(1.3), true, false, 1080, core.ChannelPictureGraphics},
 		{"4K did not run in the check", measuredAt(12, 9), true, false, 1080, core.ChannelPictureGraphics},
 		{"app cannot play it", uhdMeasured(2.4), false, false, 1080, core.ChannelPictureNextStart},
-		{"failed here before", uhdMeasured(2.4), true, true, 1080, core.ChannelPictureNextStart},
+		{"failed twice here", uhdMeasured(2.4), true, true, 1080, core.ChannelPictureGraphics},
 		{"not checked", nil, true, false, 1080, core.ChannelPictureUntested},
 	} {
 		if tc.measured != nil {
@@ -52,7 +52,10 @@ func TestUHDChannelNeedsTheServerAndTheViewer(t *testing.T) {
 			}
 		}
 		s := testService(t, Options{Transcoder: &pictureTranscoder{hw: uhdHardware, cores: 8, measured: tc.measured}})
-		s.uhdFailed.Store(tc.failed)
+		if tc.failed {
+			s.noteUHDFailure(time.Now())
+			s.noteUHDFailure(time.Now())
+		}
 		if p := s.newLibraryPicture(true, tc.viewer); p.height != tc.height || p.limit != tc.limit || p.reason == "" {
 			t.Errorf("%s: %dp limit %q reason %q, want %dp %q", tc.name, p.height, p.limit, p.reason, tc.height, tc.limit)
 		}
@@ -102,8 +105,8 @@ func TestUHDChannelThatCannotStartPlaysAt1080p(t *testing.T) {
 			t.Errorf("broken=%v: sends %s %dp", broken, last.VideoCodec, last.MaxHeight)
 		}
 		viewer.broadcast.close()
-		if s.uhdFailed.Load() != broken {
-			t.Errorf("broken=%v: 4K remembered as failed: %v", broken, s.uhdFailed.Load())
+		if noted := !s.uhdFailures.last.IsZero(); noted != broken {
+			t.Errorf("broken=%v: 4K failure noted: %v", broken, noted)
 		}
 	}
 }
@@ -175,7 +178,7 @@ func TestCancelledOrBusyUHDStartDoesNotTurnUHDOff(t *testing.T) {
 			s.broadcasts.invalidate(c.ID, false)
 		}
 		cancel()
-		if s.uhdFailed.Load() {
+		if !s.uhdFailures.last.IsZero() {
 			t.Fatalf("%s: turned 4K off for everyone", name)
 		}
 		runner.failure = nil
@@ -488,8 +491,11 @@ func TestUHDChannelGoesOnAt1080p(t *testing.T) {
 			if got := strings.Trim(fmt.Sprint(sizes), "[]"); got != tc.sizes {
 				t.Errorf("runs %s, want %s", got, tc.sizes)
 			}
-			if s.uhdFailed.Load() != tc.dies {
-				t.Errorf("4K remembered as failed: %v", s.uhdFailed.Load())
+			if noted := !s.uhdFailures.last.IsZero(); noted != tc.dies {
+				t.Errorf("4K failure noted: %v", noted)
+			}
+			if p := s.newLibraryPicture(true, true); p.height != 2160 {
+				t.Errorf("one failure holds the next channel at %dp", p.height)
 			}
 			if third, _ := s.libraryPictureFor(broadcastKey{channelID: c.ID}, true); tc.sizes == "1080" && third.height != 1080 {
 				t.Errorf("offers %dp again", third.height)
@@ -585,4 +591,40 @@ func TestWatchingViewerRejoinsWithoutAnOpeningCushion(t *testing.T) {
 			ss.delivery.close()
 		})
 	}
+}
+
+// One failure costs one channel. A channel started after it that fails too, within
+// ten minutes, pauses 4K for an hour and tells the owner once.
+func TestRepeatedUHDFailuresPauseUHD(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var told atomic.Int32
+		s := &Service{o: Options{Now: time.Now, Logger: slog.New(slog.DiscardHandler), UHDPaused: func(time.Time) { told.Add(1) }}}
+		expect := func(what string, paused bool, notices int32) {
+			t.Helper()
+			synctest.Wait()
+			if got := s.uhdFailures.paused(time.Now()); got != paused || told.Load() != notices {
+				t.Fatalf("%s: paused=%v after %d notices, want %v and %d", what, got, told.Load(), paused, notices)
+			}
+		}
+		early := time.Now()
+		time.Sleep(time.Minute)
+		s.noteUHDFailure(early)
+		expect("one failure", false, 0)
+		s.noteUHDFailure(early)
+		expect("a channel that ran beside it stops with it", false, 0)
+		time.Sleep(uhdFailuresWithin)
+		s.noteUHDFailure(time.Now())
+		expect("two failures far apart", false, 0)
+		time.Sleep(time.Minute)
+		late := time.Now()
+		time.Sleep(time.Minute)
+		s.noteUHDFailure(late)
+		expect("a later channel fails soon after", true, 1)
+		s.noteUHDFailure(late)
+		expect("another failure during the pause", true, 1)
+		time.Sleep(uhdPause)
+		expect("an hour later", false, 1)
+		s.noteUHDFailure(time.Now())
+		expect("one failure after the pause", false, 1)
+	})
 }

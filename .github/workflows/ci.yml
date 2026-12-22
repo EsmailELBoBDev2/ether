@@ -253,7 +253,11 @@ jobs:
           - os: ubuntu-latest
             shard: app-prism
           - os: ubuntu-latest
+            shard: app-prism-payload-fresh
+          - os: ubuntu-latest
             shard: app-prism-late
+          - os: ubuntu-latest
+            shard: app-prism-final-step
           - os: ubuntu-latest
             shard: app-migrations
           - os: ubuntu-latest
@@ -268,6 +272,8 @@ jobs:
             shard: app-3-restore
           - os: ubuntu-latest
             shard: app-3-sa-sh
+          - os: ubuntu-latest
+            shard: app-shutdown-upgrade
           - os: ubuntu-latest
             shard: app-3-si-sz
           - os: ubuntu-latest
@@ -337,7 +343,9 @@ jobs:
           - os: ubuntu-latest
             shard: adapters-other
           - os: ubuntu-latest
-            shard: pluginitems-a-l
+            shard: pluginitems-a-f
+          - os: ubuntu-latest
+            shard: pluginitems-g-l
           - os: ubuntu-latest
             shard: pluginitems-m-p
           - os: ubuntu-latest

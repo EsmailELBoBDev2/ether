@@ -632,7 +632,7 @@ func (s *Service) versionSlotsWithResults(ctx context.Context, req core.ResolveR
 // from the set its own search builds, by the same rule. Resolve runs this
 // once per play, not once per pass.
 func (s *Service) positionalSlotOffer(ctx context.Context, req core.ResolveRequest) context.Context {
-	if req.Title == nil || !positionalMenu(req) || !core.IsExplicitVersionSlotSelector(req.Prefer) ||
+	if req.Title == nil || req.Client.Protocol != "plex" || !core.IsExplicitVersionSlotSelector(req.Prefer) ||
 		core.PlaybackVersionOffer(ctx, req.Prefer).ID != "" {
 		return ctx
 	}
@@ -2047,10 +2047,10 @@ func (s *Service) resolveVersionSlot(ctx context.Context, p slotResolveParams) (
 	titleVC := s.viewerTitleChoiceForResolve(ctx, autoReq, nil)
 	showVC := s.viewerShowChoiceForResolve(autoReq)
 	pickReq, anchorReq := *p.req, autoReq
-	// A positional (Plex) menu fills every row from its anchor (the owner
-	// pin, else the ranked winner), never from the Auto it shows. Admission
-	// without the issued release must rebuild the same rows.
-	positional := positionalMenu(*p.req)
+	// Plex must reconstruct the advertised file from its positional selection.
+	// Vela's handles already carry the issued file. An unbound Vela selector
+	// uses the tier's regular failover.
+	positional := p.req.Client.Protocol == "plex"
 	if positional {
 		titleVC, showVC = nil, nil
 		anchorReq.PlayedRelease, anchorReq.PlayedSelector, anchorReq.PlayedReleaseRecord = "", "", nil

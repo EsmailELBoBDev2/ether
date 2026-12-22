@@ -162,6 +162,7 @@ type Options struct {
 	OwnerPosterVersionContext func(context.Context, *core.Title) string
 	OwnerArtworkVersion       func(context.Context, *core.Title, string) string
 	OwnerArtwork              func(context.Context, *core.Title, string) ([]byte, string, error)
+	MediuxAttribution         func(context.Context, *core.Title, string, []byte) *artwork.MediuxAttribution
 	SkipTitleLayers           func(context.Context, *core.Title, string) bool
 	CollectionSubject         func(context.Context, *core.User, core.RatingKey) (*core.Title, error)
 	CatalogueRatings          func() bool
@@ -997,9 +998,12 @@ func (s *Service) PosterSized(ctx context.Context, u *core.User, t *core.Title, 
 		}
 		data, logoBytes = nil, nil
 	}
-	if ownerSelected && s.skipTitleLayers(ctx, t, ownerKind) {
-		cfg = withoutTitleLayers(cfg)
-		logoBytes = nil
+	if ownerSelected {
+		s.creditMediuxArtwork(ctx, preview, t, ownerKind, data)
+		if s.skipTitleLayers(ctx, t, ownerKind) {
+			cfg = withoutTitleLayers(cfg)
+			logoBytes = nil
+		}
 	}
 	var titleFallback string
 	if wantStudio {
@@ -1188,9 +1192,9 @@ func (s *Service) renderPoster(ctx context.Context, data []byte, labels []string
 }
 
 func (s *Service) renderStudioPoster(ctx context.Context, data []byte, elements PosterElements, labels []string, logoBytes []byte, settings Settings, width int) ([]byte, error) {
+	preview, _ := ctx.Value(canvasPreviewKey{}).(*canvasPreview)
 	dst, e := s.decodeAndScale(ctx, data, width)
 	if e != nil {
-		preview, _ := ctx.Value(canvasPreviewKey{}).(*canvasPreview)
 		if preview == nil || ctx.Err() != nil {
 			return nil, e
 		}
@@ -1204,8 +1208,8 @@ func (s *Service) renderStudioPoster(ctx context.Context, data []byte, elements 
 		logoBytes = nil
 	}
 	if settings.usesLandscapeLook() {
-		// Normalize the landscape treatment even when a provider only has a
-		// portrait poster. Preserve the decoded pixels inside the center crop.
+		// The landscape editor uses a consistent 16:9 stage even when
+		// the selected source artwork has different proportions.
 		b := dst.Bounds()
 		w, h := b.Dx(), b.Dy()
 		if goal := (w*9 + 8) / 16; h > goal+1 {
@@ -1213,10 +1217,31 @@ func (s *Service) renderStudioPoster(ctx context.Context, data []byte, elements 
 		} else if goal := (h*16 + 4) / 9; w > goal+1 {
 			w = max(1, goal)
 		}
-		if w != b.Dx() || h != b.Dy() {
-			crop := image.NewRGBA(image.Rect(0, 0, w, h))
-			draw.Draw(crop, crop.Bounds(), dst, image.Pt((b.Dx()-w)/2, (b.Dy()-h)/2), draw.Src)
-			dst = crop
+		frameBounds := image.Rect(0, 0, w, h)
+		content := frameBounds
+		contained := preview != nil && preview.MediuxAttribution != nil
+		if contained && settings.Layers != nil {
+			content = frameBounds.Inset(settings.Layers.Border.inset(frameBounds))
+		}
+		if frameBounds != b || content != frameBounds {
+			frame := image.NewRGBA(frameBounds)
+			if contained {
+				// Fit before adding the border so every edge remains visible
+				// inside the editable overlay area.
+				draw.Draw(frame, frameBounds, image.Black, image.Point{}, draw.Src)
+				fitW, fitH := content.Dx(), content.Dy()
+				if fitW*b.Dy() < fitH*b.Dx() {
+					fitH = max(1, fitW*b.Dy()/b.Dx())
+				} else {
+					fitW = max(1, fitH*b.Dx()/b.Dy())
+				}
+				offset := content.Min.Add(image.Pt((content.Dx()-fitW)/2, (content.Dy()-fitH)/2))
+				target := image.Rect(0, 0, fitW, fitH).Add(offset)
+				scalePoster(frame, target, dst, b, draw.Over)
+			} else {
+				draw.Draw(frame, frameBounds, dst, image.Pt((b.Dx()-w)/2, (b.Dy()-h)/2), draw.Src)
+			}
+			dst = frame
 		}
 	}
 	if e = s.paintStudio(ctx, dst, elements, labels, logoBytes, settings); e != nil {
@@ -1318,6 +1343,7 @@ func (s *Service) LandscapeCard(ctx context.Context, u *core.User, t *core.Title
 	if len(data) == 0 {
 		data, ct, err = s.metadataImage(ctx, t, path, width)
 	} else if ownerKind != "" {
+		s.creditMediuxArtwork(ctx, preview, t, ownerKind, data)
 		logoBytes = nil
 		artworkIsTextless = false
 		if s.skipTitleLayers(ctx, t, ownerKind) {

@@ -159,6 +159,10 @@ export type AgeStylePreviews = Partial<Record<AgeStyleCard, string>>;
 
 export type CanvasPreviewResponse = {
   ageStylePreviews?: AgeStylePreviews;
+  mediuxAttribution?: {
+    creatorUsername: string;
+    creatorURL?: string;
+  };
   border?: { width: number; color: string };
   base: string;
   width: number;

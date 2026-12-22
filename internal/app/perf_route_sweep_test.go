@@ -32,6 +32,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/agent/tools"
+	artworkservice "github.com/braedonsaunders/ether/internal/artwork/service"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/diagnostics"
@@ -623,13 +624,17 @@ func routeSweepMediUXTransport(t *testing.T) http.RoundTripper {
 			return
 		}
 		switch r.Host + r.URL.Path {
+		case mediux.APIHost + "/config":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data":{"languages":[{"code":"en"}]}}`))
 		case mediux.APIHost + listPath:
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"data":[{` + routeSweepMediUXHeader + `}]}`))
 		case mediux.APIHost + "/movie-set/" + routeSweepMediUXSetID:
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(setBody))
-		case mediux.ImageHost + "/assets/w300/" + routeSweepMediUXPosterID + ".avif":
+		case mediux.ImageHost + "/assets/w300/" + routeSweepMediUXPosterID + ".avif",
+			mediux.ImageHost + "/assets/placeholder/" + routeSweepMediUXPosterID + ".avif":
 			w.Header().Set("Content-Type", "image/avif")
 			_, _ = w.Write(routeSweepMediUXPoster)
 		default:
@@ -677,9 +682,21 @@ func seedRouteSweepMediUX(ctx context.Context, a *App, owner perfharness.Viewer)
 		return nil, fmt.Errorf("owner MediUX preview omitted its scoped image link")
 	}
 	thumbnail := preview.Set.Thumbs[0]["imageUrl"]
-	if thumbnail != mediuxAdminBase+"/thumbnails/movie/"+routeSweepMediUXSetID {
+	if thumbnail != mediuxAdminBase+"/thumbnails/movie/"+routeSweepMediUXSetID+"?kind=poster" {
 		return nil, fmt.Errorf("MediUX set omitted its thumbnail link")
 	}
+	library, err := a.artwork.CreateMediUXLibrary(ctx, owner.ID, artworkservice.MediUXLibraryJob{
+		Options: artworkservice.MediUXLibraryOptions{Type: core.TypeMovie},
+		Phase:   "ready",
+		Samples: []artworkservice.MediUXLibrarySample{{
+			Key: target, Title: "Aaa Sweep Feature", Creator: preview.Set.Creator.Username,
+			Image: mediux.Art{ID: routeSweepMediUXPosterID, Extension: "jpg"}, Kind: mediux.Poster,
+		}},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("seeding owner MediUX library preview: %w", err)
+	}
+	libraryPath := mediuxAdminBase + "/libraries"
 	read := func(path string, accept func([]byte) bool) perfharness.Step {
 		return perfharness.Step{Path: strings.TrimPrefix(path, "/ether/api"), Class: "static", ExpectedStatus: http.StatusOK, Accept: accept}
 	}
@@ -690,6 +707,9 @@ func seedRouteSweepMediUX(ctx context.Context, a *App, owner perfharness.Viewer)
 			list.Sets[0].SetID == routeSweepMediUXSetID && list.Sets[0].SetType == mediux.Movie
 	}
 	return map[perfharness.MatrixRouteKey]perfharness.Step{
+		{Surface: "console", Method: http.MethodGet, Pattern: libraryPath}:                                            read(libraryPath, func(body []byte) bool { return bytes.Contains(body, []byte(library.ID)) }),
+		{Surface: "console", Method: http.MethodGet, Pattern: libraryPath + "/languages"}:                             read(libraryPath+"/languages", func(body []byte) bool { return bytes.Contains(body, []byte(`"en"`)) }),
+		{Surface: "console", Method: http.MethodGet, Pattern: libraryPath + "/{job}/images/{key}"}:                    read(libraryPath+"/"+library.ID+"/images/"+target, isPoster),
 		{Surface: "console", Method: http.MethodGet, Pattern: mediuxAdminBase + "/sets"}:                              read(mediuxAdminBase+"/sets?targetKey="+target, hasSet),
 		{Surface: "console", Method: http.MethodGet, Pattern: mediuxAdminBase + "/previews/{preview}/images/{asset}"}: read(asset.ImageURL, isPoster),
 		{Surface: "console", Method: http.MethodGet, Pattern: mediuxAdminBase + "/thumbnails/{kind}/{id}"}:            read(thumbnail, isPoster),
@@ -750,7 +770,8 @@ func TestRouteSweepMediUXFixturesSurviveColdOpen(t *testing.T) {
 	}
 	for key, step := range reads {
 		contentType := "image/avif"
-		if key.Pattern == mediuxAdminBase+"/sets" {
+		if key.Pattern == mediuxAdminBase+"/sets" || key.Pattern == mediuxAdminBase+"/libraries" ||
+			key.Pattern == mediuxAdminBase+"/libraries/languages" {
 			contentType = "application/json"
 		}
 		path := "/ether/api" + step.Path
@@ -1007,6 +1028,7 @@ func withRouteSweepSetup(ctx context.Context, slot chan struct{}, setup func() e
 }
 
 func newRouteSweepWorker(ctx context.Context, opts Options, replica routeSweepReplica, plans *routeSweepPlans, checkRoutes func(*App) error, sqliteSetup chan struct{}, stats *routeSweepSetupStats, pluginShelf bool) (perfharness.SweepWorker, func()) {
+	opts.fixtureSweepNotifications = true
 	var serving sync.RWMutex
 	var active, current *App
 	var stopApp context.CancelFunc
@@ -1118,7 +1140,7 @@ func newRouteSweepWorker(ctx context.Context, opts Options, replica routeSweepRe
 			a.perf.mu.Lock()
 			a.perf.asyncTrace = true
 			a.perf.sweepCollect = true
-			a.perf.sweepSettle = func(wait context.Context) bool { return a.waitForIdle(wait) == nil }
+			a.perf.sweepSettle = a.settleRouteSweepApp
 			a.perf.sweepTrace = func(rec PerfTraceRecord) {
 				recent[rec.Tag] = rec
 			}
@@ -1207,6 +1229,16 @@ func newRouteSweepWorker(ctx context.Context, opts Options, replica routeSweepRe
 		closeApp()
 		server.Close()
 	}
+}
+
+func (a *App) settleRouteSweepApp(ctx context.Context) bool {
+	if a.waitForIdle(ctx) != nil {
+		return false
+	}
+	if wait := a.perf.sweepNotificationEnqueues; wait != nil {
+		return wait(ctx) == nil && a.waitForIdle(ctx) == nil
+	}
+	return true
 }
 
 // routeSweepUnattributed fails a request during which the database ran

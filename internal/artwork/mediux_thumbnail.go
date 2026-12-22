@@ -7,14 +7,14 @@ import (
 
 const maxMediUXThumbnailBytes = 512 << 10
 
-var mediuxThumbnailPath = regexp.MustCompile(`^/assets/w300/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.avif$`)
+var mediuxThumbnailPath = regexp.MustCompile(`^/assets/(?:w300|placeholder)/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.avif$`)
 
 var mediuxThumbnailPolicy = imageFetchPolicy{
 	maxBytes:    maxMediUXThumbnailBytes,
 	contentType: mediuxThumbnailType,
 }
 
-// The CDN's 300-pixel rendition is served as a still AVIF. Validate its
+// The CDN's thumbnail renditions are served as still AVIFs. Validate its
 // bounded container and declared image sizes without decoding it on Ether.
 func mediuxThumbnailType(data []byte) string {
 	if len(data) > maxMediUXThumbnailBytes {

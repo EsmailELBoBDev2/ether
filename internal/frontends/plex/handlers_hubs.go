@@ -1853,6 +1853,10 @@ func (s *Server) handleHubItems(w http.ResponseWriter, r *http.Request) {
 	var pending atomic.Bool
 	ctx := frontend.WithHomeSourceReporter(r.Context(), s.getHost().ReportHomeSourceFailure)
 	ctx = frontend.WithHomeWorkPending(ctx, func() { pending.Store(true) })
+	var posterRatings *posterRatingPage
+	if r.Method == http.MethodGet {
+		ctx, posterRatings = s.withPosterRatingPage(ctx)
+	}
 	r = r.WithContext(ctx)
 	pr := FromContext(ctx)
 	q := r.URL.Query()
@@ -1974,7 +1978,9 @@ func (s *Server) handleHubItems(w http.ResponseWriter, r *http.Request) {
 		paintRankedCollection(pr, mc, start, q.Get(wideShelfParam) == "1")
 	}
 	s.log.Debug("shelf items rendered", "id", id, "user", pr.User.ID, "start", pr.Start, "requested", pr.Size, "size", mc.Size, "total", total)
-	s.write(w, r, mc)
+	if s.writeStatus(w, r, http.StatusOK, mc) {
+		posterRatings.submit(mc.Metadata)
+	}
 }
 
 func pluginShelfErrorStatus(err error) int {

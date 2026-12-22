@@ -64,6 +64,10 @@ export async function openSection(name: string, sections?: string) {
   fireEvent.click(tab);
   const menu = await screen.findByRole("menu", sections ? { name: sections } : {});
   fireEvent.click(within(menu).getByRole("menuitemradio", { name }));
+  // Drawers ignore Escape until the menu has faded out.
+  await settleUi(() => {
+    if (menu.isConnected) throw new Error("The menu is still closing");
+  });
 }
 
 /** Requests the app made, optionally filtered by method and path prefix. */

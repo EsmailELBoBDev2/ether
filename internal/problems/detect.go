@@ -33,9 +33,7 @@ func (s *Service) Start() {
 	s.mu.Unlock()
 
 	if s.opts.Bus != nil {
-		// Event-driven reports and recoveries can wait behind an online index build.
-		eventCtx := store.WithSQLiteBackgroundWriter(perftrace.WithOrigin(ctx, "problem events"))
-		s.sub = s.opts.Bus.SubscribeFunc(eventCtx, events.SubscriptionOptions{Name: "problems", Buffer: 1024, Patterns: eventPatterns()},
+		s.sub = s.opts.Bus.SubscribeFunc(ctx, events.SubscriptionOptions{Name: "problems", Buffer: 1024, Patterns: eventPatterns()},
 			func(ctx context.Context, ev events.Envelope) {
 				if s.opts.LocalNode != "" && ev.Node != "" && ev.Node != s.opts.LocalNode {
 					return

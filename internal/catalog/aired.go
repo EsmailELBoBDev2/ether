@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"fmt"
 	"sort"
-	"strings"
 	"sync"
 	"time"
 
@@ -232,8 +231,7 @@ func (c *Catalog) queryAiredCounts(ctx context.Context, reader *sql.DB, now time
 // but the error says so.
 func (c *Catalog) queryAiredCountsBy(ctx context.Context, reader *sql.DB, now time.Time, showKeys []core.RatingKey, indexedBy func(string) string) (airedResult, error) {
 	result, err := queryAiredCounts(ctx, c.db, reader, now, showKeys, indexedBy)
-	if err != nil && store.DialectOf(c.db) == store.SQLite &&
-		(strings.Contains(err.Error(), "no such index") || strings.Contains(err.Error(), "no query solution")) {
+	if store.DialectOf(c.db) == store.SQLite && hintUnusable(err) {
 		return queryAiredCounts(ctx, c.db, reader, now, showKeys, nil)
 	}
 	return result, err

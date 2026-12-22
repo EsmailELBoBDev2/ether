@@ -159,3 +159,44 @@ func TestDateAddedStaysWithItsShowWithoutStatistics(t *testing.T) {
 		t.Fatalf("%d reads of episodes, want 2: %v", episodes, err)
 	}
 }
+
+// While a table swap fills its copy of the titles, an index has its final name
+// there and the table does not have it. Nor may it when the query runs: the
+// swap can come between the look for the index and the query.
+func TestDateAddedWithItsIndexOnlyOnASwapCopy(t *testing.T) {
+	ctx := t.Context()
+	c := newChunkTestCatalog(t)
+	if store.DialectOf(c.db) != store.SQLite {
+		t.Skip("PostgreSQL takes no hints")
+	}
+	show, unix := core.ShowKey(1), time.Now().Add(-time.Hour).Unix()
+	if _, err := c.db.ExecContext(ctx, `DROP INDEX `+titleChildrenIndex+`;
+CREATE TABLE catalog_titles_swap AS SELECT * FROM catalog_titles WHERE 0;
+CREATE INDEX `+titleChildrenIndex+` ON catalog_titles_swap(show_key,season,episode,key,type,adult,release_known,released_ts)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.db.ExecContext(ctx, `INSERT INTO catalog_titles(key,type,title,show_key,season,episode,released_ts,fetched_at) VALUES(?,'show','Show',0,0,0,?,1),(?,'episode','One',?,1,1,?,1)`,
+		int64(show), unix-1000, int64(core.EpisodeKey(1, 1, 1)), int64(show), unix); err != nil {
+		t.Fatal(err)
+	}
+	if projection := airAddedProjectionOf(ctx, c.db); projection != airAddedSQL {
+		t.Error("the query names an index that is on the copy only")
+	}
+	hint := " INDEXED BY " + titleChildrenIndex + " "
+	for how, read := range map[string]func() (map[core.RatingKey]time.Time, error){
+		"looked first": func() (map[core.RatingKey]time.Time, error) {
+			return cachedAirAddedTimes(ctx, c.db, []core.RatingKey{show}, time.Now())
+		},
+		"gone after the look": func() (map[core.RatingKey]time.Time, error) {
+			return readAirAddedTimesBy(ctx, c.db, airAddedProjection(hint, hint), []core.RatingKey{show}, time.Now())
+		},
+	} {
+		times, err := read()
+		if err != nil || times[show].Unix() != unix {
+			t.Errorf("%s: %v, want %d: %v", how, times, unix, err)
+		}
+	}
+	if _, err := readAirAddedTimes(ctx, c.db, airAddedProjection(hint, hint), []core.RatingKey{show}, time.Now()); !hintUnusable(err) {
+		t.Errorf("the hint works; the test no longer exercises the second try: %v", err)
+	}
+}

@@ -26,6 +26,37 @@ func (a *App) studioArtworkRows(ctx context.Context, keys []core.RatingKey, fact
 	return a.catalog.ArtworkRows(ctx, keys, facts|a.overlays.ArtworkRowFacts(ctx))
 }
 
+func (a *App) refreshArtworkAccess(ctx context.Context, req frontend.ArtworkRequest) (context.Context, *core.User, error) {
+	viewer, err := a.users.PolicyUser(ctx, req.Viewer.ID)
+	if err != nil {
+		return ctx, nil, err
+	}
+	if req.Viewer.Delegated {
+		viewer.Delegated, viewer.IsOwner = true, false
+	}
+	local := frontend.LocalMovieArtworkAllowed(ctx, req.Viewer, req.Item)
+	ctx = frontend.WithFreshArtworkRows(core.WithCatalogViewer(ctx, viewer))
+	if local {
+		// Rebuild the request's local-library admission using current access.
+		keys := []core.RatingKey{req.Item}
+		var titles map[core.RatingKey]core.Title
+		if protocol := titleProtocol(ctx); protocol != "" {
+			titles, err = a.readViewerLocalMovies(ctx, protocol, viewer, keys)
+		} else {
+			titles, err = a.viewerLocalMovies(ctx, viewer, keys)
+		}
+		if err != nil {
+			return ctx, nil, err
+		}
+		title, ok := titles[req.Item]
+		if !ok {
+			return ctx, nil, core.ErrNotFound
+		}
+		frontend.ArtworkRowsFrom(ctx).AdmitLocalMovie(viewer.ID, title)
+	}
+	return ctx, viewer, nil
+}
+
 // newSharedArtwork composes domain services without constructing a protocol server.
 func (a *App) newSharedArtwork(ctx context.Context) (*artworkservice.Source, func()) {
 	now := parityClock()
@@ -69,6 +100,7 @@ func (a *App) newSharedArtwork(ctx context.Context) (*artworkservice.Source, fun
 	}, []experience.Library{{ID: 1, Type: core.TypeMovie}, {ID: 2, Type: core.TypeShow}})
 	source := &artworkservice.Source{Keep: a.keepArtwork, ManualArtworkDB: a.db, ManualArtworkChanged: a.catalog.CatalogueSourcesChanged, OrderedPosters: func() bool { return len(a.cfg.Read().Posters.Order) > 0 }, OwnerEnabled: func() bool { enabled := a.cfg.Read().Posters.OwnerEnabled; return enabled == nil || *enabled }, PosterGen: func() uint64 { return a.cfg.Read().Posters.Generation }, Assets: &artwork.LocalAssets{}, AssetFolder: func() string { return a.cfg.Read().Posters.AssetFolder }, OwnerDir: filepath.Join(a.opts.DataDir, "artwork", "owner"), Catalog: pluginArtworkTitles{catalog: a.catalog, app: a}, Collections: collections, Playlists: a.playlists, Visibility: visibility, Discovery: a.discoveryFeatures.Frontend(), Images: images, ImageURL: imageURL, Palettes: palettes, Now: now, Raster: artwork.NewSVGRasterizer()}
 	source.PrepareTitlePolicy = surfaceViewerPolicy{app: a}.PrepareVisibilityEvidence
+	source.RefreshArtworkAccess = a.refreshArtworkAccess
 	if a.collections != nil {
 		source.CollectionCards = a.collections.CollectionCardHeaders
 	}

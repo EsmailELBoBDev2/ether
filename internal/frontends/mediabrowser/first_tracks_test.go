@@ -74,9 +74,9 @@ func TestMediaBrowserSearchesSubtitlesForRefilledAutoSource(t *testing.T) {
 
 type playbackTrackSearch struct {
 	baseSessions
-	calls               []string
-	requested, openedAt time.Time
-	track               frontend.StreamInfo
+	calls                         []string
+	requested, openedAt, deadline time.Time
+	track                         frontend.StreamInfo
 }
 
 func (s *playbackTrackSearch) StartPreferredSubtitle(ctx context.Context, _ frontend.SessionAccess, _, _ string, requested time.Time) bool {
@@ -86,8 +86,9 @@ func (s *playbackTrackSearch) StartPreferredSubtitle(ctx context.Context, _ fron
 	return true
 }
 
-func (s *playbackTrackSearch) PreferredSubtitleAtStart(context.Context, frontend.SessionAccess, string, string) (frontend.StreamInfo, bool) {
+func (s *playbackTrackSearch) PreferredSubtitleAtStart(ctx context.Context, _ frontend.SessionAccess, _, _ string) (frontend.StreamInfo, bool) {
 	s.calls = append(s.calls, "tracks")
+	s.deadline = frontend.StartupTrackWaitDeadline(ctx)
 	return s.track, true
 }
 
@@ -205,6 +206,9 @@ func assertFirstPlaybackTracks(t *testing.T, protocol frontend.Protocol, product
 	if !slices.Equal(broker.calls, wantCalls) || broker.requested.Before(before) || broker.requested.After(openReturning) ||
 		broker.openedAt.Before(openReturning) || broker.openedAt.After(streamStarting) {
 		t.Fatalf("startup calls or timing: %q requested=%s opened=%s open return=%s stream start=%s", broker.calls, broker.requested, broker.openedAt, openReturning, streamStarting)
+	}
+	if deadline := frontend.StartupTrackDeadline(broker.requested, broker.openedAt); !broker.deadline.Equal(deadline) {
+		t.Fatalf("startup waiter deadline = %s, want %s", broker.deadline, deadline)
 	}
 	var info struct {
 		PlaySessionId string

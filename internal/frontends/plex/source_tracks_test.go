@@ -2,6 +2,7 @@ package plex
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/trackprefs"
 )
 
 type preparedPlexSubtitles struct {
@@ -38,7 +40,10 @@ func TestFirstPlayQueueAndDecisionOfferProviderSubtitle(t *testing.T) {
 				{Index: 3, Type: "subtitle", Codec: "subrip", Language: "en", Default: true},
 			}}
 			f, _, prefs := newIssue459Fixture(t, info, "nl")
-			rules := frontend.PlaybackPreferenceRules{SubtitleMode: "always", SubtitleLanguages: []string{"nl"}, AudioLanguages: []string{"fr"}}
+			rules := trackprefs.Default()
+			rules.SubtitleMode = "always"
+			rules.SubtitleLanguages = []string{"nl"}
+			rules.AudioLanguages = []string{"fr"}
 			if err := prefs.PutRules(t.Context(), ownerUser.ID, rules); err != nil {
 				t.Fatal(err)
 			}
@@ -71,14 +76,58 @@ func TestFirstPlayQueueAndDecisionOfferProviderSubtitle(t *testing.T) {
 				if automaticallySelect && selectedTag(subtitleTags(response.body)) != dutch {
 					t.Fatalf("%s selected another subtitle", response.name)
 				}
+				var selectedAudio []string
 				for _, tag := range streamTagRe.FindAllString(response.body, -1) {
-					if streamAttr(tag, "streamType") == "2" && streamAttr(tag, "selected") == "1" && streamAttr(tag, "languageCode") != "fra" {
-						t.Fatalf("%s selected wrong audio: %s", response.name, tag)
+					if streamAttr(tag, "streamType") == "2" && streamAttr(tag, "selected") == "1" {
+						selectedAudio = append(selectedAudio, streamAttr(tag, "languageCode"))
 					}
+				}
+				if len(selectedAudio) != 1 || selectedAudio[0] != "fra" {
+					t.Fatalf("%s selected audio: %v, want one French stream", response.name, selectedAudio)
 				}
 			}
 			if strings.Contains(decision.Body.String(), `decision="burn"`) {
 				t.Fatal("provider subtitle changed the video delivery")
+			}
+		})
+	}
+}
+
+type countingPreparedPlexSubtitles struct {
+	testSubtitleCatalog
+	reads int
+}
+
+func (c *countingPreparedPlexSubtitles) OpenPreparedSubtitle(_ context.Context, access frontend.SessionAccess, playID, id, format string) (io.ReadCloser, string, error) {
+	c.reads++
+	if access.Viewer == nil || access.Viewer.ID != ownerUser.ID || access.Device.ID != "client-1" || access.Item != fightClub.Key ||
+		playID != "prepared-play" || id != core.PreparedSubtitleURLPrefix+"head-fixture" || format != "srt" {
+		return nil, "", core.ErrNotFound
+	}
+	return io.NopCloser(strings.NewReader(sampleSRT)), format, nil
+}
+
+func TestPreparedSubtitleUniversalHeadDoesNotFetch(t *testing.T) {
+	for _, path := range []string{"/video/:/transcode/universal/subtitles", "/subtitles/:/transcode/universal/start"} {
+		t.Run(path, func(t *testing.T) {
+			f, subs := newSubtitleFixture(t)
+			reader := &countingPreparedPlexSubtitles{testSubtitleCatalog: testSubtitleCatalog{src: subs}}
+			f.srv.setSubtitles(reader)
+			f.srv.transcodes.put(&transcodeEntry{
+				id: "prepared-head", playID: "prepared-play", userID: ownerUser.ID, clientID: "client-1",
+				key: fightClub.Key, subtitle: 0, updatedAt: f.srv.now(),
+				info: frontend.MediaInfo{Streams: []frontend.StreamInfo{{
+					Type: "subtitle", Codec: "srt", Language: "nl", External: true, ExternalURL: core.PreparedSubtitleURLPrefix + "head-fixture",
+				}}},
+			})
+			target := path + "?session=prepared-head&format=srt"
+			head := f.request(t, http.MethodHead, target, nil)
+			if head.Code != http.StatusOK || head.Body.Len() != 0 || reader.reads != 0 {
+				t.Fatalf("HEAD status=%d body=%q reads=%d", head.Code, head.Body.String(), reader.reads)
+			}
+			get := f.get(t, target)
+			if get.Code != http.StatusOK || get.Body.String() != sampleSRT || reader.reads != 1 {
+				t.Fatalf("GET status=%d body=%q reads=%d", get.Code, get.Body.String(), reader.reads)
 			}
 		})
 	}

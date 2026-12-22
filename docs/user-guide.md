@@ -2294,9 +2294,10 @@ generated username and app password into an IPTV player app. The password is
 shown once. Create a separate login for each device; each login permits one
 active playback connection. Revoke a login from the same page.
 
-Live TV includes that viewer's On Air and IPTV channels and guide. Movies and
-series are another view of Ether's regular TMDB catalogue, with the same viewer
-restrictions and release-availability rules. Playback uses Ether's normal source
+Live TV includes that viewer's On Air and IPTV channels and guide. Apps signed
+in with an Xtream login get Live TV only. The M3U playlist (`get.php`) also
+lists movies and episodes from Ether's regular TMDB catalogue, with the same
+viewer restrictions and release-availability rules. Playback uses Ether's normal source
 resolver and cache, prefers the original media, and supports byte ranges for VOD.
 Live playback uses the continuous shared HLS output. Timeshift is not advertised.
 

@@ -305,7 +305,7 @@ func checkLibraryScopedHideRules(t *testing.T, membership bool) {
 		t.Fatalf("libraryAccessFilter(TV Shows) must keep Naruto playable, got ok=%v err=%v", ok, err)
 	}
 
-	// Xtream export (ExportLibraryPage & ExportPolicy) excludes Naruto from TV Shows and includes it in Anime.
+	// Xtream export (ExportLibraryPage) excludes Naruto from TV Shows and includes it in Anime.
 	xtExp, err := a.newSurfaceExperience(core.Protocol("xtream"))
 	if err != nil {
 		t.Fatal(err)
@@ -332,14 +332,6 @@ func checkLibraryScopedHideRules(t *testing.T, membership bool) {
 	}
 	if len(animeExport.Items) != 2 {
 		t.Fatalf("Xtream Anime export count = %d, want 2", len(animeExport.Items))
-	}
-	expPol, ok := xtExp.(frontend.LibraryExportPolicy)
-	if !ok {
-		t.Fatal("xtream experience does not implement LibraryExportPolicy")
-	}
-	polWithRule, err := expPol.ExportPolicy(ctx, owner, core.Device{}, "2")
-	if err != nil || !polWithRule.TitleJudged {
-		t.Fatalf("Xtream ExportPolicy = %+v, %v; want TitleJudged=true", polWithRule, err)
 	}
 
 	// 2) Live frontend HTTP tests: Plex, Jellyfin, Vela, Silo, Stremio.

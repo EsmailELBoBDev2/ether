@@ -119,20 +119,6 @@ type ImagePageSigner interface {
 	SignPage(context.Context, ImagePageRequest) ([]ImageBatchItem, error)
 }
 
-// ImagePageRenewal re-arms images SignPage sealed earlier, for Credential.
-// Items are SignPage results, unchanged.
-type ImagePageRenewal struct {
-	Credential string
-	Device     core.Device
-	Items      []ImageBatchItem
-}
-
-// ImagePageRenewer is an optional listing-cache extension for implementations
-// whose page image tokens require periodic renewal.
-type ImagePageRenewer interface {
-	RenewPage(context.Context, ImagePageRenewal) error
-}
-
 // ItemArtwork is an optional cache-only authorization path for issuing grid
 // artwork without computing playback versions or tracks.
 type ItemArtwork interface {

@@ -1,4 +1,4 @@
-package listcache
+package xtream
 
 import (
 	"context"
@@ -9,9 +9,9 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend"
 )
 
-// WalkExportPages reads a bounded export with concurrent page preparation.
+// walkExportPages reads a bounded export with concurrent page preparation.
 // Each page is delivered in source order, and all workers join on return.
-func WalkExportPages[T any](ctx context.Context, exporter frontend.LibraryExporter, viewer *frontend.Viewer, device frontend.Device, view string, pageSize int, prepare func(context.Context, frontend.LibraryExportPage) (T, error), each func(frontend.LibraryExportPage, T) error) error {
+func walkExportPages[T any](ctx context.Context, exporter frontend.LibraryExporter, viewer *frontend.Viewer, device frontend.Device, view string, pageSize int, prepare func(context.Context, frontend.LibraryExportPage) (T, error), each func(frontend.LibraryExportPage, T) error) error {
 	ctx, cancel := context.WithCancel(ctx)
 	type result struct {
 		page frontend.LibraryExportPage

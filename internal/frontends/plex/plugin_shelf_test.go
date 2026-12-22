@@ -467,7 +467,7 @@ func TestColdHomeRetainedPluginLookupSharesOneBoundedDeadline(t *testing.T) {
 func TestColdHomeOrdinaryPluginReadsShareOneDeadline(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		base := testServerDeps{Catalog: &fakeCatalog{}}
-		exp := &revisionedPluginShelfTestExperience{pluginShelfTestExperience: &pluginShelfTestExperience{
+		exp := &revisionedPluginShelfExperience{pluginShelfTestExperience: &pluginShelfTestExperience{
 			kindVideoHubExperience: &kindVideoHubExperience{Experience: base.experienceService()},
 			read: func(ctx context.Context, _ *frontend.Viewer, _ frontend.Device, _, _ string) ([]frontend.Row, error) {
 				<-ctx.Done()

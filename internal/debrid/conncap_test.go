@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -84,6 +85,33 @@ func TestConnCapDialHonorsContext(t *testing.T) {
 	if err := limit.acquire(context.Background(), "h:443"); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// Idle connections are given back for a slot, not for a dial that has one and
+// only waits for its spacing.
+func TestConnCapKeepsIdleConnectionsWhileSpacing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const addr = "h:443"
+		limit := newConnCap(2)
+		limit.dialGap = 250 * time.Millisecond
+		var swept atomic.Int32
+		limit.closeIdle = func() { swept.Add(1); limit.release(addr) }
+		background := context.WithValue(t.Context(), fetchModeKey{}, fetchReadAhead)
+		for range 2 { // the second waits out the gap
+			if err := limit.acquire(background, addr); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if n := swept.Load(); n != 0 {
+			t.Fatalf("a spaced dial closed idle connections %d times", n)
+		}
+		if err := limit.acquire(background, addr); err != nil {
+			t.Fatal(err)
+		}
+		if n := swept.Load(); n != 1 {
+			t.Fatalf("a dial at the cap asked for idle connections %d times, want 1", n)
+		}
+	})
 }
 
 // A playback read queued behind read-ahead gets the next free host slot,

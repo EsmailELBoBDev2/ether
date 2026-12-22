@@ -2202,6 +2202,12 @@ func (f *remoteFile) startRunRecording(ctx context.Context, idx, n int64, mode f
 		if done, _ := ctx.Value(runDoneKey{}).(context.CancelFunc); done != nil {
 			defer done()
 		}
+		if source, _ := ctx.Value(runSourceKey{}).(context.Context); source != nil {
+			var stop context.CancelFunc
+			ctx, stop = context.WithCancel(ctx)
+			defer stop()
+			defer context.AfterFunc(source, stop)()
+		}
 		defer runs.finish()
 		defer func() {
 			f.bmu.Lock()
@@ -4609,15 +4615,8 @@ func (s *httpSource) read(ctx context.Context, p []byte, off int64, mode fetchMo
 		// With one configured connection, leave it available for demand.
 		return 0, errRunCancelled
 	}
-	if s.ctx != nil {
-		readCtx, cancel := context.WithCancel(ctx)
-		stop := context.AfterFunc(s.ctx, cancel)
-		defer stop()
-		defer cancel()
-		if s.ctx.Err() != nil {
-			return 0, errors.New("debrid: read on closed source")
-		}
-		ctx = readCtx
+	if s.ctx != nil && s.ctx.Err() != nil {
+		return 0, errors.New("debrid: read on closed source")
 	}
 	if err := ctx.Err(); err != nil {
 		return 0, err
@@ -4628,6 +4627,18 @@ func (s *httpSource) read(ctx context.Context, p []byte, off int64, mode fetchMo
 	}
 	if core.SourceReadOrigin(ctx).Component == "" {
 		ctx = core.WithReadOrigin(ctx, "debrid.source", mode.String())
+	}
+	// A response reads its range in many small calls. Its producer lasts as
+	// long as the response, not one call: a run cancelled between two calls
+	// drops its connection, and the next call has to dial again.
+	responseCtx := ctx
+	if s.ctx != nil {
+		readCtx, cancel := context.WithCancel(ctx)
+		stop := context.AfterFunc(s.ctx, cancel)
+		defer stop()
+		defer cancel()
+		ctx = readCtx
+		responseCtx = context.WithValue(responseCtx, runSourceKey{}, s.ctx)
 	}
 	if core.IsWarmExtras(ctx) {
 		mode, live = fetchPrefetch, false
@@ -4762,7 +4773,9 @@ func (s *httpSource) read(ctx context.Context, p []byte, off int64, mode fetchMo
 		if !sideRead {
 			meterEpoch = s.raCtx
 		}
-		if concurrent, _ := ctx.Value(concurrentRangeKey{}).(bool); concurrent || sideRead {
+		if concurrent, _ := ctx.Value(concurrentRangeKey{}).(bool); concurrent {
+			liveRun = responseCtx
+		} else if sideRead {
 			liveRun = ctx
 		}
 		s.mu.Unlock()
@@ -4901,6 +4914,10 @@ type spanFallbackKey struct{}
 
 // runDoneKey carries a function startRun calls when the run it starts ends.
 type runDoneKey struct{}
+
+// runSourceKey carries the context of the source a response's run reads
+// for: closing the source ends the run, even while the response is open.
+type runSourceKey struct{}
 
 // whileEither returns a context with a's values that ends once both a and b
 // have ended, and a function that ends it early.

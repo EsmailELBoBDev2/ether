@@ -77,6 +77,11 @@ type OwnerArtworkReader interface {
 	OwnerArtwork(context.Context, ArtworkRequest, string) ([]byte, string, error)
 }
 
+// ArtworkPosterOrdering reports whether poster selection follows the configured source order.
+type ArtworkPosterOrdering interface {
+	UsesOrderedPosters() bool
+}
+
 // OwnerArtworkVersioner exposes a cheap cache identity for metadata image URLs.
 type OwnerArtworkVersioner interface {
 	OwnerArtworkVersion(*Title, string) string

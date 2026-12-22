@@ -612,6 +612,18 @@ func (m *ownerMediUX) fetchArtwork(ctx context.Context, art mediux.Art, thumb, l
 	if err != nil {
 		return nil, "", err
 	}
+	data, ct, err := m.fetchMediuxURL(ctx, src)
+	if !thumb || !errors.Is(err, mediux.ErrNotFound) {
+		return data, ct, err
+	}
+	data, ct, err = m.fetchMediuxPlaceholder(ctx, art)
+	if !errors.Is(err, mediux.ErrNotFound) {
+		return data, ct, err
+	}
+	src, err = art.ImageURL(false, logo)
+	if err != nil {
+		return nil, "", err
+	}
 	return m.fetchMediuxURL(ctx, src)
 }
 
@@ -643,22 +655,31 @@ func (m *ownerMediUX) Image(ctx context.Context, owner int64, id, asset, size st
 }
 
 func (m *ownerMediUX) download(ctx context.Context, assets []artworkservice.MediUXPreviewAsset) ([]artworkservice.MediUXImage, error) {
+	return m.downloadArtwork(ctx, assets, 4, nil)
+}
+
+func (m *ownerMediUX) downloadArtwork(ctx context.Context, assets []artworkservice.MediUXPreviewAsset, concurrency int, beforeFetch func(context.Context) error) ([]artworkservice.MediUXImage, error) {
 	const maxTransactionBytes = 256 << 20
 	result := make([]artworkservice.MediUXImage, len(assets))
 	var used atomic.Int64
 	group, work := errgroup.WithContext(ctx)
-	group.SetLimit(4)
+	group.SetLimit(concurrency)
 	for index, asset := range assets {
 		if work.Err() != nil {
 			break
 		}
 		group.Go(func() error {
+			if beforeFetch != nil {
+				if err := beforeFetch(work); err != nil {
+					return err
+				}
+			}
 			data, ct, err := m.fetchArtwork(work, asset.Source.Art, false, asset.Source.Kind == mediux.Logo)
 			if err != nil {
 				if ctx.Err() != nil {
 					return ctx.Err()
 				}
-				return mediux.ErrUnavailable
+				return err
 			}
 			if used.Add(int64(len(data))) > maxTransactionBytes {
 				return mediux.ErrLimit

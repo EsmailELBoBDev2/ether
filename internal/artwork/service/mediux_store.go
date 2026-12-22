@@ -59,14 +59,16 @@ type MediUXPreviewAsset struct {
 }
 
 type MediUXPreview struct {
-	ID      string
-	Set     mediux.Set
-	Target  core.RatingKey
-	Expires time.Time
-	Assets  []MediUXPreviewAsset
+	LibraryBatch string
+	ID           string
+	Set          mediux.Set
+	Target       core.RatingKey
+	Expires      time.Time
+	Assets       []MediUXPreviewAsset
 }
 
 type MediUXApplication struct {
+	LibraryBatch      string `json:"LibraryBatch,omitempty"`
 	ID                string
 	Target            core.RatingKey
 	Set               mediux.Ref
@@ -101,7 +103,7 @@ func (a MediUXPreviewAsset) SyncGroup() MediUXSyncGroup {
 }
 
 func (app MediUXApplication) SyncAvailable() bool {
-	return app.Set.ID > 0 && !app.Reverted
+	return app.Set.ID > 0 && !app.Reverted && app.LibraryBatch == ""
 }
 
 type MediUXImage struct {
@@ -264,7 +266,12 @@ func (a Source) ApplyMediUX(ctx context.Context, owner int64, p MediUXPreview, i
 	} else if !errors.Is(err, core.ErrNotFound) {
 		return MediUXApplication{}, nil, err
 	}
-	app := MediUXApplication{ID: p.ID, Target: ownerStorageKey(p.Target), Set: p.Set.Ref, Header: p.Set.Header, AppliedAt: a.now(), AutoSync: autoSync, SkipTitleOverlays: skip}
+	if p.LibraryBatch != "" {
+		if err := a.checkMediUXLibraryApply(ctx, tx, owner, p); err != nil {
+			return MediUXApplication{}, nil, err
+		}
+	}
+	app := MediUXApplication{ID: p.ID, LibraryBatch: p.LibraryBatch, Target: ownerStorageKey(p.Target), Set: p.Set.Ref, Header: p.Set.Header, AppliedAt: a.now(), AutoSync: autoSync, SkipTitleOverlays: skip}
 	selected := make(map[MediUXSlot]bool, len(images))
 	for _, img := range images {
 		selected[MediUXSlot{img.Asset.Key, img.Asset.Source.Kind}] = true
@@ -396,7 +403,7 @@ type artworkQueryer interface {
 
 func (a Source) loadMediUXApplication(ctx context.Context, db artworkQueryer, owner int64, id string) (MediUXApplication, string, error) {
 	var payload, selection string
-	err := db.QueryRowContext(ctx, `SELECT payload,selection FROM artwork_mediux_application WHERE owner=? AND id=?`, owner, id).Scan(&payload, &selection)
+	err := db.QueryRowContext(ctx, `SELECT payload,selection FROM artwork_mediux_application WHERE owner=? AND id=? AND target>=0`, owner, id).Scan(&payload, &selection)
 	if errors.Is(err, sql.ErrNoRows) {
 		return MediUXApplication{}, "", core.ErrNotFound
 	}
@@ -453,7 +460,7 @@ func (a Source) ReadMediUXApplication(ctx context.Context, owner int64, id strin
 
 func (a Source) ListMediUXApplications(ctx context.Context, owner int64, target core.RatingKey) ([]MediUXApplication, error) {
 	target = ownerStorageKey(target)
-	rows, err := a.ManualArtworkDB.QueryContext(ctx, `SELECT app.id FROM artwork_mediux_application app WHERE owner=?
+	rows, err := a.ManualArtworkDB.QueryContext(ctx, `SELECT app.id FROM artwork_mediux_application app WHERE owner=? AND target>=0
 		AND (CAST(? AS BIGINT)=0 OR target=? OR EXISTS(SELECT 1 FROM artwork_mediux_asset asset LEFT JOIN catalog_titles t ON t.key=asset.target
 			WHERE (asset.target=? OR t.show_key=?) AND asset.application=app.id))
 		ORDER BY created DESC,id DESC LIMIT 40`, owner, target, target, target, target)

@@ -2311,7 +2311,7 @@ func (c *Catalog) queryPagedTitles(ctx context.Context, q string, args ...any) (
 func (c *Catalog) queryListRows(ctx context.Context, lr *core.ListRows, q string, args ...any) ([]core.Title, error) {
 	gen := c.writeGen.Load()
 	minute := c.minuteBucket()
-	rows, err := c.db.QueryContext(ctx, q, args...)
+	rows, err := store.WorkDB(ctx, c.db).QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}

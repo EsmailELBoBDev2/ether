@@ -105,6 +105,9 @@ func (h *Handler) mediuxRoutes(api func(string, http.HandlerFunc)) {
 			return err
 		})
 	}
+	if libraries, ok := s.(mediuxLibraryService); ok {
+		mediuxLibraryRoutes(api, libraries, owner, remote)
+	}
 	api("GET /api/artwork/mediux/sets", remote(func(w http.ResponseWriter, r *http.Request, owner int64) error {
 		q := r.URL.Query()
 		target, err := core.ParseRatingKey(q.Get("targetKey"))

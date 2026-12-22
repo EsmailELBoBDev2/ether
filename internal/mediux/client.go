@@ -214,6 +214,13 @@ func (c *Client) backoff(status int, value string) {
 	c.mu.Unlock()
 }
 
+// RetryAt exposes the provider's cooldown so queued work can persist it across restarts.
+func (c *Client) RetryAt() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.pause
+}
+
 func decodeEnvelope[T any](body []byte) (T, error) {
 	var envelope struct {
 		Data *T `json:"data"`

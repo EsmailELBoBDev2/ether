@@ -982,7 +982,8 @@ export function transcodeHealth(v: unknown): HealthItem | null {
  */
 export function databaseHealth(v: unknown, now = new Date()): HealthItem | null {
   if (!isPlainObject(v)) return null;
-  const item = withIndexRepair(databaseState(v, now), v);
+  const lastCheck = databaseState(v, now);
+  const item = withIndexRepair(lastCheck, v);
   const upgrade = isPlainObject(v.upgrade) ? v.upgrade : null;
   if (!upgrade) return item;
   const steps = num(upgrade.steps);
@@ -1002,16 +1003,25 @@ export function databaseHealth(v: unknown, now = new Date()): HealthItem | null 
   const failed = Array.isArray(upgrade.failed)
     ? upgrade.failed.filter((line): line is string => typeof line === "string" && line !== "")
     : [];
-  if (failed.length > 0 && (!item || RANK[item.level] < RANK.warn)) {
+  const indexMismatch = str(upgrade.indexMismatch);
+  if (failed.length > 0 && (indexMismatch || !item || RANK[item.level] < RANK.warn)) {
+    const failures = indexMismatch
+      ? [indexMismatch, ...failed.filter((line) => line !== indexMismatch).slice(0, 2)]
+      : failed.slice(0, 3);
+    const details = indexMismatch
+      ? lastCheck?.level === "error"
+        ? [lastCheck.summary, ...lastCheck.details].filter(Boolean)
+        : []
+      : state;
     return {
       ...base,
-      level: "warn",
+      level: indexMismatch && lastCheck?.level === "error" ? "error" : "warn",
       statusLabel:
         steps > 0 ? t("Update not finished · {done} of {steps}", counts) : t("Update not finished"),
       summary: t(
         "A step of the update did not work. Ether keeps trying it, and everything keeps working meanwhile.",
       ),
-      details: [...failed.slice(0, 3), ...state],
+      details: [...failures, ...details],
       note: t("If this does not clear up, report it with the details shown here."),
     };
   }

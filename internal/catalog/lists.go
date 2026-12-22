@@ -546,7 +546,14 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 	var ix *titleIndex
 	coldToolSearch := mcpSummary && c.searchIx.ix.Load() == nil
 	picker := (ctx.Value(titlePickerKey{}) != nil || coldToolSearch) && !scoped && !localLibrary && !core.ScopedSearch(ctx) &&
-		!wantSeason && !wantEpisode && (wantMovie || wantTV) && !joinedTitleSeparator.MatchString(query) && c.StoredSearchReady(ctx)
+		!wantSeason && !wantEpisode && (wantMovie || wantTV) && !joinedTitleSeparator.MatchString(query)
+	if picker {
+		ready, err := c.StoredSearchReady(ctx)
+		if err != nil {
+			return nil, err
+		}
+		picker = ready
+	}
 	if picker {
 		waitSearchLoads(ctx, nil, c.startTailLoad())
 	} else if !leadingOnly {

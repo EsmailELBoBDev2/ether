@@ -18,7 +18,7 @@ func TestPostgresTitlePickerReusesBoundedPostingRead(t *testing.T) {
 	}
 	ctx := t.Context()
 	c.RunPostgresStoredLexicon(ctx)
-	if !c.StoredSearchReady(ctx) || !c.storedRankReady(ctx) {
+	if ready, err := c.StoredSearchReady(ctx); err != nil || !ready || !c.storedRankReady(ctx) {
 		t.Fatal("stored posting ranks are pending")
 	}
 

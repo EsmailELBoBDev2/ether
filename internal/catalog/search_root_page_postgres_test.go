@@ -20,7 +20,7 @@ func TestPostgresRestrictedRootSearchKeepsExactTotalsAndRankedPages(t *testing.T
 	t.Cleanup(c.Close)
 	ctx := core.WithSearchLocalOnly(core.WithCatalogViewer(t.Context(), &core.User{ID: 7, MaxContentRating: "PG-13"}))
 	c.RunPostgresStoredLexicon(ctx)
-	if !c.StoredSearchReady(ctx) || !c.storedRankReady(ctx) {
+	if ready, err := c.StoredSearchReady(ctx); err != nil || !ready || !c.storedRankReady(ctx) {
 		t.Fatal("stored posting ranks are pending")
 	}
 

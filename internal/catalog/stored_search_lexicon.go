@@ -114,28 +114,35 @@ func sqliteIndexStatements(script string) []store.SQLiteIndex {
 // number of candidates (searchMaxCandidates) and counts the window it read,
 // so its total is never marked exact; only the stored index counts every
 // match. The stored index then takes over in one step, and yes is remembered.
-func (c *Catalog) StoredSearchReady(ctx context.Context) bool {
+func (c *Catalog) StoredSearchReady(ctx context.Context) (bool, error) {
 	if c.storedSearchReady.Load() {
-		return true
+		return true, nil
 	}
 	// The searches of one response check at the same time on a fresh
 	// server; the first read decides for those waiting behind it.
 	c.storedSearchCheck.Lock()
 	defer c.storedSearchCheck.Unlock()
 	if c.storedSearchReady.Load() {
-		return true
+		return true, nil
 	}
+	const query = "SELECT pending FROM catalog_search_lexicon_progress WHERE id=1"
+	reader := c.metadataReader(ctx)
 	var pending int
-	if err := c.metadataReader(ctx).QueryRowContext(ctx, "SELECT pending FROM catalog_search_lexicon_progress WHERE id=1").Scan(&pending); err != nil || pending != 0 {
-		return false
+	if err := reader.QueryRowContext(ctx, query).Scan(&pending); err != nil {
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+		if err := reader.QueryRowContext(ctx, query).Scan(&pending); err != nil {
+			return false, fmt.Errorf("check stored search readiness: %w", err)
+		}
 	}
 	// The stored paths also read indexes and repaired rows that the same
 	// upgrade supplies, so they wait for all of it.
-	if store.OnlineUpgrade(ctx, c.db).Pending() {
-		return false
+	if pending != 0 || store.OnlineUpgrade(ctx, c.db).Pending() {
+		return false, nil
 	}
 	c.storedSearchReady.Store(true)
-	return true
+	return true, nil
 }
 
 var storedLexiconProjectionTables = []string{

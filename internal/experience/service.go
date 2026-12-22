@@ -52,7 +52,7 @@ type LibraryPageExclusions struct {
 // ServiceDeps contains trusted host dependencies, never provided by a frontend.
 type ServiceDeps struct {
 	StoredRootSearchPage func(context.Context, string, []core.MediaType, []core.Filter, core.SearchPageOrder, int, int, []core.StoredPluginSearchRank, []core.Title, core.SearchLeadingResults, func(context.Context, []core.Title) ([]core.Title, error)) (core.CanonicalSearchPage, bool, error)
-	StoredSearchReady    func(context.Context) bool // no while an upgrade still fills the stored index (Service.storedSearch); nil means yes
+	StoredSearchReady    func(context.Context) (bool, error) // false while an upgrade fills the stored index
 	ResolveTitleAliases  func(context.Context, []core.RatingKey) (map[core.RatingKey]core.RatingKey, error)
 	ResolveTitleAlias    func(context.Context, core.RatingKey) (core.RatingKey, error)
 	CollectionLayout     CollectionLayoutDesigner
@@ -724,14 +724,20 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 	if !s.requestedTypesServable(ctx, v, q) {
 		return core.Page{Items: []core.Title{}, Total: 0, TotalExact: true}, nil
 	}
-	if term := strings.TrimSpace(q.Filter.Query); term != "" && s.storedSearch(ctx) &&
+	if term := strings.TrimSpace(q.Filter.Query); term != "" &&
 		(viewID != "" && (s.d.Protocol == "plex" || s.d.Protocol == "stremio" || s.d.Protocol == "dlna")) {
-		q.Filter.Query, q.SearchView = "", viewID
-		page, err := s.Search(ctx, v, device, term, q)
-		if err == nil && s.d.Protocol == "dlna" && page.Pending {
-			return core.Page{}, core.ErrLibraryPageUnavailable
+		indexed, err := s.storedSearch(ctx)
+		if err != nil {
+			return core.Page{}, err
 		}
-		return page.Page, err
+		if indexed {
+			q.Filter.Query, q.SearchView = "", viewID
+			page, err := s.Search(ctx, v, device, term, q)
+			if err == nil && s.d.Protocol == "dlna" && page.Pending {
+				return core.Page{}, core.ErrLibraryPageUnavailable
+			}
+			return page.Page, err
+		}
 	}
 	if q.FilterByProviderIDs {
 		if q.SeekOnly {
@@ -3062,7 +3068,10 @@ func (s *Service) searchOnce(ctx context.Context, v *core.User, query string, q 
 	if q.Limit <= 0 {
 		q.Limit = 50
 	}
-	indexed := s.storedSearch(ctx)
+	indexed, err := s.storedSearch(ctx)
+	if err != nil {
+		return frontend.SearchPage{}, false, err
+	}
 	var scope core.Library
 	var scopeType core.MediaType
 	if q.SearchView != "" {

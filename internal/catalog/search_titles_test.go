@@ -530,7 +530,7 @@ func TestColdTitlePickerMatchesTitleIndex(t *testing.T) {
 	// PostgreSQL builds its stored search indexes after startup. Complete
 	// that work while keeping the in-memory title snapshot cold.
 	c.RunPostgresStoredLexicon(t.Context())
-	if !c.StoredSearchReady(ctx) {
+	if ready, err := c.StoredSearchReady(ctx); err != nil || !ready {
 		t.Fatal("stored search is still pending after the fixture upgrade")
 	}
 	ctx = core.WithLocalResponse(core.WithExplicitSearch(ctx))
@@ -557,7 +557,7 @@ func TestSQLiteTitlePickerSeeksRankedPostings(t *testing.T) {
 		t.Skip("SQLite picker postings")
 	}
 	ctx := core.WithLocalResponse(core.WithExplicitSearch(t.Context()))
-	if !c.StoredSearchReady(ctx) || !c.storedRankReady(ctx) {
+	if ready, err := c.StoredSearchReady(ctx); err != nil || !ready || !c.storedRankReady(ctx) {
 		t.Fatal("stored posting ranks are pending")
 	}
 	const pageSize = 20

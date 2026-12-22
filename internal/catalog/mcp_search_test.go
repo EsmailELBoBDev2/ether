@@ -13,7 +13,7 @@ import (
 func TestMCPTitleSearchUsesStoredIndexWhenCold(t *testing.T) {
 	c, ctx := coldSpellTestCatalog(t)
 	c.RunPostgresStoredLexicon(ctx)
-	if !c.StoredSearchReady(ctx) {
+	if ready, err := c.StoredSearchReady(ctx); err != nil || !ready {
 		t.Fatal("stored search was unavailable")
 	}
 	type searchCase struct {

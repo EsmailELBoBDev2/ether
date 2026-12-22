@@ -34,7 +34,7 @@ func TestRootSearchOrderBeforeAndAfterSnapshotPublication(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.RunPostgresStoredLexicon(ctx)
-	if !c.StoredSearchReady(ctx) {
+	if ready, err := c.StoredSearchReady(ctx); err != nil || !ready {
 		t.Fatal("stored search is still pending")
 	}
 	tail := &tailBuilder{day: c.now()}

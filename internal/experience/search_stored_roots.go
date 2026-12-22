@@ -24,8 +24,14 @@ func (s *Service) searchStoredPage(ctx context.Context, v *core.User, query stri
 
 // storedSearch reports whether searches are answered from the stored index:
 // it is configured and, after an upgrade, completely built.
-func (s *Service) storedSearch(ctx context.Context) bool {
-	return s.d.StoredRootSearchPage != nil && (s.d.StoredSearchReady == nil || s.d.StoredSearchReady(ctx))
+func (s *Service) storedSearch(ctx context.Context) (bool, error) {
+	if s.d.StoredRootSearchPage == nil {
+		return false, nil
+	}
+	if s.d.StoredSearchReady == nil {
+		return true, nil
+	}
+	return s.d.StoredSearchReady(ctx)
 }
 
 // Plex keeps its existing hub and descriptive-result presentation. Its
@@ -87,10 +93,14 @@ func (s *Service) searchStoredRoots(ctx context.Context, v *core.User, query str
 		order.CollectionTitleOrder = true
 		order.Sort = core.SortTitle
 	}
-	if !s.storedSearch(ctx) || s.d.PageExclusions == nil || s.d.Search.Natural != nil ||
+	if s.d.PageExclusions == nil || s.d.Search.Natural != nil ||
 		!order.Indexed() ||
 		!storedSearchFilterSupported(q.Filter) {
 		return frontend.SearchPage{}, false, false, nil
+	}
+	indexed, err := s.storedSearch(ctx)
+	if err != nil || !indexed {
+		return frontend.SearchPage{}, false, false, err
 	}
 	for _, typ := range types {
 		if !pluginScope && typ != core.TypeMovie && typ != core.TypeShow && typ != core.TypeSeason && typ != core.TypeEpisode {

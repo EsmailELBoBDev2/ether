@@ -53,7 +53,7 @@ type Search struct {
 	SettleDelay time.Duration
 
 	indexedTitles func(context.Context, *core.User, string, []core.MediaType, int) ([]core.Title, error)
-	indexedReady  func(context.Context) bool // whether indexedTitles can answer yet; nil means yes
+	indexedReady  func(context.Context) (bool, error) // whether indexedTitles can answer yet; nil means yes
 	gate          *descriptiveGate
 }
 
@@ -367,8 +367,17 @@ func (s Search) findTitles(ctx context.Context, viewer *core.User, query string,
 	if strings.TrimSpace(query) == "" || len(types) == 0 {
 		return nil, nil
 	}
-	if s.indexedTitles != nil && (s.indexedReady == nil || s.indexedReady(ctx)) {
-		return s.indexedTitles(ctx, viewer, query, types, limit)
+	if s.indexedTitles != nil {
+		if s.indexedReady == nil {
+			return s.indexedTitles(ctx, viewer, query, types, limit)
+		}
+		ready, err := s.indexedReady(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if ready {
+			return s.indexedTitles(ctx, viewer, query, types, limit)
+		}
 	}
 	if s.Catalog == nil {
 		return nil, nil

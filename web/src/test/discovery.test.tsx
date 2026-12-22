@@ -365,6 +365,42 @@ describe("Metadata › Ratings", () => {
 });
 
 describe("Metadata › Posters", () => {
+  it("turns off exact framing, border, and shade together and can restore them before saving", async () => {
+    const layers = {
+      frame: { zoom: 1.15, shiftX: 0.06 },
+      border: { width: 8, color: "#ffffff" },
+      bottomShade: { matte: 0.14, height: 0.34, opacity: 0.73, curve: 1, tint: "" },
+    };
+    const baseline = metadataRoutes();
+    const { fake } = renderAppWith("/metadata/artwork", (method, path, body) => {
+      if (method === "GET" && path === "/discovery/overlays/settings") {
+        return { enabled: true, layers };
+      }
+      return baseline(method, path, body);
+    });
+    const inspector = within(await screen.findByRole("region", { name: "Poster inspector" }, WAIT));
+    const turnOff = () => fireEvent.click(inspector.getByTitle("Turn off all overlays"));
+    turnOff();
+    expect(inspector.getByRole("button", { name: "Overlays off" })).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+    expect(inspector.getByRole("switch", { name: "Poster border" })).not.toBeChecked();
+    expect(inspector.getByRole("switch", { name: "Bottom shade" })).not.toBeChecked();
+
+    fireEvent.click(inspector.getByRole("button", { name: "Overlays off" }));
+    expect(inspector.getByRole("switch", { name: "Poster border" })).toBeChecked();
+    expect(inspector.getByRole("switch", { name: "Bottom shade" })).toBeChecked();
+
+    turnOff();
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      const saved = calls(fake, "PUT", "/discovery/overlays/settings").at(-1)?.body;
+      expect(saved).toMatchObject({ enabled: false, artworkMode: "original" });
+      expect(saved).not.toHaveProperty("layers");
+    }, WAIT);
+  });
+
   it("saves poster settings in place without a viewer picker", async () => {
     const { fake } = renderAppWith("/metadata/artwork", metadataRoutes());
     const rail = await screen.findByRole("region", { name: "Poster elements and layers" }, WAIT);

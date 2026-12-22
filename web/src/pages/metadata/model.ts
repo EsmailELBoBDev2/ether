@@ -441,7 +441,9 @@ export function inferOverlaysEnabled(s: Overlays): boolean {
   if (s.layers?.frame || s.layers?.border?.width) return true;
   if (
     !isHidden("vignette") &&
-    [s.layers?.topShade, s.layers?.bottomShade].some((shade) => shade?.matte && shade.opacity > 0)
+    [s.layers?.topShade, s.layers?.bottomShade].some(
+      (shade) => shade && shade.opacity > 0 && (shade.height > 0 || (shade.matte ?? 0) > 0),
+    )
   )
     return true;
   if (s.status && s.ribbonShape !== "off" && !isHidden("ribbon")) return true;
@@ -791,6 +793,11 @@ export const STUDIO_PRESETS: StudioPreset[] = localized(() => [
 
 export const STUDIO_LOOKS: StudioPreset[] = STUDIO_PRESETS;
 
+export function availableBuiltinPresets(customPresets: readonly StudioPreset[]): StudioPreset[] {
+  const customIds = new Set(customPresets.map(({ id }) => id.toLowerCase()));
+  return STUDIO_PRESETS.filter(({ id }) => !customIds.has(id.toLowerCase()));
+}
+
 export const CLIENT_OPTIONS = localized(() => [
   { value: "", label: t("All clients") },
   { value: "plex", label: "Plex" },
@@ -917,8 +924,7 @@ export function detectPresetId(
     const matches = Object.entries(p.override).every(([k, v]) => {
       if (
         v === undefined ||
-        ((k === "ratingSourceFormat" || k === "ageRatingFormat") &&
-          STUDIO_PRESETS.some((preset) => preset.id === p.id))
+        ((k === "ratingSourceFormat" || k === "ageRatingFormat") && STUDIO_PRESETS.includes(p))
       )
         return true;
       if (k === "statusFrame") {
@@ -946,7 +952,7 @@ export function resolveRuleSettings(
   base: Overlays,
   library: string,
   client: string,
-  presets: readonly StudioPreset[] = STUDIO_PRESETS,
+  customPresets: readonly StudioPreset[] = base.customPresets ?? [],
 ): Overlays {
   const lib = library.trim();
   const cli = client.trim().toLowerCase();
@@ -968,20 +974,17 @@ export function resolveRuleSettings(
   if (!best) return base;
   let resolved: Overlays = { ...base, rules: [] };
   if (best.preset) {
-    const preset = presets.find((p) => p.id === best.preset);
-    resolved = applyPresetById(resolved, best.preset, presets);
-    if (
-      !preset?.override.ratingSourceFormat ||
-      (preset.id !== "release_frame" && STUDIO_PRESETS.some((p) => p.id === preset.id))
-    ) {
-      resolved.ratingSourceFormat = base.ratingSourceFormat;
-    }
-    if (
-      (!preset?.override.ageRatingFormat && !preset?.override.ageStyle) ||
-      (preset.id !== "release_frame" && STUDIO_PRESETS.some((p) => p.id === preset.id))
-    ) {
-      resolved.ageRatingFormat = base.ageRatingFormat;
-      resolved.ageStyle = base.ageStyle;
+    const presetId = best.preset.toLowerCase();
+    const custom = customPresets.find((preset) => preset.id.toLowerCase() === presetId);
+    if (custom) {
+      resolved = applyStyleOverride(resolved, custom.override);
+    } else {
+      resolved = applyPresetById(resolved, presetId);
+      if (presetId !== "release_frame") {
+        resolved.ratingSourceFormat = base.ratingSourceFormat;
+        resolved.ageRatingFormat = base.ageRatingFormat;
+        resolved.ageStyle = base.ageStyle;
+      }
     }
   }
   return applyStyleOverride(resolved, best.override);

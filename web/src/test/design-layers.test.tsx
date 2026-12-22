@@ -5,7 +5,9 @@ import {
   applyPresetById,
   applyStyleOverride,
   detectPresetId,
+  inferOverlaysEnabled,
   normalizeOverlays,
+  resolveRuleSettings,
   snapshotAsStyleOverride,
 } from "../pages/metadata/model";
 import {
@@ -14,6 +16,8 @@ import {
   PosterFramingControls,
   ShadeBandControls,
 } from "../pages/metadata/studio/DesignLayerControls";
+import { listPosterLayers, removePosterElement } from "../pages/metadata/studio/elements";
+import { PresetsPopover } from "../pages/metadata/studio/PresetsPopover";
 
 describe("exact Studio layers", () => {
   it("clamps to the documented ranges and drops empty sections", () => {
@@ -65,13 +69,60 @@ describe("exact Studio layers", () => {
     expect((onChange.mock.calls[1]![0] as DesignLayers).logo?.anchor).toBe("bottom");
   });
 
-  it("turns each shade band on separately", () => {
+  it.each([
+    { label: "Top shade", field: "topShade", opposite: "bottomShade" },
+    { label: "Bottom shade", field: "bottomShade", opposite: "topShade" },
+  ] as const)("activates clean artwork with the $label control", ({ label, field, opposite }) => {
     const onChange = vi.fn();
     render(<ShadeBandControls layers={undefined} onChange={onChange} />);
-    fireEvent.click(screen.getByRole("switch", { name: "Bottom shade" }));
+    fireEvent.click(screen.getByRole("switch", { name: label }));
     const next = onChange.mock.calls[0]![0] as DesignLayers;
-    expect(next.bottomShade).toBeDefined();
-    expect(next.topShade).toBeUndefined();
+    const band = next[field]!;
+    expect(band.height).toBeGreaterThan(0);
+    expect(band.matte).toBeUndefined();
+    expect(next[opposite]).toBeUndefined();
+    expect(inferOverlaysEnabled(normalizeOverlays({ layers: next }))).toBe(true);
+    expect(
+      inferOverlaysEnabled(
+        normalizeOverlays({
+          layers: { [field]: { ...band, height: 0, matte: 0.12 } },
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      inferOverlaysEnabled(
+        normalizeOverlays({
+          layers: { [field]: { ...band, opacity: 0 } },
+        }),
+      ),
+    ).toBe(false);
+    expect(
+      inferOverlaysEnabled(
+        normalizeOverlays({
+          layers: next,
+          canvas: { objects: { vignette: { hidden: true } } },
+        }),
+      ),
+    ).toBe(false);
+  });
+
+  it("removes both exact bands when the vignette layer is removed", () => {
+    const settings = normalizeOverlays({
+      enabled: true,
+      vignette: "dark",
+      canvas: { order: ["vignette"], objects: { vignette: { opacity: 0.75 } } },
+      layers: {
+        font: "inter",
+        topShade: { height: 0.22, opacity: 0.55, curve: 1, tint: "" },
+        bottomShade: { matte: 0.15, height: 0.3, opacity: 0.75, curve: 1, tint: "poster" },
+      },
+    });
+    expect(listPosterLayers(settings).map((layer) => layer.id)).toEqual(["vignette"]);
+    const next = removePosterElement(settings, "vignette");
+    expect(next.layers).toEqual({ font: "inter" });
+    expect(next.vignette).toBe("none");
+    expect(next.enabled).toBe(false);
+    expect(listPosterLayers(next)).toEqual([]);
   });
 
   it("normalizes frame, border, shade matte, and logo recolor/alignment", () => {
@@ -219,6 +270,66 @@ describe("exact Studio layers", () => {
     const select = screen.getByRole("button", { name: "Label font" });
     expect(select).toHaveTextContent("oswald");
     vi.unstubAllGlobals();
+  });
+});
+
+describe("existing custom Studio presets", () => {
+  const customPresets = ["dark_matte", "logoless_clean", "logoless_border"].map(
+    (id) =>
+      ({
+        id,
+        name: `My ${id}`,
+        description: "",
+        override: { ratings: true, ratingSourceFormat: "icon", ageRatingFormat: "number" },
+      }) as const,
+  );
+
+  it("shows only the custom tile when a builtin ID collides", () => {
+    const onApplyPreset = vi.fn();
+    render(
+      <PresetsPopover
+        open
+        settings={normalizeOverlays({})}
+        customPresets={customPresets}
+        title={null}
+        user={null}
+        lang="en"
+        nonce={0}
+        onApplyPreset={onApplyPreset}
+        onSaveCustomPreset={() => {}}
+        onRenameCustomPreset={() => {}}
+        onDeleteCustomPreset={() => {}}
+      />,
+    );
+    for (const name of ["Dark Matte", "Logoless", "Logoless Border"]) {
+      expect(screen.queryByRole("button", { name })).toBeNull();
+    }
+    for (const preset of customPresets) {
+      expect(screen.getByRole("button", { name: preset.name })).toBeInTheDocument();
+    }
+    expect(screen.getByRole("button", { name: "Clean" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "My dark_matte" }));
+    expect(onApplyPreset).toHaveBeenCalledWith("dark_matte");
+  });
+
+  it("uses the selected custom rule format and still inherits format for a builtin rule", () => {
+    const settings = normalizeOverlays({
+      artworkMode: "original",
+      ageRatingFormat: "badge",
+      ratingSourceFormat: "text",
+      rules: [{ id: "movies", library: "Movies", preset: "dark_matte" }],
+      customPresets,
+    });
+    expect(resolveRuleSettings(settings, "Movies", "")).toMatchObject({
+      artworkMode: "original",
+      ratingSourceFormat: "icon",
+      ageRatingFormat: "number",
+    });
+    expect(resolveRuleSettings(settings, "Movies", "", [])).toMatchObject({
+      artworkMode: "textless",
+      ratingSourceFormat: "text",
+      ageRatingFormat: "badge",
+    });
   });
 });
 

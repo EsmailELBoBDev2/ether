@@ -832,6 +832,7 @@ function SwitchRow({
 
 export function PosterInspector({
   settings,
+  customPresets,
   selectedId,
   measuredLayers,
   ageStylePreviews,
@@ -2375,7 +2376,9 @@ export function PosterInspector({
                   <div className="truncate text-xs font-medium text-fg">
                     {ruleDisplayName(rule)}
                   </div>
-                  <div className="truncate text-[11px] text-fg-muted">{ruleSummary(rule)}</div>
+                  <div className="truncate text-[11px] text-fg-muted">
+                    {ruleSummary(rule, customPresets)}
+                  </div>
                 </div>
                 <ChevronRight size={14} className="shrink-0 text-fg-muted" />
               </button>

@@ -31,6 +31,7 @@ import {
   ArtworkGalleryFilters,
   ArtworkGalleryTile,
 } from "./ArtworkGallery";
+import { MediuxLibraryEntry } from "./MediuxLibrary";
 import { MediuxThumbnail, MediuxThumbnailScope } from "./MediuxThumbnail";
 
 /**
@@ -687,6 +688,9 @@ export function MediuxSets({
             />
           </div>
         </ArtworkGalleryFilters>
+        <MediuxLibraryEntry
+          knownCreators={cards.map((card) => card.creator.username).filter(Boolean)}
+        />
         {sets.error && !cards.length ? (
           <MediuxLoadError error={sets.error} onRetry={() => void sets.reload()} />
         ) : sets.loading && !galleryCards.length ? (

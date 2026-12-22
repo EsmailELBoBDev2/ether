@@ -18,6 +18,7 @@ describe("MediUX integration setting", () => {
     const open = within(card).getByRole("button", { name: "Choose artwork" });
     expect(toggle).toBeChecked();
     expect(within(card).getByText("On")).toBeVisible();
+    expect(within(card).getByRole("button", { name: "Use for a whole library…" })).toBeVisible();
 
     open.focus();
     fireEvent.click(open);
@@ -33,6 +34,7 @@ describe("MediUX integration setting", () => {
     expect(calls(fake, "PUT", "/config/mediux")[0]?.body).toEqual({ disabled: true });
     expect(within(card).getByText("Off")).toBeVisible();
     expect(within(card).queryByRole("button", { name: "Choose artwork" })).toBeNull();
+    expect(within(card).queryByRole("button", { name: "Use for a whole library…" })).toBeNull();
     expect(calls(fake, "GET", "/artwork/mediux/sets")).toHaveLength(0);
     fireEvent.click(toggle);
     await waitFor(() => expect(toggle).toBeChecked(), wait);

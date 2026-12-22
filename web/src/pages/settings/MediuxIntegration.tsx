@@ -4,6 +4,7 @@ import { IntegrationAppCard } from "../../components/IntegrationAppCard";
 import { t } from "../../i18n";
 import { api, errorMessage } from "../../lib/api";
 import type { TitleCard } from "../../lib/contract";
+import { MediuxLibraryEntry } from "../metadata/studio/MediuxLibrary";
 import { TitleArtworkDrawer } from "../metadata/studio/TitleArtworkDrawer";
 
 export function MediuxIntegration({
@@ -47,6 +48,7 @@ export function MediuxIntegration({
         disabled={locked}
         busy={saving}
         configureLabel={t("Choose artwork")}
+        action={enabled ? <MediuxLibraryEntry /> : undefined}
         onConfigure={
           enabled
             ? () => {

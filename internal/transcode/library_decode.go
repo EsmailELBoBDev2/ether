@@ -3,6 +3,7 @@ package transcode
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -12,8 +13,11 @@ import (
 // errLibraryDecodeUnsupported refuses a source this host cannot show correctly.
 var errLibraryDecodeUnsupported = errors.New("transcode: this source cannot be converted for a channel here")
 
+// hdrVideo reports a picture that needs converting for an SDR channel. The base
+// layer is what is decoded, so Dolby Vision over an SDR base is not HDR here.
 func hdrVideo(v *core.StreamInfo) bool {
-	return v != nil && (v.DolbyVision || v.ColorTransfer == "smpte2084" || v.ColorTransfer == "arib-std-b67")
+	return v != nil && (v.ColorTransfer == "smpte2084" || v.ColorTransfer == "arib-std-b67" ||
+		v.DolbyVision && v.ColorTransfer != "bt709")
 }
 
 // libraryDecode is how an indexed library source beyond the ordinary channel
@@ -40,6 +44,10 @@ func planLibraryDecode(st *hardwareState, r DecoderRequest) (libraryDecode, erro
 	if st.hw.Name != "" && st.hw.Name != AccelNone && !r.SoftwareDecode {
 		if route := liveDecodeRouteFor(st, v); route != "" {
 			if graph := liveHardwareGraph(st.hw, st.feat, r, route); len(graph.input) > 0 {
+				// Bars are added after the download. A padding filter with nothing
+				// to do hands on another filter's surfaces, which hwdownload refuses.
+				graph.filters = slices.DeleteFunc(slices.Clone(graph.filters), func(filter string) bool { return strings.HasPrefix(filter, "pad_") })
+				graph.gpuPad = false
 				plan.graph, plan.route = graph, route
 			}
 		}

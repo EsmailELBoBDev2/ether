@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"os"
 	"path/filepath"
 	"testing"
@@ -55,5 +56,63 @@ func TestSideFilesOfAnotherDatabaseStay(t *testing.T) {
 	}
 	if left, err := sqliteTableExists(ctx, db, sideFilesTable); err != nil || left {
 		t.Errorf("the list is still there: %v, %v", left, err)
+	}
+}
+
+// On Windows somebody else can have the file open. That fails neither the fill
+// that ends nor the next one, and the file goes as soon as it can.
+func TestSideFileThatCannotBeDeletedFailsNothing(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	open := func() *sql.DB {
+		t.Helper()
+		db, _, err := OpenWith(ctx, Options{DataDir: dir, OnlineUpgrade: true, DeferPlannerStats: true, DeferMigrationScan: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return db
+	}
+	db := open()
+	side, err := OpenSQLiteSideFile(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := side.path
+	side.Abandon()
+	activeSideFiles.Delete(held)
+	// A directory that is not empty cannot be deleted either, anywhere.
+	if err := os.Remove(held); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(held, "open"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	next, err := OpenSQLiteSideFile(ctx, db)
+	if err != nil {
+		t.Fatalf("a new fill cannot begin: %v", err)
+	}
+	if next.path == held {
+		t.Fatal("two fills use one file")
+	}
+	if err := next.Close(); err != nil {
+		t.Fatalf("the fill cannot end: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db = open()
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(held, "open")); err != nil {
+		t.Fatal(err)
+	}
+	db = open()
+	defer db.Close()
+	if _, err := os.Stat(held); !os.IsNotExist(err) {
+		t.Errorf("the start after it was let go left it: %v", err)
+	}
+	if left, err := sqliteTableExists(ctx, db, sideFilesTable); err != nil || left {
+		t.Errorf("its name is still there: %v, %v", left, err)
 	}
 }

@@ -46,6 +46,14 @@ var activeSideFiles sync.Map // path -> struct{}
 // as the next process does after a crash. Only tests call it.
 func ForgetActiveSideFiles() { activeSideFiles.Clear() }
 
+// Abandon closes s as the end of the process does: the file and its name stay.
+// Only tests call it.
+func (s *SQLiteSideFile) Abandon() {
+	s.Detach()
+	_ = s.conn.Close()
+	_ = s.db.Close()
+}
+
 // SQLiteSideFile is a scratch database beside a live one.
 type SQLiteSideFile struct {
 	live *sql.DB
@@ -158,10 +166,13 @@ func removeSideFiles(ctx context.Context, db *sql.DB, live string) error {
 	return nil
 }
 
-// forgetSideFile deletes the file and then its name.
+// forgetSideFile deletes the file and then its name. A file that cannot be
+// deleted, because on Windows a virus scanner or a backup has it open, keeps its
+// name, and the next start tries again. It fails nothing: it is only space.
 func forgetSideFile(ctx context.Context, db *sql.DB, path string) error {
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
+		storeLog().Warn("store: could not delete a scratch file of the upgrade; the next start tries again", "path", path, "err", err)
+		return nil
 	}
 	return forgetSideFileName(ctx, db, filepath.Base(path))
 }

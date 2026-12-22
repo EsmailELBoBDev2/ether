@@ -764,6 +764,13 @@ func openSQLiteWithOptions(ctx context.Context, path string, opts Options) (*sql
 			db.Close()
 			return nil, err
 		}
+		if plan != nil && len(plan.steps) == 0 && len(plan.repairs) == 0 {
+			// Nothing will use a side file any more: delete one that could not
+			// be deleted when its fill ended.
+			if err := removeSideFiles(ctx, db, path); err != nil {
+				log.Warn("store: could not look for scratch files of an upgrade", "err", err)
+			}
+		}
 		// Finish the transition from the old numbered snapshot format.
 		// Retiring the current recovery snapshot by age is scheduled upkeep.
 		removeOlderPreMigrate(path + PreMigrateSuffix)

@@ -325,6 +325,14 @@ func (p *sqliteConns) put(conn *sqliteConn, keep bool) error {
 	return p.takeBack(conn, keep)
 }
 
+func (p *sqliteConns) closeAbandonedWriter(conn *sqliteConn) error {
+	err := conn.closeNative()
+	p.mu.Lock()
+	p.dropLocked()
+	p.mu.Unlock()
+	return err
+}
+
 // takeBack is put without the word to the WAL reclaimer. The reclaimer gives
 // its own connection back this way: its work is not a reader ending.
 func (p *sqliteConns) takeBack(conn *sqliteConn, keep bool) error {

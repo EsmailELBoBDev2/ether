@@ -16,6 +16,7 @@ type SourceTrackRequest struct {
 	Title                                      *Title
 	Media                                      MediaInfo
 	ReleaseID, ReleaseName                     string
+	ReleaseGUID                                string // set when Media lacks the copy's local subtitle files
 	SourceRevision, PlayID                     string
 	RequestedAt, SourceOpenedAt                time.Time
 	BackgroundUntil                            time.Time // optional wait for a detached detail observer

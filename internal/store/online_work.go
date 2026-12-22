@@ -300,7 +300,21 @@ func DrainOnlineWork(ctx context.Context, db *sql.DB) error {
 		if err != nil {
 			return err
 		}
+		if after, ok := ctx.Value(onlineTurnKey{}).(func() error); ok {
+			if err := after(); err != nil {
+				return err
+			}
+		}
 	}
+}
+
+type onlineTurnKey struct{}
+
+// WithOnlineTurn calls after between two turns of the work DrainOnlineWork runs
+// with this context. An error stops the work there, as when the process ends:
+// nothing is closed or cleaned up. Tests of interrupted upgrades use it.
+func WithOnlineTurn(ctx context.Context, after func() error) context.Context {
+	return context.WithValue(ctx, onlineTurnKey{}, after)
 }
 
 func runOnlineStep(ctx context.Context, db *sql.DB, step OnlineStep) (bool, error) {

@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -144,6 +145,97 @@ func TestOnlineUpgradeFromOlderReleasesMatchesOffline(t *testing.T) {
 // definition, indexes, triggers and the views that read them, and its rows.
 func TestOnlineUpgradeFromOlderReleasesBySwapsMatchesOffline(t *testing.T) {
 	olderReleasesMatchOffline(t, true)
+}
+
+// An upgrade that is stopped again and again, wherever it is, and goes on from
+// what is on disk then, online or offline, ends as one that was never stopped.
+// The first run stops after its first turn, the next after its second, and so
+// on: every kind of step is stopped before, between and after its turns, and a
+// step that starts over has the turns to finish in the end. Every stop leaves
+// the files as a killed process does: the database with its log, and whatever
+// lies beside it.
+func TestUpgradeFromOlderReleasesStoppedAnywhereMatchesOffline(t *testing.T) {
+	stopped := errors.New("stopped")
+	for _, release := range olderReleases() {
+		if release.sqlite == nil {
+			continue
+		}
+		t.Run(release.name, func(t *testing.T) {
+			t.Parallel()
+			dir := release.sqlite(t)
+			offline := func(dir string) *sql.DB {
+				options := serverStoreOptions(false)
+				options.DataDir, options.Logger = dir, quietLog()
+				db, _, err := store.OpenWith(t.Context(), options)
+				if err != nil {
+					t.Fatalf("offline upgrade: %v", err)
+				}
+				return db
+			}
+			want := offline(copyDatabase(t, dir))
+			defer want.Close()
+			same := func(how string, db *sql.DB) {
+				t.Helper()
+				defer db.Close()
+				t.Run(how, func(t *testing.T) {
+					assertSameReceipts(t, db, want)
+					assertSameSchema(t, upgradedSchema(t, db), upgradedSchema(t, want))
+					assertSameBackfilledRows(t, db, want)
+					if left := queryLines(t, db, `SELECT name FROM sqlite_schema WHERE name='store_side_files' UNION ALL SELECT component||'/'||version FROM schema_migration_progress`); left != "" {
+						t.Errorf("left behind: %s", left)
+					}
+				})
+			}
+			for turns := 1; ; turns++ {
+				db := openAsServer(t, dir)
+				var image string
+				left := turns
+				err := store.FinishOnlineUpgrade(store.WithOnlineTurn(t.Context(), func() error {
+					if left--; left > 0 {
+						return nil
+					}
+					image = killedDatabase(t, dir)
+					return stopped
+				}), db)
+				if err == nil {
+					same(fmt.Sprintf("after %d stops", turns-1), db)
+					break
+				}
+				db.Close()
+				if !errors.Is(err, stopped) {
+					t.Fatalf("after %d stops: %v", turns-1, err)
+				}
+				dir = image
+				if turns%4 == 1 {
+					// An offline tool finds the same files.
+					same(fmt.Sprintf("offline after %d stops", turns), offline(killedDatabase(t, dir)))
+				}
+			}
+		})
+	}
+}
+
+// killedDatabase copies the files of the open database in dir.
+func killedDatabase(t *testing.T, dir string) string {
+	t.Helper()
+	to := t.TempDir()
+	files, err := filepath.Glob(filepath.Join(dir, "ether.db*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range files {
+		if strings.HasSuffix(file, "-shm") || strings.HasSuffix(file, ".bak") {
+			continue
+		}
+		data, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(to, filepath.Base(file)), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return to
 }
 
 func olderReleasesMatchOffline(t *testing.T, swapped bool) {

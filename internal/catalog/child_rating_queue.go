@@ -185,7 +185,9 @@ var (
 // sqliteRatingQueueUnpin reads the switch the tier swap records while the
 // pinned indexes are away. The statement that reads it and the statements
 // it chooses between run in one transaction, so they see the same schema.
-const sqliteRatingQueueUnpin = `SELECT EXISTS(SELECT 1 FROM catalog_meta WHERE k='` + tierMetaHints + `' AND v<>'')`
+// An upgrade has still to build the index when it is not in the schema.
+const sqliteRatingQueueUnpin = `SELECT EXISTS(SELECT 1 FROM catalog_meta WHERE k='` + tierMetaHints + `' AND v<>'')
+ OR NOT EXISTS(SELECT 1 FROM pragma_index_info('` + titleChildrenIndex + `'))`
 
 // sqliteRatingQueuePasses bounds the copies of one write. A copy can queue
 // the rows it rewrote once more (a copy that leaves a child unrated makes

@@ -8,6 +8,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/livestat"
 	"github.com/braedonsaunders/ether/internal/perfharness"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -17,7 +18,7 @@ func TestQuietSQLiteUpgradeFinishesTableCopyBeforeIntegrityCheck(t *testing.T) {
 	dir := t.TempDir()
 	opts := serverStoreOptions(false)
 	opts.DataDir, opts.Logger = dir, quietLog()
-	ctx := store.WithMigrationCeiling(t.Context(), map[string]int{"catalog_search_identity": 0})
+	ctx := store.WithMigrationCeiling(t.Context(), map[string]int{catalog.TitleIndexMigration: 1})
 	db, _, err := store.OpenWith(ctx, opts)
 	if err != nil {
 		t.Fatal(err)
@@ -87,7 +88,7 @@ func TestQuietSQLiteUpgradeFinishesTableCopyBeforeIntegrityCheck(t *testing.T) {
 		select {
 		case <-copyStarted:
 		case <-time.After(90 * time.Second):
-			t.Fatalf("catalog_search_identity never reached a real catalog_titles copy turn: %+v; %s",
+			t.Fatalf("the title indexes never reached a real catalog_titles copy turn: %+v; %s",
 				store.OnlineUpgrade(ctx, a.db), s.log.String())
 		}
 		before := store.OnlineUpgrade(ctx, a.db)
@@ -171,9 +172,9 @@ func TestQuietSQLiteUpgradeFinishesTableCopyBeforeIntegrityCheck(t *testing.T) {
 			t.Errorf("copied catalogue rows=%d, want %d: %v", count, titles, err)
 		}
 		if err := a.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master
-			WHERE name IN ('catalog_search_imdb_identity','catalog_search_tvdb_identity')`).Scan(&matchingIndexes); err != nil ||
+			WHERE name IN ('catalog_titles_children','catalog_titles_released')`).Scan(&matchingIndexes); err != nil ||
 			matchingIndexes != 2 {
-			t.Errorf("catalogue identity indexes=%d, want 2: %v", matchingIndexes, err)
+			t.Errorf("title indexes=%d, want 2: %v", matchingIndexes, err)
 		}
 		t.Logf("catalog_titles copy held at %d/%d rows, completed steps advanced %d→%d before a clean check",
 			copied, titles, before.Done, final.Done)

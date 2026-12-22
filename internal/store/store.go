@@ -751,6 +751,10 @@ func openSQLiteWithOptions(ctx context.Context, path string, opts Options) (*sql
 				return nil, fmt.Errorf("store: record changes for the earlier database move: %w", err)
 			}
 		}
+		if err := forgetOnlineProgress(ctx, db, path, plan == nil); err != nil {
+			db.Close()
+			return nil, err
+		}
 		// Finish the transition from the old numbered snapshot format.
 		// Retiring the current recovery snapshot by age is scheduled upkeep.
 		removeOlderPreMigrate(path + PreMigrateSuffix)

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -494,6 +495,23 @@ func applySQLiteMigration(ctx context.Context, tx *sql.Tx, m migration) error {
 	return recordSQLiteMigration(ctx, tx, m)
 }
 
+// forgetOnlineProgress removes what an online upgrade that stopped needed to go
+// on after a restart and this open made needless: the marks of migrations it
+// applied, and the side files when it applied all of them (complete).
+func forgetOnlineProgress(ctx context.Context, db *sql.DB, path string, complete bool) error {
+	if exists, err := sqliteTableExists(ctx, db, "schema_migration_progress"); err != nil {
+		return err
+	} else if exists {
+		if _, err := db.ExecContext(ctx, `DELETE FROM schema_migration_progress WHERE (component,version) IN (SELECT component,version FROM schema_migrations)`); err != nil {
+			return err
+		}
+	}
+	if !complete {
+		return nil
+	}
+	return removeSideFiles(ctx, db, filepath.Dir(path))
+}
+
 // recordSQLiteMigration records m in tx, and gives its new indexes their
 // planner statistics.
 func recordSQLiteMigration(ctx context.Context, tx *sql.Tx, m migration) error {
@@ -781,6 +799,25 @@ func (s *onlineStep) runnable() bool {
 	return !s.finished && s.ready()
 }
 
+// onlineFirst are the index-only migrations an upgrade builds before all others
+// (RegisterOnlineFirst).
+var onlineFirst = map[migrationVersion]bool{}
+
+// RegisterOnlineFirst has an online upgrade build an index-only migration, and
+// those it waits for, before any other index: a page every viewer opens does
+// without something until then. Call it from init.
+func RegisterOnlineFirst(component string, version int) {
+	onlineFirst[migrationVersion{component, version}] = true
+}
+
+// leadsToFirst reports whether s is such a migration or one it waits for.
+func (p *onlineUpgrade) leadsToFirst(s *onlineStep) bool {
+	return slices.ContainsFunc(p.steps, func(first *onlineStep) bool {
+		return !first.finished && onlineFirst[migrationVersion{first.m.component, first.m.version}] &&
+			(first == s || slices.Contains(first.needs, s))
+	})
+}
+
 // startable lists the steps that can make progress now.
 func (p *onlineUpgrade) startable() []*onlineStep {
 	p.mu.Lock()
@@ -903,6 +940,11 @@ func (p *onlineUpgrade) resume(db *sql.DB) {
 	p.mu.Lock()
 	if indexes := slices.DeleteFunc(slices.Clone(steps), func(s *onlineStep) bool { return s.kind != onlineIndexes || s.failed }); len(indexes) != 0 {
 		steps = indexes
+		// Pages are worse until these are in: they and the indexes they
+		// wait for come before every other.
+		if first := slices.DeleteFunc(slices.Clone(steps), func(s *onlineStep) bool { return !p.leadsToFirst(s) }); len(first) != 0 {
+			steps = first
+		}
 	}
 	p.mu.Unlock()
 	for _, s := range steps {

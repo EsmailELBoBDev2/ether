@@ -191,6 +191,8 @@ jobs:
           - os: ubuntu-latest
             shard: app-1-ab-adapter-arr
           - os: ubuntu-latest
+            shard: app-1-ab-admin-app
+          - os: ubuntu-latest
             shard: app-1-c
           - os: ubuntu-latest
             shard: app-1-de
@@ -253,7 +255,11 @@ jobs:
           - os: ubuntu-latest
             shard: app-prism
           - os: ubuntu-latest
+            shard: app-prism-payload-fresh
+          - os: ubuntu-latest
             shard: app-prism-late
+          - os: ubuntu-latest
+            shard: app-prism-final-step
           - os: ubuntu-latest
             shard: app-migrations
           - os: ubuntu-latest
@@ -268,6 +274,8 @@ jobs:
             shard: app-3-restore
           - os: ubuntu-latest
             shard: app-3-sa-sh
+          - os: ubuntu-latest
+            shard: app-shutdown-upgrade
           - os: ubuntu-latest
             shard: app-3-si-sz
           - os: ubuntu-latest
@@ -337,7 +345,9 @@ jobs:
           - os: ubuntu-latest
             shard: adapters-other
           - os: ubuntu-latest
-            shard: pluginitems-a-l
+            shard: pluginitems-a-f
+          - os: ubuntu-latest
+            shard: pluginitems-g-l
           - os: ubuntu-latest
             shard: pluginitems-m-p
           - os: ubuntu-latest
@@ -1003,16 +1013,18 @@ jobs:
       pg-matrix: ${{ steps.plan.outputs.pg-matrix }}
       pg-partition: ${{ steps.plan.outputs.pg-partition }}
       shard-count: ${{ steps.plan.outputs.shard-count }}
+      pg-shard-count: ${{ steps.plan.outputs.pg-shard-count }}
     steps:
       - id: plan
         shell: bash
         run: |
           shard_count=12
           matrix=$(jq -cn --argjson count "$shard_count" '{shard: [range($count)], total: [$count]}')
-          pg_partition=pg-balanced-v2
-          pg_matrix=$(jq -c --arg partition "$pg_partition" '. + {partition: [$partition]}' <<< "$matrix")
+          pg_shard_count=24
+          pg_partition=pg-balanced-v3
+          pg_matrix=$(jq -cn --argjson count "$pg_shard_count" --arg partition "$pg_partition" '{shard: [range($count)], total: [$count], partition: [$partition]}')
           printf 'matrix=%s\nshard-count=%s\n' "$matrix" "$shard_count" >> "$GITHUB_OUTPUT"
-          printf 'pg-matrix=%s\npg-partition=%s\n' "$pg_matrix" "$pg_partition" >> "$GITHUB_OUTPUT"
+          printf 'pg-matrix=%s\npg-partition=%s\npg-shard-count=%s\n' "$pg_matrix" "$pg_partition" "$pg_shard_count" >> "$GITHUB_OUTPUT"
 
   route-sweep-sqlite-fixtures:
     name: Build SQLite route sweep fixtures
@@ -1210,9 +1222,9 @@ jobs:
       BACKEND: ${{ matrix.backend }}
       ETHER_ROUTE_SWEEP_PG_FIXTURE_DIGEST: ${{ matrix.backend == 'postgres' && needs.route-sweep-pg-fixtures.outputs.digest || '' }}
       ETHER_ROUTE_SWEEP_SQLITE_FIXTURE_DIGEST: ${{ matrix.backend == 'sqlite' && needs.route-sweep-sqlite-fixtures.outputs.digest || '' }}
-      SHARD_COUNT: ${{ needs.route-sweep-plan.outputs.shard-count }}
+      SHARD_COUNT: ${{ matrix.backend == 'postgres' && needs.route-sweep-plan.outputs.pg-shard-count || needs.route-sweep-plan.outputs.shard-count }}
       ETHER_PERF_CI_RELEASE_GATE: "1"
-      ETHER_ROUTE_SWEEP_SHARD: 0/${{ needs.route-sweep-plan.outputs.shard-count }}
+      ETHER_ROUTE_SWEEP_SHARD: 0/${{ matrix.backend == 'postgres' && needs.route-sweep-plan.outputs.pg-shard-count || needs.route-sweep-plan.outputs.shard-count }}
       ETHER_ROUTE_SWEEP_PARTITION: ${{ matrix.backend == 'postgres' && needs.route-sweep-plan.outputs.pg-partition || '' }}
       REPORT_NAME: route-sweep-042-${{ matrix.backend }}.txt
     steps:

@@ -417,7 +417,7 @@ type Catalog struct {
 	// that read them (queryListRows), so the page's image signer, which
 	// reads the same titles right after, does not read them again; and the
 	// rows an image grant read (ArtworkRows), for the image reads after it.
-	exportCache      map[exportCacheKey]cachedStoredTitle
+	exportCache      map[exportCacheKey]cachedExportTitle
 	countCache       map[string]cachedCount
 	countReads       flight.Group[browseCountRead, int]
 	bulkCountReads   flight.Group[browseCountRead, int]
@@ -548,11 +548,11 @@ type cachedBrowse struct {
 }
 
 type cachedFacet struct {
-	vals       []core.FacetValue
-	gen        uint64
-	minute     int64
-	counted    time.Time
-	labelEpoch int64
+	vals          []core.FacetValue
+	gen           uint64
+	minute        int64
+	counted       time.Time
+	labelRevision labelledFacetRevision
 }
 
 // cachedStats is the last Stats read, served only when the database cannot

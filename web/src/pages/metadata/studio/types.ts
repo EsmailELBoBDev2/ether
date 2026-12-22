@@ -10,6 +10,7 @@ import type {
   QualityStyle,
   RatingLayout,
   RibbonShape,
+  StudioPreset,
   StyleRule,
 } from "../model";
 
@@ -71,6 +72,7 @@ export type ElementPaletteProps = {
 
 export type PosterInspectorProps = {
   settings: Overlays;
+  customPresets: readonly StudioPreset[];
   selectedId: string | null;
   measuredLayers?: CanvasLayer[];
   ageStylePreviews?: AgeStylePreviews;

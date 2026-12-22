@@ -19,7 +19,7 @@ import {
   Sparkles,
   Upload,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useApp } from "../../app-context";
 import { useInlineConfigError } from "../../components/ConfigProblems";
@@ -33,7 +33,8 @@ import { SettingsRow } from "../../components/SettingsRow";
 import { ToolbarPicker } from "../../components/ToolbarPicker";
 import { ErrorPanel } from "../../components/feedback";
 import { Field, NumberInput, SecretInput } from "../../components/fields";
-import { PageTabBar, SubtabNav, pageGutters, useRouteTab } from "../../components/layout";
+import { useRouteTab } from "../../components/layout";
+import { PageSections, pageGutters } from "../../components/PageHeader";
 import { Workspace } from "../../components/workspace";
 import { localized, t, tn, tx } from "../../i18n";
 import { api, apiFetch, ApiError } from "../../lib/api";
@@ -206,16 +207,19 @@ function preloadFailureReasons(summary: PreloadStatus["failureSummary"]) {
 }
 
 export type CacheSnapshot = {
-  files?: {
-    libraryKey: string;
-    library: string;
-    ref: string;
-    name: string;
-    size: number;
-    lastOpen: string;
-    inUse: boolean;
-    retained?: boolean;
-  }[];
+  readingDrive?: boolean;
+  files?:
+    | {
+        libraryKey: string;
+        library: string;
+        ref: string;
+        name: string;
+        size: number;
+        lastOpen: string;
+        inUse: boolean;
+        retained?: boolean;
+      }[]
+    | null;
   policy?: Policy;
   shared?: boolean;
   clustered?: boolean;
@@ -343,24 +347,15 @@ function ArtworkClearMenu({
   );
 }
 
-async function loadCacheSnapshot(path: string, signal: AbortSignal): Promise<CacheSnapshot> {
-  const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
+async function loadCacheSnapshot(path: string, signal: AbortSignal): Promise<CacheSnapshot | null> {
   try {
-    while (true) {
-      try {
-        const snapshot = await apiFetch<CacheSnapshot | { pending: true }>(path, {
-          signal: requestSignal,
-        });
-        if (!("pending" in snapshot)) return snapshot;
-      } catch (error) {
-        if (!(error instanceof ApiError) || error.code !== "cache_snapshot_pending") throw error;
-      }
-      // The first snapshot is built in the background.
-      await new Promise<void>((resolve) => window.setTimeout(resolve, 1_000));
-      requestSignal.throwIfAborted();
-    }
+    const snapshot = await apiFetch<CacheSnapshot | { pending: true }>(path, {
+      signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
+    });
+    return "pending" in snapshot ? null : snapshot;
   } catch (error) {
     if (error instanceof ApiError) {
+      if (error.code === "cache_snapshot_pending") return null;
       if (error.status === 401 || error.status === 403) throw error;
       const detail = (error.body as { error?: string | { message?: unknown } } | null)?.error;
       const message = typeof detail === "string" ? detail : detail?.message;
@@ -368,6 +363,20 @@ async function loadCacheSnapshot(path: string, signal: AbortSignal): Promise<Cac
     }
     throw new Error(t("Could not load cache information."));
   }
+}
+
+function retainKnownCacheValues(snapshot: CacheSnapshot, previous?: CacheSnapshot): CacheSnapshot {
+  if (!snapshot.readingDrive || !previous || snapshot.directory !== previous.directory)
+    return snapshot;
+  return {
+    ...snapshot,
+    used: snapshot.used || previous.used,
+    protectedBytes: snapshot.protectedBytes || previous.protectedBytes,
+    posters:
+      snapshot.posters?.count || snapshot.posters?.bytes ? snapshot.posters : previous.posters,
+    files: snapshot.files ?? previous.files,
+    releases: snapshot.releases.length ? snapshot.releases : previous.releases,
+  };
 }
 
 export default function Cache() {
@@ -401,11 +410,23 @@ export default function Cache() {
 
   const explorer = tab === "explorer";
   const artwork = useArtworkStorage(tab === "artwork");
+  const snapshotKind = explorer ? "files" : "summary";
+  const previousSnapshots = useRef<Partial<Record<"files" | "summary", CacheSnapshot>>>({});
   const live = useAsync(
-    (signal) => loadCacheSnapshot(explorer ? "/cache/?files=1" : "/cache/", signal),
+    async (signal) => {
+      const result = await loadCacheSnapshot(explorer ? "/cache/?files=1" : "/cache/", signal);
+      signal.throwIfAborted();
+      const previous = previousSnapshots.current[snapshotKind] ?? previousSnapshots.current.summary;
+      if (!result) return { snapshot: previous, readingDrive: true, pending: true };
+      const snapshot = retainKnownCacheValues(result, previous);
+      previousSnapshots.current[snapshotKind] = snapshot;
+      return { snapshot, readingDrive: result.readingDrive === true, pending: false };
+    },
     [],
-    explorer ? "files" : "summary",
+    snapshotKind,
   );
+  const snap = live.data?.snapshot;
+  const readingDrive = live.data?.readingDrive === true;
   const discovery = useDiscoverySettings();
 
   // Keep the explorer live, and back off after failures.
@@ -418,7 +439,7 @@ export default function Cache() {
     () => {
       if (!live.loading) void live.reload();
     },
-    Math.min(5000 * 2 ** pollFailures, 60_000),
+    live.data?.pending ? 1_000 : Math.min(5000 * 2 ** pollFailures, 60_000),
   );
   const { draft, setDraft, dirty, reset, rebase } = useDraft<Policy>(config.data?.cache);
   useUnsavedGuard(dirty);
@@ -451,11 +472,11 @@ export default function Cache() {
   const passwordError = passwordProblem && configFieldMessage(passwordProblem);
   const dirError = dirProblem && configFieldMessage(dirProblem);
   useInlineConfigError(error, dirProblems);
-  const activeDirectory = live.data?.directory ?? config.data?.cache.dir ?? "";
+  const activeDirectory = snap?.directory ?? config.data?.cache.dir ?? "";
   const disk = useAsync(() => api.disk(activeDirectory), [activeDirectory]);
   const draftUsesActiveDisk =
     draft?.storage === "shared" && draft.nasShare
-      ? draft.nasShare === live.data?.policy?.nasShare
+      ? draft.nasShare === snap?.policy?.nasShare
       : draft?.dir === activeDirectory;
   const patch = (v: Partial<Policy>) => {
     if (
@@ -609,7 +630,6 @@ export default function Cache() {
       </Workspace>
     );
 
-  const snap = live.data;
   const preloadStatusTab = tab === "preloading" && !showPreloadSettings;
   const showSnapshotError = tab === "overview" || explorer || preloadStatusTab;
   const snapshotLoading = !snap && !live.error;
@@ -751,7 +771,7 @@ export default function Cache() {
           />
         </>
       }
-      status={
+      notices={
         <>
           {storage && (
             <div
@@ -796,19 +816,16 @@ export default function Cache() {
           )}
         </>
       }
-      tabs={
-        <PageTabBar
-          overflow
-          ariaLabel={t("Cache sections")}
-          active={tab}
-          onSelect={(key) => navigate(`/cache/${key}`)}
-          tabs={tabs.map((tabDef) =>
-            tabDef.key === "explorer" && snap?.releases.length
-              ? { ...tabDef, count: snap.releases.length }
-              : tabDef,
-          )}
-        />
-      }
+      tabs={{
+        ariaLabel: t("Cache sections"),
+        active: tab,
+        onSelect: (key) => navigate(`/cache/${key}`),
+        tabs: tabs.map((tabDef) =>
+          tabDef.key === "explorer" && snap?.releases.length
+            ? { ...tabDef, count: snap.releases.length }
+            : tabDef,
+        ),
+      }}
     >
       <div className="workspace-scroll-pane @container flex flex-1 flex-col lg:min-h-0">
         <main
@@ -852,6 +869,7 @@ export default function Cache() {
             <div className={cn(pageGutters, "py-4 sm:py-6 cockpit:min-h-0 cockpit:flex-1")}>
               <CacheOverview
                 snapshot={snap}
+                readingDrive={readingDrive}
                 policy={snap?.policy ?? saved}
                 name={activePolicyName}
                 freeBytes={disk.data?.freeBytes}
@@ -878,10 +896,11 @@ export default function Cache() {
               />
             </div>
           ) : tab === "explorer" ? (
-            snap ? (
+            snap || readingDrive ? (
               <div className={cn(pageGutters, "flex flex-1 flex-col py-4 sm:py-6 lg:min-h-0")}>
                 <CacheExplorer
-                  snapshot={{ ...snap, policy: snap.policy ?? saved }}
+                  snapshot={snap ? { ...snap, policy: snap.policy ?? saved } : undefined}
+                  readingDrive={readingDrive}
                   policyName={activePolicyName}
                   busy={busy !== null}
                   onPin={(releaseId, pinned) => void action("pin", { releaseId, pinned })}
@@ -912,7 +931,7 @@ export default function Cache() {
             </div>
           ) : (
             <div className={cn(pageGutters, "space-y-5 py-4 sm:py-6")}>
-              <SubtabNav
+              <PageSections
                 ariaLabel={t("Preloading")}
                 active={showPreloadSettings ? "settings" : preloadSection!}
                 onSelect={(key) => setParams(key === "settings" ? {} : { section: key })}

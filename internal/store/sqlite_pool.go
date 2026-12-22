@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -63,6 +64,9 @@ func (c *sqlitePoolConnector) open(ctx context.Context) (*sqliteConn, error) {
 	}
 	sc.backgroundRetire = !c.closeInline
 	sc.readOnlyPool = c.readOnly
+	if c.conns != nil {
+		sc.mmapSuspended = c.conns.suspendMmap.Load()
+	}
 	discard := func() {
 		if ctx.Err() != nil && sc.backgroundRetire {
 			_ = retireSQLiteConnection(sc.closeNative)
@@ -72,6 +76,9 @@ func (c *sqlitePoolConnector) open(ctx context.Context) (*sqliteConn, error) {
 	}
 	exec := sc.inner.(driver.ExecerContext)
 	for _, pragma := range c.pragmas {
+		if sc.mmapSuspended && strings.HasPrefix(pragma, "mmap_size(") {
+			pragma = "mmap_size(0)"
+		}
 		if _, err := exec.ExecContext(ctx, "PRAGMA "+pragma, nil); err != nil {
 			discard()
 			return nil, fmt.Errorf("configure SQLite %s: %w", pragma, sc.gate.observeIO(err))
@@ -157,9 +164,10 @@ func PoolWaitTime(db *sql.DB) time.Duration {
 // Nothing here runs on a timer. A connection that has sat idle for
 // sqliteConnIdleTime is closed when a later one comes back.
 type sqliteConns struct {
-	open     func(context.Context) (*sqliteConn, error)
-	gate     *writeGate
-	capacity int
+	open        func(context.Context) (*sqliteConn, error)
+	gate        *writeGate
+	capacity    int
+	suspendMmap atomic.Bool
 
 	mu sync.Mutex
 	// idle is the connections nobody holds, most recently used last. The
@@ -325,12 +333,20 @@ func (p *sqliteConns) put(conn *sqliteConn, keep bool) error {
 	return p.takeBack(conn, keep)
 }
 
+func (p *sqliteConns) closeAbandonedWriter(conn *sqliteConn) error {
+	err := conn.closeNative()
+	p.mu.Lock()
+	p.dropLocked()
+	p.mu.Unlock()
+	return err
+}
+
 // takeBack is put without the word to the WAL reclaimer. The reclaimer gives
 // its own connection back this way: its work is not a reader ending.
 func (p *sqliteConns) takeBack(conn *sqliteConn, keep bool) error {
 	now := time.Now()
 	p.mu.Lock()
-	if !keep || p.closed {
+	if !keep || p.closed || conn.mmapSuspended != p.suspendMmap.Load() {
 		p.dropLocked()
 		p.mu.Unlock()
 		return conn.close()
@@ -361,6 +377,18 @@ func (p *sqliteConns) takeBack(conn *sqliteConn, keep bool) error {
 		_ = retireSQLiteConnection(old.closeNative)
 	}
 	return nil
+}
+
+// SuspendSQLiteMmapForUpgrade retires connections with the previous mmap
+// setting as they return. On Windows another handle's mapping can make
+// SQLite's checkpoint report success without truncating the main file.
+func SuspendSQLiteMmapForUpgrade(db *sql.DB, suspend bool) {
+	if runtime.GOOS != "windows" {
+		return
+	}
+	if p := sqlitePoolOf(db); p != nil && p.suspendMmap.Swap(suspend) != suspend {
+		p.closeIdle()
+	}
 }
 
 // closeIdle closes the connections nobody holds, in the caller's goroutine.

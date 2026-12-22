@@ -20,6 +20,7 @@ func (a *App) prepareUpgradeSpace(ctx context.Context, path string) {
 		return
 	}
 	a.upgradeSpacePending.Store(true)
+	store.SuspendSQLiteMmapForUpgrade(a.db, true)
 	// A small marker keeps reclamation due after a restart even when disk
 	// pressure prevented a pre-upgrade backup from being written.
 	if err != nil {
@@ -42,6 +43,7 @@ func (a *App) releaseUpgradeSpace(ctx context.Context, path string) error {
 		// Keep the durable marker until conversion, but allow the delayed
 		// integrity check and the owner's explicit compaction to proceed.
 		a.upgradeSpacePending.Store(false)
+		store.SuspendSQLiteMmapForUpgrade(a.db, false)
 		a.publishDashboard()
 		return nil
 	}
@@ -49,12 +51,13 @@ func (a *App) releaseUpgradeSpace(ctx context.Context, path string) error {
 	if _, err := store.ReleaseFreePages(store.MaintenanceWrite(ctx), a.db); err != nil {
 		return err
 	}
-	checkpointed, err := store.CheckpointUpgradeSpace(ctx, a.db)
+	checkpointed, err := store.CheckpointUpgradeSpace(ctx, a.db, path)
 	if err != nil || !checkpointed {
 		return err
 	}
 	a.clearUpgradeSpaceMarker(path)
 	a.upgradeSpacePending.Store(false)
+	store.SuspendSQLiteMmapForUpgrade(a.db, false)
 	if bytes, err := livestat.Size(path); err == nil && beforeErr == nil && bytes < before {
 		a.log.Info("database: returned free space after the upgrade", "database_bytes", bytes, "freed_bytes", before-bytes)
 	}
@@ -73,7 +76,7 @@ func (a *App) finishLegacyUpgradeSpace(ctx context.Context) {
 	if _, err := os.Stat(path + upgradeSpaceSuffix); err != nil {
 		return
 	}
-	if checkpointed, err := store.CheckpointUpgradeSpace(ctx, a.db); err == nil && checkpointed {
+	if checkpointed, err := store.CheckpointUpgradeSpace(ctx, a.db, path); err == nil && checkpointed {
 		a.clearUpgradeSpaceMarker(path)
 	}
 }

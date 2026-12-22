@@ -1,0 +1,436 @@
+package resolver
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"sort"
+	"strings"
+
+	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/releaseparse"
+)
+
+// trySavedChoices plays the viewer's saved version of the title, then of the
+// series, from the ranked candidates.
+func (pass *resolvePass) trySavedChoices() passAnswer {
+	s := pass.s
+	// A remembered 2D viewer choice from another profile or play yields when a
+	// preferred 3D release is available, and still applies as a 2D fallback.
+	hasPreferredStereo := slices.ContainsFunc(pass.candidates, func(c candidate) bool { return c.preferredStereo })
+	if pass.titleChoice != nil && !hasPreferredStereo {
+		for i := range pass.candidates {
+			if pass.candidates[i].rel.ID != pass.titleChoice.Release.ID {
+				continue
+			}
+			if idx, payload, verr := s.validateCandidates(pass.ctx, pass.candidates[i:i+1], &pass.trace, 0); verr == nil && idx >= 0 {
+				pass.trace.Winner = pass.candidates[i].rel.ID
+				s.setAvailability(pass.ctx, int64(pass.title.Key), true, s.searchTTL())
+				if autoVersion(pass.req.Prefer) {
+					pass.selector, pass.slotRelease = pass.req.Prefer, pass.candidates[i].rel.ID
+				}
+				pass.choiceReason = "your saved version choice"
+				pass.rememberedVersion = true
+				return answered(s.resolution(pass.title.Key, pass.candidates[i:i+1], 0, payload, &pass.trace), nil)
+			}
+			break
+		}
+	}
+
+	// Show-level episode preference (e.g. "4K DV" or "1080p Remux") applies in
+	// the Auto slot ahead of owner quality rules. If no matching
+	// healthy release exists, fall back silently.
+	if pass.showChoice != nil && !hasPreferredStereo {
+		showPool := acceptableVariantAudio(clearIdentityVariants(pass.candidates))
+		if matched := s.matchShowChoiceCandidates(pass.ctx, pass.showChoice, showPool, pass.req.Client.Protocol); len(matched) > 0 {
+			if idx, payload, verr := s.validateCandidates(pass.ctx, matched, &pass.trace, 0); verr == nil && idx >= 0 {
+				pass.trace.Winner = matched[idx].rel.ID
+				s.setAvailability(pass.ctx, int64(pass.title.Key), true, s.searchTTL())
+				if autoVersion(pass.req.Prefer) {
+					pass.selector, pass.slotRelease = pass.req.Prefer, matched[idx].rel.ID
+				}
+				pass.choiceReason = "your saved series version preference"
+				pass.rememberedVersion = true
+				return answered(s.resolution(pass.title.Key, matched, idx, payload, &pass.trace), nil)
+			}
+		}
+	}
+	return nextStage
+}
+
+// resolveSlot turns a version picked from the menu into a release.
+func (pass *resolvePass) resolveSlot() passAnswer {
+	s := pass.s
+	var err error
+	// Logical version selectors are resolved only after normal discovery and
+	// policy gates. An authorized non-Auto slot tries all matching candidates
+	// in that slot with Auto's failover machinery, stepping down only to lower
+	// tiers the client allows and never up to Auto/4K.
+	if slot, ok := parseVersionSlot(pass.req.Prefer); ok {
+		plan := s.configuredSlots(pass.profile, pass.req.Client, core.MaxVariants, nil)
+		if pass.streamOnly {
+			plan = []versionSlot{slot}
+		}
+		if slot.Kind == "copy" {
+			if !core.PlaybackVersionOfferDetails(pass.ctx, pass.req.Prefer).SameTier {
+				return answered(nil, core.ErrVersionUnavailable)
+			}
+			plan = append(plan, slot)
+		}
+		if slot.Kind == "language" && slices.Contains(s.languageVersionLanguages(pass.profile, pass.req.User), slot.Language) {
+			// Language offers only compete for space in the menu. A language
+			// selector that was already issued can still be played.
+			plan = append(plan[:1], slot)
+		}
+		selected := -1
+		for i, configured := range plan {
+			if configured == slot {
+				selected = i
+				break
+			}
+		}
+		if slot.Kind != "auto" {
+			if selected < 0 {
+				if pass.offer.ID != "" {
+					return answered(nil, core.PlaybackVersionOfferDetails(pass.ctx, pass.req.Prefer).Unavailable())
+				}
+				if pass.req.PreferredOnly {
+					return answered(nil, core.ErrNotAvailable)
+				}
+				pass.req.Prefer = ""
+			} else {
+				return answered(s.resolveVersionSlot(pass.ctx, slotResolveParams{
+					slot:         slot,
+					origPrefer:   pass.req.Prefer,
+					selected:     selected,
+					plan:         plan,
+					req:          &pass.req,
+					sreq:         pass.search,
+					profile:      pass.profile,
+					results:      pass.results,
+					cands:        pass.candidates,
+					pinID:        pass.pinID,
+					searchErr:    pass.searchErr,
+					hasExclude:   pass.hasExclude,
+					inconclusive: pass.inconclusive,
+					trace:        &pass.trace,
+					rcfg:         pass.config,
+					early:        pass.early,
+					selector:     &pass.selector,
+					slotRelease:  &pass.slotRelease,
+				}))
+			}
+		} else {
+			pass.candidates = pinFirst(acceptableVariantAudio(clearIdentityVariants(pass.candidates)), pass.pinID)
+			pool := pass.candidates
+			autoReq := pass.req
+			autoReq.Prefer = ""
+			titleVC := s.viewerTitleChoiceForResolve(pass.ctx, autoReq, nil)
+			showVC := s.viewerShowChoiceForResolve(autoReq)
+			auto, _ := s.slotAutoWithSource(pass.ctx, autoReq, pass.candidates, titleVC, showVC)
+			picks := s.slotPicks(pass.ctx, plan, pool, auto, pass.req, titleVC, false)
+			if selected >= 0 && selected < len(picks) && picks[selected].ID != "" {
+				pass.selector, pass.slotRelease = pass.req.Prefer, picks[selected].ID
+				pass.slotAutoFulfilled = !pass.req.PreferredOnly
+				found := false
+				for _, c := range pass.candidates {
+					if c.rel.ID == pass.slotRelease {
+						found = true
+						break
+					}
+				}
+				if !found {
+					for _, c := range pool {
+						if c.rel.ID == pass.slotRelease {
+							pass.candidates = append(pass.candidates, c)
+							break
+						}
+					}
+				}
+				pass.req.Prefer = pass.slotRelease
+			} else {
+				if pass.req.PreferredOnly {
+					return answered(nil, core.ErrNotAvailable)
+				}
+				pass.req.Prefer = ""
+			}
+		}
+	}
+
+	// The Auto slot can still filter a ranked slate down to zero.
+	if len(pass.candidates) == 0 && pass.tailEligible && pass.tailCtx == nil {
+		pass.candidates, err = pass.nextBatch()
+		if err != nil {
+			pass.trace.Err = err.Error()
+			return answered(nil, err)
+		}
+		if len(pass.candidates) > 0 && autoVersion(pass.early.req.Prefer) {
+			pass.selector, pass.slotAutoFulfilled = pass.early.req.Prefer, true
+		}
+	}
+	return nextStage
+}
+
+// rescueEmptySlate searches more broadly when nothing ranked is playable.
+func (pass *resolvePass) rescueEmptySlate() passAnswer {
+	s := pass.s
+	var err error
+	// Speculative work (warm-ups, detail discovery) never runs a rescue: it
+	// is Play's second pass. What speculative work did not find proves
+	// nothing about the title, so it is not remembered unavailable either.
+	if pass.req.PreferredOnly && len(pass.candidates) == 0 {
+		if errors.Is(pass.searchErr, core.ErrBudgetExhausted) {
+			return answered(nil, pass.searchErr)
+		}
+		return answered(nil, missingPreferredError(pass.ctx, pass.requestedPreference, &pass.trace))
+	}
+	speculative := core.SpeculativeIndexerWork(pass.ctx)
+	pass.requiredLanguage = profileRequiredLanguage(pass.profile)
+	requiredLangRejected := pass.requiredLanguage != "" && traceHasRequiredProfileLanguageRejection(&pass.trace)
+	// When no candidate matched a Required profile audio language (and releases
+	// for this title were already found and rejected for that language), fail
+	// fast instead of running rescue searches for a language that cannot match.
+	if len(pass.candidates) == 0 && pass.searchErr == nil && pass.ctx.Err() == nil && (speculative || requiredLangRejected) {
+		pass.rescueSkipped = true
+		if speculative {
+			core.NoteSearchIncomplete(pass.ctx) // the rescue never ran
+		}
+	} else if len(pass.candidates) == 0 && pass.searchErr == nil && pass.ctx.Err() == nil {
+		// An answer with only rejected releases leaves Play with no usable
+		// copy. Try broader discovery within the remaining discovery budget.
+		answer := pass.discoverRescue(pass.ctx, playbackSearch(pass.ctx))
+		pass.rescueSkipped = answer.path == rescueSkippedPath
+		pass.rescueHandled = true
+		var rejected bool
+		pass.candidates, pass.results, rejected, err = s.rankRescue(pass.ctx, pass.req, pass.search, pass.profile, pass.results, &pass.trace, pass.pinID, "no-ranked-candidates", answer)
+		pass.clientRejected = pass.clientRejected || rejected
+		if err != nil {
+			pass.trace.Err = err.Error()
+			return answered(nil, err)
+		}
+	}
+	return nextStage
+}
+
+// settleEmptySlate explains why there is nothing to try, and remembers a
+// title no source has.
+func (pass *resolvePass) settleEmptySlate() passAnswer {
+	s := pass.s
+	// Report only after ranking and source validation. Early pins, feed
+	// answers and incomplete searches do not attest to the whole search.
+	pass.reportsSearch = true
+	if len(pass.candidates) == 0 {
+		if res, err := pass.tryIDOnly(); res != nil || err != nil {
+			return answered(res, err)
+		}
+		if pass.pin != nil {
+			s.notePinForClient(pass.ctx, pass.title.Key, pass.pinID, PinRejected, candidateReason(&pass.trace, pass.pinID), clientDisplayName(pass.req.Client))
+			pass.trace.PinStatus = "rejected: " + candidateReason(&pass.trace, pass.pinID)
+		}
+		// Client/profile restrictions and temporary source skips do not prove
+		// that the title is unavailable for everyone.
+		if !pass.clientRejected && !pass.rescueSkipped && !pass.hasExclude && pass.searchErr == nil && !pass.coverage.Incomplete() {
+			s.setAvailability(pass.ctx, int64(pass.title.Key), false, s.cooloffFor(pass.title))
+		}
+		if isFreshRelease(pass.title, s.now()) {
+			skey := searchCacheKey(pass.search)
+			s.mu.Lock()
+			if pe, ok := s.searchCache[skey]; ok {
+				if capExp := s.now().Add(freshReleaseCooloff); pe.expires.After(capExp) {
+					pe.expires = capExp
+					s.searchCache[skey] = pe
+				}
+			}
+			s.mu.Unlock()
+		}
+		if videoOff, _ := s.transcodeSettingsFor(pass.req.Client); videoOff && traceHasRejectionReason(&pass.trace, ReasonNeedsVideoTranscode) {
+			pass.trace.Err = "no release can play without a video transcode, and transcoding is off"
+			return answered(nil, pass.failed(fmt.Errorf("%q: %w", pass.title.Title, core.ErrVideoTranscodingDisabled)))
+		}
+		if pass.requiredLanguage != "" && traceHasRequiredProfileLanguageRejection(&pass.trace) {
+			langErr := &core.RequiredAudioLanguageError{Language: releaseparse.LanguageDisplayName(pass.requiredLanguage)}
+			pass.trace.Err = langErr.Error()
+			return answered(nil, pass.failed(fmt.Errorf("%q: %w", pass.title.Title, langErr)))
+		}
+		pass.exhausted = !pass.rescueSkipped && pass.rescueHandled
+		if pass.ctx.Err() != nil {
+			return answered(nil, pass.failed(pass.ctx.Err()))
+		}
+		err := emptyCandidateError(pass.profile.Name, pass.results, pass.trace.Candidates)
+		pass.trace.Err = err.Error()
+		return answered(nil, pass.failed(err))
+	}
+	return nextStage
+}
+
+// orderCandidates applies the preferences that hold within equal quality.
+func (pass *resolvePass) orderCandidates() passAnswer {
+	s := pass.s
+	if pass.req.Prefer == "" && pass.pin == nil {
+		favorRequestedSource(pass.candidates, pass.req.Client)
+	}
+	pass.favorRequestedCodec(pass.candidates)
+	if pass.req.Prefer == "" && pass.pin == nil {
+		pass.candidates = s.demoteBackingOffUsenet(pass.candidates, &pass.trace)
+	}
+	prioritizeOwnerTracksAt(pass.candidates, declaredHeight(pass.req.Client))
+	if pass.pin == nil && pass.titleChoice == nil && pass.showChoice == nil {
+		s.preferReadyVelaVideoCopy(pass.ctx, pass.req, pass.candidates, &pass.trace)
+		s.preferCachedUsenetPeers(pass.ctx, pass.req, pass.candidates, &pass.trace)
+	}
+	pass.early.attach(pass.candidates)
+	// A viewer's pick of a listed release (Jellyfin and Emby open a picked
+	// version as the exact release the menu showed) reuses a check run
+	// ahead of its Play. Auto, a pin, a remembered choice, an automatic
+	// version and a warm-up never come here: they did not pick this release.
+	if pass.pin == nil && pass.req.Prefer != "" && pass.req.Prefer == pass.requestedPreference && !core.IsAutoVersionSelector(pass.req.Prefer) &&
+		!core.IsExplicitVersionSlotSelector(pass.req.Prefer) && !core.AutomaticVersion(pass.ctx) &&
+		!core.UnattendedIndexerSearch(pass.ctx) && !core.SpeculativeIndexerWork(pass.ctx) {
+		s.adoptPickedReleasePrecheck(pass.title.Key, pass.candidates, pass.req.Prefer)
+	}
+	return nextStage
+}
+
+// tryPreferred tries the release the request, the pin or the Auto slot
+// names first.
+func (pass *resolvePass) tryPreferred() passAnswer {
+	s := pass.s
+	var err error
+	// resolvePreferred drops the preferred release from cands in place.
+	var preferredCand *candidate
+	if prefer := cmp.Or(pass.req.Prefer, pass.pinID); prefer != "" {
+		if i := slices.IndexFunc(pass.candidates, func(c candidate) bool { return c.rel.ID == prefer }); i >= 0 {
+			c := pass.candidates[i]
+			preferredCand = &c
+			if !pass.req.PreferredOnly {
+				s.prepareUsenetBehindTorrent(pass.ctx, c, pass.candidates, &pass.checks)
+			}
+		}
+	}
+	var preferred preferredOutcome
+	preferred, err = s.resolvePreferred(pass.ctx, pass.req, pass.pin, pass.candidates, &pass.trace, pass.config.HealthRace)
+	if preferred.attempted && preferred.resolution == nil && preferredCand != nil &&
+		!errors.Is(err, core.ErrPreparing) && !errors.Is(err, errOnDemandForeground) {
+		if res := pass.tryLateReplacement([]candidate{*preferredCand}); res != nil {
+			return answered(res, nil)
+		}
+	}
+	// The Auto slot can promote the only early candidate to the preferred
+	// position. If it fails, that preference must not end discovery.
+	if err != nil && pass.tailEligible && preferred.attempted && len(pass.candidates) == 1 && pass.ctx.Err() == nil &&
+		!errors.Is(err, core.ErrPreparing) && !errors.Is(err, errOnDemandForeground) && !errors.Is(err, errHealthBudget) {
+		batch, rankErr := pass.nextBatch()
+		if rankErr != nil {
+			pass.trace.Err = rankErr.Error()
+			return answered(nil, rankErr)
+		}
+		if len(batch) > 0 {
+			if !errors.Is(err, core.ErrNotAvailable) {
+				preferred.transient = err
+			}
+			pass.favorRequestedCodec(batch)
+			preferred.candidates = batch
+			pass.early.attach(batch)
+			pass.trace.Err = ""
+			err = nil
+		}
+	}
+
+	// A failed Auto-slot pick can still have a mapped episode available after rescue.
+	if pass.search.AnimeEpisode() && pass.slotAutoFulfilled && pass.pin == nil && preferred.attempted && len(preferred.candidates) == 0 &&
+		pass.search.AnimeNames() != nil && errors.Is(err, core.ErrNotAvailable) {
+		pass.trace.Err, err = "", nil
+	}
+
+	if err != nil {
+		if pass.req.PreferredOnly {
+			return answered(nil, err)
+		}
+		if !errors.Is(err, errOnDemandForeground) && !errors.Is(err, core.ErrPreparing) {
+			if res := s.lastResort(pass.ctx, pass.inconclusive, pass.title.Key, preferred.candidates, &pass.trace); res != nil {
+				return answered(res, nil)
+			}
+		}
+		if len(preferred.candidates) == 0 {
+			return answered(nil, pass.failed(err))
+		}
+		return answered(nil, err)
+	}
+	if preferred.resolution != nil {
+		if preferred.optimistic {
+			pass.optimisticPick = true
+		}
+		return answered(preferred.resolution, nil)
+	}
+	// Keep candidates tried before the main slate in playback order so their
+	// outcomes are still available when settling a failed resolve.
+	if preferred.attempted && preferredCand != nil {
+		pass.lead = append(pass.lead, *preferredCand)
+	}
+	pass.candidates = preferred.candidates
+	pass.optimisticErr = preferred.transient
+	pass.preferTried = preferred.attempted
+	return nextStage
+}
+
+// skipLiveRescue returns a check for whether the fallback pass already has
+// something to play from rows, so a rescue need not ask the indexers.
+func (pass *resolvePass) skipLiveRescue(rescueCtx context.Context, search core.SearchRequest, rows []core.Release) func() bool {
+	s := pass.s
+	fallbackReq := pass.req
+	fallbackReq.Prefer, fallbackReq.PreferredOnly = pass.requestedPreference, pass.preferredOnly
+	if pass.failedPreference != "" {
+		fallbackReq.Exclude = append(slices.Clone(fallbackReq.Exclude), pass.failedPreference)
+	}
+	return func() bool {
+		return s.fallbackHasPlayable(rescueCtx, pass.route, fallbackReq, search, pass.profile, rows)
+	}
+}
+
+// discoverRescue runs the rescue search, or reuses the first pass's.
+func (pass *resolvePass) discoverRescue(rescueCtx context.Context, freshBudget bool) rescueAnswer {
+	s := pass.s
+	if pass.route != nil && pass.route.fallback && pass.route.rescue != nil {
+		answer := *pass.route.rescue
+		answer.elapsed = 0
+		return answer
+	}
+	answer := s.discoverRescue(rescueCtx, pass.search, freshBudget, pass.skipLiveRescue(rescueCtx, pass.search, pass.searchedRows))
+	if pass.shareDiscovery && answer.shareable() {
+		pass.route.rescue = &answer
+	}
+	return answer
+}
+
+// failed prefers the search's own error to fallback.
+func (pass *resolvePass) failed(fallback error) error {
+	if pass.searchErr != nil {
+		pass.trace.Err = pass.searchErr.Error()
+		return pass.searchErr
+	}
+	return fallback
+}
+
+// tryIDOnly plays an anime episode matched only by its ID once every search
+// completed and nothing better exists.
+func (pass *resolvePass) tryIDOnly() (*core.Resolution, error) {
+	s := pass.s
+	if !pass.search.AnimeEpisode() || pass.search.AnimeNames() == nil || !core.IsAutoVersionSelector(pass.requestedPreference) || pass.preferredOnly ||
+		(s.vault != nil && skipLibrarySearch(pass.ctx, pass.req)) ||
+		!pass.rescueHandled || pass.searchErr != nil || pass.cachedIncomplete || pass.early.partial.Load() || pass.coverage.Incomplete() || pass.ctx.Err() != nil {
+		return nil, nil
+	}
+	return s.finalAnimeEpisode(pass.ctx, pass.req, pass.search, pass.profile, pass.results, pass.route, &pass.trace, pass.searchFeed)
+}
+
+// favorRequestedCodec puts the requested codec first.
+// Preserve normal ranking within each codec family, after policy gates.
+func (pass *resolvePass) favorRequestedCodec(batch []candidate) {
+	if pass.req.PreferVideoCodec != "" {
+		sort.SliceStable(batch, func(i, j int) bool {
+			return strings.EqualFold(batch[i].rel.Info.VideoCodec, pass.req.PreferVideoCodec) && !strings.EqualFold(batch[j].rel.Info.VideoCodec, pass.req.PreferVideoCodec)
+		})
+	}
+}

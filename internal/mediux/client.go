@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/egress"
+	"github.com/braedonsaunders/ether/internal/httpclient"
+	"golang.org/x/sync/singleflight"
 )
 
 const (
@@ -25,9 +27,10 @@ const (
 )
 
 type Client struct {
-	http  *http.Client
-	now   func() time.Time
-	slots chan struct{}
+	http    *http.Client
+	now     func() time.Time
+	slots   chan struct{}
+	reading singleflight.Group
 
 	mu    sync.Mutex
 	cache map[string]response
@@ -36,10 +39,9 @@ type Client struct {
 }
 
 type response struct {
-	body    []byte
-	tag     string
-	expires time.Time
-	readAt  time.Time
+	body   []byte
+	tag    string
+	readAt time.Time
 }
 
 // NewWithTransport lets integration fixtures replay public API responses.
@@ -69,6 +71,7 @@ func (c *Client) open(ctx context.Context, path, tag string) (*http.Response, er
 	if tag != "" {
 		req.Header.Set("If-None-Match", tag)
 	}
+	req.Header.Set("User-Agent", httpclient.UserAgent())
 	resp, err := c.http.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -80,25 +83,48 @@ func (c *Client) open(ctx context.Context, path, tag string) (*http.Response, er
 }
 
 func (c *Client) fetch(ctx context.Context, path string, maxBytes int64) ([]byte, error) {
-	now := c.now()
-	c.mu.Lock()
-	previous := c.cache[path]
-	if now.Before(previous.expires) {
-		previous.readAt = now
-		c.cache[path] = previous
-		c.mu.Unlock()
-		return previous.body, nil
+	return readShared(ctx, &c.reading, path, func() ([]byte, error) {
+		return c.fetchResponse(ctx, path, maxBytes)
+	})
+}
+
+func readShared[T any](ctx context.Context, group *singleflight.Group, path string, read func() (T, error)) (T, error) {
+	var zero T
+	for ctx.Err() == nil {
+		reply := group.DoChan(path, func() (any, error) { return read() })
+		select {
+		case <-ctx.Done():
+			return zero, ctx.Err()
+		case result := <-reply:
+			if err := ctx.Err(); err != nil {
+				return zero, err
+			}
+			if result.Err == nil {
+				return result.Val.(T), nil
+			}
+			// If the leader was canceled, a caller that still needs the
+			// response can retry without using a canceled request.
+			if !result.Shared || !errors.Is(result.Err, context.Canceled) && !errors.Is(result.Err, context.DeadlineExceeded) {
+				return zero, result.Err
+			}
+		}
 	}
-	blocked := now.Before(c.pause)
-	c.mu.Unlock()
-	if blocked {
-		return nil, ErrUnavailable
-	}
+	return zero, ctx.Err()
+}
+
+func (c *Client) fetchResponse(ctx context.Context, path string, maxBytes int64) ([]byte, error) {
 	select {
 	case c.slots <- struct{}{}:
 		defer func() { <-c.slots }()
 	case <-ctx.Done():
 		return nil, ctx.Err()
+	}
+	c.mu.Lock()
+	previous := c.cache[path]
+	blocked := c.now().Before(c.pause)
+	c.mu.Unlock()
+	if blocked {
+		return nil, ErrUnavailable
 	}
 	resp, err := c.open(ctx, path, previous.tag)
 	if err != nil {
@@ -107,36 +133,50 @@ func (c *Client) fetch(ctx context.Context, path string, maxBytes int64) ([]byte
 	defer resp.Body.Close()
 	switch resp.StatusCode {
 	case http.StatusNotModified:
-		if previous.body == nil {
+		if previous.tag == "" || previous.body == nil {
 			return nil, ErrUnavailable
 		}
-		c.remember(path, previous.body, previous.tag)
+		c.remember(path, previous.body, previous.tag, resp.Header.Values("Cache-Control"))
 		return previous.body, nil
 	case http.StatusNotFound, http.StatusGone:
+		c.remember(path, nil, "", nil)
 		return nil, ErrNotFound
 	case http.StatusTooManyRequests, http.StatusServiceUnavailable:
-		c.backoff(resp.Header.Get("Retry-After"))
+		c.backoff(resp.StatusCode, resp.Header.Get("Retry-After"))
 		return nil, ErrUnavailable
 	case http.StatusOK:
 		body, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
 		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			return nil, err
 		}
 		if int64(len(body)) > maxBytes {
 			return nil, ErrLimit
 		}
-		c.remember(path, body, resp.Header.Get("ETag"))
+		c.remember(path, body, resp.Header.Get("ETag"), resp.Header.Values("Cache-Control"))
 		return body, nil
 	default:
 		return nil, ErrUnavailable
 	}
 }
 
-func (c *Client) remember(path string, body []byte, tag string) {
+func (c *Client) remember(path string, body []byte, tag string, cacheControl []string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.size -= len(c.cache[path].body)
 	delete(c.cache, path)
+	if tag == "" {
+		return
+	}
+	for _, value := range cacheControl {
+		for directive := range strings.SplitSeq(value, ",") {
+			if strings.EqualFold(strings.TrimSpace(directive), "no-store") {
+				return
+			}
+		}
+	}
 	for c.size+len(body) > cacheSize || len(c.cache) >= cacheItems {
 		var oldestPath string
 		var oldestAt time.Time
@@ -148,27 +188,33 @@ func (c *Client) remember(path string, body []byte, tag string) {
 		c.size -= len(c.cache[oldestPath].body)
 		delete(c.cache, oldestPath)
 	}
-	now := c.now()
-	c.cache[path] = response{body: body, tag: tag, readAt: now, expires: now.Add(time.Minute)}
+	c.cache[path] = response{body: body, tag: tag, readAt: c.now()}
 	c.size += len(body)
 }
 
-func (c *Client) backoff(value string) {
+func (c *Client) backoff(status int, value string) {
 	now := c.now()
 	until := now.Add(time.Minute)
-	if seconds, err := strconv.ParseInt(value, 10, 32); err == nil && seconds > 0 {
-		until = now.Add(time.Duration(min(seconds, 600)) * time.Second)
-	} else if date, err := http.ParseTime(value); err == nil && date.After(now) {
+	if status == http.StatusTooManyRequests {
+		until = now.Add(10 * time.Minute)
+	}
+	if seconds, err := strconv.ParseInt(value, 10, 32); err == nil && seconds >= 0 {
+		until = now.Add(time.Duration(seconds) * time.Second)
+	} else if date, err := http.ParseTime(value); err == nil {
 		until = date
-		if maxUntil := now.Add(10 * time.Minute); until.After(maxUntil) {
-			until = maxUntil
-		}
 	}
 	c.mu.Lock()
 	if until.After(c.pause) {
 		c.pause = until
 	}
 	c.mu.Unlock()
+}
+
+// RetryAt exposes the provider's cooldown so queued work can persist it across restarts.
+func (c *Client) RetryAt() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.pause
 }
 
 func decodeEnvelope[T any](body []byte) (T, error) {
@@ -203,6 +249,7 @@ func (c *Client) Set(ctx context.Context, ref Ref) (Set, error) {
 			return Set{}, err
 		}
 		set.Ref, set.Header = ref, source.Header
+		copyAssetDetails(set.Assets, source)
 		return set, nil
 	}
 	body, err := c.fetch(ctx, path, maxResponse)
@@ -251,13 +298,26 @@ func (c *Client) ShowIDForTVDB(ctx context.Context, id int64) (int64, error) {
 	if id <= 0 {
 		return 0, ErrInput
 	}
+	path := "/shows/tvdb/" + strconv.FormatInt(id, 10)
+	return readShared(ctx, &c.reading, path, func() (int64, error) {
+		return c.lookupTVDB(ctx, path)
+	})
+}
+
+func (c *Client) lookupTVDB(ctx context.Context, path string) (int64, error) {
 	select {
 	case c.slots <- struct{}{}:
 		defer func() { <-c.slots }()
 	case <-ctx.Done():
 		return 0, ctx.Err()
 	}
-	resp, err := c.open(ctx, "/shows/tvdb/"+strconv.FormatInt(id, 10), "")
+	c.mu.Lock()
+	blocked := c.now().Before(c.pause)
+	c.mu.Unlock()
+	if blocked {
+		return 0, ErrUnavailable
+	}
+	resp, err := c.open(ctx, path, "")
 	if err != nil {
 		return 0, err
 	}
@@ -276,7 +336,7 @@ func (c *Client) ShowIDForTVDB(ctx context.Context, id int64) (int64, error) {
 	case http.StatusNotFound, http.StatusGone:
 		return 0, ErrNotFound
 	case http.StatusTooManyRequests, http.StatusServiceUnavailable:
-		c.backoff(resp.Header.Get("Retry-After"))
+		c.backoff(resp.StatusCode, resp.Header.Get("Retry-After"))
 	}
 	return 0, ErrUnavailable
 }

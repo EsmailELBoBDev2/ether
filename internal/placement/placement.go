@@ -278,12 +278,21 @@ func normalize(r Request, max time.Duration) (Request, string, error) {
 	sum := sha256.Sum256(data)
 	return r, hex.EncodeToString(sum[:]), nil
 }
+
+const placementRecordColumns = "session,generation,operation,fingerprint,controller,controller_boot,node,boot,role,claims,initial_deadline,deadline,retired"
+
 func read(ctx context.Context, q store.Querier, session string) (Record, string, error) {
+	return scanPlacementRecord(q.QueryRowContext(ctx, "SELECT "+placementRecordColumns+" FROM placement_sessions WHERE session=?", session))
+}
+
+func scanPlacementRecord(row *sql.Row, extra ...any) (Record, string, error) {
 	var r Record
 	var hash, claimsJSON string
 	var deadline, initial int64
 	var retired int
-	err := q.QueryRowContext(ctx, `SELECT session,generation,operation,fingerprint,controller,controller_boot,node,boot,role,claims,initial_deadline,deadline,retired FROM placement_sessions WHERE session=?`, session).Scan(&r.Session, &r.Generation, &r.Operation, &hash, &r.Controller.ID, &r.Controller.Boot, &r.Target.NodeID, &r.Target.Boot, &r.Role, &claimsJSON, &initial, &deadline, &retired)
+	fields := []any{&r.Session, &r.Generation, &r.Operation, &hash, &r.Controller.ID, &r.Controller.Boot,
+		&r.Target.NodeID, &r.Target.Boot, &r.Role, &claimsJSON, &initial, &deadline, &retired}
+	err := row.Scan(append(fields, extra...)...)
 	if err != nil {
 		return r, "", err
 	}
@@ -296,27 +305,34 @@ func read(ctx context.Context, q store.Querier, session string) (Record, string,
 	return r, hash, nil
 }
 
-// Lookup reconciles unknown outcomes. Its snapshot and authority observation are
-// serialized with mutations, so a mixed old fence/new claims record is impossible.
+// Lookup reconciles unknown outcomes using one row and the database clock.
+// PostgreSQL locks just this session long enough to observe its authority
+// after any in-flight mutation of that row. SQLite uses a committed snapshot.
 func (s *Service) Lookup(ctx context.Context, session string) (Record, error) {
-	var r Record
 	if !valid(session) {
-		return r, ErrInvalid
+		return Record{}, ErrInvalid
 	}
-	err := s.transaction(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		var err error
-		r, _, err = read(ctx, tx, session)
-		if err == sql.ErrNoRows {
-			return ErrFenced
-		}
-		if err != nil {
-			return err
-		}
-		now, err := s.now(ctx, tx)
-		r.Authority = !r.Retired && r.Deadline.UnixMilli() > now
-		return err
-	})
-	return r, err
+	ctx, cancel := context.WithTimeout(ctx, s.options.LockTimeout)
+	defer cancel()
+	dialect := store.DialectOf(s.db)
+	project := "SELECT " + placementRecordColumns + ", retired=0 AND deadline>" + store.ClockMillisSQL(dialect)
+	query := project + " FROM placement_sessions WHERE session=?"
+	if dialect == store.Postgres {
+		// The clock is evaluated after the row lock, even if a writer made
+		// us wait until after the original lease expired.
+		query = "WITH placement_row AS MATERIALIZED (SELECT " + placementRecordColumns +
+			" FROM placement_sessions WHERE session=? FOR SHARE) " + project + " FROM placement_row"
+	}
+	var authority bool
+	r, _, err := scanPlacementRecord(s.db.QueryRowContext(ctx, query, session), &authority)
+	if err == sql.ErrNoRows {
+		return r, ErrFenced
+	}
+	if err != nil {
+		return r, &UnknownOutcome{err}
+	}
+	r.Authority = authority
+	return r, nil
 }
 
 // Reserve atomically admits all scopes or none. ExpectedGeneration=0 creates a

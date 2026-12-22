@@ -169,6 +169,30 @@ describe("databaseHealth while an update finishes in the background", () => {
     expect(damaged?.statusLabel).toBeUndefined();
   });
 
+  it("reports a live index mismatch separately from the last completed check", () => {
+    const checked = "2026-12-21T20:00:00Z";
+    const failed = ["catalog_search_rank_order/1: SQLite reported an index mismatch"];
+    const status = {
+      engine: "sqlite",
+      upgrade: { steps: 12, done: 3, failed, indexMismatch: failed[0] },
+    };
+    expect(databaseHealth(status)).toMatchObject({ level: "warn", details: failed });
+
+    const clean = { ok: true, checked };
+    expect(databaseHealth({ ...status, integrity: clean })).toMatchObject({
+      level: "warn",
+      details: failed,
+    });
+    expect(clean).toEqual({ ok: true, checked });
+
+    const previous = { ok: false, checked, findings: ["page 7"] };
+    expect(databaseHealth({ ...status, integrity: previous })).toMatchObject({
+      level: "error",
+      details: [...failed, "The last database check found an issue", "page 7"],
+    });
+    expect(previous).toEqual({ ok: false, checked, findings: ["page 7"] });
+  });
+
   it("goes back to the progress line once the step works", () => {
     expect(
       databaseHealth({ engine: "sqlite", upgrade: { steps: 12, done: 4, failed: [] } }),

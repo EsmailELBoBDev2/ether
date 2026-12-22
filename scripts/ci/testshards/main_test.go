@@ -366,6 +366,7 @@ func TestLinuxAppABAndJLShards(t *testing.T) {
 		match *regexp.Regexp
 	}{
 		{"app-1-ab-adapter-arr", regexp.MustCompile(`^Test(Adapter|Arr)`)},
+		{"app-1-ab-admin-app", regexp.MustCompile(`^Test(Admin|App)`)},
 		{"app-1-ab", regexp.MustCompile(`^Test[AB]`)},
 		{"app-2-jl-keep-library", regexp.MustCompile(`^Test(K|LAN|Lab|Lib)`)},
 		{"app-2-jl-local-restore", regexp.MustCompile(`^Test(Local[A-Z]|LogicalRestore)`)},

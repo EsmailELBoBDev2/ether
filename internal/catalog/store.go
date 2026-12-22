@@ -2311,7 +2311,7 @@ func (c *Catalog) queryPagedTitles(ctx context.Context, q string, args ...any) (
 func (c *Catalog) queryListRows(ctx context.Context, lr *core.ListRows, q string, args ...any) ([]core.Title, error) {
 	gen := c.writeGen.Load()
 	minute := c.minuteBucket()
-	rows, err := c.db.QueryContext(ctx, q, args...)
+	rows, err := store.WorkDB(ctx, c.db).QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -2366,7 +2366,7 @@ func (c *Catalog) queryListRows(ctx context.Context, lr *core.ListRows, q string
 		out[i] = full[j]
 	}
 	if !lr.OmitCredits {
-		c.rememberExportTitles(ctx, gen, minute, out)
+		c.rememberExportTitles(ctx, gen, minute, core.TitleFacts(need)&core.VisibilityFacts, out)
 	}
 	return out, nil
 }
@@ -2436,7 +2436,14 @@ type exportCacheKey struct {
 	key    core.RatingKey
 }
 
-func (c *Catalog) rememberExportTitles(ctx context.Context, gen uint64, minute int64, items []core.Title) {
+type cachedExportTitle struct {
+	title  core.Title
+	facts  core.TitleFacts
+	gen    uint64
+	minute int64
+}
+
+func (c *Catalog) rememberExportTitles(ctx context.Context, gen uint64, minute int64, facts core.TitleFacts, items []core.Title) {
 	viewer := core.CatalogViewerID(ctx)
 	if viewer == 0 {
 		return
@@ -2444,11 +2451,11 @@ func (c *Catalog) rememberExportTitles(ctx context.Context, gen uint64, minute i
 	if snapshot := c.titleSnapshots(ctx, gen, minute); snapshot != nil {
 		snapshot.mu.Lock()
 		if snapshot.exports == nil {
-			snapshot.exports = make(map[exportCacheKey]core.Title)
+			snapshot.exports = make(map[exportCacheKey]cachedExportTitle)
 		}
 		for _, item := range items {
 			if cacheStoredTitle(item.Key.Kind()) {
-				snapshot.exports[exportCacheKey{viewer, item.Key}] = cloneTitle(item)
+				snapshot.exports[exportCacheKey{viewer, item.Key}] = cachedExportTitle{title: cloneTitle(item), facts: facts, gen: gen, minute: minute}
 			}
 		}
 		snapshot.mu.Unlock()
@@ -2459,17 +2466,17 @@ func (c *Catalog) rememberExportTitles(ctx context.Context, gen uint64, minute i
 	c.cacheMu.Lock()
 	defer c.cacheMu.Unlock()
 	if c.exportCache == nil || len(c.exportCache)+len(items) > exportCacheMax {
-		c.exportCache = make(map[exportCacheKey]cachedStoredTitle, exportCacheMax)
+		c.exportCache = make(map[exportCacheKey]cachedExportTitle, exportCacheMax)
 	}
 	for i := range items {
 		if cacheStoredTitle(items[i].Key.Kind()) {
-			c.exportCache[exportCacheKey{viewer, items[i].Key}] = cachedStoredTitle{st: storedTitle{t: cloneTitle(items[i])}, gen: gen, minute: minute}
+			c.exportCache[exportCacheKey{viewer, items[i].Key}] = cachedExportTitle{title: cloneTitle(items[i]), facts: facts, gen: gen, minute: minute}
 		}
 	}
 }
 
 // exportTitle is key as ctx's viewer's current export page read it.
-func (c *Catalog) exportTitle(ctx context.Context, key core.RatingKey, gen uint64, minute int64) (core.Title, bool) {
+func (c *Catalog) exportTitle(ctx context.Context, key core.RatingKey, gen uint64, minute int64, facts core.TitleFacts) (core.Title, bool) {
 	viewer := core.CatalogViewerID(ctx)
 	if viewer == 0 {
 		return core.Title{}, false
@@ -2478,8 +2485,8 @@ func (c *Catalog) exportTitle(ctx context.Context, key core.RatingKey, gen uint6
 		snapshot.mu.Lock()
 		title, ok := snapshot.exports[exportCacheKey{viewer, key}]
 		snapshot.mu.Unlock()
-		if ok {
-			return cloneTitle(title), true
+		if ok && facts&^title.facts == 0 {
+			return cloneTitle(title.title), true
 		}
 	}
 	if pageTitleSnapshotsEnabled(ctx) {
@@ -2488,10 +2495,10 @@ func (c *Catalog) exportTitle(ctx context.Context, key core.RatingKey, gen uint6
 	c.cacheMu.RLock()
 	ent, ok := c.exportCache[exportCacheKey{viewer, key}]
 	c.cacheMu.RUnlock()
-	if !ok || ent.gen != gen || ent.minute != minute {
+	if !ok || ent.gen != gen || ent.minute != minute || facts&^ent.facts != 0 {
 		return core.Title{}, false
 	}
-	return cloneTitle(ent.st.t), true
+	return cloneTitle(ent.title), true
 }
 
 func (c *Catalog) queryTitlesMode(ctx context.Context, sqlGated bool, q string, args ...any) ([]core.Title, error) {

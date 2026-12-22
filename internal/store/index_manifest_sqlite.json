@@ -18,7 +18,6 @@
 {"name":"artwork_entries_pack","table":"artwork_entries","def":"ON artwork_entries(node,pack)"},
 {"name":"artwork_image_metadata_used_at","table":"artwork_image_metadata","def":"ON artwork_image_metadata(used_at)"},
 {"name":"artwork_mediux_app_owner","table":"artwork_mediux_application","def":"ON artwork_mediux_application(owner,created DESC,id)"},
-{"name":"artwork_mediux_app_sync","table":"artwork_mediux_application","def":"ON artwork_mediux_application(next_sync,id) WHERE next_sync\u003e0"},
 {"name":"artwork_mediux_asset_target","table":"artwork_mediux_asset","def":"ON artwork_mediux_asset(target,kind,application)"},
 {"name":"artwork_mediux_preview_expiry","table":"artwork_mediux_preview","def":"ON artwork_mediux_preview(expires)"},
 {"name":"audit_log_category","table":"audit_log","def":"ON audit_log(category, id)"},

@@ -36,7 +36,13 @@ type homeUpgradeFixture struct {
 type homeUpgradeFixtureOptions struct {
 	buildModels  bool
 	accountPages bool
+	counts       beta7LibraryCounts
 }
+
+// Each catalogue source has at least 90 candidates at 1×, including the
+// watch and resume fixtures. Home sees the same tenfold growth as the
+// upgrade work guardrails with fewer unrelated rows to migrate in race CI.
+var homeUpgradeCounts = beta7LibraryCounts{movies: 300, shows: 180, pluginItems: 300, programmes: 80}
 
 type homeUpgradeRoute struct {
 	name, path string
@@ -66,7 +72,12 @@ func newHomeUpgradeFixture(t *testing.T, scale int, opts homeUpgradeFixtureOptio
 	t.Helper()
 	ctx := context.Background()
 	started := time.Now()
-	dir := beta7Library(t, scale)
+	var dir string
+	if opts.counts == (beta7LibraryCounts{}) {
+		dir = beta7Library(t, scale)
+	} else {
+		dir = beta7HomeLibrary(t, scale, opts.counts)
+	}
 	t.Logf("size %d: seeded beta 7 library in %s", scale, time.Since(started))
 	f := &homeUpgradeFixture{path: filepath.Join(dir, "ether.db")}
 	// Page accounting disables memory mapping and adds schema probes to
@@ -74,7 +85,9 @@ func newHomeUpgradeFixture(t *testing.T, scale int, opts homeUpgradeFixtureOptio
 	if opts.accountPages {
 		t.Cleanup(store.AccountSQLiteWork(f.path))
 	}
+	started = time.Now()
 	a := setupTestAppIn(t, dir, true, Options{}, nil)
+	t.Logf("size %d: opened beta 7 library for online upgrade in %s", scale, time.Since(started))
 	f.a = a
 	// This fixture leaves the online upgrade pending during Home reads. On
 	// filesystems without cloning, the pending snapshot owns a separate SQLite
@@ -245,6 +258,34 @@ func newHomeUpgradeFixture(t *testing.T, scale int, opts homeUpgradeFixtureOptio
 		{"jellyfin", "/Shows/NextUp?UserId=" + uid + "&Limit=24", jf.Handler(), emby},
 	}
 	return f
+}
+
+// Prepare the released schema and catalogue without booting an Ether pool
+// merely to create the seeding database. The Home fixture opens this closed,
+// file-backed database through the usual app path with online work pending.
+func beta7HomeLibrary(t *testing.T, scale int, counts beta7LibraryCounts) string {
+	t.Helper()
+	ctx := t.Context()
+	dir := t.TempDir()
+	db := openSQLiteRW(t, filepath.Join(dir, "ether.db"))
+	defer db.Close()
+	if _, err := db.ExecContext(ctx, `PRAGMA auto_vacuum=INCREMENTAL; PRAGMA journal_mode=WAL; PRAGMA synchronous=OFF;`); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Migrate(store.WithMigrationCeiling(ctx, beta7Ceiling(t)), db); err != nil {
+		t.Fatalf("create the beta 7 schema: %v", err)
+	}
+	seedBeta7LibraryRows(t, db, scale, beta7SeedBatch, counts)
+	if _, err := db.ExecContext(ctx, `PRAGMA analysis_limit=0; ANALYZE;`); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CheckpointFull(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return dir
 }
 
 // read requests route once and returns what that request read. Pages

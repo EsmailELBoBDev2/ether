@@ -32,6 +32,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/agent/tools"
+	artworkservice "github.com/braedonsaunders/ether/internal/artwork/service"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/diagnostics"
@@ -98,8 +99,15 @@ func TestRouteScalingSweep(t *testing.T) {
 	if !postgres {
 		sqliteSetup = make(chan struct{}, 1)
 	}
-	replay := func(t *testing.T, name string, scale perfharness.Scale, startReplay func()) perfharness.SweepResults {
+	var planned [2]string
+	replay := func(t *testing.T, name string, scale perfharness.Scale, startReplay func(), planDigest *string) perfharness.SweepResults {
 		var results perfharness.SweepResults
+		var plan func(perfharness.SweepKey)
+		if shard.partition == routeSweepPGSplitPartition {
+			keys := make(map[perfharness.SweepKey]struct{})
+			plan = func(key perfharness.SweepKey) { keys[key] = struct{}{} }
+			defer func() { *planDigest = routeSweepKeyDigest(maps.Keys(keys)) }()
+		}
 		progress := func(key perfharness.SweepKey, sample perfharness.SweepSample) {
 			if partial == nil {
 				return
@@ -116,23 +124,23 @@ func TestRouteScalingSweep(t *testing.T) {
 			}
 		}
 		runPerfScale(t, "route_"+name, scale, false, func(ctx context.Context, initial *App, opts Options, viewers []perfharness.Viewer, _ string) {
-			results = replayScalingRoutes(t, ctx, initial, opts, viewers, scale, workerCount, shard, sqliteSetup, startReplay, progress)
+			results = replayScalingRoutes(t, ctx, initial, opts, viewers, scale, workerCount, shard, sqliteSetup, startReplay, plan, progress)
 		})
 		return results
 	}
 	var s, l perfharness.SweepResults
 	scalesOK := runRouteSweepScales(t, postgres, func(t *testing.T, name string, startReplay func()) {
 		if name == "large" {
-			l = replay(t, name, large, startReplay)
+			l = replay(t, name, large, startReplay, &planned[1])
 			return
 		}
-		s = replay(t, name, small, startReplay)
+		s = replay(t, name, small, startReplay, &planned[0])
 	})
 	if s == nil || l == nil {
 		return // A scale already reported its setup failure. Keep the partial report.
 	}
 	if shard.total > 1 && scalesOK {
-		writeRouteSweepShard(t, path, shard, s, l)
+		writeRouteSweepShard(t, path, shard, s, l, planned)
 	}
 	reportRouteSweep(t, path, s, l)
 }
@@ -623,13 +631,17 @@ func routeSweepMediUXTransport(t *testing.T) http.RoundTripper {
 			return
 		}
 		switch r.Host + r.URL.Path {
+		case mediux.APIHost + "/config":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data":{"languages":[{"code":"en"}]}}`))
 		case mediux.APIHost + listPath:
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"data":[{` + routeSweepMediUXHeader + `}]}`))
 		case mediux.APIHost + "/movie-set/" + routeSweepMediUXSetID:
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(setBody))
-		case mediux.ImageHost + "/assets/w300/" + routeSweepMediUXPosterID + ".avif":
+		case mediux.ImageHost + "/assets/w300/" + routeSweepMediUXPosterID + ".avif",
+			mediux.ImageHost + "/assets/placeholder/" + routeSweepMediUXPosterID + ".avif":
 			w.Header().Set("Content-Type", "image/avif")
 			_, _ = w.Write(routeSweepMediUXPoster)
 		default:
@@ -677,9 +689,21 @@ func seedRouteSweepMediUX(ctx context.Context, a *App, owner perfharness.Viewer)
 		return nil, fmt.Errorf("owner MediUX preview omitted its scoped image link")
 	}
 	thumbnail := preview.Set.Thumbs[0]["imageUrl"]
-	if thumbnail != mediuxAdminBase+"/thumbnails/movie/"+routeSweepMediUXSetID {
+	if thumbnail != mediuxAdminBase+"/thumbnails/movie/"+routeSweepMediUXSetID+"?kind=poster" {
 		return nil, fmt.Errorf("MediUX set omitted its thumbnail link")
 	}
+	library, err := a.artwork.CreateMediUXLibrary(ctx, owner.ID, artworkservice.MediUXLibraryJob{
+		Options: artworkservice.MediUXLibraryOptions{Type: core.TypeMovie},
+		Phase:   "ready",
+		Samples: []artworkservice.MediUXLibrarySample{{
+			Key: target, Title: "Aaa Sweep Feature", Creator: preview.Set.Creator.Username,
+			Image: mediux.Art{ID: routeSweepMediUXPosterID, Extension: "jpg"}, Kind: mediux.Poster,
+		}},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("seeding owner MediUX library preview: %w", err)
+	}
+	libraryPath := mediuxAdminBase + "/libraries"
 	read := func(path string, accept func([]byte) bool) perfharness.Step {
 		return perfharness.Step{Path: strings.TrimPrefix(path, "/ether/api"), Class: "static", ExpectedStatus: http.StatusOK, Accept: accept}
 	}
@@ -690,6 +714,9 @@ func seedRouteSweepMediUX(ctx context.Context, a *App, owner perfharness.Viewer)
 			list.Sets[0].SetID == routeSweepMediUXSetID && list.Sets[0].SetType == mediux.Movie
 	}
 	return map[perfharness.MatrixRouteKey]perfharness.Step{
+		{Surface: "console", Method: http.MethodGet, Pattern: libraryPath}:                                            read(libraryPath, func(body []byte) bool { return bytes.Contains(body, []byte(library.ID)) }),
+		{Surface: "console", Method: http.MethodGet, Pattern: libraryPath + "/languages"}:                             read(libraryPath+"/languages", func(body []byte) bool { return bytes.Contains(body, []byte(`"en"`)) }),
+		{Surface: "console", Method: http.MethodGet, Pattern: libraryPath + "/{job}/images/{key}"}:                    read(libraryPath+"/"+library.ID+"/images/"+target, isPoster),
 		{Surface: "console", Method: http.MethodGet, Pattern: mediuxAdminBase + "/sets"}:                              read(mediuxAdminBase+"/sets?targetKey="+target, hasSet),
 		{Surface: "console", Method: http.MethodGet, Pattern: mediuxAdminBase + "/previews/{preview}/images/{asset}"}: read(asset.ImageURL, isPoster),
 		{Surface: "console", Method: http.MethodGet, Pattern: mediuxAdminBase + "/thumbnails/{kind}/{id}"}:            read(thumbnail, isPoster),
@@ -750,7 +777,8 @@ func TestRouteSweepMediUXFixturesSurviveColdOpen(t *testing.T) {
 	}
 	for key, step := range reads {
 		contentType := "image/avif"
-		if key.Pattern == mediuxAdminBase+"/sets" {
+		if key.Pattern == mediuxAdminBase+"/sets" || key.Pattern == mediuxAdminBase+"/libraries" ||
+			key.Pattern == mediuxAdminBase+"/libraries/languages" {
 			contentType = "application/json"
 		}
 		path := "/ether/api" + step.Path
@@ -762,7 +790,7 @@ func TestRouteSweepMediUXFixturesSurviveColdOpen(t *testing.T) {
 	check(http.MethodGet, mediuxAdminBase+"/sets?targetKey="+movie.Key.String(), false, http.StatusUnauthorized, "application/json", nil)
 }
 
-func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts Options, viewers []perfharness.Viewer, scale perfharness.Scale, workerCount int, shard routeSweepShard, sqliteSetup chan struct{}, startReplay func(), progress func(perfharness.SweepKey, perfharness.SweepSample)) perfharness.SweepResults {
+func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts Options, viewers []perfharness.Viewer, scale perfharness.Scale, workerCount int, shard routeSweepShard, sqliteSetup chan struct{}, startReplay func(), plan func(perfharness.SweepKey), progress func(perfharness.SweepKey, perfharness.SweepSample)) perfharness.SweepResults {
 	t.Helper()
 	if len(viewers) < 2 {
 		t.Fatal("route sweep requires an owner and a separate viewer")
@@ -983,7 +1011,7 @@ func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts O
 		}
 		return workers, err
 	}
-	results, err := runner.SweepRoutes(ctx, viewers[0], viewers[1], restricted, inventory, filepath.Join("..", "conform", "profiles"), routeSweepSkips(), readTools, shard.includes, setupAndStart, progress)
+	results, err := runner.SweepRoutes(ctx, viewers[0], viewers[1], restricted, inventory, filepath.Join("..", "conform", "profiles"), routeSweepSkips(), readTools, shard.includes, plan, setupAndStart, progress)
 	t.Logf("route sweep setup (%d workers): %s", workerCount, stats)
 	if err != nil {
 		t.Error(err)
@@ -1007,6 +1035,7 @@ func withRouteSweepSetup(ctx context.Context, slot chan struct{}, setup func() e
 }
 
 func newRouteSweepWorker(ctx context.Context, opts Options, replica routeSweepReplica, plans *routeSweepPlans, checkRoutes func(*App) error, sqliteSetup chan struct{}, stats *routeSweepSetupStats, pluginShelf bool) (perfharness.SweepWorker, func()) {
+	opts.fixtureSweepNotifications = true
 	var serving sync.RWMutex
 	var active, current *App
 	var stopApp context.CancelFunc
@@ -1118,7 +1147,7 @@ func newRouteSweepWorker(ctx context.Context, opts Options, replica routeSweepRe
 			a.perf.mu.Lock()
 			a.perf.asyncTrace = true
 			a.perf.sweepCollect = true
-			a.perf.sweepSettle = func(wait context.Context) bool { return a.waitForIdle(wait) == nil }
+			a.perf.sweepSettle = a.settleRouteSweepApp
 			a.perf.sweepTrace = func(rec PerfTraceRecord) {
 				recent[rec.Tag] = rec
 			}
@@ -1207,6 +1236,19 @@ func newRouteSweepWorker(ctx context.Context, opts Options, replica routeSweepRe
 		closeApp()
 		server.Close()
 	}
+}
+
+func (a *App) settleRouteSweepApp(ctx context.Context) bool {
+	if a.waitForIdle(ctx) != nil {
+		return false
+	}
+	if wait := a.perf.sweepNotificationEnqueues; wait != nil && wait(ctx) != nil {
+		return false
+	}
+	if a.stats != nil && a.stats.WaitForPlaybackDeviceAllocations(ctx) != nil {
+		return false
+	}
+	return a.waitForIdle(ctx) == nil
 }
 
 // routeSweepUnattributed fails a request during which the database ran

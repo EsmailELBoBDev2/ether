@@ -311,3 +311,50 @@ func TestBadgesRespectPositionAndPreserveSource(t *testing.T) {
 		t.Fatal("top position altered bottom artwork")
 	}
 }
+
+func TestFanartPosterAndBackdropPinsRoundTrip(t *testing.T) {
+	db, err := store.OpenMemory(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	s := New(db, Options{})
+	key := core.MovieKey(603)
+	poster := "https://assets.fanart.tv/fanart/movies/603/movieposter/matrix.jpg"
+	backdrop := "https://assets.fanart.tv/fanart/movies/603/moviebackground/matrix.jpg"
+	art := Artwork{
+		PinnedPoster:   poster,
+		PinnedBackdrop: backdrop,
+		Posters:        []Variant{{Path: poster, Language: "en", Tags: []string{"favorite"}}},
+		Backdrops:      []Variant{{Path: backdrop, Tags: []string{"textless"}}},
+	}
+	if err := s.SaveArtwork(t.Context(), key, art); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Artwork(t.Context(), key)
+	if err != nil || !reflect.DeepEqual(got, art) {
+		t.Fatalf("round trip = %+v, %v", got, err)
+	}
+	title := &core.Title{Key: key, Type: core.TypeMovie, Language: "en", LogoPath: "/logo.png", PosterPath: "/poster.jpg", BackdropPath: "/backdrop.jpg"}
+	cfg := Settings{Enabled: true, Localize: true, ArtworkMode: ArtworkModeTextless}
+	resolved := s.resolveArtwork(t.Context(), nil, title, cfg, "en", false, artworkTargetBoth)
+	if resolved.Poster != poster || resolved.Backdrop != backdrop || !resolved.BackdropTextless {
+		t.Fatalf("pin ignored saved variant metadata: %+v", resolved)
+	}
+	art.PinnedPoster, art.PinnedBackdrop = "", ""
+	if err := s.SaveArtwork(t.Context(), key, art); err != nil {
+		t.Fatal(err)
+	}
+	resolved = s.resolveArtwork(t.Context(), nil, title, cfg, "en", false, artworkTargetBoth)
+	if resolved.Poster != title.PosterPath || resolved.Backdrop != title.BackdropPath || resolved.BackdropTextless {
+		t.Fatalf("cleared pin still won automatic selection: %+v", resolved)
+	}
+	got, err = s.Artwork(t.Context(), key)
+	if err != nil || !reflect.DeepEqual(got, art) {
+		t.Fatalf("cleared pin lost saved variant tags: %+v, %v", got, err)
+	}
+	art.PinnedPoster = poster + "?api_key=private"
+	if err := s.SaveArtwork(t.Context(), key, art); err == nil {
+		t.Fatal("accepted a poster URL containing a credential")
+	}
+}

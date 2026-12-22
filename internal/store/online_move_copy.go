@@ -519,7 +519,6 @@ func (m *OnlineMove) writeRows(ctx context.Context, tx *sql.Tx, t *moveTable, ro
 					return nil, err
 				}
 				refused = append(refused, r.key)
-				continue
 			}
 			if _, err := m.exec(ctx, tx, `RELEASE SAVEPOINT ether_move_row`); err != nil {
 				return nil, err

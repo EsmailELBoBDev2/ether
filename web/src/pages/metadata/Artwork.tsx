@@ -64,8 +64,8 @@ import { normalizePosters, posterPayload } from "../settings/PosterAccounts";
 import { MetadataWorkspace } from "./MetadataWorkspace";
 import {
   CLIENT_OPTIONS,
-  STUDIO_PRESETS,
   applyPresetById,
+  availableBuiltinPresets,
   clientLabel,
   detectPresetId,
   explanationURL,
@@ -251,26 +251,17 @@ type ScopeOption = {
   client: string;
 };
 
-type ToolbarSlotKey = "presets" | "scope" | "view" | "format" | "zoom" | "undoRedo";
+type ToolbarSlotKey = "presets" | "format" | "zoom" | "undoRedo";
 
 /** What the canvas previews: the title poster, a season poster, an episode title card or a backdrop. */
 type ArtworkFormat = "poster" | "season" | "still" | "backdrop";
 
 type OpenToolbarMenu = null | "title" | "scope" | "presets" | "context";
 
-const TOOLBAR_SLOT_PRIORITY: readonly ToolbarSlotKey[] = [
-  "presets",
-  "scope",
-  "view",
-  "format",
-  "zoom",
-  "undoRedo",
-];
+const TOOLBAR_SLOT_PRIORITY: readonly ToolbarSlotKey[] = ["presets", "format", "zoom", "undoRedo"];
 
 const FALLBACK_SLOT_WIDTH: Record<ToolbarSlotKey, number> = {
   presets: 96,
-  scope: 124,
-  view: 196,
   format: 250,
   zoom: 120,
   undoRedo: 68,
@@ -771,7 +762,7 @@ export function ArtworkSettings() {
     history.commit(normalized);
     return normalized;
   };
-  const allPresets = [...customPresets, ...STUDIO_PRESETS];
+  const allPresets = [...customPresets, ...availableBuiltinPresets(customPresets)];
   const overlaysActive = inferOverlaysEnabled(draft);
   const draftPresetId = detectPresetId(draft, allPresets);
   const draftLookName =
@@ -782,7 +773,7 @@ export function ArtworkSettings() {
     draft,
     activeScope.library,
     activeScope.client,
-    allPresets,
+    customPresets,
   );
   const effectiveDraftActive = inferOverlaysEnabled(effectiveDraft);
   const effectiveDraftPresetId = detectPresetId(effectiveDraft, allPresets);
@@ -794,7 +785,7 @@ export function ArtworkSettings() {
     preview,
     activeScope.library,
     activeScope.client,
-    allPresets,
+    customPresets,
   );
   const effectivePreviewActive = inferOverlaysEnabled(effectivePreview);
   const shelfCount = Math.min(
@@ -1025,8 +1016,6 @@ export function ArtworkSettings() {
 
   // Measured priority overflow: calm Figma-style top bar; secondary controls live in ⋯.
   const showPresets = visibleSlots.has("presets");
-  const showScope = visibleSlots.has("scope");
-  const showViewSwitch = visibleSlots.has("view");
   const showFormatSwitch = visibleSlots.has("format");
   const showZoom = visibleSlots.has("zoom");
   const showUndoRedo = visibleSlots.has("undoRedo");
@@ -1061,30 +1050,6 @@ export function ArtworkSettings() {
       icon: LayoutGrid,
       onSelect: () => setOpenMenu("presets"),
     });
-  }
-  if (!showScope) {
-    for (const opt of scopeOptions) {
-      foldedItems.push({
-        key: `scope:${opt.value}`,
-        label: opt.label,
-        icon: activeScope.value === opt.value ? Check : undefined,
-        onSelect: () => setScopeKey(opt.value),
-      });
-    }
-  }
-  if (!showViewSwitch) {
-    for (const [key, label] of primaryViewModes) {
-      foldedItems.push({
-        key: `view:${key}`,
-        label,
-        icon: mode === key ? Check : undefined,
-        disabled: viewDisabled(key),
-        onSelect: () => {
-          setMode(key);
-          setLiveTransform(null);
-        },
-      });
-    }
   }
   if (!showFormatSwitch) {
     for (const [key, label] of formatModes) {
@@ -1315,7 +1280,8 @@ export function ArtworkSettings() {
       open={openMenu === "scope"}
       onOpenChange={(next) => setOpenMenu(next ? "scope" : null)}
       align="start"
-      className="z-[80] w-60 max-w-[calc(100vw-2rem)] p-1"
+      side="top"
+      className="z-[80] max-h-[60dvh] w-60 max-w-[calc(100vw-2rem)] overflow-y-auto p-1"
       trigger={
         <button
           type="button"
@@ -1370,6 +1336,26 @@ export function ArtworkSettings() {
     </Popover>
   );
 
+  const viewControl = (
+    <div className="metadata-view-switch shrink-0" role="group" aria-label={t("Preview view")}>
+      {primaryViewModes.map(([key, label]) => (
+        <button
+          type="button"
+          aria-pressed={mode === key}
+          key={key}
+          disabled={viewDisabled(key)}
+          title={viewDisabled(key) ? t("Shelf previews posters and backdrops") : undefined}
+          onClick={() => {
+            setMode(key);
+            setLiveTransform(null);
+          }}
+        >
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+
   const studioToolbar = (
     <div
       ref={toolbarRef}
@@ -1406,37 +1392,6 @@ export function ArtworkSettings() {
             </Button>
           ) : null}
         </div>
-
-        {showScope ? (
-          <div ref={setSlotRef("scope")} className="shrink-0">
-            {scopeControl}
-          </div>
-        ) : null}
-
-        {showViewSwitch ? (
-          <div
-            ref={setSlotRef("view")}
-            className="metadata-view-switch shrink-0"
-            role="group"
-            aria-label={t("Preview view")}
-          >
-            {primaryViewModes.map(([key, label]) => (
-              <button
-                type="button"
-                aria-pressed={mode === key}
-                key={key}
-                disabled={viewDisabled(key)}
-                title={viewDisabled(key) ? t("Shelf previews posters and backdrops") : undefined}
-                onClick={() => {
-                  setMode(key);
-                  setLiveTransform(null);
-                }}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-        ) : null}
 
         {showFormatSwitch ? (
           <div
@@ -1814,54 +1769,56 @@ export function ArtworkSettings() {
                 </div>
 
                 {/* Compact Bottom Status Bar */}
-                <div className="metadata-preview-caption shrink-0 border-t border-border bg-surface/60 px-3 py-1.5">
-                  {((explanation.error && !explanation.loading) ||
-                    mode === "shelf" ||
-                    (explanationData && effectivePreviewActive)) && (
-                    <span className="metadata-live-dot" />
-                  )}
-                  {explanation.error && !explanation.loading ? (
-                    <span>
-                      {t("Preview data unavailable.")}{" "}
-                      <button
-                        type="button"
-                        className="underline max-md:inline-flex max-md:min-h-10 max-md:items-center"
-                        onClick={() => void explanation.reload()}
-                      >
-                        {t("Retry title data")}
-                      </button>
-                    </span>
-                  ) : mode === "shelf" ? (
-                    <span>
-                      {tn(
-                        shelfCount,
-                        "Shelf preview · {count} title",
-                        "Shelf preview · {count} titles",
-                      )}
-                    </span>
-                  ) : explanationData &&
-                    effectivePreviewActive &&
-                    explanationData.labels.length > 0 ? (
-                    <span className="truncate">
-                      {[
-                        ...explanationData.labels,
-                        ...(skippedLayers.has("logo")
-                          ? [t("Title logo skipped on custom art")]
-                          : []),
-                      ].join(" · ")}
-                    </span>
-                  ) : !explanation.loading &&
-                    explanationData &&
-                    effectivePreviewActive &&
-                    explanationData.labels.length === 0 ? (
-                    <span>{t("No selected badges available for this title")}</span>
-                  ) : null}
-                  <Badge variant="outline" className="ml-auto shrink-0">
-                    {activeScope.value !== "default"
-                      ? activeScope.label
-                      : effectiveDraftActive
-                        ? (effectiveDraftLookName ?? t("Ether design"))
-                        : t("Original artwork")}
+                <div className="metadata-preview-caption shrink-0 flex-wrap border-t border-border bg-surface/60 px-3 py-1.5">
+                  {scopeControl}
+                  {viewControl}
+                  <div className="flex min-w-0 flex-[1_1_9rem] items-center gap-2">
+                    {((explanation.error && !explanation.loading) ||
+                      mode === "shelf" ||
+                      (explanationData && effectivePreviewActive)) && (
+                      <span className="metadata-live-dot" />
+                    )}
+                    {explanation.error && !explanation.loading ? (
+                      <span>
+                        {t("Preview data unavailable.")}{" "}
+                        <button
+                          type="button"
+                          className="underline max-md:inline-flex max-md:min-h-10 max-md:items-center"
+                          onClick={() => void explanation.reload()}
+                        >
+                          {t("Retry title data")}
+                        </button>
+                      </span>
+                    ) : mode === "shelf" ? (
+                      <span>
+                        {tn(
+                          shelfCount,
+                          "Shelf preview · {count} title",
+                          "Shelf preview · {count} titles",
+                        )}
+                      </span>
+                    ) : explanationData &&
+                      effectivePreviewActive &&
+                      explanationData.labels.length > 0 ? (
+                      <span className="truncate" title={explanationData.labels.join(" · ")}>
+                        {[
+                          ...explanationData.labels,
+                          ...(skippedLayers.has("logo")
+                            ? [t("Title logo skipped on custom art")]
+                            : []),
+                        ].join(" · ")}
+                      </span>
+                    ) : !explanation.loading &&
+                      explanationData &&
+                      effectivePreviewActive &&
+                      explanationData.labels.length === 0 ? (
+                      <span>{t("No selected badges available for this title")}</span>
+                    ) : null}
+                  </div>
+                  <Badge variant="outline" className="shrink-0">
+                    {effectiveDraftActive
+                      ? (effectiveDraftLookName ?? t("Ether design"))
+                      : t("Original artwork")}
                   </Badge>
                 </div>
               </main>
@@ -1904,6 +1861,7 @@ export function ArtworkSettings() {
                 </div>
                 <PosterInspector
                   settings={draft}
+                  customPresets={customPresets}
                   selectedId={effectiveSelectedId}
                   measuredLayers={measuredLayers}
                   ageStylePreviews={

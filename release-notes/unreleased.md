@@ -40,5 +40,5 @@
 - Before compacting a SQLite database, Ether checks space for both the working copy and the journal on the volumes SQLite uses.
 - Keep records removal intent on its background writer and checks that an ambiguous Offcloud response leaves the item’s status unknown.
 - PostgreSQL debrid tests run in three groups so each has time to finish within the existing limit.
-- Browse MediUX sets in Posters Studio and choose posters, season artwork, and episode title cards. Ether keeps the previous artwork so you can restore it later. Thanks to Kakasanti (@drondeseries) for proposing and shaping the integration.
+- Browse Mediux sets in Posters Studio and choose posters, season artwork, and episode title cards. Use **Check for updates** to review artwork changes before applying them. Ether keeps the previous artwork so you can restore it later. Thanks to Kakasanti (@drondeseries) for proposing and shaping the integration.
 - Import a PostersPlus share link as an editable design in Posters Studio. Textless posters can use editable title lettering when a clearlogo is unavailable. Shading is left out when the poster already has its title printed on it, with an option to turn it back on for that layer.

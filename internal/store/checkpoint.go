@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"runtime"
 	"strings"
 	"time"
 
@@ -42,11 +43,75 @@ func Checkpoint(ctx context.Context, db *sql.DB, _ bool) error {
 	return err
 }
 
-// CheckpointUpgradeSpace reports whether SQLite copied all frames it saw.
-// A reader can delay the main file truncation even after incremental vacuum
-// committed. A short PASSIVE result leaves the upgrade cleanup due.
-func CheckpointUpgradeSpace(ctx context.Context, db *sql.DB) (bool, error) {
-	return passiveCheckpoint(ctx, db)
+// CheckpointUpgradeSpace confirms the frames were copied and SQLite's
+// logical page count is reflected in the physical main file.
+func CheckpointUpgradeSpace(ctx context.Context, db *sql.DB, path string) (bool, error) {
+	copied, err := passiveCheckpoint(ctx, db)
+	if err != nil || !copied || db == nil || DialectOf(db) == Postgres {
+		return copied, err
+	}
+	var logicalBytes, freePages int64
+	if err := db.QueryRowContext(ctx, `SELECT page_size*page_count,freelist_count
+		FROM pragma_page_size(),pragma_page_count(),pragma_freelist_count()`).Scan(&logicalBytes, &freePages); err != nil {
+		return false, err
+	}
+	physicalBytes, err := livestat.Size(path)
+	if err != nil {
+		return false, err
+	}
+	if freePages > vacuumSlackPages {
+		return false, nil
+	}
+	if physicalBytes > logicalBytes && runtime.GOOS == "windows" {
+		// Windows SQLite can silently leave a mapped file oversized and
+		// mark that WAL prefix copied. Put a fresh logical database size
+		// in the WAL so a later checkpoint retries the truncation.
+		if freePages == 0 && !gateOfDB(ctx, db).allowUpgradeScratch(time.Now()) {
+			return false, nil
+		}
+		return false, retrySQLiteMainFileTruncation(ctx, db, freePages)
+	}
+	return physicalBytes == logicalBytes, nil
+}
+
+// A persistent mapping can outlast the reuse slack. Limit the scratch
+// transaction's schema work to the online maintenance retry interval. The
+// regular checkpoint and file-size checks still run on every call.
+func (g *writeGate) allowUpgradeScratch(now time.Time) bool {
+	if g == nil {
+		return true
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if now.Before(g.nextUpgradeScratch) {
+		return false
+	}
+	g.nextUpgradeScratch = now.Add(onlineRetryCap)
+	return true
+}
+
+func retrySQLiteMainFileTruncation(ctx context.Context, db *sql.DB, freePages int64) error {
+	ctx = MaintenanceWrite(ctx)
+	if freePages > 0 {
+		_, err := db.ExecContext(ctx, `PRAGMA incremental_vacuum(1)`)
+		return err
+	}
+	// An external mapping can outlast the reuse slack. Allocate and release
+	// a page in this transaction so incremental_vacuum can still record
+	// the logical end of the database. No scratch table is committed.
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `
+		CREATE TABLE main.__ether_upgrade_reclaim_page (id INTEGER PRIMARY KEY);
+		DROP TABLE main.__ether_upgrade_reclaim_page;
+		PRAGMA incremental_vacuum(1);
+	`); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func passiveCheckpoint(ctx context.Context, db *sql.DB) (bool, error) {

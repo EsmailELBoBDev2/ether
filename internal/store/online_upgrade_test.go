@@ -26,6 +26,47 @@ import (
 
 func quietOnlineLog() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
 
+func TestOnlineUpgradeReportsIndexMismatchAfterRestart(t *testing.T) {
+	onlineTestRegistry(t)
+	path := releasedDatabase(t, `
+		CREATE TABLE mismatch_fixture(id INTEGER PRIMARY KEY, value TEXT);
+		INSERT INTO mismatch_fixture VALUES(1,'a'),(2,'b'),(3,'c');
+		CREATE INDEX mismatch_fixture_index ON mismatch_fixture(CASE WHEN id=2 THEN 'x' ELSE value END);
+		PRAGMA writable_schema=ON;
+		UPDATE sqlite_schema SET sql='CREATE INDEX mismatch_fixture_index ON mismatch_fixture(value)'
+			WHERE name='mismatch_fixture_index';
+		PRAGMA schema_version=999;
+		PRAGMA writable_schema=OFF;`)
+	const component = "online_index_mismatch_fixture"
+	Register(component, 1, "")
+	RegisterSQLiteChunks(component, 1, func(ctx context.Context, tx *sql.Tx, cursor string) (string, bool, error) {
+		if cursor == "" {
+			return "delete", false, nil
+		}
+		_, err := tx.ExecContext(ctx, `DELETE FROM mismatch_fixture WHERE id=2`)
+		return "", err == nil, err
+	})
+	ctx := t.Context()
+	for range 2 {
+		db := mustOpenOnline(t, path)
+		if status := OnlineUpgrade(ctx, db); !status.Pending() || status.IndexMismatch != "" {
+			t.Fatalf("start should report pending without inventing a check result: %+v", status)
+		}
+		err := FinishOnlineUpgrade(ctx, db)
+		if !IsSQLiteIndexCorrupt(err) {
+			t.Fatalf("fixture did not hit SQLite's index mismatch: %v", err)
+		}
+		status := OnlineUpgrade(ctx, db)
+		if !status.Pending() || !slices.Contains(status.Failed, status.IndexMismatch) ||
+			!strings.Contains(status.IndexMismatch, "SQLite reported an index mismatch") {
+			t.Fatalf("runtime mismatch not reported: %+v", status)
+		}
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // onlineTestRegistry lets a test register migrations beside the ones the
 // package's tests registered, and takes them away again.
 func onlineTestRegistry(t *testing.T) {

@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -32,7 +33,8 @@ func TestRecordedSetsRetainSpecialsAndCollectionMembers(t *testing.T) {
 	show, boxset, export := fixture(t, "show-set.json"), fixture(t, "boxset.json"), fixture(t, "show-set.yaml")
 	client := newClient(&http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
 		if !exactHost(r.URL, APIHost) || r.Method != http.MethodGet {
-			t.Fatalf("unexpected request: %s %s", r.Method, r.URL)
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL)
+			return nil, ErrInput
 		}
 		switch r.URL.Path {
 		case "/show-set/31718":
@@ -42,8 +44,8 @@ func TestRecordedSetsRetainSpecialsAndCollectionMembers(t *testing.T) {
 		case "/boxsets/1269":
 			return testResponse(200, boxset), nil
 		default:
-			t.Fatalf("unexpected request path %s", r.URL.Path)
-			return nil, nil
+			t.Errorf("unexpected request path %s", r.URL.Path)
+			return nil, ErrInput
 		}
 	})}, time.Now)
 	ctx := t.Context()
@@ -74,6 +76,9 @@ func TestClientRevalidatesAndPausesAfterThrottle(t *testing.T) {
 	calls := 0
 	client := newClient(&http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
 		calls++
+		if ua := r.UserAgent(); !strings.HasPrefix(ua, "Ether/") {
+			t.Errorf("User-Agent = %q", ua)
+		}
 		if calls == 1 {
 			resp := testResponse(200, data)
 			resp.Header.Set("ETag", `W/"revision"`)
@@ -99,11 +104,6 @@ func TestClientRevalidatesAndPausesAfterThrottle(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	now = now.Add(2 * time.Minute)
-	if err := read(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	now = now.Add(2 * time.Minute)
 	for range 2 {
 		if err := read(t.Context()); !errors.Is(err, ErrUnavailable) {
 			t.Fatal(err)
@@ -112,6 +112,101 @@ func TestClientRevalidatesAndPausesAfterThrottle(t *testing.T) {
 	if calls != 3 {
 		t.Fatalf("upstream request count = %d, want 3", calls)
 	}
+}
+
+func TestClientDiscardsNoStoreAndRejectsUnsolicited304(t *testing.T) {
+	calls := 0
+	client := newClient(&http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+		calls++
+		if tag := r.Header.Get("If-None-Match"); tag != "" {
+			t.Errorf("unexpected validator %q", tag)
+		}
+		if calls == 1 {
+			resp := testResponse(http.StatusOK, `{"data":[]}`)
+			resp.Header.Set("ETag", `"private"`)
+			resp.Header.Set("Cache-Control", "public, no-store")
+			return resp, nil
+		}
+		return testResponse(http.StatusNotModified, ""), nil
+	})}, time.Now)
+	if _, err := client.List(t.Context(), Show, 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.List(t.Context(), Show, 1); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("unsolicited 304 returned %v", err)
+	}
+}
+
+func TestClientThrottleWithoutRetryAfterWaitsTenMinutes(t *testing.T) {
+	now := time.Now()
+	calls := 0
+	client := newClient(&http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+		calls++
+		if calls == 1 {
+			return testResponse(http.StatusTooManyRequests, ""), nil
+		}
+		return testResponse(http.StatusOK, `{"data":[]}`), nil
+	})}, func() time.Time { return now })
+	if _, err := client.List(t.Context(), Show, 1); !errors.Is(err, ErrUnavailable) {
+		t.Fatal(err)
+	}
+	now = now.Add(9 * time.Minute)
+	if _, err := client.List(t.Context(), Show, 2); !errors.Is(err, ErrUnavailable) || calls != 1 {
+		t.Fatalf("throttle returned %v after %d requests", err, calls)
+	}
+	now = now.Add(time.Minute)
+	if _, err := client.List(t.Context(), Show, 2); err != nil || calls != 2 {
+		t.Fatalf("expired throttle returned %v after %d requests", err, calls)
+	}
+}
+
+func TestClientSharesOnlyConcurrentRevalidation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		calls := 0
+		client := newClient(&http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+			calls++
+			if calls == 1 {
+				select {
+				case <-release:
+				case <-r.Context().Done():
+					return nil, r.Context().Err()
+				}
+				resp := testResponse(http.StatusOK, `{"data":[{"id":7,"title":"First"}]}`)
+				resp.Header.Set("ETag", `W/"one"`)
+				return resp, nil
+			}
+			if tag := r.Header.Get("If-None-Match"); tag != `W/"one"` {
+				t.Errorf("revalidation used %q", tag)
+			}
+			return testResponse(http.StatusNotModified, ""), nil
+		})}, time.Now)
+		results := make(chan error, 2)
+		read := func() {
+			list, err := client.List(t.Context(), Show, 1)
+			if err == nil && (len(list) != 1 || list[0].ID != 7) {
+				t.Errorf("list = %+v", list)
+			}
+			results <- err
+		}
+		go read()
+		synctest.Wait()
+		go read()
+		synctest.Wait()
+		if calls != 1 {
+			t.Errorf("concurrent list used %d requests", calls)
+		}
+		close(release)
+		for range 2 {
+			if err := <-results; err != nil {
+				t.Error(err)
+			}
+		}
+		read()
+		if err := <-results; err != nil || calls != 2 {
+			t.Fatalf("sequential list used %d requests, error %v", calls, err)
+		}
+	})
 }
 
 func TestParseRejectsForeignEndpointsAndUnsafeYAML(t *testing.T) {
@@ -140,7 +235,8 @@ func TestTVDBLookupOnlyAcceptsCanonicalAPIPath(t *testing.T) {
 	location := "https://api.mediux.io/shows/37854"
 	client := newClient(&http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
 		if r.URL.Path != "/shows/tvdb/81797" {
-			t.Fatalf("followed redirect to %s", r.URL)
+			t.Errorf("followed redirect to %s", r.URL)
+			return nil, ErrInput
 		}
 		resp := testResponse(302, "")
 		resp.Header.Set("Location", location)
@@ -159,7 +255,7 @@ func TestTVDBLookupOnlyAcceptsCanonicalAPIPath(t *testing.T) {
 func TestMediUXThumbURLsKeepTheGridOnCDNRenditions(t *testing.T) {
 	for _, useJPEG := range []bool{true, false} {
 		art := Art{ID: "01939ed5-056e-7804-9199-2f2bd6380ffe", JPEG: useJPEG, Extension: "jpg"}
-		url, err := art.ImageURL(true, false)
+		url, err := art.ImageURL(true)
 		if err != nil || url != "https://img.mediux.io/assets/w300/01939ed5-056e-7804-9199-2f2bd6380ffe.avif" {
 			t.Fatalf("JPEG export=%t: %q, %v", useJPEG, url, err)
 		}

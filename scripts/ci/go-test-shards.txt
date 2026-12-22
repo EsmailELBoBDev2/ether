@@ -26,7 +26,10 @@
 # combined G-O shard timed out during the database health test.
 # Run 50724862272 hit the 20m cap nine seconds into adapter setup.
 # Give the adapter and Arr fixtures their own runner.
-linux    app-1-ab                           20m      ./internal/app                 ^Test[AB]   ^Test(Adapter|Arr)
+# Run 50958320551 exhausted the remaining A-B runner before finishing
+# the artwork tests. Separate admin and app fixtures at the same cap.
+linux    app-1-ab                           20m      ./internal/app                 ^Test[AB]   ^Test(Adapter|Arr|Admin|App)
+linux    app-1-ab-admin-app                 20m      ./internal/app                 ^Test(Admin|App)  -
 linux    app-1-ab-adapter-arr               20m      ./internal/app                 ^Test(Adapter|Arr)  -
 linux    app-1-c                            20m      ./internal/app                 ^TestC      -
 linux    app-1-de                           20m      ./internal/app                 ^Test[DE]   -
@@ -103,8 +106,10 @@ linux    app-p-section-budget               20m      ./internal/app             
 # The Prism acceptance tests took 730-1050 s and then hit the 20m cap in
 # runs 50524023763 and 50531520518. The four that fail the real upgrade
 # part way (130-250 s each) have a runner of their own.
-linux    app-prism                          20m      ./internal/app                 ^TestPrism  ^TestPrismUpgradeCandidateMigrationFailures$|^TestPrismUpgrade(SQLiteLateFailureRecovery|LateFailureStepRunsBeforeListening|SQLiteFailureAfterListening|FinalStepFailure)$
-linux    app-prism-late                     20m      ./internal/app                 ^TestPrismUpgrade(SQLiteLateFailureRecovery|LateFailureStepRunsBeforeListening|SQLiteFailureAfterListening|FinalStepFailure)$  -
+linux    app-prism                          20m      ./internal/app                 ^TestPrism  ^TestPrismUpgradeCandidateMigrationFailures$|^TestPrismUpgrade(SQLiteLateFailureRecovery|LateFailureStepRunsBeforeListening|SQLiteFailureAfterListening|FinalStepFailure)$|^TestPrismPlaybackPayloadFreshConstraints$
+linux    app-prism-payload-fresh            20m      ./internal/app                 ^TestPrismPlaybackPayloadFreshConstraints$  -
+linux    app-prism-late                     20m      ./internal/app                 ^TestPrismUpgrade(SQLiteLateFailureRecovery|LateFailureStepRunsBeforeListening|SQLiteFailureAfterListening|FinalStepFailure)$  ^TestPrismUpgradeFinalStepFailure$
+linux    app-prism-final-step               20m      ./internal/app                 ^TestPrismUpgradeFinalStepFailure$  -
 # The candidate migration matrix, by component. app-migrations-2 runs
 # every component the other three do not.
 linux    app-migrations                     20m      ./internal/app                 ^TestPrismUpgradeCandidateMigrationFailures$/^(sqlite|postgres)$/^[a-m]  ^TestPrismUpgradeCandidateMigrationFailures$/^(sqlite|postgres)$/^collections
@@ -115,7 +120,8 @@ linux    app-migrations-personalize-viewer  20m      ./internal/app             
 # tests boot the app repeatedly.
 linux    app-3-qr                           20m      ./internal/app                 ^Test[QR]   ^TestRestore
 linux    app-3-restore                      20m      ./internal/app                 ^TestRestore  -
-linux    app-3-sa-sh                        20m      ./internal/app                 ^TestS[A-Ha-h]  -
+linux    app-3-sa-sh                        20m      ./internal/app                 ^TestS[A-Ha-h]  ^TestShutdownDrainsWatchWritesWhileUpgradeIsPending$
+linux    app-shutdown-upgrade               20m      ./internal/app                 ^TestShutdownDrainsWatchWritesWhileUpgradeIsPending$  -
 # In runs 50812242850 and 50823326727 the earlier S cases used about 912s
 # before source-offer repair started. Keep its SQLite and PostgreSQL cases
 # together under their own 20m race budget (233.40s measured in isolation).
@@ -186,7 +192,8 @@ linux    livetv-m-z                         35m      ./internal/livetv/...      
 # (TestShelfAdmissionCollectionFacetReadBound/3000 alone 3m31s). The shelf
 # guards run by file: the write guardrails, the read guards and the guards
 # of collection views and declared shelves.
-linux    pluginitems-a-l                    20m      ./internal/pluginitems         ^(Test[A-L]|Fuzz|Example)  -
+linux    pluginitems-a-f                    20m      ./internal/pluginitems         ^(Test[A-F]|Fuzz|Example)  -
+linux    pluginitems-g-l                    20m      ./internal/pluginitems         ^Test[G-L]  -
 linux    pluginitems-m-p                    20m      ./internal/pluginitems         ^Test[M-P]  -
 linux    pluginitems-q-s                    20m      ./internal/pluginitems         ^Test[Q-S]  ^TestShelf|^TestTabSearchScale35k$
 linux    pluginitems-t-z                    20m      ./internal/pluginitems         ^Test[^A-S]  ^TestShelf|^TestTabSearchScale35k$

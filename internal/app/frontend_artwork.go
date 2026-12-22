@@ -22,6 +22,10 @@ import (
 	"github.com/braedonsaunders/ether/internal/plugins"
 )
 
+func (a *App) studioArtworkRows(ctx context.Context, keys []core.RatingKey, facts core.TitleFacts) (map[core.RatingKey]core.Title, error) {
+	return a.catalog.ArtworkRows(ctx, keys, facts|a.overlays.ArtworkRowFacts(ctx))
+}
+
 // newSharedArtwork composes domain services without constructing a protocol server.
 func (a *App) newSharedArtwork(ctx context.Context) (*artworkservice.Source, func()) {
 	now := parityClock()

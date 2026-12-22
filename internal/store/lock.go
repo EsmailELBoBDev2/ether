@@ -72,6 +72,16 @@ func TrySharedSessionLock(ctx context.Context, db *sql.DB, key string) (func(), 
 	return sessionLock(ctx, db, key, true)
 }
 
+// TryWorkerSessionLock reserves the node's long-lived worker lease without
+// using a slot reserved for short-lived session locks. It uses the same
+// PostgreSQL advisory lock namespace as the other session lock methods.
+func TryWorkerSessionLock(ctx context.Context, db *sql.DB, key string, shared bool) (func(), bool, error) {
+	if pools, ok := postgresWorkers.Load(db); ok {
+		db = pools.(postgresWorkPools).workerLock
+	}
+	return sessionLock(ctx, db, key, shared)
+}
+
 func sessionLock(ctx context.Context, db *sql.DB, key string, shared bool) (unlock func(), acquired bool, err error) {
 	if db == nil || DialectOf(db) != Postgres {
 		return nil, true, nil

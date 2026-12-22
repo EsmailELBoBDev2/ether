@@ -115,7 +115,12 @@ function isBuiltinActive(settings: Overlays, id: BuiltinLayerId): boolean {
         settings.canvas?.landscapeLook?.shade === "colored"
       );
     case "vignette":
-      return settings.vignette === "dark" || settings.vignette === "tinted";
+      return (
+        settings.vignette === "dark" ||
+        settings.vignette === "tinted" ||
+        Boolean(settings.layers?.topShade) ||
+        Boolean(settings.layers?.bottomShade)
+      );
     case "logo":
       return settings.artworkMode === "textless";
     case "credits":
@@ -496,6 +501,7 @@ export function removePosterElement(settings: Overlays, id: string): Overlays {
         break;
       case "vignette":
         patch.vignette = "none";
+        patch.layers = { ...settings.layers, topShade: undefined, bottomShade: undefined };
         break;
     }
     delete objects[id];
@@ -704,6 +710,9 @@ export function clearAllOverlays(settings: Overlays): Overlays {
     quality: false,
     ratings: false,
     details: false,
+    localize: false,
+    personalize: false,
+    landscape: false,
     artworkMode: "original",
     vignette: "none",
     ratingLayout: "off",
@@ -715,5 +724,6 @@ export function clearAllOverlays(settings: Overlays): Overlays {
     qualityStyle: "off",
     ageStyle: "",
     canvas: { objects: {}, elements: [], order: [] },
+    layers: undefined,
   });
 }

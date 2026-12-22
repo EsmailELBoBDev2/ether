@@ -61,6 +61,7 @@ func (r Ref) path() (string, error) {
 }
 
 type Creator struct {
+	ID       string `json:"id,omitempty"`
 	Username string `json:"username"`
 }
 
@@ -75,32 +76,50 @@ type Header struct {
 }
 
 type Art struct {
-	ID        string `json:"id"`
-	Extension string `json:"extension"`
-	Language  string `json:"language,omitempty"`
-	JPEG      bool   `json:"jpeg,omitempty"`
+	ID                string `json:"id"`
+	Extension         string `json:"extension"`
+	Language          string `json:"language,omitempty"`
+	JPEG              bool   `json:"jpeg,omitempty"`
+	OriginalExtension string `json:"originalExtension,omitempty"`
 }
 
 var uuid = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
-// ImageURL constructs a canonical path without taking a hostname or an
-// arbitrary path from a provider field or an imported document.
-func (a Art) ImageURL(thumb, logo bool) (string, error) {
+// ImageURL constructs a w300 or original URL from the immutable ID.
+// JPEG copies require a separately checked ImageRenditions policy.
+func (a Art) ImageURL(thumb bool) (string, error) {
 	if !uuid.MatchString(a.ID) {
 		return "", ErrImage
 	}
 	if thumb {
 		return "https://" + ImageHost + "/assets/w300/" + a.ID + ".avif", nil
 	}
-	if a.JPEG || a.Extension == "avif" && !logo {
-		return "https://" + ImageHost + "/assets/jpg/" + a.ID + ".jpg", nil
-	}
-	switch a.Extension {
-	case "jpg", "jpeg", "png", "webp", "svg":
-		return "https://" + ImageHost + "/assets/original/" + a.ID + "." + a.Extension, nil
+	ext := a.OriginalFormat()
+	switch ext {
+	case "jpg", "jpeg", "png", "webp", "svg", "avif":
+		return "https://" + ImageHost + "/assets/original/" + a.ID + "." + ext, nil
 	default:
 		return "", ErrImage
 	}
+}
+
+func (a Art) OriginalFormat() string {
+	if a.JPEG {
+		return a.OriginalExtension
+	}
+	return a.Extension
+}
+
+func (a Art) WantsJPEG(logo bool) bool {
+	ext := a.OriginalFormat()
+	return !logo && ext != "svg" && (a.JPEG || ext == "avif")
+}
+
+func (a Art) PlaceholderURL() (string, error) {
+	if !uuid.MatchString(a.ID) {
+		return "", ErrImage
+	}
+	return "https://" + ImageHost + "/assets/placeholder/" + a.ID + ".avif", nil
 }
 
 type AssetKind string
@@ -128,10 +147,11 @@ type Target struct {
 }
 
 type Asset struct {
-	Set    Ref       `json:"set"`
-	Kind   AssetKind `json:"kind"`
-	Target Target    `json:"target"`
-	Art    Art       `json:"art"`
+	Set     Ref       `json:"set"`
+	Kind    AssetKind `json:"kind"`
+	Target  Target    `json:"target"`
+	Art     Art       `json:"art"`
+	Creator *Creator  `json:"creator,omitempty"`
 }
 
 type Set struct {
@@ -182,6 +202,10 @@ func (p entitySet) set(ref Ref, remaining *int) (Set, error) {
 		return Set{}, ErrUnavailable
 	}
 	set := Set{Ref: ref, Header: p.Header}
+	var creator *Creator
+	if p.Creator.Username != "" {
+		creator = &p.Creator
+	}
 	add := func(kind AssetKind, target Target, art *Art) {
 		if art != nil && *remaining >= 0 {
 			if art.Language == "" {
@@ -189,7 +213,7 @@ func (p entitySet) set(ref Ref, remaining *int) (Set, error) {
 				copy.Language = p.Language
 				art = &copy
 			}
-			set.Assets = append(set.Assets, Asset{Set: ref, Kind: kind, Target: target, Art: *art})
+			set.Assets = append(set.Assets, Asset{Set: ref, Kind: kind, Target: target, Art: *art, Creator: creator})
 			*remaining--
 		}
 	}
@@ -250,6 +274,8 @@ func (p entitySet) set(ref Ref, remaining *int) (Set, error) {
 			if kind != string(Movie) && kind != string(Show) && kind != string(Collection) {
 				return Set{}, ErrUnavailable
 			}
+			// The API omits a member's creator when it shares the boxset's
+			// creator. Mediux boxsets only group the owner's own sets.
 			if member.Creator.Username == "" {
 				member.Creator = p.Creator
 			}

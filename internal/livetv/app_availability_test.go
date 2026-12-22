@@ -12,8 +12,99 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 	"github.com/braedonsaunders/ether/internal/store"
 )
+
+func TestPlexHomeUsesAvailabilityPublishedDuringBuild(t *testing.T) {
+	newService := func(t *testing.T) *Service {
+		t.Helper()
+		now := time.Date(2026, 2, 19, 12, 0, 0, 0, time.UTC)
+		s := testService(t, Options{Now: func() time.Time { return now }})
+		channel, err := s.SaveChannel(t.Context(), Channel{ID: "news", Name: "News", Number: "1", Kind: "iptv", Enabled: true,
+			GuideID: "news-guide", GuideSourceID: "guide", StreamURL: "https://example.invalid/news"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		insertRatedCatchUpProgramme(t, s, channel, "Current news", "PG", now.Add(-time.Hour), 2*time.Hour)
+		return s
+	}
+	for _, name := range []string{"same revision", "policy changed"} {
+		t.Run(name, func(t *testing.T) {
+			s := newService(t)
+			ctx := core.WithLiveApp(t.Context(), "plex")
+			owner := &core.User{ID: 7, IsOwner: true}
+			before, err := s.appAvailabilityInputs(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			unblock := make(chan struct{})
+			release := sync.OnceFunc(func() { close(unblock) })
+			defer release()
+			s.appAvailability.enqueue(func() { <-unblock })
+
+			request := reqmemo.With(ctx)
+			s.LiveHomeRevision(request, owner)
+			pending := false
+			request = core.WithHomeWorkPending(request, func() { pending = true })
+			value, err := s.homeAvailability(request, owner)
+			if err != nil || !pending || value.homeReady {
+				t.Fatalf("Home before publication: ready=%t pending=%t err=%v", value.homeReady, pending, err)
+			}
+
+			changed := name == "policy changed"
+			if changed {
+				if err := s.SavePolicy(ctx, Policy{UserID: owner.ID, Disabled: true}); err != nil {
+					t.Fatal(err)
+				}
+				after, err := s.appAvailabilityInputs(ctx)
+				if err != nil || after.revision.lineup != before.revision.lineup || after.revision.policy == before.revision.policy {
+					t.Fatalf("expected a policy-only revision change: before=%+v after=%+v err=%v", before.revision, after.revision, err)
+				}
+			}
+			release()
+			if err := s.WaitForAppAvailability(ctx, owner); err != nil {
+				t.Fatal(err)
+			}
+
+			pending = false
+			value, err = s.homeAvailability(request, owner)
+			if err != nil || pending != changed || value.homeReady == changed || !changed && len(value.homeIDs) != 1 {
+				t.Fatalf("Home after publication: ready=%t pending=%t err=%v", value.homeReady, pending, err)
+			}
+			if changed {
+				current, err := s.homeAvailability(reqmemo.With(ctx), owner)
+				if err != nil || current.visible || len(current.homeIDs) != 0 {
+					t.Fatalf("Home after revocation: visible=%t IDs=%v err=%v", current.visible, current.homeIDs, err)
+				}
+			}
+		})
+	}
+
+	t.Run("different audience at same revision", func(t *testing.T) {
+		s := newService(t)
+		ctx := core.WithLiveApp(t.Context(), "plex")
+		owner := &core.User{ID: 7, IsOwner: true}
+		if err := s.WaitForAppAvailability(ctx, owner); err != nil {
+			t.Fatal(err)
+		}
+		request := reqmemo.With(ctx)
+		if value, err := s.homeAvailability(request, owner); err != nil || !value.homeReady {
+			t.Fatalf("owner Home: ready=%t err=%v", value.homeReady, err)
+		}
+
+		unblock := make(chan struct{})
+		defer close(unblock)
+		s.appAvailability.enqueue(func() { <-unblock })
+		viewer := &core.User{ID: owner.ID, MaxContentRating: "G"}
+		pending := false
+		value, err := s.homeAvailability(core.WithHomeWorkPending(request, func() { pending = true }), viewer)
+		if err != nil || !pending || value.homeReady || len(value.homeIDs) != 0 {
+			t.Fatalf("changed audience: ready=%t pending=%t IDs=%v err=%v", value.homeReady, pending, value.homeIDs, err)
+		}
+	})
+}
 
 func TestAppAvailabilityOffersLiveTVUntilViewerCheckCompletes(t *testing.T) {
 	s := testService(t, Options{})

@@ -408,6 +408,27 @@ describe("Database check in the background", () => {
     }
   });
 
+  it("shows a live upgrade mismatch alongside each previous finding once", async () => {
+    const mismatch = "catalog_search_rank_order/1: SQLite reported an index mismatch";
+    const value = {
+      ...before,
+      integrity: { ...before.integrity, ok: false, findings: ["page 7"] },
+      upgrade: { steps: 2, done: 1, failed: [mismatch], indexMismatch: mismatch },
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json({ value })),
+    );
+    render(
+      <MemoryRouter>
+        <DatabaseRecovery />
+      </MemoryRouter>,
+    );
+    expect(await screen.findByText(mismatch)).toBeVisible();
+    expect(screen.getByText("page 7")).toBeVisible();
+    expect(screen.getByText("Update not finished · 1 of 2")).toBeVisible();
+  });
+
   it("shows the kept result when a check could not finish", async () => {
     vi.stubGlobal(
       "fetch",

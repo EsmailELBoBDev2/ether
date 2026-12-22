@@ -333,14 +333,14 @@ func rebuildEmbyFacetIDs(ctx context.Context, db *sql.DB, refs []string) error {
 
 // setAsideIndexes drops the explicit indexes on tables (primary keys and
 // unique constraints stay) and returns a function that recreates them.
-// Keep catalog_titles_show for the live show-date triggers' episode lookup.
+// Keep catalog_titles_children for the live show-date triggers' episode lookup.
 func setAsideIndexes(ctx context.Context, db *sql.DB, tables ...string) (func() error, error) {
 	in := strings.TrimSuffix(strings.Repeat("?,", len(tables)), ",")
 	args := make([]any, len(tables))
 	for i, t := range tables {
 		args[i] = t
 	}
-	rows, err := db.QueryContext(ctx, `SELECT name, sql FROM sqlite_master WHERE type='index' AND sql IS NOT NULL AND name<>'catalog_titles_show' AND tbl_name IN (`+in+`)`, args...)
+	rows, err := db.QueryContext(ctx, `SELECT name, sql FROM sqlite_master WHERE type='index' AND sql IS NOT NULL AND name<>'catalog_titles_children' AND tbl_name IN (`+in+`)`, args...)
 	if err != nil {
 		return nil, err
 	}

@@ -16,10 +16,6 @@ import (
 const programmeSourceDeadline = 12 * time.Second
 const programmeSourcePreference = 4 * time.Second
 
-// readyUHDGrace is how long an opened ordinary copy waits for a ready 4K one.
-// It is too short to notice in a tune.
-const readyUHDGrace = 150 * time.Millisecond
-
 type programmeSourceResult struct {
 	decoder    transcode.Decoder
 	release    func()
@@ -185,21 +181,16 @@ func (p *scheduleBroadcastPlanner) openProgrammeSources(parent context.Context, 
 	poll := time.NewTicker(time.Second)
 	defer poll.Stop()
 	uhd := p.openReadyUHD(ctx, parent, c, programme, plan, plannedAt, pinned || recovering)
-	var ordinary *programmeSourceResult // opened, while the 4K copy may still win
-	var grace <-chan time.Time
+	uhdWon := false
 	prefer := time.NewTimer(programmeSourcePreference)
 	defer prefer.Stop()
 	preferDone := false
 	var winner, backup *programmeSourceResult
 	last := error(core.ErrNotAvailable)
 	for winner == nil {
-		if active == 0 && uhd == nil && ordinary == nil && backup != nil {
+		if active == 0 && uhd == nil && backup != nil {
 			winner = backup
 			backup = nil
-			break
-		}
-		if ordinary != nil && uhd == nil {
-			winner, ordinary = ordinary, nil
 			break
 		}
 		if active == 0 && !pending && uhd == nil {
@@ -215,10 +206,6 @@ func (p *scheduleBroadcastPlanner) openProgrammeSources(parent context.Context, 
 					state.excluded[r.candidate.Item.Key] = append(state.excluded[r.candidate.Item.Key], r.releaseID)
 					p.sourceMu.Unlock()
 				}
-			} else if ordinary != nil {
-				r.close()
-			} else if r.candidate.Item.Key == programme.Item.Key && uhd != nil {
-				ordinary, grace = &r, time.After(readyUHDGrace)
 			} else if r.candidate.Item.Key == programme.Item.Key || preferDone {
 				winner = &r
 			} else if backup == nil {
@@ -229,14 +216,12 @@ func (p *scheduleBroadcastPlanner) openProgrammeSources(parent context.Context, 
 		case r := <-uhd:
 			uhd = nil
 			if r.err == nil {
-				winner = &r
+				winner, uhdWon = &r, true
 			} else if r.releaseID != "" && ctx.Err() == nil {
 				p.sourceMu.Lock()
 				state.excluded[programme.Item.Key] = append(state.excluded[programme.Item.Key], r.releaseID)
 				p.sourceMu.Unlock()
 			}
-		case <-grace:
-			winner, ordinary = ordinary, nil
 		case <-prefer.C:
 			preferDone = true
 			if backup != nil {
@@ -247,9 +232,7 @@ func (p *scheduleBroadcastPlanner) openProgrammeSources(parent context.Context, 
 			pending = launchReady()
 		case <-ctx.Done():
 			last = ctx.Err()
-			if ordinary != nil {
-				winner, ordinary = ordinary, nil
-			} else if backup != nil {
+			if backup != nil {
 				winner = backup
 				backup = nil
 			}
@@ -258,18 +241,33 @@ func (p *scheduleBroadcastPlanner) openProgrammeSources(parent context.Context, 
 	}
 settled:
 	cancel()
+	select {
+	case r := <-uhd: // both are open: take the 4K copy
+		uhd = nil
+		if r.err == nil && winner != nil && winner.candidate.Item.Key == programme.Item.Key {
+			winner.close()
+			winner, uhdWon = &r, true
+		} else {
+			r.close()
+		}
+	default:
+	}
 	// Every loser is joined and closed; none can publish a late session after
 	// the winner is handed to the continuous channel clock.
-	for active > 0 {
-		r := <-results
-		active--
-		r.close()
+	join := func() {
+		for active > 0 {
+			r := <-results
+			active--
+			r.close()
+		}
+	}
+	if uhdWon {
+		go join() // the 4K copy has its own session and does not wait for them
+	} else {
+		join()
 	}
 	if backup != nil {
 		backup.close()
-	}
-	if ordinary != nil {
-		ordinary.close()
 	}
 	if uhd != nil {
 		go func() { // it has its own session; closing it must not hold up the tune
@@ -345,13 +343,16 @@ func (p *scheduleBroadcastPlanner) openReadyUHD(ctx, parent context.Context, c C
 	p.sourceMu.Lock()
 	failed := len(p.sourceStateLocked(plan.id).excluded[programme.Item.Key]) > 0
 	p.sourceMu.Unlock()
-	if failed || !p.s.allowed(ctx, &p.user, c, &programme) {
+	if failed {
 		return nil
 	}
 	out := make(chan programmeSourceResult, 1)
 	go func() {
 		caps := p.preloadCaps()
-		id, ok := ready.ChannelReadyRelease(ctx, &p.user, programme.Item.Key, caps)
+		id, ok := "", p.s.allowed(ctx, &p.user, c, &programme)
+		if ok {
+			id, ok = ready.ChannelReadyRelease(ctx, &p.user, programme.Item.Key, caps)
+		}
 		if !ok {
 			out <- programmeSourceResult{err: core.ErrNotAvailable}
 			return

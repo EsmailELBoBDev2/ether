@@ -278,8 +278,8 @@ func (p *openingPlayback) Stop(id string) {
 	p.stopped = append(p.stopped, id)
 }
 
-// A tune starts with a 4K copy only if one is known to be ready and opens as
-// fast as the ordinary copy.
+// A tune starts with a 4K copy only if one is known to be ready and has opened by
+// the time the ordinary copy would air. It never waits for one.
 func TestUHDChannelOpensAReadyUHDCopyFirst(t *testing.T) {
 	const s = time.Second
 	for _, tc := range []struct {
@@ -290,10 +290,9 @@ func TestUHDChannelOpensAReadyUHDCopyFirst(t *testing.T) {
 		took   time.Duration
 	}{
 		{"ready", &openingPlayback{known: true, ordinary: s, uhd: s / 2}, 2160, "uhd", s / 2},
-		{"ready just after the ordinary copy", &openingPlayback{known: true, ordinary: s, uhd: s + 100*time.Millisecond}, 2160, "uhd", s + 100*time.Millisecond},
-		{"slow", &openingPlayback{known: true, ordinary: s, uhd: 5 * s}, 2160, "ordinary", s + readyUHDGrace},
+		{"ready just after the ordinary copy", &openingPlayback{known: true, ordinary: s, uhd: s + time.Millisecond}, 2160, "ordinary", s},
+		{"slow", &openingPlayback{known: true, ordinary: s, uhd: 5 * s}, 2160, "ordinary", s},
 		{"does not open", &openingPlayback{known: true, ordinary: s, uhd: s / 2, badUHD: true}, 2160, "ordinary", s},
-		{"fails while the ordinary copy waits", &openingPlayback{known: true, ordinary: s, uhd: s + 50*time.Millisecond, badUHD: true}, 2160, "ordinary", s + 50*time.Millisecond},
 		{"the only copy", &openingPlayback{known: true, ordinary: s, uhd: 3 * s, noOrdinary: true}, 2160, "uhd", 3 * s},
 		{"none known", &openingPlayback{ordinary: s, uhd: 0}, 2160, "ordinary", s},
 		{"1080p channel", &openingPlayback{known: true, ordinary: s, uhd: 0}, 1080, "ordinary", s},

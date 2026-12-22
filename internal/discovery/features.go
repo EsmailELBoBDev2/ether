@@ -70,9 +70,18 @@ type discoveryKey struct {
 	user, hour       int64
 }
 
+// A Home with many rows shows well over a thousand titles, each needing its
+// localized poster, backdrop and logo on every read. The cache and the queue
+// hold several such pages: a title that is dropped falls back to its catalogue
+// artwork, so its image address changes and clients download it again.
+const (
+	discoveryCacheEntries = 8192
+	discoveryQueueJobs    = 2048
+)
+
 func (d *Features) init() {
 	d.once.Do(func() {
-		d.queue = make(chan discoveryJob, 128)
+		d.queue = make(chan discoveryJob, discoveryQueueJobs)
 		d.cache = map[discoveryKey]discoveryEntry{}
 		d.pending = map[discoveryKey]bool{}
 	})
@@ -124,20 +133,30 @@ func (d *Features) Run(ctx context.Context) {
 			delete(d.pending, job.key)
 			v.at = time.Now()
 			if e != nil {
-				v.text = nil
-				v.recap = ""
+				// Keep the last answer over a failed refresh, so the artwork
+				// does not switch back to the catalogue's language.
+				v = d.cache[job.key]
 				v.at = time.Now().Add(-6*time.Hour + 5*time.Minute)
 			}
-			if len(d.cache) >= 256 {
-				for k := range d.cache {
-					delete(d.cache, k)
-					break
-				}
-			}
-			d.cache[job.key] = v
+			d.store(job.key, v)
 			d.mu.Unlock()
 		}
 	}
+}
+
+// store keeps v and drops the oldest answer once the cache is full. d.mu is held.
+func (d *Features) store(key discoveryKey, v discoveryEntry) {
+	if _, known := d.cache[key]; !known && len(d.cache) >= discoveryCacheEntries {
+		var oldest discoveryKey
+		var at time.Time
+		for k, entry := range d.cache {
+			if at.IsZero() || entry.at.Before(at) {
+				oldest, at = k, entry.at
+			}
+		}
+		delete(d.cache, oldest)
+	}
+	d.cache[key] = v
 }
 
 // CachedLocalized queues localization without delaying catalogue enumeration.

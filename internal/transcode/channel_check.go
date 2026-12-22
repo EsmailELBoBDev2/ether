@@ -420,10 +420,10 @@ const (
 	// pixels, is not worth trying.
 	uhdNeeds1080 = 3
 	// uhdMemory leaves room for the raw 4K pictures between the processes: a
-	// channel's raw pictures were measured at up to 3 GB. Ether may use about
-	// half of what a machine reports, 7 to 8 GiB with 16 GB. A container of
-	// 8 GiB gives it 6 GiB and FFmpeg only 2, so the limit is above that.
-	uhdMemory = 13 << 29 // 6.5 GiB
+	// channel's raw pictures were measured at up to 3 GB, and Ether at 6 GB with
+	// one 4K channel. Ether may use about half of what a machine reports, 11.6
+	// GiB with 24 GB, and three quarters of a container.
+	uhdMemory = 11 << 30
 )
 
 // UHDChannelMemory reports room for a 4K channel's raw pictures under the memory

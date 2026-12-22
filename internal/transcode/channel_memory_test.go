@@ -7,8 +7,8 @@ import (
 	"github.com/braedonsaunders/ether/internal/hoststat"
 )
 
-// 4K channels need a machine sold with 16 GB, which reports a little less.
-func TestUHDChannelNeedsA16GBMachine(t *testing.T) {
+// 4K channels need a machine sold with 24 GB, which reports a little less.
+func TestUHDChannelNeedsA24GBMachine(t *testing.T) {
 	previous := debug.SetMemoryLimit(-1)
 	t.Cleanup(func() { debug.SetMemoryLimit(previous) })
 	machine := func(reported uint64) int64 {
@@ -25,12 +25,14 @@ func TestUHDChannelNeedsA16GBMachine(t *testing.T) {
 		uhd   bool
 	}{
 		{"5 GiB", 5 << 30, false},
-		{"7 GiB", 7 << 30, true},
+		{"7 GiB", 7 << 30, false},
 		{"a machine with 8 GB", machine(7900 << 20), false},
 		{"a machine with 12 GB", machine(11700 << 20), false},
-		{"a machine with 16 GB", machine(15400 << 20), true},
+		{"a machine with 16 GB", machine(15400 << 20), false},
+		{"a machine with 24 GB", machine(23300 << 20), true},
 		{"a container with 8 GiB", container(8 << 30), false},
-		{"a container with 10 GiB", container(10 << 30), true},
+		{"a container with 10 GiB", container(10 << 30), false},
+		{"a container with 16 GiB", container(16 << 30), true},
 	} {
 		debug.SetMemoryLimit(tc.limit)
 		if got := (&Manager{}).UHDChannelMemory(); got != tc.uhd {

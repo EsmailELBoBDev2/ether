@@ -82,9 +82,7 @@ func (c *Catalog) planTitleUnionRating(ctx context.Context, q core.BrowseQuery, 
 			// before it can return any rows to the rank or count limit.
 			where = prefix + "CASE WHEN " + predicate + " THEN TRUE ELSE FALSE END" + bounds
 		}
-		if !c.ClientSortPending() {
-			ranks = append(ranks, c.catalogueRatingRanks(q, typ, from, where, args)...)
-		}
+		ranks = append(ranks, c.catalogueRatingRanks(q, typ, from, where, args)...)
 		if countIndex == "" {
 			// Apply the existing cap to each planner input, then to the union.
 			// A mixed-type OR can choose a plan that scans before the cap.
@@ -139,11 +137,7 @@ func ratingUnionTallyScope(typ core.MediaType, scopes []titleUnionCountScope, wh
 
 func (c *Catalog) catalogueRatingRanks(q core.BrowseQuery, typ core.MediaType, from, where string, args []any) []titleUnionSource {
 	q.Filter.Type = typ
-	index := clientSortIndex(q)
-	if c.clientSortOnline.Load() {
-		index = onlineClientSortIndex(index)
-	}
-	from += c.indexedBy(index) + " WHERE " + where
+	from += c.indexedBy(plexClientCoverIndex(q)) + " WHERE " + where
 	direction := " ASC"
 	if q.Desc {
 		direction = " DESC"

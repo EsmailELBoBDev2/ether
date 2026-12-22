@@ -49,9 +49,6 @@ func TestTitleUnionPopularityUsesCurrentValuesAfterIndexSwap(t *testing.T) {
 	if _, err := c.RebuildRank(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.ReplacePopularityIndexes(ctx); err != nil {
-		t.Fatal(err)
-	}
 	// Before the next rank rebuild, one movie ties the plugin and another
 	// moves from the zero tail to the top, displacing the old leader to the tail.
 	for _, write := range []struct{ id, popularity int64 }{{1, 10}, {5, 30}, {8, 0}} {

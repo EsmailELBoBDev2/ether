@@ -28,7 +28,7 @@ type titleUnionBoundaries struct {
 	binds             [][]any
 }
 
-const boundaryReleaseIndex = "catalog_titles_type_browse_count"
+const boundaryReleaseIndex = titleReleasedIndex
 
 func (b *titleUnionBoundaries) add(query string, args ...any) {
 	for i, p := range b.parts {
@@ -200,13 +200,9 @@ func (c *Catalog) addBrowseEvidenceBoundaries(ctx context.Context, b *titleUnion
 
 func (b *titleUnionBoundaries) releases(typ string, now, lag int64) {
 	if b.releaseIndex != "" {
-		// The index needs the entire equality prefix to seek to the first
-		// release. Include both catalogue browsability states.
-		for _, browsable := range []int{0, 1} {
-			b.add("SELECT (SELECT released_ts FROM catalog_titles"+b.releaseIndex+
-				"WHERE type=? AND browsable=? AND adult=0 AND release_known=1 AND released_ts>? ORDER BY released_ts LIMIT 1)+? AS boundary",
-				typ, browsable, now-lag, lag)
-		}
+		b.add("SELECT (SELECT released_ts FROM catalog_titles"+b.releaseIndex+
+			"WHERE type=? AND adult=0 AND release_known=1 AND released_ts>? ORDER BY released_ts LIMIT 1)+? AS boundary",
+			typ, now-lag, lag)
 		return
 	}
 	if b.seekNativeRelease {

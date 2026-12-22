@@ -346,7 +346,7 @@ func TestCollectionBrowseSortAddedAndScopedEpisodes(t *testing.T) {
 		parent := strings.Index(plan, "SEARCH t USING INTEGER PRIMARY KEY (rowid=?)")
 		keyedProbe := membership >= 0 && parent > membership
 		if tc.name == "collection episodes" {
-			child := strings.Index(plan, " (show_key=? AND key>? AND key<?)")
+			child := strings.Index(plan, " (show_key=?")
 			keyedProbe = keyedProbe && child > parent
 		}
 		if store.DialectOf(c.db) == store.Postgres {

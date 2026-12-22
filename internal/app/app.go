@@ -596,9 +596,6 @@ func serverStoreOptions(background bool) store.Options {
 		DeferPlannerStats: true, DeferPostgresIndexes: true,
 		DeferMigrationScan: background, OnlineUpgrade: background,
 	}
-	if background {
-		options.DeferredSQLiteIndex = catalog.ClientSortMigration
-	}
 	return options
 }
 

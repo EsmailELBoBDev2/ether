@@ -103,13 +103,6 @@ const storedSearchPostingIndexes = `
 CREATE INDEX IF NOT EXISTS catalog_search_franchise_members_lookup ON catalog_search_franchise_members(collection_id,key);
 `
 
-// This covering index proves that all rows in a simple root scope have
-// known, admitted dates without walking a term's posting list.
-const storedSearchScopeIndex = `
-CREATE INDEX IF NOT EXISTS catalog_search_root_release_scope
- ON catalog_titles(type,adult,release_known,released_ts,key);
-`
-
 // postgresStoredSearchAdmissionIndexDef covers restricted search admission
 // probes on PostgreSQL without touching the catalog_titles heap and without
 // indexing popularity (preserving HOT updates on daily popularity exports).

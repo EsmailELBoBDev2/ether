@@ -164,11 +164,6 @@ func RunRankBench(ctx context.Context, db *sql.DB, path string) ([]RankBenchStep
 	if err != nil {
 		return steps, before, err
 	}
-	s, err = step("replace popularity indexes", func() error { return c.ReplacePopularityIndexes(ctx) })
-	steps = append(steps, s)
-	if err != nil {
-		return steps, before, err
-	}
 	s, err = step("daily popularity refresh (250/tx)", func() error {
 		for i := 0; i < len(keys); i += 250 {
 			tx, err := db.BeginTx(ctx, nil)

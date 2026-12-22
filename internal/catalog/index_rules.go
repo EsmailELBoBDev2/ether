@@ -24,26 +24,7 @@ func catalogMeta(ctx context.Context, q store.Querier, k string) (string, error)
 }
 
 func init() {
-	swapped := func(ctx context.Context, q store.Querier) (bool, error) {
-		v, err := catalogMeta(ctx, q, "title_indexes_swapped")
-		return v != "", err
-	}
-	notSwapped := func(ctx context.Context, q store.Querier) (bool, error) {
-		done, err := swapped(ctx, q)
-		return !done, err
-	}
-	var olds []string
-	for _, s := range titleIndexSwaps {
-		olds = append(olds, s.old)
-	}
 	for _, d := range []store.Dialect{store.SQLite, store.Postgres} {
-		// swapTitleIndexes replaces these once the rank is built.
-		store.RegisterIndexRule(d, store.IndexRule{Names: olds, Expected: notSwapped})
-		for _, s := range titleIndexSwaps {
-			if s.replacement != "" {
-				store.RegisterRuntimeIndex(d, store.ExpectedIndex{Name: s.replacement, Table: "catalog_titles", Def: "ON catalog_titles" + s.def}, swapped)
-			}
-		}
 		// The manifest has the indexes of catalog_rank_a, the copy a fresh
 		// schema starts live; a rebuild gives catalog_rank_b the same ones
 		// (rankIndexSQL) when it makes that copy live.

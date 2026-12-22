@@ -16,7 +16,6 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -178,16 +177,6 @@ func olderReleasesMatchOffline(t *testing.T, swapped bool) {
 			if status := store.OnlineUpgrade(ctx, online); status.Pending() {
 				t.Fatalf("the online upgrade stopped with %d of %d steps done: %v", status.Done, status.Steps, status.Failed)
 			}
-			// A server builds the client sort indexes in their own pass,
-			// under names of their own (catalog.BuildClientSortIndexes).
-			if err := store.ApplyDeferredIndex(ctx, online, catalog.ClientSortMigration); err != nil {
-				t.Fatalf("build the client sort indexes: %v", err)
-			}
-			// What that pass swapped is retired by online work, as a
-			// server's queue runs it.
-			if err := store.DrainOnlineWork(ctx, online); err != nil {
-				t.Fatalf("retire what the client sort indexes swapped: %v", err)
-			}
 			if swapped {
 				wantTablesSwapped(t, online, "catalog_titles")
 			}
@@ -204,7 +193,7 @@ func olderReleasesMatchOffline(t *testing.T, swapped bool) {
 			if cursors := queryLines(t, online, `SELECT component||'/'||version FROM schema_migration_progress ORDER BY component,version`); cursors != "" {
 				t.Errorf("the finished online upgrade left cursors behind:\n%s", cursors)
 			}
-			assertSameSchema(t, clientSortAsOffline(upgradedSchema(t, online)), upgradedSchema(t, offline))
+			assertSameSchema(t, upgradedSchema(t, online), upgradedSchema(t, offline))
 			assertSameBackfilledRows(t, online, offline)
 			if swapped {
 				assertRepairBuildsBySwap(t, online)
@@ -372,23 +361,11 @@ func (w *warnings) WithAttrs([]slog.Attr) slog.Handler { return w }
 func (w *warnings) WithGroup(string) slog.Handler      { return w }
 
 // assertSameReceipts requires both upgrades to have recorded the same
-// migrations. A server records no receipt for the client sort indexes; it
-// builds them under names of their own.
+// migrations.
 func assertSameReceipts(t *testing.T, online, offline *sql.DB) {
 	t.Helper()
 	const receipts = `SELECT component||'/'||version FROM schema_migrations ORDER BY component,version`
 	onlineApplied, offlineApplied := strings.Fields(queryLines(t, online, receipts)), strings.Fields(queryLines(t, offline, receipts))
-	clientSort := catalog.ClientSortMigration + "/1|"
-	if store.DialectOf(online) == store.SQLite && !slices.Contains(onlineApplied, clientSort) {
-		ready, err := store.DeferredSQLiteIndexesReady(context.Background(), online, catalog.ClientSortMigration)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !ready {
-			t.Error("the online upgrade built neither the client sort indexes nor their receipt")
-		}
-		offlineApplied = slices.DeleteFunc(offlineApplied, func(receipt string) bool { return receipt == clientSort })
-	}
 	for _, receipt := range offlineApplied {
 		if !slices.Contains(onlineApplied, receipt) {
 			t.Errorf("the online upgrade did not record %s", strings.TrimSuffix(receipt, "|"))
@@ -415,22 +392,6 @@ func assertSameSchema(t *testing.T, online, offline map[string]string) {
 			t.Errorf("the online upgrade left %s behind", name)
 		}
 	}
-}
-
-// clientSortAsOffline renames the client sort indexes a server builds
-// (catalog_client_sort_*_online) to the names an offline upgrade gives them.
-// They are the same indexes.
-func clientSortAsOffline(schema map[string]string) map[string]string {
-	out := make(map[string]string, len(schema))
-	for key, statement := range schema {
-		name := strings.TrimPrefix(key, "index ")
-		if strings.HasPrefix(key, "index ") && strings.HasPrefix(name, catalog.ClientSortMigration+"_") && strings.HasSuffix(name, "_online") {
-			offlineName := strings.TrimSuffix(name, "_online")
-			key, statement = "index "+offlineName, strings.ReplaceAll(statement, name, offlineName)
-		}
-		out[key] = statement
-	}
-	return out
 }
 
 // assertSameBackfilledRows compares what the upgrade's backfills and Go

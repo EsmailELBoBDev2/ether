@@ -44,7 +44,7 @@ func TestColdSectionListingPlans(t *testing.T) {
 				if err := rows.Scan(&id, &parent, &unused, &step); err != nil {
 					t.Fatal(err)
 				}
-				ordered = ordered || strings.Contains(step, "catalog_titles_season_updated")
+				ordered = ordered || strings.Contains(step, "catalog_plex_cover_fetched_at_asc")
 				if strings.Contains(step, "TEMP B-TREE FOR ORDER BY") {
 					t.Fatalf("season page sorts its candidates: %s", step)
 				}

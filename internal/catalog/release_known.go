@@ -23,15 +23,10 @@ func (c *Catalog) indexedBy(index string) string {
 	if store.DialectOf(c.db) == store.Postgres || c.tier.hintsOff.Load() {
 		return ""
 	}
-	if c.titleIndexesSwapped.Load() {
-		for _, s := range titleIndexSwaps {
-			if s.old == index {
-				index = s.replacement
-				break
-			}
-		}
+	if serving, retired := retiredTitleIndexes[index]; retired {
+		index = serving
 	}
-	if index == "" {
+	if missing := c.titleIndexesMissing.Load(); index == "" || missing != nil && (*missing)[index] {
 		return ""
 	}
 	return " INDEXED BY " + index + " "

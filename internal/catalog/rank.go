@@ -496,9 +496,6 @@ func (c *Catalog) rankLoop(ctx context.Context) {
 				c.log.Info("catalog: popularity rank rebuilt", "titles", r.Rows, "took", r.Took.Round(time.Millisecond))
 			}
 		}
-		if err := c.deferredSwap(c.swapTitleIndexes(ctx)); err != nil && ctx.Err() == nil {
-			c.log.Warn("catalog: replace popularity indexes", "err", err)
-		}
 		select {
 		case <-ctx.Done():
 			return
@@ -559,4 +556,12 @@ func (c *Catalog) swapRankViewPG(ctx context.Context, side string, with []string
 		}
 	}
 	return fmt.Errorf("catalog: swap rank view: %w", err)
+}
+
+// SetRankReady turns the rank's read paths on or off, so a benchmark can
+// compare the same pages both ways. Production sets it by building the
+// rank.
+func (c *Catalog) SetRankReady(on bool) {
+	c.rankReady.Store(on)
+	c.writeGen.Add(1)
 }

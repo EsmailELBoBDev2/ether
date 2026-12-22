@@ -161,16 +161,11 @@ var tierPinnedIndexes = func() map[string]bool {
 			indexes[order.index+parent.suffix] = true
 		}
 	}
-	for _, swap := range titleIndexSwaps {
-		indexes[swap.old] = true
-		if swap.replacement != "" {
-			indexes[swap.replacement] = true
-		}
+	for _, name := range newTitleIndexes {
+		indexes[name] = true
 	}
-	for _, name := range scopedTitleNames {
-		for length := 0; length <= 3; length++ {
-			indexes[scopedNameRankIndex(name, length)] = true
-		}
+	for _, name := range scopedNameIndexes {
+		indexes[name] = true
 	}
 	return indexes
 }()

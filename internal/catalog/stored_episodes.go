@@ -828,21 +828,30 @@ func (c *Catalog) boundedEpisodeCount(ctx context.Context, show core.Filter) (in
 		append([]any{episodeKeyStart, c.storedEpisodeKeyEnd()}, args...))
 }
 
-// EpisodesUnranked reports that no stored episode has a popularity, so a
-// popularity order of episodes is their key order. TMDB gives episodes no
-// popularity; this checks the index's two ends rather than assuming it.
+// EpisodesUnranked reports that no stored season or episode has a
+// popularity, so a popularity order of either is their key order. TMDB gives
+// them none; an index of those that have one (rankedChildren), which is
+// empty, says so rather than this assuming it.
 func (c *Catalog) EpisodesUnranked(ctx context.Context) (bool, error) {
-	// Separate MIN and MAX subqueries, so each is one index seek. After the
-	// title index swap the index is the partial catalog_titles_child_pop;
-	// SQLite uses a partial index only when the query repeats its WHERE
-	// term (type='episode' alone does not imply the IN list). Without it
-	// each subquery read every episode: 3 to 12 s on a 540k-title library.
 	var ranked bool
-	err := store.ScanRead(ctx, c.sqliteCatalogueReader(ctx), `SELECT COALESCE((SELECT MIN(popularity) FROM catalog_titles WHERE type='episode' AND browsable=0 AND `+childPopPartial+`),0)<>0
-		OR COALESCE((SELECT MAX(popularity) FROM catalog_titles WHERE type='episode' AND browsable=0 AND `+childPopPartial+`),0)<>0
-		OR COALESCE((SELECT MIN(popularity) FROM catalog_titles WHERE type='episode' AND browsable=1 AND `+childPopPartial+`),0)<>0
-		OR COALESCE((SELECT MAX(popularity) FROM catalog_titles WHERE type='episode' AND browsable=1 AND `+childPopPartial+`),0)<>0`, nil, &ranked)
+	// SQLite uses a partial index only when the query repeats its terms.
+	err := store.ScanRead(ctx, c.sqliteCatalogueReader(ctx), "SELECT EXISTS(SELECT 1 FROM catalog_titles WHERE "+rankedChildren+")", nil, &ranked)
 	return !ranked, err
+}
+
+// unrankedChildOrder is q with a popularity order of children that have no
+// popularity read as their key order.
+func (c *Catalog) unrankedChildOrder(ctx context.Context, q core.BrowseQuery) core.BrowseQuery {
+	if q.Sort != core.SortPopularity || q.SortLastViewed || len(q.SecondarySorts) != 0 || len(q.SortTerms) != 0 {
+		return q
+	}
+	if missing := c.titleIndexesMissing.Load(); missing != nil && (*missing)[rankedChildrenIndex] {
+		return q
+	}
+	if unranked, err := c.EpisodesUnranked(ctx); err == nil && unranked {
+		q.Sort, q.Desc = core.SortKey, false
+	}
+	return q
 }
 
 // CanSearchStoredChildren reports whether stored child names are the names
@@ -862,7 +871,7 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 		return core.Page{}, err
 	}
 	q.Filter = c.viewerPaging(ctx, q.Filter)
-	q = useIndexedSort(q)
+	q = c.unrankedChildOrder(ctx, useIndexedSort(q))
 	if source, args := c.studioReleaseCandidates(ctx, q); source != "" {
 		return c.browseStudioChildren(ctx, q, source, args)
 	}
@@ -1380,8 +1389,9 @@ func (c *Catalog) storedRatingKeyPage(ctx context.Context, alias, where string, 
 
 func (c *Catalog) storedSeasonParentJoin(f core.Filter) string {
 	if f.IncludeKeys != nil && store.DialectOf(c.db) != store.Postgres {
-		// Seek the requested seasons first, then read each series by rowid.
-		return "catalog_titles s CROSS JOIN catalog_titles t NOT INDEXED ON t.key=s.show_key"
+		// Seek the requested seasons first, then read each series, both by
+		// rowid.
+		return "catalog_titles s NOT INDEXED CROSS JOIN catalog_titles t NOT INDEXED ON t.key=s.show_key"
 	}
 	return "catalog_titles s JOIN catalog_titles t ON t.key=s.show_key"
 }
@@ -1627,6 +1637,7 @@ func (c *Catalog) BrowseStoredSeasons(ctx context.Context, q core.BrowseQuery) (
 		return core.Page{}, err
 	}
 	q.Filter = c.viewerPaging(ctx, q.Filter)
+	q = c.unrankedChildOrder(ctx, q)
 	if source, args := c.studioReleaseCandidates(ctx, q); source != "" {
 		return c.browseStudioChildren(ctx, q, source, args)
 	}

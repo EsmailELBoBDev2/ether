@@ -1196,9 +1196,6 @@ func runPerfScaleWithSeed(t *testing.T, name string, scale perfharness.Scale, qu
 	if _, err := a.catalog.RebuildRank(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.catalog.ReplacePopularityIndexes(ctx); err != nil {
-		t.Fatal(err)
-	}
 	// Publish candidate output before opening any client listener. The
 	// restarted gate App must serve it without a startup model build.
 	if err := a.personalize.Rebuild(ctx, &core.User{ID: -1}); err != nil {

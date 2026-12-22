@@ -26,7 +26,9 @@ var (
 // be dropped in a new version of that component: an older node of a
 // cluster tells only from the ledger that a newer release changed a
 // component's schema (schemaCurrent), and otherwise rebuilds what the
-// newer release dropped.
+// newer release dropped. Retired indexes (RetireIndexes) are left out: they
+// go together, in a new version of a component the older node knows, and one
+// component ahead of it is enough for it to rebuild nothing (schemaCurrent).
 func RegisteredIndexDrops() []IndexDrop {
 	ms := registered()
 	statements := func(m migration) []string {
@@ -48,6 +50,9 @@ func RegisteredIndexDrops() []IndexDrop {
 	}
 	var out []IndexDrop
 	for _, m := range ms {
+		if m.retires {
+			continue
+		}
 		dropped := slices.Clone(m.pgIndexDrops)
 		for _, text := range statements(m) {
 			for _, match := range dropIndexName.FindAllStringSubmatch(text, -1) {

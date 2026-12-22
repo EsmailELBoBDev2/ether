@@ -39,8 +39,8 @@ var (
 // had: an older node of a cluster then sees the schema ahead of it and does
 // not build them again (schemaCurrent).
 func RetireIndexes(component string, version int, indexes ...RetiredIndex) {
-	if len(indexes) == 0 {
-		panic("store: RetireIndexes requires an index")
+	if len(indexes) == 0 || version < 2 {
+		panic("store: RetireIndexes requires an index and a component the previous release had")
 	}
 	drops := map[Dialect][]string{}
 	retiredIndexMu.Lock()

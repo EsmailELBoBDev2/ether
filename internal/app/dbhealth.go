@@ -139,7 +139,6 @@ func (a *App) watchIndexBuildReleases() (stop func()) {
 		if store.NoteIndexBuildReleased(a.db) {
 			a.resumeIndexRepair()
 		}
-		a.catalogIndexBuildReleased()
 	}
 	announce := func() {
 		if a.cluster == nil || !a.clustered() {
@@ -155,7 +154,6 @@ func (a *App) watchIndexBuildReleases() (stop func()) {
 		if resume {
 			a.resumeIndexRepair()
 		}
-		a.catalogIndexBuildReleased()
 		announce()
 	})
 	stops := []func(){func() { store.OnIndexBuildReleased(a.db, nil) }}
@@ -223,7 +221,7 @@ var errIntegrityDeferred = errors.New("database check deferred until the SQLite 
 // their WAL hold before the scan reaches its own WAL-growth cutoff.
 func (a *App) databaseIntegrityDeferred(ctx context.Context) bool {
 	return a.db != nil && store.DialectOf(a.db) == store.SQLite &&
-		(a.upgradeSpacePending.Load() || store.OnlineUpgrade(ctx, a.db).Pending() || a.catalog.ClientSortPending())
+		(a.upgradeSpacePending.Load() || store.OnlineUpgrade(ctx, a.db).Pending())
 }
 
 func (a *App) databaseUpgrade() *databaseUpgrade {
@@ -471,12 +469,4 @@ func (a *App) startDatabaseMonitor(ctx context.Context, rawURL string) error {
 		}
 	}()
 	return nil
-}
-
-// catalogIndexBuildReleased runs the catalogue's index work that waited for
-// the index-build session (catalog.IndexBuildReleased).
-func (a *App) catalogIndexBuildReleased() {
-	if a.catalog != nil {
-		a.catalog.IndexBuildReleased()
-	}
 }

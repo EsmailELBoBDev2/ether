@@ -545,10 +545,10 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 			if len(q.Filter.Languages) == 1 && q.Filter.MinVotes > 0 {
 				hint = c.indexedBy("catalog_titles_console_language_votes_page")
 			} else if q.Sort == core.SortPopularity && len(q.SecondarySorts) == 0 {
-				hint = c.indexHint("catalog_titles_console_pop_page")
+				hint = c.indexedBy("catalog_titles_console_pop_page")
 			}
 			if q.Sort == core.SortYear && q.Desc && len(q.SecondarySorts) == 1 && q.SecondarySorts[0].Sort == core.SortTitle && !q.SecondarySorts[0].Desc {
-				hint = c.indexHint("catalog_titles_console_year_title_page")
+				hint = c.indexedBy("catalog_titles_console_year_title_page")
 			}
 		}
 		// Sort/filter only narrow covering-index keys, then hydrate the page.
@@ -2016,7 +2016,7 @@ func (c *Catalog) browseConditionsWithPerson(ctx context.Context, f core.Filter,
 	if !owned && !membershipOnly && !f.SearchVisibility && f.RuleVisibility == "" {
 		// The unary plus keeps "released by now" (nearly every title) from
 		// steering the plan: without planner statistics SQLite took it as a
-		// selective range on catalog_titles_type_browse_count and sorted the
+		// selective range on the release index and sorted the
 		// whole type for every sorted page instead of walking its sort index.
 		if cfg.ShowUpcomingMovies {
 			conds = append(conds, c.orPlaybackPin(ctx, "t", "t.release_known=1 AND (t.type='movie' OR +t.released_ts<=?)"))
@@ -2575,7 +2575,7 @@ func (c *Catalog) mergedTypeKeys(ctx context.Context, where string, args []any, 
 	for _, typ := range []core.MediaType{core.TypeMovie, core.TypeShow} {
 		hint := c.browseIndexHint(q.Filter)
 		if q.Filter.LocalOnly && q.Sort == core.SortPopularity && len(q.SecondarySorts) == 0 && store.DialectOf(c.db) != store.Postgres && !consoleHasSparseCandidates(q.Filter) {
-			hint = c.indexHint("catalog_titles_console_pop_page")
+			hint = c.indexedBy("catalog_titles_console_pop_page")
 		}
 		rows, err := store.QueryRead(ctx, c.sqliteCatalogueReader(ctx), `SELECT t.key, `+col+` FROM catalog_titles t`+hint+` WHERE `+where+` AND t.type=? ORDER BY `+order+", t.key ASC"+` LIMIT ?`, append(append([]any{}, args...), string(typ), offset+limit)...)
 		if err != nil {

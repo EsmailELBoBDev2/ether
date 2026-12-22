@@ -1,0 +1,323 @@
+package catalog
+
+import (
+	"context"
+	"slices"
+
+	"github.com/braedonsaunders/ether/internal/store"
+)
+
+// The indexes of catalog_titles.
+//
+// Every save of a title writes every index, so the table keeps one index per
+// order a page can ask for and one per lookup, and no more:
+//
+//   - One index per sort order, (type, column, key), for movies, shows,
+//     seasons and episodes, read in both directions. Pages order ties by
+//     ascending key either way. Read backwards, the engine sorts the rows of
+//     one tie at a time, which costs a page a few milliseconds.
+//   - catalog_titles_children for everything below a series: its seasons, its
+//     episodes, their counts and air dates.
+//   - catalog_titles_type_key_page for counts and pages in key order.
+//   - One index per identity (TMDB, IMDb, TVDB, titles, collection, artwork),
+//     and partial indexes for the few rows some background work looks for.
+//
+// Popularity changes daily for most of the catalogue. Pages read it from
+// catalog_rank; catalog_titles_popular serves the reads that need the live
+// value.
+//
+// Before adding an index here, show the page it speeds up on a large library,
+// with and without it, its size and what it adds to a title save.
+const (
+	// TitleIndexMigration builds the new indexes in version 2 and drops the
+	// retired ones in version 3.
+	TitleIndexMigration = "catalog_plex_client_cover"
+
+	titleChildrenIndex = "catalog_titles_children"
+	titleReleasedIndex = "catalog_titles_released"
+	titlePopularIndex  = "catalog_titles_popular"
+
+	// rankedChildren selects seasons and episodes with a popularity. TMDB
+	// gives them none, so its index is empty (unrankedChildOrder).
+	rankedChildrenIndex = "catalog_titles_ranked_children"
+	rankedChildren      = "type IN ('season','episode') AND popularity<>0"
+
+	titleIndexDDL = `
+CREATE INDEX IF NOT EXISTS ` + titleChildrenIndex + ` ON catalog_titles(show_key,season,episode,key,type,adult,release_known,released_ts);
+CREATE INDEX IF NOT EXISTS ` + titleReleasedIndex + ` ON catalog_titles(type,released_ts DESC,key,adult,browsable,release_known);
+CREATE INDEX IF NOT EXISTS ` + titlePopularIndex + ` ON catalog_titles(type,popularity DESC,key) WHERE type IN ('movie','show');
+CREATE INDEX IF NOT EXISTS ` + rankedChildrenIndex + ` ON catalog_titles(type,key) WHERE ` + rankedChildren + `;
+`
+)
+
+// retiredTitleIndexes maps every index catalog_titles no longer has to the
+// one that serves its reads now, "" when a read needs none. indexedBy
+// resolves a hint through it, so a query keeps naming the order it wants.
+var retiredTitleIndexes = map[string]string{
+
+	"catalog_arr_episode_tvdb":                        titleChildrenIndex,
+	"catalog_calendar_first_episode":                  titleChildrenIndex,
+	"catalog_discovery_episode_seek":                  titleChildrenIndex,
+	"catalog_episode_key_by_season":                   titleChildrenIndex,
+	"catalog_episode_key_by_show":                     titleChildrenIndex,
+	"catalog_episode_parent_airing":                   titleChildrenIndex,
+	"catalog_episode_parent_count":                    titleChildrenIndex,
+	"catalog_episode_release_asc_by_season":           titleChildrenIndex,
+	"catalog_episode_release_asc_by_show":             titleChildrenIndex,
+	"catalog_episode_release_desc_by_season":          titleChildrenIndex,
+	"catalog_episode_release_desc_by_show":            titleChildrenIndex,
+	"catalog_episode_seek_fetched_at_asc_by_season":   titleChildrenIndex,
+	"catalog_episode_seek_fetched_at_asc_by_show":     titleChildrenIndex,
+	"catalog_episode_seek_fetched_at_desc_by_season":  titleChildrenIndex,
+	"catalog_episode_seek_fetched_at_desc_by_show":    titleChildrenIndex,
+	"catalog_episode_seek_popularity_asc_by_season":   titleChildrenIndex,
+	"catalog_episode_seek_popularity_asc_by_show":     titleChildrenIndex,
+	"catalog_episode_seek_popularity_desc_by_season":  titleChildrenIndex,
+	"catalog_episode_seek_popularity_desc_by_show":    titleChildrenIndex,
+	"catalog_episode_seek_rating_asc_by_season":       titleChildrenIndex,
+	"catalog_episode_seek_rating_asc_by_show":         titleChildrenIndex,
+	"catalog_episode_seek_rating_desc_by_season":      titleChildrenIndex,
+	"catalog_episode_seek_rating_desc_by_show":        titleChildrenIndex,
+	"catalog_episode_seek_runtime_sec_asc_by_season":  titleChildrenIndex,
+	"catalog_episode_seek_runtime_sec_asc_by_show":    titleChildrenIndex,
+	"catalog_episode_seek_runtime_sec_desc_by_season": titleChildrenIndex,
+	"catalog_episode_seek_runtime_sec_desc_by_show":   titleChildrenIndex,
+	"catalog_episode_seek_sequence_by_season":         titleChildrenIndex,
+	"catalog_episode_seek_sequence_by_show":           titleChildrenIndex,
+	"catalog_episode_seek_year_asc_by_season":         titleChildrenIndex,
+	"catalog_episode_seek_year_asc_by_show":           titleChildrenIndex,
+	"catalog_episode_seek_year_desc_by_season":        titleChildrenIndex,
+	"catalog_episode_seek_year_desc_by_show":          titleChildrenIndex,
+	"catalog_episode_show_title_asc_by_season":        titleChildrenIndex,
+	"catalog_episode_show_title_asc_by_show":          titleChildrenIndex,
+	"catalog_episode_show_title_desc_by_season":       titleChildrenIndex,
+	"catalog_episode_show_title_desc_by_show":         titleChildrenIndex,
+	"catalog_episode_show_title_tie_asc_by_season":    titleChildrenIndex,
+	"catalog_episode_show_title_tie_asc_by_show":      titleChildrenIndex,
+	"catalog_episode_show_title_tie_desc_by_season":   titleChildrenIndex,
+	"catalog_episode_show_title_tie_desc_by_show":     titleChildrenIndex,
+	"catalog_latest_show_episode":                     titleChildrenIndex,
+	"catalog_plex_leaves_order":                       titleChildrenIndex,
+	"catalog_plex_show_order":                         titleChildrenIndex,
+	"catalog_season_show_key_page":                    titleChildrenIndex,
+	"catalog_titles_episode_aired":                    titleChildrenIndex,
+	"catalog_titles_episode_counts":                   titleChildrenIndex,
+	"catalog_titles_episode_date_asc_by_season":       titleChildrenIndex,
+	"catalog_titles_episode_date_asc_by_show":         titleChildrenIndex,
+	"catalog_titles_episode_date_desc_by_season":      titleChildrenIndex,
+	"catalog_titles_episode_date_desc_by_show":        titleChildrenIndex,
+	"catalog_titles_episode_name_asc_by_season":       titleChildrenIndex,
+	"catalog_titles_episode_name_asc_by_show":         titleChildrenIndex,
+	"catalog_titles_episode_name_desc_by_season":      titleChildrenIndex,
+	"catalog_titles_episode_name_desc_by_show":        titleChildrenIndex,
+	"catalog_titles_rating_order_asc_by_season":       titleChildrenIndex,
+	"catalog_titles_rating_order_asc_by_show":         titleChildrenIndex,
+	"catalog_titles_rating_order_desc_by_season":      titleChildrenIndex,
+	"catalog_titles_rating_order_desc_by_show":        titleChildrenIndex,
+	"catalog_titles_season_aired_count":               titleChildrenIndex,
+	"catalog_titles_season_episode_aired":             titleChildrenIndex,
+	"catalog_titles_show":                             titleChildrenIndex,
+	"catalog_titles_show_seasons":                     titleChildrenIndex,
+
+	"catalog_episode_title_index":        "catalog_plex_cover_sort_title_asc",
+	"catalog_plex_cover_sort_title_desc": "catalog_plex_cover_sort_title_asc",
+	"catalog_season_title_index":         "catalog_plex_cover_sort_title_asc",
+	"catalog_season_title_page_asc":      "catalog_plex_cover_sort_title_asc",
+	"catalog_season_title_page_desc":     "catalog_plex_cover_sort_title_asc",
+	"catalog_titles_episode_name_asc":    "catalog_plex_cover_sort_title_asc",
+	"catalog_titles_episode_name_desc":   "catalog_plex_cover_sort_title_asc",
+	"catalog_titles_type_browse_sort":    "catalog_plex_cover_sort_title_asc",
+
+	"catalog_plex_cover_show_added_ts_desc": "catalog_plex_cover_show_added_ts_asc",
+	"catalog_titles_type_browse_show_added": "catalog_plex_cover_show_added_ts_asc",
+	"catalog_titles_union_show_added":       "catalog_plex_cover_show_added_ts_asc",
+	"catalog_titles_union_show_added_asc":   "catalog_plex_cover_show_added_ts_asc",
+
+	"catalog_calendar_movie_popularity":    titleReleasedIndex,
+	"catalog_calendar_movies":              titleReleasedIndex,
+	"catalog_calendar_season_date":         titleReleasedIndex,
+	"catalog_hero_recent":                  titleReleasedIndex,
+	"catalog_plex_cover_released_ts_asc":   titleReleasedIndex,
+	"catalog_plex_cover_released_ts_desc":  titleReleasedIndex,
+	"catalog_plex_shelf_order":             titleReleasedIndex,
+	"catalog_search_root_release_scope":    titleReleasedIndex,
+	"catalog_season_air_cursor":            titleReleasedIndex,
+	"catalog_titles_episode_date_asc":      titleReleasedIndex,
+	"catalog_titles_episode_date_desc":     titleReleasedIndex,
+	"catalog_titles_episode_recent":        titleReleasedIndex,
+	"catalog_titles_episode_release":       titleReleasedIndex,
+	"catalog_titles_latest_movie":          titleReleasedIndex,
+	"catalog_titles_season_released":       titleReleasedIndex,
+	"catalog_titles_type_browse_released":  titleReleasedIndex,
+	"catalog_titles_union_movie_added":     titleReleasedIndex,
+	"catalog_titles_union_movie_added_asc": titleReleasedIndex,
+
+	"catalog_episode_release_asc":    "catalog_plex_release_page_asc",
+	"catalog_episode_release_desc":   "catalog_plex_release_page_asc",
+	"catalog_plex_release_page_desc": "catalog_plex_release_page_asc",
+
+	"catalog_browse_mixed_year":              "catalog_plex_cover_year_asc",
+	"catalog_client_sort_year_asc":           "catalog_plex_cover_year_asc",
+	"catalog_client_sort_year_asc_online":    "catalog_plex_cover_year_asc",
+	"catalog_client_sort_year_desc":          "catalog_plex_cover_year_asc",
+	"catalog_client_sort_year_desc_online":   "catalog_plex_cover_year_asc",
+	"catalog_episode_seek_year_asc":          "catalog_plex_cover_year_asc",
+	"catalog_episode_seek_year_desc":         "catalog_plex_cover_year_asc",
+	"catalog_plex_cover_year_desc":           "catalog_plex_cover_year_asc",
+	"catalog_titles_console_year_title":      "catalog_plex_cover_year_asc",
+	"catalog_titles_console_year_title_page": "catalog_plex_cover_year_asc",
+	"catalog_titles_type_browse_year":        "catalog_plex_cover_year_asc",
+	"catalog_titles_type_year":               "catalog_plex_cover_year_asc",
+	"catalog_titles_union_year":              "catalog_plex_cover_year_asc",
+	"catalog_titles_year":                    "catalog_plex_cover_year_asc",
+
+	"catalog_client_sort_rating_asc":          "catalog_plex_cover_rating_asc",
+	"catalog_client_sort_rating_asc_online":   "catalog_plex_cover_rating_asc",
+	"catalog_client_sort_rating_desc":         "catalog_plex_cover_rating_asc",
+	"catalog_client_sort_rating_desc_online":  "catalog_plex_cover_rating_asc",
+	"catalog_episode_seek_rating_asc":         "catalog_plex_cover_rating_asc",
+	"catalog_episode_seek_rating_desc":        "catalog_plex_cover_rating_asc",
+	"catalog_plex_cover_rating_desc":          "catalog_plex_cover_rating_asc",
+	"catalog_titles_type_browse_rating":       "catalog_plex_cover_rating_asc",
+	"catalog_titles_type_browse_rating_adult": "catalog_plex_cover_rating_asc",
+
+	"catalog_client_sort_runtime_sec_asc":         "catalog_plex_cover_runtime_sec_asc",
+	"catalog_client_sort_runtime_sec_asc_online":  "catalog_plex_cover_runtime_sec_asc",
+	"catalog_client_sort_runtime_sec_desc":        "catalog_plex_cover_runtime_sec_asc",
+	"catalog_client_sort_runtime_sec_desc_online": "catalog_plex_cover_runtime_sec_asc",
+	"catalog_episode_seek_runtime_sec_asc":        "catalog_plex_cover_runtime_sec_asc",
+	"catalog_episode_seek_runtime_sec_desc":       "catalog_plex_cover_runtime_sec_asc",
+	"catalog_plex_cover_runtime_sec_desc":         "catalog_plex_cover_runtime_sec_asc",
+	"catalog_titles_type_browse_runtime":          "catalog_plex_cover_runtime_sec_asc",
+	"catalog_titles_type_runtime":                 "catalog_plex_cover_runtime_sec_asc",
+
+	"catalog_client_sort_fetched_at_asc":         "catalog_plex_cover_fetched_at_asc",
+	"catalog_client_sort_fetched_at_asc_online":  "catalog_plex_cover_fetched_at_asc",
+	"catalog_client_sort_fetched_at_desc":        "catalog_plex_cover_fetched_at_asc",
+	"catalog_client_sort_fetched_at_desc_online": "catalog_plex_cover_fetched_at_asc",
+	"catalog_episode_seek_fetched_at_asc":        "catalog_plex_cover_fetched_at_asc",
+	"catalog_episode_seek_fetched_at_desc":       "catalog_plex_cover_fetched_at_asc",
+	"catalog_plex_cover_fetched_at_desc":         "catalog_plex_cover_fetched_at_asc",
+	"catalog_titles_episode_updated":             "catalog_plex_cover_fetched_at_asc",
+	"catalog_titles_season_updated":              "catalog_plex_cover_fetched_at_asc",
+	"catalog_titles_type_browse_updated":         "catalog_plex_cover_fetched_at_asc",
+
+	"catalog_browse_rating_order_asc":  "catalog_titles_rating_order_asc",
+	"catalog_browse_rating_order_desc": "catalog_titles_rating_order_asc",
+	"catalog_titles_rating_order_desc": "catalog_titles_rating_order_asc",
+
+	"catalog_episode_show_title_desc":     "catalog_episode_show_title_asc",
+	"catalog_episode_show_title_tie_asc":  "catalog_episode_show_title_asc",
+	"catalog_episode_show_title_tie_desc": "catalog_episode_show_title_asc",
+
+	"catalog_season_added_desc": "catalog_season_added_asc",
+
+	"catalog_season_premiere_desc": "catalog_season_premiere_asc",
+
+	"catalog_franchise_member_order":   "catalog_titles_collection",
+	"catalog_titles_collection_newest": "catalog_titles_collection",
+
+	"catalog_titles_type_browse_count": titleReleasedIndex,
+
+	"catalog_episode_count_keys":                   "",
+	"catalog_episode_number_asc":                   "",
+	"catalog_episode_number_desc":                  "",
+	"catalog_episode_parent_admission":             "",
+	"catalog_episode_seek_popularity_asc":          "",
+	"catalog_episode_seek_popularity_desc":         "",
+	"catalog_episode_seek_sequence":                "",
+	"catalog_root_rating_order_asc":                "",
+	"catalog_root_rating_order_desc":               "",
+	"catalog_scoped_original_title_rank_0":         "",
+	"catalog_scoped_original_title_rank_1":         "",
+	"catalog_scoped_original_title_rank_2":         "",
+	"catalog_scoped_original_title_rank_3":         "",
+	"catalog_scoped_title_rank_0":                  "",
+	"catalog_scoped_title_rank_1":                  "",
+	"catalog_scoped_title_rank_2":                  "",
+	"catalog_scoped_title_rank_3":                  "",
+	"catalog_search_imdb_identity":                 "",
+	"catalog_search_tvdb_identity":                 "",
+	"catalog_season_number_asc":                    "",
+	"catalog_season_number_desc":                   "",
+	"catalog_season_popularity_asc":                "",
+	"catalog_season_popularity_desc":               "",
+	"catalog_titles_browse_rating_presence":        "",
+	"catalog_titles_browse_warm":                   "",
+	"catalog_titles_child_pop":                     "",
+	"catalog_titles_console_candidate_page":        "",
+	"catalog_titles_console_language_votes_page":   "",
+	"catalog_titles_console_pop_page":              "",
+	"catalog_titles_console_status":                "",
+	"catalog_titles_console_votes":                 "",
+	"catalog_titles_rule_rating":                   "",
+	"catalog_titles_season_key":                    "",
+	"catalog_titles_type_browse_added":             "",
+	"catalog_titles_type_browse_added_adult":       "",
+	"catalog_titles_type_browse_content_rating":    "",
+	"catalog_titles_type_browse_lang":              "",
+	"catalog_titles_type_browse_language_released": "",
+	"catalog_titles_type_browse_pop":               "",
+	"catalog_titles_type_lang":                     "",
+	"catalog_titles_type_status":                   "",
+	"catalog_titles_union_rating":                  "",
+	"catalog_titles_warm_queue":                    "",
+}
+
+func init() {
+	store.Register(TitleIndexMigration, 2, titleIndexDDL)
+	names := make([]string, 0, len(retiredTitleIndexes))
+	for name := range retiredTitleIndexes {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	retired := make([]store.RetiredIndex, len(names))
+	for i, name := range names {
+		retired[i].Name = name
+	}
+	store.RetireIndexes(TitleIndexMigration, 3, retired...)
+}
+
+// newTitleIndexes are the indexes an upgrade builds after the server
+// listens. Until one is in, a query runs without its hint and the planner
+// picks among the indexes the previous release left.
+var newTitleIndexes = []string{
+	titleChildrenIndex, titleReleasedIndex, titlePopularIndex, rankedChildrenIndex,
+	"catalog_plex_cover_sort_title_asc", "catalog_plex_cover_show_added_ts_asc", "catalog_plex_cover_year_asc",
+	"catalog_plex_cover_rating_asc", "catalog_plex_cover_runtime_sec_asc", "catalog_plex_cover_fetched_at_asc",
+	"catalog_plex_release_page_asc", "catalog_titles_rating_order_asc",
+}
+
+// LoadTitleIndexes reads which of newTitleIndexes the schema holds, so that
+// queries take their hints as the upgrade builds them. It reads the schema
+// only, and nothing once all of them are there.
+func (c *Catalog) LoadTitleIndexes(ctx context.Context) error {
+	if store.DialectOf(c.db) == store.Postgres || c.titleIndexesMissing.Load() == nil {
+		return nil
+	}
+	missing := map[string]bool{}
+	for _, name := range newTitleIndexes {
+		missing[name] = true
+	}
+	rows, err := c.db.QueryContext(ctx, `SELECT name FROM main.sqlite_schema WHERE type='index' AND tbl_name='catalog_titles'`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return err
+		}
+		delete(missing, name)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if len(missing) == 0 {
+		c.titleIndexesMissing.Store(nil)
+	} else {
+		c.titleIndexesMissing.Store(&missing)
+	}
+	return nil
+}

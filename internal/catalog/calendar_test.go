@@ -277,12 +277,13 @@ func TestCalendarQueryPlansUseRangeIndexes(t *testing.T) {
 		}
 		return out.String()
 	}
+	// A series' own episodes bound this seek; their dates are in the index.
 	epPlan := check("episodes",
 		`SELECT key FROM catalog_titles WHERE type='episode' AND release_known=1 AND season>0 AND adult=0 AND show_key IN (?) AND released_ts>=? AND released_ts<? ORDER BY released_ts, key LIMIT ?`,
 		int64(core.ShowKey(900)), day(1).Unix(), day(30).Unix(), 500)
 	// Several merged indexes can serve each query. Inspect the actual
 	// seek bounds so a scan or a seek on the show alone still fails.
-	episodeSeek := sqliteCalendarReleaseRange(epPlan, "show_key=? AND released_ts>? AND released_ts<?")
+	episodeSeek := sqliteCalendarReleaseRange(epPlan, "show_key=? AND season>?")
 	if isPostgres {
 		episodeSeek = postgresCalendarReleaseRange(epPlan, "show_key =")
 	}

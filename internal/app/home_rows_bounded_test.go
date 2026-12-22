@@ -110,9 +110,6 @@ func TestHomeRowsBoundedAcrossRowGrowth(t *testing.T) {
 	if _, err := a.catalog.RebuildRank(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.catalog.ReplacePopularityIndexes(ctx); err != nil {
-		t.Fatal(err)
-	}
 	users, err := a.users.Users(ctx)
 	if err != nil {
 		t.Fatal(err)

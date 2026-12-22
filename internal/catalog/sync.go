@@ -289,7 +289,7 @@ func (c *Catalog) MaintainWithRetry(ctx context.Context, retryAt time.Time) erro
 		_, err := c.RebuildRank(ctx)
 		errs = append(errs, err)
 	}
-	return errors.Join(append(errs, c.deferredSwap(c.swapTitleIndexes(ctx)), c.buildDeferredKeywordFoldIndexes(ctx))...)
+	return errors.Join(append(errs, c.buildDeferredKeywordFoldIndexes(ctx))...)
 }
 
 func (c *Catalog) refreshInterval() time.Duration {
@@ -807,10 +807,8 @@ func (c *Catalog) WarmDetails(ctx context.Context, limit int) (int, error) {
 	// every browsable title on every pass: 1.3M rows every 90 seconds on a
 	// full mirror.
 	//
-	// Only types with a TMDB library are read. With both, the shared queue
-	// serves; with one, that type's own partial queue does, because the
-	// shared queue cannot seek by type and would be walked past every
-	// undetailed title of the type nobody wants.
+	// Only types with a TMDB library are read, each from its own partial
+	// queue.
 	var typeTerm string
 	switch {
 	case demand.Movies && demand.Shows:
@@ -825,17 +823,13 @@ func (c *Catalog) WarmDetails(ctx context.Context, limit int) (int, error) {
 	for _, key := range keys {
 		seen[key] = true
 	}
-	type warmQuery struct {
-		sql  string
-		args []any
-	}
 	queries := []warmQuery{
 		{`SELECT key FROM catalog_titles WHERE detail=0 AND` + eligible + ` AND released_ts>=?
 			ORDER BY popularity DESC, vote_count DESC, key ASC LIMIT ?`, []any{now.Unix(), recentCutoff}},
-		{c.warmQueueSQL(demand, eligible), []any{now.Unix()}},
+		c.warmQueue(demand, eligible, now, limit),
 	}
 	if demand.Shows {
-		queries = append(queries, warmQuery{`SELECT key FROM catalog_titles` + c.indexHint("catalog_titles_warm_stale") + ` WHERE type='show' AND status='Returning Series' AND detail=1 AND detail_at>0 AND detail_at<? AND` + eligible + `
+		queries = append(queries, warmQuery{`SELECT key FROM catalog_titles` + c.indexedBy("catalog_titles_warm_stale") + ` WHERE type='show' AND status='Returning Series' AND detail=1 AND detail_at>0 AND detail_at<? AND` + eligible + `
 			ORDER BY popularity DESC, vote_count DESC, key ASC LIMIT ?`, []any{staleCutoff, now.Unix()}})
 	}
 	for _, q := range queries {
@@ -927,19 +921,32 @@ func (c *Catalog) collectionDetailKeys(ctx context.Context, now int64, after cor
 	return keys, rows.Err()
 }
 
-// warmQueueSQL is the undetailed-by-popularity read of WarmDetails. The
-// per-type partial queues repeat their WHERE terms literally so SQLite
-// (and PostgreSQL) can use them.
-func (c *Catalog) warmQueueSQL(demand TMDBDemand, eligible string) string {
-	hint := c.indexHint("catalog_titles_browse_warm")
-	switch {
-	case demand.Movies && !demand.Shows:
-		hint = c.indexedBy("catalog_titles_warm_queue_movie")
-	case demand.Shows && !demand.Movies:
-		hint = c.indexedBy("catalog_titles_warm_queue_show")
+// warmQuery is one read of WarmDetails; its limit is the last argument, which
+// the caller adds.
+type warmQuery struct {
+	sql  string
+	args []any
+}
+
+// warmQueue is the undetailed-by-popularity read of WarmDetails: the first
+// limit titles of each wanted type's partial queue, merged. Each read repeats
+// its queue's WHERE terms literally so SQLite (and PostgreSQL) can use it.
+func (c *Catalog) warmQueue(demand TMDBDemand, eligible string, now time.Time, limit int) warmQuery {
+	const order = ` ORDER BY popularity DESC, vote_count DESC, key ASC LIMIT ?`
+	var parts []string
+	var args []any
+	add := func(kind, index string) {
+		parts = append(parts, `SELECT * FROM (SELECT key,popularity,vote_count FROM catalog_titles`+c.indexedBy(index)+
+			` WHERE detail=0 AND type='`+kind+`' AND`+eligible+order+`) AS `+kind+`s`)
+		args = append(args, now.Unix(), limit)
 	}
-	return `SELECT key FROM catalog_titles` + hint + ` WHERE detail=0 AND` + eligible + `
-			ORDER BY popularity DESC, vote_count DESC, key ASC LIMIT ?`
+	if demand.Movies {
+		add("movie", "catalog_titles_warm_queue_movie")
+	}
+	if demand.Shows {
+		add("show", "catalog_titles_warm_queue_show")
+	}
+	return warmQuery{`SELECT key FROM (` + strings.Join(parts, " UNION ALL ") + `) AS queue` + order, args}
 }
 
 // warmDetailsWorkers is how many detail fetches WarmDetails keeps in flight.

@@ -40,9 +40,6 @@ func TestAppleTVNativeMoviesContinuation(t *testing.T) {
 	if _, err := a.catalog.RebuildRank(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.catalog.ReplacePopularityIndexes(ctx); err != nil {
-		t.Fatal(err)
-	}
 	for _, id := range []int64{-1, viewers[0].ID} {
 		u := &core.User{ID: id}
 		if id > 0 {

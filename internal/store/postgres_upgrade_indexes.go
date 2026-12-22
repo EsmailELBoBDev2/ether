@@ -85,6 +85,10 @@ func deferredPostgresIndexes(m migration) []upgradeIndex {
 		if m.version != 1 {
 			return nil
 		}
+	case "catalog_plex_client_cover":
+		if m.version != 1 && m.version != 2 {
+			return nil
+		}
 	case "catalog_union_added_order", "plugin_library_browse_order":
 		if m.version != 1 && m.version != 2 {
 			return nil

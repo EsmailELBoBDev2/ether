@@ -119,8 +119,8 @@ func TestMixedTitleFactsHydration(t *testing.T) {
 				if err := rows.Scan(&id, &parent, &unused, &step); err != nil {
 					t.Fatal(err)
 				}
-				if strings.HasPrefix(step, "SCAN catalog_") ||
-					(tc.set&factRankCredits == 0 && strings.Contains(step, "TEMP B-TREE")) {
+				// A series' newest episode is picked among its own episodes.
+				if strings.HasPrefix(step, "SCAN catalog_") {
 					t.Errorf("unexpected mixed fact plan step: %s", step)
 				}
 			}

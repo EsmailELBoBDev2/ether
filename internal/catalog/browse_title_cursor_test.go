@@ -181,7 +181,7 @@ func assertSmallSectionTitlePlan(t *testing.T, db *sql.DB, query string, args []
 	}
 	plan := strings.Join(steps, "\n")
 	if !strings.Contains(plan, "SEARCH t USING") ||
-		!strings.Contains(plan, "catalog_titles_type_browse_sort") ||
+		!strings.Contains(plan, "catalog_plex_cover_sort_title_asc") ||
 		strings.Contains(plan, "TEMP B-TREE") {
 		t.Fatalf("expected a title index range without a sort:\n%s", plan)
 	}

@@ -268,14 +268,11 @@ func TestVoteWalkBesideCatalogueWriters(t *testing.T) {
 			detailWrites.Add(1)
 		}
 	})
-	// The daily rank rebuild and the title index swap it unlocks.
-	var swapErr error
+	// The daily rank rebuild.
 	wg.Go(func() {
 		if _, err := c.RebuildRank(ctx); err != nil {
 			fail(fmt.Errorf("rebuild rank: %w", err))
-			return
 		}
-		swapErr = c.swapTitleIndexes(ctx)
 	})
 
 	walkCtx, stats := store.WithQueryStats(resumed)
@@ -304,9 +301,6 @@ func TestVoteWalkBesideCatalogueWriters(t *testing.T) {
 	}
 	for _, err := range writerErrs {
 		t.Error(err)
-	}
-	if swapErr != nil {
-		t.Errorf("title index swap: %v", swapErr)
 	}
 	if got, want := storedTitles.Load(), int64(pages*20); got != want {
 		t.Fatalf("walk stored %d titles, want %d", got, want)

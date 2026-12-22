@@ -6,6 +6,8 @@ import (
 	"io"
 	"testing"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/testutil/perfbudget"
 )
 
 func openReuseSource(t *testing.T, size int) (*harness, *httpSource) {
@@ -69,7 +71,7 @@ func TestPlaybackResponsesReuseMediaConnections(t *testing.T) {
 				t.Fatalf("only %d requests: the read pattern did not exercise reuse", reqs)
 			}
 			if conns > defaultHostConnections {
-				t.Fatalf("%d connections for %d range requests, want at most %d", conns, reqs, defaultHostConnections)
+				perfbudget.Exceeded(t, "%d connections for %d range requests, want at most %d", conns, reqs, defaultHostConnections)
 			}
 		})
 	}

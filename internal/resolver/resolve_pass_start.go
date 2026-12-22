@@ -303,6 +303,7 @@ func (pass *resolvePass) tryTitleChoice() passAnswer {
 					pass.rememberedVersion = true
 					return answered(out.resolution, nil)
 				}
+				pass.choiceFailed = true
 			}
 		}
 	}

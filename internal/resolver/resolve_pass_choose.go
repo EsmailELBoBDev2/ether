@@ -20,7 +20,9 @@ func (pass *resolvePass) trySavedChoices() passAnswer {
 	// A remembered 2D viewer choice from another profile or play yields when a
 	// preferred 3D release is available, and still applies as a 2D fallback.
 	hasPreferredStereo := slices.ContainsFunc(pass.candidates, func(c candidate) bool { return c.preferredStereo })
-	if pass.titleChoice != nil && !hasPreferredStereo {
+	// A title choice that just failed is not repeated here. It keeps its normal
+	// place in the ranking.
+	if pass.titleChoice != nil && !pass.choiceFailed && !hasPreferredStereo {
 		for i := range pass.candidates {
 			if pass.candidates[i].rel.ID != pass.titleChoice.Release.ID {
 				continue
@@ -44,7 +46,11 @@ func (pass *resolvePass) trySavedChoices() passAnswer {
 	// healthy release exists, fall back silently.
 	if pass.showChoice != nil && !hasPreferredStereo {
 		showPool := acceptableVariantAudio(clearIdentityVariants(pass.candidates))
-		if matched := s.matchShowChoiceCandidates(pass.ctx, pass.showChoice, showPool, pass.req.Client.Protocol); len(matched) > 0 {
+		matched := s.matchShowChoiceCandidates(pass.ctx, pass.showChoice, showPool, pass.req.Client.Protocol)
+		if pass.choiceFailed {
+			matched = slices.DeleteFunc(matched, func(c candidate) bool { return c.rel.ID == pass.titleChoice.Release.ID })
+		}
+		if len(matched) > 0 {
 			if idx, payload, verr := s.validateCandidates(pass.ctx, matched, &pass.trace, 0); verr == nil && idx >= 0 {
 				pass.trace.Winner = matched[idx].rel.ID
 				s.setAvailability(pass.ctx, int64(pass.title.Key), true, s.searchTTL())

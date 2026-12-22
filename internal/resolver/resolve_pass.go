@@ -78,13 +78,14 @@ type resolvePass struct {
 	requiredLanguage   string
 
 	// Choices made before this request. nil when there is none that applies.
-	pin         *Pin
-	pinID       string
-	titleChoice *ViewerChoice // the version the viewer saved for this title
-	showChoice  *ViewerChoice // the version the viewer saved for the series
-	offer       core.Release  // the concrete release behind a menu entry
-	pickedSlot  bool
-	offerFailed bool
+	pin          *Pin
+	pinID        string
+	titleChoice  *ViewerChoice // the version the viewer saved for this title
+	choiceFailed bool          // tryTitleChoice checked titleChoice and it did not play
+	showChoice   *ViewerChoice // the version the viewer saved for the series
+	offer        core.Release  // the concrete release behind a menu entry
+	pickedSlot   bool
+	offerFailed  bool
 
 	// Releases known without asking an indexer.
 	localFiles         []core.Release

@@ -26,7 +26,14 @@ export type MediuxSetCard = {
       number
     >
   >;
-  thumbs?: { kind: MediuxAssetKind; label: string; imageUrl: string; creatorUsername?: string }[];
+  thumbs?: {
+    kind: MediuxAssetKind;
+    label: string;
+    imageUrl: string;
+    creatorUsername?: string;
+    describeUrl?: string;
+    placeholderUrl?: string;
+  }[];
   application?: { id: string; autoSync: boolean; skipTitleOverlays: boolean };
 };
 
@@ -52,6 +59,7 @@ export type MediuxAsset = {
   episodeNumber?: number;
   imageUrl: string;
   fullUrl?: string;
+  placeholderUrl?: string;
   titled?: boolean;
   allowed: boolean;
   reason?: string;

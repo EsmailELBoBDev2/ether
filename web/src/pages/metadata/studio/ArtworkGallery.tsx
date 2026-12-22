@@ -59,3 +59,49 @@ export function ArtworkGalleryTile({
     </div>
   );
 }
+
+export function ArtworkGalleryFilters({
+  children,
+  label,
+  className,
+}: {
+  children: ReactNode;
+  label?: string;
+  className?: string;
+}) {
+  return (
+    <div
+      role={label ? "group" : undefined}
+      aria-label={label}
+      className={cn("flex flex-wrap items-center gap-1.5", className)}
+    >
+      {children}
+    </div>
+  );
+}
+
+export function ArtworkGalleryFilter({
+  children,
+  active,
+  onClick,
+}: {
+  children: ReactNode;
+  active: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      aria-pressed={active}
+      onClick={onClick}
+      className={cn(
+        "rounded-md border px-2 py-1 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary",
+        active
+          ? "border-primary bg-primary/10 text-fg"
+          : "border-border bg-surface text-fg-muted hover:text-fg",
+      )}
+    >
+      {children}
+    </button>
+  );
+}

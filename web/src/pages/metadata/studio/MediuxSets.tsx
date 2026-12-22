@@ -25,7 +25,7 @@ import {
   type MediuxSetCard,
   type MediuxSetType,
 } from "../../../lib/mediux";
-import { ArtworkGallery, ArtworkGalleryTile } from "./ArtworkGallery";
+import { ArtworkGallery, ArtworkGalleryFilters, ArtworkGalleryTile } from "./ArtworkGallery";
 import { MediuxThumbnail, MediuxThumbnailScope } from "./MediuxThumbnail";
 
 /**
@@ -187,6 +187,7 @@ export function MediuxSets({
   const [filter, setFilter] = useState("");
   const [galleryKind, setGalleryKind] = useState<GalleryKind>("poster");
   const [missingThumbs, setMissingThumbs] = useState<Set<string>>(() => new Set());
+  const [thumbCreators, setThumbCreators] = useState<Record<string, string>>({});
   const root = useRef<HTMLDivElement>(null);
   const back = useRef<HTMLButtonElement>(null);
   const previousTile = useRef<HTMLElement | null>(null);
@@ -229,6 +230,7 @@ export function MediuxSets({
     previousTile.current = null;
     setGalleryKind("poster");
     setMissingThumbs(new Set());
+    setThumbCreators({});
     setImported([]);
     setActionError(null);
     setNotice(null);
@@ -554,14 +556,25 @@ export function MediuxSets({
     const identity = `${key}:${galleryKind}`;
     const storedCreator = stored?.mediuxAttribution?.creatorUsername ?? stored?.creator?.username;
     const useStored = Boolean(stored?.imageUrl && storedCreator);
+    const initialCreator = thumb?.creatorUsername ?? card.creator.username;
+    const describeSrc = useStored ? undefined : thumb?.describeUrl;
     const imageUrl = useStored
       ? stored?.imageUrl
-      : missingThumbs.has(identity)
-        ? undefined
-        : thumb?.imageUrl;
+      : !missingThumbs.has(identity) && (initialCreator || describeSrc)
+        ? thumb?.imageUrl
+        : undefined;
     if (!imageUrl && !app) return [];
-    const creator = useStored ? storedCreator : (thumb?.creatorUsername ?? card.creator.username);
-    return [{ card, identity, imageUrl, creator }];
+    const creator = useStored ? storedCreator : (thumbCreators[identity] ?? initialCreator);
+    return [
+      {
+        card,
+        identity,
+        imageUrl,
+        creator,
+        describeSrc,
+        placeholderSrc: useStored ? undefined : thumb?.placeholderUrl,
+      },
+    ];
   });
   const landscape = galleryKind === "backdrop" || galleryKind === "title_card";
 
@@ -580,7 +593,15 @@ export function MediuxSets({
                 const creatorUsername =
                   asset?.mediuxAttribution?.creatorUsername ?? asset?.creator?.username;
                 return asset && creatorUsername
-                  ? [{ kind, label: asset.targetLabel, imageUrl: asset.imageUrl, creatorUsername }]
+                  ? [
+                      {
+                        kind,
+                        label: asset.targetLabel,
+                        imageUrl: asset.imageUrl,
+                        placeholderUrl: asset.placeholderUrl,
+                        creatorUsername,
+                      },
+                    ]
                   : [];
               }),
               viewKey: isPastedSet(preview.set.setId)
@@ -611,7 +632,7 @@ export function MediuxSets({
       ) : null}
 
       <div hidden={detailOpen} className="space-y-3">
-        <div className="flex min-w-0 items-center gap-2">
+        <ArtworkGalleryFilters className="min-w-0 flex-nowrap gap-2">
           <label htmlFor={`${filterId}-kind`} className="sr-only">
             {t("Artwork type")}
           </label>
@@ -645,7 +666,7 @@ export function MediuxSets({
               className="h-9 w-full rounded-lg border border-border bg-surface pl-8 pr-3 text-sm text-fg shadow-xs placeholder:text-fg-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
             />
           </div>
-        </div>
+        </ArtworkGalleryFilters>
         {sets.error && !cards.length ? (
           <MediuxLoadError error={sets.error} onRetry={() => void sets.reload()} />
         ) : sets.loading && !galleryCards.length ? (
@@ -662,51 +683,59 @@ export function MediuxSets({
           </p>
         ) : (
           <ArtworkGallery columns={landscape ? 2 : 4} label={t("MediUX sets")}>
-            {galleryCards.map(({ card, identity, imageUrl, creator }) => (
-              <ArtworkGalleryTile
-                key={identity}
-                action={{
-                  "aria-label": creator
-                    ? t("{title} by {creator}", { title: card.title, creator })
-                    : card.title,
-                  onClick: (event) => {
-                    event.currentTarget.focus({ preventScroll: true });
-                    openCard(card);
-                  },
-                }}
-                selected={Boolean(card.application)}
-                marker={card.application ? t("Applied") : null}
-                image={
-                  imageUrl ? (
-                    <MediuxThumbnail
-                      src={imageUrl}
-                      identity={`${identity}:${imageUrl}`}
-                      alt={card.title}
-                      className={landscape ? "aspect-video" : "aspect-[2/3]"}
-                      onMissing={() =>
-                        setMissingThumbs((current) => new Set(current).add(identity))
-                      }
-                    />
-                  ) : (
-                    <div
-                      className={cn(
-                        "grid place-items-center bg-bg-subtle p-2 text-center text-sm font-medium",
-                        landscape ? "aspect-video" : "aspect-[2/3]",
-                      )}
-                    >
-                      {card.title}
-                    </div>
-                  )
-                }
-                caption={
-                  creator ? (
-                    <p className="px-0.5 text-xs break-words text-fg-muted">
-                      {t("by {creator}", { creator })}
-                    </p>
-                  ) : null
-                }
-              />
-            ))}
+            {galleryCards.map(
+              ({ card, identity, imageUrl, creator, describeSrc, placeholderSrc }) => (
+                <ArtworkGalleryTile
+                  key={identity}
+                  action={{
+                    "aria-label": creator
+                      ? t("{title} by {creator}", { title: card.title, creator })
+                      : card.title,
+                    onClick: (event) => {
+                      event.currentTarget.focus({ preventScroll: true });
+                      openCard(card);
+                    },
+                  }}
+                  selected={Boolean(card.application)}
+                  marker={card.application ? t("Applied") : null}
+                  image={
+                    imageUrl ? (
+                      <MediuxThumbnail
+                        src={imageUrl}
+                        identity={`${identity}:${imageUrl}`}
+                        alt={card.title}
+                        describeSrc={describeSrc}
+                        placeholderSrc={placeholderSrc}
+                        requireCreator={Boolean(describeSrc && !creator)}
+                        onCreator={(username) =>
+                          setThumbCreators((previous) => ({ ...previous, [identity]: username }))
+                        }
+                        className={landscape ? "aspect-video" : "aspect-[2/3]"}
+                        onMissing={() =>
+                          setMissingThumbs((current) => new Set(current).add(identity))
+                        }
+                      />
+                    ) : (
+                      <div
+                        className={cn(
+                          "grid place-items-center bg-bg-subtle p-2 text-center text-sm font-medium",
+                          landscape ? "aspect-video" : "aspect-[2/3]",
+                        )}
+                      >
+                        {card.title}
+                      </div>
+                    )
+                  }
+                  caption={
+                    creator ? (
+                      <p className="px-0.5 text-xs break-words text-fg-muted">
+                        {t("by {creator}", { creator })}
+                      </p>
+                    ) : null
+                  }
+                />
+              ),
+            )}
           </ArtworkGallery>
         )}
         {cursor ? (
@@ -986,7 +1015,7 @@ function AssetChooser({
         const missingOpen = showMissing.has(section.key);
         const missingId = `${panelId}-${section.key}-missing`;
         const tiles = (items: MediuxAsset[]) => (
-          <ul className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+          <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3">
             {items.map((asset) => (
               <AssetTile
                 key={asset.id}
@@ -1077,7 +1106,7 @@ function AssetTile({
   const record = asset.reason === "pasted";
   const creator = asset.mediuxAttribution?.creatorUsername ?? asset.creator?.username;
   return (
-    <li className={cn("min-w-0 space-y-1", landscape && "sm:col-span-2")}>
+    <li className={cn("min-w-0 space-y-1", landscape && "col-span-2")}>
       <div
         className={cn(
           "relative block overflow-hidden rounded-lg border-2",
@@ -1103,6 +1132,7 @@ function AssetTile({
         {creator ? (
           <MediuxThumbnail
             src={asset.imageUrl}
+            placeholderSrc={asset.placeholderUrl}
             identity={asset.id}
             alt={asset.targetLabel}
             className={landscape ? "aspect-video" : "aspect-[2/3]"}

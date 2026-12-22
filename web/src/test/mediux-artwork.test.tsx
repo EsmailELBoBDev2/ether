@@ -124,6 +124,65 @@ describe("MediUX sets in the Title artwork drawer", () => {
     expect(within(gallery).getByText("Applied")).toBeVisible();
   });
 
+  it("loads the small provider rendition and swaps it for a credited gallery image", async () => {
+    vi.stubGlobal("IntersectionObserver", undefined);
+    try {
+      const api = "/ether/api/artwork/mediux/thumbnails/movie/18492";
+      const descriptor = "/artwork/mediux/thumbnails/movie/18492";
+      const image = "/artwork/mediux/thumbnails/representative/fixture";
+      const { drawer, fake } = await openTitleArtwork((_method, path, _body, query) => {
+        if (path === "/artwork/mediux/sets") {
+          return {
+            sets: [
+              {
+                setId: "18492",
+                setType: "movie",
+                title: "The Salt Hours",
+                creator: { username: "Set Author" },
+                counts: {},
+                thumbs: [
+                  {
+                    kind: "poster",
+                    label: "Poster",
+                    imageUrl: api,
+                    describeUrl: api + "?describe=1",
+                  },
+                ],
+              },
+            ],
+          };
+        }
+        if (path === descriptor && query.get("describe") === "1") {
+          return {
+            imageUrl: "/ether/api" + image,
+            placeholderUrl: "/ether/api" + image + "?size=placeholder",
+            creatorUsername: "Poster Artist",
+          };
+        }
+        if (path === image) {
+          return new Response("image", { headers: { "Content-Type": "image/png" } });
+        }
+      });
+      const gallery = await within(drawer).findByRole("group", { name: "MediUX sets" }, WAIT);
+      expect(
+        await within(gallery).findByRole("button", { name: "The Salt Hours by Poster Artist" }),
+      ).toBeVisible();
+      expect(within(gallery).getByText("by Poster Artist")).toBeVisible();
+      const finalImage = await within(gallery).findByRole("img", { name: "The Salt Hours" }, WAIT);
+      expect(gallery.querySelector('img[aria-hidden="true"]')).toBeInTheDocument();
+      fireEvent.load(finalImage);
+      expect(gallery.querySelector('img[aria-hidden="true"]')).toBeNull();
+      expect(calls(fake, "GET", descriptor)).toHaveLength(1);
+      expect(calls(fake, "GET", image).map(({ path }) => path)).toEqual([
+        image + "?size=placeholder",
+        image,
+      ]);
+      expect(calls(fake, "POST", "/artwork/mediux/preview")).toHaveLength(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("checks an applied set and selects changed assets for review without applying them", async () => {
     const updatedAsset = {
       id: "18492:poster",

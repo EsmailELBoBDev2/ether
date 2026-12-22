@@ -48,7 +48,7 @@ type DesignLayers struct {
 
 // ArtFrame zooms and shifts the base artwork before shades and badges paint.
 type ArtFrame struct {
-	Zoom   float64 `json:"zoom,omitempty"`   // 0.8..2.0 (0 treated as 1.0)
+	Zoom   float64 `json:"zoom,omitempty"`   // 1.0..2.0, with extra zoom to cover panning (0 treated as 1.0)
 	ShiftX float64 `json:"shiftX,omitempty"` // -0.5..0.5 fraction of width
 	ShiftY float64 `json:"shiftY,omitempty"` // -0.5..0.5 fraction of height
 }
@@ -628,57 +628,52 @@ func dimArt(img *image.RGBA, gain float64) {
 	}
 }
 
-// applyArtFrame zooms and shifts the base artwork in place, filling exposed
-// edges with opaque black.
+// applyArtFrame pans and zooms the artwork in place. The requested pan stays
+// fixed while the zoom grows just enough to cover all edges.
 func applyArtFrame(dst *image.RGBA, frame *ArtFrame) {
 	if !frame.active() {
 		return
 	}
-	zoom := frame.Zoom
-	if zoom == 0 {
-		zoom = 1
-	}
 	b := dst.Bounds()
 	w, h := b.Dx(), b.Dy()
 	if w <= 0 || h <= 0 {
+		return
+	}
+	dx := int(math.Round(frame.ShiftX * float64(w)))
+	dy := int(math.Round(frame.ShiftY * float64(h)))
+	minW := w + 2*max(dx, -dx)
+	minH := h + 2*max(dy, -dy)
+	zoom := max(frame.Zoom, float64(minW)/float64(w), float64(minH)/float64(h))
+	zw := max(minW, int(math.Round(float64(w)*zoom)))
+	zh := max(minH, int(math.Round(float64(h)*zoom)))
+	if zw == w && zh == h {
 		return
 	}
 	src := image.NewRGBA(image.Rect(0, 0, w, h))
 	draw.Draw(src, src.Bounds(), dst, b.Min, draw.Src)
-	draw.Draw(dst, b, image.NewUniform(color.RGBA{A: 255}), image.Point{}, draw.Src)
-
-	zw := max(1, int(math.Round(float64(w)*zoom)))
-	zh := max(1, int(math.Round(float64(h)*zoom)))
-	dx := int(math.Round(frame.ShiftX * float64(w)))
-	dy := int(math.Round(frame.ShiftY * float64(h)))
 	target := image.Rect((w-zw)/2+dx, (h-zh)/2+dy, (w-zw)/2+dx+zw, (h-zh)/2+dy+zh).Add(b.Min)
-	clipped := b.Intersect(target)
-	if clipped.Empty() {
-		return
-	}
-	if zw == w && zh == h {
-		draw.Draw(dst, clipped, src, clipped.Min.Sub(target.Min), draw.Src)
-		return
-	}
 	xdraw.ApproxBiLinear.Scale(dst, target, src, src.Bounds(), draw.Src, nil)
 }
 
-// paintPosterBorder draws a solid border along all four edges of dst.
-func paintPosterBorder(dst *image.RGBA, border *BorderLayer) {
-	if border == nil || border.Width <= 0 {
-		return
+func (border *BorderLayer) inset(bounds image.Rectangle) int {
+	if border == nil || border.Width <= 0 || bounds.Empty() {
+		return 0
 	}
+	w, h := bounds.Dx(), bounds.Dy()
+	px := max(1, int(math.Round(float64(border.Width)*float64(w)/500)))
+	return min(px, (min(w, h)-1)/2)
+}
+
+func (border *BorderLayer) hexColor() string {
+	if border.Color == "" {
+		return "#ffffff"
+	}
+	return border.Color
+}
+
+// paintPosterBorder fills the reserved inset on all four poster edges.
+func paintPosterBorder(dst *image.RGBA, px int, hexColor string) {
 	b := dst.Bounds()
-	w, h := b.Dx(), b.Dy()
-	if w <= 0 || h <= 0 {
-		return
-	}
-	px := max(1, int(math.Round(float64(border.Width)*float64(w)/500.0)))
-	px = min(px, min(w/2, h/2))
-	hexColor := border.Color
-	if hexColor == "" {
-		hexColor = "#ffffff"
-	}
 	col := parseHexAccent(hexColor)
 	col.A = 255
 	uniform := image.NewUniform(col)
@@ -727,22 +722,7 @@ func paintLogoBoxImage(dst *image.RGBA, src image.Image, box LogoBox, posterAcce
 	if ink.Empty() {
 		return
 	}
-	switch box.ColorMode {
-	case "white":
-		src = recolorLogo(rgba, color.NRGBA{R: 255, G: 255, B: 255, A: 255})
-	case "match":
-		accent := posterAccent
-		accent.A = 255
-		src = recolorLogo(rgba, accent)
-	case "hex":
-		hexColor := box.ColorHex
-		if hexColor == "" {
-			hexColor = "#ffffff"
-		}
-		col := parseHexAccent(hexColor)
-		col.A = 255
-		src = recolorLogo(rgba, col)
-	}
+	src = tintStudioLogo(src, rgba, box, posterAccent)
 	W, H := float64(dst.Bounds().Dx()), float64(dst.Bounds().Dy())
 	capH := box.CapHeight
 	if capH == 0 {
@@ -788,6 +768,28 @@ func paintLogoBoxImage(dst *image.RGBA, src image.Image, box LogoBox, posterAcce
 		paintLogoShadow(dst, logo, box.Shadow)
 	}
 	xdraw.CatmullRom.Scale(dst, rect, src, ink, draw.Over, nil)
+}
+
+func tintStudioLogo(src image.Image, rgba *image.RGBA, box LogoBox, posterAccent color.NRGBA) image.Image {
+	var ink color.NRGBA
+	switch box.ColorMode {
+	case "white":
+		ink = color.NRGBA{R: 255, G: 255, B: 255, A: 255}
+	case "match":
+		ink = posterAccent
+	case "hex":
+		hexColor := box.ColorHex
+		if hexColor == "" {
+			hexColor = "#ffffff"
+		}
+		ink = parseHexAccent(hexColor)
+	default:
+		return src
+	}
+	if rgba == nil {
+		rgba = toRGBA(src)
+	}
+	return recolorLogo(rgba, ink)
 }
 
 func toRGBA(src image.Image) *image.RGBA {

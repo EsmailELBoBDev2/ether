@@ -452,7 +452,8 @@ type canvasPreview struct {
 	numericAgeText   string
 	AgeStylePreviews map[string]string `json:"ageStylePreviews,omitempty"`
 	landscape        bool
-	Base             string        `json:"base"` // data:image/jpeg;base64,...
+	Base             string        `json:"base"`             // data:image/jpeg;base64,...
+	Border           *BorderLayer  `json:"border,omitempty"` // width in output pixels
 	Width            int           `json:"width"`
 	Height           int           `json:"height"`
 	Tint             string        `json:"tint,omitempty"`         // #rrggbb sampled dark tint
@@ -506,7 +507,7 @@ func paintStudioLayers(ctx context.Context, dst *image.RGBA, design *CanvasDesig
 	under := dst
 	if preview != nil && slices.ContainsFunc(layers, func(l studioLayer) bool { return l.paintOver != nil }) {
 		under = image.NewRGBA(dst.Bounds())
-		copy(under.Pix, dst.Pix)
+		draw.Draw(under, under.Bounds(), dst, dst.Bounds().Min, draw.Src)
 	}
 	w, h := dst.Bounds().Dx(), dst.Bounds().Dy()
 	if preview != nil {

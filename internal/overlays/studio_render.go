@@ -578,7 +578,7 @@ func (s *Service) planTopZoneWithPreview(w, h int, elements PosterElements, cfg 
 			if len(cand.tokens) == 0 {
 				return 0, 0, 0, 0, 0, "", nil, false, nil
 			}
-			fs = math.Max(8.5, 9.8*scale*fontScale)
+			fs = math.Max(10, 16*scale*fontScale)
 			face, ferr := s.renderFace(fs)
 			if ferr != nil {
 				return 0, 0, 0, 0, 0, "", nil, false, ferr
@@ -586,12 +586,11 @@ func (s *Service) planTopZoneWithPreview(w, h int, elements PosterElements, cfg 
 			defer face.Close()
 			gap := max(4, sc(6*fontScale))
 			padX = max(6, sc(8*fontScale))
-			height = max(36, sc(44*fontScale))
+			height = max(36, sc(42*fontScale))
 			minTileW := max(36, sc(46*fontScale))
 			totalW := 0
 			for i, tok := range cand.tokens {
-				primary, _ := qualityEmblemParts(tok)
-				tw := max(qualityBrandWidth(tok, max(14, sc(16*fontScale))), font.MeasureString(face, primary).Ceil()) + 2*padX
+				tw := qualityInlineWidth(face, tok, max(14, sc(16*fontScale)), max(3, sc(5*fontScale))) + 2*padX
 				cw := max(minTileW, tw)
 				if i > 0 {
 					totalW += gap
@@ -603,7 +602,7 @@ func (s *Service) planTopZoneWithPreview(w, h int, elements PosterElements, cfg 
 			if len(cand.tokens) == 0 {
 				return 0, 0, 0, 0, 0, "", nil, false, nil
 			}
-			fs = math.Max(9.0, 10.8*scale*fontScale)
+			fs = math.Max(10, 14*scale*fontScale)
 			face, ferr := s.renderFace(fs)
 			if ferr != nil {
 				return 0, 0, 0, 0, 0, "", nil, false, ferr
@@ -627,7 +626,7 @@ func (s *Service) planTopZoneWithPreview(w, h int, elements PosterElements, cfg 
 			if len(cand.tokens) == 0 {
 				return 0, 0, 0, 0, 0, "", nil, false, nil
 			}
-			fs = math.Max(9.0, 10.8*scale*fontScale)
+			fs = math.Max(10, 14*scale*fontScale)
 			face, ferr := s.renderFace(fs)
 			if ferr != nil {
 				return 0, 0, 0, 0, 0, "", nil, false, ferr
@@ -922,6 +921,33 @@ func scoreTierColor(score float64, palette string, sampledAccent, customAccent c
 }
 
 func (s *Service) paintStudio(ctx context.Context, dst *image.RGBA, elements PosterElements, _ []string, logoBytes []byte, cfg Settings) error {
+	var border *BorderLayer
+	if cfg.Layers != nil {
+		applyArtFrame(dst, cfg.Layers.Frame)
+		dimArt(dst, cfg.Layers.ArtGain)
+		border = cfg.Layers.Border
+	}
+	px := border.inset(dst.Bounds())
+	if px == 0 {
+		return s.paintStudioInterior(ctx, dst, elements, logoBytes, cfg)
+	}
+
+	// All artwork layers, including user placements, share the interior's
+	// origin. The rebased view shares the rendered poster's pixels and stride.
+	inner := dst.SubImage(dst.Bounds().Inset(px)).(*image.RGBA)
+	inner.Rect = inner.Rect.Sub(inner.Rect.Min)
+	hexColor := border.hexColor()
+	if preview, _ := ctx.Value(canvasPreviewKey{}).(*canvasPreview); preview != nil {
+		preview.Border = &BorderLayer{Width: px, Color: hexColor}
+	}
+	if err := s.paintStudioInterior(ctx, inner, elements, logoBytes, cfg); err != nil {
+		return err
+	}
+	paintPosterBorder(dst, px, hexColor)
+	return nil
+}
+
+func (s *Service) paintStudioInterior(ctx context.Context, dst *image.RGBA, elements PosterElements, logoBytes []byte, cfg Settings) error {
 	w, h := dst.Bounds().Dx(), dst.Bounds().Dy()
 	if w <= 0 || h <= 0 {
 		return nil
@@ -936,10 +962,6 @@ func (s *Service) paintStudio(ctx context.Context, dst *image.RGBA, elements Pos
 	preview, _ := ctx.Value(canvasPreviewKey{}).(*canvasPreview)
 	isPreview := preview != nil
 
-	if cfg.Layers != nil {
-		applyArtFrame(dst, cfg.Layers.Frame)
-		dimArt(dst, cfg.Layers.ArtGain)
-	}
 	tint, posterAccent := samplePosterColor(dst)
 	if preview != nil {
 		preview.Tint = formatHexColor(tint)
@@ -1060,6 +1082,9 @@ func (s *Service) paintStudio(ctx context.Context, dst *image.RGBA, elements Pos
 		logo := titleLogo
 		if cfg.ArtworkMode == ArtworkModeTextless && len(logoBytes) > 0 {
 			logo = decodeLandscapeLogo(logoBytes)
+			if logo != nil && exact.Logo != nil {
+				logo = tintStudioLogo(logo, nil, *exact.Logo, posterAccent)
+			}
 		}
 		content := landscapelook.Content{Label: topPlan.ribbonText, Logo: logo}
 		if cfg.Details {
@@ -1274,13 +1299,6 @@ func (s *Service) paintStudio(ctx context.Context, dst *image.RGBA, elements Pos
 	if elements.Frame != nil {
 		addBuiltin("status-frame", "status-frame", false, func(target *image.RGBA) error {
 			return s.paintStatusFrame(target, cfg.StatusFrame, elements.Frame, sc, scale)
-		})
-	}
-	if cfg.Layers != nil && cfg.Layers.Border != nil && cfg.Layers.Border.Width > 0 {
-		border := *cfg.Layers.Border
-		addBuiltin("border", "border", false, func(target *image.RGBA) error {
-			paintPosterBorder(target, &border)
-			return nil
 		})
 	}
 	return paintStudioLayers(ctx, dst, cfg.Canvas, layers)
@@ -1803,33 +1821,16 @@ func (s *Service) paintPlannedQuality(ctx context.Context, dst *image.RGBA, plan
 		defer face.Close()
 		gap := max(4, int(math.Round(6*scale)))
 		radius := max(5, int(math.Round(7*scale)))
-		iconH := max(11, int(math.Round(13*scale)))
-		iconGap := max(3, int(math.Round(4*scale)))
 		rightX := plan.qualityRect.Max.X
 		for i := len(plan.qualityChips) - 1; i >= 0; i-- {
 			tok := plan.qualityChips[i]
-			glyph := loadQualityGlyph(ctx, tok, iconH)
-			iconExtra := 0
-			if glyph != nil {
-				iconExtra = iconH + iconGap
-			}
-			textW := font.MeasureString(face, tok).Ceil()
-			cw := textW + iconExtra + 2*plan.qualityPadX
+			cw := font.MeasureString(face, tok).Ceil() + 2*plan.qualityPadX
 			r := image.Rect(rightX-cw, plan.qualityRect.Min.Y, rightX, plan.qualityRect.Max.Y)
 			chipFill, chipBorder, chipInk := qualityChipColors(tok, tint)
 			drawSoftDropShadow(dst, r, radius, max(2, int(math.Round(2*scale))), 120)
 			rounded(dst, r, radius, chipBorder)
 			rounded(dst, r.Inset(1), max(1, radius-1), chipFill)
-			if glyph != nil {
-				gx := r.Min.X + plan.qualityPadX + (iconH-glyph.Bounds().Dx())/2
-				gy := r.Min.Y + (r.Dy()-glyph.Bounds().Dy())/2
-				gRect := image.Rectangle{Min: image.Pt(gx, gy), Max: image.Pt(gx+glyph.Bounds().Dx(), gy+glyph.Bounds().Dy())}
-				draw.DrawMask(dst, gRect, image.NewUniform(chipInk), image.Point{}, glyph, glyph.Bounds().Min, draw.Over)
-				textRect := image.Rect(r.Min.X+plan.qualityPadX+iconExtra, r.Min.Y, r.Max.X-plan.qualityPadX, r.Max.Y)
-				drawCenteredText(dst, face, tok, textRect, chipInk)
-			} else {
-				drawCenteredText(dst, face, tok, r, chipInk)
-			}
+			drawCenteredText(dst, face, tok, r, chipInk)
 			rightX -= cw + gap
 		}
 	case QualityStyleMediaBadges:
@@ -1838,21 +1839,14 @@ func (s *Service) paintPlannedQuality(ctx context.Context, dst *image.RGBA, plan
 			return err
 		}
 		defer face.Close()
-		subFace, err := s.renderFace(math.Max(6.5, plan.qualityFont*0.68))
-		if err != nil {
-			return err
-		}
-		defer subFace.Close()
 		sc := func(v float64) int { return max(1, int(math.Round(v*plan.qualityScale))) }
 		gap, radius := max(4, sc(6)), max(6, sc(8))
-		iconH := max(14, sc(16))
+		iconH, iconGap := max(14, sc(16)), max(3, sc(5))
 		barH := max(2, sc(2.5))
 		rightX := plan.qualityRect.Max.X
 		for i := len(plan.qualityChips) - 1; i >= 0; i-- {
 			tok := plan.qualityChips[i]
-			primary, secondary := qualityEmblemParts(tok)
-			brandWidth := qualityBrandWidth(tok, iconH)
-			contentWidth := max(brandWidth, font.MeasureString(face, primary).Ceil())
+			contentWidth := qualityInlineWidth(face, tok, iconH, iconGap)
 			width := max(max(36, sc(46)), contentWidth+2*plan.qualityPadX)
 			rect := image.Rect(rightX-width, plan.qualityRect.Min.Y, rightX, plan.qualityRect.Max.Y)
 			accent := qualityAccentColor(tok)
@@ -1863,22 +1857,7 @@ func (s *Service) paintPlannedQuality(ctx context.Context, dst *image.RGBA, plan
 			bar := image.Rect(inner.Min.X+2, inner.Min.Y, inner.Max.X-2, inner.Min.Y+barH)
 			draw.Draw(dst, bar, image.NewUniform(accent), image.Point{}, draw.Over)
 			content := image.Rect(inner.Min.X+2, bar.Max.Y, inner.Max.X-2, inner.Max.Y)
-			glyph := loadQualityGlyph(ctx, tok, iconH)
-			switch {
-			case brandWidth != 0 && glyph != nil:
-				paintQualityGlyph(dst, content, glyph, ink)
-			case glyph != nil:
-				iconRect := image.Rect(content.Min.X, content.Min.Y+1, content.Max.X, content.Min.Y+1+iconH)
-				paintQualityGlyph(dst, iconRect, glyph, accent)
-				label := image.Rect(content.Min.X, iconRect.Max.Y, content.Max.X, content.Max.Y)
-				if secondary != "" && label.Dy() >= 18 {
-					drawCenteredText(dst, subFace, secondary, image.Rect(label.Min.X, label.Max.Y-8, label.Max.X, label.Max.Y), ink)
-					label.Max.Y -= 8
-				}
-				drawCenteredText(dst, face, primary, label, ink)
-			default:
-				drawCenteredText(dst, face, primary, content, ink)
-			}
+			paintQualityInline(ctx, dst, content, face, tok, iconH, iconGap, accent, ink)
 			rightX -= width + gap
 		}
 	case QualityStyleGlassStack, QualityStyleMinimalIcons:
@@ -2427,9 +2406,11 @@ func (s *Service) planStudioPillRow(w, h int, elements PosterElements, cfg Setti
 		face.Close()
 		// Lay out the explicit order from the top of the strip, then anchor
 		// the last row at the bottom of the poster.
-		offset := h - margin - pillH - y
-		for i := range items {
-			items[i].rect = items[i].rect.Add(image.Pt(0, offset))
+		if cfg.RatingLayout != RatingLayoutOutlined || cfg.Position != "top" {
+			offset := h - margin - pillH - y
+			for i := range items {
+				items[i].rect = items[i].rect.Add(image.Pt(0, offset))
+			}
 		}
 		if len(items) > len(bestItems) {
 			bestItems, bestFS, bestPadX, bestMarker = items, fs, padX, markerW

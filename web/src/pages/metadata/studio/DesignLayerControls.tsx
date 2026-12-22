@@ -474,7 +474,7 @@ export function PosterFramingControls({
             label={t("Zoom")}
             ariaLabel={t("Poster zoom")}
             value={Math.round(frame.zoom * 100)}
-            min={80}
+            min={100}
             max={200}
             step={1}
             unit="%"

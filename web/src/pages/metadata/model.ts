@@ -5,7 +5,15 @@ export type ArtworkMode = "" | "original" | "textless" | "textless_only";
 export type LogoSize = "" | "small" | "medium" | "large";
 export type VignetteMode = "" | "none" | "dark" | "tinted";
 export type RatingLayout =
-  "" | "pills" | "outlined_pills" | "frosted_bar" | "score_bar" | "minimalist" | "clean" | "info_strip" | "off";
+  | ""
+  | "pills"
+  | "outlined_pills"
+  | "frosted_bar"
+  | "score_bar"
+  | "minimalist"
+  | "clean"
+  | "info_strip"
+  | "off";
 export type RatingPalette = "" | "tiered" | "poster" | "accent";
 export type RibbonShape =
   "" | "pill" | "notch" | "sash" | "banner" | "top_strip" | "bottom_strip" | "off";
@@ -151,6 +159,7 @@ export type AgeStylePreviews = Partial<Record<AgeStyleCard, string>>;
 
 export type CanvasPreviewResponse = {
   ageStylePreviews?: AgeStylePreviews;
+  border?: { width: number; color: string };
   base: string;
   width: number;
   height: number;
@@ -429,7 +438,8 @@ export function inferOverlaysEnabled(s: Overlays): boolean {
   if (
     !isHidden("vignette") &&
     [s.layers?.topShade, s.layers?.bottomShade].some((shade) => shade?.matte && shade.opacity > 0)
-  ) return true;
+  )
+    return true;
   if (s.status && s.ribbonShape !== "off" && !isHidden("ribbon")) return true;
   if (s.quality && s.qualityStyle !== "off" && !isHidden("marks")) return true;
   if (

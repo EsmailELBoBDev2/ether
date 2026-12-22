@@ -3,8 +3,10 @@ package overlays
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"image"
 	"image/color"
+	"image/draw"
 	"image/png"
 	"reflect"
 	"testing"
@@ -114,21 +116,33 @@ func TestShadeBandMatteSolidBaseAndFade(t *testing.T) {
 
 func TestArtFrameShiftAndBorderAndValidation(t *testing.T) {
 	dst := image.NewRGBA(image.Rect(0, 0, 100, 150))
-	for y := range 150 {
-		for x := range 100 {
-			dst.SetRGBA(x, y, color.RGBA{R: 120, G: 180, B: 220, A: 255})
+	for _, size := range []image.Point{{X: 100, Y: 150}, {X: 150, Y: 85}} {
+		for _, frame := range []ArtFrame{
+			{Zoom: 1, ShiftY: -.04},
+			{Zoom: 1.1, ShiftX: -.50, ShiftY: .50},
+			{Zoom: 1, ShiftX: .10, ShiftY: -.15},
+			{Zoom: .8},
+		} {
+			img := image.NewRGBA(image.Rectangle{Max: size})
+			for y := range size.Y {
+				for x := range size.X {
+					img.SetRGBA(x, y, color.RGBA{R: uint8(40 + y), G: uint8(40 + x), B: 220, A: 255})
+				}
+			}
+			applyArtFrame(img, &frame)
+			for _, p := range []image.Point{{}, {X: size.X - 1}, {Y: size.Y - 1}, size.Sub(image.Pt(1, 1))} {
+				if got := img.RGBAAt(p.X, p.Y); got.A != 255 || got.B != 220 {
+					t.Fatalf("%v frame %+v exposed artwork edge at %v: %+v", size, frame, p, got)
+				}
+			}
+			if frame.ShiftY < 0 && img.RGBAAt(size.X/2, size.Y/2).R <= uint8(40+size.Y/2) {
+				t.Fatalf("negative shift didn't move artwork upwards: %+v", frame)
+			}
 		}
 	}
-	applyArtFrame(dst, &ArtFrame{Zoom: 1, ShiftY: -0.10})
-	// Bottom rows exposed by shifting upward should be filled black.
-	if got := dst.RGBAAt(50, 148); got.R != 0 || got.G != 0 || got.B != 0 {
-		t.Fatalf("exposed bottom pixel = %+v, want black", got)
-	}
-	if got := dst.RGBAAt(50, 10); got.R != 120 {
-		t.Fatalf("shifted art pixel = %+v, want original color", got)
-	}
 
-	paintPosterBorder(dst, &BorderLayer{Width: 10, Color: "#ff0000"})
+	border := &BorderLayer{Width: 10, Color: "#ff0000"}
+	paintPosterBorder(dst, border.inset(dst.Bounds()), border.hexColor())
 	if got := dst.RGBAAt(0, 0); got.R != 255 || got.G != 0 || got.B != 0 {
 		t.Fatalf("border corner pixel = %+v, want red", got)
 	}
@@ -144,6 +158,74 @@ func TestArtFrameShiftAndBorderAndValidation(t *testing.T) {
 	}
 	if err := validateDesignLayers(&DesignLayers{BottomShade: &ShadeBand{Matte: 0.9, Height: 0.2, Opacity: 1}}); err == nil {
 		t.Fatal("expected out-of-range matte error")
+	}
+}
+
+func TestStudioBorderReservesInteriorForEdgeLayers(t *testing.T) {
+	svc := New(nil, Options{})
+	defer svc.Close()
+	elements := PosterElements{
+		StatusLabels:  []string{"NEW RELEASE"},
+		QualityTokens: []string{"4K", "DV", "ATMOS"},
+		RatingLabels:  []string{"8.6"},
+	}
+	ink := color.RGBA{R: 212, G: 34, B: 77, A: 255}
+	for _, size := range []image.Point{{X: 342, Y: 513}, {X: 500, Y: 750}, {X: 960, Y: 540}} {
+		for _, width := range []int{1, 8, 40} {
+			for _, ribbon := range []string{RibbonShapeNotch, RibbonShapeTop, RibbonShapeBottom, RibbonShapeSash} {
+				t.Run(fmt.Sprintf("%dx%d/%d/%s", size.X, size.Y, width, ribbon), func(t *testing.T) {
+					dst := image.NewRGBA(image.Rectangle{Max: size})
+					border := &BorderLayer{Width: width, Color: "#d4224d"}
+					px := border.inset(dst.Bounds())
+					inset := dst.Bounds().Inset(px)
+					base := image.NewRGBA(image.Rectangle{Max: inset.Size()})
+					fill := image.NewUniform(color.RGBA{R: 57, G: 74, B: 113, A: 255})
+					draw.Draw(dst, dst.Bounds(), fill, image.Point{}, draw.Src)
+					draw.Draw(base, base.Bounds(), fill, image.Point{}, draw.Src)
+					cfg := Settings{Enabled: true, Status: true, Quality: true, Ratings: true,
+						QualityStyle: QualityStyleBookmark, RatingLayout: RatingLayoutOutlined,
+						Vignette: VignetteDark, RibbonShape: ribbon,
+						Canvas: &CanvasDesign{Shape: "frame"}, Landscape: size.X > size.Y,
+					}
+					if err := svc.paintStudio(t.Context(), base, elements, nil, nil, cfg); err != nil {
+						t.Fatal(err)
+					}
+					cfg.Layers = &DesignLayers{Border: border}
+					if err := svc.paintStudio(t.Context(), dst, elements, nil, nil, cfg); err != nil {
+						t.Fatal(err)
+					}
+					for y := range size.Y {
+						for x := range size.X {
+							p := image.Pt(x, y)
+							want := ink
+							if p.In(inset) {
+								want = base.RGBAAt(x-px, y-px)
+							}
+							if got := dst.RGBAAt(x, y); got != want {
+								t.Fatalf("pixel %v = %v, want %v", p, got, want)
+							}
+						}
+					}
+
+					if ribbon == RibbonShapeNotch {
+						preview := &canvasPreview{landscape: cfg.Landscape}
+						ctx := context.WithValue(t.Context(), canvasPreviewKey{}, preview)
+						if err := svc.paintStudio(ctx, dst, elements, nil, nil, cfg); err != nil {
+							t.Fatal(err)
+						}
+						if preview.Border == nil || preview.Border.Width != px ||
+							preview.Width != inset.Dx() || preview.Height != inset.Dy() {
+							t.Fatalf("preview did not reserve the same border: %+v, %dx%d", preview.Border, preview.Width, preview.Height)
+						}
+						for _, layer := range preview.Layers {
+							if (layer.ID == "ribbon" || layer.ID == "marks") && layer.NaturalY != 0 {
+								t.Fatalf("%s no longer meets the top of the interior: %v", layer.ID, layer.NaturalY)
+							}
+						}
+					}
+				})
+			}
+		}
 	}
 }
 
@@ -188,8 +270,8 @@ func TestLogoBoxRecolorAndAlign(t *testing.T) {
 func TestStudioFramingSettingsRoundTrip(t *testing.T) {
 	ctx := t.Context()
 	db := store.OpenTest(t)
-	original := solidPNGBytes(t, 50, 75, color.NRGBA{R: 40, G: 70, B: 100, A: 255})
-	textless := solidPNGBytes(t, 50, 75, color.NRGBA{R: 10, G: 150, B: 80, A: 255})
+	original := solidPNGBytes(t, 500, 750, color.NRGBA{R: 40, G: 70, B: 100, A: 255})
+	textless := solidPNGBytes(t, 500, 750, color.NRGBA{R: 10, G: 150, B: 80, A: 255})
 	svc := New(db, Options{Images: staticOverlayImages{images: map[string][]byte{
 		"/original.png": original,
 		"/textless.png": textless,
@@ -300,7 +382,7 @@ func TestCreditsIconsValidateAndRender(t *testing.T) {
 
 func TestQualityIconStylesValidateAndRender(t *testing.T) {
 	ctx := context.Background()
-	tokens := []string{"4K", "1080P", "DV", "HDR10+", "ATMOS", "REMUX"}
+	tokens := []string{"1080P", "DV", "HDR10+", "ATMOS", "REMUX"}
 	for _, tok := range tokens {
 		glyph := loadQualityGlyph(ctx, tok, 20)
 		if glyph == nil || alphaBounds(toRGBA(glyph)).Empty() {
@@ -308,17 +390,14 @@ func TestQualityIconStylesValidateAndRender(t *testing.T) {
 		}
 	}
 
-	for _, tok := range []string{"DTS:X", "IMAX"} {
+	for _, tok := range []string{"4K", "DTS:X", "IMAX"} {
 		if loadQualityGlyph(ctx, tok, 20) != nil {
 			t.Fatalf("%s should use a plain text label", tok)
 		}
 	}
 
-	poster := solidPNGBytes(t, 200, 300, color.NRGBA{R: 25, G: 35, B: 55, A: 255})
-	svc := New(nil, Options{
-		Images: staticOverlayImages{images: map[string][]byte{"/p.png": poster}},
-	})
-	title := &core.Title{Key: core.MovieKey(101), Type: core.TypeMovie, Title: "Icon Test", PosterPath: "/p.png"}
+	svc := New(nil, Options{})
+	defer svc.Close()
 	styles := []string{
 		QualityStyleIconRow,
 		QualityStyleMediaBadges,
@@ -340,19 +419,36 @@ func TestQualityIconStylesValidateAndRender(t *testing.T) {
 			QualityTokens: []string{"4K", "DV", "ATMOS"},
 			StatusLabels:  []string{"NEW"},
 		}
-		plan, err := svc.planTopZone(500, 750, elems, cfg, 1.0)
-		if err != nil {
-			t.Fatalf("planTopZone(%q): %v", style, err)
+		for _, w := range []int{250, 500} {
+			h := w * 3 / 2
+			scale := float64(w) / 500
+			plan, err := svc.planTopZone(w, h, elems, cfg, scale)
+			if err != nil || plan.qualityRect.Empty() || plan.qualityRect.Overlaps(plan.ribbonRect) {
+				t.Fatalf("style %q at %d px doesn't fit: quality=%v ribbon=%v err=%v", style, w, plan.qualityRect, plan.ribbonRect, err)
+			}
+			dst := image.NewRGBA(image.Rect(0, 0, w, h))
+			if err := svc.paintStudio(ctx, dst, elems, nil, nil, cfg); err != nil || alphaBounds(dst).Empty() {
+				t.Fatalf("paint %s at %d px: %v", style, w, err)
+			}
 		}
-		if plan.qualityRect.Empty() {
-			t.Fatalf("style %q produced empty qualityRect", style)
-		}
-		if !plan.ribbonRect.Empty() && plan.qualityRect.Overlaps(plan.ribbonRect) {
-			t.Fatalf("style %q qualityRect %v overlaps ribbonRect %v", style, plan.qualityRect, plan.ribbonRect)
-		}
-		data, ct, err := svc.PosterSized(context.WithValue(ctx, previewSettingsKey{}, cfg), nil, title, "en", 500)
-		if err != nil || len(data) == 0 || ct == "" {
-			t.Fatalf("style %q render failed: len=%d ct=%q err=%v", style, len(data), ct, err)
+	}
+}
+
+func TestOutlinedRatingPillsHonorPlacement(t *testing.T) {
+	s := New(nil, Options{})
+	defer s.Close()
+	cfg := Settings{
+		Ratings: true, RatingStyle: "combined", RatingLayout: RatingLayoutOutlined,
+	}
+	elements := PosterElements{RatingLabels: []string{"8.6"}}
+	for _, position := range []string{"top", "bottom"} {
+		cfg.Position = position
+		for _, w := range []int{250, 500} {
+			h := w * 3 / 2
+			items, _, _, _, err := s.planStudioPillRow(w, h, elements, cfg, false, float64(w)/500)
+			if err != nil || len(items) != 1 || (items[0].rect.Min.Y < h/2) != (position == "top") {
+				t.Fatalf("%s placement at %dpx: %v, %v", position, w, items, err)
+			}
 		}
 	}
 }

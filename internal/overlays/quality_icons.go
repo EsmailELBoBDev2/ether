@@ -33,8 +33,6 @@ var qualityGlyphs = newPosterRasterCache[qualityGlyphKey](8<<20, func(glyph *ima
 
 func qualityIconName(tok string) string {
 	switch strings.ToUpper(strings.TrimSpace(tok)) {
-	case "4K", "UHD", "2160P":
-		return "4k"
 	case "1080P", "720P", "HD":
 		return "hd"
 	case "DV", "DOLBY VISION":
@@ -64,7 +62,9 @@ func loadQualityGlyph(ctx context.Context, tok string, height int) image.Image {
 		return glyph
 	}
 	var glyph *image.Alpha
-	if width := qualityBrandWidth(tok, height); width > 0 {
+	switch icon {
+	case "dv", "atmos", "hdr10plus":
+		width := max(height, qualityBrandWidth(tok, height))
 		src, err := readQualityMark(icon + ".png")
 		if err != nil {
 			return nil
@@ -72,7 +72,7 @@ func loadQualityGlyph(ctx context.Context, tok string, height int) image.Image {
 		h := max(1, int(math.Round(float64(width*src.Bounds().Dy())/float64(src.Bounds().Dx()))))
 		glyph = image.NewAlpha(image.Rect(0, 0, width, h))
 		xdraw.ApproxBiLinear.Scale(glyph, glyph.Bounds(), src, src.Bounds(), draw.Src, nil)
-	} else {
+	default:
 		svg, err := qualityIcons.ReadFile("quality_icons/" + icon + ".svg")
 		if err != nil {
 			return nil
@@ -105,15 +105,26 @@ func readQualityMark(name string) (image.Image, error) {
 // derives the height from the original aspect ratio.
 func qualityBrandWidth(token string, height int) int {
 	switch qualityIconName(token) {
-	case "dv", "atmos", "hdr10plus":
+	case "hdr10plus":
 		return 4 * height
 	default:
 		return 0
 	}
 }
 
+func qualityBadgeText(token string) string {
+	switch qualityIconName(token) {
+	case "dv":
+		return "Vision"
+	case "atmos":
+		return "Atmos"
+	default:
+		return token
+	}
+}
+
 func qualityInlineWidth(face font.Face, token string, iconH, iconGap int) int {
-	width := font.MeasureString(face, token).Ceil()
+	width := font.MeasureString(face, qualityBadgeText(token)).Ceil()
 	if brandWidth := qualityBrandWidth(token, iconH); brandWidth != 0 {
 		return max(brandWidth, width)
 	}
@@ -135,9 +146,16 @@ func paintQualityInline(ctx context.Context, dst *image.RGBA, rect image.Rectang
 			paintQualityGlyph(dst, rect, glyph, ink)
 			return
 		}
-		iconRect := image.Rect(rect.Min.X, rect.Min.Y, rect.Min.X+iconH, rect.Max.Y)
+		width := qualityInlineWidth(face, token, iconH, iconGap)
+		left := rect.Min.X + (rect.Dx()-width)/2
+		iconRect := image.Rect(left, rect.Min.Y, left+iconH, rect.Max.Y)
+		if icon := qualityIconName(token); icon == "dv" || icon == "atmos" {
+			accent = ink
+		}
 		paintQualityGlyph(dst, iconRect, glyph, accent)
-		rect.Min.X += iconH + iconGap
+		token = qualityBadgeText(token)
+		rect.Min.X = left + iconH + iconGap
+		rect.Max.X = left + width
 	}
 	drawCenteredText(dst, face, token, rect, ink)
 }
@@ -162,35 +180,5 @@ func qualityAccentColor(tok string) color.NRGBA {
 		return color.NRGBA{R: 206, G: 216, B: 230, A: 255}
 	default:
 		return color.NRGBA{R: 226, G: 232, B: 240, A: 255}
-	}
-}
-
-func qualityEmblemParts(tok string) (primary, secondary string) {
-	u := strings.ToUpper(strings.TrimSpace(tok))
-	switch u {
-	case "4K", "UHD", "2160P":
-		return "4K", "UHD"
-	case "1080P":
-		return "1080p", "HD"
-	case "720P":
-		return "720p", "HD"
-	case "DV", "DOLBY VISION":
-		return "Dolby Vision", ""
-	case "HDR10+":
-		return "HDR10+", ""
-	case "HDR10":
-		return "HDR", "10"
-	case "HDR":
-		return "HDR", "PQ"
-	case "ATMOS":
-		return "Dolby Atmos", ""
-	case "DTS:X":
-		return "DTS:X", ""
-	case "REMUX":
-		return "REMUX", "LOSSLESS"
-	case "IMAX":
-		return "IMAX", ""
-	default:
-		return u, ""
 	}
 }

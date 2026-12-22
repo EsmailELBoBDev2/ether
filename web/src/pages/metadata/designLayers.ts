@@ -245,7 +245,7 @@ const num = (v: unknown, min: number, max: number, fallback: number) => {
 function normalizeFrame(v: unknown): ArtFrame | undefined {
   if (!v || typeof v !== "object" || Array.isArray(v)) return undefined;
   const o = v as ArtFrame;
-  const zoom = o.zoom ? num(o.zoom, 0.8, 2, 1) : 1;
+  const zoom = o.zoom ? num(o.zoom, 1, 2, 1) : 1;
   const shiftX = num(o.shiftX, -0.5, 0.5, 0);
   const shiftY = num(o.shiftY, -0.5, 0.5, 0);
   if (zoom === 1 && shiftX === 0 && shiftY === 0) return undefined;

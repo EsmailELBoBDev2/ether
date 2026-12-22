@@ -629,8 +629,9 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 			path, _, _ := transcode.FindMediaTools(cfg.FFmpegPath, cfg.FFprobePath)
 			return path
 		},
-		Logger:        a.log.With("component", "kind-resolver"),
-		PreparingWait: adapters.DefaultKindPreparingWait,
+		Logger:         a.log.With("component", "kind-resolver"),
+		SubtitleSealer: a.cfg,
+		PreparingWait:  adapters.DefaultKindPreparingWait,
 	})
 	cachePut, cacheOpen, cacheDelete := blobs.HostBackends(kindCatalog.QuotaFor)
 	cachePartial := blobs.HostPartialBackend(kindCatalog.QuotaFor)

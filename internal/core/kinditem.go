@@ -1112,6 +1112,19 @@ type PlayableSource struct {
 	Container *ContainerRef  `json:"container,omitempty"`
 	Release   *ReleaseHint   `json:"release,omitempty"`
 	Parts     []KindItemPart `json:"parts,omitempty"`
+	// Subtitles lists external subtitle files (SubRip or WebVTT) offered with
+	// this source. Each URL must be inside the plugin's network grants.
+	Subtitles []SourceSubtitle `json:"subtitles,omitempty"`
+}
+
+// SourceSubtitle is one external subtitle file of a PlayableSource. Language
+// is a BCP 47 or ISO 639 tag; empty or "und" lists the file without one.
+// Label is the track name clients show.
+type SourceSubtitle struct {
+	URL      string `json:"url"`
+	Language string `json:"language"`
+	Label    string `json:"label,omitempty"`
+	Forced   bool   `json:"forced,omitempty"`
 }
 
 // ContainerRef describes an archive member inside one or more volume streams

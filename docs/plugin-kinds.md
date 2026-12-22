@@ -864,6 +864,16 @@ optional `keepHeadersOnRedirect` (still within granted network hosts and
 never across HTTPS→HTTP downgrades). Returning zero
 sources means "not available right now" and is cached briefly.
 
+A source can list external subtitle files (SubRip `.srt` or WebVTT `.vtt`)
+in `subtitles`: `[{"url": "https://files.example.org/ep1.en.srt",
+"language": "en", "label": "English (CC)", "forced": false}]`. `language` is
+a BCP 47 or ISO 639 tag; leave it empty for a file whose language is unknown.
+`label` is the track name players show. Each URL must be inside the plugin's
+network grants, as the source URL is; Ether leaves out any other file and logs
+it. Ether fetches a file only when a player picks the track, checking the URL
+and every redirect against the plugin's grants again, and offers it to every
+frontend in both formats. At most 16 files per source are listed.
+
 For an HTTPS share that requires HTTP Basic auth, return a `range` source
 with setting names in `httpBasicAuth`:
 

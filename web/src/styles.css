@@ -129,7 +129,7 @@ body {
 }
 
 /* Workspace and DomainPage outer wrappers only scroll below lg / on short
- * windows; never reserve a desktop scrollbar gutter around PageBand. */
+ * windows; never reserve a desktop scrollbar gutter around the page header. */
 .domain-page,
 .workspace-scroll-root {
   scrollbar-gutter: auto;

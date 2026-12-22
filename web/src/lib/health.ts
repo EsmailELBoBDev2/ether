@@ -31,8 +31,7 @@ export interface HealthItem {
     | "storage"
     | "clients"
     | "artwork"
-    | "transcode"
-    | "livetv";
+    | "transcode";
   label: string;
   level: HealthLevel;
   summary: string;

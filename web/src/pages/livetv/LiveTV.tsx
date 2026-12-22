@@ -1124,13 +1124,9 @@ export default function LiveTV() {
             missingCount
               ? [
                   {
-                    id: "livetv",
-                    tab: "guide",
-                    label: t("Guide"),
+                    id: "guide",
                     level: "warn",
                     summary: tn(missingCount, "{count} needs a guide", "{count} need a guide"),
-                    details: [],
-                    href: "/livetv/guide-data",
                   },
                 ]
               : []

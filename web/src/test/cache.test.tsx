@@ -1,7 +1,7 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { presetForFreeBytes } from "../pages/cache/presets";
-import { calls, renderApp } from "./harness";
+import { calls, renderApp, openSection } from "./harness";
 import { renderAppWith } from "./routes";
 
 const WAIT = { timeout: 4000 };
@@ -282,7 +282,7 @@ describe("Cache management", () => {
     expect(fake.state.config.cache.preloadHouseholdWeight).toBe(80);
     expect(fake.state.config.cache.preloadSource).toBe("popular");
     expect(fake.state.config.cache.preloadHouseholdScope).toBe("all");
-    fireEvent.click(screen.getByRole("tab", { name: "Preload selection" }));
+    await openSection("Preload selection", "Preloading");
     expect((await screen.findAllByText(/Severance · S02E04/)).length).toBeGreaterThan(0);
     expect(screen.getByText(/Next in a household viewing sequence/)).toBeInTheDocument();
   });
@@ -404,10 +404,10 @@ describe("Cache management", () => {
   });
   it("shows cached, queued, and failed shelf states", async () => {
     const { fake } = renderApp("/cache/preloading");
-    const activity = await screen.findByRole("tab", { name: "Preload activity" }, WAIT);
-    fireEvent.click(activity);
+    await screen.findByRole("tab", { name: "Preloading · Settings", selected: true }, WAIT);
+    await openSection("Preload activity", "Preloading");
     expect(await screen.findByText("Shelf manifest", {}, WAIT)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("tab", { name: "Preload selection" }));
+    await openSection("Preload selection", "Preloading");
     expect(screen.queryByText("Shelf manifest")).not.toBeInTheDocument();
     expect(screen.getAllByText("Cached").length).toBeGreaterThan(0);
     expect(screen.getAllByText("Queued").length).toBeGreaterThan(0);

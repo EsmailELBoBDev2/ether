@@ -118,7 +118,7 @@ export function DomainPage({
             className,
           )}
         >
-          <PageStatusLine status={status ?? []} active={active} />
+          <PageStatusLine status={status} active={active} />
           {children}
         </div>
       </div>

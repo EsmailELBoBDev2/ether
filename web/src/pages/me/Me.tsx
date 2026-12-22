@@ -463,9 +463,6 @@ export default function Me() {
             </div>
             <div className="flex min-h-11 py-2.5 sm:py-3" onKeyDown={moveTabFocus}>
               <HeaderTabs
-                look="centre"
-                sections={null}
-                status={[]}
                 set={{
                   tabs,
                   active: activeTab.key,

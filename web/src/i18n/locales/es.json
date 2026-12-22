@@ -1574,7 +1574,6 @@
   "m_031d76f57c02ff": "No tienes una clave.",
   "m_031da9b361621a": "Dirección de Ether {address}",
   "m_031e2691482f3d": "Algunos archivos aún se están escribiendo y se conservaron. Vuelve a vaciar en un minuto.",
-  "m_031e51299a5cb9": "Servicios: {status}",
   "m_031e5b1c1a2e74": "Filtrar por título o lanzamiento…",
   "m_031eb7ba3f417b": "Nuevos grupos del proveedor",
   "m_031f1ff38d96d1": "{provider} rechazó la clave. Revísala en {settings}.",
@@ -2809,7 +2808,6 @@
   "m_05842b6a134b0a": "Las 100 películas más populares de IMDb MovieMeter en este momento, sincronizadas desde MDBList.",
   "m_058505029d5fef": "Dirección interna",
   "m_05856bb8e71e94": "Sin películas",
-  "m_0585b28fc53daf": "Latido de disponibilidad desactivado",
   "m_058639ef157ba4": "Teléfonos y tabletas con poco almacenamiento.",
   "m_0586870338d0de": "Conexión con Simkl",
   "m_058709eee1b302": "Clave opcional de TheIntroDB",
@@ -3501,7 +3499,6 @@
     "other": "{name} dejó de reproducir {count} títulos"
   },
   "m_06fc402b175b6d": "{done} filas procesadas desde el inicio",
-  "m_06fc9b455e11b9": "Añadir complemento",
   "m_06fcf22c8f50e5": "Espacio en disco que usan los archivos guardados en caché de esta biblioteca.",
   "m_06fd8eac5675dc": "Audio en el idioma original",
   "m_06fe20c408f0f9": "Ocultar capa",
@@ -5269,7 +5266,6 @@
   "m_0a82020af2583a": "Ir a",
   "m_0a823eff143e06": "Alternativa con logotipo textual claro",
   "m_0a8245070dcc16": "Cerrar borrador",
-  "m_0a82bb903eccef": "Vigilante de fallos no disponible",
   "m_0a82f51148fa21": "Degradado tintado · banda diagonal · píldora lateral",
   "m_0a83e6f4697642": "Ya hay una prueba de velocidad en curso para este proveedor.",
   "m_0a840c3468e062": "Para obtener el informe de una persona, por ejemplo un miembro de la familia.",
@@ -8721,7 +8717,6 @@
   "m_115e7ab8b53996": "No se pudieron reordenar los indexadores",
   "m_115fca762136c1": "Más adelante este mes",
   "m_116084c151a615": "Desactívalo para no volver a codificar nunca el vídeo de películas y series. La reproducción directa, el remux y la conversión de audio o subtítulos siguen funcionando. La TV en directo no se ve afectada.",
-  "m_1161532e2a1fc6": "Añadir un complemento de Stremio",
   "m_11628c8601dbc3": "Con Docker solo, descarga la imagen y vuelve a crear el contenedor:",
   "m_116330d8e468b4": "La extensión puede cambiar su comportamiento sin tu intervención.",
   "m_116348ca91857c": "Mantener en caché",
@@ -10985,11 +10980,6 @@
     "other": "Se restauraron {count} imágenes"
   },
   "m_15f3354c4589b6": "6 horas. Vacío o cero también usa 6 horas.",
-  "m_15f411b45f1ec2": {
-    "many": "{count} canales en emisión",
-    "one": "{count} canal en emisión",
-    "other": "{count} canales en emisión"
-  },
   "m_15f44c80bdf42c": "Añadir a {page}",
   "m_15f5a111e30a74": "Nada oculto",
   "m_15f5bf0711d56c": "Una petición pequeña cada 5 minutos. El enlace queda guardado cifrado y no se muestra. Requiere que el seguimiento de listas esté habilitado.",
@@ -12002,7 +11992,6 @@
   "m_17ec1d40da354c": "Búsqueda de ejemplo ({media})",
   "m_17ed36ec4dee87": "Servidor guardado",
   "m_17edc1f62ec977": "El tráfico hacia estos nombres evita el proxy, así que los sitios remotos verán tu propia dirección.",
-  "m_17edf2ea761abe": "Vigilante de fallos activo",
   "m_17ee18e33e9f74": "Sin datos de guía: sin programación",
   "m_17eedb6cf43b5d": {
     "many": "{count} vídeos caseros",
@@ -15779,7 +15768,6 @@
   "m_1f8c67e8d97cfb": "inicio, filas, páginas, diseñador, diseño, personalizado, curado, biblioteca, recomendaciones, Plex",
   "m_1f8d701561fbb9": "Elige si quieres mostrar contenido para adultos.",
   "m_1f8dfd5e0d3c69": "Puntuación combinada",
-  "m_1f8e3baa48c091": "Latido de disponibilidad activo",
   "m_1f8e47aa3b261a": "Te han invitado",
   "m_1f8e910a78a6b9": "Al guardar se vuelve a importar esta fuente con tus grupos elegidos.",
   "m_1f8f51dd24c00a": "Arte de las tarjetas",

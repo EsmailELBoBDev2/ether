@@ -1543,7 +1543,6 @@
   "m_031d76f57c02ff": "Anahtarınız yok.",
   "m_031da9b361621a": "Ether adresi {address}",
   "m_031e2691482f3d": "Birkaç dosya hâlâ yazılıyor ve korundu. Bir dakika sonra yeniden temizleyin.",
-  "m_031e51299a5cb9": "Hizmetler: {status}",
   "m_031e5b1c1a2e74": "Başlığa veya sürüme göre filtrele…",
   "m_031eb7ba3f417b": "Yeni sağlayıcı grupları",
   "m_031f1ff38d96d1": "{provider} anahtarı reddetti. Anahtarı {settings} bölümünde kontrol edin.",
@@ -2753,7 +2752,6 @@
   "m_05842b6a134b0a": "IMDb MovieMeter'ın şu anda en popüler 100 filmi MDBList'ten senkronize edilmiştir.",
   "m_058505029d5fef": "Dahili adres",
   "m_05856bb8e71e94": "Film yok",
-  "m_0585b28fc53daf": "Çalışma süresi kalp atışı kapalı",
   "m_058639ef157ba4": "Depolama alanı az olan telefon ve tabletler.",
   "m_0586870338d0de": "Simkl bağlantısı",
   "m_058709eee1b302": "İsteğe bağlı TheIntroDB anahtarı",
@@ -3433,7 +3431,6 @@
     "other": "{name}, {count} içeriğin oynatmasını durdurdu"
   },
   "m_06fc402b175b6d": "Başlangıçtan bu yana {done} satır işlendi",
-  "m_06fc9b455e11b9": "Eklenti ekle",
   "m_06fcf22c8f50e5": "Bu kitaplığın önbellekteki dosyalarının kullandığı disk alanı.",
   "m_06fd8eac5675dc": "Özgün dilde ses",
   "m_06fe20c408f0f9": "Katmanı gizle",
@@ -5161,7 +5158,6 @@
   "m_0a82020af2583a": "Git",
   "m_0a823eff143e06": "Yedek açık yazı logosu",
   "m_0a8245070dcc16": "Taslağı kapat",
-  "m_0a82bb903eccef": "Çökme izleyicisi kullanılamıyor",
   "m_0a82f51148fa21": "Renkli perde · çapraz kuşak · kenar hapı",
   "m_0a83e6f4697642": "Bu sağlayıcı için zaten bir hız testi çalışıyor.",
   "m_0a840c3468e062": "Evinizdeki bir kişi gibi tek bir izleyici için rapor.",
@@ -8534,7 +8530,6 @@
   "m_115e7ab8b53996": "Dizinleyiciler yeniden sıralanamadı",
   "m_115fca762136c1": "Bu ay içinde",
   "m_116084c151a615": "Filmler ve diziler için videoyu hiçbir zaman yeniden kodlamamak üzere kapatın. Doğrudan oynatma, remux ve ses veya altyazı dönüştürme çalışmaya devam eder. Canlı TV etkilenmez.",
-  "m_1161532e2a1fc6": "Stremio eklentisi ekle",
   "m_11628c8601dbc3": "Yalnızca Docker ile imajı çekin, ardından kapsayıcıyı yeniden oluşturun:",
   "m_116330d8e468b4": "Eklenti siz yokken farklı çalışmaya başlayabilir.",
   "m_116348ca91857c": "Önbellekte tut",
@@ -10754,10 +10749,6 @@
     "other": "{count} görsel geri yüklendi"
   },
   "m_15f3354c4589b6": "6 saat. Alan boşsa veya değer sıfırsa da 6 saat kullanılır.",
-  "m_15f411b45f1ec2": {
-    "one": "{count} kanal yayında",
-    "other": "{count} kanal yayında"
-  },
   "m_15f44c80bdf42c": "{page} sayfasına ekle",
   "m_15f5a111e30a74": "Hiçbir şey gizli değil",
   "m_15f5bf0711d56c": "Her 5 dakikada bir küçük istek gönderilir. Bağlantı şifreli saklanır ve gizlenir. İzleme listesi takibi açık olmalıdır.",
@@ -11748,7 +11739,6 @@
   "m_17ec1d40da354c": "Örnek arama ({media})",
   "m_17ed36ec4dee87": "Sunucu kaydedildi",
   "m_17edc1f62ec977": "Bu adlara giden trafik proxy’yi atlar. Uzak site kendi adresinizi görür.",
-  "m_17edf2ea761abe": "Çökme izleyicisi açık",
   "m_17ee18e33e9f74": "Rehber verisi yok — programlama yok",
   "m_17eedb6cf43b5d": {
     "one": "{count} ev videosu",
@@ -15460,7 +15450,6 @@
   "m_1f8c67e8d97cfb": "ana sayfa satırlar sayfalar tasarım düzen kişiselleştirilmiş seçkiler kitaplık öneriler plex",
   "m_1f8d701561fbb9": "Yetişkinlere yönelik içeriğin gösterilip gösterilmeyeceğini seçin.",
   "m_1f8dfd5e0d3c69": "Birleşik puan",
-  "m_1f8e3baa48c091": "Çalışma süresi kalp atışı açık",
   "m_1f8e47aa3b261a": "Davet edildiniz",
   "m_1f8e910a78a6b9": "Kaydettiğinizde bu kaynak, seçtiğiniz gruplarla yeniden içe aktarılır.",
   "m_1f8f51dd24c00a": "Kart görseli",

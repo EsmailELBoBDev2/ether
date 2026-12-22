@@ -11,7 +11,7 @@ describe("config field feedback", () => {
     const heading = await screen.findByText("Saved settings need attention");
     const warning = heading.closest('[data-slot="alert"]') ?? heading.parentElement!;
     const pageTitle = screen.getByRole("heading", { level: 1, name: "Sources" });
-    const status = screen.getByRole("list", { name: "Status" });
+    const status = screen.getByRole("status", { name: "" });
     expect(pageTitle.compareDocumentPosition(warning)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     expect(warning.compareDocumentPosition(status)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     const link = within(warning as HTMLElement).getByRole("link", {

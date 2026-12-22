@@ -7,15 +7,14 @@ import {
   useMemo,
   useRef,
   useState,
-  type CSSProperties,
   type KeyboardEvent,
   type ReactNode,
   type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
 import { t } from "../i18n";
-import type { HealthItem, HealthLevel } from "../lib/health";
-import { HealthPill, healthVerdict } from "./HealthPill";
+import type { HealthItem } from "../lib/health";
+import { useMediaQuery } from "../lib/hooks";
 import { LEVEL_LABEL, StatusDot } from "./status";
 
 export interface PageTab {
@@ -32,16 +31,8 @@ export interface TabSet {
   ariaLabel: string;
 }
 
-/** One line of live state; `tab` names the tab it belongs to (its id by default). */
-export type PageStatus = HealthItem & { tab?: string };
-
-/**
- * The three header proposals. Only the mock console can switch them
- * (localStorage "ether.header"), for screenshots; the losing two get deleted.
- */
-type Design = "centre" | "folder" | "title";
-const DESIGN: Design =
-  (import.meta.env.MODE === "mock" && (localStorage.getItem("ether.header") as Design)) || "centre";
+/** The live state of one tab (its id by default): a dot on the tab, the words on its page. */
+export type PageStatus = Pick<HealthItem, "level" | "summary"> & { id: string };
 
 // Keep the header and page content aligned across both scrolling and split pages.
 export const pageGutters = "mx-auto w-full max-w-(--breakpoint-2xl) px-4 sm:px-6";
@@ -51,7 +42,7 @@ export const pageGutters = "mx-auto w-full max-w-(--breakpoint-2xl) px-4 sm:px-6
 interface SectionsHost {
   sections: TabSet | null;
   setSections: (sections: TabSet | null) => void;
-  /** Where the active section's own buttons go: with the page's actions. */
+  /** Where the open section's own buttons go: with the page's actions. */
   slot: HTMLElement | null;
   setSlot: (slot: HTMLElement | null) => void;
 }
@@ -64,7 +55,7 @@ export function PageSectionsProvider({ children }: { children: ReactNode }) {
   return <SectionsContext value={host}>{children}</SectionsContext>;
 }
 
-/** A page's second-level tabs, shown in the page header from wherever the content declares them. */
+/** The open tab's own tabs, shown in the page header from wherever the content declares them. */
 export function PageSections({ actions, ...set }: TabSet & { actions?: ReactNode }) {
   const host = useContext(SectionsContext);
   const latest = useRef(set);
@@ -82,33 +73,31 @@ export function PageSections({ actions, ...set }: TabSet & { actions?: ReactNode
 
 // ---- status ----------------------------------------------------------------------------
 
-const tabOf = (item: PageStatus) => item.tab ?? item.id;
-const loud = (item?: PageStatus) => item?.level === "warn" || item?.level === "error";
-const worst = (items: PageStatus[]) =>
-  items.find((item) => item.level === "error") ?? items.find(loud);
+const isAlarm = (status?: PageStatus) => status?.level === "error" || status?.level === "warn";
 
-function TabDot({ level }: { level: HealthLevel }) {
+/** Only trouble gets a dot; the words are the dot's name for screen readers. */
+function AlarmDot({ status }: { status: (PageStatus | undefined)[] }) {
+  const alarm = status.find((item) => item?.level === "error") ?? status.find(isAlarm);
+  if (!alarm) return null;
   return (
     <>
-      <StatusDot level={level} className="size-2 [&>span]:size-2" />
-      <span className="sr-only">{LEVEL_LABEL[level]}</span>
+      <StatusDot level={alarm.level} className="size-2 [&>span]:size-2" />
+      <span className="sr-only">{` ${LEVEL_LABEL[alarm.level]}`}</span>
     </>
   );
 }
 
-/** Live state at the top of the page content, for the design that keeps it with its tab. */
-export function PageStatusLine({ status, active }: { status: PageStatus[]; active?: string }) {
-  if (DESIGN !== "centre" || !status.length) return null;
-  const own = status.find((item) => tabOf(item) === active);
-  if (own) {
-    return (
-      <p role="status" className="flex items-center gap-2 text-sm text-fg-muted">
-        <TabDot level={own.level} />
-        {own.summary}
-      </p>
-    );
-  }
-  return null;
+/** The open tab's live state in words, as the first line of its page. */
+export function PageStatusLine({ status, active }: { status?: PageStatus[]; active?: string }) {
+  const own = status?.find((item) => item.id === active);
+  if (!own) return null;
+  return (
+    <p role="status" className="flex items-center gap-2 text-sm text-fg-muted">
+      <StatusDot level={own.level} className="size-2 [&>span]:size-2" />
+      <span className="sr-only">{LEVEL_LABEL[own.level]}</span>
+      {own.summary}
+    </p>
+  );
 }
 
 // ---- tabs ------------------------------------------------------------------------------
@@ -120,25 +109,19 @@ interface MenuTab extends PageTab {
   onSelect: () => void;
 }
 
-/** The tabs that do not fit, a tab's sections, or every tab: one menu for all of them. */
+/** A tab that opens a menu: the tabs that do not fit, a tab's sections, or every tab. */
 function TabMenu({
   label,
   items,
-  role,
-  selected,
+  open: asTab,
   className,
-  style,
-  summaries = false,
   children,
 }: {
   label: string;
   items: MenuTab[];
-  role?: "tab";
-  selected?: boolean;
-  className?: string;
-  style?: CSSProperties;
-  /** Show each tab's live state under its name. */
-  summaries?: boolean;
+  /** The trigger is the open tab itself. */
+  open?: boolean;
+  className: string;
   children: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
@@ -147,7 +130,7 @@ function TabMenu({
     setOpen(false);
     trigger.current?.focus({ preventScroll: true });
   };
-  const move = (event: KeyboardEvent<HTMLDivElement>) => {
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key === "Escape" || event.key === "Tab") {
       event.preventDefault();
       event.stopPropagation();
@@ -165,18 +148,17 @@ function TabMenu({
       open={open}
       onOpenChange={setOpen}
       align="start"
-      className={cn("max-w-[calc(100vw-1rem)]", summaries ? "w-72" : "w-56")}
+      className="w-56 max-w-[calc(100vw-1rem)]"
       trigger={
         <button
           ref={trigger}
           type="button"
-          role={role}
-          aria-selected={selected}
+          role={asTab ? "tab" : undefined}
+          aria-selected={asTab}
           aria-haspopup="menu"
           aria-expanded={open}
           onClick={() => setOpen(!open)}
           className={className}
-          style={style}
         >
           {children}
           <ChevronDown size={14} className="shrink-0 opacity-70" aria-hidden />
@@ -185,17 +167,15 @@ function TabMenu({
     >
       <div
         ref={(menu) => {
-          if (menu && !menu.contains(document.activeElement)) {
-            const rows = menu.querySelectorAll<HTMLElement>("[role=menuitemradio]");
-            ([...rows].find((row) => row.ariaChecked === "true") ?? rows[0])?.focus({
-              preventScroll: true,
-            });
-          }
+          if (!menu || menu.contains(document.activeElement)) return;
+          const rows = menu.querySelectorAll<HTMLElement>("[role=menuitemradio]");
+          const current = [...rows].find((row) => row.getAttribute("aria-checked") === "true");
+          (current ?? rows[0])?.focus({ preventScroll: true });
         }}
         role="menu"
         aria-label={label}
         className="max-h-[min(28rem,70dvh)] overflow-y-auto p-1"
-        onKeyDown={move}
+        onKeyDown={onKeyDown}
       >
         {items.map((item) => (
           <button
@@ -213,17 +193,9 @@ function TabMenu({
               item.current ? "font-medium text-primary" : "text-fg",
             )}
           >
-            <span className="min-w-0 flex-1">
-              {item.label}
-              {summaries && item.status ? (
-                <span className="flex items-center gap-1.5 text-xs font-normal text-fg-muted">
-                  <TabDot level={item.status.level} />
-                  {item.status.summary}
-                </span>
-              ) : null}
-            </span>
-            {!summaries && loud(item.status) ? <TabDot level={item.status!.level} /> : null}
-            {item.count !== undefined ? <TabCount count={item.count} /> : null}
+            <span className="min-w-0 flex-1">{item.label}</span>
+            <AlarmDot status={[item.status]} />
+            <TabCount count={item.count} />
             {item.current ? <Check size={14} className="shrink-0" aria-hidden /> : null}
           </button>
         ))}
@@ -232,111 +204,109 @@ function TabMenu({
   );
 }
 
-function TabCount({ count }: { count: number }) {
+function TabCount({ count }: { count?: number }) {
+  if (count === undefined) return null;
   return (
-    <span className="rounded-full bg-bg-subtle px-1.5 text-[11px] font-medium text-fg-muted">
-      {count}
-    </span>
+    <>
+      {" "}
+      <span className="rounded-full bg-bg-subtle px-1.5 text-[11px] font-medium text-fg-muted">
+        {count}
+      </span>
+    </>
   );
 }
 
-const menuTabs = (set: TabSet, status: PageStatus[], sections?: TabSet | null): MenuTab[] =>
+const menuTabs = (set: TabSet, status: PageStatus[] = [], sections?: TabSet | null): MenuTab[] =>
   set.tabs.flatMap((tab) => {
-    const current = tab.key === set.active;
-    return [
-      {
-        ...tab,
-        current: current && !sections,
-        status: status.find((item) => tabOf(item) === tab.key),
-        onSelect: () => set.onSelect(tab.key),
-      },
-      ...(current && sections
-        ? menuTabs(sections, []).map((section) => ({ ...section, nested: true }))
-        : []),
-    ];
+    const open = tab.key === set.active;
+    const own: MenuTab = {
+      ...tab,
+      current: open && !sections,
+      status: status.find((item) => item.id === tab.key),
+      onSelect: () => set.onSelect(tab.key),
+    };
+    if (!open || !sections) return [own];
+    return [own, ...menuTabs(sections).map((section) => ({ ...section, nested: true }))];
   });
 
+/** Words on the header's own bottom line, never a box: boxes are buttons. */
 const TAB =
   "relative flex shrink-0 items-center gap-1.5 whitespace-nowrap px-3 text-sm font-medium transition-colors focus-visible:z-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/60 max-md:min-h-10";
-const LOOK = {
-  /** Words on the header's own bottom line. */
-  centre: {
-    on: "text-primary after:absolute after:inset-x-3 after:-bottom-px after:h-0.5 after:rounded-full after:bg-primary",
-    off: "text-fg-muted hover:text-fg",
-  },
-  /** A folder tab: the open one joins the page below it. */
-  folder: {
-    on: "-mb-px bg-bg text-fg shadow-[inset_1px_0_0_var(--color-border),inset_-1px_0_0_var(--color-border),inset_0_2px_0_var(--color-primary)]",
-    off: "text-fg-muted hover:text-fg",
-  },
-};
+const TAB_OFF = "text-fg-muted hover:text-fg";
+const TAB_ON =
+  "text-primary after:absolute after:inset-x-3 after:-bottom-px after:h-0.5 after:rounded-full after:bg-primary";
 
-/** The tabs that fit between the title and the actions, then a menu for the rest. */
+/** Text for measuring only: drawn by CSS, so it is never on the page twice. */
+function Ink({ children, className }: { children: string | number; className?: string }) {
+  return (
+    <span data-ink={children} className={cn("before:content-[attr(data-ink)]", className)} />
+  );
+}
+
+/** The least a lone tab needs to stay readable beside the actions. */
+const LONE_TAB_WIDTH = 88;
+
+/**
+ * Tabs on one row, centred on the page between the title and the actions.
+ * What does not fit goes under More; when only the open tab fits, it opens
+ * the whole list itself.
+ */
 export function HeaderTabs({
   set,
   sections,
-  status,
-  look,
+  status = [],
 }: {
   set: TabSet;
-  sections: TabSet | null;
-  status: PageStatus[];
-  look: "centre" | "folder";
+  sections?: TabSet | null;
+  status?: PageStatus[];
 }) {
   const root = useRef<HTMLDivElement>(null);
   const measure = useRef<HTMLDivElement>(null);
-  const [fit, setFit] = useState({ shown: set.tabs.length, shift: 0, room: 0 });
-  const activeAt = Math.max(
+  const [fit, setFit] = useState({ shown: Infinity, shift: 0, room: 0 });
+  const openAt = Math.max(
     0,
     set.tabs.findIndex((tab) => tab.key === set.active),
   );
   useLayoutEffect(() => {
     const strip = root.current;
     const row = strip?.parentElement;
-    if (!strip || !row || !measure.current) return;
+    const ruler = measure.current;
+    if (!strip || !row || !ruler) return;
     const lead = strip.previousElementSibling as HTMLElement | null;
     const rest = strip.nextElementSibling as HTMLElement | null;
     const update = () => {
+      if (!row.clientWidth) return;
+      const rowWidth = row.clientWidth - 1; // Fractional widths must not wrap the row.
       const gap = parseFloat(getComputedStyle(row).columnGap) || 0;
-      const side = (el: HTMLElement | null) =>
-        !el
-          ? 0
-          : gap +
-            (el.dataset.fill
-              ? Math.min(Number(el.dataset.fill), row.clientWidth)
-              : el.getBoundingClientRect().width);
-      const widths = Array.from(
-        measure.current!.children,
-        (el) => el.getBoundingClientRect().width,
-      );
+      const side = (el: HTMLElement | null) => {
+        if (!el) return 0;
+        const needs = Number(el.dataset.needs) || el.getBoundingClientRect().width;
+        return gap + Math.min(needs, rowWidth);
+      };
+      const widths = Array.from(ruler.children, (el) => el.getBoundingClientRect().width);
       const more = widths.pop() ?? 0;
-      const own = widths[activeAt] ?? 0;
-      const rowWidth = row.clientWidth - 1; // fractional widths must not wrap the row
+      const own = widths[openAt] ?? 0;
       let room = rowWidth - side(lead) - side(rest);
       // Too narrow to read even the open tab: the actions wrap to their own line.
-      if (room < Math.min(own, 88)) room = rowWidth - side(lead);
+      if (room < Math.min(own, LONE_TAB_WIDTH)) room = rowWidth - side(lead);
       let used = widths.reduce((sum, width) => sum + width, 0);
-      let shown = widths.length;
+      let shown = Infinity;
       if (used > room) {
         used = own + more;
         shown = 0;
         for (const [i, width] of widths.entries()) {
-          if (i !== activeAt) {
+          if (i !== openAt) {
             if (used + width > room) break;
             used += width;
           }
           shown = i + 1;
         }
-        if (shown === 0 || (shown === 1 && activeAt === 0)) used = own;
       }
-      const centre = (rowWidth - used) / 2 - side(lead);
       const spare = room - used;
-      // Centred on the page. A lone tab stays by the title, and a studio toolbar keeps its room.
-      const lone = shown <= 1 && widths.length > 1;
-      const shift =
-        look !== "centre" || lone || (centre > spare && rest?.dataset.fill)
-          ? 0
-          : Math.floor(Math.max(0, Math.min(centre, spare)));
+      const centre = (rowWidth - used) / 2 - side(lead);
+      // A lone tab stays by the title, and a studio toolbar keeps the room it needs.
+      const stay = shown <= 1 || (centre > spare && rest?.dataset.needs);
+      const shift = stay ? 0 : Math.floor(Math.max(0, Math.min(centre, spare)));
       setFit((old) =>
         old.shown === shown && old.shift === shift && old.room === room
           ? old
@@ -344,147 +314,99 @@ export function HeaderTabs({
       );
     };
     update();
+    if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(update);
-    for (const el of [row, lead, rest, measure.current]) if (el) observer.observe(el);
+    for (const el of [row, lead, rest, ruler]) if (el) observer.observe(el);
     return () => observer.disconnect();
   });
 
   const all = menuTabs(set, status);
-  const shown = all.filter((_, i) => i < fit.shown || i === activeAt);
+  const shown = all.filter((_, i) => i < fit.shown || i === openAt);
   const hidden = all.filter((tab) => !shown.includes(tab));
-  // Only the open tab fits: it names itself and opens the whole list.
-  const single = hidden.length > 0 && shown.length === 1;
+  const lone = hidden.length > 0 && shown.length === 1;
   const section = sections?.tabs.find((tab) => tab.key === sections.active);
-  const style = (on: boolean) => cn(TAB, LOOK[look][on ? "on" : "off"]);
-  const face = (tab: MenuTab, i: number) => (
+  const sectionOf = (tab: MenuTab) => (tab.key === set.active ? section?.label : undefined);
+  const face = (tab: MenuTab) => (
     <>
       <span>{tab.label}</span>
-      {tab.count !== undefined ? <TabCount count={tab.count} /> : null}
-      {loud(tab.status) ? <TabDot level={tab.status!.level} /> : null}
-      {i === activeAt && section && (look === "centre" || single) ? (
-        <span className="truncate font-normal text-fg-muted">· {section.label}</span>
+      <TabCount count={tab.count} />
+      <AlarmDot status={[tab.status]} />
+      {sectionOf(tab) ? (
+        <span className="truncate font-normal text-fg-muted">{` · ${sectionOf(tab)}`}</span>
       ) : null}
     </>
   );
-  const more = (
-    <>
-      {t("More")}
-      {worst(hidden.flatMap((tab) => tab.status ?? [])) ? (
-        <TabDot level={worst(hidden.flatMap((tab) => tab.status ?? []))!.level} />
-      ) : null}
-    </>
-  );
-  const sectionStrip =
-    sections && look === "folder" && !single ? (
-      <div
-        role="tablist"
-        aria-label={sections.ariaLabel}
-        style={{ order: activeAt * 2 + 1 }}
-        className="-mb-px -ms-3 flex items-center bg-bg pe-2 shadow-[inset_-1px_0_0_var(--color-border),inset_0_2px_0_var(--color-primary)]"
-      >
-        <span aria-hidden className="h-4 w-px bg-border-strong" />
-        {sections.tabs.map((tab) => (
-          <button
-            key={tab.key}
-            type="button"
-            role="tab"
-            aria-selected={tab.key === sections.active}
-            onClick={() => sections.onSelect(tab.key)}
-            className={cn(
-              TAB,
-              "h-full px-2 text-[13px]",
-              tab.key === sections.active ? "text-primary" : "text-fg-muted hover:text-fg",
-            )}
-          >
-            {tab.label}
-          </button>
-        ))}
-      </div>
-    ) : null;
   return (
     <div
       ref={root}
-      style={{ marginInlineStart: fit.shift, maxWidth: single ? fit.room : undefined }}
+      style={{ marginInlineStart: fit.shift, maxWidth: lone ? fit.room : undefined }}
       className="relative -my-2.5 flex shrink-0 self-stretch sm:-my-3"
     >
       <div aria-hidden inert className="invisible absolute h-0 w-0 overflow-hidden">
         <div ref={measure} className="flex w-max">
-          {all.map((tab, i) => (
-            <span key={tab.key} className="flex shrink-0">
-              <span className={TAB}>
-                {face(tab, i)}
-                {i === activeAt && sections && look === "centre" ? <ChevronDown size={14} /> : null}
-              </span>
-              {i === activeAt ? sectionStrip : null}
+          {all.map((tab) => (
+            <span key={tab.key} className={TAB}>
+              <Ink>{tab.label}</Ink>
+              {tab.count !== undefined ? <Ink className="px-1.5 text-[11px]">{tab.count}</Ink> : null}
+              {isAlarm(tab.status) ? <span className="size-2" /> : null}
+              {sectionOf(tab) ? (
+                <>
+                  <Ink className="font-normal">{`· ${sectionOf(tab)}`}</Ink>
+                  <ChevronDown size={14} />
+                </>
+              ) : null}
             </span>
           ))}
           <span className={TAB}>
-            {t("More")}
+            <Ink>{t("More")}</Ink>
             <span className="size-2" />
             <ChevronDown size={14} />
           </span>
         </div>
       </div>
-      <div role="tablist" aria-label={set.ariaLabel} className="contents">
+      <div role="tablist" aria-label={set.ariaLabel} className="flex min-w-0">
         {shown.map((tab) => {
-          const i = all.indexOf(tab);
-          const on = i === activeAt;
-          if (on && (single || (sections && look === "centre"))) {
-            return (
-              <TabMenu
-                key={tab.key}
-                role="tab"
-                selected
-                label={single ? set.ariaLabel : sections!.ariaLabel}
-                items={single ? menuTabs(set, status, sections) : menuTabs(sections!, [])}
-                className={cn(style(true), single && "min-w-0 shrink")}
-                style={{ order: i * 2 }}
-              >
-                <span className={cn("flex items-center gap-1.5", single && "min-w-0 ")}>
-                  {face(tab, i)}
-                </span>
-              </TabMenu>
-            );
-          }
-          return (
+          const open = tab === all[openAt];
+          return open && (lone || sections) ? (
+            <TabMenu
+              key={tab.key}
+              open
+              label={lone ? set.ariaLabel : sections!.ariaLabel}
+              items={lone ? menuTabs(set, status, sections) : menuTabs(sections!)}
+              className={cn(TAB, TAB_ON, lone && "min-w-0 shrink")}
+            >
+              <span className="flex min-w-0 items-center gap-1.5">{face(tab)}</span>
+            </TabMenu>
+          ) : (
             <button
               key={tab.key}
               type="button"
               role="tab"
-              aria-selected={on}
+              aria-selected={open}
               title={tab.status?.summary}
-              style={{ order: i * 2 }}
               onClick={tab.onSelect}
-              className={style(on)}
+              className={cn(TAB, open ? TAB_ON : TAB_OFF)}
             >
-              {face(tab, i)}
+              {face(tab)}
             </button>
           );
         })}
       </div>
-      {sectionStrip}
-      {hidden.length && !single ? (
-        <TabMenu
-          label={set.ariaLabel}
-          items={hidden}
-          className={style(false)}
-          style={{ order: all.length * 2 }}
-        >
-          {more}
+      {hidden.length && !lone ? (
+        <TabMenu label={set.ariaLabel} items={hidden} className={cn(TAB, TAB_OFF)}>
+          {t("More")}
+          <AlarmDot status={hidden.map((tab) => tab.status)} />
         </TabMenu>
       ) : null}
     </div>
   );
 }
 
-/** What a studio toolbar needs before the tabs fold for it (min-w below). */
-const TOOLBAR_WIDTH = 640;
+// ---- the header ------------------------------------------------------------------------
 
 /** Beside tabs, a phone shows an action's icon; its text stays its accessible name. */
 const ICON_ONLY_ON_PHONES =
   "max-sm:[&_button:has(>svg)]:w-10 max-sm:[&_button:has(>svg)]:gap-0 max-sm:[&_button:has(>svg)]:px-0 max-sm:[&_button:has(>svg)]:text-[0px]";
-
-// ---- the header ------------------------------------------------------------------------
 
 /** Every console page's header: one row with the title, its tabs and its actions. */
 export function PageHeader({
@@ -495,33 +417,31 @@ export function PageHeader({
   subtitle,
   actions,
   toolbar = false,
-  status = [],
+  status,
   notices,
   tabs,
 }: {
   title: string;
+  /** Before the title, such as a small back link. */
   leading?: ReactNode;
   titleIcon?: ReactNode;
   titleBadges?: ReactNode;
+  /** A short aside after the title, on wide screens. */
   subtitle?: ReactNode;
   actions?: ReactNode;
   /** The actions are a full-width studio toolbar that folds itself. */
   toolbar?: boolean;
-  /** Live state: never a row of its own. */
+  /** Live state of the tabs; never a row of its own. */
   status?: PageStatus[];
   /** Something is wrong or needs an answer; takes no room otherwise. */
   notices?: ReactNode;
   tabs?: TabSet;
 }) {
   const host = useContext(SectionsContext);
-  const sections = host?.sections ?? null;
-  const set = tabs && tabs.tabs.length > 1 ? tabs : undefined;
-  const strip = set && DESIGN !== "title";
-  const crumb = set && DESIGN === "title";
-  const pill = DESIGN === "folder" && status.length > 0;
-  const alarm = crumb ? worst(status) : undefined;
-  const crumbTab =
-    "font-semibold hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 rounded-sm inline-flex min-w-0 items-center gap-1.5 max-md:min-h-10";
+  const sections = host?.sections;
+  const strip = tabs && tabs.tabs.length > 1 ? tabs : undefined;
+  // The tabs fold before a studio toolbar's own controls do.
+  const toolbarNeeds = useMediaQuery("(min-width: 1800px)") ? 1100 : 680;
   return (
     <header className="shrink-0 border-b border-border bg-surface">
       <div className={cn(pageGutters, "space-y-2", toolbar && "max-w-none")}>
@@ -534,97 +454,47 @@ export function PageHeader({
           <div
             className={cn(
               "flex min-w-0 items-center gap-2",
-              strip
-                ? "max-w-[45%] shrink-0"
-                : toolbar
-                  ? "shrink-0"
-                  : "flex-[1_1_10rem] sm:flex-[1_1_12rem]",
+              strip ? "max-w-[45%] shrink-0" : "flex-[1_1_10rem] sm:flex-[1_1_12rem]",
             )}
           >
             {leading ? <div className="shrink-0">{leading}</div> : null}
             {titleIcon}
-            <h1
-              className={cn(
-                "min-w-0 text-xl font-semibold sm:text-2xl",
-                strip || crumb ? "truncate" : "break-words md:truncate",
-                crumb ? "shrink-0 text-fg-muted" : "text-fg",
-              )}
-            >
-              {title}
-            </h1>
-            {crumb ? (
-              <>
-                <span aria-hidden className="text-xl text-fg-subtle sm:text-2xl">
-                  /
+            <h1 className="flex min-w-0 items-center gap-2 text-xl font-semibold text-fg sm:text-2xl">
+              <span className={cn("min-w-0", strip ? "truncate" : "break-words md:truncate")}>
+                {title}
+              </span>
+              {titleBadges ? (
+                <span className={cn("flex shrink-0 gap-2", strip && "max-sm:hidden")}>
+                  {titleBadges}
                 </span>
-                <div className="flex min-w-0 text-xl text-fg sm:text-2xl">
-                  <TabMenu
-                    label={set.ariaLabel}
-                    items={menuTabs(set, status)}
-                    summaries
-                    className={crumbTab}
-                  >
-                    <span className="truncate">
-                      {set.tabs.find((tab) => tab.key === set.active)?.label}
-                    </span>
-                    {alarm ? <TabDot level={alarm.level} /> : null}
-                  </TabMenu>
-                </div>
-                {sections ? (
-                  <>
-                    <span aria-hidden className="text-xl text-fg-subtle sm:text-2xl">
-                      /
-                    </span>
-                    <div className="flex min-w-0 text-xl text-fg sm:text-2xl">
-                      <TabMenu
-                        label={sections.ariaLabel}
-                        items={menuTabs(sections, [])}
-                        className={crumbTab}
-                      >
-                        <span className="truncate">
-                          {sections.tabs.find((tab) => tab.key === sections.active)?.label}
-                        </span>
-                      </TabMenu>
-                    </div>
-                  </>
-                ) : null}
-              </>
-            ) : null}
-            {titleBadges ? (
-              <div className={cn("flex shrink-0 gap-2", strip && "max-sm:hidden")}>
-                {titleBadges}
-              </div>
-            ) : null}
+              ) : null}
+            </h1>
             {subtitle ? (
               <p
                 className={cn(
                   "hidden min-w-0 truncate text-sm text-fg-muted",
-                  set ? "2xl:block" : "lg:block",
+                  strip ? "2xl:block" : "lg:block",
                 )}
               >
                 {subtitle}
               </p>
             ) : null}
           </div>
-          {strip ? (
-            <HeaderTabs set={set} sections={sections} status={status} look={DESIGN as "centre"} />
-          ) : null}
-          {actions || pill || sections ? (
+          {strip ? <HeaderTabs set={strip} sections={sections} status={status} /> : null}
+          {actions || sections ? (
             <div
-              data-fill={toolbar ? TOOLBAR_WIDTH : undefined}
+              data-needs={toolbar ? toolbarNeeds : undefined}
+              style={toolbar ? { minWidth: `min(100%, ${toolbarNeeds}px)` } : undefined}
               className={cn(
                 "flex max-w-full items-center gap-2 empty:hidden",
                 toolbar
-                  ? "min-w-[min(100%,640px)] flex-1"
-                  : cn(
+                  ? "flex-1"
+                  : [
                       "flex-wrap sm:justify-end",
-                      strip ? cn("ms-auto shrink-0", ICON_ONLY_ON_PHONES) : "min-w-0 sm:ms-auto",
-                    ),
+                      strip ? ["ms-auto shrink-0", ICON_ONLY_ON_PHONES] : "min-w-0 sm:ms-auto",
+                    ],
               )}
             >
-              {pill ? (
-                <HealthPill items={status} verdict={healthVerdict(status)} title={title} />
-              ) : null}
               {actions}
               <div ref={host?.setSlot} className="flex items-center gap-2 empty:hidden" />
             </div>

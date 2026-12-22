@@ -1,5 +1,5 @@
 import { Button, confirmDialog, toast } from "@braedonsaunders/appkit-ui";
-import { CheckCheck, CircleDot, ShieldCheck } from "lucide-react";
+import { CheckCheck, CircleDot, HeartPulse, ShieldCheck } from "lucide-react";
 import { useCallback, useState } from "react";
 import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { useApp } from "../../app-context";
@@ -21,6 +21,7 @@ import Logs from "../Logs";
 import { ProblemList, type ProblemFilters } from "./ProblemList";
 import { RecordProblem } from "./RecordProblem";
 import { ServerChecksDrawer } from "./ServerChecks";
+import { HealthDrawer, HealthPill, useServerVerdict } from "../../components/HealthPill";
 
 type ProblemsTab = "open" | "resolved" | "logs" | "audit-log";
 
@@ -29,7 +30,7 @@ type ProblemsTab = "open" | "resolved" | "logs" | "audit-log";
  * resolved, plus the live server logs.
  */
 export default function Problems() {
-  const { boot } = useApp();
+  const { boot, health } = useApp();
   const isPhone = useMediaQuery("(max-width: 767px)");
   const admins = boot.admins;
   const owner = !admins;
@@ -62,6 +63,8 @@ export default function Problems() {
   const navigate = useNavigate();
   const checksOpen = owner && params.get("checks") === "1";
   const recordOpen = canReadLogs && params.get("record") === "1";
+  const verdict = useServerVerdict();
+  const [healthOpen, setHealthOpen] = useState(false);
   const [listRevision, setListRevision] = useState(0);
   const [resolveRevision, setResolveRevision] = useState(0);
   const [filters, setFilters] = useState<ProblemFilters>({});
@@ -110,6 +113,13 @@ export default function Problems() {
       actions={
         canReadLogs || owner || canResolveAll ? (
           <>
+            {owner && !isPhone ? (
+              <HealthPill
+                items={health}
+                verdict={{ ...verdict, label: t("Services: {status}", { status: verdict.label }) }}
+                label={() => t("Server health: {status}", { status: verdict.label })}
+              />
+            ) : null}
             {canReadLogs ? (
               <Button
                 variant="outline"
@@ -139,6 +149,12 @@ export default function Problems() {
                 items={[
                   ...(owner && isPhone
                     ? [
+                        {
+                          key: "health",
+                          label: t("Server health"),
+                          icon: HeartPulse,
+                          onSelect: () => setHealthOpen(true),
+                        },
                         {
                           key: "checks",
                           label: t("Server checks"),
@@ -177,6 +193,12 @@ export default function Problems() {
       ) : null}
       {tab === "logs" ? <Logs /> : null}
       {tab === "audit-log" ? <AuditLog /> : null}
+      <HealthDrawer
+        open={healthOpen}
+        onClose={() => setHealthOpen(false)}
+        items={health}
+        verdict={verdict}
+      />
       {owner ? <ServerChecksDrawer open={checksOpen} onClose={() => setChecks(false)} /> : null}
       {canReadLogs ? (
         <RecordProblem

@@ -193,6 +193,7 @@ export function MetadataCatalogue({
         name={provider.name}
         enabled={enabled}
         ready={ready}
+        attribution={<MetadataAttribution source={source} />}
         onToggle={(next) => void toggle(next)}
         disabled={switchLocked || busy}
       >
@@ -288,25 +289,20 @@ const attributionLink = (href: string, name: string) => (
   </a>
 );
 
-/** The attribution TMDB's and TheTVDB's terms ask for, for the sources that are on. */
-export function MetadataAttribution({ tmdb, tvdb }: { tmdb: boolean; tvdb: boolean }) {
-  if (!tmdb && !tvdb) return null;
+/** The credit TMDB's and TheTVDB's terms ask for, on the source's own page beside its logo. */
+export function MetadataAttribution({ source }: { source: BuiltinMetadataSource }) {
   return (
     <p className="text-xs text-fg-muted">
-      {tmdb
+      {source === "tmdb"
         ? tx("This product uses the {tmdb} API but is not endorsed or certified by TMDB.", {
             tmdb: attributionLink("https://www.themoviedb.org", "TMDB"),
           })
-        : null}
-      {tmdb && tvdb ? " " : null}
-      {tvdb
-        ? tx(
+        : tx(
             "Metadata provided by {tvdb}. Please consider adding missing information or subscribing.",
             {
               tvdb: attributionLink("https://thetvdb.com/subscribe", "TheTVDB"),
             },
-          )
-        : null}
+          )}
     </p>
   );
 }

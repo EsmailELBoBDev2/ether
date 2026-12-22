@@ -245,15 +245,6 @@ it("turns on TheTVDB with the built-in key without asking for one", async () => 
     await waitFor(() => expect(setup).toBeEnabled());
     fireEvent.click(setup);
     expect(await screen.findByRole("link", { name: "Manage TheTVDB" })).toBeVisible();
-    // TheTVDB's attribution appears with the source, beside TMDB's.
-    expect(screen.getByRole("link", { name: "TheTVDB" })).toHaveAttribute(
-      "href",
-      "https://thetvdb.com/subscribe",
-    );
-    expect(screen.getByRole("link", { name: "TMDB" })).toHaveAttribute(
-      "href",
-      "https://www.themoviedb.org",
-    );
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(calls(fake, "PUT", "/config/catalog").at(-1)?.body).toEqual({
       tvdbDisabled: false,
@@ -262,6 +253,20 @@ it("turns on TheTVDB with the built-in key without asking for one", async () => 
     expect(fake.state.config.catalog.tvdbKey).toBe("");
     fireEvent.click(screen.getByRole("link", { name: "Manage TheTVDB" }));
     expect(await screen.findByText("Ether includes a key. You can use your own.")).toBeVisible();
+    // Each source's page carries the credit its terms ask for, on the built-in key too.
+    expect(screen.getByText(/Please consider adding missing information/)).toBeVisible();
+    expect(screen.getByRole("link", { name: "TheTVDB" })).toHaveAttribute(
+      "href",
+      "https://thetvdb.com/subscribe",
+    );
+    fireEvent.click(screen.getByRole("tab", { name: "TMDB" }));
+    expect(
+      await screen.findByText(/is not endorsed or certified by TMDB/),
+    ).toBeVisible();
+    expect(screen.getByRole("link", { name: "TMDB" })).toHaveAttribute(
+      "href",
+      "https://www.themoviedb.org",
+    );
     expect(screen.queryByText("Saving an empty key disconnects this source.")).toBeNull();
   } finally {
     window.history.replaceState(null, "", "/");

@@ -1,6 +1,6 @@
-import { Plug, Plus } from "lucide-react";
+import { Plug } from "lucide-react";
 import { librariesApi } from "../libraries/api";
-import { AddStremioCatalogue, SourceIcon, catalogueGroups } from "../libraries/CatalogueSources";
+import { SourceIcon, catalogueGroups } from "../libraries/CatalogueSources";
 import { useStreamEvent } from "../../lib/stream";
 import { isPluginDescriptor, setPluginEnabled, textOf, useRegistry } from "../../lib/extend";
 import { InstalledPluginDrawer } from "../plugins/InstalledPluginDrawer";
@@ -1289,6 +1289,7 @@ export function ConnectedServices({
             name="TMDB"
             enabled={!!enabled.tmdb}
             ready={Boolean(tmdb?.configured)}
+            attribution={<MetadataAttribution source="tmdb" />}
           >
             <TmdbCatalogueSettings
               active={tab === "tmdb"}
@@ -1354,9 +1355,6 @@ export function ConnectedServices({
                   posterCards={posterCards}
                   posterSavedNote={posterSavedNote}
                   metadataCards={metadataCards}
-                  metadataAttribution={
-                    <MetadataAttribution tmdb={!!enabled.tmdb} tvdb={!!enabled.tvdb} />
-                  }
                   metadataEndpoints={metadataEndpoints}
                   onRatingsSetup={toggleRatings}
                   onPlexSetup={setupPlex}
@@ -1750,7 +1748,6 @@ function ServiceOverview({
   posterCards,
   posterSavedNote,
   metadataCards,
-  metadataAttribution,
   metadataEndpoints,
   onRatingsSetup,
   onPlexSetup,
@@ -1767,7 +1764,6 @@ function ServiceOverview({
   arrCards: ReactNode;
   ownerPosters: ReactNode;
   metadataCards: ReactNode;
-  metadataAttribution: ReactNode;
   metadataEndpoints?: MetadataEndpoints;
   onRatingsSetup: (next: boolean) => void;
   onPlexSetup: (configured: boolean) => void;
@@ -1782,7 +1778,6 @@ function ServiceOverview({
   onToggle: (service: Service, next: boolean) => void;
   onSetup: (service: Service) => void;
 }) {
-  const [addingSource, setAddingSource] = useState(false);
   const { boot } = useApp();
   const service = (tab: Service["tab"]) => SERVICES.find((s) => s.tab === tab)!;
   const saved = (tab: Service["tab"]) => stored?.[service(tab).configKey] ?? {};
@@ -1818,23 +1813,6 @@ function ServiceOverview({
         groupTitle={t("Catalogues")}
         services={contentServices.filter((source) => source.service.role === "catalog")}
         reload={reloadContentServices}
-        footer={
-          <div className="space-y-4">
-            <Button variant="secondary" onClick={() => setAddingSource(true)}>
-              <Plus size={14} />
-              {t("Stremio add-on")}
-            </Button>
-            {metadataEndpoints?.cinemeta ? (
-              <p className="[overflow-wrap:anywhere] text-xs text-fg-muted">
-                {t("Cinemeta uses a custom endpoint ({variable}): {url}", {
-                  variable: metadataEndpoints.cinemeta.variable,
-                  url: metadataEndpoints.cinemeta.url,
-                })}
-              </p>
-            ) : null}
-            {metadataAttribution}
-          </div>
-        }
       >
         {metadataCards}
         {cataloguePlugins.map((source) => (
@@ -1859,12 +1837,6 @@ function ServiceOverview({
       </ContentIntegrationCards>
       {catalogue.error ? (
         <ErrorPanel error={catalogue.error} onRetry={() => void catalogue.reload()} />
-      ) : null}
-      {addingSource ? (
-        <AddStremioCatalogue
-          onClose={() => setAddingSource(false)}
-          onAdded={() => void catalogue.reload()}
-        />
       ) : null}
       <IntegrationGroup title={t("Watch tracking")}>
         <IntegrationAppCard

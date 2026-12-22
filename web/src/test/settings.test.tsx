@@ -3,7 +3,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { beforeAll, afterEach, describe, expect, it, vi } from "vitest";
 import { loadLocale } from "../i18n";
 import de from "../i18n/locales/de.json";
-import { calls, renderApp } from "./harness";
+import { calls, renderApp, openSection } from "./harness";
 import { renderAppWith } from "./routes";
 
 const german = (source: string) => {
@@ -667,7 +667,7 @@ describe("Settings", () => {
     const remote = await screen.findByLabelText("Allow remote access", {}, WAIT);
     const before = (remote as HTMLInputElement).checked;
     fireEvent.click(remote);
-    fireEvent.click(screen.getByRole("tab", { name: "Downloads" }));
+    await openSection("Downloads", "Plex settings");
     fireEvent.click(await screen.findByLabelText("Friends can download", {}, WAIT));
     expect(screen.queryByLabelText("Allow remote access")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /Save changes/ }));
@@ -712,7 +712,7 @@ describe("Settings", () => {
     expect(screen.queryByRole("switch", { name: "Claimed" })).toBeNull();
     expect(screen.queryByLabelText("Owner token")).toBeNull();
     expect(screen.queryByLabelText("Allow remote access")).toBeNull();
-    fireEvent.click(screen.getByRole("tab", { name: "Remote access" }));
+    await openSection("Remote access", "Plex settings");
     expect(await screen.findByRole("heading", { name: "Connection checks" }, WAIT)).toBeVisible();
     expect(screen.getByLabelText("Allow remote access")).toBeInTheDocument();
     expect(screen.queryByRole("tab", { name: "Secure connections" })).toBeNull();

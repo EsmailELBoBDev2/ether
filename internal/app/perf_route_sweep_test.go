@@ -1221,10 +1221,13 @@ func (a *App) settleRouteSweepApp(ctx context.Context) bool {
 	if a.waitForIdle(ctx) != nil {
 		return false
 	}
-	if wait := a.perf.sweepNotificationEnqueues; wait != nil {
-		return wait(ctx) == nil && a.waitForIdle(ctx) == nil
+	if wait := a.perf.sweepNotificationEnqueues; wait != nil && wait(ctx) != nil {
+		return false
 	}
-	return true
+	if a.stats != nil && a.stats.WaitForPlaybackDeviceAllocations(ctx) != nil {
+		return false
+	}
+	return a.waitForIdle(ctx) == nil
 }
 
 // routeSweepUnattributed fails a request during which the database ran

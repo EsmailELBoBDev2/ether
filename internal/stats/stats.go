@@ -626,6 +626,37 @@ func (s *Service) enqueuePlayObservation(ctx context.Context, rowID string, r pl
 	return nil
 }
 
+// WaitForPlaybackDeviceAllocations settles attributed device SQL for a sweep
+// trace, after the response has been sent. Shared device IDs can be allocated
+// by either queued play observations or play writes replayed after an outage.
+func (s *Service) WaitForPlaybackDeviceAllocations(ctx context.Context) error {
+	registry := s.dash.registry
+	if registry == nil || registry.localWrites != nil {
+		return ctx.Err()
+	}
+	if s.playObservations != nil {
+		if err := waitForPlayQueue(ctx, s.playObservations.Idle()); err != nil {
+			return err
+		}
+	}
+	if s.plays != nil {
+		if err := waitForPlayQueue(ctx, s.plays.Idle()); err != nil {
+			return err
+		}
+	}
+	return registry.waitForAllocations(ctx)
+}
+
+func waitForPlayQueue(ctx context.Context, idle <-chan struct{}) error {
+	if idle != nil {
+		select {
+		case <-idle:
+		case <-ctx.Done():
+		}
+	}
+	return ctx.Err()
+}
+
 // Close flushes device metadata, timeline writes, and play records held through a database outage.
 // The caller controls the shutdown budget with ctx.
 func (s *Service) Close(ctx context.Context) error {

@@ -1606,6 +1606,7 @@
   "m_031d76f57c02ff": "Nemáte žádný klíč.",
   "m_031da9b361621a": "Adresa Etheru {address}",
   "m_031e2691482f3d": "Několik souborů se ještě zapisuje, a proto zůstaly. Vymažte znovu za minutu.",
+  "m_031e51299a5cb9": "Služby: {status}",
   "m_031e5b1c1a2e74": "Filtrovat podle titulu nebo vydání…",
   "m_031eb7ba3f417b": "Nové skupiny poskytovatele",
   "m_031f1ff38d96d1": "{provider} klíč odmítl. Zkontrolujte ho v části {settings}.",

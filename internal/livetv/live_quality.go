@@ -65,7 +65,16 @@ func (s *Service) limitSession(ctx context.Context, ss *session, quality fronten
 	key, running := s.broadcasts.keyOf(b)
 	runner, ok := s.transcoder().(transcode.ContinuousRunner)
 	if running && ok {
-		next, info, err := s.launchBroadcast(ctx, ss, broadcastLaunch{channel: c, user: user, caps: caps, key: key, runner: runner, format: b.format, outputHeight: step.height, bitrate: step.kbps, picture: b.pictureNow(), late: true})
+		launch := broadcastLaunch{channel: c, user: user, caps: caps, key: key, runner: runner, format: b.format, outputHeight: step.height, bitrate: step.kbps, picture: b.pictureNow(), late: true}
+		next, info, err := s.launchBroadcast(ctx, ss, launch)
+		if err != nil && kbps < lastShareKbps && b.steps().full.height > 1080 {
+			// Before a 4K picture is squeezed into this limit, the channel goes to
+			// 1080p, as it would for a new viewer with a higher one.
+			launch.caps.MaxBitrateKbps = lastShareKbps
+			if next, info, err = s.launchBroadcast(ctx, ss, launch); err == nil {
+				next.limitTo(kbps, pictureStep{})
+			}
+		}
 		if err == nil {
 			ss.mu.Lock()
 			if ss.closed || ss.broadcast != lease {

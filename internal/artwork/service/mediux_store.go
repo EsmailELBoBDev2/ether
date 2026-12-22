@@ -30,7 +30,6 @@ CREATE TABLE artwork_mediux_application (
  next_sync BIGINT NOT NULL DEFAULT 0, selection TEXT NOT NULL, payload TEXT NOT NULL
 );
 CREATE INDEX artwork_mediux_app_owner ON artwork_mediux_application(owner,created DESC,id);
-CREATE INDEX artwork_mediux_app_sync ON artwork_mediux_application(next_sync,id) WHERE next_sync>0;
 CREATE TABLE artwork_mediux_asset (
  application TEXT NOT NULL REFERENCES artwork_mediux_application(id) ON DELETE CASCADE,
  asset TEXT NOT NULL, target BIGINT NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL,
@@ -43,6 +42,8 @@ CREATE INDEX artwork_mediux_asset_target ON artwork_mediux_asset(target,kind,app
 func init() {
 	store.RegisterAfter("artwork_mediux", "catalog")
 	store.Register("artwork_mediux", 1, mediuxSchema)
+	store.RegisterPostgresIndexDrop("artwork_mediux", 2, "artwork_mediux_app_sync")
+	store.RegisterDialect("artwork_mediux", 2, store.SQLite, `DROP INDEX IF EXISTS artwork_mediux_app_sync;`)
 }
 
 type MediUXPreviewAsset struct {

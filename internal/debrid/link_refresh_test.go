@@ -572,10 +572,10 @@ func TestDebridgeRelinksAfterHostBackoff(t *testing.T) {
 	}
 }
 
-// A replacement for a link without a host is admitted on its own host.
+// A payload from an earlier release can renew even when its old URL has no host.
 func TestDebridgeRelinkFromHostlessLink(t *testing.T) {
 	var r *debridgeRig
-	var gated atomic.Bool
+	var gated, malformed atomic.Bool
 	var srv *httptest.Server
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		r.eng.gate.mu.Lock()
@@ -587,18 +587,39 @@ func TestDebridgeRelinkFromHostlessLink(t *testing.T) {
 		w.Write(make([]byte, testBlock))
 	}))
 	defer srv.Close()
-	var moved atomic.Bool
 	r = newDebridgeRig(t, `,"ttl_seconds":60`, func(int64) string {
-		if moved.Load() {
-			return srv.URL + "/b"
+		if malformed.Load() {
+			return "http:///a"
 		}
-		return "http:///a"
+		return srv.URL + "/b"
 	})
-	if err := r.readAfterWait(t, 35*time.Second, func() { moved.Store(true) }); err != nil {
+	old, _ := r.f.payload()
+	old.Key, old.URL = "legacy-hostless-link", "http:///a"
+	before := r.requests.Load()
+	src, err := r.eng.Open(t.Context(), "legacy", old.Encode())
+	if err != nil {
 		t.Fatal(err)
+	}
+	defer src.Close()
+	body, _, _, err := src.(*httpSource).f.rangeGet(t.Context(), 0, testBlock-1, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := io.Copy(io.Discard, body)
+	body.Close()
+	if err != nil || n != testBlock {
+		t.Fatalf("replacement read = %d, %v", n, err)
+	}
+	if got := r.requests.Load() - before; got != 1 {
+		t.Fatalf("provider requests = %d, want one relink", got)
 	}
 	if !gated.Load() {
 		t.Fatal("replacement link sent without admission on its host")
+	}
+	malformed.Store(true)
+	raw, err := r.svc.Acquire(t.Context(), core.Release{ID: "fresh", InfoHash: otherHash, MagnetURL: otherHash})
+	if len(raw) != 0 || !errors.Is(err, errMalformedProviderLink) {
+		t.Fatalf("fresh malformed link: returned payload=%t error=%v", len(raw) != 0, err)
 	}
 }
 

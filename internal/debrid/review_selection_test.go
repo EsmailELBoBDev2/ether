@@ -46,4 +46,11 @@ func TestSelectFeatureWithSupplementWords(t *testing.T) {
 	if got, err := ChooseFile(files, nil); err != nil || got.Path != files[1].Path {
 		t.Fatalf("selected %q, %v", got.Path, err)
 	}
+	if got, err := ChooseFile(files, &core.ReleaseTarget{ExactFile: files[0].Path}); err != nil || got.Path != files[0].Path {
+		t.Fatalf("explicit member: selected %q, %v", got.Path, err)
+	}
+	idx := 0
+	if got, err := ChooseFile(files, &core.ReleaseTarget{FileIndex: &idx}); !errors.Is(err, errNoVideo) {
+		t.Fatalf("index without exact member: selected %q, %v", got.Path, err)
+	}
 }

@@ -181,6 +181,7 @@ function DesignFontPicker({
       <SearchSelect
         id={id}
         ariaLabel={label}
+        triggerClassName="h-8 min-h-0"
         value={value}
         disabled={disabled}
         options={options}

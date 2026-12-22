@@ -4,6 +4,7 @@ import { SubtabNav } from "../../components/layout";
 import { parseDuration, formatDuration, type DurationUnit } from "./duration";
 import { SettingAnchor } from "../../components/SettingFocus";
 import { SettingsRow } from "../../components/SettingsRow";
+import { NativeColorPicker } from "../../components/ColorPicker";
 import { explainEntry } from "../../lib/explain";
 import {
   Badge,
@@ -1947,18 +1948,18 @@ function ColorControl({
   const [draft, setDraft] = useState(text);
   useEffect(() => setDraft(text), [text]);
   return (
-    <span className="flex items-center gap-2">
-      <input
-        type="color"
-        aria-label={label}
+    <div className="flex min-w-0 items-center gap-2">
+      <NativeColorPicker
+        label={t("Colour")}
+        ariaLabel={label}
         disabled={disabled}
-        className="h-8 w-10 cursor-pointer rounded border border-border bg-transparent p-0.5 disabled:cursor-not-allowed disabled:opacity-50"
+        className="h-10 shrink-0"
         value={HEX_COLOR.test(text) ? text : "#000000"}
-        onChange={(e) => onChange(e.currentTarget.value)}
+        onChange={onChange}
       />
       <Input
         id={id}
-        className="w-28 font-mono"
+        className="w-28 min-w-0 font-mono"
         aria-label={t("{label} hex code", { label })}
         disabled={disabled}
         placeholder="#e3424f"
@@ -1969,7 +1970,7 @@ function ColorControl({
           if (next === "" || HEX_COLOR.test(next)) onChange(next);
         }}
       />
-    </span>
+    </div>
   );
 }
 

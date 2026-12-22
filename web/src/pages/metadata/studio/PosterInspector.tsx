@@ -1250,8 +1250,9 @@ export function PosterInspector({
                       </Button>
                     ) : null}
                   </div>
-                  <div className={cn("flex", disabled && "pointer-events-none opacity-55")}>
+                  <div className="flex">
                     <ColorPicker
+                      disabled={disabled}
                       key={`ribbon-color-${ribbonColorResetTick}`}
                       label={
                         settings.ribbonColor === "auto"
@@ -1592,8 +1593,9 @@ export function PosterInspector({
                     onChange={(ratingPalette) => commitPatch({ ratingPalette })}
                   />
 
-                  <div className={cn("flex", disabled && "pointer-events-none opacity-55")}>
+                  <div className="flex">
                     <ColorPicker
+                      disabled={disabled}
                       label={t("Accent color")}
                       value={settings.accent || "#d4a574"}
                       swatches={ACCENT_SWATCHES}
@@ -1878,8 +1880,9 @@ export function PosterInspector({
                 }
               />
 
-              <div className={cn("flex", disabled && "pointer-events-none opacity-55")}>
+              <div className="flex">
                 <ColorPicker
+                  disabled={disabled}
                   key={`text-color-${selectedId}`}
                   label={t("Text color")}
                   value={customEl.color || "#ffffff"}
@@ -1971,8 +1974,9 @@ export function PosterInspector({
                 }
               />
 
-              <div className={cn("flex gap-2", disabled && "pointer-events-none opacity-55")}>
+              <div className="flex gap-2">
                 <ColorPicker
+                  disabled={disabled}
                   key={`shape-fill-${selectedId}`}
                   label={t("Fill")}
                   value={customEl.color || settings.accent || "#d4a574"}
@@ -1982,6 +1986,7 @@ export function PosterInspector({
                   }
                 />
                 <ColorPicker
+                  disabled={disabled}
                   key={`shape-stroke-${selectedId}`}
                   label={t("Stroke")}
                   value={customEl.strokeColor || customEl.color || settings.accent || "#d4a574"}
@@ -2307,6 +2312,7 @@ export function PosterInspector({
               ).map(([key, label, fallback]) => (
                 <ColorPicker
                   key={key}
+                  disabled={disabled}
                   label={label}
                   value={statusFrame[key] || fallback}
                   swatches={[fallback, "#C62542", "#7738A3", "#116C57", "#235C97", "#A44816"]}

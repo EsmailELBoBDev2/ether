@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -44,7 +45,9 @@ func storeReleaseSets(t *testing.T, titles, each int) (*Service, *fakeIndexer, *
 		t.Fatal(err)
 	}
 	indexer, clock := &fakeIndexer{}, &setClock{}
-	svc := New(indexer, fakeHealth{}, db, testCfg(), Options{Now: clock.now})
+	cfg := testCfg()
+	cfg.Resolver.SearchCacheTTL = config.Duration(defaultSearchCacheTTL)
+	svc := New(indexer, fakeHealth{}, db, cfg, Options{Now: clock.now})
 	t.Cleanup(func() { _ = svc.Close() })
 	return svc, indexer, clock
 }

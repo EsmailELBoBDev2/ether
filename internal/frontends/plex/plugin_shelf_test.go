@@ -280,14 +280,16 @@ func TestColdAppleTVHomeServesAuthorizedRetainedPluginShelves(t *testing.T) {
 	restricted := &frontend.User{ID: ownerUser.ID + 1, MaxContentRating: "PG", AllowedLibraries: []frontend.LibraryID{1, 9}}
 	denied := &frontend.User{ID: ownerUser.ID + 2, AllowedLibraries: []frontend.LibraryID{1}}
 	for _, tc := range []struct {
-		name    string
-		viewer  *frontend.User
-		revoked bool
+		name       string
+		viewer     *frontend.User
+		revoked    bool
+		crossEpoch bool
 	}{
 		{name: "owner", viewer: &ownerUser},
 		{name: "restricted", viewer: restricted},
 		{name: "forbidden library", viewer: denied},
 		{name: "revoked saved rows", viewer: restricted, revoked: true},
+		{name: "read started before settlement", viewer: &ownerUser, crossEpoch: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -311,6 +313,7 @@ func TestColdAppleTVHomeServesAuthorizedRetainedPluginShelves(t *testing.T) {
 				}
 				release := make(chan struct{})
 				var savedReads, ordinaryReads atomic.Int32
+				var ready atomic.Bool
 				rows := func(v *frontend.Viewer, fresh bool) []frontend.Row {
 					visible := slices.Clone(items)
 					if !v.IsOwner {
@@ -329,9 +332,16 @@ func TestColdAppleTVHomeServesAuthorizedRetainedPluginShelves(t *testing.T) {
 								t.Errorf("ordinary read used viewer %d, library %q, tab %q", v.ID, view, tab)
 								return nil, frontend.ErrForbidden
 							}
-							ordinaryReads.Add(1)
+							attempt := ordinaryReads.Add(1)
+							if tc.crossEpoch && attempt > 1 {
+								return rows(v, true), nil
+							}
 							select {
 							case <-release:
+								if tc.crossEpoch {
+									frontend.ReportHomeWorkPending(ctx)
+									return rows(v, false), nil
+								}
 								return rows(v, true), nil
 							case <-ctx.Done():
 								return nil, ctx.Err()
@@ -343,6 +353,9 @@ func TestColdAppleTVHomeServesAuthorizedRetainedPluginShelves(t *testing.T) {
 							return frontend.PluginShelfRows{}, frontend.ErrForbidden
 						}
 						savedReads.Add(1)
+						if ready.Load() {
+							return frontend.PluginShelfRows{}, nil
+						}
 						if tc.revoked {
 							responseexpiry.From(ctx).Depend(responseexpiry.Checks{func(context.Context) bool { return false }})
 						}
@@ -382,14 +395,25 @@ func TestColdAppleTVHomeServesAuthorizedRetainedPluginShelves(t *testing.T) {
 				if savedReads.Load() != wantReads || ordinaryReads.Load() != wantReads || completeSnapshots != 0 {
 					t.Fatalf("saved reads=%d ordinary reads=%d complete snapshots=%d", savedReads.Load(), ordinaryReads.Load(), completeSnapshots)
 				}
+				assertCurrent := func(current *httptest.ResponseRecorder) {
+					t.Helper()
+					if current.Code != http.StatusOK || current.Header().Get("X-Ether-Home-Partial") != "" ||
+						!strings.Contains(current.Body.String(), "Newly Indexed Clip") || strings.Contains(current.Body.String(), items[0].Title) {
+						t.Fatalf("Home after settlement: status=%d headers=%v body=%s", current.Code, current.Header(), current.Body.String())
+					}
+				}
+				if tc.crossEpoch {
+					ready.Store(true)
+					frontend.HomeWorkSettled()
+					assertCurrent(serve())
+					if got := ordinaryReads.Load(); got != 2 {
+						t.Fatalf("ordinary reads across settlement = %d, want one per epoch", got)
+					}
+				}
 				close(release)
 				synctest.Wait()
 				if tc.viewer != denied {
-					current := serve()
-					if current.Code != http.StatusOK || current.Header().Get("X-Ether-Home-Partial") != "" ||
-						!strings.Contains(current.Body.String(), "Newly Indexed Clip") || strings.Contains(current.Body.String(), items[0].Title) {
-						t.Fatalf("Home after the current rows landed: status=%d body=%s", current.Code, current.Body.String())
-					}
+					assertCurrent(serve())
 				}
 			})
 		})

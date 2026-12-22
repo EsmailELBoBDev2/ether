@@ -430,11 +430,19 @@ func (f *remoteFile) rerouteWave(ctx context.Context, failed string, usable func
 				requireKnownFlow && !f.e.recent.flows(p.Provider, host, f.e.now()) {
 				continue
 			}
-			if !approver.approvesCDNEdge(p.URL, host) {
-				continue // never hand the token to a host outside this provider's CDN
-			}
 			u := withHost(p.URL, host)
 			if u == "" || u == p.URL || f.e.torBoxHostPaused(p.Provider, u) {
+				continue
+			}
+			if p.TorBoxTokenHost != "" {
+				if !torBoxRelayEdge(p.TorBoxTokenHost, u) {
+					continue
+				}
+			} else if !approver.approvesCDNEdge(p.URL, host) {
+				continue
+			}
+			candidate := f.e.svc.replayProviderLink(p, u)
+			if candidate.URL == "" {
 				continue
 			}
 			key := p.Provider + "|" + u
@@ -462,7 +470,6 @@ func (f *remoteFile) rerouteWave(ctx context.Context, failed string, usable func
 			f.mu.Unlock()
 			pctx, cancel := context.WithTimeout(ctx, edgeProbeBudget)
 			wireOff, _, wireSize := p.wireRange(off, off)
-			candidate := f.e.svc.replayProviderLink(p, u)
 			pctx = f.e.providerMediaContext(pctx, p.Provider, u)
 			pctx = f.e.svc.withProviderLinkDNS(pctx, candidate, u)
 			verdict := f.e.probeLink(pctx, u, wireOff, wireSize)
@@ -521,6 +528,7 @@ func (f *remoteFile) rerouteWave(ctx context.Context, failed string, usable func
 			}
 			f.e.recent.recordDelivery(p.Provider, host, f.e.now(), true)
 			f.pl.URL, f.pl.ProviderLinkProof, f.pl.OnReplayEdge = candidate.URL, candidate.ProviderLinkProof, candidate.OnReplayEdge
+			f.pl.TorBoxTokenHost = candidate.TorBoxTokenHost
 			f.routeDegraded = false // a flowed route outvotes any degraded one, from a replay or a hunt
 			f.gen++
 			f.mu.Unlock()
@@ -536,6 +544,7 @@ func (f *remoteFile) rerouteWave(ctx context.Context, failed string, usable func
 			adopt := f.gen == gen
 			if adopt {
 				f.pl.URL, f.pl.ProviderLinkProof, f.pl.OnReplayEdge = fallback.URL, fallback.ProviderLinkProof, fallback.OnReplayEdge
+				f.pl.TorBoxTokenHost = fallback.TorBoxTokenHost
 				f.routeDegraded = true // flow unproven: block deliveries will drive a bounded hunt
 				f.discoverLeft = routeDiscoveryWaves
 				f.discovered = make(map[string]bool)

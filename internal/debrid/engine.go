@@ -777,7 +777,7 @@ func (e *Engine) acquireFile(ctx context.Context, releaseID string, payload []by
 	if e.svc != nil && !p.IsPluginProvider() && !e.svc.safeProviderPayloadLinks(p) {
 		// Older payloads may name a file correctly but carry a link that no
 		// longer passes admission. Keep the identity for a fresh relink.
-		p.URL, p.Link, p.ProviderLinkProof = "", "", ""
+		p.URL, p.Link, p.ProviderLinkProof, p.TorBoxTokenHost = "", "", "", ""
 	}
 	if core.IsUnattendedMedia(ctx) {
 		if err := e.checkBackgroundMediaPause(p.Provider, p.URL); err != nil {
@@ -1207,7 +1207,7 @@ func (f *remoteFile) adopt(p Payload) {
 		// torrent: take its identity with it, so refreshes and timings go
 		// to the right place.
 		f.pl.URL, f.pl.Expires, f.pl.RefreshAt, f.pl.noCache = p.URL, p.Expires, p.RefreshAt, p.noCache
-		f.pl.ProviderLinkProof = p.ProviderLinkProof
+		f.pl.ProviderLinkProof, f.pl.TorBoxTokenHost = p.ProviderLinkProof, p.TorBoxTokenHost
 		f.pl.Provider, f.pl.Kind, f.pl.TorrentID, f.pl.FileID, f.pl.Link, f.pl.Zip = p.Provider, p.Kind, p.TorrentID, p.FileID, p.Link, p.Zip
 		f.pl.Redirectable, f.pl.PlainAddonStream = p.Redirectable, p.PlainAddonStream
 		f.pl.MediaLink, f.pl.PluginStream, f.pl.StreamProvider = p.MediaLink, p.PluginStream, p.StreamProvider
@@ -4329,7 +4329,10 @@ func (e *Engine) send(ctx context.Context, hc *http.Client, u string, start, end
 			return nil, tm, err
 		}
 		// Keep the sanitized cause available for socket error classification.
-		return nil, tm, fmt.Errorf("debrid: media request: %w: %w", core.ErrSourceUnavailable, sanitize(err))
+		cause := sanitize(err)
+		key, _ := ctx.Value(providerMediaCredentialKey{}).(string)
+		scrubProviderError(ctx, &cause, key)
+		return nil, tm, fmt.Errorf("debrid: media request: %w: %w", core.ErrSourceUnavailable, cause)
 	}
 	return resp, tm, nil
 }

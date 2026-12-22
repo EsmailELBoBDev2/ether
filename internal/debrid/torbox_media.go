@@ -277,11 +277,39 @@ func (t torBoxMediaTransport) RoundTrip(req *http.Request) (*http.Response, erro
 }
 
 type providerMediaCredentialKey struct{}
+type providerMediaRedirectKey struct{}
 
-type providerRedirectTransport struct{ next http.RoundTripper }
+type providerRedirectTransport struct {
+	next             http.RoundTripper
+	key, tokenTarget string
+}
 
 func (t providerRedirectTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	resp, err := t.next.RoundTrip(req)
+	if err := guardProviderURL(t.key, req.URL.String(), true); err != nil {
+		return nil, err
+	}
+	out := req
+	redirected, _ := req.Context().Value(providerMediaRedirectKey{}).(bool)
+	if !redirected && t.tokenTarget != "" && req.URL.String() == t.tokenTarget {
+		raw, ok := torBoxTokenSlot(t.tokenTarget, "", t.key)
+		if !ok || t.key == "" {
+			return nil, errProviderCredentialEcho
+		}
+		dest, err := url.Parse(raw)
+		if err != nil {
+			return nil, errMalformedProviderLink
+		}
+		out = req.Clone(req.Context())
+		out.URL = dest
+		out.Header.Del("Referer")
+	}
+	resp, err := t.next.RoundTrip(out)
+	if err != nil {
+		scrubProviderError(req.Context(), &err, t.key)
+	}
+	if resp != nil && out != req {
+		resp.Request = req
+	}
 	if err == nil && resp != nil && resp.StatusCode/100 == 3 {
 		// The HTTP client parses Location before CheckRedirect. Reject
 		// malformed values here before net/http quotes them in errors.
@@ -292,7 +320,47 @@ func (t providerRedirectTransport) RoundTrip(req *http.Request) (*http.Response,
 			return nil, errMalformedProviderLink
 		}
 	}
+	if resp != nil && t.key != "" {
+		for name, values := range resp.Header {
+			for _, v := range values {
+				if providerCredentialEcho(t.key, v) {
+					delete(resp.Header, name)
+					break
+				}
+			}
+		}
+		if providerCredentialEcho(t.key, resp.Status) {
+			resp.Status = http.StatusText(resp.StatusCode)
+		}
+	}
 	return resp, err
+}
+
+func providerMediaClient(client *http.Client, key, tokenTarget string) *http.Client {
+	wrapped := *client
+	if key != "" {
+		previous := wrapped.CheckRedirect
+		wrapped.CheckRedirect = func(next *http.Request, via []*http.Request) error {
+			next.Header.Del("Referer")
+			*next = *next.WithContext(context.WithValue(next.Context(), providerMediaRedirectKey{}, true))
+			if providerCredentialEcho(key, next.URL.String()) {
+				return http.ErrUseLastResponse
+			}
+			if previous != nil {
+				return previous(next, via)
+			}
+			if len(via) >= 10 {
+				return errors.New("stopped after 10 redirects")
+			}
+			return nil
+		}
+	}
+	next := wrapped.Transport
+	if next == nil {
+		next = defaultMediaTransport
+	}
+	wrapped.Transport = providerRedirectTransport{next: next, key: key, tokenTarget: tokenTarget}
+	return &wrapped
 }
 
 func (e *Engine) doMediaRequest(hc *http.Client, req *http.Request) (*http.Response, error) {
@@ -320,25 +388,17 @@ func (e *Engine) doMediaRequest(hc *http.Client, req *http.Request) (*http.Respo
 		}
 		client.Transport = mediaRequestLogger{next, e}
 	}
-	if key != "" {
-		previous := client.CheckRedirect
-		client.CheckRedirect = func(next *http.Request, via []*http.Request) error {
-			if providerCredentialEcho(key, next.URL.String()) {
-				return http.ErrUseLastResponse
-			}
-			if previous != nil {
-				return previous(next, via)
-			}
-			if len(via) >= 10 {
-				return errors.New("stopped after 10 redirects")
-			}
-			return nil
-		}
+	var tokenTarget string
+	if route.key == config.DebridTorBox {
+		tokenTarget, _ = req.Context().Value(torBoxTokenTargetKey{}).(string)
 	}
-	client.Transport = providerRedirectTransport{next: client.Transport}
-	resp, err := client.Do(req)
+	resp, err := providerMediaClient(&client, key, tokenTarget).Do(req)
 	if errors.Is(err, errMalformedProviderLink) {
 		return nil, errMalformedProviderLink
+	}
+	if err != nil {
+		err = sanitize(err)
+		scrubProviderError(req.Context(), &err, key)
 	}
 	return resp, err
 }

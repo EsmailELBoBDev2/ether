@@ -368,6 +368,20 @@ func isPublicRegistrableHost(host string) bool {
 	return !isLocalDNSName(host)
 }
 
+// IsPublicDNSName checks hostname syntax and excludes IP literals and local
+// names. The guarded transport separately validates the resolved addresses.
+func IsPublicDNSName(host string) bool {
+	host = canonicalRedirectHost(host)
+	if !isPublicRegistrableHost(host) {
+		return false
+	}
+	switch host[strings.LastIndexByte(host, '.')+1:] {
+	case "example", "invalid", "onion", "test":
+		return false
+	}
+	return true
+}
+
 func isSafeStrictSubdomain(initHost, nextHost string) bool {
 	if !isPublicRegistrableHost(initHost) || !isPublicRegistrableHost(nextHost) {
 		return false

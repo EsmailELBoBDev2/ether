@@ -2,6 +2,7 @@ package debrid
 
 import (
 	"context"
+	"net/url"
 	"testing"
 	"time"
 
@@ -18,7 +19,7 @@ func TestHTTPSourceDirectURL(t *testing.T) {
 	// A provider-signed link: its query is part of the signature, so it
 	// carries an escaped character the answer must not re-encode.
 	const (
-		signedURL  = "https://x-cdn.torbox.to/dl/9182/Movie.2024.1080p.mkv?r=2&token=a%2Bb%3Dc"
+		signedURL  = "https://x-cdn.torbox.to/dl/9182/Movie.2024.1080p.mkv?r=2&sig=a%2Bb%3Dc"
 		signedEdge = "x-cdn.torbox.to"
 		providerID = "torbox-0" // Payload.Provider holds the config id, not the label
 	)
@@ -45,6 +46,16 @@ func TestHTTPSourceDirectURL(t *testing.T) {
 			name: "torbox link on the route it was minted onto",
 			pl:   Payload{Kind: config.DebridTorBox, Provider: providerID, URL: signedURL, Expires: fresh},
 			want: true, edge: signedEdge,
+		},
+		{
+			name: "legacy TorBox token URL stays on the server",
+			pl: Payload{Kind: config.DebridTorBox, Provider: providerID,
+				URL: "https://nexus-001.wnam.tb-cdn.io/file?token=" + url.QueryEscape(responseCanary), Expires: fresh},
+		},
+		{
+			name: "authenticated TorBox relay payload stays on the server",
+			pl: Payload{Kind: config.DebridTorBox, Provider: providerID,
+				URL: "https://nexus-001.wnam.tb-cdn.io/file?token=", TorBoxTokenHost: "nexus-001.wnam.tb-cdn.io", Expires: fresh},
 		},
 		{
 			// Service.fresh treats a payload with no recorded expiry as

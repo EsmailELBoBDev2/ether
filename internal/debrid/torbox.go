@@ -748,8 +748,9 @@ func (p *torBox) Link(ctx context.Context, h Handle) (DirectLink, error) {
 	if h.TorrentID == "" || h.FileID == "" {
 		return DirectLink{}, ErrGone
 	}
-	if u := p.recent.take(h.TorrentID, h.FileID, p.opts.Now()); u != "" {
-		return DirectLink{URL: u, Size: h.Size, Expires: p.opts.Now().Add(torBoxLinkTTL)}, nil
+	if dl := p.recent.takeLink(h.TorrentID, h.FileID, p.opts.Now()); dl.URL != "" {
+		dl.Size = h.Size
+		return dl, nil
 	}
 	return p.requestDL(ctx, h.TorrentID, h.FileID, h.Size)
 }
@@ -768,7 +769,17 @@ func (p *torBox) requestDL(ctx context.Context, torrentID, fileID string, size i
 		p.forgetKnown(torrentID)
 		return DirectLink{}, fmt.Errorf("torbox: requestdl returned no link: %w", ErrGone)
 	}
-	return DirectLink{URL: link, Size: size, Expires: p.opts.Now().Add(torBoxLinkTTL)}, nil
+	dl := DirectLink{URL: link, Size: size, Expires: p.opts.Now().Add(torBoxLinkTTL)}
+	if providerCredentialEcho(p.key, link) && fixedAPIHost(p.opts.BaseURL) == fixedAPIHost(torBoxBase) {
+		if stripped, ok := torBoxTokenSlot(link, p.key, ""); ok && guardProviderURL(p.key, stripped, true) == nil {
+			u, _ := url.Parse(stripped)
+			dl.URL, dl.torBoxTokenHost = stripped, u.Hostname()
+		}
+	}
+	if err := guardProviderURL(p.key, dl.URL, true); err != nil {
+		return DirectLink{}, err
+	}
+	return dl, nil
 }
 
 func (p *torBox) Remove(ctx context.Context, torrentID string) error {

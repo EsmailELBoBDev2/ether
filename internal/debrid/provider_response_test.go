@@ -86,6 +86,7 @@ func TestProviderLinkCredentialEcho(t *testing.T) {
 			e := newEntry(cfg, 1)
 			e.p = fake
 			for _, raw := range []string{
+				"https://nexus-001.wnam.tb-cdn.io/file?token=" + url.QueryEscape(responseCanary),
 				"https://cdn.example/stream?" + url.Values{"signed": {responseCanary}}.Encode(),
 				"https://cdn.example/" + url.PathEscape(responseCanary) + "/stream",
 				"https://cdn.example/stream?unrelated=%zz&signed=%73" + url.QueryEscape(responseCanary[1:]),

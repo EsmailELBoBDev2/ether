@@ -319,7 +319,8 @@ type DirectLink struct {
 	noCache   bool // valid for the active source only
 	// redirectable: the provider vouches that a player can fetch URL
 	// itself (Debridge's "redirectable"). TorBox needs no such mark.
-	redirectable bool
+	redirectable    bool
+	torBoxTokenHost string
 }
 
 // Account is what the admin test reports.
@@ -1313,14 +1314,18 @@ type recentLinks struct {
 }
 
 type recentLink struct {
-	url string
-	at  time.Time
+	link DirectLink
+	at   time.Time
 }
 
 const recentLinkTTL = time.Minute
 
 func (r *recentLinks) put(torrentID, fileID, u string, now time.Time) {
-	if u == "" {
+	r.putLink(torrentID, fileID, DirectLink{URL: u}, now)
+}
+
+func (r *recentLinks) putLink(torrentID, fileID string, link DirectLink, now time.Time) {
+	if link.URL == "" {
 		return
 	}
 	r.mu.Lock()
@@ -1333,22 +1338,26 @@ func (r *recentLinks) put(torrentID, fileID, u string, now time.Time) {
 			delete(r.m, k)
 		}
 	}
-	r.m[torrentID+"\x00"+fileID] = recentLink{url: u, at: now}
+	r.m[torrentID+"\x00"+fileID] = recentLink{link: link, at: now}
 }
 
 func (r *recentLinks) take(torrentID, fileID string, now time.Time) string {
+	return r.takeLink(torrentID, fileID, now).URL
+}
+
+func (r *recentLinks) takeLink(torrentID, fileID string, now time.Time) DirectLink {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	k := torrentID + "\x00" + fileID
 	v, ok := r.m[k]
 	if !ok {
-		return ""
+		return DirectLink{}
 	}
 	delete(r.m, k)
 	if now.Sub(v.at) > recentLinkTTL {
-		return ""
+		return DirectLink{}
 	}
-	return v.url
+	return v.link
 }
 
 func (r *recentLinks) forget(torrentID string) {

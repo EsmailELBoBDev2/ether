@@ -1612,6 +1612,11 @@ func (s *Service) savePayload(ctx context.Context, p Payload) {
 }
 
 func (s *Service) safeProviderPayloadLinks(p Payload) bool {
+	if p.Kind == config.DebridTorBox && (p.TorBoxTokenHost != "" || urlHasToken(p.URL)) {
+		if !s.hasProviderLinkProof(p) {
+			return false
+		}
+	}
 	if p.Provider == "" || p.IsDirect() {
 		return true
 	}
@@ -3130,6 +3135,7 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 		l.Samples++
 	})
 	p.URL, p.Expires, p.RefreshAt, p.noCache, p.Redirectable = dl.URL, dl.Expires, dl.refreshAt, dl.noCache, dl.redirectable
+	p.TorBoxTokenHost = dl.torBoxTokenHost
 	s.attestProviderLink(e.p, &p)
 	if dl.Size > 0 && p.Size <= 0 {
 		p.Size = dl.Size
@@ -3454,6 +3460,7 @@ func (s *Service) relinkWithValidation(ctx context.Context, e *entry, p Payload,
 		// right here — and ends before the save, because a stored link is
 		// reused verbatim and must not come back wearing the old marker.
 		p.URL, p.Expires, p.RefreshAt, p.noCache, p.OnReplayEdge, p.Redirectable = dl.URL, dl.Expires, dl.refreshAt, dl.noCache, false, dl.redirectable
+		p.TorBoxTokenHost = dl.torBoxTokenHost
 		s.attestProviderLink(e.p, &p)
 		e.count(func(st *ProviderStats) { st.LinksRefreshed++ })
 		if validate != nil {

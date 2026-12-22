@@ -54,7 +54,7 @@ func directKind(p Payload) bool {
 	case KindHTTP:
 		return p.PlainAddonStream && !p.MediaLink && !p.PluginStream && p.StreamProvider == "" && len(p.Headers) == 0
 	case config.DebridTorBox:
-		return true
+		return p.TorBoxTokenHost == "" && !urlHasToken(p.URL)
 	case config.DebridDebridge:
 		return p.Redirectable
 	}

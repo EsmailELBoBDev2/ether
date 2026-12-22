@@ -74,6 +74,9 @@ type Payload struct {
 	OnReplayEdge bool `json:"onReplayEdge,omitempty"`
 	// ProviderLinkProof authenticates the exact URL issued by the provider.
 	ProviderLinkProof string `json:"providerLinkProof,omitempty"`
+	// TorBoxTokenHost is the original authenticated answer's host. URL has
+	// an empty token slot. The proof binds both to the configured account.
+	TorBoxTokenHost string `json:"torBoxTokenHost,omitempty"`
 	// PlainAddonStream records that the add-on declared no request headers.
 	PlainAddonStream bool `json:"plainAddonStream,omitempty"`
 	// DirectRedirectUnsafe marks a direct HTTP stream whose redirect chain
@@ -111,7 +114,7 @@ func IsPayload(b []byte) bool { return bytes.HasPrefix(b, []byte(payloadMagic)) 
 // Encode serializes p with the payload prefix.
 func (p Payload) Encode() []byte {
 	if p.noCache {
-		p.URL, p.Link, p.ProviderLinkProof = "", "", ""
+		p.URL, p.Link, p.ProviderLinkProof, p.TorBoxTokenHost = "", "", "", ""
 	}
 	body, _ := json.Marshal(p)
 	return append([]byte(payloadMagic), body...)

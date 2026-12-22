@@ -63,7 +63,7 @@ func (e *Engine) SpeedTest(ctx context.Context, id string, playback bool, expect
 			p = current
 		}
 	}
-	if p.URL == "" || (!p.Expires.IsZero() && p.Expires.Before(e.now().Add(speedtest.Duration))) {
+	if p.URL == "" || !e.svc.safeProviderPayloadLinks(p) || (!p.Expires.IsZero() && p.Expires.Before(e.now().Add(speedtest.Duration))) {
 		if !account.sem.tryAcquire(0) {
 			r.Status, r.SpareOnly = "busy", true
 			return r
@@ -82,6 +82,7 @@ func (e *Engine) SpeedTest(ctx context.Context, id string, playback bool, expect
 			return r
 		}
 		p.URL, p.OnReplayEdge, p.Redirectable = dl.URL, false, dl.redirectable
+		p.TorBoxTokenHost = dl.torBoxTokenHost
 		e.svc.attestProviderLink(account.p, &p)
 	}
 

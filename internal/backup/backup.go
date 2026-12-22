@@ -847,6 +847,19 @@ func (s *Service) createLocked(ctx context.Context, withMedia bool, settings Set
 	if e = space.check(0); e != nil {
 		return out, e
 	}
+	// Keep the shared directory stable from the first rename through
+	// retention and record reconciliation. Staging and archive creation
+	// above can run on different nodes without owning this lock.
+	var unlockPublication func()
+	if shared && store.DialectOf(s.db) == store.Postgres {
+		// A canceled transaction could release its lock while a filesystem
+		// operation is still returning. Hold the session through cleanup.
+		unlockPublication, e = store.SessionLock(ctx, s.db, backupLocationLock(*node, dir, shared))
+		if e != nil {
+			return out, e
+		}
+		defer unlockPublication()
+	}
 	target := filepath.Join(dir, name)
 	if manifest.VaultPackCount > 0 {
 		if e = os.WriteFile(filepath.Join(stage, snapshotCompanion), []byte(name), 0600); e != nil {
@@ -895,15 +908,23 @@ func (s *Service) createLocked(ctx context.Context, withMedia bool, settings Set
 			remaining--
 			continue
 		}
-		if e = os.Remove(filepath.Join(dir, snap.Name)); e != nil {
+		if e = os.Remove(filepath.Join(dir, snap.Name)); e != nil && (!shared || !errors.Is(e, os.ErrNotExist)) {
 			return out, e
 		}
 		if e = os.RemoveAll(filepath.Join(dir, snap.Name+".packs")); e != nil {
 			return out, e
 		}
 	}
+	var publication *sql.Tx
 	noteTime := s.db.ExecContext
-	if observation != nil {
+	if unlockPublication != nil {
+		publication, e = s.db.BeginTx(ctx, nil)
+		if e != nil {
+			return out, e
+		}
+		defer publication.Rollback()
+		noteTime = publication.ExecContext
+	} else if observation != nil {
 		// Updating this bookkeeping field on the observer connection
 		// avoids invalidating the snapshot for its own last-run update.
 		noteTime = observation.conn.ExecContext
@@ -915,7 +936,14 @@ func (s *Service) createLocked(ctx context.Context, withMedia bool, settings Set
 	if node != nil {
 		// Record the exact destination used for this job, even if a
 		// different cluster node changed the shared-directory setting.
-		if e = s.record(ctx, *node, dir, shared); e != nil {
+		if publication != nil {
+			if e = recordBackupFiles(ctx, publication, *node, dir, shared); e == nil {
+				e = publication.Commit()
+			}
+		} else {
+			e = s.record(ctx, *node, dir, shared)
+		}
+		if e != nil {
 			return out, e
 		}
 		out.Node, out.NodeID, out.Shared = node.Name, node.ID, shared

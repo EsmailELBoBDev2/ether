@@ -27,6 +27,51 @@ func (s *pageTrackSearch) ProjectSourceTracks(_ context.Context, req frontend.So
 	return req.Media
 }
 
+func TestMediaBrowserSearchesSubtitlesForRefilledAutoSource(t *testing.T) {
+	for _, protocol := range []frontend.Protocol{"jellyfin", "emby"} {
+		t.Run(string(protocol), func(t *testing.T) {
+			viewer := &frontend.Viewer{ID: 41}
+			title := frontend.Title{Key: frontend.MovieKey(81), Type: "movie", Title: "First Tracks"}
+			search := &pageTrackSearch{}
+			editions := &refillCountingEditions{}
+			inst, err := mount(t.Context(), frontend.Host{
+				Identity: frontendtest.Identity{ResolveFunc: func(context.Context, string) (*frontend.Viewer, error) { return viewer, nil }},
+				Experience: frontendtest.Experience{ItemFunc: func(_ context.Context, req frontend.ItemRequest) (frontend.ItemDetail, error) {
+					version := frontend.Version{ID: frontend.KindAutoVersionID, Name: "Auto"}
+					if req.VersionsOnly {
+						version.ReleaseID = "refilled-copy"
+						version.Display.ReleaseName = "First.Tracks.2026"
+						version.Media = frontend.MediaInfo{Container: "mp4", Streams: []frontend.StreamInfo{
+							{Index: 0, Type: "video", Codec: "h264"},
+							{Index: 1, Type: "audio", Codec: "aac", Language: "nl", Channels: 2},
+						}}
+					}
+					return frontend.ItemDetail{Title: title, Versions: []frontend.Version{version}}, nil
+				}},
+				Capabilities: frontendtest.Capabilities{},
+				Editions:     editions,
+				Sessions:     frontendtest.Sessions{},
+				Subtitles:    search,
+			}, "test", protocol)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = inst.Close(context.Background()) })
+
+			r := httptest.NewRequest(http.MethodGet, "/Items/"+ids.RatingKeyGUID(title.Key), nil)
+			r.Header.Set("Authorization", `MediaBrowser Client="Jellyfin Web", DeviceId="device", Token="grant"`)
+			w := httptest.NewRecorder()
+			inst.Handler().ServeHTTP(w, r)
+			if w.Code != http.StatusOK || editions.refills.Load() != 1 || !strings.Contains(w.Body.String(), `"Language":"nl"`) {
+				t.Fatalf("refilled item = HTTP %d, search refills=%d, body=%s", w.Code, editions.refills.Load(), w.Body)
+			}
+			if len(search.requests) != 1 || search.requests[0].ReleaseID != "refilled-copy" {
+				t.Fatalf("expected search for refilled source, got %+v", search.requests)
+			}
+		})
+	}
+}
+
 type playbackTrackSearch struct {
 	baseSessions
 	calls               []string

@@ -753,9 +753,6 @@ func (i *instance) detailSources(r *http.Request, v *frontend.Viewer, token stri
 			return versionSources
 		}
 	}
-	if scopeOK {
-		i.warmListedSourceTracks(r, scope, d, releaseID)
-	}
 	if releaseID == "" && scopeOK && v != nil && scope.Device.ID != "" &&
 		len(d.Versions) > 0 && strings.HasPrefix(d.Versions[0].ID, frontend.VersionSelectorPrefix) &&
 		i.refillDetailSearch(r, v, scope.Device.ID, d.Title) &&
@@ -783,6 +780,9 @@ func (i *instance) detailSources(r *http.Request, v *frontend.Viewer, token stri
 				}
 			}
 		}
+	}
+	if scopeOK {
+		i.warmListedSourceTracks(r, scope, d, releaseID)
 	}
 	// The authorized item projection already chose these sources. Issuing
 	// them through a second menu read can miss a fresh search or use different

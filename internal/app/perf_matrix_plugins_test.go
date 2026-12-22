@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -240,6 +241,14 @@ func installPerfMatrixVelaCatalogue(ctx context.Context, a *App, viewer perfharn
 		{ID: "track-2", Level: "track", Title: "Fixture soundtrack 2", Playable: true, Released: 1577836800, Recording: "isrc:USAAA2600001", Fields: map[string]json.RawMessage{"genre": json.RawMessage(`"Drama"`), "contentRating": json.RawMessage(`"G"`)}},
 	}
 	if len(sweepFactor) != 0 {
+		// The mounted Console artwork route reads a blob scoped to this
+		// installed kind's library. Both sweep sizes use the same track.
+		ref, err := mgr.HostFor(rec.ID).CachePut(ctx, core.PluginLibraryKey(rec.ID, "music"), "sweep-track-cover.jpg", bytes.NewReader(artwork))
+		if err != nil {
+			return fmt.Errorf("stocking sweep plugin artwork: %w", err)
+		}
+		items[0].Art = []core.KindArtRef{{Role: "poster", BlobRef: ref}}
+
 		// 100 tracks for each step of the sweep factor: one in ten Drama,
 		// the rest Classical. Both sizes hold the same two genres in the
 		// same proportions, so the library shows the same genre shelves at

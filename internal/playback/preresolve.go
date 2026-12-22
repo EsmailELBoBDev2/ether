@@ -1372,6 +1372,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 			// successor tracks gets a playback probe without explicit Play.
 			if !playProbe {
 				ctx = core.WithUnattendedSearch(ctx)
+				ctx = core.WithNextEpisodeAllowance(ctx, core.NextEpisodeAllowanceFrom(requestCtx))
 			}
 			probeCtx := ctx
 			isSuccessor := sync.OnceValue(func() bool {

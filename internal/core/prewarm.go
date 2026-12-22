@@ -275,6 +275,35 @@ func WithNextEpisodePreparation(ctx context.Context, previous RatingKey, playing
 	return context.WithValue(ctx, nextEpisodePreparationKey{}, nextEpisodePreparation{previous, playing})
 }
 
+// NextEpisodeAllowance is what preparing one episode ahead may cost at the
+// indexers: one NZB (or .torrent file). Every attempt for the episode, from
+// any device, shares it, so repeated progress reports cannot spend more.
+type NextEpisodeAllowance struct {
+	downloaded atomic.Bool
+}
+
+// TakeDownload claims the episode's one download. ReturnDownload gives it
+// back when no indexer was asked.
+func (a *NextEpisodeAllowance) TakeDownload() bool { return a.downloaded.CompareAndSwap(false, true) }
+func (a *NextEpisodeAllowance) ReturnDownload()    { a.downloaded.Store(false) }
+
+type nextEpisodeAllowanceKey struct{}
+
+func WithNextEpisodeAllowance(ctx context.Context, a *NextEpisodeAllowance) context.Context {
+	return context.WithValue(ctx, nextEpisodeAllowanceKey{}, a)
+}
+
+func NextEpisodeAllowanceFrom(ctx context.Context) *NextEpisodeAllowance {
+	a, _ := ctx.Value(nextEpisodeAllowanceKey{}).(*NextEpisodeAllowance)
+	return a
+}
+
+// NextEpisodeDownload reports next-episode preparation that may spend its
+// allowance: the owner has the preparation on (WithSpeculativeGrabs).
+func NextEpisodeDownload(ctx context.Context) bool {
+	return NextEpisodeAllowanceFrom(ctx) != nil && SpeculativeGrabsAllowed(ctx)
+}
+
 // NextEpisodePreparation returns the preceding episode and its live session check.
 func NextEpisodePreparation(ctx context.Context) (RatingKey, func() bool) {
 	p, _ := ctx.Value(nextEpisodePreparationKey{}).(nextEpisodePreparation)

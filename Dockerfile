@@ -27,7 +27,7 @@ COPY internal/config/schema/testdata/ /src/internal/config/schema/testdata/
 COPY internal/viewspec/testdata/conformance/plugin.json /src/internal/viewspec/testdata/conformance/plugin.json
 COPY testdata/config/ /src/testdata/config/
 COPY web/ ./
-RUN pnpm build && test -f /src/internal/admin/dist/index.html
+RUN pnpm build && test -f /src/internal/admin/dist/index.html && test -s /src/internal/admin/dist/plugins/reference/llms-full.txt
 
 # ---- build the server (pure Go) -------------------------------------------
 FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine AS build

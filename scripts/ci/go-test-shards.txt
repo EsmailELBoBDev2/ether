@@ -28,7 +28,9 @@
 # Give the adapter and Arr fixtures their own runner.
 # Run 50958320551 exhausted the remaining A-B runner before finishing
 # the artwork tests. Separate admin and app fixtures at the same cap.
-linux    app-1-ab                           20m      ./internal/app                 ^Test[AB]   ^Test(Adapter|Arr|Admin|App)
+# Run 51028118098 hit the package limit 10s into the browser redirect
+# fixture. Keep race coverage and the same A-B selection.
+linux    app-1-ab                           35m      ./internal/app                 ^Test[AB]   ^Test(Adapter|Arr|Admin|App)
 linux    app-1-ab-admin-app                 20m      ./internal/app                 ^Test(Admin|App)  -
 linux    app-1-ab-adapter-arr               20m      ./internal/app                 ^Test(Adapter|Arr)  -
 linux    app-1-c                            20m      ./internal/app                 ^TestC      -

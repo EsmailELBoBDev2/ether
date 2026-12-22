@@ -1421,8 +1421,8 @@ func (a *App) Run(ctx context.Context) error {
 	}
 	background.run(ctx, "keep", a.keepRunner.Run)
 	background.run(ctx, "warm playback policy", func(ctx context.Context) { a.warmPlaybackPolicy(ctx) })
-	background.run(ctx, "catalog sort title repair", func(ctx context.Context) { a.catalog.RunSortTitleRepair(ctx) })
-	background.run(ctx, "repair source aliases", func(ctx context.Context) { a.repairSourceAliases(ctx) })
+	background.run(ctx, "catalog sort title repair", a.whenSettled(a.catalog.RunSortTitleRepair))
+	background.run(ctx, "repair source aliases", a.whenSettled(a.repairSourceAliases))
 	background.run(ctx, "restoring watch state", func(ctx context.Context) {
 		a.cluster.RunAsLeader(ctx, "restoring watch state", a.restoreFreshWatchState)
 	})
@@ -1497,7 +1497,7 @@ func (a *App) Run(ctx context.Context) error {
 	background.run(ctx, "housekeeping", func(ctx context.Context) { a.housekeeping(ctx) })
 	background.run(ctx, "wal checkpoints", func(ctx context.Context) { a.checkpointWAL(ctx) })
 	if a.catalog != nil {
-		background.run(ctx, "catalog planner stats", func(ctx context.Context) { a.catalog.RunPlannerStats(ctx) })
+		background.run(ctx, "catalog planner stats", a.whenSettled(a.catalog.RunPlannerStats))
 	}
 	background.run(ctx, "scheduled maintenance", func(ctx context.Context) { a.cluster.RunAsLeader(ctx, "scheduled maintenance", a.runMaintenance) })
 	background.run(ctx, "poll limiter maintenance", func(ctx context.Context) {
@@ -1522,9 +1522,9 @@ func (a *App) Run(ctx context.Context) error {
 	}
 	if parityRunCatalogueWorkers() {
 		if m, ok := a.mediuxArtwork().(*ownerMediUX); ok {
-			background.run(ctx, "MediUX library artwork", func(ctx context.Context) {
+			background.run(ctx, "MediUX library artwork", a.whenSettled(func(ctx context.Context) {
 				a.cluster.RunAsLeader(ctx, "MediUX library artwork", m.runMediUXLibraries)
-			})
+			}))
 		}
 		background.run(ctx, "watchlist sync", func(ctx context.Context) { a.cluster.RunAsLeader(ctx, "watchlist sync", a.watchlist.Run) })
 		background.run(ctx, "watchlist added checks", func(ctx context.Context) { a.watchlist.RunAddedChecks(ctx) })

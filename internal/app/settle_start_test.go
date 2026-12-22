@@ -36,3 +36,23 @@ func TestStartSettles(t *testing.T) {
 		}
 	})
 }
+
+func TestJobsWaitForTheStartToSettle(t *testing.T) {
+	ran := make(chan struct{}, 1)
+	job := func(context.Context) { ran <- struct{}{} }
+	(&App{}).whenSettled(job)(t.Context()) // nothing to wait for
+	<-ran
+
+	a := &App{settled: make(chan struct{})}
+	stopped, stop := context.WithCancel(t.Context())
+	stop()
+	a.whenSettled(job)(stopped)
+	select {
+	case <-ran:
+		t.Fatal("a job ran before the start had settled")
+	default:
+	}
+	close(a.settled)
+	a.whenSettled(job)(t.Context())
+	<-ran
+}

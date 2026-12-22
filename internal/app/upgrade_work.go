@@ -45,6 +45,21 @@ func awaitSettled(ctx context.Context, busy func() bool) error {
 	}
 }
 
+// whenSettled makes a background job wait until the start has settled. It is
+// for jobs that read much and that no page, search or playback waits for.
+func (a *App) whenSettled(job func(context.Context)) func(context.Context) {
+	return func(ctx context.Context) {
+		if a.settled != nil {
+			select {
+			case <-a.settled:
+			case <-ctx.Done():
+				return
+			}
+		}
+		job(ctx)
+	}
+}
+
 // settleStart closes a.settled once the start has settled. Until then it
 // holds an unfinished upgrade back, except for the small steps pages wait for.
 func (a *App) settleStart(ctx context.Context, background *backgroundGroup) {

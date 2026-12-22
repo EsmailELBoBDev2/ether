@@ -27,10 +27,11 @@ type PreparedTrackSource struct {
 }
 
 type preparedTrackLookupKey struct {
-	title                      core.RatingKey
-	copy, release, lang, prefs string
-	size                       int64
-	providerGeneration         uint64
+	title               core.RatingKey
+	copy, release, lang string
+	prefs               Preferences
+	size                int64
+	providerGeneration  uint64
 }
 
 type preparedTrackLookup struct {
@@ -162,7 +163,7 @@ func (s *Service) preparedLookupKey(p AutomaticPlayback, src PreparedTrackSource
 		copyID = src.Revision
 	}
 	return preparedTrackLookupKey{title: p.Title.Key, copy: copyID, release: p.Release, lang: lang,
-		prefs: prefSig(p.Preferences), size: src.Size, providerGeneration: s.preparedProviderGeneration()}
+		prefs: p.Preferences, size: src.Size, providerGeneration: s.preparedProviderGeneration()}
 }
 
 func (s *Service) preparedTrackMiss(p AutomaticPlayback, src PreparedTrackSource, lang string) bool {
@@ -438,6 +439,7 @@ func (s *Service) beginPreparedTrackFetch(ctx context.Context, start func(func(c
 	}
 	if s.cached(fileID, "srt") && s.cached(fileID, "vtt") {
 		if leader {
+			s.recordPreparedSelection(entry, fileID)
 			finish()
 		}
 		return fileID, nil, gen, nil
@@ -519,8 +521,16 @@ func (t *preparedTracks) matchOffer(viewer int64, title core.RatingKey, src Prep
 		entry.key.providerGeneration == gen
 }
 
+func (s *Service) recordPreparedSelection(entry preparedTrackOffer, fileID string) {
+	hash, _ := s.lookupVideoHash(&entry.title, entry.key.release)
+	if _, err := s.recordAutomaticSelection(&entry.title, entry.key.lang, subtitleCacheRelease(entry.key.release, hash), entry.key.prefs, entry.match, fileID); err != nil {
+		s.log.Warn("subtitle selection not stored", "key", entry.key.title, "error", err)
+	}
+}
+
 func (s *Service) fetchPreparedTrack(ctx context.Context, budget *AutomaticBudget, entry preparedTrackOffer, fileID string) {
 	if s.cached(fileID, "srt") && s.cached(fileID, "vtt") {
+		s.recordPreparedSelection(entry, fileID)
 		return
 	}
 	spendCtx, cancel := context.WithCancel(ctx)
@@ -539,6 +549,7 @@ func (s *Service) fetchPreparedTrack(ctx context.Context, budget *AutomaticBudge
 	if spent, err := budget.Spend(spendCtx, a, s.now(), entry.match.ProviderID == "opensubtitles"); err == nil && spent {
 		if work, err := s.pickPluginSubtitle(ctx, &entry.title, entry.match); err == nil {
 			if _, err = s.fetchAndCache(work, fileID, entry.match, entry.key.title); err == nil {
+				s.recordPreparedSelection(entry, fileID)
 				status = "attached"
 			}
 		}

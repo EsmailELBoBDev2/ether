@@ -286,16 +286,7 @@ func (s *Service) runAutomaticLanguage(ctx context.Context, budget *AutomaticBud
 			return err
 		}
 	}
-	sel = selection{ProviderTitle: chosen.Provider, ID: id, FileID: chosen.FileID, Language: chosen.languageMatch.actual, LookupLanguage: lang, Release: chosen.Release, At: s.now().UTC(), Forced: chosen.Forced, SDH: chosen.HearingImp, Preference: prefSig(p.Preferences)}
-	path := s.indexPath(p.Title, lang, cacheRelease, p.Preferences)
-	if err = os.MkdirAll(filepath.Dir(path), 0755); err != nil {
-		finish("error")
-		return err
-	}
-	raw, _ := json.Marshal(sel)
-	s.pickMu.Lock()
-	err = s.writeIndexFile(path, raw)
-	s.pickMu.Unlock()
+	sel, err = s.recordAutomaticSelection(p.Title, lang, cacheRelease, p.Preferences, *chosen, id)
 	if err != nil {
 		finish("error")
 		return err
@@ -306,6 +297,20 @@ func (s *Service) runAutomaticLanguage(ctx context.Context, budget *AutomaticBud
 	}
 	finish("attached")
 	return nil
+}
+
+// recordAutomaticSelection indexes a cached automatic match for the release it
+// was chosen for, so later plays list the file without asking a provider.
+func (s *Service) recordAutomaticSelection(title *core.Title, lang, cacheRelease string, prefs Preferences, c Candidate, id string) (selection, error) {
+	sel := selection{ProviderTitle: c.Provider, ID: id, FileID: c.FileID, Language: c.languageMatch.actual, LookupLanguage: lang, Release: c.Release, At: s.now().UTC(), Forced: c.Forced, SDH: c.HearingImp, Preference: prefSig(prefs)}
+	path := s.indexPath(title, lang, cacheRelease, prefs)
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		return selection{}, err
+	}
+	raw, _ := json.Marshal(sel)
+	s.pickMu.Lock()
+	defer s.pickMu.Unlock()
+	return sel, s.writeIndexFile(path, raw)
 }
 
 // Search ranks the list by hash, release and language. Keep its first

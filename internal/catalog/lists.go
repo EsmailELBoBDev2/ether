@@ -308,6 +308,7 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 	sq := parseSearchQuery(query)
 	matchName := TitleNameMatcher(query)
 	tmdbLookupStarted := false
+	awaitedTMDB := false
 	externalID, personID := false, false
 	rankedRoots := false
 	finish := func(items []core.Title) ([]core.Title, error) {
@@ -320,8 +321,12 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 				return nil, err
 			}
 		} else if !unfiltered {
-			if !tmdbLookupStarted && !externalID {
-				c.checkExactSearchMovieHomeRelease(providerCtx, sq, items)
+			if !externalID && (awaitedTMDB || !tmdbLookupStarted) {
+				checkCtx := providerCtx
+				if awaitedTMDB {
+					checkCtx = withAwaitedProvider(core.WithoutLocalResponse(ctx))
+				}
+				c.checkExactSearchMovieHomeRelease(checkCtx, sq, items)
 			}
 			var remote []core.Title
 			for _, item := range items {
@@ -983,6 +988,7 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 			case hit := <-discovery:
 				remote = hit.items
 				tmdbLookupStarted = hit.started
+				awaitedTMDB = len(remote) > 0
 			case <-ctx.Done():
 				core.SearchPendingFrom(ctx).Mark()
 			}
@@ -998,6 +1004,7 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 			}
 			if wait {
 				remote, tmdbLookupStarted = c.awaitExplicitTMDBSearch(ctx, key, fetch)
+				awaitedTMDB = len(remote) > 0
 			} else {
 				remote, tmdbLookupStarted = c.cachedExplicitTMDBSearch(ctx, key, 0, fetch)
 			}

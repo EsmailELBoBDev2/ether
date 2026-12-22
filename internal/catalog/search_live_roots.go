@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -37,17 +36,19 @@ func (c *Catalog) liveSearchRoots(ctx context.Context, query string, types []cor
 	if !core.IsShortSearch(query) && !core.SearchLocalOnly(ctx) {
 		if c.TMDBConfigured() {
 			key := fmt.Sprintf("indexed-tmdb-title:%t%t:%s:%q", movie, show, language, strings.ToLower(query))
-			wait := 250 * time.Millisecond
-			if tailAnswers(out, tailScores) {
-				wait = 0
-			} else if core.ColdSearch(ctx) {
-				wait = 75 * time.Millisecond
-			} else if noReadWait(ctx) {
-				wait = 0
-			}
-			rows, _ = c.cachedExplicitTMDBSearch(ctx, key, wait, func(work context.Context) ([]core.Title, error) {
+			lookup := func(work context.Context) ([]core.Title, error) {
 				return c.fetchTitleSearch(work, query, movie, show, limit, 1)
-			})
+			}
+			if !tailAnswers(out, tailScores) && (core.ColdSearch(ctx) || !noReadWait(ctx)) {
+				// When the response can wait and the tail has no confident
+				// answer, use the same provider and digital-release checks
+				// as the unindexed catalogue search.
+				rows, _ = c.awaitExplicitTMDBSearch(ctx, key, lookup)
+				checkCtx := withAwaitedProvider(core.WithoutLocalResponse(ctx))
+				c.checkExactSearchMovieHomeRelease(checkCtx, sq, rows)
+			} else {
+				rows, _ = c.cachedExplicitTMDBSearch(ctx, key, 0, lookup)
+			}
 		}
 		if sources := c.sourceSearches(movie, show); len(sources) > 0 {
 			var sourceIDs []string

@@ -428,7 +428,7 @@ func (a *App) upgradeProgress(name string, done, total int) {
 		return
 	}
 	a.tracker.Work(name, done, total)
-	if done == 0 || done == total || done%5000 == 0 {
+	if total > 0 && (done == 0 || done == total || done%5000 == 0) {
 		a.log.Info("startup: upgrade progress", "task", name, "done", done, "total", total)
 	}
 }

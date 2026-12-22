@@ -43,6 +43,11 @@ func (s *State) HideContinueAccount(ctx context.Context, uid int64, key core.Rat
 }
 
 func (s *State) hideContinue(ctx context.Context, uid int64, key core.RatingKey, account bool) error {
+	reopen, err := s.FenceViewerWrites(ctx, uid, 0)
+	if err != nil {
+		return err
+	}
+	defer reopen(false)
 	if err := s.lockWrites(ctx); err != nil {
 		return err
 	}

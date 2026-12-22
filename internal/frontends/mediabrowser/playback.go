@@ -1200,6 +1200,9 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 	}
 	if !media.Estimated && channel == "" {
 		applyPlannedStreamIndexes(source, media, plan.Decision, plan.SubtitleStream())
+		if playID != "" && infusePlayback {
+			applyInfuseAudioDefault(source, media, plan.Decision.AudioStream, v.AudioLanguages)
+		}
 	}
 	// A version chosen by ID describes that copy, not Auto's stored tracks.
 	if !versionRequested && len(variants) == 1 && variants[0].Auto {

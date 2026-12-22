@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -107,27 +109,49 @@ func TestStremioManifestOnlyPreview(t *testing.T) {
 
 func TestAddonConfigSaveKeepsPlainStremioRecord(t *testing.T) {
 	m := newTestEnv(t).m
+	var hits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
 		var name string
-		switch r.URL.Path {
+		switch r.URL.EscapedPath() {
 		case "/lang=en/manifest.json":
 			name = "Original"
 		case "/lang=fr/manifest.json":
 			name = "Updated"
+		case "/lang=fr/catalog/movie/films%2Fsample.json":
+			if r.URL.Query().Get("mode") != "fixture" {
+				t.Error("sample lost add-on query")
+			}
+			fmt.Fprint(w, `{"metas":[]}`)
+			return
 		default:
 			http.NotFound(w, r)
 			return
 		}
-		fmt.Fprintf(w, `{"id":"fixture","version":"1.0.0","name":%q,"resources":["catalog"],"types":["movie"],"catalogs":[{"type":"movie","id":"films","name":"Films"}]}`, name)
+		fmt.Fprintf(w, `{"id":"fixture","version":"1.0.0","name":%q,"resources":["catalog"],"types":["movie"],"catalogs":[{"type":"movie","id":"films/sample","name":"Films"}]}`, name)
 	}))
 	defer srv.Close()
-	m.client = srv.Client()
 	ctx := context.Background()
-	rec, err := m.InstallAddon(ctx, AddonInstall{Link: srv.URL + "/lang=en/manifest.json"})
+	original := srv.URL + "/lang=en/manifest.json"
+	if _, err := m.InstallAddon(ctx, AddonInstall{Link: original}); err == nil || hits.Load() != 0 {
+		t.Fatalf("unapproved localhost install: hits=%d err=%v", hits.Load(), err)
+	}
+	rec, err := m.InstallAddon(ctx, AddonInstall{Link: original, LAN: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	saved, err := m.SaveAddonConfig(ctx, rec.ID, AddonConfigChange{Link: srv.URL + "/lang=fr/manifest.json"})
+	before := hits.Load()
+	next := srv.URL + "/lang=fr/manifest.json?mode=fixture"
+	otherScheme := "https://" + strings.TrimPrefix(next, "http://")
+	if _, err := m.TestAddonConfig(ctx, rec.ID, AddonConfigChange{Link: otherScheme}); err == nil || hits.Load() != before {
+		t.Fatalf("cross-origin configuration: hits=%d err=%v", hits.Load()-before, err)
+	}
+	change := AddonConfigChange{Link: next}
+	result, err := m.TestAddonConfig(ctx, rec.ID, change)
+	if err != nil || !strings.Contains(result.Sample, "lists 0 titles") {
+		t.Fatalf("LAN sample = %q, err=%v", result.Sample, err)
+	}
+	saved, err := m.SaveAddonConfig(ctx, rec.ID, change)
 	if err != nil {
 		t.Fatal(err)
 	}

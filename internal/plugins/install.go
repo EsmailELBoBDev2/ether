@@ -113,6 +113,14 @@ func IsGitHubURL(raw string) bool {
 }
 
 func (m *Manager) fetch(ctx context.Context, rawURL string, lan bool, max int64) ([]byte, error) {
+	return m.fetchURL(ctx, rawURL, lan, max, false)
+}
+
+func (m *Manager) fetchAddon(ctx context.Context, rawURL string, lan bool, max int64) ([]byte, error) {
+	return m.fetchURL(safefetch.WithLinkLocalBlocked(ctx), rawURL, lan, max, true)
+}
+
+func (m *Manager) fetchURL(ctx context.Context, rawURL string, lan bool, max int64, sameOrigin bool) ([]byte, error) {
 	if lan {
 		ctx = safefetch.WithTrustedOrigin(ctx, rawURL)
 	}
@@ -125,6 +133,9 @@ func (m *Manager) fetch(ctx context.Context, rawURL string, lan bool, max int64)
 	priorRedirect := client.CheckRedirect
 	client.CheckRedirect = func(next *http.Request, via []*http.Request) error {
 		next.Header.Del("Referer")
+		if sameOrigin && !safefetch.SameOrigin(rawURL, next.URL.String()) {
+			return errors.New("plugins: redirect to another origin")
+		}
 		if priorRedirect != nil {
 			return priorRedirect(next, via)
 		}
@@ -283,7 +294,11 @@ func (m *Manager) loadURLManifest(ctx context.Context, src Source) ([]byte, stri
 		return nil, "", err
 	}
 	manURL := stremio.ManifestURL(base)
-	b, err := m.fetch(ctx, manURL, src.LAN, 1<<20)
+	fetch := m.fetch
+	if src.stremioOnly {
+		fetch = m.fetchAddon
+	}
+	b, err := fetch(ctx, manURL, src.LAN, 1<<20)
 	if err != nil {
 		return nil, "", err
 	}

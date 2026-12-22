@@ -756,6 +756,27 @@ func TestGuardTrustedOriginAllowsOnlyThatOrigin(t *testing.T) {
 	}
 }
 
+func TestLinkLocalPolicyForTrustedOrigin(t *testing.T) {
+	ctx := WithLinkLocalBlocked(context.Background())
+	for _, raw := range []string{"169.254.10.20", "fe80::1", "::ffff:169.254.10.20"} {
+		// Check only address classification. No network requests.
+		if _, err := (&Guard{}).resolveValidatedIPs(ctx, raw, true, true); !errors.Is(err, ErrBlocked) {
+			t.Errorf("classified %s as an allowed destination: %v", raw, err)
+		}
+	}
+	guard := Guard{LookupIP: func(context.Context, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("192.168.1.50"), netip.MustParseAddr("fe80::1")}, nil
+	}}
+	if _, err := guard.resolveValidatedIPs(ctx, "fixture.example", true, true); !errors.Is(err, ErrBlocked) {
+		t.Errorf("classified mixed local and link-local answers as allowed: %v", err)
+	}
+	for _, raw := range []string{"192.168.1.50", "fd00::1", "127.0.0.1"} {
+		if _, err := (&Guard{}).resolveValidatedIPs(ctx, raw, true, true); err != nil {
+			t.Errorf("blocked an allowed trusted address %s: %v", raw, err)
+		}
+	}
+}
+
 func TestTrustedHostNamesRejectNonCanonicalNumbers(t *testing.T) {
 	for _, name := range []string{"010", "123456789", "0x1234", "192.0.2.010", "192.0.0x1"} {
 		if _, ok := NormalizeTrustedHost(name + ":636"); ok {

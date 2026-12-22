@@ -275,6 +275,14 @@ func allowedTrustedIP(ip netip.Addr, host string, allowLoopback bool) bool {
 	return true
 }
 
+type blockLinkLocalKey struct{}
+
+// WithLinkLocalBlocked disallows link-local and special cloud service
+// addresses, even for an explicitly trusted local origin.
+func WithLinkLocalBlocked(ctx context.Context) context.Context {
+	return context.WithValue(ctx, blockLinkLocalKey{}, true)
+}
+
 // resolveValidatedIPs resolves host and returns the validated addresses.
 // Unless trusted (an owner-configured origin or explicitly granted local
 // host), EVERY candidate must be public: a mixed answer is refused rather
@@ -288,6 +296,9 @@ func (g *Guard) resolveValidatedIPs(ctx context.Context, host string, trusted, a
 		return nil, err
 	}
 	for _, ip := range ips {
+		if ctx.Value(blockLinkLocalKey{}) == true && (ip.Unmap().IsLinkLocalUnicast() || isCloudServiceIP(ip.Unmap())) {
+			return nil, &BlockedAddressError{Host: host, Addr: ip}
+		}
 		if hasMediaURLPolicy(ctx) && !allowedMediaURLIP(ip) {
 			return nil, &BlockedAddressError{Host: host, Addr: ip}
 		}
@@ -1007,6 +1018,7 @@ func (p policyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, proxyErr
 	}
 	if proxyURL != nil && category != egress.CapDirect &&
+		ctx.Value(blockLinkLocalKey{}) != true &&
 		(!p.guard.RequireProxyDNSOrigin || hasProxyDNSOrigin(req)) {
 		if err := supportedProxy(proxyURL); err != nil {
 			return nil, err

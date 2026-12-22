@@ -370,6 +370,7 @@ export interface AddonCatalogImportItem {
 }
 
 export interface AddonCatalogImportRequest {
+  lan?: boolean;
   url?: string;
   addonId?: string;
   folder?: string;

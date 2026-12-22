@@ -63,8 +63,8 @@ type PlayMetadataProber interface {
 	ProbePlayMetadata(context.Context, *User, RatingKey, ClientCaps) error
 }
 
-// SelectedSourcePreparationTimeout is the shared lifetime of the selected
-// queue item's file lookup and the track reads waiting on it.
+// SelectedSourcePreparationTimeout bounds the queue and track menu waits
+// for the selected file's preparation.
 const SelectedSourcePreparationTimeout = core.SelectedSourcePreparationTimeout
 
 // WithQueuePlayProbe marks a probe bounded by a shared queue-item deadline.

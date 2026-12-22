@@ -1497,6 +1497,11 @@ type PlayIntent struct {
 	// position the source cannot honour is no choice: viewer rules pick.
 	AudioOrdinal    *int
 	SubtitleOrdinal *int
+	// AudioLanguage is the language a client picked from an unprobed
+	// version's list, where no track position exists yet. The opened source
+	// plays its best track in that language; without one, the normal
+	// preferences apply. An explicit track (AudioSet, AudioOrdinal) wins.
+	AudioLanguage   string `json:",omitempty"`
 	Position        time.Duration
 	ClientSessionID string
 	PlaybackID      string

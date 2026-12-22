@@ -1227,6 +1227,10 @@ func (b *builder) genLLM() []*candRow {
 	return rows
 }
 
+// traktWatchlistRead is how many Trakt watchlist titles the row is built from,
+// as many as the row window published to Plex.
+const traktWatchlistRead = 200
+
 func (b *builder) genTrakt() []*candRow {
 	if b.e.trakt == nil || b.generic {
 		return nil
@@ -1240,7 +1244,7 @@ func (b *builder) genTrakt() []*candRow {
 		}, false)
 		rows = append(rows, newRow(KindTraktRecs, "trakt.recommendations", "Trakt Recommendations", "From your connected Trakt account.", items))
 	}
-	if wl, err := b.e.trakt.Watchlist(ctx, b.user.ID, 60); err == nil && len(wl) > 0 {
+	if wl, err := b.e.trakt.Watchlist(ctx, b.user.ID, traktWatchlistRead); err == nil && len(wl) > 0 {
 		b.loadStatuses(wl)
 		var items []candItem
 		for _, t := range wl {

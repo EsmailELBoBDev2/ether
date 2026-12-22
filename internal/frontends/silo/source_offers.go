@@ -113,7 +113,7 @@ func (i *instance) issueListedSourceOffers(r *http.Request, scope frontend.Versi
 				continue
 			}
 			kept = append(kept, version)
-			target := frontend.SourceOfferTarget{Item: key, VersionHandle: handles[version.ID]}
+			target := frontend.SourceOfferTarget{Item: key, VersionHandle: handles[version.ID], EstimatedAudio: frontend.EstimatedAudioLanguages(version.Media)}
 			if version.ReleaseID != version.ID && !strings.HasPrefix(version.ReleaseID, frontend.VersionSelectorPrefix) {
 				target.ListedRelease = version.ReleaseID
 			}
@@ -249,7 +249,7 @@ func (i *instance) pluginVersions(r *http.Request, scope frontend.VersionScope, 
 			continue
 		}
 		kept = append(kept, version)
-		targets = append(targets, frontend.SourceOfferTarget{Item: title.Key, VersionHandle: handles[version.ID]})
+		targets = append(targets, frontend.SourceOfferTarget{Item: title.Key, VersionHandle: handles[version.ID], EstimatedAudio: frontend.EstimatedAudioLanguages(version.Media)})
 	}
 	if len(targets) == 0 {
 		return nil, nil, nil

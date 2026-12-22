@@ -313,20 +313,14 @@ func (b *Broker) withKindAudioDecision(ctx context.Context, req frontend.PlanReq
 }
 
 func (b *Broker) selectKindTracks(ctx context.Context, req *frontend.PlanRequest, viewer *core.Viewer, title *core.Title, info core.MediaInfo) error {
-	var (
-		selected core.DecideOptions
-		err      error
-	)
-	switch {
-	case b.deps.SelectScopedTracks != nil:
-		selected, err = b.deps.SelectScopedTracks(ctx, viewer, req.Device, title, info, req.Intent.Options, req.Intent.AudioSet, req.Intent.SubtitleSet)
-	case b.deps.SelectTracks != nil:
-		selected, err = b.deps.SelectTracks(ctx, viewer, title, info, req.Intent.Options, req.Intent.AudioSet, req.Intent.SubtitleSet)
-	default:
-		return nil
-	}
-	if err == nil {
-		req.Intent.Options = selected
-	}
-	return err
+	return selectInPickedLanguage(&req.Intent, info, req.Intent.AudioSet, func(opts core.DecideOptions, audioSet bool) (core.DecideOptions, error) {
+		switch {
+		case b.deps.SelectScopedTracks != nil:
+			return b.deps.SelectScopedTracks(ctx, viewer, req.Device, title, info, opts, audioSet, req.Intent.SubtitleSet)
+		case b.deps.SelectTracks != nil:
+			return b.deps.SelectTracks(ctx, viewer, title, info, opts, audioSet, req.Intent.SubtitleSet)
+		default:
+			return opts, nil
+		}
+	})
 }

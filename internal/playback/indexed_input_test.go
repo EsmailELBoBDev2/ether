@@ -106,6 +106,9 @@ func TestIndexedMatroskaInputDecodesAtTarget(t *testing.T) {
 		thumbs := transcode.NewThumbnails(transcode.ThumbOptions{
 			FFmpeg: ff, OnDemand: true, Interval: 500 * time.Millisecond,
 			Logger: slog.New(slog.NewTextHandler(t.Output(), &slog.HandlerOptions{Level: slog.LevelDebug})),
+			// This tests the decoded frame. Allow for both FFmpeg process
+			// launches and exits on a loaded CI runner.
+			SeekSheetTimeout: 5 * time.Second,
 			// Leave the regular reader unset to make the projected read
 			// mandatory. The fake fallback URL is deliberately unreadable.
 			IndexedPreviewInput: func(ctx context.Context, _ string, at time.Duration) (string, func(), error) {

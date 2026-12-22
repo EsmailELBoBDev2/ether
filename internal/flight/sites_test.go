@@ -144,6 +144,8 @@ func TestKeepWaitSiteCancellation(t *testing.T) {
 		{"livetv/app_availability.go", "runAppAvailability", []string{"<-s.appAvailability.wake", "<-s.appAvailabilityContext.Done()"}},
 		{"livetv/app_availability.go", "WaitForAppAvailability", []string{"<-check.done", "<-ctx.Done()", "<-s.appAvailabilityDone"}},
 		{"livetv/auth.go", "loadSourceEntry", []string{"r := <-ch", "<-ctx.Done()"}},
+		{"livetv/broadcast_registry.go", "awaitLimit", []string{"<-change.done", "<-wait.Done()"}},
+		{"livetv/broadcast_quality.go", "watchPicture", []string{"<-change.done", "<-ctx.Done()"}},
 	} {
 		t.Run(check.function, func(t *testing.T) {
 			fset := token.NewFileSet()

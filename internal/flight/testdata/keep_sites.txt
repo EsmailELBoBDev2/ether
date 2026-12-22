@@ -105,6 +105,7 @@ livetv.slateCache.encode outside No live stream, guide or VOD work in torrent ma
 livetv.slateEntry.done outside No live stream, guide or VOD work in torrent matching.
 livetv.sourceHistoryStore.wake outside No live stream, guide or VOD work in torrent matching.
 livetv.steadyStandby.done outside No live stream, guide or VOD work in torrent matching.
+livetv.stepChange.done outside A channel's bitrate change closes it once the encoder applied or refused the change, or ended. A viewer being limited also stops waiting on their own cancellation, the encoder's watcher when that encoder stops. Torrent matching never changes a channel's bitrate.
 livetv.upstreamTap.closedDone outside No live stream, guide or VOD work in torrent matching.
 livetv.upstreamTap.opening outside No live stream, guide or VOD work in torrent matching.
 livetv.upstreamTap.raceDone outside No live stream, guide or VOD work in torrent matching.

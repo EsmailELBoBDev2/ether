@@ -36,7 +36,13 @@ type homeUpgradeFixture struct {
 type homeUpgradeFixtureOptions struct {
 	buildModels  bool
 	accountPages bool
+	counts       beta7LibraryCounts
 }
+
+// Each catalogue source has at least 90 candidates at 1×, including the
+// watch and resume fixtures. Home sees the same tenfold growth as the
+// upgrade work guardrails with fewer unrelated rows to migrate in race CI.
+var homeUpgradeCounts = beta7LibraryCounts{movies: 300, shows: 180, pluginItems: 300, programmes: 80}
 
 type homeUpgradeRoute struct {
 	name, path string
@@ -66,7 +72,7 @@ func newHomeUpgradeFixture(t *testing.T, scale int, opts homeUpgradeFixtureOptio
 	t.Helper()
 	ctx := context.Background()
 	started := time.Now()
-	dir := beta7Library(t, scale)
+	dir := beta7LibraryWithCounts(t, scale, opts.counts)
 	t.Logf("size %d: seeded beta 7 library in %s", scale, time.Since(started))
 	f := &homeUpgradeFixture{path: filepath.Join(dir, "ether.db")}
 	// Page accounting disables memory mapping and adds schema probes to
@@ -312,7 +318,7 @@ func TestHomeUpgradeProbe(t *testing.T) {
 				defer store.SetCallSiteDepth(1)
 			}
 			f := newHomeUpgradeFixture(t, scale, homeUpgradeFixtureOptions{
-				buildModels: os.Getenv("PROBE_WORKERS") != "", accountPages: true,
+				buildModels: os.Getenv("PROBE_WORKERS") != "", accountPages: true, counts: guardLibraryCounts,
 			})
 			ctx := context.Background()
 			t.Logf("scale %d upgrade: %+v", scale, store.OnlineUpgrade(ctx, f.a.db))

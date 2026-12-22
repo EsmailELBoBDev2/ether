@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"path"
 	"slices"
@@ -44,9 +45,13 @@ func TestHomeDuringUpgradeIsConstantAndCached(t *testing.T) {
 	type routeKey struct{ name, path string }
 	sizes := []int{1, 10}
 	byScale := map[int]map[routeKey]measured{}
-	for _, scale := range sizes {
-		f := newHomeUpgradeFixture(t, scale, homeUpgradeFixtureOptions{})
+	measure := func(t *testing.T, scale int) {
+		f := newHomeUpgradeFixture(t, scale, homeUpgradeFixtureOptions{counts: homeUpgradeCounts})
 		ctx := context.Background()
+		var titles int
+		if err := f.a.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM catalog_titles WHERE type IN ('movie','show')`).Scan(&titles); err != nil || titles != scale*(homeUpgradeCounts.movies+homeUpgradeCounts.shows) {
+			t.Fatalf("size %d: unexpected catalogue size %d: %v", scale, titles, err)
+		}
 		if !store.OnlineUpgrade(ctx, f.a.db).Pending() {
 			t.Fatalf("size %d: the upgrade left nothing pending; the fixture no longer exercises it", scale)
 		}
@@ -113,6 +118,11 @@ func TestHomeDuringUpgradeIsConstantAndCached(t *testing.T) {
 		}
 		if !store.OnlineUpgrade(ctx, f.a.db).Pending() {
 			t.Fatalf("size %d: the upgrade finished while Home was read; the reads were not measured mid-upgrade", scale)
+		}
+	}
+	for _, scale := range sizes {
+		if !t.Run(fmt.Sprintf("%dx", scale), func(t *testing.T) { measure(t, scale) }) {
+			return
 		}
 	}
 	small, large := byScale[sizes[0]], byScale[sizes[1]]

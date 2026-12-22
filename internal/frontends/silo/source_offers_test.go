@@ -288,7 +288,9 @@ func TestVersionsRouteProbesOneSource(t *testing.T) {
 		}
 	}}
 	inst, err := (Frontend{MachineID: "test"}).Mount(context.Background(), frontend.Host{
-		Identity: testDeviceIdentity(frontendtest.Identity{}, viewer), Experience: exp, Sessions: sessions,
+		Identity: testDeviceIdentity(frontendtest.Identity{ResolveFunc: func(context.Context, string) (*frontend.Viewer, error) {
+			return viewer, nil
+		}}, viewer), Experience: exp, Sessions: sessions,
 		SourceOffers: testSourceOffers{}, Capabilities: frontendtest.Capabilities{}, Subtitles: subtitles,
 	})
 	if err != nil {

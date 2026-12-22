@@ -142,9 +142,6 @@ func (g *Gate) BeginClose() <-chan struct{} {
 	return sig.ch
 }
 
-// IsOpen reports whether the server is handling requests.
-func (g *Gate) IsOpen() bool { return g.app.Load() != nil }
-
 func (g *Gate) consoleDisabled() bool {
 	return g.DisableConsole != nil && g.DisableConsole()
 }

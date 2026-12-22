@@ -592,11 +592,6 @@ func pluginSQL(q string, typ core.MediaType, fields map[string]string) string {
 	return q
 }
 
-// PluginCatchCountsSQL counts the first matching rule for each plugin item.
-func (f *Filter) PluginCatchCountsSQL(typ core.MediaType, fields map[string]string) (string, []any) {
-	return f.PluginCatchCountsSQLForViewer(typ, fields, 0)
-}
-
 // PluginCatchCountsSQLForViewer counts the first matching rule for each plugin
 // item, binding viewer-state conditions whose userId is 0 to viewerID.
 func (f *Filter) PluginCatchCountsSQLForViewer(typ core.MediaType, fields map[string]string, viewerID int64) (string, []any) {

@@ -410,24 +410,6 @@ export const normalizeOverlays = (s: Partial<Overlays>): Overlays => {
   return normalized;
 };
 
-export function formatCacheBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
-  const units = ["B", "KB", "MB", "GB", "TB"];
-  let value = bytes;
-  let unit = 0;
-  while (value >= 1024 && unit < units.length - 1) {
-    value /= 1024;
-    unit += 1;
-  }
-  const formatted =
-    unit === 0
-      ? String(Math.round(value))
-      : value >= 100
-        ? value.toFixed(0)
-        : value.toFixed(1).replace(/\.0$/, "");
-  return `${formatted} ${units[unit]}`;
-}
-
 export function inferOverlaysEnabled(s: Overlays): boolean {
   const objects = s.canvas?.objects;
   if (s.statusFrame?.enabled || s.canvas?.landscapeLook) return true;
@@ -790,8 +772,6 @@ export const STUDIO_PRESETS: StudioPreset[] = localized(() => [
     },
   },
 ]);
-
-export const STUDIO_LOOKS: StudioPreset[] = STUDIO_PRESETS;
 
 export function availableBuiltinPresets(customPresets: readonly StudioPreset[]): StudioPreset[] {
   const customIds = new Set(customPresets.map(({ id }) => id.toLowerCase()));

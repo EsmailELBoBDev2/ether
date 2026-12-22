@@ -170,11 +170,6 @@ const (
 	DateDisplayDate = "date"
 )
 
-// ValidDateDisplay reports whether s is a valid library dateDisplay value.
-func ValidDateDisplay(s string) bool {
-	return s == "" || s == DateDisplayYear || s == DateDisplayDate
-}
-
 // Library tab view layouts (used on kind: "view" tabs).
 const (
 	TabLayoutGrid     = "grid"
@@ -754,18 +749,6 @@ const (
 	// other items, such as an editorial playlist.
 	MediaRolePlaylist MediaRole = "playlist"
 )
-
-// ValidMediaRole reports whether s is a supported content kind level role.
-func ValidMediaRole(s string) bool {
-	switch MediaRole(s) {
-	case MediaRoleItem, MediaRoleArtist, MediaRoleAlbum, MediaRoleTrack,
-		MediaRoleSeries, MediaRoleBook, MediaRoleAudiobook, MediaRolePart,
-		MediaRoleShow, MediaRoleEpisode, MediaRoleCollection, MediaRolePlaylist:
-		return true
-	default:
-		return false
-	}
-}
 
 // VelaPresentation describes how Vela sees a library.
 type VelaPresentation struct {

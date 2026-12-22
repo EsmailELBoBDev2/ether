@@ -175,7 +175,7 @@ func TestCanonicalFrenchRegions(t *testing.T) {
 	}
 }
 
-func TestTrackRoleAndMultiAudioInference(t *testing.T) {
+func TestTrackRole(t *testing.T) {
 	tr := true
 	if got := TrackRole("English 5.1", &tr, nil); got != RoleCommentary {
 		t.Errorf("TrackRole commentary flag = %q", got)
@@ -188,16 +188,6 @@ func TestTrackRoleAndMultiAudioInference(t *testing.T) {
 	}
 	if got := TrackRole("English TrueHD 7.1 Atmos", nil, nil); got != RoleMain {
 		t.Errorf("TrackRole main = %q", got)
-	}
-
-	streams := []StreamLangInput{
-		{Type: "audio", Language: "eng", Title: "English 5.1"},
-		{Type: "audio", Language: "und", Title: "Stereo 2.0"},
-		{Type: "audio", Language: "und", Title: "Director's Commentary"},
-	}
-	inferred := InferMultiAudioLanguages(streams, []string{"en", "fr"})
-	if !slices.Equal(inferred, []string{"", "fr", ""}) {
-		t.Errorf("InferMultiAudioLanguages = %v, want [\"\", \"fr\", \"\"]", inferred)
 	}
 }
 

@@ -429,13 +429,6 @@ func (c *Catalog) VisibleForViewerContext(ctx context.Context, u *core.User, t *
 		c.arrLibraryDownloadedForViewer(ctx, t.Key, u)
 }
 
-// VisibleForLibrary applies the direct-access policy for a title already scoped
-// to library filter f, avoiding per-item Arr membership probes during scoped
-// list, export, and row rendering.
-func (c *Catalog) VisibleForLibrary(f core.Filter, u *core.User, t *core.Title) bool {
-	return c.VisibleForLibraryContext(context.Background(), f, u, t)
-}
-
 func (c *Catalog) VisibleForLibraryContext(ctx context.Context, f core.Filter, u *core.User, t *core.Title) bool {
 	var id int64
 	if u != nil {
@@ -482,13 +475,6 @@ func (c *Catalog) ViewerRulesJudge(u *core.User) (int64, bool) {
 		return 0, !c.visibilityFilter().Passive()
 	}
 	return c.ViewerRulesRevision(u), !c.viewerFilter(u.ID, false).Passive()
-}
-
-// ReadViewerRulesRevision is an indexed point read, also used by durable Home snapshots.
-func ReadViewerRulesRevision(ctx context.Context, db *sql.DB, id int64) (int64, error) {
-	var revision int64
-	err := db.QueryRowContext(ctx, `SELECT COALESCE((SELECT revision FROM catalog_viewer_rules WHERE viewer_id=?),0)`, id).Scan(&revision)
-	return revision, err
 }
 
 func (c *Catalog) DiscoveryVisibleForViewer(u *core.User, t *core.Title) bool {

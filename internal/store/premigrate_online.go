@@ -196,7 +196,8 @@ func UpgradeSnapshotPending(ctx context.Context, db *sql.DB) bool {
 
 // FinishUpgradeSnapshot writes the pre-migrate snapshot an online upgrade
 // fenced, publishes it and lets the upgrade's backfills start. A server calls
-// it once it listens. It returns ctx's error when interrupted, leaving the
+// it once it listens. A resting upgrade (RestOnlineUpgrade) copies when its
+// rest ends. It returns ctx's error when interrupted, leaving the
 // fence for the next start. Any other failure gives the snapshot up, as a
 // snapshot that cannot be written never stopped an upgrade, and is logged.
 func FinishUpgradeSnapshot(ctx context.Context, db *sql.DB) error {
@@ -214,7 +215,6 @@ func finishFencedSnapshot(ctx context.Context, gate *writeGate, db *sql.DB, mark
 	}
 	dst := f.path + PreMigrateSuffix
 	tmp := dst + ".tmp"
-	start := time.Now()
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if gate.snapshot.Load() != f {
@@ -229,7 +229,13 @@ func finishFencedSnapshot(ctx context.Context, gate *writeGate, db *sql.DB, mark
 			f.copying.Swap(nil)
 			close(done)
 		}()
+		// Bulk writers already keep to the WAL budget. Nothing changes the
+		// main file while it is fenced, however long the copy waits.
+		if err := onlineWorkOf(db).awaitRested(ctx); err != nil {
+			return err
+		}
 	}
+	start := time.Now()
 	_ = os.Remove(tmp)
 	// A volume without room for a second copy gives up the snapshot of an
 	// earlier upgrade first, as a copy made before listening always has.

@@ -207,7 +207,8 @@ type Options struct {
 	// two process-wide shadow loggers (lane and debrid claims), whose
 	// channels exist before any bubble, and the Plex GDM responder, whose
 	// UDP sockets cannot be faked: either would stop the bubble's clock.
-	// None of them touches the database.
+	// None of them touches the database. An unfinished upgrade goes on
+	// without upgradeHeadStart.
 	fixtureFakeClock bool
 	// fixtureListenPacket, when set, opens the shared LAN discovery socket
 	// in place of a UDP socket.

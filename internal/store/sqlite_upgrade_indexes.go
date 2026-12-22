@@ -145,7 +145,7 @@ func SubmitDeferredIndexes(db *sql.DB, component string, ready func(context.Cont
 	if gate := gateOfDB(context.Background(), db); gate != nil {
 		gate.noteDeferredSet(component, ready)
 	}
-	submitOnlineTurn(db, "deferred indexes "+component, func(ctx context.Context, db *sql.DB) (bool, error) {
+	submitOnlineTurn(db, deferredIndexWork+component, func(ctx context.Context, db *sql.DB) (bool, error) {
 		if ready != nil && !ready(ctx) {
 			return true, nil
 		}

@@ -11,6 +11,30 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
+// upgradeHeadStart is how long the first clients after a start have the disk
+// to themselves before an unfinished upgrade goes on. The upgrade reads whole
+// tables and indexes, and on a slow disk with nothing cached that took the
+// first Home past the 15 seconds Plex on Fire TV waits for it.
+const upgradeHeadStart = 45 * time.Second
+
+// restUpgrade holds an unfinished upgrade back for upgradeHeadStart, except
+// for the small steps pages wait for.
+func (a *App) restUpgrade(ctx context.Context, background *backgroundGroup) {
+	if a.db == nil || store.DialectOf(a.db) != store.SQLite || a.opts.fixtureFakeClock {
+		return
+	}
+	goOn := store.RestOnlineUpgrade(ctx, a.db)
+	background.run(ctx, "upgrade head start", func(ctx context.Context) {
+		timer := time.NewTimer(upgradeHeadStart)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+		case <-timer.C:
+			goOn()
+		}
+	})
+}
+
 // Give serving upgrade work its own cancellation so it can yield before
 // the rest of shutdown waits for HTTP, clients or component joins.
 func (a *App) startUpgradeWorkers(ctx context.Context, background *backgroundGroup) context.CancelFunc {
@@ -22,6 +46,7 @@ func (a *App) startUpgradeWorkers(ctx context.Context, background *backgroundGro
 		a.watchStop.stopUpgrade = stop
 	}
 	a.watchStop.mu.Unlock()
+	a.restUpgrade(ctx, background)
 	background.run(ctx, "upgrade work", a.runUpgradeWork)
 	background.run(ctx, "online work", a.serveOnlineWork)
 	return stop
@@ -44,8 +69,8 @@ func (a *App) runUpgradeWork(ctx context.Context) {
 	}
 	path := filepath.Join(a.opts.DataDir, "ether.db")
 	if store.UpgradeSnapshotPending(ctx, a.db) {
-		// Reading the file competes with nothing a client waits for, and
-		// the rest of the upgrade cannot start before it is done.
+		// It begins after upgradeHeadStart, and the rest of the upgrade
+		// cannot start before it is done.
 		// A copy that cannot be written is given up and logged, and the
 		// upgrade goes on without it: so does the rest of this work, the
 		// start's missing-index pass included. Only a server that is

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"strings"
 	"sync"
 	"time"
 
@@ -70,7 +71,11 @@ type onlineWork struct {
 	// how long the queue has gone without one says whether it is stuck.
 	progress time.Time
 	// home names units a home page leaves out while they run.
-	home    map[string]bool
+	home map[string]bool
+	// early is set while an unfinished upgrade rests (RestOnlineUpgrade): the
+	// only units of it that run. rested is closed when the rest ends.
+	early   map[string]bool
+	rested  chan struct{}
 	wake    chan struct{}
 	changed chan struct{}
 }
@@ -119,6 +124,70 @@ func onlineQueueProgress(db *sql.DB) (time.Time, bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.progress, w.running == "" && len(w.order) == 0
+}
+
+// RestOnlineUpgrade lets a server that has just started serve its first
+// clients before it goes on with an unfinished upgrade, whose copy from before
+// the upgrade, index builds and index drops read tables whole. Call it before
+// ServeOnlineWork. Until the returned function is called only the steps pages
+// wait for run (RegisterOnlineFirst). The rest is held in memory: a restart
+// begins a new one, and DrainOnlineWork ends it.
+func RestOnlineUpgrade(ctx context.Context, db *sql.DB) (goOn func()) {
+	early := map[string]bool{}
+	if p := onlineUpgradeOf(ctx, db); p != nil {
+		p.mu.Lock()
+		for _, s := range p.steps {
+			if p.leadsToFirst(s) {
+				early[stepWorkKey(s)] = true
+			}
+		}
+		p.mu.Unlock()
+	}
+	w := onlineWorkOf(db)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.early == nil {
+		w.early, w.rested = early, make(chan struct{})
+	}
+	return w.endRest
+}
+
+func (w *onlineWork) endRest() {
+	w.mu.Lock()
+	if w.early != nil {
+		w.early = nil
+		close(w.rested)
+	}
+	w.mu.Unlock()
+	w.signal()
+}
+
+// restsLocked reports whether the unit named key waits for the rest to end.
+func (w *onlineWork) restsLocked(key string) bool {
+	return w.early != nil && !w.early[key] && (strings.HasPrefix(key, onlineUpgradeWork) ||
+		strings.HasPrefix(key, swapLeftovers) || strings.HasPrefix(key, deferredIndexWork))
+}
+
+func (w *onlineWork) rests(key string) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.restsLocked(key)
+}
+
+// awaitRested returns when no upgrade rests, or with ctx's error.
+func (w *onlineWork) awaitRested(ctx context.Context) error {
+	w.mu.Lock()
+	resting, rested := w.early != nil, w.rested
+	w.mu.Unlock()
+	if !resting {
+		return nil
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-rested:
+		return nil
+	}
 }
 
 // RegisterOnlineSource adds a source of unfinished work. Call it from init.
@@ -275,6 +344,7 @@ func DrainOnlineWork(ctx context.Context, db *sql.DB) error {
 		return nil
 	}
 	w := onlineWorkOf(db)
+	w.endRest()
 	for {
 		w.mu.Lock()
 		if len(w.order) == 0 && w.running == "" {
@@ -344,6 +414,9 @@ func (w *onlineWork) take(now time.Time, ignoreDelay bool) (string, onlineUnit, 
 	}
 	var wait time.Duration
 	for i, key := range w.order {
+		if w.restsLocked(key) {
+			continue
+		}
 		if at, delayed := w.retryAt[key]; delayed && !ignoreDelay && at.After(now) {
 			if until := at.Sub(now); wait == 0 || until < wait {
 				wait = until

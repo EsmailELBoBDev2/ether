@@ -150,7 +150,10 @@ func (w *indexWanted) Error() string {
 	return "store: index " + w.index.Name + " is built outside this migration chunk"
 }
 
-const onlineUpgradeWork = "schema upgrade"
+const (
+	onlineUpgradeWork = "schema upgrade"
+	deferredIndexWork = "deferred indexes "
+)
 
 func init() {
 	RegisterOnlineSource(onlineUpgradeWork, func(ctx context.Context, db *sql.DB) error {
@@ -1575,6 +1578,7 @@ func OnlineBackfills(ctx context.Context, db *sql.DB) []OnlineBackfill {
 // failure of this call, which leaves the migration unrecorded and the upgrade
 // pending.
 func FinishOnlineUpgrade(ctx context.Context, db *sql.DB) error {
+	onlineWorkOf(db).endRest()
 	for {
 		if err := FinishUpgradeSnapshot(ctx, db); err != nil {
 			return err

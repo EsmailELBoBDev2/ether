@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -286,6 +287,9 @@ func (p *onlineUpgrade) groupTurn(ctx context.Context, db *sql.DB) (bool, error)
 		}
 	}
 	p.mu.Unlock()
+	// The first steps of an upgrade that rests take none of the others along.
+	work := onlineWorkOf(db)
+	steps = slices.DeleteFunc(steps, func(s *onlineStep) bool { return work.rests(stepWorkKey(s)) })
 	if len(steps) == 0 {
 		return false, nil
 	}

@@ -195,7 +195,8 @@ func (s *Service) searchNapiProjekt(ctx context.Context, title *core.Title, lang
 		return nil, nil
 	}
 	hash := s.lookupNapiHash(title, releaseName)
-	if hash == "" {
+	searchOnly := ctx.Value(subtitleSearchOnlyKey{}) == true
+	if hash == "" && !searchOnly {
 		hash = s.automaticNapiHash(ctx, title, releaseName)
 	}
 	if hash == "" {
@@ -207,6 +208,9 @@ func (s *Service) searchNapiProjekt(ctx context.Context, title *core.Title, lang
 	}
 	srt := s.keptProviderSubtitle(key)
 	if srt == nil {
+		if searchOnly {
+			return nil, nil
+		}
 		var err error
 		if srt, err = s.askNapiProjekt(ctx, hash); err != nil {
 			return nil, err

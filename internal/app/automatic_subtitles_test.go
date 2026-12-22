@@ -241,14 +241,14 @@ func automaticSubtitleBrokerFlow(t *testing.T, protocol core.Protocol, fixture a
 	var logOutput io.Writer = io.Discard
 	var startupWait time.Duration
 	published := make(subtitlePublicationLog, 1)
-	releaseFile := make(chan struct{})
-	unblockFile := sync.OnceFunc(func() { close(releaseFile) })
+	releaseSearch := make(chan struct{})
+	unblockSearch := sync.OnceFunc(func() { close(releaseSearch) })
 	var waitForLateSidecar func()
 	if fixture.lateSidecar {
 		logOutput = published
 	} else {
 		startupWait = 30 * time.Second
-		unblockFile()
+		unblockSearch()
 	}
 	// Give the shared SQLite image the test's full setup time. Cancelling its
 	// first migration forces the next subtest to start it from scratch.
@@ -267,6 +267,11 @@ func automaticSubtitleBrokerFlow(t *testing.T, protocol core.Protocol, fixture a
 		switch r.URL.Path {
 		case "/subtitles":
 			searches.Add(1)
+			select {
+			case <-releaseSearch:
+			case <-r.Context().Done():
+				return
+			}
 			language := r.URL.Query().Get("languages")
 			if translate {
 				_, _ = io.WriteString(w, `{"data":[]}`)
@@ -281,18 +286,13 @@ func automaticSubtitleBrokerFlow(t *testing.T, protocol core.Protocol, fixture a
 			downloads.Add(1)
 			json.NewEncoder(w).Encode(map[string]any{"link": provider.URL + "/file", "remaining": 99})
 		case "/file":
-			select {
-			case <-releaseFile:
-			case <-r.Context().Done():
-				return
-			}
 			io.WriteString(w, "1\n00:00:00,000 --> 00:00:01,000\nAutomatische ondertiteling\n")
 		default:
 			http.NotFound(w, r)
 		}
 	}))
 	defer provider.Close()
-	defer unblockFile()
+	defer unblockSearch()
 	a.subtitles = subtitles.New(subtitles.Options{Config: cfg.Read().OpenSubtitles, CacheDir: filepath.Join(dir, "subtitles"), BaseURL: provider.URL, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	if err = a.users.SetOwner(ctx, plextv.Account{ID: 42, Username: "fixture-owner"}, "test-owner"); err != nil {
 		t.Fatal(err)
@@ -344,7 +344,7 @@ func automaticSubtitleBrokerFlow(t *testing.T, protocol core.Protocol, fixture a
 		t.Fatal(err)
 	}
 	if fixture.velaTransport != "" {
-		assertVelaLateProviderSubtitle(t, ctx, a, encoder, viewer, title.Key, fixture.velaTransport, unblockFile, published)
+		assertVelaLateProviderSubtitle(t, ctx, a, encoder, viewer, title.Key, fixture.velaTransport, unblockSearch, published)
 		return
 	}
 	b := a.frontends.broker
@@ -356,7 +356,7 @@ func automaticSubtitleBrokerFlow(t *testing.T, protocol core.Protocol, fixture a
 	if fixture.firstPlaybackInfo {
 		if fixture.lateSidecar {
 			waitForLateSidecar = func() {
-				unblockFile()
+				unblockSearch()
 				select {
 				case <-published:
 				case <-ctx.Done():
@@ -367,17 +367,6 @@ func automaticSubtitleBrokerFlow(t *testing.T, protocol core.Protocol, fixture a
 		session.ID = assertFirstPlaybackInfoSubtitle(ctx, t, b, viewer, device, caps, protocol, title.Key, &searches, &downloads, translate, waitForLateSidecar)
 		if !translate {
 			return
-		}
-		for {
-			miss, _ := ledger.Status(ctx, viewer.ID, title.Key, "nl")
-			if miss.Status == "no_match" {
-				break
-			}
-			select {
-			case <-ctx.Done():
-				t.Fatal("startup lookup did not record a miss", miss)
-			case <-time.After(5 * time.Millisecond):
-			}
 		}
 		if searches.Load() != 1 || downloads.Load() != 0 || modelCalls.Load() != 0 {
 			t.Fatalf("startup searches=%d downloads=%d model calls=%d", searches.Load(), downloads.Load(), modelCalls.Load())

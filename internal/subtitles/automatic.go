@@ -129,7 +129,8 @@ type AutomaticTarget struct {
 	NoMatch func(string)
 	// Source lets NapiProjekt read the playing file's hash
 	// ranges. Without it only cached hashes are used.
-	Source *AutomaticSource
+	Source         *AutomaticSource
+	PreparedSource PreparedTrackSource
 }
 
 var errAutomaticProviderPaused = errors.New("automatic subtitle provider paused")
@@ -214,6 +215,13 @@ func (s *Service) runAutomaticLanguage(ctx context.Context, budget *AutomaticBud
 		defer cancel()
 		_ = budget.finish(finishCtx, attempt, status, lookupKey)
 		s.log.Info("automatic subtitle", "viewer", p.Viewer, "key", p.Title.Key, "language", lang, "status", status)
+	}
+	if s.preparedTrackMiss(p, target.PreparedSource, lang) {
+		finish("no_match")
+		if target.NoMatch != nil {
+			target.NoMatch(lang)
+		}
+		return nil
 	}
 	ctx = context.WithValue(ctx, automaticHTTPKey{}, budget)
 	ctx = withAutomaticSource(ctx, target.Source)

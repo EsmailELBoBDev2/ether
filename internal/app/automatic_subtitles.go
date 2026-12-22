@@ -237,14 +237,15 @@ func (a *App) automaticSubtitleWork(ctx context.Context, b *sessions.Broker, sta
 		}
 		a.log.Info("automatic subtitle attached", "viewer", start.Access.Viewer.ID, "key", start.Item, "protocol", start.Access.Protocol, "stream", track.Index, "selection", selection)
 		return nil
-	}, Source: automaticSubtitleSource(lease)}
+	}, Source: automaticSubtitleSource(lease),
+		PreparedSource: subtitles.PreparedTrackSource{ReleaseID: lease.Session.Source.ReleaseID(), Revision: start.SourceRevision, Size: lease.Session.Source.Size()},
+	}
 	if atStart {
 		p, err := current(ctx)
 		if err != nil || lease.Session.Info.Estimated || lease.Session.Info.StreamListIncomplete {
 			return
 		}
-		source := subtitles.PreparedTrackSource{ReleaseID: lease.Session.Source.ReleaseID(), Revision: start.SourceRevision}
-		tracks := a.subtitles.PrepareTracks(ctx, a.background.Start, subtitles.NewAutomaticBudget(a.db), p, source, time.Now().Add(45*time.Second))
+		tracks := a.subtitles.PrepareTracks(ctx, a.background.Start, subtitles.NewAutomaticBudget(a.db), p, target.PreparedSource, time.Now().Add(45*time.Second))
 		if len(tracks) != 0 {
 			tracks[0].Default = a.cfg.Read().OpenSubtitles.AutomaticPreferred
 			_ = target.Attach(ctx, p, tracks[0])

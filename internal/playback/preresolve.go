@@ -120,9 +120,10 @@ type warmEntry struct {
 	headUpgrade     bool
 	// playProbe marks a warm-up started directly for explicit play-time
 	// metadata probing (foreground playback rules, zero prefetch).
-	playProbe     bool
-	resolvedAt    time.Time // mu; publication time of the current resolution
-	resolveViewer core.User // mu; effective viewer preferences used to select it
+	playProbe            bool
+	resolvedAt           time.Time // mu; publication time of the current resolution
+	sourceTracksOpenedAt time.Time // mu; wall clock for the queue's provider allowance
+	resolveViewer        core.User // mu; effective viewer preferences used to select it
 	// promoted is closed when a play-intent wait promotes an already
 	// in-flight speculative warm-up without tying its lifetime to the
 	// metadata request.
@@ -1951,6 +1952,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 		}
 		e.res, e.probe, e.runtime, e.detailOnly = res, facts, title.Runtime, detailOnly
 		e.resolvedAt = m.now()
+		e.sourceTracksOpenedAt = time.Now()
 		e.activeSource, _ = generation.share.(*sharedSource)
 		e.openingPrefetch = prefetchBytes > 0 && !detailOnly
 		if !usenetWarm(res) || !e.openingPrefetch {
@@ -2516,6 +2518,19 @@ func (m *Manager) WarmProbeRelease(user *core.User, caps core.ClientCaps, key co
 	return m.warmProbeRelease(context.Background(), user, caps, key)
 }
 
+func (m *Manager) WarmSourceTrackFacts(ctx context.Context, user *core.User, caps core.ClientCaps, key core.RatingKey) (core.Release, time.Time, bool) {
+	if user == nil || caps.ClientID == "" {
+		return core.Release{}, time.Time{}, false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	e := m.findWarmEntryLocked(ctx, user, caps, key, m.now())
+	if e == nil || e.probe == nil || e.res == nil || e.probe.releaseID != e.res.Release.ID || e.probe.info.Estimated || e.probe.info.StreamListIncomplete {
+		return core.Release{}, time.Time{}, false
+	}
+	return e.res.Release, e.sourceTracksOpenedAt, true
+}
+
 func (m *Manager) warmProbeRelease(ctx context.Context, user *core.User, caps core.ClientCaps, key core.RatingKey) (core.MediaInfo, string, bool) {
 	if user == nil || caps.ClientID == "" {
 		return core.MediaInfo{}, "", false
@@ -2868,7 +2883,7 @@ func (m *Manager) takeWarmResolution(ctx context.Context, id identity, profile c
 		release = nil
 	}
 	return &warmEntry{
-		res: &res, probe: probe, resolvedAt: e.resolvedAt, resolveViewer: e.resolveViewer, missingUsenet: e.missingUsenet,
+		res: &res, probe: probe, resolvedAt: e.resolvedAt, sourceTracksOpenedAt: e.sourceTracksOpenedAt, resolveViewer: e.resolveViewer, missingUsenet: e.missingUsenet,
 		detailPreparation: sameSelection && e.detailPreparation && caps.Protocol == "jellyfin",
 		plexTap:           e.plexTap && e.profileKey == profileKey(profile),
 		playProbe:         sameSelection && e.playProbe && !e.nextEpisode,

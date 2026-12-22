@@ -128,11 +128,18 @@ func (b *Broker) PreferredSubtitleAtStart(ctx context.Context, a frontend.Sessio
 		budget = startupSubtitleWait
 	}
 	deadline := time.Now().Add(budget)
-	if early != nil && result != nil && !early.deadline.IsZero() && b.deps.StartupSubtitleWait <= 0 {
-		deadline = early.deadline
+	absolute := frontend.StartupTrackWaitDeadline(ctx)
+	if absolute.IsZero() && early != nil {
+		absolute = early.deadline
+	}
+	if !absolute.IsZero() && (b.deps.StartupSubtitleWait <= 0 || absolute.Before(deadline)) {
+		deadline = absolute
 	}
 	wait, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
+	if wait.Err() != nil {
+		return core.StreamInfo{}, false
+	}
 	if result == nil {
 		if early != nil {
 			// The source or session changed since Open. The early worker

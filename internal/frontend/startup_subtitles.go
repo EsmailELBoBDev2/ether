@@ -42,6 +42,7 @@ func StartupSourceOpenedAt(ctx context.Context) time.Time {
 }
 
 type startupSubtitleSelectionKey struct{}
+type startupTrackDeadlineKey struct{}
 
 // WithStartupSubtitleSelection lets an adapter keep a matching track listed
 // without making it the default on a delivery without external text support.
@@ -52,6 +53,20 @@ func WithStartupSubtitleSelection(ctx context.Context, allowed bool) context.Con
 func StartupSubtitleSelectionAllowed(ctx context.Context) bool {
 	allowed, explicit := ctx.Value(startupSubtitleSelectionKey{}).(bool)
 	return !explicit || allowed
+}
+
+// WithStartupTrackDeadline anchors the wait even when the early worker was
+// never admitted, or opened a source superseded during stream startup.
+func WithStartupTrackDeadline(ctx context.Context, requested, opened time.Time) context.Context {
+	if requested.IsZero() || opened.IsZero() {
+		return ctx
+	}
+	return context.WithValue(ctx, startupTrackDeadlineKey{}, StartupTrackDeadline(requested, opened))
+}
+
+func StartupTrackWaitDeadline(ctx context.Context) time.Time {
+	deadline, _ := ctx.Value(startupTrackDeadlineKey{}).(time.Time)
+	return deadline
 }
 
 // AddStartupSubtitle refreshes the play response with an authorized sidecar.

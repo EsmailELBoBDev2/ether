@@ -64,12 +64,49 @@ func TestPreparedSubtitleCachesCopySpecificMiss(t *testing.T) {
 	var work lifecycle.Group
 	t.Cleanup(work.Close)
 	p := automaticFixture()
+	starts := 0
+	start := func(run func(context.Context)) bool {
+		starts++
+		return work.Start(run)
+	}
 	for _, copyID := range []string{"first", "first", "different"} {
-		if got := s.PrepareTracks(context.Background(), work.Start, nil, p, PreparedTrackSource{ReleaseID: copyID}, time.Now().Add(3*time.Second)); len(got) != 0 {
+		if got := s.PrepareTracks(context.Background(), start, nil, p, PreparedTrackSource{ReleaseID: copyID}, time.Now().Add(3*time.Second)); len(got) != 0 {
 			t.Fatalf("unexpected match for %s: %v", copyID, got)
 		}
 	}
-	if f.searches.Load() != 2 || f.downloads.Load() != 0 {
-		t.Fatalf("searches=%d downloads=%d", f.searches.Load(), f.downloads.Load())
+	if starts != 2 || f.searches.Load() != 1 || f.downloads.Load() != 0 {
+		t.Fatalf("copy searches=%d provider searches=%d downloads=%d", starts, f.searches.Load(), f.downloads.Load())
 	}
+}
+
+func TestPreparedSubtitleOfferKeepsItsRevision(t *testing.T) {
+	f := newOSFake(t)
+	s := newSvc(t, f, config.OpenSubtitles{}, t.TempDir())
+	budget := NewAutomaticBudget(store.OpenTest(t))
+	var work lifecycle.Group
+	t.Cleanup(work.Close)
+	p := automaticFixture()
+	a := PreparedTrackSource{ReleaseID: "copy", Revision: "a", Size: 100}
+	b := PreparedTrackSource{ReleaseID: "copy", Revision: "b", Size: 100}
+	getOffer := func(source PreparedTrackSource) string {
+		t.Helper()
+		tracks := s.PrepareTracks(t.Context(), work.Start, budget, p, source, time.Now().Add(3*time.Second))
+		if len(tracks) != 1 {
+			t.Fatalf("tracks=%v", tracks)
+		}
+		return tracks[0].ExternalURL
+	}
+	first, second := getOffer(a), getOffer(b)
+	page := getOffer(PreparedTrackSource{ReleaseID: "copy", Size: 100})
+	if first == second || first == page || second == page || f.searches.Load() != 1 {
+		t.Fatalf("distinct revision offers should share one provider search: %d", f.searches.Load())
+	}
+	if _, _, err := s.OpenPreparedTrack(t.Context(), budget, p.Viewer, p.Title.Key, "play-b", b, first, "srt"); !errors.Is(err, core.ErrNotFound) {
+		t.Fatalf("the old offer reached a replacement source: %v", err)
+	}
+	r, _, err := s.OpenPreparedTrack(t.Context(), budget, p.Viewer, p.Title.Key, "play-a", a, first, "srt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Close()
 }

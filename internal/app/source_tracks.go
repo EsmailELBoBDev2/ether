@@ -1,9 +1,11 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"io"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -35,7 +37,7 @@ func (s subtitleSurface) ProjectSourceTracks(ctx context.Context, request fronte
 		return info
 	}
 	user, title := request.Access.Viewer, request.Title
-	src := subtitles.PreparedTrackSource{ReleaseID: request.ReleaseID, Revision: request.SourceRevision}
+	src := subtitles.PreparedTrackSource{ReleaseID: request.ReleaseID, Revision: request.SourceRevision, Size: cmp.Or(info.FileSize, info.Size)}
 	rel := core.Release{ID: request.ReleaseID, Name: request.ReleaseName}
 	info.Streams = append(core.CloneMediaInfo(info).Streams, s.CachedReleaseSidecars(ctx, title, user, info, rel)...)
 	if s.app.trackprefs == nil || s.app.cfg == nil || request.ManualSubtitle || !s.app.subtitles.Enabled() {
@@ -67,8 +69,13 @@ func (a *App) prepareDetailTracks(title *core.Title, user *core.User, caps core.
 	}
 	a.background.Start(func(ctx context.Context) {
 		surface := subtitleSurface{app: a, surface: string(caps.Protocol)}
+		protocol := frontend.Protocol(caps.Protocol)
+		device := caps.ClientID
+		if protocol != "plex" {
+			device = strings.TrimPrefix(device, frontend.PlaybackClientID(protocol, ""))
+		}
 		media := surface.ProjectSourceTracks(ctx, frontend.SourceTrackRequest{
-			Access: frontend.SessionAccess{Viewer: user, Device: frontend.Device{ID: caps.ClientID}, Protocol: frontend.Protocol(caps.Protocol)},
+			Access: frontend.SessionAccess{Viewer: user, Device: frontend.Device{ID: device}, Protocol: protocol},
 			Title:  title, Media: info, ReleaseID: rel.ID, ReleaseName: rel.Name, BackgroundUntil: time.Now().Add(15 * time.Second),
 		})
 		for _, track := range media.Streams[len(info.Streams):] {
@@ -110,7 +117,7 @@ func (a *App) openPreparedSubtitle(ctx context.Context, ps *core.PlaySession, id
 	}
 	defer lease.Close()
 	defer context.AfterFunc(lease.Context, cancel)()
-	src := subtitles.PreparedTrackSource{Revision: revision, ReleaseID: lease.Session.Source.ReleaseID()}
+	src := subtitles.PreparedTrackSource{Revision: revision, ReleaseID: lease.Session.Source.ReleaseID(), Size: lease.Session.Source.Size()}
 	return a.subtitles.OpenPreparedTrack(ctx, subtitles.NewAutomaticBudget(a.db), ps.UserID, ps.Key, ps.ID, src, id, format)
 }
 

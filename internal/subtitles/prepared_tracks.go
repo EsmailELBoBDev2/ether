@@ -13,22 +13,27 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
+type subtitleSearchOnlyKey struct{}
+
 // PreparedTrackSource identifies a concrete copy, including the file revision
 // when it has already opened. Neither field is a client-supplied URL.
 type PreparedTrackSource struct {
 	ReleaseID, Revision string
+	Size                int64
 }
 
 type preparedTrackLookupKey struct {
-	title              core.RatingKey
-	copy, lang, prefs  string
-	providerGeneration uint64
+	title                      core.RatingKey
+	copy, release, lang, prefs string
+	size                       int64
+	providerGeneration         uint64
 }
 
 type preparedTrackLookup struct {
 	done      chan struct{}
 	until     time.Time
 	candidate *Candidate
+	settled   bool
 }
 
 type preparedTrackOffer struct {
@@ -44,11 +49,16 @@ type preparedTrackAttempt struct {
 	playID, offerID string
 }
 
+type preparedTrackRead struct {
+	done  chan struct{}
+	until time.Time
+}
+
 type preparedTracks struct {
 	mu       sync.Mutex
 	lookups  map[preparedTrackLookupKey]*preparedTrackLookup
 	offers   map[string]preparedTrackOffer
-	attempts map[preparedTrackAttempt]time.Time
+	attempts map[preparedTrackAttempt]*preparedTrackRead
 	workers  int
 }
 
@@ -63,11 +73,7 @@ func (s *Service) PrepareTracks(ctx context.Context, start func(func(context.Con
 	if s == nil || s.dir == "" || ctx.Err() != nil || p.Title == nil || !s.Enabled() || start == nil {
 		return nil
 	}
-	copyID := src.ReleaseID
-	if copyID == "" {
-		copyID = src.Revision
-	}
-	if copyID == "" {
+	if src.ReleaseID == "" && src.Revision == "" {
 		return nil
 	}
 	langs := NeededAutomaticLanguages(p)
@@ -81,7 +87,7 @@ func (s *Service) PrepareTracks(ctx context.Context, start func(func(context.Con
 	}
 	var tracks []core.StreamInfo
 	for _, lang := range langs {
-		key := preparedTrackLookupKey{p.Title.Key, copyID, lang, prefSig(p.Preferences), s.preparedProviderGeneration()}
+		key := s.preparedLookupKey(p, src, lang)
 		lookup := s.prepareTrackLookup(start, budget, p, key)
 		if lookup == nil {
 			continue
@@ -106,6 +112,27 @@ func (s *Service) PrepareTracks(ctx context.Context, start func(func(context.Con
 		}
 	}
 	return tracks
+}
+
+func (s *Service) preparedLookupKey(p AutomaticPlayback, src PreparedTrackSource, lang string) preparedTrackLookupKey {
+	copyID := src.ReleaseID
+	if copyID == "" {
+		copyID = src.Revision
+	}
+	return preparedTrackLookupKey{title: p.Title.Key, copy: copyID, release: p.Release, lang: lang,
+		prefs: prefSig(p.Preferences), size: src.Size, providerGeneration: s.preparedProviderGeneration()}
+}
+
+func (s *Service) preparedTrackMiss(p AutomaticPlayback, src PreparedTrackSource, lang string) bool {
+	if src.ReleaseID == "" && src.Revision == "" || s.NapiProjektEnabled() && matchesSearchLanguages(lang, "pl") {
+		return false
+	}
+	key := s.preparedLookupKey(p, src, lang)
+	t := &s.prepared
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	lookup := t.lookups[key]
+	return lookup != nil && lookup.settled && lookup.candidate == nil && s.now().Before(lookup.until)
 }
 
 func (s *Service) preparedProviderGeneration() uint64 {
@@ -148,17 +175,20 @@ func (s *Service) prepareTrackLookup(start func(func(context.Context)) bool, bud
 	if !start(func(parent context.Context) {
 		ctx, cancel := context.WithTimeout(context.WithValue(parent, automaticHTTPKey{}, budget), 15*time.Second)
 		defer cancel()
+		ctx = context.WithValue(ctx, subtitleSearchOnlyKey{}, true)
 		hash, size := s.lookupVideoHash(&title, p.Release)
 		candidates, err := s.searchProviders(ctx, &title, key.lang, p.Release, hash, size)
 		var candidate *Candidate
 		ttl := offerTTL
-		if err == nil && ctx.Err() == nil && s.preparedProviderGeneration() == key.providerGeneration {
+		settled := err == nil && ctx.Err() == nil && s.preparedProviderGeneration() == key.providerGeneration
+		if settled {
 			candidate, _ = automaticCandidate(p.Release, key.lang, p.Preferences, candidates)
 		} else {
 			ttl = 15 * time.Second // brief governor for provider errors, not a confirmed miss
 		}
 		t.mu.Lock()
 		lookup.candidate, lookup.until = candidate, s.now().Add(ttl)
+		lookup.settled = settled
 		t.workers--
 		close(lookup.done)
 		t.mu.Unlock()
@@ -174,7 +204,7 @@ func (s *Service) prepareTrackLookup(start func(func(context.Context)) bool, bud
 
 func (s *Service) preparedTrack(key preparedTrackLookupKey, lookup *preparedTrackLookup, title *core.Title, viewer int64, src PreparedTrackSource) (core.StreamInfo, bool) {
 	match := *lookup.candidate
-	raw, _ := json.Marshal([]any{key.title, key.copy, key.lang, key.prefs, key.providerGeneration, viewer, match.FileID, match.ProviderID})
+	raw, _ := json.Marshal([]any{key.title, key.copy, key.release, key.size, key.lang, key.prefs, key.providerGeneration, viewer, src.Revision, match.FileID, match.ProviderID})
 	id := fmt.Sprintf("%s%x", core.PreparedSubtitleURLPrefix, sha256.Sum256(raw))
 	t := &s.prepared
 	t.mu.Lock()
@@ -209,38 +239,54 @@ func (s *Service) OpenPreparedTrack(ctx context.Context, budget *AutomaticBudget
 	gen := s.preparedProviderGeneration()
 	t.mu.Lock()
 	entry, ok := t.offers[id]
-	sameRelease := src.ReleaseID != "" && src.ReleaseID == entry.source.ReleaseID
-	sameRevision := src.Revision != "" && src.Revision == entry.source.Revision
-	if !ok || entry.viewer != viewer || entry.key.title != title || (!sameRelease && !sameRevision) ||
-		(entry.source.Revision != "" && src.Revision != "" && !sameRevision) || entry.key.providerGeneration != gen || !now.Before(entry.until) {
+	matches := src.ReleaseID != "" && src.ReleaseID == entry.source.ReleaseID &&
+		(entry.source.Size == 0 || src.Size == entry.source.Size)
+	if entry.source.Revision != "" {
+		matches = src.Revision == entry.source.Revision
+	}
+	if !ok || entry.viewer != viewer || entry.key.title != title || !matches || entry.key.providerGeneration != gen || !now.Before(entry.until) {
 		t.mu.Unlock()
 		return nil, "", core.ErrNotFound
 	}
 	fileID := cacheID(&core.Title{Key: title}, entry.match.languageMatch.actual, entry.match.FileID)
 	attempt := preparedTrackAttempt{playID, id}
-	_, tried := t.attempts[attempt]
-	if !tried {
+	read := t.attempts[attempt]
+	var leader bool
+	if read == nil {
 		if t.attempts == nil {
-			t.attempts = make(map[preparedTrackAttempt]time.Time)
+			t.attempts = make(map[preparedTrackAttempt]*preparedTrackRead)
 		}
 		if len(t.attempts) >= maxOffers {
-			for k, until := range t.attempts {
-				if !now.Before(until) {
-					delete(t.attempts, k)
+			for k, prior := range t.attempts {
+				if !now.Before(prior.until) {
+					select {
+					case <-prior.done:
+						delete(t.attempts, k)
+					default:
+					}
 				}
 			}
 		}
 		if len(t.attempts) < maxOffers {
-			t.attempts[attempt] = entry.until
-		} else {
-			tried = true
+			read = &preparedTrackRead{done: make(chan struct{}), until: entry.until}
+			t.attempts[attempt] = read
+			leader = true
 		}
 	}
 	t.mu.Unlock()
+	if leader {
+		defer close(read.done)
+	} else if read != nil {
+		select {
+		case <-read.done:
+		case <-ctx.Done():
+			return emptyPreparedTrack(format)
+		}
+	}
 	if s.cached(fileID, "srt") && s.cached(fileID, "vtt") {
 		return s.OpenFormatAtStart(fileID, format, src.ReleaseID)
 	}
-	if !tried && ctx.Err() == nil {
+	if leader && ctx.Err() == nil && s.preparedProviderGeneration() == gen {
 		ctx = context.WithValue(ctx, automaticHTTPKey{}, budget)
 		if a, ok, err := budget.Begin(ctx, viewer, title, entry.key.lang, now); err == nil && ok {
 			status := "error"
@@ -257,6 +303,10 @@ func (s *Service) OpenPreparedTrack(ctx context.Context, budget *AutomaticBudget
 			}
 		}
 	}
+	return emptyPreparedTrack(format)
+}
+
+func emptyPreparedTrack(format string) (io.ReadCloser, string, error) {
 	if format == "vtt" {
 		return io.NopCloser(strings.NewReader("WEBVTT\n\n")), format, nil
 	}

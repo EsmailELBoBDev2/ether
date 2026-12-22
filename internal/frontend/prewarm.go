@@ -38,6 +38,12 @@ type WarmReleaseProber interface {
 	WarmProbeRelease(*User, ClientCaps, RatingKey) (MediaInfo, string, bool)
 }
 
+// WarmSourceTrackReader pairs a complete warm probe with the exact copy and
+// the time its source became available to the play path.
+type WarmSourceTrackReader interface {
+	WarmSourceTrackFacts(ctx context.Context, user *User, caps ClientCaps, item RatingKey) (Release, time.Time, bool)
+}
+
 // WarmProbeWaiter waits up to a bounded budget for an already-scheduled
 // warm probe to finish.
 type WarmProbeWaiter interface {

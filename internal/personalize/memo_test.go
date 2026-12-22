@@ -69,7 +69,11 @@ func TestHomeMemoExpiresAndEvictsWithoutTruncatingRows(t *testing.T) {
 	}
 	clock.Set(clock.Now().Add(memoTTL))
 	e.presentations = map[memoKey]presentation{{user: 1}: {at: clock.Now().Add(-presentationTTL)}}
+	e.shared.entries = map[string]sharedBrowse{"old": {at: time.Now().Add(-sharedBrowseTTL)}, "new": {at: time.Now()}}
 	e.pruneMemos(clock.Now())
+	if _, ok := e.shared.entries["new"]; !ok || len(e.shared.entries) != 1 {
+		t.Fatalf("%d shared lists are left, want only the one still valid", len(e.shared.entries))
+	}
 	if len(e.memo) != 0 {
 		t.Fatalf("expired entries retained: %d", len(e.memo))
 	}

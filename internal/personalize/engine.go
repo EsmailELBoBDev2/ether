@@ -1231,6 +1231,13 @@ func (e *Engine) pruneMemos(now time.Time) {
 		}
 	}
 	e.presentationMu.Unlock()
+	e.shared.mu.Lock()
+	for k, ent := range e.shared.entries {
+		if time.Since(ent.at) >= sharedBrowseTTL {
+			delete(e.shared.entries, k)
+		}
+	}
+	e.shared.mu.Unlock()
 }
 
 func (e *Engine) expireMemos(ctx context.Context) {

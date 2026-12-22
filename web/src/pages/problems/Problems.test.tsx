@@ -60,6 +60,9 @@ describe("Problems", () => {
   it("resolves every open problem at once after confirming", async () => {
     const { fake } = renderApp("/problems/open", { problemsEmpty: false });
     expect(await screen.findByText(TV, {}, WAIT)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Select" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: `Select ${TV}` }));
+    expect(screen.getByRole("button", { name: "1 selected" })).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "More actions" }));
     fireEvent.click(await screen.findByText("Resolve all", {}, WAIT));
     await waitFor(
@@ -72,6 +75,31 @@ describe("Problems", () => {
     await waitFor(() => expect(calls(fake, "POST", "/problems/resolve-all")).toHaveLength(1), WAIT);
     expect(await screen.findByText("No open problems", {}, WAIT)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "More actions" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /\d+ selected/ })).toBeNull();
+  });
+
+  it("keeps phone selection outside the focusable problem row", async () => {
+    const original = window.matchMedia.bind(window);
+    const mobile = vi.spyOn(window, "matchMedia").mockImplementation((query) => ({
+      ...original(query),
+      matches: query === "(max-width: 767px)",
+    }));
+    try {
+      renderApp("/problems/open", { problemsEmpty: false });
+      await screen.findByText(TV, {}, WAIT);
+      fireEvent.click(screen.getByRole("button", { name: "Select" }));
+      const box = screen.getByRole("checkbox", { name: `Select ${TV}` });
+      const row = screen.getByRole("button", { name: new RegExp(TV), pressed: false });
+      expect(row).not.toContainElement(box);
+      expect(box).toHaveAttribute("tabindex", "-1");
+      row.focus();
+      fireEvent.keyDown(row, { key: " " });
+      expect(row).toHaveAttribute("aria-pressed", "true");
+      expect(box).toBeChecked();
+      expect(screen.queryByRole("dialog", { name: TV })).toBeNull();
+    } finally {
+      mobile.mockRestore();
+    }
   });
 
   it("resolves only the problems the owner selects", async () => {

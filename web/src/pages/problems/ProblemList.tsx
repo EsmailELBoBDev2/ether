@@ -109,7 +109,7 @@ export function ProblemList({
   const [selection, setSelection] = useState<Set<string> | null>(null);
   const [resolving, setResolving] = useState(false);
   const selectable = status === "open" && canChange;
-  useEffect(() => setSelection(null), [status, canChange]);
+  useEffect(() => setSelection(null), [status, canChange, revision]);
 
   const request = useRef<AbortController | null>(null);
   const filters = useMemo(() => {
@@ -229,6 +229,7 @@ export function ProblemList({
       className="shrink-0 self-center"
       aria-label={t("Select {title}", { title: problemHeadline(p) })}
       checked={selection?.has(p.id) ?? false}
+      tabIndex={isPhone ? -1 : undefined}
       onClick={(e) => e.stopPropagation()}
       onChange={() => toggle(p.id)}
     />
@@ -441,6 +442,12 @@ export function ProblemList({
             rowKey={(p) => p.id}
             pageSize={25}
             onRowClick={(p) => (selection ? toggle(p.id) : setOpenId(p.id))}
+            mobileRowLeading={
+              selection
+                ? (p) => <span className="ms-3 flex shrink-0">{selectBox(p)}</span>
+                : undefined
+            }
+            mobileRowPressed={(p) => selection?.has(p.id)}
             sort={isPhone ? sort : undefined}
             onSortChange={isPhone ? setSort : undefined}
             hideMobileControls={isPhone}
@@ -483,7 +490,6 @@ export function ProblemList({
                 sortValue: (p) => problemHeadline(p),
                 cell: (p) => (
                   <span className="flex min-w-0 items-baseline gap-2" title={problemHeadline(p)}>
-                    {selection && isPhone ? selectBox(p) : null}
                     {p.ref ? (
                       <span className="shrink-0 font-mono text-xs text-fg-subtle">{p.ref}</span>
                     ) : null}

@@ -412,8 +412,14 @@ func TestResolveAllResolvesOnlyTheSelectedProblems(t *testing.T) {
 	if rec := post(`{"ids":[]}`); rec.Code != 200 || strings.TrimSpace(rec.Body.String()) != `{"resolved":0}` {
 		t.Fatalf("empty ids %d %s", rec.Code, rec.Body)
 	}
-	if rec := post(`{"ids":"not-a-list"}`); rec.Code != 400 {
-		t.Fatalf("bad ids %d %s", rec.Code, rec.Body)
+	for _, malformed := range []string{
+		`{"ids":"not-a-list"}`, `{"ids":null}`, `{"ids":[null]}`, `{}`,
+		`{"id":["` + third + `"]}`, `{"ids":["` + third + `"],"extra":true}`,
+		`{"ids":["` + third + `"]} {}`, `null`, " ",
+	} {
+		if rec := post(malformed); rec.Code != 400 {
+			t.Fatalf("bad ids %q: %d %s", malformed, rec.Code, rec.Body)
+		}
 	}
 	tooMany := make([]string, MaxResolveIDs+1)
 	for i := range tooMany {

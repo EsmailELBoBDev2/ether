@@ -52,8 +52,8 @@ func TestFolderPagesTakeMemoryForTheirFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i := range folders {
-		if _, err := svc.db.ExecContext(ctx, `INSERT INTO local_files(root_id,relpath,dir,created_at,updated_at) VALUES(?,?,?,1,1)`,
-			root.ID, fmt.Sprintf("Show %d/1.mkv", i), fmt.Sprint("Show ", i)); err != nil {
+		if _, err := svc.db.ExecContext(ctx, `INSERT INTO local_files(id,root_id,relpath,dir,created_at,updated_at) VALUES(?,?,?,?,1,1)`,
+			i+1, root.ID, fmt.Sprintf("Show %d/1.mkv", i), fmt.Sprint("Show ", i)); err != nil {
 			t.Fatal(err)
 		}
 	}

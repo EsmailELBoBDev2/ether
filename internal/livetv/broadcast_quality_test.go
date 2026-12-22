@@ -27,6 +27,7 @@ type stepRunner struct {
 	origin     time.Time
 	refuse     bool // optional steps
 	fail       bool // every change
+	tries      int
 }
 
 type stepIndex struct {
@@ -106,6 +107,7 @@ func (e *stepEncoder) Retune(to, _ transcode.RetuneStep) <-chan transcode.Retune
 	done := make(chan transcode.RetuneResult, 1)
 	e.runner.mu.Lock()
 	defer e.runner.mu.Unlock()
+	e.runner.tries++
 	if e.runner.fail || e.runner.refuse && to.Work.Kind == transcode.ChannelWorkOptional {
 		done <- transcode.RetuneResult{Err: transcode.ErrNoChannelCapacity}
 		return done
@@ -131,7 +133,12 @@ type stepChannel struct {
 // newStepChannel is a channel whose better picture is 1080p at 8000 kbps and
 // whose baseline is 720p at 3000, as on a host without a graphics card.
 func newStepChannel(t *testing.T, limit int) *stepChannel {
-	h := &stepChannel{stagedChannel: newStagedChannel(t)}
+	return newStepOutput(newStagedChannel(t), limit)
+}
+
+// newStepOutput needs no service: enough to attach viewers, not to serve them.
+func newStepOutput(c *stagedChannel, limit int) *stepChannel {
+	h := &stepChannel{stagedChannel: c}
 	h.runner = &stepRunner{limit: limit, tag: h.tag, origin: h.now}
 	b := h.b
 	b.runner, b.logger = h.runner, slog.New(slog.DiscardHandler)
@@ -226,7 +233,7 @@ func TestViewersShareAFewPictures(t *testing.T) {
 					sessions := map[int]*session{}
 					for _, kbps := range order {
 						ss, err := h.tune(t.Context(), fmt.Sprint(kbps), kbps)
-						if limit == 1 && order[0] == 0 && kbps > 0 && kbps < 3000 {
+						if limit == 1 && kbps < 3000 && kbps > 0 && order[0] == 0 {
 							// Beta 9 refuses a second picture too.
 							if !errors.Is(err, transcode.ErrTooManyTranscodes) {
 								t.Fatalf("order %v: %d: %v", order, kbps, err)
@@ -242,8 +249,7 @@ func TestViewersShareAFewPictures(t *testing.T) {
 					h.runner.mu.Lock()
 					peak := h.runner.peak
 					h.runner.mu.Unlock()
-					want := map[bool]string{false: "8000 2000", true: "8000 3000 2000"}[limit > 2]
-					if peak != min(limit, 3) || limit > 1 && h.running() != want {
+					if want := map[bool]string{false: "8000 2000", true: "8000 3000 2000"}[limit > 2]; peak != min(limit, 3) || limit > 1 && h.running() != want {
 						t.Fatalf("order %v: peak %d, running %s", order, peak, h.running())
 					}
 					for kbps, ss := range sessions {
@@ -273,9 +279,8 @@ func TestViewersShareAFewPictures(t *testing.T) {
 	}
 }
 
-// With one encoder, a viewer limited to 3000 has the full picture lowered to
-// that. It goes back up once they have an encoder of their own, at the size they
-// already watch, and stops with them.
+// Without a free encoder, a viewer limited to 3000 has the full picture lowered to
+// that, at its size, and it goes back up when they leave.
 func TestFullPictureIsLoweredOnlyWhileAViewerNeedsIt(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := newStepChannel(t, 1)
@@ -301,27 +306,15 @@ func TestFullPictureIsLoweredOnlyWhileAViewerNeedsIt(t *testing.T) {
 		if h.running() != "3000" {
 			t.Fatalf("running %s while a limited viewer shares it", h.running())
 		}
-		h.runner.mu.Lock()
-		h.runner.limit = 2
-		h.runner.mu.Unlock()
-		time.Sleep(6 * time.Second)
-		if h.runs(t, limited); h.watching(limited) != 3000 {
-			t.Fatal("the limited viewer left their limit")
-		}
-		time.Sleep(6 * time.Second)
-		if h.running() != "8000 3000" {
-			t.Fatalf("running %s after an encoder came free", h.running())
-		}
-		for _, ss := range []*session{full, limited} {
-			for _, run := range h.runs(t, ss) {
-				if run.height != 1080 {
-					t.Fatalf("%s changed size: %+v", ss.info.ID, h.runs(t, ss))
-				}
-			}
-		}
 		limited.broadcast.close()
+		time.Sleep(2 * time.Second)
 		if h.running() != "8000" {
-			t.Fatalf("running %s for nobody", h.running())
+			t.Fatalf("running %s after the limited viewer left", h.running())
+		}
+		for _, run := range h.runs(t, full) {
+			if run.height != 1080 {
+				t.Fatalf("the picture changed size: %+v", h.runs(t, full))
+			}
 		}
 		full.broadcast.close()
 	})
@@ -393,8 +386,9 @@ func TestBusyPictureIsLoweredAndBacksOff(t *testing.T) {
 	})
 }
 
-// A lowering that cannot be made ends the encoder rather than strand a viewer.
-func TestLimitedViewerIsServedWhenTheChangeFails(t *testing.T) {
+// The bitrate reported and encoded stay the same thing when a change fails, and a
+// failure is not repeated every second.
+func TestFailedLoweringLeavesTheBitrateAsItIs(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := newStepChannel(t, 1)
 		defer h.stop()
@@ -402,22 +396,125 @@ func TestLimitedViewerIsServedWhenTheChangeFails(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		h.playlist(t, full)
 		h.runner.mu.Lock()
 		h.runner.fail = true
 		h.runner.mu.Unlock()
-		limited, err := h.tune(t.Context(), "limited", 3000)
-		if err != nil {
-			t.Fatalf("refused: %v", err)
+		if _, err := h.tune(t.Context(), "limited", 3000); !errors.Is(err, transcode.ErrTooManyTranscodes) {
+			t.Fatalf("a viewer was given more than their limit: %v", err)
 		}
-		if got := h.runs(t, limited); len(got) != 1 || got[0].kbps > 3000 {
-			t.Fatalf("sent %+v", got)
+		h.b.mu.Lock()
+		r := h.b.renditions["1080-8000"]
+		viewers, limits := r.viewers, len(r.limits)
+		h.b.mu.Unlock()
+		if viewers != 1 || limits != 0 {
+			t.Fatalf("the refused viewer left %d viewers and %d limits", viewers, limits)
 		}
-		h.playlist(t, full)
-		if h.watching(full) != h.watching(limited) || h.runner.peak != 1 {
-			t.Fatalf("full viewer on %d, peak %d", h.watching(full), h.runner.peak)
+		r.queue.mu.Lock()
+		r.queue.repeating = true
+		r.queue.mu.Unlock()
+		time.Sleep(2 * time.Minute)
+		h.runner.mu.Lock()
+		tries := h.runner.tries
+		h.runner.mu.Unlock()
+		h.b.mu.Lock()
+		busy, now := r.busy, r.now.kbps
+		h.b.mu.Unlock()
+		if busy || now != 8000 {
+			t.Fatalf("reports busy=%v at %d after no change succeeded", busy, now)
+		}
+		if tries < 3 || tries > 8 {
+			t.Fatalf("tried %d times in two minutes", tries)
+		}
+		h.runner.mu.Lock()
+		h.runner.fail = false
+		h.runner.mu.Unlock()
+		time.Sleep(2*time.Minute + 20*time.Second)
+		if h.running() != "5000" {
+			t.Fatalf("running %s once a change can succeed", h.running())
 		}
 		full.broadcast.close()
-		limited.broadcast.close()
+	})
+}
+
+// A raised encoder never exceeds the lowest limit on it, whoever joins or leaves.
+func TestBitrateFollowsTheLowestViewer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newStepChannel(t, 1)
+		defer h.stop()
+		sessions := map[int]*session{}
+		join := func(kbps int, want string) {
+			t.Helper()
+			ss, err := h.tune(t.Context(), fmt.Sprint(kbps), kbps)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sessions[kbps] = ss
+			if h.running() != want {
+				t.Fatalf("%d joined: running %s, want %s", kbps, h.running(), want)
+			}
+		}
+		leave := func(kbps int, want string) {
+			t.Helper()
+			sessions[kbps].broadcast.close()
+			time.Sleep(15 * time.Second)
+			if h.running() != want {
+				t.Fatalf("%d left: running %s, want %s", kbps, h.running(), want)
+			}
+		}
+		join(0, "8000")
+		join(3000, "3000")
+		join(5000, "3000")
+		join(4000, "3000")
+		leave(3000, "4000")
+		leave(4000, "5000")
+		for _, run := range h.runs(t, sessions[5000]) {
+			if run.kbps > 5000 {
+				t.Fatalf("limit 5000 was sent %+v", h.runs(t, sessions[5000]))
+			}
+		}
+		leave(5000, "8000")
+		sessions[0].broadcast.close()
+	})
+}
+
+// Playback at the limit takes an encoder whose viewers another of the same size
+// serves. They go on without a change of size.
+func TestSpareEncoderIsOfferedToPlayback(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newStepChannel(t, 3)
+		defer h.stop()
+		h.b.picture = libraryPicture{hardware: true, height: 1080, kbps: 8000, upgraded: true}
+		h.b.ladder = h.b.picture.ladder()
+		sessions := map[int]*session{}
+		for _, kbps := range []int{0, 3000, 2000} {
+			ss, err := h.tune(t.Context(), fmt.Sprint(kbps), kbps)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.playlist(t, ss)
+			sessions[kbps] = ss
+		}
+		if h.running() != "8000 3000 2000" {
+			t.Fatalf("running %s", h.running())
+		}
+		h.b.mu.Lock()
+		spare := h.b.spareLocked()
+		only := 0
+		for _, r := range h.b.renditions {
+			if h.b.mateLocked(r) != nil {
+				only++
+			}
+		}
+		h.b.mu.Unlock()
+		if spare == nil || spare.own.kbps != 3000 || only != 1 {
+			t.Fatalf("offered %+v and %d in all", spare, only)
+		}
+		h.b.dropRendition(spare.id, spare) // what losing the slot ends in
+		if h.runs(t, sessions[3000]); h.watching(sessions[3000]) != 2000 {
+			t.Fatalf("the 3000 viewer went to %d", h.watching(sessions[3000]))
+		}
+		for _, ss := range sessions {
+			ss.broadcast.close()
+		}
 	})
 }

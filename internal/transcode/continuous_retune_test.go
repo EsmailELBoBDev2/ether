@@ -91,6 +91,15 @@ func TestRetuneRequestsAreAlwaysAnswered(t *testing.T) {
 // A real encoder lowers its bitrate, and raises it again, without losing a
 // segment, a picture or its slot, or changing size. Each run decodes alone with its own init section.
 func TestContinuousRetuneRealFFmpeg(t *testing.T) {
+	t.Run("finishes in time", func(t *testing.T) { retuneRealFFmpeg(t) })
+	t.Run("too busy to finish", func(t *testing.T) {
+		defer func(d time.Duration) { continuousDrain = d }(continuousDrain)
+		continuousDrain = time.Nanosecond
+		retuneRealFFmpeg(t)
+	})
+}
+
+func retuneRealFFmpeg(t *testing.T) {
 	e := newRealEnv(t, WithoutHWDetection())
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()

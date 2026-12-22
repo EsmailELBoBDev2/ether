@@ -180,12 +180,24 @@ func TestPlaybackTakesOnlyAnExtraChannelSlot(t *testing.T) {
 	if _, _, err := m.acquirePrioritySlot(context.Background(), SlotViewer, false); err == nil || yielded(g) {
 		t.Fatalf("took the slot a baseline rendition would hold: err=%v", err)
 	}
+	// Playback that can wait gets it once the encoder has exited, not before.
+	got := make(chan func(), 1)
+	go func() {
+		_, release, err := m.acquirePrioritySlot(context.Background(), SlotViewer, true)
+		if err != nil {
+			t.Error(err)
+		}
+		got <- release
+	}()
 	g.SetExtra(true)
-	_, release, err := m.acquirePrioritySlot(context.Background(), SlotViewer, false)
-	if err != nil || !yielded(g) {
-		t.Fatalf("playback waited for an extra channel encoder: %v", err)
+	<-g.Conceded()
+	select {
+	case <-got:
+		t.Fatal("playback started beside the encoder it replaces")
+	case <-time.After(20 * time.Millisecond):
 	}
 	g.Release()
+	release := <-got
 	m.mu.Lock()
 	inUse := m.downloadEncodes
 	m.mu.Unlock()
@@ -232,9 +244,8 @@ func TestRetakenChannelSlotReleasesTheFirst(t *testing.T) {
 		}
 	}
 	take()
-	g.SetExtra(true)
 	m.mu.Lock()
-	m.yieldChannelSlotLocked()
+	m.releaseSlotLocked(g.slot)
 	m.mu.Unlock()
 	take()
 	g.Release()

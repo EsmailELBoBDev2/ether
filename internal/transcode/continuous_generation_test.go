@@ -259,7 +259,7 @@ func TestContinuousRestartTagsThePicturesItEncodes(t *testing.T) {
 // Without rewind there is only memory: the live window and the 30 s a player may
 // still take to fetch from it must all be there, and nothing more.
 func TestContinuousOutputWithoutRewindKeepsItsFetchGrace(t *testing.T) {
-	e := &continuousEncoder{continuousProcess: &continuousProcess{ctx: t.Context()}, dir: t.TempDir(), req: EncoderRequest{Source: RawFormat{Width: 320, Height: 180, FPSNum: 30, FPSDen: 1}, SegmentDuration: 2 * time.Second, DVRLiveWindow: 20 * time.Second}}
+	e := &continuousEncoder{continuousProcess: &continuousProcess{ctx: t.Context()}, dir: t.TempDir(), req: EncoderRequest{Source: RawFormat{Width: 320, Height: 180, FPSNum: 30, FPSDen: 1}, SegmentDuration: 2 * time.Second, DVRLiveWindow: 20 * time.Second, LiveSource: true}}
 	index := newContinuousSegmentIndex(e)
 	e.index = index
 	store, err := newBudgetedContinuousStore(e.dir, index.memoryCount(), index.kick, NewLiveDVRCache(t.TempDir(), func() int64 { return 1 << 20 }), false)
@@ -273,7 +273,17 @@ func TestContinuousOutputWithoutRewindKeepsItsFetchGrace(t *testing.T) {
 		store.put(index.ts(n), []byte("media"))
 		store.put(index.mp4(n), []byte("media"))
 		index.refresh()
+		all := index.Since(-1, 100)
+		first, last := all[0], all[len(all)-1]
+		if span := last.Start.Add(last.Duration).Sub(first.Start); first.Seq > 0 && span < 50*time.Second {
+			t.Fatalf("after segment %d only %s is left", n, span)
+		}
+		if body, _ := store.read(index.ts(first.Seq)); string(body) != "media" {
+			t.Fatalf("after segment %d the oldest listed one has no media", n)
+		}
 	}
+	// While the short opening segments are still there, nothing of the last 50 s
+	// may be missing.
 	kept := index.Since(-1, 100)
 	first, last := kept[0], kept[len(kept)-1]
 	if span := last.Start.Add(last.Duration).Sub(first.Start); span != 50*time.Second {

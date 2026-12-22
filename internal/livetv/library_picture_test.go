@@ -9,11 +9,13 @@ import (
 	"github.com/braedonsaunders/ether/internal/transcode"
 )
 
-// Every limit gets the best shared picture under it, and no limit is exceeded.
+// Every limit gets the best shared picture under it. Limits that shared the
+// ordinary full picture share a better one too, lowered to them.
 func TestLibraryLadderSharesPicturesUnderEveryLimit(t *testing.T) {
 	software := libraryPicture{height: 720, kbps: 3000}
 	hardware := libraryPicture{hardware: true, height: 1080, kbps: 6000}
 	better := libraryPicture{height: 1080, kbps: 8000, upgraded: true}
+	small := libraryPicture{height: 720, kbps: 5000, upgraded: true}
 	for _, tc := range []struct {
 		name               string
 		p                  libraryPicture
@@ -24,7 +26,8 @@ func TestLibraryLadderSharesPicturesUnderEveryLimit(t *testing.T) {
 		{"software", software, 0, 2000, 720, 2000}, {"software", software, 480, 0, 480, 1000},
 		{"hardware", hardware, 0, 0, 1080, 6000}, {"hardware", hardware, 0, 5000, 720, 5000}, {"hardware", hardware, 720, 0, 720, 5000},
 		{"hardware", hardware, 0, 3500, 720, 3000}, {"hardware", hardware, 0, 1500, 480, 1000}, {"hardware", hardware, 0, 700, 480, 500}, {"hardware", hardware, 0, 300, 480, 300},
-		{"better", better, 0, 0, 1080, 8000}, {"better", better, 0, 6000, 720, 5000}, {"better", better, 0, 3000, 720, 3000}, {"better", better, 0, 2500, 720, 2000},
+		{"better", better, 0, 0, 1080, 8000}, {"better", better, 0, 6000, 1080, 8000}, {"better", better, 0, 5000, 1080, 8000}, {"better", better, 0, 3000, 720, 3000}, {"better", better, 0, 2500, 720, 2000}, {"better", better, 720, 0, 720, 5000},
+		{"better 720p", small, 0, 0, 720, 5000}, {"better 720p", small, 0, 4000, 720, 5000}, {"better 720p", small, 720, 3000, 720, 5000}, {"better 720p", small, 0, 2500, 720, 2000},
 	} {
 		got := tc.p.ladder().step(core.ClientCaps{MaxHeight: tc.maxHeight, MaxBitrateKbps: tc.maxKbps})
 		if got.height != tc.height || got.kbps != tc.kbps {
@@ -114,6 +117,23 @@ func TestNewLibraryPicture(t *testing.T) {
 				t.Fatalf("upgrades off gave %+v", off)
 			}
 		})
+	}
+}
+
+type limitedTranscoder struct {
+	*pictureTranscoder
+	limit int
+}
+
+func (t limitedTranscoder) VideoEncoderLimit() int { return t.limit }
+
+// A fast processor makes 1080p only where an encoder more leaves room for movies.
+func TestProcessorPictureFollowsTheEncoderLimit(t *testing.T) {
+	for limit, height := range map[int]int{0: 1080, 1: 720, 2: 720, 3: 720, 4: 1080} {
+		s := testService(t, Options{Transcoder: limitedTranscoder{&pictureTranscoder{hw: core.HWAccel{Name: "none"}, cores: 16, measured: measuredAt(20, 9)}, limit}})
+		if p := s.newLibraryPicture(true, false); p.height != height || !p.upgraded {
+			t.Errorf("limit %d: %+v, want %dp", limit, p, height)
+		}
 	}
 }
 

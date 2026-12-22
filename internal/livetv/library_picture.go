@@ -55,6 +55,7 @@ const (
 	pictureNoVideoEncoder = "The graphics card can't make this kind of video, so the processor does it."
 	pictureStartedBusy    = "The server was busy when this channel started."
 	pictureLowered        = "The server is busy, so the picture is softer for now."
+	pictureFewEncoders    = "720p, so a movie can be converted at the same time."
 	pictureOtherChannels  = "Other channels are using the processor right now."
 )
 
@@ -106,10 +107,14 @@ func (s *Service) newLibraryPicture(upgrades, uhd bool) libraryPicture {
 	source, ok := s.transcoder().(interface {
 		ChannelCapability() (transcode.ChannelCapability, bool)
 	})
-	// With one encoder, everyone has to share one picture. Keep the one that
-	// fits an app limited to 720p.
-	if limited, ok := s.transcoder().(interface{ VideoEncoderLimit() int }); ok && limited.VideoEncoderLimit() == 1 {
-		upgrades = false
+	// A processor's ordinary picture is 720p. A larger one cannot be shared by an
+	// app limited to 720p, or by a low bitrate limit without looking worse, so it
+	// can need an encoder more. Offer it only where that leaves room for movies;
+	// 720p at a higher bitrate is close to it and shared by all of them.
+	roomy := true
+	if limited, ok := s.transcoder().(interface{ VideoEncoderLimit() int }); ok {
+		limit := limited.VideoEncoderLimit()
+		roomy = p.hardware || limit <= 0 || limit >= 4
 	}
 	if !upgrades || !ok || p.reason == pictureNoVideoEncoder {
 		return p
@@ -118,7 +123,7 @@ func (s *Service) newLibraryPicture(upgrades, uhd bool) libraryPicture {
 	// missing or implausible result leaves the baseline and is measured again.
 	measured, _ := source.ChannelCapability()
 	verdict, speed := measured.Judge("h264", 1080)
-	if verdict == transcode.ChannelFast {
+	if verdict == transcode.ChannelFast && roomy {
 		if s.broadcasts.steadyStrained() || !s.reserveLibraryPicture(&p, 1080) {
 			if !p.hardware {
 				p.reason = pictureOtherChannels
@@ -132,12 +137,19 @@ func (s *Service) newLibraryPicture(upgrades, uhd bool) libraryPicture {
 		p.quickStart = !p.hardware && speed >= 2
 		return p
 	}
-	if verdict == transcode.ChannelSlow && !p.hardware {
-		if speed > 0 {
+	if !p.hardware && (verdict == transcode.ChannelSlow || verdict == transcode.ChannelFast) {
+		if verdict == transcode.ChannelSlow && speed > 0 {
 			p.reason = pictureSpeed(1080, speed)
 		}
-		if small, _ := measured.Judge("h264", 720); small == transcode.ChannelFast && s.reserveLibraryPicture(&p, 720) {
-			p.kbps, p.upgraded = steadyBitrateFloor(720), true
+		if small, _ := measured.Judge("h264", 720); small == transcode.ChannelFast {
+			if s.reserveLibraryPicture(&p, 720) {
+				p.kbps, p.upgraded = steadyBitrateFloor(720), true
+				if verdict == transcode.ChannelFast {
+					p.reason = pictureFewEncoders
+				}
+			} else if verdict == transcode.ChannelFast {
+				p.reason = pictureOtherChannels
+			}
 		}
 	}
 	return p

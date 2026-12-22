@@ -82,7 +82,7 @@ func TestOneRealEncoderServesBothViewers(t *testing.T) {
 		t.Fatal(err)
 	}
 	b.segment = time.Second
-	b.ladder = pictureLadder{full: pictureStep{height: 360, kbps: 6000}, busy: pictureStep{height: 360, kbps: 3750, faster: true}, smaller: []pictureStep{{height: 180, kbps: 2000}}}
+	b.ladder = pictureLadder{full: pictureStep{height: 360, kbps: 6000}, busy: pictureStep{height: 360, kbps: 3750, faster: true}, shareFrom: 3000, smaller: []pictureStep{{height: 180, kbps: 2000}}}
 	reg := broadcastRegistry{}
 	defer reg.close()
 	tune := func(id string, step pictureStep, kbps int) *session {
@@ -127,7 +127,7 @@ func TestOneRealEncoderServesBothViewers(t *testing.T) {
 	}
 	full := tune("full", b.ladder.full, 0)
 	waitFor(full, 1)
-	limited := tune("limited", b.ladder.smaller[0], 3000)
+	limited := tune("full", b.ladder.full, 3000)
 	if got := waitFor(limited, 1); got[0] != (pictureStep{height: 360, kbps: 3000}) {
 		t.Fatalf("the limited viewer was sent %+v", got)
 	}

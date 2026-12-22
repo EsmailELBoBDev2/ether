@@ -179,9 +179,12 @@ func planCompact(ctx context.Context, db *sql.DB, usage func(string) (int64, int
 	return p, nil
 }
 
+// checkSpace asks for room for what VACUUM writes: a scratch copy and the WAL,
+// each the size of the pages in use. Free pages are not copied. They can be
+// most of a file that an upgrade has emptied.
 func (p *CompactPlan) checkSpace(sharedVolume bool) {
-	p.NeedBytes = p.DatabaseBytes + 256<<20
-	p.TempNeedBytes = p.DatabaseBytes + 256<<20
+	copyBytes := p.DatabaseBytes - min(p.ReclaimableBytes, p.DatabaseBytes) + 256<<20
+	p.NeedBytes, p.TempNeedBytes = copyBytes, copyBytes
 	if sharedVolume {
 		// The scratch copy and the WAL coexist during the copy-back.
 		// Count their needs against one pool of free space.

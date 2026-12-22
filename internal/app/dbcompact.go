@@ -130,12 +130,21 @@ func (a *App) maybeAutoCompact(ctx context.Context) bool {
 		return false
 	}
 	plan, err := store.PlanCompact(ctx, a.db)
-	if err != nil || plan.Incremental || !plan.Ready {
+	if err != nil || plan.Incremental {
 		return false
 	}
 	worthIt := plan.ReclaimableBytes >= autoCompactMinBytes ||
 		(plan.ReclaimableBytes >= autoCompactSmallMinBytes && plan.ReclaimableBytes*autoCompactSmallMinDenom >= plan.DatabaseBytes)
 	if !worthIt {
+		return false
+	}
+	if !plan.Ready {
+		if a.log != nil {
+			a.log.Warn("database: not enough free disk space to shrink the file; will check again at the next maintenance",
+				"database_bytes", plan.DatabaseBytes, "used_bytes", plan.DatabaseBytes-plan.ReclaimableBytes,
+				"need_bytes", plan.NeedBytes, "free_bytes", plan.DiskFreeBytes,
+				"temp_need_bytes", plan.TempNeedBytes, "temp_free_bytes", plan.TempFreeBytes)
+		}
 		return false
 	}
 	c := &a.compaction

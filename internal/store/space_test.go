@@ -83,8 +83,10 @@ func TestUpgradeSpaceCheckpointRequiresThePhysicalMainFileToShrink(t *testing.T)
 }
 
 func TestCompactSpaceBudgetForLargeDatabase(t *testing.T) {
-	const size = 26 << 30
-	const oneCopy = size + 256<<20
+	// Most of the file is free, as an upgrade leaves it. Only the 6 GB in use
+	// are copied.
+	const size, used = 31 << 30, 6 << 30
+	const oneCopy = used + 256<<20
 	for _, tc := range []struct {
 		name                string
 		shared, incremental bool
@@ -94,7 +96,7 @@ func TestCompactSpaceBudgetForLargeDatabase(t *testing.T) {
 	}{
 		{
 			name: "shared volume cannot fund both copies", shared: true,
-			diskFree: 40 << 30, tempFree: 40 << 30, wantDisk: 2 * oneCopy, wantBlocked: "disk",
+			diskFree: 12 << 30, tempFree: 12 << 30, wantDisk: 2 * oneCopy, wantBlocked: "disk",
 		},
 		{
 			name: "shared volume can fund both copies", shared: true,
@@ -123,7 +125,7 @@ func TestCompactSpaceBudgetForLargeDatabase(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			plan := CompactPlan{
-				DatabaseBytes: size, ReclaimableBytes: 1 << 30, Incremental: tc.incremental,
+				DatabaseBytes: size, ReclaimableBytes: size - used, Incremental: tc.incremental,
 				DiskFreeBytes: tc.diskFree, TempFreeBytes: tc.tempFree,
 			}
 			plan.checkSpace(tc.shared)

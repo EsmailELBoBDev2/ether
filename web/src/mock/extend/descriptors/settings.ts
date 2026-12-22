@@ -68,7 +68,8 @@ export const descriptors: Descriptor<SettingsSchemaMeta>[] = [
                   source: "Listen address",
                 },
                 help: {
-                  source: "0.0.0.0 listens on every network interface.",
+                  source:
+                    "0.0.0.0 means every network. This covers Ether’s main port and the Console port if you set one. Apps such as Jellyfin and Emby use their own ports.",
                 },
                 kind: "text",
               },
@@ -2146,7 +2147,8 @@ export const descriptors: Descriptor<SettingsSchemaMeta>[] = [
                   source: "Listen address",
                 },
                 help: {
-                  source: "0.0.0.0 listens on every network interface.",
+                  source:
+                    "0.0.0.0 means every network. This covers Ether’s main port and the Console port if you set one. Apps such as Jellyfin and Emby use their own ports.",
                 },
                 kind: "text",
               },

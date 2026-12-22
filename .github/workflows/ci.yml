@@ -177,7 +177,7 @@ jobs:
     if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.code == 'true' }}
     # Ubuntu rest also runs vet and linker checks. Run 51003169838 hit the
     # 45-minute job limit as the final race packages reported their results.
-    timeout-minutes: ${{ (matrix.os == 'macos-latest' || (matrix.os == 'ubuntu-latest' && matrix.shard == 'rest')) && 70 || matrix.shard == 'app-upgrade' && 50 || 45 }}
+    timeout-minutes: ${{ (matrix.os == 'macos-latest' || (matrix.os == 'ubuntu-latest' && matrix.shard == 'rest')) && 70 || (matrix.shard == 'app-upgrade-constant' || matrix.shard == 'app-upgrade-older-swaps-v0248') && 55 || matrix.shard == 'app-upgrade' && 50 || 45 }}
     env:
       GOEXPERIMENT: simd
     runs-on: ${{ matrix.os }}

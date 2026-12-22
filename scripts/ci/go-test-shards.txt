@@ -72,7 +72,7 @@ linux    app-upgrade-swaps                  20m      ./internal/app             
 # Re-enable -race once the isolated case passes under 20m on hosted Linux twice.
 # The isolated v0.2.48 test in run 50876529392 was still doing the offline
 # reference's Unicode fold at 20m. Keep the full race parity test together.
-linux    app-upgrade-older-swaps-v0248      30m      ./internal/app                 ^TestOnlineUpgradeFromOlderReleasesBySwapsMatchesOffline$/^v0\.2\.48$  -
+linux    app-upgrade-older-swaps-v0248      45m      ./internal/app                 ^TestOnlineUpgradeFromOlderReleasesBySwapsMatchesOffline$/^v0\.2\.48$  -
 # Runs 50823326727 and 50902875922 exhausted the v0.2.51 budget. The
 # latest run was still repairing indexes at the cutoff. Retain race
 # coverage and the full online/offline comparison.
@@ -85,7 +85,7 @@ linux    app-upgrade-older-swaps            20m      ./internal/app             
 linux    app-upgrade-backfill               20m      ./internal/app                 ^TestOnlineBackfillChunksAreBounded$  -
 # One test that seeds and upgrades a library at 1x and 10x: 760-1010 s
 # under -race, and 20m in run 50524023763. It cannot be split further.
-linux    app-upgrade-constant               30m      ./internal/app                 ^TestUpgradeWorkBeforeListeningIsConstant$  -
+linux    app-upgrade-constant               45m      ./internal/app                 ^TestUpgradeWorkBeforeListeningIsConstant$  -
 # In run 50740934435 both releases shared one race runner and v0.4.0 hit
 # the 20m cap. Give v0.4.0 its own runner; keep v0.4.1 and future origins
 # in the catch-all. Each release still compares both library sizes.

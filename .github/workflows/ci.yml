@@ -215,6 +215,8 @@ jobs:
           - os: ubuntu-latest
             shard: app-upgrade
           - os: ubuntu-latest
+            shard: app-upgrade-stopped
+          - os: ubuntu-latest
             shard: app-upgrade-parity
           - os: ubuntu-latest
             shard: app-upgrade-seed-batch

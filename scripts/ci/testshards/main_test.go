@@ -83,8 +83,9 @@ func TestLinuxUpgradeCumulativeShards(t *testing.T) {
 		t.Fatal(err)
 	}
 	moved := map[string]string{
-		"TestOnlineUpgradeMatchesOfflineUpgrade":           "app-upgrade-parity",
-		"TestUpgradeBeta7SeedBatchMatchesSingleRowInserts": "app-upgrade-seed-batch",
+		"TestOnlineUpgradeMatchesOfflineUpgrade":                    "app-upgrade-parity",
+		"TestUpgradeBeta7SeedBatchMatchesSingleRowInserts":          "app-upgrade-seed-batch",
+		"TestUpgradeFromOlderReleasesStoppedAnywhereMatchesOffline": "app-upgrade-stopped",
 	}
 	// Retain the exclusions for tests that already had dedicated runners.
 	wantSkip := []string{

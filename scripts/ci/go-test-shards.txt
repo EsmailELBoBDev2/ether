@@ -64,7 +64,11 @@ linux    app-2-mi-mz                        20m      ./internal/app             
 # active at 7m4s. The swap parity tests run apart from the other guards.
 # Run 50740934435 spent nearly 18m before starting seed-batch equivalence,
 # after running online/offline parity. Give each of those tests its own runner.
-linux    app-upgrade                        40m      ./internal/app                 ^Test(Upgrade|Online)  ^TestUpgradeWorkBeforeListeningIsConstant$|^TestOnlineUpgradeFromOlderReleasesMatchesOffline$|^TestOnlineBackfillChunksAreBounded$|^TestOnlineUpgradeBySwapsMatchesOfflineUpgrade$|^TestOnlineUpgradeFromOlderReleasesBySwapsMatchesOffline$|^TestUpgradeFromReleaseWorkBeforeListeningIsConstant$|^TestOnlineUpgradeMatchesOfflineUpgrade$|^TestUpgradeBeta7SeedBatchMatchesSingleRowInserts$
+linux    app-upgrade                        40m      ./internal/app                 ^Test(Upgrade|Online)  ^TestUpgradeWorkBeforeListeningIsConstant$|^TestOnlineUpgradeFromOlderReleasesMatchesOffline$|^TestOnlineBackfillChunksAreBounded$|^TestOnlineUpgradeBySwapsMatchesOfflineUpgrade$|^TestOnlineUpgradeFromOlderReleasesBySwapsMatchesOffline$|^TestUpgradeFromReleaseWorkBeforeListeningIsConstant$|^TestOnlineUpgradeMatchesOfflineUpgrade$|^TestUpgradeBeta7SeedBatchMatchesSingleRowInserts$|^TestUpgradeFromOlderReleasesStoppedAnywhereMatchesOffline$
+# This test stops an upgrade again and again and compares the result with an
+# offline one. It doesn't test concurrency. With -race it ran past 35 minutes
+# in run 51091354497. macOS and Windows run it without -race.
+linux    app-upgrade-stopped                40m      ./internal/app                 ^TestUpgradeFromOlderReleasesStoppedAnywhereMatchesOffline$  -  no-race
 linux    app-upgrade-parity                 20m      ./internal/app                 ^TestOnlineUpgradeMatchesOfflineUpgrade$  -
 linux    app-upgrade-seed-batch             20m      ./internal/app                 ^TestUpgradeBeta7SeedBatchMatchesSingleRowInserts$  -
 linux    app-upgrade-swaps                  20m      ./internal/app                 ^TestOnlineUpgradeBySwapsMatchesOfflineUpgrade$  -

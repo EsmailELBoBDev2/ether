@@ -624,7 +624,7 @@ func (e *continuousEncoder) startOrdinaryChild(startSeq, startTick, tsOffsetTick
 	}
 	rtxDone := make(chan struct{})
 	close(rtxDone)
-	depth, releaseLookahead := ReserveRawLookahead(e.req.Source, 2, 8)
+	depth, releaseLookahead := ReserveRawLookahead(e.req.Source, 2, encoderLookahead(e.req.Source))
 	child := &continuousChild{
 		releaseLookahead: releaseLookahead,
 

@@ -197,7 +197,7 @@ func (m *Manager) StartEncoder(ctx context.Context, r EncoderRequest) (Continuou
 		r.SessionID = randomHex(12)
 	}
 	encCtx, encCancel := context.WithCancel(ctx)
-	depth, releaseLookahead := ReserveRawLookahead(r.Source, 1, 8)
+	depth, releaseLookahead := ReserveRawLookahead(r.Source, 1, encoderLookahead(r.Source))
 	defer func() {
 		if !ok {
 			releaseLookahead()

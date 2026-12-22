@@ -58,6 +58,14 @@ const broadcastStartup = 45 * time.Second
 // Its title holds while alternate releases and substitutes are prepared.
 const broadcastColdProgrammeWait = 20 * time.Second
 const broadcastIdle = 5 * time.Second
+
+// Decoded 4K pictures an input keeps ahead, whatever memory the server has.
+// With the six its decoder can hold, a programme is one second ahead at 30
+// pictures a second: 30 pictures or 373 MB, where three seconds took 1.3 GB.
+const (
+	largeProgrammePictures = 24
+	largeOtherPictures     = 4 // titles, screens and other graphics
+)
 const broadcastDVR = 30 * time.Minute
 
 // broadcastPlan is immutable. Open performs blocking resolution away from the
@@ -2174,6 +2182,12 @@ func newSharedBroadcastInput(parent context.Context, plan broadcastPlan, d trans
 	capacity := 8
 	if plan.programme {
 		capacity = max(capacity, 3*format.FPSNum/format.FPSDen)
+	}
+	if format.LargePicture() {
+		capacity = min(capacity, largeProgrammePictures)
+		if !plan.programme {
+			capacity = min(capacity, largeOtherPictures)
+		}
 	}
 	var frames chan transcode.RawFrame
 	var elastic *transcode.RawElastic

@@ -171,6 +171,15 @@ func allowedProblemEventWait(backend string, o store.CensusOrigin) bool {
 	return backend == "sqlite" && o.Origin == "problem events" && !o.Unattributed && o.QueuedBehindIndexBuild == 1
 }
 
+// The feed upgrade retries after the SQLite writer wait times out. Allow at
+// most the equivalent of one wait per ten seconds in the census window.
+func availabilityUpgradeWaitLimit(c upgradeCensus, o store.CensusOrigin) int64 {
+	if c.backend == "sqlite" && o.Origin == availabilityFeedUpgradeOrigin && !o.Unattributed {
+		return int64(c.window / (10 * time.Second))
+	}
+	return 0
+}
+
 // checkUpgradeCensus distinguishes background-work budgets from failures
 // to serve the viewer or finish the upgrade in the expected order.
 func checkUpgradeCensus(findings *censusFindings, c upgradeCensus) {
@@ -191,7 +200,7 @@ func checkUpgradeCensus(findings *censusFindings, c upgradeCensus) {
 		if o.ForegroundTurns > 0 && !strings.HasPrefix(o.Origin, "http") {
 			failures = append(failures, fmt.Sprintf("%s: background origin %q took %d writer turns as a client while %s was building: it would go ahead of the build%s", at, o.Origin, o.ForegroundTurns, c.index, censusTopSQL(o)))
 		}
-		if o.QueuedBehindIndexBuild > 0 && !strings.HasPrefix(o.Origin, "http") && !allowedProblemEventWait(c.backend, o) {
+		if o.QueuedBehindIndexBuild > availabilityUpgradeWaitLimit(c, o) && !strings.HasPrefix(o.Origin, "http") && !allowedProblemEventWait(c.backend, o) {
 			failures = append(failures, fmt.Sprintf("%s: background origin %q waited %d times for the writer as a client behind %s%s", at, o.Origin, o.QueuedBehindIndexBuild, c.index, censusTopSQL(o)))
 		}
 		if o.PassedOverIndexBuild > 0 {
@@ -228,6 +237,9 @@ func writeUpgradeCensus(w *bytes.Buffer, c upgradeCensus) {
 		if allowedProblemEventWait(c.backend, o) {
 			fmt.Fprintf(w, "\nAllowed one foreground writer wait from %q behind %s.\n", o.Origin, c.index)
 		}
+		if limit := availabilityUpgradeWaitLimit(c, o); limit > 0 && o.QueuedBehindIndexBuild > 0 {
+			fmt.Fprintf(w, "\nAvailability feed upgrade foreground waits behind %s: %d (limit %d in %s).\n", c.index, o.QueuedBehindIndexBuild, limit, c.window)
+		}
 	}
 	if len(background) == 0 {
 		background = append(background, "none")
@@ -239,7 +251,8 @@ func writeUpgradeCensus(w *bytes.Buffer, c upgradeCensus) {
 
 // TestUpgradeIndexBuildAtIdle is the upgrade interaction gate: while an
 // online index build holds the writer on an idle server, background work
-// cannot take a client turn and only the Problems subscriber may wait once.
+// cannot take a client turn, and only the named Problems subscriber and
+// availability feed upgrade may wait within their limits.
 // The build is never cancelled or passed over, a viewer is served, and the
 // build finishes.
 func TestUpgradeIndexBuildAtIdle(t *testing.T) {
@@ -289,6 +302,29 @@ func TestUpgradeCensusAllowsOneProblemEventWriterWait(t *testing.T) {
 			checkUpgradeCensus(&findings, upgradeCensus{
 				backend: "sqlite", scale: "1x", index: "catalog_titles_children", stillHeld: true, finished: true,
 				origins: []store.CensusOrigin{{Origin: tc.origin, CensusCounts: tc.counts}},
+			})
+			if got := len(findings.failures) > 0; got != tc.blocked {
+				t.Fatalf("blocked = %v, want %v, findings = %v", got, tc.blocked, findings.failures)
+			}
+		})
+	}
+}
+
+func TestUpgradeCensusLimitsAvailabilityWriterWaits(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		counts  store.CensusCounts
+		blocked bool
+	}{
+		{"six waits in a minute", store.CensusCounts{QueuedBehindIndexBuild: 6}, false},
+		{"seven waits in a minute", store.CensusCounts{QueuedBehindIndexBuild: 7}, true},
+		{"a client turn", store.CensusCounts{QueuedBehindIndexBuild: 1, ForegroundTurns: 1}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var findings censusFindings
+			checkUpgradeCensus(&findings, upgradeCensus{
+				backend: "sqlite", scale: "1x", index: "catalog_titles_children", window: time.Minute, stillHeld: true, finished: true,
+				origins: []store.CensusOrigin{{Origin: availabilityFeedUpgradeOrigin, CensusCounts: tc.counts}},
 			})
 			if got := len(findings.failures) > 0; got != tc.blocked {
 				t.Fatalf("blocked = %v, want %v, findings = %v", got, tc.blocked, findings.failures)

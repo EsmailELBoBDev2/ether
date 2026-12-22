@@ -13,8 +13,11 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/extend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
+	"github.com/braedonsaunders/ether/internal/perftrace"
 	"github.com/braedonsaunders/ether/internal/plugins/studio"
 )
+
+const availabilityFeedUpgradeOrigin = "availability feed upgrade"
 
 // extendRuntime owns the descriptor registry and the tool catalogue that the
 // console, Ask Ether, MCP and the plugin host share (docs/extend/SPEC.md §5.9,
@@ -87,6 +90,7 @@ func (a *App) buildExtensibility(ctx context.Context, cfg config.Config) error {
 	})
 	if a.availabilityRetries(&upgradeState) {
 		migration.start(func() {
+			upgradeCtx := perftrace.WithOrigin(migrationCtx, availabilityFeedUpgradeOrigin)
 			// The upgrade writes the evidence of every source: it waits
 			// until the server listens, then runs at once.
 			if !a.listening.wait(migrationCtx) {
@@ -107,7 +111,7 @@ func (a *App) buildExtensibility(ctx context.Context, cfg config.Config) error {
 					return
 				case <-timer.C:
 				}
-				state, err := a.upgradeAvailabilityFeeds(migrationCtx, &lastUnreadableWarning)
+				state, err := a.upgradeAvailabilityFeeds(upgradeCtx, &lastUnreadableWarning)
 				if err != nil {
 					if migrationCtx.Err() == nil && time.Since(lastWarning) >= availabilityUpgradeBackoff {
 						a.log.Warn("Could not finish the availability upgrade; will retry", "error", err)

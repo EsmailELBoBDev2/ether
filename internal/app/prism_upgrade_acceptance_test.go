@@ -782,7 +782,9 @@ func openSQLiteRW(t *testing.T, path string) *sql.DB {
 	if err != nil {
 		t.Fatal(err)
 	}
-	db.SetMaxOpenConns(1)
+	// A search fill keeps one connection while its side file is attached and
+	// measures the WAL on another. A server has 16.
+	db.SetMaxOpenConns(2)
 	return db
 }
 

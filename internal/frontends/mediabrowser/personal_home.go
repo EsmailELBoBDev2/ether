@@ -297,7 +297,10 @@ func (i *instance) fillPersonalShelvesLocked(key string, gen personalHomeStamp, 
 				if i.personal.loaded == nil {
 					i.personal.loaded = map[string]personalIdentitySlot{}
 				}
-				held := i.withHeldShelvesLocked(key, gen, shelves)
+				var held []personalShelf
+				if mayReuseStalePersonalFolders(v) {
+					held = i.withHeldShelvesLocked(key, gen, shelves)
+				}
 				i.personal.loaded[key] = personalIdentitySlot{at: time.Now(), gen: gen, shelves: held, pending: true, epoch: epoch}
 				i.personal.mu.Unlock()
 				return nil
@@ -908,6 +911,12 @@ func findPersonalShelf(shelves []personalShelf, number int64) (personalShelf, bo
 	return personalShelf{}, false
 }
 
+// Saved folder metadata has no authorization revision. Viewers with restricted
+// access need a folder derived from their current Home build.
+func mayReuseStalePersonalFolders(v *frontend.Viewer) bool {
+	return v != nil && v.IsOwner && !v.Delegated && !v.PlexRestricted && len(v.AllowedLibraries) == 0 && v.MaxContentRating == ""
+}
+
 // personalByNumber reads one folder with its titles. While a build runs it
 // answers from the titles of the last one, and a folder without any waits for
 // the build: an empty page would tell the client the folder has nothing in it.
@@ -915,7 +924,7 @@ func (i *instance) personalByNumber(r *http.Request, v *frontend.Viewer, number 
 	read := func(ctx context.Context, wait time.Duration) (shelf personalShelf, found, current bool) {
 		shelves := i.loadedPersonalShelvesWithin(ctx, v, device(r), wait)
 		current = shelves != nil
-		if !current {
+		if !current && mayReuseStalePersonalFolders(v) {
 			shelves = i.heldPersonalShelves(ctx, v, device(r))
 		}
 		shelf, found = findPersonalShelf(shelves, number)
@@ -945,9 +954,11 @@ func (i *instance) personalByNumber(r *http.Request, v *frontend.Viewer, number 
 // personalFolderByNumber reads a folder's identity. Clients keep folder ids,
 // so one in the viewer's last list answers from it while a newer list builds.
 func (i *instance) personalFolderByNumber(r *http.Request, v *frontend.Viewer, number int64) (personalShelf, bool) {
-	shelves, _ := i.previousPersonalShelves(r.Context(), v, device(r))
-	if shelf, ok := findPersonalShelf(shelves, number); ok {
-		return shelf, true
+	if mayReuseStalePersonalFolders(v) {
+		shelves, _ := i.previousPersonalShelves(r.Context(), v, device(r))
+		if shelf, ok := findPersonalShelf(shelves, number); ok {
+			return shelf, true
+		}
 	}
 	return i.personalByNumber(r, v, number)
 }

@@ -77,7 +77,10 @@ func newHomeFolderServer(t *testing.T, surface frontend.Frontend, saved frontend
 		if token == "bob" {
 			return &frontend.Viewer{ID: 2, Username: "bob"}, nil
 		}
-		return &frontend.Viewer{ID: 1, Username: "ada"}, nil
+		if token == "ada-limited" {
+			return &frontend.Viewer{ID: 1, Username: "ada", AllowedLibraries: []core.LibraryID{1}}, nil
+		}
+		return &frontend.Viewer{ID: 1, Username: "ada", IsOwner: true}, nil
 	}}
 	inst, err := surface.Mount(t.Context(), host)
 	if err != nil {
@@ -224,6 +227,25 @@ func TestHomeFolderTitlesFollowPolicy(t *testing.T) {
 	w := s.get("ada", "/Items?ParentId="+films)
 	if body := w.Body.String(); !strings.Contains(body, "Allowed") || strings.Contains(body, "In Trending Films") {
 		t.Fatalf("titles after a policy change = %s", body)
+	}
+}
+
+func TestRestrictedHomeFolderDoesNotReuseRevokedIdentity(t *testing.T) {
+	for _, surface := range []frontend.Frontend{Jellyfin{MachineID: "test"}, Emby{MachineID: "test"}} {
+		t.Run(string(surface.Describe().ID), func(t *testing.T) {
+			s := newHomeFolderServer(t, surface, frontend.Host{})
+			films := homeFolderID(t, 1, "home.films")
+			s.want("/Items?ParentId="+films, "In Trending Films")
+
+			s.setRows(false, homeFolderRow("home.series", "Trending Series"))
+			release := s.hold()
+			s.policy.Add(1)
+			time.AfterFunc(2*personalConfigurationWait, release)
+			w := s.get("ada-limited", "/Items/"+films)
+			if w.Code != http.StatusNotFound || strings.Contains(w.Body.String(), "Trending Films") {
+				t.Fatalf("folder after access changed = %d %s, want 404", w.Code, w.Body)
+			}
+		})
 	}
 }
 

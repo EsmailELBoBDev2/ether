@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/responseexpiry"
 	"github.com/braedonsaunders/ether/internal/perftrace"
@@ -277,10 +278,12 @@ func (i *instance) buildMediaHome(parent context.Context, r *http.Request, next 
 		close(f.updated)
 		c.mu.Unlock()
 	}()
-	if v, _, err := i.viewer(r); err == nil && v != nil {
+	if number, err := ids.ParseGUID(ids.View, firstLibraryParent(r)); err == nil && ids.PersonalView(number) {
 		// A personal folder's page waits for the shelf build here. Waiting with
 		// a slot taken could leave the shelf build without one.
-		i.personalFacetShelf(r, v)
+		if v, _, err := i.viewer(r); err == nil && v != nil {
+			i.personalByNumber(r, v, number)
+		}
 	}
 	ctx, finish, ok := frontend.StartHomeBuild(parent, func(row string) {
 		if i.host.Log != nil {

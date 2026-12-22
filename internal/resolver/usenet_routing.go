@@ -25,6 +25,7 @@ type usenetRouting struct {
 	rescue                               *rescueAnswer
 	compareQuality                       bool
 	qualityFallback                      *core.Resolution
+	more                                 error // the first pass left Usenet copies unchecked after its main slate
 }
 
 type usenetSearchHandoff struct {
@@ -86,7 +87,7 @@ func (r *usenetRouting) retry(ctx context.Context, err error) bool {
 	var pinErr *core.PinnedReleaseError
 	return r != nil && !r.only && !r.fallback && !r.cooloff && err != nil && ctx.Err() == nil &&
 		!errors.Is(err, context.Canceled) && !errors.Is(err, core.ErrPreparing) &&
-		!errors.Is(err, core.ErrForegroundOnly) && !errors.Is(err, core.ErrMoreCandidates) &&
+		!errors.Is(err, core.ErrForegroundOnly) && (r.more != nil || !errors.Is(err, core.ErrMoreCandidates)) &&
 		!errors.As(err, &pinErr)
 }
 

@@ -994,8 +994,10 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 					subAccess := frontend.SessionAccess{Viewer: v, Device: dev, Protocol: i.protocol}
 					subStarted := time.Now()
 					subCtx := frontend.WithStartupTrackDeadline(r.Context(), requested, openedAt)
+					plannedSubtitle := plan.SubtitleStream()
 					frontend.AddStartupSubtitle(subCtx, subtitleService, subAccess, session.ID, &plan)
 					timings.subtitle = time.Since(subStarted)
+					selectedSubtitle := plan.SubtitleStream()
 					media.Streams = plan.Media.Streams
 					streams := i.mediaStreams(media.Streams)
 					type subSlot struct {
@@ -1063,6 +1065,11 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 					}
 					for _, slot := range slots {
 						dto := streams[slot.dtoIndex].(map[string]any)
+						if selectedSubtitle >= 0 && selectedSubtitle != plannedSubtitle {
+							// Clients can read either the selected index or the
+							// stream flag. A startup choice supersedes the file flag.
+							dto["IsDefault"] = slot.stream.Index == selectedSubtitle
+						}
 						// A track the HLS stream carries as a rendition is
 						// delivered there, as Jellyfin does for "Hls" clients.
 						if slot.hlsReqIdx >= 0 && slot.hlsReqIdx < len(urls) && urls[slot.hlsReqIdx] != "" {

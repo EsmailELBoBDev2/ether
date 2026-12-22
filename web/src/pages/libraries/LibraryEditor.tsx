@@ -26,7 +26,7 @@ import {
   FolderSourceBrowserFooter,
   useFolderSourceBrowser,
 } from "./FolderSourceBrowser";
-import { localFoldersApi, type LocalPreviewCounts } from "./localFoldersApi";
+import type { LocalPreviewCounts } from "./localFoldersApi";
 import { TitlesComeFrom } from "./TitlesComeFrom";
 import { libraryListSourceID, LibraryListSourceFields } from "./LibraryListSource";
 import { LibraryCollectionSourceRow } from "./LibraryCollectionSourceRow";
@@ -98,14 +98,7 @@ export function NewLibraryDrawer({
     onClose: () => setBrowsing(false),
     onSave: async (path, preview) => {
       setFolderPaths((current) => (current.includes(path) ? current : [...current, path]));
-      if (preview) {
-        setFolderPreviews((current) => ({ ...current, [path]: preview }));
-      } else {
-        void localFoldersApi
-          .preview(path)
-          .then((counts) => setFolderPreviews((current) => ({ ...current, [path]: counts })))
-          .catch(() => {});
-      }
+      setFolderPreviews((current) => ({ ...current, [path]: preview }));
     },
   });
   const registeredKinds = registry.data?.kinds;

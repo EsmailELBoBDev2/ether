@@ -1,0 +1,129 @@
+package store
+
+import (
+	"regexp"
+	"slices"
+	"strings"
+)
+
+// Retired indexes.
+//
+// An index costs every save of its table, disk space and upgrade time, so
+// one that no page needs is retired. The migrations that created it stay as
+// they were released: what changes is how they are read. sqlFor leaves out
+// every statement that creates or drops a retired index, so a database that
+// never had it never builds it, and the rest of the migration and its
+// receipt are what they always were. RetireIndexes registers the migration
+// that drops the copy an existing database holds, one index per step.
+//
+// Go code that creates an index passes its script through WithoutRetired.
+
+// RetiredIndex is an index Ether no longer keeps.
+type RetiredIndex struct {
+	Name string
+	// Only limits the retirement to one engine, "" for both. Two indexes
+	// can be the same on SQLite and differ in collation on PostgreSQL.
+	Only Dialect
+}
+
+var retiredIndexes = map[Dialect]map[string]bool{SQLite: {}, Postgres: {}}
+
+// RetireIndexes retires indexes and registers component's migration version
+// that drops them. The component must be one the previous release already
+// had: an older node of a cluster then sees the schema ahead of it and does
+// not build them again (schemaCurrent).
+func RetireIndexes(component string, version int, indexes ...RetiredIndex) {
+	if len(indexes) == 0 {
+		panic("store: RetireIndexes requires an index")
+	}
+	drops := map[Dialect][]string{}
+	regMu.Lock()
+	for _, index := range indexes {
+		if !postgresIndexIdent.MatchString(index.Name) {
+			regMu.Unlock()
+			panic("store: RetireIndexes: invalid index name " + index.Name)
+		}
+		for _, d := range []Dialect{SQLite, Postgres} {
+			if index.Only != "" && index.Only != d {
+				continue
+			}
+			if retiredIndexes[d][index.Name] {
+				regMu.Unlock()
+				panic("store: index " + index.Name + " is already retired")
+			}
+			retiredIndexes[d][index.Name] = true
+			drops[d] = append(drops[d], index.Name)
+		}
+	}
+	regMu.Unlock()
+	script := func(d Dialect) string {
+		if len(drops[d]) == 0 {
+			return "SELECT 1;"
+		}
+		return "DROP INDEX IF EXISTS " + strings.Join(drops[d], ";\nDROP INDEX IF EXISTS ") + ";"
+	}
+	Register(component, version, script(SQLite))
+	RegisterDialect(component, version, Postgres, script(Postgres))
+	regMu.Lock()
+	defer regMu.Unlock()
+	for i := range migrations {
+		if migrations[i].component == component && migrations[i].version == version {
+			migrations[i].pgIndexDrops = slices.Clone(drops[Postgres])
+			migrations[i].retires = true
+			return
+		}
+	}
+}
+
+// IndexRetired reports whether the index is retired on dialect d.
+func IndexRetired(d Dialect, name string) bool {
+	regMu.Lock()
+	defer regMu.Unlock()
+	return retiredIndexes[d][name]
+}
+
+var indexStatementStart = regexp.MustCompile(`(?i)\b(?:CREATE\s+(?:UNIQUE\s+)?|DROP\s+)INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+(?:NOT\s+)?EXISTS\s+)?"?([A-Za-z_][A-Za-z_0-9]*)"?`)
+
+// WithoutRetired is script without the statements that create or drop an
+// index retired on d. Everything else in it stays byte for byte.
+func WithoutRetired(d Dialect, script string) string {
+	var out strings.Builder
+	rest, changed := script, false
+	for {
+		match := indexStatementStart.FindStringSubmatchIndex(rest)
+		if match == nil {
+			break
+		}
+		if !IndexRetired(d, rest[match[2]:match[3]]) {
+			out.WriteString(rest[:match[1]])
+			rest = rest[match[1]:]
+			continue
+		}
+		changed = true
+		out.WriteString(rest[:match[0]])
+		rest = afterStatement(rest[match[1]:])
+	}
+	if !changed {
+		return script
+	}
+	out.WriteString(rest)
+	if len(sqlStatements(out.String())) == 0 {
+		return "SELECT 1;"
+	}
+	return out.String()
+}
+
+// afterStatement is what follows the statement text begins inside: a
+// semicolon in a literal or a comment does not end it.
+func afterStatement(text string) string {
+	at := 0
+	for _, part := range splitSQL(text) {
+		if part.code {
+			if i := strings.IndexByte(part.text, ';'); i >= 0 {
+				return text[at+i+1:]
+			}
+		}
+		at += len(part.text)
+	}
+	return ""
+}

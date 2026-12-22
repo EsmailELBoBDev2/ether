@@ -61,6 +61,9 @@ type migration struct {
 	// pgIndexDrops are the indexes a PostgreSQL migration drops
 	// (RegisterPostgresIndexDrop).
 	pgIndexDrops []string
+	// retires marks the migration that drops retired indexes
+	// (RetireIndexes): its script is the only one that still names them.
+	retires bool
 	// pgIndexReplacementReady recognises an index already in its new shape.
 	pgIndexReplacementReady func(context.Context, Querier, string) (bool, error)
 }
@@ -338,15 +341,20 @@ func RegisterApply(component string, version int, apply func(context.Context, *s
 	RegisterPostgresApply(component, version, apply)
 }
 
-// sqlFor returns the migration text to run on dialect d.
+// sqlFor returns the migration text to run on dialect d, without what it
+// does to indexes retired since (retired_indexes.go).
 func (m migration) sqlFor(d Dialect) string {
-	if s, ok := m.overrides[d]; ok {
-		return s
+	script, ok := m.overrides[d]
+	if !ok {
+		script = m.sql
 	}
-	if d == Postgres {
-		return TranslateDDL(m.sql)
+	if !m.retires {
+		script = WithoutRetired(d, script)
 	}
-	return m.sql
+	if !ok && d == Postgres {
+		return TranslateDDL(script)
+	}
+	return script
 }
 
 // Options selects and configures the database backend.

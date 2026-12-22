@@ -74,6 +74,9 @@ func TestClientRevalidatesAndPausesAfterThrottle(t *testing.T) {
 	calls := 0
 	client := newClient(&http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
 		calls++
+		if ua := r.UserAgent(); !strings.HasPrefix(ua, "Ether/") {
+			t.Errorf("User-Agent = %q", ua)
+		}
 		if calls == 1 {
 			resp := testResponse(200, data)
 			resp.Header.Set("ETag", `W/"revision"`)
@@ -99,11 +102,6 @@ func TestClientRevalidatesAndPausesAfterThrottle(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	now = now.Add(2 * time.Minute)
-	if err := read(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	now = now.Add(2 * time.Minute)
 	for range 2 {
 		if err := read(t.Context()); !errors.Is(err, ErrUnavailable) {
 			t.Fatal(err)
@@ -111,6 +109,52 @@ func TestClientRevalidatesAndPausesAfterThrottle(t *testing.T) {
 	}
 	if calls != 3 {
 		t.Fatalf("upstream request count = %d, want 3", calls)
+	}
+}
+
+func TestClientDiscardsNoStoreAndRejectsUnsolicited304(t *testing.T) {
+	calls := 0
+	client := newClient(&http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+		calls++
+		if tag := r.Header.Get("If-None-Match"); tag != "" {
+			t.Errorf("unexpected validator %q", tag)
+		}
+		if calls == 1 {
+			resp := testResponse(http.StatusOK, `{"data":[]}`)
+			resp.Header.Set("ETag", `"private"`)
+			resp.Header.Set("Cache-Control", "public, no-store")
+			return resp, nil
+		}
+		return testResponse(http.StatusNotModified, ""), nil
+	})}, time.Now)
+	if _, err := client.List(t.Context(), Show, 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.List(t.Context(), Show, 1); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("unsolicited 304 returned %v", err)
+	}
+}
+
+func TestClientThrottleWithoutRetryAfterWaitsTenMinutes(t *testing.T) {
+	now := time.Now()
+	calls := 0
+	client := newClient(&http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+		calls++
+		if calls == 1 {
+			return testResponse(http.StatusTooManyRequests, ""), nil
+		}
+		return testResponse(http.StatusOK, `{"data":[]}`), nil
+	})}, func() time.Time { return now })
+	if _, err := client.List(t.Context(), Show, 1); !errors.Is(err, ErrUnavailable) {
+		t.Fatal(err)
+	}
+	now = now.Add(9 * time.Minute)
+	if _, err := client.List(t.Context(), Show, 2); !errors.Is(err, ErrUnavailable) || calls != 1 {
+		t.Fatalf("throttle returned %v after %d requests", err, calls)
+	}
+	now = now.Add(time.Minute)
+	if _, err := client.List(t.Context(), Show, 2); err != nil || calls != 2 {
+		t.Fatalf("expired throttle returned %v after %d requests", err, calls)
 	}
 }
 

@@ -261,6 +261,10 @@ func (m *ownerMediUX) Preview(ctx context.Context, owner int64, req admin.MediUX
 	if err != nil {
 		return nil, err
 	}
+	return m.savePreview(ctx, owner, key, set, assets)
+}
+
+func (m *ownerMediUX) savePreview(ctx context.Context, owner int64, key core.RatingKey, set mediux.Set, assets []artworkservice.MediUXPreviewAsset) (any, error) {
 	// Store the normalized asset manifest once. Set cards need only headers.
 	head := set
 	head.Assets = nil
@@ -630,6 +634,8 @@ func (m *ownerMediUX) Apply(ctx context.Context, owner int64, req admin.MediUXAp
 	if len(req.AssetIDs) == 0 || len(req.AssetIDs) > mediux.MaxAssets {
 		return nil, mediux.ErrInput
 	}
+	// Keep the historical selection digest so retries from older Consoles still
+	// recognize an already-applied preview. New writes always disable scheduling.
 	sum := sha256.Sum256([]byte(fmt.Sprintf("%v:%t:%t", slices.Sorted(slices.Values(req.AssetIDs)), req.AutoSync, req.SkipTitleOverlays)))
 	choice := hex.EncodeToString(sum[:])
 	existing, err := m.app.artwork.RetryMediUXApplication(ctx, owner, req.PreviewID, choice)
@@ -653,7 +659,7 @@ func (m *ownerMediUX) Apply(ctx context.Context, owner int64, req admin.MediUXAp
 			assets = append(assets, asset)
 		}
 	}
-	if len(assets) != len(req.AssetIDs) || req.AutoSync && p.Set.Ref.ID == 0 {
+	if len(assets) != len(req.AssetIDs) {
 		return nil, mediux.ErrInput
 	}
 	images, err := m.download(ctx, assets)
@@ -663,7 +669,7 @@ func (m *ownerMediUX) Apply(ctx context.Context, owner int64, req admin.MediUXAp
 	if m.app.cfg.Read().MediUX.Disabled {
 		return nil, admin.ErrMediUXDisabled
 	}
-	app, conflicts, err := m.app.artwork.ApplyMediUX(ctx, owner, p, images, choice, req.AutoSync, req.SkipTitleOverlays)
+	app, conflicts, err := m.app.artwork.ApplyMediUX(ctx, owner, p, images, choice, false, req.SkipTitleOverlays)
 	if err != nil {
 		return nil, mediuxOperationError(err, conflicts)
 	}
@@ -680,7 +686,8 @@ func (m *ownerMediUX) Applications(ctx context.Context, owner int64, target core
 }
 
 func (m *ownerMediUX) Update(ctx context.Context, owner int64, id string, req admin.MediUXUpdateRequest) (any, error) {
-	app, err := m.app.artwork.UpdateMediUX(ctx, owner, id, req.AutoSync, req.SkipTitleOverlays)
+	autoSync := false
+	app, err := m.app.artwork.UpdateMediUX(ctx, owner, id, &autoSync, req.SkipTitleOverlays)
 	return map[string]any{"application": mediuxApplicationWire(app)}, err
 }
 
@@ -700,7 +707,7 @@ func mediuxApplicationWire(app artworkservice.MediUXApplication) map[string]any 
 	}
 	return map[string]any{"id": app.ID, "targetKey": app.Target.String(), "setId": strconv.FormatInt(app.Set.ID, 10), "setType": app.Set.Kind,
 		"creator": app.Header.Creator, "title": app.Header.Title, "dateUpdated": app.Header.UpdatedAt, "appliedAt": app.AppliedAt,
-		"autoSync": app.AutoSync, "skipTitleOverlays": app.SkipTitleOverlays, "syncAvailable": app.SyncAvailable(), "assets": assets}
+		"autoSync": false, "skipTitleOverlays": app.SkipTitleOverlays, "syncAvailable": app.SyncAvailable(), "assets": assets}
 }
 
 func mediuxOperationError(err error, conflicts []artworkservice.MediUXConflict) error {

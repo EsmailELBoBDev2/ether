@@ -24,12 +24,16 @@ import (
 )
 
 type mediuxSettingsTransport struct {
-	poster  []byte
-	movieID int64
-	calls   atomic.Int32
-	block   atomic.Bool
-	started chan struct{}
+	poster      []byte
+	movieID     int64
+	calls       atomic.Int32
+	imageCalls  atomic.Int32
+	replacement atomic.Bool
+	block       atomic.Bool
+	started     chan struct{}
 }
+
+const mediuxSettingsReplacementID = "01939ed5-056e-7804-9199-2f2bd6380ffe"
 
 func (f *mediuxSettingsTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	f.calls.Add(1)
@@ -43,9 +47,15 @@ func (f *mediuxSettingsTransport) RoundTrip(r *http.Request) (*http.Response, er
 			return nil, r.Context().Err()
 		}
 		header.Set("Content-Type", "application/json")
+		imageID := routeSweepMediUXPosterID
+		if f.replacement.Load() {
+			imageID = mediuxSettingsReplacementID
+		}
 		body = strings.NewReader(fmt.Sprintf(`{"data":{"kind":"movieSet",%s,"movie":{"id":%d,"title":"Local test movie","poster":{"id":%q,"extension":"jpg","language":"en"}}}}`,
-			routeSweepMediUXHeader, f.movieID, routeSweepMediUXPosterID))
-	case mediux.ImageHost + "/assets/original/" + routeSweepMediUXPosterID + ".jpg":
+			routeSweepMediUXHeader, f.movieID, imageID))
+	case mediux.ImageHost + "/assets/original/" + routeSweepMediUXPosterID + ".jpg",
+		mediux.ImageHost + "/assets/original/" + mediuxSettingsReplacementID + ".jpg":
+		f.imageCalls.Add(1)
 		header.Set("Content-Type", "image/jpeg")
 		body = bytes.NewReader(f.poster)
 	default:
@@ -76,15 +86,19 @@ func TestMediUXIntegrationPausesRemoteWorkAndRetainsArtwork(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	request := func(method, path, body string, status int) []byte {
-		t.Helper()
-		req := httptest.NewRequest(method, "/ether/api"+path, strings.NewReader(body)).WithContext(ctx)
+	serve := func(reqCtx context.Context, method, path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, "/ether/api"+path, strings.NewReader(body)).WithContext(reqCtx)
 		req.RemoteAddr = "127.0.0.1:1000"
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("X-Ether-Admin-Token", "test-owner")
 		req.Header.Set("X-Ether-Request", "1")
 		out := httptest.NewRecorder()
 		a.Handler().ServeHTTP(out, req)
+		return out
+	}
+	request := func(method, path, body string, status int) []byte {
+		t.Helper()
+		out := serve(ctx, method, path, body)
 		if out.Code != status {
 			t.Fatalf("%s %s = %d, want %d: %s", method, path, out.Code, status, out.Body)
 		}
@@ -122,12 +136,17 @@ func TestMediUXIntegrationPausesRemoteWorkAndRetainsArtwork(t *testing.T) {
 		t.Fatalf("preview = %+v, %v", preview, err)
 	}
 	applyBody := fmt.Sprintf(`{"previewId":%q,"assetIds":[%q],"autoSync":true}`, preview.PreviewID, preview.Assets[0].ID)
-	request(http.MethodPost, root+"/apply", applyBody, http.StatusOK)
+	if raw := request(http.MethodPost, root+"/apply", applyBody, http.StatusOK); !bytes.Contains(raw, []byte(`"autoSync":false`)) {
+		t.Fatalf("legacy apply can still enable automatic sync: %s", raw)
+	}
 	appPath := root + "/applications/" + preview.PreviewID
+	var due int64
+	if err := a.db.QueryRowContext(ctx, `SELECT next_sync FROM artwork_mediux_application WHERE id=?`, preview.PreviewID).Scan(&due); err != nil || due != 0 {
+		t.Fatalf("manual apply scheduled a check: %d, %v", due, err)
+	}
 	if _, err := a.db.ExecContext(ctx, `UPDATE artwork_mediux_application SET next_sync=1 WHERE id=?`, preview.PreviewID); err != nil {
 		t.Fatal(err)
 	}
-	m := a.mediuxArtwork().(*ownerMediUX)
 	toggle(true)
 	assertSection(request(http.MethodGet, "/config/mediux", "", http.StatusOK), true)
 	var legacy struct{ Config map[string]json.RawMessage }
@@ -142,10 +161,8 @@ func TestMediUXIntegrationPausesRemoteWorkAndRetainsArtwork(t *testing.T) {
 	request(http.MethodPut, "/config", string(legacyBody), http.StatusOK)
 	assertSection(request(http.MethodGet, "/config/mediux", "", http.StatusOK), true)
 	calls := transport.calls.Load()
-	m.syncDue(ctx)
-	var due int64
 	if err := a.db.QueryRowContext(ctx, `SELECT next_sync FROM artwork_mediux_application WHERE id=?`, preview.PreviewID).Scan(&due); err != nil || due != 1 {
-		t.Fatalf("paused worker claimed the application: %d, %v", due, err)
+		t.Fatalf("legacy schedule was claimed: %d, %v", due, err)
 	}
 	for _, tc := range []struct{ method, path, body string }{
 		{http.MethodGet, root + "/sets?targetKey=" + key.String(), ""},
@@ -174,34 +191,60 @@ func TestMediUXIntegrationPausesRemoteWorkAndRetainsArtwork(t *testing.T) {
 		}
 	}
 	assertPoster()
-	if raw := request(http.MethodGet, root+"/applications?targetKey="+key.String(), "", http.StatusOK); !bytes.Contains(raw, []byte(`"autoSync":true`)) {
-		t.Fatalf("pausing changed application preferences: %s", raw)
+	if raw := request(http.MethodGet, root+"/applications?targetKey="+key.String(), "", http.StatusOK); !bytes.Contains(raw, []byte(`"autoSync":false`)) {
+		t.Fatalf("application still offers automatic sync: %s", raw)
 	}
 
-	// Give the background job a fresh API client so it exercises cancellation
-	// at the transport even if the preview already cached the same set.
 	toggle(false)
-	m.client = mediux.NewWithTransport(transport)
+	if raw := request(http.MethodPost, appPath+"/sync", "", http.StatusOK); !bytes.Contains(raw, []byte(`"preview":null`)) ||
+		!bytes.Contains(raw, []byte(`"changed":0`)) {
+		t.Fatalf("unchanged set returned an update: %s", raw)
+	}
 	transport.block.Store(true)
 	jobCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	done := make(chan struct{})
-	go func() { defer close(done); m.syncDue(jobCtx) }()
+	result := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		defer close(done)
+		result <- serve(jobCtx, http.MethodPost, appPath+"/sync", "")
+	}()
 	t.Cleanup(func() { cancel(); <-done })
 	select {
 	case <-transport.started:
 	case <-jobCtx.Done():
-		t.Fatal("re-enabled worker did not pick up the saved application")
+		t.Fatal("explicit check never contacted MediUX")
 	}
 	toggle(true)
 	select {
 	case <-done:
-		if jobCtx.Err() != nil {
-			t.Fatal("provider request stopped only after its deadline")
+		if out := <-result; out.Code != http.StatusConflict || !bytes.Contains(out.Body.Bytes(), []byte(`"code":"disabled"`)) {
+			t.Fatalf("disabled in-flight check: %d %s", out.Code, out.Body)
 		}
 	case <-jobCtx.Done():
 		t.Fatal("turning MediUX off did not cancel the active provider request")
 	}
+	transport.block.Store(false)
+	transport.replacement.Store(true)
+	toggle(false)
+	images := transport.imageCalls.Load()
+	var update struct {
+		Changed         int
+		ChangedAssetIDs []string
+		Preview         struct {
+			PreviewID string
+			Assets    []struct{ ID string }
+		}
+	}
+	raw := request(http.MethodPost, appPath+"/sync", "", http.StatusOK)
+	if err := json.Unmarshal(raw, &update); err != nil || update.Changed != 1 || len(update.ChangedAssetIDs) != 1 ||
+		update.Preview.PreviewID == "" || len(update.Preview.Assets) != 1 || update.ChangedAssetIDs[0] != update.Preview.Assets[0].ID {
+		t.Fatalf("update did not return an actionable preview: %s (%v)", raw, err)
+	}
+	if transport.imageCalls.Load() != images {
+		t.Fatal("checking for updates downloaded artwork")
+	}
 	assertPoster()
+	toggle(true)
 	request(http.MethodPatch, appPath, `{"skipTitleOverlays":true}`, http.StatusOK)
 	request(http.MethodPost, appPath+"/revert", `{}`, http.StatusOK)
 }

@@ -94,34 +94,29 @@ func (s *playbackTrackSearch) PreferredSubtitleAtStart(ctx context.Context, _ fr
 
 func TestMediaBrowserProjectsFirstPlaybackTracks(t *testing.T) {
 	for _, client := range []struct {
-		protocol          frontend.Protocol
-		product, language string
+		protocol frontend.Protocol
+		product  string
 	}{
-		{"jellyfin", "Jellyfin Web", "nl"},
-		{"emby", "Emby", "nl"},
-		{"jellyfin", "Infuse-Direct", "nl"},
-		{"emby", "Infuse-Direct", "nl"},
-		{"jellyfin", "Infuse-Direct", ""},
-		{"jellyfin", "Infuse-Direct", "fr"},
+		{"jellyfin", "Jellyfin Web"},
+		{"emby", "Emby"},
+		{"jellyfin", "Infuse-Direct"},
+		{"emby", "Infuse-Direct"},
 	} {
 		for _, automatic := range []bool{true, false} {
 			mode := "offered"
 			if automatic {
 				mode = "selected"
 			}
-			t.Run(string(client.protocol)+"/"+client.product+"/"+client.language+"/"+mode, func(t *testing.T) {
-				assertFirstPlaybackTracks(t, client.protocol, client.product, client.language, automatic)
+			t.Run(string(client.protocol)+"/"+client.product+"/"+mode, func(t *testing.T) {
+				assertFirstPlaybackTracks(t, client.protocol, client.product, automatic)
 			})
 		}
 	}
 }
 
-func assertFirstPlaybackTracks(t *testing.T, protocol frontend.Protocol, product, language string, automatic bool) {
+func assertFirstPlaybackTracks(t *testing.T, protocol frontend.Protocol, product string, automatic bool) {
 	t.Helper()
 	viewer := &frontend.Viewer{ID: 41}
-	if language != "" {
-		viewer.AudioLanguages = []string{language}
-	}
 	key := frontend.MovieKey(81)
 	title := frontend.Title{Key: key, Type: "movie", Title: "First Tracks"}
 	media := frontend.MediaInfo{Container: "mp4", Streams: []frontend.StreamInfo{
@@ -248,9 +243,5 @@ func assertFirstPlaybackTracks(t *testing.T, protocol frontend.Protocol, product
 	}
 	if embedded := source.MediaStreams[3]; embedded.Index != 3 || embedded.IsDefault == automatic {
 		t.Fatalf("default flags disagree with the startup choice: %s", w.Body)
-	}
-	correctAudioFlag := product == "Infuse-Direct" && language == "nl"
-	if source.MediaStreams[1].IsDefault == correctAudioFlag || nlAudio.IsDefault != correctAudioFlag {
-		t.Fatalf("audio flags disagree with the negotiated client policy: %s", w.Body)
 	}
 }

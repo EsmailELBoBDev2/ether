@@ -39,6 +39,9 @@ const (
 	playCreditCap             = 4096
 	personalIdentityTTL       = 30 * time.Second
 	personalConfigurationWait = 250 * time.Millisecond
+	// personalFolderWait bounds a read of one folder that has to wait for the
+	// shared build. It leaves room in the listener's 15 second page budget.
+	personalFolderWait = 10 * time.Second
 )
 
 // personalHandleDelay waits out a Swiftfin home burst (Latest per view, then
@@ -107,8 +110,9 @@ type personalIdentitySlot struct {
 	at      time.Time
 	gen     personalHomeStamp
 	shelves []personalShelf
-	// pending marks a load that ended while deferred work was unfinished.
-	// It holds no shelves and stands until that work settles (epoch).
+	// pending marks a load that ended while deferred work was unfinished. It
+	// stands until that work settles (epoch). Its shelves are not a complete
+	// list and only answer reads of one folder (heldPersonalShelves).
 	pending bool
 	epoch   uint64
 }
@@ -293,7 +297,8 @@ func (i *instance) fillPersonalShelvesLocked(key string, gen personalHomeStamp, 
 				if i.personal.loaded == nil {
 					i.personal.loaded = map[string]personalIdentitySlot{}
 				}
-				i.personal.loaded[key] = personalIdentitySlot{at: time.Now(), gen: gen, pending: true, epoch: epoch}
+				held := i.withHeldShelvesLocked(key, gen, shelves)
+				i.personal.loaded[key] = personalIdentitySlot{at: time.Now(), gen: gen, shelves: held, pending: true, epoch: epoch}
 				i.personal.mu.Unlock()
 				return nil
 			}
@@ -894,8 +899,8 @@ func personalCollectionType(titles []frontend.Title) string {
 	return "movies"
 }
 
-func (i *instance) personalByNumber(r *http.Request, v *frontend.Viewer, number int64) (personalShelf, bool) {
-	for _, shelf := range i.loadedPersonalShelves(r.Context(), v, device(r)) {
+func findPersonalShelf(shelves []personalShelf, number int64) (personalShelf, bool) {
+	for _, shelf := range shelves {
 		if shelf.number == number {
 			return shelf, true
 		}
@@ -903,10 +908,83 @@ func (i *instance) personalByNumber(r *http.Request, v *frontend.Viewer, number 
 	return personalShelf{}, false
 }
 
-// loadedPersonalShelves shares one detached build between Home and shelf reads.
-// A shelf read waits briefly; the next request reads the finished build.
-func (i *instance) loadedPersonalShelves(ctx context.Context, v *frontend.Viewer, dev frontend.Device) []personalShelf {
-	return i.loadedPersonalShelvesWithin(ctx, v, dev, personalConfigurationWait)
+// personalByNumber reads one folder with its titles. While a build runs it
+// answers from the titles of the last one, and a folder without any waits for
+// the build: an empty page would tell the client the folder has nothing in it.
+func (i *instance) personalByNumber(r *http.Request, v *frontend.Viewer, number int64) (personalShelf, bool) {
+	read := func(ctx context.Context, wait time.Duration) (shelf personalShelf, found, current bool) {
+		shelves := i.loadedPersonalShelvesWithin(ctx, v, device(r), wait)
+		current = shelves != nil
+		if !current {
+			shelves = i.heldPersonalShelves(ctx, v, device(r))
+		}
+		shelf, found = findPersonalShelf(shelves, number)
+		return shelf, found, current
+	}
+	shelf, found, current := read(r.Context(), personalConfigurationWait)
+	// A Home build holds one of the few slots the shelf build needs too, so it
+	// waits before it takes its slot (buildMediaHome).
+	if found || current || frontend.FullHomeBuild(r.Context()) {
+		return shelf, found
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), personalFolderWait)
+	defer cancel()
+	err := frontend.DuringPublicationWait(ctx, func() error {
+		// The first build may have started before the change that made this
+		// read miss. The next one starts after it.
+		for range 2 {
+			if shelf, found, current = read(ctx, 0); found || current {
+				break
+			}
+		}
+		return nil
+	})
+	return shelf, found && err == nil
+}
+
+// personalFolderByNumber reads a folder's identity. Clients keep folder ids,
+// so one in the viewer's last list answers from it while a newer list builds.
+func (i *instance) personalFolderByNumber(r *http.Request, v *frontend.Viewer, number int64) (personalShelf, bool) {
+	shelves, _ := i.previousPersonalShelves(r.Context(), v, device(r))
+	if shelf, ok := findPersonalShelf(shelves, number); ok {
+		return shelf, true
+	}
+	return i.personalByNumber(r, v, number)
+}
+
+// heldPersonalShelves are the shelves of this device's last build, finished or
+// not, while the viewer's policy is still the one they were read under. They
+// can be out of date or incomplete, so they never answer the folder list.
+func (i *instance) heldPersonalShelves(ctx context.Context, v *frontend.Viewer, dev frontend.Device) []personalShelf {
+	if v == nil {
+		return nil
+	}
+	policy := i.policyGeneration(ctx)
+	i.personal.mu.Lock()
+	slot := i.personal.loaded[personalCacheKey(string(i.protocol), v, dev, i.personalConfig())]
+	i.personal.mu.Unlock()
+	if slot.gen.policy != policy {
+		return nil
+	}
+	return cloneLoaded(slot.shelves)
+}
+
+// withHeldShelvesLocked adds to an incomplete load the listed folders it is
+// missing, with the titles of the load before it.
+func (i *instance) withHeldShelvesLocked(key string, gen personalHomeStamp, shelves []personalShelf) []personalShelf {
+	held := cloneLoaded(shelves)
+	last := i.personal.loaded[key]
+	if last.gen.policy != gen.policy {
+		return held
+	}
+	listed := i.personal.items[key].shelves
+	for _, shelf := range last.shelves {
+		_, read := findPersonalShelf(shelves, shelf.number)
+		if _, ok := findPersonalShelf(listed, shelf.number); ok && !read {
+			held = append(held, shelf)
+		}
+	}
+	return held
 }
 
 // layoutPersonalShelves reads the shelves that define a client's Home layout:
@@ -965,8 +1043,9 @@ func (i *instance) previousPersonalShelves(ctx context.Context, v *frontend.View
 	return cloneShelves(saved), true
 }
 
-// loadedPersonalShelvesWithin waits up to wait for an unfinished build, or
-// until it finishes when wait is zero.
+// loadedPersonalShelvesWithin shares one detached build between Home and
+// shelf reads, and returns nil when it has no current one. It waits up to wait
+// for an unfinished build, or until it finishes when wait is zero.
 func (i *instance) loadedPersonalShelvesWithin(ctx context.Context, v *frontend.Viewer, dev frontend.Device, wait time.Duration) []personalShelf {
 	cfg := i.personalConfig()
 	if v == nil || i.host.Experience == nil || dev.ID == "" {
@@ -1079,13 +1158,12 @@ func (i *instance) prependPersonalViews(r *http.Request, v *frontend.Viewer, ite
 }
 
 func (i *instance) writePersonalFolder(w http.ResponseWriter, r *http.Request, v *frontend.Viewer, number int64) {
-	for _, shelf := range i.loadedPersonalShelves(r.Context(), v, device(r)) {
-		if shelf.number == number {
-			i.replyItems(w, r, i.personalFolder(r, v, shelf))
-			return
-		}
+	shelf, ok := i.personalFolderByNumber(r, v, number)
+	if !ok {
+		http.NotFound(w, r)
+		return
 	}
-	http.NotFound(w, r)
+	i.replyItems(w, r, i.personalFolder(r, v, shelf))
 }
 
 func personalShelfKeys(shelf personalShelf) []frontend.RatingKey {

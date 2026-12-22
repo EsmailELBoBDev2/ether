@@ -277,6 +277,11 @@ func (i *instance) buildMediaHome(parent context.Context, r *http.Request, next 
 		close(f.updated)
 		c.mu.Unlock()
 	}()
+	if v, _, err := i.viewer(r); err == nil && v != nil {
+		// A personal folder's page waits for the shelf build here. Waiting with
+		// a slot taken could leave the shelf build without one.
+		i.personalFacetShelf(r, v)
+	}
 	ctx, finish, ok := frontend.StartHomeBuild(parent, func(row string) {
 		if i.host.Log != nil {
 			i.host.Log.Warn("Home took too long to build", "protocol", i.protocol, "route", r.URL.Path, "row", row, "problem", "home-build-timeout")

@@ -1,7 +1,7 @@
 import { Button, Checkbox, SearchSelect } from "@braedonsaunders/appkit-ui";
 import { ArrowDown, ArrowUp, Plus, Trash2 } from "lucide-react";
 import { useId } from "react";
-import { ColorPicker } from "../../../components/ColorPicker";
+import { ColorPicker, NativeColorPicker } from "../../../components/ColorPicker";
 import { ScrubNumber } from "../../../components/studio";
 import { t } from "../../../i18n";
 import { searchSelectLabels } from "../../../i18n/appkit-labels";
@@ -642,6 +642,7 @@ function FieldControl({
                 label={current || t("Custom")}
                 value={current || "#ffffff"}
                 onChange={set}
+                disabled={disabled}
               />
             ) : null}
           </div>
@@ -763,31 +764,25 @@ function FieldControl({
                   onChange={(from) => setBand(i, { from: Math.round(from) })}
                 />
               </div>
-              <label className="flex h-8 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md border border-border bg-surface px-2 text-xs text-fg">
-                <input
-                  type="color"
-                  value={band.color}
-                  disabled={disabled}
-                  aria-label={t("Colour from score {score}", { score: String(band.from) })}
-                  onChange={(e) => setBand(i, { color: e.currentTarget.value })}
-                  className="size-5 shrink-0 cursor-pointer rounded border-0 bg-transparent p-0"
-                />
-                <span className="truncate font-mono">{band.color}</span>
-              </label>
+              <NativeColorPicker
+                className="flex-1 font-mono"
+                label={band.color}
+                ariaLabel={t("Colour from score {score}", { score: String(band.from) })}
+                value={band.color}
+                disabled={disabled}
+                onChange={(color) => setBand(i, { color })}
+              />
               {withEnd ? (
-                <label className="flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-border bg-surface px-1.5 text-[11px] text-fg-muted">
-                  <span>{t("to")}</span>
-                  <input
-                    type="color"
-                    value={band.end ?? band.color}
-                    disabled={disabled}
-                    aria-label={t("Bar end colour from score {score}", {
-                      score: String(band.from),
-                    })}
-                    onChange={(e) => setBand(i, { end: e.currentTarget.value })}
-                    className="size-5 shrink-0 cursor-pointer rounded border-0 bg-transparent p-0"
-                  />
-                </label>
+                <NativeColorPicker
+                  className="shrink-0"
+                  label={t("to")}
+                  ariaLabel={t("Bar end colour from score {score}", {
+                    score: String(band.from),
+                  })}
+                  value={band.end ?? band.color}
+                  disabled={disabled}
+                  onChange={(end) => setBand(i, { end })}
+                />
               ) : null}
               <button
                 type="button"

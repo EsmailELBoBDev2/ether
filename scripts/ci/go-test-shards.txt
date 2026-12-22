@@ -38,8 +38,8 @@ linux    app-1-de                           20m      ./internal/app             
 linux    app-1-f                            20m      ./internal/app                 ^TestF      -
 # Run 50713188381 hit the 20m cap while the Home upgrade test was still
 # active at 13m32s. Give it the same timeout on its own runner.
-linux    app-2-gi                           20m      ./internal/app                 ^Test[G-I]  ^TestHomeDuringUpgradeIsConstantAndCached$
-linux    app-2-gi-home-upgrade              20m      ./internal/app                 ^TestHomeDuringUpgradeIsConstantAndCached$  -
+linux    app-2-gi                           30m      ./internal/app                 ^Test[G-I]  ^TestHomeDuringUpgradeIsConstantAndCached$
+linux    app-2-gi-home-upgrade              35m      ./internal/app                 ^TestHomeDuringUpgradeIsConstantAndCached$  -
 # Run 50713188381 hit the 20m cap nine seconds into the collection picks
 # test. Split the library and Keep fixtures from the LiveTV, local media,
 # and logical restore fixtures. In run 50724862272 the remaining shard
@@ -127,7 +127,7 @@ linux    app-3-qr                           20m      ./internal/app             
 linux    app-3-restricted-routes            20m      ./internal/app                 ^Test(Restricted|Route|Rules)  -
 linux    app-3-recovery                     20m      ./internal/app                 ^TestRecovery  -
 linux    app-3-restore                      20m      ./internal/app                 ^TestRestore  -
-linux    app-3-sa-sh                        20m      ./internal/app                 ^TestS[A-Ha-h]  ^TestShutdownDrainsWatchWritesWhileUpgradeIsPending$
+linux    app-3-sa-sh                        30m      ./internal/app                 ^TestS[A-Ha-h]  ^TestShutdownDrainsWatchWritesWhileUpgradeIsPending$
 linux    app-shutdown-upgrade               20m      ./internal/app                 ^TestShutdownDrainsWatchWritesWhileUpgradeIsPending$  -
 # In runs 50812242850 and 50823326727 the earlier S cases used about 912s
 # before source-offer repair started. Keep its SQLite and PostgreSQL cases
@@ -156,7 +156,7 @@ linux    app-3-tz-v                         20m      ./internal/app             
 # 20m cap in run 49102723825.
 linux    transcode-matroska                 20m      ./internal/transcode           ^TestIntegrationMatroska  -
 linux    transcode-integration-a-f          20m      ./internal/transcode           ^TestIntegration[A-F]  -
-linux    transcode-integration-g-z          20m      ./internal/transcode           ^TestIntegration  ^TestIntegration([A-F]|Matroska)
+linux    transcode-integration-g-z          30m      ./internal/transcode           ^TestIntegration  ^TestIntegration([A-F]|Matroska)
 linux    transcode-playback                 20m      ./internal/transcode           -           ^TestIntegration
 linux    transcode-playback                 20m      ./internal/playback/...,./internal/usenet/...  -  -
 

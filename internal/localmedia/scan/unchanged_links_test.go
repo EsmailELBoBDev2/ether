@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -91,7 +92,11 @@ func TestPollLeavesUnchangedLinksAlone(t *testing.T) {
 	if r, followed := l.poll(); followed != 3 || len(r.Changes) != 4 {
 		t.Fatalf("first scan followed %d links and found %v", followed, r.Changes)
 	}
-	if r, followed := l.poll(); followed != 0 || len(r.Changes) != 0 || r.FilesSeen != 4 {
+	want := 0
+	if runtime.GOOS == "windows" {
+		want = 3 // every link keeps the full check there
+	}
+	if r, followed := l.poll(); followed != want || len(r.Changes) != 0 || r.FilesSeen != 4 {
 		t.Fatalf("a poll without changes followed %d links, saw %d files and reports %v", followed, r.FilesSeen, r.Changes)
 	}
 	// A folder that is no longer allowed is noticed although no file changed.

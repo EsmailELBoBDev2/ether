@@ -1500,10 +1500,6 @@ func (p *pool) withConnAttempts(ctx context.Context, prio core.Priority, attempt
 		if startup && c.bodyStarted {
 			reused = false // a socket that sent a BODY didn't fail from idle reuse
 		}
-		if err == errBodyRaceSettled {
-			p.put(c, prio)
-			return err
-		}
 		if err != nil && context.Cause(ctx) == errPrefetchYield {
 			p.put(c, prio)
 			return errPlaybackCheckDeferred

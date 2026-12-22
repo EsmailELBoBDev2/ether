@@ -16,8 +16,8 @@ const (
 	// startupRaceAfter is how many providers must have refused the article,
 	// in this pass or remembered from a recent one, to start the race.
 	startupRaceAfter = 1
-	// Bound the wait for a provider to start sending. The winner is read
-	// to the end like any other BODY.
+	// Bound the wait for a provider to start a BODY. Bodies already underway
+	// keep the pool's normal command and idle deadlines.
 	startupRaceTimeout = 3 * time.Second
 )
 
@@ -34,8 +34,8 @@ type raceMiss struct {
 }
 
 // raceOutcome is what the asked providers answered to BODY. Only their own
-// "no such article" is a miss. Errors, silence and answers that came after
-// the winner are undecided: the ordinary loop asks those providers itself.
+// "no such article" is a miss. Errors and silence remain undecided for the
+// ordinary loop.
 type raceOutcome struct {
 	asked   int
 	missing []raceMiss
@@ -52,9 +52,9 @@ type raceAnswer struct {
 }
 
 // startupBodyRace asks unmetered providers with spare capacity for an
-// opening BODY. The first sender wins. A skipped provider remains for the
-// normal loop, as does one that did not give a definitive reply.
-func (f *Fetcher) startupBodyRace(ctx context.Context, id string, groups []string, prio core.Priority, rest []*pool, known []string) (out raceOutcome) {
+// opening BODY. The first complete, validated article wins. A skipped
+// provider remains for the normal loop.
+func (f *Fetcher) startupBodyRace(ctx context.Context, id string, groups []string, prio core.Priority, rest []*pool, known []string, live *hedgeRace) (out raceOutcome) {
 	var admitted []*pool
 	for _, p := range rest {
 		if p.cfg.Backfill || p.cfg.Metered || slices.Contains(known, p.key) ||
@@ -72,7 +72,7 @@ func (f *Fetcher) startupBodyRace(ctx context.Context, id string, groups []strin
 		p.mu.Unlock()
 		admitted = append(admitted, p)
 	}
-	if len(admitted) < 2 {
+	if len(admitted) < 2 || !live.beginRefusalRace() {
 		for _, p := range admitted {
 			p.sem.Release(prio)
 			p.bodyWG.Done()
@@ -81,34 +81,37 @@ func (f *Fetcher) startupBodyRace(ctx context.Context, id string, groups []strin
 	}
 	out.asked = len(admitted)
 	started := time.Now()
-	// A loser still waiting for its reply finishes on its own within the
-	// timeout, so its connection stays usable.
 	base, cancelAll := context.WithCancel(context.WithoutCancel(ctx))
 	stopCaller := context.AfterFunc(ctx, cancelAll)
 	defer stopCaller()
 
 	var mu sync.Mutex
-	var winner *pool
-	expired := false
-	cancels := map[*pool]context.CancelFunc{}
-	claim := func(p *pool) bool {
-		mu.Lock()
-		defer mu.Unlock()
-		if winner == p {
-			return true // the pool retried the winner on another connection
+	var lead *pool
+	var report func(int)
+	if progress := core.SourceProgressFrom(ctx); progress != nil && progress.Received != nil {
+		advanced := 0
+		report = func(total int) {
+			mu.Lock()
+			defer mu.Unlock()
+			// Advance by the furthest read of this article. Several
+			// providers may be reporting the same bytes.
+			if total > advanced && base.Err() == nil {
+				progress.Received(total - advanced)
+				advanced = total
+			}
 		}
-		if winner != nil || expired {
-			return false
-		}
-		winner = p
-		return true
 	}
+	type attempt struct {
+		cancel  context.CancelFunc
+		started bool
+	}
+	attempts := make([]*attempt, 0, out.asked)
 	answers := make(chan raceAnswer, out.asked)
 	var wg sync.WaitGroup
-	mu.Lock()
 	for _, p := range admitted {
 		rctx, cancel := context.WithCancel(base)
-		cancels[p] = cancel
+		state := &attempt{cancel: cancel}
+		attempts = append(attempts, state)
 		wg.Go(func() {
 			defer p.bodyWG.Done()
 			defer cancel()
@@ -117,20 +120,24 @@ func (f *Fetcher) startupBodyRace(ctx context.Context, id string, groups []strin
 			a := raceAnswer{p: p}
 			begin := func() bool {
 				a.started = true
-				return claim(p)
+				mu.Lock()
+				defer mu.Unlock()
+				state.started = true
+				if lead == nil {
+					lead = p
+				}
+				return lead == p
 			}
-			a.part, a.err = f.raceBody(rctx, p, id, groups, prio, begin)
+			a.part, a.err = f.raceBody(rctx, p, id, groups, prio, begin, report)
 			answers <- a
 		})
 	}
-	mu.Unlock()
 	timeout := time.AfterFunc(startupRaceTimeout, func() {
 		mu.Lock()
 		defer mu.Unlock()
-		expired = true
-		for p, cancel := range cancels {
-			if p != winner {
-				cancel()
+		for _, state := range attempts {
+			if !state.started {
+				state.cancel()
 			}
 		}
 	})
@@ -166,6 +173,9 @@ func (f *Fetcher) startupBodyRace(ctx context.Context, id string, groups []strin
 			note(a)
 			if a.err == nil {
 				out.winner, out.part = a.p, a.part
+				mu.Lock()
+				cancelAll()
+				mu.Unlock()
 			}
 		}
 		if out.winner != nil {
@@ -224,14 +234,14 @@ func (p *pool) startupConn(ctx context.Context, prio core.Priority, preferFresh 
 	return c, nil
 }
 
-func (f *Fetcher) raceBody(ctx context.Context, p *pool, id string, groups []string, prio core.Priority, begin func() bool) (*yenc.Part, error) {
+func (f *Fetcher) raceBody(ctx context.Context, p *pool, id string, groups []string, prio core.Priority, begin func() bool, report func(int)) (*yenc.Part, error) {
 	start := time.Now()
 	var part *yenc.Part
 	var refusal error
 	var wire int64
-	first, bodyStarted, selected := true, false, false
+	first, bodyStarted, retry := true, false, false
 	err := p.withConnAttempts(ctx, prio, 2, true, func(preferFresh bool) (*Conn, error) {
-		if !first && (!selected || p.spare(prio, time.Time{}) <= 0 || !p.sem.TryAcquire(prio)) {
+		if !first && (!retry || p.spare(prio, time.Time{}) <= 0 || !p.sem.TryAcquire(prio)) {
 			return nil, errHedgeDialSkipped
 		}
 		first = false
@@ -245,7 +255,7 @@ func (f *Fetcher) raceBody(ctx context.Context, p *pool, id string, groups []str
 		}
 		before := c.wireBytes()
 		defer func() { wire += c.wireBytes() - before }()
-		br, err := c.body(ctx, id, nil, nil)
+		br, err := c.body(ctx, id, func() bool { return ctx.Err() != nil }, p.canDrainBody)
 		if err != nil {
 			if errors.Is(err, ErrNoSuchArticle) {
 				refusal = err
@@ -253,25 +263,20 @@ func (f *Fetcher) raceBody(ctx context.Context, p *pool, id string, groups []str
 			return err
 		}
 		bodyStarted = true
-		if !begin() {
-			_ = br.Close() // drain unmetered losers without blaming the provider
-			return errBodyRaceSettled
-		}
-		selected = true
-		if progress := core.SourceProgressFrom(ctx); progress != nil && progress.Received != nil {
-			c.wireConn.onRead = progress.Received
-			defer func() { c.wireConn.onRead = nil }()
-			if buffered := c.r.Buffered(); buffered > 0 {
-				progress.Received(buffered)
+		retry = begin() // only the leading pool can retry a broken socket
+		if report != nil {
+			total := c.r.Buffered()
+			c.wireConn.onRead = func(n int) {
+				total += n
+				report(total)
 			}
+			defer func() { c.wireConn.onRead = nil }()
+			report(total)
 		}
 		limit := articleDecodeLimit(ctx)
 		part, err = c.decodeOpen(ctx, id, br, &yenc.DecodeOptions{MaxSize: articleDecodeSize(p.o.MaxArticleSize, limit)})
 		return articleDecodeError(err, p.o.MaxArticleSize, limit)
 	})
-	if err == errBodyRaceSettled {
-		return nil, err
-	}
 	// Cancellation can supersede a command's error in the pool, but a
 	// parsed BODY refusal is still evidence about this provider.
 	if refusal != nil {

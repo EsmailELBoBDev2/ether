@@ -13,11 +13,37 @@ import (
 // errLibraryDecodeUnsupported refuses a source this host cannot show correctly.
 var errLibraryDecodeUnsupported = errors.New("transcode: this source cannot be converted for a channel here")
 
-// hdrVideo reports a picture that needs converting for an SDR channel. The base
-// layer is what is decoded, so Dolby Vision over an SDR base is not HDR here.
-func hdrVideo(v *core.StreamInfo) bool {
-	return v != nil && (v.ColorTransfer == "smpte2084" || v.ColorTransfer == "arib-std-b67" ||
-		v.DolbyVision && v.ColorTransfer != "bt709")
+// channelBaseRange is the range of the picture that is decoded: "sdr", "hdr10"
+// or "hlg". For Dolby Vision that is its base layer. ok is false when there is
+// no usable base, or nobody knows what it is.
+func channelBaseRange(v *core.StreamInfo) (base string, ok bool) {
+	if v.DolbyVision {
+		base = core.DolbyVisionBaseRange(v)
+		return base, base != ""
+	}
+	switch v.ColorTransfer {
+	case "smpte2084":
+		return "hdr10", true
+	case "arib-std-b67":
+		return "hlg", true
+	}
+	return "sdr", true
+}
+
+// taggedBase states the base layer's colours for a file that does not.
+func taggedBase(v *core.StreamInfo, base string) string {
+	switch v.ColorTransfer {
+	case "", "unknown", "unspecified":
+	default:
+		return ""
+	}
+	switch base {
+	case "hdr10":
+		return "setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc"
+	case "hlg":
+		return "setparams=color_primaries=bt2020:color_trc=arib-std-b67:colorspace=bt2020nc"
+	}
+	return ""
 }
 
 // libraryDecode is how an indexed library source beyond the ordinary channel
@@ -35,11 +61,11 @@ func planLibraryDecode(st *hardwareState, r DecoderRequest) (libraryDecode, erro
 	if v == nil {
 		return libraryDecode{}, errLibraryDecodeUnsupported
 	}
-	hdr := hdrVideo(v)
-	if v.DolbyVision && core.EffectiveDolbyVisionProfile(v) == 5 {
-		// Profile 5 has no HDR10 or SDR base; its colours need the Dolby data.
+	base, ok := channelBaseRange(v)
+	if !ok {
 		return libraryDecode{}, errLibraryDecodeUnsupported
 	}
+	hdr := base != "sdr"
 	plan := libraryDecode{route: AccelNone, threads: softwareThreadBudget(v.Width, v.Height, max(1, int(cpuCoresAllowed())))}
 	if st.hw.Name != "" && st.hw.Name != AccelNone && !r.SoftwareDecode {
 		if route := liveDecodeRouteFor(st, v); route != "" {
@@ -64,7 +90,11 @@ func planLibraryDecode(st *hardwareState, r DecoderRequest) (libraryDecode, erro
 			}
 		}
 	}
-	chain := append([]string(nil), plan.graph.filters...)
+	var chain []string
+	if tags := taggedBase(v, base); tags != "" && hdr {
+		chain = append(chain, tags)
+	}
+	chain = append(chain, plan.graph.filters...)
 	if len(plan.graph.input) == 0 || plan.graph.cpuScale {
 		w, h := liveFit(r.Format)
 		chain = append(chain, "scale=w="+w+":h="+h)

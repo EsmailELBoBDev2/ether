@@ -143,3 +143,66 @@ func TestUHDSourceFallsBackToTheProcessor(t *testing.T) {
 		}
 	}
 }
+
+// Only an encoder that does not run may cost other viewers their 4K channels.
+func TestCancelledOrBusyUHDStartDoesNotTurnUHDOff(t *testing.T) {
+	for name, failure := range map[string]error{"cancelled": context.Canceled, "no free encoder": transcode.ErrTooManyTranscodes} {
+		runner := &refusingUHDRunner{mvSeqRunner: &mvSeqRunner{segment: 2 * time.Second, readyIndex: true}, failure: failure}
+		tc := &uhdTranscoder{plays: true}
+		tc.hw, tc.cores, tc.measured, tc.runner = uhdHardware, 8, uhdMeasured(2.4), runner
+		s := testService(t, Options{Transcoder: tc})
+		c, err := s.SaveChannel(t.Context(), Channel{Name: "UHD", Number: "94", Kind: "virtual", OffAir: true, Enabled: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		if errors.Is(failure, context.Canceled) {
+			runner.cancel = cancel
+		}
+		first := &session{info: SessionInfo{ID: "a", Channel: c}, user: core.User{ID: 1, IsOwner: true}}
+		if err := s.startBroadcast(ctx, first); err == nil {
+			first.broadcast.close()
+			s.broadcasts.invalidate(c.ID, false)
+		}
+		cancel()
+		if s.uhdFailed.Load() {
+			t.Fatalf("%s: turned 4K off for everyone", name)
+		}
+		runner.failure = nil
+		second := &session{info: SessionInfo{ID: "b", Channel: c}, user: core.User{ID: 2, IsOwner: true}}
+		if err := s.startBroadcast(t.Context(), second); err != nil {
+			t.Fatalf("%s: the next tune failed: %v", name, err)
+		}
+		if got := second.broadcast.broadcast.format.Height; got != 2160 {
+			t.Errorf("%s: the next tune got %dp, want 4K", name, got)
+		}
+		second.broadcast.close()
+	}
+}
+
+type refusingUHDRunner struct {
+	*mvSeqRunner
+	failure error
+	cancel  context.CancelFunc
+}
+
+func (r *refusingUHDRunner) StartEncoder(ctx context.Context, req transcode.EncoderRequest) (transcode.ContinuousEncoder, error) {
+	if r.failure != nil && req.Decision.MaxHeight > 1080 {
+		if r.cancel != nil {
+			r.cancel()
+		}
+		return nil, r.failure
+	}
+	return r.mvSeqRunner.StartEncoder(ctx, req)
+}
+
+type smallMemoryTranscoder struct{ pictureTranscoder }
+
+func (*smallMemoryTranscoder) UHDChannelMemory() bool { return false }
+
+func TestUHDChannelNeedsMemoryNow(t *testing.T) {
+	tc := &smallMemoryTranscoder{pictureTranscoder{hw: uhdHardware, cores: 8, measured: uhdMeasured(2.4)}}
+	if p := testService(t, Options{Transcoder: tc}).newLibraryPicture(true, true); p.height != 1080 || p.limit != core.ChannelPictureMemory || p.grant == nil {
+		t.Fatalf("picture with too little memory = %dp limit %q", p.height, p.limit)
+	}
+}

@@ -179,6 +179,10 @@ func (s *Service) uhdLibraryPicture(p *libraryPicture, measured transcode.Channe
 	if !viewer || s.uhdFailed.Load() {
 		return false
 	}
+	if room, ok := s.transcoder().(interface{ UHDChannelMemory() bool }); ok && !room.UHDChannelMemory() {
+		p.limit, p.reason = core.ChannelPictureMemory, pictureReason(core.ChannelPictureMemory, 0)
+		return false
+	}
 	full := *p
 	if !s.reserveLibraryPicture(&full, 2160) {
 		return false

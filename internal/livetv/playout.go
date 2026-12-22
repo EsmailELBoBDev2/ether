@@ -70,6 +70,7 @@ type session struct {
 	broadcastPolicy      broadcastViewerPolicy
 	broadcastPolicyRead  uint64
 	broadcast            *broadcastLease
+	noUHD                bool // this session's 4K start failed; it gets 1080p
 	ephemeral            bool
 	allowCheck           func(context.Context, *core.User) error
 	direct               *directStreamState

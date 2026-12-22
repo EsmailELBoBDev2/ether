@@ -59,7 +59,7 @@ func fakeIdentity(m *Manager, first channelIdentity) func(channelIdentity) {
 }
 
 func storedCheck(speed float64, checked string) ChannelCapability {
-	return ChannelCapability{Cores: hoststat.CPUAllowance().Cores, Checked: checked, Tiers: []ChannelTier{{Codec: "h264", Height: 1080, Speed: speed, Cores: 0.5}}}
+	return ChannelCapability{Cores: hoststat.CPUAllowance().Cores, Checked: checked, UHD: uhdCheckVersion, Tiers: []ChannelTier{{Codec: "h264", Height: 1080, Speed: speed, Cores: 0.5}}}
 }
 
 func TestStoredChannelCheckFollowsTheHardware(t *testing.T) {
@@ -194,3 +194,33 @@ type failingRunner struct{ err error }
 
 func (r failingRunner) Run(context.Context, Command) error { return r.err }
 func (r failingRunner) Start(Command) (Process, error)     { return nil, r.err }
+
+// Adding the 4K part must not cost a server the 1080p result it already has.
+func TestOlderCheckStaysInUseWhileUHDIsMeasured(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "channel-capability.json")
+	old := storedCheck(9, "release 1")
+	old.UHD = 0 // written before the 4K part existed
+	if err := WriteCapabilityCache(path, channelCheckFormat, fmt.Sprintf("card/channel-%d", channelCheckVersion), old); err != nil {
+		t.Fatal(err)
+	}
+	m, _, _ := ledgerManager(8)
+	m.log = slog.New(slog.DiscardHandler)
+	id := channelIdentity{hardware: "card", check: "release 1"}
+	m.channelCheck.identity = func() channelIdentity { return id }
+	during := false
+	m.channelCheck.measure = func(context.Context) (ChannelCapability, error) {
+		c, ok := m.ChannelCapability()
+		verdict, _ := c.Judge("h264", 1080)
+		during = ok && verdict == ChannelFast
+		return storedCheck(9, ""), nil
+	}
+	if !m.settleChannelCheck(t.Context(), path, id, false) || !during {
+		t.Fatalf("1080p was usable during the 4K check: %v", during)
+	}
+	if n := m.channelCheck.runs.Load(); n != 1 {
+		t.Fatalf("%d checks, want one", n)
+	}
+	if !m.settleChannelCheck(t.Context(), path, id, false) || m.channelCheck.runs.Load() != 1 {
+		t.Fatal("measured again with a complete result")
+	}
+}

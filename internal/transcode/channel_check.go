@@ -21,7 +21,11 @@ const ChannelSpeedNeeded = 1.4
 
 // channelCheckVersion changes when the measured pipeline does, so a stored
 // result is measured again after an update.
-const channelCheckVersion = 2
+const channelCheckVersion = 1
+
+// uhdCheckVersion is the same for the 4K part alone. Another one repeats the
+// check while the smaller pictures' results stay in use.
+const uhdCheckVersion = 1
 
 // channelCheckFormat changes when the stored result's layout does.
 const channelCheckFormat = 1
@@ -42,6 +46,7 @@ type ChannelCapability struct {
 	// Checked is the full identity of the check, which includes the Ether
 	// release. Another one asks for a new check; the result stays usable.
 	Checked string `json:"checked"`
+	UHD     int    `json:"uhd,omitempty"` // version of the 4K part, 0 before there was one
 }
 
 // Tier returns the result for one picture height.
@@ -208,7 +213,7 @@ func (m *Manager) settleChannelCheck(ctx context.Context, path string, id channe
 	usable := err == nil && !retest && storedKey == key && len(stored.Tiers) > 0 && stored.Cores <= hoststat.CPUAllowance().Cores*1.05
 	if usable && m.channelIdentity().hardware == id.hardware {
 		m.channelCheck.result.Store(&verifiedCapability{id.hardware, stored})
-		if stored.Checked == id.check {
+		if stored.Checked == id.check && stored.UHD == uhdCheckVersion {
 			return true
 		}
 	}
@@ -223,7 +228,7 @@ func (m *Manager) settleChannelCheck(ctx context.Context, path string, id channe
 		m.log.Info("channel check could not finish; channels keep their ordinary picture", "err", err)
 		return true
 	}
-	result.Checked = id.check
+	result.Checked, result.UHD = id.check, uhdCheckVersion
 	m.channelCheck.result.Store(&verifiedCapability{id.hardware, result})
 	if err := WriteCapabilityCache(path, channelCheckFormat, key, result); err != nil {
 		m.log.Warn("channel check could not be stored", "err", err)
@@ -349,6 +354,10 @@ const (
 	uhdMemory = 4 << 30
 )
 
+// UHDChannelMemory reports room for a 4K channel's raw pictures under the memory
+// limit in force now, which may be lower than when the check ran.
+func (m *Manager) UHDChannelMemory() bool { return hoststat.OptionalMemoryLimit() >= uhdMemory }
+
 // measureUHD times a 4K channel from a 4K HDR film: decoding, conversion to
 // SDR, both raw copies and HEVC. Its failure says nothing about smaller pictures.
 func (m *Manager) measureUHD(ctx context.Context, dir string, measured ChannelCapability) (ChannelTier, error) {
@@ -356,7 +365,7 @@ func (m *Manager) measureUHD(ctx context.Context, dir string, measured ChannelCa
 	switch {
 	case full.Speed < uhdNeeds1080:
 		return ChannelTier{}, fmt.Errorf("1080p runs at %.1fx", full.Speed)
-	case hoststat.OptionalMemoryLimit() < uhdMemory:
+	case !m.UHDChannelMemory():
 		return ChannelTier{}, errors.New("not enough memory for raw 4K pictures")
 	}
 	clip := filepath.Join(dir, "uhd.mkv")
@@ -395,8 +404,11 @@ func (m *Manager) measureChannelTier(ctx context.Context, clip, codec string, he
 	request := DecoderRequest{SessionID: id, InputURL: clip, Format: f, Loop: true}
 	if height > 1080 {
 		request.Convert = true
-		request.InputVideo = &core.StreamInfo{Type: "video", Codec: "hevc", Profile: "Main 10", Width: 3840, Height: 2160, PixelFormat: "yuv420p10le", BitDepth: 10,
-			ColorTransfer: "smpte2084", ColorPrimaries: "bt2020", ColorSpace: "bt2020nc", FrameRate: 24000.0 / 1001}
+		info, err := m.Probe(ctx, clip) // as for a programme
+		if err != nil {
+			return ChannelTier{}, err
+		}
+		request.InputVideo = info.Video()
 	}
 	dec, err := m.StartDecoder(ctx, request)
 	if err != nil {
@@ -432,6 +444,9 @@ func (m *Manager) measureChannelTier(ctx context.Context, clip, codec string, he
 		}
 	}
 	speed := float64(frames-warm) / 30 / time.Since(from).Seconds()
+	if d, ok := dec.(*continuousDecoder); ok && height > 1080 {
+		m.log.Debug("channel check decoder", "height", height, "route", d.libraryRoute)
+	}
 	backend := AccelNone
 	if source, ok := enc.(interface{ VideoBackend() string }); ok && source.VideoBackend() != "" {
 		backend = source.VideoBackend()

@@ -419,8 +419,12 @@ func (s *Service) screenPlan(c Channel, runner transcode.ContinuousRunner, forma
 	return s.signalPlan(c, "reconnecting", "", format)
 }
 
-// errUHDStart marks a tune that was starting a new 4K output.
-var errUHDStart = errors.New("live TV: 4K channel did not start")
+var (
+	// errUHDStart marks a tune that was starting a new 4K output.
+	errUHDStart = errors.New("live TV: 4K channel did not start")
+	// errUHDEncoder marks a 4K encoder this server could not run.
+	errUHDEncoder = errors.New("live TV: 4K encoder did not start")
+)
 
 func (s *Service) startBroadcast(ctx context.Context, ss *session) error {
 	return s.startBroadcastWithRelaySeed(ctx, ss, nil)
@@ -432,9 +436,16 @@ func (s *Service) startBroadcastWithRelaySeed(ctx context.Context, ss *session, 
 	}
 	failed, err := s.startBroadcastAttempt(ctx, ss, nil, relaySeed)
 	if errors.Is(err, errUHDStart) && ss.live(ctx) == nil {
-		// Whatever went wrong with 4K, the channel still starts.
-		s.uhdFailed.Store(true)
-		s.sessionLog(ss).Warn("4K channel could not start; using 1080p until the server restarts", "reason", err)
+		// Whatever went wrong with 4K, this tune still gets its channel. Only an
+		// encoder that does not run says anything about the next one.
+		encoder := errors.Is(err, errUHDEncoder)
+		if encoder {
+			s.uhdFailed.Store(true)
+		}
+		s.sessionLog(ss).Warn("4K channel could not start; using 1080p", "reason", err, "until_restart", encoder)
+		ss.mu.Lock()
+		ss.noUHD = true
+		ss.mu.Unlock()
 		failed, err = s.startBroadcastAttempt(ctx, ss, nil, relaySeed)
 	}
 	if failed != nil && ss.live(ctx) == nil {
@@ -521,11 +532,14 @@ func (s *Service) startBroadcastAttempt(ctx context.Context, ss *session, failed
 		outputHeight, bitrate = steadyRendition(format, full, caps)
 	} else {
 		started = sync.OnceFunc(s.lockLibraryStart(key))
-		uhd := s.playsUHDChannel(caps)
+		ss.mu.Lock()
+		noUHD := ss.noUHD
+		ss.mu.Unlock()
+		uhd := !noUHD && s.playsUHDChannel(caps)
 		picture, format = s.libraryPictureFor(key, uhd)
 		if picture.height > 1080 && picture.grant != nil {
 			defer func() {
-				if startErr != nil {
+				if startErr != nil && ctx.Err() == nil {
 					startErr = fmt.Errorf("%w: %w", errUHDStart, startErr)
 				}
 			}()
@@ -843,6 +857,9 @@ func (s *Service) launchBroadcast(ctx context.Context, ss *session, l broadcastL
 		s.sessionLog(ss).Info("live playback path selected", append([]any{"path", "steady", "width", format.Width, "height", format.Height, "fps", rate, "rendition_height", outputHeight, "bitrate_kbps", bitrate}, l.logAttrs...)...)
 	}
 	lease, err := s.broadcasts.acquire(ctx, key, id, decision, create, caps)
+	if err != nil && outputHeight > 1080 && ctx.Err() == nil && !errors.Is(err, transcode.ErrTooManyTranscodes) && !errors.Is(err, core.ErrNotFound) && !errors.Is(err, context.Canceled) {
+		err = fmt.Errorf("%w: %w", errUHDEncoder, err)
+	}
 	if err != nil {
 		return nil, core.MediaInfo{}, err
 	}

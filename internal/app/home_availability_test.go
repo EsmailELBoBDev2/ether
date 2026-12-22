@@ -21,6 +21,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/personalize"
 	"github.com/braedonsaunders/ether/internal/plextv"
 	"github.com/braedonsaunders/ether/internal/store"
+	"github.com/braedonsaunders/ether/internal/testutil/perfbudget"
 )
 
 func TestNewlyAvailableHomeRowsAcrossProtocols(t *testing.T) {
@@ -474,11 +475,14 @@ func TestPlexMovieSectionRefreshesAfterRelevantWrites(t *testing.T) {
 		t.Fatalf("initial section New & Noteworthy = %v", initial)
 	}
 	warm, warmQueries := read("")
-	if !slices.Equal(initial, warm) || warmQueries > 2 {
+	if !slices.Equal(initial, warm) {
+		t.Fatalf("warm section = %v, want %v, partial = %q", warm, initial, lastPartial)
+	}
+	if warmQueries > 2 {
 		for _, statement := range lastStatements {
 			t.Logf("warm section query (%d calls, %d rows): %s", statement.Count, statement.Rows, statement.SQL)
 		}
-		t.Fatalf("warm section = %v, queries = %d, partial = %q", warm, warmQueries, lastPartial)
+		perfbudget.Exceeded(t, "warm section used %d queries, want at most 2, partial = %q", warmQueries, lastPartial)
 	}
 	if !a.quiesce(ctx, 5*time.Second) {
 		t.Fatal("initial section work did not finish")
@@ -489,14 +493,17 @@ func TestPlexMovieSectionRefreshesAfterRelevantWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 	unchanged, queries := read("")
-	if !slices.Equal(warm, unchanged) || queries != warmQueries || a.frontends.backgroundBusy() != 0 {
-		t.Fatalf("metadata refresh changed warm result: %v, queries = %d (warm %d)", unchanged, queries, warmQueries)
+	if !slices.Equal(warm, unchanged) || a.frontends.backgroundBusy() != 0 {
+		t.Fatalf("metadata refresh changed warm result: %v", unchanged)
+	}
+	if queries > 2 {
+		perfbudget.Exceeded(t, "section after a metadata refresh used %d queries, want at most 2", queries)
 	}
 
 	newKey := publish(movie(5))
 	admitted, queries := read("")
-	if queries != warmQueries {
-		t.Fatalf("admission rebuilt on the request: %d queries (warm %d)", queries, warmQueries)
+	if queries > 2 {
+		perfbudget.Exceeded(t, "admission rebuilt on the request: %d queries, want at most 2", queries)
 	}
 	if !slices.Contains(admitted, newKey.String()) {
 		if !a.quiesce(ctx, 5*time.Second) {

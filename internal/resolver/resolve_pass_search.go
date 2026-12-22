@@ -435,7 +435,8 @@ func (pass *resolvePass) rankResults() passAnswer {
 		}
 		pass.cachedIncomplete = false
 	}
-	if pass.cachedIncomplete && playbackSearch(pass.ctx) && !core.CachedIndexerSearch(pass.searchCtx) {
+	// A recheck of a Play's own probe reuses the search that Play just made.
+	if pass.cachedIncomplete && !pass.recheckingProbe && playbackSearch(pass.ctx) && !core.CachedIndexerSearch(pass.searchCtx) {
 		s.startSearchRefill(pass.title, pass.search, core.IndexerPurposePlayback)
 	}
 	return nextStage

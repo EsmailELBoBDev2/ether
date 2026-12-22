@@ -594,8 +594,9 @@ func (s *Service) resolveArtwork(ctx context.Context, u *core.User, t *core.Titl
 	res.FallbackBackdrop = chosenBackdrop
 	res.BackdropPinned = v.PinnedBackdrop != ""
 
-	if cfg.ArtworkMode != ArtworkModeTextless || t.Type == core.TypeEpisode ||
-		(t.LogoPath == "" && !cfg.wantsStudioTitle(t)) {
+	wantsTextless := cfg.ArtworkMode == ArtworkModeTextlessOnly ||
+		(cfg.ArtworkMode == ArtworkModeTextless && (t.LogoPath != "" || cfg.wantsStudioTitle(t)))
+	if !wantsTextless || t.Type == core.TypeEpisode {
 		return res
 	}
 
@@ -931,7 +932,7 @@ func (s *Service) PosterSized(ctx context.Context, u *core.User, t *core.Title, 
 		data, ct, ownerSelected = result.Data, result.ContentType, result.Source == "owner"
 		posterIsTextless = result.Textless
 	} else {
-		logoHidden := preview == nil && cfg.Canvas != nil && cfg.Canvas.isHidden("logo")
+		logoHidden := evalCfg.ArtworkMode != ArtworkModeTextlessOnly && preview == nil && cfg.Canvas != nil && cfg.Canvas.isHidden("logo")
 		extOverride := s.usesExternalPosterOverride(ctx, t)
 		var art resolvedArtwork
 		if evalCfg.Enabled {
@@ -968,7 +969,7 @@ func (s *Service) PosterSized(ctx context.Context, u *core.User, t *core.Title, 
 		if ownerSelected {
 			logoBytes = nil
 			posterIsTextless = false
-		} else if posterIsTextless && (len(logoBytes) > 0 || evalCfg.wantsStudioTitle(t)) {
+		} else if posterIsTextless && (evalCfg.ArtworkMode == ArtworkModeTextlessOnly || len(logoBytes) > 0 || evalCfg.wantsStudioTitle(t)) {
 			data, ct, err = s.posterInput(sourceCtx, t, path, sourceWidth)
 			if err != nil && art.FallbackPoster != "" && art.FallbackPoster != path {
 				logoBytes = nil
@@ -1253,7 +1254,7 @@ func (s *Service) LandscapeCard(ctx context.Context, u *core.User, t *core.Title
 	if preview != nil && cfg.Canvas != nil {
 		evalCfg.Enabled = true
 	}
-	logoHidden := preview == nil && cfg.Canvas != nil && cfg.Canvas.isHidden("logo")
+	logoHidden := evalCfg.ArtworkMode != ArtworkModeTextlessOnly && preview == nil && cfg.Canvas != nil && cfg.Canvas.isHidden("logo")
 	var art resolvedArtwork
 	if evalCfg.Enabled {
 		art = s.resolveArtwork(ctx, u, t, evalCfg, lang, !logoHidden, artworkTargetLandscape)

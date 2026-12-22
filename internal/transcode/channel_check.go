@@ -110,9 +110,47 @@ type channelCheck struct {
 	// identity replaces the verified hardware identity in tests.
 	identity func() channelIdentity
 	measure  func(context.Context) (ChannelCapability, error) // replaces the pipeline in tests
+	path     string                                           // of the stored result, set before the check starts
+}
+
+// markChannelCheck names the check on disk before it starts any process, and
+// takes the name away when the check returns or ctx ends it. Only a server that
+// was killed or crashed leaves it behind: it must not start the same check at
+// every start and be killed again.
+func (m *Manager) markChannelCheck(ctx context.Context) (finished func(), err error) {
+	path, check := m.channelCheck.path, m.channelIdentity().check
+	if path == "" {
+		return func() {}, nil
+	}
+	path += channelCheckMark
+	if err := WriteCapabilityCache(path, channelCheckFormat, check, true); err != nil {
+		return nil, fmt.Errorf("mark the check as running: %w", err)
+	}
+	remove := sync.OnceFunc(func() {
+		if err := os.Remove(path); err != nil {
+			m.log.Warn("finished channel check stays marked as running", "err", err)
+		}
+	})
+	// An orderly stop may not wait for the check to return.
+	stop := context.AfterFunc(ctx, remove)
+	return func() { stop(); remove() }, nil
+}
+
+const channelCheckMark = ".running"
+
+// channelCheckUnfinished reports that the server went down during this check, for
+// this Ether release and hardware.
+func channelCheckUnfinished(path string, id channelIdentity) bool {
+	check, _, err := ReadCapabilityCache[bool](path+channelCheckMark, channelCheckFormat)
+	return err == nil && id.check != "" && check == id.check
 }
 
 func (m *Manager) measureOnce(ctx context.Context) (ChannelCapability, error) {
+	finished, err := m.markChannelCheck(ctx)
+	if err != nil {
+		return ChannelCapability{}, err
+	}
+	defer finished()
 	if m.channelCheck.measure != nil {
 		return m.channelCheck.measure(ctx)
 	}
@@ -173,6 +211,7 @@ const (
 )
 
 func (m *Manager) channelCheckLoop(ctx context.Context, path string) {
+	m.channelCheck.path = path
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	go func() {
@@ -199,7 +238,7 @@ func (m *Manager) channelCheckLoop(ctx context.Context, path string) {
 			settled = id
 			if m.settleChannelCheck(ctx, path, id, retest) {
 				retest = false
-				if verdict := m.channelVerdict(); verdict == ChannelInDoubt && repeats < 5 {
+				if verdict := m.channelVerdict(); verdict == ChannelInDoubt && repeats < 5 && !channelCheckUnfinished(path, id) {
 					// Something disturbed the check. Try later rather than keep an
 					// answer that cannot be right.
 					repeats++
@@ -232,6 +271,10 @@ func (m *Manager) settleChannelCheck(ctx context.Context, path string, id channe
 	}
 	if id.check == "" {
 		return false // the hardware itself is still being checked
+	}
+	if !retest && channelCheckUnfinished(path, id) {
+		m.log.Warn("the last channel check did not finish because Ether went down, so it is not repeated with this release; channels keep the picture they had, and Re-test runs it again")
+		return true
 	}
 	keep := func(result ChannelCapability, uhd int) {
 		result.Checked, result.UHD = id.check, uhd

@@ -692,16 +692,18 @@ func (e *Engine) recentlyAddedForSection(ctx context.Context, user *core.User, t
 		// Only the known Home overlaps can consume positions in this window.
 		fetchLimit = prefix
 	}
-	q := core.BrowseQuery{Filter: core.Filter{Type: t, KnownAddedDate: true, MaxContentRating: user.MaxContentRating}, Sort: core.SortAdded, Desc: true, Limit: fetchLimit, NoTotal: true}
 	var page core.Page
-	var err error
-	if sectionID > 0 && e.opts.BrowsePageLibrary != nil {
-		page, err = e.opts.BrowsePageLibrary(ctx, core.LibraryID(sectionID), q)
-	} else {
-		page, err = e.catalog.Browse(ctx, q)
-	}
-	if err != nil {
-		return nil
+	if t != core.TypeHomeVideo {
+		q := core.BrowseQuery{Filter: core.Filter{Type: t, KnownAddedDate: true, MaxContentRating: user.MaxContentRating}, Sort: core.SortAdded, Desc: true, Limit: fetchLimit, NoTotal: true}
+		var err error
+		if sectionID > 0 && e.opts.BrowsePageLibrary != nil {
+			page, err = e.opts.BrowsePageLibrary(ctx, core.LibraryID(sectionID), q)
+		} else {
+			page, err = e.catalog.Browse(ctx, q)
+		}
+		if err != nil {
+			return nil
+		}
 	}
 	out := make([]candItem, 0, len(page.Items))
 	allowed := e.policyFor(ctx, user, page.Items)

@@ -159,6 +159,36 @@ func ScanRead(ctx context.Context, db Querier, query string, args []any, dest ..
 	return conn.QueryRowContext(ctx, query, args...).Scan(dest...)
 }
 
+// QueryReadWithoutJIT reads a ranked result set whose estimated cost can
+// cause PostgreSQL to spend more time compiling than executing. Close the
+// rows before any other reads to return the transaction's connection.
+func QueryReadWithoutJIT(ctx context.Context, db *sql.DB, query string, args ...any) (*ReadRows, error) {
+	if DialectOf(db) != Postgres {
+		return QueryRead(ctx, db, query, args...)
+	}
+	reader, finish, err := localPostgresRead(ctx, db, postgresReadWithoutJIT)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := reader.QueryContext(ctx, query, args...)
+	if err != nil {
+		finish()
+		return nil, err
+	}
+	return &ReadRows{Rows: rows, release: finish}, nil
+}
+
+// ScanReadWithoutJIT applies the same PostgreSQL setting to a single ranked
+// aggregate. The read-only transaction resets it before the next checkout.
+func ScanReadWithoutJIT(ctx context.Context, db *sql.DB, query string, args []any, dest ...any) error {
+	reader, finish, err := localPostgresRead(ctx, db, postgresReadWithoutJIT)
+	if err != nil {
+		return err
+	}
+	defer finish()
+	return reader.QueryRowContext(ctx, query, args...).Scan(dest...)
+}
+
 func scheduledReadConn(ctx context.Context, db *sql.DB, gate *CatalogueReadGate) (*sql.Conn, func(), error) {
 	if finish := trackQueryWait(ctx, poolAcquire); finish != nil {
 		defer finish()

@@ -457,7 +457,8 @@ func (c *Catalog) readSearchRootPage(ctx context.Context, query string, keys []c
 			countArgs = append(countArgs, bound...)
 			dest = append(dest, &matchedLive)
 		}
-		if err := db.QueryRowContext(ctx, admitted("CAST(0 AS DOUBLE PRECISION)", "0.0", "0", "''", "''", "0", true, false)+countSQL+match, countArgs...).Scan(dest...); err != nil {
+		countQuery := admitted("CAST(0 AS DOUBLE PRECISION)", "0.0", "0", "''", "''", "0", true, false) + countSQL + match
+		if err := store.ScanReadWithoutJIT(ctx, db, countQuery, countArgs, dest...); err != nil {
 			return page, err
 		}
 		page.Total += count
@@ -536,7 +537,7 @@ func (c *Catalog) readSearchRootPage(ctx context.Context, query string, keys []c
 	}
 	pageSQL := scoredSQL + `SELECT * FROM stored_scored
 		ORDER BY ` + rankedSearchOrderSQL(order, store.DialectOf(c.db)) + ` LIMIT ? OFFSET ?`
-	rows, err := store.QueryRead(ctx, db, pageSQL, append(bind, sqlLimit, sqlOffset)...)
+	rows, err := store.QueryReadWithoutJIT(ctx, db, pageSQL, append(bind, sqlLimit, sqlOffset)...)
 	if err != nil {
 		return page, err
 	}

@@ -491,17 +491,37 @@ func (h liveTVHost) searchLiveTV(ctx context.Context, viewer *core.Viewer, query
 		JOIN livetv_channels c ON coalesce(nullif(json_extract(c.data,'$.guideSourceId'),''),json_extract(c.data,'$.sourceId'))=+COALESCE(g.source_id,p.source_id) AND json_extract(c.data,'$.guideId')=+p.channel_id WHERE livetv_search_programmes MATCH ? AND p.source_id=` + guideStorageFor("COALESCE(g.source_id,p.source_id)") + ` AND p.end_ms>? AND p.start_ms<? ORDER BY p.start_ms,c.id,p.source_id,p.channel_id LIMIT 400`
 	if pg {
 		cq = `SELECT id FROM livetv_channels WHERE to_tsvector('simple', livetv_channel_search_text(data::jsonb->>'name', data::jsonb->>'number', data::jsonb->>'guideId')) @@ to_tsquery('simple',?) ORDER BY id LIMIT 400`
-		// Match through the programme GIN index before joining guide
-		// generations and channel JSON. A miss never touches those tables.
-		pq = `WITH matches AS MATERIALIZED (
-			SELECT p.source_id,p.channel_id,p.start_ms,p.data FROM livetv_programmes p
+		// Resolve the active storage once per channel. Read the earliest matches
+		// in start-time order so broad terms can stop via the time index. Keep
+		// the whole last timestamp for the channel ID tie-break. OFFSET 0 keeps
+		// the lookup lateral so it doesn't undo the programme index order.
+		pq = `WITH channel_guides AS MATERIALIZED (
+			SELECT c.id, c.data::jsonb->>'guideId' AS guide_id,
+			       COALESCE(active.storage_id, source.id) AS storage_id
+			FROM livetv_channels c
+			CROSS JOIN LATERAL (
+				SELECT COALESCE(NULLIF(c.data::jsonb->>'guideSourceId',''),c.data::jsonb->>'sourceId') AS id
+			) source
+			LEFT JOIN livetv_guide_generations active ON active.source_id=source.id AND active.active=1
+			WHERE active.storage_id IS NOT NULL OR NOT EXISTS (
+				SELECT 1 FROM livetv_guide_generations reserved WHERE reserved.storage_id=source.id
+			)
+		), first_start_times AS (
+			SELECT c.id,p.data,p.start_ms,p.source_id,p.channel_id
+			FROM livetv_programmes p
+			JOIN LATERAL (
+				SELECT c.id FROM channel_guides c
+				WHERE c.storage_id=p.source_id AND c.guide_id=p.channel_id
+				OFFSET 0
+			) c ON TRUE
 			WHERE to_tsvector('simple', ` + pgProgrammeSearchText + `) @@ to_tsquery('simple',?)
 			AND p.end_ms>? AND p.start_ms<?
+			ORDER BY p.start_ms
+			FETCH FIRST 400 ROWS WITH TIES
 		)
-		SELECT c.id,p.data FROM matches p
-		LEFT JOIN livetv_guide_generations g ON g.storage_id=p.source_id
-		JOIN livetv_channels c ON coalesce(nullif(c.data::jsonb->>'guideSourceId',''),c.data::jsonb->>'sourceId')=COALESCE(g.source_id,p.source_id) AND c.data::jsonb->>'guideId'=p.channel_id
-		WHERE p.source_id=` + guideStorageFor("COALESCE(g.source_id,p.source_id)") + ` ORDER BY p.start_ms,c.id,p.source_id,p.channel_id LIMIT 400`
+		SELECT id,data FROM first_start_times
+		ORDER BY start_ms,id,source_id,channel_id
+		LIMIT 400`
 	}
 	channelCandIDs := []string{}
 	seenCand := map[string]bool{}

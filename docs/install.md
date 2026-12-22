@@ -800,6 +800,23 @@ and one-time join tokens. No terminal commands are required for setup.
   A proxy that is down fails the connection; Ether does not fall back to a
   direct address. Plex, updates and the router stay on the normal connection.
 
+### Budget PostgreSQL connections
+
+Each open Ether store can use up to 25 PostgreSQL connections. That includes 12
+general, 4 catalogue, 4 background, 4 session-lock and 1 worker-lock. Size the budget
+for the largest number of nodes that can be running together, including any
+extra instances during a deployment. Four active nodes can use up to 100
+connections, or 125 with one replacement running before the old node exits.
+These are pool limits. Idle nodes generally use fewer connections.
+
+Compare that demand with `max_connections` after subtracting
+`superuser_reserved_connections`, `reserved_connections` where configured,
+and space for other applications, monitoring and operator sessions. If the
+budget is tight, update one node at a time and wait for the old instance to
+exit before starting its replacement. For Kubernetes, count replicas across
+all enabled role pools.
+[PostgreSQL connection settings](https://www.postgresql.org/docs/18/runtime-config-connection.html).
+
 ### Start a cluster from an existing server
 
 1. Finish this server's normal setup, then open **Server › Cluster** and choose

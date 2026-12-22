@@ -470,12 +470,13 @@ To work on one endpoint, narrow and keep the run:
 
 - **SQLite** (standalone) runs WAL with `synchronous=NORMAL`, a 64 MB page
   cache, a 256 MB memory map, in-memory temp storage and `busy_timeout`.
-  `wal_autocheckpoint` is off: `RunCheckpointer` checkpoints in the
-  background, so a commit never pays for the fsync. `PRAGMA optimize` runs at
-  open and daily, which keeps planner statistics fresh. Prepared statements
-  are cached per connection; preparing happens outside the cache lock, so one
-  slow statement never serializes others. Idle connections are kept, so a
-  request never re-reads the schema.
+  `wal_autocheckpoint` is off and `RunCheckpointer` checkpoints in the
+  background. A recent acknowledged transaction can be lost in a power
+  failure before its WAL is synced. Ether refreshes planner statistics at
+  startup and during daily maintenance through `RefreshStatistics`.
+  Prepared statements are cached per connection and prepared outside the
+  cache lock. Idle connections retain their parsed schema.
+  [SQLite WAL and synchronous settings](https://www.sqlite.org/pragma.html#pragma_synchronous).
 - **One writer at a time, in Go.** SQLite has a single writer. Left to
   SQLite, connections that want to write at once poll the lock with growing
   sleeps; a short write behind a busy writer (a catalogue sync committing
@@ -486,9 +487,24 @@ To work on one endpoint, narrow and keep the run:
   the moment it is released. Reads, read-only transactions and WAL
   checkpoints never wait on it.
 - **PostgreSQL** (cluster) uses the same SQL, rebound to `$n` by the
-  `ether-pgx` driver, with `ANALYZE` in daily maintenance. Both engines are
-  first-class: request stats, the harness trace and the gate thresholds are
-  engine-neutral.
+  `ether-pgx` driver. Daily maintenance runs `ANALYZE (SKIP_LOCKED)`, so a busy
+  relation can wait for autovacuum or the next maintenance pass. Request
+  stats, harness traces and gate thresholds cover both engines.
+
+#### Verify a backup on a restored copy
+
+SQLite daily maintenance runs `quick_check`, which omits index-to-table and
+unique-constraint checks. On an isolated restored copy, run `PRAGMA integrity_check`
+and `PRAGMA foreign_key_check`. A clean result is `ok` from the first command
+and no rows from the second.
+[SQLite integrity checks](https://www.sqlite.org/pragma.html#pragma_integrity_check).
+
+Ether skips the physical integrity check on PostgreSQL. Track the last
+successful restore drill independently of the last maintenance run. On a
+disposable restore, have the database operator check relations with `pg_amcheck`
+where supported, check critical row counts such as viewers and watch history,
+and confirm the restored server can start and serve those records.
+[PostgreSQL pg_amcheck](https://www.postgresql.org/docs/18/app-pgamcheck.html).
 
 ### Provider calls never block a page
 

@@ -39,6 +39,10 @@ type writeGate struct {
 	// path is the database file the gate belongs to.
 	path string
 	slot chan struct{}
+	// clients counts requests waiting for a page of this database, and
+	// longRead is the turn of Ether's own long reads (LongRead).
+	clients  atomic.Pointer[CatalogueReadGate]
+	longRead chan struct{}
 	// The slot stays reserved during handoff. Waiters of the same
 	// priority run in arrival order.
 	foreground, background list.List
@@ -273,7 +277,7 @@ func gateFor(dsn string) *writeGate {
 	defer gatesMu.Unlock()
 	g := gates[path]
 	if g == nil {
-		g = &writeGate{path: path, slot: make(chan struct{}, 1), bg: make(chan struct{}, backgroundWriters),
+		g = &writeGate{path: path, slot: make(chan struct{}, 1), longRead: make(chan struct{}, 1), bg: make(chan struct{}, backgroundWriters),
 			walKick: make(chan struct{}, 1)}
 		g.walBudget.Store(journalSizeLimit)
 		gates[path] = g

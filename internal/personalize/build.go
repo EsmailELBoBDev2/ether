@@ -69,7 +69,12 @@ func (e *Engine) scheduleModel(userID int64, fresh, dirty, force bool, requested
 		if beforeReady && !f.started && !e.closed {
 			e.startModelBeforeReady(userID)
 		}
+		held := fresh && !f.started && !e.settled()
 		e.mu.Unlock()
+		if held {
+			// A correction does not wait for the start to settle.
+			e.enqueueModel(userID)
+		}
 		return f
 	}
 	if e.closed || (!fresh && !force && time.Now().Before(e.modelRetries[userID])) {
@@ -87,6 +92,33 @@ func (e *Engine) scheduleModel(userID int64, fresh, dirty, force bool, requested
 		e.enqueueModel(userID)
 	}
 	return f
+}
+
+// settled reports whether the work a start left may run.
+func (e *Engine) settled() bool {
+	if e.opts.Settled == nil {
+		return true
+	}
+	select {
+	case <-e.opts.Settled:
+		return true
+	default:
+		return false
+	}
+}
+
+// waitForModel marks a flight a caller is about to wait for. One that is held
+// back until the start settles begins now.
+func (e *Engine) waitForModel(id int64, f *flight) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if f.waited || e.closed || e.flights[id] != f {
+		return
+	}
+	f.waited = true
+	if !f.started && !e.settled() {
+		e.startModelBeforeReady(id)
+	}
 }
 
 // Called with e.mu held. Explicit viewer refreshes can run before the host
@@ -164,10 +196,27 @@ func (e *Engine) runModelFlight(ctx context.Context, id int64) (again bool) {
 		e.mu.Unlock()
 		return false
 	}
+	if e.models[id] != nil && !f.waited && !f.fresh && !e.settled() {
+		e.wg.Go(func() {
+			select {
+			case <-e.opts.Settled:
+				e.enqueueModel(id)
+			case <-ctx.Done():
+				e.finish(id)
+			}
+		})
+		e.mu.Unlock()
+		return false
+	}
 	f.started, f.again = true, false
 	requestedAt := f.requestedAt
 	e.mu.Unlock()
 
+	ctx = store.WithClientWaiting(ctx, func() bool {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		return f.waited
+	})
 	m, err := e.buildAndPublish(ctx, id, requestedAt)
 	// Retire or requeue under the same lock used by invalidation.
 	e.mu.Lock()
@@ -600,6 +649,7 @@ func (e *Engine) modelFor(ctx context.Context, user *core.User, wait bool) *user
 			return g
 		}
 		if wait {
+			e.waitForModel(genericID, gf)
 			select {
 			case <-gf.done:
 			case <-ctx.Done():
@@ -639,6 +689,7 @@ func (e *Engine) modelFor(ctx context.Context, user *core.User, wait bool) *user
 	waitForCorrection := pending != nil && pending.fresh
 	e.mu.Unlock()
 	if waitForCorrection {
+		e.waitForModel(user.ID, pending)
 		select {
 		case <-pending.done:
 		case <-ctx.Done():
@@ -677,6 +728,7 @@ func (e *Engine) modelFor(ctx context.Context, user *core.User, wait bool) *user
 		return m
 	}
 	if wait {
+		e.waitForModel(user.ID, f)
 		select {
 		case <-f.done:
 		case <-ctx.Done():
@@ -754,6 +806,7 @@ func (e *Engine) Rebuild(ctx context.Context, user *core.User) error {
 		}
 	}
 	f := e.scheduleModel(user.ID, false, true, true, time.Now(), beforeReady)
+	e.waitForModel(user.ID, f)
 	select {
 	case <-f.done:
 		if f == completedModelFlight {

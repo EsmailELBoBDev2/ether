@@ -308,6 +308,7 @@ func TestPostgresHotPlans(t *testing.T) {
 			continue
 		}
 		for _, st := range rec.Statements {
+			st.SQL = strings.ReplaceAll(st.SQL, store.GiveWayCondition(store.SQLite), store.GiveWayCondition(store.Postgres))
 			e := stmts[st.SQL]
 			if e == nil {
 				e = &planTracedStmt{sites: map[string]bool{}, steps: map[string]bool{}}

@@ -851,10 +851,15 @@ func (ux *userExpo) record(rec *serveRec) {
 // play rates from the serve log since `since`.
 func loadExposure(ctx context.Context, db *sql.DB, since time.Time) (map[int64]*userExpo, map[core.RatingKey]float64, error) {
 	out := map[int64]*userExpo{}
+	giveWay, id, done, err := store.LongRead(ctx, db)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer done()
 	rows, err := db.QueryContext(ctx, `SELECT user_id, COUNT(*) FROM (
-		SELECT user_id,last_at FROM personalize_serves
-		UNION ALL SELECT user_id,MAX(last_at) FROM personalize_home_rank_items GROUP BY user_id,serve_id
-		) serves WHERE last_at >= ? GROUP BY user_id`, ms(since))
+		SELECT user_id,last_at FROM personalize_serves WHERE `+giveWay+`
+		UNION ALL SELECT user_id,MAX(last_at) FROM personalize_home_rank_items WHERE `+giveWay+` GROUP BY user_id,serve_id
+		) serves WHERE last_at >= ? GROUP BY user_id`, id, id, ms(since))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -873,7 +878,7 @@ func loadExposure(ctx context.Context, db *sql.DB, since time.Time) (map[int64]*
 	}
 	rows, err = db.QueryContext(ctx, `SELECT i.user_id, i.item_key, COUNT(*), MAX(i.last_at)
 		FROM personalize_rank_samples i
-		WHERE i.last_at >= ? GROUP BY i.user_id, i.item_key`, ms(since))
+		WHERE `+giveWay+` AND i.last_at >= ? GROUP BY i.user_id, i.item_key`, id, ms(since))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -898,7 +903,7 @@ func loadExposure(ctx context.Context, db *sql.DB, since time.Time) (map[int64]*
 	rates := map[core.RatingKey]float64{}
 	rows, err = db.QueryContext(ctx, `SELECT i.taste_key, COUNT(*), SUM(CASE WHEN i.label = 1 THEN 1 ELSE 0 END)
 		FROM personalize_rank_samples i
-		WHERE i.last_at >= ? AND i.label IN (0, 1) GROUP BY i.taste_key`, ms(since))
+		WHERE `+giveWay+` AND i.last_at >= ? AND i.label IN (0, 1) GROUP BY i.taste_key`, id, ms(since))
 	if err != nil {
 		return nil, nil, err
 	}

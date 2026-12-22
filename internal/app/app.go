@@ -208,7 +208,7 @@ type Options struct {
 	// channels exist before any bubble, and the Plex GDM responder, whose
 	// UDP sockets cannot be faked: either would stop the bubble's clock.
 	// None of them touches the database. An unfinished upgrade goes on
-	// without upgradeHeadStart.
+	// without waiting for the start to settle.
 	fixtureFakeClock bool
 	// fixtureListenPacket, when set, opens the shared LAN discovery socket
 	// in place of a UDP socket.
@@ -257,6 +257,7 @@ type App struct {
 	syncedScope          string
 	catalogueAdmission   *semaphore.Weighted
 	catalogueBulkReserve *semaphore.Weighted
+	settled              chan struct{} // closed once the start has settled; nil where nothing waits for it
 	sqliteReadGate       *store.CatalogueReadGate
 	sqliteBulkAdmission  *semaphore.Weighted
 	sqliteBulkRender     *semaphore.Weighted

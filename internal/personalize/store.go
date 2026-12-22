@@ -229,12 +229,17 @@ func placeholders(n int) string {
 // shown to the user since `since` in rows other than Continue Watching and
 // Up Next (those list titles the viewer is already watching).
 func (s *sqlStore) shownDays(ctx context.Context, userID int64, since time.Time) (map[core.RatingKey]int, error) {
+	giveWay, id, done, err := store.LongRead(ctx, s.db)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
 	rows, err := store.WorkDB(ctx, s.db).QueryContext(ctx, `SELECT item_key, COUNT(DISTINCT day) FROM (
 		SELECT user_id,item_key,day,last_at,kind FROM personalize_item_impressions
 		UNION ALL SELECT user_id,item_key,day,observed_at,kind FROM personalize_home_items
 		) exposures
-		WHERE user_id = ? AND last_at >= ? AND kind NOT IN (?, ?)
-		GROUP BY item_key`, userID, ms(since), KindContinue, KindUpNext)
+		WHERE `+giveWay+` AND user_id = ? AND last_at >= ? AND kind NOT IN (?, ?)
+		GROUP BY item_key`, id, userID, ms(since), KindContinue, KindUpNext)
 	if err != nil {
 		return nil, err
 	}

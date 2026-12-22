@@ -190,7 +190,10 @@ type Options struct {
 	Workers         int           // concurrent model builds (default 2)
 	// Ready, when set, holds model builds until it is closed: the host closes
 	// it once every dependency the build callbacks read has been constructed.
-	Ready         <-chan struct{}
+	Ready <-chan struct{}
+	// Settled, when set, holds back what can wait after a start until it is
+	// closed: rebuilding a model that is there, and the ranker's statistics.
+	Settled       <-chan struct{}
 	ColdWait      time.Duration // how long a request may wait for the first-ever model (default 1.5s)
 	SourceTimeout time.Duration // Trakt and owner collection calls (default 16s)
 	LLMTimeout    time.Duration // LLM themed rows during a build (default 60s)
@@ -366,6 +369,9 @@ type flight struct {
 	// started: a worker is building; again: a request arrived after the
 	// build read its inputs, so it must run once more (guarded by e.mu).
 	started, again bool
+	// waited: a caller waits for it, so it does not wait for the start to
+	// settle or give way to clients (guarded by e.mu).
+	waited bool
 	// fresh marks a cold viewer whose owner just saved a taste correction.
 	// Their first Home must see the rebuilt model instead of the generic one.
 	fresh       bool

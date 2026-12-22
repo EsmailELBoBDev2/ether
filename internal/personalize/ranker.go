@@ -295,6 +295,13 @@ func (e *Engine) rankerLoop(ctx context.Context) {
 		return
 	case <-rs.statsDemand:
 	}
+	if e.opts.Settled != nil {
+		select {
+		case <-ctx.Done():
+			return
+		case <-e.opts.Settled:
+		}
+	}
 	if rs.opts.TrainEvery <= 0 {
 		e.refreshRankerStats(ctx)
 		return

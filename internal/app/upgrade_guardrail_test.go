@@ -435,6 +435,15 @@ func beta7LibraryWithCounts(t *testing.T, scale int, counts beta7LibraryCounts) 
 	if err != nil {
 		t.Fatalf("create the beta 7 database: %v", err)
 	}
+	// Migrations leave out the indexes retired since. Beta 7 had these, and its
+	// date triggers read a show's episodes by them: without, every episode that
+	// is added reads all of them.
+	if _, err := db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS catalog_titles_episode_aired ON catalog_titles(show_key, released_ts DESC) WHERE type='episode' AND release_known=1;
+CREATE INDEX IF NOT EXISTS catalog_titles_season_episode_aired ON catalog_titles(show_key, season, released_ts DESC) WHERE type='episode' AND release_known=1;
+CREATE INDEX IF NOT EXISTS catalog_titles_show ON catalog_titles(show_key, season, episode)`); err != nil {
+		db.Close()
+		t.Fatalf("give the beta 7 database its episode indexes: %v", err)
+	}
 	seedBeta7LibraryRows(t, db, scale, beta7SeedBatch, counts)
 	// Beta 7 gave every table complete planner statistics (planner_statistics/1).
 	if _, err := db.ExecContext(ctx, `PRAGMA analysis_limit=0; ANALYZE;`); err != nil {

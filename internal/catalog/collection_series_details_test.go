@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"database/sql"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -18,6 +19,11 @@ import (
 // collectionSeriesCatalog is a catalogue with the collection tables and a
 // TMDB fake that knows one aired series (100). Every other title is a 404.
 func collectionSeriesCatalog(t *testing.T) (*Catalog, *atomic.Int64) {
+	t.Helper()
+	return collectionSeriesCatalogOn(t, store.OpenTest(t))
+}
+
+func collectionSeriesCatalogOn(t *testing.T, db *sql.DB) (*Catalog, *atomic.Int64) {
 	t.Helper()
 	var detailCalls atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -37,7 +43,6 @@ func collectionSeriesCatalog(t *testing.T) (*Catalog, *atomic.Int64) {
 		}
 	}))
 	t.Cleanup(srv.Close)
-	db := store.OpenTest(t)
 	for _, q := range []string{
 		`CREATE TABLE collections_specs (id BIGINT PRIMARY KEY, spec_json TEXT NOT NULL, owner_user_id BIGINT NOT NULL DEFAULT 0,
 			builtin INTEGER NOT NULL DEFAULT 0, last_built_at BIGINT NOT NULL DEFAULT 0)`,
@@ -57,6 +62,51 @@ func collectionSeriesCatalog(t *testing.T) (*Catalog, *atomic.Int64) {
 	t.Cleanup(c.Close)
 	c.SetTMDBDemand(func() TMDBDemand { return TMDBDemand{} })
 	return c, &detailCalls
+}
+
+func TestCollectionDetailsWaitForUpgrade(t *testing.T) {
+	ctx := t.Context()
+	url, pg := store.NewTestPostgresTarget(t)
+	opts := store.Options{URL: url, DataDir: t.TempDir()}
+	if !pg {
+		legacy := store.WithMigrationCeiling(ctx, map[string]int{"catalog_season_read_index": 0})
+		db, _, err := store.OpenWith(legacy, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+		opts.OnlineUpgrade = true
+	}
+	db, _, err := store.OpenWith(ctx, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	finish := store.TrackUpgradeWork(db)
+	defer finish()
+	c, calls := collectionSeriesCatalogOn(t, db)
+	aired := time.Date(2020, 1, 10, 0, 0, 0, 0, time.UTC)
+	addCollectionMembers(t, c, 7, true, bareShow(99, aired), bareShow(100, aired))
+	if !store.UpgradeProgress(ctx, db).Pending() {
+		t.Fatal("expected a pending upgrade")
+	}
+	cursor := core.ShowKey(99)
+	next, wait := c.collectionDetailPass(ctx, cursor)
+	if calls.Load() != 0 || next != cursor || wait != collectionDetailBacklog {
+		t.Fatalf("during upgrade: calls=%d next=%d wait=%s", calls.Load(), next, wait)
+	}
+	finish()
+	if !pg {
+		if err := store.FinishOnlineUpgrade(ctx, db); err != nil {
+			t.Fatal(err)
+		}
+	}
+	next, wait = c.collectionDetailPass(ctx, next)
+	if calls.Load() != 1 || next != 0 || wait != time.Hour {
+		t.Fatalf("after upgrade: calls=%d next=%d wait=%s", calls.Load(), next, wait)
+	}
 }
 
 func addCollectionMembers(t *testing.T, c *Catalog, spec int64, built bool, titles ...core.Title) {

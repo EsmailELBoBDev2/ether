@@ -875,8 +875,7 @@ func (c *Catalog) WarmDetails(ctx context.Context, limit int) (int, error) {
 
 // collectionDetailBatch bounds one pass of warmCollectionDetailsLoop. While
 // passes come back full, the next one follows after collectionDetailBacklog
-// instead of the hourly wait, so a backlog of collection members drains in
-// minutes at a few titles a second rather than 25 titles an hour.
+// instead of the hourly wait.
 const (
 	collectionDetailBatch   = 25
 	collectionDetailBacklog = 2 * time.Minute
@@ -886,20 +885,30 @@ const (
 func (c *Catalog) warmCollectionDetailsLoop(ctx context.Context) {
 	var after core.RatingKey
 	for ctx.Err() == nil {
-		wait := time.Hour
-		if c.TMDBConfigured() && !c.syncing.Load() {
-			var err error
-			after, err = c.warmCollectionDetails(ctx, after)
-			if err == nil && after != 0 {
-				wait = collectionDetailBacklog
-			} else if err != nil && ctx.Err() == nil {
-				c.log.Warn("catalog: warm collection details", "err", err)
-			}
-		}
+		var wait time.Duration
+		after, wait = c.collectionDetailPass(ctx, after)
 		if !sleepCtx(ctx, wait) {
 			return
 		}
 	}
+}
+
+func (c *Catalog) collectionDetailPass(ctx context.Context, after core.RatingKey) (core.RatingKey, time.Duration) {
+	// Keep the cursor while the upgrade owns the background work budget.
+	if store.UpgradeProgress(ctx, c.db).Pending() {
+		return after, collectionDetailBacklog
+	}
+	if !c.TMDBConfigured() || c.syncing.Load() {
+		return after, time.Hour
+	}
+	next, err := c.warmCollectionDetails(ctx, after)
+	if err == nil && next != 0 {
+		return next, collectionDetailBacklog
+	}
+	if err != nil && ctx.Err() == nil {
+		c.log.Warn("catalog: warm collection details", "err", err)
+	}
+	return next, time.Hour
 }
 
 // warmCollectionDetails fetches details for one batch of collection members

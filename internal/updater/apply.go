@@ -34,15 +34,24 @@ func (c *Client) Download(ctx context.Context, upd *Update, dir string, progress
 }
 
 // DownloadArtifact is Download for a bare Artifact.
-func (c *Client) DownloadArtifact(ctx context.Context, art *Artifact, dir string, progress ProgressFunc) (string, error) {
+func (c *Client) DownloadArtifact(ctx context.Context, art *Artifact, dir string, progress ProgressFunc) (_ string, err error) {
 	if dir == "" {
 		// The shared temp dir is open to every user on the machine. Give each
 		// download its own private directory there.
-		private, err := os.MkdirTemp(tempDir(), "ether-update-*")
-		if err != nil {
+		base := tempDir()
+		if err := os.MkdirAll(base, 0o755); err != nil {
 			return "", err
 		}
+		private, mkErr := os.MkdirTemp(base, "ether-update-*")
+		if mkErr != nil {
+			return "", mkErr
+		}
 		dir = private
+		defer func() {
+			if err != nil {
+				_ = os.Remove(private) // empty: the partial file is already gone
+			}
+		}()
 	} else if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
@@ -183,6 +192,9 @@ func (c *Client) Apply(ctx context.Context, upd *Update, opts ApplyOptions) (str
 		// Check the file under its final name just before it is used.
 		if err := VerifyFile(path, upd.Artifact); err != nil {
 			_ = os.Remove(path)
+			if opts.DownloadDir == "" {
+				_ = os.Remove(filepath.Dir(path))
+			}
 			return "", err
 		}
 	}

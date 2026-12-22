@@ -392,6 +392,43 @@ func TestDownloadUsesPrivateFiles(t *testing.T) {
 		}
 	}
 
+	// The configured place may not exist yet, and a failed download leaves
+	// nothing behind in it.
+	missing := filepath.Join(t.TempDir(), "not", "there")
+	t.Setenv("ETHER_UPDATE_DIR", missing)
+	if _, err := c.DownloadArtifact(context.Background(), art, "", nil); err != nil {
+		t.Fatalf("missing update directory: %v", err)
+	}
+	failing := t.TempDir()
+	t.Setenv("ETHER_UPDATE_DIR", failing)
+	stopped, cancel := context.WithCancel(context.Background())
+	cancel()
+	for name, try := range map[string]func() error{
+		"wrong checksum": func() error {
+			bad := *art
+			bad.SHA256 = shaHex([]byte("other"))
+			_, err := c.DownloadArtifact(context.Background(), &bad, "", nil)
+			return err
+		},
+		"wrong size": func() error {
+			bad := *art
+			bad.Size++
+			_, err := c.DownloadArtifact(context.Background(), &bad, "", nil)
+			return err
+		},
+		"cancelled": func() error {
+			_, err := c.DownloadArtifact(stopped, art, "", nil)
+			return err
+		},
+	} {
+		if err := try(); err == nil {
+			t.Fatalf("%s: no error", name)
+		}
+		if left, _ := os.ReadDir(failing); len(left) != 0 {
+			t.Fatalf("%s: left %v behind", name, left)
+		}
+	}
+
 	dir := t.TempDir()
 	other := filepath.Join(t.TempDir(), "other")
 	if err := os.WriteFile(other, []byte("untouched"), 0o600); err != nil {

@@ -317,7 +317,7 @@ func checkSQLiteSparseMovieLabelSeeks(t *testing.T, db *sql.DB, query string, ar
 		switch {
 		case strings.Contains(detail, "catalog_titles_movie_label_name (<expr>=?)"):
 			names++
-		case strings.Contains(detail, "catalog_titles_show (show_key=?)"):
+		case strings.Contains(detail, "catalog_titles_children (show_key=?)"):
 			parents++
 		case strings.Contains(detail, "catalog_owner_tags_value (tag=?)"):
 			tags++

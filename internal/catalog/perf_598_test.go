@@ -94,8 +94,10 @@ func assertEpisodeReleasePlan(t *testing.T, ctx context.Context, c *Catalog, pla
 			if !episodeSeek || strings.Contains(plan, "Sort Key: e.released_ts") {
 				t.Fatalf("expected PostgreSQL ordered episode release seek, got:\n%s", plan)
 			}
-		} else if !(strings.Contains(plan, "catalog_titles_episode_release") || strings.Contains(plan, "catalog_titles_episode_recent")) {
-			t.Fatalf("expected PostgreSQL count plan to use a partial episode release index, got:\n%s", plan)
+		} else if !postgresIndexSeek(plan, "catalog_titles e", func(_, condition string) bool {
+			return strings.Contains(condition, "released_ts >")
+		}) && !strings.Contains(plan, "Bitmap Index Scan on "+titleReleasedIndex) {
+			t.Fatalf("expected PostgreSQL count plan to seek the episodes by release date, got:\n%s", plan)
 		}
 	} else {
 		bound := "released_ts>"

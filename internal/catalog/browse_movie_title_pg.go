@@ -19,9 +19,10 @@ func (c *Catalog) usePostgresMovieTitlePage(q core.BrowseQuery, conditions []str
 
 func (c *Catalog) postgresMovieTitlePage(conditions []string) string {
 	conditions = slices.Clone(conditions)
-	// Keep browsable in the index order using single-value range bounds. The
-	// generic sort_title index cannot provide this order across all media.
-	conditions[slices.Index(conditions, browsableTitlePredicate)] = "t.browsable BETWEEN 1 AND 1"
+	// Keep adult in the index order (titleBrowseIndex) using single-value
+	// range bounds. The generic sort_title index cannot provide this order
+	// across all media.
+	conditions[slices.Index(conditions, "t.adult=0")] = "t.adult BETWEEN 0 AND 0"
 	if i := slices.Index(conditions, manualLibraryPredicate); i >= 0 {
 		// Both manual columns are non-null. Only overrides need to be looked up,
 		// and the sparse manual index can answer the probe for ordinary rows.
@@ -35,7 +36,7 @@ func (c *Catalog) postgresMovieTitlePage(conditions []string) string {
 	where = strings.ReplaceAll(where, unwatched, strings.TrimSuffix(unwatched, ")")+" LIMIT 1 OFFSET 0)")
 	return `WITH movie_page AS (
 		SELECT t.key,t.sort_title FROM catalog_titles t WHERE ` + where + `
-		ORDER BY t.browsable ASC,t.sort_title ASC,t.key ASC LIMIT ? OFFSET ?
+		ORDER BY t.adult ASC,t.sort_title ASC,t.key ASC LIMIT ? OFFSET ?
 	)
 	SELECT ` + prefixedCols("t") + ` FROM movie_page p
 	CROSS JOIN LATERAL (SELECT * FROM catalog_titles WHERE key=p.key OFFSET 0) t

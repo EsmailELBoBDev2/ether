@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"strings"
 	"testing"
 )
@@ -105,6 +106,48 @@ func TestOnlineSplitMigrationBuildsItsIndexAfterListening(t *testing.T) {
 	}
 	if want := indexSQL(t, offline, "onlinesplit_kind"); keptIndexShape(t, got) != keptIndexShape(t, want) {
 		t.Errorf("the index is %q after the online upgrade and %q after the offline finish", got, want)
+	}
+}
+
+// A migration begun by an earlier release whose index is retired since is
+// recorded: its first part does not run again, online or offline.
+func TestOnlineSplitMigrationWhoseIndexIsRetired(t *testing.T) {
+	ctx := context.Background()
+	onlineTestRegistry(t)
+	Register("onlinesplit", 1, `CREATE TABLE onlinesplit_items(id INTEGER PRIMARY KEY, kind TEXT NOT NULL);`)
+	online, offline := releasedDatabase(t, splitSeed), releasedDatabase(t, splitSeed)
+	registerOnlineSplit("")
+	for _, path := range []string{online, offline} {
+		db := mustOpenOnline(t, path)
+		if !begun(t, db, "onlinesplit", 2) {
+			t.Fatal("the split migration is not marked begun")
+		}
+		db.Close()
+	}
+	retire := func(add bool) {
+		retiredIndexMu.Lock()
+		defer retiredIndexMu.Unlock()
+		if delete(retiredIndexes[SQLite], "onlinesplit_kind"); add {
+			retiredIndexes[SQLite]["onlinesplit_kind"] = true
+		}
+		retiredScripts.Clear() // read before the index was retired
+	}
+	retire(true)
+	t.Cleanup(func() { retire(false) })
+	db := mustOpenOnline(t, online)
+	if err := FinishOnlineUpgrade(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	other, err := openSQLiteWithOptions(ctx, offline, Options{Logger: quietOnlineLog()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	for _, db := range []*sql.DB{db, other} {
+		wantApplied(t, db, "onlinesplit", 2, true)
+		if begun(t, db, "onlinesplit", 2) || indexSQL(t, db, "onlinesplit_kind") != "" {
+			t.Error("the migration is still marked begun, or built the retired index")
+		}
 	}
 }
 

@@ -283,7 +283,7 @@ func TestPrismUpgradeSQLiteLateFailureRecovery(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
 	buildDeliveredDB(t, dir, func(q sqlQuery) {
-		if _, err := q.ExecContext(ctx, `CREATE INDEX catalog_titles_episode_aired ON catalog_titles(key)`); err != nil {
+		if _, err := q.ExecContext(ctx, `CREATE INDEX catalog_titles_episode_global_aired ON catalog_titles(key)`); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -312,7 +312,7 @@ func TestPrismUpgradeSQLiteLateFailureRecovery(t *testing.T) {
 	if err := raw.QueryRow(`SELECT count(*) FROM sqlite_master WHERE name='catalog_titles_season_episode_aired'`).Scan(&indexes); err != nil || indexes != 0 {
 		t.Fatalf("failed step retained index: %d %v", indexes, err)
 	}
-	if _, err := raw.Exec(`DROP INDEX catalog_titles_episode_aired`); err != nil {
+	if _, err := raw.Exec(`DROP INDEX catalog_titles_episode_global_aired`); err != nil {
 		t.Fatal(err)
 	}
 	raw.Close()

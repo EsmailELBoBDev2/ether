@@ -458,18 +458,12 @@ type Catalog struct {
 	tier tierMigrationState
 	// rankReady is set once the popularity rank (rank.go) has been built.
 	rankReady atomic.Bool
-	// titleIndexesSwapped is set once popularity left the title indexes
-	// (titleidx.go).
-	titleIndexesSwapped atomic.Bool
-	// titleIndexOldsGone is set once the indexes the swap replaced are
-	// dropped too.
-	titleIndexOldsGone atomic.Bool
-	// titleIndexSwapWaits is set while a swap waits for another index
-	// build to release the session (IndexBuildReleased).
-	titleIndexSwapWaits atomic.Bool
-	titleIndexReleases  atomic.Uint64
-	clientSortPending   atomic.Bool
-	clientSortOnline    atomic.Bool
+	// fillSliceDone, set by tests, runs after each slice of the stored
+	// search fill; its error stops the fill there, as a stopped server does.
+	fillSliceDone func(stage string, stageDone bool) error
+	// titleIndexesMissing holds the indexes an upgrade has still to build,
+	// nil once all are in (title_indexes.go).
+	titleIndexesMissing atomic.Pointer[map[string]bool]
 	onStatusChange      func(progressOnly bool)
 	onSyncEvent         func(SyncEvent)
 	onTitlesAdded       func([]core.Title)
@@ -767,7 +761,6 @@ func New(db *sql.DB, client TMDB, cfg config.Catalog, log *slog.Logger, opts ...
 	if err := c.reloadOwnerIncludes(ctx); err != nil {
 		return nil, err
 	}
-	c.loadTierHints(ctx)
 	if err := c.rankRatings(ctx); err != nil {
 		return nil, err
 	}
@@ -776,13 +769,11 @@ func New(db *sql.DB, client TMDB, cfg config.Catalog, log *slog.Logger, opts ...
 		return nil, err
 	}
 	c.ownerCollectionLabels = ownerCollectionLabels
-	if store.DialectOf(db) == store.SQLite {
-		if err := c.loadClientSortIndexes(ctx); err != nil {
-			return nil, err
-		}
+	c.titleIndexesMissing.Store(&map[string]bool{})
+	if err := c.LoadTitleIndexes(ctx); err != nil {
+		return nil, err
 	}
 	c.loadRankReady(ctx)
-	c.loadTitleIndexState(ctx)
 	c.ftsFold = ftsFoldAvailable(ctx, db)
 	c.personFold = personFoldAvailable(ctx, db)
 	if store.DialectOf(db) == store.Postgres {

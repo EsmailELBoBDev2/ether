@@ -70,11 +70,9 @@ func (c *Catalog) seekPage(ctx context.Context, q core.BrowseQuery, where string
 	}
 	indexHint := c.browseIndexHint(q.Filter)
 	if indexHint == "" && q.Filter.IncludeKeys == nil {
-		if index := clientSortIndex(q); index != "" && !c.ClientSortPending() {
-			if c.clientSortOnline.Load() {
-				index = onlineClientSortIndex(index)
-			}
-			indexHint = c.indexedBy(index)
+		switch q.Sort {
+		case core.SortYear, core.SortRating, core.SortDuration, core.SortUpdated:
+			indexHint = c.indexedBy(plexClientCoverIndex(q))
 		}
 	}
 	if q.Sort == core.SortUpdated && q.Filter.UpdatedAfter == 0 {

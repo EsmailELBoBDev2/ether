@@ -54,10 +54,10 @@ func TestTitleUnionCalendarGateSeeksReleaseRanges(t *testing.T) {
 				t.Fatalf("expected one boundary statement, got %v", statements)
 			}
 			plan := explainQueryPlan(t, c.db, statements[0].SQL, clock.membership.args...)
-			const rangeSeek = "(type=? AND browsable=? AND adult=? AND release_known=? AND released_ts>?)"
-			// Movie, show, episode and season each seek both browsability states.
-			if strings.Count(plan, rangeSeek) != 8 || strings.Contains(plan, "USE TEMP B-TREE") {
-				t.Fatalf("expected eight release range seeks without a sort:\n%s", plan)
+			const rangeSeek = "(type=? AND released_ts>?)"
+			// Movie, show, episode and season.
+			if strings.Count(plan, rangeSeek) != 4 || strings.Contains(plan, "USE TEMP B-TREE") {
+				t.Fatalf("expected four release range seeks without a sort:\n%s", plan)
 			}
 		}
 	}

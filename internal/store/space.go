@@ -45,7 +45,9 @@ const (
 	// vacuumSlackPages free pages are kept for reuse instead of being
 	// returned and allocated again (8 MB at the default 4 KB page).
 	vacuumSlackPages = 2048
-	// vacuumStepPause lets queued writers run between steps.
+	// vacuumStepPause lets queued writers run between steps. A step that
+	// took longer is followed by a pause as long as itself: on a slow disk
+	// the steps are what everything else waits for.
 	vacuumStepPause = 5 * time.Millisecond
 )
 
@@ -79,6 +81,7 @@ func ReleaseFreePages(ctx context.Context, db *sql.DB) (int64, error) {
 		step := min(free-vacuumSlackPages, vacuumStepPages)
 		// incremental_vacuum returns no rows but must be stepped to run;
 		// Exec steps it to completion in one write transaction.
+		began := time.Now()
 		if _, err := db.ExecContext(ctx, fmt.Sprintf(`PRAGMA incremental_vacuum(%d)`, step)); err != nil {
 			return released, fmt.Errorf("incremental vacuum: %w", err)
 		}
@@ -86,7 +89,7 @@ func ReleaseFreePages(ctx context.Context, db *sql.DB) (int64, error) {
 		select {
 		case <-ctx.Done():
 			return released, ctx.Err()
-		case <-time.After(vacuumStepPause):
+		case <-time.After(max(vacuumStepPause, time.Since(began))):
 		}
 		if err := WaitWALBudget(ctx, db); err != nil {
 			return released, err

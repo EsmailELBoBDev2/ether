@@ -30,7 +30,7 @@ func (c *Catalog) HeroCandidates(ctx context.Context, filter core.Filter, limit 
 	}
 	where += " AND t.backdrop<>'' AND t.browsable=1 AND t.adult=0 AND t.release_known=1"
 	order := "t.released_ts DESC,t.key ASC"
-	hint := c.indexHint("catalog_hero_recent")
+	hint := c.indexedBy("catalog_hero_recent")
 	if trending {
 		snapshot := c.loadTrend(ctx, "trending_week", filter.Type)
 		if snapshot.fetched.IsZero() || c.now().Sub(snapshot.fetched) > trendMaxAge || len(snapshot.items) == 0 {

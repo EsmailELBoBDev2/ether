@@ -7,16 +7,20 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/catalog"
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -47,6 +51,8 @@ import (
 //     when it runs, and a migration edited since the release names what the
 //     release did not have yet (viewer_policy/1 names allowed_libraries,
 //     which auth/9 renamed from allowed_sections after v0.3.5).
+//   - v0.4.1, on SQLite: the database the release's own code created
+//     (testdata/release-sqlite).
 //   - v0.4.2-beta.7, on PostgreSQL (SQLite has its own test).
 
 type olderRelease struct {
@@ -120,6 +126,18 @@ func olderReleases() []olderRelease {
 		ceilingRelease("v0.3.0", func(t *testing.T) map[string]int { return logicalBackupCeiling(t, "v0.3.0") }),
 		ceilingRelease("v0.3.5", func(t *testing.T) map[string]int { return logicalBackupCeiling(t, "v0.3.5") }),
 		{
+			name: "v0.4.1",
+			sqlite: func(t *testing.T) string {
+				dir := releaseDatabase(t, "v0.4.1")
+				db := openSQLiteRW(t, filepath.Join(dir, "ether.db"))
+				seedInTx(t, db, func(q sqlQuery) { seedOlderLibrary(t, q, false) })
+				if err := db.Close(); err != nil {
+					t.Fatal(err)
+				}
+				return dir
+			},
+		},
+		{
 			name: "v0.4.2-beta.7",
 			postgres: func(t *testing.T, url string) {
 				ctx := store.WithMigrationCeiling(context.Background(), beta7Ceiling(t))
@@ -145,6 +163,339 @@ func TestOnlineUpgradeFromOlderReleasesMatchesOffline(t *testing.T) {
 // definition, indexes, triggers and the views that read them, and its rows.
 func TestOnlineUpgradeFromOlderReleasesBySwapsMatchesOffline(t *testing.T) {
 	olderReleasesMatchOffline(t, true)
+}
+
+// An upgrade that is stopped again and again, wherever it is, and goes on from
+// what is on disk then, online or offline, ends as one that was never stopped.
+// The first run stops after its first turn, the next a few turns later, and so
+// on: every kind of step is stopped before, between and after its turns, and a
+// step that starts over has the turns to finish in the end. Every stop leaves
+// the files as a killed process does: the database with its log, and whatever
+// lies beside it. After every restart, and between turns that follow it, a new
+// title and a changed one are saved, and a search finds both.
+func TestUpgradeFromOlderReleasesStoppedAnywhereMatchesOffline(t *testing.T) {
+	stopped := errors.New("stopped")
+	releases := map[string]olderRelease{}
+	for _, release := range olderReleases() {
+		releases[release.name] = release
+	}
+	for _, start := range []struct {
+		name, release string
+		// left puts the database, closed, in a state that something
+		// unfinished left it in before the upgrade.
+		left func(t *testing.T, dir string, upgraded *sql.DB)
+		// step is how many turns more each run has than the one before.
+		step int
+	}{
+		// The oldest and the newest: their upgrades have every step between.
+		{name: "v0.2.48", release: "v0.2.48", step: 5},
+		{name: "v0.4.1", release: "v0.4.1", step: 3},
+		{name: "search begun by an earlier beta", release: "v0.4.1", step: 5, left: searchBegunByBeta},
+		{name: "tier migration paused while it copies", release: "v0.4.1", step: 11, left: func(t *testing.T, dir string, _ *sql.DB) { pauseTierMigration(t, dir, false) }},
+		{name: "tier migration paused after the exchange", release: "v0.4.1", step: 11, left: func(t *testing.T, dir string, _ *sql.DB) { pauseTierMigration(t, dir, true) }},
+		{name: "table rebuild given up by an earlier beta", release: "v0.4.1", step: 11, left: abandonTableSwap},
+	} {
+		t.Run(start.name, func(t *testing.T) {
+			t.Parallel()
+			dir := releases[start.release].sqlite(t)
+			reference := copyDatabase(t, dir)
+			offline := func(dir string) *sql.DB {
+				options := serverStoreOptions(false)
+				options.DataDir, options.Logger = dir, quietLog()
+				db, _, err := store.OpenWith(t.Context(), options)
+				if err != nil {
+					t.Fatalf("offline upgrade: %v", err)
+				}
+				return db
+			}
+			want := offline(reference)
+			defer want.Close()
+			if start.left != nil {
+				start.left(t, dir, want)
+			}
+			saveDuringUpgrade(t, want)(true)
+			same := func(how string, db *sql.DB) {
+				t.Helper()
+				defer db.Close()
+				t.Run(how, func(t *testing.T) {
+					assertSameReceipts(t, db, want)
+					assertSameSchema(t, upgradedSchema(t, db), upgradedSchema(t, want))
+					assertSameBackfilledRows(t, db, want)
+					if left := queryLines(t, db, `SELECT name FROM sqlite_schema WHERE name='store_side_files' UNION ALL SELECT component||'/'||version FROM schema_migration_progress`); left != "" {
+						t.Errorf("left behind: %s", left)
+					}
+				})
+			}
+			// An offline tool may be the first to open it.
+			atOnce := offline(killedDatabase(t, dir))
+			saveDuringUpgrade(t, atOnce)(true)
+			same("offline at once", atOnce)
+			for stops, turns := 0, 1; ; stops, turns = stops+1, turns+start.step {
+				if stops%2 == 1 {
+					// A start that ends before anything runs.
+					openAsServer(t, dir).Close()
+				}
+				db := openAsServer(t, dir)
+				save := saveDuringUpgrade(t, db)
+				save(true)
+				var image string
+				left := turns
+				err := store.FinishOnlineUpgrade(store.WithOnlineTurn(t.Context(), func() error {
+					// The turns after a restart have what it found to put right.
+					if turns-left < 6 || left%5 == 0 {
+						save(false)
+					}
+					if left--; left > 0 {
+						return nil
+					}
+					image = killedDatabase(t, dir)
+					return stopped
+				}), db)
+				if err == nil {
+					same(fmt.Sprintf("after %d stops", stops), db)
+					break
+				}
+				db.Close()
+				if !errors.Is(err, stopped) {
+					t.Fatalf("after %d stops: %v", stops, err)
+				}
+				dir = image
+				if stops%2 == 0 {
+					// An offline tool finds the same files.
+					same(fmt.Sprintf("offline after %d stops", stops+1), offline(killedDatabase(t, dir)))
+				}
+			}
+		})
+	}
+}
+
+// searchBegunByBeta leaves the database in dir as a beta did that was stopped
+// after the first batch of its own fill of stored search: with 256 titles
+// stored, both cursors at the last of them, and the rest owed. One of the 256
+// is the title saveDuringUpgrade adds: a fill that starts over comes to the
+// very same cursor.
+func searchBegunByBeta(t *testing.T, dir string, _ *sql.DB) {
+	t.Helper()
+	ctx := t.Context()
+	db := openAsServer(t, dir)
+	defer db.Close()
+	if err := catalog.BackfillSQLiteStoredSearch(ctx, db, nil); err != nil {
+		t.Fatal(err)
+	}
+	const last = `(SELECT MAX(key) FROM (SELECT key FROM catalog_titles ORDER BY key LIMIT 255))`
+	for _, statement := range []string{
+		`DELETE FROM catalog_search_postings WHERE key>` + last,
+		`DELETE FROM catalog_search_lexemes WHERE key>` + last,
+		`UPDATE catalog_search_lexicon_progress SET last_key=` + last + `,pending=1`,
+		`UPDATE schema_migration_progress SET cursor=CAST(` + last + ` AS TEXT) WHERE component='catalog_stored_search_lexicon' AND version=1`,
+	} {
+		res, err := db.ExecContext(ctx, statement)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			t.Fatalf("%q changed nothing", statement)
+		}
+	}
+	if err := store.CheckpointFull(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// abandonTableSwap leaves the database in dir as a beta did that was stopped
+// right after it gave up rebuilding catalog_titles: the copy is on its way out,
+// and its indexes, under their final names, are those the upgrade still has to
+// build.
+func abandonTableSwap(t *testing.T, dir string, upgraded *sql.DB) {
+	t.Helper()
+	db := openSQLiteRW(t, filepath.Join(dir, "ether.db"))
+	defer db.Close()
+	exec := func(statement string) {
+		t.Helper()
+		if _, err := db.Exec(statement); err != nil {
+			t.Fatalf("%.80s: %v", statement, err)
+		}
+	}
+	var table string
+	if err := upgraded.QueryRow(`SELECT sql FROM sqlite_schema WHERE type='table' AND name='catalog_titles'`).Scan(&table); err != nil {
+		t.Fatal(err)
+	}
+	exec(strings.Replace(table, "catalog_titles", "catalog_titles_swap_retired", 1))
+	exec(`INSERT INTO catalog_titles_swap_retired(key,type,title,sort_title) SELECT key,type,title,sort_title FROM catalog_titles`)
+	rows, err := upgraded.Query(`SELECT name,sql FROM sqlite_schema WHERE type='index' AND tbl_name='catalog_titles' AND sql IS NOT NULL`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	held := 0
+	for rows.Next() {
+		var name, statement string
+		if err := rows.Scan(&name, &statement); err != nil {
+			t.Fatal(err)
+		}
+		var there bool
+		if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name=?)`, name).Scan(&there); err != nil {
+			t.Fatal(err)
+		}
+		if !there {
+			exec(regexp.MustCompile(`(?i)\bON\s+"?catalog_titles"?(\s|\()`).ReplaceAllString(statement, "ON catalog_titles_swap_retired$1"))
+			held++
+		}
+	}
+	if err := rows.Err(); err != nil || held < 5 {
+		t.Fatalf("the copy holds %d names of new indexes, %v", held, err)
+	}
+}
+
+// pauseTierMigration leaves the database in dir as the owner's pause of a tier
+// migration does (catalog/tier_swap.go): with the copy of catalog_titles filled
+// beside it, or, exchanged, in its place. Then its indexes have temporary names
+// and the old table, still there, has the real ones.
+func pauseTierMigration(t *testing.T, dir string, exchanged bool) {
+	t.Helper()
+	db := openSQLiteRW(t, filepath.Join(dir, "ether.db"))
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	exec := func(statement string, args ...any) {
+		t.Helper()
+		if _, err := db.Exec(statement, args...); err != nil {
+			t.Fatalf("%.80s: %v", statement, err)
+		}
+	}
+	type object struct{ Name, SQL string }
+	objects := func(where string) (out []object) {
+		t.Helper()
+		rows, err := db.Query(`SELECT name,sql FROM sqlite_schema WHERE sql IS NOT NULL AND ` + where + ` ORDER BY name`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var o object
+			if err := rows.Scan(&o.Name, &o.SQL); err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, o)
+		}
+		return out
+	}
+	beside := func(sql, name string) string {
+		// The copy's statement: another name for the object, the copy for the table.
+		sql = strings.Replace(sql, name, "tierkeep_"+name, 1)
+		return regexp.MustCompile(`(?i)\bON\s+"?catalog_titles"?(\s|\()`).ReplaceAllString(sql, "ON catalog_titles_keep$1")
+	}
+	// One index is newer than the copy: only the old table has it.
+	indexes := objects(`type='index' AND tbl_name='catalog_titles' AND name<>'catalog_titles_shuffle_order'`)
+	triggers := objects(`type='trigger' AND tbl_name='catalog_titles'`)
+	exec(strings.Replace(objects(`name='catalog_titles'`)[0].SQL, "catalog_titles", "catalog_titles_keep", 1))
+	exec(strings.Replace(objects(`name='catalog_titles_fts'`)[0].SQL, "catalog_titles_fts", "catalog_titles_fts_keep", 1))
+	for _, trigger := range triggers {
+		if strings.Contains(trigger.SQL, "catalog_titles_fts") {
+			exec(strings.ReplaceAll(beside(trigger.SQL, trigger.Name), "catalog_titles_fts", "catalog_titles_fts_keep"))
+		}
+	}
+	for _, index := range indexes {
+		exec(beside(index.SQL, index.Name))
+	}
+	var columns string
+	if err := db.QueryRow(`SELECT group_concat(name) FROM pragma_table_info('catalog_titles')`).Scan(&columns); err != nil {
+		t.Fatal(err)
+	}
+	exec(`INSERT INTO catalog_titles_keep(` + columns + `) SELECT ` + columns + ` FROM catalog_titles`)
+	exec(`CREATE TRIGGER catalog_tier_capture_delete AFTER DELETE ON catalog_titles BEGIN DELETE FROM catalog_titles_keep WHERE key=old.key; END`)
+	raw, err := json.Marshal(indexes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta := map[string]string{"tier_migrate_armed": "1", "tier_migrate_paused": "1", "tier_migrate_indexes": string(raw),
+		"tier_migrate_phase": "copy", "tier_migrate_cursor": "0"}
+	if exchanged {
+		meta["tier_migrate_phase"], meta["tier_migrate_unpinned"] = "cleanup", "1"
+		exec(`PRAGMA legacy_alter_table=ON`)
+		for _, trigger := range objects(`type='trigger' AND tbl_name IN ('catalog_titles','catalog_titles_keep')`) {
+			exec(`DROP TRIGGER ` + trigger.Name)
+		}
+		for _, names := range [][2]string{{"catalog_titles", "catalog_titles_tierold"}, {"catalog_titles_keep", "catalog_titles"},
+			{"catalog_titles_fts", "catalog_titles_fts_tierold"}, {"catalog_titles_fts_keep", "catalog_titles_fts"}} {
+			exec(`ALTER TABLE ` + names[0] + ` RENAME TO ` + names[1])
+		}
+		for _, trigger := range triggers {
+			exec(trigger.SQL)
+		}
+		exec(`PRAGMA legacy_alter_table=OFF`)
+	}
+	for k, v := range meta {
+		exec(`INSERT INTO catalog_meta(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, k, v)
+	}
+}
+
+// saveDuringUpgrade returns a function that saves a new movie and a changed one,
+// each time the same, and with search set requires a search to find both.
+func saveDuringUpgrade(t *testing.T, db *sql.DB) func(search bool) {
+	t.Helper()
+	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	c, err := catalog.New(db, nil, config.Catalog{}, quietLog())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.Close)
+	c.SetNow(func() time.Time { return now })
+	var changed int64
+	if err := db.QueryRow(`SELECT MIN(key) FROM catalog_titles WHERE type='movie'`).Scan(&changed); err != nil {
+		t.Fatal(err)
+	}
+	titles := []core.Title{
+		{Key: core.MovieKey(990001), Title: "Quokka Lighthouse"},
+		{Key: core.RatingKey(changed), Title: "Zephyr Marmalade"},
+	}
+	for i := range titles {
+		titles[i].Type, titles[i].Released, titles[i].Popularity = core.TypeMovie, now.AddDate(-1, 0, 0), 3
+	}
+	turn := 0
+	return func(search bool) {
+		t.Helper()
+		for i, title := range titles {
+			// A name of its own each time, and the lasting one after it.
+			turn++
+			passing := title
+			passing.Title = fmt.Sprintf("Passing %d", turn%7+i)
+			for _, title := range []core.Title{passing, title} {
+				if err := c.UpsertTitle(t.Context(), title, true); err != nil {
+					t.Fatalf("save %q during the upgrade: %v", title.Title, err)
+				}
+			}
+			if !search {
+				continue
+			}
+			found, err := c.Search(t.Context(), title.Title, []core.MediaType{core.TypeMovie}, 10)
+			if err != nil || !slices.ContainsFunc(found, func(got core.Title) bool { return got.Key == title.Key }) {
+				t.Fatalf("a search during the upgrade does not find %q: %v, %v", title.Title, found, err)
+			}
+		}
+	}
+}
+
+// killedDatabase copies the files of the open database in dir.
+func killedDatabase(t *testing.T, dir string) string {
+	t.Helper()
+	to := t.TempDir()
+	files, err := filepath.Glob(filepath.Join(dir, "ether.db*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range files {
+		if strings.HasSuffix(file, "-shm") || strings.HasSuffix(file, ".bak") {
+			continue
+		}
+		data, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(to, filepath.Base(file)), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return to
 }
 
 func olderReleasesMatchOffline(t *testing.T, swapped bool) {
@@ -178,18 +529,14 @@ func olderReleasesMatchOffline(t *testing.T, swapped bool) {
 			if status := store.OnlineUpgrade(ctx, online); status.Pending() {
 				t.Fatalf("the online upgrade stopped with %d of %d steps done: %v", status.Done, status.Steps, status.Failed)
 			}
-			// A server builds the client sort indexes in their own pass,
-			// under names of their own (catalog.BuildClientSortIndexes).
-			if err := store.ApplyDeferredIndex(ctx, online, catalog.ClientSortMigration); err != nil {
-				t.Fatalf("build the client sort indexes: %v", err)
-			}
-			// What that pass swapped is retired by online work, as a
-			// server's queue runs it.
-			if err := store.DrainOnlineWork(ctx, online); err != nil {
-				t.Fatalf("retire what the client sort indexes swapped: %v", err)
-			}
 			if swapped {
 				wantTablesSwapped(t, online, "catalog_titles")
+			} else if n := store.SchemaCommits(ctx, online); n == 0 || n > 60 {
+				// Every connection of a server reads the schema again after
+				// each (store/schema_group.go).
+				t.Errorf("the upgrade changed the schema in %d commits, want at most 60", n)
+			} else {
+				t.Logf("the upgrade changed the schema in %d commits", n)
 			}
 
 			options := serverStoreOptions(false)
@@ -204,7 +551,7 @@ func olderReleasesMatchOffline(t *testing.T, swapped bool) {
 			if cursors := queryLines(t, online, `SELECT component||'/'||version FROM schema_migration_progress ORDER BY component,version`); cursors != "" {
 				t.Errorf("the finished online upgrade left cursors behind:\n%s", cursors)
 			}
-			assertSameSchema(t, clientSortAsOffline(upgradedSchema(t, online)), upgradedSchema(t, offline))
+			assertSameSchema(t, upgradedSchema(t, online), upgradedSchema(t, offline))
 			assertSameBackfilledRows(t, online, offline)
 			if swapped {
 				assertRepairBuildsBySwap(t, online)
@@ -372,23 +719,11 @@ func (w *warnings) WithAttrs([]slog.Attr) slog.Handler { return w }
 func (w *warnings) WithGroup(string) slog.Handler      { return w }
 
 // assertSameReceipts requires both upgrades to have recorded the same
-// migrations. A server records no receipt for the client sort indexes; it
-// builds them under names of their own.
+// migrations.
 func assertSameReceipts(t *testing.T, online, offline *sql.DB) {
 	t.Helper()
 	const receipts = `SELECT component||'/'||version FROM schema_migrations ORDER BY component,version`
 	onlineApplied, offlineApplied := strings.Fields(queryLines(t, online, receipts)), strings.Fields(queryLines(t, offline, receipts))
-	clientSort := catalog.ClientSortMigration + "/1|"
-	if store.DialectOf(online) == store.SQLite && !slices.Contains(onlineApplied, clientSort) {
-		ready, err := store.DeferredSQLiteIndexesReady(context.Background(), online, catalog.ClientSortMigration)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !ready {
-			t.Error("the online upgrade built neither the client sort indexes nor their receipt")
-		}
-		offlineApplied = slices.DeleteFunc(offlineApplied, func(receipt string) bool { return receipt == clientSort })
-	}
 	for _, receipt := range offlineApplied {
 		if !slices.Contains(onlineApplied, receipt) {
 			t.Errorf("the online upgrade did not record %s", strings.TrimSuffix(receipt, "|"))
@@ -415,22 +750,6 @@ func assertSameSchema(t *testing.T, online, offline map[string]string) {
 			t.Errorf("the online upgrade left %s behind", name)
 		}
 	}
-}
-
-// clientSortAsOffline renames the client sort indexes a server builds
-// (catalog_client_sort_*_online) to the names an offline upgrade gives them.
-// They are the same indexes.
-func clientSortAsOffline(schema map[string]string) map[string]string {
-	out := make(map[string]string, len(schema))
-	for key, statement := range schema {
-		name := strings.TrimPrefix(key, "index ")
-		if strings.HasPrefix(key, "index ") && strings.HasPrefix(name, catalog.ClientSortMigration+"_") && strings.HasSuffix(name, "_online") {
-			offlineName := strings.TrimSuffix(name, "_online")
-			key, statement = "index "+offlineName, strings.ReplaceAll(statement, name, offlineName)
-		}
-		out[key] = statement
-	}
-	return out
 }
 
 // assertSameBackfilledRows compares what the upgrade's backfills and Go

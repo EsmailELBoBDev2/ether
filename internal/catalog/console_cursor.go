@@ -111,10 +111,10 @@ func (c *Catalog) consoleCursorPage(ctx context.Context, q core.BrowseQuery) (co
 		selectiveEvidence := typed.Playable != "" || typed.DebridCached != "" || len(typed.Qualities) > 0 || len(typed.EvidenceResolutions) > 0 || len(typed.EvidenceHDR) > 0 || len(typed.EvidenceAudioLanguages) > 0 || typed.ReleaseGate != ""
 		if store.DialectOf(c.db) != store.Postgres && !selectiveEvidence && !consoleHasSparseCandidates(typed) && !useRank {
 			if specs[0].Sort == core.SortPopularity && specs[0].Desc && len(specs) == 1 {
-				hint = c.indexHint("catalog_titles_console_pop_page")
+				hint = c.indexedBy("catalog_titles_console_pop_page")
 			}
 			if len(specs) == 2 && specs[0].Sort == core.SortYear && specs[0].Desc && specs[1].Sort == core.SortTitle && !specs[1].Desc {
-				hint = c.indexHint("catalog_titles_console_year_title_page")
+				hint = c.indexedBy("catalog_titles_console_year_title_page")
 			}
 		}
 		if specs[0].Sort == core.SortReleased {
@@ -137,7 +137,7 @@ func (c *Catalog) consoleCursorPage(ctx context.Context, q core.BrowseQuery) (co
 		}
 		for _, seek := range seeks {
 			orderBy := strings.Join(orders, ",") + ",t.key ASC"
-			if !useRank && !ownedLibrarySource(typed) && store.DialectOf(c.db) != store.Postgres && consolePositiveEvidence(typed) && len(specs) == 1 && specs[0].Sort == core.SortPopularity && specs[0].Desc && !c.config().ShowUpcomingMovies && c.indexHint("catalog_titles_console_pop_page") != "" {
+			if !useRank && !ownedLibrarySource(typed) && store.DialectOf(c.db) != store.Postgres && consolePositiveEvidence(typed) && len(specs) == 1 && specs[0].Sort == core.SortPopularity && specs[0].Desc && !c.config().ShowUpcomingMovies && c.indexedBy("catalog_titles_console_pop_page") != "" {
 				matches, complete, err := c.consoleEvidencePilot(ctx, typ, where, args, seek, limit)
 				if err != nil {
 					return core.Page{}, err

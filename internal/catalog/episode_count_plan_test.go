@@ -66,7 +66,7 @@ func TestRestrictedEpisodeCountMatchesChildProbe(t *testing.T) {
 			t.Fatalf("reference: %d %v", want, err)
 		}
 		for _, off := range []bool{false, true} {
-			c.tier.hintsOff.Store(off)
+			c.titleIndexesMissing.Store(&map[string]bool{titleChildrenIndex: off})
 			c.writeGen.Add(1)
 			measured, stats := store.WithQueryStats(ctx)
 			got, err := c.CountStoredEpisodes(measured, f)
@@ -75,7 +75,7 @@ func TestRestrictedEpisodeCountMatchesChildProbe(t *testing.T) {
 			}
 			var pinned bool
 			for _, stmt := range stats.Statements() {
-				pinned = pinned || strings.Contains(stmt.SQL, "INDEXED BY catalog_titles_episode_counts")
+				pinned = pinned || strings.Contains(stmt.SQL, "INDEXED BY "+titleChildrenIndex)
 			}
 			if pinned != (!off && f.IncludeKeys == nil) {
 				t.Fatalf("hints off %t, include %v, pinned %t", off, f.IncludeKeys, pinned)

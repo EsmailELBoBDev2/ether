@@ -59,7 +59,7 @@ func (a *App) runUpgradeWork(ctx context.Context) {
 		a.availability.WakeSeasonRevisits()
 	}
 	scan := store.MigrationScanPending(path)
-	sortQueued, repaired := false, false
+	repaired := false
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	idle := 0
@@ -88,19 +88,17 @@ func (a *App) runUpgradeWork(ctx context.Context) {
 				a.availability.WakeSeasonRevisits()
 			}
 		}
-		sortPending := a.catalog.ClientSortPending()
-		if sortPending && !sortQueued && a.catalog.TierMigrationDone(ctx) {
-			a.catalog.QueueClientSortIndexes()
-			sortQueued = true
+		if err := a.catalog.LoadTitleIndexes(ctx); err != nil && ctx.Err() == nil {
+			a.log.Warn("catalog: read the title indexes", "err", err)
 		}
-		if !repaired && !upgrading && !sortPending && !a.upgradeSpacePending.Load() {
+		if !repaired && !upgrading && !a.upgradeSpacePending.Load() {
 			// The schema is the one this release describes: the indexes
 			// the database should have and lacks are rebuilt, on every
 			// start, as on PostgreSQL (runDeferredPostgresIndexes).
 			repaired = true
 			a.repairMissingIndexes()
 		}
-		if !upgrading && !sortPending && !scan && !a.upgradeSpacePending.Load() {
+		if !upgrading && !scan && !a.upgradeSpacePending.Load() {
 			return
 		}
 		select {
@@ -108,7 +106,7 @@ func (a *App) runUpgradeWork(ctx context.Context) {
 			return
 		case <-ticker.C:
 		}
-		if store.OnlineUpgrade(ctx, a.db).Pending() || a.catalog.ClientSortPending() {
+		if store.OnlineUpgrade(ctx, a.db).Pending() {
 			idle = 0
 			continue
 		}

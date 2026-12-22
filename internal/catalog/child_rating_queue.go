@@ -173,19 +173,15 @@ ON CONFLICT(key) DO NOTHING`,
 // movies then, and gained its series later, read every season and episode
 // it holds through a type index for each changed series, twice, with the
 // writer held.
-//
-// The tier swap moves the index with its table and rebuilds it under its
-// name afterwards. From just before the swap until then every query that
-// names it goes unpinned (setTierHintsOff), and so do these.
 var (
 	sqliteRatingQueuePinned   = sqliteRatingQueueDueSQL((&Catalog{}).indexedBy("catalog_titles_show"))
 	sqliteRatingQueueUnpinned = sqliteRatingQueueDueSQL("")
 )
 
-// sqliteRatingQueueUnpin reads the switch the tier swap records while the
-// pinned indexes are away. The statement that reads it and the statements
-// it chooses between run in one transaction, so they see the same schema.
-const sqliteRatingQueueUnpin = `SELECT EXISTS(SELECT 1 FROM catalog_meta WHERE k='` + tierMetaHints + `' AND v<>'')`
+// sqliteRatingQueueUnpin says that an upgrade has still to build that index. The
+// statement that reads it and those it chooses between run in one transaction,
+// so they see the same schema.
+const sqliteRatingQueueUnpin = `SELECT NOT EXISTS(SELECT 1 FROM pragma_index_info('` + titleChildrenIndex + `'))`
 
 // sqliteRatingQueuePasses bounds the copies of one write. A copy can queue
 // the rows it rewrote once more (a copy that leaves a child unrated makes

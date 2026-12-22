@@ -28,56 +28,29 @@ import (
 // passed over. One viewer request is then served while the build still
 // holds the writer, and the build finishes once it is let go.
 
-// pendingClientSortIndexes makes db an upgrade from a release without the
-// client sort indexes: none of them built and their migration unrecorded.
-// The server then builds them as online upgrade work.
-func pendingClientSortIndexes(t *testing.T) func(*sql.DB) {
+// pendingTitleIndexes makes db an upgrade from a release without this one's
+// title indexes: none of them built and their migration unrecorded. The
+// server then builds them as online upgrade work.
+func pendingTitleIndexes(t *testing.T) func(*sql.DB) {
 	return func(db *sql.DB) {
 		t.Helper()
-		ctx := t.Context()
-		list := `SELECT name FROM sqlite_master WHERE type='index' AND name GLOB 'catalog_client_sort_*'`
-		drop := "DROP INDEX IF EXISTS "
-		if store.DialectOf(db) == store.Postgres {
-			list = `SELECT indexname FROM pg_indexes WHERE schemaname=current_schema() AND indexname LIKE 'catalog\_client\_sort\_%'`
-		}
-		rows, err := db.QueryContext(ctx, list)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var names []string
-		for rows.Next() {
-			var name string
-			if err := rows.Scan(&name); err != nil {
-				t.Fatal(err)
-			}
-			names = append(names, name)
-		}
-		if err := rows.Close(); err != nil {
-			t.Fatal(err)
-		}
-		if len(names) == 0 {
-			t.Fatal("the fixture has no client sort indexes to take away")
-		}
-		for _, name := range names {
-			if _, err := db.ExecContext(ctx, drop+name); err != nil {
+		for _, name := range []string{"catalog_titles_children", "catalog_titles_released", "catalog_titles_popular", "catalog_titles_ranked_children"} {
+			if _, err := db.ExecContext(t.Context(), "DROP INDEX IF EXISTS "+name); err != nil {
 				t.Fatal(err)
 			}
 		}
-		if _, err := db.ExecContext(ctx, `DELETE FROM schema_migrations WHERE component=?`, catalog.ClientSortMigration); err != nil {
+		if _, err := db.ExecContext(t.Context(), `DELETE FROM schema_migrations WHERE component=? AND version>1`, catalog.TitleIndexMigration); err != nil {
 			t.Fatal(err)
 		}
 	}
 }
 
-// clientSortBuilt reports whether the server finished the upgrade's client
-// sort indexes.
-func clientSortBuilt(ctx context.Context, db *sql.DB) (bool, error) {
-	if store.DialectOf(db) == store.Postgres {
-		var done bool
-		err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE component=? AND version=1)`, catalog.ClientSortMigration).Scan(&done)
-		return done, err
-	}
-	return store.DeferredSQLiteIndexesReady(ctx, db, catalog.ClientSortMigration)
+// titleIndexesBuilt reports whether the server finished the upgrade's title
+// indexes.
+func titleIndexesBuilt(ctx context.Context, db *sql.DB) (bool, error) {
+	var done bool
+	err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE component=? AND version=3)`, catalog.TitleIndexMigration).Scan(&done)
+	return done, err
 }
 
 // heldIndexBuild holds the first online index build open until release.
@@ -124,13 +97,13 @@ type upgradeCensus struct {
 }
 
 // runUpgradeCensus boots the server on a copy of the fixture at scale made
-// an upgrade (pendingClientSortIndexes), waits for the first index build to
+// an upgrade (pendingTitleIndexes), waits for the first index build to
 // hold, counts the idle server's database work for window while it holds,
 // serves one viewer request, and lets the build finish.
 func runUpgradeCensus(t *testing.T, backend string, scale censusScale, settle, window time.Duration, during func(t *testing.T, s *idleServer)) upgradeCensus {
 	t.Helper()
 	dir := t.TempDir()
-	owner := prepareCensusDataDir(t, dir, backend, scale, pendingClientSortIndexes(t))
+	owner := prepareCensusDataDir(t, dir, backend, scale, pendingTitleIndexes(t))
 	withoutInternet(t)
 	result := upgradeCensus{backend: backend, scale: scale.name}
 	synctest.Test(t, func(t *testing.T) {
@@ -180,7 +153,7 @@ func runUpgradeCensus(t *testing.T, backend string, scale censusScale, settle, w
 		released = true
 		for deadline := time.Now().Add(settle); !result.finished && time.Now().Before(deadline); {
 			s.idle(time.Minute)
-			done, err := clientSortBuilt(t.Context(), s.a.db)
+			done, err := titleIndexesBuilt(t.Context(), s.a.db)
 			if err != nil {
 				t.Fatal(err)
 			}

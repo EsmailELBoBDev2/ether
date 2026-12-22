@@ -127,7 +127,7 @@ func TestMissingIndexesRebuilt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dropped := []string{sampleIndex.name, "catalog_franchises_count", "catalog_titles_show"}
+	dropped := []string{sampleIndex.name, "catalog_franchises_count", "catalog_titles_children"}
 	for _, name := range dropped {
 		if _, err := db.ExecContext(ctx, `DROP INDEX `+name); err != nil {
 			t.Fatal(err)
@@ -177,10 +177,8 @@ func TestMissingIndexesRebuilt(t *testing.T) {
 }
 
 // TestMissingIndexesRebuiltOnAServerDatabase checks the repair on SQLite as
-// a server opens its database: a file, with the client sort migration left
-// to the online work queue, which builds its indexes under names of their
-// own and never records the migration. The repair used to wait for that
-// record forever and so never ran on a real server.
+// a server opens its database: a file, whose upgrade the online work queue
+// finished.
 func TestMissingIndexesRebuiltOnAServerDatabase(t *testing.T) {
 	if os.Getenv(store.TestPostgresEnv) != "" {
 		t.Skip("SQLite only: a PostgreSQL server records every migration it applies")
@@ -188,15 +186,6 @@ func TestMissingIndexesRebuiltOnAServerDatabase(t *testing.T) {
 	ctx := context.Background()
 	db := upgradedServerDatabase(t)
 	defer db.Close()
-	if current, err := store.IndexSchemaCurrent(ctx, db); err != nil || current {
-		t.Fatalf("before the client sort indexes are built, the schema is current = %v (%v); the repair would race their build", current, err)
-	}
-	if err := store.ApplyDeferredIndex(ctx, db, catalog.ClientSortMigration); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.DrainOnlineWork(ctx, db); err != nil {
-		t.Fatal(err)
-	}
 	if current, err := store.IndexSchemaCurrent(ctx, db); err != nil || !current {
 		t.Fatalf("a server database with every migration applied is not current (%v): the repair never runs", err)
 	}
@@ -220,8 +209,6 @@ func TestMissingIndexesRebuiltOnAServerDatabase(t *testing.T) {
 	if !sqliteIndexExists(t, db, sampleIndex.name) {
 		t.Fatal(sampleIndex.name + " was not rebuilt")
 	}
-	// The client sort indexes live under their online names: the legacy
-	// names in the manifest are the same indexes, and none is built twice.
 	if after := indexCount(t, db, "catalog_titles"); after != before {
 		t.Fatalf("catalog_titles had %d indexes, has %d after the repair", before, after)
 	}
@@ -231,8 +218,8 @@ func TestMissingIndexesRebuiltOnAServerDatabase(t *testing.T) {
 }
 
 // TestIndexesAfterStartWork runs the index work a server does after it
-// starts (the client sort indexes, the popularity rank on both of its
-// copies, the title index swap, the stored lexicon's indexes) and checks
+// starts (the popularity rank on both of its copies, the stored lexicon's
+// indexes) and checks
 // that the repair then expects exactly the schema it finds: every index
 // built after start is registered (RegisterRuntimeIndex), and every index
 // dropped after start has a rule (RegisterIndexRule), or the next repair
@@ -250,9 +237,6 @@ func TestIndexesAfterStartWork(t *testing.T) {
 		}
 	} else {
 		db = upgradedServerDatabase(t)
-		if err := store.ApplyDeferredIndex(ctx, db, catalog.ClientSortMigration); err != nil {
-			t.Fatal(err)
-		}
 	}
 	defer db.Close()
 	d := store.DialectOf(db)
@@ -311,9 +295,6 @@ func TestIndexesAfterStartWork(t *testing.T) {
 		if _, err := cat.RebuildRank(ctx); err != nil {
 			t.Fatal(err)
 		}
-		if err := cat.ReplacePopularityIndexes(ctx); err != nil {
-			t.Fatal(err)
-		}
 		check("rank on " + side)
 		name := "catalog_rank_" + side + "_pop"
 		if _, err := db.ExecContext(ctx, `DROP INDEX `+name); err != nil {
@@ -359,15 +340,14 @@ var shippedForeignIndexDrops = []string{
 	"catalog_person_credit_order/1 catalog_person_title_rank_top", // v0.4.2-beta.7
 }
 
-// upgradedServerDatabase is a SQLite database a server opened and finished
-// upgrading, as a server does after it listens, but for the client sort
-// indexes: the database predates them, so the server builds them later
-// under names of their own (catalog.QueueClientSortIndexes).
+// upgradedServerDatabase is a SQLite database without this release's title
+// indexes that a server opened and finished upgrading, as it does after it
+// listens.
 func upgradedServerDatabase(t *testing.T) *sql.DB {
 	t.Helper()
 	ctx := context.Background()
 	dir := t.TempDir()
-	old, _, err := store.OpenWith(store.WithMigrationCeiling(ctx, map[string]int{catalog.ClientSortMigration: 0}),
+	old, _, err := store.OpenWith(store.WithMigrationCeiling(ctx, map[string]int{catalog.TitleIndexMigration: 1}),
 		store.Options{DataDir: dir, Logger: quietLog(), DeferPlannerStats: true})
 	if err != nil {
 		t.Fatalf("create the database: %v", err)
@@ -406,10 +386,9 @@ func sqliteIndexExists(t *testing.T, db *sql.DB, name string) bool {
 	return n == 1
 }
 
-// TestIndexRepairChecksEachIndexAgainBeforeItsBuild drops an index the title
-// index swap replaces, lets a repair pass find it missing, and only then
-// records the swap, as swapTitleIndexes does right before it drops that
-// index. The pass must check again before the build and leave it dropped,
+// TestIndexRepairChecksEachIndexAgainBeforeItsBuild drops an index of the live
+// popularity rank, lets a repair pass find it missing, and only then makes
+// the other copy of the rank live, as a rebuild does. The pass must check again before the build and leave it dropped,
 // and still rebuild the other missing indexes.
 //
 // On PostgreSQL another builder holds the index-build session meanwhile. The
@@ -428,14 +407,14 @@ func TestIndexRepairChecksEachIndexAgainBeforeItsBuild(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	const replaced = "catalog_titles_type_browse_year"
+	const replaced = "catalog_rank_a_pop"
 	for _, name := range []string{replaced, sampleIndex.name} {
 		if _, err := db.ExecContext(ctx, `DROP INDEX `+name); err != nil {
 			t.Fatal(err)
 		}
 	}
 	swap := func() {
-		if _, err := db.ExecContext(ctx, `INSERT INTO catalog_meta(k,v) VALUES('title_indexes_swapped','1') ON CONFLICT(k) DO UPDATE SET v=excluded.v`); err != nil {
+		if _, err := db.ExecContext(ctx, `INSERT INTO catalog_meta(k,v) VALUES('rank_side','b') ON CONFLICT(k) DO UPDATE SET v=excluded.v`); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -849,9 +828,7 @@ func TestIndexRepairBuildMeetsAnOpeningNode(t *testing.T) {
 }
 
 // TestServerStartRepairsMissingIndexesOnSQLite runs the upgrade work a
-// SQLite server does after it listens, on a database whose client sort
-// indexes are still to be built (every 0.4.1 server's first start of this
-// release) and that lacks an index. The repair runs once the upgrade work
+// SQLite server does after it listens, on a database that lacks an index. The repair runs once the upgrade work
 // is done and the schema is the one this release describes: it compares
 // for real and rebuilds the index at that start, not at the next day's
 // maintenance.
@@ -873,9 +850,6 @@ func TestServerStartRepairsMissingIndexesOnSQLite(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer cat.Close()
-	if !cat.ClientSortPending() {
-		t.Fatal("the client sort indexes are not pending: the test does not start where a 0.4.1 server does")
-	}
 	serve, stop := context.WithCancel(ctx)
 	served := make(chan struct{})
 	go func() {

@@ -70,10 +70,7 @@ func (c *Catalog) lineupBoundaries(ctx context.Context, now time.Time, availabil
 			// walking all candidates with a home-release record.
 			b.releases(string(core.TypeMovie), now.Unix(), int64(homeReleaseAge/time.Second)+1)
 		default:
-			// Seek each browsability range before probing for a home date.
-			for _, browsable := range []int{0, 1} {
-				seek(fallbackFrom+b.releaseIndex+"WHERE t.browsable=? AND "+fallbackRange, homeReleaseAge+time.Second, browsable)
-			}
+			seek(fallbackFrom+b.releaseIndex+"WHERE "+fallbackRange, homeReleaseAge+time.Second)
 		}
 	}
 	if c.config().ReleaseMode == config.ModeDigital && c.config().HomeReleaseOffsetDays != availability.HomeReleaseOffsetDays {

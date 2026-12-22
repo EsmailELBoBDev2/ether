@@ -20,6 +20,8 @@ const (
 
 func init() {
 	store.Register("pluginitems", hiddenIndexVersion, `CREATE INDEX `+hiddenLibraryIndex+` ON plugin_items(library_id) WHERE `+hiddenFlagSQL+`;`)
+	// Plugin shelves are held back until it is there (UnlistedStatus).
+	store.RegisterOnlineFirst("pluginitems", hiddenIndexVersion)
 }
 
 // HasUnlisted answers an exact probe even during an upgrade, when checking

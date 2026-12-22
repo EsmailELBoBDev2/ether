@@ -52,9 +52,6 @@ func TestTitleUnionMoviePopularityMergesLivePrefixes(t *testing.T) {
 	if _, err := c.RebuildRank(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.ReplacePopularityIndexes(ctx); err != nil {
-		t.Fatal(err)
-	}
 	// Promote a movie after the rank snapshot and tie it with a different
 	// title prefix and the plugin source.
 	if _, err := c.db.ExecContext(ctx, "UPDATE catalog_titles SET popularity=9 WHERE key=?", movie(2)); err != nil {
@@ -90,8 +87,7 @@ func TestTitleUnionMoviePopularityMergesLivePrefixes(t *testing.T) {
 	}
 	var ranked int64
 	for _, stmt := range stats.Statements() {
-		if strings.Contains(stmt.SQL, "WITH RECURSIVE movie_initials") &&
-			strings.Count(stmt.SQL, "ORDER BY t.popularity DESC,t.key ASC LIMIT ?") == 3 {
+		if strings.Count(stmt.SQL, "ORDER BY t.popularity DESC,t.key ASC LIMIT ?") == 3 {
 			ranked += stmt.Count
 		}
 	}

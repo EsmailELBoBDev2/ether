@@ -144,7 +144,7 @@ func (c *Catalog) titlePageKeys(ctx context.Context, where string, args []any, q
 		if err != nil {
 			return nil, err
 		}
-		releaseIndex := c.indexedBy("catalog_titles_type_browse_count")
+		releaseIndex := c.indexedBy(titleReleasedIndex)
 		query = `SELECT t.key FROM (SELECT * FROM (SELECT t.key,t.sort_title FROM catalog_titles t` +
 			titleIndex + ` WHERE ` + c.genreProbe(mirror, q.Filter) + ` ORDER BY ` + order + ` LIMIT ?) AS mirrored
 			UNION ALL SELECT * FROM (SELECT t.key,t.sort_title FROM catalog_titles t` + releaseIndex +

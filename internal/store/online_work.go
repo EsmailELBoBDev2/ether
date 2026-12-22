@@ -199,6 +199,9 @@ func ServeOnlineWork(ctx context.Context, db *sql.DB, report func(key string, er
 	w.serving = true
 	w.mu.Unlock()
 	defer func() {
+		if p := onlineUpgradeOf(ctx, db); p != nil {
+			p.closeFills()
+		}
 		w.mu.Lock()
 		w.serving = false
 		w.changedLocked()
@@ -207,7 +210,9 @@ func ServeOnlineWork(ctx context.Context, db *sql.DB, report func(key string, er
 	if !resumeOnlineSources(ctx, db, report) {
 		return
 	}
+	gate := gateOfDB(ctx, db)
 	for ctx.Err() == nil {
+		gate.awaitSchemaGap(ctx)
 		key, step, wait := w.take(time.Now(), false)
 		if step == nil {
 			if wait <= 0 {
@@ -296,7 +301,21 @@ func DrainOnlineWork(ctx context.Context, db *sql.DB) error {
 		if err != nil {
 			return err
 		}
+		if after, ok := ctx.Value(onlineTurnKey{}).(func() error); ok {
+			if err := after(); err != nil {
+				return err
+			}
+		}
 	}
+}
+
+type onlineTurnKey struct{}
+
+// WithOnlineTurn calls after between two turns of the work DrainOnlineWork runs
+// with this context. An error stops the work there, as when the process ends:
+// nothing is closed or cleaned up. Tests of interrupted upgrades use it.
+func WithOnlineTurn(ctx context.Context, after func() error) context.Context {
+	return context.WithValue(ctx, onlineTurnKey{}, after)
 }
 
 func runOnlineStep(ctx context.Context, db *sql.DB, step OnlineStep) (bool, error) {

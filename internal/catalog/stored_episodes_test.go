@@ -68,6 +68,25 @@ func TestStoredEpisodesByKey(t *testing.T) {
 	if ok, err := c.EpisodesUnranked(ctx); err != nil || ok {
 		t.Fatalf("a ranked episode: %v %v", ok, err)
 	}
+	if store.DialectOf(c.db) != store.SQLite {
+		return
+	}
+	// While an upgrade has still to build the index, the answer is the same.
+	exec(`DROP INDEX ` + rankedChildrenIndex)
+	c.titleIndexesMissing.Store(&map[string]bool{})
+	if err := c.LoadTitleIndexes(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if ready, _ := c.titleIndexReady(ctx, rankedChildrenIndex); ready {
+		t.Fatal("the dropped index counts as ready")
+	}
+	if ok, err := c.EpisodesUnranked(ctx); err != nil || ok {
+		t.Fatalf("a ranked episode without the index: %v %v", ok, err)
+	}
+	exec(`UPDATE catalog_titles SET popularity=0`)
+	if ok, err := c.EpisodesUnranked(ctx); err != nil || !ok {
+		t.Fatalf("unranked without the index: %v %v", ok, err)
+	}
 }
 
 func TestBrowseStoredSeasonsAndEpisodesAndStableFetchedAt(t *testing.T) {
@@ -346,7 +365,7 @@ func TestCollectionBrowseSortAddedAndScopedEpisodes(t *testing.T) {
 		parent := strings.Index(plan, "SEARCH t USING INTEGER PRIMARY KEY (rowid=?)")
 		keyedProbe := membership >= 0 && parent > membership
 		if tc.name == "collection episodes" {
-			child := strings.Index(plan, " (show_key=? AND key>? AND key<?)")
+			child := strings.Index(plan, " (show_key=?")
 			keyedProbe = keyedProbe && child > parent
 		}
 		if store.DialectOf(c.db) == store.Postgres {

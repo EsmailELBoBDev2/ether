@@ -6,7 +6,6 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -81,8 +80,9 @@ CREATE TABLE IF NOT EXISTS catalog_search_lexicon_progress (
 );
 ` + storedLexiconProgressSeed
 
+// PostgreSQL also has catalog_lexeme_key_fields (postgresLexiconFinishIndexes);
+// SQLite reads the few names of a title by its unique (key,field,name).
 const storedLexiconCovering = `
-CREATE INDEX IF NOT EXISTS catalog_lexeme_key_fields ON catalog_search_lexemes(key,field,id);
 CREATE INDEX IF NOT EXISTS catalog_lexeme_key_words ON catalog_search_lexemes(key,field,words);
 `
 
@@ -90,7 +90,6 @@ CREATE INDEX IF NOT EXISTS catalog_lexeme_key_words ON catalog_search_lexemes(ke
 // to ask for by name.
 var (
 	sqliteStoredSearchIndexes = sqliteIndexStatements(storedLexiconCovering)
-	sqliteStoredSearchScope   = sqliteIndexStatements(storedSearchScopeIndex)
 )
 
 // sqliteIndexStatements splits a script of CREATE INDEX IF NOT EXISTS
@@ -168,6 +167,7 @@ func init() {
 	// the seed SQL as well so logical restore knows to replace the singleton.
 	store.Register(storedLexiconComponent, 1, storedLexiconProgressSeed)
 	store.RegisterSQLiteChunks(storedLexiconComponent, 1, c.installSQLiteStoredLexiconChunk)
+	store.RegisterSQLiteFill(storedLexiconComponent, 1, c.beginStoredFill)
 	store.RegisterPostgresApply(storedLexiconComponent, 1, installPostgresStoredLexicon)
 	store.Register(storedLexiconComponent, 2, "")
 	store.RegisterSQLiteApply(storedLexiconComponent, 2, ensureSQLiteStoredLexiconSchema)
@@ -303,7 +303,7 @@ func rebuildPostgresStoredLexiconRestore(ctx context.Context, tx *sql.Tx) error 
 		return err
 	}
 	if pending == 0 {
-		if _, err := tx.ExecContext(ctx, storedLexiconCovering+storedSearchScopeIndex+
+		if _, err := tx.ExecContext(ctx, storedLexiconCovering+
 			"CREATE INDEX IF NOT EXISTS catalog_search_title_admission ON "+postgresStoredSearchAdmissionIndexDef+";"); err != nil {
 			return err
 		}
@@ -318,7 +318,7 @@ func (c *Catalog) installSQLiteStoredLexiconChunk(ctx context.Context, tx *sql.T
 		// now and kept current by each batch of the fill. Building them
 		// over the filled tables at the end held the writer for as long as
 		// the catalogue is large.
-		if _, err := tx.ExecContext(ctx, storedLexiconSchema+storedSearchPostingTable(store.SQLite)+storedSearchPostingSchema+
+		if _, err := tx.ExecContext(ctx, storedLexiconSchema+storedSearchPostingTable(store.SQLite)+storedSearchPostingSchema(store.SQLite)+
 			storedSearchPostingIndexes+storedLexiconCovering); err != nil {
 			return "", false, err
 		}
@@ -404,7 +404,7 @@ func installPostgresStoredLexicon(ctx context.Context, tx *sql.Tx) error {
 		"word TEXT", `word TEXT COLLATE "C"`,
 		"words TEXT", `words TEXT COLLATE "C"`,
 		"name TEXT", `name TEXT COLLATE "C"`,
-	).Replace(storedLexiconSchema + postgresSearchPostingTable + storedSearchPostingSchema)
+	).Replace(storedLexiconSchema + postgresSearchPostingTable + storedSearchPostingSchema(store.Postgres))
 	_, err := tx.ExecContext(ctx, schema+storedSearchPostingIndexes+storedSearchPostingKeyIndex+storedSearchPostingRankIndex+postgresLexiconFunctions()+postgresStoredSearchScorer()+postgresStoredPostingFunctions()+postgresLexiconTriggers())
 	return err
 }
@@ -544,10 +544,10 @@ func (c *Catalog) fillStoredLexiconBatch(ctx context.Context, tx *sql.Tx, dialec
 			_, err := tx.ExecContext(ctx, "UPDATE catalog_search_lexicon_progress SET pending=2 WHERE id=1")
 			return err == nil, err
 		}
-		// The scope index covers every title. An online upgrade builds it
-		// as a writer turn of its own and runs this last
-		// batch again; nothing has been written in it yet.
-		for _, index := range slices.Concat(sqliteStoredSearchIndexes, sqliteStoredSearchScope) {
+		// An online upgrade builds a missing index as a writer turn of its
+		// own and runs this last batch again; nothing has been written in
+		// it yet.
+		for _, index := range sqliteStoredSearchIndexes {
 			if err := store.BuildSQLiteMigrationIndex(ctx, tx, index); err != nil {
 				return false, err
 			}
@@ -581,6 +581,10 @@ func (c *Catalog) fillStoredLexiconBatch(ctx context.Context, tx *sql.Tx, dialec
 	return false, err
 }
 
+// storedFranchiseMembers stores the franchise of the movies in a key range.
+const storedFranchiseMembers = "INSERT INTO catalog_search_franchise_members(key,collection_id) SELECT t.key,t.collection_id FROM catalog_titles t NOT INDEXED WHERE " +
+	"t.key>? AND t.key<=? AND t.type='movie' AND t.adult=0 AND t.collection_id>0 ON CONFLICT(key) DO UPDATE SET collection_id=excluded.collection_id"
+
 func (c *Catalog) fillSQLiteStoredLexiconRange(ctx context.Context, tx *sql.Tx, last, high core.RatingKey) error {
 	// This is also used by the bulk loader and by an interrupted r10
 	// migration that may have installed the new schema in this transaction.
@@ -593,9 +597,7 @@ func (c *Catalog) fillSQLiteStoredLexiconRange(ctx context.Context, tx *sql.Tx, 
 	const bound = "t.key>? AND t.key<=?"
 	const titleKeys = ">? AND n.key<=?"
 	const franchiseKeys = " IN (SELECT t.collection_id FROM catalog_titles t NOT INDEXED WHERE " + bound + " AND t.collection_id>0)"
-	const members = "INSERT INTO catalog_search_franchise_members(key,collection_id) SELECT t.key,t.collection_id FROM catalog_titles t NOT INDEXED WHERE " +
-		bound + " AND t.type='movie' AND t.adult=0 AND t.collection_id>0 ON CONFLICT(key) DO UPDATE SET collection_id=excluded.collection_id"
-	if _, err := tx.ExecContext(ctx, members, last, high); err != nil {
+	if _, err := tx.ExecContext(ctx, storedFranchiseMembers, last, high); err != nil {
 		return err
 	}
 	for _, scope := range []struct {
@@ -699,7 +701,6 @@ func (c *Catalog) finishPostgresStoredLexicon(ctx context.Context) (bool, error)
 var postgresLexiconFinishIndexes = []struct{ name, def string }{
 	{"catalog_lexeme_key_fields", "catalog_search_lexemes(key,field,id)"},
 	{"catalog_lexeme_key_words", "catalog_search_lexemes(key,field,words)"},
-	{"catalog_search_root_release_scope", "catalog_titles(type,adult,release_known,released_ts,key)"},
 	{"catalog_search_title_admission", postgresStoredSearchAdmissionIndexDef},
 }
 

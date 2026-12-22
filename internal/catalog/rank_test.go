@@ -293,12 +293,8 @@ func TestTitleIndexSwapKeepsPages(t *testing.T) {
 		t.Fatal(err)
 	}
 	ranked := pages()
-	if err := c.swapTitleIndexes(ctx); err != nil {
-		t.Fatal(err)
-	}
-	swapped := pages()
-	if before != ranked || before != swapped {
-		t.Fatalf("pages changed:\nbefore\n%s\nranked\n%s\nswapped\n%s", before, ranked, swapped)
+	if before != ranked {
+		t.Fatalf("pages changed:\nbefore\n%s\nranked\n%s", before, ranked)
 	}
 }
 

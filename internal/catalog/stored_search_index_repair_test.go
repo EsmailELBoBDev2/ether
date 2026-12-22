@@ -4,6 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -14,6 +17,36 @@ import (
 )
 
 func TestSQLitePostingsUpgradeRetiresDamagedIndex(t *testing.T) {
+	if path := os.Getenv("ETHER_TEST_KILL_POSTINGS_RETIREMENT"); path != "" {
+		db, err := sql.Open("sqlite", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		tx, err := db.BeginTx(t.Context(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		for cursor, done := "retire:4", false; !done; {
+			if cursor, done, err = rebuildSQLitePostings(t.Context(), tx, cursor); err != nil {
+				t.Fatalf("old retirement cursor did not finish the drop: %v", err)
+			}
+		}
+		var leftovers int
+		if err := tx.QueryRow(`SELECT count(*) FROM sqlite_schema WHERE tbl_name=?`, postingsRetired).Scan(&leftovers); err != nil || leftovers != 0 {
+			t.Fatalf("retired objects after drop: %d, %v", leftovers, err)
+		}
+		fmt.Println("retired postings dropped before commit")
+		self, err := os.FindProcess(os.Getpid())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := self.Kill(); err != nil {
+			t.Fatal(err)
+		}
+		t.Fatal("the fixture process survived the kill")
+	}
 	for _, phase := range []string{"copy", "retire", "missing-live-before-retire", "missing-live-on-resume", "incomplete-live"} {
 		t.Run(phase, func(t *testing.T) {
 			ctx := t.Context()
@@ -36,6 +69,7 @@ func TestSQLitePostingsUpgradeRetiresDamagedIndex(t *testing.T) {
 				CREATE INDEX catalog_search_postings_key ON catalog_search_postings(key,gram,tier);
 				CREATE INDEX catalog_search_postings_impact ON catalog_search_postings(gram,band DESC,tier,key,kind,year) WHERE key<>12;
 				CREATE TABLE fixture_watch(id INTEGER PRIMARY KEY, value TEXT);
+				CREATE INDEX fixture_watch_lookup ON fixture_watch(value);
 				INSERT INTO fixture_watch VALUES(1,'unchanged');
 				PRAGMA writable_schema=ON;
 				UPDATE sqlite_schema SET sql=replace(sql,' WHERE key<>12','') WHERE name='catalog_search_postings_impact';
@@ -94,22 +128,28 @@ func TestSQLitePostingsUpgradeRetiresDamagedIndex(t *testing.T) {
 					if _, err := db.ExecContext(ctx, "CREATE INDEX extra_retired_lookup ON catalog_search_postings_retired(year)"); err != nil {
 						t.Fatal(err)
 					}
-					tx, err := db.BeginTx(ctx, nil)
+					if err := db.Close(); err != nil {
+						t.Fatal(err)
+					}
+					exe, err := os.Executable()
 					if err != nil {
 						t.Fatal(err)
 					}
-					_, _, err = rebuildSQLitePostings(ctx, tx, "retire:4")
-					var extra int
-					readErr := tx.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_schema WHERE name='extra_retired_lookup'").Scan(&extra)
-					rollbackErr := tx.Rollback()
-					if readErr != nil || extra != 1 {
-						t.Fatalf("repair removed an unrelated index: count=%d err=%v", extra, readErr)
+					cmd := exec.CommandContext(ctx, exe, "-test.run=^TestSQLitePostingsUpgradeRetiresDamagedIndex$")
+					cmd.Env = append(os.Environ(), "ETHER_TEST_KILL_POSTINGS_RETIREMENT="+path)
+					out, err := cmd.CombinedOutput()
+					var exit *exec.ExitError
+					if !errors.As(err, &exit) || !strings.Contains(string(out), "retired postings dropped before commit") {
+						t.Fatalf("crash after uncommitted drop: %v\n%s", err, out)
 					}
-					if err != nil || rollbackErr != nil {
-						t.Fatalf("rollback repair: %v, %v", err, rollbackErr)
+					db, err = sql.Open("sqlite", path)
+					if err != nil {
+						t.Fatal(err)
 					}
+					defer db.Close()
+					db.SetMaxOpenConns(1)
 					if got := postingsRepairRows(t, ctx, db, postingsRetired); got != want {
-						t.Fatalf("rollback changed retired postings: got %q want %q", got, want)
+						t.Fatalf("interrupted drop changed retired postings: got %q want %q", got, want)
 					}
 					if err := db.QueryRowContext(ctx, `PRAGMA integrity_check`).Scan(&finding); err != nil ||
 						!strings.Contains(finding, "catalog_search_postings_impact") {
@@ -183,7 +223,7 @@ func TestSQLitePostingsUpgradeRetiresDamagedIndex(t *testing.T) {
 			if err := db.QueryRowContext(ctx, `SELECT
 				(SELECT COUNT(*) FROM schema_migrations WHERE component='catalog_search_rank_order' AND version=1),
 				(SELECT COUNT(*) FROM sqlite_schema WHERE name IN ('catalog_search_postings_retired','catalog_search_postings_next')),
-				(SELECT value FROM fixture_watch WHERE id=1)`).Scan(&receipts, &leftovers, &watch); err != nil ||
+					(SELECT value FROM fixture_watch INDEXED BY fixture_watch_lookup WHERE value='unchanged')`).Scan(&receipts, &leftovers, &watch); err != nil ||
 				receipts != 1 || leftovers != 0 || watch != "unchanged" {
 				t.Fatalf("receipts=%d leftovers=%d watch=%q err=%v", receipts, leftovers, watch, err)
 			}

@@ -608,7 +608,7 @@ func (c *sqliteConn) resetSession(ctx context.Context) error {
 			return err
 		}
 	}
-	if !c.readOnlyPool && !c.sessionReady {
+	if skip, _ := ctx.Value(withoutSessionKey{}).(bool); !c.readOnlyPool && !c.sessionReady && !skip {
 		// Setup reads the same schema on every connection, which says
 		// nothing about the statement that runs after it.
 		c.uncounted(func() { c.setupSession(ctx) })

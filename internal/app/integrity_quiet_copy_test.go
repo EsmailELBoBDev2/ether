@@ -8,6 +8,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/livestat"
 	"github.com/braedonsaunders/ether/internal/perfharness"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -17,7 +18,7 @@ func TestQuietSQLiteUpgradeFinishesTableCopyBeforeIntegrityCheck(t *testing.T) {
 	dir := t.TempDir()
 	opts := serverStoreOptions(false)
 	opts.DataDir, opts.Logger = dir, quietLog()
-	ctx := store.WithMigrationCeiling(t.Context(), map[string]int{"catalog_search_identity": 0})
+	ctx := store.WithMigrationCeiling(t.Context(), map[string]int{catalog.TitleIndexMigration: 1})
 	db, _, err := store.OpenWith(ctx, opts)
 	if err != nil {
 		t.Fatal(err)
@@ -32,9 +33,11 @@ func TestQuietSQLiteUpgradeFinishesTableCopyBeforeIntegrityCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	const titles = 12003
+	// Their year is known: the job that looks it up would write every title
+	// while the copy runs, and the copy follows each write.
 	if _, err := db.ExecContext(ctx, `WITH RECURSIVE rows(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM rows WHERE n<?)
-		INSERT INTO catalog_titles(key,type,title,imdb,tvdb)
-		SELECT n,'movie','Quiet upgrade title '||n,printf('tt%010d',n),n FROM rows`, titles); err != nil {
+		INSERT INTO catalog_titles(key,type,title,imdb,tvdb,year_source)
+		SELECT n,'movie','Quiet upgrade title '||n,printf('tt%010d',n),n,'tmdb' FROM rows`, titles); err != nil {
 		t.Fatal(err)
 	}
 	// Leave enough free pages to survive allocations made by the index copy.
@@ -87,7 +90,7 @@ func TestQuietSQLiteUpgradeFinishesTableCopyBeforeIntegrityCheck(t *testing.T) {
 		select {
 		case <-copyStarted:
 		case <-time.After(90 * time.Second):
-			t.Fatalf("catalog_search_identity never reached a real catalog_titles copy turn: %+v; %s",
+			t.Fatalf("the title indexes never reached a real catalog_titles copy turn: %+v; %s",
 				store.OnlineUpgrade(ctx, a.db), s.log.String())
 		}
 		before := store.OnlineUpgrade(ctx, a.db)
@@ -104,7 +107,8 @@ func TestQuietSQLiteUpgradeFinishesTableCopyBeforeIntegrityCheck(t *testing.T) {
 		var copied int
 		if err := a.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM catalog_titles_swap`).Scan(&copied); err != nil ||
 			copied <= 0 || copied >= titles {
-			t.Fatalf("expected a partial table copy, got %d of %d: %v", copied, titles, err)
+			state := queryLines(t, a.db, `SELECT cursor,copied FROM catalog_titles_swap_state`)
+			t.Fatalf("expected a partial table copy, got %d of %d (%s): %v", copied, titles, state, err)
 		}
 		if snapshot, err := a.backups.Create(ctx); err != nil || snapshot.Name == "" {
 			t.Fatalf("requested backup during the copy: snapshot %q, err %v", snapshot.Name, err)
@@ -171,9 +175,9 @@ func TestQuietSQLiteUpgradeFinishesTableCopyBeforeIntegrityCheck(t *testing.T) {
 			t.Errorf("copied catalogue rows=%d, want %d: %v", count, titles, err)
 		}
 		if err := a.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master
-			WHERE name IN ('catalog_search_imdb_identity','catalog_search_tvdb_identity')`).Scan(&matchingIndexes); err != nil ||
+			WHERE name IN ('catalog_titles_children','catalog_titles_released')`).Scan(&matchingIndexes); err != nil ||
 			matchingIndexes != 2 {
-			t.Errorf("catalogue identity indexes=%d, want 2: %v", matchingIndexes, err)
+			t.Errorf("title indexes=%d, want 2: %v", matchingIndexes, err)
 		}
 		t.Logf("catalog_titles copy held at %d/%d rows, completed steps advanced %d→%d before a clean check",
 			copied, titles, before.Done, final.Done)

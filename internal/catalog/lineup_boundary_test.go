@@ -154,10 +154,10 @@ func TestNextLineupBoundarySQLiteReleaseSeeks(t *testing.T) {
 		}
 		stmt := statements[0]
 		plan := explainQueryPlan(t, planDB, stmt.SQL, stmt.Args[0]...)
-		const releaseSeek = "(type=? AND browsable=? AND adult=? AND release_known=? AND released_ts>?)"
-		// Four release kinds and three playable deadlines, each with two browsability states.
-		if strings.Count(plan, releaseSeek) != 14 || strings.Contains(plan, "USE TEMP B-TREE") {
-			t.Fatalf("expected fourteen release range seeks without a sort:\n%s", plan)
+		const releaseSeek = "(type=? AND released_ts>?)"
+		// Four release kinds and three playable deadlines.
+		if strings.Count(plan, releaseSeek) != 7 || strings.Contains(plan, "USE TEMP B-TREE") {
+			t.Fatalf("expected seven release range seeks without a sort:\n%s", plan)
 		}
 		steps, err := store.SQLiteStatementSteps(ctx, planDB, stmt.SQL, stmt.Args[0])
 		if err != nil {
@@ -187,6 +187,9 @@ func init() {
 
 func TestNextLineupBoundarySQLiteEvaluatesEachCandidateOnce(t *testing.T) {
 	c := newChunkTestCatalog(t)
+	if store.DialectOf(c.db) != store.SQLite {
+		t.Skip("counts evaluations with a SQLite function")
+	}
 	t.Cleanup(c.Close)
 	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
 	first := now.Add(time.Minute)
@@ -244,10 +247,14 @@ func TestNextBrowseBoundaryKeepsDigitalFallbackPolicy(t *testing.T) {
 		if want := now.Add(6 * time.Second); err != nil || !got.Equal(want) {
 			t.Fatalf("regular digital boundary after small-host read = %v, err %v, want %v", got, err, want)
 		}
-		c.tier.hintsOff.Store(true)
+		missing := map[string]bool{}
+		for _, name := range newTitleIndexes {
+			missing[name] = true
+		}
+		c.titleIndexesMissing.Store(&missing)
 		got, err = c.NextLineupBoundary(smallHost, now, availability)
 		if want := now.Add(6 * time.Second); err != nil || !got.Equal(want) {
-			t.Fatalf("digital boundary with index hints disabled = %v, err %v, want %v", got, err, want)
+			t.Fatalf("digital boundary while the title indexes are missing = %v, err %v, want %v", got, err, want)
 		}
 	}
 }

@@ -97,7 +97,14 @@ type onlineStep struct {
 	needs []*onlineStep
 	// The fields below are guarded by onlineUpgrade.mu.
 	finished bool
-	want     *SQLiteIndex // an index the backfill asked for before it continues
+	// failed is set once a turn of an index-only migration failed: the
+	// steps that let it go first no longer wait (resume).
+	failed bool
+	// filled is set once the migration's fill has run (RegisterSQLiteFill).
+	filled bool
+	// fill is the run under way. Only the step's own turns use it.
+	fill SQLiteFill
+	want *SQLiteIndex // an index the backfill asked for before it continues
 	// op is the statement of an index-only migration being run now, and
 	// swap the table it rebuilds beside itself instead, for the console
 	// (UpgradeStep).
@@ -127,6 +134,8 @@ type onlineUpgrade struct {
 	mu           sync.Mutex
 	steps        []*onlineStep
 	repairs      []*onlineRepair
+	ungrouped    bool // a group of indexes failed (groupTurn)
+	reloaded     bool // connections were told to read the new statistics
 	working      string
 	workingSince time.Time
 }
@@ -451,6 +460,8 @@ func applySQLiteMigration(ctx context.Context, tx *sql.Tx, m migration) error {
 				}
 				return recordSQLiteMigration(ctx, tx, m)
 			}
+		} else if done, err := finishRetiredSplit(ctx, tx, m); err != nil || done {
+			return err
 		}
 		resumed := false
 		if ops != nil {
@@ -483,6 +494,33 @@ func applySQLiteMigration(ctx context.Context, tx *sql.Tx, m migration) error {
 		return err
 	}
 	return recordSQLiteMigration(ctx, tx, m)
+}
+
+// forgetOnlineProgress removes what an online upgrade that stopped needed to go
+// on after a restart and this open made needless: the marks of migrations it
+// applied and, when it applied all of them (complete), the tables a rebuild
+// left and the side files.
+func forgetOnlineProgress(ctx context.Context, db *sql.DB, path string, complete bool) error {
+	if exists, err := sqliteTableExists(ctx, db, "schema_migration_progress"); err != nil {
+		return err
+	} else if exists {
+		if _, err := db.ExecContext(ctx, `DELETE FROM schema_migration_progress WHERE (component,version) IN (SELECT component,version FROM schema_migrations)`); err != nil {
+			return err
+		}
+	}
+	if !complete {
+		return nil
+	}
+	tables, err := swapTables(ctx, db)
+	if err != nil {
+		return err
+	}
+	for _, table := range tables {
+		if _, err := db.ExecContext(ctx, `DROP TABLE IF EXISTS `+quoteIdent(newTableSwap(table).retired)); err != nil {
+			return err
+		}
+	}
+	return removeSideFiles(ctx, db, path)
 }
 
 // recordSQLiteMigration records m in tx, and gives its new indexes their
@@ -772,6 +810,25 @@ func (s *onlineStep) runnable() bool {
 	return !s.finished && s.ready()
 }
 
+// onlineFirst are the index-only migrations an upgrade builds before all others
+// (RegisterOnlineFirst).
+var onlineFirst = map[migrationVersion]bool{}
+
+// RegisterOnlineFirst has an online upgrade build an index-only migration, and
+// those it waits for, before any other index: a page every viewer opens does
+// without something until then. Call it from init.
+func RegisterOnlineFirst(component string, version int) {
+	onlineFirst[migrationVersion{component, version}] = true
+}
+
+// leadsToFirst reports whether s is such a migration or one it waits for.
+func (p *onlineUpgrade) leadsToFirst(s *onlineStep) bool {
+	return slices.ContainsFunc(p.steps, func(first *onlineStep) bool {
+		return !first.finished && onlineFirst[migrationVersion{first.m.component, first.m.version}] &&
+			(first == s || slices.Contains(first.needs, s))
+	})
+}
+
 // startable lists the steps that can make progress now.
 func (p *onlineUpgrade) startable() []*onlineStep {
 	p.mu.Lock()
@@ -885,8 +942,22 @@ func (s *onlineStep) status(now time.Time) UpgradeStep {
 // The repairs come last, as they do offline: they drain what the migrations
 // queued, so they wait for every step that can still run, a failing one
 // included.
+//
+// Index-only migrations go first: a release that builds and drops indexes
+// leaves fewer than it found, and every row a backfill writes updates each of
+// them. One that fails no longer holds the backfills back.
 func (p *onlineUpgrade) resume(db *sql.DB) {
 	steps := p.startable()
+	p.mu.Lock()
+	if indexes := slices.DeleteFunc(slices.Clone(steps), func(s *onlineStep) bool { return s.kind != onlineIndexes || s.failed }); len(indexes) != 0 {
+		steps = indexes
+		// Pages are worse until these are in: they and the indexes they
+		// wait for come before every other.
+		if first := slices.DeleteFunc(slices.Clone(steps), func(s *onlineStep) bool { return !p.leadsToFirst(s) }); len(first) != 0 {
+			steps = first
+		}
+	}
+	p.mu.Unlock()
 	for _, s := range steps {
 		submitOnlineTurn(db, stepWorkKey(s), p.work(s))
 	}
@@ -896,6 +967,16 @@ func (p *onlineUpgrade) resume(db *sql.DB) {
 				return false, err
 			}
 			return runOnlineStep(ctx, db, p.drainRepair)
+		})
+	}
+	p.mu.Lock()
+	reload := !p.reloaded && !slices.ContainsFunc(p.steps, func(s *onlineStep) bool { return !s.finished })
+	p.reloaded = p.reloaded || reload
+	p.mu.Unlock()
+	if reload {
+		// Once, not after each step: it changes the schema (schema_group.go).
+		SubmitOnlineWork(db, onlineUpgradeWork+" statistics", func(ctx context.Context, tx *sql.Tx) (bool, error) {
+			return true, reloadSQLiteChunkStatistics(ctx, tx)
 		})
 	}
 }
@@ -931,10 +1012,19 @@ func (p *onlineUpgrade) work(s *onlineStep) onlineUnit {
 			err = p.buildWanted(ctx, db, s, *want)
 		case s.kind == onlineIndexes:
 			done, err = p.indexTurn(ctx, db, s)
+		case s.m.sqliteFill != nil && !s.filled:
+			err = s.fillTurn(ctx, db)
 		default:
 			done, err = runOnlineStep(ctx, db, p.step(db, s))
 		}
 		if err != nil {
+			p.mu.Lock()
+			first := s.kind == onlineIndexes && !s.failed && ctx.Err() == nil
+			s.failed = s.failed || first
+			p.mu.Unlock()
+			if first {
+				p.resume(db)
+			}
 			return false, fmt.Errorf("migration %s: %w", name, err)
 		}
 		p.mu.Lock()
@@ -947,6 +1037,34 @@ func (p *onlineUpgrade) work(s *onlineStep) onlineUnit {
 		p.mu.Unlock()
 		return done, nil
 	}
+}
+
+// closeFills ends the runs that are under way when the server stops.
+func (p *onlineUpgrade) closeFills() {
+	for _, s := range p.steps {
+		if s.fill != nil {
+			if err := s.fill.Close(); err != nil {
+				p.log.Warn("store: could not end a fill", "migration", migrationName(s.m), "err", err)
+			}
+			s.fill = nil
+		}
+	}
+}
+
+// fillTurn takes the next slice of the step's fill. A slice that fails ends the
+// run: the next turn starts it over.
+func (s *onlineStep) fillTurn(ctx context.Context, db *sql.DB) error {
+	if s.fill == nil {
+		s.fill = s.m.sqliteFill(db)
+	}
+	done, err := s.fill.Next(ctx)
+	if !done && err == nil {
+		return nil
+	}
+	err = errors.Join(err, s.fill.Close())
+	s.fill = nil
+	s.filled = err == nil
+	return err
 }
 
 // step is one writer turn of a backfill or a held migration.
@@ -1153,6 +1271,9 @@ func (p *onlineUpgrade) indexTurn(ctx context.Context, db *sql.DB, s *onlineStep
 		return true, nil
 	}
 	op := s.ops[next]
+	if ran, err := p.groupTurn(ctx, db); err != nil || ran {
+		return false, err
+	}
 	p.mu.Lock()
 	repeated := s.ran == op.name
 	if s.op == nil || s.op.name != op.name {

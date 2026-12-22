@@ -12,7 +12,7 @@ import (
 
 const (
 	sqliteMovieLabelNameIndex = "catalog_titles_movie_label_name"
-	sqliteMovieLabelShowIndex = "catalog_titles_show"
+	sqliteMovieLabelShowIndex = titleChildrenIndex
 	sqliteMovieLabelTagIndex  = "catalog_owner_tags_value"
 )
 

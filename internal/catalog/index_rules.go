@@ -24,26 +24,7 @@ func catalogMeta(ctx context.Context, q store.Querier, k string) (string, error)
 }
 
 func init() {
-	swapped := func(ctx context.Context, q store.Querier) (bool, error) {
-		v, err := catalogMeta(ctx, q, "title_indexes_swapped")
-		return v != "", err
-	}
-	notSwapped := func(ctx context.Context, q store.Querier) (bool, error) {
-		done, err := swapped(ctx, q)
-		return !done, err
-	}
-	var olds []string
-	for _, s := range titleIndexSwaps {
-		olds = append(olds, s.old)
-	}
 	for _, d := range []store.Dialect{store.SQLite, store.Postgres} {
-		// swapTitleIndexes replaces these once the rank is built.
-		store.RegisterIndexRule(d, store.IndexRule{Names: olds, Expected: notSwapped})
-		for _, s := range titleIndexSwaps {
-			if s.replacement != "" {
-				store.RegisterRuntimeIndex(d, store.ExpectedIndex{Name: s.replacement, Table: "catalog_titles", Def: "ON catalog_titles" + s.def}, swapped)
-			}
-		}
 		// The manifest has the indexes of catalog_rank_a, the copy a fresh
 		// schema starts live; a rebuild gives catalog_rank_b the same ones
 		// (rankIndexSQL) when it makes that copy live.
@@ -63,15 +44,15 @@ func init() {
 			}})
 		}
 	}
-	// The SQLite tier migration rebuilds catalog_titles beside itself and
-	// gives its indexes their names back during cleanup.
+	// The SQLite tier migration copies catalog_titles beside itself with the
+	// indexes it has when the copy begins.
 	store.RegisterIndexRule(store.SQLite, store.IndexRule{Tables: []string{"catalog_titles", "catalog_titles_keep"}, Expected: func(ctx context.Context, q store.Querier) (bool, error) {
 		indexes, err := catalogMeta(ctx, q, tierMetaIndex)
 		if err != nil || indexes == "" {
 			return err == nil, err
 		}
 		phase, err := catalogMeta(ctx, q, tierMetaPhase)
-		return phase == "swept", err
+		return phase == "cleanup" || phase == "orphans" || phase == "swept", err
 	}})
 	// The stored search lexicon builds these when its backfill finishes
 	// (finishPostgresStoredLexicon).

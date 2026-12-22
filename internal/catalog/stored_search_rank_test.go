@@ -48,6 +48,10 @@ func TestStoredSearchRankIsWrittenKeptAndBackfilled(t *testing.T) {
 	}
 	check("after a popularity change")
 
+	if store.DialectOf(c.db) == store.SQLite {
+		// Only the older table can hold postings without a rank.
+		postingsByRowid(t, c)
+	}
 	if _, err := c.db.ExecContext(ctx, `UPDATE catalog_search_postings SET impact=0`); err != nil {
 		t.Fatal(err)
 	}
@@ -94,21 +98,7 @@ func TestSQLitePostingsMoveIntoRankOrder(t *testing.T) {
 	if err := c.upsertMany(ctx, titles, upsertOpts{detail: true, browsable: true}); err != nil {
 		t.Fatal(err)
 	}
-	// The table as the previous release created it.
-	if _, err := c.db.ExecContext(ctx, `
-PRAGMA legacy_alter_table=ON;
-CREATE TABLE old_postings (gram TEXT NOT NULL,key BIGINT NOT NULL,tier INTEGER NOT NULL,kind TEXT NOT NULL,
- year INTEGER NOT NULL,undated INTEGER NOT NULL,band INTEGER NOT NULL,impact INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(gram,key));
-INSERT INTO old_postings(gram,key,tier,kind,year,undated,band,impact) SELECT gram,key,tier,kind,year,undated,band,impact FROM catalog_search_postings;
-`+postingsDropTriggers+`
-DROP TABLE catalog_search_postings;
-ALTER TABLE old_postings RENAME TO catalog_search_postings;
-CREATE INDEX catalog_search_postings_key ON catalog_search_postings(key,gram,tier);
-CREATE INDEX catalog_search_postings_impact ON catalog_search_postings(gram,band DESC,tier,key,kind,year);
-`+sqliteStoredPostingTriggers+`
-PRAGMA legacy_alter_table=OFF;`); err != nil {
-		t.Fatal(err)
-	}
+	postingsByRowid(t, c)
 	before := postingRows(t, c, "catalog_search_postings")
 	step := func(cursor string) (string, bool) {
 		t.Helper()
@@ -194,4 +184,23 @@ func postingRows(t *testing.T, c *Catalog, table string) string {
 		t.Fatal(err)
 	}
 	return out
+}
+
+// postingsByRowid gives the SQLite postings the table an earlier beta created.
+func postingsByRowid(t *testing.T, c *Catalog) {
+	t.Helper()
+	if _, err := c.db.ExecContext(t.Context(), `
+PRAGMA legacy_alter_table=ON;
+CREATE TABLE old_postings (gram TEXT NOT NULL,key BIGINT NOT NULL,tier INTEGER NOT NULL,kind TEXT NOT NULL,
+ year INTEGER NOT NULL,undated INTEGER NOT NULL,band INTEGER NOT NULL,impact INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(gram,key));
+INSERT INTO old_postings(gram,key,tier,kind,year,undated,band,impact) SELECT gram,key,tier,kind,year,undated,band,impact FROM catalog_search_postings;
+`+postingsDropTriggers+`
+DROP TABLE catalog_search_postings;
+ALTER TABLE old_postings RENAME TO catalog_search_postings;
+CREATE INDEX catalog_search_postings_key ON catalog_search_postings(key,gram,tier);
+CREATE INDEX catalog_search_postings_impact ON catalog_search_postings(gram,band DESC,tier,key,kind,year);
+`+sqliteStoredPostingTriggers+`
+PRAGMA legacy_alter_table=OFF;`); err != nil {
+		t.Fatal(err)
+	}
 }

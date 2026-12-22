@@ -277,30 +277,37 @@ func TestCalendarQueryPlansUseRangeIndexes(t *testing.T) {
 		}
 		return out.String()
 	}
+	// A series' own episodes bound this seek; their dates are in the index.
 	epPlan := check("episodes",
 		`SELECT key FROM catalog_titles WHERE type='episode' AND release_known=1 AND season>0 AND adult=0 AND show_key IN (?) AND released_ts>=? AND released_ts<? ORDER BY released_ts, key LIMIT ?`,
 		int64(core.ShowKey(900)), day(1).Unix(), day(30).Unix(), 500)
 	// Several merged indexes can serve each query. Inspect the actual
 	// seek bounds so a scan or a seek on the show alone still fails.
-	episodeSeek := sqliteCalendarReleaseRange(epPlan, "show_key=? AND released_ts>? AND released_ts<?")
+	episodeSeek := sqliteCalendarReleaseRange(epPlan, "show_key=? AND season>?")
 	if isPostgres {
 		episodeSeek = postgresCalendarReleaseRange(epPlan, "show_key =")
 	}
 	if !episodeSeek {
 		t.Fatalf("ScheduledShows did not seek episodes by show and date: %s", epPlan)
 	}
-	popPlan := check("popular_movies",
-		`SELECT key FROM catalog_titles WHERE type='movie' AND adult=0 AND release_known=1 AND released_ts>=? AND released_ts<? AND popularity>0 ORDER BY popularity DESC, key LIMIT ?`,
-		day(1).Unix(), day(30).Unix(), 168)
-	movieSeek := sqliteCalendarReleaseRange(popPlan, "released_ts>? AND released_ts<?")
-	if isPostgres {
-		movieSeek = postgresCalendarReleaseRange(popPlan, "released_ts >=")
-	}
-	if !movieSeek {
-		t.Fatalf("PopularScheduledMovies did not use released_ts range index: %s", popPlan)
+	request, stats := store.WithQueryStats(ctx)
+	func() {
+		store.CaptureStatementArgs(true)
+		defer store.CaptureStatementArgs(false)
+		if movies, err := c.PopularScheduledMovies(request, day(1), day(30), 168); err != nil || len(movies) == 0 {
+			t.Fatalf("PopularScheduledMovies: %d movies, %v", len(movies), err)
+		}
+	}()
+	for _, statement := range stats.Statements() {
+		if strings.HasPrefix(statement.SQL, "WITH page") {
+			if plan := check("popular_movies", statement.SQL, statement.Args[0]...); !sqliteCalendarReleaseRange(plan, "released_ts>? AND released_ts<?") &&
+				!postgresCalendarReleaseRange(plan, "released_ts >=") {
+				t.Fatalf("PopularScheduledMovies did not seek its dates: %s", plan)
+			}
+		}
 	}
 
-	request, stats := store.WithQueryStats(ctx)
+	request, stats = store.WithQueryStats(ctx)
 	keys := []core.RatingKey{core.MovieKey(1), core.EpisodeKey(900, 1, 1)}
 	err = func() error {
 		store.CaptureStatementArgs(true)

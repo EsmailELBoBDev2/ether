@@ -12,6 +12,7 @@ import (
 type Viewer = core.Viewer
 type Device = core.Device
 type Title = core.Title
+type KindTitlePresentation = core.KindTitlePresentation
 type Collection = core.Collection
 type Person = core.Person
 type RatingKey = core.RatingKey

@@ -126,7 +126,22 @@ func titleWireForShow(t frontend.Title, regions []string, showKey frontend.Ratin
 			out["libraryId"] = strconv.FormatInt(int64(t.LibraryID), 10)
 		}
 	}
-	if t.KindPresentation != nil {
+	if t.IsPersonalHomeVideo() {
+		// The client reads an explicit action list for personal videos,
+		// which have local watch state but no catalogue watchlist entry.
+		presentation := frontend.KindTitlePresentation{}
+		actions := []string{"watched", "favorite", "rating", "resume", "playlist", "download"}
+		if t.KindPresentation != nil {
+			presentation = *t.KindPresentation
+			if presentation.ViewerActions != nil {
+				actions = slices.DeleteFunc(slices.Clone(*presentation.ViewerActions), func(action string) bool {
+					return action == "watchlist"
+				})
+			}
+		}
+		presentation.ViewerActions = &actions
+		out["presentation"] = &presentation
+	} else if t.KindPresentation != nil {
 		out["presentation"] = t.KindPresentation
 	}
 	if media := titleMediaWire(t); media != nil {
@@ -2185,6 +2200,10 @@ func (i *instance) watch(w http.ResponseWriter, r *http.Request) {
 	})
 	if e != nil {
 		fail(w, e, r)
+		return
+	}
+	if b.Watchlisted != nil && detail.Title.IsPersonalHomeVideo() {
+		problem(w, 404, "not-found", "not_found")
 		return
 	}
 	if b.Offline {

@@ -375,6 +375,11 @@ func (t Title) HasEpisodeNumbering() bool {
 		t.MediaRole == MediaRoleEpisode && (t.MediaClass == "" || t.MediaClass == MediaClassVideo))
 }
 
+// IsPersonalHomeVideo identifies a native personal-library video leaf.
+func (t Title) IsPersonalHomeVideo() bool {
+	return t.Key.IsLocalFileKey() && t.KindLevel == "video" && t.MBItemType == "Video"
+}
+
 // EpisodeShowKey identifies the series of an episode, including episodes
 // with allocated keys whose ancestry is stored on the title.
 func (t Title) EpisodeShowKey() RatingKey {

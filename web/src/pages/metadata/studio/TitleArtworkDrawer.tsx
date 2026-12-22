@@ -29,9 +29,10 @@ import { TitleSearch } from "../../../components/pickers";
 import { t } from "../../../i18n";
 import { searchSelectLabels } from "../../../i18n/appkit-labels";
 import { useLocale } from "../../../i18n/react";
-import { API_BASE, api, apiFetch } from "../../../lib/api";
+import { API_BASE, CONFIG_SAVED, api, apiFetch } from "../../../lib/api";
 import type { TitleCard } from "../../../lib/contract";
 import { useAsync } from "../../../lib/hooks";
+import type { EtherConfig } from "../../../lib/types";
 import { titleScheduleApi } from "../../libraries/browser/titleSchedule";
 import { ArtworkGallery, ArtworkGalleryTile } from "./ArtworkGallery";
 import { MediuxSets } from "./MediuxSets";
@@ -173,7 +174,7 @@ export function TitleArtworkDrawer({
   restoreFocusTo?: () => HTMLElement | null;
 }) {
   const { locale } = useLocale();
-  const [tab, setTab] = useState<TitleArtworkTab>(initialTab);
+  const [requestedTab, setTab] = useState<TitleArtworkTab>(initialTab);
   const [importOpen, setImportOpen] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   const pickerId = useId();
@@ -207,14 +208,35 @@ export function TitleArtworkDrawer({
     [pickerOpen],
   );
 
+  const mediuxSettings = useAsync(
+    async (signal) =>
+      open
+        ? (
+            await apiFetch<{ value: NonNullable<EtherConfig["mediux"]> }>("/config/mediux", {
+              signal,
+            })
+          ).value
+        : undefined,
+    [],
+    open ? "open" : "closed",
+  );
+  const reloadMediuxSettings = mediuxSettings.reload;
+  useEffect(() => {
+    if (!open) return;
+    window.addEventListener(CONFIG_SAVED, reloadMediuxSettings);
+    return () => window.removeEventListener(CONFIG_SAVED, reloadMediuxSettings);
+  }, [open, reloadMediuxSettings]);
+  const checkingMediux = mediuxSettings.loading && !mediuxSettings.data;
+  const mediuxEnabled = mediuxSettings.data?.disabled === false;
+  const tab = requestedTab === "mediux" && !mediuxEnabled ? "tmdb" : requestedTab;
   const tabs = useMemo(
     () => [
-      { key: "mediux", label: t("MediUX Sets") },
+      ...(mediuxEnabled ? [{ key: "mediux", label: t("MediUX Sets") }] : []),
       { key: "tmdb", label: t("TMDB") },
       { key: "plugins", label: t("Plugins") },
       { key: "upload", label: t("Upload") },
     ],
-    [locale],
+    [locale, mediuxEnabled],
   );
 
   const target =
@@ -224,7 +246,8 @@ export function TitleArtworkDrawer({
       : title
         ? (part ?? titleArtworkTarget(title))
         : null);
-  const usesParts = !fixedTarget && !collection && (tab === "tmdb" || tab === "upload");
+  const usesParts =
+    !checkingMediux && !fixedTarget && !collection && (tab === "tmdb" || tab === "upload");
   const parts = useShowParts(title, open && usesParts, season);
 
   const subtitle = collection
@@ -333,7 +356,7 @@ export function TitleArtworkDrawer({
       size="lg"
       bodyClassName="artwork-drawer-scroll overflow-y-auto px-4 py-4 sm:px-6 sm:py-5"
       headerActions={
-        target ? (
+        target && mediuxEnabled ? (
           <Button
             size="sm"
             variant="outline"
@@ -348,17 +371,26 @@ export function TitleArtworkDrawer({
         ) : null
       }
       subtabs={
-        <SubtabNav
-          tabs={tabs}
-          active={tab}
-          onSelect={(key) => setTab(key as TitleArtworkTab)}
-          ariaLabel={t("Artwork sources")}
-        />
+        checkingMediux ? undefined : (
+          <SubtabNav
+            tabs={tabs}
+            active={tab}
+            onSelect={(key) => setTab(key as TitleArtworkTab)}
+            ariaLabel={t("Artwork sources")}
+          />
+        )
       }
       footer={<div ref={setFooterEl} className="flex w-full" />}
     >
       {titlePicker ? <div className="mb-4">{titlePicker}</div> : null}
-      {!target ? (
+      {mediuxSettings.error ? (
+        <ErrorPanel error={mediuxSettings.error} onRetry={reloadMediuxSettings} />
+      ) : null}
+      {checkingMediux ? (
+        <div className="py-8 text-center">
+          <Spinner size={20} label={t("Loading artwork choices")} />
+        </div>
+      ) : !target ? (
         <div className="space-y-4">
           <TitleSearch
             placeholder={t("Find a movie or show…")}
@@ -401,9 +433,11 @@ export function TitleArtworkDrawer({
             />
           ) : tab === "tmdb" && target.type === "collection" ? (
             <p className="py-8 text-center text-sm text-fg-muted">
-              {t(
-                "TMDB alternates are chosen per movie. Use MediUX Sets or Upload for a collection.",
-              )}
+              {mediuxEnabled
+                ? t(
+                    "TMDB alternates are chosen per movie. Use MediUX Sets or Upload for a collection.",
+                  )
+                : t("TMDB alternates are chosen per movie. Use Upload for a collection.")}
             </p>
           ) : tab === "tmdb" ? (
             <TmdbChoices

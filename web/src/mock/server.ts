@@ -234,6 +234,7 @@ const DEFAULT_USER_AGENT =
 
 function defaultConfig(remoteBudgetDemo = false): EtherConfig {
   return {
+    mediux: { disabled: false },
     liveTV: {
       latencyProfile: "auto",
       dvr: {

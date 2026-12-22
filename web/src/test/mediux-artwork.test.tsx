@@ -29,14 +29,16 @@ describe("MediUX sets in the Title artwork drawer", () => {
     artwork.focus();
     fireEvent.click(artwork);
     const drawer = await screen.findByRole("dialog", { name: "Title artwork" });
-    expect(within(drawer).getByRole("tab", { name: "MediUX Sets", selected: true })).toBeVisible();
+    expect(
+      await within(drawer).findByRole("tab", { name: "MediUX Sets", selected: true }),
+    ).toBeVisible();
     fireEvent.keyDown(drawer, { key: "Escape" });
     await waitFor(() => expect(artwork).toHaveFocus());
   });
 
   it("previews a set, applies the chosen images and restores the set", async () => {
     const { fake, drawer } = await openTitleArtwork();
-    expect(within(drawer).getByRole("tab", { name: "MediUX Sets" })).toHaveAttribute(
+    expect(await within(drawer).findByRole("tab", { name: "MediUX Sets" })).toHaveAttribute(
       "aria-selected",
       "true",
     );
@@ -273,7 +275,7 @@ describe("MediUX sets in the Title artwork drawer", () => {
 
   it("asks which kind of set a bare ID is before previewing an import", async () => {
     const { fake, drawer } = await openTitleArtwork();
-    fireEvent.click(within(drawer).getByRole("button", { name: "Import URL / YAML" }));
+    fireEvent.click(await within(drawer).findByRole("button", { name: "Import URL / YAML" }));
     fireEvent.change(within(drawer).getByLabelText("MediUX link, set ID, boxset ID or YAML"), {
       target: { value: "55555" },
     });
@@ -462,7 +464,7 @@ describe("MediUX sets in the Title artwork drawer", () => {
       ["31415", "Backdrop"],
       ["27182", "Poster"],
     ] as const) {
-      fireEvent.click(within(drawer).getByRole("button", { name: "Import URL / YAML" }));
+      fireEvent.click(await within(drawer).findByRole("button", { name: "Import URL / YAML" }));
       fireEvent.change(
         await within(drawer).findByLabelText("MediUX link, set ID, boxset ID or YAML"),
         { target: { value: `show:\n  ${id}:\n    url_poster: x` } },

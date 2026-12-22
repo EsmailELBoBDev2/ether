@@ -143,6 +143,16 @@ func TestSQLiteIntegrityChecksDeferWhileUpgradeIsPending(t *testing.T) {
 		if _, err := backups.RunScheduled(ctx, time.Now(), &backup.ScheduledAttempts{}); !errors.Is(err, backup.ErrScheduledDeferred) {
 			t.Fatalf("scheduled backup bypassed its final eligibility check: %v", err)
 		}
+		// On volumes without file cloning, the safety copy runs before
+		// upgrade turns can wait for an owner-initiated backup.
+		if store.UpgradeSnapshotPending(ctx, db) {
+			if status := b.databaseUpgrade(); status == nil || status.Step == nil || status.Step.Activity != "snapshot" {
+				t.Fatalf("pending safety copy was not visible: %+v", status)
+			}
+			if err := store.FinishUpgradeSnapshot(ctx, db); err != nil {
+				t.Fatal(err)
+			}
+		}
 		end := store.BeginLongRead(db, store.BackupRead)
 		if status := b.databaseUpgrade(); status == nil || status.Step == nil || status.Step.Activity != "waiting_backup" {
 			end()

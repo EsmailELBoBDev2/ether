@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/store"
@@ -99,23 +100,40 @@ func TestGuideRefreshPlanWaitsForTheStartToSettle(t *testing.T) {
 		w.Write([]byte(xmltvFixture(4, "short=Short")))
 	}))
 	defer srv.Close()
-	settled := make(chan struct{})
-	s := testService(t, Options{Settled: settled, Now: func() time.Time { return guideTestNow }, HTTPClient: srv.Client()})
+	s := testService(t, Options{Now: func() time.Time { return guideTestNow }, HTTPClient: srv.Client()})
+	if store.DialectOf(s.o.DB) != store.SQLite {
+		// Ether only waits for the start with SQLite. A cluster node looks again
+		// after refreshCheckInterval at the latest, plan or no plan.
+		t.Skip("the wait for the start is for SQLite servers")
+	}
 	if _, err := s.ImportSource(t.Context(), Source{ID: "epg", Name: "Guide", GuideURL: srv.URL + "/epg.xml.gz"}); err != nil {
 		t.Fatal(err)
 	}
-	stopping, stop := context.WithCancel(t.Context())
-	planned := make(chan time.Duration, 1)
-	go func() {
-		wait, _ := s.nextSourceRefreshWait(stopping)
-		planned <- wait
-	}()
-	stop()
-	if wait := <-planned; wait != refreshCheckInterval {
-		t.Fatalf("planned before the start settled: %v", wait)
-	}
-	close(settled)
-	if wait, armed := s.nextSourceRefreshWait(t.Context()); !armed || wait == refreshCheckInterval {
-		t.Fatalf("no plan after the start settled: %v, %v", wait, armed)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		settled := make(chan struct{})
+		s.o.Settled = settled
+		planned := make(chan time.Duration, 1)
+		go func() {
+			wait, _ := s.nextSourceRefreshWait(t.Context())
+			planned <- wait
+		}()
+		synctest.Wait()
+		select {
+		case wait := <-planned:
+			t.Errorf("planned before the start settled: %v", wait)
+			return
+		default:
+		}
+		close(settled)
+		if wait := <-planned; wait == refreshCheckInterval {
+			t.Errorf("no plan after the start settled: %v", wait)
+		}
+
+		s.o.Settled = make(chan struct{})
+		stopping, stop := context.WithCancel(t.Context())
+		stop()
+		if wait, armed := s.nextSourceRefreshWait(stopping); !armed || wait != refreshCheckInterval {
+			t.Errorf("a stop while waiting: %v, %v", wait, armed)
+		}
+	})
 }

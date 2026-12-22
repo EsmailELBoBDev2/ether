@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -179,11 +180,16 @@ func wantSameRows(t *testing.T, db *sql.DB, table, shadow, columns string) {
 // once after each, and returns how many turns ran.
 func drainOnline(t *testing.T, db *sql.DB, after func(turn int)) int {
 	t.Helper()
+	return drainOnlineContext(t, t.Context(), db, after)
+}
+
+func drainOnlineContext(t *testing.T, ctx context.Context, db *sql.DB, after func(turn int)) int {
+	t.Helper()
 	turns := 0
 	for {
-		key, err := onlineTurn(db, time.Now())
+		key, err := onlineTurnContext(ctx, db, time.Now())
 		if err != nil {
-			t.Fatalf("%s: %v", key, err)
+			t.Fatalf("%s: %v", key, errors.Join(err, context.Cause(ctx)))
 		}
 		if key == "" {
 			return turns
@@ -632,24 +638,33 @@ type steadyWriter struct {
 	err    atomic.Pointer[error]
 }
 
-func startSteadyWriter(t *testing.T, db *sql.DB, from int) *steadyWriter {
+func startSteadyWriter(t *testing.T, ctx context.Context, fail context.CancelCauseFunc, db *sql.DB, wal string) *steadyWriter {
 	t.Helper()
-	stop, done := make(chan struct{}), make(chan struct{})
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
 	w := &steadyWriter{stop: sync.OnceFunc(func() {
-		close(stop)
+		cancel()
 		<-done
 	})}
 	t.Cleanup(w.stop)
 	go func() {
 		defer close(done)
-		for n := from; ; n++ {
+		for n := 1; ; n++ {
 			select {
-			case <-stop:
+			case <-ctx.Done():
 				return
 			default:
 			}
-			if err := swapSteadyWrite(context.Background(), db, n); err != nil {
+			err := swapSteadyWrite(ctx, db, n)
+			if err != nil && ctx.Err() != nil {
+				return
+			}
+			if err == nil {
+				err = checkFixtureWAL(wal)
+			}
+			if err != nil {
 				w.err.Store(&err)
+				fail(err)
 				return
 			}
 			w.writes.Add(1)
@@ -720,7 +735,7 @@ func (m *monotonicCursor) check(int) {
 // back, the swap completes, and the table ends with the rows the clients
 // wrote and the schema an offline upgrade gives.
 func TestIndexSwapCompletesUnderSteadyWriter(t *testing.T) {
-	ctx := context.Background()
+	ctx, fail := fixtureWriterContext(t)
 	path := swapSteadyRegistry(t)
 	released := copyReleased(t, path)
 	db := mustOpenOnline(t, path)
@@ -730,16 +745,11 @@ func TestIndexSwapCompletesUnderSteadyWriter(t *testing.T) {
 
 	// The serving loop supplies checkpoint opportunities even when the
 	// last writer or reader can't send a reclaim event.
-	checkpointDone := make(chan struct{})
-	go func() {
-		defer close(checkpointDone)
-		RunCheckpointer(t.Context(), db, nil, func(err error) { t.Errorf("checkpoint: %v", err) })
-	}()
-	t.Cleanup(func() { <-checkpointDone })
-	writer := startSteadyWriter(t, db, 1)
+	runFixtureCheckpointer(t, db)
+	writer := startSteadyWriter(t, ctx, fail, db, path+"-wal")
 	cursor := &monotonicCursor{t: t, db: db, table: "swapsteady"}
 	var writesAtCopy []int64
-	turns := drainOnline(t, db, func(turn int) {
+	turns := drainOnlineContext(t, ctx, db, func(turn int) {
 		writer.checkError(t)
 		cursor.check(turn)
 		writesAtCopy = append(writesAtCopy, writer.writes.Load())

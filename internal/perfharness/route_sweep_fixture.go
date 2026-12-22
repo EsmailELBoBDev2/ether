@@ -469,6 +469,9 @@ func sweepSpecialPath(key MatrixRouteKey) string {
 		return "/discovery/overlays/canvas/{consoleMovieKey}?userId={viewerId}"
 	case "/ether/api/viewers/{id}/contact-info":
 		return "/viewers/{sweepContactViewer}/contact-info"
+	case "/ether/api/libraries/{id}/item/{ref}/art/{role}":
+		ref := core.NewItemRef("community.example.matrixcatalogue", "music", "track-1")
+		return "/libraries/{consoleLiveLibrary}/item/" + url.PathEscape(ref.String()) + "/art/poster"
 	case "/playQueues/{pq}":
 		return "/playQueues/{playQueueID}"
 	case "/status/sessions/history/{history}":

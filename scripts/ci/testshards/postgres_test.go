@@ -64,7 +64,7 @@ func postgresShardLines(t *testing.T, packageName string) []*line {
 	return lines
 }
 
-func TestPostgresAppUpgradeShards(t *testing.T) {
+func TestPostgresAppUpgradeAndEarlyShards(t *testing.T) {
 	const (
 		upgrade   = "app-upgrade"
 		older     = "app-upgrade-older"
@@ -84,7 +84,9 @@ func TestPostgresAppUpgradeShards(t *testing.T) {
 		"TestUpgradeFromReleaseWorkBeforeListeningIsConstant":         preListen,
 		"TestUpgradeFromReleaseWorkBeforeListeningIsConstantPostgres": preListen,
 	}
-	oldRun := regexp.MustCompile(`^Test(Upgrade|Online)`)
+	oldRun := regexp.MustCompile("^Test(Upgrade|Online)")
+	first := regexp.MustCompile("^Test[A-C]")
+	second := regexp.MustCompile("^Test[D-F]")
 	for _, pkg := range packages {
 		names, err := listTests("linux", pkg)
 		if err != nil {
@@ -100,26 +102,33 @@ func TestPostgresAppUpgradeShards(t *testing.T) {
 			names = append(names, "TestOnlineUpgradeFromOlderReleasesMatchesOfflineExtra", "TestUpgradeFromReleaseWorkBeforeListeningIsConstantPostgresExtra")
 		}
 		for _, name := range names {
-			inUpgrade := oldRun.MatchString(name)
-			want := upgrade
-			if shard := moved[name]; pkg == app && shard != "" {
-				want = shard
+			var want string
+			switch {
+			case oldRun.MatchString(name):
+				want = upgrade
+				if shard := moved[name]; pkg == app && shard != "" {
+					want = shard
+				}
+			case first.MatchString(name):
+				want = "app-1"
+			case second.MatchString(name):
+				want = "app-1-df"
 			}
 			var selected []string
 			for _, l := range appLines {
 				if !l.whole(name) && !l.some(name) {
 					continue
 				}
-				if inUpgrade {
+				if want != "" {
 					selected = append(selected, l.shard)
 					if l.some(name) || l.partial(name) {
 						t.Errorf("%s.%s must run with all its subtests in %s", pkg, name, l.shard)
 					}
-				} else if strings.HasPrefix(l.shard, upgrade) {
-					t.Errorf("%s selects %s.%s outside the original upgrade shard", l.shard, pkg, name)
+				} else if strings.HasPrefix(l.shard, upgrade) || l.shard == "app-1" || l.shard == "app-1-df" {
+					t.Errorf("%s selects %s.%s outside the original shards", l.shard, pkg, name)
 				}
 			}
-			if inUpgrade && !slices.Equal(selected, []string{want}) {
+			if want != "" && !slices.Equal(selected, []string{want}) {
 				t.Errorf("%s.%s must run exactly once in %s, found %v", pkg, name, want, selected)
 			}
 		}

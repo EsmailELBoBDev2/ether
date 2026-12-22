@@ -781,9 +781,15 @@ jobs:
           # Each app shard has its own PostgreSQL service and keeps the
           # 20-minute package cap. These filters also partition app subpackages.
           # The candidate migration matrix has two shards of its own below.
+          # The A–F group reached 20 minutes in 50958320551 during
+          # TestFrontendClientCountListBatchesScopedPending. Keep the move
+          # and first-run fixtures together, separate from the A–C tests.
           - package: app
             shard: app-1
-            run: '^Test[A-F]'
+            run: '^Test[A-C]'
+          - package: app
+            shard: app-1-df
+            run: '^Test[D-F]'
           - package: app
             shard: app-2
             run: '^Test[G-O]'

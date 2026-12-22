@@ -105,7 +105,8 @@ func TestQuietSQLiteUpgradeFinishesTableCopyBeforeIntegrityCheck(t *testing.T) {
 		var copied int
 		if err := a.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM catalog_titles_swap`).Scan(&copied); err != nil ||
 			copied <= 0 || copied >= titles {
-			t.Fatalf("expected a partial table copy, got %d of %d: %v", copied, titles, err)
+			state := queryLines(t, a.db, `SELECT cursor,copied FROM catalog_titles_swap_state`)
+			t.Fatalf("expected a partial table copy, got %d of %d (%s): %v", copied, titles, state, err)
 		}
 		if snapshot, err := a.backups.Create(ctx); err != nil || snapshot.Name == "" {
 			t.Fatalf("requested backup during the copy: snapshot %q, err %v", snapshot.Name, err)

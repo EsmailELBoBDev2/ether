@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -530,21 +531,8 @@ func (c *Catalog) tierIndexDefs(ctx context.Context) ([]tierIndexDef, error) {
 		}
 		return defs, nil
 	}
-	rows, err := c.db.QueryContext(ctx, `SELECT name, sql FROM sqlite_master WHERE type='index' AND tbl_name='catalog_titles' AND sql IS NOT NULL ORDER BY name`)
+	defs, err := tierIndexes(ctx, c.db, `tbl_name='catalog_titles'`)
 	if err != nil {
-		return nil, err
-	}
-	var defs []tierIndexDef
-	for rows.Next() {
-		var d tierIndexDef
-		if err := rows.Scan(&d.Name, &d.SQL); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		defs = append(defs, d)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 	raw, err := json.Marshal(defs)
@@ -612,13 +600,9 @@ func (c *Catalog) tierSwap(ctx context.Context, p *TierMigration) error {
 	}
 	// The copy must have every index the table has at this moment: a query
 	// names one as soon as it is built. The writer keeps it so until the end.
-	var now, same int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*),COUNT(d.value) FROM main.sqlite_schema s
-		LEFT JOIN json_each((SELECT v FROM catalog_meta WHERE k='`+tierMetaIndex+`')) d ON d.value->>'Name'=s.name AND d.value->>'SQL'=s.sql
-		WHERE s.type='index' AND s.tbl_name='catalog_titles' AND s.sql IS NOT NULL`).Scan(&now, &same); err != nil {
+	if now, err := tierIndexes(ctx, tx, `tbl_name='catalog_titles'`); err != nil {
 		return err
-	}
-	if now != len(defs) || same != len(defs) {
+	} else if !slices.Equal(now, defs) {
 		return errTierCopyStale
 	}
 	tables, err := existingTables(ctx, tx, store.SQLite)
@@ -910,8 +894,8 @@ func finishTierExchange(ctx context.Context, db *sql.DB) error {
 }
 
 // tierIndexes are the explicit indexes in the schema that where selects.
-func tierIndexes(ctx context.Context, tx *sql.Tx, where string) ([]tierIndexDef, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT name,sql FROM main.sqlite_schema s WHERE type='index' AND sql IS NOT NULL AND `+where+` ORDER BY name`)
+func tierIndexes(ctx context.Context, q store.Querier, where string) ([]tierIndexDef, error) {
+	rows, err := q.QueryContext(ctx, `SELECT name,sql FROM main.sqlite_schema s WHERE type='index' AND sql IS NOT NULL AND `+where+` ORDER BY name`)
 	if err != nil {
 		return nil, err
 	}

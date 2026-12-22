@@ -55,6 +55,9 @@ type migration struct {
 	sqliteChunk   func(context.Context, *sql.Tx, string) (string, bool, error)
 	sqliteRepair  *sqliteRepair
 	sqliteIndexes []SQLiteIndex
+	// sqliteFill does an online upgrade's share of sqliteChunk another way
+	// (RegisterSQLiteFill).
+	sqliteFill func(context.Context, *sql.DB) error
 	pgApply       func(context.Context, *sql.Tx) error
 	pgChunk       func(context.Context, *sql.Tx, string) (string, bool, error)
 	pgTrigram     *upgradeIndex
@@ -293,6 +296,26 @@ func RegisterSQLiteChunks(component string, version int, chunk func(context.Cont
 		}
 	}
 	panic("store: RegisterSQLiteChunks migration is not registered")
+}
+
+// RegisterSQLiteFill gives an online upgrade a faster way to do what a chunked
+// migration's chunks do after its first: fill runs once, after the server
+// listens and before the next chunk, and takes writer turns of its own
+// (RunChunkTx, SQLiteSideFile). The chunks run after it and find nothing left.
+// It must leave the database so that the chunks alone would finish the work if
+// it stops anywhere, and start over cleanly when it is called again. An offline
+// upgrade, which holds the writer throughout, runs the chunks only.
+func RegisterSQLiteFill(component string, version int, fill func(context.Context, *sql.DB) error) {
+	regMu.Lock()
+	defer regMu.Unlock()
+	for i := range migrations {
+		m := &migrations[i]
+		if m.component == component && m.version == version && m.sqliteChunk != nil && m.sqliteFill == nil && fill != nil {
+			m.sqliteFill = fill
+			return
+		}
+	}
+	panic("store: invalid SQLite fill registration")
 }
 
 // RegisterSQLiteRepair binds durable repair work to the migration that

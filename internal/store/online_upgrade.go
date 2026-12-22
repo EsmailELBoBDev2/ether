@@ -100,6 +100,8 @@ type onlineStep struct {
 	// failed is set once a turn of an index-only migration failed: the
 	// steps that let it go first no longer wait (resume).
 	failed bool
+	// filled is set once the migration's fill has run (RegisterSQLiteFill).
+	filled bool
 	want   *SQLiteIndex // an index the backfill asked for before it continues
 	// op is the statement of an index-only migration being run now, and
 	// swap the table it rebuilds beside itself instead, for the console
@@ -935,6 +937,12 @@ func (p *onlineUpgrade) work(s *onlineStep) onlineUnit {
 			err = p.buildWanted(ctx, db, s, *want)
 		case s.kind == onlineIndexes:
 			done, err = p.indexTurn(ctx, db, s)
+		case s.m.sqliteFill != nil && !s.filled:
+			if err = s.m.sqliteFill(ctx, db); err == nil {
+				p.mu.Lock()
+				s.filled = true
+				p.mu.Unlock()
+			}
 		default:
 			done, err = runOnlineStep(ctx, db, p.step(db, s))
 		}

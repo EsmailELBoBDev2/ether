@@ -458,6 +458,9 @@ type Catalog struct {
 	tier tierMigrationState
 	// rankReady is set once the popularity rank (rank.go) has been built.
 	rankReady atomic.Bool
+	// fillStageDone, set by tests, runs after each stage of the stored
+	// search fill; its error stops the fill there, as a stopped server does.
+	fillStageDone func(stage string) error
 	// titleIndexesMissing holds the indexes an upgrade has still to build,
 	// nil once all are in (title_indexes.go).
 	titleIndexesMissing atomic.Pointer[map[string]bool]

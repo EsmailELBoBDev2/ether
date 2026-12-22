@@ -88,6 +88,16 @@ type sqliteChunkWriterKey struct{}
 // writer needs, and never for a write that somebody waits on. On PostgreSQL
 // and in-memory databases it is RunBackgroundTx.
 func RunChunkTx(ctx context.Context, db *sql.DB, write func(*sql.Tx) error) error {
+	return runChunkTxOn(ctx, db, db, write)
+}
+
+// chunkBeginner begins a chunk's transaction: a pool, or the one connection
+// of it that a side file is attached to.
+type chunkBeginner interface {
+	BeginTx(context.Context, *sql.TxOptions) (*sql.Tx, error)
+}
+
+func runChunkTxOn(ctx context.Context, db *sql.DB, on chunkBeginner, write func(*sql.Tx) error) error {
 	gate := gateOfDB(ctx, db)
 	begin := context.WithValue(WithSQLiteBackgroundWriter(ctx), sqliteChunkWriterKey{}, true)
 	for {
@@ -98,7 +108,7 @@ func RunChunkTx(ctx context.Context, db *sql.DB, write func(*sql.Tx) error) erro
 		if err != nil {
 			return err
 		}
-		tx, err := db.BeginTx(begin, nil)
+		tx, err := on.BeginTx(begin, nil)
 		if errors.Is(err, errWALHeld) {
 			// The WAL went over its budget after the wait above. Give the
 			// slot back before waiting again.

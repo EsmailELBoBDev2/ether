@@ -15,8 +15,8 @@ import (
 )
 
 // The posting table differs by database (storedSearchPostingTable).
-const storedSearchPostingSchema = `
-CREATE TABLE IF NOT EXISTS catalog_search_frequency (
+const (
+	searchFrequencyColumns = ` (
  gram TEXT PRIMARY KEY,
  documents BIGINT NOT NULL,
  movies BIGINT NOT NULL DEFAULT 0,
@@ -25,17 +25,21 @@ CREATE TABLE IF NOT EXISTS catalog_search_frequency (
  episodes BIGINT NOT NULL DEFAULT 0,
  undated_movies BIGINT NOT NULL DEFAULT 0,
  undated_shows BIGINT NOT NULL DEFAULT 0
-);
+);`
+	searchSpellingColumns = ` (
+ signature TEXT NOT NULL,
+ word TEXT NOT NULL,
+ PRIMARY KEY(signature,word)
+);`
+	storedSearchPostingSchema = `
+CREATE TABLE IF NOT EXISTS catalog_search_frequency` + searchFrequencyColumns + `
 CREATE TABLE IF NOT EXISTS catalog_search_franchise_members (
  key BIGINT PRIMARY KEY,
  collection_id BIGINT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS catalog_search_spellings (
- signature TEXT NOT NULL,
- word TEXT NOT NULL,
- PRIMARY KEY(signature,word)
-);
+CREATE TABLE IF NOT EXISTS catalog_search_spellings` + searchSpellingColumns + `
 `
+)
 
 // storedSearchPostingTable is the posting table of a new database.
 //
@@ -56,7 +60,12 @@ func storedSearchPostingTable(dialect store.Dialect) string {
 
 func sqliteSearchPostingTable(table, entry string) string {
 	return `
-CREATE TABLE IF NOT EXISTS ` + table + ` (
+CREATE TABLE IF NOT EXISTS ` + table + sqliteSearchPostingColumns + `
+CREATE UNIQUE INDEX IF NOT EXISTS ` + entry + ` ON ` + table + `(key,gram);
+`
+}
+
+const sqliteSearchPostingColumns = ` (
  gram TEXT NOT NULL,
  tier INTEGER NOT NULL,
  impact INTEGER NOT NULL,
@@ -66,10 +75,7 @@ CREATE TABLE IF NOT EXISTS ` + table + ` (
  undated INTEGER NOT NULL,
  band INTEGER NOT NULL,
  PRIMARY KEY(gram,tier,impact DESC,key)
-) WITHOUT ROWID;
-CREATE UNIQUE INDEX IF NOT EXISTS ` + entry + ` ON ` + table + `(key,gram);
-`
-}
+) WITHOUT ROWID;`
 
 const postgresSearchPostingTable = `
 CREATE TABLE IF NOT EXISTS catalog_search_postings (

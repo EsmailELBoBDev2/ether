@@ -166,6 +166,7 @@ func init() {
 	// the seed SQL as well so logical restore knows to replace the singleton.
 	store.Register(storedLexiconComponent, 1, storedLexiconProgressSeed)
 	store.RegisterSQLiteChunks(storedLexiconComponent, 1, c.installSQLiteStoredLexiconChunk)
+	store.RegisterSQLiteFill(storedLexiconComponent, 1, c.fillStoredSearch)
 	store.RegisterPostgresApply(storedLexiconComponent, 1, installPostgresStoredLexicon)
 	store.Register(storedLexiconComponent, 2, "")
 	store.RegisterSQLiteApply(storedLexiconComponent, 2, ensureSQLiteStoredLexiconSchema)
@@ -579,6 +580,10 @@ func (c *Catalog) fillStoredLexiconBatch(ctx context.Context, tx *sql.Tx, dialec
 	return false, err
 }
 
+// storedFranchiseMembers stores the franchise of the movies in a key range.
+const storedFranchiseMembers = "INSERT INTO catalog_search_franchise_members(key,collection_id) SELECT t.key,t.collection_id FROM catalog_titles t NOT INDEXED WHERE " +
+	"t.key>? AND t.key<=? AND t.type='movie' AND t.adult=0 AND t.collection_id>0 ON CONFLICT(key) DO UPDATE SET collection_id=excluded.collection_id"
+
 func (c *Catalog) fillSQLiteStoredLexiconRange(ctx context.Context, tx *sql.Tx, last, high core.RatingKey) error {
 	// This is also used by the bulk loader and by an interrupted r10
 	// migration that may have installed the new schema in this transaction.
@@ -591,9 +596,7 @@ func (c *Catalog) fillSQLiteStoredLexiconRange(ctx context.Context, tx *sql.Tx, 
 	const bound = "t.key>? AND t.key<=?"
 	const titleKeys = ">? AND n.key<=?"
 	const franchiseKeys = " IN (SELECT t.collection_id FROM catalog_titles t NOT INDEXED WHERE " + bound + " AND t.collection_id>0)"
-	const members = "INSERT INTO catalog_search_franchise_members(key,collection_id) SELECT t.key,t.collection_id FROM catalog_titles t NOT INDEXED WHERE " +
-		bound + " AND t.type='movie' AND t.adult=0 AND t.collection_id>0 ON CONFLICT(key) DO UPDATE SET collection_id=excluded.collection_id"
-	if _, err := tx.ExecContext(ctx, members, last, high); err != nil {
+	if _, err := tx.ExecContext(ctx, storedFranchiseMembers, last, high); err != nil {
 		return err
 	}
 	for _, scope := range []struct {

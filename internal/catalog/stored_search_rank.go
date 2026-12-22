@@ -127,6 +127,14 @@ func rankStoredPostingsChunk(ctx context.Context, tx *sql.Tx, dialect store.Dial
 		// it ever holds is written ranked.
 		return "", true, err
 	}
+	if dialect == store.SQLite {
+		// A table in rank order was created by a release whose every write
+		// ranks: only the older shape can hold an unranked posting.
+		ddl, err := sqliteTableSQL(ctx, tx, "catalog_search_postings")
+		if err != nil || strings.Contains(strings.ToUpper(ddl), "WITHOUT ROWID") {
+			return "", err == nil, err
+		}
+	}
 	after := int64(math.MinInt64)
 	if cursor != "start" {
 		if after, err = strconv.ParseInt(cursor, 10, 64); err != nil {

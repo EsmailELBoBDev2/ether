@@ -1109,3 +1109,52 @@ func TestSwapOnlyWhenABuildWouldHoldTheWriter(t *testing.T) {
 		t.Fatal("one table's build decides for another")
 	}
 }
+
+// A copy an earlier release began with an index this one retired is given up,
+// not finished, and what it held is dropped; the table itself is untouched.
+func TestIndexSwapGivesUpACopyWithARetiredIndex(t *testing.T) {
+	ctx := context.Background()
+	db := mustOpenOnline(t, swapSteadyRegistry(t))
+	SwapEveryTable(ctx, db)
+	resumeOnline(t, db)
+	for range 3 {
+		if _, err := onlineTurn(db, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !tableExists(t, db, "swapsteady_swap") {
+		t.Fatal("the swap did not begin")
+	}
+	rows := swapRows(t, db, "swapsteady")
+	retiredIndexMu.Lock()
+	retiredIndexes[SQLite]["swapsteady_grp"] = true
+	retiredIndexMu.Unlock()
+	t.Cleanup(func() {
+		retiredIndexMu.Lock()
+		delete(retiredIndexes[SQLite], "swapsteady_grp")
+		retiredIndexMu.Unlock()
+	})
+	if _, err := onlineTurn(db, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if tableExists(t, db, "swapsteady_swap") {
+		t.Fatal("the outdated copy is still being filled")
+	}
+	drainOnline(t, db, nil)
+	if status := OnlineUpgrade(ctx, db); status.Pending() {
+		t.Fatalf("the upgrade ended at %+v", status)
+	}
+	if got := swapRows(t, db, "swapsteady"); got != rows {
+		t.Fatalf("the table has %d rows, had %d", got, rows)
+	}
+	wantNoSwapLeft(t, db, "swapsteady")
+	wantIntegrity(t, db)
+}
+
+func swapRows(t *testing.T, db *sql.DB, table string) (n int) {
+	t.Helper()
+	if err := db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM `+table).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}

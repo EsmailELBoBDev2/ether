@@ -57,10 +57,10 @@ type migration struct {
 	sqliteIndexes []SQLiteIndex
 	// sqliteFill does an online upgrade's share of sqliteChunk another way
 	// (RegisterSQLiteFill).
-	sqliteFill func(context.Context, *sql.DB) error
-	pgApply       func(context.Context, *sql.Tx) error
-	pgChunk       func(context.Context, *sql.Tx, string) (string, bool, error)
-	pgTrigram     *upgradeIndex
+	sqliteFill func(*sql.DB) SQLiteFill
+	pgApply    func(context.Context, *sql.Tx) error
+	pgChunk    func(context.Context, *sql.Tx, string) (string, bool, error)
+	pgTrigram  *upgradeIndex
 	// pgIndexDrops are the indexes a PostgreSQL migration drops
 	// (RegisterPostgresIndexDrop).
 	pgIndexDrops []string
@@ -298,20 +298,30 @@ func RegisterSQLiteChunks(component string, version int, chunk func(context.Cont
 	panic("store: RegisterSQLiteChunks migration is not registered")
 }
 
+// SQLiteFill is one run of a fill (RegisterSQLiteFill). Next takes the next
+// slice of the work, so that other online work has its turn between two of
+// them, and reports whether any is left. Close releases what the run holds; a
+// run that was not finished is over then.
+type SQLiteFill interface {
+	Next(ctx context.Context) (done bool, err error)
+	Close() error
+}
+
 // RegisterSQLiteFill gives an online upgrade a faster way to do what a chunked
-// migration's chunks do after its first: fill runs once, after the server
-// listens and before the next chunk, and takes writer turns of its own
-// (RunChunkTx, SQLiteSideFile). The chunks run after it and find nothing left.
-// It must leave the database so that the chunks alone would finish the work if
-// it stops anywhere, and start over cleanly when it is called again. An offline
-// upgrade, which holds the writer throughout, runs the chunks only.
-func RegisterSQLiteFill(component string, version int, fill func(context.Context, *sql.DB) error) {
+// migration's chunks do after its first. begin starts a run after the server
+// listens; the chunks follow it and find nothing left.
+//
+// A run that ends early, at any point and for any reason, is started over, by
+// a new run or by the chunks (an offline upgrade holds the writer throughout
+// and runs the chunks only). So the first thing a run commits is that nothing
+// is stored yet, and whatever it leaves behind says that it did not finish.
+func RegisterSQLiteFill(component string, version int, begin func(*sql.DB) SQLiteFill) {
 	regMu.Lock()
 	defer regMu.Unlock()
 	for i := range migrations {
 		m := &migrations[i]
-		if m.component == component && m.version == version && m.sqliteChunk != nil && m.sqliteFill == nil && fill != nil {
-			m.sqliteFill = fill
+		if m.component == component && m.version == version && m.sqliteChunk != nil && m.sqliteFill == nil && begin != nil {
+			m.sqliteFill = begin
 			return
 		}
 	}

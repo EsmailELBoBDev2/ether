@@ -25,21 +25,32 @@ const (
  episodes BIGINT NOT NULL DEFAULT 0,
  undated_movies BIGINT NOT NULL DEFAULT 0,
  undated_shows BIGINT NOT NULL DEFAULT 0
-);`
+)`
 	searchSpellingColumns = ` (
  signature TEXT NOT NULL,
  word TEXT NOT NULL,
  PRIMARY KEY(signature,word)
-);`
-	storedSearchPostingSchema = `
-CREATE TABLE IF NOT EXISTS catalog_search_frequency` + searchFrequencyColumns + `
+)`
+)
+
+// storedSearchPostingSchema is what is stored beside the postings. On SQLite
+// the frequencies and the spellings are their primary key's b-tree: with a
+// rowid each was stored twice. A library an earlier release filled keeps the
+// tables it has.
+func storedSearchPostingSchema(dialect store.Dialect) string {
+	end := ";"
+	if dialect == store.SQLite {
+		end = " WITHOUT ROWID;"
+	}
+	return `
+CREATE TABLE IF NOT EXISTS catalog_search_frequency` + searchFrequencyColumns + end + `
 CREATE TABLE IF NOT EXISTS catalog_search_franchise_members (
  key BIGINT PRIMARY KEY,
  collection_id BIGINT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS catalog_search_spellings` + searchSpellingColumns + `
+CREATE TABLE IF NOT EXISTS catalog_search_spellings` + searchSpellingColumns + end + `
 `
-)
+}
 
 // storedSearchPostingTable is the posting table of a new database.
 //

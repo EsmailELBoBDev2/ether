@@ -603,6 +603,20 @@ func migratePostgresBatch(ctx context.Context, db *sql.DB, log *slog.Logger, gat
 			}
 			continue
 		}
+		if begun[migrationVersion{m.component, m.version}] {
+			// An earlier release began it in two parts and its second, the
+			// indexes, is retired: the first must not run again.
+			if _, err := tx.ExecContext(ctx, `DELETE FROM schema_migration_progress WHERE component=? AND version=?`, m.component, m.version); err != nil {
+				return nil, false, err
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations(component, version) VALUES (?, ?)`, m.component, m.version); err != nil {
+				return nil, false, err
+			}
+			if err := meter.finish(ctx, tx, key); err != nil {
+				return nil, false, err
+			}
+			continue
+		}
 		// No arguments: pgx sends this over the simple query protocol, which
 		// accepts several ;-separated statements in one round trip.
 		// sqliteApply is not called on PostgreSQL; pgApply, when bound, runs

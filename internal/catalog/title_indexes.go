@@ -48,6 +48,14 @@ CREATE INDEX IF NOT EXISTS ` + titleReleasedIndex + ` ON catalog_titles(type,rel
 CREATE INDEX IF NOT EXISTS ` + titlePopularIndex + ` ON catalog_titles(type,popularity DESC,key) WHERE type IN ('movie','show');
 CREATE INDEX IF NOT EXISTS ` + rankedChildrenIndex + ` ON catalog_titles(type,key) WHERE ` + rankedChildren + `;
 `
+
+	// titlePrefixIndexes find the names that start with something. SQLite's
+	// name indexes are in byte order already; PostgreSQL's are in the
+	// database's, where a prefix is not a range (scopedNamePrefix).
+	titlePrefixIndexes = `
+CREATE INDEX IF NOT EXISTS catalog_titles_title_prefix ON catalog_titles(type,(lower(title) COLLATE "C"),popularity DESC,key) WHERE adult=0;
+CREATE INDEX IF NOT EXISTS catalog_titles_original_prefix ON catalog_titles(type,(lower(original_title) COLLATE "C"),popularity DESC,key) WHERE adult=0;
+`
 )
 
 // retiredTitleIndexes maps every index catalog_titles no longer has to the
@@ -266,6 +274,7 @@ var retiredTitleIndexes = map[string]string{
 
 func init() {
 	store.Register(TitleIndexMigration, 2, titleIndexDDL)
+	store.RegisterDialect(TitleIndexMigration, 2, store.Postgres, titleIndexDDL+titlePrefixIndexes)
 	names := make([]string, 0, len(retiredTitleIndexes))
 	for name := range retiredTitleIndexes {
 		names = append(names, name)
@@ -275,7 +284,11 @@ func init() {
 	for i, name := range names {
 		retired[i].Name = name
 	}
-	store.RetireIndexes(TitleIndexMigration, 3, retired...)
+	store.RetireIndexes(TitleIndexMigration, 3, append(retired,
+		// The same as catalog_genres_folded_key. PostgreSQL has dropped it.
+		store.RetiredIndex{Name: "catalog_genres_snapshot_fold", Only: store.SQLite},
+		// The unique index finds a title's few names.
+		store.RetiredIndex{Name: "catalog_lexeme_key_fields", Only: store.SQLite})...)
 }
 
 // newTitleIndexes are the indexes an upgrade builds after the server
@@ -286,6 +299,15 @@ var newTitleIndexes = []string{
 	"catalog_plex_cover_sort_title_asc", "catalog_plex_cover_show_added_ts_asc", "catalog_plex_cover_year_asc",
 	"catalog_plex_cover_rating_asc", "catalog_plex_cover_runtime_sec_asc", "catalog_plex_cover_fetched_at_asc",
 	"catalog_plex_release_page_asc", "catalog_titles_rating_order_asc",
+}
+
+// titleIndexReady reports whether one of newTitleIndexes can be read.
+func (c *Catalog) titleIndexReady(ctx context.Context, index string) (bool, error) {
+	if store.DialectOf(c.db) == store.Postgres {
+		return store.Applied(ctx, c.db, TitleIndexMigration, 2)
+	}
+	missing := c.titleIndexesMissing.Load()
+	return missing == nil || !(*missing)[index], nil
 }
 
 // LoadTitleIndexes reads which of newTitleIndexes the schema holds, so that

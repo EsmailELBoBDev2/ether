@@ -154,7 +154,7 @@ func (c *Catalog) queryScopedLeading(ctx context.Context, alias, query string, y
 				for _, value := range needles {
 					seek, seekArgs := fold+"=?", []any{value}
 					if exactOrder == 1 {
-						seek, seekArgs = scopedNamePrefix(fold, value)
+						seek, seekArgs = scopedNamePrefix(store.DialectOf(c.db), fold, value)
 					}
 					streams = append(streams, fmt.Sprintf(
 						"SELECT * FROM (SELECT %[1]s.key AS key,%[1]s.popularity AS popularity,%[2]d AS exact_order,%[3]d AS year_order,1 AS prefix_order FROM %[4]s WHERE %[5]s%[6]s%[7]s AND %[8]s ORDER BY %[1]s.popularity DESC,%[1]s.key LIMIT ?) AS candidates",
@@ -172,12 +172,18 @@ func (c *Catalog) queryScopedLeading(ctx context.Context, alias, query string, y
 	return c.readScopedCatalogueKeys(ctx, streams, args, limit)
 }
 
-// scopedNamePrefix matches the lowered names that start with needle: the
-// range seeks the name index, and LIKE decides under any collation.
-func scopedNamePrefix(fold, needle string) (string, []any) {
-	where, args := fold+">=?", []any{needle}
+// scopedNamePrefix matches the lowered names that start with needle. The range
+// is over bytes: SQLite compares names so, and PostgreSQL has an index in that
+// order (titlePrefixIndexes). In the database's own order a prefix is no range:
+// Czech sorts "ch" after "h", outside everything that starts with "c".
+func scopedNamePrefix(d store.Dialect, fold, needle string) (string, []any) {
+	ordered := fold
+	if d == store.Postgres {
+		ordered += ` COLLATE "C"`
+	}
+	where, args := ordered+">=?", []any{needle}
 	if upper := searchPrefixUpperBound(needle); upper != "" {
-		where += " AND " + fold + "<?"
+		where += " AND " + ordered + "<?"
 		args = append(args, upper)
 	}
 	return where + " AND " + fold + ` LIKE ? ESCAPE '\'`, append(args, escapeLike(needle)+"%")
@@ -268,7 +274,7 @@ func (c *Catalog) scopedShortNameArms(kind core.MediaType, alias, query string) 
 	var arms []scopedCatalogueArm
 	for _, needle := range needles {
 		for i, col := range scopedTitleNames {
-			seek, seekArgs := scopedNamePrefix(scopedNameRankExpr(alias+".", col, 0), needle)
+			seek, seekArgs := scopedNamePrefix(store.DialectOf(c.db), scopedNameRankExpr(alias+".", col, 0), needle)
 			arms = append(arms, scopedCatalogueArm{from: "catalog_titles AS " + alias + c.indexedBy(scopedNameIndexes[i]),
 				where: alias + ".type=? AND " + seek, args: append([]any{string(kind)}, seekArgs...)})
 		}

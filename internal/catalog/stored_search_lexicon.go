@@ -80,8 +80,9 @@ CREATE TABLE IF NOT EXISTS catalog_search_lexicon_progress (
 );
 ` + storedLexiconProgressSeed
 
+// PostgreSQL also has catalog_lexeme_key_fields (postgresLexiconFinishIndexes);
+// SQLite reads the few names of a title by its unique (key,field,name).
 const storedLexiconCovering = `
-CREATE INDEX IF NOT EXISTS catalog_lexeme_key_fields ON catalog_search_lexemes(key,field,id);
 CREATE INDEX IF NOT EXISTS catalog_lexeme_key_words ON catalog_search_lexemes(key,field,words);
 `
 
@@ -166,7 +167,7 @@ func init() {
 	// the seed SQL as well so logical restore knows to replace the singleton.
 	store.Register(storedLexiconComponent, 1, storedLexiconProgressSeed)
 	store.RegisterSQLiteChunks(storedLexiconComponent, 1, c.installSQLiteStoredLexiconChunk)
-	store.RegisterSQLiteFill(storedLexiconComponent, 1, c.fillStoredSearch)
+	store.RegisterSQLiteFill(storedLexiconComponent, 1, c.beginStoredFill)
 	store.RegisterPostgresApply(storedLexiconComponent, 1, installPostgresStoredLexicon)
 	store.Register(storedLexiconComponent, 2, "")
 	store.RegisterSQLiteApply(storedLexiconComponent, 2, ensureSQLiteStoredLexiconSchema)
@@ -317,11 +318,14 @@ func (c *Catalog) installSQLiteStoredLexiconChunk(ctx context.Context, tx *sql.T
 		// now and kept current by each batch of the fill. Building them
 		// over the filled tables at the end held the writer for as long as
 		// the catalogue is large.
-		if _, err := tx.ExecContext(ctx, storedLexiconSchema+storedSearchPostingTable(store.SQLite)+storedSearchPostingSchema+
+		if _, err := tx.ExecContext(ctx, storedLexiconSchema+storedSearchPostingTable(store.SQLite)+storedSearchPostingSchema(store.SQLite)+
 			storedSearchPostingIndexes+storedLexiconCovering); err != nil {
 			return "", false, err
 		}
 		return "ready", false, ensureSQLiteStoredLexiconSchema(ctx, tx)
+	}
+	if err := resetStoredFill(ctx, tx); err != nil {
+		return "", false, err
 	}
 	// An interrupted r10 backfill may already have the old schema and
 	// cursor. Replace its triggers before resuming the first unfilled batch.
@@ -403,7 +407,7 @@ func installPostgresStoredLexicon(ctx context.Context, tx *sql.Tx) error {
 		"word TEXT", `word TEXT COLLATE "C"`,
 		"words TEXT", `words TEXT COLLATE "C"`,
 		"name TEXT", `name TEXT COLLATE "C"`,
-	).Replace(storedLexiconSchema + postgresSearchPostingTable + storedSearchPostingSchema)
+	).Replace(storedLexiconSchema + postgresSearchPostingTable + storedSearchPostingSchema(store.Postgres))
 	_, err := tx.ExecContext(ctx, schema+storedSearchPostingIndexes+storedSearchPostingKeyIndex+storedSearchPostingRankIndex+postgresLexiconFunctions()+postgresStoredSearchScorer()+postgresStoredPostingFunctions()+postgresLexiconTriggers())
 	return err
 }

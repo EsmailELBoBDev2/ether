@@ -828,28 +828,43 @@ func (c *Catalog) boundedEpisodeCount(ctx context.Context, show core.Filter) (in
 		append([]any{episodeKeyStart, c.storedEpisodeKeyEnd()}, args...))
 }
 
-// EpisodesUnranked reports that no stored season or episode has a
-// popularity, so a popularity order of either is their key order. TMDB gives
-// them none; an index of those that have one (rankedChildren), which is
-// empty, says so rather than this assuming it.
+// EpisodesUnranked reports that no stored episode has a popularity, so a
+// popularity order of episodes is their key order.
 func (c *Catalog) EpisodesUnranked(ctx context.Context) (bool, error) {
-	var ranked bool
+	return c.childrenUnranked(ctx, core.TypeEpisode)
+}
+
+// childrenUnranked reports that no stored child of the type has a popularity.
+// TMDB gives seasons and episodes none; an index of those that have one
+// (rankedChildren), which is empty, says so rather than this assuming it.
+func (c *Catalog) childrenUnranked(ctx context.Context, typ core.MediaType) (bool, error) {
+	ready, err := c.titleIndexReady(ctx, rankedChildrenIndex)
+	if err != nil {
+		return false, err
+	}
 	// SQLite uses a partial index only when the query repeats its terms.
-	err := store.ScanRead(ctx, c.sqliteCatalogueReader(ctx), "SELECT EXISTS(SELECT 1 FROM catalog_titles WHERE "+rankedChildren+")", nil, &ranked)
+	query, args := "SELECT EXISTS(SELECT 1 FROM catalog_titles WHERE "+rankedChildren+" AND type=?)", []any{string(typ)}
+	if !ready {
+		// The upgrade has still to build it. The previous release's index
+		// is ordered by popularity and holds the answer at its two ends.
+		const end = "COALESCE((SELECT %s(popularity) FROM catalog_titles WHERE type=? AND browsable=%d AND type IN ('season','episode')),0)<>0"
+		query = "SELECT " + fmt.Sprintf(end, "MIN", 0) + " OR " + fmt.Sprintf(end, "MAX", 0) + " OR " + fmt.Sprintf(end, "MIN", 1) + " OR " + fmt.Sprintf(end, "MAX", 1)
+		args = []any{string(typ), string(typ), string(typ), string(typ)}
+	}
+	var ranked bool
+	err = store.ScanRead(ctx, c.sqliteCatalogueReader(ctx), query, args, &ranked)
 	return !ranked, err
 }
 
 // unrankedChildOrder is q with a popularity order of children that have no
 // popularity read as their key order.
-func (c *Catalog) unrankedChildOrder(ctx context.Context, q core.BrowseQuery) core.BrowseQuery {
+func (c *Catalog) unrankedChildOrder(ctx context.Context, typ core.MediaType, q core.BrowseQuery) core.BrowseQuery {
 	if q.Sort != core.SortPopularity || q.SortLastViewed || len(q.SecondarySorts) != 0 || len(q.SortTerms) != 0 {
 		return q
 	}
-	if missing := c.titleIndexesMissing.Load(); missing != nil && (*missing)[rankedChildrenIndex] {
-		return q
-	}
-	if unranked, err := c.EpisodesUnranked(ctx); err == nil && unranked {
-		q.Sort, q.Desc = core.SortKey, false
+	if unranked, err := c.childrenUnranked(ctx, typ); err == nil && unranked {
+		// A key order may page further than a popularity order: keep its cap.
+		q.Sort, q.Desc, q.Limit = core.SortKey, false, min(q.Limit, 1000)
 	}
 	return q
 }
@@ -871,7 +886,7 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 		return core.Page{}, err
 	}
 	q.Filter = c.viewerPaging(ctx, q.Filter)
-	q = c.unrankedChildOrder(ctx, useIndexedSort(q))
+	q = c.unrankedChildOrder(ctx, core.TypeEpisode, useIndexedSort(q))
 	if source, args := c.studioReleaseCandidates(ctx, q); source != "" {
 		return c.browseStudioChildren(ctx, q, source, args)
 	}
@@ -1637,7 +1652,7 @@ func (c *Catalog) BrowseStoredSeasons(ctx context.Context, q core.BrowseQuery) (
 		return core.Page{}, err
 	}
 	q.Filter = c.viewerPaging(ctx, q.Filter)
-	q = c.unrankedChildOrder(ctx, q)
+	q = c.unrankedChildOrder(ctx, core.TypeSeason, q)
 	if source, args := c.studioReleaseCandidates(ctx, q); source != "" {
 		return c.browseStudioChildren(ctx, q, source, args)
 	}

@@ -15,25 +15,33 @@ import (
 //
 // The postings are clustered by gram and the titles are read by key, so a fill
 // in batches of titles writes the whole index again for every batch. This one
-// writes it once (store.SQLiteSideFile):
+// writes it once (store.SQLiteSideFile), in stages:
 //
-//  1. begin creates new, empty tables beside the live ones and starts noting
-//     every title and franchise a client changes from then on.
-//  2. The names are stored by title in key order, which is the order of every
-//     index on them.
-//  3. The postings, the frequency of each gram and the spellings are computed
-//     and sorted in a side file. Nobody waits for that.
-//  4. They are appended to the new tables in short turns, and the one index
-//     that is not in their order is built after them, in a turn of its own.
-//  5. exchange puts the new tables in the live ones' place in one short
-//     transaction, and the titles that changed meanwhile are rebuilt after it,
-//     a batch per turn.
+//   - begin says that nothing is stored: it empties the live tables and sets
+//     the checkpoint (catalog_search_lexicon_progress) to the first title. It
+//     creates the new tables beside the live ones and starts noting every
+//     title and franchise a client changes from then on.
+//   - names stores the names of the titles in key order, which is the order of
+//     every index on them.
+//   - compute works out the postings, the frequency of each gram and the
+//     spellings and sorts them in a side file. Nobody waits for that.
+//   - append appends them to the new tables in short turns. The postings' one
+//     index is a table of its own until it is full (store.SQLiteIndexAsTable).
+//   - exchange puts the new tables in the live ones' place in one short
+//     transaction.
+//   - finish rebuilds the titles that changed meanwhile, a batch per turn, and
+//     then moves the checkpoint.
 //
-// The checkpoint (catalog_search_lexicon_progress) moves at the very end, and
-// until then searches are answered as before the upgrade. Stopped anywhere,
-// the fill starts over.
+// Until the checkpoint says that the fill is complete, searches are answered as
+// before the upgrade. There is one rule for a fill that stops before that,
+// wherever it stops and however the server starts again: it is started over.
+// Nothing it computed is used again, so nothing has to prove which library, or
+// which release's fill, it came from. The next fill begins with begin; the
+// chunked fill of an offline upgrade finds the marks of an unfinished one
+// (fillChanged) and begins with resetStoredFill.
 const (
 	fillPostings    = "catalog_search_postings_fill"
+	fillEntries     = "catalog_search_entries_fill"
 	fillFrequency   = "catalog_search_frequency_fill"
 	fillSpellings   = "catalog_search_spellings_fill"
 	fillChanged     = "catalog_search_fill_changed"
@@ -57,23 +65,34 @@ DROP TRIGGER IF EXISTS catalog_search_fill_alias_moved;
 // sqliteFillAbandon removes what a fill that did not reach its end left.
 const sqliteFillAbandon = sqliteFillStopNoting + `
 DROP TABLE IF EXISTS ` + fillPostings + `;
+DROP TABLE IF EXISTS ` + fillEntries + `;
 DROP TABLE IF EXISTS ` + fillFrequency + `;
 DROP TABLE IF EXISTS ` + fillSpellings + `;
 DROP TABLE IF EXISTS ` + fillChanged + `;
 `
 
-// sqliteFillBegin also empties the live tables. They hold what an earlier,
-// unfinished fill stored, which nothing reads yet and which this one replaces.
-// Clients' writes go on maintaining them, so that every trigger and every
-// commit work finds the tables it expects.
+// sqliteFillEmpty empties the live tables and the checkpoint. Clients' writes go
+// on maintaining the tables, so that every trigger and every commit work finds
+// what it expects. entry names their unique index.
+func sqliteFillEmpty(entry string) string {
+	return `
+DROP TABLE IF EXISTS catalog_search_postings;
+DROP TABLE IF EXISTS catalog_search_frequency;
+DROP TABLE IF EXISTS catalog_search_spellings;
+` + sqliteSearchPostingTable("catalog_search_postings", entry) + storedSearchPostingSchema(store.SQLite) + sqliteStoredPostingTriggers + `
+UPDATE catalog_search_lexicon_progress SET last_key=0,pending=1 WHERE id=1;
+`
+}
+
 func sqliteFillBegin() string {
 	note := func(kind, key string) string {
 		return "INSERT INTO " + fillChanged + "(kind,key) VALUES(" + kind + "," + key + ") ON CONFLICT(kind,key) DO UPDATE SET key=excluded.key;"
 	}
-	return sqliteFillAbandon + `
+	return sqliteFillAbandon + sqliteFillEmpty(fillLiveEntry) + `
 CREATE TABLE ` + fillPostings + sqliteSearchPostingColumns + `
-CREATE TABLE ` + fillFrequency + searchFrequencyColumns + `
-CREATE TABLE ` + fillSpellings + searchSpellingColumns + `
+` + store.SQLiteIndexAsTable(fillEntries, "key BIGINT NOT NULL,gram TEXT NOT NULL,tier INTEGER NOT NULL,impact INTEGER NOT NULL", "key,gram") + `
+CREATE TABLE ` + fillFrequency + searchFrequencyColumns + ` WITHOUT ROWID;
+CREATE TABLE ` + fillSpellings + searchSpellingColumns + ` WITHOUT ROWID;
 CREATE TABLE ` + fillChanged + `(kind TEXT NOT NULL, key INTEGER NOT NULL, PRIMARY KEY(kind,key)) WITHOUT ROWID;
 CREATE TRIGGER catalog_search_fill_queued AFTER INSERT ON catalog_search_pending BEGIN ` + note("NEW.kind", "NEW.key") + ` END;
 CREATE TRIGGER catalog_search_fill_requeued AFTER UPDATE ON catalog_search_pending BEGIN ` + note("NEW.kind", "NEW.key") + ` END;
@@ -81,75 +100,124 @@ CREATE TRIGGER catalog_search_fill_title_deleted AFTER DELETE ON catalog_titles 
 CREATE TRIGGER catalog_search_fill_franchise_deleted AFTER DELETE ON catalog_franchises BEGIN ` + note("'franchise'", "OLD.collection_id") + ` END;
 CREATE TRIGGER catalog_search_fill_alias_added AFTER INSERT ON catalog_identity_alias BEGIN ` + note("'title'", "NEW.old_key") + ` END;
 CREATE TRIGGER catalog_search_fill_alias_moved AFTER UPDATE OF old_key ON catalog_identity_alias BEGIN ` + note("'title'", "NEW.old_key") + note("'title'", "OLD.old_key") + ` END;
-DROP TABLE catalog_search_postings;
-DROP TABLE catalog_search_frequency;
-DROP TABLE catalog_search_spellings;
-` + sqliteSearchPostingTable("catalog_search_postings", fillLiveEntry) + storedSearchPostingSchema + sqliteStoredPostingTriggers
+`
 }
 
 func init() {
-	for _, table := range []string{fillPostings, fillFrequency, fillSpellings, fillChanged} {
+	for _, table := range []string{fillPostings, fillEntries, fillFrequency, fillSpellings, fillChanged} {
 		store.RegisterLocalTable(table)
 	}
 }
 
-// fillStoredSearch is the online fill of catalog_stored_search_lexicon/1.
-func (c *Catalog) fillStoredSearch(ctx context.Context, db *sql.DB) error {
-	var pending int
-	if err := db.QueryRowContext(ctx, `SELECT pending FROM catalog_search_lexicon_progress WHERE id=1`).Scan(&pending); err != nil || pending != 1 {
+// resetStoredFill makes what an unfinished fill left a library with nothing
+// stored, for the chunked fill to start from its first title.
+func resetStoredFill(ctx context.Context, tx *sql.Tx) error {
+	var unfinished bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE type='table' AND name='`+fillChanged+`')`).Scan(&unfinished); err != nil || !unfinished {
 		return err
 	}
-	err := store.WithSQLiteSideFile(ctx, db, func(side *store.SQLiteSideFile) error {
-		for _, stage := range []struct {
-			name string
-			run  func() error
-		}{
-			{"begin", func() error {
-				return side.Turns(ctx, func(ctx context.Context, tx *sql.Tx) (bool, error) {
-					return true, renameInPlace(ctx, tx, sqliteFillBegin())
-				})
-			}},
-			{"names", func() error { return c.fillStoredNames(ctx, db) }},
-			{"compute", func() error { return c.computeStoredPostings(ctx, side) }},
-			{"append", func() error { return appendStoredPostings(ctx, side) }},
-			{"index", func() error {
-				return store.BuildSQLiteIndex(ctx, db, store.SQLiteIndex{Name: fillEntry, Counted: true,
-					DDL: "CREATE UNIQUE INDEX " + fillEntry + " ON " + fillPostings + "(key,gram)"})
-			}},
-			{"exchange", func() error { return exchangeStoredPostings(ctx, side) }},
-			{"finish", func() error { return finishStoredFill(ctx, db) }},
-		} {
-			if err := stage.run(); err != nil {
-				return fmt.Errorf("stored search %s: %w", stage.name, err)
-			}
-			if after := c.fillStageDone; after != nil {
-				if err := after(stage.name); err != nil {
-					return err
-				}
-			}
-		}
-		return nil
-	})
-	if errors.Is(err, store.ErrNoSideFile) {
-		return nil // The chunks fill it.
-	}
-	return err
+	return renameInPlace(ctx, tx, sqliteFillAbandon+sqliteFillEmpty(fillEntry))
 }
 
-// fillStoredNames stores the names of every title in key order.
-func (c *Catalog) fillStoredNames(ctx context.Context, db *sql.DB) error {
-	ctx, paced := store.PacedSQLiteTurns(ctx)
-	last, done := core.RatingKey(0), false
-	for !done {
-		if err := store.RunChunkTx(ctx, db, func(tx *sql.Tx) error {
-			var err error
-			done, err = paced(func(ctx context.Context, tx *sql.Tx) (bool, error) {
+// storedFill is a run of the online fill of catalog_stored_search_lexicon/1.
+type storedFill struct {
+	c     *Catalog
+	db    *sql.DB
+	side  *store.SQLiteSideFile
+	stage int
+	// through is the last title there was when the fill began. Later ones
+	// are changes, which finish stores.
+	through int64
+	// next is the stage's step function; a stage sets it when it begins.
+	next func(context.Context) (bool, error)
+}
+
+func (c *Catalog) beginStoredFill(db *sql.DB) store.SQLiteFill { return &storedFill{c: c, db: db} }
+
+func (f *storedFill) Close() error {
+	if f.side == nil {
+		return nil
+	}
+	return f.side.Close()
+}
+
+func (f *storedFill) Next(ctx context.Context) (done bool, err error) {
+	stages := []struct {
+		name  string
+		begin func() func(context.Context) (bool, error)
+	}{
+		{"begin", f.begin}, {"names", f.names}, {"compute", f.compute}, {"append", f.append},
+		{"exchange", f.exchange}, {"finish", f.finish},
+	}
+	stage := stages[f.stage]
+	if f.next == nil {
+		f.next = stage.begin()
+	}
+	done, err = f.next(ctx)
+	if errors.Is(err, store.ErrNoSideFile) || errors.Is(err, errStoredFillComplete) {
+		return true, nil // The chunks do the work, or find it done.
+	}
+	if err != nil {
+		return false, fmt.Errorf("stored search %s: %w", stage.name, err)
+	}
+	if after := f.c.fillSliceDone; after != nil {
+		if err := after(stage.name, done); err != nil {
+			return false, err
+		}
+	}
+	if !done {
+		return false, nil
+	}
+	f.next = nil
+	f.stage++
+	return f.stage == len(stages), nil
+}
+
+var errStoredFillComplete = errors.New("the stored search index is complete")
+
+func (f *storedFill) begin() func(context.Context) (bool, error) {
+	return func(ctx context.Context) (bool, error) {
+		side, err := store.OpenSQLiteSideFile(ctx, f.db)
+		if err != nil {
+			return false, err
+		}
+		f.side = side
+		return side.Turn(ctx, func(ctx context.Context, tx *sql.Tx) (bool, error) {
+			// A run of an earlier beta may have a cursor and an older
+			// schema: complete it first, as the first chunk would.
+			if _, err := tx.ExecContext(ctx, storedLexiconSchema+storedLexiconCovering); err != nil {
+				return false, err
+			}
+			var pending int
+			if err := tx.QueryRowContext(ctx, `SELECT pending FROM catalog_search_lexicon_progress WHERE id=1`).Scan(&pending); err != nil {
+				return false, err
+			}
+			if pending != 1 {
+				return false, errStoredFillComplete
+			}
+			if err := ensureSQLiteStoredLexiconSchema(ctx, tx); err != nil {
+				return false, err
+			}
+			if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(key),0) FROM catalog_titles`).Scan(&f.through); err != nil {
+				return false, err
+			}
+			return true, renameInPlace(ctx, tx, sqliteFillBegin())
+		})
+	}
+}
+
+func (f *storedFill) names() func(context.Context) (bool, error) {
+	var pace store.SQLiteTurnPace
+	last := core.RatingKey(0)
+	return func(ctx context.Context) (done bool, err error) {
+		err = store.RunChunkTx(ctx, f.db, func(tx *sql.Tx) error {
+			done, err = pace.Step(func(ctx context.Context, tx *sql.Tx) (bool, error) {
 				var high core.RatingKey
-				if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(key),0) FROM (SELECT key FROM catalog_titles WHERE key>? ORDER BY key LIMIT ?)`,
-					last, store.ChunkRows(ctx, fillTitleBatch)).Scan(&high); err != nil || high == 0 {
+				if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(key),0) FROM (SELECT key FROM catalog_titles WHERE key>? AND key<=? ORDER BY key LIMIT ?)`,
+					last, f.through, store.ChunkRows(ctx, fillTitleBatch)).Scan(&high); err != nil || high == 0 {
 					return high == 0, err
 				}
-				for _, statement := range []string{c.sqliteBatchLexemeInsert(), storedFranchiseMembers} {
+				for _, statement := range []string{f.c.sqliteBatchLexemeInsert(), storedFranchiseMembers} {
 					if _, err := tx.ExecContext(ctx, statement, last, high); err != nil {
 						return false, err
 					}
@@ -158,37 +226,20 @@ func (c *Catalog) fillStoredNames(ctx context.Context, db *sql.DB) error {
 				return false, nil
 			})(ctx, tx)
 			return err
-		}); err != nil {
-			return err
-		}
+		})
+		return done, err
 	}
-	return nil
 }
 
-// computeStoredPostings leaves the sorted rows of the three tables in side.
-func (c *Catalog) computeStoredPostings(ctx context.Context, side *store.SQLiteSideFile) error {
+// compute leaves the sorted rows of the three tables in the side file.
+func (f *storedFill) compute() func(context.Context) (bool, error) {
 	const columns = "gram,key,tier,kind,year,undated,band,impact"
-	if err := side.Exec(ctx, `CREATE TABLE rows(`+columns+`)`); err != nil {
-		return err
-	}
-	for last := int64(0); ; {
-		var high int64
-		if err := side.QueryRow(ctx, `SELECT COALESCE(MAX(key),0) FROM (SELECT key FROM live.catalog_titles WHERE key>? ORDER BY key LIMIT ?)`,
-			last, fillTitleBatch).Scan(&high); err != nil {
-			return err
-		}
-		if high == 0 {
-			break
-		}
-		if err := side.Exec(ctx, `INSERT INTO rows(`+columns+`) `+c.sqliteBoundedPostingsSQL(">? AND n.key<=?", false), last, high); err != nil {
-			return err
-		}
-		last = high
-	}
-	for _, statement := range []string{
-		`INSERT INTO rows(` + columns + `) ` + c.sqliteBoundedPostingsSQL("", true),
+	// rows is in the order of the postings' index: the keys are read in order.
+	batch := `INSERT INTO rows(` + columns + `) SELECT ` + columns + ` FROM (` + f.c.sqliteBoundedPostingsSQL(">? AND n.key<=?", false) +
+		` UNION ALL ` + f.c.sqliteBoundedPostingsSQL(">? AND n.key<=?", true) + `) ORDER BY key,gram`
+	last, computed := int64(-1), false
+	sorts := []string{
 		`CREATE TABLE postings AS SELECT gram,tier,impact,key,kind,year,undated,band FROM rows ORDER BY gram,tier,impact DESC,key`,
-		`DROP TABLE rows`,
 		// What catalog_search_postings_insert counts.
 		`CREATE TABLE frequency AS SELECT gram,COUNT(*) AS documents,
  SUM(kind='movie') AS movies,SUM(kind='show') AS shows,SUM(kind='season') AS seasons,SUM(kind='episode') AS episodes,
@@ -198,59 +249,88 @@ func (c *Catalog) computeStoredPostings(ctx context.Context, side *store.SQLiteS
 		`CREATE TABLE spellings AS SELECT DISTINCT s.value AS signature,substr(f.gram,3) AS word
  FROM frequency f CROSS JOIN json_each(ether_lexeme_signatures(substr(f.gram,3))) AS s
  WHERE substr(f.gram,1,2)='v:' AND length(f.gram) BETWEEN 5 AND 22 ORDER BY 1,2`,
-	} {
-		if err := side.Exec(ctx, statement); err != nil {
-			return err
-		}
 	}
-	return nil
+	return func(ctx context.Context) (bool, error) {
+		switch {
+		case last < 0:
+			last = 0
+			return false, f.side.Exec(ctx, `CREATE TABLE rows(`+columns+`)`)
+		case !computed:
+			var high int64
+			if err := f.side.QueryRow(ctx, `SELECT COALESCE(MAX(key),0) FROM (SELECT key FROM live.catalog_titles WHERE key>? AND key<=? ORDER BY key LIMIT ?)`,
+				last, f.through, fillTitleBatch).Scan(&high); err != nil {
+				return false, err
+			}
+			after, franchises := last, high
+			if computed = high == 0; computed {
+				// What is left is franchises, whose keys are their own.
+				high, franchises = f.through, math.MaxInt64
+			}
+			last = high
+			return false, f.side.Exec(ctx, batch, after, high, after, franchises)
+		}
+		statement := sorts[0]
+		sorts = sorts[1:]
+		return len(sorts) == 0, f.side.Exec(ctx, statement)
+	}
 }
 
-// appendStoredPostings appends the sorted rows to the new tables.
-func appendStoredPostings(ctx context.Context, side *store.SQLiteSideFile) error {
-	for _, fill := range []struct{ into, columns, from string }{
+func (f *storedFill) append() func(context.Context) (bool, error) {
+	type appended struct{ into, columns, from string }
+	tables := []appended{
 		{fillPostings, "gram,tier,impact,key,kind,year,undated,band", "postings"},
-		{fillFrequency, fillFrequencyColumns, "frequency"},
+		{fillEntries, "key,gram,tier,impact", "rows"},
+		{fillFrequency, "gram,documents,movies,shows,seasons,episodes,undated_movies,undated_shows", "frequency"},
 		{fillSpellings, "signature,word", "spellings"},
-	} {
-		ctx, paced := store.PacedSQLiteTurns(ctx)
-		var last, total int64
-		if err := side.QueryRow(ctx, "SELECT COALESCE(MAX(rowid),0) FROM "+fill.from).Scan(&total); err != nil {
-			return err
+	}
+	var pace store.SQLiteTurnPace
+	last, total := int64(0), int64(-1)
+	return func(ctx context.Context) (bool, error) {
+		table := tables[0]
+		if total < 0 {
+			if err := f.side.QueryRow(ctx, "SELECT COALESCE(MAX(rowid),0) FROM "+table.from).Scan(&total); err != nil {
+				return false, err
+			}
 		}
-		statement := "INSERT INTO " + fill.into + "(" + fill.columns + ") SELECT " + fill.columns +
-			" FROM side." + fill.from + " WHERE rowid>? AND rowid<=? ORDER BY rowid"
-		if err := side.Turns(ctx, paced(func(ctx context.Context, tx *sql.Tx) (bool, error) {
+		done, err := f.side.Turn(ctx, pace.Step(func(ctx context.Context, tx *sql.Tx) (bool, error) {
 			high := last + int64(store.ChunkRows(ctx, fillAppendBatch))
-			if _, err := tx.ExecContext(ctx, statement, last, high); err != nil {
+			if _, err := tx.ExecContext(ctx, "INSERT INTO "+table.into+"("+table.columns+") SELECT "+table.columns+
+				" FROM side."+table.from+" WHERE rowid>? AND rowid<=? ORDER BY rowid", last, high); err != nil {
 				return false, err
 			}
 			last = high
 			return last >= total, nil
-		})); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// exchangeStoredPostings puts the filled tables in the live ones' place. The
-// live ones hold only what clients wrote during the fill.
-func exchangeStoredPostings(ctx context.Context, side *store.SQLiteSideFile) error {
-	stats, err := filledPostingsStatistics(ctx, side)
-	if err != nil {
-		return err
-	}
-	return side.Turns(ctx, func(ctx context.Context, tx *sql.Tx) (bool, error) {
-		script := sqliteFillStopNoting
-		for _, name := range []string{"catalog_search_postings", "catalog_search_frequency", "catalog_search_spellings"} {
-			script += "\nDROP TABLE " + name + ";\nALTER TABLE " + name + "_fill RENAME TO " + name + ";"
-		}
-		if err := renameInPlace(ctx, tx, script+sqliteStoredPostingTriggers); err != nil {
+		}))
+		if err != nil || !done {
 			return false, err
 		}
-		return true, installSearchStatistics(ctx, tx, stats)
-	})
+		tables = tables[1:]
+		last, total, pace = 0, -1, store.SQLiteTurnPace{}
+		return len(tables) == 0, nil
+	}
+}
+
+func (f *storedFill) exchange() func(context.Context) (bool, error) {
+	return func(ctx context.Context) (bool, error) {
+		stats, err := filledPostingsStatistics(ctx, f.side)
+		if err != nil {
+			return false, err
+		}
+		return f.side.Turn(ctx, func(ctx context.Context, tx *sql.Tx) (bool, error) {
+			if err := store.AdoptSQLiteIndex(ctx, tx, fillEntries, store.SQLiteIndex{Name: fillEntry,
+				DDL: "CREATE UNIQUE INDEX " + fillEntry + " ON " + fillPostings + "(key,gram)"}); err != nil {
+				return false, err
+			}
+			script := sqliteFillStopNoting
+			for _, name := range []string{"catalog_search_postings", "catalog_search_frequency", "catalog_search_spellings"} {
+				script += "\nDROP TABLE " + name + ";\nALTER TABLE " + name + "_fill RENAME TO " + name + ";"
+			}
+			if err := renameInPlace(ctx, tx, script+sqliteStoredPostingTriggers); err != nil {
+				return false, err
+			}
+			return true, installSearchStatistics(ctx, tx, stats)
+		})
+	}
 }
 
 // renameInPlace runs a script that drops and renames tables which the
@@ -273,36 +353,28 @@ func renameInPlace(ctx context.Context, tx *sql.Tx, script string) (err error) {
 	return err
 }
 
-// finishStoredFill rebuilds what changed during the fill and moves the
-// checkpoint. Queueing a key rebuilds its rows when the turn commits
-// (drainSQLiteSearchQueue).
-func finishStoredFill(ctx context.Context, db *sql.DB) error {
-	ctx, paced := store.PacedSQLiteTurns(ctx)
-	for done := false; !done; {
-		if err := store.RunChunkTx(ctx, db, func(tx *sql.Tx) error {
-			var err error
-			done, err = paced(func(ctx context.Context, tx *sql.Tx) (bool, error) {
-				const batch = "SELECT kind,key FROM " + fillChanged + " ORDER BY kind,key LIMIT ?"
-				limit := store.ChunkRows(ctx, storedLexiconBatch)
-				queued, err := tx.ExecContext(ctx, `INSERT INTO catalog_search_pending(kind,key) `+
-					`SELECT kind,key FROM (`+batch+`) WHERE true ON CONFLICT(kind,key) DO UPDATE SET key=excluded.key`, limit)
-				if err != nil {
-					return false, err
-				}
-				if n, err := queued.RowsAffected(); err != nil || n != 0 {
-					_, err := tx.ExecContext(ctx, `DELETE FROM `+fillChanged+` WHERE (kind,key) IN (`+batch+`)`, limit)
-					return false, err
-				}
-				_, err = tx.ExecContext(ctx, `DROP TABLE `+fillChanged+`;
+// finish queues what changed during the fill, a batch per turn. Queueing a key
+// rebuilds its rows when the turn commits (drainSQLiteSearchQueue).
+func (f *storedFill) finish() func(context.Context) (bool, error) {
+	const batch = "SELECT kind,key FROM " + fillChanged + " ORDER BY kind,key LIMIT ?"
+	return func(ctx context.Context) (done bool, err error) {
+		err = store.RunChunkTx(ctx, f.db, func(tx *sql.Tx) error {
+			queued, err := tx.ExecContext(ctx, `INSERT INTO catalog_search_pending(kind,key) SELECT kind,key FROM (`+batch+
+				`) WHERE true ON CONFLICT(kind,key) DO UPDATE SET key=excluded.key`, storedLexiconBatch)
+			if err != nil {
+				return err
+			}
+			if n, err := queued.RowsAffected(); err != nil || n != 0 {
+				_, err := tx.ExecContext(ctx, `DELETE FROM `+fillChanged+` WHERE (kind,key) IN (`+batch+`)`, storedLexiconBatch)
+				return err
+			}
+			done = true
+			_, err = tx.ExecContext(ctx, `DROP TABLE `+fillChanged+`;
 UPDATE catalog_search_lexicon_progress SET last_key=(SELECT COALESCE(MAX(key),0) FROM catalog_titles),pending=0 WHERE id=1`)
-				return true, err
-			})(ctx, tx)
 			return err
-		}); err != nil {
-			return err
-		}
+		})
+		return done && err == nil, err
 	}
-	return nil
 }
 
 type searchStatistic struct{ table, index, stat string }

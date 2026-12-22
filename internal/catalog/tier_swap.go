@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -612,14 +613,18 @@ type tierIndexDef struct {
 
 // tierIndexDefs are catalog_titles' explicit indexes. The first call reads
 // them from the schema and stores them; later calls (after the swap, when
-// the schema holds temporary names) read the stored list.
+// the schema holds temporary names) read the stored list. An index retired
+// since the list was stored is not in it any more.
 func (c *Catalog) tierIndexDefs(ctx context.Context) ([]tierIndexDef, error) {
+	kept := func(defs []tierIndexDef) []tierIndexDef {
+		return slices.DeleteFunc(defs, func(d tierIndexDef) bool { return store.IndexRetired(store.SQLite, d.Name) })
+	}
 	if raw := c.getMeta(ctx, tierMetaIndex); raw != "" {
 		var defs []tierIndexDef
 		if err := json.Unmarshal([]byte(raw), &defs); err != nil {
 			return nil, err
 		}
-		return defs, nil
+		return kept(defs), nil
 	}
 	rows, err := c.db.QueryContext(ctx, `SELECT name, sql FROM sqlite_master WHERE type='index' AND tbl_name='catalog_titles' AND sql IS NOT NULL ORDER BY name`)
 	if err != nil {
@@ -638,11 +643,63 @@ func (c *Catalog) tierIndexDefs(ctx context.Context) ([]tierIndexDef, error) {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	defs = kept(defs)
 	raw, err := json.Marshal(defs)
 	if err != nil {
 		return nil, err
 	}
 	return defs, c.setMeta(ctx, tierMetaIndex, string(raw))
+}
+
+// tierMissingIndexes completes the swapped table's indexes with those the
+// stored list does not have: an upgrade may have built them on the old table
+// after the list was stored, and its receipts say they are there. What the
+// copy holds under a temporary name for a retired index is dropped.
+func (c *Catalog) tierMissingIndexes(ctx context.Context) error {
+	rows, err := c.db.QueryContext(ctx, `SELECT name FROM main.sqlite_schema WHERE type='index' AND tbl_name='catalog_titles' AND sql IS NOT NULL`)
+	if err != nil {
+		return err
+	}
+	have := map[string]bool{}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			rows.Close()
+			return err
+		}
+		have[name] = true
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for name := range have {
+		if original, temporary := strings.CutPrefix(name, tierTempIndex); temporary && store.IndexRetired(store.SQLite, original) {
+			if _, err := c.db.ExecContext(ctx, `DROP INDEX IF EXISTS "`+name+`"`); err != nil {
+				return err
+			}
+		}
+	}
+	built, err := store.Applied(ctx, c.db, TitleIndexMigration, 2)
+	if err != nil {
+		return err
+	}
+	if built {
+		expected, err := store.ExpectedIndexes(store.SQLite)
+		if err != nil {
+			return err
+		}
+		for _, index := range expected {
+			if have[index.Name] || have[tierTempIndex+index.Name] || !slices.Contains(newTitleIndexes, index.Name) {
+				continue
+			}
+			if err := store.CreateIndexAnalyzed(ctx, c.db, index.Name, `CREATE INDEX IF NOT EXISTS `+index.Name+` `+index.Def); err != nil {
+				return fmt.Errorf("catalog: tier migration: build %s: %w", index.Name, err)
+			}
+		}
+	}
+	c.titleIndexesMissing.Store(&map[string]bool{})
+	return c.LoadTitleIndexes(ctx)
 }
 
 // tierSwap puts the copy in catalog_titles' place in one transaction.
@@ -854,6 +911,9 @@ func (c *Catalog) tierCleanup(ctx context.Context, p *TierMigration) error {
 			}
 		}
 	}
+	if err := c.tierMissingIndexes(ctx); err != nil {
+		return err
+	}
 	for i, d := range ordered {
 		if i > 0 && tierPinnedIndexes[ordered[i-1].Name] && !tierPinnedIndexes[d.Name] {
 			if err := c.setTierHintsOff(ctx, false); err != nil {
@@ -889,6 +949,9 @@ func (c *Catalog) tierCleanup(ctx context.Context, p *TierMigration) error {
 		if err := tx.Commit(); err != nil {
 			return err
 		}
+	}
+	if err := c.LoadTitleIndexes(ctx); err != nil {
+		return err
 	}
 	if err := c.setTierHintsOff(ctx, false); err != nil {
 		return err

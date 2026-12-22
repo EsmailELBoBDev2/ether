@@ -102,7 +102,9 @@ type onlineStep struct {
 	failed bool
 	// filled is set once the migration's fill has run (RegisterSQLiteFill).
 	filled bool
-	want   *SQLiteIndex // an index the backfill asked for before it continues
+	// fill is the run under way. Only the step's own turns use it.
+	fill SQLiteFill
+	want *SQLiteIndex // an index the backfill asked for before it continues
 	// op is the statement of an index-only migration being run now, and
 	// swap the table it rebuilds beside itself instead, for the console
 	// (UpgradeStep).
@@ -456,6 +458,8 @@ func applySQLiteMigration(ctx context.Context, tx *sql.Tx, m migration) error {
 				}
 				return recordSQLiteMigration(ctx, tx, m)
 			}
+		} else if done, err := finishRetiredSplit(ctx, tx, m); err != nil || done {
+			return err
 		}
 		resumed := false
 		if ops != nil {
@@ -938,11 +942,7 @@ func (p *onlineUpgrade) work(s *onlineStep) onlineUnit {
 		case s.kind == onlineIndexes:
 			done, err = p.indexTurn(ctx, db, s)
 		case s.m.sqliteFill != nil && !s.filled:
-			if err = s.m.sqliteFill(ctx, db); err == nil {
-				p.mu.Lock()
-				s.filled = true
-				p.mu.Unlock()
-			}
+			err = s.fillTurn(ctx, db)
 		default:
 			done, err = runOnlineStep(ctx, db, p.step(db, s))
 		}
@@ -966,6 +966,34 @@ func (p *onlineUpgrade) work(s *onlineStep) onlineUnit {
 		p.mu.Unlock()
 		return done, nil
 	}
+}
+
+// closeFills ends the runs that are under way when the server stops.
+func (p *onlineUpgrade) closeFills() {
+	for _, s := range p.steps {
+		if s.fill != nil {
+			if err := s.fill.Close(); err != nil {
+				p.log.Warn("store: could not end a fill", "migration", migrationName(s.m), "err", err)
+			}
+			s.fill = nil
+		}
+	}
+}
+
+// fillTurn takes the next slice of the step's fill. A slice that fails ends the
+// run: the next turn starts it over.
+func (s *onlineStep) fillTurn(ctx context.Context, db *sql.DB) error {
+	if s.fill == nil {
+		s.fill = s.m.sqliteFill(db)
+	}
+	done, err := s.fill.Next(ctx)
+	if !done && err == nil {
+		return nil
+	}
+	err = errors.Join(err, s.fill.Close())
+	s.fill = nil
+	s.filled = err == nil
+	return err
 }
 
 // step is one writer turn of a backfill or a held migration.

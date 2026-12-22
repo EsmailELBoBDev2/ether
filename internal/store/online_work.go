@@ -200,6 +200,9 @@ func ServeOnlineWork(ctx context.Context, db *sql.DB, report func(key string, er
 	w.serving = true
 	w.mu.Unlock()
 	defer func() {
+		if p := onlineUpgradeOf(ctx, db); p != nil {
+			p.closeFills()
+		}
 		w.mu.Lock()
 		w.serving = false
 		w.changedLocked()

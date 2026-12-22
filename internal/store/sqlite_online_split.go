@@ -189,6 +189,19 @@ func sqliteSplitBegunFor(ctx context.Context, q queryer, m migration) (bool, err
 	return cursor == sqliteSplitBegun, err
 }
 
+// finishRetiredSplit records a migration that an earlier release began in two
+// parts and whose second part, its indexes, is retired: nothing of it is left
+// to do, and its first part must not run again. It reports whether m was one.
+func finishRetiredSplit(ctx context.Context, tx *sql.Tx, m migration) (bool, error) {
+	if begun, err := sqliteSplitBegunFor(ctx, tx, m); err != nil || !begun {
+		return false, err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM schema_migration_progress WHERE component=? AND version=?`, m.component, m.version); err != nil {
+		return false, err
+	}
+	return true, recordSQLiteMigration(ctx, tx, m)
+}
+
 // beginSQLiteSplit runs the part of a split migration before listening and
 // marks it begun, in one transaction.
 func beginSQLiteSplit(ctx context.Context, db *sql.DB, m migration, split sqliteSplit) error {

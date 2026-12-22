@@ -16,9 +16,6 @@ import (
 type SQLiteIndex struct {
 	Name string
 	DDL  string
-	// Counted says the caller installs the index's planner statistics
-	// itself. Its build then holds the writer for half as long.
-	Counted bool
 }
 
 // Building an index on a table that holds rows.
@@ -422,7 +419,7 @@ func createIndexAnalyzedTx(ctx context.Context, tx *sql.Tx, index SQLiteIndex) (
 			err = rerr
 		}
 	}()
-	if _, err := tx.ExecContext(ctx, index.DDL); err != nil || index.Counted {
+	if _, err := tx.ExecContext(ctx, index.DDL); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `ANALYZE `+quoteIdent(index.Name)); err != nil {

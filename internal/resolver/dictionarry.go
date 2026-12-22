@@ -28,7 +28,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/httpclient"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/safefetch"
-	_ "modernc.org/sqlite"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // Dictionarry (Profilarr v2) publishes its quality profiles, custom formats,
@@ -40,6 +40,8 @@ const (
 	dictionarryArchiveLimit      = 16 << 20 // 16 MiB compressed archive bound
 	dictionarryMaxTarEntries     = 2000     // maximum files in archive
 	dictionarryMaxSQLBytes       = 32 << 20 // 32 MiB total uncompressed SQL bound
+	dictionarryMaxTarBytes       = 64 << 20 // includes archive metadata and skipped entries
+	dictionarryCompileTimeout    = 15 * time.Second
 )
 
 var (
@@ -49,8 +51,7 @@ var (
 	// ErrDictionarryUnavailable wraps failures to reach or compile Dictionarry.
 	ErrDictionarryUnavailable = errors.New("Profilarr (Dictionarry) is unavailable")
 
-	dictionarryUnsafeSQL = regexp.MustCompile(`(?i)\b(ATTACH|DETACH|PRAGMA|VACUUM|VIRTUAL|load_extension|readfile|writefile|fts3_tokenizer)\b`)
-	dictionarryMdLink    = regexp.MustCompile(`\[([^\]]+)\]\([^)]+\)`)
+	dictionarryMdLink = regexp.MustCompile(`\[([^\]]+)\]\([^)]+\)`)
 )
 
 // DictionarryOptions configures a Dictionarry client. Zero values use GitHub.
@@ -305,9 +306,8 @@ func (d *Dictionarry) fetchAndCompile(ctx context.Context) (*dictionarryCatalog,
 }
 
 type dictionarryOp struct {
-	seq  int
-	name string
-	sql  string
+	seq int
+	sql string
 }
 
 func compileDictionarryArchive(ctx context.Context, archiveBytes []byte) (*dictionarryCatalog, error) {
@@ -315,13 +315,16 @@ func compileDictionarryArchive(ctx context.Context, archiveBytes []byte) (*dicti
 }
 
 func compileDictionarryArchiveForDB(ctx context.Context, archiveBytes []byte, dbID string) (*dictionarryCatalog, error) {
+	ctx, cancel := context.WithTimeout(ctx, dictionarryCompileTimeout)
+	defer cancel()
 	gz, err := gzip.NewReader(bytes.NewReader(archiveBytes))
 	if err != nil {
 		return nil, fmt.Errorf("%w: invalid gzip archive", ErrDictionarryUnavailable)
 	}
 	defer gz.Close()
 
-	tr := tar.NewReader(gz)
+	limited := &io.LimitedReader{R: gz, N: dictionarryMaxTarBytes}
+	tr := tar.NewReader(limited)
 	var (
 		ops       []dictionarryOp
 		seenSeq   = map[int]string{}
@@ -332,7 +335,13 @@ func compileDictionarryArchiveForDB(ctx context.Context, archiveBytes []byte, db
 	)
 
 	for {
+		if err := ctx.Err(); err != nil {
+			return nil, errors.Join(ErrDictionarryUnavailable, err)
+		}
 		hdr, err := tr.Next()
+		if limited.N == 0 {
+			return nil, fmt.Errorf("%w: uncompressed archive exceeds size limit", ErrDictionarryUnavailable)
+		}
 		if errors.Is(err, io.EOF) {
 			break
 		}
@@ -395,11 +404,7 @@ func compileDictionarryArchiveForDB(ctx context.Context, archiveBytes []byte, db
 				return nil, fmt.Errorf("%w: SQL operations exceed size limit", ErrDictionarryUnavailable)
 			}
 			totalSQL += int64(len(sqlBytes))
-			sqlText := string(sqlBytes)
-			if err := validateDictionarrySQL(base, sqlText); err != nil {
-				return nil, err
-			}
-			ops = append(ops, dictionarryOp{seq: seq, name: base, sql: sqlText})
+			ops = append(ops, dictionarryOp{seq: seq, sql: string(sqlBytes)})
 		}
 	}
 
@@ -411,68 +416,20 @@ func compileDictionarryArchiveForDB(ctx context.Context, archiveBytes []byte, db
 	}
 	slices.SortFunc(ops, func(a, b dictionarryOp) int { return cmp.Compare(a.seq, b.seq) })
 
-	db, err := sql.Open("sqlite", ":memory:")
+	statements := make([]string, len(ops))
+	for i, op := range ops {
+		statements[i] = op.sql
+	}
+	var catalog *dictionarryCatalog
+	err = store.WithSQLiteDataImport(ctx, dictionarrySchemaSQL, statements, func(db *sql.Conn) error {
+		var err error
+		catalog, err = extractDictionarryCatalog(ctx, db, dbID)
+		return err
+	})
 	if err != nil {
-		return nil, fmt.Errorf("%w: sqlite open: %v", ErrDictionarryUnavailable, err)
+		return nil, fmt.Errorf("%w: %w", ErrDictionarryUnavailable, err)
 	}
-	defer db.Close()
-	db.SetMaxOpenConns(1)
-
-	if _, err := db.ExecContext(ctx, "PRAGMA trusted_schema = OFF; PRAGMA foreign_keys = ON;"); err != nil {
-		return nil, fmt.Errorf("%w: sqlite pragma: %v", ErrDictionarryUnavailable, err)
-	}
-	if _, err := db.ExecContext(ctx, dictionarrySchemaSQL); err != nil {
-		return nil, fmt.Errorf("%w: schema init: %v", ErrDictionarryUnavailable, err)
-	}
-	for _, op := range ops {
-		if _, err := db.ExecContext(ctx, op.sql); err != nil {
-			return nil, fmt.Errorf("%w: operation %s failed: %v", ErrDictionarryUnavailable, op.name, err)
-		}
-	}
-	return extractDictionarryCatalog(ctx, db, dbID)
-}
-
-func validateDictionarrySQL(name, sqlText string) error {
-	// Strip single-quoted string literals and SQL line comments before
-	// checking for disallowed keywords.
-	stripped := stripSQLStringsAndComments(sqlText)
-	if m := dictionarryUnsafeSQL.FindString(stripped); m != "" {
-		return fmt.Errorf("%w: disallowed SQL keyword %q in %s", ErrDictionarryUnavailable, m, name)
-	}
-	return nil
-}
-
-func stripSQLStringsAndComments(s string) string {
-	var b strings.Builder
-	b.Grow(len(s))
-	inQuote := false
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if inQuote {
-			if c == '\'' {
-				if i+1 < len(s) && s[i+1] == '\'' {
-					i++
-					continue
-				}
-				inQuote = false
-			}
-			continue
-		}
-		if c == '\'' {
-			inQuote = true
-			b.WriteByte(' ')
-			continue
-		}
-		if c == '-' && i+1 < len(s) && s[i+1] == '-' {
-			for i < len(s) && s[i] != '\n' {
-				i++
-			}
-			b.WriteByte('\n')
-			continue
-		}
-		b.WriteByte(c)
-	}
-	return b.String()
+	return catalog, nil
 }
 
 type dictionarryProfileRow struct {
@@ -497,7 +454,7 @@ type dictionarryQualityItem struct {
 	members []string
 }
 
-func extractDictionarryCatalog(ctx context.Context, db *sql.DB, dbID string) (*dictionarryCatalog, error) {
+func extractDictionarryCatalog(ctx context.Context, db *sql.Conn, dbID string) (*dictionarryCatalog, error) {
 	// 1. Load quality_api_mappings: app -> canonical quality_name -> api_name.
 	apiNames := map[string]map[string]string{
 		AppRadarr: {},
@@ -707,7 +664,7 @@ func extractDictionarryCatalog(ctx context.Context, db *sql.DB, dbID string) (*d
 	return cat, nil
 }
 
-func extractDictionarryQualities(ctx context.Context, db *sql.DB, profileName string) ([]dictionarryQualityItem, error) {
+func extractDictionarryQualities(ctx context.Context, db *sql.Conn, profileName string) ([]dictionarryQualityItem, error) {
 	rows, err := db.QueryContext(ctx, `
 		SELECT COALESCE(quality_name, ''), COALESCE(quality_group_name, '')
 		FROM quality_profile_qualities
@@ -916,7 +873,7 @@ func dictionarryIDs(prefix string, names []string) (map[string]string, map[strin
 
 func extractDictionarryFormats(
 	ctx context.Context,
-	db *sql.DB,
+	db *sql.Conn,
 	app string,
 	profileScores map[string]map[string]int,
 	formatIDs map[string]string,

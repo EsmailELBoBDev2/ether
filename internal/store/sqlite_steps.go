@@ -45,13 +45,17 @@ func sqliteNativeHandle(driverConn any) (uintptr, error) {
 	if !ok || c.sqliteConn == nil {
 		return 0, fmt.Errorf("store: %T is not a SQLite plan reader connection", driverConn)
 	}
-	v := reflect.ValueOf(c.inner)
+	return rawSQLiteHandle(c.inner)
+}
+
+func rawSQLiteHandle(driverConn any) (uintptr, error) {
+	v := reflect.ValueOf(driverConn)
 	if v.Kind() != reflect.Pointer || v.Elem().Kind() != reflect.Struct {
-		return 0, fmt.Errorf("store: unexpected SQLite connection %T", c.inner)
+		return 0, fmt.Errorf("store: unexpected SQLite connection %T", driverConn)
 	}
 	field := v.Elem().FieldByName("db")
 	if !field.IsValid() || field.Kind() != reflect.Uintptr || field.Uint() == 0 {
-		return 0, fmt.Errorf("store: SQLite connection %T has no native handle", c.inner)
+		return 0, fmt.Errorf("store: SQLite connection %T has no native handle", driverConn)
 	}
 	return uintptr(field.Uint()), nil
 }

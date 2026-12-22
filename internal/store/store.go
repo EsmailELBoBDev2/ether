@@ -664,7 +664,7 @@ func openSQLiteWithOptions(ctx context.Context, path string, opts Options) (*sql
 		// A start that did not finish copying its snapshot left the main
 		// file fenced. Fence it again before any connection can write to it.
 		if gate := fenceInterruptedSnapshot(path); gate != nil && !backgroundSnapshot {
-			if err := finishFencedSnapshot(ctx, gate, nil, nil); err != nil {
+			if err := finishFencedSnapshot(ctx, gate, nil, nil, &snapshotYield{}); err != nil {
 				return nil, err
 			}
 		}

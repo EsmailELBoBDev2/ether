@@ -70,12 +70,12 @@ func (a *App) runUpgradeWork(ctx context.Context) {
 	path := filepath.Join(a.opts.DataDir, "ether.db")
 	if store.UpgradeSnapshotPending(ctx, a.db) {
 		// It begins after upgradeHeadStart, and the rest of the upgrade
-		// cannot start before it is done.
+		// cannot start before it is done. It gives way to page requests.
 		// A copy that cannot be written is given up and logged, and the
 		// upgrade goes on without it: so does the rest of this work, the
 		// start's missing-index pass included. Only a server that is
 		// stopping leaves it for the next start.
-		if err := store.FinishUpgradeSnapshot(ctx, a.db); err != nil && ctx.Err() != nil {
+		if err := store.FinishUpgradeSnapshotBeside(ctx, a.db, a.sqliteReadGate.ClientBusy); err != nil && ctx.Err() != nil {
 			return
 		}
 	}

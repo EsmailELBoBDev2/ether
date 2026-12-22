@@ -106,8 +106,15 @@ function GettingStarted({ sessions }: { sessions: NowPlaying[] }) {
     .filter(([, row]) => row?.enabled)
     .map(([id]) => id);
   const profile = cfg.quality?.default?.trim() || "4K";
+  const noStreamingSource = !sourceReady(cfg);
   const steps = [
-    { id: "source", todo: !sourceReady(cfg), label: t("Add a source"), to: "/sources" },
+    {
+      id: "folder",
+      todo: noStreamingSource,
+      label: t("Add local files"),
+      to: "/libraries?new=folder",
+    },
+    { id: "source", todo: noStreamingSource, label: t("Add a streaming source"), to: "/sources" },
     {
       id: "plex",
       todo: apps.includes("plex") && !(cfg.plex?.claimed || cfg.plex?.token),

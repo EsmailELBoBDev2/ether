@@ -1082,12 +1082,10 @@ describe("setup wizard", () => {
     expect(readyRegion).toHaveAttribute("data-ready-state", "settled");
     expect(screen.getByRole("heading", { name: "Ether is ready" })).toBeInTheDocument();
     expect(
-      screen.getByText(
-        "Your settings are saved. Add a debrid or Usenet account so titles can play.",
-      ),
+      screen.getByText("Your settings are saved and Ether is running. Pick a next step below."),
     ).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Add a TMDB key" })).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Add a debrid account" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Add a streaming source" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Connect Plex" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Connect a device" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Add viewers" })).toBeInTheDocument();
@@ -1098,6 +1096,29 @@ describe("setup wizard", () => {
     fireEvent.click(screen.getByRole("button", { name: "Get started" }));
     expect(await screen.findByRole("heading", { name: "Overview" })).toBeInTheDocument();
     expect(screen.getAllByRole("link", { name: "Overview" }).length).toBeGreaterThan(0);
+  });
+
+  it("opens the local folder picker directly from the ready screen", async () => {
+    sessionStorage.setItem(SETUP_STEP_KEY, "7");
+    const { fake } = renderApp(
+      "/setup",
+      { bootstrap: { setupComplete: false, ownerConfigured: true, authenticated: true } },
+      (f) => {
+        f.state.config.setupComplete = false;
+      },
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Finish setup" }));
+    const ready = await screen.findByRole("region", { name: "Ether is ready" });
+    if (ready.getAttribute("data-ready-state") === "animating") {
+      fireEvent.click(screen.getByRole("button", { name: "Skip" }));
+    }
+    fireEvent.click(within(ready).getByRole("button", { name: "Add local files" }));
+    const drawer = within(await screen.findByRole("dialog", { name: "New library" }));
+    expect(drawer.getByRole("textbox", { name: "Go to folder path" })).toBeVisible();
+    expect(calls(fake, "POST", "/local-folders/preview")).toHaveLength(0);
+    fireEvent.click(drawer.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "New library" })).toBeNull());
+    expect(screen.getByRole("heading", { name: "Libraries", level: 1 })).toBeVisible();
   });
 
   it("uses environment metadata keys without asking for keys during setup", async () => {

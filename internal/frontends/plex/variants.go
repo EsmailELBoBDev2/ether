@@ -480,6 +480,9 @@ func (s *Server) mediaForVariants(ctx context.Context, pr *Request, t *frontend.
 			}
 			sel := s.mediaTrackSelection(ctx, pr, t, active, info, partSelection)
 			sel = languageVersionSelection(sel, info, v.ID)
+			if pr.versionItemKey == t.Key && (v.Auto && admittedIdx < 0 || i == admittedIdx || live && played) {
+				info, sel = s.projectSourceTrackRow(ctx, pr, t, info, variant.Release, active, sel, partSelection.subtitleSet)
+			}
 			m.Part[0].Stream = s.metadataStreams(t, ik, m.ID, info, sel, pr, catalogueDetail, firstPlaceholderIndex, false)
 			if !externalFacts.ExternalProbe || !manualOffer {
 				projectSelectedAudio(&m, info, sel, s.audioLanguages(pr.User), pr)

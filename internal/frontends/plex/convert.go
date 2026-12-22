@@ -1461,6 +1461,9 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 		stored := s.selections.get(userID, int64(t.Key))
 		info, stored = subtitleInfoForPart(info, stored, m.Part[0].ID)
 		sel := s.mediaTrackSelection(ctx, pr, t, ps, info, stored)
+		if singleDetail && !sessionMedia && !searchSummary {
+			info, sel = s.projectSourceTrackRow(ctx, pr, t, info, version.Release, ps, sel, stored.subtitleSet)
+		}
 		m.Part[0].Stream = s.metadataStreams(t, ik, m.ID, info, sel, pr, catalogueDetail, firstPlaceholderIndex, false)
 		if !sessionMedia {
 			projectSelectedAudio(&m, info, sel, s.audioLanguages(pr.User), pr)

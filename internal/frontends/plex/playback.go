@@ -1349,7 +1349,7 @@ func applySelections(p *playRequest, info frontend.MediaInfo, langs []string) {
 	p.opts.SubtitleStream = -1
 	if p.subSet && p.subSel >= 0 && p.subSel < len(info.Streams) && info.Streams[p.subSel].Type == "subtitle" {
 		st := info.Streams[p.subSel]
-		if !st.External || (p.opts.BurnTextSubtitles && st.ExternalURL != "") {
+		if !st.External || (p.opts.BurnTextSubtitles && st.ExternalURL != "" && !frontend.IsPreparedSourceTrack(st.ExternalURL)) {
 			p.opts.SubtitleStream = st.Index
 		}
 	}
@@ -1564,11 +1564,13 @@ func (s *Server) prepare(ctx context.Context, pr *Request, p *playRequest) (resu
 		ctx = context.WithValue(ctx, preparedMusicTitleKey{}, t)
 	}
 	var resolveOpenDur time.Duration
+	var sourceOpenedAt time.Time
 	planStarted := time.Now()
 	dec, err := s.openPlexPlan(ctx, pr, p, func(ctx context.Context) (frontend.PlanAdmission, error) {
 		var prepErr error
 		resolveOpenStarted := time.Now()
 		ps, prepErr = s.preparePlayback(ctx, pr, p)
+		sourceOpenedAt = time.Now()
 		resolveOpenDur = time.Since(resolveOpenStarted)
 		if prepErr != nil {
 			return frontend.PlanAdmission{}, prepErr
@@ -1802,6 +1804,19 @@ func (s *Server) prepare(ctx context.Context, pr *Request, p *playRequest) (resu
 	if frontend.IsPlaybackNegotiationProbe(ctx) {
 		return t, ps, dec, nil
 	}
+	if !pr.sourceTrackRequestAt.IsZero() && ps.Resolution != nil && !dec.BurnSubtitles {
+		sel := selection{subtitle: p.subSel, subtitleSet: p.subSet, subtitleStream: p.subStream}
+		info, selected := s.projectPreparedPlexTracks(ctx, pr, t, ps.Info, ps.Resolution.Release, frontend.PlaybackSourceRevision(ps),
+			pr.sourceTrackRequestAt, sourceOpenedAt, sel, p.manualSubtitle, p.subtitles)
+		if len(info.Streams) > len(ps.Info.Streams) {
+			ps = sessionWithPreparedInfo(ps, info)
+			p.subSel, p.subSet, p.subStream = selected.subtitle, selected.subtitleSet, selected.subtitleStream
+			if p.subStream != nil && frontend.IsPreparedSourceTrack(p.subStream.ExternalURL) {
+				p.subtitles = "sidecar"
+				subtitleReason = "viewer preferences"
+			}
+		}
+	}
 	admitted = true
 	s.logClientIdentity(pr, p.caps)
 	if v := ps.Info.Video(); v != nil {
@@ -1934,6 +1949,9 @@ func (s *Server) handleDecision(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx = preparedCtx
 	r = r.WithContext(ctx)
+	if r.Method == http.MethodGet {
+		pr.sourceTrackRequestAt = decisionStarted
+	}
 	phase = "owner gate"
 	ownerGateStarted := time.Now()
 	unlockOwner, locked := s.lockPlaybackRequest(w, r)
@@ -2580,7 +2598,9 @@ func (s *Server) decisionMedia(t *frontend.Title, ps *frontend.PlaySession, dec 
 	// pre-probe placeholder.
 	allOnDemand := onDemandSession(ps)
 	selectedAudioOnly := selectedOnly && !(allOnDemand && !info.Estimated)
-	selectedSubtitleOnly := selectedOnly && !allOnDemand
+	selectedSubtitleOnly := selectedOnly && !allOnDemand && !slices.ContainsFunc(info.Streams, func(track frontend.StreamInfo) bool {
+		return frontend.IsPreparedSourceTrack(track.ExternalURL)
+	})
 	if dec.Kind == frontend.DecisionDirectPlay {
 		return directPlayMedia(m, streams, selectedAudioOnly, selectedSubtitleOnly, p.subtitles)
 	}
@@ -2833,6 +2853,12 @@ func applyStreamDecision(st model.Stream, src frontend.StreamInfo, dec frontend.
 		}
 		st.Location = "segments-av"
 	case 3:
+		if frontend.IsPreparedSourceTrack(src.ExternalURL) {
+			if streamSelected(st) {
+				st.Decision, st.Location = "copy", "sidecar"
+			}
+			return st, true
+		}
 		if st.Selected == nil || !*st.Selected {
 			if selectedSubtitleOnly {
 				return st, false
@@ -5153,6 +5179,10 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
+	if r.Method == http.MethodHead && frontend.IsPreparedSourceTrack(binding.Info.ExternalURL) {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
 	if binding.Info.Type == "lyrics" {
 		s.serveLyricStream(w, r, pr.User, binding.Key)
 		return
@@ -5201,7 +5231,9 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 		writeHTTPError(w, http.StatusNotFound)
 		return
 	}
-	reader, info, err := rt.OpenSidecar(frontend.WithStreamServe(r.Context(), pr.Remote, format), s.plexStreamAccess(pr.User), receipt, id)
+	access := s.plexStreamAccess(pr.User)
+	access.Device.ID = pr.ClientID
+	reader, info, err := rt.OpenSidecar(frontend.WithStreamServe(r.Context(), pr.Remote, format), access, receipt, id)
 	if err != nil || reader == nil {
 		if reader != nil {
 			_ = reader.Close()

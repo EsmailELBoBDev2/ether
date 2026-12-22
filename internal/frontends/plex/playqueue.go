@@ -53,6 +53,7 @@ func (s *Server) handlePlayQueueCreate(w http.ResponseWriter, r *http.Request) {
 		writeHTTPError(w, http.StatusUnauthorized)
 		return
 	}
+	pr.sourceTrackRequestAt = started
 	q := r.URL.Query()
 	shuffle, valid := queueFlag(q, "shuffle")
 	_, repeatValid := queueFlag(q, "repeat")
@@ -927,6 +928,7 @@ func (s *Server) writePlayQueue(w http.ResponseWriter, r *http.Request, pq playQ
 			queuePlay.URL.RawQuery = queueFeatureQuery(r, targetItem.Key, pq.SourceURI).Encode()
 			if p, err := s.parsePlayRequest(queuePlay); err == nil && p.key == targetItem.Key {
 				play = &p
+				pr.sourceTrackSubtitles = p.subtitles
 			}
 		}
 		if !(playIntent && s.probePlayIntent(probeCtx, pr, targetTitle, targetItem.ID, play)) {

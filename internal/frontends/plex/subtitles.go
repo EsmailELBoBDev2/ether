@@ -914,7 +914,15 @@ func (s *Server) handleTranscodeSubtitles(w http.ResponseWriter, r *http.Request
 	if keyer, ok := s.playback().(frontend.PlaybackSourceKeyer); ok {
 		source = keyer.SourceKey(entry.playID)
 	}
-	reader, actual, err := timeline.OpenFormatFrom(st.ExternalURL, subtitleFormat(format), source)
+	var reader io.ReadCloser
+	var actual string
+	if prepared, ok := timeline.(frontend.PreparedSubtitleReader); ok && frontend.IsPreparedSourceTrack(st.ExternalURL) {
+		access := s.plexStreamAccess(pr.User)
+		access.Device.ID, access.Item = pr.ClientID, entry.key
+		reader, actual, err = prepared.OpenPreparedSubtitle(r.Context(), access, entry.playID, st.ExternalURL, subtitleFormat(format))
+	} else {
+		reader, actual, err = timeline.OpenFormatFrom(st.ExternalURL, subtitleFormat(format), source)
+	}
 	if err != nil {
 		writeHTTPError(w, http.StatusNotFound)
 		return

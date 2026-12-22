@@ -602,6 +602,9 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 			if !mobileSummary {
 				sel = s.mediaTrackSelection(ctx, pr, t, active, facts, slotSelection)
 			}
+			if streams && !batchDetail && !searchSummary && id == selected && pr.versionItemKey == t.Key {
+				facts, sel = s.projectSourceTrackRow(ctx, pr, t, facts, v.Release, active, sel, slotSelection.subtitleSet)
+			}
 			ik := streamIK
 			if !streams {
 				ik = playIdentityKey{}

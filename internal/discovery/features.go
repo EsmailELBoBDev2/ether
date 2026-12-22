@@ -5,10 +5,13 @@ import (
 	"context"
 	"sync"
 	"time"
+	"unsafe"
 
 	"github.com/braedonsaunders/ether/internal/artwork/selection"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/hoststat"
 	"github.com/braedonsaunders/ether/internal/llm"
+	"github.com/braedonsaunders/ether/internal/lru"
 	"github.com/braedonsaunders/ether/internal/overlays"
 	"github.com/braedonsaunders/ether/internal/personalize"
 	"github.com/braedonsaunders/ether/internal/ratings"
@@ -29,16 +32,19 @@ type Features struct {
 	OverviewTranslate func(ctx context.Context, t *core.Title, lang string, detail bool) (summary, tagline string, ok bool)
 	once              sync.Once
 	mu                sync.Mutex
-	queue             chan discoveryJob
-	cache             map[discoveryKey]discoveryEntry
+	queue             []*discoveryJob // oldest first; nil when drained
+	wake              chan struct{}
+	cache             *lru.Cache[discoveryKey, discoveryEntry]
 	pending           map[discoveryKey]bool
 }
 type discoveryJob struct {
 	key   discoveryKey
 	title core.Title
-	user  core.User
 	lang  string
-	recap bool
+	recap *recapInput // nil for a localization
+}
+type recapInput struct {
+	user  core.User
 	state core.State
 }
 type discoveryEntry struct {
@@ -71,37 +77,81 @@ type discoveryKey struct {
 }
 
 // A Home with many rows shows well over a thousand titles, each needing its
-// localized poster, backdrop and logo on every read. The cache and the queue
-// hold several such pages: a title that is dropped falls back to its catalogue
-// artwork, so its image address changes and clients download it again.
+// localized poster, backdrop and logo on every read. A title that is dropped
+// falls back to its catalogue artwork, so its image address changes and
+// clients download it again.
 const (
-	discoveryCacheEntries = 8192
-	discoveryQueueJobs    = 2048
+	// discoveryCacheMax holds several such pages.
+	discoveryCacheMax = 16 << 20
+	// discoveryQueueJobs lets one such page queue in a single read. A title
+	// beyond it queues on a later read. Slots exist only while jobs wait.
+	discoveryQueueJobs = 2048
+	// discoveryEntryCost is an entry without its text: the key is held by both
+	// the map and the list, beside the value, the fields and the bookkeeping.
+	discoveryEntryCost = int64(2*unsafe.Sizeof(discoveryKey{}) + unsafe.Sizeof(discoveryEntry{}) + unsafe.Sizeof(localizedFields{}) + 128)
 )
+
+// discoveryCacheBudget keeps the cache small on small hosts and under memory
+// pressure.
+func discoveryCacheBudget() int64 {
+	return min(discoveryCacheMax, hoststat.OptionalMemoryLimit()/64)
+}
+
+func discoveryCost(k discoveryKey, v discoveryEntry) int64 {
+	cost := discoveryEntryCost + int64(len(v.recap)) + k.fields.size()
+	if v.text != nil {
+		cost += v.text.size()
+	}
+	return cost
+}
+
+func (f *localizedFields) size() int64 {
+	return int64(len(f.title) + len(f.summary) + len(f.tagline) + len(f.poster) + len(f.backdrop) + len(f.logo))
+}
 
 func (d *Features) init() {
 	d.once.Do(func() {
-		d.queue = make(chan discoveryJob, discoveryQueueJobs)
-		d.cache = map[discoveryKey]discoveryEntry{}
+		d.wake = make(chan struct{}, 1)
+		d.cache = lru.New(lru.Options[discoveryKey, discoveryEntry]{MaxCost: discoveryCacheMax, Cost: discoveryCost})
 		d.pending = map[discoveryKey]bool{}
 	})
 }
-func (d *Features) cached(job discoveryJob) discoveryEntry {
+
+// cached returns key's last answer, even a stale one, and queues the job that
+// fill describes when that answer needs a refresh.
+func (d *Features) cached(key discoveryKey, fill func(*discoveryJob)) discoveryEntry {
 	d.init()
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	v := d.cache[job.key]
-	if time.Since(v.at) < 6*time.Hour {
+	v, _ := d.cache.Get(key)
+	if time.Since(v.at) < 6*time.Hour || d.pending[key] || len(d.queue) >= discoveryQueueJobs {
 		return v
 	}
-	if !d.pending[job.key] {
-		select {
-		case d.queue <- job:
-			d.pending[job.key] = true
-		default:
-		}
+	job := &discoveryJob{key: key}
+	fill(job)
+	d.queue = append(d.queue, job)
+	d.pending[key] = true
+	select {
+	case d.wake <- struct{}{}:
+	default:
 	}
 	return v
+}
+
+// next takes the oldest job, or nil. A drained queue gives its memory back.
+func (d *Features) next() *discoveryJob {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if len(d.queue) == 0 {
+		return nil
+	}
+	job := d.queue[0]
+	d.queue[0] = nil
+	if d.queue = d.queue[1:]; len(d.queue) == 0 {
+		d.queue = nil
+		d.pending = map[discoveryKey]bool{job.key: true}
+	}
+	return job
 }
 
 // Run is the sole metadata background worker, bounded and stopped with the app.
@@ -111,52 +161,57 @@ func (d *Features) Run(ctx context.Context) {
 	}
 	d.init()
 	for {
-		select {
-		case <-ctx.Done():
-			return
-		case job := <-d.queue:
-			bounded, cancel := context.WithTimeout(ctx, 15*time.Second)
-			var v discoveryEntry
-			var e error
-			if job.recap {
-				v.recap, e = d.LLM.SeasonRecap(bounded, &job.user, job.title.Key, job.state)
-			} else {
-				var t *core.Title
-				t, e = d.Localize(bounded, &job.title, job.lang)
-				if t != nil {
-					fields := localizationFields(t)
-					v.text = &fields
-				}
+		job := d.next()
+		if job == nil {
+			select {
+			case <-ctx.Done():
+				return
+			case <-d.wake:
 			}
-			cancel()
-			d.mu.Lock()
-			delete(d.pending, job.key)
-			v.at = time.Now()
-			if e != nil {
-				// Keep the last answer over a failed refresh, so the artwork
-				// does not switch back to the catalogue's language.
-				v = d.cache[job.key]
-				v.at = time.Now().Add(-6*time.Hour + 5*time.Minute)
-			}
-			d.store(job.key, v)
-			d.mu.Unlock()
+			continue
 		}
+		if ctx.Err() != nil {
+			return
+		}
+		bounded, cancel := context.WithTimeout(ctx, 15*time.Second)
+		var v discoveryEntry
+		var e error
+		if job.recap != nil {
+			v.recap, e = d.LLM.SeasonRecap(bounded, &job.recap.user, job.title.Key, job.recap.state)
+		} else {
+			var t *core.Title
+			t, e = d.Localize(bounded, &job.title, job.lang)
+			if t != nil {
+				fields := localizationFields(t)
+				v.text = &fields
+			}
+		}
+		cancel()
+		d.mu.Lock()
+		delete(d.pending, job.key)
+		v.at = time.Now()
+		if e != nil {
+			// Keep the last answer over a failed refresh, so the artwork
+			// does not switch back to the catalogue's language.
+			v, _ = d.cache.Peek(job.key)
+			v.at = time.Now().Add(-6*time.Hour + 5*time.Minute)
+		}
+		d.store(job.key, v)
+		d.mu.Unlock()
 	}
 }
 
-// store keeps v and drops the oldest answer once the cache is full. d.mu is held.
+// store keeps v and drops the least recently used answers over the budget,
+// which follows the memory available now. d.mu is held.
 func (d *Features) store(key discoveryKey, v discoveryEntry) {
-	if _, known := d.cache[key]; !known && len(d.cache) >= discoveryCacheEntries {
-		var oldest discoveryKey
-		var at time.Time
-		for k, entry := range d.cache {
-			if at.IsZero() || entry.at.Before(at) {
-				oldest, at = k, entry.at
-			}
+	d.cache.Add(key, v)
+	for budget := discoveryCacheBudget(); d.cache.Cost() > budget; {
+		oldest, _, ok := d.cache.Oldest()
+		if !ok {
+			return
 		}
-		delete(d.cache, oldest)
+		d.cache.Remove(oldest)
 	}
-	d.cache[key] = v
 }
 
 // CachedLocalized queues localization without delaying catalogue enumeration.
@@ -171,7 +226,9 @@ func (d *Features) CachedLocalized(t *core.Title, lang string) *core.Title {
 		locale: lang, original: t.Language, season: t.Season, episode: t.Episode,
 		fields: localizationFields(t),
 	}
-	fields := d.cached(discoveryJob{key: key, title: *t, lang: lang}).text
+	fields := d.cached(key, func(job *discoveryJob) {
+		job.title, job.lang = *t, lang
+	}).text
 	if fields == nil {
 		return nil
 	}
@@ -183,5 +240,7 @@ func (d *Features) CachedLocalized(t *core.Title, lang string) *core.Title {
 
 func (d *Features) CachedRecap(user *core.User, t *core.Title, state core.State, now time.Time) string {
 	key := discoveryKey{recap: true, user: user.ID, item: t.Key, hour: now.Unix() / 3600}
-	return d.cached(discoveryJob{key: key, title: *t, user: *user, recap: true, state: state}).recap
+	return d.cached(key, func(job *discoveryJob) {
+		job.title, job.recap = *t, &recapInput{user: *user, state: state}
+	}).recap
 }

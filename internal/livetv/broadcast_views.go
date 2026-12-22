@@ -307,7 +307,14 @@ func (s *Service) broadcastWindow(ctx context.Context, ss *session, r *http.Requ
 			}
 		}
 	}
+	fresh := !ss.delivery.started()
 	s.followOutput(ss, index)
+	if fresh && lease != nil && lease.broadcast.shared() && ss.delivery.started() {
+		lease.mu.Lock()
+		limit, first := lease.limit, lease.from
+		lease.mu.Unlock()
+		s.sessionLog(ss).Info("live viewer starts", "limit_kbps", limit, "first_segment", first)
+	}
 	end, _, ok := ss.delivery.end()
 	if !ok {
 		if hls {

@@ -79,11 +79,14 @@ func TestEveryViewerBeta9ServedIsServed(t *testing.T) {
 									step := h.b.ladder.step(v)
 									before := h.running()
 									lease, err := h.reg.acquire(t.Context(), broadcastKey{channelID: h.c.ID}, fmt.Sprintf("%d-%d", step.height, step.kbps), core.Decision{VideoCodec: "h264", MaxHeight: step.height, BitrateKbps: step.kbps}, nil, v)
+									if err == nil {
+										err = lease.awaitLimit(t.Context())
+									}
 									if err != nil {
 										worse[fmt.Sprintf("limit %d: %dp/%d after %s", limit, v.MaxHeight, v.MaxBitrateKbps, before)]++
 										return
 									}
-									if lease.from > 0 || before != "" && h.running() != before && len(h.runner.encoders) == limit {
+									if lease.limit > 0 && lease.limit < lease.attached.own.kbps || before != "" && h.running() != before && len(h.runner.encoders) == limit {
 										lowered++
 									}
 									defer lease.close()

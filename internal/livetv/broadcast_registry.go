@@ -3,6 +3,7 @@ package livetv
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -41,7 +42,8 @@ type broadcastLease struct {
 	reusedRendition   bool
 	discardWhenUnused bool
 	limit             int   // the viewer's bitrate limit on a shared picture; 0 for none
-	from              int64 // first segment within it
+	from              int64 // first segment within it, once fromSet
+	fromSet           bool
 }
 
 func (r *broadcastRegistry) hasActive() bool {
@@ -180,15 +182,96 @@ func (r *broadcastRegistry) acquireOutput(ctx context.Context, key broadcastKey,
 	}
 	if b.shared() && len(caps) > 0 {
 		lease.height, lease.limit = rendition.own.height, caps[0].MaxBitrateKbps
-		if lease.limit > 0 && lease.limit < rendition.own.kbps {
-			if lease.from, err = b.awaitLimit(ctx, rendition, lease.limit); err != nil {
-				lease.close()
-				return nil, err
-			}
-		}
 	}
+	lease.fromSet = lease.limit <= 0 || lease.limit >= rendition.own.kbps
 	return lease, nil
 }
+
+// awaitLimit waits until a shared picture has media within the viewer's bitrate
+// limit, so they are never started on what it was before.
+func (l *broadcastLease) awaitLimit(ctx context.Context) error {
+	for {
+		_, ready, change, err := l.firstAllowed()
+		if ready || err != nil {
+			return err
+		}
+		index := l.attached.encoder.Segments()
+		after := int64(-1)
+		if latest, ok := index.Latest(); ok {
+			after = latest.Seq
+		}
+		// Whichever comes first: the change, or the next segment.
+		wait, cancel := context.WithCancel(ctx)
+		if change != nil {
+			go func() {
+				select {
+				case <-change.done:
+					cancel()
+				case <-wait.Done():
+				}
+			}()
+		}
+		_, err = index.Wait(wait, after)
+		cancel()
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err != nil && change == nil {
+			return err
+		}
+	}
+}
+
+// firstAllowed is the first segment within the viewer's bitrate limit. A lowered
+// encoder's media is, from its first segment. Before that, so is whatever turned
+// out that small: an encoder's bitrate is a ceiling, and most media is under it.
+func (l *broadcastLease) firstAllowed() (from int64, ready bool, change *stepChange, err error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.fromSet {
+		return l.from, true, nil, nil
+	}
+	b, r := l.broadcast, l.attached
+	b.mu.Lock()
+	limit, now, seq := l.limit, r.now, r.stepSeq
+	change = r.change
+	gone := b.closed || b.renditions[r.id] != r
+	b.mu.Unlock()
+	if gone {
+		return 0, false, nil, errBroadcastRetired // it ended for another reason; join again
+	}
+	segments := r.encoder.Segments().Window(time.Time{}, deliveryEnd)
+	found := -1
+	for i := len(segments) - 1; i >= 0; i-- {
+		segment := segments[i]
+		small := segment.Bytes > 0 && segment.Duration > 0 && float64(segment.Bytes)*8/1000 <= float64(limit)*segment.Duration.Seconds()
+		if limit > 0 && limit < r.own.kbps && !small && (now.kbps > limit || segment.Seq < seq) {
+			break
+		}
+		found = i
+	}
+	if found < 0 {
+		if len(segments) > 0 && change == nil && now.kbps > limit {
+			return 0, false, nil, fmt.Errorf("channel bitrate could not be lowered: %w", transcode.ErrTooManyTranscodes)
+		}
+		return 0, false, change, nil
+	}
+	l.from, l.fromSet = segments[found].Seq, true
+	return l.from, true, nil, nil
+}
+
+// keyOf is the key a running output is registered under.
+func (r *broadcastRegistry) keyOf(b *broadcast) (broadcastKey, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for key, output := range r.outputs {
+		if output == b {
+			return key, true
+		}
+	}
+	return broadcastKey{}, false
+}
+
 func (l *broadcastLease) output() (transcode.SegmentIndex, error) {
 	return l.renditionOutput(true)
 }

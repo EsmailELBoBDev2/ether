@@ -140,9 +140,11 @@ type Segment struct {
 	// in this process, so a restarted rendition never repeats one. Zero means
 	// the index does not distinguish runs.
 	Generation uint64
-	Seq        int64
-	Start      time.Time
-	Duration   time.Duration
+	// Bytes is the MPEG-TS size, or 0 when unknown.
+	Bytes    int
+	Seq      int64
+	Start    time.Time
+	Duration time.Duration
 }
 
 // SegmentIndex is safe for concurrent use. Only finished segments are listed.

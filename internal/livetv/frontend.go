@@ -483,6 +483,14 @@ func (h liveTVHost) Session(ctx context.Context, id string, u *frontend.User) (f
 	return toFrontendSessionInfo(info), nil
 }
 
+func (h liveTVHost) SessionWithQuality(ctx context.Context, id string, u *frontend.User, quality frontend.LiveTVPlaybackQuality) (frontend.LiveTVSessionInfo, error) {
+	info, err := h.s.SessionWithQuality(ctx, id, u, quality)
+	if err != nil {
+		return frontend.LiveTVSessionInfo{}, err
+	}
+	return toFrontendSessionInfo(info), nil
+}
+
 func (h liveTVHost) ServeDASH(w http.ResponseWriter, r *http.Request, id string, u *frontend.User) error {
 	return h.s.ServeDASH(w, r, id, u)
 }

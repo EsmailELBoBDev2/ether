@@ -101,6 +101,8 @@ type session struct {
 	clientMediaCancelled  bool      // a media request disconnected before delivery
 	broadcastOpeningUntil time.Time // opening readiness check and DASH wait deadline
 	delivery              broadcastTimeline
+	lateQuality           bool // the app named a quality after the tune
+	tuneKbps              int  // the limit the tune itself had
 
 	// owned is the Ether-owned client timeline of a Direct (passthrough or
 	// relay) session; ServePlaylist and ServeRelaySegment read it.

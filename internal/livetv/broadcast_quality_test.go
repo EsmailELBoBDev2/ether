@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/transcode"
 )
 
@@ -28,6 +29,8 @@ type stepRunner struct {
 	refuse     bool // optional steps
 	fail       bool // every change
 	tries      int
+	hold       bool // changes wait for release
+	held       []func()
 }
 
 type stepIndex struct {
@@ -112,6 +115,19 @@ func (e *stepEncoder) Retune(to, _ transcode.RetuneStep) <-chan transcode.Retune
 		done <- transcode.RetuneResult{Err: transcode.ErrNoChannelCapacity}
 		return done
 	}
+	if e.runner.hold {
+		e.runner.held = append(e.runner.held, func() {
+			e.runner.mu.Lock()
+			defer e.runner.mu.Unlock()
+			e.apply(to, done)
+		})
+		return done
+	}
+	e.apply(to, done)
+	return done
+}
+
+func (e *stepEncoder) apply(to transcode.RetuneStep, done chan transcode.RetuneResult) {
 	e.media.mu.Lock()
 	defer e.media.mu.Unlock()
 	last, _ := e.media.stagedIndex.Latest()
@@ -121,7 +137,6 @@ func (e *stepEncoder) Retune(to, _ transcode.RetuneStep) <-chan transcode.Retune
 	format.Bandwidth = to.BitrateKbps * 1000
 	e.media.formats[last.Generation] = format
 	done <- transcode.RetuneResult{Seq: last.Seq - 2}
-	return done
 }
 
 type stepChannel struct {
@@ -156,6 +171,11 @@ func (h *stepChannel) tune(ctx context.Context, name string, kbps int) (*session
 	step := h.b.ladder.step(caps)
 	lease, err := h.reg.acquire(ctx, broadcastKey{channelID: h.c.ID}, fmt.Sprintf("%d-%d", step.height, step.kbps), core.Decision{VideoCodec: "h264", MaxHeight: step.height, BitrateKbps: step.kbps},
 		func() (*broadcast, error) { return nil, errors.New("the channel is already running") }, caps)
+	if err == nil {
+		if err = lease.awaitLimit(ctx); err != nil {
+			lease.close()
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -517,4 +537,141 @@ func TestSpareEncoderIsOfferedToPlayback(t *testing.T) {
 			ss.broadcast.close()
 		}
 	})
+}
+
+// Plex names the viewer's quality after the tune. It changes nothing for others,
+// restarts nothing, and the first segment sent is within it.
+func TestLateQualityAppliesBeforeTheFirstSegment(t *testing.T) {
+	tune := func(t *testing.T, limit int, picture libraryPicture) (*stepChannel, *session) {
+		h := newStepChannel(t, limit)
+		h.b.picture, h.b.ladder = picture, picture.ladder()
+		h.s.setTranscoder(&fakeContinuousTranscoder{runner: h.runner})
+		h.s.broadcasts.outputs = h.reg.outputs
+		ss, err := h.tune(t.Context(), "plex", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.s.mu.Lock()
+		h.s.sessions["plex"] = ss
+		h.s.mu.Unlock()
+		return h, ss
+	}
+	choose := func(t *testing.T, h *stepChannel, kbps, height int) {
+		t.Helper()
+		if _, err := h.s.SessionWithQuality(t.Context(), "plex", &core.User{ID: 1, IsOwner: true}, frontend.LiveTVPlaybackQuality{MaxBitrateKbps: kbps, MaxHeight: height, MaxWidth: height * 16 / 9}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	within := func(t *testing.T, h *stepChannel, ss *session, kbps int) {
+		t.Helper()
+		runs := h.runs(t, ss)
+		if len(runs) == 0 {
+			t.Fatal("nothing to play")
+		}
+		for _, run := range runs {
+			if run.kbps > kbps {
+				t.Fatalf("limit %d was sent %+v", kbps, runs)
+			}
+		}
+	}
+	software := libraryPicture{height: 720, kbps: 5000, upgraded: true}
+	hardware := libraryPicture{hardware: true, height: 1080, kbps: 8000, upgraded: true}
+	t.Run("same picture", func(t *testing.T) {
+		h, ss := tune(t, 1, software)
+		defer h.stop()
+		choose(t, h, 4000, 720)
+		within(t, h, ss, 4000)
+		if h.runner.peak != 1 || len(h.runner.encoders) != 1 {
+			t.Fatalf("started %d encoders", len(h.runner.encoders))
+		}
+		// A retry without a quality keeps it; the menu can raise it again.
+		choose(t, h, 0, 0)
+		if h.running() != "4000" {
+			t.Fatalf("running %s after a retry", h.running())
+		}
+	})
+	t.Run("another viewer keeps their picture", func(t *testing.T) {
+		h, ss := tune(t, 2, hardware)
+		defer h.stop()
+		other, err := h.tune(t.Context(), "other", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		choose(t, h, 4000, 720)
+		within(t, h, ss, 4000)
+		if h.running() != "8000 3000" || h.watching(other) != 8000 {
+			t.Fatalf("running %s", h.running())
+		}
+		h.b.mu.Lock()
+		viewers := h.b.viewers
+		h.b.mu.Unlock()
+		if viewers != 2 {
+			t.Fatalf("%d viewers counted for two", viewers)
+		}
+	})
+	t.Run("no encoder free", func(t *testing.T) {
+		h, ss := tune(t, 1, hardware)
+		defer h.stop()
+		choose(t, h, 2000, 720)
+		within(t, h, ss, 2000)
+		if h.runner.peak != 1 {
+			t.Fatalf("peak %d", h.runner.peak)
+		}
+	})
+	t.Run("already small enough", func(t *testing.T) {
+		h, ss := tune(t, 1, software)
+		defer h.stop()
+		h.runner.mu.Lock()
+		h.runner.hold = true // the lowered encoder has nothing yet
+		media := h.runner.encoders[0].media
+		h.runner.mu.Unlock()
+		media.mu.Lock()
+		for i := range media.segments {
+			media.segments[i].Bytes = []int{1_300_000, 900_000, 800_000}[i] // 5200, 3600 and 3200 kbps
+		}
+		media.mu.Unlock()
+		choose(t, h, 4000, 720)
+		body := h.playlist(t, ss)
+		if strings.Contains(body, "relay/0.") || !strings.Contains(body, "relay/1.") {
+			t.Errorf("starts on the wrong segment:\n%s", body)
+		}
+		h.runner.release()
+	})
+	t.Run("nothing small enough yet", func(t *testing.T) {
+		h, ss := tune(t, 1, software)
+		defer h.stop()
+		h.runner.mu.Lock()
+		h.runner.hold = true
+		h.runner.mu.Unlock()
+		choose(t, h, 4000, 720) // answers without waiting
+		if body := h.playlist(t, ss); strings.Contains(body, "relay/") {
+			t.Errorf("sent media above the limit:\n%s", body)
+		}
+		h.runner.release()
+		for h.running() != "4000" {
+			time.Sleep(time.Millisecond)
+		}
+		within(t, h, ss, 4000)
+	})
+	t.Run("someone else's session", func(t *testing.T) {
+		h, _ := tune(t, 1, software)
+		defer h.stop()
+		if _, err := h.s.SessionWithQuality(t.Context(), "plex", &core.User{ID: 2}, frontend.LiveTVPlaybackQuality{MaxBitrateKbps: 1000}); !errors.Is(err, core.ErrUnauthorized) {
+			t.Fatalf("another user changed it: %v", err)
+		}
+		if h.running() != "5000" {
+			t.Fatalf("running %s", h.running())
+		}
+	})
+}
+
+func (r *stepRunner) release() {
+	r.mu.Lock()
+	r.hold = false
+	held := r.held
+	r.held = nil
+	r.mu.Unlock()
+	for _, apply := range held {
+		apply()
+	}
 }

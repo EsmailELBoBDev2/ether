@@ -386,10 +386,12 @@ func (s *Service) followOutput(ss *session, index transcode.SegmentIndex) {
 		}
 	}
 	from := int64(0)
-	if lease != nil {
-		lease.mu.Lock()
-		from = lease.from
-		lease.mu.Unlock()
+	if lease != nil && lease.broadcast.shared() && !ss.delivery.started() {
+		first, ready, _, err := lease.firstAllowed()
+		if !ready || err != nil {
+			return // nothing within this viewer's limit yet
+		}
+		from = first
 	}
 	ss.delivery.follow(index, from)
 	if end, _, ok := ss.delivery.end(); ok && lease != nil {

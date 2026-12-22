@@ -14644,6 +14644,7 @@
   "m_1dcd4db85ef759": "kuukautta",
   "m_1dcd5a3ca886a8": "Lopputekstikohtausta ei löytynyt",
   "m_1dcea479b4e0c7": "Ei asetettu: sovelluksen ilmoittama arvo tai sisäänrakennettu raja.",
+  "m_1dced9575c4d8e": "Toinen ohjelma käyttää tämän tietokannan kohdetta {name} tai on linkitetty siihen. Poista linkitys tai valitse erillinen tietokanta.",
   "m_1dcf9ae6c14e8f": "Nosta arvoa palvelimella, jossa on tehokas grafiikkapiiri, ja pidä se pienenä pienitehoisella koneella.",
   "m_1dd10780b2c78b": "Viimeksi lähetetty {time} · {status}.",
   "m_1dd1089102c784": "Tallennusristiriita",

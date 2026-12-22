@@ -99,3 +99,25 @@ func TestSetupErrorNamesTheValueACopyCouldNotStore(t *testing.T) {
 		t.Fatal("lock timeout reported as a rejected value")
 	}
 }
+
+func TestTransferConflictNoticeUsesOnlyTheOffendingName(t *testing.T) {
+	const message = "Another program uses or is linked to {name} in this database. Remove that link or choose a separate database."
+	for _, name := range []string{`"target"."schema_migrations"`, `"other"."linked_table"`, "catalog_titles"} {
+		err := errors.Join(&store.PostgresTransferConflict{Name: name},
+			&pgconn.PgError{Message: "raw test message", Detail: "raw test detail"})
+		for _, path := range []struct {
+			message func(error) string
+			params  func(error) map[string]string
+		}{
+			{MoveError, MoveErrorParams},
+			{SetupError, SetupErrorParams},
+		} {
+			if got := path.message(err); got != message {
+				t.Fatalf("message = %q", got)
+			}
+			if params := path.params(err); len(params) != 1 || params["name"] != name {
+				t.Fatalf("params = %v, want only name %q", params, name)
+			}
+		}
+	}
+}

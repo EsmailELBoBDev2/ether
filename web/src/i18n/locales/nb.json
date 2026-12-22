@@ -14644,6 +14644,7 @@
   "m_1dcd4db85ef759": "måneder",
   "m_1dcd5a3ca886a8": "Fant ingen scene ved rulleteksten",
   "m_1dcea479b4e0c7": "Ikke angitt: verdien appen oppgir, eller den innebygde grensen.",
+  "m_1dced9575c4d8e": "Et annet program bruker {name} i denne databasen eller er koblet til det. Fjern koblingen eller velg en egen database.",
   "m_1dcf9ae6c14e8f": "Øk verdien på en server med en kraftig grafikkbrikke. Hold den lav på en liten maskin.",
   "m_1dd10780b2c78b": "Sist sendt {time} · {status}.",
   "m_1dd1089102c784": "Opptakskonflikt",

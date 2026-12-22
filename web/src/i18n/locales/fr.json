@@ -14930,6 +14930,7 @@
   "m_1dcd4db85ef759": "mois",
   "m_1dcd5a3ca886a8": "Aucune scène de générique trouvée",
   "m_1dcea479b4e0c7": "Non défini : la valeur indiquée par l’application ou la limite intégrée.",
+  "m_1dced9575c4d8e": "Un autre programme utilise {name} dans cette base de données ou y est lié. Supprimez ce lien ou choisissez une base de données distincte.",
   "m_1dcf9ae6c14e8f": "Augmentez le nombre si le serveur dispose d’une puce graphique puissante. Gardez une limite basse sur une petite machine.",
   "m_1dd10780b2c78b": "Dernier envoi {time} · {status}.",
   "m_1dd1089102c784": "Conflit d’enregistrement",

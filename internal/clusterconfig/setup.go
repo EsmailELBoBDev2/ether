@@ -78,9 +78,18 @@ var (
 	errMoveNoKey             = setupNotice(extend.T("A table in this database cannot be copied while Ether runs. Check the Ether logs before trying again.").Source)
 	errMoveConnection        = setupNotice(extend.T("The connection to PostgreSQL dropped during the move. Check the connection and try again.").Source)
 	errMoveCopy              = setupNotice(extend.T("Ether could not copy your data to PostgreSQL. Check the Ether logs before trying again.").Source)
+	errTransferConflict      = setupNotice(extend.T("Another program uses or is linked to {name} in this database. Remove that link or choose a separate database.").Source)
 	// ErrSetupLocalRead reports unreadable settings or credentials before setup.
 	ErrSetupLocalRead = setupNotice(extend.T("Ether could not read the settings or credential key in its data folder. Check that both files are readable.").Source)
 )
+
+func transferConflictName(err error) string {
+	var conflict *store.PostgresTransferConflict
+	if errors.As(err, &conflict) {
+		return conflict.Name
+	}
+	return ""
+}
 
 // setupValueNotice names the table, column and row PostgreSQL would not
 // store, so the owner can report exactly that. The message is a template;
@@ -285,12 +294,13 @@ func checkJoin(ctx context.Context, db *sql.DB, tok JoinToken, now time.Time) er
 }
 
 // MoveError is the console's message for an online move that stopped.
-// SQLite kept serving and the target was emptied again, so every message
-// says what to do next and none asks for a new database.
 func MoveError(err error) string {
 	switch {
 	case err == nil:
 		return ""
+	}
+	if transferConflictName(err) != "" {
+		return errTransferConflict.Error()
 	}
 	if value, ok := copyValueError(err); ok {
 		return SetupError(value)
@@ -321,6 +331,9 @@ func MoveError(err error) string {
 // MoveErrorParams fills the placeholders of MoveError's message, or is nil
 // when it has none.
 func MoveErrorParams(err error) map[string]string {
+	if params := SetupErrorParams(err); params != nil {
+		return params
+	}
 	if value, ok := copyValueError(err); ok {
 		return SetupErrorParams(value)
 	}
@@ -351,6 +364,9 @@ func SwitchToPostgres(dir, databaseURL string, beforeSwitch func() error) error 
 // SetupErrorParams fills the placeholders of SetupError's message, or is
 // nil when it has none.
 func SetupErrorParams(err error) map[string]string {
+	if name := transferConflictName(err); name != "" {
+		return map[string]string{"name": name}
+	}
 	var value setupValueNotice
 	if errors.As(err, &value) {
 		return value.params()
@@ -362,6 +378,9 @@ func SetupErrorParams(err error) map[string]string {
 func SetupError(err error) string {
 	if err == nil {
 		return ""
+	}
+	if transferConflictName(err) != "" {
+		return errTransferConflict.Error()
 	}
 	var value setupValueNotice
 	if errors.As(err, &value) {

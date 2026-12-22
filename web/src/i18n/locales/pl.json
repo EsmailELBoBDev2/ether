@@ -15227,6 +15227,7 @@
   "m_1dcd4db85ef759": "miesięcy",
   "m_1dcd5a3ca886a8": "Nie znaleziono sceny przy napisach",
   "m_1dcea479b4e0c7": "Bez ustawienia obowiązuje wartość zgłaszana przez aplikację lub wbudowany limit.",
+  "m_1dced9575c4d8e": "Inny program używa obiektu {name} w tej bazie danych lub jest z nim powiązany. Usuń to powiązanie albo wybierz osobną bazę danych.",
   "m_1dcf9ae6c14e8f": "Podniesienie limitu na serwerze z mocnym układem graficznym lub zmniejszenie go na słabym komputerze.",
   "m_1dd10780b2c78b": "Ostatnio wysłano: {time} · {status}.",
   "m_1dd1089102c784": "Konflikt nagrywania",

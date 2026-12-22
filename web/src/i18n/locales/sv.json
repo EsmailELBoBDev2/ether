@@ -14644,6 +14644,7 @@
   "m_1dcd4db85ef759": "månader",
   "m_1dcd5a3ca886a8": "Ingen scen vid eftertexterna hittades",
   "m_1dcea479b4e0c7": "Utan inställning används värdet från appen eller den inbyggda gränsen.",
+  "m_1dced9575c4d8e": "Ett annat program använder {name} i den här databasen eller är länkat till det. Ta bort länken eller välj en separat databas.",
   "m_1dcf9ae6c14e8f": "Höja gränsen på en server med stark grafikkrets eller behålla den låg på en liten dator.",
   "m_1dd10780b2c78b": "Senast skickad {time} · {status}.",
   "m_1dd1089102c784": "Inspelningskonflikt",

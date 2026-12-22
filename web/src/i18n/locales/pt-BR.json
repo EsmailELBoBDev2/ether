@@ -14934,6 +14934,7 @@
   "m_1dcd4db85ef759": "meses",
   "m_1dcd5a3ca886a8": "Nenhuma cena nos créditos encontrada",
   "m_1dcea479b4e0c7": "Sem configurar: usa o que o aplicativo informa ou o limite integrado.",
+  "m_1dced9575c4d8e": "Outro programa usa {name} neste banco de dados ou está vinculado a esse objeto. Remova o vínculo ou escolha um banco de dados separado.",
   "m_1dcf9ae6c14e8f": "Aumente em servidores com chip gráfico potente. Mantenha baixo em um equipamento pequeno.",
   "m_1dd10780b2c78b": "Último envio {time} · {status}.",
   "m_1dd1089102c784": "Conflito de gravação",

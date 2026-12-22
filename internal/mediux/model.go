@@ -104,6 +104,13 @@ func (a Art) ImageURL(thumb, logo bool) (string, error) {
 	}
 }
 
+func (a Art) PlaceholderURL() (string, error) {
+	if !uuid.MatchString(a.ID) {
+		return "", ErrImage
+	}
+	return "https://" + ImageHost + "/assets/placeholder/" + a.ID + ".avif", nil
+}
+
 type AssetKind string
 
 const (

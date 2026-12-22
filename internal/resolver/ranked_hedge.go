@@ -18,7 +18,7 @@ const rankedSourceGrace = 2 * time.Second
 const RankedSourceGrace = rankedSourceGrace
 
 // RankedVideoLeadGrace gives a preferred picture the movie validation
-// budget before a ready backup from the same plugin tier can take over.
+// budget before a ready lower-quality backup can take over.
 const RankedVideoLeadGrace = candidateBudget
 
 // A health check that downloads an NZB (or a torrent file) spends one of the

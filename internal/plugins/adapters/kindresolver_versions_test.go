@@ -304,6 +304,10 @@ func TestKindVersionsCachingOpenSourceAndRememberedChoice(t *testing.T) {
 	if repeated.Release.ID != fallback.Release.ID || deb.higherOpens.Load() != attempts {
 		t.Fatalf("repeat used %q and tried the stalled lead again", repeated.Release.ID)
 	}
+	stalledMenu, err := krFresh.KindVersions(ctx, viewer1, key, nil, false)
+	if err != nil || len(stalledMenu) != 4 || stalledMenu[1].ID != "kind:"+hash4K {
+		t.Fatalf("version menu while higher copy pauses Auto retries = %+v, err=%v", stalledMenu, err)
+	}
 	nowMu.Lock()
 	curNow = curNow.Add(time.Minute)
 	nowMu.Unlock()

@@ -687,6 +687,7 @@ func OpenSources(ctx context.Context, sources []core.PlayableSource, deps Deps) 
 	attempts := make([]*sourceAttempt, len(ordered))
 	skipErrs := make([]error, len(ordered))
 	usenetNonVideoGrabs := 0
+	audio := strings.HasPrefix(deps.DefaultReleaseMIME, "audio/")
 
 	outcome := resolver.RunRankedWindow(ctx, resolver.RankedWindowConfig[sourceAttempt]{
 		Count:     len(ordered),
@@ -694,7 +695,7 @@ func OpenSources(ctx context.Context, sources []core.PlayableSource, deps Deps) 
 		WideWidth: 4,
 		Grace:     resolver.RankedSourceGrace,
 		GraceFor: func(lead, other int) time.Duration {
-			if strings.HasPrefix(deps.DefaultReleaseMIME, "audio/") {
+			if audio {
 				return sourceGraceFor(ordered[lead], ordered[other])
 			}
 			if !resolver.SameVideoTier(rels[lead].Info, rels[other].Info) {
@@ -724,6 +725,15 @@ func OpenSources(ctx context.Context, sources []core.PlayableSource, deps Deps) 
 		},
 		Equivalent: func(lead, other int) bool {
 			return sourcesEquivalent(ordered[lead], ordered[other])
+		},
+		BackupDeadline: func(lead, other int, _ sourceAttempt, launched, _ time.Time) time.Time {
+			// A clearly lower, ready picture can rescue a stalled start even
+			// when the plugin assigned the releases different tiers.
+			low := rels[other].Info.ResolutionTier()
+			if !audio && low > 0 && rels[lead].Info.ResolutionTier() > low {
+				return launched.Add(resolver.RankedVideoLeadGrace)
+			}
+			return time.Time{}
 		},
 		SpendsGrab: func(i int) bool {
 			return grabs[i]
@@ -778,7 +788,7 @@ func OpenSources(ctx context.Context, sources []core.PlayableSource, deps Deps) 
 		for i := 0; i < winIdx; i++ {
 			a := attempts[i]
 			if a == nil && i == outcome.Lead && outcome.LeadAge >= resolver.RankedVideoLeadGrace &&
-				!strings.HasPrefix(deps.DefaultReleaseMIME, "audio/") &&
+				!audio &&
 				!resolver.SameVideoTier(rels[i].Info, rels[winIdx].Info) {
 				// The healthy fallback reached the video grace before the
 				// lead finished. Pause startup retries and leave content health alone.

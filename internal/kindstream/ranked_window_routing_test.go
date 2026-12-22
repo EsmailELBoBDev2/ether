@@ -332,17 +332,22 @@ func TestOpenSourcesVideoHedgeKeepsHigherResolution(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
 		timeout     time.Duration
+		distinct    bool
 		leadFailure error
 		want        string
 	}{
 		{name: "higher resolution still opening", want: "higher"},
 		{name: "higher resolution fails", leadFailure: core.ErrArticleMissing, want: "lower"},
 		{name: "higher resolution hangs with the production open timeout", timeout: 30 * time.Second, want: "lower"},
+		{name: "a ready lower plugin tier rescues a hung higher picture", timeout: 30 * time.Second, distinct: true, want: "lower"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				high, low := nzbSource("higher", nil), nzbSource("lower", nil)
 				high.Label, low.Label = "Fixture.2160p.mkv", "Fixture.1080p.mkv"
+				if tc.distinct {
+					high.Tier, low.Tier = tierPtr(1), tierPtr(2)
+				}
 				start := time.Now()
 				var lowerStarted atomic.Bool
 				var skipped []SourceFailure

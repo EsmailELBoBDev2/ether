@@ -15,6 +15,10 @@ func TestUHDChannelNeedsA16GBMachine(t *testing.T) {
 		limit, _ := hoststat.MemoryLimit("", 0, reported)
 		return limit
 	}
+	container := func(size uint64) int64 {
+		limit, _ := hoststat.MemoryLimit("", size, 64<<30)
+		return limit
+	}
 	for _, tc := range []struct {
 		name  string
 		limit int64 // what Ether may use
@@ -25,6 +29,8 @@ func TestUHDChannelNeedsA16GBMachine(t *testing.T) {
 		{"a machine with 8 GB", machine(7900 << 20), false},
 		{"a machine with 12 GB", machine(11700 << 20), false},
 		{"a machine with 16 GB", machine(15400 << 20), true},
+		{"a container with 8 GiB", container(8 << 30), false},
+		{"a container with 10 GiB", container(10 << 30), true},
 	} {
 		debug.SetMemoryLimit(tc.limit)
 		if got := (&Manager{}).UHDChannelMemory(); got != tc.uhd {

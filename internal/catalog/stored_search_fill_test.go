@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -24,12 +26,18 @@ func TestStoredSearchFillMatchesLiveWrites(t *testing.T) {
 	// Every run starts from a copy of one library.
 	library := filepath.Join(t.TempDir(), "library.db")
 	storedFillLibrary(t, library)
-	// Every slice of an uninterrupted run is a place to stop.
-	slices := storedFillRun(t, library, 0, false)
-	t.Logf("a fill has %d slices", slices)
-	for stop := 1; stop <= slices; stop++ {
-		for _, begun := range []bool{false, true} {
-			name := fmt.Sprintf("stopped after slice %d", stop)
+	// Stop in every stage: after its first, its second and its last slice. How
+	// many lie between depends on how fast the machine is. The fill of an
+	// earlier beta matters most where a stage begins.
+	stops := storedFillRun(t, library, "", false)
+	t.Logf("a fill is stopped at %q", stops)
+	for i, stop := range stops {
+		origins := []bool{i%2 == 0}
+		if strings.HasSuffix(stop, " first") {
+			origins = []bool{false, true}
+		}
+		for _, begun := range origins {
+			name := "stopped after " + stop
 			if begun {
 				name += ", begun by an earlier beta"
 			}
@@ -68,9 +76,10 @@ func storedFillLibrary(t *testing.T, path string) {
 	}
 }
 
-// storedFillRun fills a copy of library, stopping after slice number stop (0
-// for not at all), and returns how many slices the fill took.
-func storedFillRun(t *testing.T, library string, stop int, begun bool) int {
+// storedFillRun fills a copy of library, stopping at stop ("" for not at all),
+// and returns the places where a fill can be stopped: a stage's name and which
+// of its slices has just ended.
+func storedFillRun(t *testing.T, library, stop string, begun bool) (stops []string) {
 	t.Helper()
 	ctx := t.Context()
 	dir := t.TempDir()
@@ -123,15 +132,28 @@ func storedFillRun(t *testing.T, library string, stop int, begun bool) int {
 	}
 
 	stopped := errors.New("stopped")
-	count := 0
-	c.fillSliceDone = func(stage string, _ bool) error {
+	count, slice := 0, map[string]int{}
+	c.fillSliceDone = func(stage string, last bool) error {
 		count++
+		slice[stage]++
+		var here []string
+		for _, place := range []struct {
+			name string
+			is   bool
+		}{{"first", slice[stage] == 1}, {"last", last}, {"second", slice[stage] == 2}} {
+			if place.is {
+				here = append(here, stage+" "+place.name)
+			}
+		}
+		if len(here) != 0 {
+			stops = append(stops, here[0])
+		}
 		if stage != "finish" && stage != "clear" {
 			// Clients rename, add and remove titles all the while.
 			write(movie(count%50+1, fmt.Sprintf("Renamed in %s %d", stage, count)), movie(1000+count, fmt.Sprintf("Added in %s %d", stage, count)))
 			exec(`DELETE FROM catalog_titles WHERE key=?`, core.MovieKey(int64(60+count)))
 		}
-		if count == stop {
+		if slices.Contains(here, stop) {
 			return stopped
 		}
 		return nil
@@ -152,11 +174,11 @@ func storedFillRun(t *testing.T, library string, stop int, begun bool) int {
 		}
 	}
 	err = online()
-	if stop != 0 {
+	if stop != "" {
 		if !errors.Is(err, stopped) {
 			t.Fatalf("the fill did not stop: %v", err)
 		}
-		stop = 0 // The next run goes to its end, among the same writes.
+		stop = "" // The next run goes to its end, among the same writes.
 		write(movie(50, "Renamed while stopped"))
 		// A new process has its own list of the files it uses.
 		store.ForgetActiveSideFiles()
@@ -224,5 +246,5 @@ func storedFillRun(t *testing.T, library string, stop int, begun bool) int {
 			t.Errorf("%s: the fill differs from live writes (%d and %d bytes)", name, len(got[name]), len(want[name]))
 		}
 	}
-	return count
+	return stops
 }

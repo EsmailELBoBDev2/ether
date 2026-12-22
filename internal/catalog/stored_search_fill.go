@@ -100,6 +100,7 @@ func sqliteFillBegin() string {
 		return "INSERT INTO " + fillChanged + "(kind,key) VALUES(" + kind + "," + key + ") ON CONFLICT(kind,key) DO UPDATE SET key=excluded.key;"
 	}
 	return sqliteFillAbandon + sqliteFillEmpty(fillLiveEntry, postingsDropTriggers+`
+DROP INDEX IF EXISTS `+fillLiveEntry+`; -- of a fill that stopped: the empty table needs the name
 ALTER TABLE catalog_search_postings RENAME TO catalog_search_postings`+fillOld+`;
 ALTER TABLE catalog_search_frequency RENAME TO catalog_search_frequency`+fillOld+`;
 ALTER TABLE catalog_search_spellings RENAME TO catalog_search_spellings`+fillOld+`;

@@ -16,7 +16,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/braedonsaunders/ether/internal/catalog"
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -47,6 +50,8 @@ import (
 //     when it runs, and a migration edited since the release names what the
 //     release did not have yet (viewer_policy/1 names allowed_libraries,
 //     which auth/9 renamed from allowed_sections after v0.3.5).
+//   - v0.4.1, on SQLite: the database the release's own code created
+//     (testdata/release-sqlite).
 //   - v0.4.2-beta.7, on PostgreSQL (SQLite has its own test).
 
 type olderRelease struct {
@@ -120,6 +125,18 @@ func olderReleases() []olderRelease {
 		ceilingRelease("v0.3.0", func(t *testing.T) map[string]int { return logicalBackupCeiling(t, "v0.3.0") }),
 		ceilingRelease("v0.3.5", func(t *testing.T) map[string]int { return logicalBackupCeiling(t, "v0.3.5") }),
 		{
+			name: "v0.4.1",
+			sqlite: func(t *testing.T) string {
+				dir := releaseDatabase(t, "v0.4.1")
+				db := openSQLiteRW(t, filepath.Join(dir, "ether.db"))
+				seedInTx(t, db, func(q sqlQuery) { seedOlderLibrary(t, q, false) })
+				if err := db.Close(); err != nil {
+					t.Fatal(err)
+				}
+				return dir
+			},
+		},
+		{
 			name: "v0.4.2-beta.7",
 			postgres: func(t *testing.T, url string) {
 				ctx := store.WithMigrationCeiling(context.Background(), beta7Ceiling(t))
@@ -149,15 +166,17 @@ func TestOnlineUpgradeFromOlderReleasesBySwapsMatchesOffline(t *testing.T) {
 
 // An upgrade that is stopped again and again, wherever it is, and goes on from
 // what is on disk then, online or offline, ends as one that was never stopped.
-// The first run stops after its first turn, the next after its second, and so
+// The first run stops after its first turn, the next after its fourth, and so
 // on: every kind of step is stopped before, between and after its turns, and a
 // step that starts over has the turns to finish in the end. Every stop leaves
 // the files as a killed process does: the database with its log, and whatever
-// lies beside it.
+// lies beside it. After every restart, and between the turns that follow it, a
+// new title and a changed one are saved, and a search finds both.
 func TestUpgradeFromOlderReleasesStoppedAnywhereMatchesOffline(t *testing.T) {
 	stopped := errors.New("stopped")
 	for _, release := range olderReleases() {
-		if release.sqlite == nil {
+		// The oldest and the newest: their upgrades have every step between.
+		if release.name != "v0.2.48" && release.name != "v0.4.1" {
 			continue
 		}
 		t.Run(release.name, func(t *testing.T) {
@@ -174,6 +193,7 @@ func TestUpgradeFromOlderReleasesStoppedAnywhereMatchesOffline(t *testing.T) {
 			}
 			want := offline(copyDatabase(t, dir))
 			defer want.Close()
+			saveDuringUpgrade(t, want)(true)
 			same := func(how string, db *sql.DB) {
 				t.Helper()
 				defer db.Close()
@@ -186,11 +206,14 @@ func TestUpgradeFromOlderReleasesStoppedAnywhereMatchesOffline(t *testing.T) {
 					}
 				})
 			}
-			for turns := 1; ; turns++ {
+			for stops, turns := 0, 1; ; stops, turns = stops+1, turns+3 {
 				db := openAsServer(t, dir)
+				save := saveDuringUpgrade(t, db)
+				save(true)
 				var image string
 				left := turns
 				err := store.FinishOnlineUpgrade(store.WithOnlineTurn(t.Context(), func() error {
+					save(false)
 					if left--; left > 0 {
 						return nil
 					}
@@ -198,20 +221,66 @@ func TestUpgradeFromOlderReleasesStoppedAnywhereMatchesOffline(t *testing.T) {
 					return stopped
 				}), db)
 				if err == nil {
-					same(fmt.Sprintf("after %d stops", turns-1), db)
+					same(fmt.Sprintf("after %d stops", stops), db)
 					break
 				}
 				db.Close()
 				if !errors.Is(err, stopped) {
-					t.Fatalf("after %d stops: %v", turns-1, err)
+					t.Fatalf("after %d stops: %v", stops, err)
 				}
 				dir = image
-				if turns%4 == 1 {
+				if stops%4 == 0 {
 					// An offline tool finds the same files.
-					same(fmt.Sprintf("offline after %d stops", turns), offline(killedDatabase(t, dir)))
+					same(fmt.Sprintf("offline after %d stops", stops+1), offline(killedDatabase(t, dir)))
 				}
 			}
 		})
+	}
+}
+
+// saveDuringUpgrade returns a function that saves a new movie and a changed one,
+// each time the same, and with search set requires a search to find both.
+func saveDuringUpgrade(t *testing.T, db *sql.DB) func(search bool) {
+	t.Helper()
+	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	c, err := catalog.New(db, nil, config.Catalog{}, quietLog())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.Close)
+	c.SetNow(func() time.Time { return now })
+	var changed int64
+	if err := db.QueryRow(`SELECT MIN(key) FROM catalog_titles WHERE type='movie'`).Scan(&changed); err != nil {
+		t.Fatal(err)
+	}
+	titles := []core.Title{
+		{Key: core.MovieKey(990001), Title: "Quokka Lighthouse"},
+		{Key: core.RatingKey(changed), Title: "Zephyr Marmalade"},
+	}
+	for i := range titles {
+		titles[i].Type, titles[i].Released, titles[i].Popularity = core.TypeMovie, now.AddDate(-1, 0, 0), 3
+	}
+	turn := 0
+	return func(search bool) {
+		t.Helper()
+		for i, title := range titles {
+			// A name of its own each time, and the lasting one after it.
+			turn++
+			passing := title
+			passing.Title = fmt.Sprintf("Passing %d", turn%7+i)
+			for _, title := range []core.Title{passing, title} {
+				if err := c.UpsertTitle(t.Context(), title, true); err != nil {
+					t.Fatalf("save %q during the upgrade: %v", title.Title, err)
+				}
+			}
+			if !search {
+				continue
+			}
+			found, err := c.Search(t.Context(), title.Title, []core.MediaType{core.TypeMovie}, 10)
+			if err != nil || !slices.ContainsFunc(found, func(got core.Title) bool { return got.Key == title.Key }) {
+				t.Fatalf("a search during the upgrade does not find %q: %v, %v", title.Title, found, err)
+			}
+		}
 	}
 }
 

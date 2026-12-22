@@ -129,7 +129,7 @@ func storedFillRun(t *testing.T, library string, stop int, again string, begun b
 	count := 0
 	c.fillSliceDone = func(stage string, _ bool) error {
 		count++
-		if stage != "finish" {
+		if stage != "finish" && stage != "clear" {
 			// Clients rename, add and remove titles all the while.
 			write(movie(count%50+1, fmt.Sprintf("Renamed in %s %d", stage, count)), movie(1000+count, fmt.Sprintf("Added in %s %d", stage, count)))
 			exec(`DELETE FROM catalog_titles WHERE key=?`, core.MovieKey(int64(60+count)))
@@ -157,7 +157,7 @@ func storedFillRun(t *testing.T, library string, stop int, again string, begun b
 		if !errors.Is(err, stopped) {
 			t.Fatalf("the fill did not stop: %v", err)
 		}
-		c.fillSliceDone = nil
+		stop = 0 // The next run goes to its end, among the same writes.
 		write(movie(50, "Renamed while stopped"))
 		// A new process has its own list of the files it uses.
 		store.ForgetActiveSideFiles()

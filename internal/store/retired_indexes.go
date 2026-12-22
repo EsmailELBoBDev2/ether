@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 )
 
 // Retired indexes.
@@ -26,7 +27,12 @@ type RetiredIndex struct {
 	Only Dialect
 }
 
-var retiredIndexes = map[Dialect]map[string]bool{SQLite: {}, Postgres: {}}
+// The retired names have a lock of their own: registration reads scripts
+// (sqlFor) while it holds regMu.
+var (
+	retiredMu      sync.RWMutex
+	retiredIndexes = map[Dialect]map[string]bool{SQLite: {}, Postgres: {}}
+)
 
 // RetireIndexes retires indexes and registers component's migration version
 // that drops them. The component must be one the previous release already
@@ -37,10 +43,10 @@ func RetireIndexes(component string, version int, indexes ...RetiredIndex) {
 		panic("store: RetireIndexes requires an index")
 	}
 	drops := map[Dialect][]string{}
-	regMu.Lock()
+	retiredMu.Lock()
 	for _, index := range indexes {
 		if !postgresIndexIdent.MatchString(index.Name) {
-			regMu.Unlock()
+			retiredMu.Unlock()
 			panic("store: RetireIndexes: invalid index name " + index.Name)
 		}
 		for _, d := range []Dialect{SQLite, Postgres} {
@@ -48,14 +54,14 @@ func RetireIndexes(component string, version int, indexes ...RetiredIndex) {
 				continue
 			}
 			if retiredIndexes[d][index.Name] {
-				regMu.Unlock()
+				retiredMu.Unlock()
 				panic("store: index " + index.Name + " is already retired")
 			}
 			retiredIndexes[d][index.Name] = true
 			drops[d] = append(drops[d], index.Name)
 		}
 	}
-	regMu.Unlock()
+	retiredMu.Unlock()
 	script := func(d Dialect) string {
 		if len(drops[d]) == 0 {
 			return "SELECT 1;"
@@ -77,8 +83,8 @@ func RetireIndexes(component string, version int, indexes ...RetiredIndex) {
 
 // IndexRetired reports whether the index is retired on dialect d.
 func IndexRetired(d Dialect, name string) bool {
-	regMu.Lock()
-	defer regMu.Unlock()
+	retiredMu.RLock()
+	defer retiredMu.RUnlock()
 	return retiredIndexes[d][name]
 }
 

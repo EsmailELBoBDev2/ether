@@ -530,6 +530,13 @@ func TestServerStoppedDuringTheSearchFillClosesTheDatabase(t *testing.T) {
 		ctx, stop := context.WithCancel(t.Context())
 		var err error
 		if how == "served" {
+			// Without a filesystem clone the server's other upgrade worker
+			// finishes the safety copy before the search fill can start.
+			if err := store.FinishUpgradeSnapshot(ctx, db); err != nil {
+				stop()
+				db.Close()
+				t.Fatal(err)
+			}
 			done := make(chan struct{})
 			go func() { defer close(done); store.ServeOnlineWork(ctx, db, nil) }()
 			for len(sideFiles()) == 0 {

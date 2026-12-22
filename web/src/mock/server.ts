@@ -296,7 +296,7 @@ function defaultConfig(remoteBudgetDemo = false): EtherConfig {
       token: "••••",
       clientIdentifier: "mock-client",
       ownerPlexId: 1,
-      ownerUsername: "Braedon",
+      ownerUsername: "Morgan",
       claimed: true,
       remoteAccess: true,
       useUpnp: true,
@@ -2764,7 +2764,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
         })),
         remote: {
           claimed: true,
-          ownerUsername: "Braedon",
+          ownerUsername: "Morgan",
           publicAddress: opts.clusterFollower ? "http://203.0.113.7:32401" : "203.0.113.7",
           ...(opts.clusterFollower
             ? {
@@ -7540,7 +7540,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
       case "POST /plex/claim":
         state.config.plex.claimed = true;
         if (!state.config.plex.token) state.config.plex.token = "••••";
-        if (!state.config.plex.ownerUsername) state.config.plex.ownerUsername = "Braedon";
+        if (!state.config.plex.ownerUsername) state.config.plex.ownerUsername = "Morgan";
         return json({ ok: true });
       case "POST /plex/remote/check": {
         plexCheck ??= new Promise<NonNullable<typeof plexWAN>>((resolve) => {

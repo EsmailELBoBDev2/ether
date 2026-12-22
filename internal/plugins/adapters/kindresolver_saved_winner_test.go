@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -39,6 +40,7 @@ type savedWinnerPriorityFixture struct {
 	order      []string
 	sources    string
 	onSavedGET func()
+	onResolve  func(plugins.Request)
 	resolve    func(context.Context) (plugins.Response, error)
 }
 
@@ -283,6 +285,9 @@ func newSavedWinnerEnv(t *testing.T, deps func(*adapters.KindResolverDeps), fixt
 			return plugins.Response{Status: 200, Body: json.RawMessage(`{"status":"ok"}`)}, nil
 		case "/ether/v1/kinds/recordings/resolve":
 			calls.Add(1)
+			if fixture.onResolve != nil {
+				fixture.onResolve(req)
+			}
 			if fixture.resolve != nil {
 				return fixture.resolve(ctx)
 			}
@@ -437,35 +442,102 @@ func (i *savedVideoIndexer) Search(ctx context.Context, req core.SearchRequest) 
 	return i.kindFailoverIndexer.Search(ctx, req)
 }
 
+type savedVideoEngine struct {
+	kindFailoverEngine
+	higherErr   error
+	higherOpens atomic.Int32
+}
+
+func (e *savedVideoEngine) Open(ctx context.Context, id string, data []byte) (core.MediaSource, error) {
+	if string(data) == "higher-ref" {
+		e.higherOpens.Add(1)
+		return nil, e.higherErr
+	}
+	return e.kindFailoverEngine.Open(ctx, id, data)
+}
+
 func TestExpiredVideoVaultMissUsesSameTierDiscoveryOnce(t *testing.T) {
-	indexer := &savedVideoIndexer{}
-	var e *savedWinnerEnv
-	e = newSavedWinnerEnv(t, func(d *adapters.KindResolverDeps) {
-		d.Engine = kindFailoverEngine{}
-		d.PluginNZBs = savedVideoNZBs{missing: "old-ref"}
-		d.Indexer = indexer
-	}, savedWinnerPriorityFixture{sources: "search", resolve: func(ctx context.Context) (plugins.Response, error) {
-		if _, err := e.kr.ResolveSourcesWithResult(ctx, e.item.Ref.Plugin(), core.SourceQuery{Kind: "indexer_search", Query: "Fixture"}); err != nil {
-			return plugins.Response{}, err
-		}
-		return plugins.Response{Status: http.StatusOK, Body: json.RawMessage(`{"ttlSec":600,"sources":[{"id":"replacement","pattern":"release","mime":"video/x-matroska","release":{"nzbRef":"replacement-ref","candidate":{"title":"Fixture.2025.1080p.WEB-DL.H264-ALT","resolution":1080}}}]}`)}, nil
-	}})
-	e.save(t, core.PlayableSource{
-		ID: "saved", Pattern: "release", MIME: "video/x-matroska", ExpiresAt: time.Now().Add(-time.Hour).Unix(),
-		Release: &core.ReleaseHint{
-			NZBRef:    "old-ref",
-			Candidate: &core.SourceCandidate{Title: "Fixture.2025.1080p.WEB-DL.H264-OLD", Resolution: 1080},
-		},
-	})
-	if got := e.play(t); got != "replacement-ref" {
-		t.Fatalf("played %q, want same-tier replacement", got)
-	}
-	if resolves, searches := e.resolve.Load(), indexer.searches.Load(); resolves != 1 || searches != 1 {
-		t.Fatalf("discovery used %d plugin resolves and %d indexer searches, want one of each", resolves, searches)
-	}
-	if candidates, ok, err := e.h.items.GetPartCandidates(t.Context(), e.item.Ref, nil); err != nil || !ok ||
-		len(candidates) != 1 || candidates[0].ID != "replacement" {
-		t.Fatalf("fresh version menu was not retained: %v, found %v, error %v", candidates, ok, err)
+	for _, tc := range []struct {
+		name        string
+		higherErr   error
+		wantQueries int32
+		wantRefusal bool
+	}{
+		{name: "same tier only", wantQueries: 1},
+		{name: "higher unavailable", higherErr: core.ErrSourceUnavailable, wantQueries: 1},
+		{name: "higher refused", higherErr: core.ErrNoUsableFile, wantQueries: 2, wantRefusal: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := func(id, ref string, height int) core.PlayableSource {
+				return core.PlayableSource{ID: id, Pattern: "release", MIME: "video/x-matroska",
+					Release: &core.ReleaseHint{NZBRef: ref,
+						Candidate: &core.SourceCandidate{
+							Title:      fmt.Sprintf("Fixture.2025.%dp.WEB-DL.H264-%s", height, id),
+							Resolution: height,
+						},
+					},
+				}
+			}
+			offers := []core.PlayableSource{source("replacement", "replacement-ref", 1080)}
+			var wantHigherOpens int32
+			if tc.higherErr != nil {
+				offers = append([]core.PlayableSource{source("higher", "higher-ref", 2160)}, offers...)
+				wantHigherOpens = 1
+			}
+			answer, err := json.Marshal(core.KindResolveResponse{TTLSec: 600, Sources: offers})
+			if err != nil {
+				t.Fatal(err)
+			}
+			indexer := &savedVideoIndexer{}
+			engine := &savedVideoEngine{higherErr: tc.higherErr}
+			var refusalHints atomic.Int32
+			var e *savedWinnerEnv
+			e = newSavedWinnerEnv(t, func(d *adapters.KindResolverDeps) {
+				d.Engine = engine
+				d.PluginNZBs = savedVideoNZBs{missing: "old-ref"}
+				d.Indexer = indexer
+			}, savedWinnerPriorityFixture{
+				sources: "search",
+				onResolve: func(req plugins.Request) {
+					var r struct {
+						Client struct {
+							Exclude     []string
+							HostRefused []string `json:"host_refused"`
+						}
+					}
+					if err := json.Unmarshal(req.Body, &r); err == nil &&
+						slices.Contains(r.Client.Exclude, "higher") && slices.Contains(r.Client.HostRefused, "higher") {
+						refusalHints.Add(1)
+					}
+				},
+				resolve: func(ctx context.Context) (plugins.Response, error) {
+					if _, err := e.kr.ResolveSourcesWithResult(ctx, e.item.Ref.Plugin(), core.SourceQuery{Kind: "indexer_search", Query: "Fixture"}); err != nil {
+						return plugins.Response{}, err
+					}
+					return plugins.Response{Status: http.StatusOK, Body: answer}, nil
+				},
+			})
+			old := source("saved", "old-ref", 1080)
+			old.ExpiresAt = time.Now().Add(-time.Hour).Unix()
+			e.save(t, old)
+			if got := e.play(t); got != "replacement-ref" {
+				t.Fatalf("played %q, want same-tier replacement", got)
+			}
+			resolves, searches, higherOpens := e.resolve.Load(), indexer.searches.Load(), engine.higherOpens.Load()
+			t.Logf("plugin resolves=%d, indexer searches=%d, higher opens=%d", resolves, searches, higherOpens)
+			if resolves != tc.wantQueries || searches != tc.wantQueries || higherOpens != wantHigherOpens {
+				t.Fatalf("want %d discovers at each boundary and %d higher opens", tc.wantQueries, wantHigherOpens)
+			}
+			if hints := refusalHints.Load(); (hints == 1) != tc.wantRefusal {
+				t.Fatalf("explicit refusal hints sent in %d discovery calls, want one: %v", hints, tc.wantRefusal)
+			}
+			if !tc.wantRefusal {
+				candidates, ok, err := e.h.items.GetPartCandidates(t.Context(), e.item.Ref, nil)
+				if err != nil || !ok || len(candidates) != len(offers) || candidates[0].ID != offers[0].ID {
+					t.Fatalf("full fresh menu was not retained: %v, found %v, error %v", candidates, ok, err)
+				}
+			}
+		})
 	}
 }
 

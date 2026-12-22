@@ -211,27 +211,38 @@ func (r *KindResolver) openWithSourcePriority(ctx context.Context, rec pluginite
 		candidates := r.filterAndOrderCandidates(resolveCtx, rec.PluginID, item, answer.sources, exclude)
 		savedRelease := playableSourceRelease(saved, item.Title)
 		rank, subrank := sourceRank(order, saved)
-		hasAlternative := false
-		candidates = slices.DeleteFunc(candidates, func(candidate core.PlayableSource) bool {
+		preferred := candidates[:0]
+		var alternatives []core.PlayableSource
+		for _, candidate := range candidates {
 			rel := playableSourceRelease(candidate, item.Title)
 			if r.isSourceBackingOff(candidate) || r.videoRetryPaused(item, partIdx, rel.ID) || rel.ID == savedRelease.ID {
-				return true
-			}
-			hasAlternative = true
-			if preferredToSaved(order, candidate, saved) {
-				return false
+				continue
 			}
 			crank, csubrank := sourceRank(order, candidate)
-			return !refreshVideo || crank != rank || csubrank != subrank ||
-				rel.Info.ResolutionTier() <= savedRelease.Info.ResolutionTier()
-		})
-		if refreshVideo && len(candidates) == 0 && hasAlternative {
-			// This discovery can replace a failed vault open even though it
-			// cannot displace a working winner on priority or picture quality.
-			return priorityOpen{fallback: &answer, skipReason: answer.skipReason, err: core.ErrNotAvailable}
+			betterVideo := refreshVideo && crank == rank && csubrank == subrank &&
+				rel.Info.ResolutionTier() > savedRelease.Info.ResolutionTier()
+			if preferredToSaved(order, candidate, saved) || betterVideo {
+				preferred = append(preferred, candidate)
+			} else if refreshVideo {
+				alternatives = append(alternatives, candidate)
+			}
 		}
-		bs, src, err := kindstream.OpenSources(probeCtx, candidates, r.kindstreamDeps(ctx, rec, lib, item, partIdx, nil))
-		return priorityOpen{bytes: bs, src: src, parts: answer.parts, skipReason: answer.skipReason, err: err}
+		var skipped *skippedSources
+		if len(alternatives) > 0 {
+			skipped = &skippedSources{}
+		}
+		bs, src, err := kindstream.OpenSources(probeCtx, preferred, r.kindstreamDeps(ctx, rec, lib, item, partIdx, skipped))
+		result := priorityOpen{bytes: bs, src: src, parts: answer.parts, skipReason: answer.skipReason, err: err}
+		if skipped != nil && errors.Is(err, core.ErrSourceUnavailable) && len(skipped.attempts) == len(preferred) &&
+			!slices.ContainsFunc(skipped.attempts, func(f kindstream.SourceFailure) bool {
+				return f.PluginAnswer() || !errors.Is(f.Err, core.ErrSourceUnavailable)
+			}) {
+			// Open only the alternatives that the probe did not try. The
+			// discovery already published the full menu independently.
+			answer.sources = alternatives
+			result.fallback = &answer
+		}
+		return result
 	})
 	probeDeadline := probeCtx.Done()
 	var skipReason string

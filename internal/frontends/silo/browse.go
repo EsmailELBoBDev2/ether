@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -252,6 +253,19 @@ func siloAudioLanguage(language string) string {
 		return "und"
 	}
 	return language
+}
+
+// estimatedAudioStreams stands in for an unprobed version's tracks. Each entry
+// carries only a language, at the position the offer resolves on playback.
+func estimatedAudioStreams(target frontend.SourceOfferTarget) []frontend.StreamInfo {
+	if target.EstimatedAudio == "" {
+		return nil
+	}
+	var out []frontend.StreamInfo
+	for _, language := range strings.Split(target.EstimatedAudio, ",") {
+		out = append(out, frontend.StreamInfo{Type: "audio", Language: language})
+	}
+	return out
 }
 
 // audioPreference is the shared no-choice chain: the viewer's saved
@@ -1140,11 +1154,12 @@ func (i *instance) detail(w http.ResponseWriter, r *http.Request) {
 				chosenLanguage := ""
 				choseDefault := false
 				// Track details require a probe. Release facts can still
-				// describe the version before playback.
+				// describe the version before playback, and its known audio
+				// languages can be offered by name alone.
 				estimated := version.Media.Estimated
 				streams := version.Media.Streams
 				if estimated {
-					streams = nil
+					streams = estimatedAudioStreams(offers[n].Target)
 				}
 				langs, ordered := i.audioPreference(r.Context(), v, d.Title.Language)
 				wantedAudio := -1
@@ -1158,6 +1173,13 @@ func (i *instance) detail(w http.ResponseWriter, r *http.Request) {
 					if pos := frontend.AudioPositionForLanguage(frontend.MediaInfo{Streams: streams}, lang); pos >= 0 {
 						wantedAudio, slotAudio, ordered = pos, pos, true
 					}
+				}
+				if estimated && slotAudio < 0 && (wantedAudio < 0 || !slices.ContainsFunc(langs, func(lang string) bool {
+					return frontend.LanguageMatchTier(lang, streams[wantedAudio].Language) > 0
+				})) {
+					// The first listed language is no default: with none of the
+					// viewer's languages listed, the opened file decides.
+					wantedAudio, ordered = -1, true
 				}
 				for si, stream := range streams {
 					if stream.Type == "video" {
@@ -1280,15 +1302,18 @@ func (i *instance) detail(w http.ResponseWriter, r *http.Request) {
 								chosenAudio = audioOrdinal
 								chosenLanguage = siloAudioLanguage(stream.Language)
 							}
-						} else if chosenAudio < 0 || (stream.Default && !choseDefault) {
+						} else if !estimated && (chosenAudio < 0 || (stream.Default && !choseDefault)) {
 							chosenAudio = audioOrdinal
 							chosenLanguage = siloAudioLanguage(stream.Language)
 							choseDefault = stream.Default
 						}
 						audioOrdinal++
-						track := map[string]any{"default": stream.Default}
-						if slotAudio >= 0 {
-							track["default"] = si == slotAudio
+						track := map[string]any{}
+						if !estimated {
+							track["default"] = stream.Default
+							if slotAudio >= 0 {
+								track["default"] = si == slotAudio
+							}
 						}
 						if stream.Codec != "" {
 							track["codec"] = stream.Codec

@@ -319,13 +319,18 @@ func rebuildSQLitePostings(ctx context.Context, tx *sql.Tx, cursor string) (stri
 	return "", false, fmt.Errorf("catalog: unknown posting move cursor %q", cursor)
 }
 
-var errPostingsReplacementMissing = errors.New("the live rank-ordered search postings table is missing; the retired copy was preserved")
+var errPostingsReplacementMissing = errors.New("the live search postings table is missing or incomplete. The retired copy was preserved")
 
 func sqlitePostingsInRankOrder(ddl string) bool {
-	// SQLite rewrites the table name at exchange. The declared primary key
-	// and table options still come from sqliteSearchPostingTable.
-	schema := strings.Join(strings.Fields(strings.ToUpper(ddl)), "")
-	return strings.HasSuffix(schema, "PRIMARYKEY(GRAM,TIER,IMPACTDESC,KEY))WITHOUTROWID")
+	// SQLite rewrites the name at exchange. Compare everything from the
+	// first column through the table options with the actual writer's DDL.
+	_, got, ok := strings.Cut(ddl, "(")
+	if !ok {
+		return false
+	}
+	table, _, _ := strings.Cut(sqliteSearchPostingTable(postingsNext, "catalog_search_postings_entry"), ";")
+	_, want, _ := strings.Cut(table, "(")
+	return strings.Join(strings.Fields(got), " ") == strings.Join(strings.Fields(want), " ")
 }
 
 // deleteRetiredPostings runs only after the replacement has been verified
@@ -339,24 +344,16 @@ func deleteRetiredPostings(ctx context.Context, tx *sql.Tx) (sql.Result, error) 
 	if !store.IsSQLiteIndexCorrupt(err) {
 		return result, err
 	}
-	rows, readErr := tx.QueryContext(ctx, `SELECT name FROM pragma_index_list(?, 'main') WHERE origin='c' ORDER BY name`, postingsRetired)
-	if readErr != nil {
-		return nil, errors.Join(err, readErr)
-	}
-	var indexes []string
-	for rows.Next() {
-		var name string
-		if readErr = rows.Scan(&name); readErr != nil {
-			break
+	for _, index := range []string{"catalog_search_postings_impact", "catalog_search_postings_key"} {
+		var owned bool
+		if readErr := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM main.sqlite_schema
+			WHERE type='index' AND tbl_name=? AND name=?)`, postingsRetired, index).Scan(&owned); readErr != nil {
+			return nil, errors.Join(err, readErr)
 		}
-		indexes = append(indexes, name)
-	}
-	readErr = errors.Join(readErr, rows.Err(), rows.Close())
-	if readErr != nil {
-		return nil, errors.Join(err, readErr)
-	}
-	for _, index := range indexes {
-		if _, dropErr := tx.ExecContext(ctx, `DROP INDEX main."`+strings.ReplaceAll(index, `"`, `""`)+`"`); dropErr != nil {
+		if !owned {
+			continue
+		}
+		if _, dropErr := tx.ExecContext(ctx, "DROP INDEX main."+index); dropErr != nil {
 			return nil, fmt.Errorf("remove retired search index %q: %w", index, errors.Join(err, dropErr))
 		}
 	}

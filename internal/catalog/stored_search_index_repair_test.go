@@ -14,7 +14,7 @@ import (
 )
 
 func TestSQLitePostingsUpgradeRetiresDamagedIndex(t *testing.T) {
-	for _, phase := range []string{"copy", "retire", "missing-live-before-retire", "missing-live-on-resume"} {
+	for _, phase := range []string{"copy", "retire", "missing-live-before-retire", "missing-live-on-resume", "incomplete-live"} {
 		t.Run(phase, func(t *testing.T) {
 			ctx := t.Context()
 			dir := t.TempDir()
@@ -91,12 +91,20 @@ func TestSQLitePostingsUpgradeRetiresDamagedIndex(t *testing.T) {
 					t.Fatalf("beta 9 retirement should fail with 779: %v", err)
 				}
 				if phase == "retire" {
+					if _, err := db.ExecContext(ctx, "CREATE INDEX extra_retired_lookup ON catalog_search_postings_retired(year)"); err != nil {
+						t.Fatal(err)
+					}
 					tx, err := db.BeginTx(ctx, nil)
 					if err != nil {
 						t.Fatal(err)
 					}
 					_, _, err = rebuildSQLitePostings(ctx, tx, "retire:4")
+					var extra int
+					readErr := tx.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_schema WHERE name='extra_retired_lookup'").Scan(&extra)
 					rollbackErr := tx.Rollback()
+					if readErr != nil || extra != 1 {
+						t.Fatalf("repair removed an unrelated index: count=%d err=%v", extra, readErr)
+					}
 					if err != nil || rollbackErr != nil {
 						t.Fatalf("rollback repair: %v, %v", err, rollbackErr)
 					}
@@ -116,9 +124,16 @@ func TestSQLitePostingsUpgradeRetiresDamagedIndex(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				if missingLive {
+				if missingLive || phase == "incomplete-live" {
 					if _, err := db.ExecContext(ctx, `DROP TABLE catalog_search_postings`); err != nil {
 						t.Fatal(err)
+					}
+					if !missingLive {
+						if _, err := db.ExecContext(ctx, `CREATE TABLE catalog_search_postings(
+							gram TEXT NOT NULL, tier INTEGER NOT NULL, impact INTEGER NOT NULL, key BIGINT NOT NULL,
+							PRIMARY KEY(gram,tier,impact DESC,key)) WITHOUT ROWID`); err != nil {
+							t.Fatal(err)
+						}
 					}
 				}
 			}
@@ -141,7 +156,7 @@ func TestSQLitePostingsUpgradeRetiresDamagedIndex(t *testing.T) {
 				t.Fatalf("upgrade was not pending at startup: %+v", upgrade)
 			}
 			err = store.FinishOnlineUpgrade(ctx, db)
-			if missingLive {
+			if missingLive || phase == "incomplete-live" {
 				if !errors.Is(err, errPostingsReplacementMissing) {
 					t.Fatalf("retiring postings without their replacement should fail: %v", err)
 				}

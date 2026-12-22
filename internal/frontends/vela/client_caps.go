@@ -80,6 +80,14 @@ func (i *instance) clientCapabilities(r *http.Request, v *frontend.Viewer, c cli
 	// need a playable response within a fraction of the target duration.
 	result.Client.DeferLivePlaylist = (c.HLS || c.MSE) && strings.EqualFold(c.Device.Platform, "web") &&
 		strings.Contains(r.UserAgent(), "Chrome/")
+	if strings.EqualFold(c.Device.Platform, "web") {
+		// A browser that says it plays AAC has not said how many speakers it
+		// has. Surround sent to a stereo one can lose the center, the voices.
+		result.Client.TranscodeAACMaxChannels = 2
+		if c.AudioOutput != nil && c.AudioOutput.MaxChannels > 0 {
+			result.Client.TranscodeAACMaxChannels = c.AudioOutput.MaxChannels
+		}
+	}
 	result.Client.AwaitAdmissionIndex = result.Client.AwaitAdmissionIndex || (c.Features.AdaptiveHLS && (c.HLS || c.MSE))
 	// The synthetic profile lists codecs without VideoRangeType, which the
 	// builder reads as "every range" and so turns HDR10 on for any HEVC client.

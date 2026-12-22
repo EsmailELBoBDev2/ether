@@ -15,6 +15,8 @@ import (
 
 type subtitleSearchOnlyKey struct{}
 
+const preparedTrackRetryDelay = 15 * time.Second
+
 // PreparedTrackSource identifies a concrete copy, including the file revision
 // when it has already opened. Neither field is a client-supplied URL.
 type PreparedTrackSource struct {
@@ -176,6 +178,14 @@ func (s *Service) prepareTrackLookup(start func(func(context.Context)) bool, bud
 		ctx, cancel := context.WithTimeout(context.WithValue(parent, automaticHTTPKey{}, budget), 15*time.Second)
 		defer cancel()
 		ctx = context.WithValue(ctx, subtitleSearchOnlyKey{}, true)
+		ctx = context.WithValue(ctx, automaticTerminalPauseKey{}, func() {
+			// A lone provider's 429 leaves no possible match. The worker
+			// still holds its slot while the durable pause is written.
+			t.mu.Lock()
+			lookup.until = s.now().Add(preparedTrackRetryDelay)
+			close(lookup.done)
+			t.mu.Unlock()
+		})
 		hash, size := s.lookupVideoHash(&title, p.Release)
 		candidates, err := s.searchProviders(ctx, &title, key.lang, p.Release, hash, size)
 		var candidate *Candidate
@@ -184,13 +194,15 @@ func (s *Service) prepareTrackLookup(start func(func(context.Context)) bool, bud
 		if settled {
 			candidate, _ = automaticCandidate(p.Release, key.lang, p.Preferences, candidates)
 		} else {
-			ttl = 15 * time.Second // brief governor for provider errors, not a confirmed miss
+			ttl = preparedTrackRetryDelay // provider errors are transient
 		}
 		t.mu.Lock()
-		lookup.candidate, lookup.until = candidate, s.now().Add(ttl)
-		lookup.settled = settled
 		t.workers--
-		close(lookup.done)
+		if lookup.until.IsZero() {
+			lookup.candidate, lookup.until = candidate, s.now().Add(ttl)
+			lookup.settled = settled
+			close(lookup.done)
+		}
 		t.mu.Unlock()
 	}) {
 		t.mu.Lock()

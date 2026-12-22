@@ -164,7 +164,16 @@ func (s *Service) searchProviders(ctx context.Context, title *core.Title, lang, 
 	var all []Candidate
 	var firstErr error
 	var openSubtitlesPaused bool
-	for i, p := range s.providerList() {
+	providers := s.providerList()
+	if ctx.Value(automaticTerminalPauseKey{}) != nil {
+		s.mu.Lock()
+		singleProvider := len(providers) == 1 && providers[0].Kind == config.SubtitleProviderOpenSubtitles && len(s.pluginProviders) == 0
+		s.mu.Unlock()
+		if !singleProvider {
+			ctx = context.WithValue(ctx, automaticTerminalPauseKey{}, (func())(nil))
+		}
+	}
+	for i, p := range providers {
 		var cands []Candidate
 		var err error
 		switch p.Kind {

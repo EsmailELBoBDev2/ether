@@ -446,7 +446,11 @@ describe("Getting started", () => {
     });
     const steps = await screen.findByRole("region", { name: "Next steps" }, WAIT);
     expect(within(steps).queryByRole("link", { name: "Add a metadata source" })).toBeNull();
-    expect(within(steps).getByRole("link", { name: "Add a source" })).toHaveAttribute(
+    expect(within(steps).getByRole("link", { name: "Add local files" })).toHaveAttribute(
+      "href",
+      "/libraries?new=folder",
+    );
+    expect(within(steps).getByRole("link", { name: "Add a streaming source" })).toHaveAttribute(
       "href",
       "/sources",
     );
@@ -483,4 +487,14 @@ describe("Getting started", () => {
       within(steps).getByRole("link", { name: "Playback quality: 4K at home · change" }),
     ).toHaveAttribute("href", "/releases/profiles");
   });
+});
+
+it("uses action wording for visibility switches on visible and hidden library cards", async () => {
+  renderApp("/libraries");
+  const visible = await screen.findByRole("switch", { name: "Hide Movies from apps" }, WAIT);
+  expect(visible).not.toBeChecked();
+  expect(visible.closest(".library-card-hide")).toHaveTextContent("Hide from apps");
+  const hidden = screen.getByRole("switch", { name: "Hide Weekend movies from apps" });
+  expect(hidden).toBeChecked();
+  expect(hidden.closest(".library-card-hide")).toHaveTextContent("Hide from apps");
 });

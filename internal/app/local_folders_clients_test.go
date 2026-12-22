@@ -1245,18 +1245,34 @@ func TestLocalFoldersClientsEndToEnd(t *testing.T) {
 				if !slices.ContainsFunc(views, func(it item) bool { return it.ID == libGUID && it.Name == name && it.CollectionType == "homevideos" }) {
 					t.Fatalf("%s %s lacks the Home Videos collection: %+v", client.prefix, name, views)
 				}
-				itemsPath := "/Items?userId=" + userGUID + "&parentId=" + libGUID + "&sortBy=SortName&sortOrder=Ascending&includeItemTypes="
+				itemsPath := "/Items"
 				if client.prefix == "/emby" {
 					itemsPath = "/Users/" + userGUID + itemsPath
 				}
-				// Jellyfin Web's homevideos Folders view includes all four
-				// photo/home-video kinds. Its Videos tab selects Video only.
-				for _, types := range []string{"Folder,Photo,PhotoAlbum,Video", "Video"} {
-					if items := get(itemsPath + types); len(items) != 1 || items[0].Name != "Birthday" || items[0].Type != "Video" {
-						t.Fatalf("%s %s (%s) got %+v, want one Video", client.prefix, name, types, items)
+				query := url.Values{
+					"userId": {userGUID}, "parentId": {libGUID},
+					"enableImageTypes": {"Primary", "Backdrop"},
+					"fields":           {"MediaSourceCount", "PrimaryImageAspectRatio"},
+					"imageTypeLimit":   {"1"}, "limit": {"100"}, "startIndex": {"0"},
+					"sortBy": {"SortName"}, "sortOrder": {"Ascending"},
+				}
+				// Jellyfin Web 12.4 sends repeated item types for its
+				// nonrecursive Folders tab. Videos and Movies recurse.
+				for _, tab := range []struct {
+					types     []string
+					recursive string
+				}{
+					{[]string{"Folder", "Photo", "PhotoAlbum", "Video"}, "false"},
+					{[]string{"Video"}, "true"},
+				} {
+					query["includeItemTypes"] = tab.types
+					query.Set("recursive", tab.recursive)
+					if items := get(itemsPath + "?" + query.Encode()); len(items) != 1 || items[0].Name != "Birthday" || items[0].Type != "Video" {
+						t.Fatalf("%s %s (%v) got %+v, want one Video", client.prefix, name, tab.types, items)
 					}
 				}
-				if movies := get(itemsPath + "Movie"); len(movies) != 0 {
+				query.Set("includeItemTypes", "Movie")
+				if movies := get(itemsPath + "?" + query.Encode()); len(movies) != 0 {
 					t.Fatalf("%s %s returned personal files as Movies: %+v", client.prefix, name, movies)
 				}
 			}

@@ -73,7 +73,9 @@ export const SERVER: FieldGroup[] = localized(() => [
         key: "bindAddress",
         label: t("Listen address"),
         kind: "text",
-        help: t("0.0.0.0 listens on every network interface."),
+        help: t(
+          "0.0.0.0 means every network. This covers Ether’s main port and the Console port if you set one. Apps such as Jellyfin and Emby use their own ports.",
+        ),
       },
       {
         key: "privatePort",

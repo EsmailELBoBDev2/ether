@@ -916,7 +916,7 @@ func (i *instance) browseRoutes() error {
 		i.stripPlaceholderMedia(dto, d.Title)
 		i.applyOpenedDetail(r, v, dto, d.Title)
 		if d.Title.Type == "movie" || d.Title.Type == "episode" {
-			i.subtitleLists.note(v, key, dto["MediaSources"], time.Now())
+			i.subtitleLists.note(v, key, device(r).ID, dto["MediaSources"], d.TracksEstimated || len(d.Tracks) == 0, time.Now())
 		}
 		i.replyItems(w, r, dto)
 	}

@@ -1,6 +1,7 @@
 package mediabrowser
 
 import (
+	"cmp"
 	"context"
 	"encoding/hex"
 	"encoding/json"
@@ -557,6 +558,7 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 		opts.SubtitleStream = *body.SubtitleStreamIndex
 	}
 	audioSet, subtitleSet := body.AudioStreamIndex != nil && *body.AudioStreamIndex >= 0, body.SubtitleStreamIndex != nil
+	audioFromBody, subtitleFromBody := audioSet, subtitleSet
 	// A subtitle index Jellyfin Web copied from its menu (a quoted body
 	// value); a query parameter below replaces it with an explicit one.
 	subtitleFromMenu := subtitleSet && body.SubtitleIndexQuoted
@@ -580,6 +582,9 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 			*field.set = field.name != "AudioStreamIndex" || n >= 0
 			if field.name == "SubtitleStreamIndex" {
 				subtitleFromMenu = false
+				subtitleFromBody = false
+			} else {
+				audioFromBody = false
 			}
 		}
 	}
@@ -727,9 +732,24 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 	// viewer's rules decide. Clients that send a number keep their explicit
 	// choice, Emby's included: native Emby apps and Infuse send Off from list
 	// endpoints that never record a list here.
-	if i.protocol == "jellyfin" && subtitleFromMenu && opts.SubtitleStream < 0 && channel == "" && !i.subtitleLists.shown(v, key, time.Now()) {
-		subtitleSet = false
-		intent.SubtitleSet = false
+	if i.protocol == "jellyfin" && channel == "" && (audioFromBody || subtitleFromBody) {
+		page := i.subtitleLists.recent(v, key, dev.ID, time.Now())
+		if subtitleFromMenu && opts.SubtitleStream < 0 && !page.listed {
+			subtitleSet, intent.SubtitleSet = false, false
+		}
+		// Nor is what the menus of a page sent before the file was read hold
+		// when they offered no choice. The Android app's native player posts
+		// those values as numbers.
+		if playback && jellyfinDetailMenuClient(product) && body.PlaySessionId == "" {
+			source := cmp.Or(version, detailSource, ids.RatingKeyGUID(key))
+			audioRepeated, subtitleRepeated := page.repeats(source, opts.AudioStream, opts.SubtitleStream)
+			if audioFromBody && audioRepeated {
+				intent.AudioSet, intent.Options.AudioStream = false, -1
+			}
+			if subtitleFromBody && subtitleRepeated {
+				subtitleSet, intent.SubtitleSet, intent.Options.SubtitleStream = false, false, -1
+			}
+		}
 	}
 	autoSwitchedRelease := ""
 	capability.Client.ExplicitMaxBitrate = body.ExplicitMaxBitrate || infuseCapped
@@ -1235,7 +1255,11 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 				delete(file, "Chapters")
 			}
 		}
-		i.subtitleLists.note(v, key, sources, time.Now())
+		if playID != "" {
+			i.subtitleLists.notePlay(v, key, dev.ID, sources, playID, intent.AudioSet || intent.SubtitleSet, time.Now())
+		} else {
+			i.subtitleLists.note(v, key, dev.ID, sources, !playback && media.Estimated, time.Now())
+		}
 	}
 	jsonReply(w, map[string]any{"MediaSources": sources, "PlaySessionId": playID})
 }
@@ -1889,6 +1913,7 @@ func (i *instance) timeline(w http.ResponseWriter, r *http.Request, stopped, sta
 	}
 	if item, ok := timelineItem(body); ok || !stopped {
 		i.noteAnonymousTimeline(r, v, access.Device, item, stopped)
+		i.subtitleLists.report(v, item, access.Device.ID, body.PlaySessionId, body.AudioStreamIndex, body.SubtitleStreamIndex, stopped, time.Now())
 	}
 	state := "playing"
 	if body.IsPaused {

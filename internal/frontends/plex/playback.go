@@ -1606,7 +1606,7 @@ func (s *Server) prepare(ctx context.Context, pr *Request, p *playRequest) (resu
 			if shown, _ := s.playIDs.shownSubtitles(ik, s.now()); len(shown) > 0 {
 				for i := range shown {
 					want := shown[i]
-					if !want.External || want.ExternalURL == "" || frontend.IsImageSubtitle(want.Codec) {
+					if !want.External || want.ExternalURL == "" || frontend.IsPreparedSourceTrack(want.ExternalURL) || frontend.IsImageSubtitle(want.Codec) {
 						continue
 					}
 					if slices.ContainsFunc(ps.Info.Streams, func(st frontend.StreamInfo) bool {
@@ -1620,6 +1620,11 @@ func (s *Server) prepare(ctx context.Context, pr *Request, p *playRequest) (resu
 					break
 				}
 			}
+		}
+		if p.subStream != nil && frontend.IsPreparedSourceTrack(p.subStream.ExternalURL) && !p.manualSubtitle {
+			// An earlier automatic offer can be echoed by a new Play.
+			// Resolve it again on the admitted copy, including its quota.
+			p.subNamed, p.subSet, p.subSel, p.subStream = false, false, -1, nil
 		}
 		if p.subNamed && p.subStream != nil && p.subStream.External {
 			cp := *ps

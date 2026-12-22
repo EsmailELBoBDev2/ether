@@ -168,8 +168,18 @@ func TestPreparedSubtitleFetchSurvivesResponseCancellation(t *testing.T) {
 		t.Fatalf("tracks=%v", tracks)
 	}
 	id := tracks[0].ExternalURL
+	firstSource, retire := context.WithCancel(t.Context())
+	defer retire()
 	open := func(ctx context.Context, playID string) (string, error) {
-		r, _, err := s.OpenPreparedTrack(ctx, work.Start, budget, p.Viewer, p.Title.Key, playID, src, id, "vtt")
+		start := work.Start
+		if playID == "play" {
+			start = func(run func(context.Context)) bool {
+				return work.Start(func(parent context.Context) {
+					run(WithPreparedSourceLifetime(parent, firstSource))
+				})
+			}
+		}
+		r, _, err := s.OpenPreparedTrack(ctx, start, budget, p.Viewer, p.Title.Key, playID, src, id, "vtt")
 		if err != nil {
 			return "", err
 		}
@@ -202,6 +212,9 @@ func TestPreparedSubtitleFetchSurvivesResponseCancellation(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("response did not return while the file was held")
 	}
+	// The provider is already sending the file after the quota spend.
+	// Retiring the first playback must still let the worker cache it.
+	retire()
 	for _, playID := range []string{"", "replacement-play"} {
 		if !s.CanSelectPreparedTrack(t.Context(), budget, p.Viewer, p.Title.Key, playID, src, id) {
 			t.Fatalf("pending download is unavailable to projection for %q", playID)

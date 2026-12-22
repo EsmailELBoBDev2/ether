@@ -908,7 +908,16 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 	if hc.HomeScoped {
 		scopedLibrary = core.LibraryID(hc.SectionID)
 	}
-	owner = append(owner, e.pageRows(ctx, pl, m, owner, &u, section, scopedLibrary)...)
+	pageCtx := ctx
+	pluginPending := false
+	if (pl.listed[SourceShelf] || pl.listed[KindPluginFacet]) && core.HomeWorkObserved(ctx) {
+		pageCtx = core.WithHomeWorkPending(ctx, func() {
+			pluginPending = true
+			core.ReportHomeWorkPending(ctx)
+		})
+	}
+	derived := e.pageRows(pageCtx, pl, m, owner, &u, section, scopedLibrary)
+	owner = append(owner, derived...)
 	day := dayOf(hc.Now, e.loc)
 	intent, intentVer := e.intentFor(u.ID, hc.Now)
 	tune := resolveTuning(pl)
@@ -922,6 +931,9 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 	key := memoKey{user: u.ID, page: pl.key, section: section, homeScoped: hc.HomeScoped, bucket: hc.Bucket(), day: day, hour: hc.Now.Hour(), limit: limit, model: m.version, chart: chartVersion,
 		libraryCandidates: libraryCandidates, layout: layoutVer, stats: int64(stats.revision), owner: ownerVer, cw: progressSig(inprog, wait), nextUp: nextUp.String(),
 		limits: u.MaxContentRating + "|" + fmt.Sprint(u.AllowedLibraries, u.IsOwner) + libraryViewer, intent: intentVer, tuning: tune.key(), exclusions: exclusionSig}
+	if pl.listed[SourceShelf] || pl.listed[KindPluginFacet] {
+		key.pluginCandidates = pluginCandidateMembership(derived)
+	}
 	// A section is one library: same-type libraries never share an assembly.
 	if inLibrary && hc.SectionID > 0 {
 		key.library = core.LibraryID(hc.SectionID)
@@ -1043,7 +1055,8 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 	}
 	assemblyKinds := assembly{plan: pl, section: section}
 	etherSpecs := e.etherCandidateFilters(ctx, &assemblyKinds, m.rows, owner)
-	if ent, ok := e.memoGet(key); ok && ownerVer >= 0 && !draft && observe == nil && len(etherSpecs) == 0 {
+	cacheable := ownerVer >= 0 && !pluginPending && !draft && observe == nil && len(etherSpecs) == 0
+	if ent, ok := e.memoGet(key); ok && cacheable {
 		e.touchPresentation(key, m.generic)
 		p.Rows, p.HomeDeduped = ent.rows, ent.deduped
 		if stableCardWindow || publishPlexWindow {
@@ -1089,7 +1102,7 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 	// but only rows that will render claim titles (fill).
 	a.maxRows = 100
 	a.rk = e.newRankPass(u, hc, section, draft || observe != nil) // learned ranker (ranker.go)
-	p.Rows = e.assemblePage(a, key, draft || len(etherSpecs) > 0)
+	p.Rows = e.assemblePage(a, key, draft || pluginPending || len(etherSpecs) > 0)
 	p.HomeDeduped = a.homeDeduped
 	a.rk.publishRows(p.Rows) // feature snapshots for the serve log (ranker.go)
 	for _, r := range p.Rows {
@@ -1098,7 +1111,7 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 			variants[r.HubID] = r.Title
 		}
 	}
-	if ownerVer >= 0 && !draft && observe == nil && len(etherSpecs) == 0 {
+	if cacheable {
 		e.memoPut(key, memoEntry{rows: p.Rows, deduped: p.HomeDeduped})
 	}
 	if stableCardWindow || publishPlexWindow {
@@ -1158,6 +1171,7 @@ type memoKey struct {
 	hour              int // layout schedules have hour windows
 	limit             int
 	rowDefinitions    uint64 // identity of the library page candidate definitions
+	pluginCandidates  uint64 // ordered candidates from live plugin shelves on Home
 	model             uint64
 	chart             uint64
 	layout            uint64

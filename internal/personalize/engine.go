@@ -285,6 +285,7 @@ type Engine struct {
 	closed        bool
 	coldDeadline  time.Time // non-zero after the first cold-model wait starts
 	models        map[int64]*userModel
+	modelUsed     map[int64]time.Time // last request that read a viewer's model
 	pageModels    map[int64]pageModel
 	users         map[int64]core.User
 	lastCtx       map[int64]core.HubContext
@@ -390,7 +391,7 @@ func New(opts Options) (*Engine, error) {
 	e := &Engine{
 		opts: opts, log: opts.Logger, catalog: opts.Catalog, state: opts.State, llm: opts.LLM, trakt: opts.Trakt,
 		store: st, loc: opts.Location, rowKinds: NewRowKindRegistry(),
-		models: map[int64]*userModel{}, users: map[int64]core.User{}, lastCtx: map[int64]core.HubContext{},
+		models: map[int64]*userModel{}, modelUsed: map[int64]time.Time{}, users: map[int64]core.User{}, lastCtx: map[int64]core.HubContext{},
 		flights: map[int64]*flight{}, debounce: map[int64]*time.Timer{}, debounceForce: map[int64]bool{}, owner: map[string]*ownerEntry{}, ownerGood: map[string]ownerGoodEntry{},
 		hubKinds: map[string]string{}, active: map[playKey]*activePlay{}, closedPlays: map[playKey]closedPlay{}, memo: map[memoKey]*memoEntry{},
 		queue: make(chan int64, 1024), events: make(chan state.Event, 4096), deliveries: make(chan deliveredPlay, 256), evSync: make(chan chan struct{}),
@@ -1209,8 +1210,31 @@ const memoTTL = 2 * time.Minute
 const memoMaxEntries = 1024
 const memoMaxBytes = 32 << 20
 
+// modelIdle is how long a viewer's model stays in memory without a request.
+// The next one reads it from the database again.
+const modelIdle = 24 * time.Hour
+
+// dropIdleModelsLocked forgets published models of absent viewers. Changes to
+// the library still rebuild them. Called with e.mu held.
+func (e *Engine) dropIdleModelsLocked(now time.Time) {
+	if e.opts.DB == nil {
+		return
+	}
+	for id, m := range e.models {
+		if id <= 0 || e.flights[id] != nil || m.publishedInputAt.IsZero() {
+			continue
+		}
+		if used, ok := e.modelUsed[id]; !ok {
+			e.modelUsed[id] = now
+		} else if now.Sub(used) >= modelIdle {
+			delete(e.models, id)
+		}
+	}
+}
+
 func (e *Engine) pruneMemos(now time.Time) {
 	e.mu.Lock()
+	e.dropIdleModelsLocked(now)
 	for viewer, selected := range e.pageModels {
 		if selected.minute < now.Unix()/60-1 {
 			delete(e.pageModels, viewer)

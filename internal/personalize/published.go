@@ -123,6 +123,11 @@ func (e *Engine) installPublishedModel(id int64, previous *userModel, known uint
 }
 
 func (e *Engine) readPublishedModel(ctx context.Context, id int64) {
+	if id > 0 && e.opts.DB != nil {
+		e.mu.Lock()
+		e.modelUsed[id] = e.now()
+		e.mu.Unlock()
+	}
 	_, err := reqmemo.Do(ctx, fmt.Sprintf("personalize:published:%p:%d:%t", e, id, id > 0 && wantsTasteDetail(ctx)), func() (*userModel, error) {
 		return e.loadPublishedModel(ctx, id)
 	})

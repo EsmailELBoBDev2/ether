@@ -181,6 +181,11 @@ func postgresSplitPlan(all []migration) map[migrationVersion]postgresSplit {
 		if late[key] || len(deferredPostgresIndexes(m)) != 0 {
 			continue
 		}
+		// A SQLite-only retirement has no PostgreSQL schema dependencies.
+		// Its SQLite DROP names must not keep PostgreSQL builds before listen.
+		if m.retires && len(m.pgIndexDrops) == 0 {
+			continue
+		}
 		if split, ok := postgresSplitOf(m, before[i+1:]); ok {
 			splits[key] = split
 			before[i] = strings.ToLower(split.schema)

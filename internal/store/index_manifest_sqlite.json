@@ -795,6 +795,7 @@
 {"name":"plugin_items_browse","table":"plugin_items","def":"ON plugin_items(library_id, parent_ref, sort_title, item_ref)"},
 {"name":"plugin_items_children_track_order_asc","table":"plugin_items","def":"ON plugin_items(library_id,parent_ref,track_order asc,item_ref asc)"},
 {"name":"plugin_items_children_track_order_desc","table":"plugin_items","def":"ON plugin_items(library_id,parent_ref,track_order desc,item_ref desc)"},
+{"name":"plugin_items_hidden_library","table":"plugin_items","def":"ON plugin_items(library_id) WHERE (item_flags \u0026 2) \u003c\u003e 0"},
 {"name":"plugin_items_idx","table":"plugin_items","def":"ON plugin_items(library_id, idx ASC, item_ref)"},
 {"name":"plugin_items_level_added_asc","table":"plugin_items","def":"ON plugin_items(library_id, level, added_at, item_ref)"},
 {"name":"plugin_items_level_added_desc","table":"plugin_items","def":"ON plugin_items(library_id, level, added_at DESC, item_ref)"},

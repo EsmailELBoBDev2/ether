@@ -129,7 +129,14 @@ export interface LibraryTabPreviewItem {
   year?: number;
   poster?: string;
   posterPath?: string;
-  art?: { role: string; url?: string; blobRef?: string; proxyUrl?: string; width?: number; height?: number }[];
+  art?: {
+    role: string;
+    url?: string;
+    blobRef?: string;
+    proxyUrl?: string;
+    width?: number;
+    height?: number;
+  }[];
 }
 
 export interface LibraryTabPreviewCollection {
@@ -435,7 +442,14 @@ export interface KindItem {
   playable?: boolean;
   childCount?: number;
   leafCount?: number;
-  art?: { role: string; url?: string; blobRef?: string; proxyUrl?: string; width?: number; height?: number }[];
+  art?: {
+    role: string;
+    url?: string;
+    blobRef?: string;
+    proxyUrl?: string;
+    width?: number;
+    height?: number;
+  }[];
   fields?: Record<string, unknown>;
   etag?: string;
 }

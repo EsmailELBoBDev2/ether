@@ -504,8 +504,10 @@ func TestUHDChannelGoesOnAt1080p(t *testing.T) {
 			if noted := !s.uhdFailures.last.IsZero(); noted != tc.dies {
 				t.Errorf("4K failure noted: %v", noted)
 			}
-			if p := s.newLibraryPicture(true, true); p.height != 2160 {
-				t.Errorf("one failure holds the next channel at %dp", p.height)
+			// Not newLibraryPicture: a slow test machine rightly gets the
+			// busy-server picture while this channel falls behind.
+			if s.uhdFailures.paused(time.Now()) {
+				t.Error("one failure pauses 4K for the next channel")
 			}
 			if third, _ := s.libraryPictureFor(broadcastKey{channelID: c.ID}, true); tc.sizes == "1080" && third.height != 1080 {
 				t.Errorf("offers %dp again", third.height)

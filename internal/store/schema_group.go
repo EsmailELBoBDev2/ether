@@ -129,6 +129,9 @@ func dropTurn(ctx context.Context, db *sql.DB, objects []droppedObject) (dropped
 	}
 	_, err = runOnlineStep(ctx, db, func(ctx context.Context, tx *sql.Tx) (bool, error) {
 		began := time.Now()
+		// Writers that queue behind one large drop on a slow machine wait for
+		// it rather than failing at the usual ten seconds.
+		gateOfDB(ctx, db).extendHeld(began.Add(maintenanceHold))
 		for _, o := range objects[:ready] {
 			if dropped > 0 && time.Since(began) > schemaGroupHold {
 				break

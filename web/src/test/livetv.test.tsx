@@ -1099,9 +1099,16 @@ describe("Live TV Stremio plugins", () => {
       kind,
       playlistUrl: kind,
     });
+    const previews = sent(calls, "POST", /\/plugins\/addons\/preview$/);
+    expect(previews).toHaveLength(1);
+    expect(body(previews[0])).toEqual({
+      url: "https://tv.example/cfg/manifest.json",
+      lan: false,
+    });
     expect(body(sent(calls, "POST", /\/plugins\/addons$/)[0])).toEqual({
       url: "https://tv.example/cfg/manifest.json",
       roles: ["livetv_channels"],
+      lan: false,
     });
     expect(await screen.findByText("Channels come from Sports TV.", {}, WAIT)).toBeInTheDocument();
   });

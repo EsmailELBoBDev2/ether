@@ -35,7 +35,7 @@ export function databaseStatusHealth(value: unknown): {
   const upgrade = isPlainObject(db.upgrade) ? db.upgrade : null;
   const failed = Array.isArray(upgrade?.failed) ? upgrade.failed : [];
   const updateStuck =
-    health?.level === "warn" &&
+    (health?.level === "warn" || health?.level === "error") &&
     failed.some((line) => typeof line === "string" && health.details.includes(line));
   // With an update running, an "ok" line is always the health drawer's "Finishing update".
   const updateFinishing = upgrade !== null && health?.level === "ok";
@@ -209,16 +209,18 @@ export function DatabaseCheck({ status }: { status: DatabaseStatus }) {
               <AlertDescription>
                 <p className="font-medium">{health?.summary}</p>
                 {db.clustered === true || updateStuck
-                  ? health?.details.map((line, i) => (
-                      <p
-                        className={
-                          updateStuck ? "break-words text-xs text-fg-muted" : "break-words"
-                        }
-                        key={i}
-                      >
-                        {line}
-                      </p>
-                    ))
+                  ? health?.details
+                      .filter((line) => !issue || !findings.includes(line))
+                      .map((line, i) => (
+                        <p
+                          className={
+                            updateStuck ? "break-words text-xs text-fg-muted" : "break-words"
+                          }
+                          key={i}
+                        >
+                          {line}
+                        </p>
+                      ))
                   : null}
                 {updateStuck && health?.note ? (
                   <p className="text-xs text-fg-subtle">{health.note}</p>

@@ -438,7 +438,7 @@ func validVariantPath(path string) bool {
 		return true
 	}
 	u, err := url.Parse(path)
-	return err == nil && u.Scheme == "https" && u.Host == "artworks.thetvdb.com" &&
+	return err == nil && u.Scheme == "https" && (u.Host == "artworks.thetvdb.com" || u.Host == "assets.fanart.tv") &&
 		u.User == nil && !u.ForceQuery && u.RawQuery == "" && u.Fragment == "" && u.Path != ""
 }
 

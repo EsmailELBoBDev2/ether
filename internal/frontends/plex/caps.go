@@ -202,7 +202,7 @@ func (s *Server) declaredCaps(pr *Request) frontend.ClientCaps {
 
 // profileExtraEvidence records affirmative codec/HDR claims and HDR denials
 // from X-Plex-Client-Profile-Extra. Omission is not support: listing hevc
-// alone never implies HDR10 (Braedon review of #136).
+// alone never implies HDR10 (review of #136).
 type profileExtraEvidence struct {
 	affirmativeHEVC        bool
 	affirmativeHDR10       bool // bitDepth>=10 and/or colorTrc allow-list includes smpte2084/arib-std-b67

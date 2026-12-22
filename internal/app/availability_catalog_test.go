@@ -2,14 +2,11 @@ package app
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -460,74 +457,6 @@ func TestAvailabilityCatalogFirstCharacterMatchesBrowse(t *testing.T) {
 			t.Fatalf("waiting page included visible %q", item.Title)
 		}
 	}
-
-	t.Run("LabCatalogReadOnly", func(t *testing.T) {
-		const labPath = "/Users/braedonsaunders/.bb/thread-storage/thr_sm7nri5zya/local-prism/data/ether.db"
-		if _, err := os.Stat(labPath); err != nil {
-			t.Skipf("lab db not present: %v", err)
-		}
-		roDB, err := sql.Open("sqlite", "file:"+labPath+"?mode=ro&_query_only=1")
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer roDB.Close()
-
-		labCfg := config.Defaults(t.TempDir())
-		labCfg.Catalog = config.Catalog{
-			Exclusions: []core.LibraryExclusion{{
-				Name:      "Foreign",
-				MediaType: "movie",
-				Match:     "all",
-				Rules: []core.CollectionRule{
-					{Field: "country", Op: "in", Value: json.RawMessage(`["IN","JP","CN"]`)},
-				},
-			}},
-		}
-		labCfg.Usenet.Providers = []config.UsenetProvider{{Host: "fake", Enabled: true}}
-		labCat, err := catalog.New(roDB, nil, labCfg.Catalog, slog.New(slog.DiscardHandler), catalog.WithLibraryPolicies(catalog.LibraryPolicies{MovieRules: labCfg.Catalog.Exclusions}))
-		if err != nil {
-			t.Fatal(err)
-		}
-		labAvail, err := availability.New(availability.Deps{
-			DB:        roDB,
-			Config:    func() config.Config { return labCfg },
-			Feeds:     premiereNoNetwork{t: t},
-			Catalog:   labCat,
-			Validator: r,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		labWrapped := &availabilityCatalog{Catalog: labCat, availability: labAvail}
-
-		fc, err := labWrapped.FacetFilter(ctx, core.Filter{Type: core.TypeMovie}, "firstCharacter")
-		if err != nil {
-			t.Fatal(err)
-		}
-		cum := 0
-		for _, b := range fc {
-			if b.Key == "~" {
-				continue
-			}
-			p, err := labWrapped.Browse(ctx, core.BrowseQuery{
-				Filter: core.Filter{Type: core.TypeMovie},
-				Sort:   core.SortTitle,
-				Offset: cum,
-				Limit:  1,
-			})
-			if err != nil || len(p.Items) != 1 {
-				t.Fatalf("bucket %s offset %d: %v (items=%d)", b.Title, cum, err, len(p.Items))
-			}
-			got := p.Items[0]
-			if b.Title == "A" && got.Title != "A" {
-				t.Fatalf("bucket A at offset %d landed on %q (want \"A\")", cum, got.Title)
-			}
-			if b.Title != "#" && !strings.HasPrefix(strings.ToLower(got.SortTitle), strings.ToLower(b.Title)) {
-				t.Fatalf("bucket %s at offset %d landed on %q (sort %q)", b.Title, cum, got.Title, got.SortTitle)
-			}
-			cum += b.Count
-		}
-	})
 }
 
 func TestMovieFeedGateRefreshesMediaBrowserRoot(t *testing.T) {

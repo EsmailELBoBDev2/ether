@@ -691,7 +691,8 @@ func TestPickedTierSlotFailsOverWithinTierAndStepsDownNeverUp(t *testing.T) {
 		caps.Protocol = "vela"
 		slot4K := versionSlot{Kind: "tier", Height: 2160}.id()
 		res, err := svc.Resolve(ctx, core.ResolveRequest{Title: matrixTitle(), Client: caps, Prefer: slot4K})
-		if err != nil || res == nil || res.Release.Info.Height != 1080 || res.AutoSelectionReason != core.AutoSourceBelow4K {
+		if err != nil || res == nil || res.Release.Info.Height != 1080 || res.AutoSelectionReason != core.AutoSourceBelow4K ||
+			res.QualityFallback == "" || res.MatchesVersion(slot4K) {
 			t.Fatalf("Resolve(Vela 4K step-down) = %+v, %v", res, err)
 		}
 	})
@@ -755,12 +756,15 @@ func TestVersionSlotHonorsIssuedReleaseAfterRerank(t *testing.T) {
 	shown := rel("issued", "The.Signal.1999.1080p.BDRemux.DV.HEVC.Eng.Jpn.DDP-GRP", 17000)
 	equivalent := rel("equivalent", "The.Signal.1999.1080p.WEB-DL.DV.HEVC.Jpn.DDP-PEER", 5000)
 	for _, tc := range []struct {
-		name string
-		want string
+		name     string
+		want     string
+		protocol core.Protocol
 	}{
-		{"issued release opens first", shown.ID},
-		{"equivalent release preserves selected audio", equivalent.ID},
-		{"no equivalent release", ""},
+		{"issued release opens first", shown.ID, ""},
+		{"equivalent release preserves selected audio", equivalent.ID, ""},
+		{"no equivalent release", "", ""},
+		{"Vela retries an equivalent release from its issued handle", equivalent.ID, "vela"},
+		{"Vela keeps the issued label when no equivalent release is available", "", "vela"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := testCfg()
@@ -784,7 +788,9 @@ func TestVersionSlotHonorsIssuedReleaseAfterRerank(t *testing.T) {
 			}
 			svc := New(&fakeIndexer{releases: releases}, health, nil, cfg, Options{})
 			defer svc.Close()
-			req := core.ResolveRequest{Title: matrixTitle(), Client: appleTVCaps(), Prefer: versionSlot{Kind: "tier", Height: 1080}.id()}
+			caps := appleTVCaps()
+			caps.Protocol = tc.protocol
+			req := core.ResolveRequest{Title: matrixTitle(), Client: caps, Prefer: versionSlot{Kind: "tier", Height: 1080}.id()}
 			offer := core.ReleaseVariant{Release: shown, Label: "1080p Dolby Vision Remux"}
 			ctx := core.WithVersionVariantOffer(t.Context(), req.Prefer, offer, "ja")
 			if tc.want != shown.ID {

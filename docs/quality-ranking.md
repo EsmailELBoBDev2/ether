@@ -278,8 +278,6 @@ snapshot; they were not caused by soft minimums.
 
 ## Decisions
 
-Owner decisions on this design (v0.3.6):
-
 1. **Gates before Prefer rules:** approved as built (G1–G3 rank before
    everything, Prefer rules are scored formats).
 2. **Season packs first for episodes:** rejected. Sonarr's season-pack,
@@ -400,7 +398,7 @@ validate through the canonical config validator before proposing):
 Ether uses the Plex client's `X-Plex-Model` to identify Apple TV HD
 (`AppleTV5,3`, also reported as `5,3` by Plex for Apple TV). Its built-in
 `apple-tv-hd` playback and policy records default to 1080p SDR.
-**Playback › Devices** lists separate Apple TV HD and Apple TV 4K profiles,
+**Playback › App compatibility** lists separate Apple TV HD and Apple TV 4K profiles,
 and shows the reported model for seen devices when available.
 
 The 4K row keeps the quality rule type ID `Apple TV`. Rules using that ID

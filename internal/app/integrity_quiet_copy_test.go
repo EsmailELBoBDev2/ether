@@ -33,9 +33,11 @@ func TestQuietSQLiteUpgradeFinishesTableCopyBeforeIntegrityCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	const titles = 12003
+	// Their year is known: the job that looks it up would write every title
+	// while the copy runs, and the copy follows each write.
 	if _, err := db.ExecContext(ctx, `WITH RECURSIVE rows(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM rows WHERE n<?)
-		INSERT INTO catalog_titles(key,type,title,imdb,tvdb)
-		SELECT n,'movie','Quiet upgrade title '||n,printf('tt%010d',n),n FROM rows`, titles); err != nil {
+		INSERT INTO catalog_titles(key,type,title,imdb,tvdb,year_source)
+		SELECT n,'movie','Quiet upgrade title '||n,printf('tt%010d',n),n,'tmdb' FROM rows`, titles); err != nil {
 		t.Fatal(err)
 	}
 	// Leave enough free pages to survive allocations made by the index copy.

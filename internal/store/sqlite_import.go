@@ -267,9 +267,8 @@ func sqliteImportDataShape(sqlText string) bool {
 	first = strings.ToUpper(first)
 	insert := first == "INSERT" || first == "REPLACE"
 	var target string
-	var selected, values, from, fromTables bool
-	var relations, depth int
-	var commas [sqliteImportMaxExprDepth + 1]int
+	var selected, values, from, fromTables, topLevelList bool
+	var relations, depth, listItems int
 	readSource := func() bool {
 		relations++
 		table := tokens.table()
@@ -282,7 +281,9 @@ func sqliteImportDataShape(sqlText string) bool {
 				return false
 			}
 			depth++
-			commas[depth] = 0
+			// Count the first item, even in a single-item list. This also
+			// conservatively counts parentheses used to group expressions.
+			listItems++
 		case ")":
 			depth--
 		case "INTO":
@@ -326,10 +327,11 @@ func sqliteImportDataShape(sqlText string) bool {
 					return false
 				}
 			} else {
-				commas[depth]++
-				if commas[depth] >= sqliteImportMaxListItems {
-					return false
+				if depth == 0 && !topLevelList {
+					topLevelList = true
+					listItems++ // The first item of an unparenthesized list.
 				}
+				listItems++
 			}
 		case "WHERE", "LIMIT":
 			if depth == 0 {
@@ -343,6 +345,9 @@ func sqliteImportDataShape(sqlText string) bool {
 			}
 		case "WITH", "RETURNING", "ORDER", "GROUP", "WINDOW", "OVER",
 			"UNION", "INTERSECT", "EXCEPT", "JOIN", "DISTINCT", "HAVING":
+			return false
+		}
+		if listItems > sqliteImportMaxListItems {
 			return false
 		}
 	}

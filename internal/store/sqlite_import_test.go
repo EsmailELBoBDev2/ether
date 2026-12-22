@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -152,5 +153,17 @@ func TestSQLiteDataImportBoundsStatementLength(t *testing.T) {
 		return nil
 	}); err == nil {
 		t.Fatal("oversized statement was accepted")
+	}
+}
+
+func TestSQLiteImportCountsListsAcrossOneStatement(t *testing.T) {
+	list := func(size int) string { return strings.Repeat("'fixture',", size-1) + "'last'" }
+	const update = "UPDATE items SET name = 'selected' WHERE name IN (%s) OR name IN (%s);"
+	half := sqliteImportMaxListItems / 2
+	if !sqliteImportDataShape(fmt.Sprintf(update, list(half), list(half))) {
+		t.Fatal("two short lists at the statement limit were refused")
+	}
+	if sqliteImportDataShape(fmt.Sprintf(update, list(half), list(half+1))) {
+		t.Fatal("two short lists exceeded the statement limit")
 	}
 }

@@ -179,7 +179,9 @@ linux    plex-q-z-smart-playlists           20m      ./internal/frontends/plex/.
 linux    catalog-a-c                        20m      ./internal/catalog             ^Test[A-C]  Large
 linux    catalog-d-h                        20m      ./internal/catalog             ^Test[D-H]  Large
 linux    catalog-i-r                        20m      ./internal/catalog             ^Test[I-R]  Large|^TestPlexOnDeckWindowMatchesWholeHistory$
-linux    catalog-s-z                        20m      ./internal/catalog             -           ^Test[A-R]|Large|^TestSearch(QualityGate|GateWriteSnapshot)$
+# Run 51091354497 needed about 25 minutes for the 88 stop points of
+# TestStoredSearchFillMatchesLiveWrites under the race detector.
+linux    catalog-s-z                        40m      ./internal/catalog             -           ^Test[A-R]|Large|^TestSearch(QualityGate|GateWriteSnapshot)$
 linux    catalog-plex-history               20m      ./internal/catalog             ^TestPlexOnDeckWindowMatchesWholeHistory$  -
 linux    catalog-large                      custom   ./internal/catalog             Large|^TestSearchQualityGate$|^TestSearchGateWriteSnapshot$  -
 

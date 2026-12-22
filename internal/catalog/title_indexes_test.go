@@ -91,4 +91,15 @@ INSERT INTO catalog_titles(key,type,title,show_key,season,episode,released_ts,fe
 		t.Errorf("a hint names a dropped index: %q", hint)
 	}
 	count("with two of them")
+	// One of that name that cannot answer the query.
+	if _, err := c.db.ExecContext(ctx, `CREATE INDEX catalog_titles_episode_counts ON catalog_titles(show_key) WHERE type='movie'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.LoadTitleIndexes(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := queryAiredCounts(ctx, c.db, c.db, time.Now(), []core.RatingKey{show}, c.oldIndexedBy); err == nil {
+		t.Fatal("the index answers the query; the fixture no longer exercises the second try")
+	}
+	count("with one that does not fit")
 }

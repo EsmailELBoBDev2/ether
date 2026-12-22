@@ -225,7 +225,8 @@ func (c *Catalog) loadAiredCounts(ctx context.Context, now time.Time, keys []cor
 // read every season of the catalogue for a few shows, and each Home waits for it.
 func (c *Catalog) queryAiredCounts(ctx context.Context, reader *sql.DB, now time.Time, showKeys []core.RatingKey) (airedResult, error) {
 	result, err := queryAiredCounts(ctx, c.db, reader, now, showKeys, c.oldIndexedBy)
-	if err != nil && c.titleIndexesOld.Load() != nil && strings.Contains(err.Error(), "no such index") {
+	if err != nil && c.titleIndexesOld.Load() != nil &&
+		(strings.Contains(err.Error(), "no such index") || strings.Contains(err.Error(), "no query solution")) {
 		return queryAiredCounts(ctx, c.db, reader, now, showKeys, nil)
 	}
 	return result, err

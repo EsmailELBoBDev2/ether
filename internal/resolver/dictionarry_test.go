@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -349,6 +350,27 @@ func TestDictionarryRejectsUnsafeSQLAndDuplicateOps(t *testing.T) {
 	dupSeq["ops/1.duplicate.sql"] = `INSERT INTO tags (name) VALUES ('dup');`
 	if _, err := compileDictionarryArchive(context.Background(), buildDictionarryTarGz(t, dupSeq)); !errors.Is(err, ErrDictionarryUnavailable) {
 		t.Fatalf("expected duplicate sequence rejection, got %v", err)
+	}
+}
+
+func TestDictionarryRejectsIncompleteCatalogs(t *testing.T) {
+	var profiles strings.Builder
+	for i := 0; i < dictionarryMaxProfiles; i++ {
+		fmt.Fprintf(&profiles, "INSERT INTO quality_profiles (name) VALUES ('Fixture %d');\n", i)
+	}
+	for _, tc := range []struct{ name, operation, want string }{
+		{"invalid column type", "UPDATE quality_profiles SET upgrades_allowed = 'invalid' WHERE name = '1080p Efficient';", "read profiles"},
+		{"oversized field", "UPDATE quality_profiles SET description = '" + strings.Repeat("x", dictionarryMaxCatalogField+1) + "';", "catalog text exceeds"},
+		{"too many profiles", profiles.String(), "profiles exceeds"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			files := dictionarryTestFiles()
+			files["ops/2.fixture.sql"] = tc.operation
+			got, err := compileDictionarryArchive(t.Context(), buildDictionarryTarGz(t, files))
+			if got != nil || !errors.Is(err, ErrDictionarryUnavailable) || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("catalog returned=%t error=%v, want %q", got != nil, err, tc.want)
+			}
+		})
 	}
 }
 

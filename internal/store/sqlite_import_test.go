@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	sqlite3 "modernc.org/sqlite/lib"
@@ -74,18 +75,61 @@ func TestSQLiteDataImportUsesNativePolicy(t *testing.T) {
 func TestSQLiteDataImportHasAnAggregateInstructionBudget(t *testing.T) {
 	ctx := t.Context()
 	const schema = `CREATE TABLE items (name TEXT);`
-	const finiteRead = `
-		WITH RECURSIVE nums(n) AS (
-			VALUES(1) UNION ALL SELECT n+1 FROM nums WHERE n < 30
-		)
-		SELECT sum(n) FROM nums
-	`
-	const steps = 20
+	const insert = `INSERT INTO items VALUES ('example');`
+	const steps = 65
 	read := func(*sql.Conn) error { return nil }
-	if err := withSQLiteDataImport(ctx, schema, []string{finiteRead}, steps, read); err != nil {
+	if err := withSQLiteDataImport(ctx, schema, []string{insert}, steps, read); err != nil {
 		t.Fatalf("one normal query was refused: %v", err)
 	}
-	if err := withSQLiteDataImport(ctx, schema, slices.Repeat([]string{finiteRead}, 20), steps, read); !errors.Is(err, errSQLiteImportBudget) {
-		t.Fatalf("repeated queries exceeded the aggregate budget: %v", err)
+	for _, batch := range [][]string{slices.Repeat([]string{insert}, 20), {strings.Repeat(insert, 20)}} {
+		if err := withSQLiteDataImport(ctx, schema, batch, steps, read); !errors.Is(err, errSQLiteImportBudget) {
+			t.Fatalf("short operations bypassed the aggregate budget: %v", err)
+		}
+	}
+}
+
+func TestSQLiteDataImportBoundsOperationShape(t *testing.T) {
+	ctx := t.Context()
+	const schema = `
+		CREATE TABLE items (name TEXT);
+		CREATE TABLE labels (name TEXT UNIQUE);
+		CREATE TABLE kinds (name TEXT UNIQUE);
+		INSERT INTO labels VALUES ('source');
+		INSERT INTO kinds VALUES ('lookup');
+	`
+	// Keywords inside inert values, quoted column names and comments
+	// remain valid, as do constant multi-row VALUES.
+	normal := "INSERT INTO [items] (\"name\") VALUES ('order'), ('owner''s copy'); /* ordinary select comment */"
+	lookup := `INSERT INTO items SELECT label.name FROM labels label, kinds kind WHERE kind.name = 'lookup';`
+	if err := WithSQLiteDataImport(ctx, schema, []string{normal, lookup}, func(conn *sql.Conn) error {
+		var count int
+		if err := conn.QueryRowContext(ctx, "SELECT count(*) FROM items").Scan(&count); err != nil {
+			return err
+		}
+		if count != 3 {
+			t.Fatalf("imported %d rows, want 3", count)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, operation string
+		expected        error
+	}{
+		{"same-table source", "INSERT INTO items SELECT name FROM items;", errSQLiteImportShape},
+		{"sorted lookup", "INSERT INTO items SELECT name FROM labels ORDER BY name;", errSQLiteImportShape},
+		{"return rows", "INSERT INTO items VALUES ('label') RETURNING name;", errSQLiteImportRows},
+		{"unclosed transaction", "BEGIN; INSERT INTO items VALUES ('label');", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result := WithSQLiteDataImport(ctx, schema, []string{tc.operation}, func(*sql.Conn) error {
+				t.Fatal("read ran after rejected operation")
+				return nil
+			})
+			if result == nil || tc.expected != nil && !errors.Is(result, tc.expected) {
+				t.Fatalf("operation returned %v, want rejection", result)
+			}
+		})
 	}
 }

@@ -454,276 +454,330 @@ type dictionarryQualityItem struct {
 	members []string
 }
 
+const (
+	dictionarryMaxProfiles     = 128
+	dictionarryMaxFormats      = 2048
+	dictionarryMaxCatalogRows  = 48_000
+	dictionarryMaxCatalogBytes = 12 << 20
+	dictionarryMaxCatalogField = 16 << 10
+)
+
+type dictionarryReader struct {
+	ctx         context.Context
+	db          *sql.Conn
+	rows, bytes int
+}
+
+// read gives each fixed select a SQL limit as well as a Go-side count.
+// The extra row distinguishes a complete result from a truncated one.
+func (r *dictionarryReader) read(label, query string, limit int, scan func(*sql.Rows) error, args ...any) (err error) {
+	limit = min(limit, dictionarryMaxCatalogRows-r.rows)
+	rows, err := r.db.QueryContext(r.ctx, query+" LIMIT ?", append(args, limit+1)...)
+	if err != nil {
+		return fmt.Errorf("query %s: %w", label, err)
+	}
+	defer func() { err = errors.Join(err, rows.Close()) }()
+	for rows.Next() {
+		if err := r.ctx.Err(); err != nil {
+			return err
+		}
+		if limit == 0 {
+			return fmt.Errorf("%s exceeds its catalog row limit", label)
+		}
+		limit--
+		r.rows++
+		if err := scan(rows); err != nil {
+			return fmt.Errorf("read %s: %w", label, err)
+		}
+	}
+	return rows.Err()
+}
+
+func (r *dictionarryReader) scan(rows *sql.Rows, dst ...any) error {
+	if err := rows.Scan(dst...); err != nil {
+		// Conversion errors can include arbitrary database text.
+		return errors.New("invalid catalog row")
+	}
+	for _, value := range dst {
+		if text, ok := value.(*string); ok {
+			if len(*text) > dictionarryMaxCatalogField {
+				return errors.New("catalog text exceeds its size limit")
+			}
+			if err := r.charge(len(*text)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// charge also bounds data copied into derived profiles and format conditions.
+func (r *dictionarryReader) charge(n int) error {
+	if err := r.ctx.Err(); err != nil {
+		return err
+	}
+	if n > dictionarryMaxCatalogBytes-r.bytes {
+		return errors.New("catalog exceeds its expansion limit")
+	}
+	r.bytes += n
+	return nil
+}
+
 func extractDictionarryCatalog(ctx context.Context, db *sql.Conn, dbID string) (*dictionarryCatalog, error) {
-	// 1. Load quality_api_mappings: app -> canonical quality_name -> api_name.
-	apiNames := map[string]map[string]string{
-		AppRadarr: {},
-		AppSonarr: {},
-	}
-	qRows, err := db.QueryContext(ctx, `SELECT quality_name, arr_type, api_name FROM quality_api_mappings`)
-	if err != nil {
-		return nil, fmt.Errorf("%w: query quality mappings: %v", ErrDictionarryUnavailable, err)
-	}
-	for qRows.Next() {
-		var qn, app, api string
-		if err := qRows.Scan(&qn, &app, &api); err != nil {
-			qRows.Close()
-			return nil, err
+	r := dictionarryReader{ctx: ctx, db: db}
+	apps := []string{AppRadarr, AppSonarr}
+	apiNames := map[string]map[string]string{AppRadarr: {}, AppSonarr: {}}
+	if err := r.read("quality mappings", "SELECT quality_name, arr_type, api_name FROM quality_api_mappings", 512, func(rows *sql.Rows) error {
+		var name, app, api string
+		if err := r.scan(rows, &name, &app, &api); err != nil {
+			return err
 		}
-		if m, ok := apiNames[app]; ok {
-			m[qn] = api
+		if m := apiNames[app]; m != nil {
+			m[name] = api
 		}
-	}
-	qRows.Close()
-
-	// 2. Load profiles.
-	pRows, err := db.QueryContext(ctx, `
-		SELECT name, COALESCE(description, ''), upgrades_allowed, minimum_custom_format_score, upgrade_until_score, upgrade_score_increment
-		FROM quality_profiles
-		ORDER BY name
-	`)
-	if err != nil {
-		return nil, fmt.Errorf("%w: query profiles: %v", ErrDictionarryUnavailable, err)
-	}
-	var profiles []dictionarryProfileRow
-	for pRows.Next() {
-		var p dictionarryProfileRow
-		var up int
-		if err := pRows.Scan(&p.name, &p.description, &up, &p.minScore, &p.cutoffScore, &p.incrementScore); err != nil {
-			pRows.Close()
-			return nil, err
-		}
-		p.upgradesAllowed = up != 0
-		profiles = append(profiles, p)
-	}
-	pRows.Close()
-	if len(profiles) == 0 {
-		return nil, fmt.Errorf("%w: no quality profiles found", ErrDictionarryUnavailable)
-	}
-
-	// 3. Load tags and language rules per profile.
-	for i := range profiles {
-		p := &profiles[i]
-		tRows, err := db.QueryContext(ctx, `SELECT tag_name FROM quality_profile_tags WHERE quality_profile_name = ? ORDER BY tag_name`, p.name)
-		if err == nil {
-			for tRows.Next() {
-				var tag string
-				if tRows.Scan(&tag) == nil {
-					p.tags = append(p.tags, tag)
-				}
-			}
-			tRows.Close()
-		}
-		lRows, err := db.QueryContext(ctx, `SELECT language_name, type FROM quality_profile_languages WHERE quality_profile_name = ? ORDER BY language_name`, p.name)
-		if err == nil {
-			for lRows.Next() {
-				var lr dictionarryLangRule
-				if lRows.Scan(&lr.name, &lr.kind) == nil {
-					p.languages = append(p.languages, lr)
-				}
-			}
-			lRows.Close()
-		}
-	}
-
-	// 4. Load custom format scores per profile and app:
-	// profileScores[app][profileName][cfName] = score.
-	// An app-specific row ('radarr' or 'sonarr') overrides an 'all' row.
-	profileScores := map[string]map[string]map[string]int{
-		AppRadarr: {},
-		AppSonarr: {},
-	}
-	for _, p := range profiles {
-		profileScores[AppRadarr][p.name] = map[string]int{}
-		profileScores[AppSonarr][p.name] = map[string]int{}
-	}
-	sRows, err := db.QueryContext(ctx, `
-		SELECT quality_profile_name, custom_format_name, arr_type, score
-		FROM quality_profile_custom_formats
-		ORDER BY CASE WHEN arr_type = 'all' THEN 0 ELSE 1 END
-	`)
-	if err != nil {
-		return nil, fmt.Errorf("%w: query profile custom formats: %v", ErrDictionarryUnavailable, err)
-	}
-	for sRows.Next() {
-		var profName, cfName, arrType string
-		var score int
-		if err := sRows.Scan(&profName, &cfName, &arrType, &score); err != nil {
-			sRows.Close()
-			return nil, err
-		}
-		switch arrType {
-		case "all":
-			if m, ok := profileScores[AppRadarr][profName]; ok {
-				m[cfName] = score
-			}
-			if m, ok := profileScores[AppSonarr][profName]; ok {
-				m[cfName] = score
-			}
-		case AppRadarr, AppSonarr:
-			if m, ok := profileScores[arrType][profName]; ok {
-				m[cfName] = score
-			}
-		}
-	}
-	sRows.Close()
-
-	// 5. Allocate IDs from all source names before compiling either app. A
-	// profile's subset must not decide which colliding name keeps an ID.
-	nameRows, err := db.QueryContext(ctx, `SELECT name FROM custom_formats ORDER BY name`)
-	if err != nil {
-		return nil, fmt.Errorf("%w: query format names: %v", ErrDictionarryUnavailable, err)
-	}
-	var formatNames []string
-	for nameRows.Next() {
-		var name string
-		if err := nameRows.Scan(&name); err != nil {
-			nameRows.Close()
-			return nil, err
-		}
-		formatNames = append(formatNames, name)
-	}
-	if err := nameRows.Err(); err != nil {
-		nameRows.Close()
+		return nil
+	}); err != nil {
 		return nil, err
 	}
-	nameRows.Close()
-	formatIDs := map[string]map[string]string{}
-	for _, app := range []string{AppRadarr, AppSonarr} {
-		formatIDs[app], _ = dictionarryIDs(dictionarryPrefix(dbID, app), formatNames)
-	}
 
-	// Compile custom formats for both apps.
-	formats := map[string]map[string]core.CustomFormat{
-		AppRadarr: {},
-		AppSonarr: {},
-	}
-	for _, app := range []string{AppRadarr, AppSonarr} {
-		cfMap, err := extractDictionarryFormats(ctx, db, app, profileScores[app], formatIDs[app])
-		if err != nil {
-			return nil, err
+	profileNames := []string{}
+	profiles := map[string]*dictionarryProfileRow{}
+	if err := r.read("profiles", `
+        SELECT name, COALESCE(description, ''), upgrades_allowed, minimum_custom_format_score, upgrade_until_score, upgrade_score_increment
+        FROM quality_profiles ORDER BY name
+    `, dictionarryMaxProfiles, func(rows *sql.Rows) error {
+		p := new(dictionarryProfileRow)
+		var upgrades int
+		if err := r.scan(rows, &p.name, &p.description, &upgrades, &p.minScore, &p.cutoffScore, &p.incrementScore); err != nil {
+			return err
 		}
-		formats[app] = cfMap
+		p.upgradesAllowed = upgrades != 0
+		profiles[p.name] = p
+		profileNames = append(profileNames, p.name)
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	if len(profiles) == 0 {
+		return nil, errors.New("no quality profiles found")
 	}
 
-	// 6. Build per-app profile summaries and QualityImport structs.
-	profileNames := make([]string, 0, len(profiles))
-	for _, p := range profiles {
-		profileNames = append(profileNames, p.name)
+	if err := r.read("profile tags", "SELECT quality_profile_name, tag_name FROM quality_profile_tags ORDER BY quality_profile_name, tag_name", 4096, func(rows *sql.Rows) error {
+		var name, tag string
+		if err := r.scan(rows, &name, &tag); err != nil {
+			return err
+		}
+		p := profiles[name]
+		if p == nil || len(p.tags) >= 128 {
+			return errors.New("invalid profile tags")
+		}
+		p.tags = append(p.tags, tag)
+		return nil
+	}); err != nil {
+		return nil, err
 	}
-	profileIDs, ambiguousIDs := dictionarryIDs("", profileNames)
+	if err := r.read("profile languages", "SELECT quality_profile_name, language_name, type FROM quality_profile_languages ORDER BY quality_profile_name, language_name", 4096, func(rows *sql.Rows) error {
+		var name string
+		var rule dictionarryLangRule
+		if err := r.scan(rows, &name, &rule.name, &rule.kind); err != nil {
+			return err
+		}
+		p := profiles[name]
+		if p == nil || len(p.languages) >= 128 {
+			return errors.New("invalid profile languages")
+		}
+		p.languages = append(p.languages, rule)
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+
+	// Each row updates one or both apps. App-specific scores override 'all'.
+	profileScores := map[string]map[string]map[string]int{AppRadarr: {}, AppSonarr: {}}
+	if err := r.read("profile format scores", `
+        SELECT quality_profile_name, custom_format_name, arr_type, score FROM quality_profile_custom_formats
+        ORDER BY CASE WHEN arr_type = 'all' THEN 0 ELSE 1 END
+    `, 16_384, func(rows *sql.Rows) error {
+		var profile, format, app string
+		var score int
+		if err := r.scan(rows, &profile, &format, &app, &score); err != nil {
+			return err
+		}
+		for _, want := range apps {
+			if app != "all" && app != want {
+				continue
+			}
+			scores := profileScores[want][profile]
+			if scores == nil {
+				scores = map[string]int{}
+				profileScores[want][profile] = scores
+			}
+			scores[format] = score
+			if len(scores) > 1000 {
+				return errors.New("too many scores in profile")
+			}
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+
+	// Allocate IDs from the full source names so collisions never depend on
+	// which profiles reference a format.
+	var formatNames []string
+	if err := r.read("format names", "SELECT name FROM custom_formats ORDER BY name", dictionarryMaxFormats, func(rows *sql.Rows) error {
+		var name string
+		if err := r.scan(rows, &name); err != nil {
+			return err
+		}
+		formatNames = append(formatNames, name)
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	regexes := map[string]string{}
+	if err := r.read("format patterns", "SELECT name, pattern FROM regular_expressions", 4096, func(rows *sql.Rows) error {
+		var name, pattern string
+		if err := r.scan(rows, &name, &pattern); err != nil {
+			return err
+		}
+		regexes[name] = pattern
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+
+	qualities, err := r.qualities()
+	if err != nil {
+		return nil, err
+	}
+	profileIDs, ambiguousIDs, err := dictionarryIDs(ctx, "", profileNames)
+	if err != nil {
+		return nil, err
+	}
 	cat := &dictionarryCatalog{
 		profiles:     map[string][]TrashProfile{AppRadarr: {}, AppSonarr: {}},
 		imports:      map[string]map[string]QualityImport{AppRadarr: {}, AppSonarr: {}},
 		byName:       map[string]map[string]string{AppRadarr: {}, AppSonarr: {}},
 		byFoldedName: map[string]map[string]string{AppRadarr: {}, AppSonarr: {}},
 		ambiguousIDs: ambiguousIDs,
-		formats:      formats,
+		formats:      map[string]map[string]core.CustomFormat{},
 	}
-
-	for _, p := range profiles {
-		qItems, err := extractDictionarryQualities(ctx, db, p.name)
+	for _, app := range apps {
+		formatIDs, _, err := dictionarryIDs(ctx, dictionarryPrefix(dbID, app), formatNames)
 		if err != nil {
 			return nil, err
 		}
-		id := profileIDs[p.name]
-		desc := cleanDictionarryDescription(p.description)
-		group := dictionarryProfileGroup(p.name, p.tags)
-
-		for _, app := range []string{AppRadarr, AppSonarr} {
-			imp, ok := buildDictionarryImport(dbID, app, id, p, qItems, apiNames[app], profileScores[app][p.name], formatIDs[app])
+		// Walk each score once. Profiles arrive in name order, so the first
+		// profile to score a format supplies its existing default score.
+		byFormat := map[string]map[string]int{}
+		for _, name := range profileNames {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			for format, score := range profileScores[app][name] {
+				if err := r.charge(len(name) + len(format) + 16); err != nil {
+					return nil, err
+				}
+				scores := byFormat[format]
+				if scores == nil {
+					scores = map[string]int{"default": score}
+					byFormat[format] = scores
+				}
+				scores[name] = score
+			}
+		}
+		cat.formats[app], err = r.formats(app, regexes, byFormat, formatIDs)
+		if err != nil {
+			return nil, err
+		}
+		for _, name := range profileNames {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			p := profiles[name]
+			id := profileIDs[name]
+			imp, ok, err := r.buildImport(dbID, app, id, *p, qualities[name], apiNames[app], profileScores[app][name], formatIDs)
+			if err != nil {
+				return nil, err
+			}
 			if !ok {
 				continue
 			}
-			summary := TrashProfile{
-				ID:          id,
-				TrashID:     imp.TrashID,
-				Name:        p.name,
-				Description: desc,
-				Group:       group,
-				URL:         "https://dictionarry.dev",
-				Formats:     len(imp.FormatIDs),
-			}
-			cat.profiles[app] = append(cat.profiles[app], summary)
+			cat.profiles[app] = append(cat.profiles[app], TrashProfile{
+				ID: id, TrashID: imp.TrashID, Name: name, Description: cleanDictionarryDescription(p.description),
+				Group: dictionarryProfileGroup(name, p.tags), URL: "https://dictionarry.dev", Formats: len(imp.FormatIDs),
+			})
 			cat.imports[app][id] = imp
-			cat.byName[app][p.name] = id
-			folded := strings.ToLower(p.name)
+			cat.byName[app][name] = id
+			folded := strings.ToLower(name)
 			if _, exists := cat.byFoldedName[app][folded]; exists {
-				cat.byFoldedName[app][folded] = ""
-			} else {
-				cat.byFoldedName[app][folded] = id
+				id = ""
 			}
+			cat.byFoldedName[app][folded] = id
 		}
-	}
-
-	for _, app := range []string{AppRadarr, AppSonarr} {
 		slices.SortFunc(cat.profiles[app], func(a, b TrashProfile) int {
 			return cmp.Or(cmp.Compare(a.Group, b.Group), strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)))
 		})
 	}
-	return cat, nil
+	if len(cat.profiles[AppRadarr])+len(cat.profiles[AppSonarr]) == 0 {
+		return nil, errors.New("no importable quality profiles found")
+	}
+	return cat, ctx.Err()
 }
 
-func extractDictionarryQualities(ctx context.Context, db *sql.Conn, profileName string) ([]dictionarryQualityItem, error) {
-	rows, err := db.QueryContext(ctx, `
-		SELECT COALESCE(quality_name, ''), COALESCE(quality_group_name, '')
-		FROM quality_profile_qualities
-		WHERE quality_profile_name = ? AND enabled = 1
-		ORDER BY position
-	`, profileName)
+func (r *dictionarryReader) qualities() (map[string][]dictionarryQualityItem, error) {
+	type groupKey struct{ profile, name string }
+	members := map[groupKey][]string{}
+	err := r.read("quality group members", `
+        SELECT quality_profile_name, quality_group_name, quality_name FROM quality_group_members
+        ORDER BY quality_profile_name, quality_group_name, position, quality_name
+    `, 8192, func(rows *sql.Rows) error {
+		var key groupKey
+		var quality string
+		if err := r.scan(rows, &key.profile, &key.name, &quality); err != nil {
+			return err
+		}
+		if len(members[key]) >= 128 {
+			return errors.New("too many group members")
+		}
+		members[key] = append(members[key], quality)
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 
-	var items []dictionarryQualityItem
-	for rows.Next() {
-		var qName, gName string
-		if err := rows.Scan(&qName, &gName); err != nil {
-			return nil, err
+	qualities := map[string][]dictionarryQualityItem{}
+	err = r.read("profile qualities", `
+        SELECT quality_profile_name, COALESCE(quality_name, ''), COALESCE(quality_group_name, '')
+        FROM quality_profile_qualities WHERE enabled = 1 ORDER BY quality_profile_name, position, id
+    `, 8192, func(rows *sql.Rows) error {
+		var profile, name, group string
+		if err := r.scan(rows, &profile, &name, &group); err != nil {
+			return err
 		}
-		if gName != "" {
-			items = append(items, dictionarryQualityItem{name: gName, group: true})
-		} else if qName != "" {
-			items = append(items, dictionarryQualityItem{name: qName})
+		if len(qualities[profile]) >= 128 {
+			return errors.New("too many profile qualities")
 		}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-
-	for i := range items {
-		if !items[i].group {
-			continue
+		if group != "" {
+			qualities[profile] = append(qualities[profile], dictionarryQualityItem{name: group, group: true, members: members[groupKey{profile, group}]})
+		} else if name != "" {
+			qualities[profile] = append(qualities[profile], dictionarryQualityItem{name: name})
 		}
-		mRows, err := db.QueryContext(ctx, `
-			SELECT quality_name
-			FROM quality_group_members
-			WHERE quality_profile_name = ? AND quality_group_name = ?
-			ORDER BY position, quality_name
-		`, profileName, items[i].name)
-		if err != nil {
-			return nil, err
-		}
-		for mRows.Next() {
-			var m string
-			if mRows.Scan(&m) == nil {
-				items[i].members = append(items[i].members, m)
-			}
-		}
-		mRows.Close()
-	}
-	return items, nil
+		return nil
+	})
+	return qualities, err
 }
 
-func buildDictionarryImport(
+func (r *dictionarryReader) buildImport(
 	dbID, app, id string,
 	p dictionarryProfileRow,
 	qItems []dictionarryQualityItem,
 	apiMap map[string]string,
 	scores map[string]int,
 	formatIDs map[string]string,
-) (QualityImport, bool) {
+) (QualityImport, bool, error) {
 	type starrItem struct {
 		Name    string   `json:"name"`
 		Allowed bool     `json:"allowed"`
@@ -731,9 +785,15 @@ func buildDictionarryImport(
 	}
 	var items []starrItem
 	for _, qi := range qItems {
+		if err := r.charge(6*(len(qi.name)+len(apiMap[qi.name])) + 32); err != nil {
+			return QualityImport{}, false, err
+		}
 		if qi.group {
 			var members []string
 			for _, m := range qi.members {
+				if err := r.charge(6*(len(m)+len(apiMap[m])) + 16); err != nil {
+					return QualityImport{}, false, err
+				}
 				if api := apiMap[m]; api != "" {
 					members = append(members, api)
 				}
@@ -746,11 +806,14 @@ func buildDictionarryImport(
 		}
 	}
 	if len(items) == 0 {
-		return QualityImport{}, false
+		return QualityImport{}, false, nil
 	}
 
 	formatItems := make(map[string]string, len(scores))
 	for cfName := range scores {
+		if err := r.charge(6*(len(cfName)+len(formatIDs[cfName])) + 16); err != nil {
+			return QualityImport{}, false, err
+		}
 		formatItems[cfName] = formatIDs[cfName]
 	}
 
@@ -766,17 +829,20 @@ func buildDictionarryImport(
 	}
 	raw, err := json.Marshal(payload)
 	if err != nil {
-		return QualityImport{}, false
+		return QualityImport{}, false, err
 	}
 	imp, err := ImportQualityProfile(raw)
 	if err != nil {
-		return QualityImport{}, false
+		return QualityImport{}, false, err
 	}
 	imp.App = app
 	imp.Source, imp.ProfileID = ImportSourceDictionarry, id
 
 	imp.formatScores = make(map[string]int, len(scores))
 	for name, score := range scores {
+		if err := r.ctx.Err(); err != nil {
+			return QualityImport{}, false, err
+		}
 		if id := formatItems[name]; id != "" {
 			imp.formatScores[id] = score
 		}
@@ -796,7 +862,7 @@ func buildDictionarryImport(
 		imp.Profile.AllowHDR = true
 		imp.Profile.AllowDolbyVision = true
 	}
-	return imp, true
+	return imp, true, nil
 }
 
 // Use the profile's direct audio setting for a single choice and release
@@ -851,15 +917,23 @@ func dictionarryPrefix(dbID, app string) string {
 // its exact UTF-8 name encoded after a colon. Slugs cannot contain a colon,
 // and hex is lossless, so neither another slug nor another name can alias it.
 // Both definitions and profile references use this same catalog-wide mapping.
-func dictionarryIDs(prefix string, names []string) (map[string]string, map[string]bool) {
+func dictionarryIDs(ctx context.Context, prefix string, names []string) (map[string]string, map[string]bool, error) {
 	counts := map[string]int{}
-	for _, name := range names {
-		counts[trashSlug(name)]++
+	slugs := make([]string, len(names))
+	for i, name := range names {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
+		slugs[i] = trashSlug(name)
+		counts[slugs[i]]++
 	}
 	ambiguous := map[string]bool{}
 	ids := make(map[string]string, len(names))
-	for _, name := range names {
-		slug := trashSlug(name)
+	for i, name := range names {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
+		slug := slugs[i]
 		if counts[slug] > 1 {
 			ambiguous[slug] = true
 		}
@@ -868,34 +942,19 @@ func dictionarryIDs(prefix string, names []string) (map[string]string, map[strin
 		}
 		ids[name] = prefix + slug
 	}
-	return ids, ambiguous
+	return ids, ambiguous, nil
 }
 
-func extractDictionarryFormats(
-	ctx context.Context,
-	db *sql.Conn,
+func (r *dictionarryReader) formats(
 	app string,
-	profileScores map[string]map[string]int,
+	regexes map[string]string,
+	scoresByFormat map[string]map[string]int,
 	formatIDs map[string]string,
 ) (map[string]core.CustomFormat, error) {
-	// Load all regex patterns once.
-	regexes := map[string]string{}
-	rRows, err := db.QueryContext(ctx, `SELECT name, pattern FROM regular_expressions`)
-	if err != nil {
-		return nil, fmt.Errorf("%w: query regexes: %v", ErrDictionarryUnavailable, err)
-	}
-	for rRows.Next() {
-		var name, pat string
-		if err := rRows.Scan(&name, &pat); err != nil {
-			rRows.Close()
-			return nil, err
-		}
-		regexes[name] = pat
-	}
-	rRows.Close()
-
-	// Query all conditions for this app joined with their type-specific values.
-	cRows, err := db.QueryContext(ctx, `
+	specsByCF := map[string][]core.FormatSpecification{}
+	// Each condition joins at most one row per side table. Their primary
+	// keys cover the two joined columns.
+	err := r.read("format conditions", `
 		SELECT
 			cfc.custom_format_name,
 			cfc.name,
@@ -935,14 +994,7 @@ func extractDictionarryFormats(
 			ON cfc.custom_format_name = cy.custom_format_name AND cfc.name = cy.condition_name
 		WHERE cfc.arr_type IN ('all', ?)
 		ORDER BY cfc.custom_format_name, cfc.id
-	`, app)
-	if err != nil {
-		return nil, fmt.Errorf("%w: query conditions: %v", ErrDictionarryUnavailable, err)
-	}
-	defer cRows.Close()
-
-	specsByCF := map[string][]core.FormatSpecification{}
-	for cRows.Next() {
+	`, 8192, func(rows *sql.Rows) error {
 		var (
 			cfName, condName, condType             string
 			negate, required, exceptLang           int
@@ -951,48 +1003,49 @@ func extractDictionarryFormats(
 			langName, flag, relType                string
 			minYear, maxYear                       sql.NullInt64
 		)
-		if err := cRows.Scan(
+		if err := r.scan(rows,
 			&cfName, &condName, &condType, &negate, &required,
 			&regexName, &resolution, &source, &qualMod,
 			&minBytes, &maxBytes, &langName, &exceptLang,
 			&flag, &relType, &minYear, &maxYear,
 		); err != nil {
-			return nil, err
+			return err
+		}
+		pattern := regexes[regexName]
+		if err := r.charge(6*(len(pattern)+len(condName)+len(resolution)+len(source)+len(qualMod)+len(langName)+len(flag)+len(relType)) + 128); err != nil {
+			return err
 		}
 		spec := translateDictionarryCondition(
 			app, condName, condType, negate != 0, required != 0,
-			regexes[regexName], resolution, source, qualMod,
+			pattern, resolution, source, qualMod,
 			minBytes, maxBytes, langName, exceptLang != 0,
 			flag, relType, minYear, maxYear,
 		)
 		specsByCF[cfName] = append(specsByCF[cfName], spec)
-	}
-	if err := cRows.Err(); err != nil {
+		return nil
+	}, app)
+	if err != nil {
 		return nil, err
 	}
 
 	out := make(map[string]core.CustomFormat, len(specsByCF))
-	for cfName, specs := range specsByCF {
-		fid := formatIDs[cfName]
-		scores := map[string]int{}
-		for _, profName := range slices.Sorted(maps.Keys(profileScores)) {
-			if sc, ok := profileScores[profName][cfName]; ok {
-				scores[profName] = sc
-				if _, hasDefault := scores["default"]; !hasDefault {
-					scores["default"] = sc
-				}
-			}
+	for name, specs := range specsByCF {
+		if err := r.ctx.Err(); err != nil {
+			return nil, err
 		}
-		cf := core.CustomFormat{
-			ID:             fid,
-			Name:           cfName,
-			Scores:         scores,
-			Specifications: specs,
+		id := formatIDs[name]
+		if id == "" {
+			return nil, errors.New("condition has no format")
 		}
+		scores := scoresByFormat[name]
+		if scores == nil {
+			scores = map[string]int{}
+		}
+		cf := core.CustomFormat{ID: id, Name: name, Scores: scores, Specifications: specs}
 		if app == AppSonarr {
 			cf.App = AppSonarr
 		}
-		out[fid] = cf
+		out[id] = cf
 	}
 	return out, nil
 }

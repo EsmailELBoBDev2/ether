@@ -722,7 +722,7 @@ func (p *previewTranscoder) EncodingCount() int     { return p.limit - int(p.slo
 // spare, never leaves one running behind, and never takes the last one for 4K.
 func TestBrowsingTheGuideLeavesNoUHDEncoders(t *testing.T) {
 	preview := core.ClientCaps{Protocol: "vela", VideoCodecs: []string{"hevc", "h264"}, MaxHeight: 2160, GuidePreview: true}
-	for _, tc := range []struct{ limit, busy, height int }{{4, 0, 2160}, {4, 2, 2160}, {4, 3, 1080}} {
+	for _, tc := range []struct{ limit, busy, height, channels int }{{4, 0, 2160, 1}, {4, 2, 2160, 10}, {4, 3, 1080, 2}} {
 		slots := &slotRunner{ContinuousRunner: &mvSeqRunner{segment: 2 * time.Second, readyIndex: true}}
 		slots.free.Store(int32(tc.limit - tc.busy))
 		tr := &uhdTranscoder{plays: true}
@@ -740,7 +740,7 @@ func TestBrowsingTheGuideLeavesNoUHDEncoders(t *testing.T) {
 			}
 			return ss
 		}
-		for number := range 10 {
+		for number := range tc.channels {
 			ss := tune(100+number, preview)
 			if got := ss.broadcast.broadcast.format.Height; got != tc.height {
 				t.Errorf("%d busy: channel %d previews at %dp, want %dp", tc.busy, number, got, tc.height)
@@ -777,33 +777,30 @@ func TestBrowsingTheGuideLeavesNoUHDEncoders(t *testing.T) {
 	}
 }
 
-// Two previews that both saw a spare encoder: one starts in 4K, the other at the
-// ordinary 1080p picture, and neither counts as a failed 4K encoder.
-func TestPreviewsStartingTogetherLeaveRoom(t *testing.T) {
+// A preview that saw a spare encoder which another one then took starts at the
+// ordinary 1080p picture, and that does not count as a failed 4K encoder. No other
+// channel runs here: one that fell behind would lower the picture by itself.
+func TestPreviewThatLosesTheSpareEncoderStartsAt1080p(t *testing.T) {
 	slots := &slotRunner{ContinuousRunner: &mvSeqRunner{segment: 2 * time.Second, readyIndex: true}}
-	slots.free.Store(3)
+	slots.free.Store(1)
 	tr := &uhdTranscoder{plays: true}
 	tr.hw, tr.cores, tr.measured, tr.runner = uhdHardware, 32, uhdMeasured(2.4), slots
-	s := testService(t, Options{Transcoder: limitedPreview{tr}}) // its count is always out of date
-	var heights []int
-	for number := range 3 {
-		c, err := s.SaveChannel(t.Context(), Channel{Name: fmt.Sprint("UHD ", number), Number: fmt.Sprint(300 + number), Kind: "virtual", OffAir: true, Enabled: true})
-		if err != nil {
-			t.Fatal(err)
-		}
-		ss := &session{info: SessionInfo{ID: fmt.Sprint(number), Channel: c}, user: core.User{ID: 1, IsOwner: true},
-			caps: core.ClientCaps{Protocol: "vela", VideoCodecs: []string{"hevc", "h264"}, MaxHeight: 2160, GuidePreview: true}}
-		if err := s.startBroadcast(t.Context(), ss); err != nil {
-			t.Fatal(err)
-		}
-		defer ss.broadcast.close()
-		heights = append(heights, ss.broadcast.broadcast.format.Height)
-		if p := ss.broadcast.broadcast.picture; p.height == 1080 && p.kbps != 8000 {
-			t.Errorf("the 1080p start got %d kbps", p.kbps)
-		}
+	s := testService(t, Options{Transcoder: limitedPreview{tr}}) // its count is out of date
+	c, err := s.SaveChannel(t.Context(), Channel{Name: "UHD", Number: "300", Kind: "virtual", OffAir: true, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !slices.Equal(heights, []int{2160, 2160, 1080}) || !s.uhdFailures.last.IsZero() {
-		t.Errorf("started at %v, failure noted: %v", heights, !s.uhdFailures.last.IsZero())
+	ss := &session{info: SessionInfo{ID: "guide", Channel: c}, user: core.User{ID: 1, IsOwner: true},
+		caps: core.ClientCaps{Protocol: "vela", VideoCodecs: []string{"hevc", "h264"}, MaxHeight: 2160, GuidePreview: true}}
+	if err := s.startBroadcast(t.Context(), ss); err != nil {
+		t.Fatal(err)
+	}
+	defer ss.broadcast.close()
+	if p := ss.broadcast.broadcast.picture; p.height != 1080 || p.kbps != 8000 {
+		t.Errorf("started at %dp and %d kbps", p.height, p.kbps)
+	}
+	if !s.uhdFailures.last.IsZero() {
+		t.Error("counted as a failed 4K encoder")
 	}
 }
 

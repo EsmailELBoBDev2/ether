@@ -350,14 +350,17 @@ FROM personalize_plays WHERE user_id = ?`, userID, userID, userID).Scan(&watchRe
 }
 
 func (e *Engine) modelStale(m *userModel, now time.Time) bool {
+	// Keep serving the saved rows during the database upgrade. The next
+	// read can request a refresh once the upgrade finishes. Never replace
+	// a newer node's model just because its rules differ from ours.
+	if !m.publishedInputAt.IsZero() && m.rules < modelRules {
+		return !store.UpgradeProgress(e.ctx, e.opts.DB).Pending()
+	}
 	ttl := e.opts.ModelTTL
 	if m.degraded {
 		ttl = min(ttl, modelRetryDelay)
 	}
-	// Only a publication can come from another version. Lower only: during a
-	// rolling upgrade the older version still publishes, and "different" would
-	// have both versions rebuild each other's models.
-	return now.Sub(m.builtAt) > ttl || !m.publishedInputAt.IsZero() && m.rules < modelRules
+	return now.Sub(m.builtAt) > ttl
 }
 
 // RecommendationRevision identifies the shared Home publication, including
@@ -587,9 +590,8 @@ func (e *Engine) modelFor(ctx context.Context, user *core.User, wait bool) *user
 		// pre-warmed generic model instead of queuing a separate user 0 build.
 		e.mu.Lock()
 		g := e.models[genericID]
-		stale := g != nil && e.modelStale(g, e.now())
 		e.mu.Unlock()
-		if g != nil && !stale {
+		if g != nil && !e.modelStale(g, e.now()) {
 			return g
 		}
 		gf := e.ensureModel(genericID)
@@ -665,9 +667,8 @@ func (e *Engine) modelFor(ctx context.Context, user *core.User, wait bool) *user
 	if !revisionOK || (m != nil && e.opts.NotInterestedSnapshot != nil && m.preferenceSignature != signature) {
 		m = nil
 	}
-	stale := m != nil && e.modelStale(m, e.now())
 	e.mu.Unlock()
-	if m != nil && !stale {
+	if m != nil && !e.modelStale(m, e.now()) {
 		return m
 	}
 	f := e.ensureModel(user.ID)

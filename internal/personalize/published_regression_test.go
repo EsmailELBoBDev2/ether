@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 func samplePublication(viewerID int64, at time.Time, title string) *userModel {
@@ -21,6 +22,56 @@ func samplePublication(viewerID int64, at time.Time, title string) *userModel {
 	return &userModel{
 		builtAt: at, publishedInputAt: at, taste: &Taste{UserID: viewerID, BuiltAt: at},
 		rows: []*candRow{{id: "sample", items: []candItem{{t: card}}}},
+	}
+}
+
+func TestOlderModelRefreshWaitsForUpgrade(t *testing.T) {
+	ctx := t.Context()
+	url, pg := store.NewTestPostgresTarget(t)
+	opts := store.Options{URL: url, DataDir: t.TempDir(), Logger: quietLogger()}
+	if !pg {
+		legacy := store.WithMigrationCeiling(ctx, map[string]int{"state_watch_played": 0})
+		db, _, err := store.OpenWith(legacy, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+		opts.OnlineUpgrade = true
+	}
+	db, _, err := store.OpenWith(ctx, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	finish := store.TrackUpgradeWork(db)
+	defer finish()
+	if !store.UpgradeProgress(ctx, db).Pending() {
+		t.Fatal("no pending upgrade")
+	}
+	// Hold the worker so a premature request cannot escape observation.
+	e, err := New(Options{DB: db, Catalog: newFakeCatalog(testNow), Ready: make(chan struct{}), RefreshEvery: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	viewer := &core.User{ID: 7}
+	model := samplePublication(viewer.ID, e.now(), "Saved")
+	if _, err := e.publishRecommendationModel(ctx, viewer.ID, model, nil); err != nil {
+		t.Fatal(err)
+	}
+	if served := e.readyViewerModel(ctx, viewer); served == nil || len(served.rows) != 1 || e.BackgroundBusy() != 0 {
+		t.Fatal("expected the saved rows without a rebuild during upgrade")
+	}
+	finish()
+	if !pg {
+		if err := store.FinishOnlineUpgrade(ctx, db); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if served := e.readyViewerModel(ctx, viewer); served == nil || len(served.rows) != 1 || e.BackgroundBusy() != 1 {
+		t.Fatal("first read after upgrade did not queue a refresh alongside the saved rows")
 	}
 }
 

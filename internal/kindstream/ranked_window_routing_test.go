@@ -337,15 +337,18 @@ func TestOpenSourcesVideoHedgeKeepsHigherResolution(t *testing.T) {
 	}{
 		{name: "higher resolution still opening", want: "higher"},
 		{name: "higher resolution fails", leadFailure: core.ErrArticleMissing, want: "lower"},
-		{name: "higher resolution times out", timeout: 4 * time.Second, want: "lower"},
+		{name: "higher resolution hangs with the production open timeout", timeout: 30 * time.Second, want: "lower"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				high, low := nzbSource("higher", nil), nzbSource("lower", nil)
 				high.Label, low.Label = "Fixture.2160p.mkv", "Fixture.1080p.mkv"
+				start := time.Now()
 				var lowerStarted atomic.Bool
+				var skipped []SourceFailure
 				bs, winner, err := OpenSources(t.Context(), []core.PlayableSource{high, low}, Deps{
 					CandidateOpenTimeout: tc.timeout,
+					OnSourceSkipped:      func(f []SourceFailure, _ core.PlayableSource) { skipped = f },
 					OpenReleaseSource: func(ctx context.Context, src core.PlayableSource) (core.MediaSource, error) {
 						if src.ID == "higher" {
 							if tc.timeout > 0 {
@@ -368,6 +371,10 @@ func TestOpenSourcesVideoHedgeKeepsHigherResolution(t *testing.T) {
 				}
 				if err != nil || winner.ID != tc.want || !lowerStarted.Load() {
 					t.Fatalf("winner = %q, lower started = %v, err = %v; want %q", winner.ID, lowerStarted.Load(), err, tc.want)
+				}
+				if tc.timeout > 0 && (time.Since(start) != resolver.RankedVideoLeadGrace ||
+					len(skipped) != 1 || skipped[0].Source.ID != high.ID || !errors.Is(skipped[0].Err, context.DeadlineExceeded)) {
+					t.Fatalf("hung lead kept Play for %s, skipped = %+v", time.Since(start), skipped)
 				}
 			})
 		})

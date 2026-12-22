@@ -473,9 +473,9 @@ func (m *Manager) RequestPluginNZB(ctx context.Context, ref string, hint core.Re
 		// A successful central grab must have reached durable storage.
 		_, entryErr := m.opts.Vault.Entry(ctx, key)
 		if errors.Is(entryErr, vault.ErrNotFound) && !isPluginSearchNZB(hint) {
-			// This request can join an ordinary SQLite play that already
-			// queued its write. Commit those same bytes with the originating
-			// indexer's policy before issuing a durable plugin reference.
+			// SQLite playback can return bytes while its vault write is
+			// queued. The plugin needs a durable reference, so commit those
+			// same bytes here with the originating indexer's policy.
 			client, bound, err := m.boundClient(hint)
 			if err != nil || client.cacheWriter == nil || store.DialectOf(client.db) != store.SQLite {
 				return nil, "", errPluginNZB

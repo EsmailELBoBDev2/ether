@@ -694,10 +694,13 @@ func OpenSources(ctx context.Context, sources []core.PlayableSource, deps Deps) 
 		WideWidth: 4,
 		Grace:     resolver.RankedSourceGrace,
 		GraceFor: func(lead, other int) time.Duration {
-			if !strings.HasPrefix(deps.DefaultReleaseMIME, "audio/") {
-				return 0
+			if strings.HasPrefix(deps.DefaultReleaseMIME, "audio/") {
+				return sourceGraceFor(ordered[lead], ordered[other])
 			}
-			return sourceGraceFor(ordered[lead], ordered[other])
+			if !resolver.SameVideoTier(rels[lead].Info, rels[other].Info) {
+				return resolver.RankedVideoLeadGrace
+			}
+			return 0
 		},
 		Run: func(workCtx context.Context, i int, _ bool) sourceAttempt {
 			candCtx := workCtx
@@ -720,8 +723,7 @@ func OpenSources(ctx context.Context, sources []core.PlayableSource, deps Deps) 
 			return isConfirmedSourceFailure(a.err)
 		},
 		Equivalent: func(lead, other int) bool {
-			return sourcesEquivalent(ordered[lead], ordered[other]) &&
-				resolver.SameVideoTier(rels[lead].Info, rels[other].Info)
+			return sourcesEquivalent(ordered[lead], ordered[other])
 		},
 		SpendsGrab: func(i int) bool {
 			return grabs[i]
@@ -775,6 +777,13 @@ func OpenSources(ctx context.Context, sources []core.PlayableSource, deps Deps) 
 		var failures []SourceFailure
 		for i := 0; i < winIdx; i++ {
 			a := attempts[i]
+			if a == nil && i == outcome.Lead && outcome.LeadAge >= resolver.RankedVideoLeadGrace &&
+				!strings.HasPrefix(deps.DefaultReleaseMIME, "audio/") &&
+				!resolver.SameVideoTier(rels[i].Info, rels[winIdx].Info) {
+				// The healthy fallback reached the video grace before the
+				// lead finished. Pause startup retries and leave content health alone.
+				failures = append(failures, SourceFailure{Source: ordered[i], Err: context.DeadlineExceeded})
+			}
 			if a == nil || a.err == nil {
 				continue
 			}

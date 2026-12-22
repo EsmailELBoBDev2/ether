@@ -2,11 +2,13 @@ package adapters
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/kindstream"
+	"github.com/braedonsaunders/ether/internal/logredact"
 	"github.com/braedonsaunders/ether/internal/newznab"
 	"github.com/braedonsaunders/ether/internal/pluginitems"
 	"github.com/braedonsaunders/ether/internal/plugins"
@@ -15,6 +17,8 @@ import (
 // A preference probe has its own flight. Its misses and partial answers
 // must leave the saved winner available for the next play.
 type kindPriorityProbeKey struct{}
+
+const kindVideoRetryDelay = 30 * time.Second
 
 func (r *KindResolver) playbackOrder(ctx context.Context, pluginID string) plugins.PlaybackOrder {
 	if r.mgr != nil {
@@ -106,11 +110,33 @@ func (r *KindResolver) higherRankedVideoKnown(ctx context.Context, pluginID stri
 		}
 		rank, subrank := sourceRank(order, src)
 		if (rank < savedRank || rank == savedRank && subrank <= savedSubrank) &&
-			rel.Info.ResolutionTier() > height && !r.isSourceBackingOff(src) {
+			rel.Info.ResolutionTier() > height && !r.isSourceBackingOff(src) && !r.videoRetryPaused(item, partIdx, rel.ID) {
 			return true
 		}
 	}
 	return false
+}
+
+func kindVideoRetryKey(item core.KindItem, part *int, release string) string {
+	return refusedKey(item.Ref, part) + "\x00" + logredact.Fingerprint(release)
+}
+
+func (r *KindResolver) videoRetryPaused(item core.KindItem, part *int, release string) bool {
+	_, until := r.videoRetry.Admit(kindVideoRetryKey(item, part, release), r.now())
+	return !until.IsZero()
+}
+
+func (r *KindResolver) pauseHigherVideoRetry(ctx context.Context, item core.KindItem, part *int, failures []kindstream.SourceFailure, winning core.PlayableSource) {
+	height := playableSourceRelease(winning, item.Title).Info.ResolutionTier()
+	if height == 0 || ctx.Err() != nil {
+		return
+	}
+	for _, failure := range failures {
+		rel := playableSourceRelease(failure.Source, item.Title)
+		if rel.Info.ResolutionTier() > height && !errors.Is(failure.Err, context.Canceled) {
+			r.videoRetry.Pause(kindVideoRetryKey(item, part, rel.ID), r.now(), kindVideoRetryDelay)
+		}
+	}
 }
 
 type priorityOpen struct {
@@ -162,7 +188,8 @@ func (r *KindResolver) openWithSourcePriority(ctx context.Context, rec pluginite
 		}
 		candidates := r.filterAndOrderCandidates(resolveCtx, rec.PluginID, item, answer.sources, exclude)
 		candidates = slices.DeleteFunc(candidates, func(candidate core.PlayableSource) bool {
-			return r.isSourceBackingOff(candidate) || !preferredToSaved(order, candidate, saved)
+			return r.isSourceBackingOff(candidate) || !preferredToSaved(order, candidate, saved) ||
+				r.videoRetryPaused(item, partIdx, playableSourceRelease(candidate, item.Title).ID)
 		})
 		bs, src, err := kindstream.OpenSources(probeCtx, candidates, r.kindstreamDeps(ctx, rec, lib, item, partIdx, nil))
 		return priorityOpen{bytes: bs, src: src, parts: answer.parts, skipReason: answer.skipReason, err: err}

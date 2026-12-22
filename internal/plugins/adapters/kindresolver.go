@@ -32,6 +32,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/egress"
 	"github.com/braedonsaunders/ether/internal/experience"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/hostbackoff"
 	"github.com/braedonsaunders/ether/internal/kindstream"
 	"github.com/braedonsaunders/ether/internal/libraries"
 	"github.com/braedonsaunders/ether/internal/logredact"
@@ -206,6 +207,7 @@ type KindResolver struct {
 	probeStream          func(ctx context.Context, inputURL string) (*core.MediaInfo, error)
 	ffmpegPath           func() string
 	backoff              *kindstream.HostBackoff
+	videoRetry           *hostbackoff.Tracker
 	log                  *slog.Logger
 	nzbFetchTimeout      time.Duration
 	engineOpenTimeout    time.Duration
@@ -356,6 +358,7 @@ func NewKindResolver(deps KindResolverDeps) *KindResolver {
 		probeStream:          deps.ProbeStream,
 		ffmpegPath:           deps.FFmpegPath,
 		backoff:              kindstream.NewHostBackoff(),
+		videoRetry:           hostbackoff.New(4096, kindVideoRetryDelay, kindVideoRetryDelay, 0),
 		log:                  log.With("component", "kindresolver"),
 		nzbFetchTimeout:      nzbFetchTimeout,
 		engineOpenTimeout:    engineOpenTimeout,
@@ -1022,7 +1025,7 @@ func (r *KindResolver) KindVersions(ctx context.Context, viewer *core.Viewer, ke
 		variant := r.kindVariantFor(src, rel, itemDur)
 		if r.usenetPlaybackFailed(src) {
 			variant.Availability = core.VersionUnavailable
-			variant.AvailabilityNote = "Release is unavailable"
+			variant.AvailabilityNote = "Not available right now"
 		}
 		var info core.MediaInfo
 		var probed bool
@@ -3259,6 +3262,7 @@ func (r *KindResolver) kindstreamDeps(ctx context.Context, rec pluginitems.KindR
 			if skipped != nil {
 				skipped.failures = append(skipped.failures, failures...)
 			}
+			r.pauseHigherVideoRetry(ctx, item, partIdx, failures, winning)
 			for _, f := range failures {
 				if r.log == nil {
 					break
@@ -4127,7 +4131,7 @@ func (r *KindResolver) resolveCandidates(ctx context.Context, rec pluginitems.Ki
 }
 
 func (r *KindResolver) resolveCandidateList(ctx context.Context, rec pluginitems.KindRecord, lib core.Library, item core.KindItem, partIdx *int, accept []string) ([]core.PlayableSource, error) {
-	if sources, ok, err := r.cachedVersionCandidates(ctx, item, partIdx); ok || err != nil {
+	if sources, ok, err := r.cachedVersionCandidates(ctx, item, partIdx); ok {
 		return sources, err
 	}
 	if outcome, ok := ctx.Value(kindOpenResultKey{flightKeyForItem(item.Ref, partIdx)}).(kindOpenOutcome); ok && len(outcome.exclude) == 0 {

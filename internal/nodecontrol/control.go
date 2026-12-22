@@ -127,22 +127,29 @@ type Service struct {
 	Bus          clusterbus.Bus
 	NodeID, Boot string
 	Target       Target
+	receipt      pendingReceipt // owned by the target's Run loop for this boot
+}
+
+type pendingReceipt struct {
+	requestID string
+	version   int64
+	errorCode string
 }
 
 var ErrUnsupported = errors.New("unsupported setting")
 var ErrInvalid = errors.New("invalid request")
 
-func (s *Service) load(ctx context.Context, node, boot string) (document, int64, error) {
+func (s *Service) load(ctx context.Context, node, boot string) (document, int64, time.Time, error) {
 	r, err := s.Store.Load(ctx, node, boot)
 	if err != nil {
-		return document{}, 0, err
+		return document{}, 0, time.Time{}, err
 	}
 	var d document
 	err = json.Unmarshal(r.Document, &d)
-	return d, r.Version, err
+	return d, r.Version, r.SeenAt, err
 }
 func (s *Service) Get(ctx context.Context, node, boot string) (Control, error) {
-	d, _, err := s.load(ctx, node, boot)
+	d, _, _, err := s.load(ctx, node, boot)
 	return d.Control, err
 }
 func (s *Service) Submit(ctx context.Context, node string, r Request) (Control, error) {
@@ -150,7 +157,7 @@ func (s *Service) Submit(ctx context.Context, node string, r Request) (Control, 
 		return Control{}, ErrInvalid
 	}
 	payload, _ := json.Marshal(r)
-	d, v, err := s.load(ctx, node, r.Boot)
+	d, v, now, err := s.load(ctx, node, r.Boot)
 	if err != nil {
 		return Control{}, err
 	}
@@ -164,7 +171,7 @@ func (s *Service) Submit(ctx context.Context, node string, r Request) (Control, 
 		}
 		return d.Control, nil
 	}
-	if d.State == "pending" || d.RequestedVersion != r.ExpectedVersion || time.Since(d.UpdatedAt) > Freshness || time.Until(d.UpdatedAt) > 5*time.Second {
+	if d.State == "pending" || d.RequestedVersion != r.ExpectedVersion || now.Sub(d.UpdatedAt) > Freshness || d.UpdatedAt.Sub(now) > 5*time.Second {
 		return Control{}, clusterconfig.ErrNodeControlConflict
 	}
 	for key, present := range map[string]bool{
@@ -245,39 +252,58 @@ func (s *Service) reconcile(parent context.Context) {
 	defer cancel()
 	obs, caps := s.Target.Observe()
 	// Read before write: the row exists after this boot's first pass.
-	d, v, err := s.load(ctx, s.NodeID, s.Boot)
+	d, v, now, err := s.load(ctx, s.NodeID, s.Boot)
 	if errors.Is(err, sql.ErrNoRows) {
-		initial := document{Control: Control{NodeID: s.NodeID, Boot: s.Boot, State: "idle", UpdatedAt: time.Now().UTC(), Observed: obs, Capabilities: caps}}
+		now, err = s.Store.Now(ctx)
+		if err != nil {
+			return
+		}
+		initial := document{Control: Control{NodeID: s.NodeID, Boot: s.Boot, State: "idle", UpdatedAt: now, Observed: obs, Capabilities: caps}}
 		raw, _ := json.Marshal(initial)
 		if s.Store.Initialize(ctx, s.NodeID, s.Boot, raw) != nil {
 			return
 		}
-		d, v, err = s.load(ctx, s.NodeID, s.Boot)
+		d, v, now, err = s.load(ctx, s.NodeID, s.Boot)
 	}
 	if err != nil {
 		return
 	}
 	before := d
+	recordCtx := ctx
 	if d.State == "pending" {
-		code := s.Target.Apply(ctx, d.Patch)
-		d.ErrorCode = code
-		if code != "" {
+		if s.receipt.requestID != d.RequestID || s.receipt.version != d.RequestedVersion {
+			s.receipt = pendingReceipt{requestID: d.RequestID, version: d.RequestedVersion, errorCode: s.Target.Apply(ctx, d.Patch)}
+		}
+		d.ErrorCode = s.receipt.errorCode
+		if d.ErrorCode != "" {
 			d.State = "failed"
 		} else {
 			d.State = "applied"
 			d.AppliedVersion = d.RequestedVersion
 		}
+		// Applying may have consumed its own deadline. Keep the outcome for
+		// this boot until it can be recorded, without applying it again.
+		var cancelRecord context.CancelFunc
+		recordCtx, cancelRecord = context.WithTimeout(parent, 3*time.Second)
+		defer cancelRecord()
+		now, err = s.Store.Now(recordCtx)
+		if err != nil {
+			return
+		}
+	} else {
+		s.receipt = pendingReceipt{}
 	}
 	d.Observed, d.Capabilities = s.Target.Observe()
 	// An unchanged document is rewritten only to keep UpdatedAt inside
 	// Freshness, not on every 5 s pass.
-	now := time.Now().UTC()
 	if sameControl(before, d) && now.Sub(before.UpdatedAt) < Freshness/3 && before.UpdatedAt.Sub(now) < time.Second {
 		return
 	}
 	d.UpdatedAt = now
 	raw, _ := json.Marshal(d)
-	_ = s.Store.CompareAndSwap(ctx, s.NodeID, s.Boot, v, raw)
+	if s.Store.CompareAndSwap(recordCtx, s.NodeID, s.Boot, v, raw) == nil {
+		s.receipt = pendingReceipt{}
+	}
 }
 
 // sameControl reports whether a and b differ only in UpdatedAt.

@@ -165,6 +165,12 @@ func runUpgradeCensus(t *testing.T, backend string, scale censusScale, settle, w
 	return result
 }
 
+// Holding an SQLite build past the stall threshold can publish one upgrade
+// health event. The Problems subscriber may queue once while recording it.
+func allowedProblemEventWait(backend string, o store.CensusOrigin) bool {
+	return backend == "sqlite" && o.Origin == "problem events" && !o.Unattributed && o.QueuedBehindIndexBuild == 1
+}
+
 // checkUpgradeCensus distinguishes background-work budgets from failures
 // to serve the viewer or finish the upgrade in the expected order.
 func checkUpgradeCensus(findings *censusFindings, c upgradeCensus) {
@@ -185,7 +191,7 @@ func checkUpgradeCensus(findings *censusFindings, c upgradeCensus) {
 		if o.ForegroundTurns > 0 && !strings.HasPrefix(o.Origin, "http") {
 			failures = append(failures, fmt.Sprintf("%s: background origin %q took %d writer turns as a client while %s was building: it would go ahead of the build%s", at, o.Origin, o.ForegroundTurns, c.index, censusTopSQL(o)))
 		}
-		if o.QueuedBehindIndexBuild > 0 && !strings.HasPrefix(o.Origin, "http") {
+		if o.QueuedBehindIndexBuild > 0 && !strings.HasPrefix(o.Origin, "http") && !allowedProblemEventWait(c.backend, o) {
 			failures = append(failures, fmt.Sprintf("%s: background origin %q waited %d times for the writer as a client behind %s%s", at, o.Origin, o.QueuedBehindIndexBuild, c.index, censusTopSQL(o)))
 		}
 		if o.PassedOverIndexBuild > 0 {
@@ -219,6 +225,9 @@ func writeUpgradeCensus(w *bytes.Buffer, c upgradeCensus) {
 		if o.BackgroundBehindIndexBuild > 0 {
 			background = append(background, fmt.Sprintf("%s (%d)", o.Origin, o.BackgroundBehindIndexBuild))
 		}
+		if allowedProblemEventWait(c.backend, o) {
+			fmt.Fprintf(w, "\nAllowed one foreground writer wait from %q behind %s.\n", o.Origin, c.index)
+		}
 	}
 	if len(background) == 0 {
 		background = append(background, "none")
@@ -229,9 +238,10 @@ func writeUpgradeCensus(w *bytes.Buffer, c upgradeCensus) {
 }
 
 // TestUpgradeIndexBuildAtIdle is the upgrade interaction gate: while an
-// online index build holds the writer on an idle server, nothing in the
-// background takes or waits for the writer as a client, the build is never
-// cancelled or passed over, a viewer is served, and the build finishes.
+// online index build holds the writer on an idle server, background work
+// cannot take a client turn and only the Problems subscriber may wait once.
+// The build is never cancelled or passed over, a viewer is served, and the
+// build finishes.
 func TestUpgradeIndexBuildAtIdle(t *testing.T) {
 	backend := censusBackend(t)
 	settle := censusMinutes(t, dbCensusSettleEnv, 10)
@@ -259,5 +269,30 @@ func TestUpgradeIndexBuildAtIdle(t *testing.T) {
 	}
 	for _, f := range findings.failures {
 		t.Error(f)
+	}
+}
+
+func TestUpgradeCensusAllowsOneProblemEventWriterWait(t *testing.T) {
+	for _, tc := range []struct {
+		name, origin string
+		counts       store.CensusCounts
+		blocked      bool
+	}{
+		{"single Problems wait", "problem events", store.CensusCounts{QueuedBehindIndexBuild: 1}, false},
+		{"second Problems wait", "problem events", store.CensusCounts{QueuedBehindIndexBuild: 2}, true},
+		{"other subscriber", "unattributed: events.(*Bus).SubscribeFunc.func1", store.CensusCounts{QueuedBehindIndexBuild: 1}, true},
+		{"Problems client turn", "problem events", store.CensusCounts{QueuedBehindIndexBuild: 1, ForegroundTurns: 1}, true},
+		{"Problems jumps the queue", "problem events", store.CensusCounts{QueuedBehindIndexBuild: 1, PassedOverIndexBuild: 1}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var findings censusFindings
+			checkUpgradeCensus(&findings, upgradeCensus{
+				backend: "sqlite", scale: "1x", index: "catalog_titles_children", stillHeld: true, finished: true,
+				origins: []store.CensusOrigin{{Origin: tc.origin, CensusCounts: tc.counts}},
+			})
+			if got := len(findings.failures) > 0; got != tc.blocked {
+				t.Fatalf("blocked = %v, want %v, findings = %v", got, tc.blocked, findings.failures)
+			}
+		})
 	}
 }

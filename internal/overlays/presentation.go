@@ -3,6 +3,7 @@ package overlays
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -116,6 +117,32 @@ func (s *Service) logoLayerReport(ctx context.Context, u *core.User, t *core.Tit
 }
 
 const maxPosterLabels = 6
+
+// ArtworkRowFacts reports the catalogue facts outside the title row that
+// active poster and landscape layers can use.
+func (s *Service) ArtworkRowFacts(ctx context.Context) core.TitleFacts {
+	if s == nil {
+		return 0
+	}
+	cfg, err := s.resolvedSettings(ctx)
+	if err != nil || !cfg.Enabled {
+		return 0
+	}
+	var facts core.TitleFacts
+	if cfg.showsPortraitGenre() || cfg.Details && cfg.Canvas != nil && cfg.Canvas.LandscapeLook != nil {
+		facts |= core.FactGenres
+	}
+	if cfg.showsCreditsLayer() {
+		facts |= core.FactKeywords
+	}
+	return facts
+}
+
+func (cfg Settings) showsPortraitGenre() bool {
+	return cfg.RatingLayout != RatingLayoutOff && (cfg.Ratings || cfg.Details || cfg.RatingLayout == RatingLayoutInfoStrip && cfg.ShowAgeRating()) &&
+		cfg.Layers != nil && cfg.Layers.Info != nil && slices.Contains(cfg.Layers.Info.Fields, "genre") &&
+		(cfg.Canvas == nil || !cfg.Canvas.isHidden("ratings"))
+}
 
 func episodeBadgesOff(t *core.Title, cfg Settings) bool {
 	return t.Type == core.TypeEpisode && !cfg.BadgesOnEpisodes()
@@ -455,16 +482,18 @@ func posterPlan(t *core.Title, cfg Settings, now time.Time, f Facts, scores []ra
 	var details []string
 	var detailBase []string
 	var genre string
+	if enabled && len(t.Genres) != 0 && (cfg.usesLandscapeLook() && cfg.Details || !cfg.landscapeTarget && cfg.showsPortraitGenre()) {
+		// Both row reads and full hydration aggregate genre facts without
+		// an order. Use the same displayed genre and version on either path.
+		genre = sanitizeLabel(slices.Min(t.Genres))
+	}
 	detailsReason := "Year, runtime and content rating from the catalogue"
 	if enabled && cfg.Details {
 		var parts []string
 		if cfg.usesLandscapeLook() {
 			detailsReason = "Genre and year from the catalogue"
-			if len(t.Genres) > 0 {
-				genre = sanitizeLabel(t.Genres[0])
-				if genre != "" {
-					parts = append(parts, genre)
-				}
+			if genre != "" {
+				parts = append(parts, genre)
 			}
 		}
 		if t.Year > 0 {
@@ -531,9 +560,6 @@ func posterPlan(t *core.Title, cfg Settings, now time.Time, f Facts, scores []ra
 			ContentRating:      age,
 			certificationBadge: badge,
 			Year:               t.Year,
-		}
-		if len(t.Genres) > 0 {
-			out.Elements.Genre = t.Genres[0]
 		}
 		if cfg.showsCreditsLayer() && t.Type == core.TypeMovie {
 			evidence := f.credits

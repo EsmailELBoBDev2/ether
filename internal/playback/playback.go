@@ -2127,7 +2127,10 @@ func (m *Manager) prepare(ctx context.Context, id identity, user *core.User, cap
 		if !errors.Is(err, core.ErrStreamLimit) {
 			f.failedSess = s
 		}
-		if core.SourceRetryAt(err).IsZero() {
+		switch {
+		case errors.Is(err, core.ErrForegroundOnly) && !core.ExplicitPlay(ctx):
+			log.DebugContext(ctx, "speculative preparation left the source to Play", "err", err)
+		case core.SourceRetryAt(err).IsZero():
 			log.InfoContext(ctx, "prepare failed", "err", err)
 		}
 		if !exact && digitalReleaseSearchExhausted(err) &&

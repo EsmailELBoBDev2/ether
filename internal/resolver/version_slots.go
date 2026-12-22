@@ -69,11 +69,11 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 		}
 		if labels {
 			versions = s.presentResolvedAuto(ctx, req, versions)
-			if req.Client.Protocol == "plex" {
+			if positionalMenu(req) {
 				for j := range versions {
 					v := &versions[j]
 					if v.Release.ID != "" && !strings.HasPrefix(v.Release.ID, core.VersionSelectorPrefix) {
-						v.Availability, v.AvailabilityNote = s.promotePlexVaultAvailability(req, v.Release, v.Availability, v.AvailabilityNote)
+						v.Availability, v.AvailabilityNote = s.promoteVaultVersionAvailability(req, v.Release, v.Availability, v.AvailabilityNote)
 					}
 				}
 				if !s.resolverCfg().OneVersionPerResolution {
@@ -166,7 +166,7 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 		versions = s.filterCachedLocalVariants(ctx, req, versions)
 		if positionalMenu(req) {
 			if len(versions) == 0 || (!fresh && !s.detailSnapshotCurrent(key, searchExpires)) {
-				// A Plex app gets its one layout on every read. A snapshot
+				// A stable menu gets the same layout on every read. A snapshot
 				// of the same release set lists the same rows however old
 				// it is (the worker refreshes its labels in the background);
 				// only a read without one builds the menu here, locally.
@@ -178,8 +178,7 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 		} else if core.ColdDetail(ctx, req.Title.Key) {
 			entry, found := s.searchEntry(searchCacheKey(s.titleSearchRequest(req.Title)))
 			searchWarm := found && entry.completeForVersionSlots()
-			saved := s.savedPlexVersionSources(ctx, req)
-			if len(saved) > 0 || !fresh || len(versions) == 0 || versions[0].Release.ID == versions[0].ID {
+			if !fresh || len(versions) == 0 || versions[0].Release.ID == versions[0].ID {
 				// The already-cached search or a native local file can supply tracks
 				// before a background version snapshot exists. Plugin ranking remains
 				// off the read path.
@@ -187,16 +186,13 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 				for _, r := range s.nativeLocalFilesFor(ctx, req) {
 					results = withRelease(results, r)
 				}
-				if req.Client.Protocol == "plex" && !req.Client.Download {
-					results = s.withVaultVersionSources(ctx, req.Title, results)
-				}
 				// A remembered or played source can be ranked even if the
 				// search cache is empty. Keep plugin ranking off this path.
-				if searchWarm || len(results) > 0 || len(saved) > 0 || req.PlayedRelease != "" ||
+				if searchWarm || len(results) > 0 || req.PlayedRelease != "" ||
 					s.viewerTitleChoiceForResolve(ctx, req, nil) != nil {
 					dec := decideProfile(s.qualityCfg(), req.Client, req.User, titleTarget(req.Title, s.membershipFor(ctx, req.Title)))
 					if !usesPluginRanking(dec.profile) {
-						if cached, err := s.versionSlotsWithSavedResults(ctx, req, limit, true, results, saved, searchWarm); err == nil && len(cached) > 0 {
+						if cached, err := s.versionSlotsWithSavedResults(ctx, req, limit, true, results, nil, searchWarm); err == nil && len(cached) > 0 {
 							if searchWarm {
 								cached = s.cacheDetailVariantsAt(key, req, cached, searchExpires)
 							}
@@ -234,11 +230,11 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 			v := &versions[j]
 			if v.Release.Protocol == core.ProtocolTorrent || v.DiscFormat != "" {
 				v.Availability, v.AvailabilityNote = s.classifyVariantAvailability(ctx, req.Title.Key, v.Release, false, true)
-			} else if req.Client.Protocol == "plex" {
-				v.Availability, v.AvailabilityNote = s.promotePlexVaultAvailability(req, v.Release, v.Availability, v.AvailabilityNote)
+			} else if positionalMenu(req) {
+				v.Availability, v.AvailabilityNote = s.promoteVaultVersionAvailability(req, v.Release, v.Availability, v.AvailabilityNote)
 			}
 		}
-		if req.Client.Protocol == "plex" {
+		if positionalMenu(req) {
 			s.refreshSlotProbes(ctx, versions)
 		}
 		refreshCachedAudio(req.Title, versions)
@@ -573,7 +569,7 @@ func (s *Service) evalVersionSlots(ctx context.Context, req core.ResolveRequest,
 			results = append(live, novelReleases(live, results)...)
 			partialLive = true
 		}
-		if (req.Client.Protocol == "vela" || req.Client.Protocol == "plex") && !req.Client.Download {
+		if positional && !req.Client.Download {
 			// A local playback hit can leave indexer discovery cold or partial.
 			// Keep verified Usenet copies selectable from their vault records.
 			results = s.withVaultVersionSources(ctx, req.Title, results)
@@ -594,7 +590,7 @@ func (s *Service) evalVersionSlots(ctx context.Context, req core.ResolveRequest,
 	return versions, partialLive, err
 }
 
-// positionalLocalMenu builds a Plex detail menu locally, exactly as the
+// positionalLocalMenu builds a stable detail menu locally, exactly as the
 // detail worker builds its snapshot: rows from the title's release set,
 // Auto from the set, vault copies, saved copies, the pin and the viewer's
 // history. stamp is the set's state the menu is built from
@@ -620,7 +616,7 @@ func (s *Service) positionalLocalMenu(ctx context.Context, req core.ResolveReque
 func (s *Service) versionSlotsWithResults(ctx context.Context, req core.ResolveRequest, limit int, labels bool, results []core.Release, searchWarm bool) ([]core.ReleaseVariant, error) {
 	var saved []core.Release
 	if labels {
-		saved = s.savedPlexVersionSources(ctx, req)
+		saved = s.savedVersionSources(ctx, req)
 	}
 	return s.versionSlotsWithSavedResults(ctx, req, limit, labels, results, saved, searchWarm)
 }
@@ -686,8 +682,8 @@ func (s *Service) positionalRows(ctx context.Context, req core.ResolveRequest) (
 	return pool, dec.profile, plan, picks
 }
 
-func (s *Service) savedPlexVersionSources(ctx context.Context, req core.ResolveRequest) []core.Release {
-	if s.savedVersionCandidates == nil || req.Title == nil || req.Client.Protocol != "plex" ||
+func (s *Service) savedVersionSources(ctx context.Context, req core.ResolveRequest) []core.Release {
+	if s.savedVersionCandidates == nil || req.Title == nil || !positionalMenu(req) ||
 		req.Client.Download || req.StepAside || ctx.Err() != nil ||
 		(req.Title.Key.Kind() != core.KindMovie && req.Title.Key.Kind() != core.KindEpisode) {
 		return nil
@@ -750,7 +746,7 @@ func (s *Service) versionSlotsWithSavedResults(ctx context.Context, req core.Res
 			pinID = ownerPin.Release.ID
 		}
 		if positional {
-			// A positional (Plex) menu fills its rows from the title's
+			// A positional menu fills its rows from the title's
 			// release set only (positional_menu.go, release_set.go): every
 			// completed search's releases, the owner's pin and local files,
 			// ranked from their descriptors. Saved and verified copies, the
@@ -792,6 +788,19 @@ func (s *Service) versionSlotsWithSavedResults(ctx context.Context, req core.Res
 			all = withRelease(all, playedRel)
 		}
 		all = s.menuLocalFiles(ctx, req, all)
+		if req.Client.Protocol == "vela" && !req.Client.Download && !s.resolverCfg().OneVersionPerResolution {
+			// Disc navigation has its own offers, including discoveries
+			// that arrived before a complete digital release set.
+			discs := slices.DeleteFunc(slices.Clone(results), func(r core.Release) bool {
+				return releaseparse.DiscBackupFormat(r.Name) == ""
+			})
+			for _, r := range all {
+				if releaseparse.DiscBackupFormat(r.Name) != "" {
+					discs = withRelease(discs, r)
+				}
+			}
+			discCandidates = s.discMenuCandidates(ctx, req, profile, discs, pinID)
+		}
 		if !positional {
 			evidence = all
 		}
@@ -814,14 +823,12 @@ func (s *Service) versionSlotsWithSavedResults(ctx context.Context, req core.Res
 			ranked = err == nil
 			if ranked {
 				clearCands = clearIdentityVariants(cands)
-				discCandidates = rankDiscCandidates(clearCands, pinID)
 				strictCands = pinFirst(s.menuAudioCandidates(ctx, clearCands, langVersions, req.Title), pinID)
 				strictCandidates, candidates = strictCands, strictCands
 				if s.resolverCfg().OfferHigherVersions {
 					if relaxed, ok := relaxedVariantProfile(profile, req.Client); ok {
 						if pool, _, e := s.rankCandidatesLocal(menuCtx, req, menuSreq, relaxed, evidence, nil, pinID, false); e == nil {
 							clearPool := clearIdentityVariants(pool)
-							discCandidates = append(discCandidates, rankDiscCandidates(clearPool, pinID)...)
 							candidates = pinFirst(s.menuAudioCandidates(ctx, clearPool, langVersions, req.Title), pinID)
 						}
 					}
@@ -979,7 +986,7 @@ func (s *Service) versionSlotsWithSavedResults(ctx context.Context, req core.Res
 				v.Availability, v.AvailabilityNote = s.classifyVariantAvailability(ctx, req.Title.Key, r, placeholder, searchWarm)
 			}
 			if !placeholder {
-				v.Availability, v.AvailabilityNote = s.promotePlexVaultAvailability(req, r, v.Availability, v.AvailabilityNote)
+				v.Availability, v.AvailabilityNote = s.promoteVaultVersionAvailability(req, r, v.Availability, v.AvailabilityNote)
 			}
 		}
 		return v
@@ -1066,8 +1073,8 @@ func variantAvailabilityRank(a core.VersionAvailability) int {
 	}
 }
 
-func (s *Service) promotePlexVaultAvailability(req core.ResolveRequest, rel core.Release, availability core.VersionAvailability, note string) (core.VersionAvailability, string) {
-	if req.Client.Protocol == "plex" && availability == core.VersionFetch &&
+func (s *Service) promoteVaultVersionAvailability(req core.ResolveRequest, rel core.Release, availability core.VersionAvailability, note string) (core.VersionAvailability, string) {
+	if positionalMenu(req) && availability == core.VersionFetch &&
 		rel.Protocol == core.ProtocolUsenet && vault.KeyOf(rel) != "" &&
 		req.Title != nil && !s.VersionSourceUnavailable(req.Title.Key, rel) {
 		return core.VersionCached, ""
@@ -2711,6 +2718,26 @@ func (s *Service) DiscVariants(ctx context.Context, req core.ResolveRequest, exa
 	}
 	s.rememberReleases(req.Title, results)
 	return offersFor(results)
+}
+
+func (s *Service) discMenuCandidates(ctx context.Context, req core.ResolveRequest, profile core.QualityProfile, discs []core.Release, pinID string) []candidate {
+	if len(discs) == 0 {
+		return nil
+	}
+	menuCtx, search := forVersionMenu(ctx), s.cachedSearchRequest(req.Title)
+	candidates, _, err := s.rankCandidatesLocal(menuCtx, req, search, profile, discs, nil, pinID, true)
+	if err != nil {
+		return nil
+	}
+	out := rankDiscCandidates(clearIdentityVariants(candidates), pinID)
+	if s.resolverCfg().OfferHigherVersions {
+		if relaxed, ok := relaxedVariantProfile(profile, req.Client); ok {
+			if higher, _, err := s.rankCandidatesLocal(menuCtx, req, search, relaxed, discs, nil, pinID, false); err == nil {
+				out = append(out, rankDiscCandidates(clearIdentityVariants(higher), pinID)...)
+			}
+		}
+	}
+	return out
 }
 
 // rankDiscCandidates preserves the viewer's ordinary candidate ranking while

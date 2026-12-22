@@ -20,13 +20,12 @@ func menuEdition(rel core.Release) string {
 	return releaseparse.VersionEditionLabel(rel.Info.Edition)
 }
 
-// positionalMenu reports whether the client names a version by its position
-// in the list. Plex sends mediaIndex, and a Plex app can send a position it
-// kept from an earlier list. Such a menu never folds a row into Auto: Auto
-// moves with the ranking, the viewer's remembered pick and the last Auto
-// play, so every row behind it would move with it.
+// positionalMenu reports whether the client uses the stable version layout.
+// Plex needs it for mediaIndex; Vela uses handles for the same configured
+// rows and cuts. Auto can follow the viewer's choice or play history without
+// changing the file named by any other selector.
 func positionalMenu(req core.ResolveRequest) bool {
-	return req.Client.Protocol == "plex"
+	return req.Client.Protocol == "plex" || (req.Client.Protocol == "vela" && !req.Client.Download)
 }
 
 // withEditionVersions uses the ranked lists already assembled for this menu.

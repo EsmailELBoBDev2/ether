@@ -1022,3 +1022,60 @@ func TestVelaDiscVersionsUseDistinctMediaLabels(t *testing.T) {
 		t.Errorf("second label = %q", got)
 	}
 }
+
+// The resolver's rows for a title with two cuts reach Vela's version sheet
+// with each cut named: every row's label leads with its cut and carries it as
+// the edition, and Auto names its pick's cut once.
+func TestVelaVersionsNameEachCut(t *testing.T) {
+	movieKey := frontend.MovieKey(603)
+	movieGUID := ids.RatingKeyGUID(movieKey)
+	uhd := func(id, name, edition string, sizeGB int64) frontend.Release {
+		return frontend.Release{ID: id, Name: name, Size: sizeGB << 30, Info: frontend.ReleaseInfo{
+			Height: 2160, Source: frontend.Source("bluray"), VideoCodec: "hevc", AudioCodec: "dts", Channels: "5.1", Edition: edition,
+		}}
+	}
+	theatricalA := uhd("theatrical-a", "The.Martian.2015.2160p.UHD.BluRay.x265.DTS-HD.MA.5.1-GRP", "", 40)
+	theatricalB := uhd("theatrical-b", "The.Martian.2015.2160p.UHD.BluRay.x265.DTS-HD.MA.5.1-OTHER", "", 38)
+	extendedA := uhd("extended-a", "The.Martian.2015.EXTENDED.2160p.UHD.BluRay.x265.DTS-HD.MA.5.1-GRP", "Extended", 35)
+	estimated := frontend.MediaInfo{Estimated: true}
+	editions := &versionsEditionsFake{slots: []frontend.ReleaseVariant{
+		{ID: "slot:auto", Auto: true, Availability: frontend.VersionCached, Release: theatricalA, Info: estimated, MenuEdition: "Theatrical"},
+		{ID: "theatrical-b", Availability: frontend.VersionCached, Release: theatricalB, Info: estimated, MenuEdition: "Theatrical"},
+		{ID: "extended-a", Availability: frontend.VersionFetch, Release: extendedA, Info: estimated, Edition: "Extended", MenuEdition: "Extended", EditionSlot: true},
+	}}
+	handles := &versionsHandlesFake{item: movieKey, toUUID: map[string]string{
+		"slot:auto":    "11111111-1111-4111-8111-111111111111",
+		"theatrical-b": "22222222-2222-4222-8222-222222222222",
+		"extended-a":   "33333333-3333-4333-8333-333333333333",
+	}}
+	handler := mountVersionsVela(t, movieKey, editions, handles, &versionsSessionsFake{})
+
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, velaReq("GET", "/vela/v0/titles/"+movieGUID+"/versions", ""))
+	if w.Code != 200 {
+		t.Fatalf("GET versions %d: %s", w.Code, w.Body.String())
+	}
+	var resp struct {
+		Versions []struct {
+			ID      string `json:"id"`
+			Label   string `json:"label"`
+			Edition string `json:"edition"`
+		} `json:"versions"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Versions) != 3 {
+		t.Fatalf("versions = %+v, want Auto and one row per listed copy", resp.Versions)
+	}
+	auto, theatrical, extended := resp.Versions[0], resp.Versions[1], resp.Versions[2]
+	if !strings.HasPrefix(auto.Label, "Auto · Theatrical · ") || strings.Count(auto.Label, "Auto") != 1 || auto.Edition != "Theatrical" {
+		t.Fatalf("Auto = %+v, want its pick's cut named once", auto)
+	}
+	if !strings.HasPrefix(theatrical.Label, "Theatrical · 2160p") || theatrical.Edition != "Theatrical" {
+		t.Fatalf("Theatrical row = %+v", theatrical)
+	}
+	if !strings.HasPrefix(extended.Label, "Extended · 2160p") || extended.Edition != "Extended" {
+		t.Fatalf("Extended row = %+v", extended)
+	}
+}

@@ -18,35 +18,57 @@ type siloStartupSubtitleSessions struct {
 	fakeBroker
 	calls *[]string
 	auto  bool
+	begin func(requested, opened time.Time)
 }
 
-func (s siloStartupSubtitleSessions) StartPreferredSubtitle(_ context.Context, _ frontend.SessionAccess, id, rev string, requested time.Time) bool {
+func (s siloStartupSubtitleSessions) StartPreferredSubtitle(ctx context.Context, _ frontend.SessionAccess, id, rev string, requested time.Time) bool {
 	if id != "session" || rev != "source" || requested.IsZero() {
 		return false
 	}
+	s.begin(requested, frontend.StartupSourceOpenedAt(ctx))
 	*s.calls = append(*s.calls, "begin")
 	return true
 }
 
-func (s siloStartupSubtitleSessions) PreferredSubtitleAtStart(_ context.Context, _ frontend.SessionAccess, id, rev string) (frontend.StreamInfo, bool) {
+func (s siloStartupSubtitleSessions) PreferredSubtitleAtStart(ctx context.Context, _ frontend.SessionAccess, id, rev string) (frontend.StreamInfo, bool) {
 	*s.calls = append(*s.calls, "attach")
-	return frontend.StreamInfo{Type: "subtitle", Index: 3, Language: "nld", Codec: "srt", External: true, Default: s.auto}, id == "session" && rev == "source"
+	return frontend.StreamInfo{Type: "subtitle", Index: 3, Language: "nld", Codec: "srt", External: true, Default: s.auto && frontend.StartupSubtitleSelectionAllowed(ctx)}, id == "session" && rev == "source"
+}
+
+type siloStartupSubtitleHandles struct {
+	testVersionHandles
+	matched func()
+}
+
+func (h siloStartupSubtitleHandles) MatchSession(context.Context, frontend.VersionScope, string, string) error {
+	h.matched()
+	return nil
 }
 
 func TestSiloFirstPlanOffersProviderTrackWithoutChangingVideo(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		auto bool
-		mode string
+		name     string
+		auto     bool
+		delivery string
+		mode     string
 	}{
-		{"automatic download", true, "convert"},
-		{"manual selection", false, "off"},
+		{"automatic download", true, "", "convert"},
+		{"manual selection", false, "", "off"},
+		{"unsupported sidecar", true, `,"client_playback_context":{"deliveries":{"original_http":{"enabled":true,"supported_on_device":true,"subtitles":{"sidecar_text":false}}}}`, "off"},
+		{"supported sidecar", true, `,"client_playback_context":{"deliveries":{"original_http":{"enabled":true,"supported_on_device":true,"subtitles":{"sidecar_text":true}}}}`, "convert"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls []string
 			viewer := &frontend.Viewer{ID: 7}
-			sessions := siloStartupSubtitleSessions{calls: &calls, auto: tc.auto, fakeBroker: fakeBroker{
+			var receivedAt, planEntered, openReturned, firstMatch time.Time
+			checkBegin := func(requested, opened time.Time) {
+				if requested.Before(receivedAt) || requested.After(planEntered) || opened.Before(openReturned) || !opened.Before(firstMatch) {
+					t.Fatalf("startup timing from request %v and Open %v before offer validation %v: got %v and %v", receivedAt, openReturned, firstMatch, requested, opened)
+				}
+			}
+			sessions := siloStartupSubtitleSessions{calls: &calls, auto: tc.auto, begin: checkBegin, fakeBroker: fakeBroker{
 				PlanFunc: func(context.Context, frontend.PlanRequest) (frontend.PlayPlan, error) {
+					planEntered = time.Now()
 					return frontend.PlayPlan{
 						ID: "plan", ETag: "source",
 						Media: frontend.MediaInfo{Container: "mp4", Streams: []frontend.StreamInfo{
@@ -62,6 +84,7 @@ func TestSiloFirstPlanOffersProviderTrackWithoutChangingVideo(t *testing.T) {
 				},
 				OpenFunc: func(context.Context, frontend.OpenRequest) (frontend.Session, error) {
 					calls = append(calls, "open")
+					openReturned = time.Now()
 					return frontend.Session{ID: "session"}, nil
 				},
 				StartStreamFunc: func(_ context.Context, _ frontend.SessionAccess, _ string, req frontend.StreamRequest) (string, error) {
@@ -81,16 +104,21 @@ func TestSiloFirstPlanOffersProviderTrackWithoutChangingVideo(t *testing.T) {
 			inst, err := (Frontend{MachineID: "test"}).Mount(t.Context(), frontend.Host{
 				Identity: testDeviceIdentity(frontendtest.Identity{}, viewer),
 				Sessions: sessions, Capabilities: frontendtest.Capabilities{},
-				VersionHandles: testVersionHandles{}, SourceOffers: testSourceOffers{},
+				VersionHandles: siloStartupSubtitleHandles{matched: func() {
+					if firstMatch.IsZero() {
+						firstMatch = time.Now()
+					}
+				}}, SourceOffers: testSourceOffers{},
 			})
 			if err != nil {
 				t.Fatal(err)
 			}
-			body := `{"protocol_version":3,"file_id":"101","profile_id":"7","installation_id":"` + inst.(*instance).installationID() + `","playback_attempt_id":"attempt","client_capabilities":{"codecs_video":["h264"]}}`
+			body := `{"protocol_version":3,"file_id":"101","profile_id":"7","installation_id":"` + inst.(*instance).installationID() + `","playback_attempt_id":"attempt","client_capabilities":{"codecs_video":["h264"]}` + tc.delivery + `}`
 			r := httptest.NewRequest(http.MethodPost, "/api/v2/playback/start", strings.NewReader(body))
 			r.Header.Set("Authorization", "Bearer grant")
 			r.Header.Set("X-Silo-Device-Id", "tv")
 			w := httptest.NewRecorder()
+			receivedAt = time.Now()
 			inst.Handler().ServeHTTP(w, r)
 			if w.Code != http.StatusCreated || !slices.Equal(calls, []string{"open", "begin", "start", "attach"}) {
 				t.Fatalf("playback: %d, calls %v, %s", w.Code, calls, w.Body)
@@ -117,7 +145,7 @@ func TestSiloFirstPlanOffersProviderTrackWithoutChangingVideo(t *testing.T) {
 			}
 			plan := got.Plan
 			_, selected := plan.Selected["subtitle"]
-			if len(plan.Subtitle.Inventory) != 1 || plan.Subtitle.Mode != tc.mode || selected != tc.auto ||
+			if len(plan.Subtitle.Inventory) != 1 || plan.Subtitle.Mode != tc.mode || selected != (tc.mode != "off") ||
 				plan.Selected["audio"].Index != 1 || plan.Delivery != "original_http" || plan.Source.AudioCodec != "aac" {
 				t.Fatalf("startup track selection: %s", w.Body)
 			}

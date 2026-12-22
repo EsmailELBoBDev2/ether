@@ -1138,6 +1138,13 @@ func (i *instance) detail(w http.ResponseWriter, r *http.Request) {
 			usedLabels := make(map[string]bool, len(versions))
 			for n, version := range versions {
 				id := offers[n].ID
+				if n == 0 && (d.CanPlay == nil || *d.CanPlay) && offers[n].Target.DetailSource == "" {
+					version.Media = frontend.ProjectSourceTracks(r.Context(), i.host.Subtitles, frontend.SourceTrackRequest{
+						Access: frontend.SessionAccess{Viewer: v, Device: dev, Protocol: "silo"},
+						Title:  &d.Title, Media: version.Media,
+						ReleaseID: version.ReleaseID, ReleaseName: version.Display.ReleaseName, SourceRevision: version.ETag,
+					})
+				}
 				if watch {
 					singleFile := probedFiles == 1
 					if offers[n].Target.DetailSource != "" {

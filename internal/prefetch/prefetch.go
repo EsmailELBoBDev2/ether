@@ -67,6 +67,9 @@ type Deps struct {
 	// Markers supplies credits ranges through the markers service API
 	// (optional; without it the trigger is duration − 3 minutes).
 	Markers MarkerSource
+	// Allowed reports whether the viewer may see a title (nil = yes).
+	// Nothing is prepared for an episode their rules hide.
+	Allowed func(context.Context, *core.User, *core.Title) bool
 	// PostPlayEnabled reports the owner's switch (nil = on).
 	PostPlayEnabled func() bool
 	// Events receives non-blocking cache.prefetch.* events when set.
@@ -666,6 +669,12 @@ func (p *Prefetcher) nextEpisode(ctx context.Context, user *core.User, key core.
 			if next != nil {
 				out.retryAfter = max(time.Nanosecond, next.Released.Sub(p.now()))
 			}
+		}
+		return nil
+	}
+	if p.deps.Allowed != nil && !p.deps.Allowed(ctx, user, next) {
+		if out := outcomeFromContext(ctx); out != nil {
+			out.suppress = true
 		}
 		return nil
 	}

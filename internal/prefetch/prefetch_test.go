@@ -734,3 +734,17 @@ func TestNextEpisodeAllowanceIsPerEpisode(t *testing.T) {
 		t.Fatal("the allowance never renews")
 	}
 }
+
+func TestNextEpisodeHiddenFromTheViewerIsNotPrepared(t *testing.T) {
+	f := newFixture(t, Options{}, nil)
+	w := &fakePrewarmer{}
+	f.p.deps.Prewarmer = w
+	f.p.deps.Allowed = func(_ context.Context, u *core.User, title *core.Title) bool {
+		return u.ID != user.ID || title.Key != ep2
+	}
+	f.p.OnTimeline(user, ep1, 41*time.Minute, 50*time.Minute, "playing")
+	f.wait(t)
+	if calls := w.got(); len(calls) != 0 {
+		t.Fatalf("prepared %+v for a viewer who may not see it", calls)
+	}
+}

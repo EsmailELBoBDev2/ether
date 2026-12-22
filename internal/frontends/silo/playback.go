@@ -354,7 +354,7 @@ func (i *instance) playbackStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !liveFile {
-		ctx := r.Context()
+		ctx := frontend.WithStartupTrackDeadline(r.Context(), requested, openedAt)
 		delivery := "original_http"
 		if format == frontend.StreamHLS {
 			delivery = "hls"

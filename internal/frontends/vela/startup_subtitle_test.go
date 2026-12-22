@@ -75,6 +75,7 @@ type velaStartupSubtitleSessions struct {
 	calls *[]string
 	auto  bool
 	begin func(requested, opened time.Time)
+	wait  func(deadline time.Time)
 }
 
 func (s velaStartupSubtitleSessions) StartPreferredSubtitle(ctx context.Context, _ frontend.SessionAccess, id, rev string, requested time.Time) bool {
@@ -86,7 +87,8 @@ func (s velaStartupSubtitleSessions) StartPreferredSubtitle(ctx context.Context,
 	return true
 }
 
-func (s velaStartupSubtitleSessions) PreferredSubtitleAtStart(_ context.Context, _ frontend.SessionAccess, id, rev string) (frontend.StreamInfo, bool) {
+func (s velaStartupSubtitleSessions) PreferredSubtitleAtStart(ctx context.Context, _ frontend.SessionAccess, id, rev string) (frontend.StreamInfo, bool) {
+	s.wait(frontend.StartupTrackWaitDeadline(ctx))
 	*s.calls = append(*s.calls, "attach")
 	return frontend.StreamInfo{Type: "subtitle", Index: 3, Language: "nld", Codec: "srt", External: true, Default: s.auto}, id == "session" && rev == "source"
 }
@@ -104,13 +106,19 @@ func TestVelaFirstPlanOffersProviderTrackWithoutChangingVideo(t *testing.T) {
 			h := newDVHarness()
 			var calls []string
 			receivedAt := time.Now()
-			var openReturned time.Time
+			var openReturned, wantDeadline time.Time
 			checkBegin := func(requested, opened time.Time) {
 				if !requested.Equal(receivedAt) || opened.Before(openReturned) || opened.After(time.Now()) {
 					t.Fatalf("startup timing from request %v and Open %v: got %v and %v", receivedAt, openReturned, requested, opened)
 				}
+				wantDeadline = frontend.StartupTrackDeadline(requested, opened)
 			}
-			h.i.host.Sessions = velaStartupSubtitleSessions{calls: &calls, auto: tc.auto, begin: checkBegin, sessionFake: sessionFake{
+			checkWait := func(deadline time.Time) {
+				if !deadline.Equal(wantDeadline) || deadline.IsZero() {
+					t.Fatalf("subtitle wait deadline %v, want %v", deadline, wantDeadline)
+				}
+			}
+			h.i.host.Sessions = velaStartupSubtitleSessions{calls: &calls, auto: tc.auto, begin: checkBegin, wait: checkWait, sessionFake: sessionFake{
 				PlanFunc: func(context.Context, frontend.PlanRequest) (frontend.PlayPlan, error) {
 					return frontend.PlayPlan{
 						ID: "plan", ETag: "source",

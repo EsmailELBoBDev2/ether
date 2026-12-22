@@ -472,12 +472,14 @@ func (i *instance) finishPlayback(w http.ResponseWriter, r *http.Request, v *fro
 	support.BindSession(r, s.ID)
 	access := i.access(r, v)
 	startupSubtitle := !b.Queued && !b.discAuthored && item != 0
+	startupContext := r.Context()
 	if startupSubtitle {
 		requestedAt, _ := r.Context().Value(playbackRequestTimeKey{}).(time.Time)
 		if requestedAt.IsZero() {
 			requestedAt = started
 		}
-		frontend.BeginStartupSubtitle(r.Context(), i.host.Sessions, access, s.ID, &plan, requestedAt, openedAt)
+		startupContext = frontend.WithStartupTrackDeadline(startupContext, requestedAt, openedAt)
+		frontend.BeginStartupSubtitle(startupContext, i.host.Sessions, access, s.ID, &plan, requestedAt, openedAt)
 	}
 	if b.ChannelID != "" && s.Media != nil && !s.Media.Estimated {
 		plan.Media = *s.Media
@@ -590,7 +592,7 @@ func (i *instance) finishPlayback(w http.ResponseWriter, r *http.Request, v *fro
 	_, trackChanges := i.host.Sessions.(frontend.StreamDecisionReader)
 	canBurn := !audioOnly && trackChanges && plan.Transcoding && !plan.VideoTranscodingOff && plan.HLS && (b.Client.HLS || b.Client.MSE)
 	if startupSubtitle {
-		frontend.AddStartupSubtitle(r.Context(), i.host.Sessions, access, s.ID, &plan)
+		frontend.AddStartupSubtitle(startupContext, i.host.Sessions, access, s.ID, &plan)
 	}
 	selectedSubIndex := plan.SubtitleStream()
 	if subtitleSet {

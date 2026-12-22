@@ -19,6 +19,7 @@ type siloStartupSubtitleSessions struct {
 	calls *[]string
 	auto  bool
 	begin func(requested, opened time.Time)
+	wait  func(deadline time.Time)
 }
 
 func (s siloStartupSubtitleSessions) StartPreferredSubtitle(ctx context.Context, _ frontend.SessionAccess, id, rev string, requested time.Time) bool {
@@ -31,6 +32,7 @@ func (s siloStartupSubtitleSessions) StartPreferredSubtitle(ctx context.Context,
 }
 
 func (s siloStartupSubtitleSessions) PreferredSubtitleAtStart(ctx context.Context, _ frontend.SessionAccess, id, rev string) (frontend.StreamInfo, bool) {
+	s.wait(frontend.StartupTrackWaitDeadline(ctx))
 	*s.calls = append(*s.calls, "attach")
 	return frontend.StreamInfo{Type: "subtitle", Index: 3, Language: "nld", Codec: "srt", External: true, Default: s.auto && frontend.StartupSubtitleSelectionAllowed(ctx)}, id == "session" && rev == "source"
 }
@@ -60,13 +62,19 @@ func TestSiloFirstPlanOffersProviderTrackWithoutChangingVideo(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls []string
 			viewer := &frontend.Viewer{ID: 7}
-			var receivedAt, planEntered, openReturned, firstMatch time.Time
+			var receivedAt, planEntered, openReturned, firstMatch, wantDeadline time.Time
 			checkBegin := func(requested, opened time.Time) {
 				if requested.Before(receivedAt) || requested.After(planEntered) || opened.Before(openReturned) || !opened.Before(firstMatch) {
 					t.Fatalf("startup timing from request %v and Open %v before offer validation %v: got %v and %v", receivedAt, openReturned, firstMatch, requested, opened)
 				}
+				wantDeadline = frontend.StartupTrackDeadline(requested, opened)
 			}
-			sessions := siloStartupSubtitleSessions{calls: &calls, auto: tc.auto, begin: checkBegin, fakeBroker: fakeBroker{
+			checkWait := func(deadline time.Time) {
+				if !deadline.Equal(wantDeadline) || deadline.IsZero() {
+					t.Fatalf("subtitle wait deadline %v, want %v", deadline, wantDeadline)
+				}
+			}
+			sessions := siloStartupSubtitleSessions{calls: &calls, auto: tc.auto, begin: checkBegin, wait: checkWait, fakeBroker: fakeBroker{
 				PlanFunc: func(context.Context, frontend.PlanRequest) (frontend.PlayPlan, error) {
 					planEntered = time.Now()
 					return frontend.PlayPlan{

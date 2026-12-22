@@ -810,7 +810,7 @@ func (c *Catalog) StoredRootSearchPage(ctx context.Context, query string, types 
 			}
 			ctx = context.WithValue(ctx, storedLexemeSourceKey{}, rankSource)
 			perftrace.CatalogueBranchPhase(ctx, "discovery_candidates")
-			live, err = c.liveSearchRoots(ctx, query, types)
+			live, err = c.liveSearchRoots(ctx, query, types, filters)
 			if err != nil {
 				return core.CanonicalSearchPage{}, true, err
 			}

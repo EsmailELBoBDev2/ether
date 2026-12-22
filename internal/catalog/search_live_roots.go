@@ -10,7 +10,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
-func (c *Catalog) liveSearchRoots(ctx context.Context, query string, types []core.MediaType) ([]core.Title, error) {
+func (c *Catalog) liveSearchRoots(ctx context.Context, query string, types []core.MediaType, filters []core.Filter) ([]core.Title, error) {
 	const limit = core.SearchProviderLimit
 	movie := slices.Contains(types, core.TypeMovie)
 	show := slices.Contains(types, core.TypeShow)
@@ -39,7 +39,15 @@ func (c *Catalog) liveSearchRoots(ctx context.Context, query string, types []cor
 			lookup := func(work context.Context) ([]core.Title, error) {
 				return c.fetchTitleSearch(work, query, movie, show, limit, 1)
 			}
-			if !tailAnswers(out, tailScores) && (core.ColdSearch(ctx) || !noReadWait(ctx)) {
+			await := !tailAnswers(out, tailScores) && (core.ColdSearch(ctx) || !noReadWait(ctx))
+			if await {
+				local, err := c.hasExactStoredRoot(ctx, sq, types, filters)
+				if err != nil {
+					return nil, err
+				}
+				await = !local
+			}
+			if await {
 				// When the response can wait and the tail has no confident
 				// answer, use the same provider and digital-release checks
 				// as the unindexed catalogue search.
@@ -102,6 +110,24 @@ func (c *Catalog) liveSearchRoots(ctx context.Context, query string, types []cor
 		}
 	}
 	return c.FilterVisibility(ctx, out), nil
+}
+
+// An admitted exact hit already answers the viewer's search. Use the same
+// stored posting grain and admission predicates as the page so a hidden exact
+// title cannot prevent discovery of an allowed provider result.
+func (c *Catalog) hasExactStoredRoot(ctx context.Context, query searchQuery, types []core.MediaType, filters []core.Filter) (bool, error) {
+	arms, err := c.storedPostingArms(ctx, query, types, core.ScopedSearch(ctx), true)
+	if err != nil || len(arms) == 0 {
+		return false, err
+	}
+	visible, args, err := c.searchRootAdmission(ctx, filters, "t.key")
+	if err != nil {
+		return false, err
+	}
+	source := c.renderStoredPostingRanks(ctx, arms, visible, args, 1, false)
+	var exists bool
+	err = c.metadataReader(ctx).QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM ("+source.sql+") AS exact_hit)", source.args...).Scan(&exists)
+	return exists, err
 }
 
 // This is bounded by the provider contributions. It avoids using the old

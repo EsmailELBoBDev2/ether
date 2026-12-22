@@ -13,6 +13,38 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
+func TestExactStoredRootOnlyAnswersForAdmittedViewer(t *testing.T) {
+	c := newChunkTestCatalog(t)
+	t.Cleanup(c.Close)
+	ctx := t.Context()
+	c.RunPostgresStoredLexicon(ctx)
+	movie := core.Title{
+		Key: core.MovieKey(6001), Type: core.TypeMovie, Title: "The Social Reckoning",
+		Released: c.now().Add(-30 * 24 * time.Hour), ContentRating: "R",
+	}
+	if err := c.upsertMany(ctx, []core.Title{movie}, upsertOpts{browsable: true, detail: true}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, rating string
+		keys         []core.RatingKey
+		want         bool
+	}{
+		{name: "admitted", want: true},
+		{name: "rating ceiling", rating: "PG-13"},
+		{name: "library restriction", keys: []core.RatingKey{core.MovieKey(6002)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			viewer := &core.User{ID: 7, MaxContentRating: tc.rating}
+			scope := core.Filter{Type: core.TypeMovie, MaxContentRating: tc.rating, IncludeKeys: tc.keys}
+			found, err := c.hasExactStoredRoot(core.WithCatalogViewer(ctx, viewer), parseSearchQuery(movie.Title), []core.MediaType{core.TypeMovie}, []core.Filter{scope})
+			if err != nil || found != tc.want {
+				t.Fatalf("exact stored hit = %v, err = %v, want %v", found, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestRankedRootsApplyEligibilityBeforeCut(t *testing.T) {
 	c := newChunkTestCatalog(t)
 	ctx := t.Context()

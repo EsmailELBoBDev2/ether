@@ -40,6 +40,12 @@ type MediUXRevertRequest struct {
 	AssetIDs []string `json:"assetIds"`
 }
 
+type MediUXThumbnail struct {
+	ImageURL        string `json:"imageUrl"`
+	PlaceholderURL  string `json:"placeholderUrl"`
+	CreatorUsername string `json:"creatorUsername,omitempty"`
+}
+
 // MediUXService binds owner console operations to the shared artwork store.
 type MediUXService interface {
 	// BeginRemote admits public MediUX work and ties it to the integration setting.
@@ -52,8 +58,10 @@ type MediUXService interface {
 	Update(context.Context, int64, string, MediUXUpdateRequest) (any, error)
 	Revert(context.Context, int64, string, []string) (any, error)
 	Sync(context.Context, int64, string) (any, error)
-	Image(context.Context, int64, string, string, bool) ([]byte, string, error)
+	Image(context.Context, int64, string, string, string) ([]byte, string, error)
 	Thumbnail(context.Context, mediux.Ref, mediux.AssetKind) ([]byte, string, error)
+	DescribeThumbnail(context.Context, int64, mediux.Ref, mediux.AssetKind) (MediUXThumbnail, error)
+	ThumbnailRendition(context.Context, int64, mediux.Ref, mediux.AssetKind, string, string) ([]byte, string, error)
 }
 
 type MediUXHTTPError struct {
@@ -161,15 +169,27 @@ func (h *Handler) mediuxRoutes(api func(string, http.HandlerFunc)) {
 		return mediuxJSON(w, res, err)
 	}))
 	api("GET /api/artwork/mediux/previews/{preview}/images/{asset}", remote(func(w http.ResponseWriter, r *http.Request, owner int64) error {
-		data, ct, err := s.Image(r.Context(), owner, r.PathValue("preview"), r.PathValue("asset"), r.URL.Query().Get("size") == "full")
+		data, ct, err := s.Image(r.Context(), owner, r.PathValue("preview"), r.PathValue("asset"), r.URL.Query().Get("size"))
 		return mediuxImage(w, data, ct, err)
 	}))
-	api("GET /api/artwork/mediux/thumbnails/{kind}/{id}", remote(func(w http.ResponseWriter, r *http.Request, _ int64) error {
+	api("GET /api/artwork/mediux/thumbnails/{kind}/{id}", remote(func(w http.ResponseWriter, r *http.Request, owner int64) error {
 		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 		if err != nil {
 			return mediux.ErrInput
 		}
-		data, ct, err := s.Thumbnail(r.Context(), mediux.Ref{Kind: mediux.Kind(r.PathValue("kind")), ID: id}, mediux.AssetKind(r.URL.Query().Get("kind")))
+		ref := mediux.Ref{Kind: mediux.Kind(r.PathValue("kind")), ID: id}
+		query := r.URL.Query()
+		kind := mediux.AssetKind(query.Get("kind"))
+		if grant := query.Get("rendition"); grant != "" {
+			data, ct, err := s.ThumbnailRendition(r.Context(), owner, ref, kind, grant, query.Get("size"))
+			return mediuxImage(w, data, ct, err)
+		}
+		if query.Get("describe") == "1" {
+			thumb, err := s.DescribeThumbnail(r.Context(), owner, ref, kind)
+			w.Header().Set("Cache-Control", "private, no-store")
+			return mediuxJSON(w, thumb, err)
+		}
+		data, ct, err := s.Thumbnail(r.Context(), ref, kind)
 		return mediuxImage(w, data, ct, err)
 	}))
 }

@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/braedonsaunders/ether/internal/admin"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/mediux"
@@ -39,7 +40,9 @@ func (f *mediuxGalleryTransport) RoundTrip(r *http.Request) (*http.Response, err
 				"episodes":[{"episodeNumber":1,"titlecard":{"id":"cdb3f291-256a-4d31-8c4d-ca31ec050003","extension":"jpg"}}]}]}}}`)
 	case mediux.ImageHost + "/assets/w300/cdb3f291-256a-4d31-8c4d-ca31ec050001.avif",
 		mediux.ImageHost + "/assets/w300/cdb3f291-256a-4d31-8c4d-ca31ec050002.avif",
-		mediux.ImageHost + "/assets/w300/cdb3f291-256a-4d31-8c4d-ca31ec050003.avif":
+		mediux.ImageHost + "/assets/w300/cdb3f291-256a-4d31-8c4d-ca31ec050003.avif",
+		mediux.ImageHost + "/assets/placeholder/cdb3f291-256a-4d31-8c4d-ca31ec050001.avif",
+		mediux.ImageHost + "/assets/placeholder/cdb3f291-256a-4d31-8c4d-ca31ec050003.avif":
 		body, contentType = bytes.NewReader(routeSweepMediUXPoster), "image/avif"
 	default:
 		return nil, fmt.Errorf("unexpected gallery request %s", r.URL)
@@ -88,17 +91,33 @@ func TestMediUXGalleryLoadsVisibleKindWithoutPreview(t *testing.T) {
 	}
 	assertCalls(mediux.APIHost + "/shows/440/sets")
 	paths := make(map[string]string)
+	descriptors := make(map[string]string)
 	for _, thumb := range list.Sets[0].Thumbs {
 		paths[thumb["kind"]] = thumb["imageUrl"]
+		descriptors[thumb["kind"]] = thumb["describeUrl"]
 	}
 	const set = mediux.APIHost + "/show-set/112"
-	for i, kind := range []string{"poster", "season_poster", "title_card"} {
+	for i, kind := range []string{"poster", "season_poster"} {
 		img := request(paths[kind], http.StatusOK)
 		if img.Header().Get("Content-Type") != "image/avif" || !bytes.Equal(img.Body.Bytes(), routeSweepMediUXPoster) {
 			t.Fatalf("%s was not the AVIF rendition", kind)
 		}
 		assertCalls(set, fmt.Sprintf("%s/assets/w300/cdb3f291-256a-4d31-8c4d-ca31ec05000%d.avif", mediux.ImageHost, i+1))
 	}
+	var thumb admin.MediUXThumbnail
+	descriptor := request(descriptors["title_card"], http.StatusOK)
+	if err := json.Unmarshal(descriptor.Body.Bytes(), &thumb); err != nil || thumb.ImageURL == "" || thumb.PlaceholderURL == "" || thumb.CreatorUsername != "artist" {
+		t.Fatalf("gallery descriptor: %s (%v)", descriptor.Body, err)
+	}
+	assertCalls(set)
+	for _, rendition := range []struct{ path, size string }{{thumb.PlaceholderURL, "placeholder"}, {thumb.ImageURL, "w300"}} {
+		if img := request(rendition.path, http.StatusOK); !bytes.Equal(img.Body.Bytes(), routeSweepMediUXPoster) {
+			t.Fatalf("gallery %s was not the recorded rendition", rendition.size)
+		}
+		assertCalls(mediux.ImageHost + "/assets/" + rendition.size + "/cdb3f291-256a-4d31-8c4d-ca31ec050003.avif")
+	}
+	request(strings.Replace(thumb.ImageURL, "kind=title_card", "kind=poster", 1), http.StatusNotFound)
+	assertCalls()
 	request(paths["backdrop"], http.StatusNotFound)
 	assertCalls(set)
 	request(mediuxAdminBase+"/thumbnails/show/112?kind=invalid", http.StatusBadRequest)
@@ -107,4 +126,25 @@ func TestMediUXGalleryLoadsVisibleKindWithoutPreview(t *testing.T) {
 	if err := a.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM artwork_mediux_preview").Scan(&previews); err != nil || previews != 0 {
 		t.Fatalf("gallery allocated %d previews, %v", previews, err)
 	}
+	body := fmt.Sprintf(`{"input":"112","setType":"show","targetKey":%q}`, key.String())
+	post := httptest.NewRequest(http.MethodPost, mediuxAdminBase+"/preview", strings.NewReader(body)).WithContext(ctx)
+	post.RemoteAddr = "127.0.0.1:1000"
+	post.Header.Set("Content-Type", "application/json")
+	post.Header.Set("X-Ether-Admin-Token", "test-owner")
+	post.Header.Set("X-Ether-Request", "1")
+	out := httptest.NewRecorder()
+	a.Handler().ServeHTTP(out, post)
+	var preview struct {
+		Assets []struct {
+			Kind           string
+			PlaceholderURL string
+		}
+	}
+	if err := json.Unmarshal(out.Body.Bytes(), &preview); out.Code != http.StatusOK || err != nil || len(preview.Assets) == 0 ||
+		preview.Assets[0].Kind != "poster" || preview.Assets[0].PlaceholderURL == "" {
+		t.Fatalf("preview missing a poster placeholder: %d %s (%v)", out.Code, out.Body, err)
+	}
+	assertCalls(set)
+	request(preview.Assets[0].PlaceholderURL, http.StatusOK)
+	assertCalls(mediux.ImageHost + "/assets/placeholder/cdb3f291-256a-4d31-8c4d-ca31ec050001.avif")
 }

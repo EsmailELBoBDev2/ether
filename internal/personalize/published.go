@@ -3,6 +3,7 @@ package personalize
 import (
 	"context"
 	"fmt"
+	"maps"
 	"runtime/debug"
 	"slices"
 	"strconv"
@@ -67,8 +68,19 @@ func (e *Engine) loadPublishedModel(ctx context.Context, id int64) (*userModel, 
 	wantDetail := id > 0 && wantsTasteDetail(ctx)
 	var output outputModel
 	var detail outputTasteDetail
+	read := known
+	if previous == nil {
+		ahead, err := e.takeAhead(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if ahead != nil {
+			// The statement brings a newer document instead, if there is one.
+			output, read = ahead.output, ahead.stamp.Revision
+		}
+	}
 	stamp, detailStamp, detailRead, err := homepublish.ReadWithDetail(ctx, e.opts.DB, modelOutputKind, tasteDetailOutputKind,
-		modelOutputScope(id), known, detailKnown, wantDetail, &output, &detail)
+		modelOutputScope(id), read, detailKnown, wantDetail, &output, &detail)
 	if err != nil {
 		return previous, err
 	}
@@ -164,6 +176,74 @@ func (e *Engine) loadModelForRequest(ctx context.Context, id int64) (*userModel,
 		return e.loadPublishedModel(ctx, id)
 	}
 	return load.model, load.err
+}
+
+// aheadModel is a stored model read while the server starts. It is only the
+// document: what the running server adds to a model, and whether this is still
+// the current one, is found when a page asks for it.
+type aheadModel struct {
+	done chan struct{}
+	// Written before done closes. Revision 0: there is none to use.
+	stamp  homepublish.Stamp
+	output outputModel
+}
+
+// ReadAhead reads the stored model of a viewer who is likely to ask for a page
+// first, and the shared one, without waiting for them.
+func (e *Engine) ReadAhead(viewer int64) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.closed || e.opts.DB == nil {
+		return
+	}
+	ids := []int64{viewer, genericID}
+	e.ahead = map[int64]*aheadModel{}
+	for _, id := range ids {
+		e.ahead[id] = &aheadModel{done: make(chan struct{})}
+	}
+	reads := maps.Clone(e.ahead)
+	e.wg.Go(func() {
+		for _, id := range ids {
+			e.readAhead(id, reads[id])
+		}
+	})
+}
+
+func (e *Engine) readAhead(id int64, a *aheadModel) {
+	defer close(a.done)
+	defer func() {
+		if v := recover(); v != nil {
+			a.stamp = homepublish.Stamp{}
+			e.log.Error("personalize: reading recommendations ahead panicked", "viewer", id, "panic", v, "stack", string(debug.Stack()))
+		}
+	}()
+	ctx, cancel := context.WithTimeout(e.ctx, e.opts.BuildTimeout)
+	defer cancel()
+	stamp, err := homepublish.Read(ctx, e.opts.DB, modelOutputKind, modelOutputScope(id), 0, &a.output)
+	if err != nil || stamp.Invalid {
+		return
+	}
+	a.stamp = stamp
+}
+
+// takeAhead returns what ReadAhead read of a model, once.
+func (e *Engine) takeAhead(ctx context.Context, id int64) (*aheadModel, error) {
+	e.mu.Lock()
+	a := e.ahead[id]
+	delete(e.ahead, id)
+	e.mu.Unlock()
+	if a == nil {
+		return nil, nil
+	}
+	select {
+	case <-a.done:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	if a.stamp.Revision == 0 {
+		return nil, nil
+	}
+	return a, nil
 }
 
 // LoadModels reads the stored models of viewers who are likely to ask for a page

@@ -291,6 +291,7 @@ type Engine struct {
 	models        map[int64]*userModel
 	modelUsed     map[int64]time.Time // last request that read a viewer's model
 	coldLoads     map[int64]*coldLoad
+	ahead         map[int64]*aheadModel
 	coldSlots     chan struct{}
 	pageModels    map[int64]pageModel
 	users         map[int64]core.User

@@ -395,6 +395,7 @@ func (a *App) buildPersonalization(ctx context.Context, cfg config.Config) error
 	a.optionalStartup(ctx, "featured-banner", "Featured banner upgrade", a.migrateFeaturedBannerSetting(ctx))
 	a.optionalStartup(ctx, "built-in-rows", "Built-in home screen rows", a.personalize.InitializeEtherCollections(ctx))
 	a.closers = append(a.closers, a.personalize.Close)
+	a.readHomeAhead()
 	a.subtitles = subtitles.New(subtitles.Options{
 		Config:      cfg.OpenSubtitles,
 		SubDL:       cfg.SubDL,

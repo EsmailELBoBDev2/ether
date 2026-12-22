@@ -372,3 +372,49 @@ func TestLoadModelsReadsOneAfterAnother(t *testing.T) {
 		t.Fatalf("in memory: %v", peer.models)
 	}
 }
+
+func TestModelReadAheadIsUsedOnceAndOnlyIfCurrent(t *testing.T) {
+	h := newHarness(t, nil)
+	const viewerID = 7
+	publish := func(title string) uint64 {
+		t.Helper()
+		revision, err := h.e.publishRecommendationModel(t.Context(), viewerID, samplePublication(viewerID, testNow, title), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return revision
+	}
+	revision := publish("Original")
+	for _, newer := range []bool{false, true} {
+		peer, err := New(h.e.opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		peer.ReadAhead(viewerID)
+		peer.mu.Lock()
+		ahead := peer.ahead[viewerID]
+		peer.mu.Unlock()
+		<-ahead.done
+		want := "Read ahead"
+		ahead.output.Rows[0].Items[0].T.Title = want // tells it from the stored one
+		if newer {
+			want, revision = "Updated", publish("Updated")
+		}
+		model, err := peer.loadModelForRequest(t.Context(), viewerID)
+		if err != nil || model == nil || model.version != revision || model.rows[0].items[0].t.Title != want {
+			t.Fatalf("newer=%t: got %+v, %v, want %q at %d", newer, model, err, want, revision)
+		}
+		// The shared model was never published.
+		if model, err := peer.loadModelForRequest(t.Context(), genericID); err != nil || model != nil {
+			t.Fatalf("no shared model: %+v, %v", model, err)
+		}
+		peer.mu.Lock()
+		left := len(peer.ahead)
+		peer.mu.Unlock()
+		if left != 0 {
+			t.Fatalf("%d documents kept after their use", left)
+		}
+		peer.ReadAhead(viewerID)
+		peer.Close() // ends the reading
+	}
+}

@@ -22,6 +22,18 @@ const (
 	aheadLimit = 2 * time.Minute
 )
 
+// readHomeAhead begins to read the recommendations of the viewer seen last while
+// the rest of the server is built: a Home that comes as soon as Ether listens
+// would wait for them.
+func (a *App) readHomeAhead() {
+	if a.opts.front == nil || a.users == nil || smallCatalogueHost() {
+		return
+	}
+	if viewers := a.users.RecentViewers(time.Now().Add(-aheadSeen), 1); len(viewers) == 1 {
+		a.personalize.ReadAhead(viewers[0])
+	}
+}
+
 // loadHomesAhead reads the stored recommendations of the viewers seen last, once
 // Ether listens. They are megabytes a first Home would otherwise wait for. Clients
 // go first, and the other work after a start waits as for a page.

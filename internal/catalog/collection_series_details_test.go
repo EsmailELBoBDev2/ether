@@ -69,7 +69,8 @@ func TestCollectionDetailsWaitForUpgrade(t *testing.T) {
 	url, pg := store.NewTestPostgresTarget(t)
 	opts := store.Options{URL: url, DataDir: t.TempDir()}
 	if !pg {
-		legacy := store.WithMigrationCeiling(ctx, map[string]int{"catalog_season_read_index": 0})
+		// Use the same independent migration as the Home model upgrade test.
+		legacy := store.WithMigrationCeiling(ctx, map[string]int{"state_watch_played": 0})
 		db, _, err := store.OpenWith(legacy, opts)
 		if err != nil {
 			t.Fatal(err)

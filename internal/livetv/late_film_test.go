@@ -80,8 +80,10 @@ func TestLateFilmStaysOnAir(t *testing.T) {
 		silent    time.Duration
 		still     int  // pictures that may stand still
 		behind    bool // stays behind the schedule
+		lead      bool // the output first runs ahead as fast as it can
 	}{
 		{name: "4K opens slowly", format: large, opening: time.Second, perSecond: 41, behind: true},
+		{name: "4K builds up a lead", format: large, opening: time.Second, perSecond: 41, behind: true, lead: true},
 		{name: "4K source silent in the middle", format: large, opening: time.Second, perSecond: 41, silentAt: 200, silent: 2 * time.Second, still: 60, behind: true},
 		{name: "1080p opens slowly", format: smallBroadcastFormat(), opening: time.Second, perSecond: 300, still: 45},
 	} {
@@ -95,7 +97,11 @@ func TestLateFilmStaysOnAir(t *testing.T) {
 					return &overlayDecoder{Decoder: &numberedDecoder{broadcastFakeDecoder: &broadcastFakeDecoder{format: tc.format, closed: make(chan struct{})}, perSecond: tc.perSecond, silentAt: tc.silentAt, silent: tc.silent}, format: tc.format, wallStart: began}, nil, nil
 				}}
 				runner := &numberRunner{}
-				b, err := newBroadcast(t.Context(), runner, broadcastFakePlanner{plan: film}, tc.format)
+				var planner broadcastPlanner = broadcastFakePlanner{plan: film}
+				if tc.lead {
+					planner = leadPlanner{broadcastFakePlanner{plan: film}}
+				}
+				b, err := newBroadcast(t.Context(), runner, planner, tc.format)
 				if err != nil {
 					t.Fatal(err)
 				}

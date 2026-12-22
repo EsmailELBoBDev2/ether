@@ -1178,6 +1178,11 @@ func (b *broadcast) run() {
 		b.bursting = !b.startupUntil.IsZero() && now.Before(b.startupUntil) && !b.startupOutputReady(now) && scheduled.Sub(now) < headroom
 		if !b.startupUntil.IsZero() && !b.bursting {
 			b.lead = max(0, min(headroom, scheduled.Sub(now)))
+			if b.format.LargePicture() {
+				// The burst took every picture as it came. A 4K decoder needs a
+				// moment to be ahead again, or the next one is missing.
+				b.lead = max(0, b.lead-250*time.Millisecond)
+			}
 			b.startupUntil = time.Time{}
 			b.logger.Info("broadcast startup burst finished", "lead", b.lead, "elapsed", now.Sub(b.origin))
 			// The burst may have armed an immediate wake for a tick that

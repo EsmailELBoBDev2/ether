@@ -112,6 +112,8 @@ type EncoderRequest struct {
 	// HardwareOnly fails instead of moving to the processor, for a picture no
 	// processor makes in real time.
 	HardwareOnly bool
+	// KeepOneFree refuses to start unless another encoder stays available.
+	KeepOneFree bool
 	// Grant is the reservation this encoder runs under, or nil to take an
 	// ordinary viewer slot. The caller releases it after Close.
 	Grant         *ChannelGrant

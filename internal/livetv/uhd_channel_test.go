@@ -368,6 +368,7 @@ func (e *dyingEncoder) Write(ctx context.Context, f transcode.RawFrame) error {
 // encoder that had it closed.
 type slotRunner struct {
 	transcode.ContinuousRunner
+	mu   sync.Mutex
 	free atomic.Int32
 }
 
@@ -384,10 +385,17 @@ func (e *slotEncoder) Close() error {
 }
 
 func (r *slotRunner) StartEncoder(ctx context.Context, req transcode.EncoderRequest) (transcode.ContinuousEncoder, error) {
-	if r.free.Add(-1) < 0 {
-		r.free.Add(1)
+	need := int32(1)
+	if req.KeepOneFree {
+		need = 2
+	}
+	r.mu.Lock()
+	if r.free.Load() < need {
+		r.mu.Unlock()
 		return nil, transcode.ErrTooManyTranscodes
 	}
+	r.free.Add(-1)
+	r.mu.Unlock()
 	enc, err := r.ContinuousRunner.StartEncoder(ctx, req)
 	if err != nil {
 		r.free.Add(1)
@@ -761,3 +769,38 @@ func TestBrowsingTheGuideLeavesNoUHDEncoders(t *testing.T) {
 		first.broadcast.close()
 	}
 }
+
+// Two previews that both saw a spare encoder: one starts in 4K, the other at the
+// ordinary 1080p picture, and neither counts as a failed 4K encoder.
+func TestPreviewsStartingTogetherLeaveRoom(t *testing.T) {
+	slots := &slotRunner{ContinuousRunner: &mvSeqRunner{segment: 2 * time.Second, readyIndex: true}}
+	slots.free.Store(3)
+	tr := &uhdTranscoder{plays: true}
+	tr.hw, tr.cores, tr.measured, tr.runner = uhdHardware, 32, uhdMeasured(2.4), slots
+	s := testService(t, Options{Transcoder: limitedPreview{tr}}) // its count is always out of date
+	var heights []int
+	for number := range 3 {
+		c, err := s.SaveChannel(t.Context(), Channel{Name: fmt.Sprint("UHD ", number), Number: fmt.Sprint(300 + number), Kind: "virtual", OffAir: true, Enabled: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ss := &session{info: SessionInfo{ID: fmt.Sprint(number), Channel: c}, user: core.User{ID: 1, IsOwner: true},
+			caps: core.ClientCaps{Protocol: "vela", VideoCodecs: []string{"hevc", "h264"}, MaxHeight: 2160, GuidePreview: true}}
+		if err := s.startBroadcast(t.Context(), ss); err != nil {
+			t.Fatal(err)
+		}
+		defer ss.broadcast.close()
+		heights = append(heights, ss.broadcast.broadcast.format.Height)
+		if p := ss.broadcast.broadcast.picture; p.height == 1080 && p.kbps != 8000 {
+			t.Errorf("the 1080p start got %d kbps", p.kbps)
+		}
+	}
+	if !slices.Equal(heights, []int{2160, 2160, 1080}) || !s.uhdFailures.last.IsZero() {
+		t.Errorf("started at %v, failure noted: %v", heights, !s.uhdFailures.last.IsZero())
+	}
+}
+
+type limitedPreview struct{ *uhdTranscoder }
+
+func (limitedPreview) VideoEncoderLimit() int { return 4 }
+func (limitedPreview) EncodingCount() int     { return 0 }

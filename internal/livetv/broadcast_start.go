@@ -583,7 +583,8 @@ func (s *Service) startBroadcastAttempt(ctx context.Context, ss *session, failed
 	}
 	launch := broadcastLaunch{channel: c, user: user, caps: caps, key: key, runner: runner, format: format, outputHeight: outputHeight, bitrate: bitrate, admitted: admitted, picture: picture, logAttrs: attrs}
 	lease, info, err := s.launchBroadcast(startCtx, ss, launch)
-	if errors.Is(err, transcode.ErrTooManyTranscodes) && baseBitrate > 0 && (outputHeight != baseHeight || bitrate != baseBitrate) && s.broadcasts.running(key) == nil {
+	if errors.Is(err, transcode.ErrTooManyTranscodes) && baseBitrate > 0 && (outputHeight != baseHeight || bitrate != baseBitrate) && outputHeight <= 1080 && s.broadcasts.running(key) == nil {
+		// A 4K start that finds no encoder is tried again by the caller at 1080p.
 		// The channel could not start with its better picture. Start the ordinary one.
 		launch.outputHeight, launch.bitrate = baseHeight, baseBitrate
 		// The first attempt returned its reservation with its output.

@@ -244,6 +244,9 @@ func (m *Manager) waitViewerSlotLocked(ctx context.Context, retired <-chan struc
 		if !wait {
 			return m.encoderCapacityErrorLocked()
 		}
+		if m.slotViewers.Front() == turn {
+			m.concedeChannelSlotLocked()
+		}
 		m.waitSlotChangeLocked(ctx, retired)
 	}
 }
@@ -254,8 +257,6 @@ func (m *Manager) viewerSlotAvailableLocked(group, except string) bool {
 		for m.transcodeFullLocked(group, except) && m.preemptBackgroundLocked() {
 		}
 		for m.transcodeFullLocked(group, except) && m.preemptRemoteLocked() {
-		}
-		for m.transcodeFullLocked(group, except) && m.yieldChannelSlotLocked() {
 		}
 	}
 	return !m.transcodeFullLocked(group, except)

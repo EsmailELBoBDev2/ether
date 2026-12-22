@@ -1,6 +1,7 @@
 package livetv
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -11,43 +12,54 @@ import (
 )
 
 // A library channel is sent in a few shared pictures, never one for each limit.
-// Everyone without a tighter limit shares the full picture; the rest share a
-// smaller one that fits. Each running picture has one encoder, and keeps its
-// size, frame rate and codec for as long as it runs.
+// Everyone who can shares the full picture; the rest share a smaller one that
+// fits. Each running picture has one encoder, and keeps its size, frame rate and
+// codec for as long as it runs.
 //
-// An encoder can lower its bitrate in place, under the one slot it holds, when
-// the server is busy or when a viewer with a limit has no encoder to use. It
-// goes back up afterwards, never above what it started with.
+// Only an encoder's bitrate changes, in place, under the one slot it holds. It is
+// always the lowest of what the picture is for, what everyone watching allows and
+// what the server keeps up with; see wantLocked, the only place that decides it.
 
-// pictureStep is one shared picture. kbps includes sound.
+// pictureStep is one picture at one bitrate. kbps includes sound.
 type pictureStep struct {
 	height, kbps int
 	optional     bool // may be refused or taken back
 	faster       bool // less work for a processor, at some quality
 }
 
-func (s pictureStep) within(limit pictureStep) bool {
-	return s.height <= limit.height && (limit.kbps <= 0 || s.kbps <= limit.kbps)
+func (s pictureStep) same(o pictureStep) bool {
+	return s.height == o.height && s.kbps == o.kbps && s.faster == o.faster
 }
 
-func (s pictureStep) same(o pictureStep) bool { return s.height == o.height && s.kbps == o.kbps }
+// allowed reports a picture within a viewer's limits.
+func (s pictureStep) allowed(caps core.ClientCaps) bool {
+	return (caps.MaxHeight <= 0 || s.height <= caps.MaxHeight) && (caps.MaxBitrateKbps <= 0 || s.kbps <= caps.MaxBitrateKbps)
+}
 
 // pictureLadder is every picture one channel can send.
 type pictureLadder struct {
-	full    pictureStep
-	busy    pictureStep   // full while the server cannot keep up with it
-	smaller []pictureStep // for tighter limits, best first; at most two run
+	full      pictureStep
+	busy      pictureStep   // full while the server cannot keep up with it
+	shareFrom int           // the lowest limit that shares full, lowered to it
+	smaller   []pictureStep // for tighter limits, best first
 }
 
 const (
-	smallestKbps     = 500
-	smallerStepLimit = 2
-	fullShareKbps    = 3000 // the lowest limit the full picture is lowered to
+	smallestKbps            = 500
+	lastShareKbps           = 3000 // full is lowered this far before a viewer is refused
+	full1080FloorKbps       = 5000 // below it, 1080p from a processor looks worse than 720p at 3000 (VMAF)
+	broadcastRenditionLimit = 3    // encoders one channel can run
 )
 
 func (p libraryPicture) ladder() pictureLadder {
 	full := pictureStep{height: p.height, kbps: p.kbps, optional: p.upgraded}
-	l := pictureLadder{full: full, busy: pictureStep{height: p.height, kbps: max(2000, p.kbps*5/8), faster: true}}
+	// Whoever shares the ordinary full picture shares a better one too, as long
+	// as it looks at least as good at their limit.
+	height, shareFrom := baselineFull(p.hardware)
+	if full.height > height {
+		shareFrom = max(shareFrom, full1080FloorKbps)
+	}
+	l := pictureLadder{full: full, shareFrom: min(shareFrom, full.kbps), busy: pictureStep{height: p.height, kbps: max(2000, p.kbps*5/8), faster: true}}
 	for _, s := range []pictureStep{{height: 720, kbps: 5000}, {height: 720, kbps: 3000}, {height: 720, kbps: 2000}, {height: 480, kbps: 1000}} {
 		if s.height <= full.height && s.kbps < full.kbps {
 			l.smaller = append(l.smaller, s)
@@ -58,8 +70,11 @@ func (p libraryPicture) ladder() pictureLadder {
 
 // step is the picture a viewer shares: the best that fits their limits.
 func (l pictureLadder) step(caps core.ClientCaps) pictureStep {
-	for _, s := range append([]pictureStep{l.full}, l.smaller...) {
-		if (caps.MaxHeight <= 0 || s.height <= caps.MaxHeight) && (caps.MaxBitrateKbps <= 0 || s.kbps <= caps.MaxBitrateKbps) {
+	if (caps.MaxHeight <= 0 || l.full.height <= caps.MaxHeight) && (caps.MaxBitrateKbps <= 0 || caps.MaxBitrateKbps >= l.shareFrom) {
+		return l.full
+	}
+	for _, s := range l.smaller {
+		if s.allowed(caps) {
 			return s
 		}
 	}
@@ -86,137 +101,158 @@ func (b *broadcast) channelWork(step pictureStep) transcode.ChannelWork {
 	return transcode.ChannelWork{Kind: kind, Codec: "h264", Height: step.height, WorkingHeight: b.format.Height, FPSNum: b.format.FPSNum, FPSDen: b.format.FPSDen}
 }
 
-// stepChange is one requested step. done closes once it applied or failed.
+// stepChange is one requested bitrate. done closes once it applied or failed.
 type stepChange struct {
 	target pictureStep
+	busy   bool // lowered for load
 	done   chan struct{}
 	err    error
 }
 
-func decisionStep(d core.Decision) pictureStep {
-	return pictureStep{height: d.MaxHeight, kbps: d.BitrateKbps}
-}
-
-// headingLocked is the step r's next segments will be made at.
-func (r *broadcastRendition) headingLocked() pictureStep {
-	if r.change != nil {
-		return r.change.target
-	}
-	return r.now
-}
-
 func (b *broadcast) shared() bool { return b.ladder.full.kbps > 0 }
 
-// closestLocked is the best running picture a viewer of step may watch.
-func (b *broadcast) closestLocked(step pictureStep, effects core.AudioEffects) *broadcastRendition {
-	var best *broadcastRendition
-	for _, r := range b.renditions {
-		if h := r.headingLocked(); r.audioEffects == effects && h.within(step) && (best == nil || best.headingLocked().within(h)) {
-			best = r
+// wantLocked is what r should encode, given everyone watching it.
+func (b *broadcast) wantLocked(r *broadcastRendition, busy bool) pictureStep {
+	want := r.own
+	if busy && b.isFull(r) {
+		want = b.ladder.busy
+	}
+	want.faster = busy
+	for limit := range r.limits {
+		if limit < want.kbps {
+			want.kbps = limit
+			want.optional = want.optional && limit > b.ladder.busy.kbps
 		}
 	}
-	return best
+	return want
 }
 
-// makeRoomLocked finds a place for a viewer when no encoder is free: the closest
-// running picture that fits, else a smaller picture lowered to their step, else
-// the full one lowered to their limit. Sizes never change.
-func (b *broadcast) makeRoomLocked(step pictureStep, effects core.AudioEffects, caps core.ClientCaps) *broadcastRendition {
-	if r := b.closestLocked(step, effects); r != nil {
-		return r
+// isFull reports the encoder of the channel's full picture.
+func (b *broadcast) isFull(r *broadcastRendition) bool { return r.own.same(b.ladder.full) }
+
+// headingLocked is the step r's next segments will be made at.
+func (r *broadcastRendition) headingLocked() (step pictureStep, busy bool) {
+	if r.change != nil {
+		return r.change.target, r.change.busy
 	}
-	var small, full *broadcastRendition
-	for _, r := range b.renditions {
-		switch {
-		case r.audioEffects != effects:
-		case r.own.same(b.ladder.full):
-			full = r
-		case r.own.height <= step.height && (small == nil || r.headingLocked().within(small.headingLocked())):
-			small = r
-		}
-	}
-	if small != nil && b.requestStepLocked(small, pictureStep{height: small.own.height, kbps: step.kbps}) != nil {
-		return small
-	}
-	if limit := caps.MaxBitrateKbps; full != nil && limit >= fullShareKbps && (caps.MaxHeight <= 0 || full.own.height <= caps.MaxHeight) &&
-		b.requestStepLocked(full, pictureStep{height: full.own.height, kbps: limit}) != nil {
-		return full
-	}
-	return nil
+	return r.now, r.busy
 }
 
-// mergeableLocked is a smaller picture whose viewers can watch another running
-// one of the same size, so its encoder can make the full picture instead.
-func (b *broadcast) mergeableLocked(effects core.AudioEffects) *broadcastRendition {
-	for _, r := range b.renditions {
-		for _, other := range b.renditions {
-			if r != other && r.audioEffects == effects && other.audioEffects == effects && r.fixed == 0 &&
-				!r.own.same(b.ladder.full) && other.own.height == r.own.height && other.headingLocked().kbps < r.now.kbps {
-				return r
-			}
-		}
+// settleLocked asks r's encoder for the bitrate its viewers and load now want,
+// from its next segment. It returns the change under way, or nil.
+func (b *broadcast) settleLocked(r *broadcastRendition, busy bool) *stepChange {
+	want := b.wantLocked(r, busy)
+	if heading, was := r.headingLocked(); heading.same(want) && was == busy {
+		return r.change
 	}
-	return nil
-}
-
-// smallerFullLocked reports that both places for smaller pictures are taken.
-func (b *broadcast) smallerFullLocked() bool {
-	n := 0
-	for _, r := range b.renditions {
-		if !r.own.same(b.ladder.full) {
-			n++
-		}
-	}
-	return n >= smallerStepLimit
-}
-
-// requestStepLocked asks r's encoder for another step at its next segment
-// boundary. It returns nil when the encoder cannot change in place.
-func (b *broadcast) requestStepLocked(r *broadcastRendition, target pictureStep) *stepChange {
 	encoder, ok := r.encoder.(retuner)
-	if !ok || target.height != r.now.height {
+	if !ok {
 		return nil
 	}
-	if r.change != nil && r.change.target.same(target) {
-		return r.change
+	if r.change == nil && r.now.same(want) {
+		r.busy = busy // someone's limit already keeps it there
+		return nil
 	}
 	step := func(s pictureStep) transcode.RetuneStep {
 		return transcode.RetuneStep{BitrateKbps: s.kbps, Faster: s.faster, Work: b.channelWork(s)}
 	}
-	change := &stepChange{target: target, done: make(chan struct{})}
+	change := &stepChange{target: want, busy: busy, done: make(chan struct{})}
 	r.change = change
-	result := encoder.Retune(step(target), step(r.now))
+	result := encoder.Retune(step(want), step(r.now))
 	b.wg.Add(1)
 	go func() {
 		defer b.wg.Done()
 		out := <-result
 		b.mu.Lock()
-		change.err = out.Err
-		if out.Err == nil {
-			r.now, r.stepSeq, r.kbps = target, out.Seq, target.kbps
+		if change.err = out.Err; out.Err == nil {
+			r.now, r.busy, r.stepSeq, r.kbps = want, busy, out.Seq, want.kbps
+			r.failures = 0
+		} else if !errors.Is(out.Err, transcode.ErrRetuneSuperseded) {
+			// It goes on as it was. Say so, and leave it alone for a while.
+			r.failures++
+			r.retryAt = time.Now().Add(min(pictureSettle<<min(r.failures-1, 4), 2*time.Minute))
 		}
 		if r.change == change {
 			r.change = nil
 		}
+		b.updateExtraLocked()
 		b.mu.Unlock()
 		close(change.done)
 		if !errors.Is(out.Err, transcode.ErrRetuneSuperseded) {
-			b.logger.Info("channel bitrate changed", "rendition", r.id, "height", target.height, "bitrate_kbps", target.kbps, "segment", out.Seq, "err", out.Err)
+			b.logger.Info("channel bitrate changed", "rendition", r.id, "height", want.height, "bitrate_kbps", want.kbps, "busy", busy, "segment", out.Seq, "err", out.Err)
 		}
 	}()
 	return change
 }
 
-// lowerLocked takes the full picture to its busy step.
-func (b *broadcast) lowerLocked(r *broadcastRendition) *stepChange {
-	if r.busy || !r.own.same(b.ladder.full) {
+// mateLocked is another running encoder of r's size that suits all its viewers.
+// The full picture has none: nobody without a limit is moved below it.
+func (b *broadcast) mateLocked(r *broadcastRendition) *broadcastRendition {
+	if b.isFull(r) {
 		return nil
 	}
-	r.busy = true
-	if r.now.within(b.ladder.busy) {
-		return nil // already lower, for a viewer
+	for _, other := range b.renditions {
+		if h, _ := other.headingLocked(); other != r && other.audioEffects == r.audioEffects && h.height == r.own.height && h.kbps <= b.wantLocked(r, r.busy).kbps {
+			return other
+		}
 	}
-	return b.requestStepLocked(r, b.ladder.busy)
+	return nil
+}
+
+// updateExtraLocked offers playback the encoders whose viewers have a mate.
+func (b *broadcast) updateExtraLocked() {
+	if !b.shared() {
+		return
+	}
+	for _, r := range b.renditions {
+		if r.grant != nil {
+			r.grant.SetExtra(b.mateLocked(r) != nil)
+		}
+	}
+}
+
+// placeLocked finds a running encoder for a viewer when no other can start: the
+// closest within their limits, else a smaller picture lowered to them, else full.
+func (b *broadcast) placeLocked(effects core.AudioEffects, caps core.ClientCaps) *broadcastRendition {
+	var fits, lower, full *broadcastRendition
+	for _, r := range b.renditions {
+		if r.audioEffects != effects || caps.MaxHeight > 0 && r.own.height > caps.MaxHeight {
+			continue
+		}
+		h, _ := r.headingLocked()
+		if h.allowed(caps) {
+			if fits == nil || better(h, fits) {
+				fits = r
+			}
+		} else if b.isFull(r) {
+			if caps.MaxBitrateKbps >= lastShareKbps {
+				full = r
+			}
+		} else if lower == nil || !better(h, lower) {
+			lower = r
+		}
+	}
+	return cmp.Or(fits, lower, full)
+}
+
+func better(s pictureStep, than *broadcastRendition) bool {
+	h, _ := than.headingLocked()
+	return s.height > h.height || s.height == h.height && s.kbps > h.kbps
+}
+
+// spareLocked is the encoder that can end with the least loss to its viewers,
+// because another of the same size takes them.
+func (b *broadcast) spareLocked() *broadcastRendition {
+	var spare *broadcastRendition
+	loss := 0
+	for _, r := range b.renditions {
+		if mate := b.mateLocked(r); mate != nil {
+			if d := r.now.kbps - mate.now.kbps; spare == nil || d < loss {
+				spare, loss = r, d
+			}
+		}
+	}
+	return spare
 }
 
 // pictureSample is one second's evidence of whether an encoder keeps up.
@@ -235,7 +271,6 @@ const (
 	pictureSettle     = 10 * time.Second
 	pictureReturn     = time.Minute
 	pictureReturnMax  = 10 * time.Minute
-	pictureRoomCheck  = 5 * time.Second // how soon a freed encoder is noticed
 	pictureReturnFail = 2 * time.Minute // a step down this soon after a return makes it a failed one
 )
 
@@ -327,7 +362,7 @@ func (q *broadcastFrameQueue) pressure() (repeating bool, backlog int) {
 	return q.repeating, len(q.frames) - q.head
 }
 
-// watchPicture lowers one encoder and raises it again for its lifetime.
+// watchPicture keeps one encoder at the bitrate it should have, for its lifetime.
 func (b *broadcast) watchPicture(ctx context.Context, r *broadcastRendition) {
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
@@ -335,97 +370,85 @@ func (b *broadcast) watchPicture(ctx context.Context, r *broadcastRendition) {
 		b.mu.Lock()
 		grant := r.grant
 		b.mu.Unlock()
-		var yielded <-chan struct{}
+		var yielded, conceded <-chan struct{}
 		if grant != nil {
-			yielded = grant.Yielded()
+			yielded, conceded = grant.Yielded(), grant.Conceded()
 		}
-		var change *stepChange
+		yielding := false
 		select {
 		case <-ctx.Done():
 			return
-		case <-yielded:
-			r.health.lowered(time.Now())
+		case <-tick.C:
+		case <-conceded:
 			b.mu.Lock()
-			if change = b.lowerLocked(r); change == nil && r.change != nil {
-				change = r.change
+			mate := b.mateLocked(r)
+			if mate == nil {
+				b.updateExtraLocked() // takes the offer back
 			}
 			b.mu.Unlock()
-			if change == nil {
-				// It already runs lower than asked. Wait for its next change, which
-				// re-arms the reservation, without spinning on this one.
+			if mate != nil {
+				b.logger.Info("channel encoder ended for playback", "rendition", r.id, "viewers_to", mate.id)
+				b.dropRendition(r.id, r)
+				return
+			}
+			continue
+		case <-yielded:
+			yielding = true
+		}
+		change, was := b.stepPicture(time.Now(), r, b.samplePicture(r), yielding)
+		if change == nil {
+			if yielding {
+				// Nothing to give up yet. Ask again in a second.
 				select {
 				case <-ctx.Done():
 					return
 				case <-tick.C:
 				}
-				continue
 			}
-		case <-tick.C:
-			change = b.stepPicture(time.Now(), r, b.samplePicture(r))
-		}
-		if change == nil {
 			continue
 		}
 		select {
 		case <-ctx.Done():
 			return
 		case <-change.done:
-			b.mu.Lock()
-			failed := change.err != nil
-			b.mu.Unlock()
-			if failed {
-				r.health.refused(time.Now())
-			}
+		}
+		b.mu.Lock()
+		applied, busy := change.err == nil, change.busy
+		b.mu.Unlock()
+		switch now := time.Now(); {
+		case !applied:
+			r.health.refused(now)
+		case busy && !was:
+			r.health.lowered(now)
+		case was && !busy:
+			r.health.returned(now)
+		default:
+			r.health.settle(now)
 		}
 	}
 }
 
-// stepPicture applies one sample and reports the change it asked for.
-func (b *broadcast) stepPicture(now time.Time, r *broadcastRendition, sample pictureSample) *stepChange {
+// stepPicture applies one sample and reports the change it asked for, and whether
+// r was lowered for load before it.
+func (b *broadcast) stepPicture(now time.Time, r *broadcastRendition, sample pictureSample, yielding bool) (change *stepChange, was bool) {
 	down, up := r.health.observe(now, sample)
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.closed || b.renditions[r.id] != r || r.change != nil {
-		return nil
+	if b.closed || b.renditions[r.id] != r || r.change != nil || now.Before(r.retryAt) {
+		return nil, r.busy
 	}
-	if down {
-		r.health.lowered(now)
-		return b.lowerLocked(r)
+	busy := r.busy
+	switch {
+	case down || yielding:
+		busy = true
+	case up:
+		busy = false
 	}
-	if r.fixed > 0 || r.now.same(r.own) {
-		return nil
+	want := b.wantLocked(r, busy)
+	if want.kbps > r.now.kbps && !up && !r.health.steady(now) {
+		return nil, r.busy
 	}
-	// A viewer's limit no longer holds it: go back at once to what the server
-	// allows. After load, only once it has kept up for a while.
-	target := r.own
-	if r.busy {
-		if !up {
-			if r.now.kbps >= b.ladder.busy.kbps {
-				return nil
-			}
-			target = b.ladder.busy
-		} else {
-			r.health.returned(now)
-		}
-	} else if !r.health.steady(now) {
-		return nil
-	}
-	change := b.requestStepLocked(r, target)
-	if change == nil || !target.same(r.own) || !r.busy {
-		return change
-	}
-	r.busy = false
-	b.wg.Add(1)
-	go func() {
-		defer b.wg.Done()
-		<-change.done
-		b.mu.Lock()
-		defer b.mu.Unlock()
-		if change.err != nil && !r.now.same(r.own) {
-			r.busy = true
-		}
-	}()
-	return change
+	return b.settleLocked(r, busy), r.busy
 }
 
 // steady reports that nothing is wrong right now.
@@ -433,119 +456,19 @@ func (h *pictureHealth) steady(now time.Time) bool {
 	return !now.Before(h.settled) && h.slowSince.IsZero() && h.late == 0
 }
 
-// awayPicture is a rendition viewers want while they watch a smaller one.
-type awayPicture struct {
-	decision core.Decision
-	caps     core.ClientCaps
-	viewers  int // leases elsewhere that would come back
-	wait     time.Duration
-	started  time.Time // the last return
-	waiting  bool
-}
-
-// waitForLocked starts a rendition for viewers sharing another one, once there is
-// an encoder for it.
-func (b *broadcast) waitForLocked(id string, decision core.Decision, caps core.ClientCaps) {
-	b.awayLocked(id, decision, caps, pictureRoomCheck)
-	b.away[id].viewers++
-}
-
-func (b *broadcast) awayLocked(id string, decision core.Decision, caps core.ClientCaps, wait time.Duration) {
-	if b.away == nil {
-		b.away = map[string]*awayPicture{}
-	}
-	a := b.away[id]
-	if a == nil {
-		a = &awayPicture{decision: decision, caps: caps, wait: wait}
-		b.away[id] = a
-	} else if !a.started.IsZero() && time.Since(a.started) < pictureReturnFail {
-		a.wait = min(2*max(a.wait, wait), pictureReturnMax)
-	} else {
-		a.wait = wait
-	}
-	if a.waiting || b.closed {
-		return
-	}
-	a.waiting = true
-	b.wg.Add(1)
-	go func() {
-		defer b.wg.Done()
-		b.returnPicture(id, a)
-	}()
-}
-
-// returnPicture starts a rendition viewers are waiting for once the machine has
-// room, without taking a slot from anyone. They follow by themselves.
-func (b *broadcast) returnPicture(id string, a *awayPicture) {
-	for {
-		b.mu.Lock()
-		wait := a.wait
-		b.mu.Unlock()
-		timer := time.NewTimer(wait)
-		select {
-		case <-b.ctx.Done():
-			timer.Stop()
-			return
-		case <-timer.C:
-		}
-		b.mu.Lock()
-		done := b.closed || a.viewers == 0 || b.renditions[id] != nil
-		full := len(b.renditions) >= broadcastRenditionLimit || !decisionStep(a.decision).same(b.ladder.full) && b.smallerFullLocked()
-		if done {
-			a.waiting = false
-			b.mu.Unlock()
-			return
-		}
-		b.mu.Unlock()
-		if full {
-			continue
-		}
-		b.startMu.Lock()
-		r, err := b.startRendition(b.ctx, id, a.decision, a.caps, 0)
-		b.startMu.Unlock()
-		if err != nil {
-			b.logger.Debug("channel picture could not return", "rendition", id, "reason", err)
-			continue
-		}
-		b.mu.Lock()
-		a.started = time.Now()
-		b.mu.Unlock()
-		b.logger.Info("channel picture returned", "rendition", id)
-		// Viewers come over with their next request. Do not encode for nobody,
-		// but try again for one who only paused.
-		unclaimed := time.NewTimer(30 * time.Second)
-		select {
-		case <-b.ctx.Done():
-			unclaimed.Stop()
-			return
-		case <-unclaimed.C:
-		}
-		b.mu.Lock()
-		if b.renditions[id] == r {
-			if r.viewers > 0 {
-				a.waiting = false
-				b.mu.Unlock()
-				return
-			}
-			delete(b.renditions, id)
-			b.noteRenditionSeqLocked(r)
-			r.cancel()
-		}
-		a.wait = min(2*a.wait, pictureReturnMax)
-		b.mu.Unlock()
-	}
-}
-
-// awaitStep waits until a rendition a limited viewer shares has produced media
-// within their limit, and returns the first such segment.
-func (b *broadcast) awaitStep(ctx context.Context, r *broadcastRendition, limit pictureStep) (int64, error) {
+// awaitLimit waits until r's media is within a viewer's bitrate limit, and returns
+// the first such segment.
+func (b *broadcast) awaitLimit(ctx context.Context, r *broadcastRendition, limit int) (int64, error) {
 	for {
 		b.mu.Lock()
 		change, now, seq := r.change, r.now, r.stepSeq
 		gone := b.closed || b.renditions[r.id] != r
 		b.mu.Unlock()
-		if gone || change == nil && !now.within(limit) {
-			return 0, fmt.Errorf("channel picture did not step down: %w", errBroadcastRetired)
+		if gone {
+			return 0, errBroadcastRetired // it ended for another reason; join again
+		}
+		if change == nil && now.kbps > limit {
+			return 0, fmt.Errorf("channel bitrate could not be lowered: %w", transcode.ErrTooManyTranscodes)
 		}
 		if change == nil {
 			index := r.encoder.Segments()

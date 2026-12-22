@@ -331,11 +331,24 @@ func (m *Manager) StartEncoder(ctx context.Context, r EncoderRequest) (Continuou
 				seq := int64(len(startup)) + (absTick-steady)/g
 				var next *continuousChild
 				var swapErr error
-				if change := enc.retunes.take(); change != nil {
+				finish := func() {
 					child.drainInputsAndWait(enc, seq)
+					if next := enc.index.nextSeq(); next < seq {
+						// A busy machine did not finish in time. Go on from the first
+						// segment that is missing, so none ever is.
+						enc.store.fence()
+						enc.index.refresh()
+						seq = enc.index.nextSeq()
+						start, _ := continuousSegmentFrames(r.Source, r.SegmentDuration, r.LiveSource, seq)
+						mediaTick = start - baseStart
+						enc.skipped = tick - mediaTick
+					}
+				}
+				if change := enc.retunes.take(); change != nil {
+					finish()
 					next, swapErr = enc.exchange(change, seq, tick, mediaTick)
 				} else if enc.wantBoundarySwap(child) {
-					child.drainInputsAndWait(enc, seq)
+					finish()
 					next, swapErr = enc.startGeneration(seq, tick, mediaTick)
 				} else {
 					next = child

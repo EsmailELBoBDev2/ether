@@ -3,7 +3,6 @@ package livetv
 import (
 	"context"
 	"errors"
-	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -41,10 +40,8 @@ type broadcastLease struct {
 	joined            bool
 	reusedRendition   bool
 	discardWhenUnused bool
-	kbps              int
-	fixed             bool   // shares an encoder whose own picture is above their limit
-	from              int64  // first segment within a fixed viewer's limits
-	home              string // rendition to move to when it runs
+	limit             int   // the viewer's bitrate limit on a shared picture; 0 for none
+	from              int64 // first segment within it
 }
 
 func (r *broadcastRegistry) hasActive() bool {
@@ -178,44 +175,17 @@ func (r *broadcastRegistry) acquireOutput(ctx context.Context, key broadcastKey,
 	}
 	b.logger.Debug("broadcast viewer attached", "running", running, "rendition", rendition.id, "requested", id)
 	lease := &broadcastLease{
-		registry: r, broadcast: b, rendition: rendition.id, height: decision.MaxHeight, kbps: decision.BitrateKbps, audioEffects: decision.AppliedAudioEffects(),
+		registry: r, broadcast: b, rendition: rendition.id, height: decision.MaxHeight, audioEffects: decision.AppliedAudioEffects(),
 		attached: rendition, joined: running, reusedRendition: reused, discardWhenUnused: key.recoveryID != "",
 	}
-	limit := decisionStep(decision)
-	if b.shared() && rendition.id != id {
-		var viewer core.ClientCaps
-		if len(caps) > 0 {
-			viewer = caps[0]
-		}
-		b.mu.Lock()
-		limit = viewerLimit(viewer, limit, rendition)
-		lease.fixed = !rendition.own.within(limit)
-		lease.height, lease.kbps = max(limit.height, rendition.own.height), limit.kbps
-		// They keep this picture's size. An encoder of their own at that size
-		// frees this one, and gives them all their limit allows.
-		if own := decision; rendition.own.height == limit.height {
-			own.MaxHeight, own.BitrateKbps = limit.height, limit.kbps
-			if !decisionStep(own).same(decisionStep(decision)) {
-				id += "-" + strconv.Itoa(limit.height) + "-" + strconv.Itoa(limit.kbps)
+	if b.shared() && len(caps) > 0 {
+		lease.height, lease.limit = rendition.own.height, caps[0].MaxBitrateKbps
+		if lease.limit > 0 && lease.limit < rendition.own.kbps {
+			if lease.from, err = b.awaitLimit(ctx, rendition, lease.limit); err != nil {
+				lease.close()
+				return nil, err
 			}
-			b.waitForLocked(id, own, viewer)
-			lease.home = id
 		}
-		b.mu.Unlock()
-	}
-	if lease.fixed {
-		from, err := b.awaitStep(ctx, rendition, limit)
-		if err != nil {
-			lease.close()
-			if ctx.Err() == nil {
-				// It cannot become this viewer's picture. End it, so the retry
-				// starts theirs in its place.
-				b.dropRendition(rendition.id, rendition)
-				b.closeEncoder(rendition)
-			}
-			return nil, err
-		}
-		lease.from = from
 	}
 	return lease, nil
 }
@@ -235,80 +205,41 @@ func (l *broadcastLease) renditionOutput(allowFallback bool) (transcode.SegmentI
 	if b.closed || b.ctx != nil && b.ctx.Err() != nil {
 		return nil, core.ErrNotFound
 	}
-	b.returnHomeLocked(l)
 	if r := b.renditions[l.rendition]; r != nil && (l.attached == nil || l.attached == r) {
 		return r.encoder.Segments(), nil
 	}
 	if !allowFallback {
 		return nil, core.ErrNotAvailable
 	}
-	// The best rendition within every limit. Failing that, the smallest within
-	// the height, whatever its bitrate.
-	var fallback, smallest *broadcastRendition
+	var fallback *broadcastRendition
 	for _, r := range b.renditions {
 		if r.audioEffects != l.audioEffects || (l.height > 0 && r.height > l.height) {
 			continue
 		}
-		if smallest == nil || r.height < smallest.height {
-			smallest = r
+		if b.shared() {
+			// Only the same size, within the limit. Anything else joins again.
+			if h, _ := r.headingLocked(); r.height != l.height || l.limit > 0 && h.kbps > l.limit || r.change != nil && r.now.kbps > h.kbps {
+				continue
+			}
 		}
-		if (l.kbps <= 0 || r.kbps <= l.kbps) && (fallback == nil || r.height > fallback.height || r.height == fallback.height && r.kbps > fallback.kbps) {
+		if fallback == nil || r.height < fallback.height || r.height == fallback.height && r.kbps > fallback.kbps {
 			fallback = r
 		}
 	}
 	if fallback == nil {
-		fallback = smallest
-	}
-	if fallback == nil {
 		return nil, core.ErrNotAvailable
 	}
-	if l.home == "" && !l.fixed && b.away[l.rendition] != nil {
-		l.home = l.rendition
-		b.away[l.home].viewers++
-	}
-	fallback.viewers++
+	b.watchLocked(fallback, l.limit)
 	l.rendition = fallback.id
 	l.attached = fallback
-	l.fixed = false
 	return fallback.encoder.Segments(), nil
 }
-
-// returnHomeLocked takes a viewer to the rendition they are waiting for once it
-// has media. Their timeline crosses over where the two meet.
-func (b *broadcast) returnHomeLocked(l *broadcastLease) {
-	if l.home == "" {
-		return
-	}
-	home := b.renditions[l.home]
-	if home == nil || home == l.attached {
-		return
-	}
-	if _, ok := home.encoder.Segments().Latest(); !ok || home.change != nil || !home.now.same(home.own) {
-		return
-	}
-	home.viewers++
-	if a := b.away[l.home]; a != nil {
-		a.viewers--
-	}
-	if old := b.renditions[l.rendition]; old != nil && old == l.attached {
-		b.leaveLocked(old, l.fixed)
-	}
-	l.rendition, l.attached, l.home, l.fixed = home.id, home, "", false
-}
-
 func (l *broadcastLease) close() {
 	if l != nil {
 		l.once.Do(func() {
 			l.mu.Lock()
 			l.closed = true
-			l.broadcast.releaseRendition(l.rendition, l.attached, l.fixed)
-			if l.home != "" {
-				l.broadcast.mu.Lock()
-				if a := l.broadcast.away[l.home]; a != nil {
-					a.viewers--
-				}
-				l.broadcast.mu.Unlock()
-			}
+			l.broadcast.releaseRendition(l.rendition, l.attached, l.limit)
 			l.mu.Unlock()
 			if l.registry != nil && (l.broadcast.providerBacked || l.discardWhenUnused) {
 				l.registry.discardCold(l.broadcast)

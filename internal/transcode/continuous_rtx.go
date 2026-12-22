@@ -392,6 +392,10 @@ func (c *continuousChild) retire() {
 	}
 }
 
+// continuousDrain is how long an encoder run may take to finish its last segment
+// before the next one starts without it.
+var continuousDrain = 3 * time.Second
+
 func (c *continuousChild) drainInputsAndWait(e *continuousEncoder, targetSeq int64) {
 	if c == nil {
 		return
@@ -401,7 +405,7 @@ func (c *continuousChild) drainInputsAndWait(e *continuousEncoder, targetSeq int
 	close(c.audio)
 	c.ioWG.Wait()
 
-	deadline := time.NewTimer(3 * time.Second)
+	deadline := time.NewTimer(continuousDrain)
 	defer deadline.Stop()
 	ticker := time.NewTicker(15 * time.Millisecond)
 	defer ticker.Stop()

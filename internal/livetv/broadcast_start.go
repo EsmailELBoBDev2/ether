@@ -541,15 +541,12 @@ func (s *Service) startBroadcastAttempt(ctx context.Context, ss *session, failed
 	}
 	launch := broadcastLaunch{channel: c, user: user, caps: caps, key: key, runner: runner, format: format, outputHeight: outputHeight, bitrate: bitrate, admitted: admitted, picture: picture, logAttrs: attrs}
 	lease, info, err := s.launchBroadcast(startCtx, ss, launch)
-	if errors.Is(err, transcode.ErrTooManyTranscodes) && baseBitrate > 0 && (outputHeight != baseHeight || bitrate != baseBitrate) {
-		// The better rendition needs an encoder of its own. Without one, share
-		// the baseline rendition instead of refusing the viewer.
+	if errors.Is(err, transcode.ErrTooManyTranscodes) && baseBitrate > 0 && (outputHeight != baseHeight || bitrate != baseBitrate) && s.broadcasts.running(key) == nil {
+		// The channel could not start with its better picture. Start the ordinary one.
 		launch.outputHeight, launch.bitrate = baseHeight, baseBitrate
-		if s.broadcasts.running(key) == nil {
-			// The first attempt returned its reservation with its output.
-			launch.picture = picture.baseline()
-			launch.format = s.libraryFormat(launch.picture)
-		}
+		// The first attempt returned its reservation with its output.
+		launch.picture = picture.baseline()
+		launch.format = s.libraryFormat(launch.picture)
 		lease, info, err = s.launchBroadcast(startCtx, ss, launch)
 	}
 	started()
@@ -637,9 +634,12 @@ func (s *Service) awaitBroadcastStart(ctx context.Context, ss *session, lease *b
 		minSegments = browserOpeningSegments
 	}
 	cushionCtx := ctx
-	if lease.reusedRendition {
+	if index, err := lease.renditionOutput(false); err != nil {
+		return err
+	} else if _, playing := index.Latest(); lease.reusedRendition && playing {
 		// An existing rendition should already have an opening window.
 		// Give it one cut to recover without spending the cold startup budget.
+		// One that is still starting is waited for like the viewer who began it.
 		var cancel context.CancelFunc
 		cushionCtx, cancel = context.WithTimeout(ctx, broadcastSegment(lease)+time.Second)
 		defer cancel()

@@ -48,9 +48,11 @@ type ChannelGrant struct {
 	released bool
 
 	// Guarded by the manager.
-	slot     *transcodeSlot
-	slotDone func() // releases slot and what was taken with it
-	extra    bool
+	slot      *transcodeSlot
+	slotDone  func() // releases slot and what was taken with it
+	extra     bool
+	conceding bool // its encoder was asked to stop for playback
+	concede   chan struct{}
 }
 
 // Yielded is closed when optional work must be given up. The holder either
@@ -73,16 +75,34 @@ func (g *ChannelGrant) yieldLocked() {
 	}
 }
 
-// SetExtra marks an encoder whose viewers another running rendition could take
-// over. Only such an encoder gives its slot to playback; every other one stands
-// in for a baseline rendition that would hold a slot anyway.
+// SetExtra marks an encoder whose viewers another running rendition can take
+// over without a change of size. Only such an encoder gives its slot to playback.
 func (g *ChannelGrant) SetExtra(extra bool) {
 	if g.m == nil {
 		return
 	}
 	g.m.mu.Lock()
+	if extra && !g.extra {
+		g.m.notifySlotsLocked() // playback may be waiting for one
+	}
 	g.extra = extra
+	if !extra && g.conceding {
+		// Its viewers lost the encoder they were to go to.
+		g.conceding, g.concede = false, make(chan struct{})
+	}
 	g.m.mu.Unlock()
+}
+
+// Conceded is closed when playback needs this extra encoder's slot. The holder
+// moves its viewers, stops the encoder and calls Release, or calls SetExtra(false)
+// if they can no longer move. Read it again after every SetExtra.
+func (g *ChannelGrant) Conceded() <-chan struct{} {
+	if g.m == nil {
+		return nil
+	}
+	g.m.mu.Lock()
+	defer g.m.mu.Unlock()
+	return g.concede
 }
 
 // Release returns the reservation. Call it once the encoder has exited; later
@@ -165,7 +185,7 @@ func (m *Manager) ReserveChannelWork(work ChannelWork) (*ChannelGrant, error) {
 	l := m.channels
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	g := &ChannelGrant{m: m, work: work, hardware: hardware, cores: l.cost() * work.cores(hardware), yield: make(chan struct{})}
+	g := &ChannelGrant{m: m, work: work, hardware: hardware, cores: l.cost() * work.cores(hardware), yield: make(chan struct{}), concede: make(chan struct{})}
 	if work.Kind == ChannelWorkOptional && !l.optionalFitsLocked(work, g.cores, hardware) {
 		return nil, ErrNoChannelCapacity
 	}
@@ -192,24 +212,32 @@ func (m *Manager) watchChannelGrants() {
 	}
 }
 
-// yieldChannelSlotLocked gives playback the slot of an optional encoder whose
-// viewers can move to a rendition that is already running. The slot changes
-// hands at once; the encoder stops at its next segment.
-func (m *Manager) yieldChannelSlotLocked() bool {
+// concedeChannelSlotLocked stops one encoder whose viewers another can take over,
+// for playback waiting at the limit. The slot is free only once that encoder has
+// exited, so the limit counts real encoders throughout.
+func (m *Manager) concedeChannelSlotLocked() {
 	l := m.channels
 	if l == nil {
-		return false
+		return
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	var extra *ChannelGrant
 	for g := range l.grants {
-		if g.work.Kind == ChannelWorkOptional && g.extra && g.slot != nil && !g.slot.released {
-			g.yieldLocked()
-			m.releaseSlotLocked(g.slot)
-			return true
+		if g.slot == nil || g.slot.released {
+			continue
+		}
+		if g.conceding {
+			return // one is already on its way
+		}
+		if g.extra {
+			extra = g
 		}
 	}
-	return false
+	if extra != nil {
+		extra.conceding = true
+		close(extra.concede)
+	}
 }
 
 // acquireChannelSlot takes an encoder's viewer slot, or keeps the one its grant

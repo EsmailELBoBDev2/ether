@@ -149,16 +149,51 @@ func dropTurn(ctx context.Context, db *sql.DB, objects []droppedObject) (dropped
 	return dropped, nil
 }
 
-// readObject reads the b-tree of o into memory. It sums rather than counts:
+// readObject reads the b-trees that dropping o visits into memory. It sums rather than counts:
 // SQLite answers COUNT(*) from the smallest index of the table, whatever index
 // the statement names.
 func readObject(ctx context.Context, q queryer, o droppedObject) error {
-	read, err := objectRead(ctx, q, o)
-	if err != nil {
-		return err
+	objects := []droppedObject{o}
+	if o.index == "" {
+		// The indexes that keep a table's PRIMARY KEY and UNIQUE go with it.
+		keys, err := keyIndexes(ctx, q, o.table)
+		if err != nil {
+			return err
+		}
+		for _, key := range keys {
+			objects = append(objects, droppedObject{table: o.table, index: key})
+		}
 	}
-	var rows sql.NullInt64
-	return q.QueryRowContext(ctx, read).Scan(&rows)
+	for _, o := range objects {
+		read, err := objectRead(ctx, q, o)
+		if err != nil {
+			return err
+		}
+		var rows sql.NullInt64
+		if err := q.QueryRowContext(ctx, read).Scan(&rows); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// keyIndexes lists the indexes SQLite made for table's own constraints. They
+// have no statement, and cannot be dropped alone.
+func keyIndexes(ctx context.Context, q queryer, table string) ([]string, error) {
+	rows, err := q.QueryContext(ctx, `SELECT name FROM main.sqlite_schema WHERE type='index' AND tbl_name=? AND sql IS NULL AND rootpage<>0 ORDER BY rowid`, table)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		out = append(out, name)
+	}
+	return out, rows.Err()
 }
 
 func objectRead(ctx context.Context, q queryer, o droppedObject) (string, error) {

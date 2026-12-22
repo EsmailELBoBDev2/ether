@@ -43,4 +43,22 @@ INSERT INTO t WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE
 	if err := readObject(ctx, db, droppedObject{table: "t"}); err != nil {
 		t.Error(err)
 	}
+	// SQLite drops the indexes of a table's constraints with the table.
+	if _, err := db.ExecContext(ctx, `CREATE TABLE k(a TEXT, b TEXT UNIQUE, PRIMARY KEY(a,b)); CREATE INDEX k_b ON k(b);
+CREATE TABLE w(a TEXT, b TEXT UNIQUE, PRIMARY KEY(a,b)) WITHOUT ROWID`); err != nil {
+		t.Fatal(err)
+	}
+	for table, want := range map[string]int{"k": 2, "w": 1, "t": 0} {
+		keys, err := keyIndexes(ctx, db, table)
+		if err != nil || len(keys) != want {
+			t.Errorf("%s: key indexes %v, want %d: %v", table, keys, want, err)
+		}
+		for _, key := range keys {
+			if read, err := objectRead(ctx, db, droppedObject{table: table, index: key}); err != nil {
+				t.Error(err)
+			} else if _, err := db.ExecContext(ctx, read); err != nil {
+				t.Errorf("%s: %v", key, err)
+			}
+		}
+	}
 }

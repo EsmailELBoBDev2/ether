@@ -693,7 +693,7 @@ func seedRouteSweepMediUX(ctx context.Context, a *App, owner perfharness.Viewer)
 		return nil, fmt.Errorf("MediUX set omitted its thumbnail link")
 	}
 	library, err := a.artwork.CreateMediUXLibrary(ctx, owner.ID, artworkservice.MediUXLibraryJob{
-		Options: artworkservice.MediUXLibraryOptions{Type: core.TypeMovie},
+		Options: mediux.LibraryOptions{Type: core.TypeMovie},
 		Phase:   "ready",
 		Samples: []artworkservice.MediUXLibrarySample{{
 			Key: target, Title: "Aaa Sweep Feature", Creator: preview.Set.Creator.Username,

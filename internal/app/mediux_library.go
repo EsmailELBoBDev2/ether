@@ -49,7 +49,7 @@ func (m *ownerMediUX) MediUXLibraryList(ctx context.Context, owner int64) (any, 
 	return map[string]any{"libraries": scopes, "jobs": jobs, "enabled": !m.app.cfg.Read().MediUX.Disabled}, err
 }
 
-func (m *ownerMediUX) MediUXLibraryStart(ctx context.Context, owner int64, opts artworkservice.MediUXLibraryOptions) (any, error) {
+func (m *ownerMediUX) MediUXLibraryStart(ctx context.Context, owner int64, opts mediux.LibraryOptions) (any, error) {
 	if opts.LibraryID < 0 || len(opts.Creators) > 20 || len(opts.Language) > 24 || len(opts.Slots) == 0 || len(opts.Slots) > 4 {
 		return nil, mediux.ErrInput
 	}
@@ -169,7 +169,7 @@ func (m *ownerMediUX) MediUXLibraryUpdate(ctx context.Context, owner int64, id, 
 	}
 }
 
-func mediuxLibraryIncludesMovies(opts artworkservice.MediUXLibraryOptions) bool {
+func mediuxLibraryIncludesMovies(opts mediux.LibraryOptions) bool {
 	return slices.Contains(opts.Slots, mediux.Poster) || slices.Contains(opts.Slots, mediux.Backdrop)
 }
 

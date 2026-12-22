@@ -1766,6 +1766,7 @@ func (a *App) housekeeping(ctx context.Context) {
 			if a.users != nil {
 				_ = a.users.FlushSeen(ctx)
 			}
+			a.catalog.DropStaleLists()
 		}
 	}
 }

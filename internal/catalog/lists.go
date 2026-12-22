@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strconv"
@@ -1458,7 +1459,7 @@ func (c *Catalog) list(ctx context.Context, list string, t core.MediaType, limit
 		retryTTL := min(c.listTTL, 5*time.Minute)
 		c.listMu.Lock()
 		if cur, ok := c.listCache[cacheKey]; !ok || len(cur.items) == 0 {
-			c.listCache[cacheKey] = listEntry{items: append([]core.Title(nil), staleItems...), expires: c.now().Add(retryTTL)}
+			c.keepListLocked(cacheKey, listEntry{items: append([]core.Title(nil), staleItems...), expires: c.now().Add(retryTTL)})
 		} else {
 			cur.expires = c.now().Add(retryTTL)
 			c.listCache[cacheKey] = cur
@@ -1467,6 +1468,47 @@ func (c *Catalog) list(ctx context.Context, list string, t core.MediaType, limit
 		return limitTitles(c.releasedTitles(ctx, c.FilterVisibility(ctx, staleItems)), limit), nil
 	}
 	return out, err
+}
+
+const (
+	// An expired list is still shown while a fresh one loads, so it stays for
+	// a day without use: the first page of the next morning has it.
+	listStale = 24 * time.Hour
+	// maxListTitles bounds the titles all kept lists hold, about 3 KB each.
+	maxListTitles = 20_000
+)
+
+// keepListLocked stores a list. Past the bound it drops the lists that
+// expired first, down to three quarters of it. Callers hold listMu.
+func (c *Catalog) keepListLocked(key string, entry listEntry) {
+	c.listCache[key] = entry
+	held := 0
+	for _, e := range c.listCache {
+		held += 1 + len(e.items)
+	}
+	if held <= maxListTitles {
+		return
+	}
+	keys := slices.Collect(maps.Keys(c.listCache))
+	slices.SortFunc(keys, func(a, b string) int { return c.listCache[a].expires.Compare(c.listCache[b].expires) })
+	for _, old := range keys {
+		if held <= maxListTitles*3/4 {
+			return
+		}
+		if old != key {
+			held -= 1 + len(c.listCache[old].items)
+			delete(c.listCache, old)
+		}
+	}
+}
+
+// DropStaleLists forgets the lists nothing has asked for since they expired
+// listStale ago: also those of viewer rules that no longer exist.
+func (c *Catalog) DropStaleLists() {
+	c.listMu.Lock()
+	defer c.listMu.Unlock()
+	now := c.now()
+	maps.DeleteFunc(c.listCache, func(_ string, e listEntry) bool { return now.Sub(e.expires) >= listStale })
 }
 
 func (c *Catalog) refreshCachedList(ctx context.Context, cacheKey string, tmdbReady bool, sources []core.MetadataSource, list string, t core.MediaType, limit int) ([]core.Title, error) {
@@ -1480,7 +1522,7 @@ func (c *Catalog) refreshCachedList(ctx context.Context, cacheKey string, tmdbRe
 			c.listMu.Unlock()
 			return limitTitles(c.releasedTitles(ctx, c.FilterVisibility(ctx, kept)), limit)
 		}
-		c.listCache[cacheKey] = listEntry{items: append([]core.Title(nil), items...), expires: c.now().Add(c.listTTL)}
+		c.keepListLocked(cacheKey, listEntry{items: append([]core.Title(nil), items...), expires: c.now().Add(c.listTTL)})
 		c.listMu.Unlock()
 		return items
 	}

@@ -15,10 +15,27 @@ type SeedSource struct {
 	Table, Order string
 	// Ref is the reference a row r names; Where keeps the rows that name one.
 	Ref, Where string
+	// Distinct is the text column Ref is made of, when an index leads with
+	// it: the seed then steps from one of its values to the next instead of
+	// reading every row. A library has a row per title and genre and a few
+	// dozen genres.
+	Distinct string
 }
 
-// seedRows is the most source rows one seed chunk reads.
-const seedRows = 2000
+// distinctNames selects, as rows of one column s.Distinct, the values that
+// follow its first parameter, as many as its second.
+func (s SeedSource) distinctNames() string {
+	next := "(SELECT MIN(n." + s.Distinct + ") FROM " + s.Table + " n WHERE n." + s.Distinct + ">"
+	return "(WITH RECURSIVE names(name) AS (SELECT " + next + "?) UNION ALL SELECT " + next + "names.name) FROM names WHERE names.name IS NOT NULL)" +
+		" SELECT name AS " + s.Distinct + " FROM names WHERE name IS NOT NULL LIMIT ?)"
+}
+
+// seedRows is the most source rows one seed chunk reads, and seedNames the
+// most distinct names.
+const (
+	seedRows  = 50_000
+	seedNames = 5_000
+)
 
 // SeedPending is the statement, at the end of a migration's script, that
 // starts surface/kind and marks its seed from sources as owed by component,
@@ -48,23 +65,40 @@ func RegisterSeedBackfill(component, parent string, version int, surface, kind s
 			}
 		}
 		source := sources[at.Source]
-		r, err := store.NextKeyRange(ctx, tx, source.Table, "r", source.Order, at.Key, seedRows)
-		if err != nil {
-			return "", false, err
+		var refs, key string
+		var args []any
+		var last bool
+		if source.Distinct != "" {
+			names := source.distinctNames()
+			limit := store.ChunkRows(ctx, seedNames)
+			args = []any{at.Key, limit}
+			var end sql.NullString
+			var count int
+			if err := tx.QueryRowContext(ctx, "SELECT MAX(r."+source.Distinct+"),COUNT(*) FROM "+names+" r", args...).Scan(&end, &count); err != nil {
+				return "", false, err
+			}
+			key, last = end.String, count < limit
+			refs = "SELECT " + source.Ref + " AS ref FROM " + names + " r WHERE " + source.Where
+		} else {
+			r, err := store.NextKeyRange(ctx, tx, source.Table, "r", source.Order, at.Key, store.ChunkRows(ctx, seedRows))
+			if err != nil {
+				return "", false, err
+			}
+			refs = "SELECT " + source.Ref + " AS ref FROM " + source.Table + " r WHERE (" + source.Where + ") AND " + r.Where
+			key, args, last = r.Next, r.Args, r.Last
 		}
 		// Take the namespace's counter first, as every allocator does.
 		if _, err := tx.ExecContext(ctx, "UPDATE frontend_compact_id_counters SET last_id=last_id WHERE surface=? AND kind=?", surface, kind); err != nil {
 			return "", false, err
 		}
-		refs := "SELECT " + source.Ref + " AS ref FROM " + source.Table + " r WHERE (" + source.Where + ") AND " + r.Where
-		if _, err := tx.ExecContext(ctx, strings.Replace(insert, "$refs", refs, 1), r.Args...); err != nil {
+		if _, err := tx.ExecContext(ctx, strings.Replace(insert, "$refs", refs, 1), args...); err != nil {
 			return "", false, err
 		}
 		if _, err := tx.ExecContext(ctx, counter); err != nil {
 			return "", false, err
 		}
-		at.Key = r.Next
-		if r.Last {
+		at.Key = key
+		if last {
 			if at.Source++; at.Source == len(sources) {
 				return "", true, nil
 			}

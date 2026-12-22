@@ -17,11 +17,12 @@ func init() {
 	facets := []struct {
 		table, column, kind string
 		version             int
+		indexed             bool // an index leads with column
 	}{
-		{"catalog_genres", "genre", "genre", 1},
-		{"catalog_genres", "genre", "musicgenre", 2},
-		{"catalog_studios", "studio", "studio", 1},
-		{"catalog_keywords", "keyword", "tag", 1},
+		{"catalog_genres", "genre", "genre", 1, true},
+		{"catalog_genres", "genre", "musicgenre", 2, true},
+		{"catalog_studios", "studio", "studio", 1, true},
+		{"catalog_keywords", "keyword", "tag", 1, false},
 	}
 	for version := 1; version <= 2; version++ {
 		var sources []compactids.SeedSource
@@ -31,8 +32,12 @@ func init() {
 				continue
 			}
 			prefix := "'" + facet.kind + ":'||"
-			sources = append(sources, compactids.SeedSource{Table: facet.table, Order: "key," + facet.column,
-				Ref: prefix + "r." + facet.column, Where: "r." + facet.column + "<>''"})
+			source := compactids.SeedSource{Table: facet.table, Order: "key," + facet.column,
+				Ref: prefix + "r." + facet.column, Where: "r." + facet.column + "<>''"}
+			if facet.indexed {
+				source.Distinct = facet.column
+			}
+			sources = append(sources, source)
 			// Facts are normally replaced by INSERT. UPDATE is also supported
 			// for direct catalogue corrections.
 			for _, event := range []string{"INSERT", "UPDATE OF " + facet.column} {

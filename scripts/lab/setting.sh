@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Sourced by the lab scripts. Prints one setting from the environment, or from
 # the untracked scripts/lab/lab.env, and fails when neither has it.
 lab_setting() {

@@ -110,7 +110,7 @@ jobs:
       - name: Shellcheck scripts
         run: |
           # Shipped and CI scripts: every finding.
-          shellcheck scripts/*.sh packaging/linux/*.sh packaging/macos/*.sh packaging/docker/*.sh
+          shellcheck scripts/*.sh scripts/lab/setting.sh packaging/linux/*.sh packaging/macos/*.sh packaging/docker/*.sh
           # Every other tracked script (lab, cluster, test fixtures): errors.
           git ls-files -z '*.sh' | xargs -0 shellcheck --severity=error
 

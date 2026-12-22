@@ -162,6 +162,7 @@ type Options struct {
 	OwnerPosterVersionContext func(context.Context, *core.Title) string
 	OwnerArtworkVersion       func(context.Context, *core.Title, string) string
 	OwnerArtwork              func(context.Context, *core.Title, string) ([]byte, string, error)
+	MediuxAttribution         func(context.Context, *core.Title, string, []byte) *artwork.MediuxAttribution
 	SkipTitleLayers           func(context.Context, *core.Title, string) bool
 	CollectionSubject         func(context.Context, *core.User, core.RatingKey) (*core.Title, error)
 	CatalogueRatings          func() bool
@@ -995,9 +996,12 @@ func (s *Service) PosterSized(ctx context.Context, u *core.User, t *core.Title, 
 		}
 		data, logoBytes = nil, nil
 	}
-	if ownerSelected && s.skipTitleLayers(ctx, t, ownerKind) {
-		cfg = withoutTitleLayers(cfg)
-		logoBytes = nil
+	if ownerSelected {
+		s.creditMediuxArtwork(ctx, preview, t, ownerKind, data)
+		if s.skipTitleLayers(ctx, t, ownerKind) {
+			cfg = withoutTitleLayers(cfg)
+			logoBytes = nil
+		}
 	}
 	var titleFallback string
 	if wantStudio {
@@ -1316,6 +1320,7 @@ func (s *Service) LandscapeCard(ctx context.Context, u *core.User, t *core.Title
 	if len(data) == 0 {
 		data, ct, err = s.metadataImage(ctx, t, path, width)
 	} else if ownerKind != "" {
+		s.creditMediuxArtwork(ctx, preview, t, ownerKind, data)
 		logoBytes = nil
 		artworkIsTextless = false
 		if s.skipTitleLayers(ctx, t, ownerKind) {

@@ -1,10 +1,17 @@
 package overlays
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"image"
+	"image/color"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"testing"
 
+	"github.com/braedonsaunders/ether/internal/artwork"
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
@@ -30,6 +37,67 @@ func TestMediUXStudioSuppressesConflictingLayers(t *testing.T) {
 	if !output.Canvas.isHidden("logo") || !output.Canvas.isHidden("vignette") || output.Canvas.isHidden("ratings") ||
 		!output.Canvas.Objects["ratings"].Locked || cfg.Canvas.isHidden("logo") || cfg.Vignette != VignetteDark {
 		t.Fatalf("layer changes leaked into the saved design: %+v", output.Canvas)
+	}
+}
+
+type studioCreditPosterSource struct {
+	studioFakeImages
+	winner artwork.PosterImage
+}
+
+func (s *studioCreditPosterSource) GetPosterForStudio(context.Context, *core.Title, string, int, func(context.Context) string) (artwork.PosterImage, error) {
+	return s.winner, nil
+}
+
+func TestStudioCanvasCreditsOnlyResolvedMediuxArtwork(t *testing.T) {
+	original := makeTestPosterJPEG(t, 50, 75, color.RGBA{R: 40, G: 75, B: 90, A: 255})
+	title := core.Title{Key: core.MovieKey(101), Type: core.TypeMovie}
+	source := &studioCreditPosterSource{}
+	calls := 0
+	s := New(nil, Options{
+		Images: source,
+		MediuxAttribution: func(_ context.Context, got *core.Title, kind string, data []byte) *artwork.MediuxAttribution {
+			calls++
+			if got.Key != title.Key || kind != "poster" || !bytes.Equal(data, original) {
+				t.Fatalf("credit resolution got the wrong source: key=%s kind=%q", got.Key, kind)
+			}
+			return &artwork.MediuxAttribution{CreatorUsername: "Artwork Creator"}
+		},
+	})
+	defer s.Close()
+	r := s.Router(previewCatalog{title: title}, nil)
+	settings := "?settings=" + url.QueryEscape(`{"enabled":false}`)
+	for _, tc := range []struct {
+		name       string
+		route      string
+		source     string
+		withCredit bool
+	}{
+		{name: "owner artwork", route: "/canvas/", source: "owner", withCredit: true},
+		{name: "earlier provider wins", route: "/canvas/", source: "tmdb"},
+		{name: "ordinary image preview", route: "/preview/", source: "owner"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls = 0
+			source.winner = artwork.PosterImage{Data: original, ContentType: "image/jpeg", Source: tc.source}
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, tc.route+title.Key.String()+settings, nil))
+			if w.Code != http.StatusOK {
+				t.Fatalf("preview failed: %d %s", w.Code, w.Body.String())
+			}
+			if tc.route == "/canvas/" {
+				var canvas canvasPreview
+				if err := json.Unmarshal(w.Body.Bytes(), &canvas); err != nil {
+					t.Fatal(err)
+				}
+				if tc.withCredit != (canvas.MediuxAttribution != nil) || canvas.Base == "" {
+					t.Fatalf("unexpected canvas: credit=%+v base=%t", canvas.MediuxAttribution, canvas.Base != "")
+				}
+			}
+			if tc.withCredit && calls != 1 || !tc.withCredit && calls != 0 {
+				t.Fatalf("resolved artwork credit checked %d times", calls)
+			}
+		})
 	}
 }
 

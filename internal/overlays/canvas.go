@@ -18,6 +18,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/braedonsaunders/ether/internal/artwork"
 	"github.com/braedonsaunders/ether/internal/overlays/landscapelook"
 	xdraw "golang.org/x/image/draw"
 	"golang.org/x/image/font"
@@ -443,19 +444,20 @@ type CanvasLayer struct {
 }
 
 type canvasPreview struct {
-	creditsLang      string
-	ageBadgeKey      string
-	ageText          string
-	officialAgeText  string
-	numericAgeText   string
-	AgeStylePreviews map[string]string `json:"ageStylePreviews,omitempty"`
-	landscape        bool
-	Base             string        `json:"base"` // data:image/jpeg;base64,...
-	Width            int           `json:"width"`
-	Height           int           `json:"height"`
-	Tint             string        `json:"tint,omitempty"`         // #rrggbb sampled dark tint
-	PosterAccent     string        `json:"posterAccent,omitempty"` // #rrggbb sampled highlight
-	Layers           []CanvasLayer `json:"layers"`
+	creditsLang       string
+	ageBadgeKey       string
+	ageText           string
+	officialAgeText   string
+	numericAgeText    string
+	AgeStylePreviews  map[string]string `json:"ageStylePreviews,omitempty"`
+	landscape         bool
+	Base              string                     `json:"base"` // data:image/jpeg;base64,...
+	Width             int                        `json:"width"`
+	Height            int                        `json:"height"`
+	Tint              string                     `json:"tint,omitempty"`         // #rrggbb sampled dark tint
+	PosterAccent      string                     `json:"posterAccent,omitempty"` // #rrggbb sampled highlight
+	MediuxAttribution *artwork.MediuxAttribution `json:"mediuxAttribution,omitempty"`
+	Layers            []CanvasLayer              `json:"layers"`
 }
 
 func canvasDataURL(mime string, data []byte) string {

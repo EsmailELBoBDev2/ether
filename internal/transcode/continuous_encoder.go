@@ -537,14 +537,10 @@ func (m *Manager) continuousEncodeArgsAtFor(st *hardwareState, r EncoderRequest,
 		if r.faster {
 			args = append(args, "-preset", "superfast") // the last one counts
 		}
-		// A live provider output starts its client one short cushion behind
-		// the first picture; ten frames of lookahead keep mbtree while taking
-		// a third of a second off every segment's publish lag.
-		lookahead := 20
-		if r.LiveSource {
-			lookahead = 10
-		}
-		args = append(args, "-x264-params", fmt.Sprintf("vbv-init=0.1:rc-lookahead=%d:sync-lookahead=0:aq-mode=2:aq-strength=0.8:psy-rd=1.0,0.15", lookahead))
+		// A viewer waits for the first piece, and every piece is published this
+		// many pictures late. Ten keep mbtree: at these ceilings the picture
+		// measures the same as with twenty, for a few percent more bitrate.
+		args = append(args, "-x264-params", "vbv-init=0.1:rc-lookahead=10:sync-lookahead=0:aq-mode=2:aq-strength=0.8:psy-rd=1.0,0.15")
 	}
 	g := int((int64(r.SegmentDuration)*int64(f.FPSNum) + int64(time.Second*time.Duration(f.FPSDen))/2) / int64(time.Second*time.Duration(f.FPSDen)))
 	keyExpr := continuousKeyframeExpr(f, r.SegmentDuration, r.LiveSource)

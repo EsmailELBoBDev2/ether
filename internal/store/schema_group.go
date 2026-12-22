@@ -24,6 +24,9 @@ import (
 const (
 	schemaGroupHold = time.Second
 	schemaGroupGap  = 2 * time.Second
+	// schemaReadAhead is how long a turn that drops reads for, holding nothing.
+	// What it has not read cannot be in its commit.
+	schemaReadAhead = 10 * time.Second
 )
 
 // awaitSchemaGap waits until connections have had time to read the last change
@@ -105,22 +108,17 @@ func droppedObjects(ctx context.Context, q queryer, tables ...string) ([]dropped
 
 // dropTurn drops the first of objects in one turn, as many as fit in it, and
 // reports how many. SQLite visits every page of a b-tree it drops, so each is
-// read first, without the writer: from a cold disk that is what takes long.
+// read first, without the writer: from a cold disk that is what takes long, 4.2
+// seconds for one index of 27 MB.
 func dropTurn(ctx context.Context, db *sql.DB, objects []droppedObject) (dropped int, err error) {
 	read := time.Now()
 	ready := 0
 	for _, o := range objects {
-		if ready > 0 && time.Since(read) > 2*schemaGroupHold {
+		if ready > 0 && time.Since(read) > schemaReadAhead {
 			break
 		}
-		from := quoteIdent(o.table) + ` NOT INDEXED`
-		if o.index != "" {
-			from = quoteIdent(o.table) + ` INDEXED BY ` + quoteIdent(o.index)
-		}
-		// A partial index cannot be read without its terms, nor a virtual
-		// table so. Both are small, or dropped by their module.
-		var rows int64
-		_ = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+from).Scan(&rows)
+		// Best effort: what stays unread is read by the drop.
+		_ = readObject(ctx, db, o)
 		if err := ctx.Err(); err != nil {
 			return 0, err
 		}
@@ -146,6 +144,53 @@ func dropTurn(ctx context.Context, db *sql.DB, objects []droppedObject) (dropped
 		return 0, err
 	}
 	return dropped, nil
+}
+
+// readObject reads the b-tree of o into memory. It sums rather than counts:
+// SQLite answers COUNT(*) from the smallest index of the table, whatever index
+// the statement names.
+func readObject(ctx context.Context, q queryer, o droppedObject) error {
+	read, err := objectRead(ctx, q, o)
+	if err != nil {
+		return err
+	}
+	var rows sql.NullInt64
+	return q.QueryRowContext(ctx, read).Scan(&rows)
+}
+
+func objectRead(ctx context.Context, q queryer, o droppedObject) (string, error) {
+	from := quoteIdent(o.table) + ` NOT INDEXED`
+	if o.index != "" {
+		var ddl sql.NullString
+		if err := q.QueryRowContext(ctx, `SELECT sql FROM main.sqlite_schema WHERE type='index' AND name=? COLLATE NOCASE`, o.index).Scan(&ddl); err != nil {
+			return "", err
+		}
+		// A partial index can only be read with its own terms.
+		from = quoteIdent(o.table) + ` INDEXED BY ` + quoteIdent(o.index) + ` ` + indexCondition(ddl.String)
+	}
+	return `SELECT SUM(1) FROM main.` + from, nil
+}
+
+// indexCondition is what follows the columns in a CREATE INDEX: the WHERE of a
+// partial index, or nothing.
+func indexCondition(ddl string) string {
+	depth, at := 0, 0
+	for _, part := range splitSQL(ddl) {
+		if part.code {
+			for i := range len(part.text) {
+				switch part.text[i] {
+				case '(':
+					depth++
+				case ')':
+					if depth--; depth == 0 {
+						return strings.TrimSpace(ddl[at+i+1:])
+					}
+				}
+			}
+		}
+		at += len(part.text)
+	}
+	return ""
 }
 
 // DropSQLiteTablesTurn takes a turn toward dropping tables (dropTurn) and

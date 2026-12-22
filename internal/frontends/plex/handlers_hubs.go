@@ -48,8 +48,9 @@ type hubCtx struct {
 	// Search hubs are rendered on demand, with a short GUID verification budget.
 	searchIdentity bool
 	// Shelf presentation is stored with the common snapshot for item hubs.
-	publication *publishedHubPresentation
-	shelfPath   string
+	publication     *publishedHubPresentation
+	shelfPath       string
+	shelfMembership string
 }
 
 // hubSpec is a hub plus the PMS presentation details Ether generates for
@@ -377,6 +378,14 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 	snapshotSpec.Hub, snapshotSpec.renderSec = h, renderSec
 	shelfHub, shelfHC, generated := hubShelfContext(snapshotSpec, hc)
 	generated = generated && !manage && !hc.pageItems && !hc.searchIdentity && !hs.publishedMembership && !hs.uncacheablePluginShelf
+	if generated {
+		shelfHC.shelfMembership = pluginShelfMembership(h)
+		if shelfHC.shelfMembership != "" && responseexpiry.From(ctx).Partial() {
+			// Retained plugin rows can fill Home during a rebuild. Their
+			// incomplete membership cannot become a continuation generation.
+			pinned, generated = false, false
+		}
+	}
 	preview := hc.visible
 	if generated && preview <= 0 && h.PublishedItems != nil {
 		preview = len(h.Items)

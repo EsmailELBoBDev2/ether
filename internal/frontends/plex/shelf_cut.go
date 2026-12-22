@@ -166,6 +166,28 @@ func shelfRevisionAddress(scope string, h frontend.Hub, hc hubCtx, revision, vie
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(identity)))
 }
 
+// Designer shelves can place plugin candidates under a native hub ID. Keep
+// the current cut tied to the source's full ordered membership, including
+// cards beyond the preview. Issued tokens still address the admitted cut.
+func pluginShelfMembership(h frontend.Hub) string {
+	if !strings.HasSuffix(h.Context, ".shelf") {
+		return ""
+	}
+	items := h.PublishedItems
+	if items == nil {
+		items = h.Items
+	}
+	if !slices.ContainsFunc(items, func(title frontend.Title) bool { return title.Key.IsPluginKey() }) {
+		return ""
+	}
+	keys := make([]frontend.RatingKey, len(items))
+	for i, title := range items {
+		keys[i] = title.Key
+	}
+	data, _ := json.Marshal(keys)
+	return fmt.Sprintf("%x", sha256.Sum256(data))
+}
+
 // A source revision pins collection membership independently of screen-cache
 // timers. The deterministic address also recovers the cut after restart/eviction.
 func (s *Server) shelfSnapshotRevision(ctx context.Context, pr *Request, h frontend.Hub, hc hubCtx, revision string, build func(context.Context) ([]frontend.Title, []model.Metadata, error)) ([]frontend.Title, string, error) {
@@ -205,6 +227,9 @@ func (s *Server) shelfSnapshotRevision(ctx context.Context, pr *Request, h front
 		if gate := frontend.SectionHubScopeFrom(ctx); gate.SharedGate {
 			viewerRevision += "|" + gate.GateRevision
 		}
+	}
+	if hc.shelfMembership != "" {
+		viewerRevision += "|plugin-shelf:" + hc.shelfMembership
 	}
 	now := s.now()
 	if gen, cut, ok := s.liveShelfCut(ctx, identity, viewerRevision, now); ok {

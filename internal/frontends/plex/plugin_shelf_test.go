@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -550,6 +551,76 @@ func TestIncompletePluginShelfServesRowsWithoutPublishingCaches(t *testing.T) {
 			synctest.Wait()
 		}
 	})
+}
+
+func TestDesignerPluginShelfCutsTrackOrderedMembership(t *testing.T) {
+	const rowID = "movie.rarchive"
+	const scopedID = rowID + "@1"
+	base := testServerDeps{Catalog: &fakeCatalog{}}
+	base.Experience = &kindVideoHubExperience{Experience: base.experienceService()}
+	srv := newTestServer(base)
+	defer srv.Close()
+	pr := &Request{User: &ownerUser, Format: model.JSON, Product: "Plex for Apple TV", Platform: "tvOS"}
+	section := Section{ID: 1, Type: frontend.TypeMovie}
+	old := kindClipItems()
+	added := old[0]
+	added.Key = frontend.PluginKey(903)
+	added.Title = "Newly Indexed Clip"
+	key := hubItemsKey(frontend.Hub{ID: scopedID}, hubCtx{section: section.ID})
+	paint := func(items []frontend.Title, partial bool) model.Hub {
+		ctx, expiry := responseexpiry.Track(withRequest(t.Context(), pr), nil)
+		if partial {
+			expiry.MarkPartial()
+		}
+		h := frontend.Hub{ID: rowID, Title: "Archive selection", Type: frontend.TypeMovie, Context: "hub.movie.shelf",
+			Items: items[:1], PublishedItems: items}
+		row := srv.prepareHomeHub(ctx, pr, hubSpec{Hub: h, key: key, membershipChecked: true},
+			hubCtx{renderSec: &section, visible: 1}, srv.sectionVisibility(ctx, section))
+		return row.paint(ctx)
+	}
+	token := func(row model.Hub) string {
+		t.Helper()
+		link, err := url.Parse(row.Key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return link.Query().Get(shelfGenerationParam)
+	}
+	if row := paint(old, true); row.Size != 1 || row.Metadata[0].RatingKey != old[0].Key.String() || token(row) != "" || row.ShelfGeneration != "" {
+		t.Fatalf("retained preview published a continuation or lost its authorized row: %+v", row)
+	}
+	srv.shelfMu.Lock()
+	cuts, generations := len(srv.shelfCuts), len(srv.shelfGenerations)
+	srv.shelfMu.Unlock()
+	if cuts != 0 || generations != 0 {
+		t.Fatalf("retained preview stored %d cuts and %d generations", cuts, generations)
+	}
+	first := token(paint(old, false))
+	newOrder := []frontend.Title{added, old[0], old[1]}
+	fresh := paint(newOrder, false)
+	second := token(fresh)
+	if first == "" || second == "" || first == second || fresh.Size != 1 || fresh.Metadata[0].RatingKey != added.Key.String() {
+		t.Fatalf("fresh ordered membership reused the previous cut: first=%q second=%q row=%+v", first, second, fresh)
+	}
+	reordered := []frontend.Title{added, old[1], old[0]}
+	third := token(paint(reordered, false))
+	if third == "" || second == third {
+		t.Fatal("reordering cards beyond the preview did not publish a new cut")
+	}
+	for _, expected := range []struct {
+		token string
+		items []frontend.Title
+	}{{first, old}, {second, newOrder}, {third, reordered}} {
+		got, ok, err := srv.readPublishedHub(t.Context(), pr, scopedID, expected.token, "", []int{section.ID}, false)
+		if err != nil || !ok || !slices.EqualFunc(got.Items, expected.items, func(a, b frontend.Title) bool { return a.Key == b.Key }) {
+			t.Fatalf("issued cut %q changed: rows=%v ok=%t err=%v", expected.token, got.Items, ok, err)
+		}
+	}
+	other := *pr
+	other.User = &frontend.User{ID: ownerUser.ID + 1, AllowedLibraries: []frontend.LibraryID{1, 9}}
+	if _, ok, err := srv.readPublishedHub(t.Context(), &other, scopedID, first, "", []int{section.ID}, false); ok || !errors.Is(err, frontend.ErrNotFound) {
+		t.Fatalf("older cut escaped its viewer scope: ok=%t err=%v", ok, err)
+	}
 }
 
 func TestPluginShelfReadsDoNotRejectAColdLibraryAtCapacity(t *testing.T) {

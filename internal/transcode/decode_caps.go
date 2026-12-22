@@ -30,9 +30,11 @@ type decodeKey struct {
 }
 
 type decodeObservation struct {
-	probe func() (bool, string)
+	probe decodeProbeFunc
 	force bool
 }
+
+type decodeProbeFunc func(context.Context) (bool, string)
 
 const maxDecodeVerdicts = 256
 
@@ -230,7 +232,7 @@ type decodeProbeCache struct {
 	identity             func(context.Context) string
 	deviceIdentity       string
 	now                  func() time.Time
-	probes               map[decodeKey]func() (bool, string)
+	probes               map[decodeKey]decodeProbeFunc
 	retries              map[decodeKey]capabilityRetry
 	lastConfirmation     map[decodeKey]time.Time
 	toneRevision         uint64
@@ -238,7 +240,7 @@ type decodeProbeCache struct {
 	force                map[decodeKey]bool
 	retestAll            bool
 	nonblocking          bool
-	waitIdle             func(context.Context) bool
+	analysis             func(context.Context) (context.Context, func() bool)
 	observed             map[decodeKey]decodeObservation
 	skipStored           map[decodeKey]bool
 	queue                []decodeKey
@@ -257,7 +259,7 @@ func newDecodeProbeCache(r Runner, ffmpeg, ffprobe, dir string, encoders map[str
 	return &decodeProbeCache{
 		results: make(map[decodeKey]bool), pending: make(map[decodeKey]chan struct{}),
 		reasons: make(map[decodeKey]string), logged: make(map[decodeKey]bool), pendingLogged: make(map[decodeKey]bool),
-		now: time.Now, probes: make(map[decodeKey]func() (bool, string)), retries: make(map[decodeKey]capabilityRetry),
+		now: time.Now, probes: make(map[decodeKey]decodeProbeFunc), retries: make(map[decodeKey]capabilityRetry),
 		lastConfirmation: make(map[decodeKey]time.Time), force: make(map[decodeKey]bool),
 		ctx: ctx, cancel: cancel, runner: r, ffmpeg: ffmpeg, ffprobe: ffprobe, dir: dir, encoders: encoders,
 	}
@@ -293,11 +295,11 @@ func (c *decodeProbeCache) key(hw core.HWAccel, v *core.StreamInfo) decodeKey {
 }
 
 // A validated verdict remains available while a controlled confirmation runs.
-func (c *decodeProbeCache) request(k decodeKey, probe func() (bool, string), budget time.Duration) (bool, string) {
+func (c *decodeProbeCache) request(k decodeKey, probe decodeProbeFunc, budget time.Duration) (bool, string) {
 	return c.requestWithLegacy(k, k, probe, budget)
 }
 
-func (c *decodeProbeCache) requestWithLegacy(k, legacy decodeKey, probe func() (bool, string), budget time.Duration) (bool, string) {
+func (c *decodeProbeCache) requestWithLegacy(k, legacy decodeKey, probe decodeProbeFunc, budget time.Duration) (bool, string) {
 	c.mu.Lock()
 	if until, rejected := c.unsupported[k]; rejected && c.now().Before(until) {
 		c.mu.Unlock()
@@ -436,7 +438,7 @@ func (c *decodeProbeCache) checkObserved() {
 	}
 }
 
-func (c *decodeProbeCache) observeLocked(key decodeKey, probe func() (bool, string), force bool) {
+func (c *decodeProbeCache) observeLocked(key decodeKey, probe decodeProbeFunc, force bool) {
 	if _, known := c.results[key]; !known && len(c.results) >= maxDecodeVerdicts {
 		return
 	}
@@ -604,7 +606,8 @@ func (c *decodeProbeCache) work() {
 		c.queue = c.queue[1:]
 		force, probe := c.force[k], c.probes[k]
 		c.mu.Unlock()
-		if c.waitIdle != nil && !c.waitIdle(c.ctx) {
+		ok, reason, retry, known, complete := c.checkOne(k, force, probe)
+		if !complete {
 			c.mu.Lock()
 			c.running = false
 			for key, done := range c.pending {
@@ -612,22 +615,12 @@ func (c *decodeProbeCache) work() {
 				delete(c.pending, key)
 			}
 			c.queue = nil
+			clear(c.probes)
+			clear(c.force)
 			c.mu.Unlock()
 			return
 		}
-		c.buildOnce.Do(c.identifyBuild)
-		var ok, known bool
-		var reason string
-		var retry capabilityRetry
-		if c.useStoredResult(k, force) {
-			ok, reason, retry, known = c.loadResult(k)
-		}
 		if !known {
-			if probe == nil {
-				ok, reason = c.probe(k)
-			} else {
-				ok, reason = probe()
-			}
 			if c.ctx.Err() == nil {
 				c.mu.Lock()
 				if previous := c.retries[k]; previous.attempts > retry.attempts {
@@ -667,12 +660,43 @@ func (c *decodeProbeCache) work() {
 		close(c.pending[k])
 		delete(c.pending, k)
 		delete(c.force, k)
+		delete(c.probes, k)
 		onChange := c.onChange
 		c.mu.Unlock()
 		if published && onChange != nil {
 			onChange()
 		}
 	}
+}
+
+func (c *decodeProbeCache) checkOne(k decodeKey, force bool, probe decodeProbeFunc) (ok bool, reason string, retry capabilityRetry, known, complete bool) {
+	tryStored := c.useStoredResult(k, force)
+	for c.ctx.Err() == nil {
+		quiet := c.ctx
+		finish := func() bool { return c.ctx.Err() == nil }
+		if c.analysis != nil {
+			quiet, finish = c.analysis(c.ctx)
+			if finish == nil {
+				break
+			}
+		}
+		c.buildOnce.Do(func() { c.identifyBuildFor(quiet) })
+		if tryStored && quiet.Err() == nil {
+			ok, reason, retry, known = c.loadResult(k)
+		}
+		if !known && quiet.Err() == nil {
+			if probe == nil {
+				ok, reason = c.probe(quiet, k)
+			} else {
+				ok, reason = probe(quiet)
+			}
+		}
+		if finish() {
+			return ok, reason, retry, known, true
+		}
+		// Playback preempted this sample. It established no device verdict.
+	}
+	return false, "", capabilityRetry{}, false, false
 }
 
 // Only profiles whose synthetic encoding we can reproduce are admitted. Missing
@@ -775,7 +799,7 @@ func decodeSample(k decodeKey) (encoder, pixel, profile string) {
 
 const decodeFailurePrefix = "hardware decode/download probe failed: "
 
-func (c *decodeProbeCache) probe(k decodeKey) (bool, string) {
+func (c *decodeProbeCache) probe(ctx context.Context, k decodeKey) (bool, string) {
 	enc, pixel, profile := decodeSample(k)
 	if k.accel == AccelVAAPI && enc == "libaom-av1" && !c.encoders[enc] {
 		enc = "libsvtav1"
@@ -796,7 +820,7 @@ func (c *decodeProbeCache) probe(k decodeKey) (bool, string) {
 		}
 		sample = filepath.Join(dir, "sample.hevc")
 	}
-	ctx, cancel := context.WithTimeout(c.ctx, 8*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	detail := ""
 	run := func(args []string) bool {

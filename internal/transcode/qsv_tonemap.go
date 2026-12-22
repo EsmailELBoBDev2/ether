@@ -231,8 +231,8 @@ func (c *qsvToneMapCache) methodAt(hw core.HWAccel, f features, wait bool, heigh
 	if c.nonblocking {
 		k.height = capabilitySampleHeight(height)
 	}
-	supported, reason := c.requestWithLegacy(k.capabilityKey(), legacy, func() (bool, string) {
-		method, reason := c.probe(k)
+	supported, reason := c.requestWithLegacy(k.capabilityKey(), legacy, func(ctx context.Context) (bool, string) {
+		method, reason := c.probe(ctx, k)
 		return method != qsvToneMapNone, reason
 	}, budget)
 	if !supported {
@@ -241,7 +241,7 @@ func (c *qsvToneMapCache) methodAt(hw core.HWAccel, f features, wait bool, heigh
 	return qsvToneMapMethod(capabilityMethod(reason))
 }
 
-func (c *qsvToneMapCache) probe(k qsvToneMapKey) (qsvToneMapMethod, string) {
+func (c *qsvToneMapCache) probe(ctx context.Context, k qsvToneMapKey) (qsvToneMapMethod, string) {
 	sampleEnc := ""
 	switch {
 	case c.encoders["libx265"]:
@@ -258,7 +258,7 @@ func (c *qsvToneMapCache) probe(k qsvToneMapKey) (qsvToneMapMethod, string) {
 	}
 	defer os.RemoveAll(dir)
 
-	ctx, cancel := context.WithTimeout(c.ctx, qsvToneMapProbeTimeout)
+	ctx, cancel := context.WithTimeout(ctx, qsvToneMapProbeTimeout)
 	defer cancel()
 
 	runFFmpeg := func(args []string) (string, bool) {

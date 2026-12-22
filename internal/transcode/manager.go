@@ -334,11 +334,10 @@ func (m *Manager) stageExternalSubtitle(dir string, info core.MediaInfo, source 
 
 // Manager runs ffmpeg for Ether. It implements core.Transcoder.
 type Manager struct {
-	hardwareKey             atomic.Pointer[string]
+	hardwareKeys            atomic.Pointer[hardwareInputKeys]
 	hwRetestEpoch           atomic.Uint64
 	hardwareVerdictRevision atomic.Uint64
 	hardwareSpeedRevision   atomic.Uint64
-	bootHardwareKey         string
 	hardwareSourceDone      chan struct{}
 	channels                *channelLedger // processor time of Live TV against on-demand work
 	channelWatch            sync.Once
@@ -466,7 +465,7 @@ func New(cfg config.Transcode, logger *slog.Logger, opts ...Option) (*Manager, e
 	}
 	m.hwGate = gate
 	m.channels = newChannelLedger()
-	m.channelCheck.wake = make(chan struct{}, 1)
+	m.channels.cost = m.channelCost
 	m.runner = hardwareRunner{Runner: o.runner, gate: gate, log: m.log, channels: m.channels}
 	m.throttleSeconds.Store(int64(cfg.ThrottleSeconds))
 	m.pauseRetention.Store(int64(o.pauseRetention))
@@ -482,6 +481,7 @@ func New(cfg config.Transcode, logger *slog.Logger, opts ...Option) (*Manager, e
 	m.rtxGOOS = f.goos
 	var st *hardwareState
 	var sharedFrom *hardwareState
+	var saved, checked hardwareInputKeys
 	if o.hardwareSource != nil {
 		if err := os.MkdirAll(m.tempDir, 0o755); err != nil {
 			return nil, fmt.Errorf("transcode: temp dir: %w", err)
@@ -490,13 +490,25 @@ func New(cfg config.Transcode, logger *slog.Logger, opts ...Option) (*Manager, e
 		st = m.copyHardwareFacts(sharedFrom)
 		m.markHardwareReady()
 	} else if o.deferDetection || o.hardwareCachePath != "" {
-		// A cached result is available before the background worker checks
-		// whether it still matches the current tools and hardware.
+		// The constructor has no viewers. Validate saved inputs without
+		// a child process so a matching restart is ready at first play.
 		var err error
 		if st, err = m.pendingHardware(f, cfg); err != nil {
 			return nil, err
 		}
-		st, m.bootHardwareKey = m.restoreHardware(st, cfg, f)
+		if boot, bootKeys := m.restoreHardware(st, cfg, f); boot != nil {
+			keys, err := m.hardwareInputIdentity(context.Background(), cfg, st)
+			if err == nil && (keys.full == bootKeys.full || keys.compatible != "" && keys.compatible == bootKeys.compatible) {
+				st, saved, checked = boot, bootKeys, keys
+				verified := keys
+				if keys.full != saved.full {
+					verified.full = ""
+				}
+				m.hardwareKeys.Store(&verified)
+			} else {
+				boot.close()
+			}
+		}
 		m.detecting.Store(true)
 	} else {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -518,7 +530,7 @@ func New(cfg config.Transcode, logger *slog.Logger, opts ...Option) (*Manager, e
 	if o.hardwareSource != nil {
 		m.watchHardwareSource(o.hardwareSource, sharedFrom)
 	} else {
-		m.startHWDetectWorker()
+		m.startHWDetectWorker(saved, checked, cfg)
 	}
 	if o.hardwareSource != nil {
 		return m, nil
@@ -859,7 +871,10 @@ func (m *Manager) UpdateConfig(cfg config.Transcode) {
 		m.rtxSetup.changedLocked()
 	}
 	scheduled := false
-	if reprobe {
+	if reprobe && !m.closed {
+		if m.opts.hardwareCachePath != "" {
+			m.invalidateHardwareFactsLocked()
+		}
 		scheduled = m.scheduleHWDetectLocked(false)
 	}
 	m.mu.Unlock()
@@ -2712,14 +2727,15 @@ func (m *Manager) drainShutdownWorkers(done chan struct{}, legacyHTTP []*httpSes
 	}
 	if m.hwDetect != nil {
 		<-m.hwDetect.done
-		if m.hwDetect.forceDecodeEpoch > m.hwDetect.doneEpoch && m.hwDetect.savedKey != "" {
+		if (m.hwDetect.forceDecodeEpoch > m.hwDetect.doneEpoch || m.hwDetect.faultEpoch != m.hwDetect.recoveryEpoch) &&
+			m.hwDetect.savedKey != "" {
 			m.invalidateHardwareCache(m.hwDetect.savedKey)
 		}
 	}
 	var workers sync.WaitGroup
 	st := m.currentHardware()
-	key := m.HardwareCapabilityKey()
-	saveHardware := key != "" && hardwareBaselineComplete(st)
+	keys := m.hardwareKeys.Load()
+	saveHardware := keys != nil && keys.full != "" && hardwareBaselineComplete(st)
 	if st != nil && st != emptyHardwareState {
 		workers.Go(st.close)
 	}
@@ -2734,7 +2750,7 @@ func (m *Manager) drainShutdownWorkers(done chan struct{}, legacyHTTP []*httpSes
 	m.continuousWG.Wait()
 	workers.Wait()
 	if saveHardware {
-		m.writeHardwareCache(st, key)
+		m.writeHardwareCache(st, *keys)
 	}
 }
 

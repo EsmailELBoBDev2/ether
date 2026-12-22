@@ -23,7 +23,9 @@ import (
 var _ ContinuousRunner = (*Manager)(nil)
 
 type continuousEncoder struct {
-	speed atomic.Uint64
+	speed   atomic.Uint64
+	retunes continuousRetunes
+	skipped int64 // input ticks lost to restarts; scheduler only
 	*continuousProcess
 	closeOnce     sync.Once
 	mu            sync.Mutex
@@ -62,6 +64,9 @@ func (e *continuousEncoder) SetSlotGroup(multiviewGroup string) {
 }
 
 func (e *continuousEncoder) setChild(c *continuousChild) {
+	if c != nil && e.index != nil {
+		e.index.beginGeneration(c.startSeq)
+	}
 	e.mu.Lock()
 	e.child = c
 	if c != nil && c.proc != nil && e.continuousProcess != nil {
@@ -115,7 +120,9 @@ func (e *continuousEncoder) recoverFromEncoderFailure(child **continuousChild, t
 	}
 	e.m.log.Warn("continuous encoder exited; retrying", "session", e.req.SessionID, "tick", tick, "err", err)
 	old.retire()
-	// Include every fully published pair before choosing the replacement sequence.
+	// Nothing the old run still has in flight may arrive after this. Include
+	// every fully published pair before choosing the replacement sequence.
+	e.store.fence()
 	e.index.refresh()
 
 	resumeSeq := e.index.nextSeq()
@@ -129,6 +136,9 @@ func (e *continuousEncoder) recoverFromEncoderFailure(child **continuousChild, t
 	e.setChild(replacement)
 	e.index.setBandwidth(e.ordinaryBandwidthBps())
 	*child = replacement
+	// The pictures the old run held are lost, so the segments resume that much
+	// later on the input's clock. Cuts and policy follow the media.
+	e.skipped = tick - tsOffsetTick
 	return nil
 }
 
@@ -205,10 +215,8 @@ func (m *Manager) StartEncoder(ctx context.Context, r EncoderRequest) (Continuou
 		slot:              slot,
 	}
 	enc.index = newContinuousSegmentIndex(enc)
-	// Keep about 30 s of each container in memory: the live window clients
-	// read, served without touching the disk.
-	keep := int((30*time.Second + r.SegmentDuration - 1) / r.SegmentDuration)
-	enc.store, e = newBudgetedContinuousStore(dir, max(keep, enc.index.liveCount()), enc.index.kick, r.DVRCache, r.DVRWindow > 0)
+	// Clients read the live window from memory, never from the disk.
+	enc.store, e = newBudgetedContinuousStore(dir, enc.index.memoryCount(), enc.index.kick, r.DVRCache, r.DVRWindow > 0)
 	if e != nil {
 		encCancel()
 		return nil, e
@@ -224,12 +232,13 @@ func (m *Manager) StartEncoder(ctx context.Context, r EncoderRequest) (Continuou
 	if e != nil {
 		return nil, e
 	}
+	enc.store.onDestroy = func() { _ = removeAllRetry(dir) }
 
 	cleanup := sync.OnceFunc(func() {
 		release()
 		enc.stream.close()
+		enc.index.refresh()
 		enc.store.close()
-		_ = removeAllRetry(dir)
 	})
 
 	go enc.index.watch()
@@ -239,6 +248,7 @@ func (m *Manager) StartEncoder(ctx context.Context, r EncoderRequest) (Continuou
 	enc.workers.Add(1)
 	go func() {
 		defer enc.workers.Done()
+		defer enc.retunes.end()
 		defer releaseLookahead()
 		defer cleanup()
 		defer func() {
@@ -315,11 +325,21 @@ func (m *Manager) StartEncoder(ctx context.Context, r EncoderRequest) (Continuou
 				}
 			}
 
-			absTick := baseStart + tick
-			if tick > 0 && absTick >= steady && (absTick-steady)%g == 0 && enc.wantBoundarySwap(child) {
+			mediaTick := tick - enc.skipped
+			absTick := baseStart + mediaTick
+			if mediaTick > 0 && absTick >= steady && (absTick-steady)%g == 0 {
 				seq := int64(len(startup)) + (absTick-steady)/g
-				child.drainInputsAndWait(enc, seq)
-				next, swapErr := enc.startGeneration(seq, tick, tick)
+				var next *continuousChild
+				var swapErr error
+				if change := enc.retunes.take(); change != nil {
+					child.drainInputsAndWait(enc, seq)
+					next, swapErr = enc.exchange(change, seq, tick, mediaTick)
+				} else if enc.wantBoundarySwap(child) {
+					child.drainInputsAndWait(enc, seq)
+					next, swapErr = enc.startGeneration(seq, tick, mediaTick)
+				} else {
+					next = child
+				}
 				if swapErr != nil {
 					child = nil
 					enc.fail(swapErr)
@@ -329,6 +349,8 @@ func (m *Manager) StartEncoder(ctx context.Context, r EncoderRequest) (Continuou
 			}
 
 			for {
+				// Again after a restart: the replacement takes this picture.
+				enc.index.recordPolicy(tick-enc.skipped, f.PolicyTags)
 				localTick := tick - child.startTick
 				vch, ach := child.video, child.audio
 				// Ten input pictures/s under pressure; fps repeats after scale/format.
@@ -528,14 +550,13 @@ func (m *Manager) continuousEncodeArgsAtFor(st *hardwareState, r EncoderRequest,
 		args = append(args, "-realtime", "1")
 	}
 	if enc == "libx264" {
-		// A live provider output starts its client one short cushion behind
-		// the first picture; ten frames of lookahead keep mbtree while taking
-		// a third of a second off every segment's publish lag.
-		lookahead := 20
-		if r.LiveSource {
-			lookahead = 10
+		if r.faster {
+			args = append(args, "-preset", "superfast") // the last one counts
 		}
-		args = append(args, "-x264-params", fmt.Sprintf("vbv-init=0.1:rc-lookahead=%d:sync-lookahead=0:aq-mode=2:aq-strength=0.8:psy-rd=1.0,0.15", lookahead))
+		// A viewer waits for the first piece, and every piece is published this
+		// many pictures late. Ten keep mbtree: at these ceilings the picture
+		// measures the same as with twenty, for a few percent more bitrate.
+		args = append(args, "-x264-params", "vbv-init=0.1:rc-lookahead=10:sync-lookahead=0:aq-mode=2:aq-strength=0.8:psy-rd=1.0,0.15")
 	}
 	g := int((int64(r.SegmentDuration)*int64(f.FPSNum) + int64(time.Second*time.Duration(f.FPSDen))/2) / int64(time.Second*time.Duration(f.FPSDen)))
 	keyExpr := continuousKeyframeExpr(f, r.SegmentDuration, r.LiveSource)
@@ -592,7 +613,6 @@ func (e *continuousEncoder) write(ctx context.Context, f RawFrame, copyFrame boo
 	} else {
 		f = f.RetainVideo()
 	}
-	e.index.recordPolicy(e.tick, f.PolicyTags)
 	select {
 	case <-ctx.Done():
 		f.ReleaseVideo()

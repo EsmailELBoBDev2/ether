@@ -192,10 +192,11 @@ func (m *Manager) recordHardwareFailure(hw core.HWAccel) bool {
 	route := routeFor(hw)
 	previous := m.hwFailed[route]
 	m.hwFailed[route] = until
-	if m.opts.hardwareCachePath != "" && previous.IsZero() && m.hwDetect != nil && m.hwDetect.forceDecodeEpoch <= m.hwDetect.doneEpoch {
+	if !m.closed && m.opts.hardwareCachePath != "" && previous.IsZero() && m.hwDetect != nil {
 		for _, st := range m.currentHardware().devices() {
 			if routeFor(st.hw) == route {
-				m.scheduleHWDetectLocked(true)
+				m.invalidateHardwareFactsLocked()
+				m.hwDetect.faultEpoch++
 				break
 			}
 		}

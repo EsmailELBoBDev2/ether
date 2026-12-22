@@ -100,6 +100,7 @@ type session struct {
 
 	clientMediaCancelled  bool      // a media request disconnected before delivery
 	broadcastOpeningUntil time.Time // opening readiness check and DASH wait deadline
+	delivery              broadcastTimeline
 
 	// owned is the Ether-owned client timeline of a Direct (passthrough or
 	// relay) session; ServePlaylist and ServeRelaySegment read it.
@@ -448,6 +449,7 @@ func (ss *session) releaseClosedLocked(s *Service, expired, clientStopped bool) 
 	if broadcast != nil {
 		broadcast.close()
 	}
+	ss.delivery.close()
 	s.revokeInput(ss)
 	archive.close(s)
 	owned.close()
@@ -1765,7 +1767,7 @@ func (s *Service) ServeRelaySegment(w http.ResponseWriter, r *http.Request, id s
 	}
 	if shared {
 		if n == transcode.InitSegment {
-			s.serveBroadcastInit(w, r, ss)
+			s.serveBroadcastInit(w, r, ss, r.URL.Path)
 			return
 		}
 		if n < 0 {

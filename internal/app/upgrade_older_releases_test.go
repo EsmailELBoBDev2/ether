@@ -255,6 +255,8 @@ func TestUpgradeFromOlderReleasesStoppedAnywhereMatchesOffline(t *testing.T) {
 					same(fmt.Sprintf("after %d stops", stops), db)
 					break
 				}
+				// The system closes what a killed process had open.
+				store.AbandonOnlineUpgrade(t.Context(), db)
 				db.Close()
 				if !errors.Is(err, stopped) {
 					t.Fatalf("after %d stops: %v", stops, err)
@@ -501,6 +503,80 @@ func killedDatabase(t *testing.T, dir string) string {
 		}
 	}
 	return to
+}
+
+// A server that stops in the middle of the search fill, which has the database
+// open through a file of its own, lets go of both, so that a restore or an
+// installer can replace the files.
+func TestServerStoppedDuringTheSearchFillClosesTheDatabase(t *testing.T) {
+	var release olderRelease
+	for _, r := range olderReleases() {
+		if r.name == "v0.4.1" {
+			release = r
+		}
+	}
+	dir := release.sqlite(t)
+	sideFiles := func() []string {
+		t.Helper()
+		files, err := filepath.Glob(filepath.Join(dir, "ether.db.side-*"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return files
+	}
+	// Stopped by its context as at a shutdown; the next start then ends it.
+	for _, how := range []string{"served", "drained"} {
+		db := openAsServer(t, dir)
+		ctx, stop := context.WithCancel(t.Context())
+		var err error
+		if how == "served" {
+			done := make(chan struct{})
+			go func() { defer close(done); store.ServeOnlineWork(ctx, db, nil) }()
+			for len(sideFiles()) == 0 {
+				if !store.OnlineUpgrade(ctx, db).Pending() {
+					t.Fatal("the upgrade ended before its fill was seen")
+				}
+				time.Sleep(time.Millisecond)
+			}
+			stop()
+			<-done
+		} else {
+			err = store.FinishOnlineUpgrade(ctx, db)
+			stop()
+		}
+		if err := errors.Join(err, db.Close()); err != nil {
+			t.Fatalf("%s: %v", how, err)
+		}
+		if left := sideFiles(); len(left) != 0 {
+			t.Errorf("%s: scratch files left: %v", how, left)
+		}
+		if open := openFilesIn(t, dir); len(open) != 0 {
+			t.Errorf("%s: still open: %v", how, open)
+		}
+		// Windows moves no file that is open.
+		if err := os.Rename(filepath.Join(dir, "ether.db"), filepath.Join(dir, "moved.db")); err != nil {
+			t.Fatalf("%s: %v", how, err)
+		}
+		if err := os.Rename(filepath.Join(dir, "moved.db"), filepath.Join(dir, "ether.db")); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// openFilesIn lists the files of dir this process has open, where the system
+// tells: Linux does. Windows refuses to move them instead.
+func openFilesIn(t *testing.T, dir string) (open []string) {
+	t.Helper()
+	fds, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		return nil
+	}
+	for _, fd := range fds {
+		if file, err := os.Readlink(filepath.Join("/proc/self/fd", fd.Name())); err == nil && strings.HasPrefix(file, dir+string(filepath.Separator)) {
+			open = append(open, filepath.Base(file))
+		}
+	}
+	return open
 }
 
 func olderReleasesMatchOffline(t *testing.T, swapped bool) {

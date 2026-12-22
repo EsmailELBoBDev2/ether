@@ -143,9 +143,7 @@ func storedFillRun(t *testing.T, library string, stop int, begun bool) int {
 			if err != nil && errors.Is(err, stopped) {
 				// The process is gone: nobody ends the fill, and only the
 				// system closes its files.
-				if side := fill.(*storedFill).side; side != nil {
-					side.Abandon()
-				}
+				fill.(*storedFill).Abandon()
 				return err
 			}
 			if done || err != nil {

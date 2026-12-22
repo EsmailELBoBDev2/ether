@@ -1051,6 +1051,22 @@ func (p *onlineUpgrade) closeFills() {
 	}
 }
 
+// AbandonOnlineUpgrade closes what db's upgrade has open as the end of the
+// process does, and cleans up nothing. A server ends it with ServeOnlineWork,
+// which closes its fills; only tests that play a killed process call this.
+func AbandonOnlineUpgrade(ctx context.Context, db *sql.DB) {
+	p := onlineUpgradeOf(ctx, db)
+	if p == nil {
+		return
+	}
+	for _, s := range p.steps {
+		if fill, ok := s.fill.(interface{ Abandon() }); ok {
+			fill.Abandon()
+		}
+		s.fill = nil
+	}
+}
+
 // fillTurn takes the next slice of the step's fill. A slice that fails ends the
 // run: the next turn starts it over.
 func (s *onlineStep) fillTurn(ctx context.Context, db *sql.DB) error {

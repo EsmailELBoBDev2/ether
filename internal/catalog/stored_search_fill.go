@@ -144,6 +144,13 @@ func (f *storedFill) Close() error {
 	return f.side.Close()
 }
 
+// Abandon is store.SQLiteSideFile.Abandon.
+func (f *storedFill) Abandon() {
+	if f.side != nil {
+		f.side.Abandon()
+	}
+}
+
 func (f *storedFill) Next(ctx context.Context) (done bool, err error) {
 	stages := []struct {
 		name  string

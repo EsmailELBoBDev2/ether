@@ -65,9 +65,12 @@ export function Artwork({
     manualArtwork ||
     consoleImageNeedsFetch(src) ||
     Boolean(src?.startsWith("/ether/api/") && onImageResponse);
-  const [fetched, setFetched] = useState<{ src: string; url: string; creator?: string } | null>(
-    null,
-  );
+  const [fetched, setFetched] = useState<{
+    src: string;
+    url: string;
+    mediux: boolean;
+    creator?: string;
+  } | null>(null);
   // Load/fail state is keyed by URL so a new src never inherits the old state,
   // and an image that finished loading before React attached its handler
   // (cached or data: URLs) is still revealed.
@@ -91,10 +94,13 @@ export function Artwork({
           const creator = manualArtwork
             ? response.headers.get("X-Ether-Mediux-Creator")?.trim()
             : undefined;
+          const mediux =
+            manualArtwork &&
+            (Boolean(creator) || response.headers.get("X-Ether-Mediux-Artwork") === "1");
           const blob = await response.blob();
           if (ctl.signal.aborted) return;
           url = URL.createObjectURL(blob);
-          setFetched({ src, url, creator });
+          setFetched({ src, url, mediux, creator });
         })
         .catch(() => {
           if (!ctl.signal.aborted) fail();
@@ -158,7 +164,8 @@ export function Artwork({
           className={cn(
             "img-fade size-full object-cover",
             imgClassName,
-            credit && "min-h-0 flex-1 object-contain",
+            current?.mediux && "object-contain",
+            credit && "min-h-0 flex-1",
           )}
         />
       ) : null}

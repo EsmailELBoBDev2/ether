@@ -260,10 +260,15 @@ func (h *Handler) handleManualArtwork(w http.ResponseWriter, r *http.Request) {
 	if source, ok := a.(interface {
 		MediuxAttribution(context.Context, *core.Title, string, []byte) *artwork.MediuxAttribution
 	}); ok {
-		if credit := source.MediuxAttribution(r.Context(), &core.Title{Key: key}, kind, data); credit != nil && credit.CreatorURL != "" {
-			// Credits with a profile URL have a validated ASCII username.
-			w.Header().Set("X-Ether-Mediux-Creator", credit.CreatorUsername)
-			w.Header().Set("X-Ether-Mediux-Creator-URL", credit.CreatorURL)
+		if credit := source.MediuxAttribution(r.Context(), &core.Title{Key: key}, kind, data); credit != nil {
+			if credit.Revision != "" {
+				w.Header().Set("X-Ether-Mediux-Artwork", "1")
+			}
+			if credit.CreatorURL != "" {
+				// Credits with a profile URL have a validated ASCII username.
+				w.Header().Set("X-Ether-Mediux-Creator", credit.CreatorUsername)
+				w.Header().Set("X-Ether-Mediux-Creator-URL", credit.CreatorURL)
+			}
 		}
 	}
 	_, _ = w.Write(data)

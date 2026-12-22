@@ -5,9 +5,11 @@ import { Artwork } from "../components/Artwork";
 describe("Console owner artwork credits", () => {
   it("credits and contains a MediUX poster and clears its credit when an upload replaces it", async () => {
     const applied = "/ether/api/catalog/title/177/manual-artwork/poster";
-    const replacement = applied + "?refresh=1";
+    const legacy = applied + "?refresh=1";
+    const replacement = applied + "?refresh=2";
     const fetch = vi.fn(async (input: string) => {
       const headers = new Headers({ "Content-Type": "image/png" });
+      if (input === applied || input === legacy) headers.set("X-Ether-Mediux-Artwork", "1");
       if (input === applied) headers.set("X-Ether-Mediux-Creator", "OriginalArtist");
       return new Response("fixture", { headers });
     });
@@ -19,10 +21,16 @@ describe("Console owner artwork credits", () => {
     expect(screen.getByRole("img", { name: "Poster" })).toHaveClass("object-contain");
     expect(fetch).toHaveBeenCalledTimes(1);
 
+    rerender(<Artwork src={legacy} alt="Uncredited poster" eager />);
+    expect(screen.queryByText("by OriginalArtist")).toBeNull();
+    expect(await screen.findByRole("img", { name: "Uncredited poster" })).toHaveClass(
+      "object-contain",
+    );
+
     rerender(<Artwork src={replacement} alt="New poster" eager />);
     expect(screen.queryByText("by OriginalArtist")).toBeNull();
     expect(await screen.findByRole("img", { name: "New poster" })).toHaveClass("object-cover");
-    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(fetch).toHaveBeenCalledTimes(3);
   });
 
   it("keeps ordinary catalogue artwork on its existing native image path", () => {

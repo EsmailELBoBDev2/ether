@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	artworkservice "github.com/braedonsaunders/ether/internal/artwork/service"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
@@ -194,6 +195,7 @@ func TestMediUXIntegrationPausesRemoteWorkAndRetainsArtwork(t *testing.T) {
 	posterPath := "/catalog/title/" + key.String() + "/manual-artwork/poster"
 	response := serve(ctx, http.MethodGet, posterPath, "")
 	if response.Code != http.StatusOK || !bytes.Equal(response.Body.Bytes(), jpg.Bytes()) ||
+		response.Header().Get("X-Ether-Mediux-Artwork") != "1" ||
 		response.Header().Get("X-Ether-Mediux-Creator") != "sexten" ||
 		response.Header().Get("X-Ether-Mediux-Creator-URL") != "https://api.mediux.io/users/sexten" ||
 		response.Header().Get("Cache-Control") != "private, no-store" {
@@ -253,6 +255,29 @@ func TestMediUXIntegrationPausesRemoteWorkAndRetainsArtwork(t *testing.T) {
 	}
 	assertPoster()
 	toggle(true)
+	// Older records may identify the active bytes without a verified creator.
+	var assetPayload []byte
+	if err := a.db.QueryRowContext(ctx, `SELECT payload FROM artwork_mediux_asset WHERE application=? AND asset=?`, preview.PreviewID, preview.Assets[0].ID).Scan(&assetPayload); err != nil {
+		t.Fatal(err)
+	}
+	var legacyAsset artworkservice.MediUXPreviewAsset
+	if err := json.Unmarshal(assetPayload, &legacyAsset); err != nil {
+		t.Fatal(err)
+	}
+	legacyAsset.Source.Creator = nil
+	legacyAsset.Source.Set = mediux.Ref{}
+	assetPayload, err = json.Marshal(legacyAsset)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.db.ExecContext(ctx, `UPDATE artwork_mediux_asset SET payload=? WHERE application=? AND asset=?`, string(assetPayload), preview.PreviewID, preview.Assets[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	response = serve(ctx, http.MethodGet, posterPath, "")
+	if response.Code != http.StatusOK || !bytes.Equal(response.Body.Bytes(), jpg.Bytes()) ||
+		response.Header().Get("X-Ether-Mediux-Artwork") != "1" || response.Header().Get("X-Ether-Mediux-Creator") != "" {
+		t.Fatalf("uncredited Mediux poster response: %d %v", response.Code, response.Header())
+	}
 	request(http.MethodPatch, appPath, `{"skipTitleOverlays":true}`, http.StatusOK)
 	request(http.MethodPost, appPath+"/revert", `{}`, http.StatusOK)
 	owner, err := a.users.Owner(ctx)
@@ -264,6 +289,7 @@ func TestMediUXIntegrationPausesRemoteWorkAndRetainsArtwork(t *testing.T) {
 	}
 	response = serve(ctx, http.MethodGet, posterPath, "")
 	if response.Code != http.StatusOK || !bytes.Equal(response.Body.Bytes(), jpg.Bytes()) ||
+		response.Header().Get("X-Ether-Mediux-Artwork") != "" ||
 		response.Header().Get("X-Ether-Mediux-Creator") != "" || response.Header().Get("X-Ether-Mediux-Creator-URL") != "" {
 		t.Fatalf("separate upload inherited attribution: %d %v", response.Code, response.Header())
 	}

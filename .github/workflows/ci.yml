@@ -175,9 +175,9 @@ jobs:
     needs: [changes, beta-preflight]
     # Keep the full matrix scheduled after preflight even if preflight failed.
     if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.code == 'true' }}
-    # macOS shards keep the longer job budget the single macOS job needed
-    # (run 49731431347 was cancelled at 45 minutes).
-    timeout-minutes: ${{ matrix.os == 'macos-latest' && 70 || 45 }}
+    # Ubuntu rest also runs vet and linker checks. Run 51003169838 hit the
+    # 45-minute job limit as the final race packages reported their results.
+    timeout-minutes: ${{ (matrix.os == 'macos-latest' || (matrix.os == 'ubuntu-latest' && matrix.shard == 'rest')) && 70 || 45 }}
     env:
       GOEXPERIMENT: simd
     runs-on: ${{ matrix.os }}

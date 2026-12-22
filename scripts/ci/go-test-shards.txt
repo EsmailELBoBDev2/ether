@@ -200,7 +200,8 @@ linux    livetv-m-z                         35m      ./internal/livetv/...      
 # (TestShelfAdmissionCollectionFacetReadBound/3000 alone 3m31s). The shelf
 # guards run by file: the write guardrails, the read guards and the guards
 # of collection views and declared shelves.
-linux    pluginitems-a-f                    20m      ./internal/pluginitems         ^(Test[A-F]|Fuzz|Example)  -
+# In run 51003169838 the 20m limit expired during facet fixture insertion.
+linux    pluginitems-a-f                    35m      ./internal/pluginitems         ^(Test[A-F]|Fuzz|Example)  -
 linux    pluginitems-g-l                    20m      ./internal/pluginitems         ^Test[G-L]  -
 linux    pluginitems-m-p                    20m      ./internal/pluginitems         ^Test[M-P]  -
 linux    pluginitems-q-s                    20m      ./internal/pluginitems         ^Test[Q-S]  ^TestShelf|^TestTabSearchScale35k$

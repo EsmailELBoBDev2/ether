@@ -88,7 +88,7 @@ func TestHandleTestFanart(t *testing.T) {
 	t.Setenv(fanart.APIKeyEnv, "")
 	var gotKey string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotKey = r.Header.Get("api-key")
+		gotKey = r.Header.Get("client-key")
 		if gotKey != "good-key" {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
@@ -112,7 +112,7 @@ func TestHandleTestFanart(t *testing.T) {
 		t.Fatalf("POST /test/fanart status %d: %s", w.Code, w.Body.String())
 	}
 	if gotKey != "good-key" {
-		t.Fatalf("got api-key=%q, want good-key", gotKey)
+		t.Fatalf("got client-key=%q, want good-key", gotKey)
 	}
 	if !strings.Contains(w.Body.String(), `"ok":true`) {
 		t.Fatalf("expected ok:true, got %s", w.Body.String())

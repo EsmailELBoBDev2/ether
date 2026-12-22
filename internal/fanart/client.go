@@ -2,6 +2,7 @@ package fanart
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"io"
@@ -13,15 +14,17 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/egress"
+	"github.com/braedonsaunders/ether/internal/flight"
 	"github.com/braedonsaunders/ether/internal/httpclient"
+	"github.com/braedonsaunders/ether/internal/lru"
 	"github.com/braedonsaunders/ether/internal/retryafter"
-	"golang.org/x/sync/singleflight"
 )
 
 const (
 	maxResponse = 8 << 20
 	cacheCap    = 1024
-	cacheTTL    = 10 * time.Minute
+	cacheTTL    = 5 * time.Minute
+	cacheBytes  = 8 << 20
 )
 
 // Provider bodies and transport errors can contain credentials and are never
@@ -39,6 +42,7 @@ type Option func(*Client)
 // WithBaseURL overrides the Fanart.tv API base URL (used in tests).
 func WithBaseURL(baseURL string) Option {
 	return func(c *Client) {
+		c.transport = newTransport()
 		c.transport.baseURL = strings.TrimRight(baseURL, "/")
 	}
 }
@@ -95,7 +99,7 @@ func (t *transport) pace(ctx context.Context) error {
 	return nil
 }
 
-func (t *transport) get(ctx context.Context, path, key string) ([]byte, error) {
+func (t *transport) get(ctx context.Context, path, key string, project bool) ([]byte, error) {
 	if strings.TrimSpace(key) == "" {
 		return nil, ErrKeyRequired
 	}
@@ -109,7 +113,11 @@ func (t *transport) get(ctx context.Context, path, key string) ([]byte, error) {
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", httpclient.UserAgent())
-	req.Header.Set("api-key", key)
+	if project {
+		req.Header.Set("api-key", key)
+	} else {
+		req.Header.Set("client-key", key)
+	}
 	select {
 	case t.inFlight <- struct{}{}:
 	case <-ctx.Done():
@@ -133,7 +141,10 @@ func (t *transport) get(ctx context.Context, path, key string) ([]byte, error) {
 		return nil, ErrUnauthorized
 	case http.StatusNotFound:
 		return nil, core.ErrNotFound
-	case http.StatusTooManyRequests:
+	case http.StatusTooManyRequests, http.StatusServiceUnavailable:
+		if res.StatusCode == http.StatusServiceUnavailable && res.Header.Get("Retry-After") == "" {
+			return nil, ErrUnavailable
+		}
 		now := time.Now()
 		delay, ok := retryafter.Parse(res.Header.Get("Retry-After"), now, 0)
 		if !ok {
@@ -159,23 +170,33 @@ type cacheEntry struct {
 	expires  time.Time
 }
 
-// Client fetches artwork from Fanart.tv v3 with singleflight coalescing and a
+type cacheKey struct {
+	path       string
+	credential [sha256.Size]byte
+	project    bool
+}
+
+// Client fetches artwork from Fanart.tv with request coalescing and a
 // bounded in-memory TTL cache.
 type Client struct {
 	transport *transport
 	now       func() time.Time
-	flight    singleflight.Group
+	flight    flight.Group[cacheKey, []byte]
 
 	mu    sync.Mutex
-	cache map[string]cacheEntry
+	cache *lru.Cache[cacheKey, cacheEntry]
 }
 
 // NewClient constructs a Fanart.tv client.
 func NewClient(opts ...Option) *Client {
 	c := &Client{
-		transport: newTransport(),
+		transport: upstream,
 		now:       time.Now,
-		cache:     make(map[string]cacheEntry),
+		cache: lru.New(lru.Options[cacheKey, cacheEntry]{
+			MaxEntries: cacheCap,
+			MaxCost:    cacheBytes,
+			Cost:       func(_ cacheKey, entry cacheEntry) int64 { return int64(len(entry.data)) },
+		}),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -186,100 +207,78 @@ func NewClient(opts ...Option) *Client {
 }
 
 // Test verifies a Fanart.tv API key against /movies/603 (The Matrix).
-func Test(ctx context.Context, key string) error {
-	return testWith(ctx, upstream, key)
+func Test(ctx context.Context, key string, project bool) error {
+	return testWith(ctx, upstream, key, project)
 }
 
 // Test verifies a Fanart.tv API key using this client's transport.
 func (c *Client) Test(ctx context.Context, key string) error {
-	return testWith(ctx, c.transport, key)
+	return testWith(ctx, c.transport, key, false)
 }
 
-func testWith(ctx context.Context, t *transport, key string) error {
+func testWith(ctx context.Context, t *transport, key string, project bool) error {
 	key = strings.TrimSpace(key)
 	if key == "" {
 		return ErrKeyRequired
 	}
-	raw, err := t.get(ctx, "/movies/603", key)
+	raw, err := t.get(ctx, "/movies/603", key, project)
 	if err != nil {
 		if errors.Is(err, core.ErrNotFound) {
 			return ErrUnavailable
 		}
 		return err
 	}
-	if len(raw) == 0 {
+	var movie struct {
+		Name string `json:"name"`
+	}
+	if json.Unmarshal(raw, &movie) != nil || strings.TrimSpace(movie.Name) == "" {
 		return ErrInvalidResponse
 	}
 	return nil
 }
 
-func (c *Client) getCached(key string, now time.Time) (cacheEntry, bool) {
+func (c *Client) getCached(key cacheKey, now time.Time) (cacheEntry, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	entry, ok := c.cache[key]
-	if !ok {
+	entry, ok := c.cache.Get(key)
+	if ok && !now.Before(entry.expires) {
+		c.cache.Remove(key)
 		return cacheEntry{}, false
 	}
-	if !now.Before(entry.expires) {
-		delete(c.cache, key)
-		return cacheEntry{}, false
-	}
-	return entry, true
+	return entry, ok
 }
 
-func (c *Client) putCached(key string, entry cacheEntry, now time.Time) {
+func (c *Client) putCached(key cacheKey, entry cacheEntry) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if len(c.cache) >= cacheCap {
-		for k, v := range c.cache {
-			if !now.Before(v.expires) {
-				delete(c.cache, k)
-			}
-		}
-		if len(c.cache) >= cacheCap {
-			var oldestKey string
-			var oldestExp time.Time
-			for k, v := range c.cache {
-				if oldestExp.IsZero() || v.expires.Before(oldestExp) {
-					oldestKey, oldestExp = k, v.expires
-				}
-			}
-			delete(c.cache, oldestKey)
-		}
-	}
-	entry.expires = now.Add(cacheTTL)
-	c.cache[key] = entry
+	entry.expires = c.now().Add(cacheTTL)
+	c.cache.Add(key, entry)
 }
 
-func (c *Client) fetchJSON(ctx context.Context, path, apiKey string) ([]byte, error) {
-	now := c.now()
-	if entry, ok := c.getCached(path, now); ok {
-		if entry.notFound {
-			return nil, core.ErrNotFound
-		}
-		return entry.data, nil
+func (c *Client) fetchJSON(ctx context.Context, path, apiKey string, project bool) ([]byte, error) {
+	apiKey = strings.TrimSpace(apiKey)
+	if apiKey == "" {
+		return nil, ErrKeyRequired
 	}
-	v, err, _ := c.flight.Do(path, func() (any, error) {
-		if entry, ok := c.getCached(path, c.now()); ok {
-			if entry.notFound {
-				return nil, core.ErrNotFound
-			}
-			return entry.data, nil
+	key := cacheKey{path: path, credential: sha256.Sum256([]byte(apiKey)), project: project}
+	if entry, ok := c.getCached(key, c.now()); ok {
+		return entry.result()
+	}
+	return c.flight.Do(ctx, key, func(ctx context.Context) ([]byte, error) {
+		if entry, ok := c.getCached(key, c.now()); ok {
+			return entry.result()
 		}
-		raw, err := c.transport.get(ctx, path, apiKey)
-		if errors.Is(err, core.ErrNotFound) {
-			c.putCached(path, cacheEntry{notFound: true}, c.now())
-			return nil, core.ErrNotFound
+		raw, err := c.transport.get(ctx, path, apiKey, project)
+		if err == nil || errors.Is(err, core.ErrNotFound) {
+			c.putCached(key, cacheEntry{data: raw, notFound: err != nil})
 		}
-		if err != nil {
-			// Do not cache transient failures (5xx, 429, network errors).
-			return nil, err
-		}
-		c.putCached(path, cacheEntry{data: raw}, c.now())
-		return raw, nil
+		return raw, err
 	})
-	if err != nil {
-		return nil, err
+}
+
+func (entry cacheEntry) result() ([]byte, error) {
+	if entry.notFound {
+		return nil, core.ErrNotFound
 	}
-	return v.([]byte), nil
+	return entry.data, nil
 }

@@ -170,6 +170,7 @@ type Options struct {
 	Taste                     func(context.Context, *core.User) []string
 	Now                       func() time.Time
 	Variants                  func(context.Context, *core.Title, string) (Artwork, error)
+	PickerVariants            func(context.Context, *core.Title, string) (Artwork, error)
 	PluginBadges              func(context.Context) []PluginBadgeSet
 }
 type Service struct {

@@ -194,7 +194,11 @@ func (s *Service) Router(cat core.Catalog, users func(*http.Request, int64) (*co
 		reply(w, v)
 	})
 	get("/variants/{key}", func(w http.ResponseWriter, r *http.Request) {
-		if cat == nil || s.o.Variants == nil {
+		variants := s.o.PickerVariants
+		if variants == nil {
+			variants = s.o.Variants
+		}
+		if cat == nil || variants == nil {
 			http.Error(w, "Artwork variants unavailable", 503)
 			return
 		}
@@ -208,7 +212,7 @@ func (s *Service) Router(cat core.Catalog, users func(*http.Request, int64) (*co
 			http.Error(w, "Title unavailable", 404)
 			return
 		}
-		v, e := s.o.Variants(r.Context(), t, r.URL.Query().Get("lang"))
+		v, e := variants(r.Context(), t, r.URL.Query().Get("lang"))
 		if e != nil {
 			http.Error(w, "Artwork variants unavailable", 502)
 			return

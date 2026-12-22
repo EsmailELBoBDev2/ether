@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/config"
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/fanart"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/clientnet"
 	"github.com/braedonsaunders/ether/internal/playback"
@@ -93,6 +94,10 @@ func (h *Handler) configEnvironmentLocks() map[string]string {
 		locks["catalog.tvdbDisabled"] = tvdb.APIKeyEnv
 		locks["catalog.tvdbBuiltIn"] = tvdb.APIKeyEnv
 	}
+	if fanart.EnvKey() != "" {
+		locks["catalog.fanartKey"] = fanart.APIKeyEnv
+		locks["catalog.fanartDisabled"] = fanart.APIKeyEnv
+	}
 	if entries, _ := config.EnvTrustedProxies(); entries != nil {
 		locks["server.trustedProxyCIDRs"] = config.TrustedProxiesEnv
 	}
@@ -125,6 +130,9 @@ func (h *Handler) environmentLockedSettings() []string {
 	}
 	if tvdb.EnvKey() != "" {
 		paths = append(paths, "catalog.tvdbKey")
+	}
+	if fanart.EnvKey() != "" {
+		paths = append(paths, "catalog.fanartKey", "catalog.fanartDisabled")
 	}
 	if entries, _ := config.EnvTrustedProxies(); entries != nil {
 		paths = append(paths, "server.trustedProxyCIDRs")
@@ -191,7 +199,9 @@ func (h *Handler) saveConfig(prepare func(config.Config) (config.Config, []Field
 				}
 			}
 		}
-		rollPosters := bumpPosters(next, prev)
+		rollPosters := bumpPosters(next, prev) ||
+			slices.Contains(next.Posters.EffectiveOrder(), string(core.MetadataFanart)) &&
+				(next.Catalog.FanartKey != prev.Catalog.FanartKey || next.Catalog.FanartDisabled != prev.Catalog.FanartDisabled)
 		keepMachine, keepClient := c.Server.MachineIdentifier, c.Plex.ClientIdentifier
 		livePlex := c.Plex
 		oldPlex := livePlex

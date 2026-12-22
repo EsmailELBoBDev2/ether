@@ -16,7 +16,7 @@ import (
 func TestMovieArtworkMappingAndRanking(t *testing.T) {
 	var seenKey, seenQuery string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		seenKey = r.Header.Get("api-key")
+		seenKey = r.Header.Get("client-key")
 		seenQuery = r.URL.RawQuery
 		if r.URL.Path != "/movies/603" {
 			http.NotFound(w, r)
@@ -48,7 +48,7 @@ func TestMovieArtworkMappingAndRanking(t *testing.T) {
 	defer srv.Close()
 
 	client := NewClient(WithBaseURL(srv.URL))
-	art, err := client.Images(context.Background(), "secret-key", core.ProviderRef{
+	art, err := client.Images(context.Background(), "secret-key", false, core.ProviderRef{
 		Source: core.MetadataFanart,
 		ID:     "603",
 		Type:   core.TypeMovie,
@@ -65,12 +65,12 @@ func TestMovieArtworkMappingAndRanking(t *testing.T) {
 
 	// Re-run with explicit key check
 	seenKey = ""
-	if _, err := client.Images(context.Background(), "secret-key", core.ProviderRef{Source: core.MetadataFanart, ID: "603", Type: core.TypeMovie}, "en-US"); err != nil {
+	if _, err := client.Images(context.Background(), "secret-key", false, core.ProviderRef{Source: core.MetadataFanart, ID: "603", Type: core.TypeMovie}, "en-US"); err != nil {
 		t.Fatalf("second Images() error: %v", err)
 	}
 	// Cache hit should avoid second upstream request.
 	if seenKey != "" {
-		t.Fatalf("expected cache hit, saw api-key=%q", seenKey)
+		t.Fatalf("expected cache hit, saw client-key=%q", seenKey)
 	}
 
 	if len(art.Posters) != 4 {
@@ -124,7 +124,7 @@ func TestShowAndSeasonArtwork(t *testing.T) {
 	defer srv.Close()
 
 	client := NewClient(WithBaseURL(srv.URL))
-	showArt, err := client.Images(context.Background(), "k", core.ProviderRef{Source: core.MetadataFanart, ID: "81189", Type: core.TypeShow}, "en")
+	showArt, err := client.Images(context.Background(), "k", false, core.ProviderRef{Source: core.MetadataFanart, ID: "81189", Type: core.TypeShow}, "en")
 	if err != nil {
 		t.Fatalf("show Images() error: %v", err)
 	}
@@ -135,7 +135,7 @@ func TestShowAndSeasonArtwork(t *testing.T) {
 		t.Fatalf("expected hdtvlogo first, got %+v", showArt.Logos)
 	}
 
-	seasonArt, err := client.Images(context.Background(), "k", core.ProviderRef{Source: core.MetadataFanart, ID: "81189:2", Type: core.TypeSeason}, "en")
+	seasonArt, err := client.Images(context.Background(), "k", false, core.ProviderRef{Source: core.MetadataFanart, ID: "81189:2", Type: core.TypeSeason}, "en")
 	if err != nil {
 		t.Fatalf("season Images() error: %v", err)
 	}
@@ -164,7 +164,7 @@ func TestCaching404AndNot500(t *testing.T) {
 	client := NewClient(WithBaseURL(srv.URL))
 	ref404 := core.ProviderRef{Source: core.MetadataFanart, ID: "1", Type: core.TypeMovie}
 	for range 2 {
-		if _, err := client.Images(context.Background(), "k", ref404, "en"); !errors.Is(err, core.ErrNotFound) {
+		if _, err := client.Images(context.Background(), "k", false, ref404, "en"); !errors.Is(err, core.ErrNotFound) {
 			t.Fatalf("got %v, want ErrNotFound", err)
 		}
 	}
@@ -174,7 +174,7 @@ func TestCaching404AndNot500(t *testing.T) {
 
 	ref500 := core.ProviderRef{Source: core.MetadataFanart, ID: "2", Type: core.TypeMovie}
 	for range 2 {
-		if _, err := client.Images(context.Background(), "k", ref500, "en"); !errors.Is(err, ErrUnavailable) {
+		if _, err := client.Images(context.Background(), "k", false, ref500, "en"); !errors.Is(err, ErrUnavailable) {
 			t.Fatalf("got %v, want ErrUnavailable", err)
 		}
 	}
@@ -190,7 +190,7 @@ func TestInvalidRefRejected(t *testing.T) {
 		{Source: core.MetadataFanart, ID: "abc", Type: core.TypeShow},
 		{Source: core.MetadataFanart, ID: "123", Type: core.TypeSeason},
 	} {
-		if _, err := client.Images(context.Background(), "k", ref, "en"); !errors.Is(err, core.ErrNotFound) {
+		if _, err := client.Images(context.Background(), "k", false, ref, "en"); !errors.Is(err, core.ErrNotFound) {
 			t.Fatalf("ref %+v: got %v, want ErrNotFound", ref, err)
 		}
 	}
@@ -199,9 +199,11 @@ func TestInvalidRefRejected(t *testing.T) {
 func TestConnectionTestAndHeaderAuth(t *testing.T) {
 	var status atomic.Int32
 	status.Store(http.StatusOK)
+	var requests atomic.Int32
 	var gotHeader, gotQuery string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotHeader = r.Header.Get("api-key")
+		requests.Add(1)
+		gotHeader = r.Header.Get("client-key")
 		gotQuery = r.URL.RawQuery
 		code := int(status.Load())
 		if code != http.StatusOK {
@@ -231,6 +233,10 @@ func TestConnectionTestAndHeaderAuth(t *testing.T) {
 	status.Store(http.StatusTooManyRequests)
 	if err := client.Test(context.Background(), "limited"); !errors.Is(err, ErrRateLimited) {
 		t.Fatalf("429: got %v, want ErrRateLimited", err)
+	}
+	before := requests.Load()
+	if err := client.Test(context.Background(), "limited"); !errors.Is(err, ErrRateLimited) || requests.Load() != before {
+		t.Fatalf("request during cooldown: got %v and %d requests, want ErrRateLimited and %d requests", err, requests.Load(), before)
 	}
 }
 
@@ -282,5 +288,37 @@ func TestSourceCapabilitiesAndFindByExternal(t *testing.T) {
 	refs, err = src.FindByExternal(context.Background(), core.IDs{TVDB: 81189}, core.TypeShow)
 	if err != nil || len(refs) != 1 || refs[0].ID != "81189" {
 		t.Fatalf("show TVDB ref: %+v %v", refs, err)
+	}
+}
+
+func TestFanartCacheRespectsChangedCredential(t *testing.T) {
+	var hits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if r.Header.Get("client-key") == "old" {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Header.Get("api-key") != "new" {
+			t.Error("expected project credential header")
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		_, _ = w.Write([]byte(`{"movieposter":[{"url":"https://assets.fanart.tv/fanart/movies/603/movieposter/en.jpg","lang":"en"}]}`))
+	}))
+	defer server.Close()
+	c := NewClient(WithBaseURL(server.URL))
+	ref := core.ProviderRef{Source: core.MetadataFanart, ID: "603", Type: core.TypeMovie}
+	if _, err := c.Images(t.Context(), "old", false, ref, "en"); !errors.Is(err, core.ErrNotFound) {
+		t.Fatalf("old credential lookup = %v", err)
+	}
+	for range 2 {
+		images, err := c.Images(t.Context(), "new", true, ref, "en")
+		if err != nil || len(images.Posters) != 1 {
+			t.Fatalf("project credential did not replace the cached miss: %+v, %v", images, err)
+		}
+	}
+	if hits.Load() != 2 {
+		t.Fatalf("requests = %d, want 2", hits.Load())
 	}
 }

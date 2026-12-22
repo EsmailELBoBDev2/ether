@@ -758,7 +758,7 @@ func (h *Handler) handleTestFanart(w http.ResponseWriter, r *http.Request) {
 		if operator {
 			ctx = egress.WithOperatorCredential(ctx)
 		}
-		return fanart.Test(ctx, key)
+		return fanart.Test(ctx, key, operator)
 	})
 }
 

@@ -409,7 +409,7 @@ describe("Metadata › Posters", () => {
     await within(drawer).findByRole("button", {
       name: new RegExp(`^Change title: ${title.title}`),
     });
-    fireEvent.click(within(drawer).getByRole("tab", { name: "TMDB" }));
+    fireEvent.click(within(drawer).getByRole("tab", { name: "Catalogue" }));
     fireEvent.click(await within(drawer).findByRole("button", { name: "Pin poster (en)" }));
     fireEvent.click(within(drawer).getByRole("button", { name: "Backdrop" }));
     fireEvent.click(await screen.findByRole("option", { name: /Backdrop 1/ }, WAIT));

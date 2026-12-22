@@ -3323,7 +3323,10 @@ export function createFakeServer(opts: FakeOptions = {}) {
     };
   }
 
-  const metadata = createMetadataMock(() => state.config.posters);
+  const metadata = createMetadataMock(
+    () => state.config.posters,
+    () => !!metadataSources().find((source) => source.id === "fanart")?.configured,
+  );
   const mediux = createMediuxMock((key) => {
     const title = byKey.get(key);
     if (!title) return null;
@@ -11217,7 +11220,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
         ) {
           mockRetier = { scanned: 0, total: 49000 };
         }
-        for (const field of ["tmdbKey", "tvdbKey"]) {
+        for (const field of ["tmdbKey", "tvdbKey", "fanartKey"]) {
           if (catalog[field] && (body as Record<string, unknown>)?.[field]) catalog[field] = "••••";
         }
       }

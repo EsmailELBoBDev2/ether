@@ -153,7 +153,7 @@ func parseSeasonRef(raw string) (tvdbID, season string, ok bool) {
 
 // Images fetches Fanart.tv artwork for ref using apiKey and ranks candidates
 // for lang.
-func (c *Client) Images(ctx context.Context, apiKey string, ref core.ProviderRef, lang string) (core.Artwork, error) {
+func (c *Client) Images(ctx context.Context, apiKey string, project bool, ref core.ProviderRef, lang string) (core.Artwork, error) {
 	pref := selection.New(lang, "")
 	switch ref.Type {
 	case core.TypeMovie:
@@ -161,7 +161,7 @@ func (c *Client) Images(ctx context.Context, apiKey string, ref core.ProviderRef
 		if !validNumericID(id) && !imdbIDPattern.MatchString(id) {
 			return core.Artwork{}, core.ErrNotFound
 		}
-		raw, err := c.fetchJSON(ctx, "/movies/"+id, apiKey)
+		raw, err := c.fetchJSON(ctx, "/movies/"+id, apiKey, project)
 		if err != nil {
 			return core.Artwork{}, err
 		}
@@ -181,7 +181,7 @@ func (c *Client) Images(ctx context.Context, apiKey string, ref core.ProviderRef
 		if !validNumericID(id) {
 			return core.Artwork{}, core.ErrNotFound
 		}
-		raw, err := c.fetchJSON(ctx, "/tv/"+id, apiKey)
+		raw, err := c.fetchJSON(ctx, "/tv/"+id, apiKey, project)
 		if err != nil {
 			return core.Artwork{}, err
 		}
@@ -201,7 +201,7 @@ func (c *Client) Images(ctx context.Context, apiKey string, ref core.ProviderRef
 		if !ok {
 			return core.Artwork{}, core.ErrNotFound
 		}
-		raw, err := c.fetchJSON(ctx, "/tv/"+tvdbID, apiKey)
+		raw, err := c.fetchJSON(ctx, "/tv/"+tvdbID, apiKey, project)
 		if err != nil {
 			return core.Artwork{}, err
 		}

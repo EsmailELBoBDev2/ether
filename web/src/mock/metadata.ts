@@ -1632,7 +1632,10 @@ const mockRatings = [
 ];
 
 /** Offline editing fixtures. Production previews always use the Go renderer. */
-export function createMetadataMock(posters: () => PosterProviderConfig | undefined) {
+export function createMetadataMock(
+  posters: () => PosterProviderConfig | undefined,
+  fanartConfigured: () => boolean,
+) {
   let overlays = applyPresetById(normalizeOverlays({}), "frosted_notch");
   let cache: OverlayCacheStats = {
     memoryHits: 142,
@@ -1726,6 +1729,7 @@ export function createMetadataMock(posters: () => PosterProviderConfig | undefin
         sources: [
           source("tmdb", "TMDB", true),
           source("tvdb", "TVDB", false, "TheTVDB"),
+          source("fanart", "Fanart.tv", fanartConfigured()),
           source(
             "owner",
             "Your posters",

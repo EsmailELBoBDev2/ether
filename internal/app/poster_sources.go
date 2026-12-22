@@ -2,9 +2,13 @@ package app
 
 import (
 	"context"
+	"errors"
 	"net/url"
 	"slices"
 	"strings"
+	"time"
+
+	kitimages "github.com/braedonsaunders/ether/internal/frontend/kit/images"
 
 	"github.com/braedonsaunders/ether/internal/artwork"
 	"github.com/braedonsaunders/ether/internal/core"
@@ -83,19 +87,39 @@ func (a *App) readRegisteredPoster(ctx context.Context, id string, t *core.Title
 		return a.images.GetCatalogPoster(ctx, t, fallback, "", width)
 	}
 	source := a.catalog.MetadataSources().Get(core.MetadataSourceID(id))
-	if source == nil || !source.Configured() {
+	if source == nil || !source.Configured() || !source.Capabilities().Images {
 		return nil, "", core.ErrNotAvailable
 	}
 	if artwork.IsCachedArtworkOnly(ctx) {
 		return nil, "", core.ErrNotAvailable
 	}
-	images := a.sourceArtworkVariants(ctx, t, source)
-	if images != nil {
-		for _, poster := range images.Posters {
-			if data, ct, err := a.readRegisteredPosterImage(ctx, id, poster.FilePath, width); err == nil {
-				return data, ct, nil
-			}
+	fanart := id == string(core.MetadataFanart)
+	if fanart {
+		bounded, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		ctx = bounded
+	}
+	ref, err := a.catalog.TitleSourceRef(ctx, t, source)
+	if err != nil {
+		return nil, "", err
+	}
+	images, err := source.Images(ctx, ref)
+	if err != nil {
+		if fanart && !errors.Is(err, core.ErrNotFound) {
+			kitimages.MarkNoStore(ctx)
 		}
+		return nil, "", err
+	}
+	retry := false
+	for _, poster := range images.Posters {
+		data, contentType, err := a.readRegisteredPosterImage(ctx, id, poster.FilePath, width)
+		if err == nil {
+			return data, contentType, nil
+		}
+		retry = retry || !errors.Is(err, artwork.ErrNotFound)
+	}
+	if fanart && retry {
+		kitimages.MarkNoStore(ctx)
 	}
 	return nil, "", core.ErrNotFound
 }

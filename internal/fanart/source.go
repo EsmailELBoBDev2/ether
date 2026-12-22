@@ -56,7 +56,7 @@ func (s *Source) Images(ctx context.Context, ref core.ProviderRef) (core.Artwork
 	if operator {
 		ctx = egress.WithOperatorCredential(ctx)
 	}
-	return s.client.Images(ctx, key, ref, cfg.Language)
+	return s.client.Images(ctx, key, operator, ref, cfg.Language)
 }
 
 func (s *Source) FindByExternal(_ context.Context, ids core.IDs, typ core.MediaType) ([]core.ProviderRef, error) {

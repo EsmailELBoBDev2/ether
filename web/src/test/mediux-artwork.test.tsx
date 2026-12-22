@@ -40,7 +40,7 @@ describe("MediUX sets in the Title artwork drawer", () => {
       "aria-selected",
       "true",
     );
-    for (const tab of ["TMDB", "Plugins", "Upload"])
+    for (const tab of ["Catalogue", "Plugins", "Upload"])
       expect(within(drawer).getByRole("tab", { name: tab })).toBeInTheDocument();
 
     fireEvent.click(await within(drawer).findByRole("button", { name: /by RedHeadJedi/ }, WAIT));

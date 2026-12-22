@@ -1,4 +1,4 @@
-// Package fanart implements an image-only Fanart.tv v3 API client.
+// Package fanart implements an image-only Fanart.tv API client.
 package fanart
 
 import (
@@ -8,13 +8,13 @@ import (
 	"github.com/braedonsaunders/ether/internal/config"
 )
 
-// DefaultBaseURL is the default Fanart.tv v3 API base URL.
-const DefaultBaseURL = "https://webservice.fanart.tv/v3"
+// DefaultBaseURL is the default Fanart.tv API base URL.
+const DefaultBaseURL = "https://webservice.fanart.tv/v3.2"
 
-// BaseURLEnv overrides the Fanart.tv v3 API base URL for this process.
+// BaseURLEnv overrides the Fanart.tv API base URL for this process.
 const BaseURLEnv = config.FanartBaseURLEnv
 
-// APIKeyEnv supplies the Fanart.tv API key for this process without writing it
+// APIKeyEnv supplies the Fanart.tv project API key for this process without writing it
 // to config.json.
 const APIKeyEnv = "ETHER_FANART_API_KEY"
 

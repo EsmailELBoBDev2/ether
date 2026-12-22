@@ -209,7 +209,7 @@ export function TitleArtworkDrawer({
   const tabs = useMemo(
     () => [
       { key: "mediux", label: t("MediUX Sets") },
-      { key: "tmdb", label: t("TMDB") },
+      { key: "tmdb", label: t("Catalogue") },
       { key: "plugins", label: t("Plugins") },
       { key: "upload", label: t("Upload") },
     ],
@@ -404,7 +404,7 @@ export function TitleArtworkDrawer({
               )}
             </p>
           ) : tab === "tmdb" ? (
-            <TmdbChoices
+            <CatalogueChoices
               target={target}
               lang={lang}
               footer={footerEl}
@@ -508,18 +508,47 @@ function PartPicker({
   );
 }
 
-const FANART_HOST = "https://assets.fanart.tv/";
+const FANART_IMAGES = "https://assets.fanart.tv/fanart/";
 
 function variantThumbSrc(path: string, tmdbSize: string): string {
-  return path.startsWith("https://") ? path : `https://image.tmdb.org/t/p/${tmdbSize}${path}`;
+  if (isFanartVariant(path)) {
+    const size = tmdbSize === "w185" ? "preview" : "bigpreview";
+    return `https://assets.fanart.tv/${size}/${path.slice(FANART_IMAGES.length)}`;
+  }
+  return path.startsWith("https://artworks.thetvdb.com/")
+    ? path
+    : `https://image.tmdb.org/t/p/${tmdbSize}${path}`;
 }
 
 function isFanartVariant(path: string): boolean {
-  return path.startsWith(FANART_HOST);
+  return path.startsWith(FANART_IMAGES);
 }
 
-/** TMDB's alternates for the title, a season poster or an episode still, with pins. */
-function TmdbChoices({
+function VariantLabels({ variant }: { variant: Variant }) {
+  const fanart = isFanartVariant(variant.path);
+  if (variant.language && !fanart) return null;
+  return (
+    <span className="pointer-events-none absolute inset-x-1.5 bottom-1.5 flex flex-wrap gap-1 text-[10px] font-medium text-white">
+      {!variant.language ? (
+        <span className="rounded bg-black/70 px-1.5 py-0.5">{t("Textless")}</span>
+      ) : null}
+      {fanart ? (
+        <span className="ml-auto rounded bg-black/70 px-1.5 py-0.5">Fanart.tv</span>
+      ) : null}
+    </span>
+  );
+}
+
+function savedVariants(variants: Variant[] | undefined, pinned: string | undefined) {
+  const manual = variants?.find(
+    (variant) => variant.path === pinned && isFanartVariant(variant.path),
+  );
+  const catalogue = variants?.filter((variant) => !isFanartVariant(variant.path)) ?? [];
+  return manual ? [manual, ...catalogue.slice(0, 49)] : catalogue.slice(0, 50);
+}
+
+/** Catalogue alternates for a title, season poster or episode still. */
+function CatalogueChoices({
   target,
   lang,
   footer,
@@ -538,7 +567,7 @@ function TmdbChoices({
   const [loadError, setLoadError] = useState<unknown>(null);
   const [saveError, setSaveError] = useState<unknown>(null);
   const [saving, setSaving] = useState(false);
-  const [sourceFilter, setSourceFilter] = useState<"all" | "tmdb" | "fanart">("all");
+  const [sourceFilter, setSourceFilter] = useState<"all" | "other" | "fanart">("all");
   const [textlessOnly, setTextlessOnly] = useState(false);
 
   useEffect(() => {
@@ -585,7 +614,11 @@ function TmdbChoices({
           ? { pinnedPoster: art.pinnedPoster ?? "" }
           : target.type === "episode"
             ? { pinnedStill: art.pinnedStill ?? "" }
-            : art;
+            : {
+                ...art,
+                posters: savedVariants(art.posters, art.pinnedPoster),
+                backdrops: savedVariants(art.backdrops, art.pinnedBackdrop),
+              };
       await apiFetch(`/discovery/overlays/artwork/${target.key}`, {
         method: "PUT",
         body: JSON.stringify(body),
@@ -631,15 +664,15 @@ function TmdbChoices({
   const posterList = stills ? (choices.stills ?? []) : (choices.posters ?? []);
   const pinnedKey: "pinnedPoster" | "pinnedStill" = stills ? "pinnedStill" : "pinnedPoster";
   const fanartCount = stills ? 0 : posterList.filter((v) => isFanartVariant(v.path)).length;
-  const tmdbCount = stills ? posterList.length : posterList.length - fanartCount;
+  const otherCount = stills ? posterList.length : posterList.length - fanartCount;
   const textlessCount = stills ? 0 : posterList.filter((v) => !v.language).length;
-  const showSourceFilters = !stills && fanartCount > 0 && tmdbCount > 0;
+  const showSourceFilters = !stills && fanartCount > 0 && otherCount > 0;
   const showTextlessFilter = !stills && textlessCount > 0 && textlessCount < posterList.length;
   const visiblePosters = stills
     ? posterList
     : posterList.filter((v) => {
         if (sourceFilter === "fanart" && !isFanartVariant(v.path)) return false;
-        if (sourceFilter === "tmdb" && isFanartVariant(v.path)) return false;
+        if (sourceFilter === "other" && isFanartVariant(v.path)) return false;
         if (textlessOnly && v.language) return false;
         return true;
       });
@@ -663,7 +696,7 @@ function TmdbChoices({
             <div className="flex flex-wrap items-center gap-1.5">
               {showSourceFilters ? (
                 <div
-                  className="flex items-center gap-1"
+                  className="flex flex-wrap items-center gap-1"
                   role="group"
                   aria-label={t("Filter by source")}
                 >
@@ -677,11 +710,11 @@ function TmdbChoices({
                   </button>
                   <button
                     type="button"
-                    aria-pressed={sourceFilter === "tmdb"}
-                    className={filterChipClass(sourceFilter === "tmdb")}
-                    onClick={() => setSourceFilter("tmdb")}
+                    aria-pressed={sourceFilter === "other"}
+                    className={filterChipClass(sourceFilter === "other")}
+                    onClick={() => setSourceFilter("other")}
                   >
-                    {t("TMDB ({count})", { count: tmdbCount })}
+                    {t("{source} ({count})", { source: t("Other"), count: otherCount })}
                   </button>
                   <button
                     type="button"
@@ -689,7 +722,7 @@ function TmdbChoices({
                     className={filterChipClass(sourceFilter === "fanart")}
                     onClick={() => setSourceFilter("fanart")}
                   >
-                    {t("Fanart.tv ({count})", { count: fanartCount })}
+                    {t("{source} ({count})", { source: "Fanart.tv", count: fanartCount })}
                   </button>
                 </div>
               ) : null}
@@ -700,7 +733,7 @@ function TmdbChoices({
                   className={filterChipClass(textlessOnly)}
                   onClick={() => setTextlessOnly((on) => !on)}
                 >
-                  {t("Textless ({count})", { count: textlessCount })}
+                  {t("{source} ({count})", { source: t("Textless"), count: textlessCount })}
                 </button>
               ) : null}
             </div>
@@ -730,6 +763,7 @@ function TmdbChoices({
                   >
                     <Artwork
                       src={variantThumbSrc(variant.path, stills ? "w300" : "w185")}
+                      fallbackSrc={isFanartVariant(variant.path) ? variant.path : undefined}
                       alt={
                         stills
                           ? t("Episode still")
@@ -744,18 +778,9 @@ function TmdbChoices({
                         <Pin size={11} /> {t("Pinned")}
                       </span>
                     ) : null}
-                    {!stills && !variant.language ? (
-                      <span className="absolute bottom-1.5 left-1.5 rounded bg-black/70 px-1.5 py-0.5 text-[10px] font-medium text-white">
-                        {t("Textless")}
-                      </span>
-                    ) : null}
-                    {isFanartVariant(variant.path) ? (
-                      <span className="absolute bottom-1.5 right-1.5 rounded bg-black/70 px-1.5 py-0.5 text-[10px] font-medium text-white">
-                        Fanart.tv
-                      </span>
-                    ) : null}
+                    {!stills ? <VariantLabels variant={variant} /> : null}
                   </button>
-                  {!stills && target.type === "title" ? (
+                  {!stills && target.type === "title" && !isFanartVariant(variant.path) ? (
                     <ListInput
                       ariaLabel={t("Focus tags for {path}", { path: variant.path })}
                       placeholder={t("Drama, actor name")}
@@ -831,19 +856,11 @@ function TmdbChoices({
               >
                 <Artwork
                   src={variantThumbSrc(v.path, "w300")}
+                  fallbackSrc={isFanartVariant(v.path) ? v.path : undefined}
                   alt={t("Backdrop {number}", { number: index + 1 })}
                   className="aspect-video"
                 />
-                {!v.language ? (
-                  <span className="absolute bottom-1.5 left-1.5 rounded bg-black/70 px-1.5 py-0.5 text-[10px] font-medium text-white">
-                    {t("Textless")}
-                  </span>
-                ) : null}
-                {isFanartVariant(v.path) ? (
-                  <span className="absolute bottom-1.5 right-1.5 rounded bg-black/70 px-1.5 py-0.5 text-[10px] font-medium text-white">
-                    Fanart.tv
-                  </span>
-                ) : null}
+                <VariantLabels variant={v} />
               </button>
             ))}
           </div>

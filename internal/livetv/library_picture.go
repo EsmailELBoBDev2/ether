@@ -3,6 +3,7 @@ package livetv
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -188,13 +189,14 @@ func (s *Service) uhdLibraryPicture(p *libraryPicture, measured transcode.Channe
 	if verdict != transcode.ChannelFast {
 		return false
 	}
+	stays := func(why string) { s.o.Logger.Info("library channel starts below 4K", "reason", why) }
 	if limit > 0 && limit < 4 {
 		// Apps without 4K need an encoder more, and movies must still get one.
 		p.reason = pictureFewFor4K
+		stays("the encoder limit is " + strconv.Itoa(limit) + ", and 4K needs 4")
 		return false
 	}
 	p.limit, p.reason = core.ChannelPictureNextStart, pictureReason(core.ChannelPictureNextStart, 0)
-	stays := func(why string) { s.o.Logger.Info("library channel starts below 4K", "reason", why) }
 	if failed := s.uhdFailed.Load(); !viewer || failed {
 		if failed {
 			stays("the 4K encoder failed earlier")

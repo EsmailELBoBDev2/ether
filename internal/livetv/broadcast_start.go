@@ -666,13 +666,16 @@ func (s *Service) awaitBroadcastStart(ctx context.Context, ss *session, lease *b
 		}
 	}
 	minSegments := 1
-	if browserRelayStartup(caps) {
+	// A viewer who is already playing lives on what they hold. They need the next
+	// piece as soon as there is one, not an opening cushion.
+	playing := ss.delivery.started()
+	if browserRelayStartup(caps) && !playing {
 		minSegments = browserOpeningSegments
 	}
 	cushionCtx := ctx
 	if index, err := lease.renditionOutput(false); err != nil {
 		return err
-	} else if _, playing := index.Latest(); lease.reusedRendition && playing {
+	} else if _, ok := index.Latest(); lease.reusedRendition && ok {
 		// An existing rendition should already have an opening window.
 		// Give it one cut to recover without spending the cold startup budget.
 		// One that is still starting is waited for like the viewer who began it.
@@ -680,7 +683,7 @@ func (s *Service) awaitBroadcastStart(ctx context.Context, ss *session, lease *b
 		cushionCtx, cancel = context.WithTimeout(ctx, broadcastSegment(lease)+time.Second)
 		defer cancel()
 	}
-	if err := awaitBroadcastCushion(cushionCtx, lease, c.Kind == "iptv" || core.LiveApp(ctx) != "", minSegments); err != nil {
+	if err := awaitBroadcastCushion(cushionCtx, lease, playing || c.Kind == "iptv" || core.LiveApp(ctx) != "", minSegments); err != nil {
 		return err
 	}
 	index, err := lease.renditionOutput(false)

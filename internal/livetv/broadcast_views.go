@@ -260,6 +260,15 @@ func (s *Service) broadcastWindow(ctx context.Context, ss *session, r *http.Requ
 			// What the viewer already has stays listed while the channel restarts.
 			s.ensureBroadcastRejoin(ss, lease)
 			index = nil
+			if ss.delivery.started() {
+				// So does the last piece the old encoder finished as it ended.
+				lease.mu.Lock()
+				ended := lease.attached
+				lease.mu.Unlock()
+				if ended != nil {
+					s.followOutput(ss, ended.encoder.Segments())
+				}
+			}
 		}
 	} else {
 		index, err = s.broadcastSegments(ctx, ss)

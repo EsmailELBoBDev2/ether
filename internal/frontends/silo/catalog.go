@@ -75,7 +75,7 @@ func (i *instance) catalog(w http.ResponseWriter, r *http.Request) {
 	}
 	if source == "user_collection" || source == "library_collection" || source == "section" {
 		if seek > 0 || queryLimit > 0 || q.Get("q") != "" || q.Get("name_prefix") != "" || (q.Get("groups") != "" && q.Get("groups") != "[]") ||
-			q.Get("sort") != "" || q.Get("order") != "" {
+			((q.Get("sort") != "" || q.Get("order") != "") && source == "section") {
 			catalogUnsupported(w, "Catalog overlays for this source are unavailable.")
 			return
 		}

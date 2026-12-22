@@ -125,6 +125,57 @@ func TestPreloadedChannelSourceRanksNormalProviders(t *testing.T) {
 	}
 }
 
+func TestUHDChannelPreloadUsesNormalProviderRankingAndHealth(t *testing.T) {
+	for name, protocol := range map[string]string{"debrid": core.ProtocolTorrent, "usenet": core.ProtocolUsenet, "local": "direct"} {
+		t.Run(name, func(t *testing.T) {
+			s := New(&fakeIndexer{}, fakeHealth{}, nil, testCfg(), Options{})
+			defer s.Close()
+			title := matrixTitle()
+			caps := webCaps()
+			caps.BroadcastBitrateKbps, caps.BroadcastPreloadSource, caps.BroadcastSourceMaxHeight = 6000, true, 2160
+			caps.MaxHeight = 2160
+			caps.VideoCodecs = []string{"h264", "hevc"}
+			caps.HDR10, caps.DolbyVision = true, true
+			profile := SelectProfile(testCfg().Quality, caps, nil)
+			profile.MinHeight, profile.MaxHeight, profile.MinSizeMBPerMin, profile.MaxSizeMBPerMin = 720, 2160, 0, 0
+			profile.AllowHDR, profile.AllowDolbyVision = true, true
+			ordinary := rel("ordinary", "The.Signal.1999.1080p.WEB-DL.H.264-GRP", 1800)
+			uhd := rel("uhd", "The.Signal.1999.2160p.BluRay.REMUX.HDR10.HEVC-GRP", 39000)
+			disc := rel("disc", "The.Signal.1999.2160p.COMPLETE.BLURAY.BDMV-GRP", 45000)
+			stereo := rel("stereo", "The.Signal.1999.2160p.3D.HSBS.HEVC-GRP", 18000)
+			for _, release := range []*core.Release{&ordinary, &uhd, &disc, &stereo} {
+				release.Protocol = protocol
+				release.Info = releaseparse.Parse(release.Name)
+			}
+			if protocol == "direct" {
+				ordinary.GUID, uhd.GUID, disc.GUID, stereo.GUID = "local-file:1", "local-file:2", "local-file:3", "local-file:4"
+			}
+			req := core.ResolveRequest{Title: title, Client: caps}
+			ctx := t.Context()
+			early, _, err := s.rankCandidates(ctx, req, searchRequestFor(title), profile, []core.Release{ordinary, disc, stereo, uhd}, nil, "")
+			movie := req
+			movie.Client.BroadcastBitrateKbps = 0
+			normal, _, movieErr := s.rankCandidates(ctx, movie, searchRequestFor(title), profile, []core.Release{ordinary, uhd}, nil, "")
+			if err != nil || movieErr != nil || len(early) != 2 || len(normal) != 2 {
+				t.Fatalf("candidate counts channel=%d (%v) movie=%d (%v)", len(early), err, len(normal), movieErr)
+			}
+			if early[0].rel.ID != normal[0].rel.ID || early[1].rel.ID != normal[1].rel.ID {
+				t.Fatalf("channel ordered %s and %s, movie ordered %s and %s", early[0].rel.ID, early[1].rel.ID, normal[0].rel.ID, normal[1].rel.ID)
+			}
+			sdr := req
+			sdr.Client.BroadcastSourceMaxHeight = 0
+			if s.playShareKey(ctx, req, profile) == s.playShareKey(ctx, sdr, profile) {
+				t.Fatal("UHD and SDR source preparation reused the same search identity")
+			}
+			// The shared Usenet throughput still fits the smaller fallback.
+			s.ObserveSourceStall(uhd, 1_000_000)
+			if s.ChannelSourceAllowed(ctx, uhd, caps, title) || !s.ChannelSourceAllowed(ctx, ordinary, caps, title) {
+				t.Fatal("recent source health failure did not leave the ordinary copy available")
+			}
+		})
+	}
+}
+
 func TestChannelReadyUsenetSourceOrder(t *testing.T) {
 	ctx := context.Background()
 	title := matrixTitle()

@@ -193,59 +193,59 @@ func (s *Service) playShareKey(ctx context.Context, req core.ResolveRequest, pro
 		userSubs = req.User.SubtitleLanguages
 	}
 	payload := struct {
-		Profile               core.QualityProfile `json:"p"`
-		Caps                  core.ClientCaps     `json:"c"`
-		QualityRuleMaxHeight  int                 `json:"qmh,omitempty"`
-		QualityRuleMaxBitrate int                 `json:"qmb,omitempty"`
-		UploadBudgetCap       int                 `json:"ubc,omitempty"`
-		BroadcastBitrate      int                 `json:"bb,omitempty"`
-		BroadcastPreload      bool                `json:"bpr,omitempty"`
-		DeviceMaxHeight       int                 `json:"dmh,omitempty"`
-		DeviceMaxHeightKnown  bool                `json:"dmhk,omitempty"`
-		DVProfilesForced      bool                `json:"dvf,omitempty"`
-		ForcedOverrideApplied bool                `json:"foa,omitempty"`
-		MobileAuto            bool                `json:"ma,omitempty"`
-		VideoOff              bool                `json:"vo,omitempty"`
-		ClientDeliveryBudget  int                 `json:"cdb,omitempty"`
-		PreferVideoCodec      string              `json:"pvc,omitempty"`
-		RecoveryMaxHeight     int                 `json:"rmh,omitempty"`
-		PresentedAudio        []string            `json:"pa,omitempty"`
-		WantedAudio           []string            `json:"wa,omitempty"`
-		AcceptedAudio         []string            `json:"aa,omitempty"`
-		WantedSubtitles       []string            `json:"ws,omitempty"`
-		UserAudio             []string            `json:"ua,omitempty"`
-		UserSubtitles         []string            `json:"us,omitempty"`
-		PrefersOriginalAudio  bool                `json:"poa,omitempty"`
-		RouteOnly             bool                `json:"ro,omitempty"`
-		RouteFallback         bool                `json:"rf,omitempty"`
-		RoutePreferLocal      bool                `json:"rpl,omitempty"`
+		Profile                core.QualityProfile `json:"p"`
+		Caps                   core.ClientCaps     `json:"c"`
+		QualityRuleMaxHeight   int                 `json:"qmh,omitempty"`
+		QualityRuleMaxBitrate  int                 `json:"qmb,omitempty"`
+		UploadBudgetCap        int                 `json:"ubc,omitempty"`
+		BroadcastBitrate       int                 `json:"bb,omitempty"`
+		BroadcastPreloadHeight int                 `json:"bpr,omitempty"`
+		DeviceMaxHeight        int                 `json:"dmh,omitempty"`
+		DeviceMaxHeightKnown   bool                `json:"dmhk,omitempty"`
+		DVProfilesForced       bool                `json:"dvf,omitempty"`
+		ForcedOverrideApplied  bool                `json:"foa,omitempty"`
+		MobileAuto             bool                `json:"ma,omitempty"`
+		VideoOff               bool                `json:"vo,omitempty"`
+		ClientDeliveryBudget   int                 `json:"cdb,omitempty"`
+		PreferVideoCodec       string              `json:"pvc,omitempty"`
+		RecoveryMaxHeight      int                 `json:"rmh,omitempty"`
+		PresentedAudio         []string            `json:"pa,omitempty"`
+		WantedAudio            []string            `json:"wa,omitempty"`
+		AcceptedAudio          []string            `json:"aa,omitempty"`
+		WantedSubtitles        []string            `json:"ws,omitempty"`
+		UserAudio              []string            `json:"ua,omitempty"`
+		UserSubtitles          []string            `json:"us,omitempty"`
+		PrefersOriginalAudio   bool                `json:"poa,omitempty"`
+		RouteOnly              bool                `json:"ro,omitempty"`
+		RouteFallback          bool                `json:"rf,omitempty"`
+		RoutePreferLocal       bool                `json:"rpl,omitempty"`
 	}{
-		Profile:               profile,
-		Caps:                  caps,
-		QualityRuleMaxHeight:  req.Client.QualityRuleMaxHeight,
-		QualityRuleMaxBitrate: req.Client.QualityRuleMaxBitrateKbps,
-		UploadBudgetCap:       req.Client.UploadBudgetCapKbps,
-		BroadcastBitrate:      req.Client.BroadcastBitrateKbps,
-		BroadcastPreload:      req.Client.PreloadsChannelSource(),
-		DeviceMaxHeight:       req.Client.DeviceMaxHeight,
-		DeviceMaxHeightKnown:  req.Client.DeviceMaxHeightCaptured,
-		DVProfilesForced:      req.Client.DVProfilesForced,
-		ForcedOverrideApplied: req.Client.ForcedOverrideApplied,
-		MobileAuto:            mobileAuto(req.Client),
-		VideoOff:              videoOff,
-		ClientDeliveryBudget:  req.ClientDeliveryBudgetKbps,
-		PreferVideoCodec:      req.PreferVideoCodec,
-		RecoveryMaxHeight:     req.RecoveryMaxHeight,
-		PresentedAudio:        req.PresentedAudioLanguages,
-		WantedAudio:           wantedAudio(profile, req.User, lang),
-		AcceptedAudio:         acceptedAudio(profile, req.User, lang, req.Title),
-		WantedSubtitles:       wantedSubtitles(req.User),
-		UserAudio:             userAudio,
-		UserSubtitles:         userSubs,
-		PrefersOriginalAudio:  releasepolicy.PrefersOriginalAudio(profile, req.User),
-		RouteOnly:             routeOnly,
-		RouteFallback:         routeFallback,
-		RoutePreferLocal:      routePreferLocal,
+		Profile:                profile,
+		Caps:                   caps,
+		QualityRuleMaxHeight:   req.Client.QualityRuleMaxHeight,
+		QualityRuleMaxBitrate:  req.Client.QualityRuleMaxBitrateKbps,
+		UploadBudgetCap:        req.Client.UploadBudgetCapKbps,
+		BroadcastBitrate:       req.Client.BroadcastBitrateKbps,
+		BroadcastPreloadHeight: req.Client.ChannelPreloadMaxHeight(),
+		DeviceMaxHeight:        req.Client.DeviceMaxHeight,
+		DeviceMaxHeightKnown:   req.Client.DeviceMaxHeightCaptured,
+		DVProfilesForced:       req.Client.DVProfilesForced,
+		ForcedOverrideApplied:  req.Client.ForcedOverrideApplied,
+		MobileAuto:             mobileAuto(req.Client),
+		VideoOff:               videoOff,
+		ClientDeliveryBudget:   req.ClientDeliveryBudgetKbps,
+		PreferVideoCodec:       req.PreferVideoCodec,
+		RecoveryMaxHeight:      req.RecoveryMaxHeight,
+		PresentedAudio:         req.PresentedAudioLanguages,
+		WantedAudio:            wantedAudio(profile, req.User, lang),
+		AcceptedAudio:          acceptedAudio(profile, req.User, lang, req.Title),
+		WantedSubtitles:        wantedSubtitles(req.User),
+		UserAudio:              userAudio,
+		UserSubtitles:          userSubs,
+		PrefersOriginalAudio:   releasepolicy.PrefersOriginalAudio(profile, req.User),
+		RouteOnly:              routeOnly,
+		RouteFallback:          routeFallback,
+		RoutePreferLocal:       routePreferLocal,
 	}
 	raw, _ := json.Marshal(payload)
 	sum := sha256.Sum256(raw)

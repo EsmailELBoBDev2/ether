@@ -33,10 +33,17 @@ func (m *Manager) prepareChannelRelease(ctx context.Context, u *core.User, key c
 	if len(group) < 16 || len(group) > 128 || strings.ContainsAny(group, "/\\\x00\r\n") {
 		return nil, fmt.Errorf("invalid channel session")
 	}
-	if caps.PreloadsChannelSource() {
-		caps.MaxHeight = releasepolicy.ChannelSourceMaxHeight
+	if height := caps.ChannelPreloadMaxHeight(); height > 0 {
+		caps.MaxHeight = height
 		caps.MaxBitrateKbps = 0
 		caps.BroadcastReadyRelease = ""
+		if height == 2160 {
+			// These are source decoder facts. The viewer's output is negotiated
+			// by the fixed channel ladder, after base-layer and colour checks.
+			caps.VideoCodecs = []string{"h264", "hevc"}
+			caps.HDR10, caps.DolbyVision = true, true
+			caps.DVProfiles = []int{7, 8}
+		}
 	}
 	id := m.prepareIdentity(u.ID, key, caps, release, release != "", release != "")
 	m.mu.Lock()

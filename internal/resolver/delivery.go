@@ -254,7 +254,7 @@ func (s *Service) ChannelSourceAllowed(ctx context.Context, r core.Release, caps
 		return true
 	}
 	if probe, ok := s.probedMediaIn(ctx, r); ok {
-		if caps.PreloadsChannelSource() && probe.Video() != nil && !releasepolicy.ChannelPreloadMediaAllowed(r, "", probe) {
+		if caps.PreloadsChannelSource() && probe.Video() != nil && !releasepolicy.ChannelPreloadMediaAllowed(r, "", probe, caps) {
 			return false
 		}
 		r.Info.Stereo3D = releaseparse.StereoLayout(r, "", probe)

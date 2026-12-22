@@ -91,7 +91,7 @@ func TestPreloadedChannelUsesNormalOpenAndKeepsColdSource(t *testing.T) {
 	ordinary := mkv("small", 1_000_000_000, duration)
 	ordinary.Height = 720
 	hdr := mkv("mislabeled", 7_500_000_000, duration)
-	hdr.HDR = true
+	hdr.HDR, hdr.Height, hdr.Codec = true, 2160, "hevc"
 	heavy := mkv("full", 8_000_000_000, duration)
 	h := newHarness(t, []*fakeRelease{ordinary, hdr, heavy}, []string{hdr.ID, heavy.ID, ordinary.ID})
 	h.m.deps.Transcoder = channelPreloadTestTranscoder{h.tr}
@@ -110,10 +110,18 @@ func TestPreloadedChannelUsesNormalOpenAndKeepsColdSource(t *testing.T) {
 		t.Fatalf("expected the full SDR copy after rejecting the mislabeled HDR file: %v, %v", preloaded, err)
 	}
 	defer h.m.Stop(preloaded.ID)
+	caps.BroadcastSourceMaxHeight = 2160
+	uhd, err := h.m.PrepareChannel(t.Context(), owner, movieKey, caps, group)
+	if err != nil || uhd.SourceReleaseID() != hdr.ID || uhd.ID == preloaded.ID ||
+		uhd.Info.Video() == nil || uhd.Info.Video().ColorTransfer != "smpte2084" || uhd.Info.Video().Height != 2160 {
+		t.Fatalf("the qualified UHD preload did not independently open the probed HDR source: %v, %v", uhd, err)
+	}
+	defer h.m.Stop(uhd.ID)
 	if stillCold, ok := h.m.Session(cold.ID); !ok || stillCold.SourceReleaseID() != ordinary.ID {
 		t.Fatal("next-programme preparation displaced the ordinary source")
 	}
 	h.m.Stop(preloaded.ID)
+	h.m.Stop(uhd.ID)
 	caps.BroadcastPreloadSource = false
 	preparedAgain, err := h.m.PrepareChannel(t.Context(), owner, movieKey, caps, group)
 	if err != nil || preparedAgain.ID != cold.ID || preparedAgain.SourceReleaseID() != ordinary.ID {

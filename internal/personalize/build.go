@@ -354,7 +354,10 @@ func (e *Engine) modelStale(m *userModel, now time.Time) bool {
 	if m.degraded {
 		ttl = min(ttl, modelRetryDelay)
 	}
-	return now.Sub(m.builtAt) > ttl
+	// Only a publication can come from another version. Lower only: during a
+	// rolling upgrade the older version still publishes, and "different" would
+	// have both versions rebuild each other's models.
+	return now.Sub(m.builtAt) > ttl || !m.publishedInputAt.IsZero() && m.rules < modelRules
 }
 
 // RecommendationRevision identifies the shared Home publication, including
@@ -884,7 +887,7 @@ func (e *Engine) buildModel(ctx context.Context, user core.User, generic bool) (
 	b.ctx = features
 	crowd, buzz := b.crowd().features(), b.buzz().scores()
 	m := &userModel{librarySource: librarySource, sharedGate: sharedGate, catalogRulesRevision: ruleRevision, user: user, generic: generic, taste: b.taste, rows: rows, fatigue: fatigue, builtAt: start, preferenceRevision: preferenceRevision, preferenceSignature: preferenceSignature,
-		degraded: b.sourceFailed || features.Err() != nil, crowd: crowd, buzz: buzz}
+		degraded: b.sourceFailed || features.Err() != nil, crowd: crowd, buzz: buzz, rules: modelRules}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}

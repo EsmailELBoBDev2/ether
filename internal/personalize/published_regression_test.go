@@ -109,3 +109,59 @@ func TestCanceledRebuildStillPublishes(t *testing.T) {
 		t.Fatalf("detached build did not publish: %v", err)
 	}
 }
+
+// A model published by a build with older row rules is stale however recent
+// it is, so the first Home after an upgrade rebuilds it instead of serving
+// its rows until ModelTTL. A newer build's model is left alone: two versions
+// of a rolling upgrade must not rebuild each other's models in turn.
+func TestModelPublishedUnderOlderRulesIsRebuilt(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		rules int
+		stale bool
+	}{
+		{"older build", modelRules - 1, true},
+		{"this build", modelRules, false},
+		{"newer build", modelRules + 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, nil)
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			viewer := &core.User{ID: 7}
+			published := samplePublication(viewer.ID, testNow, "Published")
+			published.rules = tc.rules
+			if _, err := h.e.publishRecommendationModel(ctx, viewer.ID, published, nil); err != nil {
+				t.Fatal(err)
+			}
+			// The upgraded process starts with nothing in memory.
+			upgraded, err := New(h.e.opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(upgraded.Close)
+			served := upgraded.readyViewerModel(ctx, viewer)
+			if served == nil || served.rules != tc.rules || len(served.rows) != 1 {
+				t.Fatalf("first Home did not get the published model: %+v", served)
+			}
+			if !tc.stale {
+				upgraded.mu.Lock()
+				flight := upgraded.flights[viewer.ID]
+				upgraded.mu.Unlock()
+				if flight != nil {
+					t.Fatal("a current model was queued for a rebuild")
+				}
+				return
+			}
+			// That request alone queued the rebuild; later ones get its result.
+			for rebuilt := served; rebuilt == nil || rebuilt.version <= served.version || rebuilt.rules != modelRules; {
+				select {
+				case <-ctx.Done():
+					t.Fatal("model was not rebuilt under the current rules")
+				case <-time.After(10 * time.Millisecond):
+				}
+				rebuilt = upgraded.readyViewerModel(ctx, viewer)
+			}
+		})
+	}
+}

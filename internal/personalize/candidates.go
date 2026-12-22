@@ -128,7 +128,14 @@ type userModel struct {
 	preferenceRevision  uint64
 	preferenceSignature string
 	degraded            bool
+	// rules is the modelRules the build ran with, 0 before they were recorded.
+	rules int
 }
+
+// modelRules numbers the rules by which the generators make rows. Raise it
+// when a change adds, drops or refills rows: models published under lower
+// rules are then stale, so an upgrade does not serve them until ModelTTL.
+const modelRules = 1
 
 func (m *userModel) sharedGateRevision(media core.MediaType) string {
 	if m == nil {

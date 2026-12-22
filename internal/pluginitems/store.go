@@ -3627,6 +3627,58 @@ func (s *Service) SavePartCandidates(ctx context.Context, ref core.ItemRef, part
 	return s.savePartCandidates(ctx, ref, partIdx, sources, same, false, ids)
 }
 
+// AppendPartCandidates extends a live full menu with scoped discoveries
+// without refreshing its lifetime or changing the saved winner.
+func (s *Service) AppendPartCandidates(ctx context.Context, ref core.ItemRef, partIdx *int, sources []core.PlayableSource, id func(core.PlayableSource) string) (bool, error) {
+	key := resolutionStorageKey(ref, partIdx)
+	now := s.now().Unix()
+	for range 3 {
+		var raw string
+		err := s.db.QueryRowContext(ctx, `SELECT candidates FROM plugin_resolutions
+ WHERE item_ref=? AND negative=0 AND expires_at>? AND candidates<>''`, key, now).Scan(&raw)
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		var menu []core.PlayableSource
+		if err := json.Unmarshal([]byte(raw), &menu); err != nil {
+			return false, err
+		}
+		before := len(menu)
+		known := make(map[string]bool, before)
+		for _, src := range menu {
+			known[id(src)] = true
+		}
+		for _, src := range sources {
+			if len(menu) >= core.MaxVariants {
+				break
+			}
+			if release := id(src); release != "" && !known[release] {
+				menu = append(menu, src)
+				known[release] = true
+			}
+		}
+		if len(menu) == before {
+			return false, nil
+		}
+		updated, err := json.Marshal(menu)
+		if err != nil {
+			return false, err
+		}
+		res, err := s.db.ExecContext(ctx, `UPDATE plugin_resolutions SET candidates=?
+ WHERE item_ref=? AND negative=0 AND expires_at>? AND candidates=?`, string(updated), key, now, raw)
+		if err != nil {
+			return false, err
+		}
+		if n, err := res.RowsAffected(); err != nil || n > 0 {
+			return n > 0, err
+		}
+	}
+	return false, nil
+}
+
 // SeedPartCandidates records a full detail answer only if playback has not
 // stored a resolution for the item. A concurrent playback answer takes priority.
 func (s *Service) SeedPartCandidates(ctx context.Context, ref core.ItemRef, partIdx *int, sources []core.PlayableSource, ids ...CandidateParts) error {

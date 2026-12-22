@@ -1568,6 +1568,15 @@ func (s *Service) nextSourceRefreshWait(ctx context.Context) (time.Duration, boo
 	} else if len(srcs) == 0 {
 		return refreshCheckInterval, true
 	}
+	if s.o.Settled != nil {
+		// The plan reads every channel. A refresh that is due can wait
+		// until the first pages after a start are built.
+		select {
+		case <-s.o.Settled:
+		case <-ctx.Done():
+			return refreshCheckInterval, true
+		}
+	}
 	if err := s.planRefresh(ctx, srcs); err != nil {
 		return refreshCheckInterval, true
 	}

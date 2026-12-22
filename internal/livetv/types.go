@@ -472,6 +472,9 @@ type Policy struct {
 	channelSet map[string]struct{} // Channels as a set for long lists; see indexChannels
 }
 type Options struct {
+	// Settled, when set, holds back the first plan of the guide refreshes
+	// until it is closed, some time after a start.
+	Settled <-chan struct{}
 	// WorkAllowed gates the local Live TV worker. Shared lineup reads remain
 	// available on the serving node when media processing is placed elsewhere.
 	WorkAllowed     func() bool

@@ -1,10 +1,14 @@
 package livetv
 
 import (
+	"context"
 	"fmt"
 	"maps"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -87,5 +91,31 @@ func TestLastProgrammeEndsMatchTheWholeGuide(t *testing.T) {
 	}
 	if !strings.Contains(steps.String(), "COVERING INDEX livetv_programmes_guide_end") {
 		t.Fatalf("a channel's last programme is not read from the index:\n%s", steps.String())
+	}
+}
+
+func TestGuideRefreshPlanWaitsForTheStartToSettle(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(xmltvFixture(4, "short=Short")))
+	}))
+	defer srv.Close()
+	settled := make(chan struct{})
+	s := testService(t, Options{Settled: settled, Now: func() time.Time { return guideTestNow }, HTTPClient: srv.Client()})
+	if _, err := s.ImportSource(t.Context(), Source{ID: "epg", Name: "Guide", GuideURL: srv.URL + "/epg.xml.gz"}); err != nil {
+		t.Fatal(err)
+	}
+	stopping, stop := context.WithCancel(t.Context())
+	planned := make(chan time.Duration, 1)
+	go func() {
+		wait, _ := s.nextSourceRefreshWait(stopping)
+		planned <- wait
+	}()
+	stop()
+	if wait := <-planned; wait != refreshCheckInterval {
+		t.Fatalf("planned before the start settled: %v", wait)
+	}
+	close(settled)
+	if wait, armed := s.nextSourceRefreshWait(t.Context()); !armed || wait == refreshCheckInterval {
+		t.Fatalf("no plan after the start settled: %v, %v", wait, armed)
 	}
 }

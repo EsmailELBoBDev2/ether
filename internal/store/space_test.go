@@ -3,15 +3,83 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/binary"
 	"errors"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/braedonsaunders/ether/internal/livestat"
 	"modernc.org/libc"
 	sqlite3 "modernc.org/sqlite/lib"
 )
+
+func TestUpgradeSpaceCheckpointRequiresThePhysicalMainFileToShrink(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "ether.db")
+	db, err := sql.Open("sqlite", sqliteFileURI(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `PRAGMA auto_vacuum=INCREMENTAL; PRAGMA journal_mode=WAL;
+		PRAGMA user_version=39; CREATE TABLE kept(id INTEGER PRIMARY KEY); INSERT INTO kept VALUES(1);
+		CREATE TABLE abandoned(payload BLOB);
+		INSERT INTO abandoned VALUES(zeroblob(65536)); DROP TABLE abandoned;`); err != nil {
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	want, err := livestat.Size(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a VFS that copied all WAL frames but retained the tail.
+	// Only extend a stopped, disposable file, never an open SQLite file.
+	if err := os.Truncate(path, want+4*4096); err != nil {
+		t.Fatal(err)
+	}
+	db, err = sql.Open("sqlite", sqliteFileURI(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if complete, err := CheckpointUpgradeSpace(ctx, db, path); err != nil || complete {
+		t.Fatalf("oversized main file marked complete=%v, err=%v", complete, err)
+	}
+	if err := retrySQLiteMainFileTruncation(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	if complete, err := CheckpointUpgradeSpace(ctx, db, path); err != nil || !complete {
+		var busy, log, copied int
+		_ = db.QueryRowContext(ctx, `PRAGMA wal_checkpoint(NOOP)`).Scan(&busy, &log, &copied)
+		var pages, free int64
+		_ = db.QueryRowContext(ctx, `SELECT page_count,freelist_count FROM pragma_page_count(),pragma_freelist_count()`).Scan(&pages, &free)
+		size, _ := livestat.Size(path)
+		wal, _ := os.ReadFile(path + "-wal")
+		var walPages uint32
+		if len(wal) >= 40 {
+			walPages = binary.BigEndian.Uint32(wal[36:40])
+		}
+		t.Fatalf("reissued checkpoint complete=%v err=%v physical=%d expected=%d pages=%d freelist=%d WAL busy=%d log=%d copied=%d commitPages=%d",
+			complete, err, size, want, pages, free, busy, log, copied, walPages)
+	}
+	var version, rows int
+	if err := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil || version != 39 {
+		t.Fatalf("version after reissuing the checkpoint = %d, err=%v", version, err)
+	}
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM kept`).Scan(&rows); err != nil || rows != 1 {
+		t.Fatalf("live rows after reissuing the checkpoint = %d, err=%v", rows, err)
+	}
+	if after, err := livestat.Size(path); err != nil || after >= want {
+		t.Fatalf("physical size = %d, want less than %d, err=%v", after, want, err)
+	} else {
+		t.Logf("physical file shrank from %d to %d bytes after another incremental step", want+4*4096, after)
+	}
+}
 
 func TestCompactSpaceBudgetForLargeDatabase(t *testing.T) {
 	const size = 26 << 30

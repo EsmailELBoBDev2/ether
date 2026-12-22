@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"runtime"
 	"strings"
 	"time"
 
@@ -42,11 +43,37 @@ func Checkpoint(ctx context.Context, db *sql.DB, _ bool) error {
 	return err
 }
 
-// CheckpointUpgradeSpace reports whether SQLite copied all frames it saw.
-// A reader can delay the main file truncation even after incremental vacuum
-// committed. A short PASSIVE result leaves the upgrade cleanup due.
-func CheckpointUpgradeSpace(ctx context.Context, db *sql.DB) (bool, error) {
-	return passiveCheckpoint(ctx, db)
+// CheckpointUpgradeSpace confirms the frames were copied and SQLite's
+// logical page count is reflected in the physical main file.
+func CheckpointUpgradeSpace(ctx context.Context, db *sql.DB, path string) (bool, error) {
+	copied, err := passiveCheckpoint(ctx, db)
+	if err != nil || !copied || db == nil || DialectOf(db) == Postgres {
+		return copied, err
+	}
+	var logicalBytes, freePages int64
+	if err := db.QueryRowContext(ctx, `SELECT page_size*page_count,freelist_count
+		FROM pragma_page_size(),pragma_page_count(),pragma_freelist_count()`).Scan(&logicalBytes, &freePages); err != nil {
+		return false, err
+	}
+	physicalBytes, err := livestat.Size(path)
+	if err != nil {
+		return false, err
+	}
+	if freePages > vacuumSlackPages {
+		return false, nil
+	}
+	if physicalBytes > logicalBytes && freePages > 0 && runtime.GOOS == "windows" {
+		// Windows SQLite can silently leave a mapped file oversized and
+		// mark that WAL prefix copied. Releasing one page from the reuse
+		// slack puts a fresh logical database size in the WAL.
+		return false, retrySQLiteMainFileTruncation(ctx, db)
+	}
+	return physicalBytes == logicalBytes, nil
+}
+
+func retrySQLiteMainFileTruncation(ctx context.Context, db *sql.DB) error {
+	_, err := db.ExecContext(MaintenanceWrite(ctx), `PRAGMA incremental_vacuum(1)`)
+	return err
 }
 
 func passiveCheckpoint(ctx context.Context, db *sql.DB) (bool, error) {

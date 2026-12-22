@@ -25,8 +25,7 @@ const (
 // opening BODY reads of a copy carry the marker, and metered, cache-fill or
 // background reads never race.
 func startupRaceWanted(ctx context.Context, kind string) bool {
-	return kind == "fetch-body" && core.IsStartupArticle(ctx) &&
-		!core.MeteredUsenetBody(ctx) && !core.IsUsenetCacheFill(ctx) && !core.IsBackgroundCheck(ctx)
+	return kind == "fetch-body" && core.IsStartupArticle(ctx) && !core.MeteredUsenetBody(ctx)
 }
 
 type raceMiss struct {

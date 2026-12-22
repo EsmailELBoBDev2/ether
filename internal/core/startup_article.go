@@ -10,10 +10,24 @@ type startupArticleKey struct{}
 // Reads that are not needed to start a copy (read-ahead, cache fill,
 // downloads, mid-play reads) must not carry it.
 func WithStartupArticle(ctx context.Context) context.Context {
+	if ctx.Value(startupArticleKey{}) == false || !startupArticleEligible(ctx) {
+		return ctx
+	}
 	return context.WithValue(ctx, startupArticleKey{}, true)
 }
 
-// IsStartupArticle reports whether ctx was marked with WithStartupArticle.
+// WithoutStartupArticle keeps an ordinary source open from enabling a
+// startup race later, for example when preparing bytes for a download.
+func WithoutStartupArticle(ctx context.Context) context.Context {
+	return context.WithValue(ctx, startupArticleKey{}, false)
+}
+
+// IsStartupArticle reports whether ctx is eligible and was marked for startup.
 func IsStartupArticle(ctx context.Context) bool {
-	return ctx.Value(startupArticleKey{}) == true
+	return ctx.Value(startupArticleKey{}) == true && startupArticleEligible(ctx)
+}
+
+func startupArticleEligible(ctx context.Context) bool {
+	return !IsUnattendedMedia(ctx) && !IsUnattendedSearch(ctx) &&
+		!IsBackgroundCheck(ctx) && !IsBackgroundAnalysis(ctx) && !IsUsenetCacheFill(ctx)
 }

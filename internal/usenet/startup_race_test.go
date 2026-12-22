@@ -99,6 +99,30 @@ func TestStartupRaceNeedsMarker(t *testing.T) {
 	}
 }
 
+func TestStartupRaceUnattendedOpenUsesOrdinaryRouting(t *testing.T) {
+	const id = "cache-open@x"
+	servers, providers := raceFarm(t, 4, 0)
+	addSeg(t, servers[1], id, []byte("payload"))
+	servers[1].SetFault(onBody(nntptest.Fault{Delay: 200 * time.Millisecond}))
+	f := newFetcher(t, providers, Options{})
+	// An unattended role can also be applied after a shared caller has
+	// already marked its context as an opening read.
+	ctx := core.WithUnattendedSearch(core.WithUnattendedMedia(startupCtx(t.Context())))
+	data, err := f.Body(ctx, id, nil, core.PriorityLive)
+	if err != nil || string(data) != "payload" {
+		t.Fatalf("Body = %q, %v", data, err)
+	}
+	for i, server := range servers {
+		want := 0
+		if i < 2 {
+			want = 1
+		}
+		if got := server.BodyRequests(id); got != want {
+			t.Errorf("provider %d received %d BODY requests, want %d", i, got, want)
+		}
+	}
+}
+
 func TestStartupRaceLaterProviderHasIt(t *testing.T) {
 	const id = "late@x"
 	servers, providers := raceFarm(t, 8, 200*time.Millisecond)

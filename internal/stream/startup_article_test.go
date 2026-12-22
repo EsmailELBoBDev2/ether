@@ -131,3 +131,39 @@ func TestStartupArticleMarkerNotOnLaterReads(t *testing.T) {
 		}
 	}
 }
+
+func TestStartupArticleMarkerSkipsNonPlaybackOpens(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		openContext func(context.Context) context.Context
+	}{
+		{"managed cache", func(ctx context.Context) context.Context {
+			// This is the cachefill Open context before it starts reading
+			// ranges under WithUsenetCacheFill.
+			return core.WithUnattendedSearch(core.WithUnattendedMedia(ctx))
+		}},
+		{"background check", func(ctx context.Context) context.Context {
+			return core.WithBackgroundBudget(ctx, func(context.Context, string, string, int64) error { return nil })
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &markFetcher{fakeFetcher: newFakeFetcher()}
+			doc := post(t, f.fakeFetcher, 10000, postFile{name: "3f9ac0d1e2b74c55a6.bin", data: mkvBytes(1, 100000)})
+			e := newTestEngine(t, f, nil, Options{})
+			src, err := e.Open(tc.openContext(t.Context()), "non-playback", doc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer src.Close()
+			marks := f.seen()
+			if len(marks) == 0 {
+				t.Fatal("open did not read any articles")
+			}
+			for _, marked := range marks {
+				if marked {
+					t.Fatalf("non-playback open marked its article reads: %v", marks)
+				}
+			}
+		})
+	}
+}

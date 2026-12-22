@@ -3,11 +3,13 @@ package playback
 import (
 	"context"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/resolver"
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -145,5 +147,53 @@ func TestSavedVersionDyingMidFilmSwitchesWithoutASearch(t *testing.T) {
 				t.Fatalf("switching made %d searches", after-before)
 			}
 		})
+	}
+}
+
+// A saved series version is slow to open. Playback always carries an audio
+// search for a viewer with a language, and results can arrive one by one.
+func TestSlowSavedSeriesVersionInRealPlayback(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		slow   time.Duration
+		stream bool
+		want   string
+	}{
+		{"normal", 100 * time.Millisecond, false, "saved"},
+		{"slow", 30 * time.Second, false, "other"},
+		{"normal, results streaming", 100 * time.Millisecond, true, "saved"},
+		{"slow, results streaming", 30 * time.Second, true, "other"},
+	} {
+		for _, langs := range [][]string{{"en"}, nil} {
+			t.Run(tc.name+"/"+strings.Join(langs, ""), func(t *testing.T) {
+				t.Parallel()
+				x := &savedIndexer{stream: tc.stream, takes: map[string]time.Duration{"saved": tc.slow}, releases: []core.Release{
+					savedRelease("other", "Boundary.Bay.S01E01.1080p.BluRay.x264-AAA", 900),
+					savedRelease("saved", "Boundary.Bay.S01E01.720p.WEB-DL.H.264-BBB", 500),
+				}}
+				h, svc := savedPlayback(t, x)
+				viewer := &core.User{ID: 2, Username: "viewer", AudioLanguages: langs, AllowedLibraries: []core.LibraryID{1, 2}}
+				h.catalog.titles[epKey].ShowKey = core.ShowKey(1396)
+				first := *h.catalog.titles[epKey]
+				first.Key, first.Episode, first.Title = core.EpisodeKey(1396, 1, 2), 2, "Second"
+				pick := savedRelease("earlier", "Boundary.Bay.S01E02.720p.WEB-DL.H.264-BBB", 500)
+				pick.Info = releaseparse.Parse(pick.Name)
+				if err := svc.RecordViewerChoice(t.Context(), viewer.ID, &first, pick.ID, pick, nil); err != nil {
+					t.Fatal(err)
+				}
+				ps, err := h.m.PrepareSurface(core.WithExplicitPlay(t.Context()), viewer, epKey, defaultCaps("tv"), "", false)
+				if err != nil || ps.Resolution.Release.ID != tc.want {
+					got := "nothing"
+					if ps != nil {
+						got = ps.Resolution.Release.ID
+					}
+					t.Fatalf("played %s (%v), want %s", got, err, tc.want)
+				}
+				_, fetched := x.counts()
+				if fetched["other"] > 1 || fetched["saved"] > 1 {
+					t.Errorf("fetched %v, want each copy at most once", fetched)
+				}
+			})
+		}
 	}
 }

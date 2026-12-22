@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
@@ -53,7 +54,7 @@ func (pass *resolvePass) trySavedChoices() passAnswer {
 			matched = slices.DeleteFunc(matched, func(c candidate) bool { return c.rel.ID == pass.titleChoice.Release.ID })
 		}
 		if len(matched) > 0 {
-			if idx, payload, verr := s.validateCandidates(pass.ctx, matched, &pass.trace, 0); verr == nil && idx >= 0 {
+			if idx, payload, verr := pass.checkSavedSeries(matched); verr == nil && idx >= 0 {
 				pass.trace.Winner = matched[idx].rel.ID
 				s.setAvailability(pass.ctx, int64(pass.title.Key), true, s.searchTTL())
 				if autoVersion(pass.req.Prefer) {
@@ -139,6 +140,9 @@ func (pass *resolvePass) resolveSlot() passAnswer {
 			autoReq.Prefer = ""
 			titleVC := s.viewerTitleChoiceForResolve(pass.ctx, autoReq, nil)
 			showVC := s.viewerShowChoiceForResolve(autoReq)
+			if pass.seriesTried {
+				showVC = nil // it did not play when it went first
+			}
 			auto, _ := s.slotAutoWithSource(pass.ctx, autoReq, pass.candidates, titleVC, showVC)
 			picks := s.slotPicks(pass.ctx, plan, pool, auto, pass.req, titleVC, false)
 			if selected >= 0 && selected < len(picks) && picks[selected].ID != "" {
@@ -291,6 +295,11 @@ func (pass *resolvePass) orderCandidates() passAnswer {
 		s.preferCachedUsenetPeers(pass.ctx, pass.req, pass.candidates, &pass.trace)
 	}
 	pass.early.attach(pass.candidates)
+	for i := range pass.candidates {
+		if c := &pass.candidates[i]; c.prepared == nil {
+			c.prepared = pass.besideSeries[c.rel.ID]
+		}
+	}
 	// A viewer's pick of a listed release (Jellyfin and Emby open a picked
 	// version as the exact release the menu showed) reuses a check run
 	// ahead of its Play. Auto, a pin, a remembered choice, an automatic
@@ -517,4 +526,161 @@ func (pass *resolvePass) addKnownBackups(res *core.Resolution, saved candidate) 
 		!core.DiscNavigation(pass.ctx) && !channelAvailabilityCheck(pass.ctx) {
 		s.startSearchRefill(pass.title, pass.search, core.IndexerPurposePlayback)
 	}
+}
+
+// savedSeriesChecks follows the checks of a saved series version. It leaves
+// their number and their time limits alone.
+type savedSeriesChecks struct {
+	stages  *autoPlayChecks       // background stages, to stop those that lose
+	waiting func(int, validation) // a copy is ready but held back for a better one
+}
+
+type savedSeriesKey struct{}
+
+// tieGrace lets a saved version that finishes with another copy count as first.
+const tieGrace = 10 * time.Millisecond
+
+// checkSavedSeries gives the saved series version a head start, then checks
+// Auto's leaders beside it. The head start is healthHedgeDelay: a quarter more
+// than a good start usually takes for that source on this server. The saved
+// version plays if it is ready no later than one of them. Otherwise the pass
+// continues in Auto's order with the ready copy first and the saved ones last.
+func (pass *resolvePass) checkSavedSeries(matched []candidate) (int, []byte, error) {
+	s := pass.s
+	pass.seriesTried = true
+	saved := func(c candidate) bool {
+		return slices.ContainsFunc(matched, func(m candidate) bool { return m.rel.ID == c.rel.ID })
+	}
+	var leaders []int
+	for i, c := range pass.candidates {
+		if pass.choiceFailed && c.rel.ID == pass.titleChoice.Release.ID {
+			continue // it had its extra try
+		}
+		if len(leaders) < 2 && !saved(c) && !c.rel.OpensOnDemand() && !c.fallback && !c.belowScore {
+			leaders = append(leaders, i)
+		}
+	}
+	// Playback carries an audio search on most Auto plays. Only one that has
+	// started counting opens needs every check to run alone.
+	if len(leaders) == 0 || !core.ExplicitPlay(pass.ctx) || !playbackSearch(pass.ctx) || pass.req.PreferredOnly || core.IsSpeculative(pass.ctx) ||
+		core.PlaybackAudioSearch(pass.ctx).Remaining() >= 0 || core.DiscNavigation(pass.ctx) || channelAvailabilityCheck(pass.ctx) {
+		return s.validateCandidates(pass.ctx, matched, &pass.trace, 0)
+	}
+	started, headStart := time.Now(), s.healthHedgeDelay(matched[0].rel)
+	ctx, overtake := context.WithCancel(pass.ctx)
+	defer overtake()
+	// Checks that ran while indexers answered are used, not repeated.
+	pass.early.attach(matched)
+	pass.early.attach(pass.candidates)
+	if pass.playChecks == nil {
+		pass.playChecks = &autoPlayChecks{slots: make(chan struct{}, coldPlayCheckWidth(pass.config.HealthRace))}
+	}
+	besideCtx := context.WithValue(pass.ctx, autoPlayChecksKey{}, pass.playChecks)
+	pass.besideSeries = make(map[string]*candidateCheck, len(leaders)+len(matched))
+	for _, c := range matched {
+		if c.prepared != nil {
+			pass.besideSeries[c.rel.ID] = c.prepared
+		}
+	}
+	ready := make(chan string, len(leaders))
+	for _, i := range leaders {
+		id, check := pass.candidates[i].rel.ID, pass.candidates[i].prepared
+		if check == nil {
+			check = pass.checks.startAfter(besideCtx, s, pass.candidates[i].rel, headStart)
+		}
+		check.besideSaved = true
+		pass.besideSeries[id] = check
+		go func() {
+			select {
+			case <-check.done:
+			case <-ctx.Done():
+				return
+			}
+			if !check.result.healthy || check.result.err != nil {
+				return
+			}
+			wait := time.NewTimer(time.Until(started.Add(headStart)))
+			defer wait.Stop()
+			select {
+			case <-wait.C:
+				ready <- id
+			case <-ctx.Done():
+			}
+		}()
+	}
+	var stages autoPlayChecks // of the saved copies
+	type outcome struct {
+		index   int
+		payload []byte
+		err     error
+	}
+	// Of several saved copies, one can be ready but held back for a better
+	// one that is still checked. It counts as ready.
+	held, heldCheck := -1, validation{}
+	savedCtx := context.WithValue(ctx, savedSeriesKey{}, &savedSeriesChecks{
+		stages: &stages,
+		waiting: func(i int, v validation) {
+			if held < 0 || i < held {
+				held, heldCheck = i, v
+			}
+		},
+	})
+	settled := make(chan outcome, 1)
+	go func() {
+		i, payload, err := s.validateCandidates(savedCtx, matched, &pass.trace, 0)
+		settled <- outcome{i, payload, err}
+	}()
+	var out outcome
+	defer func() {
+		var winner *core.StagedHealth
+		if out.err == nil && out.index >= 0 {
+			winner = pass.trace.Candidates[matched[out.index].trace].stagedHealth
+		}
+		stages.cancelLosingStages(winner)
+	}()
+	first := ""
+	select {
+	case out = <-settled:
+	case first = <-ready:
+		tie := time.NewTimer(tieGrace)
+		defer tie.Stop()
+		select {
+		case out = <-settled:
+		case <-tie.C:
+			overtake()
+			if out = <-settled; (out.err != nil || out.index < 0) && held >= 0 {
+				out = outcome{index: held, payload: heldCheck.nzb}
+				s.noteWinner(pass.ctx, matched[held], heldCheck)
+			}
+		}
+		// Of several ready copies, take the one Auto ranks first.
+		others := map[string]bool{first: true}
+		for len(ready) > 0 {
+			others[<-ready] = true
+		}
+		for _, i := range leaders {
+			if id := pass.candidates[i].rel.ID; others[id] {
+				first = id
+				break
+			}
+		}
+	}
+	if out.err == nil && out.index >= 0 {
+		return out.index, out.payload, nil
+	}
+	if first != "" && pass.ctx.Err() == nil {
+		var lead, rest, last []candidate
+		for _, c := range pass.candidates {
+			switch {
+			case c.rel.ID == first:
+				lead = append(lead, c)
+			case saved(c):
+				last = append(last, c)
+			default:
+				rest = append(rest, c)
+			}
+		}
+		pass.candidates = slices.Concat(lead, rest, last)
+	}
+	return -1, nil, out.err
 }

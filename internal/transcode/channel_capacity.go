@@ -48,15 +48,20 @@ type ChannelGrant struct {
 	released bool
 
 	// Guarded by the manager.
-	slot     *transcodeSlot
-	slotDone func() // releases slot and what was taken with it
-	extra    bool
+	slot      *transcodeSlot
+	slotDone  func() // releases slot and what was taken with it
+	extra     bool
+	conceding bool // its encoder was asked to stop for playback
+	concede   chan struct{}
 }
 
 // Yielded is closed when optional work must be given up. The holder either
 // calls Replace with baseline work or stops its encoder and calls Release. Read
 // it again after every Replace.
 func (g *ChannelGrant) Yielded() <-chan struct{} {
+	if g.m == nil {
+		return nil
+	}
 	l := g.m.channels
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -70,19 +75,40 @@ func (g *ChannelGrant) yieldLocked() {
 	}
 }
 
-// SetExtra marks an encoder whose viewers another running rendition could take
-// over. Only such an encoder gives its slot to playback; every other one stands
-// in for a baseline rendition that would hold a slot anyway.
+// SetExtra marks an encoder whose viewers another running rendition can take
+// over without a change of size. Only such an encoder gives its slot to playback.
 func (g *ChannelGrant) SetExtra(extra bool) {
+	if g.m == nil {
+		return
+	}
 	g.m.mu.Lock()
+	if extra && !g.extra {
+		g.m.notifySlotsLocked() // playback may be waiting for one
+	}
 	g.extra = extra
+	if !extra && g.conceding {
+		// Its viewers lost the encoder they were to go to.
+		g.conceding, g.concede = false, make(chan struct{})
+	}
 	g.m.mu.Unlock()
+}
+
+// Conceded is closed when playback needs this extra encoder's slot. The holder
+// moves its viewers, stops the encoder and calls Release, or calls SetExtra(false)
+// if they can no longer move. Read it again after every SetExtra.
+func (g *ChannelGrant) Conceded() <-chan struct{} {
+	if g.m == nil {
+		return nil
+	}
+	g.m.mu.Lock()
+	defer g.m.mu.Unlock()
+	return g.concede
 }
 
 // Release returns the reservation. Call it once the encoder has exited; later
 // calls do nothing.
 func (g *ChannelGrant) Release() {
-	if g == nil {
+	if g == nil || g.m == nil {
 		return
 	}
 	l := g.m.channels
@@ -108,6 +134,9 @@ func (g *ChannelGrant) Release() {
 // must have exited. Baseline work always succeeds. Optional work never waits
 // and never displaces anything; when refused, the previous reservation stands.
 func (g *ChannelGrant) Replace(work ChannelWork) error {
+	if g.m == nil {
+		return nil
+	}
 	l := g.m.channels
 	hardware := g.m.channelEncoderHardware(work.Codec)
 	l.mu.Lock()
@@ -115,13 +144,9 @@ func (g *ChannelGrant) Replace(work ChannelWork) error {
 	if g.released {
 		return errors.New("transcode: the channel reservation was released")
 	}
-	cores := work.cores(hardware)
+	cores := l.cost() * work.cores(hardware)
 	if work.Kind == ChannelWorkOptional {
-		held := g.cores
-		if g.yielding {
-			held = 0
-		}
-		if !l.optionalFitsLocked(work, cores-held, hardware) {
+		if !l.optionalFitsLocked(work, cores-g.cores, hardware) {
 			return ErrNoChannelCapacity
 		}
 	}
@@ -144,7 +169,7 @@ func (g *ChannelGrant) setRoute(hardware bool) {
 	if g.released || g.hardware == hardware {
 		return
 	}
-	g.hardware, g.cores = hardware, g.work.cores(hardware)
+	g.hardware, g.cores = hardware, l.cost()*g.work.cores(hardware)
 	l.relieveLocked()
 }
 
@@ -157,10 +182,10 @@ func (m *Manager) channelEncoderHardware(codec string) bool {
 // encoder limit is applied when the encoder starts.
 func (m *Manager) ReserveChannelWork(work ChannelWork) (*ChannelGrant, error) {
 	hardware := m.channelEncoderHardware(work.Codec)
-	g := &ChannelGrant{m: m, work: work, hardware: hardware, cores: work.cores(hardware), yield: make(chan struct{})}
 	l := m.channels
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	g := &ChannelGrant{m: m, work: work, hardware: hardware, cores: l.cost() * work.cores(hardware), yield: make(chan struct{}), concede: make(chan struct{})}
 	if work.Kind == ChannelWorkOptional && !l.optionalFitsLocked(work, g.cores, hardware) {
 		return nil, ErrNoChannelCapacity
 	}
@@ -187,24 +212,32 @@ func (m *Manager) watchChannelGrants() {
 	}
 }
 
-// yieldChannelSlotLocked gives playback the slot of an optional encoder whose
-// viewers can move to a rendition that is already running. The slot changes
-// hands at once; the encoder stops at its next segment.
-func (m *Manager) yieldChannelSlotLocked() bool {
+// concedeChannelSlotLocked stops one encoder whose viewers another can take over,
+// for playback waiting at the limit. The slot is free only once that encoder has
+// exited, so the limit counts real encoders throughout.
+func (m *Manager) concedeChannelSlotLocked() {
 	l := m.channels
 	if l == nil {
-		return false
+		return
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	var extra *ChannelGrant
 	for g := range l.grants {
-		if g.work.Kind == ChannelWorkOptional && g.extra && g.slot != nil && !g.slot.released {
-			g.yieldLocked()
-			m.releaseSlotLocked(g.slot)
-			return true
+		if g.slot == nil || g.slot.released {
+			continue
+		}
+		if g.conceding {
+			return // one is already on its way
+		}
+		if g.extra {
+			extra = g
 		}
 	}
-	return false
+	if extra != nil {
+		extra.conceding = true
+		close(extra.concede)
+	}
 }
 
 // acquireChannelSlot takes an encoder's viewer slot, or keeps the one its grant
@@ -225,7 +258,21 @@ func (m *Manager) acquireChannelSlot(ctx context.Context, r EncoderRequest) (con
 		return ctx, slot, release, err
 	}
 	m.mu.Lock()
+	// A slot that playback took still owes what was acquired with it.
+	previous := g.slotDone
 	g.slot, g.slotDone = slot, release
 	m.mu.Unlock()
+	if previous != nil {
+		previous()
+	}
 	return ctx, slot, func() {}, nil
+}
+
+// chargeChannelEncoder counts an encoder that was started without a grant. Its
+// slot stays with the encoder.
+func (m *Manager) chargeChannelEncoder(r EncoderRequest) *ChannelGrant {
+	_, height := outputSize(r.Source.Width, r.Source.Height, r.Decision.MaxHeight)
+	g, _ := m.ReserveChannelWork(ChannelWork{Kind: ChannelWorkBaseline, Codec: r.Decision.VideoCodec, Height: height,
+		WorkingHeight: r.Source.Height, FPSNum: r.Source.FPSNum, FPSDen: r.Source.FPSDen})
+	return g
 }

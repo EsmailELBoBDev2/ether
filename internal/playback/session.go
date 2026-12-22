@@ -21,18 +21,20 @@ import (
 
 // identity is what makes two Prepare calls the same playback.
 type identity struct {
-	userID           int64
-	clientID         string
-	key              core.RatingKey
-	surface          string
-	variant          string
-	exact            bool
-	staticRead       bool
-	discNavigation   bool
-	automaticVersion bool
-	replacement      bool // staged Auto source while the current delivery is still open
-	versionHandover  bool // capacity reservation for a switch ready to commit
-	decisionHead     bool // a capability probe cannot supply a viewing reservation
+	userID                 int64
+	clientID               string
+	key                    core.RatingKey
+	surface                string
+	variant                string
+	exact                  bool
+	staticRead             bool
+	discNavigation         bool
+	automaticVersion       bool
+	replacement            bool   // staged Auto source while the current delivery is still open
+	versionHandover        bool   // capacity reservation for a switch ready to commit
+	decisionHead           bool   // a capability probe cannot supply a viewing reservation
+	broadcastPreloadHeight int    // separate ordinary, SDR preload and UHD preload sources
+	broadcastReadyRelease  string // a ready UHD opening can only reuse its exact release
 }
 
 type probeRangeReads struct {
@@ -47,7 +49,6 @@ type probeRangeReadsKey struct{}
 // generation; the old one is retired and closed once in-flight reads end.
 type generation struct {
 	startupMediaServed bool // guarded by sess.mu
-	channelUpgrade     atomic.Pointer[channelUpgrade]
 
 	startupProbeProgress atomic.Pointer[core.SourceProgress]
 	probeRangeReads      atomic.Pointer[probeRangeReads]

@@ -244,6 +244,9 @@ func (m *Manager) waitViewerSlotLocked(ctx context.Context, retired <-chan struc
 		if !wait {
 			return m.encoderCapacityErrorLocked()
 		}
+		if m.slotViewers.Front() == turn {
+			m.concedeChannelSlotLocked()
+		}
 		m.waitSlotChangeLocked(ctx, retired)
 	}
 }
@@ -254,8 +257,6 @@ func (m *Manager) viewerSlotAvailableLocked(group, except string) bool {
 		for m.transcodeFullLocked(group, except) && m.preemptBackgroundLocked() {
 		}
 		for m.transcodeFullLocked(group, except) && m.preemptRemoteLocked() {
-		}
-		for m.transcodeFullLocked(group, except) && m.yieldChannelSlotLocked() {
 		}
 	}
 	return !m.transcodeFullLocked(group, except)
@@ -380,7 +381,7 @@ func (m *Manager) EncodingCount() int {
 func (m *Manager) VideoEncoderLimit() int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.cfg.MaxTranscodes
+	return m.encoderLimitLocked()
 }
 
 // VideoEncoderBusy is advisory for source selection. Admission checks the
@@ -434,7 +435,7 @@ func (s *Session) reserveMediaRunLocked(ctx context.Context, sequence, segment i
 		}
 		if !wait || bounded.Err() != nil {
 			err := fmt.Errorf("adaptive encoder admission (limit=%d, queued viewers=%d): %w",
-				m.cfg.MaxTranscodes, m.slotViewers.Len(), m.encoderCapacityErrorLocked())
+				m.encoderLimitLocked(), m.slotViewers.Len(), m.encoderCapacityErrorLocked())
 			m.mu.Unlock()
 			return err
 		}

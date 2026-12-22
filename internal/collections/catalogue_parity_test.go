@@ -49,7 +49,8 @@ var unboundedTemplates = map[string]string{
 // warm medians before and after retiring their indexes were 0.013–0.877 ms
 // and 3.196–4.851 ms with sqlite_stat1, and 0.012–0.967 ms and 3.384–4.594 ms
 // without it. The slowest first read after retirement was 11.447 ms. Keep
-// checking candidate growth and result parity for these templates.
+// checking candidate growth and result parity for these templates. SQLite only,
+// and only as long as they walk.
 var browsableWalkTemplates = map[string]bool{
 	"language in is":                 true,
 	"contentRating is pg+r":          true,
@@ -295,9 +296,11 @@ func TestCatalogueFilterParity(t *testing.T) {
 	templates := parityTemplates()
 	rows := map[string][]parityRow{}
 	scales := []int{1, 10}
+	var dialect store.Dialect
 	for _, scale := range scales {
 		ctx := t.Context()
 		db := store.OpenTest(t)
+		dialect = store.DialectOf(db)
 		clock := now
 		cat, err := catalog.New(db, nil, config.Catalog{}, nil, catalog.WithNow(func() time.Time { return clock }))
 		if err != nil {
@@ -405,7 +408,10 @@ func TestCatalogueFilterParity(t *testing.T) {
 		walks := r[1].walks && r[1].kept <= 10*max(r[0].kept, 1)/2
 		fmt.Fprintf(&report, "| %s | %s | %d/%d | %d/%d | %.1f | %.1f | %v | %v | %s |\n", tpl.name, kind, r[0].kept, r[0].scanned, r[1].kept, r[1].scanned, over(r[0]), over(r[1]), grows, r[1].walks, r[1].plan)
 		reason, listed := unboundedTemplates[tpl.name]
-		allowWalk := r[1].bounded && browsableWalkTemplates[tpl.name]
+		allowWalk := dialect == store.SQLite && r[1].bounded && browsableWalkTemplates[tpl.name]
+		if allowWalk && !walks {
+			t.Errorf("%s: allowed to visit every title but no longer does; take it off the list", tpl.name)
+		}
 		switch {
 		case grows && !listed:
 			t.Errorf("%s: the read grows with the catalogue (%d of %d titles read at 10x for %d matches)", tpl.name, r[1].scanned, r[1].catalogue, r[1].kept)

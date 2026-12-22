@@ -210,7 +210,9 @@ func ServeOnlineWork(ctx context.Context, db *sql.DB, report func(key string, er
 	if !resumeOnlineSources(ctx, db, report) {
 		return
 	}
+	gate := gateOfDB(ctx, db)
 	for ctx.Err() == nil {
+		gate.awaitSchemaGap(ctx)
 		key, step, wait := w.take(time.Now(), false)
 		if step == nil {
 			if wait <= 0 {

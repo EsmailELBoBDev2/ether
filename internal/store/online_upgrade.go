@@ -134,6 +134,8 @@ type onlineUpgrade struct {
 	mu           sync.Mutex
 	steps        []*onlineStep
 	repairs      []*onlineRepair
+	ungrouped    bool // a group of indexes failed (groupTurn)
+	reloaded     bool // connections were told to read the new statistics
 	working      string
 	workingSince time.Time
 }
@@ -496,7 +498,8 @@ func applySQLiteMigration(ctx context.Context, tx *sql.Tx, m migration) error {
 
 // forgetOnlineProgress removes what an online upgrade that stopped needed to go
 // on after a restart and this open made needless: the marks of migrations it
-// applied, and the side files when it applied all of them (complete).
+// applied and, when it applied all of them (complete), the tables a rebuild
+// left and the side files.
 func forgetOnlineProgress(ctx context.Context, db *sql.DB, path string, complete bool) error {
 	if exists, err := sqliteTableExists(ctx, db, "schema_migration_progress"); err != nil {
 		return err
@@ -507,6 +510,15 @@ func forgetOnlineProgress(ctx context.Context, db *sql.DB, path string, complete
 	}
 	if !complete {
 		return nil
+	}
+	tables, err := swapTables(ctx, db)
+	if err != nil {
+		return err
+	}
+	for _, table := range tables {
+		if _, err := db.ExecContext(ctx, `DROP TABLE IF EXISTS `+quoteIdent(newTableSwap(table).retired)); err != nil {
+			return err
+		}
 	}
 	return removeSideFiles(ctx, db, path)
 }
@@ -957,6 +969,16 @@ func (p *onlineUpgrade) resume(db *sql.DB) {
 			return runOnlineStep(ctx, db, p.drainRepair)
 		})
 	}
+	p.mu.Lock()
+	reload := !p.reloaded && !slices.ContainsFunc(p.steps, func(s *onlineStep) bool { return !s.finished })
+	p.reloaded = p.reloaded || reload
+	p.mu.Unlock()
+	if reload {
+		// Once, not after each step: it changes the schema (schema_group.go).
+		SubmitOnlineWork(db, onlineUpgradeWork+" statistics", func(ctx context.Context, tx *sql.Tx) (bool, error) {
+			return true, reloadSQLiteChunkStatistics(ctx, tx)
+		})
+	}
 }
 
 // work is the unit of online work of one step. A turn of it is one chunk of a
@@ -1249,6 +1271,9 @@ func (p *onlineUpgrade) indexTurn(ctx context.Context, db *sql.DB, s *onlineStep
 		return true, nil
 	}
 	op := s.ops[next]
+	if ran, err := p.groupTurn(ctx, db); err != nil || ran {
+		return false, err
+	}
 	p.mu.Lock()
 	repeated := s.ran == op.name
 	if s.op == nil || s.op.name != op.name {

@@ -44,15 +44,15 @@ func init() {
 			}})
 		}
 	}
-	// The SQLite tier migration rebuilds catalog_titles beside itself and
-	// gives its indexes their names back during cleanup.
+	// The SQLite tier migration copies catalog_titles beside itself with the
+	// indexes it has when the copy begins.
 	store.RegisterIndexRule(store.SQLite, store.IndexRule{Tables: []string{"catalog_titles", "catalog_titles_keep"}, Expected: func(ctx context.Context, q store.Querier) (bool, error) {
 		indexes, err := catalogMeta(ctx, q, tierMetaIndex)
 		if err != nil || indexes == "" {
 			return err == nil, err
 		}
 		phase, err := catalogMeta(ctx, q, tierMetaPhase)
-		return phase == "swept", err
+		return phase == "cleanup" || phase == "orphans" || phase == "swept", err
 	}})
 	// The stored search lexicon builds these when its backfill finishes
 	// (finishPostgresStoredLexicon).

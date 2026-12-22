@@ -268,23 +268,19 @@ func buildIndexTurnIf(ctx context.Context, db *sql.DB, index SQLiteIndex, wanted
 	}
 	gate := gateOfDB(ctx, db)
 	if gate != nil {
-		// A swap under way, and the table it retired, are finished first,
-		// whatever they build.
-		w := newTableSwap(table)
-		for _, part := range []string{w.swap, w.retired} {
-			exists, err := sqliteTableExists(ctx, db, part)
-			if err != nil {
+		// A swap under way is finished first, whatever it builds.
+		copying, err := sqliteTableExists(ctx, db, newTableSwap(table).swap)
+		if err != nil {
+			return false, false, err
+		}
+		if copying {
+			if uniqueIndexDDL(index.DDL) {
+				// It is built in place once the swap is done.
+				_, err := gate.swapTurn(ctx, db, table, nil)
 				return false, false, err
 			}
-			if exists {
-				if uniqueIndexDDL(index.DDL) {
-					// It is built in place once the swap is done.
-					_, err := gate.swapTurn(ctx, db, table, nil)
-					return false, false, err
-				}
-				done, err := gate.swapTurn(withIndexWanted(ctx, wanted), db, table, &index)
-				return done, false, err
-			}
+			done, err := gate.swapTurn(withIndexWanted(ctx, wanted), db, table, &index)
+			return done, false, err
 		}
 	}
 	if wanted != nil {

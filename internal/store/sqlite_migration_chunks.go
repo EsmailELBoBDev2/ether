@@ -130,9 +130,9 @@ func migrateSQLiteChunkTx(ctx context.Context, tx *sql.Tx, m migration, online b
 			if err := analyseNewIndexes(ctx, tx); err != nil {
 				return false, err
 			}
-		}
-		if err := reloadSQLiteChunkStatistics(ctx, tx); err != nil {
-			return false, err
+			if err := reloadSQLiteChunkStatistics(ctx, tx); err != nil {
+				return false, err
+			}
 		}
 	case next == cursor:
 		return false, fmt.Errorf("chunk did not advance its cursor")

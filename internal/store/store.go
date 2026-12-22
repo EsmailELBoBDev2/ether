@@ -1000,7 +1000,7 @@ func migrateSQLitePlan(ctx context.Context, db *sql.DB, log *slog.Logger, progre
 		pending = append(pending, m)
 	}
 	if len(pending) != 0 {
-		for _, settle := range sqliteSettles {
+		for _, settle := range append([]func(context.Context, *sql.DB) error{settleTableSwaps}, sqliteSettles...) {
 			if err := settle(ctx, db); err != nil {
 				return err
 			}

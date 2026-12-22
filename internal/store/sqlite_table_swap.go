@@ -65,6 +65,10 @@ const swapBatch = 5000
 // swapIndexSuffix ends the name an index of the table has on the copy.
 const swapIndexSuffix = "__swap"
 
+// retiredIndexSuffix ends the name an index of the old table gets when the
+// copy takes its place.
+const retiredIndexSuffix = "__retired"
+
 // swapDiskFactor is how much free space a swap wants, in multiples of the
 // table and its indexes: the copy, and the WAL that carries it.
 const swapDiskFactor = 2
@@ -1064,7 +1068,7 @@ func (w tableSwap) renameIndexes(ctx context.Context, tx *sql.Tx, plan swapPlan)
 		if err := tx.QueryRowContext(ctx, `SELECT sql FROM main.sqlite_schema WHERE type='index' AND name=?`, k.Name).Scan(&current); err != nil {
 			return fmt.Errorf("index %s: %w", k.Name, err)
 		}
-		retiredName := k.Name + "__retired"
+		retiredName := k.Name + retiredIndexSuffix
 		retiredSQL, err := renameIndexSQL(current, retiredName, "")
 		if err != nil {
 			return err
@@ -1260,18 +1264,8 @@ func (w tableSwap) dropCopy(ctx context.Context, tx *sql.Tx, retire bool) error 
 		_, err := tx.ExecContext(ctx, `DROP TABLE `+quoteIdent(w.swap))
 		return err
 	}
-	// The indexes the copy adds have their final names already, which the
-	// migrations that want them look for: free those names now.
-	built, err := ownIndexes(ctx, tx, w.swap)
-	if err != nil {
+	if err := freeIndexNames(ctx, tx, w.swap); err != nil {
 		return err
-	}
-	for _, index := range built {
-		if !strings.HasSuffix(index.name, swapIndexSuffix) {
-			if _, err := tx.ExecContext(ctx, `DROP INDEX `+quoteIdent(index.name)); err != nil {
-				return err
-			}
-		}
 	}
 	restore, err := legacyAlterTable(ctx, tx)
 	if err != nil {
@@ -1304,6 +1298,55 @@ func legacyAlterTable(ctx context.Context, tx *sql.Tx) (restore func() error, er
 	}, nil
 }
 
+// freeIndexNames gives every index of a table on its way out a name that no
+// other wants. The indexes a copy adds have their final names, and a migration
+// takes the name for the index. Nothing is read or built for it.
+func freeIndexNames(ctx context.Context, tx *sql.Tx, table string) error {
+	indexes, err := ownIndexes(ctx, tx, table)
+	if err != nil {
+		return err
+	}
+	var renames []SQLiteIndexRename
+	for _, index := range indexes {
+		if strings.HasSuffix(index.name, swapIndexSuffix) || strings.HasSuffix(index.name, retiredIndexSuffix) {
+			continue
+		}
+		name := index.name + swapIndexSuffix
+		statement, err := renameIndexSQL(index.sql, name, "")
+		if err != nil {
+			return err
+		}
+		renames = append(renames, SQLiteIndexRename{From: index.name, To: name, SQL: statement})
+	}
+	return RenameSQLiteIndexes(ctx, tx, renames)
+}
+
+// settleTableSwaps gives up every swap that a release before this one left,
+// whatever it had come to, before the first migration of this one: no migration
+// finds an index on a table that is going away. What is left of each is a
+// retired table, which online work drops (resumeSwaps).
+func settleTableSwaps(ctx context.Context, db *sql.DB) error {
+	tables, err := swapTables(ctx, db)
+	if err != nil || len(tables) == 0 {
+		return err
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, table := range tables {
+		w := newTableSwap(table)
+		if err := w.dropCopy(ctx, tx, true); err != nil {
+			return fmt.Errorf("give up the rebuild of %s: %w", table, err)
+		}
+		if err := freeIndexNames(ctx, tx, w.retired); err != nil {
+			return fmt.Errorf("give up the rebuild of %s: %w", table, err)
+		}
+	}
+	return tx.Commit()
+}
+
 // retireUnit is the unit of online work that empties and drops the retired
 // table after a swap.
 func (w tableSwap) retireUnit(ctx context.Context, db *sql.DB) (bool, error) {
@@ -1317,34 +1360,10 @@ func (w tableSwap) retireUnit(ctx context.Context, db *sql.DB) (bool, error) {
 	return retireBatch(ctx, db, w.retired)
 }
 
-// retireBatch takes the next turn toward dropping a table being retired: one
-// of its indexes, or, when none is left, the table. Dropping frees pages and
-// reads them to do so, so they are read first, holding nothing. It reports
-// whether the table is gone. The retired table has no triggers.
+// retireBatch takes the next turn toward dropping a table being retired, which
+// has no triggers, and reports whether it is gone.
 func retireBatch(ctx context.Context, db *sql.DB, table string) (bool, error) {
-	exists, err := sqliteTableExists(ctx, db, table)
-	if err != nil || !exists {
-		return err == nil, err
-	}
-	var index sql.NullString
-	if err := db.QueryRowContext(ctx, `SELECT MIN(name) FROM main.sqlite_schema WHERE type='index' AND tbl_name=? AND sql IS NOT NULL`, table).Scan(&index); err != nil {
-		return false, err
-	}
-	read, drop := `NOT INDEXED`, `DROP TABLE IF EXISTS `+quoteIdent(table)
-	if index.Valid {
-		read, drop = "", `DROP INDEX IF EXISTS `+quoteIdent(index.String)
-	}
-	var rows int64
-	if read != "" {
-		if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+quoteIdent(table)+` `+read).Scan(&rows); err != nil {
-			return false, err
-		}
-	}
-	_, err = runOnlineStep(ctx, db, func(ctx context.Context, tx *sql.Tx) (bool, error) {
-		_, err := tx.ExecContext(ctx, drop)
-		return true, err
-	})
-	return err == nil && !index.Valid, err
+	return DropSQLiteTablesTurn(ctx, db, table)
 }
 
 // swapTables lists the tables a swap is under way for or has retired a

@@ -128,10 +128,18 @@ func runChunkTxOn(ctx context.Context, db *sql.DB, on chunkBeginner, write func(
 		return func() error {
 			defer release()
 			defer tx.Rollback()
+			changed, committed := gate.watchSchema(ctx, tx)
 			if err := write(tx); err != nil {
 				return err
 			}
-			return tx.Commit()
+			if err := changed(); err != nil {
+				return err
+			}
+			if err := tx.Commit(); err != nil {
+				return err
+			}
+			committed()
+			return nil
 		}()
 	}
 }

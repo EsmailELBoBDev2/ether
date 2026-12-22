@@ -833,8 +833,9 @@ func TestIndexSwapCompletesUnderSteadyWriter(t *testing.T) {
 }
 
 // A server killed in the middle of the copy, its WAL and connections left
-// as they were, continues the copy from its cursor when it starts again.
-func TestIndexSwapResumesAfterKillMidCopy(t *testing.T) {
+// as they were, gives the copy up when it starts again: no index of it has a
+// name that the upgrade looks for, and the upgrade begins a new one.
+func TestIndexSwapStartsOverAfterKillMidCopy(t *testing.T) {
 	ctx := context.Background()
 	path := swapSteadyRegistry(t)
 	released := copyReleased(t, path)
@@ -848,7 +849,6 @@ func TestIndexSwapResumesAfterKillMidCopy(t *testing.T) {
 	t.Cleanup(func() { killed.Close() })
 	SwapEveryTable(ctx, killed)
 	resumeOnline(t, killed)
-	var cursor int64
 	n := 0
 	for {
 		if key, err := onlineTurn(killed, time.Now()); key == "" || err != nil {
@@ -858,29 +858,26 @@ func TestIndexSwapResumesAfterKillMidCopy(t *testing.T) {
 		if err := swapSteadyWrite(ctx, killed, n); err != nil {
 			t.Fatal(err)
 		}
-		var copied, ok bool
-		if cursor, copied, ok = swapCursor(t, killed, "swapsteady"); ok && cursor > 0 && !copied {
+		if cursor, copied, ok := swapCursor(t, killed, "swapsteady"); ok && cursor > 0 && !copied {
 			break
 		}
 	}
-	copiedRows := onlineCount(t, killed, `SELECT COUNT(*) FROM swapsteady_swap`)
 	progress := OnlineUpgrade(ctx, killed).Step.Progress
 	if progress == nil || progress.RowsDone <= 0 || progress.SinceOpen {
 		t.Fatalf("the first committed copy turn did not report its progress: %+v", progress)
 	}
 
 	db := mustOpenOnline(t, path)
-	if got := onlineCount(t, db, `SELECT COUNT(*) FROM swapsteady_swap`); got != copiedRows {
-		t.Fatalf("the copy holds %d rows after the restart, %d before", got, copiedRows)
+	if _, _, ok := swapCursor(t, db, "swapsteady"); ok {
+		t.Fatal("the copy goes on after the restart")
 	}
-	if got, _, ok := swapCursor(t, db, "swapsteady"); !ok || got != cursor {
-		t.Fatalf("the cursor is %d after the restart, %d before", got, cursor)
+	if got := onlineCount(t, db, `SELECT COUNT(*) FROM sqlite_schema WHERE type='index' AND name='swapsteady_note'`); got != 0 {
+		t.Fatal("the copy still has the name of the new index")
 	}
+	SwapEveryTable(ctx, db)
 	resumeOnline(t, db)
-	follow := &monotonicCursor{t: t, db: db, table: "swapsteady", last: cursor, seen: true}
 	writes := n
-	drainOnline(t, db, func(turn int) {
-		follow.check(turn)
+	drainOnline(t, db, func(int) {
 		writes++
 		if err := swapSteadyWrite(ctx, db, writes); err != nil {
 			t.Fatal(err)
@@ -888,14 +885,6 @@ func TestIndexSwapResumesAfterKillMidCopy(t *testing.T) {
 	})
 	if status := OnlineUpgrade(ctx, db); status.Pending() || status.Done != 1 {
 		t.Fatalf("the upgrade ended at %+v", status)
-	}
-	if follow.stalled != 0 {
-		t.Errorf("%d copy turns after the restart did not move the cursor", follow.stalled)
-	}
-	// The copy continued from its cursor: follow saw it start there and
-	// never move back, as it would for a copy begun again.
-	if follow.turns == 0 {
-		t.Error("no copy turn ran after the restart")
 	}
 	wantApplied(t, db, "swapsteady", 2, true)
 	wantSameRows(t, db, "swapsteady", "swapsteady_shadow", "id, ext, grp, score, note")

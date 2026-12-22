@@ -145,6 +145,7 @@ func (l *broadcastLease) limitTo(kbps int, step pictureStep) bool {
 	if step != (pictureStep{}) && (step.height != r.own.height || step.kbps != r.own.kbps) {
 		return false
 	}
+	l.startBefore = nextSegment(r)
 	b.unlimitLocked(r, l.limit)
 	l.limit, l.fromSet = kbps, kbps >= r.own.kbps // decided again for a viewer who has seen nothing
 	b.limitLocked(r, kbps)

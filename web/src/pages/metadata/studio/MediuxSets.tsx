@@ -1,4 +1,13 @@
-import { Badge, Button, Checkbox, Spinner, Switch, Textarea, cn } from "@braedonsaunders/appkit-ui";
+import {
+  Badge,
+  Button,
+  Checkbox,
+  Select,
+  Spinner,
+  Switch,
+  Textarea,
+  cn,
+} from "@braedonsaunders/appkit-ui";
 import { AlertTriangle, ArrowLeft, RotateCcw, Search } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -639,21 +648,23 @@ export function MediuxSets({
 
       <div hidden={detailOpen} className="space-y-3">
         <ArtworkGalleryFilters className="min-w-0 flex-nowrap gap-2">
-          <label htmlFor={`${filterId}-kind`} className="sr-only sm:hidden">
-            {t("Artwork type")}
-          </label>
-          <select
-            id={`${filterId}-kind`}
-            value={galleryKind}
-            onChange={(event) => setGalleryKind(event.currentTarget.value as GalleryKind)}
-            className="h-9 max-w-[50%] shrink-0 rounded-lg border border-border bg-surface px-2 text-sm text-fg focus-visible:ring-2 focus-visible:ring-ring/50 sm:hidden"
-          >
-            {galleryKinds.map((kind) => (
-              <option key={kind} value={kind}>
-                {galleryLabel(kind)}
-              </option>
-            ))}
-          </select>
+          <div className="w-1/2 min-w-0 shrink-0 sm:hidden">
+            <Select
+              id={`${filterId}-kind`}
+              aria-label={t("Artwork type")}
+              sheetTitle={t("Artwork type")}
+              value={galleryKind}
+              onChange={(event) => setGalleryKind(event.currentTarget.value as GalleryKind)}
+              searchable={false}
+              triggerClassName="h-9"
+            >
+              {galleryKinds.map((kind) => (
+                <option key={kind} value={kind}>
+                  {galleryLabel(kind)}
+                </option>
+              ))}
+            </Select>
+          </div>
           <ArtworkGalleryFilters
             label={t("Artwork type")}
             className="app-scroll hidden min-w-0 flex-initial flex-nowrap overflow-x-auto p-0.5 sm:flex [&_button]:shrink-0 [&_button]:whitespace-nowrap"

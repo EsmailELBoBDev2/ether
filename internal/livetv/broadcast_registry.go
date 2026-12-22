@@ -40,6 +40,8 @@ type broadcastLease struct {
 	joined            bool
 	reusedRendition   bool
 	discardWhenUnused bool
+	limit             int   // the viewer's bitrate limit on a shared picture; 0 for none
+	from              int64 // first segment within it
 }
 
 func (r *broadcastRegistry) hasActive() bool {
@@ -171,11 +173,21 @@ func (r *broadcastRegistry) acquireOutput(ctx context.Context, key broadcastKey,
 		}
 		return nil, err
 	}
-	b.logger.Debug("broadcast viewer attached", "running", running, "rendition", id)
-	return &broadcastLease{
-		registry: r, broadcast: b, rendition: id, height: decision.MaxHeight, audioEffects: decision.AppliedAudioEffects(),
+	b.logger.Debug("broadcast viewer attached", "running", running, "rendition", rendition.id, "requested", id)
+	lease := &broadcastLease{
+		registry: r, broadcast: b, rendition: rendition.id, height: decision.MaxHeight, audioEffects: decision.AppliedAudioEffects(),
 		attached: rendition, joined: running, reusedRendition: reused, discardWhenUnused: key.recoveryID != "",
-	}, nil
+	}
+	if b.shared() && len(caps) > 0 {
+		lease.height, lease.limit = rendition.own.height, caps[0].MaxBitrateKbps
+		if lease.limit > 0 && lease.limit < rendition.own.kbps {
+			if lease.from, err = b.awaitLimit(ctx, rendition, lease.limit); err != nil {
+				lease.close()
+				return nil, err
+			}
+		}
+	}
+	return lease, nil
 }
 func (l *broadcastLease) output() (transcode.SegmentIndex, error) {
 	return l.renditionOutput(true)
@@ -204,14 +216,20 @@ func (l *broadcastLease) renditionOutput(allowFallback bool) (transcode.SegmentI
 		if r.audioEffects != l.audioEffects || (l.height > 0 && r.height > l.height) {
 			continue
 		}
-		if fallback == nil || r.height < fallback.height {
+		if b.shared() {
+			// Only the same size, within the limit. Anything else joins again.
+			if h, _ := r.headingLocked(); r.height != l.height || l.limit > 0 && h.kbps > l.limit || r.change != nil && r.now.kbps > h.kbps {
+				continue
+			}
+		}
+		if fallback == nil || r.height < fallback.height || r.height == fallback.height && r.kbps > fallback.kbps {
 			fallback = r
 		}
 	}
 	if fallback == nil {
 		return nil, core.ErrNotAvailable
 	}
-	fallback.viewers++
+	b.watchLocked(fallback, l.limit)
 	l.rendition = fallback.id
 	l.attached = fallback
 	return fallback.encoder.Segments(), nil
@@ -221,7 +239,7 @@ func (l *broadcastLease) close() {
 		l.once.Do(func() {
 			l.mu.Lock()
 			l.closed = true
-			l.broadcast.releaseRendition(l.rendition, l.attached)
+			l.broadcast.releaseRendition(l.rendition, l.attached, l.limit)
 			l.mu.Unlock()
 			if l.registry != nil && (l.broadcast.providerBacked || l.discardWhenUnused) {
 				l.registry.discardCold(l.broadcast)

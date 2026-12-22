@@ -1,6 +1,7 @@
 package livetv
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -417,6 +418,14 @@ func (p *providerBroadcastPlanner) screen(time.Time) broadcastPlan {
 func (s *Service) screenPlan(c Channel, runner transcode.ContinuousRunner, format transcode.RawFormat) broadcastPlan {
 	return s.signalPlan(c, "reconnecting", "", format)
 }
+
+var (
+	// errUHDStart marks a tune that was starting a new 4K output.
+	errUHDStart = errors.New("live TV: 4K channel did not start")
+	// errUHDEncoder marks a 4K encoder this server could not run.
+	errUHDEncoder = errors.New("live TV: 4K encoder did not start")
+)
+
 func (s *Service) startBroadcast(ctx context.Context, ss *session) error {
 	return s.startBroadcastWithRelaySeed(ctx, ss, nil)
 }
@@ -426,6 +435,19 @@ func (s *Service) startBroadcastWithRelaySeed(ctx context.Context, ss *session, 
 		return err
 	}
 	failed, err := s.startBroadcastAttempt(ctx, ss, nil, relaySeed)
+	if errors.Is(err, errUHDStart) && ss.live(ctx) == nil {
+		// Whatever went wrong with 4K, this tune still gets its channel. Only an
+		// encoder that does not run says anything about the next one.
+		encoder := errors.Is(err, errUHDEncoder)
+		if encoder {
+			s.uhdFailed.Store(true)
+		}
+		s.sessionLog(ss).Warn("4K channel could not start; using 1080p", "reason", err, "until_restart", encoder)
+		ss.mu.Lock()
+		ss.noUHD = true
+		ss.mu.Unlock()
+		failed, err = s.startBroadcastAttempt(ctx, ss, nil, relaySeed)
+	}
 	if failed != nil && ss.live(ctx) == nil {
 		s.sessionLog(ss).Info("live broadcast retrying cold", "reason", err)
 		_, err = s.startBroadcastAttempt(ctx, ss, failed, relaySeed)
@@ -433,7 +455,7 @@ func (s *Service) startBroadcastWithRelaySeed(ctx context.Context, ss *session, 
 	return err
 }
 
-func (s *Service) startBroadcastAttempt(ctx context.Context, ss *session, failed *broadcast, relaySeed **steadyLink) (*broadcast, error) {
+func (s *Service) startBroadcastAttempt(ctx context.Context, ss *session, failed *broadcast, relaySeed **steadyLink) (_ *broadcast, startErr error) {
 	ss.mu.Lock()
 	c, user, caps, refused := ss.info.Channel, ss.user, ss.caps, ss.steadyRefused
 	initialTune, copyFirst := !ss.ready, ss.copyFirst
@@ -470,6 +492,8 @@ func (s *Service) startBroadcastAttempt(ctx context.Context, ss *session, failed
 	var outputHeight, bitrate int
 	var admitted *steadyAdmission
 	var picture libraryPicture
+	started := func() {}
+	defer func() { started() }()
 	var baseHeight, baseBitrate int
 	if c.Kind == "iptv" {
 		if refused != "" {
@@ -507,10 +531,26 @@ func (s *Service) startBroadcastAttempt(ctx context.Context, ss *session, failed
 		}
 		outputHeight, bitrate = steadyRendition(format, full, caps)
 	} else {
-		picture, format = s.libraryPictureFor(key)
-		outputHeight, bitrate = picture.rendition(caps)
-		baseHeight, baseBitrate = baselineRendition(picture.hardware, caps)
-		baseHeight = min(baseHeight, picture.height)
+		started = sync.OnceFunc(s.lockLibraryStart(key))
+		ss.mu.Lock()
+		noUHD := ss.noUHD
+		ss.mu.Unlock()
+		uhd := !noUHD && s.playsUHDChannel(caps)
+		picture, format = s.libraryPictureFor(key, uhd)
+		if picture.height > 1080 && picture.grant != nil {
+			defer func() {
+				if startErr != nil && ctx.Err() == nil {
+					startErr = fmt.Errorf("%w: %w", errUHDStart, startErr)
+				}
+			}()
+		}
+		if picture.height > 1080 && !uhd {
+			caps.MaxHeight = min(cmp.Or(caps.MaxHeight, 1080), 1080) // shares a smaller picture
+		}
+		step := picture.ladder().step(caps)
+		outputHeight, bitrate = step.height, step.kbps
+		base := picture.baseline().ladder().step(caps)
+		baseHeight, baseBitrate = base.height, base.kbps
 	}
 	var attrs []any
 	if admitted != nil {
@@ -537,12 +577,15 @@ func (s *Service) startBroadcastAttempt(ctx context.Context, ss *session, failed
 	}
 	launch := broadcastLaunch{channel: c, user: user, caps: caps, key: key, runner: runner, format: format, outputHeight: outputHeight, bitrate: bitrate, admitted: admitted, picture: picture, logAttrs: attrs}
 	lease, info, err := s.launchBroadcast(startCtx, ss, launch)
-	if errors.Is(err, transcode.ErrTooManyTranscodes) && baseBitrate > 0 && (outputHeight != baseHeight || bitrate != baseBitrate) {
-		// The better rendition needs an encoder of its own. Without one, share
-		// the baseline rendition instead of refusing the viewer.
+	if errors.Is(err, transcode.ErrTooManyTranscodes) && baseBitrate > 0 && (outputHeight != baseHeight || bitrate != baseBitrate) && s.broadcasts.running(key) == nil {
+		// The channel could not start with its better picture. Start the ordinary one.
 		launch.outputHeight, launch.bitrate = baseHeight, baseBitrate
+		// The first attempt returned its reservation with its output.
+		launch.picture = picture.baseline()
+		launch.format = s.libraryFormat(launch.picture)
 		lease, info, err = s.launchBroadcast(startCtx, ss, launch)
 	}
+	started()
 	if err != nil {
 		return nil, err
 	}
@@ -627,9 +670,12 @@ func (s *Service) awaitBroadcastStart(ctx context.Context, ss *session, lease *b
 		minSegments = browserOpeningSegments
 	}
 	cushionCtx := ctx
-	if lease.reusedRendition {
+	if index, err := lease.renditionOutput(false); err != nil {
+		return err
+	} else if _, playing := index.Latest(); lease.reusedRendition && playing {
 		// An existing rendition should already have an opening window.
 		// Give it one cut to recover without spending the cold startup budget.
+		// One that is still starting is waited for like the viewer who began it.
 		var cancel context.CancelFunc
 		cushionCtx, cancel = context.WithTimeout(ctx, broadcastSegment(lease)+time.Second)
 		defer cancel()
@@ -699,10 +745,13 @@ type broadcastLaunch struct {
 // closed otherwise.
 func (s *Service) launchBroadcast(ctx context.Context, ss *session, l broadcastLaunch) (*broadcastLease, core.MediaInfo, error) {
 	c, user, caps, key, runner, format, outputHeight, bitrate, admitted := l.channel, l.user, l.caps, l.key, l.runner, l.format, l.outputHeight, l.bitrate, l.admitted
-	consumed := false
+	consumed, granted := false, false
 	defer func() {
 		if admitted != nil && !consumed {
 			admitted.link.close(s)
+		}
+		if !granted {
+			l.picture.grant.Release()
 		}
 	}()
 	rate := float64(format.FPSNum) / float64(format.FPSDen)
@@ -715,7 +764,7 @@ func (s *Service) launchBroadcast(ctx context.Context, ss *session, l broadcastL
 	decision.Kind = core.DecisionTranscode
 	decision.VideoCopy = false
 	decision.AudioCopy = false
-	decision.VideoCodec = "h264"
+	decision.VideoCodec = pictureCodec(outputHeight)
 	decision.AudioCodec = "aac"
 	decision.AudioChannels = 2
 	decision.AudioSampleRate = 48000
@@ -727,7 +776,7 @@ func (s *Service) launchBroadcast(ctx context.Context, ss *session, l broadcastL
 	decision.BitrateKbps = bitrate
 	decision.Container = container
 
-	info := core.MediaInfo{Container: container, Streams: []core.StreamInfo{{Index: 0, Type: "video", Codec: "h264", Profile: "High", Width: outputHeight * 16 / 9, Height: outputHeight, FrameRate: rate}, {Index: 1, Type: "audio", Codec: "aac", Channels: 2, SampleRate: 48000}}}
+	info := core.MediaInfo{Container: container, Streams: []core.StreamInfo{{Index: 0, Type: "video", Codec: pictureCodec(outputHeight), Profile: pictureProfile(outputHeight), Width: outputHeight * 16 / 9, Height: outputHeight, FrameRate: rate}, {Index: 1, Type: "audio", Codec: "aac", Channels: 2, SampleRate: 48000}}}
 	// Resolve a shared catalogue source as the owner, then enforce every viewer's
 	// channel/title policy again at playlist and segment boundaries.
 	inputUser := user
@@ -778,7 +827,19 @@ func (s *Service) launchBroadcast(ctx context.Context, ss *session, l broadcastL
 		}
 		b.dvrCache = s.liveDVRCache()
 		b.providerBacked = c.Kind == "iptv"
-		if b.picture = l.picture; b.picture.height > 0 {
+		b.picture, b.pictureGrant, b.uhdFailed = l.picture, l.picture.grant, &s.uhdFailed
+		b.picture.grant = nil
+		if c.Kind == "virtual" && b.picture.height > 0 {
+			b.ladder = b.picture.ladder()
+		}
+		if reservation := b.pictureGrant; reservation != nil {
+			granted = true
+			context.AfterFunc(b.ctx, func() {
+				b.wg.Wait() // its encoders have exited
+				reservation.Release()
+			})
+		}
+		if b.picture.height > 0 {
 			budget, _ := s.continuousBudget()
 			s.sessionLog(ss).Info("library channel picture selected", "height", b.picture.height, "bitrate_kbps", b.picture.kbps, "upgraded", b.picture.upgraded, "limit", b.picture.limit, "cpu_budget", formatCores(budget))
 		}
@@ -796,6 +857,9 @@ func (s *Service) launchBroadcast(ctx context.Context, ss *session, l broadcastL
 		s.sessionLog(ss).Info("live playback path selected", append([]any{"path", "steady", "width", format.Width, "height", format.Height, "fps", rate, "rendition_height", outputHeight, "bitrate_kbps", bitrate}, l.logAttrs...)...)
 	}
 	lease, err := s.broadcasts.acquire(ctx, key, id, decision, create, caps)
+	if err != nil && outputHeight > 1080 && ctx.Err() == nil && !errors.Is(err, transcode.ErrTooManyTranscodes) && !errors.Is(err, core.ErrNotFound) && !errors.Is(err, context.Canceled) {
+		err = fmt.Errorf("%w: %w", errUHDEncoder, err)
+	}
 	if err != nil {
 		return nil, core.MediaInfo{}, err
 	}

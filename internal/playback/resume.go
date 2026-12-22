@@ -812,11 +812,11 @@ func (s *resumeStore) rememberedResolution(userID int64, key core.RatingKey, pro
 				file.Info.Height = max(file.Info.Height, core.ResolutionTier(video.Width, video.Height))
 			}
 		}
-		if !releasepolicy.ChannelSourceAllowed(file, got.duration, caps.BroadcastBitrateKbps) {
+		if !releasepolicy.ChannelSourceAllowed(file, got.duration, caps) || (caps.PreloadsChannelSource() && got.probe != nil && !releasepolicy.ChannelPreloadMediaAllowed(file, "", got.probe.info, caps)) {
 			return nil
 		}
 	}
-	if !rememberedOriginalAudioCurrent(profile, got.originalLanguage, original, got.res.Release) || !offlineSourceFits(got.res.Release, caps, got.size, got.duration) || !sourceFitsBitrate(got.size, got.duration, 0, caps.BroadcastBitrateKbps) {
+	if !rememberedOriginalAudioCurrent(profile, got.originalLanguage, original, got.res.Release) || !offlineSourceFits(got.res.Release, caps, got.size, got.duration) || !sourceFitsBitrate(got.size, got.duration, 0, caps.ChannelSourceBitrateLimit()) {
 		return nil
 	}
 	if got.probe != nil && !rememberedInfoCodecCurrent(got.probe.info, caps) {

@@ -369,6 +369,7 @@ func (a *App) buildEncoder(ctx context.Context, cfg config.Config) error {
 			go func() {
 				if a.listening.wait(ctx) {
 					tc.StartHardwareDetection()
+					tc.StartChannelCheck(ctx, transcode.CapabilityCachePath(dataDir, "channel-capability.json"))
 				}
 			}()
 		}

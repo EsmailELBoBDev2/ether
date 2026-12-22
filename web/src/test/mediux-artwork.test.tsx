@@ -100,9 +100,8 @@ describe("MediUX sets in the Title artwork drawer", () => {
     expect(first).toHaveFocus();
     expect(scroller.scrollTop).toBe(240);
 
-    fireEvent.change(view.getByRole("combobox", { name: "Artwork type" }), {
-      target: { value: "backdrop" },
-    });
+    fireEvent.click(view.getByRole("button", { name: "Backdrops" }));
+    expect(view.getByRole("button", { name: "Backdrops" })).toHaveAttribute("aria-pressed", "true");
     const backdrop = within(gallery).getByRole("button", { name: /by RedHeadJedi/ });
     fireEvent.click(backdrop);
     const image = await view.findByRole("checkbox", { name: "Apply Backdrop" }, WAIT);

@@ -25,7 +25,12 @@ import {
   type MediuxSetCard,
   type MediuxSetType,
 } from "../../../lib/mediux";
-import { ArtworkGallery, ArtworkGalleryFilters, ArtworkGalleryTile } from "./ArtworkGallery";
+import {
+  ArtworkGallery,
+  ArtworkGalleryFilter,
+  ArtworkGalleryFilters,
+  ArtworkGalleryTile,
+} from "./ArtworkGallery";
 import { MediuxThumbnail, MediuxThumbnailScope } from "./MediuxThumbnail";
 
 /**
@@ -633,14 +638,14 @@ export function MediuxSets({
 
       <div hidden={detailOpen} className="space-y-3">
         <ArtworkGalleryFilters className="min-w-0 flex-nowrap gap-2">
-          <label htmlFor={`${filterId}-kind`} className="sr-only">
+          <label htmlFor={`${filterId}-kind`} className="sr-only sm:hidden">
             {t("Artwork type")}
           </label>
           <select
             id={`${filterId}-kind`}
             value={galleryKind}
             onChange={(event) => setGalleryKind(event.currentTarget.value as GalleryKind)}
-            className="h-9 max-w-[50%] shrink-0 rounded-lg border border-border bg-surface px-2 text-sm text-fg focus-visible:ring-2 focus-visible:ring-ring/50"
+            className="h-9 max-w-[50%] shrink-0 rounded-lg border border-border bg-surface px-2 text-sm text-fg focus-visible:ring-2 focus-visible:ring-ring/50 sm:hidden"
           >
             {galleryKinds.map((kind) => (
               <option key={kind} value={kind}>
@@ -648,7 +653,21 @@ export function MediuxSets({
               </option>
             ))}
           </select>
-          <div className="relative min-w-0 flex-1">
+          <ArtworkGalleryFilters
+            label={t("Artwork type")}
+            className="app-scroll hidden min-w-0 flex-initial flex-nowrap overflow-x-auto p-0.5 sm:flex [&_button]:shrink-0 [&_button]:whitespace-nowrap"
+          >
+            {galleryKinds.map((kind) => (
+              <ArtworkGalleryFilter
+                key={kind}
+                active={kind === galleryKind}
+                onClick={() => setGalleryKind(kind)}
+              >
+                {galleryLabel(kind)}
+              </ArtworkGalleryFilter>
+            ))}
+          </ArtworkGalleryFilters>
+          <div className="relative min-w-0 flex-1 sm:min-w-36">
             <label htmlFor={filterId} className="sr-only">
               {t("Filter MediUX sets")}
             </label>
@@ -662,7 +681,8 @@ export function MediuxSets({
               type="search"
               value={filter}
               onChange={(e) => setFilter(e.target.value)}
-              placeholder={t("Filter by creator, language, textless…")}
+              placeholder={t("Filter MediUX sets")}
+              title={t("Filter by creator, language, textless…")}
               className="h-9 w-full rounded-lg border border-border bg-surface pl-8 pr-3 text-sm text-fg shadow-xs placeholder:text-fg-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
             />
           </div>

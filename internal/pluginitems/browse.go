@@ -558,6 +558,26 @@ func (s *Service) buildBrowsePlan(
 		return err
 	}
 
+	if core.HomePageWorkObserved(ctx) && q.ShelfPolicy != nil && q.NoTotal && !q.CheapTotal && !q.Hidden &&
+		!q.ViewerHistoryOnly && kind != "last_viewed" && q.Cursor == "" && q.Offset == 0 &&
+		q.shelfRefs == nil && q.MemberRefs == nil && q.ParentRef == "" {
+		if err := loadAdmission(); err != nil {
+			return browseQueryPlan{}, err
+		}
+		if !admission.served {
+			ready, err := s.catalogueApplied(ctx, "pluginitems", hiddenIndexVersion)
+			if err != nil {
+				return browseQueryPlan{}, err
+			}
+			if !ready {
+				// Home can still reuse saved candidates. A broad exact walk
+				// can wait for the upgrade step that will wake Home.
+				core.ReportHomeWorkPending(ctx)
+				return browseQueryPlan{empty: true, admissionPending: true, viewerID: viewerID}, nil
+			}
+		}
+	}
+
 	var (
 		filterWhere       strings.Builder
 		filterArgs        []any

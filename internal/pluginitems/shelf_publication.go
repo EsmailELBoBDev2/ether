@@ -111,12 +111,18 @@ func (s *Service) BrowseShelfPages(ctx context.Context, scope string, publish, r
 		return pages, nil
 	}
 	if retainedOnly {
-		// The response budget can race the ordinary reader. Once this
-		// policy is ready, let that reader take the request instead of
-		// replaying an older prefix while a fresh result is available.
+		// An upgrade can defer an unindexed shelf even when its policy
+		// is not building. Saved candidates are still bounded and checked
+		// live. After the upgrade, leave ready shelves to the ordinary read.
 		index, err := s.shelfIndex(readCtx, q.LibraryID, program)
-		if err != nil || !index.building {
+		if err != nil {
 			return pages, err
+		}
+		if !index.building {
+			ready, err := s.catalogueApplied(readCtx, "pluginitems", hiddenIndexVersion)
+			if err != nil || ready {
+				return pages, err
+			}
 		}
 	}
 	var refs [][]shelfPublishedItem

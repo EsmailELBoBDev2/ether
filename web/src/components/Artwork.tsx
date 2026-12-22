@@ -1,6 +1,6 @@
 import { cn } from "@braedonsaunders/appkit-ui";
 import { BookOpen, Film, Headphones, Music, Podcast } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { t } from "../i18n";
 import { consoleImage, consoleImageNeedsFetch } from "../lib/api";
 import { initials } from "../lib/format";
@@ -22,6 +22,7 @@ export function Artwork({
   icon,
   mediaClass,
   onImageResponse,
+  onCreatorCredit,
 }: {
   src?: string | null;
   fallbackSrc?: string | null;
@@ -39,6 +40,8 @@ export function Artwork({
    * <img> never reports one. Keep it stable across renders.
    */
   onImageResponse?: (response: Response) => void;
+  /** Places the verified creator credit with the surrounding artwork caption. */
+  onCreatorCredit?: (credit: string | undefined) => void;
 }) {
   const PlaceholderIcon =
     mediaClass === "book"
@@ -136,6 +139,10 @@ export function Artwork({
     shown && !failed && current?.creator
       ? t("by {creator}", { creator: current.creator })
       : undefined;
+  useLayoutEffect(() => {
+    onCreatorCredit?.(credit);
+  }, [onCreatorCredit, credit]);
+  const inlineCredit = onCreatorCredit ? undefined : credit;
   // An empty label would still take a flex gap and push the icon off centre.
   const label = title ?? (alt ? initials(alt) : "");
   const imgRef = useCallback(
@@ -148,7 +155,11 @@ export function Artwork({
   return (
     <div
       ref={holder}
-      className={cn("relative overflow-hidden bg-bg-subtle", credit && "flex flex-col", className)}
+      className={cn(
+        "relative overflow-hidden bg-bg-subtle",
+        inlineCredit && "flex flex-col",
+        className,
+      )}
     >
       {shown && !failed ? (
         <img
@@ -165,16 +176,16 @@ export function Artwork({
             "img-fade size-full object-cover",
             imgClassName,
             current?.mediux && "object-contain",
-            credit && "min-h-0 flex-1",
+            inlineCredit && "min-h-0 flex-1",
           )}
         />
       ) : null}
-      {credit ? (
+      {inlineCredit ? (
         <span
           className="relative z-[1] shrink-0 truncate bg-bg-subtle px-1 py-0.5 text-center text-[10px] leading-tight text-fg-muted"
-          title={credit}
+          title={inlineCredit}
         >
-          {credit}
+          {inlineCredit}
         </span>
       ) : null}
       {!shown || failed ? (

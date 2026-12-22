@@ -1267,6 +1267,10 @@
   "m_02895f67b25f06": "{id} · Sovellus: {app}",
   "m_0289d417aabbd3": "Elokuvat ja sarjat, joissa korostetaan Aasian Amerikan ja Tyynenmeren saarten ääniä (Kometa MDBList).",
   "m_028a1b9a752fcb": "kodin ulkopuolella",
+  "m_028b0892437e5c": {
+    "one": "{count} kausi",
+    "other": "{count} kautta"
+  },
   "m_028b67fb3c6f36": "Lähetä viesti",
   "m_028c120a29d933": "Ikäraja",
   "m_028de427e4e43d": "Hylätäänkö kaikki luonnokset?",
@@ -13018,6 +13022,10 @@
   "m_1a6624af2a6444": "Sivutoiminto",
   "m_1a6655a7f47bc8": "Tarkistetaan Flow'ta…",
   "m_1a67e1bee57d54": "4.",
+  "m_1a686a73408ac6": {
+    "one": "{count} jaksokortti",
+    "other": "{count} jaksokorttia"
+  },
   "m_1a6914f2820c9e": "Liity olemassa olevaan klusteriin",
   "m_1a691763833972": "Pysyvä media ohitettu",
   "m_1a6994a6ea393e": "Välilehtiä ei ole määritetty",

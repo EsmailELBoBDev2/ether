@@ -1267,6 +1267,10 @@
   "m_02895f67b25f06": "{id} · App: {app}",
   "m_0289d417aabbd3": "Film og serier, der fremhæver asiatiske amerikanske og stillehavsøboere (Kometa MDBList).",
   "m_028a1b9a752fcb": "ude",
+  "m_028b0892437e5c": {
+    "one": "{count} sæson",
+    "other": "{count} sæsoner"
+  },
   "m_028b67fb3c6f36": "Send besked",
   "m_028c120a29d933": "Aldersgrænse",
   "m_028de427e4e43d": "Kassér alle kladder?",
@@ -13018,6 +13022,10 @@
   "m_1a6624af2a6444": "Sidehandling",
   "m_1a6655a7f47bc8": "Tjekker flowet …",
   "m_1a67e1bee57d54": "4.",
+  "m_1a686a73408ac6": {
+    "one": "{count} episodekort",
+    "other": "{count} episodekort"
+  },
   "m_1a6914f2820c9e": "Tilslut en eksisterende cluster",
   "m_1a691763833972": "Permanente medier omgået",
   "m_1a6994a6ea393e": "Ingen faner konfigureret",

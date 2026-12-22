@@ -437,6 +437,7 @@ export function TitleArtworkDrawer({
           {tab === "mediux" ? (
             <MediuxSets
               targetKey={target.key}
+              targetLabel={target.label}
               importOpen={importOpen}
               onImportOpenChange={setImportOpen}
               footer={footerEl}

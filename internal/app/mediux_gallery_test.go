@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -86,7 +87,7 @@ func TestMediUXGalleryLoadsVisibleKindWithoutPreview(t *testing.T) {
 	}
 	var list struct{ Sets []mediuxSetCard }
 	raw := request(mediuxAdminBase+"/sets?targetKey="+key.String(), http.StatusOK)
-	if err := json.Unmarshal(raw.Body.Bytes(), &list); err != nil || len(list.Sets) != 1 || len(list.Sets[0].Thumbs) != 4 {
+	if err := json.Unmarshal(raw.Body.Bytes(), &list); err != nil || len(list.Sets) != 1 || len(list.Sets[0].Thumbs) != 4 || len(list.Sets[0].Counts) != 0 {
 		t.Fatalf("gallery list = %s (%v)", raw.Body, err)
 	}
 	assertCalls(mediux.APIHost + "/shows/440/sets")
@@ -106,7 +107,9 @@ func TestMediUXGalleryLoadsVisibleKindWithoutPreview(t *testing.T) {
 	}
 	var thumb admin.MediUXThumbnail
 	descriptor := request(descriptors["title_card"], http.StatusOK)
-	if err := json.Unmarshal(descriptor.Body.Bytes(), &thumb); err != nil || thumb.ImageURL == "" || thumb.PlaceholderURL == "" || thumb.CreatorUsername != "artist" {
+	if err := json.Unmarshal(descriptor.Body.Bytes(), &thumb); err != nil || thumb.ImageURL == "" || thumb.PlaceholderURL == "" || thumb.CreatorUsername != "artist" ||
+		thumb.ArtworkID != "cdb3f291-256a-4d31-8c4d-ca31ec050003" ||
+		!maps.Equal(thumb.Counts, map[string]int{"poster": 1, "seasonPosters": 1, "titleCards": 1}) {
 		t.Fatalf("gallery descriptor: %s (%v)", descriptor.Body, err)
 	}
 	assertCalls(set)

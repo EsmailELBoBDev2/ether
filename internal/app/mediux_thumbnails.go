@@ -26,26 +26,27 @@ func mediuxThumbnailURL(ref mediux.Ref, kind mediux.AssetKind) string {
 	return fmt.Sprintf("%s/thumbnails/%s/%d?kind=%s", mediuxAdminBase, ref.Kind, ref.ID, kind)
 }
 
-func (m *ownerMediUX) representative(ctx context.Context, ref mediux.Ref, kind mediux.AssetKind) (mediux.Asset, error) {
+func (m *ownerMediUX) representative(ctx context.Context, ref mediux.Ref, kind mediux.AssetKind) (mediux.Asset, []mediux.Asset, error) {
 	switch kind {
 	case "", mediux.Poster, mediux.Backdrop, mediux.SeasonPoster, mediux.TitleCard:
 	default:
-		return mediux.Asset{}, mediux.ErrInput
+		return mediux.Asset{}, nil, mediux.ErrInput
 	}
 	set, err := m.client.Set(ctx, ref)
 	if err != nil {
-		return mediux.Asset{}, err
+		return mediux.Asset{}, nil, err
 	}
-	for _, asset := range mediuxAssets(set) {
+	assets := mediuxAssets(set)
+	for _, asset := range assets {
 		if kind == "" || mediuxRepresentativeKind(asset.Kind) == kind {
-			return asset, nil
+			return asset, assets, nil
 		}
 	}
-	return mediux.Asset{}, core.ErrNotFound
+	return mediux.Asset{}, nil, core.ErrNotFound
 }
 
 func (m *ownerMediUX) Thumbnail(ctx context.Context, ref mediux.Ref, kind mediux.AssetKind) ([]byte, string, error) {
-	asset, err := m.representative(ctx, ref, kind)
+	asset, _, err := m.representative(ctx, ref, kind)
 	if err != nil {
 		return nil, "", err
 	}
@@ -53,7 +54,7 @@ func (m *ownerMediUX) Thumbnail(ctx context.Context, ref mediux.Ref, kind mediux
 }
 
 func (m *ownerMediUX) DescribeThumbnail(ctx context.Context, owner int64, ref mediux.Ref, kind mediux.AssetKind) (admin.MediUXThumbnail, error) {
-	asset, err := m.representative(ctx, ref, kind)
+	asset, assets, err := m.representative(ctx, ref, kind)
 	if err != nil {
 		return admin.MediUXThumbnail{}, err
 	}
@@ -70,7 +71,14 @@ func (m *ownerMediUX) DescribeThumbnail(ctx context.Context, owner int64, ref me
 		return admin.MediUXThumbnail{}, err
 	}
 	imageURL := mediuxThumbnailURL(ref, kind) + "&rendition=" + url.QueryEscape(token)
-	thumb := admin.MediUXThumbnail{ImageURL: imageURL, PlaceholderURL: imageURL + "&size=placeholder"}
+	counts := make(map[string]int)
+	for _, asset := range assets {
+		counts[mediuxAssetCountKey(asset.Kind)]++
+	}
+	thumb := admin.MediUXThumbnail{
+		ImageURL: imageURL, PlaceholderURL: imageURL + "&size=placeholder",
+		ArtworkID: asset.Art.ID, Counts: counts,
+	}
 	if asset.Creator != nil {
 		thumb.CreatorUsername = asset.Creator.Username
 	}

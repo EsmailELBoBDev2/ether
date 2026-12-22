@@ -1267,6 +1267,10 @@
   "m_02895f67b25f06": "{id} · Uygulama: {app}",
   "m_0289d417aabbd3": "Asyalı Amerikalı ve Pasifik Adalıların seslerini öne çıkaran filmler ve diziler (Kometa MDBList).",
   "m_028a1b9a752fcb": "ev dışında",
+  "m_028b0892437e5c": {
+    "one": "{count} sezon",
+    "other": "{count} sezon"
+  },
   "m_028b67fb3c6f36": "Mesaj gönder",
   "m_028c120a29d933": "İçerik derecelendirmesi",
   "m_028de427e4e43d": "Tüm taslaklar silinsin mi?",
@@ -13006,6 +13010,10 @@
   "m_1a6624af2a6444": "Sayfa eylemi",
   "m_1a6655a7f47bc8": "Flow denetleniyor…",
   "m_1a67e1bee57d54": "4.",
+  "m_1a686a73408ac6": {
+    "one": "{count} bölüm kartı",
+    "other": "{count} bölüm kartı"
+  },
   "m_1a6914f2820c9e": "Mevcut bir kümeye katıl",
   "m_1a691763833972": "Kalıcı medya atlandı",
   "m_1a6994a6ea393e": "Yapılandırılmış sekme yok",

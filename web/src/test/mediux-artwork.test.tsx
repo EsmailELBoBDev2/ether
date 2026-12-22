@@ -182,6 +182,87 @@ describe("MediUX sets in the Title artwork drawer", () => {
     }
   });
 
+  it("keeps distinct work and unknown identities while grouping identical poster-only sets", async () => {
+    vi.stubGlobal("IntersectionObserver", undefined);
+    try {
+      const sets = [
+        { id: "18492", name: "Set #18492", artworkId: "shared", counts: { poster: 1 } },
+        { id: "20311", name: "Duplicate", artworkId: "shared", counts: { poster: 1 } },
+        {
+          id: "9921",
+          name: "Complete",
+          artworkId: "shared",
+          counts: { poster: 1, seasonPosters: 22, titleCards: 1100 },
+        },
+        { id: "338", name: "With logo", artworkId: "shared", counts: { poster: 1, logo: 1 } },
+        { id: "339", name: "Identity unknown", counts: { poster: 1 } },
+        { id: "340", name: "Counts unknown", artworkId: "shared" },
+      ];
+      const base = "/artwork/mediux/thumbnails/movie";
+      const { drawer, fake } = await openTitleArtwork((_method, path, _body, query) => {
+        if (path === "/artwork/mediux/sets") {
+          return {
+            sets: sets.map(({ id, name }) => ({
+              setId: id,
+              setType: "movie",
+              title: name,
+              creator: { username: "Artist" },
+              counts: {},
+              thumbs: [
+                {
+                  kind: "poster",
+                  label: "Poster",
+                  imageUrl: "/ether/api" + base + "/" + id,
+                  describeUrl: "/ether/api" + base + "/" + id + "?describe=1",
+                },
+              ],
+            })),
+          };
+        }
+        if (path.startsWith(base + "/")) {
+          const set = sets.find(({ id }) => path.endsWith("/" + id));
+          if (query.has("describe")) {
+            return {
+              imageUrl: "/ether/api" + path,
+              artworkId: set?.artworkId,
+              counts: set?.counts,
+              creatorUsername: "Artist",
+            };
+          }
+          return new Response("image", { headers: { "Content-Type": "image/png" } });
+        }
+      });
+      const gallery = await within(drawer).findByRole("group", { name: "MediUX sets" }, WAIT);
+      expect(await within(gallery).findByText("22 seasons, 1,100 episode cards")).toBeVisible();
+      expect(
+        within(gallery).getByRole("button", { name: "Complete by Artist" }),
+      ).toHaveAccessibleDescription("22 seasons, 1,100 episode cards");
+      expect(within(gallery).getByRole("button", { name: "With logo by Artist" })).toBeVisible();
+      expect(
+        within(gallery).getByRole("button", { name: "Identity unknown by Artist" }),
+      ).toBeVisible();
+      expect(
+        within(gallery).getByRole("button", { name: "Counts unknown by Artist" }),
+      ).toBeVisible();
+      expect(within(gallery).queryByRole("button", { name: "Duplicate by Artist" })).toBeNull();
+      expect(
+        calls(fake, "GET", base).filter(({ path }) => path.endsWith("?describe=1")),
+      ).toHaveLength(6);
+      expect(calls(fake, "POST", "/artwork/mediux/preview")).toHaveLength(0);
+      const unnamed = within(gallery).getAllByRole("button")[0]!;
+      expect(unnamed).toHaveAccessibleName(/ by Artist$/);
+      expect(unnamed).not.toHaveAccessibleName(/Set #/);
+      const displayName = unnamed.getAttribute("aria-label")!;
+      fireEvent.click(unnamed);
+      expect(await within(drawer).findByRole("heading", { name: displayName })).toBeVisible();
+      expect(calls(fake, "POST", "/artwork/mediux/preview")[0]?.body).toMatchObject({
+        input: "18492",
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("checks an applied set and selects changed assets for review without applying them", async () => {
     const updatedAsset = {
       id: "18492:poster",

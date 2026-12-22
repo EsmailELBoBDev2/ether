@@ -12,6 +12,7 @@ import {
 import { Artwork } from "../../../components/Artwork";
 import { t } from "../../../i18n";
 import { API_BASE, ApiError, apiFetch, consoleImage } from "../../../lib/api";
+import type { MediuxSetCard } from "../../../lib/mediux";
 
 const MAX_ACTIVE_THUMBNAILS = 4;
 // The small rendition should never delay the full image for a slow drive or CDN.
@@ -55,7 +56,7 @@ type ThumbnailProps = {
   onMissing?: () => void;
   placeholderSrc?: string;
   describeSrc?: string;
-  onCreator?: (username: string) => void;
+  onDescribe?: (representative: MediuxThumbnailDescriptor) => void;
   requireCreator?: boolean;
 };
 
@@ -73,7 +74,13 @@ async function imageBlob(src: string, signal: AbortSignal) {
 }
 
 type ThumbImage = { identity: string; url: string };
-type Representative = { imageUrl: string; placeholderUrl?: string; creatorUsername?: string };
+export type MediuxThumbnailDescriptor = {
+  imageUrl: string;
+  placeholderUrl?: string;
+  creatorUsername?: string;
+  artworkId?: string;
+  counts?: MediuxSetCard["counts"];
+};
 
 function FetchedThumbnail({
   src,
@@ -84,21 +91,23 @@ function FetchedThumbnail({
   onMissing,
   placeholderSrc,
   describeSrc,
-  onCreator,
+  onDescribe,
   requireCreator,
 }: ThumbnailProps) {
   const queue = useContext(ThumbnailQueue);
   const holder = useRef<HTMLDivElement>(null);
-  const cachedRepresentative = useRef<{ src: string; value: Representative } | null>(null);
+  const cachedRepresentative = useRef<{ src: string; value: MediuxThumbnailDescriptor } | null>(
+    null,
+  );
   const request = useRef({
     src,
     placeholderSrc,
     describeSrc,
     onMissing,
-    onCreator,
+    onDescribe,
     requireCreator,
   });
-  request.current = { src, placeholderSrc, describeSrc, onMissing, onCreator, requireCreator };
+  request.current = { src, placeholderSrc, describeSrc, onMissing, onDescribe, requireCreator };
   const [visible, setVisible] = useState(false);
   const [attempt, retry] = useState(0);
   const [loaded, setLoaded] = useState<ThumbImage>();
@@ -126,12 +135,12 @@ function FetchedThumbnail({
     const dequeue = queue(async () => {
       const { src, placeholderSrc, describeSrc, requireCreator } = request.current;
       try {
-        let representative: Representative | undefined;
+        let representative: MediuxThumbnailDescriptor | undefined;
         if (describeSrc) {
           representative =
             cachedRepresentative.current?.src === describeSrc
               ? cachedRepresentative.current.value
-              : await apiFetch<Representative>(
+              : await apiFetch<MediuxThumbnailDescriptor>(
                   describeSrc.startsWith(API_BASE + "/")
                     ? describeSrc.slice(API_BASE.length)
                     : describeSrc,
@@ -140,12 +149,11 @@ function FetchedThumbnail({
           if (ctl.signal.aborted) return;
           cachedRepresentative.current = { src: describeSrc, value: representative };
         }
-        if (representative?.creatorUsername) {
-          request.current.onCreator?.(representative.creatorUsername);
-        } else if (requireCreator) {
+        if (requireCreator && !representative?.creatorUsername) {
           request.current.onMissing?.();
           return;
         }
+        if (representative) request.current.onDescribe?.(representative);
         const preview = representative?.placeholderUrl ?? placeholderSrc;
         if (preview) {
           try {

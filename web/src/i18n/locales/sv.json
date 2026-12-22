@@ -1267,6 +1267,10 @@
   "m_02895f67b25f06": "{id} · App: {app}",
   "m_0289d417aabbd3": "Filmer och serier som lyfter fram asiatiska amerikanska och Stillahavsöarnas röster (Kometa MDBList).",
   "m_028a1b9a752fcb": "borta",
+  "m_028b0892437e5c": {
+    "one": "{count} säsong",
+    "other": "{count} säsonger"
+  },
   "m_028b67fb3c6f36": "Skicka meddelande",
   "m_028c120a29d933": "Åldersgräns",
   "m_028de427e4e43d": "Vill du kasta alla utkast?",
@@ -13018,6 +13022,10 @@
   "m_1a6624af2a6444": "Sidåtgärd",
   "m_1a6655a7f47bc8": "Kontrollerar detta Flow …",
   "m_1a67e1bee57d54": "4.",
+  "m_1a686a73408ac6": {
+    "one": "{count} avsnittskort",
+    "other": "{count} avsnittskort"
+  },
   "m_1a6914f2820c9e": "Anslut till ett befintligt kluster",
   "m_1a691763833972": "Beständiga media förbigås",
   "m_1a6994a6ea393e": "Inga flikar konfigurerade",

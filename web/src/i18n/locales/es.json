@@ -1291,6 +1291,11 @@
   "m_02895f67b25f06": "{id} · App: {app}",
   "m_0289d417aabbd3": "Películas y series que destacan voces asiático-americanas e isleñas del Pacífico (Kometa MDBList).",
   "m_028a1b9a752fcb": "fuera de casa",
+  "m_028b0892437e5c": {
+    "one": "{count} temporada",
+    "many": "{count} temporadas",
+    "other": "{count} temporadas"
+  },
   "m_028b67fb3c6f36": "Enviar mensaje",
   "m_028c120a29d933": "Clasificación de contenido",
   "m_028de427e4e43d": "¿Descartar todos los borradores?",
@@ -13280,6 +13285,11 @@
   "m_1a6624af2a6444": "Acción de página",
   "m_1a6655a7f47bc8": "Comprobando el Flow…",
   "m_1a67e1bee57d54": "4.",
+  "m_1a686a73408ac6": {
+    "one": "{count} tarjeta de episodio",
+    "many": "{count} tarjetas de episodios",
+    "other": "{count} tarjetas de episodios"
+  },
   "m_1a6914f2820c9e": "Unirse a un clúster existente",
   "m_1a691763833972": "Medios persistentes omitidos",
   "m_1a6994a6ea393e": "No hay pestañas configuradas",

@@ -12,7 +12,7 @@ import { AlertTriangle, ArrowLeft, RotateCcw, Search } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ErrorPanel, MutationError } from "../../../components/feedback";
-import { t, tn } from "../../../i18n";
+import { getLocale, t, tn } from "../../../i18n";
 import { useLocale } from "../../../i18n/react";
 import { ApiError } from "../../../lib/api";
 import { useAsync, useDebouncedValue } from "../../../lib/hooks";
@@ -41,7 +41,11 @@ import {
   ArtworkGalleryTile,
 } from "./ArtworkGallery";
 import { MediuxLibraryEntry } from "./MediuxLibrary";
-import { MediuxThumbnail, MediuxThumbnailScope } from "./MediuxThumbnail";
+import {
+  MediuxThumbnail,
+  MediuxThumbnailScope,
+  type MediuxThumbnailDescriptor,
+} from "./MediuxThumbnail";
 
 /**
  * A card in the list. `viewKey` separates cards that share no MediUX set:
@@ -51,6 +55,25 @@ type SetCard = MediuxSetCard & { viewKey?: string };
 
 /** A set card's identity in the list: imported and browsed cards share it. */
 const cardKey = (card: SetCard) => card.viewKey ?? `${card.setType}:${card.setId}`;
+
+function setName(card: SetCard) {
+  const title = card.title?.trim();
+  return !title || title === `Set #${card.setId}` ? undefined : title;
+}
+
+function setContents(counts: MediuxSetCard["counts"], listFormat: Intl.ListFormat) {
+  const details: string[] = [];
+  if (counts.seasonPosters) {
+    details.push(tn(counts.seasonPosters, "{count} season", "{count} seasons"));
+  }
+  if (counts.titleCards) {
+    details.push(tn(counts.titleCards, "{count} episode card", "{count} episode cards"));
+  }
+  if (counts.backdrop) details.push(counts.backdrop === 1 ? t("Backdrop") : t("Backdrops"));
+  if (counts.logo) details.push(t("Clearlogo"));
+  if (!details.length && (counts.poster || counts.collectionPosters)) details.push(t("Poster"));
+  return listFormat.format(details);
+}
 
 function setTypeLabel(type: MediuxSetType): string {
   return {
@@ -187,22 +210,29 @@ type Expanded = {
  */
 export function MediuxSets({
   targetKey,
+  targetLabel,
   importOpen,
   onImportOpenChange,
   footer,
   onApplied,
 }: {
   targetKey: string;
+  targetLabel: string;
   importOpen: boolean;
   onImportOpenChange: (open: boolean) => void;
   footer: HTMLElement | null;
   onApplied: () => void;
 }) {
   const filterId = useId();
+  const locale = getLocale();
+  const contentsFormat = useMemo(
+    () => new Intl.ListFormat(locale, { type: "unit", style: "short" }),
+    [locale],
+  );
   const [filter, setFilter] = useState("");
   const [galleryKind, setGalleryKind] = useState<GalleryKind>("poster");
   const [missingThumbs, setMissingThumbs] = useState<Set<string>>(() => new Set());
-  const [thumbCreators, setThumbCreators] = useState<Record<string, string>>({});
+  const [descriptors, setDescriptors] = useState<Record<string, MediuxThumbnailDescriptor>>({});
   const root = useRef<HTMLDivElement>(null);
   const back = useRef<HTMLButtonElement>(null);
   const previousTile = useRef<HTMLElement | null>(null);
@@ -245,7 +275,7 @@ export function MediuxSets({
     previousTile.current = null;
     setGalleryKind("poster");
     setMissingThumbs(new Set());
-    setThumbCreators({});
+    setDescriptors({});
     setImported([]);
     setActionError(null);
     setNotice(null);
@@ -559,6 +589,7 @@ export function MediuxSets({
     }
   };
 
+  const posterOnly = new Set<string>();
   const galleryCards = cards.flatMap((card) => {
     const key = cardKey(card);
     const app = appBySet.get(key);
@@ -569,6 +600,7 @@ export function MediuxSets({
       (asset) => asset.status === "applied" && matchesKind(asset.kind),
     );
     const identity = `${key}:${galleryKind}`;
+    const descriptor = descriptors[identity];
     const storedCreator = stored?.mediuxAttribution?.creatorUsername ?? stored?.creator?.username;
     const useStored = Boolean(stored?.imageUrl && storedCreator);
     const initialCreator = thumb?.creatorUsername ?? card.creator.username;
@@ -579,13 +611,28 @@ export function MediuxSets({
         ? thumb?.imageUrl
         : undefined;
     if (!imageUrl && !app) return [];
-    const creator = useStored ? storedCreator : (thumbCreators[identity] ?? initialCreator);
+    const creator = useStored ? storedCreator : (descriptor?.creatorUsername ?? initialCreator);
+    const counts = descriptor?.counts ?? card.counts;
+    if (
+      galleryKind === "poster" &&
+      descriptor?.artworkId &&
+      descriptor.counts &&
+      creator &&
+      (counts.poster ?? 0) + (counts.collectionPosters ?? 0) === 1 &&
+      Object.values(counts).reduce((total, count) => total + count, 0) === 1
+    ) {
+      const artwork = JSON.stringify([creator, descriptor.artworkId]);
+      if (posterOnly.has(artwork) && !app) return [];
+      posterOnly.add(artwork);
+    }
     return [
       {
         card,
+        title: setName(card) ?? targetLabel,
         identity,
         imageUrl,
         creator,
+        contents: setContents(counts, contentsFormat),
         describeSrc,
         placeholderSrc: useStored ? undefined : thumb?.placeholderUrl,
       },
@@ -647,61 +694,63 @@ export function MediuxSets({
       ) : null}
 
       <div hidden={detailOpen} className="space-y-3">
-        <ArtworkGalleryFilters className="min-w-0 flex-nowrap gap-2">
-          <div className="w-1/2 min-w-0 shrink-0 sm:hidden">
-            <Select
-              id={`${filterId}-kind`}
-              aria-label={t("Artwork type")}
-              sheetTitle={t("Artwork type")}
-              value={galleryKind}
-              onChange={(event) => setGalleryKind(event.currentTarget.value as GalleryKind)}
-              searchable={false}
-              triggerClassName="h-9"
+        <div className="flex flex-wrap items-center gap-2">
+          <ArtworkGalleryFilters className="min-w-0 flex-[1_1_30rem] flex-nowrap gap-2">
+            <div className="w-1/2 min-w-0 shrink-0 sm:hidden">
+              <Select
+                id={`${filterId}-kind`}
+                aria-label={t("Artwork type")}
+                sheetTitle={t("Artwork type")}
+                value={galleryKind}
+                onChange={(event) => setGalleryKind(event.currentTarget.value as GalleryKind)}
+                searchable={false}
+                triggerClassName="h-9"
+              >
+                {galleryKinds.map((kind) => (
+                  <option key={kind} value={kind}>
+                    {galleryLabel(kind)}
+                  </option>
+                ))}
+              </Select>
+            </div>
+            <ArtworkGalleryFilters
+              label={t("Artwork type")}
+              className="app-scroll hidden min-w-0 flex-initial flex-nowrap overflow-x-auto p-0.5 sm:flex [&_button]:shrink-0 [&_button]:whitespace-nowrap"
             >
               {galleryKinds.map((kind) => (
-                <option key={kind} value={kind}>
+                <ArtworkGalleryFilter
+                  key={kind}
+                  active={kind === galleryKind}
+                  onClick={() => setGalleryKind(kind)}
+                >
                   {galleryLabel(kind)}
-                </option>
+                </ArtworkGalleryFilter>
               ))}
-            </Select>
-          </div>
-          <ArtworkGalleryFilters
-            label={t("Artwork type")}
-            className="app-scroll hidden min-w-0 flex-initial flex-nowrap overflow-x-auto p-0.5 sm:flex [&_button]:shrink-0 [&_button]:whitespace-nowrap"
-          >
-            {galleryKinds.map((kind) => (
-              <ArtworkGalleryFilter
-                key={kind}
-                active={kind === galleryKind}
-                onClick={() => setGalleryKind(kind)}
-              >
-                {galleryLabel(kind)}
-              </ArtworkGalleryFilter>
-            ))}
+            </ArtworkGalleryFilters>
+            <div className="relative min-w-0 flex-1 sm:min-w-36">
+              <label htmlFor={filterId} className="sr-only">
+                {t("Filter MediUX sets")}
+              </label>
+              <Search
+                size={14}
+                aria-hidden="true"
+                className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-fg-subtle"
+              />
+              <input
+                id={filterId}
+                type="search"
+                value={filter}
+                onChange={(e) => setFilter(e.target.value)}
+                placeholder={t("Filter MediUX sets")}
+                title={t("Filter by creator, language, textless…")}
+                className="h-9 w-full rounded-lg border border-border bg-surface pl-8 pr-3 text-sm text-fg shadow-xs placeholder:text-fg-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+              />
+            </div>
           </ArtworkGalleryFilters>
-          <div className="relative min-w-0 flex-1 sm:min-w-36">
-            <label htmlFor={filterId} className="sr-only">
-              {t("Filter MediUX sets")}
-            </label>
-            <Search
-              size={14}
-              aria-hidden="true"
-              className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-fg-subtle"
-            />
-            <input
-              id={filterId}
-              type="search"
-              value={filter}
-              onChange={(e) => setFilter(e.target.value)}
-              placeholder={t("Filter MediUX sets")}
-              title={t("Filter by creator, language, textless…")}
-              className="h-9 w-full rounded-lg border border-border bg-surface pl-8 pr-3 text-sm text-fg shadow-xs placeholder:text-fg-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-            />
-          </div>
-        </ArtworkGalleryFilters>
-        <MediuxLibraryEntry
-          knownCreators={cards.map((card) => card.creator.username).filter(Boolean)}
-        />
+          <MediuxLibraryEntry
+            knownCreators={cards.map((card) => card.creator.username).filter(Boolean)}
+          />
+        </div>
         {sets.error && !cards.length ? (
           <MediuxLoadError error={sets.error} onRetry={() => void sets.reload()} />
         ) : sets.loading && !galleryCards.length ? (
@@ -719,13 +768,21 @@ export function MediuxSets({
         ) : (
           <ArtworkGallery columns={landscape ? 2 : 4} label={t("MediUX sets")}>
             {galleryCards.map(
-              ({ card, identity, imageUrl, creator, describeSrc, placeholderSrc }) => (
+              ({
+                card,
+                title,
+                identity,
+                imageUrl,
+                creator,
+                contents,
+                describeSrc,
+                placeholderSrc,
+              }) => (
                 <ArtworkGalleryTile
                   key={identity}
                   action={{
-                    "aria-label": creator
-                      ? t("{title} by {creator}", { title: card.title, creator })
-                      : card.title,
+                    "aria-label": creator ? t("{title} by {creator}", { title, creator }) : title,
+                    "aria-describedby": contents ? `${filterId}-contents-${identity}` : undefined,
                     onClick: (event) => {
                       event.currentTarget.focus({ preventScroll: true });
                       openCard(card);
@@ -738,12 +795,16 @@ export function MediuxSets({
                       <MediuxThumbnail
                         src={imageUrl}
                         identity={`${identity}:${imageUrl}`}
-                        alt={card.title}
+                        alt={title}
                         describeSrc={describeSrc}
                         placeholderSrc={placeholderSrc}
                         requireCreator={Boolean(describeSrc && !creator)}
-                        onCreator={(username) =>
-                          setThumbCreators((previous) => ({ ...previous, [identity]: username }))
+                        onDescribe={(value) =>
+                          setDescriptors((previous) =>
+                            previous[identity] === value
+                              ? previous
+                              : { ...previous, [identity]: value },
+                          )
                         }
                         className={landscape ? "aspect-video" : "aspect-[2/3]"}
                         onMissing={() =>
@@ -757,15 +818,20 @@ export function MediuxSets({
                           landscape ? "aspect-video" : "aspect-[2/3]",
                         )}
                       >
-                        {card.title}
+                        {title}
                       </div>
                     )
                   }
                   caption={
-                    creator ? (
-                      <p className="px-0.5 text-xs break-words text-fg-muted">
-                        {t("by {creator}", { creator })}
-                      </p>
+                    creator || contents ? (
+                      <div className="space-y-0.5 px-0.5 text-xs break-words text-fg-muted">
+                        {creator ? <p>{t("by {creator}", { creator })}</p> : null}
+                        {contents ? (
+                          <p id={`${filterId}-contents-${identity}`} className="text-fg-subtle">
+                            {contents}
+                          </p>
+                        ) : null}
+                      </div>
                     ) : null
                   }
                 />
@@ -800,6 +866,7 @@ export function MediuxSets({
           </Button>
           <SetDetail
             state={expanded}
+            targetLabel={targetLabel}
             app={expandedApp}
             conflicts={conflicts}
             busy={busy != null}
@@ -892,6 +959,7 @@ function conflictList(e: unknown): MediuxConflict[] {
 
 function SetDetail({
   state,
+  targetLabel,
   app,
   conflicts,
   busy,
@@ -902,6 +970,7 @@ function SetDetail({
   onApplyOnly,
 }: {
   state: Expanded;
+  targetLabel: string;
   app: MediuxApplication | undefined;
   conflicts: MediuxConflict[];
   busy: boolean;
@@ -912,6 +981,8 @@ function SetDetail({
   onApplyOnly: (assetId: string) => void;
 }) {
   const { card, preview } = state;
+  const name = setName(card);
+  const creator = card.creator.username;
   const headingId = useId();
   const pasted = isPastedSet(card.setId);
   const assets = preview?.assets ?? (app ? assetsFromApplication(app) : []);
@@ -923,11 +994,12 @@ function SetDetail({
       <header className="flex flex-wrap items-center gap-2">
         <div className="min-w-0">
           <h3 id={headingId} className="break-words text-base font-semibold text-fg">
-            {card.title}
+            {name ??
+              (creator ? t("{title} by {creator}", { title: targetLabel, creator }) : targetLabel)}
           </h3>
-          <p className="text-sm text-fg-muted">
-            {t("by {creator}", { creator: card.creator.username })}
-          </p>
+          {name && creator ? (
+            <p className="text-sm text-fg-muted">{t("by {creator}", { creator })}</p>
+          ) : null}
         </div>
         {app ? <Badge variant="success">{t("Applied")}</Badge> : null}
       </header>

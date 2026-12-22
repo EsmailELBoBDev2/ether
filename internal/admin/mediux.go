@@ -41,9 +41,11 @@ type MediUXRevertRequest struct {
 }
 
 type MediUXThumbnail struct {
-	ImageURL        string `json:"imageUrl"`
-	PlaceholderURL  string `json:"placeholderUrl"`
-	CreatorUsername string `json:"creatorUsername,omitempty"`
+	ImageURL        string         `json:"imageUrl"`
+	PlaceholderURL  string         `json:"placeholderUrl"`
+	CreatorUsername string         `json:"creatorUsername,omitempty"`
+	ArtworkID       string         `json:"artworkId,omitempty"`
+	Counts          map[string]int `json:"counts,omitempty"`
 }
 
 // MediUXService binds owner console operations to the shared artwork store.

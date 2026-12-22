@@ -110,16 +110,7 @@ func mediuxCard(set mediux.Set, summary bool) mediuxSetCard {
 	}
 	available := make(map[mediux.AssetKind]mediux.Asset)
 	for _, asset := range mediuxAssets(set) {
-		kind := string(asset.Kind)
-		switch asset.Kind {
-		case mediux.SeasonPoster:
-			kind = "seasonPosters"
-		case mediux.TitleCard:
-			kind = "titleCards"
-		case mediux.CollectionPoster:
-			kind = "collectionPosters"
-		}
-		card.Counts[kind]++
+		card.Counts[mediuxAssetCountKey(asset.Kind)]++
 		rep := mediuxRepresentativeKind(asset.Kind)
 		if _, found := available[rep]; !found {
 			available[rep] = asset
@@ -156,6 +147,19 @@ func mediuxCard(set mediux.Set, summary bool) mediuxSetCard {
 		}
 	}
 	return card
+}
+
+func mediuxAssetCountKey(kind mediux.AssetKind) string {
+	switch kind {
+	case mediux.SeasonPoster:
+		return "seasonPosters"
+	case mediux.TitleCard:
+		return "titleCards"
+	case mediux.CollectionPoster:
+		return "collectionPosters"
+	default:
+		return string(kind)
+	}
 }
 
 func mediuxRepresentativeKind(kind mediux.AssetKind) mediux.AssetKind {

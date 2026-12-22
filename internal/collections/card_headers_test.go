@@ -7,8 +7,8 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/collections"
 	"github.com/braedonsaunders/ether/internal/core"
-	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/experience"
+	"github.com/braedonsaunders/ether/internal/reqmemo"
 )
 
 func TestCollectionHeadersRespectGrantedLibraryRules(t *testing.T) {

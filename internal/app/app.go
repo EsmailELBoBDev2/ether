@@ -1769,6 +1769,9 @@ func (a *App) housekeeping(ctx context.Context) {
 			if a.catalog != nil {
 				a.catalog.DropStaleLists()
 			}
+			if a.tmdb != nil {
+				a.tmdb.DropStale()
+			}
 		}
 	}
 }

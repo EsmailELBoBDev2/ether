@@ -25,6 +25,8 @@ type homeBuildFixture struct {
 	rev      experience.HomeRevision
 	fresh    frontend.PageFreshness
 	takes    time.Duration
+	user     *frontend.User
+	strict   bool // rules of their own
 	builds   atomic.Int32
 	building atomic.Int32
 	fail     bool
@@ -32,13 +34,14 @@ type homeBuildFixture struct {
 }
 
 func newHomeBuildFixture(t *testing.T) *homeBuildFixture {
-	h := &homeBuildFixture{rev: experience.HomeRevision{Viewer: "1.1.1.1.1.1.1.0", Ranking: "a"}}
+	h := &homeBuildFixture{user: &ownerUser, rev: experience.HomeRevision{ScopedSectionHubs: true, Viewer: "1.1.1.1.1.1.1.0", Ranking: "a"}}
 	f := newFixture(func(d *testServerDeps) {
 		d.HomeCache = &testHomeCache{Revision: func(context.Context, *core.User) (experience.HomeRevision, error) { return h.rev, nil }}
 	})
 	h.srv = f.srv
 	h.srv.mutateHost(func(host *frontend.Host) {
 		host.PageFreshness = func() frontend.PageFreshness { return h.fresh }
+		host.StrictViewer = func(*frontend.User) bool { return h.strict }
 		host.BeginPageBuild = func() func() { h.building.Add(1); return func() { h.building.Add(-1) } }
 	})
 	return h
@@ -50,7 +53,7 @@ func (h *homeBuildFixture) get(t *testing.T, limit time.Duration) (build int, to
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), limit)
 	defer cancel()
-	ctx = withRequest(ctx, &Request{User: &ownerUser, Format: model.JSON, Product: "Plex for Apple TV", Platform: "tvOS"})
+	ctx = withRequest(ctx, &Request{User: h.user, Format: model.JSON, Product: "Plex for Apple TV", Platform: "tvOS"})
 	w, start := httptest.NewRecorder(), time.Now()
 	h.srv.serveHome(w, httptest.NewRequestWithContext(ctx, http.MethodGet, "/hubs/promoted?count=12", nil), "hubs/promoted", func(ctx context.Context, _ *http.Request) homeBuild {
 		n := h.builds.Add(1)
@@ -254,4 +257,77 @@ func TestOneViewerDoesNotTakeEveryHomeSlot(t *testing.T) {
 			t.Fatalf("left behind: %d slots, %v", len(c.slots), c.viewers)
 		}
 	})
+}
+
+// Every change to a title of the catalogue counts as a loss somewhere. It keeps
+// neither the finished Home from a viewer without limits nor a build from ending,
+// but it may be the title a viewer with limits must no longer see.
+func TestCatalogueLossKeepsHomeUnlessTheViewerHasLimits(t *testing.T) {
+	const limit = 15 * time.Second
+	kid := frontend.User{ID: 3, Username: "kid", MaxContentRating: "PG"}
+	for _, tc := range []struct {
+		name   string
+		user   *frontend.User
+		strict bool
+		change func(*experience.HomeRevision)
+		stays  bool
+	}{
+		{"no limits", &ownerUser, false, func(r *experience.HomeRevision) { r.MovieHubs.Visibility++ }, true},
+		{"no limits, revoked elsewhere", &ownerUser, false, func(r *experience.HomeRevision) { r.ShowHubs.Revocations++ }, true},
+		{"own rules", &ownerUser, true, func(r *experience.HomeRevision) { r.MovieHubs.Visibility++ }, false},
+		{"age limit", &kid, false, func(r *experience.HomeRevision) { r.MovieHubs.Visibility++ }, false},
+		{"age limit, policy", &kid, false, func(r *experience.HomeRevision) { r.Policy++ }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				h := newHomeBuildFixture(t)
+				defer h.srv.Close()
+				h.user, h.strict = tc.user, tc.strict
+				// The very first build goes on through a loss while nobody waits.
+				h.takes = 20 * time.Second
+				if got, _ := h.get(t, limit); got != 0 {
+					t.Fatalf("build %d before it was done", got)
+				}
+				tc.change(&h.rev)
+				got, took := h.get(t, limit)
+				if tc.stays && (got != 1 || took != 5*time.Second) || !tc.stays && got != 0 {
+					t.Fatalf("second request: build %d after %s", got, took)
+				}
+				if !tc.stays {
+					return
+				}
+				// The finished one is shown, and the slow new one is there next time.
+				tc.change(&h.rev)
+				if got, took := h.get(t, limit); got != 1 || took != homePatience {
+					t.Errorf("finished Home: build %d after %s", got, took)
+				}
+				tc.change(&h.rev)
+				time.Sleep(10 * time.Second)
+				h.get(t, limit)
+				time.Sleep(limit)
+				if h.builds.Load() != 2 {
+					t.Errorf("%d builds, want the second to go on through another loss", h.builds.Load())
+				}
+				if got, _ := h.get(t, limit); got != 2 {
+					t.Errorf("the second build is not shown: %d", got)
+				}
+			})
+		})
+	}
+}
+
+func TestFinishedHomeIsNotShownToAViewerWithLimitsAfterALoss(t *testing.T) {
+	for _, strict := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			h := newHomeBuildFixture(t)
+			defer h.srv.Close()
+			h.strict = strict
+			h.get(t, 15*time.Second)
+			h.takes = 20 * time.Second
+			h.rev.MovieHubs.Visibility++
+			if got, _ := h.get(t, 15*time.Second); (got == 0) != strict {
+				t.Errorf("own rules %t: build %d", strict, got)
+			}
+		})
+	}
 }

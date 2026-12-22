@@ -551,6 +551,10 @@ func (s *Server) homeStamps(ctx context.Context, pr *Request, rev frontend.HomeR
 		homeStampPart("grants", grants) + homeStampPart("accounts", accounts) + homeStampPart("safety", safety) + homeStampPart("episode order", episodeOrder)
 	rights := fmt.Sprintf("%t|%t|%s|%q|%q|%q|%d|%d|%d|%d|%d", restricted, pr.User.Delegated, userJSON, rev.ViewerVisibility, rev.ViewerHidden,
 		rev.SectionGatePolicy, grants, accounts, safety, libs, config)
+	if strict := s.getHost().StrictViewer; restricted || strict != nil && strict(pr.User) {
+		// A title that changed anywhere may be one they must no longer see.
+		rights += "|" + strconv.FormatInt(rev.Policy, 36) + "|" + gateHard
+	}
 	if !section {
 		// Changes to the evidence behind Newly Available rows need a new
 		// response even when ordinary activity can refresh behind the screen.
@@ -558,7 +562,6 @@ func (s *Server) homeStamps(ctx context.Context, pr *Request, rev frontend.HomeR
 	}
 	if restricted {
 		hard += homeStampPart("policy", rev.Policy)
-		rights += "|" + strconv.FormatInt(rev.Policy, 36)
 	} else if !section || !rev.ScopedSectionHubs {
 		soft += "|" + strconv.FormatInt(rev.Policy, 36)
 	}

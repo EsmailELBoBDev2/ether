@@ -676,6 +676,9 @@ type Host struct {
 	BrowseBoundary     func(context.Context, time.Time) (time.Time, error)
 	ObserveLineupBuild func(context.Context, func(context.Context) error) error
 	PageFreshness      func() PageFreshness
+	// StrictViewer reports a viewer with limits or rules of their own, for whom a
+	// change to a title can mean that they may no longer see it. Nil: unknown.
+	StrictViewer func(*Viewer) bool
 	// BeginPageBuild counts a page that is being built as a waiting client until
 	// done is called, also when its request has ended. Nil counts nothing.
 	BeginPageBuild         func() (done func())

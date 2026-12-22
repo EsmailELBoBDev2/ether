@@ -47,9 +47,11 @@ type homeShape struct {
 }
 
 // strictHomeInputs say what a viewer may or wants to see. A screen from before a
-// change to one of them is never shown again.
+// change to one of them is never shown again. "sections" is not one of them: it
+// counts every change to a title of the whole catalogue. For viewers whom such a
+// change can concern it is part of their rights (homeStamps).
 var strictHomeInputs = []string{"policy", "restricted", "viewer rules", "grants", "accounts", "account", "delegated", "libraries",
-	"safety", "hidden", "not interested", "sections", "settings", "rights"}
+	"safety", "hidden", "not interested", "settings", "rights"}
 
 // ownHomeInputs are the other changes that somebody made and looks for.
 var ownHomeInputs = []string{"watched", "pending watch", "watchlist", "favorites", "playlists", "layout", "playing", "episode order"}

@@ -53,7 +53,7 @@ type MediUXService interface {
 	Revert(context.Context, int64, string, []string) (any, error)
 	Sync(context.Context, int64, string) (any, error)
 	Image(context.Context, int64, string, string, bool) ([]byte, string, error)
-	Thumbnail(context.Context, mediux.Ref) ([]byte, string, error)
+	Thumbnail(context.Context, mediux.Ref, mediux.AssetKind) ([]byte, string, error)
 }
 
 type MediUXHTTPError struct {
@@ -169,7 +169,7 @@ func (h *Handler) mediuxRoutes(api func(string, http.HandlerFunc)) {
 		if err != nil {
 			return mediux.ErrInput
 		}
-		data, ct, err := s.Thumbnail(r.Context(), mediux.Ref{Kind: mediux.Kind(r.PathValue("kind")), ID: id})
+		data, ct, err := s.Thumbnail(r.Context(), mediux.Ref{Kind: mediux.Kind(r.PathValue("kind")), ID: id}, mediux.AssetKind(r.URL.Query().Get("kind")))
 		return mediuxImage(w, data, ct, err)
 	}))
 }

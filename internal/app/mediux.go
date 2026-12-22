@@ -100,13 +100,14 @@ type mediuxSetCard struct {
 	Thumbs      []map[string]string `json:"thumbs"`
 }
 
-func mediuxCard(set mediux.Set) mediuxSetCard {
+func mediuxCard(set mediux.Set, summary bool) mediuxSetCard {
 	card := mediuxSetCard{SetID: strconv.FormatInt(set.Ref.ID, 10), SetType: set.Kind, Title: set.Title, Creator: set.Creator,
 		Popularity: max(set.DownloadAverage, set.DownloadCount), DateUpdated: set.UpdatedAt,
 		Counts: map[string]int{}, Thumbs: []map[string]string{}, Languages: []string{}}
 	if set.Language != "" {
 		card.Languages = append(card.Languages, set.Language)
 	}
+	available := make(map[mediux.AssetKind]bool)
 	for _, asset := range mediuxAssets(set) {
 		kind := string(asset.Kind)
 		switch asset.Kind {
@@ -118,16 +119,30 @@ func mediuxCard(set mediux.Set) mediuxSetCard {
 			kind = "collectionPosters"
 		}
 		card.Counts[kind]++
+		available[mediuxRepresentativeKind(asset.Kind)] = true
 		if lang := asset.Art.Language; lang != "" && !slices.Contains(card.Languages, lang) {
 			card.Languages = append(card.Languages, lang)
 		}
 	}
 	card.Textless = slices.Contains(card.Languages, "xx")
 	if set.Ref.ID > 0 {
-		card.Thumbs = append(card.Thumbs, map[string]string{"kind": "poster", "label": set.Title,
-			"imageUrl": fmt.Sprintf("%s/thumbnails/%s/%d", mediuxAdminBase, set.Kind, set.Ref.ID)})
+		for _, kind := range []mediux.AssetKind{mediux.Poster, mediux.Backdrop, mediux.SeasonPoster, mediux.TitleCard} {
+			show := set.Kind == mediux.Show
+			if !available[kind] && !(summary && (show || kind == mediux.Poster || kind == mediux.Backdrop)) {
+				continue
+			}
+			card.Thumbs = append(card.Thumbs, map[string]string{"kind": string(kind), "label": set.Title,
+				"imageUrl": fmt.Sprintf("%s/thumbnails/%s/%d?kind=%s", mediuxAdminBase, set.Kind, set.Ref.ID, kind)})
+		}
 	}
 	return card
+}
+
+func mediuxRepresentativeKind(kind mediux.AssetKind) mediux.AssetKind {
+	if kind == mediux.CollectionPoster {
+		return mediux.Poster
+	}
+	return kind
 }
 
 func mediuxAssets(set mediux.Set) []mediux.Asset {
@@ -235,7 +250,7 @@ func (m *ownerMediUX) List(ctx context.Context, owner int64, q admin.MediUXQuery
 	}
 	end := min(offset+page, len(headers))
 	for _, head := range headers[offset:end] {
-		sets = append(sets, mediuxCard(mediux.Set{Ref: mediux.Ref{Kind: kind, ID: head.ID}, Header: head}))
+		sets = append(sets, mediuxCard(mediux.Set{Ref: mediux.Ref{Kind: kind, ID: head.ID}, Header: head}, true))
 	}
 	var next any
 	if end < len(headers) {
@@ -275,7 +290,7 @@ func (m *ownerMediUX) savePreview(ctx context.Context, owner int64, key core.Rat
 	}
 	members := make([]mediuxSetCard, 0, len(set.Members))
 	for _, child := range set.Members {
-		members = append(members, mediuxCard(child))
+		members = append(members, mediuxCard(child, false))
 	}
 	out := make([]map[string]any, 0, len(assets))
 	for _, asset := range assets {
@@ -302,7 +317,7 @@ func (m *ownerMediUX) savePreview(ctx context.Context, owner int64, key core.Rat
 		}
 		out = append(out, wire)
 	}
-	return map[string]any{"previewId": p.ID, "set": mediuxCard(set), "sets": members, "assets": out, "syncAvailable": set.Ref.ID > 0}, nil
+	return map[string]any{"previewId": p.ID, "set": mediuxCard(set, false), "sets": members, "assets": out, "syncAvailable": set.Ref.ID > 0}, nil
 }
 
 type artworkProviderGroup struct {
@@ -574,16 +589,22 @@ func (m *ownerMediUX) fetchArtwork(ctx context.Context, art mediux.Art, thumb, l
 	return data, ct, err
 }
 
-func (m *ownerMediUX) Thumbnail(ctx context.Context, ref mediux.Ref) ([]byte, string, error) {
+func (m *ownerMediUX) Thumbnail(ctx context.Context, ref mediux.Ref, kind mediux.AssetKind) ([]byte, string, error) {
+	switch kind {
+	case "", mediux.Poster, mediux.Backdrop, mediux.SeasonPoster, mediux.TitleCard:
+	default:
+		return nil, "", mediux.ErrInput
+	}
 	set, err := m.client.Set(ctx, ref)
 	if err != nil {
 		return nil, "", err
 	}
-	assets := mediuxAssets(set)
-	if len(assets) == 0 {
-		return nil, "", core.ErrNotFound
+	for _, asset := range mediuxAssets(set) {
+		if kind == "" || mediuxRepresentativeKind(asset.Kind) == kind {
+			return m.fetchArtwork(ctx, asset.Art, true, asset.Kind == mediux.Logo)
+		}
 	}
-	return m.fetchArtwork(ctx, assets[0].Art, true, assets[0].Kind == mediux.Logo)
+	return nil, "", core.ErrNotFound
 }
 
 func (m *ownerMediUX) Image(ctx context.Context, owner int64, id, asset string, full bool) ([]byte, string, error) {

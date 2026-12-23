@@ -57,69 +57,113 @@ func TestFoundCopiesReadTheFilmsDatesFirst(t *testing.T) {
 	}
 }
 
-// Updating from v0.4.1 closes only films known to run in cinemas. A film whose
-// dates were never read plays as before and keeps an earlier mark that it is out
-// at home, but gets no new one.
+// Updating from v0.4.1 closes only films known to be in cinemas, in both
+// rechecks. A film whose dates were never read, or that ran long ago, plays as
+// before and keeps an earlier mark that it is out at home.
 func TestUpgradeKeepsFilmsWithUnreadDates(t *testing.T) {
-	ctx, db := t.Context(), store.OpenTest(t)
-	now := time.Now().Unix()
 	const day = 86400
-	for _, film := range []struct {
-		key, home, cinema           int64
-		checked, theatrical, stored int
+	now := time.Now().Unix()
+	recent, old := now-7*day, now-40*365*day
+	films := []struct {
+		name             string
+		released, home   int64
+		read, theatrical bool
+		open, marked     bool // marked: a new home copy may be noted
 	}{
-		{key: 1, stored: 0},                                                                         // never read
-		{key: 2, stored: 1, checked: 1, theatrical: 1},                                              // in cinemas
-		{key: 3, stored: 1, checked: 1, theatrical: 0},                                              // only on TV
-		{key: 4, stored: 1, checked: 1, theatrical: 1, home: now + 2*day},                           // out in two days
-		{key: 5, stored: 1, checked: 1, theatrical: 1, home: now + 9*day},                           // out later
-		{key: 6, stored: 1, checked: 1, theatrical: 1, home: now + 90*day, cinema: now - 15000*day}, // a new edition of an old film
-		{key: 7, stored: 1, checked: 1, theatrical: 1, home: now + 9*day, cinema: now - 200*day},    // out later, no new edition
+		{name: "never read", released: recent, open: true},
+		{name: "in cinemas", released: recent, read: true, theatrical: true},
+		{name: "only on TV", released: recent, read: true, open: true, marked: true},
+		{name: "out in two days", released: recent, read: true, theatrical: true, home: now + 2*day, open: true, marked: true},
+		{name: "out later", released: recent, read: true, theatrical: true, home: now + 9*day},
+		{name: "out later, long after cinemas", released: now - 200*day, read: true, theatrical: true, home: now + 9*day},
+		{name: "old, no home date", released: old, read: true, theatrical: true, open: true, marked: true},
+		{name: "old, new edition ahead", released: old, read: true, theatrical: true, home: now + 90*day, open: true, marked: true},
+	}
+	for name, recheck := range map[string]func(store.Dialect) store.BackfillChunk{
+		"publication": moviePublicationChunk, "cache answers without files": torrentFileEvidenceChunk,
 	} {
-		exec := func(query string, args ...any) {
-			t.Helper()
-			if _, err := db.ExecContext(ctx, query, args...); err != nil {
+		t.Run(name, func(t *testing.T) {
+			ctx, db := t.Context(), store.OpenTest(t)
+			exec := func(query string, args ...any) {
+				t.Helper()
+				if _, err := db.ExecContext(ctx, query, args...); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for i, film := range films {
+				key := int64(core.MovieKey(int64(i + 1)))
+				exec(`INSERT INTO catalog_titles(key,type,title,released_ts) VALUES(?,'movie','Film',?)`, key, film.released)
+				if film.read {
+					theatrical := 0
+					if film.theatrical {
+						theatrical = 1
+					}
+					exec(`INSERT INTO catalog_home_release(key,checked,theatrical) VALUES(?,1,?)`, key, theatrical)
+				}
+				if film.home != 0 {
+					exec(`INSERT INTO catalog_home_release_dates(key,country,kind,released_ts) VALUES(?,'US',4,?)`, key, film.home)
+				}
+				exec(`INSERT INTO catalog_home_release_sources(key) VALUES(?)`, key)
+				exec(`INSERT INTO availability_gate(policy,rating_key,source_id,first_playable_at,updated_at,closed) VALUES('p',?,1,?,?,0)`, key, now, now)
+				exec(`INSERT INTO availability_releases(id,rating_key,source_id,generation,payload,title,name,protocol,first_seen,last_seen,first_verified,verified_at,policy,state,reason,next_check,priority,policy_digest)
+ VALUES(?,?,1,'g','{}','Film','Film','torrent',?,?,?,?,'p','verified','Cached by a configured debrid provider',0,0,'')`, film.name, key, now, now, now, now)
+			}
+			tx, err := db.BeginTx(ctx, nil)
+			if err != nil {
 				t.Fatal(err)
 			}
-		}
-		key := int64(core.MovieKey(film.key))
-		if film.cinema == 0 {
-			film.cinema = now - 7*day
-		}
-		exec(`INSERT INTO catalog_titles(key,type,title,released_ts) VALUES(?,'movie','Film',?)`, key, film.cinema)
-		if film.stored == 1 {
-			exec(`INSERT INTO catalog_home_release(key,checked,theatrical) VALUES(?,?,?)`, key, film.checked, film.theatrical)
-		}
-		if film.home != 0 {
-			exec(`INSERT INTO catalog_home_release_dates(key,country,kind,released_ts) VALUES(?,'US',4,?)`, key, film.home)
-		}
-		exec(`INSERT INTO catalog_home_release_sources(key) VALUES(?)`, key)
-		exec(`INSERT INTO availability_gate(policy,rating_key,first_playable_at,updated_at,closed) VALUES('p',?,?,?,0)`, key, now, now)
+			defer tx.Rollback()
+			d := store.DialectOf(db)
+			if _, _, err := recheck(d)(ctx, tx, ""); err != nil {
+				t.Fatal(err)
+			}
+			for i, film := range films {
+				key := int64(core.MovieKey(int64(i + 1)))
+				var gates, marks, verified int
+				if err := tx.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM availability_gate WHERE rating_key=?),(SELECT COUNT(*) FROM catalog_home_release_sources WHERE key=?),
+ (SELECT COUNT(*) FROM availability_releases WHERE rating_key=? AND state='verified')`, key, key, key).Scan(&gates, &marks, &verified); err != nil {
+					t.Fatal(err)
+				}
+				kept, err := withoutPendingMovies(ctx, tx, d, []int64{key})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if (gates == 1) != film.open || (len(kept) == 1) != film.marked {
+					t.Errorf("%s: open=%v may be marked=%v, want %v and %v", film.name, gates == 1, len(kept) == 1, film.open, film.marked)
+				}
+				if name == "publication" && (marks == 1) != film.open {
+					t.Errorf("%s: earlier home copy mark kept=%v, want %v", film.name, marks == 1, film.open)
+				}
+				if name != "publication" && (verified == 1) != film.open {
+					t.Errorf("%s: saved cache answer kept=%v, want %v", film.name, verified == 1, film.open)
+				}
+			}
+		})
 	}
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback()
-	d := store.DialectOf(db)
-	if _, _, err := moviePublicationChunk(d)(ctx, tx, ""); err != nil {
-		t.Fatal(err)
-	}
-	for film, open := range map[int64]bool{1: true, 2: false, 3: true, 4: true, 5: false, 6: true, 7: false} {
-		key := int64(core.MovieKey(film))
-		var gates, marks int
-		if err := tx.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM availability_gate WHERE rating_key=?),(SELECT COUNT(*) FROM catalog_home_release_sources WHERE key=?)`, key, key).Scan(&gates, &marks); err != nil {
-			t.Fatal(err)
-		}
-		kept, err := withoutPendingMovies(ctx, tx, d, []int64{key})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if (marks == 1) != open {
-			t.Errorf("film %d: earlier home copy mark kept=%v, want %v", film, marks == 1, open)
-		}
-		if marked := open && film != 1; (gates == 1) != open || (len(kept) == 1) != marked {
-			t.Errorf("film %d: open=%v marked=%v, want %v and %v", film, gates == 1, len(kept) == 1, open, marked)
+}
+
+// Some debrid services say only that a torrent is cached, not which files it
+// holds. That is not enough for a film in cinemas, and enough for any other.
+func TestCacheAnswerWithoutFilesIsRefusedOnlyInCinemas(t *testing.T) {
+	now := time.Date(2026, 10, 20, 12, 0, 0, 0, time.UTC)
+	recent, old := now.AddDate(0, 0, -7), now.AddDate(-41, 0, 0)
+	for _, film := range []struct {
+		name           string
+		released, home time.Time
+		unread         bool
+		refused        bool
+	}{
+		{name: "in cinemas", released: recent, refused: true},
+		{name: "in cinemas, home date ahead", released: recent, home: now.AddDate(0, 0, 20), refused: true},
+		{name: "dates never read", released: recent, unread: true},
+		{name: "out at home", released: recent, home: now.AddDate(0, 0, -1)},
+		{name: "old, no home date", released: old},
+		{name: "old, new edition ahead", released: old, home: now.AddDate(0, 5, 0)},
+	} {
+		title := core.Title{Type: core.TypeMovie, Released: film.released, HomeVideoReleased: film.home,
+			HomeReleaseChecked: !film.unread, TheatricalReleaseKnown: !film.unread}
+		if got := cachedTorrentRejection(title, nil, nil, now); (got != "") != film.refused {
+			t.Errorf("%s: %q, want refused=%v", film.name, got, film.refused)
 		}
 	}
 }

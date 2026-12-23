@@ -19,31 +19,16 @@ export const entries: Record<string, Explain> = {
     default: "Ether.",
   },
   announcement: {
-    get label() {
-      return t("Announcement");
-    },
-    get summary() {
-      return t("A short note at the top of the home screen in Vela and Jellyfin Web.");
-    },
+    label: "Announcement",
+    summary: "A short note at the top of the home screen in Vela and Jellyfin Web.",
     tier: "more",
     aliases: ["banner", "home banner", "message", "notice", "news", "motd"],
     config: "server.announcement",
-    get what() {
-      return t(
-        "One line of text, up to 280 characters, shown to every viewer above the rows on the home screen of Vela and of the Jellyfin Web app Ether serves.",
-      );
-    },
-    get impact() {
-      return t(
-        "No cost. Vela shows a change within a few seconds; Jellyfin Web shows it the next time the page is loaded. Plex, Emby and TV apps don't show it.",
-      );
-    },
-    get bestFor() {
-      return t("Telling everyone about planned downtime, new libraries or a movie night.");
-    },
-    get default() {
-      return t("Empty: no announcement.");
-    },
+    what: "One line of text, up to 280 characters, shown to every viewer above the rows on the home screen of Vela and of the Jellyfin Web app Ether serves.",
+    impact:
+      "No cost. Vela shows a change within a few seconds; Jellyfin Web shows it the next time the page is loaded. Plex, Emby and TV apps don't show it.",
+    bestFor: "Telling everyone about planned downtime, new libraries or a movie night.",
+    default: "Empty: no announcement.",
   },
   resumeAfterSeconds: {
     label: "Keep a resume point after",

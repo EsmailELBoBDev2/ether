@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/frontend"
 )
 
 var skinIDPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)

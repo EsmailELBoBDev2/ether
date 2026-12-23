@@ -679,7 +679,10 @@ type Resolution struct {
 	// VerifiedAlternates carries the payloads of checked alternates. Treat it as read-only.
 	VerifiedAlternates map[string][]byte `json:"-"`
 	FailedReleases     []string          `json:"-"` // concrete release IDs rejected during this resolve
-	ResolvedAt         time.Time         `json:"resolvedAt"`
+	// AudioSettled marks the release a queue's preparation kept after no file it
+	// opened had the viewer's language. The Play of that press takes it as it is.
+	AudioSettled bool      `json:"-"`
+	ResolvedAt   time.Time `json:"resolvedAt"`
 	// PreferenceFailed is the owner's preferred release (a pin with fallback)
 	// that this resolve tried and could not use before ranking took over.
 	PreferenceFailed string `json:"-"`

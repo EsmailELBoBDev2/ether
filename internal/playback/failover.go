@@ -396,6 +396,10 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 	var setAsideSlowID string
 	reusePlexTap := s.caps.Protocol == "plex" && probeViewer != nil && res != nil &&
 		(res.ProfileIdentity == "" || res.ProfileIdentity == profileKey(profile))
+	settledRelease := ""
+	if reusePlexTap && res.AudioSettled {
+		settledRelease = res.Release.ID
+	}
 	slowPrepared := !replaying && !reusePlexTap && auto && res != nil && !racedWarm && resumeRelease == "" && s.offlineOriginal == nil && !s.caps.Download &&
 		s.caps.BroadcastBitrateKbps == 0 && !core.DiscNavigation(ctx) &&
 		m.rememberedSourceSlow(ctx, s.ident.key, playbackDeliveryRelease(res, nil)) && !m.hasAuthoritativeAutoChoice(ctx, s, res.Release.ID)
@@ -1173,7 +1177,9 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 			info := g.infoSnapshot()
 			required := probedRequiredAudioLanguage(profile, s.title, res.Release, info, fromResume)
 			audioOK := m.probedAudioAcceptable(s, profile, info)
-			if !audioOK && res.Release.ID == resumeRelease {
+			settled := required == "" && res.Release.ID == settledRelease
+			burned = burned && !settled
+			if !audioOK && (settled || res.Release.ID == resumeRelease) {
 				audioOK = true
 				if len(wanted) > 0 {
 					m.selectAudioFallback(ctx, s, g, wanted[0])

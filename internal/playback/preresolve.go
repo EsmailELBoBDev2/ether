@@ -658,6 +658,10 @@ const maxPlayProbeMetadataWait = maxProbeMetadataWait
 // outside a queue deadline. The flight can still finish in the background.
 const playProbeSearchWait = time.Second
 
+// queueLanguageWait is how much longer a Plex queue looks for a file with the
+// viewer's language after the first one turned out not to have it.
+const queueLanguageWait = 2 * time.Second
+
 // probeMetadataWait is how long ProbeMetadata holds the caller for the probe.
 // A caller that declares a deadline owns the allowance: Plex Android and iOS
 // build their subtitle picker from the response being written, so the probe
@@ -1606,9 +1610,19 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 				res, fromResume, alternates = next, false, next.Alternates
 			}
 		}
+		// A queue's search for the language ends after queueLanguageWait. It is
+		// canceled, not timed out, so that the file it was at gets no bad mark.
+		wholeCtx := ctx
+		var searchLimit *time.Timer
+		searchEnded := func() bool {
+			return fallbackGen != nil && ctx.Err() != nil && wholeCtx.Err() == nil && !e.openingAborted()
+		}
 		for attempt := 0; attempt < maxAttempts; attempt++ {
 			if attempt > 0 {
 				resetPlexHeaderProbe(ctx)
+			}
+			if searchEnded() {
+				break
 			}
 			if ctx.Err() != nil || e.openingAborted() {
 				return
@@ -1727,6 +1741,9 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 			if pinned {
 				openCtx = core.WithOwnerPinnedRelease(openCtx, res.Release.ID)
 			}
+			if searchEnded() {
+				break
+			}
 			if ctx.Err() != nil || e.openingAborted() {
 				return
 			}
@@ -1746,6 +1763,9 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 				src, finish, err = m.openSource(openCtx, session.sources, res)
 			}
 			if err != nil {
+				if searchEnded() {
+					break
+				}
 				if ctx.Err() != nil {
 					// The attempt deadline firing on this candidate is the
 					// remembering event, however long the open ran.
@@ -1795,6 +1815,9 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 			}
 			generation, err := m.probeGeneration(probeCtx, session, res, src, finish, fallbackInfo, cached)
 			if err != nil {
+				if searchEnded() {
+					break
+				}
 				if ctx.Err() != nil {
 					// The attempt deadline firing on this candidate is the
 					// remembering event, however long the probe ran.
@@ -1880,8 +1903,16 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 							m.dropGeneration(fallbackGen)
 						}
 						fallbackGen, fallbackRes, fallbackBurned = generation, res, burned
-						if !audioOK && (e.nextEpisode || playProbe) {
+						if !audioOK && (e.nextEpisode || playProbe && !tap) {
 							break
+						}
+						if !audioOK && tap && searchLimit == nil {
+							var stopSearch, stopResolve context.CancelFunc
+							ctx, stopSearch = context.WithCancel(ctx)
+							resolveCtx, stopResolve = context.WithCancel(resolveCtx)
+							defer stopSearch()
+							defer stopResolve()
+							searchLimit = time.AfterFunc(queueLanguageWait, func() { stopSearch(); stopResolve() })
 						}
 					} else {
 						m.dropGeneration(generation)
@@ -1919,7 +1950,25 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 			chosenGen, chosenRes = generation, res
 			break
 		}
+		if searchLimit != nil {
+			searchLimit.Stop()
+		}
+		cut := chosenGen == nil && searchEnded()
+		ctx = wholeCtx
+		if cut {
+			m.mu.Lock()
+			e.opening, e.openingPinned, e.openingTitle = nil, false, nil
+			e.notifyCandidateChangedLocked()
+			m.mu.Unlock()
+		}
 		if chosenGen == nil && fallbackGen != nil {
+			if tap && !cut && ctx.Err() == nil {
+				// The app keeps the tracks of its queue, so Play must not go
+				// on to other files after the queue has listed this one.
+				settled := *fallbackRes
+				settled.AudioSettled = true
+				fallbackRes = &settled
+			}
 			chosenGen, chosenRes = fallbackGen, fallbackRes
 			fallbackGen = nil
 		}

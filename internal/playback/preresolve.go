@@ -1359,7 +1359,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 		}
 		defer close(e.finished)
 		if page != nil {
-			defer m.dropReplacedPage(id, page)
+			defer m.dropReplacedPage(id, e, page)
 		}
 		var result core.PrefetchResult
 		defer func() {
@@ -2641,10 +2641,10 @@ func (m *Manager) adoptPagePick(id identity, e, page *warmEntry, viewer core.Use
 }
 
 // dropReplacedPage ends the page's entry unless Play kept its source.
-func (m *Manager) dropReplacedPage(id identity, page *warmEntry) {
+func (m *Manager) dropReplacedPage(id identity, e, page *warmEntry) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.warm[id] != page && !page.plexTap {
+	if m.warm[id] != page && e.successor != page {
 		page.abort()
 	}
 }

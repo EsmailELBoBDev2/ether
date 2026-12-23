@@ -441,3 +441,45 @@ func TestEndedPlayProbeReleasesThePagesSource(t *testing.T) {
 		h.m.mu.Unlock()
 	}
 }
+
+// A press after the last one's source has aged weighs it again. When another
+// version wins, the old entry ends, although a Play once picked it.
+func TestBetterVersionReleasesAnAgedPick(t *testing.T) {
+	h := newHarness(t, []*fakeRelease{mkv("page", 2<<30, 136*time.Minute), mkv("better", 3<<30, 136*time.Minute)}, []string{"page"})
+	better := false
+	h.m.deps.Resolver = weighingResolver{h.resolver, func(_ context.Context, prepared *core.Resolution) *core.Resolution {
+		if !better {
+			return prepared
+		}
+		next := *prepared
+		next.Release.ID = "better"
+		return &next
+	}}
+	caps := defaultCaps("phone")
+	caps.Protocol = "plex"
+	id := identity{userID: owner.ID, clientID: caps.ClientID, key: movieKey, surface: h.m.playbackSurface(string(caps.Protocol))}
+	if !h.m.Prewarm(t.Context(), owner, movieKey, caps, core.PrewarmOptions{Reason: core.PrewarmDetail}) {
+		t.Fatal("warm-up not admitted")
+	}
+	settleWarm(t, h, id)
+	press := func() {
+		ctx, cancel := context.WithTimeout(core.WithQueuePlayProbe(core.WithExplicitPlay(t.Context())), 10*time.Second)
+		defer cancel()
+		_ = h.m.ProbePlexPlayHeaders(ctx, owner, movieKey, caps, "", true)
+	}
+	press()
+	h.m.mu.Lock()
+	picked := h.m.warm[id]
+	picked.resolvedAt = picked.resolvedAt.Add(-2 * playProbeReuseWindow)
+	tapped := picked.plexTap
+	h.m.mu.Unlock()
+	better = true
+	press()
+	for end := time.Now().Add(10 * time.Second); !picked.isAborted(); runtime.Gosched() {
+		if time.Now().After(end) {
+			h.m.mu.Lock()
+			defer h.m.mu.Unlock()
+			t.Fatalf("the old pick (tapped %v) still runs; kept %v", tapped, h.m.warm[id] == picked)
+		}
+	}
+}

@@ -16141,5 +16141,44 @@
     "many": "{count} modèles",
     "one": "{count} modèle",
     "other": "{count} modèles"
+  },
+  "m_00c2b6854f2e01": "Copier les paramètres depuis…",
+  "m_01322ddc496f85": {
+    "one": "Rétablir l'accès de {count} spectateur ?",
+    "many": "Rétablir l'accès de {count} spectateurs ?",
+    "other": "Rétablir l'accès de {count} spectateurs ?"
+  },
+  "m_0255c39f7c3183": {
+    "one": "{count} spectateur sélectionné",
+    "many": "{count} spectateurs sélectionnés",
+    "other": "{count} spectateurs sélectionnés"
+  },
+  "m_0bde5c9b3c7db1": "{done} sur {total}",
+  "m_0c7fc768d5a4db": "Ils peuvent de nouveau se connecter et regarder.",
+  "m_1592fdc08b191f": "Spectateurs sélectionnés",
+  "m_16031223458925": "Cela les déconnecte de toutes les applications et de tous les appareils. Ils peuvent se reconnecter.",
+  "m_168157e0b803f6": {
+    "one": "Suspendre l'accès de {count} spectateur ?",
+    "many": "Suspendre l'accès de {count} spectateurs ?",
+    "other": "Suspendre l'accès de {count} spectateurs ?"
+  },
+  "m_1695e84f8aee53": {
+    "one": "Déconnecter {count} spectateur partout ?",
+    "many": "Déconnecter {count} spectateurs partout ?",
+    "other": "Déconnecter {count} spectateurs partout ?"
+  },
+  "m_16b0cb5e377338": {
+    "one": "Copier les paramètres de {source} vers {count} spectateur ?",
+    "many": "Copier les paramètres de {source} vers {count} spectateurs ?",
+    "other": "Copier les paramètres de {source} vers {count} spectateurs ?"
+  },
+  "m_1820961113fcab": "Sélectionner tous les spectateurs de cette liste",
+  "m_1b5030263e4709": "{failed} spectateurs sur {total} n'ont pas été modifiés",
+  "m_1c339c52d695cc": "Leur limite de flux, leur limite de classification, leurs bibliothèques, leur contrôle parental, leurs choix audio et de sous-titres et leur accès à la TV en direct sont remplacés par ceux de {source}.",
+  "m_1d8618610cd529": "Ils conservent leur historique, leur accueil et leurs paramètres, mais ne peuvent rien regarder tant que vous n'avez pas rétabli l'accès.",
+  "m_1dff69b0a6ae72": {
+    "one": "Choisissez un spectateur comme modèle. Sa limite de flux, sa limite de classification, ses bibliothèques autorisées, son contrôle parental, ses choix audio et de sous-titres et son accès à la TV en direct sont copiés vers le {count} spectateur sélectionné. La connexion, l’historique de lecture et les goûts restent inchangés.",
+    "many": "Choisissez un spectateur comme modèle. Sa limite de flux, sa limite de classification, ses bibliothèques autorisées, son contrôle parental, ses choix audio et de sous-titres et son accès à la TV en direct sont copiés vers les {count} spectateurs sélectionnés. La connexion, l’historique de lecture et les goûts restent inchangés.",
+    "other": "Choisissez un spectateur comme modèle. Sa limite de flux, sa limite de classification, ses bibliothèques autorisées, son contrôle parental, ses choix audio et de sous-titres et son accès à la TV en direct sont copiés vers les {count} spectateurs sélectionnés. La connexion, l’historique de lecture et les goûts restent inchangés."
   }
 }

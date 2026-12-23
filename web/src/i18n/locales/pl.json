@@ -16469,5 +16469,50 @@
     "many": "{count} szablonów",
     "one": "{count} szablon",
     "other": "{count} szablonów"
+  },
+  "m_00c2b6854f2e01": "Skopiuj ustawienia od…",
+  "m_01322ddc496f85": {
+    "one": "Wznowić dostęp {count} widzowi?",
+    "few": "Wznowić dostęp {count} widzom?",
+    "many": "Wznowić dostęp {count} widzom?",
+    "other": "Wznowić dostęp {count} widzom?"
+  },
+  "m_0255c39f7c3183": {
+    "one": "Wybrani widzowie: {count}",
+    "few": "Wybrani widzowie: {count}",
+    "many": "Wybrani widzowie: {count}",
+    "other": "Wybrani widzowie: {count}"
+  },
+  "m_0bde5c9b3c7db1": "{done} z {total}",
+  "m_0c7fc768d5a4db": "Będą mogli ponownie się zalogować i oglądać.",
+  "m_1592fdc08b191f": "Wybrani widzowie",
+  "m_16031223458925": "Spowoduje to wylogowanie ze wszystkich aplikacji i urządzeń. Będą mogli zalogować się ponownie.",
+  "m_168157e0b803f6": {
+    "one": "Wstrzymać dostęp {count} widzowi?",
+    "few": "Wstrzymać dostęp {count} widzom?",
+    "many": "Wstrzymać dostęp {count} widzom?",
+    "other": "Wstrzymać dostęp {count} widzom?"
+  },
+  "m_1695e84f8aee53": {
+    "one": "Wylogować {count} widza wszędzie?",
+    "few": "Wylogować {count} widzów wszędzie?",
+    "many": "Wylogować {count} widzów wszędzie?",
+    "other": "Wylogować {count} widza wszędzie?"
+  },
+  "m_16b0cb5e377338": {
+    "one": "Skopiować ustawienia użytkownika {source} do wybranych widzów ({count})?",
+    "few": "Skopiować ustawienia użytkownika {source} do wybranych widzów ({count})?",
+    "many": "Skopiować ustawienia użytkownika {source} do wybranych widzów ({count})?",
+    "other": "Skopiować ustawienia użytkownika {source} do wybranych widzów ({count})?"
+  },
+  "m_1820961113fcab": "Zaznacz wszystkich widzów na tej liście",
+  "m_1b5030263e4709": "Nie zmieniono widzów: {failed} z {total}",
+  "m_1c339c52d695cc": "Limit strumieni, ograniczenie wiekowe, biblioteki, kontrola rodzicielska, ustawienia dźwięku i napisów oraz dostęp do telewizji na żywo zostaną zastąpione ustawieniami użytkownika {source}.",
+  "m_1d8618610cd529": "Zachowają historię, ekran główny i ustawienia, ale nie będą mogli oglądać, dopóki nie wznowisz dostępu.",
+  "m_1dff69b0a6ae72": {
+    "one": "Wybierz widza jako szablon. Jego limit strumieni, ograniczenie wiekowe, dozwolone biblioteki, kontrola rodzicielska, ustawienia dźwięku i napisów oraz dostęp do telewizji na żywo zostaną skopiowane do wybranych widzów ({count}). Logowanie, historia oglądania i gust pozostaną bez zmian.",
+    "few": "Wybierz widza jako szablon. Jego limit strumieni, ograniczenie wiekowe, dozwolone biblioteki, kontrola rodzicielska, ustawienia dźwięku i napisów oraz dostęp do telewizji na żywo zostaną skopiowane do wybranych widzów ({count}). Logowanie, historia oglądania i gust pozostaną bez zmian.",
+    "many": "Wybierz widza jako szablon. Jego limit strumieni, ograniczenie wiekowe, dozwolone biblioteki, kontrola rodzicielska, ustawienia dźwięku i napisów oraz dostęp do telewizji na żywo zostaną skopiowane do wybranych widzów ({count}). Logowanie, historia oglądania i gust pozostaną bez zmian.",
+    "other": "Wybierz widza jako szablon. Jego limit strumieni, ograniczenie wiekowe, dozwolone biblioteki, kontrola rodzicielska, ustawienia dźwięku i napisów oraz dostęp do telewizji na żywo zostaną skopiowane do wybranych widzów ({count}). Logowanie, historia oglądania i gust pozostaną bez zmian."
   }
 }

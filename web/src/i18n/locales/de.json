@@ -15827,5 +15827,38 @@
   "m_1ffeff26ceb1db": {
     "one": "{count} Vorlage",
     "other": "{count} Vorlagen"
+  },
+  "m_00c2b6854f2e01": "Einstellungen kopieren von…",
+  "m_01322ddc496f85": {
+    "one": "Zugriff für {count} Zuschauer fortsetzen?",
+    "other": "Zugriff für {count} Zuschauer fortsetzen?"
+  },
+  "m_0255c39f7c3183": {
+    "one": "{count} Zuschauer ausgewählt",
+    "other": "{count} Zuschauer ausgewählt"
+  },
+  "m_0bde5c9b3c7db1": "{done} von {total}",
+  "m_0c7fc768d5a4db": "Sie können sich wieder anmelden und ansehen.",
+  "m_1592fdc08b191f": "Ausgewählte Zuschauer",
+  "m_16031223458925": "Dadurch werden sie in allen Apps und auf allen Geräten abgemeldet. Sie können sich erneut anmelden.",
+  "m_168157e0b803f6": {
+    "one": "Zugriff für {count} Zuschauer pausieren?",
+    "other": "Zugriff für {count} Zuschauer pausieren?"
+  },
+  "m_1695e84f8aee53": {
+    "one": "{count} Zuschauer überall abmelden?",
+    "other": "{count} Zuschauer überall abmelden?"
+  },
+  "m_16b0cb5e377338": {
+    "one": "Einstellungen von {source} auf {count} Zuschauer kopieren?",
+    "other": "Einstellungen von {source} auf {count} Zuschauer kopieren?"
+  },
+  "m_1820961113fcab": "Alle Zuschauer in dieser Liste auswählen",
+  "m_1b5030263e4709": "{failed} von {total} Zuschauern wurden nicht geändert",
+  "m_1c339c52d695cc": "Stream-Limit, Altersfreigabe, Bibliotheken, Jugendschutz, Audio- und Untertitelwahl sowie Live-TV-Zugriff werden durch die Einstellungen von {source} ersetzt.",
+  "m_1d8618610cd529": "Verlauf, Startseite und Einstellungen bleiben erhalten, aber sie können nichts ansehen, bis Sie den Zugriff fortsetzen.",
+  "m_1dff69b0a6ae72": {
+    "one": "Wählen Sie einen Zuschauer als Vorlage. Dessen Stream-Limit, Altersfreigabe, erlaubte Bibliotheken, Jugendschutz, Audio- und Untertitelwahl sowie Live-TV-Zugriff werden auf den {count} ausgewählten Zuschauer kopiert. Anmeldung, Wiedergabeverlauf und Geschmack bleiben unverändert.",
+    "other": "Wählen Sie einen Zuschauer als Vorlage. Dessen Stream-Limit, Altersfreigabe, erlaubte Bibliotheken, Jugendschutz, Audio- und Untertitelwahl sowie Live-TV-Zugriff werden auf die {count} ausgewählten Zuschauer kopiert. Anmeldung, Wiedergabeverlauf und Geschmack bleiben unverändert."
   }
 }

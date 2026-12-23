@@ -16469,5 +16469,50 @@
     "many": "{count} šablony",
     "one": "{count} šablona",
     "other": "{count} šablon"
+  },
+  "m_00c2b6854f2e01": "Kopírovat nastavení od…",
+  "m_01322ddc496f85": {
+    "one": "Obnovit přístup {count} divákovi?",
+    "few": "Obnovit přístup {count} divákům?",
+    "many": "Obnovit přístup {count} diváka?",
+    "other": "Obnovit přístup {count} divákům?"
+  },
+  "m_0255c39f7c3183": {
+    "one": "Vybrán {count} divák",
+    "few": "Vybráni {count} diváci",
+    "many": "Vybráno {count} diváka",
+    "other": "Vybráno {count} diváků"
+  },
+  "m_0bde5c9b3c7db1": "{done} z {total}",
+  "m_0c7fc768d5a4db": "Mohou se znovu přihlásit a sledovat.",
+  "m_1592fdc08b191f": "Vybraní diváci",
+  "m_16031223458925": "Tím se odhlásí ze všech aplikací a zařízení. Mohou se znovu přihlásit.",
+  "m_168157e0b803f6": {
+    "one": "Pozastavit přístup {count} divákovi?",
+    "few": "Pozastavit přístup {count} divákům?",
+    "many": "Pozastavit přístup {count} diváka?",
+    "other": "Pozastavit přístup {count} divákům?"
+  },
+  "m_1695e84f8aee53": {
+    "one": "Odhlásit {count} diváka všude?",
+    "few": "Odhlásit {count} diváky všude?",
+    "many": "Odhlásit {count} diváka všude?",
+    "other": "Odhlásit {count} diváků všude?"
+  },
+  "m_16b0cb5e377338": {
+    "one": "Zkopírovat nastavení uživatele {source} pro {count} diváka?",
+    "few": "Zkopírovat nastavení uživatele {source} pro {count} diváky?",
+    "many": "Zkopírovat nastavení uživatele {source} pro {count} diváka?",
+    "other": "Zkopírovat nastavení uživatele {source} pro {count} diváků?"
+  },
+  "m_1820961113fcab": "Vybrat všechny diváky v tomto seznamu",
+  "m_1b5030263e4709": "Diváci beze změny: {failed} z {total}",
+  "m_1c339c52d695cc": "Limit streamů, věkové omezení, knihovny, rodičovská kontrola, volby zvuku a titulků a přístup k živému vysílání se nahradí nastavením uživatele {source}.",
+  "m_1d8618610cd529": "Historie, domovská stránka a nastavení jim zůstanou, ale dokud přístup neobnovíte, nemohou nic sledovat.",
+  "m_1dff69b0a6ae72": {
+    "one": "Vyberte diváka jako šablonu. Jeho limit streamů, věkové omezení, povolené knihovny, rodičovská kontrola, volby zvuku a titulků a přístup k živému vysílání se zkopírují {count} vybranému divákovi. Přihlášení, historie sledování a vkus zůstanou beze změny.",
+    "few": "Vyberte diváka jako šablonu. Jeho limit streamů, věkové omezení, povolené knihovny, rodičovská kontrola, volby zvuku a titulků a přístup k živému vysílání se zkopírují vybraným divákům (počet: {count}). Přihlášení, historie sledování a vkus zůstanou beze změny.",
+    "many": "Vyberte diváka jako šablonu. Jeho limit streamů, věkové omezení, povolené knihovny, rodičovská kontrola, volby zvuku a titulků a přístup k živému vysílání se zkopírují vybraným divákům (počet: {count}). Přihlášení, historie sledování a vkus zůstanou beze změny.",
+    "other": "Vyberte diváka jako šablonu. Jeho limit streamů, věkové omezení, povolené knihovny, rodičovská kontrola, volby zvuku a titulků a přístup k živému vysílání se zkopírují vybraným divákům (počet: {count}). Přihlášení, historie sledování a vkus zůstanou beze změny."
   }
 }

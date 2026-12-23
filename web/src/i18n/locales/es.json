@@ -16141,5 +16141,44 @@
     "many": "{count} plantillas",
     "one": "{count} plantilla",
     "other": "{count} plantillas"
+  },
+  "m_00c2b6854f2e01": "Copiar ajustes de…",
+  "m_01322ddc496f85": {
+    "one": "¿Reanudar el acceso de {count} espectador?",
+    "many": "¿Reanudar el acceso de {count} espectadores?",
+    "other": "¿Reanudar el acceso de {count} espectadores?"
+  },
+  "m_0255c39f7c3183": {
+    "one": "{count} espectador seleccionado",
+    "many": "{count} espectadores seleccionados",
+    "other": "{count} espectadores seleccionados"
+  },
+  "m_0bde5c9b3c7db1": "{done} de {total}",
+  "m_0c7fc768d5a4db": "Pueden volver a iniciar sesión y ver contenido.",
+  "m_1592fdc08b191f": "Espectadores seleccionados",
+  "m_16031223458925": "Esto cierra su sesión en todas las aplicaciones y dispositivos. Pueden volver a iniciar sesión.",
+  "m_168157e0b803f6": {
+    "one": "¿Pausar el acceso de {count} espectador?",
+    "many": "¿Pausar el acceso de {count} espectadores?",
+    "other": "¿Pausar el acceso de {count} espectadores?"
+  },
+  "m_1695e84f8aee53": {
+    "one": "¿Cerrar la sesión de {count} espectador en todas partes?",
+    "many": "¿Cerrar la sesión de {count} espectadores en todas partes?",
+    "other": "¿Cerrar la sesión de {count} espectadores en todas partes?"
+  },
+  "m_16b0cb5e377338": {
+    "one": "¿Copiar los ajustes de {source} a {count} espectador?",
+    "many": "¿Copiar los ajustes de {source} a {count} espectadores?",
+    "other": "¿Copiar los ajustes de {source} a {count} espectadores?"
+  },
+  "m_1820961113fcab": "Seleccionar todos los espectadores de esta lista",
+  "m_1b5030263e4709": "No se cambiaron {failed} de {total} espectadores",
+  "m_1c339c52d695cc": "Su límite de reproducciones, límite de clasificación, bibliotecas, control parental, opciones de audio y subtítulos y acceso a TV en directo se sustituyen por los de {source}.",
+  "m_1d8618610cd529": "Conservan su historial, su inicio y sus ajustes, pero no pueden ver nada hasta que reanudes el acceso.",
+  "m_1dff69b0a6ae72": {
+    "one": "Elige un espectador como plantilla. Su límite de reproducciones, límite de clasificación, bibliotecas permitidas, control parental, opciones de audio y subtítulos y acceso a TV en directo se copian al {count} espectador seleccionado. El inicio de sesión, el historial de reproducción y los gustos se mantienen intactos.",
+    "many": "Elige un espectador como plantilla. Su límite de reproducciones, límite de clasificación, bibliotecas permitidas, control parental, opciones de audio y subtítulos y acceso a TV en directo se copian a los {count} espectadores seleccionados. El inicio de sesión, el historial de reproducción y los gustos se mantienen intactos.",
+    "other": "Elige un espectador como plantilla. Su límite de reproducciones, límite de clasificación, bibliotecas permitidas, control parental, opciones de audio y subtítulos y acceso a TV en directo se copian a los {count} espectadores seleccionados. El inicio de sesión, el historial de reproducción y los gustos se mantienen intactos."
   }
 }

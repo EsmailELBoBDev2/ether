@@ -15827,5 +15827,38 @@
   "m_1ffeff26ceb1db": {
     "one": "{count} skabelon",
     "other": "{count} skabeloner"
+  },
+  "m_00c2b6854f2e01": "Kopiér indstillinger fra…",
+  "m_01322ddc496f85": {
+    "one": "Genoptag adgang for {count} seer?",
+    "other": "Genoptag adgang for {count} seere?"
+  },
+  "m_0255c39f7c3183": {
+    "one": "{count} seer valgt",
+    "other": "{count} seere valgt"
+  },
+  "m_0bde5c9b3c7db1": "{done} af {total}",
+  "m_0c7fc768d5a4db": "De kan logge ind og se med igen.",
+  "m_1592fdc08b191f": "Valgte seere",
+  "m_16031223458925": "Dette logger dem ud af alle apps og enheder. De kan logge ind igen.",
+  "m_168157e0b803f6": {
+    "one": "Sæt adgang på pause for {count} seer?",
+    "other": "Sæt adgang på pause for {count} seere?"
+  },
+  "m_1695e84f8aee53": {
+    "one": "Log {count} seer ud overalt?",
+    "other": "Log {count} seere ud overalt?"
+  },
+  "m_16b0cb5e377338": {
+    "one": "Kopiér indstillingerne fra {source} til {count} seer?",
+    "other": "Kopiér indstillingerne fra {source} til {count} seere?"
+  },
+  "m_1820961113fcab": "Vælg alle seere på denne liste",
+  "m_1b5030263e4709": "{failed} af {total} seere blev ikke ændret",
+  "m_1c339c52d695cc": "Deres streamgrænse, aldersgrænse, biblioteker, forældrekontrol, lyd- og undertekstvalg samt adgang til live-tv erstattes med indstillingerne fra {source}.",
+  "m_1d8618610cd529": "De beholder deres historik, startside og indstillinger, men kan ikke se noget, før du genoptager adgangen.",
+  "m_1dff69b0a6ae72": {
+    "one": "Vælg en seer som skabelon. Deres streamgrænse, aldersgrænse, tilladte biblioteker, forældrekontrol, lyd- og undertekstvalg samt adgang til live-tv kopieres til den {count} valgte seer. Login, afspilningshistorik og smag forbliver uændrede.",
+    "other": "Vælg en seer som skabelon. Deres streamgrænse, aldersgrænse, tilladte biblioteker, forældrekontrol, lyd- og undertekstvalg samt adgang til live-tv kopieres til de {count} valgte seere. Login, afspilningshistorik og smag forbliver uændrede."
   }
 }

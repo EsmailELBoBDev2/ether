@@ -15827,5 +15827,38 @@
   "m_1ffeff26ceb1db": {
     "one": "{count} malli",
     "other": "{count} mallia"
+  },
+  "m_00c2b6854f2e01": "Kopioi asetukset käyttäjältä…",
+  "m_01322ddc496f85": {
+    "one": "Jatketaanko {count} katselijan käyttöä?",
+    "other": "Jatketaanko {count} katselijan käyttöä?"
+  },
+  "m_0255c39f7c3183": {
+    "one": "{count} katselija valittu",
+    "other": "{count} katselijaa valittu"
+  },
+  "m_0bde5c9b3c7db1": "{done}/{total}",
+  "m_0c7fc768d5a4db": "He voivat taas kirjautua sisään ja katsella.",
+  "m_1592fdc08b191f": "Valitut katselijat",
+  "m_16031223458925": "Tämä kirjaa heidät ulos kaikista sovelluksista ja laitteista. He voivat kirjautua uudelleen.",
+  "m_168157e0b803f6": {
+    "one": "Keskeytetäänkö {count} katselijan käyttö?",
+    "other": "Keskeytetäänkö {count} katselijan käyttö?"
+  },
+  "m_1695e84f8aee53": {
+    "one": "Kirjataanko {count} katselija ulos kaikkialta?",
+    "other": "Kirjataanko {count} katselijaa ulos kaikkialta?"
+  },
+  "m_16b0cb5e377338": {
+    "one": "Kopioidaanko käyttäjän {source} asetukset {count} katselijalle?",
+    "other": "Kopioidaanko käyttäjän {source} asetukset {count} katselijalle?"
+  },
+  "m_1820961113fcab": "Valitse kaikki tämän luettelon katselijat",
+  "m_1b5030263e4709": "{failed}/{total} katselijaa jäi muuttamatta",
+  "m_1c339c52d695cc": "Heidän suoratoistorajansa, ikärajansa, kirjastonsa, lapsilukkonsa, ääni- ja tekstitysvalintansa sekä suoran TV:n käyttöoikeutensa korvataan käyttäjän {source} asetuksilla.",
+  "m_1d8618610cd529": "Heidän historiansa, aloitusnäkymänsä ja asetuksensa säilyvät, mutta he eivät voi katsoa mitään ennen kuin sallit käytön uudelleen.",
+  "m_1dff69b0a6ae72": {
+    "one": "Valitse katselija malliksi. Hänen suoratoistorajansa, ikärajansa, sallitut kirjastonsa, lapsilukkonsa, ääni- ja tekstitysvalintansa sekä suoran TV:n käyttöoikeutensa kopioidaan {count} valitulle katselijalle. Kirjautuminen, katseluhistoria ja maku pysyvät ennallaan.",
+    "other": "Valitse katselija malliksi. Hänen suoratoistorajansa, ikärajansa, sallitut kirjastonsa, lapsilukkonsa, ääni- ja tekstitysvalintansa sekä suoran TV:n käyttöoikeutensa kopioidaan {count} valitulle katselijalle. Kirjautuminen, katseluhistoria ja maku pysyvät ennallaan."
   }
 }

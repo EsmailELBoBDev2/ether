@@ -15815,5 +15815,38 @@
   "m_1ffeff26ceb1db": {
     "one": "{count} şablon",
     "other": "{count} şablon"
+  },
+  "m_00c2b6854f2e01": "Ayarları şuradan kopyala…",
+  "m_01322ddc496f85": {
+    "one": "{count} izleyicinin erişimi sürdürülsün mü?",
+    "other": "{count} izleyicinin erişimi sürdürülsün mü?"
+  },
+  "m_0255c39f7c3183": {
+    "one": "{count} izleyici seçildi",
+    "other": "{count} izleyici seçildi"
+  },
+  "m_0bde5c9b3c7db1": "{done}/{total}",
+  "m_0c7fc768d5a4db": "Yeniden oturum açıp izleyebilirler.",
+  "m_1592fdc08b191f": "Seçili izleyiciler",
+  "m_16031223458925": "Bu işlem tüm uygulama ve cihazlardaki oturumlarını kapatır. Yeniden oturum açabilirler.",
+  "m_168157e0b803f6": {
+    "one": "{count} izleyicinin erişimi duraklatılsın mı?",
+    "other": "{count} izleyicinin erişimi duraklatılsın mı?"
+  },
+  "m_1695e84f8aee53": {
+    "one": "{count} izleyicinin her yerde oturumu kapatılsın mı?",
+    "other": "{count} izleyicinin her yerde oturumu kapatılsın mı?"
+  },
+  "m_16b0cb5e377338": {
+    "one": "{source} kullanıcısının ayarları {count} izleyiciye kopyalansın mı?",
+    "other": "{source} kullanıcısının ayarları {count} izleyiciye kopyalansın mı?"
+  },
+  "m_1820961113fcab": "Bu listedeki tüm izleyicileri seç",
+  "m_1b5030263e4709": "{total} izleyiciden {failed} tanesi değiştirilmedi",
+  "m_1c339c52d695cc": "Yayın sınırları, yaş derecelendirme sınırları, kitaplıkları, ebeveyn denetimleri, ses ve altyazı tercihleri ile Canlı TV erişimleri {source} kullanıcısınınkilerle değiştirilir.",
+  "m_1d8618610cd529": "Geçmişleri, Ana Sayfaları ve ayarları korunur, ancak siz erişimi sürdürene kadar izleyemezler.",
+  "m_1dff69b0a6ae72": {
+    "one": "Şablon olarak kullanılacak bir izleyici seçin. Yayın sınırı, yaş derecelendirme sınırı, izin verilen kitaplıklar, ebeveyn denetimleri, ses ve altyazı tercihleri ile Canlı TV erişimi seçili {count} izleyiciye kopyalanır. Oturum açma, izleme geçmişi ve zevkler olduğu gibi kalır.",
+    "other": "Şablon olarak kullanılacak bir izleyici seçin. Yayın sınırı, yaş derecelendirme sınırı, izin verilen kitaplıklar, ebeveyn denetimleri, ses ve altyazı tercihleri ile Canlı TV erişimi seçili {count} izleyiciye kopyalanır. Oturum açma, izleme geçmişi ve zevkler olduğu gibi kalır."
   }
 }

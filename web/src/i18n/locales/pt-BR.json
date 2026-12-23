@@ -16145,5 +16145,44 @@
     "many": "{count} modelos",
     "one": "{count} modelo",
     "other": "{count} modelos"
+  },
+  "m_00c2b6854f2e01": "Copiar configurações de…",
+  "m_01322ddc496f85": {
+    "one": "Retomar o acesso de {count} espectador?",
+    "many": "Retomar o acesso de {count} espectadores?",
+    "other": "Retomar o acesso de {count} espectadores?"
+  },
+  "m_0255c39f7c3183": {
+    "one": "{count} espectador selecionado",
+    "many": "{count} espectadores selecionados",
+    "other": "{count} espectadores selecionados"
+  },
+  "m_0bde5c9b3c7db1": "{done} de {total}",
+  "m_0c7fc768d5a4db": "Eles podem entrar e assistir novamente.",
+  "m_1592fdc08b191f": "Espectadores selecionados",
+  "m_16031223458925": "Isso os desconecta de todos os apps e dispositivos. Eles podem entrar novamente.",
+  "m_168157e0b803f6": {
+    "one": "Pausar o acesso de {count} espectador?",
+    "many": "Pausar o acesso de {count} espectadores?",
+    "other": "Pausar o acesso de {count} espectadores?"
+  },
+  "m_1695e84f8aee53": {
+    "one": "Desconectar {count} espectador de todos os lugares?",
+    "many": "Desconectar {count} espectadores de todos os lugares?",
+    "other": "Desconectar {count} espectadores de todos os lugares?"
+  },
+  "m_16b0cb5e377338": {
+    "one": "Copiar as configurações de {source} para {count} espectador?",
+    "many": "Copiar as configurações de {source} para {count} espectadores?",
+    "other": "Copiar as configurações de {source} para {count} espectadores?"
+  },
+  "m_1820961113fcab": "Selecionar todos os espectadores desta lista",
+  "m_1b5030263e4709": "{failed} de {total} espectadores não foram alterados",
+  "m_1c339c52d695cc": "O limite de transmissões, o limite de classificação, as bibliotecas, o controle parental, as escolhas de áudio e legendas e o acesso à TV ao vivo são substituídos pelos de {source}.",
+  "m_1d8618610cd529": "Eles mantêm o histórico, o Início e as configurações, mas não podem assistir até você retomar o acesso.",
+  "m_1dff69b0a6ae72": {
+    "one": "Escolha um espectador para usar como modelo. O limite de transmissões, o limite de classificação, as bibliotecas permitidas, o controle parental, as escolhas de áudio e legendas e o acesso à TV ao vivo são copiados para o {count} espectador selecionado. Login, histórico de reprodução e gostos permanecem como estão.",
+    "many": "Escolha um espectador para usar como modelo. O limite de transmissões, o limite de classificação, as bibliotecas permitidas, o controle parental, as escolhas de áudio e legendas e o acesso à TV ao vivo são copiados para os {count} espectadores selecionados. Login, histórico de reprodução e gostos permanecem como estão.",
+    "other": "Escolha um espectador para usar como modelo. O limite de transmissões, o limite de classificação, as bibliotecas permitidas, o controle parental, as escolhas de áudio e legendas e o acesso à TV ao vivo são copiados para os {count} espectadores selecionados. Login, histórico de reprodução e gostos permanecem como estão."
   }
 }

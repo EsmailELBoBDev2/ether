@@ -16145,5 +16145,44 @@
     "many": "{count} modelli",
     "one": "{count} modello",
     "other": "{count} modelli"
+  },
+  "m_00c2b6854f2e01": "Copia impostazioni da…",
+  "m_01322ddc496f85": {
+    "one": "Ripristinare l'accesso di {count} spettatore?",
+    "many": "Ripristinare l'accesso di {count} spettatori?",
+    "other": "Ripristinare l'accesso di {count} spettatori?"
+  },
+  "m_0255c39f7c3183": {
+    "one": "{count} spettatore selezionato",
+    "many": "{count} spettatori selezionati",
+    "other": "{count} spettatori selezionati"
+  },
+  "m_0bde5c9b3c7db1": "{done} di {total}",
+  "m_0c7fc768d5a4db": "Possono accedere e guardare di nuovo.",
+  "m_1592fdc08b191f": "Spettatori selezionati",
+  "m_16031223458925": "Vengono disconnessi da tutte le app e i dispositivi. Possono accedere di nuovo.",
+  "m_168157e0b803f6": {
+    "one": "Sospendere l'accesso di {count} spettatore?",
+    "many": "Sospendere l'accesso di {count} spettatori?",
+    "other": "Sospendere l'accesso di {count} spettatori?"
+  },
+  "m_1695e84f8aee53": {
+    "one": "Disconnettere {count} spettatore ovunque?",
+    "many": "Disconnettere {count} spettatori ovunque?",
+    "other": "Disconnettere {count} spettatori ovunque?"
+  },
+  "m_16b0cb5e377338": {
+    "one": "Copiare le impostazioni di {source} su {count} spettatore?",
+    "many": "Copiare le impostazioni di {source} su {count} spettatori?",
+    "other": "Copiare le impostazioni di {source} su {count} spettatori?"
+  },
+  "m_1820961113fcab": "Seleziona tutti gli spettatori in questo elenco",
+  "m_1b5030263e4709": "{failed} spettatori su {total} non sono stati modificati",
+  "m_1c339c52d695cc": "Il limite di streaming, il limite di classificazione, le librerie, il controllo genitori, le preferenze di audio e sottotitoli e l’accesso alla Live TV vengono sostituiti con quelli di {source}.",
+  "m_1d8618610cd529": "Mantengono cronologia, Home e impostazioni, ma non possono guardare nulla finché non ripristini l'accesso.",
+  "m_1dff69b0a6ae72": {
+    "one": "Scegli uno spettatore come modello. Il suo limite di streaming, il limite di classificazione, le librerie consentite, il controllo genitori, le preferenze di audio e sottotitoli e l’accesso alla Live TV vengono copiati su {count} spettatore selezionato. Accesso, cronologia di visione e gusti restano invariati.",
+    "many": "Scegli uno spettatore come modello. Il suo limite di streaming, il limite di classificazione, le librerie consentite, il controllo genitori, le preferenze di audio e sottotitoli e l’accesso alla Live TV vengono copiati sui {count} spettatori selezionati. Accesso, cronologia di visione e gusti restano invariati.",
+    "other": "Scegli uno spettatore come modello. Il suo limite di streaming, il limite di classificazione, le librerie consentite, il controllo genitori, le preferenze di audio e sottotitoli e l’accesso alla Live TV vengono copiati sui {count} spettatori selezionati. Accesso, cronologia di visione e gusti restano invariati."
   }
 }

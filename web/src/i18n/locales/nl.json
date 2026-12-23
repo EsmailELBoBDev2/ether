@@ -15827,5 +15827,38 @@
   "m_1ffeff26ceb1db": {
     "one": "{count} sjabloon",
     "other": "{count} sjablonen"
+  },
+  "m_00c2b6854f2e01": "Instellingen kopiëren van…",
+  "m_01322ddc496f85": {
+    "one": "Toegang hervatten voor {count} kijker?",
+    "other": "Toegang hervatten voor {count} kijkers?"
+  },
+  "m_0255c39f7c3183": {
+    "one": "{count} kijker geselecteerd",
+    "other": "{count} kijkers geselecteerd"
+  },
+  "m_0bde5c9b3c7db1": "{done} van {total}",
+  "m_0c7fc768d5a4db": "Ze kunnen zich weer aanmelden en kijken.",
+  "m_1592fdc08b191f": "Geselecteerde kijkers",
+  "m_16031223458925": "Hiermee worden ze op alle apps en apparaten afgemeld. Ze kunnen zich opnieuw aanmelden.",
+  "m_168157e0b803f6": {
+    "one": "Toegang pauzeren voor {count} kijker?",
+    "other": "Toegang pauzeren voor {count} kijkers?"
+  },
+  "m_1695e84f8aee53": {
+    "one": "{count} kijker overal afmelden?",
+    "other": "{count} kijkers overal afmelden?"
+  },
+  "m_16b0cb5e377338": {
+    "one": "Instellingen van {source} kopiëren naar {count} kijker?",
+    "other": "Instellingen van {source} kopiëren naar {count} kijkers?"
+  },
+  "m_1820961113fcab": "Alle kijkers in deze lijst selecteren",
+  "m_1b5030263e4709": "{failed} van {total} kijkers zijn niet gewijzigd",
+  "m_1c339c52d695cc": "Hun streamlimiet, leeftijdsgrens, bibliotheken, ouderlijk toezicht, audio- en ondertitelkeuzes en Live TV-toegang worden vervangen door die van {source}.",
+  "m_1d8618610cd529": "Ze behouden hun geschiedenis, startpagina en instellingen, maar kunnen niet kijken totdat je de toegang hervat.",
+  "m_1dff69b0a6ae72": {
+    "one": "Kies een kijker als sjabloon. De streamlimiet, leeftijdsgrens, toegestane bibliotheken, ouderlijk toezicht, audio- en ondertitelkeuzes en Live TV-toegang worden gekopieerd naar de {count} geselecteerde kijker. Aanmelden, kijkgeschiedenis en smaak blijven ongewijzigd.",
+    "other": "Kies een kijker als sjabloon. De streamlimiet, leeftijdsgrens, toegestane bibliotheken, ouderlijk toezicht, audio- en ondertitelkeuzes en Live TV-toegang worden gekopieerd naar de {count} geselecteerde kijkers. Aanmelden, kijkgeschiedenis en smaak blijven ongewijzigd."
   }
 }

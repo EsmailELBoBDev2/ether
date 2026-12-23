@@ -15827,5 +15827,38 @@
   "m_1ffeff26ceb1db": {
     "one": "{count} mal",
     "other": "{count} maler"
+  },
+  "m_00c2b6854f2e01": "Kopier innstillinger fra…",
+  "m_01322ddc496f85": {
+    "one": "Gjenoppta tilgangen for {count} seer?",
+    "other": "Gjenoppta tilgangen for {count} seere?"
+  },
+  "m_0255c39f7c3183": {
+    "one": "{count} seer valgt",
+    "other": "{count} seere valgt"
+  },
+  "m_0bde5c9b3c7db1": "{done} av {total}",
+  "m_0c7fc768d5a4db": "De kan logge inn og se igjen.",
+  "m_1592fdc08b191f": "Valgte seere",
+  "m_16031223458925": "Dette logger dem ut av alle apper og enheter. De kan logge inn igjen.",
+  "m_168157e0b803f6": {
+    "one": "Sette tilgangen på pause for {count} seer?",
+    "other": "Sette tilgangen på pause for {count} seere?"
+  },
+  "m_1695e84f8aee53": {
+    "one": "Logge {count} seer ut overalt?",
+    "other": "Logge {count} seere ut overalt?"
+  },
+  "m_16b0cb5e377338": {
+    "one": "Kopiere innstillingene fra {source} til {count} seer?",
+    "other": "Kopiere innstillingene fra {source} til {count} seere?"
+  },
+  "m_1820961113fcab": "Velg alle seere i denne listen",
+  "m_1b5030263e4709": "{failed} av {total} seere ble ikke endret",
+  "m_1c339c52d695cc": "Strømmegrensen, aldersgrensen, bibliotekene, foreldrekontrollen, lyd- og undertekstvalgene og tilgangen til direkte-TV erstattes med innstillingene fra {source}.",
+  "m_1d8618610cd529": "De beholder historikken, startsiden og innstillingene sine, men kan ikke se noe før du gjenopptar tilgangen.",
+  "m_1dff69b0a6ae72": {
+    "one": "Velg en seer som mal. Strømmegrense, aldersgrense, tillatte biblioteker, foreldrekontroll, lyd- og undertekstvalg samt tilgang til direkte-TV kopieres til den {count} valgte seeren. Innlogging, seerhistorikk og smak forblir uendret.",
+    "other": "Velg en seer som mal. Strømmegrense, aldersgrense, tillatte biblioteker, foreldrekontroll, lyd- og undertekstvalg samt tilgang til direkte-TV kopieres til de {count} valgte seerne. Innlogging, seerhistorikk og smak forblir uendret."
   }
 }

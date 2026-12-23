@@ -39,18 +39,19 @@ func moviePublicationChunk(d store.Dialect) store.BackfillChunk {
 }
 
 // pendingMoviesSQL is the movies, of the catalogue titles t that match
-// where, still awaiting their home release.
+// where, still awaiting their home release. checked=0 marks a recent movie
+// whose release dates were never read: nothing speaks against its copies.
 func pendingMoviesSQL(d store.Dialect, where string) string {
 	now := "(" + store.ClockMillisSQL(d) + ")/1000"
 	return `WITH movie_dates AS (
- SELECT t.key,t.released_ts,
+ SELECT t.key,t.released_ts,COALESCE(h.checked,0) AS checked,COALESCE(h.theatrical,-1) AS theatrical,
  COALESCE((SELECT MIN(released_ts) FROM catalog_home_release_dates WHERE key=t.key AND kind BETWEEN 1 AND 3),0) AS cinema,
  COALESCE((SELECT MIN(released_ts) FROM catalog_home_release_dates WHERE key=t.key AND kind IN (4,5)),
  CASE WHEN h.theatrical=-1 AND NOT EXISTS (SELECT 1 FROM catalog_home_release_dates WHERE key=t.key) THEN h.earliest_ts ELSE 0 END) AS home
  FROM catalog_titles t LEFT JOIN catalog_home_release h ON h.key=t.key WHERE t.type='movie' AND ` + where + `
  ), pending_movies AS (
- SELECT key FROM movie_dates WHERE home>(` + now + `)+86400
- OR (home=0 AND ((released_ts<>0 AND released_ts>=(` + now + `)-2592000) OR (cinema<>0 AND cinema>=(` + now + `)-2592000)))
+ SELECT key,checked FROM movie_dates WHERE home>(` + now + `)+259200
+ OR (home=0 AND (checked=0 OR theatrical=1) AND ((released_ts<>0 AND released_ts>=(` + now + `)-2592000) OR (cinema<>0 AND cinema>=(` + now + `)-2592000)))
  )
  `
 }
@@ -62,7 +63,7 @@ func pendingMoviesSQL(d store.Dialect, where string) string {
 func recheckMoviePublication(d store.Dialect, where string) []string {
 	pending := pendingMoviesSQL(d, where)
 	return []string{
-		pending + `DELETE FROM availability_gate WHERE closed=0 AND rating_key IN (SELECT key FROM pending_movies)`,
+		pending + `DELETE FROM availability_gate WHERE closed=0 AND rating_key IN (SELECT key FROM pending_movies WHERE checked=1)`,
 		pending + `UPDATE catalog_section_hub_revision SET generation=generation+1,visibility=visibility+1
  WHERE media='movie' AND EXISTS (SELECT 1 FROM catalog_home_release_sources WHERE key IN (SELECT key FROM pending_movies))`,
 		pending + `DELETE FROM catalog_home_release_sources WHERE key IN (SELECT key FROM pending_movies)`,
@@ -70,7 +71,8 @@ func recheckMoviePublication(d store.Dialect, where string) []string {
 	}
 }
 
-// withoutPendingMovies keeps the keys of movies not awaiting home release.
+// withoutPendingMovies keeps the keys of movies known to be out at home, or
+// too old to wait for a date.
 func withoutPendingMovies(ctx context.Context, tx *sql.Tx, d store.Dialect, keys []int64) ([]int64, error) {
 	if len(keys) == 0 {
 		return nil, nil

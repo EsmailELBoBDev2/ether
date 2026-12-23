@@ -12,7 +12,10 @@ const (
 	PostedBeforeHomeRelease = "Posted before the film was released for home viewing. This copy is likely fake."
 
 	moviePublicationGrace = 24 * time.Hour
-	recentCinemaWindow    = 30 * 24 * time.Hour
+	// homeReleaseGrace is how long before its first known home date a film's
+	// genuine copies appear. The earliest country is not always listed.
+	homeReleaseGrace   = 3 * 24 * time.Hour
+	recentCinemaWindow = 30 * 24 * time.Hour
 )
 
 // MoviePublication captures the date rules for evaluating copies of a film.
@@ -21,6 +24,9 @@ type MoviePublication struct {
 	HomeCutoff         time.Time
 	AwaitingHomeDate   bool
 	HomeReleasePending bool
+	// DatesUnknown marks a recent film whose release dates have not been
+	// read yet. Only a known date refuses a copy, so it refuses none.
+	DatesUnknown bool
 }
 
 func MoviePublicationFor(t *core.Title, now time.Time) MoviePublication {
@@ -32,7 +38,7 @@ func MoviePublicationFor(t *core.Title, now time.Time) MoviePublication {
 		policy.ScreeningCutoff = t.FirstPublicScreening.Add(-moviePublicationGrace)
 	}
 	if !t.HomeVideoReleased.IsZero() {
-		policy.HomeCutoff = t.HomeVideoReleased.Add(-moviePublicationGrace)
+		policy.HomeCutoff = t.HomeVideoReleased.Add(-homeReleaseGrace)
 		policy.HomeReleasePending = now.Before(policy.HomeCutoff)
 	} else {
 		// Released normally holds the theatrical date. A premiere can be
@@ -41,7 +47,12 @@ func MoviePublicationFor(t *core.Title, now time.Time) MoviePublication {
 		if t.FirstPublicScreening.After(cinema) {
 			cinema = t.FirstPublicScreening
 		}
-		policy.AwaitingHomeDate = !cinema.IsZero() && !cinema.Before(now.Add(-recentCinemaWindow))
+		if !cinema.IsZero() && !cinema.Before(now.Add(-recentCinemaWindow)) {
+			// A film that never ran in cinemas, such as one first shown on
+			// TV, has no home release to wait for.
+			policy.AwaitingHomeDate = t.HomeReleaseChecked && t.TheatricalReleaseKnown
+			policy.DatesUnknown = !t.HomeReleaseChecked
+		}
 	}
 	return policy
 }

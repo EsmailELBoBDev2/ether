@@ -36,6 +36,9 @@ const (
 	// Reuse the search answer across adjacent play-time requests. Older
 	// warm entries still go through ordinary discovery on admission.
 	playProbeReuseWindow = 30 * time.Second
+	// playHandoffWait is how long a file opened for the queue's tracks stays
+	// open for the stream request that follows.
+	playHandoffWait = 10 * time.Second
 )
 
 // parityRetainWarm is nil in production, so warm-up eviction is unchanged.
@@ -2021,6 +2024,11 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 		}
 		m.log.Debug("prewarm ready", "key", key, "reason", reason, "release", res.Release.Name, "prefetch", prefetchBytes, "detailOnly", detailOnly)
 		if prefetchBytes <= 0 || detailOnly {
+			if source, ok := generation.share.(*sharedSource); ok && tap {
+				// The app asks for its stream as soon as it has the queue.
+				// Keep the file open for it instead of opening it twice.
+				source.awaitJoin(ctx, playHandoffWait)
+			}
 			return
 		}
 		resumeOffset := opts.StartOffset

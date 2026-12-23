@@ -483,3 +483,29 @@ func TestBetterVersionReleasesAnAgedPick(t *testing.T) {
 		}
 	}
 }
+
+// The file opened for the queue's tracks is the one the stream reads. Opening
+// it again would make the start slower by that much.
+func TestPlayTakesOverTheQueuesOpenFile(t *testing.T) {
+	h := newHarness(t, []*fakeRelease{mkv("r1", 2<<30, 136*time.Minute)}, []string{"r1"})
+	caps := defaultCaps("phone")
+	caps.Protocol = "plex"
+	opened := func() int {
+		h.engine.mu.Lock()
+		defer h.engine.mu.Unlock()
+		return len(h.engine.opens)
+	}
+	ctx, cancel := context.WithTimeout(core.WithQueuePlayProbe(core.WithExplicitPlay(t.Context())), 10*time.Second)
+	defer cancel()
+	if err := h.m.ProbePlexPlayHeaders(ctx, owner, movieKey, caps, "", true); err != nil {
+		t.Fatal(err)
+	}
+	before := opened()
+	ps, err := h.m.Prepare(core.WithExplicitPlay(t.Context()), owner, movieKey, caps)
+	if err != nil || ps.Resolution.Release.ID != "r1" {
+		t.Fatalf("played %+v, %v", ps, err)
+	}
+	if again := opened() - before; again != 0 {
+		t.Fatalf("Play opened the file %d times again", again)
+	}
+}

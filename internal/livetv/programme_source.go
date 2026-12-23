@@ -471,8 +471,8 @@ func (p *scheduleBroadcastPlanner) airProgrammeSource(parent context.Context, c 
 // startProgrammeDecoder opens a source up to its first picture. A 4K channel
 // decodes and converts on the graphics card; if that does not work for this
 // file it uses the processor, and then, for an SDR file, the ordinary decoder.
-// A 4K copy on a smaller channel is converted the same way or not at all: the
-// server is busy then.
+// A 4K copy on a smaller channel uses the processor only when the graphics card
+// already decodes 4K for someone else.
 func (p *scheduleBroadcastPlanner) startProgrammeDecoder(ctx, life context.Context, request transcode.DecoderRequest) (transcode.Decoder, transcode.RawFrame, error) {
 	open := func(request transcode.DecoderRequest) (transcode.Decoder, transcode.RawFrame, error) {
 		decoder, err := p.runner.StartDecoder(life, request)
@@ -490,7 +490,14 @@ func (p *scheduleBroadcastPlanner) startProgrammeDecoder(ctx, life context.Conte
 		return decoder, first, nil
 	}
 	if p.format.Height <= 1080 || request.InputVideo == nil {
-		return open(request)
+		decoder, first, err := open(request)
+		if request.Convert && errors.Is(err, transcode.ErrTooManyTranscodes) && ctx.Err() == nil {
+			// Someone else is decoding 4K on the graphics card. If the
+			// processor can't keep up either, the copy gives way soon.
+			request.SoftwareDecode = true
+			return open(request)
+		}
+		return decoder, first, err
 	}
 	request.Convert = true
 	decoder, first, err := open(request)
@@ -632,7 +639,7 @@ func (p *scheduleBroadcastPlanner) openProgrammeCandidate(ctx, parent context.Co
 	}
 	audio := p.s.programmeAudioTrack(ctx, &p.user, info, candidate.Item.Key)
 	var first transcode.RawFrame
-	result.decoder, first, result.err = p.startProgrammeDecoder(ctx, life, transcode.DecoderRequest{SessionID: group + "-" + candidate.ID + "-" + strconv.FormatUint(uint64(candidate.Item.Key), 10), InputURL: input, Offset: trim, Seeked: seeked, Format: p.format, AudioIndex: audio, InputVideo: info.Video(), Convert: p.format.Height <= 1080 && caps.OpensReadyUHDChannelSource()})
+	result.decoder, first, result.err = p.startProgrammeDecoder(ctx, life, transcode.DecoderRequest{SessionID: group + "-" + candidate.ID + "-" + strconv.FormatUint(uint64(candidate.Item.Key), 10), InputURL: input, Offset: trim, Seeked: seeked, Format: p.format, AudioIndex: audio, InputVideo: info.Video(), Convert: p.format.Height <= 1080 && caps.OpensReadyUHDChannelSource(), DecodeOwner: group})
 	if result.err != nil {
 		return
 	}

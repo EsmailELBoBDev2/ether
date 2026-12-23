@@ -3,6 +3,7 @@ package livetv
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -23,13 +24,15 @@ func TestSmallerChannelShowsTheOnlyUHDCopy(t *testing.T) {
 		broken   bool
 		want     string
 		opens    int // decoders
+		busy     bool
 	}{
-		{"the only copy", &openingPlayback{known: true, ordinary: s, uhd: s, noOrdinary: true}, uhdMeasured(2.4), false, "uhd", 1},
-		{"an ordinary copy, slow to open", &openingPlayback{known: true, ordinary: 9 * s}, uhdMeasured(2.4), false, "ordinary", 1},
-		{"a server too slow for 4K", &openingPlayback{known: true, ordinary: s, noOrdinary: true}, uhdMeasured(1.3), false, "", 0},
-		{"a server that was not checked", &openingPlayback{known: true, ordinary: s, noOrdinary: true}, nil, false, "", 0},
-		{"no 4K copy known", &openingPlayback{ordinary: s, noOrdinary: true}, uhdMeasured(2.4), false, "", 0},
-		{"the graphics card can't convert it now", &openingPlayback{known: true, ordinary: s, noOrdinary: true}, uhdMeasured(2.4), true, "", 1},
+		{"the only copy", &openingPlayback{known: true, ordinary: s, uhd: s, noOrdinary: true}, uhdMeasured(2.4), false, "uhd", 1, false},
+		{"an ordinary copy, slow to open", &openingPlayback{known: true, ordinary: 9 * s}, uhdMeasured(2.4), false, "ordinary", 1, false},
+		{"a server too slow for 4K", &openingPlayback{known: true, ordinary: s, noOrdinary: true}, uhdMeasured(1.3), false, "", 0, false},
+		{"a server that was not checked", &openingPlayback{known: true, ordinary: s, noOrdinary: true}, nil, false, "", 0, false},
+		{"no 4K copy known", &openingPlayback{ordinary: s, noOrdinary: true}, uhdMeasured(2.4), false, "", 0, false},
+		{"the graphics card decodes 4K for someone else", &openingPlayback{known: true, ordinary: s, noOrdinary: true}, uhdMeasured(2.4), false, "uhd", 2, true},
+		{"the graphics card can't convert it now", &openingPlayback{known: true, ordinary: s, noOrdinary: true}, uhdMeasured(2.4), true, "", 1, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -38,7 +41,10 @@ func TestSmallerChannelShowsTheOnlyUHDCopy(t *testing.T) {
 				runner := &broadcastFakeRunner{decoder: func(_ context.Context, r transcode.DecoderRequest) (transcode.Decoder, error) {
 					opened = append(opened, r)
 					if tc.broken {
-						return nil, errors.New("device busy")
+						return nil, errors.New("hwdownload failed")
+					}
+					if tc.busy && !r.SoftwareDecode {
+						return nil, fmt.Errorf("UHD decoder busy: %w", transcode.ErrTooManyTranscodes)
 					}
 					return &broadcastFakeDecoder{format: f, closed: make(chan struct{}), value: 90}, nil
 				}}
@@ -65,8 +71,8 @@ func TestSmallerChannelShowsTheOnlyUHDCopy(t *testing.T) {
 				if got := open(); got != tc.want || len(opened) != tc.opens {
 					t.Fatalf("opened %q with %d decoders, want %q with %d", got, len(opened), tc.want, tc.opens)
 				}
-				for _, r := range opened {
-					if r.Convert != (tc.want != "ordinary") || r.SoftwareDecode {
+				for i, r := range opened {
+					if r.Convert != (tc.want != "ordinary") || r.SoftwareDecode != (i > 0) || r.DecodeOwner == "" {
 						t.Errorf("decoder: convert %v, on the processor %v", r.Convert, r.SoftwareDecode)
 					}
 				}

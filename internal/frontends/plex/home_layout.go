@@ -282,7 +282,8 @@ func (s *Server) homeProgressSpecs(ctx context.Context, pr *Request, selected ma
 }
 
 // placeHomeOnDeck replaces the producer's On Deck with the rendered progress
-// row at the same position, unless Continue Watching already shows its items.
+// row at the same position, unless Continue Watching already shows all its
+// items, also among others such as a half watched film.
 func (s *Server) placeHomeOnDeck(ctx context.Context, pr *Request, hc frontend.HubContext, hubs []frontend.Hub, selected map[string]bool, specs []hubSpec, painted []model.Hub) ([]frontend.Hub, *model.Hub) {
 	stripOnDeck := func() []frontend.Hub {
 		out := make([]frontend.Hub, 0, len(hubs))
@@ -298,21 +299,18 @@ func (s *Server) placeHomeOnDeck(ctx context.Context, pr *Request, hc frontend.H
 	}
 	cwRendered, ondeck := painted[0], painted[1]
 
-	same := len(ondeck.Metadata) > 0 && len(ondeck.Metadata) == len(cwRendered.Metadata)
 	keys := make(map[string]bool, len(cwRendered.Metadata))
 	for _, item := range cwRendered.Metadata {
 		keys[item.RatingKey] = true
 	}
-	for _, item := range ondeck.Metadata {
-		same = same && keys[item.RatingKey]
-	}
+	repeated := !slices.ContainsFunc(ondeck.Metadata, func(item model.Metadata) bool { return !keys[item.RatingKey] })
 	cwShown := selected == nil || selected["home.continue"]
 	if cwShown {
 		if layout, ok := s.recommender().(frontend.HomeRowLayoutGate); ok && !layout.HomeRowEnabled(ctx, pr.User, hc, "home.continue") {
 			cwShown = false
 		}
 	}
-	if len(ondeck.Metadata) == 0 || (same && cwShown) {
+	if len(ondeck.Metadata) == 0 || (repeated && cwShown) {
 		return stripOnDeck(), nil
 	}
 	out := make([]frontend.Hub, 0, len(hubs)+1)

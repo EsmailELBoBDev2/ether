@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -143,10 +144,10 @@ func TestColdOrderedShowWhenSeasonQueueIsFull(t *testing.T) {
 	if err != nil || len(items) != 1 || !items[0].SeasonSummaryOnly {
 		t.Fatalf("cold order manifest = %+v, %v", items, err)
 	}
-	// Seed both occupied slots so admission stays saturated throughout the read.
-	c.orderedSeasonLoads = map[orderFetchKey]*hydration{
-		{core.ShowKey(71), order, -1}: {done: make(chan struct{})},
-		{core.ShowKey(72), order, -1}: {done: make(chan struct{})},
+	// Seed every occupied slot so admission stays saturated throughout the read.
+	c.orderedSeasonLoads = map[orderFetchKey]*hydration{}
+	for i := range seasonLoadLimit {
+		c.orderedSeasonLoads[orderFetchKey{core.ShowKey(int64(80 + i)), order, -1}] = &hydration{done: make(chan struct{})}
 	}
 	ctx, pending := core.WithDetailPending(core.WithColdDetail(WithReadWaitBudget(ctx, 0), show), show)
 	if items, err := c.Grandchildren(ctx, show); len(items) != 0 || !errors.Is(err, core.ErrNotAvailable) {
@@ -252,18 +253,21 @@ func TestColdShowReportsSeasonsItCannotListYet(t *testing.T) {
 	if n, fields := open(); n != 0 || !slices.Contains(fields, "seasons") {
 		t.Fatalf("first opening: %d seasons, pending %v", n, fields)
 	}
-	// Two other series can hold both places for loading.
+	// Other series can hold every place for loading.
 	c.hydrateMu.Lock()
 	job := c.seasonLoading[showID]
 	delete(c.seasonLoading, showID)
-	c.seasonLoading[1], c.seasonLoading[2] = &hydration{done: make(chan struct{})}, &hydration{done: make(chan struct{})}
+	for i := range seasonLoadLimit {
+		c.seasonLoading[int64(1+i)] = &hydration{done: make(chan struct{})}
+	}
 	c.hydrateMu.Unlock()
 	if n, fields := open(); n != 0 || !slices.Contains(fields, "seasons") {
-		t.Errorf("behind two other series: %d seasons, pending %v", n, fields)
+		t.Errorf("behind other series: %d seasons, pending %v", n, fields)
 	}
 	c.hydrateMu.Lock()
-	delete(c.seasonLoading, 1)
-	delete(c.seasonLoading, 2)
+	for i := range seasonLoadLimit {
+		delete(c.seasonLoading, int64(1+i))
+	}
 	c.seasonLoading[showID] = job
 	c.hydrateMu.Unlock()
 	release()
@@ -475,5 +479,67 @@ func TestOpenedFilmWithoutDetailsIsLoadedAgain(t *testing.T) {
 				t.Errorf("asked %d times for three openings", n)
 			}
 		})
+	}
+}
+
+// A background transaction can hold SQLite's writer for longer than a plain
+// writer waits. What somebody opens for the first time keeps its place, so the
+// page does not stay empty for the time a failed load is remembered.
+func TestFirstOpeningOutlastsALongWriter(t *testing.T) {
+	db, err := store.Open(t.Context(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	p := &emptySeriesProvider{}
+	c, err := New(db, p, config.Catalog{TMDBKey: "k"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.Close)
+	if _, err := db.ExecContext(t.Context(), `CREATE TABLE long_writer(x INTEGER)`); err != nil {
+		t.Fatal(err)
+	}
+	holder, err := db.BeginTx(store.WithSQLiteBackgroundWriter(t.Context()), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback()
+	if _, err := holder.ExecContext(t.Context(), `INSERT INTO long_writer VALUES(1)`); err != nil {
+		t.Fatal(err)
+	}
+	defer store.LimitWriterWait(t.Context(), db, 20*time.Millisecond)()
+
+	show := core.ShowKey(95)
+	open := func() (int, error) {
+		items, err := c.Children(core.WithColdDetail(WithReadWaitBudget(t.Context(), 0), show), show)
+		if errors.Is(err, core.ErrDetailPending) || errors.Is(err, core.ErrNotFound) {
+			err = nil
+		}
+		return len(items), err
+	}
+	for p.shows.Load() == 0 {
+		if _, err := open(); err != nil {
+			t.Fatal(err)
+		}
+		runtime.Gosched()
+	}
+	// Plain writers that come later give up, so the first load has waited
+	// longer than one of them may.
+	for range 5 {
+		if _, err := db.ExecContext(t.Context(), `INSERT INTO long_writer VALUES(2)`); !store.IsWriteContention(err) {
+			t.Fatalf("a plain writer got %v", err)
+		}
+	}
+	if err := holder.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	c.WaitRefreshes()
+	if _, err := open(); err != nil {
+		t.Fatal(err)
+	}
+	c.WaitRefreshes()
+	if n, err := open(); err != nil || n != 1 {
+		t.Errorf("%d seasons after the long writer, %v", n, err)
 	}
 }

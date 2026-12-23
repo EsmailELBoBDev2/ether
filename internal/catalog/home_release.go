@@ -385,7 +385,7 @@ func (c *Catalog) hydrateSearchMovieDetails(ctx context.Context, key string, id 
 func (c *Catalog) awaitSearchMovieDetails(ctx context.Context, key string, id int64) error {
 	answered := make(chan struct{})
 	var once sync.Once
-	h := c.startHydration(ctx, key, true, nil, func(ctx context.Context) (any, error) {
+	h := c.startHydration(ctx, key, true, true, nil, func(ctx context.Context) (any, error) {
 		return nil, c.fetchMovieDetailsThen(ctx, id, func() { once.Do(func() { close(answered) }) })
 	})
 	if h == nil {

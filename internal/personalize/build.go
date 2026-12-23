@@ -264,11 +264,12 @@ func (e *Engine) buildAndStore(ctx context.Context, userID int64) (*userModel, e
 }
 
 // homeBuildDB picks the connections of a Home build. Refreshing what Home
-// already shows waits its turn among the long background jobs. A first build
-// doesn't: until it is done, somebody's Home lacks those rows.
+// already shows waits its turn among the background jobs. A first build
+// doesn't: until it is done, somebody's Home lacks those rows. It keeps its
+// place in the writer's queue however long the writer before it takes.
 func homeBuildDB(ctx context.Context, first bool) context.Context {
 	if first {
-		return store.WithSQLiteBackgroundWriter(ctx)
+		return store.WithSQLiteWriterTurn(ctx)
 	}
 	return store.WithBackgroundDB(ctx)
 }
@@ -899,14 +900,14 @@ func (e *Engine) scheduler(ctx context.Context) {
 func (e *Engine) refreshViewerStatsIfNeeded(ctx context.Context) {
 	ctx = perftrace.WithOrigin(ctx, "personalize viewer statistics")
 	var present bool
-	stamp, err := homepublish.Read(store.WithBackgroundDB(ctx), e.opts.DB, viewerStatsOutputKind, "", 0, &present)
+	stamp, err := homepublish.Read(ctx, e.opts.DB, viewerStatsOutputKind, "", 0, &present)
 	if err != nil || ctx.Err() != nil {
 		return
 	}
 	if !e.viewerStatsRepair.Swap(false) && present && e.now().Sub(stamp.At) < e.opts.RefreshEvery {
 		return
 	}
-	if err := e.refreshViewerStats(ctx); err != nil && ctx.Err() == nil {
+	if err := e.refreshViewerStats(ctx, !present); err != nil && ctx.Err() == nil {
 		e.log.Warn("refresh viewer statistics", "err", err)
 	}
 }

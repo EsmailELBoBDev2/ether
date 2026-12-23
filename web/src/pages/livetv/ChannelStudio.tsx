@@ -1018,7 +1018,7 @@ function StreamSources({
         onReorder={(next) =>
           commit(next, {
             ownerStreamSources: true,
-            ...(c.inputMerge ? { ownerInputOrder: true } : {}),
+            ...(c.inputMerge ? { ownerInputOrder: next.map((x) => x.id) } : {}),
           })
         }
         className="space-y-2"

@@ -126,6 +126,12 @@ func TestDraggedMergedInputsStay(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	drag := func() {
+		c.OwnerInputOrder = nil
+		for _, src := range c.StreamSources {
+			c.OwnerInputOrder = append(c.OwnerInputOrder, src.ID)
+		}
+	}
 	named := func(name string) *StreamSource {
 		return &c.StreamSources[slices.IndexFunc(c.StreamSources, func(src StreamSource) bool { return strings.Contains(src.URL, name) })]
 	}
@@ -141,23 +147,32 @@ func TestDraggedMergedInputsStay(t *testing.T) {
 	order("measured, one renamed", "plain", "HD", "SD", "own")
 
 	c.StreamSources = []StreamSource{*named("SD"), *named("HD"), *named("own"), *named("plain")}
-	c.OwnerInputOrder = true
+	drag()
 	save()
 	order("dragged", "SD", "HD", "own", "plain")
-	c.OwnerInputOrder = false // another app that does not know the mark
+	c.OwnerInputOrder = nil // another app that does not know the mark
 	save()
 	order("saved again", "SD", "HD", "own", "plain")
 	load("4K", "HD", "SD", "plain")
 	order("a new feed", "SD", "HD", "own", "plain", "4K")
 	load("4K", "SD", "plain")
 	order("a feed gone", "SD", "own", "plain", "4K")
+	c.StreamSources = []StreamSource{*named("SD"), *named("4K"), *named("own"), *named("plain")}
+	drag()
+	save()
+	order("dragged meanwhile", "SD", "4K", "own", "plain")
+	load("4K", "HD", "SD", "plain")
+	order("the feed is back", "SD", "HD", "4K", "own", "plain")
+	load("SD")
+	load("4K", "HD", "SD", "plain")
+	order("all but one gone and back", "SD", "HD", "4K", "own", "plain")
 
 	rules := c.InputMerge
 	c.InputMerge = nil
 	save()
 	c.InputMerge = rules
 	save()
-	if order("rules set anew", "4K", "plain", "SD", "own"); c.OwnerInputOrder {
+	if order("rules set anew", "4K", "plain", "HD", "SD", "own"); len(c.OwnerInputOrder) > 0 {
 		t.Error("the mark outlived the rules")
 	}
 }

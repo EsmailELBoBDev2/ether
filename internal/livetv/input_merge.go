@@ -324,6 +324,30 @@ func orderedMergeChannels(cs []Channel) []Channel {
 	return donors
 }
 
+// keepInputPlaces returns the order now, with the inputs that only before knows
+// put back behind the one they followed. The number kept is bounded: a provider
+// can invent new inputs at every refresh.
+func keepInputPlaces(now, before []string) []string {
+	out := slices.Clone(now)
+	if len(out) == 0 {
+		return slices.Clone(before)
+	}
+	for i, id := range before {
+		if len(out) >= 4*MaxChannelInputs {
+			break
+		}
+		if slices.Contains(out, id) {
+			continue
+		}
+		at := 0
+		if i > 0 {
+			at = slices.Index(out, before[i-1]) + 1
+		}
+		out = slices.Insert(out, at, id)
+	}
+	return out
+}
+
 // measuredHeight is the picture height Ether has seen on a channel's input, 0
 // when it never opened it.
 type measuredHeight func(channelID string, src StreamSource) int
@@ -333,9 +357,11 @@ func planChannelMerge(target *Channel, donors []Channel, rule *compiledOwnerGrou
 	usedIDs := map[string]bool{}
 	nativeURLs := map[string]bool{}
 	previous := make(map[string]StreamSource, len(target.StreamSources))
-	place := make(map[string]int, len(target.StreamSources))
-	for i, src := range target.StreamSources {
-		place[src.ID] = i
+	place := make(map[string]int, len(target.OwnerInputOrder))
+	for i, id := range target.OwnerInputOrder {
+		place[id] = i
+	}
+	for _, src := range target.StreamSources {
 		if src.MergedFrom != "" {
 			previous[src.ID] = src
 		}
@@ -418,15 +444,13 @@ func planChannelMerge(target *Channel, donors []Channel, rule *compiledOwnerGrou
 
 	sort.SliceStable(plan.candidates, func(i, j int) bool {
 		a, b := plan.candidates[i], plan.candidates[j]
-		if target.OwnerInputOrder {
-			x, xOK := place[a.input.ID]
-			y, yOK := place[b.input.ID]
-			if xOK && yOK {
-				return x < y
-			}
-			if xOK != yOK {
-				return xOK // new feeds follow the owner's order
-			}
+		x, xOK := place[a.input.ID]
+		y, yOK := place[b.input.ID]
+		if xOK && yOK {
+			return x < y
+		}
+		if xOK != yOK {
+			return xOK // new feeds follow the owner's order
 		}
 		if a.sourceRank != b.sourceRank {
 			return a.sourceRank < b.sourceRank
@@ -586,13 +610,21 @@ func reconcileChannelInputMerges(cs []Channel, srcs []Source, height measuredHei
 			}
 		}
 		setMergedPlayback(target, inputs)
+		if len(target.OwnerInputOrder) > 0 {
+			now := make([]string, len(inputs))
+			for i, input := range inputs {
+				now[i] = input.ID
+			}
+			target.OwnerInputOrder = keepInputPlaces(now, target.OwnerInputOrder)
+		}
 	}
 
 	var changed []int
 	for i := range cs {
 		old, updated := before[i], cs[i]
 		if old.MergedInto != updated.MergedInto || old.StreamURL != updated.StreamURL ||
-			old.Enabled != updated.Enabled || !reflect.DeepEqual(old.StreamSources, updated.StreamSources) {
+			old.Enabled != updated.Enabled || !slices.Equal(old.OwnerInputOrder, updated.OwnerInputOrder) ||
+			!reflect.DeepEqual(old.StreamSources, updated.StreamSources) {
 			changed = append(changed, i)
 		}
 	}
@@ -743,7 +775,7 @@ func mergeInputsChanged(before, after Channel) bool {
 	return before.Kind != after.Kind || before.Enabled != after.Enabled ||
 		targetFromChannel(before) != targetFromChannel(after) || before.TvgName != after.TvgName ||
 		before.MergedInto != after.MergedInto || before.OwnerStreamSources != after.OwnerStreamSources ||
-		before.OwnerInputOrder != after.OwnerInputOrder ||
+		!slices.Equal(before.OwnerInputOrder, after.OwnerInputOrder) ||
 		before.StreamURL != after.StreamURL || !reflect.DeepEqual(before.StreamSources, after.StreamSources) ||
 		!reflect.DeepEqual(before.InputMerge, after.InputMerge)
 }

@@ -818,10 +818,15 @@ func (s *Service) compareRuntimeAutoBackups(c Channel, a, b StreamSource) int {
 func reconcileSavedAutoBackups(c *Channel, old Channel, hasOld bool) {
 	if c.Kind != "iptv" {
 		c.SuppressedAutoBackups = nil
-		c.OwnerStreamSources, c.OwnerInputOrder = false, false
+		c.OwnerStreamSources, c.OwnerInputOrder = false, nil
 		return
 	}
-	c.OwnerInputOrder = hasInputMergeRules(*c) && (c.OwnerInputOrder || hasOld && old.OwnerInputOrder)
+	switch {
+	case !hasInputMergeRules(*c):
+		c.OwnerInputOrder = nil
+	case hasOld:
+		c.OwnerInputOrder = keepInputPlaces(c.OwnerInputOrder, old.OwnerInputOrder)
+	}
 	suppressed := make(map[string]bool, len(c.SuppressedAutoBackups)+len(old.SuppressedAutoBackups))
 	for _, id := range old.SuppressedAutoBackups {
 		if id = strings.TrimSpace(id); id != "" && id != c.ID {

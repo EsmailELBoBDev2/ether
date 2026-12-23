@@ -1188,7 +1188,7 @@ func validateChannel(c *Channel) error {
 		c.InputMerge = nil
 		c.MergedInto = ""
 		c.SuppressedAutoBackups = nil
-		c.OwnerStreamSources, c.OwnerInputOrder = false, false
+		c.OwnerStreamSources, c.OwnerInputOrder = false, nil
 		c.CustomLogo = false
 		c.ProviderLogo = ""
 	}
@@ -3546,7 +3546,7 @@ func (s *Service) prepareImportedChannels(src Source, fetched Fetched, cs []Chan
 			c.DVRMinutes = previous.DVRMinutes
 			c.InputMerge = previous.InputMerge
 			c.SuppressedAutoBackups = slices.Clone(previous.SuppressedAutoBackups)
-			c.OwnerStreamSources, c.OwnerInputOrder = previous.OwnerStreamSources, previous.OwnerInputOrder
+			c.OwnerStreamSources, c.OwnerInputOrder = previous.OwnerStreamSources, slices.Clone(previous.OwnerInputOrder)
 			keepPrevious := func() {
 				c.StreamSources, c.StreamURL = previous.StreamSources, previous.StreamURL
 				c.Archive, c.ImportedInputs = previous.Archive, previous.ImportedInputs

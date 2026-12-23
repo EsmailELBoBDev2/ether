@@ -202,9 +202,11 @@ type Channel struct {
 	SuppressedAutoBackups []string           `json:"suppressedAutoBackups,omitempty"`
 	OwnerStreamSources    bool               `json:"ownerStreamSources,omitempty"`
 	InputMerge            *ChannelInputMerge `json:"inputMerge,omitempty"`
-	// OwnerInputOrder keeps the inputs of a channel with merge rules where the
-	// owner dragged them. New feeds go to the end. It ends with the rules.
-	OwnerInputOrder bool      `json:"ownerInputOrder,omitempty"`
+	// OwnerInputOrder lists the input IDs of a channel with merge rules in the
+	// order the owner dragged them to, and is empty until then. New feeds go to
+	// the end. A feed that is gone keeps its place for when the provider lists
+	// it again. The order ends with the rules.
+	OwnerInputOrder []string  `json:"ownerInputOrder,omitempty"`
 	MergedInto      string    `json:"mergedInto,omitempty"`
 	Group           string    `json:"group,omitempty"`
 	CustomGroup     bool      `json:"customGroup,omitempty"` // preserve owner grouping on provider refresh

@@ -28,6 +28,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/jellyfinweb"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/paging"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/rowtext"
 	"github.com/braedonsaunders/ether/internal/perftrace"
@@ -110,6 +111,8 @@ type personalIdentitySlot struct {
 	at      time.Time
 	gen     personalHomeStamp
 	shelves []personalShelf
+	// load is the build that made it, as inflight had it.
+	load <-chan struct{}
 	// pending marks a load that ended while deferred work was unfinished. It
 	// stands until that work settles (epoch). Its shelves are not a complete
 	// list and only answer reads of one folder (heldPersonalShelves).
@@ -285,9 +288,20 @@ func (i *instance) fillPersonalShelvesLocked(key string, gen personalHomeStamp, 
 			defer finishBuild()
 			var pending atomic.Bool
 			epoch := frontend.HomeWorkEpochFor(ctx)
-			shelves := i.loadPersonalShelves(frontend.WithFullHomeWorkPending(ctx, func() { pending.Store(true) }), &viewer, dev)
-			if ctx.Err() != nil || i.policyGeneration(ctx) != gen.policy {
+			// allowedShelves judges what a change overtook.
+			shelves := i.loadPersonalShelves(frontend.WithRowsJudgedAgain(frontend.WithFullHomeWorkPending(ctx, func() { pending.Store(true) })), &viewer, dev)
+			if ctx.Err() != nil {
 				return nil
+			}
+			if i.policyGeneration(ctx) != gen.policy {
+				// It moves with every change to a title anywhere, so while
+				// titles are written no build would ever count. This one
+				// does for those who wait for it, without what the viewer
+				// may not see now. Later requests get a new one.
+				var err error
+				if shelves, err = i.allowedShelves(ctx, &viewer, shelves); err != nil {
+					return nil
+				}
 			}
 			if pending.Load() {
 				// Clients keep the folder list, so an incomplete load is not
@@ -301,7 +315,7 @@ func (i *instance) fillPersonalShelvesLocked(key string, gen personalHomeStamp, 
 				if mayReuseStalePersonalFolders(v) {
 					held = i.withHeldShelvesLocked(key, gen, shelves)
 				}
-				i.personal.loaded[key] = personalIdentitySlot{at: time.Now(), gen: gen, shelves: held, pending: true, epoch: epoch}
+				i.personal.loaded[key] = personalIdentitySlot{at: time.Now(), gen: gen, load: done, shelves: held, pending: true, epoch: epoch}
 				i.personal.mu.Unlock()
 				return nil
 			}
@@ -314,7 +328,7 @@ func (i *instance) fillPersonalShelvesLocked(key string, gen personalHomeStamp, 
 		if loaded == nil {
 			return
 		}
-		save := i.rememberLoaded(key, gen, cfg, &viewer, loaded)
+		save := i.rememberLoaded(key, gen, done, cfg, &viewer, loaded)
 		// Publish both in-memory caches before releasing waiters. The disk
 		// copy can follow independently.
 		finished()
@@ -658,6 +672,54 @@ func (i *instance) RefreshPersonalHome(userID int64) {
 	if userID != 0 {
 		i.InvalidatePersonalHome(userID)
 	}
+}
+
+// allowedShelves takes the titles out of shelves that the viewer may not see
+// now, and the shelves that nothing is left of.
+func (i *instance) allowedShelves(ctx context.Context, v *frontend.Viewer, shelves []personalShelf) ([]personalShelf, error) {
+	var keys []frontend.RatingKey
+	seen := map[frontend.RatingKey]bool{}
+	for _, shelf := range shelves {
+		for _, title := range shelf.titles {
+			if !seen[title.Key] {
+				seen[title.Key] = true
+				keys = append(keys, title.Key)
+			}
+		}
+	}
+	if len(keys) == 0 {
+		return shelves, nil
+	}
+	reader, ok := i.host.Experience.(frontend.TitleBatchReader)
+	if !ok {
+		return nil, frontend.ErrNotAvailable
+	}
+	titles, err := reader.BatchTitles(frontend.WithPublishedAvailability(i.host.Experience.NoProviderWait(frontend.WithFreshRequestMemo(reqmemo.Detach(ctx)))), v, keys)
+	if err != nil {
+		return nil, err
+	}
+	allowed := make(map[frontend.RatingKey]bool, len(titles))
+	for _, title := range titles {
+		allowed[title.Key] = true
+	}
+	var out []personalShelf
+	for _, shelf := range shelves {
+		if len(shelf.titles) > 0 {
+			shelf.titles = slices.DeleteFunc(slices.Clone(shelf.titles), func(t frontend.Title) bool { return !allowed[t.Key] })
+			shelf.row.Items = slices.DeleteFunc(slices.Clone(shelf.row.Items), func(t frontend.Title) bool { return !allowed[t.Key] })
+			shelf.row.Entries = slices.DeleteFunc(slices.Clone(shelf.row.Entries), func(e frontend.RowEntry) bool {
+				return e.Kind == frontend.RowEntryTitle && e.Title != nil && !allowed[e.Title.Key]
+			})
+			if len(shelf.titles) == 0 && personalCollectionCount(shelf.row)+personalPlaylistCount(shelf.row) == 0 {
+				continue
+			}
+			if personalCollectionCount(shelf.row)+personalPlaylistCount(shelf.row) == 0 {
+				shelf.count = len(shelf.titles)
+			}
+		}
+		out = append(out, shelf)
+	}
+	return out, nil
 }
 
 func (i *instance) loadPersonalShelves(ctx context.Context, v *frontend.Viewer, dev frontend.Device) []personalShelf {
@@ -1097,7 +1159,8 @@ func (i *instance) loadedPersonalShelvesWithin(ctx context.Context, v *frontend.
 		i.personal.mu.Lock()
 		slot = i.personal.loaded[key]
 		i.personal.mu.Unlock()
-		if !slot.at.IsZero() && !slot.pending && slot.gen == gen && i.policyGeneration(ctx) == gen.policy {
+		// It was held against the viewer's limits when it ended.
+		if slot.load == done && !slot.pending {
 			return cloneLoaded(slot.shelves)
 		}
 	default:
@@ -1114,12 +1177,12 @@ func (i *instance) loadedPersonalShelvesWithin(ctx context.Context, v *frontend.
 	return nil
 }
 
-func (i *instance) rememberLoaded(key string, gen personalHomeStamp, cfg personalHomeConfig, v *frontend.Viewer, loaded []personalShelf) *personalHomeSave {
+func (i *instance) rememberLoaded(key string, gen personalHomeStamp, load <-chan struct{}, cfg personalHomeConfig, v *frontend.Viewer, loaded []personalShelf) *personalHomeSave {
 	i.personal.mu.Lock()
 	if i.personal.loaded == nil {
 		i.personal.loaded = map[string]personalIdentitySlot{}
 	}
-	i.personal.loaded[key] = personalIdentitySlot{at: time.Now(), gen: gen, shelves: cloneLoaded(loaded)}
+	i.personal.loaded[key] = personalIdentitySlot{at: time.Now(), gen: gen, load: load, shelves: cloneLoaded(loaded)}
 	i.personal.mu.Unlock()
 	identities := make([]personalShelf, len(loaded))
 	for n, shelf := range loaded {

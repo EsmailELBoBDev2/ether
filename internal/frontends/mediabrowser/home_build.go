@@ -142,16 +142,25 @@ func (i *instance) homeRoute(next http.HandlerFunc, latest bool) http.HandlerFun
 		valid := cachedPage != nil && responseexpiry.Valid(cachedPage.until, i.host.BrowseClock()) && cachedPage.checks.Valid(r.Context())
 
 		c.mu.Lock()
-		if e.hard != hard || c.entries[key] != e {
+		if c.entries[key] != e {
 			c.mu.Unlock()
 			i.writePendingMediaHome(w, r, nil, latest)
 			return
 		}
+		// Another request of this shape can have seen a newer stamp. What is
+		// built for that one is good for this one too.
+		hard = e.hard
 		if e.page == cachedPage && !valid {
 			e.page = nil
 		}
-		if r.Method == http.MethodGet && e.flight == nil && time.Since(e.failedAt) >= 5*time.Second &&
-			(e.page == nil || e.soft != soft || time.Since(e.at) >= time.Minute) {
+		var started *mediaHomeStamp // what this request last began a build for
+		// begin starts a build unless one runs. The caller holds c.mu.
+		begin := func() {
+			if r.Method != http.MethodGet || e.flight != nil || time.Since(e.failedAt) < 5*time.Second {
+				return
+			}
+			stamp := e.hard
+			started = &stamp
 			ctx, cancel := context.WithCancel(i.life)
 			f := &mediaHomeFlight{cancel: cancel, updated: make(chan struct{})}
 			e.flight = f
@@ -165,6 +174,9 @@ func (i *instance) homeRoute(next http.HandlerFunc, latest bool) http.HandlerFun
 				e.flight = nil
 			}
 		}
+		if e.page == nil || e.soft != soft || time.Since(e.at) >= time.Minute {
+			begin()
+		}
 		c.mu.Unlock()
 
 		cutoff, stop := frontend.HomeResponseCutoff(r.Context())
@@ -172,15 +184,15 @@ func (i *instance) homeRoute(next http.HandlerFunc, latest bool) http.HandlerFun
 		expired := false
 		for {
 			c.mu.Lock()
+			if e.page == nil && !expired && (started == nil || *started != e.hard) {
+				// The build this request found, or began, was for an older
+				// stamp and ended without a page.
+				begin()
+			}
 			page, partial, flight := e.page, e.partial, e.flight
 			var updated <-chan struct{}
 			if flight != nil {
 				updated = flight.updated
-			}
-			if e.hard != hard {
-				c.mu.Unlock()
-				i.writePendingMediaHome(w, r, nil, latest)
-				return
 			}
 			c.mu.Unlock()
 			if page != nil && (page.code != http.StatusOK || responseexpiry.Valid(page.until, i.host.BrowseClock()) && page.checks.Valid(r.Context())) {

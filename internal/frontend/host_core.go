@@ -558,6 +558,10 @@ func WithHomeWorkPending(ctx context.Context, pending func()) context.Context {
 	return core.WithHomeWorkPending(ctx, pending)
 }
 
+// WithRowsJudgedAgain marks a read of rows whose caller judges them again
+// (core.WithRowsJudgedAgain).
+func WithRowsJudgedAgain(ctx context.Context) context.Context { return core.WithRowsJudgedAgain(ctx) }
+
 // HomeWorkEpoch identifies the deferred work finished so far (see
 // core.HomeWorkEpoch). A page built while an input was pending stays valid
 // while it is current.

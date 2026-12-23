@@ -93,6 +93,10 @@ type Service struct {
 	noActivitySources     atomic.Bool
 	hasOnDemand           atomic.Bool
 	sourceWake            chan struct{}
+	guideCleanupWake      chan struct{} // old guides to remove (guide_generation.go)
+	guideCleanupCancel    context.CancelFunc
+	guideCleanupDone      chan struct{}
+	guideWaits            sync.Map // source ID -> time.Time its refresh waits for that
 	vodWake               chan struct{}
 	maintainWake          chan struct{}
 	breakWake             chan struct{}
@@ -280,6 +284,18 @@ func New(o Options) (*Service, error) {
 	s.recorder = newDVRRuntime(s)
 	if tc, ok := o.Transcoder.(*transcode.Manager); ok {
 		tc.SetLiveEncoderReclaimer(s.reclaimBroadcastCapacity)
+	}
+	s.guideCleanupWake = make(chan struct{}, 1)
+	s.guideCleanupDone = make(chan struct{})
+	cleanup, stopCleanup := context.WithCancel(perftrace.WithOrigin(context.Background(), "live tv guide cleanup"))
+	s.guideCleanupCancel = stopCleanup
+	if store.DialectOf(o.DB) == store.SQLite {
+		go s.guideCleanupLoop(cleanup)
+	} else {
+		close(s.guideCleanupDone) // PostgreSQL keeps no old guides
+	}
+	if !exists {
+		s.startGuideCleanup() // with channels, refreshLoop asks for it
 	}
 	s.hasChannels.Store(exists)
 	s.ReconcileEnabled()
@@ -528,6 +544,8 @@ func (s *Service) Close() error {
 		s.searchMu.Unlock()
 		s.appAvailabilityCancel()
 		<-s.appAvailabilityDone
+		s.guideCleanupCancel()
+		<-s.guideCleanupDone
 		close(s.lifetimeStop)
 		<-s.lifetimeDone
 		s.cancel()
@@ -3019,6 +3037,7 @@ func (s *Service) ImportSource(ctx context.Context, src Source) (Source, error) 
 		s.o.Logger.Warn("Live TV source import failed", "sourceId", src.ID, "source", src.Name, "error", err)
 		return src, err
 	}
+	defer s.startGuideCleanup() // after the release: it needs the lease
 	defer release()
 	return s.importSourceLogged(ctx, src, false)
 }
@@ -3239,7 +3258,6 @@ func (s *Service) saveSourceImport(ctx context.Context, src Source, fetched Fetc
 				return src, err
 			}
 		}
-		defer func() { s.reclaimImportedGuide(ctx, src.ID) }()
 		gen, err = s.prepareGuideGeneration(ctx, src, progPlan, g, importArchiveWindows(src.ID, src.UpdatedAt, old, stored), savedProgrammes)
 		if err != nil {
 			return src, err
@@ -3919,6 +3937,7 @@ func (s *Service) DeleteSource(ctx context.Context, id string) error {
 		if err != nil {
 			return err
 		}
+		defer s.startGuideCleanup() // after the release: it needs the lease
 		defer release()
 	}
 	tx, err := s.o.DB.BeginTx(ctx, nil)
@@ -3982,9 +4001,6 @@ func (s *Service) DeleteSource(ctx context.Context, id string) error {
 	}
 	s.forgetSourceAuth(id)
 	if err == nil {
-		if d == store.SQLite {
-			defer s.reclaimImportedGuide(ctx, id)
-		}
 		s.invalidate("", id)
 		s.notifySourcesChanged()
 		s.wakeSourceRefresh()

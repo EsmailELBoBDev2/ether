@@ -2,6 +2,7 @@ package playback
 
 import (
 	"context"
+	"runtime"
 	"testing"
 	"time"
 
@@ -275,5 +276,168 @@ func TestPlayAfterLastPlayedDetailSelectsUnderItsProfile(t *testing.T) {
 	rec, err := h.m.resume.get(ctx, owner.ID, movieKey)
 	if err != nil || rec == nil || rec.releaseID != "r2" || rec.profile != profileKey(h.m.selectProfile(tv, owner, movieKey)) {
 		t.Fatalf("stored record %+v (err %v), want r2 under the 4K profile", rec, err)
+	}
+}
+
+// A player builds its track menu before the picture. While the page shows the
+// release played last, a Play has to wait for the one it selects, and opens
+// that one without selecting again.
+func TestPlayProbeReplacesLastPlayedDetail(t *testing.T) {
+	for _, tap := range []bool{true, false} {
+		h := newHarness(t, []*fakeRelease{mkv("r1", 2<<30, 136*time.Minute), mkv("r2", 2<<30, 136*time.Minute)}, nil)
+		plantPlayed(h, lastPlayedRelease(lastPlayedName), []byte("nzb-r1"), "")
+		caps := defaultCaps("phone")
+		caps.Protocol = "plex"
+		id := identity{userID: owner.ID, clientID: caps.ClientID, key: movieKey, surface: h.m.playbackSurface(string(caps.Protocol))}
+		if !h.m.Prewarm(t.Context(), owner, movieKey, caps, core.PrewarmOptions{Reason: core.PrewarmDetail}) {
+			t.Fatal("warm-up not admitted")
+		}
+		settleWarm(t, h, id)
+		if _, shown, ok := h.m.WarmProbeRelease(owner, caps, movieKey); !ok || shown != "r1" {
+			t.Fatalf("page shows %q, %v", shown, ok)
+		}
+
+		setSearch(h, core.Release{ID: "r2", Name: "r2.mkv", Size: 2 << 30})
+		ctx, cancel := context.WithTimeout(core.WithQueuePlayProbe(core.WithExplicitPlay(t.Context())), 10*time.Second)
+		defer cancel()
+		probe := h.m.ProbePlayMetadata
+		if tap {
+			probe = func(ctx context.Context, user *core.User, key core.RatingKey, caps core.ClientCaps) error {
+				return h.m.ProbePlexPlayHeaders(ctx, user, key, caps, "", true)
+			}
+		}
+		if err := probe(ctx, owner, movieKey, caps); err != nil {
+			t.Fatalf("tap=%v: %v", tap, err)
+		}
+		if _, shown, ok := h.m.WarmProbeRelease(owner, caps, movieKey); !ok || shown != "r2" {
+			t.Fatalf("tap=%v: the menu gets %q, %v, want r2", tap, shown, ok)
+		}
+		selected := h.resolver.callCount()
+		ps, err := h.m.Prepare(core.WithExplicitPlay(t.Context()), owner, movieKey, caps)
+		if err != nil || ps.Resolution.Release.ID != "r2" || h.resolver.callCount() != selected {
+			t.Fatalf("tap=%v: %v, %d more selections", tap, err, h.resolver.callCount()-selected)
+		}
+	}
+}
+
+// Without anything Play could open, its probe does not pass off the release
+// played last as the one that plays.
+func TestPlayProbeDoesNotShowLastPlayed(t *testing.T) {
+	h := newHarness(t, []*fakeRelease{mkv("r1", 2<<30, 136*time.Minute)}, nil)
+	plantPlayed(h, lastPlayedRelease(lastPlayedName), []byte("nzb-r1"), "")
+	caps := defaultCaps("phone")
+	caps.Protocol = "plex"
+	ctx, cancel := context.WithTimeout(core.WithQueuePlayProbe(core.WithExplicitPlay(t.Context())), 10*time.Second)
+	defer cancel()
+	if err := h.m.ProbePlexPlayHeaders(ctx, owner, movieKey, caps, "", true); err == nil {
+		t.Fatal("a Play without a source reports tracks")
+	}
+	if _, shown, ok := h.m.WarmProbeRelease(owner, caps, movieKey); ok {
+		t.Fatalf("the menu gets %q", shown)
+	}
+}
+
+// weighingResolver holds Play's comparison of a prepared source until told.
+type weighingResolver struct {
+	*fakeResolver
+	weigh func(context.Context, *core.Resolution) *core.Resolution
+}
+
+func (r weighingResolver) RecheckPreparedAuto(ctx context.Context, _ core.ResolveRequest, prepared *core.Resolution) (*core.Resolution, error) {
+	return r.weigh(ctx, prepared), nil
+}
+
+// The decision can arrive while the queue still weighs the page's source, as
+// can a second press. When the source stays, all of them open it.
+func TestPlayDuringTheWeighingOpensThePagesSource(t *testing.T) {
+	for _, during := range []int{0, 1, 2} {
+		h := newHarness(t, []*fakeRelease{mkv("page", 2<<30, 136*time.Minute)}, []string{"page"})
+		hold, entered := make(chan struct{}), make(chan struct{}, 8)
+		h.m.deps.Resolver = weighingResolver{h.resolver, func(ctx context.Context, prepared *core.Resolution) *core.Resolution {
+			entered <- struct{}{}
+			select {
+			case <-hold:
+			case <-ctx.Done():
+			}
+			return prepared // nothing better
+		}}
+		caps := defaultCaps("phone")
+		caps.Protocol = "plex"
+		id := identity{userID: owner.ID, clientID: caps.ClientID, key: movieKey, surface: h.m.playbackSurface(string(caps.Protocol))}
+		if !h.m.Prewarm(t.Context(), owner, movieKey, caps, core.PrewarmOptions{Reason: core.PrewarmDetail}) {
+			t.Fatal("warm-up not admitted")
+		}
+		settleWarm(t, h, id)
+		h.m.mu.Lock()
+		page := h.m.warm[id]
+		h.m.mu.Unlock()
+		selected := h.resolver.callCount()
+
+		probed := make(chan error, 1)
+		go func() {
+			ctx, cancel := context.WithTimeout(core.WithQueuePlayProbe(core.WithExplicitPlay(t.Context())), 10*time.Second)
+			defer cancel()
+			probed <- h.m.ProbePlexPlayHeaders(ctx, owner, movieKey, caps, "", true)
+		}()
+		<-entered
+		h.m.mu.Lock()
+		weighing := h.m.warm[id]
+		h.m.mu.Unlock()
+		played := make(chan *core.PlaySession, 2)
+		play := func() {
+			ps, err := h.m.Prepare(core.WithExplicitPlay(t.Context()), owner, movieKey, caps)
+			if err != nil {
+				t.Error(err)
+			}
+			played <- ps
+		}
+		for range during {
+			go play()
+		}
+		for during > 0 && !weighing.playOwnsOpening() {
+			runtime.Gosched() // until the first Play waits for the queue
+		}
+		close(hold)
+		if err := <-probed; err != nil {
+			t.Fatalf("%d during: %v", during, err)
+		}
+		for range max(1, during) {
+			if during == 0 {
+				go play()
+			}
+			if ps := <-played; ps == nil || ps.Resolution.Release.ID != "page" {
+				t.Fatalf("%d during: played %+v", during, ps)
+			}
+		}
+		if again := h.resolver.callCount() - selected; again != 0 || page.isAborted() {
+			t.Fatalf("%d during: %d more selections, page's source ended %v", during, again, page.isAborted())
+		}
+	}
+}
+
+// A preparation that ends early does not leave the page's source behind.
+func TestEndedPlayProbeReleasesThePagesSource(t *testing.T) {
+	h := newHarness(t, []*fakeRelease{mkv("page", 2<<30, 136*time.Minute)}, []string{"page"})
+	h.m.deps.Resolver = weighingResolver{h.resolver, func(_ context.Context, prepared *core.Resolution) *core.Resolution { return prepared }}
+	caps := defaultCaps("phone")
+	caps.Protocol = "plex"
+	id := identity{userID: owner.ID, clientID: caps.ClientID, key: movieKey, surface: h.m.playbackSurface(string(caps.Protocol))}
+	if !h.m.Prewarm(t.Context(), owner, movieKey, caps, core.PrewarmOptions{Reason: core.PrewarmDetail}) {
+		t.Fatal("warm-up not admitted")
+	}
+	settleWarm(t, h, id)
+	h.m.mu.Lock()
+	page := h.m.warm[id]
+	h.m.mu.Unlock()
+	delete(h.catalog.titles, movieKey) // the title cannot be read any more
+	ctx, cancel := context.WithTimeout(core.WithQueuePlayProbe(core.WithExplicitPlay(t.Context())), 5*time.Second)
+	defer cancel()
+	if err := h.m.ProbePlexPlayHeaders(ctx, owner, movieKey, caps, "", true); err == nil {
+		t.Fatal("prepared a title that cannot be read")
+	}
+	for kept := false; !kept && !page.isAborted(); runtime.Gosched() {
+		h.m.mu.Lock()
+		kept = h.m.warm[id] == page
+		h.m.mu.Unlock()
 	}
 }

@@ -3819,8 +3819,11 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		sortStableByRank(ordered, func(r core.Release) int { return ranks[r.ID] })
 		return ordered
 	}
-	var wantedAudio []string
-	if fo.down {
+	var wantedAudio, playingAudio []string
+	if direct {
+		playingAudio = failoverAudioLanguages(oldInfo, deliveryDecision, nil)
+	}
+	if fo.down || direct {
 		wantedAudio = failoverAudioLanguages(oldInfo, deliveryDecision, m.effectiveResolveUser(ctx, s.user).AudioLanguages)
 	}
 	current := cur.res.Release
@@ -3852,7 +3855,8 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		}
 		if direct {
 			// Identical-size reposts are worth checking before other
-			// candidates when repairing a byte-range representation.
+			// candidates when repairing a byte-range representation. A copy
+			// known to lack the language being heard comes last.
 			ordered := orderExactSizeFirst(s.orderFallbackQuality(alts), current)
 			if len(ordered) < 2 {
 				return ordered
@@ -4124,6 +4128,9 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		search = searchSlowStartup
 	}
 	const maxFailoverMorePasses = 8
+	// The picture stands still meanwhile.
+	const maxOtherLanguageCopies, otherLanguageSearch = 2, 8 * time.Second
+	otherLanguage := 0
 	const maxHLSSwapAttempts = 3
 	var newInfo core.MediaInfo
 	var hasHLS bool
@@ -4214,7 +4221,8 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 			// Every newly opened file needs a fresh representation. Keep it
 			// available for a remux restart while applying the stall grace.
 			if err == nil && direct {
-				if fallbackGen == nil || s.compareFallbackQuality(g.res.Release, fallbackGen.res.Release) < 0 {
+				keeps := g.carryAudio(playingAudio, wantedAudio)
+				if fallbackGen == nil || keeps || s.compareFallbackQuality(g.res.Release, fallbackGen.res.Release) < 0 {
 					if fallbackGen != nil {
 						m.dropGeneration(fallbackGen)
 					}
@@ -4223,11 +4231,20 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 					m.dropGeneration(g)
 				}
 				g = nil
-				err = fmt.Errorf("the replacement is ready and needs a playback restart: %w", core.ErrNotAvailable)
-				if fallbackGen != nil {
-					lastErr = err
+				lastErr = fmt.Errorf("the replacement is ready and needs a playback restart: %w", core.ErrNotAvailable)
+				if keeps || otherLanguage == maxOtherLanguageCopies {
 					break
 				}
+				// The viewer would hear another language. Look for a copy
+				// that has theirs, and keep this one in case none does.
+				if otherLanguage++; copySearchCtx == nil {
+					copySearchCtx, copySearchCancel = context.WithTimeout(searchCtx, otherLanguageSearch)
+				}
+				tried = append(tried, res.Release.ID)
+				if len(res.Alternates) > 0 {
+					alternates = orderAlternates(res.Alternates)
+				}
+				continue
 			}
 			if err == nil && !fo.slowSource && !direct && fallbackGen != nil && s.compareFallbackQuality(g.res.Release, fallbackGen.res.Release) > 0 {
 				m.dropGeneration(g)
@@ -4610,6 +4627,11 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 	publishCtx := ctx
 	if hasHLS {
 		publishCtx = context.WithoutCancel(ctx)
+	}
+	if direct {
+		// at is where the source was read, which can be minutes ahead of
+		// the picture.
+		at = s.directPlayhead(cur, at, m.now())
 	}
 	if err := m.replaceGeneration(publishCtx, s, cur, g, "", func() {
 		// Publish the restart requirement with the source so readers using

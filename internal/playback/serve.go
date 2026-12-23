@@ -433,6 +433,10 @@ func (m *Manager) streamClientRange(ctx context.Context, w io.Writer, s *session
 	if failure := g.sourceFailure(); errors.Is(failure, core.ErrOriginalLost) {
 		return failure
 	}
+	probeRead := core.IsPlaybackProbe(ctx)
+	if !probeRead {
+		s.noteDirectRead(start, start, g.src.Size(), m.now())
+	}
 	var rangeStarted time.Time
 	var openingRange uint32
 	if !core.IsPlaybackProbe(ctx) && s.startupRanges.Load() < 8 {
@@ -481,6 +485,9 @@ func (m *Manager) streamClientRange(ctx context.Context, w io.Writer, s *session
 			g.retryPending = false
 			g.mu.Unlock()
 			s.recordMediaBytes(n, now)
+			if !probeRead {
+				s.noteDirectRead(nextOffset-int64(n), nextOffset, g.src.Size(), now)
+			}
 			s.mu.Lock()
 			if s.cur == g && s.decision == core.DecisionDirectPlay &&
 				(s.deliveredOutput == nil || s.deliveredOutput.Decision != core.DecisionDirectPlay) &&

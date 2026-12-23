@@ -463,6 +463,7 @@ type session struct {
 	stallContinues           int
 	requiresRemux            bool
 	directRestartAt          time.Duration
+	directRead               directRead
 	directRestartBitrate     int
 	replacementRestartHeight int
 	directRestartReason      string

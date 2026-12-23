@@ -919,9 +919,12 @@ func (e *Engine) buildModel(ctx context.Context, user core.User, generic bool) (
 	if e.opts.CatalogRulesRevision != nil {
 		ruleRevision = e.opts.CatalogRulesRevision(&user)
 	}
-	b := &builder{e: e, ctx: ctx, user: user, generic: generic, now: start, touched: map[core.RatingKey]bool{},
-		statuses: map[core.RatingKey]core.WatchStatus{}, memo: map[string][]core.Title{}, fits: map[core.RatingKey]fitMemo{},
-		hydrateLeft: hydrateBudget}
+	newBuilder := func() *builder {
+		return &builder{e: e, ctx: ctx, user: user, generic: generic, now: start, touched: map[core.RatingKey]bool{},
+			statuses: map[core.RatingKey]core.WatchStatus{}, memo: map[string][]core.Title{}, fits: map[core.RatingKey]fitMemo{},
+			hydrateLeft: hydrateBudget}
+	}
+	b := newBuilder()
 	fatigue := map[core.RatingKey]float64{}
 	var preferenceRevision uint64
 	var preferenceSignature string
@@ -944,38 +947,48 @@ func (e *Engine) buildModel(ctx context.Context, user core.User, generic bool) (
 			}
 		}
 	}
-	made := make([][]*candRow, len(generators))
-	run := func(which func(kind string) bool) error {
-		for i, g := range generators {
-			if !which(g.kind) {
-				continue
-			}
+	generate := func(ctx context.Context, b *builder, without []string) ([]*candRow, error) {
+		var rows []*candRow
+		for _, g := range generators {
 			if ctx.Err() != nil {
-				return ctx.Err()
+				return nil, ctx.Err()
+			}
+			if slices.Contains(without, g.kind) {
+				continue
 			}
 			stage, cancel := context.WithTimeout(ctx, e.opts.BuildTimeout)
 			b.ctx = stage
-			made[i] = e.runGenerator(g, b)
+			rows = append(rows, e.runGenerator(g, b)...)
 			b.sourceFailed = b.sourceFailed || stage.Err() != nil
 			cancel()
 		}
-		return nil
+		return rows, nil
 	}
-	slow := func(kind string) bool { return false }
 	if generic && e.lacksFirstModel() {
-		slow = func(kind string) bool { return slices.Contains(slowGenerators, kind) }
+		// Charts can take minutes to arrive: the provider may be slow, and
+		// after an update their writes wait for the copy of the old database.
+		// Show what the stored titles alone give, and build again with them.
+		first := newBuilder()
+		first.taste, first.stored = b.taste, true
+		rows, err := generate(core.WithLocalResponse(ctx), first, slowGenerators)
+		if err != nil {
+			return nil, err
+		}
+		e.installFirstModel(&userModel{librarySource: librarySource, sharedGate: sharedGate, catalogRulesRevision: ruleRevision, user: user, generic: true, taste: b.taste,
+			rows: rows, fatigue: fatigue, builtAt: start, degraded: true, first: true, rules: modelRules})
+		if e.opts.Ready != nil {
+			// Until the server listens the catalogue refuses to fetch charts.
+			select {
+			case <-e.opts.Ready:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
 	}
-	if err := run(func(kind string) bool { return !slow(kind) }); err != nil {
+	rows, err := generate(ctx, b, nil)
+	if err != nil {
 		return nil, err
 	}
-	if generic {
-		e.installFirstModel(&userModel{librarySource: librarySource, sharedGate: sharedGate, user: user, generic: true, taste: b.taste,
-			rows: slices.Concat(made...), fatigue: fatigue, builtAt: start, degraded: true, first: true, rules: modelRules})
-	}
-	if err := run(slow); err != nil {
-		return nil, err
-	}
-	rows := slices.Concat(made...)
 	features, cancel := context.WithTimeout(ctx, e.opts.BuildTimeout)
 	defer cancel()
 	b.ctx = features
@@ -990,7 +1003,7 @@ func (e *Engine) buildModel(ctx context.Context, user core.User, generic bool) (
 }
 
 // slowGenerators read the most: together they are more than half of a shared
-// model's build. A first model does without their rows for the moment.
+// model's build. A first model does without their rows.
 var slowGenerators = []string{KindShowcase, KindTopGenre, KindStandalone}
 
 // lacksFirstModel reports that there is no shared model, stored or in memory.
@@ -1001,14 +1014,15 @@ func (e *Engine) lacksFirstModel() bool {
 }
 
 // installFirstModel serves m until the build it belongs to is complete, if
-// there is no shared model yet. It is never stored.
+// there is no shared model yet. It is never stored. Pages stop waiting for it
+// even if it has no rows.
 func (e *Engine) installFirstModel(m *userModel) {
 	e.mu.Lock()
 	installed := e.models[genericID] == nil && slices.ContainsFunc(m.rows, func(row *candRow) bool { return !candRowEmpty(row) })
 	if installed {
 		e.models[genericID] = m
-		e.firstModelReady.Do(func() { close(e.firstModel) })
 	}
+	e.firstModelReady.Do(func() { close(e.firstModel) })
 	e.mu.Unlock()
 	if installed {
 		core.HomeWorkSettled()
@@ -1018,16 +1032,13 @@ func (e *Engine) installFirstModel(m *userModel) {
 // awaitFirstModel lets a page wait for the first shared model there has ever
 // been. Without one it would show two or three rows, and the apps ask for Home
 // again only when it is opened again. All pages share one wait, and none
-// spends more than half of its own time on it. A reader that has no use for
-// the quick rows waits for the whole model, up to twice as long.
+// spends more than half of its own time on it.
 func (e *Engine) awaitFirstModel(ctx context.Context, viewer int64) {
 	if e.opts.FirstModelWait <= 0 {
 		return
 	}
-	whole := core.WholeHome(ctx)
 	e.mu.Lock()
-	shared := e.models[genericID]
-	if shared == nil && e.models[viewer] != nil || shared != nil && !(whole && shared.first) {
+	if e.models[viewer] != nil || e.models[genericID] != nil {
 		e.mu.Unlock()
 		return
 	}
@@ -1037,10 +1048,6 @@ func (e *Engine) awaitFirstModel(ctx context.Context, viewer int64) {
 	}
 	wait := e.firstModelBy.Sub(now)
 	ready := e.firstModel
-	if whole {
-		wait += e.opts.FirstModelWait
-		ready = nil // the end of the build counts
-	}
 	e.mu.Unlock()
 	if deadline, ok := ctx.Deadline(); ok {
 		wait = min(wait, deadline.Sub(now)/2)

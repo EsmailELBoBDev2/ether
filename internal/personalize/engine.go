@@ -797,6 +797,9 @@ func withSharedChart(model, shared *userModel) (*userModel, uint64) {
 	if model == shared {
 		return model, shared.version
 	}
+	if shared.first && slices.ContainsFunc(model.rows, func(row *candRow) bool { return row.kind == KindTop10Today && !candRowEmpty(row) }) {
+		return model, 0 // their own was built with the charts the first rows lack
+	}
 	chart := slices.IndexFunc(shared.rows, func(row *candRow) bool { return row.kind == KindTop10Today })
 	out := *model
 	out.rows = slices.DeleteFunc(slices.Clone(model.rows), func(row *candRow) bool { return row.kind == KindTop10Today })
@@ -848,7 +851,7 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 			shared = e.models[genericID]
 			e.mu.Unlock()
 		}
-		if m == nil || m.first || shared != nil && shared.first {
+		if m == nil || (m.first || shared != nil && shared.first) && !core.KeptHome(ctx) {
 			reportRecommendationPending(ctx)
 		}
 	}

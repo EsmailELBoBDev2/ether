@@ -289,7 +289,7 @@ func (i *instance) fillPersonalShelvesLocked(key string, gen personalHomeStamp, 
 			var pending atomic.Bool
 			epoch := frontend.HomeWorkEpochFor(ctx)
 			// allowedShelves judges what a change overtook.
-			shelves := i.loadPersonalShelves(frontend.WithRowsJudgedAgain(frontend.WithFullHomeWorkPending(frontend.WithWholeHome(ctx), func() { pending.Store(true) })), &viewer, dev)
+			shelves := i.loadPersonalShelves(frontend.WithRowsJudgedAgain(frontend.WithFullHomeWorkPending(frontend.WithKeptHome(ctx), func() { pending.Store(true) })), &viewer, dev)
 			if ctx.Err() != nil {
 				return nil
 			}

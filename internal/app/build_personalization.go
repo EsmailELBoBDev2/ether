@@ -219,8 +219,9 @@ func (a *App) buildPersonalization(ctx context.Context, cfg config.Config) error
 	}
 	var firstModelWait time.Duration
 	if a.opts.front != nil && !a.opts.fixtureFakeClock {
-		// Apps give up on Home after 14 to 15 seconds.
-		firstModelWait = 5 * time.Second
+		// The first rows come from stored titles alone. A server that needs
+		// longer for them shows a short Home rather than none for a while.
+		firstModelWait = 3 * time.Second
 	}
 	personalizeOptions := personalize.Options{
 		Settled:                       a.settled,

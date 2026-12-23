@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -64,38 +65,101 @@ func TestFirstHomeWithoutAnyModel(t *testing.T) {
 	}
 }
 
-// Jellyfin and Emby apps keep the list of rows they are given, so theirs waits
-// for the whole model, also when other apps already have the quick rows.
-func TestWholeHomeWaitsForTheWholeFirstModel(t *testing.T) {
-	release := holdGenerator(t, KindShowcase)
-	h := newHarness(t, func(o *Options) { o.FirstModelWait = time.Minute })
-	u := core.User{ID: 9, Username: "new"}
-	home := func(ctx context.Context) (showcase, pending bool) {
-		ctx = core.WithHomeWorkPending(ctx, func() { pending = true })
-		hubs, err := h.e.HomeHubsFor(ctx, &u, hubContext(testNow, core.DeviceTV), 12)
-		if err != nil {
-			t.Error(err)
-		}
-		return slices.ContainsFunc(hubs, func(hub core.Hub) bool { return strings.HasPrefix(hub.ID, "home.showcase.") }), pending
+// slowCharts is a catalogue whose provider does not answer. It reports every
+// read of the first pass that could leave the stored titles.
+type slowCharts struct {
+	*fakeCatalog
+	t       *testing.T
+	release <-chan struct{}
+	asked   chan struct{}
+	once    sync.Once
+}
+
+func (c *slowCharts) outside(ctx context.Context, what string) {
+	if core.LocalResponse(ctx) {
+		c.t.Errorf("the first pass asked for %s", what)
 	}
-	if showcase, pending := home(context.Background()); showcase || !pending {
-		t.Fatalf("quick rows: showcase %v, pending %v", showcase, pending)
+}
+
+func (c *slowCharts) BuildList(ctx context.Context, list string, t core.MediaType, limit int) ([]core.Title, error) {
+	c.outside(ctx, list)
+	c.once.Do(func() { close(c.asked) })
+	select {
+	case <-c.release:
+		return c.fakeCatalog.List(ctx, list, t, limit)
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
-	shared := h.e.ensureModel(genericID)
-	answered := make(chan struct{})
-	go func() {
-		defer close(answered)
-		if showcase, pending := home(core.WithWholeHome(context.Background())); !showcase || pending {
-			t.Errorf("whole Home: showcase %v, pending %v", showcase, pending)
+}
+
+func (c *slowCharts) List(ctx context.Context, list string, t core.MediaType, limit int) ([]core.Title, error) {
+	c.outside(ctx, list)
+	return c.fakeCatalog.List(ctx, list, t, limit)
+}
+
+func (c *slowCharts) Similar(ctx context.Context, key core.RatingKey, limit int) ([]core.Title, error) {
+	c.outside(ctx, "similar titles")
+	return c.fakeCatalog.Similar(ctx, key, limit)
+}
+
+func (c *slowCharts) Get(ctx context.Context, key core.RatingKey) (*core.Title, error) {
+	c.outside(ctx, "a title's details")
+	return c.fakeCatalog.Get(ctx, key)
+}
+
+func (c *slowCharts) Children(ctx context.Context, key core.RatingKey) ([]core.Title, error) {
+	c.outside(ctx, "seasons")
+	return c.fakeCatalog.Children(ctx, key)
+}
+
+func (c *slowCharts) Collection(ctx context.Context, id int64) (string, []core.Title, error) {
+	c.outside(ctx, "a collection")
+	return c.fakeCatalog.Collection(ctx, id)
+}
+
+// The first Home does not wait for charts, whether they are slow or never come.
+// An app that keeps its list is given the first rows as one; the others are told
+// that more follows. The charts are in the model that follows.
+func TestFirstHomeDoesNotWaitForCharts(t *testing.T) {
+	for _, kept := range []bool{false, true} {
+		release := make(chan struct{})
+		charts := &slowCharts{t: t, release: release, asked: make(chan struct{})}
+		h := newHarness(t, func(o *Options) {
+			o.FirstModelWait, o.SourceTimeout = time.Minute, time.Hour
+			charts.fakeCatalog = o.Catalog.(*fakeCatalog)
+			o.Catalog = charts
+		})
+		u := core.User{ID: 9, Username: "new"}
+		home := func() (ids []string, pending bool) {
+			ctx := core.WithHomeWorkPending(context.Background(), func() { pending = true })
+			if kept {
+				ctx = core.WithKeptHome(ctx)
+			}
+			hubs, err := h.e.HomeHubsFor(ctx, &u, hubContext(testNow, core.DeviceTV), 12)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, hub := range hubs {
+				ids = append(ids, hub.ID)
+			}
+			return ids, pending
 		}
-		select {
-		case <-shared.done:
-		default:
-			t.Error("a whole Home was answered before the model was whole")
+		first, pending := home()
+		if len(first) < 3 || !slices.Contains(first, "home.top10.today") || pending == kept {
+			t.Fatalf("kept %t: first Home %v, pending %v", kept, first, pending)
 		}
-	}()
-	close(release)
-	<-answered
+		<-charts.asked // the second pass waits for them now
+		var stored int
+		if err := h.db.QueryRow(`SELECT COUNT(*) FROM home_published WHERE kind=? AND scope=?`, modelOutputKind, modelOutputScope(genericID)).Scan(&stored); err != nil || stored != 0 {
+			t.Fatalf("kept %t: %d first models stored: %v", kept, stored, err)
+		}
+		shared := h.e.ensureModel(genericID)
+		close(release)
+		<-shared.done
+		if whole, pending := home(); len(whole) <= len(first) || pending || shared.err != nil {
+			t.Fatalf("kept %t: Home with the charts %v, pending %v, %v", kept, whole, pending, shared.err)
+		}
+	}
 }
 
 // A build that takes longer than Home may wait does not hold Home up.

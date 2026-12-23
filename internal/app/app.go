@@ -529,8 +529,13 @@ type App struct {
 	// readPending reads the restore record (backup.ReadPending when nil).
 	readPending func(dataDir string) (*backup.Pending, error)
 	// integrity is the database's last integrity check (SQLite).
-	integrity           atomic.Pointer[store.Integrity]
-	integrityChecking   atomic.Bool
+	integrity         atomic.Pointer[store.Integrity]
+	integrityChecking atomic.Bool
+	// checkRun is the database check that maintenance may end, nil while none
+	// runs (database_check.go).
+	checkRun            atomic.Pointer[checkRun]
+	checkLimits         store.CheckLimits // zero: store.DefaultCheckLimits
+	upgradeCheck        atomic.Bool       // checkRun is the one after an upgrade
 	upgradeSpacePending atomic.Bool
 	// integrityCheckFailed is why the console's last database check could
 	// not run, nil after one that ran.

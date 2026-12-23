@@ -568,10 +568,11 @@ func (g *writeGate) reclaimOnce(ctx context.Context, hold *walHold) error {
 		return err
 	}
 	if busy == 0 && frames <= 0 {
-		// The WAL has no active frames, even if the file still has space
-		// allocated from an earlier use.
+		// The WAL has no active frames, and the file still has the space of an
+		// earlier use. Cut it, or it is over the budget again at the next look.
+		_, _, err := tryReclaimWAL(ctx, conn, 0)
 		g.endHold(hold)
-		return nil
+		return err
 	}
 	if busy != 0 {
 		return nil

@@ -3,6 +3,7 @@ package catalog
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -269,5 +270,210 @@ func TestColdShowReportsSeasonsItCannotListYet(t *testing.T) {
 	c.WaitRefreshes()
 	if n, fields := open(); n != 1 || len(fields) != 0 {
 		t.Errorf("once loaded: %d seasons, pending %v", n, fields)
+	}
+}
+
+// emptySeriesProvider knows a series with one season of two episodes. It
+// leaves them out of as many answers as empty says.
+type emptySeriesProvider struct {
+	TMDB
+	empty          int64
+	bare           bool // ... or names the season without an episode
+	shows, seasons atomic.Int64
+}
+
+func (p *emptySeriesProvider) TVDetails(_ context.Context, id int64) (*tmdb.TVDetails, error) {
+	d := &tmdb.TVDetails{TVShow: tmdb.TVShow{ID: id, Name: "Swagger", FirstAirDate: "2021-10-29"}, Status: "Ended"}
+	if p.shows.Add(1) > p.empty {
+		d.Seasons = []tmdb.SeasonSummary{{ID: 1, SeasonNumber: 1, Name: "Season 1", AirDate: "2021-10-29", EpisodeCount: 2}}
+	} else if p.bare {
+		d.Seasons = []tmdb.SeasonSummary{{ID: 1, SeasonNumber: 1, Name: "Season 1", AirDate: "2021-10-29"}}
+	}
+	return d, nil
+}
+
+func (p *emptySeriesProvider) SeasonDetails(_ context.Context, _ int64, season int) (*tmdb.SeasonDetails, error) {
+	d := &tmdb.SeasonDetails{ID: 1, SeasonNumber: season, Name: "Season 1", AirDate: "2021-10-29"}
+	if p.seasons.Add(1) > p.empty {
+		for e := range 2 {
+			d.Episodes = append(d.Episodes, tmdb.Episode{ID: int64(10 + e), SeasonNumber: season, EpisodeNumber: e + 1, Name: "Part", AirDate: "2021-10-29"})
+		}
+	}
+	return d, nil
+}
+
+type addonSeries struct{}
+
+func (addonSeries) ResolveMetadata(context.Context, core.MetadataRequest) (*core.Title, error) {
+	return &core.Title{Type: core.TypeShow, IDs: core.IDs{TMDB: 95}, Title: "Swagger", Released: metadataDate("2021-10-29")}, nil
+}
+
+// A series can be stored without its seasons: by an add-on's list, by a server
+// that ran an older release, or because TMDB left them out. Opening it asks for
+// them, by every kind of read, and never takes the empty list for good.
+func TestOpenedSeriesWithoutSeasonsIsLoadedAgain(t *testing.T) {
+	const showID = 95
+	show := core.ShowKey(showID)
+	season := core.SeasonKey(showID, 1)
+	series := core.Title{Key: show, Type: core.TypeShow, IDs: core.IDs{TMDB: showID}, Title: "Swagger", Released: metadataDate("2021-10-29")}
+	for _, tc := range []struct {
+		name  string
+		open  core.RatingKey
+		empty int64
+		store func(*testing.T, *Catalog)
+	}{
+		{"add-on list", show, 0, func(t *testing.T, c *Catalog) {
+			c.RegisterMetadataProvider("addon", addonSeries{})
+			if _, err := c.MaterializeMetadata(t.Context(), "addon", core.MetadataRequest{ID: "tt1", Type: core.TypeShow}); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"stored as complete", show, 0, func(t *testing.T, c *Catalog) {
+			if err := c.UpsertDetailedTitle(t.Context(), series); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"TMDB left them out once", show, 1, func(t *testing.T, c *Catalog) {
+			if err := c.UpsertTitle(t.Context(), series, true); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"its season has no episodes", show, 0, func(t *testing.T, c *Catalog) {
+			if err := c.UpsertDetailedTitle(t.Context(), series); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.UpsertDetailedTitle(t.Context(), core.Title{Key: season, Type: core.TypeSeason, ShowKey: show, Season: 1, Title: "Season 1", Released: metadataDate("2021-10-29")}); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"season whose episodes never came", season, 0, func(t *testing.T, c *Catalog) {
+			if err := c.UpsertDetailedTitle(t.Context(), series); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.UpsertDetailedTitle(t.Context(), core.Title{Key: season, Type: core.TypeSeason, ShowKey: show, Season: 1, Title: "Season 1", Released: metadataDate("2021-10-29"), ChildCount: 2}); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		for _, cold := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, title page %t", tc.name, cold), func(t *testing.T) {
+				p := &emptySeriesProvider{empty: tc.empty}
+				c, err := New(store.OpenTest(t), p, config.Catalog{TMDBKey: "k"}, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(c.Close)
+				tc.store(t, c)
+				open := func() int {
+					ctx := t.Context()
+					if cold {
+						ctx = core.WithColdDetail(ctx, tc.open)
+					}
+					items, err := c.Children(ctx, tc.open)
+					if err != nil && !errors.Is(err, core.ErrDetailPending) {
+						t.Fatal(err)
+					}
+					c.WaitRefreshes()
+					return len(items)
+				}
+				open()
+				want := 1
+				if tc.open == season {
+					want = 2
+				}
+				if n := open(); n != want {
+					t.Errorf("second opening has %d rows, want %d (asked for the series %d times, for the season %d)", n, want, p.shows.Load(), p.seasons.Load())
+				}
+			})
+		}
+	}
+}
+
+// A series that has no seasons is asked for once in a while, not at every
+// opening, and never while nobody opens it.
+func TestOpenedSeriesThatHasNoSeasonsIsLeftAlone(t *testing.T) {
+	for _, bare := range []bool{false, true} {
+		t.Run(fmt.Sprintf("names a season %t", bare), func(t *testing.T) {
+			now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+			p := &emptySeriesProvider{empty: 1000, bare: bare}
+			c, err := New(store.OpenTest(t), p, config.Catalog{TMDBKey: "k"}, nil, WithNow(func() time.Time { return now }))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(c.Close)
+			show := core.ShowKey(95)
+			if err := c.UpsertDetailedTitle(t.Context(), core.Title{Key: show, Type: core.TypeShow, IDs: core.IDs{TMDB: 95}, Title: "Swagger", Released: metadataDate("2021-10-29")}); err != nil {
+				t.Fatal(err)
+			}
+			for range 5 {
+				if items, err := c.Children(t.Context(), show); err != nil || len(items) > 1 {
+					t.Fatal(items, err)
+				}
+				c.WaitRefreshes()
+			}
+			if n := p.shows.Load(); n != 1 {
+				t.Errorf("asked %d times for five openings", n)
+			}
+			now = now.Add(emptyReloadPause + time.Second)
+			if _, err := c.Children(t.Context(), show); err != nil {
+				t.Fatal(err)
+			}
+			c.WaitRefreshes()
+			if n := p.shows.Load(); n != 2 {
+				t.Errorf("asked %d times after the pause, want 2", n)
+			}
+		})
+	}
+}
+
+type bareFilmProvider struct {
+	TMDB
+	empty bool
+	asked atomic.Int64
+}
+
+func (p *bareFilmProvider) MovieDetails(_ context.Context, id int64) (*tmdb.MovieDetails, error) {
+	p.asked.Add(1)
+	d := &tmdb.MovieDetails{Movie: tmdb.Movie{ID: id, Title: "Film", ReleaseDate: "2001-01-01"}}
+	if !p.empty {
+		d.Runtime = 100
+	}
+	return d, nil
+}
+
+// An earlier release stored an add-on's film as complete. Its page asks TMDB
+// for the rest, once an hour if there is none.
+func TestOpenedFilmWithoutDetailsIsLoadedAgain(t *testing.T) {
+	for _, empty := range []bool{false, true} {
+		t.Run(fmt.Sprintf("TMDB has none %t", empty), func(t *testing.T) {
+			now := time.Now()
+			p := &bareFilmProvider{empty: empty}
+			c, err := New(store.OpenTest(t), p, config.Catalog{TMDBKey: "k"}, nil, WithNow(func() time.Time { return now }))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(c.Close)
+			key := core.MovieKey(7)
+			if err := c.UpsertDetailedTitle(t.Context(), core.Title{Key: key, Type: core.TypeMovie, IDs: core.IDs{TMDB: 7}, Title: "Film", Released: metadataDate("2001-01-01")}); err != nil {
+				t.Fatal(err)
+			}
+			now = now.Add(24 * time.Hour)
+			// get, because Get also looks up a film's missing year.
+			if _, err := c.get(t.Context(), key); err != nil || p.asked.Load() != 0 {
+				t.Fatal("a read that is no title page asked TMDB", err)
+			}
+			for range 3 {
+				film, err := c.get(core.WithColdDetail(t.Context(), key), key)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !empty && film.Runtime != 100*time.Minute {
+					t.Errorf("runtime %s", film.Runtime)
+				}
+			}
+			if n := p.asked.Load(); n != 1 {
+				t.Errorf("asked %d times for three openings", n)
+			}
+		})
 	}
 }

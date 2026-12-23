@@ -178,6 +178,43 @@ func TestHomeBuiltUnderOldRightsIsNotShown(t *testing.T) {
 	})
 }
 
+// While titles are written somewhere all the time, a viewer with limits gets the
+// Home that was built for them. It is not kept: the next request gets a new one.
+func TestHomeOfAViewerWithLimitsEndsWhileTitlesChange(t *testing.T) {
+	kid := frontend.User{ID: 3, Username: "kid", MaxContentRating: "PG"}
+	friend := frontend.User{ID: 4, Username: "friend", AllowedLibraries: []core.LibraryID{1, 2}}
+	for _, user := range []*frontend.User{&kid, &friend} {
+		synctest.Test(t, func(t *testing.T) {
+			h := newHomeBuildFixture(t)
+			defer h.srv.Close()
+			h.user, h.takes = user, 2*time.Second
+			stop := make(chan struct{})
+			go func() {
+				for {
+					select {
+					case <-stop:
+						return
+					case <-time.After(200 * time.Millisecond):
+						h.changeRev(func(r *experience.HomeRevision) { r.Policy++; r.MovieHubs.Visibility++ })
+					}
+				}
+			}()
+			defer close(stop)
+			for want := 1; want <= 3; want++ {
+				if got, took := h.get(t, 15*time.Second); got != want || took != h.takes {
+					t.Errorf("%s: got build %d after %s, want build %d after %s", user.Username, got, took, want, h.takes)
+				}
+			}
+			// A change of their own rights still makes the build useless.
+			h.during = nil
+			time.AfterFunc(time.Second, func() { h.fresh.Grants++ })
+			if got, _ := h.get(t, 15*time.Second); got != 5 {
+				t.Errorf("%s: got build %d after their rights changed, want 5", user.Username, got)
+			}
+		})
+	}
+}
+
 func TestFailedOrClosedHomeBuildEnds(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := newHomeBuildFixture(t)
@@ -341,5 +378,74 @@ func TestFinishedHomeIsNotShownToAViewerWithLimitsAfterALoss(t *testing.T) {
 				t.Errorf("own rules %t: build %d", strict, got)
 			}
 		})
+	}
+}
+
+type batchCatalog struct{ *fakeCatalog }
+
+func (c batchCatalog) CachedGetMany(_ context.Context, keys []core.RatingKey) (map[core.RatingKey]core.Title, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := map[core.RatingKey]core.Title{}
+	for _, k := range keys {
+		if t, ok := c.titles[k]; ok {
+			out[k] = t
+		}
+	}
+	return out, nil
+}
+
+// A title that a viewer may not see any more, since their Home was begun, is not
+// on it. The others are, and what is no title stays as it is.
+func TestHomeLeavesOutWhatBecameForbiddenMeanwhile(t *testing.T) {
+	kid := frontend.User{ID: 3, Username: "kid", MaxContentRating: "PG"}
+	film := func(id int64, rating string) core.Title {
+		return core.Title{Key: core.MovieKey(id), Type: core.TypeMovie, Title: fmt.Sprint("Film ", id), ContentRating: rating, Year: 2001, Released: time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC)}
+	}
+	for _, change := range []string{"rating", "gone", "nothing"} {
+		rev := experience.HomeRevision{ScopedSectionHubs: true, Viewer: "1.1.1.1.1.1.1.0"}
+		var catalog batchCatalog
+		f := newFixture(func(d *testServerDeps) {
+			catalog = batchCatalog{d.Catalog.(*fakeCatalog)}
+			d.Catalog = catalog
+			d.HomeCache = &testHomeCache{Revision: func(context.Context, *core.User) (experience.HomeRevision, error) { return rev, nil }}
+		})
+		for id := int64(1); id <= 3; id++ {
+			catalog.titles[core.MovieKey(id)] = film(id, "G")
+		}
+		builds := 0
+		ctx := withRequest(t.Context(), &Request{User: &kid, Format: model.JSON})
+		w := httptest.NewRecorder()
+		f.srv.serveHome(w, httptest.NewRequestWithContext(ctx, http.MethodGet, "/hubs/promoted", nil), "hubs/promoted", func(context.Context, *http.Request) homeBuild {
+			builds++
+			item := func(id int64) model.Metadata {
+				return model.Metadata{RatingKey: core.MovieKey(id).String(), Title: fmt.Sprintf("Film %d.", id)}
+			}
+			mc := &model.MediaContainer{Size: 3, Hub: []model.Hub{
+				{HubIdentifier: "a", Size: 2, TotalSize: model.Ptr(9), Metadata: []model.Metadata{item(1), item(2)}},
+				{HubIdentifier: "b", Size: 1, Metadata: []model.Metadata{item(2)}},
+				{HubIdentifier: "c", Size: 2, Metadata: []model.Metadata{{RatingKey: "a-playlist", Title: "Mine."}, item(3)}},
+			}}
+			// Film 2 changes after the rows were read.
+			switch change {
+			case "rating":
+				catalog.titles[core.MovieKey(2)] = film(2, "R")
+			case "gone":
+				delete(catalog.titles, core.MovieKey(2))
+			}
+			rev.Policy++
+			return homeBuild{mc: mc}
+		})
+		body := w.Body.String()
+		if w.Code != http.StatusOK || builds != 1 || w.Header().Get("X-Ether-Home-Partial") == "" {
+			t.Fatalf("%s: %d after %d builds, headers %v", change, w.Code, builds, w.Header())
+		}
+		if strings.Contains(body, "Film 2.") != (change == "nothing") || !strings.Contains(body, "Film 1.") || !strings.Contains(body, "Film 3.") || !strings.Contains(body, "Mine.") {
+			t.Errorf("%s: %s", change, body)
+		}
+		if change != "nothing" && (strings.Contains(body, `"hubIdentifier":"b"`) || !strings.Contains(body, `"totalSize":8`)) {
+			t.Errorf("%s: an empty row or a wrong total: %s", change, body)
+		}
+		f.srv.Close()
 	}
 }

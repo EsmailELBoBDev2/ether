@@ -1,8 +1,12 @@
 package debrid
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"net/http"
+	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -149,5 +153,41 @@ func TestTorBoxEarlierReadKeepsAssumedPause(t *testing.T) {
 	b.answered("nexus.example", req)
 	if !b.paused("https://nexus.example/file", time.Now()) {
 		t.Fatal("an earlier read ended the pause")
+	}
+}
+
+// A refusal says in the log who sent the last minute's requests to the host,
+// without the link.
+func TestTorBoxRefusalNamesReaders(t *testing.T) {
+	r := newEngineRigWithProvider(t, 4<<20, -1, "torbox")
+	var logged bytes.Buffer
+	r.eng.torBoxMedia.log = slog.New(slog.NewTextHandler(&logged, nil))
+	p, err := DecodePayload(r.pl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src, err := r.eng.Open(t.Context(), r.rel.ID, r.pl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer src.Close()
+	read := func(reader string, block int64) {
+		_, _ = src.(core.PrefetchReaderAt).ReadAtPrefetchContext(core.WithReadOrigin(t.Context(), reader, "test"), make([]byte, 100), block*testBlock)
+	}
+	read("loudness", 1)
+	read("playback.version_header", 3)
+	read("loudness", 5)
+	r.media.mu.Lock()
+	r.media.status[p.URL[strings.LastIndex(p.URL, "/")+1:]] = http.StatusTooManyRequests
+	r.media.mu.Unlock()
+	read("loudness", 7)
+	line := logged.String()
+	for _, want := range []string{"refused a read", "reader=loudness", `requests_last_minute="loudness 3, playback.version_header 1"`, "named=false"} {
+		if !strings.Contains(line, want) {
+			t.Errorf("no %s in %s", want, line)
+		}
+	}
+	if u, _ := url.Parse(p.URL); strings.Contains(line, u.Path) {
+		t.Errorf("the log has the link: %s", line)
 	}
 }

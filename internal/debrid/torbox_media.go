@@ -1,15 +1,19 @@
 package debrid
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -52,6 +56,12 @@ type torBoxMediaBudget struct {
 	mu        sync.Mutex
 	hosts     map[string]*torBoxMediaHost
 	nextSweep time.Time
+	log       *slog.Logger
+}
+
+type torBoxRequest struct {
+	at     time.Time
+	reader string
 }
 
 type torBoxMediaHost struct {
@@ -62,6 +72,35 @@ type torBoxMediaHost struct {
 	trial   *http.Request // the read that asks during an assumed pause
 	waiters []*http.Request
 	changed chan struct{}
+	sent    []torBoxRequest // the last minute's, oldest first
+}
+
+const torBoxRequestWindow = time.Minute
+
+func (h *torBoxMediaHost) noteSent(req *http.Request, now time.Time) {
+	old := 0
+	for old < len(h.sent) && now.Sub(h.sent[old].at) >= torBoxRequestWindow {
+		old++
+	}
+	h.sent = append(slices.Delete(h.sent, 0, old), torBoxRequest{now, core.SourceReadOrigin(req.Context()).Component})
+}
+
+// readers counts the last minute's requests by the reader that sent them,
+// the busiest first.
+func (h *torBoxMediaHost) readers(now time.Time) string {
+	counts := map[string]int{}
+	for _, r := range h.sent {
+		if now.Sub(r.at) < torBoxRequestWindow {
+			counts[cmp.Or(r.reader, "other")]++
+		}
+	}
+	names := slices.SortedFunc(maps.Keys(counts), func(a, b string) int {
+		return cmp.Or(cmp.Compare(counts[b], counts[a]), cmp.Compare(a, b))
+	})
+	for i, name := range names {
+		names[i] = name + " " + strconv.Itoa(counts[name])
+	}
+	return strings.Join(names, ", ")
 }
 
 // refuses reports a pause that req has to respect.
@@ -144,6 +183,7 @@ func (b *torBoxMediaBudget) admit(req *http.Request, host, origin string, now fu
 				if clock := now(); clock.Before(h.pausedUntil) {
 					h.retryAt, h.trial = clock.Add(torBoxAssumedRetry), req
 				}
+				h.noteSent(req, wall)
 				return h, nil
 			}
 			// Another waiter has priority. Its departure will wake us.
@@ -314,8 +354,13 @@ func (t torBoxMediaTransport) RoundTrip(req *http.Request) (*http.Response, erro
 		h.pausedUntil, h.retryAt = until, now.Add(torBoxAssumedRetry)
 	}
 	until, h.trial = h.pausedUntil, nil
+	readers := h.readers(time.Now())
 	h.signal()
 	b.mu.Unlock()
+	if b.log != nil {
+		b.log.Warn("TorBox download host refused a read", "host", host, "until", until.UTC(), "named", named,
+			"reader", core.SourceReadOrigin(req.Context()).Component, "requests_last_minute", readers)
+	}
 	resp.Body.Close()
 	cancel(nil)
 	return nil, &torBoxHostThrottle{origin, until}

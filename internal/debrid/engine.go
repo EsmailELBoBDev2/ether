@@ -263,6 +263,7 @@ func NewEngine(svc *Service, opts EngineOptions) *Engine {
 	// The primary and hedge pools share one per-host connection cap: the
 	// CDN counts every open connection from this server.
 	e.providerMedia = newProviderMediaBudget()
+	e.torBoxMedia.log = e.log
 	e.backgroundRange = make(chan struct{}, 1)
 	limit := newConnCap(defaultHostConnections)
 	limit.dialGap = 250 * time.Millisecond

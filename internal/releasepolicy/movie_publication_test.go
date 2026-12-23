@@ -75,3 +75,23 @@ func TestMoviePublicationHomeDate(t *testing.T) {
 		}
 	}
 }
+
+// TMDB can list only a new edition or a return to cinemas for an old film. Its
+// year tells that the film came out long before.
+func TestOldFilmWithOnlyNewDates(t *testing.T) {
+	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+	old, digital, again := time.Date(1985, 6, 1, 0, 0, 0, 0, time.UTC), now.AddDate(0, 3, 0), now.AddDate(0, 0, -7)
+	copyOf := core.Release{Name: "Paper.Harbour.1080p.BluRay.x264-GRP", PubDate: now.AddDate(0, 0, -3)}
+	for name, title := range map[string]core.Title{
+		"only a new digital date":  {Released: old, FirstPublicScreening: digital, HomeVideoReleased: digital},
+		"only a return to cinemas": {Released: again, FirstPublicScreening: again},
+	} {
+		title.Type, title.HomeReleaseChecked, title.TheatricalReleaseKnown = core.TypeMovie, true, true
+		for year, refuse := range map[int]bool{1985: false, 2026: true, 0: true} {
+			title.Year = year
+			if reason := MoviePublicationFor(&title, now).Reject(copyOf); (reason != "") != refuse {
+				t.Errorf("%s, year %d: refused with %q, want refused=%v", name, year, reason, refuse)
+			}
+		}
+	}
+}

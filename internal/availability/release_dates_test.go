@@ -37,6 +37,10 @@ func (v *publicationValidator) FeedCandidate(_ context.Context, t *core.Title, r
 func TestFoundCopiesReadTheFilmsDatesFirst(t *testing.T) {
 	for _, theatrical := range []bool{true, false} {
 		x := setup(t)
+		for key, title := range x.cat.titles {
+			title.Year = 0 // the fixture's year is years before its date
+			x.cat.titles[key] = title
+		}
 		cat := &datedCatalog{fakeCatalog: x.cat, theatrical: theatrical}
 		x.s.d.Catalog, x.s.d.Validator = cat, &publicationValidator{}
 		x.f.pages = [][]core.Release{{x.release("web")}}
@@ -67,6 +71,7 @@ func TestUpgradeKeepsFilmsWithUnreadDates(t *testing.T) {
 	films := []struct {
 		name             string
 		released, home   int64
+		year             int
 		read, theatrical bool
 		open, marked     bool // marked: a new home copy may be noted
 	}{
@@ -77,6 +82,7 @@ func TestUpgradeKeepsFilmsWithUnreadDates(t *testing.T) {
 		{name: "out later", released: recent, read: true, theatrical: true, home: now + 9*day},
 		{name: "out later, long after cinemas", released: now - 200*day, read: true, theatrical: true, home: now + 9*day},
 		{name: "old, no home date", released: old, read: true, theatrical: true, open: true, marked: true},
+		{name: "old, only back in cinemas", released: recent, year: 1985, read: true, theatrical: true, open: true, marked: true},
 		{name: "old, new edition ahead", released: old, read: true, theatrical: true, home: now + 90*day, open: true, marked: true},
 	}
 	for name, recheck := range map[string]func(store.Dialect) store.BackfillChunk{
@@ -92,7 +98,7 @@ func TestUpgradeKeepsFilmsWithUnreadDates(t *testing.T) {
 			}
 			for i, film := range films {
 				key := int64(core.MovieKey(int64(i + 1)))
-				exec(`INSERT INTO catalog_titles(key,type,title,released_ts) VALUES(?,'movie','Film',?)`, key, film.released)
+				exec(`INSERT INTO catalog_titles(key,type,title,released_ts,year) VALUES(?,'movie','Film',?,?)`, key, film.released, film.year)
 				if film.read {
 					theatrical := 0
 					if film.theatrical {

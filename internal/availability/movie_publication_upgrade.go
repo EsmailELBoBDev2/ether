@@ -41,20 +41,26 @@ func moviePublicationChunk(d store.Dialect) store.BackfillChunk {
 // pendingMoviesSQL is the movies, of the catalogue titles t that match
 // where, still awaiting their home release. checked=0 marks a recent movie
 // whose release dates were never read: nothing speaks against its copies. A
-// home date more than a year after the cinema date is a new edition's, as in
+// home date more than a year after the cinema date is a new edition's, and so is
+// any date more than two years after the film's year (too_late), as in
 // releasepolicy.MoviePublicationFor.
 func pendingMoviesSQL(d store.Dialect, where string) string {
 	now := "(" + store.ClockMillisSQL(d) + ")/1000"
 	return `WITH known_dates AS (
  SELECT t.key,t.released_ts,COALESCE(h.checked,0) AS checked,COALESCE(h.theatrical,-1) AS theatrical,
+ CASE WHEN t.year>0 THEN (CAST(t.year AS BIGINT)-1967)*31556952 ELSE 9223372036854775807 END AS too_late,
  COALESCE((SELECT MIN(released_ts) FROM catalog_home_release_dates WHERE key=t.key AND kind BETWEEN 1 AND 3),0) AS cinema,
  COALESCE((SELECT MIN(released_ts) FROM catalog_home_release_dates WHERE key=t.key AND kind IN (4,5)),
  CASE WHEN h.theatrical=-1 AND NOT EXISTS (SELECT 1 FROM catalog_home_release_dates WHERE key=t.key) THEN h.earliest_ts ELSE 0 END) AS home
  FROM catalog_titles t LEFT JOIN catalog_home_release h ON h.key=t.key WHERE t.type='movie' AND ` + where + `
+ ), first_dates AS (
+ SELECT key,checked,theatrical,CASE WHEN released_ts>=too_late THEN 0 ELSE released_ts END AS released_ts,
+ CASE WHEN cinema>=too_late THEN 0 ELSE cinema END AS cinema,CASE WHEN home>=too_late THEN 0 ELSE home END AS home
+ FROM known_dates
  ), cinema_dates AS (
  SELECT key,released_ts,checked,theatrical,cinema,home,
  CASE WHEN released_ts=0 OR (cinema<>0 AND cinema>released_ts) THEN cinema ELSE released_ts END AS in_cinemas
- FROM known_dates
+ FROM first_dates
  ), movie_dates AS (
  SELECT key,released_ts,checked,theatrical,cinema,
  CASE WHEN in_cinemas<>0 AND home>in_cinemas+31622400 THEN 0 ELSE home END AS home

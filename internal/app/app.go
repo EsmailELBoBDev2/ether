@@ -1747,7 +1747,9 @@ func (a *App) housekeeping(ctx context.Context) {
 				a.pluginsRT.librarySchedules.check()
 			}
 			err := receiptSweep.pass(ctx, a.cluster.IsLeader(), time.Now, func(ctx context.Context, now time.Time, shard int64) error {
-				_, err := experience.PruneReceiptShard(ctx, store.BackgroundDB(a.db), now, shard)
+				// Its two seconds are too short to queue behind the long
+				// statements of the background pool.
+				_, err := experience.PruneReceiptShard(ctx, a.db, now, shard)
 				return err
 			})
 			if err != nil && ctx.Err() == nil {
@@ -1764,7 +1766,7 @@ func (a *App) housekeeping(ctx context.Context) {
 			}
 			if a.cluster.IsLeader() {
 				pruneCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-				_, err := capability.PruneExpired(pruneCtx, store.BackgroundDB(a.db), time.Now())
+				_, err := capability.PruneExpired(pruneCtx, a.db, time.Now())
 				cancel()
 				if err != nil && ctx.Err() == nil {
 					a.log.Warn("ticket maintenance failed", "err", err)

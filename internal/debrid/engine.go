@@ -650,11 +650,7 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, payload []b
 	// With the head already cached, a 1-byte range request still proves the
 	// link serves this file (Content-Range carries its size), so a check
 	// never passes on cached bytes alone.
-	f.bmu.Lock()
-	_, inFlight := f.flights[0]
-	cached := !inFlight && f.presentLocked(0)
-	f.bmu.Unlock()
-	if cached {
+	if cached, fl := f.lookup(0); cached && fl == nil {
 		body, _, _, err := f.rangeGet(ctx, 0, 0, true)
 		if err != nil {
 			return false, err
@@ -721,10 +717,7 @@ func (e *Engine) startTailPrefetch(f *remoteFile) {
 		return
 	}
 	lastBlock := (f.size - 1) / e.block
-	f.bmu.Lock()
-	present := f.presentLocked(lastBlock)
-	f.bmu.Unlock()
-	if present {
+	if f.present(lastBlock) {
 		return
 	}
 	if !f.tailPrefetched.CompareAndSwap(false, true) {
@@ -1867,13 +1860,6 @@ func (f *remoteFile) dropMemory() {
 	f.bmu.Unlock()
 }
 
-// present reports whether a block needs no fetch.
-func (f *remoteFile) presentLocked(idx int64) bool {
-	// The segment cache evicts on its own, so a block stored earlier may be
-	// gone: ask the cache when it can say.
-	return f.inMemoryLocked(idx) || f.presentOnDiskLocked(idx)
-}
-
 // inMemoryLocked reports a block that is in memory or on its way.
 func (f *remoteFile) inMemoryLocked(idx int64) bool {
 	return f.storedInMemoryLocked(idx) || f.flights[idx] != nil
@@ -1883,12 +1869,30 @@ func (f *remoteFile) storedInMemoryLocked(idx int64) bool {
 	return f.edges[idx] != nil || f.mem.Contains(idx) || f.cacheBlock(idx) != nil || f.historyBlock(idx) != nil
 }
 
-// presentOnDiskLocked reports a block the segment cache still holds.
-func (f *remoteFile) presentOnDiskLocked(idx int64) bool {
+// onDisk reports a block the segment cache still holds. The cache evicts on
+// its own, so a block stored earlier may be gone: ask it when it can say. That
+// can read the disk, so callers must not hold bmu: every read of the file
+// needs it.
+func (f *remoteFile) onDisk(idx int64) bool {
 	if h, ok := f.e.cache.(core.SegmentPresence); ok {
 		return h.Has(f.id, int(idx))
 	}
+	f.bmu.Lock()
+	defer f.bmu.Unlock()
 	return f.stored[idx]
+}
+
+// lookup reports whether a block is here or on its way, and its flight.
+func (f *remoteFile) lookup(idx int64) (bool, *blockFlight) {
+	f.bmu.Lock()
+	have, fl := f.inMemoryLocked(idx), f.flights[idx]
+	f.bmu.Unlock()
+	return have || f.onDisk(idx), fl
+}
+
+func (f *remoteFile) present(idx int64) bool {
+	have, _ := f.lookup(idx)
+	return have
 }
 
 func (f *remoteFile) diskGet(ctx context.Context, idx int64) ([]byte, bool) {
@@ -1996,7 +2000,7 @@ func (f *remoteFile) block(ctx context.Context, idx int64, mode fetchMode, runBl
 		// A lane may still wait for its answer while the reserve brings the
 		// block, or has brought it. The reader takes what comes first.
 		var kept *blockFlight
-		stored := false
+		mayBeStored := false
 		if fl != nil && fl != current {
 			select {
 			case <-fl.done:
@@ -2004,7 +2008,7 @@ func (f *remoteFile) block(ctx context.Context, idx int64, mode fetchMode, runBl
 				if current != nil && current.lane == fl {
 					kept = current
 				} else if current == nil {
-					stored = f.presentOnDiskLocked(idx)
+					mayBeStored = true
 				}
 			}
 		}
@@ -2033,7 +2037,7 @@ func (f *remoteFile) block(ctx context.Context, idx int64, mode fetchMode, runBl
 			}
 		}
 		f.bmu.Unlock()
-		if fl == nil || stored {
+		if fl == nil || mayBeStored && f.onDisk(idx) {
 			if d, ok := f.diskGet(ctx, idx); ok {
 				f.e.stats.diskHits.Add(1)
 				if mode != fetchPrefetch {
@@ -2175,26 +2179,55 @@ func (f *remoteFile) startRun(ctx context.Context, idx, n int64, mode fetchMode,
 
 func (f *remoteFile) startRunRecording(ctx context.Context, idx, n int64, mode fetchMode, slotHeld bool, record map[int64]*blockFlight) (*blockFlight, bool) {
 	lane, _ := ctx.Value(directLaneKey{}).(*directLane)
-	f.bmu.Lock()
-	if fl := f.flights[idx]; fl != nil && (lane == nil || !f.reservedLocked(idx)) {
+	// A lane may take a block that a reserve holds and has not reached.
+	takesLocked := func(i int64) bool { return lane != nil && f.reservedLocked(i) }
+	flying := func() *blockFlight {
+		fl := f.flights[idx]
+		if fl == nil || takesLocked(idx) {
+			return nil
+		}
 		if record != nil {
 			record[idx] = fl
 		}
+		return fl
+	}
+	held := func(i int64) bool {
+		f.bmu.Lock()
+		have := f.inMemoryLocked(i) && !takesLocked(i)
+		f.bmu.Unlock()
+		return have || f.onDisk(i)
+	}
+	f.bmu.Lock()
+	fl := flying()
+	f.bmu.Unlock()
+	if fl != nil {
+		return fl, false
+	}
+	// Ask the disk before taking the lock again. The run ends at the first
+	// block that is already here.
+	minimum, _ := ctx.Value(refillBatchKey{}).(int64)
+	skipHeld := slotHeld || record != nil
+	if skipHeld && f.onDisk(idx) {
+		return nil, false
+	}
+	end := min(idx+max(n, 1), f.nblocks)
+	for i := idx + 1; i < max(end, min(idx+minimum, f.nblocks)); i++ {
+		if held(i) {
+			if i < idx+minimum {
+				return nil, false
+			}
+			end = i
+			break
+		}
+	}
+	f.bmu.Lock()
+	if fl := flying(); fl != nil {
 		f.bmu.Unlock()
 		return fl, false
 	}
-	if (slotHeld || record != nil) && f.presentLocked(idx) && (lane == nil || !f.reservedLocked(idx)) {
+	if skipHeld && f.inMemoryLocked(idx) && !takesLocked(idx) {
 		f.bmu.Unlock()
 		return nil, false
-	}
-	minimum, _ := ctx.Value(refillBatchKey{}).(int64)
-	if minimum > 0 {
-		for i := idx + 1; i < idx+minimum; i++ {
-			if f.presentLocked(i) {
-				f.bmu.Unlock()
-				return nil, false
-			}
-		}
 	}
 	runs, _ := ctx.Value(seekRunsKey{}).(*seekRuns)
 	if !runs.register() {
@@ -2226,9 +2259,9 @@ func (f *remoteFile) startRunRecording(ctx context.Context, idx, n int64, mode f
 	}
 	tailPrefetch := mode == fetchPrefetch && isTailPrefetch(ctx)
 	unattended := core.IsUnattendedMedia(ctx)
-	for i := idx; i < idx+max(n, 1) && i < f.nblocks; i++ {
-		reserved := lane != nil && f.reservedLocked(i)
-		if i > idx && f.presentLocked(i) && !reserved {
+	for i := idx; i < end; i++ {
+		reserved := takesLocked(i)
+		if i > idx && f.inMemoryLocked(i) && !reserved {
 			break
 		}
 		fl := &blockFlight{transfer: transfer, done: make(chan struct{}), mode: mode, first: idx, reserve: reserve, demand: demand, capWait: capWait, stopWarm: stopWarm, stopBatch: stopBatch, encoderWarm: encoderWarm, tailPrefetch: tailPrefetch, unattended: unattended}
@@ -3052,10 +3085,7 @@ func (f *remoteFile) prefetch(ctx context.Context, ranges [][2]int64) error {
 			continue
 		}
 		for idx := r[0] / f.e.block; ctx.Err() == nil && idx*f.e.block < r[1] && idx < f.nblocks; {
-			f.bmu.Lock()
-			present := f.presentLocked(idx)
-			f.bmu.Unlock()
-			if present {
+			if f.present(idx) {
 				idx++
 				continue
 			}
@@ -3069,9 +3099,9 @@ func (f *remoteFile) prefetch(ctx context.Context, ranges [][2]int64) error {
 						return // let a running range finish, but start no competing runs
 					}
 					f.bmu.Lock()
-					fl, stored := f.flights[i], f.presentOnDiskLocked(i)
+					fl := f.flights[i]
 					f.bmu.Unlock()
-					if stored {
+					if f.onDisk(i) {
 						continue
 					}
 					if fl != nil {
@@ -4836,13 +4866,11 @@ func (s *httpSource) read(ctx context.Context, p []byte, off int64, mode fetchMo
 		// fetching keeps those runs; anything else is a seek.
 		sequential := s.last >= 0 && first >= s.last && first <= s.last+2
 		if !sequential {
-			f.bmu.Lock()
 			// Overlapping forward HTTP requests may arrive out of order.
 			// A cached or in-flight block needs no new seek connection,
 			// including when it is just behind the latest request.
-			fl := f.flights[first]
-			sequential = f.presentLocked(first) && (fl == nil || fl.stopBatch == nil)
-			f.bmu.Unlock()
+			present, fl := f.lookup(first)
+			sequential = present && (fl == nil || fl.stopBatch == nil)
 		}
 		// A disjoint head/tail probe can arrive between the player's seek
 		// ranges or during loopback container inspection. Keep its producer
@@ -4929,15 +4957,12 @@ func (s *httpSource) read(ctx context.Context, p []byte, off int64, mode fetchMo
 
 		// Every client range registers foreground demand before speculation,
 		// including the first head range and overlapping startup ranges.
-		f.bmu.Lock()
-		present := f.presentLocked(first)
-		fl := f.flights[first]
-		f.bmu.Unlock()
+		present, fl := f.lookup(first)
 		if foreground && (seek || sideRead) && fl != nil && fl.stopBatch != nil && fl.behind(first) {
 			f.bmu.Lock()
 			f.retireBatchLocked(fl)
-			present, fl = f.presentLocked(first), f.flights[first]
 			f.bmu.Unlock()
+			present, fl = f.lookup(first)
 		}
 		demandBlocks := min(maxRun, max(runLen, lastBlock-first+1))
 		if parallel != nil && foreground && !sideRead {
@@ -5180,8 +5205,8 @@ func (s *httpSource) readAhead(caller, epoch context.Context, from int64) {
 		run = f.limitLargeRun(max(run, batch))
 	}
 	for idx := from + 1; idx <= lastIdx; {
+		present := f.present(idx)
 		f.bmu.Lock()
-		present := f.presentLocked(idx)
 		runs := f.runCount
 		f.bmu.Unlock()
 		if present {

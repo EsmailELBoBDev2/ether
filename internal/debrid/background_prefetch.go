@@ -19,10 +19,7 @@ func (f *remoteFile) prefetchSerial(ctx context.Context, ranges [][2]int64, maxR
 			if !isTailPrefetch(ctx) && f.playback.Load() > 0 {
 				return nil
 			}
-			f.bmu.Lock()
-			present := f.presentLocked(idx)
-			f.bmu.Unlock()
-			if present {
+			if f.present(idx) {
 				continue
 			}
 			data, err := f.prefetchBlock(ctx, idx, min(maxRun, end-idx))
@@ -67,8 +64,9 @@ func (s *httpSource) downloadAhead(caller, epoch context.Context, from, end, max
 	run := f.limitLargeRun(f.backgroundRun(maxRun))
 	last := min(f.nblocks-1, (end-1)/f.e.block, from+s.aheadBudget()/f.e.block)
 	for idx := from + 1; idx <= last; idx++ {
+		present := f.present(idx)
 		f.bmu.Lock()
-		present, active := f.presentLocked(idx), f.runCount
+		active := f.runCount
 		f.bmu.Unlock()
 		if active > 0 {
 			return

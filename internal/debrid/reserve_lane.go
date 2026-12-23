@@ -74,11 +74,12 @@ func (r *reserveRun) ended(f *remoteFile, idx int64) bool {
 }
 
 // reservedLocked reports a block that a reserve holds, has not reached, and no
-// lane has asked for.
+// lane has asked for. It may be on the disk all the same; only a caller without
+// the lock can ask.
 func (f *remoteFile) reservedLocked(idx int64) bool {
 	fl := f.flights[idx]
 	return fl != nil && fl.reserve != nil && fl.lane == nil && fl.behind(idx) &&
-		!f.storedInMemoryLocked(idx) && !f.presentOnDiskLocked(idx)
+		!f.storedInMemoryLocked(idx)
 }
 
 // withdrawLaneLocked forgets a lane's request for a reserved block.

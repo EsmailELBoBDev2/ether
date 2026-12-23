@@ -119,8 +119,9 @@ func (r *directRange) fill(f *remoteFile, ctx context.Context, first, maxRun int
 			if fl != nil && fl.lane != nil {
 				fl = fl.lane // another response has asked for it
 			}
-			needed := !f.presentLocked(idx) || lane != nil && f.reservedLocked(idx)
+			needed := !f.inMemoryLocked(idx) || lane != nil && f.reservedLocked(idx)
 			f.bmu.Unlock()
+			needed = needed && !f.onDisk(idx)
 			if fl != nil {
 				r.flights[idx] = fl
 			}

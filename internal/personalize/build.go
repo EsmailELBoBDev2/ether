@@ -190,6 +190,12 @@ func (e *Engine) worker(ctx context.Context) {
 }
 
 func (e *Engine) runModelFlight(ctx context.Context, id int64) (again bool) {
+	e.mu.Lock()
+	queued := e.flights[id]
+	e.mu.Unlock()
+	if queued == nil {
+		return false
+	}
 	if !e.settled() {
 		// A stored model counts as one that is there. Right after a start
 		// it is not in memory yet.
@@ -199,7 +205,8 @@ func (e *Engine) runModelFlight(ctx context.Context, id int64) (again bool) {
 	}
 	e.mu.Lock()
 	f := e.flights[id]
-	if f == nil || f.started {
+	if f != queued || f.started {
+		// A flight that came after the read above has an entry of its own.
 		e.mu.Unlock()
 		return false
 	}

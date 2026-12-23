@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -204,6 +206,33 @@ func TestLocalFolderAddedToRunningServer(t *testing.T) {
 	}
 	expect("second folder removed", films[1], false)
 	expect("second folder removed", films[0], true)
-	addSecond()
+	second = addSecond()
 	expect("second folder back", films[1], true)
+
+	// The file moves away and a link takes its place, into a folder the owner
+	// allows for this library.
+	mount := t.TempDir()
+	file := filepath.Join(films[1].dir, "Fight Club (1999)", "Fight Club (1999).mp4")
+	if err := os.Rename(file, filepath.Join(mount, "blob")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(mount, "blob"), file); err != nil {
+		t.Skipf("no links here: %v", err)
+	}
+	if err := local.SetLinkMount(ctx, second.ID, mount); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.localRunner().ScanRoot(ctx, strconv.FormatInt(second.ID, 10)); err != nil {
+		t.Fatal(err)
+	}
+	expect("link into the allowed folder", films[1], true)
+	if err := local.SetLinkMount(ctx, second.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	for _, session := range a.playback.Sessions() { // they keep the file open
+		a.playback.Stop(session.ID)
+	}
+	if played(films[1]) {
+		t.Fatal("Play follows the link after the permission is taken back")
+	}
 }

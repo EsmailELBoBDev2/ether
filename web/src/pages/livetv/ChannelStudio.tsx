@@ -24,7 +24,7 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Artwork } from "../../components/Artwork";
 import { ToolbarPicker } from "../../components/ToolbarPicker";
 import { DragHandle, SortableList } from "../../components/Sortable";
-import { Field, Segmented } from "../../components/fields";
+import { Field, NumberInput, Segmented } from "../../components/fields";
 import { errorMessage, isAbort } from "../../lib/api";
 import type { CollectionSpec } from "../../lib/contract";
 import type { EtherUser } from "../../lib/types";
@@ -227,8 +227,6 @@ export function ChannelStudio({
     { start?: number; blockId?: string; pinId?: string } | undefined
   >();
   const [horizon, setHorizon] = useState<1 | 7>(1);
-  const [seedText, setSeedText] = useState(String(c.seed));
-  useEffect(() => setSeedText(String(c.seed)), [c.seed]);
   const [preview, setPreview] = useState<Programme[] | null>(null);
   const [rundown, setRundown] = useState<Programme[] | null>(null);
   const [previewError, setPreviewError] = useState("");
@@ -836,20 +834,7 @@ export function ChannelStudio({
                     />
                   </Field>
                   <Field label={t("Shuffle seed")} htmlFor="ch-seed">
-                    <Input
-                      id="ch-seed"
-                      type="number"
-                      value={seedText}
-                      onChange={(e) => {
-                        setSeedText(e.currentTarget.value);
-                        const n = e.currentTarget.valueAsNumber;
-                        if (Number.isFinite(n)) set({ seed: n });
-                      }}
-                      onBlur={(e) => {
-                        if (!Number.isFinite(e.currentTarget.valueAsNumber))
-                          setSeedText(String(c.seed));
-                      }}
-                    />
+                    <NumberInput id="ch-seed" value={c.seed} onChange={(seed) => set({ seed })} />
                   </Field>
                 </div>
               </details>

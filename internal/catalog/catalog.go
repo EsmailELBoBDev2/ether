@@ -841,7 +841,16 @@ func MeetsThreshold(cfg config.Catalog, t core.Title, now time.Time) bool {
 	return meetsBars(cfg, t)
 }
 
+// omitsVideo reports a video release: findable by search, but a film of the
+// library only once the owner adds it.
+func (c *Catalog) omitsVideo(t core.Title) bool {
+	return t.VideoRelease && !includeVideoReleases && !c.isOwnerIncluded(t.Key)
+}
+
 func (c *Catalog) meetsThreshold(t core.Title) bool {
+	if c.omitsVideo(t) {
+		return false
+	}
 	if MeetsThreshold(c.config(), t, c.now()) {
 		return true
 	}

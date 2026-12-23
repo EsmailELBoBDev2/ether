@@ -297,7 +297,18 @@ func (c *Catalog) readSearchRootPage(ctx context.Context, query string, keys []c
 	}
 	prefix, args := rankSQL(storedSource)
 	nativeAdmitted := false
+	// Beside films and shows a plugin's items (a music library's songs) do
+	// not lead by their name either; their score has its own discount. The
+	// count still says that such a name answers the query.
+	mixed := slices.ContainsFunc(filters, func(f core.Filter) bool { return f.Type == core.TypeMovie || f.Type == core.TypeShow })
+	pluginName := "p.name_rank"
+	if mixed {
+		pluginName = fmt.Sprintf("CASE WHEN p.name_rank>0 THEN %d ELSE 0 END", core.NearTitleName)
+	}
 	setPageRank := func(bounded bool) {
+		if mixed {
+			pluginName = "0"
+		}
 		if len(storedArms) == 0 {
 			return
 		}
@@ -376,7 +387,7 @@ func (c *Catalog) readSearchRootPage(ctx context.Context, query string, keys []c
 					"ROW_NUMBER() OVER (PARTITION BY key ORDER BY name_rank DESC,score DESC,popularity DESC,collection_library,sort_title,member_ref) AS pick FROM (" +
 					plugins + ") matches) ranked WHERE pick=1"
 			}
-			union += " UNION ALL SELECT p.key,p.name_rank,p.score,NULL,p.popularity,p.sort_num,p.sort_secondary,p.sort_title,p.member_ref,0,NULL,0,p.collection_library FROM (" + plugins + ") p"
+			union += " UNION ALL SELECT p.key," + pluginName + ",p.score,NULL,p.popularity,p.sort_num,p.sort_secondary,p.sort_title,p.member_ref,0,NULL,0,p.collection_library FROM (" + plugins + ") p"
 		}
 		sql := prefix + ", admitted AS (" + union + ")"
 		if creditYear == 0 {
@@ -397,7 +408,7 @@ func (c *Catalog) readSearchRootPage(ctx context.Context, query string, keys []c
 		identity := fmt.Sprintf("%d:%q:%q:%q", core.CatalogViewerID(ctx), core.SearchClientFrom(ctx), core.BrowseScope(ctx), strings.ToLower(query))
 		pivot, order.Desc = searchShuffleOrder(order, identity)
 	}
-	liveRanks, err := c.rankLiveSearchRoots(ctx, query, live, order, now, pivot, 0)
+	liveRanks, err := c.rankLiveSearchRoots(ctx, query, live, order, now, pivot, 0, mixed)
 	if err != nil {
 		return page, err
 	}
@@ -499,7 +510,7 @@ func (c *Catalog) readSearchRootPage(ctx context.Context, query string, keys []c
 		}
 		if len(items) > 0 {
 			perftrace.CatalogueBranchPhase(ctx, "page_rank")
-			liveRanks, err := c.rankLiveSearchRoots(ctx, query, append(slices.Clone(items), live...), order, now, pivot, len(items))
+			liveRanks, err := c.rankLiveSearchRoots(ctx, query, append(slices.Clone(items), live...), order, now, pivot, len(items), mixed)
 			if err != nil {
 				return page, err
 			}
@@ -748,7 +759,7 @@ func compareRootSearchRank(a, b rootSearchRank) int {
 	return cmp.Compare(a.key, b.key)
 }
 
-func (c *Catalog) rankLiveSearchRoots(ctx context.Context, query string, live []core.Title, order core.SearchPageOrder, now time.Time, pivot int64, leadingCount int) ([]rootSearchRank, error) {
+func (c *Catalog) rankLiveSearchRoots(ctx context.Context, query string, live []core.Title, order core.SearchPageOrder, now time.Time, pivot int64, leadingCount int, mixed bool) ([]rootSearchRank, error) {
 	keys, err := c.searchCanonicalKeys(ctx, live)
 	if err != nil {
 		return nil, err
@@ -759,7 +770,7 @@ func (c *Catalog) rankLiveSearchRoots(ctx context.Context, query string, live []
 		nameRank := match(live[i])
 		rank := rootSearchRank{key: keys[i], nameRank: nameRank, score: live[i].SearchScore,
 			popularity: live[i].Popularity, live: &live[i], named: nameRank > UnmatchedTitleName}
-		if live[i].SearchOutside {
+		if live[i].SearchOutside || mixed && live[i].Key.IsPluginKey() {
 			// The name rank leads the order, so it would put every long-tail
 			// namesake ("Button", "The Button", "Buttons") above the library's
 			// titles. Its score places it (searchOutsideMargin).

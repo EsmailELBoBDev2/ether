@@ -943,7 +943,7 @@ function StreamSources({
   }, [c.id]);
   const commit = (
     next: StreamSource[],
-    extra?: Pick<Channel, "suppressedAutoBackups" | "ownerStreamSources">,
+    extra?: Pick<Channel, "suppressedAutoBackups" | "ownerStreamSources" | "ownerInputOrder">,
   ) => {
     const ranked = next.map((x, i) => ({ ...x, priority: i }));
     const first = ranked.find((x) => x.enabled && x.url.trim());
@@ -1015,7 +1015,12 @@ function StreamSources({
       <SortableList
         items={list}
         getId={(x) => x.id}
-        onReorder={(next) => commit(next, { ownerStreamSources: true })}
+        onReorder={(next) =>
+          commit(next, {
+            ownerStreamSources: true,
+            ...(c.inputMerge ? { ownerInputOrder: true } : {}),
+          })
+        }
         className="space-y-2"
         renderItem={(x, handle, i) => {
           const role = ranks.get(x.id) ?? -1;

@@ -202,14 +202,17 @@ type Channel struct {
 	SuppressedAutoBackups []string           `json:"suppressedAutoBackups,omitempty"`
 	OwnerStreamSources    bool               `json:"ownerStreamSources,omitempty"`
 	InputMerge            *ChannelInputMerge `json:"inputMerge,omitempty"`
-	MergedInto            string             `json:"mergedInto,omitempty"`
-	Group                 string             `json:"group,omitempty"`
-	CustomGroup           bool               `json:"customGroup,omitempty"` // preserve owner grouping on provider refresh
-	Epoch                 time.Time          `json:"epoch"`
-	Seed                  int64              `json:"seed"`
-	Shuffle               bool               `json:"shuffle"`
-	Items                 []Item             `json:"items"`
-	Blocks                []Block            `json:"blocks,omitempty"`
+	// OwnerInputOrder keeps the inputs of a channel with merge rules where the
+	// owner dragged them. New feeds go to the end. It ends with the rules.
+	OwnerInputOrder bool      `json:"ownerInputOrder,omitempty"`
+	MergedInto      string    `json:"mergedInto,omitempty"`
+	Group           string    `json:"group,omitempty"`
+	CustomGroup     bool      `json:"customGroup,omitempty"` // preserve owner grouping on provider refresh
+	Epoch           time.Time `json:"epoch"`
+	Seed            int64     `json:"seed"`
+	Shuffle         bool      `json:"shuffle"`
+	Items           []Item    `json:"items"`
+	Blocks          []Block   `json:"blocks,omitempty"`
 	// Collection/Filter/Sources are expanded into a stable item snapshot when saved.
 	Collection core.RatingKey  `json:"collection,omitempty"`
 	Filter     *core.Filter    `json:"filter,omitempty"`

@@ -1231,7 +1231,9 @@ func RankTitleNames(query string, items []core.Title) TitleNameRank {
 		return UnmatchedTitleName
 	}
 	match := TitleNameMatcher(query)
-	root := func(t core.Title) bool { return !t.Key.IsPluginKey() && (t.Type == core.TypeMovie || t.Type == core.TypeShow) }
+	root := func(t core.Title) bool {
+		return !t.Key.IsPluginKey() && (t.Type == core.TypeMovie || t.Type == core.TypeShow)
+	}
 	roots := slices.ContainsFunc(items, root)
 	ranks := make([]TitleNameRank, len(items))
 	best := UnmatchedTitleName

@@ -68,7 +68,6 @@ func TestSubtitleFoundAfterPlayAnswerIsSaved(t *testing.T) {
 			answer := sync.OnceFunc(func() { close(answered) })
 			defer answer()
 			automaticSubtitleBrokerFlow(t, protocol, automaticSubtitleFixture{onSearch: func() { <-answered }, mounted: func(ctx context.Context, a *App, viewer *core.Viewer, item core.RatingKey, stopProvider func() (int32, int32)) {
-				started := time.Now()
 				c := newMountedClient(ctx, t, a, viewer, protocol, "Test Player")
 				first := startPlay(c, item, "nl")
 				if first.text != "" {
@@ -83,7 +82,7 @@ func TestSubtitleFoundAfterPlayAnswerIsSaved(t *testing.T) {
 				}
 				report("playing")
 				answer()
-				for !a.subtitles.HasTitleSelections(item) && time.Since(started) < 15*time.Second {
+				for !a.subtitles.HasTitleSelections(item) && ctx.Err() == nil {
 					time.Sleep(50 * time.Millisecond)
 					report("playing")
 				}

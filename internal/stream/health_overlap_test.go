@@ -92,9 +92,10 @@ func TestObfuscatedHealthReportsItsTimeLimit(t *testing.T) {
 	f.latency = time.Hour
 	doc := post(t, f, 10_000, postFile{name: obfName(1), data: mkvBytes(74, 200_000)})
 	e := newTestEngine(t, f, nil, Options{})
+	type step struct{}
 	for range 50 {
 		ctx, cancel := core.WithUsenetHealthTimeout(t.Context(), 5*time.Millisecond, nil)
-		healthy, err := e.Check(context.WithValue(ctx, struct{}{}, true), doc)
+		healthy, err := e.Check(context.WithValue(ctx, step{}, true), doc)
 		cancel()
 		if healthy || !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 			t.Fatalf("Check = %v, %v; want a timeout", healthy, err)

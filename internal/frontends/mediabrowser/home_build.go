@@ -334,7 +334,9 @@ func (i *instance) buildMediaHome(parent context.Context, r *http.Request, next 
 		header.Set("Cache-Control", "no-store")
 		header.Del("ETag")
 		e.page = &mediaHomePage{header: header, code: w.code, body: w.body.Bytes(), until: until, checks: expiry.Checks(), deliver: deliver}
-		e.partial = nil
+		// The work can settle before a waiting request reads the page. It
+		// still answers better than an empty list.
+		e.partial = &mediaHomePage{body: w.body.Bytes(), until: until, checks: checks}
 		e.at = time.Now()
 		return
 	}

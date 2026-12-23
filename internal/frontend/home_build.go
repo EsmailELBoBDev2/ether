@@ -69,6 +69,17 @@ func StartHomeBuild(ctx context.Context, warn func(string)) (context.Context, fu
 	}, true
 }
 
+// WaitForHomeBuild runs wait, which waits for another Home build. A build in
+// ctx hands its slot over meanwhile: pages that all held one would otherwise
+// keep the builds they wait for from starting.
+func WaitForHomeBuild(ctx context.Context, wait func()) {
+	if FullHomeBuild(ctx) {
+		<-fullHomeWorkers
+		defer func() { fullHomeWorkers <- struct{}{} }()
+	}
+	wait()
+}
+
 func SetHomeBuildStage(ctx context.Context, row string) {
 	if stage, ok := ctx.Value(homeBuildStageKey{}).(*atomic.Pointer[string]); ok {
 		stage.Store(&row)

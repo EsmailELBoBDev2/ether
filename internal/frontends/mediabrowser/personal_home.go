@@ -1086,6 +1086,12 @@ func (i *instance) loadedPersonalShelvesWithin(ctx context.Context, v *frontend.
 		waitCtx, cancel = context.WithTimeout(ctx, wait)
 	}
 	defer cancel()
+	frontend.WaitForHomeBuild(ctx, func() {
+		select {
+		case <-done:
+		case <-waitCtx.Done():
+		}
+	})
 	select {
 	case <-done:
 		i.personal.mu.Lock()
@@ -1094,7 +1100,7 @@ func (i *instance) loadedPersonalShelvesWithin(ctx context.Context, v *frontend.
 		if !slot.at.IsZero() && !slot.pending && slot.gen == gen && i.policyGeneration(ctx) == gen.policy {
 			return cloneLoaded(slot.shelves)
 		}
-	case <-waitCtx.Done():
+	default:
 		i.personal.mu.Lock()
 		if i.personal.inflight[key] == done {
 			if i.personal.abandoned == nil {

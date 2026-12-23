@@ -273,3 +273,56 @@ func TestBoundedLatestLeavesRoomForShelfBuild(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+// Devices that open Home together all wait for their own list of folders.
+// Their pages take every build slot, and must not keep the lists from one.
+func TestSeveralDevicesGetTheirHomeFoldersTogether(t *testing.T) {
+	const devices = 4
+	s := newHomeFolderServer(t, Jellyfin{MachineID: "test"}, frontend.Host{PageFreshness: func() frontend.PageFreshness { return frontend.PageFreshness{} }})
+	views := s.ViewsFunc
+	var asked atomic.Int32
+	full := make(chan struct{})
+	s.ViewsFunc = func(ctx context.Context, v *frontend.Viewer) ([]frontend.View, error) {
+		// The first pages go on together, once they hold all three slots.
+		if asked.Add(1) == 3 {
+			close(full)
+		}
+		select {
+		case <-full:
+		case <-ctx.Done():
+		}
+		return views(ctx, v)
+	}
+	var wg sync.WaitGroup
+	for n := range devices {
+		wg.Go(func() {
+			ctx, cancel := context.WithTimeout(frontend.WithHomeResponseBudget(t.Context(), 20*time.Second), 21*time.Second)
+			defer cancel()
+			r := httptest.NewRequest(http.MethodGet, "/UserViews", nil).WithContext(ctx)
+			r.Header.Set("X-Emby-Token", "ada")
+			r.Header.Set("X-Emby-Device-Id", fmt.Sprint("tv-", n))
+			w := httptest.NewRecorder()
+			s.inst.Handler().ServeHTTP(w, r)
+			if body := w.Body.String(); w.Code != http.StatusOK || !strings.Contains(body, "Trending Films") || !strings.Contains(body, "Movies") {
+				t.Errorf("device %d: %d %.200s", n, w.Code, body)
+			}
+		})
+	}
+	wg.Wait()
+}
+
+// Work that a page left out can finish while the page is on its way. The app
+// gets that page then, not an empty Home.
+func TestHomeViewsAreNotEmptyWhenPendingWorkSettles(t *testing.T) {
+	s := newHomeFolderServer(t, Jellyfin{MachineID: "test"}, frontend.Host{PageFreshness: func() frontend.PageFreshness { return frontend.PageFreshness{} }})
+	s.setRows(true)
+	rows := s.RowsFunc
+	s.RowsFunc = func(ctx context.Context, req frontend.RowRequest) ([]frontend.Row, error) {
+		defer frontend.HomeWorkSettled()
+		return rows(ctx, req)
+	}
+	w := s.getCtx(frontend.WithHomeResponseBudget(t.Context(), 20*time.Second), "ada", "/UserViews")
+	if body := w.Body.String(); w.Code != http.StatusOK || !strings.Contains(body, "Movies") {
+		t.Fatalf("views = %d %.200s, want the libraries", w.Code, body)
+	}
+}

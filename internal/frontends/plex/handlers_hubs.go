@@ -1715,19 +1715,14 @@ func (s *Server) handleContinueWatching(w http.ResponseWriter, r *http.Request) 
 	s.write(w, r, mc)
 }
 
-// Home clients can request resume separately from promoted rows. A pin list
-// identifies Home even when the request names a single library, and so does a
-// list of directories, which no library page sends. Plex Web calls this route
-// only for Home, with its only pin as a single directory. The row then covers
-// every library the viewer can open, so pins do not narrow it.
+// Home clients can request resume separately from promoted rows. The row then
+// covers every library the viewer can open, so pins do not narrow it.
 func (s *Server) homeContinueDirectory(r *http.Request, pr *Request) string {
 	q := r.URL.Query()
-	directory := q.Get("contentDirectoryID")
-	if designerHomeClient(pr) && s.designerPageActive() &&
-		(q.Has("pinnedContentDirectoryID") || strings.Contains(directory, ",") || singlePinHomeClient(pr)) {
+	if designerHomeClient(pr) && s.designerPageActive() && homeContinueRequest(pr, q) {
 		return ""
 	}
-	return directory
+	return q.Get("contentDirectoryID")
 }
 
 func (s *Server) continueWatchingItems(v cwVariant) http.HandlerFunc {

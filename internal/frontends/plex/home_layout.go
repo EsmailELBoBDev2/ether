@@ -203,14 +203,15 @@ func splitContinueHomeScope(pr *Request, q url.Values) bool {
 		q.Get("excludeElements") != "" && slices.Contains(fields, "file") && slices.Contains(fields, "tagline")
 }
 
-// homeContinueRequest identifies Home Continue Watching requests rather than a
-// single-library Recommended tab refresh.
+// homeContinueRequest reports whether a Continue Watching request is for Home
+// rather than for one library's own page. It is the one rule for what the row
+// covers and for leaving it out when Home shows it further down. A pin list
+// identifies Home even when the request names a single library, and so does a
+// list of directories, which no library page sends. Plex Web calls the route
+// only for Home, with its only pin as a single directory.
 func homeContinueRequest(pr *Request, q url.Values) bool {
-	rawDir := strings.TrimSpace(q.Get("contentDirectoryID"))
-	if rawDir == "" || q.Has("pinnedContentDirectoryID") || strings.Contains(rawDir, ",") {
-		return true
-	}
-	return splitContinueHomeScope(pr, q)
+	directory := strings.TrimSpace(q.Get("contentDirectoryID"))
+	return directory == "" || q.Has("pinnedContentDirectoryID") || strings.Contains(directory, ",") || singlePinHomeClient(pr)
 }
 
 func (s *Server) movedHomeContinue(ctx context.Context, pr *Request) bool {

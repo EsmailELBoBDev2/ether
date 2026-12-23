@@ -732,7 +732,6 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 	if res != nil {
 		videoCopyAlternates = res.VideoCopyAlternates
 	}
-	sequentialStartup := false
 	var cooldown core.EarliestSourceCooldown
 	openFailuresSettled := true
 	noteOpenCooldown := func(err error) {
@@ -778,7 +777,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 			recheckLocalFallback = false
 		}
 		// Keep unknown-language slot opens on the sequential probe budget.
-		if !sequentialStartup && audioSearch.Remaining() < 0 && res == nil && attempt > 0 && s.offlineOriginal == nil && !s.exact && (s.prefer == "" || isSlot) && m.deps.FetchNZB != nil &&
+		if audioSearch.Remaining() < 0 && res == nil && attempt > 0 && s.offlineOriginal == nil && !s.exact && (s.prefer == "" || isSlot) && m.deps.FetchNZB != nil &&
 			s.caps.BroadcastReadyRelease == "" && !s.isKind() && fallbackGen == nil && (len(alternates) >= 2 || len(verifiedAlternates) > 0 && len(alternates) > 0) &&
 			(slotLanguage == "" || !slices.ContainsFunc(alternates, untaggedSlotCandidate)) {
 			maxBudget := 0
@@ -1104,7 +1103,6 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 		attemptOpenCtx := openCtx
 		cancelOpen := func() {}
 		if auto && !pinned && !fromResume && s.offlineOriginal == nil && boundedStartup(ctx, s.caps) && res.UnverifiedPlaybackFallback && !res.HealthVerified {
-			sequentialStartup = true
 			if m.attemptAllowed(attempt + 1) {
 				attemptOpenCtx, cancelOpen = m.unverifiedLeadContext(attemptOpenCtx, s, res, tried, audioRejected, videoCopyAlternates, verifiedAlternates, capFallbackAttempted, wanted, fallbackLanguage, original)
 			}

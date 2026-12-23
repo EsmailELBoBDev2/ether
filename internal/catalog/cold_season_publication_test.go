@@ -3,6 +3,7 @@ package catalog
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -198,5 +199,75 @@ func TestColdSeasonOpenSharesSlowParentHydration(t *testing.T) {
 	c.WaitRefreshes()
 	if _, err := c.Get(cold, season); !errors.Is(err, providerErr) || !errors.Is(err, core.ErrNotAvailable) || errors.Is(err, core.ErrNotFound) {
 		t.Errorf("season read after parent failure = %v, want provider failure as unavailable", err)
+	}
+}
+
+type undatedSeasonProvider struct {
+	TMDB
+	release chan struct{}
+}
+
+func (p *undatedSeasonProvider) SeasonDetails(ctx context.Context, _ int64, season int) (*tmdb.SeasonDetails, error) {
+	select {
+	case <-p.release:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	return &tmdb.SeasonDetails{SeasonNumber: season, Name: "Season 1", Episodes: []tmdb.Episode{
+		{SeasonNumber: season, EpisodeNumber: 1, Name: "Pilot", AirDate: "2021-10-29"},
+	}}, nil
+}
+
+// A season without a date can't be listed before its episodes are known. Until
+// then a series page must say that its seasons are still loading, or an app
+// keeps the empty list.
+func TestColdShowReportsSeasonsItCannotListYet(t *testing.T) {
+	ctx := t.Context()
+	p := &undatedSeasonProvider{release: make(chan struct{})}
+	c, err := New(store.OpenTest(t), p, config.Catalog{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.Close)
+	release := sync.OnceFunc(func() { close(p.release) })
+	t.Cleanup(release)
+	const showID = 95
+	show := core.ShowKey(showID)
+	if err := c.UpsertDetailedTitle(ctx, core.Title{Key: show, Type: core.TypeShow, IDs: core.IDs{TMDB: showID}, Title: "Swagger", Released: metadataDate("2021-10-29"), ChildCount: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.UpsertTitle(ctx, core.Title{Key: core.SeasonKey(showID, 1), Type: core.TypeSeason, ShowKey: show, Season: 1, Title: "Season 1", ChildCount: 1}, false); err != nil {
+		t.Fatal(err)
+	}
+	open := func() (int, []string) {
+		t.Helper()
+		ctx, pending := core.WithDetailPending(core.WithColdDetail(WithReadWaitBudget(ctx, 0), show), show)
+		items, err := c.Children(ctx, show)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(items), pending.Fields()
+	}
+	if n, fields := open(); n != 0 || !slices.Contains(fields, "seasons") {
+		t.Fatalf("first opening: %d seasons, pending %v", n, fields)
+	}
+	// Two other series can hold both places for loading.
+	c.hydrateMu.Lock()
+	job := c.seasonLoading[showID]
+	delete(c.seasonLoading, showID)
+	c.seasonLoading[1], c.seasonLoading[2] = &hydration{done: make(chan struct{})}, &hydration{done: make(chan struct{})}
+	c.hydrateMu.Unlock()
+	if n, fields := open(); n != 0 || !slices.Contains(fields, "seasons") {
+		t.Errorf("behind two other series: %d seasons, pending %v", n, fields)
+	}
+	c.hydrateMu.Lock()
+	delete(c.seasonLoading, 1)
+	delete(c.seasonLoading, 2)
+	c.seasonLoading[showID] = job
+	c.hydrateMu.Unlock()
+	release()
+	c.WaitRefreshes()
+	if n, fields := open(); n != 1 || len(fields) != 0 {
+		t.Errorf("once loaded: %d seasons, pending %v", n, fields)
 	}
 }

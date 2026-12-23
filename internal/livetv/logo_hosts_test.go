@@ -52,6 +52,14 @@ func TestChannelLogoContextTrustsOwnerLogoHosts(t *testing.T) {
 	if err := fetch(listed, logo); err != nil {
 		t.Fatalf("listed logo host: %v", err)
 	}
+	// Programme pictures may not use the permission.
+	programme, err := http.NewRequestWithContext(listed.ProgrammeArtworkContext(context.Background(), Programme{}, logo), http.MethodGet, logo, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Do(programme); !errors.Is(err, safefetch.ErrBlocked) {
+		t.Fatalf("programme picture err = %v, want ErrBlocked", err)
+	}
 	if err := fetch(listed, "http://forge.lan:8080/logos/c1.png"); !errors.Is(err, safefetch.ErrBlocked) {
 		t.Fatalf("other port err = %v, want ErrBlocked", err)
 	}

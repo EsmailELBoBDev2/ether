@@ -489,7 +489,12 @@ func (s *Service) ChannelLogoContext(ctx context.Context, c Channel, rawURL stri
 	if guide {
 		sourceID = guideSource(c)
 	}
-	return s.providerArtworkContext(ctx, sourceID, rawURL)
+	ctx = s.providerArtworkContext(ctx, sourceID, rawURL)
+	if s.o.LogoHosts != nil {
+		// The owner's local addresses for channel logos, and for nothing else.
+		ctx = safefetch.WithTrustedHosts(ctx, s.o.LogoHosts())
+	}
+	return ctx
 }
 
 // ProgrammeArtworkContext uses the source of the stored guide row, which can
@@ -504,7 +509,6 @@ func (s *Service) providerArtworkContext(ctx context.Context, sourceID, rawURL s
 		name := providerForInput(entry, StreamSource{ID: sourceID}, nil).provider.SourceName
 		ctx = artwork.WithRemoteSource(ctx, orText(name, sourceID))
 	}
-	ctx = s.logoHostsContext(ctx)
 	if err != nil {
 		return safefetch.WithTrustedOriginFor(ctx, "", rawURL)
 	}
@@ -513,19 +517,6 @@ func (s *Service) providerArtworkContext(ctx context.Context, sourceID, rawURL s
 		origin = entry.guideOrigin
 	}
 	return safefetch.WithTrustedOriginFor(ctx, origin, rawURL)
-}
-
-// logoHostsContext lets channel and programme artwork load from the hosts
-// the owner listed in liveTV.logoHosts, such as a logo folder on a LAN
-// server. Other private addresses stay refused.
-func (s *Service) logoHostsContext(ctx context.Context) context.Context {
-	if s.o.LogoHosts == nil {
-		return ctx
-	}
-	if hosts := s.o.LogoHosts(); len(hosts) > 0 {
-		return safefetch.WithTrustedHosts(ctx, hosts)
-	}
-	return ctx
 }
 func (s *Service) Close() error {
 	s.closeOnce.Do(func() {

@@ -386,3 +386,89 @@ func TestPlayUsesRuntimeAgreedByShortEpisodeReleases(t *testing.T) {
 		t.Fatalf("agreeing releases were rejected: %v", rec.rejected)
 	}
 }
+
+// namesakeEpisodeCatalog answers the same-numbered episode's runtimes in
+// shows that share the episode's show name, and counts the lookups.
+type namesakeEpisodeCatalog struct {
+	*fakeCatalog
+	runtimes map[core.RatingKey][]time.Duration
+	asked    int
+}
+
+func (c *namesakeEpisodeCatalog) EpisodeNamesakeRuntimes(_ context.Context, key core.RatingKey) ([]time.Duration, error) {
+	c.asked++
+	return c.runtimes[key], nil
+}
+
+// TestNamesakeEpisodeRuntimeRejectsOtherShow is the JoJo case: the 1993 OVA's
+// first episode runs 35 minutes and the 2012 series' runs 24. Releases named
+// only "JoJos.Bizarre.Adventure.E01" carry the OVA's indexer IDs but hold the
+// series' episode. Several of them agree on 24 minutes, which must not
+// outvote the catalogue, and the release with the OVA's length plays.
+func TestNamesakeEpisodeRuntimeRejectsOtherShow(t *testing.T) {
+	const ova = 35 * time.Minute
+	const series = 23*time.Minute + 42*time.Second
+	h := newHarness(t, []*fakeRelease{
+		mkv("series1", 100_000, series),
+		mkv("series2", 100_000, series),
+		mkv("series3", 100_000, series),
+		mkv("ova", 100_000, ova),
+	}, []string{"series1", "series2", "series3", "ova"})
+	for i := range 3 {
+		h.resolver.candidates[i].Name = "JoJos.Bizarre.Adventure.E01.MULTi.1080p.WEB.x264-AMB3R"
+	}
+	ep := h.catalog.titles[epKey]
+	ep.ShowTitle, ep.Title, ep.ShowYear, ep.Runtime = "JoJo's Bizarre Adventure", "The Man from the Desert", 1993, ova
+	cat := &namesakeEpisodeCatalog{fakeCatalog: h.catalog, runtimes: map[core.RatingKey][]time.Duration{epKey: {24 * time.Minute}}}
+	h.m.deps.Catalog = cat
+
+	ps := h.prepare(owner, epKey, "c1")
+	if got := ps.Info.Duration; got != ova {
+		t.Fatalf("played duration = %v, want %v (the same-name series' episode played)", got, ova)
+	}
+	if cat.asked != 1 {
+		t.Fatalf("namesake episode lookups = %d, want 1 (cached per episode)", cat.asked)
+	}
+}
+
+// TestProbeFitsNamesakeEpisode keeps the check narrow: it only fires when the
+// two shows' episodes clearly differ in length and the file fits the other.
+func TestProbeFitsNamesakeEpisode(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		want, probed time.Duration
+		others       []time.Duration
+		fits         bool
+	}{
+		{"OVA asked, series file", 35 * time.Minute, 23*time.Minute + 42*time.Second, []time.Duration{24 * time.Minute}, true},
+		{"OVA asked, OVA file", 35 * time.Minute, 34 * time.Minute, []time.Duration{24 * time.Minute}, false},
+		{"same-length shows (The Office US and UK)", 22 * time.Minute, 21 * time.Minute, []time.Duration{23 * time.Minute}, false},
+		{"same-length namesake, file fits neither", 22 * time.Minute, 45 * time.Minute, []time.Duration{23 * time.Minute}, false},
+		{"file fits neither show", 35 * time.Minute, 60 * time.Minute, []time.Duration{24 * time.Minute}, false},
+		{"no namesake episode", 35 * time.Minute, 24 * time.Minute, nil, false},
+		{"unknown runtime", 0, 24 * time.Minute, []time.Duration{24 * time.Minute}, false},
+	} {
+		if got := probeFitsNamesakeEpisode(tc.want, tc.others, tc.probed); got != tc.fits {
+			t.Errorf("%s: fits namesake = %v, want %v", tc.name, got, tc.fits)
+		}
+	}
+}
+
+// TestReleaseNamesEpisodeShow: a release that names the series year or the
+// episode's own title already identifies the show, so the length check
+// leaves it to the resolver.
+func TestReleaseNamesEpisodeShow(t *testing.T) {
+	ep := &core.Title{Type: core.TypeEpisode, ShowTitle: "JoJo's Bizarre Adventure", ShowYear: 1993, Season: 1, Episode: 1, Title: "The Man from the Desert"}
+	for _, tc := range []struct {
+		name string
+		want bool
+	}{
+		{"JoJos.Bizarre.Adventure.E01.MULTi.1080p.WEB.x264-AMB3R", false},
+		{"JoJos.Bizarre.Adventure.1993.S01E01.1080p.BluRay.x264-GROUP", true},
+		{"JoJos.Bizarre.Adventure.S01E01.The.Man.from.the.Desert.1080p-GROUP", true},
+	} {
+		if got := releaseNamesEpisodeShow(ep, core.Release{Name: tc.name}); got != tc.want {
+			t.Errorf("%s: names the show = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}

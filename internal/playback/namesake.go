@@ -43,6 +43,17 @@ const (
 	namesakeTTL  = 5 * time.Minute
 )
 
+// EpisodeNamesakeCatalog, implemented by the catalogue, lists the runtimes of
+// the same-numbered episode in other shows that share an episode's show name.
+type EpisodeNamesakeCatalog interface {
+	EpisodeNamesakeRuntimes(ctx context.Context, key core.RatingKey) ([]time.Duration, error)
+}
+
+type namesakeEpisodeAnswer struct {
+	runtimes []time.Duration
+	at       time.Time
+}
+
 type namesakeAnswer struct {
 	match bool
 	at    time.Time
@@ -201,6 +212,77 @@ func (m *Manager) rememberNamesake(key core.RatingKey, ans bool) {
 // namesakeTitleConflict reports whether r's reported identifiers name a
 // different catalogue title than t. Only explicit identifier conflicts count;
 // missing identifiers carry no evidence.
+// namesakeEpisodeMismatch reports an episode file whose probed length fits
+// the same-numbered episode of a same-name show and not the episode asked
+// for. An indexer ID alone cannot tell two same-name shows apart, so this is
+// the further check for that case. It runs only when the length is already
+// off and the release name carries nothing else that names the show.
+func (m *Manager) namesakeEpisodeMismatch(ctx context.Context, t *core.Title, r core.Release, probed time.Duration) bool {
+	if t == nil || t.Type != core.TypeEpisode || t.KindLevel != "" || t.Key == 0 ||
+		!namesakeDurationMismatch(t.Runtime, probed) || releaseNamesEpisodeShow(t, r) {
+		return false
+	}
+	return probeFitsNamesakeEpisode(t.Runtime, m.namesakeEpisodeRuntimes(ctx, t.Key), probed)
+}
+
+// probeFitsNamesakeEpisode reports a probed length within the namesake
+// tolerance of another show's episode whose own length clearly differs from
+// the requested episode's. Same-length episodes (The Office US and UK) never
+// conflict, so their indexer IDs keep counting.
+func probeFitsNamesakeEpisode(want time.Duration, others []time.Duration, probed time.Duration) bool {
+	if want <= 0 || probed <= 0 || !namesakeDurationMismatch(want, probed) {
+		return false
+	}
+	for _, other := range others {
+		if namesakeDurationMismatch(want, other) && !namesakeDurationMismatch(other, probed) {
+			return true
+		}
+	}
+	return false
+}
+
+// releaseNamesEpisodeShow reports a release name that identifies the show by
+// more than its name: the series year, the episode's own title or its air date.
+func releaseNamesEpisodeShow(t *core.Title, r core.Release) bool {
+	if year := releaseparse.EpisodeSeriesYear(r.Name, r.Info.Year); year != 0 && t.ShowYear != 0 && releaseparse.SeriesYearMatches(year, t.ShowYear) {
+		return true
+	}
+	if t.Title != "" && releaseparse.EpisodeTitleEvidence(r.Name, t.Title) {
+		return true
+	}
+	return !t.EpisodeAirDate.IsZero() && releaseparse.EpisodeMatchesAirDate(r.Info, t.EpisodeAirDate)
+}
+
+func (m *Manager) namesakeEpisodeRuntimes(ctx context.Context, key core.RatingKey) []time.Duration {
+	cat, ok := m.deps.Catalog.(EpisodeNamesakeCatalog)
+	if !ok {
+		return nil
+	}
+	m.mu.Lock()
+	if m.namesakeEpisodes != nil {
+		if ans, ok := m.namesakeEpisodes.Get(key); ok {
+			if m.now().Sub(ans.at) < namesakeTTL {
+				m.mu.Unlock()
+				return ans.runtimes
+			}
+			m.namesakeEpisodes.Remove(key)
+		}
+	}
+	m.mu.Unlock()
+	runtimes, err := cat.EpisodeNamesakeRuntimes(ctx, key)
+	if err != nil {
+		m.log.Debug("episode namesake lookup failed", "key", key, "err", err)
+		return nil
+	}
+	m.mu.Lock()
+	if m.namesakeEpisodes == nil {
+		m.namesakeEpisodes = lru.New(lru.Options[core.RatingKey, namesakeEpisodeAnswer]{MaxEntries: maxNamesakes})
+	}
+	m.namesakeEpisodes.Add(key, namesakeEpisodeAnswer{runtimes: runtimes, at: m.now()})
+	m.mu.Unlock()
+	return runtimes
+}
+
 func namesakeTitleConflict(t *core.Title, r core.Release) bool {
 	if t == nil || t.IDs == (core.IDs{}) || r.TitleIDs == (core.IDs{}) {
 		return false

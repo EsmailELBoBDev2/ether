@@ -64,6 +64,40 @@ func TestFirstHomeWithoutAnyModel(t *testing.T) {
 	}
 }
 
+// Jellyfin and Emby apps keep the list of rows they are given, so theirs waits
+// for the whole model, also when other apps already have the quick rows.
+func TestWholeHomeWaitsForTheWholeFirstModel(t *testing.T) {
+	release := holdGenerator(t, KindShowcase)
+	h := newHarness(t, func(o *Options) { o.FirstModelWait = time.Minute })
+	u := core.User{ID: 9, Username: "new"}
+	home := func(ctx context.Context) (showcase, pending bool) {
+		ctx = core.WithHomeWorkPending(ctx, func() { pending = true })
+		hubs, err := h.e.HomeHubsFor(ctx, &u, hubContext(testNow, core.DeviceTV), 12)
+		if err != nil {
+			t.Error(err)
+		}
+		return slices.ContainsFunc(hubs, func(hub core.Hub) bool { return strings.HasPrefix(hub.ID, "home.showcase.") }), pending
+	}
+	if showcase, pending := home(context.Background()); showcase || !pending {
+		t.Fatalf("quick rows: showcase %v, pending %v", showcase, pending)
+	}
+	shared := h.e.ensureModel(genericID)
+	answered := make(chan struct{})
+	go func() {
+		defer close(answered)
+		if showcase, pending := home(core.WithWholeHome(context.Background())); !showcase || pending {
+			t.Errorf("whole Home: showcase %v, pending %v", showcase, pending)
+		}
+		select {
+		case <-shared.done:
+		default:
+			t.Error("a whole Home was answered before the model was whole")
+		}
+	}()
+	close(release)
+	<-answered
+}
+
 // A build that takes longer than Home may wait does not hold Home up.
 func TestFirstHomeGivesUpOnASlowModel(t *testing.T) {
 	release := holdGenerator(t, KindTop10Today)

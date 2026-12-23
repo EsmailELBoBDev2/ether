@@ -298,6 +298,16 @@ func WithRowsJudgedAgain(ctx context.Context) context.Context {
 
 func RowsJudgedAgain(ctx context.Context) bool { return ctx.Value(rowsJudgedAgainKey{}) == true }
 
+type wholeHomeKey struct{}
+
+// WithWholeHome marks a Home read that has no use for an unfinished page:
+// Jellyfin and Emby apps keep the list of rows they are given.
+func WithWholeHome(ctx context.Context) context.Context {
+	return context.WithValue(ctx, wholeHomeKey{}, true)
+}
+
+func WholeHome(ctx context.Context) bool { return ctx.Value(wholeHomeKey{}) == true }
+
 // HomeWorkObserved reports whether ctx builds a home page that may leave out
 // an input still being prepared, report it pending, and be rebuilt when it
 // is ready.

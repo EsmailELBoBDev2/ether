@@ -1018,13 +1018,16 @@ func (e *Engine) installFirstModel(m *userModel) {
 // awaitFirstModel lets a page wait for the first shared model there has ever
 // been. Without one it would show two or three rows, and the apps ask for Home
 // again only when it is opened again. All pages share one wait, and none
-// spends more than half of its own time on it.
+// spends more than half of its own time on it. A reader that has no use for
+// the quick rows waits for the whole model, up to twice as long.
 func (e *Engine) awaitFirstModel(ctx context.Context, viewer int64) {
 	if e.opts.FirstModelWait <= 0 {
 		return
 	}
+	whole := core.WholeHome(ctx)
 	e.mu.Lock()
-	if e.models[viewer] != nil || e.models[genericID] != nil {
+	shared := e.models[genericID]
+	if shared == nil && e.models[viewer] != nil || shared != nil && !(whole && shared.first) {
 		e.mu.Unlock()
 		return
 	}
@@ -1034,6 +1037,10 @@ func (e *Engine) awaitFirstModel(ctx context.Context, viewer int64) {
 	}
 	wait := e.firstModelBy.Sub(now)
 	ready := e.firstModel
+	if whole {
+		wait += e.opts.FirstModelWait
+		ready = nil // the end of the build counts
+	}
 	e.mu.Unlock()
 	if deadline, ok := ctx.Deadline(); ok {
 		wait = min(wait, deadline.Sub(now)/2)

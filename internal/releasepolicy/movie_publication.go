@@ -37,22 +37,23 @@ func MoviePublicationFor(t *core.Title, now time.Time) MoviePublication {
 	if !t.FirstPublicScreening.IsZero() {
 		policy.ScreeningCutoff = t.FirstPublicScreening.Add(-moviePublicationGrace)
 	}
-	if !t.HomeVideoReleased.IsZero() {
+	// Released normally holds the theatrical date. A premiere can be
+	// the only known screening, or precede a much later cinema release.
+	cinema := t.Released
+	if t.FirstPublicScreening.After(cinema) {
+		cinema = t.FirstPublicScreening
+	}
+	// More than a year after it a home date is a new edition's, and says
+	// nothing about when the film first came home.
+	first := cinema.IsZero() || !t.HomeVideoReleased.After(cinema.AddDate(1, 0, 0))
+	if !t.HomeVideoReleased.IsZero() && first {
 		policy.HomeCutoff = t.HomeVideoReleased.Add(-homeReleaseGrace)
 		policy.HomeReleasePending = now.Before(policy.HomeCutoff)
-	} else {
-		// Released normally holds the theatrical date. A premiere can be
-		// the only known screening, or precede a much later cinema release.
-		cinema := t.Released
-		if t.FirstPublicScreening.After(cinema) {
-			cinema = t.FirstPublicScreening
-		}
-		if !cinema.IsZero() && !cinema.Before(now.Add(-recentCinemaWindow)) {
-			// A film that never ran in cinemas, such as one first shown on
-			// TV, has no home release to wait for.
-			policy.AwaitingHomeDate = t.HomeReleaseChecked && t.TheatricalReleaseKnown
-			policy.DatesUnknown = !t.HomeReleaseChecked
-		}
+	} else if !cinema.IsZero() && !cinema.Before(now.Add(-recentCinemaWindow)) {
+		// A film that never ran in cinemas, such as one first shown on
+		// TV, has no home release to wait for.
+		policy.AwaitingHomeDate = t.HomeReleaseChecked && t.TheatricalReleaseKnown
+		policy.DatesUnknown = !t.HomeReleaseChecked
 	}
 	return policy
 }

@@ -620,7 +620,7 @@ func (e *Engine) pageListingRevision(at time.Time, m, shared *userModel) string 
 		chart = shared.version
 	}
 	if shared != nil && shared.first {
-		return at.In(e.loc).Format("2006010215-0700") + ".first"
+		return at.In(e.loc).Format("2006010215-0700") + ".first" + strconv.Itoa(len(shared.rows))
 	}
 	return at.In(e.loc).Format("2006010215-0700") + "." + strconv.FormatUint(version, 36) + "." + strconv.FormatUint(chart, 36)
 }
@@ -947,7 +947,7 @@ func (e *Engine) buildModel(ctx context.Context, user core.User, generic bool) (
 			}
 		}
 	}
-	generate := func(ctx context.Context, b *builder, without []string) ([]*candRow, error) {
+	generate := func(ctx context.Context, b *builder, without []string, soFar func([]*candRow)) ([]*candRow, error) {
 		var rows []*candRow
 		for _, g := range generators {
 			if ctx.Err() != nil {
@@ -961,6 +961,7 @@ func (e *Engine) buildModel(ctx context.Context, user core.User, generic bool) (
 			rows = append(rows, e.runGenerator(g, b)...)
 			b.sourceFailed = b.sourceFailed || stage.Err() != nil
 			cancel()
+			soFar(rows)
 		}
 		return rows, nil
 	}
@@ -970,12 +971,15 @@ func (e *Engine) buildModel(ctx context.Context, user core.User, generic bool) (
 		// Show what the stored titles alone give, and build again with them.
 		first := newBuilder()
 		first.taste, first.stored = b.taste, true
-		rows, err := generate(core.WithLocalResponse(ctx), first, slowGenerators)
+		model := func(rows []*candRow, partial bool) *userModel {
+			return &userModel{librarySource: librarySource, sharedGate: sharedGate, catalogRulesRevision: ruleRevision, user: user, generic: true, taste: b.taste,
+				rows: slices.Clone(rows), fatigue: fatigue, builtAt: start, degraded: true, first: true, partial: partial, rules: modelRules}
+		}
+		rows, err := generate(core.WithLocalResponse(ctx), first, slowGenerators, func(rows []*candRow) { e.offerFirstRows(model(rows, true)) })
 		if err != nil {
 			return nil, err
 		}
-		e.installFirstModel(&userModel{librarySource: librarySource, sharedGate: sharedGate, catalogRulesRevision: ruleRevision, user: user, generic: true, taste: b.taste,
-			rows: rows, fatigue: fatigue, builtAt: start, degraded: true, first: true, rules: modelRules})
+		e.installFirstModel(model(rows, false))
 		if e.opts.Ready != nil {
 			// Until the server listens the catalogue refuses to fetch charts.
 			select {
@@ -985,7 +989,7 @@ func (e *Engine) buildModel(ctx context.Context, user core.User, generic bool) (
 			}
 		}
 	}
-	rows, err := generate(ctx, b, nil)
+	rows, err := generate(ctx, b, nil, func([]*candRow) {})
 	if err != nil {
 		return nil, err
 	}
@@ -1018,10 +1022,8 @@ func (e *Engine) lacksFirstModel() bool {
 // even if it has no rows.
 func (e *Engine) installFirstModel(m *userModel) {
 	e.mu.Lock()
-	installed := e.models[genericID] == nil && slices.ContainsFunc(m.rows, func(row *candRow) bool { return !candRowEmpty(row) })
-	if installed {
-		e.models[genericID] = m
-	}
+	e.firstRows = nil
+	installed := e.serveFirstRows(m)
 	e.firstModelReady.Do(func() { close(e.firstModel) })
 	e.mu.Unlock()
 	if installed {
@@ -1029,19 +1031,47 @@ func (e *Engine) installFirstModel(m *userModel) {
 	}
 }
 
+// offerFirstRows keeps the rows of a first model that is still being built, for
+// pages whose wait ends before it is done.
+func (e *Engine) offerFirstRows(m *userModel) {
+	e.mu.Lock()
+	e.firstRows = m
+	e.mu.Unlock()
+}
+
+// serveFirstRows serves m unless there is something better. e.mu is held.
+func (e *Engine) serveFirstRows(m *userModel) bool {
+	if m == nil || m == e.models[genericID] || !slices.ContainsFunc(m.rows, func(row *candRow) bool { return !candRowEmpty(row) }) {
+		return false
+	}
+	if old := e.models[genericID]; old != nil && !old.partial {
+		return false
+	}
+	e.models[genericID] = m
+	e.log.Debug("personalize: first rows ready", "rows", len(m.rows), "partial", m.partial, "took", e.now().Sub(m.builtAt))
+	return true
+}
+
 // awaitFirstModel lets a page wait for the first shared model there has ever
 // been. Without one it would show two or three rows, and the apps ask for Home
 // again only when it is opened again. All pages share one wait, and none
-// spends more than half of its own time on it.
+// spends more than half of its own time on it. When it ends too early they get
+// the rows that are ready.
 func (e *Engine) awaitFirstModel(ctx context.Context, viewer int64) {
 	if e.opts.FirstModelWait <= 0 {
 		return
 	}
 	e.mu.Lock()
 	if e.models[viewer] != nil || e.models[genericID] != nil {
+		e.serveFirstRows(e.firstRows) // more of them may be ready by now
 		e.mu.Unlock()
 		return
 	}
+	defer func() {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		e.serveFirstRows(e.firstRows)
+	}()
 	now := time.Now()
 	if e.firstModelBy.IsZero() {
 		e.firstModelBy = now.Add(e.opts.FirstModelWait)

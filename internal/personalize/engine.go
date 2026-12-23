@@ -293,9 +293,10 @@ type Engine struct {
 	closed       bool
 	coldDeadline time.Time // non-zero after the first cold-model wait starts
 	// firstModelBy ends the wait for a first model, zero before it begins.
-	// firstModel closes when there is one.
+	// firstModel closes when there is one; firstRows is what a build has of it.
 	firstModelBy    time.Time
 	firstModel      chan struct{}
+	firstRows       *userModel
 	firstModelReady sync.Once
 	models          map[int64]*userModel
 	modelUsed       map[int64]time.Time // last request that read a viewer's model
@@ -851,7 +852,7 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 			shared = e.models[genericID]
 			e.mu.Unlock()
 		}
-		if m == nil || (m.first || shared != nil && shared.first) && !core.KeptHome(ctx) {
+		if m == nil || m.partial || (m.first || shared != nil && shared.first) && !core.KeptHome(ctx) {
 			reportRecommendationPending(ctx)
 		}
 	}
@@ -963,7 +964,7 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 		libraryCandidates: libraryCandidates, layout: layoutVer, stats: int64(stats.revision), owner: ownerVer, cw: progressSig(inprog, wait), nextUp: nextUp.String(),
 		limits: u.MaxContentRating + "|" + fmt.Sprint(u.AllowedLibraries, u.IsOwner) + libraryViewer, intent: intentVer, tuning: tune.key(), exclusions: exclusionSig}
 	if m.first || shared != nil && shared.first {
-		key.limits += "|first" // it has no version of its own
+		key.limits += "|first" + strconv.Itoa(len(m.rows)) // it has no version of its own
 	}
 	if pl.listed[SourceShelf] || pl.listed[KindPluginFacet] {
 		key.pluginCandidates = pluginCandidateMembership(derived)

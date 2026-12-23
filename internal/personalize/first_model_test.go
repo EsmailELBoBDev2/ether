@@ -174,9 +174,46 @@ func TestFirstHomeGivesUpOnASlowModel(t *testing.T) {
 	}
 }
 
+// A page whose wait ends before the first rows are all there gets those that
+// are, and later pages get the rest.
+func TestFirstHomeTakesTheRowsThatAreReady(t *testing.T) {
+	release := holdGenerator(t, KindPopular)
+	h := newHarness(t, func(o *Options) { o.FirstModelWait = time.Millisecond })
+	u := core.User{ID: 9}
+	home := func(kept bool) (rows int, pending bool) {
+		ctx := core.WithHomeWorkPending(context.Background(), func() { pending = true })
+		if kept {
+			ctx = core.WithKeptHome(ctx)
+		}
+		hubs, err := h.e.HomeHubsFor(ctx, &u, hubContext(testNow, core.DeviceTV), 12)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(hubs), pending
+	}
+	home(false)
+	shared := h.e.ensureModel(genericID)
+	for ready := false; !ready; { // the rows before the one that is held
+		h.e.mu.Lock()
+		ready = h.e.firstRows != nil && slices.ContainsFunc(h.e.firstRows.rows, func(row *candRow) bool { return row.kind == KindTopRated })
+		h.e.mu.Unlock()
+	}
+	some, pending := home(false)
+	if _, kept := home(true); some < 2 || !pending || !kept {
+		t.Fatalf("%d rows while the others are built, pending %v, for an app that keeps its list %v", some, pending, kept)
+	}
+	close(release)
+	<-shared.done
+	if all, _ := home(false); all <= some || shared.err != nil {
+		t.Fatalf("%d rows with the whole model, %d before, %v", all, some, shared.err)
+	}
+}
+
 // The start builds the shared model when none was ever stored, and only then.
+// Its first rows do not wait until Ether listens.
 func TestStartBuildsAMissingSharedModel(t *testing.T) {
-	h := newHarness(t, nil)
+	ready := make(chan struct{})
+	h := newHarness(t, func(o *Options) { o.Ready = ready })
 	asked := func(e *Engine) (*flight, bool) {
 		e.ReadAhead(9)
 		e.mu.Lock()
@@ -191,6 +228,8 @@ func TestStartBuildsAMissingSharedModel(t *testing.T) {
 	if !ok {
 		t.Fatal("nobody builds the first shared model")
 	}
+	<-h.e.firstModel
+	close(ready)
 	if building != nil {
 		<-building.done
 	}
@@ -244,7 +283,7 @@ func TestWholeModelInTheMinuteOfTheFirst(t *testing.T) {
 		close(release)
 		<-shared.done
 		showcase, pending := home()
-		if pending || correction && !showcase || strings.HasSuffix(h.e.PageListingRevision(u.ID, testNow), ".first") {
+		if pending || correction && !showcase || strings.Contains(h.e.PageListingRevision(u.ID, testNow), ".first") {
 			t.Errorf("correction %v, whole model in the same minute: showcase %v, pending %v, revision %s", correction, showcase, pending, h.e.PageListingRevision(u.ID, testNow))
 		}
 		h.e.mu.Lock()

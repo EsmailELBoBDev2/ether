@@ -226,8 +226,9 @@ func (e *Engine) readAhead(id int64, a *aheadModel) {
 	a.stamp = stamp
 	if id == genericID && stamp.Revision == 0 {
 		// None was ever stored: a new server, or an update from a release
-		// before these models. Build it while the rest of the server starts.
-		e.ensureModel(genericID)
+		// before these models. Build it while the rest of the server starts;
+		// the queue would hold it until Ether listens.
+		e.scheduleModel(genericID, false, false, false, time.Time{}, true)
 	}
 }
 

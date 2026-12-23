@@ -4197,6 +4197,8 @@ func withTarget(rel core.Release, sreq core.SearchRequest) core.Release {
 		target.FileName, target.BroadcastDate = rel.FileName, broadcastDate
 		if sreq.Season == 0 {
 			target.ShowTitles, target.SpecialTitles = specialShowTitles(sreq), sreq.SpecialTitles
+		} else {
+			target.PackTitles = specialShowTitles(sreq)
 		}
 		target.AbsoluteEpisode = releaseparse.AnimeSearchEpisode(sreq)
 		target.Cour, target.CourEpisode, target.Anime = sreq.Cour, sreq.CourEpisode, sreq.Anime
@@ -4223,6 +4225,8 @@ func withTarget(rel core.Release, sreq core.SearchRequest) core.Release {
 	}
 	if sreq.Season == 0 {
 		target.ShowTitles, target.SpecialTitles = specialShowTitles(sreq), sreq.SpecialTitles
+	} else {
+		target.PackTitles = specialShowTitles(sreq)
 	}
 	if rel.Info.FullSeason || rel.UsenetEpisodePack() {
 		target.PackID = rel.ID

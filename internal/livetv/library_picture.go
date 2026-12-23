@@ -229,6 +229,20 @@ func (s *Service) uhdLibraryPicture(p *libraryPicture, measured transcode.Channe
 	return true
 }
 
+// convertsUHD reports a server whose check decoded and converted a 4K film fast
+// enough for a 4K channel.
+func (s *Service) convertsUHD() bool {
+	source, ok := s.transcoder().(interface {
+		ChannelCapability() (transcode.ChannelCapability, bool)
+	})
+	if !ok {
+		return false
+	}
+	measured, _ := source.ChannelCapability()
+	verdict, _ := measured.Judge("hevc", 2160)
+	return verdict == transcode.ChannelFast
+}
+
 // playsUHDChannel asks the movie decision whether this app plays the 4K
 // picture a channel sends, untouched.
 func (s *Service) playsUHDChannel(caps core.ClientCaps) bool {

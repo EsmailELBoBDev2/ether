@@ -33,6 +33,10 @@ const broadcastStall = 1500 * time.Millisecond
 // broadcastMostLate is how far a 4K title may run behind the schedule.
 const broadcastMostLate = 10 * time.Second
 
+// reducedMostLate is the same for a 4K copy shown at 1080p. The graphics card
+// is usually busy then: a copy that keeps falling behind gives way sooner.
+const reducedMostLate = 5 * time.Second
+
 // broadcastStallReport is a pipeline delay worth naming in the log: a
 // quarter of the client's margin at 2 s segments.
 const broadcastStallReport = 250 * time.Millisecond
@@ -134,7 +138,7 @@ type broadcastInput struct {
 	wallStart               time.Time
 	parkedDuration          atomic.Int64
 	fpsNum, fpsDen          int
-	shifts                  bool          // a late picture moves this input's clock
+	mostLate                time.Duration // a late picture moves this input's clock, up to this
 	shifted                 time.Duration // by this much so far
 	overlays                *programmeOverlays
 	started                 time.Time
@@ -238,7 +242,7 @@ func (i *broadcastInput) run(plan broadcastPlan) {
 				// A 4K decoder is hardly faster than the film. Dropping pictures
 				// until it is on time again would stop the film for seconds, so
 				// the film goes on where it is, a little behind the schedule.
-				if !i.shifts || i.shifted+late > broadcastMostLate {
+				if i.shifted+late > i.mostLate {
 					frame.ReleaseVideo()
 					continue
 				}
@@ -2241,7 +2245,12 @@ func newSharedBroadcastInput(parent context.Context, plan broadcastPlan, d trans
 		input.wallStart = decoder.wallStart
 		input.fpsNum = decoder.format.FPSNum
 		input.fpsDen = decoder.format.FPSDen
-		input.shifts = plan.mediaKey != 0 && format.LargePicture()
+		switch {
+		case plan.mediaKey != 0 && format.LargePicture():
+			input.mostLate = broadcastMostLate
+		case decoder.reducedUHD:
+			input.mostLate = reducedMostLate
+		}
 	}
 	return input
 }

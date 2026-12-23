@@ -31,6 +31,7 @@ type programmeSourceResult struct {
 	info       core.MediaInfo
 	sourceWall time.Time
 	offset     time.Duration
+	reducedUHD bool // a 4K copy on a smaller channel
 	err        error
 }
 
@@ -300,6 +301,9 @@ settled:
 			r.close()
 		}()
 	}
+	if winner == nil && !pinned {
+		winner = p.openReducedUHD(parent, c, programme, plan, plannedAt)
+	}
 	if winner == nil {
 		return nil, nil, last
 	}
@@ -322,6 +326,56 @@ func (p *scheduleBroadcastPlanner) preloadCaps() core.ClientCaps {
 		caps.BroadcastSourceMaxHeight = 2160
 	}
 	return caps
+}
+
+// openReducedUHD opens the title's 4K copy for a smaller channel, when no other
+// copy could be opened: a channel that found no room for a 4K picture still
+// shows a film that exists only in 4K. Only a server that can play 4K channels
+// does this. nil means that there is no such copy, or that it already failed.
+func (p *scheduleBroadcastPlanner) openReducedUHD(parent context.Context, c Channel, programme Programme, plan broadcastPlan, plannedAt []time.Time) *programmeSourceResult {
+	if p.format.Height > 1080 || programme.Item.Key == 0 || parent.Err() != nil || !p.s.convertsUHD() {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(parent, programmeSourceDeadline)
+	defer cancel()
+	caps := p.preloadCaps()
+	caps.BroadcastSourceMaxHeight = 2160
+	id, ok := p.readyUHDCopy(ctx, c, programme, caps)
+	if !ok {
+		return nil
+	}
+	p.sourceMu.Lock()
+	state := p.sourceStateLocked(plan.id)
+	now := p.s.o.Now()
+	if now.Sub(state.reducedSince) >= uhdCopyAgain {
+		state.reducedSince, state.reducedOpens = now, 0
+	}
+	state.reducedOpens++
+	tooOften := state.reducedOpens > 2 // once more after a mishap, then not for a while
+	p.sourceMu.Unlock()
+	if tooOften {
+		return nil
+	}
+	caps.BroadcastReadyRelease = id
+	result := p.openProgrammeCandidate(ctx, parent, c, programme, programme, plan, plannedAt, caps, false)
+	if result.err != nil {
+		p.broadcastLogger().Info("4K copy not used for a smaller channel", "programme", programme.ID, "reason", result.err)
+		return nil
+	}
+	result.reducedUHD = true
+	p.broadcastLogger().Info("smaller channel shows the 4K copy, the only one there is", "programme", programme.ID, "release", id, "height", p.format.Height)
+	return &result
+}
+
+// readyUHDCopy is the title's 4K copy that is known to be ready. It never searches.
+func (p *scheduleBroadcastPlanner) readyUHDCopy(ctx context.Context, c Channel, programme Programme, caps core.ClientCaps) (string, bool) {
+	ready, ok := p.s.o.Playback.(interface {
+		ChannelReadyRelease(context.Context, *core.User, core.RatingKey, core.ClientCaps) (string, bool)
+	})
+	if !ok || !p.s.allowed(ctx, &p.user, c, &programme) {
+		return "", false
+	}
+	return ready.ChannelReadyRelease(ctx, &p.user, programme.Item.Key, caps)
 }
 
 // openBestCopy opens an upcoming programme's best copy, chosen as for a movie
@@ -360,10 +414,7 @@ func (p *scheduleBroadcastPlanner) openBestCopy(parent context.Context, c Channe
 // result is nil when there is nothing to wait for. A copy that failed is
 // opened once more at once, reported by again: it may be the only one there is.
 func (p *scheduleBroadcastPlanner) openReadyUHD(ctx, parent context.Context, c Channel, programme Programme, plan broadcastPlan, plannedAt []time.Time, skip bool) (result <-chan programmeSourceResult, again bool) {
-	ready, ok := p.s.o.Playback.(interface {
-		ChannelReadyRelease(context.Context, *core.User, core.RatingKey, core.ClientCaps) (string, bool)
-	})
-	if !ok || skip || p.format.Height <= 1080 {
+	if skip || p.format.Height <= 1080 {
 		return nil, false
 	}
 	p.sourceMu.Lock()
@@ -381,10 +432,7 @@ func (p *scheduleBroadcastPlanner) openReadyUHD(ctx, parent context.Context, c C
 	out := make(chan programmeSourceResult, 1)
 	go func() {
 		caps := p.preloadCaps()
-		id, ok := "", p.s.allowed(ctx, &p.user, c, &programme)
-		if ok {
-			id, ok = ready.ChannelReadyRelease(ctx, &p.user, programme.Item.Key, caps)
-		}
+		id, ok := p.readyUHDCopy(ctx, c, programme, caps)
 		if !ok {
 			out <- programmeSourceResult{err: core.ErrNotAvailable}
 			return
@@ -416,13 +464,15 @@ func (p *scheduleBroadcastPlanner) airProgrammeSource(parent context.Context, c 
 	d := &overlayDecoder{source: programmeTiming{
 		duration: duration, estimated: winner.info.DurationEstimated, offset: winner.offset,
 		sourceOffset: winner.candidate.sourceOffset,
-	}, policy: p.s.programmePolicy(parent, winner.candidate), Decoder: winner.decoder, wallStart: winner.sourceWall, format: p.format, overlays: p.prepareProgrammeOverlays(parent, programme, winner.info.Chapters)}
+	}, policy: p.s.programmePolicy(parent, winner.candidate), Decoder: winner.decoder, wallStart: winner.sourceWall, format: p.format, reducedUHD: winner.reducedUHD, overlays: p.prepareProgrammeOverlays(parent, programme, winner.info.Chapters)}
 	return d, winner.release, nil
 }
 
 // startProgrammeDecoder opens a source up to its first picture. A 4K channel
 // decodes and converts on the graphics card; if that does not work for this
 // file it uses the processor, and then, for an SDR file, the ordinary decoder.
+// A 4K copy on a smaller channel is converted the same way or not at all: the
+// server is busy then.
 func (p *scheduleBroadcastPlanner) startProgrammeDecoder(ctx, life context.Context, request transcode.DecoderRequest) (transcode.Decoder, transcode.RawFrame, error) {
 	open := func(request transcode.DecoderRequest) (transcode.Decoder, transcode.RawFrame, error) {
 		decoder, err := p.runner.StartDecoder(life, request)
@@ -582,7 +632,7 @@ func (p *scheduleBroadcastPlanner) openProgrammeCandidate(ctx, parent context.Co
 	}
 	audio := p.s.programmeAudioTrack(ctx, &p.user, info, candidate.Item.Key)
 	var first transcode.RawFrame
-	result.decoder, first, result.err = p.startProgrammeDecoder(ctx, life, transcode.DecoderRequest{SessionID: group + "-" + candidate.ID + "-" + strconv.FormatUint(uint64(candidate.Item.Key), 10), InputURL: input, Offset: trim, Seeked: seeked, Format: p.format, AudioIndex: audio, InputVideo: info.Video()})
+	result.decoder, first, result.err = p.startProgrammeDecoder(ctx, life, transcode.DecoderRequest{SessionID: group + "-" + candidate.ID + "-" + strconv.FormatUint(uint64(candidate.Item.Key), 10), InputURL: input, Offset: trim, Seeked: seeked, Format: p.format, AudioIndex: audio, InputVideo: info.Video(), Convert: p.format.Height <= 1080 && caps.OpensReadyUHDChannelSource()})
 	if result.err != nil {
 		return
 	}

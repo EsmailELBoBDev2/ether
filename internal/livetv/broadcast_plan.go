@@ -20,6 +20,8 @@ type programmeSourceState struct {
 	release       string
 	reopenedAt    time.Time // when a failed 4K copy was last opened again at once
 	tryAgainAfter time.Time // earliest time for one more try after every copy failed
+	reducedSince  time.Time // when a smaller channel first opened the 4K copy
+	reducedOpens  int       // how often since then
 }
 
 // scheduleBroadcastPlanner snapshots the channel recipe and owns bounded

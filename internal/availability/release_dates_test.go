@@ -65,14 +65,16 @@ func TestUpgradeKeepsFilmsWithUnreadDates(t *testing.T) {
 	now := time.Now().Unix()
 	const day = 86400
 	for _, film := range []struct {
-		key, home                   int64
+		key, home, cinema           int64
 		checked, theatrical, stored int
 	}{
-		{key: 1, stored: 0},                                               // never read
-		{key: 2, stored: 1, checked: 1, theatrical: 1},                    // in cinemas
-		{key: 3, stored: 1, checked: 1, theatrical: 0},                    // only on TV
-		{key: 4, stored: 1, checked: 1, theatrical: 1, home: now + 2*day}, // out in two days
-		{key: 5, stored: 1, checked: 1, theatrical: 1, home: now + 9*day}, // out later
+		{key: 1, stored: 0},                                                                         // never read
+		{key: 2, stored: 1, checked: 1, theatrical: 1},                                              // in cinemas
+		{key: 3, stored: 1, checked: 1, theatrical: 0},                                              // only on TV
+		{key: 4, stored: 1, checked: 1, theatrical: 1, home: now + 2*day},                           // out in two days
+		{key: 5, stored: 1, checked: 1, theatrical: 1, home: now + 9*day},                           // out later
+		{key: 6, stored: 1, checked: 1, theatrical: 1, home: now + 90*day, cinema: now - 15000*day}, // a new edition of an old film
+		{key: 7, stored: 1, checked: 1, theatrical: 1, home: now + 9*day, cinema: now - 200*day},    // out later, no new edition
 	} {
 		exec := func(query string, args ...any) {
 			t.Helper()
@@ -81,7 +83,10 @@ func TestUpgradeKeepsFilmsWithUnreadDates(t *testing.T) {
 			}
 		}
 		key := int64(core.MovieKey(film.key))
-		exec(`INSERT INTO catalog_titles(key,type,title,released_ts) VALUES(?,'movie','Film',?)`, key, now-7*day)
+		if film.cinema == 0 {
+			film.cinema = now - 7*day
+		}
+		exec(`INSERT INTO catalog_titles(key,type,title,released_ts) VALUES(?,'movie','Film',?)`, key, film.cinema)
 		if film.stored == 1 {
 			exec(`INSERT INTO catalog_home_release(key,checked,theatrical) VALUES(?,?,?)`, key, film.checked, film.theatrical)
 		}
@@ -100,7 +105,7 @@ func TestUpgradeKeepsFilmsWithUnreadDates(t *testing.T) {
 	if _, _, err := moviePublicationChunk(d)(ctx, tx, ""); err != nil {
 		t.Fatal(err)
 	}
-	for film, open := range map[int64]bool{1: true, 2: false, 3: true, 4: true, 5: false} {
+	for film, open := range map[int64]bool{1: true, 2: false, 3: true, 4: true, 5: false, 6: true, 7: false} {
 		key := int64(core.MovieKey(film))
 		var gates, marks int
 		if err := tx.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM availability_gate WHERE rating_key=?),(SELECT COUNT(*) FROM catalog_home_release_sources WHERE key=?)`, key, key).Scan(&gates, &marks); err != nil {

@@ -40,15 +40,25 @@ func moviePublicationChunk(d store.Dialect) store.BackfillChunk {
 
 // pendingMoviesSQL is the movies, of the catalogue titles t that match
 // where, still awaiting their home release. checked=0 marks a recent movie
-// whose release dates were never read: nothing speaks against its copies.
+// whose release dates were never read: nothing speaks against its copies. A
+// home date more than a year after the cinema date is a new edition's, as in
+// releasepolicy.MoviePublicationFor.
 func pendingMoviesSQL(d store.Dialect, where string) string {
 	now := "(" + store.ClockMillisSQL(d) + ")/1000"
-	return `WITH movie_dates AS (
+	return `WITH known_dates AS (
  SELECT t.key,t.released_ts,COALESCE(h.checked,0) AS checked,COALESCE(h.theatrical,-1) AS theatrical,
  COALESCE((SELECT MIN(released_ts) FROM catalog_home_release_dates WHERE key=t.key AND kind BETWEEN 1 AND 3),0) AS cinema,
  COALESCE((SELECT MIN(released_ts) FROM catalog_home_release_dates WHERE key=t.key AND kind IN (4,5)),
  CASE WHEN h.theatrical=-1 AND NOT EXISTS (SELECT 1 FROM catalog_home_release_dates WHERE key=t.key) THEN h.earliest_ts ELSE 0 END) AS home
  FROM catalog_titles t LEFT JOIN catalog_home_release h ON h.key=t.key WHERE t.type='movie' AND ` + where + `
+ ), cinema_dates AS (
+ SELECT key,released_ts,checked,theatrical,cinema,home,
+ CASE WHEN released_ts=0 OR (cinema<>0 AND cinema>released_ts) THEN cinema ELSE released_ts END AS in_cinemas
+ FROM known_dates
+ ), movie_dates AS (
+ SELECT key,released_ts,checked,theatrical,cinema,
+ CASE WHEN in_cinemas<>0 AND home>in_cinemas+31622400 THEN 0 ELSE home END AS home
+ FROM cinema_dates
  ), pending_movies AS (
  SELECT key,checked FROM movie_dates WHERE home>(` + now + `)+259200
  OR (home=0 AND (checked=0 OR theatrical=1) AND ((released_ts<>0 AND released_ts>=(` + now + `)-2592000) OR (cinema<>0 AND cinema>=(` + now + `)-2592000)))

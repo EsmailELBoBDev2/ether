@@ -297,6 +297,7 @@ type App struct {
 	arrMu          sync.Mutex
 	arrDownloads   *arrdownload.Service
 	arrSweeps      map[string]*arrCataloguePass // guarded by arrMu
+	arrStatesTried map[string]time.Time         // guarded by arrMu
 	arrEvents      chan queuedArrEvent
 	catalogueWake  chan struct{}
 	prowlarrMu     sync.Mutex

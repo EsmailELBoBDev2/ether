@@ -834,8 +834,13 @@ func (i *instance) browseRoutes() error {
 			if sources != nil {
 				i.completeDetailSources(r, dto, sourceDetail, sources)
 				dto["MediaSources"] = sources
-				if i.protocol == "jellyfin" {
-					dto["EnableMediaSourceDisplay"] = len(sources) > 1
+				if i.protocol == "jellyfin" && len(sources) > 0 {
+					// Jellyfin sends true for every library file, and its web and
+					// mobile apps hide the video, audio and subtitle lines without
+					// it. One version whose tracks are still a guess shows none.
+					first, _ := sources[0].(map[string]any)
+					dto["EnableMediaSourceDisplay"] = len(sources) > 1 || first["SupportsProbing"] == true ||
+						len(sourceDetail.Tracks) > 0 && !sourceDetail.TracksEstimated
 				}
 			}
 		}

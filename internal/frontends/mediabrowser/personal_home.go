@@ -132,12 +132,18 @@ type personalCredit struct {
 	recommendations bool
 }
 
+// personalLoad is a running load of a viewer's shelves.
+type personalLoad struct {
+	done chan struct{}
+	turn frontend.HomeTurn
+}
+
 type personalIdentityCache struct {
 	mu       sync.Mutex
 	items    map[string]personalIdentitySlot
 	saved    map[string][]personalShelf
 	loaded   map[string]personalIdentitySlot
-	inflight map[string]chan struct{}
+	inflight map[string]*personalLoad
 	// abandoned marks loads a reader stopped waiting for and answered
 	// without; their completion is a settle event for that answer.
 	abandoned    map[string]bool
@@ -217,24 +223,26 @@ func (i *instance) personalShelvesWithWait(r *http.Request, v *frontend.Viewer, 
 	slot, ok := i.personal.items[key]
 	saved := i.personal.saved[personalSavedKey(string(i.protocol), v.ID, cfg)]
 	fresh := ok && time.Since(slot.at) < personalIdentityTTL && slot.gen == gen
-	var done <-chan struct{}
+	var load *personalLoad
 	if !fresh && !i.personalLoadPendingLocked(key, gen) {
-		done = i.fillPersonalShelvesLocked(key, gen, cfg, v, dev)
+		load = i.fillPersonalShelvesLocked(key, gen, cfg, v, dev)
 	}
 	i.personal.mu.Unlock()
 	if !ok && len(saved) == 0 {
 		saved = i.readPersonalIdentities(r.Context(), v.ID, cfg)
 	}
-	if done != nil && wait > 0 && len(slot.shelves) == 0 && len(saved) == 0 {
+	if load != nil && wait > 0 && len(slot.shelves) == 0 && len(saved) == 0 {
 		ctx, cancel := context.WithTimeout(r.Context(), wait)
 		defer cancel()
+		left := load.turn.Awaited()
 		select {
-		case <-done:
+		case <-load.done:
 			i.personal.mu.Lock()
 			slot, ok = i.personal.items[key]
 			saved = i.personal.saved[personalSavedKey(string(i.protocol), v.ID, cfg)]
 			i.personal.mu.Unlock()
 		case <-ctx.Done():
+			left(r.Context())
 		}
 	}
 	if ok {
@@ -255,16 +263,17 @@ func (i *instance) personalLoadPendingLocked(key string, gen personalHomeStamp) 
 
 // fillPersonalShelvesLocked joins or registers a load while the caller still
 // holds personal.mu from checking the cache.
-func (i *instance) fillPersonalShelvesLocked(key string, gen personalHomeStamp, cfg personalHomeConfig, v *frontend.Viewer, dev frontend.Device) <-chan struct{} {
-	if done := i.personal.inflight[key]; done != nil {
-		return done
+func (i *instance) fillPersonalShelvesLocked(key string, gen personalHomeStamp, cfg personalHomeConfig, v *frontend.Viewer, dev frontend.Device) *personalLoad {
+	if load := i.personal.inflight[key]; load != nil {
+		return load
 	}
 	if i.personal.inflight == nil {
-		i.personal.inflight = map[string]chan struct{}{}
+		i.personal.inflight = map[string]*personalLoad{}
 	}
 	viewer := *v
 	done := make(chan struct{})
-	i.personal.inflight[key] = done
+	load := &personalLoad{done: done}
+	i.personal.inflight[key] = load
 	if !i.startBackground(func(parent context.Context) {
 		var releaseWaiters sync.Once
 		finished := func() {
@@ -276,7 +285,7 @@ func (i *instance) fillPersonalShelvesLocked(key string, gen personalHomeStamp, 
 			})
 		}
 		defer finished()
-		ctx, finishBuild, admitted := frontend.StartHomeBuild(parent, func(stage string) {
+		ctx, finishBuild, admitted := frontend.StartHomeBuild(parent, &load.turn, func(stage string) {
 			if i.host.Log != nil {
 				i.host.Log.Warn("Personal shelves took too long to load", "protocol", i.protocol, "stage", stage)
 			}
@@ -342,7 +351,7 @@ func (i *instance) fillPersonalShelvesLocked(key string, gen personalHomeStamp, 
 		delete(i.personal.inflight, key)
 		close(done)
 	}
-	return done
+	return load
 }
 
 // InvalidatePersonalHome makes the next client request refresh the shelf list.
@@ -1138,7 +1147,8 @@ func (i *instance) loadedPersonalShelvesWithin(ctx context.Context, v *frontend.
 		i.personal.mu.Unlock()
 		return cloneLoaded(slot.shelves)
 	}
-	done := i.fillPersonalShelvesLocked(key, gen, cfg, v, dev)
+	load := i.fillPersonalShelvesLocked(key, gen, cfg, v, dev)
+	done := load.done
 	i.personal.mu.Unlock()
 	if ok && slot.gen == gen {
 		return cloneLoaded(slot.shelves)
@@ -1148,7 +1158,7 @@ func (i *instance) loadedPersonalShelvesWithin(ctx context.Context, v *frontend.
 		waitCtx, cancel = context.WithTimeout(ctx, wait)
 	}
 	defer cancel()
-	frontend.WaitForHomeBuild(ctx, func() {
+	frontend.WaitForHomeBuild(ctx, &load.turn, func() {
 		select {
 		case <-done:
 		case <-waitCtx.Done():
@@ -1165,7 +1175,7 @@ func (i *instance) loadedPersonalShelvesWithin(ctx context.Context, v *frontend.
 		}
 	default:
 		i.personal.mu.Lock()
-		if i.personal.inflight[key] == done {
+		if i.personal.inflight[key] == load {
 			if i.personal.abandoned == nil {
 				i.personal.abandoned = map[string]bool{}
 			}

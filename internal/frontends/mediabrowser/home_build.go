@@ -42,6 +42,7 @@ type mediaHomeStamp struct {
 type mediaHomeFlight struct {
 	cancel  context.CancelFunc
 	updated chan struct{}
+	turn    frontend.HomeTurn
 }
 
 type mediaHomePage struct {
@@ -182,6 +183,8 @@ func (i *instance) homeRoute(next http.HandlerFunc, latest bool) http.HandlerFun
 		cutoff, stop := frontend.HomeResponseCutoff(r.Context())
 		defer stop()
 		expired := false
+		var joined *mediaHomeFlight
+		var left func(context.Context)
 		for {
 			c.mu.Lock()
 			if e.page == nil && !expired && (started == nil || *started != e.hard) {
@@ -219,15 +222,22 @@ func (i *instance) homeRoute(next http.HandlerFunc, latest bool) http.HandlerFun
 				frontend.PublishHomePartial(r.Context(), body)
 			}
 			if updated != nil && !expired {
+				if flight != joined {
+					joined, left = flight, flight.turn.Awaited()
+				}
 				select {
 				case <-updated:
-					continue
 				case <-cutoff:
 					expired = true
-					continue
 				case <-r.Context().Done():
-					return
 				}
+				if r.Context().Err() != nil {
+					left(r.Context())
+					if !expired {
+						return
+					}
+				}
+				continue
 			}
 			i.writePendingMediaHome(w, r, body, latest)
 			return
@@ -294,10 +304,10 @@ func (i *instance) buildMediaHome(parent context.Context, r *http.Request, next 
 		// A personal folder's page waits for the shelf build here. Waiting with
 		// a slot taken could leave the shelf build without one.
 		if v, _, err := i.viewer(r); err == nil && v != nil {
-			i.personalByNumber(r, v, number)
+			i.personalByNumber(r.WithContext(frontend.WithHomeTurn(r.Context(), &f.turn)), v, number)
 		}
 	}
-	ctx, finish, ok := frontend.StartHomeBuild(parent, func(row string) {
+	ctx, finish, ok := frontend.StartHomeBuild(parent, &f.turn, func(row string) {
 		if i.host.Log != nil {
 			i.host.Log.Warn("Home took too long to build", "protocol", i.protocol, "route", r.URL.Path, "row", row, "problem", "home-build-timeout")
 		}

@@ -290,7 +290,9 @@ func (c *Catalog) startHydration(ctx context.Context, refreshKey string, block b
 	if !block || noReadWait(ctx) {
 		// Nobody waits for this refresh, so its catalogue writes take their
 		// turn behind every writer a request or a playback is waiting on.
-		bg = store.WithSQLiteBackgroundWriter(store.WithBackgroundDB(bg))
+		// On PostgreSQL they stay out of the background pool: a page asks for
+		// the result again, and long jobs can hold that pool for minutes.
+		bg = store.WithSQLiteBackgroundWriter(bg)
 	}
 	go func() {
 		defer c.background.Done()
@@ -406,7 +408,7 @@ func (c *Catalog) waitColdSeasonLoad(ctx context.Context, showID int64, joinDisc
 		c.coldSeasonLoads[showID] = job
 		loadCtx := ctx
 		if core.ColdPublicationWait(ctx) <= 0 || noReadWait(ctx) {
-			loadCtx = store.WithBackgroundDB(ctx)
+			loadCtx = store.WithSQLiteBackgroundWriter(ctx)
 		}
 		worker, cancel := c.publicationLifecycleContext(loadCtx)
 		worker = context.WithValue(worker, waitBudgetKey{}, struct{}{})
@@ -542,7 +544,7 @@ func (c *Catalog) loadSeasonsLater(ctx context.Context, showID int64, seasons []
 	job := &hydration{done: make(chan struct{})}
 	c.seasonLoading[showID] = job
 	c.hydrateMu.Unlock()
-	bg, cancel := c.publicationLifecycleContext(store.WithBackgroundDB(ctx))
+	bg, cancel := c.publicationLifecycleContext(store.WithSQLiteBackgroundWriter(ctx))
 	go func() {
 		defer c.background.Done()
 		defer cancel()

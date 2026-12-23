@@ -375,7 +375,7 @@ func (c *Catalog) loadOrderedSeasonsLater(ctx context.Context, show *core.Title,
 	if len(pending) == 0 {
 		return nil
 	}
-	job := c.startOrderedSeasonLoad(store.WithBackgroundDB(ctx), show, order, pending)
+	job := c.startOrderedSeasonLoad(store.WithSQLiteBackgroundWriter(ctx), show, order, pending)
 	for _, season := range pending {
 		if season.fetched <= 0 {
 			if job == nil {
@@ -472,7 +472,7 @@ func (c *Catalog) waitOrderedSeasons(ctx context.Context, show *core.Title, orde
 	}
 	loadCtx := ctx
 	if !cold || core.ColdPublicationWait(ctx) <= 0 || noReadWait(ctx) {
-		loadCtx = store.WithBackgroundDB(ctx)
+		loadCtx = store.WithSQLiteBackgroundWriter(ctx)
 	}
 	job := c.startOrderedSeasonLoad(loadCtx, show, order, pending)
 	if err := ctx.Err(); err != nil {

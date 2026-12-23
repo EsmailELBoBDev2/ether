@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"time"
 )
@@ -117,6 +118,17 @@ type ReleaseTarget struct {
 	// Anime marks an anime request: its "Part N" files are read as counted
 	// within the cour unless its cour mapping says otherwise (additive).
 	Anime bool `json:"anime,omitempty"`
+}
+
+// SameFile reports whether t and o ask for the same file. PackTitles are left
+// out: they can become known between a title's preparation and its Play.
+func (t *ReleaseTarget) SameFile(o *ReleaseTarget) bool {
+	if t == nil || o == nil {
+		return t == o
+	}
+	a, b := *t, *o
+	a.PackTitles, b.PackTitles = nil, nil
+	return reflect.DeepEqual(a, b)
 }
 
 // ErrWrongContent is a request-specific release mismatch, never an account

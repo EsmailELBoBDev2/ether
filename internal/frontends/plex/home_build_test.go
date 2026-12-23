@@ -23,7 +23,7 @@ import (
 // which takes takes.
 type homeBuildFixture struct {
 	srv      *Server
-	mu       sync.Mutex // guards rev, which a running build reads at its end
+	mu       sync.Mutex // guards rev and fresh, which a running build reads at its end
 	rev      experience.HomeRevision
 	fresh    frontend.PageFreshness
 	takes    time.Duration
@@ -46,7 +46,11 @@ func newHomeBuildFixture(t *testing.T) *homeBuildFixture {
 	})
 	h.srv = f.srv
 	h.srv.mutateHost(func(host *frontend.Host) {
-		host.PageFreshness = func() frontend.PageFreshness { return h.fresh }
+		host.PageFreshness = func() frontend.PageFreshness {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			return h.fresh
+		}
 		host.StrictViewer = func(*frontend.User) bool { return h.strict }
 		host.BeginPageBuild = func() func() { h.building.Add(1); return func() { h.building.Add(-1) } }
 	})
@@ -207,7 +211,11 @@ func TestHomeOfAViewerWithLimitsEndsWhileTitlesChange(t *testing.T) {
 			}
 			// A change of their own rights still makes the build useless.
 			h.during = nil
-			time.AfterFunc(time.Second, func() { h.fresh.Grants++ })
+			time.AfterFunc(time.Second, func() {
+				h.mu.Lock()
+				defer h.mu.Unlock()
+				h.fresh.Grants++
+			})
 			if got, _ := h.get(t, 15*time.Second); got != 5 {
 				t.Errorf("%s: got build %d after their rights changed, want 5", user.Username, got)
 			}

@@ -458,6 +458,9 @@ func (m *Manager) raceInitialAlternates(openCtx context.Context, s *session, pro
 				result.interrupted = rctx.Err() != nil
 				results <- result
 			}
+			if n := core.PlayDownloads(rctx); n != nil && alt.Protocol == core.ProtocolUsenet && len(verifiedAlternate(rctx, alt)) == 0 {
+				n.Add(1)
+			}
 			fetchCtx, cancelFetch := coldAlternateFetchContext(rctx, s, alt, hasNext)
 			nzb, err := m.fetchAlternate(fetchCtx, alt, m.deps.FetchNZB)
 			cancelFetch()

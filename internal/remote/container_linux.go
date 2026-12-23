@@ -9,6 +9,7 @@ import (
 const (
 	iflaLinkInfo = 18
 	iflaInfoKind = 1
+	nlaFlags     = 0xC000 // the kernel may mark nested or big-endian values
 )
 
 // containerInterfaces names the interfaces that are one end of a virtual cable
@@ -35,7 +36,7 @@ func containerInterfaces() map[string]bool {
 		}
 		var name, kind string
 		for _, attr := range attrs {
-			switch attr.Attr.Type {
+			switch attr.Attr.Type &^ nlaFlags {
 			case syscall.IFLA_IFNAME:
 				name = strings.TrimRight(string(attr.Value), "\x00")
 			case iflaLinkInfo:
@@ -56,7 +57,7 @@ func linkKind(b []byte) string {
 		if size < syscall.SizeofRtAttr || size > len(b) {
 			return ""
 		}
-		if binary.NativeEndian.Uint16(b[2:]) == iflaInfoKind {
+		if binary.NativeEndian.Uint16(b[2:])&^nlaFlags == iflaInfoKind {
 			return strings.TrimRight(string(b[syscall.SizeofRtAttr:size]), "\x00")
 		}
 		b = b[min((size+3)&^3, len(b)):]

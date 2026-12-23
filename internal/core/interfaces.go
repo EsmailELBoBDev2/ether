@@ -1231,7 +1231,8 @@ type CompressedZipMemberSource interface {
 	CompressedZipMember() (name string, method uint16, uncompressedSize int64, expectedCRC32 uint32)
 }
 
-// NZBProbeOpener opens an NZB at background priority for bounded metadata reads.
+// NZBProbeOpener opens an NZB at background priority for bounded metadata
+// reads, or ahead of background work when a viewer waits (WithAwaitedProbe).
 type NZBProbeOpener interface {
 	OpenForProbe(ctx context.Context, releaseID string, nzbData []byte) (MediaSource, error)
 }

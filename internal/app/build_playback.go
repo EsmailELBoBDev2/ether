@@ -371,18 +371,27 @@ func (a *App) buildEncoder(ctx context.Context, cfg config.Config) error {
 			tcPtr.Store(tc)
 			a.transcoder = tc
 			a.closers = append(a.closers, a.shutdownCloser("transcodes and FFmpeg", "plays", func() { _ = tc.Close() }))
-			// Validate saved hardware once the server listens. Playback uses
-			// the saved result or the software route while the worker checks it.
-			go func() {
-				if a.listening.wait(ctx) {
-					tc.StartHardwareDetection()
-					tc.StartChannelCheck(ctx, transcode.CapabilityCachePath(dataDir, "channel-capability.json"))
-				}
-			}()
 		}
 	}
 
 	return nil
+}
+
+// startHardwareChecks validates saved hardware once the server listens. Playback
+// uses the saved result or the software route while the worker checks it. The
+// checks ask who is playing, so the App must be complete: one that is not started
+// through Serve counts as listening from the beginning.
+func (a *App) startHardwareChecks(ctx context.Context) {
+	tc := a.transcoder
+	if tc == nil {
+		return
+	}
+	go func() {
+		if a.listening.wait(ctx) {
+			tc.StartHardwareDetection()
+			tc.StartChannelCheck(ctx, transcode.CapabilityCachePath(a.opts.DataDir, "channel-capability.json"))
+		}
+	}()
 }
 
 func (a *App) activeTranscoder() core.Transcoder {

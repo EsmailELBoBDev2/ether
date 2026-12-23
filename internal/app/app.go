@@ -977,6 +977,7 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 			if err := a.buildLiveTVRole(ctx, cfg); err != nil {
 				return nil, err
 			}
+			a.startHardwareChecks(ctx)
 			started = true
 			return a, nil
 		}
@@ -1127,7 +1128,7 @@ func (a *App) build(ctx context.Context, cfg config.Config) error {
 			return err
 		}
 	}
-
+	a.startHardwareChecks(ctx)
 	return nil
 }
 

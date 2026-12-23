@@ -58,7 +58,8 @@ func TestFoundCopiesReadTheFilmsDatesFirst(t *testing.T) {
 }
 
 // Updating from v0.4.1 closes only films known to run in cinemas. A film whose
-// dates were never read plays as before, but is not marked as out at home.
+// dates were never read plays as before and keeps an earlier mark that it is out
+// at home, but gets no new one.
 func TestUpgradeKeepsFilmsWithUnreadDates(t *testing.T) {
 	ctx, db := t.Context(), store.OpenTest(t)
 	now := time.Now().Unix()
@@ -87,6 +88,7 @@ func TestUpgradeKeepsFilmsWithUnreadDates(t *testing.T) {
 		if film.home != 0 {
 			exec(`INSERT INTO catalog_home_release_dates(key,country,kind,released_ts) VALUES(?,'US',4,?)`, key, film.home)
 		}
+		exec(`INSERT INTO catalog_home_release_sources(key) VALUES(?)`, key)
 		exec(`INSERT INTO availability_gate(policy,rating_key,first_playable_at,updated_at,closed) VALUES('p',?,?,?,0)`, key, now, now)
 	}
 	tx, err := db.BeginTx(ctx, nil)
@@ -100,13 +102,16 @@ func TestUpgradeKeepsFilmsWithUnreadDates(t *testing.T) {
 	}
 	for film, open := range map[int64]bool{1: true, 2: false, 3: true, 4: true, 5: false} {
 		key := int64(core.MovieKey(film))
-		var gates int
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM availability_gate WHERE rating_key=?`, key).Scan(&gates); err != nil {
+		var gates, marks int
+		if err := tx.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM availability_gate WHERE rating_key=?),(SELECT COUNT(*) FROM catalog_home_release_sources WHERE key=?)`, key, key).Scan(&gates, &marks); err != nil {
 			t.Fatal(err)
 		}
 		kept, err := withoutPendingMovies(ctx, tx, d, []int64{key})
 		if err != nil {
 			t.Fatal(err)
+		}
+		if (marks == 1) != open {
+			t.Errorf("film %d: earlier home copy mark kept=%v, want %v", film, marks == 1, open)
 		}
 		if marked := open && film != 1; (gates == 1) != open || (len(kept) == 1) != marked {
 			t.Errorf("film %d: open=%v marked=%v, want %v and %v", film, gates == 1, len(kept) == 1, open, marked)

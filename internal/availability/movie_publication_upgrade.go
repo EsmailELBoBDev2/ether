@@ -65,8 +65,8 @@ func recheckMoviePublication(d store.Dialect, where string) []string {
 	return []string{
 		pending + `DELETE FROM availability_gate WHERE closed=0 AND rating_key IN (SELECT key FROM pending_movies WHERE checked=1)`,
 		pending + `UPDATE catalog_section_hub_revision SET generation=generation+1,visibility=visibility+1
- WHERE media='movie' AND EXISTS (SELECT 1 FROM catalog_home_release_sources WHERE key IN (SELECT key FROM pending_movies))`,
-		pending + `DELETE FROM catalog_home_release_sources WHERE key IN (SELECT key FROM pending_movies)`,
+ WHERE media='movie' AND EXISTS (SELECT 1 FROM catalog_home_release_sources WHERE key IN (SELECT key FROM pending_movies WHERE checked=1))`,
+		pending + `DELETE FROM catalog_home_release_sources WHERE key IN (SELECT key FROM pending_movies WHERE checked=1)`,
 		pending + `UPDATE availability_releases SET next_check=0 WHERE rating_key IN (SELECT key FROM pending_movies)`,
 	}
 }

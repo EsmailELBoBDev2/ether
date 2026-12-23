@@ -88,6 +88,9 @@ var (
 	// "name": "value" in JSON.
 	jsonImageTags = regexp.MustCompile(`(?i)("(?:ImageTags|BackdropImageTags)"\s*:\s*)(?:\{[^}]*\}|\[[^]]*\])`)
 	jsonField     = regexp.MustCompile(`("([^"\\]{1,64})"\s*:\s*)"((?:[^"\\]|\\.)*)"`)
+	// The same field where %q or JSON has escaped its quotes, and with its value
+	// in a list, as in a dump of request headers.
+	nestedField = regexp.MustCompile(`(\\*"([^"\\]{1,64})\\*"\s*:\s*(?:\[\]string\{|\[)?\s*\\*")([^"\\]+)(\\*")`)
 	// Header lines and Go's map[Name:[value]] dumps: cookies to the end of
 	// the line, token headers and Authorization (in its canonical spelling,
 	// so prose such as "authorization: failed" is left alone) one value. An
@@ -183,6 +186,13 @@ func stringDepth(s string, depth int) string {
 		}
 		return sub[1] + `"` + Mask + `"`
 	})
+	s = replaceFuncIf(nestedField, s, func(m string) string {
+		sub := nestedField.FindStringSubmatch(m)
+		if !Sensitive(sub[2]) {
+			return m
+		}
+		return sub[1] + Mask + sub[4]
+	})
 	return maskValue(accessToken, s)
 }
 
@@ -262,7 +272,7 @@ func maskValue(re *regexp.Regexp, s string) string {
 
 // masked reports whether v is already (the start of) a Mask.
 func masked(v string) bool {
-	v = strings.Trim(v, `"'`)
+	v = strings.Trim(v, `"'\`)
 	return v == Mask || v == strings.TrimSuffix(Mask, "]") || v == strings.Trim(Mask, "[]")
 }
 

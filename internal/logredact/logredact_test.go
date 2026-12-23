@@ -390,3 +390,53 @@ func TestSinglePassRedactionAndUnwrap(t *testing.T) {
 		t.Fatalf("expected redaction mask in %s", buf.String())
 	}
 }
+
+// A body or a header map quoted into a message keeps its form, but no
+// credential, however often it was quoted.
+func TestStringRemovesNestedCredentials(t *testing.T) {
+	quote := func(s string) string {
+		b, err := json.Marshal(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	for _, name := range []string{"X-Plex-Token", "token", "password", "refreshToken", "api_key", "AccessToken"} {
+		body := `{"` + name + `":"` + secret + `","id":"7"}`
+		want := `{"` + name + `":"[redacted]","id":"7"}`
+		for depth := range 3 {
+			if got := String(body); got != want || String(got) != got {
+				t.Errorf("quoted %d times: %q -> %q, want %q", depth, body, got, want)
+			}
+			body, want = quote(body), quote(want)
+		}
+		header := map[string][]string{name: {secret}}
+		list, err := json.Marshal(header)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, in := range []string{string(list), quote(string(list)), fmt.Sprintf("%q", header), fmt.Sprintf("%#v", header)} {
+			if got := String(in); strings.Contains(got, secret) || String(got) != got {
+				t.Errorf("%q -> %q", in, got)
+			}
+		}
+	}
+	for _, in := range []string{`"{\"title\":\"Copper Harbor\",\"id\":\"7\"}"`, `{"names":["Copper Harbor","b"]}`, `"{\"token\":\"\"}"`} {
+		if got := String(in); got != in {
+			t.Errorf("changed %q to %q", in, got)
+		}
+	}
+}
+
+// An object under a credential's name keeps its field names, and loses the
+// credentials in it.
+func TestStringLooksIntoQuotedObjects(t *testing.T) {
+	for in, want := range map[string]string{
+		`{\"credential\":{\"token\":\"` + secret + `\",\"id\":\"7\"}}`: `{\"credential\":{\"token\":\"[redacted]\",\"id\":\"7\"}}`,
+		`{"setup":{"step":"music"}}`:                                   `{"setup":{"step":"music"}}`,
+	} {
+		if got := String(in); got != want || String(got) != got {
+			t.Errorf("%q -> %q, want %q", in, got, want)
+		}
+	}
+}

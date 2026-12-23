@@ -25,15 +25,17 @@ const (
 
 type guideImportPace struct {
 	next int
-	// bulk is a long run of batches, which keeps the write-ahead log within its
-	// budget (store.RunChunkTx). Few rows, which the owner may be waiting for,
-	// do not wait for the log.
+	// bulk keeps the write-ahead log within its budget (store.RunChunkTx),
+	// however long that takes. An import, which somebody may be waiting for,
+	// waits only guideImportLogWait for it.
 	bulk bool
 	held time.Duration // the last batch's turn
 }
 
-// guideImportBulkRows is how many rows make a run of batches a long one.
-const guideImportBulkRows = 20_000
+// guideImportLogWait is how long one import waits in total for the write-ahead
+// log. A database copy, backup or check can keep the log for much longer, and
+// the import then goes on writing beside it.
+const guideImportLogWait = 2 * time.Minute
 
 func (p *guideImportPace) rows() int {
 	if p.next == 0 {
@@ -174,8 +176,9 @@ func (s *Service) prepareGuideGeneration(ctx context.Context, src Source, plan p
 	if _, err := db.ExecContext(ctx, `INSERT INTO livetv_guide_generations(storage_id,source_id) VALUES(?,?)`, gen.staged, src.ID); err != nil {
 		return gen, err
 	}
+	logWait := guideImportLogWait
 	if err := stageGuideImportRows(ctx, db, programmes, `INSERT INTO livetv_programmes(source_id,channel_id,start_ms,end_ms,data,title_key) VALUES `,
-		"(?,?,?,?,?,?)", func(args []any, p generationProgramme) []any {
+		"(?,?,?,?,?,?)", &logWait, func(args []any, p generationProgramme) []any {
 			return append(args, gen.staged, p.channel, p.start, p.end, p.data, p.title)
 		}, saved); err != nil {
 		return gen, err
@@ -185,14 +188,14 @@ func (s *Service) prepareGuideGeneration(ctx context.Context, src Source, plan p
 		ids = append(ids, id)
 	}
 	if err := stageGuideImportRows(ctx, db, ids, `INSERT INTO livetv_guide_channels(source_id,guide_id,name,logo,names) VALUES `,
-		"(?,?,?,?,?)", func(args []any, id string) []any {
+		"(?,?,?,?,?)", &logWait, func(args []any, id string) []any {
 			r := want[id]
 			return append(args, gen.staged, id, r.name, r.logo, r.names)
 		}, nil); err != nil {
 		return gen, err
 	}
 	if err := stageGuideImportRows(ctx, db, logins, `INSERT INTO livetv_login_streams(source_id,login_id,stream_key,url) VALUES `,
-		"(?,?,?,?)", func(args []any, login importLoginRow) []any {
+		"(?,?,?,?)", &logWait, func(args []any, login importLoginRow) []any {
 			return append(args, gen.staged, login.id, login.key, login.sealed)
 		}, nil); err != nil {
 		return gen, err
@@ -514,13 +517,23 @@ func batchValues(tuple string, n int) string {
 	return strings.TrimSuffix(strings.Repeat(tuple+",", n), ",")
 }
 
-func stageGuideImportRows[T any](ctx context.Context, db *sql.DB, rows []T, query, tuple string, bind func([]any, T) []any, saved func(int)) error {
-	pace := guideImportPace{bulk: len(rows) >= guideImportBulkRows}
+func stageGuideImportRows[T any](ctx context.Context, db *sql.DB, rows []T, query, tuple string, logWait *time.Duration, bind func([]any, T) []any, saved func(int)) error {
+	var pace guideImportPace
 	for count := 0; count < len(rows); {
 		batch := rows[count:min(count+pace.rows(), len(rows))]
 		args := make([]any, 0, len(batch)*strings.Count(tuple, "?"))
 		for _, row := range batch {
 			args = bind(args, row)
+		}
+		if *logWait > 0 {
+			began := time.Now()
+			wait, cancel := context.WithTimeout(ctx, *logWait)
+			_ = store.WaitWALBudget(wait, db)
+			cancel()
+			*logWait -= time.Since(began)
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 		}
 		if _, err := pace.exec(ctx, db, len(batch), query+batchValues(tuple, len(batch)), args...); err != nil {
 			return err
@@ -572,8 +585,17 @@ func (s *Service) sqliteGuideWriter(ctx context.Context, sourceID string) guideI
 	}
 }
 
-// startGuideCleanup asks guideCleanupLoop for a pass.
+// startGuideCleanup asks guideCleanupLoop for a pass if there is an old guide.
 func (s *Service) startGuideCleanup() {
+	if store.DialectOf(s.o.DB) != store.SQLite {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	var old bool
+	if err := s.o.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM livetv_guide_generations WHERE active=0)`).Scan(&old); err == nil && !old {
+		return
+	}
 	select {
 	case s.guideCleanupWake <- struct{}{}:
 	default: // a pass is asked for already

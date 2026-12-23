@@ -291,11 +291,11 @@ func New(o Options) (*Service, error) {
 	s.guideCleanupCancel = stopCleanup
 	if store.DialectOf(o.DB) == store.SQLite {
 		go s.guideCleanupLoop(cleanup)
+		if !exists {
+			s.startGuideCleanup() // with channels, refreshLoop asks for the first pass
+		}
 	} else {
 		close(s.guideCleanupDone) // PostgreSQL keeps no old guides
-	}
-	if !exists {
-		s.startGuideCleanup() // with channels, refreshLoop asks for it
 	}
 	s.hasChannels.Store(exists)
 	s.ReconcileEnabled()

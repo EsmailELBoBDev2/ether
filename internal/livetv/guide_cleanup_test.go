@@ -2,6 +2,7 @@ package livetv
 
 import (
 	"context"
+	"database/sql"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -160,5 +161,71 @@ func TestSeveralOldGuidesAreRemoved(t *testing.T) {
 	}
 	if n := count(`SELECT COUNT(*) FROM livetv_active_programmes WHERE source_id='big'`); n != channels*each {
 		t.Fatalf("the guide shows %d programmes, want %d", n, channels*each)
+	}
+}
+
+// A guide whose removal a restart cut off goes after the next start, also when
+// no channel is left.
+func TestOldGuideIsRemovedAfterRestart(t *testing.T) {
+	db := store.OpenTest(t)
+	if store.DialectOf(db) != store.SQLite {
+		t.Skip("PostgreSQL stores no old guides")
+	}
+	for _, q := range []string{
+		`INSERT INTO livetv_guide_generations(storage_id,source_id,active) VALUES('old','gone',0)`,
+		`INSERT INTO livetv_programmes(source_id,channel_id,start_ms,end_ms,data) VALUES('old','ch',1,2,'{}')`,
+	} {
+		if _, err := db.ExecContext(t.Context(), q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitGuideCleanup(t, testService(t, Options{DB: db}))
+	var n int
+	if err := db.QueryRowContext(t.Context(), storedProgrammes).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("%d programmes left, %v", n, err)
+	}
+}
+
+// A copy, backup or check that keeps the write-ahead log over its budget holds
+// a large import up only for its allowance.
+func TestGuideImportGoesOnWhileTheLogIsHeld(t *testing.T) {
+	ctx := store.WithSQLiteBackgroundWriter(t.Context())
+	db, err := store.Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	defer store.BeginLongRead(db, "test")()
+	reader, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Rollback()
+	var n int
+	if err := reader.QueryRowContext(ctx, storedProgrammes).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `CREATE TABLE test_log AS SELECT zeroblob(80*1024*1024) AS filler`); err != nil {
+		t.Fatal(err)
+	}
+	short, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
+	defer cancel()
+	if store.WaitWALBudget(short, db) == nil {
+		t.Fatal("the log is not held")
+	}
+	rows := make([]int64, 3*guideImportBatch)
+	for i := range rows {
+		rows[i] = int64(i)
+	}
+	logWait := 20 * time.Millisecond
+	if err := stageGuideImportRows(ctx, db, rows, `INSERT INTO livetv_programmes(source_id,channel_id,start_ms,end_ms,data) VALUES `, "(?,?,?,?,?)", &logWait,
+		func(args []any, at int64) []any { return append(args, "new", "ch", at, at+1, "{}") }, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRowContext(ctx, storedProgrammes).Scan(&n); err != nil || n != len(rows) {
+		t.Fatalf("%d of %d programmes stored, %v", n, len(rows), err)
+	}
+	if logWait > 0 {
+		t.Fatal("the import did not wait for the log at all")
 	}
 }

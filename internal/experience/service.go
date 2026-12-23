@@ -3189,10 +3189,10 @@ func (s *Service) searchOnce(ctx context.Context, v *core.User, query string, q 
 	_, prefix := paging.Bounds(math.MaxInt-1, q.Offset, q.Limit)
 	needed := prefix + 1
 	window := needed
+	const standaloneSearchInitialWindow = 1000
 	if !q.NoTotal || q.CountOnly || q.SearchView != "" || q.Sort != "" || !reflect.DeepEqual(q.Filter, core.Filter{}) ||
 		q.Watched != nil || q.Resumable || q.Favorite != nil || q.FilterByProviderIDs ||
 		q.Level != "" || q.Role != "" || q.Season != nil || q.RegularEpisodesOnly {
-		const standaloneSearchInitialWindow = 1000
 		window = max(window, standaloneSearchInitialWindow)
 	}
 	if core.SearchLocalOnly(ctx) && core.SearchSummaryFacts(ctx) {
@@ -3233,6 +3233,12 @@ func (s *Service) searchOnce(ctx context.Context, v *core.User, query string, q 
 	var plugins <-chan pluginRead
 	if !externalID && q.SearchView == "" {
 		pluginQuery, pluginWindow := q, window
+		if !core.SearchLocalOnly(ctx) || !core.SearchSummaryFacts(ctx) {
+			// A plugin library breaks ties in its own order, the merge below by
+			// key. Read the same window for every page, or pages of songs with
+			// one name repeat some of them and leave others out.
+			pluginWindow = max(window, standaloneSearchInitialWindow)
+		}
 		plugins = frontend.StartSearchRead(readCtx, func(ctx context.Context) pluginRead {
 			items, best, err := s.pluginSearchItems(ctx, v, query, pluginQuery, pluginWindow)
 			return pluginRead{items, best, err}

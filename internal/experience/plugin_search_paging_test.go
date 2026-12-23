@@ -61,3 +61,39 @@ func TestPluginLibrarySearchPagesAreStable(t *testing.T) {
 		}
 	}
 }
+
+// tiedLibrary orders equal titles its own way, not by key, and gives no more
+// than it is asked for.
+type tiedLibrary struct{ fakePluginLibraries }
+
+func (*tiedLibrary) PluginInGlobalSearch(context.Context, string) bool { return true }
+
+func (*tiedLibrary) Search(_ context.Context, _ core.Library, _ string, _ frontend.ItemQuery, window int) ([]core.Title, error) {
+	var out []core.Title
+	for i := range min(window, 150) {
+		out = append(out, core.Title{Key: core.PluginKey(int64(1 + i*7%150)), Type: core.TypeMovie, Title: "Love", LibraryID: 9, SearchScore: 1})
+	}
+	return out, nil
+}
+
+// Until the stored search is ready each page ranks the libraries' hits again.
+// Equal titles must not move from one page to another.
+func TestSearchAcrossLibrariesPagesAreStable(t *testing.T) {
+	viewer := &core.User{ID: 8, AllowedLibraries: []core.LibraryID{9}}
+	libs := &tiedLibrary{fakePluginLibraries{libs: []core.Library{{ID: 9, Source: core.LibraryPlugin, PluginID: "songs"}}}}
+	svc := &Service{d: ServiceDeps{Active: func(context.Context, int64) (*core.User, error) { return viewer, nil }, PluginLibraries: libs,
+		LibraryPresentation: func(_ core.Presentations, mt core.MediaType) (core.MediaType, string, bool) { return mt, "", true }}}
+	seen := map[core.RatingKey]bool{}
+	for offset := 0; offset < 150; offset += 40 {
+		page, _, err := svc.search(t.Context(), viewer, core.Device{}, "love", frontend.ItemQuery{Limit: 40, Offset: offset, NoTotal: true}, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, item := range page.Page.Items {
+			seen[item.Key] = true
+		}
+	}
+	if len(seen) != 150 {
+		t.Fatalf("the pages have %d different titles, want 150", len(seen))
+	}
+}

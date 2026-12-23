@@ -263,9 +263,19 @@ func (e *Engine) buildAndStore(ctx context.Context, userID int64) (*userModel, e
 	return e.buildAndPublish(ctx, userID, time.Now())
 }
 
+// homeBuildDB picks the connections of a Home build. Refreshing what Home
+// already shows waits its turn among the long background jobs. A first build
+// doesn't: until it is done, somebody's Home lacks those rows.
+func homeBuildDB(ctx context.Context, first bool) context.Context {
+	if first {
+		return store.WithSQLiteBackgroundWriter(ctx)
+	}
+	return store.WithBackgroundDB(ctx)
+}
+
 func (e *Engine) buildAndPublish(ctx context.Context, userID int64, requestedAt time.Time) (*userModel, error) {
 	start := time.Now()
-	ctx = store.WithBackgroundDB(ctx)
+	ctx = homeBuildDB(ctx, true)
 	lockCtx, cancelLock := context.WithTimeout(ctx, e.opts.BuildTimeout)
 	unlock, err := store.SessionLock(lockCtx, e.opts.DB, "home-model:"+modelOutputScope(userID))
 	cancelLock()
@@ -281,6 +291,9 @@ func (e *Engine) buildAndPublish(ctx context.Context, userID int64, requestedAt 
 	previous, err := e.loadModelForRequest(bctx, userID)
 	if err != nil {
 		return nil, err
+	}
+	if previous != nil {
+		ctx, bctx = homeBuildDB(ctx, false), homeBuildDB(bctx, false)
 	}
 	buildStart := time.Now()
 	input, err := homepublish.LibraryRevision(bctx, e.opts.DB)

@@ -473,7 +473,10 @@ func (e *Engine) refreshOwnerPublication(key, durableKey string, sources ownerSo
 		close(ent.done)
 		e.mu.Unlock()
 	}()
-	ctx, cancel := context.WithTimeout(store.WithBackgroundDB(e.ctx), e.opts.BuildTimeout)
+	e.mu.Lock()
+	first := ent.published == 0
+	e.mu.Unlock()
+	ctx, cancel := context.WithTimeout(homeBuildDB(e.ctx, first), e.opts.BuildTimeout)
 	defer cancel()
 	unlock, acquired, err := store.TrySessionLock(ctx, e.opts.DB, "home-owner:"+durableKey)
 	if err != nil || !acquired {

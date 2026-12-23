@@ -579,7 +579,13 @@ func (s *Service) membersForRaw(ctx context.Context, row *specRow, wait bool) (*
 	}
 	if !wait {
 		s.background.Start(func(parent context.Context) {
-			bctx, cancel := context.WithTimeout(store.MaintenanceWrite(parent), 2*time.Minute)
+			if ms == nil {
+				// Somebody opened it and sees nothing until it is built.
+				parent = store.WithSQLiteBackgroundWriter(parent)
+			} else {
+				parent = store.MaintenanceWrite(parent)
+			}
+			bctx, cancel := context.WithTimeout(parent, 2*time.Minute)
 			defer cancel()
 			_, _ = s.build(bctx, row)
 		})

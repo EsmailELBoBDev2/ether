@@ -356,7 +356,10 @@ func TestDatabaseRecheckPreservesFindingsOnFailure(t *testing.T) {
 		t.Fatalf("the started check reported %+v", h.Check)
 	}
 	finished()
-	if h := a.databaseHealth(); h.Check != nil || h.Integrity == nil || !h.Integrity.OK {
+	// PostgreSQL looks after its own files: nothing is read there, and the
+	// last result stays.
+	reads := store.DialectOf(db) != store.Postgres
+	if h := a.databaseHealth(); h.Check != nil || h.Integrity == nil || h.Integrity.OK != reads {
 		t.Fatalf("after the check the status is check=%+v integrity=%+v", h.Check, h.Integrity)
 	}
 

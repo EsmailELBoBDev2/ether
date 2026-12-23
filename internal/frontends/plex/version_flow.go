@@ -99,6 +99,28 @@ func (s *Server) liveOtherVersion(pr *Request, p *playRequest) string {
 	return playID
 }
 
+// asksAboutEmptyRow reports a decision for a resolution no file fills yet
+// while another version of the title is about to start. Plex for Android asks
+// about every listed Media when a viewer presses Play on one of them.
+// Looking such a row up means a search at the indexers and an NZB download,
+// which only a viewer who picks that row should cause. Once the other version
+// plays or has stopped, the request is a pick.
+func (s *Server) asksAboutEmptyRow(pr *Request, p *playRequest) bool {
+	if !frontend.IsExplicitVersionSlotSelector(p.variantRelease) {
+		return false
+	}
+	row, issued := s.issuedVersion(s.playIdentityFor(pr, p.key), p.variantRelease)
+	if !issued || !placeholderSlot(row) {
+		return false
+	}
+	playID := s.liveOtherVersion(pr, p)
+	if playID == "" {
+		return false
+	}
+	ps, ok := s.playback().Session(playID)
+	return ok && ps != nil && !ps.StartupMediaDelivered() && !ps.MediaDelivered()
+}
+
 // endFailedVersionFlow ends the version flow after a failed admission,
 // unless another version of the title is already live for this client.
 func (s *Server) endFailedVersionFlow(ctx context.Context, pr *Request, p *playRequest) {

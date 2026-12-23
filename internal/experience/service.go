@@ -3183,20 +3183,12 @@ func (s *Service) searchOnce(ctx context.Context, v *core.User, query string, q 
 	if indexed {
 		return s.searchStoredPage(ctx, v, query, types, scope, q, unified)
 	}
-	// Standalone consumers can supply a catalogue without indexed paging.
-	// Keep the wider first read for totals, sorting, and filters evaluated
-	// here. A plain relevance page only needs one continuation witness.
-	_, prefix := paging.Bounds(math.MaxInt-1, q.Offset, q.Limit)
-	needed := prefix + 1
-	window := needed
-	const standaloneSearchInitialWindow = 1000
-	if !q.NoTotal || q.CountOnly || q.SearchView != "" || q.Sort != "" || !reflect.DeepEqual(q.Filter, core.Filter{}) ||
-		q.Watched != nil || q.Resumable || q.Favorite != nil || q.FilterByProviderIDs ||
-		q.Level != "" || q.Role != "" || q.Season != nil || q.RegularEpisodesOnly {
-		window = max(window, standaloneSearchInitialWindow)
-	}
+	// Until the stored search is ready, every page ranks its candidates again,
+	// and more candidates can put other titles first. All pages cut the same
+	// 1,000, or the next page repeats some titles and leaves others out.
+	window, widen := 1000, false
 	if core.SearchLocalOnly(ctx) && core.SearchSummaryFacts(ctx) {
-		window = 100 // The local typeahead generation reserves a few extra candidates.
+		window, widen = 100, true // The local typeahead generation reserves a few extra candidates.
 		if core.IsShortSearch(query) && q.Sort == "" && v.IsOwner {
 			// Reserve one card page beyond the retained generation for filtering.
 			window = q.Limit + frontend.TypeAheadMaxCards
@@ -3209,7 +3201,7 @@ func (s *Service) searchOnce(ctx context.Context, v *core.User, query string, q 
 	externalID := catalog.IsExternalTitleSearch(query)
 	personID := catalog.IsPersonIDSearch(query)
 	if personID {
-		window = catalog.PersonSearchCandidateLimit
+		window, widen = catalog.PersonSearchCandidateLimit, true
 		ctx = catalog.WithPersonSearchCandidates(ctx)
 	}
 	readCtx := ctx
@@ -3233,12 +3225,6 @@ func (s *Service) searchOnce(ctx context.Context, v *core.User, query string, q 
 	var plugins <-chan pluginRead
 	if !externalID && q.SearchView == "" {
 		pluginQuery, pluginWindow := q, window
-		if !core.SearchLocalOnly(ctx) || !core.SearchSummaryFacts(ctx) {
-			// A plugin library breaks ties in its own order, the merge below by
-			// key. Read the same window for every page, or pages of songs with
-			// one name repeat some of them and leave others out.
-			pluginWindow = max(window, standaloneSearchInitialWindow)
-		}
 		plugins = frontend.StartSearchRead(readCtx, func(ctx context.Context) pluginRead {
 			items, best, err := s.pluginSearchItems(ctx, v, query, pluginQuery, pluginWindow)
 			return pluginRead{items, best, err}
@@ -3260,7 +3246,8 @@ func (s *Service) searchOnce(ctx context.Context, v *core.User, query string, q 
 			// Authorize the candidates against all allowed libraries below.
 			search.Visibility = withoutSectionCheck(search.Visibility)
 		}
-		target := min(needed, window)
+		_, prefix := paging.Bounds(math.MaxInt-1, q.Offset, q.Limit)
+		target := min(prefix+1, window)
 		for fetch := window; ; fetch += min(fetch, math.MaxInt-fetch) {
 			candidates, err := search.Find(findCtx, v, query, types, fetch)
 			if err != nil {
@@ -3305,7 +3292,7 @@ func (s *Service) searchOnce(ctx context.Context, v *core.User, query string, q 
 			}
 			// Request-level filters are applied after Find's own admission.
 			// A full prefix can still leave this page or its witness short.
-			if len(items) >= target || exhausted || externalID || fetch == math.MaxInt {
+			if !widen || len(items) >= target || exhausted || externalID || fetch == math.MaxInt {
 				window = fetch
 				break
 			}

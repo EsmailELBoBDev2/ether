@@ -903,16 +903,19 @@ func (e *Engine) refreshViewerStatsIfNeeded(ctx context.Context) {
 // buildModel gathers a viewer's evidence, builds the taste model and runs
 // every generator.
 func (e *Engine) buildModel(ctx context.Context, user core.User, generic bool) (*userModel, error) {
-	librarySource := e.libraryCandidateSource()
+	var librarySource libraryCandidateSource
 	var sharedGate [2]string
-	if e.opts.SharedSectionGateRevisions != nil {
-		gateCtx, cancelGate := context.WithTimeout(ctx, e.opts.BuildTimeout)
-		revs, err := e.opts.SharedSectionGateRevisions(gateCtx)
-		cancelGate()
-		if err == nil {
-			sharedGate = revs
+	readSources := func(ctx context.Context) {
+		librarySource, sharedGate = e.libraryCandidateSource(), [2]string{}
+		if e.opts.SharedSectionGateRevisions != nil {
+			ctx, cancel := context.WithTimeout(ctx, e.opts.BuildTimeout)
+			defer cancel()
+			if revs, err := e.opts.SharedSectionGateRevisions(ctx); err == nil {
+				sharedGate = revs
+			}
 		}
 	}
+	readSources(ctx)
 	ctx = core.WithCatalogViewer(ctx, &user)
 	start := e.now()
 	var ruleRevision int64
@@ -987,6 +990,8 @@ func (e *Engine) buildModel(ctx context.Context, user core.User, generic bool) (
 			case <-ctx.Done():
 				return nil, ctx.Err()
 			}
+			// The release check did not exist yet when the start began this build.
+			readSources(ctx)
 		}
 	}
 	rows, err := generate(ctx, b, nil, func([]*candRow) {})

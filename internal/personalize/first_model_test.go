@@ -213,7 +213,17 @@ func TestFirstHomeTakesTheRowsThatAreReady(t *testing.T) {
 // Its first rows do not wait until Ether listens.
 func TestStartBuildsAMissingSharedModel(t *testing.T) {
 	ready := make(chan struct{})
-	h := newHarness(t, func(o *Options) { o.Ready = ready })
+	h := newHarness(t, func(o *Options) {
+		o.Ready = ready
+		o.SharedSectionGateRevisions = func(context.Context) ([2]string, error) {
+			select {
+			case <-ready:
+				return [2]string{"movies", "shows"}, nil
+			default:
+				return [2]string{}, nil // as before the release check is built
+			}
+		}
+	})
 	asked := func(e *Engine) (*flight, bool) {
 		e.ReadAhead(9)
 		e.mu.Lock()
@@ -232,6 +242,12 @@ func TestStartBuildsAMissingSharedModel(t *testing.T) {
 	close(ready)
 	if building != nil {
 		<-building.done
+	}
+	h.e.mu.Lock()
+	gate := h.e.models[genericID].sharedGate
+	h.e.mu.Unlock()
+	if gate[0] != "movies" {
+		t.Errorf("the whole model has the release check of the start: %q", gate)
 	}
 	opts := h.e.opts
 	again, err := New(opts)

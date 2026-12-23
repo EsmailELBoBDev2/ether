@@ -273,17 +273,18 @@ func (a *App) buildPersonalization(ctx context.Context, cfg config.Config) error
 		LibraryGeneration: a.libraries.Generation,
 		LibraryCandidateGeneration: func() (uint64, uint64) {
 			var availability uint64
-			if a.availability != nil {
-				availability = a.availability.PublishedVisibilityGeneration()
+			if service := a.availabilityLive.Load(); service != nil {
+				availability = service.PublishedVisibilityGeneration()
 			}
 			return a.catalog.ContentGeneration(), availability
 		},
 		SharedSectionGateRevisions: func(ctx context.Context) ([2]string, error) {
-			if a.availability == nil || a.db == nil || !frontend.PostgresDatabase(a.db) {
+			service := a.availabilityLive.Load()
+			if service == nil || a.db == nil || !frontend.PostgresDatabase(a.db) {
 				return [2]string{}, nil
 			}
-			policy := a.availability.SectionHubGatePolicy()
-			fallback := a.availability.SectionHubGateFallback()
+			policy := service.SectionHubGatePolicy()
+			fallback := service.SectionHubGateFallback()
 			var movieAdm, movieRev, showAdm, showRev int64
 			err := store.ScanRead(ctx, store.CatalogueReader(ctx, a.db), `SELECT
 				COALESCE((SELECT SUM(generation) FROM availability_section_hub_revision WHERE media='movie' AND policy IN ('',?)),0),

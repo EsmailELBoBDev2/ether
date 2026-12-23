@@ -217,8 +217,14 @@ func (a *App) buildPersonalization(ctx context.Context, cfg config.Config) error
 		// Run closes it. An App without Serve may never run.
 		a.settled = make(chan struct{})
 	}
+	var firstModelWait time.Duration
+	if a.opts.front != nil && !a.opts.fixtureFakeClock {
+		// Apps give up on Home after 14 to 15 seconds.
+		firstModelWait = 5 * time.Second
+	}
 	personalizeOptions := personalize.Options{
 		Settled:                       a.settled,
+		FirstModelWait:                firstModelWait,
 		CollectionTitlesWatched:       experience.NewTitleWatchLookup(a.state, a.catalog.CachedGetMany, a.catalog.WatchedTitles, a.catalog.AiredEpisodeTallies),
 		CatalogRegion:                 func() string { return a.cfg.Read().Catalog.Region },
 		ScheduleMaintenanceExternally: true,

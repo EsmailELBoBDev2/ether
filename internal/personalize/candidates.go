@@ -128,6 +128,9 @@ type userModel struct {
 	preferenceRevision  uint64
 	preferenceSignature string
 	degraded            bool
+	// first: the quick rows of the first shared model there has ever been,
+	// served until the whole one is built (installFirstModel).
+	first bool
 	// rules is the modelRules the build ran with, 0 before they were recorded.
 	rules int
 }

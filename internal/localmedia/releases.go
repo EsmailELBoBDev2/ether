@@ -410,13 +410,27 @@ type releasePage struct {
 	err        error
 }
 
+// hasOnlineReleaseRoots reports whether any folder is online, from memory. A
+// folder is added inside the caller's transaction (AddFolderSources), so
+// nothing here sees the commit. Once this process has added one, "none" is
+// therefore asked again each time and only "some" is remembered; every other
+// change of a folder goes through notifyAvailabilityChanged after its commit.
 func (s *Service) hasOnlineReleaseRoots(ctx context.Context) (bool, error) {
-	return s.onlineRoots.Read(ctx, func() (bool, error) {
+	load := func() (bool, error) {
 		var found bool
 		err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM local_roots r`+
 			RootNodeJoinSQL+` WHERE `+RootOnlineSQL+`<>0)`, s.nodeID).Scan(&found)
 		return found, err
-	})
+	}
+	online, err := s.onlineRoots.Read(ctx, load)
+	if err != nil || online || !s.folderAdded.Load() {
+		return online, err
+	}
+	online, err = load()
+	if online {
+		s.onlineRoots.Invalidate()
+	}
+	return online, err
 }
 
 // WithReleasePage preloads local versions for a page using the same indexed

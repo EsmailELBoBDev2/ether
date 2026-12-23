@@ -173,3 +173,84 @@ func TestCacheAnswerWithoutFilesIsRefusedOnlyInCinemas(t *testing.T) {
 		}
 	}
 }
+
+// editionValidator judges by the film's dates alone. With oldRule set it
+// refuses as beta 10 did, which took every home date for the first one.
+type editionValidator struct {
+	publicationValidator
+	oldRule bool
+	judged  int
+}
+
+func (v *editionValidator) FeedCandidate(ctx context.Context, t *core.Title, r core.Release) (core.Release, string, error) {
+	v.judged++
+	if v.oldRule {
+		return r, releasepolicy.PostedBeforeHomeRelease, nil
+	}
+	return v.publicationValidator.FeedCandidate(ctx, t, r)
+}
+
+func (v *editionValidator) FeedEvaluation(context.Context) (core.FeedEvaluation, error) {
+	return editionEvaluation{v}, nil
+}
+
+type editionEvaluation struct{ v *editionValidator }
+
+func (editionEvaluation) Key() string             { return "same policy" }
+func (editionEvaluation) Transient(string) string { return "" }
+func (editionEvaluation) Close()                  {}
+func (e editionEvaluation) Evaluate(ctx context.Context, t *core.Title, rs []core.Release) ([]core.FeedVerdict, error) {
+	out := make([]core.FeedVerdict, len(rs))
+	for i, r := range rs {
+		_, out[i].Reason, _ = e.v.FeedCandidate(ctx, t, r)
+	}
+	return out, nil
+}
+
+// A copy of an old film that was refused for the date of a new edition is
+// playable after the update from what is stored, without another search.
+func TestUpdateJudgesARefusedOldFilmAgain(t *testing.T) {
+	x := setup(t)
+	ctx := t.Context()
+	film := x.cat.titles[core.MovieKey(1)]
+	film.Year = 1985
+	film.Released, film.HomeVideoReleased = time.Date(1985, 6, 1, 0, 0, 0, 0, time.UTC), x.now.AddDate(0, 0, 90)
+	film.HomeReleaseChecked, film.TheatricalReleaseKnown = true, true
+	x.cat.titles[film.Key] = film
+	v := &editionValidator{oldRule: true}
+	x.s.d.Validator = v
+	copyOf := x.release("web")
+	copyOf.PubDate = x.now.AddDate(-1, 0, 0)
+	x.f.pages = [][]core.Release{{copyOf}}
+	if err := x.s.Cycle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if status, err := x.s.Status(ctx); err != nil || status.Counts["policy"] != 1 {
+		t.Fatalf("before the update: %v, %v, want one refused copy", status.Counts, err)
+	}
+
+	// The limits read from the dates are part of a stored judgement's key: for
+	// the same film it changes when only they do. So a refusal stored by the
+	// old rule does not answer for the new one.
+	recent := film
+	recent.HomeVideoReleased = film.Released.AddDate(0, 4, 0)
+	if titleDigest(&recent, film.Released) == titleDigest(&recent, x.now) {
+		t.Fatal("the limits are not part of a stored judgement")
+	}
+
+	v.oldRule, v.judged = false, 0
+	x.f.pages = nil // the feed is read as always and has nothing new
+	searches := 0
+	x.s.d.Search = func(context.Context, core.SearchRequest) ([]core.Release, error) {
+		searches++
+		return nil, nil
+	}
+	x.now = x.now.Add(25 * time.Hour)
+	if err := x.s.Cycle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	status, err := x.s.Status(ctx)
+	if err != nil || status.Counts["verified"] != 1 || status.Counts["policy"] != 0 || v.judged == 0 || searches != 0 {
+		t.Fatalf("after the update: %v, judged %d times, %d searches, %v, want one playable copy without a search", status.Counts, v.judged, searches, err)
+	}
+}

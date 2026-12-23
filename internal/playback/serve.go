@@ -1281,7 +1281,9 @@ func (m *Manager) serveLoopback(w http.ResponseWriter, r *http.Request) {
 	if background && (r.URL.Query().Get("subtitle") == "1" || preview != nil && preview.subtitle) {
 		readCtx = core.WithSubtitleRead(readCtx)
 	}
-	scopedSubtitle := preview == nil && r.URL.Query().Get("subtitle") == "1" &&
+	// The quick index read in the background also stops for a pause that another
+	// file or an API call caused. FFmpeg's own read of the link decides.
+	scopedSubtitle := preview == nil && !background && r.URL.Query().Get("subtitle") == "1" &&
 		r.Context().Value(encoderInputKey{}) != nil
 	if scopedSubtitle {
 		rep.deferStatusOnZeroRead = true
@@ -1408,7 +1410,7 @@ func (m *Manager) serveLoopback(w http.ResponseWriter, r *http.Request) {
 		if werr != nil {
 			return werr
 		}
-		if !background || cooling {
+		if !background {
 			m.noteEncoderReadFailure(readCtx, g, start+n, rerr)
 		}
 		return rerr

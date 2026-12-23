@@ -280,8 +280,8 @@ func TestScopedSubtitleRangePreservesCooldownAfterPartialRead(t *testing.T) {
 	until := time.Now().Add(4 * time.Minute)
 	throttle := &core.SourceCooldownError{Account: "fixture", Until: until, Cause: debrid.ErrRateLimited}
 	h.engine.releases[g.releaseID()].setFail(9004, g.src.Size(), throttle)
-	fetch := func(offset string) *httptest.ResponseRecorder {
-		r := httptest.NewRequest(http.MethodGet, input+"?background=1&subtitle=1", nil)
+	fetch := func(query, offset string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodGet, input+query, nil)
 		r.Header.Set("Range", "bytes="+offset+"-9009")
 		r.Header.Set(core.EncoderInputScopeHeader, headers[core.EncoderInputScopeHeader])
 		r.SetPathValue("session", ps.ID)
@@ -290,13 +290,19 @@ func TestScopedSubtitleRangePreservesCooldownAfterPartialRead(t *testing.T) {
 		h.m.serveLoopback(w, r)
 		return w
 	}
-	if partial := fetch("9000"); partial.Code != http.StatusPartialContent || partial.Body.Len() != 4 {
+	// The index read may stop for somebody else's pause: it says nothing about
+	// this link.
+	fetch("?background=1&subtitle=1", "9004")
+	if err := readCooldown(); err != nil {
+		t.Fatalf("cooldown after the index read = %v", err)
+	}
+	if partial := fetch("?subtitle=1", "9000"); partial.Code != http.StatusPartialContent || partial.Body.Len() != 4 {
 		t.Fatalf("partial read = %d with %d bytes", partial.Code, partial.Body.Len())
 	}
 	if err := readCooldown(); !errors.Is(err, debrid.ErrRateLimited) || !core.SourceRetryAt(err).Equal(until) {
 		t.Fatalf("cooldown after committed response = %v", err)
 	}
-	if refused := fetch("9004"); refused.Code != http.StatusTooManyRequests || refused.Header().Get("Retry-After") == "" {
+	if refused := fetch("?subtitle=1", "9004"); refused.Code != http.StatusTooManyRequests || refused.Header().Get("Retry-After") == "" {
 		t.Fatalf("refused read = %d, headers %v", refused.Code, refused.Header())
 	}
 }

@@ -3561,7 +3561,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		// Keep that provider pause even if a concurrent reader saw only EOF.
 		if !permanentSourceFailure(sourceErr) {
 			if failure := cur.subtitleCooldown.Load(); failure != nil {
-				sourceErr = earliestActiveCooldown(started, sourceErr, *failure)
+				sourceErr = earliestActiveCooldown(m.now(), sourceErr, *failure)
 			}
 		}
 	}
@@ -3938,7 +3938,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 	)
 	var cooldown error
 	if !fo.encoder && !fo.ownerBlocked {
-		cooldown = earliestActiveCooldown(started, nil, sourceErr)
+		cooldown = earliestActiveCooldown(m.now(), nil, sourceErr)
 	}
 	noteFailure := func(err error) {
 		lastErr = err

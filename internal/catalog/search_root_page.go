@@ -243,7 +243,8 @@ func (c *Catalog) readSearchRootPage(ctx context.Context, query string, keys []c
 	perftrace.CatalogueBranchPhase(ctx, "rank_setup")
 	hasCredits := credits != ""
 	storedArms, _ := ctx.Value(storedLexemeSourceKey{}).([]storedPostingArm)
-	countArms := consolidateSingleTermPostings(parseSearchQuery(query), storedArms)
+	countArms := consolidateSingleTermPostings(parseSearchQuery(query), rootNameArms(storedArms))
+	storedArms = childArmsBelowRoots(storedArms)
 	storedSource := c.renderStoredPostingRanks(ctx, countArms, "", nil, 0, true)
 	var postingPolicy string
 	var postingPolicyArgs []any

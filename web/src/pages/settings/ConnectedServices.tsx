@@ -1533,6 +1533,8 @@ export function ConnectedServices({
                   }}
                   disabled={
                     locked ||
+                    // Until the servers are known, setup can't tell the first one from another.
+                    !plexServers.data ||
                     !!boot.environmentLocks?.["plexServers.enabled"] ||
                     boot.locked?.includes("plexServers.enabled")
                   }

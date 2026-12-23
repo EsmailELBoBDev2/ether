@@ -187,3 +187,24 @@ it("asks for a server when Plex sync is switched on from its own tab", async () 
   expect(within(setup).getByLabelText("Address")).toBeVisible();
   expect(calls(fake, "PUT", "/config/plexservers")).toHaveLength(0);
 });
+
+it("holds the switch on the Plex tab until its servers are known", async () => {
+  let release!: () => void;
+  const asked = new Promise<void>((resolve) => (release = resolve));
+  renderApp("/services/plexservers", {}, (f) => {
+    f.state.config.plexServers = { enabled: false };
+    const original = f.fetch;
+    f.fetch = async (input, init) => {
+      if (String(input).endsWith("/plex-servers")) await asked;
+      return original(input, init);
+    };
+  });
+  const toggle = await screen.findByRole("switch", { name: /Plex Media Server Sync/ }, WAIT);
+  expect(toggle).toBeDisabled();
+  await act(async () => release());
+  await waitFor(() => expect(toggle).toBeEnabled());
+  // A server exists: the switch turns sync on without asking for another.
+  fireEvent.click(toggle);
+  await waitFor(() => expect(toggle).toBeChecked());
+  expect(screen.queryByRole("dialog")).toBeNull();
+});

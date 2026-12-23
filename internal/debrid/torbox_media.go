@@ -24,6 +24,9 @@ const (
 	torBoxRequestGap = 250 * time.Millisecond
 	// A request-rate lockout was observed to last 60–67 minutes.
 	torBoxHostCooldown = 67 * time.Minute
+	// Without a time from TorBox the lockout is only assumed. This often one
+	// viewer's read may ask whether it is over, for everybody.
+	torBoxAssumedRetry = 30 * time.Second
 )
 
 type torBoxHostThrottle struct {
@@ -53,8 +56,17 @@ type torBoxMediaBudget struct {
 
 type torBoxMediaHost struct {
 	next, pausedUntil time.Time
-	waiters           []*http.Request
-	changed           chan struct{}
+	// retryAt is when a viewer's read may next ask during an assumed pause.
+	// It is zero when TorBox named the end itself.
+	retryAt time.Time
+	trial   *http.Request // the read that asks during an assumed pause
+	waiters []*http.Request
+	changed chan struct{}
+}
+
+// refuses reports a pause that req has to respect.
+func (h *torBoxMediaHost) refuses(req *http.Request, now time.Time) bool {
+	return now.Before(h.pausedUntil) && (h.retryAt.IsZero() || now.Before(h.retryAt) || !torBoxPlayback(req))
 }
 
 func (h *torBoxMediaHost) signal() {
@@ -111,7 +123,7 @@ func (b *torBoxMediaBudget) admit(req *http.Request, host, origin string, now fu
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if now().Before(h.pausedUntil) {
+		if h.refuses(req, now()) {
 			return nil, &torBoxHostThrottle{origin, h.pausedUntil}
 		}
 		if expired, ok := ctx.Value(linkExpiredKey{}).(func() bool); ok && expired() {
@@ -129,6 +141,9 @@ func (b *torBoxMediaBudget) admit(req *http.Request, host, origin string, now fu
 			}
 			if first == req {
 				h.next = wall.Add(torBoxRequestGap)
+				if clock := now(); clock.Before(h.pausedUntil) {
+					h.retryAt, h.trial = clock.Add(torBoxAssumedRetry), req
+				}
 				return h, nil
 			}
 			// Another waiter has priority. Its departure will wake us.
@@ -168,6 +183,27 @@ func (b *torBoxMediaBudget) pauseUntil(host string) time.Time {
 	return time.Time{}
 }
 
+func (b *torBoxMediaBudget) refusal(req *http.Request, host string, now time.Time) (time.Time, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	h := b.hosts[host]
+	if h == nil || !h.refuses(req, now) {
+		return time.Time{}, false
+	}
+	return h.pausedUntil, true
+}
+
+// answered ends an assumed pause once the host served the read that asked. A
+// read sent before the refusal says nothing about it.
+func (b *torBoxMediaBudget) answered(host string, req *http.Request) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if h := b.hosts[host]; h != nil && h.trial == req && !h.retryAt.IsZero() {
+		h.pausedUntil, h.retryAt, h.trial = time.Time{}, time.Time{}, nil
+		h.signal()
+	}
+}
+
 var defaultMediaTransport = newDebridClient(0).Transport
 
 func (b *torBoxMediaBudget) client(hc *http.Client, now func() time.Time, atConnection bool, sent func(*http.Request)) *http.Client {
@@ -194,7 +230,7 @@ func (t torBoxMediaTransport) RoundTrip(req *http.Request) (*http.Response, erro
 	host := torBoxMediaHostKey(req.URL)
 	origin := (&url.URL{Scheme: req.URL.Scheme, Host: req.URL.Host}).String()
 	b := t.budget
-	if until := b.pauseUntil(host); t.now().Before(until) {
+	if until, refused := b.refusal(req, host, t.now()); refused {
 		return nil, &torBoxHostThrottle{origin, until}
 	}
 	ctx, cancel := context.WithCancelCause(req.Context())
@@ -248,13 +284,16 @@ func (t torBoxMediaTransport) RoundTrip(req *http.Request) (*http.Response, erro
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusTooManyRequests {
+		if resp.StatusCode/100 == 2 {
+			b.answered(host, queued)
+		}
 		resp.Body = cancelOnClose{resp.Body, func() { cancel(nil) }}
 		return resp, nil
 	}
 
 	now := t.now()
-	delay, ok := retryafter.Parse(resp.Header.Get("Retry-After"), now, 0)
-	if !ok {
+	delay, named := retryafter.Parse(resp.Header.Get("Retry-After"), now, 0)
+	if !named {
 		delay = torBoxHostCooldown
 	}
 	until := now.Add(delay)
@@ -266,10 +305,15 @@ func (t torBoxMediaTransport) RoundTrip(req *http.Request) (*http.Response, erro
 	} else {
 		b.hosts[host] = h
 	}
-	if h.pausedUntil.After(until) {
-		until = h.pausedUntil
+	// A time TorBox named counts more than an assumed one.
+	paused, assumed := now.Before(h.pausedUntil), !h.retryAt.IsZero()
+	switch {
+	case named && (!paused || assumed || until.After(h.pausedUntil)):
+		h.pausedUntil, h.retryAt = until, time.Time{}
+	case !named && (!paused || assumed):
+		h.pausedUntil, h.retryAt = until, now.Add(torBoxAssumedRetry)
 	}
-	h.pausedUntil = until
+	until, h.trial = h.pausedUntil, nil
 	h.signal()
 	b.mu.Unlock()
 	resp.Body.Close()

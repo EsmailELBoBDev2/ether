@@ -627,7 +627,7 @@ func (s *Service) PolicyAllowedContext(ctx context.Context, u *core.User, t *cor
 	if batch.of(u) && batch.tags != nil {
 		tags = batch.tags
 	}
-	if !AllowedWithPolicyTags(u, t, s.ForUser(u), tags) {
+	if !AllowedWithPolicyTags(u, t, s.ForUser(u), tags) || batch.of(u) && batch.facts.blocks(t) {
 		return false
 	}
 	compiled := shareFilterFor(t, s.compiledFor(u))
@@ -686,17 +686,18 @@ func AllowedWithPolicyTags(u *core.User, t *core.Title, p Policy, tags OwnerTagS
 	if contentrating.EnforceExceeds(enf, u.MaxContentRating) {
 		return false
 	}
-	blocked := func(values, bans []string) bool {
-		for _, v := range values {
-			for _, b := range bans {
-				if strings.EqualFold(strings.TrimSpace(v), strings.TrimSpace(b)) {
-					return true
-				}
+	return !blockedValue(t.Genres, p.BlockedGenres) && !blockedValue(t.Keywords, p.BlockedKeywords) && TagsAllowed(t, p, tags)
+}
+
+func blockedValue(values, bans []string) bool {
+	for _, v := range values {
+		for _, b := range bans {
+			if strings.EqualFold(strings.TrimSpace(v), strings.TrimSpace(b)) {
+				return true
 			}
 		}
-		return false
 	}
-	return !blocked(t.Genres, p.BlockedGenres) && !blocked(t.Keywords, p.BlockedKeywords) && TagsAllowed(t, p, tags)
+	return false
 }
 
 // TagsAllowed applies p's owner-tag lists to t: ExcludedTags hides a title

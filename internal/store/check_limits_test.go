@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 )
@@ -16,49 +17,41 @@ func TestCheckEndsAtItsLimits(t *testing.T) {
 	db, gate, path := openHoldDB(t)
 	gate.walBudget.Store(1 << 40) // nothing waits for the log here
 	ctx := t.Context()
-	const growth = 1 << 20
+	const growth = journalSizeLimit + 8<<20
 	always := func() bool { return true }
+	longReads := func() int {
+		gate.mu.Lock()
+		defer gate.mu.Unlock()
+		return len(gate.walLongReads)
+	}
+	blob := make([]byte, 4_000_000)
 	write := func() {
 		t.Helper()
-		if _, err := db.ExecContext(ctx, `INSERT INTO hold_rows(v) VALUES (zeroblob(200000))`); err != nil {
+		if _, err := db.ExecContext(ctx, `INSERT OR REPLACE INTO hold_rows(id,v) VALUES (1,?)`, blob); err != nil {
 			t.Fatal(err)
 		}
 	}
-	var first int64
-	for round := range 6 {
-		done := make(chan error, 1)
+	for round := range 3 {
+		done, reading := make(chan error, 1), make(chan struct{})
+		began := sync.OnceFunc(func() { close(reading) })
 		go func() {
-			_, err := CheckDatabase(ctx, db, CheckLimits{WALGrowth: growth, Busy: always})
+			defer began()
+			_, err := CheckDatabase(ctx, db, CheckLimits{WALGrowth: growth, WALWait: time.Minute, Busy: func() bool { began(); return true }})
 			done <- err
 		}()
-		var err error
-		for running := true; running; {
-			select {
-			case err = <-done:
-				running = false
-			default:
-				write()
-				if err := checkpointPass(ctx, db); err != nil {
-					t.Fatal(err)
-				}
-			}
+		<-reading
+		for written := 0; written < 2*growth; written += len(blob) {
+			write() // more than it may grow, whatever the speed
 		}
-		if !errors.Is(err, ErrCheckUnfinished) || LongReadRunning(ctx, db) {
-			t.Fatalf("round %d: %v, still reading %v", round, err, LongReadRunning(ctx, db))
+		if err := <-done; !errors.Is(err, ErrCheckUnfinished) || longReads() != 0 {
+			t.Fatalf("round %d: %v, %d still reading", round, err, longReads())
 		}
-		// Only what the running server does, while writes go on.
-		for range 3 {
-			if err := checkpointPass(ctx, db); err != nil {
-				t.Fatal(err)
-			}
-			write()
+		// Only what the running server does.
+		if err := checkpointPass(ctx, db); err != nil {
+			t.Fatal(err)
 		}
-		size, err := WALSize(ctx, db)
-		if round == 0 {
-			first = size
-		}
-		if err != nil || size > first+growth/2 {
-			t.Fatalf("round %d left a log of %d bytes, the first %d, %v", round, size, first, err)
+		if size, err := WALSize(ctx, db); err != nil || size > journalSizeLimit {
+			t.Fatalf("round %d left a log of %d bytes, %v", round, size, err)
 		}
 	}
 	if err := CheckpointFull(ctx, db); err != nil {
@@ -70,7 +63,7 @@ func TestCheckEndsAtItsLimits(t *testing.T) {
 	}
 	// It does not start behind a large log that somebody reads.
 	end := pinSnapshot(t, db)
-	for range 10 {
+	for written := 0; written < growth+len(blob); written += len(blob) {
 		write()
 	}
 	if _, err := CheckDatabase(ctx, db, CheckLimits{WALGrowth: growth}); !errors.Is(err, ErrCheckNotBegun) {

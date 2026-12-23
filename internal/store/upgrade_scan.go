@@ -44,8 +44,10 @@ type scanWaitKey struct{}
 // CheckLimits bounds a whole-file check. It holds one read snapshot from its
 // first page to its last, and behind that snapshot the WAL cannot be emptied.
 type CheckLimits struct {
-	Time      time.Duration // 0 is no limit
-	WALGrowth int64         // 0 is no limit
+	Time time.Duration // 0 is no limit
+	// WALGrowth is 0 for no limit, and otherwise more than journalSizeLimit: the
+	// server cuts only a WAL larger than that before the next check.
+	WALGrowth int64
 	// WALWait is how long a check waits for a large WAL to be emptied before it
 	// begins.
 	WALWait time.Duration

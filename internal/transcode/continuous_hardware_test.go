@@ -106,6 +106,59 @@ func TestHardwareOnlyEncoderDoesNotUseTheProcessor(t *testing.T) {
 	}
 }
 
+// A 4K picture takes all of an integrated graphics card. The title card drawn as
+// the channel starts must not cost it the 4K picture, a film being converted may.
+func TestUHDChannelWaitsForTheTitleCard(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		film, want bool
+	}{{"title card", false, true}, {"title card and a film", true, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			runner := &continuousHardwareRunner{fakeRunner: newFakeRunner()}
+			m := newTestManager(t, runner.fakeRunner, config.Transcode{}, WithoutHWDetection(), WithRunner(runner))
+			m.editTestState(func(st *hardwareState) {
+				st.hw = core.HWAccel{Name: AccelVAAPI, Encoders: []string{"h264_vaapi", "hevc_vaapi"}}
+			})
+			var finish func(error)
+			waited := false
+			log := slog.New(onLog(func(r slog.Record) {
+				if strings.HasPrefix(r.Message, "Waiting for the graphics processor") {
+					waited = true
+					finish(nil)
+				}
+			}))
+			gate := &hardwareCapacity{}
+			m.runner = hardwareRunner{Runner: runner, gate: gate, log: log}
+			var err error
+			if finish, err = m.ReserveOnAirEncoder(t.Context(), 640, 360, nil, []string{"-c:v", "h264_vaapi"}); err != nil || finish == nil {
+				t.Fatalf("no title card: %v", err)
+			}
+			if tc.film {
+				film, err := gate.acquire(t.Context(), Command{Args: []string{"-c:v", "h264_vaapi"}, hardwareLoad: hardwareLoad{width: 1280, height: 720}}, log)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer film.release()
+			}
+			enc, err := m.StartEncoder(t.Context(), EncoderRequest{HardwareOnly: true, Decision: core.Decision{VideoCodec: "hevc", MaxHeight: 2160},
+				Source: RawFormat{Width: 3840, Height: 2160, FPSNum: 30, FPSDen: 1, SampleRate: 48000, Channels: 2, PixelFormat: "yuv420p"}})
+			if err == nil {
+				defer enc.Close()
+			}
+			if (err == nil) != tc.want || waited != tc.want || err != nil && !errors.Is(err, ErrTooManyTranscodes) {
+				t.Fatalf("started: %v, waited: %v", err, waited)
+			}
+		})
+	}
+}
+
+type onLog func(slog.Record)
+
+func (onLog) Enabled(context.Context, slog.Level) bool        { return true }
+func (h onLog) Handle(_ context.Context, r slog.Record) error { h(r); return nil }
+func (h onLog) WithAttrs([]slog.Attr) slog.Handler            { return h }
+func (h onLog) WithGroup(string) slog.Handler                 { return h }
+
 func TestContinuousVAAPIArgsAndLowLatencySegment(t *testing.T) {
 	for _, dev := range []string{"", "/dev/dri/renderD129"} {
 		wantDev := dev

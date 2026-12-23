@@ -38,7 +38,7 @@ func (m *Manager) ReserveOnAirEncoder(ctx context.Context, w, h int, input, vide
 	if !ok {
 		return nil, nil
 	}
-	cmd := Command{Args: append(append([]string(nil), input...), video...), hardwareLoad: hardwareLoad{width: w, height: h}, hardwareDevice: m.hardware().hw.Device}
+	cmd := Command{Args: append(append([]string(nil), input...), video...), hardwareLoad: hardwareLoad{width: w, height: h}, hardwareDevice: m.hardware().hw.Device, hardwareBrief: true}
 	res, err := r.gate.acquire(ctx, cmd, m.log)
 	if errors.Is(err, errHardwareCapacity) && m.hasHardwareFallbackCPU() {
 		m.log.Info("Rendering the channel clip on the CPU while the graphics processor is busy")

@@ -29,7 +29,9 @@ type Command struct {
 	channelWork         bool // charged by the channel ledger, not as on-demand work
 	hardwareLoad        hardwareLoad
 	hardwareDevice      string
-	hardwareTry         bool
+	hardwareTry         bool // refused at once when there is no room
+	hardwareAfterBrief  bool // with hardwareTry: waits when only brief jobs take the room
+	hardwareBrief       bool
 	hardwareOwner       hardwareOwner
 	hardwareReservation *hardwareReservation
 	hardwareDecodeOnly  bool

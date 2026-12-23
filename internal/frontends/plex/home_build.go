@@ -418,6 +418,7 @@ func (s *Server) runHomeWork(ctx context.Context, work *homeWork, entry homeEntr
 // dropForbiddenTitles takes the titles out of a finished screen that the viewer
 // may not see now. It reads them again, with the limits that hold now.
 func (s *Server) dropForbiddenTitles(ctx context.Context, pr *Request, mc *model.MediaContainer) error {
+	ctx = withStoredPolicy(s.exp().NoProviderWait(ctx)) // as while it was built
 	var stored, plugin []frontend.RatingKey
 	checked := map[frontend.RatingKey]bool{}
 	allowed := map[frontend.RatingKey]bool{}
@@ -447,11 +448,30 @@ func (s *Server) dropForbiddenTitles(ctx context.Context, pr *Request, mc *model
 		if err != nil {
 			return err
 		}
-		titles := slices.Collect(maps.Values(rows))
+		// That read leaves out what has a file of its own but no release yet.
+		// The check below still asks whether this viewer may see it.
+		if owned, ok := s.catalog().(frontend.SessionTitleCatalog); ok && len(rows) < len(stored) {
+			more, err := owned.SessionTitles(ctx, slices.DeleteFunc(slices.Clone(stored), func(key frontend.RatingKey) bool {
+				_, found := rows[key]
+				return found
+			}))
+			if err != nil {
+				return err
+			}
+			all := make(map[frontend.RatingKey]frontend.Title, len(stored))
+			maps.Copy(all, rows)
+			maps.Copy(all, more)
+			rows = all
+		}
+		keys := slices.Collect(maps.Keys(rows))
+		titles := make([]frontend.Title, len(keys))
+		for i, key := range keys {
+			titles[i] = rows[key] // a merged title answers under the key asked for
+		}
 		ctx := s.withSeriesRows(s.withRatingBatch(ctx, pr.User, titles), pr.User, titles)
 		ctx = s.visibilityCtx(ctx).PrepareTitles(ctx, pr.User, titles)
-		for i := range titles {
-			allowed[titles[i].Key] = s.playableTitle(ctx, pr.User, &titles[i])
+		for i, key := range keys {
+			allowed[key] = s.playableTitle(ctx, pr.User, &titles[i])
 		}
 	}
 	if len(plugin) > 0 {

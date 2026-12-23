@@ -381,7 +381,20 @@ func TestFinishedHomeIsNotShownToAViewerWithLimitsAfterALoss(t *testing.T) {
 	}
 }
 
-type batchCatalog struct{ *fakeCatalog }
+type batchCatalog struct {
+	*fakeCatalog
+	owned map[core.RatingKey]core.Title // a file of its own, but no release yet
+}
+
+func (c batchCatalog) SessionTitles(_ context.Context, keys []core.RatingKey) (map[core.RatingKey]core.Title, error) {
+	out := map[core.RatingKey]core.Title{}
+	for _, k := range keys {
+		if t, ok := c.owned[k]; ok {
+			out[k] = t
+		}
+	}
+	return out, nil
+}
 
 func (c batchCatalog) CachedGetMany(_ context.Context, keys []core.RatingKey) (map[core.RatingKey]core.Title, error) {
 	c.mu.Lock()
@@ -406,7 +419,7 @@ func TestHomeLeavesOutWhatBecameForbiddenMeanwhile(t *testing.T) {
 		rev := experience.HomeRevision{ScopedSectionHubs: true, Viewer: "1.1.1.1.1.1.1.0"}
 		var catalog batchCatalog
 		f := newFixture(func(d *testServerDeps) {
-			catalog = batchCatalog{d.Catalog.(*fakeCatalog)}
+			catalog = batchCatalog{d.Catalog.(*fakeCatalog), map[core.RatingKey]core.Title{core.MovieKey(4): film(4, "G"), core.MovieKey(5): film(5, "R")}}
 			d.Catalog = catalog
 			d.HomeCache = &testHomeCache{Revision: func(context.Context, *core.User) (experience.HomeRevision, error) { return rev, nil }}
 		})
@@ -424,7 +437,7 @@ func TestHomeLeavesOutWhatBecameForbiddenMeanwhile(t *testing.T) {
 			mc := &model.MediaContainer{Size: 3, Hub: []model.Hub{
 				{HubIdentifier: "a", Size: 2, TotalSize: model.Ptr(9), Metadata: []model.Metadata{item(1), item(2)}},
 				{HubIdentifier: "b", Size: 1, Metadata: []model.Metadata{item(2)}},
-				{HubIdentifier: "c", Size: 2, Metadata: []model.Metadata{{RatingKey: "a-playlist", Title: "Mine."}, item(3)}},
+				{HubIdentifier: "c", Size: 4, Metadata: []model.Metadata{{RatingKey: "a-playlist", Title: "Mine."}, item(3), item(4), item(5)}},
 			}}
 			// Film 2 changes after the rows were read.
 			switch change {
@@ -440,7 +453,8 @@ func TestHomeLeavesOutWhatBecameForbiddenMeanwhile(t *testing.T) {
 		if w.Code != http.StatusOK || builds != 1 || w.Header().Get("X-Ether-Home-Partial") == "" {
 			t.Fatalf("%s: %d after %d builds, headers %v", change, w.Code, builds, w.Header())
 		}
-		if strings.Contains(body, "Film 2.") != (change == "nothing") || !strings.Contains(body, "Film 1.") || !strings.Contains(body, "Film 3.") || !strings.Contains(body, "Mine.") {
+		if strings.Contains(body, "Film 2.") != (change == "nothing") || !strings.Contains(body, "Film 1.") || !strings.Contains(body, "Film 3.") || !strings.Contains(body, "Mine.") ||
+			!strings.Contains(body, "Film 4.") || strings.Contains(body, "Film 5.") {
 			t.Errorf("%s: %s", change, body)
 		}
 		if change != "nothing" && (strings.Contains(body, `"hubIdentifier":"b"`) || !strings.Contains(body, `"totalSize":8`)) {

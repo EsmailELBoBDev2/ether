@@ -110,6 +110,7 @@ type RunnerOptions struct {
 
 const (
 	defaultPollInterval = 5 * time.Minute
+	hostSharedInterval  = time.Hour
 	maxNFOBytes         = 1 << 20
 	identifyBatch       = 500
 )
@@ -121,6 +122,8 @@ type Runner struct {
 	opts    RunnerOptions
 	log     *slog.Logger
 	scanner *scan.Scanner
+	// hostShared is scan.HostShared.
+	hostShared func(path string) (bool, error)
 
 	mu           sync.Mutex
 	roots        map[int64]*rootLifecycle
@@ -208,7 +211,7 @@ func NewRunner(svc *Service, opts RunnerOptions) *Runner {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	r := &Runner{
-		svc: svc, opts: opts, log: log.With("component", "localmedia-runner"),
+		svc: svc, opts: opts, log: log.With("component", "localmedia-runner"), hostShared: scan.HostShared,
 		roots: map[int64]*rootLifecycle{}, probes: map[int64]*scanRunState{}, baseCtx: ctx, cancel: cancel,
 	}
 	r.scanner = &scan.Scanner{
@@ -2436,6 +2439,28 @@ func (r *Runner) pollLoop(ctx context.Context) {
 	}
 }
 
+// hostSharedDue reports a watched folder that needs a check all the same: on a
+// mount whose events miss the host's writes, one hour after the last scan ended.
+func (r *Runner) hostSharedDue(ctx context.Context, root Root) bool {
+	if r.now().Sub(root.LastScanFinished) < hostSharedInterval {
+		return false
+	}
+	// A scan may have ended while the poll waited for this folder.
+	current, err := r.svc.getRoot(ctx, root.ID, true)
+	if err != nil || r.now().Sub(current.LastScanFinished) < hostSharedInterval {
+		return false
+	}
+	shared, err := r.hostShared(root.Path)
+	return err == nil && shared
+}
+
+func (r *Runner) now() time.Time {
+	if r.opts.Clock != nil {
+		return r.opts.Clock()
+	}
+	return time.Now()
+}
+
 func (r *Runner) pollOnceAll(ctx context.Context) {
 	roots, err := r.svc.ListRoots(ctx, 0)
 	if err != nil {
@@ -2474,7 +2499,7 @@ func (r *Runner) pollOnceAll(ctx context.Context) {
 		watching := root.Online && life.binding.generation == root.generation &&
 			life.observer != nil && life.observer.Status(id).Watching
 		life.mu.Unlock()
-		if watching {
+		if watching && !r.hostSharedDue(ctx, root) {
 			due, err := r.svc.hasExpiredMissing(ctx, root.ID)
 			if err != nil || !due {
 				continue

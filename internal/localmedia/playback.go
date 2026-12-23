@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -269,7 +270,7 @@ func (s *Service) openPlaybackFiles(ctx context.Context, full string, root Root,
 	file, err := open(full)
 	if err != nil {
 		hook()
-		return nil, core.ErrNotAvailable
+		return nil, openError{err}
 	}
 	fi, err := file.Stat()
 	if err != nil || !fi.Mode().IsRegular() {
@@ -283,13 +284,32 @@ func (s *Service) openPlaybackFiles(ctx context.Context, full string, root Root,
 	}, file: file, path: full}, nil
 }
 
+// openError is a library file that did not open. Its text stays the plain
+// core.ErrNotAvailable, because the cause names the file's path. OpenFailure
+// says why.
+type openError struct{ cause error }
+
+func (openError) Error() string     { return core.ErrNotAvailable.Error() }
+func (e openError) Unwrap() []error { return []error{core.ErrNotAvailable, e.cause} }
+
+// OpenFailure names why a library file could not be opened, without its path.
+// It is empty when the error does not tell.
+func OpenFailure(err error) string {
+	for _, cause := range []error{scan.ErrLinkOutside, fs.ErrPermission, fs.ErrNotExist} {
+		if errors.Is(err, cause) {
+			return cause.Error()
+		}
+	}
+	return ""
+}
+
 func (m stackManifest) open(rootPath, name, releaseID string, hook func(), open func(string) (*os.File, error)) (*multiFileSource, error) {
 	source := &multiFileSource{name: name, releaseID: releaseID, size: m.size, onFail: hook}
 	for _, member := range m.members {
 		file, err := open(filepath.Join(rootPath, filepath.FromSlash(member.diskPath)))
 		if err != nil {
 			_ = source.Close()
-			return nil, core.ErrNotAvailable
+			return nil, openError{err}
 		}
 		source.files = append(source.files, file)
 		info, err := file.Stat()

@@ -2247,6 +2247,7 @@ type rankEnv struct {
 	exclusions             core.ReleaseExclusions
 	skipPreference         string // a preferred release this resolve already tried
 	feedRejections         map[core.RatingKey][]core.Release
+	slowPlayback           *slowPlaybackHistory // read for all releases that are ranked one by one
 	rcfg                   config.Resolver
 	lang                   string
 	wanted, accepted       []string
@@ -2563,7 +2564,11 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 	}
 	var playbackHistory slowPlaybackHistory
 	if !env.descriptorOnly && !env.cacheFit && !req.Client.Download && req.Client.BroadcastBitrateKbps == 0 {
-		playbackHistory = s.slowPlaybackHistory(ctx, t.Key, targeted, now)
+		if env.slowPlayback != nil {
+			playbackHistory = *env.slowPlayback
+		} else {
+			playbackHistory = s.slowPlaybackHistory(ctx, t.Key, targeted, now)
+		}
 	}
 	var matched []core.Release
 	anyProbedAudio := false

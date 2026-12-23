@@ -259,7 +259,7 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 		if a.playback == nil {
 			return nil
 		}
-		return a.playback.Sessions()
+		return a.playback.OpenSessions()
 	}
 	// Home, library rows, and card user-data read the mirror. Refreshing a
 	// show from a provider stays on the single-title detail and playback path.

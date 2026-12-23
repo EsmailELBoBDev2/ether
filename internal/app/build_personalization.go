@@ -86,7 +86,7 @@ func (a *App) buildPersonalization(ctx context.Context, cfg config.Config) error
 		if a.playback == nil {
 			return nil
 		}
-		return a.playback.Sessions()
+		return a.playback.OpenSessions()
 	}, libs)
 	var allowedTitles func(context.Context, *core.User, []core.RatingKey) map[core.RatingKey]bool
 	if visibility.TitleScope == nil {

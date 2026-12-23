@@ -99,12 +99,19 @@ func (s *Server) liveOtherVersion(pr *Request, p *playRequest) string {
 	return playID
 }
 
-// asksAboutEmptyRow reports a decision for a resolution no file fills yet
-// while another version of the title is about to start. Plex for Android asks
-// about every listed Media when a viewer presses Play on one of them.
-// Looking such a row up means a search at the indexers and an NZB download,
-// which only a viewer who picks that row should cause. Once the other version
-// plays or has stopped, the request is a pick.
+// startQuestionsTime is how long after a version was admitted a decision for
+// another one can belong to the same press of Play.
+const startQuestionsTime = 5 * time.Second
+
+// asksAboutEmptyRow reports a question that belongs to the start of another
+// version: Plex for Android asks about every listed Media when a viewer
+// presses Play on one of them. Looking up a row that no file fills yet means
+// a search at the indexers and an NZB download, which only a viewer who picks
+// that row should cause.
+//
+// A pick must never be refused, also not while the other version hangs. A
+// request in a new playback session, one that comes later than the questions
+// of a start, and one after the other version played or stopped is a pick.
 func (s *Server) asksAboutEmptyRow(pr *Request, p *playRequest) bool {
 	if !frontend.IsExplicitVersionSlotSelector(p.variantRelease) {
 		return false
@@ -118,7 +125,11 @@ func (s *Server) asksAboutEmptyRow(pr *Request, p *playRequest) bool {
 		return false
 	}
 	ps, ok := s.playback().Session(playID)
-	return ok && ps != nil && !ps.StartupMediaDelivered() && !ps.MediaDelivered()
+	if !ok || ps == nil || ps.StartupMediaDelivered() || ps.MediaDelivered() {
+		return false
+	}
+	at, session := s.playIDs.admittedDecision(s.playIdentityFor(pr, p.key))
+	return session == pr.SessionID && s.now().Sub(at) < startQuestionsTime
 }
 
 // endFailedVersionFlow ends the version flow after a failed admission,

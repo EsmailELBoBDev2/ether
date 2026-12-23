@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
@@ -35,8 +37,14 @@ func (i *countingIndexer) FetchNZB(ctx context.Context, r core.Release) ([]byte,
 // A film nobody searched yet lists the profile's resolutions in every Plex
 // app (#1913). Listing them costs nothing, an app that asks about each of
 // them while Auto starts costs nothing either, and a viewer who picks one
-// gets that resolution.
+// gets that resolution, also while Auto still hangs.
 func TestPlexListsAndPlaysUnsearchedResolutions(t *testing.T) {
+	for _, pick := range []string{"after Back", "in a new playback session while Auto hangs", "later in the same playback session while Auto hangs"} {
+		t.Run(pick, func(t *testing.T) { listAndPlayUnsearchedResolutions(t, pick) })
+	}
+}
+
+func listAndPlayUnsearchedResolutions(t *testing.T, pick string) {
 	uhd := mobileSlotRelease("uhd", "Fjord.Harbor.1999.2160p.WEB-DL.H.265.DDP5.1-AAA", 20)
 	hd := mobileSlotRelease("hd", "Fjord.Harbor.1999.1080p.WEB-DL.H.264.DDP5.1-BBB", 9)
 	sd := mobileSlotRelease("sd", "Fjord.Harbor.1999.720p.WEB-DL.H.264.DDP5.1-CCC", 3)
@@ -62,8 +70,10 @@ func TestPlexListsAndPlaysUnsearchedResolutions(t *testing.T) {
 			indexer := &countingIndexer{issue94Indexer: &issue94Indexer{[]core.Release{uhd, hd, sd}}}
 			rs := resolver.New(indexer, nil, nil, cfg, resolver.Options{})
 			defer rs.Close()
+			var later atomic.Int64
 			f := newFixture(func(d *testServerDeps) {
 				setDepsConfig(d, func() config.Config { return cfg })
+				setDepsNow(d, func() time.Time { return fixedNow.Add(time.Duration(later.Load())) })
 				d.DisableEnrichment = true
 			})
 			defer f.srv.Close()
@@ -147,15 +157,26 @@ func TestPlexListsAndPlaysUnsearchedResolutions(t *testing.T) {
 				t.Fatal("asking about each row ended the starting Auto")
 			}
 
-			// The viewer goes back and picks 720p.
-			f.srv.endVersionFlow(t.Context(), ik)
-			mgr.Stop(auto.ID)
+			// The viewer picks 720p.
+			switch pick {
+			case "after Back":
+				f.srv.endVersionFlow(t.Context(), ik)
+				mgr.Stop(auto.ID)
+			case "in a new playback session while Auto hangs":
+				headers[slices.Index(headers, "viewer-playback")] = "viewer-playback-2"
+			default:
+				later.Store(int64(startQuestionsTime))
+			}
 			if !decide(2, "pick") {
 				t.Fatal("the picked 720p version did not play")
 			}
 			ps, ok := mgr.SessionFor(ownerUser.ID, "viewer-app", key)
 			if !ok || ps.Resolution.Release.ID != "sd" {
 				t.Fatalf("picked 720p, played %+v", ps)
+			}
+			// It takes the place of the hanging Auto.
+			if live := mgr.Sessions(); len(live) != 1 || live[0].ID != ps.ID {
+				t.Fatalf("%d sessions after the pick: %+v", len(live), live)
 			}
 		})
 	}

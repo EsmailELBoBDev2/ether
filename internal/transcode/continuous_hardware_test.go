@@ -110,9 +110,15 @@ func TestHardwareOnlyEncoderDoesNotUseTheProcessor(t *testing.T) {
 // the channel starts must not cost it the 4K picture, a film being converted may.
 func TestUHDChannelWaitsForTheTitleCard(t *testing.T) {
 	for _, tc := range []struct {
-		name       string
-		film, want bool
-	}{{"title card", false, true}, {"title card and a film", true, false}} {
+		name         string
+		film, plugin bool
+		onAir, want  bool
+	}{
+		{name: "title card", want: true},
+		{name: "title card and a film", film: true},
+		{name: "a plugin's long scene", plugin: true},
+		{name: "a channel on air", onAir: true},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			runner := &continuousHardwareRunner{fakeRunner: newFakeRunner()}
 			m := newTestManager(t, runner.fakeRunner, config.Transcode{}, WithoutHWDetection(), WithRunner(runner))
@@ -130,7 +136,7 @@ func TestUHDChannelWaitsForTheTitleCard(t *testing.T) {
 			gate := &hardwareCapacity{}
 			m.runner = hardwareRunner{Runner: runner, gate: gate, log: log}
 			var err error
-			if finish, err = m.ReserveOnAirEncoder(t.Context(), 640, 360, nil, []string{"-c:v", "h264_vaapi"}); err != nil || finish == nil {
+			if finish, err = m.ReserveOnAirEncoder(t.Context(), 640, 360, nil, []string{"-c:v", "h264_vaapi"}, !tc.plugin); err != nil || finish == nil {
 				t.Fatalf("no title card: %v", err)
 			}
 			if tc.film {
@@ -140,10 +146,22 @@ func TestUHDChannelWaitsForTheTitleCard(t *testing.T) {
 				}
 				defer film.release()
 			}
-			enc, err := m.StartEncoder(t.Context(), EncoderRequest{HardwareOnly: true, Decision: core.Decision{VideoCodec: "hevc", MaxHeight: 2160},
-				Source: RawFormat{Width: 3840, Height: 2160, FPSNum: 30, FPSDen: 1, SampleRate: 48000, Channels: 2, PixelFormat: "yuv420p"}})
-			if err == nil {
-				defer enc.Close()
+			req := EncoderRequest{HardwareOnly: true, Decision: core.Decision{VideoCodec: "hevc", MaxHeight: 2160},
+				Source: RawFormat{Width: 3840, Height: 2160, FPSNum: 30, FPSDen: 1, SampleRate: 48000, Channels: 2, PixelFormat: "yuv420p"}}
+			if tc.onAir {
+				// Its encoder stopped: another one must start at once or not at all.
+				e := &continuousEncoder{m: m, continuousProcess: &continuousProcess{ctx: t.Context()}, dir: t.TempDir(), stream: newContinuousFanout(), req: req}
+				e.index = newContinuousSegmentIndex(e)
+				if e.store, err = newContinuousStore(e.dir, 4, e.index.kick); err != nil {
+					t.Fatal(err)
+				}
+				defer e.store.close()
+				_, err = e.startOrdinaryChild(3, 180, 180)
+			} else {
+				var enc ContinuousEncoder
+				if enc, err = m.StartEncoder(t.Context(), req); err == nil {
+					defer enc.Close()
+				}
 			}
 			if (err == nil) != tc.want || waited != tc.want || err != nil && !errors.Is(err, ErrTooManyTranscodes) {
 				t.Fatalf("started: %v, waited: %v", err, waited)

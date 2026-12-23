@@ -314,6 +314,10 @@ func (g *hardwareCapacity) acquire(ctx context.Context, c Command, log *slog.Log
 		// another Manager initializes or checks a supported profile.
 		queueLimit = 20 * time.Second
 	}
+	afterBrief := time.Until(c.hardwareAfterBrief)
+	if afterBrief > 0 {
+		queueLimit = min(queueLimit, afterBrief)
+	}
 	wait, cancel := context.WithTimeout(ctx, queueLimit)
 	defer cancel()
 	queued := false
@@ -362,7 +366,7 @@ func (g *hardwareCapacity) acquire(ctx context.Context, c Command, log *slog.Log
 			usage.logDecision(log, key.owner, device, budget, weight, nil)
 			return res, nil
 		}
-		waits := !c.hardwareTry || c.hardwareAfterBrief && refusal == errHardwareCapacity && usage.onlyBrief(budget, weight, uhdDecode)
+		waits := !c.hardwareTry || afterBrief > 0 && refusal == errHardwareCapacity && usage.onlyBrief(budget, weight, uhdDecode)
 		if !waits || refusal == errVAAPIUHDDecodeBusy {
 			g.mu.Unlock()
 			usage.logDecision(log, key.owner, device, budget, weight, refusal)

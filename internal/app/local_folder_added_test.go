@@ -63,10 +63,17 @@ func TestLocalFolderAddedToRunningServer(t *testing.T) {
 	}
 
 	searcher := localClientsSearcher{}
+	finished := make(chan int64, 64) // folders whose scan has ended, probing included
 	a.localRunnerMu.Lock()
 	a.localFilesRunner = localmedia.NewRunner(a.localMediaService(), localmedia.RunnerOptions{
 		Searcher: searcher, EpisodeChecker: searcher.EpisodeExists,
 		MaterializeCommitted: a.materializeCommittedLocalTitles, SettleAge: time.Millisecond,
+		OnScanFinished: func(ctx context.Context, root localmedia.Root) {
+			select {
+			case finished <- root.ID:
+			case <-ctx.Done():
+			}
+		},
 		ProbeFile: func(_ context.Context, path string) (localmedia.Probe, error) {
 			return localmedia.NewProbe(core.MediaInfo{Container: "mp4", Duration: 2 * time.Hour, BitrateKbps: localKbps, Streams: []core.StreamInfo{
 				{Index: 0, Type: "video", Codec: "h264", Profile: "High", Width: 1920, Height: 1080, BitDepth: 8, Default: true},
@@ -160,18 +167,16 @@ func TestLocalFolderAddedToRunningServer(t *testing.T) {
 	// scanned waits for the scan the console started for the newest folder.
 	scanned := func(library core.LibraryID, folders int) localmedia.Root {
 		t.Helper()
-		for ; ; time.Sleep(5 * time.Millisecond) {
-			roots, err := local.ListRoots(ctx, library)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(roots) != folders {
-				t.Fatalf("%d folders, want %d", len(roots), folders)
-			}
-			if last := roots[folders-1]; !last.LastScanFinished.IsZero() {
-				return last
-			}
+		roots, err := local.ListRoots(ctx, library)
+		if err != nil {
+			t.Fatal(err)
 		}
+		if len(roots) != folders {
+			t.Fatalf("%d folders, want %d", len(roots), folders)
+		}
+		for <-finished != roots[folders-1].ID {
+		}
+		return roots[folders-1]
 	}
 
 	expect("without a folder", films[0], false)

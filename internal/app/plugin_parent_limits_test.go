@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/plugins"
 	"github.com/braedonsaunders/ether/internal/plugins/adapters"
 	"github.com/braedonsaunders/ether/internal/safety"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // In a library with shows the genre usually stands on the show alone. A viewer
@@ -79,6 +81,12 @@ func TestViewerLimitsReachTheEpisodesOfAPluginShow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The pages leave a plugin's shelves out until they are made, and wait for them. A
+	// server makes them beside its pages.
+	serve, stop := context.WithCancel(ctx)
+	served := make(chan struct{})
+	go func() { defer close(served); store.ServeOnlineWork(serve, a.db, nil) }()
+	t.Cleanup(func() { stop(); <-served })
 	server := httptest.NewServer(a.Handler())
 	t.Cleanup(server.Close)
 	a.frontends.start(ctx, server.Listener.Addr())

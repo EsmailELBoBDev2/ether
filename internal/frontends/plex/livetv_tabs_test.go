@@ -51,7 +51,7 @@ func TestGuideTabsOfAChildNeedNoGuide(t *testing.T) {
 			family = family || tab.Identifier == "guide-family"
 		}
 		for _, statement := range stats.Statements() {
-			if strings.Contains(statement.SQL, "livetv_programmes") {
+			if strings.Contains(statement.SQL, "livetv_programmes") || strings.Contains(statement.SQL, "livetv_airings") {
 				guideReads += int(statement.Count)
 			}
 		}
@@ -100,6 +100,20 @@ func TestGuideTabsOfAChildNeedNoGuide(t *testing.T) {
 		}
 		if family, reads := ask(child); family != tc.tab || reads != 0 {
 			t.Fatalf("all channels rated %s: tab %v, %d reads of the guide", tc.rating, family, reads)
+		}
+	}
+	// Or whose group they rate above it.
+	ch.Rating = ""
+	if _, err := service.SaveChannel(ctx, ch); err != nil {
+		t.Fatal(err)
+	}
+	for _, rating := range []string{"NC-17", "PG"} {
+		guides[0].UnratedRating = rating
+		if err := service.SaveOwnerGroups(ctx, guides); err != nil {
+			t.Fatal(err)
+		}
+		if family, _ := ask(child); family != (rating == "PG") {
+			t.Fatalf("the group rated %s: tab %v", rating, family)
 		}
 	}
 	guides[0].Hidden = true

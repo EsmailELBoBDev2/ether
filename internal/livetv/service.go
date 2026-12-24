@@ -1861,7 +1861,11 @@ func (s *Service) filterLineup(ctx context.Context, u *core.User, pol Policy, cs
 	}
 	out := []Channel{}
 	for i, c := range cs {
-		if !audience[i] || s.unknownProgrammeHides(u, c, cold) {
+		if !audience[i] {
+			continue
+		}
+		if s.unknownProgrammeHides(u, c, cold) {
+			noteColdChannel(ctx)
 			continue
 		}
 		check := coldCheck(c, cold)
@@ -1897,6 +1901,8 @@ func (s *Service) filterLineup(ctx context.Context, u *core.User, pol Policy, cs
 				delete(logos, c.ID)
 			}
 			out = append(out, personal)
+		} else if check.scheduleBound != nil {
+			noteColdChannel(ctx)
 		}
 	}
 	return out, nil

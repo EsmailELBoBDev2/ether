@@ -479,6 +479,8 @@ type Policy struct {
 	blockedGenres []string
 }
 type Options struct {
+	// Offers, when set, remembers who was offered Live TV across restarts.
+	Offers OfferStore
 	// Settled, when set, holds back the first plan of the guide refreshes
 	// until it is closed, some time after a start.
 	Settled <-chan struct{}

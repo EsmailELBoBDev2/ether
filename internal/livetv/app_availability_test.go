@@ -273,7 +273,7 @@ func TestManagedAvailabilityBatchPreparesViewerHome(t *testing.T) {
 	stats.TrackAllStatements()
 	before := s.policyReads.Load()
 	viewers := []*core.User{allowed, ratingBlocked, disabled, noHistory}
-	if visible := s.AppAvailabilityMany(listCtx, viewers); !visible[allowed.ID] || !visible[ratingBlocked.ID] || !visible[disabled.ID] || !visible[noHistory.ID] {
+	if visible := s.AppAvailabilityMany(listCtx, viewers); visible[allowed.ID] || visible[ratingBlocked.ID] || !visible[disabled.ID] || visible[noHistory.ID] {
 		t.Fatalf("list did not return the cold availability flags: %v", visible)
 	}
 	if rev := s.HomeOnNowRevision(ctx, allowed); rev != "" {

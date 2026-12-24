@@ -45,11 +45,26 @@ type appAvailabilityEntry struct {
 	check        *appAvailabilityCheck
 	checked      time.Time
 	availability appAvailability
+	// offer is the last answer that was worked out, nil without one.
+	offer *liveOffer
 	// guideWait marks a selection whose last check met a Live TV guide that
 	// was still warming. It is checked again once a guide is published after
 	// guideSeen, not on every read.
 	guideWait bool
+	// channelWait marks a check that left out a channel only because its
+	// schedule wasn't ready. It is repeated in the same way.
+	channelWait bool
 	guideSeen uint64
+}
+
+// coldChannelKey carries a *bool that filterLineup sets when it leaves out a
+// channel only because its schedule isn't ready yet.
+type coldChannelKey struct{}
+
+func noteColdChannel(ctx context.Context) {
+	if left, _ := ctx.Value(coldChannelKey{}).(*bool); left != nil {
+		*left = true
+	}
 }
 
 type appAvailabilityCheck struct {
@@ -58,7 +73,9 @@ type appAvailabilityCheck struct {
 }
 
 type appAvailability struct {
-	visible          bool
+	visible bool
+	// pending marks an answer from before the first check.
+	pending          bool
 	archiveDays      int
 	homeIDs          []string
 	homeRevision     string
@@ -93,8 +110,8 @@ func (s *Service) noteGuideWarmed() {
 
 // AppAvailability uses the same channel selection as the guide. A bounded
 // background worker updates the per-app, per-viewer flag. Requests only read
-// the revision row and cached flag. A server with channels is advertised
-// while the first check for this revision is pending.
+// the revision row and cached flag. While the first check for this revision
+// is pending, pendingAvailability answers.
 func (s *Service) AppAvailability(ctx context.Context, u *core.User) (bool, int) {
 	a := s.appAvailabilityFor(ctx, u)
 	return a.visible, a.archiveDays
@@ -134,7 +151,7 @@ func (s *Service) appAvailabilityFor(ctx context.Context, u *core.User) appAvail
 
 func (s *Service) homeAvailability(ctx context.Context, u *core.User) (appAvailability, error) {
 	value, err := s.cachedAppAvailability(ctx, u)
-	if err == nil && value.visible && !value.homeReady && core.LiveApp(ctx) == "plex" && core.HomeWorkObserved(ctx) {
+	if err == nil && value.homePending() && core.LiveApp(ctx) == "plex" && core.HomeWorkObserved(ctx) {
 		// Plex reads the Live TV revision before building its shelves. The
 		// availability worker can finish during the rest of that build, while
 		// the request still holds the pending result from the revision read.
@@ -148,7 +165,7 @@ func (s *Service) homeAvailability(ctx context.Context, u *core.User) (appAvaila
 			cache.mu.Unlock()
 		}
 	}
-	if errors.Is(err, core.ErrPreparing) || err == nil && value.visible && !value.homeReady {
+	if errors.Is(err, core.ErrPreparing) || err == nil && value.homePending() {
 		core.ReportHomeWorkPending(ctx)
 		return value, nil
 	}
@@ -168,6 +185,9 @@ func (s *Service) selectionPending(ctx context.Context, u *core.User, revision s
 	entry := cache.entries[key]
 	return entry != nil && entry.guideWait
 }
+
+// homePending reports that Home may still get live rows.
+func (a appAvailability) homePending() bool { return (a.visible || a.pending) && !a.homeReady }
 
 func (s *Service) cachedAppAvailability(ctx context.Context, u *core.User) (appAvailability, error) {
 	if u == nil {
@@ -237,13 +257,25 @@ func (s *Service) readAppAvailability(ctx context.Context, u *core.User, key app
 	if !inputs.available {
 		return appAvailability{}, nil, err
 	}
-	if err != nil {
-		return appAvailability{visible: true}, nil, err
-	}
 	cache := &s.appAvailability
 	cache.mu.Lock()
+	entry := cache.entries[key]
+	cache.mu.Unlock()
+	var last *liveOffer
+	if entry == nil && err == nil {
+		// Without the saved answer the viewer gets the one without a memory.
+		saved, _ := s.loadOffers(ctx, key.app, []int64{u.ID})
+		last = saved[u.ID]
+	}
+	cache.mu.Lock()
 	defer cache.mu.Unlock()
-	return s.readAppAvailabilityLocked(u, key, inputs.revision, func(work appAvailabilityWork) {
+	if err != nil {
+		if entry != nil {
+			last = entry.offer
+		}
+		return pendingAvailability(u, last), nil, err
+	}
+	return s.readAppAvailabilityLocked(u, key, inputs.revision, last, func(work appAvailabilityWork) {
 		cache.enqueueLocked(func() { s.runAvailabilityCheck(ctx, work, nil) })
 	})
 }
@@ -272,7 +304,7 @@ type appAvailabilityWork struct {
 
 // readAppAvailabilityLocked registers the same per-audience check for a single
 // reader or a managed user page. The caller holds the availability lock.
-func (s *Service) readAppAvailabilityLocked(u *core.User, key appAudience, revision appAvailabilityRevision, enqueue func(appAvailabilityWork)) (appAvailability, *appAvailabilityCheck, error) {
+func (s *Service) readAppAvailabilityLocked(u *core.User, key appAudience, revision appAvailabilityRevision, last *liveOffer, enqueue func(appAvailabilityWork)) (appAvailability, *appAvailabilityCheck, error) {
 	cache := &s.appAvailability
 
 	// The worker takes this same lock for its last dequeue. A read that
@@ -282,16 +314,20 @@ func (s *Service) readAppAvailabilityLocked(u *core.User, key appAudience, revis
 	}
 	entry := cache.entries[key]
 	if entry == nil || entry.revision != revision {
-		// The revision moves with every change to a title anywhere. The last
-		// selection stays until the new one is there: whoever reads its channels
-		// asks for the viewer's rights and the airings of now.
-		last := appAvailability{visible: true}
 		if entry != nil {
-			last = entry.availability
-			last.visible = true
+			last = entry.offer
+		}
+		pending := pendingAvailability(u, last)
+		if entry != nil {
+			// The revision moves with every change to a title anywhere. The last
+			// selection stays until the new one is there: whoever reads its channels
+			// asks for the viewer's rights and the airings of now.
+			offered := pending.visible
+			pending = entry.availability
+			pending.visible, pending.pending = offered, true
 		}
 		if entry != nil && entry.check != nil {
-			return last, entry.check, nil
+			return pending, entry.check, nil
 		}
 		if len(cache.entries) >= appAvailabilityLimit && entry == nil {
 			for oldKey, old := range cache.entries {
@@ -301,16 +337,16 @@ func (s *Service) readAppAvailabilityLocked(u *core.User, key appAudience, revis
 				}
 			}
 			if len(cache.entries) >= appAvailabilityLimit {
-				return appAvailability{visible: true}, nil, core.ErrPreparing
+				return pending, nil, core.ErrPreparing
 			}
 		}
-		entry = &appAvailabilityEntry{revision: revision, availability: last}
+		entry = &appAvailabilityEntry{revision: revision, offer: last, availability: pending}
 	}
 	// A selection waiting on a warming guide is checked again when a guide
 	// is published, never on every read: each check that lands moves the
 	// Home revision a request is still building against.
 	due := time.Since(entry.checked) >= appAvailabilityAge ||
-		entry.guideWait && cache.guidesWarmed.Load() != entry.guideSeen
+		(entry.guideWait || entry.channelWait) && cache.guidesWarmed.Load() != entry.guideSeen
 	if entry.check == nil && due {
 		check := &appAvailabilityCheck{done: make(chan struct{})}
 		// The check runs on the availability worker, but the request that
@@ -392,8 +428,14 @@ func (s *Service) updateAppAvailability(requester context.Context, key appAudien
 	}
 
 	var channels []Channel
+	var coldChannel bool
 	if err == nil && !policy.Disabled {
-		channels, err = s.AllowedChannels(ctx, u)
+		channels, err = s.AllowedChannels(context.WithValue(ctx, coldChannelKey{}, &coldChannel), u)
+	}
+	var visible bool
+	var offer *liveOffer
+	if err == nil {
+		visible, offer, err = s.nextOffer(ctx, key.app, u, policy, entry.offer, entry.availability.visible, len(channels) > 0 || len(homeIDs) > 0, coldChannel)
 	}
 	var liveRows map[string][]homeAiring
 	var liveHistory bool
@@ -444,7 +486,9 @@ func (s *Service) updateAppAvailability(requester context.Context, key appAudien
 	check.err = err
 	defer close(check.done)
 	if err == nil {
-		entry.availability.visible = len(channels) > 0
+		entry.availability.visible = visible
+		entry.availability.pending = false
+		entry.offer = offer
 		entry.availability.archiveDays = archiveDays
 	}
 	if err == nil && !keep {
@@ -465,6 +509,7 @@ func (s *Service) updateAppAvailability(requester context.Context, key appAudien
 		}
 	}
 	entry.guideWait = partial
+	entry.channelWait = coldChannel
 	entry.guideSeen = warmed
 	if entry.guideWait || err == nil || homeReady {
 		entry.checked = time.Now()

@@ -20,13 +20,19 @@ func (h liveTVHost) GuideTabLimits(ctx context.Context, u *core.User) (string, b
 	if err != nil {
 		return "", false, err
 	}
+	limits, err := limitsDigest(u, pol)
+	return limits, pol.needsProgramme(u), err
+}
+
+// limitsDigest changes with anything that limits what u may watch.
+func limitsDigest(u *core.User, pol Policy) (string, error) {
 	pol.Favorites = nil
 	raw, err := json.Marshal([]any{u.IsOwner, u.PlexRestricted, u.MaxContentRating, u.AllowedLibraries, pol, pol.blockedGenres})
 	if err != nil {
-		return "", false, err
+		return "", err
 	}
 	sum := sha256.Sum256(raw)
-	return hex.EncodeToString(sum[:]), pol.needsProgramme(u), nil
+	return hex.EncodeToString(sum[:]), nil
 }
 
 func (h liveTVHost) GroupsAmong(ctx context.Context, u *core.User, ids []string) ([]frontend.LiveGroup, error) {
@@ -54,7 +60,7 @@ func (h liveTVHost) GroupsAmong(ctx context.Context, u *core.User, ids []string)
 	present := map[string]bool{}
 	exceeds := pol.ratingLimit(u)
 	for _, c := range channels {
-		if !s.audienceAllowed(ctx, u, c) || s.adultChannel(ctx, c) || exceeds != nil && c.Rating != "" && exceeds(c.Rating) {
+		if !s.channelOpen(ctx, u, c, exceeds) {
 			continue
 		}
 		for _, g := range idx.memberships(c.SourceID, c.Group, c.ID) {

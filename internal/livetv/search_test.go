@@ -447,3 +447,29 @@ func TestLiveSearchRestoreDemand(t *testing.T) {
 		t.Fatalf("restored search: %+v, %v", hits, err)
 	}
 }
+
+// Working out which coming programmes have a word like "the" can take longer than an app
+// waits. The channels are answered without them, and nothing of it is an error.
+func TestSearchAnswersWithoutLateProgrammes(t *testing.T) {
+	now := time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)
+	s := testService(t, Options{DB: store.OpenTest(t), Now: func() time.Time { return now }})
+	ch, err := s.SaveChannel(t.Context(), Channel{ID: "evening", Name: "Evening News", Number: "1", Kind: "iptv", Enabled: true, GuideID: "guide", GuideSourceID: "source", StreamURL: "https://example.invalid/live.ts"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	insertRatedCatchUpProgramme(t, s, ch, "The Evening Show", "PG", now.Add(time.Hour), time.Hour)
+	owner := &core.User{ID: 1, IsOwner: true}
+	h := liveTVHost{s: s}
+	kept := liveSearchWait
+	defer func() { liveSearchWait = kept }()
+	for _, tc := range []struct {
+		wait       time.Duration
+		programmes int
+	}{{time.Minute, 1}, {time.Nanosecond, 0}} {
+		liveSearchWait = tc.wait
+		found, err := h.SearchLiveTV(t.Context(), owner, "evening", 20)
+		if err != nil || len(found.Channels) != 1 || len(found.Programmes) != tc.programmes {
+			t.Errorf("waiting %v: %d channels, %d programmes, %v; want 1 and %d", tc.wait, len(found.Channels), len(found.Programmes), err, tc.programmes)
+		}
+	}
+}

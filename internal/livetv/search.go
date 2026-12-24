@@ -427,6 +427,9 @@ func (s *Service) allowedProgrammeWithLookup(ctx context.Context, u *core.User, 
 	return s.allowedWithLookup(ctx, u, c, p, lookup, false)
 }
 
+// liveSearchWait is how long the coming programmes of a search are waited for.
+var liveSearchWait = 500 * time.Millisecond
+
 // searchMatch is the full-text query for airings that have every word, or all of them
 // written as one.
 func searchMatch(plainWords []string, pg bool) string {
@@ -610,7 +613,7 @@ func (h liveTVHost) searchLiveTV(ctx context.Context, viewer *core.Viewer, query
 	now := h.s.o.Now()
 	ps := []Programme{}
 	progChannelIDs := []string{}
-	readProgrammes := func() error {
+	readProgrammes := func(ctx context.Context) error {
 		rows, err := h.s.o.DB.QueryContext(ctx, pq, match, now.UnixMilli(), now.Add(7*24*time.Hour).UnixMilli())
 		if err != nil {
 			return err
@@ -638,7 +641,15 @@ func (h liveTVHost) searchLiveTV(ctx context.Context, viewer *core.Viewer, query
 		return re
 	}
 	if !out.Partial {
-		if err := readProgrammes(); err != nil {
+		// What the words of an airing are costs PostgreSQL half a millisecond, and
+		// "the" is in nearly every description: that took 13 seconds. Apps that search
+		// with every letter send it on the way to a title. The films, shows and channels
+		// go out without the coming programmes then.
+		wait, cancel := context.WithTimeout(ctx, liveSearchWait)
+		err := readProgrammes(wait)
+		late := wait.Err() != nil && ctx.Err() == nil
+		cancel()
+		if err != nil && !late {
 			return out, err
 		}
 	}

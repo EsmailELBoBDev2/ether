@@ -27,6 +27,9 @@ import (
 // into them yet: every read uses the old form, an import writes both.
 func oldGuideDB(t *testing.T) *sql.DB {
 	t.Helper()
+	after := programmesRetiredAfter
+	programmesRetiredAfter = 1
+	t.Cleanup(func() { programmesRetiredAfter = after })
 	ctx := store.WithMigrationCeiling(context.Background(), map[string]int{airingsComponent: 1, programmesRetired: 0})
 	var db *sql.DB
 	var err error

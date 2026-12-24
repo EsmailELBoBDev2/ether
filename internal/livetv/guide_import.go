@@ -277,8 +277,9 @@ func (p programmePlan) excerpt(whole map[string]bool, now, end time.Time) (progr
 
 // writeWholeGuides records which of the source's guide channels have their
 // whole guide stored, also those the guide has nothing for. A channel that is
-// switched on and has no such row makes the source due (planRefreshWith).
-func writeWholeGuides(ctx context.Context, read queryer, write guideImportWriter, size func() int, source string, whole, cut map[string]bool) error {
+// switched on and has no such row makes the source due (planRefreshWith). With
+// stored the import read the stored guide again, which can be an excerpt.
+func writeWholeGuides(ctx context.Context, read queryer, write guideImportWriter, size func() int, source string, whole, cut map[string]bool, stored bool) error {
 	rows, err := read.QueryContext(ctx, `SELECT k.id,k.guide_id,k.whole,CASE WHEN EXISTS(SELECT 1 FROM livetv_airings a WHERE a.channel=k.id) THEN 1 ELSE 0 END
 		FROM livetv_airing_channels k WHERE k.source_id=?`, source)
 	if err != nil {
@@ -302,7 +303,7 @@ func writeWholeGuides(ctx context.Context, read queryer, write guideImportWriter
 		switch {
 		case airs == 0 && !whole[c.guide]:
 			c.query = `DELETE FROM livetv_airing_channels WHERE id=?`
-		case !cut[c.guide] && is == 0:
+		case !cut[c.guide] && is == 0 && !stored:
 			c.query = `UPDATE livetv_airing_channels SET whole=1 WHERE id=?`
 		case cut[c.guide] && is != 0:
 			c.query = `UPDATE livetv_airing_channels SET whole=0 WHERE id=?`
@@ -315,7 +316,7 @@ func writeWholeGuides(ctx context.Context, read queryer, write guideImportWriter
 		return err
 	}
 	for guide := range whole {
-		if !seen[guide] {
+		if !seen[guide] && !stored {
 			changes = append(changes, change{guide: guide})
 		}
 	}

@@ -3466,7 +3466,7 @@ func (s *Service) saveSourceImport(ctx context.Context, src Source, fetched Fetc
 	if lean, err := store.Applied(ctx, s.o.DB, airingsComponent, 1); err != nil {
 		return src, err
 	} else if lean {
-		if err := writeWholeGuides(ctx, s.o.DB, writeGuide, guideBatch, src.ID, whole, cut); err != nil {
+		if err := writeWholeGuides(ctx, s.o.DB, writeGuide, guideBatch, src.ID, whole, cut, fetched.cachedLineup); err != nil {
 			return src, err
 		}
 	}

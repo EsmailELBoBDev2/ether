@@ -648,11 +648,28 @@ func retireProgrammesSQLite(ctx context.Context, tx *sql.Tx, cursor string) (str
 	return at(step+1, 0), false, nil
 }
 
+// programmesRetiredAfter is how many seconds PostgreSQL keeps the old form.
+var programmesRetiredAfter = 60
+
 func retireProgrammesPostgres(ctx context.Context, tx *sql.Tx, cursor string) (string, bool, error) {
+	// A read that asked for the form just before the last page was copied would
+	// find an empty guide. It has a minute, a second a turn.
 	if cursor == "" {
 		return "0", false, nil
 	}
-	_, err := tx.ExecContext(ctx, `SET LOCAL lock_timeout='2s';
+	turn, err := strconv.Atoi(cursor)
+	if err != nil {
+		return cursor, false, err
+	}
+	var held bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM livetv_programmes)`).Scan(&held); err != nil {
+		return cursor, false, err
+	}
+	if held && turn < programmesRetiredAfter {
+		_, err := tx.ExecContext(ctx, `SELECT pg_sleep(1)`)
+		return strconv.Itoa(turn + 1), false, err
+	}
+	_, err = tx.ExecContext(ctx, `SET LOCAL lock_timeout='2s';
 TRUNCATE livetv_programmes;
 DROP INDEX IF EXISTS livetv_programmes_window, livetv_programmes_guide_end, livetv_programmes_duration, livetv_programmes_title,
  livetv_programmes_time, livetv_search_programmes, livetv_home_programme_categories;`)

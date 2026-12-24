@@ -3347,7 +3347,10 @@ func (m *Manager) forgetUnreadable(s *session, g *generation, reason string) {
 	}
 	m.recordVaultPlaybackHealth(g, cause)
 
-	if m.ownerChoiceCovers(s, g.releaseID()) {
+	chosen := m.ownerChoiceCovers(s, g.releaseID())
+	m.log.Warn("copy given up as unreadable while it played", "session", s.id, "key", s.ident.key, "release", g.releaseID(),
+		"protocol", g.res.Release.Protocol, "err", OwnerError(cause), "reason", reason, "keptAsOwnersChoice", chosen)
+	if chosen {
 		cause := g.sourceFailure()
 		if cause == nil {
 			cause = errors.New(reason)

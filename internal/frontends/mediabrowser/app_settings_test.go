@@ -36,8 +36,8 @@ func TestUserShowsAppSettings(t *testing.T) {
 	doc.AutoplayNext = false
 	doc.SkipIntro = "automatic"
 	doc.StreamingQualityWifi = "720p"
-	for _, protocol := range []string{"jellyfin", "emby"} {
-		t.Run(protocol, func(t *testing.T) {
+	for _, protocol := range []frontend.Protocol{"jellyfin", "emby"} {
+		t.Run(string(protocol), func(t *testing.T) {
 			i := &instance{protocol: protocol, host: frontend.Host{AppSettings: &fakeAppSettings{doc: doc}}}
 			user := i.userDTO(httptest.NewRequest("GET", "/", nil), &frontend.Viewer{ID: 1})
 			cfg := user["Configuration"].(map[string]any)

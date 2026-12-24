@@ -176,6 +176,20 @@ func insertTitleGenreIndex(pg bool, from string) string {
 		" WHERE f.key IN " + keys + " AND " + predicate + " AND " + value + "<>'';\n"
 }
 
+// HideGenres leaves out the titles that carry one of a viewer's blocked genres,
+// written in any case, under whatever name the plugin keeps them.
+func (s *Service) HideGenres(ctx context.Context, q *BrowseQuery, decl plugins.MediaKindMeta, genres []string) {
+	if len(genres) == 0 {
+		return
+	}
+	match, args := titleGenrePredicate(store.DialectOf(s.db), s.titleGenresIndexed(ctx), extraTitleGenreFields(decl), genres, true)
+	where := "NOT " + match
+	if q.ProjectedVisibility != "" {
+		where = "(" + q.ProjectedVisibility + ") AND " + where
+	}
+	q.ProjectedVisibility, q.ProjectedVisibilityArgs = where, append(slices.Clone(q.ProjectedVisibilityArgs), args...)
+}
+
 // indexed says plugin_title_genres holds every item's genres
 // (titleGenreBackfill); until it does, the genres are read from the fields.
 func titleGenrePredicate(d store.Dialect, indexed bool, extraFields, genres []string, byItem ...bool) (string, []any) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"reflect"
+	"slices"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/transcode"
@@ -95,7 +96,9 @@ func (s *Service) readBroadcastPolicy(ctx context.Context, ss *session, u *core.
 	ss.mu.Lock()
 	defer ss.mu.Unlock()
 	cache := ss.broadcastPolicy
-	if cache.decisions == nil || cache.epoch != epoch || cache.revision != revision || cache.raw != raw || !reflect.DeepEqual(cache.user, *u) {
+	var genres Policy
+	s.loadViewerGenres(u, &genres)
+	if cache.decisions == nil || !slices.Equal(cache.policy.blockedGenres, genres.blockedGenres) || cache.epoch != epoch || cache.revision != revision || cache.raw != raw || !reflect.DeepEqual(cache.user, *u) {
 		var c Channel
 		s.chanSnap.mu.Lock()
 		current := s.chanSnap.generation == epoch
@@ -124,6 +127,7 @@ func (s *Service) readBroadcastPolicy(ctx context.Context, ss *session, u *core.
 			return ctx, err
 		}
 		pol.indexChannels()
+		pol.blockedGenres = genres.blockedGenres
 		cache = broadcastViewerPolicy{epoch: epoch, revision: revision, raw: raw, user: *u, channel: c, policy: pol, decisions: map[*broadcastPolicyTag]bool{}}
 	}
 	// An earlier lookup that finishes late can serve its own snapshot but

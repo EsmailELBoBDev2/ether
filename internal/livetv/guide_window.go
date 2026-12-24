@@ -329,7 +329,7 @@ func (s *Service) GuideWindowForChannels(ctx context.Context, u *core.User, from
 		}
 	}
 
-	rated := strings.TrimSpace(u.MaxContentRating) != "" || strings.TrimSpace(pol.MaxRating) != ""
+	rated := pol.needsProgramme(u)
 	var virtualEntries map[string]*virtualGuideSnapshot
 	var currentPersonal context.Context
 	var virtualPreparing bool

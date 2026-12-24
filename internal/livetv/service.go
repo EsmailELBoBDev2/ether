@@ -1557,7 +1557,7 @@ func (s *Service) withPolicy(ctx context.Context, u *core.User) (context.Context
 				}
 				pol.UserID = u.ID
 			}
-			return withLoadedPolicy(ctx, u, pol, batch.groups)
+			return s.withLoadedPolicy(ctx, u, pol, batch.groups)
 		}
 	}
 	s.policyReads.Add(1)
@@ -1597,11 +1597,35 @@ func (s *Service) withPolicy(ctx context.Context, u *core.User) (context.Context
 			s.setOwnerGroupCacheState(rev, groupIdx)
 		}
 	}
-	return withLoadedPolicy(ctx, u, pol, groupIdx)
+	return s.withLoadedPolicy(ctx, u, pol, groupIdx)
 }
 
-func withLoadedPolicy(ctx context.Context, u *core.User, pol Policy, groupIdx *ownerGroupIndex) (context.Context, Policy, error) {
+// loadViewerGenres completes a stored policy with the viewer's blocked genres.
+func (s *Service) loadViewerGenres(u *core.User, pol *Policy) {
+	if s.o.BlockedGenres != nil {
+		pol.blockedGenres = s.o.BlockedGenres(u)
+	}
+}
+
+// needsProgramme reports that a channel can't be decided for this viewer
+// without the programme airing on it: an age limit or a blocked genre.
+func (pol Policy) needsProgramme(u *core.User) bool {
+	return u != nil && strings.TrimSpace(u.MaxContentRating) != "" || strings.TrimSpace(pol.MaxRating) != "" || len(pol.blockedGenres) > 0
+}
+
+// blocksGenre reports a programme whose guide names a blocked genre. Without
+// a programme, or without a genre, nothing is known to block.
+func (pol Policy) blocksGenre(p *Programme) bool {
+	return p != nil && slices.ContainsFunc(pol.blockedGenres, func(blocked string) bool {
+		return slices.ContainsFunc(p.Item.Genres, func(genre string) bool {
+			return strings.EqualFold(strings.TrimSpace(genre), strings.TrimSpace(blocked))
+		})
+	})
+}
+
+func (s *Service) withLoadedPolicy(ctx context.Context, u *core.User, pol Policy, groupIdx *ownerGroupIndex) (context.Context, Policy, error) {
 	pol.indexChannels()
+	s.loadViewerGenres(u, &pol)
 	ctx = contextWithOwnerGroupIndex(ctx, groupIdx)
 	return context.WithValue(ctx, loadedPolicyKey{}, loadedPolicy{id: u.ID, user: u, pol: pol}), pol, nil
 }
@@ -1649,6 +1673,9 @@ func (s *Service) allowedCurrentProgramme(ctx context.Context, u *core.User, c C
 }
 
 func (s *Service) allowedProgrammeContent(ctx context.Context, u *core.User, c Channel, p *Programme, pol Policy, rating string, lookup func(context.Context, core.RatingKey) (*core.Title, error), strict bool) bool {
+	if pol.blocksGenre(p) {
+		return false
+	}
 	if c.Kind != "iptv" && p != nil && strings.HasPrefix(p.Item.Slate, "plugin:") && contentrating.EnforceLevelOf(p.Item.Rating) == contentrating.Unrated && (u.MaxContentRating != "" || pol.MaxRating != "") {
 		return false
 	}
@@ -1790,7 +1817,7 @@ func (s *Service) filterAllowedChannels(ctx context.Context, u *core.User, pol P
 // logos, when supplied, records the full current-airing check required for
 // image grants even when the viewer has no channel rating limit.
 func (s *Service) filterLineup(ctx context.Context, u *core.User, pol Policy, cs []Channel, logos map[string]bool, guide bool) ([]Channel, error) {
-	rated := u != nil && (strings.TrimSpace(u.MaxContentRating) != "" || strings.TrimSpace(pol.MaxRating) != "")
+	rated := pol.needsProgramme(u)
 	now := s.availabilityNow(ctx)
 	var guided []Channel
 	var positions []int

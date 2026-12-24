@@ -475,6 +475,8 @@ type Policy struct {
 	MaxRating  string   `json:"maxRating,omitempty"`
 
 	channelSet map[string]struct{} // Channels as a set for long lists; see indexChannels
+	// blockedGenres comes from the viewer's own limits, not from this record.
+	blockedGenres []string
 }
 type Options struct {
 	// Settled, when set, holds back the first plan of the guide refreshes
@@ -553,6 +555,9 @@ type Options struct {
 	Events *events.Bus
 	// Allowed applies additional owner title/genre policies to every surface.
 	Allowed func(context.Context, *core.User, *core.Title) bool
+	// BlockedGenres is the genres the owner blocked for this viewer. They
+	// count for the programmes a guide names a genre for.
+	BlockedGenres func(*core.User) []string
 	// TitlesRestricted reports whether this viewer has rules of their own in
 	// Allowed (blocked genres, keywords or tags, a share filter, custom
 	// catalogue rules) that can hide a title the owner would see. A lineup

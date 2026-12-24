@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -81,6 +82,11 @@ func (h liveTVHost) catchUpHomePage(ctx context.Context, viewer *core.User, q fr
 	}
 	eligible += caps
 	policyArgs = append(policyArgs, capArgs...)
+	if len(view.policy.blockedGenres) > 0 {
+		blocked, blockedArgs := guideGenreIn(dialect, view.policy.blockedGenres)
+		eligible += " AND NOT " + blocked
+		policyArgs = append(policyArgs, blockedArgs...)
+	}
 	kind := frontend.TypeEpisode
 	order := "start_ms DESC,airing" + idCollation
 	var selected string
@@ -135,4 +141,19 @@ func (h liveTVHost) catchUpHomePage(ctx context.Context, viewer *core.User, q fr
 		return frontend.CatchUpPage{}, err
 	}
 	return page, h.s.fillCatchUpWatch(ctx, viewer, page.Items, nil)
+}
+
+// guideGenreIn matches guide rows (p) whose programme names one of the genres.
+func guideGenreIn(dialect store.Dialect, genres []string) (string, []any) {
+	folded := make([]string, len(genres))
+	for i, genre := range genres {
+		folded[i] = strings.ToLower(strings.TrimSpace(genre))
+	}
+	values := "json_each(p.data,'$.item.genres') g"
+	if dialect == store.Postgres {
+		item := "CAST(p.data AS json)->'item'->'genres'"
+		values = "json_array_elements_text(CASE WHEN json_typeof(" + item + ")='array' THEN " + item + " ELSE '[]'::json END) g(value)"
+	}
+	match, args := store.FoldInSQL(dialect, "TRIM(g.value)", folded)
+	return "EXISTS (SELECT 1 FROM " + values + " WHERE " + match + ")", args
 }

@@ -432,8 +432,10 @@ func (s *Service) watchGuideRevision(ctx context.Context, u *core.User) (string,
 	}
 	rw := s.viewerRecentWatchedGen(u)
 	sum := sha256.New()
-	_, _ = fmt.Fprintf(sum, "g=%d|h=%d|u=%d|owner=%t|rat=%s|libs=%v|pol=%s|sr=%d|rw=%d|app=%s",
-		gen, healthRev, u.ID, u.IsOwner, u.MaxContentRating, u.AllowedLibraries, rawPol, sr, rw, core.LiveApp(ctx))
+	var genres Policy
+	s.loadViewerGenres(u, &genres)
+	_, _ = fmt.Fprintf(sum, "g=%d|h=%d|u=%d|owner=%t|rat=%s|genres=%q|libs=%v|pol=%s|sr=%d|rw=%d|app=%s",
+		gen, healthRev, u.ID, u.IsOwner, u.MaxContentRating, genres.blockedGenres, u.AllowedLibraries, rawPol, sr, rw, core.LiveApp(ctx))
 	return fmt.Sprintf("g%d:h%d:%s", gen, healthRev, hex.EncodeToString(sum.Sum(nil)[:8])), gen, nil
 }
 

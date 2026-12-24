@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net"
 	"net/netip"
 	"net/url"
 	"path"
@@ -90,22 +91,39 @@ func ServesAt(rawURL, host, port string) bool {
 	if err != nil || u.Hostname() == "" {
 		return false
 	}
-	name, ip := hostIdentity(u.Hostname())
-	if other, _ := hostIdentity(host); name != other {
+	name, public := hostIdentity(u.Hostname())
+	other, _ := hostIdentity(host)
+	if name != other && name != "" && other != "" {
 		return false
 	}
-	web := func(port string) bool { return port == "80" || port == "443" }
-	own, public := safefetch.URLPort(u), safefetch.IsPublicDNSName(name) || ip.IsValid() && safefetch.IsPublicIP(ip)
-	return port == "" || port == own || web(port) && (web(own) || public) || web(own) && public
+	web := func(port int) bool { return port == 80 || port == 443 }
+	// "080" and "http" are port 80 as well.
+	own, err := net.LookupPort("tcp", safefetch.URLPort(u))
+	asked, askedErr := net.LookupPort("tcp", port)
+	if err != nil || askedErr != nil || port == "" || name == "" || other == "" {
+		return true
+	}
+	return asked == own || web(asked) && (web(own) || public) || web(own) && public
 }
 
-// hostIdentity is a host as compared: without case, a final dot or an IPv6 cover.
-func hostIdentity(host string) (string, netip.Addr) {
+// hostIdentity is a host as compared: without case, a final dot or an IPv6 cover,
+// with one name for this machine. An address in an odd spelling, as 127.1, has none.
+func hostIdentity(host string) (name string, public bool) {
 	host = strings.ToLower(strings.TrimSuffix(host, "."))
 	if ip, err := netip.ParseAddr(host); err == nil {
-		return ip.Unmap().String(), ip.Unmap()
+		ip = ip.Unmap().WithZone("")
+		if ip.IsLoopback() || ip.IsUnspecified() {
+			return "localhost", false
+		}
+		return ip.String(), safefetch.IsPublicIP(ip)
 	}
-	return host, netip.Addr{}
+	if strings.HasSuffix(host, ".localhost") {
+		return "localhost", false
+	}
+	if last := host[strings.LastIndexByte(host, '.')+1:]; last == "" || last[0] >= '0' && last[0] <= '9' {
+		return "", false
+	}
+	return host, safefetch.IsPublicDNSName(host)
 }
 
 type pluginNZBContextKey struct{}

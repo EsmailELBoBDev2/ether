@@ -52,6 +52,7 @@ func TestStallsCountAcrossSessions(t *testing.T) {
 		{"one pause, then one", "film", 2 * time.Second, append(begin, pause...), append(begin, step{8 * time.Second, "buffering"}), false},
 		{"opened again and again", "film", time.Second, begin, begin[:1], false},
 		{"another film", "other", 2 * time.Second, append(append(begin, pause...), pause...), append(begin, step{8 * time.Second, "buffering"}), false},
+		{"another path since", "film", 2 * time.Second, append(append(begin, pause...), pause...), append(begin, step{8 * time.Second, "buffering"}), false},
 		{"much later", "film", 3 * time.Minute, append(append(begin, pause...), pause...), append(begin, step{8 * time.Second, "buffering"}), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -72,6 +73,9 @@ func TestStallsCountAcrossSessions(t *testing.T) {
 				return s
 			}
 			play("film", tc.first)
+			if tc.name == "another path since" {
+				i.forgetStalls(&playSession{scope: "family", device: "tv", titleID: "film"})
+			}
 			now = now.Add(tc.between)
 			s := play(tc.title, tc.second)
 			if got := s.directDelivery.repeatedlyStalled(now); got != tc.repeated {

@@ -53,7 +53,7 @@ func TestAdaptivePlanReportsPreferredRendition(t *testing.T) {
 
 func TestVelaAdaptivePlaybackPaths(t *testing.T) {
 	const reportedTitle = "000000000000000100038d7ea4cf6b8a"
-	for _, route := range []string{"fresh", "resume_source", "source_below_4k", "remembered_choice", "original", "original_switch", "original_version", "original_no_hls", "original_hdr", "original_local_copy", "original_no_transcoding", "original_gate_error", "original_gate_recovers", "original_auto", "original_stall", "original_windows"} {
+	for _, route := range []string{"fresh", "resume_source", "source_below_4k", "remembered_choice", "original", "original_switch", "original_version", "original_no_hls", "original_hdr", "original_local_copy", "original_no_transcoding", "original_gate_error", "original_gate_recovers", "original_auto", "original_stall", "original_waits", "original_windows"} {
 		t.Run(route, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
@@ -354,6 +354,28 @@ func TestVelaAdaptivePlaybackPaths(t *testing.T) {
 				if s.source != 2 || s.seek != 2 || len(requests) != 2 || requests[1].Format != frontend.StreamDirect {
 					t.Fatalf("version change: %+v, %d/%d", requests, s.source, s.seek)
 				}
+			}
+			if route == "original_waits" {
+				// Ether waits 20 s for the server that refused a read. The player
+				// has nothing to play in that time and loses its patience.
+				s.sourceWaits(true)
+				for n := range 5 {
+					s.mu.Lock()
+					s.directDelivery.observed = time.Now().Add(-5 * time.Second)
+					if !s.directDelivery.buffering.IsZero() {
+						s.directDelivery.buffering = s.directDelivery.buffering.Add(-5 * time.Second)
+					}
+					s.mu.Unlock()
+					observation := object{"sourceGeneration": 1, "seekGeneration": 1, "sequence": n + 1, "positionSeconds": 257, "state": "buffering", "selectedPathId": paths[0]["id"]}
+					if n == 4 {
+						observation["error"] = object{"class": "transient", "message": "Core startup made no byte, packet or PCM progress for 8 seconds"}
+					}
+					call(i.observe, observation)
+				}
+				if path := selectedPlaybackPath(s.plan, assertPaths()); hlsStarts() != 0 || path["id"] != paths[0]["id"] || !s.directDelivery.buffering.IsZero() || s.directDelivery.stalls != [3]time.Time{} {
+					t.Fatalf("the original was given up while Ether waited: %+v, %+v", path, s.directDelivery)
+				}
+				return
 			}
 			if route == "original_auto" || route == "original_stall" || route == "original_version" {
 				if !strings.Contains(initial.Body.String(), `"serverHandoff":"pending"`) || s.plan["serverHandoff"] != "pending" {

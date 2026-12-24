@@ -1795,6 +1795,7 @@ func (i *instance) switchPlaybackPath(w http.ResponseWriter, r *http.Request, v 
 	if adaptiveCap > 0 {
 		path["maxBitrate"] = adaptiveCap
 	}
+	i.forgetStalls(s)
 	delete(s.plan, "serverHandoff")
 	if handoff && s.client.Features.AdaptiveHLS {
 		s.plan["serverHandoff"] = "completed"

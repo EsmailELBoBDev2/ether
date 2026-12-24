@@ -45,6 +45,12 @@ func (s *playSession) observeDirectDelivery(now time.Time, state string, pos tim
 		*d = directDeliveryWindow{source: s.source, seek: s.seek}
 	}
 	d.observed = now
+	if state == "buffering" && s.waitingReads.Load() > 0 {
+		// Ether holds the read back until the server answers again. That says
+		// nothing about the line, and another path reads from the same server.
+		d.buffering = time.Time{}
+		return
+	}
 	if state == "buffering" && (d.buffering.IsZero() || pos > d.bufferPosition+time.Second) {
 		if d.buffering.IsZero() && (d.played || !d.carried) {
 			copy(d.stalls[:], d.stalls[1:])
@@ -94,6 +100,13 @@ func (i *instance) noteStalls(s *playSession, now time.Time) {
 		}
 	}
 	i.stalls[s.stallKey()] = pauses
+}
+
+// forgetStalls is for a film that goes on along another path.
+func (i *instance) forgetStalls(s *playSession) {
+	i.stallsMu.Lock()
+	defer i.stallsMu.Unlock()
+	delete(i.stalls, s.stallKey())
 }
 
 // carryStalls gives a new session the pauses the same film had on this device a
@@ -214,6 +227,9 @@ func (s *playSession) updateServerHandoff() {
 
 // Adapt via the same generation-advancing handoff as an explicit switch.
 func (i *instance) adaptDirectPlayback(w http.ResponseWriter, r *http.Request, v *frontend.Viewer, s *playSession, playerFailed bool) (adapted, current bool) {
+	if s.waitingReads.Load() > 0 {
+		return false, true
+	}
 	if !playerFailed {
 		if adapted, current := i.adaptHLSCopy(w, r, v, s); adapted || !current {
 			return adapted, current

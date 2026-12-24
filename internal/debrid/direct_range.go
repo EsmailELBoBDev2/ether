@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"sync/atomic"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -189,6 +190,57 @@ func (r *directRange) spread(f *remoteFile, ctx context.Context, first, maxRun i
 	}
 }
 
+// follow asks for what comes after the group once fewer of its requests are
+// running than the film needs. The requests of a group end at different times:
+// the reserve cuts one, or one waits for a connection that another film has. The
+// last would then run alone, on a line that just carries the film, while a
+// connection is free. What a reserve holds stays with it, and a connection that
+// is clearly faster than the film needs none of this.
+func (r *directRange) follow(f *remoteFile, ctx context.Context, first, maxRun int64) {
+	if f.isRateLimited() || !f.slowConnections() {
+		return
+	}
+	lanes, _, _ := f.directLanes()
+	window := max(1, int64(maxReadAheadBytes)/f.e.block)
+	size := min(f.e.spanLimit(maxRun), (window+lanes-1)/lanes, r.end-r.groupEnd)
+	if lanes < 2 || size <= 0 || r.groupEnd-first+size > window {
+		return
+	}
+	f.bmu.Lock()
+	running := make(map[*atomic.Bool]bool) // by request
+	for idx, fl := range r.flights {
+		if idx < first {
+			delete(r.flights, idx) // the player has it
+			continue
+		}
+		select {
+		case <-fl.done:
+		default:
+			running[fl.demand] = true
+		}
+	}
+	lo, hi := r.groupEnd, r.groupEnd
+	for hi < lo+size && f.flights[hi] == nil {
+		hi++
+	}
+	f.bmu.Unlock()
+	if int64(len(running)) >= lanes || hi == lo {
+		return
+	}
+	for lo < hi && f.diskHas(ctx, lo) {
+		lo++
+	}
+	r.groupEnd = hi
+	if lo == hi {
+		return
+	}
+	ctx = context.WithValue(ctx, directTailKey{}, true)
+	if hi-lo > maxRun {
+		ctx = context.WithValue(ctx, spanFallbackKey{}, maxRun)
+	}
+	f.startRunRecording(ctx, lo, hi-lo, fetchUrgent, false, r.flights)
+}
+
 func (r *directRange) fill(f *remoteFile, ctx context.Context, first, maxRun int64) {
 	if first >= r.end {
 		return
@@ -196,6 +248,7 @@ func (r *directRange) fill(f *remoteFile, ctx context.Context, first, maxRun int
 	hole := r.lost(f, first)
 	if first < r.groupEnd && hole == 0 {
 		r.spread(f, ctx, first, maxRun)
+		r.follow(f, ctx, first, maxRun)
 		return
 	}
 	lanes, limit, fast := f.directLanes()

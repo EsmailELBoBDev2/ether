@@ -32,6 +32,11 @@ func TestViewersShareTorBoxConnections(t *testing.T) {
 		"a film that needs two whole connections beside a smaller one": {
 			{film: 28, ahead: 20 * time.Second, still: 5 * time.Second},
 			{film: 14, ahead: 20 * time.Second, starts: 7 * time.Second, still: 5 * time.Second}},
+		// The neighbour always wants more, so a third request has to wait and
+		// would run alone at the end of its group.
+		"a film that just fits beside a greedy one": {
+			{film: 26.5, ahead: 6 * time.Second, still: 5 * time.Second},
+			{film: 60, ahead: 20 * time.Second, starts: 7 * time.Second, still: time.Hour}},
 		"two equal films": {
 			{film: 18, ahead: 20 * time.Second, still: 5 * time.Second},
 			{film: 18, ahead: 20 * time.Second, starts: 5 * time.Second, still: 5 * time.Second}},

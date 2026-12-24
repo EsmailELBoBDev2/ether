@@ -608,6 +608,28 @@ func (c *Catalog) readTitleFactRows(ctx context.Context, items []core.Title, idx
 
 func (c *Catalog) readTitleFactRowsAt(ctx context.Context, now time.Time, items []core.Title, idx map[core.RatingKey][]int, args []any, set factSet, visit func(titleFactRow) error) error {
 	keys := args
+	if set&factAirAdded != 0 {
+		// Where all of them are known, the query has less to do.
+		var containers []core.RatingKey
+		for _, arg := range keys {
+			key, _ := arg.(int64)
+			if at := idx[core.RatingKey(key)]; len(at) > 0 && (items[at[0]].Type == core.TypeShow || items[at[0]].Type == core.TypeSeason) {
+				containers = append(containers, core.RatingKey(key))
+			}
+		}
+		aired, rest, err := c.showAddedTimes(ctx, containers, now)
+		if err != nil {
+			return err
+		}
+		if len(rest) == 0 {
+			set &^= factAirAdded
+			for show, date := range aired {
+				if err := visit(titleFactRow{key: show, tag: "air_added", a: strconv.FormatInt(date.Unix(), 10)}); err != nil {
+					return err
+				}
+			}
+		}
+	}
 	pg := store.DialectOf(c.db) == store.Postgres
 	var ph string
 	if pg {

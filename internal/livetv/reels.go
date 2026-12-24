@@ -176,6 +176,21 @@ func (c Channel) reelRepeat() time.Duration {
 	return repeat
 }
 
+// commercialsWithin fills a gap with the moments and with commercials between them.
+// The bumpers give way when no commercial fits beside them.
+func (c Channel) commercialsWithin(moments []Item, at time.Time, gap time.Duration) []Item {
+	hasClip := func(items []Item) bool {
+		return slices.ContainsFunc(items, func(item Item) bool { return item.ReelClipID != "" })
+	}
+	filled := c.fillWithReel(moments, at, gap)
+	if len(moments) > 0 && !hasClip(filled) {
+		if clips := c.fillWithReel(nil, at, gap); hasClip(clips) {
+			return clips
+		}
+	}
+	return filled
+}
+
 // fillWithReel fills what the moments leave of a gap with whole commercials, on
 // a channel that has them, as far as the owner's rule against repeats allows. A
 // clip doesn't follow itself while another one fits.

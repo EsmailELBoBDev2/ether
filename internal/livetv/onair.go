@@ -185,6 +185,35 @@ func guideSchedule(c Channel, from, until time.Time) []Programme {
 }
 
 func projectGuide(playback []Programme, c Channel, from, until time.Time, insert bool) []Programme {
+	return wholePlaces(guideEntries(playback, c, from, until, insert), c)
+}
+
+// wholePlaces gives a title that is shorter than listed its whole place in the
+// guide, up to the next start. Commercials and the card in the rest of it are no
+// entries of their own.
+func wholePlaces(ps []Programme, c Channel) []Programme {
+	if c.lengths == nil {
+		return ps
+	}
+	titles := c.titles()
+	out := make([]Programme, 0, len(ps))
+	for _, p := range ps {
+		if n := len(out) - 1; n >= 0 && p.Item.Key == 0 && !strings.HasPrefix(p.Item.Slate, "plugin:") &&
+			out[n].Item.Key != 0 && out[n].BlockID == p.BlockID && out[n].End.Equal(p.Start) {
+			if listed, ok := titles[out[n].Item.Key]; ok && out[n].Item.DurationMS < listed.DurationMS {
+				if out[n].titleEnd.IsZero() {
+					out[n].titleEnd = p.Start
+				}
+				out[n].End = p.End
+				continue
+			}
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+func guideEntries(playback []Programme, c Channel, from, until time.Time, insert bool) []Programme {
 	if c.clipDuration == nil || (c.Look == nil && !insert) {
 		return playback
 	}

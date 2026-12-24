@@ -26,7 +26,7 @@ const (
 func (s *Service) withoutCopies(ctx context.Context, c Channel, ps []Programme) error {
 	replaced, searched := false, false
 	for _, p := range ps {
-		if p.Item.Key == 0 || p.sourceOffset != 0 || !p.Start.After(s.o.Now().Add(programmePrewarm)) || !s.unready(p.Item.Key) {
+		if p.Item.Key == 0 || p.sourceOffset != 0 || !p.Start.After(s.o.Now()) || !s.unready(p.Item.Key) {
 			continue
 		}
 		item, ok, unknown := s.standInFor(ctx, c, p)

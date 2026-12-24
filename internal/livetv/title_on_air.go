@@ -26,11 +26,13 @@ type titlesOnAir struct {
 	mu      sync.Mutex
 	files   map[string]map[*fileOnAir]bool
 	skipped map[string][]skippedTitle // by plan
+	shown   map[string]time.Time      // when a plan last had a picture, by plan
 	failed  map[string]skippedTitle   // by plan
 }
 
 type skippedTitle struct {
 	title string
+	key   core.RatingKey
 	at    time.Time
 }
 
@@ -64,6 +66,10 @@ func (p *scheduleBroadcastPlanner) fileOpened(airing Programme, ends time.Time) 
 		t.files[key] = map[*fileOnAir]bool{}
 	}
 	t.files[key][file] = true
+	if t.shown == nil {
+		t.shown = map[string]time.Time{}
+	}
+	t.shown[p.planKey()] = p.s.o.Now()
 	return func() {
 		t.mu.Lock()
 		defer t.mu.Unlock()
@@ -102,7 +108,7 @@ func (p *scheduleBroadcastPlanner) titleFailed(airing Programme) {
 	}
 	// Once for each title: two that wait for each other would never give way.
 	if t.failed[p.planKey()].title != title {
-		t.failed[p.planKey()] = skippedTitle{title, now}
+		t.failed[p.planKey()] = skippedTitle{title, airing.Item.Key, now}
 	}
 }
 
@@ -122,6 +128,9 @@ func (p *scheduleBroadcastPlanner) maySkip(airing Programme, take bool) bool {
 		if skipped.title == p.airingKey(airing) {
 			return true
 		}
+		if skipped.key == airing.Item.Key && t.shown[plan].After(skipped.at) {
+			continue // it has come round again, and others were on
+		}
 		if now.Sub(skipped.at) < skippedCount {
 			recent = append(recent, skipped)
 		}
@@ -133,7 +142,7 @@ func (p *scheduleBroadcastPlanner) maySkip(airing Programme, take bool) bool {
 		if t.skipped == nil {
 			t.skipped = map[string][]skippedTitle{}
 		}
-		t.skipped[plan] = append(recent, skippedTitle{p.airingKey(airing), now})
+		t.skipped[plan] = append(recent, skippedTitle{p.airingKey(airing), airing.Item.Key, now})
 	}
 	return true
 }

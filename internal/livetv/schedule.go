@@ -76,7 +76,7 @@ func emitCycle(out *[]Programme, c Channel, items []Item, seg segment, anchor, e
 			return start, false
 		}
 		finish := start.Add(time.Duration(item.DurationMS) * time.Millisecond)
-		if start.After(anchor) && seg.leavesOut(gained, start, finish, end) {
+		if start.After(anchor) && seg.leavesOut(c, gained, start, finish, end) {
 			fillGap(out, c, orFiller(seg.filler, seg.fallback), start, end, from, until)
 			return end, false
 		}
@@ -96,11 +96,14 @@ func emitCycle(out *[]Programme, c Channel, items []Item, seg segment, anchor, e
 	})
 }
 
-// leavesOut reports whether a title no longer fits before the end that the owner
-// set. Its real lengths gained the time, and a title that is cut off is no use for
-// that. A list that never fitted is cut as always.
-func (seg segment) leavesOut(gained time.Duration, start, finish, end time.Time) bool {
-	return seg.fixedEnd && finish.After(end) && gained > 0 && (seg.fit == "pad" || gained >= end.Sub(start))
+// leavesOut reports whether a title isn't started any more before the end that the
+// owner set, because it no longer fits: the real lengths gained that time, or less
+// than half of it would be seen. A plan without real lengths stays as it was.
+func (seg segment) leavesOut(c Channel, gained time.Duration, start, finish, end time.Time) bool {
+	if !seg.fixedEnd || !finish.After(end) || !c.lengths.count(start) {
+		return false
+	}
+	return seg.fit == "pad" || gained >= end.Sub(start) || 2*end.Sub(start) < finish.Sub(start)
 }
 
 // walkLoop goes through a list over and over from a place in it. It calls each for
@@ -380,7 +383,7 @@ func emitWalk(out *[]Programme, c Channel, items []Item, seg segment, anchor, en
 			continue
 		}
 		finish := cursor.Add(dur)
-		if cursor.After(anchor) && seg.leavesOut(gained, cursor, finish, end) {
+		if cursor.After(anchor) && seg.leavesOut(c, gained, cursor, finish, end) {
 			fillGap(out, c, gapItems, cursor, end, from, until)
 			return
 		}
@@ -538,7 +541,7 @@ func fillGap(out *[]Programme, c Channel, filler []Item, fromCursor, end, winFro
 		moments = c.momentsWithin(fromCursor, end.Sub(fromCursor))
 	}
 	if len(filler) == 0 {
-		moments = c.fillWithReel(moments, fromCursor, end.Sub(fromCursor))
+		moments = c.commercialsWithin(moments, fromCursor, end.Sub(fromCursor))
 	}
 	if len(moments) > 0 {
 		for _, item := range moments {

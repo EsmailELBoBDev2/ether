@@ -562,3 +562,81 @@ func (k *knownCopies) Available(_ context.Context, key core.RatingKey) (known, r
 	_, gone := k.Load(key)
 	return true, !gone
 }
+
+// The guide shows a title in its whole place on the half hour and in a block, as
+// any guide does, and a recording still ends with the title. Before a block nothing
+// is started that would be seen for a minute. A single commercial that just fills
+// what the length left plays, and the bumpers give way to it.
+func TestGuideShowsWholePlaces(t *testing.T) {
+	anchor := time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC)
+	give := func(c Channel, real time.Duration) Channel {
+		rows := map[core.RatingKey][]titleLength{}
+		for key, item := range c.titles() {
+			fill, _ := c.titleFill(item, real)
+			rows[key] = []titleLength{{anchor.UnixMilli(), real.Milliseconds(), fill.Milliseconds()}}
+		}
+		c.lengths = newTitleLengths(rows, nil, "")
+		return c
+	}
+	from, until := anchor.Add(24*time.Hour), anchor.Add(48*time.Hour)
+	c := filmChannel("grid", 9, 30*time.Minute)
+	c.Epoch, c.Align, c.Fit = anchor, "half", "pad"
+	c = give(c, 22*time.Minute)
+	for _, p := range guideSchedule(c, from, until) {
+		if p.Item.Key == 0 || p.End.Sub(p.Start) != 30*time.Minute || p.titleEnd.Sub(p.Start) != 22*time.Minute {
+			t.Fatalf("on the half hour: %s at %v until %v, the title until %v", p.Item.Title, p.Start, p.End, p.titleEnd)
+		}
+	}
+
+	c = filmChannel("before a block", 9, 150*time.Second)
+	c.Epoch, c.Mode = anchor, "order"
+	c.Blocks = []Block{{ID: "news", Start: 19*60 + 58, End: 20*60 + 28, Items: c.Items[4:7]}}
+	c = give(c, 2*time.Minute)
+	block := from.Add(19*time.Hour + 58*time.Minute)
+	for _, p := range Schedule(c, from, until) {
+		if p.Item.Key != 0 && p.End.Sub(p.Start) < time.Minute+time.Second {
+			t.Errorf("%s is started for %v at %v", p.Item.Title, p.End.Sub(p.Start), p.Start)
+		}
+	}
+	if guide := guideSchedule(c, block, block.Add(time.Second)); len(guide) != 1 || !guide[0].Start.Equal(block) || guide[0].Item.Key != c.Blocks[0].Items[0].Key {
+		t.Errorf("the block begins with %v", airingsOf(guide))
+	}
+
+	c = filmChannel("one commercial", 9, 150*time.Second)
+	c.Epoch, c.clipDuration = anchor, testGraphics{}.Duration
+	c.Look = &ChannelLook{LookID: "look", Breaks: "between", BreakContent: "reel", ReelID: "ads", BreakSeconds: 30, Placement: "gap"}
+	c.reel = &ReelSnapshot{ID: "ads", Anchor: anchor, Order: "sequence", Clips: []ReelClip{{ID: "ad", Name: "Ad", Duration: 30 * time.Second}}}
+	c = give(c, 2*time.Minute)
+	ads := time.Duration(0)
+	for _, p := range Schedule(c, from, until) {
+		if p.Item.ReelClipID != "" {
+			ads += p.End.Sub(p.Start)
+		}
+	}
+	if ads < 4*time.Hour {
+		t.Errorf("%v of commercials in a day", ads)
+	}
+	for _, p := range guideSchedule(c, from.Add(time.Hour), until)[1:] {
+		if p.Item.Key == 0 || p.End.Sub(p.Start) != 150*time.Second {
+			t.Fatalf("with a commercial: %s from %v until %v", p.Item.Title, p.Start, p.End)
+		}
+	}
+}
+
+// A missing title that comes round again and again may give way each time, as long
+// as others are shown in between.
+func TestMissingTitleGivesWayEachTimeItComesRound(t *testing.T) {
+	clock := &testClock{now: time.Date(2026, 12, 24, 19, 0, 0, 0, time.UTC)}
+	s := testService(t, Options{Now: clock.Now})
+	c := filmChannel("short", 3, 2*time.Minute)
+	p := &scheduleBroadcastPlanner{s: s, channel: c, user: core.User{ID: 1}}
+	airing := func(film int) Programme { return Programme{Start: clock.Now(), Item: c.Items[film]} }
+	for range 10 { // an hour
+		if !p.maySkip(airing(1), true) {
+			t.Fatalf("the missing one doesn't give way at %v", clock.Now())
+		}
+		clock.Set(clock.Now().Add(4 * time.Minute))
+		p.fileOpened(airing(2), time.Time{})()
+		clock.Set(clock.Now().Add(2 * time.Minute))
+	}
+}

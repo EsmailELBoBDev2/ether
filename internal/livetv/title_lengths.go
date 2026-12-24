@@ -72,6 +72,11 @@ func (l *titleLengths) at(item Item, start time.Time) Item {
 	return item
 }
 
+// count reports that real lengths count at that moment.
+func (l *titleLengths) count(at time.Time) bool {
+	return l != nil && len(l.changes) > 0 && l.changes[0] <= at.UnixMilli()
+}
+
 // out reports a title that is left out of the plan, from the last change on.
 func (l *titleLengths) out(key core.RatingKey) bool {
 	if l == nil || len(l.of[key]) == 0 {
@@ -124,7 +129,7 @@ func (c Channel) titleFill(item Item, real time.Duration) (fill time.Duration, k
 	at := time.Unix(1<<33, 0) // any time will do, behind every reel's anchor
 	c.momentHistory = &momentHistory{last: map[string]time.Time{}}
 	clips := time.Duration(0)
-	for _, item := range c.fillWithReel(c.momentsWithin(at, gap), at, gap) {
+	for _, item := range c.commercialsWithin(c.momentsWithin(at, gap), at, gap) {
 		length := time.Duration(item.DurationMS) * time.Millisecond
 		if fill += length; item.ReelClipID != "" {
 			clips += length

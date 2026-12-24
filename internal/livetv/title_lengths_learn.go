@@ -331,7 +331,7 @@ func (s *Service) giveLengths(ctx context.Context, channels []Channel, known map
 			counts := time.Duration(lengths.at(item, last).DurationMS) * time.Millisecond
 			fill, dressedUp := dressed.titleFill(item, fact.length)
 			loaded = loaded && dressedUp
-			if !sameLength(fact.length, counts, lengthTolerance) || dressedUp && lengths != nil && !sameLength(fill, lengths.fill(key, last), lengthTolerance) {
+			if !sameLength(fact.length, counts, lengthTolerance) || dressedUp && lengths != nil && !sameLength(fill, lengths.fill(key, last), time.Second) {
 				change[key] = fact.length
 			}
 		}

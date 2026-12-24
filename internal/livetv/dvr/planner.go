@@ -161,6 +161,9 @@ func (p *Planner) reconcile(ctx context.Context, now time.Time, query JobQuery, 
 	if err != nil {
 		return Plan{}, err
 	}
+	if jobs, err = withoutSuperseded(ctx, tx, jobs, now); err != nil {
+		return Plan{}, err
+	}
 	leased, statuses, err := s.lockPlanJobs(ctx, tx, jobs)
 	if err != nil {
 		return Plan{}, err
@@ -226,6 +229,24 @@ func (p *Planner) reconcile(ctx context.Context, now time.Time, query JobQuery, 
 		return Plan{}, err
 	}
 	return plan, nil
+}
+
+// withoutSuperseded drops the one-offs that wait for their programme to return when
+// the viewer has asked for the same one since, whatever became of that.
+func withoutSuperseded(ctx context.Context, tx *sql.Tx, jobs []Job, now time.Time) ([]Job, error) {
+	at := slices.IndexFunc(jobs, returns)
+	if at < 0 {
+		return jobs, nil
+	}
+	since, err := queryJobs(ctx, tx, JobQuery{UserID: jobs[at].UserID, From: now.Add(-returning)})
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(jobs, func(j Job) bool {
+		return returns(j) && slices.ContainsFunc(since, func(later Job) bool {
+			return later.ID != j.ID && later.Created.After(j.Created) && sameContent(later.Programme, j)
+		})
+	}), nil
 }
 
 // The recorder and manual job edits also take the job lease lock. Re-read

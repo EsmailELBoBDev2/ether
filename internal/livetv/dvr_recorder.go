@@ -477,7 +477,11 @@ func (r *dvrRecorder) windowEnd() time.Time {
 		}
 	}
 	if found != nil {
-		r.end, r.realEnd = found.End.Add(r.job.PostPad), found.End
+		r.realEnd = found.End
+		if !found.titleEnd.IsZero() {
+			r.realEnd = found.titleEnd // commercials follow it
+		}
+		r.end = r.realEnd.Add(r.job.PostPad)
 	}
 	return r.end
 }

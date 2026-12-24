@@ -155,7 +155,7 @@ func pluginPageError(ctx context.Context, err error, rows int) error {
 // server and for so long. A refresh behind a stored screen never takes its place.
 func homeRowLeftOut(ctx context.Context, keep time.Duration) {
 	frontend.ReportHomeWorkPending(ctx)
-	until := time.Unix(1, 0)
+	until := responseexpiry.Never
 	if keep > 0 && ctx.Value(homeRefreshKey{}) == nil {
 		until = time.Now().Add(keep)
 	}
@@ -205,15 +205,19 @@ func (s *Server) paintHomeRows(ctx context.Context, pr *Request, pages []hubRend
 type homePagePlace struct {
 	row  string
 	rank int
+	id   string // the producer's name for it
 }
 
 // homeRowGroups orders the pages of all libraries row by row, the first rows
 // first, with the pieces of a row together.
-func homeRowGroups(places []homePagePlace) [][]int {
+func homeRowGroups(ctx context.Context, places []homePagePlace) [][]int {
 	rank := map[string]int{}
 	pieces := map[string][]int{}
 	var order []string
 	for i, place := range places {
+		if !homeWants(ctx, place.id) {
+			continue
+		}
 		if old, ok := rank[place.row]; !ok {
 			order = append(order, place.row)
 			rank[place.row] = place.rank

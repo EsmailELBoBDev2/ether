@@ -843,7 +843,8 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 	excluded, exclusionSig, exclusionErr := e.exclusions(ctx, &u)
 	if exclusionErr != nil {
 		e.log.Warn("personalize: recommendation exclusions unavailable", "user", u.ID, "err", exclusionErr)
-		responseexpiry.Note(ctx, e.now()) // nobody keeps this page without rows
+		responseexpiry.Note(ctx, responseexpiry.Never)
+		reportRecommendationPending(ctx) // the last page with rows is better
 		return p
 	}
 	pl := e.planFor(ctx, u.ID, e.sectionFor(section, hc))
@@ -1071,7 +1072,8 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 			members, revision, scoped, err := e.opts.LibraryMembers(ctx, key.library, poolKeys)
 			if err != nil {
 				e.log.Warn("personalize: library membership unavailable", "library", key.library, "err", err)
-				responseexpiry.Note(ctx, e.now())
+				responseexpiry.Note(ctx, responseexpiry.Never)
+				reportRecommendationPending(ctx)
 				return p
 			}
 			if scoped {

@@ -1292,7 +1292,7 @@ func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
 	mc := hubContainer()
 	var hubs []frontend.Hub
 	outcome := homeComplete
-	if s.recommender() != nil {
+	if s.recommender() != nil && wholeHome(ctx) {
 		var err error
 		hubs, err = s.recommendHome(ctx, pr, hc, s.saferFetchCount(pr.User, candidateCount))
 		if err != nil {
@@ -1302,7 +1302,7 @@ func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
 	}
 	selection := selectHomeHubs(q)
 	selected := selection.identifiers
-	if source, ok := s.recommender().(collectionCardHubSource); ok && homeStep(ctx) {
+	if source, ok := s.recommender().(collectionCardHubSource); ok && wholeHome(ctx) && homeStep(ctx) {
 		hubs = append(hubs, source.CollectionCardHubs(ctx, pr.User, hc, count)...)
 	}
 	excludeContinue := metadataOptionOn(q.Get("excludeContinueWatching"))
@@ -1313,10 +1313,10 @@ func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
 		candidateSelection = nil
 	}
 	// A hidden progress row still claims its Designer slot, as on scoped Home.
-	includeContinue := (!excludeContinue || composed) && s.homeContinueEnabled(ctx, pr)
+	includeContinue := (!excludeContinue || composed) && homeWants(ctx, "home.continue") && s.homeContinueEnabled(ctx, pr)
 	progress := s.homeProgressSpecs(ctx, pr, candidateSelection, includeContinue, count)
 	var discovery []frontend.Hub
-	if homeStep(ctx) {
+	if wholeHome(ctx) && homeStep(ctx) {
 		for _, spec := range s.discoveryHubs(ctx, pr, count) {
 			discovery = append(discovery, spec.Hub)
 		}
@@ -1346,10 +1346,10 @@ func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
 	ids := make([]string, 0, len(specs))
 	vis := s.visibilityCtx(ctx)
 	for range progress {
-		places = append(places, homePagePlace{"home.continue", -1})
+		places = append(places, homePagePlace{"home.continue", -1, "home.continue"})
 	}
 	for i, spec := range specs {
-		places = append(places, homePagePlace{strconv.Itoa(i), i})
+		places = append(places, homePagePlace{strconv.Itoa(i), i, spec.ID})
 		ids = append(ids, spec.ID)
 	}
 	prepare := func(i int) hubRender {
@@ -1452,11 +1452,11 @@ func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
 		})
 		return homeBuild{mc: &mc, served: served, outcome: outcome}
 	}
-	paintedRows := s.paintHomeRows(ctx, pr, pages, homeRowGroups(places), prepare)
-	if homeStep(ctx) {
+	paintedRows := s.paintHomeRows(ctx, pr, pages, homeRowGroups(ctx, places), prepare)
+	if wholeHome(ctx) && homeStep(ctx) {
 		playlist, _, hasPlaylist = s.playlistsHubProjection(ctx, pr, count)
 	}
-	if homeStep(ctx) {
+	if homeWants(ctx, liveRowsID) && homeStep(ctx) {
 		var err error
 		if live, err = s.liveHomeRows(r.WithContext(ctx), count); err != nil {
 			return homeBuild{mc: mc, err: err}

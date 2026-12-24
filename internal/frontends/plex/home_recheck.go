@@ -2,10 +2,12 @@ package plex
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
@@ -22,12 +24,17 @@ import (
 // homeShows is what a screen shows that somebody may not be allowed to see.
 type homeShows struct {
 	titles      []frontend.RatingKey
-	named       []frontend.RatingKey          // those of titles that a row's name may tell
-	collections map[frontend.RatingKey]string // their own names, which a row need not have
+	collections map[frontend.RatingKey]string   // their own names, which a row need not have
+	cards       map[frontend.RatingKey][]string // the cards that show it: a title, a show with its episodes, a collection
+	named       map[frontend.RatingKey][]string // the rows whose name may tell it
 	live        []homeAiring
-	// unknown: something on it cannot be told, such as a row whose name was
+	liveRows    []string             // the rows they are on
+	stored      []frontend.RatingKey // the cards that can be deleted
+	playable    []frontend.RatingKey // the cards that could be played when it was built
+	upNext      bool                 // the row of the next episodes is there
+	// unknown is a row of which it cannot be told, such as one whose name was
 	// written by an AI model.
-	unknown bool
+	unknown string
 	// collected is set once all of this is filled in. Nothing is known without it.
 	collected bool
 }
@@ -37,6 +44,7 @@ type homeShows struct {
 type homeAiring struct {
 	channel string
 	start   int64
+	card    string // its rating key
 }
 
 // keysOf finds the titles and collections that an identifier or a path names. Only
@@ -60,19 +68,31 @@ func isTitleKey(key frontend.RatingKey) bool {
 	return false
 }
 
-func (h *homeShows) add(key frontend.RatingKey) {
+// add notes a title or collection that a card shows, or the name of the row.
+func (h *homeShows) add(key frontend.RatingKey, row, card string) {
 	switch kind := key.Kind(); {
-	case key == 0:
+	case key == 0 || kind == frontend.KindPlaylist: // the viewer's own
+		return
 	case kind == frontend.KindCollection || kind == frontend.KindSmart:
 		if h.collections == nil {
 			h.collections = map[frontend.RatingKey]string{}
 		}
 		h.collections[key] = ""
-	case kind == frontend.KindPlaylist: // the viewer's own
 	case !isTitleKey(key):
-		h.unknown = true
-	case !slices.Contains(h.titles, key):
+		h.unknown = row
+		return
+	case h.cards[key] == nil && h.named[key] == nil:
 		h.titles = append(h.titles, key)
+	}
+	where, name := &h.cards, card
+	if card == "" {
+		where, name = &h.named, row
+	}
+	if *where == nil {
+		*where = map[frontend.RatingKey][]string{}
+	}
+	if !slices.Contains((*where)[key], name) {
+		(*where)[key] = append((*where)[key], name)
 	}
 }
 
@@ -80,161 +100,334 @@ func (s *Server) liveHomeRow(row model.Hub) bool {
 	return strings.HasPrefix(row.Context, "hub.livetv.") || strings.HasPrefix(row.Key, liveProviderPath) || row.HubIdentifier == liveHomeHubID
 }
 
-// homeRowShows lists what one row shows: its cards, the shows of its episodes, the
+// addRow notes what one row shows: its cards, the shows of its episodes, the
 // collection it comes from and the titles its name may tell ("Because You Watched
 // …"). The identifier of such a row has their keys.
-func (s *Server) homeRowShows(row model.Hub, source frontend.Hub) (shows homeShows) {
+func (h *homeShows) addRow(s *Server, row model.Hub, source frontend.Hub) {
+	id := row.HubIdentifier
 	if s.liveHomeRow(row) {
+		h.liveRows = append(h.liveRows, id)
 		for _, item := range row.Metadata {
-			shows.unknown = shows.unknown || item.LiveChannel == ""
-			shows.live = append(shows.live, homeAiring{item.LiveChannel, item.LiveStart})
+			if item.LiveChannel == "" {
+				h.unknown = id
+			}
+			h.live = append(h.live, homeAiring{item.LiveChannel, item.LiveStart, item.RatingKey})
 		}
-		return shows
+		return
 	}
-	shows.unknown = strings.Contains(row.HubIdentifier, "llm.") || strings.Contains(source.ID, "llm.")
-	shows.add(source.Key)
-	for _, of := range []string{row.HubIdentifier, source.ID, row.Key} {
+	if strings.Contains(id, "llm.") || strings.Contains(source.ID, "llm.") || len(row.Directory) > 0 {
+		h.unknown = id
+	}
+	h.upNext = h.upNext || upNextRow(id)
+	h.add(source.Key, id, "")
+	for _, of := range []string{id, source.ID, row.Key} {
 		for _, key := range keysOf(of) {
-			shows.add(key)
+			h.add(key, id, "")
 		}
 	}
-	shows.named = slices.Clone(shows.titles)
 	for _, item := range row.Metadata {
 		if item.Type == "playlist" {
 			continue // the viewer's own
 		}
 		key, err := frontend.ParseRatingKey(item.RatingKey)
 		if err != nil {
-			shows.unknown = true
+			h.unknown = id
 			continue
 		}
-		shows.add(key)
+		h.add(key, id, item.RatingKey)
+		if isTitleKey(key) {
+			h.stored = append(h.stored, key)
+		}
 		for _, parent := range []string{item.ParentRatingKey, item.GrandparentRatingKey} {
 			if key, err := frontend.ParseRatingKey(parent); err == nil {
-				shows.add(key)
+				h.add(key, id, item.RatingKey)
 			}
 		}
 	}
-	shows.unknown = shows.unknown || len(row.Directory) > 0
-	return shows
 }
 
 func (s *Server) homeScreenShows(mc *model.MediaContainer, served map[string]frontend.Hub) (all homeShows) {
-	seen := map[frontend.RatingKey]bool{}
 	for _, row := range mc.Hub {
-		shows := s.homeRowShows(row, served[row.HubIdentifier])
-		all.live, all.unknown = append(all.live, shows.live...), all.unknown || shows.unknown
-		for _, key := range shows.titles {
-			if !seen[key] {
-				seen[key] = true
-				all.titles = append(all.titles, key)
-			}
-		}
-		for key := range shows.collections {
-			all.add(key)
-		}
+		all.addRow(s, row, served[row.HubIdentifier])
 	}
 	return all
 }
 
-// collectHomeShows lists what a finished screen shows, for stillAllowed.
-func (s *Server) collectHomeShows(ctx context.Context, u *frontend.User, mc *model.MediaContainer, served map[string]frontend.Hub) homeShows {
+// collectHomeShows lists what a finished screen shows, for the checks before it is
+// shown again. The names of collections matter only to a viewer with limits.
+func (s *Server) collectHomeShows(ctx context.Context, u *frontend.User, mc *model.MediaContainer, served map[string]frontend.Hub, limited bool) homeShows {
 	shows := s.homeScreenShows(mc, served)
 	for key := range shows.collections {
+		if !limited {
+			break
+		}
 		c, err := s.collectionRaw(ctx, u, key)
 		if err != nil || c == nil {
-			shows.unknown = true
+			shows.unknown = "collection " + key.String()
 			continue
 		}
 		shows.collections[key] = c.Title
 	}
-	shows.collected = true
+	// A row can have titles that are stored nowhere.
+	stored, err := s.storedTitles(ctx, shows.stored)
+	shows.stored = slices.DeleteFunc(shows.stored, func(key frontend.RatingKey) bool { return err == nil && !stored[key] })
+	shows.collected = err == nil
+	if !limited {
+		cards := slices.Clone(shows.stored)
+		for _, key := range shows.titles {
+			if s.isExpKindKey(key) {
+				cards = append(cards, key)
+			}
+		}
+		playable, err := s.availableHomeTitles(ctx, u, cards)
+		for _, key := range cards {
+			if err == nil && playable[key] && !slices.Contains(shows.playable, key) {
+				shows.playable = append(shows.playable, key)
+			}
+		}
+		shows.collected = shows.collected && err == nil
+	}
 	return shows
 }
 
-// stillAllowed returns a stored screen for a viewer with limits, though titles
-// changed since, or nil when it is not theirs any more. now was read before, so a
-// change during the check is seen by the next request. What is over on Live TV
-// is left out.
-//
-// Other requests change the entry meanwhile, under the lock of the cache. Only
-// what never changes once it is published is read here, and what is new returned.
-func (s *Server) stillAllowed(r *http.Request, pr *Request, e *homeEntry, now homeStamp) *homeScreen {
-	ctx := r.Context()
-	if now.titles == "" || e.hard.titles == now.titles || e.hard.rights != now.rights || e.partial || e.outcome != homeComplete || !e.shows.collected || e.shows.unknown ||
-		slices.ContainsFunc(changedHomeInputs(e.hard, now, e.pluginItems), func(name string) bool {
-			return name != "titles" && name != "policy" && name != "withdrawn" && !slices.Contains(sharedHomeInputs, name)
-		}) {
-		return nil
+// availableHomeTitles reads titles again and returns those that can be played now.
+func (s *Server) availableHomeTitles(ctx context.Context, u *frontend.User, keys []frontend.RatingKey) (map[frontend.RatingKey]bool, error) {
+	ctx = withStoredPolicy(s.exp().NoProviderWait(ctx))
+	stored, available, err := s.pluginHomeTitles(ctx, u, keys)
+	if err != nil || len(stored) == 0 {
+		return available, err
 	}
-	ctx = reqmemo.With(reqmemo.Detach(ctx))
-	allowed, err := s.allowedHomeTitles(ctx, pr, e.shows.titles)
+	reader, ok := s.catalog().(frontend.CachedTitleBatchReader)
+	if !ok {
+		return nil, frontend.ErrNotAvailable
+	}
+	rows, err := reader.CachedGetMany(ctx, stored)
 	if err != nil {
-		s.log.DebugContext(ctx, "stored Plex Home could not be checked", "err", err)
-		return nil
+		return nil, err
 	}
-	if at := slices.IndexFunc(e.shows.titles, func(key frontend.RatingKey) bool { return !allowed[key] }); at >= 0 {
-		s.log.DebugContext(ctx, "stored Plex Home shows a title that is not theirs now", "key", e.shows.titles[at])
-		return nil
+	playable := make(map[frontend.RatingKey]bool, len(rows))
+	for _, title := range s.visibilityCtx(ctx).Available(ctx, u, slices.Collect(maps.Values(rows))) {
+		playable[title.Key] = true
 	}
-	if !s.allowedCollections(ctx, pr.User, e.shows.collections) {
-		return nil
+	for key, title := range rows { // a merged title answers under the key asked for
+		available[key] = playable[title.Key]
 	}
-	over, ok := s.airingsOver(ctx, pr.User, e.shows.live)
+	return available, ctx.Err()
+}
+
+// pluginHomeTitles tells for each title of a plugin whether the viewer may see it now,
+// and returns the other keys.
+func (s *Server) pluginHomeTitles(ctx context.Context, u *frontend.User, keys []frontend.RatingKey) (others []frontend.RatingKey, allowed map[frontend.RatingKey]bool, err error) {
+	allowed = make(map[frontend.RatingKey]bool, len(keys))
+	var plugin []frontend.RatingKey
+	for _, key := range keys {
+		if s.isExpKindKey(key) {
+			plugin = append(plugin, key)
+		} else {
+			others = append(others, key)
+		}
+	}
+	if len(plugin) == 0 {
+		return others, allowed, nil
+	}
+	reader, ok := s.exp().(frontend.TitleBatchReader)
+	if !ok {
+		return nil, nil, frontend.ErrNotAvailable
+	}
+	titles, err := reader.BatchTitles(ctx, u, plugin)
+	for i := range titles {
+		allowed[titles[i].Key] = s.canSeePluginTitle(ctx, u, &titles[i])
+	}
+	return others, allowed, err
+}
+
+func (s *Server) storedTitles(ctx context.Context, keys []frontend.RatingKey) (map[frontend.RatingKey]bool, error) {
+	reader, ok := s.catalog().(frontend.StoredTitleKeys)
+	if !ok {
+		return nil, frontend.ErrNotAvailable
+	}
+	return reader.StoredTitleKeys(ctx, keys)
+}
+
+const (
+	// homeCheckTime is how long a stored screen is checked before it is given
+	// up. On a slow disk that nobody used for hours it can take long.
+	homeCheckTime = 2 * time.Second
+	// homeUnchecked is how long nobody asks whether the titles are still there,
+	// for a viewer who may see them all.
+	homeUnchecked = 6 * time.Hour
+)
+
+// shownNow returns what of a stored screen may be shown now, or nil when that is
+// nothing. Its rights are those of now (homeEntry.use). Titles that are gone, or that a
+// viewer with limits may not see any more, and programmes that are over are not on it,
+// and once the viewer has watched something, Continue Watching and Up Next are new. When
+// they are not ready in time the screen comes without them. Live TV rows are new once a
+// programme on them is over.
+func (s *Server) shownNow(r *http.Request, pr *Request, e *homeEntry, now homeStamp) *homeEntry {
+	ctx, cancel := context.WithTimeout(r.Context(), homeCheckTime)
+	defer cancel()
+	fresh := make(chan []encodedRow, 3)
+	building := 0
+	build := func(want func(id string) bool) {
+		building++
+		s.wg.Go(func() {
+			for {
+				rows, err := s.freshRows(r.WithContext(ctx), e, want)
+				if errors.Is(err, errHomeRowsPending) {
+					select {
+					case <-time.After(homeCheckPatience / 2):
+						continue
+					case <-ctx.Done():
+					}
+				}
+				if err != nil {
+					s.log.DebugContext(ctx, "a row of a stored Plex Home could not be built", "err", err)
+				}
+				fresh <- rows
+				return
+			}
+		})
+	}
+	changed := changedHomeInputs(e.hard, now, e.pluginItems)
+	if changedAny(changed, watchedInputs) {
+		build(continueRow)
+		if e.shows.upNext {
+			build(upNextRow)
+		}
+	}
+	watched := building > 0
+	cut, over, ok := s.cutNow(ctx, pr, e, now.titles != "", changedAny(changed, lossHomeInputs))
 	if !ok {
 		return nil
 	}
-	if len(over) > 0 {
-		return s.leaveOutAirings(r, e, over)
+	liveRow := func(id string) bool { return id == liveRowsID || slices.Contains(e.shows.liveRows, id) }
+	if over {
+		// What is on now takes the place of what is over. If it is not ready, the
+		// programmes that are still on stay.
+		build(liveRow)
 	}
-	return &homeScreen{body: e.body, gz: e.gz, mc: e.mc, shows: e.shows}
-}
-
-// homeScreen is the part of a stored screen that a check can replace.
-type homeScreen struct {
-	body, gz []byte
-	mc       *model.MediaContainer
-	shows    homeShows
-}
-
-// leaveOutAirings returns a finished screen without cards of its Live TV rows,
-// or nil when there is nothing left to give.
-func (s *Server) leaveOutAirings(r *http.Request, e *homeEntry, over []homeAiring) *homeScreen {
-	if e.mc == nil {
-		return nil
-	}
-	e.cutting.Lock() // encoding writes to what the screens share
-	defer e.cutting.Unlock()
-	mc := *e.mc
-	mc.Hub = nil
-	for _, row := range e.mc.Hub {
-		if s.liveHomeRow(row) {
-			kept := slices.DeleteFunc(slices.Clone(row.Metadata), func(item model.Metadata) bool {
-				return slices.Contains(over, homeAiring{item.LiveChannel, item.LiveStart})
-			})
-			if len(kept) == 0 {
-				continue
-			}
-			if row.TotalSize != nil {
-				row.TotalSize = model.Ptr(max(*row.TotalSize-len(row.Metadata)+len(kept), len(kept)))
-			}
-			row.Metadata, row.Size = kept, len(kept)
+	for range building {
+		select {
+		case rows := <-fresh:
+			cut.fresh = append(cut.fresh, rows...)
+		case <-ctx.Done():
 		}
-		mc.Hub = append(mc.Hub, row)
 	}
-	if len(mc.Hub) == 0 {
+	over = over && slices.ContainsFunc(cut.fresh, func(row encodedRow) bool { return liveRow(row.id) })
+	if watched || over {
+		rows := cut.rows
+		cut.rows = func(id string) bool {
+			return watched && (continueRow(id) || upNextRow(id)) || over && liveRow(id) || rows != nil && rows(id)
+		}
+	}
+	shown := &homeEntry{body: e.body, gz: e.gz, offset: e.offset, total: e.total, partial: e.partial,
+		impressions: e.impressions, warm: e.warm, section: e.section}
+	if len(cut.cards) == 0 && cut.rows == nil {
+		return shown
+	}
+	body, went, err := cutHome(e.body, pr.Format, cut)
+	if err != nil || body == nil {
+		s.log.DebugContext(ctx, "nothing of the stored Plex Home can be shown", "err", err)
 		return nil
 	}
-	if mc.Size == len(e.mc.Hub) {
-		mc.Size = len(mc.Hub)
+	shown.body, shown.gz, shown.impressions = body, gzipBody(body), impressionsWithout(e.impressions, went, cut.cards)
+	return shown
+}
+
+// impressionsWithout leaves out the rows that went and the cards that were cut.
+func impressionsWithout(all []homeImpression, went map[string]bool, cards []string) (left []homeImpression) {
+	for _, row := range all {
+		if slices.ContainsFunc(slices.Collect(maps.Keys(went)), func(id string) bool {
+			return rowHubID(id) == row.id || id == movedContinueHubID && row.id == "home.continue"
+		}) {
+			continue
+		}
+		row.keys = slices.DeleteFunc(slices.Clone(row.keys), func(key frontend.RatingKey) bool { return slices.Contains(cards, key.String()) })
+		left = append(left, row)
 	}
-	body, err := s.encodeResponse(r, &mc)
-	if err != nil {
-		return nil
+	return left
+}
+
+// cutNow asks for what is on a stored screen again and says what has to go: for a
+// viewer with limits everything that is not theirs now, for anybody else what was
+// deleted from an old one, and with loss what cannot be played any more. A row whose
+// name may tell of such a title goes with it. over reports programmes that ended.
+func (s *Server) cutNow(ctx context.Context, pr *Request, e *homeEntry, limited, loss bool) (cut homeCut, over, ok bool) {
+	ctx = reqmemo.With(reqmemo.Detach(ctx))
+	unread := func(err error) (homeCut, bool, bool) {
+		s.log.DebugContext(ctx, "stored Plex Home could not be checked", "err", err)
+		return homeCut{}, false, false
 	}
-	shows := e.shows
-	shows.live = slices.DeleteFunc(slices.Clone(shows.live), func(airing homeAiring) bool { return slices.Contains(over, airing) })
-	return &homeScreen{body: body, gz: gzipBody(body), mc: &mc, shows: shows}
+	cards, rows := map[string]bool{}, map[string]bool{}
+	leave := func(key frontend.RatingKey) {
+		for _, card := range e.shows.cards[key] {
+			cards[card] = true
+		}
+		for _, id := range e.shows.named[key] {
+			rows[id] = true
+		}
+	}
+	old := time.Since(e.builtAt) > homeUnchecked
+	switch {
+	case limited:
+		allowed, err := s.allowedHomeTitles(ctx, pr, e.shows.titles)
+		if err != nil {
+			return unread(err)
+		}
+		for _, key := range e.shows.titles {
+			if !allowed[key] {
+				leave(key)
+			}
+		}
+		for key, name := range e.shows.collections {
+			if !s.allowedCollection(ctx, pr.User, key, name) {
+				leave(key)
+			}
+		}
+	case old:
+		stored, err := s.storedTitles(ctx, e.shows.stored)
+		if err != nil {
+			return unread(err)
+		}
+		for _, key := range e.shows.stored {
+			if !stored[key] {
+				cards[key.String()] = true
+			}
+		}
+		for key := range e.shows.collections {
+			if c, err := s.collectionRaw(ctx, pr.User, key); c == nil && (err == nil || errors.Is(err, frontend.ErrNotFound)) {
+				leave(key)
+			}
+		}
+	}
+	if loss && !limited {
+		playable, err := s.availableHomeTitles(ctx, pr.User, e.shows.playable)
+		if err != nil {
+			return unread(err)
+		}
+		for _, key := range e.shows.playable {
+			if !playable[key] {
+				cards[key.String()] = true
+			}
+		}
+	}
+	ended, read := s.airingsOver(ctx, pr.User, e.shows.live)
+	if !read && (limited || old) {
+		ended = e.shows.live
+	}
+	for _, airing := range ended {
+		if airing.card == "" {
+			return unread(nil)
+		}
+		cards[airing.card] = true
+	}
+	cut.cards = slices.Collect(maps.Keys(cards))
+	if len(rows) > 0 {
+		cut.rows = func(id string) bool { return rows[id] }
+	}
+	s.log.DebugContext(ctx, "stored Plex Home was checked", "cards", len(cards), "rows", len(rows), "over", len(ended))
+	return cut, read && len(ended) > 0, ctx.Err() == nil
 }
 
 // airingsOver returns the airings that are over, or that the viewer may not see
@@ -274,25 +467,16 @@ func (s *Server) airingsOver(ctx context.Context, u *frontend.User, airings []ho
 	return over, true
 }
 
-// allowedCollections reports whether the viewer may see all collections, and
-// they still have the names they had.
-func (s *Server) allowedCollections(ctx context.Context, u *frontend.User, collections map[frontend.RatingKey]string) bool {
-	if len(collections) == 0 {
-		return true
+// allowedCollection reports whether the viewer may see a collection, and it still
+// has the name it had.
+func (s *Server) allowedCollection(ctx context.Context, u *frontend.User, key frontend.RatingKey, name string) bool {
+	c, err := s.collectionRaw(ctx, u, key)
+	if err != nil || c == nil || c.Title != name || !s.visibilityCtx(ctx).CollectionAllowed(u, c) {
+		return false
 	}
-	vis := s.visibilityCtx(ctx)
-	labels, _ := s.policy().(frontend.CollectionShareLabels)
-	for key, name := range collections {
-		c, err := s.collectionRaw(ctx, u, key)
-		if err != nil || c == nil || c.Title != name || !vis.CollectionAllowed(u, c) {
-			return false
-		}
-		if labels != nil && key.Kind() == frontend.KindSmart {
-			excluded, err := labels.CollectionsExcludedByShareLabels(ctx, u, c.Type, []int64{key.TMDB()})
-			if err != nil || excluded[key.TMDB()] {
-				return false
-			}
-		}
+	if labels, ok := s.policy().(frontend.CollectionShareLabels); ok && key.Kind() == frontend.KindSmart {
+		excluded, err := labels.CollectionsExcludedByShareLabels(ctx, u, c.Type, []int64{key.TMDB()})
+		return err == nil && !excluded[key.TMDB()]
 	}
 	return true
 }
@@ -301,14 +485,9 @@ func (s *Server) allowedCollections(ctx context.Context, u *frontend.User, colle
 // returns those the viewer may see.
 func (s *Server) allowedHomeTitles(ctx context.Context, pr *Request, keys []frontend.RatingKey) (map[frontend.RatingKey]bool, error) {
 	ctx = withStoredPolicy(s.exp().NoProviderWait(ctx)) // as while it was built
-	allowed := make(map[frontend.RatingKey]bool, len(keys))
-	var stored, plugin []frontend.RatingKey
-	for _, key := range keys {
-		if s.isExpKindKey(key) {
-			plugin = append(plugin, key)
-		} else {
-			stored = append(stored, key)
-		}
+	stored, allowed, err := s.pluginHomeTitles(ctx, pr.User, keys)
+	if err != nil {
+		return nil, err
 	}
 	if len(stored) > 0 {
 		reader, ok := s.catalog().(frontend.CachedTitleBatchReader)
@@ -343,29 +522,14 @@ func (s *Server) allowedHomeTitles(ctx context.Context, pr *Request, keys []fron
 			allowed[key] = s.playableTitle(ctx, pr.User, &titles[i])
 		}
 	}
-	if len(plugin) > 0 {
-		reader, ok := s.exp().(frontend.TitleBatchReader)
-		if !ok {
-			return nil, frontend.ErrNotAvailable
-		}
-		titles, err := reader.BatchTitles(ctx, pr.User, plugin)
-		if err != nil {
-			return nil, err
-		}
-		for i := range titles {
-			allowed[titles[i].Key] = s.canSeePluginTitle(ctx, pr.User, &titles[i])
-		}
-	}
 	return allowed, nil
 }
 
 // dropForbiddenNames takes out the rows that are named after a title the viewer
 // may not see, such as a show they watched while they still had its library.
 func (s *Server) dropForbiddenNames(ctx context.Context, pr *Request, mc *model.MediaContainer, served map[string]frontend.Hub) error {
-	var named []frontend.RatingKey
-	for _, hub := range mc.Hub {
-		named = append(named, s.homeRowShows(hub, served[hub.HubIdentifier]).named...)
-	}
+	shows := s.homeScreenShows(mc, served)
+	named := slices.DeleteFunc(slices.Collect(maps.Keys(shows.named)), func(key frontend.RatingKey) bool { return !isTitleKey(key) })
 	if len(named) == 0 {
 		return nil
 	}
@@ -373,15 +537,19 @@ func (s *Server) dropForbiddenNames(ctx context.Context, pr *Request, mc *model.
 	if err != nil {
 		return err
 	}
-	s.dropRowsNamed(mc, served, allowed)
+	dropRowsNamed(mc, shows, allowed)
 	return ctx.Err()
 }
 
-func (s *Server) dropRowsNamed(mc *model.MediaContainer, served map[string]frontend.Hub, allowed map[frontend.RatingKey]bool) {
+func dropRowsNamed(mc *model.MediaContainer, shows homeShows, allowed map[frontend.RatingKey]bool) {
+	forbidden := map[string]bool{}
+	for key, rows := range shows.named {
+		for _, id := range rows {
+			forbidden[id] = forbidden[id] || isTitleKey(key) && !allowed[key]
+		}
+	}
 	all := len(mc.Hub)
-	mc.Hub = slices.DeleteFunc(mc.Hub, func(hub model.Hub) bool {
-		return slices.ContainsFunc(s.homeRowShows(hub, served[hub.HubIdentifier]).named, func(key frontend.RatingKey) bool { return !allowed[key] })
-	})
+	mc.Hub = slices.DeleteFunc(mc.Hub, func(hub model.Hub) bool { return forbidden[hub.HubIdentifier] })
 	if mc.Size == all {
 		mc.Size = len(mc.Hub)
 	}
@@ -390,11 +558,12 @@ func (s *Server) dropRowsNamed(mc *model.MediaContainer, served map[string]front
 // dropForbiddenTitles takes out of a finished screen what the viewer may not see
 // now: cards, and rows that are named after such a title.
 func (s *Server) dropForbiddenTitles(ctx context.Context, pr *Request, mc *model.MediaContainer, served map[string]frontend.Hub) error {
-	allowed, err := s.allowedHomeTitles(ctx, pr, s.homeScreenShows(mc, served).titles)
+	shows := s.homeScreenShows(mc, served)
+	allowed, err := s.allowedHomeTitles(ctx, pr, shows.titles)
 	if err != nil {
 		return err
 	}
-	s.dropRowsNamed(mc, served, allowed)
+	dropRowsNamed(mc, shows, allowed)
 	hubs := mc.Hub[:0]
 	for _, hub := range mc.Hub {
 		kept := slices.DeleteFunc(slices.Clone(hub.Metadata), func(item model.Metadata) bool {

@@ -35,42 +35,52 @@ const (
 	// homeBuildCeiling ends a build that can no longer be of use. The time it
 	// lets others go first does not count, up to homeMaxStale.
 	homeBuildCeiling = 5 * time.Minute
-	// homePatience is how long a request waits for a new screen while there is
-	// a finished one to show. A normal server is done long before, and an app
-	// that waits longer looks broken.
+	// homePatience is how long a request waits for the whole of a screen that is on
+	// its way when there are only its first rows to show.
 	homePatience = 2500 * time.Millisecond
-	// homeOwnPatience is the same after a change the viewer or the owner made,
-	// such as an episode watched: the old screen is only better than an error.
+	// homeCheckPatience is how long the check of a stored screen may take before a
+	// new one is begun beside it.
+	homeCheckPatience = 250 * time.Millisecond
+	// homeBriefPatience is how long a request waits for a new screen when something
+	// is missing on the stored one, or the viewer has watched something. The rows that
+	// tell of it are new anyway (shownNow). The marks on other cards are not.
+	homeBriefPatience = 500 * time.Millisecond
+	// homeOwnPatience is the same after another change the viewer or the owner made,
+	// such as their watchlist: the old screen is only better than an error.
 	homeOwnPatience = 10 * time.Second
-	// homeUnfinishedPatience is the same when nothing changed, and only more of
-	// what the finished screen lacked may be ready.
-	homeUnfinishedPatience = time.Second
 	// homeOldest is the oldest screen that may be shown while a new one is built.
-	homeOldest = 6 * time.Hour
+	// Nobody builds one while nobody asks: for somebody who opens Home once a day,
+	// or at the weekend, there is no other.
+	homeOldest = 8 * 24 * time.Hour
 )
 
 // homeShape is one kind of Home request: its cache key and how to build it.
 type homeShape struct {
 	key, route string
 	build      homeBuildFunc
-	last       *homeEntry // the stored screen, whose inputs have changed since
+	last       *homeEntry        // the stored screen
+	checked    <-chan *homeEntry // what of last can be shown, if that is asked already
 }
 
 // strictHomeInputs say what a viewer may or wants to see. A screen from before a
-// change to one of them is never shown again. "sections" is not one of them: it
-// counts every change to a title of the whole catalogue. For viewers whom such a
-// change can concern it counts as "titles" (homeStamps).
-var strictHomeInputs = []string{"policy", "restricted", "viewer rules", "grants", "accounts", "account", "delegated", "libraries",
-	"safety", "hidden", "not interested", "settings", "rights", "titles"}
+// change to one of them is never shown again. "sections", "policy" and "titles" are
+// not among them: they count every change to a title of the whole catalogue. The
+// titles of a screen are asked for again instead, for a viewer whom such a change
+// can concern.
+var strictHomeInputs = []string{"restricted", "viewer rules", "grants", "accounts", "account", "delegated", "libraries",
+	"safety", "hidden", "not interested", "settings", "rights"}
 
 // ownHomeInputs are the other changes that somebody made and looks for.
-var ownHomeInputs = []string{"watched", "pending watch", "watchlist", "favorites", "playlists", "layout", "playing", "episode order", "play versions", "collection"}
+var ownHomeInputs = []string{"watchlist", "favorites", "playlists", "layout"}
 
-// sharedHomeInputs change by themselves, whenever Ether has worked something out
-// for anybody. Nobody looks for that, so nobody waits for it: the finished screen
-// is shown, and the next one has it. "withdrawn" is not one of them: a title that
-// cannot be played any more does not stay on a page.
-var sharedHomeInputs = []string{"recommendations", "ranking", "sections", "library contents"}
+// watchedInputs change with everything the viewer watches.
+var watchedInputs = []string{"watched", "pending watch", "playing"}
+
+// briefHomeInputs are changes somebody may have made, but Ether makes them too.
+var briefHomeInputs = []string{"episode order", "play versions", "collection"}
+
+// lossHomeInputs change when a title can no longer be played.
+var lossHomeInputs = []string{"withdrawn", "availability", "plugin sync"}
 
 func changedAny(changed, names []string) bool {
 	return slices.ContainsFunc(changed, func(name string) bool { return slices.Contains(names, name) })
@@ -88,37 +98,59 @@ func onlyChecks(failed []string, names ...string) bool {
 	})
 }
 
-// finishedBut reports a whole screen that lacks nothing but changes to the
-// sharedHomeInputs.
-func (e *homeEntry) finishedBut(now homeStamp) bool {
-	return !e.partial && e.outcome == homeComplete && e.hard.rights == now.rights && e.hard.titles == now.titles &&
-		!slices.ContainsFunc(changedHomeInputs(e.hard, now, e.pluginItems), func(name string) bool { return !slices.Contains(sharedHomeInputs, name) })
+// homeUse says how a request may use a stored screen.
+type homeUse struct {
+	asIs  bool          // nothing on it has to be asked for again
+	wait  time.Duration // how long a new one is waited for first
+	renew bool          // a new one is built behind it
 }
 
-// patience reports how long a request waits for a new screen before it gets
-// this stored one. ok is false when it may not get it at all.
-func (e *homeEntry) patience(ctx context.Context, now homeStamp) (wait time.Duration, ok bool) {
-	if e.hard.rights != now.rights || e.hard.titles != now.titles || e.outcome != homeComplete || time.Since(e.builtAt) > homeOldest {
-		return 0, false
+// use reports whether a stored screen can be shown, whatever its age, and how. All
+// other changes are what Ether has worked out for anybody since. Nobody looks for
+// that, so nobody waits for it: the next screen has it. When it cannot be shown, no
+// says why.
+func (e *homeEntry) use(ctx context.Context, now homeStamp, clock time.Time) (use homeUse, no string) {
+	age := time.Since(e.builtAt)
+	changed, failed := changedHomeInputs(e.hard, now, e.pluginItems), e.checks.Failed(ctx)
+	expired := !responseexpiry.Valid(e.until, clock)
+	if e.outcome != homeComplete {
+		if e.outcome != homeEmpty || expired || len(changed)+len(failed) > 0 || age >= homeMaxStale {
+			return use, "empty"
+		}
+		return homeUse{asIs: true, renew: age >= homeRefreshAfter}, ""
 	}
-	changed := changedHomeInputs(e.hard, now, e.pluginItems)
-	failed := e.checks.Failed(ctx)
-	only := func(names ...string) bool { return onlyChecks(failed, names...) }
+	titles := e.hard.titles != now.titles
+	loss := now.titles == "" && changedAny(changed, lossHomeInputs)
 	switch {
-	case changedAny(changed, strictHomeInputs), !only(availabilityChecks...):
-		return 0, false
-	case changedAny(changed, ownHomeInputs):
-		return homeOwnPatience, true
-	case len(changed) == 0 && len(failed) != 0 && only("(*Expiry).responseChecks."):
-		return homeUnfinishedPatience, true
+	case e.hard.rights != now.rights || changedAny(changed, strictHomeInputs):
+		return use, "rights"
+	case age > homeOldest:
+		return use, "age"
+	case !onlyChecks(failed, availabilityChecks...):
+		return use, "check"
+	case (titles || loss || age > homeUnchecked) && !e.shows.collected:
+		return use, "not known what it shows"
+	case titles && e.shows.unknown != "":
+		return use, "not known whose is " + e.shows.unknown
 	}
-	return homePatience, true
+	switch {
+	case changedAny(changed, ownHomeInputs):
+		use.wait = homeOwnPatience
+	case changedAny(changed, watchedInputs), changedAny(changed, briefHomeInputs), e.partial && (expired || len(changed)+len(failed) > 0):
+		use.wait = homeBriefPatience
+	}
+	use.asIs = use.wait == 0 && !titles && !loss && !expired && age <= homeUnchecked
+	use.renew = age >= homeRefreshAfter || expired && !e.late
+	return use, ""
 }
 
-// sameInputs reports a screen built from the inputs of now, but for the
-// recommendations and plugin sync: one that is on its way is the newest there is.
-func (s homeStamp) sameInputs(now homeStamp) bool {
-	return s.authorization == now.authorization && s.sectionCatalogue == now.sectionCatalogue
+// begunBefore reports whether somebody has made a change since s, or a title was
+// withdrawn, that a request with now must see. What else is new is not waited for: a
+// screen that is on its way is the newest there is.
+func (s homeStamp) begunBefore(now homeStamp) bool {
+	changed := changedHomeInputs(s, now, false)
+	return changedAny(changed, ownHomeInputs) || changedAny(changed, watchedInputs) || changedAny(changed, briefHomeInputs) ||
+		now.titles == "" && changedAny(changed, lossHomeInputs)
 }
 
 // homeWork builds one screen for the clients that wait for it. It belongs to
@@ -152,37 +184,70 @@ type homeResult struct {
 	submitRatings func()
 }
 
-// serveHomeBuild answers a request whose screen is not stored.
-func (s *Server) serveHomeBuild(w http.ResponseWriter, r *http.Request, shape homeShape, rev frontend.HomeRevision, hard homeStamp, soft string) {
+// checkHome asks beside the request what of a stored screen can be shown.
+func (s *Server) checkHome(r *http.Request, e *homeEntry, now homeStamp) <-chan *homeEntry {
+	pr, shown := *FromContext(r.Context()), make(chan *homeEntry, 1)
+	r = r.WithContext(withRequest(r.Context(), &pr))
+	s.wg.Go(func() { shown <- s.shownNow(r, &pr, e, now) })
+	return shown
+}
+
+// serveHomeBuild answers a request for which no stored screen can be shown as it is.
+func (s *Server) serveHomeBuild(w http.ResponseWriter, r *http.Request, shape homeShape, rev frontend.HomeRevision, hard homeStamp) {
 	ctx := r.Context()
 	pr := FromContext(ctx)
 	// The build takes an admission of its own.
 	frontend.ReleaseCatalogueViewer(ctx)
-	var patience <-chan time.Time
-	last := shape.last
-	if last != nil {
-		if wait, ok := last.patience(ctx, hard); ok {
-			timer := time.NewTimer(wait)
-			defer timer.Stop()
-			patience = timer.C
+	last, checked := shape.last, shape.checked
+	var ask, patience <-chan time.Time
+	if last != nil && checked == nil {
+		if use, no := last.use(ctx, hard, s.now()); no == "" {
+			// It is asked for in time, but not if a new one is quicker.
+			begin, end := time.NewTimer(use.wait-homeCheckPatience), time.NewTimer(use.wait)
+			defer begin.Stop()
+			defer end.Stop()
+			ask, patience = begin.C, end.C
+		} else {
+			last = nil
 		}
 	}
 	restamp := func() (err error) {
 		fresh := reqmemo.Detach(ctx)
 		if rev, _, err = s.homeRevision(fresh, pr.User); err == nil {
-			hard, soft = s.homeResponseStamps(fresh, pr, rev, shape.route)
+			hard = s.homeResponseStamps(fresh, pr, rev, shape.route)
 		}
 		return err
 	}
-	serveLast := func() {
-		if last.partial {
-			writeHomePartialHeaders(w)
+	// serve shows what the check of the stored screen has left of it. The rights may
+	// have changed while the request waited.
+	serve := func(shown *homeEntry) (done bool) {
+		if shown == nil {
+			last, checked, ask, patience = nil, nil, nil, nil
+			return false
 		}
-		s.writeHomeEntry(w, r, last)
+		if err := restamp(); err != nil {
+			s.writeErr(w, r, err)
+			return true
+		}
+		if _, no := last.use(ctx, hard, s.now()); no != "" {
+			last, checked, ask, patience = nil, nil, nil, nil
+			return false
+		}
+		s.writeStoredHome(w, r, shown)
+		return true
+	}
+	serveLast := func() bool {
+		if last == nil {
+			return false
+		}
+		if checked == nil {
+			checked = s.checkHome(r, last, hard)
+		}
+		return serve(<-checked)
 	}
 	var work, outdated *homeWork // the first rows of outdated are not for this request
 	for {
-		work = s.homeWork(r, shape, rev, hard, soft)
+		work = s.homeWork(r, shape, rev, hard)
 		if work == nil {
 			writeHTTPError(w, http.StatusServiceUnavailable) // closing
 			return
@@ -202,47 +267,52 @@ func (s *Server) serveHomeBuild(w http.ResponseWriter, r *http.Request, shape ho
 		if work == outdated {
 			parted, soon = nil, nil
 		}
-		select {
-		case <-work.done:
-			s.leaveHomeWork(work)
-			failed := errors.Join(work.err, work.b.err)
-			if failed != nil && work != outdated && (homeRowUnread(work.b.err) || errors.Is(work.b.err, context.Canceled)) {
-				part = work.part // better than an error, unless it is about rights
+		var broken bool // or its rows are not ready
+	wait:
+		for {
+			var ready <-chan *homeEntry // once its time has come
+			if patience == nil {
+				ready = checked
 			}
-		case <-parted:
-			s.leaveHomeWork(work)
-			part, waited = work.part, true
-		case <-soon:
-			s.leaveHomeWork(work)
-			part = work.part
-		case <-patience:
-			patience = nil
-			s.leaveHomeWork(work)
-			// Rights may have changed while the request waited.
-			if err := restamp(); err != nil {
-				s.writeErr(w, r, err)
+			select {
+			case <-work.done:
+				failed := errors.Join(work.err, work.b.err)
+				// The first rows are better than an error, unless it is about rights.
+				if broken = failed != nil && (homeRowUnread(work.b.err) || errors.Is(work.b.err, context.Canceled)); broken && work != outdated {
+					part = work.part
+				}
+				broken = broken || work.b.partial && last != nil && !last.partial && !changedAny(changedHomeInputs(last.hard, hard, false), ownHomeInputs)
+				break wait
+			case <-parted:
+				part, waited = work.part, true
+				break wait
+			case <-soon:
+				part = work.part
+				break wait
+			case <-ask:
+				ask, checked = nil, s.checkHome(r, last, hard)
+			case <-patience:
+				patience = nil
+			case shown := <-ready:
+				if serve(shown) {
+					s.leaveHomeWork(work)
+					return
+				}
+			case <-ctx.Done():
+				s.leaveHomeWork(work)
 				return
 			}
-			if _, ok := last.patience(ctx, hard); !ok {
-				continue
-			}
-			serveLast()
-			return
-		case <-ctx.Done():
-			s.leaveHomeWork(work)
+		}
+		s.leaveHomeWork(work)
+		// A whole screen from before is better than a part of the new one, and than one
+		// whose rows are not ready.
+		if (part != nil || broken) && serveLast() {
 			return
 		}
 		if part != nil {
 			if err := restamp(); err != nil {
 				s.writeErr(w, r, err)
 				return
-			}
-			// A whole screen from before is better than a part of the new one.
-			if last != nil {
-				if _, ok := last.patience(ctx, hard); ok {
-					serveLast()
-					return
-				}
 			}
 			// Who comes later is told apart as for a stored screen.
 			if of := part.e; of.hard.rights == hard.rights && (waited || of.hard.titles == hard.titles &&
@@ -255,7 +325,7 @@ func (s *Server) serveHomeBuild(w http.ResponseWriter, r *http.Request, shape ho
 			continue
 		}
 		if !work.revoked {
-			if work.hard.sameInputs(hard) || work.took >= homePatience {
+			if !work.hard.begunBefore(hard) || work.took >= homePatience {
 				break
 			}
 			continue // it began before a change this request must see
@@ -291,6 +361,14 @@ func (s *Server) serveHomeBuild(w http.ResponseWriter, r *http.Request, shape ho
 	}
 }
 
+// writeStoredHome answers with a screen that was built for an earlier request.
+func (s *Server) writeStoredHome(w http.ResponseWriter, r *http.Request, e *homeEntry) {
+	if e.partial {
+		writeHomePartialHeaders(w)
+	}
+	s.writeHomeEntry(w, r, e)
+}
+
 func (s *Server) writeHomeEntry(w http.ResponseWriter, r *http.Request, e *homeEntry) bool {
 	pr := FromContext(r.Context())
 	written := s.writeBody(w, r, http.StatusOK, e.body, e.gz, e.offset, e.total)
@@ -301,7 +379,7 @@ func (s *Server) writeHomeEntry(w http.ResponseWriter, r *http.Request, e *homeE
 
 // homeWork returns the running build of this shape, or starts one. It returns
 // nil when the server is closing.
-func (s *Server) homeWork(r *http.Request, shape homeShape, rev frontend.HomeRevision, hard homeStamp, soft string) *homeWork {
+func (s *Server) homeWork(r *http.Request, shape homeShape, rev frontend.HomeRevision, hard homeStamp) *homeWork {
 	c := s.homeCache()
 	until, _ := r.Context().Deadline()
 	c.mu.Lock()
@@ -310,10 +388,9 @@ func (s *Server) homeWork(r *http.Request, shape homeShape, rev frontend.HomeRev
 		return nil
 	}
 	if work := c.builds[shape.key]; work != nil {
-		// A newer model or plugin sync does not count here: the screen on its
-		// way is the newest there is, and the next request sees the change.
-		// Neither does another change that leaves the viewer's rights alone: on
-		// a slow disk one comes during every build, and none would ever finish.
+		// Only a change to what the viewer may see counts here. Any other comes
+		// during every build on a slow disk or a busy server, and none would ever
+		// finish. Titles that changed are asked for again at its end (homePass).
 		if !changedAny(changedHomeInputs(work.hard, hard, false), strictHomeInputs) {
 			work.waiting++
 			if until.After(work.until) {
@@ -340,7 +417,7 @@ func (s *Server) homeWork(r *http.Request, shape homeShape, rev frontend.HomeRev
 	c.builds[shape.key] = work
 	c.generation++
 	tmpl, prc := detachedTemplate(r, &pr)
-	entry := homeEntry{key: shape.key, route: shape.route, hard: hard, soft: soft, generation: c.generation, smallHost: frontend.SmallHostHomeRead(ctx),
+	entry := homeEntry{key: shape.key, route: shape.route, hard: hard, generation: c.generation, smallHost: frontend.SmallHostHomeRead(ctx),
 		scope: frontend.SectionHubScopeFrom(ctx), build: shape.build, tmpl: tmpl, pr: prc}
 	c.activity.Add()
 	s.wg.Add(1)
@@ -577,7 +654,7 @@ func (s *Server) homePass(ctx context.Context, entry homeEntry, rev frontend.Hom
 	b := s.buildHomeScreen(r, entry.build)
 	steps, _ := ctx.Value(homeStepsKey{}).(*homeSteps)
 	cut := steps != nil && steps.cut.Load()
-	b.partial = b.partial || cut
+	b.partial = b.partial || cut || expiry.Unread()
 	work.b, work.versionErr = b, pr.versionErr
 	if b.err != nil {
 		return
@@ -631,7 +708,9 @@ func (s *Server) homePass(ctx context.Context, entry homeEntry, rev frontend.Hom
 	// Publish before the response can reach another device and before browse
 	// prewarming or impression recording schedules follow-up work.
 	submit := pr.versionErr == nil
-	if !b.skipCache && cacheable && submit {
+	if b.skipCache || !cacheable {
+		s.log.DebugContext(ctx, "Plex Home is not kept", "route", e.route, "why", "its rows could not be read, or not when they end")
+	} else if submit {
 		submit = s.storeHome(buildCtx, e)
 		if submit && b.deferredShelf {
 			s.queueHomeRefresh(e.key, e)

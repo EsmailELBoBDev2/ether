@@ -348,13 +348,13 @@ func TestPlexWebSectionHubsFollowRecommendationRevision(t *testing.T) {
 	if got := read(exact); !slices.Equal(got, old) || recommender.builds.Load() != 1 {
 		t.Fatalf("exact request missed the warm cache: %v", got)
 	}
-	cache := f.srv.homeCache()
 	revision.Store(2)
+	ageHome(f.srv, homeRefreshAfter)
 	// The finished rows are shown at once, and the new ones are built behind them.
 	if got := read(exact); !slices.Equal(got, old) {
 		t.Fatalf("the finished rows were not shown: %v", got)
 	}
-	<-cache.activity.Idle()
+	homeQuiet(f.srv)
 	refreshed := read(exact)
 	if len(refreshed) != 14 || refreshed[0] != "movie.trending" || !slices.Contains(refreshed, "movie.top10") {
 		t.Fatalf("same URL kept the old rows: %v", refreshed)

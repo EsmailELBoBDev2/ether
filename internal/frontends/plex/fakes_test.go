@@ -1079,6 +1079,18 @@ func (c *fakeCollections) CreateSmart(context.Context, core.Collection) (*core.C
 }
 func (c *fakeCollections) DeleteSmart(context.Context, core.RatingKey) error { return nil }
 
+func (c *fakeCatalog) StoredTitleKeys(_ context.Context, keys []core.RatingKey) (map[core.RatingKey]bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	stored := map[core.RatingKey]bool{}
+	for _, key := range keys {
+		if _, ok := c.titles[key]; ok {
+			stored[key] = true
+		}
+	}
+	return stored, nil
+}
+
 type fakeRecommender struct {
 	home    []core.Hub
 	section map[core.MediaType][]core.Hub

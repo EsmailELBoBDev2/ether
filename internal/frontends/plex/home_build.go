@@ -148,7 +148,9 @@ func (e *homeEntry) use(ctx context.Context, now homeStamp, clock time.Time) (us
 		use.wait = homeOwnPatience
 	}
 	use.asIs = use.wait == 0 && !titles && !loss && !expired
-	use.renew = age >= homeRefreshAfter || expired && !e.late
+	// A film that a plugin takes out of its lists can still be played, so the check
+	// leaves it on the stored screen.
+	use.renew = age >= homeRefreshAfter || expired && !e.late || slices.Contains(changed, "plugin sync")
 	return use, ""
 }
 

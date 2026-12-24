@@ -333,6 +333,14 @@ func TestPluginShelfRestartAcrossClientRoutes(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, c := range checks {
+		if c.name == "Plex" {
+			// The stored Home is shown once more: the film is still theirs to play.
+			for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+				if _, body, _ := call(a, c); !strings.Contains(body, "New Shelf Film") {
+					break
+				}
+			}
+		}
 		assert("after unlisting a previously visible film", c, a, false)
 	}
 }

@@ -19,6 +19,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/debuggate"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/activity"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
@@ -105,6 +106,7 @@ type homeEntry struct {
 	partial     bool
 	generation  uint64
 	pluginItems bool
+	rows        []string // the names of its rows, for the log
 	impressions []homeImpression
 	shows       homeShows
 	warm        frontend.RatingKey
@@ -314,6 +316,9 @@ func (s *Server) prepareHomeEntry(r *http.Request, b homeBuild, e homeEntry) (*h
 	e.builtAt = time.Now()
 	e.usedAt = e.builtAt
 	e.late = !responseexpiry.Valid(e.until, s.now())
+	for _, row := range b.mc.Hub {
+		e.rows = append(e.rows, row.HubIdentifier)
+	}
 	e.outcome, e.pluginItems, e.section, e.partial = b.outcome, b.pluginItems, b.section, b.partial
 	if e.outcome == homeComplete && len(b.mc.Hub) == 0 {
 		e.outcome = homeEmpty
@@ -697,9 +702,21 @@ func detachedTemplate(r *http.Request, pr *Request) (*http.Request, Request) {
 // storeHome keeps a screen, and reports whether it did. One that is out of date by
 // the time it is done is kept too: that is so of every one on a busy server.
 func (s *Server) storeHome(ctx context.Context, e *homeEntry) bool {
+	c := s.homeCache()
+	c.mu.Lock()
+	last := c.entries[e.key]
+	c.mu.Unlock()
 	no := s.keepHome(ctx, e)
-	if no != "" {
-		s.log.DebugContext(ctx, "Plex Home is not kept", "route", e.route, "why", no)
+	if debuggate.Enabled(ctx, s.log) {
+		args := []any{"route", e.route, "rows", len(e.rows), "bytes", len(e.body), "unfinished", e.partial, "behind", e.flight != nil}
+		if last != nil {
+			args = append(args, "rows_before", len(last.rows), "gone", strings.Join(slices.DeleteFunc(slices.Clone(last.rows), func(id string) bool { return slices.Contains(e.rows, id) }), ", "))
+		}
+		if no != "" {
+			s.log.DebugContext(ctx, "Plex Home is not kept", append(args, "why", no)...)
+		} else {
+			s.log.DebugContext(ctx, "Plex Home is kept", args...)
+		}
 	}
 	return no == ""
 }

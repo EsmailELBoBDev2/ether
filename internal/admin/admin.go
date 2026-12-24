@@ -178,6 +178,7 @@ type Deps struct {
 	MyKids              MyKids
 	MyLiveTVSource      MyLiveTVSource
 	SelfService         SelfService
+	AppSettings         frontend.AppSettings
 	WatchTogether       WatchTogetherRooms
 	CreateDLNAGuest     func(context.Context) (*core.Viewer, error)
 	LocalIdentity       *identity.Local
@@ -678,6 +679,8 @@ func (h *Handler) routes() *route.Mux {
 	mux.HandleFunc("PUT /api/me/settings", h.handleMySettings)
 	api("GET /api/viewers/{id}/self-service", h.handleViewerSelfService)
 	api("PUT /api/viewers/{id}/self-service", h.handleViewerSelfService)
+	api("GET /api/viewers/{id}/app-settings", h.handleViewerAppSettings)
+	api("PUT /api/viewers/{id}/app-settings", h.handleViewerAppSettings)
 	mux.HandleFunc("GET /api/me/content-guide", h.handleMyContentGuide)
 	mux.HandleFunc("PUT /api/me/content-guide", h.handleMyContentGuide)
 	mux.HandleFunc("GET /api/me/livetv/source", h.handleMyLiveTVSource)

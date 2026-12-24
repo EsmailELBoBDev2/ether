@@ -77,6 +77,7 @@ func (a *App) buildAdmin() http.Handler {
 		MyKids:           myKidsPortal{a},
 		MyLiveTVSource:   myLiveTVSourcePortal{a},
 		SelfService:      selfServicePortal{a},
+		AppSettings:      appSettingsHost{a},
 		ProfileDetails:   a.users,
 		IsKidProfile:     func(id int64) bool { return a.safety != nil && a.safety.Get(id).KidProfile },
 		ParentGroupKids: func(ctx context.Context) (map[string][]int64, error) {

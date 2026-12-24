@@ -392,6 +392,11 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	if limit := i.appStreamingCap(r.Context(), v); limit > 0 && (body.DeviceProfile.MaxStreamingBitrate == 0 || limit < body.DeviceProfile.MaxStreamingBitrate) {
+		// The viewer's Wi-Fi streaming quality from their app settings holds
+		// every client to it, like the owner's caps.
+		body.DeviceProfile.MaxStreamingBitrate = limit
+	}
 	capability, err := i.host.Capabilities.Build(i.identityContext(r), frontend.CapabilityRequest{Viewer: v, Device: caps.DeviceInfo{Protocol: i.protocol, ClientID: dev.ID, Product: dev.Client, Platform: dev.Platform, DeviceName: dev.DeviceName, Version: dev.Version}, Profile: body.DeviceProfile, UserAgent: r.UserAgent()})
 	if err != nil {
 		recordFailure(err)

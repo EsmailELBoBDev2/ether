@@ -2,6 +2,7 @@ package frontend
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -13,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/appprefs"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/diagnostics"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/clientnet"
@@ -487,6 +489,16 @@ type Images interface {
 	ServeHTTP(http.ResponseWriter, *http.Request)
 }
 
+// AppSettings reads and changes a viewer's app settings (package
+// appprefs): what Vela shows under Settings, and what Jellyfin and Emby
+// clients read from the user's configuration where they support it.
+type AppSettings interface {
+	AppSettings(ctx context.Context, viewerID int64) (appprefs.Reply, error)
+	// SaveAppSettings applies a change to any subset of the fields. A
+	// change that breaks a rule is an appprefs.Invalid.
+	SaveAppSettings(ctx context.Context, viewerID int64, change json.RawMessage) (appprefs.Reply, error)
+}
+
 // ViewerReports gives client frontends access to recent plays and release reports.
 type ViewerReports interface {
 	ReportablePlays(context.Context, int64) ([]core.ReportablePlay, error)
@@ -495,6 +507,7 @@ type ViewerReports interface {
 
 type Host struct {
 	ViewerReports ViewerReports
+	AppSettings   AppSettings
 	// AwaitingDigitalRelease reads local evidence for release-date messaging.
 	AwaitingDigitalRelease  func(context.Context, Title) bool
 	AwaitingDigitalReleases func(context.Context, []Title) (map[RatingKey]bool, error)

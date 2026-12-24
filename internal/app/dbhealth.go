@@ -211,8 +211,6 @@ type databaseUpgradeStep struct {
 	// WaitingViewersUntil is set while the index waits until nobody is watching:
 	// it is built then at the latest.
 	WaitingViewersUntil *time.Time                 `json:"waitingViewersUntil,omitempty"`
-	IndexesBuilt        int                        `json:"indexesBuilt,omitempty"`
-	Indexes             int                        `json:"indexes,omitempty"`
 	Progress            *store.UpgradeStepProgress `json:"progress,omitempty"`
 }
 
@@ -266,7 +264,7 @@ func describeDatabaseUpgradeStep(step store.UpgradeStep) *databaseUpgradeStep {
 	if !step.ViewersUntil.IsZero() {
 		until = &step.ViewersUntil
 	}
-	return &databaseUpgradeStep{WaitingViewersUntil: until, IndexesBuilt: step.IndexesBuilt, Indexes: step.Indexes, Activity: step.Activity, Migration: step.Migration,
+	return &databaseUpgradeStep{WaitingViewersUntil: until, Activity: step.Activity, Migration: step.Migration,
 		Index: step.Index, Table: step.Table, ElapsedSeconds: elapsed,
 		WaitingWAL: step.WaitingWAL, Progress: step.Progress}
 }

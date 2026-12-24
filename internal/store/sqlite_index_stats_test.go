@@ -300,3 +300,37 @@ func TestPrivateCopyEndsWhenTheDiskFills(t *testing.T) {
 		t.Fatalf("left behind: %v", left)
 	}
 }
+
+// A drive that cannot be asked, and a small temporary folder of its own, neither
+// stop a large swap for good nor count as room.
+func TestScratchRoomFromSQLite(t *testing.T) {
+	defer func(usage func(string) (int64, int64, error)) { scratchUsage = usage }(scratchUsage)
+	scratchUsage = func(string) (int64, int64, error) { return 0, 0, errors.New("not to be asked") }
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "small.db")+"?_pragma=max_page_count(4)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx, ended, err := watchScratchRoom(t.Context(), "small.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.ExecContext(ctx, `CREATE TABLE a AS SELECT randomblob(100000) AS b`); err == nil {
+		t.Fatal("the drive is not full")
+	}
+	if err = ended(err); !errors.Is(err, errNoScratchRoom) {
+		t.Fatalf("a full drive is %v", err)
+	}
+}
+
+// Without statistics to keep, how long a build has waited still outlives a restart.
+func TestWaitOutlivesARestartWithoutStatistics(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ether.db")
+	since := time.Now().Add(-5 * time.Hour).Truncate(time.Second)
+	for name, taken := range map[string]time.Time{"none": {}, "too old": time.Now().Add(-2 * keptIndexStatsAge)} {
+		writeKeptIndexStats(path, keptIndexStats{Taken: taken, PutOff: since, Indexes: map[string]keptIndexStatRow{"a": {}}})
+		if got := readKeptIndexStats(path); !got.PutOff.Equal(since) || len(got.Indexes) != 0 {
+			t.Errorf("%s: %+v", name, got)
+		}
+	}
+}

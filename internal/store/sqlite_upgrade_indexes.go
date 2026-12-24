@@ -448,7 +448,7 @@ func (g *writeGate) putOffForViewers(path, table, index string, rows int64, now 
 			g.swaps.kept.PutOff = g.swaps.putOff
 			writeKeptIndexStats(path, g.swaps.kept)
 		}
-		storeLog().Info("store: index builds wait until nobody is watching", "table", table, "rows", rows, "at_most", viewersWait)
+		storeLog().Info("store: index builds wait until nobody is watching", "index", index, "table", table, "rows", rows, "at_most", viewersWait)
 	}
 	if now.Sub(g.swaps.putOff) >= viewersWait {
 		return false

@@ -100,6 +100,7 @@ func (a *App) startCompaction(ctx context.Context) (any, error) {
 			res.Error = err.Error()
 			a.log.Warn("database compaction failed", "err", err)
 		} else {
+			a.noteShrinkAttempt(nil, res.Finished)
 			a.finishLegacyUpgradeSpace(ctx)
 			a.log.Info("database compacted", "took", time.Since(c.started).Round(time.Second), "before", st.DatabaseBytes, "after", after.DatabaseBytes)
 		}

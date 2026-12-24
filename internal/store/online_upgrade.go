@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -908,27 +907,6 @@ func (p *onlineUpgrade) current() UpgradeStep {
 	return UpgradeStep{}
 }
 
-// indexes counts the indexes the upgrade creates, and those it has.
-func (p *onlineUpgrade) indexes() (built, all int) {
-	p.gate.swaps.mu.Lock()
-	single := maps.Clone(p.gate.swaps.built)
-	p.gate.swaps.mu.Unlock()
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	for _, s := range p.steps {
-		for _, op := range s.ops {
-			if op.drop {
-				continue
-			}
-			all++
-			if s.finished || single[op.name] {
-				built++
-			}
-		}
-	}
-	return built, all
-}
-
 // status is the phase this migration last reached. The caller holds the
 // online upgrade's lock while reading the step.
 func (s *onlineStep) status(now time.Time) UpgradeStep {
@@ -1507,9 +1485,6 @@ func OnlineUpgrade(ctx context.Context, db *sql.DB) OnlineUpgradeStatus {
 	}
 	if index, until := gate.waitingForViewers(time.Now()); index != "" && (status.Step.Activity == "" || status.Step.Activity == UpgradeIndex) {
 		status.Step = UpgradeStep{Activity: UpgradeIndex, Index: index, ViewersUntil: until}
-	}
-	if status.Step.Activity == UpgradeIndex {
-		status.Step.IndexesBuilt, status.Step.Indexes = p.indexes()
 	}
 	if status.Step.Activity != "" && gate.walHolding.Load() {
 		status.Step.WaitingWAL = true

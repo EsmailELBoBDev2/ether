@@ -65,8 +65,6 @@ type UpgradeStep struct {
 	// ViewersUntil is set while an index waits until nobody is watching, to when
 	// it is built anyway.
 	ViewersUntil time.Time
-	// IndexesBuilt and Indexes count those of the whole upgrade, for UpgradeIndex.
-	IndexesBuilt, Indexes int
 }
 
 var upgradeTallies sync.Map // weak.Pointer[sql.DB] -> *upgradeTally

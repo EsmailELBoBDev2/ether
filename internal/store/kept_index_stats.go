@@ -94,8 +94,11 @@ func readKeptIndexStats(path string) keptIndexStats {
 	var kept keptIndexStats
 	if path != "" {
 		data, err := os.ReadFile(path + keptIndexStatsSuffix)
-		if err != nil || json.Unmarshal(data, &kept) != nil || time.Since(kept.Taken) > keptIndexStatsAge {
+		if err != nil || json.Unmarshal(data, &kept) != nil {
 			return keptIndexStats{}
+		}
+		if time.Since(kept.Taken) > keptIndexStatsAge {
+			kept.Indexes = nil // PutOff counts without them
 		}
 	}
 	return kept

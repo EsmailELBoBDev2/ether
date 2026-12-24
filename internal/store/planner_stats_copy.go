@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/datafs"
+
+	sqlite3 "modernc.org/sqlite/lib"
 )
 
 // Analysing a large table off the writer.
@@ -249,7 +251,8 @@ func scratchRoom(scratch string) error {
 // watchScratchRoom ends ctx when there is no room any more. One statement can
 // write gigabytes, an index and what is sorted for it, so it looks while they run.
 func watchScratchRoom(ctx context.Context, scratch string) (context.Context, func(error) error, error) {
-	if err := scratchRoom(scratch); err != nil {
+	// A drive that cannot be asked is tried: SQLite says when it is full.
+	if err := scratchRoom(scratch); errors.Is(err, errNoScratchRoom) {
 		return nil, nil, err
 	}
 	ctx, cancel := context.WithCancelCause(ctx)
@@ -276,6 +279,12 @@ func watchScratchRoom(ctx context.Context, scratch string) (context.Context, fun
 		<-done
 		if cause := context.Cause(ctx); err != nil && errors.Is(cause, errNoScratchRoom) {
 			return cause
+		}
+		// What is sorted for an index goes to the temporary folder, which can be
+		// another and smaller drive.
+		var full interface{ Code() int }
+		if errors.As(err, &full) && full.Code()&0xff == sqlite3.SQLITE_FULL {
+			return fmt.Errorf("%w: %w", errNoScratchRoom, err)
 		}
 		return err
 	}, nil

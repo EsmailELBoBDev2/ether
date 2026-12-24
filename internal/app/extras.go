@@ -109,7 +109,7 @@ func (a *App) buildExtras() {
 	if cacheDir != "" {
 		a.sideClips = extras.New(extras.Options{
 			OperatorPolicy: a.cfg.OperatorPolicy(),
-			TrailerTools: func() (string, string) {
+			TrailerTools:   func() (string, string) {
 				if a.transcoder != nil {
 					return a.transcoder.FFmpegPath(), a.transcoder.FFprobePath()
 				}
@@ -117,12 +117,13 @@ func (a *App) buildExtras() {
 				ffmpeg, ffprobe, _ := transcode.FindMediaTools(cfg.FFmpegPath, cfg.FFprobePath)
 				return ffmpeg, ffprobe
 			},
-			CacheDir:     filepath.Join(filepath.Dir(cacheDir), "side-clips"),
-			Config:       func() config.Extras { return extras.SideClipConfig(a.cfg.Read().Extras) },
-			Logger:       a.log,
-			LogComponent: "side-clips",
-			ToolsDir:     filepath.Join(a.opts.DataDir, "tools"),
-			Downloader:   dl,
+			CacheDir:       filepath.Join(filepath.Dir(cacheDir), "side-clips"),
+			Config:         func() config.Extras { return extras.SideClipConfig(a.cfg.Read().Extras) },
+			Logger:         a.log,
+			LogComponent:   "side-clips",
+			ToolsDir:       filepath.Join(a.opts.DataDir, "tools"),
+			Downloader:     dl,
+			YouTubeClients: extras.SideClipYouTubeClients,
 		})
 		a.closers = append(a.closers, a.sideClips.Close)
 	}

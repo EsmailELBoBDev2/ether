@@ -61,6 +61,9 @@ func TestLongResultIsReadToItsEnd(t *testing.T) {
 	if none := read(map[string]any{"result": 1.0, "find": "nowhere"}); !strings.Contains(none, "is not in result 1") {
 		t.Errorf("nothing found: %q", none)
 	}
+	if text, err := book.read(1, -5, ""); err != nil || !strings.HasPrefix(text, "line 0:") {
+		t.Errorf("a position before the start: %.40q, %v", text, err)
+	}
 	if _, err := book.tool().Execute(t.Context(), OwnerPrincipal(), map[string]any{"result": 2.0}); err == nil {
 		t.Error("a result that is not there was read")
 	}
@@ -167,5 +170,48 @@ func TestFitKeepsQuestion(t *testing.T) {
 	}
 	if len(msgs) != len(before) || msgs[0].Content != before[0].Content {
 		t.Error("the conversation itself changed")
+	}
+}
+
+// Where the reading tool is not offered, no note sends the model to it.
+func TestNotesWithoutReadingTool(t *testing.T) {
+	for _, off := range []bool{false, true} {
+		book := &resultBook{off: off}
+		req := llm.ToolRequest{Messages: []llm.StreamMessage{{Role: "user", Content: "the question"}}}
+		for i := range 4 {
+			id := fmt.Sprint(i)
+			req.Messages = append(req.Messages, llm.StreamMessage{Role: "assistant", ToolCalls: []llm.ToolCall{{ID: id, Name: "a"}}},
+				llm.StreamMessage{Role: "tool", ToolResults: []llm.ToolResult{book.show(llm.ToolResult{ToolCallID: id, Name: "a", Content: longLog(800)})}})
+		}
+		question := 0
+		book.fit(&req, &question, room{context: 8000})
+		var all strings.Builder
+		for _, m := range req.Messages {
+			for _, r := range m.ToolResults {
+				all.WriteString(r.Content)
+			}
+		}
+		if !strings.Contains(all.String(), "Left out to save room") || strings.Contains(all.String(), readResultTool) == off {
+			t.Errorf("reading tool off %v: %.300q", off, all.String())
+		}
+	}
+}
+
+// Calls that came whole before the answer ended are closed in the console.
+func TestCallsBeforeTheEndAreClosed(t *testing.T) {
+	for _, end := range []error{llm.ErrAnswerLimit, llm.ErrReplyCut} {
+		model := &fakeModel{scripts: [][]llm.Event{{
+			{Kind: llm.EventToolCallStart, ToolCallID: "a", ToolName: "server_status"},
+			{Kind: llm.EventToolCall, ToolCallID: "a", ToolName: "server_status", Input: json.RawMessage("{}")},
+			{Kind: llm.EventError, Err: end},
+		}}}
+		fx := newFixture(t, model, Options{})
+		emit, chunks := fx.emitCollect()
+		if _, _, err := fx.svc.RunTurn(t.Context(), fx.p, "", "How is it?", TurnContext{}, emit); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.ContainsFunc(*chunks, func(c Chunk) bool { return c["type"] == "tool-output-error" && c["toolCallId"] == "a" }) {
+			t.Errorf("%v: the step stays open", end)
+		}
 	}
 }

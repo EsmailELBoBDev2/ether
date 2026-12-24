@@ -59,6 +59,8 @@ func deadlineNote(took time.Duration) string {
 	return fmt.Sprintf("I stopped because this ran in the background for %d minutes. Send a message to continue from here.", max(1, int(took.Round(time.Minute).Minutes())))
 }
 
+const cutOffNote = "This step was cut off and left out."
+
 // answerLimitNote ends an answer at the owner's limit. What was found and any
 // approval card stay.
 const answerLimitNote = "This answer reached the token limit in Language model settings."
@@ -283,7 +285,7 @@ func (s *Service) loop(ctx context.Context, p tools.Principal, threadID, turnID,
 			case llm.EventToolCallDelta:
 				_ = emit(chunkToolInputDelta(ev.ToolCallID, ev.InputDelta))
 			case llm.EventToolCallDropped:
-				_ = emit(chunkToolOutputError(ev.ToolCallID, "This step was cut off and left out."))
+				_ = emit(chunkToolOutputError(ev.ToolCallID, cutOffNote))
 			case llm.EventToolCall:
 				calls = append(calls, llm.ToolCall{ID: ev.ToolCallID, Name: ev.ToolName, Input: ev.Input, Signature: ev.Signature})
 				var in any
@@ -352,6 +354,12 @@ func (s *Service) loop(ctx context.Context, p tools.Principal, threadID, turnID,
 			limits.tooLong(ctx, s.model, estimate)
 			_ = emit(chunkFinishStep())
 			continue
+		}
+		if streamErr != nil {
+			// They were shown as begun and will not run.
+			for _, call := range calls {
+				_ = emit(chunkToolOutputError(call.ID, cutOffNote))
+			}
 		}
 		if errors.Is(streamErr, llm.ErrAnswerLimit) {
 			_ = emit(chunkFinishStep())

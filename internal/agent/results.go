@@ -31,6 +31,7 @@ const (
 	findAround    = 200 // bytes shown on each side of a match
 	maxFindShown  = 12
 	olderLeftOut  = "[Left out to save room, %d characters. Read it again with " + readResultTool + ", result %d.]"
+	resultLeftOut = "[Left out to save room.]"
 	readLeftOut   = "[Left out to save room. Call " + readResultTool + " again if you need it.]"
 	inputLeftOut  = `{"note":"left out to save room"}`
 	roundsLeftOut = "\n\nEarlier parts of this conversation were left out to save room."
@@ -115,6 +116,7 @@ func (b *resultBook) read(number, from int, find string) (string, error) {
 	if b.part > 0 {
 		limit = min(limit, b.part)
 	}
+	from = max(0, from)
 	if from > len(whole) {
 		return "", tools.Userf("Result %d ends at position %d.", number, len(whole))
 	}
@@ -261,6 +263,10 @@ func (b *resultBook) shorten(msg *llm.StreamMessage, part int) {
 		r := &msg.ToolResults[i]
 		switch {
 		case len(r.Content) <= max(keepWhole, part):
+		case b.off:
+			if r.Content = resultLeftOut; part > 0 && r.Ref > 0 {
+				r.Content = b.first(*r, part)
+			}
 		case r.Ref == 0:
 			r.Content = readLeftOut
 		case part > 0:

@@ -254,6 +254,20 @@ func (b *torBoxMediaBudget) pauseUntil(host string) time.Time {
 	return time.Time{}
 }
 
+// namedEnd is the end of a pause that TorBox named, zero without one.
+func (b *torBoxMediaBudget) namedEnd(raw string) time.Time {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return time.Time{}
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if h := b.hosts[torBoxMediaHostKey(u)]; h != nil && h.retryAt.IsZero() {
+		return h.pausedUntil
+	}
+	return time.Time{}
+}
+
 // viewerPause is until when a viewer's read of raw is refused without asking.
 func (b *torBoxMediaBudget) viewerPause(raw string) time.Time {
 	u, err := url.Parse(raw)
@@ -590,23 +604,34 @@ func (e *Engine) torBoxViewerPaused(provider, raw string) bool {
 
 // askPausedTorBox reads the first piece that is missing here while TorBox is
 // known to refuse. A Play would start from the disk without asking and end at
-// that piece. Told at the start, it can take another copy.
+// that piece. Told at the start, it can take another copy. A pause that TorBox
+// named and that the film outlasts does not keep it from starting.
 func (f *remoteFile) askPausedTorBox(ctx context.Context) error {
-	if p, _ := f.payload(); !f.e.torBoxHostPaused(p.Provider, p.URL) {
+	p, _ := f.payload()
+	if !f.e.torBoxHostPaused(p.Provider, p.URL) {
 		return nil
 	}
-	for idx := range f.nblocks {
-		if f.present(idx) {
-			continue
-		}
-		_, err := f.block(ctx, idx, fetchMetadata, 1, ctx, nil)
-		if _, refused := mediaRefusedUntil(err); refused {
-			return err
-		}
-		return nil // any other fault shows where the film is read
+	missing := int64(0)
+	for missing < f.nblocks && f.present(missing) {
+		missing++
 	}
-	return nil
+	if missing == f.nblocks {
+		return nil
+	}
+	rate := cmp.Or(f.bitrateFloor.Load(), fastFilm)
+	stored := time.Duration(float64(missing*f.e.block) / float64(rate) * float64(time.Second))
+	if end := f.e.torBoxMedia.namedEnd(p.URL); !end.IsZero() && end.Sub(f.e.now()) <= max(stored, core.PlayerRefusalWait) {
+		return nil
+	}
+	_, err := f.block(ctx, missing, fetchMetadata, 1, ctx, nil)
+	if _, refused := mediaRefusedUntil(err); refused {
+		return err
+	}
+	return nil // any other fault shows where the film is read
 }
+
+// fastFilm is counted with, in bytes per second, until a film's speed is known.
+const fastFilm = 100e6 / 8
 
 func (e *Engine) torBoxBackground(ctx context.Context, provider string) bool {
 	return !gateUrgent(ctx) && e.mediaRoute(provider).key == config.DebridTorBox

@@ -15,7 +15,7 @@ import (
 // encoder's input gives up after 30 seconds of silence, so the wait is
 // shorter.
 const (
-	maxRefusalWait  = 25 * time.Second
+	maxRefusalWait  = core.PlayerRefusalWait
 	maxRefusalTries = 3
 )
 

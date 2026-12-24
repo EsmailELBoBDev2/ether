@@ -336,6 +336,25 @@ func TestPlayFromDiskAsksPausedTorBox(t *testing.T) {
 	clock.add(torBoxAssumedRetry + time.Second)
 	play("TorBox serves again", 1, true)
 
+	named := func(d time.Duration) {
+		eng.torBoxMedia.mu.Lock()
+		defer eng.torBoxMedia.mu.Unlock()
+		for _, host := range eng.torBoxMedia.hosts {
+			host.pausedUntil, host.retryAt = clock.now().Add(d), time.Time{}
+		}
+	}
+	named(20 * time.Second)
+	play("a named pause that the film waits out", 0, true)
+	named(time.Minute)
+	src.(*httpSource).SetPlaybackRate(32 * testBlock / 70) // the disk holds 70 s of it
+	play("the film on the disk outlasts the pause", 0, true)
+	named(5 * time.Minute)
+	film, err := eng.Open(core.WithExplicitPlay(t.Context()), rel.ID, raw)
+	if wait := core.SourceRetryAt(err).Sub(clock.now()); wait != 5*time.Minute || core.SourceRetryAssumed(err) {
+		t.Errorf("five minutes named: %v, %v", film, err)
+	}
+	named(0)
+
 	for off := int64(0); off < src.Size(); off += testBlock {
 		if err := read(t.Context(), src, off); err != nil {
 			t.Fatal(err)

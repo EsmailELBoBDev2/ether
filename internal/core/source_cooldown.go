@@ -5,6 +5,10 @@ import (
 	"time"
 )
 
+// PlayerRefusalWait is how long a playing film waits for a source that refuses
+// before it ends or goes on elsewhere.
+const PlayerRefusalWait = 25 * time.Second
+
 // SourceCooldownError carries a safe internal deadline and the account label.
 type SourceCooldownError struct {
 	Account string

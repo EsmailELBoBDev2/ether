@@ -1037,7 +1037,7 @@ func (s *Service) searchAllowedChannelsWithPolicy(ctx context.Context, viewer *c
 			copy := a
 			p = &copy
 		}
-		if p == nil && c.Kind == "virtual" && viewer != nil && (viewer.MaxContentRating != "" || policy.MaxRating != "") {
+		if p == nil && c.Kind == "virtual" && viewer != nil && policy.needsProgramme(viewer) {
 			continue
 		}
 		if p != nil && p.policyTag == nil && p.Item.Key != 0 {

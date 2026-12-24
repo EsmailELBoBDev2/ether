@@ -148,3 +148,28 @@ func TestBlockedGenreQueriesDoNotGrowWithChannels(t *testing.T) {
 		t.Errorf("queries for 8 channels %v, for 600 %v", few, many)
 	}
 }
+
+// Nobody knows yet what an own channel shows while its schedule is built. The
+// search leaves it out for a viewer whom that could concern.
+func TestSearchLeavesOutAChannelWhoseProgrammeIsUnknown(t *testing.T) {
+	ctx := t.Context()
+	s := testService(t, Options{BlockedGenres: func(u *core.User) []string {
+		if u.ID == 3 {
+			return []string{"horror"}
+		}
+		return nil
+	}})
+	c, err := s.SaveChannel(ctx, testChannel())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.virtualGuide.mu.Lock()
+	clear(s.virtualGuide.entries)
+	s.virtualGuide.mu.Unlock()
+	for id, want := range map[int64]int{2: 1, 3: 0} {
+		found, err := s.searchAllowedChannels(ctx, &core.User{ID: id}, []string{c.ID})
+		if err != nil || len(found) != want {
+			t.Errorf("viewer %d finds %d channels, want %d: %v", id, len(found), want, err)
+		}
+	}
+}

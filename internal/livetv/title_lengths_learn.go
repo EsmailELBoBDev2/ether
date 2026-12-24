@@ -299,7 +299,7 @@ func (s *Service) lengthChannels(ctx context.Context) ([]Channel, error) {
 	if err != nil {
 		return nil, err
 	}
-	return slices.DeleteFunc(all, func(c Channel) bool { return c.Kind != "virtual" || !c.Enabled || c.Personal != nil }), nil
+	return slices.DeleteFunc(all, func(c Channel) bool { return c.Kind != "virtual" || !c.Enabled || c.Personal != nil || c.fixedTimes() }), nil
 }
 
 // giveLengths brings what is known about the titles of each channel into its
@@ -457,6 +457,9 @@ func (s *Service) moveAfter(ctx context.Context, c Channel, airing Programme, le
 			return nil
 		}
 		return s.movePersonal(ctx, c, airing, length)
+	}
+	if c.fixedTimes() {
+		return nil // the card stands until the listed end
 	}
 	id, start := c.ID, airing.Start
 	if airing.sourceOffset > 0 {

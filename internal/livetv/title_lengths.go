@@ -72,11 +72,6 @@ func (l *titleLengths) at(item Item, start time.Time) Item {
 	return item
 }
 
-// count reports that real lengths count at that moment.
-func (l *titleLengths) count(at time.Time) bool {
-	return l != nil && len(l.changes) > 0 && l.changes[0] <= at.UnixMilli()
-}
-
 // out reports a title that is left out of the plan, from the last change on.
 func (l *titleLengths) out(key core.RatingKey) bool {
 	if l == nil || len(l.of[key]) == 0 {

@@ -10,6 +10,11 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
+// fixedTimes reports blocks or pins of the owner. Such a channel plans with the
+// listed lengths: the minutes that real ones gain over a day would come together as
+// one long gap before the next fixed time.
+func (c Channel) fixedTimes() bool { return len(c.Blocks) > 0 || len(c.Pins) > 0 }
+
 // Schedule uses one calendar for epoch loops, dayparts and priority pins.
 // Saved zero-value playout rules retain their original anchors and ordering.
 func Schedule(c Channel, from, until time.Time) []Programme {
@@ -18,6 +23,9 @@ func Schedule(c Channel, from, until time.Time) []Programme {
 	}
 	if c.clipDuration == nil {
 		c.Look = nil
+	}
+	if c.fixedTimes() {
+		c.lengths = nil
 	}
 	if len(c.Clock) > 0 && c.clipDuration != nil {
 		return clockSchedule(c, from, until)
@@ -70,17 +78,12 @@ func emitCycle(out *[]Programme, c Channel, items []Item, seg segment, anchor, e
 		}
 		cursor, next = c.lengths.loopStart(ordered, anchor, first)
 	}
-	gained, day := time.Duration(0), time.Time{}
-	walkLoop(c.lengths, ordered, cursor, next, first, func(item Item, start time.Time, index int) (time.Time, bool) {
+	day := time.Time{}
+	walkLoop(c.lengths, ordered, cursor, next, first, func(item Item, start time.Time, _ int) (time.Time, bool) {
 		if !start.Before(end) || !start.Before(until) || len(*out) >= 20000 {
 			return start, false
 		}
 		finish := start.Add(time.Duration(item.DurationMS) * time.Millisecond)
-		if start.After(anchor) && seg.leavesOut(c, gained, start, finish, end) {
-			fillGap(out, c, orFiller(seg.filler, seg.fallback), start, end, from, until)
-			return end, false
-		}
-		gained += time.Duration(ordered[index].DurationMS-item.DurationMS) * time.Millisecond
 		finish = minTime(finish, end)
 		appendProgramme(out, c, item, start, finish, from, until)
 		fill := c.lengths.fill(item.Key, start)
@@ -94,16 +97,6 @@ func emitCycle(out *[]Programme, c Channel, items []Item, seg segment, anchor, e
 		fillGap(out, c, nil, finish, filled, from, until)
 		return filled, true
 	})
-}
-
-// leavesOut reports whether a title isn't started any more before the end that the
-// owner set, because it no longer fits: the real lengths gained that time, or less
-// than half of it would be seen. A plan without real lengths stays as it was.
-func (seg segment) leavesOut(c Channel, gained time.Duration, start, finish, end time.Time) bool {
-	if !seg.fixedEnd || !finish.After(end) || !c.lengths.count(start) {
-		return false
-	}
-	return seg.fit == "pad" || gained >= end.Sub(start) || 2*end.Sub(start) < finish.Sub(start)
 }
 
 // walkLoop goes through a list over and over from a place in it. It calls each for
@@ -265,7 +258,6 @@ type segment struct {
 	marathon                core.RatingKey
 	offAir                  bool
 	endless                 bool // counted from the channel's epoch, not from a day
-	fixedEnd                bool // a block, a pin or the start of the next one ends it
 }
 
 func emitSegment(out *[]Programme, c Channel, seg segment, day time.Time, startMin, endMin int, from, until time.Time, loc *time.Location, salt int64, recent programmeHistory) {
@@ -276,7 +268,7 @@ func emitSegment(out *[]Programme, c Channel, seg segment, day time.Time, startM
 	}
 	end := until
 	if endMin < 1440 {
-		end, seg.fixedEnd = atMinute(day, endMin, loc), true
+		end = atMinute(day, endMin, loc)
 	}
 	items := seg.items
 	if len(items) == 0 {
@@ -340,7 +332,6 @@ func emitWalk(out *[]Programme, c Channel, items []Item, seg segment, anchor, en
 	var last core.RatingKey
 	alignStep := alignDuration(seg.align)
 	gapItems := orFiller(seg.filler, seg.fallback)
-	gained := time.Duration(0)
 	for cursor.Before(end) && len(*out) < 20000 && step < maxWalk {
 		if alignStep > 0 {
 			start := snapForward(cursor, alignStep, loc)
@@ -383,11 +374,6 @@ func emitWalk(out *[]Programme, c Channel, items []Item, seg segment, anchor, en
 			continue
 		}
 		finish := cursor.Add(dur)
-		if cursor.After(anchor) && seg.leavesOut(c, gained, cursor, finish, end) {
-			fillGap(out, c, gapItems, cursor, end, from, until)
-			return
-		}
-		gained += listed - dur
 		// What the real length left of the title's place belongs to commercials.
 		place := time.Time{}
 		if alignStep == 0 && dur < listed {

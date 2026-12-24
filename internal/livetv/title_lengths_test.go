@@ -50,7 +50,6 @@ func TestLengthsMoveOnlyWhatFollows(t *testing.T) {
 		"a day at a time": {ID: "c", Kind: "virtual", Items: episodes(7, 30*time.Minute), Mode: "random", Seed: 9},
 		"with fillers":    {ID: "c", Kind: "virtual", Items: episodes(7, 30*time.Minute), Filler: []Item{{Key: core.MovieKey(50), Title: "Short", DurationMS: 90_000}}},
 		"half-hour grid":  {ID: "c", Kind: "virtual", Items: episodes(7, 30*time.Minute), Align: "half", Filler: []Item{{Key: core.MovieKey(50), Title: "Short", DurationMS: 90_000}}},
-		"block at 21:00":  {ID: "c", Kind: "virtual", Items: episodes(7, 30*time.Minute), Blocks: []Block{{ID: "b", Start: 21 * 60, End: 23 * 60, Items: episodes(3, 45*time.Minute)}}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			before := Schedule(c, from, until)
@@ -69,7 +68,7 @@ func TestLengthsMoveOnlyWhatFollows(t *testing.T) {
 					if p.ID != before[i].ID || !p.End.Equal(before[i].End) || p.Item.Key != before[i].Item.Key {
 						t.Fatalf("%v moved: %s until %v, was %s until %v", p.Start, p.Item.Title, p.End, before[i].Item.Title, before[i].End)
 					}
-					if !p.End.Before(change) && c.Mode == "" && len(c.Blocks) == 0 && after[i+1].Item.Key != before[i+1].Item.Key {
+					if !p.End.Before(change) && c.Mode == "" && after[i+1].Item.Key != before[i+1].Item.Key {
 						t.Fatalf("%s follows, was %s", after[i+1].Item.Title, before[i+1].Item.Title)
 					}
 				} else if p.Item.Key <= core.MovieKey(7) && p.Item.Slate == "" {
@@ -202,6 +201,9 @@ func TestADayOfEverythingOnAir(t *testing.T) {
 			c.clipDuration, c.reel = testGraphics{}.Duration, reel
 			day, end := anchor.Add(72*time.Hour), anchor.Add(96*time.Hour)
 			real := func(key core.RatingKey) int64 { return int64(22*60+7*int(key-core.MovieKey(0))) * 1000 }
+			if c.fixedTimes() { // it plans with the listed lengths
+				real = func(core.RatingKey) int64 { return (3 * time.Hour).Milliseconds() }
+			}
 			rows := map[core.RatingKey][]titleLength{}
 			var aired []string
 			var plan []Programme
@@ -313,6 +315,13 @@ func TestRealLengthsKeepWhatTheOwnerChose(t *testing.T) {
 					}
 					c.lengths = newTitleLengths(rows, loops, "")
 					after := Schedule(c, anchor.Add(48*time.Hour), until)
+					if blocks != nil {
+						// With times of the owner the plan stays as it was listed.
+						if !slices.Equal(airingsOf(after), airingsOf(before)) {
+							t.Fatal("the plan with blocks has changed")
+						}
+						return
+					}
 					noHoles(t, after, anchor.Add(48*time.Hour), until)
 					for i, p := range before {
 						if !p.End.Before(start) {
@@ -359,17 +368,6 @@ func TestRealLengthsKeepWhatTheOwnerChose(t *testing.T) {
 						}
 						if p.Item.Key != 0 {
 							last.End = p.End
-						}
-					}
-					for _, b := range blocks {
-						for day := start.Add(24 * time.Hour); day.Before(until); day = day.Add(24 * time.Hour) {
-							begins := dayStart(day, time.UTC).Add(time.Duration(b.Start) * m)
-							if step > 0 && b.Start*60%int(step.Seconds()) != 0 {
-								continue // the grid goes before the block, as always
-							}
-							if !slices.ContainsFunc(after, func(p Programme) bool { return p.Start.Equal(begins) && p.Item.Key == b.Items[0].Key }) {
-								t.Fatalf("block %s doesn't begin at %v", b.ID, begins)
-							}
 						}
 					}
 					t.Logf("RESULT %-5q %-12s %-15s card %6v commercials %6v", grid, blocksName, lookName, card.Round(m), ads.Round(m))

@@ -32,7 +32,15 @@ func (l *titleLengths) before(moment int64) *titleLengths {
 }
 
 // PlanMoves reports an own channel whose programmes can change their times.
-func (s *Service) PlanMoves(channelID string) bool { return s.knownChannelLengths(channelID) != nil }
+func (s *Service) PlanMoves(channelID string) bool {
+	if s.knownChannelLengths(channelID) == nil {
+		return false
+	}
+	s.virtualGuide.mu.RLock()
+	defer s.virtualGuide.mu.RUnlock()
+	entry := s.virtualGuide.entries[channelID]
+	return entry == nil || !entry.playbackChannel.fixedTimes()
+}
 
 // MovedProgrammeID is the ID that a programme of an own channel has now. An ID
 // says when its programme starts, and that can have moved since an app fetched

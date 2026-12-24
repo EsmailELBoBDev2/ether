@@ -563,9 +563,8 @@ func (k *knownCopies) Available(_ context.Context, key core.RatingKey) (known, r
 	return true, !gone
 }
 
-// The guide shows a title in its whole place on the half hour and in a block, as
-// any guide does, and a recording still ends with the title. Before a block nothing
-// is started that would be seen for a minute. A single commercial that just fills
+// The guide shows a title in its whole place on the half hour, as
+// any guide does, and a recording still ends with the title. A single commercial that just fills
 // what the length left plays, and the bumpers give way to it.
 func TestGuideShowsWholePlaces(t *testing.T) {
 	anchor := time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC)
@@ -586,20 +585,6 @@ func TestGuideShowsWholePlaces(t *testing.T) {
 		if p.Item.Key == 0 || p.End.Sub(p.Start) != 30*time.Minute || p.titleEnd.Sub(p.Start) != 22*time.Minute {
 			t.Fatalf("on the half hour: %s at %v until %v, the title until %v", p.Item.Title, p.Start, p.End, p.titleEnd)
 		}
-	}
-
-	c = filmChannel("before a block", 9, 150*time.Second)
-	c.Epoch, c.Mode = anchor, "order"
-	c.Blocks = []Block{{ID: "news", Start: 19*60 + 58, End: 20*60 + 28, Items: c.Items[4:7]}}
-	c = give(c, 2*time.Minute)
-	block := from.Add(19*time.Hour + 58*time.Minute)
-	for _, p := range Schedule(c, from, until) {
-		if p.Item.Key != 0 && p.End.Sub(p.Start) < time.Minute+time.Second {
-			t.Errorf("%s is started for %v at %v", p.Item.Title, p.End.Sub(p.Start), p.Start)
-		}
-	}
-	if guide := guideSchedule(c, block, block.Add(time.Second)); len(guide) != 1 || !guide[0].Start.Equal(block) || guide[0].Item.Key != c.Blocks[0].Items[0].Key {
-		t.Errorf("the block begins with %v", airingsOf(guide))
 	}
 
 	c = filmChannel("one commercial", 9, 150*time.Second)
@@ -638,5 +623,42 @@ func TestMissingTitleGivesWayEachTimeItComesRound(t *testing.T) {
 		clock.Set(clock.Now().Add(4 * time.Minute))
 		p.fileOpened(airing(2), time.Time{})()
 		clock.Set(clock.Now().Add(2 * time.Minute))
+	}
+}
+
+// A channel with times of the owner keeps its listed plan: nothing stores another
+// length for it, also when a file that ends early is on.
+func TestChannelWithFixedTimesKeepsItsPlan(t *testing.T) {
+	now := time.Date(2026, 12, 24, 17, 10, 0, 0, time.UTC)
+	db := store.OpenTest(t)
+	s := testService(t, Options{DB: db, Now: func() time.Time { return now }, FileLengths: func(_ context.Context, keys []core.RatingKey, _ time.Time) (map[core.RatingKey][]time.Duration, []core.RatingKey, error) {
+		out := map[core.RatingKey][]time.Duration{}
+		for _, key := range keys {
+			out[key] = []time.Duration{113 * time.Minute}
+		}
+		return out, nil, nil
+	}})
+	c := filmChannel("evening", 19, 2*time.Hour)
+	c.Blocks = []Block{{ID: "eve", Start: 20 * 60, End: 23 * 60, Items: c.Items[4:7]}}
+	if _, err := s.SaveChannel(t.Context(), c); err != nil {
+		t.Fatal(err)
+	}
+	before := storedPlan(t, db, c, now, now.Add(48*time.Hour))
+	if err := s.collectLengths(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.moveAfter(t.Context(), c, before[0], 113*time.Minute, false); err != nil {
+		t.Fatal(err)
+	}
+	if n := lengthRows(t, s, c.ID); n != 0 {
+		t.Errorf("%d lengths are stored for it", n)
+	}
+	if after := storedPlan(t, db, c, now, now.Add(48*time.Hour)); !slices.Equal(airingsOf(after), airingsOf(before)) {
+		t.Error("its plan has changed")
+	}
+	// Lengths from before the owner chose times don't count any more.
+	c.lengths = newTitleLengths(map[core.RatingKey][]titleLength{c.Items[4].Key: {{now.Add(-24 * time.Hour).UnixMilli(), (time.Hour).Milliseconds(), 0}}}, nil, "")
+	if after := Schedule(c, now, now.Add(48*time.Hour)); !slices.Equal(airingsOf(after), airingsOf(before)) {
+		t.Error("lengths from before count")
 	}
 }

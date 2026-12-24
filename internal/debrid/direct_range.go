@@ -148,7 +148,8 @@ func (f *remoteFile) directLanes() (lanes int64, limit int, fast bool) {
 
 // spread gives the rest of a running request to further connections when the one
 // it has became too slow for the film. Else nobody looks before the whole group
-// is through, and meanwhile the picture stands.
+// is through, and meanwhile the picture stands. If the server refuses the new
+// requests at that very moment, only the shorter rest of the running one is left.
 func (r *directRange) spread(f *remoteFile, ctx context.Context, first, maxRun int64) {
 	lanes, _, _ := f.directLanes()
 	if lanes <= r.lanes || f.isRateLimited() {
@@ -156,14 +157,15 @@ func (r *directRange) spread(f *remoteFile, ctx context.Context, first, maxRun i
 	}
 	f.bmu.Lock()
 	var run *reserveRun // the one with the most still to come
-	var left int64
+	var from, left int64
 	for idx := first; idx < r.groupEnd; idx++ {
 		fl := r.flights[idx]
 		if fl == nil || fl.run == nil || fl.run == run {
 			continue
 		}
-		if n := min(fl.run.cut, fl.run.first+int64(len(fl.run.fls))) - fl.run.next.Load() - 1; n > left {
-			run, left = fl.run, n
+		next := fl.run.next.Load() + 1 // it moves on while this looks
+		if n := min(fl.run.cut, fl.run.first+int64(len(fl.run.fls))) - next; n > left {
+			run, from, left = fl.run, next, n
 		}
 	}
 	parts := min(lanes-r.lanes+1, (left*f.e.block)/smallestHoleLane)
@@ -171,9 +173,8 @@ func (r *directRange) spread(f *remoteFile, ctx context.Context, first, maxRun i
 		f.bmu.Unlock()
 		return
 	}
-	end := run.next.Load() + 1 + left
 	stride := (left + parts - 1) / parts
-	lo := end - left + stride
+	lo, end := from+stride, from+left
 	f.endReserveLocked(run, lo, errRunCancelled, true)
 	r.lanes += parts - 1
 	f.bmu.Unlock()

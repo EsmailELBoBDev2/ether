@@ -243,6 +243,13 @@ type hwDetectWorker struct {
 	faultEpoch       uint64
 	recoveryEpoch    uint64
 	persistedFault   uint64
+	seenFault        uint64
+	faultRoute       hardwareRoute // the card that failed last
+	faults           int           // in a row, each less than a day after the one before
+	faultAt          time.Time
+	faultRun         uint64 // the epoch that asks the failed card again
+	askCard          bool   // it was missing in that run
+	overdueEpoch     uint64 // has waited for quiet already
 	startupInputs    hardwareInputKeys
 	startupConfig    config.Transcode
 	savedCompatible  string
@@ -304,23 +311,55 @@ func (m *Manager) invalidateHardwareFactsLocked() {
 	m.retired = append(m.retired, st)
 }
 
+// noteFault starts the wait before a failed card is asked again.
+func (w *hwDetectWorker) noteFault() {
+	if time.Since(w.faultAt) > 24*time.Hour {
+		w.faults = 0
+	}
+	w.faults++
+	w.faultAt = time.Now()
+}
+
+// processHardwareFault asks a card again that failed during a film: at the
+// first quiet moment, or beside viewers after five minutes. Each time it fails
+// again, or is still missing, the wait doubles, so that a broken card does not
+// keep hurting films.
 func (m *Manager) processHardwareFault(w *hwDetectWorker) {
 	m.mu.Lock()
-	fault, recovered := w.faultEpoch, w.recoveryEpoch
+	fault, recovered, ran := w.faultEpoch, w.recoveryEpoch, w.faultRun != 0 && w.doneEpoch >= w.faultRun
+	found := !m.graphicsEnabled(m.cfg) || slices.ContainsFunc(m.currentHardware().devices(), func(st *hardwareState) bool { return routeFor(st.hw) == w.faultRoute })
 	m.mu.Unlock()
-	if fault == recovered {
+	if ran {
+		w.faultRun = 0
+		if !found {
+			w.askCard = true
+			w.noteFault()
+		}
+	}
+	if fault != w.seenFault {
+		w.seenFault = fault
+		w.noteFault()
+	}
+	w.askCard = w.askCard && !found
+	if fault == recovered && !w.askCard {
 		return
 	}
 	if fault != w.persistedFault && w.savedKey != "" {
 		m.invalidateHardwareCache(w.savedKey)
 		w.persistedFault = fault
 	}
-	if !m.hardwareChecksIdle() {
+	due := time.Since(w.faultAt) >= hardwareHealthCooldown<<min(w.faults-1, 6)
+	quiet := m.hardwareChecksIdle()
+	if !due && (!quiet || w.faults > 1) {
 		return
 	}
 	m.mu.Lock()
-	if w.faultEpoch == fault && m.encodingLocked("") == 0 && m.scheduleHWDetectLocked(true) {
+	if w.faultEpoch == fault && (due || m.encodingLocked("") == 0) && m.scheduleHWDetectLocked(true) {
 		w.recoveryEpoch = fault
+		w.askCard, w.faultRun = false, w.epoch
+		if !quiet {
+			w.overdueEpoch = w.epoch
+		}
 	}
 	m.mu.Unlock()
 }
@@ -387,10 +426,15 @@ func (m *Manager) runHWDetect(w *hwDetectWorker) {
 		m.mu.Unlock()
 
 		prev := m.currentHardware()
-		if (prev.pending || prev.unsettled) && epoch != w.quietEpoch {
+		unconfirmed := prev.pending || prev.unsettled || prev.hw.Name == AccelNone && m.graphicsEnabled(cfg)
+		if unconfirmed && epoch != w.quietEpoch {
 			// A film never starts this minute over, and neither does the
 			// second run after the graphics changed.
-			if epoch != w.repeatEpoch {
+			switch epoch {
+			case w.repeatEpoch:
+			case w.overdueEpoch:
+				w.quietUntil = time.Now()
+			default:
 				w.quietUntil = time.Now().Add(quietPatience)
 			}
 			ctx = waitQuietUntil(ctx, w.quietUntil)
@@ -653,7 +697,7 @@ func (m *Manager) detectHardwareWhenIdle(ctx context.Context, cfg config.Transco
 			break
 		}
 		if besideViewers(quiet) {
-			m.log.Info("detecting the graphics beside viewers; the server was not quiet for a minute")
+			m.log.Info("detecting the graphics beside viewers; the server did not become quiet")
 		} else if !m.hardwareChecksIdle() {
 			finish()
 			continue

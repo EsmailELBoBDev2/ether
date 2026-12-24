@@ -197,6 +197,7 @@ func (m *Manager) recordHardwareFailure(hw core.HWAccel) bool {
 			if routeFor(st.hw) == route {
 				m.invalidateHardwareFactsLocked()
 				m.hwDetect.faultEpoch++
+				m.hwDetect.faultRoute = route
 				break
 			}
 		}

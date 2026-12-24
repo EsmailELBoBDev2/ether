@@ -277,6 +277,28 @@ func TestHardwareDetectionEndsBesideViewers(t *testing.T) {
 	}
 }
 
+// Turning graphics on is a first detection too: "off" was no answer about the
+// card.
+func TestGraphicsTurnedOnWhileSomeoneAlwaysWatches(t *testing.T) {
+	dir := t.TempDir()
+	synctest.Test(t, func(t *testing.T) {
+		var watched atomic.Bool
+		m := newDeferredManagerConfigured(t, newFakeRunner(), dir, config.Transcode{HWAccel: AccelNone},
+			WithHardwareCapabilityCache(CapabilityCachePath(dir, "hardware.json")), testHardwareIdentity("GPU:driver1"),
+			WithHardwareProbeIdle(func() bool { return !watched.Load() }))
+		m.StartHardwareDetection()
+		awaitHardwareDetection(t, m)
+		watched.Store(true)
+		cfg := m.cfg
+		cfg.HWAccel = "auto"
+		m.UpdateConfig(cfg)
+		time.Sleep(quietPatience + 30*time.Second)
+		if hw := m.HWAccel().Name; hw != AccelVideoToolbox {
+			t.Fatalf("half a minute after the wait: %s", hw)
+		}
+	})
+}
+
 // The second run after using a card changed it follows the first at once.
 func TestHardwareDetectionRepeatsBesideViewersWithoutAnotherWait(t *testing.T) {
 	dir := t.TempDir()
@@ -292,6 +314,58 @@ func TestHardwareDetectionRepeatsBesideViewersWithoutAnotherWait(t *testing.T) {
 			t.Fatalf("half a minute after the wait: %s", hw)
 		}
 	})
+}
+
+// A card that failed during a film comes back after five minutes although
+// someone is always watching. One that keeps failing waits longer each time.
+func TestFailedCardIsAskedAgainBesideViewers(t *testing.T) {
+	for name, fails := range map[string]func(*Manager, *fakeRunner){
+		"in films": func(m *Manager, _ *fakeRunner) { m.RecordHardwareFailure(m.HWAccel()) },
+		"in the detection too": func(m *Manager, fr *fakeRunner) {
+			fr.mu.Lock()
+			fr.failEncode = map[string]bool{"h264_videotoolbox": true, "hevc_videotoolbox": true}
+			fr.mu.Unlock()
+			m.RecordHardwareFailure(m.HWAccel())
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			synctest.Test(t, func(t *testing.T) {
+				var watched atomic.Bool
+				fr := newFakeRunner()
+				m := newDeferredManagerIn(t, fr, dir, WithHardwareCapabilityCache(CapabilityCachePath(dir, "hardware.json")),
+					testHardwareIdentity("GPU:driver1"), WithHardwareProbeIdle(func() bool { return !watched.Load() }))
+				m.StartHardwareDetection()
+				time.Sleep(time.Minute)
+				watched.Store(true)
+				defer vaapiCalibration.beginEncode()()
+				for _, wait := range []time.Duration{5 * time.Minute, 10 * time.Minute, 20 * time.Minute} {
+					if hw := m.HWAccel().Name; hw != AccelVideoToolbox && fr.failEncode == nil {
+						t.Fatalf("the card is not back: %s", hw)
+					}
+					if hw := m.HWAccel(); hw.Name != AccelNone {
+						fails(m, fr)
+					}
+					time.Sleep(wait - 30*time.Second)
+					before := fr.commands()
+					if hw := m.HWAccel().Name; hw != AccelNone {
+						t.Fatalf("the failed card was back before %v: %s", wait, hw)
+					}
+					time.Sleep(40 * time.Second) // the tests end within it
+					if fr.commands() == before {
+						t.Fatalf("the failed card was not asked after %v", wait)
+					}
+				}
+				fr.mu.Lock()
+				fr.failEncode = nil
+				fr.mu.Unlock()
+				time.Sleep(41 * time.Minute)
+				if hw := m.HWAccel().Name; hw != AccelVideoToolbox {
+					t.Fatalf("a working card stayed away: %s", hw)
+				}
+			})
+		})
+	}
 }
 
 // A clean result after an update, or a card that is in use, loses nothing

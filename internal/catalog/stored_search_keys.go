@@ -643,7 +643,12 @@ func (c *Catalog) titlePostingArms(ctx context.Context, query searchQuery, types
 	if slices.Contains(types, core.TypeMovie) && len([]rune(query.join)) >= 3 {
 		// Franchise names share the lexeme writer and impact ladder, but
 		// their indexed posting addresses a collection of related movies.
-		arms = append(arms, storedPostingArm{gram: "f:n:" + query.join, kinds: "'movie'", tier: postingNear, franchise: true})
+		// The series' own name counts as a name of its films: "avengers" means
+		// Infinity War before a film nobody knows that is called just that. It
+		// counts for a little less than the film's own title, so that The
+		// Terminator stays before a newer sequel.
+		arms = append(arms, storedPostingArm{gram: "f:n:" + query.join, kinds: "'movie'", tier: postingNear,
+			base: storedFranchiseBase, nameRank: NearTitleName, franchise: true})
 		if len([]rune(query.join)) <= storedShortPrefixRunes {
 			arms = append(arms, storedPostingArm{gram: "f:h:" + query.join, kinds: "'movie'", tier: postingNameStart, franchise: true})
 		} else {
@@ -804,9 +809,10 @@ func (c *Catalog) renderPostingRanks(ctx context.Context, arms []storedPostingAr
 // storedPostingRank.
 var storedPostingBase = [...]int{1000, 960, 840, 720, 570, 500}
 
-// The bases of an exact match on a title's other name, and of a title that lacks
-// the article the viewer typed.
+// The bases of an exact match on the name of a film's series, on a title's other
+// name, and of a title that lacks the article the viewer typed.
 const (
+	storedFranchiseBase = 1000 * searchFranchiseScore
 	storedOtherNameBase = 920
 	storedNoArticleBase = 890
 )

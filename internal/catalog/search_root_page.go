@@ -756,7 +756,7 @@ type rootSearchRank struct {
 }
 
 // sameNameGroup reports whether a title's name answers the query: it is the
-// title, give or take an article or a letter. Those come first, and among them
+// title or that of its series, give or take an article or a letter. Those come first, and among them
 // the score decides, which weighs how well the name fits and how well known the
 // title is: "matrix" means The Matrix before four films called just "Matrix".
 func sameNameGroup(rank core.TitleNameRank) bool { return rank > UnmatchedTitleName }

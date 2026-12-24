@@ -1092,7 +1092,7 @@ func (ix *titleIndex) scoreTitle(q searchQuery, t uint32, scratch *[]int) (float
 // partial title match. The popularity prior then orders the films, so the
 // famous ones lead and an obscure film called exactly "James Bond" does not
 // outrank the franchise.
-const searchFranchiseScore = 0.958
+const searchFranchiseScore = 0.955
 
 // franchiseScore is title t's relevance through its franchise's name: in
 // full for the name itself, give or take an article or one correction, and
@@ -1240,6 +1240,13 @@ func titleNameRanks(query string) func(core.Title) (rank, evidence TitleNameRank
 				(q.yearless != nil && title.Year == q.year && exactSearchName(*q.yearless, words)) ||
 				(correct && editDistance(q.runes, []rune(join), 1, &scratch) == 1) {
 				rank, evidence = NearTitleName, NearTitleName
+			}
+		}
+		if rank == UnmatchedTitleName && title.Type == core.TypeMovie && title.CollectionName != "" && len(q.runes) >= 3 {
+			// As the stored search does with the name of a series.
+			words := strings.Fields(franchiseSearchName(title.CollectionName))
+			if strings.Join(words, "") == q.join || len(words) > 1 && isSearchArticle(words[0]) && strings.Join(words[1:], "") == q.join {
+				rank = NearTitleName
 			}
 		}
 		return rank, evidence

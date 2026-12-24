@@ -4396,7 +4396,7 @@ func (s *Server) handleLibrarySearch(w http.ResponseWriter, r *http.Request) {
 	type librarySearchEntry struct {
 		sr       model.SearchResult
 		raw      float64
-		nameRank frontend.TitleNameRank
+		leads    bool // by its name, as in the catalogue's order
 		titleKey frontend.RatingKey
 	}
 	var leading []librarySearchEntry
@@ -4451,24 +4451,19 @@ func (s *Server) handleLibrarySearch(w http.ResponseWriter, r *http.Request) {
 	kwByKey := make(map[frontend.RatingKey]frontend.Title, len(res))
 	totalRanked := len(res) + len(peopleDirs)
 	entries := make([]librarySearchEntry, 0, totalRanked)
-	matchName := s.getHost().TitleNames.Match(query)
+	leads := s.getHost().TitleNames.Leads(query)
 	for i := range res {
 		kwByKey[res[i].Key] = res[i]
 		score, ok := scores[res[i].Key.String()]
 		if !ok {
 			score = searchScore(i, totalRanked)
 		}
-		entry := librarySearchEntry{
+		entries = append(entries, librarySearchEntry{
 			sr:       model.SearchResult{Score: math.Round(reportedScore(score)*10000) / 10000},
 			raw:      score,
 			titleKey: res[i].Key,
-		}
-		// As in the catalogue's order, a title that the library does not hold
-		// does not lead by its name.
-		if !res[i].SearchOutside {
-			entry.nameRank = matchName(res[i])
-		}
-		entries = append(entries, entry)
+			leads:    leads(res[i]),
+		})
 	}
 	for i := range peopleDirs {
 		d := peopleDirs[i]
@@ -4523,8 +4518,8 @@ func (s *Server) handleLibrarySearch(w http.ResponseWriter, r *http.Request) {
 	sort.SliceStable(matchedChannels, func(i, j int) bool { return matchedChannels[i].raw > matchedChannels[j].raw })
 	// PMS lists every result best match first.
 	sort.SliceStable(entries, func(i, j int) bool {
-		if entries[i].nameRank != entries[j].nameRank {
-			return entries[i].nameRank > entries[j].nameRank
+		if entries[i].leads != entries[j].leads {
+			return entries[i].leads
 		}
 		return entries[i].raw > entries[j].raw
 	})

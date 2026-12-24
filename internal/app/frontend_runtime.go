@@ -480,7 +480,7 @@ func newFrontendRuntime(a *App, cfg config.Config) (*frontendRuntime, error) {
 		if a.support != nil {
 			clientDiagnostics = frontendClientDiagnostics{recorder: a.support}
 		}
-		titleNames := &frontend.TitleNameSearch{Matcher: catalog.TitleNameMatcher, Ranker: catalog.RankTitleNames}
+		titleNames := &frontend.TitleNameSearch{Matcher: catalog.TitleNameMatcher, Ranker: catalog.RankTitleNames, Leader: catalog.TitleNameLeads}
 		viewerPolicy := surfaceViewerPolicy{app: a, stepAside: a.newStepAsideFor(core.Protocol(id))}
 		var velaPlayback func(context.Context, *frontend.Viewer) []frontend.VelaPlayback
 		if id == "plex" {

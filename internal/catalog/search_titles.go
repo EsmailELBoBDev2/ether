@@ -1193,6 +1193,16 @@ func TitleNameMatcher(query string) func(core.Title) TitleNameRank {
 	}
 }
 
+// TitleNameLeads reports whether a title belongs to the group that a search
+// shows first, as RankTitleNames orders it.
+func TitleNameLeads(query string) func(core.Title) bool {
+	match := titleNameRanks(query)
+	return func(title core.Title) bool {
+		rank, _ := match(title)
+		return sameNameGroup(rank) && !title.SearchOutside
+	}
+}
+
 // titleNameRanks is TitleNameMatcher with the rank for the order beside it.
 // They differ for a title that lacks the article the viewer typed: it answers
 // the query, but leads no group ("the godfather" and a film called "Godfather").

@@ -431,6 +431,11 @@ describe("health", () => {
     expect(authFail.statusLabel).toBe("Needs attention");
     expect(authFail.summary).toBe("Login rejected. Check the username and password.");
     expect(catalogHealth({ lastSync: "2026-10-01T00:00:00Z" }, now).level).toBe("warn");
+    // The first sync can run for hours; its titles are there long before it ends.
+    expect(catalogHealth({ movies: 0, shows: 0 }, now).setupGap).toBe(true);
+    const filling = catalogHealth({ movies: 2867, shows: 2991 }, now);
+    expect(filling).toMatchObject({ level: "ok", summary: "2,867 movies · 2,991 shows browsable" });
+    expect(filling.setupGap).toBeUndefined();
     expect(
       catalogHealth(
         {

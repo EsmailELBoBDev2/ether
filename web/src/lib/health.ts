@@ -601,7 +601,12 @@ export function catalogHealth(v: unknown, now = new Date()): HealthItem {
       details,
     };
   }
-  if (!last) return toSetUp({ ...base, level: "warn", summary: t("Not synced yet"), details });
+  if (!last) {
+    // Titles arrive while the first sync still runs. A catalogue that has
+    // some is in use, and nothing is left for the owner to set up.
+    if (movies + shows > 0) return { ...base, level: "ok", summary: details[0]!, details };
+    return toSetUp({ ...base, level: "warn", summary: t("Not synced yet"), details });
+  }
   const ageDays = (now.getTime() - last.getTime()) / 86400000;
   const level: HealthLevel = ageDays > 3 ? "warn" : "ok";
   return {

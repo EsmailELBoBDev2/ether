@@ -2129,15 +2129,15 @@ func (f *remoteFile) block(ctx context.Context, idx int64, mode fetchMode, runBl
 				payload, _ := f.payload()
 				f.e.mediaThrottleImpact(ctx, payload.Provider, fl.err)
 			}
-			var pause *mediaPauseError
-			if (mode != fetchUrgent && mode != fetchMetadata) || !callerUrgent(ctx) || !errors.As(fl.err, &pause) {
+			until, refused := mediaRefusedUntil(fl.err)
+			if (mode != fetchUrgent && mode != fetchMetadata) || !callerUrgent(ctx) || !refused {
 				return nil, fl.err
 			}
 			// A demand reader (playhead or foreground probe) can join a flight
 			// that fails on a short pause. Wait after the flight retires so it
 			// releases its slots and each reader can use its own deadline.
 			// Longer pauses still reach source failover promptly.
-			wait := max(0, pause.until.Sub(f.e.now()))
+			wait := max(0, until.Sub(f.e.now()))
 			if wait > maxDemandMediaPause || wait >= time.Until(deadline) {
 				return nil, fl.err
 			}

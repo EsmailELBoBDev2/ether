@@ -1446,7 +1446,7 @@ func (a *App) Run(ctx context.Context) error {
 		a.cluster.RunAsLeader(ctx, "restoring watch state", a.restoreFreshWatchState)
 	})
 	background.run(ctx, "playback finish startup", func(ctx context.Context) { a.playback.FinishStartup(ctx) })
-	background.run(ctx, "import legacy media files", func(ctx context.Context) { a.importLegacyMediaFiles(ctx) })
+	background.run(ctx, "import legacy media files", a.afterSnapshot(a.importLegacyMediaFiles))
 	background.run(ctx, "local files", func(ctx context.Context) { a.startLocalFiles(ctx) })
 
 	background.run(ctx, "node control", func(ctx context.Context) { a.runNodeControl(ctx) })
@@ -1468,10 +1468,14 @@ func (a *App) Run(ctx context.Context) error {
 	background.run(ctx, "deferred postgres indexes", func(ctx context.Context) { a.runDeferredPostgresIndexes(ctx) })
 	background.run(ctx, "vault postgres search indexes", func(ctx context.Context) { vault.RunPostgresSearchIndexes(ctx, a.db, a.log) })
 	if parityRunCatalogueWorkers() {
-		background.run(ctx, "catalogue sync", func(ctx context.Context) { a.cluster.RunAsLeader(ctx, "catalogue sync", a.catalog.RunFeatureWorkers) })
+		background.run(ctx, "catalogue sync", func(ctx context.Context) {
+			a.cluster.RunAsLeader(ctx, "catalogue sync", a.afterSnapshot(a.catalog.RunFeatureWorkers))
+		})
 	}
 	if a.availability != nil {
-		background.run(ctx, "release availability", func(ctx context.Context) { a.cluster.RunAsLeader(ctx, "release availability", a.availability.Run) })
+		background.run(ctx, "release availability", func(ctx context.Context) {
+			a.cluster.RunAsLeader(ctx, "release availability", a.afterSnapshot(a.availability.Run))
+		})
 	}
 	background.run(ctx, "trakt", func(ctx context.Context) { a.trakt.Start(ctx) })
 	if a.plexWatch != nil {
@@ -1484,13 +1488,17 @@ func (a *App) Run(ctx context.Context) error {
 			refreshPlex = a.plexServers.RefreshHeldReachability
 		}
 		background.run(ctx, "media servers poll", func(ctx context.Context) { a.mediaServers.Poll(ctx, refreshPlex) })
-		background.run(ctx, "media server sync", func(ctx context.Context) { a.cluster.RunAsLeader(ctx, "media server sync", a.mediaServers.Run) })
+		background.run(ctx, "media server sync", func(ctx context.Context) {
+			a.cluster.RunAsLeader(ctx, "media server sync", a.afterSnapshot(a.mediaServers.Run))
+		})
 		background.run(ctx, "media server index", func(ctx context.Context) {
 			a.cluster.RunAsLeader(ctx, "media server index", func(ctx context.Context) { a.mediaServers.RunIndex(ctx, a.plexStepAsideHeld) })
 		})
 	}
 	if a.plexServers != nil {
-		background.run(ctx, "plex media server sync", func(ctx context.Context) { a.cluster.RunAsLeader(ctx, "plex media server sync", a.plexServers.Run) })
+		background.run(ctx, "plex media server sync", func(ctx context.Context) {
+			a.cluster.RunAsLeader(ctx, "plex media server sync", a.afterSnapshot(a.plexServers.Run))
+		})
 	}
 	background.run(ctx, "simkl delivery", func(ctx context.Context) {
 		a.cluster.RunAsLeader(ctx, "simkl delivery", func(ctx context.Context) {
@@ -1510,7 +1518,7 @@ func (a *App) Run(ctx context.Context) error {
 	background.run(ctx, "load sampler", func(ctx context.Context) { a.load.Run(ctx) })
 	background.run(ctx, "cache accounting", func(ctx context.Context) { a.cache.RunAccounting(ctx) })
 	if a.cachefill != nil && a.cfg.OperatorPolicy().Allows(operatorpolicy.PersistentCache) {
-		background.run(ctx, "cachefill", func(ctx context.Context) { a.cachefill.Run(ctx) })
+		background.run(ctx, "cachefill", a.afterSnapshot(a.cachefill.Run))
 	}
 
 	background.run(ctx, "housekeeping", func(ctx context.Context) { a.housekeeping(ctx) })

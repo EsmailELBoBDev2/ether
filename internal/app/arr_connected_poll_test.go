@@ -112,6 +112,10 @@ func TestConnectedRadarrIsReadEveryHour(t *testing.T) {
 	if _, err := a.db.ExecContext(ctx, `UPDATE libraries_catalogue_state SET refreshed=refreshed-3700 WHERE source_id=?`, source); err != nil {
 		t.Fatal(err)
 	}
+	a.refreshCatalogueSources(ctx, true) // beside the copy from before an upgrade
+	if n := reads.Load(); n != 1 {
+		t.Errorf("Radarr was read although nobody asked")
+	}
 	for range 3 {
 		a.refreshDueCatalogueSources(ctx)
 	}

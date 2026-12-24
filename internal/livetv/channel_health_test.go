@@ -127,6 +127,10 @@ func TestRefusedSecondStreamIsNoRejectedSignIn(t *testing.T) {
 	s.sourceMu.Lock()
 	clear(s.sourceHealth)
 	s.sourceMu.Unlock()
+	s.inputRelay.taps.mu.Lock()
+	clear(s.inputRelay.taps.pace) // long after the other stream
+	s.inputRelay.taps.mu.Unlock()
+	busy.Store(true)
 	if _, err := s.Tune(ctx, &core.User{ID: 2}, cs[1].ID, caps); err == nil {
 		t.Fatal("a refused stream played")
 	}

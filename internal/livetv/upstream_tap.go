@@ -620,17 +620,29 @@ func (r *tapRegistry) open(source string) int {
 	return len(r.bySource[source])
 }
 
-// streamsBeside reports whether the source (and sign-in) of t delivers another
-// stream to Ether.
-func (r *tapRegistry) streamsBeside(t *upstreamTap) bool {
+// fullPause is how long the source (or sign-in) of t rests after it refused t: it
+// is full while another stream runs on it, and for a while after one ended,
+// because a panel can take some seconds to notice. Zero means neither is so.
+func (r *tapRegistry) fullPause(t *upstreamTap, now time.Time) time.Duration {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if t.source == "" {
+		return 0
+	}
 	for other := range r.bySource[t.source] {
-		if other != t && t.source != "" && other.headersReceived.Load() && (other.status == http.StatusOK || other.status == http.StatusPartialContent) {
-			return true
+		if other != t && other.headersReceived.Load() && (other.status == http.StatusOK || other.status == http.StatusPartialContent) {
+			return fullLoginPause
 		}
 	}
-	return false
+	if p := r.pace[t.source]; p != nil && !p.closedAt.IsZero() {
+		switch ago := now.Sub(p.closedAt); {
+		case ago < 10*time.Second:
+			return endedLoginPause
+		case ago < 30*time.Second:
+			return fullLoginPause
+		}
+	}
+	return 0
 }
 
 func (r *tapRegistry) forget(t *upstreamTap) {
@@ -1631,9 +1643,10 @@ func (s *Service) openTap(t *upstreamTap, g *inputGrant, raw string, hdr http.He
 	}
 	if res.StatusCode != http.StatusOK && res.StatusCode != http.StatusPartialContent {
 		closer.Close()
-		if refused := res.StatusCode == 401 || res.StatusCode == 403; refused && s.inputRelay.taps.streamsBeside(t) {
+		refused := res.StatusCode == 401 || res.StatusCode == 403
+		if pause := s.inputRelay.taps.fullPause(t, time.Now()); refused && pause > 0 {
 			// The provider is full, whatever it calls it: the sign-in works.
-			s.setLoginAside(g.login, fullLoginPause, true)
+			s.setLoginAside(g.login, pause, true)
 		} else if refused {
 			s.failedLogin(g.login)
 			providerID := g.source
@@ -2813,6 +2826,8 @@ func (s *Service) sniffInput(ctx context.Context, ss *session, n int) ([]byte, s
 const (
 	// fullLoginPause is how long a sign-in without room gets no new stream.
 	fullLoginPause = 15 * time.Second
+	// endedLoginPause is the same just after a stream on it ended.
+	endedLoginPause = 3 * time.Second
 	// loginTries is how many sign-ins one tune may ask, whatever they answer.
 	loginTries = 10
 )

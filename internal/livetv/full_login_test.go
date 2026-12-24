@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 )
@@ -98,13 +99,22 @@ func TestFullSignInGivesWayToTheNext(t *testing.T) {
 
 // The provider gives one stream where the panel promises two. Somebody who
 // changes the channel, and changes it again, gets the place of their own old
-// stream, at the second press at the latest. A recording on another sign-in isn't stopped for it.
+// stream, also when the provider needs a while
+// to notice that it has ended. A recording on another sign-in isn't stopped for it.
 func TestFullSignInIsFreeWhenItsStreamEnds(t *testing.T) {
+	for _, lag := range []time.Duration{0, 1500 * time.Millisecond, 3 * time.Second} {
+		t.Run(lag.String(), func(t *testing.T) { testFullSignInIsFree(t, lag) })
+	}
+}
+
+// testFullSignInIsFree has a provider that notices the end of a stream after lag.
+func testFullSignInIsFree(t *testing.T, lag time.Duration) {
 	var mu sync.Mutex
-	busy := map[string]bool{}
+	busy, asked, presses := map[string]bool{}, 0, 0
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		login := strings.Split(r.URL.Path, "/")[2]
 		mu.Lock()
+		asked++
 		if busy[login] {
 			mu.Unlock()
 			w.WriteHeader(http.StatusForbidden)
@@ -112,7 +122,7 @@ func TestFullSignInIsFreeWhenItsStreamEnds(t *testing.T) {
 		}
 		busy[login] = true
 		mu.Unlock()
-		defer func() { mu.Lock(); busy[login] = false; mu.Unlock() }()
+		defer time.AfterFunc(lag, func() { mu.Lock(); busy[login] = false; mu.Unlock() })
 		w.Header().Set("Content-Type", "video/mp2t")
 		for r.Context().Err() == nil {
 			if _, err := w.Write(make([]byte, 188*50)); err != nil {
@@ -145,7 +155,8 @@ func TestFullSignInIsFreeWhenItsStreamEnds(t *testing.T) {
 		u := &core.User{ID: user}
 		caps := core.ClientCaps{ClientID: client, HLSContainers: []string{"mpegts"}}
 		info, err := s.Tune(t.Context(), u, channel, caps)
-		if errors.Is(err, ErrProviderBusy) { // the provider said so only now: press again
+		for presses++; errors.Is(err, ErrProviderBusy) && presses < 20; presses++ {
+			time.Sleep(time.Second)
 			info, err = s.Tune(t.Context(), u, channel, caps)
 		}
 		if err != nil {
@@ -169,6 +180,94 @@ func TestFullSignInIsFreeWhenItsStreamEnds(t *testing.T) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.sessions[recording] == nil {
-		t.Fatal("the recording was stopped")
+		t.Error("the recording was stopped")
 	}
+	mu.Lock()
+	defer mu.Unlock()
+	t.Logf("%d presses, %d requests", presses, asked)
+	if asked > 2*presses {
+		t.Errorf("%d requests for %d presses", asked, presses)
+	}
+}
+
+// A panel can need seconds to see that a stream has ended, and refuses until then.
+// The sign-in stays a working one, and the picture comes at one of the next presses.
+func TestFullSignInWhileThePanelLags(t *testing.T) {
+	var mu sync.Mutex
+	busy, asked := false, 0
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		asked++
+		if busy {
+			mu.Unlock()
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		busy = true
+		mu.Unlock()
+		defer time.AfterFunc(3*time.Second, func() { mu.Lock(); busy = false; mu.Unlock() })
+		w.Header().Set("Content-Type", "video/mp2t")
+		for r.Context().Err() == nil {
+			if _, err := w.Write(make([]byte, 188*50)); err != nil {
+				return
+			}
+			w.(http.Flusher).Flush()
+		}
+	}))
+	defer up.Close()
+	s := testService(t, Options{Transcoder: &fakeTranscoder{}, HTTPClient: up.Client()})
+	src := Source{ID: "pool", Name: "Provider", LoginPool: true, Auth: &SourceAuth{Type: "xtream", Server: up.URL, Username: "first", Password: "secret"}, Account: &ProviderAccount{Status: "Active", MaxConnections: 2}}
+	data, err := s.encodeSource(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.o.DB.ExecContext(t.Context(), `INSERT INTO livetv_sources(id,data) VALUES(?,?)`, src.ID, data); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{"1", "2", "3"} {
+		if _, err := s.SaveChannel(t.Context(), Channel{ID: "c" + n, Name: "C" + n, Number: n, Kind: "iptv", Enabled: true, SourceID: src.ID, StreamURL: up.URL + "/live/first/secret/" + n + ".ts"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	u := &core.User{ID: 1}
+	caps := core.ClientCaps{ClientID: "tv", HLSContainers: []string{"mpegts"}}
+	info, err := s.Tune(t.Context(), u, "c1", caps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := newContinuousNotifyWriter()
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	go s.ServeContinuous(out, httptest.NewRequest(http.MethodGet, "/stream.ts", nil).WithContext(ctx), info.ID, u)
+	<-out.written
+	status := func() string {
+		var b []byte
+		if err := s.o.DB.QueryRowContext(t.Context(), `SELECT data FROM livetv_sources WHERE id='pool'`).Scan(&b); err != nil {
+			t.Fatal(err)
+		}
+		src, _, err := s.decodeSource(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return src.Account.Status
+	}
+	for press := 1; ; press++ {
+		_, err := s.Tune(t.Context(), u, []string{"c2", "c3"}[press%2], caps)
+		if got := status(); got != "Active" {
+			t.Fatalf("press %d: the sign-in is %q", press, got)
+		}
+		if err == nil {
+			break
+		}
+		if press == 10 {
+			t.Fatalf("no picture after %d presses: %v", press, err)
+		}
+		time.Sleep(time.Second)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if asked > 8 {
+		t.Errorf("the provider was asked %d times", asked)
+	}
+	t.Logf("asked %d times", asked)
 }

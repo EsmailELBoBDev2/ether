@@ -258,7 +258,7 @@ type loginPool struct {
 	mu       sync.Mutex
 	live     map[string]*loginLease
 	failed   map[string]time.Time
-	full     map[string]bool // failed only until a stream on it ends
+	full     map[string]time.Duration // the rest of a full one, which ends with a stream on it
 	claiming map[string]chan struct{}
 }
 type loginLease struct {
@@ -297,7 +297,7 @@ func (s *Service) leaseLoginFor(ctx context.Context, e authEntry, source, raw st
 		if p.live == nil {
 			p.live = map[string]*loginLease{}
 			p.failed = map[string]time.Time{}
-			p.full = map[string]bool{}
+			p.full = map[string]time.Duration{}
 			p.claiming = map[string]chan struct{}{}
 		}
 		if l := p.live[key]; l != nil && !l.lost.Load() {
@@ -543,7 +543,7 @@ func (s *Service) releaseLogin(l *loginLease) {
 		delete(p.live, l.key)
 	}
 	account := l.source + "\x00" + l.accountID
-	room := p.full[account] && !l.lost.Load()
+	room := p.full[account] > 0 && !l.lost.Load()
 	if room {
 		delete(p.failed, account)
 		delete(p.full, account)
@@ -572,7 +572,11 @@ func (s *Service) setLoginAside(l *loginLease, pause time.Duration, full bool) {
 	p := &s.loginPool
 	p.mu.Lock()
 	account := l.source + "\x00" + l.accountID
-	p.failed[account], p.full[account] = until, full
+	p.failed[account] = until
+	delete(p.full, account)
+	if full {
+		p.full[account] = pause
+	}
 	l.lost.Store(true)
 	for g := range l.grants {
 		g.cancel()
@@ -580,6 +584,20 @@ func (s *Service) setLoginAside(l *loginLease, pause time.Duration, full bool) {
 	p.mu.Unlock()
 	s.bumpHealthRevision()
 	s.noteHealthExpiry(until)
+}
+
+// roomSoon reports a sign-in of the source on which a stream has just ended,
+// and which the provider still called full.
+func (s *Service) roomSoon(source string) bool {
+	p := &s.loginPool
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for account, pause := range p.full {
+		if pause == endedLoginPause && strings.HasPrefix(account, source+"\x00") && time.Now().Before(p.failed[account]) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Service) failedLogin(l *loginLease) {

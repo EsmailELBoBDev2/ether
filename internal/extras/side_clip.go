@@ -29,6 +29,11 @@ func SideClipConfig(c config.Extras) config.Extras {
 // a height YouTube lacks rounds down, never up.
 var SideClipHeights = []int{0, 144, 240, 360, 480, 720, 1080, 1440, 2160}
 
+// SideClipMaxSeconds is how much of a clip is kept: the first three minutes,
+// the longest a YouTube Short runs. Brain rot gameplay loops, so a long
+// upload still works, while a full-length film can't be stored as a clip.
+const SideClipMaxSeconds = 180
+
 // SideClip fills (or reuses) the cached MP4 of one YouTube video through the
 // same yt-dlp fetch and bounded cache trailers use, no taller than maxHeight
 // (one of SideClipHeights). The download runs detached: when ctx ends first
@@ -37,7 +42,7 @@ func (s *Service) SideClip(ctx context.Context, videoID string, maxHeight int) (
 	if !ValidateSiteKey("YouTube", videoID) || !slices.Contains(SideClipHeights, maxHeight) {
 		return CachedTrailer{}, ErrSideClipInvalid
 	}
-	cached, err := s.cachedExtra(ctx, Extra{Title: "Side clip", Subtype: "clip", Site: "YouTube", SiteKey: videoID, Source: SourceCommand, maxHeight: maxHeight}, true)
+	cached, err := s.cachedExtra(ctx, Extra{Title: "Side clip", Subtype: "clip", Site: "YouTube", SiteKey: videoID, Source: SourceCommand, maxHeight: maxHeight, maxSeconds: SideClipMaxSeconds}, true)
 	if err != nil && ctx.Err() != nil {
 		return CachedTrailer{}, ErrCachePreparing
 	}

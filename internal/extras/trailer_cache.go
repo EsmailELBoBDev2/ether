@@ -125,6 +125,9 @@ func (s *Service) trailerGeneration(e Extra) string {
 		if e.maxHeight > 0 {
 			parts = append(parts, e.maxHeight)
 		}
+		if e.maxSeconds > 0 {
+			parts = append(parts, "first", e.maxSeconds)
+		}
 		identity, _ = json.Marshal(parts)
 	}
 	h := sha256.Sum256(identity)
@@ -872,6 +875,9 @@ func (s *Service) downloadExtra(ctx context.Context, e Extra, stage string, limi
 			args = append(args, "--proxy", proxy.String())
 		}
 		args = append(args, youTubeClientArgs(cfg)...)
+		if e.maxSeconds > 0 {
+			args = append(args, "--download-sections", fmt.Sprintf("*0-%d", e.maxSeconds))
+		}
 		args = append(args,
 			"--no-playlist", "--no-cache-dir", "--no-progress", "--no-warnings",
 			"-f", trailerFormatSelector(maxHeight, softLimit),

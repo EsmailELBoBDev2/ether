@@ -2,8 +2,11 @@ package livetv
 
 import (
 	"cmp"
+	"encoding/binary"
+	"hash/fnv"
 	"math"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -17,8 +20,18 @@ type titleLengths struct {
 	of map[core.RatingKey][]titleLength // by from
 	// changes are the moments from which any length counts, in order.
 	changes []int64
+	// loops are places of a list that plays in an endless loop, in order. A plan
+	// begins at the last one before it instead of counting from the channel's epoch.
+	loops []loopPlace
 	// digest changes with the lengths. It is part of a compiled guide's recipe.
 	digest string
+}
+
+// loopPlace is that the title at index of a channel's list starts at that moment.
+type loopPlace struct {
+	at    int64 // Unix milliseconds
+	index int
+	order string // loopOrder of that list
 }
 
 type titleLength struct {
@@ -26,11 +39,12 @@ type titleLength struct {
 	length int64 // milliseconds
 }
 
-func newTitleLengths(rows map[core.RatingKey][]titleLength, digest string) *titleLengths {
+func newTitleLengths(rows map[core.RatingKey][]titleLength, loops []loopPlace, digest string) *titleLengths {
 	if len(rows) == 0 {
 		return nil
 	}
-	l := &titleLengths{of: rows, digest: digest}
+	l := &titleLengths{of: rows, loops: loops, digest: digest}
+	slices.SortFunc(l.loops, func(a, b loopPlace) int { return cmp.Compare(a.at, b.at) })
 	for _, lengths := range rows {
 		slices.SortFunc(lengths, func(a, b titleLength) int { return cmp.Compare(a.from, b.from) })
 		for _, length := range lengths {
@@ -65,4 +79,30 @@ func (l *titleLengths) nextChange(at time.Time) time.Time {
 		}
 	}
 	return time.UnixMilli(math.MaxInt64 / int64(time.Millisecond))
+}
+
+// loopOrder identifies the order of a list. A place in another one means nothing.
+func loopOrder(ordered []Item) string {
+	h := fnv.New64a()
+	var b [8]byte
+	for _, item := range ordered {
+		binary.LittleEndian.PutUint64(b[:], uint64(item.Key))
+		h.Write(b[:])
+		h.Write([]byte(item.Slate))
+	}
+	return strconv.FormatUint(h.Sum64(), 36)
+}
+
+// loopStart is where a plan of the list from a moment on begins to count.
+func (l *titleLengths) loopStart(ordered []Item, epoch, from time.Time) (at time.Time, index int) {
+	if l == nil || len(l.loops) == 0 {
+		return epoch, 0
+	}
+	order := loopOrder(ordered)
+	for _, place := range slices.Backward(l.loops) {
+		if place.at <= from.UnixMilli() && place.order == order && place.index < len(ordered) {
+			return time.UnixMilli(place.at).UTC(), place.index
+		}
+	}
+	return epoch, 0
 }

@@ -62,10 +62,13 @@ func emitCycle(out *[]Programme, c Channel, items []Item, seg segment, anchor, e
 		}
 	}
 	cursor, next := anchor, 0
+	if seg.endless {
+		cursor, next = c.lengths.loopStart(ordered, anchor, from)
+	}
 	for cursor.Before(until) && cursor.Before(end) && len(*out) < 20000 {
 		// While no length changes, whole cycles are skipped in one step.
 		change := c.lengths.nextChange(cursor)
-		if limit := minTime(from, change); limit.After(cursor) {
+		if limit := minTime(from, change); limit.After(cursor.Add(6 * time.Hour)) {
 			var cycle time.Duration
 			for _, item := range ordered {
 				cycle += time.Duration(c.lengths.at(item, cursor).DurationMS) * time.Millisecond
@@ -91,7 +94,7 @@ func emitCycle(out *[]Programme, c Channel, items []Item, seg segment, anchor, e
 func weeklySchedule(c Channel, from, until time.Time) []Programme {
 	if len(c.Blocks) == 0 && epochCalendar(c) && (c.Look == nil || c.Look.Placement != "insert") {
 		var out []Programme
-		emitCycle(&out, c, c.Items, segment{shuffle: c.Shuffle}, c.Epoch, until.Add(24*time.Hour), from, until, 0)
+		emitCycle(&out, c, c.Items, segment{shuffle: c.Shuffle, endless: true}, c.Epoch, until.Add(24*time.Hour), from, until, 0)
 		return out
 	}
 	return scheduleCalendar(c, from, until, zoneOf(c.Timezone))
@@ -210,6 +213,7 @@ type segment struct {
 	repeat                  int
 	marathon                core.RatingKey
 	offAir                  bool
+	endless                 bool // counted from the channel's epoch, not from a day
 }
 
 func emitSegment(out *[]Programme, c Channel, seg segment, day time.Time, startMin, endMin int, from, until time.Time, loc *time.Location, salt int64, recent programmeHistory) {

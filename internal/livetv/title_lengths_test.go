@@ -2,6 +2,7 @@ package livetv
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -9,7 +10,7 @@ import (
 )
 
 func lengthsFrom(rows map[core.RatingKey][]titleLength) *titleLengths {
-	return newTitleLengths(rows, "test")
+	return newTitleLengths(rows, nil, "test")
 }
 
 // noHoles checks that a plan fills its window without a hole or an overlap.
@@ -116,6 +117,21 @@ func TestLengthsLearnedOneByOne(t *testing.T) {
 		aired = append(aired, airingsOf([]Programme{p})[0])
 		at = p.End
 	}
+	// The same from a place in the list, without the lengths that no longer count.
+	half := Schedule(c, start, at)[30]
+	placed := map[core.RatingKey][]titleLength{}
+	for key, lengths := range rows {
+		for i, length := range lengths {
+			if i+1 == len(lengths) || lengths[i+1].from > half.Start.UnixMilli() {
+				placed[key] = append(placed[key], length)
+			}
+		}
+	}
+	short := c
+	short.lengths = newTitleLengths(placed, []loopPlace{{half.Start.UnixMilli(), int(half.Item.Key-core.MovieKey(1)) % 5, loopOrder(c.Items)}}, "short")
+	if got, want := airingsOf(Schedule(short, half.Start, at)), aired[30:]; !slices.Equal(got, want) {
+		t.Fatalf("from a place in the list: %v, want %v", got, want)
+	}
 	got := airingsOf(Schedule(c, start, at))
 	if len(got) != len(aired) {
 		t.Fatalf("%d programmes, %d aired", len(got), len(aired))
@@ -125,4 +141,26 @@ func TestLengthsLearnedOneByOne(t *testing.T) {
 			t.Fatalf("programme %d is %s, aired %s", i, got[i], aired[i])
 		}
 	}
+}
+
+// A year of changes costs a plan nothing while each leaves its place in the list.
+func BenchmarkScheduleWithLengths(b *testing.B) {
+	c := Channel{ID: "c", Kind: "virtual", Items: episodes(5000, 30*time.Minute)}
+	now := time.Date(2026, 12, 24, 20, 0, 0, 0, time.UTC)
+	run := func(name string, l *titleLengths) {
+		b.Run(name, func(b *testing.B) {
+			c := c
+			c.lengths = l
+			for b.Loop() {
+				Schedule(c, now, now.Add(7*24*time.Hour))
+			}
+		})
+	}
+	run("none", nil)
+	rows := map[core.RatingKey][]titleLength{}
+	for i := range 300 {
+		rows[c.Items[i*7].Key] = []titleLength{{now.Add(-time.Duration(i) * 24 * time.Hour).UnixMilli(), 23 * 60_000}}
+	}
+	run("300 changes", newTitleLengths(rows, nil, ""))
+	run("300 changes, placed", newTitleLengths(rows, []loopPlace{{now.Add(-time.Hour).UnixMilli(), 17, loopOrder(c.Items)}}, ""))
 }

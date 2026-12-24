@@ -455,10 +455,17 @@ func (s *Service) ListRoots(ctx context.Context, libraryID core.LibraryID) ([]Ro
 	return out, rows.Err()
 }
 
-func (s *Service) rootLock(id int64) *sync.Mutex {
-	lock, _ := s.rootLocks.LoadOrStore(id, &sync.Mutex{})
-	return lock.(*sync.Mutex)
+type rootScanLock struct {
+	sync.Mutex
+	urgent atomic.Int32 // people, and imports, that wait for a scan to make room
 }
+
+func (s *Service) rootScanLock(id int64) *rootScanLock {
+	lock, _ := s.rootLocks.LoadOrStore(id, &rootScanLock{})
+	return lock.(*rootScanLock)
+}
+
+func (s *Service) rootLock(id int64) *sync.Mutex { return &s.rootScanLock(id).Mutex }
 
 // UpdateRootPath leaves the existing file rows for reconciliation, but hides
 // them until the scanner actually observes them under the new folder.
@@ -513,8 +520,10 @@ func (s *Service) SetLinkMount(ctx context.Context, id int64, path string) error
 			return ErrUnsafeLinkMount
 		}
 	}
-	lock := s.rootLock(id)
+	lock := s.rootScanLock(id)
+	lock.urgent.Add(1)
 	lock.Lock()
+	lock.urgent.Add(-1)
 	defer lock.Unlock()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {

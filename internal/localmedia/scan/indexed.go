@@ -2,6 +2,8 @@ package scan
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"maps"
 	"os"
 	"path"
@@ -56,6 +58,36 @@ func (run *scanRun) unlisted(ctx context.Context, rel, diskRel string, kind Kind
 		run.sum.FirstUnlisted = rel
 	}
 	return true, nil
+}
+
+// dropped looks at a file that the manager no longer lists. It stays while it is
+// there; one that the manager now lists under another name has moved.
+func (run *scanRun) dropped(ctx context.Context, entry Entry) (stays bool, err error) {
+	disk := entryDiskPath(entry)
+	if run.indexedSource != nil {
+		if renamed, err := run.indexedSource.OnDisk(ctx, disk); renamed || err != nil {
+			return false, err
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(run.root.Path, filepath.FromSlash(disk))); errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	return true, nil
+}
+
+// noteDropped keeps such a file as one that nobody manages. If it can't be read
+// now, everything stays as it is.
+func (run *scanRun) noteDropped(entry Entry, byPath map[string]Entry, seen map[string]bool, dirty *bool, changed *[]Entry) error {
+	abs, err := run.links.Resolve(filepath.Join(run.root.Path, filepath.FromSlash(entryDiskPath(entry))))
+	if err == nil {
+		var own Entry
+		if own, err = run.entryFor(entry.RelPath, entryDiskPath(entry), abs, entry.Kind); err == nil {
+			run.sum.Dropped = append(run.sum.Dropped, own)
+			return run.noteSeen(own, byPath, seen, dirty, changed)
+		}
+	}
+	run.sum.Incomplete = true
+	return nil
 }
 
 type nextIndexedDirState interface {
@@ -214,19 +246,22 @@ func (run *scanRun) reconcileIndexedEntries(ctx context.Context, dir string, pri
 		run.sum.FilesSeen++
 	}
 	for _, entry := range prior {
-		if !seen[entry.RelPath] && entry.IndexRevision != "" {
-			if run.managed {
-				// The manager dropped it. The walk meets the file if it is still there.
-				disk := entryDiskPath(entry)
-				renamed, err := run.indexedSource.OnDisk(ctx, disk)
-				if err != nil {
-					return err
-				}
-				if _, err := os.Lstat(filepath.Join(run.root.Path, filepath.FromSlash(disk))); err == nil && !renamed {
-					continue
-				}
-			}
+		if seen[entry.RelPath] || entry.IndexRevision == "" {
+			continue
+		}
+		stays, err := run.dropped(ctx, entry)
+		if err != nil {
+			return err
+		}
+		if !stays {
 			missing = append(missing, entry)
+			continue
+		}
+		if run.offline {
+			return nil
+		}
+		if err := run.noteDropped(entry, byPath, seen, &dirty, &changed); err != nil || run.offline {
+			return err
 		}
 	}
 	if len(missing) > 0 {

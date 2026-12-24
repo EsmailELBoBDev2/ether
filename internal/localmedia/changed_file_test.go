@@ -6,11 +6,13 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -37,6 +39,10 @@ type changedFile struct {
 	as      string        // another name Radarr's path has in this folder
 	quiet   bool          // whether it is the server's quiet time
 	ended   chan struct{} // a scan has ended
+	lists   atomic.Int32  // how often Radarr's list was asked for
+	broken  atomic.Bool   // and whether it can't be had
+	second  atomic.Bool   // Radarr has imported extraFilm
+	playing atomic.Bool   // somebody plays a film from this disk
 	log     bytes.Buffer
 }
 
@@ -66,10 +72,25 @@ func newChangedFile(t *testing.T, managed bool) *changedFile {
 func (f *changedFile) start() {
 	f.runner = localmedia.NewRunner(f.svc, localmedia.RunnerOptions{
 		Clock: func() time.Time { return f.now }, SettleAge: 30 * time.Second, Logger: slog.New(slog.NewTextHandler(&f.log, nil)),
+		Gate:           f,
 		QuietTime:      func() bool { return f.quiet },
 		OnScanFinished: func(context.Context, localmedia.Root) { f.ended <- struct{}{} },
 		ArrManagesRoot: func(context.Context, localmedia.Root) bool { return f.managed },
 		ArrScanIndex: func(_ context.Context, _ localmedia.Root, _ func(string, string, error), w localmedia.ArrScanWriter) error {
+			f.lists.Add(1)
+			if f.broken.Load() {
+				return errors.New("the list can't be read")
+			}
+			if f.second.Load() {
+				if _, err := w.Title("radarr", 2, 1); err != nil {
+					return err
+				}
+				payload, _ := json.Marshal(identify.ArrInfo{IDs: identify.IDs{TMDB: 27205}, Kind: "movie", File: &identify.ArrFile{Key: "radarr/2", Size: 7, Info: changedFacts("h264")}})
+				if err := w.Add(extraFilm, localmedia.ArrScanRow{Payload: payload, IndexedFile: scan.IndexedFile{
+					IndexKey: "radarr/2", IndexRevision: "1", IndexedSize: 7, DiskRelPath: extraFilm}}); err != nil {
+					return err
+				}
+			}
 			if _, err := w.Title("radarr", 1, 1); err != nil || f.size == 0 {
 				return err
 			}
@@ -96,6 +117,9 @@ func (f *changedFile) start() {
 	})
 	f.Cleanup(f.runner.Close)
 }
+
+// Busy is the gate that a scan waits at while a film plays from its disk.
+func (f *changedFile) Busy(string) bool { return f.playing.Load() }
 
 func (f *changedFile) write(content string, age time.Duration) {
 	f.Helper()

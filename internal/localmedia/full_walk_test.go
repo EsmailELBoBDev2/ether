@@ -1,6 +1,8 @@
 package localmedia_test
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -188,14 +190,120 @@ func TestFullWalkDoesNotListAFileTwice(t *testing.T) {
 	f.want("a full walk", changedFilm, "")
 }
 
-// A film that Radarr no longer lists stays as long as its file is there.
-func TestFullWalkKeepsAFilmThatRadarrDropped(t *testing.T) {
+// A film that Radarr no longer lists stays while its file is there, from one
+// quick scan to the next, and goes with its file.
+func TestFilmThatRadarrDropped(t *testing.T) {
 	f := newChangedFile(t, true)
-	size := strconv.FormatInt(f.size, 10)
+	f.put(otherFilm, "too") // an empty folder counts as one that is away
+	size, before := strconv.FormatInt(f.size, 10), f.file()
 	f.size = 0
+	f.poll()
+	f.want("a quick scan", changedFilm, size)
+	f.plays("h264")
+	if after := f.file(); after.ID != before.ID || after.TMDB != before.TMDB || after.MatchState != before.MatchState {
+		t.Errorf("it lost its title: %+v", after)
+	}
+	f.poll()
 	f.scan()
 	f.want("a full walk", changedFilm, size)
+	if err := os.RemoveAll(filepath.Join(f.root.Path, "The Matrix (1999)")); err != nil {
+		t.Fatal(err)
+	}
+	f.scan()
+	f.want("the file is gone", changedFilm, "gone")
+
+	f = newChangedFile(t, true)
+	f.put(otherFilm, "too")
+	f.size = 0
+	if err := os.RemoveAll(filepath.Join(f.root.Path, "The Matrix (1999)")); err != nil {
+		t.Fatal(err)
+	}
 	f.poll()
-	f.want("a quick scan after it", changedFilm, size)
-	f.plays("h264")
+	f.want("Radarr deleted it", changedFilm, "gone")
+}
+
+// A folder that can't be read for a moment says nothing about its films.
+func TestDroppedFilmInAFolderThatCannotBeRead(t *testing.T) {
+	f := newChangedFile(t, true)
+	dir := filepath.Join(f.root.Path, "The Matrix (1999)")
+	if err := os.Chmod(dir, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+	if _, err := os.Lstat(filepath.Join(f.root.Path, changedFilm)); err == nil || errors.Is(err, fs.ErrNotExist) {
+		t.Skip("folders can't be closed here")
+	}
+	size := strconv.FormatInt(f.size, 10)
+	f.size = 0
+	f.poll()
+	f.want("a quick scan", changedFilm, size)
+	f.scan()
+	f.want("a full walk", changedFilm, size)
+}
+
+// A film that Radarr imports is there at once, although somebody plays another
+// from the same disk, and although a scan of the whole folder stands still for
+// that. The scan goes on where it was.
+func TestImportGoesBeforeAWaitingScan(t *testing.T) {
+	arrived := func(f *changedFile) {
+		f.Helper()
+		f.put(extraFilm, "by hand")
+		f.second.Store(true)
+		f.runner.KickDir(strconv.FormatInt(f.root.ID, 10), "Inception (2010)")
+		select {
+		case <-f.ended:
+		case <-time.After(20 * time.Second): // only a scan that never comes
+			f.Fatal("the import waits for the film to end")
+		}
+		f.want("an import", extraFilm, "7")
+	}
+	f := newChangedFile(t, true)
+	f.playing.Store(true)
+	arrived(f)
+
+	f = newChangedFile(t, true)
+	f.put(otherFilm, "too")
+	f.playing.Store(true)
+	lists := f.lists.Load()
+	walked := make(chan error, 1)
+	go func() {
+		_, err := f.runner.ScanRoot(t.Context(), strconv.FormatInt(f.root.ID, 10))
+		walked <- err
+	}()
+	for f.lists.Load() == lists {
+		time.Sleep(time.Millisecond)
+	}
+	arrived(f)
+	select {
+	case <-walked:
+		t.Error("the scan didn't wait for the film")
+	default:
+	}
+	f.playing.Store(false)
+	if err := <-walked; err != nil {
+		t.Fatal(err)
+	}
+	f.want("the scan", otherFilm, "3")
+	f.want("the scan", extraFilm, "7")
+	f.want("the scan", changedFilm, strconv.FormatInt(f.size, 10))
+}
+
+// A daily walk that fails is not tried again at every check.
+func TestFailedDailyWalkWaitsAnHour(t *testing.T) {
+	f := newChangedFile(t, true)
+	f.start()
+	f.now = f.now.Add(21 * time.Hour)
+	f.broken.Store(true)
+	lists := f.lists.Load()
+	f.runner.PollAll(t.Context())
+	f.runner.PollAll(t.Context())
+	walks := strings.Count(f.log.String(), "daily walk failed")
+	if walks != 1 || f.lists.Load() == lists {
+		t.Errorf("%d daily walks after a failure", walks)
+	}
+	f.now = f.now.Add(time.Hour)
+	f.runner.PollAll(t.Context())
+	if again := strings.Count(f.log.String(), "daily walk failed"); again != 2 {
+		t.Errorf("%d daily walks an hour later", again)
+	}
 }

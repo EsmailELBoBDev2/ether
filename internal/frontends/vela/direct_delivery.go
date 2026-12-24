@@ -1,6 +1,7 @@
 package vela
 
 import (
+	"log/slog"
 	"net/http"
 	"strconv"
 	"time"
@@ -35,12 +36,13 @@ type directDeliveryWindow struct {
 	clientBps                 float64
 	clientAt                  time.Time
 	failed                    bool
+	explained                 bool // the log says why the original stays in spite of its pauses
 }
 
 // Called only for accepted observations, with the plan locked.
 func (s *playSession) observeDirectDelivery(now time.Time, state string, pos time.Duration, throughput float64) {
 	d := &s.directDelivery
-	if !s.canHandoff || (state != "buffering" && state != "playing") {
+	if state != "buffering" && state != "playing" {
 		*d = directDeliveryWindow{source: s.source, seek: s.seek, resumes: d.source == s.source && (d.resumes || !d.observed.IsZero())}
 		return
 	}
@@ -175,9 +177,16 @@ func (d *directDeliveryWindow) startupRate(now time.Time) float64 {
 	if d.buffering.IsZero() || (now.Sub(d.buffering) < directStartupWindow && now.Sub(d.stalls[1]) > directStallWindow) {
 		return 0
 	}
-	if d.clientBps > 0 && now.Sub(d.clientAt) <= directDeliveryGap {
-		return d.clientBps
+	// The line is at least as fast as either of them says.
+	rate := d.servedRate(now)
+	if now.Sub(d.clientAt) <= directDeliveryGap {
+		rate = max(rate, d.clientBps)
 	}
+	return rate
+}
+
+// servedRate is what this server sent the player lately, 0 when too little.
+func (d *directDeliveryWindow) servedRate(now time.Time) float64 {
 	if span := d.last.Sub(d.first); d.samples >= 3 && now.Sub(d.last) <= directDeliveryGap && span >= directStartupWindow {
 		return float64(d.bytes) * 8 / span.Seconds()
 	}
@@ -224,14 +233,17 @@ func (s *playSession) lineTooSlow(now time.Time, mediaBps float64) (early, slow 
 
 // handoffPath uses the adaptive master when negotiated. A player with
 // single-rendition HLS can reopen on an already offered encoded quality.
-func (s *playSession) handoffPath(mediaBps float64) object {
+func (s *playSession) handoffPath(budget, mediaBps float64, anyway bool) object {
 	paths, _ := s.plan["paths"].([]object)
 	selected := selectedPlaybackPath(s.plan, paths)
 	if !s.canHandoff || s.channelID != "" || s.media.Video() == nil || selected["kind"] != "direct" || selected["transport"] != "file" {
 		return nil
 	}
-	var fixed object
-	var fixedRate int
+	// The best fixed quality within the budget. If even the lowest exceeds it, that
+	// one, but only for a film that cannot go on as it is: while a player waits he
+	// can measure next to nothing, and he has no way back up.
+	var fixed, lowest object
+	var fixedRate, lowestRate int
 	for _, path := range paths {
 		if path["readiness"] == "unavailable" {
 			continue
@@ -246,17 +258,47 @@ func (s *playSession) handoffPath(mediaBps float64) object {
 		}
 		quality, _ := path["quality"].(object)
 		rate, _ := quality["bitrate"].(int)
-		if s.rungFor(path) != "" && rate > fixedRate && float64(rate) <= mediaBps {
+		if s.rungFor(path) == "" || rate <= 0 {
+			continue
+		}
+		if rate > fixedRate && float64(rate) <= budget {
 			fixed, fixedRate = path, rate
 		}
+		if float64(rate) < mediaBps && (lowest == nil || rate < lowestRate) {
+			lowest, lowestRate = path, rate
+		}
+	}
+	if fixed == nil && anyway {
+		return lowest
 	}
 	return fixed
+}
+
+// explainOriginal says once in the log why an original that keeps pausing is
+// not replaced, or nobody can tell afterwards.
+func (s *playSession) explainOriginal(now time.Time) {
+	d := &s.directDelivery
+	paths, _ := s.plan["paths"].([]object)
+	if d.explained || !d.repeatedlyStalled(now) || selectedPlaybackPath(s.plan, paths)["transport"] != "file" {
+		return
+	}
+	d.explained = true
+	reason := "no lower quality is offered"
+	switch {
+	case s.channelID != "":
+		reason = "it is a live channel"
+	case !s.canHandoff:
+		reason = "video conversion is off or not possible"
+	case s.client.Features.AdaptiveHLS:
+		reason = "no adaptive stream is offered"
+	}
+	slog.Info("vela original keeps pausing and is not stepped down", "session", s.id, "reason", reason, "position", s.position.Round(time.Millisecond))
 }
 
 func (s *playSession) updateServerHandoff() {
 	switch {
 	case s.plan["serverHandoff"] == "completed":
-	case !s.client.Features.AdaptiveHLS || s.handoffPath(0) == nil:
+	case !s.client.Features.AdaptiveHLS || s.handoffPath(0, 0, false) == nil:
 		delete(s.plan, "serverHandoff")
 	case s.directDelivery.failed && s.directDelivery.source == s.source && s.directDelivery.seek == s.seek:
 		s.plan["serverHandoff"] = "failed"
@@ -285,7 +327,9 @@ func (i *instance) adaptDirectPlayback(w http.ResponseWriter, r *http.Request, v
 		mediaBps = float64(s.media.Size) * 8 / s.media.Duration.Seconds()
 	}
 	budget := mediaBps * 0.8
-	if d.clientBps > 0 && now.Sub(d.clientAt) <= directBufferingWindow {
+	if rate := d.servedRate(now); rate > 0 {
+		budget = min(budget, rate*0.8)
+	} else if d.clientBps > 0 && now.Sub(d.clientAt) <= directBufferingWindow {
 		budget = min(budget, d.clientBps*0.8)
 	}
 	early, slow := s.lineTooSlow(now, mediaBps)
@@ -295,7 +339,7 @@ func (i *instance) adaptDirectPlayback(w http.ResponseWriter, r *http.Request, v
 	if !playerFailed && !slow {
 		return false, true
 	}
-	path := s.handoffPath(budget)
+	path := s.handoffPath(budget, mediaBps, playerFailed || d.repeatedlyStalled(now))
 	if playerFailed && path == nil && s.canHandoff && s.channelID == "" && s.media.Video() != nil {
 		// The first path may already use HLS or have no adaptive renditions.
 		for _, candidate := range s.plan["paths"].([]object) {
@@ -305,17 +349,27 @@ func (i *instance) adaptDirectPlayback(w http.ResponseWriter, r *http.Request, v
 			}
 		}
 	}
-	if path == nil || !s.commandMu.TryLock() {
+	if path == nil {
+		s.explainOriginal(now)
+		return false, true
+	}
+	if !s.commandMu.TryLock() {
 		return false, true
 	}
 	defer s.commandMu.Unlock()
 	s.commandActive = true
 	defer func() { s.commandActive = false }()
 	d.attempted = now
+	attrs := []any{"session", s.id, "path", path["id"], "position", s.position.Round(time.Millisecond), "budgetBps", int64(budget),
+		"clientBps", int64(d.clientBps), "servedBps", int64(d.servedRate(now)), "playerFailed", playerFailed}
 	ok, err := i.switchPlaybackPath(w, r, v, s, path, s.position, 0, true, playerFailed, nil)
 	if err != nil {
+		slog.Warn("vela original could not be stepped down", append(attrs, "err", err)...)
 		d.failed = true
 		return false, true
+	}
+	if ok {
+		slog.Info("vela original stepped down", attrs...)
 	}
 	return ok, ok
 }

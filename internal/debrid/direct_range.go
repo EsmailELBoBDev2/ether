@@ -207,7 +207,7 @@ func (r *directRange) follow(f *remoteFile, ctx context.Context, first, maxRun i
 		return
 	}
 	f.bmu.Lock()
-	running := make(map[*atomic.Bool]bool) // by request
+	running, failed := make(map[*atomic.Bool]bool), false // by request
 	for idx, fl := range r.flights {
 		if idx < first {
 			delete(r.flights, idx) // the player has it
@@ -215,6 +215,7 @@ func (r *directRange) follow(f *remoteFile, ctx context.Context, first, maxRun i
 		}
 		select {
 		case <-fl.done:
+			failed = failed || fl.err != nil
 		default:
 			running[fl.demand] = true
 		}
@@ -224,7 +225,8 @@ func (r *directRange) follow(f *remoteFile, ctx context.Context, first, maxRun i
 		hi++
 	}
 	f.bmu.Unlock()
-	if int64(len(running)) >= lanes || hi == lo {
+	// After a refusal or a broken connection the reader decides what is next.
+	if failed || int64(len(running)) >= lanes || hi == lo {
 		return
 	}
 	for lo < hi && f.diskHas(ctx, lo) {

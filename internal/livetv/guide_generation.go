@@ -38,17 +38,56 @@ type guideImportPace struct {
 	careful int           // so many batches stay small yet
 }
 
-// guideImportLogWait is how long one import waits in total for the write-ahead
-// log. A database copy, backup or check can keep the log for much longer, and
-// the import then goes on writing beside it.
-const guideImportLogWait = 2 * time.Minute
+// guideLogRule is how an import waits for the write-ahead log. The log is held while
+// it is copied back into the database, or while a copy, backup or check of the whole
+// database reads. A refresh waits for as long as that takes, with its own time as the
+// end: one that wrote on would keep the log from ever being cut, and on a slow disk it
+// grew by half a gigabyte a minute. What it has written stays, and the next refresh
+// goes on from there. The zero value never waits.
+type guideLogRule struct {
+	// wait is how long an import waits in total beside such an announced read, which
+	// can take hours, or as the first guide of a source, for which somebody waits.
+	wait  time.Duration
+	first bool
+	// most is up to which size of the log it then writes on.
+	most int64
+}
 
-// guideImportReclaimWait is the same for a refresh while no such read runs and the
-// log is only being copied back into the database, waits beside a read included. On
-// a slow disk that takes minutes, and an import that writes on meanwhile makes the
-// log grow and keeps it from being cut. What an import has written stays, so one
-// that runs out of time goes on from there the next time.
-const guideImportReclaimWait = 10 * time.Minute
+const (
+	guideImportLogWait = 2 * time.Minute
+	guideImportLogMost = 512 << 20
+	guideImportLogLook = time.Second // how often a waiting import looks again
+)
+
+// await returns when the import may write its next batch.
+func (r guideLogRule) await(ctx context.Context, db *sql.DB, waited *time.Duration, pace *guideImportPace) error {
+	for r.wait > 0 {
+		limited := r.first || store.LongReadHoldsWAL(ctx, db)
+		look, goesOn := guideImportLogLook, false
+		if limited && *waited >= r.wait {
+			if size, err := store.WALSize(ctx, db); err == nil && size < r.most {
+				look, goesOn = 10*time.Millisecond, true
+			}
+		}
+		began := time.Now()
+		short, cancel := context.WithTimeout(ctx, look)
+		err := store.WaitWALBudget(short, db)
+		cancel()
+		if limited {
+			*waited += time.Since(began)
+		}
+		switch {
+		case ctx.Err() != nil:
+			return ctx.Err()
+		case !errors.Is(err, context.DeadlineExceeded):
+			return err // nothing holds the log, or the server stops
+		case goesOn:
+			pace.careful = guideImportCareful // beside a held log in small turns
+			return nil
+		}
+	}
+	return nil
+}
 
 func (p *guideImportPace) rows() int {
 	if p.next == 0 {
@@ -258,26 +297,13 @@ func (p *guideImportPace) exec(ctx context.Context, db *sql.DB, rows int, query 
 
 // sqliteGuideWriter returns the writer of an import's batches and the size of
 // the next one, learned from how long the last ones held the writer. Each
-// batch is a background writer's turn, so a request's write goes first. logWait
-// is how long the import waits in total for the write-ahead log beside a long read of
-// the database, and reclaimWait without one.
-func (s *Service) sqliteGuideWriter(ctx context.Context, sourceID string, logWait, reclaimWait time.Duration) (guideImportWriter, func() int) {
+// batch is a background writer's turn, so a request's write goes first.
+func (s *Service) sqliteGuideWriter(ctx context.Context, sourceID string, rule guideLogRule) (guideImportWriter, func() int) {
 	var pace guideImportPace
 	var waited time.Duration
 	return func(rows int, write func(*sql.Tx) error) error {
-		most := reclaimWait
-		if store.LongReadHoldsWAL(ctx, s.o.DB) {
-			most = logWait
-		}
-		if waited < most {
-			began := time.Now()
-			wait, cancel := context.WithTimeout(ctx, most-waited)
-			_ = store.WaitWALBudget(wait, s.o.DB)
-			cancel()
-			waited += time.Since(began)
-			if err := ctx.Err(); err != nil {
-				return err
-			}
+		if err := rule.await(ctx, s.o.DB, &waited, &pace); err != nil {
+			return err
 		}
 		var began time.Time
 		err := store.RunBackgroundTx(ctx, s.o.DB, func(tx *sql.Tx) error {

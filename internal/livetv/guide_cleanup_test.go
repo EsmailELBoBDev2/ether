@@ -309,19 +309,29 @@ func TestRemovedGuideGoesAfterRestart(t *testing.T) {
 }
 
 // The write-ahead log is over its budget and can't be cut. Beside an announced read
-// of the whole database, as a backup's, a large import waits only a short while in
-// all. Without one it waits until the log is cut, for a longer while, and then it
-// goes on in any case.
+// of the whole database, as a backup's, and as a source's first guide, a large import
+// waits only a short while in all, and then writes on in small batches while the log is
+// not too large. Any other writes nothing until the log is cut, and stops when its own
+// time is over.
 func TestGuideImportWaitsForTheLog(t *testing.T) {
+	// The log has some 80 MB.
+	small := guideLogRule{wait: 20 * time.Millisecond, most: guideImportLogMost}
+	large := guideLogRule{wait: 20 * time.Millisecond, most: 70 << 20}
+	first := func(r guideLogRule) guideLogRule { r.first = true; return r }
 	for name, tc := range map[string]struct {
-		announced            bool
-		logWait, reclaimWait time.Duration
-		until                bool // the log is cut
+		announced bool
+		rule      guideLogRule
+		cut       bool // the log is cut at last
+		over      bool // the import's own time ends before
 	}{
-		"beside a backup":   {announced: true, logWait: 20 * time.Millisecond, reclaimWait: time.Hour},
-		"for the log to go": {logWait: 20 * time.Millisecond, reclaimWait: time.Hour, until: true},
-		"but not for ever":  {logWait: 20 * time.Millisecond, reclaimWait: 40 * time.Millisecond},
-		"not when it ended": {},
+		"beside a backup":                       {announced: true, rule: small},
+		"beside a backup, too large":            {announced: true, rule: large, cut: true},
+		"a first guide":                         {rule: first(small)},
+		"a first guide, too large":              {rule: first(large), cut: true},
+		"a first guide, too large for its time": {rule: first(large), over: true},
+		"until the log is cut":                  {rule: small, cut: true},
+		"until its time is over":                {rule: small, over: true},
+		"not when it ended":                     {},
 	} {
 		t.Run(name, func(t *testing.T) {
 			ctx := store.WithSQLiteBackgroundWriter(t.Context())
@@ -359,7 +369,9 @@ func TestGuideImportWaitsForTheLog(t *testing.T) {
 				rows[i] = int64(i)
 			}
 			var wrote atomic.Bool
-			write, size := s.sqliteGuideWriter(ctx, "new", tc.logWait, tc.reclaimWait)
+			own, stop := context.WithCancel(ctx)
+			defer stop()
+			write, size := s.sqliteGuideWriter(own, "new", tc.rule)
 			done := make(chan error, 1)
 			go func() {
 				done <- writeGuideRows(write, size, rows, func(tx *sql.Tx, rows []int64) error {
@@ -372,19 +384,68 @@ func TestGuideImportWaitsForTheLog(t *testing.T) {
 					return err
 				}, nil)
 			}()
-			if tc.until {
-				time.Sleep(100 * time.Millisecond)
+			if tc.cut || tc.over {
+				time.Sleep(2500 * time.Millisecond) // over more than one look
 				if wrote.Load() {
 					t.Error("the import writes while the log waits to be cut")
 				}
+			}
+			if tc.over {
+				stop()
+				if err := <-done; !errors.Is(err, context.Canceled) || wrote.Load() {
+					t.Fatalf("out of time it wrote %t, %v", wrote.Load(), err)
+				}
+				return
+			}
+			if tc.cut {
 				_ = reader.Rollback()
 			}
 			if err := <-done; err != nil {
 				t.Fatal(err)
 			}
+			if tc.rule.wait > 0 && !tc.cut && size() > guideImportStartRows {
+				t.Errorf("batches of %d beside a backup", size())
+			}
 			if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM livetv_programmes`).Scan(&n); err != nil || n != len(rows) {
 				t.Fatalf("%d of %d programmes stored, %v", n, len(rows), err)
 			}
 		})
+	}
+}
+
+// A refresh that is stopped before it is through has not worked for nothing: the next
+// one writes only what is missing.
+func TestStoppedGuideRefreshGoesOnWhereItWas(t *testing.T) {
+	base := time.Now().UTC().Truncate(time.Hour)
+	s, count := guideCleanupFixture(t, nil)
+	if store.DialectOf(s.o.DB) != store.SQLite {
+		t.Skip("PostgreSQL waits for no log")
+	}
+	exec := func(query string) {
+		t.Helper()
+		if _, err := s.o.DB.ExecContext(t.Context(), query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m3u, xml := bigGuide(base, 10, 100, func(int, int) string { return "TV-G" })
+	src := Source{ID: "big", Name: "big", Playlist: m3u, Guide: xml}
+	const stored = `SELECT COUNT(*) FROM livetv_airings`
+	exec(`CREATE TRIGGER out_of_time BEFORE INSERT ON livetv_airings WHEN (SELECT COUNT(*) FROM livetv_airings)>=600 BEGIN SELECT RAISE(ABORT,'out of time'); END`)
+	if _, err := s.ImportSource(t.Context(), src); err == nil {
+		t.Fatal("the refresh wasn't stopped")
+	}
+	first := count(stored)
+	if first == 0 || first >= 1000 {
+		t.Fatalf("%d of 1000 programmes stored when it was stopped", first)
+	}
+	exec(`DROP TRIGGER out_of_time`)
+	exec(`CREATE TABLE written(n INTEGER)`)
+	exec(`CREATE TRIGGER written_new AFTER INSERT ON livetv_airings BEGIN INSERT INTO written VALUES(1); END`)
+	exec(`CREATE TRIGGER written_again AFTER UPDATE ON livetv_airings BEGIN INSERT INTO written VALUES(1); END`)
+	if _, err := s.ImportSource(t.Context(), src); err != nil {
+		t.Fatal(err)
+	}
+	if all, written := count(stored), count(`SELECT COUNT(*) FROM written`); all != 1000 || written != 1000-first {
+		t.Fatalf("%d of 1000 programmes, %d written by the second refresh, %d were there", all, written, first)
 	}
 }

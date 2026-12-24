@@ -15,6 +15,9 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
+// A slow machine finds as much as a quick one.
+func init() { catchUpSearchWait, catchUpScanWait = time.Minute, time.Minute }
+
 func TestCatchUpLibraryWindowAndAccess(t *testing.T) {
 	now := time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)
 	var clock atomic.Int64

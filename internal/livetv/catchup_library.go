@@ -410,13 +410,14 @@ func (h liveTVHost) catchUpItems(ctx context.Context, u *core.User, q frontend.C
 	return out, view, nil
 }
 
-const (
-	// Somebody waits for the films and shows of a search. The archive has this long to
-	// add what it has, by its text index and then by reading.
+// catchUpSearchHits is the most airings a search looks at, the newest.
+const catchUpSearchHits = 4000
+
+// Somebody waits for the films and shows of a search. The archive has this long to
+// add what it has, by its text index and then by reading. Variables, for the tests.
+var (
 	catchUpSearchWait = 500 * time.Millisecond
 	catchUpScanWait   = 150 * time.Millisecond
-	// catchUpSearchHits is the most airings a search looks at, the newest.
-	catchUpSearchHits = 4000
 )
 
 // searchCatchUp visits the past airings that have the words of raw, the newest first. It

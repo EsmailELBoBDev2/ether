@@ -3446,7 +3446,7 @@ func (s *Service) saveSourceImport(ctx context.Context, src Source, fetched Fetc
 		return src, err
 	}
 	whole := wholeGuides(src, stored, old)
-	guidePlan, cut := progPlan.excerpt(whole, src.UpdatedAt)
+	guidePlan, cut := progPlan.excerpt(whole, src.UpdatedAt, excerptEnd(src, src.UpdatedAt))
 	pw, err := guideImport{
 		source: src.ID, storage: storage, form: form, plan: guidePlan, now: src.UpdatedAt,
 		archiveSince: importArchiveWindows(src.ID, src.UpdatedAt, old, stored),

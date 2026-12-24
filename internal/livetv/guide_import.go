@@ -227,9 +227,15 @@ func (s *Service) postgresGuideBatch(ctx context.Context, sourceID string, write
 	return false, tx.Commit()
 }
 
-// guideExcerpt is how much guide a channel has that nobody can watch: what the
-// console shows and guide matching reads of it, until after the next refresh.
+// guideExcerpt is how much guide a channel has at least that nobody can watch:
+// what the console shows and guide matching reads of it. It lasts half a day
+// beyond the next refresh, so that a guide never looks as if it had run out.
 const guideExcerpt = 36 * time.Hour
+
+func excerptEnd(src Source, now time.Time) time.Time {
+	interval, _ := refreshInterval(src)
+	return now.Add(max(guideExcerpt, interval+12*time.Hour))
+}
 
 // wholeGuides are the guide channels of a source that a channel in use follows.
 // The others get an excerpt. It is nil, for all, when the source is not
@@ -252,12 +258,12 @@ func wholeGuides(src Source, lineups ...[]Channel) map[string]bool {
 
 // excerpt is the plan without what is not stored of channels nobody can watch,
 // and the channels of which that leaves something out.
-func (p programmePlan) excerpt(whole map[string]bool, now time.Time) (programmePlan, map[string]bool) {
+func (p programmePlan) excerpt(whole map[string]bool, now, end time.Time) (programmePlan, map[string]bool) {
 	cut := map[string]bool{}
 	if whole == nil {
 		return p, cut
 	}
-	from, until := now.Add(-guideLookback).UnixMilli(), now.Add(guideExcerpt).UnixMilli()
+	from, until := now.Add(-guideLookback).UnixMilli(), end.UnixMilli()
 	out := programmePlan{in: make(map[programmeKey]*programmeIn, len(p.in)), order: make([]programmeKey, 0, len(p.order))}
 	for _, k := range p.order {
 		if in := p.in[k]; whole[k.channel] || in.end > from && k.start < until {

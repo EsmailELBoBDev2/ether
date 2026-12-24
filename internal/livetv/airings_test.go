@@ -776,6 +776,14 @@ func TestOnlyChannelsInUseHaveTheirWholeGuide(t *testing.T) {
 	if at := next(); at.Before(clock().Add(11 * time.Hour)) {
 		t.Fatalf("due again at %v", at)
 	}
+	// Refreshed every other day, it has more than two days of every channel.
+	epg.RefreshHours = 48
+	if _, err := s.ImportSource(t.Context(), epg); err != nil {
+		t.Fatal(err)
+	}
+	if n := stored("ch2"); n != 2*61 {
+		t.Fatalf("%d airings of a channel nobody has, want those of the next 60 hours", n)
+	}
 }
 
 // On a disk with little space left the copy takes the room of old guides

@@ -343,7 +343,7 @@ func pluginSharePredicates(d store.Dialect, viewer libraryfilter.PluginTitlePoli
 			conds = append(conds, match)
 			args = append(args, bind...)
 		}
-	} else if len(f.RequireViewerTags)+len(f.ExcludeTags) > 0 {
+	} else if len(f.RequireViewerTags)+len(f.ExcludeTags)+len(f.IncludeCollectionNames) > 0 {
 		conds = append(conds, "0=1")
 	}
 	return conds, args

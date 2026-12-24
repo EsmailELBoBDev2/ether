@@ -9,11 +9,13 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/datafs"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -464,6 +466,8 @@ func copyAiringPage(ctx context.Context, tx *sql.Tx, d store.Dialect, cursor str
 	var at struct {
 		Source, Channel string
 		Start           int64
+		// Freed counts the turns that made room first.
+		Freed int64 `json:",omitempty"`
 	}
 	if err := json.Unmarshal([]byte(cursor), &at); err != nil {
 		return cursor, false, err
@@ -471,6 +475,14 @@ func copyAiringPage(ctx context.Context, tx *sql.Tx, d store.Dialect, cursor str
 	next := func() (string, bool, error) {
 		b, err := json.Marshal(at)
 		return string(b), false, err
+	}
+	if d == store.SQLite {
+		if freed, err := makeAiringRoom(ctx, tx); err != nil {
+			return cursor, false, err
+		} else if freed {
+			at.Freed++
+			return next()
+		}
 	}
 	if at.Source != "" {
 		// An import that writes meanwhile writes both forms, whole batches at
@@ -520,6 +532,42 @@ func copyAiringPage(ctx context.Context, tx *sql.Tx, d store.Dialect, cursor str
 	}
 	at.Source, at.Channel, at.Start = source.String, "", math.MinInt64
 	return next()
+}
+
+// airingCopyRoom is what the copy leaves free on the disk. The guide on show
+// takes a third of its room once more until the old form goes.
+const airingCopyRoom = 1 << 30
+
+// airingDiskFree is the free space of the volume that holds a file.
+var airingDiskFree = func(file string) (int64, error) {
+	_, free, err := datafs.Usage(filepath.Dir(file))
+	return free, err
+}
+
+// makeAiringRoom keeps the copy from filling a disk that has little space left.
+// It then removes old guides first, a page of rows a turn: the copy uses the
+// pages they leave in the file. With none left it is an error, and the upgrade
+// tries again until there is space.
+func makeAiringRoom(ctx context.Context, tx *sql.Tx) (freed bool, err error) {
+	var file string
+	var inside int64
+	if err := tx.QueryRowContext(ctx, `SELECT (SELECT file FROM pragma_database_list WHERE name='main'),
+		(SELECT freelist_count FROM pragma_freelist_count)*(SELECT page_size FROM pragma_page_size)`).Scan(&file, &inside); err != nil || file == "" {
+		return false, err
+	}
+	free, err := airingDiskFree(file)
+	if err != nil || free+inside >= airingCopyRoom {
+		return false, nil // a volume that can't be measured is tried
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM livetv_programmes WHERE rowid IN (SELECT rowid FROM livetv_programmes
+		WHERE source_id IN (SELECT storage_id FROM livetv_guide_generations WHERE active=0) LIMIT ?)`, store.ChunkPhaseRows(ctx, "room", airingCopyRows))
+	if err != nil {
+		return false, err
+	}
+	if n, err := res.RowsAffected(); err != nil || n > 0 {
+		return n > 0, err
+	}
+	return false, fmt.Errorf("the disk has %d MB free: moving the TV guide to its smaller form goes on when it has %d MB", free>>20, int64(airingCopyRoom>>20))
 }
 
 // The old form's triggers and indexes go first: what empties the tables then

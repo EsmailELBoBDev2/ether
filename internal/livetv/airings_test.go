@@ -777,3 +777,74 @@ func TestOnlyChannelsInUseHaveTheirWholeGuide(t *testing.T) {
 		t.Fatalf("due again at %v", at)
 	}
 }
+
+// On a disk with little space left the copy takes the room of old guides
+// first. Without any it stops, says so, and goes on when there is space.
+func TestCopyOnADiskWithLittleSpace(t *testing.T) {
+	db, err := store.OpenPath(store.WithMigrationCeiling(context.Background(), map[string]int{airingsComponent: 1, programmesRetired: 0}), filepath.Join(t.TempDir(), "ether.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	insert := func(source, title string, n int) {
+		t.Helper()
+		for i := range n {
+			if _, err := db.ExecContext(t.Context(), `INSERT INTO livetv_programmes(source_id,channel_id,start_ms,end_ms,data) VALUES(?,'ch',?,?,?)`,
+				source, i*60000, (i+1)*60000, `{"item":{"title":"`+title+`"}}`); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	insert("big", "Current", 700)
+	insert("older", "Old", 700)
+	for _, q := range []string{`INSERT INTO livetv_sources(id,data) VALUES('big','{}')`, `INSERT INTO livetv_guide_generations(storage_id,source_id,active) VALUES('older','big',0)`} {
+		if _, err := db.ExecContext(t.Context(), q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	free, usage := int64(100<<20), airingDiskFree
+	airingDiskFree = func(string) (int64, error) { return free, nil }
+	defer func() { airingDiskFree = usage }()
+	page := copyAirings(store.SQLite)
+	cursor, done := "{}", false
+	turn := func() error {
+		tx, err := db.BeginTx(t.Context(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		next, end, err := page(t.Context(), tx, cursor)
+		if err != nil {
+			return err
+		}
+		if next == cursor && !end {
+			t.Fatal("the cursor stands still")
+		}
+		cursor, done = next, end
+		return tx.Commit()
+	}
+	count := func(table string) (n int) {
+		t.Helper()
+		if err := db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM `+table).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	for err = nil; err == nil && !done; err = turn() {
+	}
+	if err == nil || !strings.Contains(err.Error(), "100 MB free") {
+		t.Fatalf("the copy did not stop: %v", err)
+	}
+	if old, copied := count("livetv_programmes"), count("livetv_airings"); old != 700 || copied != 0 {
+		t.Fatalf("%d airings in the old form, want the 700 on show; %d copied", old, copied)
+	}
+	free = 5 << 30
+	for !done {
+		if err := turn(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := count("livetv_airings"); n != 700 {
+		t.Fatalf("%d of 700 airings copied", n)
+	}
+}

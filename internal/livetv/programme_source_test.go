@@ -264,7 +264,7 @@ func TestProgrammeSourceRecovery(t *testing.T) {
 			recovered := false
 			for n, frame := range frames {
 				// After that the screen says that the channel is reconnecting.
-				if frame.Video[0] == 10 && time.Duration(n)*f.FrameTime(1) < broadcastColdProgrammeWait {
+				if frame.Video[0] == 10 && f.FrameTime(int64(n)+1) < broadcastColdProgrammeWait {
 					t.Fatalf("off air at frame %d during recovery", n)
 				}
 				recovered = recovered || frame.Video[0] == 90

@@ -534,9 +534,13 @@ func copyAiringPage(ctx context.Context, tx *sql.Tx, d store.Dialect, cursor str
 	return next()
 }
 
-// airingCopyRoom is what the copy leaves free on the disk. The guide on show
-// takes a third of its room once more until the old form goes.
-const airingCopyRoom = 1 << 30
+// The copy wants this much room on the disk: for the write-ahead log and for a
+// kilobyte an airing, more than one takes, but never more than the ceiling.
+const (
+	airingCopyLog     = 128 << 20
+	airingCopyBytes   = 1 << 10
+	airingCopyCeiling = 1 << 30
+)
 
 // airingDiskFree is the free space of the volume that holds a file.
 var airingDiskFree = func(file string) (int64, error) {
@@ -550,13 +554,17 @@ var airingDiskFree = func(file string) (int64, error) {
 // tries again until there is space.
 func makeAiringRoom(ctx context.Context, tx *sql.Tx) (freed bool, err error) {
 	var file string
-	var inside int64
+	var inside, most int64
+	// The span of the row numbers is at least the number of airings, and two
+	// seeks instead of a count.
 	if err := tx.QueryRowContext(ctx, `SELECT (SELECT file FROM pragma_database_list WHERE name='main'),
-		(SELECT freelist_count FROM pragma_freelist_count)*(SELECT page_size FROM pragma_page_size)`).Scan(&file, &inside); err != nil || file == "" {
+		(SELECT freelist_count FROM pragma_freelist_count)*(SELECT page_size FROM pragma_page_size),
+		COALESCE((SELECT MAX(rowid) FROM livetv_programmes)-(SELECT MIN(rowid) FROM livetv_programmes)+1,0)`).Scan(&file, &inside, &most); err != nil || file == "" {
 		return false, err
 	}
+	need := min(airingCopyCeiling, airingCopyLog+most*airingCopyBytes)
 	free, err := airingDiskFree(file)
-	if err != nil || free+inside >= airingCopyRoom {
+	if err != nil || free+inside >= need {
 		return false, nil // a volume that can't be measured is tried
 	}
 	res, err := tx.ExecContext(ctx, `DELETE FROM livetv_programmes WHERE rowid IN (SELECT rowid FROM livetv_programmes
@@ -567,7 +575,7 @@ func makeAiringRoom(ctx context.Context, tx *sql.Tx) (freed bool, err error) {
 	if n, err := res.RowsAffected(); err != nil || n > 0 {
 		return n > 0, err
 	}
-	return false, fmt.Errorf("the disk has %d MB free: moving the TV guide to its smaller form goes on when it has %d MB", free>>20, int64(airingCopyRoom>>20))
+	return false, fmt.Errorf("the disk has %d MB free: moving the TV guide to its smaller form goes on when it has %d MB", free>>20, need>>20)
 }
 
 // The old form's triggers and indexes go first: what empties the tables then

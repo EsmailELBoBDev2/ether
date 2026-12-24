@@ -832,13 +832,13 @@ func TestCopyOnADiskWithLittleSpace(t *testing.T) {
 	}
 	for err = nil; err == nil && !done; err = turn() {
 	}
-	if err == nil || !strings.Contains(err.Error(), "100 MB free") {
+	if err == nil || !strings.Contains(err.Error(), "100 MB free") || !strings.Contains(err.Error(), "when it has 128 MB") {
 		t.Fatalf("the copy did not stop: %v", err)
 	}
 	if old, copied := count("livetv_programmes"), count("livetv_airings"); old != 700 || copied != 0 {
 		t.Fatalf("%d airings in the old form, want the 700 on show; %d copied", old, copied)
 	}
-	free = 5 << 30
+	free = 130 << 20 // enough for a guide this small
 	for !done {
 		if err := turn(); err != nil {
 			t.Fatal(err)

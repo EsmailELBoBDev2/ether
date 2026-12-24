@@ -102,8 +102,9 @@ func (r *directRange) fill(f *remoteFile, ctx context.Context, first, maxRun int
 	// A live response gets a share of the budget at each refill. The
 	// admission gate still prioritizes a new viewer's head if earlier
 	// responses started before it arrived and are using the spare slots.
+	// Rounded up: no connection may stay unused while a film needs it.
 	viewers := max(1, int(f.e.directRanges.Load()))
-	lanes := int64(max(1, limit/viewers))
+	lanes := int64(max(1, (limit+viewers-1)/viewers))
 	if rate > 0 && bitrate > 0 {
 		lanes = int64(math.Ceil(min(float64(lanes), directPlaybackHeadroom*float64(bitrate)/rate)))
 	}

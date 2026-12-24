@@ -19,9 +19,6 @@ import (
 // host-specific limits. No operator tuning is needed.
 const defaultHostConnections = 4
 
-// Leave one connection of headroom below the TorBox recommendation.
-const torBoxCDNConnections = 3
-
 const resetCooldown = 3 * time.Minute
 
 // connCap counts open connections per dial address and makes a dial wait,
@@ -69,10 +66,6 @@ func torBoxCDNRegion(host string) string {
 // reduction ends.
 func (c *connCap) limitLocked(addr string) (int, time.Time) {
 	limit := c.limit
-	host, _, err := net.SplitHostPort(addr)
-	if err == nil && torBoxCDNHost(host) {
-		limit = min(limit, torBoxCDNConnections)
-	}
 	until, ok := c.reduced[addr]
 	if !ok {
 		return limit, time.Time{}

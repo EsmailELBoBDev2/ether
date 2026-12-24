@@ -151,7 +151,7 @@ func TestPlaybackReserveLeavesDirectPlayItsConnections(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if tc.provider == "torbox" { // its servers allow three connections
+			if tc.provider == "torbox" { // a real host name
 				p, err := DecodePayload(raw)
 				if err != nil {
 					t.Fatal(err)

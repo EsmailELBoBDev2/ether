@@ -345,7 +345,7 @@ func buildIndexTurnIf(ctx context.Context, db *sql.DB, index SQLiteIndex, wanted
 		}
 		// Writers that queue behind the build wait for it rather than
 		// failing at the usual ten seconds.
-		gate.extendHeld(time.Now().Add(maintenanceHold))
+		gate.extendHeld(time.Now().Add(indexBuildQueue))
 		holdCensusIndexBuild(ctx, index.Name)
 		if err := createIndexAnalyzedTx(ctx, tx, table, index, stats); err != nil {
 			return false, err
@@ -384,10 +384,16 @@ func buildIndexTurnIf(ctx context.Context, db *sql.DB, index SQLiteIndex, wanted
 	return true, built, nil
 }
 
-// longestIndexHold is how long one index build may hold the writer. A viewer
-// who saves something meanwhile waits that long, once per index at most. It is
-// long because the other way takes hours (see above).
-const longestIndexHold = 30 * time.Second
+// longestIndexHold is how long one index build may hold the writer before the
+// table's next one is built by a copy. The copy writes a library's table a hundred
+// times over and takes half a day where an index takes half a minute, so it is
+// only for tables that nothing else can index. A viewer who saves something
+// meanwhile waits, once per index at most; Play, watched and Home do not.
+const longestIndexHold = 10 * time.Minute
+
+// indexBuildQueue is how long writers queue behind a build that began. No build is
+// broken off, so none of them fails while one runs.
+const indexBuildQueue = 6 * longestIndexHold
 
 // A build that holds the writer for longer than viewersHold waits while somebody
 // is watching, since what they save would wait for it. It looks again every

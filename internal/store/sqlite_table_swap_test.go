@@ -1153,13 +1153,14 @@ func TestSwapOnlyWhenABuildWouldHoldTheWriter(t *testing.T) {
 	if g.swapsForIndex("titles", rows) {
 		t.Fatal("a table nothing was built on yet is swapped")
 	}
-	g.noteIndexHold("titles", rows, 2*time.Second)
-	// Four million titles: some seconds, against half a day for the copy.
+	// 3.4 million titles took 25 s on a fast machine. A disk ten times slower still
+	// builds in place: the copy would take it days.
+	g.noteIndexHold("titles", rows, 75*time.Second)
 	if g.swapsForIndex("titles", 4*rows) {
-		t.Fatal("a build that would hold the writer for eight seconds is swapped")
+		t.Fatal("a build that would hold the writer for five minutes is swapped")
 	}
 	if !g.swapsForIndex("titles", 20*rows) {
-		t.Fatal("a build that would hold the writer for forty seconds is not swapped")
+		t.Fatal("a build that would hold the writer for 25 minutes is not swapped")
 	}
 	if g.swapsForIndex("credits", 20*rows) {
 		t.Fatal("one table's build decides for another")

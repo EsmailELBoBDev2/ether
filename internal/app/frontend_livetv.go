@@ -1578,6 +1578,21 @@ func (s surfaceLiveTV) LiveHomeShelves(ctx context.Context, v *frontend.Viewer, 
 	return out, nil
 }
 
+func (s surfaceLiveTV) LiveOnNow(ctx context.Context, v *frontend.Viewer, now time.Time, ids []string) ([]frontend.LiveTVChannel, []frontend.LiveTVProgramme, error) {
+	if !s.appsOffered() {
+		return nil, nil, core.ErrNotAvailable
+	}
+	cs, ps, err := s.app.livetv.OnNowForIDs(s.withApp(core.WithCatalogViewer(ctx, v)), v, now, now.Add(time.Second), ids)
+	if err != nil {
+		return nil, nil, err
+	}
+	channels := make([]frontend.LiveTVChannel, 0, len(cs))
+	for _, c := range cs {
+		channels = append(channels, livetv.ToFrontendChannel(c))
+	}
+	return channels, livetv.ToFrontendProgrammes(ps), nil
+}
+
 func (s surfaceLiveTV) LiveHomeRevision(ctx context.Context, v *frontend.Viewer) string {
 	if !s.appsOffered() {
 		return ""

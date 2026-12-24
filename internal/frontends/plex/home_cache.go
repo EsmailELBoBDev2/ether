@@ -202,7 +202,12 @@ func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string,
 		c.mu.Unlock()
 		allowed := s.stillAllowed(ctx, pr, e, hard)
 		c.mu.Lock()
-		if allowed && c.entries[key] == e {
+		switch other := c.entries[key]; {
+		case other == nil || !allowed && other == e:
+		case other != e:
+			// Another request was quicker, or a new screen is done.
+			e, moved = other, !other.hard.matches(hard, other.pluginItems)
+		default:
 			again := *e
 			again.hard = hard
 			e = &again
@@ -286,7 +291,7 @@ func (s *Server) prepareHomeEntry(r *http.Request, b homeBuild, e homeEntry) (*h
 func (s *Server) collectHomeEntryFacts(r *http.Request, b homeBuild, e *homeEntry) {
 	e.impressions = s.impressionHubs(FromContext(r.Context()), b.mc.Hub, b.served)
 	if e.hard.titles != "" {
-		e.shows = s.homeScreenShows(b.mc, b.served)
+		e.shows = s.collectHomeShows(reqmemo.Detach(r.Context()), FromContext(r.Context()).User, b.mc, b.served)
 	}
 	e.warm, _ = firstBrowseWarmKey(b.mc.Hub)
 }
@@ -520,7 +525,6 @@ type homeStamp struct {
 	recommendations  uint64
 	sectionCatalogue uint64
 	kindSync         uint64
-	live             string // what is on Live TV, which is no reason to build again
 }
 
 func (s homeStamp) matches(other homeStamp, pluginItems bool) bool {
@@ -593,10 +597,8 @@ func (s *Server) homeStamps(ctx context.Context, pr *Request, rev frontend.HomeR
 	} else if !section || !rev.ScopedSectionHubs {
 		soft += "|" + strconv.FormatInt(rev.Policy, 36)
 	}
-	var onNow string
 	if live, ok := s.svc().liveTV.(frontend.LiveHomeShelves); ok && s.liveTVEnabled() {
-		onNow = live.LiveHomeRevision(ctx, pr.User)
-		soft += "|" + onNow
+		soft += "|" + live.LiveHomeRevision(ctx, pr.User)
 	}
 	hard += homeStampPart("rights", rights) + homeStampPart("titles", titles)
 	hc := s.hubContext(pr, 0)
@@ -605,7 +607,7 @@ func (s *Server) homeStamps(ctx context.Context, pr *Request, rev frontend.HomeR
 	if recommendations == 0 {
 		recommendations = s.homeRecommendationRevision(pr.User.ID)
 	}
-	stamp := homeStamp{authorization: hard, rights: rights, titles: titles, kindSync: kindSync, recommendations: recommendations, live: onNow}
+	stamp := homeStamp{authorization: hard, rights: rights, titles: titles, kindSync: kindSync, recommendations: recommendations}
 	if section && !rev.ScopedSectionHubs {
 		stamp.sectionCatalogue = catalog
 	}

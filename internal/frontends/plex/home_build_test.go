@@ -2,9 +2,11 @@ package plex
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -67,6 +69,13 @@ func (h *homeBuildFixture) changeRev(change func(*experience.HomeRevision)) {
 // it shows, or 0.
 func (h *homeBuildFixture) get(t *testing.T, limit time.Duration) (build int, took time.Duration) {
 	t.Helper()
+	build, took = h.getOnce(t, limit)
+	synctest.Wait()
+	return build, took
+}
+
+func (h *homeBuildFixture) getOnce(t *testing.T, limit time.Duration) (build int, took time.Duration) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), limit)
 	defer cancel()
 	ctx = withRequest(ctx, &Request{User: h.user, Format: model.JSON, Product: "Plex for Apple TV", Platform: "tvOS"})
@@ -89,9 +98,7 @@ func (h *homeBuildFixture) get(t *testing.T, limit time.Duration) (build int, to
 	if _, after, ok := strings.Cut(w.Body.String(), "build "); ok && w.Code == http.StatusOK {
 		fmt.Sscanf(after, "%d.", &build)
 	}
-	took = time.Since(start)
-	synctest.Wait()
-	return build, took
+	return build, time.Since(start)
 }
 
 // A Home that takes longer than its request may is not begun again: the next
@@ -841,6 +848,67 @@ func (c batchCatalog) CachedGetMany(_ context.Context, keys []core.RatingKey) (m
 	return out, nil
 }
 
+// onNowLineup is what a viewer may see on Live TV now: the first channel shows a
+// programme, and the others have no guide.
+type onNowLineup struct {
+	discoveryLineup
+	channels []string
+	start    time.Time
+	err      error
+	meet     func()
+}
+
+func (l *onNowLineup) LiveOnNow(_ context.Context, _ *frontend.Viewer, now time.Time, ids []string) (channels []frontend.LiveTVChannel, programmes []frontend.LiveTVProgramme, err error) {
+	if l.meet != nil {
+		l.meet()
+	}
+	for _, id := range ids {
+		if !slices.Contains(l.channels, id) {
+			continue
+		}
+		channels = append(channels, frontend.LiveTVChannel{ID: id})
+		if id == "one" {
+			programmes = append(programmes, frontend.LiveTVProgramme{ID: "p", ChannelID: id, Start: l.start, End: now.Add(time.Hour)})
+		}
+	}
+	return channels, programmes, l.err
+}
+
+// Two apps that open Home at once both get the finished one.
+func TestFinishedHomeIsCheckedForTwoAtOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHomeBuildFixture(t)
+		defer h.srv.Close()
+		h.strict = true
+		// Both are at the check before one of them is through.
+		var check sync.WaitGroup
+		check.Add(2)
+		h.srv.setLiveTV(&onNowLineup{channels: []string{"two"}, meet: func() { check.Done(); check.Wait() }})
+		h.srv.setTestSubscription(true)
+		e := &homeEntry{outcome: homeComplete, builtAt: time.Now(), usedAt: time.Now(), shows: homeShows{collected: true, live: []homeAiring{{channel: "two"}}}, body: []byte("build 7. \"hubIdentifier\""),
+			build: func(context.Context, *http.Request) homeBuild {
+				return homeBuild{mc: &model.MediaContainer{}, skipCache: true}
+			}}
+		ctx := withRequest(t.Context(), &Request{User: h.user, Format: model.JSON, Product: "Plex for Apple TV", Platform: "tvOS"})
+		r := httptest.NewRequestWithContext(ctx, http.MethodGet, "/hubs/promoted?count=12", nil)
+		pr := FromContext(ctx)
+		e.hard, e.soft = h.srv.homeResponseStamps(ctx, pr, h.rev, "hubs/promoted")
+		e.key, e.route = h.srv.homeKey("hubs/promoted", r, pr), "hubs/promoted"
+		c := h.srv.homeCache()
+		c.entries[e.key] = e
+		h.changeRev(func(r *experience.HomeRevision) { r.Policy++; r.MovieHubs.Visibility++ })
+		var both sync.WaitGroup
+		for range 2 {
+			both.Go(func() {
+				if got, took := h.getOnce(t, 15*time.Second); got != 7 || took != 0 {
+					t.Errorf("got build %d after %s", got, took)
+				}
+			})
+		}
+		both.Wait()
+	})
+}
+
 // A finished Home stays for a viewer with limits while titles change, as long as
 // they may see all it shows and names.
 func TestFinishedHomeIsCheckedForAViewerWithLimits(t *testing.T) {
@@ -860,7 +928,11 @@ func TestFinishedHomeIsCheckedForAViewerWithLimits(t *testing.T) {
 	because := shelf{row: model.Hub{HubIdentifier: "home.because." + core.MovieKey(9).String(), Title: "Because You Watched Film 9", Metadata: []model.Metadata{card(1)}}}
 	written := shelf{row: model.Hub{HubIdentifier: "home.llm.dark-nights", Title: "Like Film 9", Metadata: []model.Metadata{card(1)}}}
 	collected := shelf{row: model.Hub{HubIdentifier: "c", Title: "Fight Collection", Metadata: []model.Metadata{card(1)}}, source: core.Hub{ID: "c", Key: franchise}}
-	live := shelf{row: model.Hub{HubIdentifier: "livetv.onnow", Context: "hub.livetv.onnow", Metadata: []model.Metadata{{RatingKey: "channel-1", Title: "News"}}}}
+	airing := fixedNow.Add(-time.Hour)
+	live := shelf{row: model.Hub{HubIdentifier: "live", Context: "hub.livetv.onnow", Metadata: []model.Metadata{
+		{RatingKey: "channel-1", Title: "News", LiveChannel: "one", LiveStart: airing.Unix()}, {RatingKey: "channel-2", Title: "No guide", LiveChannel: "two"}}}}
+	named := func(row model.Hub) shelf { return shelf{row: row, source: core.Hub{ID: "c", Key: franchise}} }
+	nothing := func(map[core.RatingKey]core.Title, map[core.RatingKey]core.Collection) {}
 	playlist := shelf{row: model.Hub{HubIdentifier: "home.playlists", Metadata: []model.Metadata{{RatingKey: core.PlaylistKey(1).String(), Type: "playlist", Title: "Mine"}}}}
 	for _, tc := range []struct {
 		name   string
@@ -868,11 +940,19 @@ func TestFinishedHomeIsCheckedForAViewerWithLimits(t *testing.T) {
 		change func(titles map[core.RatingKey]core.Title, cols map[core.RatingKey]core.Collection)
 		stays  bool
 	}{
-		{"a title elsewhere", plain, func(titles map[core.RatingKey]core.Title, _ map[core.RatingKey]core.Collection) { titles[core.MovieKey(7)] = film(7, "R") }, true},
-		{"a title on it", plain, func(titles map[core.RatingKey]core.Title, _ map[core.RatingKey]core.Collection) { titles[core.MovieKey(2)] = film(2, "R") }, false},
-		{"a title on it is gone", plain, func(titles map[core.RatingKey]core.Title, _ map[core.RatingKey]core.Collection) { delete(titles, core.MovieKey(2)) }, false},
+		{"a title elsewhere", plain, func(titles map[core.RatingKey]core.Title, _ map[core.RatingKey]core.Collection) {
+			titles[core.MovieKey(7)] = film(7, "R")
+		}, true},
+		{"a title on it", plain, func(titles map[core.RatingKey]core.Title, _ map[core.RatingKey]core.Collection) {
+			titles[core.MovieKey(2)] = film(2, "R")
+		}, false},
+		{"a title on it is gone", plain, func(titles map[core.RatingKey]core.Title, _ map[core.RatingKey]core.Collection) {
+			delete(titles, core.MovieKey(2))
+		}, false},
 		{"beside a row named after a title", because, func(map[core.RatingKey]core.Title, map[core.RatingKey]core.Collection) {}, true},
-		{"the title a row is named after", because, func(titles map[core.RatingKey]core.Title, _ map[core.RatingKey]core.Collection) { titles[core.MovieKey(9)] = film(9, "R") }, false},
+		{"the title a row is named after", because, func(titles map[core.RatingKey]core.Title, _ map[core.RatingKey]core.Collection) {
+			titles[core.MovieKey(9)] = film(9, "R")
+		}, false},
 		{"beside a name nobody can judge", written, func(map[core.RatingKey]core.Title, map[core.RatingKey]core.Collection) {}, false},
 		{"beside a collection", collected, func(map[core.RatingKey]core.Title, map[core.RatingKey]core.Collection) {}, true},
 		{"the collection has another name", collected, func(_ map[core.RatingKey]core.Title, cols map[core.RatingKey]core.Collection) {
@@ -880,14 +960,31 @@ func TestFinishedHomeIsCheckedForAViewerWithLimits(t *testing.T) {
 			c.Title = "Film 9 Collection"
 			cols[franchise] = c
 		}, false},
-		{"the collection is gone", collected, func(_ map[core.RatingKey]core.Title, cols map[core.RatingKey]core.Collection) { delete(cols, franchise) }, false},
-		{"beside Live TV", live, func(map[core.RatingKey]core.Title, map[core.RatingKey]core.Collection) {}, true},
+		{"the collection is gone", collected, func(_ map[core.RatingKey]core.Title, cols map[core.RatingKey]core.Collection) {
+			delete(cols, franchise)
+		}, false},
+		{"beside Live TV", live, nothing, true},
+		{"on Live TV now: not theirs", live, nothing, false},
+		{"on Live TV now: something else", live, nothing, false},
+		{"on Live TV now: the channel is gone", live, nothing, false},
+		{"on Live TV now: unread", live, nothing, false},
+		{"a Live TV card without its channel", shelf{row: model.Hub{HubIdentifier: "live", Context: "hub.livetv.onnow", Metadata: []model.Metadata{{RatingKey: "channel-1", Title: "Film 9."}}}}, nothing, false},
+		{"an extra of a film", shelf{row: model.Hub{HubIdentifier: "x", Metadata: []model.Metadata{{RatingKey: "8000000000000005", Title: "Trailer of Film 9"}}}}, nothing, false},
+		{"a collection under the owner's own row name", named(model.Hub{HubIdentifier: "c", Title: "Friday fights", Metadata: []model.Metadata{card(1)}}), nothing, true},
+		{"a row named after two titles", shelf{row: model.Hub{HubIdentifier: "home.bridge." + core.MovieKey(1).String() + "." + core.MovieKey(9).String() + "@1", Title: "Where Film 1 Meets Film 9", Metadata: []model.Metadata{card(2)}}},
+			func(titles map[core.RatingKey]core.Title, _ map[core.RatingKey]core.Collection) {
+				titles[core.MovieKey(9)] = film(9, "R")
+			}, false},
+		// Sixteen digits by chance in the token of a shelf are no title.
+		{"beside a token in a link", shelf{row: model.Hub{HubIdentifier: "a", Key: "/hubs/home/a?etherShelf=af1000000000000077de1000000000000078&count=1000000000000079", Metadata: []model.Metadata{card(1)}}}, nothing, true},
+		{"beside a token in a path", shelf{row: model.Hub{HubIdentifier: "a", Key: "/hubs/shelf/af1000000000000077de/items", Metadata: []model.Metadata{card(1)}}}, nothing, true},
 		{"beside their playlists", playlist, func(map[core.RatingKey]core.Title, map[core.RatingKey]core.Collection) {}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rev := experience.HomeRevision{ScopedSectionHubs: true, Viewer: "1.1.1.1.1.1.1.0"}
 			var catalog batchCatalog
 			var cols *fakeCollections
+			lineup := &onNowLineup{channels: []string{"one", "two"}, start: airing}
 			f := newFixture(func(d *testServerDeps) {
 				catalog = batchCatalog{d.Catalog.(*fakeCatalog), nil}
 				d.Catalog = catalog
@@ -895,6 +992,8 @@ func TestFinishedHomeIsCheckedForAViewerWithLimits(t *testing.T) {
 				d.HomeCache = &testHomeCache{Revision: func(context.Context, *core.User) (experience.HomeRevision, error) { return rev, nil }}
 			})
 			defer f.srv.Close()
+			f.srv.setLiveTV(lineup)
+			f.srv.setTestSubscription(true)
 			for _, id := range []int64{1, 2, 7, 9} {
 				catalog.titles[core.MovieKey(id)] = film(id, "G")
 			}
@@ -939,6 +1038,16 @@ func TestFinishedHomeIsCheckedForAViewerWithLimits(t *testing.T) {
 				catalog.mu.Unlock()
 				rev.Policy++
 				rev.MovieHubs.Visibility++
+				switch strings.TrimPrefix(tc.name, "on Live TV now: ") {
+				case "not theirs":
+					lineup.channels = []string{"two"}
+				case "something else":
+					lineup.start = airing.Add(time.Minute)
+				case "the channel is gone":
+					lineup.channels = []string{"one"}
+				case "unread":
+					lineup.err = errors.New("disk busy")
+				}
 				if got := get(); (got == 1) != tc.stays {
 					t.Fatalf("after change %d: %d builds", want, got)
 				}

@@ -585,6 +585,11 @@ type LiveHomeShelves interface {
 	LiveHomeRevision(context.Context, *Viewer) string
 }
 
+// LiveOnNow reads what is on now on some channels, as far as the viewer may see it.
+type LiveOnNow interface {
+	LiveOnNow(ctx context.Context, viewer *Viewer, now time.Time, channels []string) ([]LiveTVChannel, []LiveTVProgramme, error)
+}
+
 type LiveHomeShelf struct {
 	Channels         []LiveTVChannel
 	Programmes       []LiveTVProgramme

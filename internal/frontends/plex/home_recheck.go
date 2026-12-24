@@ -3,9 +3,9 @@ package plex
 import (
 	"context"
 	"maps"
-	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
@@ -22,14 +22,33 @@ import (
 type homeShows struct {
 	titles      []frontend.RatingKey
 	named       []frontend.RatingKey          // those of titles that a row's name may tell
-	collections map[frontend.RatingKey]string // by name
-	live        bool
+	collections map[frontend.RatingKey]string // their own names, which a row need not have
+	live        []homeAiring
 	// unknown: something on it cannot be told, such as a row whose name was
 	// written by an AI model.
 	unknown bool
+	// collected is set once all of this is filled in. Nothing is known without it.
+	collected bool
 }
 
-var homeKeyPattern = regexp.MustCompile(`[0-9]{16}`)
+// homeAiring is a Live TV card: a channel, and when what it shows began (0 when it
+// has no guide).
+type homeAiring struct {
+	channel string
+	start   int64
+}
+
+// keysOf finds the titles and collections that an identifier or a path names. Only
+// a whole part counts: a token in a link can have as many digits in a row.
+func keysOf(of string) (keys []frontend.RatingKey) {
+	path, _, _ := strings.Cut(of, "?")
+	for _, part := range strings.FieldsFunc(path, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }) {
+		if key, err := frontend.ParseRatingKey(part); err == nil {
+			keys = append(keys, key)
+		}
+	}
+	return keys
+}
 
 // isTitleKey tells titles from collections, playlists and channels.
 func isTitleKey(key frontend.RatingKey) bool {
@@ -40,15 +59,17 @@ func isTitleKey(key frontend.RatingKey) bool {
 	return false
 }
 
-func (h *homeShows) add(key frontend.RatingKey, name string) {
+func (h *homeShows) add(key frontend.RatingKey) {
 	switch kind := key.Kind(); {
 	case key == 0:
 	case kind == frontend.KindCollection || kind == frontend.KindSmart:
 		if h.collections == nil {
 			h.collections = map[frontend.RatingKey]string{}
 		}
-		h.collections[key] = name
-	case isTitleKey(key) && !slices.Contains(h.titles, key):
+		h.collections[key] = ""
+	case !isTitleKey(key):
+		h.unknown = true
+	case !slices.Contains(h.titles, key):
 		h.titles = append(h.titles, key)
 	}
 }
@@ -58,15 +79,17 @@ func (h *homeShows) add(key frontend.RatingKey, name string) {
 // …"). The identifier of such a row has their keys.
 func (s *Server) homeRowShows(row model.Hub, source frontend.Hub) (shows homeShows) {
 	if strings.HasPrefix(row.Context, "hub.livetv.") || strings.HasPrefix(row.Key, liveProviderPath) || row.HubIdentifier == liveHomeHubID {
-		return homeShows{live: true}
+		for _, item := range row.Metadata {
+			shows.unknown = shows.unknown || item.LiveChannel == ""
+			shows.live = append(shows.live, homeAiring{item.LiveChannel, item.LiveStart})
+		}
+		return shows
 	}
 	shows.unknown = strings.Contains(row.HubIdentifier, "llm.") || strings.Contains(source.ID, "llm.")
-	shows.add(source.Key, row.Title)
+	shows.add(source.Key)
 	for _, of := range []string{row.HubIdentifier, source.ID, row.Key} {
-		for _, digits := range homeKeyPattern.FindAllString(of, -1) {
-			if key, err := frontend.ParseRatingKey(digits); err == nil {
-				shows.add(key, row.Title)
-			}
+		for _, key := range keysOf(of) {
+			shows.add(key)
 		}
 	}
 	shows.named = slices.Clone(shows.titles)
@@ -79,15 +102,10 @@ func (s *Server) homeRowShows(row model.Hub, source frontend.Hub) (shows homeSho
 			shows.unknown = true
 			continue
 		}
-		name := item.Title
-		if key.Kind() == frontend.KindCollection || key.Kind() == frontend.KindSmart {
-			shows.add(key, name)
-			continue
-		}
-		shows.add(key, "")
+		shows.add(key)
 		for _, parent := range []string{item.ParentRatingKey, item.GrandparentRatingKey} {
 			if key, err := frontend.ParseRatingKey(parent); err == nil {
-				shows.add(key, "")
+				shows.add(key)
 			}
 		}
 	}
@@ -99,26 +117,40 @@ func (s *Server) homeScreenShows(mc *model.MediaContainer, served map[string]fro
 	seen := map[frontend.RatingKey]bool{}
 	for _, row := range mc.Hub {
 		shows := s.homeRowShows(row, served[row.HubIdentifier])
-		all.live, all.unknown = all.live || shows.live, all.unknown || shows.unknown
+		all.live, all.unknown = append(all.live, shows.live...), all.unknown || shows.unknown
 		for _, key := range shows.titles {
 			if !seen[key] {
 				seen[key] = true
 				all.titles = append(all.titles, key)
 			}
 		}
-		for key, name := range shows.collections {
-			all.add(key, name)
+		for key := range shows.collections {
+			all.add(key)
 		}
 	}
 	return all
+}
+
+// collectHomeShows lists what a finished screen shows, for stillAllowed.
+func (s *Server) collectHomeShows(ctx context.Context, u *frontend.User, mc *model.MediaContainer, served map[string]frontend.Hub) homeShows {
+	shows := s.homeScreenShows(mc, served)
+	for key := range shows.collections {
+		c, err := s.collectionRaw(ctx, u, key)
+		if err != nil || c == nil {
+			shows.unknown = true
+			continue
+		}
+		shows.collections[key] = c.Title
+	}
+	shows.collected = true
+	return shows
 }
 
 // stillAllowed reports whether a stored screen is still right for a viewer with
 // limits, though titles changed since. now was read before, so a change during
 // the check is seen by the next request.
 func (s *Server) stillAllowed(ctx context.Context, pr *Request, e *homeEntry, now homeStamp) bool {
-	if now.titles == "" || e.hard.titles == now.titles || e.hard.rights != now.rights || e.partial || e.outcome != homeComplete || e.shows.unknown ||
-		e.shows.live && e.hard.live != now.live ||
+	if now.titles == "" || e.hard.titles == now.titles || e.hard.rights != now.rights || e.partial || e.outcome != homeComplete || !e.shows.collected || e.shows.unknown ||
 		slices.ContainsFunc(changedHomeInputs(e.hard, now, e.pluginItems), func(name string) bool {
 			return name != "titles" && name != "policy" && !slices.Contains(sharedHomeInputs, name)
 		}) {
@@ -134,7 +166,46 @@ func (s *Server) stillAllowed(ctx context.Context, pr *Request, e *homeEntry, no
 		s.log.DebugContext(ctx, "stored Plex Home shows a title that is not theirs now", "key", e.shows.titles[at])
 		return false
 	}
+	if !s.allowedAirings(ctx, pr.User, e.shows.live) {
+		s.log.DebugContext(ctx, "stored Plex Home shows something on Live TV that is not theirs or not on now")
+		return false
+	}
 	return s.allowedCollections(ctx, pr.User, e.shows.collections)
+}
+
+// allowedAirings reports whether each channel is still the viewer's and still
+// shows what it did, with the limits that hold now.
+func (s *Server) allowedAirings(ctx context.Context, u *frontend.User, airings []homeAiring) bool {
+	if len(airings) == 0 {
+		return true
+	}
+	source, ok := s.svc().liveTV.(frontend.LiveOnNow)
+	if !ok || !s.liveTVEnabled() {
+		return false
+	}
+	var ids []string
+	for _, airing := range airings {
+		if !slices.Contains(ids, airing.channel) {
+			ids = append(ids, airing.channel)
+		}
+	}
+	channels, programmes, err := source.LiveOnNow(ctx, u, s.now(), ids)
+	if err != nil {
+		return false
+	}
+	on := map[string]int64{}
+	for _, c := range channels {
+		on[c.ID] = 0
+	}
+	for _, p := range programmes {
+		if now := s.now(); p.ID != "" && !p.Start.After(now) && p.End.After(now) {
+			on[p.ChannelID] = p.Start.Unix()
+		}
+	}
+	return !slices.ContainsFunc(airings, func(airing homeAiring) bool {
+		start, theirs := on[airing.channel]
+		return !theirs || start != airing.start
+	})
 }
 
 // allowedCollections reports whether the viewer may see all collections, and

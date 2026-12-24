@@ -40,7 +40,9 @@ func (i *countingIndexer) FetchNZB(ctx context.Context, r core.Release) ([]byte,
 // gets that resolution, also while Auto still hangs.
 func TestPlexListsAndPlaysUnsearchedResolutions(t *testing.T) {
 	for _, pick := range []string{pickLater, "after Back", "in a new playback session while Auto hangs", "later in the same playback session while Auto hangs"} {
-		t.Run(pick, func(t *testing.T) { listAndPlayUnsearchedResolutions(t, pick) })
+		for _, onePer := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, one version per resolution %v", pick, onePer), func(t *testing.T) { listAndPlayUnsearchedResolutions(t, pick, onePer) })
+		}
 	}
 }
 
@@ -48,7 +50,7 @@ func TestPlexListsAndPlaysUnsearchedResolutions(t *testing.T) {
 // app holds, as after a restart. The app names the row by its place alone.
 const pickLater = "an hour after the page was read"
 
-func listAndPlayUnsearchedResolutions(t *testing.T, pick string) {
+func listAndPlayUnsearchedResolutions(t *testing.T, pick string, onePer bool) {
 	uhd := mobileSlotRelease("uhd", "Fjord.Harbor.1999.2160p.WEB-DL.H.265.DDP5.1-AAA", 20)
 	hd := mobileSlotRelease("hd", "Fjord.Harbor.1999.1080p.WEB-DL.H.264.DDP5.1-BBB", 9)
 	sd := mobileSlotRelease("sd", "Fjord.Harbor.1999.720p.WEB-DL.H.264.DDP5.1-CCC", 3)
@@ -68,6 +70,11 @@ func listAndPlayUnsearchedResolutions(t *testing.T, pick string) {
 			cfg.Quality.Profiles = []core.QualityProfile{{Name: "hd1080", MaxHeight: 1080}}
 			cfg.Resolver.SameQualityAlternatives = 2
 			cfg.Resolver.AlternativesPerResolution = true
+			want := "[1080 720]"
+			if onePer {
+				cfg.Resolver.SameQualityAlternatives, cfg.Resolver.AlternativesPerResolution, cfg.Resolver.OneVersionPerResolution = 0, false, true
+				want = "[1080 720 480]"
+			}
 			cfg.Resolver.OfferHigherVersions = false
 			cfg.Cache.DisableSpeculation = true
 			cfg.Cache.DetailWarmup = "off"
@@ -120,8 +127,8 @@ func listAndPlayUnsearchedResolutions(t *testing.T, pick string) {
 					t.Fatalf("Media[%d] is not a plain resolution row: %+v", i, m)
 				}
 			}
-			if fmt.Sprint(heights) != "[1080 720]" || len(body.Media) != 3 {
-				t.Fatalf("%d Media with resolutions %v, want Auto, 1080 and 720:\n%s", len(body.Media), heights, rec.Body.String())
+			if fmt.Sprint(heights) != want || len(body.Media) != len(heights)+1 {
+				t.Fatalf("%d Media with resolutions %v, want Auto and %s:\n%s", len(body.Media), heights, want, rec.Body.String())
 			}
 			if indexer.searches.Load() != 0 || indexer.downloads.Load() != 0 {
 				t.Fatalf("opening the page searched %d times and fetched %d NZBs", indexer.searches.Load(), indexer.downloads.Load())

@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 )
 
@@ -53,7 +52,7 @@ func (i *instance) serveObservedMedia(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	r = r.WithContext(frontend.WithVelaMediaReplacement(r.Context(), s.publishMediaReplacement))
-	r = r.WithContext(core.WithSourceWait(r.Context(), s.sourceWaits))
+	r = r.WithContext(frontend.WithSourceWait(r.Context(), s.sourceWaits))
 	done := s.beginMediaRead()
 	defer done()
 	// Diagnostics are best effort. Media must never queue behind plan work.

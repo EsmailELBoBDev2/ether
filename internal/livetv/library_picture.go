@@ -197,12 +197,16 @@ func pictureProfile(height int) string {
 // also explains a picture that stays at 1080p. p holds a 1080p reservation.
 func (s *Service) uhdLibraryPicture(p *libraryPicture, measured transcode.ChannelCapability, viewer bool, limit int) bool {
 	verdict, _ := measured.Judge("hevc", 2160)
+	room, ok := s.transcoder().(interface{ UHDChannelMemory() bool })
+	roomy := !ok || room.UHDChannelMemory()
 	p.limit = core.ChannelPictureGraphics
 	if !p.hardware {
 		p.limit = core.ChannelPictureProcessor
 	}
 	if !measured.UHDChecked() {
 		p.limit = core.ChannelPictureUntested
+	} else if _, tried := measured.Tier("hevc", 2160); !tried && !roomy {
+		p.limit = core.ChannelPictureMemory // the check leaves 4K out for that
 	}
 	p.reason = pictureReason(p.limit, 0)
 	if verdict != transcode.ChannelFast {
@@ -225,7 +229,7 @@ func (s *Service) uhdLibraryPicture(p *libraryPicture, measured transcode.Channe
 		stays("the first viewer does not take it")
 		return false
 	}
-	if room, ok := s.transcoder().(interface{ UHDChannelMemory() bool }); ok && !room.UHDChannelMemory() {
+	if !roomy {
 		p.limit, p.reason = core.ChannelPictureMemory, pictureReason(core.ChannelPictureMemory, 0)
 		stays("not enough free memory")
 		return false

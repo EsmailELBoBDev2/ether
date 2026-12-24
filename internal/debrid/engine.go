@@ -1984,8 +1984,6 @@ func (f *remoteFile) block(ctx context.Context, idx int64, mode fetchMode, runBl
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		// While the server refuses new requests, a request that still brings
-		// something is worth more than one of the reader's own.
 		refused := mode == fetchUrgent && f.isRateLimited()
 		f.bmu.Lock()
 		if d := f.memGetLocked(idx); d != nil {
@@ -2003,7 +2001,7 @@ func (f *remoteFile) block(ctx context.Context, idx int64, mode fetchMode, runBl
 		// A lane may still wait for its answer while the reserve brings the
 		// block, or has brought it. The reader takes what comes first.
 		var kept *blockFlight
-		mayBeStored := false
+		mayBeStored, keep := false, false
 		if fl != nil && fl != current {
 			select {
 			case <-fl.done:
@@ -2015,12 +2013,31 @@ func (f *remoteFile) block(ctx context.Context, idx int64, mode fetchMode, runBl
 				}
 			}
 		}
-		if fl != nil && fl == current && mode == fetchUrgent && fl.mode == fetchPrefetch && !refused &&
+		if refused && fl != nil && fl == current && fl.reserve != nil && fl.behind(idx) {
+			arrival := f.reserveArrivalLocked(fl.reserve, idx)
+			f.bmu.Unlock()
+			if wait := f.reserveWait(arrival); wait > maxDemandMediaPause || wait >= time.Until(deadline) {
+				return nil, mediaPausedError(mediaPause{until: f.e.now().Add(wait), status: http.StatusTooManyRequests}, f.e.now())
+			} else if wait > 0 {
+				if err := sleep(ctx, wait); err != nil {
+					return nil, err
+				}
+				attempt++
+				continue
+			}
+			f.bmu.Lock()
+			if f.flights[idx] != fl {
+				f.bmu.Unlock()
+				continue
+			}
+			keep = true
+		}
+		if fl != nil && fl == current && mode == fetchUrgent && fl.mode == fetchPrefetch && !keep &&
 			fl.stopBatch != nil && fl.behind(idx) && callerUrgent(ctx) {
 			f.retireBatchLocked(fl)
 			fl = nil
 		}
-		if fl != nil && fl == current && mode == fetchUrgent && fl.mode == fetchPrefetch && !refused && fl.stopBatch == nil && fl.behind(idx) && !fl.tailPrefetch && fl.encoderWarm == nil {
+		if fl != nil && fl == current && mode == fetchUrgent && fl.mode == fetchPrefetch && !keep && fl.stopBatch == nil && fl.behind(idx) && !fl.tailPrefetch && fl.encoderWarm == nil {
 			// // A prefetch run started earlier in the file has
 			// claimed this block but has not reached it. Waiting would
 			// fill sequentially up to the offset. Steal this block and

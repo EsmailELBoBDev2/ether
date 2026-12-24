@@ -2,6 +2,7 @@ package debrid
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"math/rand/v2"
@@ -590,16 +591,27 @@ func TestReserveLanesAtRandom(t *testing.T) {
 	}
 }
 
-// The player is ahead of the reserve when the server begins to refuse. The
-// reserve still brings the film, so it is not given up for a request that
-// would only be refused as well.
-func TestReserveBehindPlayerOutlastsRefusal(t *testing.T) {
-	for _, provider := range []string{"realdebrid", "torbox"} {
-		t.Run(provider, func(t *testing.T) {
+// The player is ahead of the reserve when the server begins to refuse. A
+// reserve that is near brings the film. One that is far says when it will be
+// near, so that another copy can play at once; without one the film goes on
+// then.
+func TestReserveBehindPlayerDuringRefusal(t *testing.T) {
+	for _, tc := range []struct {
+		name, provider string
+		mbit           float64
+		ahead          int64 // MB
+		far            bool
+	}{
+		{"near", "realdebrid", 60, 48, false},
+		{"near", "torbox", 60, 48, false},
+		{"far", "realdebrid", 14, 48, true},
+		{"far", "torbox", 14, 48, true},
+	} {
+		t.Run(tc.name+", "+tc.provider, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				svc, raw := laneRig(t, provider)
+				svc, raw := laneRig(t, tc.provider)
 				var refusing atomic.Bool
-				cdn := &laneCDN{rate: 60e6 / 8, pieces: map[int64]bool{}, refuse: func(int) *http.Response {
+				cdn := &laneCDN{rate: tc.mbit * 1e6 / 8, pieces: map[int64]bool{}, refuse: func(int) *http.Response {
 					if !refusing.Load() {
 						return nil
 					}
@@ -619,18 +631,31 @@ func TestReserveBehindPlayerOutlastsRefusal(t *testing.T) {
 				defer opened.Close()
 				src := opened.(*httpSource)
 				src.SetPlaybackRate(28e6 / 8)
-				const from, ahead = 64 << 20, 48 << 20
+				const from = 64 << 20
+				buf := make([]byte, 512<<10)
 				window := new(core.WarmReadWindow)
 				window.Observe(from)
 				go func() { _, _ = src.PrefetchPlaybackRange(ctx, window, from, 256<<20) }()
 				time.Sleep(2 * time.Second) // it is under way
 				refusing.Store(true)
 				// Something else on the host is refused first.
-				if _, err := src.ReadAtContext(ctx, make([]byte, 1024), 1<<30); err == nil {
-					t.Fatal("the server did not refuse")
+				if _, _, _, err := src.f.rangeGet(context.WithValue(ctx, fetchModeKey{}, fetchPrefetch), 1<<30, 1<<30+1023, false); !errors.Is(err, ErrRateLimited) {
+					t.Fatalf("the server did not refuse: %v", err)
 				}
-				buf := make([]byte, 512<<10)
-				for off := int64(from + ahead); off < from+ahead+32<<20; off += int64(len(buf)) {
+				start := from + tc.ahead<<20
+				src.f.bmu.Lock()
+				src.f.tput = cdn.rate // as earlier reads have measured it
+				src.f.bmu.Unlock()
+				if tc.far {
+					began := time.Now()
+					_, err := src.ReadAtContext(ctx, buf, start)
+					again := time.Until(core.SourceRetryAt(err))
+					if !errors.Is(err, ErrRateLimited) || time.Since(began) > time.Second || again < 5*time.Second || again > 25*time.Second {
+						t.Fatalf("after %s: %v, again in %s; want the refusal at once and a time when the reserve is near", time.Since(began), err, again)
+					}
+					time.Sleep(again)
+				}
+				for off := start; off < start+16<<20; off += int64(len(buf)) {
 					if n, err := src.ReadAtContext(ctx, buf, off); n != len(buf) || buf[0] != laneByte(off) {
 						t.Fatalf("read %d bytes %d MB ahead of the reserve's start: %v", n, (off-from)>>20, err)
 					}

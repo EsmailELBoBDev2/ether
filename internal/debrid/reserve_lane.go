@@ -2,7 +2,9 @@ package debrid
 
 import (
 	"math"
+	"net/url"
 	"sync/atomic"
+	"time"
 )
 
 // A playback reserve asks for far more than it has read, in one request. A
@@ -151,4 +153,41 @@ func (f *remoteFile) laneTakesLocked(lo, hi int64) bool {
 		}
 	}
 	return false
+}
+
+// While the server refuses new requests, a reserve that still delivers is worth
+// more than a request of the reader's own, but only if it gets there soon.
+const (
+	reserveReach     = 10 * time.Second
+	reserveReachSize = 4 << 20 // before the connection's speed is known
+)
+
+// reserveArrivalLocked estimates when the reserve reaches block idx.
+func (f *remoteFile) reserveArrivalLocked(r *reserveRun, idx int64) time.Duration {
+	size := (idx - r.next.Load() + 1) * f.e.block
+	if f.tput <= 0 {
+		if size <= reserveReachSize {
+			return 0
+		}
+		return math.MaxInt64
+	}
+	return time.Duration(float64(size) / f.tput * float64(time.Second))
+}
+
+// reserveWait returns zero when the reader should wait for the reserve, else
+// when it should ask again: once the reserve is near, or the server takes
+// requests again. Until then another copy is better.
+func (f *remoteFile) reserveWait(arrival time.Duration) time.Duration {
+	if arrival <= reserveReach {
+		return 0
+	}
+	wait := arrival - reserveReach
+	p, _ := f.payload()
+	if until, ok := mediaRefusedUntil(f.checkMediaPause(p.Provider, p.URL)); ok {
+		wait = min(wait, until.Sub(f.e.now()))
+	}
+	if u, err := url.Parse(p.URL); err == nil && f.e.torBoxHostPaused(p.Provider, p.URL) {
+		wait = min(wait, f.e.torBoxMedia.pauseUntil(torBoxMediaHostKey(u)).Sub(f.e.now()))
+	}
+	return max(wait, time.Millisecond)
 }

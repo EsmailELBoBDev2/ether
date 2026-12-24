@@ -106,15 +106,19 @@ type homeEntry struct {
 	pluginItems bool
 	impressions []homeImpression
 	shows       homeShows // only for a viewer with limits
-	warm        frontend.RatingKey
-	section     int
-	smallHost   bool
-	scope       frontend.SectionHubScope
-	build       homeBuildFunc
-	tmpl        *http.Request // the latest request of this shape, detached
-	pr          Request
-	queued      bool
-	flight      *homeFlight
+	// mc is what body has, kept only where Live TV rows may have to be cut
+	// (leaveOutAirings). It is shared: cutting guards it.
+	mc        *model.MediaContainer
+	cutting   *sync.Mutex
+	warm      frontend.RatingKey
+	section   int
+	smallHost bool
+	scope     frontend.SectionHubScope
+	build     homeBuildFunc
+	tmpl      *http.Request // the latest request of this shape, detached
+	pr        Request
+	queued    bool
+	flight    *homeFlight
 }
 
 type homeFlight struct {
@@ -200,17 +204,17 @@ func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string,
 	moved := e != nil && !e.hard.matches(hard, e.pluginItems)
 	if moved && !e.finishedBut(hard) && responseexpiry.Valid(e.until, s.now()) {
 		c.mu.Unlock()
-		allowed := s.stillAllowed(ctx, pr, e, hard)
+		again := s.stillAllowed(r, pr, e, hard)
 		c.mu.Lock()
 		switch other := c.entries[key]; {
-		case other == nil || !allowed && other == e:
+		case other == nil || again == nil && other == e:
 		case other != e:
 			// Another request was quicker, or a new screen is done.
 			e, moved = other, !other.hard.matches(hard, other.pluginItems)
 		default:
-			again := *e
-			again.hard = hard
-			e = &again
+			c.bytes += int64(len(again.body)+len(again.gz)) - int64(len(e.body)+len(e.gz))
+			again.size += int64(len(again.body)+len(again.gz)) - int64(len(e.body)+len(e.gz))
+			e = again
 			c.entries[key] = e
 		}
 	}
@@ -292,6 +296,9 @@ func (s *Server) collectHomeEntryFacts(r *http.Request, b homeBuild, e *homeEntr
 	e.impressions = s.impressionHubs(FromContext(r.Context()), b.mc.Hub, b.served)
 	if e.hard.titles != "" {
 		e.shows = s.collectHomeShows(reqmemo.Detach(r.Context()), FromContext(r.Context()).User, b.mc, b.served)
+		if len(e.shows.live) > 0 {
+			e.mc, e.cutting = b.mc, &sync.Mutex{}
+		}
 	}
 	e.warm, _ = firstBrowseWarmKey(b.mc.Hub)
 }
@@ -654,6 +661,9 @@ func (s *Server) storeHome(ctx context.Context, e *homeEntry) bool {
 		return false
 	}
 	e.size = int64(len(e.body)+len(e.gz)) + 2048
+	if e.mc != nil {
+		e.size += 3 * int64(len(e.body)) // about what it is unencoded
+	}
 	for _, r := range e.impressions {
 		e.size += int64(len(r.id)+len(r.title)) + 8*int64(len(r.keys)) + 64
 	}

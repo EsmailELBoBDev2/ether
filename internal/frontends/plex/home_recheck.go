@@ -3,6 +3,7 @@ package plex
 import (
 	"context"
 	"maps"
+	"net/http"
 	"slices"
 	"strings"
 	"unicode"
@@ -67,6 +68,7 @@ func (h *homeShows) add(key frontend.RatingKey) {
 			h.collections = map[frontend.RatingKey]string{}
 		}
 		h.collections[key] = ""
+	case kind == frontend.KindPlaylist: // the viewer's own
 	case !isTitleKey(key):
 		h.unknown = true
 	case !slices.Contains(h.titles, key):
@@ -74,11 +76,15 @@ func (h *homeShows) add(key frontend.RatingKey) {
 	}
 }
 
+func (s *Server) liveHomeRow(row model.Hub) bool {
+	return strings.HasPrefix(row.Context, "hub.livetv.") || strings.HasPrefix(row.Key, liveProviderPath) || row.HubIdentifier == liveHomeHubID
+}
+
 // homeRowShows lists what one row shows: its cards, the shows of its episodes, the
 // collection it comes from and the titles its name may tell ("Because You Watched
 // …"). The identifier of such a row has their keys.
 func (s *Server) homeRowShows(row model.Hub, source frontend.Hub) (shows homeShows) {
-	if strings.HasPrefix(row.Context, "hub.livetv.") || strings.HasPrefix(row.Key, liveProviderPath) || row.HubIdentifier == liveHomeHubID {
+	if s.liveHomeRow(row) {
 		for _, item := range row.Metadata {
 			shows.unknown = shows.unknown || item.LiveChannel == ""
 			shows.live = append(shows.live, homeAiring{item.LiveChannel, item.LiveStart})
@@ -146,42 +152,91 @@ func (s *Server) collectHomeShows(ctx context.Context, u *frontend.User, mc *mod
 	return shows
 }
 
-// stillAllowed reports whether a stored screen is still right for a viewer with
-// limits, though titles changed since. now was read before, so a change during
-// the check is seen by the next request.
-func (s *Server) stillAllowed(ctx context.Context, pr *Request, e *homeEntry, now homeStamp) bool {
+// stillAllowed returns a stored screen for a viewer with limits, though titles
+// changed since, or nil when it is not theirs any more. now was read before, so a
+// change during the check is seen by the next request. What is over on Live TV
+// is left out.
+func (s *Server) stillAllowed(r *http.Request, pr *Request, e *homeEntry, now homeStamp) *homeEntry {
+	ctx := r.Context()
 	if now.titles == "" || e.hard.titles == now.titles || e.hard.rights != now.rights || e.partial || e.outcome != homeComplete || !e.shows.collected || e.shows.unknown ||
 		slices.ContainsFunc(changedHomeInputs(e.hard, now, e.pluginItems), func(name string) bool {
 			return name != "titles" && name != "policy" && !slices.Contains(sharedHomeInputs, name)
 		}) {
-		return false
+		return nil
 	}
 	ctx = reqmemo.With(reqmemo.Detach(ctx))
 	allowed, err := s.allowedHomeTitles(ctx, pr, e.shows.titles)
 	if err != nil {
 		s.log.DebugContext(ctx, "stored Plex Home could not be checked", "err", err)
-		return false
+		return nil
 	}
 	if at := slices.IndexFunc(e.shows.titles, func(key frontend.RatingKey) bool { return !allowed[key] }); at >= 0 {
 		s.log.DebugContext(ctx, "stored Plex Home shows a title that is not theirs now", "key", e.shows.titles[at])
-		return false
+		return nil
 	}
-	if !s.allowedAirings(ctx, pr.User, e.shows.live) {
-		s.log.DebugContext(ctx, "stored Plex Home shows something on Live TV that is not theirs or not on now")
-		return false
+	if !s.allowedCollections(ctx, pr.User, e.shows.collections) {
+		return nil
 	}
-	return s.allowedCollections(ctx, pr.User, e.shows.collections)
+	over, ok := s.airingsOver(ctx, pr.User, e.shows.live)
+	if !ok {
+		return nil
+	}
+	again := *e
+	again.hard = now
+	if len(over) > 0 && !s.leaveOutAirings(r, &again, over) {
+		return nil
+	}
+	return &again
 }
 
-// allowedAirings reports whether each channel is still the viewer's and still
-// shows what it did, with the limits that hold now.
-func (s *Server) allowedAirings(ctx context.Context, u *frontend.User, airings []homeAiring) bool {
+// leaveOutAirings takes cards off the Live TV rows of a finished screen.
+func (s *Server) leaveOutAirings(r *http.Request, e *homeEntry, over []homeAiring) bool {
+	if e.mc == nil {
+		return false
+	}
+	e.cutting.Lock() // encoding writes to what the screens share
+	defer e.cutting.Unlock()
+	mc := *e.mc
+	mc.Hub = nil
+	for _, row := range e.mc.Hub {
+		if s.liveHomeRow(row) {
+			kept := slices.DeleteFunc(slices.Clone(row.Metadata), func(item model.Metadata) bool {
+				return slices.Contains(over, homeAiring{item.LiveChannel, item.LiveStart})
+			})
+			if len(kept) == 0 {
+				continue
+			}
+			if row.TotalSize != nil {
+				row.TotalSize = model.Ptr(max(*row.TotalSize-len(row.Metadata)+len(kept), len(kept)))
+			}
+			row.Metadata, row.Size = kept, len(kept)
+		}
+		mc.Hub = append(mc.Hub, row)
+	}
+	if len(mc.Hub) == 0 {
+		return false
+	}
+	if mc.Size == len(e.mc.Hub) {
+		mc.Size = len(mc.Hub)
+	}
+	body, err := s.encodeResponse(r, &mc)
+	if err != nil {
+		return false
+	}
+	e.body, e.gz, e.mc = body, gzipBody(body), &mc
+	e.shows.live = slices.DeleteFunc(slices.Clone(e.shows.live), func(airing homeAiring) bool { return slices.Contains(over, airing) })
+	return true
+}
+
+// airingsOver returns the airings that are over, or that the viewer may not see
+// with the limits that hold now. ok is false when that cannot be told.
+func (s *Server) airingsOver(ctx context.Context, u *frontend.User, airings []homeAiring) (over []homeAiring, ok bool) {
 	if len(airings) == 0 {
-		return true
+		return nil, true
 	}
 	source, ok := s.svc().liveTV.(frontend.LiveOnNow)
 	if !ok || !s.liveTVEnabled() {
-		return false
+		return nil, false
 	}
 	var ids []string
 	for _, airing := range airings {
@@ -191,7 +246,7 @@ func (s *Server) allowedAirings(ctx context.Context, u *frontend.User, airings [
 	}
 	channels, programmes, err := source.LiveOnNow(ctx, u, s.now(), ids)
 	if err != nil {
-		return false
+		return nil, false
 	}
 	on := map[string]int64{}
 	for _, c := range channels {
@@ -202,10 +257,12 @@ func (s *Server) allowedAirings(ctx context.Context, u *frontend.User, airings [
 			on[p.ChannelID] = p.Start.Unix()
 		}
 	}
-	return !slices.ContainsFunc(airings, func(airing homeAiring) bool {
-		start, theirs := on[airing.channel]
-		return !theirs || start != airing.start
-	})
+	for _, airing := range airings {
+		if start, theirs := on[airing.channel]; !theirs || start != airing.start {
+			over = append(over, airing)
+		}
+	}
+	return over, true
 }
 
 // allowedCollections reports whether the viewer may see all collections, and

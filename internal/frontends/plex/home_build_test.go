@@ -964,9 +964,9 @@ func TestFinishedHomeIsCheckedForAViewerWithLimits(t *testing.T) {
 			delete(cols, franchise)
 		}, false},
 		{"beside Live TV", live, nothing, true},
-		{"on Live TV now: not theirs", live, nothing, false},
-		{"on Live TV now: something else", live, nothing, false},
-		{"on Live TV now: the channel is gone", live, nothing, false},
+		{"on Live TV now: not theirs", live, nothing, true},
+		{"on Live TV now: something else", live, nothing, true},
+		{"on Live TV now: the channel is gone", live, nothing, true},
 		{"on Live TV now: unread", live, nothing, false},
 		{"a Live TV card without its channel", shelf{row: model.Hub{HubIdentifier: "live", Context: "hub.livetv.onnow", Metadata: []model.Metadata{{RatingKey: "channel-1", Title: "Film 9."}}}}, nothing, false},
 		{"an extra of a film", shelf{row: model.Hub{HubIdentifier: "x", Metadata: []model.Metadata{{RatingKey: "8000000000000005", Title: "Trailer of Film 9"}}}}, nothing, false},
@@ -978,6 +978,7 @@ func TestFinishedHomeIsCheckedForAViewerWithLimits(t *testing.T) {
 		// Sixteen digits by chance in the token of a shelf are no title.
 		{"beside a token in a link", shelf{row: model.Hub{HubIdentifier: "a", Key: "/hubs/home/a?etherShelf=af1000000000000077de1000000000000078&count=1000000000000079", Metadata: []model.Metadata{card(1)}}}, nothing, true},
 		{"beside a token in a path", shelf{row: model.Hub{HubIdentifier: "a", Key: "/hubs/shelf/af1000000000000077de/items", Metadata: []model.Metadata{card(1)}}}, nothing, true},
+		{"a row from their own playlist", shelf{row: model.Hub{HubIdentifier: "p", Title: "Friday", Metadata: []model.Metadata{card(1)}}, source: core.Hub{ID: "playlist.1", Key: core.PlaylistKey(1)}}, nothing, true},
 		{"beside their playlists", playlist, func(map[core.RatingKey]core.Title, map[core.RatingKey]core.Collection) {}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -998,7 +999,7 @@ func TestFinishedHomeIsCheckedForAViewerWithLimits(t *testing.T) {
 				catalog.titles[core.MovieKey(id)] = film(id, "G")
 			}
 			cols.cols[franchise] = core.Collection{Key: franchise, Title: "Fight Collection", Kind: "franchise", Type: core.TypeMovie, ChildCount: 1}
-			builds := 0
+			builds, body := 0, ""
 			get := func() int {
 				ctx := withRequest(t.Context(), &Request{User: &kid, Format: model.JSON})
 				w := httptest.NewRecorder()
@@ -1009,11 +1010,16 @@ func TestFinishedHomeIsCheckedForAViewerWithLimits(t *testing.T) {
 					builds++
 					row := tc.shelf.row
 					row.Size = len(row.Metadata)
-					return homeBuild{mc: &model.MediaContainer{Hub: []model.Hub{row}}, served: map[string]frontend.Hub{row.HubIdentifier: tc.shelf.source}}
+					hubs := []model.Hub{row}
+					if row.Context == "hub.livetv.onnow" {
+						hubs = append(hubs, plain.row)
+					}
+					return homeBuild{mc: &model.MediaContainer{Hub: hubs}, served: map[string]frontend.Hub{row.HubIdentifier: tc.shelf.source}}
 				})
 				if w.Code != http.StatusOK {
 					t.Fatalf("%d: %s", w.Code, w.Body)
 				}
+				body = w.Body.String()
 				return builds
 			}
 			if get() != 1 || get() != 1 {
@@ -1050,6 +1056,21 @@ func TestFinishedHomeIsCheckedForAViewerWithLimits(t *testing.T) {
 				}
 				if got := get(); (got == 1) != tc.stays {
 					t.Fatalf("after change %d: %d builds", want, got)
+				}
+				news, guideless := strings.Contains(body, "News"), strings.Contains(body, "No guide")
+				switch tc.name {
+				case "beside Live TV":
+					if !news || !guideless {
+						t.Fatalf("a card is gone: %s", body)
+					}
+				case "on Live TV now: not theirs", "on Live TV now: something else":
+					if news || !guideless || !strings.Contains(body, "Film 1.") {
+						t.Fatalf("what is over is still there, or more is gone: %s", body)
+					}
+				case "on Live TV now: the channel is gone":
+					if !news || guideless {
+						t.Fatalf("the wrong card is gone: %s", body)
+					}
 				}
 			}
 		})

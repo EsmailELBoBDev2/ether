@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"math"
+	"strconv"
 
 	"time"
 
@@ -110,6 +111,9 @@ func (c *Catalog) showEpisodeFacts(ctx context.Context, now time.Time, shows []c
 	return facts, nil
 }
 
+// ownSeason marks the show's own row among its seasons.
+const ownSeason = -1
+
 func (c *Catalog) readShowTallies(ctx context.Context, reader *sql.DB, second int64, shows []core.RatingKey, facts map[core.RatingKey]*showEpisodes) error {
 	const canonical = "e.type='episode' AND e.key<5000000000000000"
 	query := func(hint string) (*store.ReadRows, error) {
@@ -119,7 +123,8 @@ func (c *Catalog) readShowTallies(ctx context.Context, reader *sql.DB, second in
  COALESCE(MAX(CASE WHEN e.type='episode' AND e.release_known=1 AND e.released_ts<=? THEN e.released_ts END),0),
  MAX(CASE WHEN e.released_ts<=? THEN e.released_ts END),MIN(CASE WHEN e.released_ts>? THEN e.released_ts END)
  FROM catalog_titles e`+hint+` WHERE e.show_key IN (`+jsonIntegerRows(c.db)+`) AND (e.type='episode' OR e.type='season')
- GROUP BY e.show_key,e.season`, second, second, second, second, ratingKeyJSON(shows))
+ GROUP BY e.show_key,e.season
+ UNION ALL SELECT key,`+strconv.Itoa(ownSeason)+`,0,0,0,0,NULL,NULL FROM catalog_titles WHERE key IN (`+jsonIntegerRows(c.db)+`)`, second, second, second, second, ratingKeyJSON(shows), ratingKeyJSON(shows))
 	}
 	rows, err := query(c.indexedBy(titleChildrenIndex))
 	if hintUnusable(err) {
@@ -129,12 +134,17 @@ func (c *Catalog) readShowTallies(ctx context.Context, reader *sql.DB, second in
 		return err
 	}
 	defer rows.Close()
+	stored := make(map[core.RatingKey]bool, len(shows))
 	for rows.Next() {
 		var show, first, last, latest int64
 		var season, aired int
 		var from, until sql.NullInt64
 		if err := rows.Scan(&show, &season, &aired, &first, &last, &latest, &from, &until); err != nil {
 			return err
+		}
+		if season == ownSeason {
+			stored[core.RatingKey(show)] = true
+			continue
 		}
 		e := facts[core.RatingKey(show)]
 		if e == nil {
@@ -157,27 +167,13 @@ func (c *Catalog) readShowTallies(ctx context.Context, reader *sql.DB, second in
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	rows.Close()
 	// Without a row of its own a show has no date, though its episodes have.
-	own, err := store.QueryRead(ctx, reader, `SELECT key FROM catalog_titles WHERE key IN (`+jsonIntegerRows(c.db)+`)`, ratingKeyJSON(shows))
-	if err != nil {
-		return err
-	}
-	defer own.Close()
-	stored := make(map[core.RatingKey]bool, len(shows))
-	for own.Next() {
-		var key core.RatingKey
-		if err := own.Scan(&key); err != nil {
-			return err
-		}
-		stored[key] = true
-	}
 	for _, show := range shows {
 		if !stored[show] {
 			facts[show].latest = 0
 		}
 	}
-	return own.Err()
+	return nil
 }
 
 // playedEpisodes counts how many aired episodes of each show userID has played,

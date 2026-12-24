@@ -129,6 +129,10 @@ func (f *remoteFile) newLaneLocked(group *laneGroup, idx int64) *directLane {
 	return lane
 }
 
+// tellReserveWait is how long a reader waits for the reserve before the player
+// is told (core.SourceWaits).
+const tellReserveWait = 3 * time.Second
+
 type laneState uint8
 
 const (

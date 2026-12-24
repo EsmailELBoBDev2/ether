@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -81,9 +82,14 @@ func (c refusalCase) alive() bool {
 func TestOnlyCopyOutlastsRefusal(t *testing.T) {
 	c := newRefusal(t, 1, 2, 100*time.Millisecond)
 	c.h.m.SetDecision(c.s.id, core.Decision{Kind: core.DecisionDirectPlay})
+	var told []bool
+	ctx := core.WithSourceWait(t.Context(), func(waiting bool) { told = append(told, waiting) })
 	var body bytes.Buffer
-	if err := c.h.m.streamClient(t.Context(), &body, c.s, 0, 200_000); err != nil {
+	if err := c.h.m.streamClient(ctx, &body, c.s, 0, 200_000); err != nil {
 		t.Fatalf("the film stopped after %d bytes: %v", body.Len(), err)
+	}
+	if !slices.Equal(told, []bool{true, false, true, false}) {
+		t.Errorf("the app was told %v", told)
 	}
 	if !bytes.Equal(body.Bytes(), expected("A", 0, 200_000)) || !c.alive() || c.refused.Load() != 2 {
 		t.Fatalf("%d bytes, alive=%v, refused %d times", body.Len(), c.alive(), c.refused.Load())

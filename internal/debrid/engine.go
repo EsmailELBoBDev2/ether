@@ -1981,7 +1981,7 @@ func (f *remoteFile) block(ctx context.Context, idx int64, mode fetchMode, runBl
 		deadline = time.Now().Add(readAtDefaultBudget)
 	}
 	var prefix []byte
-	lanesFailed := 0
+	lanesFailed, told := 0, false
 	for attempt := 0; attempt < 3; {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -2034,6 +2034,10 @@ func (f *remoteFile) block(ctx context.Context, idx int64, mode fetchMode, runBl
 				continue
 			}
 			keep = true
+			if arrival > tellReserveWait && !told {
+				told = true
+				defer core.SourceWaits(ctx)()
+			}
 		}
 		if fl != nil && fl == current && mode == fetchUrgent && !keep && fl.reserve != nil && fl.behind(idx) {
 			// The reserve goes on until the server has accepted the player's

@@ -326,6 +326,8 @@ type instance struct {
 	previewRequests      map[previewRequestKey]previewRequest
 	themes               map[string]themeGrant
 	sessions             map[string]*playSession
+	stallsMu             sync.Mutex // taken with a session's own lock held
+	stalls               map[stallKey][3]time.Time
 	replayMu             sync.Mutex
 	replaySwept          atomic.Int64
 	replays              map[string]*replay

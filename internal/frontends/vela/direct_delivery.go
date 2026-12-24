@@ -20,6 +20,9 @@ type directDeliveryWindow struct {
 	buffering, previousBuffer time.Time
 	bufferPosition            time.Duration
 	stalls                    [3]time.Time
+	played                    bool      // the player has shown something since the source, the seek or the session began
+	carried                   bool      // stalls are from the session before (carryStalls)
+	filled                    time.Time // the stall that was only the first filling
 	observed, attempted       time.Time
 	first, last               time.Time
 	bytes                     int64
@@ -43,16 +46,64 @@ func (s *playSession) observeDirectDelivery(now time.Time, state string, pos tim
 	}
 	d.observed = now
 	if state == "buffering" && (d.buffering.IsZero() || pos > d.bufferPosition+time.Second) {
-		if d.buffering.IsZero() {
+		if d.buffering.IsZero() && (d.played || !d.carried) {
 			copy(d.stalls[:], d.stalls[1:])
 			d.stalls[len(d.stalls)-1] = now
+			if !d.played {
+				d.filled = now
+			}
 		}
 		d.buffering, d.bufferPosition = now, pos
 	} else if state == "playing" && !d.buffering.IsZero() {
 		d.previousBuffer, d.buffering = d.buffering, time.Time{}
 	}
+	d.played = d.played || state == "playing"
 	if throughput > 0 {
 		d.clientBps, d.clientAt = throughput, now
+	}
+}
+
+// stallKey is one film on one device.
+type stallKey struct{ scope, device, title string }
+
+func (s *playSession) stallKey() stallKey { return stallKey{s.scope, s.device, s.titleID} }
+
+// noteStalls remembers the pauses of s, after an accepted observation. An app
+// that gives a stalled session up and opens a new one goes on having pauses, and
+// they count together, or nobody would ever step down.
+func (i *instance) noteStalls(s *playSession, now time.Time) {
+	d := &s.directDelivery
+	if s.titleID == "" || !d.played || d.stalls[len(d.stalls)-1] != now {
+		return
+	}
+	i.stallsMu.Lock()
+	defer i.stallsMu.Unlock()
+	if i.stalls == nil {
+		i.stalls = map[stallKey][3]time.Time{}
+	}
+	for key, stalls := range i.stalls {
+		if now.Sub(stalls[len(stalls)-1]) > directStallWindow {
+			delete(i.stalls, key)
+		}
+	}
+	var pauses [3]time.Time
+	for n, at := len(pauses)-1, len(d.stalls)-1; at >= 0; at-- {
+		if d.stalls[at] != d.filled {
+			pauses[n] = d.stalls[at]
+			n--
+		}
+	}
+	i.stalls[s.stallKey()] = pauses
+}
+
+// carryStalls gives a new session the pauses the same film had on this device a
+// moment ago. Filling up at its start is not another one.
+func (i *instance) carryStalls(s *playSession, now time.Time) {
+	i.stallsMu.Lock()
+	stalls, ok := i.stalls[s.stallKey()]
+	i.stallsMu.Unlock()
+	if ok && s.titleID != "" && now.Sub(stalls[len(stalls)-1]) <= directStallWindow {
+		s.directDelivery = directDeliveryWindow{source: s.source, seek: s.seek, observed: now, stalls: stalls, carried: true}
 	}
 }
 

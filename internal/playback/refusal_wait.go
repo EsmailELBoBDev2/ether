@@ -44,6 +44,7 @@ func (w *refusalWait) allows(now time.Time, err error) (time.Duration, bool) {
 // outlast waits until g may be read again. It returns false when the viewer
 // has left or another copy has taken over.
 func (m *Manager) outlast(ctx context.Context, s *session, g *generation, w *refusalWait, wait time.Duration) bool {
+	defer core.SourceWaits(ctx)()
 	w.waited += wait
 	w.tries++
 	timer := time.NewTimer(wait)

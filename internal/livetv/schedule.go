@@ -56,29 +56,32 @@ func emitCycle(out *[]Programme, c Channel, items []Item, seg segment, anchor, e
 		emitSlate(out, c, anchor, end, from, until)
 		return
 	}
-	var cycle time.Duration
 	for _, item := range ordered {
 		if item.DurationMS <= 0 || item.Slate == offAirSlate {
 			return
 		}
-		cycle += time.Duration(item.DurationMS) * time.Millisecond
 	}
-	if cycle <= 0 {
-		return
-	}
-	cursor := anchor
-	if from.After(cursor) {
-		cursor = cursor.Add((from.Sub(cursor) / cycle) * cycle)
-	}
+	cursor, next := anchor, 0
 	for cursor.Before(until) && cursor.Before(end) && len(*out) < 20000 {
-		for _, item := range ordered {
+		// While no length changes, whole cycles are skipped in one step.
+		change := c.lengths.nextChange(cursor)
+		if limit := minTime(from, change); limit.After(cursor) {
+			var cycle time.Duration
+			for _, item := range ordered {
+				cycle += time.Duration(c.lengths.at(item, cursor).DurationMS) * time.Millisecond
+			}
+			cursor = cursor.Add(limit.Sub(cursor) / cycle * cycle)
+		}
+		for range ordered {
+			item := c.lengths.at(ordered[next], cursor)
 			finish := cursor.Add(time.Duration(item.DurationMS) * time.Millisecond)
 			if finish.After(end) {
 				finish = end
 			}
 			appendProgramme(out, c, item, cursor, finish, from, until)
 			cursor = finish
-			if !cursor.Before(end) || !cursor.Before(until) {
+			next = (next + 1) % len(ordered)
+			if !cursor.Before(end) || !cursor.Before(until) || !cursor.Before(change) {
 				break
 			}
 		}
@@ -315,6 +318,7 @@ func emitWalk(out *[]Programme, c Channel, items []Item, seg segment, anchor, en
 			cursor = ready
 			continue
 		}
+		item = c.lengths.at(item, cursor)
 		dur := time.Duration(item.DurationMS) * time.Millisecond
 		if dur <= 0 {
 			step++
@@ -364,7 +368,7 @@ func emitWalk(out *[]Programme, c Channel, items []Item, seg segment, anchor, en
 			}
 		}
 		if alignStep == 0 && seg.mode != "sources" && len(seg.filler) > 0 && cursor.Before(end) {
-			bump := seg.filler[int(step)%len(seg.filler)]
+			bump := c.lengths.at(seg.filler[int(step)%len(seg.filler)], cursor)
 			bd := time.Duration(bump.DurationMS) * time.Millisecond
 			if bd > 0 {
 				bf := cursor.Add(bd)
@@ -446,8 +450,15 @@ func nextRepeat(ready, next, cursor time.Time) time.Time {
 
 func fillGap(out *[]Programme, c Channel, filler []Item, fromCursor, end, winFrom, winUntil time.Time) {
 	cursor := fromCursor
+	var moments []Item
 	if c.Look != nil && (c.Look.Placement != "insert" || c.programmingFill) {
-		for _, item := range c.momentsWithin(fromCursor, end.Sub(fromCursor)) {
+		moments = c.momentsWithin(fromCursor, end.Sub(fromCursor))
+	}
+	if len(filler) == 0 {
+		moments = c.fillWithReel(moments, fromCursor, end.Sub(fromCursor))
+	}
+	if len(moments) > 0 {
+		for _, item := range moments {
 			finish := cursor.Add(time.Duration(item.DurationMS) * time.Millisecond)
 			if finish.After(end) {
 				break
@@ -471,12 +482,12 @@ func fillGap(out *[]Programme, c Channel, filler []Item, fromCursor, end, winFro
 		pick := i % len(filler)
 		for k := 0; k < len(filler); k++ {
 			j := (i + k) % len(filler)
-			if d := time.Duration(filler[j].DurationMS) * time.Millisecond; d > 0 && !cursor.Add(d).After(end) {
+			if d := time.Duration(c.lengths.at(filler[j], cursor).DurationMS) * time.Millisecond; d > 0 && !cursor.Add(d).After(end) {
 				pick = j
 				break
 			}
 		}
-		item := filler[pick]
+		item := c.lengths.at(filler[pick], cursor)
 		i = pick + 1
 		dur := time.Duration(item.DurationMS) * time.Millisecond
 		if dur <= 0 {

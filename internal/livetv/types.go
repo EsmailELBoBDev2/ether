@@ -147,6 +147,7 @@ type Channel struct {
 	PINLockedTitles      []string     `json:"pinLockedTitles,omitempty"`
 	Pins                 []PinnedSlot `json:"pins,omitempty"`
 	stripPlan            *stripPlan
+	lengths              *titleLengths
 	programmingFill      bool
 	programmingNotBefore time.Time
 	programmingReels     map[string]*ReelSnapshot

@@ -2,6 +2,7 @@ package livetv
 
 import (
 	"context"
+	"slices"
 	"sort"
 	"time"
 )
@@ -162,6 +163,64 @@ func (c Channel) reelItems(at time.Time, budget time.Duration) []Item {
 	}
 	return out
 }
+
+// fillWithReel fills what the moments leave of a gap with whole commercials, on
+// a channel that has them, as far as the owner's rule against repeats allows. A
+// clip doesn't follow itself while another one fits.
+func (c Channel) fillWithReel(moments []Item, at time.Time, gap time.Duration) []Item {
+	look, h := c.Look, c.momentHistory
+	if look == nil || c.clipDuration == nil || c.reel == nil || h == nil || len(c.reel.Clips) == 0 || at.Before(c.reel.Anchor) ||
+		look.BreakPattern == nil && (look.Breaks != "between" || look.BreakContent != "reel") {
+		return moments
+	}
+	repeat := c.reel.Repeat
+	if look.BreakPattern != nil {
+		repeat = max(repeat, time.Duration(look.BreakPattern.NoRepeatMinutes)*time.Minute)
+	}
+	place, cursor := len(moments), at
+	for i, item := range moments {
+		gap -= time.Duration(item.DurationMS) * time.Millisecond
+		if item.ReelClipID != "" {
+			place = i + 1
+		}
+	}
+	last := ""
+	for i, item := range moments[:place] {
+		cursor = cursor.Add(time.Duration(item.DurationMS) * time.Millisecond)
+		if i == place-1 {
+			last = item.ReelClipID
+		}
+	}
+	var clips []Item
+	for len(clips) < 1000 {
+		best, bestRank := -1, 0
+		for n := range c.reel.Clips {
+			i := (h.next + n) % len(c.reel.Clips)
+			clip := c.reel.Clips[i]
+			played, ok := h.last[clip.ID]
+			if clip.Duration <= 0 || clip.Duration > gap || !h.limits.allows(clip.ID, cursor) || ok && repeat > 0 && cursor.Sub(played) < repeat {
+				continue
+			}
+			rank := 1
+			if clip.ID != last {
+				rank = 2
+			}
+			if rank > bestRank {
+				best, bestRank = i, rank
+			}
+		}
+		if best < 0 {
+			break
+		}
+		clip := c.reel.Clips[best]
+		clips = append(clips, Item{Slate: "reel", Title: clip.Name, DurationMS: clip.Duration.Milliseconds(), ReelID: c.reel.ID, ReelClipID: clip.ID})
+		h.last[clip.ID], h.next, last = cursor, (best+1)%len(c.reel.Clips), clip.ID
+		h.limits.record(clip.ID, cursor, repeat)
+		cursor, gap = cursor.Add(clip.Duration), gap-clip.Duration
+	}
+	return slices.Concat(moments[:place], clips, moments[place:])
+}
+
 func int64Hash(id string) int64 {
 	var h uint64 = 1469598103934665603
 	for i := range id {

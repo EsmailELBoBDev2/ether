@@ -173,9 +173,8 @@ func (a *App) maintainDatabase(ctx context.Context) error {
 		return errIntegrityBusy
 	}
 	defer a.integrityChecking.Store(false)
-	if a.maybeAutoCompact(ctx) {
-		return errCompactionDeferred
-	}
+	// Whether or not a write ends the rewrite, the statistics are still due.
+	a.maybeAutoCompact(ctx)
 	if err := store.Upkeep(ctx, store.BackgroundDB(a.db)); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -586,17 +585,6 @@ func (a *App) performMaintenance(ctx context.Context, now time.Time, task mainte
 	}
 	if errors.Is(runErr, errIntegrityDeferred) || errors.Is(runErr, backup.ErrScheduledDeferred) {
 		return nil
-	}
-	if errors.Is(runErr, errCompactionDeferred) {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		next := now.Add(task.interval)
-		cfg := a.cfg.Read().Updates
-		if end := updater.MaintenanceWindowClose(now, cfg); !end.IsZero() {
-			next = nextMaintenanceOpening(end.Add(time.Second), cfg)
-		}
-		return a.saveMaintenance(ctx, task.id, valueTime(row.LastRun), next, "", nil)
 	}
 	if finishRetention && ctx.Err() == nil && errors.Is(workErr, context.DeadlineExceeded) {
 		runErr = errors.Join(runErr, workErr)

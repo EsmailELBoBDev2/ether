@@ -48,6 +48,8 @@ type databaseHealth struct {
 	// Upgrade is set while an upgrade is finishing after the server started
 	// listening. The server answers every request meanwhile.
 	Upgrade *databaseUpgrade `json:"upgrade,omitempty"`
+	// Shrink is set while an old SQLite file is larger than what is in it.
+	Shrink *databaseShrink `json:"shrink,omitempty"`
 	// IndexRepair is set while Ether rebuilds indexes of its own that the
 	// database lacks (repairMissingIndexes).
 	IndexRepair *databaseIndexRepair `json:"indexRepair,omitempty"`
@@ -271,7 +273,7 @@ func describeDatabaseUpgradeStep(step store.UpgradeStep) *databaseUpgradeStep {
 
 func (a *App) databaseHealth() databaseHealth {
 	if a.dbAvail == nil {
-		h := databaseHealth{Engine: "sqlite", State: "ok", Reachable: true, Integrity: a.integrity.Load(), Check: a.databaseCheckState(), SQLite: a.sqliteHealth(), Upgrade: a.databaseUpgrade(), IndexRepair: a.databaseIndexRepair()}
+		h := databaseHealth{Engine: "sqlite", State: "ok", Reachable: true, Integrity: a.integrity.Load(), Check: a.databaseCheckState(), Shrink: a.shrink.Load(), SQLite: a.sqliteHealth(), Upgrade: a.databaseUpgrade(), IndexRepair: a.databaseIndexRepair()}
 		if h.SQLite != nil {
 			h.State, h.Reachable = h.SQLite.State, h.SQLite.State == "ok"
 		}

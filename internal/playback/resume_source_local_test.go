@@ -2,6 +2,7 @@ package playback
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -38,7 +39,10 @@ type ownFileResolver struct {
 	file *core.Resolution
 }
 
-func (r ownFileResolver) ResolveOwnFile(context.Context, core.ResolveRequest) *core.Resolution {
+func (r ownFileResolver) ResolveOwnFile(_ context.Context, req core.ResolveRequest) *core.Resolution {
+	if r.file != nil && slices.Contains(req.Exclude, r.file.Release.ID) {
+		return nil
+	}
 	return r.file
 }
 
@@ -102,4 +106,48 @@ func TestHalfWatchedFilmGoesOnInTheOwnFile(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The own file opens but breaks in the middle, and the copy goes on. The next
+// Play goes on with the copy as well. Later the file gets another chance.
+func TestOwnFileThatBrokeStaysOut(t *testing.T) {
+	const length = 112 * time.Minute
+	local := mkv("local:1", 100_000, length)
+	h := newHarness(t, []*fakeRelease{mkv("net", 90_000, length), local}, []string{"net"})
+	file := &core.Resolution{Title: movieKey, NZB: []byte("nzb-local:1"), ResolvedAt: h.clock.Now(),
+		Release: core.Release{ID: "local:1", Name: "local.mkv", GUID: "local-file:1", Protocol: "direct", Size: 100_000}}
+	h.m.deps.Resolver = ownFileResolver{h.resolver, file}
+	h.m.deps.ExternalMediaInfo = func(_ *core.Title, r core.Release, _ string) (core.MediaInfo, bool) {
+		return core.MediaInfo{Duration: length}, r.OwnLocalFile()
+	}
+	play := func(want string) *core.PlaySession {
+		t.Helper()
+		ps, err := h.m.Prepare(t.Context(), owner, movieKey, defaultCaps("tv"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := ps.Resolution.Release.ID; got != want {
+			t.Fatalf("plays %s, want %s", got, want)
+		}
+		return ps
+	}
+	stop := func(ps *core.PlaySession) {
+		h.m.waitResumeSaves()
+		h.m.Stop(ps.ID)
+		h.state.setStatus(owner.ID, core.WatchStatus{Key: movieKey, ViewOffset: time.Hour, Duration: length})
+	}
+	stop(play("net"))
+
+	ps := play("local:1")
+	h.m.SetDecision(ps.ID, core.Decision{Kind: core.DecisionDirectPlay, AudioStream: 1})
+	local.setFail(50_000, 60_000, core.ErrSourceUnavailable)
+	_, _, _ = get(t, directPlayServer(t, h.m, ps.ID).URL, nil)
+	if after, _ := h.m.Session(ps.ID); after.Resolution.Release.ID != "net" {
+		t.Fatalf("plays %s after the file broke, want the copy", after.Resolution.Release.ID)
+	}
+	stop(ps)
+
+	stop(play("net"))
+	h.clock.Advance(stalePreferTTL + time.Minute)
+	play("local:1")
 }

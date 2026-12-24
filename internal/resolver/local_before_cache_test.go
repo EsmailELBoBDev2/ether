@@ -93,6 +93,11 @@ func TestLocalFileBeatsACachedCopy(t *testing.T) {
 					if want := guid[:5] == "local" && !tc.unfit; (own != nil) != want || own != nil && own.Release.ID != local.ID {
 						t.Errorf("own file %+v, want one: %v", own, want)
 					}
+					broken := req
+					broken.Exclude = []string{local.ID}
+					if own := s.ResolveOwnFile(play, broken); own != nil {
+						t.Errorf("a file that broke comes again: %s", own.Release.ID)
+					}
 					byHand := req
 					byHand.Prefer = remote.ID
 					if own := s.ResolveOwnFile(play, byHand); own != nil {

@@ -3815,6 +3815,10 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 			ttl = slowSourceTTL
 		}
 		m.noteStaleReleaseFor(s.ident.key, cur.releaseID(), s.title, "", fo.reason, ttl)
+	} else if sourceErr != nil && !fo.encoder && !fo.ownerBlocked && cur.res != nil && cur.res.Release.OwnLocalFile() {
+		// A file that opens but breaks in the film would be the first choice
+		// again at the next Play, and break at the same place.
+		m.noteStaleRelease(s.ident.key, cur.releaseID(), s.title, "", fo.reason)
 	}
 	if cur.res != nil {
 		s.setAlternateMeta(cur.res)

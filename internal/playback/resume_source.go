@@ -64,7 +64,9 @@ func (m *Manager) ownFileToResume(ctx context.Context, s *session) *core.Resolut
 		return nil
 	}
 	u := m.effectiveResolveUser(ctx, s.user)
-	file := own.ResolveOwnFile(ctx, core.ResolveRequest{Title: s.title, Client: s.caps, User: &u, Prefer: s.prefer})
+	// A file that opens but broke in the film stays out as long as elsewhere.
+	req, _, _ := m.sourceSelectionExclusions(ctx, core.ResolveRequest{Title: s.title, Client: s.caps, User: &u, Prefer: s.prefer}, s.ident.key, "")
+	file := own.ResolveOwnFile(ctx, req)
 	if file == nil {
 		return nil
 	}

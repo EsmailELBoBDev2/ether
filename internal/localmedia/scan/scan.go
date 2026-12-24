@@ -128,6 +128,7 @@ type IndexedSource interface {
 	NextDirectory(context.Context, string) (string, bool, error)
 	Record(context.Context, string) (IndexedFile, error)
 	Unique(context.Context, string) (bool, error)
+	OnDisk(context.Context, string) (bool, error)
 }
 
 type IndexedFile struct {
@@ -272,6 +273,8 @@ type Summary struct {
 	SkippedLinks        []string
 	BrokenLinkCount     int
 	RejectedLinkTargets []string
+	Unlisted            int64 // videos the folder manager doesn't list
+	FirstUnlisted       string
 	Incomplete          bool // an I/O error prevented a complete walk
 	linksFollowed       int  // links resolved to their destination in a listing
 }
@@ -307,6 +310,8 @@ type Scanner struct {
 	IndexedFiles  func(context.Context, Root) map[string]IndexedFile
 	IndexedOnly   func(context.Context) bool
 	IndexedSource func(context.Context) IndexedSource
+	// Managed reports a full walk of a folder whose manager supplied IndexedSource.
+	Managed func(context.Context) bool
 
 	// readDirFn is overridden in tests to inject mid-walk ReadDir errors.
 	readDirFn func(abs string) ([]os.DirEntry, error)
@@ -465,6 +470,7 @@ type scanRun struct {
 	indexedDirs   map[string]map[string]IndexedFile
 	indexedKeys   map[string]int
 	indexedSource IndexedSource
+	managed       bool // a full walk of a folder that has a manager
 }
 
 func (s *Scanner) scan(ctx context.Context, root Root, onlyDir, onlyDiskRel string, targeted, force bool) (Summary, error) {
@@ -552,11 +558,22 @@ func (s *Scanner) scan(ctx context.Context, root Root, onlyDir, onlyDiskRel stri
 		}
 	}
 
-	if s.IndexedOnly != nil && s.IndexedOnly(ctx) {
+	run.managed = s.Managed != nil && s.Managed(ctx)
+	if run.managed || s.IndexedOnly != nil && s.IndexedOnly(ctx) {
 		if err := run.reconcileIndexedFolders(ctx, onlyDir); err != nil {
 			return run.sum, err
 		}
-		return run.finish(ctx)
+		if !run.managed {
+			return run.finish(ctx)
+		}
+		if run.offline {
+			return run.sum, nil
+		}
+		// The walk below reads what is stored now, and only adds the files
+		// that the manager doesn't list.
+		if err := run.settleMoves(ctx); err != nil {
+			return run.sum, err
+		}
 	}
 
 	startRel, startDiskRel, startAbs := onlyDir, onlyDiskRel, root.Path
@@ -833,12 +850,7 @@ func (run *scanRun) finish(ctx context.Context) (Summary, error) {
 			return run.sum, nil
 		}
 	}
-	for _, c := range run.moves.drain() {
-		if err := run.emitUnpaired(ctx, c); err != nil {
-			return run.sum, err
-		}
-	}
-	if err := run.flush(ctx); err != nil {
+	if err := run.settleMoves(ctx); err != nil {
 		return run.sum, err
 	}
 	run.sum.Status.Online = true
@@ -846,6 +858,15 @@ func (run *scanRun) finish(ctx context.Context) (Summary, error) {
 		return run.sum, err
 	}
 	return run.sum, nil
+}
+
+func (run *scanRun) settleMoves(ctx context.Context) error {
+	for _, c := range run.moves.drain() {
+		if err := run.emitUnpaired(ctx, c); err != nil {
+			return err
+		}
+	}
+	return run.flush(ctx)
 }
 
 func (run *scanRun) emit(ctx context.Context, c Change) error {
@@ -875,6 +896,11 @@ func (run *scanRun) emitMissingTree(ctx context.Context, rel string) error {
 		return err
 	}
 	for _, f := range files {
+		if listed, err := run.listed(ctx, f); err != nil {
+			return err
+		} else if listed {
+			continue
+		}
 		if err := run.movesMissing(ctx, f); err != nil {
 			return err
 		}

@@ -66,6 +66,9 @@ type RunnerOptions struct {
 	ArrMedia        func([]byte, bool) (identify.ArrInfo, error)
 	ArrForScan      func(ctx context.Context, root Root, skipLink func(rel, target string, err error)) (map[string]identify.ArrInfo, error)
 	ArrManagesRoot  func(context.Context, Root) bool
+	// QuietTime reports the hours for work that reads whole folders. Nil
+	// means any time.
+	QuietTime func() bool
 	// ArrForPreview can restrict filesystem lookups to the sampled files.
 	ArrForPreview func(ctx context.Context, root Root, entries []Entry) (map[string]identify.ArrInfo, error)
 	// ResolveNFO supplies a catalogue ID for a match whose NFO only
@@ -164,6 +167,7 @@ type scanRunState struct {
 	verifiedNetwork  bool
 	deferMediaProbe  bool
 	arrManagesRoot   bool
+	fullWalk         bool // of an Arr's folder: also what the Arr doesn't list
 	explicitIdentify bool
 	progress         ScanProgress // guarded by Runner.mu
 	ctx              context.Context
@@ -243,7 +247,11 @@ func NewRunner(svc *Service, opts RunnerOptions) *Runner {
 		},
 		IndexedOnly: func(ctx context.Context) bool {
 			run, _ := ctx.Value(scanEpochKey{}).(*scanRunState)
-			return run != nil && run.arrManagesRoot
+			return run != nil && run.arrManagesRoot && !run.fullWalk
+		},
+		Managed: func(ctx context.Context) bool {
+			run, _ := ctx.Value(scanEpochKey{}).(*scanRunState)
+			return run != nil && run.fullWalk && run.arrIndex != nil
 		},
 		IndexedSource: func(ctx context.Context) scan.IndexedSource {
 			if run, _ := ctx.Value(scanEpochKey{}).(*scanRunState); run != nil && run.arrIndex != nil {
@@ -1110,9 +1118,19 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 	r.mu.Unlock()
 	// Fingerprints from an earlier path still describe the stored rows.
 	rebound := mode != modeTargeted && root.generation != 0 && root.LastScanFinished.IsZero()
+	if rs.arrManagesRoot {
+		due := false
+		if mode == modeFull && !retryFailed && !rebound {
+			if due, err = r.fullWalkDue(ctx, root, fullWalkAfterStart); err != nil {
+				return ScanSummary{}, err
+			}
+		}
+		asked, _ := ctx.Value(fullWalkKey{}).(bool)
+		rs.fullWalk = retryFailed || recoverWatch || rebound || due || asked
+	}
 	var sum scan.Summary
 	switch {
-	case retryFailed || recoverWatch || rebound || cleanupDue:
+	case retryFailed || recoverWatch || rebound || cleanupDue || rs.fullWalk && mode == modeFull:
 		sum, err = r.scanner.RescanTree(ctx, rootID, dirRel)
 	case mode == modeTargeted:
 		sum, err = r.scanner.Rescan(ctx, rootID, dirRel)
@@ -1121,12 +1139,17 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 	default:
 		sum, err = r.scanner.ScanRoot(ctx, rootID)
 	}
+	if sum.Unlisted > 0 {
+		r.log.InfoContext(ctx, "local folders hold files that Radarr or Sonarr doesn't list", "root", rootID, "files", sum.Unlisted, "first", sum.FirstUnlisted)
+	}
 	if len(sum.Recheck) > 0 {
 		r.log.InfoContext(ctx, "local files held back, they are still being written", "root", rootID, "files", len(sum.Recheck), "first", sum.Recheck[0].RelPath)
 	}
-	sum.SkippedLinks = append(sum.SkippedLinks, arrSkipped.SkippedLinks...)
-	sum.RejectedLinkTargets = append(sum.RejectedLinkTargets, arrSkipped.RejectedLinkTargets...)
-	sum.BrokenLinkCount += arrSkipped.BrokenLinkCount
+	if !rs.fullWalk { // a walk meets the Arr's links itself
+		sum.SkippedLinks = append(sum.SkippedLinks, arrSkipped.SkippedLinks...)
+		sum.RejectedLinkTargets = append(sum.RejectedLinkTargets, arrSkipped.RejectedLinkTargets...)
+		sum.BrokenLinkCount += arrSkipped.BrokenLinkCount
+	}
 	out := ScanSummary{Status: scanStatusToLocal(sum.Status), FilesSeen: sum.FilesSeen, Changes: sum.Changes}
 	if err != nil {
 		return out, err
@@ -1143,7 +1166,7 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 	// A subtree scan cannot replace the counts for the entire folder.
 	if dirRel == "" {
 		skipped := r.svc.summarizeSkippedLinks(sum)
-		if rs.arrManagesRoot && rs.arrIndex != nil {
+		if rs.arrManagesRoot && rs.arrIndex != nil && !rs.fullWalk {
 			skipped, err = r.svc.summarizeArrSkippedLinks(ctx, rs.arrIndex)
 			if err != nil {
 				return out, err
@@ -1202,6 +1225,12 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 	} else if err := r.svc.markScanFinished(ctx, root.ID, complete); err != nil {
 		return out, err
 	}
+	if rs.fullWalk && dirRel == "" && ctx.Err() == nil {
+		// Also when a folder or a link could not be read: it can stay that way.
+		if err := r.svc.markFullWalk(ctx, root.ID); err != nil {
+			return out, err
+		}
+	}
 	if complete && ierr == nil && ctx.Err() == nil && rs.arrManagesRoot && arrRevision.Mappings != "" && rs.arrIndex != nil && len(sum.Pending) == 0 {
 		life.clearArrCheckpoint()
 		life.arrCheckpoint, life.arrRevision = rs.arrIndex, arrRevision
@@ -1245,6 +1274,34 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 	return out, nil
 }
 
+// fullWalkKey asks a scan to look beyond the files that an Arr lists: the daily
+// walk, and the second look at files that were still being written.
+type fullWalkKey struct{}
+
+// Quick scans of a folder that Radarr or Sonarr manages only look at the files
+// they list. A full walk finds what they don't: a film put there by hand, and
+// one Ether knew before that was changed or deleted. It runs when the owner
+// presses Scan, once a day in the quiet hours, and after a start if the last
+// one is more than a day old.
+const (
+	fullWalkAfterStart = 24 * time.Hour
+	fullWalkDaily      = 20 * time.Hour // the quiet hours open at the same time every day
+)
+
+func (r *Runner) fullWalkDue(ctx context.Context, root Root, every time.Duration) (bool, error) {
+	last, err := r.svc.lastFullWalk(ctx, root.ID)
+	return err == nil && r.now().Sub(last) >= every, err
+}
+
+// dailyWalkDue reports a managed folder whose full walk is due now.
+func (r *Runner) dailyWalkDue(ctx context.Context, root Root) bool {
+	if r.opts.ArrManagesRoot == nil || r.opts.QuietTime != nil && !r.opts.QuietTime() {
+		return false
+	}
+	due, err := r.fullWalkDue(ctx, root, fullWalkDaily)
+	return err == nil && due && r.opts.ArrManagesRoot(ctx, root)
+}
+
 // recheckPending schedules one targeted rescan for files that were
 // still being copied, once they have had time to settle.
 func (r *Runner) recheckPending(rootID string, pending []scan.Entry) {
@@ -1272,6 +1329,7 @@ func (r *Runner) recheckPending(rootID string, pending []scan.Entry) {
 			return
 		case <-timer.C:
 		}
+		ctx := context.WithValue(ctx, fullWalkKey{}, true)
 		for dir := range dirs {
 			if _, err := r.run(ctx, rootID, dir, modeTargeted, false); err != nil && ctx.Err() == nil {
 				r.log.Debug("settle recheck failed", "root", rootID, "dir", dir, "err", err)
@@ -1818,7 +1876,7 @@ func (r *Runner) probeChanged(ctx context.Context, root Root, retryFailed bool, 
 		close(run.probeDone)
 		r.mu.Unlock()
 	}()
-	pass := backgroundProbe{commitLock: r.svc.rootLock(root.ID), retryFailed: retryFailed, retryDir: retryDir, arrOnly: run.arrManagesRoot || run.deferMediaProbe}
+	pass := backgroundProbe{commitLock: r.svc.rootLock(root.ID), retryFailed: retryFailed, retryDir: retryDir, arrOnly: run.arrManagesRoot && !run.fullWalk || run.deferMediaProbe}
 	var done, total int
 	links := sync.OnceValue(func() scan.LinkResolver { return r.svc.linkResolver(ctx, root) })
 	var after int64
@@ -2559,6 +2617,13 @@ func (r *Runner) pollOnceAll(ctx context.Context) {
 			if err != nil || !due {
 				continue
 			}
+		}
+		if r.dailyWalkDue(ctx, root) {
+			walk := context.WithValue(ctx, fullWalkKey{}, true)
+			if _, err := r.run(walk, id, "", modeFull, false); err != nil && ctx.Err() == nil {
+				r.log.Warn("local folders daily walk failed", "root", id, "err", err)
+			}
+			continue
 		}
 		if _, err := r.PollOnce(ctx, id); err != nil && ctx.Err() == nil {
 			r.log.Debug("local folders poll failed", "root", id, "err", err)

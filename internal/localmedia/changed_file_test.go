@@ -2,6 +2,7 @@ package localmedia_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -33,6 +34,9 @@ type changedFile struct {
 	size    int64 // Radarr's; 0 when it no longer lists the film
 	codec   string
 	managed bool
+	as      string        // another name Radarr's path has in this folder
+	quiet   bool          // whether it is the server's quiet time
+	ended   chan struct{} // a scan has ended
 	log     bytes.Buffer
 }
 
@@ -41,10 +45,10 @@ func changedFacts(codec string) core.MediaInfo {
 }
 
 func newChangedFile(t *testing.T, managed bool) *changedFile {
-	f := &changedFile{T: t, db: store.OpenTest(t), now: time.Now().Truncate(time.Second), managed: managed, codec: "h264"}
+	f := &changedFile{T: t, db: store.OpenTest(t), now: time.Now().Truncate(time.Second), managed: managed, codec: "h264", quiet: true, ended: make(chan struct{}, 16)}
 	dir := t.TempDir()
 	var err error
-	if f.svc, err = localmedia.New(f.db, localmedia.Options{}); err != nil {
+	if f.svc, err = localmedia.New(f.db, localmedia.Options{Now: func() time.Time { return f.now }}); err != nil {
 		t.Fatal(err)
 	}
 	if f.root, err = f.svc.CreateRoot(t.Context(), 7, dir); err != nil {
@@ -62,6 +66,8 @@ func newChangedFile(t *testing.T, managed bool) *changedFile {
 func (f *changedFile) start() {
 	f.runner = localmedia.NewRunner(f.svc, localmedia.RunnerOptions{
 		Clock: func() time.Time { return f.now }, SettleAge: 30 * time.Second, Logger: slog.New(slog.NewTextHandler(&f.log, nil)),
+		QuietTime:      func() bool { return f.quiet },
+		OnScanFinished: func(context.Context, localmedia.Root) { f.ended <- struct{}{} },
 		ArrManagesRoot: func(context.Context, localmedia.Root) bool { return f.managed },
 		ArrScanIndex: func(_ context.Context, _ localmedia.Root, _ func(string, string, error), w localmedia.ArrScanWriter) error {
 			if _, err := w.Title("radarr", 1, 1); err != nil || f.size == 0 {
@@ -72,7 +78,7 @@ func (f *changedFile) start() {
 			if err != nil {
 				return err
 			}
-			return w.Add(changedFilm, localmedia.ArrScanRow{Payload: payload, IndexedFile: scan.IndexedFile{
+			return w.Add(cmp.Or(f.as, changedFilm), localmedia.ArrScanRow{Payload: payload, IndexedFile: scan.IndexedFile{
 				IndexKey: "radarr/1", IndexRevision: "size " + strconv.FormatInt(f.size, 10), IndexedSize: f.size, DiskRelPath: changedFilm}})
 		},
 		ArrMedia: func(payload []byte, _ bool) (info identify.ArrInfo, err error) {
@@ -107,6 +113,7 @@ func (f *changedFile) write(content string, age time.Duration) {
 
 func (f *changedFile) scan() {
 	f.Helper()
+	defer func() { <-f.ended }()
 	if _, err := f.runner.ScanRoot(f.Context(), strconv.FormatInt(f.root.ID, 10)); err != nil {
 		f.Fatal(err)
 	}

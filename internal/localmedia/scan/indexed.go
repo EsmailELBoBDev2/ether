@@ -3,6 +3,7 @@ package scan
 import (
 	"context"
 	"maps"
+	"os"
 	"path"
 	"path/filepath"
 	"slices"
@@ -29,6 +30,32 @@ func (run *scanRun) reconcileIndexedFolders(ctx context.Context, onlyDir string)
 		}
 	}
 	return nil
+}
+
+// listed reports a file in a folder that is gone while its manager still lists
+// it there. Quick scans show such a file as unreadable, and so does a walk.
+func (run *scanRun) listed(ctx context.Context, e Entry) (bool, error) {
+	if !run.managed || e.IndexRevision == "" {
+		return false, nil
+	}
+	file, err := run.indexedSource.Record(ctx, e.RelPath)
+	return file.IndexRevision != "", err
+}
+
+// unlisted counts a video that the folder manager doesn't list. It reports
+// false for one the manager lists under another name.
+func (run *scanRun) unlisted(ctx context.Context, rel, diskRel string, kind Kind) (bool, error) {
+	if !run.managed || kind != Video && kind != Disc && kind != Strm {
+		return true, nil
+	}
+	if other, err := run.indexedSource.OnDisk(ctx, diskRel); err != nil || other {
+		return false, err
+	}
+	run.sum.Unlisted++
+	if run.sum.FirstUnlisted == "" {
+		run.sum.FirstUnlisted = rel
+	}
+	return true, nil
 }
 
 type nextIndexedDirState interface {
@@ -188,6 +215,17 @@ func (run *scanRun) reconcileIndexedEntries(ctx context.Context, dir string, pri
 	}
 	for _, entry := range prior {
 		if !seen[entry.RelPath] && entry.IndexRevision != "" {
+			if run.managed {
+				// The manager dropped it. The walk meets the file if it is still there.
+				disk := entryDiskPath(entry)
+				renamed, err := run.indexedSource.OnDisk(ctx, disk)
+				if err != nil {
+					return err
+				}
+				if _, err := os.Lstat(filepath.Join(run.root.Path, filepath.FromSlash(disk))); err == nil && !renamed {
+					continue
+				}
+			}
 			missing = append(missing, entry)
 		}
 	}

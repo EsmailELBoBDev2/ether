@@ -106,6 +106,10 @@ func (run *scanRun) listAndDiff(ctx context.Context, rel, diskRel, abs string, d
 		childRel := joinRel(rel, normName(name))
 		childDiskRel := joinRel(diskRel, name)
 		childAbs := filepath.Join(abs, name)
+		if _, ok := indexed[childRel]; ok && run.managed {
+			seen[childRel] = true // already compared with the manager's list
+			continue
+		}
 		isDir := de.IsDir()
 		var linkTarget string
 		if IsLink(de.Type()) {
@@ -181,6 +185,11 @@ func (run *scanRun) listAndDiff(ctx context.Context, rel, diskRel, abs string, d
 		if linkTarget != "" {
 			childAbs = linkTarget
 		}
+		if own, err := run.unlisted(ctx, childRel, childDiskRel, kind); err != nil {
+			return nil, err
+		} else if !own {
+			continue
+		}
 		e, serr := run.entryFor(childRel, childDiskRel, childAbs, kind)
 		if serr != nil {
 			dirIncomplete = true
@@ -201,6 +210,9 @@ func (run *scanRun) listAndDiff(ctx context.Context, rel, diskRel, abs string, d
 		}
 	}
 	for rel, file := range indexed {
+		if run.managed {
+			seen[rel] = true
+		}
 		if seen[rel] || ign.ignored(rel, false) {
 			continue
 		}

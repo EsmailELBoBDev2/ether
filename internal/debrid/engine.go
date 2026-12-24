@@ -406,6 +406,32 @@ func (e *Engine) tuning() (maxRunBlocks int64, conns int, fixedAhead int64) {
 	return maxRunBlocks, conns, fixedAhead
 }
 
+// isStored reports a film that lies on the disk as a whole. It needs nothing from
+// its provider, so a pause there does not keep it from playing.
+func (e *Engine) isStored(releaseID string, p Payload) bool {
+	disk, ok := e.cache.(core.SegmentPresence)
+	size := p.streamSize()
+	if !ok || size <= 0 {
+		return false
+	}
+	if releaseID == "" {
+		releaseID = healthKey(p)
+	}
+	for idx := range (size + e.block - 1) / e.block {
+		if !disk.Has(releaseID, int(idx)) {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Service) isStored(p Payload) bool {
+	s.mediaPausedMu.RLock()
+	e := s.mediaEngine
+	s.mediaPausedMu.RUnlock()
+	return e != nil && e.isStored(p.ReleaseID, p)
+}
+
 // Open implements core.Engine. With a fresh link already known (the usual
 // case after a detail-page prewarm) it makes no provider API call and no
 // request: the first read is served from the cache or one range GET.
@@ -423,7 +449,7 @@ func (e *Engine) Open(ctx context.Context, releaseID string, payload []byte) (co
 		addFrom:  ctx,
 	}
 	p, _ := f.payload()
-	if err := e.checkMediaPause(p.Provider, p.URL); err != nil {
+	if err := e.checkMediaPause(p.Provider, p.URL); err != nil && !e.isStored(f.id, p) {
 		e.releaseFile(f)
 		return nil, err
 	}
@@ -787,7 +813,7 @@ func (e *Engine) acquireFile(ctx context.Context, releaseID string, payload []by
 	}
 	if e.svc != nil && p.Provider != "" {
 		if account := e.svc.entryByID(p.Provider); account != nil && account.api != nil {
-			if err := account.api.cooldown(); err != nil {
+			if err := account.api.cooldown(); err != nil && !e.isStored(releaseID, p) {
 				account.api.throttleImpact(ctx, err)
 				return nil, fmt.Errorf("%w: %w: %w", err, core.ErrSourceUnavailable, ErrRateLimited)
 			}

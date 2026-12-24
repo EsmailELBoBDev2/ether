@@ -35,7 +35,9 @@ func TestDirectPlaySwitchKeepsPictureAndLanguage(t *testing.T) {
 		{name: "the app reads the header again", copies: []string{"DUAL"}, reported: 20 * time.Second, from: 1, want: "DUAL", at: 20 * time.Second, language: "fr"},
 		{name: "a jump back the app has not reported", copies: []string{"DUAL"}, reported: 58 * time.Second, from: 45 * second, want: "DUAL", at: 45 * time.Second, language: "fr"},
 		{name: "resumed, first report not kept", copies: []string{"DUAL"}, start: 45 * second, reported: 0, playedOn: 3 * time.Second, want: "DUAL", at: 49 * time.Second, language: "fr"},
-		{name: "no report", copies: []string{"DUAL"}, reported: -1, want: "DUAL", at: 60 * time.Second, language: "fr"},
+		{name: "resumed, no report yet", copies: []string{"DUAL"}, start: 45 * second, reported: -1, playedOn: 3 * time.Second, want: "DUAL", at: 48 * time.Second, language: "fr"},
+		{name: "an app that never reports", copies: []string{"DUAL"}, reported: -1, playedOn: 40 * time.Second, want: "DUAL", at: 40 * time.Second, language: "fr"},
+		{name: "an app that never reports, paused", copies: []string{"DUAL"}, reported: -1, playedOn: time.Hour, want: "DUAL", at: 60 * time.Second, language: "fr"},
 		{name: "first copy has another language", copies: []string{"ENG", "DUAL"}, reported: 20 * time.Second, want: "DUAL", at: 20 * time.Second, language: "fr"},
 		{name: "no copy has the language", copies: []string{"ENG", "ENG2"}, reported: 20 * time.Second, want: "ENG", at: 20 * time.Second, language: "en"},
 	} {
@@ -77,6 +79,9 @@ func TestDirectPlaySwitchKeepsPictureAndLanguage(t *testing.T) {
 				if c.from != 0 {
 					h.clock.Advance(time.Millisecond)
 				}
+			}
+			if c.reported < 0 {
+				h.clock.Advance(c.playedOn)
 			}
 			if c.from == 0 {
 				c.from = c.start + 5*second

@@ -32,17 +32,21 @@ func (s *session) noteDirectRead(from, to, size int64, now time.Time) {
 // directPlayhead is where the viewer is when the source fails at failedAt:
 // the player's last report, or the start of a seek it has not reported yet,
 // and up to viewerReportGap more while it plays. The picture is never ahead
-// of the failed read. Without any report only that read is known.
+// of the failed read. Without any report the picture runs since the player
+// began to read there.
 func (s *session) directPlayhead(g *generation, failedAt time.Duration, now time.Time) time.Duration {
 	s.mu.Lock()
 	since, at, playing, read := s.viewerAt, s.viewerPosition, s.viewerState == "playing", s.directRead
 	s.mu.Unlock()
-	if since.IsZero() {
-		return failedAt
-	}
 	// Players also go back to the header at the start of a file and to the
 	// index at its end. That moves no picture.
 	size := g.src.Size()
+	if since.IsZero() {
+		if read.since.IsZero() || read.from >= size-size/100 {
+			return failedAt
+		}
+		return min(g.timeMapSnapshot().TimeAt(read.from)+max(0, now.Sub(read.since)), failedAt)
+	}
 	seek := read.since.After(since) && read.from > size/100 && read.from < size-size/100
 	// Zero is also what is kept of a report that could not be true yet. A
 	// player that resumed in the middle started to read there.

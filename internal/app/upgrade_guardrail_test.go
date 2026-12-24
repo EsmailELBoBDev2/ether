@@ -143,6 +143,7 @@ var upgradeCodedReviewed = map[store.Dialect]map[string]string{
 		"localmedia_plex_parts/4":           "creates an empty queue table, reads whether one trigger exists (sqlite_schema), and drops and creates two triggers",
 		"network_index/3":                   "creates an empty queue table, and drops and creates triggers",
 		"pluginitems/88":                    "adds a column to plugin_kinds",
+		"viewer_policy/16":                  "drops triggers",
 	},
 	store.Postgres: {
 		"arr_library_sources/1":           "reads the Arr connections and the libraries they fill",
@@ -154,6 +155,7 @@ var upgradeCodedReviewed = map[store.Dialect]map[string]string{
 		"localmedia_plex_parts/3":         "reads whether one trigger function exists (to_regprocedure), and replaces it",
 		"pluginitems/86":                  "adds a column with a constant default and empties a table this upgrade created",
 		"pluginitems/88":                  "adds a column to plugin_kinds",
+		"viewer_policy/16":                "drops triggers",
 	},
 }
 

@@ -801,7 +801,7 @@ const decodeFailurePrefix = "hardware decode/download probe failed: "
 
 func (c *decodeProbeCache) probe(ctx context.Context, k decodeKey) (bool, string) {
 	enc, pixel, profile := decodeSample(k)
-	if k.accel == AccelVAAPI && enc == "libaom-av1" && !c.encoders[enc] {
+	if enc == "libaom-av1" && !c.encoders[enc] { // Ether's own ffmpeg has only the other
 		enc = "libsvtav1"
 	}
 	if enc == "" || !c.encoders[enc] {

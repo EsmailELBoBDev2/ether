@@ -737,6 +737,24 @@ func TestHardwareCacheCodecObservationDoesNotQueuePlaybackProbes(t *testing.T) {
 	}
 }
 
+// Ether's own ffmpeg writes the AV1 sample with libsvtav1, as it has no libaom-av1.
+func TestAV1DecodeCheckWithEthersFFmpeg(t *testing.T) {
+	for _, accel := range []string{AccelVAAPI, AccelQSV, AccelNVENC, AccelVideoToolbox} {
+		fr := newFakeRunner()
+		c := newDecodeProbeCache(fr, "ffmpeg", "ffprobe", t.TempDir(), map[string]bool{"libsvtav1": true})
+		t.Cleanup(c.close)
+		k := c.key(core.HWAccel{Name: accel}, &core.StreamInfo{Codec: "av1", Profile: "main", PixelFormat: "yuv420p", BitDepth: 8})
+		_, reason := c.probe(t.Context(), k)
+		if len(fr.runCalls) == 0 || argValue(fr.runCalls[0], "-c:v") != "libsvtav1" {
+			t.Errorf("%s: no sample was made: %s", accel, reason)
+		}
+		// An answer from before, when there was no sample, counts no more.
+		if without := capabilityStoreKey(c.node, c.deviceIdentity, k); c.storeKey(k) == without {
+			t.Errorf("%s: the stored answer has the old name", accel)
+		}
+	}
+}
+
 func TestHardwareCacheDolbyVisionUsesDistinctVerifiedSamples(t *testing.T) {
 	c := &decodeProbeCache{nonblocking: true}
 	hw := core.HWAccel{Name: AccelVAAPI}

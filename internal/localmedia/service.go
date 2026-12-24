@@ -653,6 +653,14 @@ func (s *Service) ApplyRootStatus(ctx context.Context, st RootStatus) error {
 	return err
 }
 
+// HasFolders reports whether any library has a folder on this server, reachable
+// or not.
+func (s *Service) HasFolders(ctx context.Context) bool {
+	var found bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM local_roots r WHERE `+activeRootSQL+`)`).Scan(&found)
+	return err == nil && found
+}
+
 func (s *Service) Close() { s.onlineRoots.Close() }
 
 func (s *Service) notifyAvailabilityChanged(id core.LibraryID) {

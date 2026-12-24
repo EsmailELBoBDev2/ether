@@ -185,7 +185,21 @@ export function usenetProblem(state: unknown, lastError?: unknown): string | nul
   return t("Could not connect to this provider. Check the host and port.");
 }
 
-export function usenetHealth(v: unknown, debrid?: unknown, indexers?: unknown): HealthItem {
+/** The server plays folders of the owner's or Live TV and needs no account. */
+export function hasOwnMedia(v: unknown): boolean {
+  return isPlainObject(v) && (v.folders === true || v.liveTV === true);
+}
+
+function noneEnabled(rows: unknown): boolean {
+  return !Array.isArray(rows) || !rows.some((row) => isPlainObject(row) && row.enabled !== false);
+}
+
+export function usenetHealth(
+  v: unknown,
+  debrid?: unknown,
+  indexers?: unknown,
+  own?: unknown,
+): HealthItem {
   const base = {
     id: "usenet" as const,
     label: "Usenet",
@@ -196,6 +210,15 @@ export function usenetHealth(v: unknown, debrid?: unknown, indexers?: unknown): 
   if (!Array.isArray(v))
     return { ...base, level: "unknown", summary: t("Not reported"), details: [] };
   const providers = v.filter(isPlainObject);
+  if (providers.length === 0 && !debridOn(debrid) && hasOwnMedia(own) && noneEnabled(indexers))
+    return {
+      ...base,
+      label: t("Sources"),
+      href: "/sources",
+      level: "off",
+      summary: t("No debrid account or Usenet provider yet"),
+      details: [],
+    };
   if (providers.length === 0)
     return debridOn(debrid)
       ? { ...base, level: "off", summary: t("Not used · streaming through debrid"), details: [] }
@@ -351,7 +374,12 @@ function debridOn(v: unknown): boolean {
  * section it also warns when debrid is on but no enabled indexer returns
  * torrents: every play would then fail with nothing to stream.
  */
-export function indexersHealth(v: unknown, debrid?: unknown, now = new Date()): HealthItem {
+export function indexersHealth(
+  v: unknown,
+  debrid?: unknown,
+  now = new Date(),
+  unneeded = false,
+): HealthItem {
   const base = {
     id: "indexers" as const,
     label: t("Indexers"),
@@ -362,6 +390,8 @@ export function indexersHealth(v: unknown, debrid?: unknown, now = new Date()): 
   if (!Array.isArray(v))
     return { ...base, level: "unknown", summary: t("Not reported"), details: [] };
   const rows = v.filter(isPlainObject);
+  if (rows.length === 0 && unneeded)
+    return { ...base, level: "off", summary: t("No indexers configured"), details: [] };
   if (rows.length === 0)
     return toSetUp({ ...base, level: "error", summary: t("No indexers configured"), details: [] });
   const enabled = rows.filter((r) => r.enabled !== false);
@@ -1420,8 +1450,13 @@ export function computeHealth(
   const s = sections ?? {};
   const plexOn = opts?.plexEnabled !== false;
   const items: HealthItem[] = [
-    usenetHealth(s.providers, s.debrid, s.indexers),
-    indexersHealth(s.indexers, s.debrid, now),
+    usenetHealth(s.providers, s.debrid, s.indexers, s["own-media"]),
+    indexersHealth(
+      s.indexers,
+      s.debrid,
+      now,
+      hasOwnMedia(s["own-media"]) && noneEnabled(s.providers) && !debridOn(s.debrid),
+    ),
     cacheHealth(s.cache),
     catalogHealth(s.catalog, now),
     databaseHealth(s.database, now),

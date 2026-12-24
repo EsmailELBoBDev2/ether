@@ -436,6 +436,12 @@ describe("health", () => {
     const filling = catalogHealth({ movies: 2867, shows: 2991 }, now);
     expect(filling).toMatchObject({ level: "ok", summary: "2,867 movies · 2,991 shows browsable" });
     expect(filling.setupGap).toBeUndefined();
+    // Folders of the owner's and Live TV need no account and no indexer.
+    const own = { folders: true, liveTV: false };
+    expect(usenetHealth([], null, [])).toMatchObject({ setupGap: true });
+    expect(usenetHealth([], null, [], own)).toMatchObject({ level: "off", label: "Sources" });
+    expect(usenetHealth([], null, [{ indexer: "x" }], own)).toMatchObject({ setupGap: true });
+    expect(indexersHealth([], null, now, true).level).toBe("off");
     expect(
       catalogHealth(
         {

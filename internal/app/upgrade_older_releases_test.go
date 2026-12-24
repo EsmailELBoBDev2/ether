@@ -583,6 +583,10 @@ func openFilesIn(t *testing.T, dir string) (open []string) {
 			open = append(open, filepath.Base(file))
 		}
 	}
+	// The one that only syncs the database file stays (store: syncedFile).
+	if i := slices.Index(open, "ether.db"); i >= 0 {
+		open = slices.Delete(open, i, i+1)
+	}
 	return open
 }
 

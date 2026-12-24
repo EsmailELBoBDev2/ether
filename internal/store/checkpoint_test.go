@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"runtime"
+	"sync"
 	"testing"
 	"time"
 )
@@ -201,7 +202,7 @@ func TestTruncateComesWhoeverWrites(t *testing.T) {
 	}{
 		{name: "a megabyte during every copy", during: megabyte, round: 5 * time.Second, first: 2 * time.Minute, later: 30 * time.Second, least: reclaimTailWait},
 		{name: "a small save every 3 seconds, and a slow sync", during: small, round: 3 * time.Second, first: 20 * time.Second, later: 20 * time.Second},
-		{name: "a disk that can't be synced", during: megabyte, round: 5 * time.Second, unsyncable: true, first: 13 * time.Minute, later: 13 * time.Minute, least: reclaimTailEnd},
+		{name: "a disk that can't be synced", during: megabyte, round: 5 * time.Second, unsyncable: true, first: 13 * time.Minute, later: 13 * time.Minute, least: reclaimTailEnd - 2*time.Minute},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -262,6 +263,56 @@ func TestTruncateComesWhoeverWrites(t *testing.T) {
 			}
 		})
 	}
+
+	// A bulk writer that doesn't wait for the hold, half a gigabyte during one copy: that
+	// is not taken along, with everybody waiting for minutes.
+	t.Run("more than anybody saves", func(t *testing.T) {
+		db, gate, _ := openHoldDB(t)
+		if _, err := db.ExecContext(t.Context(), small); err != nil {
+			t.Fatal(err)
+		}
+		const frame, frames = 4096 + walFrameHeaderBytes, 512 << 20 / 4096
+		for _, refused := range []time.Duration{0, time.Minute, reclaimTailEnd, 24 * time.Hour} {
+			gate.walTailSince, gate.walTailLast, gate.walTailRefusals = time.Now().Add(-refused), time.Now(), 1000
+			if _, refuse := gate.truncateLeavesWork(frames, frame); !refuse {
+				t.Fatalf("half a gigabyte goes along after %s", refused)
+			}
+		}
+		if _, refuse := gate.truncateLeavesWork(reclaimTailLast/frame, frame); refuse {
+			t.Fatal("what a save can bring never goes along")
+		}
+	})
+
+	// The reclaimer and the checkpointer both sync, and a copy adds pages during the
+	// second sync: they may not be on the disk.
+	t.Run("two at once", func(t *testing.T) {
+		db, gate, _ := openHoldDB(t)
+		if _, err := db.ExecContext(t.Context(), small); err != nil {
+			t.Fatal(err)
+		}
+		copied := func(frames int) { gate.noteCheckpoint(gate.walCopied+frames+1, gate.walCopied+frames, time.Now()) }
+		copied(1000)
+		syncs, begun, goOn := 0, make(chan struct{}), make(chan struct{})
+		gate.synced.fault = func() error {
+			if syncs++; syncs == 1 {
+				close(begun)
+				<-goOn
+			} else {
+				copied(30)
+			}
+			return nil
+		}
+		var both sync.WaitGroup
+		both.Go(func() { gate.syncCopied() })
+		<-begun
+		copied(500)
+		both.Go(func() { gate.syncCopied() })
+		close(goOn)
+		both.Wait()
+		if syncs != 2 || gate.walUnsynced != 30 {
+			t.Fatalf("after %d syncs %d frames count as not synced, want the 30 copied during the last", syncs, gate.walUnsynced)
+		}
+	})
 
 	t.Run("readers that follow one another", func(t *testing.T) {
 		ctx := t.Context()

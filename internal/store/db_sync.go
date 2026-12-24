@@ -9,17 +9,17 @@ import (
 )
 
 // syncedFile is a second handle on the database file, only to sync it. On Unix closing
-// any handle of a file gives up all locks that this process has on it, SQLite's too, so
-// it stays open as long as the gate exists.
+// any handle of a file gives up all locks that this process has on it, SQLite's too, and
+// not every connection to the file is from a pool that could be counted. So it stays
+// open, one for each database file, until the process ends.
 type syncedFile struct {
 	mu    sync.Mutex
 	file  *os.File
 	fault func() error // a sync that fails, or takes its time, in tests
 }
 
+// sync needs mu.
 func (s *syncedFile) sync(path string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.fault != nil {
 		if err := s.fault(); err != nil {
 			return err
@@ -63,11 +63,18 @@ func (g *writeGate) syncCopied() bool {
 	if g == nil {
 		return false
 	}
-	g.mu.Lock()
-	unsynced, salt := g.walUnsynced, g.walSalt
-	g.mu.Unlock()
 	path, isWAL := strings.CutSuffix(g.walPath(), "-wal")
-	if unsynced == 0 || !isWAL {
+	if !isWAL {
+		return false
+	}
+	// Two may come at once, the reclaimer and the checkpointer: one after the other.
+	g.synced.mu.Lock()
+	defer g.synced.mu.Unlock()
+	g.mu.Lock()
+	unsynced := g.walUnsynced
+	g.walSinceSync = 0
+	g.mu.Unlock()
+	if unsynced == 0 {
 		return false
 	}
 	began := time.Now()
@@ -77,9 +84,8 @@ func (g *writeGate) syncCopied() bool {
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.walSalt == salt {
-		g.walUnsynced = max(0, g.walUnsynced-unsynced)
-	}
+	// What a copy has added meanwhile may have missed this sync.
+	g.walUnsynced = min(g.walUnsynced, g.walSinceSync)
 	if !g.walTailCopy && began.Sub(g.walTailLast) <= reclaimTailPause || g.walTailCopy && began.Sub(g.walTailLast) < time.Second {
 		g.walTailLast = time.Now() // a part of the copy
 	}

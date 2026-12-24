@@ -129,6 +129,7 @@ type writeGate struct {
 	// walSalt tells one beginning of the WAL from the next.
 	// walWritten is the most that a truncate has written under a turn.
 	walCopied, walUnsynced, walTailRefusals int
+	walSinceSync                            int   // the part of walUnsynced copied since the last sync began (syncCopied)
 	walTailCopy                             bool  // a copy has carried the row on since the last attempt
 	walTailAllow                            int64 // what the last truncates have taught (truncatedWAL)
 	walReaderNext                           time.Time

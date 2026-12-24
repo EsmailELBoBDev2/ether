@@ -256,7 +256,7 @@ func (g *writeGate) walSize() (int64, error) {
 func (g *writeGate) truncatedWAL(written int64) {
 	g.mu.Lock()
 	g.walTruncated = true
-	g.walCopied, g.walUnsynced, g.walTailRefusals = 0, 0, 0
+	g.walCopied, g.walUnsynced, g.walSinceSync, g.walTailRefusals = 0, 0, 0, 0
 	g.walWritten = max(g.walWritten, written)
 	if written > 2*maxReclaimTail {
 		g.walTailAllow = min(written/2, reclaimTailMost)

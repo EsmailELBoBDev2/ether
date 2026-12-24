@@ -195,9 +195,10 @@ func (g *writeGate) noteCheckpoint(frames, copied int, began time.Time) {
 		g.walTailLast, g.walTailCopy = time.Now(), true // a copy is no pause, however long the disk needs
 	}
 	if copied >= frames {
-		g.walUnsynced = 0
+		g.walUnsynced, g.walSinceSync = 0, 0
 	} else {
 		g.walUnsynced += added
+		g.walSinceSync += added
 	}
 }
 
@@ -406,14 +407,16 @@ func checkpointLargeWAL(ctx context.Context, db *sql.DB) (walProgress, error) {
 // Whoever writes more than that during every copy must not hold up bulk writers and
 // the steps of an update for good. From reclaimTailWait on, counted from the first
 // refusal in a row, the bound doubles every reclaimTailStep up to reclaimTailMost.
-// There it stays until the row is reclaimTailEnd long; then it doubles on, so that
-// every hold ends. A row ends with a truncate, and when for reclaimTailPause neither a
+// There it stays until the row is reclaimTailEnd long; then it doubles on, up to
+// reclaimTailLast. Nobody who saves writes that much during one copy; a bulk writer
+// that doesn't wait for the hold may, hundreds of megabytes, and taking those along
+// would hold everybody for longer than any hold lasts. A row ends with a truncate, and when for reclaimTailPause neither a
 // copy nor an attempt was made; a tail that grows doesn't begin it anew. Half of what
 // went through is where the next hold begins (walTailAllow), for an update has dozens
 // of them, and forgotten after reclaimQuiet.
 //
 // So the longest turn before reclaimTailEnd is the disk's time for 4 MB of scattered
-// pages: about 7 seconds on a hard disk with 150 accesses a second.
+// pages: about 7 seconds on a hard disk with 150 accesses a second, and 27 after it.
 const (
 	maxReclaimTail   = 256 << 10
 	reclaimTailTries = 5
@@ -421,6 +424,7 @@ const (
 	reclaimTailStep  = 15 * time.Second
 	reclaimTailMost  = 4 << 20
 	reclaimTailEnd   = 10 * time.Minute
+	reclaimTailLast  = 16 << 20
 	reclaimTailPause = 10 * time.Second
 	reclaimQuiet     = 10 * time.Minute
 )
@@ -465,13 +469,19 @@ func (g *writeGate) truncateLeavesWork(tailFrames int, frameBytes int64) (rest i
 	if g.walTailAllow == 0 && refused < reclaimTailWait {
 		return rest, g.walTailRefusals <= reclaimTailTries || rest > maxReclaimTail
 	}
-	return rest, rest > reclaimTailBound(g.walTailAllow, refused)
+	asked := rest
+	if refused >= reclaimTailEnd {
+		// On a disk that can't be synced the count only grows. SQLite's own sync tells
+		// then what is wrong, or that nothing is.
+		asked = int64(tailFrames) * frameBytes
+	}
+	return rest, asked > reclaimTailBound(g.walTailAllow, refused)
 }
 
 // reclaimTailBound is what a truncate may take along when it has given way for refused.
 func reclaimTailBound(allow int64, refused time.Duration) int64 {
 	if refused >= reclaimTailEnd {
-		return reclaimTailMost << min((refused-reclaimTailEnd)/reclaimTailStep, 32)
+		return min(int64(reclaimTailMost)<<min((refused-reclaimTailEnd)/reclaimTailStep, 32), reclaimTailLast)
 	}
 	if allow == 0 {
 		allow, refused = maxReclaimTail, refused-reclaimTailWait

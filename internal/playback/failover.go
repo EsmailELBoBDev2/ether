@@ -3886,7 +3886,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 	if direct {
 		playingAudio = failoverAudioLanguages(oldInfo, deliveryDecision, nil)
 	}
-	if fo.down || direct {
+	if fo.down || fo.hardStall || direct {
 		wantedAudio = failoverAudioLanguages(oldInfo, deliveryDecision, m.effectiveResolveUser(ctx, s.user).AudioLanguages)
 	}
 	current := cur.res.Release
@@ -3899,22 +3899,25 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 			}
 		}
 	}
+	orderByAudio := func(alts []core.Release) []core.Release {
+		ordered := slices.Clone(alts)
+		if len(wantedAudio) > 0 {
+			probeCtx := m.withPreloadedReleaseProbes(ctx, ordered)
+			ranks := make(map[string]int, len(ordered))
+			for _, release := range ordered {
+				info, _ := m.cachedReleaseProbe(probeCtx, release)
+				ranks[release.ID] = failoverAudioRank(release, info, wantedAudio)
+			}
+			sortStableByRank(ordered, func(r core.Release) int { return ranks[r.ID] })
+		}
+		return ordered
+	}
 	orderByPolicy := func(alts []core.Release) []core.Release {
 		if core.SingleOnDemandAddon(alts) != "" {
 			return alts
 		}
 		if fo.down && !fo.hangingFile {
-			ordered := slices.Clone(s.orderFallbackQuality(orderLowerBitrateFirst(alts, current)))
-			if len(wantedAudio) > 0 {
-				probeCtx := m.withPreloadedReleaseProbes(ctx, ordered)
-				ranks := make(map[string]int, len(ordered))
-				for _, release := range ordered {
-					info, _ := m.cachedReleaseProbe(probeCtx, release)
-					ranks[release.ID] = failoverAudioRank(release, info, wantedAudio)
-				}
-				sortStableByRank(ordered, func(r core.Release) int { return ranks[r.ID] })
-			}
-			return ordered
+			return orderByAudio(s.orderFallbackQuality(orderLowerBitrateFirst(alts, current)))
 		}
 		if direct {
 			// Identical-size reposts are worth checking before other
@@ -3935,6 +3938,9 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 				}
 			})
 			return ordered
+		}
+		if fo.hardStall || fo.hangingFile {
+			return orderByAudio(s.orderFallbackQuality(alts))
 		}
 		return s.orderFallbackQuality(alts)
 	}
@@ -4035,6 +4041,20 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		return ok && p.SwapWouldCopyVideo(next.infoSnapshot())
 	}
 	trialAt := at
+	// takeAudio selects a track in a language that the viewer wants.
+	takeAudio := func(next *generation) bool {
+		info := next.infoSnapshot()
+		pos, lang := failoverAudioTrack(info, wantedAudio)
+		if pos < 0 {
+			return false
+		}
+		index := info.Streams[pos].Index
+		next.mu.Lock()
+		next.info.PreferredAudioLanguage = lang
+		next.restartAudioStream = &index
+		next.mu.Unlock()
+		return true
+	}
 	acceptCandidate := func(ctx context.Context, next *generation) error {
 		bps := replacementBps(next, oldInfo.Duration)
 		if fo.hardStall || fo.hangingFile {
@@ -4046,6 +4066,9 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 			rate, err := m.trialReplacementRead(ctx, next, AlignTime(trialAt, oldInfo.Duration, next.infoSnapshot().Duration), bps)
 			if err == nil && rate < bps {
 				err = core.ErrSourceUnavailable
+			}
+			if err == nil {
+				takeAudio(next)
 			}
 			return err
 		}
@@ -4072,14 +4095,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		if bps > budget {
 			return fmt.Errorf("down-failover candidate exceeds %s source budget (candidate %.0f B/s, budget %.0f B/s): %w", origin, bps, budget, core.ErrNotAvailable)
 		}
-		info := next.infoSnapshot()
-		if pos, lang := failoverAudioTrack(info, wantedAudio); pos >= 0 {
-			index := info.Streams[pos].Index
-			next.mu.Lock()
-			next.info.PreferredAudioLanguage = lang
-			next.restartAudioStream = &index
-			next.mu.Unlock()
-		} else if len(wantedAudio) > 0 && !info.Estimated && !info.StreamListIncomplete &&
+		if info := next.infoSnapshot(); !takeAudio(next) && len(wantedAudio) > 0 && !info.Estimated && !info.StreamListIncomplete &&
 			len(releasepolicy.ProbedAudioLanguages(info.Streams)) > 0 {
 			return &core.RequiredAudioLanguageError{Language: releaseparse.LanguageDisplayName(wantedAudio[0])}
 		}
@@ -4120,6 +4136,15 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 			rank++
 		}
 		return rank
+	}
+	// The viewer would hear another language from this copy.
+	otherAudio := func(next *generation) bool {
+		if direct || len(wantedAudio) == 0 || !fo.hardStall && !fo.hangingFile {
+			return false
+		}
+		info := next.infoSnapshot()
+		pos, _ := failoverAudioTrack(info, wantedAudio)
+		return pos < 0 && !info.Estimated && !info.StreamListIncomplete && len(releasepolicy.ProbedAudioLanguages(info.Streams)) > 0
 	}
 	if fo.down && !fo.repeatedStalls {
 		g = acceptStandby(m.joinSpeedAlternate(ctx, cur, tried))
@@ -4181,6 +4206,12 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 			return nil, err
 		}
 		tried = append(tried, failed...)
+		if g != nil && otherAudio(g) {
+			// Look for one in the viewer's language, and keep this in case
+			// there is none.
+			tried = append(tried, g.releaseID())
+			fallbackGen, g = g, nil
+		}
 	}
 	search := searchAllAlternates
 	if fo.encoder {
@@ -4210,6 +4241,9 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		var copySearchCtx context.Context
 		var copySearchCancel context.CancelFunc
 		morePasses := 0
+		if g == nil && fallbackGen != nil && otherAudio(fallbackGen) {
+			copySearchCtx, copySearchCancel = context.WithTimeout(searchCtx, otherLanguageSearch)
+		}
 		for attempt := 0; g == nil && !(fo.down && direct && !fo.startup && !s.canRestartDirectPlay()) && budget.available() && (!fo.startup || attempt < maxStartupCandidates); attempt++ {
 			attemptCtx := searchCtx
 			if copySearchCtx != nil {
@@ -4308,6 +4342,26 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 					alternates = orderAlternates(res.Alternates)
 				}
 				continue
+			}
+			if err == nil && otherAudio(g) {
+				if fallbackGen == nil {
+					fallbackGen = g
+					copySearchCtx, copySearchCancel = context.WithTimeout(searchCtx, otherLanguageSearch)
+				} else {
+					m.dropGeneration(g)
+				}
+				g = nil
+				if otherLanguage++; otherLanguage == maxOtherLanguageCopies {
+					break
+				}
+				tried = append(tried, res.Release.ID)
+				if len(res.Alternates) > 0 {
+					alternates = orderAlternates(res.Alternates)
+				}
+				continue
+			}
+			if err == nil && fallbackGen != nil && otherAudio(fallbackGen) {
+				break // its language comes before its quality
 			}
 			if err == nil && !fo.slowSource && !direct && fallbackGen != nil && s.compareFallbackQuality(g.res.Release, fallbackGen.res.Release) > 0 {
 				m.dropGeneration(g)

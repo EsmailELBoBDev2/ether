@@ -1,6 +1,7 @@
 package playback
 
 import (
+	"fmt"
 	"strconv"
 	"testing"
 	"time"
@@ -80,6 +81,68 @@ func TestHangingFileGivesWayToAnEqualCopy(t *testing.T) {
 					t.Fatalf("plays %q, want %q", got, tc.wantsCopy)
 				}
 			})
+		}
+	}
+}
+
+// The copy that takes over speaks the viewer's language if one does, whatever
+// the order and the size. One in another language is better than none. As in
+// direct play the search ends after two of those, or after 8 seconds.
+func TestReplacementOfAHangingSourceKeepsTheLanguage(t *testing.T) {
+	const dur = 100 * time.Second
+	copies := func(id string, size int64, languages ...string) *fakeRelease {
+		r := mkv(id, size, dur)
+		r.AudioLanguages = languages
+		return r
+	}
+	for _, source := range []string{"local:film", "usenet"} {
+		for _, started := range []bool{true, false} {
+			for name, tc := range map[string]struct {
+				size int64
+				ids  []string
+				want string
+			}{
+				"as large":      {100_000_000, []string{"FR", "EN"}, "EN"},
+				"smaller":       {60_000_000, []string{"FR", "EN"}, "EN"},
+				"only a French": {100_000_000, []string{"FR"}, "FR"},
+			} {
+				if source == "usenet" && !started {
+					continue // looks for a smaller copy, as before
+				}
+				t.Run(fmt.Sprintf("%s, started %v, %s", source, started, name), func(t *testing.T) {
+					rels := []*fakeRelease{copies(source, 100_000_000, "eng")}
+					ids := append([]string{source}, tc.ids...)
+					for _, id := range tc.ids {
+						rels = append(rels, copies(id, tc.size, map[bool]string{true: "eng", false: "fre"}[id == "EN"]))
+					}
+					h := newHarness(t, rels, ids, func(_ *harness, o *Options) { speedOpts(o) })
+					if source != "usenet" {
+						for i := range h.resolver.candidates {
+							h.resolver.candidates[i].Protocol = "direct"
+						}
+					}
+					ps := h.prepare(owner, movieKey, "hanging-language")
+					s := h.m.lookup(ps.ID)
+					s.mu.Lock()
+					s.startupReady = started
+					s.mu.Unlock()
+					hls := &stallFailoverHLS{&fixedFormatHLS{fakeHLS: h.tr.addHLS(ps.ID)}}
+					h.m.deps.HLSLookup = func(string) (core.HLSSession, bool) { return hls, true }
+					h.m.SetDecision(ps.ID, core.Decision{Kind: core.DecisionTranscode})
+					defer s.current().reads.beginRange(h.clock.Now(), 50_000_000, 1<<20, nil)()
+					for range 15 {
+						h.clock.Advance(2 * time.Second)
+						h.m.checkSpeed(s, h.clock.Now())
+						if s.current().releaseID() != source {
+							break
+						}
+					}
+					eventually(t, "another copy", func() bool { return s.current().releaseID() != source })
+					if got := s.current().releaseID(); got != tc.want {
+						t.Fatalf("plays %q, want %q", got, tc.want)
+					}
+				})
+			}
 		}
 	}
 }

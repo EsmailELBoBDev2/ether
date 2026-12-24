@@ -175,6 +175,27 @@ func (s *Service) resolveLocalFileFirst(ctx context.Context, req core.ResolveReq
 	return nil, true, failed
 }
 
+// ResolveOwnFile is the owner's own file for an Auto play, or nil when there is
+// none that fits. It asks nobody else.
+func (s *Service) ResolveOwnFile(ctx context.Context, req core.ResolveRequest) *core.Resolution {
+	if req.Title == nil || !core.IsAutoVersionSelector(req.Prefer) || !s.MayHaveLocalFile(ctx, req) {
+		return nil
+	}
+	if pin, _ := s.pinForResolve(req); pin != nil {
+		return nil
+	}
+	if req.User != nil {
+		ctx = core.WithCatalogViewer(ctx, req.User)
+	}
+	search := s.searchRequest(ctx, req.Title)
+	files := slices.DeleteFunc(slices.Clone(s.localFilesFor(ctx, search)), func(r core.Release) bool { return !r.OwnLocalFile() })
+	profile := SelectProfileForTitle(s.qualityCfg(), req.Client, req.User, req.Title, s.membershipFor(ctx, req.Title))
+	ctx, cancel := core.WithLocalStartupTimeout(core.WithIndexerPurpose(ctx, core.IndexerPurposePlayback), core.LocalFileProbeTimeout(ctx), nil)
+	defer cancel()
+	res, _ := s.admitLocalFiles(ctx, req, search, profile, files, &Trace{})
+	return res
+}
+
 func (s *Service) admitLocalFiles(ctx context.Context, req core.ResolveRequest, search core.SearchRequest, profile core.QualityProfile, files []core.Release, trace *Trace) (*core.Resolution, []string) {
 	if len(files) == 0 || ctx.Err() != nil {
 		return nil, nil

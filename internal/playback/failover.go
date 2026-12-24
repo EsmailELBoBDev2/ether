@@ -391,6 +391,13 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 		preparedFallback, preparedFacts, preparedResume = res, cached, fromResume
 		res, cached, fromResume = nil, nil, false
 	}
+	ownFile := false
+	if resumeRelease != "" && !res.Release.OwnLocalFile() && s.offlineOriginal == nil && !m.hasAuthoritativeAutoChoice(ctx, s, resumeRelease) {
+		if file := m.ownFileToResume(ctx, s); file != nil {
+			preparedFallback, preparedFacts, preparedResume = res, cached, fromResume
+			res, cached, fromResume, resumeRelease, ownFile = file, nil, false, "", true
+		}
+	}
 	var recheckLocalFallback bool
 	var preparedTried []string
 	var setAsideSlowID string
@@ -422,7 +429,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 			preparedTried = append(preparedTried, id)
 		}
 	}
-	if !replaying && !reusePlexTap && auto && res != nil && !racedWarm && resumeRelease == "" && s.offlineOriginal == nil && !core.DiscNavigation(ctx) &&
+	if !replaying && !reusePlexTap && auto && res != nil && !racedWarm && resumeRelease == "" && !ownFile && s.offlineOriginal == nil && !core.DiscNavigation(ctx) &&
 		s.caps.BroadcastBitrateKbps == 0 && !m.ownerChoiceCovers(s, res.Release.ID) &&
 		(!s.caps.Download || m.mayHaveLocalFile(ctx, core.ResolveRequest{Title: s.title, Client: s.caps, User: &s.user})) {
 		if checker, ok := m.deps.Resolver.(preparedAutoRechecker); ok && !s.isKind() {

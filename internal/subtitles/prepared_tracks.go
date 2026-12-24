@@ -112,6 +112,9 @@ func (s *Service) PrepareTracks(ctx context.Context, start func(func(context.Con
 		if lookup == nil {
 			continue
 		}
+		if p.Searching != nil {
+			p.Searching(lookup.began)
+		}
 		if deadline.IsZero() {
 			select {
 			case <-lookup.done:

@@ -37,6 +37,8 @@ type AutomaticPlayback struct {
 	// and the decision of one Play share a single allowance per lookup.
 	Foreground  bool
 	RequestedAt time.Time // when that Play arrived
+	// Searching reports when the search that a Play waits for has begun.
+	Searching func(began time.Time)
 }
 
 // NeededAutomaticLanguages is conservative when playback or language evidence is

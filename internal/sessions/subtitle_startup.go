@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/subtitles"
 )
 
 const (
@@ -29,6 +30,7 @@ type earlyStartupSubtitle struct {
 	started   time.Time
 	requested time.Time
 	deadline  time.Time
+	searching atomic.Pointer[time.Time] // when its search began, if there is one
 
 	// Set under b.mu when the worker is admitted, before it runs.
 	session *brokerSession
@@ -121,6 +123,18 @@ func (e *earlyStartupSubtitle) awaitPublication(b *Broker) func(context.Context)
 			return ctx.Err()
 		}
 	}
+}
+
+// searchDeadline gives a search that began late its time. A worker that still
+// reads whether this viewer wants a subtitle at all gets none.
+func (e *earlyStartupSubtitle) searchDeadline(deadline time.Time) time.Time {
+	if e == nil || deadline.IsZero() {
+		return deadline
+	}
+	if began := e.searching.Load(); began != nil {
+		return subtitles.StartupSearchDeadline(deadline, e.requested, *began)
+	}
+	return deadline
 }
 
 func (e *earlyStartupSubtitle) finished(b *Broker, outcome string) {

@@ -3,6 +3,7 @@ package extras
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/braedonsaunders/ether/internal/config"
@@ -27,7 +28,7 @@ func TestSideClipRefusesAnythingButAYouTubeID(t *testing.T) {
 
 func TestSideClipRefusesAQualityOutsideTheChoices(t *testing.T) {
 	s := New(Options{Config: func() config.Extras { return SideClipConfig(config.Extras{}) }})
-	for _, height := range []int{-1, 1, 240, 2160} {
+	for _, height := range []int{-1, 1, 200, 2160} {
 		if _, err := s.SideClip(context.Background(), "i0M4ARe9v0Y", height); !errors.Is(err, ErrSideClipInvalid) {
 			t.Fatalf("SideClip(height %d) error = %v, want ErrSideClipInvalid", height, err)
 		}
@@ -41,6 +42,14 @@ func TestSideClipQualityGetsItsOwnCacheFile(t *testing.T) {
 	capped.maxHeight = 480
 	if s.trailerGeneration(base) == s.trailerGeneration(capped) {
 		t.Fatal("a 480p side clip shares the default clip's cache file")
+	}
+}
+
+func TestExtraHeightsRoundDownFromTheCap(t *testing.T) {
+	for height, want := range map[int][]int{0: {1080, 720, 480, 360}, 480: {480, 360}, 240: {240}, 720: {720, 480, 360}} {
+		if got := extraHeights(height); !slices.Equal(got, want) {
+			t.Fatalf("extraHeights(%d) = %v, want %v", height, got, want)
+		}
 	}
 }
 

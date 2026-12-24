@@ -397,6 +397,7 @@ type Catalog struct {
 	// writeRuns are the catalogue write runs in flight; a write that was
 	// aborted waits for the ones it overlapped before it runs again.
 	writeRuns        catalogWriteRuns
+	showTurns        showTurns
 	evidenceGen      atomic.Uint64
 	plannerStatsWake chan struct{}
 	// tallyFoldRuns counts the tally fold's write passes, and

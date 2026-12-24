@@ -1526,7 +1526,12 @@ func (c *Catalog) upsertTxAt(ctx context.Context, items []upsertItem, at time.Ti
 			return err
 		}
 	}
-	err := c.runWriteChunk(ctx, func(ctx context.Context, tx *sql.Tx) error {
+	leave, err := c.enterShowTurn(ctx, items)
+	if err != nil {
+		return err
+	}
+	defer leave()
+	err = c.runWriteChunk(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		if postgres {
 			if err := lockUpsertShows(ctx, tx, items, aliasLocks); err != nil {
 				return err
@@ -1715,6 +1720,7 @@ func (c *Catalog) upsertTxAt(ctx context.Context, items []upsertItem, at time.Ti
 		}
 		return nil
 	})
+	leave()
 	if err != nil {
 		return err
 	}

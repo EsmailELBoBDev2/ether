@@ -579,7 +579,7 @@ func (s *Server) buildSectionHubs(r *http.Request, sec Section, promotedOnly boo
 		return homeBuild{mc: &mc, served: served, section: sec.ID, outcome: outcome, skipCache: incomplete}
 	}
 	traceSectionHubPhase(ctx, "section_hubs_shelf_render")
-	painted := s.paintHomeRows(ctx, pr, pages, homeRowGroups(ctx, places), func(i int) hubRender {
+	painted := s.paintHomeRows(ctx, pr, pages, homeRowGroups(ctx, places), func(ctx context.Context, i int) hubRender {
 		return s.prepareHomeHub(ctx, pr, specs[i], hc, vis)
 	})
 	traceSectionHubPhase(ctx, "section_hubs_layout")
@@ -932,10 +932,13 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 		}
 	}
 	var sharedDisc []frontend.Hub
-	if needDiscovery && wholeHome(ctx) && homeStep(ctx) {
-		var filter *homefilter.Snapshot
-		sharedDisc, filter = s.homeDiscovery(ctx, pr, count)
-		ctx = homefilter.With(ctx, filter)
+	if needDiscovery && wholeHome(ctx) {
+		if part, done, ok := homePart(ctx); ok {
+			disc, filter := s.homeDiscovery(part, pr, count)
+			if done() {
+				sharedDisc, ctx = disc, homefilter.With(ctx, filter)
+			}
+		}
 	}
 
 	candidateSelection := selected
@@ -944,9 +947,9 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 	}
 	var live []model.Hub
 	if !shelves &&
-		slices.ContainsFunc(allowedSecs, func(sec Section) bool { return sec.ID == firstSec }) && homeWants(ctx, liveRowsID) && homeStep(ctx) {
+		slices.ContainsFunc(allowedSecs, func(sec Section) bool { return sec.ID == firstSec }) && homeWants(ctx, liveRowsID) {
 		var err error
-		if live, err = s.liveHomeRows(r.WithContext(ctx), count); err != nil {
+		if live, err = s.liveHomePart(ctx, r, count); err != nil {
 			return homeBuild{mc: hubContainer(), err: err}
 		}
 		if candidateSelection != nil {
@@ -956,14 +959,14 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 	type finishSection func([]model.Hub) ([]model.Hub, map[string]frontend.Hub)
 	var pages []hubRender
 	var places []homePagePlace
-	preparePages := map[int]func() hubRender{}
+	preparePages := map[int]func(context.Context) hubRender{}
 	var candidates []frontend.Title
 	queuePage := func(spec hubSpec, hc hubCtx, vis frontend.Visibility, place homePagePlace) {
 		places = append(places, place)
 		if !spec.membershipChecked && len(spec.Collections) == 0 {
 			candidates = append(candidates, spec.Items...)
 		}
-		preparePages[len(pages)] = func() hubRender { return s.prepareHomeHub(ctx, pr, spec, hc, vis) }
+		preparePages[len(pages)] = func(ctx context.Context) hubRender { return s.prepareHomeHub(ctx, pr, spec, hc, vis) }
 		pages = append(pages, hubRender{})
 	}
 	outcome := homeComplete
@@ -1107,7 +1110,14 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 			}
 		}
 		if s.recommender() != nil && homeWants(ctx, upNextHubID) && (len(specs)+len(pages) == 0 || homeStep(ctx)) {
-			sectionHubs, err := s.recommendSectionFor(secCtx, pr, sec, pc, s.saferFetchCount(pr.User, candidateCount))
+			part, done := secCtx, func() bool { return true }
+			if len(specs)+len(pages) > 0 {
+				part, done, _ = homePart(secCtx)
+			}
+			sectionHubs, err := s.recommendSectionFor(part, pr, sec, pc, s.saferFetchCount(pr.User, candidateCount))
+			if !done() {
+				sectionHubs, err = nil, nil
+			}
 			if err != nil {
 				s.log.Warn("section home hubs", "section", sec.ID, "err", err)
 			}
@@ -1474,15 +1484,15 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 		}
 		return homeBuild{mc: mc, served: served, section: buildSec, outcome: outcome, err: pluginErr, skipCache: skipCache}
 	}
-	painted := s.paintHomeRows(ctx, pr, pages, homeRowGroups(ctx, places), func(i int) hubRender { return preparePages[i]() })
+	painted := s.paintHomeRows(ctx, pr, pages, homeRowGroups(ctx, places), func(ctx context.Context, i int) hubRender { return preparePages[i](ctx) })
 	if native := len(pages); len(collectPluginSections) > 0 {
 		for _, collect := range collectPluginSections {
 			collect()
 		}
 		painted = append(painted, s.paintHomeRows(ctx, pr, pages[native:], homeRowGroups(ctx, places[native:]), nil)...)
 	}
-	if wantPlaylists && wholeHome(ctx) && homeStep(ctx) {
-		plHub, _, ok := s.playlistsHubProjection(ctx, pr, count)
+	if wantPlaylists && wholeHome(ctx) {
+		plHub, ok := s.playlistsHomePart(ctx, pr, count)
 		if ok && (candidateSelection == nil || candidateSelection[plHub.HubIdentifier]) {
 			arranged := []model.Hub{plHub}
 			if !composed {

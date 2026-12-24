@@ -676,10 +676,40 @@ func homeStep(ctx context.Context) bool {
 	return true
 }
 
+// homePart is homeStep with a context for the reads of that part, which ends when the
+// screen has to be shown: one read of a cold disk can last longer than all that is left.
+// done reports whether the part was read to its end. One that was not is left out as a
+// whole, as if it had never begun.
+func homePart(ctx context.Context) (part context.Context, done func() bool, ok bool) {
+	whole := func() bool { return true }
+	if !homeStep(ctx) {
+		return ctx, whole, false
+	}
+	steps, _ := ctx.Value(homeStepsKey{}).(*homeSteps)
+	if steps == nil || steps.end.IsZero() {
+		return ctx, whole, true
+	}
+	part, cancel := context.WithDeadline(ctx, steps.end)
+	return part, func() bool {
+		defer cancel()
+		if part.Err() != nil {
+			steps.cut.Store(true)
+			return false
+		}
+		return true
+	}, true
+}
+
 // homeIsSlow reports a build that has used a good part of its time.
 func homeIsSlow(ctx context.Context) bool {
 	steps, ok := ctx.Value(homeStepsKey{}).(*homeSteps)
 	return ok && !steps.end.IsZero() && time.Since(steps.started) > steps.end.Sub(steps.started)/4
+}
+
+// homeMayBeCut reports a build that somebody waits for.
+func homeMayBeCut(ctx context.Context) bool {
+	steps, ok := ctx.Value(homeStepsKey{}).(*homeSteps)
+	return ok && !steps.end.IsZero()
 }
 
 func (s *Server) runHomeWork(ctx context.Context, work *homeWork, entry homeEntry, rev frontend.HomeRevision) {

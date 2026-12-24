@@ -983,7 +983,7 @@ func TestHomeRowsAreDoneFromTheTop(t *testing.T) {
 		ctx = context.WithValue(ctx, homeStepsKey{}, &homeSteps{c: newHomeCache(), work: &homeWork{waiting: 1}, started: now, end: now.Add(time.Second)})
 		var order []string
 		pages := make([]hubRender, len(places))
-		rows := f.srv.paintHomeRows(ctx, pr, pages, groups, func(i int) hubRender {
+		rows := f.srv.paintHomeRows(ctx, pr, pages, groups, func(_ context.Context, i int) hubRender {
 			order = append(order, places[i].row)
 			time.Sleep(time.Second)
 			return hubRender{paint: func(context.Context) model.Hub { return model.Hub{HubIdentifier: places[i].row} }}
@@ -996,6 +996,46 @@ func TestHomeRowsAreDoneFromTheTop(t *testing.T) {
 			if missing := places[i].row == "f" || places[i].row == "g"; (row.HubIdentifier == "") != missing {
 				t.Errorf("row %s: %q", places[i].row, row.HubIdentifier)
 			}
+		}
+	})
+}
+
+// One read of a cold disk lasts longer than all the time that is left. The rows from
+// before are shown in time, and nothing of the one that was cut off.
+func TestOneSlowReadDoesNotKeepTheOtherRows(t *testing.T) {
+	var places []homePagePlace
+	for i := range 9 {
+		places = append(places, homePagePlace{fmt.Sprint("row", i), i, ""})
+	}
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture()
+		defer f.srv.Close()
+		pr := &Request{User: &ownerUser}
+		now := time.Now()
+		steps := &homeSteps{c: newHomeCache(), work: &homeWork{waiting: 1}, started: now, end: now.Add(homeCutAfter)}
+		ctx := context.WithValue(withRequest(t.Context(), pr), homePluginReadKey{}, &atomic.Bool{})
+		ctx = context.WithValue(ctx, homeStepsKey{}, steps)
+		rows := f.srv.paintHomeRows(ctx, pr, make([]hubRender, len(places)), homeRowGroups(ctx, places), func(_ context.Context, i int) hubRender {
+			return hubRender{paint: func(ctx context.Context) model.Hub {
+				takes := time.Second
+				if i == 7 {
+					takes = time.Minute
+				}
+				select {
+				case <-time.After(takes):
+				case <-ctx.Done():
+				}
+				return model.Hub{HubIdentifier: places[i].row}
+			}}
+		})
+		shown := 0
+		for _, row := range rows {
+			if row.HubIdentifier != "" {
+				shown++
+			}
+		}
+		if took := time.Since(now); shown != homeRowsAlways || took != homeCutAfter || !steps.cut.Load() {
+			t.Errorf("%d rows after %v, cut %t", shown, took, steps.cut.Load())
 		}
 	})
 }

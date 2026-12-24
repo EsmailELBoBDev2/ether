@@ -174,31 +174,64 @@ const (
 // paintHomeRows prepares and paints the rows of a screen in the given order. The
 // pages of one group are the pieces of one row. When the time is up, the rows
 // that are not done stay empty.
-func (s *Server) paintHomeRows(ctx context.Context, pr *Request, pages []hubRender, groups [][]int, prepare func(int) hubRender) []model.Hub {
+func (s *Server) paintHomeRows(ctx context.Context, pr *Request, pages []hubRender, groups [][]int, prepare func(context.Context, int) hubRender) []model.Hub {
 	rows := make([]model.Hub, len(pages))
 	for next := 0; next < len(groups); {
 		var chunk []hubRender
 		var at []int
-		for first := next; next < len(groups) && len(at) < homePagesAtOnce; next++ {
+		first, part, done, ok := next, ctx, func() bool { return true }, true
+		if first >= homeRowsAlways {
+			if part, done, ok = homePart(ctx); !ok {
+				break
+			}
+		}
+		for ; next < len(groups) && len(at) < homePagesAtOnce; next++ {
 			if next >= homeRowsAlways && !homeStep(ctx) {
 				groups = groups[:next]
 				break
 			}
-			if next-first >= homeRowsAlways && homeIsSlow(ctx) {
+			if next-first >= homeRowsAlways && (homeIsSlow(ctx) || first == 0 && homeMayBeCut(ctx)) {
 				break // paint what there is before the time is up
 			}
 			for _, i := range groups[next] {
 				if pages[i].paint == nil {
-					pages[i] = prepare(i)
+					pages[i] = prepare(part, i)
 				}
 				chunk, at = append(chunk, pages[i]), append(at, i)
 			}
 		}
-		for n, row := range s.paintHomePages(ctx, pr, chunk) {
+		painted := s.paintHomePages(part, pr, chunk)
+		if !done() {
+			break
+		}
+		for n, row := range painted {
 			rows[at[n]], pages[at[n]] = row, chunk[n]
 		}
 	}
 	return rows
+}
+
+// liveHomePart is liveHomeRows, or nothing when the time is up.
+func (s *Server) liveHomePart(ctx context.Context, r *http.Request, count int) ([]model.Hub, error) {
+	part, done, ok := homePart(ctx)
+	if !ok {
+		return nil, nil
+	}
+	rows, err := s.liveHomeRows(r.WithContext(part), count)
+	if !done() {
+		return nil, ctx.Err()
+	}
+	return rows, err
+}
+
+// playlistsHomePart is the same for the row of playlists.
+func (s *Server) playlistsHomePart(ctx context.Context, pr *Request, count int) (model.Hub, bool) {
+	part, done, ok := homePart(ctx)
+	if !ok {
+		return model.Hub{}, false
+	}
+	row, _, ok := s.playlistsHubProjection(part, pr, count)
+	return row, done() && ok
 }
 
 // homePagePlace says where on the screen a page belongs: its row, and the place

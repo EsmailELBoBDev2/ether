@@ -1302,8 +1302,12 @@ func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
 	}
 	selection := selectHomeHubs(q)
 	selected := selection.identifiers
-	if source, ok := s.recommender().(collectionCardHubSource); ok && wholeHome(ctx) && homeStep(ctx) {
-		hubs = append(hubs, source.CollectionCardHubs(ctx, pr.User, hc, count)...)
+	if source, ok := s.recommender().(collectionCardHubSource); ok && wholeHome(ctx) {
+		if part, done, ok := homePart(ctx); ok {
+			if cards := source.CollectionCardHubs(part, pr.User, hc, count); done() {
+				hubs = append(hubs, cards...)
+			}
+		}
 	}
 	excludeContinue := metadataOptionOn(q.Get("excludeContinueWatching"))
 	nativeContinue := promotedOnly && plexSplitContinueTV(pr)
@@ -1316,9 +1320,13 @@ func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
 	includeContinue := (!excludeContinue || composed) && homeWants(ctx, "home.continue") && s.homeContinueEnabled(ctx, pr)
 	progress := s.homeProgressSpecs(ctx, pr, candidateSelection, includeContinue, count)
 	var discovery []frontend.Hub
-	if wholeHome(ctx) && homeStep(ctx) {
-		for _, spec := range s.discoveryHubs(ctx, pr, count) {
-			discovery = append(discovery, spec.Hub)
+	if wholeHome(ctx) {
+		if part, done, ok := homePart(ctx); ok {
+			if specs := s.discoveryHubs(part, pr, count); done() {
+				for _, spec := range specs {
+					discovery = append(discovery, spec.Hub)
+				}
+			}
 		}
 	}
 
@@ -1352,7 +1360,7 @@ func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
 		places = append(places, homePagePlace{strconv.Itoa(i), i, spec.ID})
 		ids = append(ids, spec.ID)
 	}
-	prepare := func(i int) hubRender {
+	prepare := func(ctx context.Context, i int) hubRender {
 		if i < len(progress) {
 			return s.prepareHomeHub(ctx, pr, progress[i], hubCtx{}, vis)
 		}
@@ -1453,12 +1461,12 @@ func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
 		return homeBuild{mc: &mc, served: served, outcome: outcome}
 	}
 	paintedRows := s.paintHomeRows(ctx, pr, pages, homeRowGroups(ctx, places), prepare)
-	if wholeHome(ctx) && homeStep(ctx) {
-		playlist, _, hasPlaylist = s.playlistsHubProjection(ctx, pr, count)
+	if wholeHome(ctx) {
+		playlist, hasPlaylist = s.playlistsHomePart(ctx, pr, count)
 	}
-	if homeWants(ctx, liveRowsID) && homeStep(ctx) {
+	if homeWants(ctx, liveRowsID) {
 		var err error
-		if live, err = s.liveHomeRows(r.WithContext(ctx), count); err != nil {
+		if live, err = s.liveHomePart(ctx, r, count); err != nil {
 			return homeBuild{mc: mc, err: err}
 		}
 	}

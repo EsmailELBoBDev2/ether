@@ -188,8 +188,8 @@ func TestThreeRefusalsOfOneDayDoNotLockTheTitle(t *testing.T) {
 	}
 }
 
-// Rows that 0.4.1 and the betas locked for good get one more try, a day after
-// their start at the earliest. One that brought its file does not.
+// Rows that 0.4.1 and the betas locked for good get one more try once the six hours
+// they were given are over. One that brought its file does not.
 func TestLockedAutomaticSubtitlesGetOneMoreTry(t *testing.T) {
 	for _, tc := range []struct {
 		status string
@@ -203,8 +203,8 @@ func TestLockedAutomaticSubtitlesGetOneMoreTry(t *testing.T) {
 			}
 			for hour := range 7 * 24 {
 				f.open(f.service(), episode.Key)
-				if hour < 24 && f.downloads.Load() != 0 {
-					t.Fatalf("asked after %d hours", hour)
+				if (f.downloads.Load() != 0) != (hour >= 6 && tc.want != 0) {
+					t.Fatalf("%d requests after %d hours", f.downloads.Load(), hour)
 				}
 				f.now = f.now.Add(time.Hour)
 			}

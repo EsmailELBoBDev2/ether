@@ -73,10 +73,11 @@ const (
 
 // automaticBlocked is the condition under which row t holds back a new attempt at
 // the time given twice. A row spent by a version without the column has no
-// failures; its retry_at is six hours after its start.
+// failures; its retry_at is six hours after its start, and then it gets its one more
+// request: most of them were refused, and the row doesn't say which.
 func automaticBlocked(t string) string {
 	return strings.ReplaceAll(`(t.spent=0 AND t.retry_at>? OR t.spent=1 AND NOT (t.status IN ('error','quota','reserved')
- AND t.failures%100<20 AND t.failures%10<3 AND t.retry_at+CASE WHEN t.failures=0 THEN 64800000 ELSE 0 END<=?))`, "t.", t+".")
+ AND t.failures%100<20 AND t.failures%10<3 AND t.retry_at<=?))`, "t.", t+".")
 }
 
 func NewAutomaticBudget(db *sql.DB) *AutomaticBudget { return &AutomaticBudget{db: db} }

@@ -3,78 +3,104 @@ package store
 import (
 	"context"
 	"runtime"
-	"sync"
 	"testing"
 )
 
-func TestWALReclaimBoundsWorkAfterConcurrentCommit(t *testing.T) {
-	const shortWrite = `INSERT INTO hold_rows(id,v) VALUES (10000,x'cafe')`
-	for _, tc := range []struct {
-		name     string
-		write    string
-		truncate bool
-	}{
-		{"short tail", shortWrite, true},
-		{"large tail", holdRows, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			db, gate, _ := openHoldDB(t)
-			ctx := t.Context()
-			if _, err := db.ExecContext(ctx, holdRows); err != nil {
-				t.Fatal(err)
-			}
-			// Keep a reader on the copied prefix so the next writer must
-			// append to this WAL instead of restarting it.
-			unpin := sync.OnceFunc(pinSnapshot(t, db))
-			defer unpin()
-			conn, err := db.Conn(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer conn.Close()
-			var pageSize int64
-			if err := conn.QueryRowContext(ctx, `PRAGMA page_size`).Scan(&pageSize); err != nil {
-				t.Fatal(err)
-			}
-			frameBytes := pageSize + walFrameHeaderBytes
-			busy, frames, prefix, err := walCheckpoint(ctx, conn, "PASSIVE")
-			if err != nil || busy != 0 || frames != prefix || int64(prefix)*frameBytes <= maxReclaimTail {
-				t.Fatalf("initial copy: busy=%d frames=%d copied=%d (%d bytes, want >%d) err=%v",
-					busy, frames, prefix, int64(prefix)*frameBytes, maxReclaimTail, err)
-			}
-			// Commit on a different connection between the copy and the
-			// truncate attempt, as a foreground writer can on a live pool.
-			if _, err := db.ExecContext(ctx, tc.write); err != nil {
-				t.Fatal(err)
-			}
-			busy, frames, copied, err := walCheckpoint(ctx, conn, "NOOP")
-			tail := int64(frames-copied) * frameBytes
-			if err != nil || busy != 0 || copied != prefix || tail <= 0 || (tail <= maxReclaimTail) != tc.truncate {
-				t.Fatalf("after append: busy=%d frames=%d copied=%d (want %d) tail=%d bytes err=%v",
-					busy, frames, copied, prefix, tail, err)
-			}
-			t.Logf("PASSIVE copied %d bytes; the writer appended %d bytes", int64(prefix)*frameBytes, tail)
-			unpin()
-			truncated, blocked, err := tryReclaimWAL(ctx, conn, frameBytes)
-			if err != nil || blocked || truncated != tc.truncate {
-				t.Fatalf("truncate=%v blocked=%v err=%v, want truncate=%v", truncated, blocked, err, tc.truncate)
-			}
-			if size := measuredWAL(t, gate); (size == 0) != tc.truncate {
-				t.Errorf("WAL size=%d after truncate=%v", size, truncated)
-			}
-			if tc.truncate {
-				var value string
-				if err := db.QueryRowContext(ctx, `SELECT hex(v) FROM hold_rows WHERE id=10000`).Scan(&value); err != nil || value != "CAFE" {
-					t.Fatalf("short commit after reclaim: value=%q err=%v", value, err)
-				}
-			} else {
-				busy, remaining, checkpointed, err := walCheckpoint(ctx, conn, "NOOP")
-				if err != nil || busy != 0 || remaining != frames || checkpointed != prefix {
-					t.Fatalf("large tail after declined reclaim: busy=%d frames=%d copied=%d err=%v, want frames=%d copied=%d",
-						busy, remaining, checkpointed, err, frames, prefix)
-				}
-			}
-		})
+// Whoever saves waits for a truncate, so it has nothing left to write or sync. A
+// copy that a commit overtook, or that a reader cut short, has written its pages and
+// not synced them, and a truncate would do that under the writer's turn. It gives
+// way, and the next copy syncs them with nobody waiting.
+func TestTruncateLeavesNothingToWriteWhileWritersWait(t *testing.T) {
+	ctx := t.Context()
+	db, gate, _ := openHoldDB(t)
+	exec := func(query string) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	var pageSize int64
+	if err := conn.QueryRowContext(ctx, `PRAGMA page_size`).Scan(&pageSize); err != nil {
+		t.Fatal(err)
+	}
+	frameBytes := pageSize + walFrameHeaderBytes
+	passive := func() (frames, copied int) {
+		t.Helper()
+		busy, frames, copied, err := walCheckpoint(ctx, conn, "PASSIVE")
+		if err != nil || busy != 0 {
+			t.Fatalf("copy: busy=%d err=%v", busy, err)
+		}
+		return frames, copied
+	}
+	truncate := func(want bool) {
+		t.Helper()
+		done, blocked, err := tryReclaimWAL(ctx, conn, frameBytes)
+		if err != nil || blocked || done != want || (measuredWAL(t, gate) == 0) != want {
+			t.Fatalf("truncated %v, blocked %v, %v, WAL of %d bytes; want truncated %v", done, blocked, err, measuredWAL(t, gate), want)
+		}
+	}
+	unsynced := func() int64 {
+		gate.mu.Lock()
+		defer gate.mu.Unlock()
+		return int64(gate.walUnsynced) * frameBytes
+	}
+
+	// A large copy that ends before the end of the WAL, as when somebody has
+	// committed meanwhile: two megabytes are in the file and not on the disk, and
+	// what is left to copy is small. That stays refused, however often it is tried.
+	exec(holdRows)
+	unpin := pinSnapshot(t, db)
+	exec(`INSERT INTO hold_rows(v) VALUES (x'cafe')`)
+	if frames, copied := passive(); copied == 0 || copied >= frames || int64(frames-copied)*frameBytes > maxReclaimTail {
+		t.Fatalf("copied %d of %d frames, want all but a short tail", copied, frames)
+	}
+	unpin()
+	if unsynced() <= maxReclaimTail {
+		t.Fatalf("%d bytes are not synced; the test proves nothing", unsynced())
+	}
+	for range reclaimTailTries + 5 {
+		truncate(false)
+	}
+	// The next copy reaches the end and syncs all of it, outside the turn.
+	passive()
+	if unsynced() != 0 {
+		t.Fatalf("%d bytes are not synced after a complete copy", unsynced())
+	}
+	truncate(true)
+	if gate.walWritten != 0 {
+		t.Fatalf("a truncate wrote %d bytes while writers waited", gate.walWritten)
+	}
+
+	// Somebody saves after every single copy. After reclaimTailTries of them the
+	// truncate takes the one short commit along: background work is not held for
+	// good. A large one it never takes.
+	for range reclaimTailTries {
+		exec(`INSERT INTO hold_rows(v) VALUES (x'cafe')`)
+		passive()
+		exec(`INSERT INTO hold_rows(v) VALUES (x'cafe')`)
+		keep := pinSnapshot(t, db) // else a commit would begin the WAL again
+		truncate(false)
+		keep()
+	}
+	passive()
+	exec(holdRows)
+	truncate(false)
+	passive()
+	keep := pinSnapshot(t, db)
+	exec(`INSERT INTO hold_rows(v) VALUES (x'beef')`)
+	keep()
+	truncate(true)
+	if gate.walWritten == 0 || gate.walWritten > maxReclaimTail {
+		t.Fatalf("the truncate wrote %d bytes, want one short commit", gate.walWritten)
+	}
+	var found int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM hold_rows WHERE v IN (x'cafe',x'beef')`).Scan(&found); err != nil || found != 2*reclaimTailTries+2 {
+		t.Fatalf("%d short commits in the database, %v; want %d", found, err, 2*reclaimTailTries+2)
 	}
 }
 

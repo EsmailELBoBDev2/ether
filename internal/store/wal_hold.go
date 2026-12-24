@@ -246,10 +246,13 @@ func (g *writeGate) walSize() (int64, error) {
 }
 
 // truncatedWAL tells the end of the holder's turn that the turn truncated
-// the WAL, which is then empty whether or not it can be measured.
-func (g *writeGate) truncatedWAL() {
+// the WAL, which is then empty whether or not it can be measured. written is
+// what it wrote or synced meanwhile.
+func (g *writeGate) truncatedWAL(written int64) {
 	g.mu.Lock()
 	g.walTruncated = true
+	g.walCopied, g.walUnsynced, g.walTailRefusals = 0, 0, 0
+	g.walWritten = max(g.walWritten, written)
 	g.mu.Unlock()
 }
 

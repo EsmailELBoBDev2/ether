@@ -156,9 +156,40 @@ func walCheckpoint(ctx context.Context, conn *sql.Conn, mode string) (busy, logF
 	}
 	err = conn.QueryRowContext(ctx, query).Scan(&busy, &logFrames, &checkpointed)
 	if err != nil {
-		err = fmt.Errorf("wal checkpoint %s: %w", mode, err)
+		return busy, logFrames, checkpointed, fmt.Errorf("wal checkpoint %s: %w", mode, err)
 	}
-	return busy, logFrames, checkpointed, err
+	if mode == "PASSIVE" && busy == 0 && logFrames >= 0 {
+		var again, frames, copied int
+		if err := conn.QueryRowContext(ctx, `PRAGMA wal_checkpoint(NOOP)`).Scan(&again, &frames, &copied); err != nil {
+			return busy, logFrames, checkpointed, fmt.Errorf("wal checkpoint NOOP: %w", err)
+		}
+		connGate(conn).noteCheckpoint(frames, copied)
+	}
+	return busy, logFrames, checkpointed, nil
+}
+
+// noteCheckpoint keeps count of the frames that a checkpoint has copied into the
+// database file without a sync. SQLite syncs the file at the end of a copy only if
+// the copy has reached the end of the WAL and nobody has committed meanwhile. It
+// counts the frames as copied all the same, and the next checkpoint that does reach
+// the end syncs them all. So a WAL with nothing left to copy is on the disk, and one
+// with a tail may have everything up to there still to sync.
+func (g *writeGate) noteCheckpoint(frames, copied int) {
+	if g == nil {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	added := copied - g.walCopied
+	if added < 0 { // the WAL has begun again from the top
+		added = copied
+	}
+	g.walCopied = copied
+	if copied >= frames {
+		g.walUnsynced = 0
+	} else {
+		g.walUnsynced += added
+	}
 }
 
 // ErrCheckpointBusy means SQLite reported that the TRUNCATE checkpoint
@@ -343,14 +374,31 @@ func checkpointLargeWAL(ctx context.Context, db *sql.DB) (walProgress, error) {
 	return state, nil
 }
 
-// maxReclaimTail bounds how much checkpoint I/O can run under the writer
-// fence after PASSIVE has copied the WAL.
-const maxReclaimTail = 256 << 10
+// A truncate writes and syncs under the writer fence what PASSIVE has left, and
+// everybody who saves waits for that, on a hard disk for as long as a minute. So it
+// leaves nothing: with a tail the attempt gives way and PASSIVE runs again. Only
+// where commits come so steadily that this has failed reclaimTailTries times in a
+// row may the truncate take the rest along, if it is no more than maxReclaimTail.
+const (
+	maxReclaimTail   = 256 << 10
+	reclaimTailTries = 20
+)
+
+// truncateLeavesWork decides that with the turn held. rest is what the truncate
+// would write or sync.
+func (g *writeGate) truncateLeavesWork(tailFrames int, frameBytes int64) (rest int64, refuse bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if tailFrames <= 0 {
+		return 0, false
+	}
+	rest = int64(tailFrames+g.walUnsynced) * frameBytes
+	g.walTailRefusals++
+	return rest, g.walTailRefusals <= reclaimTailTries || rest > maxReclaimTail
+}
 
 // The fence prevents an in-process writer from appending frames between the
-// NOOP check and TRUNCATE. Give up if writers have added a large tail, but
-// permit a short commit in that gap so steady foreground writes don't keep
-// chunk writers held indefinitely. A reader or external writer wins
+// NOOP check and TRUNCATE. A reader or external writer wins
 // immediately because SQLite's busy handler is off during the attempt.
 func tryReclaimWAL(ctx context.Context, conn *sql.Conn, frameBytes int64) (truncated, blocked bool, err error) {
 	gate := connGate(conn)
@@ -373,14 +421,18 @@ func tryReclaimWAL(ctx context.Context, conn *sql.Conn, frameBytes int64) (trunc
 	// truncate that a reader stopped would otherwise run again at once.
 	defer gate.releaseTurn(false)
 	busy, frames, copied, err := walCheckpoint(ctx, conn, "NOOP")
-	if err != nil || busy != 0 || frames < 0 || int64(frames-copied)*frameBytes > maxReclaimTail {
+	if err != nil || busy != 0 || frames < 0 {
 		return false, false, err
+	}
+	rest, refuse := gate.truncateLeavesWork(frames-copied, frameBytes)
+	if refuse {
+		return false, false, nil
 	}
 	busy, _, _, err = walCheckpoint(context.WithValue(ctx, checkpointFenceKey{}, gate), conn, "TRUNCATE")
 	if err != nil || busy != 0 {
 		return false, err == nil && busy != 0, err
 	}
-	gate.truncatedWAL()
+	gate.truncatedWAL(rest)
 	return true, false, nil
 }
 

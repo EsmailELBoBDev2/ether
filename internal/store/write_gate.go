@@ -120,6 +120,14 @@ type writeGate struct {
 	// (KeepSearchMerged).
 	searchWritten chan struct{}
 	reclaiming    bool
+	// What a truncate would still have to write under the writer's turn
+	// (noteCheckpoint), guarded by mu: walCopied is how many frames of the WAL
+	// were in the database file at the last look, walUnsynced how many of them
+	// may not be on the disk, walTailRefusals how often in a row a truncate
+	// gave way to a commit that came after the copy.
+	// walWritten is the most that a truncate has written under a turn.
+	walCopied, walUnsynced, walTailRefusals int
+	walWritten                              int64
 	// walReporter hears of holds a reader keeps going (SetWALHoldReporter).
 	walReporter atomic.Pointer[func(WALHoldReport)]
 	// watching reports whether somebody is watching something (SetViewers).
@@ -613,6 +621,9 @@ func (g *writeGate) tryAcquire() bool {
 	g.mu.Unlock()
 	if taken {
 		g.held(false)
+		g.mu.Lock()
+		g.holder = "wal truncate" // its only caller, all of it in this package
+		g.mu.Unlock()
 	}
 	return taken
 }

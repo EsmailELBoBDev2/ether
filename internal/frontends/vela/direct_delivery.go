@@ -13,7 +13,7 @@ const (
 	directStartupWindow   = 4 * time.Second
 	directDeliveryGap     = 5 * time.Second
 	directStallWindow     = 2 * time.Minute
-	directSettleWindow    = 15 * time.Second // to fill up after a jump or a wait of ours
+	directSettleWindow    = 15 * time.Second // to fill up after a jump, a pause or a wait of ours
 	directSettled         = 5 * time.Second  // played in a row: it has filled up
 )
 
@@ -27,6 +27,7 @@ type directDeliveryWindow struct {
 	filled                    time.Time // the stall that was only the first filling
 	settles                   time.Time // until then the player may still be filling up
 	playing                   time.Time // since when it plays without a stop
+	resumes                   bool      // paused after it had begun
 	observed, attempted       time.Time
 	first, last               time.Time
 	bytes                     int64
@@ -40,9 +41,10 @@ type directDeliveryWindow struct {
 func (s *playSession) observeDirectDelivery(now time.Time, state string, pos time.Duration, throughput float64) {
 	d := &s.directDelivery
 	if !s.canHandoff || (state != "buffering" && state != "playing") {
-		*d = directDeliveryWindow{source: s.source, seek: s.seek}
+		*d = directDeliveryWindow{source: s.source, seek: s.seek, resumes: d.source == s.source && (d.resumes || !d.observed.IsZero())}
 		return
 	}
+	resumes := d.resumes && d.source == s.source
 	elapsed := now.Sub(d.observed)
 	jumped := !d.observed.IsZero() && d.source == s.source && elapsed <= 2*directBufferingWindow &&
 		(d.seek != s.seek || pos < s.position-2*time.Second || pos > s.position+elapsed+2*time.Second)
@@ -51,7 +53,7 @@ func (s *playSession) observeDirectDelivery(now time.Time, state string, pos tim
 	}
 	d.observed = now
 	waits := s.waitingReads.Load() > 0
-	if jumped || waits {
+	if jumped || waits || resumes {
 		d.settles = now.Add(directSettleWindow)
 	}
 	if state != "playing" {
@@ -155,8 +157,9 @@ func (d *directDeliveryWindow) add(start, end time.Time, bytes int64) {
 	d.last = end
 }
 
-// settling is the time right after a jump or a wait of ours. The player has
-// nothing in hand and the first bytes come on one connection, so it stops again
+// settling is the time right after a jump, a pause or a wait of ours. After a
+// pause the film may go on elsewhere, or the player has dropped what he had. He
+// has nothing in hand and the first bytes come on one connection, so it stops again
 // and again until the others have caught up. Another quality reads from the same
 // source and begins with nothing in hand as well.
 func (d *directDeliveryWindow) settling(now time.Time) bool { return now.Before(d.settles) }

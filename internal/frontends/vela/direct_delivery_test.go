@@ -131,7 +131,12 @@ func TestStopsAfterJumpKeepTheOriginal(t *testing.T) {
 	}{
 		// Vela on a Google TV, as its server saw it.
 		{"healthy server", []report{{39.7, "buffering", 435.3, false}, {45.1, "playing", 435.4, false}, {45.9, "buffering", 435.8, false}, {47.3, "playing", 435.8, false}, {60, "playing", 448.5, false}}, 0},
-		{"after 20 s of refusal", []report{{22.6, "buffering", 444.5, true}, {42, "buffering", 444.5, true}, {42.6, "buffering", 444.5, false}, {44, "playing", 444.5, false}, {46, "buffering", 445.6, false}, {47.3, "playing", 445.6, false}, {60, "playing", 458.3, false}}, 0},
+		{"after 20 s of refusal", []report{{22.6, "buffering", 444.5, true}, {40, "buffering", 444.5, true}, {41, "buffering", 444.5, false}, {44, "playing", 444.5, false}, {46, "buffering", 445.6, false}, {47.3, "playing", 445.6, false}, {60, "playing", 458.3, false}}, 0},
+		{"jump out of a pause", []report{{35, "paused", 34, false}, {39.7, "buffering", 435.3, false}, {45.1, "playing", 435.4, false}, {45.9, "buffering", 435.8, false}, {47.3, "playing", 435.8, false}}, 0},
+		{"jump while paused", []report{{35, "paused", 34, false}, {36, "paused", 435.3, false}, {39.7, "buffering", 435.3, false}, {45.1, "playing", 435.4, false}, {45.9, "buffering", 435.8, false}, {47.3, "playing", 435.8, false}}, 0},
+		{"on after a long pause, nothing in hand", []report{{35, "paused", 34, false}, {335, "buffering", 34, false}, {340.4, "playing", 34, false}, {341.2, "buffering", 34.5, false}, {342.6, "playing", 34.5, false}}, 0},
+		{"on after a long pause, slow line", []report{{35, "paused", 34, false}, {335, "buffering", 34, false}, {340, "playing", 34, false}, {344, "buffering", 38, false}, {348, "playing", 38, false}, {352, "buffering", 42, false}, {356, "playing", 42, false}, {360, "buffering", 46, false}}, 352},
+		{"paused before the first picture, slow line", []report{{0, "paused", 0, false}, {1, "buffering", 0, false}, {5, "playing", 0, false}, {8, "buffering", 3, false}}, 8},
 		{"slow line", []report{{39.7, "buffering", 435.3, false}, {45.1, "playing", 435.4, false}, {48.6, "buffering", 438.9, false}, {52.5, "playing", 438.9, false}, {56.3, "buffering", 442.7, false}, {60, "playing", 442.7, false}, {64, "buffering", 446.7, false}, {68, "playing", 446.7, false}, {72, "buffering", 450.7, false}}, 56.3},
 		{"slow line from the start", []report{{0, "buffering", 0, false}, {4, "playing", 0, false}, {7, "buffering", 3, false}}, 7},
 	} {
@@ -163,8 +168,8 @@ func TestStopsAfterJumpKeepTheOriginal(t *testing.T) {
 					down = r.at
 				}
 			}
-			if !adapts && tc.name == "slow line" {
-				tc.down = 64 // it needs one stop more
+			if !adapts && tc.down > 50 {
+				tc.down = map[float64]float64{56.3: 64, 352: 360}[tc.down] // it needs one stop more
 			}
 			if down != tc.down {
 				t.Errorf("%s, player adapts itself %v: steps down at %v, want %v", tc.name, adapts, down, tc.down)

@@ -35,6 +35,8 @@ type directDeliveryWindow struct {
 	samples                   int
 	clientBps                 float64
 	clientAt                  time.Time
+	playedBps                 float64 // measured by a player that had played for a while
+	playedAt                  time.Time
 	failed                    bool
 	explained                 bool // the log says why the original stays in spite of its pauses
 }
@@ -86,6 +88,9 @@ func (s *playSession) observeDirectDelivery(now time.Time, state string, pos tim
 	d.played = d.played || state == "playing"
 	if throughput > 0 {
 		d.clientBps, d.clientAt = throughput, now
+		if state == "playing" && now.Sub(d.playing) >= directSettled {
+			d.playedBps, d.playedAt = throughput, now
+		}
 	}
 }
 
@@ -193,12 +198,16 @@ func (d *directDeliveryWindow) servedRate(now time.Time) float64 {
 	return 0
 }
 
-// lineRate is what the line can carry, 0 when nobody knows: the lower of what this
-// server sent and what the player measured. Some older apps report several times
-// too much, and a proxy between them takes the film faster than it passes it on.
+// lineRate is what the line can carry, 0 when nobody knows. What this server sent
+// counts: some older apps report several times too much, and a player that waits
+// measures next to nothing. A lower number of a player that was playing counts
+// more, since a proxy takes the film faster than it passes it on.
 func (d *directDeliveryWindow) lineRate(now time.Time) float64 {
 	served := d.servedRate(now)
-	if d.clientBps > 0 && now.Sub(d.clientAt) <= directBufferingWindow && (served == 0 || d.clientBps < served) {
+	switch {
+	case served > 0 && d.playedBps > 0 && now.Sub(d.playedAt) <= directBufferingWindow:
+		return min(served, d.playedBps)
+	case served == 0 && now.Sub(d.clientAt) <= directBufferingWindow:
 		return d.clientBps
 	}
 	return served

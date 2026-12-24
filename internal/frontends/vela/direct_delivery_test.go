@@ -178,22 +178,43 @@ func TestStopsAfterJumpKeepTheOriginal(t *testing.T) {
 	}
 }
 
-// The next quality is chosen for the lower of the two speeds that are known.
-func TestLineRateIsTheLowerOne(t *testing.T) {
+// The next quality is chosen for what this server sent. The player's own number
+// counts only while it plays, or when there is no other.
+func TestLineRate(t *testing.T) {
 	now := time.Unix(1000, 0)
-	for _, tc := range []struct{ served, client, want float64 }{
-		{8e6, 40e6, 8e6}, // an app that reports five times too much
-		{40e6, 8e6, 8e6}, // a proxy takes it faster than it passes it on
-		{0, 8e6, 8e6},
-		{8e6, 0, 8e6},
-		{0, 0, 0},
+	for _, tc := range []struct {
+		name                 string
+		served, player, want float64
+		plays                time.Duration // before its report
+	}{
+		{"an app that reports five times too much", 8e6, 40e6, 8e6, 10 * time.Second},
+		{"a proxy takes it faster than it passes it on", 40e6, 8e6, 8e6, 10 * time.Second},
+		{"a player that waits", 14e6, 0.4e6, 14e6, 0},
+		{"a player that has just gone on", 14e6, 0.4e6, 14e6, time.Second},
+		{"only the player knows", 0, 8e6, 8e6, 10 * time.Second},
+		{"only a waiting player knows", 0, 8e6, 8e6, 0},
+		{"only the server knows", 8e6, 0, 8e6, 10 * time.Second},
+		{"nobody knows", 0, 0, 0, 10 * time.Second},
 	} {
-		d := directDeliveryWindow{clientBps: tc.client, clientAt: now, buffering: now.Add(-6 * time.Second)}
-		for i := range 5 {
-			d.add(now.Add(time.Duration(i-5)*time.Second), now.Add(time.Duration(i-4)*time.Second), int64(tc.served/8))
+		s := &playSession{canHandoff: true, source: 1, seek: 1}
+		start := now.Add(-20 * time.Second)
+		s.observeDirectDelivery(start, "playing", 0, 0)
+		s.observeDirectDelivery(start.Add(5*time.Second), "buffering", 5*time.Second, 0)
+		s.position = 5 * time.Second
+		for i := range 8 {
+			s.directDelivery.add(now.Add(time.Duration(i-9)*time.Second), now.Add(time.Duration(i-8)*time.Second), int64(tc.served/8))
 		}
-		if got := d.lineRate(now); got != tc.want {
-			t.Errorf("served %.0f, player says %.0f: %.0f, want %.0f", tc.served, tc.client, got, tc.want)
+		if tc.plays > 0 {
+			s.observeDirectDelivery(now.Add(-tc.plays), "playing", 5*time.Second, 0)
+		}
+		state := "playing"
+		if tc.plays == 0 {
+			state = "buffering"
+		}
+		s.position = 5*time.Second + tc.plays
+		s.observeDirectDelivery(now, state, s.position, tc.player)
+		if got := s.directDelivery.lineRate(now); got != tc.want {
+			t.Errorf("%s: %.1f Mbit/s, want %.1f", tc.name, got/1e6, tc.want/1e6)
 		}
 	}
 }

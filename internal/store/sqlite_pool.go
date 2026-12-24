@@ -168,17 +168,16 @@ type sqliteConns struct {
 	gate        *writeGate
 	capacity    int
 	suspendMmap atomic.Bool
-	// ended is the context of what the pool does by itself. stop ends it with the pool.
-	ended context.Context
-	stop  context.CancelFunc
-
-	mu sync.Mutex
+	mu          sync.Mutex
 	// idle is the connections nobody holds, most recently used last. The
 	// last one is taken first, so a quiet pool keeps few connections warm.
 	idle []*sqliteConn
 	// live counts connections that are open or being opened.
 	live    int
 	waiting list.List // of *connWaiter, next to be served first
+	// opening ends the openings under way that no context of a caller ends
+	// (openBeside).
+	opening map[*connWaiter]context.CancelFunc
 	closed  bool
 
 	waited atomic.Int64 // nanoseconds, like sql.DBStats.WaitDuration
@@ -204,9 +203,7 @@ func (p *sqliteConns) takeWaiter(entry *list.Element) *connWaiter {
 var errSQLiteClosed = errors.New("sql: database is closed")
 
 func newSQLiteConns(open func(context.Context) (*sqliteConn, error), gate *writeGate, capacity int) *sqliteConns {
-	p := &sqliteConns{open: open, gate: gate, capacity: max(capacity, 1)}
-	p.ended, p.stop = context.WithCancel(context.Background())
-	return p
+	return &sqliteConns{open: open, gate: gate, capacity: max(capacity, 1)}
 }
 
 // take returns a connection for the caller alone. A caller that has to wait
@@ -304,15 +301,22 @@ func (p *sqliteConns) openBeside(ctx context.Context, writer bool) (*sqliteConn,
 	} else {
 		entry = p.waiting.PushBack(w)
 	}
+	openCtx, cancel := context.WithTimeout(context.Background(), sqliteOpenLimit)
+	if p.opening == nil {
+		p.opening = map[*connWaiter]context.CancelFunc{}
+	}
+	p.opening[w] = cancel
 	p.mu.Unlock()
 	censusPoolOpen(ctx)
 	if finish := trackQueryWait(ctx, poolAcquire); finish != nil {
 		defer finish()
 	}
 	go func() {
-		ctx, cancel := context.WithTimeout(p.ended, sqliteOpenLimit)
-		defer cancel()
-		conn, err := p.open(ctx)
+		conn, err := p.open(openCtx)
+		cancel()
+		p.mu.Lock()
+		delete(p.opening, w)
+		p.mu.Unlock()
 		if err != nil {
 			p.mu.Lock()
 			if !w.out {
@@ -515,7 +519,9 @@ func (p *sqliteConns) close() error {
 		return nil
 	}
 	p.closed = true
-	p.stop()
+	for _, stop := range p.opening {
+		stop()
+	}
 	idle := p.idle
 	p.idle = nil
 	p.live -= len(idle)

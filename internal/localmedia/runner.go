@@ -9,9 +9,11 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -978,6 +980,7 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 
 func (r *Runner) runPart(ctx context.Context, rootID, dirRel string, mode scanMode, retryFailed bool, part *scanPart) (ScanSummary, error) {
 	part.again = false
+	again, _ := ctx.Value(lookAgainKey{}).([]string)
 	retryDir, err := normalizeDirPrefix(dirRel)
 	if err != nil {
 		return ScanSummary{}, err
@@ -1198,6 +1201,8 @@ func (r *Runner) runPart(ctx context.Context, rootID, dirRel string, mode scanMo
 	}
 	var sum scan.Summary
 	switch {
+	case again != nil:
+		sum, err = r.scanner.RescanDirs(ctx, rootID, again)
 	case retryFailed || recoverWatch || rebound || cleanupDue || rs.fullWalk && mode == modeFull:
 		sum, err = r.scanner.RescanTree(ctx, rootID, dirRel)
 	case mode == modeTargeted:
@@ -1263,7 +1268,7 @@ func (r *Runner) runPart(ctx context.Context, rootID, dirRel string, mode scanMo
 	}
 
 	// A subtree scan cannot replace the counts for the entire folder.
-	if dirRel == "" {
+	if dirRel == "" && again == nil {
 		skipped := r.svc.summarizeSkippedLinks(sum)
 		if rs.arrManagesRoot && rs.arrIndex != nil && !rs.fullWalk {
 			skipped, err = r.svc.summarizeArrSkippedLinks(ctx, rs.arrIndex)
@@ -1314,7 +1319,7 @@ func (r *Runner) runPart(ctx context.Context, rootID, dirRel string, mode scanMo
 	for _, entry := range sum.Pending {
 		pending[entry.RelPath] = true
 	}
-	complete := !sum.Incomplete && sum.DirsSkipped == 0 && (mode != modeTargeted || retryDir == "")
+	complete := !sum.Incomplete && sum.DirsSkipped == 0 && (mode != modeTargeted || retryDir == "" && again == nil)
 	if mode == modeTargeted && !complete {
 		if sum.Changes > 0 || retryFailed || len(changedDirs) > 0 || applied > 0 {
 			if err := r.svc.refreshCounts(ctx, root.ID); err != nil {
@@ -1324,7 +1329,7 @@ func (r *Runner) runPart(ctx context.Context, rootID, dirRel string, mode scanMo
 	} else if err := r.svc.markScanFinished(ctx, root.ID, complete); err != nil {
 		return out, err
 	}
-	if rs.fullWalk && dirRel == "" && ctx.Err() == nil {
+	if rs.fullWalk && dirRel == "" && again == nil && ctx.Err() == nil {
 		// Also when a folder or a link could not be read: it can stay that way.
 		if err := r.svc.markFullWalk(ctx, root.ID); err != nil {
 			return out, err
@@ -1378,6 +1383,10 @@ func (r *Runner) runPart(ctx context.Context, rootID, dirRel string, mode scanMo
 // walk, and the second look at files that were still being written.
 type fullWalkKey struct{}
 
+// lookAgainKey limits a scan to some directories, for one second look at all of
+// them: a scan each would read the Arr's whole list each time.
+type lookAgainKey struct{}
+
 // Quick scans of a folder that Radarr or Sonarr manages only look at the files
 // they list. A full walk finds what they don't: a film put there by hand, and
 // one Ether knew before that was changed or deleted. It runs when the owner
@@ -1409,8 +1418,8 @@ func (r *Runner) dailyWalkDue(ctx context.Context, root Root) bool {
 	return err == nil && due && r.opts.ArrManagesRoot(ctx, root)
 }
 
-// recheckPending schedules one targeted rescan for files that were
-// still being copied, once they have had time to settle.
+// recheckPending schedules one second look at files that were still being
+// copied, once they have had time to settle, and at files the Arr dropped.
 func (r *Runner) recheckPending(rootID string, pending []scan.Entry) {
 	if len(pending) == 0 {
 		return
@@ -1436,13 +1445,16 @@ func (r *Runner) recheckPending(rootID string, pending []scan.Entry) {
 			return
 		case <-timer.C:
 		}
-		ctx := context.WithValue(ctx, fullWalkKey{}, true)
-		for dir := range dirs {
-			if _, err := r.run(ctx, rootID, dir, modeTargeted, false); err != nil && ctx.Err() == nil {
-				r.log.Debug("settle recheck failed", "root", rootID, "dir", dir, "err", err)
-			}
+		if err := r.lookAgain(ctx, rootID, slices.Sorted(maps.Keys(dirs))); err != nil && ctx.Err() == nil {
+			r.log.Debug("settle recheck failed", "root", rootID, "dirs", len(dirs), "err", err)
 		}
 	}()
+}
+
+func (r *Runner) lookAgain(ctx context.Context, rootID string, dirs []string) error {
+	ctx = context.WithValue(context.WithValue(ctx, fullWalkKey{}, true), lookAgainKey{}, dirs)
+	_, err := r.run(ctx, rootID, "", modeTargeted, false)
+	return err
 }
 
 // --- matching ---

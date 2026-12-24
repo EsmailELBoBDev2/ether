@@ -2,8 +2,10 @@ package localmedia_test
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -220,6 +222,50 @@ func TestFilmThatRadarrDropped(t *testing.T) {
 	}
 	f.poll()
 	f.want("Radarr deleted it", changedFilm, "gone")
+}
+
+func manyFilms(i int) string {
+	name := fmt.Sprintf("Film %03d (2001)", i)
+	return name + "/" + name + ".mkv"
+}
+
+// Radarr drops 200 films at once. The second look at them, in case it was about
+// to delete them, reads its list once, sees what has gone and leaves the rest.
+func TestManyFilmsThatRadarrDropped(t *testing.T) {
+	const films = 200
+	f := newChangedFile(t, true)
+	for i := range films {
+		f.put(manyFilms(i), "film")
+	}
+	f.more = films
+	f.poll()
+	f.want("Radarr lists it", manyFilms(150), "4")
+	f.more = 0
+	f.poll()
+	dirs := make([]string, films)
+	for i := range films {
+		dirs[i] = path.Dir(manyFilms(i))
+		if i%4 == 0 {
+			if err := os.RemoveAll(filepath.Join(f.root.Path, dirs[i])); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	lists := f.lists.Load()
+	if err := f.runner.LookAgain(t.Context(), strconv.FormatInt(f.root.ID, 10), dirs); err != nil {
+		t.Fatal(err)
+	}
+	if n := f.lists.Load() - lists; n > 1 {
+		t.Errorf("Radarr's list was read %d times", n)
+	}
+	for i := range films {
+		want := "4"
+		if i%4 == 0 {
+			want = "gone"
+		}
+		f.want("the second look", manyFilms(i), want)
+	}
+	f.want("the second look", changedFilm, strconv.FormatInt(f.size, 10))
 }
 
 // A folder that can't be read for a moment says nothing about its films.

@@ -16,6 +16,17 @@ import (
 // Previously indexed directories come from the database so removals can
 // be reconciled even after Arr drops the last file in a directory.
 func (run *scanRun) reconcileIndexedFolders(ctx context.Context, onlyDir string) error {
+	if run.dirs != nil && run.indexedSource != nil {
+		for _, dir := range run.dirs {
+			if err := run.waitGate(ctx); err != nil {
+				return err
+			}
+			if err := run.reconcileStreamedDirectory(ctx, dir); err != nil || run.offline {
+				return err
+			}
+		}
+		return nil
+	}
 	if run.indexedSource != nil {
 		return run.reconcileStreamedFolders(ctx, onlyDir)
 	}

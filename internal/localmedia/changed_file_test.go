@@ -42,6 +42,7 @@ type changedFile struct {
 	lists   atomic.Int32  // how often Radarr's list was asked for
 	broken  atomic.Bool   // and whether it can't be had
 	second  atomic.Bool   // Radarr has imported extraFilm
+	more    int           // how many of manyFilms Radarr lists
 	playing atomic.Bool   // somebody plays a film from this disk
 	log     bytes.Buffer
 }
@@ -88,6 +89,14 @@ func (f *changedFile) start() {
 				payload, _ := json.Marshal(identify.ArrInfo{IDs: identify.IDs{TMDB: 27205}, Kind: "movie", File: &identify.ArrFile{Key: "radarr/2", Size: 7, Info: changedFacts("h264")}})
 				if err := w.Add(extraFilm, localmedia.ArrScanRow{Payload: payload, IndexedFile: scan.IndexedFile{
 					IndexKey: "radarr/2", IndexRevision: "1", IndexedSize: 7, DiskRelPath: extraFilm}}); err != nil {
+					return err
+				}
+			}
+			for i := range f.more {
+				key := "radarr/more/" + strconv.Itoa(i)
+				payload, _ := json.Marshal(identify.ArrInfo{IDs: identify.IDs{TMDB: int64(5000 + i)}, Kind: "movie", File: &identify.ArrFile{Key: key, Size: 4, Info: changedFacts("h264")}})
+				if err := w.Add(manyFilms(i), localmedia.ArrScanRow{Payload: payload, IndexedFile: scan.IndexedFile{
+					IndexKey: key, IndexRevision: "1", IndexedSize: 4, DiskRelPath: manyFilms(i)}}); err != nil {
 					return err
 				}
 			}

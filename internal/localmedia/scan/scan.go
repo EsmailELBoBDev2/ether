@@ -32,6 +32,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -446,7 +447,7 @@ func (s *Scanner) ScanRoot(ctx context.Context, rootID string) (Summary, error) 
 	if !ok {
 		return Summary{}, fmt.Errorf("scan: unknown root %q", rootID)
 	}
-	return s.scan(ctx, r, "", "", false, false)
+	return s.scan(ctx, r, "", "", false, false, nil)
 }
 
 // Rescan rescans one directory of a root (for watch events and Arr
@@ -459,7 +460,7 @@ func (s *Scanner) Rescan(ctx context.Context, rootID, dirRel string) (Summary, e
 		return Summary{}, fmt.Errorf("scan: unknown root %q", rootID)
 	}
 	raw := slashClean(dirRel)
-	return s.scan(ctx, r, normName(raw), raw, true, false)
+	return s.scan(ctx, r, normName(raw), raw, true, false, nil)
 }
 
 // RescanTree lists every directory in an owner-requested rescan, even
@@ -470,7 +471,16 @@ func (s *Scanner) RescanTree(ctx context.Context, rootID, dirRel string) (Summar
 		return Summary{}, fmt.Errorf("scan: unknown root %q", rootID)
 	}
 	raw := slashClean(dirRel)
-	return s.scan(ctx, r, normName(raw), raw, true, true)
+	return s.scan(ctx, r, normName(raw), raw, true, true, nil)
+}
+
+// RescanDirs lists these directories and none below them, in one scan.
+func (s *Scanner) RescanDirs(ctx context.Context, rootID string, dirs []string) (Summary, error) {
+	r, ok := s.root(rootID)
+	if !ok {
+		return Summary{}, fmt.Errorf("scan: unknown root %q", rootID)
+	}
+	return s.scan(ctx, r, "", "", true, true, dirs)
 }
 
 // PollOnce is one cheap rescan of a root, for network shares where file
@@ -496,6 +506,7 @@ type scanRun struct {
 	force         bool // full walk
 	forceDir      bool // targeted rescan: always list forceRel
 	forceRel      string
+	dirs          []string // only these, without what is below them
 	batch         []Change
 	pendingInDir  int
 	moves         *moveBuffer
@@ -512,7 +523,7 @@ type scanRun struct {
 	managed       bool // a full walk of a folder that has a manager
 }
 
-func (s *Scanner) scan(ctx context.Context, root Root, onlyDir, onlyDiskRel string, targeted, force bool) (Summary, error) {
+func (s *Scanner) scan(ctx context.Context, root Root, onlyDir, onlyDiskRel string, targeted, force bool, dirs []string) (Summary, error) {
 	if s.State == nil || s.Sink == nil {
 		return Summary{}, errors.New("scan: State and Sink are required")
 	}
@@ -530,7 +541,7 @@ func (s *Scanner) scan(ctx context.Context, root Root, onlyDir, onlyDiskRel stri
 	run := &scanRun{
 		s: s, root: root, rec: rec, haveRec: haveRec,
 		device: status.Device, now: s.now(),
-		force: force || s.Full || rec.DirTimesUnreliable, forceDir: targeted, forceRel: onlyDir,
+		force: force || s.Full || rec.DirTimesUnreliable, forceDir: targeted, forceRel: onlyDir, dirs: dirs,
 		moves: newMoveBuffer(8192),
 	}
 	paths := LinkPaths{}
@@ -631,6 +642,12 @@ func (s *Scanner) scan(ctx context.Context, root Root, onlyDir, onlyDiskRel stri
 		startAbs = filepath.Join(root.Path, filepath.FromSlash(startDiskRel))
 	}
 	stack := []dirJob{{rel: startRel, diskRel: startDiskRel, abs: startAbs, fromState: startFromState}}
+	if dirs != nil {
+		stack = stack[:0]
+		for _, dir := range slices.Backward(dirs) {
+			stack = append(stack, dirJob{rel: dir, diskRel: dir, abs: filepath.Join(root.Path, filepath.FromSlash(dir)), fromState: true})
+		}
+	}
 	if rest != nil {
 		stack = rest.jobs
 	}
@@ -652,6 +669,9 @@ func (s *Scanner) scan(ctx context.Context, root Root, onlyDir, onlyDiskRel stri
 		}
 		if run.offline {
 			return run.sum, nil
+		}
+		if dirs != nil {
+			continue
 		}
 		// Append reversed so traversal is in name order.
 		for i := len(subs) - 1; i >= 0; i-- {
@@ -804,7 +824,7 @@ func (run *scanRun) visitDir(ctx context.Context, rel, diskRel, abs string, ance
 		} else {
 			abs = resolved
 		}
-		if run.forceDir && run.forceRel == rel && run.isAncestorIgnored(rel, diskRel) {
+		if run.forceDir && (run.forceRel == rel || run.dirs != nil) && run.isAncestorIgnored(rel, diskRel) {
 			return nil, nil
 		}
 	}

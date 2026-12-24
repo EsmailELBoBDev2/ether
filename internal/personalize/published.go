@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"reflect"
 	"runtime/debug"
 	"slices"
 	"strconv"
@@ -442,6 +443,7 @@ func (e *Engine) readPublishedOwner(ctx context.Context, key string, known uint6
 // Caller holds e.mu. Sources are shared by every page placing them, so a
 // page's publication never replaces a source read after it was published.
 func (e *Engine) installPublishedOwner(ent *ownerEntry, output outputOwnerRows, stamp homepublish.Stamp, sources ownerSources, placed []string) {
+	before, wasPartial := ent.rows, ent.partial
 	ent.published, ent.at, ent.rows, ent.partial = stamp.Revision, stamp.At, mapOutput(output.Rows, decodeOutputCollectionRow), output.Partial
 	ent.nextRetry = output.NextRetry
 	install := func(key string, source ownerGoodEntry) {
@@ -460,7 +462,9 @@ func (e *Engine) installPublishedOwner(ent *ownerEntry, output outputOwnerRows, 
 			install(sources.key(id), ownerGoodEntry{gone: true, lastAttempt: stamp.At, day: output.Day, nextRetry: ent.nextRetry})
 		}
 	}
-	e.ownerChangedLocked()
+	if ent.partial != wasPartial || !reflect.DeepEqual(ent.rows, before) {
+		e.ownerChangedLocked()
+	}
 }
 
 func (e *Engine) refreshOwnerPublication(key, durableKey string, sources ownerSources, user *core.User, hc core.HubContext, ent *ownerEntry, placed []string) {

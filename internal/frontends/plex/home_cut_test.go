@@ -243,12 +243,12 @@ func TestHomeOfYesterdayIsShownAsFarAsItIsRight(t *testing.T) {
 				mu.Unlock()
 				takes = 20 * time.Second
 				got, took := get()
-				wait := homeDayPatience
+				wait := homeOwnPatience
 				switch {
 				case tc.slow > homeCutAfter:
 					wait = homeCutAfter
 				case tc.slow > 0:
-					wait = homeDayPatience - homeCheckPatience + tc.slow
+					wait = homeOwnPatience - homeCheckPatience + tc.slow
 				}
 				if got != tc.want || tc.want != "" && took != wait {
 					t.Errorf("after %s: %q, want %q after %s", took, got, tc.want, wait)

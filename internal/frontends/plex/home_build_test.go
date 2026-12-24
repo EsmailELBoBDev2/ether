@@ -236,7 +236,7 @@ func TestFinishedHomeIsShownAtOnceWhenOnlyEtherChangedSomething(t *testing.T) {
 						for range 3 {
 							wait := time.Duration(0)
 							if age > homeUnchecked {
-								wait = homeDayPatience
+								wait = homeOwnPatience
 							}
 							if got, took := h.get(t, 15*time.Second); got != 1 || took != wait || h.builds.Load() != builds {
 								t.Errorf("got build %d after %s, %d builds", got, took, h.builds.Load())
@@ -349,7 +349,7 @@ func TestNewHomeIsShownWhenItIsQuick(t *testing.T) {
 		{"watched", func(h *homeBuildFixture) { h.rev.Viewer = "2.1.1.1.1.1.1.0" }, 300 * time.Millisecond, 2, 300 * time.Millisecond},
 		{"watched, slow", func(h *homeBuildFixture) { h.rev.Viewer = "2.1.1.1.1.1.1.0" }, 700 * time.Millisecond, 1, homeBriefPatience},
 		{"a day later", func(*homeBuildFixture) { time.Sleep(24 * time.Hour) }, 900 * time.Millisecond, 2, 900 * time.Millisecond},
-		{"a day later, slow", func(*homeBuildFixture) { time.Sleep(24 * time.Hour) }, 9 * time.Second, 1, homeDayPatience},
+		{"a day later, slow", func(*homeBuildFixture) { time.Sleep(24 * time.Hour) }, 9 * time.Second, 1, homeOwnPatience},
 		{"five hours later", func(*homeBuildFixture) { time.Sleep(5 * time.Hour) }, 900 * time.Millisecond, 1, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

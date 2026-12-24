@@ -569,10 +569,16 @@ func (s *Server) homeStamps(ctx context.Context, pr *Request, rev frontend.HomeR
 	viewerJSON := *pr.User
 	viewerJSON.Thumb = "" // Home doesn't show it
 	userJSON, _ := json.Marshal(viewerJSON)
-	var layout, config, catalog, libs, contents, kindSync, availability, pins, grants, accounts, safety, episodeOrder uint64
+	var layout, rows, config, catalog, libs, contents, kindSync, availability, pins, grants, accounts, safety, episodeOrder uint64
 	if fn := s.getHost().PageFreshness; fn != nil {
 		f := fn()
 		layout, config, catalog, libs, contents, kindSync, availability = f.Layout, f.Config, f.Catalog, f.LibraryRights, f.Libraries, f.KindSync, f.Availability
+		// Somebody saved the layout. The rows of collections on it are read again
+		// every few minutes, and nobody looks for what is new on them.
+		rows = layout
+		if f.LayoutSettings != 0 {
+			layout = f.LayoutSettings
+		}
 		pins, grants, accounts, safety = f.PlaybackPins, f.Grants, f.AccountAccess, f.Safety
 		episodeOrder = f.EpisodeOrder
 	}
@@ -606,7 +612,7 @@ func (s *Server) homeStamps(ctx context.Context, pr *Request, rev frontend.HomeR
 			soft += fmt.Sprintf("|%d|%d", revisions.Generation, revisions.Admissions)
 		}
 	}
-	hard := homeStampPart("viewer", viewer) + homeStampPart("availability", availability) + homeStampPart("layout", layout) +
+	hard := homeStampPart("viewer", viewer) + homeStampPart("availability", availability) + homeStampPart("layout", layout) + homeStampPart("collection rows", rows) +
 		homeStampPart("settings", config) + homeStampPart("libraries", libs) + homeStampPart("library contents", contents) + homeStampPart("restricted", restricted) +
 		homeStampPart("delegated", pr.User.Delegated) + homeStampPart("account", string(userJSON)) + homeStampPart("sections", gateHard) + homeStampPart("withdrawn", withdrawn) + own +
 		homeStampPart("grants", grants) + homeStampPart("accounts", accounts) + homeStampPart("safety", safety) + homeStampPart("episode order", episodeOrder)

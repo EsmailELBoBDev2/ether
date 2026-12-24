@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"reflect"
 	"slices"
 	"sort"
 	"strconv"
@@ -2302,6 +2303,7 @@ func (e *Engine) fetchOwnerRows(key string, sources ownerSources, user *core.Use
 	if e.owner[key] != ent {
 		return
 	}
+	before, wasPartial := ent.rows, ent.partial
 	ent.rows, ent.at, ent.partial = nil, e.now(), false
 	ent.nextRetry = ent.at.Add(ownerRowsTTL)
 	for _, id := range placed {
@@ -2319,10 +2321,12 @@ func (e *Engine) fetchOwnerRows(key string, sources ownerSources, user *core.Use
 		}
 	}
 	e.trimOwnerRowsLocked(key, sources, placed)
-	e.ownerChangedLocked()
+	if ent.partial != wasPartial || !reflect.DeepEqual(ent.rows, before) {
+		e.ownerChangedLocked()
+	}
 }
 
-// ownerChangedLocked moves the owner-row version after new rows land in
+// ownerChangedLocked moves the owner-row version after other rows land in
 // memory, so screens and memo entries built from the old rows are rebuilt.
 // Rows no page has read since the version last moved cannot be in any of
 // them: a cold start loading the durable publication would otherwise

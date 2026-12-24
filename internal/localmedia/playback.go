@@ -212,10 +212,10 @@ func (s *Service) openSource(ctx context.Context, fileID int64, guid, releaseID 
 	if f.Kind == KindStrm || f.Unreadable || f.MatchState == StateIgnored {
 		return nil, core.ErrNotAvailable
 	}
-	if root.Network {
-		return s.openPlaybackFiles(ctx, full, root, f, stack, releaseID)
-	}
 	checkRoot := func(ctx context.Context) error {
+		if root.Network {
+			return nil
+		}
 		checkCtx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
 		defer cancel()
 		current, err := s.GetRoot(checkCtx, root.ID)

@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 )
@@ -191,6 +192,11 @@ func ReadLocalStartupByte(src MediaSource) error {
 // Reserve capacity until the physical call and any late cleanup finish.
 var localStartupWorkers = make(chan struct{}, 32)
 
+// LocalStartupLimit is how long a playback start waits for an own file to open
+// or to deliver its first byte. A sleeping disk takes 10 to 15 seconds, also
+// behind a FUSE mount like Unraid's. A mount that hangs may take for ever.
+const LocalStartupLimit = 15 * time.Second
+
 func RunLocalStartupIO[T any](ctx context.Context, checkRoot func() error, cleanup func(T), call func() (T, error)) (value T, err error) {
 	if err := ctx.Err(); err != nil {
 		return value, err
@@ -226,6 +232,8 @@ func RunLocalStartupIO[T any](ctx context.Context, checkRoot func() error, clean
 			}
 		}
 	}()
+	limit := time.NewTimer(LocalStartupLimit)
+	defer limit.Stop()
 	var ticks <-chan time.Time
 	if checkRoot != nil {
 		ticker := time.NewTicker(time.Second)
@@ -238,6 +246,8 @@ func RunLocalStartupIO[T any](ctx context.Context, checkRoot func() error, clean
 			return r.value, r.err
 		case <-ctx.Done():
 			return value, ctx.Err()
+		case <-limit.C:
+			return value, fmt.Errorf("%w: the file did not answer within %s", ErrSourceUnavailable, LocalStartupLimit)
 		case <-ticks:
 			if err := checkRoot(); err != nil {
 				return value, err

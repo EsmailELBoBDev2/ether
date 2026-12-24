@@ -2408,6 +2408,13 @@ func (s *Server) decisionContainer(ctx context.Context, pr *Request, t *frontend
 	if mdeDirect {
 		shown = frontend.Decision{Kind: frontend.DecisionDirectPlay, VideoCopy: true, AudioCopy: true, Container: ps.Info.Container}
 	}
+	if shown.Kind == frontend.DecisionDirectPlay && !ps.Info.Estimated {
+		if audio := selectedAudioStream(ps.Info, dec); audio != nil {
+			if recorder, ok := s.playback().(interface{ SetDirectAudio(string, int) }); ok {
+				recorder.SetDirectAudio(ps.ID, audio.Index)
+			}
+		}
+	}
 	p.listAllTracks = androidFamilyClient(pr)
 	p.softText = browserClient(pr)
 	if plexAndroidClient(pr) && shown.BurnSubtitles && p.subtitles == "none" {

@@ -3619,6 +3619,10 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 	s.mu.Lock()
 	cur, closed, failovers := s.cur, s.closed, s.failovers
 	deliveryDecision := s.deliveryDecision
+	audioDecision := deliveryDecision
+	if audioDecision == nil && s.directAudio != nil {
+		audioDecision = &core.Decision{AudioStream: *s.directAudio}
+	}
 	deliveryVideoCopy := s.decisionVideoCopy
 	ctx = core.WithOnDemandPlay(ctx, s.addonPlay)
 	// A release that is provably unreadable (corrupt or missing data) can
@@ -3893,10 +3897,10 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 	}
 	var wantedAudio, playingAudio []string
 	if direct {
-		playingAudio = failoverAudioLanguages(oldInfo, deliveryDecision, nil)
+		playingAudio = failoverAudioLanguages(oldInfo, audioDecision, nil)
 	}
 	if fo.down || fo.hardStall || direct {
-		wantedAudio = failoverAudioLanguages(oldInfo, deliveryDecision, m.effectiveResolveUser(ctx, s.user).AudioLanguages)
+		wantedAudio = failoverAudioLanguages(oldInfo, audioDecision, m.effectiveResolveUser(ctx, s.user).AudioLanguages)
 	}
 	current := cur.res.Release
 	current.Size = cur.src.Size()

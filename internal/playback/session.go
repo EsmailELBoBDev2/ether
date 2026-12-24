@@ -464,6 +464,7 @@ type session struct {
 	requiresRemux            bool
 	directRestartAt          time.Duration
 	directRead               directRead
+	directAudio              *int // the track an app was given for the original file
 	directRestartBitrate     int
 	replacementRestartHeight int
 	directRestartReason      string

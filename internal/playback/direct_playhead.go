@@ -59,6 +59,16 @@ func (s *session) directPlayhead(g *generation, failedAt time.Duration, now time
 	return min(max(0, at), failedAt)
 }
 
+// SetDirectAudio notes the audio track an app was given for the original file it
+// plays by itself, so that a replacement goes on in its language.
+func (m *Manager) SetDirectAudio(id string, stream int) {
+	if s := m.lookup(id); s != nil {
+		s.mu.Lock()
+		s.directAudio = &stream
+		s.mu.Unlock()
+	}
+}
+
 // viewerReportGap bounds how far the picture moves on from its last report.
 const viewerReportGap = 30 * time.Second
 

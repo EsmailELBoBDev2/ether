@@ -45,6 +45,12 @@ func (breakingEngine) Open(_ context.Context, id string, _ []byte) (core.MediaSo
 // breaks far ahead of the picture, and the app starts again without naming a
 // position or a track.
 func TestPlexGoesOnAtPictureInSameLanguageAfterCopyBreaks(t *testing.T) {
+	t.Run("picked French", func(t *testing.T) { goesOnInLanguage(t, "fra", []string{"eng", "fra"}) })
+	// Nothing is picked: the viewer's own language is, over the file's first track.
+	t.Run("viewer's own English", func(t *testing.T) { goesOnInLanguage(t, "", []string{"fra", "eng"}) })
+}
+
+func goesOnInLanguage(t *testing.T, picked string, replacement []string) {
 	cfg := config.Defaults(t.TempDir())
 	cfg.Quality.Default, cfg.Quality.DefaultAway, cfg.Quality.Rules = "test", "", nil
 	cfg.Quality.Profiles = []core.QualityProfile{{Name: "test", MaxHeight: 1080}}
@@ -66,7 +72,7 @@ func TestPlexGoesOnAtPictureInSameLanguageAfterCopyBreaks(t *testing.T) {
 		NativeProbe: func(_ context.Context, source core.MediaSource) (*core.MediaInfo, error) {
 			languages := []string{"fra", "eng"}
 			if source.ReleaseID() == "second" {
-				languages = []string{"eng", "fra"}
+				languages = replacement
 			}
 			return &core.MediaInfo{Container: "mkv", Duration: duration, Size: midfilmBytes, BitrateKbps: 5000, Streams: []core.StreamInfo{
 				{Index: 0, Type: "video", Codec: "h264", Profile: "high", Width: 1920, Height: 1080},
@@ -93,7 +99,7 @@ func TestPlexGoesOnAtPictureInSameLanguageAfterCopyBreaks(t *testing.T) {
 			t.Fatal(err)
 		}
 		for i, h := 0, append([]string{"X-Plex-Token", ownerToken, "X-Plex-Product", "Plex for Android (TV)", "X-Plex-Platform", "Android",
-			"X-Plex-Platform-Version", "11", "X-Plex-Device", "SHIELD Android TV", "X-Plex-Client-Identifier", "tv",
+			"X-Plex-Version", "10.22.0", "X-Plex-Device", "SHIELD Android TV", "X-Plex-Client-Identifier", "tv",
 			"X-Plex-Session-Identifier", "tv-playback",
 			"X-Plex-Client-Profile-Extra", "add-direct-play-profile(type=videoProfile&container=mkv&videoCodec=h264&audioCodec=eac3,aac)+add-transcode-target(type=videoProfile&context=streaming&protocol=hls&container=mpegts&videoCodec=h264&audioCodec=aac,eac3)+add-settings(DirectPlayStreamSelection=true)"}, header...); i+1 < len(h); i += 2 {
 			req.Header.Set(h[i], h[i+1])
@@ -139,15 +145,19 @@ func TestPlexGoesOnAtPictureInSameLanguageAfterCopyBreaks(t *testing.T) {
 	}
 	file := detail()
 	for _, stream := range file.Streams {
-		if stream.Language == "fra" {
+		if picked != "" && stream.Language == picked {
 			query.Set("audioStreamID", fmt.Sprint(stream.ID))
 		}
+	}
+	if picked == "" {
+		query.Set("hasMDE", "1")
+		query.Set("protocol", "http")
 	}
 	if started, ok := mgr.SessionFor(ownerUser.ID, "tv", fightClub.Key); ok {
 		mgr.Stop(started.ID)
 	}
 	query.Set("session", "tv-2")
-	if answer := decide(); !strings.Contains(answer, `directPlayDecisionCode="1000"`) {
+	if answer := decide(); !strings.Contains(answer, `directPlayDecisionCode="1000"`) && !strings.Contains(answer, `mdeDecisionCode="1000"`) {
 		t.Fatalf("the original file does not play:\n%s", answer)
 	}
 	file = detail()
@@ -187,7 +197,7 @@ func TestPlexGoesOnAtPictureInSameLanguageAfterCopyBreaks(t *testing.T) {
 			t.Errorf("goes on at %s, the picture was at %s", at, picture)
 		}
 		if encoder.req.Decision.AudioStream != 2 {
-			t.Errorf("goes on with audio track %d, want French (2)", encoder.req.Decision.AudioStream)
+			t.Errorf("goes on with audio track %d, want 2", encoder.req.Decision.AudioStream)
 		}
 	}
 }

@@ -88,6 +88,12 @@ const (
 
 var ErrLiveGuideQuery = errors.New("invalid live guide query")
 
+// LiveTVProgrammeMover tells what ID a programme has now that an app knows from an
+// earlier guide.
+type LiveTVProgrammeMover interface {
+	MovedProgrammeID(id string) string
+}
+
 // LiveTVGuideBatchReader combines reads for several channel batches, returning
 // one ordered programme slice per input batch. Channel IDs are distinct across
 // the batches, up to MaxLiveGuideBatchChannels IDs in total.

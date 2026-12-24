@@ -97,6 +97,22 @@ func (s *Service) ProgrammeByGUID(ctx context.Context, viewer *core.User, guid s
 			}
 		}
 	}
+	for _, c := range virtual {
+		if found.ID != "" {
+			break
+		}
+		s.virtualGuide.mu.RLock()
+		entry := s.virtualGuide.entries[c.ID]
+		s.virtualGuide.mu.RUnlock()
+		if c.Personal != nil || entry == nil || entry.playbackChannel.lengths == nil {
+			continue
+		}
+		if p, ok := movedAiring(entry, maxTime(from, entry.from), minTime(until, entry.until), s.o.Now(), func(was Programme) bool { return matches(was.ID) }); ok {
+			if err := consider(c, p); err != nil {
+				return Programme{}, err
+			}
+		}
+	}
 	if found.ID == "" {
 		return Programme{}, core.ErrNotFound
 	}

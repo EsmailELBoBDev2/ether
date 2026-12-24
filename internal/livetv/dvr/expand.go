@@ -109,12 +109,12 @@ func (p Plan) Empty() bool { return len(p.Insert) == 0 && len(p.Update) == 0 }
 //     time is skipped; a guide with no data for the slot changes nothing.
 //   - One-offs follow drift but are never skipped by the guide.
 func Expand(now time.Time, loc *time.Location, rules []Rule, guide []Programme, jobs []Job, recorded map[string]bool) Plan {
-	plan := expand(now, loc, rules, guide, jobs, nil, func(key string) bool { return recorded[key] })
+	plan := expand(now, loc, rules, guide, jobs, nil, func(key string) bool { return recorded[key] }, func(id string) string { return id })
 	plan.Insert, plan.Update = reconcileSchedule(plan.intents, jobs)
 	return plan
 }
 
-func expand(now time.Time, loc *time.Location, rules []Rule, guide []Programme, jobs []Job, leased map[string]bool, recorded func(string) bool) Plan {
+func expand(now time.Time, loc *time.Location, rules []Rule, guide []Programme, jobs []Job, leased map[string]bool, recorded func(string) bool, moved func(string) string) Plan {
 	sources := jobs
 	jobs = slices.Clone(jobs)
 	rules = slices.Clone(rules)
@@ -307,7 +307,15 @@ func expand(now time.Time, loc *time.Location, rules []Rule, guide []Programme, 
 		if j.RuleID != "" || leased[j.ID] || !j.Status.Pending() || !j.Programme.Start.After(now) {
 			continue
 		}
-		p, ok := nearbyAiring(byChannel[j.Programme.ChannelID], *j, true)
+		p, ok := Programme{}, false
+		if id := moved(j.Programme.ID); id != j.Programme.ID {
+			if at := slices.IndexFunc(byChannel[j.Programme.ChannelID], func(p Programme) bool { return p.ID == id }); at >= 0 {
+				p, ok = byChannel[j.Programme.ChannelID][at], true
+			}
+		}
+		if !ok {
+			p, ok = nearbyAiring(byChannel[j.Programme.ChannelID], *j, true)
+		}
 		if !ok {
 			continue
 		}

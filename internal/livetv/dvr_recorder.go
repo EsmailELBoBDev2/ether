@@ -455,6 +455,27 @@ func validateDVRFileSize(root *os.Root, path string, size int64, rec dvr.Recordi
 	return size, nil
 }
 
+// windowEnd is when the recording ends. On an own channel a programme runs as long
+// as its file, which can be learned while it is on: the recording ends at its real
+// end, too, plus the viewer's margin.
+func (r *dvrRecorder) windowEnd() time.Time {
+	recorded := r.job.Programme
+	c := Channel{ID: recorded.ChannelID}
+	var found *Programme
+	for _, p := range r.d.s.virtualProgrammes(c, recorded.Start.Add(-2*time.Hour), recorded.End.Add(2*time.Hour), "guide") {
+		if p.Item.Slate != "" || dvr.EpisodeKey(dvrProgramme(p, "")) != dvr.EpisodeKey(recorded) && p.ID != recorded.ID {
+			continue
+		}
+		if found == nil || p.Start.Sub(recorded.Start).Abs() < found.Start.Sub(recorded.Start).Abs() {
+			found = &p
+		}
+	}
+	if found != nil {
+		r.end = found.End.Add(r.job.PostPad)
+	}
+	return r.end
+}
+
 // pull copies segments until the window ends or the job is stopped.
 // It retries stream failures and returns on write failure or lease loss.
 func (r *dvrRecorder) pull(ctx context.Context, user *core.User, f *os.File, rec *dvr.Recording, prog *dvrProgress, log interface {
@@ -481,6 +502,7 @@ func (r *dvrRecorder) pull(ctx context.Context, user *core.User, f *os.File, rec
 	defer closeSession()
 	for ctx.Err() == nil {
 		now := s.o.Now()
+		end = r.windowEnd()
 		if !now.Before(end) {
 			return nil
 		}

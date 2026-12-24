@@ -19,6 +19,12 @@ type Guide interface {
 	DVRGuide(ctx context.Context, userID int64, from, until time.Time) ([]Programme, error)
 }
 
+// MovedGuide is a Guide whose programmes can move further than DriftWindow. It
+// tells what ID a programme has now.
+type MovedGuide interface {
+	MovedProgrammeID(id string) string
+}
+
 // Planner expands every user's rules into jobs. The Live TV service runs it
 // after a guide refresh, after a rule changes and on a timer.
 type Planner struct {
@@ -132,6 +138,13 @@ func (p *Planner) runUser(ctx context.Context, now time.Time, userID int64, rule
 	return Plan{}, errGuideScopeChanged
 }
 
+func (p *Planner) moved(id string) string {
+	if guide, ok := p.Guide.(MovedGuide); ok {
+		return guide.MovedProgrammeID(id)
+	}
+	return id
+}
+
 var errGuideScopeChanged = errors.New("recording channels changed while loading the guide")
 
 // Reconcile fresh jobs and rules under the same lock used by recording
@@ -182,7 +195,7 @@ func (p *Planner) reconcile(ctx context.Context, now time.Time, query JobQuery, 
 		lookupErr = err
 		recorded[key] = found
 		return found
-	})
+	}, p.moved)
 	if lookupErr != nil {
 		return Plan{}, lookupErr
 	}

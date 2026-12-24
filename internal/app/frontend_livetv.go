@@ -1033,6 +1033,12 @@ func (s surfaceLiveTV) GuideForChannels(ctx context.Context, u *frontend.User, f
 	}
 	return h.GuideForChannels(s.withApp(ctx), u, from, until, channelIDs)
 }
+func (s surfaceLiveTV) MovedProgrammeID(id string) string {
+	if h, ok := s.host().(frontend.LiveTVProgrammeMover); ok {
+		return h.MovedProgrammeID(id)
+	}
+	return id
+}
 func (s surfaceLiveTV) GuideForChannelBatches(ctx context.Context, u *frontend.User, from, until time.Time, batches [][]string) ([][]frontend.LiveTVProgramme, error) {
 	h, ok := s.host().(frontend.LiveTVGuideBatchReader)
 	if !ok {

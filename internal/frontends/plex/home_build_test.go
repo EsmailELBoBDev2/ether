@@ -1032,8 +1032,10 @@ func TestFinishedHomeIsCheckedForAViewerWithLimits(t *testing.T) {
 				body = w.Body.String()
 				return builds
 			}
-			if get() != 1 || get() != 1 {
-				t.Fatal("the first Home is not kept")
+			for range 2 {
+				if get() != 1 {
+					t.Fatal("the first Home is not kept")
+				}
 			}
 			// A row named after a title they may not see is not on it at all.
 			if tc.name == "the title a row is named after" {

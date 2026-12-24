@@ -166,7 +166,7 @@ func (run *scanRun) reconcileIndexedEntries(ctx context.Context, dir string, pri
 			continue
 		}
 		if old, ok := byPath[rel]; ok && old.IndexRevision == file.IndexRevision && old.DiskRelPath == disk &&
-			file.Reused {
+			file.Reused && !old.Unreadable {
 			seen[rel] = true
 			run.sum.FilesSeen++
 			continue

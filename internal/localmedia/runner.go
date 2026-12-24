@@ -420,11 +420,19 @@ func (a scanStateAdapter) FileByIndexPath(rootID, rel string) (scan.Entry, bool,
 // IndexedDirectories includes directories with files that the current Arr
 // snapshot no longer lists. They must go through the ordinary listing once.
 func (a scanStateAdapter) IndexedDirectories(rootID string) ([]string, error) {
+	return a.arrDirectories(rootID, "")
+}
+
+func (a scanStateAdapter) HeldDirectories(rootID string) ([]string, error) {
+	return a.arrDirectories(rootID, ` AND unreadable<>0 AND missing_since=0`)
+}
+
+func (a scanStateAdapter) arrDirectories(rootID, where string) ([]string, error) {
 	ctx, id, err := a.ctx(rootID)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := a.r.svc.db.QueryContext(ctx, `SELECT DISTINCT dir FROM local_files WHERE root_id=? AND arr_revision<>''`, id)
+	rows, err := a.r.svc.db.QueryContext(ctx, `SELECT DISTINCT dir FROM local_files WHERE root_id=? AND arr_revision<>''`+where, id)
 	if err != nil {
 		return nil, err
 	}
@@ -652,7 +660,8 @@ func (a scanSinkAdapter) Changes(ctx context.Context, batch []scan.Change) error
 					return err
 				}
 			}
-			if info := arr.File; info != nil {
+			entry.ownFacts = c.Entry.DiffersFromIndex()
+			if info := arr.File; info != nil && !entry.ownFacts {
 				facts := info.Info
 				facts.Size, facts.FileSize = entry.Size, entry.Size
 				probe := NewProbe(facts)
@@ -1111,6 +1120,9 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 		sum, err = r.scanner.PollOnce(ctx, rootID)
 	default:
 		sum, err = r.scanner.ScanRoot(ctx, rootID)
+	}
+	if len(sum.Recheck) > 0 {
+		r.log.InfoContext(ctx, "local files held back, they are still being written", "root", rootID, "files", len(sum.Recheck), "first", sum.Recheck[0].RelPath)
 	}
 	sum.SkippedLinks = append(sum.SkippedLinks, arrSkipped.SkippedLinks...)
 	sum.RejectedLinkTargets = append(sum.RejectedLinkTargets, arrSkipped.RejectedLinkTargets...)

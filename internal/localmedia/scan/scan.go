@@ -220,6 +220,12 @@ type State interface {
 	RootRecord(rootID string) (RootRecord, bool, error)
 }
 
+// heldFolderState names the folders with files that Arr listed and that are
+// marked unreadable. They are looked at again even when nothing in them changed.
+type heldFolderState interface {
+	HeldDirectories(rootID string) ([]string, error)
+}
+
 type indexedFolderState interface {
 	IndexedDirectories(rootID string) ([]string, error)
 }
@@ -455,6 +461,7 @@ type scanRun struct {
 	links         LinkResolver
 	linksChecked  bool // every link was checked against today's allowed folders
 	sampleVolumes map[uint64]bool
+	heldDirs      map[string]bool
 	indexedDirs   map[string]map[string]IndexedFile
 	indexedKeys   map[string]int
 	indexedSource IndexedSource
@@ -531,6 +538,17 @@ func (s *Scanner) scan(ctx context.Context, root Root, onlyDir, onlyDiskRel stri
 					run.indexedDirs[dir] = nil
 				}
 			}
+		}
+	}
+
+	if state, ok := s.State.(heldFolderState); ok {
+		dirs, err := state.HeldDirectories(root.ID)
+		if err != nil {
+			return run.sum, err
+		}
+		run.heldDirs = make(map[string]bool, len(dirs))
+		for _, dir := range dirs {
+			run.heldDirs[dir] = true
 		}
 	}
 
@@ -757,7 +775,7 @@ func (run *scanRun) visitDir(ctx context.Context, rel, diskRel, abs string, ance
 		}
 	}
 	_, indexed := run.indexedDirs[rel]
-	canSkip := haveFP && !run.force && !indexed && !(run.forceDir && run.forceRel == rel) && priorFP.ModTime.Equal(info.ModTime())
+	canSkip := haveFP && !run.force && !indexed && !run.heldDirs[rel] && !(run.forceDir && run.forceRel == rel) && priorFP.ModTime.Equal(info.ModTime())
 	if canSkip && runtime.GOOS != "windows" {
 		return run.skipDirectory(knownSubs, childAncestors), nil
 	}

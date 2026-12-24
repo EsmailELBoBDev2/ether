@@ -297,10 +297,14 @@ func (run *scanRun) noteSeen(e Entry, priorByKey map[string]Entry, seen map[stri
 	seen[e.RelPath] = true
 	p, known := priorByKey[e.RelPath]
 	e.IndexedFile = run.indexedDirs[slashClean(path.Dir(e.RelPath))][e.RelPath]
-	if e.IndexedSize > 0 && e.IndexedSize != e.Size && e.Kind != Disc {
-		e.Unreadable = true
-	}
 	sameListing := known && !p.version().Changed(e.version()) && p.Kind == e.Kind && p.DiskRelPath == e.DiskRelPath
+	// The file on disk counts, also when Arr reports another size: a tool may
+	// have converted it. It is held back only while it is still being written.
+	if e.DiffersFromIndex() && !e.Unreadable && (!sameListing || p.Unreadable) && !run.settled(e) {
+		e.Unreadable = true
+		run.pendingInDir++
+		run.sum.Pending = append(run.sum.Pending, e)
+	}
 	if sameListing && p.IndexRevision == e.IndexRevision && (e.IndexRevision == "" || p.Unreadable == e.Unreadable) {
 		return nil
 	}
@@ -316,7 +320,7 @@ func (run *scanRun) noteSeen(e Entry, priorByKey map[string]Entry, seen map[stri
 		*changed = append(*changed, e)
 		return nil
 	}
-	*dirChanged = *dirChanged || !sameListing && (e.IndexRevision == "" || !e.Unreadable)
+	*dirChanged = *dirChanged || !sameListing && (e.IndexRevision == "" || !e.Unreadable && !e.DiffersFromIndex())
 	if e.IndexRevision != "" || run.settled(e) {
 		// Save a baseline on local storage while the source still exists.
 		// A later copy has a different file key and may outlive this path.
@@ -354,6 +358,12 @@ func (run *scanRun) sampleEntry(e *Entry, plausibleMove bool) {
 		return
 	}
 	e.ContentSample = sample
+}
+
+// DiffersFromIndex reports a file that is no longer the one Arr described, so
+// Arr's media facts don't apply to it.
+func (e Entry) DiffersFromIndex() bool {
+	return e.IndexedSize > 0 && e.IndexedSize != e.Size && e.Kind != Disc
 }
 
 func (e Entry) canSample() bool {

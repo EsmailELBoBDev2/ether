@@ -75,7 +75,7 @@ func TestTitleLengths(t *testing.T) {
 	change(`UPDATE local_files SET missing_since=1000 WHERE id=4`)                            // away
 	change(`INSERT INTO local_file_episodes(file_id,season,episode) VALUES(5,1,6)`)           // two episodes
 	change(`INSERT INTO local_file_parts(file_id,ord,relpath) VALUES(7,1,'second half.mkv')`) // in parts
-	change(`UPDATE local_files SET probe='{}' WHERE id=8`)                               // read by an old version
+	change(`UPDATE local_files SET probe='{}' WHERE id=8`)                                    // read by an old version
 	lengths, unmeasured := look(time.Time{})
 	if got := lengths[keys[0]]; len(lengths) != 294 || !slices.Equal(got, []time.Duration{40*time.Minute + time.Second}) {
 		t.Fatalf("%d lengths, the first %v", len(lengths), got)

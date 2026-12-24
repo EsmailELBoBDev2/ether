@@ -1,6 +1,7 @@
 package debrid
 
 import (
+	"context"
 	"math"
 	"net/url"
 	"sync/atomic"
@@ -85,6 +86,20 @@ func (f *remoteFile) reservedLocked(idx int64) bool {
 		!f.storedInMemoryLocked(idx)
 }
 
+// mayAsk waits until the lanes that l follows have an answer. It reports
+// whether the server takes requests.
+func (l *directLane) mayAsk(ctx context.Context) bool {
+	if l == nil || l.follows == nil {
+		return true
+	}
+	select {
+	case <-l.follows.settled:
+		return l.follows.accepted
+	case <-ctx.Done():
+		return false
+	}
+}
+
 // withdrawLaneLocked forgets a lane's request for a reserved block.
 func (f *remoteFile) withdrawLaneLocked(idx int64, lane *blockFlight) {
 	if fl := f.flights[idx]; fl != nil && fl.lane == lane {
@@ -100,7 +115,8 @@ type directLane struct {
 	group      *laneGroup
 	first, end int64
 	state      laneState
-	near       bool // the reserve brings its first block soon; set once
+	near       bool       // the reserve brings its first block soon; set once
+	follows    *laneGroup // asks only once these lanes are accepted
 }
 
 // newLaneLocked is a lane that asks for block idx, which a reserve holds.
@@ -109,7 +125,7 @@ func (f *remoteFile) newLaneLocked(group *laneGroup, idx int64) *directLane {
 	if fl := f.flights[idx]; fl != nil && fl.reserve != nil {
 		lane.near = f.reserveArrivalLocked(fl.reserve, idx) <= reserveReach
 	}
-	*group = append(*group, lane)
+	group.lanes = append(group.lanes, lane)
 	return lane
 }
 
@@ -122,7 +138,16 @@ const (
 )
 
 // laneGroup holds the lanes of one refill, in file order.
-type laneGroup []*directLane
+type laneGroup struct {
+	lanes []*directLane
+	// Of a player who jumped ahead of his reserve: closed when the server has
+	// answered all lanes, and whether it takes them. Then the reserve is of no
+	// more use, and its connection is free for the lane that follows.
+	settled  chan struct{}
+	accepted bool
+}
+
+func newJumpGroup() *laneGroup { return &laneGroup{settled: make(chan struct{})} }
 
 // answeredLocked notes a lane's answer. The reserve can only end once, and then
 // brings nothing behind that place. So it ends when all lanes have an answer,
@@ -135,7 +160,7 @@ func (l *directLane) answeredLocked(f *remoteFile, ok bool) {
 	if ok {
 		l.state = laneAnswered
 	}
-	lanes := *l.group
+	lanes := l.group.lanes
 	served := len(lanes)
 	for i, lane := range lanes {
 		if lane.state == laneAsked {
@@ -146,6 +171,13 @@ func (l *directLane) answeredLocked(f *remoteFile, ok bool) {
 		} else if served == len(lanes) {
 			served = i
 		}
+	}
+	if l.group.settled != nil {
+		if fl := f.flights[lanes[0].first]; served == 0 && fl != nil && fl.reserve != nil && fl.stopBatch != nil {
+			f.retireBatchLocked(fl)
+		}
+		l.group.accepted = served == 0
+		close(l.group.settled)
 	}
 	for _, lane := range lanes[served:] {
 		for idx := lane.first; idx < lane.end; idx++ {

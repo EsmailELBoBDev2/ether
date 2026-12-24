@@ -2045,7 +2045,7 @@ func (f *remoteFile) block(ctx context.Context, idx int64, mode fetchMode, runBl
 				// It comes sooner than another try would.
 			case f.reservedLocked(idx):
 				kept, fl = current, nil
-				ask = f.newLaneLocked(new(laneGroup), idx)
+				ask = f.newLaneLocked(newJumpGroup(), idx)
 			}
 		}
 		if fl != nil && fl == current && mode == fetchUrgent && fl.mode == fetchPrefetch && !keep &&
@@ -2563,7 +2563,7 @@ func (f *remoteFile) fetchRun(ctx context.Context, first int64, fls []*blockFlig
 			}
 		}()
 	}
-	if abandoned() {
+	if abandoned() || !lane.mayAsk(reqCtx) {
 		fail(errRunCancelled)
 		return
 	}

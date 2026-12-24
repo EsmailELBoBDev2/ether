@@ -343,6 +343,7 @@ type Catalog struct {
 	seasonRepairAfter  map[int64]time.Time          // hydrateMu; cooldown for season-summary repair
 	seasonLoaded       map[int64]refreshFailure     // hydrateMu; short discovery cooldown
 	emptyReload        map[int64]time.Time          // hydrateMu; opened series TMDB had no seasons for
+	seasonPlaces       int                          // hydrateMu; jobs of seasonLoading that run, not wait
 	seasonLoading      map[int64]*hydration         // hydrateMu; orchestration never holds a provider slot
 	orderedSeasonLoads map[orderFetchKey]*hydration // hydrateMu; alternate-order discovery
 	coldSeasonLoads    map[int64]*hydration         // hydrateMu; a shared explicit fill per show

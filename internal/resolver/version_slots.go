@@ -1015,7 +1015,7 @@ func (s *Service) versionSlotsWithSavedResults(ctx context.Context, req core.Res
 			// stands for; Play searches for it. Any other row has no
 			// resolution of its own to name and is listed only while a file
 			// fills it (#1730), as is every row for other clients.
-			always := pool.listsEmptyRows && fixedPositionalSlot(slot)
+			always := req.Client.Protocol == "plex" && fixedPositionalSlot(slot)
 			if i != 0 && (pick.ID == "" || savedRows) && !always {
 				continue
 			}

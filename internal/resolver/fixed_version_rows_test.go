@@ -2,6 +2,7 @@ package resolver
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -201,4 +202,51 @@ func TestVelaListsOnlyFilledResolutions(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkSameRows(t, "nothing searched", plexRows(versions), nil)
+}
+
+// A server that has just started, or another one of a cluster, is asked to play
+// a row by its place in a list that it did not give out. Its plan starts with
+// the same rows as the list did.
+func TestFreshServerPlansTheListedPlexResolutions(t *testing.T) {
+	uhd := usenetRel("uhd", "The.Signal.1999.2160p.UHD.BluRay.x265.DTS-HD.MA.5.1-GRP", 40000)
+	onePer := fixedRowConfig()
+	onePer.Resolver.OneVersionPerResolution, onePer.Resolver.AlternativesPerResolution, onePer.Resolver.SameQualityAlternatives = true, false, 0
+	for name, cfg := range map[string]config.Config{"alternatives per resolution": fixedRowConfig(), "one version per resolution": onePer} {
+		for _, searched := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, searched %v", name, searched), func(t *testing.T) {
+				db := store.OpenTest(t)
+				open := func() *Service {
+					return New(&fakeIndexer{releases: []core.Release{uhd}}, fakeHealth{}, db, cfg, Options{})
+				}
+				ids := func(svc *Service, labels bool) (ids []string) {
+					versions, err := svc.VersionSlots(core.WithLocalResponse(t.Context()), fixedRowRequest(), core.MaxVariants, labels)
+					if err != nil {
+						t.Fatal(err)
+					}
+					for _, v := range versions {
+						if v.Auto || fixedPositionalRow(v) {
+							ids = append(ids, v.ID)
+						}
+					}
+					return ids
+				}
+				svc := open()
+				if searched {
+					if done := svc.RefillSearchCache(fixedRowRequest().Title); done != nil {
+						<-done
+					}
+					if err := svc.flushBookkeeping(t.Context()); err != nil {
+						t.Fatal(err)
+					}
+				}
+				listed := ids(svc, true)
+				svc.Close()
+				svc = open()
+				defer svc.Close()
+				if planned := ids(svc, false); len(listed) < 4 || !slices.Equal(planned, listed) {
+					t.Fatalf("listed %q, planned after the start %q", listed, planned)
+				}
+			})
+		}
+	}
 }

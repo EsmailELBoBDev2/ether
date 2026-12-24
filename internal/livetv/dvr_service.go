@@ -350,6 +350,8 @@ func (s *Service) dvrOwner(ctx context.Context) (*core.User, error) {
 // dvrGuide reads a user's guide for the planner.
 type dvrGuide struct{ s *Service }
 
+func (g dvrGuide) PlanMoves(id string) bool { return g.s.PlanMoves(id) }
+
 func (g dvrGuide) MovedProgrammeID(id string) string { return g.s.MovedProgrammeID(id) }
 
 func (g dvrGuide) DVRGuide(ctx context.Context, userID int64, from, until time.Time) ([]dvr.Programme, error) {

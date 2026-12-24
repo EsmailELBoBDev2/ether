@@ -53,13 +53,14 @@ var dvrCaps = core.ClientCaps{
 // connection limits exactly as for a viewer, and the recorder appends the
 // session's segments to the file within the job's capture window.
 type dvrRecorder struct {
-	d       *dvrRuntime
-	job     dvr.Job
-	lease   dvr.Lease
-	end     time.Time
-	userID  int64
-	session atomic.Pointer[string]
-	waitFor func(context.Context, time.Duration)
+	d        *dvrRuntime
+	job      dvr.Job
+	lease    dvr.Lease
+	end      time.Time
+	endAsked time.Time // when the guide is asked for the end again
+	userID   int64
+	session  atomic.Pointer[string]
+	waitFor  func(context.Context, time.Duration)
 
 	mu      sync.Mutex
 	cancel  context.CancelFunc
@@ -460,7 +461,11 @@ func validateDVRFileSize(root *os.Root, path string, size int64, rec dvr.Recordi
 // end, too, plus the viewer's margin.
 func (r *dvrRecorder) windowEnd() time.Time {
 	recorded := r.job.Programme
-	c := Channel{ID: recorded.ChannelID}
+	c, now := Channel{ID: recorded.ChannelID}, r.d.s.o.Now()
+	if now.Before(r.endAsked) || !r.d.s.PlanMoves(c.ID) {
+		return r.end // a provider's channel, or a plan that never moved
+	}
+	r.endAsked = now.Add(10 * time.Second)
 	var found *Programme
 	for _, p := range r.d.s.virtualProgrammes(c, recorded.Start.Add(-2*time.Hour), recorded.End.Add(2*time.Hour), "guide") {
 		if p.Item.Slate != "" || dvr.EpisodeKey(dvrProgramme(p, "")) != dvr.EpisodeKey(recorded) && p.ID != recorded.ID {

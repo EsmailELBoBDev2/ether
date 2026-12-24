@@ -31,6 +31,9 @@ func (l *titleLengths) before(moment int64) *titleLengths {
 	return old
 }
 
+// PlanMoves reports an own channel whose programmes can change their times.
+func (s *Service) PlanMoves(channelID string) bool { return s.knownChannelLengths(channelID) != nil }
+
 // MovedProgrammeID is the ID that a programme of an own channel has now. An ID
 // says when its programme starts, and that can have moved since an app fetched
 // its guide. Any other ID comes back as it is.
@@ -75,7 +78,11 @@ func movedAiring(entry *virtualGuideSnapshot, from, until, now time.Time, matche
 				continue
 			}
 			var found Programme
-			for _, p := range entry.guide.slice(c.ID, now, entry.until) {
+			from := now
+			if !was.Start.After(now) {
+				from = now.Add(-movedLookBack) // it may have aired by now
+			}
+			for _, p := range entry.guide.slice(c.ID, from, entry.until) {
 				if p.Item.Key == was.Item.Key && (found.ID == "" || p.Start.Sub(was.Start).Abs() < found.Start.Sub(was.Start).Abs()) {
 					found = p
 				}

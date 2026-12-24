@@ -22,6 +22,7 @@ type Guide interface {
 // MovedGuide is a Guide whose programmes can move further than DriftWindow. It
 // tells what ID a programme has now.
 type MovedGuide interface {
+	PlanMoves(channelID string) bool
 	MovedProgrammeID(id string) string
 }
 
@@ -138,13 +139,6 @@ func (p *Planner) runUser(ctx context.Context, now time.Time, userID int64, rule
 	return Plan{}, errGuideScopeChanged
 }
 
-func (p *Planner) moved(id string) string {
-	if guide, ok := p.Guide.(MovedGuide); ok {
-		return guide.MovedProgrammeID(id)
-	}
-	return id
-}
-
 var errGuideScopeChanged = errors.New("recording channels changed while loading the guide")
 
 // Reconcile fresh jobs and rules under the same lock used by recording
@@ -178,6 +172,7 @@ func (p *Planner) reconcile(ctx context.Context, now time.Time, query JobQuery, 
 	recorded := make(map[string]bool)
 	var findRecording func(string) (bool, error)
 	var lookupErr error
+	moves, _ := p.Guide.(MovedGuide)
 	plan := expand(now, p.Location, rules, guide, jobs, leased, func(key string) bool {
 		if found, checked := recorded[key]; checked {
 			return found
@@ -195,7 +190,7 @@ func (p *Planner) reconcile(ctx context.Context, now time.Time, query JobQuery, 
 		lookupErr = err
 		recorded[key] = found
 		return found
-	}, p.moved)
+	}, moves)
 	if lookupErr != nil {
 		return Plan{}, lookupErr
 	}
@@ -237,7 +232,7 @@ func (s *Store) lockPlanJobs(ctx context.Context, tx *sql.Tx, jobs []Job) (map[s
 	statuses := make(map[string]JobStatus)
 	order := make([]int, 0, len(jobs))
 	for i, j := range jobs {
-		if j.Status.Pending() || revivable(j) || j.Status == JobRecording {
+		if j.Status.Pending() || revivable(j) || goesAlong(j) || j.Status == JobRecording {
 			order = append(order, i)
 		}
 	}

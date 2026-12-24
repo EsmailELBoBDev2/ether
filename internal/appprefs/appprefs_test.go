@@ -134,3 +134,20 @@ func TestStoreRoundTrip(t *testing.T) {
 		t.Fatalf("a refused Put changed the stored settings: %+v", got)
 	}
 }
+
+func TestBrainRotAttentionSpan(t *testing.T) {
+	doc := Default()
+	if doc.BrainRot.Delay != 0 {
+		t.Fatalf("default attention span = %d, want 0", doc.BrainRot.Delay)
+	}
+	next, err := Patch(doc, json.RawMessage(`{"brainRot":{"delay":10}}`), false)
+	if err != nil || next.BrainRot.Delay != 10 {
+		t.Fatalf("10 minutes: %+v, %v", next.BrainRot, err)
+	}
+	if _, err := Patch(doc, json.RawMessage(`{"brainRot":{"delay":7}}`), false); err == nil {
+		t.Fatal("7 minutes is not a choice and should be refused")
+	}
+	if _, err := Patch(doc, json.RawMessage(`{"brainRot":{"delay":-1}}`), false); err == nil {
+		t.Fatal("a negative attention span should be refused")
+	}
+}

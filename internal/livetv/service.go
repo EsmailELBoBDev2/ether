@@ -100,7 +100,6 @@ type Service struct {
 	maintainWake          chan struct{}
 	breakWake             chan struct{}
 	personalWake          chan struct{}
-	sweepWake             chan struct{}
 	showcasePendingTotals map[string][2]int
 	lastClientActivity    time.Time            // guarded by mu
 	sourceUsed            map[string]time.Time // guarded by mu
@@ -139,7 +138,7 @@ type Service struct {
 	probeCache            map[string]liveProbeEntry
 	probeWait             map[string]*liveProbeFlight
 	healthMu              sync.RWMutex
-	channelHealth         map[string]sweepResult
+	goneChannels          map[string]string // channel ID to inputsSignature
 	healthRev             atomic.Uint64
 	nextHealthExpiry      atomic.Int64 // earliest future UnixNano cooldown/failure expiry, 0 if none
 	sourceMu              sync.Mutex
@@ -269,7 +268,6 @@ func New(o Options) (*Service, error) {
 	s.maintainWake = make(chan struct{}, 1)
 	s.breakWake = make(chan struct{}, 1)
 	s.personalWake = make(chan struct{}, 1)
-	s.sweepWake = make(chan struct{}, 1)
 	s.broadcasts.onAcquire = s.wakeMaintenance
 	s.broadcasts.reclaimViewers = s.reclaimAbandonedBroadcastViewers
 	s.virtualGuide.wake = make(chan struct{}, 1)
@@ -445,11 +443,10 @@ func (s *Service) ReconcileEnabled() {
 		s.wg.Add(1)
 		go s.showcaseLoop()
 	}
-	s.wg.Add(4)
+	s.wg.Add(3)
 	go s.vodLoop()
 	go s.maintain()
 	go s.refreshLoop()
-	go s.healthSweepLoop()
 	if s.recorder != nil {
 		s.wg.Add(1)
 		go s.dvrLoop()
@@ -808,7 +805,7 @@ func (s *Service) expireSessions() {
 func (s *Service) Channels(ctx context.Context) ([]Channel, error) {
 	cs, err := s.allChannels(ctx)
 	for i := range cs {
-		cs[i].Health = s.sweepState(cs[i])
+		cs[i].Health = s.channelHealth(cs[i])
 	}
 	return cs, err
 }
@@ -1382,7 +1379,6 @@ func (s *Service) saveChannel(ctx context.Context, c Channel, revision *string) 
 			return c, err
 		}
 		s.wakeSourceRefresh()
-		s.wakeHealthSweep()
 		s.wakeBreakLoop()
 		s.wakePersonalLoop()
 		s.bumpLineup()
@@ -1440,7 +1436,6 @@ func (s *Service) DeleteChannel(ctx context.Context, id string) error {
 			return err
 		}
 		s.wakeSourceRefresh()
-		s.wakeHealthSweep()
 		s.wakeBreakLoop()
 		s.wakePersonalLoop()
 		s.bumpLineup()
@@ -1891,7 +1886,7 @@ func (s *Service) filterLineup(ctx context.Context, u *core.User, pol Policy, cs
 			}
 		}
 		if s.allowedProgrammeWithLookup(ctx, u, check, programme, lookup) {
-			c.Health = s.sweepState(c)
+			c.Health = s.channelHealth(c)
 			c.StreamURL = ""
 			c.redactArchiveSource()
 			if !guide {
@@ -1962,7 +1957,7 @@ func (s *Service) allowedChannelRecord(ctx context.Context, u *core.User, c Chan
 	if !s.allowedProgramme(ctx, u, c, current) {
 		return Channel{}, core.ErrNotFound
 	}
-	c.Health = s.sweepState(c)
+	c.Health = s.channelHealth(c)
 	c.StreamURL = ""
 	c.redactArchiveSource()
 	c.StreamSources = nil
@@ -2411,7 +2406,7 @@ func channelFromSummary(c ChannelSummary) Channel {
 		hidden = c.HiddenApps
 	}
 	return Channel{
-		ID: c.ID, Number: c.Number, Name: c.Name, Kind: c.Kind, sweepKey: c.sweepKey,
+		ID: c.ID, Number: c.Number, Name: c.Name, Kind: c.Kind, inputsKey: c.inputsKey,
 		PINLocked: c.PINLocked, PINLockedTitles: c.PINLockedTitles,
 		Private: c.Private, Enabled: c.Enabled, Favorite: c.Favorite, HiddenApps: hidden, ShownApps: c.ShownApps,
 		Rating: c.Rating, Logo: c.Logo, SourceID: c.SourceID,
@@ -3417,7 +3412,7 @@ func (s *Service) saveSourceImport(ctx context.Context, src Source, fetched Fetc
 		}
 		if lineupChanged || guideCommitted {
 			s.RequestGuideRefresh()
-			s.wakeHealthSweep()
+			s.forgetGoneChannels()
 			s.bumpLineup()
 		}
 	}()
@@ -4041,7 +4036,6 @@ func (s *Service) DeleteSource(ctx context.Context, id string) error {
 		s.invalidate("", id)
 		s.notifySourcesChanged()
 		s.wakeSourceRefresh()
-		s.wakeHealthSweep()
 		s.wakeVODLoop()
 		if s.o.VODChanged != nil {
 			s.o.VODChanged()

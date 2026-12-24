@@ -1232,9 +1232,6 @@ type LiveTV struct {
 	// from; no other fetch may use them. Logo fetches otherwise refuse
 	// private addresses unless the logo comes from the channel's own source.
 	LogoHosts []string `json:"logoHosts,omitempty"`
-	// HealthSweepMinutes is the channel health sweep interval: 0 uses
-	// the default (15), negative disables the sweep.
-	HealthSweepMinutes int `json:"healthSweepMinutes,omitempty"`
 	// Stability is the server-wide Live TV stability preset: how much
 	// provider stream Ether holds in reserve so blips never reach the
 	// viewer. "fastest", "balanced" or "rocksolid"; empty means balanced.

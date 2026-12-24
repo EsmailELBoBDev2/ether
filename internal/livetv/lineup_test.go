@@ -297,7 +297,7 @@ func TestSummaryGuideRetainsUnavailableChannel(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.healthMu.Lock()
-	s.channelHealth = map[string]sweepResult{c.ID: {signature: sweepSignature(c), available: false}}
+	s.goneChannels = map[string]string{c.ID: inputsSignature(c)}
 	s.healthMu.Unlock()
 	viewer := &core.User{ID: 7}
 	for _, u := range []*core.User{viewer, ownerUser()} {

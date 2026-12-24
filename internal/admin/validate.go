@@ -314,9 +314,6 @@ func (v *validator) checkSubtitles(cfg config.Config) {
 }
 
 func (v *validator) checkLiveTV(cfg config.Config) {
-	if cfg.LiveTV.HealthSweepMinutes < -1 || cfg.LiveTV.HealthSweepMinutes > 1440 {
-		v.add("liveTV.healthSweepMinutes", "must be between -1 and 1440")
-	}
 	v.httpURL("liveTV.logoIndexUrl", cfg.LiveTV.LogoIndexURL, false)
 	if len(cfg.LiveTV.LogoHosts) > 16 {
 		v.add("liveTV.logoHosts", "at most 16 hosts")

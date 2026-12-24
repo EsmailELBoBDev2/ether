@@ -352,7 +352,7 @@ func (s *Service) channelWatchHealth(ctx context.Context, c Channel, now time.Ti
 	activeCount := 0
 	unpausedCount := 0
 	healthyCount := 0
-	sweptUnavailable := s.sweepState(c) == "unavailable"
+	gone := s.channelHealth(c) == channelUnavailable
 
 	for _, src := range inputs {
 		if !src.Enabled || !s.autoDonorActive(src.AutoFrom) {
@@ -376,7 +376,7 @@ func (s *Service) channelWatchHealth(ctx context.Context, c Channel, now time.Ti
 			}
 		}
 		unpausedCount++
-		if sweptUnavailable {
+		if gone {
 			continue // keep scanning only to see whether all active inputs are paused
 		}
 		if effSourceID != "" && !s.sourceAccountHealthy(effSourceID, entry, now) {
@@ -395,7 +395,7 @@ func (s *Service) channelWatchHealth(ctx context.Context, c Channel, now time.Ti
 	if activeCount > 0 && unpausedCount == 0 {
 		return watchChannelPaused
 	}
-	if sweptUnavailable || activeCount == 0 || healthyCount == 0 {
+	if gone || activeCount == 0 || healthyCount == 0 {
 		return watchChannelUnhealthy
 	}
 	return watchChannelHealthy

@@ -366,11 +366,11 @@ func TestWatchCandidatesHealthSignalsAndRevisionInvalidation(t *testing.T) {
 		saveProg(srcID, "g.espn", prog)
 	}
 
-	// Mark ch-swept and ch-swept-priv unavailable in sweep state.
+	// Mark ch-swept and ch-swept-priv unavailable.
 	svc.healthMu.Lock()
-	svc.channelHealth = map[string]sweepResult{
-		chSwept.ID:     {signature: sweepSignature(chSwept), available: false},
-		chSweptPriv.ID: {signature: sweepSignature(chSweptPriv), available: false},
+	svc.goneChannels = map[string]string{
+		chSwept.ID:     inputsSignature(chSwept),
+		chSweptPriv.ID: inputsSignature(chSweptPriv),
 	}
 	svc.healthMu.Unlock()
 	svc.bumpHealthRevision()
@@ -662,7 +662,7 @@ func TestWatchCandidatesPrioritizesHealthyUnderTargetCap(t *testing.T) {
 	}
 	defer svc.Close()
 
-	health := make(map[string]sweepResult, watchTargetedChannelCap+4)
+	health := make(map[string]string, watchTargetedChannelCap+4)
 	for i := 0; i < watchTargetedChannelCap+4; i++ {
 		c := Channel{
 			ID:        fmt.Sprintf("ch-bad-%03d", i),
@@ -676,7 +676,7 @@ func TestWatchCandidatesPrioritizesHealthyUnderTargetCap(t *testing.T) {
 		if _, err := db.ExecContext(ctx, `INSERT INTO livetv_channels(id, data) VALUES(?, ?)`, c.ID, string(b)); err != nil {
 			t.Fatalf("insert bad channel %d: %v", i, err)
 		}
-		health[c.ID] = sweepResult{signature: sweepSignature(c), available: false}
+		health[c.ID] = inputsSignature(c)
 	}
 	good := Channel{
 		ID:        "ch-zzz-good",
@@ -691,7 +691,7 @@ func TestWatchCandidatesPrioritizesHealthyUnderTargetCap(t *testing.T) {
 		t.Fatalf("insert good channel: %v", err)
 	}
 	svc.healthMu.Lock()
-	svc.channelHealth = health
+	svc.goneChannels = health
 	svc.healthMu.Unlock()
 	svc.bumpHealthRevision()
 

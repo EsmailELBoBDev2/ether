@@ -74,7 +74,6 @@ livetv.Service.pluginStreamOpen outside No live stream, guide or VOD work in tor
 livetv.Service.readinessWake outside No live stream, guide or VOD work in torrent matching.
 livetv.Service.searchDone outside No live stream, guide or VOD work in torrent matching.
 livetv.Service.sourceWake outside No live stream, guide or VOD work in torrent matching.
-livetv.Service.sweepWake outside No live stream, guide or VOD work in torrent matching.
 livetv.Service.vodDetailFetch outside No live stream, guide or VOD work in torrent matching.
 livetv.Service.vodWake outside No live stream, guide or VOD work in torrent matching.
 livetv.appAvailabilityCache.wake outside Request handlers queue a viewer check and signal without blocking. Only the Live TV availability worker waits on this signal, with service cancellation and no polling timer. Torrent matching never uses the queue.

@@ -52,7 +52,7 @@ type ChannelSummary struct {
 
 	rawHiddenApps []string
 	numberKey     numberKey
-	sweepKey      string
+	inputsKey     string
 	styleID       string
 	reelID        string
 }
@@ -109,7 +109,7 @@ func (s *Service) ChannelSummaries(ctx context.Context) ([]ChannelSummary, error
 	out := make([]ChannelSummary, 0, len(all))
 	for _, c := range all {
 		if c.MergedInto == "" {
-			c.Health = s.sweepState(Channel{ID: c.ID, Kind: c.Kind, sweepKey: c.sweepKey})
+			c.Health = s.channelHealth(Channel{ID: c.ID, Kind: c.Kind, inputsKey: c.inputsKey})
 			out = append(out, c)
 		}
 	}
@@ -172,7 +172,7 @@ func (s *Service) channelSummaries(ctx context.Context) ([]ChannelSummary, error
 			c.reelID = stream.Look.ReelID
 		}
 		c.ArchiveDays = (Channel{ID: c.ID, StreamSources: stream.StreamSources, Archive: stream.Archive}).ArchiveDays()
-		c.sweepKey = sweepSignature(Channel{StreamURL: stream.StreamURL, StreamSources: stream.StreamSources})
+		c.inputsKey = inputsSignature(Channel{StreamURL: stream.StreamURL, StreamSources: stream.StreamSources})
 		c.numberKey = parseNumberKey(c.Number)
 		out = append(out, c)
 	}
@@ -486,7 +486,7 @@ func (s *Service) ChannelPage(ctx context.Context, q ChannelPageQuery) (ChannelP
 			v = channelFromSummary(c)
 		}
 		v.HiddenApps = groupIdx.effectiveHiddenApps(v)
-		v.Health = s.sweepState(v)
+		v.Health = s.channelHealth(v)
 		page.Channels = append(page.Channels, v)
 	}
 	return page, nil

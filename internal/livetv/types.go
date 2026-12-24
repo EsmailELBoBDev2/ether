@@ -168,7 +168,7 @@ type Channel struct {
 	// clipDuration is supplied on a channel copy; scheduling performs no I/O.
 	clipDuration func(string, string) (time.Duration, bool)
 
-	sweepKey      string
+	inputsKey     string
 	numberMissing bool
 	playlistFresh bool
 	Health        string       `json:"health,omitempty"`
@@ -542,7 +542,6 @@ type Options struct {
 	LogoHTTP              *http.Client // optional test transport for the logo index; nil uses the guarded client
 	LogoIndexURL          func() string
 	LogoHosts             func() []string // owner-approved LAN hosts for channel logos; nil trusts none
-	HealthSweepMinutes    func() int      // 0 defaults to 15; negative disables
 	TimeshiftMinutes      func() int
 	TimeshiftBudgetBytes  func() int64
 	TimeshiftDir          string

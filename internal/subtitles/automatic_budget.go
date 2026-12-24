@@ -62,9 +62,13 @@ const (
 	automaticLongestRest   = 7 * 24 * time.Hour
 
 	// The column failures counts refusals in its units and requests with an
-	// unknown outcome in its tens. Spend counts the request as such until its
-	// outcome is known. Three refusals or two unknown outcomes end the attempts.
+	// unknown outcome in its tens; its hundreds are the time of the first refusal
+	// in Unix seconds. Spend counts the request as unknown until its outcome is
+	// known. Two unknown outcomes end the attempts. So does the third refusal, but
+	// not on the day of the first: that is a daily limit.
 	automaticUnknownOutcome = 10
+	automaticFirstRefusal   = 100
+	automaticRefusals       = 3
 )
 
 // automaticBlocked is the condition under which row t holds back a new attempt at
@@ -72,7 +76,7 @@ const (
 // failures; its retry_at is six hours after its start.
 func automaticBlocked(t string) string {
 	return strings.ReplaceAll(`(t.spent=0 AND t.retry_at>? OR t.spent=1 AND NOT (t.status IN ('error','quota','reserved')
- AND t.failures<20 AND t.failures%10<3 AND t.retry_at+CASE WHEN t.failures=0 THEN 64800000 ELSE 0 END<=?))`, "t.", t+".")
+ AND t.failures%100<20 AND t.failures%10<3 AND t.retry_at+CASE WHEN t.failures=0 THEN 64800000 ELSE 0 END<=?))`, "t.", t+".")
 }
 
 func NewAutomaticBudget(db *sql.DB) *AutomaticBudget { return &AutomaticBudget{db: db} }
@@ -153,28 +157,44 @@ func (b *AutomaticBudget) Spend(ctx context.Context, a AutomaticAttempt, now tim
 }
 
 // refused takes a spent reservation back after a clear refusal, which counts no
-// file. The attempts rest as long as the service says, at least six hours; the
-// third refusal ends them. A service that was still resting was not asked, which
-// is no refusal.
+// file. The attempts rest as long as the service says, at least six hours. The
+// third refusal ends them, or if the first was less than a day ago, they rest
+// until that day is over. A service that was still resting was not asked, which is
+// no refusal.
 func (b *AutomaticBudget) refused(ctx context.Context, a AutomaticAttempt, r *refusedError, now time.Time) error {
 	if b == nil || b.db == nil || a.token == "" {
 		return ErrAutomaticBudgetUnavailable
 	}
-	until := now.Add(automaticSearchRest)
+	// Nobody else writes the row while it is reserved with this token.
+	const mine = ` WHERE viewer_id=? AND rating_key=? AND language=? AND token=? AND spent=1 AND status='reserved'`
+	key := []any{a.viewer, int64(a.key), a.language, a.token}
+	var failures int64
+	if err := b.db.QueryRowContext(ctx, `SELECT failures FROM subtitles_auto_attempts`+mine, key...).Scan(&failures); err != nil {
+		return err
+	}
+	failures -= automaticUnknownOutcome
+	until, ended := now.Add(automaticSearchRest), 0
 	if r.until.After(until) {
 		until = r.until
+	}
+	if !r.unasked {
+		failures++
+		if failures < automaticFirstRefusal {
+			failures += now.Unix() * automaticFirstRefusal
+		}
+		if failures%10 >= automaticRefusals {
+			if day := time.Unix(failures/automaticFirstRefusal, 0).Add(24 * time.Hour); !now.Before(day) {
+				ended = 1
+			} else if day.After(until) {
+				until = day
+			}
+		}
 	}
 	if last := now.Add(automaticLongestRest); until.After(last) {
 		until = last
 	}
-	count := 1
-	if r.unasked {
-		count = 0
-	}
-	_, err := b.db.ExecContext(ctx, `UPDATE subtitles_auto_attempts SET status='quota',retry_at=?,failures=failures-?+?,
- spent=CASE WHEN failures%10+?>=3 THEN 1 ELSE 0 END
- WHERE viewer_id=? AND rating_key=? AND language=? AND token=? AND spent=1 AND status='reserved'`,
-		until.UnixMilli(), automaticUnknownOutcome, count, count, a.viewer, int64(a.key), a.language, a.token)
+	_, err := b.db.ExecContext(ctx, `UPDATE subtitles_auto_attempts SET status='quota',retry_at=?,failures=?,spent=?`+mine,
+		append([]any{until.UnixMilli(), failures, ended}, key...)...)
 	return err
 }
 

@@ -93,9 +93,9 @@ func TestRefusedAutomaticSubtitleAsksAFewTimesAWeek(t *testing.T) {
 		answer func(*refusingService, http.ResponseWriter)
 		at     []int // the hours of the requests
 	}{
-		{"unavailable", status(503), []int{0, 6, 12}},
-		{"too many requests", status(429), []int{0, 6, 12}},
-		{"a longer rest named", status(503, "Retry-After", "36000"), []int{0, 10, 20}},
+		{"unavailable", status(503), []int{0, 6, 12, 24}},
+		{"too many requests", status(429), []int{0, 6, 12, 24}},
+		{"a longer rest named", status(503, "Retry-After", "36000"), []int{0, 10, 20, 30}},
 		{"limit of the day", usedUp, []int{0, 20, 40}},
 		{"broken line", broken, []int{0, 24}},
 		{"no permission", status(403), []int{0, 24}},
@@ -164,6 +164,27 @@ func TestRefusedAutomaticSubtitleComesBack(t *testing.T) {
 				t.Fatalf("%d requests, %d attached after the rest", f.downloads.Load(), f.attached)
 			}
 		})
+	}
+}
+
+// Opened in the evening, at midnight and in the morning of a used-up day, which the
+// service only answers with "too many requests": the next evening it is there.
+func TestThreeRefusalsOfOneDayDoNotLockTheTitle(t *testing.T) {
+	f := newRefusingService(t, status(429))
+	for range 3 {
+		f.open(f.service(), episode.Key)
+		f.now = f.now.Add(6 * time.Hour)
+	}
+	works := link
+	f.answer.Store(&works)
+	f.open(f.service(), episode.Key)
+	if f.downloads.Load() != 3 {
+		t.Fatalf("%d requests in the day", f.downloads.Load())
+	}
+	f.now = f.now.Add(6 * time.Hour)
+	f.open(f.service(), episode.Key)
+	if f.downloads.Load() != 4 || f.attached != 1 {
+		t.Fatalf("%d requests, %d attached the next evening", f.downloads.Load(), f.attached)
 	}
 }
 

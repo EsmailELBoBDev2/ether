@@ -3,6 +3,7 @@ package sessions
 import (
 	"context"
 	"strconv"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
@@ -34,6 +35,7 @@ func (j DownloadJob) Run(ctx context.Context, q DownloadRequest) (string, int64,
 		return "", 0, &DownloadPreparationError{Err: err}
 	}
 	defer j.Playback.Stop(ps.ID)
+	defer j.hold(ps.ID)()
 	if err := ctx.Err(); err != nil {
 		return "", 0, err
 	}
@@ -49,6 +51,34 @@ func (j DownloadJob) Run(ctx context.Context, q DownloadRequest) (string, int64,
 		InputURL: j.Playback.InputURL(ps.ID), Info: ps.Info, AudioStream: opts.AudioStream,
 		ViewerID: viewer, Caps: caps, Options: opts,
 	}, q.Progress)
+}
+
+// downloadHoldInterval is well below the two minutes after which playback ends
+// a source that nobody asks for.
+const downloadHoldInterval = 30 * time.Second
+
+// hold says that the source is still in use for as long as the job runs. No
+// player reports for it, and what ffmpeg reads is not a viewer's demand. The
+// job ends by itself when ffmpeg stalls or the item is cancelled.
+func (j DownloadJob) hold(id string) (release func()) {
+	keeper, ok := j.Playback.(frontend.PrerollSourceKeeper)
+	if !ok {
+		return func() {}
+	}
+	done := make(chan struct{})
+	go func() {
+		tick := time.NewTicker(downloadHoldInterval)
+		defer tick.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-tick.C:
+				keeper.KeepPrerollAlive(id)
+			}
+		}
+	}()
+	return func() { close(done) }
 }
 
 // DownloadRequest and DownloadPreparationError live in internal/frontend
@@ -81,6 +111,7 @@ func (j DownloadJob) WithExactSource(ctx context.Context, viewer *core.Viewer, i
 		return &DownloadPreparationError{Err: err}
 	}
 	defer j.Playback.Stop(ps.ID)
+	defer j.hold(ps.ID)()
 	revision := core.SourceRevision(ps)
 	pin, ok := j.Playback.(core.PlaybackRevisionPin)
 	if !ok || revision == "" {

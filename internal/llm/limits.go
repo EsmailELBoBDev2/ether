@@ -24,6 +24,7 @@ import (
 // writes anything.
 const (
 	startReplyTokens = 32_768
+	maxGuessedReply  = 131_072 // for a model whose limit nobody names
 	minReplyTokens   = 1024
 )
 
@@ -121,19 +122,16 @@ func (c *Client) replyBudget(cfg config.LLM, wanted, input int) int {
 	return budget
 }
 
-// MoreRoom returns a larger budget for a reply that was cut off at used
-// tokens, or zero when the model has no more to give.
-func (c *Client) MoreRoom(used int) int {
-	cfg := c.config()
+// moreRoom returns a larger budget for a reply that was cut off at used
+// tokens, or zero when there is no more beside a question of input tokens.
+func (c *Client) moreRoom(cfg config.LLM, used, input int) int {
 	c.limits.mu.Lock()
-	defer c.limits.mu.Unlock()
-	m := c.limits.entry(cfg)
-	next := used * 2
-	for _, limit := range []int{m.Output, m.ceiling} {
-		if limit > 0 {
-			next = min(next, limit)
-		}
+	limit := c.limits.entry(cfg).Output
+	c.limits.mu.Unlock()
+	if limit == 0 {
+		limit = maxGuessedReply
 	}
+	next := c.replyBudget(cfg, min(used*2, limit), input)
 	if next <= used {
 		return 0
 	}

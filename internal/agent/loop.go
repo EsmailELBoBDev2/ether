@@ -248,6 +248,8 @@ func (s *Service) loop(ctx context.Context, p tools.Principal, threadID, turnID,
 				_ = emit(chunkToolInputStart(ev.ToolCallID, ev.ToolName))
 			case llm.EventToolCallDelta:
 				_ = emit(chunkToolInputDelta(ev.ToolCallID, ev.InputDelta))
+			case llm.EventToolCallDropped:
+				_ = emit(chunkToolOutputError(ev.ToolCallID, "This step was cut off and left out."))
 			case llm.EventToolCall:
 				calls = append(calls, llm.ToolCall{ID: ev.ToolCallID, Name: ev.ToolName, Input: ev.Input, Signature: ev.Signature})
 				var in any

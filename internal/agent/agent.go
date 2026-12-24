@@ -550,6 +550,8 @@ func (s *Service) turnErrorMessage(err error) string {
 		return missingToolNote
 	case errors.Is(err, llm.ErrToolsUnsupported):
 		return toolsRefusalMessage(s.model, err)
+	case errors.Is(err, llm.ErrReplyCut):
+		return "This model reaches its reply limit before it can answer. Ask for something smaller, or choose a model that can write longer replies in Language model settings."
 	case errors.Is(err, llm.ErrStreamIdle):
 		return "The language model stopped answering for 2 minutes, so Ether ended this turn. Send your message again to retry."
 	default:

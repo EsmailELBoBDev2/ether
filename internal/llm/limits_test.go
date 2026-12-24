@@ -194,10 +194,10 @@ func TestLimitsFromHostedServices(t *testing.T) {
 		if got := client.Limits(t.Context()); got != (ModelLimits{1_000_000, 128_000}) {
 			t.Errorf("%s: %+v", provider, got)
 		}
-		if got := client.MoreRoom(startReplyTokens); got != 65536 {
+		if got := client.moreRoom(client.config(), startReplyTokens, 100); got != 65536 {
 			t.Errorf("%s: a cut-off reply gets %d", provider, got)
 		}
-		if got := client.MoreRoom(128_000); got != 0 {
+		if got := client.moreRoom(client.config(), 128_000, 100); got != 0 {
 			t.Errorf("%s: more than the model has: %d", provider, got)
 		}
 	}

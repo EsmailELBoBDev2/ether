@@ -804,6 +804,18 @@ export const TRAKT: FieldGroup[] = localized(() => [
   },
 ]);
 
+/** One setting for every subtitle service, stored with OpenSubtitles. */
+export const AUTOMATIC_SUBTITLES: FieldGroup["fields"] = localized(() => [
+  {
+    key: "automaticPreferred",
+    label: t("Download a subtitle automatically when playback starts"),
+    kind: "bool",
+    help: t(
+      "When the viewer's settings call for subtitles, Ether looks for each missing preferred language when playback starts. OpenSubtitles downloads count toward the daily quota.",
+    ),
+  },
+]);
+
 export const OPENSUBTITLES: FieldGroup[] = localized(() => [
   {
     title: "OpenSubtitles",
@@ -812,14 +824,7 @@ export const OPENSUBTITLES: FieldGroup[] = localized(() => [
       { key: "apiKey", label: t("API key"), kind: "secret" },
       { key: "username", label: t("Username"), kind: "text" },
       { key: "password", label: t("Password"), kind: "secret" },
-      {
-        key: "automaticPreferred",
-        label: t("Download a subtitle automatically when playback starts"),
-        kind: "bool",
-        help: t(
-          "When the viewer's settings call for subtitles, Ether looks for each missing preferred language after playback starts. OpenSubtitles downloads count toward the daily quota.",
-        ),
-      },
+      ...AUTOMATIC_SUBTITLES,
     ],
   },
 ]);

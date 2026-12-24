@@ -629,7 +629,7 @@ export const entries: Record<string, Explain> = {
     config: "openSubtitles.automaticPreferred",
     get summary() {
       return t(
-        "Looks up each missing preferred subtitle language after playback starts. Counts toward the daily quota.",
+        "Looks up each missing preferred subtitle language when playback starts. Counts toward the daily quota.",
       );
     },
     tier: "more",

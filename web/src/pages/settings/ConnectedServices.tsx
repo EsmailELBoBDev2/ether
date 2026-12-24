@@ -497,6 +497,10 @@ function mergeSection(
           baseUrl: textField(section, "baseUrl", base.llm.baseUrl),
           apiKey: textField(section, "apiKey", base.llm.apiKey),
           model: textField(section, "model", base.llm.model),
+          answerTokens:
+            typeof section.answerTokens === "number"
+              ? section.answerTokens
+              : (base.llm.answerTokens ?? 0),
           ...(builtIn ? { builtIn: true } : {}),
           speechBaseUrl: textField(section, "speechBaseUrl", base.llm.speechBaseUrl ?? ""),
           speechApiKey: textField(section, "speechApiKey", base.llm.speechApiKey ?? ""),

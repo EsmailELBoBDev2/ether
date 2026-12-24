@@ -782,6 +782,8 @@ export interface EtherConfig {
     apiKey: string;
     model: string;
     builtIn?: boolean;
+    /** The most tokens one answer may take; 0 or missing is no limit. */
+    answerTokens?: number;
     speechBaseUrl?: string;
     speechApiKey?: string;
     speechModel?: string;

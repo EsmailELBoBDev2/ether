@@ -239,6 +239,15 @@ func integrationEnvironmentLocks() (map[string]settingLock, error) {
 			return nil, err
 		}
 	}
+	if raw := strings.TrimSpace(os.Getenv(AIAnswerTokensEnv)); raw != "" {
+		limit, err := strconv.Atoi(raw)
+		if err != nil || limit != 0 && limit < MinAnswerTokens {
+			return nil, fmt.Errorf("%s: expected 0 for no limit, or at least %d", AIAnswerTokensEnv, MinAnswerTokens)
+		}
+		if err := add("llm.answerTokens", AIAnswerTokensEnv, limit); err != nil {
+			return nil, err
+		}
+	}
 	if raw := strings.TrimSpace(os.Getenv(NodeRolesEnv)); raw != "" {
 		roles, err := ParseNodeRoles(raw)
 		if err != nil {

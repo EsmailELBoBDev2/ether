@@ -346,6 +346,7 @@ from support bundles.
 | `ETHER_OPENSUBTITLES_API_KEY`, `ETHER_OPENSUBTITLES_USERNAME`, `ETHER_OPENSUBTITLES_PASSWORD` | OpenSubtitles API key and account credentials. |
 | `ETHER_SUBDL_API_KEY`, `ETHER_SUBSOURCE_API_KEY` | API keys for the matching subtitle providers. |
 | `ETHER_LLM_API_KEY`, `ETHER_LLM_SPEECH_API_KEY` | API keys for the configured language model and speech-to-text endpoint. |
+| `ETHER_AI_ANSWER_TOKENS` | Most tokens the language model may write for one answer, thinking included: `0` for no limit, or at least `256`. Overrides and locks the console field. |
 | `ETHER_INTRODB_API_KEY`, `ETHER_SKIPDB_API_KEY` | Optional API keys for the matching skip-time providers. |
 | `ETHER_PROWLARR_URL`, `ETHER_PROWLARR_API_KEY` | Prowlarr HTTP(S) base URL and API key for discovery and sync. |
 | `ETHER_PORT`, `ETHER_CONSOLE_PORT` | Main server port and dedicated owner-console port. Each takes a port from 1 to 65535. |

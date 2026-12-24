@@ -120,8 +120,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			steps++
 			asked.Results = append(asked.Results, msg.Content)
 		case "assistant":
-			if len(msg.ToolCalls) == 0 && strings.HasPrefix(m.Answer, msg.Content) {
-				written = msg.Content
+			// Between two parts there can be a second space.
+			text := strings.ReplaceAll(msg.Content, "  ", " ")
+			if len(msg.ToolCalls) == 0 && strings.HasPrefix(m.Answer, text) {
+				written = text
 			}
 		}
 	}

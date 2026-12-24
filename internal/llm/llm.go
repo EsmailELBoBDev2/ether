@@ -303,6 +303,7 @@ func (c *Client) chatOnceBudget(ctx context.Context, base string, cfg config.LLM
 	if budget <= 0 {
 		budget = defaultChatMaxTokens
 	}
+	budget = ownerLimit(cfg, budget)
 	if useMaxCompletionTokens(cfg) {
 		cr.MaxCompletionTokens = budget
 	} else {

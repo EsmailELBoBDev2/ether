@@ -1903,6 +1903,10 @@ instance. You remain in control: turning the language model off, choosing your
 own provider or clearing the settings overrides the default and persists across
 restarts and backup restores.
 
+Answers are as long as the model allows. To keep the answers of a paid model
+short, set **Token limit per answer** under **More options**. The model's
+thinking counts towards it.
+
 ## Add a title by hand
 
 In a movie or show library, open **Browse** and choose **Add title**. Pick **Movie**,

@@ -66,6 +66,9 @@ type ToolRequest struct {
 	Temperature float64
 	// MaxTokens is the largest reply to ask for; zero is what the model gives.
 	MaxTokens int
+	// AnswerLeft is what is left of the owner's limit for an answer that takes
+	// several requests (Client.AnswerLimit). Zero is all of it.
+	AnswerLeft int
 	// ToolChoice is empty for automatic selection, "required",
 	// ToolChoiceNone, or a tool name.
 	ToolChoice string
@@ -230,6 +233,9 @@ func (c *Client) StreamTools(ctx context.Context, req ToolRequest) (<-chan Event
 	}
 	p, base := cfg.Endpoint()
 	req = normalizeToolRequest(req)
+	if req.AnswerLeft > 0 {
+		cfg.AnswerTokens = ownerLimit(cfg, req.AnswerLeft)
+	}
 	generation := c.health.begin(cfg)
 	out := make(chan Event, 32)
 	go func() {
@@ -275,6 +281,9 @@ func (c *Client) StreamTools(ctx context.Context, req ToolRequest) (<-chan Event
 			sendEvent(ctx, out, call)
 		}
 		healthErr := err
+		if errors.Is(err, ErrAnswerLimit) {
+			healthErr = nil // the owner's wish, no fault of the service
+		}
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			healthErr = ctxErr
 			if err != nil {

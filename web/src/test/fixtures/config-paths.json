@@ -151,6 +151,7 @@
   "liveTV.stability",
   "liveTV.timeshiftMinutes",
   "llm",
+  "llm.answerTokens",
   "llm.apiKey",
   "llm.baseUrl",
   "llm.builtIn",

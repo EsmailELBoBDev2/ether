@@ -15,6 +15,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/agent/tools"
 	"github.com/braedonsaunders/ether/internal/collections"
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/llm"
 )
@@ -56,6 +57,17 @@ var routeTools = map[string]map[string]bool{
 // deadlineNote is the stored, visible reason a turn ran out of time.
 func deadlineNote(took time.Duration) string {
 	return fmt.Sprintf("I stopped because this ran in the background for %d minutes. Send a message to continue from here.", max(1, int(took.Round(time.Minute).Minutes())))
+}
+
+// answerLimitNote ends an answer at the owner's limit. What was found and any
+// approval card stay.
+const answerLimitNote = "This answer reached the token limit in Language model settings."
+
+func answerLimitOf(model Model) int {
+	if m, ok := model.(interface{ AnswerLimit() int }); ok {
+		return m.AnswerLimit()
+	}
+	return 0
 }
 
 // Promises of immediate work must be backed by a tool result in this turn.
@@ -192,6 +204,8 @@ func (s *Service) loop(ctx context.Context, p tools.Principal, threadID, turnID,
 	}
 	request := llm.ToolRequest{System: system, Tools: defs, Temperature: 0.3}
 	tooLong := 0
+	// written is what all steps of this answer wrote, for the owner's limit.
+	written, answerLimit := 0, answerLimitOf(s.model)
 	var guard circleGuard
 	circling := false
 	missingCalls := 0
@@ -218,6 +232,11 @@ func (s *Service) loop(ctx context.Context, p tools.Principal, threadID, turnID,
 		}
 		if time.Since(started) >= longestTurn {
 			return turnOutcome{reason: "stop", note: stillThere}
+		}
+		if answerLimit > 0 {
+			if request.AnswerLeft = answerLimit - written; request.AnswerLeft < config.MinAnswerTokens {
+				return turnOutcome{reason: "stop", note: answerLimitNote}
+			}
 		}
 		if err := emit(chunkStartStep()); err != nil {
 			return turnOutcome{err: err}
@@ -319,6 +338,7 @@ func (s *Service) loop(ctx context.Context, p tools.Principal, threadID, turnID,
 			previousInput = stepInput
 		}
 		tokensUsed += stepOutput
+		written += stepOutput
 		budgetExhausted := s.budget > 0 && tokensUsed >= s.budget
 		if text.Len() > 0 || (streamErr == nil && len(calls) > 0) {
 			parts = append(parts, part{"type": "step-start"})
@@ -332,6 +352,10 @@ func (s *Service) loop(ctx context.Context, p tools.Principal, threadID, turnID,
 			limits.tooLong(ctx, s.model, estimate)
 			_ = emit(chunkFinishStep())
 			continue
+		}
+		if errors.Is(streamErr, llm.ErrAnswerLimit) {
+			_ = emit(chunkFinishStep())
+			return turnOutcome{reason: "stop", note: answerLimitNote}
 		}
 		if streamErr != nil {
 			_ = emit(chunkFinishStep())

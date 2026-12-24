@@ -113,6 +113,7 @@ func (c *Client) replyBudget(cfg config.LLM, wanted, input int) int {
 	if budget <= 0 {
 		budget = startReplyTokens
 	}
+	budget = ownerLimit(cfg, budget)
 	if m.Output > 0 {
 		budget = min(budget, m.Output)
 	}
@@ -122,6 +123,17 @@ func (c *Client) replyBudget(cfg config.LLM, wanted, input int) int {
 	if m.Context > 0 {
 		// The estimate can be off. A small context still gets a usable reply.
 		budget = min(budget, max(m.Context-input-m.Context/20, min(minReplyTokens, m.Context/4)))
+	}
+	return budget
+}
+
+// AnswerLimit is the most tokens the owner lets one answer take, or zero.
+func (c *Client) AnswerLimit() int { return c.config().AnswerTokens }
+
+// ownerLimit keeps a budget within what the owner lets one answer take.
+func ownerLimit(cfg config.LLM, budget int) int {
+	if cfg.AnswerTokens > 0 {
+		return min(budget, cfg.AnswerTokens)
 	}
 	return budget
 }

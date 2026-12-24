@@ -263,3 +263,49 @@ func TestTurnAsksAfterTwoHours(t *testing.T) {
 		}
 	})
 }
+
+// The owner's limit holds for the whole answer, over all its rounds. What was
+// found stays, and so does a card that waits for the owner.
+func TestAnswerLimitHoldsOverAllRounds(t *testing.T) {
+	const limit = 4000
+	model := llmtest.Model{Name: "m", Tool: "release_block", Think: 1500, Steps: 20,
+		Input: func(step int) string { return fmt.Sprintf(`{"title":"release %d"}`, step) }}
+	fake := &llmtest.Server{Model: model}
+	server := httptest.NewServer(fake)
+	defer server.Close()
+	client := llm.NewClient(llm.ClientOptions{Config: config.LLM{Enabled: true, BaseURL: server.URL, Model: "m", AnswerTokens: limit}, HTTPClient: server.Client()})
+	fx := newFixture(t, &fakeModel{}, Options{Model: client})
+	fx.svc.model = client
+	emit, chunks := fx.emitCollect()
+	thread, _, err := fx.svc.RunTurn(t.Context(), fx.p, "", "Block them", TurnContext{}, emit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requests := fake.Requests()
+	if len(requests) != 3 {
+		t.Errorf("%d rounds, want the limit to end the third", len(requests))
+	}
+	left := limit
+	for i, r := range requests {
+		if r.Budget > left {
+			t.Errorf("round %d may write %d tokens, %d are left", i+1, r.Budget, left)
+		}
+		left -= 1500
+	}
+	msgs, err := fx.store.AllMessages(t.Context(), thread)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer := string(msgs[len(msgs)-1].Parts)
+	if !strings.Contains(answer, answerLimitNote) || strings.Contains(answer, `"turnStatus":"error"`) {
+		t.Errorf("the end is not told: %s", answer)
+	}
+	if n := strings.Count(answer, `"type":"approval-request"`); n != 2 {
+		t.Errorf("%d cards stay, want 2", n)
+	}
+	for _, c := range *chunks {
+		if c["type"] == "error" {
+			t.Errorf("shown as a failure: %v", c)
+		}
+	}
+}

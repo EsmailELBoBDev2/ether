@@ -14,6 +14,10 @@ import (
 // without getting any further.
 var ErrReplyCut = errors.New("the model reaches its reply limit before it can answer")
 
+// ErrAnswerLimit reports an answer that ended at the owner's own limit
+// (config.LLM.AnswerTokens).
+var ErrAnswerLimit = errors.New("the answer reached the limit set for one answer")
+
 // A reply that the length limit cuts off goes on by itself. Text continues
 // where it stopped. A tool call cannot, because half its arguments are of no
 // use, so the model makes it again with more room or in smaller steps.
@@ -118,6 +122,17 @@ func (c *Client) goOn(cfg config.LLM, r *longReply, original ToolRequest, req *T
 	circles := r.circles()
 	wrote := strings.TrimSpace(r.part.String()) != ""
 	r.text.WriteString(r.part.String())
+	if cfg.AnswerTokens > 0 {
+		if r.last == 0 {
+			r.last = req.MaxTokens // not told, but the part was cut off there
+		}
+		if cfg.AnswerTokens -= r.output + r.last; cfg.AnswerTokens < config.MinAnswerTokens {
+			r.dropped = append(r.dropped, r.open...)
+			return false, ErrAnswerLimit
+		}
+		// The next part gets what is left of the whole.
+		req.MaxTokens = ownerLimit(cfg, req.MaxTokens)
+	}
 	if len(r.open) == 0 && (circles || r.parts >= maxReplyParts) {
 		return false, nil // what it wrote stays
 	}

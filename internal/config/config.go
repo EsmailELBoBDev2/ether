@@ -1302,6 +1302,9 @@ type LLM struct {
 	BaseURL string `json:"baseUrl"`
 	APIKey  string `json:"apiKey"`
 	Model   string `json:"model"`
+	// AnswerTokens is the most one answer may take, thinking included. Zero is
+	// no limit but the model's own.
+	AnswerTokens int `json:"answerTokens,omitempty"`
 	// OwnerConfigured records that the owner explicitly changed, disabled or
 	// cleared the language-model settings. Once true, environment defaults
 	// (ETHER_AI_BASE_URL, ETHER_AI_API_KEY, ETHER_AI_MODEL) are not applied,

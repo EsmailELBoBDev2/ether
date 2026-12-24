@@ -75,7 +75,7 @@ owns it.
 | `ETHER_TMDB_BASE_URL`, `ETHER_TVDB_BASE_URL`, `ETHER_MDBLIST_BASE_URL`, `ETHER_CINEMETA_URL` | `GET /metadata/sources` shows endpoint overrides. These deployment-level endpoint mappings have no write endpoint. |
 | `ETHER_TRAKT_CLIENT_ID`, `ETHER_TRAKT_CLIENT_SECRET`, `ETHER_SIMKL_CLIENT_ID`, `ETHER_SIMKL_CLIENT_SECRET` | `config/trakt` and `config/simkl`. Owner credentials use the same validation as Console writes. |
 | `ETHER_OPENSUBTITLES_API_KEY`, `ETHER_OPENSUBTITLES_USERNAME`, `ETHER_OPENSUBTITLES_PASSWORD`, `ETHER_SUBDL_API_KEY`, `ETHER_SUBSOURCE_API_KEY`, `ETHER_INTRODB_API_KEY`, `ETHER_SKIPDB_API_KEY` | `config/opensubtitles`, `config/subdl`, `config/subsource`, and `config/markers`. |
-| `ETHER_AI_BASE_URL`, `ETHER_AI_MODEL`, `ETHER_AI_API_KEY`, `ETHER_AI_API_KEY_FILE`, `ETHER_LLM_API_KEY`, `ETHER_LLM_SPEECH_API_KEY` | `config/llm` edits the saved provider and speech settings. The built-in AI defaults are applied through their existing default or lock rules. |
+| `ETHER_AI_BASE_URL`, `ETHER_AI_MODEL`, `ETHER_AI_API_KEY`, `ETHER_AI_API_KEY_FILE`, `ETHER_LLM_API_KEY`, `ETHER_LLM_SPEECH_API_KEY`, `ETHER_AI_ANSWER_TOKENS` | `config/llm` edits the saved provider, answer limit and speech settings. The built-in AI defaults are applied through their existing default or lock rules. |
 | `ETHER_SIGN_IN_PROVIDERS` | `GET/PUT /viewers/sign-in-providers` shows the sign-in mapping and whether it is owned by the deployment. |
 | `ETHER_VIEWER_TAGS` | Startup applies these tag rules to viewers. Use `GET/PUT /safety/policies/{id}` for saved tag rules. |
 | `ETHER_PLUGIN_<ID>_<FIELD>` | An installed plugin's settings use its plugin resource endpoints. A deployment-provided field retains its precedence. |

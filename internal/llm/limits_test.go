@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/braedonsaunders/ether/internal/config"
+	"github.com/braedonsaunders/ether/internal/llm/llmtest"
 )
 
 func TestSmallerBudgetReadsRefusals(t *testing.T) {
@@ -321,5 +322,60 @@ func TestQuestionTooLong(t *testing.T) {
 		if got := c.limits.entry(cfg).Context; got != max(0, tc.holds) {
 			t.Errorf("%q: holds %d", tc.message, got)
 		}
+	}
+}
+
+// The owner's limit counts the whole answer, all its parts and the thinking.
+func TestOwnerLimitEndsAnswer(t *testing.T) {
+	answer := words(20_000)
+	for _, tc := range []struct {
+		name         string
+		limit, reply int // the owner's, and the largest reply the service gives
+		complete     bool
+	}{
+		{"none", 0, 0, true},
+		{"larger than the answer", 40_000, 0, true},
+		{"in one part", 6000, 0, false},
+		{"over several parts", 6000, 2500, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			model := llmtest.Model{Answer: answer, Think: 100, LargestReply: tc.reply,
+				Refusal: fmt.Sprintf("max_tokens is too large, at most %d", tc.reply)}
+			got, asked := askModel(t, model, func(c *Client) {
+				cfg := c.config()
+				cfg.AnswerTokens = tc.limit
+				c.UpdateConfig(cfg)
+			})
+			// Where one part ends and the next begins there can be a second space.
+			text, whole := strings.ReplaceAll(got.text, " ", ""), strings.ReplaceAll(answer, " ", "")
+			if (text == whole) != tc.complete || errors.Is(got.err, ErrAnswerLimit) == tc.complete || !strings.HasPrefix(whole, text) || text == "" {
+				t.Fatalf("%d of %d characters, %v", len(text), len(whole), got.err)
+			}
+			if tc.limit > 0 && got.output > tc.limit {
+				t.Errorf("%d tokens written, the limit is %d", got.output, tc.limit)
+			}
+			for _, r := range asked {
+				if tc.limit > 0 && r.Budget > tc.limit {
+					t.Errorf("asked for %d tokens", r.Budget)
+				}
+			}
+		})
+	}
+}
+
+// Every other call of the model keeps to the limit as well.
+func TestOwnerLimitOnOtherCalls(t *testing.T) {
+	fake := &llmtest.Server{Model: llmtest.Model{Name: "m", Answer: "Yes."}}
+	server := httptest.NewServer(fake)
+	defer server.Close()
+	client := NewClient(ClientOptions{Config: config.LLM{Enabled: true, BaseURL: server.URL, Model: "m", AnswerTokens: 700}, HTTPClient: server.Client()})
+	_, _ = client.Chat(t.Context(), []Message{{Role: "user", Content: "?"}}, false)
+	_, _ = client.Complete(t.Context(), CompleteOptions{Messages: []Message{{Role: "user", Content: "?"}}, MaxTokens: 500})
+	var budgets []int
+	for _, r := range fake.Requests() {
+		budgets = append(budgets, r.Budget)
+	}
+	if !slices.Equal(budgets, []int{700, 500}) {
+		t.Errorf("asked for %v tokens", budgets)
 	}
 }

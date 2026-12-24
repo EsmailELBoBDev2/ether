@@ -247,8 +247,44 @@ func TestGuideImportPaceAdaptsToWriterHold(t *testing.T) {
 	if rows := pace.rows(); rows != 2 {
 		t.Fatalf("writer turn after one fast row: %d rows, want 2", rows)
 	}
-	pace.observe(guideImportBatch, 10*time.Millisecond)
+	// Cheap batches in between don't make it large again for a while.
+	for range guideImportCareful - 1 {
+		pace.observe(pace.rows(), 5*time.Millisecond)
+		if rows := pace.rows(); rows > guideImportStartRows {
+			t.Fatalf("writer turn soon after a slow one: %d rows", rows)
+		}
+	}
+	for range 10 {
+		before := pace.rows()
+		pace.observe(before, 5*time.Millisecond)
+		if rows := pace.rows(); rows > before+(before+1)/2 {
+			t.Fatalf("writer turn grew from %d to %d rows at once", before, rows)
+		}
+	}
 	if rows := pace.rows(); rows != guideImportBatch {
-		t.Fatalf("writer turn above ceiling: %d rows, want %d", rows, guideImportBatch)
+		t.Fatalf("writer turn on a fast disk: %d rows, want %d", rows, guideImportBatch)
+	}
+}
+
+// A guide on a slow disk, of which every fifth part isn't in memory: a programme
+// there costs seventy times as much. One batch meets that at full size, the
+// others at most at the starting size.
+func TestGuideImportOnASlowDisk(t *testing.T) {
+	var pace guideImportPace
+	long, turns := 0, 0
+	for row := 0; row < 40_000; turns++ {
+		rows, cost := pace.rows(), time.Millisecond/2
+		if row/2000%5 == 4 {
+			cost = 70 * time.Millisecond
+		}
+		held := time.Duration(rows) * cost
+		if held > time.Second {
+			long++
+		}
+		pace.observe(rows, held)
+		row += rows
+	}
+	if long > 4 {
+		t.Errorf("%d of %d turns took over a second", long, turns)
 	}
 }

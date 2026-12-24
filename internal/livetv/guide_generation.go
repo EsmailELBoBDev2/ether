@@ -20,6 +20,12 @@ const guideImportBatch = 100
 const (
 	guideImportStartRows  = 8
 	guideImportHoldTarget = 100 * time.Millisecond
+	// A batch that held the writer for guideImportSlow met a part of the guide that
+	// had to come from a slow disk. The next guideImportCareful batches stay at the
+	// starting size, whatever the ones in between cost: the size is learned from
+	// pages at hand, and a cold part would make every row of a grown batch pay.
+	guideImportSlow    = time.Second
+	guideImportCareful = 100
 )
 
 type guideImportPace struct {
@@ -27,8 +33,9 @@ type guideImportPace struct {
 	// bulk keeps the write-ahead log within its budget (store.RunChunkTx),
 	// however long that takes. An import, which somebody may be waiting for,
 	// waits only guideImportLogWait for it.
-	bulk bool
-	held time.Duration // the last batch's turn
+	bulk    bool
+	held    time.Duration // the last batch's turn
+	careful int           // so many batches stay small yet
 }
 
 // guideImportLogWait is how long one import waits in total for the write-ahead
@@ -48,7 +55,15 @@ func (p *guideImportPace) observe(rows int, held time.Duration) {
 	if held > 0 {
 		next = min(next, int(int64(rows)*int64(guideImportHoldTarget)/int64(held)))
 	}
-	p.next = min(max(next, 1), guideImportBatch)
+	most := guideImportBatch
+	if p.careful > 0 {
+		p.careful--
+		most = guideImportStartRows
+	}
+	if held >= guideImportSlow {
+		p.careful, most = guideImportCareful, guideImportStartRows
+	}
+	p.next = min(max(next, 1), most)
 }
 
 // A source has one guide, which a refresh changes in place. Betas of 0.4.2

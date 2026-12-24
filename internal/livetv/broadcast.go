@@ -30,6 +30,10 @@ const broadcastPrewarm = 20 * time.Second
 const programmePrewarm = 3 * time.Minute
 const broadcastStall = 1500 * time.Millisecond
 
+// filmHold is how long the last picture of a film or episode stands while it is
+// opened again. Most open sooner. Then the screen says that it is reconnecting.
+const filmHold = 10 * time.Second
+
 // broadcastMostLate is how far a 4K title may run behind the schedule.
 const broadcastMostLate = 10 * time.Second
 
@@ -1842,7 +1846,7 @@ func (b *broadcast) step(now time.Time) bool {
 	}
 	concealLive := false
 	havePicture := !b.freshAt.IsZero() || liveProgramme && !b.liveFreshAt.IsZero()
-	if frame.Video == nil && !introActive && havePicture && (pictureAge < b.holdStalled() || current.programme && current.mediaKey != 0) {
+	if frame.Video == nil && !introActive && havePicture && (pictureAge < b.holdStalled() || current.programme && current.mediaKey != 0 && pictureAge < filmHold) {
 		frame.SetVideoFrom(b.lastFrame)
 		frame.PolicyTags = b.lastFrame.PolicyTags
 		mode = "hold"

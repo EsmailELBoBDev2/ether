@@ -679,6 +679,9 @@ func TestAdaptiveRefreshFollowsGuideHorizon(t *testing.T) {
 		t.Fatalf("match: %+v", res)
 	}
 	// The mapped channel's listings end at +3h: refresh an hour before.
+	if _, err := s.readGuideEnds(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
 	if src := sourceByID(t, s, "epg"); !src.NextRefresh.Equal(guideTestNow.Add(2 * time.Hour)) {
 		t.Fatalf("horizon schedule: %v", src.NextRefresh)
 	}

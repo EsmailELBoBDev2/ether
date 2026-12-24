@@ -1,6 +1,7 @@
 package livetv
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -782,6 +783,10 @@ func mergeInputsChanged(before, after Channel) bool {
 
 // saveChannelWithMerges persists c and any derived merge changes atomically.
 func (s *Service) saveChannelWithMerges(ctx context.Context, c *Channel, revision *string) ([]string, error) {
+	groups, err := s.cachedOwnerGroupIndex(ctx)
+	if err != nil {
+		return nil, err
+	}
 	tx, err := s.o.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -910,10 +915,30 @@ func (s *Service) saveChannelWithMerges(ctx context.Context, c *Channel, revisio
 			*c = saved
 		}
 	}
+	if sameButForLabels(old, *c) && groups.sameMembership(old, *c) {
+		invalidated = invalidated[1:] // its viewers go on watching
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
 	return invalidated, nil
+}
+
+// sameButForLabels reports that a save left everything of a channel as it was
+// except perhaps its name, number, logo and star.
+func sameButForLabels(old, saved Channel) bool {
+	var data [2][]byte
+	for i, c := range []Channel{old, saved} {
+		c.Name, c.ProviderName = "", ""
+		c.Number, c.NumberOrigin, c.OwnerNumber = "", "", false
+		c.Logo, c.LogoMatched, c.CustomLogo = "", false, false
+		c.Favorite = false
+		var err error
+		if data[i], err = marshalStoredChannel(c); err != nil {
+			return false
+		}
+	}
+	return bytes.Equal(data[0], data[1])
 }
 
 type SourceOrderRequest struct {

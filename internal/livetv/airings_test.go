@@ -815,6 +815,13 @@ func TestDueRefreshWaitsForTheCopy(t *testing.T) {
 	if !unused[0].NextRefresh.After(s.o.Now()) {
 		t.Error("a guide that no channel uses is refreshed beside the copy")
 	}
+	list := []Source{{ID: "list", PlaylistURL: "https://owner.invalid/other.m3u", RefreshHours: 1, UpdatedAt: s.o.Now().Add(-48 * time.Hour)}}
+	if err := s.planRefresh(t.Context(), list); err != nil {
+		t.Fatal(err)
+	}
+	if list[0].NextRefresh.After(s.o.Now()) {
+		t.Error("a list whose channels have their guide elsewhere waits")
+	}
 	if at := unused[1].NextRefresh; at != nil && at.After(s.o.Now()) {
 		t.Errorf("a new source waits until %v", at)
 	}

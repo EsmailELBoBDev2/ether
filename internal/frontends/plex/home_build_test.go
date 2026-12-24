@@ -233,7 +233,11 @@ func TestFinishedHomeIsShownAtOnceWhenOnlyEtherChangedSomething(t *testing.T) {
 							builds = 2
 						}
 						for range 3 {
-							if got, took := h.get(t, 15*time.Second); got != 1 || took != 0 || h.builds.Load() != builds {
+							wait := time.Duration(0)
+							if age > homeUnchecked {
+								wait = homeDayPatience
+							}
+							if got, took := h.get(t, 15*time.Second); got != 1 || took != wait || h.builds.Load() != builds {
 								t.Errorf("got build %d after %s, %d builds", got, took, h.builds.Load())
 							}
 							time.Sleep(time.Second)
@@ -290,19 +294,35 @@ func TestHomeIsKeptOnABusyServer(t *testing.T) {
 	}
 }
 
-// Whoever has watched something gets the new Home if it is quick, and does not wait
-// for it otherwise.
+// Whoever has watched something, or comes back a day later, gets the new Home if it is
+// quick, and does not wait for it otherwise.
 func TestNewHomeIsShownWhenItIsQuick(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		h := newHomeBuildFixture(t)
-		defer h.srv.Close()
-		h.get(t, 15*time.Second)
-		h.takes = 300 * time.Millisecond
-		h.rev.Viewer = "2.1.1.1.1.1.1.0"
-		if got, took := h.get(t, 15*time.Second); got != 2 || took != h.takes {
-			t.Errorf("got build %d after %s", got, took)
-		}
-	})
+	for _, tc := range []struct {
+		name   string
+		change func(*homeBuildFixture)
+		takes  time.Duration
+		want   int
+		took   time.Duration
+	}{
+		{"watched", func(h *homeBuildFixture) { h.rev.Viewer = "2.1.1.1.1.1.1.0" }, 300 * time.Millisecond, 2, 300 * time.Millisecond},
+		{"watched, slow", func(h *homeBuildFixture) { h.rev.Viewer = "2.1.1.1.1.1.1.0" }, 700 * time.Millisecond, 1, homeBriefPatience},
+		{"a day later", func(*homeBuildFixture) { time.Sleep(24 * time.Hour) }, 900 * time.Millisecond, 2, 900 * time.Millisecond},
+		{"a day later, slow", func(*homeBuildFixture) { time.Sleep(24 * time.Hour) }, 9 * time.Second, 1, homeDayPatience},
+		{"five hours later", func(*homeBuildFixture) { time.Sleep(5 * time.Hour) }, 900 * time.Millisecond, 1, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				h := newHomeBuildFixture(t)
+				defer h.srv.Close()
+				h.get(t, 15*time.Second)
+				tc.change(h)
+				h.takes = tc.takes
+				if got, took := h.get(t, 15*time.Second); got != tc.want || took != tc.took {
+					t.Errorf("got build %d after %s, want %d after %s", got, took, tc.want, tc.took)
+				}
+			})
+		})
+	}
 }
 
 // Neither the end of a scan nor a friend's picture takes a Home away while it is built.

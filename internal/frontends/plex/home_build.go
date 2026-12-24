@@ -49,6 +49,9 @@ const (
 	// is missing on the stored one, or the viewer has watched something. The rows that
 	// tell of it are new anyway (shownNow). The marks on other cards are not.
 	homeBriefPatience = 500 * time.Millisecond
+	// homeDayPatience is the same for a screen that is older than homeUnchecked.
+	// Somebody who opens Plex once a day would always see the one of yesterday.
+	homeDayPatience = time.Second
 	// homeOwnPatience is the same after another change the viewer or the owner made,
 	// such as their watchlist: the old screen is only better than an error.
 	homeOwnPatience = 10 * time.Second
@@ -143,7 +146,10 @@ func (e *homeEntry) use(ctx context.Context, now homeStamp, clock time.Time) (us
 	case changedAny(changed, watchedInputs), changedAny(changed, briefHomeInputs), e.partial && (expired || len(changed)+len(failed) > 0):
 		use.wait = homeBriefPatience
 	}
-	use.asIs = use.wait == 0 && !titles && !loss && !expired && age <= homeUnchecked
+	if age > homeUnchecked {
+		use.wait = max(use.wait, homeDayPatience)
+	}
+	use.asIs = use.wait == 0 && !titles && !loss && !expired
 	use.renew = age >= homeRefreshAfter || expired && !e.late
 	return use, ""
 }

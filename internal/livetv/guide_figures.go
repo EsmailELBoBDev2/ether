@@ -59,7 +59,7 @@ func deleteSourceFigures(ctx context.Context, tx *sql.Tx, source string) error {
 
 // storedFigures are the figures of every source that has some.
 func (s *Service) storedFigures(ctx context.Context) (map[string]sourceFigures, error) {
-	rows, err := s.o.DB.QueryContext(ctx, `SELECT id,updated_ms FROM livetv_source_refresh WHERE id>=? AND id<?`, guideFigures, guideFigures[:len(guideFigures)-1]+";")
+	rows, err := s.o.DB.QueryContext(ctx, `SELECT id,updated_ms FROM livetv_source_refresh WHERE id LIKE '`+guideFigures+`%'`)
 	if err != nil {
 		return nil, err
 	}

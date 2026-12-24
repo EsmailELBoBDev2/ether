@@ -7,8 +7,11 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
+
+	"golang.org/x/sync/errgroup"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
@@ -39,12 +42,12 @@ type homeShows struct {
 	collected bool
 }
 
-// homeAiring is a Live TV card: a channel, and when what it shows began (0 when it
-// has no guide).
+// homeAiring is a Live TV card: a channel, and from when to when what it shows is on
+// (0 when it has no guide).
 type homeAiring struct {
-	channel string
-	start   int64
-	card    string // its rating key
+	channel    string
+	start, end int64
+	card       string // its rating key
 }
 
 // keysOf finds the titles and collections that an identifier or a path names. Only
@@ -132,7 +135,7 @@ func (h *homeShows) addRow(s *Server, row model.Hub, source frontend.Hub) {
 			if item.LiveChannel == "" {
 				h.unknown = id
 			}
-			h.live = append(h.live, homeAiring{item.LiveChannel, item.LiveStart, item.RatingKey})
+			h.live = append(h.live, homeAiring{item.LiveChannel, item.LiveStart, item.LiveEnd, item.RatingKey})
 		}
 		return
 	}
@@ -341,12 +344,20 @@ func (s *Server) shownNow(r *http.Request, pr *Request, e *homeEntry, now homeSt
 			build(upNextRow)
 		}
 	}
+	// The screen itself knows when a programme on it is over. New rows for it take as
+	// long as the check does.
+	live := func(id string) bool { return id == liveRowsID || slices.Contains(e.shows.liveRows, id) }
+	clock := s.now().Unix()
+	ended := slices.ContainsFunc(e.shows.live, func(airing homeAiring) bool { return airing.end > 0 && airing.end <= clock })
+	if ended {
+		build(live)
+	}
 	cut, over, ok := s.cutNow(ctx, pr, e, limited, changedAny(changed, lossHomeInputs))
 	if !ok {
 		return nil
 	}
-	if over {
-		build(func(id string) bool { return id == liveRowsID || slices.Contains(e.shows.liveRows, id) })
+	if over && !ended {
+		build(live)
 	}
 	var replaced []func(id string) bool
 	for range building {
@@ -418,9 +429,27 @@ func (s *Server) cutNow(ctx context.Context, pr *Request, e *homeEntry, limited,
 		}
 	}
 	old := time.Since(e.builtAt) > homeUnchecked
+	// On a cold disk each of these takes a second or more, and somebody waits.
+	var titles, airings sync.WaitGroup
+	var ended []homeAiring
+	var read bool
+	airings.Go(func() { ended, read = s.airingsOver(ctx, pr.User, e.shows.live) })
+	defer airings.Wait()
 	switch {
 	case limited:
-		allowed, err := s.allowedHomeTitles(ctx, pr, e.shows.titles)
+		var allowed map[frontend.RatingKey]bool
+		var err error
+		titles.Go(func() { allowed, err = s.allowedHomeTitles(ctx, pr, e.shows.titles) })
+		var collections errgroup.Group
+		collections.SetLimit(4)
+		theirs := make(map[frontend.RatingKey]*bool, len(e.shows.collections))
+		for key, name := range e.shows.collections {
+			ok := new(bool)
+			theirs[key] = ok
+			collections.Go(func() error { *ok = s.allowedCollection(ctx, pr.User, key, name); return nil })
+		}
+		titles.Wait()
+		_ = collections.Wait()
 		if err != nil {
 			return unread(err)
 		}
@@ -429,8 +458,8 @@ func (s *Server) cutNow(ctx context.Context, pr *Request, e *homeEntry, limited,
 				leave(key)
 			}
 		}
-		for key, name := range e.shows.collections {
-			if !s.allowedCollection(ctx, pr.User, key, name) {
+		for key, ok := range theirs {
+			if !*ok {
 				leave(key)
 			}
 		}
@@ -461,7 +490,7 @@ func (s *Server) cutNow(ctx context.Context, pr *Request, e *homeEntry, limited,
 			}
 		}
 	}
-	ended, read := s.airingsOver(ctx, pr.User, e.shows.live)
+	airings.Wait()
 	if !read && (limited || old) {
 		ended = e.shows.live
 	}

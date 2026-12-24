@@ -3368,14 +3368,14 @@ func (f *remoteFile) rangeGet(ctx context.Context, start, end int64, urgent bool
 		}
 		shares, try := f.sharesServerErrors(ctx, payload.Provider, background), false
 		if shares {
-			if try, err = f.serverErrors.enter(ctx); errors.Is(err, errServerStillFails) {
+			if err := f.serverErrors.wait(ctx); errors.Is(err, errServerStillFails) {
 				lastErr, rerouted = err, true
 				continue
 			} else if err != nil {
 				return nil, timing{}, servedBy{}, err
 			}
 		}
-		if attempt > 0 && !rerouted && !try {
+		if attempt > 0 && !rerouted {
 			if err := sleep(ctx, time.Duration(attempt*attempt)*150*time.Millisecond); err != nil {
 				return nil, timing{}, servedBy{}, err
 			}
@@ -3431,8 +3431,11 @@ func (f *remoteFile) rangeGet(ctx context.Context, start, end int64, urgent bool
 		}
 		began := f.e.now()
 		resp, tm, err := f.e.get(rctx, u, wireStart, wireEnd, wireSize, urgent, f.conns, func() (admittedRequest, error) {
-			if shares && !try && f.serverErrors.holds() {
-				return admittedRequest{}, errServerStillFails
+			if shares && !try {
+				var err error
+				if try, err = f.serverErrors.claim(); err != nil {
+					return admittedRequest{}, err
+				}
 			}
 			// A link can expire while the request waits for a connection:
 			// take one new link before sending, never the old. Past its
@@ -3477,8 +3480,9 @@ func (f *remoteFile) rangeGet(ctx context.Context, start, end int64, urgent bool
 			}
 			f.serverErrors.answered(try, status)
 		}
-		if errors.Is(err, errServerStillFails) {
-			lastErr, rerouted = err, true
+		if errors.Is(err, errServerAsked) {
+			attempt-- // nothing was sent
+			rerouted = true
 			continue
 		}
 		if relinkFailed || errors.Is(err, errLinkMoved) || errors.Is(err, ErrProviderMediaRefused) {

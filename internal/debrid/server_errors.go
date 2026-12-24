@@ -2,6 +2,7 @@ package debrid
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"sync"
@@ -18,9 +19,8 @@ import (
 // much as six. The others share it: they wait, and a failed try is one for all.
 type serverErrors struct {
 	mu       sync.Mutex
-	failures int // in a row; 0 while the server answers
-	next     time.Time
-	asking   bool
+	failures int           // in a row; 0 while the server answers
+	next     time.Time     // no try before this
 	changed  chan struct{} // closed when a try has an answer
 }
 
@@ -28,7 +28,14 @@ type serverErrors struct {
 // most errors are over at once.
 const serverErrorPause = time.Second
 
-var errServerStillFails = fmt.Errorf("the server still answers with an error: %w", core.ErrSourceUnavailable)
+// serverErrorPatience is how long the others wait for the answer to a try. One
+// that stays silent does not keep them from asking.
+const serverErrorPatience = 2 * time.Second
+
+var (
+	errServerStillFails = fmt.Errorf("the server still answers with an error: %w", core.ErrSourceUnavailable)
+	errServerAsked      = errors.New("another request asks the server") // wait for its answer
+)
 
 func (s *serverErrors) changedLocked() {
 	if s.changed != nil {
@@ -37,48 +44,52 @@ func (s *serverErrors) changedLocked() {
 	}
 }
 
-// enter returns when the caller may ask. With try he does so for all, and calls
-// answered with what came. An error says that somebody else's try has failed.
-func (s *serverErrors) enter(ctx context.Context) (try bool, err error) {
+// wait returns when the next try is due. An error says that a try has failed
+// meanwhile. Who asks is decided only once a connection is free (claim): the
+// picture that waits gets that one before what is read ahead.
+func (s *serverErrors) wait(ctx context.Context) error {
 	s.mu.Lock()
 	seen := s.failures
 	for s.failures > 0 {
 		if s.failures != seen {
 			s.mu.Unlock()
-			return false, errServerStillFails
+			return errServerStillFails
 		}
 		wait := time.Until(s.next)
-		if wait <= 0 && !s.asking {
-			s.asking = true
-			s.mu.Unlock()
-			return true, nil
+		if wait <= 0 {
+			break
 		}
 		if s.changed == nil {
 			s.changed = make(chan struct{})
 		}
 		changed := s.changed
 		s.mu.Unlock()
-		var due <-chan time.Time
-		if wait > 0 {
-			due = time.After(wait)
-		}
 		select {
 		case <-changed:
-		case <-due:
+		case <-time.After(wait):
 		case <-ctx.Done():
-			return false, ctx.Err()
+			return ctx.Err()
 		}
 		s.mu.Lock()
 	}
 	s.mu.Unlock()
-	return false, nil
+	return nil
 }
 
-// holds reports that a request that is no try must not be sent now.
-func (s *serverErrors) holds() bool {
+// claim is asked right before a request is sent. While the server fails, the
+// caller asks for all (try) and has to call answered with what came, or he must
+// not send: somebody asks already, or it is too early.
+func (s *serverErrors) claim() (try bool, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.failures > 0
+	if s.failures == 0 {
+		return false, nil
+	}
+	if time.Until(s.next) > 0 {
+		return false, errServerAsked
+	}
+	s.next = time.Now().Add(serverErrorPatience)
+	return true, nil
 }
 
 // answered notes the answer to a request: status 0 is none. Of the requests that
@@ -86,9 +97,6 @@ func (s *serverErrors) holds() bool {
 func (s *serverErrors) answered(try bool, status int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if try {
-		s.asking = false
-	}
 	switch {
 	case status == http.StatusOK || status == http.StatusPartialContent:
 		s.failures = 0
@@ -97,6 +105,8 @@ func (s *serverErrors) answered(try bool, status int) {
 		s.next = time.Now().Add(min(time.Duration(s.failures*s.failures)*150*time.Millisecond, serverErrorPause))
 	case !try:
 		return
+	default:
+		s.next = time.Now() // cancelled, or no answer about the server: the next one may ask
 	}
 	s.changedLocked()
 }

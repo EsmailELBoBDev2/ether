@@ -113,3 +113,59 @@ func TestFailingTorBoxServerIsAskedOnceASecond(t *testing.T) {
 		}
 	})
 }
+
+// The connection that comes free goes to the read the picture waits for, and it
+// is the one that asks. Those that read ahead wait for its answer.
+func TestWhoAsksAFailingServerIsDecidedAtTheConnection(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var s serverErrors
+		s.answered(false, http.StatusServiceUnavailable)
+		if err := s.wait(t.Context()); err != nil { // read ahead: due, but no connection yet
+			t.Fatal(err)
+		}
+		if err := s.wait(t.Context()); err != nil { // the picture's read
+			t.Fatal(err)
+		}
+		if try, err := s.claim(); !try || err != nil {
+			t.Fatalf("the read that got the connection may not ask: %v", err)
+		}
+		if try, err := s.claim(); try || err != errServerAsked {
+			t.Fatalf("two ask at once: %v", err)
+		}
+		waited := make(chan error, 1)
+		go func() { waited <- s.wait(t.Context()) }()
+		synctest.Wait()
+		s.answered(true, http.StatusServiceUnavailable)
+		if err := <-waited; err != errServerStillFails {
+			t.Fatalf("a failed try does not count for those who wait: %v", err)
+		}
+		if err := s.wait(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if try, _ := s.claim(); !try {
+			t.Fatal("nobody asks after a failed try")
+		}
+		// This one stays silent. After two seconds the next may ask as well.
+		silent := time.Now()
+		if err := s.wait(t.Context()); err != nil || time.Since(silent) != serverErrorPatience {
+			t.Fatalf("waited %v for a silent try: %v", time.Since(silent), err)
+		}
+		if try, _ := s.claim(); !try {
+			t.Fatal("nobody asks beside a silent try")
+		}
+		// One that ends without an answer leaves its place at once.
+		s.answered(true, 0)
+		if try, _ := s.claim(); !try {
+			t.Fatal("nobody asks after a try was cancelled")
+		}
+		go func() { waited <- s.wait(t.Context()) }()
+		synctest.Wait()
+		s.answered(true, http.StatusPartialContent)
+		if err := <-waited; err != nil {
+			t.Fatal(err)
+		}
+		if try, err := s.claim(); try || err != nil {
+			t.Fatalf("a server that answers again is still asked one by one: %v", err)
+		}
+	})
+}

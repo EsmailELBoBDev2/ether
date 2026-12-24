@@ -620,6 +620,19 @@ func (r *tapRegistry) open(source string) int {
 	return len(r.bySource[source])
 }
 
+// streamsBeside reports whether the source (and sign-in) of t delivers another
+// stream to Ether.
+func (r *tapRegistry) streamsBeside(t *upstreamTap) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for other := range r.bySource[t.source] {
+		if other != t && t.source != "" && other.headersReceived.Load() && (other.status == http.StatusOK || other.status == http.StatusPartialContent) {
+			return true
+		}
+	}
+	return false
+}
+
 func (r *tapRegistry) forget(t *upstreamTap) {
 	r.mu.Lock()
 	if r.byKey[t.key] == t {
@@ -1618,7 +1631,9 @@ func (s *Service) openTap(t *upstreamTap, g *inputGrant, raw string, hdr http.He
 	}
 	if res.StatusCode != http.StatusOK && res.StatusCode != http.StatusPartialContent {
 		closer.Close()
-		if res.StatusCode == 401 || res.StatusCode == 403 {
+		// With another stream open on the same sign-in the provider is full, whatever
+		// it calls it.
+		if (res.StatusCode == 401 || res.StatusCode == 403) && !s.inputRelay.taps.streamsBeside(t) {
 			s.failedLogin(g.login)
 			providerID := g.source
 			accountID := ""

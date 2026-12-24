@@ -508,7 +508,7 @@ func New(cfg config.Transcode, logger *slog.Logger, opts ...Option) (*Manager, e
 			if err == nil && (keys.full == bootKeys.full || keys.compatible != "" && keys.compatible == bootKeys.compatible) {
 				st, saved, checked = boot, bootKeys, keys
 				verified := keys
-				if keys.full != saved.full {
+				if keys.full != saved.full || boot.unsettled {
 					verified.full = ""
 				}
 				m.hardwareKeys.Store(&verified)

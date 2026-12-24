@@ -15,6 +15,7 @@
 package encguard
 
 import (
+	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -106,6 +107,9 @@ func run(path string, argv []string) int {
 	case <-lost:
 		stop()
 		exitErr = <-done
+	}
+	if exit, ok := errors.AsType[*exec.ExitError](exitErr); ok && !exit.Exited() {
+		return 128 // ended by a signal, as shells report it
 	}
 	if exitErr != nil {
 		return 1

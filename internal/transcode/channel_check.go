@@ -162,7 +162,7 @@ func (m *Manager) measureOnce(ctx context.Context) (ChannelCapability, error) {
 // failed, and when it changed.
 type channelIdentity struct {
 	hardware string // verified hardware, driver, FFmpeg build and settings
-	check    string // the same with the Ether release and probe version
+	check    string // the same with the Ether release, probe version and the card found
 	epoch    uint64 // counts the owner's Re-tests
 }
 
@@ -175,7 +175,12 @@ func (m *Manager) channelIdentity() channelIdentity {
 	if m.channelCheck.identity != nil {
 		return m.channelCheck.identity()
 	}
-	return channelIdentity{hardware: m.HardwareCompatibilityKey(), check: m.HardwareCapabilityKey(), epoch: m.HardwareRetestEpoch()}
+	id := channelIdentity{hardware: m.HardwareCompatibilityKey(), check: m.HardwareCapabilityKey(), epoch: m.HardwareRetestEpoch()}
+	if id.check != "" {
+		// A card that failed one detection has the same keys when it is found.
+		id.check += "/" + m.currentHardware().hw.Name
+	}
+	return id
 }
 
 // ChannelCapability returns the stored check for the hardware in use now. It

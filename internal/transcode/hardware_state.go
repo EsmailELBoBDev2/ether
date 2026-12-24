@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
@@ -32,7 +33,11 @@ type hardwareState struct {
 	videoEncoderUnavailable bool
 	// pending marks the state of a deferred manager before its first
 	// detection: executables only, nothing probed.
-	pending           bool
+	pending bool
+	// unsettled marks a result that is good for work now but is detected again
+	// at the next start: no graphics card found, the configured one missing, or
+	// a test that ended without an answer.
+	unsettled         bool
 	alternatives      []*hardwareState
 	liveSpeedIdentity *hardwareState // shared by copies retaining this device snapshot
 }
@@ -400,7 +405,7 @@ func (m *Manager) runHWDetect(w *hwDetectWorker) {
 				m.invalidateHardwareFactsLocked()
 				prev = m.currentHardware()
 			}
-			matched := current && compatible != "" && compatible == keys.compatible && keys.full == w.savedKey && !forceDecode
+			matched := current && compatible != "" && compatible == keys.compatible && keys.full == w.savedKey && !prev.unsettled && !forceDecode
 			m.mu.Unlock()
 			if !current {
 				cancel()
@@ -769,7 +774,13 @@ func (m *Manager) detectHardware(ctx context.Context, cfg config.Transcode, prev
 		}
 		return m.failedLiveDetectionState(failed, err), nil
 	}
-	version, err := toolVersion(ctx, m.runner, ffmpeg)
+	var cutShort atomic.Bool
+	runner := m.runner
+	if guarded, ok := runner.(hardwareRunner); ok {
+		guarded.cutShort = &cutShort
+		runner = guarded
+	}
+	version, err := toolVersion(ctx, runner, ffmpeg)
 	if err != nil {
 		if initial || ctx.Err() != nil {
 			return nil, err
@@ -777,7 +788,7 @@ func (m *Manager) detectHardware(ctx context.Context, cfg config.Transcode, prev
 		return m.failedLiveDetectionState(failed, err), nil
 	}
 	graphics := m.graphicsEnabled(cfg)
-	feat, err := probeFeatures(ctx, m.runner, ffmpeg, !cfg.VideoEncodeBlocked(), graphics)
+	feat, err := probeFeatures(ctx, runner, ffmpeg, !cfg.VideoEncodeBlocked(), graphics)
 	if err != nil {
 		if initial || ctx.Err() != nil {
 			return nil, err
@@ -799,7 +810,7 @@ func (m *Manager) detectHardware(ctx context.Context, cfg config.Transcode, prev
 		statDev = deviceExists
 	}
 	detector := hwDetector{
-		runner:        m.runner,
+		runner:        runner,
 		ffmpeg:        ffmpeg,
 		goos:          f.goos,
 		log:           m.log,
@@ -904,6 +915,11 @@ func (m *Manager) detectHardware(ctx context.Context, cfg config.Transcode, prev
 	st.reason = reason
 	st.videoEncoderUnavailable = videoEncoderUnavailable
 	st.alternatives = states[1:]
+	found := func(name string) bool {
+		return slices.ContainsFunc(states, func(device *hardwareState) bool { return device.hw.Name == name })
+	}
+	st.unsettled = cutShort.Load() || feat.probeDetail != "" || videoEncoderUnavailable ||
+		graphics && (found(AccelNone) || st.configuredEncoderFamily != "" && !found(st.configuredEncoderFamily))
 	m.log.Info("transcoder ready", "ffmpeg", ffmpeg, "ffprobe", ffprobe, "version", version,
 		"hwaccel", hw.Name, "encoders", hw.Encoders, "devices", len(states), "tempDir", m.tempDir)
 	return st, nil

@@ -2,11 +2,13 @@ package transcode
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -70,6 +72,148 @@ func TestHardwareCacheMatchingRestartRunsNoProbes(t *testing.T) {
 	}
 	if n := fr.commands(); n != 0 {
 		t.Fatalf("matching restart ran %d probe commands", n)
+	}
+}
+
+// What one start could not find is asked again at the next one. What a card
+// really cannot do is not.
+func TestHardwareCacheAsksAgainAfterDoubtfulDetection(t *testing.T) {
+	none := func(fr *fakeRunner) { fr.failEncode = map[string]bool{"h264_videotoolbox": true} }
+	noHEVC := func(fr *fakeRunner) { fr.failEncode = map[string]bool{"hevc_videotoolbox": true} }
+	for name, tc := range map[string]struct {
+		first, second func(*fakeRunner)
+		cfg           config.Transcode
+		again         bool
+		want          string
+		encoders      int
+	}{
+		"no card, then found": {first: none, again: true, want: AccelVideoToolbox, encoders: 2},
+		"no card, still none": {first: none, second: none, again: true, want: AccelNone, encoders: 2},
+		"graphics turned off": {cfg: config.Transcode{HWAccel: AccelNone}, want: AccelNone, encoders: 2},
+		"card without HEVC":   {first: noHEVC, want: AccelVideoToolbox, encoders: 1},
+		"chosen card not here": {cfg: config.Transcode{HWAccel: AccelNVENC}, again: true, want: AccelNVENC, encoders: 2,
+			first: func(fr *fakeRunner) { fr.failEncode = map[string]bool{"h264_nvenc": true} }},
+		"test could not start": {first: func(fr *fakeRunner) {
+			fr.runFunc = func(_ context.Context, cmd Command) error {
+				if argValue(cmd.Args, "-c:v") == "hevc_videotoolbox" {
+					return &os.PathError{Op: "fork/exec", Path: cmd.Path, Err: syscall.EAGAIN}
+				}
+				return errUnhandled
+			}
+		}, again: true, want: AccelVideoToolbox, encoders: 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := CapabilityCachePath(dir, "hardware.json")
+			start := func(prepare func(*fakeRunner)) (*Manager, *fakeRunner) {
+				fr := newFakeRunner()
+				if prepare != nil {
+					prepare(fr)
+				}
+				m := newDeferredManagerConfigured(t, fr, dir, tc.cfg, WithHardwareCapabilityCache(path), testHardwareIdentity("GPU:driver1"))
+				if n := fr.commands(); n != 0 {
+					t.Fatalf("the start waited for %d commands", n)
+				}
+				m.StartHardwareDetection()
+				awaitHardwareDetection(t, m)
+				waitForHardwareCache(t, func() bool { return hardwareBaselineComplete(m.currentHardware()) })
+				return m, fr
+			}
+			m, _ := start(tc.first)
+			before := m.channelIdentity()
+			hw := m.HWAccel().Name
+			if err := m.Close(); err != nil {
+				t.Fatal(err)
+			}
+			m, fr := start(tc.second)
+			if got := m.HWAccel(); got.Name != tc.want || len(got.Encoders) != tc.encoders || (fr.commands() != 0) != tc.again {
+				t.Fatalf("second start: %s with %v after %d commands", got.Name, got.Encoders, fr.commands())
+			}
+			// The channel check measured the card in use, so it follows that card.
+			after := m.channelIdentity()
+			if after.check == "" || after.hardware != before.hardware || (after.check == before.check) != (hw == tc.want) {
+				t.Fatalf("channel check identity went from %+v to %+v", before, after)
+			}
+		})
+	}
+}
+
+// A film started while the graphics are asked again plays at once on what the
+// last start knew.
+func TestHardwareCachePlayDoesNotWaitForSecondDetection(t *testing.T) {
+	dir := t.TempDir()
+	path := CapabilityCachePath(dir, "hardware.json")
+	fr := newFakeRunner()
+	fr.failEncode = map[string]bool{"h264_videotoolbox": true}
+	m := newDeferredManagerIn(t, fr, dir, WithHardwareCapabilityCache(path), testHardwareIdentity("GPU:driver1"))
+	m.StartHardwareDetection()
+	awaitHardwareDetection(t, m)
+	if err := m.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	asked, answer := make(chan struct{}), make(chan struct{})
+	ask := sync.OnceFunc(func() { close(asked) }) // the film makes the detection start over
+	fr = newFakeRunner()
+	fr.runFunc = func(ctx context.Context, cmd Command) error {
+		if hasArg(cmd.Args, "-version") {
+			ask()
+			select {
+			case <-answer:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		return errUnhandled
+	}
+	m = newDeferredManagerIn(t, fr, dir, WithHardwareCapabilityCache(path), testHardwareIdentity("GPU:driver1"))
+	m.StartHardwareDetection()
+	select {
+	case <-asked:
+	case <-m.hwReady:
+		t.Fatal("the stored result was taken over without asking again")
+	}
+	if id := m.channelIdentity(); id.hardware == "" || id.check != "" {
+		t.Fatalf("a channel check could measure before the answer: %+v", id)
+	}
+	session := startSession(t, m, transcodeRequest(t, "during-detection"))
+	if res := get(t, session, 0); res.Code != 200 {
+		t.Fatalf("first segment = %d: %s", res.Code, res.Body.String())
+	}
+	if encoder := argValue(fr.lastStart(), "-c:v"); encoder != "libx264" || m.HardwareDetected() {
+		t.Fatalf("the film used %s, detection over: %v", encoder, m.HardwareDetected())
+	}
+	if err := session.Close(); err != nil {
+		t.Fatal(err)
+	}
+	close(answer)
+	awaitHardwareDetection(t, m)
+	if hw := m.HWAccel().Name; hw != AccelVideoToolbox {
+		t.Fatalf("after the answer hardware = %s", hw)
+	}
+}
+
+func TestEndedWithoutAnswer(t *testing.T) {
+	expired, cancel := context.WithDeadline(t.Context(), time.Unix(0, 0))
+	defer cancel()
+	abandoned, abandon := context.WithCancel(t.Context())
+	abandon()
+	reported := errors.New("exit status 1")
+	for name, tc := range map[string]struct {
+		ctx  context.Context
+		err  error
+		want bool
+	}{
+		"passed":          {t.Context(), nil, false},
+		"passed in time":  {expired, nil, false},
+		"FFmpeg said no":  {t.Context(), reported, false},
+		"time limit":      {expired, reported, true},
+		"detection ended": {abandoned, abandoned.Err(), false},
+		"could not start": {t.Context(), fmt.Errorf("start: %w", syscall.ENOMEM), true},
+	} {
+		if got := endedWithoutAnswer(tc.ctx, tc.err); got != tc.want {
+			t.Errorf("%s: %v", name, got)
+		}
 	}
 }
 

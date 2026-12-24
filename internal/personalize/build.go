@@ -368,6 +368,11 @@ FROM personalize_plays WHERE user_id = ?`, userID, userID, userID).Scan(&watchRe
 		}
 		return nil, err
 	}
+	if previous == nil && userID != genericID {
+		if m, err = e.fillFirstModel(ctx, u, m); err != nil {
+			return nil, err
+		}
+	}
 	pctx, cancelPublish := context.WithTimeout(ctx, e.opts.BuildTimeout)
 	defer cancelPublish()
 	if !m.generic && e.opts.CatalogRulesRevision != nil && m.catalogRulesRevision != e.opts.CatalogRulesRevision(&u) {
@@ -404,6 +409,9 @@ FROM personalize_plays WHERE user_id = ?`, userID, userID, userID).Scan(&watchRe
 	if installed {
 		// Home built without this model reported it as pending.
 		core.HomeWorkSettled()
+	}
+	if previous == nil && userID == genericID {
+		e.refillFirstModels(pctx, m)
 	}
 	e.log.Debug("personalize: model built", "user", userID, "rows", len(m.rows), "took", m.took,
 		"confidence", fmt.Sprintf("%.2f", m.taste.Confidence))
@@ -485,6 +493,9 @@ func (e *Engine) clearPageModel(viewer int64) {
 type pageFallbackObserverKey struct{}
 
 func (e *Engine) modelForPage(ctx context.Context, user *core.User, hc core.HubContext, exclusions string, needShared bool) (*userModel, *userModel) {
+	if page, ok := ctx.Value(countedPageKey{}).(countedPage); ok {
+		return page.model, page.shared
+	}
 	if user.ID <= 0 {
 		e.loadPageModels(ctx, genericID)
 		generic := e.readyGenericModel()
@@ -634,7 +645,7 @@ func (e *Engine) pageListingRevision(at time.Time, m, shared *userModel) string 
 		chart = shared.version
 	}
 	if shared != nil && shared.first {
-		return at.In(e.loc).Format("2006010215-0700") + ".first" + strconv.Itoa(filledRows(shared.rows)) + "." + strconv.Itoa(len(shared.rows))
+		return at.In(e.loc).Format("2006010215-0700") + ".first" + strconv.Itoa(shared.step)
 	}
 	return at.In(e.loc).Format("2006010215-0700") + "." + strconv.FormatUint(version, 36) + "." + strconv.FormatUint(chart, 36)
 }
@@ -1004,12 +1015,19 @@ func (e *Engine) buildModel(ctx context.Context, user core.User, generic bool) (
 		if err != nil {
 			return nil, err
 		}
-		e.installFirstModel(model(rows, filledRows(rows) < firstHomeRows))
+		draft := model(rows, true)
+		draft.partial = e.firstModelUnfinished(ctx, draft)
+		e.installFirstModel(draft)
 		grow = func(i int, rows []*candRow) {
-			if filledRows(rows) > 0 {
+			if slices.ContainsFunc(rows, func(row *candRow) bool { return !candRowEmpty(row) }) {
 				made[i] = rows
-				sofar := slices.Concat(made...)
-				e.growFirstModel(model(sofar, filledRows(sofar) < firstHomeRows))
+				next := model(slices.Concat(made...), draft.partial)
+				next.step = draft.step + 1
+				if next.partial {
+					next.partial = e.firstModelUnfinished(ctx, next)
+				}
+				draft = next
+				e.growFirstModel(next)
 			}
 		}
 		if e.opts.Ready != nil {
@@ -1056,13 +1074,118 @@ func (e *Engine) lacksFirstModel() bool {
 // hardly any titles to make rows of until the charts have arrived.
 const firstHomeRows = 6
 
-func filledRows(rows []*candRow) (n int) {
-	for _, row := range rows {
-		if !candRowEmpty(row) {
-			n++
+type countedPageKey struct{}
+
+// countedPage is a Home assembled only to see how many rows it has.
+type countedPage struct{ model, shared *userModel }
+
+// shownRowTitles is how many titles make a row on the screen a real one. Home
+// fills empty places with shorter rows when it has nothing better.
+const shownRowTitles = 4
+
+// shownRows is how many real rows u's Home would have with model. Only the page
+// itself knows: it asks for a number of titles per row, shows each title once,
+// and follows the owner's layout and u's limits. Nothing of it is kept.
+func (e *Engine) shownRows(ctx context.Context, u core.User, model, shared *userModel) int {
+	if u.ID < 0 {
+		u = core.User{}
+	}
+	ctx = context.WithValue(ctx, countedPageKey{}, countedPage{model, shared})
+	hubs, err := e.HomeHubsFor(ctx, &u, core.HubContext{Now: e.now().In(e.loc)}, libraryCardWindow)
+	if err != nil {
+		return 0
+	}
+	rows := 0
+	for _, hub := range hubs {
+		if len(hub.Items) >= shownRowTitles || len(hub.Collections) >= shownRowTitles {
+			rows++
 		}
 	}
-	return n
+	return rows
+}
+
+// firstModelUnfinished reports whether the viewer who asked for Home would see
+// only a few rows of the first model m.
+func (e *Engine) firstModelUnfinished(ctx context.Context, m *userModel) bool {
+	e.mu.Lock()
+	u := e.users[e.firstViewer]
+	e.mu.Unlock()
+	return e.shownRows(ctx, u, m, m) < firstHomeRows
+}
+
+// unknownTaste reports a viewer nothing at all is known about. Only then are
+// their own model and the shared one made of the same rows, and fewer of them
+// a flaw. One film watched can rightly give a shorter page.
+func (m *userModel) unknownTaste() bool {
+	return m.taste == nil || len(m.taste.Evidence) == 0
+}
+
+// thinModelTries is how often a viewer's first model may be thinner than the
+// shared Home before it is taken as it is.
+const thinModelTries = 3
+
+var errThinModel = errors.New("personalize: the shared Home has more rows")
+
+// fillFirstModel keeps a viewer's first model from taking rows off the screen.
+// On a new server it is built beside the shared one, while the first titles are
+// being stored, and can come to a row a moment before there are enough for it.
+// A model with fewer rows than the shared Home is built again, now that they
+// are there, and does not replace it as long as it has fewer.
+func (e *Engine) fillFirstModel(ctx context.Context, u core.User, m *userModel) (*userModel, error) {
+	thin := func(m *userModel) bool {
+		e.mu.Lock()
+		shared := e.models[genericID]
+		e.mu.Unlock()
+		if shared == nil || !m.unknownTaste() {
+			return false
+		}
+		rows, shown := e.shownRows(ctx, u, m, shared), e.shownRows(ctx, u, shared, shared)
+		if rows < shown {
+			e.log.Debug("personalize: first model is thinner than the shared Home", "user", u.ID, "rows", rows, "shown", shown)
+		}
+		return rows < shown
+	}
+	if !thin(m) {
+		return m, nil
+	}
+	e.forgetSharedBrowses()
+	again, err := e.buildModel(ctx, u, false)
+	if err != nil {
+		return nil, err
+	}
+	if !thin(again) {
+		return again, nil
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.thinModels == nil {
+		e.thinModels = make(map[int64]int)
+	}
+	if e.thinModels[u.ID]++; e.thinModels[u.ID] < thinModelTries {
+		return nil, errThinModel
+	}
+	delete(e.thinModels, u.ID)
+	return again, nil
+}
+
+// refillFirstModels builds the models again that were finished before the
+// first shared one was whole and have fewer rows than it.
+func (e *Engine) refillFirstModels(ctx context.Context, shared *userModel) {
+	e.mu.Lock()
+	early := make(map[int64]*userModel)
+	users := make(map[int64]core.User)
+	for id, m := range e.models {
+		if id != genericID && m != nil && m.unknownTaste() {
+			early[id], users[id] = m, e.users[id]
+		}
+	}
+	e.mu.Unlock()
+	for id, m := range early {
+		if e.shownRows(ctx, users[id], m, shared) < e.shownRows(ctx, users[id], shared, shared) {
+			e.forgetSharedBrowses()
+			e.request(id)
+		}
+	}
 }
 
 // growFirstModel serves m, the first model with one more row of the whole
@@ -1140,6 +1263,7 @@ func (e *Engine) awaitFirstModel(ctx context.Context, viewer int64) {
 		e.serveFirstRows(e.firstRows)
 	}()
 	now := time.Now()
+	e.firstViewer = viewer
 	if e.firstModelBy.IsZero() {
 		e.firstModelBy = now.Add(e.opts.FirstModelWait)
 	}

@@ -298,19 +298,24 @@ type Engine struct {
 	firstModel      chan struct{}
 	firstRows       *userModel
 	firstModelReady sync.Once
-	models          map[int64]*userModel
-	modelUsed       map[int64]time.Time // last request that read a viewer's model
-	coldLoads       map[int64]*coldLoad
-	ahead           map[int64]*aheadModel
-	coldSlots       chan struct{}
-	pageModels      map[int64]pageModel
-	users           map[int64]core.User
-	lastCtx         map[int64]core.HubContext
-	flights         map[int64]*flight
-	work            lifecycle.Activity
-	modelRetries    map[int64]time.Time
-	debounce        map[int64]*time.Timer
-	debounceForce   map[int64]bool
+	// firstViewer asked for Home while there was no whole shared model.
+	firstViewer int64
+	// thinModels counts a viewer's first models that had fewer rows than the
+	// shared Home (fillFirstModel).
+	thinModels    map[int64]int
+	models        map[int64]*userModel
+	modelUsed     map[int64]time.Time // last request that read a viewer's model
+	coldLoads     map[int64]*coldLoad
+	ahead         map[int64]*aheadModel
+	coldSlots     chan struct{}
+	pageModels    map[int64]pageModel
+	users         map[int64]core.User
+	lastCtx       map[int64]core.HubContext
+	flights       map[int64]*flight
+	work          lifecycle.Activity
+	modelRetries  map[int64]time.Time
+	debounce      map[int64]*time.Timer
+	debounceForce map[int64]bool
 	// pages are the saved Recommendations pages (pages.go); saveMu
 	// serializes page writes.
 	pages         map[core.PageKey]core.RowPage
@@ -964,7 +969,7 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 		libraryCandidates: libraryCandidates, layout: layoutVer, stats: int64(stats.revision), owner: ownerVer, cw: progressSig(inprog, wait), nextUp: nextUp.String(),
 		limits: u.MaxContentRating + "|" + fmt.Sprint(u.AllowedLibraries, u.IsOwner) + libraryViewer, intent: intentVer, tuning: tune.key(), exclusions: exclusionSig}
 	if m.first || shared != nil && shared.first {
-		key.limits += "|first" + strconv.Itoa(filledRows(m.rows)) + "." + strconv.Itoa(len(m.rows)) // it has no version of its own
+		key.limits += "|first" + strconv.Itoa(m.step) + "." + strconv.Itoa(len(m.rows)) // it has no version of its own
 	}
 	if pl.listed[SourceShelf] || pl.listed[KindPluginFacet] {
 		key.pluginCandidates = pluginCandidateMembership(derived)
@@ -991,6 +996,9 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 	}
 	draftPage, hasDraft := ctx.Value(draftPagesKey{}).(core.RowPage)
 	draft := hasDraft && draftPage.Key == pl.key
+	if _, counted := ctx.Value(countedPageKey{}).(countedPage); counted {
+		draft = true // nobody sees it: it leaves no trace, as a preview doesn't
+	}
 	var policyContinue []candItem
 	if allow != nil && !inLibrary {
 		policyContinue = e.continueFrom(ctx, inprog)

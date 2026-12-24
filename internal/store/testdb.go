@@ -17,6 +17,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"weak"
 
 	"github.com/braedonsaunders/ether/internal/dburl"
 	"github.com/jackc/pgx/v5"
@@ -500,4 +501,43 @@ func NewTestPostgresTarget(t TB) (string, bool) {
 	q.Set("search_path", schema)
 	u.RawQuery = q.Encode()
 	return u.String(), true
+}
+
+// UseTestConnections runs a statement on every open connection to db's SQLite file, in
+// all its pools. After a change of the schema that is when each reads the whole schema
+// again, and a test that asks for pages doesn't want to wait for it there.
+func UseTestConnections(t TB, db *sql.DB) {
+	t.Helper()
+	ctx := context.Background()
+	gate := gateOfDB(ctx, db)
+	if gate == nil {
+		return
+	}
+	var held []*sql.Conn
+	defer func() {
+		for _, conn := range held {
+			_ = conn.Close()
+		}
+	}()
+	sqlitePools.Range(func(key, value any) bool {
+		conns, pool := value.(*sqliteConns), key.(weak.Pointer[sql.DB]).Value()
+		if conns.gate != gate || pool == nil || conns.isClosed() {
+			return true
+		}
+		conns.mu.Lock()
+		idle := len(conns.idle)
+		conns.mu.Unlock()
+		for range idle {
+			conn, err := pool.Conn(ctx)
+			if err != nil {
+				t.Fatalf("use every connection: %v", err)
+			}
+			held = append(held, conn)
+			var n int
+			if err := conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_schema`).Scan(&n); err != nil {
+				t.Fatalf("use every connection: %v", err)
+			}
+		}
+		return true
+	})
 }

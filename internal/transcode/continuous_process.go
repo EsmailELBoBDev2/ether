@@ -120,6 +120,7 @@ func (m *Manager) startContinuousCommand(ctx context.Context, cmd Command, drain
 		}
 	}
 	cmd.channelWork = true
+	cmd.Background = cmd.Background || besideViewers(ctx)
 	p, e := startHardwareCommand(ctx, m.runner, cmd)
 	if e != nil {
 		cancel()

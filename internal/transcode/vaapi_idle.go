@@ -20,6 +20,7 @@ func WaitForIdleAnalysis(ctx context.Context) (run context.Context, finish func(
 
 type (
 	quietUntilKey    struct{}
+	yieldsKey        struct{}
 	besideViewersKey struct{}
 )
 
@@ -31,6 +32,12 @@ const quietPatience = time.Minute
 // waitQuietUntil limits the wait for a quiet moment in ctx.
 func waitQuietUntil(ctx context.Context, until time.Time) context.Context {
 	return context.WithValue(ctx, quietUntilKey{}, until)
+}
+
+// yieldToStarts lets a film or channel that starts end ctx's turn even beside
+// viewers, for work that fills the graphics card.
+func yieldToStarts(ctx context.Context) context.Context {
+	return context.WithValue(ctx, yieldsKey{}, true)
 }
 
 // quietOverdue reports how long ctx may still wait for a quiet moment.
@@ -97,7 +104,7 @@ func (g *calibrationGate) waitIdle(ctx context.Context) (context.Context, func()
 // A playback admission cancels capability checks immediately and can start
 // its own work while the canceled child is being reaped. Such a check cannot
 // publish a measurement after preemption. A ctx whose wait is over gets its
-// turn beside the viewers instead, and no admission cancels that.
+// turn beside the viewers instead, and an admission cancels that only if it yields.
 func (g *calibrationGate) waitIdleFor(ctx context.Context, waitForDrain bool) (context.Context, func() bool) {
 	g.mu.Lock()
 	for ctx.Err() == nil {
@@ -107,7 +114,10 @@ func (g *calibrationGate) waitIdleFor(ctx context.Context, waitForDrain bool) (c
 			run, cancel := context.WithCancel(ctx)
 			g.cancel, g.drained = cancel, make(chan struct{})
 			if overdue {
-				run, g.cancel = context.WithValue(run, besideViewersKey{}, true), nil
+				run = context.WithValue(run, besideViewersKey{}, true)
+				if ctx.Value(yieldsKey{}) == nil {
+					g.cancel = nil
+				}
 			}
 			g.waitForDrain = waitForDrain
 			g.mu.Unlock()

@@ -476,7 +476,11 @@ func (h *homeBuildFixture) slowHome(t *testing.T, limit time.Duration, note ...f
 		h.builds.Add(1)
 		mc := &model.MediaContainer{}
 		for i := 0; i < 10 && homeStep(ctx); i++ {
-			time.Sleep(h.takes)
+			select {
+			case <-time.After(h.takes):
+			case <-ctx.Done():
+				return homeBuild{mc: mc}
+			}
 			mc.Hub = append(mc.Hub, model.Hub{HubIdentifier: fmt.Sprint("row", i), Metadata: []model.Metadata{{Title: "Film"}}})
 		}
 		for _, note := range note {
@@ -534,6 +538,32 @@ func TestFirstRowsAreNotShownAfterALock(t *testing.T) {
 		h.mu.Unlock()
 		if _, _, took := h.slowHome(t, 15*time.Second); took != 8*time.Second || h.builds.Load() < 3 {
 			t.Errorf("answered after %s, %d builds: these are the rows from before", took, h.builds.Load())
+		}
+	})
+}
+
+// Whoever waits when a build has used up its time gets the first rows, not an error.
+func TestFirstRowsAreShownWhenTheBuildEnds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHomeBuildFixture(t)
+		defer h.srv.Close()
+		h.takes = 2 * time.Second
+		start := time.Now()
+		if rows, _, _ := h.slowHome(t, 15*time.Second); rows != 4 {
+			t.Fatalf("first opening: %d rows", rows)
+		}
+		h.takes = time.Hour
+		time.Sleep(homeBuildCeiling - time.Since(start) - time.Second)
+		rows, header, took := h.slowHome(t, 15*time.Second)
+		if rows != 4 || took > homePatience || header.Get("X-Ether-Home-Partial") == "" || h.builds.Load() != 2 {
+			t.Errorf("%d rows after %s, %d builds, %v", rows, took, h.builds.Load(), header)
+		}
+		synctest.Wait()
+		c := h.srv.homeCache()
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if len(c.builds) != 0 {
+			t.Error("the build goes on")
 		}
 	})
 }

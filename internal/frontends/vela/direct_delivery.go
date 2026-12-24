@@ -193,6 +193,17 @@ func (d *directDeliveryWindow) servedRate(now time.Time) float64 {
 	return 0
 }
 
+// lineRate is what the line can carry, 0 when nobody knows: the lower of what this
+// server sent and what the player measured. Some older apps report several times
+// too much, and a proxy between them takes the film faster than it passes it on.
+func (d *directDeliveryWindow) lineRate(now time.Time) float64 {
+	served := d.servedRate(now)
+	if d.clientBps > 0 && now.Sub(d.clientAt) <= directBufferingWindow && (served == 0 || d.clientBps < served) {
+		return d.clientBps
+	}
+	return served
+}
+
 func (d *directDeliveryWindow) starved(now time.Time, mediaBps float64) bool {
 	if d.buffering.IsZero() {
 		return false
@@ -327,10 +338,8 @@ func (i *instance) adaptDirectPlayback(w http.ResponseWriter, r *http.Request, v
 		mediaBps = float64(s.media.Size) * 8 / s.media.Duration.Seconds()
 	}
 	budget := mediaBps * 0.8
-	if rate := d.servedRate(now); rate > 0 {
+	if rate := d.lineRate(now); rate > 0 {
 		budget = min(budget, rate*0.8)
-	} else if d.clientBps > 0 && now.Sub(d.clientAt) <= directBufferingWindow {
-		budget = min(budget, d.clientBps*0.8)
 	}
 	early, slow := s.lineTooSlow(now, mediaBps)
 	if early {

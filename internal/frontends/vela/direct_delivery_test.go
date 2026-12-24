@@ -177,3 +177,23 @@ func TestStopsAfterJumpKeepTheOriginal(t *testing.T) {
 		}
 	}
 }
+
+// The next quality is chosen for the lower of the two speeds that are known.
+func TestLineRateIsTheLowerOne(t *testing.T) {
+	now := time.Unix(1000, 0)
+	for _, tc := range []struct{ served, client, want float64 }{
+		{8e6, 40e6, 8e6}, // an app that reports five times too much
+		{40e6, 8e6, 8e6}, // a proxy takes it faster than it passes it on
+		{0, 8e6, 8e6},
+		{8e6, 0, 8e6},
+		{0, 0, 0},
+	} {
+		d := directDeliveryWindow{clientBps: tc.client, clientAt: now, buffering: now.Add(-6 * time.Second)}
+		for i := range 5 {
+			d.add(now.Add(time.Duration(i-5)*time.Second), now.Add(time.Duration(i-4)*time.Second), int64(tc.served/8))
+		}
+		if got := d.lineRate(now); got != tc.want {
+			t.Errorf("served %.0f, player says %.0f: %.0f, want %.0f", tc.served, tc.client, got, tc.want)
+		}
+	}
+}

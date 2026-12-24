@@ -61,7 +61,7 @@ func (i *instance) serveObservedMedia(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	source, seek := s.source, s.seek
-	meterDirect := s.client.Features.AdaptiveHLS && r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/file")
+	meterDirect := r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/file")
 	s.mu.Unlock()
 	var observed http.ResponseWriter = w
 	if meterDirect {

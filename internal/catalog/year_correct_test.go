@@ -3,11 +3,13 @@ package catalog
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/tmdb"
 )
 
@@ -363,5 +365,51 @@ func TestMovieYearWindowsFollowTheDisk(t *testing.T) {
 		if got := settle(perRow); got != want {
 			t.Errorf("%s a row: %d rows, want %d", perRow, got, want)
 		}
+	}
+}
+
+// Each window goes by the primary key, also in a database without statistics.
+func TestMovieYearWindowsReadOnlyTheirFilms(t *testing.T) {
+	c := newChunkTestCatalog(t)
+	if store.DialectOf(c.db) != store.SQLite {
+		t.Skip("SQLite's planner")
+	}
+	ctx, stats := store.WithQueryStats(t.Context())
+	stats.TrackAllStatements()
+	if _, err := c.db.ExecContext(ctx, `INSERT INTO catalog_titles(key,type,tmdb_id,title,year,released_ts,browsable) VALUES(1,'movie',1,'M',1943,-854668800,1)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.rederiveStoredMovieYears(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.settleUnchangedMovieYears(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var checked int
+	for _, s := range stats.Statements() {
+		if !strings.Contains(s.SQL, "year_source") || strings.HasPrefix(s.SQL, "INSERT") {
+			continue
+		}
+		checked++
+		rows, err := c.db.QueryContext(ctx, "EXPLAIN QUERY PLAN "+s.SQL, make([]any, strings.Count(s.SQL, "?"))...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		plan := ""
+		for rows.Next() {
+			var id, parent, unused int
+			var step string
+			if err := rows.Scan(&id, &parent, &unused, &step); err != nil {
+				t.Fatal(err)
+			}
+			plan += step + "\n"
+		}
+		rows.Close()
+		if !strings.Contains(plan, "SEARCH catalog_titles USING INTEGER PRIMARY KEY") || strings.Contains(plan, "SCAN catalog_titles") {
+			t.Errorf("%s\n%s", s.SQL, plan)
+		}
+	}
+	if checked < 2 {
+		t.Errorf("%d statements", checked)
 	}
 }

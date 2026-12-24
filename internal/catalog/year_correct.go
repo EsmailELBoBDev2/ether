@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -193,6 +194,13 @@ func nextYearWindow(rows int, took time.Duration) int {
 // here. The predicates it is used with only shrink as rows are written
 // (year_source leaves ”), so no window needs a second pass.
 func (c *Catalog) updateMovieYearsChunked(ctx context.Context, update string, args ...any) (int64, error) {
+	titles := "catalog_titles"
+	if store.DialectOf(c.db) == store.SQLite {
+		// By the primary key. Without statistics, or with those from before the
+		// films were pending, SQLite reads all of them for each window.
+		titles += " NOT INDEXED"
+		update = strings.Replace(update, "UPDATE catalog_titles SET", "UPDATE "+titles+" SET", 1)
+	}
 	var total int64
 	last, rows := int64(-1<<62), yearWindowFirst
 	for {
@@ -201,7 +209,7 @@ func (c *Catalog) updateMovieYearsChunked(ctx context.Context, update string, ar
 		}
 		var next sql.NullInt64
 		var window int
-		if err := store.WorkDB(ctx, c.db).QueryRowContext(ctx, `SELECT MAX(key), COUNT(*) FROM (SELECT key FROM catalog_titles WHERE type='movie' AND year_source='' AND key>? ORDER BY key LIMIT ?) s`, last, rows).Scan(&next, &window); err != nil {
+		if err := store.WorkDB(ctx, c.db).QueryRowContext(ctx, `SELECT MAX(key), COUNT(*) FROM (SELECT key FROM `+titles+` WHERE type='movie' AND year_source='' AND key>? ORDER BY key LIMIT ?) s`, last, rows).Scan(&next, &window); err != nil {
 			return total, err
 		}
 		if !next.Valid {

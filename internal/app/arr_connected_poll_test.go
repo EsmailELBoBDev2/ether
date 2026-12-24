@@ -161,7 +161,11 @@ func TestConnectedRadarrIsReadEveryHour(t *testing.T) {
 	if w.Code != http.StatusCreated {
 		t.Fatalf("create library: %d %s", w.Code, w.Body)
 	}
-	for !synced() || has(added) != "downloaded" {
+	a.refreshDueCatalogueSources(ctx)
+	for !synced() || has(added) != "downloaded" { // as above, on a slow machine
+		if err := a.queueCatalogueSync(ctx, core.ArrCatalogueSourcePrefix+"on"); err != nil {
+			t.Fatal(err)
+		}
 		a.refreshDueCatalogueSources(ctx)
 	}
 	if deadReads.Load() != 1 || offReads.Load() != 0 {

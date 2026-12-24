@@ -251,6 +251,13 @@ func (a *App) selfServiceRowHidden(ctx context.Context, v *core.User, kind strin
 	return v != nil && !v.IsOwner && a.selfServiceStore().Cached(ctx, v.ID).RowHidden(kind)
 }
 
+// selfServiceRowsShown is experience.RowServiceDeps.ViewerRowsShown.
+func (a *App) selfServiceRowsShown(_ context.Context, v *core.User, kinds []string) {
+	if v != nil && !v.IsOwner {
+		a.selfServiceStore().NoteHomeRows(v.ID, kinds)
+	}
+}
+
 // applyViewerPreferredQuality turns the viewer's own preferred quality into
 // a soft source height for ranking. A client that already asked for a
 // height keeps it, and a height cap (MaxHeight) stays a cap.
@@ -470,7 +477,7 @@ func (m selfServicePortal) reply(ctx context.Context, st *selfServiceState) (any
 	}
 	body := map[string]any{
 		"kid": st.kid, "keys": keys, "locks": locks, "settings": settings,
-		"rowKinds": selfservice.HomeRowKinds, "timezone": st.policy.Timezone,
+		"rowKinds": m.a.selfServiceStore().OfferedRowKinds(st.user.ID, st.doc.HiddenRows), "timezone": st.policy.Timezone,
 	}
 	if !st.kid {
 		libraries, err := m.libraries(ctx, st)

@@ -43,6 +43,9 @@ type RowServiceDeps struct {
 	// ViewerRowHidden reports a Home row kind the viewer hid for themselves
 	// (frontend.Row.Kind). It applies to Home on every protocol. Optional.
 	ViewerRowHidden func(context.Context, *core.User, string) bool
+	// ViewerRowsShown receives the Home row kinds a viewer is about to get,
+	// before the ones they hid are taken out. Optional.
+	ViewerRowsShown func(context.Context, *core.User, []string)
 	// ViewerHiddenTitles returns the keys of titles that come from a
 	// library the viewer hid (or an adult library not turned on for them),
 	// so Home rows drop them too. Optional.
@@ -539,6 +542,15 @@ func (s *RowsService) issueRowReceipts(ctx context.Context, req frontend.RowRequ
 func (s *RowsService) filterViewerRows(ctx context.Context, req frontend.RowRequest, rows []frontend.Row) []frontend.Row {
 	if req.Placement != frontend.PlacementHome || req.Viewer == nil {
 		return rows
+	}
+	if s.d.ViewerRowsShown != nil && len(rows) > 0 {
+		kinds := make([]string, 0, len(rows))
+		for _, row := range rows {
+			if row.Kind != "" {
+				kinds = append(kinds, row.Kind)
+			}
+		}
+		s.d.ViewerRowsShown(ctx, req.Viewer, kinds)
 	}
 	if s.d.ViewerRowHidden != nil {
 		rows = slices.DeleteFunc(rows, func(row frontend.Row) bool {

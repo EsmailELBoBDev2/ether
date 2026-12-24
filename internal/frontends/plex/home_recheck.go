@@ -163,7 +163,7 @@ func (s *Server) stillAllowed(r *http.Request, pr *Request, e *homeEntry, now ho
 	ctx := r.Context()
 	if now.titles == "" || e.hard.titles == now.titles || e.hard.rights != now.rights || e.partial || e.outcome != homeComplete || !e.shows.collected || e.shows.unknown ||
 		slices.ContainsFunc(changedHomeInputs(e.hard, now, e.pluginItems), func(name string) bool {
-			return name != "titles" && name != "policy" && !slices.Contains(sharedHomeInputs, name)
+			return name != "titles" && name != "policy" && name != "withdrawn" && !slices.Contains(sharedHomeInputs, name)
 		}) {
 		return nil
 	}

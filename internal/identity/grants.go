@@ -65,6 +65,7 @@ type Grants struct {
 	ttl            time.Duration
 	now            func() time.Time
 	gen            atomic.Uint64
+	revocations    atomic.Uint64
 	profileWatchMu sync.Mutex
 	profileWatch   map[string]*profileRevocationWatch
 	touchMu        sync.Mutex
@@ -121,12 +122,28 @@ func (g *Grants) SetOnDeviceIssued(fn func(viewerID int64, surface string, devic
 	g.onDeviceIssued.Store(&fn)
 }
 
-// Generation changes when a credential is revoked.
+// Generation changes when a credential stops working, also when a renewal or a
+// change of the profile puts another one in its place.
 func (g *Grants) Generation() uint64 {
 	if g == nil {
 		return 0
 	}
 	return g.gen.Load()
+}
+
+// Revocations changes when somebody loses a sign-in. Pages that are kept for a
+// viewer hang on it. A sign-in that only renews its credentials, or changes the
+// profile, says nothing about what anybody may see.
+func (g *Grants) Revocations() uint64 {
+	if g == nil {
+		return 0
+	}
+	return g.revocations.Load()
+}
+
+func (g *Grants) noteRevocation() {
+	g.gen.Add(1)
+	g.revocations.Add(1)
 }
 
 func NewGrants(db *sql.DB, viewers ActiveViewer, ttl time.Duration, now func() time.Time, sealers ...config.FieldSealer) (*Grants, error) {
@@ -520,7 +537,7 @@ func (g *Grants) revoke(ctx context.Context, viewerID int64, kind, reason, grant
 		return 0, err
 	}
 	if total > 0 {
-		g.gen.Add(1)
+		g.noteRevocation()
 		g.emitRevoked(viewerID, kind, reason)
 	}
 	return total, nil

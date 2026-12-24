@@ -462,7 +462,7 @@ func newFrontendRuntime(a *App, cfg config.Config) (*frontendRuntime, error) {
 				f.Images = imageRevision()
 			}
 			if grants != nil {
-				f.Grants = grants.Generation()
+				f.Grants = grants.Revocations()
 			}
 			if apiKeys != nil {
 				f.Grants ^= apiKeys.Generation()

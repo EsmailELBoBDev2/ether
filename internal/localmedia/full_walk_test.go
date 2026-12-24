@@ -253,6 +253,7 @@ func TestImportGoesBeforeAWaitingScan(t *testing.T) {
 		select {
 		case <-f.ended:
 		case <-time.After(20 * time.Second): // only a scan that never comes
+			f.playing.Store(false)
 			f.Fatal("the import waits for the film to end")
 		}
 		f.want("an import", extraFilm, "7")

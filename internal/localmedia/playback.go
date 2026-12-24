@@ -135,14 +135,33 @@ func (s *multiFileSource) ReadAtContext(ctx context.Context, p []byte, off int64
 func (s *multiFileSource) Size() int64       { return s.size }
 func (s *multiFileSource) Name() string      { return s.name }
 func (s *multiFileSource) ReleaseID() string { return s.releaseID }
-func (s *multiFileSource) Close() error {
-	var err error
-	for _, f := range s.files {
-		if cerr := f.Close(); cerr != nil && err == nil {
-			err = cerr
+func (s *multiFileSource) Close() error      { return closeFiles(s.files) }
+
+// closePatience is how long closing waits for the files. A close waits for the
+// reads under way, and on a mount that hangs those may never return.
+const closePatience = 100 * time.Millisecond
+
+// closeFiles closes files. One that a hanging read keeps open is closed when
+// the read returns; nobody waits for it.
+func closeFiles[F io.Closer](files []F) error {
+	closed := make(chan error, 1)
+	go func() {
+		var first error
+		for _, f := range files {
+			if err := f.Close(); err != nil && first == nil {
+				first = err
+			}
 		}
+		closed <- first
+	}()
+	patience := time.NewTimer(closePatience)
+	defer patience.Stop()
+	select {
+	case err := <-closed:
+		return err
+	case <-patience.C:
+		return nil
 	}
-	return err
 }
 
 // NoteFileUnreadable checks the root after a playback read or open failure.

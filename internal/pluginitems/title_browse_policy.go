@@ -41,9 +41,8 @@ type TitleRankPolicy struct {
 	// TitleGenresIndexed says plugin_title_genres holds every item's
 	// genres (titleGenreBackfill); until then they are read from the fields.
 	TitleGenresIndexed bool
-	// GenresUnknown is the plugin whose titles' genres are not known yet.
-	GenresUnknown   string
-	SaferPlexRating bool
+	GenresUnknown      UnknownGenres
+	SaferPlexRating    bool
 }
 
 // DurationFields returns the plugin fields used by title runtime projection.
@@ -166,7 +165,7 @@ func (p TitleRankPolicy) predicate(d store.Dialect, key, popularity, duration st
 			match, bind = titleGenrePredicate(d, p.TitleGenresIndexed, extraGenres, viewer.BlockedGenres, p.ProbeGenreByItem)
 		}
 		match, bind = orAncestor(match, bind, p.Decl)
-		match = orUnknown(match, p.GenresUnknown)
+		match = p.GenresUnknown.or(match)
 		common = append(common, "NOT ("+match+")")
 		args = append(args, bind...)
 	}

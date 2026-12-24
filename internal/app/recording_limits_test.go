@@ -54,7 +54,7 @@ func TestViewerLimitsApplyToRecordings(t *testing.T) {
 		t.Helper()
 		for more := true; more; {
 			var err error
-			if more, err = l.sync(ctx); err != nil {
+			if more, err = l.sync(ctx); err != nil && !strings.Contains(err.Error(), "JSON") {
 				t.Fatal(err)
 			}
 		}
@@ -101,6 +101,7 @@ func TestViewerLimitsApplyToRecordings(t *testing.T) {
 	a.frontends.start(ctx, server.Listener.Addr())
 	t.Cleanup(a.frontends.stop)
 
+	apps := map[int64]func(app, method, path, body string) (int, string){}
 	check := func(state string) {
 		t.Helper()
 		film, filmLib, err := l.items.GetByExternal(ctx, dvrLibraryPlugin, dvrMoviesKind, "rec-a-film")
@@ -112,7 +113,10 @@ func TestViewerLimitsApplyToRecordings(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, viewer := range viewers[1:] {
-			call := signInToApps(t, server.URL, viewer)
+			if apps[viewer.ID] == nil {
+				apps[viewer.ID] = signInToApps(t, server.URL, viewer)
+			}
+			call := apps[viewer.ID]
 			_, views := call("jellyfin", "GET", "/jellyfin/UserViews", "")
 			var list struct{ Items []struct{ Name, Id string } }
 			_ = json.Unmarshal([]byte(views), &list)
@@ -196,9 +200,48 @@ func TestViewerLimitsApplyToRecordings(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.recordingGenres.settled.Store(false)
-	check("during the update")
+	check("during the update") // fewer than a batch wait, but all of them
 	project()
 	check("update")
+
+	// A recording whose own record is damaged stays hidden with its show. Those
+	// behind it get their genres.
+	for _, q := range []string{
+		`INSERT INTO livetv_dvr_projection(id,data,deleted) SELECT id,data,0 FROM livetv_dvr_recordings WHERE status='completed'`,
+		`UPDATE livetv_dvr_projection SET data='{' WHERE id='a-film' OR id='d-plain-0'`,
+	} {
+		if _, err := a.db.ExecContext(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a.recordingGenres.settled.Store(false)
+	project()
+	hidden := a.recordingGenresUnknown(ctx, "")
+	if hidden.All || len(hidden.Tops) != 2 {
+		t.Fatalf("after the update %+v stay hidden", hidden)
+	}
+	show, _, err := l.items.GetByExternal(ctx, dvrLibraryPlugin, dvrTVKind, "rec-d-plain-0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	film, _, err := l.items.GetByExternal(ctx, dvrLibraryPlugin, dvrMoviesKind, "rec-b-film")
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := apps[viewers[2].ID]
+	if code, _ := child("plex", "GET", "/library/metadata/"+show.Key.String(), ""); code != http.StatusNotFound {
+		t.Errorf("a recording of unknown genres: %d", code)
+	}
+	if code, _ := child("plex", "GET", "/library/metadata/"+film.Key.String(), ""); code != http.StatusOK {
+		t.Errorf("a recording behind a damaged one: %d", code)
+	}
+	if _, body := child("vela", "GET", fmt.Sprintf("/vela/v0/libraries/%d/items", tvLibrary(t, l)), ""); strings.Contains(body, "Calm Talk 0") || !strings.Contains(body, "Calm Talk 1") {
+		t.Errorf("shows after the update: %.300s", body)
+	}
+	if _, err := a.db.ExecContext(ctx, `DELETE FROM livetv_dvr_projection`); err != nil {
+		t.Fatal(err)
+	}
+	a.recordingGenresUnknown(ctx, "")
 
 	// The blocked recording goes, and with it what hid the rest of its show.
 	if _, err := a.db.ExecContext(ctx, `DELETE FROM livetv_dvr_recordings WHERE id='g-last'`); err != nil {
@@ -209,9 +252,18 @@ func TestViewerLimitsApplyToRecordings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if code, _ := signInToApps(t, server.URL, viewers[2])("plex", "GET", "/library/metadata/"+part.Key.String(), ""); code != http.StatusOK {
+	if code, _ := apps[viewers[2].ID]("plex", "GET", "/library/metadata/"+part.Key.String(), ""); code != http.StatusOK {
 		t.Errorf("the show stays hidden without its blocked recording: %d", code)
 	}
+}
+
+func tvLibrary(t *testing.T, l *dvrLibrary) core.LibraryID {
+	t.Helper()
+	lib, err := l.libs.ByPluginKind(t.Context(), dvrLibraryPlugin, dvrTVKind)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return lib.ID
 }
 
 // signInToApps signs a viewer in to each app and returns how to ask it.

@@ -75,7 +75,7 @@ func TestLegacyRecordingIdentityDuringUpgrade(t *testing.T) {
 		checkStored(db, correct)
 		s := NewStore(db, nil)
 		checkLookup(s)
-		projected, err := s.PendingProjection(ctx)
+		projected, err := s.PendingProjection(ctx, "")
 		if err != nil || len(projected) != 1 || projected[0].Recording.MatchKey != correct {
 			t.Fatalf("refreshed projection = %+v, %v", projected, err)
 		}

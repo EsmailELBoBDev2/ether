@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -26,6 +27,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/plugins"
 	"github.com/braedonsaunders/ether/internal/plugins/adapters"
 	"github.com/braedonsaunders/ether/internal/state"
+	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/viewerpolicy"
 )
 
@@ -129,35 +131,90 @@ type dvrLibrary struct {
 	mu      sync.Mutex
 	running bool
 	again   bool
+	wake    chan struct{} // a change while the pass waits
+
+	// Of the running pass through the queue: the last recording and how many
+	// failed.
+	after  string
+	failed int
 }
 
-// recordingGenres is whether the recordings libraries hold the genres of the
-// recordings made before they had any. Once true it stays so.
-type recordingGenres struct{ settled, waited atomic.Bool }
+// recordingGenres follows the genres of the recordings made before the
+// libraries had any. Once all are known it reads nothing more.
+type recordingGenres struct {
+	settled, waited atomic.Bool
+	announced       atomic.Pointer[pluginitems.UnknownGenres]
+}
 
-func (g *recordingGenres) read(ctx context.Context, db *sql.DB) (bool, error) {
+// unknown is the recordings whose genres the libraries don't hold yet, each
+// movie or whole show. A viewer with a blocked genre sees none of them.
+func (g *recordingGenres) unknown(ctx context.Context, db *sql.DB) (pluginitems.UnknownGenres, error) {
 	if g.settled.Load() {
-		return true, nil
+		return pluginitems.UnknownGenres{}, nil
 	}
-	settled, err := dvr.NewStore(db, nil).GenresSettled(ctx)
-	if settled {
+	every := pluginitems.UnknownGenres{Plugin: dvrLibraryPlugin, All: true}
+	ids, all, err := dvr.NewStore(db, nil).GenresUnknown(ctx, dvr.ProjectionBatchSize)
+	if err == nil && !all && len(ids) == 0 {
 		g.settled.Store(true)
-	} else {
-		g.waited.Store(true)
+		return pluginitems.UnknownGenres{}, nil
 	}
-	return settled, err
+	g.waited.Store(true)
+	if err != nil || all {
+		return every, err
+	}
+	refs := make([]any, 0, 2*len(ids))
+	for _, id := range ids {
+		refs = append(refs, string(core.NewItemRef(dvrLibraryPlugin, dvrMoviesKind, "rec-"+id)), string(core.NewItemRef(dvrLibraryPlugin, dvrTVKind, "rec-"+id)))
+	}
+	rows, err := db.QueryContext(ctx, `SELECT DISTINCT COALESCE(NULLIF(season.parent_ref,''),NULLIF(i.parent_ref,''),i.item_ref) FROM plugin_items i
+		LEFT JOIN plugin_items season ON season.item_ref=i.parent_ref WHERE i.item_ref IN (`+store.Placeholders(len(refs))+`) ORDER BY 1`, refs...)
+	if err != nil {
+		return every, err
+	}
+	defer rows.Close()
+	out := pluginitems.UnknownGenres{Plugin: dvrLibraryPlugin}
+	for rows.Next() {
+		var top core.ItemRef
+		if err := rows.Scan(&top); err != nil {
+			return every, err
+		}
+		out.Tops = append(out.Tops, top)
+	}
+	if err := rows.Err(); err != nil {
+		return every, err
+	}
+	return out, nil
 }
 
-// recordingGenresUnknown names the recordings' plugin until their genres are
-// known: a viewer with a blocked genre sees none of them before.
-func (a *App) recordingGenresUnknown(ctx context.Context, kind string) string {
+func (a *App) recordingGenresUnknown(ctx context.Context, kind string) pluginitems.UnknownGenres {
 	if kind != "" && kind != dvrTVKind && kind != dvrMoviesKind {
-		return ""
+		return pluginitems.UnknownGenres{}
 	}
-	if settled, err := a.recordingGenres.read(ctx, a.db); err == nil && settled {
-		return ""
+	unknown, err := a.recordingGenres.unknown(ctx, a.db)
+	if err != nil && ctx.Err() == nil {
+		a.log.Warn("genres of the recordings unknown", "error", err)
 	}
-	return dvrLibraryPlugin
+	return unknown
+}
+
+// announceGenres renews the pages of viewers with a blocked genre when other
+// recordings are hidden from them than before.
+func (l *dvrLibrary) announceGenres(ctx context.Context) error {
+	g := &l.a.recordingGenres
+	was := g.announced.Load()
+	if was == nil && g.settled.Load() && !g.waited.Load() {
+		return nil
+	}
+	now, err := g.unknown(ctx, l.a.db)
+	if err != nil || was == nil && !g.waited.Load() || was != nil && reflect.DeepEqual(*was, now) {
+		return err
+	}
+	if err := viewerpolicy.Bump(ctx, l.a.db); err != nil {
+		return err
+	}
+	l.a.republishPluginShelfPolicies(ctx)
+	g.announced.Store(&now)
+	return nil
 }
 
 // buildDVRLibrary keeps the recordings libraries in step with the DVR store.
@@ -171,7 +228,7 @@ func (a *App) buildDVRLibrary(ctx context.Context) {
 	}
 	kinds := a.pluginsRT.kindCatalog
 	root := func() string { return a.liveTVDVRSettings().Dir }
-	l := &dvrLibrary{a: a, store: dvr.NewStore(a.db, nil), items: a.pluginsRT.pluginitems, libs: a.libraries}
+	l := &dvrLibrary{a: a, store: dvr.NewStore(a.db, nil), items: a.pluginsRT.pluginitems, libs: a.libraries, wake: make(chan struct{}, 1)}
 	l.register = func(ctx context.Context) error {
 		for _, k := range dvrKinds() {
 			_, err := kinds.RegisterHostKind(ctx, adapters.HostKind{PluginID: dvrLibraryPlugin, Kind: k, Root: root, Resolve: l.resolve, OpenPlacedFile: a.openPlacedRecording})
@@ -246,12 +303,17 @@ func (l *dvrLibrary) changed() {
 	if l.running {
 		l.again = true
 		l.mu.Unlock()
+		select {
+		case l.wake <- struct{}{}:
+		default:
+		}
 		return
 	}
 	l.running = true
 	l.mu.Unlock()
 	accepted := l.a.background.Start(func(parent context.Context) {
 		parent = perftrace.WithOrigin(parent, "recordings library sync")
+		failed := false
 		for {
 			ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
 			more, err := l.sync(ctx)
@@ -259,17 +321,20 @@ func (l *dvrLibrary) changed() {
 			if err != nil && parent.Err() == nil {
 				l.a.log.Warn("recordings library sync failed", "error", err)
 			}
+			failed = failed || err != nil
 			if !more && !l.a.recordingGenres.settled.Load() {
-				// An update is still queueing the recordings it found.
+				// An update is still queueing the recordings it found, or one of
+				// them keeps failing.
 				wait := 2 * time.Second
-				if err != nil {
-					wait = 30 * time.Second
+				if failed {
+					wait = 10 * time.Minute
 				}
 				select {
 				case <-parent.Done():
+				case <-l.wake:
 				case <-time.After(wait):
-					more = true
 				}
+				more, failed = true, false
 			}
 			l.mu.Lock()
 			if parent.Err() != nil || !l.again && !more {
@@ -288,49 +353,67 @@ func (l *dvrLibrary) changed() {
 	}
 }
 
+// sync takes the next queued changes into the libraries and reports whether
+// there are more. One that fails keeps its place and lets the others pass.
 func (l *dvrLibrary) sync(ctx context.Context) (bool, error) {
-	pending, err := l.store.PendingProjection(ctx)
+	pending, err := l.store.PendingProjection(ctx, l.after)
 	if err != nil {
 		return false, err
 	}
-	var projected []dvr.Projection
 	var failed error
+	fail := func(change dvr.Projection, err error) {
+		l.failed++
+		if l.failed == 1 {
+			failed = fmt.Errorf("recording %s: %w", change.ID, err)
+		}
+	}
+	var projected []dvr.Projection
 	for _, change := range pending {
-		if failed = l.project(ctx, change); failed != nil {
-			break
+		err := change.Err
+		if err == nil {
+			err = l.project(ctx, change)
+		}
+		if ctx.Err() != nil {
+			l.after, l.failed = "", 0
+			return false, ctx.Err()
+		}
+		if err != nil {
+			fail(change, err)
+			continue
 		}
 		projected = append(projected, change)
 	}
-	if err := l.settleShows(ctx, projected); err != nil {
-		return false, errors.Join(failed, err)
-	}
+	unsettled := l.settleShows(ctx, projected)
 	for _, change := range projected {
-		if err := l.store.AckProjection(ctx, change); err != nil {
-			return false, errors.Join(failed, err)
-		}
-	}
-	more := failed == nil && len(pending) == dvr.ProjectionBatchSize
-	if failed == nil && !more && !l.a.recordingGenres.settled.Load() {
-		settled, err := l.a.recordingGenres.read(ctx, l.a.db)
-		if err == nil && settled && l.a.recordingGenres.waited.Load() {
-			// Viewers with a blocked genre see the others again.
-			if err = viewerpolicy.Bump(ctx, l.a.db); err == nil {
-				l.a.republishPluginShelfPolicies(ctx)
-			}
+		showID, _ := dvrShowID(change.Recording.Programme)
+		err := unsettled[showID]
+		if err == nil || change.Recording.Programme.IsMovie() {
+			err = l.store.AckProjection(ctx, change)
 		}
 		if err != nil {
-			return false, err
+			fail(change, err)
 		}
 	}
-	return more, failed
+	if len(pending) == dvr.ProjectionBatchSize {
+		l.after = pending[len(pending)-1].ID
+		return true, failed
+	}
+	if l.failed > 1 {
+		l.a.log.Warn("recordings left out of the library", "count", l.failed)
+	}
+	l.after, l.failed = "", 0
+	return false, errors.Join(failed, l.announceGenres(ctx))
 }
 
 // settleShows gives each show these recordings belong to one set of genres:
 // all that the guide gave any of its recordings. The show, its seasons and its
 // episodes carry the same set, so a viewer's blocked genre hides or shows a
 // recorded show as a whole, whichever recording was made first.
-func (l *dvrLibrary) settleShows(ctx context.Context, changes []dvr.Projection) error {
+//
+// It returns the shows that failed.
+func (l *dvrLibrary) settleShows(ctx context.Context, changes []dvr.Projection) map[string]error {
 	seen := map[string]bool{}
+	failed := map[string]error{}
 	for _, change := range changes {
 		if change.Recording.Programme.IsMovie() {
 			continue
@@ -341,10 +424,10 @@ func (l *dvrLibrary) settleShows(ctx context.Context, changes []dvr.Projection) 
 		}
 		seen[showID] = true
 		if err := l.settleShow(ctx, showID); err != nil {
-			return err
+			failed[showID] = err
 		}
 	}
-	return nil
+	return failed
 }
 
 func (l *dvrLibrary) settleShow(ctx context.Context, showID string) error {

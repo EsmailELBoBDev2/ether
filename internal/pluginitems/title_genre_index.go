@@ -226,14 +226,14 @@ func itemSeqs(keys []core.RatingKey) (map[int64][]core.RatingKey, []int64) {
 	return items, seqs
 }
 
-// ofPlugin returns the keys that belong to items of one plugin.
-func (s *Service) ofPlugin(ctx context.Context, keys []core.RatingKey, plugin string) ([]core.RatingKey, error) {
+// unknownGenres returns the keys that belong to titles of unknown genres.
+func (s *Service) unknownGenres(ctx context.Context, keys []core.RatingKey, unknown UnknownGenres) ([]core.RatingKey, error) {
 	items, seqs := itemSeqs(keys)
 	if len(seqs) == 0 {
 		return nil, nil
 	}
 	wanted, arg := store.IntegerKeyRows(store.DialectOf(s.db), seqs)
-	rows, err := s.db.QueryContext(ctx, `WITH wanted(seq) AS (`+wanted+`) SELECT i.seq FROM wanted JOIN plugin_items i ON i.seq=wanted.seq WHERE i.plugin_id=?`, arg, plugin)
+	rows, err := s.db.QueryContext(ctx, `WITH wanted(seq) AS (`+wanted+`) SELECT i.seq FROM wanted JOIN plugin_items i ON i.seq=wanted.seq WHERE `+unknown.where(), arg)
 	if err != nil {
 		return nil, err
 	}
@@ -305,8 +305,8 @@ func (s *Service) BlockedByAncestor(ctx context.Context, keys []core.RatingKey, 
 			}
 		}
 	}
-	if plugin := s.genresUnknownIn(ctx, ""); plugin != "" {
-		unknown, err := s.ofPlugin(ctx, keys, plugin)
+	if unknown := s.genresUnknownIn(ctx, ""); unknown.Plugin != "" {
+		unknown, err := s.unknownGenres(ctx, keys, unknown)
 		if err != nil {
 			return nil, err
 		}
@@ -317,27 +317,52 @@ func (s *Service) BlockedByAncestor(ctx context.Context, keys []core.RatingKey, 
 	return blocked, nil
 }
 
-// SetGenresUnknown installs a source of the plugin whose titles of a kind, of any
-// for "", have genres that are not known yet, "" for none. A viewer with a
-// blocked genre sees none of those titles.
-func (s *Service) SetGenresUnknown(source func(ctx context.Context, kind string) string) {
+// UnknownGenres are titles of a plugin whose genres are not known yet. A viewer
+// with a blocked genre sees none of them.
+type UnknownGenres struct {
+	Plugin string         // "" for none
+	Tops   []core.ItemRef // the titles, each with all that stands below it
+	All    bool           // every title of the plugin
+}
+
+// SetGenresUnknown installs the source of the unknown genres of one kind of
+// titles, "" for any kind.
+func (s *Service) SetGenresUnknown(source func(ctx context.Context, kind string) UnknownGenres) {
 	s.genresUnknown = source
 }
 
-func (s *Service) genresUnknownIn(ctx context.Context, kind string) string {
+func (s *Service) genresUnknownIn(ctx context.Context, kind string) UnknownGenres {
 	if s.genresUnknown == nil {
-		return ""
+		return UnknownGenres{}
 	}
 	return s.genresUnknown(ctx, kind)
 }
 
-// orUnknown extends a condition for blocked genres (alias i) to every title of
-// the plugin whose genres are unknown.
-func orUnknown(match, plugin string) string {
-	if plugin == "" {
+// where is the condition for these titles (alias i): the top, a season or album
+// below it, and what stands below that.
+func (u UnknownGenres) where() string {
+	of := "i.plugin_id=" + sqlString(u.Plugin)
+	if u.All {
+		return of
+	}
+	if len(u.Tops) == 0 {
+		return "0=1"
+	}
+	refs := make([]string, len(u.Tops))
+	for n, ref := range u.Tops {
+		refs[n] = sqlString(string(ref))
+	}
+	tops := "(" + strings.Join(refs, ",") + ")"
+	return "(" + of + " AND (i.item_ref IN " + tops + " OR i.parent_ref IN " + tops +
+		" OR i.parent_ref IN (SELECT mid.item_ref FROM plugin_items mid WHERE mid.parent_ref IN " + tops + ")))"
+}
+
+// or extends a condition for blocked genres (alias i) to these titles.
+func (u UnknownGenres) or(match string) string {
+	if u.Plugin == "" {
 		return match
 	}
-	return "(" + match + " OR i.plugin_id=" + sqlString(plugin) + ")"
+	return "(" + match + " OR " + u.where() + ")"
 }
 
 // HideGenres leaves out the titles that carry one of a viewer's blocked genres,
@@ -351,7 +376,7 @@ func (s *Service) HideGenres(ctx context.Context, q *BrowseQuery, decl plugins.M
 	match, args := titleGenrePredicate(d, indexed, extra, genres, true)
 	match, args = orAncestor(match, args, decl)
 	unknown := s.genresUnknownIn(ctx, decl.Key)
-	match = orUnknown(match, unknown)
+	match = unknown.or(match)
 	where, before := "NOT "+match, ""
 	if q.ProjectedVisibility != "" {
 		before = "(" + q.ProjectedVisibility + ") AND "
@@ -368,7 +393,7 @@ func (s *Service) HideGenres(ctx context.Context, q *BrowseQuery, decl plugins.M
 			all = append(all, "i.parent_ref IN "+blocked)
 			blocked = "(SELECT up.item_ref FROM plugin_items up WHERE up.parent_ref IN " + blocked + ")"
 		}
-		q.projectedCount = before + "NOT (" + orUnknown(strings.Join(all, " OR "), unknown) + ")"
+		q.projectedCount = before + "NOT (" + unknown.or(strings.Join(all, " OR ")) + ")"
 	}
 	q.ProjectedVisibility, q.ProjectedVisibilityArgs = before+where, append(slices.Clone(q.ProjectedVisibilityArgs), args...)
 }

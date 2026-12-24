@@ -147,16 +147,30 @@ EXECUTE FUNCTION livetv_dvr_recording_correct();`+
 
 const recordingRequeue = "livetv_dvr_recording_genres"
 
-// GenresSettled reports whether the libraries hold the genres of every recording
-// made before version 12.
-func (s *Store) GenresSettled(ctx context.Context) (bool, error) {
+// GenresUnknown says which recordings are in the libraries without the genres
+// their own record has: every one while the update queues them, and then those
+// that still wait. More than most of them count as every one.
+func (s *Store) GenresUnknown(ctx context.Context, most int) (ids []string, all bool, err error) {
 	queued, err := store.Applied(ctx, s.db, recordingRequeue, 1)
 	if err != nil || !queued {
-		return false, err
+		return nil, true, err
 	}
-	var waiting bool
-	err = s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM livetv_dvr_projection)`).Scan(&waiting)
-	return !waiting, err
+	rows, err := s.db.QueryContext(ctx, `SELECT id FROM livetv_dvr_projection ORDER BY id LIMIT ?`, most+1)
+	if err != nil {
+		return nil, true, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, true, err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil || len(ids) > most {
+		return nil, true, err
+	}
+	return ids, false, nil
 }
 
 // requeueRecordings queues the next finished recordings, by ID, for the libraries.
@@ -183,13 +197,16 @@ const ProjectionBatchSize = 64
 
 // Projection records a change to apply to the playback libraries.
 type Projection struct {
+	ID        string
+	Err       error // the queued record cannot be read
 	Recording Recording
 	Revision  int64
 	Deleted   bool
 }
 
-func (s *Store) PendingProjection(ctx context.Context) ([]Projection, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT revision,data,deleted FROM livetv_dvr_projection ORDER BY id LIMIT ?`, ProjectionBatchSize)
+// PendingProjection returns the queued changes after a recording's ID.
+func (s *Store) PendingProjection(ctx context.Context, after string) ([]Projection, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id,revision,data,deleted FROM livetv_dvr_projection WHERE id>? ORDER BY id LIMIT ?`, after, ProjectionBatchSize)
 	if err != nil {
 		return nil, err
 	}
@@ -199,12 +216,10 @@ func (s *Store) PendingProjection(ctx context.Context) ([]Projection, error) {
 		var p Projection
 		var raw string
 		var deleted int
-		if err := rows.Scan(&p.Revision, &raw, &deleted); err != nil {
+		if err := rows.Scan(&p.ID, &p.Revision, &raw, &deleted); err != nil {
 			return nil, err
 		}
-		if err := json.Unmarshal([]byte(raw), &p.Recording); err != nil {
-			return nil, err
-		}
+		p.Err = json.Unmarshal([]byte(raw), &p.Recording)
 		p.Deleted = deleted != 0
 		out = append(out, p)
 	}
@@ -212,7 +227,7 @@ func (s *Store) PendingProjection(ctx context.Context) ([]Projection, error) {
 }
 
 func (s *Store) AckProjection(ctx context.Context, p Projection) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM livetv_dvr_projection WHERE id=? AND revision=? AND deleted=?`, p.Recording.ID, p.Revision, boolInt(p.Deleted))
+	_, err := s.db.ExecContext(ctx, `DELETE FROM livetv_dvr_projection WHERE id=? AND revision=? AND deleted=?`, p.ID, p.Revision, boolInt(p.Deleted))
 	return err
 }
 

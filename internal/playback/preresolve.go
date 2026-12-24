@@ -389,7 +389,7 @@ type probeCache struct {
 //
 // Budgets: two warm-ups in flight server-wide, one per user, thirty detail
 // (or six speculative) requests/minute/user. A detail warm-up runs at most 45s,
-// prefetches up to 40s of source media (256 MiB cap) and is skipped while
+// prefetches about 25s of source media (256 MiB cap) or the size the owner chose and is skipped while
 // anything is playing. Trailer/post-play warm-ups may run during playback
 // (DuringPlayback), prefetch 48 MiB by default (hard cap 64 MiB) and get 45s.
 // Prefetch goes through Engine.Prefetch, which runs at core.PriorityPrefetch
@@ -2044,7 +2044,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 		if facts.info.Estimated || facts.info.StreamListIncomplete {
 			facts = nil
 		}
-		if !metadata && (automaticReserve || reason == core.PrewarmDetail || reason == core.PrewarmNextEpisode) {
+		if !metadata && (automaticReserve || reason == core.PrewarmDetail && cfg.DetailBytes <= 0 || reason == core.PrewarmNextEpisode) {
 			prefetchBytes = openingPrefetchBytes(prefetchBytes, generation.src.Size(), generation.infoSnapshot().Duration)
 		}
 

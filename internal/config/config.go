@@ -698,7 +698,7 @@ type Cache struct {
 	SpeculativeWarming string           `json:"speculativeWarming,omitempty"`
 	KeepWarmTitles     []core.RatingKey `json:"keepWarmTitles,omitempty"`
 	DetailWarmup       string           `json:"detailWarmup,omitempty"` // empty/on or off
-	DetailBytes        int64            `json:"detailBytes,omitempty"`  // zero warms 40s of source media, capped at 256 MiB
+	DetailBytes        int64            `json:"detailBytes,omitempty"`  // zero warms about 25s of source media, capped at 256 MiB
 	// PlaybackReadAheadMinutes is how many minutes of the title being played
 	// Usenet streaming keeps downloaded to the cache ahead of the viewer:
 	// 0 is off, nil is DefaultPlaybackReadAheadMinutes.

@@ -128,7 +128,7 @@ type homeCache struct {
 	queue          chan string
 	builds         map[string]*homeWork // for clients, by key
 	building       map[*homeWork]bool   // those that have a place
-	queued         map[*homeWork]bool   // those that wait for one
+	line           []*homeWork          // those that wait for one, in order
 	refreshRunning bool
 }
 
@@ -138,7 +138,6 @@ func newHomeCache() *homeCache {
 		queue:    make(chan string, homeRefreshQueue),
 		builds:   make(map[string]*homeWork),
 		building: make(map[*homeWork]bool),
-		queued:   make(map[*homeWork]bool),
 	}
 }
 
@@ -631,6 +630,18 @@ func (s *Server) storeHome(ctx context.Context, e *homeEntry) bool {
 		e.size += int64(len(r.id)+len(r.title)) + 8*int64(len(r.keys)) + 64
 	}
 	c := s.homeCache()
+	// An unfinished screen never takes the place of a whole one that can still
+	// be shown.
+	var whole *homeEntry
+	if e.partial {
+		c.mu.Lock()
+		whole = c.entries[e.key]
+		c.mu.Unlock()
+		if whole != nil && (whole.partial || whole.outcome != homeComplete || time.Since(whole.builtAt) >= homeMaxStale ||
+			!responseexpiry.Valid(whole.until, s.now()) || !whole.checks.Valid(ctx)) {
+			whole = nil
+		}
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if ctx.Err() != nil || e.size > homeCacheMaxBytes/8 {
@@ -649,9 +660,8 @@ func (s *Server) storeHome(ctx context.Context, e *homeEntry) bool {
 		if old.generation > e.generation || old.hard.recommendations > e.hard.recommendations {
 			return false
 		}
-		if e.partial && !old.partial && old.outcome == homeComplete && time.Since(old.builtAt) < homeMaxStale &&
-			old.hard.matches(e.hard, old.pluginItems) && responseexpiry.Valid(old.until, s.now()) {
-			return false // the whole screen is still right
+		if e.partial && old == whole && old.hard.matches(e.hard, old.pluginItems) {
+			return false // it is still right
 		}
 		c.bytes -= old.size
 		if e.flight != nil || old.hard.matches(e.hard, old.pluginItems) {

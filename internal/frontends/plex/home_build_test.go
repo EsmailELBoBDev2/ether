@@ -308,8 +308,8 @@ func TestOneViewerDoesNotTakeEveryHomeSlot(t *testing.T) {
 		for _, work := range works {
 			c.leave(work)
 		}
-		if len(c.building) != 0 || len(c.queued) != 0 {
-			t.Fatalf("left behind: %d building, %d queued", len(c.building), len(c.queued))
+		if len(c.building) != 0 || len(c.line) != 0 {
+			t.Fatalf("left behind: %d building, %d in line", len(c.building), len(c.line))
 		}
 	})
 }
@@ -352,7 +352,9 @@ func TestPeopleComeBeforeBuildsNobodyWaitsFor(t *testing.T) {
 		var wg sync.WaitGroup
 		for _, work := range left {
 			wg.Go(func() {
-				homeStep(context.WithValue(t.Context(), homeStepsKey{}, &homeSteps{c: c, work: work}))
+				clock := newHomeClock(func() {})
+				defer clock.stop()
+				homeStep(context.WithValue(t.Context(), homeStepsKey{}, &homeSteps{c: c, work: work, clock: clock}))
 				resumed.Add(1)
 				time.Sleep(time.Minute)
 				c.leave(work)
@@ -376,8 +378,95 @@ func TestPeopleComeBeforeBuildsNobodyWaitsFor(t *testing.T) {
 	})
 }
 
-// slowHome asks for a Home of ten rows, each of which takes a while.
-func (h *homeBuildFixture) slowHome(t *testing.T, limit time.Duration) (rows int, header http.Header, took time.Duration) {
+// People get their places in the order they came. One whose viewer has enough of
+// them already keeps nobody behind them waiting.
+func TestPeopleGetPlacesInTheOrderTheyCame(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := newHomeCache()
+		var mu sync.Mutex
+		var order []int
+		var wg sync.WaitGroup
+		for i, viewer := range []int64{1, 1, 1, 2, 3, 4, 5, 6, 7} {
+			wg.Go(func() {
+				work := &homeWork{viewer: viewer, waiting: 1}
+				if err := c.enter(t.Context(), work); err != nil {
+					t.Error(err)
+				}
+				mu.Lock()
+				order = append(order, i)
+				mu.Unlock()
+				time.Sleep(time.Duration(1000+7*i) * time.Millisecond)
+				c.leave(work)
+			})
+			time.Sleep(time.Millisecond)
+		}
+		wg.Wait()
+		// The third of viewer 1 waits for one of theirs, not for the others.
+		if got := fmt.Sprint(order); got != "[0 1 3 2 4 5 6 7 8]" {
+			t.Errorf("places in the order %s", got)
+		}
+	})
+}
+
+// Time spent in line does not shorten the first rows, but half of what is left
+// of the request always stays.
+func TestSlowHomeCountsFromItsPlace(t *testing.T) {
+	c, now := newHomeCache(), time.Now()
+	for left, want := range map[time.Duration]time.Duration{
+		15 * time.Second: 7500 * time.Millisecond, time.Minute: homeCutAfter, 9 * time.Second: 4500 * time.Millisecond, -time.Second: homeCutAfter,
+	} {
+		if got := c.cutAt(&homeWork{until: now.Add(left)}, now).Sub(now); got != want {
+			t.Errorf("%s left: first rows after %s, want %s", left, got, want)
+		}
+	}
+	if got := c.cutAt(&homeWork{}, now).Sub(now); got != homeCutAfter {
+		t.Errorf("no limit: %s", got)
+	}
+}
+
+// The time a build lets others go first does not count towards its end.
+func TestHomeBuildCeilingCountsOnlyWork(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, work := newHomeCache(), &homeWork{viewer: 1}
+		ended := false
+		if err := c.enter(t.Context(), work); err != nil {
+			t.Fatal(err)
+		}
+		clock := newHomeClock(func() { ended = true })
+		time.Sleep(homeBuildCeiling - time.Minute)
+		var people []*homeWork
+		for viewer := range int64(homeBuildSlots) {
+			people = append(people, &homeWork{viewer: 10 + viewer, waiting: 1})
+			if err := c.enter(t.Context(), people[viewer]); err != nil {
+				t.Fatal(err)
+			}
+		}
+		time.AfterFunc(10*time.Minute, func() {
+			for _, person := range people {
+				c.leave(person)
+			}
+		})
+		start := time.Now()
+		homeStep(context.WithValue(t.Context(), homeStepsKey{}, &homeSteps{c: c, work: work, clock: clock}))
+		if waited := time.Since(start); waited < 10*time.Minute || ended {
+			t.Fatalf("stood still for %s, ended %t", waited, ended)
+		}
+		time.Sleep(59 * time.Second)
+		synctest.Wait()
+		if ended {
+			t.Fatal("ended before its time")
+		}
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		if !ended {
+			t.Fatal("it never ends")
+		}
+	})
+}
+
+// slowHome asks for a Home of ten rows, each of which takes a while. note may say
+// something about the screen while it is built.
+func (h *homeBuildFixture) slowHome(t *testing.T, limit time.Duration, note ...func(context.Context)) (rows int, header http.Header, took time.Duration) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), limit)
 	defer cancel()
@@ -389,6 +478,9 @@ func (h *homeBuildFixture) slowHome(t *testing.T, limit time.Duration) (rows int
 		for i := 0; i < 10 && homeStep(ctx); i++ {
 			time.Sleep(h.takes)
 			mc.Hub = append(mc.Hub, model.Hub{HubIdentifier: fmt.Sprint("row", i), Metadata: []model.Metadata{{Title: "Film"}}})
+		}
+		for _, note := range note {
+			note(ctx)
 		}
 		return homeBuild{mc: mc}
 	})
@@ -408,14 +500,14 @@ func TestSlowHomeShowsItsFirstRowsInTime(t *testing.T) {
 		defer h.srv.Close()
 		h.takes = 2 * time.Second
 		rows, header, took := h.slowHome(t, limit)
-		if rows != 3 || took != 6*time.Second || header.Get("X-Ether-Home-Partial") == "" || header.Get("Cache-Control") != "no-store" {
+		if rows != 4 || took != 8*time.Second || header.Get("X-Ether-Home-Partial") == "" || header.Get("Cache-Control") != "no-store" {
 			t.Fatalf("first opening: %d rows after %s, %v", rows, took, header)
 		}
 		if len(h.srv.homeCache().entries) != 0 {
 			t.Fatal("the first rows were stored")
 		}
 		time.Sleep(5 * time.Second)
-		if rows, _, took := h.slowHome(t, limit); rows != 3 || took != homeUnfinishedPatience {
+		if rows, _, took := h.slowHome(t, limit); rows != 4 || took != homePatience {
 			t.Fatalf("while the rest is built: %d rows after %s", rows, took)
 		}
 		time.Sleep(20 * time.Second)
@@ -424,7 +516,7 @@ func TestSlowHomeShowsItsFirstRowsInTime(t *testing.T) {
 		}
 		// The whole one from before is better than the first rows of a new one.
 		h.changeRev(func(r *experience.HomeRevision) { r.Viewer = "2.1.1.1.1.1.1.0" })
-		if rows, _, took := h.slowHome(t, limit); rows != 10 || took > 6*time.Second {
+		if rows, _, took := h.slowHome(t, limit); rows != 10 || took > 8*time.Second {
 			t.Fatalf("after a change: %d rows after %s", rows, took)
 		}
 	})
@@ -440,10 +532,84 @@ func TestFirstRowsAreNotShownAfterALock(t *testing.T) {
 		h.mu.Lock()
 		h.fresh.Grants++
 		h.mu.Unlock()
-		if _, _, took := h.slowHome(t, 15*time.Second); took != 6*time.Second || h.builds.Load() < 3 {
+		if _, _, took := h.slowHome(t, 15*time.Second); took != 8*time.Second || h.builds.Load() < 3 {
 			t.Errorf("answered after %s, %d builds: these are the rows from before", took, h.builds.Load())
 		}
 	})
+}
+
+// Somebody who comes later gets the first rows only while they could be shown if
+// they were a stored screen.
+func TestFirstRowsAreCheckedForWhoComesLater(t *testing.T) {
+	const limit = 15 * time.Second
+	for _, tc := range []struct {
+		name string
+		note func(ctx context.Context, failed func(context.Context) bool)
+		want bool
+	}{
+		{"nothing", func(context.Context, func(context.Context) bool) {}, true},
+		{"a check that may be about rights", func(ctx context.Context, holds func(context.Context) bool) {
+			responseexpiry.From(ctx).Depend(responseexpiry.Checks{holds})
+		}, false},
+		{"its time is over", func(ctx context.Context, _ func(context.Context) bool) {
+			responseexpiry.Note(ctx, time.Now().Add(time.Second))
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				h := newHomeBuildFixture(t)
+				defer h.srv.Close()
+				h.takes = 5 * time.Second
+				var broken atomic.Bool
+				note := func(ctx context.Context) { tc.note(ctx, func(context.Context) bool { return !broken.Load() }) }
+				if rows, _, _ := h.slowHome(t, limit, note); rows != 2 {
+					t.Fatalf("first opening: %d rows", rows)
+				}
+				broken.Store(true)
+				time.Sleep(5 * time.Second)
+				if rows, _, took := h.slowHome(t, limit, note); (rows != 0) != tc.want {
+					t.Errorf("second opening: %d rows after %s", rows, took)
+				}
+			})
+		})
+	}
+}
+
+// A whole Home that cannot be shown any more does not keep a newer unfinished one
+// from being stored. Otherwise everybody waited for a build at every opening.
+func TestUnfinishedHomeReplacesOneThatCannotBeShown(t *testing.T) {
+	for _, stillRight := range []bool{true, false} {
+		synctest.Test(t, func(t *testing.T) {
+			h := newHomeBuildFixture(t)
+			defer h.srv.Close()
+			var right atomic.Bool
+			right.Store(true)
+			pending := false
+			note := func(ctx context.Context) {
+				if pending {
+					frontend.ReportHomeWorkPending(ctx)
+				} else {
+					responseexpiry.From(ctx).Depend(responseexpiry.Checks{func(context.Context) bool { return right.Load() }})
+				}
+			}
+			if _, header, _ := h.slowHome(t, 15*time.Second, note); header.Get("X-Ether-Home-Partial") != "" {
+				t.Fatal("the first Home is not whole")
+			}
+			pending = true
+			right.Store(stillRight)
+			for range 5 {
+				time.Sleep(10 * time.Second)
+				h.slowHome(t, 15*time.Second, note)
+			}
+			want := int32(2)
+			if stillRight {
+				want = 1
+			}
+			if got := h.builds.Load(); got != want {
+				t.Errorf("whole Home still right %t: %d builds, want %d", stillRight, got, want)
+			}
+		})
+	}
 }
 
 // The rows of a screen are done from the top, whichever library brings them, and

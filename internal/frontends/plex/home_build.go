@@ -15,6 +15,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/responseexpiry"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
 	"github.com/braedonsaunders/ether/internal/perftrace"
 )
@@ -30,9 +31,11 @@ const (
 	// use a place that people leave free, and give it back between two rows.
 	homeBehindBuilds = 1
 	// homeCutAfter is when a build that is not done answers with the rows it
-	// has, well before the app gives up. It then builds the whole screen.
-	homeCutAfter = 5 * time.Second
-	// homeBuildCeiling ends a build that can no longer be of use.
+	// has, or earlier, once half the time its client has left is over. Then it
+	// builds the whole screen. Time spent waiting for a place does not count.
+	homeCutAfter = 8 * time.Second
+	// homeBuildCeiling ends a build that can no longer be of use. The time it
+	// lets others go first does not count, up to homeMaxStale.
 	homeBuildCeiling = 5 * time.Minute
 	// homePatience is how long a request waits for a new screen while there is
 	// a finished one to show. A normal server is done long before, and an app
@@ -74,6 +77,13 @@ func changedAny(changed, names []string) bool {
 // what the viewer may see.
 var availabilityChecks = []string{"(*Catalog).browseEvidenceRevision.", "(*Catalog).conservativeEvidenceRevision.", "(*Catalog).trackBrowseGate", "(*Expiry).responseChecks."}
 
+// onlyChecks reports that no other check than those of names failed.
+func onlyChecks(failed []string, names ...string) bool {
+	return !slices.ContainsFunc(failed, func(check string) bool {
+		return !slices.ContainsFunc(names, func(name string) bool { return strings.Contains(check, name) })
+	})
+}
+
 // patience reports how long a request waits for a new screen before it gets
 // this stored one. ok is false when it may not get it at all.
 func (e *homeEntry) patience(ctx context.Context, now homeStamp) (wait time.Duration, ok bool) {
@@ -82,11 +92,7 @@ func (e *homeEntry) patience(ctx context.Context, now homeStamp) (wait time.Dura
 	}
 	changed := changedHomeInputs(e.hard, now, e.pluginItems)
 	failed := e.checks.Failed(ctx)
-	only := func(names ...string) bool {
-		return !slices.ContainsFunc(failed, func(check string) bool {
-			return !slices.ContainsFunc(names, func(name string) bool { return strings.Contains(check, name) })
-		})
-	}
+	only := func(names ...string) bool { return onlyChecks(failed, names...) }
 	switch {
 	case changedAny(changed, strictHomeInputs), !only(availabilityChecks...):
 		return 0, false
@@ -111,8 +117,8 @@ type homeWork struct {
 	hard    homeStamp
 	cancel  context.CancelFunc
 	viewer  int64
-	waiting int // guarded by homeCache.mu
-	cutAt   time.Time
+	waiting int       // guarded by homeCache.mu
+	until   time.Time // likewise: when the last of its clients gives up
 
 	// part is the first rows of a screen that takes long. It is written before
 	// parted closes, and never stored.
@@ -178,8 +184,8 @@ func (s *Server) serveHomeBuild(w http.ResponseWriter, r *http.Request, shape ho
 		parted := work.parted
 		select {
 		case <-parted:
-			// The whole screen is on its way. Give it a moment.
-			timer := time.NewTimer(homeUnfinishedPatience)
+			// The whole screen is on its way.
+			timer := time.NewTimer(homePatience)
 			defer timer.Stop()
 			parted, soon = nil, timer.C
 		default:
@@ -190,8 +196,9 @@ func (s *Server) serveHomeBuild(w http.ResponseWriter, r *http.Request, shape ho
 		select {
 		case <-work.done:
 			s.leaveHomeWork(work)
-			if failed := errors.Join(work.err, work.b.err); failed != nil && homeRowUnread(errors.Join(work.b.err)) && work != outdated {
-				part = work.part // better than an error
+			failed := errors.Join(work.err, work.b.err)
+			if failed != nil && work != outdated && (homeRowUnread(work.b.err) || errors.Is(work.b.err, context.Canceled)) {
+				part = work.part // better than an error, unless it is about rights
 			}
 		case <-parted:
 			s.leaveHomeWork(work)
@@ -228,7 +235,9 @@ func (s *Server) serveHomeBuild(w http.ResponseWriter, r *http.Request, shape ho
 					return
 				}
 			}
-			if of := part.e.hard; of.rights == hard.rights && (of.titles == hard.titles || waited) {
+			// Who comes later is told apart as for a stored screen.
+			if of := part.e; of.hard.rights == hard.rights && (waited || of.hard.titles == hard.titles &&
+				responseexpiry.Valid(of.until, s.now()) && onlyChecks(of.checks.Failed(ctx), availabilityChecks...)) {
 				writeHomePartialHeaders(w)
 				s.writeHomeEntry(w, r, part.e)
 				return
@@ -285,6 +294,7 @@ func (s *Server) writeHomeEntry(w http.ResponseWriter, r *http.Request, e *homeE
 // nil when the server is closing.
 func (s *Server) homeWork(r *http.Request, shape homeShape, rev frontend.HomeRevision, hard homeStamp, soft string) *homeWork {
 	c := s.homeCache()
+	until, _ := r.Context().Deadline()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closing {
@@ -297,6 +307,9 @@ func (s *Server) homeWork(r *http.Request, shape homeShape, rev frontend.HomeRev
 		// a slow disk one comes during every build, and none would ever finish.
 		if !changedAny(changedHomeInputs(work.hard, hard, false), strictHomeInputs) {
 			work.waiting++
+			if until.After(work.until) {
+				work.until = until
+			}
 			return work
 		}
 		if work.waiting == 0 {
@@ -311,15 +324,9 @@ func (s *Server) homeWork(r *http.Request, shape homeShape, rev frontend.HomeRev
 			r = r.WithContext(context.WithValue(r.Context(), pluginHomeDeadlineKey{}, end.Add(-pluginShelfHomeWriteMargin)))
 		}
 	}
-	cutAt := time.Now().Add(homeCutAfter)
-	if end, ok := r.Context().Deadline(); ok {
-		if half := time.Now().Add(time.Until(end) / 2); half.Before(cutAt) {
-			cutAt = half
-		}
-	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), homeBuildCeiling)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), homeMaxStale)
 	ctx = perftrace.WithRequest(reqmemo.With(withRequest(ctx, &pr)), nil)
-	work := &homeWork{hard: hard, cancel: cancel, viewer: pr.User.ID, waiting: 1, cutAt: cutAt, parted: make(chan struct{}), done: make(chan struct{}),
+	work := &homeWork{hard: hard, cancel: cancel, viewer: pr.User.ID, waiting: 1, until: until, parted: make(chan struct{}), done: make(chan struct{}),
 		homeResult: homeResult{submitRatings: func() {}}}
 	c.builds[shape.key] = work
 	c.generation++
@@ -350,17 +357,17 @@ func (s *Server) leaveHomeWork(work *homeWork) {
 	c.mu.Unlock()
 }
 
-// enter waits for a place to build in. People come first: a build that nobody
-// waits for never keeps one of them waiting, and the apps of one viewer leave
-// room for everybody else.
+// enter waits for a place to build in. People come first, in the order they came:
+// a build that nobody waits for never keeps one of them waiting, and the apps of
+// one viewer leave room for everybody else.
 func (c *homeCache) enter(ctx context.Context, work *homeWork) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.queued[work] = true
-	defer delete(c.queued, work)
+	c.line = append(c.line, work)
+	defer func() { c.line = slices.DeleteFunc(c.line, func(w *homeWork) bool { return w == work }) }()
 	poll := time.NewTicker(20 * time.Millisecond)
 	defer poll.Stop()
-	for !c.mayEnterLocked(work) {
+	for !c.nextLocked(work) {
 		c.mu.Unlock()
 		select {
 		case <-poll.C:
@@ -375,7 +382,24 @@ func (c *homeCache) enter(ctx context.Context, work *homeWork) error {
 	return nil
 }
 
-func (c *homeCache) mayEnterLocked(work *homeWork) bool {
+// nextLocked reports whether it is work's turn: there is a place for it, and
+// none who came earlier could take it.
+func (c *homeCache) nextLocked(work *homeWork) bool {
+	if !c.fitsLocked(work) {
+		return false
+	}
+	for _, earlier := range c.line {
+		if earlier == work {
+			break
+		}
+		if earlier.waiting > 0 && c.fitsLocked(earlier) {
+			return false
+		}
+	}
+	return true
+}
+
+func (c *homeCache) fitsLocked(work *homeWork) bool {
 	var people, own, behind int
 	for w := range c.building {
 		switch {
@@ -391,12 +415,18 @@ func (c *homeCache) mayEnterLocked(work *homeWork) bool {
 	if work.waiting > 0 {
 		return people < homeBuildSlots && own < homeViewerBuilds
 	}
-	for w := range c.queued {
-		if w.waiting > 0 {
-			return false
-		}
+	return people+behind < homeBuildSlots && behind < homeBehindBuilds &&
+		!slices.ContainsFunc(c.line, func(w *homeWork) bool { return w.waiting > 0 })
+}
+
+// cutAt is when a build that begins now answers with the rows it has.
+func (c *homeCache) cutAt(work *homeWork, now time.Time) time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if left := work.until.Sub(now); left > 0 && left/2 < homeCutAfter {
+		return now.Add(left / 2)
 	}
-	return people+behind < homeBuildSlots && behind < homeBehindBuilds
+	return now.Add(homeCutAfter)
 }
 
 func (c *homeCache) leave(work *homeWork) {
@@ -405,12 +435,36 @@ func (c *homeCache) leave(work *homeWork) {
 	delete(c.building, work)
 }
 
+// homeClock ends a build after homeBuildCeiling of work.
+type homeClock struct {
+	left  time.Duration
+	since time.Time
+	timer *time.Timer
+	end   context.CancelFunc
+}
+
+func newHomeClock(end context.CancelFunc) *homeClock {
+	k := &homeClock{left: homeBuildCeiling, end: end}
+	k.run()
+	return k
+}
+
+func (k *homeClock) run() {
+	k.since, k.timer = time.Now(), time.AfterFunc(k.left, k.end)
+}
+
+func (k *homeClock) stop() {
+	k.timer.Stop()
+	k.left = max(0, k.left-time.Since(k.since))
+}
+
 type homeStepsKey struct{}
 
 // homeSteps lets the build of a screen stop between two rows.
 type homeSteps struct {
 	c            *homeCache
 	work         *homeWork
+	clock        *homeClock
 	started, end time.Time // no end: the whole screen
 	cut          atomic.Bool
 }
@@ -428,10 +482,12 @@ func homeStep(ctx context.Context) bool {
 	steps.c.mu.Unlock()
 	if unwanted {
 		// The place and the viewer's admission both go back.
+		steps.clock.stop()
 		_ = frontend.DuringPublicationWait(ctx, func() error {
 			steps.c.leave(steps.work)
 			return steps.c.enter(ctx, steps.work)
 		})
+		steps.clock.run()
 	}
 	if ctx.Err() != nil || !steps.end.IsZero() && !time.Now().Before(steps.end) {
 		steps.cut.Store(true)
@@ -480,7 +536,10 @@ func (s *Server) runHomeWork(ctx context.Context, work *homeWork, entry homeEntr
 		return
 	}
 	defer release()
-	first := &homeSteps{c: c, work: work, started: started, end: work.cutAt}
+	clock := newHomeClock(work.cancel)
+	defer clock.stop()
+	begun := time.Now()
+	first := &homeSteps{c: c, work: work, clock: clock, started: begun, end: c.cutAt(work, begun)}
 	result := s.homePass(context.WithValue(ctx, homeStepsKey{}, first), entry, rev)
 	if !first.cut.Load() || result.revoked || errors.Join(result.err, result.b.err) != nil {
 		work.homeResult = result
@@ -495,7 +554,9 @@ func (s *Server) runHomeWork(ctx context.Context, work *homeWork, entry homeEntr
 	whole := *pr
 	whole.versionErr = nil
 	ctx = context.WithValue(reqmemo.With(withRequest(ctx, &whole)), homeRefreshKey{}, true)
-	work.homeResult = s.homePass(context.WithValue(ctx, homeStepsKey{}, &homeSteps{c: c, work: work}), entry, rev)
+	ctx = context.WithValue(ctx, homeStepsKey{}, &homeSteps{c: c, work: work, clock: clock})
+	homeStep(ctx) // those who got the first rows may be gone
+	work.homeResult = s.homePass(ctx, entry, rev)
 }
 
 // homePass builds the screen once, and stores it if it is whole.

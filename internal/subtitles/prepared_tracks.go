@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -555,8 +554,10 @@ func (s *Service) fetchPreparedTrack(ctx context.Context, budget *AutomaticBudge
 		if err == nil {
 			s.recordPreparedSelection(entry, fileID)
 			status = "attached"
-		} else if !errors.Is(err, ErrQuota) {
+		} else {
 			s.warnAutomaticFailure(entry.viewer, entry.key.title, entry.key.lang, &entry.match, err)
+			s.settleAutomaticDownload(ctx, budget, a, err)
+			return
 		}
 	}
 	_ = budget.Finish(ctx, a, status)

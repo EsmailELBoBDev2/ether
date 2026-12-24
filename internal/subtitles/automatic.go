@@ -283,11 +283,8 @@ func (s *Service) runAutomaticLanguage(ctx context.Context, budget *AutomaticBud
 			_, err = s.fetchAndCache(downloadCtx, id, *chosen, p.Title.Key)
 		}
 		if err != nil {
-			if errors.Is(err, ErrQuota) {
-				finish("quota")
-			} else {
-				fail(chosen, err)
-			}
+			s.warnAutomaticFailure(p.Viewer, p.Title.Key, lang, chosen, err)
+			s.settleAutomaticDownload(ctx, budget, attempt, err)
 			return err
 		}
 	}
@@ -302,6 +299,20 @@ func (s *Service) runAutomaticLanguage(ctx context.Context, budget *AutomaticBud
 	}
 	finish("attached")
 	return nil
+}
+
+// settleAutomaticDownload records why a download brought no file. The request is
+// counted already (Spend), so a refusal that can't be stored costs a try, never
+// allows one.
+func (s *Service) settleAutomaticDownload(ctx context.Context, budget *AutomaticBudget, a AutomaticAttempt, err error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), automaticStatusTimeout)
+	defer cancel()
+	var refused *refusedError
+	if errors.As(err, &refused) {
+		_ = budget.refused(ctx, a, refused, s.now())
+		return
+	}
+	_ = budget.Finish(ctx, a, "error")
 }
 
 // warnAutomaticFailure logs why an automatic subtitle ended in an error. c is

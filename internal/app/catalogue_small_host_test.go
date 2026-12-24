@@ -53,6 +53,8 @@ func TestSmallHostListsAreNeverEmpty(t *testing.T) {
 			}
 			wg.Wait()
 			time.Sleep(time.Minute) // what the answers did not wait for
+			mu.Lock()
+			defer mu.Unlock()
 			return answers, order, most
 		}
 		t.Run(tc.surface+strings.ReplaceAll(tc.path, "/", "_"), func(t *testing.T) {

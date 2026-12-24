@@ -332,7 +332,7 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 	}, Active: func(ctx context.Context, u *core.User) bool {
 		v, e := a.users.ActiveUser(ctx, u.ID)
 		return e == nil && v != nil
-	}, RowOffered: rowOffered, ViewerRowHidden: a.selfServiceRowHidden, ViewerHiddenTitles: func(ctx context.Context, v *core.User, titles []core.Title) map[core.RatingKey]bool {
+	}, RowOffered: rowOffered, ViewerRowHidden: a.selfServiceRowHidden, ViewerRowsShown: a.selfServiceRowsShown, ViewerHiddenTitles: func(ctx context.Context, v *core.User, titles []core.Title) map[core.RatingKey]bool {
 		return a.selfServiceHiddenTitles(ctx, v, titles, libraryMembers)
 	}, AllowRow: entryPolicy.Row, AllowEntry: entryPolicy.Entry, Layout: func(ctx context.Context, req frontend.RowRequest, rows []frontend.Row) ([]frontend.Row, error) {
 		sit, ok := ctx.Value(experienceSituationKey{}).(core.HomeSituation)

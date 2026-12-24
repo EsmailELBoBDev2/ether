@@ -153,3 +153,22 @@ func TestSeedAdultLibrariesKeepsThemForCurrentWatchersOnce(t *testing.T) {
 		t.Fatalf("second run: calls=%d err=%v", calls, err)
 	}
 }
+
+func TestOfferedRowKindsFollowWhatHomeShowed(t *testing.T) {
+	s := New(nil)
+	if got := s.OfferedRowKinds(7, nil); !slices.Equal(got, HomeRowKinds) {
+		t.Fatalf("before any Home every kind is offered, got %v", got)
+	}
+	s.NoteHomeRows(7, []string{"trending", "continue-watching", "not-a-kind", ""})
+	if got, want := s.OfferedRowKinds(7, nil), []string{"continue-watching", "trending"}; !slices.Equal(got, want) {
+		t.Fatalf("offered %v, want %v", got, want)
+	}
+	// A row the viewer hid never reaches Home again; it stays offered so
+	// they can bring it back.
+	if got, want := s.OfferedRowKinds(7, []string{"hidden-gems"}), []string{"continue-watching", "trending", "hidden-gems"}; !slices.Equal(got, want) {
+		t.Fatalf("offered %v, want %v", got, want)
+	}
+	if got := s.OfferedRowKinds(8, nil); !slices.Equal(got, HomeRowKinds) {
+		t.Fatalf("another viewer is unaffected, got %v", got)
+	}
+}

@@ -231,11 +231,65 @@ type Store struct {
 	now   func() time.Time
 	mu    sync.Mutex
 	cache map[int64]cached
+
+	// seen holds the Home row kinds Ether has shown each viewer since it
+	// started, so their settings offer only rows they actually get.
+	seenMu sync.Mutex
+	seen   map[int64]map[string]struct{}
 }
 
 // New returns a Store on db.
 func New(db *sql.DB) *Store {
-	return &Store{db: db, now: time.Now, cache: map[int64]cached{}}
+	return &Store{db: db, now: time.Now, cache: map[int64]cached{}, seen: map[int64]map[string]struct{}{}}
+}
+
+// NoteHomeRows records the Home row kinds a viewer was just shown, before
+// their own hidden rows are taken out. Only known kinds are kept.
+func (s *Store) NoteHomeRows(viewerID int64, kinds []string) {
+	if s == nil || viewerID <= 0 || len(kinds) == 0 {
+		return
+	}
+	s.seenMu.Lock()
+	defer s.seenMu.Unlock()
+	set := s.seen[viewerID]
+	for _, kind := range kinds {
+		if !ValidRowKind(kind) {
+			continue
+		}
+		if _, ok := set[kind]; ok {
+			continue
+		}
+		if set == nil {
+			set = map[string]struct{}{}
+			s.seen[viewerID] = set
+		}
+		set[kind] = struct{}{}
+	}
+}
+
+// OfferedRowKinds are the Home row kinds a viewer's settings list: the
+// ones Ether has shown them, plus any they hid so they can bring it back,
+// in HomeRowKinds order. Before Ether has shown them a Home it is every
+// kind, since nothing is known yet.
+func (s *Store) OfferedRowKinds(viewerID int64, hidden []string) []string {
+	if s == nil {
+		return HomeRowKinds
+	}
+	s.seenMu.Lock()
+	set := s.seen[viewerID]
+	out := make([]string, 0, len(HomeRowKinds))
+	if len(set) > 0 {
+		for _, kind := range HomeRowKinds {
+			if _, ok := set[kind]; ok || slices.Contains(hidden, kind) {
+				out = append(out, kind)
+			}
+		}
+	}
+	s.seenMu.Unlock()
+	if len(out) == 0 {
+		return HomeRowKinds
+	}
+	return out
 }
 
 // Get reads a viewer's document and whether one is stored.

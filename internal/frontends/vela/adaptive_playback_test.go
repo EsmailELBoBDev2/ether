@@ -55,7 +55,7 @@ func TestAdaptivePlanReportsPreferredRendition(t *testing.T) {
 
 func TestVelaAdaptivePlaybackPaths(t *testing.T) {
 	const reportedTitle = "000000000000000100038d7ea4cf6b8a"
-	for _, route := range []string{"fresh", "resume_source", "source_below_4k", "remembered_choice", "original", "original_switch", "original_version", "original_no_hls", "original_hdr", "original_local_copy", "original_no_transcoding", "original_gate_error", "original_gate_recovers", "original_auto", "original_stall", "original_waits", "original_windows", "original_windows_slow", "original_windows_kept", "original_windows_start", "original_windows_hiccup"} {
+	for _, route := range []string{"fresh", "resume_source", "source_below_4k", "remembered_choice", "original", "original_switch", "original_version", "original_no_hls", "original_hdr", "original_local_copy", "original_no_transcoding", "original_gate_error", "original_gate_recovers", "original_auto", "original_stall", "original_waits", "original_windows", "original_windows_slow", "original_windows_kept", "original_windows_start", "original_windows_hiccup", "original_windows_failed", "original_windows_failed_no_hls"} {
 		t.Run(route, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
@@ -239,6 +239,27 @@ func TestVelaAdaptivePlaybackPaths(t *testing.T) {
 					}
 					if path := selectedPlaybackPath(s.plan, assertPaths()); path["id"] != "primary" || len(requests) != 1 {
 						t.Fatalf("the film goes on as %s for good", path["id"])
+					}
+					return
+				}
+				if strings.HasPrefix(route, "original_windows_failed") {
+					// The player gives up while it has measured next to nothing.
+					// It keeps the film's own picture where that is possible.
+					want := "fallback-hls"
+					if route == "original_windows_failed_no_hls" {
+						want = "quality-480p"
+						s.mu.Lock()
+						for _, path := range s.plan["paths"].([]object) {
+							if path["id"] == "fallback-hls" {
+								path["readiness"] = "unavailable"
+							}
+						}
+						s.mu.Unlock()
+					}
+					call(i.observe, object{"sourceGeneration": 1, "seekGeneration": 1, "sequence": 1, "positionSeconds": 257, "state": "buffering", "selectedPathId": "primary",
+						"throughputBps": 400000, "error": object{"class": "decoder", "message": "no decoder"}})
+					if path := selectedPlaybackPath(s.plan, assertPaths()); path["id"] != want {
+						t.Fatalf("the film goes on as %s, want %s", path["id"], want)
 					}
 					return
 				}

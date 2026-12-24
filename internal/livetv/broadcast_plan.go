@@ -20,6 +20,10 @@ type programmeSourceState struct {
 	release       string
 	reopenedAt    time.Time // when a failed 4K copy was last opened again at once
 	tryAgainAfter time.Time // earliest time for one more try after every copy failed
+	opens         int       // openings since a copy last played well
+	notBefore     time.Time // earliest time for the next opening
+	playingSince  time.Time // when the open copy began to play, zero without one
+	onAir         bool      // it was opened after its start
 	reducedSince  time.Time // when a smaller channel first opened the 4K copy
 	reducedOpens  int       // how often since then
 	smallFirst    bool      // every copy failed once: the smallest comes first
@@ -30,6 +34,40 @@ type programmeSourceState struct {
 type missingCopy struct {
 	pause time.Duration
 	until time.Time
+}
+
+const (
+	// A programme may be opened this often in quick succession, once for each of
+	// its substitutes. Whatever a provider answers, the pauses then grow to 15
+	// seconds, and to a minute after about ten minutes without a picture.
+	quickProgrammeOpens = 12
+	slowProgrammeOpens  = 50
+	// A copy that played this long was a good one: the counting starts again.
+	programmePlayedWell = 30 * time.Second
+)
+
+// admit counts an opening of the programme and reports whether it may happen now.
+func (s *programmeSourceState) admit(start, now time.Time) bool {
+	if !s.onAir && !now.Before(start) {
+		s.onAir = true
+		s.startCounting() // tries before the start don't hold up those on air
+	}
+	if now.Before(s.notBefore) {
+		return false
+	}
+	s.opens++
+	if over := s.opens - quickProgrammeOpens; over >= 0 {
+		pause := min(time.Second<<min(over, 4), 15*time.Second)
+		if s.opens > slowProgrammeOpens {
+			pause = time.Minute
+		}
+		s.notBefore = now.Add(pause)
+	}
+	return true
+}
+
+func (s *programmeSourceState) startCounting() {
+	s.opens, s.notBefore = 0, time.Time{}
 }
 
 // noCopy notes that nothing of a title could be opened. Each time doubles the
@@ -256,15 +294,25 @@ func (p *scheduleBroadcastPlanner) programme(programme Programme, plannedAt ...t
 			}
 			p.sourceMu.Lock()
 			if state := p.sources[plan.id]; state != nil {
+				if !state.playingSince.IsZero() && p.s.o.Now().Sub(state.playingSince) >= programmePlayedWell {
+					state.startCounting()
+				}
+				state.playingSince = time.Time{}
 				if state.release != "" {
 					state.excluded[state.key] = append(state.excluded[state.key], state.release)
 					state.release = ""
 					retry = p.s.o.Now().Add(100 * time.Millisecond)
+					if state.opens > 3 {
+						retry = p.s.o.Now().Add(time.Second)
+					}
 				} else if !errors.Is(err, core.ErrStreamLimit) {
 					if state.recoveryTried == nil {
 						state.recoveryTried = make(map[core.RatingKey]bool)
 					}
 					retry = p.s.o.Now().Add(time.Second)
+				}
+				if retry.Before(state.notBefore) {
+					retry = state.notBefore
 				}
 			}
 			p.sourceMu.Unlock()

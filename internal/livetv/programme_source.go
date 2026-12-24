@@ -16,9 +16,13 @@ import (
 const programmeSourceDeadline = 12 * time.Second
 const programmeSourcePreference = 4 * time.Second
 
-// programmeCopiesAgain is the least time between two more tries of a programme's 4K
-// copy once every copy has failed.
+// programmeCopiesAgain is the least time between two more tries of a programme's
+// copies once every copy has failed.
 const programmeCopiesAgain = 30 * time.Second
+
+// largerCopyTries is how often one opening may raise the limit: to the smallest
+// listed copy, and once more when that file is larger than its listing.
+const largerCopyTries = 2
 
 // uhdCopyAgain is the least time between two reopenings of a 4K copy that failed.
 const uhdCopyAgain = 5 * time.Minute
@@ -80,7 +84,20 @@ func (p *scheduleBroadcastPlanner) programmeCaps() core.ClientCaps {
 // its title. Only verified substitutes may race the scheduled programme.
 // After an on-air failure, discovery can prepare one new substitute per
 // attempt while the channel keeps publishing.
-func (p *scheduleBroadcastPlanner) openProgrammeSources(parent context.Context, c Channel, programme Programme, plan broadcastPlan, plannedAt []time.Time) (transcode.Decoder, func(), error) {
+func (p *scheduleBroadcastPlanner) openProgrammeSources(parent context.Context, c Channel, programme Programme, plan broadcastPlan, plannedAt []time.Time) (decoder transcode.Decoder, release func(), err error) {
+	p.sourceMu.Lock()
+	admitted := p.sourceStateLocked(plan.id).admit(programme.Start, p.s.o.Now())
+	p.sourceMu.Unlock()
+	if !admitted {
+		return nil, nil, core.ErrNotAvailable
+	}
+	defer func() {
+		if errors.Is(err, core.ErrStreamLimit) || errors.Is(err, context.Canceled) {
+			p.sourceMu.Lock()
+			p.sourceStateLocked(plan.id).opens-- // nobody's server was asked in vain
+			p.sourceMu.Unlock()
+		}
+	}()
 	if winner := p.openBestCopy(parent, c, programme, plan, plannedAt); winner != nil {
 		return p.airProgrammeSource(parent, c, programme, plan, winner)
 	}
@@ -211,11 +228,13 @@ func (p *scheduleBroadcastPlanner) openProgrammeSources(parent context.Context, 
 		}
 	}
 	// smallest opens the smallest copy there is, when all are above the limit.
+	larger := 0
 	smallest := func(err error) bool {
 		var limit *core.ChannelSourceLimitError
-		if pinned || recovering || !errors.As(err, &limit) || first.BroadcastLastResort && limit.NeedsKbps <= first.BroadcastBitrateKbps {
+		if larger == largerCopyTries || pinned || recovering || !errors.As(err, &limit) || first.BroadcastLastResort && limit.NeedsKbps <= first.BroadcastBitrateKbps {
 			return false
 		}
+		larger++
 		first.BroadcastLastResort = true
 		first.BroadcastBitrateKbps, first.MaxBitrateKbps = limit.NeedsKbps, limit.NeedsKbps
 		start(programme, "")
@@ -486,6 +505,10 @@ func (p *scheduleBroadcastPlanner) airProgrammeSource(parent context.Context, c 
 	p.sourceMu.Lock()
 	state := p.sourceStateLocked(plan.id)
 	state.key, state.release = winner.candidate.Item.Key, winner.releaseID
+	state.playingSince = p.s.o.Now()
+	if state.playingSince.Before(programme.Start) {
+		state.playingSince = programme.Start
+	}
 	p.sourceMu.Unlock()
 	if winner.candidate.Item.Key != programme.Item.Key {
 		p.s.latchProgramme(winner.candidate)

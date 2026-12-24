@@ -520,3 +520,81 @@ func TestProgrammeWithOnlyLargeCopiesIsShown(t *testing.T) {
 		play(programmeCopiesAgain + 5*time.Second)
 	})
 }
+
+// refusingPlayback refuses every copy, or hands out copies that never play.
+type refusingPlayback struct {
+	programmeSourcePlayback
+	refuse func(asked int) error
+	asked  int
+}
+
+func (p *refusingPlayback) PrepareChannel(ctx context.Context, u *core.User, k core.RatingKey, c core.ClientCaps, g string) (*core.PlaySession, error) {
+	p.sourceMu.Lock()
+	p.asked++
+	err := p.refuse(p.asked)
+	p.sourceMu.Unlock()
+	time.Sleep(time.Millisecond)
+	if err != nil {
+		return nil, err
+	}
+	return p.programmeSourcePlayback.PrepareChannel(ctx, u, k, c, g)
+}
+
+// Whatever a provider answers, and however fast, a channel asks for a film only
+// so often.
+func TestRefusedProgrammeIsNotAskedForWithoutEnd(t *testing.T) {
+	for name, refuse := range map[string]func(int) error{
+		"refused":     func(int) error { return errors.New("refused") },
+		"no copy":     func(int) error { return core.ErrNotAvailable },
+		"never plays": func(int) error { return nil },
+		"always bigger": func(asked int) error {
+			return errors.Join(core.ErrNotAvailable, &core.ChannelSourceLimitError{NeedsKbps: 20000 + asked})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := smallBroadcastFormat()
+				pb := &refusingPlayback{refuse: refuse}
+				s := testService(t, Options{Playback: pb})
+				c := testChannel()
+				if _, err := s.SaveChannel(t.Context(), c); err != nil {
+					t.Fatal(err)
+				}
+				runner := &broadcastFakeRunner{decoder: func(context.Context, transcode.DecoderRequest) (transcode.Decoder, error) {
+					return &programmeSourceDecoder{broadcastFakeDecoder: &broadcastFakeDecoder{format: f, closed: make(chan struct{}), value: 90}, life: t.Context()}, nil
+				}}
+				p := &scheduleBroadcastPlanner{s: s, channel: c, user: core.User{ID: 1, IsOwner: true}, format: f, runner: runner, sourceKbps: 3000, firstKbps: firstCopyKbps(false)}
+				start := time.Now().Add(programmePrewarm)
+				plan := p.programme(Programme{ID: "on", ChannelID: c.ID, Start: start, End: start.Add(2 * time.Hour), Item: c.Items[0]})
+				// ask opens the programme as the channel does and counts the requests.
+				ask := func(until time.Time) int {
+					before := pb.asked
+					for time.Now().Before(until) {
+						d, release, err := plan.open(t.Context())
+						if err == nil {
+							d.Close()
+							release()
+							err = errors.New("stalled")
+						}
+						retry := time.Now().Add(time.Second)
+						if !time.Now().Before(start) {
+							retry = plan.failed(err)
+						}
+						time.Sleep(time.Until(retry))
+					}
+					return pb.asked - before
+				}
+				if n := ask(start); n > 80 {
+					t.Errorf("%d requests before the start", n)
+				}
+				if n := ask(start.Add(time.Minute)); n > 60 {
+					t.Errorf("%d requests in the first minute", n)
+				}
+				if n := ask(start.Add(time.Hour)); n > 300 {
+					t.Errorf("%d requests in the first hour", n)
+				}
+				t.Logf("%d requests in all", pb.asked)
+			})
+		})
+	}
+}

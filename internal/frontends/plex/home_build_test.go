@@ -724,6 +724,7 @@ func TestHomeRowsAreDoneFromTheTop(t *testing.T) {
 func TestCatalogueLossKeepsHomeUnlessTheViewerHasLimits(t *testing.T) {
 	const limit = 15 * time.Second
 	kid := frontend.User{ID: 3, Username: "kid", MaxContentRating: "PG"}
+	friend := frontend.User{ID: 4, Username: "friend", AllowedLibraries: []core.LibraryID{7}}
 	for _, tc := range []struct {
 		name   string
 		user   *frontend.User
@@ -736,18 +737,30 @@ func TestCatalogueLossKeepsHomeUnlessTheViewerHasLimits(t *testing.T) {
 		{"own rules", &ownerUser, true, func(r *experience.HomeRevision) { r.MovieHubs.Visibility++ }, false},
 		{"age limit", &kid, false, func(r *experience.HomeRevision) { r.MovieHubs.Visibility++ }, false},
 		{"age limit, policy", &kid, false, func(r *experience.HomeRevision) { r.Policy++ }, false},
+		// The title that left the only library a friend may see.
+		{"a list of libraries, contents", &friend, false, nil, false},
+		{"own rules, contents", &ownerUser, true, nil, false},
+		{"no limits, contents", &ownerUser, false, nil, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				h := newHomeBuildFixture(t)
 				defer h.srv.Close()
 				h.user, h.strict = tc.user, tc.strict
+				change := func() { h.changeRev(tc.change) }
+				if tc.change == nil {
+					change = func() {
+						h.mu.Lock()
+						defer h.mu.Unlock()
+						h.fresh.Libraries++
+					}
+				}
 				// The very first build goes on through a loss while nobody waits.
 				h.takes = 20 * time.Second
 				if got, _ := h.get(t, limit); got != 0 {
 					t.Fatalf("build %d before it was done", got)
 				}
-				h.changeRev(tc.change)
+				change()
 				got, took := h.get(t, limit)
 				if tc.stays && (got != 1 || took != 5*time.Second) || !tc.stays && got != 0 {
 					t.Fatalf("second request: build %d after %s", got, took)
@@ -756,11 +769,11 @@ func TestCatalogueLossKeepsHomeUnlessTheViewerHasLimits(t *testing.T) {
 					return
 				}
 				// The finished one is shown, and the slow new one is there next time.
-				h.changeRev(tc.change)
+				change()
 				if got, took := h.get(t, limit); got != 1 || took != 0 {
 					t.Errorf("finished Home: build %d after %s", got, took)
 				}
-				h.changeRev(tc.change)
+				change()
 				time.Sleep(10 * time.Second)
 				h.get(t, limit)
 				time.Sleep(limit)

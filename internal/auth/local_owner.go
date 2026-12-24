@@ -42,7 +42,7 @@ func (s *Service) refreshViewer(ctx context.Context, id int64) error {
 		!slices.Equal(previous.SubtitleLanguages, current.SubtitleLanguages) {
 		s.gen.Add(1)
 	}
-	if previous == nil || previous.Active != current.Active {
+	if userAccessChanged(map[int64]*row{id: previous}, map[int64]*row{id: current}) {
 		s.access.Add(1)
 	}
 	if previous != nil {

@@ -66,7 +66,7 @@ var strictHomeInputs = []string{"policy", "restricted", "viewer rules", "grants"
 	"safety", "hidden", "not interested", "settings", "rights", "titles"}
 
 // ownHomeInputs are the other changes that somebody made and looks for.
-var ownHomeInputs = []string{"watched", "pending watch", "watchlist", "favorites", "playlists", "layout", "playing", "episode order"}
+var ownHomeInputs = []string{"watched", "pending watch", "watchlist", "favorites", "playlists", "layout", "playing", "episode order", "play versions", "collection"}
 
 // sharedHomeInputs change by themselves, whenever Ether has worked something out
 // for anybody. Nobody looks for that, so nobody waits for it: the finished screen

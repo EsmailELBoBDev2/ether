@@ -527,7 +527,7 @@ func (s *Server) homeStamps(ctx context.Context, pr *Request, rev frontend.HomeR
 	}
 	section := isSectionHome(route)
 	viewer := rev.MembershipStamp()
-	var gateHard string
+	var gateHard, own string
 	soft := strconv.FormatUint(catalog, 36)
 	if rev.ScopedSectionHubs {
 		scope := frontend.SectionHubScopeFrom(ctx)
@@ -545,7 +545,8 @@ func (s *Server) homeStamps(ctx context.Context, pr *Request, rev frontend.HomeR
 				viewer = rev.SectionViewer
 			}
 			availability = rev.SectionGateFallback
-			gateHard += fmt.Sprintf("|%d|%d|%q", pins, rev.SectionMembershipLoss, rev.SectionCollectionHash)
+			gateHard += fmt.Sprintf("|%d", rev.SectionMembershipLoss)
+			own = homeStampPart("play versions", pins) + homeStampPart("collection", rev.SectionCollectionHash)
 			soft = strconv.FormatInt(rev.SectionMembership, 10)
 		}
 		for _, revisions := range selected {
@@ -555,14 +556,15 @@ func (s *Server) homeStamps(ctx context.Context, pr *Request, rev frontend.HomeR
 	}
 	hard := homeStampPart("viewer", viewer) + homeStampPart("availability", availability) + homeStampPart("layout", layout) +
 		homeStampPart("settings", config) + homeStampPart("libraries", libs) + homeStampPart("library contents", contents) + homeStampPart("restricted", restricted) +
-		homeStampPart("delegated", pr.User.Delegated) + homeStampPart("account", string(userJSON)) + homeStampPart("sections", gateHard) +
+		homeStampPart("delegated", pr.User.Delegated) + homeStampPart("account", string(userJSON)) + homeStampPart("sections", gateHard) + own +
 		homeStampPart("grants", grants) + homeStampPart("accounts", accounts) + homeStampPart("safety", safety) + homeStampPart("episode order", episodeOrder)
 	rights := fmt.Sprintf("%t|%t|%s|%q|%q|%q|%d|%d|%d|%d|%d", restricted, pr.User.Delegated, userJSON, rev.ViewerVisibility, rev.ViewerHidden,
 		rev.SectionGatePolicy, grants, accounts, safety, libs, config)
 	var titles string
 	if strict := s.getHost().StrictViewer; restricted || strict != nil && strict(pr.User) {
-		// A title that changed anywhere may be one they must no longer see.
-		titles = strconv.FormatInt(rev.Policy, 36) + "|" + gateHard
+		// A title that changed anywhere may be one they must no longer see, and
+		// one that left a library may have been in no other they may see.
+		titles = strconv.FormatInt(rev.Policy, 36) + "|" + gateHard + "|" + strconv.FormatUint(contents, 36)
 	}
 	if !section {
 		// Changes to the evidence behind Newly Available rows need a new

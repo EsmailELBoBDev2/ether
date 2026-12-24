@@ -440,6 +440,7 @@ type Programme struct {
 	policyTag        *broadcastPolicyTag
 	sourceOffset     time.Duration
 	readinessViewer  int64
+	standIn          bool // of a title without a copy, in its place
 	graphicsRequest  *core.ClipRequest
 	graphicsID       string
 	graphicsFallback bool

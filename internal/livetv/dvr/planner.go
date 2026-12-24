@@ -39,6 +39,9 @@ type Planner struct {
 // failed or skipped is not scheduled again at a nearby airing.
 const lookback = 48 * time.Hour
 
+// returning is how long a one-off waits for a programme that left the guide.
+const returning = 30 * 24 * time.Hour
+
 // Run expands all rules. A user whose guide cannot be read is left as it
 // is; the error is returned after the other users are planned.
 func (p *Planner) Run(ctx context.Context) (Plan, error) {
@@ -102,7 +105,7 @@ func (p *Planner) RunViewer(ctx context.Context, userID int64) error {
 
 func (p *Planner) runUser(ctx context.Context, now time.Time, userID int64, rules []Rule) (Plan, error) {
 	from, until := now.Add(-12*time.Hour), now.Add(Horizon)
-	query := JobQuery{UserID: userID, From: now.Add(-lookback), Until: until}
+	query := JobQuery{UserID: userID, From: now.Add(-lookback), Until: until, Returning: now.Add(-returning)}
 	for attempt := 0; attempt < 2; attempt++ {
 		var guide []Programme
 		var ids []string
@@ -275,7 +278,8 @@ func sameScheduleRevision(a, b Job) bool {
 }
 
 func (s *Store) pendingOneOffUsers(ctx context.Context, now time.Time) ([]int64, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT user_id FROM livetv_dvr_jobs WHERE rule_id='' AND status IN (?,?) AND end_ms>?`, string(JobScheduled), string(JobConflict), now.UnixMilli())
+	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT user_id FROM livetv_dvr_jobs WHERE rule_id='' AND (status IN (?,?) AND end_ms>? OR status=? AND end_ms>?)`,
+		string(JobScheduled), string(JobConflict), now.UnixMilli(), string(JobSkipped), now.Add(-returning).UnixMilli())
 	if err != nil {
 		return nil, err
 	}
@@ -305,7 +309,7 @@ func planChannels(rules []Rule, jobs []Job) []string {
 		channels[rule.ChannelID] = true
 	}
 	for _, job := range jobs {
-		if job.RuleID == "" && job.Status.Pending() {
+		if job.RuleID == "" && (job.Status.Pending() || returns(job)) {
 			channels[job.Programme.ChannelID] = true
 		}
 	}

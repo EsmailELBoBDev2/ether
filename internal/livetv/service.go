@@ -88,6 +88,7 @@ type Service struct {
 	readinessWake         chan struct{}
 	readiness             map[string]channelReadiness
 	readyTitles           map[core.RatingKey]bool
+	awaySearched          map[core.RatingKey]time.Time // titles left out, when somebody was asked for them
 	programmeSubs         map[string]Programme
 	activityWake          chan struct{}
 	noActivitySources     atomic.Bool

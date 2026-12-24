@@ -330,10 +330,28 @@ func expand(now time.Time, loc *time.Location, rules []Rule, guide []Programme, 
 
 	for i := range jobs {
 		j := &jobs[i]
-		if j.RuleID != "" || leased[j.ID] || !j.Status.Pending() || !j.Programme.Start.After(now) {
+		if j.RuleID != "" || leased[j.ID] || !returns(*j) && (!j.Status.Pending() || !j.Programme.Start.After(now)) {
 			continue
 		}
 		p, ok := movedAiring(byChannel, *j, now, moves, nil)
+		if own := moves != nil && moves.PlanMoves(j.Programme.ChannelID); own && !ok {
+			// Its title isn't on that channel now, as when no copy of it is left. What
+			// is there instead isn't recorded.
+			if p, ok = placeOf(byChannel, *j); !ok || returns(*j) && !p.Start.After(now) {
+				if j.Status.Pending() && covered(j.Programme.ChannelID, j.Programme.Start, j.Programme.End) {
+					j.Status, j.Reason = JobSkipped, ReasonNotInGuide
+					update(i)
+				}
+				continue
+			}
+		}
+		if returns(*j) {
+			if !ok {
+				continue
+			}
+			j.Status, j.Reason, j.CoveredByJobID = JobScheduled, "", ""
+			update(i)
+		}
 		if !ok {
 			p, ok = nearbyAiring(byChannel[j.Programme.ChannelID], *j, true)
 		}
@@ -397,6 +415,11 @@ func goesAlong(j Job) bool {
 	return j.RuleID != "" && isAiringKey(j.MatchKey) && (j.Status == JobCancelled || j.Status == JobSkipped)
 }
 
+// returns reports a one-off that is recorded when its programme is on again.
+func returns(j Job) bool {
+	return j.RuleID == "" && j.Status == JobSkipped && j.Reason == ReasonNotInGuide
+}
+
 // placeOf finds a job's programme where the job has it.
 func placeOf(guide map[string][]Programme, j Job) (Programme, bool) {
 	for _, p := range guide[j.Programme.ChannelID] {
@@ -425,12 +448,12 @@ func movedAiring(guide map[string][]Programme, j Job, now time.Time, moves Moved
 		return Programme{}, false
 	}
 	if id := moves.MovedProgrammeID(j.Programme.ID); id != j.Programme.ID {
-		if at := slices.IndexFunc(list, func(p Programme) bool { return p.ID == id }); at >= 0 && !taken[id] {
+		if at := slices.IndexFunc(list, func(p Programme) bool { return p.ID == id }); at >= 0 && !taken[id] && sameContent(list[at], j) {
 			return list[at], true
 		}
 	}
 	var found Programme
-	if start := j.Programme.Start; start.After(now) && start.Before(list[len(list)-1].End) {
+	if start := j.Programme.Start; (start.After(now) || returns(j)) && start.Before(list[len(list)-1].End) {
 		for _, p := range list {
 			if p.Start.After(now) && !taken[p.ID] && sameContent(p, j) && (found.ID == "" || absDuration(p.Start.Sub(start)) < absDuration(found.Start.Sub(start))) {
 				found = p

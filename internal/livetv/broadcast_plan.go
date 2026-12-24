@@ -420,7 +420,7 @@ func (p *scheduleBroadcastPlanner) programme(programme Programme, plannedAt ...t
 // of this one. One that played and stopped is opened again instead. Where fixed times follow, or the owner chose substitutes, one of
 // those takes its place instead.
 func (p *scheduleBroadcastPlanner) movesUpLocked(programme Programme) bool {
-	return p.maySkip(programme, false) && givesWay(p.channel)
+	return !programme.standIn && p.maySkip(programme, false) && givesWay(p.channel)
 }
 
 // givesWay reports a channel whose next programme can start early.

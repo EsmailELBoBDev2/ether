@@ -400,7 +400,7 @@ func (s *Service) planChanged() {
 // only for a file that runs on, because apps know the end by then.
 func (s *Service) programmeOpened(c Channel, airing Programme, length time.Duration, release string) {
 	listed := time.Duration(airing.Item.DurationMS) * time.Millisecond
-	if airing.Item.Key == 0 || length <= 0 || sameLength(length, listed, lengthTolerance) && !s.clustered() {
+	if airing.standIn || airing.Item.Key == 0 || length <= 0 || sameLength(length, listed, lengthTolerance) && !s.clustered() {
 		return
 	}
 	s.changePlan(func(ctx context.Context) error {
@@ -429,7 +429,7 @@ func (s *Service) programmeOpened(c Channel, airing Programme, length time.Durat
 // programmeEnds lets the next programme start where a title that is on air is over,
 // before its time.
 func (s *Service) programmeEnds(c Channel, airing Programme, end time.Time) {
-	if airing.Item.Key == 0 || !airing.End.After(end.Add(lengthTolerance)) {
+	if airing.standIn || airing.Item.Key == 0 || !airing.End.After(end.Add(lengthTolerance)) {
 		return
 	}
 	s.changePlan(func(ctx context.Context) error {

@@ -6,7 +6,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"slices"
 	"strings"
 	"time"
 
@@ -14,11 +13,13 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
-// A source refresh writes only what changed. Re-importing an unchanged guide
-// rewrites no row, so it costs no WAL or write-gate time and does not move the
-// viewer-policy epoch that every row write on these tables advances. A
-// changed rating changes a programme's stored data, so it is written (and
-// moves the epoch) like any other change.
+// A source refresh writes only what changed, into the one guide a source has:
+// a second guide beside it would double what is stored, and a refresh that
+// comes before the last one is cleaned up would add a third. Re-importing an
+// unchanged guide rewrites no row, so it costs no WAL or write-gate time and
+// does not move the viewer-policy epoch that every row write on these tables
+// advances. A changed rating changes a programme's stored data, so it is
+// written (and moves the epoch) like any other change.
 
 // importWrites counts what one import wrote.
 type importWrites struct {
@@ -60,13 +61,41 @@ func planProgrammes(ps []Programme) (programmePlan, error) {
 	return p, nil
 }
 
-// guideImportWriter writes one batch in either the SQLite import transaction
-// or a short PostgreSQL transaction.
+// guideImportWriter writes one batch in a short transaction, or in the one a
+// caller holds.
 type guideImportWriter func(func(*sql.Tx) error) error
 
 func inGuideImportTx(tx *sql.Tx) guideImportWriter {
 	return func(write func(*sql.Tx) error) error { return write(tx) }
 }
+
+// writeGuideRows writes rows in batches of as many as size allows at the time.
+func writeGuideRows[T any](write guideImportWriter, size func() int, rows []T, batch func(*sql.Tx, []T) error, saved func(int)) error {
+	for len(rows) > 0 {
+		n := min(size(), len(rows))
+		if err := write(func(tx *sql.Tx) error { return batch(tx, rows[:n]) }); err != nil {
+			return err
+		}
+		rows = rows[n:]
+		if saved != nil {
+			saved(n)
+		}
+	}
+	return nil
+}
+
+// guideWriter returns how an import writes the guide of a source: the writer
+// of one batch, the size of the next batch, and how many programmes to read at
+// a time for the comparison.
+func (s *Service) guideWriter(ctx context.Context, sourceID string) (guideImportWriter, func() int, int) {
+	if store.DialectOf(s.o.DB) == store.Postgres {
+		return s.postgresGuideWriter(ctx, sourceID), fixedGuideBatch(150), 500
+	}
+	write, size := s.sqliteGuideWriter(ctx, sourceID, guideImportLogWait)
+	return write, size, 5000
+}
+
+func fixedGuideBatch(n int) func() int { return func() int { return n } }
 
 func (s *Service) postgresGuideWriter(ctx context.Context, sourceID string) guideImportWriter {
 	return func(write func(*sql.Tx) error) error {
@@ -126,13 +155,13 @@ func (s *Service) postgresGuideBatch(ctx context.Context, sourceID string, write
 }
 
 func writeProgrammes(ctx context.Context, tx *sql.Tx, batch int, sourceID string, plan programmePlan, now time.Time, archiveSince map[string]int64, saved func(int)) (importWrites, error) {
-	return applyProgrammes(ctx, tx, inGuideImportTx(tx), batch, 0, sourceID, plan, now, archiveSince, saved)
+	return applyProgrammes(ctx, tx, inGuideImportTx(tx), fixedGuideBatch(batch), 0, sourceID, plan, now, archiveSince, saved)
 }
 
 // applyProgrammes compares exact stored bytes and retains omitted, ended
-// programmes inside their archive windows. PostgreSQL reads by primary-key
+// programmes inside their archive windows. An import reads by primary-key
 // pages, releasing its connection between pages and before all writes.
-func applyProgrammes(ctx context.Context, read queryer, writeBatch guideImportWriter, batch, pageSize int, sourceID string, plan programmePlan, now time.Time, archiveSince map[string]int64, saved func(int)) (importWrites, error) {
+func applyProgrammes(ctx context.Context, read queryer, writeBatch guideImportWriter, batch func() int, pageSize int, sourceID string, plan programmePlan, now time.Time, archiveSince map[string]int64, saved func(int)) (importWrites, error) {
 	var w importWrites
 	in, order := plan.in, plan.order
 	nowMS := now.UnixMilli()
@@ -201,10 +230,10 @@ func applyProgrammes(ctx context.Context, read queryer, writeBatch guideImportWr
 	// A kept row written without its key (a restore, or an older node during
 	// an upgrade) is keyed here; an incoming row whose stored key differs is
 	// rewritten below.
-	for keys := range slices.Chunk(rekey, batch) {
-		if err := writeBatch(func(tx *sql.Tx) error { return updateTitleKeys(ctx, tx, keys) }); err != nil {
-			return w, err
-		}
+	if err := writeGuideRows(writeBatch, batch, rekey, func(tx *sql.Tx, keys []titleKeyRow) error {
+		return updateTitleKeys(ctx, tx, keys)
+	}, nil); err != nil {
+		return w, err
 	}
 	var write []programmeKey
 	for _, k := range order {
@@ -212,44 +241,34 @@ func applyProgrammes(ctx context.Context, read queryer, writeBatch guideImportWr
 			write = append(write, k)
 		}
 	}
-	for start := 0; start < len(write); start += batch {
-		end := min(start+batch, len(write))
-		marks := make([]string, 0, end-start)
-		args := make([]any, 0, (end-start)*6)
-		for _, k := range write[start:end] {
+	if err := writeGuideRows(writeBatch, batch, write, func(tx *sql.Tx, keys []programmeKey) error {
+		args := make([]any, 0, len(keys)*6)
+		for _, k := range keys {
 			p := in[k]
-			marks = append(marks, "(?,?,?,?,?,?)")
 			args = append(args, sourceID, k.channel, k.start, p.end, p.data, p.key)
 		}
-		if err := writeBatch(func(tx *sql.Tx) error {
-			_, err := tx.ExecContext(ctx, `INSERT INTO livetv_programmes(source_id,channel_id,start_ms,end_ms,data,title_key) VALUES `+strings.Join(marks, ",")+`
+		_, err := tx.ExecContext(ctx, `INSERT INTO livetv_programmes(source_id,channel_id,start_ms,end_ms,data,title_key) VALUES `+batchValues("(?,?,?,?,?,?)", len(keys))+`
 			ON CONFLICT(source_id,channel_id,start_ms) DO UPDATE SET end_ms=excluded.end_ms, data=excluded.data, title_key=excluded.title_key`, args...)
-			return err
-		}); err != nil {
-			return w, err
-		}
-		w.ProgrammesWritten += end - start
+		return err
+	}, func(n int) {
+		w.ProgrammesWritten += n
 		if saved != nil {
 			saved(w.ProgrammesKept + w.ProgrammesWritten)
 		}
+	}); err != nil {
+		return w, err
 	}
 	// Publish replacements before removing omitted airings so an
-	// interrupted PostgreSQL import retains the old coverage where possible.
-	for start := 0; start < len(gone); start += batch {
-		end := min(start+batch, len(gone))
-		marks := make([]string, 0, end-start)
+	// interrupted import retains the old coverage where possible.
+	if err := writeGuideRows(writeBatch, batch, gone, func(tx *sql.Tx, keys []programmeKey) error {
 		args := []any{sourceID}
-		for _, k := range gone[start:end] {
-			marks = append(marks, "(?,?)")
+		for _, k := range keys {
 			args = append(args, k.channel, k.start)
 		}
-		if err := writeBatch(func(tx *sql.Tx) error {
-			_, err := tx.ExecContext(ctx, `DELETE FROM livetv_programmes WHERE source_id=? AND (channel_id,start_ms) IN (`+strings.Join(marks, ",")+`)`, args...)
-			return err
-		}); err != nil {
-			return w, err
-		}
-		w.ProgrammesDeleted += end - start
+		_, err := tx.ExecContext(ctx, `DELETE FROM livetv_programmes WHERE source_id=? AND (channel_id,start_ms) IN (`+batchValues("(?,?)", len(keys))+`)`, args...)
+		return err
+	}, func(n int) { w.ProgrammesDeleted += n }); err != nil {
+		return w, err
 	}
 
 	return w, nil
@@ -333,7 +352,7 @@ type guideChannelRow struct{ name, logo, names string }
 // writeGuideChannels makes the source's guide channel rows match g: named
 // guide channels, plus programme-only channel IDs (named after themselves).
 // Unchanged rows stay untouched.
-func writeGuideChannels(ctx context.Context, read queryer, writeBatch guideImportWriter, batch int, sourceID string, g XMLGuide) (importWrites, error) {
+func writeGuideChannels(ctx context.Context, read queryer, writeBatch guideImportWriter, batch func() int, sourceID string, g XMLGuide) (importWrites, error) {
 	var w importWrites
 	want, err := planGuideChannels(g)
 	if err != nil {
@@ -370,35 +389,27 @@ func writeGuideChannels(ctx context.Context, read queryer, writeBatch guideImpor
 			changed = append(changed, id)
 		}
 	}
-	for ids := range slices.Chunk(changed, batch) {
+	if err := writeGuideRows(writeBatch, batch, changed, func(tx *sql.Tx, ids []string) error {
 		args := make([]any, 0, len(ids)*5)
 		for _, id := range ids {
 			r := want[id]
 			args = append(args, sourceID, id, r.name, r.logo, r.names)
 		}
-		marks := strings.TrimSuffix(strings.Repeat("(?,?,?,?,?),", len(ids)), ",")
-		if err := writeBatch(func(tx *sql.Tx) error {
-			_, err := tx.ExecContext(ctx, `INSERT INTO livetv_guide_channels(source_id,guide_id,name,logo,names) VALUES `+marks+`
-				ON CONFLICT(source_id,guide_id) DO UPDATE SET name=excluded.name, logo=excluded.logo, names=excluded.names`, args...)
-			return err
-		}); err != nil {
-			return w, err
-		}
-		w.GuideChannelsWritten += len(ids)
+		_, err := tx.ExecContext(ctx, `INSERT INTO livetv_guide_channels(source_id,guide_id,name,logo,names) VALUES `+batchValues("(?,?,?,?,?)", len(ids))+`
+			ON CONFLICT(source_id,guide_id) DO UPDATE SET name=excluded.name, logo=excluded.logo, names=excluded.names`, args...)
+		return err
+	}, func(n int) { w.GuideChannelsWritten += n }); err != nil {
+		return w, err
 	}
-	for ids := range slices.Chunk(gone, batch) {
+	if err := writeGuideRows(writeBatch, batch, gone, func(tx *sql.Tx, ids []string) error {
 		args := []any{sourceID}
 		for _, id := range ids {
 			args = append(args, id)
 		}
-		marks := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
-		if err := writeBatch(func(tx *sql.Tx) error {
-			_, err := tx.ExecContext(ctx, `DELETE FROM livetv_guide_channels WHERE source_id=? AND guide_id IN (`+marks+`)`, args...)
-			return err
-		}); err != nil {
-			return w, err
-		}
-		w.GuideChannelsDeleted += len(ids)
+		_, err := tx.ExecContext(ctx, `DELETE FROM livetv_guide_channels WHERE source_id=? AND guide_id IN (`+batchValues("?", len(ids))+`)`, args...)
+		return err
+	}, func(n int) { w.GuideChannelsDeleted += n }); err != nil {
+		return w, err
 	}
 
 	return w, nil
@@ -544,7 +555,7 @@ func (s *Service) overlayRefreshStamps(ctx context.Context, srcs []Source) error
 // finishImportedGuide plans against the newly committed guide without
 // holding a writer. If another lineup edit wins the race, plan again from
 // that revision instead of writing stale channel or owner settings.
-func (s *Service) finishImportedGuide(ctx context.Context, write guideImportWriter, src Source, stored []Channel, batch int, guideChanged, stamp bool) (bool, []string, error) {
+func (s *Service) finishImportedGuide(ctx context.Context, write guideImportWriter, src Source, stored []Channel, batch int, guideChanged bool) (bool, []string, error) {
 	for {
 		var generation int64
 		if err := s.o.DB.QueryRowContext(ctx, `SELECT generation FROM livetv_channel_epoch WHERE id=1`).Scan(&generation); err != nil {
@@ -563,9 +574,6 @@ func (s *Service) finishImportedGuide(ctx context.Context, write guideImportWrit
 		if err != nil {
 			return false, nil, err
 		}
-		if len(updates) == 0 && !guideChanged && !stamp {
-			return false, nil, nil
-		}
 		var current int64
 		err = write(func(tx *sql.Tx) error {
 			if err := tx.QueryRowContext(ctx, `SELECT generation FROM livetv_channel_epoch WHERE id=1`).Scan(&current); err != nil || current != generation {
@@ -579,10 +587,7 @@ func (s *Service) finishImportedGuide(ctx context.Context, write guideImportWrit
 					return err
 				}
 			}
-			if stamp {
-				return stampImportedSource(ctx, tx, src)
-			}
-			return nil
+			return stampImportedSource(ctx, tx, src)
 		})
 		if err != nil {
 			return false, nil, err
@@ -597,7 +602,8 @@ func (s *Service) finishImportedGuide(ctx context.Context, write guideImportWrit
 func (s *Service) publishPartialGuideImport(ctx context.Context, sourceID string) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 	defer cancel()
-	err := s.postgresGuideWriter(ctx, sourceID)(func(tx *sql.Tx) error {
+	write, _, _ := s.guideWriter(ctx, sourceID)
+	err := write(func(tx *sql.Tx) error {
 		return bumpImportedGuideEpoch(ctx, tx)
 	})
 	if err != nil && !errors.Is(err, core.ErrNotFound) {

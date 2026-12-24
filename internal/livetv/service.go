@@ -96,7 +96,6 @@ type Service struct {
 	guideCleanupWake      chan struct{} // old guides to remove (guide_generation.go)
 	guideCleanupCancel    context.CancelFunc
 	guideCleanupDone      chan struct{}
-	guideWaits            sync.Map // source ID -> time.Time its refresh waits for that
 	vodWake               chan struct{}
 	maintainWake          chan struct{}
 	breakWake             chan struct{}
@@ -3256,7 +3255,6 @@ func (s *Service) saveSourceImport(ctx context.Context, src Source, fetched Fetc
 	var reservations []numberReservation
 	var ids []string
 	var encoded [][]byte
-	var gen guideGeneration
 	src.UpdatedAt = s.o.Now()
 	if dialect == store.SQLite {
 		for i := range cs {
@@ -3284,10 +3282,6 @@ func (s *Service) saveSourceImport(ctx context.Context, src Source, fetched Fetc
 			if err != nil {
 				return src, err
 			}
-		}
-		gen, err = s.prepareGuideGeneration(ctx, src, progPlan, g, importArchiveWindows(src.ID, src.UpdatedAt, old, stored), savedProgrammes)
-		if err != nil {
-			return src, err
 		}
 	}
 	labels := make(map[string]struct{})
@@ -3322,7 +3316,6 @@ func (s *Service) saveSourceImport(ctx context.Context, src Source, fetched Fetc
 	if err := writeCatchUpRatings(ctx, tx, ratings); err != nil {
 		return src, err
 	}
-	var storage string
 	if dialect == store.SQLite {
 		var revision int64
 		if err := tx.QueryRowContext(ctx, `SELECT generation FROM livetv_channel_epoch WHERE id=1`).Scan(&revision); err != nil {
@@ -3349,13 +3342,10 @@ func (s *Service) saveSourceImport(ctx context.Context, src Source, fetched Fetc
 			return src, err
 		}
 		src.KeptChannelCount, src.KeptChannels = len(kept), kept[:min(len(kept), maxKeptChannelNames)]
-		storage, err = currentGuideStorage(ctx, tx, src.ID)
-		if err != nil {
-			return src, err
-		}
-		if err := s.writeLoginStreams(ctx, tx, src, storage); err != nil {
-			return src, err
-		}
+	}
+	storage, err := openGuideStorage(ctx, tx, src.ID)
+	if err != nil {
+		return src, err
 	}
 	// Prepare the channel overrides before a source or channel write takes
 	// the shared viewer-policy row lock.
@@ -3384,18 +3374,6 @@ func (s *Service) saveSourceImport(ctx context.Context, src Source, fetched Fetc
 
 	lineupChanged := sourceWritten || writes.changed() || crossChanged
 	guideCommitted, guideFinished := false, false
-	var writeGuide guideImportWriter
-	if dialect == store.SQLite {
-		if err := gen.publish(ctx, tx); err != nil {
-			return src, err
-		}
-		if err := stampImportedSource(ctx, tx, src); err != nil {
-			return src, err
-		}
-		writes.ProgrammesWritten, writes.ProgrammesDeleted, writes.ProgrammesKept = gen.writes.ProgrammesWritten, gen.writes.ProgrammesDeleted, gen.writes.ProgrammesKept
-		writes.GuideChannelsWritten, writes.GuideChannelsDeleted = gen.writes.GuideChannelsWritten, gen.writes.GuideChannelsDeleted
-		lineupChanged = lineupChanged || gen.writes.changed() || gen.loginChanged
-	}
 	if lineupChanged {
 		if err := bumpImportedGuideEpoch(ctx, tx); err != nil {
 			return src, err
@@ -3427,35 +3405,33 @@ func (s *Service) saveSourceImport(ctx context.Context, src Source, fetched Fetc
 		}
 	}()
 
+	writeGuide, guideBatch, page := s.guideWriter(ctx, src.ID)
+	loginsChanged, err := s.writeLoginStreams(ctx, writeGuide, guideBatch, src, storage)
+	guideCommitted = loginsChanged
+	if err != nil {
+		return src, err
+	}
+	archiveSince := importArchiveWindows(src.ID, src.UpdatedAt, old, stored)
+	pw, err := applyProgrammes(ctx, s.o.DB, writeGuide, guideBatch, page, storage, progPlan, src.UpdatedAt, archiveSince, savedProgrammes)
+	guideCommitted = guideCommitted || pw.changed()
+	writes.ProgrammesWritten, writes.ProgrammesDeleted, writes.ProgrammesKept = pw.ProgrammesWritten, pw.ProgrammesDeleted, pw.ProgrammesKept
+	if err != nil {
+		return src, err
+	}
+	gw, err := writeGuideChannels(ctx, s.o.DB, writeGuide, guideBatch, storage, g)
+	writes.GuideChannelsWritten, writes.GuideChannelsDeleted = gw.GuideChannelsWritten, gw.GuideChannelsDeleted
+	guideCommitted = guideCommitted || gw.changed()
+	if err != nil {
+		return src, err
+	}
 	if dialect == store.Postgres {
-		writeGuide = s.postgresGuideWriter(ctx, src.ID)
-		archiveSince := importArchiveWindows(src.ID, src.UpdatedAt, old, stored)
-		pw, err := applyProgrammes(ctx, s.o.DB, writeGuide, batch, 500, storage, progPlan, src.UpdatedAt, archiveSince, savedProgrammes)
-		guideCommitted = pw.changed()
-		writes.ProgrammesWritten, writes.ProgrammesDeleted, writes.ProgrammesKept = pw.ProgrammesWritten, pw.ProgrammesDeleted, pw.ProgrammesKept
-		if err != nil {
-			return src, err
-		}
-		gw, err := writeGuideChannels(ctx, s.o.DB, writeGuide, batch, storage, g)
-		writes.GuideChannelsWritten, writes.GuideChannelsDeleted = gw.GuideChannelsWritten, gw.GuideChannelsDeleted
-		guideCommitted = guideCommitted || gw.changed()
-		if err != nil {
-			return src, err
-		}
 		if err := pruneImportedCatchUpWatch(ctx, writeGuide, src.ID, src.UpdatedAt, batch); err != nil {
 			return src, err
 		}
-	} else {
-		writeGuide = s.sqliteGuideWriter(ctx, src.ID)
 	}
-	autoChanged, autoInvalidated, err := s.finishImportedGuide(ctx, writeGuide, src, stored, batch, guideCommitted, dialect == store.Postgres)
+	autoChanged, autoInvalidated, err := s.finishImportedGuide(ctx, writeGuide, src, stored, batch, guideCommitted)
 	if err != nil {
-		if dialect == store.Postgres {
-			return src, err
-		}
-		// The guide and refresh stamp have committed. Backup matching is
-		// derived from that guide and is recalculated on the next refresh.
-		s.logger().Warn("could not update Live TV backup streams", "source", src.ID, "error", err)
+		return src, err
 	}
 	guideFinished = true
 	lineupChanged = lineupChanged || autoChanged

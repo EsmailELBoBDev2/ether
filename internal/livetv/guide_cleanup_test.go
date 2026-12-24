@@ -3,7 +3,6 @@ package livetv
 import (
 	"context"
 	"database/sql"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -38,8 +37,8 @@ const (
 	oldGuides        = `SELECT COUNT(*) FROM livetv_guide_generations WHERE active=0`
 )
 
-// Refresh after refresh of a large guide stores one guide, also when one is cut
-// off in the middle and when a source goes. Runs on PostgreSQL too with
+// Refresh after refresh of a large guide stores one guide, also after one was
+// cut off in the middle and when a source goes. Runs on PostgreSQL too with
 // ETHER_TEST_POSTGRES set.
 func TestGuideRefreshesKeepOneGuide(t *testing.T) {
 	base := time.Now().UTC().Truncate(time.Hour)
@@ -55,37 +54,33 @@ func TestGuideRefreshesKeepOneGuide(t *testing.T) {
 	}
 	for round := range 10 {
 		if round == 5 {
-			// A refresh that stops after its first rows leaves them behind.
+			// A refresh that stops after its first rows leaves the others.
 			ctx, cancel := context.WithCancel(t.Context())
-			g := XMLGuide{}
+			at := base.Add(20 * time.Second)
+			var ps []Programme
 			for i := range 3 * guideImportBatch {
-				at := base.Add(time.Duration(i) * time.Minute)
-				g.Programmes = append(g.Programmes, Programme{ChannelID: "ch0", Start: at, End: at.Add(time.Minute)})
+				start := at.Add(time.Duration(i) * time.Minute)
+				ps = append(ps, Programme{ChannelID: "ch0", Start: start, End: start.Add(time.Minute)})
 			}
-			plan, err := planProgrammes(g.Programmes)
+			plan, err := planProgrammes(ps)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if store.DialectOf(s.o.DB) == store.SQLite {
-				if _, err := s.prepareGuideGeneration(ctx, Source{ID: "big", UpdatedAt: base}, plan, g, nil, func(int) { cancel() }); err == nil {
-					t.Fatal("the refresh was not cut off")
-				}
-				if n := count(oldGuides); n == 0 {
-					t.Fatal("the cut-off refresh left nothing to remove")
-				}
+			write, size, page := s.guideWriter(ctx, "big")
+			if _, err := applyProgrammes(ctx, s.o.DB, write, size, page, "big", plan, base, nil, func(int) { cancel() }); err == nil {
+				t.Fatal("the refresh was not cut off")
 			}
 			cancel()
+			if n := count(storedProgrammes); n <= 2*guide || n >= 2*guide+len(ps) {
+				t.Fatalf("%d programmes stored after a refresh that was cut off", n)
+			}
 		}
 		if err := refresh(t.Context(), "big", round); err != nil {
 			t.Fatal(err)
 		}
-		if n := count(oldGuides); n > 1 {
-			t.Fatalf("refresh %d left %d old guides", round+1, n)
+		if n, old := count(storedProgrammes), count(oldGuides); n != 2*guide || old != 0 {
+			t.Fatalf("refresh %d left %d programmes and %d old guides", round+1, n, old)
 		}
-	}
-	waitGuideCleanup(t, s)
-	if n, old := count(storedProgrammes), count(oldGuides); n != 2*guide || old != 0 {
-		t.Fatalf("%d programmes and %d old guides stored, want %d and none", n, old, 2*guide)
 	}
 	// Without its last source Live TV is off, and its guide goes all the same.
 	for left, id := range []string{"big", "other"} {
@@ -99,17 +94,103 @@ func TestGuideRefreshesKeepOneGuide(t *testing.T) {
 	}
 }
 
-// A server that already stores several old guides removes them all by itself, a
-// due refresh waits for that without counting as failed while a day of guide is
-// left, and goes on when less is left.
-func TestSeveralOldGuidesAreRemoved(t *testing.T) {
+// A refresh writes the airings that changed and no others, whatever their
+// number. Nobody sees an empty guide while it does.
+func TestGuideRefreshWritesOnlyWhatChanged(t *testing.T) {
+	base := time.Now().UTC().Truncate(time.Hour)
+	s, count := guideCleanupFixture(t, nil)
+	if store.DialectOf(s.o.DB) != store.SQLite {
+		t.Skip("reads rowids")
+	}
+	const channels, each, changed = 5, 100, 250 // more than one batch
+	refresh := func(rating string) {
+		t.Helper()
+		m3u, xml := bigGuide(base, channels, each, func(c, p int) string {
+			if c*each+p < changed {
+				return rating
+			}
+			return "TV-G"
+		})
+		if _, err := s.ImportSource(t.Context(), Source{ID: "big", Name: "big", Playlist: m3u, Guide: xml}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	refresh("TV-G")
+	for _, q := range []string{
+		`CREATE TABLE test_writes(kind TEXT)`,
+		`CREATE TRIGGER test_insert AFTER INSERT ON livetv_programmes BEGIN INSERT INTO test_writes VALUES('insert'); END`,
+		`CREATE TRIGGER test_update AFTER UPDATE ON livetv_programmes BEGIN INSERT INTO test_writes VALUES('update'); END`,
+		`CREATE TRIGGER test_delete AFTER DELETE ON livetv_programmes BEGIN INSERT INTO test_writes VALUES('delete'); END`,
+	} {
+		if _, err := s.o.DB.ExecContext(t.Context(), q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	refresh("TV-MA")
+	if n, all := count(`SELECT COUNT(*) FROM test_writes WHERE kind='update'`), count(`SELECT COUNT(*) FROM test_writes`); n != changed || all != changed {
+		t.Fatalf("a refresh with %d changes updated %d programmes with %d writes", changed, n, all)
+	}
+	if n := count(`SELECT COUNT(*) FROM livetv_active_programmes WHERE source_id='big'`); n != channels*each {
+		t.Fatalf("%d programmes shown, want %d", n, channels*each)
+	}
+}
+
+// A server that already stores old guides beside the current one, as the betas
+// of 0.4.2 left them, goes on with the current one and removes the others. A
+// refresh does not wait for that, and neither does a source whose only guide is
+// being removed.
+func TestRefreshBesideOldGuides(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Hour)
-	var later atomic.Int64
-	s, count := guideCleanupFixture(t, func() time.Time { return now.Add(time.Duration(later.Load())) })
+	s, count := guideCleanupFixture(t, nil)
 	if store.DialectOf(s.o.DB) != store.SQLite {
 		t.Skip("PostgreSQL stores no old guides")
 	}
-	const channels, each = 3, 60 // 30 hours
+	const channels, each = 3, 60
+	refresh := func(minutes int) {
+		t.Helper()
+		m3u, xml := bigGuide(now.Add(time.Duration(minutes)*time.Minute), channels, each, func(int, int) string { return "TV-G" })
+		if _, err := s.ImportSource(t.Context(), Source{ID: "big", Name: "big", Playlist: m3u, Guide: xml}); err != nil {
+			t.Fatal(err)
+		}
+		if n := count(`SELECT COUNT(*) FROM livetv_active_programmes WHERE source_id='big'`); n != channels*each {
+			t.Fatalf("%d programmes shown, want %d", n, channels*each)
+		}
+	}
+	exec := func(queries ...string) {
+		t.Helper()
+		for _, q := range queries {
+			if _, err := s.o.DB.ExecContext(t.Context(), q); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	refresh(0)
+	exec(`INSERT INTO livetv_guide_generations(storage_id,source_id,active) VALUES('current','big',1),('big','big',0)`,
+		`INSERT INTO livetv_programmes(source_id,channel_id,start_ms,end_ms,data,title_key)
+			SELECT 'current',channel_id,start_ms,end_ms,data,title_key FROM livetv_programmes WHERE source_id='big'`)
+	refresh(1)
+	if n := count(`SELECT COUNT(*) FROM livetv_programmes WHERE source_id='current'`); n != channels*each {
+		t.Fatalf("%d programmes in the guide of before, want %d", n, channels*each)
+	}
+	waitGuideCleanup(t, s)
+	exec(`UPDATE livetv_guide_generations SET active=0`,
+		`INSERT INTO livetv_guide_generations(storage_id,source_id) VALUES('big','big')`)
+	refresh(2)
+	waitGuideCleanup(t, s)
+	refresh(3)
+	if n := count(storedProgrammes); n != channels*each {
+		t.Fatalf("%d programmes stored, want %d", n, channels*each)
+	}
+}
+
+// A server that already stores several old guides removes them all by itself.
+func TestSeveralOldGuidesAreRemoved(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Hour)
+	s, count := guideCleanupFixture(t, nil)
+	if store.DialectOf(s.o.DB) != store.SQLite {
+		t.Skip("PostgreSQL stores no old guides")
+	}
+	const channels, each = 3, 60
 	m3u, xml := bigGuide(now, channels, each, func(int, int) string { return "TV-G" })
 	if _, err := s.ImportSource(t.Context(), Source{ID: "big", Name: "big", Playlist: m3u, Guide: xml}); err != nil {
 		t.Fatal(err)
@@ -120,12 +201,11 @@ func TestSeveralOldGuidesAreRemoved(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	storage := `(SELECT storage_id FROM livetv_guide_generations WHERE source_id='big' AND active=1)`
 	for _, old := range []string{"old-1", "old-2", "old-3"} {
 		for _, q := range []string{
 			`INSERT INTO livetv_guide_generations(storage_id,source_id,active) VALUES('` + old + `','big',0)`,
 			`INSERT INTO livetv_programmes(source_id,channel_id,start_ms,end_ms,data)
-				SELECT '` + old + `',channel_id,start_ms,end_ms,data FROM livetv_programmes WHERE source_id=` + storage,
+				SELECT '` + old + `',channel_id,start_ms,end_ms,data FROM livetv_programmes WHERE source_id='big'`,
 		} {
 			if _, err := s.o.DB.ExecContext(t.Context(), q); err != nil {
 				t.Fatal(err)
@@ -135,24 +215,6 @@ func TestSeveralOldGuidesAreRemoved(t *testing.T) {
 	if n := count(storedProgrammes); n != 4*channels*each {
 		t.Fatalf("%d programmes stored", n)
 	}
-	if !s.waitForGuideCleanup(t.Context(), "big") {
-		t.Fatal("a refresh did not wait with a day of guide left")
-	}
-	srcs := []Source{{ID: "big", PlaylistURL: "https://owner.invalid/list.m3u", RefreshHours: 1, UpdatedAt: now.Add(-48 * time.Hour)}}
-	if err := s.planRefresh(t.Context(), srcs); err != nil {
-		t.Fatal(err)
-	}
-	if next := srcs[0].NextRefresh; next == nil || next.Before(now.Add(guideWaitRetry)) {
-		t.Fatalf("next refresh %v, want it after the wait", next)
-	}
-	if src, err := s.storedSourceByID(t.Context(), "big"); err != nil || src.LastError != "" || src.RefreshFailures != 0 {
-		t.Fatalf("waiting counted as a failure: %q, %d, %v", src.LastError, src.RefreshFailures, err)
-	}
-	later.Store(int64(8 * time.Hour))
-	if s.waitForGuideCleanup(t.Context(), "big") {
-		t.Fatal("a refresh waited with less than a day of guide left")
-	}
-
 	release()
 	s.startGuideCleanup()
 	waitGuideCleanup(t, s)
@@ -213,19 +275,26 @@ func TestGuideImportGoesOnWhileTheLogIsHeld(t *testing.T) {
 	if store.WaitWALBudget(short, db) == nil {
 		t.Fatal("the log is not held")
 	}
+	s := testService(t, Options{DB: db})
+	if _, err := db.ExecContext(ctx, `INSERT INTO livetv_sources(id,data) VALUES('new','{}')`); err != nil {
+		t.Fatal(err)
+	}
 	rows := make([]int64, 3*guideImportBatch)
 	for i := range rows {
 		rows[i] = int64(i)
 	}
-	logWait := 20 * time.Millisecond
-	if err := stageGuideImportRows(ctx, db, rows, `INSERT INTO livetv_programmes(source_id,channel_id,start_ms,end_ms,data) VALUES `, "(?,?,?,?,?)", &logWait,
-		func(args []any, at int64) []any { return append(args, "new", "ch", at, at+1, "{}") }, nil); err != nil {
+	write, size := s.sqliteGuideWriter(ctx, "new", 20*time.Millisecond)
+	if err := writeGuideRows(write, size, rows, func(tx *sql.Tx, rows []int64) error {
+		var args []any
+		for _, at := range rows {
+			args = append(args, "new", "ch", at, at+1, "{}")
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO livetv_programmes(source_id,channel_id,start_ms,end_ms,data) VALUES `+batchValues("(?,?,?,?,?)", len(rows)), args...)
+		return err
+	}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.QueryRowContext(ctx, storedProgrammes).Scan(&n); err != nil || n != len(rows) {
 		t.Fatalf("%d of %d programmes stored, %v", n, len(rows), err)
-	}
-	if logWait > 0 {
-		t.Fatal("the import did not wait for the log at all")
 	}
 }

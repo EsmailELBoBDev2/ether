@@ -190,22 +190,68 @@ func matchLoginLineup(primary, extra []Channel) (map[string]string, error) {
 	return out, nil
 }
 
-func (s *Service) writeLoginStreams(ctx context.Context, tx *sql.Tx, src Source, storage string) error {
-	if _, err := tx.ExecContext(ctx, `DELETE FROM livetv_login_streams WHERE source_id=?`, storage); err != nil {
-		return err
+// writeLoginStreams makes the stored stream addresses of a source's further
+// logins equal the fetched ones. Only what changed is written, new addresses
+// before old ones go. Sealing is randomised, so addresses are compared opened.
+func (s *Service) writeLoginStreams(ctx context.Context, write guideImportWriter, size func() int, src Source, storage string) (changed bool, err error) {
+	type row struct{ login, key, sealed string }
+	rows, err := s.o.DB.QueryContext(ctx, `SELECT login_id,stream_key,url FROM livetv_login_streams WHERE source_id=?`, storage)
+	if err != nil {
+		return false, err
 	}
-	for id, streams := range src.loginStreams {
+	defer rows.Close()
+	same := map[[2]string]bool{}
+	var gone, fresh []row
+	for rows.Next() {
+		var r row
+		if err := rows.Scan(&r.login, &r.key, &r.sealed); err != nil {
+			return false, err
+		}
+		raw, wanted := src.loginStreams[r.login][r.key]
+		if !wanted {
+			gone = append(gone, r)
+			continue
+		}
+		old, _, err := config.OpenWith(s.o.Sealer, r.sealed, "livetv_login_streams", src.ID, r.login, r.key)
+		same[[2]string{r.login, r.key}] = err == nil && old == raw
+	}
+	if err := rows.Err(); err != nil {
+		return false, err
+	}
+	rows.Close()
+	for login, streams := range src.loginStreams {
 		for key, raw := range streams {
-			sealed, err := config.SealWith(s.o.Sealer, raw, "livetv_login_streams", src.ID, id, key)
+			if same[[2]string{login, key}] {
+				continue
+			}
+			sealed, err := config.SealWith(s.o.Sealer, raw, "livetv_login_streams", src.ID, login, key)
 			if err != nil {
-				return err
+				return false, err
 			}
-			if _, err = tx.ExecContext(ctx, `INSERT INTO livetv_login_streams(source_id,login_id,stream_key,url) VALUES(?,?,?,?)`, storage, id, key, sealed); err != nil {
-				return err
-			}
+			fresh = append(fresh, row{login, key, sealed})
 		}
 	}
-	return nil
+	written := func(int) { changed = true }
+	if err := writeGuideRows(write, size, fresh, func(tx *sql.Tx, rows []row) error {
+		args := make([]any, 0, len(rows)*4)
+		for _, r := range rows {
+			args = append(args, storage, r.login, r.key, r.sealed)
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO livetv_login_streams(source_id,login_id,stream_key,url) VALUES `+batchValues("(?,?,?,?)", len(rows))+`
+			ON CONFLICT(source_id,login_id,stream_key) DO UPDATE SET url=excluded.url`, args...)
+		return err
+	}, written); err != nil {
+		return changed, err
+	}
+	err = writeGuideRows(write, size, gone, func(tx *sql.Tx, rows []row) error {
+		args := []any{storage}
+		for _, r := range rows {
+			args = append(args, r.login, r.key)
+		}
+		_, err := tx.ExecContext(ctx, `DELETE FROM livetv_login_streams WHERE source_id=? AND (login_id,stream_key) IN (`+batchValues("(?,?)", len(rows))+`)`, args...)
+		return err
+	}, written)
+	return changed, err
 }
 
 type loginPool struct {

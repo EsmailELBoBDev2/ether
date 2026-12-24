@@ -53,13 +53,22 @@ func init() {
 		if err != nil || !exists {
 			return err
 		}
-		// The functions that write postings name the new column.
-		_, err = tx.ExecContext(ctx, postgresStoredPostingFunctions()+postgresLexiconTriggers())
+		// The functions that write postings name the new column. They come with the
+		// fold at commit, which version 5 of the lexicon has taken out of the writer.
+		script := postgresStoredPostingFunctions() + postgresLexiconTriggers()
+		var folded bool
+		if err := tx.QueryRowContext(ctx, `SELECT to_regprocedure('ether_fold_search_frequency(integer)') IS NOT NULL`).Scan(&folded); err != nil {
+			return err
+		}
+		if folded {
+			script += postgresSearchWriterFoldGone + postgresSearchFoldFunctions
+		}
+		_, err = tx.ExecContext(ctx, script)
 		return err
 	})
-	// The column's step installs the functions of version 3 of the stored lexicon
-	// once more, with the fold of catalog_search_frequency in the commit of the writer,
-	// as every server from before beta 9 got it. The commit also takes the release lock
+	// In beta 9 and 10 the column's step installed the functions of version 3 of the
+	// stored lexicon once more, with the fold of catalog_search_frequency in the commit
+	// of the writer, on every server from before them. The commit also takes the release lock
 	// of the collections, and two writers that took the two in opposite order stood
 	// still until PostgreSQL ended one. This takes the fold out of the writer again, as
 	// version 5 had. It is a component of its own, because a component that waits for
@@ -68,7 +77,7 @@ func init() {
 	store.RegisterAfterVersion(storedSearchFoldComponent, 1, storedSearchRankComponent, storedSearchRankColumn)
 	store.RegisterAfterVersion(storedSearchFoldComponent, 1, storedLexiconComponent, 5)
 	store.Register(storedSearchFoldComponent, 1, "SELECT 1;")
-	store.RegisterDialect(storedSearchFoldComponent, 1, store.Postgres, postgresSearchFrequencyFoldSQL)
+	store.RegisterDialect(storedSearchFoldComponent, 1, store.Postgres, postgresSearchWriterFoldGone+postgresSearchFoldFunctions)
 
 	store.Register(storedSearchRankComponent, storedSearchRankBackfill, "")
 	store.RegisterSQLiteChunks(storedSearchRankComponent, storedSearchRankBackfill, rankStoredPostingsChunks(store.SQLite))

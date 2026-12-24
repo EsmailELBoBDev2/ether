@@ -504,7 +504,24 @@ func TestPostgresSearchAnswersWhileTheUpdateRuns(t *testing.T) {
 		t.Fatal("nothing of the update is left")
 	}
 	search("right after listening")
+	// The writers are never without the cure, not even until the last step.
+	watched, stop := context.WithCancel(ctx)
+	folding := make(chan bool, 1)
+	go func() {
+		seen := false
+		for watched.Err() == nil {
+			var ranked, folds bool
+			_ = db.QueryRowContext(watched, `SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE component='catalog_search_rank' AND version=1),
+				EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid=to_regclass('catalog_search_frequency_fold') AND NOT tgisinternal)`).Scan(&ranked, &folds)
+			seen = seen || ranked && folds
+		}
+		folding <- seen
+	}()
 	store.RunDeferredPostgresIndexes(ctx, db, nil, quietLog())
+	stop()
+	if <-folding {
+		t.Error("writers folded the counters between two steps of the update")
+	}
 	if err := store.DrainOnlineWork(ctx, db); err != nil || left() {
 		t.Fatalf("the update is not through: %v", err)
 	}

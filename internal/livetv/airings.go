@@ -670,8 +670,8 @@ func retireProgrammesPostgres(ctx context.Context, tx *sql.Tx, cursor string) (s
 		return "0 0", false, nil
 	}
 	var began, turn, now int64
-	if _, err := fmt.Sscan(cursor, &began, &turn); err != nil {
-		return cursor, false, err
+	if n, _ := fmt.Sscan(cursor, &began, &turn); n < 2 {
+		began, turn = 0, 0 // a counter of an earlier build
 	}
 	var held bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM livetv_programmes),EXTRACT(EPOCH FROM clock_timestamp())::bigint`).Scan(&held, &now); err != nil {

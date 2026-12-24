@@ -67,6 +67,11 @@ func KeepSearchMerged(ctx context.Context, db *sql.DB, settled <-chan struct{}) 
 	if gate == nil {
 		return
 	}
+	// Its own channel, and not one of the gate's for good: a test that holds the time still
+	// has to see that nothing goes on here.
+	written := make(chan struct{}, 1)
+	gate.searchWritten.Store(&written)
+	defer gate.searchWritten.CompareAndSwap(&written, nil)
 	m := searchMerger{db: db}
 	m.report(ctx, m.look(ctx))
 	if settled != nil {
@@ -79,7 +84,7 @@ func KeepSearchMerged(ctx context.Context, db *sql.DB, settled <-chan struct{}) 
 	for ctx.Err() == nil {
 		m.report(ctx, m.mergeAll(ctx))
 		select {
-		case <-gate.searchWritten:
+		case <-written:
 		case <-ctx.Done():
 			return
 		}

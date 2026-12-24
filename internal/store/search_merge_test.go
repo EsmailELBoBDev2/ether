@@ -1,11 +1,14 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"math/rand"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
+	"time"
 )
 
 // searchMergeFixture is a database with one search table, whose pages are counted.
@@ -177,4 +180,28 @@ func TestSearchMarksAreMergedAway(t *testing.T) {
 	if got := f.found("title7"); got != 20 {
 		t.Errorf("%d rows found, want 20", got)
 	}
+}
+
+// A test that holds the time still ends although the merging runs in it.
+func TestSearchMergingRestsInHeldTime(t *testing.T) {
+	f := newSearchMergeFixture(t, "")
+	synctest.Test(t, func(t *testing.T) {
+		ctx, stop := context.WithCancel(t.Context())
+		ended := make(chan struct{})
+		go func() {
+			defer close(ended)
+			KeepSearchMerged(ctx, f.db, nil)
+		}()
+		synctest.Wait()
+		for range 6 {
+			f.save(20)
+		}
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		if pieces, due := f.pieces(); due {
+			t.Errorf("%d pieces are left a minute after the last save", pieces.most)
+		}
+		stop()
+		<-ended
+	})
 }

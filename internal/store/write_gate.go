@@ -116,9 +116,9 @@ type writeGate struct {
 	walHolding   atomic.Bool
 	walEvents    atomic.Int64
 	walKick      chan struct{}
-	// searchWritten tells the merging of search tables that a writer has finished
-	// (KeepSearchMerged).
-	searchWritten chan struct{}
+	// searchWritten tells the merging of search tables that a writer has finished. The
+	// merging sets it while it runs (KeepSearchMerged).
+	searchWritten atomic.Pointer[chan struct{}]
 	reclaiming    bool
 	// What a truncate would still have to write under the writer's turn
 	// (noteCheckpoint), guarded by mu: walCopied is how many frames of the WAL
@@ -308,7 +308,7 @@ func gateFor(dsn string) *writeGate {
 	g := gates[path]
 	if g == nil {
 		g = &writeGate{path: path, slot: make(chan struct{}, 1), longRead: make(chan struct{}, 1), bg: make(chan struct{}, backgroundWriters),
-			walKick: make(chan struct{}, 1), searchWritten: make(chan struct{}, 1)}
+			walKick: make(chan struct{}, 1)}
 		g.walBudget.Store(journalSizeLimit)
 		gates[path] = g
 	}
@@ -1007,9 +1007,11 @@ func (g *writeGate) releaseTurn(wake bool) {
 	if wake {
 		g.kickReclaim()
 	}
-	select {
-	case g.searchWritten <- struct{}{}:
-	default:
+	if written := g.searchWritten.Load(); written != nil {
+		select {
+		case *written <- struct{}{}:
+		default:
+		}
 	}
 	if started.IsZero() {
 		return

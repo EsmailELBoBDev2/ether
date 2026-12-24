@@ -40,6 +40,25 @@ const (
 
 var trailerFallbackHeights = []int{1080, 720, 480, 360}
 
+// youTubeClientArg is yt-dlp's --extractor-args value naming the owner's
+// YouTube player clients (Extras.YouTubeClients), or "" for yt-dlp's own
+// choice. Only plain client names pass, so the value cannot carry other
+// extractor arguments.
+func youTubeClientArg(names []string) string {
+	clients := make([]string, 0, len(names))
+	for _, name := range names {
+		name = strings.TrimSpace(name)
+		if name == "" || strings.Trim(name, "abcdefghijklmnopqrstuvwxyz0123456789_") != "" {
+			continue
+		}
+		clients = append(clients, name)
+	}
+	if len(clients) == 0 {
+		return ""
+	}
+	return "youtube:player_client=" + strings.Join(clients, ",")
+}
+
 // extraHeights is the download ladder under a cap: the cap first (the format
 // selector takes the tallest copy at or below it), then the smaller rungs.
 // No cap keeps the trailer ladder.
@@ -871,8 +890,8 @@ func (s *Service) downloadExtra(ctx context.Context, e Extra, stage string, limi
 		if proxy != nil {
 			args = append(args, "--proxy", proxy.String())
 		}
-		if len(s.youTubeClients) > 0 && e.Site == "YouTube" {
-			args = append(args, "--extractor-args", "youtube:player_client="+strings.Join(s.youTubeClients, ","))
+		if clients := youTubeClientArg(cfg.YouTubeClients); clients != "" && e.Site == "YouTube" {
+			args = append(args, "--extractor-args", clients)
 		}
 		args = append(args,
 			"--no-playlist", "--no-cache-dir", "--no-progress", "--no-warnings",

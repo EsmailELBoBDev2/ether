@@ -24,11 +24,6 @@ func SideClipConfig(c config.Extras) config.Extras {
 	return c
 }
 
-// SideClipYouTubeClients are the yt-dlp player clients side clips ask
-// YouTube with. YouTube's "confirm you're not a bot" check often stops the
-// default web client on shared and VPN addresses while these still answer.
-var SideClipYouTubeClients = []string{"tv_simply", "web_embedded", "mweb"}
-
 // SideClipHeights are the quality caps a viewer can pick; 0 keeps the
 // trailer ladder (up to 1080p). Each height is cached as its own file, and
 // a height YouTube lacks rounds down, never up.

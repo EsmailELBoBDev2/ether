@@ -519,6 +519,18 @@ export const entries: Record<string, Explain> = {
     avoidWhen: "You use yt-dlp.",
     suggestion: "Leave empty for yt-dlp.",
     default: "Empty (yt-dlp default).",
+    related: ["youtubeClients"],
+  },
+  youtubeClients: {
+    label: "YouTube clients",
+    aliases: ["yt-dlp", "player client", "not a bot", "sign in to confirm", "brain rot"],
+    config: "extras.youtubeClients",
+    summary: "Which YouTube apps yt-dlp asks as when it downloads trailers and Vela brain rot clips.",
+    tier: "expert",
+    what: "yt-dlp player clients, tried in order, when Ether downloads a YouTube trailer or a Vela brain rot clip. Each name is a yt-dlp client such as tv_simply, web_embedded or mweb.",
+    impact: "No cost. A name yt-dlp doesn't know is skipped.",
+    bestFor: "A server whose YouTube downloads fail with \"Sign in to confirm you're not a bot\".",
+    default: "Empty (yt-dlp's own choice).",
     related: ["resolverCommand"],
   },
   resolverTimeout: {

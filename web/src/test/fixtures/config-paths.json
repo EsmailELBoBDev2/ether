@@ -113,6 +113,7 @@
   "extras.enabled",
   "extras.prewarmBytes",
   "extras.resolverArgs",
+  "extras.youtubeClients",
   "extras.resolverCommand",
   "extras.resolverTimeout",
   "extras.themeMusic",

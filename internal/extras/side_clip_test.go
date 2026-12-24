@@ -53,6 +53,15 @@ func TestExtraHeightsRoundDownFromTheCap(t *testing.T) {
 	}
 }
 
+func TestYouTubeClientArgKeepsOnlyPlainClientNames(t *testing.T) {
+	if got := youTubeClientArg(nil); got != "" {
+		t.Fatalf("no clients = %q, want yt-dlp's own choice", got)
+	}
+	if got := youTubeClientArg([]string{" tv_simply", "web_embedded", "mweb;po_token=x", "", "TV"}); got != "youtube:player_client=tv_simply,web_embedded" {
+		t.Fatalf("youTubeClientArg = %q", got)
+	}
+}
+
 func TestSideClipWithoutACacheIsUnavailable(t *testing.T) {
 	s := New(Options{Config: func() config.Extras { return SideClipConfig(config.Extras{}) }})
 	defer s.Close()

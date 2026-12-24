@@ -349,7 +349,7 @@ func (g *Grants) resolve(ctx context.Context, surface, credential string) (*core
 		return nil, core.ErrUnauthorized
 	}
 	now := g.now().UnixMilli()
-	var stored string
+	var stored, client string
 	var id, lastUsed, expires int64
 	var owner int
 	// Expiry is checked in Go, not SQL: a queued sliding refresh that
@@ -357,7 +357,7 @@ func (g *Grants) resolve(ctx context.Context, surface, credential string) (*core
 	// the queue before the row: the drainer drops a touch only after its
 	// write commits, so a touch missing from the queue is in the row.
 	touch, pending := g.pendingTouch(grantTouchKey{hash: hash, surface: surface})
-	err := g.db.QueryRowContext(ctx, `SELECT g.hash,g.viewer_id,u.is_owner,g.last_used,g.expires FROM identity_grants g JOIN auth_users u ON u.id=g.viewer_id WHERE g.hash=? AND g.surface=? AND g.revoked=0 AND u.active=1 AND (u.origin<>'dlna_guest' OR g.surface='dlna')`, hash, surface).Scan(&stored, &id, &owner, &lastUsed, &expires)
+	err := g.db.QueryRowContext(ctx, `SELECT g.hash,g.viewer_id,u.is_owner,g.last_used,g.expires,g.client FROM identity_grants g JOIN auth_users u ON u.id=g.viewer_id WHERE g.hash=? AND g.surface=? AND g.revoked=0 AND u.active=1 AND (u.origin<>'dlna_guest' OR g.surface='dlna')`, hash, surface).Scan(&stored, &id, &owner, &lastUsed, &expires, &client)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, core.ErrUnauthorized
 	}
@@ -388,7 +388,9 @@ func (g *Grants) resolve(ctx context.Context, surface, credential string) (*core
 	copyViewer.IsOwner = owner == 1
 	viewer = &copyViewer
 	window := int64((30 * time.Second).Milliseconds())
-	if now-lastUsed >= window || expires < now+g.ttl.Milliseconds()-window {
+	// A viewer page session the owner opened keeps its fixed end.
+	fixed := surface == "viewer-portal" && client == OwnerViewClient
+	if !fixed && (now-lastUsed >= window || expires < now+g.ttl.Milliseconds()-window) {
 		// Sliding expiry is bookkeeping. Queue it for the coalescing
 		// drainer so a valid grant never waits on the SQLite writer (#648).
 		g.enqueueTouch(

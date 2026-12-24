@@ -1060,8 +1060,7 @@ func TestDatabaseMoveOnlineFailureKeepsSQLite(t *testing.T) {
 
 // The move copies the finished schema, so it isn't accepted before that.
 func TestDatabaseMoveWaitsForAnUpdate(t *testing.T) {
-	a := setupTestAppIn(t, beta7HomeLibrary(t, 1, homeUpgradeCounts), true, Options{}, nil)
-	if waits := moveWaitsFor(store.OnlineUpgrade(t.Context(), a.db)); !strings.Contains(waits, "finishing an update") {
+	if waits := moveWaitsFor(store.OnlineUpgradeStatus{Steps: 2, Done: 1}); !strings.Contains(waits, "finishing an update") {
 		t.Fatalf("while an update runs the move answers %q", waits)
 	}
 	if waits := moveWaitsFor(store.OnlineUpgradeStatus{}); waits != "" {

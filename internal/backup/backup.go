@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
+	"github.com/braedonsaunders/ether/internal/encguard"
 	"github.com/braedonsaunders/ether/internal/operatorpolicy"
 	"github.com/braedonsaunders/ether/internal/schedule"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -1505,7 +1506,7 @@ func (s *Service) runScheduled(ctx context.Context, now time.Time, r *retryState
 
 // FilesystemWarning detects the mount containing dataDir on Linux and macOS.
 func FilesystemWarning(ctx context.Context, dataDir string) string {
-	out, e := exec.CommandContext(ctx, "mount").Output()
+	out, e := encguard.Guard(exec.CommandContext(ctx, "mount")).Output()
 	if e != nil {
 		return ""
 	}

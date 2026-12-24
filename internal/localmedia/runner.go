@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/encguard"
 	"github.com/braedonsaunders/ether/internal/flight"
 	"github.com/braedonsaunders/ether/internal/localmedia/identify"
 	"github.com/braedonsaunders/ether/internal/localmedia/scan"
@@ -1905,7 +1906,7 @@ func boundedNFO(rootPath string, disk func(string) (string, bool)) func(string) 
 			return nil, err
 		}
 		defer func() { _ = root.Close() }()
-		f, err := root.Open(osRel)
+		f, err := encguard.KeepOpen(root.Open(osRel))
 		if err != nil {
 			return nil, err
 		}

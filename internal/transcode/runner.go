@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/encguard"
 	"github.com/braedonsaunders/ether/internal/hoststat"
 )
 
@@ -131,7 +132,8 @@ func (ExecRunner) Start(c Command) (Process, error) {
 			return nil, errSoftwareEncoderBusy
 		}
 	}
-	if err := cmd.Start(); err != nil {
+	wait, err := encguard.Start(context.Background(), cmd)
+	if err != nil {
 		control.Close()
 		lifetime.Close()
 		if releaseMemory != nil {
@@ -151,7 +153,7 @@ func (ExecRunner) Start(c Command) (Process, error) {
 		}
 	}()
 	go func() {
-		p.err = cmd.Wait()
+		p.state, p.err = wait()
 		if releaseMemory != nil {
 			releaseMemory()
 		}
@@ -200,6 +202,7 @@ type execProcess struct {
 	lifetime *os.File
 	pid      int
 	done     chan struct{}
+	state    *os.ProcessState // nil if the guardian could not end yet
 	err      error
 	stopOnce sync.Once
 	mu       sync.Mutex
@@ -219,7 +222,7 @@ func (p *execProcess) PID() int { return p.pid }
 func (p *execProcess) CPUTime() (user, system time.Duration) {
 	select {
 	case <-p.done:
-		if state := p.cmd.ProcessState; state != nil {
+		if state := p.state; state != nil {
 			return state.UserTime(), state.SystemTime()
 		}
 	default:

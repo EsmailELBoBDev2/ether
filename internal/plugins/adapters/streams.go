@@ -25,6 +25,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/debrid"
+	"github.com/braedonsaunders/ether/internal/encguard"
 	"github.com/braedonsaunders/ether/internal/plugins"
 	"github.com/braedonsaunders/ether/internal/stremio"
 )
@@ -896,7 +897,7 @@ func validateGrantedFile(ctx context.Context, pluginID, rawPath string, folders 
 				_ = rootFS.Close()
 				continue
 			}
-			f, err := rootFS.Open(rel)
+			f, err := encguard.KeepOpen(rootFS.Open(rel))
 			_ = rootFS.Close()
 			if err != nil {
 				continue
@@ -998,7 +999,7 @@ func (s *StreamSources) openGrantedLocalFile(ctx context.Context, pluginID, reso
 			if err != nil {
 				continue
 			}
-			f, err := fs.Open(rel)
+			f, err := encguard.KeepOpen(fs.Open(rel))
 			_ = fs.Close()
 			if err == nil {
 				return f, nil

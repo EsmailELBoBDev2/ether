@@ -1515,6 +1515,7 @@ func (a *App) Run(ctx context.Context) error {
 
 	background.run(ctx, "housekeeping", func(ctx context.Context) { a.housekeeping(ctx) })
 	background.run(ctx, "wal checkpoints", func(ctx context.Context) { a.checkpointWAL(ctx) })
+	background.run(ctx, "search tables", func(ctx context.Context) { store.KeepSearchMerged(ctx, a.db, a.settled) })
 	background.run(ctx, "size of an old database file", a.watchShrink)
 	if a.catalog != nil {
 		background.run(ctx, "catalog planner stats", a.whenSettled(a.catalog.RunPlannerStats))

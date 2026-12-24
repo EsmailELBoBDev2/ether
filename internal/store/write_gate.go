@@ -116,7 +116,10 @@ type writeGate struct {
 	walHolding   atomic.Bool
 	walEvents    atomic.Int64
 	walKick      chan struct{}
-	reclaiming   bool
+	// searchWritten tells the merging of search tables that a writer has finished
+	// (KeepSearchMerged).
+	searchWritten chan struct{}
+	reclaiming    bool
 	// walReporter hears of holds a reader keeps going (SetWALHoldReporter).
 	walReporter atomic.Pointer[func(WALHoldReport)]
 	// watching reports whether somebody is watching something (SetViewers).
@@ -286,7 +289,7 @@ func gateFor(dsn string) *writeGate {
 	g := gates[path]
 	if g == nil {
 		g = &writeGate{path: path, slot: make(chan struct{}, 1), longRead: make(chan struct{}, 1), bg: make(chan struct{}, backgroundWriters),
-			walKick: make(chan struct{}, 1)}
+			walKick: make(chan struct{}, 1), searchWritten: make(chan struct{}, 1)}
 		g.walBudget.Store(journalSizeLimit)
 		gates[path] = g
 	}
@@ -975,6 +978,10 @@ func (g *writeGate) releaseTurn(wake bool) {
 	}
 	if wake {
 		g.kickReclaim()
+	}
+	select {
+	case g.searchWritten <- struct{}{}:
+	default:
 	}
 	if started.IsZero() {
 		return

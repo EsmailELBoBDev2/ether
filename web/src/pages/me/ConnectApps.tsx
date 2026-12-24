@@ -184,6 +184,11 @@ function ConnectAppsSession({
     <section className="space-y-3">
       <div className="space-y-1">
         <h2 className="text-lg font-semibold">{t("Connect apps")}</h2>
+        <p className="text-sm text-fg-muted">
+          {t(
+            "Use your own username and password in Jellyfin and Emby, or create a connection: a separate password for one device that you can revoke under Devices.",
+          )}
+        </p>
       </div>
       <ul className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-surface">
         {visibleApps.map((id) => (
@@ -285,6 +290,11 @@ function ConnectAppsSession({
         {connection && (
           <div className="min-w-0 space-y-5">
             <p className="text-sm text-fg-muted">{t("This secret is shown only once.")}</p>
+            <p className="text-sm text-fg-muted">
+              {t(
+                "This password works only on the device you set up. Your own password keeps working.",
+              )}
+            </p>
             <ConnectionField label={t("Server URL")} value={connection.url} />
             {connection.username && (
               <ConnectionField label={t("Username")} value={connection.username} />

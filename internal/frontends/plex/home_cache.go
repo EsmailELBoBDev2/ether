@@ -127,18 +127,18 @@ type homeCache struct {
 	generation     uint64
 	queue          chan string
 	builds         map[string]*homeWork // for clients, by key
-	slots          chan struct{}
-	viewers        map[int64]int // builds that hold or wait for a slot
+	building       map[*homeWork]bool   // those that have a place
+	queued         map[*homeWork]bool   // those that wait for one
 	refreshRunning bool
 }
 
 func newHomeCache() *homeCache {
 	return &homeCache{
-		entries: make(map[string]*homeEntry),
-		queue:   make(chan string, homeRefreshQueue),
-		builds:  make(map[string]*homeWork),
-		slots:   make(chan struct{}, homeBuildSlots),
-		viewers: make(map[int64]int),
+		entries:  make(map[string]*homeEntry),
+		queue:    make(chan string, homeRefreshQueue),
+		builds:   make(map[string]*homeWork),
+		building: make(map[*homeWork]bool),
+		queued:   make(map[*homeWork]bool),
 	}
 }
 
@@ -648,6 +648,10 @@ func (s *Server) storeHome(ctx context.Context, e *homeEntry) bool {
 		// Compare build starts so a slow build cannot undo a newer publication.
 		if old.generation > e.generation || old.hard.recommendations > e.hard.recommendations {
 			return false
+		}
+		if e.partial && !old.partial && old.outcome == homeComplete && time.Since(old.builtAt) < homeMaxStale &&
+			old.hard.matches(e.hard, old.pluginItems) && responseexpiry.Valid(old.until, s.now()) {
+			return false // the whole screen is still right
 		}
 		c.bytes -= old.size
 		if e.flight != nil || old.hard.matches(e.hard, old.pluginItems) {

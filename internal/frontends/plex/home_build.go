@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
@@ -25,6 +26,12 @@ const (
 	homeBuildSlots = 3
 	// homeViewerBuilds is how many of them one viewer's apps may take.
 	homeViewerBuilds = 2
+	// homeBehindBuilds is how many builds may go on that nobody waits for. They
+	// use a place that people leave free, and give it back between two rows.
+	homeBehindBuilds = 1
+	// homeCutAfter is when a build that is not done answers with the rows it
+	// has, well before the app gives up. It then builds the whole screen.
+	homeCutAfter = 5 * time.Second
 	// homeBuildCeiling ends a build that can no longer be of use.
 	homeBuildCeiling = 5 * time.Minute
 	// homePatience is how long a request waits for a new screen while there is
@@ -103,10 +110,21 @@ func (s homeStamp) sameInputs(now homeStamp) bool {
 type homeWork struct {
 	hard    homeStamp
 	cancel  context.CancelFunc
+	viewer  int64
 	waiting int // guarded by homeCache.mu
-	done    chan struct{}
+	cutAt   time.Time
 
-	// Written before done closes.
+	// part is the first rows of a screen that takes long. It is written before
+	// parted closes, and never stored.
+	part   *homeResult
+	parted chan struct{}
+
+	homeResult // written before done closes
+	took       time.Duration
+	done       chan struct{}
+}
+
+type homeResult struct {
 	e          *homeEntry
 	b          homeBuild
 	err        error // the screen could not be built or encoded
@@ -115,7 +133,6 @@ type homeWork struct {
 	// once: a title changed somewhere while it was built for a viewer with
 	// limits. Those who already waited get it, and nobody after them.
 	once bool
-	took time.Duration
 	// submitRatings runs once, after the first response.
 	submitRatings func()
 }
@@ -142,16 +159,46 @@ func (s *Server) serveHomeBuild(w http.ResponseWriter, r *http.Request, shape ho
 		}
 		return err
 	}
-	var work *homeWork
+	serveLast := func() {
+		if last.partial {
+			writeHomePartialHeaders(w)
+		}
+		s.writeHomeEntry(w, r, last)
+	}
+	var work, outdated *homeWork // the first rows of outdated are not for this request
 	for {
 		work = s.homeWork(r, shape, rev, hard, soft)
 		if work == nil {
 			writeHTTPError(w, http.StatusServiceUnavailable) // closing
 			return
 		}
+		var part *homeResult
+		var waited bool // since before the first rows were ready
+		var soon <-chan time.Time
+		parted := work.parted
+		select {
+		case <-parted:
+			// The whole screen is on its way. Give it a moment.
+			timer := time.NewTimer(homeUnfinishedPatience)
+			defer timer.Stop()
+			parted, soon = nil, timer.C
+		default:
+		}
+		if work == outdated {
+			parted, soon = nil, nil
+		}
 		select {
 		case <-work.done:
 			s.leaveHomeWork(work)
+			if failed := errors.Join(work.err, work.b.err); failed != nil && homeRowUnread(errors.Join(work.b.err)) && work != outdated {
+				part = work.part // better than an error
+			}
+		case <-parted:
+			s.leaveHomeWork(work)
+			part, waited = work.part, true
+		case <-soon:
+			s.leaveHomeWork(work)
+			part = work.part
 		case <-patience:
 			patience = nil
 			s.leaveHomeWork(work)
@@ -163,14 +210,31 @@ func (s *Server) serveHomeBuild(w http.ResponseWriter, r *http.Request, shape ho
 			if _, ok := last.patience(ctx, hard); !ok {
 				continue
 			}
-			if last.partial {
-				writeHomePartialHeaders(w)
-			}
-			s.writeHomeEntry(w, r, last)
+			serveLast()
 			return
 		case <-ctx.Done():
 			s.leaveHomeWork(work)
 			return
+		}
+		if part != nil {
+			if err := restamp(); err != nil {
+				s.writeErr(w, r, err)
+				return
+			}
+			// A whole screen from before is better than a part of the new one.
+			if last != nil {
+				if _, ok := last.patience(ctx, hard); ok {
+					serveLast()
+					return
+				}
+			}
+			if of := part.e.hard; of.rights == hard.rights && (of.titles == hard.titles || waited) {
+				writeHomePartialHeaders(w)
+				s.writeHomeEntry(w, r, part.e)
+				return
+			}
+			outdated = work
+			continue
 		}
 		if !work.revoked {
 			if work.hard.sameInputs(hard) || work.took >= homePatience {
@@ -247,9 +311,16 @@ func (s *Server) homeWork(r *http.Request, shape homeShape, rev frontend.HomeRev
 			r = r.WithContext(context.WithValue(r.Context(), pluginHomeDeadlineKey{}, end.Add(-pluginShelfHomeWriteMargin)))
 		}
 	}
+	cutAt := time.Now().Add(homeCutAfter)
+	if end, ok := r.Context().Deadline(); ok {
+		if half := time.Now().Add(time.Until(end) / 2); half.Before(cutAt) {
+			cutAt = half
+		}
+	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), homeBuildCeiling)
 	ctx = perftrace.WithRequest(reqmemo.With(withRequest(ctx, &pr)), nil)
-	work := &homeWork{hard: hard, cancel: cancel, waiting: 1, done: make(chan struct{}), submitRatings: func() {}}
+	work := &homeWork{hard: hard, cancel: cancel, viewer: pr.User.ID, waiting: 1, cutAt: cutAt, parted: make(chan struct{}), done: make(chan struct{}),
+		homeResult: homeResult{submitRatings: func() {}}}
 	c.builds[shape.key] = work
 	c.generation++
 	tmpl, prc := detachedTemplate(r, &pr)
@@ -279,41 +350,100 @@ func (s *Server) leaveHomeWork(work *homeWork) {
 	c.mu.Unlock()
 }
 
-// enterHomeBuild waits for one of the viewer's places, so that the many shapes one
-// viewer's apps ask for leave room for others, and then for a slot.
-func (c *homeCache) enterHomeBuild(ctx context.Context, viewer int64) (leave func(), err error) {
-	drop := func() {
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		if c.viewers[viewer]--; c.viewers[viewer] == 0 {
-			delete(c.viewers, viewer)
-		}
-	}
+// enter waits for a place to build in. People come first: a build that nobody
+// waits for never keeps one of them waiting, and the apps of one viewer leave
+// room for everybody else.
+func (c *homeCache) enter(ctx context.Context, work *homeWork) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.queued[work] = true
+	defer delete(c.queued, work)
 	poll := time.NewTicker(20 * time.Millisecond)
 	defer poll.Stop()
-	for {
-		c.mu.Lock()
-		free := c.viewers[viewer] < homeViewerBuilds
-		if free {
-			c.viewers[viewer]++
-		}
+	for !c.mayEnterLocked(work) {
 		c.mu.Unlock()
-		if free {
-			break
-		}
 		select {
 		case <-poll.C:
 		case <-ctx.Done():
-			return nil, ctx.Err()
+		}
+		c.mu.Lock()
+		if err := ctx.Err(); err != nil {
+			return err
 		}
 	}
-	select {
-	case c.slots <- struct{}{}:
-		return func() { <-c.slots; drop() }, nil
-	case <-ctx.Done():
-		drop()
-		return nil, ctx.Err()
+	c.building[work] = true
+	return nil
+}
+
+func (c *homeCache) mayEnterLocked(work *homeWork) bool {
+	var people, own, behind int
+	for w := range c.building {
+		switch {
+		case w.waiting == 0:
+			behind++
+		case w.viewer == work.viewer:
+			own++
+			people++
+		default:
+			people++
+		}
 	}
+	if work.waiting > 0 {
+		return people < homeBuildSlots && own < homeViewerBuilds
+	}
+	for w := range c.queued {
+		if w.waiting > 0 {
+			return false
+		}
+	}
+	return people+behind < homeBuildSlots && behind < homeBehindBuilds
+}
+
+func (c *homeCache) leave(work *homeWork) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.building, work)
+}
+
+type homeStepsKey struct{}
+
+// homeSteps lets the build of a screen stop between two rows.
+type homeSteps struct {
+	c            *homeCache
+	work         *homeWork
+	started, end time.Time // no end: the whole screen
+	cut          atomic.Bool
+}
+
+// homeStep is called before each part of a screen that can be left out. A build
+// that nobody waits for lets people go first here. It returns false once the
+// screen has to be shown as it is.
+func homeStep(ctx context.Context) bool {
+	steps, ok := ctx.Value(homeStepsKey{}).(*homeSteps)
+	if !ok {
+		return true
+	}
+	steps.c.mu.Lock()
+	unwanted := steps.work.waiting == 0
+	steps.c.mu.Unlock()
+	if unwanted {
+		// The place and the viewer's admission both go back.
+		_ = frontend.DuringPublicationWait(ctx, func() error {
+			steps.c.leave(steps.work)
+			return steps.c.enter(ctx, steps.work)
+		})
+	}
+	if ctx.Err() != nil || !steps.end.IsZero() && !time.Now().Before(steps.end) {
+		steps.cut.Store(true)
+		return false
+	}
+	return true
+}
+
+// homeIsSlow reports a build that has used a good part of its time.
+func homeIsSlow(ctx context.Context) bool {
+	steps, ok := ctx.Value(homeStepsKey{}).(*homeSteps)
+	return ok && !steps.end.IsZero() && time.Since(steps.started) > steps.end.Sub(steps.started)/4
 }
 
 func (s *Server) runHomeWork(ctx context.Context, work *homeWork, entry homeEntry, rev frontend.HomeRevision) {
@@ -339,21 +469,45 @@ func (s *Server) runHomeWork(ctx context.Context, work *homeWork, entry homeEntr
 		s.log.Debug("Plex Home built", "route", entry.route, "took", work.took.Round(time.Millisecond), "waiting", waiting, "revoked", work.revoked, "err", errors.Join(work.err, work.b.err))
 	}()
 	pr := FromContext(ctx)
-	leave, err := c.enterHomeBuild(ctx, pr.User.ID)
-	if err != nil {
+	if err := c.enter(ctx, work); err != nil {
 		work.err = err
 		return
 	}
-	defer leave()
+	defer c.leave(work)
 	ctx, release, err := frontend.AdmitCatalogueViewer(ctx, pr.User.ID)
 	if err != nil {
 		work.err = err
 		return
 	}
 	defer release()
+	first := &homeSteps{c: c, work: work, started: started, end: work.cutAt}
+	result := s.homePass(context.WithValue(ctx, homeStepsKey{}, first), entry, rev)
+	if !first.cut.Load() || result.revoked || errors.Join(result.err, result.b.err) != nil {
+		work.homeResult = result
+		return
+	}
+	if len(result.b.mc.Hub) > 0 {
+		work.part = &result
+		close(work.parted)
+	}
+	s.log.Info("Plex Home takes long, the first rows were shown", "route", entry.route, "rows", len(result.b.mc.Hub), "took", time.Since(started).Round(time.Millisecond))
+	// Nothing the first rows left out may stay remembered as missing.
+	whole := *pr
+	whole.versionErr = nil
+	ctx = context.WithValue(reqmemo.With(withRequest(ctx, &whole)), homeRefreshKey{}, true)
+	work.homeResult = s.homePass(context.WithValue(ctx, homeStepsKey{}, &homeSteps{c: c, work: work}), entry, rev)
+}
+
+// homePass builds the screen once, and stores it if it is whole.
+func (s *Server) homePass(ctx context.Context, entry homeEntry, rev frontend.HomeRevision) (work homeResult) {
+	work.submitRatings = func() {}
+	pr := FromContext(ctx)
 	buildCtx, expiry, cacheable := s.getHost().TrackBrowseExpiry(withSectionHubGateRevision(ctx, rev))
 	r := entry.tmpl.WithContext(buildCtx)
 	b := s.buildHomeScreen(r, entry.build)
+	steps, _ := ctx.Value(homeStepsKey{}).(*homeSteps)
+	cut := steps != nil && steps.cut.Load()
+	b.partial = b.partial || cut
 	work.b, work.versionErr = b, pr.versionErr
 	if b.err != nil {
 		return
@@ -398,7 +552,7 @@ func (s *Server) runHomeWork(ctx context.Context, work *homeWork, entry homeEntr
 		work.revoked = true
 		return
 	}
-	if work.once {
+	if work.once || cut {
 		return
 	}
 	// Publish before the response can reach another device and before browse
@@ -413,6 +567,7 @@ func (s *Server) runHomeWork(ctx context.Context, work *homeWork, entry homeEntr
 	if submit {
 		work.submitRatings = sync.OnceFunc(b.submitPosterRatings)
 	}
+	return work
 }
 
 // dropForbiddenTitles takes the titles out of a finished screen that the viewer

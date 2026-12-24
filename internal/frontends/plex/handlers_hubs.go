@@ -1302,7 +1302,7 @@ func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
 	}
 	selection := selectHomeHubs(q)
 	selected := selection.identifiers
-	if source, ok := s.recommender().(collectionCardHubSource); ok {
+	if source, ok := s.recommender().(collectionCardHubSource); ok && homeStep(ctx) {
 		hubs = append(hubs, source.CollectionCardHubs(ctx, pr.User, hc, count)...)
 	}
 	excludeContinue := metadataOptionOn(q.Get("excludeContinueWatching"))
@@ -1316,8 +1316,10 @@ func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
 	includeContinue := (!excludeContinue || composed) && s.homeContinueEnabled(ctx, pr)
 	progress := s.homeProgressSpecs(ctx, pr, candidateSelection, includeContinue, count)
 	var discovery []frontend.Hub
-	for _, spec := range s.discoveryHubs(ctx, pr, count) {
-		discovery = append(discovery, spec.Hub)
+	if homeStep(ctx) {
+		for _, spec := range s.discoveryHubs(ctx, pr, count) {
+			discovery = append(discovery, spec.Hub)
+		}
 	}
 
 	var candidates []frontend.Title
@@ -1339,21 +1341,29 @@ func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
 		}
 	}
 	ctx = s.preloadHomeRowFacts(ctx, pr, candidates)
-	pages := make([]hubRender, 0, len(progress)+len(specs))
+	pages := make([]hubRender, len(progress)+len(specs))
+	places := make([]homePagePlace, 0, len(pages))
 	ids := make([]string, 0, len(specs))
 	vis := s.visibilityCtx(ctx)
-	for _, spec := range progress {
-		pages = append(pages, s.prepareHomeHub(ctx, pr, spec, hubCtx{}, vis))
+	for range progress {
+		places = append(places, homePagePlace{"home.continue", -1})
 	}
-	for _, spec := range specs {
+	for i, spec := range specs {
+		places = append(places, homePagePlace{strconv.Itoa(i), i})
+		ids = append(ids, spec.ID)
+	}
+	prepare := func(i int) hubRender {
+		if i < len(progress) {
+			return s.prepareHomeHub(ctx, pr, progress[i], hubCtx{}, vis)
+		}
+		spec := specs[i-len(progress)]
 		// Retain collection membership for continuation and render the
 		// candidate window that Home or the Designer needs.
 		window := hubCtx{}
 		if spec.Key != 0 {
 			window.visible = candidateCount
 		}
-		pages = append(pages, s.prepareHomeHub(ctx, pr, spec, window, vis))
-		ids = append(ids, spec.ID)
+		return s.prepareHomeHub(ctx, pr, spec, window, vis)
 	}
 	perftrace.CataloguePhase(ctx, "home_render")
 	var playlist model.Hub
@@ -1442,11 +1452,15 @@ func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
 		})
 		return homeBuild{mc: &mc, served: served, outcome: outcome}
 	}
-	paintedRows := s.paintHomePages(ctx, pr, pages)
-	playlist, _, hasPlaylist = s.playlistsHubProjection(ctx, pr, count)
-	var err error
-	if live, err = s.liveHomeRows(r.WithContext(ctx), count); err != nil {
-		return homeBuild{mc: mc, err: err}
+	paintedRows := s.paintHomeRows(ctx, pr, pages, homeRowGroups(places), prepare)
+	if homeStep(ctx) {
+		playlist, _, hasPlaylist = s.playlistsHubProjection(ctx, pr, count)
+	}
+	if homeStep(ctx) {
+		var err error
+		if live, err = s.liveHomeRows(r.WithContext(ctx), count); err != nil {
+			return homeBuild{mc: mc, err: err}
+		}
 	}
 	return assemble(paintedRows)
 }

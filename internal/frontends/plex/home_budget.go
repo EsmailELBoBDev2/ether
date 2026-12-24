@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"runtime/debug"
+	"slices"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
@@ -159,4 +160,72 @@ func homeRowLeftOut(ctx context.Context, keep time.Duration) {
 		until = time.Now().Add(keep)
 	}
 	responseexpiry.Note(ctx, until)
+}
+
+const (
+	// homePagesAtOnce is how many rows are prepared and painted together. They
+	// share their reads.
+	homePagesAtOnce = 24
+	// homeRowsAlways is how many rows even the slowest screen shows.
+	homeRowsAlways = 6
+)
+
+// paintHomeRows prepares and paints the rows of a screen in the given order. The
+// pages of one group are the pieces of one row. When the time is up, the rows
+// that are not done stay empty.
+func (s *Server) paintHomeRows(ctx context.Context, pr *Request, pages []hubRender, groups [][]int, prepare func(int) hubRender) []model.Hub {
+	rows := make([]model.Hub, len(pages))
+	for next := 0; next < len(groups); {
+		var chunk []hubRender
+		var at []int
+		for first := next; next < len(groups) && len(at) < homePagesAtOnce; next++ {
+			if next >= homeRowsAlways && !homeStep(ctx) {
+				groups = groups[:next]
+				break
+			}
+			if next-first >= homeRowsAlways && homeIsSlow(ctx) {
+				break // paint what there is before the time is up
+			}
+			for _, i := range groups[next] {
+				if pages[i].paint == nil {
+					pages[i] = prepare(i)
+				}
+				chunk, at = append(chunk, pages[i]), append(at, i)
+			}
+		}
+		for n, row := range s.paintHomePages(ctx, pr, chunk) {
+			rows[at[n]], pages[at[n]] = row, chunk[n]
+		}
+	}
+	return rows
+}
+
+// homePagePlace says where on the screen a page belongs: its row, and the place
+// of that row in its library's list. Each library brings a piece of the same row.
+type homePagePlace struct {
+	row  string
+	rank int
+}
+
+// homeRowGroups orders the pages of all libraries row by row, the first rows
+// first, with the pieces of a row together.
+func homeRowGroups(places []homePagePlace) [][]int {
+	rank := map[string]int{}
+	pieces := map[string][]int{}
+	var order []string
+	for i, place := range places {
+		if old, ok := rank[place.row]; !ok {
+			order = append(order, place.row)
+			rank[place.row] = place.rank
+		} else {
+			rank[place.row] = min(old, place.rank)
+		}
+		pieces[place.row] = append(pieces[place.row], i)
+	}
+	slices.SortStableFunc(order, func(a, b string) int { return rank[a] - rank[b] })
+	groups := make([][]int, len(order))
+	for i, row := range order {
+		groups[i] = pieces[row]
+	}
+	return groups
 }

@@ -71,3 +71,48 @@ func TestOwnFileIsWarmedFromOnePlace(t *testing.T) {
 		}
 	}
 }
+
+// After a jump the encoder reads the header, the index and the film from there
+// on by itself, one after the other. Nothing reads beside it: what was read ahead
+// from the beginning stops, and nothing is read ahead at the new place.
+func TestNothingReadsAnOwnFileBesideTheEncoderAfterAJump(t *testing.T) {
+	rel := mkv("local:own", 200<<20, 100*time.Second)
+	h := newHarness(t, []*fakeRelease{rel}, []string{rel.ID})
+	ps := h.prepare(owner, movieKey, rel.ID)
+	g := h.m.lookup(ps.ID).current()
+	<-g.indexReady
+	src := &oneplaceSource{fakeSource: h.engine.sources[len(h.engine.sources)-1], hold: make(chan struct{})}
+	g.src = src
+
+	h.m.warmGenerationOpening(g)
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(time.Millisecond) {
+		src.mu.Lock()
+		reading := src.inFlight
+		src.mu.Unlock()
+		if reading > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the beginning is not read ahead")
+		}
+	}
+	h.m.WarmInput(h.m.urlFor(g), 60*time.Second, 70*time.Second)
+	close(src.hold)
+	warm := &g.sess.warm
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(time.Millisecond) {
+		warm.mu.Lock()
+		active := warm.active
+		warm.mu.Unlock()
+		if !active {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("reading ahead goes on")
+		}
+	}
+	src.mu.Lock()
+	defer src.mu.Unlock()
+	if src.jumps > 0 || src.end > warmOwnFilePiece {
+		t.Fatalf("%d jumps, read up to %d; want the piece that was under way", src.jumps, src.end)
+	}
+}

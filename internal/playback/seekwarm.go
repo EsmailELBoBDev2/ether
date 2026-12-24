@@ -215,6 +215,18 @@ func (m *Manager) WarmInput(inputURL string, from, to time.Duration) {
 	if g == nil || to <= from {
 		return
 	}
+	if from > 0 && g.ownFile() {
+		// An encoder that starts here reads the header, the index and then the
+		// film from here on, one after the other. Reading ahead beside it would
+		// make a mount like rclone go back and forth (warmOwnFilePiece).
+		w := &g.sess.warm
+		w.mu.Lock()
+		if w.gen == g && w.cancel != nil {
+			w.cancel()
+		}
+		w.mu.Unlock()
+		return
+	}
 	lo, hi := g.warmSpan(from, to)
 	if from == 0 {
 		lo = 0 // include the container header and initial stream analysis

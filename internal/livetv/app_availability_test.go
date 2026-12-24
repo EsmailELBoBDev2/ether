@@ -106,6 +106,58 @@ func TestPlexHomeUsesAvailabilityPublishedDuringBuild(t *testing.T) {
 	})
 }
 
+// A Home prepared ahead has its channels at the first look, also when a guide was
+// still warming at the first check.
+func TestPreparedHomeHasItsChannelsAtOnce(t *testing.T) {
+	now := time.Date(2026, 2, 19, 12, 0, 0, 0, time.UTC)
+	s := testService(t, Options{Now: func() time.Time { return now }})
+	channel, err := s.SaveChannel(t.Context(), Channel{ID: "news", Name: "News", Number: "1", Kind: "iptv", Enabled: true,
+		GuideID: "news-guide", GuideSourceID: "guide", StreamURL: "https://example.invalid/news"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	insertRatedCatchUpProgramme(t, s, channel, "Current news", "PG", now.Add(-time.Hour), 2*time.Hour)
+	ctx := core.WithLiveApp(t.Context(), "plex")
+	look := func(viewer *core.User) (ready, pending bool) {
+		value, err := s.homeAvailability(core.WithHomeWorkPending(reqmemo.With(ctx), func() { pending = true }), viewer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return value.homeReady, pending
+	}
+	owner, friend, warming := &core.User{ID: 7, IsOwner: true}, &core.User{ID: 8}, &core.User{ID: 9}
+	if err := s.PrepareHome(ctx, owner); err != nil {
+		t.Fatal(err)
+	}
+	if ready, pending := look(owner); !ready || pending {
+		t.Errorf("prepared: ready %t, pending %t", ready, pending)
+	}
+	if ready, pending := look(friend); ready || !pending {
+		t.Errorf("not prepared: ready %t, pending %t", ready, pending)
+	}
+	// The first check met a guide that was not ready.
+	if err := s.WaitForAppAvailability(ctx, warming); err != nil {
+		t.Fatal(err)
+	}
+	c := &s.appAvailability
+	c.mu.Lock()
+	entry := c.entries[availabilityAudience(ctx, warming)]
+	entry.availability.homeReady, entry.guideWait, entry.guideSeen = false, true, c.guidesWarmed.Load()
+	c.mu.Unlock()
+	time.AfterFunc(10*time.Millisecond, s.noteGuideWarmed)
+	if err := s.PrepareHome(ctx, warming); err != nil {
+		t.Fatal(err)
+	}
+	if ready, _ := look(warming); !ready {
+		t.Error("still without channels after the guide was ready")
+	}
+	short, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := s.PrepareHome(short, &core.User{ID: 10}); err == nil {
+		t.Error("a stop did not end it")
+	}
+}
+
 func TestAppAvailabilityOffersLiveTVUntilViewerCheckCompletes(t *testing.T) {
 	s := testService(t, Options{})
 	ctx := core.WithLiveApp(t.Context(), "vela")

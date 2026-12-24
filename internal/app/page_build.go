@@ -3,6 +3,8 @@ package app
 import (
 	"context"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/core"
 )
 
 // beginPageBuild counts a page that Ether is building as a waiting client: the
@@ -66,4 +68,39 @@ func awaitIdle(ctx context.Context, busy func() bool) error {
 		}
 	}
 	return ctx.Err()
+}
+
+// prepareLiveHomes works out the live rows of the viewers seen last, for the apps
+// that ask for a whole Home at once. They are kept in memory only, so the first
+// Home after every start came without them.
+func (a *App) prepareLiveHomes(ctx context.Context) {
+	if a.livetv == nil || a.users == nil || smallCatalogueHost() || !a.listening.wait(ctx) {
+		return
+	}
+	cfg := a.cfg.Read()
+	if !cfg.LiveTV.AppsOffered() || !a.livetv.Enabled() {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, aheadLimit)
+	defer cancel()
+	start := time.Now()
+	viewers := a.users.RecentViewers(start.Add(-aheadSeen), aheadViewers)
+	for _, app := range []string{"plex", "vela", "jellyfin", "emby"} {
+		if !cfg.Frontends[app].Enabled {
+			continue
+		}
+		for _, id := range viewers {
+			viewer, err := a.users.PolicyUser(ctx, id)
+			if err == nil {
+				err = a.livetv.PrepareHome(core.WithLiveApp(ctx, app), viewer)
+			}
+			if ctx.Err() != nil {
+				return
+			}
+			if err != nil {
+				a.log.Debug("prepare live rows ahead", "app", app, "viewer", id, "err", err)
+			}
+		}
+	}
+	a.log.Debug("live rows prepared ahead", "viewers", len(viewers), "took", time.Since(start).Round(time.Millisecond))
 }

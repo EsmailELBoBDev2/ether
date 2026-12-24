@@ -195,6 +195,29 @@ func (s *Service) WaitForAppAvailability(ctx context.Context, u *core.User) erro
 	}
 }
 
+// homePrepareRetry is how often PrepareHome looks whether a guide that was still
+// warming is ready.
+const homePrepareRetry = time.Second
+
+// PrepareHome works out which channels u gets on the Home of the app of ctx, so
+// that the first page after a start finds them: it does not wait for them, and
+// the app shows it without its live rows until Home is opened again.
+func (s *Service) PrepareHome(ctx context.Context, u *core.User) error {
+	for {
+		if err := s.WaitForAppAvailability(ctx, u); err != nil {
+			return err
+		}
+		if value, err := s.cachedAppAvailability(reqmemo.Detach(ctx), u); err != nil || !value.visible || value.homeReady {
+			return err
+		}
+		select {
+		case <-time.After(homePrepareRetry):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
 func (s *Service) readAppAvailability(ctx context.Context, u *core.User, key appAudience) (appAvailability, *appAvailabilityCheck, error) {
 	inputs, err := s.appAvailabilityInputs(ctx)
 	if !inputs.available {

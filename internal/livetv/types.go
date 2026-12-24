@@ -3,6 +3,7 @@
 package livetv
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"log/slog"
@@ -267,11 +268,21 @@ type Channel struct {
 	// across refreshes.
 	ProviderLogo string `json:"providerLogo,omitempty"`
 
+	// ProviderName is the source's name for a channel the owner renamed, and
+	// empty for every other one: those follow the source. The owner API fills
+	// it in for every imported channel.
+	ProviderName string `json:"providerName,omitempty"`
+
 	archiveTimezone string // provider timezone for archive URL construction
 
 	// adult is the provider's own adult flag (Xtream is_adult); import only.
 	adult bool
 }
+
+// sourceName is the name the source gives the channel. Feeds are recognized
+// and compared by it, whatever the owner calls the channel.
+func (c Channel) sourceName() string { return cmp.Or(c.ProviderName, c.Name) }
+
 type Source struct {
 	PlaybackMode    PlaybackMode `json:"playbackMode,omitempty"` // empty uses Automatic
 	ArchiveTimezone string       `json:"archiveTimezone,omitempty"`

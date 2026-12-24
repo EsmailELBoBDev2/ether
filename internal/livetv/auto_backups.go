@@ -573,7 +573,7 @@ func channelResolutionStep(s *Service, c Channel, src StreamSource) (step int, k
 	if h := s.cachedStreamHeight(src.URL, src.Headers); h > 0 {
 		return heightToStep(h), true
 	}
-	tier, _ := streamQualityTier(c.Name, c.TvgName, c.Group, src.Name)
+	tier, _ := streamQualityTier(c.sourceName(), c.TvgName, c.Group, src.Name)
 	switch tier {
 	case qualityTier4K:
 		return 6, true
@@ -977,7 +977,7 @@ func (s *Service) reconcileAutoBackups(cs []Channel, srcs []Source, schedules ma
 			}
 			continue
 		}
-		folded := foldDuplicateChannelName(c.Name)
+		folded := foldDuplicateChannelName(c.sourceName())
 		if folded == "" {
 			pruneAutoSourcesFromChannel(c)
 			continue
@@ -1197,7 +1197,7 @@ func (s *Service) planAutoBackups(ctx context.Context, read queryer, all []Chann
 		if c.Kind != "iptv" || !c.Enabled || c.MergedInto != "" || hasInputMergeRules(c) || disabledSources[c.SourceID] {
 			continue
 		}
-		if folded := foldDuplicateChannelName(c.Name); folded != "" {
+		if folded := foldDuplicateChannelName(c.sourceName()); folded != "" {
 			buckets[folded] = append(buckets[folded], c)
 		}
 	}

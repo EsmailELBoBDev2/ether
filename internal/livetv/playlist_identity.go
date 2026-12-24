@@ -30,12 +30,12 @@ func playlistIdentityOf(c Channel) *playlistIdentity {
 	if c.StreamURL != "" {
 		identity.Endpoint = stableID(identity.Family, c.StreamURL)
 	}
-	identity.Label = stableID(identity.Family, c.Name, c.TvgName, normGroup(c.Group))
+	identity.Label = stableID(identity.Family, c.sourceName(), c.TvgName, normGroup(c.Group))
 	input, _ := json.Marshal(struct {
 		Headers map[string]string
 		Archive *ChannelArchive
 	}{headers, c.Archive})
-	identity.Record = stableID(identity.Family, c.StreamURL, c.Name, c.TvgName, c.Group, c.ProviderNumber, c.Logo, string(input))
+	identity.Record = stableID(identity.Family, c.StreamURL, c.sourceName(), c.TvgName, c.Group, c.ProviderNumber, c.Logo, string(input))
 	return identity
 }
 

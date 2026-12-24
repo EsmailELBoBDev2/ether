@@ -723,7 +723,7 @@ func guideIDRegion(id string) string {
 // tvg-name prefix/trailing label first, then its group-title, then its
 // current guide id's suffix.
 func channelRegion(c Channel) string {
-	for _, name := range []string{c.Name, c.TvgName} {
+	for _, name := range []string{c.Name, c.TvgName, c.ProviderName} {
 		if region, _ := guideNameRegion(name); region != "" {
 			return region
 		}
@@ -870,7 +870,7 @@ func (s *Service) MatchGuides(ctx context.Context, req GuideMatchRequest) (Guide
 			continue
 		}
 		seen := map[string]bool{}
-		for _, n := range []string{c.TvgName, c.Name} {
+		for _, n := range []string{c.TvgName, c.Name, c.ProviderName} {
 			k := normalizeGuideName(n)
 			if k == "" || seen[k] {
 				continue
@@ -1079,11 +1079,11 @@ func (s *Service) MatchGuides(ctx context.Context, req GuideMatchRequest) (Guide
 }
 
 // channelGuideNames lists the normalized labels a playlist channel can match,
-// provider tvg-name first, then its display name.
+// provider tvg-name first, then its display name and the one the owner replaced.
 func channelGuideNames(c Channel) []string {
 	out := make([]string, 0, 2)
 	seen := map[string]bool{}
-	for _, n := range []string{c.TvgName, c.Name} {
+	for _, n := range []string{c.TvgName, c.Name, c.ProviderName} {
 		k := normalizeGuideName(n)
 		if k == "" || seen[k] {
 			continue

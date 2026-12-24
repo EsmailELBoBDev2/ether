@@ -565,7 +565,7 @@ export default function LiveTV() {
     try {
       const stored =
         "items" in c && c.items !== undefined ? (c as Channel) : await tv.channel(c.id);
-      const saved = await tv.saveChannel({ ...stored, ...c } as Channel);
+      const saved = await tv.saveChannel({ ...stored, ...c, name: stored.name } as Channel);
       setAllChannels((prev) =>
         prev ? prev.map((row) => (row.id === saved.id ? { ...row, ...saved } : row)) : prev,
       );

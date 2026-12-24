@@ -3598,6 +3598,11 @@ func (s *Service) prepareImportedChannels(src Source, fetched Fetched, cs []Chan
 				c.Group, c.CustomGroup = previous.Group, previous.CustomGroup
 				c.PlaylistIdentity = previous.PlaylistIdentity
 			}
+			if fetched.cachedLineup {
+				c.Name, c.ProviderName = previous.Name, previous.ProviderName
+			} else if previous.ProviderName != "" {
+				c.Name, c.ProviderName = previous.Name, c.Name
+			}
 			c.Enabled = previous.Enabled
 			c.HiddenApps = previous.HiddenApps
 			c.ShownApps = previous.ShownApps
@@ -3826,7 +3831,7 @@ func nameCandidates(cs []Channel, channels map[string]Channel, names map[string]
 			continue
 		}
 		seen := map[string]bool{}
-		for _, n := range []string{c.TvgName, c.Name} {
+		for _, n := range []string{c.TvgName, c.Name, c.ProviderName} {
 			k := normalizeGuideName(n)
 			if k == "" || seen[k] {
 				continue

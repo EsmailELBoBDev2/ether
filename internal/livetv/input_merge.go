@@ -403,7 +403,7 @@ func planChannelMerge(target *Channel, donors []Channel, rule *compiledOwnerGrou
 		primary := src.ID == stableID(target.ID, "playlist") || src.ID == stableID(target.ID, "primary")
 		names := []string{src.Name}
 		if primary {
-			names = append(names, target.TvgName, target.Name)
+			names = append(names, target.TvgName, target.sourceName())
 		}
 		plan.candidates = append(plan.candidates, rank(src, target, "", primary, true, names...))
 	}
@@ -435,7 +435,7 @@ func planChannelMerge(target *Channel, donors []Channel, rule *compiledOwnerGrou
 			}
 			usedIDs[id] = true
 			input, saved := syncMergedDonorInput(*donor, src, id, previous)
-			plan.candidates = append(plan.candidates, rank(input, donor, src.ID, false, saved, src.Name, donor.Name, donor.TvgName))
+			plan.candidates = append(plan.candidates, rank(input, donor, src.ID, false, saved, src.Name, donor.sourceName(), donor.TvgName))
 		}
 		if matched {
 			plan.matchCount++
@@ -813,6 +813,8 @@ func (s *Service) saveChannelWithMerges(ctx context.Context, c *Channel, revisio
 
 	c.Archive = nil
 	c.ImportedInputs = nil
+	shown := strings.TrimSpace(c.ProviderName)
+	c.ProviderName = ""
 	numberEdited := false
 	if old.ID != "" && c.Kind == "iptv" && (c.SourceID == "" || c.SourceID == old.SourceID) {
 		if old.ProviderNumber != "" && old.Number == old.ProviderNumber && c.Number == c.ProviderNumber {
@@ -825,6 +827,15 @@ func (s *Service) saveChannelWithMerges(ctx context.Context, c *Channel, revisio
 		c.Archive = old.Archive
 		c.ProviderAdult = old.ProviderAdult
 		if old.SourceID != "" {
+			switch source := old.sourceName(); {
+			case c.Name == strings.TrimSpace(old.Name):
+				c.ProviderName = old.ProviderName
+			case c.Name == shown && old.ProviderName == "":
+				// The source renamed the channel after this copy was read.
+				c.Name = old.Name
+			case c.Name != shown && c.Name != strings.TrimSpace(source):
+				c.ProviderName = source
+			}
 			rememberPlaylistHeaderEdits(c.StreamSources, old.StreamSources, stableID(c.ID, "playlist"))
 			if !old.CustomLogo && old.Logo == old.ProviderLogo && !c.CustomLogo && c.ProviderLogo != "" && c.Logo == c.ProviderLogo {
 				c.Logo = old.Logo

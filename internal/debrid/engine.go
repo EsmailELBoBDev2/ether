@@ -1981,7 +1981,7 @@ func (f *remoteFile) block(ctx context.Context, idx int64, mode fetchMode, runBl
 		deadline = time.Now().Add(readAtDefaultBudget)
 	}
 	var prefix []byte
-	lanesFailed, told := 0, false
+	lanesFailed, told, askedItself := 0, false, false
 	for attempt := 0; attempt < 3; {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -2168,6 +2168,10 @@ func (f *remoteFile) block(ctx context.Context, idx int64, mode fetchMode, runBl
 		if fl.unattended && !core.IsUnattendedMedia(ctx) &&
 			(errors.Is(fl.err, ErrRateLimited) || errors.Is(fl.err, core.ErrDebridThrottled)) {
 			continue // the throttled flight retired before publishing its error
+		}
+		if !askedItself && mayAskItself(ctx, mode, fl.err) {
+			askedItself = true
+			continue
 		}
 		if fl.moved && (mode != fetchPrefetch || !core.HasWarmReadWindow(ctx)) {
 			// Whoever waits for a block that comes another way asks again. Only

@@ -37,6 +37,7 @@ type torBoxHostThrottle struct {
 	origin  string
 	until   time.Time
 	assumed bool
+	viewer  bool // told to a viewer's read, which may ask sooner than others
 }
 
 func (e *torBoxHostThrottle) Error() string {
@@ -108,7 +109,7 @@ func (h *torBoxMediaHost) readers(now time.Time) string {
 // whether an assumed one is over, the others wait for its answer.
 func (h *torBoxMediaHost) refuses(req *http.Request, now time.Time) bool {
 	return now.Before(h.pausedUntil) &&
-		(h.retryAt.IsZero() || now.Before(h.retryAt) && h.trial == nil || !torBoxPlayback(req))
+		(h.retryAt.IsZero() || now.Before(h.retryAt) && h.trial == nil || !torBoxPlayback(req.Context()))
 }
 
 // awaitsTrial reports that another read is asking for req too.
@@ -120,10 +121,18 @@ func (h *torBoxMediaHost) awaitsTrial(req *http.Request, now time.Time) bool {
 // assumed pause is the next trial and not the end of the lockout.
 func (h *torBoxMediaHost) throttle(req *http.Request, origin string) *torBoxHostThrottle {
 	e := &torBoxHostThrottle{origin: origin, until: h.pausedUntil, assumed: !h.retryAt.IsZero()}
-	if e.assumed && torBoxPlayback(req) {
-		e.until = h.retryAt
+	if e.assumed && torBoxPlayback(req.Context()) {
+		e.until, e.viewer = h.retryAt, true
 	}
 	return e
+}
+
+// mayAskItself reports a viewer's read that shared the request of work nobody
+// waits for and got its refusal. During an assumed pause it may ask sooner.
+func mayAskItself(ctx context.Context, mode fetchMode, err error) bool {
+	var refused *torBoxHostThrottle
+	return errors.As(err, &refused) && refused.assumed && !refused.viewer &&
+		torBoxPlayback(context.WithValue(ctx, fetchModeKey{}, mode))
 }
 
 func (h *torBoxMediaHost) signal() {
@@ -131,8 +140,7 @@ func (h *torBoxMediaHost) signal() {
 	h.changed = make(chan struct{})
 }
 
-func torBoxPlayback(req *http.Request) bool {
-	ctx := req.Context()
+func torBoxPlayback(ctx context.Context) bool {
 	// Discovery probes recover a route for an active stream. Give them the
 	// same place in the host queue as playback, while keeping the request gap.
 	if ctx.Value(hedgeDialKey{}) != nil || ctx.Value(speedDialKey{}) != nil {
@@ -196,7 +204,7 @@ func (b *torBoxMediaBudget) admit(req *http.Request, host, origin string, now fu
 				first = nil
 			}
 			for _, waiter := range h.waiters {
-				if first != nil && torBoxPlayback(waiter) {
+				if first != nil && torBoxPlayback(waiter.Context()) {
 					first = waiter
 					break
 				}

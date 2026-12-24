@@ -6,7 +6,9 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -269,5 +271,87 @@ func TestTorBoxRefusalNamesReaders(t *testing.T) {
 	}
 	if u, _ := url.Parse(p.URL); strings.Contains(line, u.Path) || strings.Contains(line, u.Hostname()) {
 		t.Errorf("the log has the link or the server: %s", line)
+	}
+}
+
+// A Play begins with two reads of the same place: the check of the copy and work
+// ahead, which may not ask during an assumed pause. Whichever comes first, the
+// check asks, and the film plays.
+func TestPressedReadAsksAfterSharedRefusal(t *testing.T) {
+	for _, first := range []string{"the work ahead", "the check"} {
+		t.Run(first+" first", func(t *testing.T) {
+			clock := newClock()
+			h := newHarnessWithClock(t, 4<<20, clock.now, "torbox")
+			h.cacheEverywhere(testHash)
+			rel := torrentRelease("rel-shared")
+			raw, err := h.svc.Acquire(t.Context(), rel)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var requests atomic.Int64
+			client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				requests.Add(1)
+				return http.DefaultTransport.RoundTrip(req)
+			})}
+			eng := newFixtureEngine(h.svc, EngineOptions{HTTPClient: client, Inner: &fakeInner{}, Cache: newMemCache(), Now: clock.now, HedgeDelay: -1, BlockSize: testBlock, Logger: h.svc.log})
+			defer eng.Close()
+			src, err := eng.Open(t.Context(), rel.ID, raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer src.Close()
+			f := src.(*httpSource).f
+			p, _ := f.payload()
+			u, _ := url.Parse(p.URL)
+			b := &eng.torBoxMedia
+			b.mu.Lock() // no read is refused or sent before both are there
+			b.hosts = map[string]*torBoxMediaHost{torBoxMediaHostKey(u): {
+				pausedUntil: clock.now().Add(time.Hour), retryAt: clock.now().Add(-time.Second), changed: make(chan struct{})}}
+
+			pressed := core.WithPlaybackProbe(core.WithExplicitPlay(t.Context()))
+			joined := func() bool {
+				f.bmu.Lock()
+				defer f.bmu.Unlock()
+				fl := f.flights[0]
+				return fl != nil && fl.transfer.Watched()
+			}
+			wait := func(ready func() bool) {
+				for !ready() {
+					runtime.Gosched()
+				}
+			}
+			ahead, check := make(chan struct{}), make(chan error, 1)
+			readAhead := func() {
+				defer close(ahead)
+				_, _ = src.(core.PrefetchReaderAt).ReadAtPrefetchContext(core.WithReadOrigin(pressed, "playback.index", "test"), make([]byte, 100), 0)
+			}
+			readCheck := func() {
+				ctx := core.WithSourceProgress(pressed, &core.SourceProgress{Received: func(int) {}})
+				_, err := src.(core.MetadataReaderAt).ReadMetadataAtContext(ctx, make([]byte, 100), 0)
+				check <- err
+			}
+			if first == "the check" {
+				go readCheck()
+				wait(joined)
+				go readAhead()
+			} else {
+				go readAhead()
+				wait(func() bool {
+					f.bmu.Lock()
+					defer f.bmu.Unlock()
+					return f.flights[0] != nil
+				})
+				go readCheck()
+				wait(joined)
+			}
+			b.mu.Unlock()
+			if err := <-check; err != nil {
+				t.Errorf("the check of a pressed Play: %v", err)
+			}
+			<-ahead
+			if n := requests.Load(); n != 1 {
+				t.Errorf("%d requests, want 1", n)
+			}
+		})
 	}
 }

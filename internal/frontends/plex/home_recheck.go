@@ -48,6 +48,15 @@ type homeAiring struct {
 	channel    string
 	start, end int64
 	card       string // its rating key
+	row        string // the row it is on
+}
+
+// rowsOver returns whether a Live TV row has nothing left once these cards are gone.
+func (h homeShows) rowsOver(cards []string) bool {
+	return slices.ContainsFunc(h.liveRows, func(id string) bool {
+		on := slices.DeleteFunc(slices.Clone(h.live), func(airing homeAiring) bool { return airing.row != id })
+		return len(on) > 0 && !slices.ContainsFunc(on, func(airing homeAiring) bool { return !slices.Contains(cards, airing.card) })
+	})
 }
 
 // keysOf finds the titles and collections that an identifier or a path names. Only
@@ -135,7 +144,7 @@ func (h *homeShows) addRow(s *Server, row model.Hub, source frontend.Hub) {
 			if item.LiveChannel == "" {
 				h.unknown = id
 			}
-			h.live = append(h.live, homeAiring{item.LiveChannel, item.LiveStart, item.LiveEnd, item.RatingKey})
+			h.live = append(h.live, homeAiring{item.LiveChannel, item.LiveStart, item.LiveEnd, item.RatingKey, id})
 		}
 		return
 	}
@@ -302,6 +311,8 @@ func (s *Server) shownNow(r *http.Request, pr *Request, e *homeEntry, now homeSt
 	}
 	rowsCtx, cancelRows := context.WithTimeout(r.Context(), left)
 	defer cancelRows()
+	liveCtx, cancelLive := context.WithTimeout(r.Context(), whole)
+	defer cancelLive()
 	ctx := rowsCtx
 	if limited {
 		// Nobody sees more than they may because a disk is slow. The check goes on
@@ -317,7 +328,7 @@ func (s *Server) shownNow(r *http.Request, pr *Request, e *homeEntry, now homeSt
 	}
 	fresh := make(chan newRows, 3)
 	building := 0
-	build := func(want func(id string) bool) {
+	build := func(rowsCtx context.Context, want func(id string) bool) {
 		building++
 		s.wg.Go(func() {
 			for {
@@ -339,9 +350,9 @@ func (s *Server) shownNow(r *http.Request, pr *Request, e *homeEntry, now homeSt
 	}
 	changed := changedHomeInputs(e.hard, now, e.pluginItems)
 	if changedAny(changed, watchedInputs) {
-		build(continueRow)
+		build(rowsCtx, continueRow)
 		if e.shows.upNext {
-			build(upNextRow)
+			build(rowsCtx, upNextRow)
 		}
 	}
 	// The screen itself knows when a programme on it is over. New rows for it take as
@@ -350,27 +361,41 @@ func (s *Server) shownNow(r *http.Request, pr *Request, e *homeEntry, now homeSt
 	clock := s.now().Unix()
 	ended := slices.ContainsFunc(e.shows.live, func(airing homeAiring) bool { return airing.end > 0 && airing.end <= clock })
 	if ended {
-		build(live)
+		build(liveCtx, live)
 	}
 	cut, over, ok := s.cutNow(ctx, pr, e, limited, changedAny(changed, lossHomeInputs))
 	if !ok {
 		return nil
 	}
 	if over && !ended {
-		build(live)
+		build(liveCtx, live)
 	}
 	var replaced []func(id string) bool
-	for range building {
+	missing := over || ended // new Live TV rows, although none is left of an old one
+	limit := rowsCtx.Done()
+	for ; building > 0; building-- {
 		select {
 		case done := <-fresh:
 			// A page may be made without Live TV rows. What is still on stays then.
+			if done.of(liveRowsID) {
+				missing = !done.ready
+			}
 			if done.ready && (!done.of(liveRowsID) || len(done.rows) > 0) {
 				cut.fresh = append(cut.fresh, done.rows...)
 				replaced = append(replaced, done.of)
 			}
-		case <-rowsCtx.Done():
+			continue
+		case <-limit:
 		}
+		// The old rows of the others stay. A Live TV row whose programmes are all over
+		// would be missing, and nobody gets it before Home is opened again.
+		if missing = missing && e.shows.rowsOver(cut.cards); !missing || limit == liveCtx.Done() {
+			break
+		}
+		limit = liveCtx.Done()
+		building++
 	}
+	missing = missing && e.shows.rowsOver(cut.cards)
 	if r.Context().Err() != nil {
 		return nil
 	}
@@ -379,7 +404,7 @@ func (s *Server) shownNow(r *http.Request, pr *Request, e *homeEntry, now homeSt
 			return rows != nil && rows(id) || slices.ContainsFunc(replaced, func(of func(string) bool) bool { return of(id) })
 		}
 	}
-	shown := &homeEntry{body: e.body, gz: e.gz, offset: e.offset, total: e.total, partial: e.partial,
+	shown := &homeEntry{body: e.body, gz: e.gz, offset: e.offset, total: e.total, partial: e.partial || missing,
 		impressions: e.impressions, warm: e.warm, section: e.section}
 	if len(cut.cards) == 0 && cut.rows == nil {
 		return shown

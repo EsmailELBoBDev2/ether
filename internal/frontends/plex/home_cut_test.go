@@ -258,6 +258,76 @@ func TestHomeOfYesterdayIsShownAsFarAsItIsRight(t *testing.T) {
 	}
 }
 
+// Every programme on a Live TV row is over. The new row is waited for as long as for a
+// whole screen: a Home without it stays like that until it is opened again. If it does
+// not come, the screen says that it is unfinished.
+func TestLiveTVRowThatIsOverIsWaitedFor(t *testing.T) {
+	for _, tc := range []struct {
+		takes   time.Duration // the new row
+		want    string
+		partial bool
+		took    time.Duration
+	}{
+		{4 * time.Second, "Film. New news. ", false, 4 * time.Second},
+		{time.Minute, "Film. ", true, homeCutAfter},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			lineup := &onNowLineup{channels: []string{"one"}, start: fixedNow.Add(-time.Hour)}
+			f := newFixture(func(d *testServerDeps) {
+				d.Catalog = batchCatalog{d.Catalog.(*fakeCatalog), nil, nil}
+				d.HomeCache = &testHomeCache{Revision: func(context.Context, *core.User) (experience.HomeRevision, error) {
+					return experience.HomeRevision{ScopedSectionHubs: true, Viewer: "1.1.1.1.1.1.1.0", Ranking: "a"}, nil
+				}}
+			})
+			defer f.srv.Close()
+			f.srv.setLiveTV(lineup)
+			f.srv.setTestSubscription(true)
+			whole := time.Duration(0)
+			get := func() (string, bool, time.Duration) {
+				ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+				defer cancel()
+				ctx = withRequest(ctx, &Request{User: &ownerUser, Format: model.JSON, Product: "Plex for iOS", Platform: "iOS"})
+				w, start := httptest.NewRecorder(), time.Now()
+				f.srv.serveHome(w, httptest.NewRequestWithContext(ctx, http.MethodGet, "/hubs/promoted", nil), "hubs/promoted", func(ctx context.Context, _ *http.Request) homeBuild {
+					takes, news := whole, "News."
+					if !wholeHome(ctx) {
+						takes, news = tc.takes, "New news."
+					}
+					select {
+					case <-time.After(takes):
+					case <-ctx.Done():
+						return homeBuild{err: ctx.Err()}
+					}
+					rows := []model.Hub{
+						{HubIdentifier: "a", Size: 1, Metadata: []model.Metadata{{RatingKey: core.MovieKey(1).String(), Title: "Film."}}},
+						{HubIdentifier: "live", Context: "hub.livetv.onnow", Size: 1, Metadata: []model.Metadata{
+							{RatingKey: "p", Title: news, LiveChannel: "one", LiveStart: lineup.start.Unix(), LiveEnd: fixedNow.Unix()}}},
+					}
+					return homeBuild{mc: &model.MediaContainer{Size: len(rows), Hub: rows}}
+				})
+				took := time.Since(start)
+				synctest.Wait()
+				var shown strings.Builder
+				for _, title := range []string{"Film.", "News.", "New news."} {
+					if strings.Contains(w.Body.String(), `"`+title+`"`) {
+						shown.WriteString(title + " ")
+					}
+				}
+				return shown.String(), w.Header().Get("X-Ether-Home-Partial") != "", took
+			}
+			if got, _, _ := get(); got != "Film. News. " {
+				t.Fatalf("no Home to begin with: %s", got)
+			}
+			time.Sleep(24 * time.Hour)
+			lineup.start = lineup.start.Add(time.Hour)
+			whole = time.Minute
+			if got, partial, took := get(); got != tc.want || partial != tc.partial || took < tc.took || took > tc.took+homeOwnPatience {
+				t.Errorf("a new row after %v: %q after %v, unfinished %t", tc.takes, got, took, partial)
+			}
+		})
+	}
+}
+
 // Rows built on their own stand in a page as they are: Home, the promoted pages and
 // the page of a library.
 func TestRowsBuiltAloneAreThoseOfThePage(t *testing.T) {

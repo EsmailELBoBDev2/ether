@@ -779,7 +779,11 @@ func (l *homeLateRow) context(ctx context.Context) context.Context {
 // prepared reports whether the row is prepared. Until the first ones are painted no time
 // runs against it any more.
 func (l *homeLateRow) prepared() bool {
-	return l == nil || l.timer.Stop()
+	if l == nil || l.timer.Stop() {
+		return true
+	}
+	l.steps.cut.Store(true)
+	return false
 }
 
 // goOn gives the row the time that is left once the first ones are painted. All it needs

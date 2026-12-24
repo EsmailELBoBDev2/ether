@@ -22,6 +22,24 @@ type programmeSourceState struct {
 	tryAgainAfter time.Time // earliest time for one more try after every copy failed
 	reducedSince  time.Time // when a smaller channel first opened the 4K copy
 	reducedOpens  int       // how often since then
+	smallFirst    bool      // every copy failed once: the smallest comes first
+	missing       map[core.RatingKey]missingCopy
+}
+
+// missingCopy is a title that had no copy to open, and when to look again.
+type missingCopy struct {
+	pause time.Duration
+	until time.Time
+}
+
+// noCopy notes that nothing of a title could be opened. Each time doubles the
+// pause, so that a channel with nothing to show doesn't search all the time.
+func (s *programmeSourceState) noCopy(key core.RatingKey, now time.Time) {
+	if s.missing == nil {
+		s.missing = map[core.RatingKey]missingCopy{}
+	}
+	pause := min(max(2*s.missing[key].pause, time.Second), programmeCopiesAgain)
+	s.missing[key] = missingCopy{pause, now.Add(pause)}
 }
 
 // scheduleBroadcastPlanner snapshots the channel recipe and owns bounded

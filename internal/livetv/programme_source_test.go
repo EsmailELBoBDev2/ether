@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -375,16 +376,29 @@ func TestNextProgrammeUsesItsBestCopy(t *testing.T) {
 type bestCopyPlayback struct {
 	programmeSourcePlayback
 	refuse bool
+	least  int    // kbps of the smallest copy there is
+	only   string // the one copy there is
+	gone   bool   // there is none
 }
 
 func (p *bestCopyPlayback) PrepareChannel(ctx context.Context, u *core.User, k core.RatingKey, c core.ClientCaps, g string) (*core.PlaySession, error) {
-	if p.refuse && c.BroadcastPreloadSource {
+	if p.gone || p.only != "" && slices.Contains(c.BroadcastExclude, p.only) {
 		p.sourceMu.Lock()
 		p.caps = append(p.caps, c)
 		p.sourceMu.Unlock()
 		return nil, core.ErrNotAvailable
 	}
-	return p.programmeSourcePlayback.PrepareChannel(ctx, u, k, c, g)
+	if p.refuse && c.BroadcastPreloadSource || c.BroadcastBitrateKbps < p.least {
+		p.sourceMu.Lock()
+		p.caps = append(p.caps, c)
+		p.sourceMu.Unlock()
+		return nil, errors.Join(core.ErrNotAvailable, &core.ChannelSourceLimitError{NeedsKbps: p.least})
+	}
+	ps, err := p.programmeSourcePlayback.PrepareChannel(ctx, u, k, c, g)
+	if err == nil && p.only != "" {
+		ps.Resolution = &core.Resolution{Release: core.Release{ID: p.only}}
+	}
+	return ps, err
 }
 
 // Someone who tunes in while a programme is on gets a copy that looks like the
@@ -427,5 +441,82 @@ func TestFirstCopyOfARunningProgrammeMayBeLarger(t *testing.T) {
 		if kbps := open(); kbps != 6000 {
 			t.Fatalf("after a copy that stalled the next may have %d kbps", kbps)
 		}
+	})
+}
+
+// A channel is never empty while its programme has a copy: with none within the
+// limit the smallest is opened, and one that stalled is opened again. Without
+// any it looks for one less and less often.
+func TestProgrammeWithOnlyLargeCopiesIsShown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		now := time.Now()
+		f := smallBroadcastFormat()
+		pb := &bestCopyPlayback{least: 12000, only: "only", programmeSourcePlayback: programmeSourcePlayback{ready: map[core.RatingKey]string{}, delays: map[core.RatingKey]time.Duration{}}}
+		s := testService(t, Options{Playback: pb})
+		c := testChannel()
+		c.Items = c.Items[:1]
+		if _, err := s.SaveChannel(t.Context(), c); err != nil {
+			t.Fatal(err)
+		}
+		runner := &broadcastFakeRunner{decoder: func(context.Context, transcode.DecoderRequest) (transcode.Decoder, error) {
+			return &programmeSourceDecoder{broadcastFakeDecoder: &broadcastFakeDecoder{format: f, closed: make(chan struct{}), value: 90}, life: t.Context()}, nil
+		}}
+		p := &scheduleBroadcastPlanner{s: s, channel: c, user: core.User{ID: 1, IsOwner: true}, format: f, runner: runner, sourceKbps: 3000, firstKbps: firstCopyKbps(false)}
+		plan := p.programme(Programme{ID: "on", ChannelID: c.ID, Start: now.Add(-20 * time.Minute), End: now.Add(time.Hour), Item: c.Items[0]})
+		tried := func() string {
+			var out []int
+			pb.sourceMu.Lock()
+			for _, caps := range pb.caps {
+				out = append(out, caps.BroadcastBitrateKbps)
+			}
+			pb.caps = nil
+			pb.sourceMu.Unlock()
+			return fmt.Sprint(out)
+		}
+		// play opens the programme as the channel does, until it has a picture.
+		play := func(within time.Duration) {
+			t.Helper()
+			for began := time.Now(); ; {
+				d, release, err := plan.open(t.Context())
+				if err == nil {
+					d.Close()
+					release()
+					return
+				}
+				if time.Since(began) > within {
+					t.Fatalf("empty for %v: %v", within, err)
+				}
+				time.Sleep(time.Until(plan.failed(err)))
+			}
+		}
+		play(0)
+		if got := tried(); got != "[10000 12000]" {
+			t.Fatalf("limits tried %s", got)
+		}
+		time.Sleep(time.Until(plan.failed(errors.New("stalled"))))
+		play(5 * time.Second)
+
+		// On a line that stays too slow it doesn't stall all the time.
+		opened := 0
+		for began := time.Now(); time.Since(began) < 5*time.Minute; opened++ {
+			time.Sleep(time.Until(plan.failed(errors.New("stalled"))))
+			play(programmeCopiesAgain + 5*time.Second)
+		}
+		if opened > 12 {
+			t.Fatalf("opened %d times in five minutes", opened)
+		}
+
+		tried()
+		pb.gone = true
+		for began := time.Now(); time.Since(began) < 10*time.Minute; {
+			if _, _, err := plan.open(t.Context()); err != nil {
+				time.Sleep(time.Until(plan.failed(err)))
+			}
+		}
+		if n := strings.Count(tried(), " ") + 1; n > 30 {
+			t.Fatalf("%d searches in ten minutes without a copy", n)
+		}
+		pb.gone = false
+		play(programmeCopiesAgain + 5*time.Second)
 	})
 }

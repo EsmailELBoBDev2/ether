@@ -90,6 +90,7 @@ func (p *scheduleBroadcastPlanner) openProgrammeSources(parent context.Context, 
 	state := p.sourceStateLocked(plan.id)
 	state.release = ""
 	recoveryTried := state.recoveryTried
+	missing := func(key core.RatingKey) bool { return p.s.o.Now().Before(state.missing[key].until) }
 	p.sourceMu.Unlock()
 	var candidates []Programme
 	if recoveryTried != nil {
@@ -104,11 +105,16 @@ func (p *scheduleBroadcastPlanner) openProgrammeSources(parent context.Context, 
 		if len(candidates) == 0 {
 			p.sourceMu.Lock()
 			state.recoveryTried = nil
-			// Its 4K copy may be the only one, so that is opened again too.
-			// Ordinary copies that failed stay out for this airing.
+			// The copies that failed are opened again too, the smallest first: the
+			// source may only have been slow for a while.
 			if now := p.s.o.Now(); !now.Before(state.tryAgainAfter) {
 				state.reopenedAt = time.Time{}
 				state.tryAgainAfter = now.Add(programmeCopiesAgain)
+				if len(state.excluded[programme.Item.Key]) > 0 {
+					state.smallFirst = true
+					delete(state.excluded, programme.Item.Key)
+					delete(state.missing, programme.Item.Key)
+				}
 			}
 			p.sourceMu.Unlock()
 			recoveryTried = nil
@@ -124,10 +130,12 @@ func (p *scheduleBroadcastPlanner) openProgrammeSources(parent context.Context, 
 	recovering := recoveryTried != nil
 	p.sourceMu.Lock()
 	first := caps
-	if !recovering && len(state.excluded[programme.Item.Key]) == 0 {
+	if !recovering && !state.smallFirst && len(state.excluded[programme.Item.Key]) == 0 {
 		first.BroadcastBitrateKbps = max(caps.BroadcastBitrateKbps, p.firstKbps)
 		first.MaxBitrateKbps = first.BroadcastBitrateKbps
 	}
+	skip := missing(programme.Item.Key)
+	candidates = slices.DeleteFunc(candidates, func(candidate Programme) bool { return missing(candidate.Item.Key) })
 	p.sourceMu.Unlock()
 	start := func(candidate Programme, ready string) {
 		tried[candidate.Item.Key] = true
@@ -149,7 +157,7 @@ func (p *scheduleBroadcastPlanner) openProgrammeSources(parent context.Context, 
 		}()
 	}
 	pinned := programme.Item.BreakReleaseID != "" && len(programme.Item.BreakPointsMS) > 0
-	if !recovering && !p.s.knownUnavailable(ctx, programme.Item.Key) && p.s.allowed(ctx, &p.user, c, &programme) {
+	if !recovering && !skip && !p.s.knownUnavailable(ctx, programme.Item.Key) && p.s.allowed(ctx, &p.user, c, &programme) {
 		id := ""
 		if hasReady && !pinned {
 			p.sourceMu.Lock()
@@ -202,6 +210,17 @@ func (p *scheduleBroadcastPlanner) openProgrammeSources(parent context.Context, 
 			}
 		}
 	}
+	// smallest opens the smallest copy there is, when all are above the limit.
+	smallest := func(err error) bool {
+		var limit *core.ChannelSourceLimitError
+		if pinned || recovering || !errors.As(err, &limit) || limit.NeedsKbps <= first.BroadcastBitrateKbps {
+			return false
+		}
+		first.BroadcastBitrateKbps, first.MaxBitrateKbps = limit.NeedsKbps, limit.NeedsKbps
+		start(programme, "")
+		attempts-- // it takes no substitute's place
+		return true
+	}
 	poll := time.NewTicker(time.Second)
 	defer poll.Stop()
 	uhd, uhdAgain := p.openReadyUHD(ctx, parent, c, programme, plan, plannedAt, pinned || recovering)
@@ -228,6 +247,10 @@ func (p *scheduleBroadcastPlanner) openProgrammeSources(parent context.Context, 
 				if r.releaseID != "" && ctx.Err() == nil && !errors.Is(r.err, context.Canceled) {
 					p.sourceMu.Lock()
 					state.excluded[r.candidate.Item.Key] = append(state.excluded[r.candidate.Item.Key], r.releaseID)
+					p.sourceMu.Unlock()
+				} else if key := r.candidate.Item.Key; ctx.Err() == nil && errors.Is(r.err, core.ErrNotAvailable) && (key != programme.Item.Key || !smallest(r.err)) {
+					p.sourceMu.Lock()
+					state.noCopy(key, p.s.o.Now())
 					p.sourceMu.Unlock()
 				}
 			} else if r.candidate.Item.Key == programme.Item.Key || preferDone {

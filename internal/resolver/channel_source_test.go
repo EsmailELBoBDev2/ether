@@ -117,6 +117,20 @@ func TestChannelSourceAdmission(t *testing.T) {
 		t.Fatal("stale delivery poisoned selection")
 	}
 
+	t.Run("only copies above the limit are told apart from no copy", func(t *testing.T) {
+		for _, tc := range []struct {
+			release core.Release
+			over    bool
+		}{{rel("large", "The.Signal.1999.1080p.BluRay.H.264-GRP", 9000), true}, {rel("other", "Another.Film.2004.1080p.BluRay.H.264-GRP", 9000), false}} {
+			svc := New(&fakeIndexer{releases: []core.Release{tc.release}}, fakeHealth{}, nil, testCfg(), Options{})
+			_, err := svc.Resolve(t.Context(), core.ResolveRequest{Title: title, Client: caps})
+			svc.Close()
+			if !errors.Is(err, core.ErrNotAvailable) || errors.As(err, new(*core.ChannelSourceLimitError)) != tc.over {
+				t.Fatalf("%s: %v", tc.release.ID, err)
+			}
+		}
+	})
+
 	t.Run("substitution requires fresh verified budget-fitting cached source", func(t *testing.T) {
 		idx := &fakeIndexer{}
 		svc := New(idx, fakeHealth{}, nil, testCfg(), Options{})

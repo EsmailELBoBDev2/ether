@@ -1,6 +1,7 @@
 package releasepolicy
 
 import (
+	"math"
 	"regexp"
 	"strings"
 	"time"
@@ -43,7 +44,26 @@ func ChannelSourceAllowed(r core.Release, duration time.Duration, caps core.Clie
 	if r.Size <= 0 {
 		return true
 	}
-	return duration > 0 && float64(r.Size)*8/duration.Seconds() <= float64(caps.BroadcastBitrateKbps)*1000*.75
+	needs := channelSourceKbps(r, duration)
+	return needs > 0 && needs <= caps.BroadcastBitrateKbps
+}
+
+// channelSourceKbps is the least limit a copy is within, 0 for unknown.
+func channelSourceKbps(r core.Release, duration time.Duration) int {
+	if r.Size <= 0 || duration <= 0 {
+		return 0
+	}
+	return int(math.Ceil(float64(r.Size) * 8 / duration.Seconds() / 1000 / .75))
+}
+
+// ChannelSourceNeeds is the limit a copy that a channel refuses would need, 0
+// when no limit lets it in.
+func ChannelSourceNeeds(r core.Release, duration time.Duration, caps core.ClientCaps) int {
+	caps.BroadcastBitrateKbps = channelSourceKbps(r, duration)
+	if caps.BroadcastBitrateKbps == 0 || !ChannelSourceAllowed(r, duration, caps) {
+		return 0
+	}
+	return caps.BroadcastBitrateKbps
 }
 
 func channelContainerAllowed(name, container string) bool {

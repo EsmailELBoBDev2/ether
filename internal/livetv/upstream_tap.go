@@ -1631,9 +1631,10 @@ func (s *Service) openTap(t *upstreamTap, g *inputGrant, raw string, hdr http.He
 	}
 	if res.StatusCode != http.StatusOK && res.StatusCode != http.StatusPartialContent {
 		closer.Close()
-		// With another stream open on the same sign-in the provider is full, whatever
-		// it calls it.
-		if (res.StatusCode == 401 || res.StatusCode == 403) && !s.inputRelay.taps.streamsBeside(t) {
+		if refused := res.StatusCode == 401 || res.StatusCode == 403; refused && s.inputRelay.taps.streamsBeside(t) {
+			// The provider is full, whatever it calls it: the sign-in works.
+			s.setLoginAside(g.login, fullLoginPause)
+		} else if refused {
 			s.failedLogin(g.login)
 			providerID := g.source
 			accountID := ""
@@ -2806,10 +2807,17 @@ func (t *upstreamTap) healthForLocked(g *inputGrant, now time.Time, decision tap
 // It joins (or opens) the same provider connection the probe and ffmpeg
 // read from.
 func (s *Service) sniffInput(ctx context.Context, ss *session, n int) ([]byte, string, error) {
-	return s.sniffInputAttempt(ctx, ss, n, false)
+	return s.sniffInputAttempt(ctx, ss, n, false, 0)
 }
 
-func (s *Service) sniffInputAttempt(ctx context.Context, ss *session, n int, refreshed bool) ([]byte, string, error) {
+const (
+	// fullLoginPause is how long a sign-in without room gets no new stream.
+	fullLoginPause = 15 * time.Second
+	// loginTries is how many sign-ins one tune may ask, whatever they answer.
+	loginTries = 10
+)
+
+func (s *Service) sniffInputAttempt(ctx context.Context, ss *session, n int, refreshed bool, refusals int) ([]byte, string, error) {
 	r := &s.inputRelay
 	r.mu.Lock()
 	g := r.bySess[ss]
@@ -2838,7 +2846,7 @@ func (s *Service) sniffInputAttempt(ctx context.Context, ss *session, n int, ref
 			ss.inputSource.URL = nextRaw
 			ss.inputSource.Headers = dRawHdrs
 			ss.mu.Unlock()
-			return s.sniffInputAttempt(ctx, ss, n, true)
+			return s.sniffInputAttempt(ctx, ss, n, true, refusals)
 		}
 	} else {
 		raw = g.rootURL()
@@ -2882,18 +2890,18 @@ func (s *Service) sniffInputAttempt(ctx context.Context, ss *session, n int, ref
 		return nil, "", err
 	}
 	if t.openErr != nil || t.status != http.StatusOK && t.status != http.StatusPartialContent {
-		if !g.finite && g.login != nil && (t.status == 401 || t.status == 403) {
+		if refusals < loginTries-1 && !g.finite && g.login != nil && (t.status == 401 || t.status == 403) {
 			src := ss.inputSource
 			src.URL = ss.inputURL
 			s.revokeInput(ss)
 			if err := s.grantInputForContext(ctx, ss, src, ss.inputHeaders, g.steady, g.lead); err != nil {
 				return nil, "", err
 			}
-			return s.sniffInputAttempt(ctx, ss, n, refreshed)
+			return s.sniffInputAttempt(ctx, ss, n, refreshed, refusals+1)
 		}
 		if !refreshed && g.direct.canResolve() && !errors.Is(t.openErr, ErrProviderPaced) {
 			g.direct.invalidate(directGen, t.status)
-			return s.sniffInputAttempt(ctx, ss, n, false)
+			return s.sniffInputAttempt(ctx, ss, n, false, refusals)
 		}
 		if t.openErr != nil {
 			return nil, "", Diagnose("upstream_headers", t.openErr)

@@ -548,21 +548,31 @@ func (s *Service) releaseLogin(l *loginLease) {
 	// away from another process.
 	_, _ = s.o.DB.ExecContext(ctx, `DELETE FROM livetv_login_slots WHERE source_id=? AND login_id=? AND slot=? AND holder=?`, l.source, l.login, l.slot, l.holder)
 }
-func (s *Service) failedLogin(l *loginLease) {
+
+// setLoginAside gives a sign-in the provider refused to no new stream for a
+// while. Streams that run on it go on.
+func (s *Service) setLoginAside(l *loginLease, pause time.Duration) {
 	if l == nil {
 		return
 	}
-	failedUntil := time.Now().Add(time.Minute)
+	until := time.Now().Add(pause)
 	p := &s.loginPool
 	p.mu.Lock()
-	p.failed[l.source+"\x00"+l.accountID] = failedUntil
+	p.failed[l.source+"\x00"+l.accountID] = until
 	l.lost.Store(true)
 	for g := range l.grants {
 		g.cancel()
 	}
 	p.mu.Unlock()
 	s.bumpHealthRevision()
-	s.noteHealthExpiry(failedUntil)
+	s.noteHealthExpiry(until)
+}
+
+func (s *Service) failedLogin(l *loginLease) {
+	if l == nil {
+		return
+	}
+	s.setLoginAside(l, time.Minute)
 	// Persist a safe status for the source card. Compare-and-swap preserves a
 	// simultaneous owner edit or refresh on another node.
 	ctx, cancel := context.WithTimeout(s.serviceContext(), 2*time.Second)

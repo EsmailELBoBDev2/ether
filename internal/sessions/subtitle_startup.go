@@ -27,6 +27,7 @@ type earlyStartupSubtitle struct {
 	viewer    int64
 	protocol  frontend.Protocol
 	started   time.Time
+	requested time.Time
 	deadline  time.Time
 
 	// Set under b.mu when the worker is admitted, before it runs.
@@ -66,7 +67,7 @@ func (b *Broker) StartPreferredSubtitle(ctx context.Context, a frontend.SessionA
 	}
 	early := &earlyStartupSubtitle{
 		sessionID: id, revision: revision, playID: s.playID, identity: s.autoSubtitleIdentity,
-		viewer: a.Viewer.ID, protocol: a.Protocol, started: time.Now(),
+		viewer: a.Viewer.ID, protocol: a.Protocol, started: time.Now(), requested: requested,
 		result: make(chan struct{}, 1), gate: make(chan struct{}),
 	}
 	if opened := frontend.StartupSourceOpenedAt(ctx); !requested.IsZero() && !opened.IsZero() {

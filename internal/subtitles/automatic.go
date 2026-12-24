@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/langtag"
@@ -34,7 +35,8 @@ type AutomaticPlayback struct {
 	Release                    string
 	// Foreground marks a play response that waits for the lookup. The queue
 	// and the decision of one Play share a single allowance per lookup.
-	Foreground bool
+	Foreground  bool
+	RequestedAt time.Time // when that Play arrived
 }
 
 // NeededAutomaticLanguages is conservative when playback or language evidence is

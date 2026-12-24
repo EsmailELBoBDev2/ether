@@ -132,6 +132,9 @@ func (b *Broker) PreferredSubtitleAtStart(ctx context.Context, a frontend.Sessio
 	if absolute.IsZero() && early != nil {
 		absolute = early.deadline
 	}
+	if !absolute.IsZero() && result != nil {
+		absolute = subtitles.StartupSearchDeadline(absolute, early.requested, early.started)
+	}
 	if !absolute.IsZero() && (b.deps.StartupSubtitleWait <= 0 || absolute.Before(deadline)) {
 		deadline = absolute
 	}

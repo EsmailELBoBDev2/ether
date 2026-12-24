@@ -2064,9 +2064,12 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 			e.markOpeningReady()
 		}
 		e.ready.Do(func() { close(e.done) })
+		played := e.plexTap
 		m.mu.Unlock()
 		if facts != nil && e.detailPreparation && m.deps.OnDetailTracks != nil {
 			m.deps.OnDetailTracks(title, &u, caps, res.Release, facts.info)
+		} else if facts != nil && played && m.deps.OnPlayTracks != nil {
+			m.deps.OnPlayTracks(title, &u, caps, res.Release, facts.info)
 		}
 		if facts != nil && !facts.info.Estimated {
 			m.RecordReleaseProbe(ctx, res.Release, res.NZB, facts.info)

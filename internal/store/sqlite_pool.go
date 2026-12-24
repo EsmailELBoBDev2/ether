@@ -326,6 +326,7 @@ func (p *sqliteConns) openBeside(ctx context.Context, writer bool) (*sqliteConn,
 			}
 			p.dropLocked()
 			p.mu.Unlock()
+			p.gate.kickReclaim()
 			return
 		}
 		p.mu.Lock()
@@ -335,7 +336,8 @@ func (p *sqliteConns) openBeside(ctx context.Context, writer bool) (*sqliteConn,
 			return
 		}
 		p.mu.Unlock()
-		_ = p.takeBack(conn, true)
+		// While it opened it read the schema: a WAL that this held may be truncated now.
+		_ = p.put(conn, true)
 	}()
 	select {
 	case conn, ok := <-w.ready:

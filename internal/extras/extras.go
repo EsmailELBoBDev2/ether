@@ -125,6 +125,9 @@ type Options struct {
 	LookPath       func(string) (string, error)
 	ToolsDir       string
 	Downloader     *Downloader
+	// YouTubeClients are the yt-dlp player clients asked for YouTube pages;
+	// empty keeps yt-dlp's own choice.
+	YouTubeClients []string
 }
 
 type listEntry struct {
@@ -171,6 +174,7 @@ type Service struct {
 	trailerPictures  map[string]*trailerPicture
 	pictureJobs      int
 	downloadTrailers bool
+	youTubeClients   []string
 	videos           VideoProvider
 	discover         DiscoverProvider
 	cfgFn            func() config.Extras
@@ -250,7 +254,7 @@ func New(o Options) *Service {
 	themeCtx, themeCancel := context.WithCancel(context.Background())
 	return &Service{
 		policy: o.OperatorPolicy,
-		db:     o.DB, themeCtx: themeCtx, themeCancel: themeCancel, downloadTrailers: downloadTrailers,
+		db:     o.DB, themeCtx: themeCtx, themeCancel: themeCancel, downloadTrailers: downloadTrailers, youTubeClients: o.YouTubeClients,
 		themeFFmpeg: o.ThemeFFmpeg, themeCurrentShow: o.ThemeShow, trailerTools: o.TrailerTools, themeWait: themeFirstOpenWait, cacheDir: o.CacheDir, cacheHTTP: o.CacheHTTP,
 		videos: o.Videos, discover: o.Discover, cfgFn: o.Config,
 		log: o.Logger.With("component", logComponent(o.LogComponent)), now: o.Now,

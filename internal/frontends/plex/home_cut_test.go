@@ -136,7 +136,7 @@ func TestHomeOfYesterdayIsShownAsFarAsItIsRight(t *testing.T) {
 		{"Continue Watching further down, watched something", &owner, movedContinueHubID, 0, watched, "Film 1. Film 2. News. No guide. New next. New half. "},
 		{"Continue Watching of a library, watched something", &owner, "tv.inprogress.2", 0, watched, "Film 1. Film 2. News. No guide. New next. New half. "},
 		{"watched something, a very slow disk", &owner, "tv.inprogress.2", time.Minute, watched, all + "Half. "},
-		{"watched something, a slow disk", &owner, "tv.inprogress.2", 5 * time.Second, watched, "Film 1. Film 2. News. No guide. New next. New half. "},
+		{"watched something, a slow disk", &owner, "tv.inprogress.2", time.Second, watched, "Film 1. Film 2. News. No guide. New next. New half. "},
 		{"a library was taken away", &owner, nowhere, 0, func(_ *experience.HomeRevision, fresh *frontend.PageFreshness, _ map[core.RatingKey]core.Title, _ *onNowLineup) {
 			fresh.LibraryRights++
 		}, ""},
@@ -161,7 +161,7 @@ func TestHomeOfYesterdayIsShownAsFarAsItIsRight(t *testing.T) {
 				lineup := &onNowLineup{channels: []string{"one", "two"}, start: fixedNow.Add(-time.Hour)}
 				var catalog batchCatalog
 				f := newFixture(func(d *testServerDeps) {
-					catalog = batchCatalog{d.Catalog.(*fakeCatalog), nil}
+					catalog = batchCatalog{d.Catalog.(*fakeCatalog), nil, nil}
 					d.Catalog = catalog
 					d.HomeCache = &testHomeCache{Revision: func(context.Context, *core.User) (experience.HomeRevision, error) {
 						mu.Lock()
@@ -245,8 +245,8 @@ func TestHomeOfYesterdayIsShownAsFarAsItIsRight(t *testing.T) {
 				got, took := get()
 				wait := homeOwnPatience
 				switch {
-				case tc.slow > homeCutAfter:
-					wait = homeCutAfter
+				case tc.slow > homeStoredTime:
+					wait = homeStoredTime
 				case tc.slow > 0:
 					wait = homeOwnPatience - homeCheckPatience + tc.slow
 				}

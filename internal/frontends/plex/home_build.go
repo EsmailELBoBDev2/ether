@@ -79,7 +79,7 @@ var strictHomeInputs = []string{"restricted", "viewer rules", "grants", "account
 var ownHomeInputs = []string{"watchlist", "favorites", "playlists", "layout"}
 
 // watchedInputs change with everything the viewer watches.
-var watchedInputs = []string{"watched", "pending watch", "playing"}
+var watchedInputs = []string{"watched", "pending watch", "playhead", "playing"}
 
 // briefHomeInputs are changes somebody may have made, but Ether makes them too.
 var briefHomeInputs = []string{"episode order", "play versions", "collection"}
@@ -227,7 +227,7 @@ func (s *Server) serveHomeBuild(w http.ResponseWriter, r *http.Request, shape ho
 	}
 	restamp := func() (err error) {
 		fresh := reqmemo.Detach(ctx)
-		if rev, _, err = s.homeRevision(fresh, pr.User); err == nil {
+		if rev, _, err = s.homePageRevision(fresh, pr.User); err == nil {
 			hard = s.homeResponseStamps(fresh, pr, rev, shape.route)
 		}
 		return err
@@ -757,7 +757,7 @@ func (s *Server) homePass(ctx context.Context, entry homeEntry, rev frontend.Hom
 	// titles are written, so a viewer with limits gets this one, without the
 	// titles they may not see any more.
 	if entry.hard.titles != "" {
-		now, _, err := s.homeRevision(reqmemo.Detach(ctx), pr.User)
+		now, _, err := s.homePageRevision(reqmemo.Detach(ctx), pr.User)
 		if err == nil {
 			if hard, _ := s.homeStamps(ctx, pr, now, entry.route); hard.titles != entry.hard.titles {
 				// It is kept: whoever comes next has it checked again.
@@ -781,7 +781,7 @@ func (s *Server) homePass(ctx context.Context, entry homeEntry, rev frontend.Hom
 	work.e = e
 	// A stored screen is compared with the viewer's stamp whenever it is served.
 	// The clients that wait for this one compared theirs before it was built.
-	now, _, err := s.homeRevision(reqmemo.Detach(ctx), pr.User)
+	now, _, err := s.homePageRevision(reqmemo.Detach(ctx), pr.User)
 	if err == nil {
 		hard, _ := s.homeStamps(ctx, pr, now, entry.route)
 		if work.revoked = hard.rights != entry.hard.rights; work.revoked {

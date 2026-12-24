@@ -222,7 +222,7 @@ func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string,
 	if section {
 		traceSectionHubPhase(ctx, "section_hubs_revision")
 	}
-	rev, ok, err := s.homeRevision(ctx, pr.User)
+	rev, ok, err := s.homePageRevision(ctx, pr.User)
 	if err != nil {
 		if section {
 			perftrace.CataloguePhase(ctx, "section_hubs_revision_failed")
@@ -343,18 +343,23 @@ func (s *Server) writeHomeHead(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
+// homePageRevision is what a stored screen is compared with.
+func (s *Server) homePageRevision(ctx context.Context, viewer *frontend.User) (frontend.HomeRevision, bool, error) {
+	return s.homeRevision(frontend.WithoutHomeRowsRevision(ctx), viewer)
+}
+
 func (s *Server) homeRevision(ctx context.Context, viewer *frontend.User) (frontend.HomeRevision, bool, error) {
 	if viewer == nil {
 		return s.exp().HomeRevision(ctx, nil)
 	}
 	library := frontend.SectionHubScopeFrom(ctx).Library
-	omitAvailability := frontend.OmitHomeAvailabilityRevision(ctx)
+	omitAvailability, omitRows := frontend.OmitHomeAvailabilityRevision(ctx), frontend.OmitHomeRowsRevision(ctx)
 
 	type snapshot struct {
 		revision  frontend.HomeRevision
 		supported bool
 	}
-	value, err := reqmemo.Do(ctx, fmt.Sprintf("plex:home-revision:%p:%d:%d:%t", s, viewer.ID, library, omitAvailability), func() (snapshot, error) {
+	value, err := reqmemo.Do(ctx, fmt.Sprintf("plex:home-revision:%p:%d:%d:%t:%t", s, viewer.ID, library, omitAvailability, omitRows), func() (snapshot, error) {
 		revision, supported, err := s.exp().HomeRevision(ctx, viewer)
 		return snapshot{revision, supported}, err
 	})
@@ -637,6 +642,10 @@ func (s *Server) homeStamps(ctx context.Context, pr *Request, rev frontend.HomeR
 	if live, ok := s.svc().liveTV.(frontend.LiveHomeShelves); ok && s.liveTVEnabled() {
 		soft += "|" + live.LiveHomeRevision(ctx, pr.User)
 	}
+	if route == continueHomeRoute {
+		// Its cards say how far the viewer has got, also in what they had begun before.
+		hard += homeStampPart("playhead", rev.Viewer)
+	}
 	hard += homeStampPart("rights", rights) + homeStampPart("titles", titles)
 	hc := s.hubContext(pr, 0)
 	soft += "|" + hc.Daypart + "|" + strconv.FormatBool(hc.Weekend) + "|" + hc.Now.Format("2006-01-02T15")
@@ -849,7 +858,7 @@ func (s *Server) refreshHome(key string) {
 	defer clock.stop()
 	ctx = context.WithValue(ctx, homeStepsKey{}, &homeSteps{c: c, work: flight, clock: clock})
 	pr := FromContext(ctx)
-	rev, ok, err := s.homeRevision(ctx, pr.User)
+	rev, ok, err := s.homePageRevision(ctx, pr.User)
 	if !ok || err != nil {
 		return
 	}
@@ -896,7 +905,7 @@ func (s *Server) homeAhead(pr *Request) {
 	entry := homeEntry{scope: last.scope, smallHost: last.smallHost}
 	s.wg.Go(func() {
 		ctx := s.storedHomeContext(s.ctx, &entry, &asked)
-		rev, ok, err := s.homeRevision(ctx, asked.User)
+		rev, ok, err := s.homePageRevision(ctx, asked.User)
 		if !ok || err != nil {
 			return
 		}

@@ -61,7 +61,7 @@ type homeBuildFixture struct {
 func newHomeBuildFixture(t *testing.T) *homeBuildFixture {
 	h := &homeBuildFixture{user: &ownerUser, rev: experience.HomeRevision{ScopedSectionHubs: true, Viewer: "1.1.1.1.1.1.1.0", Ranking: "a"}}
 	f := newFixture(func(d *testServerDeps) {
-		h.catalog = batchCatalog{d.Catalog.(*fakeCatalog), nil}
+		h.catalog = batchCatalog{d.Catalog.(*fakeCatalog), nil, new(atomic.Int64)}
 		d.Catalog = h.catalog
 		h.catalog.titles[core.MovieKey(1)] = core.Title{Key: core.MovieKey(1), Type: core.TypeMovie, Title: "Film", ContentRating: "G", Released: time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC)}
 		d.HomeCache = &testHomeCache{Revision: func(context.Context, *core.User) (experience.HomeRevision, error) {
@@ -253,6 +253,43 @@ func TestFinishedHomeIsShownAtOnceWhenOnlyEtherChangedSomething(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+// A check that takes long because the disk is slow never leads into the longest wait. A
+// viewer who may see everything gets the page as it is, anybody else once it is checked.
+func TestSlowCheckOfAFinishedHome(t *testing.T) {
+	kid := frontend.User{ID: 3, Username: "kid", MaxContentRating: "PG"}
+	for _, tc := range []struct {
+		name  string
+		user  *frontend.User
+		disk  time.Duration
+		takes time.Duration
+		build int
+		took  time.Duration
+	}{
+		{"owner", &ownerUser, 20 * time.Second, time.Minute, 1, homeStoredTime},
+		{"owner, soon done", &ownerUser, time.Second, time.Minute, 1, time.Second},
+		{"viewer with limits", &kid, 5 * time.Second, time.Minute, 1, 5 * time.Second},
+		{"viewer with limits, and a quicker build", &kid, 5 * time.Second, 3 * time.Second, 2, homeCheckPatience + 3*time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				h := newHomeBuildFixture(t)
+				defer h.srv.Close()
+				h.user = tc.user
+				h.get(t, 15*time.Second)
+				h.changeRev(func(r *experience.HomeRevision) { r.MovieHubs.Revocations++ })
+				h.takes = tc.takes
+				h.catalog.disk.Store(int64(tc.disk))
+				if tc.build == 2 { // the disk is slow for the check alone
+					time.AfterFunc(time.Second, func() { h.catalog.disk.Store(0) })
+				}
+				if got, took := h.getOnce(t, 15*time.Second); got != tc.build || took != tc.took {
+					t.Errorf("got build %d after %s, want %d after %s", got, took, tc.build, tc.took)
+				}
+			})
+		})
 	}
 }
 
@@ -1013,6 +1050,7 @@ func TestCatalogueLossKeepsHome(t *testing.T) {
 type batchCatalog struct {
 	*fakeCatalog
 	owned map[core.RatingKey]core.Title // a file of its own, but no release yet
+	disk  *atomic.Int64                 // how long a read takes, if set
 }
 
 func (c batchCatalog) SessionTitles(_ context.Context, keys []core.RatingKey) (map[core.RatingKey]core.Title, error) {
@@ -1025,7 +1063,14 @@ func (c batchCatalog) SessionTitles(_ context.Context, keys []core.RatingKey) (m
 	return out, nil
 }
 
-func (c batchCatalog) CachedGetMany(_ context.Context, keys []core.RatingKey) (map[core.RatingKey]core.Title, error) {
+func (c batchCatalog) CachedGetMany(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey]core.Title, error) {
+	if c.disk != nil && c.disk.Load() > 0 {
+		select {
+		case <-time.After(time.Duration(c.disk.Load())):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	out := map[core.RatingKey]core.Title{}
@@ -1183,7 +1228,7 @@ func TestFinishedHomeIsCheckedForAViewerWithLimits(t *testing.T) {
 			var cols *fakeCollections
 			lineup := &onNowLineup{channels: []string{"one", "two"}, start: airing}
 			f := newFixture(func(d *testServerDeps) {
-				catalog = batchCatalog{d.Catalog.(*fakeCatalog), nil}
+				catalog = batchCatalog{d.Catalog.(*fakeCatalog), nil, nil}
 				d.Catalog = catalog
 				cols = d.Collections.(*fakeCollections)
 				d.HomeCache = &testHomeCache{Revision: func(context.Context, *core.User) (experience.HomeRevision, error) {
@@ -1281,7 +1326,7 @@ func TestHomeLeavesOutWhatBecameForbiddenMeanwhile(t *testing.T) {
 		rev := experience.HomeRevision{ScopedSectionHubs: true, Viewer: "1.1.1.1.1.1.1.0"}
 		var catalog batchCatalog
 		f := newFixture(func(d *testServerDeps) {
-			catalog = batchCatalog{d.Catalog.(*fakeCatalog), map[core.RatingKey]core.Title{core.MovieKey(4): film(4, "G"), core.MovieKey(5): film(5, "R")}}
+			catalog = batchCatalog{d.Catalog.(*fakeCatalog), map[core.RatingKey]core.Title{core.MovieKey(4): film(4, "G"), core.MovieKey(5): film(5, "R")}, nil}
 			d.Catalog = catalog
 			d.HomeCache = &testHomeCache{Revision: func(context.Context, *core.User) (experience.HomeRevision, error) { return rev, nil }}
 		})
@@ -1332,7 +1377,7 @@ func TestFinishedHomeIsCheckedWhileOthersUseIt(t *testing.T) {
 	kid := frontend.User{ID: 3, Username: "kid", MaxContentRating: "PG"}
 	rev, mu := experience.HomeRevision{ScopedSectionHubs: true, Viewer: "1.1.1.1.1.1.1.0"}, sync.Mutex{}
 	f := newFixture(func(d *testServerDeps) {
-		c := batchCatalog{d.Catalog.(*fakeCatalog), nil}
+		c := batchCatalog{d.Catalog.(*fakeCatalog), nil, nil}
 		d.Catalog = c
 		for _, id := range []int64{1, 2} {
 			c.titles[core.MovieKey(id)] = core.Title{Key: core.MovieKey(id), Type: core.TypeMovie, Title: "Film", ContentRating: "G", Released: time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC)}

@@ -271,9 +271,10 @@ func (s *Server) storedTitles(ctx context.Context, keys []frontend.RatingKey) (m
 }
 
 const (
-	// homeCheckTime is how long a stored screen is checked before it is given
-	// up. On a slow disk that nobody used for hours it can take long.
-	homeCheckTime = 2 * time.Second
+	// homeStoredTime is how long after the question a stored screen is shown at the
+	// latest to a viewer who may see all its titles. What was not told by then stays
+	// as it is, and rows that have to be new are the last ones.
+	homeStoredTime = 2500 * time.Millisecond
 	// homeUnchecked is how long nobody asks whether the titles are still there,
 	// for a viewer who may see them all.
 	homeUnchecked = 6 * time.Hour
@@ -283,19 +284,29 @@ const (
 // nothing. Its rights are those of now (homeEntry.use). Titles that are gone, or that a
 // viewer with limits may not see any more, and programmes that are over are not on it,
 // and once the viewer has watched something, Continue Watching and Up Next are new, as
-// are the Live TV rows once a programme on them is over. They are waited for as long as
-// for a whole new screen. If they are not ready then, the last ones stay, checked like
-// every other row: one episode behind is better than a row that is missing.
+// are the Live TV rows once a programme on them is over. If they are not ready in time,
+// the last ones stay, checked like every other row: one episode behind is better than a
+// row that is missing.
 func (s *Server) shownNow(r *http.Request, pr *Request, e *homeEntry, now homeStamp) *homeEntry {
-	ctx, cancel := context.WithTimeout(r.Context(), homeCheckTime)
-	defer cancel()
-	// The new rows have as long as the whole screen.
-	left := homeCutAfter
+	limited := now.titles != ""
+	whole := homeCutAfter
 	if end, ok := r.Context().Deadline(); ok {
-		left = homeWholeWithin(time.Until(end))
+		whole = homeWholeWithin(time.Until(end))
+	}
+	left := min(whole, homeStoredTime)
+	if at, ok := r.Context().Value(pluginHomeDeadlineKey{}).(time.Time); ok {
+		left = min(left, time.Until(at.Add(homeStoredTime-pluginShelfHomeWait)))
 	}
 	rowsCtx, cancelRows := context.WithTimeout(r.Context(), left)
 	defer cancelRows()
+	ctx := rowsCtx
+	if limited {
+		// Nobody sees more than they may because a disk is slow. The check goes on
+		// beside the build of the new screen, which is always the longer of the two.
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(r.Context(), whole)
+		defer cancel()
+	}
 	type newRows struct {
 		of    func(id string) bool
 		rows  []encodedRow
@@ -330,7 +341,7 @@ func (s *Server) shownNow(r *http.Request, pr *Request, e *homeEntry, now homeSt
 			build(upNextRow)
 		}
 	}
-	cut, over, ok := s.cutNow(ctx, pr, e, now.titles != "", changedAny(changed, lossHomeInputs))
+	cut, over, ok := s.cutNow(ctx, pr, e, limited, changedAny(changed, lossHomeInputs))
 	if !ok {
 		return nil
 	}
@@ -391,6 +402,8 @@ func impressionsWithout(all []homeImpression, went map[string]bool, cards []stri
 // name may tell of such a title goes with it. over reports programmes that ended.
 func (s *Server) cutNow(ctx context.Context, pr *Request, e *homeEntry, limited, loss bool) (cut homeCut, over, ok bool) {
 	ctx = reqmemo.With(reqmemo.Detach(ctx))
+	// Whatever cannot be told is forbidden to a viewer with limits. For anybody else
+	// the worst is one more opening with the card of a title that is gone.
 	unread := func(err error) (homeCut, bool, bool) {
 		s.log.DebugContext(ctx, "stored Plex Home could not be checked", "err", err)
 		return homeCut{}, false, false
@@ -424,10 +437,10 @@ func (s *Server) cutNow(ctx context.Context, pr *Request, e *homeEntry, limited,
 	case old:
 		stored, err := s.storedTitles(ctx, e.shows.stored)
 		if err != nil {
-			return unread(err)
+			unread(err)
 		}
 		for _, key := range e.shows.stored {
-			if !stored[key] {
+			if err == nil && !stored[key] {
 				cards[key.String()] = true
 			}
 		}
@@ -440,10 +453,10 @@ func (s *Server) cutNow(ctx context.Context, pr *Request, e *homeEntry, limited,
 	if loss && !limited {
 		playable, err := s.availableHomeTitles(ctx, pr.User, e.shows.playable)
 		if err != nil {
-			return unread(err)
+			unread(err)
 		}
 		for _, key := range e.shows.playable {
-			if !playable[key] {
+			if err == nil && !playable[key] {
 				cards[key.String()] = true
 			}
 		}
@@ -453,17 +466,19 @@ func (s *Server) cutNow(ctx context.Context, pr *Request, e *homeEntry, limited,
 		ended = e.shows.live
 	}
 	for _, airing := range ended {
-		if airing.card == "" {
+		switch {
+		case airing.card != "":
+			cards[airing.card] = true
+		case limited:
 			return unread(nil)
 		}
-		cards[airing.card] = true
 	}
 	cut.cards = slices.Collect(maps.Keys(cards))
 	if len(rows) > 0 {
 		cut.rows = func(id string) bool { return rows[id] }
 	}
 	s.log.DebugContext(ctx, "stored Plex Home was checked", "cards", len(cards), "rows", len(rows), "over", len(ended))
-	return cut, read && len(ended) > 0, ctx.Err() == nil
+	return cut, read && len(ended) > 0, !limited || ctx.Err() == nil
 }
 
 // airingsOver returns the airings that are over, or that the viewer may not see

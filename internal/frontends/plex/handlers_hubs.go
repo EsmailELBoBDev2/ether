@@ -1716,17 +1716,23 @@ func (s *Server) handleContinueWatching(w http.ResponseWriter, r *http.Request) 
 			sec = allowed[0]
 		}
 	}
-	if sec.ID != 0 {
-		ctx = withPreferredSections(s.withSectionVisibilityScope(ctx, sec, pr.User), sec.ID)
-	}
-	spec := s.continueHub(ctx, pr, cwGlobal, sec, countParam(r, 20))
-	hc, vis := s.hubVisibility(ctx, spec, hubCtx{})
-	page := s.prepareHub(ctx, pr, spec, hc, vis)
-	hub := s.paintHubPages(ctx, pr, []hubRender{page})[0]
-	mc.Hub = []model.Hub{hub}
-	mc.Size = 1
-	s.write(w, r, mc)
+	// It is the first row the app shows, and has a page of its own: kept, checked and
+	// built like the rest of Home.
+	s.serveHome(w, r, continueHomeRoute, func(ctx context.Context, r *http.Request) homeBuild {
+		ctx, pr := withStoredPolicy(ctx), FromContext(ctx)
+		if sec.ID != 0 {
+			ctx = withPreferredSections(s.withSectionVisibilityScope(ctx, sec, pr.User), sec.ID)
+		}
+		spec := s.continueHub(ctx, pr, cwGlobal, sec, countParam(r, 20))
+		hc, vis := s.hubVisibility(ctx, spec, hubCtx{})
+		page := s.prepareHub(ctx, pr, spec, hc, vis)
+		mc := hubContainer()
+		mc.Hub, mc.Size = s.paintHubPages(ctx, pr, []hubRender{page}), 1
+		return homeBuild{mc: mc}
+	})
 }
+
+const continueHomeRoute = "hubs/continueWatching"
 
 // Home clients can request resume separately from promoted rows. The row then
 // covers every library the viewer can open, so pins do not narrow it.

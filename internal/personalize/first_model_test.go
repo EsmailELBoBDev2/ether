@@ -232,7 +232,9 @@ func TestStartBuildsAMissingSharedModel(t *testing.T) {
 		e.mu.Lock()
 		ahead := e.ahead[genericID]
 		e.mu.Unlock()
-		<-ahead.done
+		if ahead != nil { // else the build it began has it already
+			<-ahead.done
+		}
 		e.mu.Lock()
 		defer e.mu.Unlock()
 		return e.flights[genericID], e.flights[genericID] != nil || e.models[genericID] != nil

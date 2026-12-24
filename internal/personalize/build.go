@@ -634,7 +634,7 @@ func (e *Engine) pageListingRevision(at time.Time, m, shared *userModel) string 
 		chart = shared.version
 	}
 	if shared != nil && shared.first {
-		return at.In(e.loc).Format("2006010215-0700") + ".first" + strconv.Itoa(len(shared.rows))
+		return at.In(e.loc).Format("2006010215-0700") + ".first" + strconv.Itoa(filledRows(shared.rows)) + "." + strconv.Itoa(len(shared.rows))
 	}
 	return at.In(e.loc).Format("2006010215-0700") + "." + strconv.FormatUint(version, 36) + "." + strconv.FormatUint(chart, 36)
 }
@@ -964,9 +964,9 @@ func (e *Engine) buildModel(ctx context.Context, user core.User, generic bool) (
 			}
 		}
 	}
-	generate := func(ctx context.Context, b *builder, without []string, soFar func([]*candRow)) ([]*candRow, error) {
+	generate := func(ctx context.Context, b *builder, without []string, soFar func(generator int, made []*candRow)) ([]*candRow, error) {
 		var rows []*candRow
-		for _, g := range generators {
+		for i, g := range generators {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
@@ -975,13 +975,15 @@ func (e *Engine) buildModel(ctx context.Context, user core.User, generic bool) (
 			}
 			stage, cancel := context.WithTimeout(ctx, e.opts.BuildTimeout)
 			b.ctx = stage
-			rows = append(rows, e.runGenerator(g, b)...)
+			made := e.runGenerator(g, b)
+			rows = append(rows, made...)
 			b.sourceFailed = b.sourceFailed || stage.Err() != nil
 			cancel()
-			soFar(rows)
+			soFar(i, made)
 		}
 		return rows, nil
 	}
+	grow := func(int, []*candRow) {}
 	if generic && e.lacksFirstModel() {
 		// Charts can take minutes to arrive: the provider may be slow, and
 		// after an update their writes wait for the copy of the old database.
@@ -992,11 +994,24 @@ func (e *Engine) buildModel(ctx context.Context, user core.User, generic bool) (
 			return &userModel{librarySource: librarySource, sharedGate: sharedGate, catalogRulesRevision: ruleRevision, user: user, generic: true, taste: b.taste,
 				rows: slices.Clone(rows), fatigue: fatigue, builtAt: start, degraded: true, first: true, partial: partial, rules: modelRules}
 		}
-		rows, err := generate(core.WithLocalResponse(ctx), first, slowGenerators, func(rows []*candRow) { e.offerFirstRows(model(rows, true)) })
+		// What each generator has given so far. A row of the build below takes
+		// the place of the same generator's first one, so none is there twice.
+		made := make([][]*candRow, len(generators))
+		rows, err := generate(core.WithLocalResponse(ctx), first, slowGenerators, func(i int, rows []*candRow) {
+			made[i] = rows
+			e.offerFirstRows(model(slices.Concat(made...), true))
+		})
 		if err != nil {
 			return nil, err
 		}
-		e.installFirstModel(model(rows, false))
+		e.installFirstModel(model(rows, filledRows(rows) < firstHomeRows))
+		grow = func(i int, rows []*candRow) {
+			if filledRows(rows) > 0 {
+				made[i] = rows
+				sofar := slices.Concat(made...)
+				e.growFirstModel(model(sofar, filledRows(sofar) < firstHomeRows))
+			}
+		}
 		if e.opts.Ready != nil {
 			// Until the server listens the catalogue refuses to fetch charts.
 			select {
@@ -1008,7 +1023,7 @@ func (e *Engine) buildModel(ctx context.Context, user core.User, generic bool) (
 			readSources(ctx)
 		}
 	}
-	rows, err := generate(ctx, b, nil, func([]*candRow) {})
+	rows, err := generate(ctx, b, nil, grow)
 	if err != nil {
 		return nil, err
 	}
@@ -1036,14 +1051,47 @@ func (e *Engine) lacksFirstModel() bool {
 	return e.models[genericID] == nil
 }
 
+// firstHomeRows is how many rows a first Home should have before pages stop
+// waiting for more and an app that keeps its list takes it. A new server has
+// hardly any titles to make rows of until the charts have arrived.
+const firstHomeRows = 6
+
+func filledRows(rows []*candRow) (n int) {
+	for _, row := range rows {
+		if !candRowEmpty(row) {
+			n++
+		}
+	}
+	return n
+}
+
+// growFirstModel serves m, the first model with one more row of the whole
+// build in it. It never takes the place of a whole model.
+func (e *Engine) growFirstModel(m *userModel) {
+	e.mu.Lock()
+	old := e.models[genericID]
+	if old != nil && !old.first {
+		e.mu.Unlock()
+		return
+	}
+	e.models[genericID] = m
+	if !m.partial {
+		e.firstModelReady.Do(func() { close(e.firstModel) })
+	}
+	e.mu.Unlock()
+	core.HomeWorkSettled()
+}
+
 // installFirstModel serves m until the build it belongs to is complete, if
-// there is no shared model yet. It is never stored. Pages stop waiting for it
-// even if it has no rows.
+// there is no shared model yet. It is never stored. Pages go on waiting while
+// it has only a few rows (firstHomeRows).
 func (e *Engine) installFirstModel(m *userModel) {
 	e.mu.Lock()
 	e.firstRows = nil
 	installed := e.serveFirstRows(m)
-	e.firstModelReady.Do(func() { close(e.firstModel) })
+	if !m.partial {
+		e.firstModelReady.Do(func() { close(e.firstModel) })
+	}
 	e.mu.Unlock()
 	if installed {
 		core.HomeWorkSettled()
@@ -1081,7 +1129,7 @@ func (e *Engine) awaitFirstModel(ctx context.Context, viewer int64) {
 		return
 	}
 	e.mu.Lock()
-	if e.models[viewer] != nil || e.models[genericID] != nil {
+	if shared := e.models[genericID]; e.models[viewer] != nil || shared != nil && !shared.partial {
 		e.serveFirstRows(e.firstRows) // more of them may be ready by now
 		e.mu.Unlock()
 		return

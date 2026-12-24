@@ -964,7 +964,7 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 		libraryCandidates: libraryCandidates, layout: layoutVer, stats: int64(stats.revision), owner: ownerVer, cw: progressSig(inprog, wait), nextUp: nextUp.String(),
 		limits: u.MaxContentRating + "|" + fmt.Sprint(u.AllowedLibraries, u.IsOwner) + libraryViewer, intent: intentVer, tuning: tune.key(), exclusions: exclusionSig}
 	if m.first || shared != nil && shared.first {
-		key.limits += "|first" + strconv.Itoa(len(m.rows)) // it has no version of its own
+		key.limits += "|first" + strconv.Itoa(filledRows(m.rows)) + "." + strconv.Itoa(len(m.rows)) // it has no version of its own
 	}
 	if pl.listed[SourceShelf] || pl.listed[KindPluginFacet] {
 		key.pluginCandidates = pluginCandidateMembership(derived)

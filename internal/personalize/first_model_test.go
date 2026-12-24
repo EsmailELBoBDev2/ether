@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
@@ -308,5 +309,101 @@ func TestWholeModelInTheMinuteOfTheFirst(t *testing.T) {
 		}
 		h.e.mu.Unlock()
 		generators[i].run = run
+	}
+}
+
+// emptyServer is a new server's catalogue: only what its provider sends is
+// there, and nothing is stored that a first pass could use.
+type emptyServer struct{ *fakeCatalog }
+
+func (c emptyServer) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, error) {
+	if core.LocalResponse(ctx) {
+		return core.Page{}, nil
+	}
+	return c.fakeCatalog.Browse(ctx, q)
+}
+
+func (c emptyServer) List(ctx context.Context, list string, t core.MediaType, limit int) ([]core.Title, error) {
+	if core.LocalResponse(ctx) {
+		return nil, nil
+	}
+	return c.fakeCatalog.List(ctx, list, t, limit)
+}
+
+// A new server has nothing to make first rows of. The rows of the build that
+// follows are shown as they are ready: they only get more, none is there twice,
+// and a viewer's limits hold for each. An app that keeps its list is told to
+// come back while there are only a few.
+func TestFirstHomeOfANewServerGrows(t *testing.T) {
+	step := make(chan struct{})
+	kept := slices.Clone(generators)
+	t.Cleanup(func() { copy(generators, kept) })
+	for i := range generators {
+		run := kept[i].run
+		generators[i].run = func(b *builder) []*candRow {
+			if b.generic && !b.stored {
+				<-step
+			}
+			return run(b)
+		}
+	}
+	h := newHarness(t, func(o *Options) {
+		o.FirstModelWait = time.Millisecond
+		o.Catalog = emptyServer{o.Catalog.(*fakeCatalog)}
+	})
+	u, child := core.User{ID: 9, Username: "new"}, core.User{ID: 10, Username: "child", MaxContentRating: "PG"}
+	home := func(u *core.User) (ids []string, pending bool) {
+		ctx := core.WithKeptHome(core.WithHomeWorkPending(context.Background(), func() { pending = true }))
+		hubs, err := h.e.HomeHubsFor(ctx, u, hubContext(testNow, core.DeviceTV), 12)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, hub := range hubs {
+			if slices.Contains(ids, hub.ID) {
+				t.Errorf("%s is there twice", hub.ID)
+			}
+			ids = append(ids, hub.ID)
+			for _, item := range hub.Items {
+				if !contentrating.Allowed(item.ContentRating, u.MaxContentRating) {
+					t.Errorf("%s shows the child %q", hub.ID, item.Title)
+				}
+			}
+		}
+		return ids, pending
+	}
+	home(&u)
+	shared := h.e.ensureModel(genericID)
+	filled := func() int {
+		h.e.mu.Lock()
+		defer h.e.mu.Unlock()
+		if m := h.e.models[genericID]; m != nil {
+			return filledRows(m.rows)
+		}
+		return 0
+	}
+	shown, most := 0, 0
+	for range generators {
+		if n := filled(); n > most {
+			most = n
+			ids, pending := home(&u)
+			home(&child)
+			if len(ids) < shown {
+				t.Errorf("Home went from %d rows to %v", shown, ids)
+			}
+			shown = len(ids)
+			if n < firstHomeRows && !pending {
+				t.Errorf("an app keeps %v as its Home", ids)
+			}
+		}
+		step <- struct{}{}
+	}
+	<-shared.done
+	whole, pending := home(&u)
+	if shared.err != nil || pending || most < firstHomeRows || len(whole) < shown {
+		t.Errorf("whole Home %v, pending %v, %d rows before it was whole, %v", whole, pending, most, shared.err)
+	}
+	var stored int
+	if err := h.db.QueryRow(`SELECT COUNT(*) FROM home_published WHERE kind=? AND scope=?`, modelOutputKind, modelOutputScope(genericID)).Scan(&stored); err != nil || stored != 1 {
+		t.Errorf("%d shared models stored: %v", stored, err)
 	}
 }

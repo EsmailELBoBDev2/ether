@@ -74,10 +74,11 @@ func TestSharedShowEpisodesFollowEveryChange(t *testing.T) {
 			// Made by hand, or stored for another order: keys of their own.
 			manual := []string{"", "episode"}[r.IntN(2)]
 			exec(`INSERT INTO catalog_titles(key,type,show_key,season,episode,title,released_ts,manual_type) VALUES(?,'episode',?,?,?,'E',?,?)
-				ON CONFLICT(key) DO UPDATE SET released_ts=excluded.released_ts,manual_type=excluded.manual_type`, int64(5000000000000000)+show.TMDB()*1000+int64(season*10+episode), int64(show), season, episode, date(), manual)
+				ON CONFLICT(key) DO UPDATE SET released_ts=excluded.released_ts,manual_type=excluded.manual_type`, int64(5000000000000000)+show.TMDB()*1000+int64(season*10+episode), int64(show), r.IntN(6), episode, date(), manual)
 			return "an episode with a key of its own"
 		case 13:
-			manual := []string{"", "season"}[r.IntN(2)]
+			// Of two seasons with one number, which one counts is left to chance.
+			manual, season := []string{"", "season"}[r.IntN(2)], season+3
 			exec(`INSERT INTO catalog_titles(key,type,show_key,season,title,child_count,released_ts,manual_type) VALUES(?,'season',?,?,'S',?,?,?)
 				ON CONFLICT(key) DO UPDATE SET released_ts=excluded.released_ts,manual_type=excluded.manual_type`, int64(3900000000000000)+show.TMDB()*100+int64(season), int64(show), season, r.IntN(6), date(), manual)
 			return "a season made by hand"

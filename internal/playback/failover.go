@@ -1017,6 +1017,9 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 					if errors.Is(err, core.ErrVideoTranscodingDisabled) {
 						return nil, err
 					}
+					if limit := (*core.ChannelSourceLimitError)(nil); errors.As(lastErr, &limit) {
+						return nil, fmt.Errorf("%w: %w", limit, err) // smaller than what the search still has
+					}
 					var reqLang *core.RequiredAudioLanguageError
 					if errors.As(err, &reqLang) {
 						return nil, err
@@ -2227,6 +2230,12 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 		if preloadDenied || (s.caps.OpensReadyUHDChannelSource() && sourceTier != 2160) || !m.channelSourceAllowed(ctx, s, file) {
 			m.dropGeneration(g)
 			budgetErr := fmt.Errorf("%w: %w", core.ErrNotAvailable, errChannelSourceLimit)
+			if s.title != nil {
+				if needs := releasepolicy.ChannelSourceNeeds(file, s.title.Runtime, s.caps); needs > s.caps.BroadcastBitrateKbps {
+					// The listing said less than the file has.
+					budgetErr = fmt.Errorf("%w: %w", budgetErr, &core.ChannelSourceLimitError{NeedsKbps: needs})
+				}
+			}
 			if ctx.Err() == nil {
 				m.recordTimelineContext(ctx, s, TimelineEvent{
 					Kind:    "candidate",

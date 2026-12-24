@@ -793,8 +793,6 @@ function databaseUpgrade(opts: FakeOptions) {
       step: {
         activity: "index",
         index: "catalog_titles_children",
-        indexesBuilt: 4,
-        indexes: 16,
         waitingViewersUntil: until.toISOString(),
       },
     };

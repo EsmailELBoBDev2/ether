@@ -62,7 +62,7 @@ describe("databaseHealth while an update finishes in the background", () => {
 
   it("says that an index waits for viewers, and until when, before any estimate", () => {
     const waitingViewersUntil = "2026-12-24T09:10:00Z";
-    const step = { activity: "index", index: "titles", indexesBuilt: 4, indexes: 16 };
+    const step = { activity: "index", index: "titles" };
     const longestEstimate = {
       activity: "backfill",
       migration: "catalog_search_rank/2",
@@ -73,12 +73,9 @@ describe("databaseHealth while an update finishes in the background", () => {
         engine: "sqlite",
         upgrade: { steps: 14, done: 3, step: { ...step, waitingViewersUntil }, longestEstimate },
       })?.step,
-    ).toMatchObject({
-      name: "titles",
-      progress: "Index 5 of 16",
-      timing: `Waiting until nobody is watching. Goes on by itself at ${formatClockTime(waitingViewersUntil)} at the latest.`,
+    ).toEqual({
+      label: `Waits until nobody is watching, ${formatClockTime(waitingViewersUntil)} at the latest`,
     });
-    expect(upgradeStep(step)).toMatchObject({ progress: "Index 5 of 16" });
   });
 
   it("says how far the update is on a database with nothing else to report", () => {

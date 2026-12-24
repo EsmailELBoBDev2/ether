@@ -1105,6 +1105,11 @@ export function databaseHealth(v: unknown, now = new Date()): HealthItem | null 
  */
 export function upgradeStep(v: unknown): HealthStep | null {
   if (!isPlainObject(v)) return null;
+  const viewersUntil = parseTime(v.waitingViewersUntil);
+  if (viewersUntil) {
+    const time = formatClockTime(viewersUntil);
+    return { label: t("Waits until nobody is watching, {time} at the latest", { time }) };
+  }
   const label = upgradeActivityLabel(str(v.activity));
   if (!label) return null;
   const name = str(v.index) || str(v.table) || str(v.migration);
@@ -1131,20 +1136,7 @@ export function upgradeStep(v: unknown): HealthStep | null {
   const eta = num(progress.etaSeconds);
   const last = parseTime(progress.lastCommit);
   const elapsed = num(v.elapsedSeconds);
-  const indexes = num(v.indexes);
-  if (!step.progress && indexes > 1) {
-    step.progress = t("Index {number} of {total}", {
-      number: formatNumber(Math.min(num(v.indexesBuilt) + 1, indexes), 0),
-      total: formatNumber(indexes, 0),
-    });
-  }
-  const viewersUntil = parseTime(v.waitingViewersUntil);
-  if (viewersUntil) {
-    step.timing = t(
-      "Waiting until nobody is watching. Goes on by itself at {time} at the latest.",
-      { time: formatClockTime(viewersUntil) },
-    );
-  } else if (v.waitingWAL === true) step.timing = t("Waiting for database writes to settle");
+  if (v.waitingWAL === true) step.timing = t("Waiting for database writes to settle");
   else if (eta > 0)
     step.timing = t("About {time} left for this step", { time: upgradeDuration(eta) });
   else if (last) step.timing = t("Last advanced {time}", { time: relativeTime(last) });

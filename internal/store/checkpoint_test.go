@@ -98,6 +98,25 @@ func TestTruncateLeavesNothingToWriteWhileWritersWait(t *testing.T) {
 	if gate.walWritten == 0 || gate.walWritten > maxReclaimTail {
 		t.Fatalf("the truncate wrote %d bytes, want one short commit", gate.walWritten)
 	}
+
+	// Somebody commits during the sync of every copy: all of it is on the disk,
+	// and the count can't know. After reclaimTailWait the tail alone decides.
+	exec(holdRows)
+	for range reclaimTailTries + 5 {
+		unpin := pinSnapshot(t, db)
+		exec(`INSERT INTO hold_rows(v) VALUES (x'f00d')`)
+		passive()
+		truncate(false)
+		unpin()
+	}
+	if unsynced() <= maxReclaimTail {
+		t.Fatalf("%d bytes count as not synced; the test proves nothing", unsynced())
+	}
+	gate.mu.Lock()
+	gate.walTailSince = gate.walTailSince.Add(-reclaimTailWait)
+	gate.mu.Unlock()
+	truncate(true)
+
 	var found int
 	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM hold_rows WHERE v IN (x'cafe',x'beef')`).Scan(&found); err != nil || found != 2*reclaimTailTries+2 {
 		t.Fatalf("%d short commits in the database, %v; want %d", found, err, 2*reclaimTailTries+2)

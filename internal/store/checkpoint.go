@@ -379,9 +379,16 @@ func checkpointLargeWAL(ctx context.Context, db *sql.DB) (walProgress, error) {
 // leaves nothing: with a tail the attempt gives way and PASSIVE runs again. Only
 // where commits come so steadily that this has failed reclaimTailTries times in a
 // row may the truncate take the rest along, if it is no more than maxReclaimTail.
+//
+// Where somebody commits during the sync of every copy, the count of pages not
+// synced never falls, though each of those copies did sync them. Chunk writers, an
+// update's steps among them, would then wait for as long as that goes on. So after
+// reclaimTailWait only the tail decides. The system has written older pages to the
+// disk by itself by then.
 const (
 	maxReclaimTail   = 256 << 10
 	reclaimTailTries = 20
+	reclaimTailWait  = time.Minute
 )
 
 // truncateLeavesWork decides that with the turn held. rest is what the truncate
@@ -393,7 +400,12 @@ func (g *writeGate) truncateLeavesWork(tailFrames int, frameBytes int64) (rest i
 		return 0, false
 	}
 	rest = int64(tailFrames+g.walUnsynced) * frameBytes
-	g.walTailRefusals++
+	if g.walTailRefusals++; g.walTailRefusals == 1 {
+		g.walTailSince = time.Now()
+	}
+	if time.Since(g.walTailSince) >= reclaimTailWait {
+		return rest, int64(tailFrames)*frameBytes > maxReclaimTail
+	}
 	return rest, g.walTailRefusals <= reclaimTailTries || rest > maxReclaimTail
 }
 

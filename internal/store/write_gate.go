@@ -124,9 +124,10 @@ type writeGate struct {
 	// (noteCheckpoint), guarded by mu: walCopied is how many frames of the WAL
 	// were in the database file at the last look, walUnsynced how many of them
 	// may not be on the disk, walTailRefusals how often in a row a truncate
-	// gave way to a commit that came after the copy.
+	// gave way to a commit that came after the copy, walTailSince since when.
 	// walWritten is the most that a truncate has written under a turn.
 	walCopied, walUnsynced, walTailRefusals int
+	walTailSince                            time.Time
 	walWritten                              int64
 	// walReporter hears of holds a reader keeps going (SetWALHoldReporter).
 	walReporter atomic.Pointer[func(WALHoldReport)]

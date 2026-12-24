@@ -82,8 +82,8 @@ func (r *directRange) lost(f *remoteFile, first int64) (n int64) {
 		default:
 			return n
 		}
-		if fl.err == nil {
-			break
+		if !errors.Is(fl.err, errRunCancelled) {
+			break // it is here, or the reader has to see why it is not
 		}
 		n++
 	}

@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/safefetch"
 )
 
@@ -399,7 +400,13 @@ type gateReadKey struct{}
 type gateRead struct {
 	file  any   // whatever is one per open file
 	start int64 // where in the file
-	ahead bool  // a player's own next pieces, not a reserve or a warm-up
+	ahead bool  // a player's own next pieces, not a reserve, a warm-up or a download
+}
+
+func gateReadOf(ctx context.Context, file any, start int64) gateRead {
+	mode, _ := ctx.Value(fetchModeKey{}).(fetchMode)
+	return gateRead{file: file, start: start,
+		ahead: mode == fetchReadAhead && core.SourceReadOrigin(ctx).Component != "download.original"}
 }
 
 // before reports that a gives its connection up rather than b when a request

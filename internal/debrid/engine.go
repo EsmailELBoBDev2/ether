@@ -3827,8 +3827,7 @@ func (e *Engine) get(ctx context.Context, u string, start, end, size int64, urge
 	}
 	// Requests of one open file share slots.
 	gated := func(ctx context.Context) context.Context {
-		mode, _ := ctx.Value(fetchModeKey{}).(fetchMode)
-		return context.WithValue(ctx, gateReadKey{}, gateRead{file: slots, start: start, ahead: mode == fetchReadAhead})
+		return context.WithValue(ctx, gateReadKey{}, gateReadOf(ctx, slots, start))
 	}
 	var pluginDemand bool
 	send := func(c context.Context, hc *http.Client, w *connWatch, host func()) (*http.Response, timing, error) {

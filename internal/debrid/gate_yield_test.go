@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 	"testing/synctest"
+
+	"github.com/braedonsaunders/ether/internal/core"
 )
 
 // When a player's most urgent request finds every connection taken, one that
@@ -15,6 +17,7 @@ func TestGateTakesConnectionFromTheRightRead(t *testing.T) {
 		ahead bool
 	}
 	reserve, own := read{"other", 1600, false}, read{"mine", 300, false}
+	download := read{"saved", 500, false}
 	next, later, viewer := read{"mine", 168, true}, read{"mine", 176, true}, read{"other", 40, true}
 	for _, tc := range []struct {
 		name   string
@@ -26,6 +29,7 @@ func TestGateTakesConnectionFromTheRightRead(t *testing.T) {
 		{"the own reserve before the next pieces", []read{next, own, later}, 1},
 		{"the farthest piece", []read{next, later}, 1},
 		{"the own piece before another viewer's", []read{viewer, next}, 1},
+		{"a download before the next pieces", []read{next, download, later}, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for range 20 { // the running requests have no order of their own
@@ -61,5 +65,20 @@ func TestGateTakesConnectionFromTheRightRead(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+// Nobody watches a download to a device, so it does not count as what a player
+// needs next.
+func TestDownloadIsNoPlayersPiece(t *testing.T) {
+	ctx := context.WithValue(t.Context(), fetchModeKey{}, fetchReadAhead)
+	if !gateReadOf(ctx, "film", 0).ahead {
+		t.Error("a player's next piece is not known as one")
+	}
+	if gateReadOf(core.WithReadOrigin(ctx, "download.original", "sequential transfer"), "film", 0).ahead {
+		t.Error("a download counts as a player's next piece")
+	}
+	if gateReadOf(context.WithValue(ctx, fetchModeKey{}, fetchPrefetch), "film", 0).ahead {
+		t.Error("a reserve counts as a player's next piece")
 	}
 }

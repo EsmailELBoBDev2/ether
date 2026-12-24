@@ -122,7 +122,7 @@ func (ExecRunner) Start(c Command) (Process, error) {
 	}
 	hideWindow(cmd)
 	var releaseMemory func()
-	if hoststat.SmallMemoryHost() && softwareEncode(c) {
+	if hoststat.SmallMemoryHost() && softwareVideoEncode(c) {
 		var admitted bool
 		releaseMemory, admitted = hoststat.ReserveSoftwareEncoderMemory()
 		if !admitted {

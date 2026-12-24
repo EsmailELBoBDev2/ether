@@ -514,7 +514,21 @@ func (e *Engine) refreshOwnerPublication(key, durableKey string, sources ownerSo
 		return
 	}
 
+	served := func() (n int) {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		for _, id := range placed {
+			if _, _, ok := e.ownerGood[sources.key(id)].served(); ok {
+				n++
+			}
+		}
+		return n
+	}
+	before := served()
 	e.fetchOwnerRows(key, sources, user, hc, ent, placed)
+	if served() > before {
+		core.HomeWorkSettled() // for the pages that did not get all rows in time
+	}
 	e.mu.Lock()
 	at, retry, partial, usable := ent.at, ent.nextRetry, ent.partial, e.owner[key] == ent
 	var rows []core.CollectionRow

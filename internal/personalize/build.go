@@ -1901,14 +1901,14 @@ type publishedHomeRows interface {
 
 // Fill cold Designer rows from the collection's own stored membership.
 // Keep the asynchronously published layout snapshot for expensive sources.
-func (e *Engine) fillPublishedOwnerRows(ctx context.Context, user *core.User, hc core.HubContext, placed []string, rows []core.CollectionRow, scopes map[string]core.CollectionRowScopes) ([]core.CollectionRow, bool) {
+func (e *Engine) fillPublishedOwnerRows(ctx context.Context, user *core.User, hc core.HubContext, placed []string, rows []core.CollectionRow, sources ownerSources, limited bool) (filled []core.CollectionRow, loaded, unread bool) {
 	if len(rows) == len(placed) {
-		return rows, false
+		return rows, false, false
 	}
 	reader, indexed := e.opts.Collections.(publishedLayoutRows)
 	bulk, bulkRead := e.opts.Collections.(publishedHomeRows)
 	if !indexed && !bulkRead {
-		return rows, false
+		return rows, false, false
 	}
 	existing := make(map[string]core.CollectionRow, len(rows))
 	for _, row := range rows {
@@ -1918,7 +1918,7 @@ func (e *Engine) fillPublishedOwnerRows(ctx context.Context, user *core.User, hc
 		// Bulk readers expose saved Home membership through published read mode.
 		published, err := bulk.HomeRowsFor(core.WithPublishedCollectionReads(ctx), user, hc)
 		if err != nil {
-			return rows, false
+			return rows, false, true
 		}
 		for _, row := range published {
 			if _, have := existing[row.CollectionID]; !have {
@@ -1926,27 +1926,85 @@ func (e *Engine) fillPublishedOwnerRows(ctx context.Context, user *core.User, hc
 			}
 		}
 	}
+	var missing []string
+	for _, id := range placed {
+		if _, have := existing[id]; !have && indexed && !strings.HasPrefix(id, seasonalTemplateRef) && !strings.HasPrefix(id, "plugin:") {
+			missing = append(missing, id)
+		}
+	}
+	read, unread := readPageRows(ctx, limited, missing, func(ctx context.Context, id string) (*core.CollectionRow, error) {
+		// The build behind this page reads the same rows. Take what it has.
+		e.mu.Lock()
+		good := e.ownerGood[sources.key(id)]
+		e.mu.Unlock()
+		if row, _, ok := good.served(); ok {
+			return &row, nil
+		}
+		if scope := sources.scopes[id]; scope.Select != nil {
+			ctx = core.WithCollectionRowScopes(ctx, scope)
+		}
+		return reader.LayoutPublishedRow(ctx, user, hc, id)
+	})
 	var result []core.CollectionRow
-	loaded := false
 	for _, id := range placed {
 		if row, have := existing[id]; have {
 			result = append(result, row)
-			continue
-		}
-		if !indexed || strings.HasPrefix(id, seasonalTemplateRef) || strings.HasPrefix(id, "plugin:") {
-			continue
-		}
-		read := ctx
-		if scope := scopes[id]; scope.Select != nil {
-			read = core.WithCollectionRowScopes(read, scope)
-		}
-		row, err := reader.LayoutPublishedRow(read, user, hc, id)
-		if err == nil && row != nil {
+		} else if row := read[id]; row != nil {
 			result = append(result, *row)
-			loaded = true
 		}
 	}
-	return result, loaded || len(result) > len(rows)
+	return result, len(read) > 0 || len(result) > len(rows), unread
+}
+
+const (
+	// pageRowReaders is how many of its rows a page reads at once. It is less
+	// than PostgreSQL's catalogue pool, so one Home never takes all of it.
+	pageRowReaders = 3
+	// pageRowsWait is how long the rows of one page may take together. The
+	// others are on the next page.
+	pageRowsWait = 2500 * time.Millisecond
+)
+
+// readPageRows reads the rows of a page, the first ones first. unread reports
+// that some could not be read, or not in time. A row that is gone or empty is
+// neither read nor unread.
+func readPageRows(ctx context.Context, limited bool, ids []string, load func(context.Context, string) (*core.CollectionRow, error)) (read map[string]*core.CollectionRow, unread bool) {
+	if len(ids) == 0 {
+		return nil, false
+	}
+	if limited {
+		until, _ := reqmemo.Do(ctx, "personalize:page-rows-until", func() (time.Time, error) { return time.Now().Add(pageRowsWait), nil })
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, until)
+		defer cancel()
+	}
+	jobs := make(chan string, len(ids))
+	for _, id := range ids {
+		jobs <- id
+	}
+	close(jobs)
+	read = make(map[string]*core.CollectionRow, len(ids))
+	var mu sync.Mutex
+	var readers sync.WaitGroup
+	for range min(pageRowReaders, len(ids)) {
+		readers.Go(func() {
+			for id := range jobs {
+				var row *core.CollectionRow
+				err := ctx.Err()
+				if err == nil {
+					row, err = load(ctx, id)
+				}
+				mu.Lock()
+				if err == nil && row != nil {
+					read[id] = row
+				}
+				unread = unread || err != nil && !errors.Is(err, core.ErrNotFound)
+				mu.Unlock()
+			}
+		})
+	}
+	readers.Wait()
+	return read, unread
 }
 
 // ownerRows serves the last published placed rows for this viewer and page.
@@ -1982,6 +2040,37 @@ func (e *Engine) ownerRows(ctx context.Context, user *core.User, hc core.HubCont
 			return rows, -1
 		}
 	}
+	var taste *Taste
+	if model != nil {
+		taste = model.taste
+	}
+	// The libraries of a Home show parts of the same rows. Read them once.
+	preview, _ := previewKey(ctx)
+	prefix, scope := e.ownerScopeKey(user, pl)
+	key := fmt.Sprintf("personalize:owner-rows:%p:%s%s%s:%q:%q:%s:%t:%t:%q", e, prefix, scope, scopeKey, placed, pl.seasonalOnly, hc.Now.Format("2006-01-02"), leadRead, wait, preview)
+	page, _ := reqmemo.Do(ctx, key, func() (ownerPage, error) {
+		return e.readOwnerRows(core.WithoutLibraryVisibilityScope(ctx), user, hc, pl, placed, requests, scopeKey, leadRead, wait), nil
+	})
+	if page.unread {
+		reportRecommendationPending(ctx)
+	}
+	out := make([]*candRow, 0, len(page.rows))
+	for _, cr := range page.rows {
+		if c := e.ownerCandidate(cr, section, taste); c != nil {
+			out = append(out, c)
+		}
+	}
+	return out, page.version
+}
+
+// ownerPage is the placed rows of one page, before a library takes its part.
+type ownerPage struct {
+	rows    []core.CollectionRow
+	version int64
+	unread  bool // some could not be read, or not in time
+}
+
+func (e *Engine) readOwnerRows(ctx context.Context, user *core.User, hc core.HubContext, pl *pagePlan, placed []string, requests map[string]core.CollectionRowScopes, scopeKey string, leadRead, wait bool) (page ownerPage) {
 	prefix, scope := e.ownerScopeKey(user, pl)
 	_, viewerScope := e.ownerViewerScope(user, pl)
 	scope += scopeKey
@@ -1994,6 +2083,7 @@ func (e *Engine) ownerRows(ctx context.Context, user *core.User, hc core.HubCont
 		placed = slices.DeleteFunc(placed, func(id string) bool {
 			version, err := source.LayoutRowInputRevision(ctx, user, id)
 			if err != nil {
+				page.unread = page.unread || !errors.Is(err, core.ErrNotFound)
 				return true
 			}
 			fmt.Fprintf(hash, "%q:%q\n", id, version)
@@ -2002,7 +2092,7 @@ func (e *Engine) ownerRows(ctx context.Context, user *core.User, hc core.HubCont
 		})
 		scope += fmt.Sprintf("|%x", hash.Sum(nil))
 		if len(placed) == 0 {
-			return nil, 0
+			return page
 		}
 		// Do not reuse a page's earlier rows across collection access or
 		// rule changes. Each source's own entry is named by its revision.
@@ -2027,7 +2117,7 @@ func (e *Engine) ownerRows(ctx context.Context, user *core.User, hc core.HubCont
 			placed = placed[:len(placed)-1]
 			if len(placed) == 0 {
 				e.mu.Unlock()
-				return nil, 0
+				return page
 			}
 		}
 	}
@@ -2045,7 +2135,7 @@ func (e *Engine) ownerRows(ctx context.Context, user *core.User, hc core.HubCont
 	e.mu.Lock()
 	if e.owner[key] != ent {
 		e.mu.Unlock()
-		return nil, 0
+		return page
 	}
 	if err == nil && stamp.Revision > ent.published {
 		e.installPublishedOwner(ent, output, stamp, sources, placed)
@@ -2079,22 +2169,15 @@ func (e *Engine) ownerRows(ctx context.Context, user *core.User, hc core.HubCont
 	}
 	e.mu.Lock()
 	rows, _ := e.standInOwnerRowsLocked(prefix, day, prevDay, viewerScope, placed, sources)
-	version := int64(e.ownerVer + e.ownerProgress)
+	page.version = int64(e.ownerVer + e.ownerProgress)
 	e.mu.Unlock()
-	if filled, loaded := e.fillPublishedOwnerRows(ctx, user, hc, placed, rows, requests); loaded {
-		rows, version = filled, -1
+	filled, loaded, unread := e.fillPublishedOwnerRows(ctx, user, hc, placed, rows, sources, !wait && !isPreview)
+	page.unread = page.unread || unread
+	if loaded {
+		rows, page.version = filled, -1
 	}
-	var taste *Taste
-	if model != nil {
-		taste = model.taste
-	}
-	out := make([]*candRow, 0, len(rows))
-	for _, cr := range rows {
-		if c := e.ownerCandidate(cr, section, taste); c != nil {
-			out = append(out, c)
-		}
-	}
-	return out, version
+	page.rows = rows
+	return page
 }
 
 func (e *Engine) materializedOwnerRows(ctx context.Context, user *core.User, section core.MediaType, placed []string, scopes map[string]core.CollectionRowScopes, model *userModel) ([]*candRow, bool) {

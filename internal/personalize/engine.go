@@ -935,7 +935,7 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 		observe = nil
 	}
 	owner, ownerVer := e.ownerRows(ctx, &u, hc, section, pl, wait, m)
-	if e.refillHomeCollections(ctx, &u, hc, section, pl, m, owner) {
+	if e.refillHomeCollections(ctx, &u, hc, section, pl, m, owner, wait) {
 		// Watch changes can move the window independently of the saved collection.
 		ownerVer = -1
 	}

@@ -15908,5 +15908,11 @@
   "m_0ef02928c5d13f": "Streamkwaliteit op mobiele data",
   "m_12e0ab28c7df75": "Aandachtsspanne",
   "m_146e1fc3d6bfe7": "Kant van de clip",
-  "m_1b963143929e98": "Vela stuurt de eigen keuzes van deze kijker de eerste keer dat die het opent, tenzij je hier eerst iets wijzigt."
+  "m_1b963143929e98": "Vela stuurt de eigen keuzes van deze kijker de eerste keer dat die het opent, tenzij je hier eerst iets wijzigt.",
+  "m_02e8e941c34019": "Kijkersportaal gesloten. Je kunt dit tabblad sluiten.",
+  "m_035e8ce675d7b2": "Deze sessie van het kijkersportaal is afgelopen. Open het opnieuw vanuit de console.",
+  "m_0bfb387bfd4d1e": "Kijkersportaal openen",
+  "m_0f8db90d22ac34": "Meld je eerst aan bij de console en open het kijkersportaal daarna opnieuw.",
+  "m_1707708461aa32": "Je bekijkt het kijkersportaal van {name} als servereigenaar. Wijzigingen gelden voor hen.",
+  "m_1ac3ae7b8bd4ae": "Het kijkersportaal kon niet worden geopend. Probeer het opnieuw vanuit de console."
 }

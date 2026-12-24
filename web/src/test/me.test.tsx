@@ -595,3 +595,42 @@ it("shows no error when Ether gets ready between the two questions", async () =>
   expect(await screen.findByRole("radio", { name: "Sign in with Plex" })).toBeChecked();
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });
+
+it("opens a viewer's page for the server owner and closes it", async () => {
+  localStorage.setItem("ether-admin-session", "owner-session");
+  const fetchMock = portalFetch((url, init) => {
+    if (url.endsWith("/viewers/7/me-session")) {
+      expect((init?.headers as Record<string, string>)["X-Ether-Admin-Token"]).toBe(
+        "owner-session",
+      );
+      const body =
+        init?.method === "DELETE" ? { ok: true } : { token: "owner-view", name: "Alice" };
+      return new Response(JSON.stringify(body));
+    }
+    if (url.endsWith("/ether/api/me")) {
+      expect((init?.headers as Record<string, string>).Authorization).toBe("Bearer owner-view");
+      return new Response(JSON.stringify({ id: 7, username: "alice", title: "Alice" }));
+    }
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  try {
+    renderPortal("/me?as=7");
+    expect(
+      await screen.findByText(
+        "You're viewing Alice's viewer page as the server owner. Changes apply to them.",
+      ),
+    ).toBeInTheDocument();
+    expect(sessionStorage.getItem("ether.viewerPortal")).toBe("owner-view");
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(
+      await screen.findByText("Viewer page closed. You can close this tab."),
+    ).toBeInTheDocument();
+    expect(sessionStorage.getItem("ether.viewerPortal")).toBeNull();
+    const close = fetchMock.mock.calls.find(
+      ([url, init]) => String(url).endsWith("/viewers/7/me-session") && init?.method === "DELETE",
+    );
+    expect(JSON.parse(String(close?.[1]?.body))).toEqual({ token: "owner-view" });
+  } finally {
+    localStorage.removeItem("ether-admin-session");
+  }
+});

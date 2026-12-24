@@ -16232,5 +16232,11 @@
   "m_0ef02928c5d13f": "Qualità di streaming con dati mobili",
   "m_12e0ab28c7df75": "Soglia di attenzione",
   "m_146e1fc3d6bfe7": "Lato della clip",
-  "m_1b963143929e98": "Vela invia le scelte di questo spettatore la prima volta che lo apre, a meno che tu non ne cambi una qui prima."
+  "m_1b963143929e98": "Vela invia le scelte di questo spettatore la prima volta che lo apre, a meno che tu non ne cambi una qui prima.",
+  "m_02e8e941c34019": "Portale spettatori chiuso. Puoi chiudere questa scheda.",
+  "m_035e8ce675d7b2": "Questa sessione del portale spettatori è terminata. Riaprilo dalla console.",
+  "m_0bfb387bfd4d1e": "Apri portale spettatori",
+  "m_0f8db90d22ac34": "Accedi prima alla console, poi riapri il portale spettatori.",
+  "m_1707708461aa32": "Stai guardando il portale spettatori di {name} come proprietario del server. Le modifiche valgono per questa persona.",
+  "m_1ac3ae7b8bd4ae": "Impossibile aprire il portale spettatori. Riprova dalla console."
 }

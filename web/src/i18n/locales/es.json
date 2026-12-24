@@ -16228,5 +16228,11 @@
   "m_0ef02928c5d13f": "Calidad de streaming con datos móviles",
   "m_12e0ab28c7df75": "Capacidad de atención",
   "m_146e1fc3d6bfe7": "Lado del clip",
-  "m_1b963143929e98": "Vela envía las opciones de este espectador la primera vez que lo abre, salvo que antes cambies alguna aquí."
+  "m_1b963143929e98": "Vela envía las opciones de este espectador la primera vez que lo abre, salvo que antes cambies alguna aquí.",
+  "m_02e8e941c34019": "Portal del espectador cerrado. Puedes cerrar esta pestaña.",
+  "m_035e8ce675d7b2": "Esta sesión del portal del espectador ha terminado. Vuelve a abrirlo desde la consola.",
+  "m_0bfb387bfd4d1e": "Abrir portal del espectador",
+  "m_0f8db90d22ac34": "Inicia sesión primero en la consola y vuelve a abrir el portal del espectador.",
+  "m_1707708461aa32": "Estás viendo el portal del espectador de {name} como propietario del servidor. Los cambios se aplican a esa persona.",
+  "m_1ac3ae7b8bd4ae": "No se pudo abrir el portal del espectador. Vuelve a intentarlo desde la consola."
 }

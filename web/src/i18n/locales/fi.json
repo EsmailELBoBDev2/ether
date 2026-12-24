@@ -15908,5 +15908,11 @@
   "m_0ef02928c5d13f": "Suoratoiston laatu mobiilidatalla",
   "m_12e0ab28c7df75": "Keskittymiskyky",
   "m_146e1fc3d6bfe7": "Leikkeen puoli",
-  "m_1b963143929e98": "Vela lähettää tämän katsojan omat valinnat, kun hän avaa sen ensimmäisen kerran, ellet muuta jotakin tässä ensin."
+  "m_1b963143929e98": "Vela lähettää tämän katsojan omat valinnat, kun hän avaa sen ensimmäisen kerran, ellet muuta jotakin tässä ensin.",
+  "m_02e8e941c34019": "Katsojaportaali suljettu. Voit sulkea tämän välilehden.",
+  "m_035e8ce675d7b2": "Tämä katsojaportaalin istunto on päättynyt. Avaa se uudelleen konsolista.",
+  "m_0bfb387bfd4d1e": "Avaa katsojaportaali",
+  "m_0f8db90d22ac34": "Kirjaudu ensin konsoliin ja avaa sitten katsojaportaali uudelleen.",
+  "m_1707708461aa32": "Katselet käyttäjän {name} katsojaportaalia palvelimen omistajana. Muutokset koskevat häntä.",
+  "m_1ac3ae7b8bd4ae": "Katsojaportaalia ei voitu avata. Yritä uudelleen konsolista."
 }

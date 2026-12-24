@@ -51,8 +51,43 @@ import { PortalError, request } from "./portal-request";
 import { NewPasswordFields, ResetPassword } from "./ResetPassword";
 
 const SESSION_KEY = "ether.viewerPortal";
+/** Set while this tab shows a viewer's page that the server owner opened. */
+const OWNER_VIEW_KEY = "ether.viewerPortal.ownerView";
+/** The owner's console session (lib/api.ts), only read to open a viewer page. */
+const ADMIN_SESSION_KEY = "ether-admin-session";
 const CODE_LENGTH = 6;
 const STARTUP_POLL_MS = 3000;
+
+type OwnerView = { id: number; name: string };
+
+function readOwnerView(): OwnerView | null {
+  try {
+    const view = JSON.parse(sessionStorage.getItem(OWNER_VIEW_KEY) ?? "null") as OwnerView | null;
+    return view && typeof view.id === "number" ? view : null;
+  } catch {
+    return null;
+  }
+}
+
+function adminSession(): string {
+  try {
+    return localStorage.getItem(ADMIN_SESSION_KEY) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+function ownerViewRequest(id: number, method: "POST" | "DELETE", body: unknown) {
+  return fetch(`/ether/api/viewers/${id}/me-session`, {
+    method,
+    headers: {
+      "Content-Type": "application/json",
+      "X-Ether-Request": "1",
+      "X-Ether-Admin-Token": adminSession(),
+    },
+    body: JSON.stringify(body),
+  });
+}
 
 /** False while Ether is still starting or can't be reached. */
 async function etherReady(): Promise<boolean> {
@@ -165,7 +200,17 @@ export default function Me() {
   const tabs = portalTabs();
   const activeTab = tabs.find(({ key }) => location.pathname === `/me/${key}`) ?? tabs[0]!;
   const [tvFlow] = useState(() => Boolean(new URLSearchParams(location.search).get("code")));
-  const [token, setToken] = useState(() => sessionStorage.getItem(SESSION_KEY) ?? "");
+  const [asViewer] = useState(() => {
+    const id = Number(new URLSearchParams(location.search).get("as"));
+    return Number.isSafeInteger(id) && id > 0 ? id : 0;
+  });
+  const [token, setToken] = useState(() =>
+    asViewer ? "" : (sessionStorage.getItem(SESSION_KEY) ?? ""),
+  );
+  const [ownerView, setOwnerView] = useState<OwnerView | null>(() =>
+    asViewer ? null : readOwnerView(),
+  );
+  const [opening, setOpening] = useState(asViewer > 0);
   const [starting, setStarting] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
   const [loadAttempt, setLoadAttempt] = useState(0);
@@ -216,6 +261,44 @@ export default function Me() {
       );
     }
   }, []);
+
+  // The server owner opened this viewer's page from the console (?as=<id>).
+  useEffect(() => {
+    if (!asViewer) return;
+    void navigate("/me", { replace: true });
+    sessionStorage.removeItem(SESSION_KEY);
+    sessionStorage.removeItem(OWNER_VIEW_KEY);
+    if (!adminSession()) {
+      setOpening(false);
+      setError(t("Sign in to the console first, then open the viewer page again."));
+      return;
+    }
+    let stop = false;
+    ownerViewRequest(asViewer, "POST", {})
+      .then(async (res) => {
+        if (!res.ok) throw new Error(String(res.status));
+        return (await res.json()) as { token: string; name?: string };
+      })
+      .then((result) => {
+        if (stop) return;
+        const view = { id: asViewer, name: result.name ?? "" };
+        sessionStorage.setItem(SESSION_KEY, result.token);
+        sessionStorage.setItem(OWNER_VIEW_KEY, JSON.stringify(view));
+        setOwnerView(view);
+        setToken(result.token);
+      })
+      .catch(() => {
+        if (!stop) setError(t("The viewer page couldn't be opened. Try again from the console."));
+      })
+      .finally(() => {
+        if (!stop) setOpening(false);
+      });
+    return () => {
+      stop = true;
+    };
+    // Runs once: navigate only drops ?as= from the address.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [asViewer]);
 
   // While Ether starts, bootstrap fails or is not ready yet: wait and ask
   // again instead of saying there is no way to sign in. When it keeps failing
@@ -281,8 +364,14 @@ export default function Me() {
         if (stop) return;
         if (err instanceof PortalError && err.code === "unauthorized") {
           sessionStorage.removeItem(SESSION_KEY);
+          sessionStorage.removeItem(OWNER_VIEW_KEY);
           setToken("");
-          setError(t("Your session has expired. Sign in again."));
+          setError(
+            ownerView
+              ? t("This viewer page session has ended. Open it again from the console.")
+              : t("Your session has expired. Sign in again."),
+          );
+          setOwnerView(null);
           return;
         }
         const ready = await etherReady();
@@ -299,6 +388,8 @@ export default function Me() {
       stop = true;
       window.clearTimeout(timer);
     };
+    // ownerView only picks the message; a new token or attempt reloads.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token, viewerAttempt]);
 
   useEffect(() => {
@@ -422,7 +513,8 @@ export default function Me() {
   const plexOn = methods?.includes("plex") ?? false;
   const inviting = Boolean(inviteSecret);
   const resetting = Boolean(resetSecret);
-  const settingUp = !inviting && !resetting && Boolean(token && viewer?.needsSignInSetup);
+  const settingUp =
+    !inviting && !resetting && !ownerView && Boolean(token && viewer?.needsSignInSetup);
   const signedIn = !inviting && !resetting && !settingUp && Boolean(token && viewer);
   const detail = approved ? approvalDetail(approved.device ?? "", approved.app ?? "") : "";
   const heading = inviting
@@ -446,6 +538,12 @@ export default function Me() {
   const pageTitle = inviting || resetting || settingUp || tvFlow ? heading : t("Sign in");
 
   function signOut() {
+    if (ownerView) {
+      // End the owner's session on the server too; it would end by itself soon.
+      void ownerViewRequest(ownerView.id, "DELETE", { token }).catch(() => undefined);
+      sessionStorage.removeItem(OWNER_VIEW_KEY);
+      setOwnerView(null);
+    }
     sessionStorage.removeItem(SESSION_KEY);
     setToken("");
     setEditingProfile(false);
@@ -455,6 +553,11 @@ export default function Me() {
     setError("");
     setCode("");
     submitted.current = "";
+  }
+
+  function closeOwnerView() {
+    signOut();
+    setMessage(t("Viewer page closed. You can close this tab."));
   }
 
   useRouteDocumentTitle({
@@ -468,6 +571,12 @@ export default function Me() {
         {skinArtBase ? <SkinPortalArt key={skinArtBase} base={skinArtBase} /> : null}
         {viewer.hasSeasons ? <SeasonLayer portalToken={token} /> : null}
         <div className="relative z-10 mx-auto w-full max-w-2xl">
+          {ownerView ? (
+            <OwnerViewBar
+              name={viewer.title || viewer.username || ownerView.name}
+              onClose={closeOwnerView}
+            />
+          ) : null}
           <header className="rounded-t-xl border border-border bg-surface px-4 pt-4 sm:px-5">
             <div className="mb-2 flex items-center justify-between gap-3">
               <div className="min-w-0 space-y-2">
@@ -739,6 +848,10 @@ export default function Me() {
                 }}
               />
             )
+          ) : opening ? (
+            <p role="status" className="text-center text-sm text-fg-muted">
+              {t("Loading…")}
+            </p>
           ) : !token ? (
             methods == null ? (
               loadFailed ? (
@@ -1084,5 +1197,28 @@ function YourContactInfo({ token }: { token: string }) {
         )}
       </div>
     </PortalDisclosure>
+  );
+}
+
+/** Shown while the server owner looks at a viewer's page as that viewer. */
+function OwnerViewBar({ name, onClose }: { name: string; onClose: () => void }) {
+  return (
+    <div
+      role="status"
+      className="mb-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-lg border border-warning bg-warning-subtle px-4 py-2 text-sm text-fg"
+    >
+      <span>
+        {t("You're viewing {name}'s viewer page as the server owner. Changes apply to them.", {
+          name,
+        })}
+      </span>
+      <button
+        type="button"
+        className="font-medium underline underline-offset-2 hover:text-fg max-md:inline-flex max-md:min-h-10 max-md:items-center"
+        onClick={onClose}
+      >
+        {t("Close")}
+      </button>
+    </div>
   );
 }

@@ -16562,5 +16562,11 @@
   "m_0ef02928c5d13f": "Jakość strumieniowania w danych komórkowych",
   "m_12e0ab28c7df75": "Czas skupienia",
   "m_146e1fc3d6bfe7": "Strona klipu",
-  "m_1b963143929e98": "Vela wyśle własne wybory tego widza przy pierwszym otwarciu, chyba że wcześniej zmienisz tu któryś z nich."
+  "m_1b963143929e98": "Vela wyśle własne wybory tego widza przy pierwszym otwarciu, chyba że wcześniej zmienisz tu któryś z nich.",
+  "m_02e8e941c34019": "Portal widza zamknięty. Możesz zamknąć tę kartę.",
+  "m_035e8ce675d7b2": "Ta sesja portalu widza się zakończyła. Otwórz go ponownie z konsoli.",
+  "m_0bfb387bfd4d1e": "Otwórz portal widza",
+  "m_0f8db90d22ac34": "Najpierw zaloguj się do konsoli, a potem ponownie otwórz portal widza.",
+  "m_1707708461aa32": "Przeglądasz portal widza {name} jako właściciel serwera. Zmiany dotyczą tej osoby.",
+  "m_1ac3ae7b8bd4ae": "Nie udało się otworzyć portalu widza. Spróbuj ponownie z konsoli."
 }

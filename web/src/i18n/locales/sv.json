@@ -15908,5 +15908,11 @@
   "m_0ef02928c5d13f": "Strömningskvalitet på mobildata",
   "m_12e0ab28c7df75": "Uppmärksamhetsspann",
   "m_146e1fc3d6bfe7": "Klippets sida",
-  "m_1b963143929e98": "Vela skickar den här tittarens egna val första gången de öppnar den, om du inte ändrar något här först."
+  "m_1b963143929e98": "Vela skickar den här tittarens egna val första gången de öppnar den, om du inte ändrar något här först.",
+  "m_02e8e941c34019": "Tittarportalen är stängd. Du kan stänga den här fliken.",
+  "m_035e8ce675d7b2": "Den här sessionen i tittarportalen har tagit slut. Öppna den igen från konsolen.",
+  "m_0bfb387bfd4d1e": "Öppna tittarportal",
+  "m_0f8db90d22ac34": "Logga in i konsolen först och öppna sedan tittarportalen igen.",
+  "m_1707708461aa32": "Du ser tittarportalen för {name} som serverägare. Ändringar gäller för dem.",
+  "m_1ac3ae7b8bd4ae": "Tittarportalen kunde inte öppnas. Försök igen från konsolen."
 }

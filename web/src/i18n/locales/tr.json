@@ -15896,5 +15896,11 @@
   "m_0ef02928c5d13f": "Mobil veride yayın kalitesi",
   "m_12e0ab28c7df75": "Dikkat süresi",
   "m_146e1fc3d6bfe7": "Klip tarafı",
-  "m_1b963143929e98": "Bu izleyici Vela'yı ilk açtığında kendi seçimlerini gönderir; önce burada birini değiştirirseniz gönderilmez."
+  "m_1b963143929e98": "Bu izleyici Vela'yı ilk açtığında kendi seçimlerini gönderir; önce burada birini değiştirirseniz gönderilmez.",
+  "m_02e8e941c34019": "İzleyici portalı kapatıldı. Bu sekmeyi kapatabilirsiniz.",
+  "m_035e8ce675d7b2": "Bu izleyici portalı oturumu sona erdi. Konsoldan yeniden açın.",
+  "m_0bfb387bfd4d1e": "İzleyici portalını aç",
+  "m_0f8db90d22ac34": "Önce konsolda oturum açın, ardından izleyici portalını yeniden açın.",
+  "m_1707708461aa32": "{name} adlı izleyicinin portalını sunucu sahibi olarak görüntülüyorsunuz. Değişiklikler bu izleyiciye uygulanır.",
+  "m_1ac3ae7b8bd4ae": "İzleyici portalı açılamadı. Konsoldan yeniden deneyin."
 }

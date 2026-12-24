@@ -16562,5 +16562,11 @@
   "m_0ef02928c5d13f": "Kvalita streamování na mobilních datech",
   "m_12e0ab28c7df75": "Délka pozornosti",
   "m_146e1fc3d6bfe7": "Strana klipu",
-  "m_1b963143929e98": "Vela při prvním otevření odešle vlastní volby tohoto diváka, pokud zde dříve některou nezměníte."
+  "m_1b963143929e98": "Vela při prvním otevření odešle vlastní volby tohoto diváka, pokud zde dříve některou nezměníte.",
+  "m_02e8e941c34019": "Portál diváka je zavřený. Tuto kartu můžete zavřít.",
+  "m_035e8ce675d7b2": "Tato relace portálu diváka skončila. Otevřete ho znovu z konzole.",
+  "m_0bfb387bfd4d1e": "Otevřít portál diváka",
+  "m_0f8db90d22ac34": "Nejdřív se přihlaste do konzole a pak portál diváka otevřete znovu.",
+  "m_1707708461aa32": "Prohlížíte portál diváka {name} jako vlastník serveru. Změny se projeví u něj.",
+  "m_1ac3ae7b8bd4ae": "Portál diváka se nepodařilo otevřít. Zkuste to znovu z konzole."
 }

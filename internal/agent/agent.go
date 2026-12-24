@@ -516,8 +516,8 @@ func (s *Service) turnErrorMessage(err error) string {
 		return "This model can't hold enough text for Ask Ether. Load it with a larger context, or choose another model in Language model settings."
 	case errors.Is(err, llm.ErrReplyCut):
 		return "This model reaches its reply limit before it can answer. Ask for something smaller, or choose a model that can write longer replies in Language model settings."
-	case errors.Is(err, llm.ErrStreamIdle):
-		return "The language model stopped answering for 2 minutes, so Ether ended this turn. Send your message again to retry."
+	case errors.Is(err, llm.ErrNoConnection):
+		return "Ether has no connection to the language model. Check that it is running, then send your message again."
 	default:
 		return "The turn failed. Details are in the server log."
 	}

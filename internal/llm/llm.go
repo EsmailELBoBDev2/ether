@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -58,7 +59,7 @@ type ClientOptions struct {
 // NewClient builds a Client.
 func NewClient(opts ClientOptions) *Client {
 	if opts.HTTPClient == nil {
-		opts.HTTPClient = egress.Client(egress.CapMetadata, 120*time.Second)
+		opts.HTTPClient = &http.Client{Timeout: 120 * time.Second, Transport: streamTransport()}
 	}
 	if opts.Logger == nil {
 		opts.Logger = slog.Default()
@@ -68,6 +69,18 @@ func NewClient(opts ClientOptions) *Client {
 		cfg = cfg.Effective()
 	}
 	return &Client{cfg: cfg, health: opts.Health, http: opts.HTTPClient, log: opts.Logger, retryDelay: completionRetryDelay}
+}
+
+// streamTransport asks the network now and then whether the service is still
+// there, because a model that thinks sends nothing. A machine that is switched
+// off or a line that is cut is noticed within about two minutes.
+func streamTransport() *http.Transport {
+	tr := egress.Transport(egress.CapMetadata)
+	tr.DialContext = (&net.Dialer{Timeout: 30 * time.Second, KeepAliveConfig: net.KeepAliveConfig{
+		Enable: true, Idle: 30 * time.Second, Interval: 15 * time.Second, Count: 5,
+	}}).DialContext
+	tr.HTTP2 = &http.HTTP2Config{SendPingTimeout: 45 * time.Second, PingTimeout: 30 * time.Second}
+	return tr
 }
 
 // UpdateConfig swaps the LLM settings.

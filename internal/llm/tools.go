@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
-	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/egress"
@@ -348,32 +347,20 @@ func sendEvent(ctx context.Context, out chan<- Event, ev Event) bool {
 	}
 }
 
-// StreamIdleTimeout bounds silence on a model stream. A stream that keeps
-// sending runs until the caller's own deadline; the client's whole-request
-// timeout would cut a long answer off mid-sentence.
-const StreamIdleTimeout = 2 * time.Minute
+// ErrNoConnection reports that the model's service cannot be reached or that
+// its connection broke off.
+var ErrNoConnection = errors.New("no connection to the language model")
 
-// ErrStreamIdle reports a model stream that sent nothing for
-// StreamIdleTimeout.
-var ErrStreamIdle = errors.New("the language model sent nothing for 2 minutes")
-
-// openStream POSTs and returns the SSE body, mapping tool refusals. The
-// response is bounded by silence (StreamIdleTimeout) and ctx, not by the
-// client's whole-request timeout.
+// openStream POSTs and returns the SSE body, mapping tool refusals. A model may
+// think in silence for as long as it needs: only ctx ends the wait, or the
+// network when nobody is at the other end any more (streamTransport).
 func (c *Client) openStream(ctx context.Context, url string, h http.Header, body any) (io.ReadCloser, error) {
 	b, err := json.Marshal(body)
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithCancelCause(ctx)
-	idle := time.AfterFunc(StreamIdleTimeout, func() { cancel(ErrStreamIdle) })
-	stop := func() {
-		idle.Stop()
-		cancel(nil)
-	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(b))
 	if err != nil {
-		stop()
 		return nil, err
 	}
 	req.Header = h.Clone()
@@ -383,43 +370,34 @@ func (c *Client) openStream(ctx context.Context, url string, h http.Header, body
 	streaming.Timeout = 0
 	resp, err := streaming.Do(req)
 	if err != nil {
-		stop()
-		if errors.Is(context.Cause(ctx), ErrStreamIdle) {
-			return nil, ErrStreamIdle
-		}
-		return nil, err
+		return nil, noConnection(ctx, err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		defer stop()
 		defer resp.Body.Close()
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 		return nil, toolsRefusal(resp.StatusCode, raw)
 	}
-	return &idleBody{ReadCloser: resp.Body, ctx: ctx, idle: idle, stop: stop}, nil
+	return &streamBody{ReadCloser: resp.Body, ctx: ctx}, nil
 }
 
-// idleBody re-arms the silence timer on every byte the model sends.
-type idleBody struct {
-	io.ReadCloser
-	ctx  context.Context
-	idle *time.Timer
-	stop func()
-}
-
-func (b *idleBody) Read(p []byte) (int, error) {
-	n, err := b.ReadCloser.Read(p)
-	if n > 0 {
-		b.idle.Reset(StreamIdleTimeout)
+func noConnection(ctx context.Context, err error) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
 	}
-	if err != nil && errors.Is(context.Cause(b.ctx), ErrStreamIdle) {
-		err = ErrStreamIdle
+	return fmt.Errorf("%w: %w", ErrNoConnection, err)
+}
+
+type streamBody struct {
+	io.ReadCloser
+	ctx context.Context
+}
+
+func (b *streamBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err != nil && err != io.EOF {
+		err = noConnection(b.ctx, err)
 	}
 	return n, err
-}
-
-func (b *idleBody) Close() error {
-	b.stop()
-	return b.ReadCloser.Close()
 }
 
 // scanSSE dispatches each data frame and reports whether it saw [DONE].

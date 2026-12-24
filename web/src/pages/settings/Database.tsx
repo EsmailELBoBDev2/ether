@@ -208,8 +208,14 @@ export function DatabaseSettings() {
                   : t("View completed move")}
             </Button>
           ) : data.moveAvailable ? (
-            <Button variant="outline" size="sm" onClick={start}>
-              {t("Move to PostgreSQL")} <ArrowRight size={15} aria-hidden />
+            <Button variant="outline" size="sm" onClick={start} disabled={Boolean(updateBadge)}>
+              {updateBadge ? (
+                t("Move after the update")
+              ) : (
+                <>
+                  {t("Move to PostgreSQL")} <ArrowRight size={15} aria-hidden />
+                </>
+              )}
             </Button>
           ) : null}
         </div>
@@ -258,7 +264,9 @@ export function DatabaseSettings() {
               </Button>
             )}
             {shownPhase === "progress" && move?.state === "failed" && data.moveAvailable && (
-              <Button onClick={start}>{t("Try again")}</Button>
+              <Button onClick={start} disabled={Boolean(updateBadge)}>
+                {updateBadge ? t("Move after the update") : t("Try again")}
+              </Button>
             )}
           </div>
         }

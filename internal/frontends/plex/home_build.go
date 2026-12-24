@@ -319,7 +319,7 @@ func (s *Server) serveHomeBuild(w http.ResponseWriter, r *http.Request, shape ho
 		s.leaveHomeWork(work)
 		// A whole screen from before is better than a part of the new one, and than one
 		// whose rows are not ready.
-		if (part != nil || broken) && serveLast() {
+		if (part != nil || broken || short != nil && over) && serveLast() {
 			return
 		}
 		switch {

@@ -700,7 +700,7 @@ func (s *Server) keepHome(ctx context.Context, e *homeEntry) (no string) {
 	case !onlyChecks(e.checks.Failed(ctx), availabilityChecks...):
 		return "check"
 	}
-	e.size = int64(len(e.body)+len(e.gz)) + 2048
+	e.size = int64(len(e.body)+len(e.gz)) + 2048 + e.shows.size()
 	for _, r := range e.impressions {
 		e.size += int64(len(r.id)+len(r.title)) + 8*int64(len(r.keys)) + 64
 	}

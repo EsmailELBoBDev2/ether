@@ -59,6 +59,27 @@ func keysOf(of string) (keys []frontend.RatingKey) {
 	return keys
 }
 
+// size is about what it takes in memory.
+func (h *homeShows) size() int64 {
+	const slice, entry = 24, 64
+	n := 8 * (len(h.titles) + len(h.stored) + len(h.playable))
+	for _, name := range h.collections {
+		n += entry + len(name)
+	}
+	for _, names := range []map[frontend.RatingKey][]string{h.cards, h.named} {
+		for _, of := range names {
+			n += entry + slice
+			for _, name := range of {
+				n += slice + len(name)
+			}
+		}
+	}
+	for _, airing := range h.live {
+		n += entry + len(airing.channel) + len(airing.card)
+	}
+	return int64(n)
+}
+
 // isTitleKey tells titles from collections, playlists and channels.
 func isTitleKey(key frontend.RatingKey) bool {
 	switch key.Kind() {
@@ -261,30 +282,43 @@ const (
 // shownNow returns what of a stored screen may be shown now, or nil when that is
 // nothing. Its rights are those of now (homeEntry.use). Titles that are gone, or that a
 // viewer with limits may not see any more, and programmes that are over are not on it,
-// and once the viewer has watched something, Continue Watching and Up Next are new. When
-// they are not ready in time the screen comes without them. Live TV rows are new once a
-// programme on them is over.
+// and once the viewer has watched something, Continue Watching and Up Next are new, as
+// are the Live TV rows once a programme on them is over. They are waited for as long as
+// for a whole new screen. If they are not ready then, the last ones stay, checked like
+// every other row: one episode behind is better than a row that is missing.
 func (s *Server) shownNow(r *http.Request, pr *Request, e *homeEntry, now homeStamp) *homeEntry {
 	ctx, cancel := context.WithTimeout(r.Context(), homeCheckTime)
 	defer cancel()
-	fresh := make(chan []encodedRow, 3)
+	// The new rows have as long as the whole screen.
+	left := homeCutAfter
+	if end, ok := r.Context().Deadline(); ok {
+		left = homeWholeWithin(time.Until(end))
+	}
+	rowsCtx, cancelRows := context.WithTimeout(r.Context(), left)
+	defer cancelRows()
+	type newRows struct {
+		of    func(id string) bool
+		rows  []encodedRow
+		ready bool
+	}
+	fresh := make(chan newRows, 3)
 	building := 0
 	build := func(want func(id string) bool) {
 		building++
 		s.wg.Go(func() {
 			for {
-				rows, err := s.freshRows(r.WithContext(ctx), e, want)
+				rows, err := s.freshRows(r.WithContext(rowsCtx), e, want)
 				if errors.Is(err, errHomeRowsPending) {
 					select {
 					case <-time.After(homeCheckPatience / 2):
 						continue
-					case <-ctx.Done():
+					case <-rowsCtx.Done():
 					}
 				}
 				if err != nil {
 					s.log.DebugContext(ctx, "a row of a stored Plex Home could not be built", "err", err)
 				}
-				fresh <- rows
+				fresh <- newRows{want, rows, err == nil}
 				return
 			}
 		})
@@ -296,29 +330,31 @@ func (s *Server) shownNow(r *http.Request, pr *Request, e *homeEntry, now homeSt
 			build(upNextRow)
 		}
 	}
-	watched := building > 0
 	cut, over, ok := s.cutNow(ctx, pr, e, now.titles != "", changedAny(changed, lossHomeInputs))
 	if !ok {
 		return nil
 	}
-	liveRow := func(id string) bool { return id == liveRowsID || slices.Contains(e.shows.liveRows, id) }
 	if over {
-		// What is on now takes the place of what is over. If it is not ready, the
-		// programmes that are still on stay.
-		build(liveRow)
+		build(func(id string) bool { return id == liveRowsID || slices.Contains(e.shows.liveRows, id) })
 	}
+	var replaced []func(id string) bool
 	for range building {
 		select {
-		case rows := <-fresh:
-			cut.fresh = append(cut.fresh, rows...)
-		case <-ctx.Done():
+		case done := <-fresh:
+			// A page may be made without Live TV rows. What is still on stays then.
+			if done.ready && (!done.of(liveRowsID) || len(done.rows) > 0) {
+				cut.fresh = append(cut.fresh, done.rows...)
+				replaced = append(replaced, done.of)
+			}
+		case <-rowsCtx.Done():
 		}
 	}
-	over = over && slices.ContainsFunc(cut.fresh, func(row encodedRow) bool { return liveRow(row.id) })
-	if watched || over {
-		rows := cut.rows
+	if r.Context().Err() != nil {
+		return nil
+	}
+	if rows := cut.rows; len(replaced) > 0 {
 		cut.rows = func(id string) bool {
-			return watched && (continueRow(id) || upNextRow(id)) || over && liveRow(id) || rows != nil && rows(id)
+			return rows != nil && rows(id) || slices.ContainsFunc(replaced, func(of func(string) bool) bool { return of(id) })
 		}
 	}
 	shown := &homeEntry{body: e.body, gz: e.gz, offset: e.offset, total: e.total, partial: e.partial,

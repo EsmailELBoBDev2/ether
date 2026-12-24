@@ -135,7 +135,8 @@ func TestHomeOfYesterdayIsShownAsFarAsItIsRight(t *testing.T) {
 		{"Continue Watching, watched something", &owner, "home.continue", 0, watched, "Film 1. Film 2. News. No guide. New next. New half. "},
 		{"Continue Watching further down, watched something", &owner, movedContinueHubID, 0, watched, "Film 1. Film 2. News. No guide. New next. New half. "},
 		{"Continue Watching of a library, watched something", &owner, "tv.inprogress.2", 0, watched, "Film 1. Film 2. News. No guide. New next. New half. "},
-		{"watched something, a very slow disk", &owner, "tv.inprogress.2", time.Minute, watched, "Film 1. Film 2. News. No guide. "},
+		{"watched something, a very slow disk", &owner, "tv.inprogress.2", time.Minute, watched, all + "Half. "},
+		{"watched something, a slow disk", &owner, "tv.inprogress.2", 5 * time.Second, watched, "Film 1. Film 2. News. No guide. New next. New half. "},
 		{"a library was taken away", &owner, nowhere, 0, func(_ *experience.HomeRevision, fresh *frontend.PageFreshness, _ map[core.RatingKey]core.Title, _ *onNowLineup) {
 			fresh.LibraryRights++
 		}, ""},
@@ -244,12 +245,12 @@ func TestHomeOfYesterdayIsShownAsFarAsItIsRight(t *testing.T) {
 				got, took := get()
 				wait := time.Duration(0)
 				switch {
+				case tc.slow > homeCutAfter:
+					wait = homeCutAfter
 				case strings.Contains(tc.want, "New news"):
 					wait = homeCheckPatience / 2 // it was not ready at first
-				case strings.HasPrefix(tc.name, "a programme is over"):
-					wait = homeCheckTime
-				case strings.Contains(tc.want, "New next") || tc.slow > 0:
-					wait = max(homeBriefPatience, homeBriefPatience-homeCheckPatience+min(tc.slow, homeCheckTime))
+				case strings.Contains(tc.want, "New next"):
+					wait = max(homeBriefPatience, homeBriefPatience-homeCheckPatience+tc.slow)
 				}
 				if got != tc.want || tc.want != "" && took != wait {
 					t.Errorf("after %s: %q, want %q after %s", took, got, tc.want, wait)

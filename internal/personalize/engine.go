@@ -860,8 +860,14 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 			shared = e.models[genericID]
 			e.mu.Unlock()
 		}
-		if m == nil || m.partial || (m.first || shared != nil && shared.first) && !core.KeptHome(ctx) {
+		switch {
+		case m == nil || m.partial:
 			reportRecommendationPending(ctx)
+		case (m.first || shared != nil && shared.first) && !core.KeptHome(ctx):
+			// The stored titles alone fill the page. The charts from the provider
+			// come half a minute later.
+			core.ReportHomeWorkLater(ctx)
+			responseexpiry.From(ctx).MarkPartial()
 		}
 	}
 	m, chartVersion := withSharedChart(m, shared)

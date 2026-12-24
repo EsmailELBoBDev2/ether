@@ -356,7 +356,7 @@ func (s *Server) serveHomeBuild(w http.ResponseWriter, r *http.Request, shape ho
 			continue
 		case work.hard.begunBefore(hard) && work.took < homeLongBuild:
 			continue // it began before a change this request must see
-		case errors.Join(work.err, work.b.err) != nil || !s.homeCache().noteShort(shape.key, work.b.pending || work.unread) || over:
+		case errors.Join(work.err, work.b.err) != nil || !s.homeCache().noteShort(shape.key, work.b.awaited || work.unread) || over:
 			short = nil
 		default:
 			// Rows are missing that may be there in time. Those of a plugin have had

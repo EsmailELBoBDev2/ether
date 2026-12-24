@@ -898,6 +898,7 @@ func TestHomeWaitsForRowsThatAreNotReady(t *testing.T) {
 	}{
 		{"ready in time", 3 * time.Second, frontend.ReportHomeWorkPending, 3 * time.Second, false},
 		{"never ready", 0, frontend.ReportHomeWorkPending, homeCutAfter, true},
+		{"enough rows, better ones in half a minute", 0, core.ReportHomeWorkLater, 0, true},
 		{"a read that fails for a while", 3 * time.Second, func(ctx context.Context) { responseexpiry.Note(ctx, time.Now()) }, 6 * time.Second, false},
 		{"a row that never can be read", 0, func(ctx context.Context) { homeRowLeftOut(ctx, 0) }, homeCutAfter, true},
 	} {

@@ -80,7 +80,7 @@ type homeBuild struct {
 	// partial is set when an input was still pending (frontend.ReportHomeWorkPending).
 	// The screen is stored and served until that work finishes.
 	partial       bool
-	pending       bool // such an input was one of Ether's own, which will be ready
+	awaited       bool // such an input was one of Ether's own, which will be ready soon
 	deferredShelf bool
 
 	posterRatings *posterRatingPage
@@ -406,7 +406,7 @@ func (s *Server) logHomePending(ctx context.Context, section int) {
 	frames := runtime.CallersFrames(trace[:n])
 	for {
 		frame, more := frames.Next()
-		if !strings.HasSuffix(frame.Function, ".ReportHomeWorkPending") {
+		if !strings.HasSuffix(frame.Function, ".ReportHomeWorkPending") && !strings.HasSuffix(frame.Function, ".ReportHomeWorkLater") && !strings.HasSuffix(frame.Function, ".reportRecommendationPending") {
 			s.log.DebugContext(ctx, "Plex Home row is pending", "section", section, "source", frame.Function, "line", frame.Line)
 			return
 		}
@@ -417,18 +417,20 @@ func (s *Server) logHomePending(ctx context.Context, section int) {
 }
 
 func (s *Server) buildHomeScreen(r *http.Request, build homeBuildFunc) homeBuild {
-	var read, deferred, pending atomic.Bool
+	var read, deferred atomic.Bool
+	var work frontend.HomeWork
 	ctx := frontend.WithPublishedCollectionReads(frontend.WithPublishedAvailability(s.exp().NoProviderWait(r.Context())))
 	ctx = frontend.WithHomeSourceReporter(ctx, s.getHost().ReportHomeSourceFailure)
 	ctx = context.WithValue(ctx, homePluginReadKey{}, &read)
 	ctx = context.WithValue(ctx, homeShelfDeferredKey{}, &deferred)
-	ctx = frontend.WithFullHomeWorkPending(reqmemo.WithPageSnapshot(ctx), func() {
-		pending.Store(true)
+	observed := work.Observe(reqmemo.WithPageSnapshot(ctx))
+	ctx = frontend.WithFullHomeWorkPending(observed, func() {
+		frontend.ReportHomeWorkPending(observed)
 		s.logHomePending(r.Context(), 0)
 	})
 	ctx, posterRatings := s.withPosterRatingPage(ctx)
 	b := build(ctx, r.WithContext(ctx))
-	if b.pending = pending.Load(); b.pending {
+	if b.awaited = work.Awaited(); work.Pending() {
 		// Stored like any screen, under a check that holds until pending
 		// work finishes (responseexpiry, core.HomeWorkSettled). Rebuilding
 		// before then would read the same unfinished inputs again.

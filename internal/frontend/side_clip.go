@@ -14,5 +14,5 @@ var ErrSideClipPreparing = errors.New("side clip preparing")
 // the owner's yt-dlp into its own bounded cache. ErrNotAvailable means the
 // server cannot fetch clips (no resolver, no disk cache).
 type SideClips interface {
-	OpenSideClip(ctx context.Context, videoID string) (*os.File, string, error)
+	OpenSideClip(ctx context.Context, videoID string, maxHeight int) (*os.File, string, error)
 }

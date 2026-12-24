@@ -105,7 +105,11 @@ func (s *Service) trailerGeneration(e Extra) string {
 		identity, _ = json.Marshal([]any{"plex-discover-v1", e.ParentKey, e.DiscoverKey, e.PublishedAt.UTC()})
 	} else {
 		c := s.cfg()
-		identity, _ = json.Marshal([]any{"split-mux-v1", e.ParentKey, e.Site, e.SiteKey, e.PublishedAt.UTC(), c.ResolverCommand, c.ResolverArgs})
+		parts := []any{"split-mux-v1", e.ParentKey, e.Site, e.SiteKey, e.PublishedAt.UTC(), c.ResolverCommand, c.ResolverArgs}
+		if e.maxHeight > 0 {
+			parts = append(parts, e.maxHeight)
+		}
+		identity, _ = json.Marshal(parts)
 	}
 	h := sha256.Sum256(identity)
 	return hex.EncodeToString(h[:])
@@ -838,6 +842,9 @@ func (s *Service) downloadExtra(ctx context.Context, e Extra, stage string, limi
 	runCtx := withRunnerProxy(ctx, runnerProxyConfig{proxy: proxy, policyEnabled: policyEnabled, bypass: bypass})
 	var sizeErr error
 	for _, maxHeight := range trailerFallbackHeights {
+		if e.maxHeight > 0 && maxHeight > e.maxHeight {
+			continue
+		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}

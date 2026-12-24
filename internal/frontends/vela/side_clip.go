@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"path/filepath"
+	"strconv"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
@@ -29,7 +30,17 @@ func (i *instance) sideClip(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), sideClipWait)
 	defer cancel()
-	file, mime, err := i.host.SideClips.OpenSideClip(ctx, r.PathValue("id"))
+	// ?height= caps the download (360, 480, 720 or 1080); none keeps the default ladder.
+	height := 0
+	if raw := r.URL.Query().Get("height"); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil {
+			problem(w, http.StatusNotFound, "source", "side_clip_unavailable")
+			return
+		}
+		height = parsed
+	}
+	file, mime, err := i.host.SideClips.OpenSideClip(ctx, r.PathValue("id"), height)
 	switch {
 	case errors.Is(err, frontend.ErrSideClipPreparing):
 		w.Header().Set("Retry-After", "3")

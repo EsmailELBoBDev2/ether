@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -307,53 +308,83 @@ func TestRemovedGuideGoesAfterRestart(t *testing.T) {
 	}
 }
 
-// A copy, backup or check that keeps the write-ahead log over its budget holds
-// a large import up only for its allowance.
-func TestGuideImportGoesOnWhileTheLogIsHeld(t *testing.T) {
-	ctx := store.WithSQLiteBackgroundWriter(t.Context())
-	db, err := store.Open(ctx, t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	defer store.BeginLongRead(db, "test")()
-	reader, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer reader.Rollback()
-	var n int
-	if err := reader.QueryRowContext(ctx, storedProgrammes).Scan(&n); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.ExecContext(ctx, `CREATE TABLE test_log AS SELECT zeroblob(80*1024*1024) AS filler`); err != nil {
-		t.Fatal(err)
-	}
-	short, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
-	defer cancel()
-	if store.WaitWALBudget(short, db) == nil {
-		t.Fatal("the log is not held")
-	}
-	s := testService(t, Options{DB: db})
-	if _, err := db.ExecContext(ctx, `INSERT INTO livetv_sources(id,data) VALUES('new','{}')`); err != nil {
-		t.Fatal(err)
-	}
-	rows := make([]int64, 3*guideImportBatch)
-	for i := range rows {
-		rows[i] = int64(i)
-	}
-	write, size := s.sqliteGuideWriter(ctx, "new", 20*time.Millisecond)
-	if err := writeGuideRows(write, size, rows, func(tx *sql.Tx, rows []int64) error {
-		var args []any
-		for _, at := range rows {
-			args = append(args, "new", "ch", at, at+1, "{}")
-		}
-		_, err := tx.ExecContext(ctx, `INSERT INTO livetv_programmes(source_id,channel_id,start_ms,end_ms,data) VALUES `+batchValues("(?,?,?,?,?)", len(rows)), args...)
-		return err
-	}, nil); err != nil {
-		t.Fatal(err)
-	}
-	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM livetv_programmes`).Scan(&n); err != nil || n != len(rows) {
-		t.Fatalf("%d of %d programmes stored, %v", n, len(rows), err)
+// The write-ahead log is over its budget and can't be cut. Beside an announced read
+// of the whole database, as a backup's, a large import waits only a short while in
+// all. Without one it waits until the log is cut, for a longer while, and then it
+// goes on in any case.
+func TestGuideImportWaitsForTheLog(t *testing.T) {
+	for name, tc := range map[string]struct {
+		announced            bool
+		logWait, reclaimWait time.Duration
+		until                bool // the log is cut
+	}{
+		"beside a backup":   {announced: true, logWait: 20 * time.Millisecond, reclaimWait: time.Hour},
+		"for the log to go": {logWait: 20 * time.Millisecond, reclaimWait: time.Hour, until: true},
+		"but not for ever":  {logWait: 20 * time.Millisecond, reclaimWait: 40 * time.Millisecond},
+		"not when it ended": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := store.WithSQLiteBackgroundWriter(t.Context())
+			db, err := store.Open(ctx, t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			if tc.announced {
+				defer store.BeginLongRead(db, "test")()
+			}
+			reader, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer reader.Rollback()
+			var n int
+			if err := reader.QueryRowContext(ctx, storedProgrammes).Scan(&n); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.ExecContext(ctx, `CREATE TABLE test_log AS SELECT zeroblob(80*1024*1024) AS filler`); err != nil {
+				t.Fatal(err)
+			}
+			short, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
+			defer cancel()
+			if store.WaitWALBudget(short, db) == nil {
+				t.Fatal("the log is not held")
+			}
+			s := testService(t, Options{DB: db})
+			if _, err := db.ExecContext(ctx, `INSERT INTO livetv_sources(id,data) VALUES('new','{}')`); err != nil {
+				t.Fatal(err)
+			}
+			rows := make([]int64, 3*guideImportBatch)
+			for i := range rows {
+				rows[i] = int64(i)
+			}
+			var wrote atomic.Bool
+			write, size := s.sqliteGuideWriter(ctx, "new", tc.logWait, tc.reclaimWait)
+			done := make(chan error, 1)
+			go func() {
+				done <- writeGuideRows(write, size, rows, func(tx *sql.Tx, rows []int64) error {
+					wrote.Store(true)
+					var args []any
+					for _, at := range rows {
+						args = append(args, "new", "ch", at, at+1, "{}")
+					}
+					_, err := tx.ExecContext(ctx, `INSERT INTO livetv_programmes(source_id,channel_id,start_ms,end_ms,data) VALUES `+batchValues("(?,?,?,?,?)", len(rows)), args...)
+					return err
+				}, nil)
+			}()
+			if tc.until {
+				time.Sleep(100 * time.Millisecond)
+				if wrote.Load() {
+					t.Error("the import writes while the log waits to be cut")
+				}
+				_ = reader.Rollback()
+			}
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM livetv_programmes`).Scan(&n); err != nil || n != len(rows) {
+				t.Fatalf("%d of %d programmes stored, %v", n, len(rows), err)
+			}
+		})
 	}
 }

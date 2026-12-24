@@ -104,7 +104,12 @@ func (s *Service) guideWriter(ctx context.Context, sourceID string) (guideImport
 	if store.DialectOf(s.o.DB) == store.Postgres {
 		return s.postgresGuideWriter(ctx, sourceID), fixedGuideBatch(150), 500
 	}
-	write, size := s.sqliteGuideWriter(ctx, sourceID, guideImportLogWait)
+	reclaimWait := guideImportReclaimWait
+	var refreshed bool
+	if err := s.o.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM livetv_source_refresh WHERE id=?)`, sourceID).Scan(&refreshed); err != nil || !refreshed {
+		reclaimWait = guideImportLogWait // somebody waits for a source's first guide
+	}
+	write, size := s.sqliteGuideWriter(ctx, sourceID, guideImportLogWait, reclaimWait)
 	return write, size, 5000
 }
 
@@ -916,7 +921,7 @@ func (s *Service) publishPartialGuideImport(ctx context.Context, sourceID string
 	write := s.postgresGuideWriter(ctx, sourceID)
 	if store.DialectOf(s.o.DB) == store.SQLite {
 		// Not waiting for the write-ahead log, which an import can have filled.
-		write, _ = s.sqliteGuideWriter(ctx, sourceID, 0)
+		write, _ = s.sqliteGuideWriter(ctx, sourceID, 0, 0)
 	}
 	err := write(0, func(tx *sql.Tx) error {
 		_, err := signalGuide(ctx, tx, store.DialectOf(s.o.DB), sourceID)

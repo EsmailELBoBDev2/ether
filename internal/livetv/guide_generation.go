@@ -43,6 +43,13 @@ type guideImportPace struct {
 // the import then goes on writing beside it.
 const guideImportLogWait = 2 * time.Minute
 
+// guideImportReclaimWait is the same for a refresh while no such read runs and the
+// log is only being copied back into the database, waits beside a read included. On
+// a slow disk that takes minutes, and an import that writes on meanwhile makes the
+// log grow and keeps it from being cut. What an import has written stays, so one
+// that runs out of time goes on from there the next time.
+const guideImportReclaimWait = 10 * time.Minute
+
 func (p *guideImportPace) rows() int {
 	if p.next == 0 {
 		return guideImportStartRows
@@ -252,16 +259,22 @@ func (p *guideImportPace) exec(ctx context.Context, db *sql.DB, rows int, query 
 // sqliteGuideWriter returns the writer of an import's batches and the size of
 // the next one, learned from how long the last ones held the writer. Each
 // batch is a background writer's turn, so a request's write goes first. logWait
-// is how long the import waits in total for the write-ahead log.
-func (s *Service) sqliteGuideWriter(ctx context.Context, sourceID string, logWait time.Duration) (guideImportWriter, func() int) {
+// is how long the import waits in total for the write-ahead log beside a long read of
+// the database, and reclaimWait without one.
+func (s *Service) sqliteGuideWriter(ctx context.Context, sourceID string, logWait, reclaimWait time.Duration) (guideImportWriter, func() int) {
 	var pace guideImportPace
+	var waited time.Duration
 	return func(rows int, write func(*sql.Tx) error) error {
-		if logWait > 0 {
+		most := reclaimWait
+		if store.LongReadHoldsWAL(ctx, s.o.DB) {
+			most = logWait
+		}
+		if waited < most {
 			began := time.Now()
-			wait, cancel := context.WithTimeout(ctx, logWait)
+			wait, cancel := context.WithTimeout(ctx, most-waited)
 			_ = store.WaitWALBudget(wait, s.o.DB)
 			cancel()
-			logWait -= time.Since(began)
+			waited += time.Since(began)
 			if err := ctx.Err(); err != nil {
 				return err
 			}

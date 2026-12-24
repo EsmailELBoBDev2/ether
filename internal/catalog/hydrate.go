@@ -142,11 +142,14 @@ func (c *Catalog) waitForTVPublication(ctx context.Context, refreshKey string, f
 }
 
 // awaitHydrationValue is hydrateValue for a reader that waits for the
-// lookup's own answer: it holds until fetch finishes, whatever the machine's
-// load, and ends early only when ctx does. fetch bounds its provider request
-// itself, so an unreachable provider still ends the wait.
+// lookup's own answer. fetch bounds its provider request itself, but it can
+// stand long before and after that, while a catalogue sync has all places or
+// the database is being rebuilt. So the search waits searchProviderWait at most
+// and answers with what it has. The lookup goes on for the next search.
 func (c *Catalog) awaitHydrationValue(ctx context.Context, refreshKey string, fetch func(context.Context) (any, error)) (any, error) {
-	h := c.startHydration(ctx, refreshKey, true, true, nil, fetch)
+	patience := time.NewTimer(searchPatience(ctx))
+	defer patience.Stop()
+	h := c.startHydration(ctx, refreshKey, true, true, patience.C, fetch)
 	if h == nil {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -156,9 +159,23 @@ func (c *Catalog) awaitHydrationValue(ctx context.Context, refreshKey string, fe
 	select {
 	case <-h.done:
 		return h.val, h.err
+	case <-patience.C:
+		return nil, errHydrating
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
+}
+
+// searchPatience is how much longer this search may wait for the provider. All
+// its waits share one end.
+func searchPatience(ctx context.Context) time.Duration {
+	end := time.Now().Add(searchProviderWait)
+	if memo := core.SearchMemoFrom(ctx); memo != nil {
+		if first, ok := memo.LoadOrStore("provider-wait-end", end).(time.Time); ok {
+			end = first
+		}
+	}
+	return max(0, time.Until(end))
 }
 
 // A waiter deadline is pending only while the requested job still owns work.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
@@ -70,6 +71,15 @@ func awaitIdle(ctx context.Context, busy func() bool) error {
 	return ctx.Err()
 }
 
+// frontendServed reports whether app is on. A server nobody has set apps up on has none
+// in its configuration, and serves Plex and Vela.
+func frontendServed(cfg config.Config, app string) bool {
+	if frontend, ok := cfg.Frontends[app]; ok {
+		return frontend.Enabled
+	}
+	return app == "vela" || app == "plex" && cfg.Frontends == nil
+}
+
 // prepareLiveHomes works out the live rows of the viewers seen last, for the apps
 // that ask for a whole Home at once. They are kept in memory only, so the first
 // Home after every start came without them.
@@ -86,7 +96,7 @@ func (a *App) prepareLiveHomes(ctx context.Context) {
 	start := time.Now()
 	viewers := a.users.RecentViewers(start.Add(-aheadSeen), aheadViewers)
 	for _, app := range []string{"plex", "vela", "jellyfin", "emby"} {
-		if !cfg.Frontends[app].Enabled {
+		if !frontendServed(cfg, app) {
 			continue
 		}
 		for _, id := range viewers {

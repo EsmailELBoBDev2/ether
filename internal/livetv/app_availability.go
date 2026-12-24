@@ -68,8 +68,9 @@ func noteColdChannel(ctx context.Context) {
 }
 
 type appAvailabilityCheck struct {
-	done chan struct{}
-	err  error
+	done  chan struct{}
+	err   error
+	asked time.Time
 }
 
 type appAvailability struct {
@@ -348,7 +349,7 @@ func (s *Service) readAppAvailabilityLocked(u *core.User, key appAudience, revis
 	due := time.Since(entry.checked) >= appAvailabilityAge ||
 		(entry.guideWait || entry.channelWait) && cache.guidesWarmed.Load() != entry.guideSeen
 	if entry.check == nil && due {
-		check := &appAvailabilityCheck{done: make(chan struct{})}
+		check := &appAvailabilityCheck{done: make(chan struct{}), asked: time.Now()}
 		// The check runs on the availability worker, but the request that
 		// found it due started it: its statements are that request's.
 		cache.active.Add()
@@ -411,6 +412,11 @@ func (s *Service) updateAppAvailability(requester context.Context, key appAudien
 	if batch != nil {
 		ctx = context.WithValue(ctx, appAvailabilityBatchKey{}, batch)
 	}
+	started := time.Now()
+	var stages []any
+	stage := func(name string) {
+		stages = append(stages, name, time.Since(started).Round(time.Millisecond))
+	}
 	// A guide published while this check runs may not be in its result.
 	warmed := s.appAvailability.guidesWarmed.Load()
 	ctx, policy, err := s.withPolicy(ctx, u)
@@ -427,16 +433,19 @@ func (s *Service) updateAppAvailability(requester context.Context, key appAudien
 		}
 	}
 
+	stage("on_now")
 	var channels []Channel
 	var coldChannel bool
 	if err == nil && !policy.Disabled {
 		channels, err = s.AllowedChannels(context.WithValue(ctx, coldChannelKey{}, &coldChannel), u)
 	}
+	stage("channels_allowed")
 	var visible bool
 	var offer *liveOffer
 	if err == nil {
 		visible, offer, err = s.nextOffer(ctx, key.app, u, policy, entry.offer, entry.availability.visible, len(channels) > 0 || len(homeIDs) > 0, coldChannel)
 	}
+	stage("offer")
 	var liveRows map[string][]homeAiring
 	var liveHistory bool
 	var liveRevision string
@@ -468,6 +477,9 @@ func (s *Service) updateAppAvailability(requester context.Context, key appAudien
 	// once when the guides are warm, not each time one more guide lands
 	// under a request that is still building Home.
 	partial := homePartial.Load() || livePartial.Load()
+	stage("ranked")
+	s.o.Logger.DebugContext(ctx, "Live TV shortlist worked out", append([]any{"app", key.app, "viewer", u.ID, "channels", len(channels), "rows", len(liveRows),
+		"a_guide_is_cold", partial, "a_channel_is_cold", coldChannel, "in_line", started.Sub(check.asked).Round(time.Millisecond), "err", err}, stages...)...)
 	cache := &s.appAvailability
 	// Home built before this check reported it as pending work. Once the
 	// result is published, that Home can be built from it.

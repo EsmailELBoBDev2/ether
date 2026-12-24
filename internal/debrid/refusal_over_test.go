@@ -39,8 +39,8 @@ func TestSpeedAfterRefusal(t *testing.T) {
 			}
 			synctest.Test(t, func(t *testing.T) {
 				cdn := &laneCDN{rate: 14 * mbit, pieces: map[int64]bool{}}
-				var until time.Time
-				var refused []time.Time
+				var began, until time.Time
+				refused, late := 0, 0
 				left := tc.refusals
 				start := time.Now().Add(30 * time.Second)
 				cdn.refuse = func(int) *http.Response {
@@ -48,12 +48,15 @@ func TestSpeedAfterRefusal(t *testing.T) {
 					defer cdn.mu.Unlock()
 					now := time.Now()
 					if len(left) > 0 && now.After(start) && !now.Before(until) {
-						until, left = now.Add(left[0]), left[1:]
+						began, until, left = now, now.Add(left[0]), left[1:]
 					}
 					if !now.Before(until) {
 						return nil
 					}
-					refused = append(refused, now)
+					refused++
+					if now.Sub(began) >= laneAnswers {
+						late++
+					}
 					seconds := int(until.Sub(now)/time.Second) + 1
 					return &http.Response{StatusCode: http.StatusTooManyRequests, Header: http.Header{"Retry-After": {strconv.Itoa(seconds)}}}
 				}
@@ -118,12 +121,12 @@ func TestSpeedAfterRefusal(t *testing.T) {
 				}
 				cdn.mu.Lock()
 				defer cdn.mu.Unlock()
-				t.Logf("%d pauses of %v, slowest read %v, %d requests, %d refused, %d MB sent for %d", pauses, waited, slowest, cdn.requests, len(refused), cdn.sent>>20, int64(100*film)>>20)
+				t.Logf("%d pauses of %v, slowest read %v, %d requests, %d refused, %d MB sent for %d", pauses, waited, slowest, cdn.requests, refused, cdn.sent>>20, int64(100*film)>>20)
 				if pauses > tc.pauses {
 					t.Errorf("%d pauses, want %d", pauses, tc.pauses)
 				}
-				if len(refused) != len(tc.refusals) {
-					t.Errorf("%d requests were refused in %d refusals", len(refused), len(tc.refusals))
+				if late > 0 || len(left) > 0 {
+					t.Errorf("%d requests came while the server was known to refuse, %d refusals were not met", late, len(left))
 				}
 			})
 		})

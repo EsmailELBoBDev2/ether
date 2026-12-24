@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -12,12 +13,11 @@ import (
 )
 
 // refusedOnce opens a film whose server refuses the first request after the
-// film has started, and names retryAfter as the time to wait when it is not
-// empty. asked collects when the requests since then came.
+// film has started, with those sent beside it, and names retryAfter as the time
+// to wait when it is not empty. asked collects when the requests since then came.
 func refusedOnce(t *testing.T, provider, retryAfter string, read func(ctx context.Context, src *httpSource) error) (took time.Duration, asked []time.Duration, err error) {
 	t.Helper()
 	svc, raw := laneRig(t, provider)
-	var refusing bool
 	var from time.Time
 	cdn := &laneCDN{rate: 60e6 / 8, pieces: map[int64]bool{}}
 	cdn.refuse = func(int) *http.Response {
@@ -27,10 +27,9 @@ func refusedOnce(t *testing.T, provider, retryAfter string, read func(ctx contex
 			return nil
 		}
 		asked = append(asked, time.Since(from))
-		if !refusing {
+		if asked[len(asked)-1]-asked[0] >= laneAnswers {
 			return nil
 		}
-		refusing = false
 		resp := &http.Response{StatusCode: http.StatusTooManyRequests, Header: http.Header{}}
 		if retryAfter != "" {
 			resp.Header.Set("Retry-After", retryAfter)
@@ -55,7 +54,7 @@ func refusedOnce(t *testing.T, provider, retryAfter string, read func(ctx contex
 	}
 	time.Sleep(time.Minute) // what is read ahead has arrived
 	cdn.mu.Lock()
-	from, refusing = time.Now(), true
+	from = time.Now()
 	cdn.mu.Unlock()
 	err = read(ctx, src)
 	cdn.mu.Lock()
@@ -109,8 +108,9 @@ func TestFilmWaitsOutShortRefusal(t *testing.T) {
 					t.Fatalf("the film ended after %s: %v", took, err)
 				}
 				wait, _ := time.ParseDuration(tc.retryAfter + "s")
-				if tc.provider == "torbox" && (len(asked) < 2 || asked[1] < asked[0]+wait || asked[1] > asked[0]+wait+time.Second) {
-					t.Fatalf("asked at %v; want nothing before %s are over, and then at once", asked[:min(len(asked), 5)], wait)
+				next := slices.IndexFunc(asked, func(at time.Duration) bool { return at-asked[0] >= laneAnswers })
+				if tc.provider == "torbox" && (next < 0 || asked[next] < asked[0]+wait || asked[next] > asked[0]+wait+time.Second) {
+					t.Fatalf("asked at %v; want nothing before %s are over, and then at once", asked[:min(len(asked), 8)], wait)
 				}
 			})
 		})

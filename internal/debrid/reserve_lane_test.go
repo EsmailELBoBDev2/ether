@@ -23,6 +23,10 @@ import (
 const laneFileSize = 3 << 30
 
 // laneCDN gives every connection the same speed, however many there are.
+// laneAnswers is how long the server takes to answer. Who asks within that time
+// after a refusal cannot know of it.
+const laneAnswers = 100 * time.Millisecond
+
 type laneCDN struct {
 	rate float64        // bytes per second and connection
 	now  func() float64 // or the speed at this moment
@@ -45,7 +49,7 @@ func (c *laneCDN) RoundTrip(req *http.Request) (*http.Response, error) {
 	c.requests++
 	n := c.requests
 	c.mu.Unlock()
-	if err := sleep(req.Context(), 100*time.Millisecond); err != nil {
+	if err := sleep(req.Context(), laneAnswers); err != nil {
 		return nil, err
 	}
 	if c.refuse != nil {

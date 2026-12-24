@@ -24,8 +24,12 @@ import (
 )
 
 const (
-	// 240 requests per minute leaves room below the measured limit of 300.
+	// TorBox was measured to allow 300 requests a minute. The gap allows 240.
 	torBoxRequestGap = 250 * time.Millisecond
+	// So many requests a minute go out without the gap, which makes 270 at most.
+	// A film asks on several connections at once, and one that needs them all
+	// stops when each of its requests waits for the one before.
+	torBoxFreeRequests = 30
 	// A request-rate lockout was observed to last 60–67 minutes.
 	torBoxHostCooldown = 67 * time.Minute
 	// Without a time from TorBox the lockout is only assumed. This often one
@@ -85,6 +89,11 @@ func (h *torBoxMediaHost) noteSent(req *http.Request, now time.Time) {
 		old++
 	}
 	h.sent = append(slices.Delete(h.sent, 0, old), torBoxRequest{now, core.SourceReadOrigin(req.Context()).Component})
+}
+
+// quiet reports that the last minute had no request, so nothing has to be counted.
+func (h *torBoxMediaHost) quiet(now time.Time) bool {
+	return len(h.sent) == 0 || now.Sub(h.sent[len(h.sent)-1].at) >= torBoxRequestWindow
 }
 
 // readers counts the last minute's requests by the reader that sent them,
@@ -165,7 +174,7 @@ func (b *torBoxMediaBudget) admit(req *http.Request, host, origin string, now fu
 	if !wall.Before(b.nextSweep) {
 		clock := now()
 		for k, h := range b.hosts {
-			if len(h.waiters) == 0 && !wall.Before(h.next) && !clock.Before(h.pausedUntil) {
+			if len(h.waiters) == 0 && !wall.Before(h.next) && !clock.Before(h.pausedUntil) && h.quiet(wall) {
 				delete(b.hosts, k)
 			}
 		}
@@ -210,11 +219,12 @@ func (b *torBoxMediaBudget) admit(req *http.Request, host, origin string, now fu
 				}
 			}
 			if first == req {
-				h.next = wall.Add(torBoxRequestGap)
 				if clock := now(); clock.Before(h.pausedUntil) {
 					h.retryAt, h.trial = clock.Add(torBoxAssumedRetry), req
 				}
-				h.noteSent(req, wall)
+				if h.noteSent(req, wall); len(h.sent) > torBoxFreeRequests {
+					h.next = wall.Add(torBoxRequestGap)
+				}
 				return h, nil
 			}
 			// Another waiter has priority. Its departure will wake us.

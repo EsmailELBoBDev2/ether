@@ -29,6 +29,9 @@ func TestViewersShareTorBoxConnections(t *testing.T) {
 		"a large film and a player that takes half of one": {
 			{film: 28, ahead: 20 * time.Second, still: 20 * time.Second},
 			{film: 28, reads: 14, ahead: 8 * time.Second, starts: 5 * time.Second, still: 5 * time.Second}},
+		"a film that needs two whole connections beside a smaller one": {
+			{film: 28, ahead: 20 * time.Second, still: 5 * time.Second},
+			{film: 14, ahead: 20 * time.Second, starts: 7 * time.Second, still: 5 * time.Second}},
 		"two equal films": {
 			{film: 18, ahead: 20 * time.Second, still: 5 * time.Second},
 			{film: 18, ahead: 20 * time.Second, starts: 5 * time.Second, still: 5 * time.Second}},

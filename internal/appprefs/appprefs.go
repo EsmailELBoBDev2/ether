@@ -51,6 +51,9 @@ var (
 	BrainRotSides     = []string{"left", "right", "top", "bottom"}
 	BrainRotSizes     = []string{"small", "medium", "large"}
 	BrainRotQualities = []string{"auto", "2160", "1440", "1080", "720", "480", "360", "240", "144"}
+	// BrainRotDelays is the attention span: minutes watched before the clip
+	// appears, 0 being right away.
+	BrainRotDelays = []int{0, 1, 2, 5, 10, 15, 20, 30, 45, 60}
 )
 
 // MaxURL caps the brain rot link, as Vela does.
@@ -70,6 +73,8 @@ type BrainRot struct {
 	Side    string `json:"side"`
 	Size    string `json:"size"`
 	Quality string `json:"quality"`
+	// Delay is the attention span in minutes; 0 shows the clip right away.
+	Delay int `json:"delay"`
 	// URL is a YouTube link or video id; empty is Vela's default clip.
 	URL string `json:"url"`
 }
@@ -139,6 +144,8 @@ func (d *Document) Validate(kid bool) error {
 		return Invalid("Brain rot size is small, medium or large.")
 	case !slices.Contains(BrainRotQualities, d.BrainRot.Quality):
 		return Invalid("Brain rot clip quality is not one of the choices.")
+	case !slices.Contains(BrainRotDelays, d.BrainRot.Delay):
+		return Invalid("Brain rot attention span is not one of the choices.")
 	}
 	d.BrainRot.URL = strings.TrimSpace(d.BrainRot.URL)
 	if utf8.RuneCountInString(d.BrainRot.URL) > MaxURL {

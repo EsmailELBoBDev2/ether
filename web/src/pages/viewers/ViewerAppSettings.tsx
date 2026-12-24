@@ -2,7 +2,7 @@ import { Input, Select, SettingsSection, Switch, toast } from "@braedonsaunders/
 import { useEffect, useState } from "react";
 import { ErrorPanel, LoadingRows } from "../../components/feedback";
 import { SettingsRow } from "../../components/SettingsRow";
-import { t } from "../../i18n";
+import { t, tn } from "../../i18n";
 import { apiFetch, errorMessage } from "../../lib/api";
 import { useAsync } from "../../lib/hooks";
 
@@ -24,6 +24,7 @@ type AppSettings = {
     side: string;
     size: string;
     quality: string;
+    delay: number;
     url: string;
   };
 };
@@ -37,6 +38,7 @@ type Change = Partial<Omit<AppSettings, "hideSpoilers" | "brainRot">> & {
 };
 
 const QUALITIES = ["original", "2160p", "1440p", "1080p", "720p", "480p", "360p", "240p", "144p"];
+const CLIP_DELAYS = [0, 1, 2, 5, 10, 15, 20, 30, 45, 60];
 const CLIP_QUALITIES = ["auto", "2160", "1440", "1080", "720", "480", "360", "240", "144"];
 
 function qualityLabel(value: string): string {
@@ -308,6 +310,22 @@ export function ViewerAppSettings({ id }: { id: number }) {
       ) : null}
       {!reply.kid && brainRot.show !== "off" ? (
         <>
+          <SettingsRow
+            title={t("Attention span")}
+            description={t("How long the viewer watches before the clip shows up.")}
+            control={
+              <Choice
+                label={t("Attention span")}
+                value={String(brainRot.delay ?? 0)}
+                options={CLIP_DELAYS.map((minutes) => ({
+                  value: String(minutes),
+                  label: minutes === 0 ? t("Right away") : minutes === 60 ? t("1 hour") : tn(minutes, "{count} minute", "{count} minutes"),
+                }))}
+                disabled={busy}
+                onPick={(value) => void save({ brainRot: { delay: Number(value) } })}
+              />
+            }
+          />
           <SettingsRow
             title={t("Clip quality")}
             control={

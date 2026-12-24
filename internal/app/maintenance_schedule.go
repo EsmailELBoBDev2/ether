@@ -21,7 +21,22 @@ import (
 )
 
 const maintenancePoll = 5 * time.Second
-const retentionRunLimit = 15 * time.Minute
+
+// A scheduled retention run may take retentionRunLimit however late it began, and
+// up to retentionRunMost while the window is open: an update can leave millions of
+// rows to delete. What is left goes the next night.
+const (
+	retentionRunLimit = 15 * time.Minute
+	retentionRunMost  = time.Hour
+)
+
+func retentionLimit(now time.Time, cfg config.Updates) time.Duration {
+	limit := retentionRunLimit
+	if end := updater.MaintenanceWindowClose(now, cfg); !end.IsZero() {
+		limit = max(limit, min(end.Sub(now), retentionRunMost))
+	}
+	return limit
+}
 
 func init() {
 	store.Register("maintenance", 1, `
@@ -526,7 +541,7 @@ func (a *App) performMaintenance(ctx context.Context, now time.Time, task mainte
 	var work context.Context
 	var cancel context.CancelFunc
 	if finishRetention {
-		work, cancel = context.WithTimeout(ctx, retentionRunLimit)
+		work, cancel = context.WithTimeout(ctx, retentionLimit(time.Now(), cfg))
 	} else {
 		work, cancel = context.WithCancel(ctx)
 	}

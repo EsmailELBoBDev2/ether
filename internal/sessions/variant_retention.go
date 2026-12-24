@@ -10,9 +10,12 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
-// Retention evicts inactive bindings from the hot cache while keeping the
-// durable binding. Keeping a tombstone prevents a colliding release from
-// taking a Part ID that a client could still replay.
+// The table holds the Part numbers that versions up to 0.4.1 gave out, one row
+// for each version of each title that any app ever listed: a crawl of a large
+// library left twenty million. Nothing adds to it any more. A configured slot
+// has a number that is worked out from its title, a release one of its own
+// table, so no number of this one is ever given to another version. A row goes
+// when nobody can still know its number.
 func init() {
 	// variants is not pinned by the upgrade boundary tests. Existing rows
 	// count as seen at upgrade, so nothing is pruned for variantRetention.
@@ -23,8 +26,10 @@ CREATE INDEX variants_ids_last_seen ON variants_ids(last_seen);
 	store.RegisterDialect("variants", 2, store.Postgres, store.TranslateDDL(base)+`UPDATE variants_ids SET last_seen=CAST(EXTRACT(EPOCH FROM now()) AS BIGINT);`)
 	store.Register("variants", 3, `
 ALTER TABLE variants_ids ADD COLUMN retired INTEGER NOT NULL DEFAULT 0;
-CREATE INDEX variants_ids_active_seen ON variants_ids(last_seen) WHERE retired=0;
 `)
+	// Betas marked rows as retired instead of deleting them.
+	store.RegisterPostgresIndexDrop("variants", 4, "variants_ids_active_seen")
+	store.RegisterDialect("variants", 4, store.SQLite, `DROP INDEX IF EXISTS variants_ids_active_seen;`)
 }
 
 const (
@@ -32,6 +37,14 @@ const (
 	variantTouchEvery = int64(24 * time.Hour / time.Second)
 	// variantRetention is how long an id nobody lists or resolves is kept.
 	variantRetention = 90 * 24 * time.Hour
+	// slotRetention is the same for a fixed slot, nearly all of the rows. Its
+	// number of today needs no row, and the server keeps the old one nowhere
+	// else: queues, playlists, downloads and resume points name the title. Only
+	// an app that has shown the same page all that time could still ask for it.
+	slotRetention = 14 * 24 * time.Hour
+	// variantHandover is how long before its end a number is no longer listed.
+	// An app that has it from an open page still plays with it meanwhile.
+	variantHandover = 7 * 24 * time.Hour
 	// variantTouchFlush is how often queued touches are written.
 	variantTouchFlush   = time.Minute
 	variantWriteTimeout = time.Second
@@ -141,7 +154,7 @@ func (r *VariantIDs) writeSeen(ctx context.Context, rows []variantRow, now int64
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `UPDATE variants_ids SET last_seen=?,retired=0 WHERE (last_seen<? OR retired=1) AND media_id IN (`+marks+`)`, upd...); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE variants_ids SET last_seen=? WHERE last_seen<? AND media_id IN (`+marks+`)`, upd...); err != nil {
 		return err
 	}
 	values := strings.TrimSuffix(strings.Repeat("(?,?,?,?),", len(rows)), ",")
@@ -151,10 +164,9 @@ func (r *VariantIDs) writeSeen(ctx context.Context, rows []variantRow, now int64
 	return tx.Commit()
 }
 
-// Prune retires IDs unseen for variantRetention, except those in live
-// (ids still held by a play identity: a live or admitting session, a pinned
-// version list), which are touched first. It then drops pruned ids from
-// memory.
+// Prune deletes IDs unseen for their retention, except those in live (ids still
+// held by a play identity: a live or admitting session, a pinned version list),
+// which are touched first. It then drops them from memory.
 func (r *VariantIDs) Prune(ctx context.Context, liveIDs []int64, liveRefs []VariantRef) (int64, error) {
 	if r == nil || r.db == nil {
 		return 0, nil
@@ -180,7 +192,7 @@ func (r *VariantIDs) Prune(ctx context.Context, liveIDs []int64, liveRefs []Vari
 		for _, id := range chunk {
 			args = append(args, id)
 		}
-		if _, err := r.db.ExecContext(ctx, `UPDATE variants_ids SET last_seen=?,retired=0 WHERE (last_seen<? OR retired=1) AND media_id IN (`+marks+`)`, args...); err != nil {
+		if _, err := r.db.ExecContext(ctx, `UPDATE variants_ids SET last_seen=? WHERE last_seen<? AND media_id IN (`+marks+`)`, args...); err != nil {
 			return 0, err
 		}
 	}
@@ -189,16 +201,80 @@ func (r *VariantIDs) Prune(ctx context.Context, liveIDs []int64, liveRefs []Vari
 	if _, err := r.db.ExecContext(ctx, `UPDATE variants_ids SET last_seen=? WHERE last_seen=0`, now.Unix()); err != nil {
 		return 0, err
 	}
-	cutoff := now.Add(-variantRetention).Unix()
-	n, err := store.PruneBatched(ctx, r.db, `UPDATE variants_ids SET retired=1 WHERE retired=0 AND media_id IN (SELECT media_id FROM variants_ids WHERE retired=0 AND last_seen<? ORDER BY last_seen LIMIT ?)`, cutoff)
+	cutoff, slotCutoff := now.Add(-variantRetention).Unix(), now.Add(-slotRetention).Unix()
+	n, err := r.deleteUnseen(ctx, cutoff, slotCutoff)
 	if err != nil {
 		return n, err
 	}
-	return n, r.forgetPruned(ctx, cutoff)
+	return n, r.forgetPruned(ctx, slotCutoff)
+}
+
+// variantPruneBatch and variantPruneYield keep a pass over millions of rows out
+// of everybody's way: short writes with a rest between. One that is cut off goes
+// on with the next pass.
+const (
+	variantPruneBatch = 1000
+	variantPruneYield = 5 * time.Millisecond
+)
+
+// deleteUnseen walks the rows from the longest unseen on and deletes the slots
+// seen before slotCutoff and the others seen before cutoff.
+func (r *VariantIDs) deleteUnseen(ctx context.Context, cutoff, slotCutoff int64) (int64, error) {
+	if store.SQLiteBackgroundWriter(ctx) {
+		ctx = store.BulkMaintenanceWrite(ctx)
+	}
+	var total, seen, last int64
+	for {
+		rows, err := r.db.QueryContext(ctx, `SELECT media_id,last_seen,rating_key,release_id FROM variants_ids
+			WHERE last_seen>=? AND last_seen<? AND (last_seen>? OR media_id>?) ORDER BY last_seen,media_id LIMIT ?`, seen, slotCutoff, seen, last, variantPruneBatch)
+		if err != nil {
+			return total, err
+		}
+		read, ids := 0, make([]int64, 0, variantPruneBatch)
+		for rows.Next() {
+			var ref VariantRef
+			if err := rows.Scan(&last, &seen, &ref.Key, &ref.ReleaseID); err != nil {
+				rows.Close()
+				return total, err
+			}
+			read++
+			if seen < cutoff || fixedSlot(ref) != 0 {
+				ids = append(ids, last)
+			}
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return total, err
+		}
+		if len(ids) > 0 {
+			wanted, arg := store.IntegerKeyRows(store.DialectOf(r.db), ids)
+			res, err := r.db.ExecContext(ctx, `DELETE FROM variants_ids WHERE last_seen<? AND media_id IN (`+wanted+`)`, slotCutoff, arg)
+			if err != nil {
+				return total, err
+			}
+			n, err := res.RowsAffected()
+			if err != nil {
+				return total, err
+			}
+			total += n
+		}
+		if read < variantPruneBatch {
+			return total, nil
+		}
+		select {
+		case <-ctx.Done():
+			return total, ctx.Err()
+		case <-time.After(variantPruneYield):
+		}
+		if err := store.WaitWALBudget(ctx, r.db); err != nil {
+			return total, err
+		}
+	}
 }
 
 // forgetPruned drops in-memory ids stale by their own stamp whose row is
-// gone. A row still active (another node touched it) refreshes the stamp
+// gone. A row that is still there (another node touched it, or it is no slot) refreshes the stamp
 // instead, and an id used since the check stays. Go maps never shrink, so
 // after a large drop the maps are rebuilt at their new size.
 func (r *VariantIDs) forgetPruned(ctx context.Context, cutoff int64) error {
@@ -232,7 +308,7 @@ func (r *VariantIDs) forgetPruned(ctx context.Context, cutoff int64) error {
 			args[j] = id
 		}
 		marks := strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")
-		rows, err := r.db.QueryContext(ctx, `SELECT media_id, last_seen FROM variants_ids WHERE retired=0 AND media_id IN (`+marks+`)`, args...)
+		rows, err := r.db.QueryContext(ctx, `SELECT media_id, last_seen FROM variants_ids WHERE media_id IN (`+marks+`)`, args...)
 		if err != nil {
 			return err
 		}

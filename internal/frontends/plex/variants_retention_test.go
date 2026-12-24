@@ -10,9 +10,8 @@ import (
 )
 
 // Prune keeps every id a live session holds, a play queue renders, or a
-// publication refreshed within 90 days. It retires inactive rows and
-// preserves their bindings so replay and republication keep the same ID.
-func TestVariantPruneKeepsHeldIDsAndNeverReusesOne(t *testing.T) {
+// publication refreshed within 90 days. It deletes the others.
+func TestVariantPruneKeepsHeldIDs(t *testing.T) {
 	ctx := context.Background()
 	db := store.OpenTest(t)
 	clock := time.Now()
@@ -60,31 +59,14 @@ func TestVariantPruneKeepsHeldIDsAndNeverReusesOne(t *testing.T) {
 			t.Fatalf("held id %d for %v lost: %v %v", ids[ref], ref, got, ok)
 		}
 	}
-	if got, ok := r.lookup(ids[old]); !ok || got != old {
-		t.Fatal("pruned Part ID lost its binding")
+	if got, ok := r.lookup(ids[old]); ok {
+		t.Fatalf("pruned Part ID still names %v", got)
 	}
 	var rows int
-	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM variants_ids WHERE retired=0`).Scan(&rows); err != nil || rows != 4 {
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM variants_ids`).Scan(&rows); err != nil || rows != 4 {
 		t.Fatalf("rows = %d (%v), want 4", rows, err)
 	}
-
-	// Re-listed after the prune: never a live id, and only old's.
-	again := r.idFor(old.key, old.releaseID)
-	if again != ids[old] {
-		t.Fatalf("republished ID = %d, want %d", again, ids[old])
-	}
-	for ref, id := range ids {
-		if ref != old && id == again {
-			t.Fatalf("re-listed id %d collides with %v", again, ref)
-		}
-	}
-	if again == slot {
-		t.Fatal("re-listed id took the squatter's slot")
-	}
 	restarted := newVariantIDRegistry(testStores(), db)
-	if got, ok := restarted.lookup(again); !ok || got != old {
-		t.Fatalf("re-listed id %d after restart = %v %v", again, got, ok)
-	}
 	if got, ok := restarted.lookup(slot); !ok || got != squatter {
 		t.Fatalf("squatter after restart = %v %v", got, ok)
 	}

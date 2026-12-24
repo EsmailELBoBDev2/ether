@@ -144,10 +144,8 @@ func (r *VariantIDs) ReadIDs(ctx context.Context, refs []VariantRef) (map[Varian
 	anchors := false
 	for i, ref := range refs {
 		item := lookup{Key: int64(ref.Key), Selector: ref.ReleaseID}
-		if ref.Key.Kind() == core.KindMovie || ref.Key.Kind() == core.KindEpisode {
-			item.Ordinal = fixedSlotOrdinal(ref.ReleaseID)
-			anchors = anchors || item.Ordinal != 0
-		}
+		item.Ordinal = fixedSlot(ref)
+		anchors = anchors || item.Ordinal != 0
 		if !core.IsExplicitVersionSlotSelector(ref.ReleaseID) {
 			raw := strings.TrimPrefix(ref.ReleaseID, partids.ReleaseChoicePrefix)
 			item.Release = &raw
@@ -160,7 +158,11 @@ func (r *VariantIDs) ReadIDs(ctx context.Context, refs []VariantRef) (map[Varian
 	}
 	source := `SELECT json_extract(value,'$.k'),json_extract(value,'$.s'),
 		json_extract(value,'$.r'),json_extract(value,'$.o') FROM json_each(?)`
-	bindings := `LEFT JOIN variants_ids v ON v.rating_key=w.key AND v.release_id=w.selector
+	// A number whose row goes soon is not listed any more.
+	const ending = `last_seen BETWEEN 1 AND CASE WHEN w.ordinal<>0 THEN CAST(? AS BIGINT) ELSE CAST(? AS BIGINT) END`
+	now := r.now()
+	args := []any{string(data), now.Add(variantHandover - slotRetention).Unix(), now.Add(variantHandover - variantRetention).Unix()}
+	bindings := `LEFT JOIN variants_ids v ON v.rating_key=w.key AND v.release_id=w.selector AND NOT (v.` + ending + `)
 		LEFT JOIN plex_release_parts p ON v.media_id IS NULL AND p.rating_key=w.key AND p.release_id=w.raw_id`
 	postgres := store.DialectOf(r.db) == store.Postgres
 	if postgres {
@@ -169,7 +171,7 @@ func (r *VariantIDs) ReadIDs(ctx context.Context, refs []VariantRef) (map[Varian
 		// prevents PostgreSQL from flattening them into joins that can scan
 		// unrelated bindings. Test the fallback condition inside each lookup.
 		bindings = `LEFT JOIN LATERAL (
-			SELECT media_id FROM variants_ids WHERE rating_key=w.key AND release_id=w.selector OFFSET 0
+			SELECT media_id FROM variants_ids WHERE rating_key=w.key AND release_id=w.selector AND NOT (` + ending + `) OFFSET 0
 		) v ON TRUE
 		LEFT JOIN LATERAL (
 			SELECT id FROM plex_release_parts
@@ -192,7 +194,7 @@ func (r *VariantIDs) ReadIDs(ctx context.Context, refs []VariantRef) (map[Varian
 	rows, err := r.db.QueryContext(ctx, `WITH wanted(key,selector,raw_id,ordinal) AS (`+source+`)
 		SELECT w.key,w.selector,w.raw_id,w.ordinal,v.media_id,p.id,`+anchorColumn+` FROM wanted w
 		`+bindings+anchorJoin+`
-		WHERE v.media_id IS NOT NULL OR p.id IS NOT NULL`+hasAnchor, string(data))
+		WHERE v.media_id IS NOT NULL OR p.id IS NOT NULL`+hasAnchor, args...)
 	if err != nil {
 		return nil, fmt.Errorf("read Plex Parts: %w", err)
 	}

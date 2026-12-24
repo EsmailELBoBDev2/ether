@@ -58,6 +58,7 @@ type dvrRecorder struct {
 	lease    dvr.Lease
 	end      time.Time
 	endAsked time.Time // when the guide is asked for the end again
+	realEnd  time.Time // of a programme that turned out shorter than planned
 	userID   int64
 	session  atomic.Pointer[string]
 	waitFor  func(context.Context, time.Duration)
@@ -476,9 +477,17 @@ func (r *dvrRecorder) windowEnd() time.Time {
 		}
 	}
 	if found != nil {
-		r.end = found.End.Add(r.job.PostPad)
+		r.end, r.realEnd = found.End.Add(r.job.PostPad), found.End
 	}
 	return r.end
+}
+
+// programmeEnd is where a whole recording of the programme has its last picture.
+func (r *dvrRecorder) programmeEnd() time.Time {
+	if end := r.job.Programme.End; r.realEnd.IsZero() || end.Before(r.realEnd) {
+		return end
+	}
+	return r.realEnd
 }
 
 // pull copies segments until the window ends or the job is stopped.
@@ -807,9 +816,9 @@ func (r *dvrRecorder) finish(ctx context.Context, rec dvr.Recording, prog dvrPro
 			status, reason = dvr.JobPartial, prog.lastErr
 		case prog.gaps > 0:
 			status, reason = dvr.JobPartial, "the stream dropped and was tuned again"
-		case r.stopRequested() && now.Before(r.job.Programme.End.Add(-time.Minute)):
+		case r.stopRequested() && now.Before(r.programmeEnd().Add(-time.Minute)):
 			status, reason = dvr.JobPartial, "stopped early"
-		case prog.capture.Coverage == 0 || prog.capture.Coverage+prog.capture.Target < r.job.Programme.End.Sub(r.job.Programme.Start):
+		case prog.capture.Coverage == 0 || prog.capture.Coverage+prog.capture.Target < r.programmeEnd().Sub(r.job.Programme.Start):
 			status, reason = dvr.JobPartial, "some of the programme was missed"
 			if prog.lastErr != "" {
 				reason = prog.lastErr

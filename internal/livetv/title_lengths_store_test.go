@@ -263,8 +263,14 @@ func TestRecordingFollowsItsEpisode(t *testing.T) {
 	after := guide()
 	_, end := running.Window()
 	r := &dvrRecorder{d: s.recorder, job: running, end: end}
+	if !r.programmeEnd().Equal(running.Programme.End) {
+		t.Fatal("the programme ends elsewhere before anybody asked")
+	}
 	if got, want := r.windowEnd(), after[0].End.Add(margin); !got.Equal(want) || !want.Before(end) {
 		t.Fatalf("the running recording ends at %v, want %v", got, want)
+	}
+	if got := r.programmeEnd(); !got.Equal(after[0].End) {
+		t.Fatalf("a recording is whole at %v, the programme ends at %v", got, after[0].End)
 	}
 	if err := s.recorder.planner.RunViewer(t.Context(), owner.ID); err != nil {
 		t.Fatal(err)
@@ -461,5 +467,49 @@ func TestFilesThatCannotBeMeasuredRest(t *testing.T) {
 	facts, err := s.titleFacts(t.Context())
 	if err != nil || len(facts) != films || facts[core.MovieKey(1)].length != 100*time.Minute {
 		t.Fatalf("%d lengths known (%v)", len(facts), err)
+	}
+}
+
+// A series listed with twice the length of its files gets the real one as soon as
+// three files agree on the proportion, also when they are measured one by one. A
+// single short file stays in doubt, also when it is opened itself.
+func TestSeriesListedWithAWrongLength(t *testing.T) {
+	s := testService(t, Options{})
+	wanted := map[core.RatingKey]Item{}
+	for n := range 5 {
+		for _, show := range []int64{1, 2} {
+			key := core.EpisodeKey(show, 1, n+1)
+			wanted[key] = Item{Key: key, DurationMS: (22 * time.Minute).Milliseconds()}
+		}
+	}
+	learn := func(show int64, episode int, length time.Duration) map[core.RatingKey]titleFact {
+		t.Helper()
+		known, err := s.titleFacts(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.keepFileLengths(t.Context(), wanted, known, map[core.RatingKey][]time.Duration{core.EpisodeKey(show, 1, episode): {length}}); err != nil {
+			t.Fatal(err)
+		}
+		if known, err = s.titleFacts(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		return known
+	}
+	learn(1, 1, 11*time.Minute)
+	if facts := learn(1, 2, 11*time.Minute+20*time.Second); facts[core.EpisodeKey(1, 1, 1)].length != 0 {
+		t.Fatal("two files are enough")
+	}
+	learn(1, 5, 3*time.Minute) // cut off
+	learn(2, 1, 11*time.Minute)
+	facts := learn(1, 3, 10*time.Minute+50*time.Second)
+	for n, want := range []time.Duration{11 * time.Minute, 11*time.Minute + 20*time.Second, 10*time.Minute + 50*time.Second, 0, 0} {
+		if got := facts[core.EpisodeKey(1, 1, n+1)].length; got != want {
+			t.Errorf("episode %d has %v, want %v", n+1, got, want)
+		}
+	}
+	short := core.EpisodeKey(2, 1, 1)
+	if real, err := s.learnLength(t.Context(), wanted[short], 11*time.Minute, "its release"); err != nil || real || facts[short].length != 0 {
+		t.Fatalf("one short file is believed (%v)", err)
 	}
 }

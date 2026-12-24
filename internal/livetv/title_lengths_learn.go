@@ -27,6 +27,8 @@ const (
 	scanTakes = 10 * time.Minute
 	// So many files in a row that can't be measured end a round: the folder is away.
 	mostUnmeasured = 3
+	// So many episodes of one series agree that its listed length is wrong.
+	alikeEpisodes = 3
 )
 
 // lengthsLook is what the last look at the owner's files covered.
@@ -47,6 +49,37 @@ func plausibleLength(item Item, length time.Duration) bool {
 		return length >= listed*9/10 && length <= listed*11/10
 	}
 	return length >= listed*2/3 && length <= listed*3/2
+}
+
+// showsProportion are the titles whose listing is wrong rather than their file: so
+// many episodes of a series have files that are shorter, or longer, than listed in
+// the same proportion.
+func showsProportion(wanted map[core.RatingKey]Item, facts map[core.RatingKey]titleFact) []core.RatingKey {
+	type episode struct {
+		key   core.RatingKey
+		ratio float64
+	}
+	shows := map[int64][]episode{}
+	for key, fact := range facts {
+		if item, ok := wanted[key]; ok && fact.copy == fileVoice && fact.length == 0 && key.Kind() == core.KindEpisode {
+			shows[key.TMDB()] = append(shows[key.TMDB()], episode{key, float64(fact.voice.Milliseconds()) / float64(item.DurationMS)})
+		}
+	}
+	var out []core.RatingKey
+	for _, episodes := range shows {
+		for _, one := range episodes {
+			alike := 0
+			for _, other := range episodes {
+				if other.ratio > one.ratio*0.9 && other.ratio < one.ratio*1.1 {
+					alike++
+				}
+			}
+			if alike >= alikeEpisodes {
+				out = append(out, one.key)
+			}
+		}
+	}
+	return out
 }
 
 func sameLength(a, b, tolerance time.Duration) bool { return (a - b).Abs() < tolerance }

@@ -286,6 +286,9 @@ type titleFact struct {
 	failed int           // so often
 }
 
+// fileVoice is what a single file of the owner's says, and no release.
+const fileVoice = "file"
+
 const (
 	factLength = iota // the from_ms of a title's rows without a channel
 	factVoice
@@ -325,10 +328,22 @@ func (s *Service) keepFileLengths(ctx context.Context, wanted map[core.RatingKey
 	for key, copies := range found {
 		length, ok := lengthOf(wanted[key], copies)
 		fact := known[key]
+		if !ok && len(copies) == 1 && fact.length == 0 && (fact.voice == 0 || fact.copy == fileVoice) && copies[0] >= shortestTitle && !sameLength(copies[0], fact.voice, lengthTolerance) {
+			fact.voice, fact.copy = copies[0], fileVoice
+			learned[key] = fact
+			continue
+		}
 		if !ok || fact.played || fact.length > 0 && sameLength(length, fact.length, lengthTolerance) {
 			continue
 		}
 		fact.length = length
+		learned[key] = fact
+	}
+	all := maps.Clone(known)
+	maps.Copy(all, learned)
+	for _, key := range showsProportion(wanted, all) {
+		fact := all[key]
+		fact.length = fact.voice
 		learned[key] = fact
 	}
 	// A large library goes in pieces, so that other writers get their turn.
@@ -404,8 +419,10 @@ func (s *Service) learnLength(ctx context.Context, item Item, length time.Durati
 	switch {
 	case fact.played && sameLength(fact.length, length, copyTolerance):
 		return true, nil // another copy of the same
-	case plausibleLength(item, length), fact.voice > 0 && fact.copy != release && sameLength(fact.voice, length, lengthTolerance):
+	case plausibleLength(item, length), fact.voice > 0 && fact.copy != release && fact.copy != fileVoice && sameLength(fact.voice, length, lengthTolerance):
 		fact.length, fact.played = length, true
+	case fact.copy == fileVoice && sameLength(fact.voice, length, lengthTolerance):
+		return false, nil // it can be the same file
 	default:
 		fact.voice, fact.copy = length, release
 		return false, s.keepFacts(ctx, nil, map[core.RatingKey]titleFact{item.Key: fact})

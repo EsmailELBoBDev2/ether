@@ -96,9 +96,13 @@ func (b *broadcast) finishedProgramme(plan broadcastPlan, input *broadcastInput,
 	source := input.source
 	position := source.offset + b.format.FrameTime(input.decodedFrames)
 	if (source.duration <= 0 || source.estimated) && source.measured != nil {
-		if length, ok := source.measured(); ok {
+		length, ok := source.measured()
+		if ok {
 			source.duration = length
 		}
+		p.sourceMu.Lock()
+		p.sourceStateLocked(plan.id).ranOut = !ok
+		p.sourceMu.Unlock()
 	}
 	atSourceEnd := source.duration > 0 && position >= source.duration-programmeEOFMargin
 	if atSourceEnd && plan.end.After(now.Add(programmeEOFMargin)) && (source.estimated || input.source.duration <= 0 || !plausibleLength(plan.airing.Item, source.duration)) {

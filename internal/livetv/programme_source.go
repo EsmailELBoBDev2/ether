@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strconv"
 	"time"
@@ -23,6 +24,10 @@ const programmeCopiesAgain = 30 * time.Second
 // largerCopyTries is how often one opening may raise the limit: to the smallest
 // listed copy, and once more when that file is larger than its listing.
 const largerCopyTries = 2
+
+// ownCopyTries is how many copies of the scheduled title one opening tries, one
+// after the other, before a substitute may take its place.
+const ownCopyTries = 3
 
 // uhdCopyAgain is the least time between two reopenings of a 4K copy that failed.
 const uhdCopyAgain = 5 * time.Minute
@@ -267,10 +272,27 @@ func (p *scheduleBroadcastPlanner) openProgrammeSources(parent context.Context, 
 	// other. The first one alone may be cut off.
 	over := false
 	alone := false // the title's own copy failed, and another title won't replace it
+	copies := 1
+	// nextCopy opens another copy of the title, and holds a substitute back that long.
+	nextCopy := func() {
+		copies++
+		preferDone = false
+		prefer.Stop()
+		start(programme, "")
+		attempts-- // it takes no substitute's place
+	}
 	p.sourceMu.Lock()
 	asking := len(state.ended) > 0
+	reopened := false // the copies that failed, once more
+	if tried[programme.Item.Key] && len(state.excluded[programme.Item.Key]) > 0 {
+		prefer.Stop() // this is the next copy already
+	}
 	p.sourceMu.Unlock()
 	for winner == nil && (!gone || uhd != nil) {
+		if (over || alone && active == 0) && backup != nil && backup.candidate.Item.Key != programme.Item.Key {
+			go backup.close() // its own card follows a title that is over
+			backup = nil
+		}
 		if active == 0 && uhd == nil && backup != nil {
 			winner = backup
 			backup = nil
@@ -286,7 +308,10 @@ func (p *scheduleBroadcastPlanner) openProgrammeSources(parent context.Context, 
 				last = r.err
 				alone = alone || movesUp && r.candidate.Item.Key == programme.Item.Key
 				pending = pending && !alone
-				if errors.Is(r.err, errProgrammeOver) {
+				p.sourceMu.Lock()
+				ended := errors.Is(r.err, errProgrammeOver) || state.ranOut && r.candidate.Item.Key == programme.Item.Key && r.releaseID != "" && errors.Is(r.err, io.EOF)
+				p.sourceMu.Unlock()
+				if ended {
 					p.sourceMu.Lock()
 					over = state.noteEnded(r.releaseID) || pinned || r.releaseID == ""
 					if !over {
@@ -294,16 +319,34 @@ func (p *scheduleBroadcastPlanner) openProgrammeSources(parent context.Context, 
 					}
 					p.sourceMu.Unlock()
 					if !over {
-						start(programme, "")
-						attempts-- // it takes no substitute's place
+						nextCopy()
 						asking = true
 					}
 				} else if r.releaseID != "" && ctx.Err() == nil && !errors.Is(r.err, context.Canceled) {
 					p.sourceMu.Lock()
 					state.excluded[r.candidate.Item.Key] = append(state.excluded[r.candidate.Item.Key], r.releaseID)
+					another := r.candidate.Item.Key == programme.Item.Key && !pinned && !recovering && copies < ownCopyTries
+					if another {
+						state.opens++
+					}
 					p.sourceMu.Unlock()
+					if another {
+						if !first.BroadcastLastResort {
+							first = caps
+						}
+						nextCopy()
+					}
 				} else if key := r.candidate.Item.Key; ctx.Err() == nil && errors.Is(r.err, core.ErrNotAvailable) && (key != programme.Item.Key || !smallest(r.err)) {
 					p.sourceMu.Lock()
+					if key == programme.Item.Key && state.ranOut && !reopened && !asking && len(state.excluded[key]) > 0 {
+						// The only copy ran out and nobody knows its length. It is over if
+						// there is nothing more at this place.
+						delete(state.excluded, key)
+						p.sourceMu.Unlock()
+						reopened = true
+						nextCopy()
+						continue
+					}
 					state.noCopy(key, p.s.o.Now())
 					if key == programme.Item.Key {
 						over = over || asking
@@ -311,7 +354,7 @@ func (p *scheduleBroadcastPlanner) openProgrammeSources(parent context.Context, 
 					}
 					p.sourceMu.Unlock()
 				}
-			} else if r.candidate.Item.Key == programme.Item.Key || preferDone {
+			} else if r.candidate.Item.Key == programme.Item.Key || preferDone && !over {
 				winner = &r
 			} else if backup == nil {
 				backup = &r
@@ -555,6 +598,7 @@ func (p *scheduleBroadcastPlanner) airProgrammeSource(parent context.Context, c 
 	p.sourceMu.Lock()
 	state := p.sourceStateLocked(plan.id)
 	state.key, state.release = winner.candidate.Item.Key, winner.releaseID
+	state.ranOut = false
 	state.playingSince, state.ended, state.played, p.skipped = p.s.o.Now(), nil, true, 0
 	if state.playingSince.Before(programme.Start) {
 		state.playingSince = programme.Start

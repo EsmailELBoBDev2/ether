@@ -929,6 +929,8 @@ func TestUnreadableLibraryKeepsTheFingerprint(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := hardwareLibraryIdentity(filepath.Join(dir, "ffmpeg"))
+	// The graphics drivers of this machine count too.
+	got = slices.DeleteFunc(got, func(library string) bool { return !strings.Contains(library, dir) })
 	if err != nil || len(got) != 2 {
 		t.Fatalf("libraries %q, %v", got, err)
 	}

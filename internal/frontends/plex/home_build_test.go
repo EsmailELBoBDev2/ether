@@ -17,6 +17,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/experience"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/responseexpiry"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
 )
@@ -1043,6 +1044,43 @@ func TestOneSlowReadDoesNotKeepTheOtherRows(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The rows share a read that is slow but ends, such as the viewer's rules. Nobody begins
+// it again, and all of them are shown.
+func TestRowsWaitForAReadTheyShare(t *testing.T) {
+	var places []homePagePlace
+	for i := range 9 {
+		places = append(places, homePagePlace{fmt.Sprint("row", i), i, ""})
+	}
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture()
+		defer f.srv.Close()
+		pr := &Request{User: &ownerUser}
+		start, asked := time.Now(), 0
+		steps := &homeSteps{c: newHomeCache(), work: &homeWork{waiting: 1}, started: start, end: start.Add(homeCutAfter)}
+		ctx := context.WithValue(withRequest(t.Context(), pr), homePluginReadKey{}, &atomic.Bool{})
+		ctx = reqmemo.WithPageSnapshot(context.WithValue(ctx, homeStepsKey{}, steps))
+		rows := f.srv.paintHomeRows(ctx, pr, 0, make([]hubRender, len(places)), homeRowGroups(ctx, places), func(_ context.Context, i int) hubRender {
+			return hubRender{paint: func(ctx context.Context) model.Hub {
+				if _, err := reqmemo.Snapshot(ctx, "rules", func() (int, error) {
+					asked++
+					select {
+					case <-time.After(5 * time.Second):
+						return 1, nil
+					case <-ctx.Done():
+						return 0, ctx.Err()
+					}
+				}); err != nil {
+					return model.Hub{}
+				}
+				return model.Hub{HubIdentifier: places[i].row}
+			}}
+		})
+		if shown, took := paintedGroups(rows, homeRowGroups(ctx, places)), time.Since(start); shown != len(places) || took != 5*time.Second || asked != 1 {
+			t.Errorf("%d rows after %v, the read was begun %d times", shown, took, asked)
+		}
+	})
 }
 
 // A part that hangs is cut off. It says that its read failed, as the real ones do. Whoever

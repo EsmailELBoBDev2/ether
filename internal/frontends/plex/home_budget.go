@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"math"
 	"net/http"
 	"runtime/debug"
 	"slices"
@@ -78,7 +79,9 @@ func readPaintedHomeHub(ctx context.Context, pr *Request, paint func(context.Con
 	return row
 }
 
-func (s *Server) paintHomePages(ctx context.Context, pr *Request, pages []hubRender) []model.Hub {
+// paintHomePages paints pages that share their reads. Those from always on may be left
+// out: one of them that hangs does not keep the others.
+func (s *Server) paintHomePages(ctx context.Context, pr *Request, pages []hubRender, always int) []model.Hub {
 	if !buildingHomeScreen(ctx) {
 		return s.paintHubPages(ctx, pr, pages)
 	}
@@ -86,18 +89,32 @@ func (s *Server) paintHomePages(ctx context.Context, pr *Request, pages []hubRen
 	rows := make([]model.Hub, len(pages))
 	slotsByRow := make([]slotMediaPage, len(pages))
 	var refs []frontend.VariantRef
+	part, done, shown := ctx, func() bool { return true }, len(pages)
 	for i := range pages {
-		rows[i] = readPaintedHomeHub(ctx, pr, func(ctx context.Context) model.Hub {
+		if i == always {
+			var ok bool
+			homeRowsPainted(ctx)
+			if part, done, ok = homePart(ctx); !ok {
+				shown = i
+				break
+			}
+		}
+		rows[i] = readPaintedHomeHub(part, pr, func(ctx context.Context) model.Hub {
 			rowBatch := batch
 			rowBatch.slots = &slotsByRow[i]
 			return pages[i].paint(context.WithValue(ctx, hubTitlePageKey{}, rowBatch))
 		})
-		if rows[i].HubIdentifier != "" {
-			refs = append(refs, slotsByRow[i].refs...)
-
-		}
-		if ctx.Err() != nil {
+		if part.Err() != nil {
 			break
+		}
+	}
+	if !done() {
+		shown = always
+	}
+	clear(rows[shown:])
+	for i, row := range rows {
+		if row.HubIdentifier != "" {
+			refs = append(refs, slotsByRow[i].refs...)
 		}
 	}
 	if len(refs) > 0 {
@@ -179,20 +196,17 @@ func (s *Server) paintHomeRows(ctx context.Context, pr *Request, above int, page
 	rows := make([]model.Hub, len(pages))
 	apart := homePaintsApart(ctx) // the first rows by themselves
 	for next := 0; next < len(groups); {
-		first, together := next, false
+		first := next
 		part, done := ctx, func() bool { return true }
-		switch {
-		case above > 0 || first >= homeRowsAlways:
+		if above > 0 || first >= homeRowsAlways {
 			var ok bool
 			if part, done, ok = homePart(ctx); !ok {
 				return rows
 			}
-		case !apart && len(groups) > homeRowsAlways:
-			part, done, together = homeFirstPart(ctx)
 		}
 		var chunk []hubRender
 		var at []int
-		ended := func() bool { return together && part.Err() != nil }
+		always := math.MaxInt // from which page on they may be left out
 		for ; next < len(groups) && len(at) < homePagesAtOnce; next++ {
 			if above+next >= homeRowsAlways && !homeStep(ctx) {
 				groups = groups[:next]
@@ -201,25 +215,19 @@ func (s *Server) paintHomeRows(ctx context.Context, pr *Request, above int, page
 			if next-first >= homeRowsAlways && (homeIsSlow(ctx) || above+first == 0 && apart) {
 				break // paint what there is before the time is up
 			}
+			if above == 0 && first == 0 && next == homeRowsAlways {
+				always = len(chunk)
+			}
 			for _, i := range groups[next] {
-				if pages[i].paint == nil && !ended() {
-					if page := prepare(part, i); !ended() {
-						pages[i] = page
-					}
+				if pages[i].paint == nil {
+					pages[i] = prepare(part, i)
 				}
 				chunk, at = append(chunk, pages[i]), append(at, i)
 			}
 		}
-		var painted []model.Hub
-		if !ended() {
-			painted = s.paintHomePages(part, pr, chunk)
-		}
+		painted := s.paintHomePages(part, pr, chunk, always)
 		if !done() {
-			if !together {
-				return rows
-			}
-			next, apart = 0, true // the first rows once more, without the one that hangs
-			continue
+			return rows
 		}
 		for n, row := range painted {
 			rows[at[n]], pages[at[n]] = row, chunk[n]

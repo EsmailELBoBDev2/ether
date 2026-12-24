@@ -122,7 +122,7 @@ func TestOneBrokenRowLeavesTheOthers(t *testing.T) {
 	ctx, expiry := responseexpiry.Track(withRequest(t.Context(), pr), nil)
 	ctx = context.WithValue(ctx, homePluginReadKey{}, &atomic.Bool{})
 	var got []string
-	for _, row := range f.srv.paintHomePages(ctx, pr, []hubRender{page("first", 1), page("version", 2), page("panic", 3), page("last", 4)}) {
+	for _, row := range f.srv.paintHomePages(ctx, pr, []hubRender{page("first", 1), page("version", 2), page("panic", 3), page("last", 4)}, 4) {
 		got = append(got, row.HubIdentifier)
 	}
 	if want := []string{"first", "", "", "last"}; !slices.Equal(got, want) {
@@ -137,7 +137,7 @@ func TestOneBrokenRowLeavesTheOthers(t *testing.T) {
 	for i := range pages {
 		pages[i] = page("row", 1)
 	}
-	f.srv.paintHomePages(ctx, pr, pages)
+	f.srv.paintHomePages(ctx, pr, pages, len(pages))
 	if versions.reads != 3 {
 		t.Errorf("%d reads of version IDs", versions.reads)
 	}

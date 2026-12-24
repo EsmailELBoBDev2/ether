@@ -375,7 +375,7 @@ func (s *Server) buildSectionHubs(r *http.Request, sec Section, promotedOnly boo
 			hubCtx = frontend.WithPluginLibraryOpen(ctx)
 		}
 		plan := s.preparePluginSectionHubs(hubCtx, pr, sec, visibleCount, nil)
-		hubs := plan.rows(s.paintHomePages(ctx, pr, plan.pages))
+		hubs := plan.rows(s.paintHomePages(ctx, pr, plan.pages, len(plan.pages)))
 		if hub := readPaintedHomeHub(ctx, pr, func(ctx context.Context) model.Hub {
 			return s.sectionMusicVideoHub(ctx, pr, sec, visibleCount)
 		}); hub.Size > 0 {

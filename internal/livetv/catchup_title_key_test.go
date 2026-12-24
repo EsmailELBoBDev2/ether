@@ -64,10 +64,7 @@ func TestCatchUpTitleKeyImport(t *testing.T) {
 	s, _, _ := catchUpWatchFixture(t, now)
 	write := func(title string) {
 		t.Helper()
-		plan, err := planProgrammes(guideForm{lean: true}, []Programme{{ChannelID: "g-import", Start: now, End: now.Add(time.Hour), Item: Item{Title: title}}})
-		if err != nil {
-			t.Fatal(err)
-		}
+		plan := planProgrammes([]Programme{{ChannelID: "g-import", Start: now, End: now.Add(time.Hour), Item: Item{Title: title}}})
 		tx, err := s.o.DB.BeginTx(t.Context(), nil)
 		if err != nil {
 			t.Fatal(err)

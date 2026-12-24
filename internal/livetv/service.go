@@ -3253,10 +3253,7 @@ func (s *Service) importSource(ctx context.Context, src Source) (Source, error) 
 	if err != nil {
 		return src, err
 	}
-	progPlan, err := planProgrammes(form, g.Programmes)
-	if err != nil {
-		return src, err
-	}
+	progPlan := planProgrammes(g.Programmes)
 	for {
 		result, err := s.saveSourceImport(ctx, src, fetched, form, progPlan, progress)
 		if !errors.Is(err, errImportLineupChanged) {

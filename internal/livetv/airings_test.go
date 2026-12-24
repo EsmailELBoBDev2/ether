@@ -313,10 +313,7 @@ func TestLeanGuideAnswersLikeTheOldForm(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				plan, err := planProgrammes(form, g.Programmes)
-				if err != nil {
-					t.Fatal(err)
-				}
+				plan := planProgrammes(g.Programmes)
 				src := Source{ID: "varied", Name: "Varied", PlaylistURL: "https://example.invalid/list.m3u"}
 				if _, err := s.saveSourceImport(t.Context(), src, Fetched{Channels: cs, Guide: g}, form, plan, nil); err != nil {
 					t.Fatal(err)
@@ -442,11 +439,8 @@ func TestCopyBesideARefreshThatIsCutOff(t *testing.T) {
 		// refresh runs turns turns of an import, or all of them.
 		refresh := func(source string, ps []Programme, turns int) {
 			t.Helper()
-			plan, err := planProgrammes(old, slices.Clone(ps))
-			if err != nil {
-				t.Fatal(err)
-			}
-			_, err = guideImport{source: source, storage: source, form: old, plan: plan, now: base}.apply(t.Context(), db, func(_ int, write func(*sql.Tx) error) error {
+			plan := planProgrammes(slices.Clone(ps))
+			_, err := guideImport{source: source, storage: source, form: old, plan: plan, now: base}.apply(t.Context(), db, func(_ int, write func(*sql.Tx) error) error {
 				if turns--; turns == -1 {
 					return killed
 				}
@@ -660,10 +654,7 @@ func TestGuideStaysSmall(t *testing.T) {
 	}
 	refresh := func() {
 		t.Helper()
-		plan, err := planProgrammes(guideForm{lean: true}, slices.Clone(g.Programmes))
-		if err != nil {
-			t.Fatal(err)
-		}
+		plan := planProgrammes(slices.Clone(g.Programmes))
 		if _, err := s.saveSourceImport(t.Context(), Source{ID: "provider", Name: "Provider"}, Fetched{Channels: cs, Guide: g}, guideForm{lean: true}, plan, nil); err != nil {
 			t.Fatal(err)
 		}

@@ -36,8 +36,9 @@ func (w importWrites) changed() bool {
 	return w.ProgrammesWritten+w.ProgrammesDeleted+w.ChannelsWritten+w.ChannelsDeleted+w.GuideChannelsWritten+w.GuideChannelsDeleted > 0
 }
 
-// programmePlan is an incoming guide encoded for writeProgrammes, prepared
-// before the import takes the writer.
+// programmePlan is an incoming guide in the order it is written. An airing is
+// encoded when it is compared and again when it is written: every one of a large
+// guide encoded at once takes half as much memory again as the guide itself.
 type programmePlan struct {
 	in    map[programmeKey]*programmeIn
 	order []programmeKey
@@ -46,30 +47,28 @@ type programmePlan struct {
 type programmeIn struct {
 	programme *Programme
 	end       int64
-	data      []byte // in the form the plan is for
 	key       string // catch-up title key
 	seen      bool
 }
 
 // planProgrammes keeps ps, whose airings the plan points to.
-func planProgrammes(form guideForm, ps []Programme) (programmePlan, error) {
+func planProgrammes(ps []Programme) programmePlan {
 	ps = dedupeProgrammes(ps)
 	p := programmePlan{in: make(map[programmeKey]*programmeIn, len(ps)), order: make([]programmeKey, 0, len(ps))}
-	encode := func(p Programme) ([]byte, error) { return json.Marshal(p) }
-	if form.lean {
-		encode = encodeAiring
-	}
 	for i := range ps {
-		pr := ps[i]
-		b, err := encode(pr)
-		if err != nil {
-			return p, err
-		}
-		k := guideProgrammeKey(pr)
+		k := guideProgrammeKey(ps[i])
 		p.order = append(p.order, k)
-		p.in[k] = &programmeIn{programme: &ps[i], end: pr.End.UnixMilli(), data: b, key: programmeTitleKey(pr.Item.Title)}
+		p.in[k] = &programmeIn{programme: &ps[i], end: ps[i].End.UnixMilli(), key: programmeTitleKey(ps[i].Item.Title)}
 	}
-	return p, nil
+	return p
+}
+
+// encoded is the airing in the form the stored guide is read in.
+func (f guideForm) encoded(p *programmeIn) ([]byte, error) {
+	if f.lean {
+		return encodeAiring(*p.programme)
+	}
+	return json.Marshal(*p.programme)
 }
 
 // guideImportWriter writes one batch of so many rows, 0 for a write that says
@@ -344,7 +343,7 @@ type guideImport struct {
 	source string
 	// storage is the source's partition in livetv_programmes.
 	storage string
-	// form is the form plan is for and the stored guide is read in. What is
+	// form is the form the stored guide is read in. What is
 	// written goes into every form there is at the time (guideForms).
 	form         guideForm
 	plan         programmePlan
@@ -398,9 +397,15 @@ func (g guideImport) apply(ctx context.Context, read queryer, writeBatch guideIm
 					continue
 				}
 				gone = append(gone, k)
-			case cur.end == end && bytes.Equal(cur.data, data) && bytes.Equal(g.form.storedTitleKey(cur.key), key):
-				cur.seen = true
-				w.ProgrammesKept++
+			case cur.end == end && bytes.Equal(g.form.storedTitleKey(cur.key), key):
+				encoded, err := g.form.encoded(cur)
+				if err != nil {
+					rows.Close()
+					return w, err
+				}
+				if cur.seen = bytes.Equal(encoded, data); cur.seen {
+					w.ProgrammesKept++
+				}
 			}
 		}
 		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
@@ -422,12 +427,9 @@ func (g guideImport) apply(ctx context.Context, read queryer, writeBatch guideIm
 		airings := make([]airingRow, 0, len(write))
 		for _, k := range write {
 			p := in[k]
-			data := p.data
-			if !g.form.lean {
-				var err error
-				if data, err = encodeAiring(*p.programme); err != nil {
-					return w, err
-				}
+			data, err := encodeAiring(*p.programme)
+			if err != nil {
+				return w, err
 			}
 			airings = append(airings, airingRow{k, p.end, data, airingTitleKey(p.key)})
 		}
@@ -477,7 +479,11 @@ func (g guideImport) writeOld(ctx context.Context, tx *sql.Tx, write, remove []p
 	args := make([]any, 0, len(write)*6)
 	for _, k := range write {
 		p := g.plan.in[k]
-		args = append(args, g.storage, k.channel, k.start, p.end, p.data, p.key)
+		data, err := json.Marshal(*p.programme)
+		if err != nil {
+			return err
+		}
+		args = append(args, g.storage, k.channel, k.start, p.end, data, p.key)
 	}
 	_, err := tx.ExecContext(ctx, `INSERT INTO livetv_programmes(source_id,channel_id,start_ms,end_ms,data,title_key) VALUES `+batchValues("(?,?,?,?,?,?)", len(write))+`
 		ON CONFLICT(source_id,channel_id,start_ms) DO UPDATE SET end_ms=excluded.end_ms, data=excluded.data, title_key=excluded.title_key`, args...)

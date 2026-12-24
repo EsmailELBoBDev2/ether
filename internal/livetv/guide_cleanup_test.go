@@ -65,10 +65,7 @@ func TestGuideRefreshesKeepOneGuide(t *testing.T) {
 				start := at.Add(time.Duration(i) * time.Minute)
 				ps = append(ps, Programme{ChannelID: "ch0", Start: start, End: start.Add(time.Minute)})
 			}
-			plan, err := planProgrammes(guideForm{lean: true}, ps)
-			if err != nil {
-				t.Fatal(err)
-			}
+			plan := planProgrammes(ps)
 			write, size, page := s.guideWriter(ctx, "big")
 			if _, err := (guideImport{source: "big", form: guideForm{lean: true}, plan: plan, now: base, saved: func(int) { cancel() }}).apply(ctx, s.o.DB, write, size, page); err == nil {
 				t.Fatal("the refresh was not cut off")
@@ -179,10 +176,7 @@ func TestMovedTimesNeverStandBesideTheOldOnes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan, err := planProgrammes(guideForm{lean: true}, g.Programmes)
-	if err != nil {
-		t.Fatal(err)
-	}
+	plan := planProgrammes(g.Programmes)
 	ordered := []string{}
 	turns := 0
 	write := func(_ int, write func(*sql.Tx) error) error {
@@ -251,10 +245,7 @@ func TestKilledRefreshIsSignalledByTheNext(t *testing.T) {
 		if _, err := s.o.DB.ExecContext(t.Context(), `UPDATE livetv_airings SET data=data||' '`); err != nil {
 			t.Fatal(err)
 		}
-		plan, err := planProgrammes(guideForm{lean: true}, g.Programmes)
-		if err != nil {
-			t.Fatal(err)
-		}
+		plan := planProgrammes(g.Programmes)
 		before, turns := count(epoch), 0
 		write := markGuideWrites(t.Context(), func(_ int, write func(*sql.Tx) error) error {
 			if turns++; turns > stop {

@@ -44,6 +44,7 @@ type Client struct {
 	retryDelay func(int) time.Duration
 	log        *slog.Logger
 	mu         sync.RWMutex
+	limits     limitBook
 }
 
 // ClientOptions build a Client from a config snapshot.
@@ -412,6 +413,7 @@ type providerHTTPError struct {
 	code    int
 	status  string
 	message string
+	late    bool // came inside a reply that had already begun
 }
 
 func (e *providerHTTPError) Error() string {

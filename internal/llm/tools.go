@@ -62,7 +62,8 @@ type ToolRequest struct {
 	Messages    []StreamMessage
 	Tools       []ToolDef
 	Temperature float64
-	MaxTokens   int
+	// MaxTokens is the largest reply to ask for; zero is what the model gives.
+	MaxTokens int
 	// ToolChoice is empty for automatic selection, "required", or a tool name.
 	ToolChoice string
 }
@@ -153,6 +154,22 @@ func toolsRefusal(status int, body []byte) error {
 	return &providerHTTPError{code: status, message: "llm stream: " + msg}
 }
 
+// refusesToolChoice reports a model that takes tools but not the order to use
+// one.
+func refusesToolChoice(err error) bool {
+	return errors.Is(err, ErrToolsUnsupported) && strings.Contains(strings.ToLower(err.Error()), "tool_choice")
+}
+
+// lateRefusal is toolsRefusal for an error event inside a stream.
+func lateRefusal(body []byte) error {
+	err := toolsRefusal(http.StatusBadRequest, body)
+	var refusal *providerHTTPError
+	if errors.As(err, &refusal) {
+		refusal.late = true
+	}
+	return err
+}
+
 // normalizeToolRequest collects system instructions before provider encoding.
 func normalizeToolRequest(req ToolRequest) ToolRequest {
 	for i, message := range req.Messages {
@@ -200,20 +217,40 @@ func (c *Client) StreamTools(ctx context.Context, req ToolRequest) (<-chan Event
 	out := make(chan Event, 32)
 	go func() {
 		defer close(out)
-		var err error
-		finish := ""
-		switch {
-		// api.openai.com's reasoning models take function tools only on the
-		// Responses API (/v1/responses); OpenAI-compatible servers (including
-		// OpenRouter, Groq and custom endpoints) stay on chat/completions.
-		case p.ID == "openai":
-			finish, err = c.streamOpenAIResponses(ctx, base, cfg, req, out)
-		case p.API == config.LLMAPIAnthropic:
-			err = c.streamAnthropic(ctx, base, cfg, req, out)
-		case p.API == config.LLMAPIGoogle:
-			err = c.streamGemini(ctx, base, cfg, req, out)
-		default:
-			err = c.streamOpenAI(ctx, base, cfg, req, out)
+		finish, input := "", estimateTokens(req)
+		send := func(req ToolRequest) (err error) {
+			switch {
+			// api.openai.com's reasoning models take function tools only on the
+			// Responses API (/v1/responses); OpenAI-compatible servers (including
+			// OpenRouter, Groq and custom endpoints) stay on chat/completions.
+			case p.ID == "openai":
+				finish, err = c.streamOpenAIResponses(ctx, base, cfg, req, out)
+			case p.API == config.LLMAPIAnthropic:
+				err = c.streamAnthropic(ctx, base, cfg, req, out)
+			case p.API == config.LLMAPIGoogle:
+				err = c.streamGemini(ctx, base, cfg, req, out)
+			default:
+				err = c.streamOpenAI(ctx, base, cfg, req, out)
+			}
+			return err
+		}
+		wanted := req.MaxTokens
+		req.MaxTokens = c.replyBudget(cfg, wanted, input)
+		err := send(req)
+		for err != nil && ctx.Err() == nil {
+			if req.ToolChoice != "" && refusesToolChoice(err) {
+				// Newer models choose for themselves; the messages say what
+				// is expected of them.
+				req.ToolChoice = ""
+				err = send(req)
+				continue
+			}
+			budget, ok := c.refused(cfg, req.MaxTokens, input, err)
+			if !ok {
+				break
+			}
+			req.MaxTokens = budget
+			err = send(req)
 		}
 		healthErr := err
 		if ctxErr := ctx.Err(); ctxErr != nil {
@@ -446,16 +483,10 @@ func (c *Client) streamOpenAI(ctx context.Context, base string, cfg config.LLM, 
 	if req.Temperature != 0 {
 		body["temperature"] = req.Temperature
 	}
-	// Always bound the reply, as in chatOnceBudget (#649): an unbounded request
-	// makes some routers drop every provider.
-	maxTokens := req.MaxTokens
-	if maxTokens <= 0 {
-		maxTokens = defaultChatMaxTokens
-	}
 	if useMaxCompletionTokens(cfg) {
-		body["max_completion_tokens"] = maxTokens
+		body["max_completion_tokens"] = req.MaxTokens
 	} else {
-		body["max_tokens"] = maxTokens
+		body["max_tokens"] = req.MaxTokens
 	}
 	rc, err := c.openStream(ctx, base+"/chat/completions", openAIHeaders(cfg.APIKey), body)
 	if err != nil && strings.Contains(strings.ToLower(err.Error()), "stream_options") {
@@ -500,7 +531,7 @@ func (c *Client) streamOpenAI(ctx context.Context, base string, cfg config.LLM, 
 			return true
 		}
 		if chunk.Error != nil {
-			stream.err = toolsRefusal(http.StatusBadRequest, data)
+			stream.err = lateRefusal(data)
 			return false
 		}
 		if chunk.Usage != nil {
@@ -598,9 +629,7 @@ func (c *Client) streamOpenAIResponses(ctx context.Context, base string, cfg con
 		}
 		body["tool_choice"] = choice
 	}
-	if req.MaxTokens > 0 {
-		body["max_output_tokens"] = req.MaxTokens
-	}
+	body["max_output_tokens"] = req.MaxTokens
 	rc, err := c.openStream(ctx, base+"/responses", openAIHeaders(cfg.APIKey), body)
 	if err != nil {
 		return "", err
@@ -702,7 +731,7 @@ func (c *Client) streamOpenAIResponses(ctx context.Context, base string, cfg con
 				msg = []byte(ev.Response.Error.Message)
 			}
 			// StreamTools reports the returned error as the one EventError.
-			stream.err = toolsRefusal(http.StatusBadRequest, msg)
+			stream.err = lateRefusal(msg)
 		}
 		return stream.err == nil
 	})
@@ -758,11 +787,7 @@ func (c *Client) streamAnthropic(ctx context.Context, base string, cfg config.LL
 	for _, t := range req.Tools {
 		tools = append(tools, map[string]any{"name": t.Name, "description": t.Description, "input_schema": schemaOrEmpty(t.InputSchema)})
 	}
-	maxTokens := req.MaxTokens
-	if maxTokens <= 0 {
-		maxTokens = anthropicMaxTokens
-	}
-	body := map[string]any{"model": cfg.Model, "max_tokens": maxTokens, "stream": true, "messages": msgs}
+	body := map[string]any{"model": cfg.Model, "max_tokens": req.MaxTokens, "stream": true, "messages": msgs}
 	if req.System != "" {
 		body["system"] = req.System
 	}
@@ -819,7 +844,7 @@ func (c *Client) streamAnthropic(ctx context.Context, base string, cfg config.LL
 		switch ev.Type {
 		case "error":
 			if ev.Error != nil {
-				stream.err = toolsRefusal(http.StatusBadRequest, data)
+				stream.err = lateRefusal(data)
 				return false
 			}
 		case "message_start":
@@ -930,16 +955,11 @@ func (c *Client) streamGemini(ctx context.Context, base string, cfg config.LLM, 
 		}
 		body["toolConfig"] = map[string]any{"functionCallingConfig": choice}
 	}
-	generation := map[string]any{}
+	generation := map[string]any{"maxOutputTokens": req.MaxTokens}
 	if req.Temperature != 0 {
 		generation["temperature"] = req.Temperature
 	}
-	if req.MaxTokens > 0 {
-		generation["maxOutputTokens"] = req.MaxTokens
-	}
-	if len(generation) > 0 {
-		body["generationConfig"] = generation
-	}
+	body["generationConfig"] = generation
 	h := http.Header{}
 	h.Set("x-goog-api-key", cfg.APIKey)
 	url := fmt.Sprintf("%s/models/%s:streamGenerateContent?alt=sse", base, cfg.Model)
@@ -977,7 +997,7 @@ func (c *Client) streamGemini(ctx context.Context, base string, cfg config.LLM, 
 			return true
 		}
 		if chunk.Error != nil {
-			stream.err = toolsRefusal(http.StatusBadRequest, data)
+			stream.err = lateRefusal(data)
 			return false
 		}
 		if chunk.UsageMetadata != nil {

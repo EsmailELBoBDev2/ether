@@ -462,6 +462,29 @@ func (c snapshotWaitContext) Done() <-chan struct{} {
 	return c.Context.Done()
 }
 
+// bulkWaitContext reports a writer that stands in the snapshot wait. The
+// database asks a context for Done earlier too, and a copy that ends before the
+// writer has reached the wait doesn't stop it. A call from the wait itself comes
+// after the writer has the signal that ends it.
+type bulkWaitContext struct {
+	context.Context
+	entered func()
+}
+
+func (c bulkWaitContext) Done() <-chan struct{} {
+	calls := make([]uintptr, 8)
+	frames := runtime.CallersFrames(calls[:runtime.Callers(2, calls)])
+	for {
+		frame, more := frames.Next()
+		if strings.HasSuffix(frame.Function, ".(*writeGate).waitSnapshotWAL") {
+			c.entered()
+		}
+		if !more {
+			return c.Context.Done()
+		}
+	}
+}
+
 func TestSnapshotWALPausesBulkWriters(t *testing.T) {
 	for _, outcome := range []string{"publish", "copy fails", "stop and restart"} {
 		t.Run(outcome, func(t *testing.T) {
@@ -531,7 +554,7 @@ func TestSnapshotWALPausesBulkWriters(t *testing.T) {
 			start := func(run func(context.Context) error) <-chan error {
 				t.Helper()
 				entered, result := make(chan struct{}), make(chan error, 1)
-				wait := snapshotWaitContext{ctx, sync.OnceFunc(func() { close(entered) })}
+				wait := bulkWaitContext{ctx, sync.OnceFunc(func() { close(entered) })}
 				go func() { result <- run(wait) }()
 				select {
 				case <-entered:

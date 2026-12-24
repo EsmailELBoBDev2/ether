@@ -204,17 +204,19 @@ func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string,
 	moved := e != nil && !e.hard.matches(hard, e.pluginItems)
 	if moved && !e.finishedBut(hard) && responseexpiry.Valid(e.until, s.now()) {
 		c.mu.Unlock()
-		again := s.stillAllowed(r, pr, e, hard)
+		screen := s.stillAllowed(r, pr, e, hard)
 		c.mu.Lock()
 		switch other := c.entries[key]; {
-		case other == nil || again == nil && other == e:
+		case other == nil || screen == nil && other == e:
 		case other != e:
 			// Another request was quicker, or a new screen is done.
 			e, moved = other, !other.hard.matches(hard, other.pluginItems)
 		default:
-			c.bytes += int64(len(again.body)+len(again.gz)) - int64(len(e.body)+len(e.gz))
-			again.size += int64(len(again.body)+len(again.gz)) - int64(len(e.body)+len(e.gz))
-			e = again
+			again, grown := *e, int64(len(screen.body)+len(screen.gz)-len(e.body)-len(e.gz))
+			again.hard, again.body, again.gz, again.mc, again.shows = hard, screen.body, screen.gz, screen.mc, screen.shows
+			again.size += grown
+			c.bytes += grown
+			e = &again
 			c.entries[key] = e
 		}
 	}
@@ -767,11 +769,13 @@ func (s *Server) refreshHome(key string) {
 	c := s.homeCache()
 	c.mu.Lock()
 	e := c.entries[key]
+	if e != nil {
+		e.queued = false // whatever comes of it, the next one may be queued
+	}
 	if c.closing || e == nil || e.flight != nil {
 		c.mu.Unlock()
 		return
 	}
-	e.queued = false
 	// Claim the flight before reading revisions so a concurrent request
 	// cannot schedule another rebuild while this one samples its inputs.
 	flight := &homeFlight{hard: e.hard}

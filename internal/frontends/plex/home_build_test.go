@@ -982,7 +982,13 @@ func TestFinishedHomeIsCheckedForAViewerWithLimits(t *testing.T) {
 		{"beside their playlists", playlist, func(map[core.RatingKey]core.Title, map[core.RatingKey]core.Collection) {}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rev := experience.HomeRevision{ScopedSectionHubs: true, Viewer: "1.1.1.1.1.1.1.0"}
+			rev, revMu := experience.HomeRevision{ScopedSectionHubs: true, Viewer: "1.1.1.1.1.1.1.0"}, sync.Mutex{} // a refresh reads it too
+			moved := func() {
+				revMu.Lock()
+				defer revMu.Unlock()
+				rev.Policy++
+				rev.MovieHubs.Visibility++
+			}
 			var catalog batchCatalog
 			var cols *fakeCollections
 			lineup := &onNowLineup{channels: []string{"one", "two"}, start: airing}
@@ -990,7 +996,11 @@ func TestFinishedHomeIsCheckedForAViewerWithLimits(t *testing.T) {
 				catalog = batchCatalog{d.Catalog.(*fakeCatalog), nil}
 				d.Catalog = catalog
 				cols = d.Collections.(*fakeCollections)
-				d.HomeCache = &testHomeCache{Revision: func(context.Context, *core.User) (experience.HomeRevision, error) { return rev, nil }}
+				d.HomeCache = &testHomeCache{Revision: func(context.Context, *core.User) (experience.HomeRevision, error) {
+					revMu.Lock()
+					defer revMu.Unlock()
+					return rev, nil
+				}}
 			})
 			defer f.srv.Close()
 			f.srv.setLiveTV(lineup)
@@ -1028,7 +1038,7 @@ func TestFinishedHomeIsCheckedForAViewerWithLimits(t *testing.T) {
 			// A row named after a title they may not see is not on it at all.
 			if tc.name == "the title a row is named after" {
 				tc.change(catalog.titles, cols.cols)
-				rev.Policy++
+				moved()
 				ctx := withRequest(t.Context(), &Request{User: &kid, Format: model.JSON})
 				w := httptest.NewRecorder()
 				f.srv.serveHome(w, httptest.NewRequestWithContext(ctx, http.MethodGet, "/hubs/promoted?count=5", nil), "hubs/promoted", func(context.Context, *http.Request) homeBuild {
@@ -1042,8 +1052,7 @@ func TestFinishedHomeIsCheckedForAViewerWithLimits(t *testing.T) {
 				catalog.mu.Lock()
 				tc.change(catalog.titles, cols.cols)
 				catalog.mu.Unlock()
-				rev.Policy++
-				rev.MovieHubs.Visibility++
+				moved()
 				switch strings.TrimPrefix(tc.name, "on Live TV now: ") {
 				case "not theirs":
 					lineup.channels = []string{"two"}
@@ -1130,5 +1139,58 @@ func TestHomeLeavesOutWhatBecameForbiddenMeanwhile(t *testing.T) {
 			t.Errorf("%s: an empty row or a wrong total: %s", change, body)
 		}
 		f.srv.Close()
+	}
+}
+
+// Under -race: the check of a finished Home works without the lock, while other
+// requests write to the same entry and its refreshes come and go.
+func TestFinishedHomeIsCheckedWhileOthersUseIt(t *testing.T) {
+	kid := frontend.User{ID: 3, Username: "kid", MaxContentRating: "PG"}
+	rev, mu := experience.HomeRevision{ScopedSectionHubs: true, Viewer: "1.1.1.1.1.1.1.0"}, sync.Mutex{}
+	f := newFixture(func(d *testServerDeps) {
+		c := batchCatalog{d.Catalog.(*fakeCatalog), nil}
+		d.Catalog = c
+		for _, id := range []int64{1, 2} {
+			c.titles[core.MovieKey(id)] = core.Title{Key: core.MovieKey(id), Type: core.TypeMovie, Title: "Film", ContentRating: "G", Released: time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC)}
+		}
+		d.HomeCache = &testHomeCache{Revision: func(context.Context, *core.User) (experience.HomeRevision, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			return rev, nil
+		}}
+	})
+	defer f.srv.Close()
+	get := func() {
+		ctx := withRequest(t.Context(), &Request{User: &kid, Format: model.JSON})
+		w := httptest.NewRecorder()
+		f.srv.serveHome(w, httptest.NewRequestWithContext(ctx, http.MethodGet, "/hubs/promoted", nil), "hubs/promoted", func(context.Context, *http.Request) homeBuild {
+			return homeBuild{mc: &model.MediaContainer{Hub: []model.Hub{{HubIdentifier: "a", Size: 2, Metadata: []model.Metadata{{RatingKey: core.MovieKey(1).String(), Title: "F1"}, {RatingKey: core.MovieKey(2).String(), Title: "F2"}}}}}}
+		})
+		if w.Code != http.StatusOK {
+			t.Errorf("%d", w.Code)
+		}
+	}
+	get()
+	for range 10 {
+		mu.Lock()
+		rev.Policy++
+		mu.Unlock()
+		var wg sync.WaitGroup
+		wg.Go(func() { // a page that has not moved, or one that has: both write to the entry
+			for range 20 {
+				mu.Lock()
+				rev.Policy++
+				mu.Unlock()
+				get()
+			}
+		})
+		for range 8 {
+			wg.Go(func() {
+				for range 10 {
+					get()
+				}
+			})
+		}
+		wg.Wait()
 	}
 }

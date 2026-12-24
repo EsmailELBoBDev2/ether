@@ -156,7 +156,10 @@ func (s *Server) collectHomeShows(ctx context.Context, u *frontend.User, mc *mod
 // changed since, or nil when it is not theirs any more. now was read before, so a
 // change during the check is seen by the next request. What is over on Live TV
 // is left out.
-func (s *Server) stillAllowed(r *http.Request, pr *Request, e *homeEntry, now homeStamp) *homeEntry {
+//
+// Other requests change the entry meanwhile, under the lock of the cache. Only
+// what never changes once it is published is read here, and what is new returned.
+func (s *Server) stillAllowed(r *http.Request, pr *Request, e *homeEntry, now homeStamp) *homeScreen {
 	ctx := r.Context()
 	if now.titles == "" || e.hard.titles == now.titles || e.hard.rights != now.rights || e.partial || e.outcome != homeComplete || !e.shows.collected || e.shows.unknown ||
 		slices.ContainsFunc(changedHomeInputs(e.hard, now, e.pluginItems), func(name string) bool {
@@ -181,18 +184,24 @@ func (s *Server) stillAllowed(r *http.Request, pr *Request, e *homeEntry, now ho
 	if !ok {
 		return nil
 	}
-	again := *e
-	again.hard = now
-	if len(over) > 0 && !s.leaveOutAirings(r, &again, over) {
-		return nil
+	if len(over) > 0 {
+		return s.leaveOutAirings(r, e, over)
 	}
-	return &again
+	return &homeScreen{body: e.body, gz: e.gz, mc: e.mc, shows: e.shows}
 }
 
-// leaveOutAirings takes cards off the Live TV rows of a finished screen.
-func (s *Server) leaveOutAirings(r *http.Request, e *homeEntry, over []homeAiring) bool {
+// homeScreen is the part of a stored screen that a check can replace.
+type homeScreen struct {
+	body, gz []byte
+	mc       *model.MediaContainer
+	shows    homeShows
+}
+
+// leaveOutAirings returns a finished screen without cards of its Live TV rows,
+// or nil when there is nothing left to give.
+func (s *Server) leaveOutAirings(r *http.Request, e *homeEntry, over []homeAiring) *homeScreen {
 	if e.mc == nil {
-		return false
+		return nil
 	}
 	e.cutting.Lock() // encoding writes to what the screens share
 	defer e.cutting.Unlock()
@@ -214,18 +223,18 @@ func (s *Server) leaveOutAirings(r *http.Request, e *homeEntry, over []homeAirin
 		mc.Hub = append(mc.Hub, row)
 	}
 	if len(mc.Hub) == 0 {
-		return false
+		return nil
 	}
 	if mc.Size == len(e.mc.Hub) {
 		mc.Size = len(mc.Hub)
 	}
 	body, err := s.encodeResponse(r, &mc)
 	if err != nil {
-		return false
+		return nil
 	}
-	e.body, e.gz, e.mc = body, gzipBody(body), &mc
-	e.shows.live = slices.DeleteFunc(slices.Clone(e.shows.live), func(airing homeAiring) bool { return slices.Contains(over, airing) })
-	return true
+	shows := e.shows
+	shows.live = slices.DeleteFunc(slices.Clone(shows.live), func(airing homeAiring) bool { return slices.Contains(over, airing) })
+	return &homeScreen{body: body, gz: gzipBody(body), mc: &mc, shows: shows}
 }
 
 // airingsOver returns the airings that are over, or that the viewer may not see

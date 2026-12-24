@@ -30,9 +30,10 @@ const (
 	// usualWaitsMost is how many passes, one a second, the measurement waits while
 	// other programs hold the processor. Then it runs beside them.
 	usualWaitsMost = 600
-	// usualMemory is what Ether must be allowed to use. Making the 4K sample takes
-	// FFmpeg 1.8 GB, playing it 0.9 GB. With less, only a Play has it measured.
-	usualMemory = 4 << 30
+	// usualMemory is what Ether must be allowed to use: half of an ordinary PC with
+	// 8 GB, which reports a little less. Making the 4K sample takes FFmpeg 1.8 GB,
+	// playing it 0.9 GB. With less, only a Play has it measured.
+	usualMemory = 7 << 29
 )
 
 func (c *vaapiSpeedCache) wantUsual() {

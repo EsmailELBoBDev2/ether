@@ -70,7 +70,8 @@ var ownHomeInputs = []string{"watched", "pending watch", "watchlist", "favorites
 
 // sharedHomeInputs change by themselves, whenever Ether has worked something out
 // for anybody. Nobody looks for that, so nobody waits for it: the finished screen
-// is shown, and the next one has it.
+// is shown, and the next one has it. "withdrawn" is not one of them: a title that
+// cannot be played any more does not stay on a page.
 var sharedHomeInputs = []string{"recommendations", "ranking", "sections", "library contents"}
 
 func changedAny(changed, names []string) bool {

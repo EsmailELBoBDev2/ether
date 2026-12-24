@@ -738,7 +738,8 @@ func TestCatalogueLossKeepsHomeUnlessTheViewerHasLimits(t *testing.T) {
 		stays  bool
 	}{
 		{"no limits", &ownerUser, false, func(r *experience.HomeRevision) { r.MovieHubs.Visibility++ }, true},
-		{"no limits, revoked elsewhere", &ownerUser, false, func(r *experience.HomeRevision) { r.ShowHubs.Revocations++ }, true},
+		// It may be a title on the page.
+		{"no limits, withdrawn", &ownerUser, false, func(r *experience.HomeRevision) { r.ShowHubs.Revocations++ }, true},
 		{"own rules", &ownerUser, true, func(r *experience.HomeRevision) { r.MovieHubs.Visibility++ }, false},
 		{"age limit", &kid, false, func(r *experience.HomeRevision) { r.MovieHubs.Visibility++ }, false},
 		{"age limit, policy", &kid, false, func(r *experience.HomeRevision) { r.Policy++ }, false},
@@ -775,11 +776,15 @@ func TestCatalogueLossKeepsHomeUnlessTheViewerHasLimits(t *testing.T) {
 				}
 				// The finished one is shown, and the slow new one is there next time.
 				change()
-				if got, took := h.get(t, limit); got != 1 || took != 0 {
+				after := time.Duration(0)
+				if strings.Contains(tc.name, "withdrawn") {
+					after = homePatience
+				}
+				if got, took := h.get(t, limit); got != 1 || took != after {
 					t.Errorf("finished Home: build %d after %s", got, took)
 				}
 				change()
-				time.Sleep(10 * time.Second)
+				time.Sleep(10*time.Second - after)
 				h.get(t, limit)
 				time.Sleep(limit)
 				if h.builds.Load() != 2 {

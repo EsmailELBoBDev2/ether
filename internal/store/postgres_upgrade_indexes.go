@@ -266,6 +266,7 @@ func RunDeferredPostgresIndexes(ctx context.Context, primary *sql.DB, gate Migra
 		}
 		_, split := splits[migrationVersion{m.component, m.version}]
 		failures := 0 // of this migration, in a row
+		var yields postgresYields
 		step := UpgradeStep{Migration: fmt.Sprintf("%s/%d", m.component, m.version), Activity: UpgradeMigration}
 		switch {
 		case m.pgChunk != nil:
@@ -287,6 +288,7 @@ func RunDeferredPostgresIndexes(ctx context.Context, primary *sql.DB, gate Migra
 			tally.step.Store(&at)
 		}
 		for ctx.Err() == nil {
+			wait := deferredPostgresPoll
 			var applied bool
 			err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE component=? AND version=?)`,
 				m.component, m.version).Scan(&applied)
@@ -296,12 +298,17 @@ func RunDeferredPostgresIndexes(ctx context.Context, primary *sql.DB, gate Migra
 			if err == nil {
 				var held bool
 				held, err = tryPostgresIndexBuild(ctx, db, func(conn *sql.Conn) error {
-					return finishDeferredPostgresIndexes(ctx, conn, gate, m, indexes, split, building, &tally.pgBuilds)
+					return finishDeferredPostgresIndexes(ctx, conn, gate, m, indexes, split, yields, building, &tally.pgBuilds)
 				})
 				// Count the build attempt's outcomes: a lock
 				// conflict puts the build off as no failure.
 				finished := held && err == nil
 				switch {
+				case len(indexes) == 0 && m.pgChunk == nil && postgresChunkYielded(ctx, err):
+					tally.pgBuilds.passedOver.Add(1)
+					wait = yields.rest(m)
+					yields.note(err)
+					wait, err = max(wait, yields.rest(m)), nil
 				case postgresLockConflict(err):
 					tally.pgBuilds.passedOver.Add(1)
 					err = nil
@@ -314,7 +321,6 @@ func RunDeferredPostgresIndexes(ctx context.Context, primary *sql.DB, gate Migra
 			}
 			// Another node builds it, this node waits for an older one, or
 			// the database is away: look again in a while.
-			wait := deferredPostgresPoll
 			if err != nil && ctx.Err() == nil {
 				// A node that waits for an older one, and a database that is
 				// away, say nothing about the migration. A migration that
@@ -350,8 +356,9 @@ func RunDeferredPostgresIndexes(ctx context.Context, primary *sql.DB, gate Migra
 // built and the builds that failed while ctx was live.
 //
 // split says m is a split migration (postgres_online_split.go) whose part
-// before listening has run: its indexes are what is left.
-func finishDeferredPostgresIndexes(ctx context.Context, conn *sql.Conn, gate MigrationGate, m migration, indexes []upgradeIndex, split bool, building func(index upgradeIndex), builds *indexBuildCounts) error {
+// before listening has run: its indexes are what is left. yields is how often the step has
+// given way.
+func finishDeferredPostgresIndexes(ctx context.Context, conn *sql.Conn, gate MigrationGate, m migration, indexes []upgradeIndex, split bool, yields postgresYields, building func(index upgradeIndex), builds *indexBuildCounts) error {
 	var applied bool
 	if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE component=? AND version=?)`,
 		m.component, m.version).Scan(&applied); err != nil || applied {
@@ -435,6 +442,11 @@ func finishDeferredPostgresIndexes(ctx context.Context, conn *sql.Conn, gate Mig
 			return err
 		}
 	} else if len(indexes) == 0 {
+		if onlineChunks(ctx) {
+			if err := yields.limit(ctx, tx, m); err != nil {
+				return err
+			}
+		}
 		if m.pgApply != nil {
 			if err := m.pgApply(ctx, tx); err != nil {
 				return err

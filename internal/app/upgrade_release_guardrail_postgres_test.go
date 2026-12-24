@@ -4,9 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"log/slog"
 	"os"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -530,4 +533,118 @@ func TestPostgresSearchAnswersWhileTheUpdateRuns(t *testing.T) {
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pg_trigger WHERE tgrelid=to_regclass('catalog_search_frequency_fold') AND NOT tgisinternal`).Scan(&folds); err != nil || folds != 0 {
 		t.Fatalf("%d triggers fold in the writer, %v", folds, err)
 	}
+}
+
+// People save titles and open Home while the steps that are left for after the start of
+// 0.4.1's update run, and somebody reads the titles for a long time. No step and no
+// writer waits for the other in a circle, and nobody stands behind a step that waits.
+func TestPostgresStepsAfterListeningDoNotDeadlockWithWriters(t *testing.T) {
+	dsn := os.Getenv(store.TestPostgresEnv)
+	if dsn == "" {
+		t.Skipf("set %s", store.TestPostgresEnv)
+	}
+	ctx := t.Context()
+	url := postgresSchemaURL(t, dsn)
+	releaseSchemaPostgres(t, url, "v0.4.1")
+	var said lockedLines
+	log := slog.New(slog.NewTextHandler(&said, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	options := serverStoreOptions(true)
+	options.URL, options.Logger = url, log
+	db, _, err := store.OpenWith(ctx, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	c, err := catalog.New(db, nil, config.Catalog{}, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	writing, stop := context.WithCancel(ctx)
+	var writers sync.WaitGroup
+	var saved, longest atomic.Int64
+	for w := range int64(4) {
+		writers.Go(func() {
+			for n := int64(1); writing.Err() == nil; n++ {
+				key, began := core.MovieKey(1+(w*97+n)%60), time.Now()
+				err := c.UpsertTitle(writing, core.Title{Key: key, Type: core.TypeMovie, Title: fmt.Sprint("Orchid ", w, n), OriginalTitle: fmt.Sprint("Orchidée ", n),
+					Genres: []string{"Drama", fmt.Sprint("Genre ", n%7)}, Popularity: float64(n % 90), VoteCount: int(n % 700), CollectionID: 1 + n%5, CollectionName: "Orchid Collection",
+					Released: time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)}, true)
+				if err != nil && writing.Err() == nil {
+					t.Errorf("save: %v", err)
+					return
+				}
+				saved.Add(1)
+				if took := int64(time.Since(began)); took > longest.Load() {
+					longest.Store(took)
+				}
+			}
+		})
+	}
+	keys := make([]core.RatingKey, 24)
+	for i := range keys {
+		keys[i] = core.MovieKey(int64(1 + i))
+	}
+	var opened, longestHome atomic.Int64
+	for range 2 {
+		writers.Go(func() {
+			for writing.Err() == nil {
+				began := time.Now()
+				for range 30 { // about the questions of one Home
+					if _, err := c.CachedGetMany(writing, keys); err != nil && writing.Err() == nil {
+						t.Errorf("read: %v", err)
+						return
+					}
+				}
+				opened.Add(1)
+				if took := int64(time.Since(began)); took > longestHome.Load() {
+					longestHome.Store(took)
+				}
+			}
+		})
+	}
+	writers.Go(func() {
+		for range 2 {
+			if _, err := db.ExecContext(writing, `SELECT pg_sleep(20) FROM (SELECT key FROM catalog_titles LIMIT 1) t`); err != nil && writing.Err() == nil {
+				t.Errorf("long read: %v", err)
+			}
+		}
+	})
+	store.RunDeferredPostgresIndexes(ctx, db, nil, log)
+	stop()
+	writers.Wait()
+	if longest := time.Duration(longestHome.Load()); opened.Load() < 10 || longest > 3*time.Second {
+		t.Errorf("%d times Home, the longest took %v", opened.Load(), longest)
+	}
+	if saved.Load() < 100 {
+		t.Errorf("only %d titles were saved beside the update", saved.Load())
+	}
+	if lines := said.with("40P01"); len(lines) != 0 {
+		t.Errorf("%d deadlocks, the first: %s", len(lines), lines[0])
+	}
+	t.Logf("%d titles saved, the longest in %v, Home %d times, the longest in %v", saved.Load(), time.Duration(longest.Load()).Round(time.Millisecond),
+		opened.Load(), time.Duration(longestHome.Load()).Round(time.Millisecond))
+}
+
+type lockedLines struct {
+	mu    sync.Mutex
+	lines []string
+}
+
+func (l *lockedLines) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.lines = append(l.lines, string(p))
+	return len(p), nil
+}
+
+func (l *lockedLines) with(text string) (found []string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, line := range l.lines {
+		if strings.Contains(line, text) {
+			found = append(found, line)
+		}
+	}
+	return found
 }

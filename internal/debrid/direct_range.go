@@ -63,9 +63,9 @@ func (s *httpSource) DirectPlaybackCapacity() float64 {
 const smallestHoleLane = 2 << 20
 
 // lost counts the blocks from first on that this group asked for and will not
-// get, because their request gave its connection to a more urgent one. The
-// player needs them now, so they are asked for like a new group, not piece by
-// piece on one connection.
+// get, because their request gave its connection to a more urgent one or the
+// server refused it and that pause is over. The player needs them now, so they
+// are asked for like a new group, not piece by piece on one connection.
 func (r *directRange) lost(f *remoteFile, first int64) (n int64) {
 	if first >= r.groupEnd || f.isRateLimited() {
 		return 0
@@ -82,7 +82,7 @@ func (r *directRange) lost(f *remoteFile, first int64) (n int64) {
 		default:
 			return n
 		}
-		if !errors.Is(fl.err, errRunCancelled) {
+		if until, refused := mediaRefusedUntil(fl.err); !errors.Is(fl.err, errRunCancelled) && (!refused || f.e.now().Before(until)) {
 			break // served, or the reader has to see why not
 		}
 		n++

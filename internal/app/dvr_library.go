@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -24,6 +26,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/plugins"
 	"github.com/braedonsaunders/ether/internal/plugins/adapters"
 	"github.com/braedonsaunders/ether/internal/state"
+	"github.com/braedonsaunders/ether/internal/viewerpolicy"
 )
 
 // Finished Live TV recordings appear as two Ether libraries, Recorded TV
@@ -128,6 +131,35 @@ type dvrLibrary struct {
 	again   bool
 }
 
+// recordingGenres is whether the recordings libraries hold the genres of the
+// recordings made before they had any. Once true it stays so.
+type recordingGenres struct{ settled, waited atomic.Bool }
+
+func (g *recordingGenres) read(ctx context.Context, db *sql.DB) (bool, error) {
+	if g.settled.Load() {
+		return true, nil
+	}
+	settled, err := dvr.NewStore(db, nil).GenresSettled(ctx)
+	if settled {
+		g.settled.Store(true)
+	} else {
+		g.waited.Store(true)
+	}
+	return settled, err
+}
+
+// recordingGenresUnknown names the recordings' plugin until their genres are
+// known: a viewer with a blocked genre sees none of them before.
+func (a *App) recordingGenresUnknown(ctx context.Context, kind string) string {
+	if kind != "" && kind != dvrTVKind && kind != dvrMoviesKind {
+		return ""
+	}
+	if settled, err := a.recordingGenres.read(ctx, a.db); err == nil && settled {
+		return ""
+	}
+	return dvrLibraryPlugin
+}
+
 // buildDVRLibrary keeps the recordings libraries in step with the DVR store.
 // The libraries are created with the first recording, not at startup: an
 // empty Recorded TV row helps no one, and creating libraries while the
@@ -227,6 +259,18 @@ func (l *dvrLibrary) changed() {
 			if err != nil && parent.Err() == nil {
 				l.a.log.Warn("recordings library sync failed", "error", err)
 			}
+			if !more && !l.a.recordingGenres.settled.Load() {
+				// An update is still queueing the recordings it found.
+				wait := 2 * time.Second
+				if err != nil {
+					wait = 30 * time.Second
+				}
+				select {
+				case <-parent.Done():
+				case <-time.After(wait):
+					more = true
+				}
+			}
 			l.mu.Lock()
 			if parent.Err() != nil || !l.again && !more {
 				l.running = false
@@ -265,7 +309,20 @@ func (l *dvrLibrary) sync(ctx context.Context) (bool, error) {
 			return false, errors.Join(failed, err)
 		}
 	}
-	return failed == nil && len(pending) == dvr.ProjectionBatchSize, failed
+	more := failed == nil && len(pending) == dvr.ProjectionBatchSize
+	if failed == nil && !more && !l.a.recordingGenres.settled.Load() {
+		settled, err := l.a.recordingGenres.read(ctx, l.a.db)
+		if err == nil && settled && l.a.recordingGenres.waited.Load() {
+			// Viewers with a blocked genre see the others again.
+			if err = viewerpolicy.Bump(ctx, l.a.db); err == nil {
+				l.a.republishPluginShelfPolicies(ctx)
+			}
+		}
+		if err != nil {
+			return false, err
+		}
+	}
+	return more, failed
 }
 
 // settleShows gives each show these recordings belong to one set of genres:

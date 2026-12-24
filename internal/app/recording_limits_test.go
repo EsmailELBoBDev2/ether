@@ -123,6 +123,9 @@ func TestViewerLimitsApplyToRecordings(t *testing.T) {
 			// Only the parent is without limits. No recording carries a label, so
 			// a viewer who may see labelled titles only sees none of them.
 			evil, calm := viewer.ID == 2, viewer.ID != 4
+			// Until the update knows a recording's genres, it is hidden from a
+			// viewer with a blocked one.
+			waits := state == "during the update" && viewer.ID == 3
 			looks := []struct{ app, path string }{
 				{"jellyfin", "/Items?Recursive=true&SearchTerm=Evil"}, {"jellyfin", "/Items/Latest"}, {"jellyfin", "/Search/Hints?searchTerm=Evil"},
 				{"emby", "/Items?Recursive=true&SearchTerm=Evil"}, {"emby", "/Items/Latest"},
@@ -142,7 +145,7 @@ func TestViewerLimitsApplyToRecordings(t *testing.T) {
 				// Rows and a search of the whole server may leave recordings out.
 				full := !strings.Contains(look.path, "rows") && !strings.Contains(look.path, "hubs") && (!strings.Contains(look.path, "earchTerm") || strings.Contains(look.path, "ParentId"))
 				named := strings.Contains(look.path, "Evil")
-				if code != http.StatusOK || sawEvil && !evil || sawCalm && !calm || full && (evil && !sawEvil || calm && !named && !sawCalm) {
+				if code != http.StatusOK || sawEvil && !evil || sawCalm && !calm || full && (evil && !sawEvil || calm && !waits && !named && !sawCalm) {
 					t.Errorf("%s, %s, %s %s: %d, blocked recording %v, other recording %v", state, viewer.Username, look.app, look.path, code, sawEvil, sawCalm)
 				}
 			}
@@ -192,6 +195,8 @@ func TestViewerLimitsApplyToRecordings(t *testing.T) {
 	if _, err := a.db.ExecContext(ctx, `INSERT INTO livetv_dvr_projection(id,data,deleted) SELECT id,data,0 FROM livetv_dvr_recordings WHERE status='completed'`); err != nil {
 		t.Fatal(err)
 	}
+	a.recordingGenres.settled.Store(false)
+	check("during the update")
 	project()
 	check("update")
 

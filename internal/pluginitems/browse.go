@@ -542,7 +542,7 @@ func (s *Service) buildBrowsePlan(
 	if q.ShelfPolicy != nil {
 		rank = *q.ShelfPolicy
 		rank.ViewerID = viewerID
-		rank.TitleGenresIndexed = s.titleGenresIndexed(ctx)
+		rank.TitleGenresIndexed, rank.GenresUnknown = s.titleGenresIndexed(ctx), s.genresUnknownIn(ctx, rank.Decl.Key)
 		rank.LibraryPolicy = q.Policy
 		rank.ScopePolicy, rank.CollectionID = q.ScopePolicy, q.CollectionID
 		rank.ProbeGenreByItem = true

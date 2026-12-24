@@ -205,9 +205,8 @@ func orAncestor(match string, args []any, decl plugins.MediaKindMeta) (string, [
 	return "(" + match + " OR " + above + ")", all
 }
 
-// BlockedByAncestor reports which of these items stand below one that carries a
-// blocked genre. An item's own genres are on its title.
-func (s *Service) BlockedByAncestor(ctx context.Context, keys []core.RatingKey, genres []string) (map[core.RatingKey]bool, error) {
+// itemSeqs is the items these keys belong to, a part or chapter to its own.
+func itemSeqs(keys []core.RatingKey) (map[int64][]core.RatingKey, []int64) {
 	items := map[int64][]core.RatingKey{}
 	var seqs []int64
 	for _, key := range keys {
@@ -224,6 +223,36 @@ func (s *Service) BlockedByAncestor(ctx context.Context, keys []core.RatingKey, 
 			items[seq] = append(items[seq], key)
 		}
 	}
+	return items, seqs
+}
+
+// ofPlugin returns the keys that belong to items of one plugin.
+func (s *Service) ofPlugin(ctx context.Context, keys []core.RatingKey, plugin string) ([]core.RatingKey, error) {
+	items, seqs := itemSeqs(keys)
+	if len(seqs) == 0 {
+		return nil, nil
+	}
+	wanted, arg := store.IntegerKeyRows(store.DialectOf(s.db), seqs)
+	rows, err := s.db.QueryContext(ctx, `WITH wanted(seq) AS (`+wanted+`) SELECT i.seq FROM wanted JOIN plugin_items i ON i.seq=wanted.seq WHERE i.plugin_id=?`, arg, plugin)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []core.RatingKey
+	for rows.Next() {
+		var seq int64
+		if err := rows.Scan(&seq); err != nil {
+			return nil, err
+		}
+		out = append(out, items[seq]...)
+	}
+	return out, rows.Err()
+}
+
+// BlockedByAncestor reports which of these items stand below one that carries a
+// blocked genre. An item's own genres are on its title.
+func (s *Service) BlockedByAncestor(ctx context.Context, keys []core.RatingKey, genres []string) (map[core.RatingKey]bool, error) {
+	items, seqs := itemSeqs(keys)
 	if len(seqs) == 0 || len(genres) == 0 {
 		return nil, nil
 	}
@@ -276,7 +305,39 @@ func (s *Service) BlockedByAncestor(ctx context.Context, keys []core.RatingKey, 
 			}
 		}
 	}
+	if plugin := s.genresUnknownIn(ctx, ""); plugin != "" {
+		unknown, err := s.ofPlugin(ctx, keys, plugin)
+		if err != nil {
+			return nil, err
+		}
+		for _, key := range unknown {
+			blocked[key] = true
+		}
+	}
 	return blocked, nil
+}
+
+// SetGenresUnknown installs a source of the plugin whose titles of a kind, of any
+// for "", have genres that are not known yet, "" for none. A viewer with a
+// blocked genre sees none of those titles.
+func (s *Service) SetGenresUnknown(source func(ctx context.Context, kind string) string) {
+	s.genresUnknown = source
+}
+
+func (s *Service) genresUnknownIn(ctx context.Context, kind string) string {
+	if s.genresUnknown == nil {
+		return ""
+	}
+	return s.genresUnknown(ctx, kind)
+}
+
+// orUnknown extends a condition for blocked genres (alias i) to every title of
+// the plugin whose genres are unknown.
+func orUnknown(match, plugin string) string {
+	if plugin == "" {
+		return match
+	}
+	return "(" + match + " OR i.plugin_id=" + sqlString(plugin) + ")"
 }
 
 // HideGenres leaves out the titles that carry one of a viewer's blocked genres,
@@ -289,6 +350,8 @@ func (s *Service) HideGenres(ctx context.Context, q *BrowseQuery, decl plugins.M
 	d, indexed, extra := store.DialectOf(s.db), s.titleGenresIndexed(ctx), extraTitleGenreFields(decl)
 	match, args := titleGenrePredicate(d, indexed, extra, genres, true)
 	match, args = orAncestor(match, args, decl)
+	unknown := s.genresUnknownIn(ctx, decl.Key)
+	match = orUnknown(match, unknown)
 	where, before := "NOT "+match, ""
 	if q.ProjectedVisibility != "" {
 		before = "(" + q.ProjectedVisibility + ") AND "
@@ -305,7 +368,7 @@ func (s *Service) HideGenres(ctx context.Context, q *BrowseQuery, decl plugins.M
 			all = append(all, "i.parent_ref IN "+blocked)
 			blocked = "(SELECT up.item_ref FROM plugin_items up WHERE up.parent_ref IN " + blocked + ")"
 		}
-		q.projectedCount = before + "NOT (" + strings.Join(all, " OR ") + ")"
+		q.projectedCount = before + "NOT (" + orUnknown(strings.Join(all, " OR "), unknown) + ")"
 	}
 	q.ProjectedVisibility, q.ProjectedVisibilityArgs = before+where, append(slices.Clone(q.ProjectedVisibilityArgs), args...)
 }

@@ -125,24 +125,57 @@ EXECUTE FUNCTION livetv_dvr_recording_correct();`+
 
 	// The libraries hold the guide's genres since version 12. A recording made
 	// before has them in its own record, so it goes through the queue once more.
-	const requeueAll = `
-INSERT INTO livetv_dvr_projection(id,data,deleted)
-SELECT id,data,0 FROM livetv_dvr_recordings WHERE status IN ('completed','partial')
-ON CONFLICT(id) DO NOTHING;
-`
-	store.Register(component, 12, requeueAll)
-	store.RegisterRestore("livetv_dvr_recording_genres", func(ctx context.Context, _ *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
-		if store.RestoreSourceVersion(ctx, component) >= 12 {
-			return nil, nil
-		}
+	store.Register(component, 12, store.BackfillPending(recordingRequeue))
+	store.RegisterBackfill(recordingRequeue, component, 12, requeueRecordings(false), requeueRecordings(true))
+	// A backup may come from before that, or from the middle of it.
+	store.RegisterRestore(recordingRequeue, func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
 		return func(ctx context.Context, tx *sql.Tx) error {
 			if !store.RestoreImportedTable(ctx, "livetv_dvr_recordings") {
 				return nil
 			}
-			_, err := tx.ExecContext(ctx, requeueAll)
-			return err
+			chunk := requeueRecordings(store.RestoreDialect(ctx) == store.Postgres)
+			for cursor, done := "", false; !done; {
+				var err error
+				if cursor, done, err = chunk(ctx, tx, cursor); err != nil {
+					return err
+				}
+			}
+			return nil
 		}, nil
 	})
+}
+
+const recordingRequeue = "livetv_dvr_recording_genres"
+
+// GenresSettled reports whether the libraries hold the genres of every recording
+// made before version 12.
+func (s *Store) GenresSettled(ctx context.Context) (bool, error) {
+	queued, err := store.Applied(ctx, s.db, recordingRequeue, 1)
+	if err != nil || !queued {
+		return false, err
+	}
+	var waiting bool
+	err = s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM livetv_dvr_projection)`).Scan(&waiting)
+	return !waiting, err
+}
+
+// requeueRecordings queues the next finished recordings, by ID, for the libraries.
+func requeueRecordings(postgres bool) store.BackfillChunk {
+	return func(ctx context.Context, tx *sql.Tx, after string) (string, bool, error) {
+		var last sql.NullString
+		if err := tx.QueryRowContext(ctx, `SELECT MAX(id) FROM (SELECT id FROM livetv_dvr_recordings WHERE id>? ORDER BY id LIMIT ?) page`,
+			after, store.ChunkRows(ctx, 500)).Scan(&last); err != nil || !last.Valid {
+			return after, true, err
+		}
+		lock := ""
+		if postgres {
+			lock = " FOR SHARE" // a recording deleted meanwhile must not come back
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO livetv_dvr_projection(id,data,deleted)
+SELECT id,data,0 FROM livetv_dvr_recordings WHERE id>? AND id<=? AND status IN ('completed','partial')`+lock+`
+ON CONFLICT(id) DO NOTHING`, after, last.String)
+		return last.String, false, err
+	}
 }
 
 // ProjectionBatchSize is the maximum number of queued library changes read at once.

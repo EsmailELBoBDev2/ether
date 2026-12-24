@@ -476,6 +476,7 @@ type App struct {
 	liveTVOwnerHandler http.Handler
 	liveTVOnAirHandler http.Handler
 	liveDVRLibrary     *dvrLibrary
+	recordingGenres    recordingGenres
 	calendar           *calendar.Service
 	trackprefs         *trackprefs.Service
 	markers            *markers.Service

@@ -41,7 +41,9 @@ type TitleRankPolicy struct {
 	// TitleGenresIndexed says plugin_title_genres holds every item's
 	// genres (titleGenreBackfill); until then they are read from the fields.
 	TitleGenresIndexed bool
-	SaferPlexRating    bool
+	// GenresUnknown is the plugin whose titles' genres are not known yet.
+	GenresUnknown   string
+	SaferPlexRating bool
 }
 
 // DurationFields returns the plugin fields used by title runtime projection.
@@ -64,7 +66,7 @@ func (s *Service) ProjectedListingVisibility(ctx context.Context, rank TitleRank
 	// An upgrade fills the facts after the server listens. Apply the
 	// equivalent projected policy until every fact is indexed.
 	rank.IndexedGenreFacts, _ = s.catalogueApplied(ctx, projectedTextSeek, 1)
-	rank.TitleGenresIndexed = s.titleGenresIndexed(ctx)
+	rank.TitleGenresIndexed, rank.GenresUnknown = s.titleGenresIndexed(ctx), s.genresUnknownIn(ctx, rank.Decl.Key)
 	// Use the collection-card level mapping for listings of non-video kinds.
 	rank.CollectionCard = true
 	key := memberKeySQL(collection)
@@ -164,6 +166,7 @@ func (p TitleRankPolicy) predicate(d store.Dialect, key, popularity, duration st
 			match, bind = titleGenrePredicate(d, p.TitleGenresIndexed, extraGenres, viewer.BlockedGenres, p.ProbeGenreByItem)
 		}
 		match, bind = orAncestor(match, bind, p.Decl)
+		match = orUnknown(match, p.GenresUnknown)
 		common = append(common, "NOT ("+match+")")
 		args = append(args, bind...)
 	}
@@ -409,7 +412,7 @@ func projectedTextValues(d store.Dialect, fields []string) string {
 // reference even when this viewer has no published shelf generation yet.
 func (s *Service) CollectionCardRank(ctx context.Context, rank TitleRankPolicy) (string, []any, error) {
 	d := store.DialectOf(s.db)
-	rank.TitleGenresIndexed = s.titleGenresIndexed(ctx)
+	rank.TitleGenresIndexed, rank.GenresUnknown = s.titleGenresIndexed(ctx), s.genresUnknownIn(ctx, rank.Decl.Key)
 	rank.ProbeGenreByItem = true
 	rank.CollectionCard = true
 	predicate, args := rank.predicate(d, pluginRatingKeySQL("i.seq"),

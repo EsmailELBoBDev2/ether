@@ -664,22 +664,26 @@ var programmesRetiredAfter = 60
 
 func retireProgrammesPostgres(ctx context.Context, tx *sql.Tx, cursor string) (string, bool, error) {
 	// A read that asked for the form just before the last page was copied would
-	// find an empty guide. It has a minute, a second a turn.
+	// find an empty guide. It has a minute, by the clock: how long a turn takes
+	// with the rest after it depends on what else the server does.
 	if cursor == "" {
-		return "0", false, nil
+		return "0 0", false, nil
 	}
-	turn, err := strconv.Atoi(cursor)
-	if err != nil {
+	var began, turn, now int64
+	if _, err := fmt.Sscan(cursor, &began, &turn); err != nil {
 		return cursor, false, err
 	}
 	var held bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM livetv_programmes)`).Scan(&held); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM livetv_programmes),EXTRACT(EPOCH FROM clock_timestamp())::bigint`).Scan(&held, &now); err != nil {
 		return cursor, false, err
 	}
-	if held && turn < programmesRetiredAfter {
-		_, err := tx.ExecContext(ctx, `SELECT pg_sleep(1)`)
-		return strconv.Itoa(turn + 1), false, err
+	if began == 0 {
+		began = now
 	}
-	_, err = tx.ExecContext(ctx, `SET LOCAL lock_timeout='2s'; TRUNCATE livetv_programmes;`)
+	if held && now-began < int64(programmesRetiredAfter) {
+		_, err := tx.ExecContext(ctx, `SELECT pg_sleep(1)`)
+		return fmt.Sprint(began, " ", turn+1), false, err
+	}
+	_, err := tx.ExecContext(ctx, `SET LOCAL lock_timeout='2s'; TRUNCATE livetv_programmes;`)
 	return cursor, err == nil, err
 }

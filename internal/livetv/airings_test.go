@@ -781,8 +781,6 @@ func TestOnlyChannelsInUseHaveTheirWholeGuide(t *testing.T) {
 	}
 }
 
-// On a disk with little space left the copy takes the room of old guides
-// first. Without any it stops, says so, and goes on when there is space.
 // A due refresh waits for the copy of the guide while there is a day of it left,
 // and comes when the copy is through or the guide runs out.
 func TestDueRefreshWaitsForTheCopy(t *testing.T) {
@@ -832,6 +830,8 @@ func TestDueRefreshWaitsForTheCopy(t *testing.T) {
 	}
 }
 
+// On a disk with little space left the copy takes the room of old guides
+// first. Without any it stops, says so, and goes on when there is space.
 func TestCopyOnADiskWithLittleSpace(t *testing.T) {
 	db, err := store.OpenPath(store.WithMigrationCeiling(context.Background(), map[string]int{airingsComponent: 1, programmesRetired: 0}), filepath.Join(t.TempDir(), "ether.db"))
 	if err != nil {

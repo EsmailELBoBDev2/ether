@@ -526,26 +526,26 @@ func (h liveTVHost) searchLiveTV(ctx context.Context, viewer *core.Viewer, query
 		ORDER BY start_ms,id,source_id,channel_id
 		LIMIT 400`
 		if form.lean {
-			pq = `WITH channel_guides AS MATERIALIZED (
+			// The hits come first, from the text index. Ordered in one step,
+			// PostgreSQL walks a common word's airings by time instead and works
+			// out the words of every one it passes, at half a millisecond each.
+			pq = `WITH hits AS MATERIALIZED (
+			SELECT p.id,p.channel,p.start_ms FROM livetv_airings p
+			WHERE to_tsvector('simple', livetv_airing_search_text(p.data)) @@ to_tsquery('simple',?)
+			AND p.end_ms>? AND p.start_ms<?
+		), channel_guides AS MATERIALIZED (
 			SELECT c.id, k.id AS channel, k.source_id, k.guide_id
 			FROM livetv_channels c
 			JOIN livetv_airing_channels k ON k.source_id=COALESCE(NULLIF(c.data::jsonb->>'guideSourceId',''),c.data::jsonb->>'sourceId')
 				AND k.guide_id=c.data::jsonb->>'guideId'
 		), first_start_times AS (
-			SELECT c.id,` + form.data() + ` AS data,p.start_ms,c.source_id,c.guide_id
-			FROM livetv_airings p
-			JOIN LATERAL (
-				SELECT c.id,c.source_id,c.guide_id FROM channel_guides c
-				WHERE c.channel=p.channel
-				OFFSET 0
-			) c ON TRUE
-			WHERE to_tsvector('simple', livetv_airing_search_text(p.data)) @@ to_tsquery('simple',?)
-			AND p.end_ms>? AND p.start_ms<?
-			ORDER BY p.start_ms
+			SELECT c.id,h.id AS airing,h.start_ms,c.source_id,c.guide_id
+			FROM hits h JOIN channel_guides c ON c.channel=h.channel
+			ORDER BY h.start_ms
 			FETCH FIRST 400 ROWS WITH TIES
 		)
-		SELECT id,data FROM first_start_times
-		ORDER BY start_ms,id,source_id,guide_id
+		SELECT f.id,` + form.data() + ` FROM first_start_times f JOIN livetv_airings p ON p.id=f.airing
+		ORDER BY f.start_ms,f.id,f.source_id,f.guide_id
 		LIMIT 400`
 		}
 	}

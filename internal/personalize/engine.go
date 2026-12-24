@@ -53,6 +53,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/clusterbus"
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/responseexpiry"
 	"github.com/braedonsaunders/ether/internal/homefilter"
 	"github.com/braedonsaunders/ether/internal/lifecycle"
 	"github.com/braedonsaunders/ether/internal/recommend"
@@ -842,6 +843,7 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 	excluded, exclusionSig, exclusionErr := e.exclusions(ctx, &u)
 	if exclusionErr != nil {
 		e.log.Warn("personalize: recommendation exclusions unavailable", "user", u.ID, "err", exclusionErr)
+		responseexpiry.Note(ctx, e.now()) // nobody keeps this page without rows
 		return p
 	}
 	pl := e.planFor(ctx, u.ID, e.sectionFor(section, hc))
@@ -1069,6 +1071,7 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 			members, revision, scoped, err := e.opts.LibraryMembers(ctx, key.library, poolKeys)
 			if err != nil {
 				e.log.Warn("personalize: library membership unavailable", "library", key.library, "err", err)
+				responseexpiry.Note(ctx, e.now())
 				return p
 			}
 			if scoped {

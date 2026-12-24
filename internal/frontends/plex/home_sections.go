@@ -382,11 +382,14 @@ func (s *Server) buildSectionHubs(r *http.Request, sec Section, promotedOnly boo
 			hubs = append(hubs, hub)
 		}
 		err := plan.err
+		if len(hubs) > 0 {
+			err = nil // only an empty page is an error
+		}
 		if err == nil {
 			err = ctx.Err()
 		}
 		mc.Hub = stableHomeHubs(pr, hubs)
-		return homeBuild{mc: mc, served: plan.served, section: sec.ID, err: err, skipCache: plan.uncacheable}
+		return homeBuild{mc: mc, served: plan.served, section: sec.ID, err: err, skipCache: plan.uncacheable || plan.err != nil}
 	}
 	if !isVideoSection(sec) {
 		return homeBuild{mc: mc, section: sec.ID}
@@ -936,11 +939,7 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 	var live []model.Hub
 	if !shelves &&
 		slices.ContainsFunc(allowedSecs, func(sec Section) bool { return sec.ID == firstSec }) {
-		var err error
-		live, err = s.liveHomeRows(r.WithContext(ctx), count)
-		if err != nil {
-			return homeBuild{mc: hubContainer(), err: err}
-		}
+		live = s.liveHomeRows(r.WithContext(ctx), count)
 		if candidateSelection != nil {
 			live = slices.DeleteFunc(live, func(row model.Hub) bool { return !candidateSelection[row.HubIdentifier] })
 		}
@@ -1460,9 +1459,9 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 		}
 		pluginErr := pluginErr
 		skipCache := pluginErr != nil || pluginUncacheable
-		if multiSection {
-			// The plugin read already logged its failure. Serve the other libraries
-			// and let the next request rebuild the missing rows.
+		if multiSection || pluginErr != nil && ctx.Err() == nil && len(mc.Hub) > 0 {
+			// The plugin read already logged its failure. Serve the other rows
+			// and let the next request rebuild the missing ones.
 			pluginErr = nil
 		} else if pluginErr == nil && len(allowedSecs) == 1 && isPluginKindSection(allowedSecs[0]) {
 			pluginErr = ctx.Err()

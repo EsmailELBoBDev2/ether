@@ -1444,11 +1444,7 @@ func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
 	}
 	paintedRows := s.paintHomePages(ctx, pr, pages)
 	playlist, _, hasPlaylist = s.playlistsHubProjection(ctx, pr, count)
-	var err error
-	live, err = s.liveHomeRows(r.WithContext(ctx), count)
-	if err != nil {
-		return homeBuild{mc: mc, err: err}
-	}
+	live = s.liveHomeRows(r.WithContext(ctx), count)
 	return assemble(paintedRows)
 }
 

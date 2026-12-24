@@ -2,6 +2,8 @@ package plex
 
 import (
 	"context"
+	"log/slog"
+	"runtime/debug"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
@@ -52,13 +54,20 @@ func (s *Server) prepareHomeHub(ctx context.Context, pr *Request, hs hubSpec, hc
 
 // Variant rendering records errors on the request for ordinary metadata
 // pages. A failed shelf must leave its siblings' request state usable.
-func readPaintedHomeHub(ctx context.Context, pr *Request, paint func(context.Context) model.Hub) model.Hub {
+func readPaintedHomeHub(ctx context.Context, pr *Request, paint func(context.Context) model.Hub) (row model.Hub) {
 	if !buildingHomeScreen(ctx) {
 		return paint(ctx)
 	}
 	previous := pr.versionErr
-	defer func() { pr.versionErr = previous }()
-	row := paint(ctx)
+	defer func() {
+		pr.versionErr = previous
+		if v := recover(); v != nil {
+			slog.ErrorContext(ctx, "Plex Home row panicked", "panic", v, "stack", string(debug.Stack()))
+			responseexpiry.Note(ctx, time.Unix(1, 0))
+			row = model.Hub{}
+		}
+	}()
+	row = paint(ctx)
 	if pr.versionErr != nil {
 		responseexpiry.Note(ctx, time.Unix(1, 0))
 		return model.Hub{}
@@ -96,10 +105,16 @@ func (s *Server) paintHomePages(ctx context.Context, pr *Request, pages []hubRen
 			if rows[i].HubIdentifier == "" || len(slots.refs) == 0 {
 				continue
 			}
+			ids := ids
 			if err != nil {
-				responseexpiry.Note(ctx, time.Unix(1, 0))
-				rows[i] = model.Hub{}
-				continue
+				// What broke the read for all rows may concern only one.
+				var rowErr error
+				if ids, rowErr = s.variantIDsFor(ctx, slots.refs); rowErr != nil {
+					s.log.Warn("Plex Home row left out", "row", rows[i].HubIdentifier, "err", rowErr)
+					responseexpiry.Note(ctx, time.Unix(1, 0))
+					rows[i] = model.Hub{}
+					continue
+				}
 			}
 			for _, finish := range slots.finish {
 				finish(ctx, ids)

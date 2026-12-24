@@ -49,6 +49,9 @@ const (
 	homeMaxStale = 30 * time.Minute
 	// homeRefreshQueue bounds pending background rebuilds; one runs at a time.
 	homeRefreshQueue = 64
+	// homeFailedRowRetry is how long a screen is kept without a row that could
+	// not be read.
+	homeFailedRowRetry = 15 * time.Second
 )
 
 type homeOutcome uint8

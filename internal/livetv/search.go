@@ -427,6 +427,29 @@ func (s *Service) allowedProgrammeWithLookup(ctx context.Context, u *core.User, 
 	return s.allowedWithLookup(ctx, u, c, p, lookup, false)
 }
 
+// searchMatch is the full-text query for airings that have every word, or all of them
+// written as one.
+func searchMatch(plainWords []string, pg bool) string {
+	compact := strings.Join(plainWords, "")
+	words := make([]string, len(plainWords))
+	for i, w := range plainWords {
+		if pg {
+			words[i] = w + ":*"
+		} else {
+			words[i] = "\"" + w + "\"*"
+		}
+	}
+	and, or, one := " AND ", " OR ", "\""+compact+"\"*"
+	if pg {
+		and, or, one = " & ", " | ", compact+":*"
+	}
+	match := strings.Join(words, and)
+	if len(plainWords) > 1 && compact != "" {
+		match = "(" + match + ")" + or + one
+	}
+	return match
+}
+
 // SearchLiveTV searches identities once, regardless of group overlap. Only a
 // bounded candidate window is decoded and checked by the normal viewer policy.
 func (h liveTVHost) SearchLiveTV(ctx context.Context, viewer *core.Viewer, query string, limit int) (frontend.LiveSearchResults, error) {
@@ -461,26 +484,7 @@ func (h liveTVHost) searchLiveTV(ctx context.Context, viewer *core.Viewer, query
 	h.s.searchMu.Lock()
 	out.Partial = !h.s.searchReady
 	h.s.searchMu.Unlock()
-	words := make([]string, len(plainWords))
-	for i, w := range plainWords {
-		if pg {
-			words[i] = w + ":*"
-		} else {
-			words[i] = "\"" + w + "\"*"
-		}
-	}
-	var match string
-	if pg {
-		match = strings.Join(words, " & ")
-		if len(plainWords) > 1 && compactQ != "" {
-			match = "(" + match + ") | " + compactQ + ":*"
-		}
-	} else {
-		match = strings.Join(words, " AND ")
-		if len(plainWords) > 1 && compactQ != "" {
-			match = "(" + match + ") OR \"" + compactQ + "\"*"
-		}
-	}
+	match := searchMatch(plainWords, pg)
 	// The unary + strips p's column affinity so SQLite probes
 	// livetv_search_channel_guide for each match. Without it every matched
 	// programme scans the whole channel table (25 s for "office" on a large

@@ -300,6 +300,37 @@ func (f guideForm) searched(pg bool) (from, storage string) {
 		WHERE livetv_search_programmes MATCH ?` + current, "p.source_id,p.channel_id"
 }
 
+// catchUpSearch reads the newest airings that a full-text query finds, each with its
+// channel. Its arguments are the query's text, now, the earliest start, the channels as
+// a JSON array and how many.
+func (f guideForm) catchUpSearch(pg bool) string {
+	const newest = ` ORDER BY p.start_ms DESC,c.id LIMIT ?`
+	if !pg {
+		from, _ := f.searched(false)
+		return `SELECT c.id,` + f.data() + ` FROM ` + from + ` AND p.end_ms<=? AND p.start_ms>=? AND c.id IN (SELECT value FROM json_each(?))` + newest
+	}
+	if !f.lean {
+		from, _ := f.searched(true)
+		return `SELECT c.id,` + f.data() + ` FROM ` + from + ` AND p.end_ms<=? AND p.start_ms>=? AND c.id IN (SELECT json_array_elements_text(CAST(? AS json)))` + newest
+	}
+	// The hits come first, as in SearchLiveTV.
+	return `WITH hits AS MATERIALIZED (
+		SELECT p.id,p.channel,p.start_ms FROM livetv_airings p
+		WHERE to_tsvector('simple', livetv_airing_search_text(p.data)) @@ to_tsquery('simple',?)
+		AND p.end_ms<=? AND p.start_ms>=?
+	), channel_guides AS MATERIALIZED (
+		SELECT c.id, k.id AS channel
+		FROM livetv_channels c
+		JOIN livetv_airing_channels k ON k.source_id=COALESCE(NULLIF(c.data::jsonb->>'guideSourceId',''),c.data::jsonb->>'sourceId')
+			AND k.guide_id=c.data::jsonb->>'guideId'
+		WHERE c.id IN (SELECT json_array_elements_text(CAST(? AS json)))
+	), newest AS (
+		SELECT c.id,h.id AS airing,h.start_ms FROM hits h JOIN channel_guides c ON c.channel=h.channel
+		ORDER BY h.start_ms DESC,c.id LIMIT ?
+	)
+	SELECT f.id,` + f.data() + ` FROM newest f JOIN livetv_airings p ON p.id=f.airing ORDER BY f.start_ms DESC,f.id`
+}
+
 // Fields declared here win over the ones they hide.
 type (
 	plainProgramme Programme

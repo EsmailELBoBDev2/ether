@@ -348,7 +348,42 @@ func (h liveTVHost) catchUpItems(ctx context.Context, u *core.User, q frontend.C
 	offset := max(q.Offset, 0)
 	now := h.s.clockNow()
 	seen := map[string]bool{}
+	visit := func(p Programme) bool {
+		item := catchUpLibraryItem(p, kind)
+		if exact != "" && item.ID != exact && (exactGUID == "" || frontend.CatchUpGroupGUID(item.ID) != exactGUID) ||
+			show && item.ShowID != q.Parent && (parent == "" || frontend.CatchUpGroupGUID(item.ShowID) != parent) ||
+			season && item.SeasonID != q.Parent && (parent == "" || frontend.CatchUpGroupGUID(item.SeasonID) != parent) {
+			return false
+		}
+		if kind != frontend.TypeEpisode {
+			if seen[item.ID] {
+				return false
+			}
+			seen[item.ID] = true
+		}
+		if sortAll || out.Total >= offset && (limit < 0 || len(out.Items) < limit) {
+			out.Items = append(out.Items, item)
+		}
+		out.Total++
+		return !sortAll && (exact != "" || kind == frontend.TypeSeason && q.Parent != "" || len(out.Items) == limit && out.Total-offset > limit)
+	}
 	earliest := now.Add(-time.Duration(maxDays) * 24 * time.Hour)
+	scan := ctx
+	if search != "" {
+		stopped, err := h.s.searchCatchUp(ctx, u, view, q.Search, search, now, visit)
+		if stopped || err != nil || out.Total > 0 {
+			if err == nil && sortAll {
+				sortCatchUpItems(out.Items, q.Sort)
+				out.Items = paging.Slice(out.Items, offset, limit)
+			}
+			return out, view, err
+		}
+		// Two words written as one are in no index. A small archive is read for
+		// them, and of a large one only what fits in the time.
+		var cancel context.CancelFunc
+		scan, cancel = context.WithTimeout(ctx, catchUpScanWait)
+		defer cancel()
+	}
 	// Each batch is a disjoint start-time interval. Process the newest
 	// interval first so small pages do not read the entire archive.
 	for until := now.Add(time.Millisecond); maxDays > 0 && until.After(earliest); {
@@ -356,28 +391,10 @@ func (h liveTVHost) catchUpItems(ctx context.Context, u *core.User, q frontend.C
 		if from.Before(earliest) {
 			from = earliest
 		}
-		stopped, err := h.s.visitCatchUpWindow(ctx, u, policy, channels, ratings, from, until, now, search, func(p Programme) bool {
-			item := catchUpLibraryItem(p, kind)
-			if exact != "" && item.ID != exact && (exactGUID == "" || frontend.CatchUpGroupGUID(item.ID) != exactGUID) ||
-				show && item.ShowID != q.Parent && (parent == "" || frontend.CatchUpGroupGUID(item.ShowID) != parent) ||
-				season && item.SeasonID != q.Parent && (parent == "" || frontend.CatchUpGroupGUID(item.SeasonID) != parent) {
-				return false
-			}
-			if kind != frontend.TypeEpisode {
-				if seen[item.ID] {
-					return false
-				}
-				seen[item.ID] = true
-			}
-			if sortAll || out.Total >= offset && (limit < 0 || len(out.Items) < limit) {
-				out.Items = append(out.Items, item)
-			}
-			out.Total++
-			if !sortAll && (exact != "" || kind == frontend.TypeSeason && q.Parent != "" || len(out.Items) == limit && out.Total-offset > limit) {
-				return true
-			}
-			return false
-		})
+		stopped, err := h.s.visitCatchUpWindow(scan, u, policy, channels, ratings, from, until, now, search, visit)
+		if err != nil && scan.Err() != nil && ctx.Err() == nil {
+			break
+		}
 		if err != nil {
 			return frontend.CatchUpPage{}, nil, err
 		}
@@ -391,6 +408,89 @@ func (h liveTVHost) catchUpItems(ctx context.Context, u *core.User, q frontend.C
 		out.Items = paging.Slice(out.Items, offset, limit)
 	}
 	return out, view, nil
+}
+
+const (
+	// Somebody waits for the films and shows of a search. The archive has this long to
+	// add what it has, by its text index and then by reading.
+	catchUpSearchWait = 500 * time.Millisecond
+	catchUpScanWait   = 150 * time.Millisecond
+	// catchUpSearchHits is the most airings a search looks at, the newest.
+	catchUpSearchHits = 4000
+)
+
+// searchCatchUp visits the past airings that have the words of raw, the newest first. It
+// asks the guide's text index once, however long the archive is: reading the archive
+// took every search 11 seconds and more on a server with 1,600 such channels. What the
+// index finds in a description only is left out, as before (catchUpRow).
+func (s *Service) searchCatchUp(ctx context.Context, u *core.User, view *catchUpView, raw, search string, now time.Time, visit func(Programme) bool) (stopped bool, err error) {
+	words := searchWords(raw)
+	if len(words) == 0 || view.maxDays <= 0 {
+		return false, nil
+	}
+	if err := s.demandSearchIndex(ctx); err != nil || !s.isSearchReady() {
+		return false, err
+	}
+	byID := make(map[string]Channel, len(view.channels))
+	ids := make([]string, 0, len(view.channels))
+	for _, ch := range view.channels {
+		if ch.GuideID != "" {
+			byID[ch.ID] = ch
+			ids = append(ids, ch.ID)
+		}
+	}
+	payload, err := json.Marshal(ids)
+	if err != nil {
+		return false, err
+	}
+	form, err := s.guideForm(ctx)
+	if err != nil {
+		return false, err
+	}
+	pg := store.DialectOf(s.o.DB) == store.Postgres
+	args := []any{searchMatch(words[:min(len(words), 6)], pg), now.UnixMilli(), now.Add(-time.Duration(view.maxDays) * 24 * time.Hour).UnixMilli(), string(payload), catchUpSearchHits}
+	wait, cancel := context.WithTimeout(ctx, catchUpSearchWait)
+	defer cancel()
+	programmes, err := s.catchUpHits(wait, form.catchUpSearch(pg), args, byID, now, search)
+	if err != nil && (wait.Err() == nil || ctx.Err() != nil) {
+		return false, err
+	}
+	for batch := range slices.Chunk(programmes, 256) {
+		allowed, err := s.catchUpAllowed(ctx, u, view.policy, view.ratings, byID, batch)
+		if err != nil {
+			return false, err
+		}
+		for _, p := range allowed {
+			if visit(p) {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+func (s *Service) catchUpHits(ctx context.Context, query string, args []any, byID map[string]Channel, now time.Time, search string) ([]Programme, error) {
+	rows, err := s.o.DB.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Programme
+	for rows.Next() {
+		var id string
+		var raw []byte
+		if err := rows.Scan(&id, &raw); err != nil {
+			return out, err
+		}
+		p, ok, err := catchUpRow(byID[id], raw, now, search)
+		if err != nil {
+			return out, err
+		}
+		if ok {
+			out = append(out, p)
+		}
+	}
+	return out, rows.Err()
 }
 
 // catchUpView is what every catch-up read checks airings against for one

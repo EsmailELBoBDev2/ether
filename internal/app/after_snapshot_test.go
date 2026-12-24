@@ -35,7 +35,14 @@ func copyingDatabase(t *testing.T) *sql.DB {
 	if db, _, err = store.OpenWith(t.Context(), opts); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { db.Close() })
+	t.Cleanup(func() {
+		// A copy still to be written keeps the file open beyond the pool, and
+		// Windows does not delete an open file.
+		if err := store.FinishUpgradeSnapshot(context.Background(), db); err != nil {
+			t.Error(err)
+		}
+		db.Close()
+	})
 	if !store.UpgradeSnapshotPending(t.Context(), db) {
 		t.Fatal("the copy is not pending")
 	}

@@ -159,6 +159,83 @@ func (a *App) selfServiceLibraryLayout(ctx context.Context, v *core.User, views 
 	}, doc.LibraryOrder)
 }
 
+// selfServiceHiddenTitles is experience.RowServiceDeps.ViewerHiddenTitles:
+// the keys of titles from a library the viewer hid, or from an adult
+// library not turned on for them. Plugin titles carry their library.
+// Catalogue movies belong to Movies and shows, seasons and episodes to
+// Shows; another hidden catalogue library (an "Anime" library) hides the
+// titles its scope holds, checked in one query per library through members.
+func (a *App) selfServiceHiddenTitles(ctx context.Context, v *core.User, titles []core.Title, members func(context.Context, core.LibraryID, []core.RatingKey) (map[core.RatingKey]bool, bool, error)) map[core.RatingKey]bool {
+	if v == nil || v.IsOwner || len(titles) == 0 {
+		return nil
+	}
+	doc := a.selfServiceStore().Cached(ctx, v.ID)
+	adult := a.adultLibraries(ctx)
+	hiddenLib := map[core.LibraryID]bool{}
+	for _, id := range doc.HiddenLibraries {
+		hiddenLib[core.LibraryID(id)] = true
+	}
+	for id := range adult {
+		if doc.HiddenLibrary(int64(id), true) {
+			hiddenLib[id] = true
+		}
+	}
+	if len(hiddenLib) == 0 {
+		return nil
+	}
+	out := map[core.RatingKey]bool{}
+	var catalogue []core.Title
+	for _, t := range titles {
+		switch {
+		case t.LibraryID > 0:
+			if hiddenLib[t.LibraryID] {
+				out[t.Key] = true
+			}
+		case t.Type == core.TypeMovie:
+			if hiddenLib[core.LibraryMovies] {
+				out[t.Key] = true
+			} else {
+				catalogue = append(catalogue, t)
+			}
+		default:
+			if hiddenLib[core.LibraryShows] {
+				out[t.Key] = true
+			} else {
+				catalogue = append(catalogue, t)
+			}
+		}
+	}
+	if members == nil || len(catalogue) == 0 {
+		return out
+	}
+	// A season or episode belongs to its show's library.
+	scopeKey := func(t core.Title) core.RatingKey {
+		if t.Type != core.TypeMovie && t.Type != core.TypeShow && t.ShowKey != 0 {
+			return t.ShowKey
+		}
+		return t.Key
+	}
+	keys := make([]core.RatingKey, 0, len(catalogue))
+	for _, t := range catalogue {
+		keys = append(keys, scopeKey(t))
+	}
+	for lib := range hiddenLib {
+		if lib == core.LibraryMovies || lib == core.LibraryShows || adult[lib] {
+			continue
+		}
+		in, scoped, err := members(ctx, lib, keys)
+		if err != nil || !scoped {
+			continue
+		}
+		for _, t := range catalogue {
+			if in[scopeKey(t)] {
+				out[t.Key] = true
+			}
+		}
+	}
+	return out
+}
+
 // selfServiceLibraryLayoutActive reports whether selfServiceLibraryLayout
 // changes anything for the viewer.
 func (a *App) selfServiceLibraryLayoutActive(ctx context.Context, v *core.User) bool {

@@ -43,6 +43,10 @@ type RowServiceDeps struct {
 	// ViewerRowHidden reports a Home row kind the viewer hid for themselves
 	// (frontend.Row.Kind). It applies to Home on every protocol. Optional.
 	ViewerRowHidden func(context.Context, *core.User, string) bool
+	// ViewerHiddenTitles returns the keys of titles that come from a
+	// library the viewer hid (or an adult library not turned on for them),
+	// so Home rows drop them too. Optional.
+	ViewerHiddenTitles func(context.Context, *core.User, []core.Title) map[core.RatingKey]bool
 }
 
 // RowsService produces viewer-scoped, policy-checked rows.
@@ -529,14 +533,51 @@ func (s *RowsService) issueRowReceipts(ctx context.Context, req frontend.RowRequ
 	return out, err
 }
 
-// filterViewerRows drops the Home row kinds the viewer hid for themselves.
+// filterViewerRows drops the Home row kinds the viewer hid for themselves,
+// and the titles in the rest that come from a library they hid. A row left
+// with no entries goes too.
 func (s *RowsService) filterViewerRows(ctx context.Context, req frontend.RowRequest, rows []frontend.Row) []frontend.Row {
-	if s.d.ViewerRowHidden == nil || req.Placement != frontend.PlacementHome || req.Viewer == nil {
+	if req.Placement != frontend.PlacementHome || req.Viewer == nil {
 		return rows
 	}
-	return slices.DeleteFunc(rows, func(row frontend.Row) bool {
-		return row.Kind != "" && s.d.ViewerRowHidden(ctx, req.Viewer, row.Kind)
-	})
+	if s.d.ViewerRowHidden != nil {
+		rows = slices.DeleteFunc(rows, func(row frontend.Row) bool {
+			return row.Kind != "" && s.d.ViewerRowHidden(ctx, req.Viewer, row.Kind)
+		})
+	}
+	if s.d.ViewerHiddenTitles == nil || len(rows) == 0 {
+		return rows
+	}
+	var titles []core.Title
+	for _, row := range rows {
+		titles = append(titles, row.Items...)
+		for _, entry := range row.Entries {
+			if entry.Title != nil {
+				titles = append(titles, *entry.Title)
+			}
+		}
+	}
+	hidden := s.d.ViewerHiddenTitles(ctx, req.Viewer, titles)
+	if len(hidden) == 0 {
+		return rows
+	}
+	return dropHiddenTitles(rows, hidden)
+}
+
+// dropHiddenTitles removes the titles in hidden from every row, and rows
+// that held titles but are left empty.
+func dropHiddenTitles(rows []frontend.Row, hidden map[core.RatingKey]bool) []frontend.Row {
+	out := rows[:0]
+	for _, row := range rows {
+		had := len(row.Items) > 0 || len(row.Entries) > 0
+		row.Items = slices.DeleteFunc(slices.Clone(row.Items), func(t core.Title) bool { return hidden[t.Key] })
+		row.Entries = slices.DeleteFunc(slices.Clone(row.Entries), func(e frontend.RowEntry) bool { return e.Title != nil && hidden[e.Title.Key] })
+		if had && len(row.Items) == 0 && len(row.Entries) == 0 {
+			continue
+		}
+		out = append(out, row)
+	}
+	return out
 }
 
 func filterOfferedRows(rows []frontend.Row, offered func(frontend.Row) bool) []frontend.Row {

@@ -55,6 +55,7 @@ debrid.remoteFile.raSlots outside No media streaming, acquisition or add claims 
 debrid.remoteFile.rerouteSem outside No media streaming, acquisition or add claims during matching.
 debrid.remoteFile.sustainSlot outside No media streaming, acquisition or add claims during matching.
 debrid.remoteFile.yieldSig outside No media streaming, acquisition or add claims during matching.
+debrid.serverErrors.changed outside Reads of a film wait for one request's answer while a TorBox server fails, with ctx cancellation, a try a second and two seconds of patience; matching never streams media.
 debrid.torBoxMediaHost.changed outside Inventory reads do not open media streams or wait for media connections.
 debrid.verdictWriter.done outside No media streaming, acquisition or add claims during matching.
 debrid.warmAdmission.released outside Playback range admission waits for a preempted warm slot with ctx cancellation; matching never streams media.

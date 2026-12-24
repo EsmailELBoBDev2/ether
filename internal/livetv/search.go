@@ -38,6 +38,8 @@ var (
 	sqliteCompactNewNumberExpr = sqliteCompactExpr(`json_extract(new.data,'$.number')`)
 )
 
+const emptyGuideSearch = "livetv_empty_guide_search"
+
 const activateEmptyGuideSearch = `
 UPDATE livetv_search_state SET active=1,ready=1 WHERE id=1
  AND NOT EXISTS (SELECT 1 FROM livetv_channels)
@@ -69,7 +71,6 @@ func init() {
 	// An empty guide already has a complete index. Activate its import
 	// triggers before the first lineup arrives so sports reads never start
 	// a size-dependent backfill for newly imported guides.
-	const emptyGuideSearch = "livetv_empty_guide_search"
 	store.RegisterAfter(emptyGuideSearch, "livetv")
 	store.Register(emptyGuideSearch, 1, activateEmptyGuideSearch)
 	store.RegisterDialect(emptyGuideSearch, 1, store.Postgres, "")
@@ -538,7 +539,7 @@ func (h liveTVHost) searchLiveTV(ctx context.Context, viewer *core.Viewer, query
 				WHERE c.channel=p.channel
 				OFFSET 0
 			) c ON TRUE
-			WHERE to_tsvector('simple', ` + pgProgrammeSearchText + `) @@ to_tsquery('simple',?)
+			WHERE to_tsvector('simple', livetv_airing_search_text(p.data)) @@ to_tsquery('simple',?)
 			AND p.end_ms>? AND p.start_ms<?
 			ORDER BY p.start_ms
 			FETCH FIRST 400 ROWS WITH TIES

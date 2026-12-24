@@ -365,7 +365,8 @@ func onlineUpgradeMatchesOffline(t *testing.T, swapped bool) {
 		"plugin_shelf_number_prefix_count": true,
 		"plugin_projected_text_facts":      true,
 		"plugin_title_genres":              false,
-		"livetv_guide_buckets":             true,
+		"livetv_airing_channels":           true,
+		"livetv_airings":                   true,
 		"livetv_catchup_ratings":           true,
 	} {
 		if filled && offlineRows[table] == "" {
@@ -559,6 +560,9 @@ func seedBeta7LibraryRows(t *testing.T, db *sql.DB, scale, batchSize int, counts
 
 	// A Live TV guide. Its programmes are stored as a guide import writes
 	// them: what a migration reads of one is in its data.
+	if _, err := tx.ExecContext(ctx, `INSERT INTO livetv_sources(id,data) VALUES('guide','{"id":"guide","name":"Guide"}')`); err != nil {
+		t.Fatal(err)
+	}
 	programme := newBeta7SeedInsert(t, ctx, tx, batchSize, `livetv_programmes(source_id,channel_id,start_ms,end_ms,data)`, 5)
 	kinds := []string{"episode", "movie", ""}
 	shelves := []string{"Sports", "News", "Kids", "Film", "Series", "Documentary"}

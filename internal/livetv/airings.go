@@ -8,10 +8,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"path/filepath"
+	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -111,9 +112,18 @@ CREATE FUNCTION livetv_airing_buckets(data TEXT) RETURNS TEXT[] LANGUAGE SQL IMM
   UNION SELECT 'category:'||(` + guideGenreCategory + `) FROM ` + genres + ` WHERE (` + guideGenreCategory + `) IS NOT NULL)
 $$;
 CREATE INDEX livetv_airings_buckets ON livetv_airings USING gin(livetv_airing_buckets(data));
-CREATE INDEX livetv_airings_search ON livetv_airings USING gin(to_tsvector('simple',livetv_programme_search_text(data)));
+` + pgAiringSearchText + `
+CREATE INDEX livetv_airings_search ON livetv_airings USING gin(to_tsvector('simple',livetv_airing_search_text(data)));
 `
 }
+
+// Working out the words of an airing costs PostgreSQL about a third of a
+// millisecond. It takes that for next to nothing when it can look into the
+// function, and then reads every airing in the order of time rather than use
+// the text index. PL/pgSQL keeps the function closed, and its cost counts.
+var pgAiringSearchText = pgSchemaQualified(`CREATE FUNCTION livetv_airing_search_text(value text) RETURNS text
+ LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE COST 10000 AS $$
+ BEGIN RETURN %1$I.livetv_programme_search_text(value); END $$`)
 
 func init() {
 	store.RegisterAfterVersion(airingsComponent, 1, "livetv", 43)
@@ -144,15 +154,18 @@ func init() {
 	// What reads or fills the old form must be done with it first.
 	store.RegisterAfterVersion(programmesRetired, 1, airingsComponent, airingsCopied)
 	store.RegisterAfter(programmesRetired, homeGuideComponent, "livetv_home_guide_indexes",
-		catchUpRatingsComponent, catchUpRatingsBackfill, "livetv_empty_guide_search", "viewer_policy")
+		catchUpRatingsComponent, catchUpRatingsBackfill, "viewer_policy")
 	store.Register(programmesRetired, 1, "")
 	store.RegisterSQLiteChunks(programmesRetired, 1, retireProgrammesSQLite)
 	store.RegisterPostgresChunks(programmesRetired, 1, retireProgrammesPostgres)
-	var drops strings.Builder
-	for _, q := range programmeSchemaDrops {
-		drops.WriteString(q + ";\n")
-	}
-	store.RegisterSQLiteSchemaChanges(programmesRetired, 1, drops.String())
+	// Dropping an index reads all of it while it holds the writer, so they go
+	// when the table is empty.
+	store.RegisterAfterVersion(emptyGuideSearch, 2, programmesRetired, 1)
+	store.RetireIndexes(emptyGuideSearch, 2,
+		store.RetiredIndex{Name: "livetv_programmes_window"}, store.RetiredIndex{Name: "livetv_programmes_guide_end"},
+		store.RetiredIndex{Name: "livetv_programmes_duration"}, store.RetiredIndex{Name: "livetv_programmes_title"},
+		store.RetiredIndex{Name: "livetv_programmes_time"}, store.RetiredIndex{Name: "livetv_home_bucket_time", Only: store.SQLite},
+		store.RetiredIndex{Name: "livetv_search_programmes", Only: store.Postgres}, store.RetiredIndex{Name: "livetv_home_programme_categories", Only: store.Postgres})
 	for _, table := range []string{"livetv_guide_buckets", "livetv_search_programmes", "livetv_search_programme_keys"} {
 		store.RegisterRetiredTable(table)
 	}
@@ -266,7 +279,7 @@ func (f guideForm) searched(pg bool) (from, storage string) {
 		if pg {
 			source = `livetv_airings p JOIN livetv_airing_channels k ON k.id=p.channel
 				JOIN livetv_channels c ON coalesce(nullif(c.data::jsonb->>'guideSourceId',''),c.data::jsonb->>'sourceId')=k.source_id AND (c.data::jsonb->>'guideId')=k.guide_id
-				WHERE to_tsvector('simple', ` + pgProgrammeSearchText + `) @@ to_tsquery('simple',?)`
+				WHERE to_tsvector('simple', livetv_airing_search_text(p.data)) @@ to_tsquery('simple',?)`
 			return source, storage
 		}
 		return `livetv_airing_search f CROSS JOIN livetv_airings p ON p.id=f.rowid
@@ -400,7 +413,8 @@ func writeAirings(ctx context.Context, tx *sql.Tx, source string, write []airing
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return err
 	}
-	for guide, ms := range want {
+	for _, guide := range slices.Sorted(maps.Keys(want)) {
+		ms := want[guide]
 		id, stored := ids[guide]
 		if !stored {
 			if err := tx.QueryRowContext(ctx, `INSERT INTO livetv_airing_channels(source_id,guide_id,longest_ms) VALUES(?,?,?) RETURNING id`, source, guide, ms).Scan(&id); err != nil {
@@ -578,15 +592,12 @@ func makeAiringRoom(ctx context.Context, tx *sql.Tx) (freed bool, err error) {
 	return false, fmt.Errorf("the disk has %d MB free: moving the TV guide to its smaller form goes on when it has %d MB", free>>20, need>>20)
 }
 
-// The old form's triggers and indexes go first: what empties the tables then
-// writes nothing beside them. The empty livetv_programmes stays, for a backup
-// from before to be restored into.
-var programmeSchemaDrops = []string{
+// The old form's triggers go first: what empties the tables then writes nothing
+// beside them. The empty livetv_programmes stays, for a backup from before to be
+// restored into.
+var programmeTriggerDrops = []string{
 	"DROP TRIGGER IF EXISTS livetv_home_bucket_insert", "DROP TRIGGER IF EXISTS livetv_home_bucket_update",
 	"DROP TRIGGER IF EXISTS livetv_search_programmes_insert", "DROP TRIGGER IF EXISTS livetv_search_programmes_delete", "DROP TRIGGER IF EXISTS livetv_search_programmes_update",
-	"DROP INDEX IF EXISTS livetv_home_bucket_time",
-	"DROP INDEX IF EXISTS livetv_programmes_window", "DROP INDEX IF EXISTS livetv_programmes_guide_end", "DROP INDEX IF EXISTS livetv_programmes_duration",
-	"DROP INDEX IF EXISTS livetv_programmes_title", "DROP INDEX IF EXISTS livetv_programmes_time",
 }
 
 // Emptied a page of rows at a time, then dropped. The full-text index is
@@ -612,16 +623,16 @@ func retireProgrammesSQLite(ctx context.Context, tx *sql.Tx, cursor string) (str
 		return cursor, false, err
 	}
 	at := func(step, turn int) string { return fmt.Sprint(step, " ", turn) }
-	if step < len(programmeSchemaDrops) {
+	if step < len(programmeTriggerDrops) {
 		began := time.Now()
-		for ; step < len(programmeSchemaDrops) && time.Since(began) < guideImportHoldTarget; step++ {
-			if _, err := tx.ExecContext(ctx, programmeSchemaDrops[step]); err != nil {
+		for ; step < len(programmeTriggerDrops) && time.Since(began) < guideImportHoldTarget; step++ {
+			if _, err := tx.ExecContext(ctx, programmeTriggerDrops[step]); err != nil {
 				return cursor, false, err
 			}
 		}
 		return at(step, 0), false, nil
 	}
-	i := step - len(programmeSchemaDrops)
+	i := step - len(programmeTriggerDrops)
 	if i == len(programmeTables) {
 		return cursor, true, nil
 	}
@@ -631,7 +642,7 @@ func retireProgrammesSQLite(ctx context.Context, tx *sql.Tx, cursor string) (str
 		return cursor, false, err
 	}
 	if exists {
-		limit := store.ChunkRows(ctx, 5000)
+		limit := store.ChunkRows(ctx, 2000)
 		res, err := tx.ExecContext(ctx, `DELETE FROM `+table.name+` WHERE rowid IN (SELECT rowid FROM `+table.name+` ORDER BY rowid LIMIT ?)`, limit)
 		if err != nil {
 			return cursor, false, fmt.Errorf("empty %s: %w", table.name, err)
@@ -669,9 +680,6 @@ func retireProgrammesPostgres(ctx context.Context, tx *sql.Tx, cursor string) (s
 		_, err := tx.ExecContext(ctx, `SELECT pg_sleep(1)`)
 		return strconv.Itoa(turn + 1), false, err
 	}
-	_, err = tx.ExecContext(ctx, `SET LOCAL lock_timeout='2s';
-TRUNCATE livetv_programmes;
-DROP INDEX IF EXISTS livetv_programmes_window, livetv_programmes_guide_end, livetv_programmes_duration, livetv_programmes_title,
- livetv_programmes_time, livetv_search_programmes, livetv_home_programme_categories;`)
+	_, err = tx.ExecContext(ctx, `SET LOCAL lock_timeout='2s'; TRUNCATE livetv_programmes;`)
 	return cursor, err == nil, err
 }

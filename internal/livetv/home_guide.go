@@ -82,7 +82,7 @@ CREATE INDEX livetv_home_bucket_time ON livetv_guide_buckets(bucket,start_ms,sou
 	// the last page GuideShelf reads the programmes themselves.
 	store.RegisterSQLiteChunks(component, 1, func(ctx context.Context, tx *sql.Tx, cursor string) (string, bool, error) {
 		if cursor == "" {
-			_, err := tx.ExecContext(ctx, schema+triggers)
+			_, err := tx.ExecContext(ctx, store.WithoutRetired(store.SQLite, schema)+triggers)
 			return "0", false, err
 		}
 		after, err := strconv.ParseInt(cursor, 10, 64)

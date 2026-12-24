@@ -33,12 +33,16 @@ const (
 
 func init() {
 	store.Register("livetv", 30, catchUpTitleKeyDDL)
-	store.RegisterApply("livetv", 30, func(ctx context.Context, tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, catchUpTitleKeyDDL); err != nil {
-			return err
+	apply := func(d store.Dialect) func(context.Context, *sql.Tx) error {
+		return func(ctx context.Context, tx *sql.Tx) error {
+			if _, err := tx.ExecContext(ctx, store.WithoutRetired(d, catchUpTitleKeyDDL)); err != nil {
+				return err
+			}
+			return backfillCatchUpTitleKeys(ctx, tx)
 		}
-		return backfillCatchUpTitleKeys(ctx, tx)
-	})
+	}
+	store.RegisterSQLiteApply("livetv", 30, apply(store.SQLite))
+	store.RegisterPostgresApply("livetv", 30, apply(store.Postgres))
 	// A dump from before livetv 30 restores its guide rows without keys.
 	store.RegisterRestore("livetv_title_keys", func(ctx context.Context, _ *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
 		if store.RestoreSourceVersion(ctx, "livetv") >= 30 {

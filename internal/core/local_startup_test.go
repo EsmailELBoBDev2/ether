@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -21,9 +22,9 @@ func TestLocalStartupWaitHasALimit(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				ctx := WithLocalStartupWait(WithExplicitPlay(t.Context()))
-				cleaned := 0
+				var cleaned atomic.Int32 // by a worker that nobody waits for
 				start := time.Now()
-				value, err := RunLocalStartupIO(ctx, func() error { return nil }, func(int) { cleaned++ }, func() (int, error) {
+				value, err := RunLocalStartupIO(ctx, func() error { return nil }, func(int) { cleaned.Add(1) }, func() (int, error) {
 					time.Sleep(tc.takes)
 					return 7, nil
 				})
@@ -34,8 +35,8 @@ func TestLocalStartupWaitHasALimit(t *testing.T) {
 					t.Errorf("%d, %v", value, err)
 				}
 				time.Sleep(2 * time.Minute)
-				if tc.ok != (cleaned == 0) {
-					t.Errorf("cleaned up %d times", cleaned)
+				if n := cleaned.Load(); tc.ok != (n == 0) {
+					t.Errorf("cleaned up %d times", n)
 				}
 			})
 		})

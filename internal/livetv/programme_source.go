@@ -553,7 +553,7 @@ func (p *scheduleBroadcastPlanner) openProgrammeCandidate(ctx, parent context.Co
 	if c.Personal != nil {
 		group += "-viewer-" + strconv.FormatInt(p.user.ID, 10)
 	}
-	caps.ClientID = "channel-input/" + plan.id + "/" + strconv.FormatUint(uint64(candidate.Item.Key), 10)
+	caps.ClientID = core.ChannelInputClientID(plan.id, candidate.Item.Key)
 	if caps.OpensReadyUHDChannelSource() {
 		caps.ClientID += "/uhd" // opened beside the ordinary copy
 	}

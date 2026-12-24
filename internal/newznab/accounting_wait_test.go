@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -53,5 +54,29 @@ func TestPlayDoesNotWaitForAccountingAfterTheAnswer(t *testing.T) {
 	}
 	if charged != 1 || leases != 0 || counted != 1 {
 		t.Fatalf("charged %d, open reservations %d, counted %d; want 1, 0, 1", charged, leases, counted)
+	}
+}
+
+// A deadline that ends just before the commit is still a wait that ran out:
+// the accounting is queued and the viewer keeps the answer.
+func TestLateCommitCountsAsWait(t *testing.T) {
+	db := store.OpenTest(t)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Hour)
+	defer cancel()
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	late := tx.Commit()
+	if store.IsWriteContention(withDeadline(ctx, late)) {
+		t.Fatal("a closed transaction without a deadline counted as a wait")
+	}
+	ended, stop := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer stop()
+	if !store.IsWriteContention(withDeadline(ended, late)) || withDeadline(ended, nil) != nil {
+		t.Fatalf("a deadline before the commit did not count as a wait: %v", withDeadline(ended, late))
 	}
 }

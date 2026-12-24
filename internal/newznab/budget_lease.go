@@ -94,7 +94,8 @@ func (c *Client) reserveDBBudget(ctx context.Context, ep quotaEndpoint, day, kin
 		settle := func(parent context.Context, timeout time.Duration) (bool, error) {
 			wctx, cancel := context.WithTimeout(parent, timeout)
 			defer cancel()
-			return c.settleBudgetLease(wctx, lease, ep.id, day, kind, feed, sent)
+			billed, err := c.settleBudgetLease(wctx, lease, ep.id, day, kind, feed, sent)
+			return billed, withDeadline(wctx, err)
 		}
 		// A viewer waiting for this answer does not wait for its accounting:
 		// the reservation already counts against the budget.
@@ -113,6 +114,15 @@ func (c *Client) reserveDBBudget(ctx context.Context, ep quotaEndpoint, day, kin
 		}
 		return billed, err
 	}, nil
+}
+
+// withDeadline names an ended deadline as the cause of err. Between the last
+// statement and the commit database/sql reports only sql.ErrTxDone for it.
+func withDeadline(ctx context.Context, err error) error {
+	if err == nil || !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return err
+	}
+	return errors.Join(err, context.DeadlineExceeded)
 }
 
 func (c *Client) settleBudgetLease(ctx context.Context, lease, id, day, kind string, feed, sent bool) (bool, error) {

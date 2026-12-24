@@ -2169,7 +2169,9 @@ func (f *remoteFile) block(ctx context.Context, idx int64, mode fetchMode, runBl
 			(errors.Is(fl.err, ErrRateLimited) || errors.Is(fl.err, core.ErrDebridThrottled)) {
 			continue // the throttled flight retired before publishing its error
 		}
-		if fl.moved && (mode == fetchUrgent || mode == fetchMetadata) {
+		if fl.moved && (mode != fetchPrefetch || !core.HasWarmReadWindow(ctx)) {
+			// Whoever waits for a block that comes another way asks again. Only
+			// a reserve looks first where the player is now.
 			if fl.laneErr != nil && !errors.Is(fl.laneErr, errRunCancelled) && !f.isRateLimited() {
 				if lanesFailed++; lanesFailed > 1 {
 					return nil, fl.laneErr

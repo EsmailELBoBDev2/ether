@@ -199,9 +199,10 @@ func (r *directRange) fill(f *remoteFile, ctx context.Context, first, maxRun int
 // request has claimed nobody else asks for, so it must not be large on a
 // connection that is not clearly faster than the film. An encoder would come up
 // behind the reserve there and wait for that single connection to the end.
+// Nor may it be large when nobody knows how fast the film is.
 func (f *remoteFile) reserveRequest() int64 {
 	maxRun, _, _ := f.e.tuning()
-	if f.slowConnections() {
+	if f.bitrateFloor.Load() <= 0 || f.slowConnections() {
 		return maxRun
 	}
 	return f.backgroundRun(maxRun)

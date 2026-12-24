@@ -1186,23 +1186,33 @@ const (
 // TitleNameMatcher applies the catalogue's spelling and article rules to
 // the title itself, independently of popularity and source score discounts.
 func TitleNameMatcher(query string) func(core.Title) TitleNameRank {
+	match := titleNameRanks(query)
+	return func(title core.Title) TitleNameRank {
+		_, evidence := match(title)
+		return evidence
+	}
+}
+
+// titleNameRanks is TitleNameMatcher with the rank for the order beside it.
+// They differ for a title that lacks the article the viewer typed: it answers
+// the query, but leads no group ("the godfather" and a film called "Godfather").
+func titleNameRanks(query string) func(core.Title) (rank, evidence TitleNameRank) {
 	q := parseSearchQuery(query)
 	correct := spellDistance(q.join) > 0
 	var scratch []int
-	return func(title core.Title) TitleNameRank {
+	return func(title core.Title) (rank, evidence TitleNameRank) {
 		if q.join == "" {
-			return UnmatchedTitleName
+			return UnmatchedTitleName, UnmatchedTitleName
 		}
 		if title.SearchExactName != "" && exactSearchName(q, strings.Fields(title.SearchExactName)) {
-			return ExactTitleName
+			return ExactTitleName, ExactTitleName
 		}
-		best := UnmatchedTitleName
 		for _, name := range searchNames(title.Title, title.OriginalTitle, title.EnglishTitle, title.AlternativeTitles) {
 			words := searchWords(name)
 			if exactSearchName(q, words) {
-				return ExactTitleName
+				return ExactTitleName, ExactTitleName
 			}
-			if best != UnmatchedTitleName || len(words) == 0 {
+			if rank != UnmatchedTitleName || len(words) == 0 {
 				continue
 			}
 			join := strings.Join(words, "")
@@ -1212,18 +1222,23 @@ func TitleNameMatcher(query string) func(core.Title) TitleNameRank {
 			}
 			last := q.words[len(q.words)-1]
 			whole := len(q.words) == 1 || len(last) >= 3
-			if (whole && (q.join == noArticle || (q.noArticle != "" && (q.noArticle == join || q.noArticle == noArticle)))) ||
+			if whole && q.noArticle != "" && q.noArticle == join {
+				evidence = NearTitleName
+				continue
+			}
+			if (whole && (q.join == noArticle || (q.noArticle != "" && q.noArticle == noArticle))) ||
 				(q.yearless != nil && title.Year == q.year && exactSearchName(*q.yearless, words)) ||
 				(correct && editDistance(q.runes, []rune(join), 1, &scratch) == 1) {
-				best = NearTitleName
+				rank, evidence = NearTitleName, NearTitleName
 			}
 		}
-		return best
+		return rank, evidence
 	}
 }
 
-// RankTitleNames preserves the existing order within each group and returns
-// the strongest title evidence in the candidate window. Beside films and
+// RankTitleNames puts the titles whose name answers the query first, keeps the
+// existing order within both groups (sameNameGroup) and returns the strongest
+// title evidence in the candidate window. Beside films and
 // shows, a season, an episode or a plugin's item leads no group
 // (childArmsBelowRoots, readSearchRootPage). Nor does a title that the library
 // does not hold: its score places it (searchOutsideMargin).
@@ -1231,7 +1246,7 @@ func RankTitleNames(query string, items []core.Title) TitleNameRank {
 	if len(items) == 0 {
 		return UnmatchedTitleName
 	}
-	match := TitleNameMatcher(query)
+	match := titleNameRanks(query)
 	root := func(t core.Title) bool {
 		return !t.Key.IsPluginKey() && (t.Type == core.TypeMovie || t.Type == core.TypeShow)
 	}
@@ -1240,20 +1255,21 @@ func RankTitleNames(query string, items []core.Title) TitleNameRank {
 	best := UnmatchedTitleName
 	ordered := true
 	for i, item := range items {
-		ranks[i] = match(item)
-		best = max(best, ranks[i])
+		rank, evidence := match(item)
+		ranks[i] = rank
+		best = max(best, evidence)
 		if item.SearchOutside || roots && (item.Key.IsPluginKey() || item.Type == core.TypeSeason || item.Type == core.TypeEpisode) {
 			ranks[i] = UnmatchedTitleName
 		}
-		if i > 0 && ranks[i] > ranks[i-1] {
+		if i > 0 && sameNameGroup(ranks[i]) && !sameNameGroup(ranks[i-1]) {
 			ordered = false
 		}
 	}
 	if !ordered {
 		ranked := make([]core.Title, 0, len(items))
-		for _, rank := range [...]TitleNameRank{ExactTitleName, NearTitleName, UnmatchedTitleName} {
+		for _, named := range [...]bool{true, false} {
 			for i, item := range items {
-				if ranks[i] == rank {
+				if sameNameGroup(ranks[i]) == named {
 					ranked = append(ranked, item)
 				}
 			}

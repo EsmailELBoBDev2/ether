@@ -755,9 +755,18 @@ type rootSearchRank struct {
 	live               *core.Title
 }
 
+// sameNameGroup reports whether a title's name answers the query: it is the
+// title, give or take an article or a letter. Those come first, and among them
+// the score decides, which weighs how well the name fits and how well known the
+// title is: "matrix" means The Matrix before four films called just "Matrix".
+func sameNameGroup(rank core.TitleNameRank) bool { return rank > UnmatchedTitleName }
+
 func compareRootSearchRank(a, b rootSearchRank) int {
-	if value := cmp.Compare(b.nameRank, a.nameRank); value != 0 {
-		return value
+	if named := sameNameGroup(a.nameRank); named != sameNameGroup(b.nameRank) {
+		if named {
+			return -1
+		}
+		return 1
 	}
 	if value := cmp.Compare(b.score, a.score); value != 0 {
 		return value
@@ -774,11 +783,11 @@ func (c *Catalog) rankLiveSearchRoots(ctx context.Context, query string, live []
 		return nil, err
 	}
 	ranks := make([]rootSearchRank, 0, len(live))
-	match := TitleNameMatcher(query)
+	match := titleNameRanks(query)
 	for i := range live {
-		nameRank := match(live[i])
+		nameRank, evidence := match(live[i])
 		rank := rootSearchRank{key: keys[i], nameRank: nameRank, score: live[i].SearchScore,
-			popularity: live[i].Popularity, live: &live[i], named: nameRank > UnmatchedTitleName, outside: live[i].SearchOutside}
+			popularity: live[i].Popularity, live: &live[i], named: evidence > UnmatchedTitleName, outside: live[i].SearchOutside}
 		if live[i].SearchOutside || mixed && live[i].Key.IsPluginKey() {
 			// The name rank leads the order, so it would put every long-tail
 			// namesake ("Button", "The Button", "Buttons") above the library's

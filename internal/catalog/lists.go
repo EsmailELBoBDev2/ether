@@ -786,7 +786,7 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 			scores, exact = indexScores, exactNames
 			doneLexicon()
 			if useRanked && !requiresTitleRows {
-				local, err = c.readRankedRoots(ctx, query, keys, scores, exact, limit)
+				local, err = c.readRankedRoots(ctx, keys, scores, limit)
 				rankedRoots = err == nil && c.writeGen.Load() == generation && c.tail.cur.Load() == nil &&
 					!c.TMDBConfigured() && len(c.sourceSearches(wantMovie, wantTV)) == 0
 				if rankedRoots {

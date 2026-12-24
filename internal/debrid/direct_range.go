@@ -72,33 +72,70 @@ func (r *directRange) fill(f *remoteFile, ctx context.Context, first, maxRun int
 	if rate > 0 && bitrate > 0 {
 		lanes = int64(math.Ceil(min(float64(lanes), directPlaybackHeadroom*float64(bitrate)/rate)))
 	}
+	if fast := rate > 0 && bitrate > 0 && rate >= directPlaybackHeadroom*float64(bitrate); lanes == 1 && limit > 1 && !fast {
+		// With several viewers a response has one connection, and its reserve
+		// has the other. Both must bring what comes next, not the same bytes.
+		f.bmu.Lock()
+		if fl := f.flights[first]; fl != nil && fl.reserve != nil {
+			lanes = 2
+		}
+		f.bmu.Unlock()
+	}
 	windowRun := f.e.spanLimit(maxRun)
 	window := max(1, int64(maxReadAheadBytes)/f.e.block)
 	group := min(r.end-first, window, lanes*min(windowRun, window))
 	stride := (group + lanes - 1) / lanes
 	r.groupEnd = first + group
 	r.flights = make(map[int64]*blockFlight)
+	// The lanes that a reserve holds and has not reached ask for their blocks
+	// themselves. All of them are known before the first can be answered. A
+	// single lane has nothing to gain from it.
+	var asking laneGroup
+	taking := make(map[int64]*directLane)
+	if lanes > 1 {
+		f.bmu.Lock()
+		for lo := first; lo < r.groupEnd; lo += stride {
+			if f.laneTakesLocked(lo, min(lo+stride, r.groupEnd)) {
+				lane := &directLane{group: &asking}
+				asking, taking[lo] = append(asking, lane), lane
+			}
+		}
+		f.bmu.Unlock()
+	}
 	for lo := first; lo < r.groupEnd; lo += stride {
 		hi := min(lo+stride, r.groupEnd)
+		lane := taking[lo]
 		runCtx := ctx
 		if lo != first {
 			runCtx = context.WithValue(runCtx, directTailKey{}, true)
 		}
+		if lane != nil {
+			runCtx = context.WithValue(runCtx, directLaneKey{}, lane)
+		}
+		started := false
 		for idx := lo; idx < hi; idx++ {
 			f.bmu.Lock()
 			fl := f.flights[idx]
-			present := f.presentLocked(idx)
+			if fl != nil && fl.lane != nil {
+				fl = fl.lane // another response has asked for it
+			}
+			needed := !f.presentLocked(idx) || lane != nil && f.reservedLocked(idx)
 			f.bmu.Unlock()
 			if fl != nil {
 				r.flights[idx] = fl
 			}
-			if !present {
+			if needed {
 				if hi-idx > maxRun {
 					runCtx = context.WithValue(runCtx, spanFallbackKey{}, maxRun)
 				}
-				f.startRunRecording(runCtx, idx, hi-idx, fetchUrgent, false, r.flights)
+				_, started = f.startRunRecording(runCtx, idx, hi-idx, fetchUrgent, false, r.flights)
 				break
 			}
+		}
+		if lane != nil && !started {
+			f.bmu.Lock()
+			lane.answeredLocked(f, true) // nothing left to ask for
+			f.bmu.Unlock()
 		}
 	}
 }

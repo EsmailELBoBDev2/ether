@@ -418,6 +418,18 @@ func (g *hostGate) beginForeground(addr string) func() {
 	}
 }
 
+// wanted reports requests waiting for a slot to addr. While the server refuses
+// some, a connection that delivers is worth more than one that is free.
+func (g *hostGate) wanted(addr string) bool {
+	if g == nil {
+		return false
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	_, reduced := g.limit(addr)
+	return reduced.IsZero() && len(g.waiters[addr]) > 0
+}
+
 func (g *hostGate) tryDrain(addr string, cancel context.CancelFunc) (func(), bool) {
 	if g == nil {
 		return nil, false

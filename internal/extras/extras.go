@@ -63,6 +63,7 @@ type Extra struct {
 
 	identity      string // registry identity (collision detection)
 	lookupExpires time.Time
+	maxHeight     int  // side clips: the tallest height to download; 0 keeps the trailer ladder
 	partial       bool // fetched while a listing source was unavailable
 }
 

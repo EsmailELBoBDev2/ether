@@ -188,6 +188,32 @@ func (s surfaceLiveTV) Groups(ctx context.Context, u *frontend.User) ([]frontend
 	return h.Groups(ctx, viewer)
 }
 
+func (s surfaceLiveTV) GuideTabLimits(ctx context.Context, u *frontend.User) (string, bool, error) {
+	h, ok := s.host().(frontend.LiveGuideTabs)
+	if !ok {
+		return "", false, core.ErrNotAvailable
+	}
+	ctx = s.withApp(ctx)
+	viewer, err := s.viewer(ctx, u)
+	if err != nil {
+		return "", false, err
+	}
+	return h.GuideTabLimits(ctx, viewer)
+}
+
+func (s surfaceLiveTV) GroupsAmong(ctx context.Context, u *frontend.User, ids []string) ([]frontend.LiveGroup, error) {
+	h, ok := s.host().(frontend.LiveGuideTabs)
+	if !ok {
+		return nil, core.ErrNotAvailable
+	}
+	ctx = s.withApp(ctx)
+	viewer, err := s.viewer(ctx, u)
+	if err != nil {
+		return nil, err
+	}
+	return h.GroupsAmong(ctx, viewer, ids)
+}
+
 func (s surfaceLiveTV) GroupChannels(ctx context.Context, u *frontend.User, id string) ([]frontend.LiveTVChannel, error) {
 	ctx = s.withApp(ctx)
 	viewer, err := s.viewer(ctx, u)
@@ -1179,6 +1205,7 @@ func (s surfaceLiveTV) LogoKey() []byte {
 var (
 	_ frontend.LiveTV                   = surfaceLiveTV{}
 	_ frontend.LiveTVGroups             = surfaceLiveTV{}
+	_ frontend.LiveGuideTabs            = surfaceLiveTV{}
 	_ frontend.LiveTVQualityNegotiator  = surfaceLiveTV{}
 	_ frontend.LiveTVActivity           = surfaceLiveTV{}
 	_ frontend.LiveTVSearch             = surfaceLiveTV{}

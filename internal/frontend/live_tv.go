@@ -31,6 +31,17 @@ type LiveTVGroups interface {
 	GroupChannels(context.Context, *core.User, string) ([]LiveTVChannel, error)
 }
 
+// LiveGuideTabs lets an app list its guide tabs without reading the TV guide,
+// which on a large one takes a slow disk half a minute.
+type LiveGuideTabs interface {
+	// GuideTabLimits returns a digest of what this viewer may see, and whether
+	// Groups depends on what airs now: an age limit or a blocked genre.
+	GuideTabLimits(context.Context, *core.User) (limits string, guide bool, err error)
+	// GroupsAmong returns those of the groups that still have a channel for
+	// this viewer. The IDs come from Groups, asked earlier under the same limits.
+	GroupsAmong(context.Context, *core.User, []string) ([]LiveGroup, error)
+}
+
 // LiveChannelSelection reads a set of channel cards and the durable revisions
 // that invalidate those cards during a long-lived screen stream.
 type LiveChannelSelection interface {

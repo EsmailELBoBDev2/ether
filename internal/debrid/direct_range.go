@@ -59,8 +59,43 @@ func (s *httpSource) DirectPlaybackCapacity() float64 {
 	return float64(limit) * perConnection
 }
 
+// smallestHoleLane keeps a lost piece from being cut into many requests.
+const smallestHoleLane = 2 << 20
+
+// lost counts the blocks from first on that this group asked for and will not
+// get, because their request gave its connection to a more urgent one. The
+// player needs them now, so they are asked for like a new group, not piece by
+// piece on one connection.
+func (r *directRange) lost(f *remoteFile, first int64) (n int64) {
+	if first >= r.groupEnd || f.isRateLimited() {
+		return 0
+	}
+	f.bmu.Lock()
+	defer f.bmu.Unlock()
+	for idx := first; idx < r.groupEnd; idx++ {
+		fl := r.flights[idx]
+		if fl == nil || f.inMemoryLocked(idx) {
+			break
+		}
+		select {
+		case <-fl.done:
+		default:
+			return n
+		}
+		if fl.err == nil {
+			break
+		}
+		n++
+	}
+	return n
+}
+
 func (r *directRange) fill(f *remoteFile, ctx context.Context, first, maxRun int64) {
-	if first < r.groupEnd || first >= r.end {
+	if first >= r.end {
+		return
+	}
+	hole := r.lost(f, first)
+	if first < r.groupEnd && hole == 0 {
 		return
 	}
 	limit, rate, bitrate := f.directCapacity()
@@ -84,9 +119,15 @@ func (r *directRange) fill(f *remoteFile, ctx context.Context, first, maxRun int
 	windowRun := f.e.spanLimit(maxRun)
 	window := max(1, int64(maxReadAheadBytes)/f.e.block)
 	group := min(r.end-first, window, lanes*min(windowRun, window))
+	if hole > 0 {
+		group = min(group, hole)
+		lanes = min(lanes, max(1, (group*f.e.block+smallestHoleLane-1)/smallestHoleLane))
+	} else {
+		r.groupEnd = first + group
+		r.flights = make(map[int64]*blockFlight)
+	}
 	stride := (group + lanes - 1) / lanes
-	r.groupEnd = first + group
-	r.flights = make(map[int64]*blockFlight)
+	end := first + group
 	// The lanes that a reserve holds and has not reached ask for their blocks
 	// themselves. All of them are known before the first can be answered. A
 	// single lane has nothing to gain from it.
@@ -94,16 +135,16 @@ func (r *directRange) fill(f *remoteFile, ctx context.Context, first, maxRun int
 	taking := make(map[int64]*directLane)
 	if lanes > 1 {
 		f.bmu.Lock()
-		for lo := first; lo < r.groupEnd; lo += stride {
-			if f.laneTakesLocked(lo, min(lo+stride, r.groupEnd)) {
+		for lo := first; lo < end; lo += stride {
+			if f.laneTakesLocked(lo, min(lo+stride, end)) {
 				lane := &directLane{group: &asking}
 				asking, taking[lo] = append(asking, lane), lane
 			}
 		}
 		f.bmu.Unlock()
 	}
-	for lo := first; lo < r.groupEnd; lo += stride {
-		hi := min(lo+stride, r.groupEnd)
+	for lo := first; lo < end; lo += stride {
+		hi := min(lo+stride, end)
 		lane := taking[lo]
 		runCtx := ctx
 		if lo != first {

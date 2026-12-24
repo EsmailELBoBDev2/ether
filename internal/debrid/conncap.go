@@ -390,6 +390,38 @@ type gateWaiter struct {
 	ready   chan struct{}
 	granted bool
 	preempt context.CancelFunc
+	read    gateRead
+}
+
+type gateReadKey struct{}
+
+// gateRead says what a request is for, so that the right one gives way.
+type gateRead struct {
+	file  any   // whatever is one per open file
+	start int64 // where in the file
+	ahead bool  // a player's own next pieces, not a reserve or a warm-up
+}
+
+// before reports that a gives its connection up rather than b when a request
+// of file waits: first what nobody waits for in another film, then the reserve
+// of this one. What players need next goes last, the waiting player's own
+// before another one's, and of a film the farthest piece.
+func (a gateRead) before(b gateRead, file any) bool {
+	rank := func(r gateRead) int {
+		switch {
+		case r.ahead && r.file == file:
+			return 2
+		case r.ahead:
+			return 3
+		case r.file == file:
+			return 1
+		}
+		return 0
+	}
+	if x, y := rank(a), rank(b); x != y {
+		return x < y
+	}
+	return a.file == b.file && a.start > b.start
 }
 
 func newHostGate(c *connCap) *hostGate {
@@ -478,6 +510,7 @@ func (g *hostGate) acquire(ctx context.Context, addr string, urgent func() bool,
 	if len(preempt) > 0 {
 		w.preempt = preempt[0]
 	}
+	w.read, _ = ctx.Value(gateReadKey{}).(gateRead)
 	g.mu.Lock()
 	lim, until := g.limit(addr)
 	if err := ctx.Err(); err != nil {
@@ -498,12 +531,15 @@ func (g *hostGate) acquire(ctx context.Context, addr string, urgent func() bool,
 	// An admitted warm body must yield too; queue priority alone cannot free
 	// a host whose slots are all occupied by background work.
 	if !w.granted && urgent() {
+		var yields *gateWaiter
 		for active := range g.active[addr] {
-			if active.preempt != nil && !active.urgent() {
-				active.preempt()
-				active.preempt = nil
-				break
+			if active.preempt != nil && !active.urgent() && (yields == nil || active.read.before(yields.read, w.read.file)) {
+				yields = active
 			}
+		}
+		if yields != nil {
+			yields.preempt()
+			yields.preempt = nil
 		}
 	}
 	g.mu.Unlock()

@@ -3825,6 +3825,11 @@ func (e *Engine) get(ctx context.Context, u string, start, end, size int64, urge
 	priorityFor := func(admissionCtx context.Context) func() bool {
 		return func() bool { return gateUrgent(admissionCtx) }
 	}
+	// Requests of one open file share slots.
+	gated := func(ctx context.Context) context.Context {
+		mode, _ := ctx.Value(fetchModeKey{}).(fetchMode)
+		return context.WithValue(ctx, gateReadKey{}, gateRead{file: slots, start: start, ahead: mode == fetchReadAhead})
+	}
 	var pluginDemand bool
 	send := func(c context.Context, hc *http.Client, w *connWatch, host func()) (*http.Response, timing, error) {
 		c, stop := context.WithCancel(c)
@@ -3881,7 +3886,7 @@ fileAdmission:
 		}
 	}
 	preempt, _ := ctx.Value(fetchPreemptKey{}).(context.CancelFunc)
-	host, err := e.gate.acquire(ctx, addr, priorityFor(ctx), preempt)
+	host, err := e.gate.acquire(gated(ctx), addr, priorityFor(ctx), preempt)
 	if err != nil {
 		<-slots
 		return nil, timing{}, err
@@ -3919,7 +3924,7 @@ fileAdmission:
 			done := e.gate.beginForeground(addr)
 			defer done()
 		}
-		if host, err = e.gate.acquire(ctx, addr, priorityFor(ctx), preempt); err != nil {
+		if host, err = e.gate.acquire(gated(ctx), addr, priorityFor(ctx), preempt); err != nil {
 			<-slots
 			return nil, timing{}, err
 		}
@@ -3929,7 +3934,7 @@ fileAdmission:
 		<-slots
 		return nil, timing{}, err
 	}
-	shared, err := e.mediaGate.acquire(ctx, mediaBudget, priorityFor(ctx), preempt)
+	shared, err := e.mediaGate.acquire(gated(ctx), mediaBudget, priorityFor(ctx), preempt)
 	if err != nil {
 		host()
 		<-slots

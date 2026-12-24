@@ -117,7 +117,6 @@ type scheduleBroadcastPlanner struct {
 	firstKbps int
 
 	toldEnd string // the programme whose early end the channel's plan knows
-	skipped int    // titles in a row without a picture, for which the next one came. sourceMu
 
 	sourceMu sync.Mutex
 	sources  map[string]*programmeSourceState
@@ -252,10 +251,9 @@ func (p *scheduleBroadcastPlanner) plans(now time.Time) (broadcastPlan, *broadca
 		if !now.Before(programme.Start) && now.Before(programme.End) {
 			current = plan
 			if tail, ok := p.tailPlan(plan.id); ok {
-				if soon := now.Add(programmePrewarm); !soon.Before(tail.start) && p.toldEnd != plan.id {
+				if soon := now.Add(programmePrewarm); !soon.Before(tail.start) {
 					// The file ends before its slot does: the next one follows it.
-					p.toldEnd = plan.id
-					p.s.programmeEnds(p.s.forViewer(p.channel, &p.user), programme, tail.start)
+					p.tellEndLocked(plan, tail.start, now)
 				}
 				if now.Before(tail.start) {
 					return current, &tail
@@ -342,7 +340,7 @@ func (p *scheduleBroadcastPlanner) programme(programme Programme, plannedAt ...t
 						retry = p.s.o.Now().Add(time.Second)
 					}
 				} else if !errors.Is(err, core.ErrStreamLimit) {
-					if state.recoveryTried == nil && !state.brokeOff(p.s.o.Now()) && !(state.withoutCopy(programme.Item.Key) && p.movesUpLocked()) {
+					if state.recoveryTried == nil && !state.brokeOff(p.s.o.Now()) && !(state.withoutCopy(programme.Item.Key) && p.movesUpLocked(programme)) {
 						state.recoveryTried = make(map[core.RatingKey]bool)
 					}
 					retry = p.s.o.Now().Add(time.Second)
@@ -418,16 +416,12 @@ func (p *scheduleBroadcastPlanner) programme(programme Programme, plannedAt ...t
 	return plan
 }
 
-// mostSkipped is how many titles in a row may give way to the next one. When none
-// can be opened, something else is wrong, and the plan must not run through.
-const mostSkipped = 3
-
 // movesUpLocked reports that the next programme starts early when there is no copy
 // of this one. One that played and stopped is opened again instead. Where fixed times follow, or the owner chose substitutes, one of
 // those takes its place instead.
-func (p *scheduleBroadcastPlanner) movesUpLocked() bool {
+func (p *scheduleBroadcastPlanner) movesUpLocked(programme Programme) bool {
 	_, _, endless := endlessLoop(p.channel)
-	return p.skipped < mostSkipped && (endless || p.channel.Personal != nil) && len(p.channel.Fallback) == 0
+	return p.maySkip(programme, false) && (endless || p.channel.Personal != nil) && len(p.channel.Fallback) == 0
 }
 
 func (p *scheduleBroadcastPlanner) broadcastLogger() *slog.Logger {

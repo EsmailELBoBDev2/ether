@@ -22,7 +22,8 @@ func init() {
 	// Rows without a channel are what Ether knows about a title; they count
 	// nowhere until they are given to a channel. title_key 0 stores a channel's
 	// loopPlace, with the index as length_ms and the order as note, and without a
-	// channel the generation of the table.
+	// channel the generation of the table. title_key givenMark says that a channel
+	// has had its first lengths, and other keys below 0 see noteOpened.
 	const table = `CREATE TABLE livetv_title_lengths (
 		channel_id TEXT NOT NULL, title_key BIGINT NOT NULL, from_ms BIGINT NOT NULL,
 		length_ms BIGINT NOT NULL, note TEXT NOT NULL DEFAULT '',
@@ -42,46 +43,74 @@ const (
 
 // lengthsCache holds every channel's lengths at one generation of the table.
 type lengthsCache struct {
-	mu         sync.Mutex
-	loaded     bool
+	reading sync.Mutex // held by whoever reads them; nobody else waits for it
+	last    atomic.Pointer[knownLengths]
+}
+
+type knownLengths struct {
 	generation int64
 	epoch      int64 // the channel epoch at which the generation was last read
 	channels   map[string]*titleLengths
-	last       atomic.Pointer[map[string]*titleLengths] // channels, for who can't wait for a read
 }
 
 // channelLengths are a channel's lengths at a channel epoch, which every change
 // of them advances.
 func (s *Service) channelLengths(ctx context.Context, id string, epoch int64) (*titleLengths, error) {
 	c := &s.lengths
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if !c.loaded || epoch > c.epoch {
-		var generation int64
-		err := s.o.DB.QueryRowContext(ctx, `SELECT length_ms FROM livetv_title_lengths WHERE channel_id='' AND title_key=0 AND from_ms=0`).Scan(&generation)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return nil, err
-		}
-		if !c.loaded || generation != c.generation {
-			channels, err := readChannelLengths(ctx, s.o.DB, "")
-			if err != nil {
-				return nil, err
-			}
-			c.channels, c.generation, c.loaded = channels, generation, true
-			c.last.Store(&channels)
-		}
-		c.epoch = epoch
+	if last := c.last.Load(); last != nil && epoch <= last.epoch {
+		return last.channels[id], nil
 	}
-	return c.channels[id], nil
+	c.reading.Lock()
+	defer c.reading.Unlock()
+	last := c.last.Load()
+	if last != nil && epoch <= last.epoch {
+		return last.channels[id], nil
+	}
+	next := knownLengths{epoch: epoch}
+	err := s.o.DB.QueryRowContext(ctx, `SELECT length_ms FROM livetv_title_lengths WHERE channel_id='' AND title_key=0 AND from_ms=0`).Scan(&next.generation)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	if last != nil && next.generation == last.generation {
+		next.channels = last.channels
+	} else if next.channels, err = readChannelLengths(ctx, s.o.DB, ""); err != nil {
+		return nil, err
+	}
+	c.last.Store(&next)
+	return next.channels[id], nil
 }
 
 // knownChannelLengths is channelLengths as last read. It asks no database and
 // waits for nobody who does: its callers can hold a transaction.
 func (s *Service) knownChannelLengths(id string) *titleLengths {
 	if last := s.lengths.last.Load(); last != nil {
-		return (*last)[id]
+		return last.channels[id]
 	}
 	return nil
+}
+
+const givenMark = -1
+
+func (s *Service) markGiven(ctx context.Context, id string) error {
+	_, err := s.o.DB.ExecContext(ctx, `INSERT INTO livetv_title_lengths(channel_id,title_key,from_ms,length_ms) VALUES(?,?,0,0) ON CONFLICT DO NOTHING`, id, givenMark)
+	return err
+}
+
+func (s *Service) givenLengths(ctx context.Context) (map[string]bool, error) {
+	rows, err := s.o.DB.QueryContext(ctx, `SELECT channel_id FROM livetv_title_lengths WHERE title_key=?`, givenMark)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out[id] = true
+	}
+	return out, rows.Err()
 }
 
 type lengthsReader interface {
@@ -91,7 +120,7 @@ type lengthsReader interface {
 // readChannelLengths reads the lengths of one channel, or of all with no id.
 func readChannelLengths(ctx context.Context, db lengthsReader, id string) (map[string]*titleLengths, error) {
 	rows, err := db.QueryContext(ctx, `SELECT channel_id,title_key,from_ms,length_ms,note FROM livetv_title_lengths
-		WHERE channel_id<>'' AND (channel_id=? OR ?='') ORDER BY channel_id,title_key,from_ms`, id, id)
+		WHERE channel_id<>'' AND title_key>=0 AND (channel_id=? OR ?='') ORDER BY channel_id,title_key,from_ms`, id, id)
 	if err != nil {
 		return nil, err
 	}

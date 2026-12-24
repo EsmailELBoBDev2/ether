@@ -142,6 +142,7 @@ type Service struct {
 	began                 time.Time         // of the process, by the service's clock
 	goneChannels          map[string]string // channel ID to inputsSignature
 	lengths               lengthsCache
+	onAirTitles           titlesOnAir
 	lengthsLook           lengthsLook
 	healthRev             atomic.Uint64
 	nextHealthExpiry      atomic.Int64 // earliest future UnixNano cooldown/failure expiry, 0 if none

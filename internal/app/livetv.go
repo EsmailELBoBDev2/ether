@@ -110,6 +110,7 @@ func (a *App) buildLiveTV() error {
 		DVR:                  a.liveTVDVRSettings,
 		FileLengths:          a.titleFileLengths,
 		MeasureFile:          a.measureTitleFile,
+		Clustered:            a.clustered,
 		LengthsReady:         a.nodesShareVersion,
 	})
 	if err != nil {

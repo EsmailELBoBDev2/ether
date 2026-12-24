@@ -62,9 +62,20 @@ func (p *scheduleBroadcastPlanner) setProgrammeEnd(plan broadcastPlan, end time.
 func (p *scheduleBroadcastPlanner) endProgramme(plan broadcastPlan, now time.Time) {
 	p.mu.Lock()
 	p.setProgrammeEnd(plan, now)
-	p.toldEnd = plan.id
+	p.tellEndLocked(plan, now, now)
 	p.mu.Unlock()
-	p.s.programmeEnds(p.s.forViewer(p.channel, &p.user), plan.airing, now.Add(nextOpens))
+}
+
+// tellEndLocked lets the next programme follow at the end of this one, once, and as
+// soon as no other picture of the channel shows a longer copy.
+func (p *scheduleBroadcastPlanner) tellEndLocked(plan broadcastPlan, end, now time.Time) {
+	if !end.After(now) {
+		end = now.Add(nextOpens)
+	}
+	if p.toldEnd != plan.id && !p.shownLonger(plan.airing, end) {
+		p.toldEnd = plan.id
+		p.s.programmeEnds(p.s.forViewer(p.channel, &p.user), plan.airing, end)
+	}
 }
 
 func (p *scheduleBroadcastPlanner) tailPlan(id string) (broadcastPlan, bool) {

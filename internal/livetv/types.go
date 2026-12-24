@@ -531,6 +531,8 @@ type Options struct {
 	FileLengths func(ctx context.Context, titles []core.RatingKey, since time.Time) (lengths map[core.RatingKey][]time.Duration, unmeasured []core.RatingKey, err error)
 	MeasureFile func(context.Context, core.RatingKey) ([]time.Duration, error)
 	// LengthsReady reports that all nodes of a cluster can lay out a plan with them.
+	// Clustered reports other nodes that air the same channels.
+	Clustered    func() bool
 	LengthsReady func() bool
 	InputUser    func(context.Context) (*core.User, error)
 	StyleScreens func(string) *config.LiveTVScreens

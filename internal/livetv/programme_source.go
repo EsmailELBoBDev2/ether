@@ -168,7 +168,7 @@ func (p *scheduleBroadcastPlanner) openProgrammeSources(parent context.Context, 
 	}
 	skip := missing(programme.Item.Key)
 	// gone is that there is no copy of the title: no substitute takes its place.
-	movesUp := !recovering && !state.played && !outputNow().Before(programme.Start) && p.movesUpLocked()
+	movesUp := !recovering && !state.played && !outputNow().Before(programme.Start) && p.movesUpLocked(programme)
 	gone := skip && movesUp
 	// ends is that a file of unknown length can end at this place. Before it, or
 	// while nothing says so, one that ran out only broke off: it goes on when it can,
@@ -441,11 +441,12 @@ settled:
 		}()
 	}
 	if winner == nil && gone && parent.Err() == nil {
+		p.titleFailed()
+	}
+	if winner == nil && gone && parent.Err() == nil && p.maySkip(programme, false) {
 		if winner = p.openReducedUHD(parent, c, programme, plan, plannedAt); winner == nil {
 			over = true
-			p.sourceMu.Lock()
-			p.skipped++
-			p.sourceMu.Unlock()
+			p.maySkip(programme, true)
 		}
 	}
 	if winner == nil && over && parent.Err() == nil {
@@ -604,7 +605,7 @@ func (p *scheduleBroadcastPlanner) airProgrammeSource(parent context.Context, c 
 	state := p.sourceStateLocked(plan.id)
 	state.key, state.release = winner.candidate.Item.Key, winner.releaseID
 	state.ranOut = time.Time{}
-	state.playingSince, state.ended, state.played, p.skipped = p.s.o.Now(), nil, true, 0
+	state.playingSince, state.ended, state.played = p.s.o.Now(), nil, true
 	if state.playingSince.Before(programme.Start) {
 		state.playingSince = programme.Start
 	}
@@ -623,7 +624,16 @@ func (p *scheduleBroadcastPlanner) airProgrammeSource(parent context.Context, c 
 		duration: duration, estimated: winner.info.DurationEstimated, offset: winner.offset,
 		sourceOffset: winner.candidate.sourceOffset, measured: winner.measured,
 	}, policy: p.s.programmePolicy(parent, winner.candidate), Decoder: winner.decoder, wallStart: winner.sourceWall, format: p.format, reducedUHD: winner.reducedUHD, overlays: p.prepareProgrammeOverlays(parent, programme, winner.info.Chapters)}
-	return d, winner.release, nil
+	release := winner.release
+	if winner.candidate.Item.Key == programme.Item.Key {
+		var ends time.Time
+		if duration > 0 && !winner.info.DurationEstimated {
+			ends = programme.Start.Add(duration - winner.candidate.sourceOffset)
+		}
+		closed := p.fileOpened(programme, ends)
+		release = func() { closed(); winner.release() }
+	}
+	return d, release, nil
 }
 
 // startProgrammeDecoder opens a source up to its first picture. A 4K channel

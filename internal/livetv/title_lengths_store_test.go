@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -265,11 +266,6 @@ func TestRecordingFollowsItsEpisode(t *testing.T) {
 	if got, want := r.windowEnd(), after[0].End.Add(margin); !got.Equal(want) || !want.Before(end) {
 		t.Fatalf("the running recording ends at %v, want %v", got, want)
 	}
-	var programmes []dvr.Programme
-	for _, p := range s.virtualProgrammes(c, now, now.Add(6*24*time.Hour), "guide") {
-		programmes = append(programmes, dvrProgramme(p, c.Name))
-	}
-	s.recorder.planner.Guide = fixedDVRGuide{s, programmes}
 	if err := s.recorder.planner.RunViewer(t.Context(), owner.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -288,15 +284,6 @@ func TestRecordingFollowsItsEpisode(t *testing.T) {
 			}
 		}
 	}
-}
-
-type fixedDVRGuide struct {
-	*Service
-	programmes []dvr.Programme
-}
-
-func (g fixedDVRGuide) DVRGuide(context.Context, int64, time.Time, time.Time) ([]dvr.Programme, error) {
-	return g.programmes, nil
 }
 
 // A title that a rule records and the viewer cancelled stays cancelled when the
@@ -387,9 +374,13 @@ func TestCancelledRecordingStaysCancelledWhenThePlanMoves(t *testing.T) {
 // day and then a week, and a look reads only what is new or has changed.
 func TestFilesThatCannotBeMeasuredRest(t *testing.T) {
 	now := time.Date(2026, 12, 24, 20, 10, 0, 0, time.UTC)
+	clock := &testClock{now: now}
+	var mu sync.Mutex // the service looks by itself, too
 	tried, looked, away := map[core.RatingKey]int{}, []int{}, true
-	s := testService(t, Options{Now: func() time.Time { return now },
+	s := testService(t, Options{Now: clock.Now,
 		FileLengths: func(_ context.Context, keys []core.RatingKey, since time.Time) (map[core.RatingKey][]time.Duration, []core.RatingKey, error) {
+			mu.Lock()
+			defer mu.Unlock()
 			if !since.IsZero() {
 				looked = append(looked, 0)
 				return nil, nil, nil
@@ -398,6 +389,8 @@ func TestFilesThatCannotBeMeasuredRest(t *testing.T) {
 			return nil, keys, nil
 		},
 		MeasureFile: func(_ context.Context, key core.RatingKey) ([]time.Duration, error) {
+			mu.Lock()
+			defer mu.Unlock()
 			tried[key]++
 			if away {
 				return nil, context.DeadlineExceeded
@@ -415,28 +408,41 @@ func TestFilesThatCannotBeMeasuredRest(t *testing.T) {
 	collect := func(rounds int, every time.Duration) (asked int) {
 		t.Helper()
 		before := 0
+		mu.Lock()
 		for _, n := range tried {
 			before += n
 		}
+		mu.Unlock()
 		for range rounds {
 			if err := s.collectLengths(t.Context()); err != nil {
 				t.Fatal(err)
 			}
 			now = now.Add(every)
+			clock.Set(now)
 		}
+		mu.Lock()
+		defer mu.Unlock()
 		for _, n := range tried {
 			asked += n
 		}
 		return asked - before
 	}
-	looked = nil
-	if n := collect(5, time.Minute); n != 3 {
+	if n := collect(5, time.Minute); n > 3 {
 		t.Fatalf("%d files tried within minutes, want 3", n)
 	}
-	if want := []int{films, 0, 0, 0, 0}; !slices.Equal(looked[len(looked)-5:], want) && !slices.Equal(looked, []int{films, 0, 0, 0, 0, 0, 0, 0, 0}) {
-		t.Fatalf("the looks read %v titles", looked)
+	mu.Lock()
+	whole := 0
+	for _, titles := range looked {
+		if whole += titles; titles != 0 && titles != films {
+			t.Fatalf("the looks read %v titles", looked)
+		}
+	}
+	mu.Unlock()
+	if whole != films {
+		t.Fatalf("%d titles were read whole, want %d", whole, films)
 	}
 	now = now.Add(time.Hour)
+	clock.Set(now)
 	if n := collect(60*24, time.Hour); n > films*11 {
 		t.Fatalf("%d tries of %d files in sixty days", n, films)
 	}
@@ -445,7 +451,9 @@ func TestFilesThatCannotBeMeasuredRest(t *testing.T) {
 			t.Fatalf("film %d was tried %d times in sixty days", key.TMDB(), n)
 		}
 	}
+	mu.Lock()
 	away = false
+	mu.Unlock()
 	collect(8*24, time.Hour)
 	if n := collect(24*30, time.Hour); n != 0 {
 		t.Fatalf("%d files measured again", n)

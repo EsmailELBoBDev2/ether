@@ -272,26 +272,39 @@ func (s *Service) giveLengths(ctx context.Context, channels []Channel, known map
 	if err != nil {
 		return err
 	}
+	given, err := s.givenLengths(ctx)
+	if err != nil {
+		return err
+	}
 	now, changed := s.o.Now(), false
 	for _, c := range channels {
-		lengths, change := stored[c.ID], map[core.RatingKey]time.Duration{}
+		lengths, change, knows := stored[c.ID], map[core.RatingKey]time.Duration{}, false
 		for key, item := range c.titles() {
 			fact, ok := known[key]
 			if !ok || fact.length <= 0 {
 				continue // one copy said something, and no other has yet
 			}
+			knows = true
 			counts := time.Duration(lengths.at(item, now.AddDate(100, 0, 0)).DurationMS) * time.Millisecond
 			if !sameLength(fact.length, counts, lengthTolerance) {
 				change[key] = fact.length
 			}
 		}
-		if len(change) == 0 {
-			continue
+		if len(change) > 0 {
+			from := now
+			if given[c.ID] {
+				from = lengths.nextGiven(now, zoneOf(c.Timezone))
+			}
+			if _, err := s.setLengths(ctx, c.ID, from, change); err != nil {
+				return err
+			}
+			changed = true
 		}
-		if _, err := s.setLengths(ctx, c.ID, lengths.nextGiven(now, zoneOf(c.Timezone)), change); err != nil {
-			return err
+		if knows && !given[c.ID] {
+			if err := s.markGiven(ctx, c.ID); err != nil {
+				return err
+			}
 		}
-		changed = true
 	}
 	if changed {
 		s.planChanged()
@@ -299,15 +312,13 @@ func (s *Service) giveLengths(ctx context.Context, channels []Channel, known map
 	return nil
 }
 
-// nextGiven is when lengths that were learned count: at once on a channel that
-// has none yet, and else with the change that is planned, or in a night far
-// enough ahead.
+// nextGiven is when lengths count that were learned after a channel had its first
+// ones: with the change that is planned, or in a night far enough ahead.
 func (l *titleLengths) nextGiven(now time.Time, zone *time.Location) time.Time {
-	if l == nil {
-		return now
-	}
-	if last := time.UnixMilli(l.changes[len(l.changes)-1]); last.After(now.Add(lengthsAhead)) {
-		return last
+	if l != nil {
+		if last := time.UnixMilli(l.changes[len(l.changes)-1]); last.After(now.Add(lengthsAhead)) {
+			return last
+		}
 	}
 	night := dayStart(now.Add(lengthsAhead), zone).Add(4 * time.Hour)
 	if night.Before(now.Add(lengthsAhead)) {
@@ -330,10 +341,15 @@ func (s *Service) planChanged() {
 // only for a file that runs on, because apps know the end by then.
 func (s *Service) programmeOpened(c Channel, airing Programme, length time.Duration, release string) {
 	listed := time.Duration(airing.Item.DurationMS) * time.Millisecond
-	if airing.Item.Key == 0 || length <= 0 || sameLength(length, listed, lengthTolerance) {
+	if airing.Item.Key == 0 || length <= 0 || sameLength(length, listed, lengthTolerance) && !s.clustered() {
 		return
 	}
 	s.changePlan(func(ctx context.Context) error {
+		if c.Personal == nil && s.clustered() {
+			if err := s.noteOpened(ctx, c.ID, airing, length); err != nil || sameLength(length, listed, lengthTolerance) {
+				return err
+			}
+		}
 		real, err := s.learnLength(ctx, airing.Item, length, release)
 		if err != nil {
 			return err
@@ -359,6 +375,12 @@ func (s *Service) programmeEnds(c Channel, airing Programme, end time.Time) {
 	}
 	s.changePlan(func(ctx context.Context) error {
 		length := airing.sourceOffset + end.Sub(airing.Start)
+		if c.Personal == nil && s.clustered() {
+			// Another node may show a longer copy of it. This one has its card for the rest.
+			if longer, err := s.openedLength(ctx, c.ID, airing.Item.Key, airing.Start); err != nil || longer >= length+lengthTolerance {
+				return err
+			}
+		}
 		facts, err := s.titleFacts(ctx)
 		if err != nil {
 			return err

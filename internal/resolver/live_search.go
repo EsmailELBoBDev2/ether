@@ -29,6 +29,7 @@ type liveSearch struct {
 	byID        map[string]int
 	play        []core.Release // Like all, with the copies of a play that still wait for their numbers.
 	playByID    map[string]int
+	playDone    bool // play has all copies that the sources had.
 	rev         uint64
 	done        bool
 	changed     chan struct{}
@@ -95,22 +96,34 @@ func (ls *liveSearch) notePlay(norm []core.Release) {
 	if ls.done || len(norm) == 0 {
 		return
 	}
+	ls.mergePlayLocked(norm)
+	ls.changedLocked()
+}
+
+func (ls *liveSearch) mergePlayLocked(norm []core.Release) {
 	if ls.playByID == nil {
 		ls.play, ls.playByID = slices.Clone(ls.all), maps.Clone(ls.byID)
 	}
 	ls.play = mergeLiveRows(ls.play, ls.playByID, norm)
-	ls.changedLocked()
 }
 
-// notePlayAnswer hands the final candidates to those who play the same title,
-// before their numbers are stored.
-func (ls *liveSearch) notePlayAnswer(entry searchCacheEntry) {
+// endPlay tells those who play that the sources have answered, before the
+// numbers are stored: nobody who has tried every copy waits for more. answer is
+// the final list, nil if there is none.
+func (ls *liveSearch) endPlay(answer *searchCacheEntry) {
 	ls.mu.Lock()
 	defer ls.mu.Unlock()
-	if ls.sharePlay && !ls.done {
-		ls.playAnswer = &entry
-		ls.changedLocked()
+	if ls.done {
+		return
 	}
+	if answer != nil {
+		ls.mergePlayLocked(answer.results)
+		if ls.sharePlay {
+			ls.playAnswer = answer
+		}
+	}
+	ls.playDone = true
+	ls.changedLocked()
 }
 
 func (ls *liveSearch) changedLocked() {
@@ -131,7 +144,7 @@ func (ls *liveSearch) playRowsLocked() []core.Release {
 func (ls *liveSearch) playSnapshot() (results []core.Release, done bool, changed <-chan struct{}) {
 	ls.mu.Lock()
 	defer ls.mu.Unlock()
-	return ls.playRowsLocked(), ls.done, ls.changed
+	return ls.playRowsLocked(), ls.done || ls.playDone, ls.changed
 }
 
 func (ls *liveSearch) add(s *Service, batch []core.Release) {

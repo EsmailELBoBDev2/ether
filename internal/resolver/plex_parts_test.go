@@ -139,6 +139,11 @@ func TestPlexAutoTapHandsOffWhileSearchPartsWaitForWriter(t *testing.T) {
 	if err != nil || len(rows) != 1 || rows[0].ID != row.ID {
 		t.Fatalf("a second Play while the writer is held: rows=%v err=%v", rows, err)
 	}
+	// Whoever has tried every copy hears at once that there are no more.
+	second.live = live
+	if extra := second.nextResults(again, rows, true); len(extra) != 0 || again.Err() != nil {
+		t.Fatalf("after the last copy: %v more, %v", len(extra), again.Err())
+	}
 	if rows := s.peekLiveSearch(searchCacheKey(search)); len(rows) != 0 {
 		t.Fatalf("live offers included uncommitted Parts: %v", rows)
 	}

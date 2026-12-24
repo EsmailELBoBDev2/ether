@@ -1161,13 +1161,15 @@ func (p *searchPreparation) searchLive(ctx context.Context, indexer core.Streami
 				req: req, results: norm, private: core.PrivateHashesFrom(searchCtx).Hashes(),
 				incomplete: incomplete, incompleteScope: scope, gapUntil: gapUntil,
 			}
-			if play {
-				private := final
-				private.results = slices.Clone(norm)
-				ls.notePlayAnswer(private)
-			}
 		}
 		if play {
+			var private *searchCacheEntry
+			if final.results != nil {
+				private = &searchCacheEntry{}
+				*private = final
+				private.results = slices.Clone(norm)
+			}
+			ls.endPlay(private)
 			done <- answer{r, e}
 			sent = true
 			arrivals.wg.Wait() // the final answer comes after them

@@ -258,6 +258,9 @@ func (g *writeGate) truncatedWAL(written int64) {
 	g.walTruncated = true
 	g.walCopied, g.walUnsynced, g.walTailRefusals = 0, 0, 0
 	g.walWritten = max(g.walWritten, written)
+	if written > 2*maxReclaimTail {
+		g.walTailAllow = min(written/2, reclaimTailMost)
+	}
 	g.mu.Unlock()
 }
 
@@ -589,35 +592,51 @@ func (g *writeGate) reclaimOnce(ctx context.Context, hold *walHold) error {
 	}); err != nil {
 		return err
 	}
-	busy, frames, copied, err := walCheckpoint(ctx, conn, "PASSIVE")
-	if err != nil {
-		return err
-	}
 	var pageSize int64
 	if err := conn.QueryRowContext(ctx, `PRAGMA page_size`).Scan(&pageSize); err != nil {
 		return err
 	}
-	if busy == 0 && frames <= 0 {
-		// The WAL has no active frames, and the file still has the space of an
-		// earlier use. Cut it, or it is over the budget again at the next look.
-		_, _, err := tryReclaimWAL(ctx, conn, pageSize+walFrameHeaderBytes)
-		g.endHold(hold)
-		return err
+	frameBytes := pageSize + walFrameHeaderBytes
+	// A large copy lets commits in, which the next one copies, and that one is short.
+	// They follow each other at once: a quiet moment may be over soon.
+	for round := 1; ; round++ {
+		busy, frames, copied, err := walCheckpoint(ctx, conn, "PASSIVE")
+		if err != nil {
+			return err
+		}
+		if busy == 0 && frames <= 0 {
+			// The WAL has no active frames, and the file still has the space of an
+			// earlier use. Cut it, or it is over the budget again at the next look.
+			_, _, err := tryReclaimWAL(ctx, conn, frameBytes, 0)
+			g.endHold(hold)
+			return err
+		}
+		if busy != 0 {
+			return nil
+		}
+		wait := g.readerWait(copied < frames)
+		if copied < frames && wait == 0 {
+			g.reportStuckHold(hold, copied, size, sizeErr)
+			return nil
+		}
+		synced := g.syncCopied()
+		// The fence's release measures the truncated WAL and ends the hold.
+		done, blocked, err := tryReclaimWAL(ctx, conn, frameBytes, wait)
+		if blocked {
+			if copied == frames {
+				g.readerRefused()
+			}
+			g.reportStuckHold(hold, copied, size, sizeErr)
+		}
+		if done || blocked || err != nil || !synced || round == reclaimRounds {
+			return err
+		}
 	}
-	if busy != 0 {
-		return nil
-	}
-	if copied < frames {
-		g.reportStuckHold(hold, copied, size, sizeErr)
-		return nil
-	}
-	// The fence's release measures the truncated WAL and ends the hold.
-	_, blocked, err := tryReclaimWAL(ctx, conn, pageSize+walFrameHeaderBytes)
-	if blocked {
-		g.reportStuckHold(hold, copied, size, sizeErr)
-	}
-	return err
 }
+
+// reclaimRounds is how often one attempt copies and syncs before it waits for the next
+// event. Each round has only what came during the last one.
+const reclaimRounds = 8
 
 // poolDB is an open read/write pool on the gate's file.
 func (g *writeGate) poolDB() *sql.DB {

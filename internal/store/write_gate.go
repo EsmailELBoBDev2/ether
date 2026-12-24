@@ -125,13 +125,17 @@ type writeGate struct {
 	// were in the database file at the last look, walUnsynced how many of them
 	// may not be on the disk, walTailRefusals how often in a row a truncate
 	// gave way to a commit that came after the copy, walTailSince since when,
-	// walTailLast the end of the last attempt or copy and walTailUnsynced the count at that time.
+	// walTailLast the end of the last attempt or copy.
 	// walSalt tells one beginning of the WAL from the next.
 	// walWritten is the most that a truncate has written under a turn.
 	walCopied, walUnsynced, walTailRefusals int
-	walTailUnsynced                         int
+	walTailCopy                             bool  // a copy has carried the row on since the last attempt
+	walTailAllow                            int64 // what the last truncates have taught (truncatedWAL)
+	walReaderNext                           time.Time
+	walReaderPause                          time.Duration
 	walTailSince, walTailLast               time.Time
 	walSalt                                 [8]byte
+	synced                                  syncedFile
 	walWritten                              int64
 	// walReporter hears of holds a reader keeps going (SetWALHoldReporter).
 	walReporter atomic.Pointer[func(WALHoldReport)]

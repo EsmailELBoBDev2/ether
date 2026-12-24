@@ -185,7 +185,7 @@ func watchWriteBegan(ctx context.Context) {
 // held (standalone SQLite). Queued marks are shown at once and written when the
 // writer is free, at the latest when the server stops.
 func (s *State) writeOrQueueMarks(ctx context.Context, user int64, keys []core.RatingKey, touched map[core.RatingKey]bool, watched bool, write func(context.Context) error) error {
-	if s.pending == nil {
+	if s.pending == nil || !s.pending.room(len(keys)) {
 		return write(ctx)
 	}
 	wait, cancel := context.WithCancelCause(ctx)

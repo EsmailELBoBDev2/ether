@@ -80,10 +80,10 @@ func (ls *liveSearch) mergeLocked(norm []core.Release) {
 }
 
 func (ls *liveSearch) add(s *Service, batch []core.Release) {
-	ls.publishBatch(s.bgCtx, s, batch)
+	ls.publishBatch(s.bgCtx, s, batch, s.publishSearchParts)
 }
 
-func (ls *liveSearch) publishBatch(ctx context.Context, s *Service, batch []core.Release) {
+func (ls *liveSearch) publishBatch(ctx context.Context, s *Service, batch []core.Release, publish func(context.Context, core.RatingKey, []core.Release) bool) {
 	if ls == nil || len(batch) == 0 {
 		return
 	}
@@ -91,7 +91,7 @@ func (ls *liveSearch) publishBatch(ctx context.Context, s *Service, batch []core
 	req := ls.req
 	ls.mu.Unlock()
 	norm := s.normalizeSearchResults(req, append([]core.Release(nil), batch...))
-	if len(norm) == 0 || !s.publishSearchParts(ctx, req.ItemKey, norm) {
+	if len(norm) == 0 || !publish(ctx, req.ItemKey, norm) {
 		return
 	}
 	ls.mu.Lock()

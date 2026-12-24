@@ -1037,13 +1037,46 @@ func (p *searchPreparation) recoverSearchPanic(operation string, report func(err
 	}
 }
 
+// arrivalPublisher publishes what the sources of a search deliver, beside the
+// search. One write runs at a time and the next takes everything that came
+// meanwhile: a source can hand over its rows one by one.
+type arrivalPublisher struct {
+	mu      sync.Mutex
+	waiting []core.Release
+	running bool
+	wg      sync.WaitGroup
+}
+
+func (a *arrivalPublisher) add(batch []core.Release, publish func([]core.Release)) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.waiting = append(a.waiting, batch...)
+	if a.running {
+		return
+	}
+	a.running = true
+	a.wg.Go(func() {
+		for {
+			a.mu.Lock()
+			next := a.waiting
+			a.waiting = nil
+			a.running = len(next) > 0
+			a.mu.Unlock()
+			if len(next) == 0 {
+				return
+			}
+			publish(next)
+		}
+	})
+}
+
 func (p *searchPreparation) searchLive(ctx context.Context, indexer core.StreamingIndexer, req core.SearchRequest, ls *liveSearch) ([]core.Release, bool, error) {
 	defer p.reportPreferredDebridHold()
 	// A film starts while the numbers of its new copies wait for the database.
 	// One index of a very large library holds SQLite's only writer for seconds.
 	play := !p.disabled && playbackSearch(ctx)
 	var round *sourceRound
-	var batches sync.WaitGroup // of a play, being published
+	var arrivals arrivalPublisher // of a play
 	onArrived := func(searchCtx context.Context, batch []core.Release) {
 		defer p.recoverSearchPanic("publish arriving sources", nil)
 		batch = p.svc.stripNativeLocalFiles(batch)
@@ -1055,9 +1088,9 @@ func (p *searchPreparation) searchLive(ctx context.Context, indexer core.Streami
 			// selectable Parts wait, and so can the source go on.
 			round.noteRows(batch)
 			p.arrived(batch)
-			batches.Go(func() {
+			arrivals.add(batch, func(batch []core.Release) {
 				defer p.recoverSearchPanic("publish arriving sources", nil)
-				ls.publishBatch(searchCtx, p.svc, batch)
+				ls.publishBatch(searchCtx, p.svc, batch, p.svc.publishPlayParts)
 			})
 			return
 		}
@@ -1104,7 +1137,7 @@ func (p *searchPreparation) searchLive(ctx context.Context, indexer core.Streami
 		defer p.svc.bgWG.Done()
 		defer cancel()
 		defer p.svc.finishLiveSearch(ls, nil)
-		defer batches.Wait()
+		defer arrivals.wg.Wait()
 		sent := false
 		defer p.recoverSearchPanic("progressive search", func(err error) {
 			if !sent {
@@ -1120,7 +1153,8 @@ func (p *searchPreparation) searchLive(ctx context.Context, indexer core.Streami
 		if play {
 			done <- answer{r, e}
 			sent = true
-			batches.Wait() // the final answer comes after them
+			arrivals.wg.Wait() // the final answer comes after them
+			p.svc.publishPlayParts(searchCtx, req.ItemKey, norm)
 		}
 		func() {
 			publishMu.Lock()

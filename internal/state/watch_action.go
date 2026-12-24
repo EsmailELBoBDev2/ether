@@ -149,6 +149,17 @@ func terminalOrigin(w progressWrite) Origin {
 }
 
 func mergePendingWatch(old, w progressWrite, resumeAfter time.Duration) (progressWrite, bool) {
+	if w.kind == watchTouch {
+		// It adds the time of the last view to whatever was marked before.
+		if !w.at.After(old.at) {
+			w.at = old.at.Add(time.Nanosecond)
+		}
+		w.before = &old
+		if old.kind == watchTouch {
+			w.before = old.before
+		}
+		return w, true
+	}
 	if !w.manual() && w.state != "progress" && w.duration <= 0 {
 		w.duration = old.duration
 	}

@@ -34,6 +34,12 @@ func TestPlexMarksOutliveAHeldWriter(t *testing.T) {
 			}
 			return s.ScrobbleTree(ctx, 1, show, episodes, false)
 		},
+		"watched again": func(s *State) error {
+			if err := s.ScrobbleTree(ctx, 1, show, episodes, false); err != nil {
+				return err
+			}
+			return s.ScrobbleTree(ctx, 1, show, episodes, true)
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			run := func(held, stop bool) (shown map[core.RatingKey]int, rows []string) {

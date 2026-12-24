@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -17,20 +18,17 @@ import (
 // for up to half a minute. A film whose copies were never listed before starts
 // all the same, and "watched" is accepted and shown.
 func TestPlayStartsWhileTheWriterIsHeld(t *testing.T) {
-	for _, app := range []core.Protocol{"plex", "jellyfin"} {
-		t.Run(string(app), func(t *testing.T) {
+	for _, tc := range []struct {
+		app core.Protocol
+		// picked plays a copy chosen in the version menu instead of Auto.
+		picked bool
+	}{{"plex", false}, {"plex", true}, {"jellyfin", false}} {
+		app := tc.app
+		t.Run(fmt.Sprintf("%s picked=%v", app, tc.picked), func(t *testing.T) {
 			automaticSubtitleBrokerFlow(t, "plex", automaticSubtitleFixture{mounted: func(ctx context.Context, a *App, viewer *core.Viewer, item core.RatingKey, _ func() (int32, int32)) {
 				c := newMountedClient(ctx, t, a, viewer, app, map[core.Protocol]string{"plex": "Plex for Android (TV)", "jellyfin": "Jellyfin Web"}[app])
-				writer, err := a.db.BeginTx(ctx, nil)
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer writer.Rollback()
-				if _, err := writer.ExecContext(ctx, `UPDATE viewer_policy_epoch SET generation=generation+1 WHERE id=1`); err != nil {
-					t.Fatal(err)
-				}
-				// The writer stays held, so a request that needs it runs into
-				// its own limit.
+				// While the writer is held, a request that needs it runs into its
+				// own limit.
 				do := func(method, path, body string) string {
 					t.Helper()
 					ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
@@ -54,10 +52,28 @@ func TestPlayStartsWhileTheWriterIsHeld(t *testing.T) {
 					}
 					return found[len(found)-1]
 				}
+				menu := "/library/metadata/" + item.String() + "?checkFiles=1&includeExtras=1"
+				media := "0"
+				if tc.picked {
+					// Only a copy that has its number is in the menu.
+					for media = "1"; strings.Count(do(http.MethodGet, menu, ""), `"/library/parts/`) < 2; {
+						if ctx.Err() != nil {
+							t.Fatal("the menu never listed the copy")
+						}
+					}
+				}
+				writer, err := a.db.BeginTx(ctx, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer writer.Rollback()
+				if _, err := writer.ExecContext(ctx, `UPDATE viewer_policy_epoch SET generation=generation+1 WHERE id=1`); err != nil {
+					t.Fatal(err)
+				}
 				if app == "plex" {
 					key := item.String()
-					do(http.MethodGet, "/library/metadata/"+key+"?checkFiles=1&includeExtras=1", "")
-					decision := do(http.MethodGet, "/video/:/transcode/universal/decision?path=%2Flibrary%2Fmetadata%2F"+key+"&mediaIndex=0&partIndex=0&protocol=http&directPlay=1&directStream=1&hasMDE=1&session=play&X-Plex-Session-Identifier=play", "")
+					do(http.MethodGet, menu, "")
+					decision := do(http.MethodGet, "/video/:/transcode/universal/decision?path=%2Flibrary%2Fmetadata%2F"+key+"&mediaIndex="+media+"&partIndex=0&protocol=http&directPlay=1&directStream=1&hasMDE=1&session=play&X-Plex-Session-Identifier=play", "")
 					do(http.MethodGet, strings.ReplaceAll(match(`/library/parts/[^"]+`, decision), "&amp;", "&"), "")
 					do(http.MethodGet, "/:/scrobble?key="+key+"&identifier=com.plexapp.plugins.library", "")
 				} else {

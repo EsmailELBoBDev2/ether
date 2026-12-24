@@ -18,13 +18,14 @@ import (
 // each block is settled exactly once, also one that has left the flight list.
 type reserveRun struct {
 	first int64
+	began time.Time
 	next  atomic.Int64   // the block that is arriving
 	cut   int64          // guarded by bmu
 	fls   []*blockFlight // by offset from first; published ones are gone
 }
 
 func newReserveRun(first int64) *reserveRun {
-	r := &reserveRun{first: first, cut: math.MaxInt64}
+	r := &reserveRun{first: first, began: time.Now(), cut: math.MaxInt64}
 	r.next.Store(first)
 	return r
 }
@@ -99,6 +100,17 @@ type directLane struct {
 	group      *laneGroup
 	first, end int64
 	state      laneState
+	near       bool // the reserve brings its first block soon; set once
+}
+
+// newLaneLocked is a lane that asks for block idx, which a reserve holds.
+func (f *remoteFile) newLaneLocked(group *laneGroup, idx int64) *directLane {
+	lane := &directLane{group: group}
+	if fl := f.flights[idx]; fl != nil && fl.reserve != nil {
+		lane.near = f.reserveArrivalLocked(fl.reserve, idx) <= reserveReach
+	}
+	*group = append(*group, lane)
+	return lane
 }
 
 type laneState uint8
@@ -164,14 +176,20 @@ const (
 
 // reserveArrivalLocked estimates when the reserve reaches block idx.
 func (f *remoteFile) reserveArrivalLocked(r *reserveRun, idx int64) time.Duration {
-	size := (idx - r.next.Load() + 1) * f.e.block
-	if f.tput <= 0 {
+	next := r.next.Load()
+	size := (idx - next + 1) * f.e.block
+	speed := f.tput
+	if speed <= 0 && next > r.first+1 {
+		// Not measured yet, but this reserve shows it.
+		speed = float64((next-r.first)*f.e.block) / time.Since(r.began).Seconds()
+	}
+	if speed <= 0 {
 		if size <= reserveReachSize {
 			return 0
 		}
 		return math.MaxInt64
 	}
-	return time.Duration(float64(size) / f.tput * float64(time.Second))
+	return time.Duration(float64(size) / speed * float64(time.Second))
 }
 
 // reserveWait returns zero when the reader should wait for the reserve, else

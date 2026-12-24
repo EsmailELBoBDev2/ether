@@ -967,6 +967,7 @@ type blockFlight struct {
 	reserve      *reserveRun  // the playback reserve that brings this block
 	lane         *blockFlight // guarded by bmu: a direct play's own request for this reserved block
 	moved        bool         // the block is on its way in another request: ask again at once
+	laneErr      error        // why a lane beside a reserve failed
 	demand       *atomic.Bool // shared by the run: a viewer joined its queued range
 	capWait      *capWaitRecord
 	stopBatch    context.CancelFunc // retires a long speculative run for disjoint demand
@@ -1980,6 +1981,7 @@ func (f *remoteFile) block(ctx context.Context, idx int64, mode fetchMode, runBl
 		deadline = time.Now().Add(readAtDefaultBudget)
 	}
 	var prefix []byte
+	lanesFailed := 0
 	for attempt := 0; attempt < 3; {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -2001,6 +2003,7 @@ func (f *remoteFile) block(ctx context.Context, idx int64, mode fetchMode, runBl
 		// A lane may still wait for its answer while the reserve brings the
 		// block, or has brought it. The reader takes what comes first.
 		var kept *blockFlight
+		var ask *directLane
 		mayBeStored, keep := false, false
 		if fl != nil && fl != current {
 			select {
@@ -2032,12 +2035,25 @@ func (f *remoteFile) block(ctx context.Context, idx int64, mode fetchMode, runBl
 			}
 			keep = true
 		}
+		if fl != nil && fl == current && mode == fetchUrgent && !keep && fl.reserve != nil && fl.behind(idx) {
+			// The reserve goes on until the server has accepted the player's
+			// own request. If it refuses that one, the reserve still comes.
+			switch {
+			case current.lane != nil:
+				kept, fl = current, current.lane
+			case lanesFailed > 0 && f.reserveArrivalLocked(fl.reserve, idx) <= reserveReach:
+				// It comes sooner than another try would.
+			case f.reservedLocked(idx):
+				kept, fl = current, nil
+				ask = f.newLaneLocked(new(laneGroup), idx)
+			}
+		}
 		if fl != nil && fl == current && mode == fetchUrgent && fl.mode == fetchPrefetch && !keep &&
-			fl.stopBatch != nil && fl.behind(idx) && callerUrgent(ctx) {
+			fl.stopBatch != nil && fl.reserve == nil && fl.behind(idx) && callerUrgent(ctx) {
 			f.retireBatchLocked(fl)
 			fl = nil
 		}
-		if fl != nil && fl == current && mode == fetchUrgent && fl.mode == fetchPrefetch && !keep && fl.stopBatch == nil && fl.behind(idx) && !fl.tailPrefetch && fl.encoderWarm == nil {
+		if fl != nil && fl == current && mode == fetchUrgent && fl.mode == fetchPrefetch && !keep && fl.reserve == nil && fl.stopBatch == nil && fl.behind(idx) && !fl.tailPrefetch && fl.encoderWarm == nil {
 			// // A prefetch run started earlier in the file has
 			// claimed this block but has not reached it. Waiting would
 			// fill sequentially up to the offset. Steal this block and
@@ -2082,6 +2098,9 @@ func (f *remoteFile) block(ctx context.Context, idx int64, mode fetchMode, runBl
 			run := inheritReadPriority(runCtx, ctx)
 			if len(prefix) > 0 {
 				run = context.WithValue(run, resumedWarmPrefixKey{}, prefix)
+			}
+			if ask != nil {
+				run = context.WithValue(run, directLaneKey{}, ask)
 			}
 			fl, _ = f.startRun(withAccountSample(run, ctx), idx, runBlocks, mode, false)
 		}
@@ -2147,6 +2166,11 @@ func (f *remoteFile) block(ctx context.Context, idx int64, mode fetchMode, runBl
 			continue // the throttled flight retired before publishing its error
 		}
 		if fl.moved && (mode == fetchUrgent || mode == fetchMetadata) {
+			if fl.laneErr != nil && !errors.Is(fl.laneErr, errRunCancelled) && !f.isRateLimited() {
+				if lanesFailed++; lanesFailed > 1 {
+					return nil, fl.laneErr
+				}
+			}
 			continue
 		}
 		if !errors.Is(fl.err, errRunCancelled) {
@@ -2522,7 +2546,7 @@ func (f *remoteFile) fetchRun(ctx context.Context, first int64, fls []*blockFlig
 		for ; i < len(fls); i++ {
 			fls[i].err = err
 			if fls[i].moved {
-				fls[i].err = errRunCancelled
+				fls[i].laneErr, fls[i].err = err, errRunCancelled
 			}
 			close(fls[i].done)
 		}
@@ -4995,7 +5019,7 @@ func (s *httpSource) read(ctx context.Context, p []byte, off int64, mode fetchMo
 		// Every client range registers foreground demand before speculation,
 		// including the first head range and overlapping startup ranges.
 		present, fl := f.lookup(first)
-		if foreground && (seek || sideRead) && fl != nil && fl.stopBatch != nil && fl.behind(first) && !f.isRateLimited() {
+		if foreground && (seek || sideRead) && fl != nil && fl.stopBatch != nil && fl.reserve == nil && fl.behind(first) && !f.isRateLimited() {
 			f.bmu.Lock()
 			f.retireBatchLocked(fl)
 			f.bmu.Unlock()

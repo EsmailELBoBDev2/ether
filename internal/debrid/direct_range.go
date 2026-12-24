@@ -83,7 +83,7 @@ func (r *directRange) lost(f *remoteFile, first int64) (n int64) {
 			return n
 		}
 		if !errors.Is(fl.err, errRunCancelled) {
-			break // it is here, or the reader has to see why it is not
+			break // served, or the reader has to see why not
 		}
 		n++
 	}
@@ -116,6 +116,15 @@ func (r *directRange) fill(f *remoteFile, ctx context.Context, first, maxRun int
 		}
 		f.bmu.Unlock()
 	}
+	f.bmu.Lock()
+	jumped := f.reservedLocked(first)
+	f.bmu.Unlock()
+	if jumped {
+		// The player is ahead of his reserve. It keeps its connection until
+		// the server has accepted these requests, or it would be gone as well
+		// if they are refused.
+		lanes = min(lanes, int64(max(1, limit-1)))
+	}
 	windowRun := f.e.spanLimit(maxRun)
 	window := max(1, int64(maxReadAheadBytes)/f.e.block)
 	group := min(r.end-first, window, lanes*min(windowRun, window))
@@ -130,15 +139,14 @@ func (r *directRange) fill(f *remoteFile, ctx context.Context, first, maxRun int
 	end := first + group
 	// The lanes that a reserve holds and has not reached ask for their blocks
 	// themselves. All of them are known before the first can be answered. A
-	// single lane has nothing to gain from it.
+	// single lane has nothing to gain from it, unless the reserve is behind.
 	var asking laneGroup
 	taking := make(map[int64]*directLane)
-	if lanes > 1 {
+	if lanes > 1 || jumped {
 		f.bmu.Lock()
 		for lo := first; lo < end; lo += stride {
 			if f.laneTakesLocked(lo, min(lo+stride, end)) {
-				lane := &directLane{group: &asking}
-				asking, taking[lo] = append(asking, lane), lane
+				taking[lo] = f.newLaneLocked(&asking, lo)
 			}
 		}
 		f.bmu.Unlock()

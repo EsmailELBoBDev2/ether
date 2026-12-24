@@ -401,11 +401,13 @@ type gateRead struct {
 	file  any   // whatever is one per open file
 	start int64 // where in the file
 	ahead bool  // a player's own next pieces, not a reserve, a warm-up or a download
+	near  bool  // the reserve of this file brings it soon as well
 }
 
 func gateReadOf(ctx context.Context, file any, start int64) gateRead {
 	mode, _ := ctx.Value(fetchModeKey{}).(fetchMode)
-	return gateRead{file: file, start: start,
+	lane, _ := ctx.Value(directLaneKey{}).(*directLane)
+	return gateRead{file: file, start: start, near: lane != nil && lane.near,
 		ahead: mode == fetchReadAhead && core.SourceReadOrigin(ctx).Component != "download.original"}
 }
 
@@ -540,6 +542,9 @@ func (g *hostGate) acquire(ctx context.Context, addr string, urgent func() bool,
 	if !w.granted && urgent() {
 		var yields *gateWaiter
 		for active := range g.active[addr] {
+			if !until.IsZero() && w.read.near && active.read.file == w.read.file && !active.read.ahead {
+				continue // while the server refuses, the reserve that delivers stays
+			}
 			if active.preempt != nil && !active.urgent() && (yields == nil || active.read.before(yields.read, w.read.file)) {
 				yields = active
 			}

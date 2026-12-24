@@ -488,6 +488,7 @@ func TestAllowedChannelsSkipsColdVirtualGuide(t *testing.T) {
 			delete(s.virtualGuide.entries, pinned.ID)
 			s.virtualGuide.inflight = map[string]*virtualGuideFlight{virtual.ID: flight, pinned.ID: flight}
 			clear(s.virtualGuide.channelDemand)
+			s.virtualGuide.ratingBounds = nil
 			s.virtualGuide.mu.Unlock()
 			released := false
 			release := func() {
@@ -503,6 +504,23 @@ func TestAllowedChannelsSkipsColdVirtualGuide(t *testing.T) {
 			}
 			defer release()
 
+			// The bound takes the rating of every title the channels can air.
+			// Without an age limit nothing reads it.
+			for name, u := range viewers {
+				if u.MaxContentRating != "" {
+					continue
+				}
+				list(u)
+				if _, err := s.PermittedChannels(ctx, u, []string{virtual.ID}); err != nil {
+					t.Fatal(err)
+				}
+				s.virtualGuide.mu.RLock()
+				bounds := s.virtualGuide.ratingBounds
+				s.virtualGuide.mu.RUnlock()
+				if bounds != nil {
+					t.Fatalf("%s: the ratings of the channels' titles were read", name)
+				}
+			}
 			for name, u := range viewers {
 				got := list(u)
 				if iptv == "" || !got[iptv] {

@@ -1612,6 +1612,22 @@ func (pol Policy) needsProgramme(u *core.User) bool {
 	return u != nil && strings.TrimSpace(u.MaxContentRating) != "" || strings.TrimSpace(pol.MaxRating) != "" || len(pol.blockedGenres) > 0
 }
 
+// limitsRating reports an age limit. Only then is a channel's rating read.
+func (pol Policy) limitsRating(u *core.User) bool {
+	return u.MaxContentRating != "" || pol.MaxRating != ""
+}
+
+// ratingLimit tells whether a rating exceeds this viewer's age limits. It is nil
+// for a viewer without one.
+func (pol Policy) ratingLimit(u *core.User) func(string) bool {
+	if !pol.limitsRating(u) {
+		return nil
+	}
+	return func(rating string) bool {
+		return contentrating.EnforceExceeds(rating, u.MaxContentRating) || contentrating.EnforceExceeds(rating, pol.MaxRating)
+	}
+}
+
 // blocksGenre reports a programme whose guide names a blocked genre. Without
 // a programme, or without a genre, nothing is known to block.
 func (pol Policy) blocksGenre(p *Programme) bool {
@@ -1665,7 +1681,7 @@ func (s *Service) allowedCurrentProgramme(ctx context.Context, u *core.User, c C
 		return false
 	}
 	var rating string
-	if u.MaxContentRating != "" || pol.MaxRating != "" {
+	if pol.limitsRating(u) {
 		rating = s.channelContentRating(ctx, c, p)
 	}
 	return s.allowedProgrammeContent(ctx, u, c, p, pol, rating, lookup, strict)
@@ -1836,7 +1852,7 @@ func (s *Service) filterLineup(ctx context.Context, u *core.User, pol Policy, cs
 	// reads it. Never wait for a cold virtual schedule here; its build starts
 	// in the background and the channel is decided from durable state by
 	// unknownProgrammeHides and coldCheck.
-	current, cold, err := s.currentProgrammes(ctx, guided, now)
+	current, cold, err := s.currentProgrammes(ctx, guided, now, pol.ratingLimit(u))
 	if err != nil {
 		return nil, err
 	}
@@ -2010,7 +2026,7 @@ func (s *Service) PermittedChannels(ctx context.Context, u *core.User, ids []str
 	if u == nil || len(ids) == 0 {
 		return out, nil
 	}
-	ctx, _, err := s.withPolicy(core.WithCatalogViewer(ctx, u), u)
+	ctx, pol, err := s.withPolicy(core.WithCatalogViewer(ctx, u), u)
 	if err != nil {
 		return nil, err
 	}
@@ -2027,7 +2043,7 @@ func (s *Service) PermittedChannels(ctx context.Context, u *core.User, ids []str
 	if len(channels) == 0 {
 		return out, nil
 	}
-	programmes, cold, err := s.currentProgrammes(ctx, channels, s.o.Now())
+	programmes, cold, err := s.currentProgrammes(ctx, channels, s.o.Now(), pol.ratingLimit(u))
 	if err != nil {
 		return nil, err
 	}
@@ -2169,13 +2185,14 @@ func (s *Service) programmesAt(ctx context.Context, cs []Channel, at time.Time) 
 // currentProgrammes is programmesAt for lineup and permission checks: it
 // reads warm virtual snapshots and never waits for a cold one. A channel whose
 // schedule is still building has no current programme in the result; cold
-// maps it to its schedule rating bound, read from durable state.
-func (s *Service) currentProgrammes(ctx context.Context, cs []Channel, at time.Time) (map[int]Programme, map[string]string, error) {
+// maps it to its schedule rating bound, read from durable state for a viewer
+// with an age limit (exceeds). Everyone else's bound stays empty and unread.
+func (s *Service) currentProgrammes(ctx context.Context, cs []Channel, at time.Time, exceeds func(string) bool) (map[int]Programme, map[string]string, error) {
 	ctx, ready, err := s.withWarmVirtual(ctx, cs)
 	if err != nil {
 		return nil, nil, err
 	}
-	cold, err := s.coldScheduleBounds(ctx, cs, ready)
+	cold, err := s.coldScheduleBounds(ctx, cs, ready, exceeds)
 	if err != nil {
 		return nil, nil, err
 	}

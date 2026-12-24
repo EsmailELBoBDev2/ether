@@ -156,10 +156,10 @@ func (s *Service) homeAvailability(ctx context.Context, u *core.User) (appAvaila
 }
 
 // selectionPending reports whether the selection of this app and viewer is being made
-// again.
-func (s *Service) selectionPending(ctx context.Context, u *core.User) bool {
+// again, or is another than the one with revision already.
+func (s *Service) selectionPending(ctx context.Context, u *core.User, revision string) bool {
 	key := availabilityAudience(ctx, u)
-	if _, check, err := s.readAppAvailability(ctx, u, key); err != nil || check != nil {
+	if now, check, err := s.readAppAvailability(ctx, u, key); err != nil || check != nil || now.liveRowsRevision != revision {
 		return err == nil
 	}
 	cache := &s.appAvailability

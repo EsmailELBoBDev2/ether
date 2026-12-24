@@ -462,9 +462,14 @@ func TestLiveRowsArePendingOnceTheirProgrammeIsOver(t *testing.T) {
 			} else {
 				check("while the check waits", 0, true)
 			}
+			before := s.appAvailabilityFor(ctx, u).liveRowsRevision
 			close(unblock)
 			settle()
 			check("afterwards", 1, false)
+			// A reader who had the old shortlist asks after the check has ended.
+			if got := s.selectionPending(ctx, u, before); got != (later > 0) {
+				t.Errorf("title changed %t, %s later: the shortlist has changed since: %t", changed, later, got)
+			}
 		}
 	}
 }

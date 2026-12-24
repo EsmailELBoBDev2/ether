@@ -113,7 +113,7 @@ func (s *Service) HomeLiveRows(ctx context.Context, u *core.User, now, until tim
 			appendChannel(kind, a.channel, a.start)
 		}
 	}
-	if over && s.selectionPending(ctx, u) {
+	if over && s.selectionPending(ctx, u, snapshot.liveRowsRevision) {
 		core.ReportHomeWorkPending(ctx)
 	}
 	if wanted(core.LiveHomeForYou) && !snapshot.liveHistory && len(out[core.LiveHomeTrending].Channels) > 0 {

@@ -23,7 +23,7 @@ import (
 // which takes takes.
 type homeBuildFixture struct {
 	srv      *Server
-	mu       sync.Mutex // guards rev and fresh, which a running build reads at its end
+	mu       sync.Mutex // guards what a running build reads
 	rev      experience.HomeRevision
 	fresh    frontend.PageFreshness
 	takes    time.Duration
@@ -521,8 +521,11 @@ func (h *homeBuildFixture) slowHome(t *testing.T, limit time.Duration, note ...f
 		h.builds.Add(1)
 		mc := &model.MediaContainer{}
 		for i := 0; i < 10 && homeStep(ctx); i++ {
+			h.mu.Lock()
+			takes := h.takes
+			h.mu.Unlock()
 			select {
-			case <-time.After(h.takes):
+			case <-time.After(takes):
 			case <-ctx.Done():
 				return homeBuild{mc: mc}
 			}
@@ -597,7 +600,9 @@ func TestFirstRowsAreShownWhenTheBuildEnds(t *testing.T) {
 		if rows, _, _ := h.slowHome(t, 15*time.Second); rows != 4 {
 			t.Fatalf("first opening: %d rows", rows)
 		}
+		h.mu.Lock()
 		h.takes = time.Hour
+		h.mu.Unlock()
 		time.Sleep(homeBuildCeiling - time.Since(start) - time.Second)
 		rows, header, took := h.slowHome(t, 15*time.Second)
 		if rows != 4 || took > homePatience || header.Get("X-Ether-Home-Partial") == "" || h.builds.Load() != 2 {

@@ -54,7 +54,7 @@ func TestViewerLimitsApplyToRecordings(t *testing.T) {
 		t.Helper()
 		for more := true; more; {
 			var err error
-			if more, err = l.sync(ctx); err != nil && !strings.Contains(err.Error(), "JSON") {
+			if more, err = l.sync(ctx); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -204,45 +204,6 @@ func TestViewerLimitsApplyToRecordings(t *testing.T) {
 	project()
 	check("update")
 
-	// A recording whose own record is damaged stays hidden with its show. Those
-	// behind it get their genres.
-	for _, q := range []string{
-		`INSERT INTO livetv_dvr_projection(id,data,deleted) SELECT id,data,0 FROM livetv_dvr_recordings WHERE status='completed'`,
-		`UPDATE livetv_dvr_projection SET data='{' WHERE id='a-film' OR id='d-plain-0'`,
-	} {
-		if _, err := a.db.ExecContext(ctx, q); err != nil {
-			t.Fatal(err)
-		}
-	}
-	a.recordingGenres.settled.Store(false)
-	project()
-	hidden := a.recordingGenresUnknown(ctx, "")
-	if hidden.All || len(hidden.Tops) != 2 {
-		t.Fatalf("after the update %+v stay hidden", hidden)
-	}
-	show, _, err := l.items.GetByExternal(ctx, dvrLibraryPlugin, dvrTVKind, "rec-d-plain-0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	film, _, err := l.items.GetByExternal(ctx, dvrLibraryPlugin, dvrMoviesKind, "rec-b-film")
-	if err != nil {
-		t.Fatal(err)
-	}
-	child := apps[viewers[2].ID]
-	if code, _ := child("plex", "GET", "/library/metadata/"+show.Key.String(), ""); code != http.StatusNotFound {
-		t.Errorf("a recording of unknown genres: %d", code)
-	}
-	if code, _ := child("plex", "GET", "/library/metadata/"+film.Key.String(), ""); code != http.StatusOK {
-		t.Errorf("a recording behind a damaged one: %d", code)
-	}
-	if _, body := child("vela", "GET", fmt.Sprintf("/vela/v0/libraries/%d/items", tvLibrary(t, l)), ""); strings.Contains(body, "Calm Talk 0") || !strings.Contains(body, "Calm Talk 1") {
-		t.Errorf("shows after the update: %.300s", body)
-	}
-	if _, err := a.db.ExecContext(ctx, `DELETE FROM livetv_dvr_projection`); err != nil {
-		t.Fatal(err)
-	}
-	a.recordingGenresUnknown(ctx, "")
-
 	// The blocked recording goes, and with it what hid the rest of its show.
 	if _, err := a.db.ExecContext(ctx, `DELETE FROM livetv_dvr_recordings WHERE id='g-last'`); err != nil {
 		t.Fatal(err)
@@ -255,15 +216,47 @@ func TestViewerLimitsApplyToRecordings(t *testing.T) {
 	if code, _ := apps[viewers[2].ID]("plex", "GET", "/library/metadata/"+part.Key.String(), ""); code != http.StatusOK {
 		t.Errorf("the show stays hidden without its blocked recording: %d", code)
 	}
-}
 
-func tvLibrary(t *testing.T, l *dvrLibrary) core.LibraryID {
-	t.Helper()
-	lib, err := l.libs.ByPluginKind(t.Context(), dvrLibraryPlugin, dvrTVKind)
+	// A recording whose own record is damaged stays hidden with its show. Those
+	// behind it get their genres, also when the update queues them after the
+	// first pass.
+	exec := func(query string) {
+		t.Helper()
+		if _, err := a.db.ExecContext(ctx, query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`DELETE FROM schema_migrations WHERE component='livetv_dvr_recording_genres'`)
+	const queue = `INSERT INTO livetv_dvr_projection(id,data,deleted) SELECT id,data,0 FROM livetv_dvr_recordings WHERE status='completed'`
+	exec(queue + ` AND id IN ('a-film','d-plain-0')`)
+	exec(`UPDATE livetv_dvr_projection SET data='{'`)
+	a.recordingGenres.settled.Store(false)
+	l.changed()
+	for hidden := a.recordingGenres.announced.Load(); hidden == nil || !hidden.All; hidden = a.recordingGenres.announced.Load() {
+		time.Sleep(time.Millisecond)
+	}
+	exec(queue + ` ON CONFLICT(id) DO NOTHING`)
+	exec(`INSERT INTO schema_migrations(component,version) VALUES('livetv_dvr_recording_genres',1)`)
+	for hidden := a.recordingGenresUnknown(ctx, ""); hidden.All || len(hidden.Tops) != 2; hidden = a.recordingGenresUnknown(ctx, "") {
+		time.Sleep(time.Millisecond)
+	}
+	child := apps[viewers[2].ID]
+	for id, want := range map[string]int{"d-plain-0": http.StatusNotFound, "b-film": http.StatusOK} {
+		item, _, err := l.items.GetByExternal(ctx, dvrLibraryPlugin, map[bool]string{true: dvrMoviesKind, false: dvrTVKind}[id == "b-film"], "rec-"+id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if code, _ := child("plex", "GET", "/library/metadata/"+item.Key.String(), ""); code != want {
+			t.Errorf("%s next to a damaged recording: %d, want %d", id, code, want)
+		}
+	}
+	lib, err := l.libs.ByPluginKind(ctx, dvrLibraryPlugin, dvrTVKind)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return lib.ID
+	if _, body := child("vela", "GET", fmt.Sprintf("/vela/v0/libraries/%d/items", lib.ID), ""); strings.Contains(body, "Calm Talk 0") || !strings.Contains(body, "Calm Talk 1") {
+		t.Errorf("shows next to a damaged recording: %.300s", body)
+	}
 }
 
 // signInToApps signs a viewer in to each app and returns how to ask it.

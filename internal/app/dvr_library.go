@@ -137,6 +137,8 @@ type dvrLibrary struct {
 	// failed.
 	after  string
 	failed int
+	stuck  bool            // only what failed is left
+	named  map[string]bool // the failed recordings the log names
 }
 
 // recordingGenres follows the genres of the recordings made before the
@@ -313,7 +315,6 @@ func (l *dvrLibrary) changed() {
 	l.mu.Unlock()
 	accepted := l.a.background.Start(func(parent context.Context) {
 		parent = perftrace.WithOrigin(parent, "recordings library sync")
-		failed := false
 		for {
 			ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
 			more, err := l.sync(ctx)
@@ -321,12 +322,10 @@ func (l *dvrLibrary) changed() {
 			if err != nil && parent.Err() == nil {
 				l.a.log.Warn("recordings library sync failed", "error", err)
 			}
-			failed = failed || err != nil
 			if !more && !l.a.recordingGenres.settled.Load() {
-				// An update is still queueing the recordings it found, or one of
-				// them keeps failing.
+				// The update still queues recordings, or some keep failing.
 				wait := 2 * time.Second
-				if failed {
+				if l.stuck {
 					wait = 10 * time.Minute
 				}
 				select {
@@ -334,7 +333,7 @@ func (l *dvrLibrary) changed() {
 				case <-l.wake:
 				case <-time.After(wait):
 				}
-				more, failed = true, false
+				more = true
 			}
 			l.mu.Lock()
 			if parent.Err() != nil || !l.again && !more {
@@ -360,11 +359,14 @@ func (l *dvrLibrary) sync(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	var failed error
 	fail := func(change dvr.Projection, err error) {
 		l.failed++
-		if l.failed == 1 {
-			failed = fmt.Errorf("recording %s: %w", change.ID, err)
+		if !l.named[change.ID] && len(l.named) < dvr.ProjectionBatchSize {
+			if l.named == nil {
+				l.named = map[string]bool{}
+			}
+			l.named[change.ID] = true
+			l.a.log.Warn("recording left out of the library", "recording", change.ID, "error", err)
 		}
 	}
 	var projected []dvr.Projection
@@ -396,13 +398,21 @@ func (l *dvrLibrary) sync(ctx context.Context) (bool, error) {
 	}
 	if len(pending) == dvr.ProjectionBatchSize {
 		l.after = pending[len(pending)-1].ID
-		return true, failed
+		return true, nil
 	}
-	if l.failed > 1 {
-		l.a.log.Warn("recordings left out of the library", "count", l.failed)
+	failed := l.failed
+	l.after, l.failed, l.stuck = "", 0, false
+	if failed > 0 {
+		left, queueing, err := l.store.ProjectionLeft(ctx)
+		if err != nil {
+			return false, err
+		}
+		l.stuck = !queueing && left <= failed
+		if l.stuck && failed > dvr.ProjectionBatchSize {
+			l.a.log.Warn("too many recordings left out of the library: all are hidden from viewers with a blocked genre", "count", failed)
+		}
 	}
-	l.after, l.failed = "", 0
-	return false, errors.Join(failed, l.announceGenres(ctx))
+	return false, l.announceGenres(ctx)
 }
 
 // settleShows gives each show these recordings belong to one set of genres:

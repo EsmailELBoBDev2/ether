@@ -147,11 +147,16 @@ EXECUTE FUNCTION livetv_dvr_recording_correct();`+
 
 const recordingRequeue = "livetv_dvr_recording_genres"
 
+func (s *Store) requeued(ctx context.Context) (done bool, err error) {
+	err = s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE component=? AND version=1)`, recordingRequeue).Scan(&done)
+	return done, err
+}
+
 // GenresUnknown says which recordings are in the libraries without the genres
 // their own record has: every one while the update queues them, and then those
 // that still wait. More than most of them count as every one.
 func (s *Store) GenresUnknown(ctx context.Context, most int) (ids []string, all bool, err error) {
-	queued, err := store.Applied(ctx, s.db, recordingRequeue, 1)
+	queued, err := s.requeued(ctx)
 	if err != nil || !queued {
 		return nil, true, err
 	}
@@ -171,6 +176,17 @@ func (s *Store) GenresUnknown(ctx context.Context, most int) (ids []string, all 
 		return nil, true, err
 	}
 	return ids, false, nil
+}
+
+// ProjectionLeft counts the queued changes, and says whether the update still
+// queues recordings.
+func (s *Store) ProjectionLeft(ctx context.Context) (left int, queueing bool, err error) {
+	queued, err := s.requeued(ctx)
+	if err != nil {
+		return 0, true, err
+	}
+	err = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM livetv_dvr_projection`).Scan(&left)
+	return left, !queued, err
 }
 
 // requeueRecordings queues the next finished recordings, by ID, for the libraries.

@@ -679,7 +679,9 @@ func failWithPolicy(w http.ResponseWriter, policy any, viewer *frontend.Viewer, 
 		} else {
 			problemMessage(w, 503, "capacity", frontend.PlaybackCapacityCode, frontend.PlaybackUnavailableMessage(acceptLanguage))
 		}
-	case errors.Is(err, frontend.ErrNoSources), errors.Is(err, frontend.ErrSourceUnavailable), errors.Is(err, frontend.ErrSourceGone):
+	case errors.Is(err, frontend.ErrNoSources):
+		problemMessage(w, 502, "source", "playback_unavailable", frontend.NoCopyFoundMessage(acceptLanguage))
+	case errors.Is(err, frontend.ErrSourceUnavailable), errors.Is(err, frontend.ErrSourceGone):
 		problemMessage(w, 502, "source", "playback_unavailable", frontend.PlaybackUnavailableMessage(acceptLanguage))
 	case errors.Is(err, frontend.ErrBadPlaylist):
 		problem(w, 400, "request", "invalid_request")

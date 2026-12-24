@@ -3295,6 +3295,9 @@ func (m *Manager) SetVelaOpeningDecisionContext(ctx context.Context, id string, 
 			// pass a zero-value Decision beyond the kind.
 			s.decisionVideoCopy, s.decisionAudioCopy = hasVideo, true
 			s.transcodeNodeID = ""
+			if d.AudioStream > 0 {
+				s.directAudio = &d.AudioStream // the newest word on it
+			}
 		}
 		if d.Kind == core.DecisionRemux || d.Kind == core.DecisionTranscode {
 			s.requiresRemux = false

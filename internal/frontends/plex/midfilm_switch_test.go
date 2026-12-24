@@ -15,6 +15,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/playback"
 	"github.com/braedonsaunders/ether/internal/resolver"
 )
@@ -46,15 +47,30 @@ func (breakingEngine) Open(_ context.Context, id string, _ []byte) (core.MediaSo
 // position or a track.
 func TestPlexGoesOnAtPictureInSameLanguageAfterCopyBreaks(t *testing.T) {
 	french, english := []string{"fra", "eng"}, []string{"eng", "fra"}
-	t.Run("picked French", func(t *testing.T) { goesOnInLanguage(t, "fra", false, french, english, 2) })
-	t.Run("picked French by hand, app decides", func(t *testing.T) { goesOnInLanguage(t, "fra", true, english, english, 2) })
-	// Nothing is picked: the viewer's own language is, over the file's first track.
-	t.Run("viewer's own English", func(t *testing.T) { goesOnInLanguage(t, "", true, french, french, 2) })
+	for _, c := range []struct {
+		name        string
+		picked      string
+		mde         bool // the app decides by itself whether it plays the file
+		first, then []string
+		during      string // picked while the first copy plays
+		want        int
+	}{
+		{"picked French", "fra", false, french, english, "", 2},
+		{"picked French by hand, app decides", "fra", true, english, english, "", 2},
+		// Nothing is picked: the viewer's own language is, over the file's first track.
+		{"viewer's own English", "", true, french, french, "", 2},
+		{"changed to English while it plays", "fra", true, english, english, "eng", 1},
+		{"changed to French while it plays", "", true, french, french, "fra", 1},
+		{"back to automatic while it plays", "fra", true, english, english, "automatic", 1},
+		{"picked in another version while it plays", "", true, french, french, "other version", 2},
+	} {
+		t.Run(c.name, func(t *testing.T) { goesOnInLanguage(t, c.picked, c.mde, c.first, c.then, c.during, c.want) })
+	}
 }
 
 // goesOnInLanguage plays a copy whose tracks are first and goes on in one whose
-// tracks are second. mde: the app decides by itself whether it plays the file.
-func goesOnInLanguage(t *testing.T, picked string, mde bool, firstCopy, secondCopy []string, want int) {
+// tracks are second.
+func goesOnInLanguage(t *testing.T, picked string, mde bool, firstCopy, secondCopy []string, during string, want int) {
 	cfg := config.Defaults(t.TempDir())
 	cfg.Quality.Default, cfg.Quality.DefaultAway, cfg.Quality.Rules = "test", "", nil
 	cfg.Quality.Profiles = []core.QualityProfile{{Name: "test", MaxHeight: 1080}}
@@ -175,6 +191,22 @@ func goesOnInLanguage(t *testing.T, picked string, mde bool, firstCopy, secondCo
 	}
 	if code, body, _ := request(http.MethodGet, fmt.Sprintf("/:/timeline?ratingKey=%s&key=%s&state=playing&time=%d&duration=%d", fightClub.Key, url.QueryEscape(path), picture.Milliseconds(), duration.Milliseconds())); code != http.StatusOK {
 		t.Fatalf("timeline HTTP %d %s", code, body)
+	}
+	switch during {
+	case "":
+	case "other version":
+		f.srv.noteDirectAudio(&Request{User: &ownerUser, ClientID: "tv"}, fightClub.Key, &frontend.StreamBinding{
+			Key: fightClub.Key, Info: core.StreamInfo{Index: 1, Type: "audio", Codec: "eac3", Channels: 6, Language: "deu"}})
+	default:
+		id := int64(-1)
+		for _, stream := range file.Streams {
+			if stream.Language == during {
+				id = stream.ID
+			}
+		}
+		if code, body, _ := request(http.MethodPut, fmt.Sprintf("/library/parts/%d?audioStreamID=%d", file.ID, id)); code != http.StatusOK {
+			t.Fatalf("pick HTTP %d %s", code, body)
+		}
 	}
 	if _, body, err := request(http.MethodGet, file.Key, "Range", "bytes=100000-"); err == nil || len(body) < midfilmBytes*4/10 {
 		t.Fatalf("the copy did not break: %s: %d bytes, %v\n%s", file.Key, len(body), err, body[:min(len(body), 600)])

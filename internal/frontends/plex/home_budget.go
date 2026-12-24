@@ -2,7 +2,9 @@ package plex
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"net/http"
 	"runtime/debug"
 	"time"
 
@@ -63,13 +65,13 @@ func readPaintedHomeHub(ctx context.Context, pr *Request, paint func(context.Con
 		pr.versionErr = previous
 		if v := recover(); v != nil {
 			slog.ErrorContext(ctx, "Plex Home row panicked", "panic", v, "stack", string(debug.Stack()))
-			responseexpiry.Note(ctx, time.Unix(1, 0))
+			homeRowLeftOut(ctx, 0)
 			row = model.Hub{}
 		}
 	}()
 	row = paint(ctx)
 	if pr.versionErr != nil {
-		responseexpiry.Note(ctx, time.Unix(1, 0))
+		homeRowLeftOut(ctx, 0)
 		return model.Hub{}
 	}
 	return row
@@ -100,6 +102,7 @@ func (s *Server) paintHomePages(ctx context.Context, pr *Request, pages []hubRen
 	if len(refs) > 0 {
 		// One read supplies the IDs for every painted card.
 		ids, err := s.variantIDsFor(ctx, refs)
+		failures := 0 // in a row: a database that is gone is not asked for every row
 		for i := range rows {
 			slots := &slotsByRow[i]
 			if rows[i].HubIdentifier == "" || len(slots.refs) == 0 {
@@ -108,13 +111,18 @@ func (s *Server) paintHomePages(ctx context.Context, pr *Request, pages []hubRen
 			ids := ids
 			if err != nil {
 				// What broke the read for all rows may concern only one.
-				var rowErr error
-				if ids, rowErr = s.variantIDsFor(ctx, slots.refs); rowErr != nil {
+				rowErr := err
+				if failures < 2 {
+					ids, rowErr = s.variantIDsFor(ctx, slots.refs)
+				}
+				if rowErr != nil {
+					failures++
 					s.log.Warn("Plex Home row left out", "row", rows[i].HubIdentifier, "err", rowErr)
-					responseexpiry.Note(ctx, time.Unix(1, 0))
+					homeRowLeftOut(ctx, 0)
 					rows[i] = model.Hub{}
 					continue
 				}
+				failures = 0
 			}
 			for _, finish := range slots.finish {
 				finish(ctx, ids)
@@ -123,4 +131,32 @@ func (s *Server) paintHomePages(ctx context.Context, pr *Request, pages []hubRen
 	}
 
 	return rows
+}
+
+// homeRowUnread reports an error that only says a row could not be read. Any
+// other is about what the viewer may see, or a library that is gone, and stops
+// the page.
+func homeRowUnread(err error) bool {
+	return pluginShelfErrorStatus(err) == http.StatusServiceUnavailable && !errors.Is(err, frontend.ErrPolicyUnconfirmed)
+}
+
+// pluginPageError is what a failed read of a plugin library's rows means for a
+// page of this library that has rows of its own.
+func pluginPageError(ctx context.Context, err error, rows int) error {
+	if err == nil || ctx.Err() != nil || rows == 0 || !homeRowUnread(err) {
+		return err
+	}
+	homeRowLeftOut(ctx, 0)
+	return nil
+}
+
+// homeRowLeftOut marks a screen that lacks a row. Nobody keeps it, or only the
+// server and for so long. A refresh behind a stored screen never takes its place.
+func homeRowLeftOut(ctx context.Context, keep time.Duration) {
+	frontend.ReportHomeWorkPending(ctx)
+	until := time.Unix(1, 0)
+	if keep > 0 && ctx.Value(homeRefreshKey{}) == nil {
+		until = time.Now().Add(keep)
+	}
+	responseexpiry.Note(ctx, until)
 }

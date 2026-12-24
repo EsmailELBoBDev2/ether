@@ -4,19 +4,18 @@ import (
 	"net/http"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
-	"github.com/braedonsaunders/ether/internal/frontend/kit/responseexpiry"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/rowtext"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
 	"github.com/go-chi/chi/v5"
 )
 
 // liveHomeRows are the Live now rows of Home. Those that cannot be read now are
-// left out, and the screen is built again soon.
-func (s *Server) liveHomeRows(r *http.Request, limit int) []model.Hub {
+// left out, and the screen is built again soon. Any other error stops the page.
+func (s *Server) liveHomeRows(r *http.Request, limit int) ([]model.Hub, error) {
 	var out []model.Hub
 	pr := FromContext(r.Context())
 	if !s.liveTVEnabled() {
-		return nil
+		return nil, nil
 	}
 	if source, ok := s.svc().liveTV.(frontend.LiveHomeShelves); ok {
 		var kinds []string
@@ -30,9 +29,12 @@ func (s *Server) liveHomeRows(r *http.Request, limit int) []model.Hub {
 		if len(kinds) > 0 {
 			rows, err = source.LiveHomeShelves(r.Context(), pr.User, s.now(), min(max(limit, 1), 24), kinds...)
 		}
+		if err != nil && !homeRowUnread(err) {
+			return nil, err
+		}
 		if err != nil {
 			s.log.Warn("Live TV Home rows", "err", err)
-			responseexpiry.Note(r.Context(), s.now().Add(homeFailedRowRetry))
+			homeRowLeftOut(r.Context(), homeFailedRowRetry)
 		}
 		for _, kind := range kinds {
 			row := rows[kind]
@@ -48,7 +50,7 @@ func (s *Server) liveHomeRows(r *http.Request, limit int) []model.Hub {
 	if legacy, _ := s.liveTVHubProjection(r); legacy != nil {
 		out = append(out, *legacy)
 	}
-	return out
+	return out, nil
 }
 
 func (s *Server) liveHomeRowEnabled(r *http.Request, id string) bool {

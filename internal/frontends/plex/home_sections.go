@@ -381,10 +381,7 @@ func (s *Server) buildSectionHubs(r *http.Request, sec Section, promotedOnly boo
 		}); hub.Size > 0 {
 			hubs = append(hubs, hub)
 		}
-		err := plan.err
-		if len(hubs) > 0 {
-			err = nil // only an empty page is an error
-		}
+		err := pluginPageError(ctx, plan.err, len(hubs))
 		if err == nil {
 			err = ctx.Err()
 		}
@@ -939,7 +936,10 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 	var live []model.Hub
 	if !shelves &&
 		slices.ContainsFunc(allowedSecs, func(sec Section) bool { return sec.ID == firstSec }) {
-		live = s.liveHomeRows(r.WithContext(ctx), count)
+		var err error
+		if live, err = s.liveHomeRows(r.WithContext(ctx), count); err != nil {
+			return homeBuild{mc: hubContainer(), err: err}
+		}
 		if candidateSelection != nil {
 			live = slices.DeleteFunc(live, func(row model.Hub) bool { return !candidateSelection[row.HubIdentifier] })
 		}
@@ -1459,11 +1459,11 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 		}
 		pluginErr := pluginErr
 		skipCache := pluginErr != nil || pluginUncacheable
-		if multiSection || pluginErr != nil && ctx.Err() == nil && len(mc.Hub) > 0 {
-			// The plugin read already logged its failure. Serve the other rows
-			// and let the next request rebuild the missing ones.
+		if multiSection {
+			// The plugin read already logged its failure. Serve the other libraries
+			// and let the next request rebuild the missing rows.
 			pluginErr = nil
-		} else if pluginErr == nil && len(allowedSecs) == 1 && isPluginKindSection(allowedSecs[0]) {
+		} else if pluginErr = pluginPageError(ctx, pluginErr, len(mc.Hub)); pluginErr == nil && len(allowedSecs) == 1 && isPluginKindSection(allowedSecs[0]) {
 			pluginErr = ctx.Err()
 		}
 		return homeBuild{mc: mc, served: served, section: buildSec, outcome: outcome, err: pluginErr, skipCache: skipCache}

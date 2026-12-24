@@ -138,6 +138,7 @@ type Service struct {
 	probeCache            map[string]liveProbeEntry
 	probeWait             map[string]*liveProbeFlight
 	healthMu              sync.RWMutex
+	began                 time.Time         // of the process, by the service's clock
 	goneChannels          map[string]string // channel ID to inputsSignature
 	healthRev             atomic.Uint64
 	nextHealthExpiry      atomic.Int64 // earliest future UnixNano cooldown/failure expiry, 0 if none
@@ -242,6 +243,7 @@ func New(o Options) (*Service, error) {
 		kinds = NewKindRegistry()
 	}
 	s := &Service{
+		began:          o.Now(),
 		tapRedirects:   lru.New(lru.Options[string, tapRedirect]{MaxEntries: 512}),
 		watchSearch:    watchChannelSearchCache{results: lru.New(lru.Options[watchChannelSearchKey, []string]{MaxEntries: 2048})},
 		breakObserved:  make(chan breakObservation, 64),

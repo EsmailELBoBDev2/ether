@@ -1276,9 +1276,12 @@ const (
 	// While an update copies the guide into its new form, the copy and a refresh
 	// take SQLite's one writer from each other. A refresh that is due waits, and
 	// looks again after guideCopyRetry, while most channels have guideCopyLeft of
-	// guide left.
+	// guide left. It does so for guideCopyWait after a start: a copy can also stand,
+	// for want of room on the disk. A source that is read only while somebody uses
+	// it doesn't wait.
 	guideCopyLeft  = 24 * time.Hour
 	guideCopyRetry = 10 * time.Minute
+	guideCopyWait  = 24 * time.Hour
 )
 
 // refreshGuideKeys is the guide channels enabled IPTV channels follow
@@ -1428,8 +1431,8 @@ func (s *Service) planRefreshWith(ctx context.Context, srcs []Source, progEnds m
 	if err != nil {
 		return err
 	}
-	copying := !form.lean && store.DialectOf(s.o.DB) == store.SQLite
 	now := s.o.Now()
+	copying := !form.lean && store.DialectOf(s.o.DB) == store.SQLite && now.Before(s.began.Add(guideCopyWait))
 	for i := range srcs {
 		srcs[i].NextRefresh = nil
 		if od := s.onDemandInterval(srcs[i]); od > 0 {

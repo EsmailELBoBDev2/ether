@@ -793,7 +793,7 @@ func TestDueRefreshWaitsForTheCopy(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Hour)
 	var later atomic.Int64
 	s := testService(t, Options{DB: db, Now: func() time.Time { return now.Add(time.Duration(later.Load())) }})
-	m3u, xml := bigGuide(now, 3, 60, func(int, int) string { return "TV-G" }) // 30 hours
+	m3u, xml := bigGuide(now, 3, 3*48, func(int, int) string { return "TV-G" }) // three days
 	if _, err := s.ImportSource(t.Context(), Source{ID: "big", Name: "big", Playlist: m3u, Guide: xml}); err != nil {
 		t.Fatal(err)
 	}
@@ -809,10 +809,20 @@ func TestDueRefreshWaitsForTheCopy(t *testing.T) {
 	if !waits() {
 		t.Error("a refresh runs beside the copy with a day of guide left")
 	}
-	later.Store(int64(8 * time.Hour))
+	later.Store(int64(guideCopyWait))
+	if waits() {
+		t.Error("a refresh waits for a copy that has stood for a day")
+	}
+	s.began = now.Add(guideCopyWait) // started again
+	if !waits() {
+		t.Error("a refresh runs beside the copy after another start")
+	}
+	later.Store(int64(49 * time.Hour))
+	s.began = s.o.Now()
 	if waits() {
 		t.Error("a refresh waits with less than a day of guide left")
 	}
+	s.began = now
 	later.Store(int64(2 * time.Hour))
 	if err := store.Migrate(context.Background(), db); err != nil {
 		t.Fatal(err)

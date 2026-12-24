@@ -431,13 +431,15 @@ type Catalog struct {
 	titleUnionRanks  *lru.Cache[titleUnionWindowKey, []titleUnionRow]
 	titleUnionGates  *lru.Cache[titleUnionCountKey, titleUnionGate]
 	browseBoundary   browseBoundaryMemo
-	airedCache       *lru.Cache[airedCacheKey, airedShowSnapshot]
-	browseShuffles   map[string]browseShuffle
-	episodeWalks     *lru.Cache[episodeWalkKey, episodeWalkCursor] // guarded by cacheMu
-	titlePageWalks   *lru.Cache[titlePageScope, []titlePageCursor] // guarded by cacheMu
-	grandCache       map[core.RatingKey]cachedBrowse
-	facetCache       map[string]cachedFacet
-	statsCache       cachedStats
+	showEpisodes     *lru.Cache[core.RatingKey, *showEpisodes]
+	// showVersionsAbsent is when the database was last found without versions.
+	showVersionsAbsent time.Time
+	browseShuffles     map[string]browseShuffle
+	episodeWalks       *lru.Cache[episodeWalkKey, episodeWalkCursor] // guarded by cacheMu
+	titlePageWalks     *lru.Cache[titlePageScope, []titlePageCursor] // guarded by cacheMu
+	grandCache         map[core.RatingKey]cachedBrowse
+	facetCache         map[string]cachedFacet
+	statsCache         cachedStats
 
 	personMu       sync.Mutex
 	personHydrated map[int64]time.Time
@@ -738,7 +740,7 @@ func New(db *sql.DB, client TMDB, cfg config.Catalog, log *slog.Logger, opts ...
 		staleAfter: stale, listTTL: 15 * time.Minute, yearGap: 100 * time.Millisecond, yearAhead: make(chan core.RatingKey, 256),
 		genres: map[string]map[int]string{}, listCache: map[string]listEntry{},
 		titleCache: map[core.RatingKey]cachedStoredTitle{}, countCache: map[string]cachedCount{},
-		browseCache: newBrowseCache(), airedCache: newAiredCache(), grandCache: map[core.RatingKey]cachedBrowse{}, facetCache: map[string]cachedFacet{},
+		browseCache: newBrowseCache(), showEpisodes: newShowEpisodesCache(), grandCache: map[core.RatingKey]cachedBrowse{}, facetCache: map[string]cachedFacet{},
 		episodeWalks:   lru.New(lru.Options[episodeWalkKey, episodeWalkCursor]{MaxEntries: 512}),
 		titlePageWalks: lru.New(lru.Options[titlePageScope, []titlePageCursor]{MaxEntries: 64}),
 		personHydrated: map[int64]time.Time{}, listMirrored: map[string]time.Time{}}

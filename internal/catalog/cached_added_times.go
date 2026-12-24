@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -183,7 +185,29 @@ func applyAirAddedTimes(ctx context.Context, db *sql.DB, items []core.Title, now
 
 func (c *Catalog) applyAirAddedTimes(ctx context.Context, items []core.Title, now time.Time, generation ...uint64) error {
 	return projectAirAddedTimes(items, now, func(keys []core.RatingKey) (map[core.RatingKey]time.Time, error) {
-		return readAirAddedTimes(ctx, c.metadataReader(ctx), c.airAddedProjection(), keys, now, generation...)
+		var shows []core.RatingKey
+		for _, key := range keys {
+			if key.Kind() == core.KindShow {
+				shows = append(shows, key)
+			}
+		}
+		facts, err := c.showEpisodeFacts(ctx, now, shows)
+		if err != nil {
+			return nil, err
+		}
+		aired := make(map[core.RatingKey]time.Time, len(shows))
+		for show, e := range facts {
+			if e.latest != 0 {
+				aired[show] = time.Unix(e.latest, 0).UTC()
+			}
+		}
+		rest := slices.DeleteFunc(slices.Clone(keys), func(key core.RatingKey) bool { _, ok := aired[key]; return ok })
+		times, err := readAirAddedTimes(ctx, c.metadataReader(ctx), c.airAddedProjection(), rest, now, generation...)
+		if err != nil {
+			return nil, err
+		}
+		maps.Copy(aired, times)
+		return aired, nil
 	})
 }
 

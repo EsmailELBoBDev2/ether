@@ -514,9 +514,11 @@ export default function Me() {
       : t("You're invited")
     : settingUp
       ? t("Choose your password")
-      : signedIn || tvFlow
+      : tvFlow
         ? t("Approve a TV")
-        : t("Sign in to Ether");
+        : signedIn
+          ? t("Your account")
+          : t("Sign in to Ether");
   const subheading = inviting
     ? inviteUnavailable
       ? ""

@@ -335,6 +335,14 @@ it("keeps Approve a TV when a TV code is in the link", async () => {
   }
 });
 
+it("calls a signed-in viewer page Your account, not Approve a TV", async () => {
+  sessionStorage.setItem("ether.viewerPortal", "viewer-grant");
+  vi.stubGlobal("fetch", portalFetch());
+  render(<Me />);
+  expect(await screen.findByRole("heading", { name: "Your account" })).toBeInTheDocument();
+  expect(screen.queryByRole("heading", { name: "Approve a TV" })).not.toBeInTheDocument();
+});
+
 it("waits for Ether to start instead of saying there is no sign-in method", async () => {
   let ready = false;
   vi.stubGlobal(

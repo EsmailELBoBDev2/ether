@@ -21,7 +21,7 @@ export const entries: Record<string, Explain> = {
   announcement: {
     label: "Announcement",
     summary: "A short note at the top of the home screen in Vela and Jellyfin Web.",
-    tier: "more",
+    tier: "essential",
     aliases: ["banner", "home banner", "message", "notice", "news", "motd"],
     config: "server.announcement",
     what: "One line of text, up to 280 characters, shown to every viewer above the rows on the home screen of Vela and of the Jellyfin Web app Ether serves.",

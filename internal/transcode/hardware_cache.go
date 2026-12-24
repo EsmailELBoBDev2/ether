@@ -312,7 +312,9 @@ func hardwareLibraryIdentity(ffmpeg string) ([]string, error) {
 					continue
 				}
 				if err != nil {
-					return nil, err
+					// One file that cannot be read is a fact like any other.
+					entries = append(entries, err.Error())
+					continue
 				}
 				target, _ := filepath.EvalSymlinks(path)
 				entries = append(entries, fmt.Sprintf("%s:%s:%d:%d", path, target, st.Size(), st.ModTime().UnixNano()))

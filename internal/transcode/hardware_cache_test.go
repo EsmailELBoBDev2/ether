@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -914,5 +915,47 @@ func TestHardwareDetectionRunsAgainAfterItsOwnChange(t *testing.T) {
 				t.Fatalf("detection ended with %s, counted %v", hw, m.HardwareCapabilityKey() != "")
 			}
 		})
+	}
+}
+
+// A graphics library that cannot be read is named, and the others still count.
+func TestUnreadableLibraryKeepsTheFingerprint(t *testing.T) {
+	dir := t.TempDir()
+	loop := filepath.Join(dir, "libavcodec.so.61")
+	if err := os.Symlink(loop, loop); err != nil {
+		t.Skip("no symbolic links here")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "libavutil.so.59"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := hardwareLibraryIdentity(filepath.Join(dir, "ffmpeg"))
+	if err != nil || len(got) != 2 {
+		t.Fatalf("libraries %q, %v", got, err)
+	}
+}
+
+// Without a fingerprint nothing is stored and 4K stays unchecked, so the log
+// says why at the ordinary level.
+func TestMissingFingerprintIsLogged(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"ffmpeg", "ffprobe"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var logged lockedBuffer
+	m, err := New(config.Transcode{TempDir: filepath.Join(dir, "tmp")}, slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelWarn})),
+		WithRunner(newFakeRunner()), withFinder(finder{goos: "darwin", exeDir: dir, isExec: isExecutable}), WithDeferredDetection(),
+		WithHardwareCapabilityCache(CapabilityCachePath(dir, "hardware.json")), func(o *options) {
+			o.hardwareIdentity = func() ([]string, error) { return nil, errors.New("no display adapter list") }
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	m.StartHardwareDetection()
+	awaitHardwareDetection(t, m)
+	if m.HWAccel().Name != AccelVideoToolbox || !strings.Contains(logged.String(), "no display adapter list") {
+		t.Fatalf("%s, logged %q", m.HWAccel().Name, logged.String())
 	}
 }

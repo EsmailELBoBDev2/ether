@@ -459,7 +459,7 @@ func (m *Manager) runHWDetect(w *hwDetectWorker) {
 				if tools, err := m.pendingHardware(f, cfg); err == nil {
 					keys, err = m.hardwareInputIdentity(ctx, cfg, tools)
 					if err != nil && ctx.Err() == nil {
-						m.log.Debug("graphics capability identity unavailable", "err", err)
+						m.log.Warn("the graphics card, driver and tools could not be identified, so the graphics are detected at every start and 4K channels stay unchecked", "err", err)
 					}
 				}
 			}

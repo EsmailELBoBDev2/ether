@@ -46,7 +46,8 @@ func hardwareHostIdentity() ([]string, error) {
 				continue
 			}
 			if err != nil {
-				return nil, err
+				facts = append(facts, err.Error())
+				continue
 			}
 			dev, err := os.OpenFile(path, os.O_RDWR|syscall.O_NONBLOCK, 0)
 			if err == nil {

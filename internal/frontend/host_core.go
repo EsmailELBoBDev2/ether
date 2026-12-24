@@ -153,6 +153,7 @@ var (
 	ErrNotCached              = core.ErrNotCached
 	ErrPolicyUnconfirmed      = core.ErrPolicyUnconfirmed
 	ErrPrepareSlow            = core.ErrPrepareSlow
+	ErrPlaybackSourceTimeout  = core.ErrPlaybackSourceTimeout
 	ErrPreparing              = core.ErrPreparing
 	ErrImageGrantSigning      = errors.New("could not sign artwork")
 	ErrVersionUnavailable     = core.ErrVersionUnavailable

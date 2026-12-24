@@ -81,6 +81,18 @@ type localStartupDeadline struct {
 	parent   context.Context
 	deadline time.Time
 	initial  time.Duration
+	busy     func() time.Time
+}
+
+// end is when the deadline passes, not counting disk waits after now.
+func (d localStartupDeadline) end(waited time.Duration) time.Time {
+	end := d.deadline.Add(waited - d.initial)
+	if d.busy != nil {
+		if busy := d.busy(); busy.After(end) {
+			return busy
+		}
+	}
+	return end
 }
 
 func (w *localStartup) snapshot() (time.Duration, bool) {
@@ -99,7 +111,7 @@ func (w *localStartup) elapsedLocked() time.Duration {
 
 func (d localStartupDeadline) Deadline() (time.Time, bool) {
 	waited, _ := d.wait.snapshot()
-	end := d.deadline.Add(waited - d.initial)
+	end := d.end(waited)
 	if parent, ok := d.parent.Deadline(); ok && parent.Before(end) {
 		end = parent
 	}
@@ -109,6 +121,12 @@ func (d localStartupDeadline) Deadline() (time.Time, bool) {
 // WithLocalStartupTimeout is a startup deadline that counts time outside
 // local disk I/O. Use ordinary deadlines for provider-specific operations.
 func WithLocalStartupTimeout(parent context.Context, budget time.Duration, cause error) (context.Context, context.CancelFunc) {
+	return WithLocalStartupTimeoutUnless(parent, budget, cause, nil)
+}
+
+// WithLocalStartupTimeoutUnless is WithLocalStartupTimeout that never passes
+// before the time busy returns, for work that still gets somewhere.
+func WithLocalStartupTimeoutUnless(parent context.Context, budget time.Duration, cause error, busy func() time.Time) (context.Context, context.CancelFunc) {
 	if cause == nil {
 		cause = context.DeadlineExceeded
 	}
@@ -118,7 +136,7 @@ func WithLocalStartupTimeout(parent context.Context, budget time.Duration, cause
 	}
 	ctx, cancel := newLimitContext(parent)
 	initial, _ := wait.snapshot()
-	deadline := localStartupDeadline{Context: ctx, parent: parent, wait: wait, deadline: time.Now().Add(budget), initial: initial}
+	deadline := localStartupDeadline{Context: ctx, parent: parent, wait: wait, deadline: time.Now().Add(budget), initial: initial, busy: busy}
 	go func() {
 		timer := time.NewTimer(budget)
 		timer.Stop()
@@ -128,7 +146,7 @@ func WithLocalStartupTimeout(parent context.Context, budget time.Duration, cause
 			changed := wait.changed
 			var expiry <-chan time.Time
 			if wait.active == 0 {
-				remaining := time.Until(deadline.deadline.Add(wait.waited - initial))
+				remaining := time.Until(deadline.end(wait.waited))
 				if remaining <= 0 {
 					cancel(limitReached{cause})
 					wait.mu.Unlock()

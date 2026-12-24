@@ -743,7 +743,10 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 		cooldown.Add(err)
 		openFailuresSettled = openFailuresSettled && settledCooldownCandidate(err)
 	}
-	for attempt := 0; (m.attemptAllowed(attempt) || res == nil && preparedFallback != nil) && ctx.Err() == nil && !audioSearch.Exhausted(); attempt++ {
+	// besideLead is what was found beside a slow lead, for the next attempt.
+	var besideLead *initialRaceOutcome
+	defer func() { m.dropRace(besideLead) }()
+	for attempt := 0; (m.attemptAllowed(attempt) || besideLead != nil || res == nil && preparedFallback != nil) && ctx.Err() == nil && !audioSearch.Exhausted(); attempt++ {
 		resetPlexHeaderProbe(ctx)
 		if slowPrepared && (capFallbackAttempted || !m.attemptAllowed(attempt)) {
 			slowPrepared, capFallbackAttempted = false, false
@@ -783,16 +786,25 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 		}
 		// Keep unknown-language slot opens on the sequential probe budget.
 		openTogether := !uncheckedLead || !playDownloadsUsedUp(ctx)
-		if openTogether && audioSearch.Remaining() < 0 && res == nil && attempt > 0 && s.offlineOriginal == nil && !s.exact && (s.prefer == "" || isSlot) && m.deps.FetchNZB != nil &&
-			s.caps.BroadcastReadyRelease == "" && !s.isKind() && fallbackGen == nil && (len(alternates) >= 2 || len(verifiedAlternates) > 0 && len(alternates) > 0) &&
-			(slotLanguage == "" || !slices.ContainsFunc(alternates, untaggedSlotCandidate)) {
+		mayRace := func(alternates []core.Release) bool {
+			return audioSearch.Remaining() < 0 && s.offlineOriginal == nil && !s.exact && (s.prefer == "" || isSlot) && m.deps.FetchNZB != nil &&
+				s.caps.BroadcastReadyRelease == "" && !s.isKind() && fallbackGen == nil &&
+				(slotLanguage == "" || !slices.ContainsFunc(alternates, untaggedSlotCandidate))
+		}
+		if besideLead != nil || openTogether && res == nil && attempt > 0 && mayRace(alternates) &&
+			(len(alternates) >= 2 || len(verifiedAlternates) > 0 && len(alternates) > 0) {
 			maxBudget := 0
 			if m.opts.MaxAttempts > 0 {
 				maxBudget = m.opts.MaxAttempts - attempt
 			}
-			finishRace := m.velaSelectionStage(ctx, s, "alternate_open")
-			out := m.raceInitialAlternates(alternateCtx, s, profile, tried, audioRejected, alternates, fallback, failoverRaceWidth, maxBudget)
-			finishRace()
+			var out initialRaceOutcome
+			if besideLead != nil {
+				out, besideLead = *besideLead, nil
+			} else {
+				finishRace := m.velaSelectionStage(ctx, s, "alternate_open")
+				out = m.raceInitialAlternates(alternateCtx, s, profile, tried, audioRejected, alternates, fallback, failoverRaceWidth, maxBudget)
+				finishRace()
+			}
 			tried = append(tried, out.failed...)
 			if out.cooldown != nil {
 				cooldown.Add(out.cooldown)
@@ -1106,16 +1118,43 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 			rt.tryingPreferred(res.PreferenceUsed)
 		}
 		finishOpen := m.velaSelectionStage(ctx, s, "open_and_probe")
-		attemptOpenCtx := openCtx
+		var alone context.Context
 		cancelOpen := func() {}
 		if auto && !pinned && !fromResume && s.offlineOriginal == nil && boundedStartup(ctx, s.caps) && res.UnverifiedPlaybackFallback && !res.HealthVerified {
 			uncheckedLead = true
 			if m.attemptAllowed(attempt + 1) {
-				attemptOpenCtx, cancelOpen = m.unverifiedLeadContext(attemptOpenCtx, s, res, tried, audioRejected, videoCopyAlternates, verifiedAlternates, capFallbackAttempted, wanted, fallbackLanguage, original)
+				alone, cancelOpen = m.unverifiedLeadContext(openCtx, s, res, tried, audioRejected, videoCopyAlternates, verifiedAlternates, capFallbackAttempted, wanted, fallbackLanguage, original)
 			}
 		}
-		g, err := m.openInitialGeneration(attemptOpenCtx, s, res, fallback, cached)
-		leadInterrupted := attemptOpenCtx.Err() != nil && ctx.Err() == nil
+		var beside func(context.Context) initialRaceOutcome
+		next := withoutTried(res.Alternates, append(slices.Clone(tried), res.Release.ID))
+		if len(next) > 0 && !strictPin && mayRace(next) && m.attemptAllowed(attempt+1) {
+			next = orderInitialAlternates(s, next, videoCopyAlternates, verifiedAlternates, auto)
+			if s.caps.Protocol == "plex" {
+				next = m.plexAudioAlternates(ctx, audioSearch, next)
+			}
+			leadTried, verified, videoCopy := append(slices.Clone(tried), res.Release.ID), verifiedAlternates, videoCopyAlternates
+			beside = func(ctx context.Context) initialRaceOutcome {
+				ctx = context.WithValue(ctx, verifiedAlternatesKey{}, verified)
+				if videoCopy != nil {
+					ctx = context.WithValue(ctx, initialVideoCopyKey{}, videoCopy)
+				}
+				return m.raceInitialAlternates(ctx, s, profile, leadTried, audioRejected, next, fallback, 1, 0)
+			}
+		}
+		var g *generation
+		var err error
+		leadInterrupted := false
+		if beside != nil || len(next) == 0 || s.exact || strictPin {
+			g, besideLead, leadInterrupted, err = m.openLead(openCtx, s, res, fallback, cached, alone, beside)
+		} else {
+			leadCtx := openCtx
+			if alone != nil {
+				leadCtx = alone
+			}
+			g, err = m.openInitialGeneration(leadCtx, s, res, fallback, cached)
+			leadInterrupted = leadCtx.Err() != nil && ctx.Err() == nil
+		}
 		cancelOpen()
 		finishOpen()
 		if transientDatabaseOpen(err) {
@@ -1279,7 +1318,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 				// that remembers it; no wall-clock share of the attempt is
 				// required, so scheduling cannot make the next press repeat
 				// the same stall.
-				if auto && !pinned {
+				if auto && !pinned && !startupArriving(ctx) {
 					m.noteTransientAttemptFailure(s.ident.key, s.title, res, err)
 				}
 				if fallbackGen != nil {
@@ -1367,6 +1406,9 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 		}
 		tried = append(tried, res.Release.ID)
 		alternates = res.Alternates
+		if besideLead != nil {
+			alternates = next
+		}
 		res, cached, fromResume = nil, nil, false
 	}
 	if ctx.Err() != nil {

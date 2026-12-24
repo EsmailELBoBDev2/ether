@@ -532,6 +532,11 @@ func failWithPolicy(w http.ResponseWriter, policy any, viewer *frontend.Viewer, 
 			class = "capacity"
 		}
 		problem := object{"class": class, "code": code, "message": msg, "retry": object{"allowed": false}}
+		if errors.Is(err, frontend.ErrPlaybackSourceTimeout) {
+			// Only time ran out; nothing is known against the copies.
+			problem["retry"] = object{"allowed": true, "afterSeconds": 1, "maxAttempts": 2}
+			w.Header().Set("Retry-After", "1")
+		}
 		if code == frontend.PlaybackCapacityCode {
 			status = http.StatusServiceUnavailable
 			problem["code"] = "playback_capacity"

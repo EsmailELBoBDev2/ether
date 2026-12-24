@@ -708,6 +708,8 @@ func TestProgrammeThatBreaksOffGoesOn(t *testing.T) {
 				pb := &shortEpisodes{unprobed: unprobed, programmeSourcePlayback: programmeSourcePlayback{ready: map[core.RatingKey]string{}}}
 				s := testService(t, Options{Playback: pb})
 				c := testChannel()
+				c.Items[0].Key = core.EpisodeKey(7, 1, 1)
+				c.Items[0].DurationMS = (30 * time.Minute).Milliseconds()
 				if _, err := s.SaveChannel(t.Context(), c); err != nil {
 					t.Fatal(err)
 				}

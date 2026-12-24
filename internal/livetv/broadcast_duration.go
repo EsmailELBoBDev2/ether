@@ -35,7 +35,7 @@ func (t programmeTail) programme() Programme {
 func (p *scheduleBroadcastPlanner) noteProgrammeDuration(plan broadcastPlan, source programmeTiming, now time.Time) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if source.duration <= 0 || source.estimated {
+	if source.duration <= 0 || source.estimated || !plausibleLength(plan.airing.Item, source.duration) {
 		delete(p.shortAirings, plan.id)
 		return
 	}
@@ -55,6 +55,16 @@ func (p *scheduleBroadcastPlanner) setProgrammeEnd(plan broadcastPlan, end time.
 	p.shortAirings[plan.id] = programmeTail{
 		id: plan.id + "-source-end", blockID: plan.blockID, start: end, end: plan.end,
 	}
+}
+
+// endProgramme ends the programme on air now. The card stands until the next one
+// opens, which starts early for everybody.
+func (p *scheduleBroadcastPlanner) endProgramme(plan broadcastPlan, now time.Time) {
+	p.mu.Lock()
+	p.setProgrammeEnd(plan, now)
+	p.toldEnd = plan.id
+	p.mu.Unlock()
+	p.s.programmeEnds(p.s.forViewer(p.channel, &p.user), plan.airing, now.Add(nextOpens))
 }
 
 func (p *scheduleBroadcastPlanner) tailPlan(id string) (broadcastPlan, bool) {
@@ -86,21 +96,23 @@ func (b *broadcast) finishedProgramme(plan broadcastPlan, input *broadcastInput,
 	source := input.source
 	position := source.offset + b.format.FrameTime(input.decodedFrames)
 	if (source.duration <= 0 || source.estimated) && source.measured != nil {
-		if length, ok := source.measured(); ok && position >= length-programmeEOFMargin {
-			// The file ended in full. Another copy may be longer: ask for one, and
-			// without one the programme is over.
-			p.sourceMu.Lock()
-			p.sourceStateLocked(plan.id).overs++
-			p.sourceMu.Unlock()
+		if length, ok := source.measured(); ok {
+			source.duration = length
 		}
 	}
 	atSourceEnd := source.duration > 0 && position >= source.duration-programmeEOFMargin
+	if atSourceEnd && plan.end.After(now.Add(programmeEOFMargin)) && (source.estimated || input.source.duration <= 0 || !plausibleLength(plan.airing.Item, source.duration)) {
+		// The file ended in full, but it can be cut off. Another copy is asked for;
+		// without one, or when that says the same, the programme is over.
+		p.sourceMu.Lock()
+		state := p.sourceStateLocked(plan.id)
+		atSourceEnd = state.noteEnded(state.release)
+		p.sourceMu.Unlock()
+	}
 	if !atSourceEnd && plan.end.After(now.Add(programmeEOFMargin)) {
 		return false
 	}
-	p.mu.Lock()
-	p.setProgrammeEnd(plan, now)
-	p.mu.Unlock()
+	p.endProgramme(plan, now)
 	b.logger.Debug("broadcast programme finished", "input", plan.id, "sourcePosition", position, "sourceDuration", source.duration, "slotEnd", plan.end)
 	return true
 }

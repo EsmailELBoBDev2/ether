@@ -24,11 +24,13 @@ type programmeSourceState struct {
 	notBefore     time.Time // earliest time for the next opening
 	playingSince  time.Time // when the open copy began to play, zero without one
 	onAir         bool      // it was opened after its start
-	overs         int       // copies in a row that ended before the programme's slot
-	reducedSince  time.Time // when a smaller channel first opened the 4K copy
-	reducedOpens  int       // how often since then
-	smallFirst    bool      // every copy failed once: the smallest comes first
-	missing       map[core.RatingKey]missingCopy
+	played        bool      // a copy of it gave a picture
+	// ended are the copies in a row that ended before the programme's slot.
+	ended        map[string]bool
+	reducedSince time.Time // when a smaller channel first opened the 4K copy
+	reducedOpens int       // how often since then
+	smallFirst   bool      // every copy failed once: the smallest comes first
+	missing      map[core.RatingKey]missingCopy
 }
 
 // missingCopy is a title that had no copy to open, and when to look again.
@@ -67,8 +69,24 @@ func (s *programmeSourceState) admit(start, now time.Time) bool {
 	return true
 }
 
+// noteEnded counts a copy's word that the title is over, once for each copy, and
+// reports whether that is enough: the first one alone may be cut off.
+func (s *programmeSourceState) noteEnded(release string) bool {
+	if s.ended == nil {
+		s.ended = map[string]bool{}
+	}
+	s.ended[release] = true
+	return len(s.ended) > 1
+}
+
 func (s *programmeSourceState) startCounting() {
 	s.opens, s.notBefore = 0, time.Time{}
+}
+
+// withoutCopy reports that no copy of the title gave a picture and that the ones
+// there were have failed.
+func (s *programmeSourceState) withoutCopy(key core.RatingKey) bool {
+	return !s.played && (len(s.excluded[key]) > 0 || s.missing[key].pause > 0)
 }
 
 // noCopy notes that nothing of a title could be opened. Each time doubles the
@@ -88,6 +106,9 @@ type scheduleBroadcastPlanner struct {
 	sourceKbps int
 	// firstKbps is that of the first try at an airing.
 	firstKbps int
+
+	toldEnd string // the programme whose early end the channel's plan knows
+	skipped int    // titles in a row without a picture, for which the next one came. sourceMu
 
 	sourceMu sync.Mutex
 	sources  map[string]*programmeSourceState
@@ -222,6 +243,11 @@ func (p *scheduleBroadcastPlanner) plans(now time.Time) (broadcastPlan, *broadca
 		if !now.Before(programme.Start) && now.Before(programme.End) {
 			current = plan
 			if tail, ok := p.tailPlan(plan.id); ok {
+				if soon := now.Add(programmePrewarm); !soon.Before(tail.start) && p.toldEnd != plan.id {
+					// The file ends before its slot does: the next one follows it.
+					p.toldEnd = plan.id
+					p.s.programmeEnds(p.s.forViewer(p.channel, &p.user), programme, tail.start)
+				}
 				if now.Before(tail.start) {
 					return current, &tail
 				}
@@ -286,7 +312,7 @@ func (p *scheduleBroadcastPlanner) programme(programme Programme, plannedAt ...t
 	if isInterstitial && programme.Item.ReelClipID == "" && p.s != nil {
 		_, liveMoment = p.s.o.Graphics.(liveMomentSource)
 	}
-	plan := broadcastPlan{blockID: programme.BlockID, mediaKey: programme.Item.Key, sourceOffset: programme.sourceOffset, interstitial: isInterstitial, liveMoment: liveMoment, fallback: programme.graphicsFallback, element: element, policy: programme.policyTag, programme: programme.Item.Key != 0, id: broadcastProgrammeID(programme), start: programme.Start, end: programme.End}
+	plan := broadcastPlan{blockID: programme.BlockID, mediaKey: programme.Item.Key, sourceOffset: programme.sourceOffset, interstitial: isInterstitial, liveMoment: liveMoment, fallback: programme.graphicsFallback, element: element, policy: programme.policyTag, programme: programme.Item.Key != 0, id: broadcastProgrammeID(programme), start: programme.Start, end: programme.End, airing: programme}
 	if plan.programme {
 		plan.failed = func(err error) time.Time {
 			retry := p.s.o.Now().Add(15 * time.Second)
@@ -307,7 +333,7 @@ func (p *scheduleBroadcastPlanner) programme(programme Programme, plannedAt ...t
 						retry = p.s.o.Now().Add(time.Second)
 					}
 				} else if !errors.Is(err, core.ErrStreamLimit) {
-					if state.recoveryTried == nil {
+					if state.recoveryTried == nil && !(state.withoutCopy(programme.Item.Key) && p.movesUpLocked()) {
 						state.recoveryTried = make(map[core.RatingKey]bool)
 					}
 					retry = p.s.o.Now().Add(time.Second)
@@ -383,15 +409,32 @@ func (p *scheduleBroadcastPlanner) programme(programme Programme, plannedAt ...t
 	return plan
 }
 
+// mostSkipped is how many titles in a row may give way to the next one. When none
+// can be opened, something else is wrong, and the plan must not run through.
+const mostSkipped = 3
+
+// movesUpLocked reports that the next programme starts early when there is no copy
+// of this one. One that played and stopped is opened again instead. Where fixed times follow, or the owner chose substitutes, one of
+// those takes its place instead.
+func (p *scheduleBroadcastPlanner) movesUpLocked() bool {
+	_, _, endless := endlessLoop(p.channel)
+	return p.skipped < mostSkipped && (endless || p.channel.Personal != nil) && len(p.channel.Fallback) == 0
+}
+
 func (p *scheduleBroadcastPlanner) broadcastLogger() *slog.Logger {
 	return p.s.o.Logger.With("channel", p.channel.ID)
 }
 
 // Runtime preparation and retry identity includes the media and full interval.
 // Guide IDs remain unchanged; an edited item can never inherit another input's
-// prepared decoder, failure deadline, or latched fallback decision.
+// prepared decoder, failure deadline, or latched fallback decision. A title is
+// the same one when only its end moves, as its real length does.
 func broadcastProgrammeID(p Programme) string {
-	identity := fmt.Sprintf("%s/%s/%d/%s/%s/%s/%d/%d/%d", p.SourceID, p.Item.SourceID, p.Item.Key, p.Item.Slate, p.Item.ReelID, p.Item.ReelClipID, p.sourceOffset, p.Start.UnixNano(), p.End.UnixNano())
+	end := p.End.UnixNano()
+	if p.Item.Key != 0 {
+		end = 0
+	}
+	identity := fmt.Sprintf("%s/%s/%d/%s/%s/%s/%d/%d/%d", p.SourceID, p.Item.SourceID, p.Item.Key, p.Item.Slate, p.Item.ReelID, p.Item.ReelClipID, p.sourceOffset, p.Start.UnixNano(), end)
 	hash := sha256.Sum256([]byte(identity))
 	return fmt.Sprintf("%x-%s", hash[:8], p.ID)
 }

@@ -82,6 +82,7 @@ const broadcastDVR = 30 * time.Minute
 // broadcastPlan is immutable. Open performs blocking resolution away from the
 // frame clock. Its release closes the playback/provider reservation exactly once.
 type broadcastPlan struct {
+	airing                 Programme // what it airs, as the channel's plan has it
 	blockID                string
 	mediaKey               core.RatingKey
 	sourceOffset           time.Duration
@@ -2390,5 +2391,5 @@ func broadcastLead(p broadcastPlan) time.Duration {
 
 // A prepared stand-in already owns this slot; a guide update must not reopen it.
 func (in *broadcastInput) matchesProgramme(plan broadcastPlan) bool {
-	return in != nil && in.policy != nil && plan.programme && in.plan.start.Equal(plan.start) && in.plan.end.Equal(plan.end) && in.policy.programme.Item.Key == plan.mediaKey && in.policy.programme.sourceOffset == plan.sourceOffset
+	return in != nil && in.policy != nil && plan.programme && in.plan.start.Equal(plan.start) && in.policy.programme.Item.Key == plan.mediaKey && in.policy.programme.sourceOffset == plan.sourceOffset
 }

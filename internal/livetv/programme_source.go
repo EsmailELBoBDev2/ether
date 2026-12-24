@@ -105,6 +105,12 @@ func (p *scheduleBroadcastPlanner) openProgrammeSources(parent context.Context, 
 	if winner := p.openBestCopy(parent, c, programme, plan, plannedAt); winner != nil {
 		return p.airProgrammeSource(parent, c, programme, plan, winner)
 	}
+	outputNow := func() time.Time {
+		if now := p.s.o.Now(); len(plannedAt) == 0 || now.After(plannedAt[0]) {
+			return now
+		}
+		return plannedAt[0] // the output's clock runs ahead
+	}
 	ctx, cancel := context.WithTimeout(parent, programmeSourceDeadline)
 	defer cancel()
 	p.sourceMu.Lock()
@@ -156,6 +162,9 @@ func (p *scheduleBroadcastPlanner) openProgrammeSources(parent context.Context, 
 		first.MaxBitrateKbps = first.BroadcastBitrateKbps
 	}
 	skip := missing(programme.Item.Key)
+	// gone is that there is no copy of the title: no substitute takes its place.
+	movesUp := !recovering && !state.played && !outputNow().Before(programme.Start) && p.movesUpLocked()
+	gone := skip && movesUp
 	candidates = slices.DeleteFunc(candidates, func(candidate Programme) bool { return missing(candidate.Item.Key) })
 	p.sourceMu.Unlock()
 	start := func(candidate Programme, ready string) {
@@ -257,10 +266,11 @@ func (p *scheduleBroadcastPlanner) openProgrammeSources(parent context.Context, 
 	// over is that the title has ended: a second copy says so too, or there is no
 	// other. The first one alone may be cut off.
 	over := false
+	alone := false // the title's own copy failed, and another title won't replace it
 	p.sourceMu.Lock()
-	asking := state.overs > 0
+	asking := len(state.ended) > 0
 	p.sourceMu.Unlock()
-	for winner == nil {
+	for winner == nil && (!gone || uhd != nil) {
 		if active == 0 && uhd == nil && backup != nil {
 			winner = backup
 			backup = nil
@@ -274,10 +284,11 @@ func (p *scheduleBroadcastPlanner) openProgrammeSources(parent context.Context, 
 			active--
 			if r.err != nil {
 				last = r.err
+				alone = alone || movesUp && r.candidate.Item.Key == programme.Item.Key
+				pending = pending && !alone
 				if errors.Is(r.err, errProgrammeOver) {
 					p.sourceMu.Lock()
-					state.overs++
-					over = state.overs > 1 || pinned || r.releaseID == ""
+					over = state.noteEnded(r.releaseID) || pinned || r.releaseID == ""
 					if !over {
 						state.excluded[r.candidate.Item.Key] = append(state.excluded[r.candidate.Item.Key], r.releaseID)
 					}
@@ -294,7 +305,10 @@ func (p *scheduleBroadcastPlanner) openProgrammeSources(parent context.Context, 
 				} else if key := r.candidate.Item.Key; ctx.Err() == nil && errors.Is(r.err, core.ErrNotAvailable) && (key != programme.Item.Key || !smallest(r.err)) {
 					p.sourceMu.Lock()
 					state.noCopy(key, p.s.o.Now())
-					over = over || asking && key == programme.Item.Key
+					if key == programme.Item.Key {
+						over = over || asking
+						gone = movesUp
+					}
 					p.sourceMu.Unlock()
 				}
 			} else if r.candidate.Item.Key == programme.Item.Key || preferDone {
@@ -326,7 +340,7 @@ func (p *scheduleBroadcastPlanner) openProgrammeSources(parent context.Context, 
 				backup = nil
 			}
 		case <-poll.C:
-			pending = !asking && !over && launchReady()
+			pending = !asking && !over && !alone && launchReady()
 		case <-ctx.Done():
 			last = ctx.Err()
 			if backup != nil {
@@ -378,10 +392,16 @@ settled:
 			r.close()
 		}()
 	}
+	if winner == nil && gone && parent.Err() == nil {
+		if winner = p.openReducedUHD(parent, c, programme, plan, plannedAt); winner == nil {
+			over = true
+			p.sourceMu.Lock()
+			p.skipped++
+			p.sourceMu.Unlock()
+		}
+	}
 	if winner == nil && over && parent.Err() == nil {
-		p.mu.Lock()
-		p.setProgrammeEnd(plan, p.s.o.Now()) // the next programme's card, as for those who watched the end
-		p.mu.Unlock()
+		p.endProgramme(plan, outputNow()) // the next programme's card, as for those who watched the end
 		return nil, nil, last
 	}
 	if winner == nil && !pinned {
@@ -535,13 +555,15 @@ func (p *scheduleBroadcastPlanner) airProgrammeSource(parent context.Context, c 
 	p.sourceMu.Lock()
 	state := p.sourceStateLocked(plan.id)
 	state.key, state.release = winner.candidate.Item.Key, winner.releaseID
-	state.playingSince, state.overs = p.s.o.Now(), 0
+	state.playingSince, state.ended, state.played, p.skipped = p.s.o.Now(), nil, true, 0
 	if state.playingSince.Before(programme.Start) {
 		state.playingSince = programme.Start
 	}
 	p.sourceMu.Unlock()
 	if winner.candidate.Item.Key != programme.Item.Key {
 		p.s.latchProgramme(winner.candidate)
+	} else if !winner.info.Estimated && !winner.info.DurationEstimated {
+		p.s.programmeOpened(p.s.forViewer(p.channel, &p.user), programme, winner.info.Duration, winner.releaseID)
 	}
 	duration := winner.info.Duration
 	if winner.info.Estimated {

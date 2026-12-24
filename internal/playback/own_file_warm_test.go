@@ -116,3 +116,41 @@ func TestNothingReadsAnOwnFileBesideTheEncoderAfterAJump(t *testing.T) {
 		t.Fatalf("%d jumps, read up to %d; want the piece that was under way", src.jumps, src.end)
 	}
 }
+
+// A viewer who goes on in the middle needs nothing from the beginning beside the
+// encoder. One who starts over after all gets it read ahead with the encoder.
+func TestNothingIsReadAheadAtTheStartOfAHalfWatchedOwnFile(t *testing.T) {
+	rel := mkv("local:own", 200<<20, 100*time.Second)
+	h := newHarness(t, []*fakeRelease{rel}, []string{rel.ID})
+	ps := h.prepare(owner, movieKey, rel.ID)
+	g := h.m.lookup(ps.ID).current()
+	<-g.indexReady
+	src := &oneplaceSource{fakeSource: h.engine.sources[len(h.engine.sources)-1], hold: make(chan struct{})}
+	close(src.hold)
+	g.src = src
+	ahead := func() bool { return h.m.warmOwnFileFromStart(g, g.openingWarmSpan()) }
+
+	h.state.set(owner.ID, movieKey, 40*time.Second)
+	if ahead() {
+		t.Fatal("the beginning of a film that goes on in the middle is read")
+	}
+	h.m.WarmInput(h.m.urlFor(g), 0, 10*time.Second)
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(time.Millisecond) {
+		src.mu.Lock()
+		end := src.end
+		src.mu.Unlock()
+		if end > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("nothing is read ahead for a viewer who starts over")
+		}
+	}
+
+	// The jump can come before the reading ahead has begun.
+	h.state.set(owner.ID, movieKey, 0)
+	h.m.WarmInput(h.m.urlFor(g), 60*time.Second, 70*time.Second)
+	if ahead() {
+		t.Fatal("the beginning is read after a jump")
+	}
+}

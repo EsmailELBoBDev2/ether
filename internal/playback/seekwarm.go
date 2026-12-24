@@ -31,9 +31,12 @@ const (
 	// An own file is warmed by one reader, in order and in pieces of this size.
 	// A mount like rclone follows an open file at one place only: with a second
 	// reader every change between them ends its request and begins another.
-	// What is read stays in the system's file cache for the encoder.
-	warmOwnFilePiece = 1 << 20
+	// What is read stays in the system's file cache for the encoder. A piece is
+	// what the system asks such a mount for at once, so that a jump ends the
+	// reading ahead with the request under way.
+	warmOwnFilePiece = 128 << 10
 
+	openingWarmOrigin      = "playback.opening_warm"
 	openingWarmWindow      = 3 * time.Second
 	openingWarmMinBytes    = 4 << 20
 	openingWarmDefault     = 8 << 20
@@ -53,6 +56,7 @@ type warmState struct {
 	wake   chan struct{}
 	parts  []*warmPart
 	bytes  atomic.Int64
+	jumped *generation // an own file whose encoder has started elsewhere than at 0
 }
 
 type warmPart struct {
@@ -221,6 +225,7 @@ func (m *Manager) WarmInput(inputURL string, from, to time.Duration) {
 		// make a mount like rclone go back and forth (warmOwnFilePiece).
 		w := &g.sess.warm
 		w.mu.Lock()
+		w.jumped = g
 		if w.gen == g && w.cancel != nil {
 			w.cancel()
 		}
@@ -243,7 +248,43 @@ func (m *Manager) warmGenerationOpening(g *generation) {
 	if hi <= 0 {
 		return
 	}
-	m.startWarmRange(g, "playback.opening_warm", "opening GOP", 0, openingWarmWindow, 0, hi)
+	if g.ownFile() {
+		m.warmOwnFileOpening(g, hi)
+		return
+	}
+	m.startWarmRange(g, openingWarmOrigin, "opening GOP", 0, openingWarmWindow, 0, hi)
+}
+
+// warmOwnFileOpening reads an own file's beginning ahead unless the viewer has a
+// saved place in the film: that play most likely goes on there, and the reading
+// at 0 would only be in its way (WarmInput). One that starts over after all is
+// read ahead once its encoder starts.
+func (m *Manager) warmOwnFileOpening(g *generation, hi int64) {
+	if g.sess == nil || !g.acquire() {
+		return
+	}
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		g.release()
+		return
+	}
+	m.wg.Add(1)
+	m.mu.Unlock()
+	go func() { // a busy database does not hold Play up
+		defer m.wg.Done()
+		defer g.release()
+		m.warmOwnFileFromStart(g, hi)
+	}()
+}
+
+func (m *Manager) warmOwnFileFromStart(g *generation, hi int64) (began bool) {
+	ctx := g.ctx
+	if ctx == nil {
+		ctx = m.ctx
+	}
+	return !m.ResumeInProgress(ctx, g.sess.ident.userID, g.sess.ident.key) &&
+		m.startWarmRange(g, openingWarmOrigin, "opening GOP", 0, openingWarmWindow, 0, hi)
 }
 
 func (g *generation) openingWarmSpan() int64 {
@@ -284,6 +325,11 @@ func (m *Manager) startWarmRange(g *generation, origin, reason string, from, to 
 		parent = m.ctx
 	}
 	s.warm.mu.Lock()
+	if s.warm.jumped == g && origin == openingWarmOrigin {
+		s.warm.mu.Unlock()
+		g.release()
+		return false
+	}
 	buffer := needsWarmBuffer(g.src)
 	appendParts := func(ctx context.Context, start, end int64) {
 		if buffer {

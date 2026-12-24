@@ -40,6 +40,22 @@ const (
 
 var trailerFallbackHeights = []int{1080, 720, 480, 360}
 
+// extraHeights is the download ladder under a cap: the cap first (the format
+// selector takes the tallest copy at or below it), then the smaller rungs.
+// No cap keeps the trailer ladder.
+func extraHeights(capHeight int) []int {
+	if capHeight <= 0 {
+		return trailerFallbackHeights
+	}
+	heights := []int{capHeight}
+	for _, h := range trailerFallbackHeights {
+		if h < capHeight {
+			heights = append(heights, h)
+		}
+	}
+	return heights
+}
+
 // trailerEntryLimit returns the maximum size of a single cached trailer MP4
 // for a cache cap. The 160 MiB default covers full-length 1080p trailers under
 // the default 512 MiB cache cap, scales with larger caches (cap/4 up to
@@ -841,10 +857,7 @@ func (s *Service) downloadExtra(ctx context.Context, e Extra, stage string, limi
 	softLimit := trailerSoftLimit(limit)
 	runCtx := withRunnerProxy(ctx, runnerProxyConfig{proxy: proxy, policyEnabled: policyEnabled, bypass: bypass})
 	var sizeErr error
-	for _, maxHeight := range trailerFallbackHeights {
-		if e.maxHeight > 0 && maxHeight > e.maxHeight {
-			continue
-		}
+	for _, maxHeight := range extraHeights(e.maxHeight) {
 		if err := ctx.Err(); err != nil {
 			return err
 		}

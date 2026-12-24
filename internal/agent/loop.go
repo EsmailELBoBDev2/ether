@@ -54,8 +54,8 @@ var routeTools = map[string]map[string]bool{
 }
 
 // deadlineNote is the stored, visible reason a turn ran out of time.
-func deadlineNote(limit time.Duration) string {
-	return fmt.Sprintf("I stopped because this took longer than %d minutes. Send a message to continue from here, or ask for something simpler.", int(limit.Round(time.Minute).Minutes()))
+func deadlineNote(took time.Duration) string {
+	return fmt.Sprintf("I stopped because this ran in the background for %d minutes. Send a message to continue from here.", max(1, int(took.Round(time.Minute).Minutes())))
 }
 
 // Promises of immediate work must be backed by a tool result in this turn.
@@ -74,9 +74,10 @@ type turnOutcome struct {
 	note           string
 	err            error
 	parts          []part
+	took           time.Duration
 }
 
-// loop runs the bounded tool-calling loop for one turn.
+// loop runs the tool-calling loop for one turn.
 func (s *Service) loop(ctx context.Context, p tools.Principal, threadID, turnID, ownerPrompt string, tc TurnContext, extra []llm.StreamMessage, emit func(Chunk) error) (outcome turnOutcome) {
 	started := time.Now()
 	iterations := 0
@@ -174,16 +175,8 @@ func (s *Service) loop(ctx context.Context, p tools.Principal, threadID, turnID,
 		}
 	}
 
-	maxSteps, budget := s.maxSteps, s.budget
-	if tc.Route == "/plugins/studio" {
-		// Building a plugin reads, writes and re-checks source: give Studio
-		// turns room to finish instead of stopping mid-draft.
-		maxSteps, budget = max(maxSteps, 32), max(budget, 600_000)
-	} else if tc.Route == "/livetv/look" || tc.Route == "/livetv/channel-builder" {
-		// Building all 9 On Air playout roles in cumulative stages plus
-		// catalogue lookups and channel proposals exceeds the 12-step default.
-		maxSteps, budget = max(maxSteps, 28), max(budget, 500_000)
-	}
+	var guard circleGuard
+	circling := false
 	missingCalls := 0
 	toolChoice := ""
 	pendingRepairs := map[string]int{}
@@ -202,7 +195,7 @@ func (s *Service) loop(ctx context.Context, p tools.Principal, threadID, turnID,
 	}
 	incompleteLookTool := ""
 	issuedApproval := false
-	for step := 0; step < maxSteps; step++ {
+	for step := 0; s.maxSteps <= 0 || step < s.maxSteps; step++ {
 		if err := ctx.Err(); err != nil {
 			return turnOutcome{err: err}
 		}
@@ -303,7 +296,7 @@ func (s *Service) loop(ctx context.Context, p tools.Principal, threadID, turnID,
 			previousInput = stepInput
 		}
 		tokensUsed += stepOutput
-		budgetExhausted := tokensUsed >= budget
+		budgetExhausted := s.budget > 0 && tokensUsed >= s.budget
 		if text.Len() > 0 || (streamErr == nil && len(calls) > 0) {
 			parts = append(parts, part{"type": "step-start"})
 		}
@@ -314,10 +307,20 @@ func (s *Service) loop(ctx context.Context, p tools.Principal, threadID, turnID,
 			_ = emit(chunkFinishStep())
 			return turnOutcome{err: streamErr}
 		}
+		if circling {
+			for _, call := range calls {
+				_ = emit(chunkToolOutputError(call.ID, circleNote))
+			}
+			_ = emit(chunkFinishStep())
+			if text.Len() == 0 {
+				return turnOutcome{reason: "stop", note: circleNote}
+			}
+			return turnOutcome{reason: "stop"}
+		}
 		if len(calls) == 0 {
 			_ = emit(chunkFinishStep())
 			if len(defs) > 0 && (toolChoice != "" || len(pendingRepairs) > 0 || len(incompleteLookRoles) > 0 || (!issuedApproval && announcesAction(text.String()))) {
-				if missingCalls >= 2 || step+1 >= maxSteps || budgetExhausted {
+				if missingCalls >= 2 || step+1 == s.maxSteps || budgetExhausted {
 					return turnOutcome{err: errMissingToolCall}
 				}
 				if err := persistProgress(); err != nil {
@@ -446,6 +449,7 @@ func (s *Service) loop(ctx context.Context, p tools.Principal, threadID, turnID,
 					pendingRepairs[call.Name]++
 				}
 			} else {
+				missingCalls = 0
 				if retry {
 					pendingRepairs[call.Name]--
 					if pendingRepairs[call.Name] == 0 {
@@ -495,6 +499,18 @@ func (s *Service) loop(ctx context.Context, p tools.Principal, threadID, turnID,
 				return turnOutcome{reason: "tool-calls"}
 			}
 			return turnOutcome{reason: "other", workLimitSteps: iterations}
+		}
+		var pause time.Duration
+		if pause, circling = guard.step(calls, results, time.Now()); circling {
+			s.log.Info("agent turn goes in circles; asking for the answer", "route", tc.Route, "rounds", iterations)
+			messages = append(messages, llm.StreamMessage{Role: "user", Content: circleMessage})
+			toolChoice = llm.ToolChoiceNone
+		} else if pause > 0 {
+			select {
+			case <-time.After(pause):
+			case <-ctx.Done():
+				return turnOutcome{err: ctx.Err()}
+			}
 		}
 	}
 	if len(pendingRepairs) > 0 || len(incompleteLookRoles) > 0 {

@@ -45,11 +45,12 @@ type Options struct {
 	Logger    *slog.Logger
 	// ConsolePages supplies the registered owner pages for problem explanations.
 	ConsolePages func() []tools.Link
-	// MaxSteps is clamped to 2..32; default 12.
+	// MaxSteps ends a turn after so many model replies; zero is no limit.
 	MaxSteps int
-	// TurnTimeout bounds one turn; default 5 minutes.
+	// TurnTimeout ends a turn after so long; zero is no limit.
 	TurnTimeout time.Duration
-	// TokenBudget bounds reported usage plus estimated missing output; default 200k.
+	// TokenBudget ends a turn after so many tokens, reported or estimated;
+	// zero is no limit.
 	TokenBudget int
 	// Heartbeat is how often a quiet turn stream sends a keep-alive
 	// comment; default 15 seconds.
@@ -80,24 +81,6 @@ type Service struct {
 
 // New builds a Service.
 func New(opts Options) *Service {
-	steps := opts.MaxSteps
-	if steps == 0 {
-		steps = 12
-	}
-	if steps < 2 {
-		steps = 2
-	}
-	if steps > 32 {
-		steps = 32
-	}
-	timeout := opts.TurnTimeout
-	if timeout <= 0 {
-		timeout = 5 * time.Minute
-	}
-	budget := opts.TokenBudget
-	if budget <= 0 {
-		budget = 200_000
-	}
 	heartbeat := opts.Heartbeat
 	if heartbeat <= 0 {
 		heartbeat = 15 * time.Second
@@ -109,7 +92,7 @@ func New(opts Options) *Service {
 	return &Service{
 		model: opts.Model, catalogue: opts.Catalogue, store: opts.Store, log: log,
 		consolePages: opts.ConsolePages,
-		maxSteps:     steps, timeout: timeout, budget: budget, heartbeat: heartbeat,
+		maxSteps:     opts.MaxSteps, timeout: opts.TurnTimeout, budget: opts.TokenBudget, heartbeat: heartbeat,
 		turns: map[string]context.CancelFunc{}, busy: map[string]bool{}, secrets: map[string]func(ctx context.Context, value string) error{}, secretLifetimes: map[string]secretLifetime{},
 	}
 }
@@ -366,7 +349,7 @@ func (s *Service) RunTurn(ctx context.Context, p tools.Principal, threadID, prom
 	if s.model == nil || s.store == nil || s.catalogue == nil {
 		return "", "", fmt.Errorf("agent is not configured")
 	}
-	ctx, cancel := context.WithTimeout(ctx, s.turnTimeout(tc))
+	ctx, cancel := s.turnContext(ctx)
 	defer cancel()
 
 	if threadID == "" {
@@ -393,13 +376,12 @@ func (s *Service) RunTurn(ctx context.Context, p tools.Principal, threadID, prom
 	return threadID, turnID, err
 }
 
-// turnTimeout is how long one turn may run. Studio and full 9-role On Air
-// style builds run multi-step drafts well past a quick chat turn.
-func (s *Service) turnTimeout(tc TurnContext) time.Duration {
-	if tc.Route == "/plugins/studio" || tc.Route == "/livetv/look" || tc.Route == "/livetv/channel-builder" {
-		return max(s.timeout, 15*time.Minute)
+// turnContext applies the turn's time limit, if it has one.
+func (s *Service) turnContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if s.timeout <= 0 {
+		return context.WithCancel(ctx)
 	}
-	return s.timeout
+	return context.WithTimeout(ctx, s.timeout)
 }
 
 // ErrThreadBusy reports a second concurrent turn in one conversation.
@@ -422,7 +404,7 @@ func (s *Service) claimApprovalFollowup(appr Approval) bool {
 }
 
 func (s *Service) runApprovalFollowup(ctx context.Context, p tools.Principal, appr Approval, tc TurnContext) error {
-	ctx, cancel := context.WithTimeout(ctx, s.turnTimeout(tc))
+	ctx, cancel := s.turnContext(ctx)
 	defer cancel()
 	verb := "approved"
 	if appr.Status == "rejected" {
@@ -468,11 +450,13 @@ func (s *Service) runAssistant(ctx context.Context, p tools.Principal, threadID,
 	s.registerTurn(turnID, cancel)
 	defer s.unregisterTurn(turnID)
 
+	started := time.Now()
 	outcome := turnOutcome{err: emit(chunkStart(turnID))}
 	if outcome.err == nil {
 		outcome = s.loop(ctx, p, threadID, turnID, ownerPrompt, tc, extra, emit)
 	}
-	return turnID, s.finalizeTurn(ctx, threadID, turnID, tc, outcome, emit)
+	outcome.took = time.Since(started)
+	return turnID, s.finalizeTurn(ctx, threadID, turnID, outcome, emit)
 }
 
 // Checkpoints and terminal writes must survive cancellation so a later
@@ -493,13 +477,13 @@ func (s *Service) saveTurnParts(ctx context.Context, turnID string, parts []part
 	return nil
 }
 
-func (s *Service) finalizeTurn(ctx context.Context, threadID, turnID string, tc TurnContext, outcome turnOutcome, emit func(Chunk) error) error {
+func (s *Service) finalizeTurn(ctx context.Context, threadID, turnID string, outcome turnOutcome, emit func(Chunk) error) error {
 	reason, note, runErr := outcome.reason, outcome.note, outcome.err
 	switch {
 	case errors.Is(runErr, errTranscriptUnsaved):
 		// A failed checkpoint takes precedence over cancellation.
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
-		reason, note, runErr = "other", deadlineNote(s.turnTimeout(tc)), nil
+		reason, note, runErr = "other", deadlineNote(outcome.took), nil
 	case errors.Is(ctx.Err(), context.Canceled):
 		runErr = context.Canceled
 	}

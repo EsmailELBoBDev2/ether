@@ -64,11 +64,16 @@ type ToolRequest struct {
 	Temperature float64
 	// MaxTokens is the largest reply to ask for; zero is what the model gives.
 	MaxTokens int
-	// ToolChoice is empty for automatic selection, "required", or a tool name.
+	// ToolChoice is empty for automatic selection, "required",
+	// ToolChoiceNone, or a tool name.
 	ToolChoice string
 	// lowEffort asks a thinking model to think less.
 	lowEffort bool
 }
+
+// ToolChoiceNone asks for an answer in words. The tools are still sent, since
+// some services want them for the calls in the history.
+const ToolChoiceNone = "none"
 
 // EventKind classifies stream events.
 type EventKind string
@@ -516,7 +521,7 @@ func (c *Client) streamOpenAI(ctx context.Context, base string, cfg config.LLM, 
 	}
 	if req.ToolChoice != "" {
 		choice := any(req.ToolChoice)
-		if req.ToolChoice != "required" {
+		if req.ToolChoice != "required" && req.ToolChoice != ToolChoiceNone {
 			choice = map[string]any{"type": "function", "function": map[string]any{"name": req.ToolChoice}}
 		}
 		body["tool_choice"] = choice
@@ -670,7 +675,7 @@ func (c *Client) streamOpenAIResponses(ctx context.Context, base string, cfg con
 	}
 	if req.ToolChoice != "" {
 		choice := any(req.ToolChoice)
-		if req.ToolChoice != "required" {
+		if req.ToolChoice != "required" && req.ToolChoice != ToolChoiceNone {
 			choice = map[string]any{"type": "function", "name": req.ToolChoice}
 		}
 		body["tool_choice"] = choice
@@ -853,7 +858,11 @@ func (c *Client) streamAnthropic(ctx context.Context, base string, cfg config.LL
 	}
 	if req.ToolChoice != "" {
 		choice := map[string]any{"type": "any"}
-		if req.ToolChoice != "required" {
+		switch req.ToolChoice {
+		case "required":
+		case ToolChoiceNone:
+			choice = map[string]any{"type": "none"}
+		default:
 			choice = map[string]any{"type": "tool", "name": req.ToolChoice}
 		}
 		body["tool_choice"] = choice
@@ -1007,7 +1016,11 @@ func (c *Client) streamGemini(ctx context.Context, base string, cfg config.LLM, 
 	}
 	if req.ToolChoice != "" {
 		choice := map[string]any{"mode": "ANY"}
-		if req.ToolChoice != "required" {
+		switch req.ToolChoice {
+		case "required":
+		case ToolChoiceNone:
+			choice["mode"] = "NONE"
+		default:
 			choice["allowedFunctionNames"] = []string{req.ToolChoice}
 		}
 		body["toolConfig"] = map[string]any{"functionCallingConfig": choice}

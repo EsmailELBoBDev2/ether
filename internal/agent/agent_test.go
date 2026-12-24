@@ -326,12 +326,6 @@ func TestLoopStepCapAndBudget(t *testing.T) {
 			t.Error("follow-up model request is missing the work-limit context")
 		})
 	}
-	if clamp := New(Options{MaxSteps: 999}); clamp.maxSteps != 32 {
-		t.Errorf("clamp high = %d", clamp.maxSteps)
-	}
-	if clamp := New(Options{MaxSteps: 1}); clamp.maxSteps != 2 {
-		t.Errorf("clamp low = %d", clamp.maxSteps)
-	}
 }
 
 func TestLoopCancellationAndSafeError(t *testing.T) {

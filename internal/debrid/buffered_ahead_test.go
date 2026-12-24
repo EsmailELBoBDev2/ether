@@ -2,6 +2,7 @@ package debrid
 
 import (
 	"context"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -73,26 +74,28 @@ func TestBufferedAheadOfACachedFilmAsksNoDisk(t *testing.T) {
 	}
 }
 
-// lockedDisk needs the file's lock to answer, like a slow disk that others
-// wait behind. A caller that holds the lock never gets it.
+// lockedDisk needs the locks of the file and of its source to answer, like a
+// slow disk that others wait behind. A caller that holds one never gets it.
 type lockedDisk struct {
 	*memCache
-	file   atomic.Pointer[remoteFile]
+	source atomic.Pointer[httpSource]
 	checks atomic.Int64
 	held   atomic.Int64
 }
 
 func (c *lockedDisk) Has(id string, seg int) bool {
-	if f := c.file.Load(); f != nil && c.held.Load() == 0 {
+	if s := c.source.Load(); s != nil && c.held.Load() == 0 {
 		c.checks.Add(1)
-		for tries := 0; !f.bmu.TryLock(); tries++ {
-			if tries == 2000 {
-				c.held.Add(1)
-				return c.memCache.Has(id, seg)
+		for _, mu := range []*sync.Mutex{&s.f.bmu, &s.mu} {
+			for tries := 0; !mu.TryLock(); tries++ {
+				if tries == 2000 {
+					c.held.Add(1)
+					return c.memCache.Has(id, seg)
+				}
+				time.Sleep(time.Millisecond)
 			}
-			time.Sleep(time.Millisecond)
+			mu.Unlock()
 		}
-		f.bmu.Unlock()
 	}
 	return c.memCache.Has(id, seg)
 }
@@ -110,7 +113,7 @@ func TestDiskChecksLeaveTheFileUnlocked(t *testing.T) {
 	}
 	defer opened.Close()
 	src := opened.(*httpSource)
-	disk.file.Store(src.f)
+	disk.source.Store(src)
 	buf := make([]byte, testBlock)
 	read := func(ctx context.Context, block int64) {
 		t.Helper()
@@ -137,6 +140,6 @@ func TestDiskChecksLeaveTheFileUnlocked(t *testing.T) {
 		t.Fatal(err)
 	}
 	if disk.checks.Load() == 0 || disk.held.Load() != 0 {
-		t.Fatalf("after %d disk checks one held the file's lock", disk.checks.Load())
+		t.Fatalf("after %d disk checks one held a lock", disk.checks.Load())
 	}
 }

@@ -4691,6 +4691,11 @@ func (s *httpSource) RetryDirectPlay() bool {
 	return !expired && !s.f.isRateLimited()
 }
 
+// near reports a block at the last read or just after it. The caller holds mu.
+func (s *httpSource) near(block int64) bool {
+	return s.last >= 0 && block >= s.last && block <= s.last+2
+}
+
 func (s *httpSource) Close() error {
 	s.mu.Lock()
 	if s.closed {
@@ -4854,6 +4859,12 @@ func (s *httpSource) read(ctx context.Context, p []byte, off int64, mode fetchMo
 	}
 	if live {
 		s.mu.Lock()
+		near := s.near(first)
+		s.mu.Unlock()
+		// The disk is asked without the source's lock: the list of running
+		// films needs it as well.
+		onDisk := !near && f.onDisk(first)
+		s.mu.Lock()
 		if s.closed {
 			s.mu.Unlock()
 			return 0, errors.New("debrid: read on closed source")
@@ -4864,12 +4875,14 @@ func (s *httpSource) read(ctx context.Context, p []byte, off int64, mode fetchMo
 		}
 		// A short forward skip onto blocks read-ahead already holds or is
 		// fetching keeps those runs; anything else is a seek.
-		sequential := s.last >= 0 && first >= s.last && first <= s.last+2
+		sequential := s.near(first)
 		if !sequential {
 			// Overlapping forward HTTP requests may arrive out of order.
 			// A cached or in-flight block needs no new seek connection,
 			// including when it is just behind the latest request.
-			present, fl := f.lookup(first)
+			f.bmu.Lock()
+			present, fl := f.inMemoryLocked(first) || onDisk, f.flights[first]
+			f.bmu.Unlock()
 			sequential = present && (fl == nil || fl.stopBatch == nil)
 		}
 		// A disjoint head/tail probe can arrive between the player's seek

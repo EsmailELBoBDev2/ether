@@ -122,6 +122,13 @@ func (p *scheduleBroadcastPlanner) openProgrammeSources(parent context.Context, 
 		ChannelReadyRelease(context.Context, *core.User, core.RatingKey, core.ClientCaps) (string, bool)
 	})
 	recovering := recoveryTried != nil
+	p.sourceMu.Lock()
+	first := caps
+	if !recovering && len(state.excluded[programme.Item.Key]) == 0 {
+		first.BroadcastBitrateKbps = max(caps.BroadcastBitrateKbps, p.firstKbps)
+		first.MaxBitrateKbps = first.BroadcastBitrateKbps
+	}
+	p.sourceMu.Unlock()
 	start := func(candidate Programme, ready string) {
 		tried[candidate.Item.Key] = true
 		if recoveryTried != nil {
@@ -129,6 +136,9 @@ func (p *scheduleBroadcastPlanner) openProgrammeSources(parent context.Context, 
 		}
 		p.sourceMu.Lock()
 		cc := caps
+		if candidate.Item.Key == programme.Item.Key {
+			cc = first
+		}
 		cc.BroadcastExclude = append([]string(nil), state.excluded[candidate.Item.Key]...)
 		p.sourceMu.Unlock()
 		cc.BroadcastReadyRelease = ready
@@ -143,7 +153,7 @@ func (p *scheduleBroadcastPlanner) openProgrammeSources(parent context.Context, 
 		id := ""
 		if hasReady && !pinned {
 			p.sourceMu.Lock()
-			sc := caps
+			sc := first
 			sc.BroadcastExclude = append([]string(nil), state.excluded[programme.Item.Key]...)
 			p.sourceMu.Unlock()
 			id, _ = ready.ChannelReadyRelease(ctx, &p.user, programme.Item.Key, sc)

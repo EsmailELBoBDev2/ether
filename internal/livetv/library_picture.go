@@ -21,7 +21,20 @@ import (
 const (
 	baselineSoftwareKbps = 3000 // 720p, and the source limit of a host without hardware
 	baselineHardwareKbps = 6000 // 1080p, and the source limit of a host with hardware
+
+	// The first try at a programme that is on already may open a larger copy: the
+	// baseline's limit leaves copies that look worse than the channel's picture.
+	// A copy that doesn't open or keep up gives way to one within the baseline.
+	firstCopySoftwareKbps = 10000
+	firstCopyHardwareKbps = 20000
 )
+
+func firstCopyKbps(hardware bool) int {
+	if hardware {
+		return firstCopyHardwareKbps
+	}
+	return firstCopySoftwareKbps
+}
 
 // libraryUpgradesReady offers pictures better than the baseline. The picture is
 // chosen when a channel starts, and keeps its size while it runs.

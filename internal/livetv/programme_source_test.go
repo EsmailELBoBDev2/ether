@@ -386,3 +386,46 @@ func (p *bestCopyPlayback) PrepareChannel(ctx context.Context, u *core.User, k c
 	}
 	return p.programmeSourcePlayback.PrepareChannel(ctx, u, k, c, g)
 }
+
+// Someone who tunes in while a programme is on gets a copy that looks like the
+// channel's picture. One that doesn't open or stalls gives way to a smaller one.
+func TestFirstCopyOfARunningProgrammeMayBeLarger(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		now := time.Now()
+		f := smallBroadcastFormat()
+		pb := &bestCopyPlayback{programmeSourcePlayback: programmeSourcePlayback{ready: map[core.RatingKey]string{}, delays: map[core.RatingKey]time.Duration{}}}
+		s := testService(t, Options{Playback: pb})
+		c := testChannel()
+		if _, err := s.SaveChannel(t.Context(), c); err != nil {
+			t.Fatal(err)
+		}
+		runner := &broadcastFakeRunner{decoder: func(context.Context, transcode.DecoderRequest) (transcode.Decoder, error) {
+			return &programmeSourceDecoder{broadcastFakeDecoder: &broadcastFakeDecoder{format: f, closed: make(chan struct{}), value: 90}, life: t.Context()}, nil
+		}}
+		p := &scheduleBroadcastPlanner{s: s, channel: c, user: core.User{ID: 1, IsOwner: true}, format: f, runner: runner, sourceKbps: 6000, firstKbps: firstCopyKbps(true)}
+		programme := Programme{ID: "on", ChannelID: c.ID, Start: now.Add(-20 * time.Minute), End: now.Add(time.Hour), Item: c.Items[0]}
+		open := func() int {
+			t.Helper()
+			d, release, err := p.programme(programme).open(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			d.Close()
+			release()
+			pb.sourceMu.Lock()
+			defer pb.sourceMu.Unlock()
+			return pb.caps[len(pb.caps)-1].BroadcastBitrateKbps
+		}
+		if kbps := open(); kbps != firstCopyHardwareKbps {
+			t.Fatalf("the first copy may have %d kbps", kbps)
+		}
+		p.sourceMu.Lock()
+		for _, state := range p.sources {
+			state.excluded[programme.Item.Key] = []string{"stalled"}
+		}
+		p.sourceMu.Unlock()
+		if kbps := open(); kbps != 6000 {
+			t.Fatalf("after a copy that stalled the next may have %d kbps", kbps)
+		}
+	})
+}

@@ -29,6 +29,8 @@ type programmeSourceState struct {
 type scheduleBroadcastPlanner struct {
 	// sourceKbps is the ordinary source limit; it never follows an upgrade.
 	sourceKbps int
+	// firstKbps is that of the first try at an airing.
+	firstKbps int
 
 	sourceMu sync.Mutex
 	sources  map[string]*programmeSourceState

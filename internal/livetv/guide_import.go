@@ -2,24 +2,28 @@ package livetv
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"math"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
+	"github.com/braedonsaunders/ether/internal/viewerpolicy"
 )
 
 // A source refresh writes only what changed, into the one guide a source has:
 // a second guide beside it would double what is stored, and a refresh that
 // comes before the last one is cleaned up would add a third. Re-importing an
-// unchanged guide rewrites no row, so it costs no WAL or write-gate time and
-// does not move the viewer-policy epoch that every row write on these tables
-// advances. A changed rating changes a programme's stored data, so it is
-// written (and moves the epoch) like any other change.
+// unchanged guide rewrites no row, so it costs no WAL or write-gate time.
+// A guide that changed advances the viewer-policy epoch once, at the end: a
+// rating or a genre can decide what a viewer may watch, but each advance has
+// every viewer's Home built again.
 
 // importWrites counts what one import wrote.
 type importWrites struct {
@@ -155,15 +159,16 @@ func (s *Service) postgresGuideBatch(ctx context.Context, sourceID string, write
 }
 
 func writeProgrammes(ctx context.Context, tx *sql.Tx, batch int, sourceID string, plan programmePlan, now time.Time, archiveSince map[string]int64, saved func(int)) (importWrites, error) {
-	return applyProgrammes(ctx, tx, inGuideImportTx(tx), fixedGuideBatch(batch), 0, sourceID, plan, now, archiveSince, saved)
+	return applyProgrammes(ctx, tx, inGuideImportTx(tx), fixedGuideBatch(batch), 0, sourceID, plan, now, archiveSince, nil, saved)
 }
 
 // applyProgrammes compares exact stored bytes and retains omitted, ended
 // programmes inside their archive windows. An import reads by primary-key
-// pages, releasing its connection between pages and before all writes.
-func applyProgrammes(ctx context.Context, read queryer, writeBatch guideImportWriter, batch func() int, pageSize int, sourceID string, plan programmePlan, now time.Time, archiveSince map[string]int64, saved func(int)) (importWrites, error) {
+// pages, releasing its connection between pages and before all writes. The
+// guide channels in first are written before the others.
+func applyProgrammes(ctx context.Context, read queryer, writeBatch guideImportWriter, batch func() int, pageSize int, sourceID string, plan programmePlan, now time.Time, archiveSince map[string]int64, first map[string]bool, saved func(int)) (importWrites, error) {
 	var w importWrites
-	in, order := plan.in, plan.order
+	in := plan.in
 	nowMS := now.UnixMilli()
 	var gone []programmeKey
 	var rekey []titleKeyRow
@@ -235,43 +240,118 @@ func applyProgrammes(ctx context.Context, read queryer, writeBatch guideImportWr
 	}, nil); err != nil {
 		return w, err
 	}
-	var write []programmeKey
-	for _, k := range order {
-		if !in[k].seen {
-			write = append(write, k)
+	changes := planGuideChanges(plan, gone, first)
+	for {
+		write, remove := changes.turn(batch())
+		if len(write)+len(remove) == 0 {
+			return w, nil
 		}
-	}
-	if err := writeGuideRows(writeBatch, batch, write, func(tx *sql.Tx, keys []programmeKey) error {
-		args := make([]any, 0, len(keys)*6)
-		for _, k := range keys {
-			p := in[k]
-			args = append(args, sourceID, k.channel, k.start, p.end, p.data, p.key)
-		}
-		_, err := tx.ExecContext(ctx, `INSERT INTO livetv_programmes(source_id,channel_id,start_ms,end_ms,data,title_key) VALUES `+batchValues("(?,?,?,?,?,?)", len(keys))+`
+		if err := writeBatch(func(tx *sql.Tx) error {
+			if len(remove) > 0 {
+				args := []any{sourceID}
+				for _, k := range remove {
+					args = append(args, k.channel, k.start)
+				}
+				if _, err := tx.ExecContext(ctx, `DELETE FROM livetv_programmes WHERE source_id=? AND (channel_id,start_ms) IN (`+batchValues("(?,?)", len(remove))+`)`, args...); err != nil {
+					return err
+				}
+			}
+			if len(write) == 0 {
+				return nil
+			}
+			args := make([]any, 0, len(write)*6)
+			for _, k := range write {
+				p := in[k]
+				args = append(args, sourceID, k.channel, k.start, p.end, p.data, p.key)
+			}
+			_, err := tx.ExecContext(ctx, `INSERT INTO livetv_programmes(source_id,channel_id,start_ms,end_ms,data,title_key) VALUES `+batchValues("(?,?,?,?,?,?)", len(write))+`
 			ON CONFLICT(source_id,channel_id,start_ms) DO UPDATE SET end_ms=excluded.end_ms, data=excluded.data, title_key=excluded.title_key`, args...)
-		return err
-	}, func(n int) {
-		w.ProgrammesWritten += n
-		if saved != nil {
+			return err
+		}); err != nil {
+			return w, err
+		}
+		w.ProgrammesWritten += len(write)
+		w.ProgrammesDeleted += len(remove)
+		if saved != nil && len(write) > 0 {
 			saved(w.ProgrammesKept + w.ProgrammesWritten)
 		}
-	}); err != nil {
-		return w, err
 	}
-	// Publish replacements before removing omitted airings so an
-	// interrupted import retains the old coverage where possible.
-	if err := writeGuideRows(writeBatch, batch, gone, func(tx *sql.Tx, keys []programmeKey) error {
-		args := []any{sourceID}
-		for _, k := range keys {
-			args = append(args, k.channel, k.start)
-		}
-		_, err := tx.ExecContext(ctx, `DELETE FROM livetv_programmes WHERE source_id=? AND (channel_id,start_ms) IN (`+batchValues("(?,?)", len(keys))+`)`, args...)
-		return err
-	}, func(n int) { w.ProgrammesDeleted += n }); err != nil {
-		return w, err
-	}
+}
 
-	return w, nil
+// guideChanges is what an import writes and removes, a channel at a time and
+// in the order of the airings. A provider that moves its times replaces most
+// of a channel's airings, and what is on now decides what a viewer may watch,
+// so an old airing goes in the same turn as the new ones it overlaps.
+type guideChanges struct {
+	in       map[programmeKey]*programmeIn
+	channels []*guideChannelChange
+}
+
+type guideChannelChange struct {
+	channel       string
+	write, remove []programmeKey
+}
+
+func planGuideChanges(plan programmePlan, gone []programmeKey, first map[string]bool) *guideChanges {
+	changes := &guideChanges{in: plan.in}
+	byID := map[string]*guideChannelChange{}
+	of := func(channel string) *guideChannelChange {
+		c := byID[channel]
+		if c == nil {
+			c = &guideChannelChange{channel: channel}
+			byID[channel] = c
+			changes.channels = append(changes.channels, c)
+		}
+		return c
+	}
+	for _, k := range plan.order {
+		if !plan.in[k].seen {
+			c := of(k.channel)
+			c.write = append(c.write, k)
+		}
+	}
+	for _, k := range gone {
+		c := of(k.channel)
+		c.remove = append(c.remove, k)
+	}
+	byStart := func(a, b programmeKey) int { return cmp.Compare(a.start, b.start) }
+	for _, c := range changes.channels {
+		slices.SortFunc(c.write, byStart)
+		slices.SortFunc(c.remove, byStart)
+	}
+	slices.SortStableFunc(changes.channels, func(a, b *guideChannelChange) int {
+		switch {
+		case first[a.channel] == first[b.channel]:
+			return 0
+		case first[a.channel]:
+			return -1
+		}
+		return 1
+	})
+	return changes
+}
+
+// turn takes about size rows for the next turn, none when all are taken.
+func (g *guideChanges) turn(size int) (write, remove []programmeKey) {
+	for len(g.channels) > 0 && len(write)+len(remove) < size {
+		c := g.channels[0]
+		n := min(size-len(write)-len(remove), len(c.write))
+		until := int64(math.MinInt64)
+		for _, k := range c.write[:n] {
+			until = max(until, g.in[k].end)
+		}
+		write, c.write = append(write, c.write[:n]...), c.write[n:]
+		n = 0
+		for n < len(c.remove) && (c.remove[n].start < until || len(c.write) == 0 && len(write)+len(remove)+n < size) {
+			n++
+		}
+		remove, c.remove = append(remove, c.remove[:n]...), c.remove[n:]
+		if len(c.write)+len(c.remove) > 0 {
+			break
+		}
+		g.channels = g.channels[1:]
+	}
+	return write, remove
 }
 
 // writeSourceChannels makes the source's stored channel rows equal cs (each
@@ -587,6 +667,11 @@ func (s *Service) finishImportedGuide(ctx context.Context, write guideImportWrit
 					return err
 				}
 			}
+			if guideChanged {
+				if err := viewerpolicy.Advance(ctx, tx, store.DialectOf(s.o.DB)); err != nil {
+					return err
+				}
+			}
 			return stampImportedSource(ctx, tx, src)
 		})
 		if err != nil {
@@ -604,6 +689,9 @@ func (s *Service) publishPartialGuideImport(ctx context.Context, sourceID string
 	defer cancel()
 	write, _, _ := s.guideWriter(ctx, sourceID)
 	err := write(func(tx *sql.Tx) error {
+		if err := viewerpolicy.Advance(ctx, tx, store.DialectOf(s.o.DB)); err != nil {
+			return err
+		}
 		return bumpImportedGuideEpoch(ctx, tx)
 	})
 	if err != nil && !errors.Is(err, core.ErrNotFound) {

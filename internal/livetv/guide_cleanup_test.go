@@ -3,6 +3,7 @@ package livetv
 import (
 	"context"
 	"database/sql"
+	"strings"
 	"testing"
 	"time"
 
@@ -67,7 +68,7 @@ func TestGuideRefreshesKeepOneGuide(t *testing.T) {
 				t.Fatal(err)
 			}
 			write, size, page := s.guideWriter(ctx, "big")
-			if _, err := applyProgrammes(ctx, s.o.DB, write, size, page, "big", plan, base, nil, func(int) { cancel() }); err == nil {
+			if _, err := applyProgrammes(ctx, s.o.DB, write, size, page, "big", plan, base, nil, nil, func(int) { cancel() }); err == nil {
 				t.Fatal("the refresh was not cut off")
 			}
 			cancel()
@@ -132,6 +133,93 @@ func TestGuideRefreshWritesOnlyWhatChanged(t *testing.T) {
 	}
 	if n := count(`SELECT COUNT(*) FROM livetv_active_programmes WHERE source_id='big'`); n != channels*each {
 		t.Fatalf("%d programmes shown, want %d", n, channels*each)
+	}
+}
+
+// A provider that moves its times replaces every airing. At no moment of the
+// refresh has a channel two airings at one time: what is on now decides what a
+// viewer with limits may watch. A channel somebody watches comes first, and
+// what a viewer may see counts as changed once for all airings, at the end.
+func TestMovedTimesNeverStandBesideTheOldOnes(t *testing.T) {
+	base := time.Now().UTC().Truncate(time.Hour)
+	s, count := guideCleanupFixture(t, nil)
+	const channels, each = 4, 130 // more than one turn for a channel
+	guide := func(moved time.Duration) (string, string) {
+		return bigGuide(base.Add(moved), channels, each, func(int, int) string { return "TV-G" })
+	}
+	refresh := func(moved time.Duration) {
+		t.Helper()
+		m3u, xml := guide(moved)
+		if _, err := s.ImportSource(t.Context(), Source{ID: "big", Name: "big", Playlist: m3u, Guide: xml}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const (
+		epoch   = `SELECT generation FROM viewer_policy_generation WHERE id=1`
+		doubled = `SELECT COUNT(*) FROM livetv_programmes a JOIN livetv_programmes b
+			ON b.source_id=a.source_id AND b.channel_id=a.channel_id AND b.start_ms>a.start_ms AND b.start_ms<a.end_ms`
+	)
+	refresh(0)
+	before := count(epoch)
+	refresh(0)
+	if after := count(epoch); after != before {
+		t.Fatalf("an unchanged guide moved the viewer policy from %d to %d", before, after)
+	}
+	refresh(5 * time.Minute)
+	// One step for the source, whose uploaded guide is another one, and one
+	// for all its airings.
+	if after := count(epoch); after != before+2 {
+		t.Fatalf("a changed guide moved the viewer policy from %d to %d, want two steps", before, after)
+	}
+
+	_, xml := guide(10 * time.Minute)
+	g, err := ParseXMLTV(strings.NewReader(xml))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := planProgrammes(g.Programmes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ordered := []string{}
+	turns := 0
+	write := func(write func(*sql.Tx) error) error {
+		tx, err := s.o.DB.BeginTx(t.Context(), nil)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		if err := write(tx); err != nil {
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		turns++
+		if n := count(doubled); n != 0 {
+			t.Fatalf("after turn %d, %d airings overlap the next one", turns, n)
+		}
+		var channel string
+		if err := s.o.DB.QueryRowContext(t.Context(), `SELECT channel_id FROM livetv_programmes
+			WHERE start_ms=? ORDER BY channel_id LIMIT 1`, base.Add(10*time.Minute).UnixMilli()).Scan(&channel); err != nil {
+			return err
+		}
+		ordered = append(ordered, channel)
+		return nil
+	}
+	first := g.Programmes[len(g.Programmes)-1].ChannelID
+	got, err := applyProgrammes(t.Context(), s.o.DB, write, fixedGuideBatch(40), 100, "big", plan, base, nil, map[string]bool{first: true}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ProgrammesWritten != channels*each || got.ProgrammesDeleted != channels*each || turns < 2*channels {
+		t.Fatalf("wrote %+v in %d turns", got, turns)
+	}
+	if ordered[0] != first {
+		t.Fatalf("channel %q was written before the watched %q", ordered[0], first)
+	}
+	if n := count(storedProgrammes); n != channels*each {
+		t.Fatalf("%d programmes stored, want %d", n, channels*each)
 	}
 }
 

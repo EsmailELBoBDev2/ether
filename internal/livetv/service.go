@@ -3412,7 +3412,7 @@ func (s *Service) saveSourceImport(ctx context.Context, src Source, fetched Fetc
 		return src, err
 	}
 	archiveSince := importArchiveWindows(src.ID, src.UpdatedAt, old, stored)
-	pw, err := applyProgrammes(ctx, s.o.DB, writeGuide, guideBatch, page, storage, progPlan, src.UpdatedAt, archiveSince, savedProgrammes)
+	pw, err := applyProgrammes(ctx, s.o.DB, writeGuide, guideBatch, page, storage, progPlan, src.UpdatedAt, archiveSince, s.watchedGuides(src.ID, old, stored), savedProgrammes)
 	guideCommitted = guideCommitted || pw.changed()
 	writes.ProgrammesWritten, writes.ProgrammesDeleted, writes.ProgrammesKept = pw.ProgrammesWritten, pw.ProgrammesDeleted, pw.ProgrammesKept
 	if err != nil {
@@ -3656,6 +3656,22 @@ func importArchiveWindows(sourceID string, now time.Time, old, stored []Channel)
 		noteArchive(c)
 	}
 	return archiveSince
+}
+
+// watchedGuides are the guide channels of a source that somebody watches now.
+func (s *Service) watchedGuides(sourceID string, lineups ...[]Channel) map[string]bool {
+	watched, guides := s.activeWatchedChannels(), map[string]bool{}
+	if len(watched) == 0 {
+		return guides
+	}
+	for _, channels := range lineups {
+		for _, c := range channels {
+			if watched[c.ID] && guideSource(c) == sourceID {
+				guides[c.GuideID] = true
+			}
+		}
+	}
+	return guides
 }
 
 // guidePinned reports whether a stored channel's guide mapping is the owner's

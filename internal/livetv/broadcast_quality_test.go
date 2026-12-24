@@ -740,6 +740,10 @@ func TestLateQualityAppliesBeforeTheFirstSegment(t *testing.T) {
 		if h.watching(other) != 3000 || h.runner.peak != 1 {
 			t.Fatalf("the other viewer is on %d", h.watching(other))
 		}
+		other.broadcast.close()
+		for runs := h.runs(t, ss); runs[len(runs)-1].kbps != 2000; runs = h.runs(t, ss) {
+			time.Sleep(time.Millisecond) // alone now, with what they chose
+		}
 	})
 	t.Run("too large before the change", func(t *testing.T) {
 		h, ss := tune(t, 1, software)

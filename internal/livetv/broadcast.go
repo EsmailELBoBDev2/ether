@@ -114,11 +114,12 @@ type broadcastRendition struct {
 	// Below is guarded by broadcast.mu, except health, which only the
 	// rendition's watcher uses.
 	grant    *transcode.ChannelGrant
-	own      pictureStep // what it is for, and never exceeds
-	now      pictureStep // what it encodes
-	busy     bool        // now is held down because the server could not keep up
-	limits   map[int]int // bitrate limits of the viewers on it, and how many have each
-	stepSeq  int64       // first segment of the current bitrate
+	own      pictureStep             // what it is for, and never exceeds
+	now      pictureStep             // what it encodes
+	busy     bool                    // now is held down because the server could not keep up
+	limits   map[int]int             // bitrate limits of the viewers on it, and how many have each
+	alone    map[*broadcastLease]int // lower limits their viewers get once nobody else watches
+	stepSeq  int64                   // first segment of the current bitrate
 	change   *stepChange
 	failures int
 	retryAt  time.Time // no change before this
@@ -907,6 +908,12 @@ func (b *broadcast) releaseRendition(id string, attached *broadcastRendition, li
 func (b *broadcast) leaveLocked(r *broadcastRendition, limit int) {
 	r.viewers--
 	b.unlimitLocked(r, limit)
+	if r.viewers == 1 {
+		for l, kbps := range r.alone {
+			go l.limitTo(kbps, pictureStep{}) // false for one that left
+		}
+		r.alone = nil
+	}
 	if r.viewers <= 0 && len(b.renditions) > 1 {
 		b.noteRenditionSeqLocked(r)
 		delete(b.renditions, r.id)

@@ -113,7 +113,7 @@ func TestConnectedRadarrIsReadEveryHour(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.refreshCatalogueSources(ctx, true) // beside the copy from before an upgrade
-	if n := reads.Load(); n != 1 {
+	if n := reads.Load() - connected; n != 0 {
 		t.Errorf("Radarr was read although nobody asked")
 	}
 	for range 3 {

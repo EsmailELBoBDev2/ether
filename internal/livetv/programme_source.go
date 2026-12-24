@@ -213,9 +213,10 @@ func (p *scheduleBroadcastPlanner) openProgrammeSources(parent context.Context, 
 	// smallest opens the smallest copy there is, when all are above the limit.
 	smallest := func(err error) bool {
 		var limit *core.ChannelSourceLimitError
-		if pinned || recovering || !errors.As(err, &limit) || limit.NeedsKbps <= first.BroadcastBitrateKbps {
+		if pinned || recovering || !errors.As(err, &limit) || first.BroadcastLastResort && limit.NeedsKbps <= first.BroadcastBitrateKbps {
 			return false
 		}
+		first.BroadcastLastResort = true
 		first.BroadcastBitrateKbps, first.MaxBitrateKbps = limit.NeedsKbps, limit.NeedsKbps
 		start(programme, "")
 		attempts-- // it takes no substitute's place

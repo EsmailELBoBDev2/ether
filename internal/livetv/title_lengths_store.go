@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -46,6 +47,7 @@ type lengthsCache struct {
 	generation int64
 	epoch      int64 // the channel epoch at which the generation was last read
 	channels   map[string]*titleLengths
+	last       atomic.Pointer[map[string]*titleLengths] // channels, for who can't wait for a read
 }
 
 // channelLengths are a channel's lengths at a channel epoch, which every change
@@ -66,17 +68,20 @@ func (s *Service) channelLengths(ctx context.Context, id string, epoch int64) (*
 				return nil, err
 			}
 			c.channels, c.generation, c.loaded = channels, generation, true
+			c.last.Store(&channels)
 		}
 		c.epoch = epoch
 	}
 	return c.channels[id], nil
 }
 
-// knownChannelLengths is channelLengths as last read. It asks no database.
+// knownChannelLengths is channelLengths as last read. It asks no database and
+// waits for nobody who does: its callers can hold a transaction.
 func (s *Service) knownChannelLengths(id string) *titleLengths {
-	s.lengths.mu.Lock()
-	defer s.lengths.mu.Unlock()
-	return s.lengths.channels[id]
+	if last := s.lengths.last.Load(); last != nil {
+		return (*last)[id]
+	}
+	return nil
 }
 
 type lengthsReader interface {

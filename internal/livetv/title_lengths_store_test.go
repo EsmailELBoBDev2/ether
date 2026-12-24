@@ -325,13 +325,7 @@ func TestCancelledRecordingStaysCancelledWhenThePlanMoves(t *testing.T) {
 	}
 	jobs := func() []dvr.Job {
 		t.Helper()
-		var programmes []dvr.Programme
-		for _, p := range guide() {
-			p := dvrProgramme(p, c.Name)
-			p.MediaType = "" // only its title and its time, as an airing without facts
-			programmes = append(programmes, p)
-		}
-		s.recorder.planner.Guide = fixedDVRGuide{s, programmes}
+		guide()
 		if err := s.recorder.planner.RunViewer(t.Context(), owner.ID); err != nil {
 			t.Fatal(err)
 		}
@@ -373,9 +367,12 @@ func TestCancelledRecordingStaysCancelledWhenThePlanMoves(t *testing.T) {
 					cancelled++
 					continue
 				}
+				if job.Status == dvr.JobSkipped {
+					continue // longer films air less often
+				}
 				on := s.virtualProgrammes(c, job.Programme.Start, job.Programme.Start.Add(time.Second), "guide")
 				if len(on) != 1 || on[0].ID != job.Programme.ID || on[0].Item.Key != film.Key {
-					t.Fatalf("with films of %v a job is at %v, where %v", short, job.Programme.Start, airingsOf(on))
+					t.Fatalf("with films of %v a job is %s at %v, where %v", short, job.Status, job.Programme.Start, airingsOf(on))
 				}
 			}
 			// Shorter films air more often, and an airing that is new is planned.

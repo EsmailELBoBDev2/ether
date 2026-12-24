@@ -293,6 +293,27 @@ func TestSlowCheckOfAFinishedHome(t *testing.T) {
 	}
 }
 
+// Continue Watching takes no place from Home, nor from other people.
+func TestContinueWatchingHasPlacesOfItsOwn(t *testing.T) {
+	c := newHomeCache()
+	add := func(viewer int64, small bool) bool {
+		work := &homeWork{viewer: viewer, small: small, waiting: 1}
+		if !c.nextLocked(work) {
+			return false
+		}
+		c.building[work] = true
+		return true
+	}
+	for viewer := range int64(homeBuildSlots) {
+		if !add(viewer, true) || !add(viewer, false) {
+			t.Fatalf("viewer %d has to wait", viewer)
+		}
+	}
+	if add(9, true) || add(9, false) {
+		t.Error("there is no limit")
+	}
+}
+
 // The first question of an app begins the build of its Home, if that is of yesterday, and
 // the app joins it. Nobody else's is built, and none a second time.
 func TestHomeIsBegunWithTheFirstQuestionOfItsApp(t *testing.T) {

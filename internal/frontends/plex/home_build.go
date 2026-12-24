@@ -168,6 +168,7 @@ type homeWork struct {
 	hard    homeStamp
 	cancel  context.CancelFunc
 	viewer  int64
+	small   bool      // one row: it has places of its own
 	waiting int       // guarded by homeCache.mu
 	until   time.Time // likewise: when the last of its clients gives up
 
@@ -495,7 +496,7 @@ func (s *Server) homeWork(r *http.Request, shape homeShape, rev frontend.HomeRev
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), homeMaxStale)
 	ctx = perftrace.WithRequest(reqmemo.With(withRequest(ctx, &pr)), nil)
-	work := &homeWork{hard: hard, cancel: cancel, viewer: pr.User.ID, waiting: 1, until: until, parted: make(chan struct{}), done: make(chan struct{}),
+	work := &homeWork{hard: hard, cancel: cancel, viewer: pr.User.ID, small: shape.route == continueHomeRoute, waiting: 1, until: until, parted: make(chan struct{}), done: make(chan struct{}),
 		homeResult: homeResult{submitRatings: func() {}}}
 	c.builds[shape.key] = work
 	c.generation++
@@ -561,7 +562,7 @@ func (c *homeCache) nextLocked(work *homeWork) bool {
 		if earlier == work {
 			break
 		}
-		if earlier.waiting > 0 && c.fitsLocked(earlier) {
+		if earlier.waiting > 0 && earlier.small == work.small && c.fitsLocked(earlier) {
 			return false
 		}
 	}
@@ -572,6 +573,8 @@ func (c *homeCache) fitsLocked(work *homeWork) bool {
 	var people, own, behind int
 	for w := range c.building {
 		switch {
+		case w.small != work.small:
+			// An app asks for Home and for Continue Watching at once.
 		case w.waiting == 0:
 			behind++
 		case w.viewer == work.viewer:

@@ -833,7 +833,7 @@ func (s *Server) refreshHome(key string) {
 	}
 	// Claim the flight before reading revisions so a concurrent request
 	// cannot schedule another rebuild while this one samples its inputs.
-	flight := &homeWork{viewer: e.pr.User.ID, until: time.Now()}
+	flight := &homeWork{viewer: e.pr.User.ID, small: e.route == continueHomeRoute, until: time.Now()}
 	e.flight = flight
 	c.generation++
 	entry := homeEntry{key: key, route: e.route, generation: c.generation, scope: e.scope, build: e.build, flight: flight, tmpl: e.tmpl, pr: e.pr, smallHost: e.smallHost}
@@ -890,29 +890,38 @@ func (s *Server) homeAhead(pr *Request) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	var last *homeEntry
-	for _, e := range c.entries {
-		if e.pr.User.ID == pr.User.ID && e.pr.ClientID == pr.ClientID && !isSectionHome(e.route) && (last == nil || e.usedAt.After(last.usedAt)) {
-			last = e
-		}
-	}
-	if c.closing || last == nil || time.Since(last.builtAt) <= homeUnchecked || c.builds[last.key] != nil {
+	if c.closing {
 		return
 	}
-	shape := homeShape{key: last.key, route: last.route, build: last.build}
-	tmpl, asked := last.tmpl, last.pr
-	asked.User, asked.versionErr = pr.User, nil
-	entry := homeEntry{scope: last.scope, smallHost: last.smallHost}
-	s.wg.Go(func() {
-		ctx := s.storedHomeContext(s.ctx, &entry, &asked)
-		rev, ok, err := s.homePageRevision(ctx, asked.User)
-		if !ok || err != nil {
-			return
+	// Continue Watching is a question of its own.
+	last := map[bool]*homeEntry{}
+	for _, e := range c.entries {
+		if e.pr.User.ID != pr.User.ID || e.pr.ClientID != pr.ClientID || isSectionHome(e.route) {
+			continue
 		}
-		if work := s.homeWork(tmpl.WithContext(ctx), shape, rev, s.homeResponseStamps(ctx, &asked, rev, shape.route)); work != nil {
-			s.leaveHomeWork(work)
+		if small := e.route == continueHomeRoute; last[small] == nil || e.usedAt.After(last[small].usedAt) {
+			last[small] = e
 		}
-	})
+	}
+	for _, e := range last {
+		if time.Since(e.builtAt) <= homeUnchecked || c.builds[e.key] != nil {
+			continue
+		}
+		shape := homeShape{key: e.key, route: e.route, build: e.build}
+		tmpl, asked := e.tmpl, e.pr
+		asked.User, asked.versionErr = pr.User, nil
+		entry := homeEntry{scope: e.scope, smallHost: e.smallHost}
+		s.wg.Go(func() {
+			ctx := s.storedHomeContext(s.ctx, &entry, &asked)
+			rev, ok, err := s.homePageRevision(ctx, asked.User)
+			if !ok || err != nil {
+				return
+			}
+			if work := s.homeWork(tmpl.WithContext(ctx), shape, rev, s.homeResponseStamps(ctx, &asked, rev, shape.route)); work != nil {
+				s.leaveHomeWork(work)
+			}
+		})
+	}
 }
 
 // gzipBody precompresses a stored body the way writeBody would.

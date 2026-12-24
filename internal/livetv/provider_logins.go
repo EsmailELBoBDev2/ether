@@ -258,6 +258,7 @@ type loginPool struct {
 	mu       sync.Mutex
 	live     map[string]*loginLease
 	failed   map[string]time.Time
+	full     map[string]bool // failed only until a stream on it ends
 	claiming map[string]chan struct{}
 }
 type loginLease struct {
@@ -296,6 +297,7 @@ func (s *Service) leaseLoginFor(ctx context.Context, e authEntry, source, raw st
 		if p.live == nil {
 			p.live = map[string]*loginLease{}
 			p.failed = map[string]time.Time{}
+			p.full = map[string]bool{}
 			p.claiming = map[string]chan struct{}{}
 		}
 		if l := p.live[key]; l != nil && !l.lost.Load() {
@@ -329,6 +331,7 @@ func (s *Service) leaseLoginFor(ctx context.Context, e authEntry, source, raw st
 	for key, until := range p.failed {
 		if !now.Before(until) {
 			delete(p.failed, key)
+			delete(p.full, key)
 		}
 	}
 	p.mu.Unlock()
@@ -539,7 +542,16 @@ func (s *Service) releaseLogin(l *loginLease) {
 	if p.live[l.key] == l {
 		delete(p.live, l.key)
 	}
+	account := l.source + "\x00" + l.accountID
+	room := p.full[account] && !l.lost.Load()
+	if room {
+		delete(p.failed, account)
+		delete(p.full, account)
+	}
 	p.mu.Unlock()
+	if room {
+		s.bumpHealthRevision()
+	}
 	l.cancel()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -550,15 +562,17 @@ func (s *Service) releaseLogin(l *loginLease) {
 }
 
 // setLoginAside gives a sign-in the provider refused to no new stream for a
-// while. Streams that run on it go on.
-func (s *Service) setLoginAside(l *loginLease, pause time.Duration) {
+// while. Streams that run on it go on. A full one is free again as soon as one of
+// them ends.
+func (s *Service) setLoginAside(l *loginLease, pause time.Duration, full bool) {
 	if l == nil {
 		return
 	}
 	until := time.Now().Add(pause)
 	p := &s.loginPool
 	p.mu.Lock()
-	p.failed[l.source+"\x00"+l.accountID] = until
+	account := l.source + "\x00" + l.accountID
+	p.failed[account], p.full[account] = until, full
 	l.lost.Store(true)
 	for g := range l.grants {
 		g.cancel()
@@ -572,7 +586,7 @@ func (s *Service) failedLogin(l *loginLease) {
 	if l == nil {
 		return
 	}
-	s.setLoginAside(l, time.Minute)
+	s.setLoginAside(l, time.Minute, false)
 	// Persist a safe status for the source card. Compare-and-swap preserves a
 	// simultaneous owner edit or refresh on another node.
 	ctx, cancel := context.WithTimeout(s.serviceContext(), 2*time.Second)

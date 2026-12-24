@@ -833,15 +833,7 @@ func (s *Server) refreshHome(key string) {
 	}()
 	ctx, cancel := context.WithCancel(context.WithValue(s.ctx, homeRefreshKey{}, true))
 	defer cancel()
-	prc.wideCardOverlays = s.wideCardOverlaysAvailable()
-	ctx = frontend.WithSectionHubScope(withRequest(ctx, &prc), entry.scope)
-	if s.plexMetaOn() {
-		ctx = frontend.WithPlexSaferRating(ctx)
-	}
-	ctx = reqmemo.With(ctx)
-	if entry.smallHost {
-		ctx = frontend.WithSmallHostHomeRead(ctx)
-	}
+	ctx = s.storedHomeContext(ctx, &entry, &prc)
 	// It gives its place back to people between two rows.
 	if c.enter(ctx, flight) != nil {
 		return
@@ -857,6 +849,55 @@ func (s *Server) refreshHome(key string) {
 	}
 	entry.hard = s.homeResponseStamps(ctx, pr, rev, entry.route)
 	s.homePass(ctx, entry, rev).submitRatings()
+}
+
+// storedHomeContext is ctx as a request for this screen by pr has it.
+func (s *Server) storedHomeContext(ctx context.Context, e *homeEntry, pr *Request) context.Context {
+	pr.wideCardOverlays = s.wideCardOverlaysAvailable()
+	ctx = frontend.WithSectionHubScope(withRequest(ctx, pr), e.scope)
+	if s.plexMetaOn() {
+		ctx = frontend.WithPlexSaferRating(ctx)
+	}
+	if e.smallHost {
+		ctx = frontend.WithSmallHostHomeRead(ctx)
+	}
+	return reqmemo.With(ctx)
+}
+
+// homeAhead begins the build of an app's Home when that is older than homeUnchecked,
+// and the app has asked its first question. It asks for Home soon after, and joins
+// the build. A page is young again then, so an app that keeps asking in the
+// background has one built every six hours at most.
+func (s *Server) homeAhead(pr *Request) {
+	c := s.homeCache()
+	if c == nil || pr == nil || pr.User == nil || pr.ClientID == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var last *homeEntry
+	for _, e := range c.entries {
+		if e.pr.User.ID == pr.User.ID && e.pr.ClientID == pr.ClientID && !isSectionHome(e.route) && (last == nil || e.usedAt.After(last.usedAt)) {
+			last = e
+		}
+	}
+	if c.closing || last == nil || time.Since(last.builtAt) <= homeUnchecked || c.builds[last.key] != nil {
+		return
+	}
+	shape := homeShape{key: last.key, route: last.route, build: last.build}
+	tmpl, asked := last.tmpl, last.pr
+	asked.User, asked.versionErr = pr.User, nil
+	entry := homeEntry{scope: last.scope, smallHost: last.smallHost}
+	s.wg.Go(func() {
+		ctx := s.storedHomeContext(s.ctx, &entry, &asked)
+		rev, ok, err := s.homeRevision(ctx, asked.User)
+		if !ok || err != nil {
+			return
+		}
+		if work := s.homeWork(tmpl.WithContext(ctx), shape, rev, s.homeResponseStamps(ctx, &asked, rev, shape.route)); work != nil {
+			s.leaveHomeWork(work)
+		}
+	})
 }
 
 // gzipBody precompresses a stored body the way writeBody would.

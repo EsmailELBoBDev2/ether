@@ -50,6 +50,7 @@ type homeBuildFixture struct {
 	fresh    frontend.PageFreshness
 	takes    time.Duration
 	user     *frontend.User
+	client   string
 	strict   bool // rules of their own
 	builds   atomic.Int32
 	building atomic.Int32
@@ -101,7 +102,7 @@ func (h *homeBuildFixture) getOnce(t *testing.T, limit time.Duration) (build int
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), limit)
 	defer cancel()
-	ctx = withRequest(ctx, &Request{User: h.user, Format: model.JSON, Product: "Plex for Apple TV", Platform: "tvOS"})
+	ctx = withRequest(ctx, &Request{User: h.user, ClientID: h.client, Format: model.JSON, Product: "Plex for Apple TV", Platform: "tvOS"})
 	w, start := httptest.NewRecorder(), time.Now()
 	h.srv.serveHome(w, httptest.NewRequestWithContext(ctx, http.MethodGet, "/hubs/promoted?count=12", nil), "hubs/promoted", func(ctx context.Context, _ *http.Request) homeBuild {
 		if !wholeHome(ctx) {
@@ -252,6 +253,47 @@ func TestFinishedHomeIsShownAtOnceWhenOnlyEtherChangedSomething(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+// The first question of an app begins the build of its Home, if that is of yesterday, and
+// the app joins it. Nobody else's is built, and none a second time.
+func TestHomeIsBegunWithTheFirstQuestionOfItsApp(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		later  time.Duration
+		ask    *Request
+		builds int32
+	}{
+		{"a day later", 24 * time.Hour, &Request{User: &ownerUser, ClientID: "tv"}, 2},
+		{"an hour later", time.Hour, &Request{User: &ownerUser, ClientID: "tv"}, 1},
+		{"another device", 24 * time.Hour, &Request{User: &ownerUser, ClientID: "phone"}, 1},
+		{"another viewer", 24 * time.Hour, &Request{User: &frontend.User{ID: 77}, ClientID: "tv"}, 1},
+		{"nobody", 24 * time.Hour, &Request{}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				h := newHomeBuildFixture(t)
+				defer h.srv.Close()
+				h.client = "tv"
+				h.get(t, 15*time.Second)
+				time.Sleep(tc.later)
+				h.takes = 2 * time.Second
+				for range 3 {
+					h.srv.homeAhead(tc.ask)
+					synctest.Wait()
+				}
+				if got := h.builds.Load(); got != tc.builds {
+					t.Fatalf("%d builds, want %d", got, tc.builds)
+				}
+				time.Sleep(1500 * time.Millisecond)
+				if tc.builds == 2 {
+					if got, took := h.get(t, 15*time.Second); got != 2 || took != 500*time.Millisecond || h.builds.Load() != 2 {
+						t.Errorf("got build %d after %s, %d builds", got, took, h.builds.Load())
+					}
+				}
+			})
+		})
 	}
 }
 

@@ -1095,8 +1095,9 @@ type remoteFile struct {
 	expiryAttempts  [2]time.Time // guarded by linkGate, oldest first
 	expiryRetryAt   time.Time    // suppresses renewal after failure, guarded by linkGate
 	torBoxHoldUntil time.Time    // retryable renewal failure only, guarded by linkGate
-	torBoxRenewals  int          // since the last working media response, guarded by mu
-	torBoxEdgeTried bool         // one alternate-edge probe per recovery, guarded by mu
+	serverErrors    serverErrors
+	torBoxRenewals  int  // since the last working media response, guarded by mu
+	torBoxEdgeTried bool // one alternate-edge probe per recovery, guarded by mu
 	hasMedia        atomic.Bool
 	linkFails       int                  // link generations that failed in a row
 	failedGen       int                  // last generation counted in linkFails (-1 = none)
@@ -3365,7 +3366,16 @@ func (f *remoteFile) rangeGet(ctx context.Context, start, end int64, urgent bool
 		if err := f.checkRangePause(ctx, payload.Provider, u); err != nil {
 			return nil, timing{}, servedBy{}, err
 		}
-		if attempt > 0 && !rerouted {
+		shares, try := f.sharesServerErrors(ctx, payload.Provider, background), false
+		if shares {
+			if try, err = f.serverErrors.enter(ctx); errors.Is(err, errServerStillFails) {
+				lastErr, rerouted = err, true
+				continue
+			} else if err != nil {
+				return nil, timing{}, servedBy{}, err
+			}
+		}
+		if attempt > 0 && !rerouted && !try {
 			if err := sleep(ctx, time.Duration(attempt*attempt)*150*time.Millisecond); err != nil {
 				return nil, timing{}, servedBy{}, err
 			}
@@ -3421,6 +3431,9 @@ func (f *remoteFile) rangeGet(ctx context.Context, start, end int64, urgent bool
 		}
 		began := f.e.now()
 		resp, tm, err := f.e.get(rctx, u, wireStart, wireEnd, wireSize, urgent, f.conns, func() (admittedRequest, error) {
+			if shares && !try && f.serverErrors.holds() {
+				return admittedRequest{}, errServerStillFails
+			}
 			// A link can expire while the request waits for a connection:
 			// take one new link before sending, never the old. Past its
 			// refresh point alone it is still sent.
@@ -3457,6 +3470,17 @@ func (f *remoteFile) rangeGet(ctx context.Context, start, end int64, urgent bool
 			wireStart, wireEnd, wireSize = payload.wireRange(start, end)
 			return admittedRequest{rctx, u, wireStart, wireEnd, wireSize}, nil
 		})
+		if shares {
+			status := 0
+			if err == nil && resp.Header.Get("Retry-After") == "" { // a named time to wait is a pause (pauseMedia)
+				status = resp.StatusCode
+			}
+			f.serverErrors.answered(try, status)
+		}
+		if errors.Is(err, errServerStillFails) {
+			lastErr, rerouted = err, true
+			continue
+		}
 		if relinkFailed || errors.Is(err, errLinkMoved) || errors.Is(err, ErrProviderMediaRefused) {
 			return nil, tm, servedBy{}, err // as a failed link above
 		}

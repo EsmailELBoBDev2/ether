@@ -44,7 +44,12 @@ func SmallMemoryHost() bool {
 // Until then its memory still looks free.
 const encoderGrowth = 15 * time.Second
 
-type softwareEncoder struct{ started time.Time }
+type softwareEncoder struct {
+	started time.Time
+	// measuring: Ether measures this server with it. It stops when somebody
+	// plays.
+	measuring bool
+}
 
 var encoderMemory struct {
 	sync.Mutex
@@ -55,14 +60,20 @@ var encoderMemory struct {
 
 // ReserveSoftwareEncoderMemory reserves memory for one software video encoder
 // on a small host. The first always gets it, another one only when that much
-// memory is free now. Release only once the encoder has exited.
-func ReserveSoftwareEncoderMemory() (release func(), admitted bool) {
+// memory is free now. An encoder with which Ether measures the server (measuring)
+// does not count as the first: nobody's film is refused for it. Release only
+// once the encoder has exited.
+func ReserveSoftwareEncoderMemory(measuring bool) (release func(), admitted bool) {
 	if !SmallMemoryHost() {
 		return nil, true
 	}
 	encoderMemory.Lock()
 	defer encoderMemory.Unlock()
-	if len(encoderMemory.running) > 0 {
+	inTheWay := false
+	for other := range encoderMemory.running {
+		inTheWay = inTheWay || measuring || !other.measuring
+	}
+	if inTheWay {
 		needed := int64(softwareEncoderMemory)
 		for other := range encoderMemory.running {
 			if time.Since(other.started) < encoderGrowth {
@@ -72,10 +83,10 @@ func ReserveSoftwareEncoderMemory() (release func(), admitted bool) {
 		if free, ok := freeEncoderMemory(); !ok || free < needed {
 			return nil, false
 		}
-	} else {
+	} else if encoderMemory.running == nil {
 		encoderMemory.running = make(map[*softwareEncoder]struct{})
 	}
-	encoder := &softwareEncoder{time.Now()}
+	encoder := &softwareEncoder{time.Now(), measuring}
 	encoderMemory.running[encoder] = struct{}{}
 	paceEncoderMemoryLocked()
 	return sync.OnceFunc(func() {

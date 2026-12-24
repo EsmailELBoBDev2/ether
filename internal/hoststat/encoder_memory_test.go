@@ -24,7 +24,7 @@ func TestSoftwareEncoderMemory(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		reserve := func(want bool) func() {
 			t.Helper()
-			release, admitted := ReserveSoftwareEncoderMemory()
+			release, admitted := ReserveSoftwareEncoderMemory(false)
 			if admitted != want {
 				t.Fatalf("with %d MiB free: admitted %v", free/mib, admitted)
 			}
@@ -54,6 +54,23 @@ func TestSoftwareEncoderMemory(t *testing.T) {
 		second()
 		target(1024)
 		reserve(true)()
+
+		// Ether measures the server. The film that somebody starts meanwhile
+		// is converted, however little is free. A second one needs memory as
+		// ever, and so does a measurement beside a film.
+		measured, admitted := ReserveSoftwareEncoderMemory(true)
+		if !admitted {
+			t.Fatal("nothing runs, and the server cannot be measured")
+		}
+		film := reserve(true)
+		reserve(false)
+		measured()
+		reserve(false)
+		if _, admitted := ReserveSoftwareEncoderMemory(true); admitted {
+			t.Fatal("the server is measured in the memory of a film")
+		}
+		film()
+		target(1024)
 	})
 }
 

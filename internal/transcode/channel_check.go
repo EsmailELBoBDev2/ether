@@ -479,7 +479,7 @@ func (m *Manager) measureChannelsOnce(ctx context.Context) (ChannelCapability, e
 	defer os.RemoveAll(dir)
 	// Like an ordinary film: 24 fps, moving detail, light grain, about 10 Mbps.
 	clip := filepath.Join(dir, "clip.mkv")
-	generate := Command{Path: m.hardware().ffmpeg, Background: true, channelWork: true, Args: []string{"-v", "error", "-nostdin", "-y",
+	generate := Command{Path: m.hardware().ffmpeg, Background: true, channelWork: true, measuring: true, Args: []string{"-v", "error", "-nostdin", "-y",
 		"-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=24000/1001,scroll=h=0.002:v=0.001,noise=alls=3:allf=t+u",
 		"-f", "lavfi", "-i", "sine=f=440:r=48000", "-t", "3", "-c:v", "libx264", "-preset", "veryfast", "-b:v", "10M", "-maxrate", "15M", "-bufsize", "20M", "-g", "48",
 		"-pix_fmt", "yuv420p", "-c:a", "aac", "-ac", "2", clip}}
@@ -550,7 +550,7 @@ func (m *Manager) measureUHD(ctx context.Context, dir string, measured ChannelCa
 	clip := filepath.Join(dir, "uhd.mkv")
 	run, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
-	if err := m.runner.Run(run, Command{Path: m.hardware().ffmpeg, Background: true, channelWork: true, Args: []string{"-v", "error", "-nostdin", "-y",
+	if err := m.runner.Run(run, Command{Path: m.hardware().ffmpeg, Background: true, channelWork: true, measuring: true, Args: []string{"-v", "error", "-nostdin", "-y",
 		"-f", "lavfi", "-i", "testsrc2=size=3840x2160:rate=24000/1001,scroll=h=0.002:v=0.001,noise=alls=3:allf=t+u",
 		"-f", "lavfi", "-i", "sine=f=440:r=48000", "-t", "3", "-c:v", "libx265", "-preset", "ultrafast", "-b:v", "30M", "-g", "48", "-pix_fmt", "yuv420p10le",
 		"-color_primaries", "bt2020", "-color_trc", "smpte2084", "-colorspace", "bt2020nc",
@@ -570,6 +570,9 @@ func (m *Manager) measureUHD(ctx context.Context, dir string, measured ChannelCa
 	return best, nil
 }
 
+// measuringKey marks the work of measuring this server (Command.measuring).
+type measuringKey struct{}
+
 // measureChannelTier runs one channel as fast as it goes for about a second.
 func (m *Manager) measureChannelTier(ctx context.Context, clip, codec string, height int) (ChannelTier, error) {
 	if besideViewers(ctx) {
@@ -579,7 +582,7 @@ func (m *Manager) measureChannelTier(ctx context.Context, clip, codec string, he
 		case <-time.After(2 * time.Second):
 		}
 	}
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.WithValue(ctx, measuringKey{}, true), 30*time.Second)
 	defer cancel()
 	pixels := "yuv420p"
 	if _, hardware := videoEncoder(codec, m.HWAccel(), features{}); hardware {

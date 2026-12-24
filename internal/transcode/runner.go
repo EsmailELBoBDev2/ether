@@ -28,6 +28,7 @@ type Command struct {
 	Background          bool
 	PreviewPriority     bool
 	channelWork         bool // charged by the channel ledger, not as on-demand work
+	measuring           bool // measures this server; nobody's film waits for it
 	hardwareLoad        hardwareLoad
 	hardwareDevice      string
 	hardwareTry         bool      // refused at once when there is no room
@@ -125,7 +126,7 @@ func (ExecRunner) Start(c Command) (Process, error) {
 	var releaseMemory func()
 	if hoststat.SmallMemoryHost() && softwareVideoEncode(c) {
 		var admitted bool
-		releaseMemory, admitted = hoststat.ReserveSoftwareEncoderMemory()
+		releaseMemory, admitted = hoststat.ReserveSoftwareEncoderMemory(c.measuring)
 		if !admitted {
 			control.Close()
 			lifetime.Close()

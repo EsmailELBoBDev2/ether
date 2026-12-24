@@ -121,8 +121,10 @@ type GuideMatchResult struct {
 	Changes        []GuideMatchChange `json:"changes"`
 }
 type GuideCoverage struct {
-	ChannelID  string     `json:"channelId"`
-	Programmes int        `json:"programmes"`
+	ChannelID string `json:"channelId"`
+	// Programmes is how many an own channel airs in the next day, or 0 for any
+	// channel whose guide has nothing more. Others leave it out.
+	Programmes *int       `json:"programmes,omitempty"`
 	Until      *time.Time `json:"until,omitempty"`
 }
 
@@ -321,14 +323,11 @@ func (s *Service) sourceNames(ctx context.Context) (map[string]string, error) {
 	return out, rows.Err()
 }
 
-// fillSourceStats computes read-only source statistics at read time.
+// fillSourceStats adds the read-only statistics of the sources. None of its reads
+// grows with the guide: see guide_figures.go.
 func (s *Service) fillSourceStats(ctx context.Context, srcs []Source) error {
 	if len(srcs) == 0 {
 		return nil
-	}
-	type progStats struct {
-		n          int
-		from, till int64
 	}
 	all, err := s.channelSummaries(ctx)
 	if err != nil {
@@ -338,76 +337,32 @@ func (s *Service) fillSourceStats(ctx context.Context, srcs []Source) error {
 	for _, c := range all {
 		channels[c.SourceID]++
 	}
-	guides := map[string]int{}
-	fallbackGuides := map[string]int{}
-	progs := map[string]progStats{}
-	progEnds := map[guideKey]int64{}
-	form, err := s.guideForm(ctx)
+	figures, err := s.storedFigures(ctx)
 	if err != nil {
 		return err
 	}
-	scan := func(q string, fn func(*sql.Rows) error) error {
-		rows, err := s.o.DB.QueryContext(ctx, q)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			if err = fn(rows); err != nil {
-				return err
-			}
-		}
-		return rows.Err()
-	}
-	if err := scan(`SELECT source_id, COUNT(*) FROM livetv_active_guide_channels GROUP BY source_id`, func(r *sql.Rows) error {
-		var id string
-		var n int
-		err := r.Scan(&id, &n)
-		guides[id] = n
-		return err
-	}); err != nil {
-		return err
-	}
-	if err := scan(`SELECT source_id, channel_id, COUNT(*), MIN(start_ms), MAX(end_ms) FROM `+form.view()+` GROUP BY source_id, channel_id`, func(r *sql.Rows) error {
-		var id, chID string
-		var cnt int
-		var from, till int64
-		if err := r.Scan(&id, &chID, &cnt, &from, &till); err != nil {
-			return err
-		}
-		progEnds[guideKey{source: id, guide: chID}] = till
-		fallbackGuides[id]++
-		if cur, ok := progs[id]; !ok {
-			progs[id] = progStats{n: cnt, from: from, till: till}
-		} else {
-			cur.n += cnt
-			if from < cur.from {
-				cur.from = from
-			}
-			if till > cur.till {
-				cur.till = till
-			}
-			progs[id] = cur
-		}
-		return nil
-	}); err != nil {
-		return err
-	}
+	var uncounted []string
 	for i := range srcs {
 		src := &srcs[i]
 		src.ChannelCount = channels[src.ID]
-		if n, ok := guides[src.ID]; ok {
-			src.GuideChannelCount = n
-		} else {
-			src.GuideChannelCount = fallbackGuides[src.ID]
+		f, ok := figures[src.ID]
+		if !ok {
+			uncounted = append(uncounted, src.ID)
 		}
-		src.ProgrammeCount, src.GuideFrom, src.GuideUntil = 0, nil, nil
-		if p, ok := progs[src.ID]; ok && p.n > 0 {
-			src.ProgrammeCount = p.n
-			src.GuideFrom, src.GuideUntil = msTime(p.from), msTime(p.till)
+		src.GuideChannelCount, src.ProgrammeCount, src.GuideFrom, src.GuideUntil = f.channels, f.programmes, nil, nil
+		if f.programmes > 0 {
+			src.GuideFrom, src.GuideUntil = msTime(f.from), msTime(f.until)
 		}
 	}
-	return s.planRefreshWith(ctx, srcs, progEnds)
+	s.countBehind(uncounted)
+	ends, err := s.knownGuideEnds(ctx)
+	if err != nil {
+		return err
+	}
+	if ends == nil {
+		return s.overlayRefreshStamps(ctx, srcs) // the next refresh isn't known yet
+	}
+	return s.planRefreshWith(ctx, srcs, ends)
 }
 
 // maxGuideSearchWords bounds the per-word predicates one search builds.
@@ -537,8 +492,8 @@ func (s *Service) guideStats(ctx context.Context, from, until time.Time) (map[gu
 	return out, rows.Err()
 }
 
-// Coverage reports, for every channel, how many programmes the guide has in
-// the next 24 hours and when its guide data runs out.
+// Coverage reports, for every channel, whether its guide has something to come and
+// when it runs out.
 func (s *Service) Coverage(ctx context.Context) ([]GuideCoverage, error) {
 	all, err := s.channelSummaries(ctx)
 	if err != nil {
@@ -556,7 +511,7 @@ func (s *Service) Coverage(ctx context.Context) ([]GuideCoverage, error) {
 	if err != nil {
 		return nil, err
 	}
-	stats, err := s.guideCoverageStats(ctx)
+	ends, err := s.knownGuideEnds(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -569,14 +524,15 @@ func (s *Service) Coverage(ctx context.Context) ([]GuideCoverage, error) {
 			if len(ps) == 0 && !firstRecurringStripDay(channel, zoneOf(channel.Timezone)).IsZero() {
 				s.noteVirtualGuideDemand(c.ID, false)
 			}
-			v.Programmes = len(ps)
+			v.Programmes = new(len(ps))
 			if len(ps) > 0 {
 				end := ps[len(ps)-1].End.UTC()
 				v.Until = &end
 			}
-		} else if st, ok := stats[guideKey{summaryGuideSource(c), c.GuideID}]; ok && c.GuideID != "" {
-			v.Programmes = st.window
-			v.Until = msTime(st.until)
+		} else if !summaryCovered(c, ends, from) {
+			v.Programmes = new(0)
+		} else if end := ends[guideKey{summaryGuideSource(c), c.GuideID}]; end > 0 {
+			v.Until = msTime(end)
 		}
 		out = append(out, v)
 	}
@@ -1426,15 +1382,19 @@ func (s *Service) planRefreshWith(ctx context.Context, srcs []Source, progEnds m
 		}
 		if progEnds != nil {
 			for k, end := range progEnds {
-				recordEnd(k, end)
+				if end > 0 {
+					recordEnd(k, end)
+				}
 			}
 		} else {
-			ends, err := s.lastProgrammeEnds(ctx, used)
+			ends, err := s.readGuideEnds(ctx, used)
 			if err != nil {
 				return err
 			}
 			for k, end := range ends {
-				recordEnd(k, end)
+				if end > 0 {
+					recordEnd(k, end)
+				}
 			}
 		}
 	}

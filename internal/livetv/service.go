@@ -180,10 +180,9 @@ type Service struct {
 	lineupIndex      []ChannelSummary
 	lineupOrders     map[string][]int
 	lineupRev        int64
-	coverageMu       sync.Mutex
-	coverageStats    map[guideKey]guideStat
-	coverageAt       time.Time
-	coverageRev      int64
+	guideEnds        atomic.Pointer[guideEnds]
+	guideEndsBusy    sync.Mutex
+	figuresBusy      sync.Mutex
 	nextSubscription int64 // guarded by mu
 	ctxMu            sync.RWMutex
 	ctx              context.Context
@@ -249,9 +248,9 @@ func New(o Options) (*Service, error) {
 		kinds = NewKindRegistry()
 	}
 	s := &Service{
-		began:          o.Now(),
 		tapRedirects:   lru.New(lru.Options[string, tapRedirect]{MaxEntries: 512}),
 		watchSearch:    watchChannelSearchCache{results: lru.New(lru.Options[watchChannelSearchKey, []string]{MaxEntries: 2048})},
+		began:          o.Now(),
 		breakObserved:  make(chan breakObservation, 64),
 		observedBreaks: map[core.RatingKey]breakObservation{},
 		graphicsWake:   make(chan struct{}, 1),
@@ -3492,6 +3491,15 @@ func (s *Service) saveSourceImport(ctx context.Context, src Source, fetched Fetc
 			return src, err
 		}
 	}
+	figures := pw.figures
+	if figures.channels, err = s.countGuideChannels(ctx, src.ID); err != nil {
+		return src, err
+	} else if figures.channels == 0 {
+		figures.channels = pw.guideChannels
+	}
+	if err := writeGuide(0, func(tx *sql.Tx) error { return writeSourceFigures(ctx, tx, src.ID, figures, true) }); err != nil {
+		return src, err
+	}
 	autoChanged, autoInvalidated, err := s.finishImportedGuide(ctx, writeGuide, src, stored, batch)
 	if err != nil {
 		return src, err
@@ -3509,6 +3517,9 @@ func (s *Service) saveSourceImport(ctx context.Context, src Source, fetched Fetc
 	s.logger().Info("live TV source imported", "source", src.ID, "programmes_written", writes.ProgrammesWritten, "programmes_deleted", writes.ProgrammesDeleted,
 		"programmes_unchanged", writes.ProgrammesKept, "channels_written", writes.ChannelsWritten, "channels_deleted", writes.ChannelsDeleted,
 		"guide_channels_written", writes.GuideChannelsWritten, "guide_channels_deleted", writes.GuideChannelsDeleted, "source_written", sourceWritten)
+	if _, err := s.readGuideEnds(ctx, nil); err != nil {
+		s.logger().Debug("Live TV guide ends not read", "error", err)
+	}
 	s.wakeSourceRefresh()
 	if dialect == store.SQLite {
 		s.cleanupSQLiteImport(ctx, src, !fetched.cachedLineup && len(cs) > 0)
@@ -4077,6 +4088,9 @@ func (s *Service) DeleteSource(ctx context.Context, id string) error {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM livetv_guide_generations WHERE source_id=?`, id); err != nil {
 			return err
 		}
+	}
+	if err := deleteSourceFigures(ctx, tx, id); err != nil {
+		return err
 	}
 	for _, q := range []string{`DELETE FROM livetv_channels WHERE ` + store.JSONText(d, "data", "sourceId") + `=?`, `DELETE FROM livetv_sources WHERE id=?`, `DELETE FROM livetv_source_refresh WHERE id=?`, `DELETE FROM livetv_source_refresh WHERE id='` + unsignalledGuides + `'||?`, `DELETE FROM xtream_vod WHERE provider=?`, `DELETE FROM xtream_vod_refresh WHERE provider=?`,
 		`UPDATE livetv_channels SET data=` + store.JSONRemove(d, "data", "guideSourceId") + ` WHERE ` + store.JSONText(d, "data", "guideSourceId") + `=?`} {

@@ -265,6 +265,13 @@ func TestChannelPageInvalidatesAcrossServices(t *testing.T) {
 	if _, err := first.ImportSource(ctx, src); err != nil {
 		t.Fatal(err)
 	}
+	look := func() {
+		t.Helper()
+		if _, err := second.readGuideEnds(ctx, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	look()
 	before, err := second.ChannelPage(ctx, ChannelPageQuery{Filter: "missing"})
 	if err != nil || before.Total != 1 || before.Channels[0].Name != "Before" {
 		t.Fatalf("initial page: %+v %v", before, err)
@@ -274,6 +281,7 @@ func TestChannelPageInvalidatesAcrossServices(t *testing.T) {
 	if _, err := first.ImportSource(ctx, src); err != nil {
 		t.Fatal(err)
 	}
+	look()
 	after, err := second.ChannelPage(ctx, ChannelPageQuery{})
 	if err != nil || after.Total != 2 || after.Channels[0].Name != "After" || after.Counts.Missing != 0 {
 		t.Fatalf("stale page after remote import: %+v %v", after, err)
@@ -363,6 +371,13 @@ func TestGuideOnlyImportInvalidatesRemoteCoverage(t *testing.T) {
 	if _, err := first.SaveChannel(ctx, c); err != nil {
 		t.Fatal(err)
 	}
+	look := func() {
+		t.Helper()
+		if _, err := second.readGuideEnds(ctx, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	look()
 	before, err := second.ChannelPage(ctx, ChannelPageQuery{Filter: "missing"})
 	if err != nil || before.Total != 1 {
 		t.Fatal(before, err)
@@ -370,6 +385,7 @@ func TestGuideOnlyImportInvalidatesRemoteCoverage(t *testing.T) {
 	if _, err = first.ImportSource(ctx, Source{ID: "epg", Name: "Guide", Guide: xmltvFixture(3, "a")}); err != nil {
 		t.Fatal(err)
 	}
+	look()
 	after, err := second.ChannelPage(ctx, ChannelPageQuery{Filter: "missing"})
 	if err != nil || after.Total != 0 {
 		t.Fatal(after, err)

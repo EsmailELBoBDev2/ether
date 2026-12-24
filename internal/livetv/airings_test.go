@@ -173,6 +173,9 @@ func guideAnswers(t *testing.T, s *Service, now time.Time) map[string]string {
 	add("guide channels", found, err)
 	found, err = s.GuideChannels(ctx, "guide.13", "", 50)
 	add("guide channels by id", found, err)
+	if _, err := s.readGuideEnds(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
 	sources, err := s.Sources(ctx)
 	add("sources", sources, err)
 	stats, err := s.guideStats(ctx, now, now.Add(coverageWindow))

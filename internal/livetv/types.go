@@ -351,8 +351,8 @@ type Source struct {
 	HasPlaylist       bool       `json:"hasPlaylist"`
 	HasGuide          bool       `json:"hasGuide"`
 	ChannelCount      int        `json:"channelCount"`
-	GuideChannelCount int        `json:"guideChannelCount"`
-	ProgrammeCount    int        `json:"programmeCount"`
+	GuideChannelCount int        `json:"guideChannelCount,omitempty"` // left out until it is counted
+	ProgrammeCount    int        `json:"programmeCount,omitempty"`
 	GuideFrom         *time.Time `json:"guideFrom,omitempty"`
 	GuideUntil        *time.Time `json:"guideUntil,omitempty"`
 	NextRefresh       *time.Time `json:"nextRefresh,omitempty"`

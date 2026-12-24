@@ -30,6 +30,9 @@ type importWrites struct {
 	ProgrammesWritten, ProgrammesDeleted, ProgrammesKept int
 	ChannelsWritten, ChannelsDeleted                     int
 	GuideChannelsWritten, GuideChannelsDeleted           int
+
+	figures       sourceFigures // of the guide as it is stored then
+	guideChannels int           // with programmes
 }
 
 func (w importWrites) changed() bool {
@@ -362,8 +365,17 @@ func (g guideImport) apply(ctx context.Context, read queryer, writeBatch guideIm
 	nowMS := g.now.UnixMilli()
 	var gone []programmeKey
 	longest := map[string]int64{}
+	stored := func(k programmeKey, end int64) {
+		longest[k.channel] = max(longest[k.channel], end-k.start)
+		w.figures.programmes++
+		if w.figures.from == 0 || k.start < w.figures.from {
+			w.figures.from = k.start
+		}
+		w.figures.until = max(w.figures.until, end)
+		w.guideChannels = len(longest)
+	}
 	for k, p := range in {
-		longest[k.channel] = max(longest[k.channel], p.end-k.start)
+		stored(k, p.end)
 	}
 	query, args := `SELECT channel_id, start_ms, end_ms, data, title_key FROM livetv_programmes
 		WHERE source_id=? AND (channel_id,start_ms) > (?,?) ORDER BY channel_id,start_ms LIMIT ?`, []any{g.storage}
@@ -393,7 +405,7 @@ func (g guideImport) apply(ctx context.Context, read queryer, writeBatch guideIm
 			case !ok:
 				if since, archived := g.archiveSince[k.channel]; archived && end <= nowMS && end >= since {
 					w.ProgrammesKept++
-					longest[k.channel] = max(longest[k.channel], end-k.start)
+					stored(k, end)
 					continue
 				}
 				gone = append(gone, k)

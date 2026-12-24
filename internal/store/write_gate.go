@@ -118,7 +118,9 @@ type writeGate struct {
 	walKick      chan struct{}
 	reclaiming   bool
 	// walReporter hears of holds a reader keeps going (SetWALHoldReporter).
-	walReporter  atomic.Pointer[func(WALHoldReport)]
+	walReporter atomic.Pointer[func(WALHoldReport)]
+	// watching reports whether somebody is watching something (SetViewers).
+	watching     atomic.Pointer[func() bool]
 	walLongReads map[chan struct{}]string // guarded by mu
 	walReadEnded time.Time                // when the last announced read ended, guarded by mu
 	// indexBuilds counts the index builds of online work (buildIndexTurn).

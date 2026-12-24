@@ -375,3 +375,78 @@ func installStats(ctx context.Context, conn *sql.Conn, table string, stats statR
 	}
 	return time.Since(began), nil
 }
+
+// scratchIndexStats takes the statistics the wanted indexes will have on table,
+// by their names in lower case, from a private copy. An index without rows has
+// none and is left out.
+func scratchIndexStats(ctx context.Context, db *sql.DB, table string, wanted []SQLiteIndex) (map[string]*statRows, error) {
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	path, large, err := copyCandidate(ctx, conn, table)
+	var schema tableSchema
+	if err == nil && large {
+		schema, err = copySchema(ctx, conn, table)
+	}
+	_ = conn.Close() // the copy takes its time and needs no connection of the pool
+	if err != nil || path == "" || !large {
+		return nil, err
+	}
+	schema.indexes = nil
+	for _, index := range wanted {
+		schema.indexes = append(schema.indexes, index.DDL)
+	}
+	stats, err := scratchAnalyze(ctx, path, table, schema)
+	gateOfDB(ctx, db).kickReclaim()
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]*statRows{}
+	of := func(name any) *statRows {
+		key := strings.ToLower(fmt.Sprint(name))
+		if out[key] == nil {
+			out[key] = &statRows{}
+		}
+		return out[key]
+	}
+	for _, row := range stats.stat1 {
+		if row[0] != nil {
+			s := of(row[0])
+			s.stat1 = append(s.stat1, row)
+		}
+	}
+	for _, row := range stats.stat4 {
+		s := of(row[0])
+		s.stat4 = append(s.stat4, row)
+	}
+	return out, nil
+}
+
+// insertIndexStats records the statistics of one new index of table. ANALYZE of
+// the index-less schema table creates what is missing for them, and makes this
+// connection load them. The others do so with the index itself.
+func insertIndexStats(ctx context.Context, tx *sql.Tx, table string, stats statRows) error {
+	const reload = `ANALYZE sqlite_schema`
+	var tables int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_schema WHERE name IN ('sqlite_stat1','sqlite_stat4')`).Scan(&tables); err != nil {
+		return err
+	}
+	if tables != 2 {
+		if _, err := tx.ExecContext(ctx, reload); err != nil {
+			return err
+		}
+	}
+	for _, r := range stats.stat1 {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO sqlite_stat1(tbl, idx, stat) VALUES(?,?,?)`, table, r[0], r[1]); err != nil {
+			return err
+		}
+	}
+	for _, r := range stats.stat4 {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO sqlite_stat4(tbl, idx, neq, nlt, ndlt, sample) VALUES(?,?,?,?,?,?)`, table, r[0], r[1], r[2], r[3], r[4]); err != nil {
+			return err
+		}
+	}
+	_, err := tx.ExecContext(ctx, reload)
+	return err
+}

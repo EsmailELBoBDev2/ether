@@ -1022,7 +1022,7 @@ func (p *onlineUpgrade) work(s *onlineStep) onlineUnit {
 		}
 		if err != nil {
 			p.mu.Lock()
-			first := s.kind == onlineIndexes && !s.failed && ctx.Err() == nil
+			first := s.kind == onlineIndexes && !s.failed && ctx.Err() == nil && !errors.Is(err, errOnlinePutOff)
 			s.failed = s.failed || first
 			p.mu.Unlock()
 			if first {
@@ -1239,10 +1239,10 @@ func OnlineIndexPending(ctx context.Context, db *sql.DB) bool {
 }
 
 // writeInterrupted reports whether err ended a background write without
-// saying anything about the work: a foreground writer took the turn, or the
-// caller gave up.
+// saying anything about the work: a foreground writer took the turn, the work
+// waits for a better moment, or the caller gave up.
 func writeInterrupted(err error) bool {
-	return errors.Is(err, ErrWriteGateBusy) || errors.Is(err, context.Canceled)
+	return errors.Is(err, ErrWriteGateBusy) || errors.Is(err, errOnlinePutOff) || errors.Is(err, context.Canceled)
 }
 
 // buildWanted builds the index a backfill of s asked for, in a turn of its

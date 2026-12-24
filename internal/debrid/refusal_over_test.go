@@ -125,6 +125,9 @@ func TestSpeedAfterRefusal(t *testing.T) {
 				if pauses > tc.pauses {
 					t.Errorf("%d pauses, want %d", pauses, tc.pauses)
 				}
+				if refused > 4*len(tc.refusals) {
+					t.Errorf("%d requests were refused in %d refusals, want at most the four connections each time", refused, len(tc.refusals))
+				}
 				if late > 0 || len(left) > 0 {
 					t.Errorf("%d requests came while the server was known to refuse, %d refusals were not met", late, len(left))
 				}

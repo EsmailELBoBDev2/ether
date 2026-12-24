@@ -2,6 +2,7 @@ package llm
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -292,6 +293,33 @@ func TestLimitsFromHostedServices(t *testing.T) {
 		}
 		if got := client.moreRoom(client.config(), 128_000, 100); got != 0 {
 			t.Errorf("%s: more than the model has: %d", provider, got)
+		}
+	}
+}
+
+func TestQuestionTooLong(t *testing.T) {
+	for _, tc := range []struct {
+		status  int
+		message string
+		holds   int
+	}{
+		{400, "prompt is too long: 210000 tokens > 200000 maximum", 200_000},
+		{400, "The input token count (1200000) exceeds the maximum number of tokens allowed (1048576).", 1_048_576},
+		{400, "This model's maximum context length is 8192 tokens. However, your messages resulted in 9100 tokens. Please reduce the length of the messages.", 8192},
+		{400, "the request exceeds the available context size, try increasing it", 0},
+		{400, "The number of tokens to keep from the initial prompt is greater than the context length.", 0},
+		{413, "Request too large", -1},
+		{400, "messages.3: tool_use ids were found without tool_result blocks", -1},
+		{401, "invalid key", -1},
+	} {
+		c := NewClient(ClientOptions{})
+		cfg := config.LLM{Model: "m"}
+		err := c.questionTooLong(cfg, &providerHTTPError{code: tc.status, message: tc.message})
+		if errors.Is(err, ErrQuestionTooLong) != (tc.holds >= 0) {
+			t.Errorf("%q: %v", tc.message, err)
+		}
+		if got := c.limits.entry(cfg).Context; got != max(0, tc.holds) {
+			t.Errorf("%q: holds %d", tc.message, got)
 		}
 	}
 }

@@ -175,8 +175,9 @@ func marshalParts(parts []part) json.RawMessage {
 	return b
 }
 
-// historyToModel converts stored messages to model messages.
-func historyToModel(msgs []Message) []llm.StreamMessage {
+// historyToModel converts stored messages to model messages. book keeps their
+// tool results.
+func historyToModel(msgs []Message, book *resultBook) []llm.StreamMessage {
 	out := []llm.StreamMessage{}
 	decided := map[string]part{}
 	decoded := make([][]part, len(msgs))
@@ -254,7 +255,7 @@ func historyToModel(msgs []Message) []llm.StreamMessage {
 				inputRaw, _ := json.Marshal(p["input"])
 				signature, _ := p["callSignature"].(string)
 				sm.ToolCalls = append(sm.ToolCalls, llm.ToolCall{ID: callID, Name: name, Input: inputRaw, Signature: signature})
-				results = append(results, modelToolResult(callID, name, p, decided))
+				results = append(results, book.show(modelToolResult(callID, name, p, decided)))
 			case typ == "approval-request", typ == "secret-request":
 				// Durable UI cards, not model input beyond their status.
 				status, _ := p["status"].(string)
@@ -272,7 +273,8 @@ func historyToModel(msgs []Message) []llm.StreamMessage {
 	return out
 }
 
-// modelToolResult is the shared projection of a stored or live UI tool part.
+// modelToolResult is the shared projection of a stored or live UI tool part,
+// in full (resultBook.show).
 func modelToolResult(id, name string, p part, decided map[string]part) llm.ToolResult {
 	result := llm.ToolResult{ToolCallID: id, Name: name, Content: `{"status":"no_result"}`}
 	if p["state"] == "output-error" {
@@ -280,10 +282,10 @@ func modelToolResult(id, name string, p part, decided map[string]part) llm.ToolR
 		if message == "" {
 			message, _ = p["errorText"].(string)
 		}
-		result.Content = truncateToolOutput(name, []byte(mustJSON(map[string]any{"error": message})))
+		result.Content = mustJSON(map[string]any{"error": message})
 		result.IsError = true
 	} else if output, present := p["output"]; present {
-		result.Content = truncateToolOutput(name, []byte(mustJSON(withApprovalOutcome(output, decided))))
+		result.Content = mustJSON(withApprovalOutcome(output, decided))
 	}
 	return result
 }
@@ -317,30 +319,6 @@ func withApprovalOutcome(outp any, decided map[string]part) any {
 		next["failureReason"] = reason
 	}
 	return next
-}
-
-const (
-	maxToolOutputBytes      = 16 << 10
-	maxStyleToolOutputBytes = 64 << 10
-)
-
-func truncateOutput(b []byte) string {
-	if len(b) > maxToolOutputBytes {
-		return string(textclip.Bytes(b, maxToolOutputBytes)) + "…[truncated]"
-	}
-	return string(b)
-}
-
-// truncateToolOutput gives cumulative 9-role On Air style drafts the full 64 KB
-// look budget so later scenes are never clipped out of the model's context.
-func truncateToolOutput(toolName string, b []byte) string {
-	if toolName == "look_draft" || toolName == "livetv_look_draft" {
-		if len(b) > maxStyleToolOutputBytes {
-			return string(textclip.Bytes(b, maxStyleToolOutputBytes)) + "…[truncated]"
-		}
-		return string(b)
-	}
-	return truncateOutput(b)
 }
 
 // RunTurn runs one turn, emitting stream chunks. It returns the thread id
@@ -534,6 +512,8 @@ func (s *Service) turnErrorMessage(err error) string {
 		return missingToolNote
 	case errors.Is(err, llm.ErrToolsUnsupported):
 		return toolsRefusalMessage(s.model, err)
+	case errors.Is(err, llm.ErrQuestionTooLong):
+		return "This model can't hold enough text for Ask Ether. Load it with a larger context, or choose another model in Language model settings."
 	case errors.Is(err, llm.ErrReplyCut):
 		return "This model reaches its reply limit before it can answer. Ask for something smaller, or choose a model that can write longer replies in Language model settings."
 	case errors.Is(err, llm.ErrStreamIdle):

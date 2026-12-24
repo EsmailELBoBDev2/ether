@@ -125,7 +125,18 @@ func (s *Service) loop(ctx context.Context, p tools.Principal, threadID, turnID,
 	for len(stored) > 0 && stored[0].Role != "user" {
 		stored = stored[1:]
 	}
-	messages := historyToModel(stored)
+	book := &resultBook{off: s.headlessDescribe || tc.Route == DescribeCollectionRoute || tc.Route == CatalogSearchRoute}
+	limits := modelRoom(ctx, s.model)
+	if limits.context > 0 {
+		// A quarter of a small model's room, at four bytes a token.
+		book.part = min(maxToolOutputBytes, max(smallestPart, limits.context))
+	}
+	if !book.off {
+		read := book.tool()
+		defs = append(defs, llm.ToolDef{Name: read.Name, Description: read.Description, InputSchema: read.InputSchema})
+		byName[read.Name] = read
+	}
+	messages := historyToModel(stored, book)
 	if tc.Route == DescribeCollectionRoute || tc.Route == CatalogSearchRoute {
 		var requests []string
 		for _, message := range messages {
@@ -175,6 +186,12 @@ func (s *Service) loop(ctx context.Context, p tools.Principal, threadID, turnID,
 		}
 	}
 
+	question := max(0, len(messages)-1)
+	for question > 0 && messages[question].Role != "user" {
+		question--
+	}
+	request := llm.ToolRequest{System: system, Tools: defs, Temperature: 0.3}
+	tooLong := 0
 	var guard circleGuard
 	circling := false
 	missingCalls := 0
@@ -212,9 +229,11 @@ func (s *Service) loop(ctx context.Context, p tools.Principal, threadID, turnID,
 		iterations++
 		modelStarted := time.Now()
 		streamCtx, stopStream := context.WithCancel(ctx)
-		ch, err := s.model.StreamTools(streamCtx, llm.ToolRequest{
-			System: system, Messages: messages, Tools: defs, Temperature: 0.3, ToolChoice: toolChoice,
-		})
+		request.Messages, request.ToolChoice = messages, toolChoice
+		book.fit(&request, &question, limits)
+		messages = request.Messages
+		estimate := llm.EstimateTokens(request)
+		ch, err := s.model.StreamTools(streamCtx, request)
 		if err != nil {
 			stopStream()
 			s.log.Debug("agent model step timings", "route", tc.Route, "step", step+1, "duration", time.Since(modelStarted), "tool_calls", 0)
@@ -288,6 +307,7 @@ func (s *Service) loop(ctx context.Context, p tools.Principal, threadID, turnID,
 			}
 			stepOutput = (outputBytes + 3) / 4
 		}
+		limits.learn(estimate, stepInput)
 		if stepInput > 0 {
 			inputAdded := max(0, stepInput-previousInput)
 			if stepCachedInput > 0 {
@@ -306,10 +326,18 @@ func (s *Service) loop(ctx context.Context, p tools.Principal, threadID, turnID,
 		if text.Len() > 0 {
 			parts = append(parts, part{"type": "text", "text": text.String()})
 		}
+		if errors.Is(streamErr, llm.ErrQuestionTooLong) && text.Len() == 0 && len(calls) == 0 && tooLong < maxTooLong {
+			// The service knows better how much fits. Try again with less.
+			tooLong++
+			limits.tooLong(ctx, s.model, estimate)
+			_ = emit(chunkFinishStep())
+			continue
+		}
 		if streamErr != nil {
 			_ = emit(chunkFinishStep())
 			return turnOutcome{err: streamErr}
 		}
+		tooLong = 0
 		if circling {
 			for _, call := range calls {
 				_ = emit(chunkToolOutputError(call.ID, circleNote))
@@ -350,7 +378,7 @@ func (s *Service) loop(ctx context.Context, p tools.Principal, threadID, turnID,
 		toolChoice = ""
 		assistantMsg := llm.StreamMessage{Role: "assistant", Content: text.String(), ToolCalls: calls}
 		messages = append(messages, assistantMsg)
-		var results []llm.ToolResult
+		var results, whole []llm.ToolResult
 		// Describe tools are read-only and independent within a model batch.
 		// Bound concurrency and replay transcript outputs in model order.
 		type execution struct {
@@ -478,7 +506,8 @@ func (s *Service) loop(ctx context.Context, p tools.Principal, threadID, turnID,
 					}
 				}
 			}
-			results = append(results, res)
+			whole = append(whole, res)
+			results = append(results, book.show(res))
 			if err := persistProgress(); err != nil {
 				_ = emit(chunkFinishStep())
 				return turnOutcome{err: err}
@@ -504,7 +533,7 @@ func (s *Service) loop(ctx context.Context, p tools.Principal, threadID, turnID,
 			return turnOutcome{reason: "other", workLimitSteps: iterations}
 		}
 		var pause time.Duration
-		if pause, circling = guard.step(calls, results, time.Now()); circling {
+		if pause, circling = guard.step(calls, whole, time.Now()); circling {
 			s.log.Info("agent turn goes in circles; asking for the answer", "route", tc.Route, "rounds", iterations)
 			messages = append(messages, llm.StreamMessage{Role: "user", Content: circleMessage})
 			toolChoice = llm.ToolChoiceNone

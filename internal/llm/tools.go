@@ -44,6 +44,8 @@ type ToolResult struct {
 	Name       string
 	Content    string
 	IsError    bool
+	// Ref is a number the caller knows the result by. It is not sent.
+	Ref int
 }
 
 // StreamMessage is a tool-capable chat message. Role is system, user,
@@ -316,7 +318,7 @@ func (c *Client) sendAccepted(ctx context.Context, cfg config.LLM, req *ToolRequ
 			if lasting && replyBegan(err) {
 				c.accepted(cfg, req.MaxTokens)
 			}
-			return err
+			return c.questionTooLong(cfg, err)
 		}
 		req.MaxTokens, lasting = budget, stays
 	}
@@ -1092,7 +1094,7 @@ func (c *Client) streamGemini(ctx context.Context, base string, cfg config.LLM, 
 					index := len(stream.order) + 1
 					call := stream.call(index)
 					call.signature = p.ThoughtSignature
-					stream.input(call, fmt.Sprintf("call_%d", index), p.FunctionCall.Name, string(schemaOrEmptyInput(p.FunctionCall.Args)))
+					stream.input(call, madeUpCallID(index), p.FunctionCall.Name, string(schemaOrEmptyInput(p.FunctionCall.Args)))
 				}
 			}
 			stream.finishReason(cand.FinishReason)

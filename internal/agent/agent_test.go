@@ -769,7 +769,7 @@ func TestStudioRouteNarrowsTools(t *testing.T) {
 	model.mu.Lock()
 	defer model.mu.Unlock()
 	for _, d := range model.requests[0].Tools {
-		if !routeTools["/plugins/studio"][d.Name] {
+		if !routeTools["/plugins/studio"][d.Name] && d.Name != readResultTool {
 			t.Errorf("tool %s offered in Studio", d.Name)
 		}
 	}

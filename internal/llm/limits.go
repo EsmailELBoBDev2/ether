@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -162,6 +163,27 @@ func (c *Client) refused(cfg config.LLM, budget, input int, err error) (next int
 	return smaller.next, smaller.lasting, true
 }
 
+// ErrQuestionTooLong reports a conversation that is more than the model holds,
+// however short the answer.
+var ErrQuestionTooLong = errors.New("the conversation is longer than the model can hold")
+
+// questionTooLong recognizes that refusal and remembers the size it names.
+func (c *Client) questionTooLong(cfg config.LLM, err error) error {
+	var refusal *providerHTTPError
+	if !errors.As(err, &refusal) || refusal.late || refusal.code < 400 || refusal.code == http.StatusTooManyRequests ||
+		!tooLongRe.MatchString(refusal.message) {
+		return err
+	}
+	for _, n := range holdsRe.FindStringSubmatch(refusal.message) {
+		if size := messageNumber(n); size >= minReplyTokens {
+			c.limits.mu.Lock()
+			c.limits.entry(cfg).Context = size
+			c.limits.mu.Unlock()
+		}
+	}
+	return fmt.Errorf("%w: %w", ErrQuestionTooLong, err)
+}
+
 // accepted remembers the largest budget a model takes, once a reply of that
 // size has begun after a larger one was refused.
 func (c *Client) accepted(cfg config.LLM, budget int) {
@@ -178,9 +200,12 @@ var (
 	noRouteRe     = regexp.MustCompile(`(?i)\bno (allowed |available )?(endpoints?|providers?)\b`)
 	contextRe     = regexp.MustCompile(`(?i)(?:maximum )?context (?:length|window|size)[^0-9]{0,40}?(\d[\d,]*)`)
 	affordRe      = regexp.MustCompile(`(?i)only afford (\d[\d,]*)`)
-	perMinuteRe   = regexp.MustCompile(`(?i)limit:? (\d[\d,]*),[^.]*?requested:? (\d[\d,]*)`)
-	exclusiveRe   = regexp.MustCompile(`(?i)(\d[\d,]*) \(exclusive\)`)
-	numberRe      = regexp.MustCompile(`\d[\d,]*`)
+	// The question alone is more than the model holds. Some name the size.
+	tooLongRe   = regexp.MustCompile(`(?i)prompt is too long|input is too long|(prompt|input|messages?|request)[^.]{0,60}exceeds?[^.]{0,60}(context|maximum number of tokens|token limit)|context_length_exceeded|maximum context length|context (length|window|size)[^.]{0,40}(exceeded|of only)|reduce the length of the (messages|prompt)|tokens? to keep from the initial prompt`)
+	holdsRe     = regexp.MustCompile(`(?i)tokens? > (\d[\d,]*) maximum|maximum number of tokens allowed \((\d[\d,]*)\)|context (?:length|window|size)[^0-9]{0,40}?(\d[\d,]*)`)
+	perMinuteRe = regexp.MustCompile(`(?i)limit:? (\d[\d,]*),[^.]*?requested:? (\d[\d,]*)`)
+	exclusiveRe = regexp.MustCompile(`(?i)(\d[\d,]*) \(exclusive\)`)
+	numberRe    = regexp.MustCompile(`\d[\d,]*`)
 )
 
 func messageNumber(s string) int {
@@ -281,6 +306,9 @@ func smallerBudget(status int, message string, budget, input int) smallerReply {
 	}
 	return smallerReply{next: next, lasting: next > 0}
 }
+
+// EstimateTokens is roughly how large a request is for the model.
+func EstimateTokens(req ToolRequest) int { return estimateTokens(req) }
 
 // estimateTokens is the usual rough count of four bytes per token.
 func estimateTokens(req ToolRequest) int {

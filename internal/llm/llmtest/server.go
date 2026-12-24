@@ -33,6 +33,8 @@ type Model struct {
 	// Context is how much it can hold. A question that does not fit is
 	// refused, a reply ends where the context does.
 	Context int
+	// Secret keeps the context out of the model list.
+	Secret bool
 	// Silence is how long it says nothing before each reply.
 	Silence time.Duration
 }
@@ -75,7 +77,11 @@ func refuse(w http.ResponseWriter, status int, text string) {
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	m := s.Model
 	if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/models") {
-		_ = json.NewEncoder(w).Encode(map[string]any{"data": []any{map[string]any{"id": m.Name, "max_model_len": m.Context}}})
+		entry := map[string]any{"id": m.Name}
+		if !m.Secret {
+			entry["max_model_len"] = m.Context
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": []any{entry}})
 		return
 	}
 	if r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, "/chat/completions") {

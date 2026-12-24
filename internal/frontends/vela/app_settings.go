@@ -33,10 +33,14 @@ func (i *instance) appSettings(w http.ResponseWriter, r *http.Request) {
 		send(w, http.StatusOK, reply)
 		return
 	}
+	// PUT is not one of the methods the idempotency layer reads (POST,
+	// PATCH, DELETE), so the body is still on the request: read it here,
+	// as the other PUT routes do. Saving the same settings twice is harmless.
 	var in struct {
 		Settings json.RawMessage `json:"settings"`
 	}
-	if body(r, &in) != nil || len(in.Settings) == 0 || in.Settings[0] != '{' {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10))
+	if dec.Decode(&in) != nil || len(in.Settings) == 0 || in.Settings[0] != '{' {
 		problem(w, http.StatusBadRequest, "request", "invalid_request")
 		return
 	}

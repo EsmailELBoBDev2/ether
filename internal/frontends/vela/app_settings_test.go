@@ -38,12 +38,11 @@ func (f *fakeAppSettings) SaveAppSettings(_ context.Context, viewerID int64, cha
 
 func appSettingsRequest(t *testing.T, i *instance, method, body string) (*httptest.ResponseRecorder, appprefs.Reply) {
 	t.Helper()
-	r := httptest.NewRequest(method, "/vela/v0/app-settings", nil)
+	// The body travels on the request itself, as from a real client: PUT is
+	// not read by the idempotency layer, so nothing puts it in the context.
+	r := httptest.NewRequest(method, "/vela/v0/app-settings", strings.NewReader(body))
 	r.Header.Set("Authorization", "Bearer token")
 	r.Header.Set("X-Vela-Device-Id", "device")
-	if body != "" {
-		r = r.WithContext(context.WithValue(r.Context(), bodyKey{}, json.RawMessage(body)))
-	}
 	w := httptest.NewRecorder()
 	i.appSettings(w, r)
 	var reply appprefs.Reply

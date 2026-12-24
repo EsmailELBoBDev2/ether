@@ -146,6 +146,12 @@ type writeGate struct {
 	bgHeld  chan struct{}
 	bgHolds int
 	bgWaits atomic.Int64
+	// giving is the holder's run when it gives way to saves
+	// (writer_give_way.go). gaveWay counts those that did since the log last
+	// said so. Guarded by mu.
+	giving        *givingTurn
+	gaveWay       int
+	gaveWayLogged time.Time
 }
 
 // queueWaitLocked is how long a new writer waits for the gate: the plain
@@ -583,6 +589,8 @@ type writerWaiter struct {
 	// idle is a background writer that the handoff passes over while a
 	// foreground writer waits (withSQLiteIdleWriter).
 	idle bool
+	// givesWay: this writer lets saves go first itself (writer_give_way.go).
+	givesWay bool
 	// origin is the census origin of a foreground writer, set only while a
 	// census runs (see census.go).
 	origin string
@@ -648,6 +656,7 @@ func (g *writeGate) acquire(ctx context.Context) (err error) {
 		g.mu.Unlock()
 		g.held(chunk)
 		g.holdIndexBuild(ctx, lowPriority, indexBuild)
+		g.beginGivingTurn(ctx)
 		return nil
 	}
 	if ctx.Value(noSQLiteWriterWaitKey{}) != nil {
@@ -658,7 +667,7 @@ func (g *writeGate) acquire(ctx context.Context) (err error) {
 	if lowPriority {
 		queue = &g.background
 	}
-	waiter := writerWaiter{ready: make(chan struct{}), idle: idle}
+	waiter := writerWaiter{ready: make(chan struct{}), idle: idle, givesWay: givesWay(ctx)}
 	if chunk {
 		waiter.held = make(chan struct{})
 	}
@@ -668,6 +677,7 @@ func (g *writeGate) acquire(ctx context.Context) (err error) {
 		waiter.origin = censusOriginOf(ctx)
 	}
 	entry := queue.PushBack(waiter)
+	g.watchGivingTurnLocked()
 	prior, priorStart := g.holder, g.started
 	wait := g.queueWaitLocked()
 	behindBuild := g.holderIndexBuild
@@ -718,6 +728,7 @@ func (g *writeGate) acquire(ctx context.Context) (err error) {
 			}
 			g.held(chunk)
 			g.holdIndexBuild(ctx, lowPriority, indexBuild)
+			g.beginGivingTurn(ctx)
 			wait := time.Since(start)
 			args := []any{"wait", wait}
 			if prior != "" && !priorStart.IsZero() {
@@ -964,6 +975,7 @@ func (g *writeGate) releaseTurn(wake bool) {
 	}
 	g.holder, g.started, g.holderChunk, g.holderIndexBuild = "", time.Time{}, false, false
 	g.pausedUntil = time.Time{}
+	g.endGivingTurnLocked()
 	var report func()
 	if chunk || holding {
 		report = g.settleWALLocked(size, sizeErr, chunk)

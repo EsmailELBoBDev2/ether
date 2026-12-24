@@ -216,19 +216,22 @@ func (c *Catalog) updateMovieYearsChunked(ctx context.Context, update string, ar
 			return total, nil
 		}
 		var took time.Duration
-		if err := store.RunChunkTx(ctx, c.db, func(tx *sql.Tx) error {
-			began := time.Now()
-			res, err := tx.ExecContext(ctx, update+` AND key>? AND key<=?`, append(append([]any{}, args...), last, next.Int64)...)
-			if err != nil {
+		var n int64
+		if err := store.GiveWayToSaves(ctx, c.db, func(ctx context.Context) error {
+			return store.RunChunkTx(ctx, c.db, func(tx *sql.Tx) error {
+				began := time.Now()
+				defer func() { took += time.Since(began) }() // a run that gave way counts too
+				res, err := tx.ExecContext(ctx, update+` AND key>? AND key<=?`, append(append([]any{}, args...), last, next.Int64)...)
+				if err != nil {
+					return err
+				}
+				n, err = res.RowsAffected()
 				return err
-			}
-			n, err := res.RowsAffected()
-			total += n
-			took = time.Since(began)
-			return err
+			})
 		}); err != nil {
 			return total, err
 		}
+		total += n
 		if window < rows {
 			return total, nil
 		}

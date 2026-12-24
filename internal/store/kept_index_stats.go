@@ -106,7 +106,7 @@ func writeKeptIndexStats(path string, kept keptIndexStats) {
 		return
 	}
 	var err error
-	if len(kept.Indexes) == 0 {
+	if len(kept.Indexes) == 0 && kept.PutOff.IsZero() {
 		if err = os.Remove(path + keptIndexStatsSuffix); errors.Is(err, fs.ErrNotExist) {
 			err = nil
 		}

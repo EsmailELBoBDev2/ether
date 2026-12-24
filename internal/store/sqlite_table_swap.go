@@ -970,6 +970,13 @@ func (w tableSwap) analyzeSwapTable(ctx context.Context, db *sql.DB) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		if large && errors.Is(err, errNoScratchRoom) {
+			// With both tables stored the disk is as full as it gets, and the
+			// swap is what frees it. The indexes the table had keep their
+			// statistics (installSwapStats), and maintenance takes the others.
+			storeLog().Warn("store: swapping a table without new statistics", "table", w.table, "err", err)
+			return nil
+		}
 		// Preserve in-place analysis for small swaps if scratch analysis
 		// cannot complete. Large swaps keep their existing error handling.
 		if large && !errors.Is(err, errNotCopyable) {

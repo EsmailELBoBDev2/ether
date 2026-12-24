@@ -3,11 +3,14 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // The statistics taken ahead for an index are the ones ANALYZE writes for it,
@@ -213,5 +216,87 @@ func TestIndexStatisticsOutliveARestartAndAFullDisk(t *testing.T) {
 	gateOfDB(ctx, db).forgetIndexStats(ctx, db, index.Name)
 	if kept, _ := filepath.Glob(filepath.Join(dir, "*"+keptIndexStatsSuffix)); len(kept) != 0 {
 		t.Fatalf("still kept: %v", kept)
+	}
+}
+
+// A disk that is nearly full stops neither a swap nor the statistics of the other
+// tables. What a table had stays.
+func TestStatisticsOnAFullDisk(t *testing.T) {
+	ctx := t.Context()
+	defer func(rows int64, usage func(string) (int64, int64, error)) {
+		analyzeCopyRows, scratchUsage = rows, usage
+	}(analyzeCopyRows, scratchUsage)
+	path := releasedDatabase(t, `
+		CREATE TABLE full_swap(id INTEGER PRIMARY KEY, kind TEXT NOT NULL, score INTEGER NOT NULL);
+		CREATE INDEX full_swap_kind ON full_swap(kind);
+		INSERT INTO full_swap VALUES(1,'movie',4),(7,'movie',5),(20,'show',6),(30,'show',7);
+		ANALYZE full_swap;`)
+	db := mustOpenOnline(t, path)
+	analyzeCopyRows = 2
+	free := int64(100 << 20)
+	scratchUsage = func(string) (int64, int64, error) { return 1 << 40, free, nil }
+	w := newTableSwap("full_swap")
+	if err := w.begin(ctx, db, []SQLiteIndex{{Name: "full_swap_score", DDL: `CREATE INDEX full_swap_score ON full_swap(score)`}}, nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := w.continueSwap(ctx, db); err != nil {
+			t.Fatalf("the swap does not get through: %v", err)
+		}
+	}
+	if err := DrainOnlineWork(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	wantNoSwapLeft(t, db, w.table)
+	stat := func(index string) (stat string) {
+		_ = db.QueryRowContext(ctx, `SELECT stat FROM sqlite_stat1 WHERE tbl='full_swap' AND idx=?`, index).Scan(&stat)
+		return stat
+	}
+	if got := stat("full_swap_kind"); got != "4 2" {
+		t.Errorf("the statistics from before are %q", got)
+	}
+	if _, err := RefreshStatistics(ctx, db); err != nil {
+		t.Errorf("the nightly run fails: %v", err)
+	}
+	if got := stat("full_swap_score"); got != "" {
+		t.Errorf("statistics %q without room", got)
+	}
+	// Small ones need little: they are taken with 500 MB free.
+	free = 500 << 20
+	if _, err := RefreshStatistics(ctx, db); err != nil || stat("full_swap_score") != "4 1" {
+		t.Errorf("with some room: %q, %v", stat("full_swap_score"), err)
+	}
+}
+
+// The space is watched while a statement runs, and the copy goes away.
+func TestPrivateCopyEndsWhenTheDiskFills(t *testing.T) {
+	ctx, dir := t.Context(), t.TempDir()
+	db, err := Open(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	defer func(look time.Duration, usage func(string) (int64, int64, error)) {
+		scratchLook, scratchUsage = look, usage
+	}(scratchLook, scratchUsage)
+	scratchLook = time.Millisecond
+	var looks atomic.Int64
+	scratchUsage = func(string) (int64, int64, error) {
+		if looks.Add(1) > 3 {
+			return 1 << 40, 0, nil
+		}
+		return 1 << 40, 1 << 40, nil
+	}
+	if _, err := db.ExecContext(ctx, `CREATE TABLE fills(id INTEGER PRIMARY KEY);INSERT INTO fills VALUES(1)`); err != nil {
+		t.Fatal(err)
+	}
+	// A statement without end stands for an index of many gigabytes.
+	schema := tableSchema{create: `CREATE TABLE fills(id INTEGER PRIMARY KEY)`, columns: []string{`"id"`}, order: []string{`"id"`},
+		indexes: []string{`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n) SELECT MAX(i) FROM n`}}
+	if _, err := scratchAnalyze(ctx, databaseFile(ctx, db), "fills", schema); !errors.Is(err, errNoScratchRoom) {
+		t.Fatalf("got %v", err)
+	}
+	if left, _ := filepath.Glob(filepath.Join(dir, "*.analyze-*")); len(left) != 0 {
+		t.Fatalf("left behind: %v", left)
 	}
 }

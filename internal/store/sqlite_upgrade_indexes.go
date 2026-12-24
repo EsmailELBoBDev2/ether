@@ -444,7 +444,7 @@ func (g *writeGate) putOffForViewers(path, table, index string, rows int64, now 
 		if g.swaps.putOff = g.swaps.kept.PutOff; g.swaps.putOff.IsZero() {
 			g.swaps.putOff = now
 		}
-		if path != "" && len(g.swaps.kept.Indexes) != 0 {
+		if path != "" {
 			g.swaps.kept.PutOff = g.swaps.putOff
 			writeKeptIndexStats(path, g.swaps.kept)
 		}

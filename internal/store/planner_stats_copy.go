@@ -65,6 +65,12 @@ func analyzeTable(ctx context.Context, conn *sql.Conn, name string) (time.Durati
 	if ctx.Err() != nil {
 		return 0, 0, ctx.Err()
 	}
+	if errors.Is(err, errNoScratchRoom) {
+		// It keeps the statistics it has, and the other tables have their turn.
+		// In place this would hold the writer for each index in full.
+		storeLog().Warn("store: the statistics of a table stay as they are for now", "table", name, "err", err)
+		return 0, 0, nil
+	}
 	if !errors.Is(err, errNotCopyable) {
 		return 0, 0, fmt.Errorf("copy planner statistics for %s: %w", name, err)
 	}
@@ -205,9 +211,17 @@ func copySchema(ctx context.Context, conn *sql.Conn, table string) (tableSchema,
 	return s, nil
 }
 
-// scratchReserve is what a private copy leaves free on the disk it shares with
-// the database, which could not write any more on a full one.
-const scratchReserve = 1 << 30
+const (
+	// scratchReserve is what a private copy leaves free on the disk it shares with
+	// the database, which could not write any more on a full one.
+	scratchReserve = 1 << 30
+	// scratchSmall may be copied with less, down to scratchLeast: most tables
+	// need no more, and their statistics are not to depend on a tidy disk.
+	scratchSmall = 64 << 20
+	scratchLeast = 256 << 20
+)
+
+var scratchLook = time.Second
 
 var errNoScratchRoom = errors.New("store: too little free space for a private copy")
 
@@ -222,16 +236,55 @@ func scratchRoom(scratch string) error {
 	if err != nil {
 		return err
 	}
-	if free < scratchReserve {
-		return fmt.Errorf("%w: %d MB are free", errNoScratchRoom, free>>20)
+	var size int64
+	if info, err := os.Stat(scratch); err == nil {
+		size = info.Size()
 	}
-	return nil
+	if free >= scratchReserve || free >= scratchLeast && size <= scratchSmall {
+		return nil
+	}
+	return fmt.Errorf("%w: %d MB are free", errNoScratchRoom, free>>20)
+}
+
+// watchScratchRoom ends ctx when there is no room any more. One statement can
+// write gigabytes, an index and what is sorted for it, so it looks while they run.
+func watchScratchRoom(ctx context.Context, scratch string) (context.Context, func(error) error, error) {
+	if err := scratchRoom(scratch); err != nil {
+		return nil, nil, err
+	}
+	ctx, cancel := context.WithCancelCause(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		look := time.NewTicker(scratchLook)
+		defer look.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-look.C:
+				if err := scratchRoom(scratch); errors.Is(err, errNoScratchRoom) {
+					cancel(err)
+					return
+				}
+			}
+		}
+	}()
+	// The error of a statement that was ended for this says only that it was.
+	return ctx, func(err error) error {
+		cancel(nil)
+		<-done
+		if cause := context.Cause(ctx); err != nil && errors.Is(cause, errNoScratchRoom) {
+			return cause
+		}
+		return err
+	}, nil
 }
 
 // copyScratchRows copies the rows of src.table in batches, going by order. The
 // read snapshot of the source ends with each, so imports and PASSIVE checkpoints
 // can recycle the WAL during the copy.
-func copyScratchRows(ctx context.Context, c *sql.Conn, scratch, table, cols string, order []string) error {
+func copyScratchRows(ctx context.Context, c *sql.Conn, table, cols string, order []string) error {
 	const batch = 4096
 	by := strings.Join(order, ",")
 	last := `SELECT ` + by + ` FROM main.` + quoteIdent(table) + ` ORDER BY ` + strings.Join(order, " DESC,") + ` DESC LIMIT 1`
@@ -241,9 +294,6 @@ func copyScratchRows(ctx context.Context, c *sql.Conn, scratch, table, cols stri
 	first += ` ORDER BY ` + by + ` LIMIT ` + strconv.Itoa(batch)
 	after := make([]any, len(order))
 	for query, args := first, []any(nil); ; query, args = next, after {
-		if err := scratchRoom(scratch); err != nil {
-			return err
-		}
 		res, err := c.ExecContext(ctx, query, args...)
 		if err != nil {
 			return fmt.Errorf("copy %s for planner statistics: %w", table, err)
@@ -268,8 +318,7 @@ func copyScratchRows(ctx context.Context, c *sql.Conn, scratch, table, cols stri
 // scratchAnalyze copies table's rows into a new scratch database beside path,
 // analyses it there and returns the statistics rows. The source is attached
 // read-only: the copy never takes the database's write lock.
-func scratchAnalyze(ctx context.Context, path, table string, s tableSchema) (statRows, error) {
-	var out statRows
+func scratchAnalyze(ctx context.Context, path, table string, s tableSchema) (out statRows, err error) {
 	dir, base := filepath.Dir(path), filepath.Base(path)
 	sweepAnalyzeScratch(dir, base, time.Now())
 	f, err := os.CreateTemp(dir, base+".analyze-*")
@@ -283,6 +332,11 @@ func scratchAnalyze(ctx context.Context, path, table string, s tableSchema) (sta
 			_ = os.Remove(p)
 		}
 	}()
+	ctx, ended, err := watchScratchRoom(ctx, scratch)
+	if err != nil {
+		return out, err
+	}
+	defer func() { err = ended(err) }()
 	sdb, err := sql.Open("sqlite", sqliteFileURI(scratch)+"?_pragma=journal_mode(OFF)&_pragma=synchronous(OFF)&_pragma=foreign_keys(0)")
 	if err != nil {
 		return out, err
@@ -309,16 +363,13 @@ func scratchAnalyze(ctx context.Context, path, table string, s tableSchema) (sta
 			return out, fmt.Errorf("%.60s: %w", q, err)
 		}
 	}
-	if err := copyScratchRows(ctx, c, scratch, table, cols, s.order); err != nil {
+	if err := copyScratchRows(ctx, c, table, cols, s.order); err != nil {
 		return out, err
 	}
 	steps = []string{`DETACH src`}
 	steps = append(steps, s.indexes...)
 	steps = append(steps, `ANALYZE main.`+quoteIdent(table))
 	for _, q := range steps {
-		if err := scratchRoom(scratch); err != nil {
-			return out, err
-		}
 		if _, err := c.ExecContext(ctx, q); err != nil {
 			return out, fmt.Errorf("%.60s: %w", q, err)
 		}

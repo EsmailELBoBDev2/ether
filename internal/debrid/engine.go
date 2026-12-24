@@ -426,6 +426,12 @@ func (e *Engine) Open(ctx context.Context, releaseID string, payload []byte) (co
 		e.releaseFile(f)
 		return nil, err
 	}
+	if pressedPlay(ctx) {
+		if err := f.askPausedTorBox(ctx); err != nil {
+			e.releaseFile(f)
+			return nil, err
+		}
+	}
 	if !p.IsDirect() && !p.IsPluginProvider() {
 		s.speedAccount = e.svc.entryByID(p.Provider)
 	}

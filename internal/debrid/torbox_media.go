@@ -588,6 +588,26 @@ func (e *Engine) torBoxViewerPaused(provider, raw string) bool {
 	return e.mediaRoute(provider).key == config.DebridTorBox && e.now().Before(e.torBoxMedia.viewerPause(raw))
 }
 
+// askPausedTorBox reads the first piece that is missing here while TorBox is
+// known to refuse. A Play would start from the disk without asking and end at
+// that piece. Told at the start, it can take another copy.
+func (f *remoteFile) askPausedTorBox(ctx context.Context) error {
+	if p, _ := f.payload(); !f.e.torBoxHostPaused(p.Provider, p.URL) {
+		return nil
+	}
+	for idx := range f.nblocks {
+		if f.present(idx) {
+			continue
+		}
+		_, err := f.block(ctx, idx, fetchMetadata, 1, ctx, nil)
+		if _, refused := mediaRefusedUntil(err); refused {
+			return err
+		}
+		return nil // any other fault shows where the film is read
+	}
+	return nil
+}
+
 func (e *Engine) torBoxBackground(ctx context.Context, provider string) bool {
 	return !gateUrgent(ctx) && e.mediaRoute(provider).key == config.DebridTorBox
 }

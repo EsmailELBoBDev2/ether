@@ -274,6 +274,83 @@ func TestTorBoxRefusalNamesReaders(t *testing.T) {
 	}
 }
 
+// The beginning of a film is on the disk while TorBox refuses. Play does not
+// start there to end at the first piece that is missing: it is told at once,
+// asks when somebody may ask, and starts when TorBox serves again.
+func TestPlayFromDiskAsksPausedTorBox(t *testing.T) {
+	clock := newClock()
+	h := newHarnessWithClock(t, 4<<20, clock.now, "torbox")
+	h.cacheEverywhere(testHash)
+	rel := torrentRelease("rel-begun")
+	raw, err := h.svc.Acquire(t.Context(), rel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var refuse atomic.Bool
+	var requests atomic.Int64
+	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		requests.Add(1)
+		if refuse.Load() {
+			return &http.Response{Request: req, StatusCode: http.StatusTooManyRequests, Header: http.Header{}, Body: http.NoBody}, nil
+		}
+		return http.DefaultTransport.RoundTrip(req)
+	})}
+	eng := newFixtureEngine(h.svc, EngineOptions{HTTPClient: client, Inner: &fakeInner{}, Cache: newMemCache(), Now: clock.now, HedgeDelay: -1, BlockSize: testBlock, Logger: h.svc.log})
+	defer eng.Close()
+	read := func(ctx context.Context, src core.MediaSource, off int64) error {
+		_, err := src.(interface {
+			ReadAtContext(context.Context, []byte, int64) (int, error)
+		}).ReadAtContext(ctx, make([]byte, testBlock), off)
+		return err
+	}
+	background := core.WithUnattendedMedia(t.Context())
+	src, err := eng.Open(background, rel.ID, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := read(background, src, 0); err != nil {
+		t.Fatal(err)
+	}
+	refuse.Store(true)
+	if read(background, src, 40*testBlock) == nil {
+		t.Fatal("the refusal was not one")
+	}
+	play := func(what string, wantAsked int64, wantStart bool) {
+		t.Helper()
+		before := requests.Load()
+		film, err := eng.Open(core.WithExplicitPlay(t.Context()), rel.ID, raw)
+		if err == nil {
+			film.Close()
+		} else if !core.SourceRetryAssumed(err) {
+			t.Errorf("%s: %v is no refusal without a time", what, err)
+		}
+		if asked := requests.Load() - before; asked != wantAsked || (err == nil) != wantStart {
+			t.Errorf("%s: asked %d times, starts %v; want %d, %v", what, asked, err == nil, wantAsked, wantStart)
+		}
+	}
+	play("right after the refusal", 0, false)
+	clock.add(torBoxAssumedRetry + time.Second)
+	play("half a minute later", 1, false)
+	play("pressed again", 0, false)
+	refuse.Store(false)
+	clock.add(torBoxAssumedRetry + time.Second)
+	play("TorBox serves again", 1, true)
+
+	for off := int64(0); off < src.Size(); off += testBlock {
+		if err := read(t.Context(), src, off); err != nil {
+			t.Fatal(err)
+		}
+	}
+	refuse.Store(true)
+	eng.torBoxMedia.mu.Lock()
+	for _, host := range eng.torBoxMedia.hosts {
+		host.pausedUntil = clock.now().Add(torBoxHostCooldown)
+	}
+	eng.torBoxMedia.mu.Unlock()
+	play("the whole film is on the disk", 0, true)
+	src.Close()
+}
+
 // A Play begins with two reads of the same place: the check of the copy and work
 // ahead, which may not ask during an assumed pause. Whichever comes first, the
 // check asks, and the film plays.

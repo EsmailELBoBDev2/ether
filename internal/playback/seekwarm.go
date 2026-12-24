@@ -2,6 +2,7 @@ package playback
 
 import (
 	"context"
+	"math"
 	"net/url"
 	"strings"
 	"sync"
@@ -27,6 +28,11 @@ const (
 	warmParallel   = 4
 	warmUnindexed  = 1 * time.Second // bounded fallback slack; not a guessed GOP
 	warmReadBudget = 20 * time.Second
+	// An own file is warmed by one reader, in order and in pieces of this size.
+	// A mount like rclone follows an open file at one place only: with a second
+	// reader every change between them ends its request and begins another.
+	// What is read stays in the system's file cache for the encoder.
+	warmOwnFilePiece = 1 << 20
 
 	openingWarmWindow      = 3 * time.Second
 	openingWarmMinBytes    = 4 << 20
@@ -384,7 +390,11 @@ func (m *Manager) startWarmRange(g *generation, origin, reason string, from, to 
 		}()
 		started := time.Now()
 		var wg sync.WaitGroup
-		sem := make(chan struct{}, warmParallel)
+		readers, piece := warmParallel, int64(math.MaxInt64)
+		if g.ownFile() {
+			readers, piece = 1, warmOwnFilePiece
+		}
+		sem := make(chan struct{}, readers)
 		signalWake := func() {
 			select {
 			case wake <- struct{}{}:
@@ -479,14 +489,26 @@ func (m *Manager) startWarmRange(g *generation, origin, reason string, from, to 
 						return
 					}
 				} else {
-					buf = make([]byte, n)
+					buf = make([]byte, min(n, piece))
 				}
-				got, _ := readMetadata(ctx, g, buf, off)
+				var got int64
+				for got < n && ctx.Err() == nil {
+					size := min(n-got, piece)
+					dst := buf[:size]
+					if part != nil {
+						dst = buf[got : got+size]
+					}
+					read, err := readMetadata(ctx, g, dst, off+got)
+					got += int64(read)
+					if err != nil || read < len(dst) {
+						break
+					}
+				}
 				if part != nil {
 					part.publish(buf[:got], release)
 				}
 				mu.Lock()
-				warmed += int64(got)
+				warmed += got
 				mu.Unlock()
 			}(chunkOff, n, part)
 		}

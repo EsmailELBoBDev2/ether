@@ -539,6 +539,7 @@ func (d *DownloadRemuxer) runDownload(ctx context.Context, hw *hardwareState, re
 	d.m.log.Info("download "+kind+" starting", "input", req.InputURL, "estimateBytes", est)
 	err := d.runDownloadWatched(ctx, cmd, part, grow)
 	if errors.Is(err, errVAAPIUHDDecodeBusy) {
+		stderr.Reset() // judge the second run by its own words
 		cmd.Args = argsFn(part, true)
 		err = d.runDownloadWatched(ctx, cmd, part, grow)
 	}
@@ -548,6 +549,9 @@ func (d *DownloadRemuxer) runDownload(ctx context.Context, hw *hardwareState, re
 	broke := sourceBroke(stderr.String())
 	if err != nil {
 		stalled := errors.Is(err, errDownloadStalled)
+		if convert != nil && looksLikeEncoderFailure(stderr.String(), *convert) {
+			broke = false // an encoder's own read and write errors have the same words
+		}
 		err = fmt.Errorf("transcode: download %s: %w: %s", kind, err, strings.TrimSpace(stderr.String()))
 		if stalled || broke {
 			err = &core.DownloadSourceError{Err: err}

@@ -2,7 +2,9 @@ package transcode
 
 import (
 	"bytes"
+	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -100,5 +102,33 @@ func TestDownloadThatWasCut(t *testing.T) {
 				t.Errorf("%d bytes and %v stay behind", d.UsedBytes(), left)
 			}
 		})
+	}
+}
+
+// An encoder that fails says "Input/output error" as well. Its source is fine, and
+// opening that anew would make the same file fail once more.
+func TestDownloadWhoseEncoderFailed(t *testing.T) {
+	for _, tc := range []struct {
+		says   string
+		source bool
+	}{
+		{"[in#0 @ 0x5] Error during demuxing: Input/output error\n", true},
+		{"[hevc_qsv @ 0x5] Error submitting video frame to the encoder\nError encoding a frame: Input/output error\n", false},
+		{"[vost#0:0/h264_vaapi @ 0x6] Error submitting a frame to the encoder: Input/output error\n", false},
+	} {
+		fr := newFakeRunner()
+		fr.runFunc = func(_ context.Context, cmd Command) error {
+			if !hasArg(cmd.Args, "-movflags") {
+				return errUnhandled
+			}
+			_, _ = io.WriteString(cmd.Stderr, tc.says)
+			return errors.New("exit status 251")
+		}
+		info := downloadInfo()
+		info.Streams[0].Codec = "av1" // has to be converted
+		_, _, err := newDownloadRemuxer(t, fr, config.Downloads{}).RemuxDownload(t.Context(), core.DownloadRemuxRequest{InputURL: "http://x", Info: info, AudioStream: -1}, nil)
+		if err == nil || errors.As(err, new(*core.DownloadSourceError)) != tc.source {
+			t.Errorf("%q: %v; the source's fault: want %v", tc.says, err, tc.source)
+		}
 	}
 }

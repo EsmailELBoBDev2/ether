@@ -428,7 +428,7 @@ func (s *Service) allowedProgrammeWithLookup(ctx context.Context, u *core.User, 
 }
 
 // liveSearchWait is how long the coming programmes of a search are waited for.
-var liveSearchWait = 500 * time.Millisecond
+var liveSearchWait = time.Second
 
 // searchMatch is the full-text query for airings that have every word, or all of them
 // written as one.

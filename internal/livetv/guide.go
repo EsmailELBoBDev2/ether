@@ -1272,6 +1272,15 @@ func (s *Service) planRefresh(ctx context.Context, srcs []Source) error {
 	return s.planRefreshWith(ctx, srcs, nil)
 }
 
+const (
+	// While an update copies the guide into its new form, the copy and a refresh
+	// take SQLite's one writer from each other. A refresh that is due waits, and
+	// looks again after guideCopyRetry, while most channels have guideCopyLeft of
+	// guide left.
+	guideCopyLeft  = 24 * time.Hour
+	guideCopyRetry = 10 * time.Minute
+)
+
 // refreshGuideKeys is the guide channels enabled IPTV channels follow
 // (guideSource, GuideID). The refresh planner reads just these columns: it
 // never decodes the lineup, nor fills the decoded lineup requests share, so a
@@ -1377,11 +1386,17 @@ func (s *Service) planRefreshWith(ctx context.Context, srcs []Source, progEnds m
 	}
 	horizons := map[string]int64{}
 	covered := map[guideKey]bool{}
+	lasts := map[string]int{} // channels with more than a day of guide left, less those without
 	if len(used) > 0 {
 		nowMS := s.o.Now().UnixMilli()
 		recordEnd := func(k guideKey, end int64) {
 			if end > nowMS {
 				covered[k] = true
+			}
+			if used[k] && end > nowMS+guideCopyLeft.Milliseconds() {
+				lasts[k.source]++
+			} else if used[k] {
+				lasts[k.source]--
 			}
 			at, ok := updated[k.source]
 			if !ok || !used[k] || end <= at {
@@ -1409,6 +1424,11 @@ func (s *Service) planRefreshWith(ctx context.Context, srcs []Source, progEnds m
 	if err != nil {
 		return err
 	}
+	form, err := s.guideForm(ctx)
+	if err != nil {
+		return err
+	}
+	copying := !form.lean && store.DialectOf(s.o.DB) == store.SQLite
 	now := s.o.Now()
 	for i := range srcs {
 		srcs[i].NextRefresh = nil
@@ -1436,6 +1456,9 @@ func (s *Service) planRefreshWith(ctx context.Context, srcs []Source, progEnds m
 						break
 					}
 				}
+			}
+			if later := now.Add(guideCopyRetry); copying && lasts[srcs[i].ID] > 0 && next.Before(later) {
+				next = later
 			}
 			srcs[i].NextRefresh = &next
 		}

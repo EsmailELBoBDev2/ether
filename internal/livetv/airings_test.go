@@ -783,6 +783,45 @@ func TestOnlyChannelsInUseHaveTheirWholeGuide(t *testing.T) {
 
 // On a disk with little space left the copy takes the room of old guides
 // first. Without any it stops, says so, and goes on when there is space.
+// A due refresh waits for the copy of the guide while there is a day of it left,
+// and comes when the copy is through or the guide runs out.
+func TestDueRefreshWaitsForTheCopy(t *testing.T) {
+	db := oldGuideDB(t)
+	if store.DialectOf(db) != store.SQLite {
+		t.Skip("PostgreSQL has more than one writer")
+	}
+	now := time.Now().UTC().Truncate(time.Hour)
+	var later atomic.Int64
+	s := testService(t, Options{DB: db, Now: func() time.Time { return now.Add(time.Duration(later.Load())) }})
+	m3u, xml := bigGuide(now, 3, 60, func(int, int) string { return "TV-G" }) // 30 hours
+	if _, err := s.ImportSource(t.Context(), Source{ID: "big", Name: "big", Playlist: m3u, Guide: xml}); err != nil {
+		t.Fatal(err)
+	}
+	waits := func() bool {
+		t.Helper()
+		srcs := []Source{{ID: "big", PlaylistURL: "https://owner.invalid/list.m3u", RefreshHours: 1, UpdatedAt: s.o.Now().Add(-48 * time.Hour)}}
+		if err := s.planRefresh(t.Context(), srcs); err != nil {
+			t.Fatal(err)
+		}
+		return srcs[0].NextRefresh.After(s.o.Now())
+	}
+	later.Store(int64(2 * time.Hour)) // it was read an hour too long ago
+	if !waits() {
+		t.Error("a refresh runs beside the copy with a day of guide left")
+	}
+	later.Store(int64(8 * time.Hour))
+	if waits() {
+		t.Error("a refresh waits with less than a day of guide left")
+	}
+	later.Store(int64(2 * time.Hour))
+	if err := store.Migrate(context.Background(), db); err != nil {
+		t.Fatal(err)
+	}
+	if waits() {
+		t.Error("a refresh waits after the copy")
+	}
+}
+
 func TestCopyOnADiskWithLittleSpace(t *testing.T) {
 	db, err := store.OpenPath(store.WithMigrationCeiling(context.Background(), map[string]int{airingsComponent: 1, programmesRetired: 0}), filepath.Join(t.TempDir(), "ether.db"))
 	if err != nil {

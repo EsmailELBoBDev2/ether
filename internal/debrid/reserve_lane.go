@@ -17,11 +17,12 @@ import (
 // blocks before cut. Whoever lowers cut settles those from there on, so that
 // each block is settled exactly once, also one that has left the flight list.
 type reserveRun struct {
-	first int64
-	began time.Time
-	next  atomic.Int64   // the block that is arriving
-	cut   int64          // guarded by bmu
-	fls   []*blockFlight // by offset from first; published ones are gone
+	direct bool // of a direct play itself, see directRange.spread
+	first  int64
+	began  time.Time
+	next   atomic.Int64   // the block that is arriving
+	cut    int64          // guarded by bmu
+	fls    []*blockFlight // by offset from first; published ones are gone
 }
 
 func newReserveRun(first int64) *reserveRun {
@@ -68,7 +69,7 @@ func (f *remoteFile) cutReserveLocked(idx int64) {
 // reserve queues again for the next. While the server refuses requests it stays.
 func (r *reserveRun) ended(f *remoteFile, idx int64) bool {
 	part := max(1, int64(defaultMaxRunBytes)/f.e.block)
-	giveWay := idx > r.first && (idx-r.first)%part == 0 && (f.connectionWanted() || f.slowConnections() && !f.isRateLimited())
+	giveWay := !r.direct && idx > r.first && (idx-r.first)%part == 0 && (f.connectionWanted() || f.slowConnections() && !f.isRateLimited())
 	f.bmu.Lock()
 	defer f.bmu.Unlock()
 	if giveWay {
@@ -214,7 +215,7 @@ const (
 func (f *remoteFile) reserveArrivalLocked(r *reserveRun, idx int64) time.Duration {
 	next := r.next.Load()
 	size := (idx - next + 1) * f.e.block
-	speed := f.tput
+	speed := f.speedNowLocked()
 	if speed <= 0 && next > r.first+1 {
 		// Not measured yet, but this reserve shows it.
 		speed = float64((next-r.first)*f.e.block) / time.Since(r.began).Seconds()

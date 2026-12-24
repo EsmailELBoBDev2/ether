@@ -2,6 +2,7 @@ package debrid
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -971,6 +972,7 @@ type blockFlight struct {
 	end          int64        // exclusive registered run bound for cancellation
 	first        int64        // run start
 	reserve      *reserveRun  // the playback reserve that brings this block
+	run          *reserveRun  // or a direct play's request, whose rest others can take
 	lane         *blockFlight // guarded by bmu: a direct play's own request for this reserved block
 	moved        bool         // the block is on its way in another request: ask again at once
 	laneErr      error        // why a lane beside a reserve failed
@@ -1106,7 +1108,9 @@ type remoteFile struct {
 	edgeBytes      int64
 	edges          map[int64][]byte // bounded head/tail, retained independently of streaming LRU
 	stored         map[int64]bool
-	tput           float64           // bytes/s EWMA
+	tput           float64 // bytes/s EWMA
+	liveSpeed      float64 // bytes/s of a running request in its last seconds
+	liveAt         time.Time
 	ttfbs          [32]time.Duration // bounded recent successful range TTFBs
 	ttfbNext       uint64
 	runCount       int                             // scheduled runs, including admission waits; guarded by bmu
@@ -2342,6 +2346,12 @@ func (f *remoteFile) startRunRecording(ctx context.Context, idx, n int64, mode f
 	}
 	if reserve != nil {
 		reserve.fls = fls
+	} else if record != nil && lane == nil && mode == fetchUrgent {
+		run := newReserveRun(idx)
+		run.direct, run.fls = true, fls
+		for _, fl := range fls {
+			fl.run = run
+		}
 	}
 	if lane != nil {
 		lane.first, lane.end = idx, idx+int64(len(fls))
@@ -2523,7 +2533,7 @@ func (f *remoteFile) fetchRun(ctx context.Context, first int64, fls []*blockFlig
 			(runCtx.Err() != nil || (warm.ctx.Err() != nil && !warm.stalled.Load()))
 	}
 	i := 0
-	reserve := fls[0].reserve
+	reserve := cmp.Or(fls[0].reserve, fls[0].run)
 	lane, _ := ctx.Value(directLaneKey{}).(*directLane)
 	fail := func(err error) {
 		if core.IsSubtitleRead(ctx) {
@@ -2779,11 +2789,13 @@ func (f *remoteFile) fetchRun(ctx context.Context, first int64, fls []*blockFlig
 	measureSpan := served.host != "" && !isAnalysisRead(ctx) &&
 		(mode == fetchUrgent || mode == fetchReadAhead) && f.playback.Load() > 0
 	var stopped bool
+	live := liveSample{at: f.e.now()}
 	for ; i < len(fls); i++ {
 		idx := first + int64(i)
 		if reserve != nil && reserve.ended(f, idx) {
 			break
 		}
+		live.note(f, got)
 		buf := make([]byte, f.blockLen(idx))
 		var blockAt time.Time
 		filled := 0
@@ -2950,6 +2962,9 @@ func (f *remoteFile) fetchRun(ctx context.Context, first int64, fls []*blockFlig
 			}
 			f.finish(idx, fls[i], mode)
 		} else {
+			if reserve != nil {
+				reserve.next.Store(idx + 1)
+			}
 			f.finish(idx, fls[i], mode)
 			f.diskPut(idx, buf)
 		}
@@ -5274,7 +5289,7 @@ func (s *httpSource) readAhead(caller, epoch context.Context, from int64) {
 		capRuns = min(capRuns, hostCap)
 	}
 	f.bmu.Lock()
-	tput := f.tput
+	tput := f.speedNowLocked()
 	f.bmu.Unlock()
 	budget := s.aheadBudget()
 	window, parallel := sustainPolicy(rate, float64(f.bitrateFloor.Load()), tput, budget, fixed, capRuns, measured)

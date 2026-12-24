@@ -24,7 +24,8 @@ const laneFileSize = 3 << 30
 
 // laneCDN gives every connection the same speed, however many there are.
 type laneCDN struct {
-	rate float64 // bytes per second and connection
+	rate float64        // bytes per second and connection
+	now  func() float64 // or the speed at this moment
 
 	mu                         sync.Mutex
 	requests, endedEarly, open int
@@ -82,7 +83,11 @@ func (b *laneBody) Read(p []byte) (int, error) {
 	if n == 0 {
 		return 0, io.EOF
 	}
-	if err := sleep(b.ctx, time.Duration(float64(n)/b.cdn.rate*float64(time.Second))); err != nil {
+	rate := b.cdn.rate
+	if b.cdn.now != nil {
+		rate = b.cdn.now()
+	}
+	if err := sleep(b.ctx, time.Duration(float64(n)/rate*float64(time.Second))); err != nil {
 		return 0, err
 	}
 	if b.cdn.breaks != nil && b.cdn.breaks(b.pos) {

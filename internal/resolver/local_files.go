@@ -182,7 +182,7 @@ func (s *Service) admitLocalFiles(ctx context.Context, req core.ResolveRequest, 
 	files = slices.DeleteFunc(s.normalizeSearchResults(search, files), func(r core.Release) bool {
 		return !r.GrantedLocalFile()
 	})
-	ranked, _, err := s.rankCandidatesLocal(ctx, req, search, profile, files, trace, "", false)
+	ranked, _, err := s.rankCandidatesLocal(ctx, req, search, ownFileProfile(profile), files, trace, "", false)
 	if err != nil {
 		return nil, nil
 	}
@@ -208,4 +208,12 @@ func (s *Service) admitLocalFiles(ctx context.Context, req core.ResolveRequest, 
 		}
 	}
 	return nil, failed
+}
+
+// ownFileProfile is the profile without the limits that choose among copies on
+// the net: size, score and release rules. They do not shut out a file the owner
+// already has. Resolution, language and what the device can play still count.
+func ownFileProfile(p core.QualityProfile) core.QualityProfile {
+	p.MinSizeMBPerMin, p.MaxSizeMBPerMin, p.MinCustomFormatScore, p.ReleaseRules = 0, 0, nil, nil
+	return p
 }

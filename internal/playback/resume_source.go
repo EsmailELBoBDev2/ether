@@ -21,6 +21,9 @@ func (m *Manager) sourceAllowedByAlwaysUsenet(release core.Release) bool {
 // Resolve again when it belongs to the other source: the resolver still applies
 // quality policy, pins and availability, and can fall back when needed.
 func (m *Manager) resumeSourceAllowed(release core.Release) bool {
+	if release.OwnLocalFile() {
+		return true // the owner's own file is no source to choose among
+	}
 	cfg := m.config().Resolver
 	switch strings.ToLower(strings.TrimSpace(cfg.SourcePreference)) {
 	case "iptv":

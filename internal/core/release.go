@@ -281,6 +281,12 @@ func (r Release) GrantedLocalFile() bool {
 	return ok && strings.HasPrefix(kind, "file:")
 }
 
+// OwnLocalFile identifies a file in the owner's Local folders. A file that a
+// plugin serves from its folder is that plugin's source, not one of these.
+func (r Release) OwnLocalFile() bool {
+	return strings.HasPrefix(r.GUID, "local-file:") && r.GrantedLocalFile()
+}
+
 // AddonStreamRef lets playback ask the same source for the same stream
 // without saving the add-on's signed media URL as the stream identity.
 type AddonStreamRef struct {

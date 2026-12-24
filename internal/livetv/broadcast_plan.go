@@ -420,8 +420,13 @@ func (p *scheduleBroadcastPlanner) programme(programme Programme, plannedAt ...t
 // of this one. One that played and stopped is opened again instead. Where fixed times follow, or the owner chose substitutes, one of
 // those takes its place instead.
 func (p *scheduleBroadcastPlanner) movesUpLocked(programme Programme) bool {
-	_, _, endless := endlessLoop(p.channel)
-	return p.maySkip(programme, false) && (endless || p.channel.Personal != nil) && len(p.channel.Fallback) == 0
+	return p.maySkip(programme, false) && givesWay(p.channel)
+}
+
+// givesWay reports a channel whose next programme can start early.
+func givesWay(c Channel) bool {
+	_, _, endless := endlessLoop(c)
+	return (endless || c.Personal != nil) && len(c.Fallback) == 0
 }
 
 func (p *scheduleBroadcastPlanner) broadcastLogger() *slog.Logger {

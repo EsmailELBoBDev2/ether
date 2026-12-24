@@ -37,6 +37,7 @@ type loopPlace struct {
 type titleLength struct {
 	from   int64 // Unix milliseconds
 	length int64 // milliseconds
+	fill   int64 // milliseconds of commercials behind it, see titleFill
 }
 
 func newTitleLengths(rows map[core.RatingKey][]titleLength, loops []loopPlace, digest string) *titleLengths {
@@ -69,6 +70,71 @@ func (l *titleLengths) at(item Item, start time.Time) Item {
 		item.DurationMS = length.length
 	}
 	return item
+}
+
+// fill is the time for commercials behind a title that starts at that moment.
+func (l *titleLengths) fill(key core.RatingKey, start time.Time) time.Duration {
+	fill := int64(0)
+	if l != nil && key != 0 {
+		for _, length := range l.of[key] {
+			if length.from > start.UnixMilli() {
+				break
+			}
+			fill = length.fill
+		}
+	}
+	return time.Duration(fill) * time.Millisecond
+}
+
+// fills reports lengths with time for commercials.
+func (l *titleLengths) fills() bool {
+	if l != nil {
+		for _, lengths := range l.of {
+			if slices.ContainsFunc(lengths, func(a titleLength) bool { return a.fill > 0 }) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// titleFill is how much of its listed place a title that is shorter keeps on a
+// channel with commercials between its programmes: as much as they fill, all of it
+// where the programmes begin on the half hour. It is stored with the length, so
+// that the plan doesn't move when a reel changes. known is false while the
+// commercials aren't loaded.
+func (c Channel) titleFill(item Item, real time.Duration) (fill time.Duration, known bool) {
+	look := c.Look
+	gap := time.Duration(item.DurationMS)*time.Millisecond - real
+	if look == nil || look.Placement == "insert" || look.BreakPattern == nil && look.Breaks != "between" || gap <= 0 {
+		return 0, true
+	}
+	if c.clipDuration == nil || look.BreakContent == "reel" && look.ReelID != "" && c.reel == nil {
+		return 0, false
+	}
+	at := time.Unix(1<<33, 0) // any time will do, behind every reel's anchor
+	c.momentHistory = &momentHistory{last: map[string]time.Time{}}
+	clips := time.Duration(0)
+	for _, item := range c.fillWithReel(c.momentsWithin(at, gap), at, gap) {
+		length := time.Duration(item.DurationMS) * time.Millisecond
+		if fill += length; item.ReelClipID != "" {
+			clips += length
+		}
+	}
+	if look.BreakPattern != nil && look.BreakPattern.ClockAlignment == "half" && clips > 0 {
+		return gap, true
+	}
+	if repeat := c.reelRepeat(); repeat > 0 && clips > 0 {
+		// No more than the reel has between two times of the same clip.
+		all := time.Duration(0)
+		for _, clip := range c.reel.Clips {
+			all += clip.Duration
+		}
+		if most := time.Duration(float64(all) * float64(real+gap) / float64(repeat)); clips > most {
+			fill -= clips - most
+		}
+	}
+	return min(fill, gap).Truncate(time.Second), true
 }
 
 // nextChange is the first moment after at from which another length counts.

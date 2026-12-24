@@ -26,7 +26,7 @@ type titlesOnAir struct {
 	mu      sync.Mutex
 	files   map[string]map[*fileOnAir]bool
 	skipped map[string][]skippedTitle // by plan
-	failed  map[string]time.Time      // by plan
+	failed  map[string]skippedTitle   // by plan
 }
 
 type skippedTitle struct {
@@ -88,19 +88,22 @@ func (p *scheduleBroadcastPlanner) shownLonger(airing Programme, end time.Time) 
 }
 
 // titleFailed notes that nothing of a title could be opened.
-func (p *scheduleBroadcastPlanner) titleFailed() {
-	t, now := &p.s.onAirTitles, p.s.o.Now()
+func (p *scheduleBroadcastPlanner) titleFailed(airing Programme) {
+	t, now, title := &p.s.onAirTitles, p.s.o.Now(), p.airingKey(airing)
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.failed == nil {
-		t.failed = map[string]time.Time{}
+		t.failed = map[string]skippedTitle{}
 	}
-	for plan, at := range t.failed {
-		if now.Sub(at) >= linesDown {
+	for plan, one := range t.failed {
+		if now.Sub(one.at) >= linesDown && one.title != title {
 			delete(t.failed, plan)
 		}
 	}
-	t.failed[p.planKey()] = now
+	// Once for each title: two that wait for each other would never give way.
+	if t.failed[p.planKey()].title != title {
+		t.failed[p.planKey()] = skippedTitle{title, now}
+	}
 }
 
 // maySkip reports whether a title that can't be shown may give way to the next
@@ -109,8 +112,8 @@ func (p *scheduleBroadcastPlanner) maySkip(airing Programme, take bool) bool {
 	t, now, plan := &p.s.onAirTitles, p.s.o.Now(), p.planKey()
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	for other, at := range t.failed {
-		if other != plan && now.Sub(at) < linesDown {
+	for other, one := range t.failed {
+		if other != plan && now.Sub(one.at) < linesDown {
 			return false
 		}
 	}

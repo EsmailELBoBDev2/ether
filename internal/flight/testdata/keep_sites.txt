@@ -65,6 +65,7 @@ livetv.Service.breakWake outside No live stream, guide or VOD work in torrent ma
 livetv.Service.graphicsWake outside No live stream, guide or VOD work in torrent matching.
 livetv.Service.guideCleanupDone outside Service shutdown cancels and joins the worker that removes old Live TV guides. Torrent matching never joins it.
 livetv.Service.guideCleanupWake outside Imports and source deletions signal without blocking. Only the worker that removes old Live TV guides waits on this signal, with its own cancellation. Torrent matching never uses it.
+livetv.Service.lengthsWake outside Saving a channel signals without blocking. Only the loop that gives channels the lengths of their titles waits on this signal, with service cancellation. Torrent matching never uses it.
 livetv.Service.lifetimeDone outside No live stream, guide or VOD work in torrent matching.
 livetv.Service.lifetimeStop outside No live stream, guide or VOD work in torrent matching.
 livetv.Service.lifetimeWake outside No live stream, guide or VOD work in torrent matching.

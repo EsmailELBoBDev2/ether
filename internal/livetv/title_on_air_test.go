@@ -185,3 +185,105 @@ func TestDeadLineDoesNotRunThroughTheList(t *testing.T) {
 		t.Fatal("a film gave way while another channel couldn't open one either")
 	}
 }
+
+// The guide puts no other title into the place of one that can't be shown: the
+// next one follows it anyway, and would stand there twice. Where the owner chose
+// substitutes one of them takes the place.
+func TestNoSubstituteInTheGuideWhereTheNextFollows(t *testing.T) {
+	for _, substitutes := range []bool{false, true} {
+		now := time.Now()
+		s := testService(t, Options{})
+		c := filmChannel("films", 4, 30*time.Minute)
+		if substitutes {
+			c.Fallback = c.Items[3:]
+		}
+		if _, err := s.SaveChannel(t.Context(), c); err != nil {
+			t.Fatal(err)
+		}
+		missing := c.Items[1].Key
+		s.mu.Lock()
+		s.readyTitles = map[core.RatingKey]bool{}
+		for _, item := range c.Items {
+			s.readyTitles[item.Key] = item.Key != missing
+		}
+		s.mu.Unlock()
+		plan := Schedule(c, now, now.Add(8*time.Hour))
+		s.replaceUnready(c, slices.Clone(plan))
+		changed := 0
+		for i, p := range s.readyProgrammes(c, slices.Clone(plan)) {
+			if p.Item.Key != plan[i].Item.Key {
+				changed++
+			}
+		}
+		if (changed > 0) != substitutes {
+			t.Errorf("substitutes %t: %d programmes are others in the guide", substitutes, changed)
+		}
+	}
+}
+
+// The whole way with a channel's commercials: with them the listed place stays and
+// they fill it, without them the next film follows, and changing that counts from
+// the next boundary on.
+func TestCommercialsFillWhatTheLengthsLeave(t *testing.T) {
+	now := time.Date(2026, 12, 24, 20, 10, 0, 0, time.UTC)
+	const listed, real = 30 * time.Minute, 22 * time.Minute
+	reel := ReelSnapshot{ID: "ads", Anchor: time.Unix(0, 0).UTC(), Order: "sequence"}
+	for i := range 40 {
+		reel.Clips = append(reel.Clips, ReelClip{ID: fmt.Sprint("clip", i), Name: "Ad", Duration: 30 * time.Second})
+	}
+	s := testService(t, Options{Now: func() time.Time { return now }, Graphics: testGraphics{},
+		Reels: func(context.Context, string) (ReelSnapshot, error) { return reel, nil },
+		FileLengths: func(_ context.Context, keys []core.RatingKey, _ time.Time) (map[core.RatingKey][]time.Duration, []core.RatingKey, error) {
+			out := map[core.RatingKey][]time.Duration{}
+			for _, key := range keys {
+				out[key] = []time.Duration{real}
+			}
+			return out, nil, nil
+		}})
+	c := filmChannel("episodes", 7, listed)
+	for i := range c.Items {
+		c.Items[i].Key = core.EpisodeKey(7, 1, i+1)
+	}
+	between := &ChannelLook{LookID: "look", Breaks: "between", BreakContent: "reel", ReelID: "ads", BreakSeconds: 60, Placement: "gap"}
+	for _, look := range []*ChannelLook{between, nil, between} {
+		c.Look = look
+		if _, err := s.SaveChannel(t.Context(), c); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.RefreshGuide(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.buildVirtualGuide(t.Context(), false); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.collectLengths(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.RefreshGuide(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.buildVirtualGuide(t.Context(), false); err != nil {
+			t.Fatal(err)
+		}
+		plan := s.virtualProgrammes(c, now, now.Add(20*time.Hour), "playback")
+		noHoles(t, plan, now, now.Add(20*time.Hour))
+		var films []Programme
+		commercials := time.Duration(0)
+		for _, p := range plan[1:] {
+			if p.Item.Key != 0 {
+				films = append(films, p)
+			} else if p.Item.ReelClipID != "" {
+				commercials += p.End.Sub(p.Start)
+			}
+		}
+		for i, p := range films[1 : len(films)-1] {
+			place := films[i+2].Start.Sub(p.Start)
+			if p.End.Sub(p.Start) != real || look == nil && place != real || look != nil && (place < listed-30*time.Second || place > listed) {
+				t.Fatalf("commercials %t: %s at %v runs %v and has %v", look != nil, p.Item.Title, p.Start, p.End.Sub(p.Start), place)
+			}
+		}
+		if (commercials > time.Hour) != (look != nil) {
+			t.Fatalf("commercials %t: %v of them", look != nil, commercials)
+		}
+	}
+}

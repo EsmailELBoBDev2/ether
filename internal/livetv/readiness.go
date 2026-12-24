@@ -238,6 +238,9 @@ func (s *Service) readinessSchedule(c Channel, from, until time.Time) []Programm
 	return s.readyProgrammes(c, ent.playback.slice(c.ID, from, until))
 }
 func (s *Service) replaceUnready(c Channel, ps []Programme) {
+	if givesWay(c) {
+		return // the next one follows a title that can't be shown, and none takes its place
+	}
 	for _, p := range ps {
 		if p.Item.Key == 0 {
 			continue

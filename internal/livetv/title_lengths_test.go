@@ -58,7 +58,7 @@ func TestLengthsMoveOnlyWhatFollows(t *testing.T) {
 			change := now.Add(3 * time.Minute)
 			rows := map[core.RatingKey][]titleLength{}
 			for i := range 7 {
-				rows[core.MovieKey(int64(i+1))] = []titleLength{{change.UnixMilli(), int64(21*60_000 + i*1000)}}
+				rows[core.MovieKey(int64(i+1))] = []titleLength{{change.UnixMilli(), int64(21*60_000 + i*1000), 0}}
 			}
 			c.lengths = lengthsFrom(rows)
 			after := Schedule(c, from, until)
@@ -111,7 +111,7 @@ func TestLengthsLearnedOneByOne(t *testing.T) {
 	at := start
 	for range 60 {
 		p := Schedule(c, at, at.Add(time.Second))[0]
-		rows[p.Item.Key] = append(rows[p.Item.Key], titleLength{p.Start.UnixMilli(), int64(22+len(aired)%5) * 60_000})
+		rows[p.Item.Key] = append(rows[p.Item.Key], titleLength{p.Start.UnixMilli(), int64(22+len(aired)%5) * 60_000, 0})
 		c.lengths = lengthsFrom(rows)
 		p = Schedule(c, at, at.Add(time.Second))[0]
 		aired = append(aired, airingsOf([]Programme{p})[0])
@@ -159,7 +159,7 @@ func BenchmarkScheduleWithLengths(b *testing.B) {
 	run("none", nil)
 	rows := map[core.RatingKey][]titleLength{}
 	for i := range 300 {
-		rows[c.Items[i*7].Key] = []titleLength{{now.Add(-time.Duration(i) * 24 * time.Hour).UnixMilli(), 23 * 60_000}}
+		rows[c.Items[i*7].Key] = []titleLength{{now.Add(-time.Duration(i) * 24 * time.Hour).UnixMilli(), 23 * 60_000, 0}}
 	}
 	run("300 changes", newTitleLengths(rows, nil, ""))
 	run("300 changes, placed", newTitleLengths(rows, []loopPlace{{now.Add(-time.Hour).UnixMilli(), 17, loopOrder(c.Items)}}, ""))
@@ -215,7 +215,7 @@ func TestADayOfEverythingOnAir(t *testing.T) {
 				}
 				p := plan[len(aired)]
 				if _, known := rows[p.Item.Key]; p.Item.Key != 0 && !known {
-					rows[p.Item.Key] = []titleLength{{p.Start.Add(-p.sourceOffset).UnixMilli(), real(p.Item.Key)}}
+					rows[p.Item.Key] = []titleLength{{p.Start.Add(-p.sourceOffset).UnixMilli(), real(p.Item.Key), 0}}
 					c.lengths = lengthsFrom(rows)
 					p = Schedule(c, day, end)[len(aired)]
 				}
@@ -250,5 +250,134 @@ func TestADayOfEverythingOnAir(t *testing.T) {
 			}
 			t.Logf("%d programmes, %v of commercials, %v of gaps", len(plan), clips, gap)
 		})
+	}
+}
+
+// Every kind of channel that the console can make, with episodes of 22 minutes
+// that are listed with 30. From the moment that is known on, no title is cut off or
+// follows itself, the times that the owner chose stay, and there is no gap but
+// where they leave one. Commercials keep the listed places as far as they last.
+func TestRealLengthsKeepWhatTheOwnerChose(t *testing.T) {
+	anchor := time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC)
+	at := anchor.Add(3*24*time.Hour + 9*time.Hour + 10*time.Minute)
+	until := anchor.Add(5 * 24 * time.Hour)
+	const listed, real, m = 30 * time.Minute, 22*time.Minute + 21*time.Millisecond, time.Minute
+	var clips []ReelClip
+	for i := range 40 {
+		clips = append(clips, ReelClip{ID: fmt.Sprint("clip", i), Name: "Ad", Duration: time.Duration(15+i%4*5) * time.Second})
+	}
+	pattern, _ := EraBreakPattern("1980s")
+	between := pattern
+	between.Inside = false
+	looks := map[string]*ChannelLook{
+		"no commercials": nil,
+		"between":        {Breaks: "between", BreakContent: "reel", ReelID: "ads", BreakSeconds: 60, Placement: "gap"},
+		"between, 1980s": {Breaks: "between", BreakContent: "reel", ReelID: "ads", Placement: "gap", BreakPattern: &between},
+		"inserted":       {Breaks: "between", BreakContent: "reel", ReelID: "ads", BreakSeconds: 60, Placement: "insert"},
+		"inside, 1980s":  {Breaks: "between", BreakContent: "reel", ReelID: "ads", Placement: "insert", BreakPlacement: "even", BreakPattern: &pattern},
+	}
+	minutes := func(from, to, step int, fit string) (blocks []Block) {
+		for start := from; start < to; start += step {
+			blocks = append(blocks, Block{ID: fmt.Sprint("b", start), Start: start, End: start + step, Fit: fit, Items: episodes(9, listed)[start/step%7 : start/step%7+3]})
+		}
+		return blocks
+	}
+	for grid, step := range map[string]time.Duration{"": 0, "half": 30 * m, "hour": time.Hour} {
+		for blocksName, blocks := range map[string][]Block{"no blocks": nil, "half hours": minutes(18*60, 22*60, 30, "pad"), "long blocks": minutes(12*60, 18*60, 90, "")} {
+			for lookName, look := range looks {
+				t.Run(fmt.Sprintf("grid %q, %s, %s", grid, blocksName, lookName), func(t *testing.T) {
+					c := Channel{ID: "c", Kind: "virtual", Epoch: anchor, Items: episodes(9, listed), Align: grid, Blocks: blocks, Look: look}
+					if grid != "" {
+						c.Fit = "pad"
+					}
+					c.clipDuration = testGraphics{}.Duration
+					if look != nil {
+						c.reel = &ReelSnapshot{ID: "ads", Anchor: anchor, Order: "sequence", Clips: clips}
+					}
+					before := Schedule(c, anchor.Add(48*time.Hour), until)
+					start, index := at, 0
+					if ordered, epoch, ok := endlessLoop(c); ok {
+						start, index = c.lengths.loopFrom(ordered, epoch, at)
+					}
+					rows := map[core.RatingKey][]titleLength{}
+					for _, item := range c.Items {
+						fill, known := c.titleFill(item, real)
+						if !known {
+							t.Fatal("the commercials are not known")
+						}
+						rows[item.Key] = []titleLength{{start.UnixMilli(), real.Milliseconds(), fill.Milliseconds()}}
+					}
+					var loops []loopPlace
+					if ordered, _, ok := endlessLoop(c); ok {
+						loops = []loopPlace{{start.UnixMilli(), index, loopOrder(ordered)}}
+					}
+					c.lengths = newTitleLengths(rows, loops, "")
+					after := Schedule(c, anchor.Add(48*time.Hour), until)
+					noHoles(t, after, anchor.Add(48*time.Hour), until)
+					for i, p := range before {
+						if !p.End.Before(start) {
+							break
+						}
+						if after[i].ID != p.ID || after[i].Item.Key != p.Item.Key || !after[i].End.Equal(p.End) {
+							t.Fatalf("%v moved, before the lengths count", airingsOf(before[i:i+1]))
+						}
+					}
+					// Any other window shows the same.
+					if narrow := Schedule(c, at.Add(20*time.Hour), at.Add(26*time.Hour)); !slices.Equal(airingsOf(narrow), airingsOf(slices.DeleteFunc(slices.Clone(after), func(p Programme) bool {
+						return !p.End.After(at.Add(20*time.Hour)) || !p.Start.Before(at.Add(26*time.Hour))
+					}))) && look == nil {
+						t.Error("another window has another plan")
+					}
+					var last Programme
+					aired, card, ads := time.Duration(0), time.Duration(0), time.Duration(0)
+					midnight := func(at time.Time) bool { return at.Equal(dayStart(at, time.UTC)) }
+					for _, p := range after {
+						if !p.Start.After(start) || p.Start.After(until.Add(-3*time.Hour)) {
+							continue
+						}
+						switch {
+						case p.Item.Slate == offAirSlate:
+							card += p.End.Sub(p.Start)
+						case p.Item.Key == 0:
+							ads += p.End.Sub(p.Start)
+						case p.sourceOffset > 0:
+							aired += p.End.Sub(p.Start)
+						default:
+							if last.ID != "" && aired != real && !midnight(p.Start) && !midnight(last.End) {
+								t.Fatalf("%s at %v ran %v", last.Item.Title, last.Start, aired)
+							}
+							if last.ID != "" && last.Item.Key == p.Item.Key && last.BlockID == p.BlockID && !midnight(p.Start) {
+								t.Fatalf("%s twice, at %v and %v", p.Item.Title, last.Start, p.Start)
+							}
+							if step > 0 && p.Start.Sub(anchor)%step != 0 {
+								t.Fatalf("%s begins at %v", p.Item.Title, p.Start)
+							}
+							if lookName == "inside, 1980s" && p.Start.Sub(anchor)%(30*m) != 0 && step == 0 && p.Start.After(start.Add(35*m)) {
+								t.Fatalf("%s begins at %v", p.Item.Title, p.Start)
+							}
+							last, aired = p, p.End.Sub(p.Start)
+						}
+						if p.Item.Key != 0 {
+							last.End = p.End
+						}
+					}
+					for _, b := range blocks {
+						for day := start.Add(24 * time.Hour); day.Before(until); day = day.Add(24 * time.Hour) {
+							begins := dayStart(day, time.UTC).Add(time.Duration(b.Start) * m)
+							if step > 0 && b.Start*60%int(step.Seconds()) != 0 {
+								continue // the grid goes before the block, as always
+							}
+							if !slices.ContainsFunc(after, func(p Programme) bool { return p.Start.Equal(begins) && p.Item.Key == b.Items[0].Key }) {
+								t.Fatalf("block %s doesn't begin at %v", b.ID, begins)
+							}
+						}
+					}
+					t.Logf("RESULT %-5q %-12s %-15s card %6v commercials %6v", grid, blocksName, lookName, card.Round(m), ads.Round(m))
+					if card > 0 && step == 0 && blocks == nil && lookName != "inside, 1980s" && lookName != "between, 1980s" {
+						t.Errorf("a card for %v, and the owner chose no times", card)
+					}
+				})
+			}
+		}
 	}
 }

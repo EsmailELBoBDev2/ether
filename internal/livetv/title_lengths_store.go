@@ -19,6 +19,7 @@ import (
 
 func init() {
 	// A row says how long a title is on a channel for every start from from_ms on.
+	// The note is the time for commercials behind it.
 	// Rows without a channel are what Ether knows about a title; they count
 	// nowhere until they are given to a channel. title_key 0 stores a channel's
 	// loopPlace, with the index as length_ms and the order as note, and without a
@@ -91,24 +92,27 @@ func (s *Service) knownChannelLengths(id string) *titleLengths {
 
 const givenMark = -1
 
-func (s *Service) markGiven(ctx context.Context, id string) error {
-	_, err := s.o.DB.ExecContext(ctx, `INSERT INTO livetv_title_lengths(channel_id,title_key,from_ms,length_ms) VALUES(?,?,0,0) ON CONFLICT DO NOTHING`, id, givenMark)
+func (s *Service) markGiven(ctx context.Context, id string, commercials int64) error {
+	_, err := s.o.DB.ExecContext(ctx, `INSERT INTO livetv_title_lengths(channel_id,title_key,from_ms,length_ms) VALUES(?,?,0,?)
+		ON CONFLICT(channel_id,title_key,from_ms) DO UPDATE SET length_ms=excluded.length_ms`, id, givenMark, commercials)
 	return err
 }
 
-func (s *Service) givenLengths(ctx context.Context) (map[string]bool, error) {
-	rows, err := s.o.DB.QueryContext(ctx, `SELECT channel_id FROM livetv_title_lengths WHERE title_key=?`, givenMark)
+// givenLengths are the channels that had their first lengths, with commercialsOf then.
+func (s *Service) givenLengths(ctx context.Context) (map[string]int64, error) {
+	rows, err := s.o.DB.QueryContext(ctx, `SELECT channel_id,length_ms FROM livetv_title_lengths WHERE title_key=?`, givenMark)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	out := map[string]bool{}
+	out := map[string]int64{}
 	for rows.Next() {
 		var id string
-		if err := rows.Scan(&id); err != nil {
+		var commercials int64
+		if err := rows.Scan(&id, &commercials); err != nil {
 			return nil, err
 		}
-		out[id] = true
+		out[id] = commercials
 	}
 	return out, rows.Err()
 }
@@ -148,7 +152,9 @@ func readChannelLengths(ctx context.Context, db lengthsReader, id string) (map[s
 		if key == 0 {
 			places = append(places, loopPlace{from, int(length), note})
 		} else if length >= shortestTitle.Milliseconds() {
-			lengths[core.RatingKey(key)] = append(lengths[core.RatingKey(key)], titleLength{from, length})
+			fill, _ := strconv.ParseInt(note, 10, 64)
+			count = count*1099511628211 ^ fill
+			lengths[core.RatingKey(key)] = append(lengths[core.RatingKey(key)], titleLength{from, length, fill})
 		}
 	}
 	finish()
@@ -164,6 +170,12 @@ func (s *Service) setLengths(ctx context.Context, id string, at time.Time, lengt
 // storeLengths is setLengths. For once it counts for that one start alone, for a
 // title that could not be shown whole.
 func (s *Service) storeLengths(ctx context.Context, id string, at time.Time, lengths map[core.RatingKey]time.Duration, once bool) (time.Time, error) {
+	dressed, err := s.Channel(ctx, id)
+	if err != nil {
+		return time.Time{}, err
+	}
+	s.ensureChannelReels(ctx, dressed)
+	dressed = s.graphicsChannel(dressed) // before the transaction: this takes locks
 	tx, err := s.o.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return time.Time{}, err
@@ -211,17 +223,22 @@ func (s *Service) storeLengths(ctx context.Context, id string, at time.Time, len
 			return time.Time{}, err
 		}
 	}
+	titles := c.titles()
 	for key, length := range lengths {
 		length = max(length, shortestTitle)
-		if _, err := tx.ExecContext(ctx, put, id, int64(key), at.UnixMilli(), length.Milliseconds(), ""); err != nil {
+		title, ok := titles[key]
+		fill := c.lengths.fill(key, at)
+		if once {
+			fill = 0 // the next one follows
+		} else if f, known := dressed.titleFill(title, length); known {
+			fill = f
+		}
+		if _, err := tx.ExecContext(ctx, put, id, int64(key), at.UnixMilli(), length.Milliseconds(), fillNote(fill)); err != nil {
 			return time.Time{}, err
 		}
-		if !once {
-			continue
-		}
-		if title, ok := c.titles()[key]; ok {
+		if once && ok {
 			next := at.Add(time.Millisecond)
-			if _, err := tx.ExecContext(ctx, put, id, int64(key), next.UnixMilli(), c.lengths.at(title, next).DurationMS, ""); err != nil {
+			if _, err := tx.ExecContext(ctx, put, id, int64(key), next.UnixMilli(), c.lengths.at(title, next).DurationMS, fillNote(c.lengths.fill(key, next))); err != nil {
 				return time.Time{}, err
 			}
 		}
@@ -241,6 +258,14 @@ func (s *Service) storeLengths(ctx context.Context, id string, at time.Time, len
 		return time.Time{}, fmt.Errorf("store title lengths: %w", err)
 	}
 	return at, nil
+}
+
+// fillNote is the note of a length with time for commercials behind it.
+func fillNote(fill time.Duration) string {
+	if fill <= 0 {
+		return ""
+	}
+	return strconv.FormatInt(fill.Milliseconds(), 10)
 }
 
 // lengthsChanged tells every node, as a saved channel does.
@@ -271,7 +296,7 @@ func (l *titleLengths) loopFrom(ordered []Item, epoch, at time.Time) (time.Time,
 	cursor, next := l.loopStart(ordered, epoch, at)
 	walkLoop(l, ordered, cursor, next, at, func(item Item, start time.Time, index int) (time.Time, bool) {
 		cursor, next = start, index
-		return start.Add(time.Duration(item.DurationMS) * time.Millisecond), start.Before(at)
+		return start.Add(time.Duration(item.DurationMS)*time.Millisecond + l.fill(item.Key, start)), start.Before(at)
 	})
 	return cursor, next
 }

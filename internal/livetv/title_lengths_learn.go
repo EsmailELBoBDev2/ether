@@ -1,7 +1,10 @@
 package livetv
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
+	"hash/fnv"
 	"maps"
 	"slices"
 	"sync"
@@ -67,14 +70,16 @@ func showsProportion(wanted map[core.RatingKey]Item, facts map[core.RatingKey]ti
 	}
 	var out []core.RatingKey
 	for _, episodes := range shows {
+		slices.SortFunc(episodes, func(a, b episode) int { return cmp.Compare(a.ratio, b.ratio) })
+		from, until := 0, 0
 		for _, one := range episodes {
-			alike := 0
-			for _, other := range episodes {
-				if other.ratio > one.ratio*0.9 && other.ratio < one.ratio*1.1 {
-					alike++
-				}
+			for episodes[from].ratio <= one.ratio*0.9 {
+				from++
 			}
-			if alike >= alikeEpisodes {
+			for until < len(episodes) && episodes[until].ratio < one.ratio*1.1 {
+				until++
+			}
+			if until-from >= alikeEpisodes {
 				out = append(out, one.key)
 			}
 		}
@@ -312,20 +317,27 @@ func (s *Service) giveLengths(ctx context.Context, channels []Channel, known map
 	now, changed := s.o.Now(), false
 	for _, c := range channels {
 		lengths, change, knows := stored[c.ID], map[core.RatingKey]time.Duration{}, false
+		s.ensureChannelReels(ctx, c)
+		dressed, last, loaded := s.graphicsChannel(c), now.AddDate(100, 0, 0), true
 		for key, item := range c.titles() {
 			fact, ok := known[key]
 			if !ok || fact.length <= 0 {
 				continue // one copy said something, and no other has yet
 			}
 			knows = true
-			counts := time.Duration(lengths.at(item, now.AddDate(100, 0, 0)).DurationMS) * time.Millisecond
-			if !sameLength(fact.length, counts, lengthTolerance) {
+			counts := time.Duration(lengths.at(item, last).DurationMS) * time.Millisecond
+			fill, dressedUp := dressed.titleFill(item, fact.length)
+			loaded = loaded && dressedUp
+			if !sameLength(fact.length, counts, lengthTolerance) || dressedUp && lengths != nil && !sameLength(fill, lengths.fill(key, last), lengthTolerance) {
 				change[key] = fact.length
 			}
 		}
+		if !loaded && now.Sub(s.began) < 2*lengthsEvery {
+			continue // the commercials can't be read: the next look tries again
+		}
 		if len(change) > 0 {
 			from := now
-			if given[c.ID] {
+			if given[c.ID] == commercialsOf(c) {
 				from = lengths.nextGiven(now, zoneOf(c.Timezone))
 			}
 			if _, err := s.setLengths(ctx, c.ID, from, change); err != nil {
@@ -333,8 +345,8 @@ func (s *Service) giveLengths(ctx context.Context, channels []Channel, known map
 			}
 			changed = true
 		}
-		if knows && !given[c.ID] {
-			if err := s.markGiven(ctx, c.ID); err != nil {
+		if knows && given[c.ID] != commercialsOf(c) {
+			if err := s.markGiven(ctx, c.ID, commercialsOf(c)); err != nil {
 				return err
 			}
 		}
@@ -343,6 +355,17 @@ func (s *Service) giveLengths(ctx context.Context, channels []Channel, known map
 		s.planChanged()
 	}
 	return nil
+}
+
+// commercialsOf identifies the owner's choice of commercials, never 0. When it
+// changes, the channel takes its lengths anew at the next boundary.
+func commercialsOf(c Channel) int64 {
+	h := fnv.New64a()
+	if l := c.Look; l != nil {
+		b, _ := json.Marshal([]any{l.Placement, l.Breaks, l.BreakContent, l.ReelID, l.SegmentIDs, l.BreakSeconds, l.BreakPattern})
+		h.Write(b)
+	}
+	return int64(h.Sum64()>>2) + 1
 }
 
 // nextGiven is when lengths count that were learned after a channel had its first

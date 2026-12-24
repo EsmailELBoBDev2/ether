@@ -164,6 +164,18 @@ func (c Channel) reelItems(at time.Time, budget time.Duration) []Item {
 	return out
 }
 
+// reelRepeat is the owner's least time between two runs of one commercial.
+func (c Channel) reelRepeat() time.Duration {
+	repeat := time.Duration(0)
+	if c.reel != nil {
+		repeat = c.reel.Repeat
+	}
+	if c.Look != nil && c.Look.BreakPattern != nil {
+		repeat = max(repeat, time.Duration(c.Look.BreakPattern.NoRepeatMinutes)*time.Minute)
+	}
+	return repeat
+}
+
 // fillWithReel fills what the moments leave of a gap with whole commercials, on
 // a channel that has them, as far as the owner's rule against repeats allows. A
 // clip doesn't follow itself while another one fits.
@@ -173,10 +185,7 @@ func (c Channel) fillWithReel(moments []Item, at time.Time, gap time.Duration) [
 		look.BreakPattern == nil && (look.Breaks != "between" || look.BreakContent != "reel") {
 		return moments
 	}
-	repeat := c.reel.Repeat
-	if look.BreakPattern != nil {
-		repeat = max(repeat, time.Duration(look.BreakPattern.NoRepeatMinutes)*time.Minute)
-	}
+	repeat := c.reelRepeat()
 	place, cursor := len(moments), at
 	for i, item := range moments {
 		gap -= time.Duration(item.DurationMS) * time.Millisecond

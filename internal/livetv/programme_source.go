@@ -441,7 +441,7 @@ settled:
 		}()
 	}
 	if winner == nil && gone && parent.Err() == nil {
-		p.titleFailed()
+		p.titleFailed(programme)
 	}
 	if winner == nil && gone && parent.Err() == nil && p.maySkip(programme, false) {
 		if winner = p.openReducedUHD(parent, c, programme, plan, plannedAt); winner == nil {

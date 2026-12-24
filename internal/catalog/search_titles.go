@@ -773,8 +773,12 @@ func (ix *titleIndex) titleHits(q searchQuery, wantMovie, wantShow bool, visible
 		s, exact := ix.scoreTitle(q, t, &scratch)
 		if q.relaxed {
 			s = min(s, searchRelaxedMax)
+		} else if f := ix.franchiseScore(q, t, &scratch); f > 0 && s > 0.96 && s < 1 {
+			// A sequel that somewhere has the name of its series as another
+			// name does not come before the film of that title.
+			s = f
 		} else {
-			s = max(s, ix.franchiseScore(q, t, &scratch))
+			s = max(s, f)
 		}
 		if q.yearless != nil {
 			ys, _ := ix.scoreTitle(*q.yearless, t, &scratch)

@@ -2410,7 +2410,7 @@ func (s *Server) decisionContainer(ctx context.Context, pr *Request, t *frontend
 	}
 	if shown.Kind == frontend.DecisionDirectPlay && !ps.Info.Estimated {
 		if audio := selectedAudioStream(ps.Info, dec); audio != nil {
-			if recorder, ok := s.playback().(interface{ SetDirectAudio(string, int) }); ok {
+			if recorder, ok := s.playback().(frontend.DirectAudioRecorder); ok {
 				recorder.SetDirectAudio(ps.ID, audio.Index)
 			}
 		}
@@ -5019,7 +5019,7 @@ func (s *Server) noteDirectAudio(pr *Request, key frontend.RatingKey, picked *fr
 	if pb == nil {
 		return
 	}
-	recorder, ok := pb.(interface{ SetDirectAudio(string, int) })
+	recorder, ok := pb.(frontend.DirectAudioRecorder)
 	if !ok {
 		return
 	}

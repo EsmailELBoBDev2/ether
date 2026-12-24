@@ -51,6 +51,7 @@ type PlaybackFailureReporter interface {
 }
 
 type PlaybackAttemptRecorder = core.PlaybackAttemptRecorder
+type DirectAudioRecorder = core.DirectAudioRecorder
 type Playback = core.Playback
 type PlaybackPrepareWithin = core.PlaybackPrepareWithin
 type SurfaceScopedPlayback = core.SurfaceScopedPlayback

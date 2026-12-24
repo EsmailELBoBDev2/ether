@@ -720,6 +720,7 @@ func (m *Manager) probeObservedFormats(st *hardwareState) {
 		}
 		if device.vaapiSpeed != nil {
 			device.vaapiSpeed.checkObserved()
+			device.vaapiSpeed.checkUsual()
 		}
 	}
 }
@@ -738,7 +739,7 @@ func hasObservedHardwareFormats(st *hardwareState) bool {
 			c.mu.Lock()
 			pending := len(c.observed) != 0
 			c.mu.Unlock()
-			if pending {
+			if _, usual := c.nextUsual(); pending || usual {
 				return true
 			}
 		}
@@ -1128,5 +1129,6 @@ func (m *Manager) loadHardwareMeasurements(ctx context.Context, st *hardwareStat
 	}
 	if st.vaapiSpeed != nil {
 		st.vaapiSpeed.loadStored(ctx, decode)
+		st.vaapiSpeed.wantUsual()
 	}
 }

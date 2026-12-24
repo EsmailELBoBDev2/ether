@@ -51,6 +51,7 @@ type options struct {
 	hardwareIdentity                  func() ([]string, error)
 	hardwareProbeIdle                 func() bool
 	channelCheckReady                 func() bool
+	firstSync                         func() bool
 	hardwareSource                    *Manager
 	memoryCache                       *ramcache.Cache
 	cpuLoad                           func() float64
@@ -181,6 +182,10 @@ func WithHardwareProbeIdle(idle func() bool) Option {
 func WithChannelCheckReady(ready func() bool) Option {
 	return func(o *options) { o.channelCheckReady = ready }
 }
+
+// WithFirstSync tells when a new server fetches its first catalogue. The HDR speed
+// is not measured beside that; the channel check, which channels need, is.
+func WithFirstSync(running func() bool) Option { return func(o *options) { o.firstSync = running } }
 
 // WithHardwareCapabilitySource lets a node-local executor use the server's
 // detection facts with its own sessions, capability caches and process worker.

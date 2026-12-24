@@ -25,7 +25,9 @@ type homeAiring struct {
 }
 
 // HomeLiveRows reads the shortlists produced by the availability worker.
-// Membership is rechecked against the current airing and viewer policy.
+// Membership is rechecked against the current airing and viewer policy. When a
+// programme they name is over, the rows are reported as pending while the next
+// shortlist is made.
 func (s *Service) HomeLiveRows(ctx context.Context, u *core.User, now, until time.Time, limit int, kinds ...string) (map[string]HomeLiveRow, error) {
 	limit = min(max(limit, 1), homeChannelLimit)
 	snapshot, err := s.homeAvailability(ctx, u)
@@ -85,9 +87,11 @@ func (s *Service) HomeLiveRows(ctx context.Context, u *core.User, now, until tim
 			current[p.ChannelID] = p.Start
 		}
 	}
+	over := false
 	appendChannel := func(kind, id string, start time.Time) {
 		nowStart, ok := current[id]
 		if _, allowed := channels[id]; !allowed || !ok || !start.IsZero() && !nowStart.Equal(start) {
+			over = over || allowed && !start.IsZero()
 			return
 		}
 		row := out[kind]
@@ -108,6 +112,9 @@ func (s *Service) HomeLiveRows(ctx context.Context, u *core.User, now, until tim
 		for _, a := range row[:min(limit, len(row))] {
 			appendChannel(kind, a.channel, a.start)
 		}
+	}
+	if over && s.selectionPending(ctx, u) {
+		core.ReportHomeWorkPending(ctx)
 	}
 	if wanted(core.LiveHomeForYou) && !snapshot.liveHistory && len(out[core.LiveHomeTrending].Channels) > 0 {
 		row := out[core.LiveHomeTrending]

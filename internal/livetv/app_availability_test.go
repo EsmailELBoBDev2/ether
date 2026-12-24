@@ -385,11 +385,86 @@ func TestHomeOnNowUsesPreparedSelection(t *testing.T) {
 	if channels := read(); first == "" || len(channels) != homeChannelLimit || channels[0].ID != "channel-1" {
 		t.Fatalf("unexpected first Home selection, revision %q, channels %d", first, len(channels))
 	}
+	// A title changed somewhere, and the new check has to wait. Nothing is pending.
+	unblock := make(chan struct{})
+	s.appAvailability.enqueue(func() { <-unblock })
+	if _, err := s.o.DB.ExecContext(ctx, `UPDATE viewer_policy_epoch SET generation=generation+1 WHERE id=1`); err != nil {
+		t.Fatal(err)
+	}
+	pending := false
+	for range 2 {
+		channels, _, err := s.HomeOnNow(core.WithHomeWorkPending(ctx, func() { pending = true }), viewer, now, now.Add(time.Hour), homeChannelLimit)
+		if err != nil || pending || len(channels) != homeChannelLimit || s.HomeOnNowRevision(ctx, viewer) != first {
+			t.Fatalf("after a change to a title: %d channels, pending %t, %v", len(channels), pending, err)
+		}
+	}
 	if err := s.SavePolicy(ctx, Policy{UserID: viewer.ID, Restricted: true, Channels: []string{"channel-160"}}); err != nil {
 		t.Fatal(err)
 	}
+	if channels := read(); len(channels) != 0 {
+		t.Fatalf("channels the viewer may not see now: %+v", channels)
+	}
+	close(unblock)
 	prepare()
 	if channels := read(); len(channels) != 1 || channels[0].ID != "channel-160" || s.HomeOnNowRevision(ctx, viewer) == first {
 		t.Fatalf("Home selection survived a policy change: %+v", channels)
+	}
+}
+
+// Somebody comes home in the evening: what the last shortlist names is over. The row is
+// pending until the next one is made, whether a title changed meanwhile or not.
+func TestLiveRowsArePendingOnceTheirProgrammeIsOver(t *testing.T) {
+	for _, changed := range []bool{false, true} {
+		for _, later := range []time.Duration{0, time.Hour} {
+			now := time.Date(2026, 2, 19, 12, 0, 0, 0, time.UTC)
+			s := testService(t, Options{Now: func() time.Time { return now }})
+			ctx := core.WithLiveApp(t.Context(), "plex")
+			c, err := s.SaveChannel(ctx, Channel{ID: "news", Name: "News", Group: "News", Number: "1", Kind: "iptv", Enabled: true, GuideID: "news-guide", GuideSourceID: "guide", StreamURL: "https://example.invalid/news"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			insertRatedCatchUpProgramme(t, s, c, "First", "PG", now.Add(-time.Hour), 2*time.Hour)
+			insertRatedCatchUpProgramme(t, s, c, "Second", "PG", now.Add(time.Hour), time.Hour)
+			u := &core.User{ID: 7}
+			if _, err := s.o.DB.ExecContext(ctx, `INSERT INTO stats_plays(id,user_id,rating_key,username,title,platform,device,decision,started,updated,channel_id,watched_ms)
+				VALUES('p',?,1,'','','','','',?,0,?,60000)`, u.ID, now.Unix(), c.ID); err != nil {
+				t.Fatal(err)
+			}
+			settle := func() {
+				if err := s.WaitForAppAvailability(ctx, u); err != nil {
+					t.Fatal(err)
+				}
+				for idle := s.AppAvailabilityIdle(); idle != nil; idle = s.AppAvailabilityIdle() {
+					<-idle
+				}
+			}
+			check := func(when string, want int, wantPending bool) {
+				t.Helper()
+				pending := false
+				rows, err := s.HomeLiveRows(core.WithHomeWorkPending(ctx, func() { pending = true }), u, now, now.Add(time.Hour), homeChannelLimit, core.LiveHomeForYou)
+				if got := len(rows[core.LiveHomeForYou].Channels); err != nil || got != want || pending != wantPending {
+					t.Errorf("title changed %t, %s later, %s: %d channels, pending %t, %v", changed, later, when, got, pending, err)
+				}
+			}
+			settle()
+			check("at first", 1, false)
+			unblock := make(chan struct{})
+			s.appAvailability.enqueue(func() { <-unblock })
+			now = now.Add(later)
+			s.ExpireAppAvailability()
+			if changed {
+				if _, err := s.o.DB.ExecContext(ctx, `UPDATE viewer_policy_epoch SET generation=generation+1 WHERE id=1`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if later == 0 {
+				check("while the check waits", 1, false)
+			} else {
+				check("while the check waits", 0, true)
+			}
+			close(unblock)
+			settle()
+			check("afterwards", 1, false)
+		}
 	}
 }

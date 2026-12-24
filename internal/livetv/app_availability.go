@@ -155,6 +155,20 @@ func (s *Service) homeAvailability(ctx context.Context, u *core.User) (appAvaila
 	return value, err
 }
 
+// selectionPending reports whether the selection of this app and viewer is being made
+// again.
+func (s *Service) selectionPending(ctx context.Context, u *core.User) bool {
+	key := availabilityAudience(ctx, u)
+	if _, check, err := s.readAppAvailability(ctx, u, key); err != nil || check != nil {
+		return err == nil
+	}
+	cache := &s.appAvailability
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	entry := cache.entries[key]
+	return entry != nil && entry.guideWait
+}
+
 func (s *Service) cachedAppAvailability(ctx context.Context, u *core.User) (appAvailability, error) {
 	if u == nil {
 		return appAvailability{}, nil
@@ -268,8 +282,16 @@ func (s *Service) readAppAvailabilityLocked(u *core.User, key appAudience, revis
 	}
 	entry := cache.entries[key]
 	if entry == nil || entry.revision != revision {
+		// The revision moves with every change to a title anywhere. The last
+		// selection stays until the new one is there: whoever reads its channels
+		// asks for the viewer's rights and the airings of now.
+		last := appAvailability{visible: true}
+		if entry != nil {
+			last = entry.availability
+			last.visible = true
+		}
 		if entry != nil && entry.check != nil {
-			return appAvailability{visible: true}, entry.check, nil
+			return last, entry.check, nil
 		}
 		if len(cache.entries) >= appAvailabilityLimit && entry == nil {
 			for oldKey, old := range cache.entries {
@@ -282,7 +304,7 @@ func (s *Service) readAppAvailabilityLocked(u *core.User, key appAudience, revis
 				return appAvailability{visible: true}, nil, core.ErrPreparing
 			}
 		}
-		entry = &appAvailabilityEntry{revision: revision, availability: appAvailability{visible: true}}
+		entry = &appAvailabilityEntry{revision: revision, availability: last}
 	}
 	// A selection waiting on a warming guide is checked again when a guide
 	// is published, never on every read: each check that lands moves the
@@ -397,8 +419,9 @@ func (s *Service) updateAppAvailability(requester context.Context, key appAudien
 	for _, channel := range channels {
 		archiveDays = max(archiveDays, channel.ArchiveDays())
 	}
-	// A check that met a warming guide publishes what it found, but Home
-	// built from it reports pending work and is never kept. Its revisions
+	// A check that met a warming guide leaves the last selection as it is. The
+	// first one publishes what it found, but Home built from it reports pending
+	// work. Its revisions
 	// stay at the cold (empty) value until a check completes, so they move
 	// once when the guides are warm, not each time one more guide lands
 	// under a request that is still building Home.
@@ -414,19 +437,22 @@ func (s *Service) updateAppAvailability(requester context.Context, key appAudien
 	}()
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
-	settled = entry.guideWait || entry.checked.IsZero()
 	published := entry.availability
+	settled = entry.guideWait || entry.checked.IsZero() && !published.homeReady
+	keep := partial && published.homeReady
 	entry.check = nil
 	check.err = err
 	defer close(check.done)
 	if err == nil {
 		entry.availability.visible = len(channels) > 0
 		entry.availability.archiveDays = archiveDays
+	}
+	if err == nil && !keep {
 		entry.availability.liveRows = liveRows
 		entry.availability.liveHistory = liveHistory
 		entry.availability.liveRowsRevision = liveRevision
 	}
-	if homeReady {
+	if homeReady && !keep {
 		entry.availability.homeReady = !partial
 		entry.availability.homeIDs = homeIDs
 		entry.availability.homeRevision = ""

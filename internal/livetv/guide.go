@@ -1274,14 +1274,20 @@ func (s *Service) planRefresh(ctx context.Context, srcs []Source) error {
 
 const (
 	// While an update copies the guide into its new form, the copy and a refresh
-	// take SQLite's one writer from each other. A refresh that is due waits, and
-	// looks again after guideCopyRetry, while most channels have guideCopyLeft of
-	// guide left, and a source of a guide alone that no channel uses: nobody sees
-	// that one run out. A list of channels never waits for this: its addresses age. It does so for guideCopyWait after a start: a copy can also stand,
-	// for want of room on the disk. A source that is read only while somebody uses
-	// it doesn't wait.
+	// take SQLite's one writer from each other: a large guide was copied nine times
+	// as fast alone, and the refresh beside it ran out of time. So a refresh that is
+	// due waits, and looks again after guideCopyRetry. For guideCopyFirst after a
+	// start it does so while most channels have guideCopyLeast of guide left, which
+	// is enough for the copy, and after that while they have guideCopyLeft, for
+	// guideCopyWait at most: a copy can also stand, for want of room on the disk. A
+	// source of a guide alone that no channel uses waits as long: nobody sees that
+	// one run out. A list of channels whose guide comes from elsewhere doesn't
+	// wait, because its addresses age, and neither does a source that is read only
+	// while somebody uses it.
+	guideCopyFirst = 30 * time.Minute
+	guideCopyLeast = 2 * time.Hour
 	guideCopyLeft  = 24 * time.Hour
-	guideCopyRetry = 10 * time.Minute
+	guideCopyRetry = 5 * time.Minute
 	guideCopyWait  = 24 * time.Hour
 )
 
@@ -1390,10 +1396,14 @@ func (s *Service) planRefreshWith(ctx context.Context, srcs []Source, progEnds m
 	}
 	horizons := map[string]int64{}
 	covered := map[guideKey]bool{}
-	lasts := map[string]int{} // channels with more than a day of guide left, less those without
+	lasts := map[string]int{} // channels with enough of their guide left, less those without
 	followed := map[string]bool{}
 	for k := range used {
 		followed[k.source] = true
+	}
+	enough := guideCopyLeft
+	if s.o.Now().Before(s.began.Add(guideCopyFirst)) {
+		enough = guideCopyLeast
 	}
 	if len(used) > 0 {
 		nowMS := s.o.Now().UnixMilli()
@@ -1401,7 +1411,7 @@ func (s *Service) planRefreshWith(ctx context.Context, srcs []Source, progEnds m
 			if end > nowMS {
 				covered[k] = true
 			}
-			if used[k] && end > nowMS+guideCopyLeft.Milliseconds() {
+			if used[k] && end > nowMS+enough.Milliseconds() {
 				lasts[k.source]++
 			} else if used[k] {
 				lasts[k.source]--

@@ -833,10 +833,17 @@ func TestDueRefreshWaitsForTheCopy(t *testing.T) {
 	if !waits() {
 		t.Error("a refresh runs beside the copy after another start")
 	}
-	later.Store(int64(49 * time.Hour))
-	s.began = s.o.Now()
-	if waits() {
-		t.Error("a refresh waits with less than a day of guide left")
+	// The guide ends after three days. In the first half hour after a start the
+	// copy goes first unless it runs out soon, and later only with a day of it.
+	for _, tc := range []struct {
+		left, started time.Duration
+		waits         bool
+	}{{3 * time.Hour, time.Minute, true}, {time.Hour, time.Minute, false}, {3 * time.Hour, 31 * time.Minute, false}, {25 * time.Hour, 31 * time.Minute, true}} {
+		later.Store(int64(72*time.Hour - tc.left))
+		s.began = s.o.Now().Add(-tc.started)
+		if waits() != tc.waits {
+			t.Errorf("%v after the start with %v of guide left: waits %t", tc.started, tc.left, !tc.waits)
+		}
 	}
 	s.began = now
 	later.Store(int64(2 * time.Hour))

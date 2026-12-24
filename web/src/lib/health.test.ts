@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { databaseHealth, upgradeStep, usenetProblem } from "./health";
+import { databaseHealth, databaseShrink, upgradeStep, usenetProblem } from "./health";
+import { formatClockTime } from "./format";
 
 describe("usenetProblem timeout classification", () => {
   it("reports TCP dial timeouts as connection timeouts even when wrapped in nntp:", () => {
@@ -57,6 +58,27 @@ describe("databaseHealth while an update finishes in the background", () => {
         percent: "About 45% complete",
       });
     }
+  });
+
+  it("says that an index waits for viewers, and until when, before any estimate", () => {
+    const waitingViewersUntil = "2026-12-24T09:10:00Z";
+    const step = { activity: "index", index: "titles", indexesBuilt: 4, indexes: 16 };
+    const longestEstimate = {
+      activity: "backfill",
+      migration: "catalog_search_rank/2",
+      progress: { rowsDone: 1, estimatedRows: 2, etaSeconds: 1380 },
+    };
+    expect(
+      databaseHealth({
+        engine: "sqlite",
+        upgrade: { steps: 14, done: 3, step: { ...step, waitingViewersUntil }, longestEstimate },
+      })?.step,
+    ).toMatchObject({
+      name: "titles",
+      progress: "Index 5 of 16",
+      timing: `Waiting until nobody is watching. Goes on by itself at ${formatClockTime(waitingViewersUntil)} at the latest.`,
+    });
+    expect(upgradeStep(step)).toMatchObject({ progress: "Index 5 of 16" });
   });
 
   it("says how far the update is on a database with nothing else to report", () => {
@@ -204,5 +226,22 @@ describe("databaseHealth while an update finishes in the background", () => {
 
   it("reports nothing once the update is finished and nothing was checked", () => {
     expect(databaseHealth({ engine: "sqlite" })).toBeNull();
+  });
+});
+
+describe("databaseShrink", () => {
+  const shrink = (state: string) =>
+    databaseShrink({
+      shrink: { state, reclaimableBytes: 33 * 2 ** 30, needBytes: 8 * 2 ** 30, days: 3 },
+    });
+
+  it("says what an old database file waits for", () => {
+    expect(shrink("disk")).toBe(
+      "This file could be 33.0 GiB smaller. Ether needs 8.0 GiB free on this drive for that, and then does it by itself.",
+    );
+    expect(shrink("temp")).toContain("8.0 GiB free in the temporary folder");
+    expect(shrink("busy")).toContain("has tried on 3 nights");
+    expect(shrink("waiting")).toContain("at night when nobody uses the server");
+    expect(databaseShrink({})).toBe("");
   });
 });

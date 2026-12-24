@@ -4,6 +4,7 @@ import type { FieldError } from "./types";
 import { getLocale, t, tn } from "../i18n";
 import {
   formatBytes,
+  formatClockTime,
   formatDate,
   formatDateTime,
   formatNumber,
@@ -1042,7 +1043,9 @@ export function databaseHealth(v: unknown, now = new Date()): HealthItem | null 
   const steps = num(upgrade.steps);
   const done = Math.min(num(upgrade.done), steps);
   const counts = { done: formatNumber(done, 0), steps: formatNumber(steps, 0) };
-  const longest = upgradeStep(upgrade.longestEstimate);
+  // An index that waits until nobody is watching is what the update is about now.
+  const waits = isPlainObject(upgrade.step) && str(upgrade.step.waitingViewersUntil) !== "";
+  const longest = waits ? null : upgradeStep(upgrade.longestEstimate);
   const step = longest
     ? { ...longest, label: t("Longest estimated step") }
     : upgradeStep(upgrade.step);
@@ -1128,13 +1131,56 @@ export function upgradeStep(v: unknown): HealthStep | null {
   const eta = num(progress.etaSeconds);
   const last = parseTime(progress.lastCommit);
   const elapsed = num(v.elapsedSeconds);
-  if (v.waitingWAL === true) step.timing = t("Waiting for database writes to settle");
+  const indexes = num(v.indexes);
+  if (!step.progress && indexes > 1) {
+    step.progress = t("Index {number} of {total}", {
+      number: formatNumber(Math.min(num(v.indexesBuilt) + 1, indexes), 0),
+      total: formatNumber(indexes, 0),
+    });
+  }
+  const viewersUntil = parseTime(v.waitingViewersUntil);
+  if (viewersUntil) {
+    step.timing = t(
+      "Waiting until nobody is watching. Goes on by itself at {time} at the latest.",
+      { time: formatClockTime(viewersUntil) },
+    );
+  } else if (v.waitingWAL === true) step.timing = t("Waiting for database writes to settle");
   else if (eta > 0)
     step.timing = t("About {time} left for this step", { time: upgradeDuration(eta) });
   else if (last) step.timing = t("Last advanced {time}", { time: relativeTime(last) });
   else if (elapsed >= 60)
     step.timing = t("Current work started {time} ago", { time: upgradeDuration(elapsed) });
   return step;
+}
+
+/** Why an old SQLite file is larger than what is in it, from "shrink" of the database status. */
+export function databaseShrink(v: unknown): string {
+  const shrink = isPlainObject(v) && isPlainObject(v.shrink) ? v.shrink : {};
+  const size = formatBytes(shrink.reclaimableBytes);
+  const need = formatBytes(shrink.needBytes);
+  switch (shrink.state) {
+    case "waiting":
+      return t(
+        "This file could be {size} smaller. Ether shrinks it by itself at night when nobody uses the server.",
+        { size },
+      );
+    case "disk":
+      return t(
+        "This file could be {size} smaller. Ether needs {need} free on this drive for that, and then does it by itself.",
+        { size, need },
+      );
+    case "temp":
+      return t(
+        "This file could be {size} smaller. Ether needs {need} free in the temporary folder for that, and then does it by itself.",
+        { size, need },
+      );
+    case "busy":
+      return t(
+        "This file could be {size} smaller. Ether has tried on {days} nights, but the server was in use each time. It keeps trying.",
+        { size, days: formatNumber(num(shrink.days), 0) },
+      );
+  }
+  return "";
 }
 
 function upgradeDuration(seconds: number): string {

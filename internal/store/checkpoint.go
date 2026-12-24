@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"runtime"
 	"strings"
 	"time"
@@ -178,18 +179,32 @@ func (g *writeGate) noteCheckpoint(frames, copied int) {
 	if g == nil {
 		return
 	}
+	salt, known := walSalt(g.walPath())
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	added := copied - g.walCopied
-	if added < 0 { // the WAL has begun again from the top
+	if added < 0 || !known || salt != g.walSalt { // the WAL has begun again from the top
 		added = copied
+		g.walTailRefusals = 0
 	}
-	g.walCopied = copied
+	g.walCopied, g.walSalt = copied, salt
 	if copied >= frames {
 		g.walUnsynced = 0
 	} else {
 		g.walUnsynced += added
 	}
+}
+
+// walSalt reads from the WAL's header the number that SQLite changes each time it
+// begins the WAL again from the top.
+func walSalt(wal string) (salt [8]byte, known bool) {
+	f, err := os.Open(wal)
+	if err != nil {
+		return salt, false
+	}
+	defer f.Close()
+	_, err = f.ReadAt(salt[:], 16)
+	return salt, err == nil
 }
 
 // ErrCheckpointBusy means SQLite reported that the TRUNCATE checkpoint
@@ -383,12 +398,15 @@ func checkpointLargeWAL(ctx context.Context, db *sql.DB) (walProgress, error) {
 // Where somebody commits during the sync of every copy, the count of pages not
 // synced never falls, though each of those copies did sync them. Chunk writers, an
 // update's steps among them, would then wait for as long as that goes on. So after
-// reclaimTailWait only the tail decides. The system has written older pages to the
-// disk by itself by then.
+// reclaimTailWait of that only the tail decides. The system has written older pages
+// to the disk by itself by then, so the wait begins anew with a copy that leaves more
+// than maxReclaimTail unsynced, with a WAL that begins again, and when no attempt was
+// made for reclaimTailPause: a refusal of this morning says nothing about tonight.
 const (
 	maxReclaimTail   = 256 << 10
 	reclaimTailTries = 20
 	reclaimTailWait  = time.Minute
+	reclaimTailPause = 10 * time.Second
 )
 
 // truncateLeavesWork decides that with the turn held. rest is what the truncate
@@ -400,10 +418,15 @@ func (g *writeGate) truncateLeavesWork(tailFrames int, frameBytes int64) (rest i
 		return 0, false
 	}
 	rest = int64(tailFrames+g.walUnsynced) * frameBytes
-	if g.walTailRefusals++; g.walTailRefusals == 1 {
-		g.walTailSince = time.Now()
+	now := time.Now()
+	if now.Sub(g.walTailLast) > reclaimTailPause {
+		g.walTailRefusals = 0
 	}
-	if time.Since(g.walTailSince) >= reclaimTailWait {
+	if g.walTailRefusals++; g.walTailRefusals == 1 || int64(g.walUnsynced-g.walTailUnsynced)*frameBytes > maxReclaimTail {
+		g.walTailSince = now
+	}
+	g.walTailLast, g.walTailUnsynced = now, g.walUnsynced
+	if now.Sub(g.walTailSince) >= reclaimTailWait {
 		return rest, int64(tailFrames)*frameBytes > maxReclaimTail
 	}
 	return rest, g.walTailRefusals <= reclaimTailTries || rest > maxReclaimTail

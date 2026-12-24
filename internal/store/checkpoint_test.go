@@ -4,6 +4,7 @@ import (
 	"context"
 	"runtime"
 	"testing"
+	"time"
 )
 
 // Whoever saves waits for a truncate, so it has nothing left to write or sync. A
@@ -81,17 +82,19 @@ func TestTruncateLeavesNothingToWriteWhileWritersWait(t *testing.T) {
 	// good. A large one it never takes.
 	for range reclaimTailTries {
 		exec(`INSERT INTO hold_rows(v) VALUES (x'cafe')`)
+		keep := pinSnapshot(t, db) // else the commit after the copy would begin the WAL again
 		passive()
 		exec(`INSERT INTO hold_rows(v) VALUES (x'cafe')`)
-		keep := pinSnapshot(t, db) // else a commit would begin the WAL again
 		truncate(false)
 		keep()
 	}
+	keep := pinSnapshot(t, db)
 	passive()
 	exec(holdRows)
+	keep()
 	truncate(false)
+	keep = pinSnapshot(t, db)
 	passive()
-	keep := pinSnapshot(t, db)
 	exec(`INSERT INTO hold_rows(v) VALUES (x'beef')`)
 	keep()
 	truncate(true)
@@ -101,20 +104,60 @@ func TestTruncateLeavesNothingToWriteWhileWritersWait(t *testing.T) {
 
 	// Somebody commits during the sync of every copy: all of it is on the disk,
 	// and the count can't know. After reclaimTailWait the tail alone decides.
-	exec(holdRows)
-	for range reclaimTailTries + 5 {
+	short := `INSERT INTO hold_rows(v) VALUES (x'f00d')`
+	overtaken := func(query string) {
+		t.Helper()
+		exec(query)
 		unpin := pinSnapshot(t, db)
-		exec(`INSERT INTO hold_rows(v) VALUES (x'f00d')`)
+		exec(short)
 		passive()
+		unpin()
+	}
+	later := func(d time.Duration, last bool) {
+		gate.mu.Lock()
+		defer gate.mu.Unlock()
+		if gate.walTailSince = gate.walTailSince.Add(-d); last {
+			gate.walTailLast = gate.walTailLast.Add(-d)
+		}
+	}
+	overtaken(holdRows)
+	for range reclaimTailTries + 5 {
 		truncate(false)
+		unpin := pinSnapshot(t, db)
+		exec(short)
+		passive()
 		unpin()
 	}
 	if unsynced() <= maxReclaimTail {
 		t.Fatalf("%d bytes count as not synced; the test proves nothing", unsynced())
 	}
-	gate.mu.Lock()
-	gate.walTailSince = gate.walTailSince.Add(-reclaimTailWait)
-	gate.mu.Unlock()
+	later(reclaimTailWait, false)
+	overtaken(holdRows) // much that the system may not have written yet
+	truncate(false)
+	later(reclaimTailWait, false)
+	truncate(true)
+
+	// A refusal of long ago doesn't count, whether the WAL has begun again since or
+	// not, and a WAL that has is known by its header, also when more of it is copied
+	// than of the one before.
+	overtaken(short)
+	truncate(false)
+	later(time.Hour, true)
+	overtaken(holdRows)
+	truncate(false)
+	later(reclaimTailWait, false)
+	passive()
+	exec(short) // begins the WAL again
+	passive()
+	overtaken(holdRows)
+	truncate(false)
+	passive()
+	before := gate.walCopied
+	overtaken(holdRows + `;` + holdRows)
+	if gate.walCopied <= before || gate.walUnsynced != gate.walCopied {
+		t.Fatalf("%d frames of a new WAL copied, %d before, %d count as not synced", gate.walCopied, before, gate.walUnsynced)
+	}
+	passive()
 	truncate(true)
 
 	var found int

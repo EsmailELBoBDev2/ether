@@ -35,6 +35,7 @@ const (
 	storedSearchRankColumn    = 1
 	storedSearchRankBackfill  = 2
 	storedSearchRankOrder     = "catalog_search_rank_order"
+	storedSearchFoldComponent = "catalog_search_writer_fold"
 	// About 5,000 postings: a title has some 25 (the swap turn, swapBatch).
 	storedSearchRankBatch = 200
 )
@@ -56,6 +57,19 @@ func init() {
 		_, err = tx.ExecContext(ctx, postgresStoredPostingFunctions()+postgresLexiconTriggers())
 		return err
 	})
+	// The column's step installs the functions of version 3 of the stored lexicon
+	// once more, with the fold of catalog_search_frequency in the commit of the writer,
+	// as every server from before beta 9 got it. The commit also takes the release lock
+	// of the collections, and two writers that took the two in opposite order stood
+	// still until PostgreSQL ended one. This takes the fold out of the writer again, as
+	// version 5 had. It is a component of its own, because a component that waits for
+	// one after the start runs after the start as a whole: a version 6 of the lexicon
+	// left a server coming from 0.4.1 without its search tables until then.
+	store.RegisterAfterVersion(storedSearchFoldComponent, 1, storedSearchRankComponent, storedSearchRankColumn)
+	store.RegisterAfterVersion(storedSearchFoldComponent, 1, storedLexiconComponent, 5)
+	store.Register(storedSearchFoldComponent, 1, "SELECT 1;")
+	store.RegisterDialect(storedSearchFoldComponent, 1, store.Postgres, postgresSearchFrequencyFoldSQL)
+
 	store.Register(storedSearchRankComponent, storedSearchRankBackfill, "")
 	store.RegisterSQLiteChunks(storedSearchRankComponent, storedSearchRankBackfill, rankStoredPostingsChunks(store.SQLite))
 	store.RegisterPostgresChunks(storedSearchRankComponent, storedSearchRankBackfill, rankStoredPostingsChunks(store.Postgres))

@@ -648,3 +648,28 @@ func TestStoredSearchRanksBetterTierFromLowerRankBeyondWindow(t *testing.T) {
 		t.Fatalf("page = %v, want %v", got, want)
 	}
 }
+
+// Writers only queue what they add to the shared counters. With the fold in their
+// commit, two of them locked the counters and the collections in opposite order.
+func TestPostgresWritersDoNotFoldTheSearchCounters(t *testing.T) {
+	c := newChunkTestCatalog(t)
+	if store.DialectOf(c.db) != store.Postgres {
+		t.Skip("PostgreSQL only")
+	}
+	folds := func() (n int) {
+		if err := c.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM pg_trigger WHERE tgrelid=to_regclass('catalog_search_frequency_fold') AND NOT tgisinternal`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	// As a server from before the rank has it after beta 9 or 10.
+	if _, err := c.db.ExecContext(t.Context(), postgresStoredPostingFunctions()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.db.ExecContext(t.Context(), `DELETE FROM schema_migrations WHERE component=?`, storedSearchFoldComponent); err != nil || folds() != 1 {
+		t.Fatalf("%d triggers fold in the writer before, %v", folds(), err)
+	}
+	if err := store.Migrate(t.Context(), c.db); err != nil || folds() != 0 {
+		t.Fatalf("%d triggers fold in the writer, %v", folds(), err)
+	}
+}

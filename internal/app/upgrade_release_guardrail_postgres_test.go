@@ -10,6 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/catalog"
+	"github.com/braedonsaunders/ether/internal/config"
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -454,4 +457,60 @@ func guardPostgresStrings(t *testing.T, db *sql.DB, query string, args ...any) [
 		t.Fatal(err)
 	}
 	return out
+}
+
+// A server coming from 0.4.1 answers a search as soon as it listens, and its writers do
+// not fold the search counters once the rest of the update is through.
+func TestPostgresSearchAnswersWhileTheUpdateRuns(t *testing.T) {
+	dsn := os.Getenv(store.TestPostgresEnv)
+	if dsn == "" {
+		t.Skipf("set %s", store.TestPostgresEnv)
+	}
+	ctx := t.Context()
+	url := postgresSchemaURL(t, dsn)
+	releaseSchemaPostgres(t, url, "v0.4.1")
+	options := serverStoreOptions(true)
+	options.URL, options.Logger = url, quietLog()
+	db, _, err := store.OpenWith(ctx, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	c, err := catalog.New(db, nil, config.Catalog{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	search := func(when string) {
+		t.Helper()
+		if _, err := c.StoredSearchReady(ctx); err != nil { // what every search asks first
+			t.Fatalf("%s: %v", when, err)
+		}
+		found, err := c.Search(core.WithSearchLocalOnly(ctx), "orchid", []core.MediaType{core.TypeMovie}, 5)
+		if err != nil || len(found) != 1 {
+			t.Fatalf("%s: %d titles, %v", when, len(found), err)
+		}
+	}
+	if err := c.UpsertTitle(ctx, core.Title{Key: core.MovieKey(1), Type: core.TypeMovie, Title: "Orchid", Released: time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)}, true); err != nil {
+		t.Fatal(err)
+	}
+	left := func() (left bool) {
+		if err := db.QueryRowContext(ctx, `SELECT NOT EXISTS(SELECT 1 FROM schema_migrations WHERE component='catalog_search_writer_fold')`).Scan(&left); err != nil {
+			t.Fatal(err)
+		}
+		return left
+	}
+	if !left() {
+		t.Fatal("nothing of the update is left")
+	}
+	search("right after listening")
+	store.RunDeferredPostgresIndexes(ctx, db, nil, quietLog())
+	if err := store.DrainOnlineWork(ctx, db); err != nil || left() {
+		t.Fatalf("the update is not through: %v", err)
+	}
+	search("after the update")
+	var folds int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pg_trigger WHERE tgrelid=to_regclass('catalog_search_frequency_fold') AND NOT tgisinternal`).Scan(&folds); err != nil || folds != 0 {
+		t.Fatalf("%d triggers fold in the writer, %v", folds, err)
+	}
 }

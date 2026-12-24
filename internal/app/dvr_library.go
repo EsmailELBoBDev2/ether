@@ -1,13 +1,16 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -72,19 +75,23 @@ func dvrFields() []plugins.KindField {
 	return []plugins.KindField{
 		{Key: "duration", Type: "duration", Label: "Duration"},
 		{Key: "contentRating", Type: "string", Label: "Content rating"},
+		{Key: "genres", Type: "strings", Label: "Genres"},
 	}
 }
 
-func dvrItemFields(ms int64, rating string) map[string]json.RawMessage {
-	if ms < 1000 && rating == "" {
+func dvrItemFields(ms int64, rating string, genres []string) map[string]json.RawMessage {
+	if ms < 1000 && rating == "" && len(genres) == 0 {
 		return nil
 	}
-	fields := make(map[string]json.RawMessage, 2)
+	fields := make(map[string]json.RawMessage, 3)
 	if ms >= 1000 {
 		fields["duration"] = json.RawMessage(strconv.FormatInt(ms/1000, 10))
 	}
 	if rating != "" {
 		fields["contentRating"], _ = json.Marshal(rating)
+	}
+	if len(genres) > 0 {
+		fields["genres"], _ = json.Marshal(genres)
 	}
 	return fields
 }
@@ -93,6 +100,8 @@ func dvrItemFields(ms int64, rating string) map[string]json.RawMessage {
 type dvrHints struct {
 	Path        string  `json:"path"`
 	DurationSec float64 `json:"durationSec,omitempty"`
+	// Genres are this recording's own; the item carries its whole show's.
+	Genres []string `json:"genres,omitempty"`
 }
 
 type dvrRegFlight struct {
@@ -240,15 +249,130 @@ func (l *dvrLibrary) sync(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	var projected []dvr.Projection
+	var failed error
 	for _, change := range pending {
-		if err := l.project(ctx, change); err != nil {
-			return false, err
+		if failed = l.project(ctx, change); failed != nil {
+			break
 		}
+		projected = append(projected, change)
+	}
+	if err := l.settleShows(ctx, projected); err != nil {
+		return false, errors.Join(failed, err)
+	}
+	for _, change := range projected {
 		if err := l.store.AckProjection(ctx, change); err != nil {
-			return false, err
+			return false, errors.Join(failed, err)
 		}
 	}
-	return len(pending) == dvr.ProjectionBatchSize, nil
+	return failed == nil && len(pending) == dvr.ProjectionBatchSize, failed
+}
+
+// settleShows gives each show these recordings belong to one set of genres:
+// all that the guide gave any of its recordings. The show, its seasons and its
+// episodes carry the same set, so a viewer's blocked genre hides or shows a
+// recorded show as a whole, whichever recording was made first.
+func (l *dvrLibrary) settleShows(ctx context.Context, changes []dvr.Projection) error {
+	seen := map[string]bool{}
+	for _, change := range changes {
+		if change.Recording.Programme.IsMovie() {
+			continue
+		}
+		showID, _ := dvrShowID(change.Recording.Programme)
+		if seen[showID] {
+			continue
+		}
+		seen[showID] = true
+		if err := l.settleShow(ctx, showID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (l *dvrLibrary) settleShow(ctx context.Context, showID string) error {
+	show, _, err := l.items.GetByExternal(ctx, dvrLibraryPlugin, dvrTVKind, showID)
+	if errors.Is(err, core.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	seasons, err := l.children(ctx, showID)
+	if err != nil {
+		return err
+	}
+	items := append([]core.KindItem{show}, seasons...)
+	var genres []string
+	for _, season := range seasons {
+		episodes, err := l.children(ctx, season.ID)
+		if err != nil {
+			return err
+		}
+		for _, episode := range episodes {
+			var h dvrHints
+			_ = json.Unmarshal(episode.Hints, &h)
+			genres = append(genres, h.Genres...)
+		}
+		items = append(items, episodes...)
+	}
+	genres = dvrGenres(genres)
+	want, _ := json.Marshal(genres)
+	var changed []core.KindItem
+	for _, item := range items {
+		if slices.Equal(genres, dvrItemGenres(item)) {
+			continue
+		}
+		item.Fields = maps.Clone(item.Fields)
+		if len(genres) == 0 {
+			delete(item.Fields, "genres")
+		} else {
+			if item.Fields == nil {
+				item.Fields = map[string]json.RawMessage{}
+			}
+			item.Fields["genres"] = want
+		}
+		changed = append(changed, item)
+	}
+	if len(changed) == 0 {
+		return nil
+	}
+	_, err = l.items.UpsertItems(ctx, dvrLibraryPlugin, dvrTVKind, changed)
+	return err
+}
+
+func (l *dvrLibrary) children(ctx context.Context, parent string) ([]core.KindItem, error) {
+	var out []core.KindItem
+	for cursor := ""; ; {
+		page, err := l.items.Children(ctx, core.NewItemRef(dvrLibraryPlugin, dvrTVKind, parent), cursor, pluginitems.MaxBrowseLimit)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, page.Items...)
+		if cursor = page.NextCursor; cursor == "" {
+			return out, nil
+		}
+	}
+}
+
+func dvrItemGenres(item core.KindItem) []string {
+	var genres []string
+	_ = json.Unmarshal(item.Fields["genres"], &genres)
+	return genres
+}
+
+// dvrGenres is each genre once, whatever its case, in an order of its own.
+func dvrGenres(genres []string) []string {
+	out := make([]string, 0, len(genres))
+	for _, genre := range genres {
+		if genre = strings.TrimSpace(genre); genre != "" {
+			out = append(out, genre)
+		}
+	}
+	slices.SortFunc(out, func(a, b string) int {
+		return cmp.Or(strings.Compare(strings.ToLower(a), strings.ToLower(b)), strings.Compare(a, b))
+	})
+	return slices.CompactFunc(out, strings.EqualFold)
 }
 
 func (l *dvrLibrary) project(ctx context.Context, change dvr.Projection) error {
@@ -283,6 +407,23 @@ func (l *dvrLibrary) project(ctx context.Context, change dvr.Projection) error {
 		items = movies
 	}
 	if !change.Deleted {
+		if kind == dvrTVKind {
+			// settleShows follows. Until then the show keeps what it carries.
+			show, _, err := l.items.GetByExternal(ctx, dvrLibraryPlugin, kind, tv[0].ID)
+			if err != nil && !errors.Is(err, core.ErrNotFound) {
+				return err
+			}
+			genres, _ := json.Marshal(dvrGenres(append(dvrItemGenres(show), r.Programme.Genres...)))
+			for i := range items {
+				if string(genres) != "[]" {
+					items[i].Fields = maps.Clone(items[i].Fields)
+					if items[i].Fields == nil {
+						items[i].Fields = map[string]json.RawMessage{}
+					}
+					items[i].Fields["genres"] = genres
+				}
+			}
+		}
 		if _, err := l.items.UpsertItems(ctx, dvrLibraryPlugin, kind, items); err != nil {
 			return err
 		}
@@ -348,6 +489,18 @@ func dvrArt(role, url string) []core.KindArtRef {
 	return nil
 }
 
+func dvrShowID(p dvr.Programme) (id, title string) {
+	identity, hasGUID := p.ShowIdentity()
+	title = dvr.NameRecording(p).Title
+	if hasGUID {
+		return "show-guid-" + dvrHash(identity), title
+	}
+	if title == "Recording" && identity == "" {
+		identity = dvr.NormTitle(title) // Preserve the existing parent for untitled recordings.
+	}
+	return "show-" + dvrHash(identity), title
+}
+
 // dvrLibraryItems maps finished recordings to library items: parents first,
 // then their children, as the item store requires.
 func dvrLibraryItems(recs []dvr.Recording) (tv, movies []core.KindItem) {
@@ -358,8 +511,9 @@ func dvrLibraryItems(recs []dvr.Recording) (tv, movies []core.KindItem) {
 			continue
 		}
 		p := r.Programme
+		p.Genres = dvrGenres(p.Genres)
 		name := dvr.NameRecording(p)
-		hints, _ := json.Marshal(dvrHints{Path: r.Path, DurationSec: float64(r.DurationMS) / 1000})
+		hints, _ := json.Marshal(dvrHints{Path: r.Path, DurationSec: float64(r.DurationMS) / 1000, Genres: p.Genres})
 		released := p.Start.Unix()
 		playable := r.SizeBytes > 0 && r.DurationMS > 0
 		if name.Movie {
@@ -367,19 +521,11 @@ func dvrLibraryItems(recs []dvr.Recording) (tv, movies []core.KindItem) {
 			if title == "" {
 				title = "Recording"
 			}
-			movies = append(movies, core.KindItem{ID: "rec-" + r.ID, Level: "movie", Title: title, Summary: p.Summary, Year: name.Year, Released: released, Playable: playable, Art: dvrArt("poster", p.Thumb), Fields: dvrItemFields(r.DurationMS, p.Rating), Hints: hints})
+			movies = append(movies, core.KindItem{ID: "rec-" + r.ID, Level: "movie", Title: title, Summary: p.Summary, Year: name.Year, Released: released, Playable: playable, Art: dvrArt("poster", p.Thumb), Fields: dvrItemFields(r.DurationMS, p.Rating, p.Genres), Hints: hints})
 			continue
 		}
-		identity, hasGUID := p.ShowIdentity()
-		show := name.Title
-		if show == "Recording" && identity == "" {
-			identity = dvr.NormTitle(show) // Preserve the existing parent for untitled recordings.
-		}
-		showID := "show-" + dvrHash(identity)
-		if hasGUID {
-			showID = "show-guid-" + dvrHash(identity)
-		}
-		parentFields := dvrItemFields(0, p.Rating)
+		showID, show := dvrShowID(p)
+		parentFields := dvrItemFields(0, p.Rating, p.Genres)
 		if !seenShow[showID] {
 			seenShow[showID] = true
 			shows = append(shows, core.KindItem{ID: showID, Level: "show", Title: show, Art: dvrArt("poster", p.Thumb), Fields: parentFields})
@@ -389,7 +535,7 @@ func dvrLibraryItems(recs []dvr.Recording) (tv, movies []core.KindItem) {
 			seenSeason[seasonID] = true
 			seasons = append(seasons, core.KindItem{ID: seasonID, Level: "season", ParentID: showID, Index: name.Season, Title: fmt.Sprintf("Season %d", name.Season), Fields: parentFields})
 		}
-		episodes = append(episodes, core.KindItem{ID: "rec-" + r.ID, Level: "episode", ParentID: seasonID, Index: name.Episode, Title: name.DisplayEpisode(), Summary: p.Summary, Year: name.Year, Released: released, Playable: playable, Art: dvrArt("thumb", p.Thumb), Fields: dvrItemFields(r.DurationMS, p.Rating), Hints: hints})
+		episodes = append(episodes, core.KindItem{ID: "rec-" + r.ID, Level: "episode", ParentID: seasonID, Index: name.Episode, Title: name.DisplayEpisode(), Summary: p.Summary, Year: name.Year, Released: released, Playable: playable, Art: dvrArt("thumb", p.Thumb), Fields: dvrItemFields(r.DurationMS, p.Rating, p.Genres), Hints: hints})
 	}
 	tv = append(append(shows, seasons...), episodes...)
 	return tv, movies

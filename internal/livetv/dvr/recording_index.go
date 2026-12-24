@@ -2,6 +2,7 @@ package dvr
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"time"
 
@@ -121,6 +122,27 @@ CREATE TRIGGER livetv_dvr_recording_correct AFTER UPDATE ON livetv_dvr_recording
 WHEN (`+finishedUpdate+` AND (`+hintsChanged+` OR (OLD.data::jsonb->'programme') IS DISTINCT FROM (NEW.data::jsonb->'programme')))
 EXECUTE FUNCTION livetv_dvr_recording_correct();`+
 		requeue("(data::jsonb->'programme'->>'episode')::bigint", "(data::jsonb->'programme'->>'season')::bigint", "data::jsonb->'programme'->>'mediaType'"))
+
+	// The libraries hold the guide's genres since version 12. A recording made
+	// before has them in its own record, so it goes through the queue once more.
+	const requeueAll = `
+INSERT INTO livetv_dvr_projection(id,data,deleted)
+SELECT id,data,0 FROM livetv_dvr_recordings WHERE status IN ('completed','partial')
+ON CONFLICT(id) DO NOTHING;
+`
+	store.Register(component, 12, requeueAll)
+	store.RegisterRestore("livetv_dvr_recording_genres", func(ctx context.Context, _ *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
+		if store.RestoreSourceVersion(ctx, component) >= 12 {
+			return nil, nil
+		}
+		return func(ctx context.Context, tx *sql.Tx) error {
+			if !store.RestoreImportedTable(ctx, "livetv_dvr_recordings") {
+				return nil
+			}
+			_, err := tx.ExecContext(ctx, requeueAll)
+			return err
+		}, nil
+	})
 }
 
 // ProjectionBatchSize is the maximum number of queued library changes read at once.

@@ -507,7 +507,7 @@ func pruneImportedCatchUpWatch(ctx context.Context, write guideImportWriter, sou
 	} {
 		for {
 			var deleted int64
-			if err := write(func(tx *sql.Tx) error {
+			if err := write(0, func(tx *sql.Tx) error {
 				res, err := tx.ExecContext(ctx, `DELETE FROM livetv_catchup_watch WHERE (user_id, programme_id) IN
 					(SELECT user_id, programme_id FROM livetv_catchup_watch w WHERE `+q.where+` LIMIT ?)`, q.arg, batch)
 				if err != nil {

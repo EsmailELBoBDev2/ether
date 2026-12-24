@@ -1619,6 +1619,9 @@ func (s *Service) refreshLoop() {
 		defer ticker.Stop()
 		reclaim = ticker.C
 	}
+	if err := s.signalUnfinishedGuides(s.serviceContext()); err != nil && s.serviceContext().Err() == nil {
+		s.logger().Warn("Could not refresh the Live TV guide after an interrupted import", "error", err)
+	}
 	for {
 		wait, armed := s.nextSourceRefreshWait(s.serviceContext())
 		if !armed {

@@ -65,19 +65,19 @@ func planProgrammes(ps []Programme) (programmePlan, error) {
 	return p, nil
 }
 
-// guideImportWriter writes one batch in a short transaction, or in the one a
-// caller holds.
-type guideImportWriter func(func(*sql.Tx) error) error
+// guideImportWriter writes one batch of so many rows, 0 for a write that says
+// nothing about their cost, in a short transaction or in the one a caller holds.
+type guideImportWriter func(rows int, write func(*sql.Tx) error) error
 
 func inGuideImportTx(tx *sql.Tx) guideImportWriter {
-	return func(write func(*sql.Tx) error) error { return write(tx) }
+	return func(_ int, write func(*sql.Tx) error) error { return write(tx) }
 }
 
 // writeGuideRows writes rows in batches of as many as size allows at the time.
 func writeGuideRows[T any](write guideImportWriter, size func() int, rows []T, batch func(*sql.Tx, []T) error, saved func(int)) error {
 	for len(rows) > 0 {
 		n := min(size(), len(rows))
-		if err := write(func(tx *sql.Tx) error { return batch(tx, rows[:n]) }); err != nil {
+		if err := write(n, func(tx *sql.Tx) error { return batch(tx, rows[:n]) }); err != nil {
 			return err
 		}
 		rows = rows[n:]
@@ -99,10 +99,72 @@ func (s *Service) guideWriter(ctx context.Context, sourceID string) (guideImport
 	return write, size, 5000
 }
 
+// unsignalledGuide marks, in livetv_source_refresh, a source whose guide has
+// changed without anyone having been told. A refresh sets the mark with its
+// first rows and takes it away with the signal at its end, so a refresh that is
+// killed in between, whose rows the next one finds unchanged, is signalled by
+// that one.
+func unsignalledGuide(sourceID string) string { return unsignalledGuides + sourceID }
+
+const unsignalledGuides = "unsignalled-guide:"
+
+func markGuideWrites(ctx context.Context, writeBatch guideImportWriter, sourceID string) guideImportWriter {
+	marked := false
+	return func(rows int, write func(*sql.Tx) error) error {
+		err := writeBatch(rows, func(tx *sql.Tx) error {
+			if !marked {
+				if _, err := tx.ExecContext(ctx, `INSERT INTO livetv_source_refresh(id,updated_ms) VALUES(?,0) ON CONFLICT(id) DO NOTHING`, unsignalledGuide(sourceID)); err != nil {
+					return err
+				}
+			}
+			return write(tx)
+		})
+		marked = marked || err == nil
+		return err
+	}
+}
+
+// signalGuide tells every node that a guide changed, if it is marked: what is
+// on, and for viewers with limits what they may watch, can be another now.
+func signalGuide(ctx context.Context, tx *sql.Tx, d store.Dialect, sourceID string) (bool, error) {
+	res, err := tx.ExecContext(ctx, `DELETE FROM livetv_source_refresh WHERE id=?`, unsignalledGuide(sourceID))
+	if err != nil {
+		return false, err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return false, err
+	}
+	if err := viewerpolicy.Advance(ctx, tx, d); err != nil {
+		return false, err
+	}
+	return true, bumpImportedGuideEpoch(ctx, tx)
+}
+
+// signalUnfinishedGuides gives the signal of refreshes that were killed. The
+// marks stay for the next refresh: one can be running on another node.
+func (s *Service) signalUnfinishedGuides(ctx context.Context) error {
+	var marked bool
+	if err := s.o.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM livetv_source_refresh WHERE id LIKE '`+unsignalledGuides+`%')`).Scan(&marked); err != nil || !marked {
+		return err
+	}
+	tx, err := s.o.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := viewerpolicy.Advance(ctx, tx, store.DialectOf(s.o.DB)); err != nil {
+		return err
+	}
+	if err := bumpImportedGuideEpoch(ctx, tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func fixedGuideBatch(n int) func() int { return func() int { return n } }
 
 func (s *Service) postgresGuideWriter(ctx context.Context, sourceID string) guideImportWriter {
-	return func(write func(*sql.Tx) error) error {
+	return func(_ int, write func(*sql.Tx) error) error {
 		for {
 			if err := yieldGuideImport(ctx); err != nil {
 				return err
@@ -246,7 +308,7 @@ func applyProgrammes(ctx context.Context, read queryer, writeBatch guideImportWr
 		if len(write)+len(remove) == 0 {
 			return w, nil
 		}
-		if err := writeBatch(func(tx *sql.Tx) error {
+		if err := writeBatch(len(write)+len(remove), func(tx *sql.Tx) error {
 			if len(remove) > 0 {
 				args := []any{sourceID}
 				for _, k := range remove {
@@ -635,7 +697,7 @@ func (s *Service) overlayRefreshStamps(ctx context.Context, srcs []Source) error
 // finishImportedGuide plans against the newly committed guide without
 // holding a writer. If another lineup edit wins the race, plan again from
 // that revision instead of writing stale channel or owner settings.
-func (s *Service) finishImportedGuide(ctx context.Context, write guideImportWriter, src Source, stored []Channel, batch int, guideChanged bool) (bool, []string, error) {
+func (s *Service) finishImportedGuide(ctx context.Context, write guideImportWriter, src Source, stored []Channel, batch int) (bool, []string, error) {
 	for {
 		var generation int64
 		if err := s.o.DB.QueryRowContext(ctx, `SELECT generation FROM livetv_channel_epoch WHERE id=1`).Scan(&generation); err != nil {
@@ -655,20 +717,20 @@ func (s *Service) finishImportedGuide(ctx context.Context, write guideImportWrit
 			return false, nil, err
 		}
 		var current int64
-		err = write(func(tx *sql.Tx) error {
+		var signalled bool
+		err = write(0, func(tx *sql.Tx) error {
 			if err := tx.QueryRowContext(ctx, `SELECT generation FROM livetv_channel_epoch WHERE id=1`).Scan(&current); err != nil || current != generation {
 				return err
 			}
 			if err := writeAutoBackupUpdates(ctx, tx, batch, updates); err != nil {
 				return err
 			}
-			if guideChanged || len(updates) > 0 {
-				if err := bumpImportedGuideEpoch(ctx, tx); err != nil {
-					return err
-				}
+			var err error
+			if signalled, err = signalGuide(ctx, tx, store.DialectOf(s.o.DB), src.ID); err != nil {
+				return err
 			}
-			if guideChanged {
-				if err := viewerpolicy.Advance(ctx, tx, store.DialectOf(s.o.DB)); err != nil {
+			if len(updates) > 0 && !signalled {
+				if err := bumpImportedGuideEpoch(ctx, tx); err != nil {
 					return err
 				}
 			}
@@ -679,7 +741,7 @@ func (s *Service) finishImportedGuide(ctx context.Context, write guideImportWrit
 		}
 		if current == generation {
 			applyAutoBackupUpdates(stored, updates)
-			return len(updates) > 0, invalidated, nil
+			return signalled || len(updates) > 0, invalidated, nil
 		}
 	}
 }
@@ -687,12 +749,14 @@ func (s *Service) finishImportedGuide(ctx context.Context, write guideImportWrit
 func (s *Service) publishPartialGuideImport(ctx context.Context, sourceID string) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 	defer cancel()
-	write, _, _ := s.guideWriter(ctx, sourceID)
-	err := write(func(tx *sql.Tx) error {
-		if err := viewerpolicy.Advance(ctx, tx, store.DialectOf(s.o.DB)); err != nil {
-			return err
-		}
-		return bumpImportedGuideEpoch(ctx, tx)
+	write := s.postgresGuideWriter(ctx, sourceID)
+	if store.DialectOf(s.o.DB) == store.SQLite {
+		// Not waiting for the write-ahead log, which an import can have filled.
+		write, _ = s.sqliteGuideWriter(ctx, sourceID, 0)
+	}
+	err := write(0, func(tx *sql.Tx) error {
+		_, err := signalGuide(ctx, tx, store.DialectOf(s.o.DB), sourceID)
+		return err
 	})
 	if err != nil && !errors.Is(err, core.ErrNotFound) {
 		s.logger().Warn("Could not refresh the Live TV guide after an interrupted import", "source", sourceID, "error", err)

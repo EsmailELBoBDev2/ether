@@ -152,14 +152,6 @@ func (s *Service) retiredGuides(ctx context.Context, source string) (ids []strin
 	return ids, rows.Err()
 }
 
-func (s *Service) cleanGuideGenerations(ctx context.Context, source string) error {
-	ids, err := s.retiredGuides(ctx, source)
-	if err != nil {
-		return err
-	}
-	return s.deleteGuides(ctx, source, ids)
-}
-
 // deleteGuides removes retired partitions, which no import takes up again. Each
 // DELETE uses the source_id index and releases the writer promptly.
 func (s *Service) deleteGuides(ctx context.Context, source string, ids []string) (err error) {
@@ -258,7 +250,7 @@ func (p *guideImportPace) exec(ctx context.Context, db *sql.DB, rows int, query 
 // is how long the import waits in total for the write-ahead log.
 func (s *Service) sqliteGuideWriter(ctx context.Context, sourceID string, logWait time.Duration) (guideImportWriter, func() int) {
 	var pace guideImportPace
-	return func(write func(*sql.Tx) error) error {
+	return func(rows int, write func(*sql.Tx) error) error {
 		if logWait > 0 {
 			began := time.Now()
 			wait, cancel := context.WithTimeout(ctx, logWait)
@@ -281,8 +273,8 @@ func (s *Service) sqliteGuideWriter(ctx context.Context, sourceID string, logWai
 			}
 			return write(tx)
 		})
-		if err == nil {
-			pace.observe(pace.rows(), time.Since(began))
+		if err == nil && rows > 0 {
+			pace.observe(rows, time.Since(began))
 		}
 		return err
 	}, pace.rows

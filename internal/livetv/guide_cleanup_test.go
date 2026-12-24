@@ -3,6 +3,7 @@ package livetv
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -183,7 +184,7 @@ func TestMovedTimesNeverStandBesideTheOldOnes(t *testing.T) {
 	}
 	ordered := []string{}
 	turns := 0
-	write := func(write func(*sql.Tx) error) error {
+	write := func(_ int, write func(*sql.Tx) error) error {
 		tx, err := s.o.DB.BeginTx(t.Context(), nil)
 		if err != nil {
 			return err
@@ -220,6 +221,77 @@ func TestMovedTimesNeverStandBesideTheOldOnes(t *testing.T) {
 	}
 	if n := count(storedProgrammes); n != channels*each {
 		t.Fatalf("%d programmes stored, want %d", n, channels*each)
+	}
+}
+
+// A refresh that is killed after any of its turns has told nobody what it
+// changed. The next one does, also when it finds nothing left to write.
+func TestKilledRefreshIsSignalledByTheNext(t *testing.T) {
+	base := time.Now().UTC().Truncate(time.Hour)
+	s, count := guideCleanupFixture(t, nil)
+	const epoch = `SELECT generation FROM viewer_policy_generation WHERE id=1`
+	m3u, xml := bigGuide(base, 2, 50, func(int, int) string { return "TV-G" })
+	src := Source{ID: "big", Name: "big", Playlist: m3u, Guide: xml}
+	refresh := func() {
+		t.Helper()
+		if _, err := s.ImportSource(t.Context(), src); err != nil {
+			t.Fatal(err)
+		}
+	}
+	refresh()
+	g, err := ParseXMLTV(strings.NewReader(xml))
+	if err != nil {
+		t.Fatal(err)
+	}
+	killed := errors.New("killed")
+	for stop, cut := 1, true; cut; stop++ {
+		// Every row differs from what the provider sends.
+		if _, err := s.o.DB.ExecContext(t.Context(), `UPDATE livetv_programmes SET data=data||' '`); err != nil {
+			t.Fatal(err)
+		}
+		plan, err := planProgrammes(g.Programmes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		before, turns := count(epoch), 0
+		write := markGuideWrites(t.Context(), func(_ int, write func(*sql.Tx) error) error {
+			if turns++; turns > stop {
+				return killed
+			}
+			tx, err := s.o.DB.BeginTx(t.Context(), nil)
+			if err != nil {
+				return err
+			}
+			defer tx.Rollback()
+			if err := write(tx); err != nil {
+				return err
+			}
+			return tx.Commit()
+		}, "big")
+		_, err = applyProgrammes(t.Context(), s.o.DB, write, fixedGuideBatch(30), 100, "big", plan, base, nil, nil, nil)
+		if cut = err != nil; cut && !errors.Is(err, killed) {
+			t.Fatal(err)
+		}
+		if n := count(epoch); n != before {
+			t.Fatalf("a refresh signalled before its end, after turn %d", stop)
+		}
+		refresh()
+		if n := count(epoch); n != before+1 {
+			t.Fatalf("a refresh killed after turn %d was signalled %d times", stop, n-before)
+		}
+		if n := count(`SELECT COUNT(*) FROM livetv_source_refresh WHERE id LIKE 'unsignalled-guide:%'`); n != 0 {
+			t.Fatalf("%d marks left", n)
+		}
+	}
+	before := count(epoch)
+	if err := s.signalUnfinishedGuides(t.Context()); err != nil || count(epoch) != before {
+		t.Fatalf("a start signalled without a mark, %v", err)
+	}
+	if _, err := s.o.DB.ExecContext(t.Context(), `INSERT INTO livetv_source_refresh(id,updated_ms) VALUES('unsignalled-guide:big',0)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.signalUnfinishedGuides(t.Context()); err != nil || count(epoch) != before+1 {
+		t.Fatalf("a start did not signal a killed refresh, %v", err)
 	}
 }
 

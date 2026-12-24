@@ -3406,19 +3406,20 @@ func (s *Service) saveSourceImport(ctx context.Context, src Source, fetched Fetc
 	}()
 
 	writeGuide, guideBatch, page := s.guideWriter(ctx, src.ID)
-	loginsChanged, err := s.writeLoginStreams(ctx, writeGuide, guideBatch, src, storage)
+	marked := markGuideWrites(ctx, writeGuide, src.ID)
+	loginsChanged, err := s.writeLoginStreams(ctx, marked, guideBatch, src, storage)
 	guideCommitted = loginsChanged
 	if err != nil {
 		return src, err
 	}
 	archiveSince := importArchiveWindows(src.ID, src.UpdatedAt, old, stored)
-	pw, err := applyProgrammes(ctx, s.o.DB, writeGuide, guideBatch, page, storage, progPlan, src.UpdatedAt, archiveSince, s.watchedGuides(src.ID, old, stored), savedProgrammes)
+	pw, err := applyProgrammes(ctx, s.o.DB, marked, guideBatch, page, storage, progPlan, src.UpdatedAt, archiveSince, s.watchedGuides(src.ID, old, stored), savedProgrammes)
 	guideCommitted = guideCommitted || pw.changed()
 	writes.ProgrammesWritten, writes.ProgrammesDeleted, writes.ProgrammesKept = pw.ProgrammesWritten, pw.ProgrammesDeleted, pw.ProgrammesKept
 	if err != nil {
 		return src, err
 	}
-	gw, err := writeGuideChannels(ctx, s.o.DB, writeGuide, guideBatch, storage, g)
+	gw, err := writeGuideChannels(ctx, s.o.DB, marked, guideBatch, storage, g)
 	writes.GuideChannelsWritten, writes.GuideChannelsDeleted = gw.GuideChannelsWritten, gw.GuideChannelsDeleted
 	guideCommitted = guideCommitted || gw.changed()
 	if err != nil {
@@ -3429,7 +3430,7 @@ func (s *Service) saveSourceImport(ctx context.Context, src Source, fetched Fetc
 			return src, err
 		}
 	}
-	autoChanged, autoInvalidated, err := s.finishImportedGuide(ctx, writeGuide, src, stored, batch, guideCommitted)
+	autoChanged, autoInvalidated, err := s.finishImportedGuide(ctx, writeGuide, src, stored, batch)
 	if err != nil {
 		return src, err
 	}
@@ -3989,7 +3990,7 @@ func (s *Service) DeleteSource(ctx context.Context, id string) error {
 			return err
 		}
 	}
-	for _, q := range []string{`DELETE FROM livetv_channels WHERE ` + store.JSONText(d, "data", "sourceId") + `=?`, `DELETE FROM livetv_sources WHERE id=?`, `DELETE FROM livetv_source_refresh WHERE id=?`, `DELETE FROM xtream_vod WHERE provider=?`, `DELETE FROM xtream_vod_refresh WHERE provider=?`,
+	for _, q := range []string{`DELETE FROM livetv_channels WHERE ` + store.JSONText(d, "data", "sourceId") + `=?`, `DELETE FROM livetv_sources WHERE id=?`, `DELETE FROM livetv_source_refresh WHERE id=?`, `DELETE FROM livetv_source_refresh WHERE id='` + unsignalledGuides + `'||?`, `DELETE FROM xtream_vod WHERE provider=?`, `DELETE FROM xtream_vod_refresh WHERE provider=?`,
 		`UPDATE livetv_channels SET data=` + store.JSONRemove(d, "data", "guideSourceId") + ` WHERE ` + store.JSONText(d, "data", "guideSourceId") + `=?`} {
 		if _, err = tx.ExecContext(ctx, q, id); err != nil {
 			return err

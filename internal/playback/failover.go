@@ -3521,6 +3521,7 @@ type failoverOpts struct {
 	clientLimitKbps int
 	slowSource      bool // measured input shortage, independent of the client link
 	hardStall       bool // a sustained blocked read with no source progress
+	hangingFile     bool // the same on an own file, before playback started
 	sourceStarved   bool // sustained slow delivery with no buffered media
 	startup         bool
 	stopOnFailure   bool
@@ -3902,7 +3903,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		if core.SingleOnDemandAddon(alts) != "" {
 			return alts
 		}
-		if fo.down {
+		if fo.down && !fo.hangingFile {
 			ordered := slices.Clone(s.orderFallbackQuality(orderLowerBitrateFirst(alts, current)))
 			if len(wantedAudio) > 0 {
 				probeCtx := m.withPreloadedReleaseProbes(ctx, ordered)
@@ -4036,7 +4037,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 	trialAt := at
 	acceptCandidate := func(ctx context.Context, next *generation) error {
 		bps := replacementBps(next, oldInfo.Duration)
-		if fo.hardStall {
+		if fo.hardStall || fo.hangingFile {
 			if pinnedTracks != nil {
 				if err := pinnedTracks.CheckStalledInputTracks(next.infoSnapshot()); err != nil {
 					return err

@@ -24,9 +24,13 @@ const (
 	answerBriefly = "Your last attempt used up its whole length before the answer began. Think only briefly, then answer."
 )
 
-// maxStuckReplies is how often a reply may be cut off in a row without
-// getting any further.
-const maxStuckReplies = 2
+const (
+	// maxStuckReplies is how often a reply may be cut off in a row without
+	// getting any further.
+	maxStuckReplies = 2
+	// maxReplyParts ends a reply that always finds something more to say.
+	maxReplyParts = 10
+)
 
 // longReply collects one reply over all its parts.
 type longReply struct {
@@ -39,9 +43,11 @@ type longReply struct {
 	output  int               // tokens of the finished parts
 	last    int               // tokens of the current part
 	stuck   int
+	parts   int
 }
 
 func (r *longReply) begin() {
+	r.parts++
 	r.output += r.last
 	r.last = 0
 	r.part.Reset()
@@ -112,18 +118,20 @@ func (c *Client) goOn(cfg config.LLM, r *longReply, original ToolRequest, req *T
 	circles := r.circles()
 	wrote := strings.TrimSpace(r.part.String()) != ""
 	r.text.WriteString(r.part.String())
-	if circles && len(r.open) == 0 {
-		return false, nil
-	}
-	if wrote {
-		r.stuck = 0
+	if len(r.open) == 0 && (circles || r.parts >= maxReplyParts) {
+		return false, nil // what it wrote stays
 	}
 	room := c.moreRoom(cfg, req.MaxTokens, estimateTokens(*req))
-	if !wrote && room == 0 {
+	switch {
+	case room > 0:
+	case len(r.open) > 0 || !wrote:
+		// The same sentence before a call that never fits is no progress.
 		r.stuck++
+	default:
+		r.stuck = 0
 	}
 	r.dropped = append(r.dropped, r.open...)
-	if r.stuck > maxStuckReplies {
+	if r.stuck > maxStuckReplies || r.parts >= maxReplyParts {
 		return false, ErrReplyCut
 	}
 	nudge := ""

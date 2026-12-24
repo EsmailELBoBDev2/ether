@@ -110,10 +110,21 @@ func TestCutToolCallIsMadeAgain(t *testing.T) {
 	if len(requests) != 2 || got.dropped != 0 || len(got.started) != 2 || got.started[0] != got.started[1] || got.calls[0].ToolCallID != got.started[0] {
 		t.Fatalf("%d requests, %d dropped, started %v", len(requests), got.dropped, got.started)
 	}
-	// Without more room the call can't be made. That is said plainly.
-	got, _ = askModel(t, model, ceiling(startReplyTokens))
-	if !errors.Is(got.err, ErrReplyCut) || len(got.calls) != 0 || got.dropped == 0 {
-		t.Fatalf("%d calls, %d dropped, %v", len(got.calls), got.dropped, got.err)
+	// Without more room the call can't be made. That is said plainly, also
+	// when each try begins with the same short sentence.
+	model.Before = "I'll save the file now. "
+	got, requests = askModel(t, model, ceiling(startReplyTokens))
+	if !errors.Is(got.err, ErrReplyCut) || len(got.calls) != 0 || got.dropped == 0 || len(requests) != maxStuckReplies+1 {
+		t.Fatalf("%d calls, %d dropped, %v after %d requests", len(got.calls), got.dropped, got.err, len(requests))
+	}
+}
+
+// A model that always finds something new to say, such as the next number, is
+// stopped, too.
+func TestEndlessReplyEnds(t *testing.T) {
+	got, requests := askModel(t, llmtest.Model{Answer: words(1_000_000)}, ceiling(4096))
+	if got.err != nil || len(requests) != maxReplyParts || len(got.text) < 4096*4*(maxReplyParts-1) {
+		t.Fatalf("%d characters, %v after %d requests", len(got.text), got.err, len(requests))
 	}
 }
 

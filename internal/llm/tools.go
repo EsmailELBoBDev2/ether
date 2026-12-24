@@ -292,9 +292,10 @@ func (c *Client) StreamTools(ctx context.Context, req ToolRequest) (<-chan Event
 // sendAccepted sends a request and repeats it as long as the service refuses
 // something Ether can do without. Refusals come before the reply begins.
 func (c *Client) sendAccepted(ctx context.Context, cfg config.LLM, req *ToolRequest, input int, send func(ToolRequest) error) error {
+	lasting := false
 	for {
 		err := send(*req)
-		if err == nil || ctx.Err() != nil {
+		if ctx.Err() != nil {
 			return err
 		}
 		if req.ToolChoice != "" && refusesToolChoice(err) {
@@ -307,12 +308,24 @@ func (c *Client) sendAccepted(ctx context.Context, cfg config.LLM, req *ToolRequ
 			req.lowEffort = false
 			continue
 		}
-		budget, smaller := c.refused(cfg, req.MaxTokens, input, err)
+		if c.refusesBudgetName(cfg, err) {
+			continue
+		}
+		budget, stays, smaller := c.refused(cfg, req.MaxTokens, input, err)
 		if !smaller {
+			if lasting && replyBegan(err) {
+				c.accepted(cfg, req.MaxTokens)
+			}
 			return err
 		}
-		req.MaxTokens = budget
+		req.MaxTokens, lasting = budget, stays
 	}
+}
+
+// replyBegan reports whether the service took the request, however the reply
+// ended.
+func replyBegan(err error) bool {
+	return err == nil || errors.Is(err, errTruncated) || errors.Is(err, errStreamInterrupted)
 }
 
 func sendEvent(ctx context.Context, out chan<- Event, ev Event) bool {
@@ -529,11 +542,7 @@ func (c *Client) streamOpenAI(ctx context.Context, base string, cfg config.LLM, 
 	if req.Temperature != 0 {
 		body["temperature"] = req.Temperature
 	}
-	if useMaxCompletionTokens(cfg) {
-		body["max_completion_tokens"] = req.MaxTokens
-	} else {
-		body["max_tokens"] = req.MaxTokens
-	}
+	body[c.budgetName(cfg)] = req.MaxTokens
 	if p, _ := cfg.Endpoint(); req.lowEffort && p.ID == "openrouter" {
 		body["reasoning"] = chatReasoning{Effort: "low"}
 	} else if _, effort := themedRowsBudget(p, cfg.Model); req.lowEffort && effort != "" {

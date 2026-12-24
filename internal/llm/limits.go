@@ -37,9 +37,12 @@ type ModelLimits struct {
 // modelMemory is what Ether has learned about one model on one service.
 type modelMemory struct {
 	ModelLimits
-	ceiling int // the largest budget the service accepted after a refusal
-	asked   time.Time
-	asking  chan struct{}
+	ceiling int // the largest budget accepted after a larger one was refused
+	// otherName is set when the service knows the budget by the other of its
+	// two names, max_tokens and max_completion_tokens.
+	otherName bool
+	asked     time.Time
+	asking    chan struct{}
 }
 
 type limitBook struct {
@@ -138,40 +141,46 @@ func (c *Client) moreRoom(cfg config.LLM, used, input int) int {
 	return next
 }
 
-// refused notes a refusal that is about the size of the reply and returns the
-// budget to try next.
-func (c *Client) refused(cfg config.LLM, budget, input int, err error) (int, bool) {
+// refused reads a refusal that is about the size of the reply and returns the
+// budget to try next. Nothing but the context size is remembered here, because
+// the smaller budget may be refused as well.
+func (c *Client) refused(cfg config.LLM, budget, input int, err error) (next int, lasting, ok bool) {
 	var refusal *providerHTTPError
 	if !errors.As(err, &refusal) || refusal.late {
-		return 0, false
+		return 0, false, false
 	}
-	next, contextSize := smallerBudget(refusal.code, refusal.message, budget, input)
+	smaller := smallerBudget(refusal.code, refusal.message, budget, input)
+	if smaller.context > 0 {
+		c.limits.mu.Lock()
+		c.limits.entry(cfg).Context = smaller.context
+		c.limits.mu.Unlock()
+	}
+	if smaller.next <= 0 || smaller.next >= budget {
+		return 0, false, false
+	}
+	c.log.Info("language model takes a smaller reply budget", "model", cfg.Model, "refused", budget, "next", smaller.next)
+	return smaller.next, smaller.lasting, true
+}
+
+// accepted remembers the largest budget a model takes, once a reply of that
+// size has begun after a larger one was refused.
+func (c *Client) accepted(cfg config.LLM, budget int) {
 	c.limits.mu.Lock()
 	defer c.limits.mu.Unlock()
-	m := c.limits.entry(cfg)
-	if contextSize > 0 {
-		m.Context = contextSize
-	}
-	if next <= 0 || next >= budget {
-		return 0, false
-	}
-	if contextSize == 0 {
-		// A budget that only had to make room for this question is no limit
-		// for the next one.
-		m.ceiling = next
-	}
-	c.log.Info("language model takes a smaller reply budget", "model", cfg.Model, "refused", budget, "next", next)
-	return next, true
+	c.limits.entry(cfg).ceiling = budget
 }
 
 var (
 	budgetWordRe = regexp.MustCompile(`(?i)max_?(completion_?|output_?|new_?)?tokens|max(imum)?[ _](output|completion|new)[ _]tokens|(output|completion) tokens|fewer tokens|context (length|window|size)|context_length|tokens per minute|\btpm\b`)
-	noRouteRe    = regexp.MustCompile(`(?i)\bno (allowed |available )?(endpoints?|providers?)\b`)
-	contextRe    = regexp.MustCompile(`(?i)(?:maximum )?context (?:length|window|size)[^0-9]{0,40}?(\d[\d,]*)`)
-	affordRe     = regexp.MustCompile(`(?i)only afford (\d[\d,]*)`)
-	perMinuteRe  = regexp.MustCompile(`(?i)limit:? (\d[\d,]*),[^.]*?requested:? (\d[\d,]*)`)
-	exclusiveRe  = regexp.MustCompile(`(?i)(\d[\d,]*) \(exclusive\)`)
-	numberRe     = regexp.MustCompile(`\d[\d,]*`)
+	// About the name of the budget, not its size.
+	unknownNameRe = regexp.MustCompile(`(?i)\b(unsupported|unknown|unrecognized|unexpected|invalid|extra) (parameter|field|argument|key|property|inputs?)\b|\bnot (supported|permitted|allowed)\b`)
+	otherNameRe   = regexp.MustCompile(`(?i)use '?"?max_completion_tokens|max_tokens.{0,60}(not supported|unsupported)|(unsupported|unknown|unrecognized) parameter:? '?"?max_tokens`)
+	noRouteRe     = regexp.MustCompile(`(?i)\bno (allowed |available )?(endpoints?|providers?)\b`)
+	contextRe     = regexp.MustCompile(`(?i)(?:maximum )?context (?:length|window|size)[^0-9]{0,40}?(\d[\d,]*)`)
+	affordRe      = regexp.MustCompile(`(?i)only afford (\d[\d,]*)`)
+	perMinuteRe   = regexp.MustCompile(`(?i)limit:? (\d[\d,]*),[^.]*?requested:? (\d[\d,]*)`)
+	exclusiveRe   = regexp.MustCompile(`(?i)(\d[\d,]*) \(exclusive\)`)
+	numberRe      = regexp.MustCompile(`\d[\d,]*`)
 )
 
 func messageNumber(s string) int {
@@ -179,73 +188,98 @@ func messageNumber(s string) int {
 	return n
 }
 
-// smallerBudget reads a refusal. It returns the budget to try next, or zero
-// when the refusal has another reason, and the model's context size when the
-// refusal names it.
-func smallerBudget(status int, message string, budget, input int) (next, contextSize int) {
+// budgetName returns the name the service knows the reply budget by.
+func (c *Client) budgetName(cfg config.LLM) string {
+	c.limits.mu.Lock()
+	defer c.limits.mu.Unlock()
+	if useMaxCompletionTokens(cfg) != c.limits.entry(cfg).otherName {
+		return "max_completion_tokens"
+	}
+	return "max_tokens"
+}
+
+// refusesBudgetName switches to the budget's other name when the service does
+// not know max_tokens.
+func (c *Client) refusesBudgetName(cfg config.LLM, err error) bool {
+	var refusal *providerHTTPError
+	if !errors.As(err, &refusal) || refusal.late || refusal.code != http.StatusBadRequest && refusal.code != http.StatusUnprocessableEntity ||
+		!otherNameRe.MatchString(refusal.message) || c.budgetName(cfg) != "max_tokens" {
+		return false
+	}
+	c.limits.mu.Lock()
+	defer c.limits.mu.Unlock()
+	m := c.limits.entry(cfg)
+	m.otherName = !m.otherName
+	return true
+}
+
+// smallerReply is what a refusal says about the size of a reply.
+type smallerReply struct {
+	next    int  // the budget to try next; zero when the refusal has another reason
+	context int  // the model's context size, when the refusal names it
+	lasting bool // the size is the model's, not this moment's or this question's
+}
+
+func smallerBudget(status int, message string, budget, input int) smallerReply {
 	switch status {
 	case http.StatusBadRequest, http.StatusPaymentRequired, http.StatusNotFound,
 		http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity, http.StatusTooManyRequests:
 	default:
-		return 0, 0
+		return smallerReply{}
+	}
+	usable := func(next int) smallerReply {
+		if next < minReplyTokens/4 {
+			return smallerReply{}
+		}
+		return smallerReply{next: next}
 	}
 	if m := affordRe.FindStringSubmatch(message); m != nil {
-		next = messageNumber(m[1])
-		if next < minReplyTokens/4 {
-			return 0, 0 // there is no money left, not too large a reply
-		}
-		return next, 0
+		return usable(messageNumber(m[1])) // almost nothing means there is no money left
 	}
 	if m := perMinuteRe.FindStringSubmatch(message); m != nil {
 		limit, requested := messageNumber(m[1]), messageNumber(m[2])
 		if requested <= limit {
-			return 0, 0 // used up for now; waiting helps, a smaller reply does not
+			return smallerReply{} // used up for now; waiting helps, a smaller reply does not
 		}
-		next = budget - (requested - limit)
-		if next < minReplyTokens/4 {
-			return 0, 0
-		}
-		return next, 0
+		return usable(budget - (requested - limit))
 	}
 	if status == http.StatusTooManyRequests || status == http.StatusPaymentRequired {
-		return 0, 0
+		return smallerReply{}
 	}
 	if !budgetWordRe.MatchString(message) {
 		if status == http.StatusNotFound && noRouteRe.MatchString(message) && budget/2 >= minReplyTokens {
-			return budget / 2, 0
+			return smallerReply{next: budget / 2, lasting: true}
 		}
-		return 0, 0
+		return smallerReply{}
 	}
 	if m := contextRe.FindStringSubmatch(message); m != nil {
 		if size := messageNumber(m[1]); size >= minReplyTokens {
-			contextSize = size
 			// Services count tokens more exactly than Ether can.
 			for _, n := range numberRe.FindAllString(message, -1) {
-				if v := messageNumber(n); v > input && v < contextSize && v != budget && v+budget > contextSize {
+				if v := messageNumber(n); v > input && v < size && v != budget && v+budget > size {
 					input = v
 				}
 			}
-			next = min(budget/2, contextSize-input-contextSize/50)
-			if next < 256 {
-				return 0, contextSize // the question alone is too long
-			}
-			return next, contextSize
+			next := usable(min(budget/2, size-input-size/50)) // zero: the question alone is too long
+			next.context = size
+			return next
 		}
 	}
 	if m := exclusiveRe.FindStringSubmatch(message); m != nil {
-		if n := messageNumber(m[1]) - 1; n < budget && n >= 256 {
-			return n, 0
+		if n := messageNumber(m[1]) - 1; n < budget && n >= minReplyTokens/4 {
+			return smallerReply{next: n, lasting: true}
 		}
 	}
+	next := 0
 	for _, n := range numberRe.FindAllString(message, -1) {
-		if v := messageNumber(n); v < budget && v >= 256 {
+		if v := messageNumber(n); v < budget && v >= minReplyTokens/4 {
 			next = max(next, v)
 		}
 	}
-	if next == 0 && budget/2 >= 256 {
+	if next == 0 && budget/2 >= minReplyTokens && !unknownNameRe.MatchString(message) {
 		next = budget / 2
 	}
-	return next, 0
+	return smallerReply{next: next, lasting: next > 0}
 }
 
 // estimateTokens is the usual rough count of four bytes per token.

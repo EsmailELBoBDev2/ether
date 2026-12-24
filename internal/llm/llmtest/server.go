@@ -23,6 +23,8 @@ type Model struct {
 	Steps int
 	Tool  string
 	Input func(step int) string
+	// Before is what it says before each call.
+	Before string
 	// Answer is its whole answer.
 	Answer string
 	// LargestReply refuses a larger or missing reply budget with Refusal.
@@ -182,6 +184,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				c["id"], c["type"], f["name"] = id, "function", name
 			}
 			return map[string]any{"tool_calls": []any{c}}
+		}
+		if m.Before != "" {
+			send(map[string]any{"content": m.Before}, "")
 		}
 		send(call(fmt.Sprintf("call_%d_%d", steps, len(s.Requests())), m.Tool, ""), "")
 		if len(input)/4 > left {

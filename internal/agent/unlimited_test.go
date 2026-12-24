@@ -157,6 +157,12 @@ func TestCircleGuard(t *testing.T) {
 	if pauses, end := run(changing...); end != 0 || pauses[2] != 0 || pauses[3] == 0 {
 		t.Errorf("a changing result: pauses %v, ended at %d", pauses, end)
 	}
+	for i := range 200 {
+		changing = append(changing, look{"up", "{}", fmt.Sprintf(`{"uptime":%d}`, 100+i)})
+	}
+	if pauses, end := run(changing...); end == 0 || end > 70 {
+		t.Errorf("a clock was asked %d times, ended at %d", len(pauses), end)
+	}
 	// Reading a draft again after changing it is no waiting.
 	var edits []look
 	for i := range 8 {
@@ -207,6 +213,53 @@ func TestStopDuringPause(t *testing.T) {
 		<-ended
 		if took := time.Since(began); took != 3*time.Second {
 			t.Fatalf("stopped after %s", took)
+		}
+	})
+}
+
+// Two calls in turn that always say something new are work, but after two
+// hours Ether asks whether somebody is still there. The answer goes on.
+func TestTurnAsksAfterTwoHours(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		scripts := make([][]llm.Event, 0, 200)
+		for i := range 200 {
+			scripts = append(scripts, callEv(fmt.Sprintf("c%d", i), "slow_look", fmt.Sprintf(`{"n":%d}`, i)))
+		}
+		model := &fakeModel{scripts: scripts}
+		fx := newFixture(t, model, Options{})
+		if err := fx.svc.catalogue.Register(tools.Tool{Name: "slow_look", Title: "Look", Description: "Look",
+			InputSchema: json.RawMessage(`{"type":"object","properties":{"n":{"type":"integer"}}}`),
+			ReadOnly:    true, Audience: tools.AudienceOwner, Owner: "builtin",
+			Execute: func(_ context.Context, _ tools.Principal, in map[string]any) (tools.Result, error) {
+				time.Sleep(5 * time.Minute)
+				return tools.Result{Data: in}, nil
+			}}); err != nil {
+			t.Fatal(err)
+		}
+		emit, chunks := fx.emitCollect()
+		began := time.Now()
+		thread, _, err := fx.svc.RunTurn(t.Context(), fx.p, "", "look at everything", TurnContext{}, emit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		asked := false
+		for _, c := range *chunks {
+			asked = asked || c["delta"] == stillThere
+		}
+		if took := time.Since(began); !asked || took != longestTurn || model.calls != 24 {
+			t.Fatalf("asked=%v after %s and %d rounds", asked, took, model.calls)
+		}
+		model.scripts = [][]llm.Event{{{Kind: llm.EventTextDelta, Text: "Done."}}}
+		if _, _, err := fx.svc.RunTurn(t.Context(), fx.p, thread, "yes", TurnContext{}, emit); err != nil {
+			t.Fatal(err)
+		}
+		last := model.requests[len(model.requests)-1].Messages
+		found := false
+		for _, m := range last {
+			found = found || strings.Contains(m.Content, stillThere)
+		}
+		if !found || last[len(last)-1].Content != "yes" {
+			t.Fatalf("the model does not know what it asked: %+v", last[max(0, len(last)-2):])
 		}
 	})
 }

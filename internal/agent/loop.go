@@ -199,6 +199,9 @@ func (s *Service) loop(ctx context.Context, p tools.Principal, threadID, turnID,
 		if err := ctx.Err(); err != nil {
 			return turnOutcome{err: err}
 		}
+		if time.Since(started) >= longestTurn {
+			return turnOutcome{reason: "stop", note: stillThere}
+		}
 		if err := emit(chunkStartStep()); err != nil {
 			return turnOutcome{err: err}
 		}

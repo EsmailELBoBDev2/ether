@@ -638,6 +638,60 @@ func TestConnectionWaiterLeavesWithItsContext(t *testing.T) {
 	}
 }
 
+// A new connection reads the schema first, which takes seconds on a cold disk. Whoever
+// waits for it gets one that comes back meanwhile, and the new one serves the next.
+func TestConnectionThatComesBackIsNotKeptFromAWaiter(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), poolTestGuard)
+	defer cancel()
+	pool, _ := newTestConns(3)
+	first, err := pool.take(ctx, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	quick, disk := pool.open, make(chan struct{})
+	pool.open = func(ctx context.Context) (*sqliteConn, error) {
+		select {
+		case <-disk:
+			return quick(ctx)
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	type taken struct {
+		conn *sqliteConn
+		err  error
+	}
+	next := make(chan taken, 1)
+	go func() {
+		conn, err := pool.take(ctx, false)
+		next <- taken{conn, err}
+	}()
+	reach(ctx, t, "the caller to wait for a connection", func() bool {
+		_, waiting := poolState(pool)
+		return waiting == 1
+	})
+	if err := pool.put(first, true); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-next:
+		if got.err != nil || got.conn != first {
+			t.Fatalf("the caller got %p, %v, want the one that came back", got.conn, got.err)
+		}
+	case <-ctx.Done():
+		t.Fatal("the caller waited for the disk although a connection was free")
+	}
+	close(disk)
+	reach(ctx, t, "the new connection to be ready", func() bool {
+		pool.mu.Lock()
+		defer pool.mu.Unlock()
+		return pool.live == 2 && len(pool.idle) == 1
+	})
+	if err := pool.put(first, true); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // A connection that is closed instead of kept leaves its place to a caller
 // waiting for one, which opens a new connection there.
 func TestWaiterOpensAConnectionInAClosedOnesPlace(t *testing.T) {

@@ -65,6 +65,34 @@ func TestOwnerChannelNamesSurviveRefresh(t *testing.T) {
 		return c
 	}
 
+	// Versions up to 0.4.1 stored a typed name and nothing else.
+	before := func(name string) {
+		t.Helper()
+		c, err := s.Channel(ctx, read("three.us").ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.Name = name
+		raw, err := marshalStoredChannel(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.o.DB.ExecContext(ctx, `UPDATE livetv_channels SET data=? WHERE id=?`, string(raw), c.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.o.DB.ExecContext(ctx, `UPDATE livetv_channel_epoch SET generation=generation+1 WHERE id=1`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before("Typed before")
+	refresh("")
+	if got := expect("typed before the update", "three.us", "Typed before"); got.sourceName() != "US: three FHD" {
+		t.Errorf("the source's name is %q", got.sourceName())
+	}
+	c3 := read("three.us")
+	c3.Name = c3.sourceName()
+	save(c3)
+
 	stale := read("two.us")
 	c := read("one.us")
 	id := c.ID

@@ -3602,7 +3602,7 @@ func (s *Service) prepareImportedChannels(src Source, fetched Fetched, cs []Chan
 			}
 			if fetched.cachedLineup {
 				c.Name, c.ProviderName = previous.Name, previous.ProviderName
-			} else if previous.ProviderName != "" {
+			} else if previous.ProviderName != "" || typedBeforeUpdate(previous, c) {
 				c.Name, c.ProviderName = previous.Name, c.Name
 			}
 			c.Enabled = previous.Enabled

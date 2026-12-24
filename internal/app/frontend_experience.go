@@ -394,7 +394,7 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 	}, Active: func(ctx context.Context, u *core.User) bool {
 		v, e := a.users.ActiveUser(ctx, u.ID)
 		return e == nil && v != nil
-	}, RowOffered: rowOffered, AllowRow: entryPolicy.Row, AllowEntry: entryPolicy.Entry, Layout: func(ctx context.Context, req frontend.RowRequest, rows []frontend.Row) ([]frontend.Row, error) {
+	}, RowOffered: rowOffered, ViewerRowHidden: a.selfServiceRowHidden, AllowRow: entryPolicy.Row, AllowEntry: entryPolicy.Entry, Layout: func(ctx context.Context, req frontend.RowRequest, rows []frontend.Row) ([]frontend.Row, error) {
 		sit, ok := ctx.Value(experienceSituationKey{}).(core.HomeSituation)
 		if !ok {
 			return nil, errors.New("experience: missing situation")
@@ -892,6 +892,8 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 	deps.LibraryTitles = a.libraryTitles
 	deps.Layout = a.personalize
 	deps.RowOffered = rowOffered
+	deps.ViewerLibraryLayout = a.selfServiceLibraryLayout
+	deps.ViewerLibraryLayoutActive = a.selfServiceLibraryLayoutActive
 	deps.LocalPersonal = a.newLocalPersonal(protocol)
 	if a.playback != nil {
 		pb := a.playback

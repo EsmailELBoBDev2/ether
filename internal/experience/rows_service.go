@@ -40,6 +40,9 @@ type RowServiceDeps struct {
 	PrepareRows func(context.Context, *core.User, []frontend.Row) context.Context
 	// RankedSource disables retries when the source ranks policy-filtered candidates once.
 	RankedSource bool
+	// ViewerRowHidden reports a Home row kind the viewer hid for themselves
+	// (frontend.Row.Kind). It applies to Home on every protocol. Optional.
+	ViewerRowHidden func(context.Context, *core.User, string) bool
 }
 
 // RowsService produces viewer-scoped, policy-checked rows.
@@ -182,6 +185,7 @@ func (s *RowsService) rows(ctx context.Context, req frontend.RowRequest, protoco
 		fetch = min(fetch*2, 1000)
 	}
 	out = filterOfferedRows(out, s.d.RowOffered)
+	out = s.filterViewerRows(ctx, req, out)
 	if req.Purpose == "" {
 		out, err = s.appendHomeFallback(ctx, req, out, limit)
 		if err != nil {
@@ -394,7 +398,7 @@ func (s *RowsService) appendHomeFallback(ctx context.Context, req frontend.RowRe
 	if s.d.PrepareRows != nil && s.d.Visibility.PrepareTitleScope != nil && frontend.LibraryRestricted(req.Viewer) {
 		ctx = s.d.PrepareRows(ctx, req.Viewer, fallback)
 	}
-	for _, row := range filterOfferedRows(fallback, s.d.RowOffered) {
+	for _, row := range s.filterViewerRows(ctx, req, filterOfferedRows(fallback, s.d.RowOffered)) {
 		if !s.d.AllowRow(ctx, req.Viewer, row) {
 			continue
 		}
@@ -523,6 +527,16 @@ func (s *RowsService) issueRowReceipts(ctx context.Context, req frontend.RowRequ
 		out[n].Handle = tokens[n]
 	}
 	return out, err
+}
+
+// filterViewerRows drops the Home row kinds the viewer hid for themselves.
+func (s *RowsService) filterViewerRows(ctx context.Context, req frontend.RowRequest, rows []frontend.Row) []frontend.Row {
+	if s.d.ViewerRowHidden == nil || req.Placement != frontend.PlacementHome || req.Viewer == nil {
+		return rows
+	}
+	return slices.DeleteFunc(rows, func(row frontend.Row) bool {
+		return row.Kind != "" && s.d.ViewerRowHidden(ctx, req.Viewer, row.Kind)
+	})
 }
 
 func filterOfferedRows(rows []frontend.Row, offered func(frontend.Row) bool) []frontend.Row {

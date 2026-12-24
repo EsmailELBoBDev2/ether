@@ -428,10 +428,6 @@ func validateDebridPolicy(raw []byte) error {
 	return nil
 }
 
-func hashFile(path string) (string, error) {
-	return hashFileContext(context.Background(), path)
-}
-
 func hashFileContext(ctx context.Context, path string) (string, error) {
 	f, e := os.Open(path)
 	if e != nil {

@@ -1984,6 +1984,9 @@ func (f *remoteFile) block(ctx context.Context, idx int64, mode fetchMode, runBl
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
+		// While the server refuses new requests, a request that still brings
+		// something is worth more than one of the reader's own.
+		refused := mode == fetchUrgent && f.isRateLimited()
 		f.bmu.Lock()
 		if d := f.memGetLocked(idx); d != nil {
 			f.bmu.Unlock()
@@ -2012,12 +2015,12 @@ func (f *remoteFile) block(ctx context.Context, idx int64, mode fetchMode, runBl
 				}
 			}
 		}
-		if fl != nil && fl == current && mode == fetchUrgent && fl.mode == fetchPrefetch &&
+		if fl != nil && fl == current && mode == fetchUrgent && fl.mode == fetchPrefetch && !refused &&
 			fl.stopBatch != nil && fl.behind(idx) && callerUrgent(ctx) {
 			f.retireBatchLocked(fl)
 			fl = nil
 		}
-		if fl != nil && fl == current && mode == fetchUrgent && fl.mode == fetchPrefetch && fl.stopBatch == nil && fl.behind(idx) && !fl.tailPrefetch && fl.encoderWarm == nil {
+		if fl != nil && fl == current && mode == fetchUrgent && fl.mode == fetchPrefetch && !refused && fl.stopBatch == nil && fl.behind(idx) && !fl.tailPrefetch && fl.encoderWarm == nil {
 			// // A prefetch run started earlier in the file has
 			// claimed this block but has not reached it. Waiting would
 			// fill sequentially up to the offset. Steal this block and
@@ -4971,7 +4974,7 @@ func (s *httpSource) read(ctx context.Context, p []byte, off int64, mode fetchMo
 		// Every client range registers foreground demand before speculation,
 		// including the first head range and overlapping startup ranges.
 		present, fl := f.lookup(first)
-		if foreground && (seek || sideRead) && fl != nil && fl.stopBatch != nil && fl.behind(first) {
+		if foreground && (seek || sideRead) && fl != nil && fl.stopBatch != nil && fl.behind(first) && !f.isRateLimited() {
 			f.bmu.Lock()
 			f.retireBatchLocked(fl)
 			f.bmu.Unlock()

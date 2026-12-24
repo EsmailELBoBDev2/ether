@@ -589,3 +589,53 @@ func TestReserveLanesAtRandom(t *testing.T) {
 		})
 	}
 }
+
+// The player is ahead of the reserve when the server begins to refuse. The
+// reserve still brings the film, so it is not given up for a request that
+// would only be refused as well.
+func TestReserveBehindPlayerOutlastsRefusal(t *testing.T) {
+	for _, provider := range []string{"realdebrid", "torbox"} {
+		t.Run(provider, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				svc, raw := laneRig(t, provider)
+				var refusing atomic.Bool
+				cdn := &laneCDN{rate: 60e6 / 8, pieces: map[int64]bool{}, refuse: func(int) *http.Response {
+					if !refusing.Load() {
+						return nil
+					}
+					return laneRefusal("429 for five minutes")
+				}}
+				engine := newFixtureEngine(svc, EngineOptions{Inner: &fakeInner{}, Cache: newLaneCache(t), HedgeDelay: -1, HTTPClient: &http.Client{Transport: cdn}})
+				ctx, cancel := context.WithCancel(core.WithExplicitPlay(t.Context()))
+				defer func() {
+					cancel()
+					engine.Close()
+					time.Sleep(10 * time.Second)
+				}()
+				opened, err := engine.Open(ctx, "lanes", raw)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer opened.Close()
+				src := opened.(*httpSource)
+				src.SetPlaybackRate(28e6 / 8)
+				const from, ahead = 64 << 20, 48 << 20
+				window := new(core.WarmReadWindow)
+				window.Observe(from)
+				go func() { _, _ = src.PrefetchPlaybackRange(ctx, window, from, 256<<20) }()
+				time.Sleep(2 * time.Second) // it is under way
+				refusing.Store(true)
+				// Something else on the host is refused first.
+				if _, err := src.ReadAtContext(ctx, make([]byte, 1024), 1<<30); err == nil {
+					t.Fatal("the server did not refuse")
+				}
+				buf := make([]byte, 512<<10)
+				for off := int64(from + ahead); off < from+ahead+32<<20; off += int64(len(buf)) {
+					if n, err := src.ReadAtContext(ctx, buf, off); n != len(buf) || buf[0] != laneByte(off) {
+						t.Fatalf("read %d bytes %d MB ahead of the reserve's start: %v", n, (off-from)>>20, err)
+					}
+				}
+			})
+		})
+	}
+}

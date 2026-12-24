@@ -105,6 +105,7 @@ type homeEntry struct {
 	generation  uint64
 	pluginItems bool
 	impressions []homeImpression
+	shows       homeShows // only for a viewer with limits
 	warm        frontend.RatingKey
 	section     int
 	smallHost   bool
@@ -197,6 +198,17 @@ func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string,
 	c.mu.Lock()
 	e := c.entries[key]
 	moved := e != nil && !e.hard.matches(hard, e.pluginItems)
+	if moved && !e.finishedBut(hard) && responseexpiry.Valid(e.until, s.now()) {
+		c.mu.Unlock()
+		allowed := s.stillAllowed(ctx, pr, e, hard)
+		c.mu.Lock()
+		if allowed && c.entries[key] == e {
+			again := *e
+			again.hard = hard
+			e = &again
+			c.entries[key] = e
+		}
+	}
 	valid := e != nil && (!moved || e.finishedBut(hard)) && responseexpiry.Valid(e.until, s.now())
 	if valid && len(e.checks) != 0 {
 		c.mu.Unlock()
@@ -273,6 +285,9 @@ func (s *Server) prepareHomeEntry(r *http.Request, b homeBuild, e homeEntry) (*h
 
 func (s *Server) collectHomeEntryFacts(r *http.Request, b homeBuild, e *homeEntry) {
 	e.impressions = s.impressionHubs(FromContext(r.Context()), b.mc.Hub, b.served)
+	if e.hard.titles != "" {
+		e.shows = s.homeScreenShows(b.mc, b.served)
+	}
 	e.warm, _ = firstBrowseWarmKey(b.mc.Hub)
 }
 
@@ -505,6 +520,7 @@ type homeStamp struct {
 	recommendations  uint64
 	sectionCatalogue uint64
 	kindSync         uint64
+	live             string // what is on Live TV, which is no reason to build again
 }
 
 func (s homeStamp) matches(other homeStamp, pluginItems bool) bool {
@@ -577,8 +593,10 @@ func (s *Server) homeStamps(ctx context.Context, pr *Request, rev frontend.HomeR
 	} else if !section || !rev.ScopedSectionHubs {
 		soft += "|" + strconv.FormatInt(rev.Policy, 36)
 	}
+	var onNow string
 	if live, ok := s.svc().liveTV.(frontend.LiveHomeShelves); ok && s.liveTVEnabled() {
-		soft += "|" + live.LiveHomeRevision(ctx, pr.User)
+		onNow = live.LiveHomeRevision(ctx, pr.User)
+		soft += "|" + onNow
 	}
 	hard += homeStampPart("rights", rights) + homeStampPart("titles", titles)
 	hc := s.hubContext(pr, 0)
@@ -587,7 +605,7 @@ func (s *Server) homeStamps(ctx context.Context, pr *Request, rev frontend.HomeR
 	if recommendations == 0 {
 		recommendations = s.homeRecommendationRevision(pr.User.ID)
 	}
-	stamp := homeStamp{authorization: hard, rights: rights, titles: titles, kindSync: kindSync, recommendations: recommendations}
+	stamp := homeStamp{authorization: hard, rights: rights, titles: titles, kindSync: kindSync, recommendations: recommendations, live: onNow}
 	if section && !rev.ScopedSectionHubs {
 		stamp.sectionCatalogue = catalog
 	}
@@ -790,6 +808,9 @@ func (s *Server) refreshHome(key string) {
 	r := tmpl.WithContext(buildCtx)
 	b := s.buildHomeScreen(r, build)
 	if b.err != nil || b.skipCache || b.outcome == homeFailed || pr.versionErr != nil || ctx.Err() != nil {
+		return
+	}
+	if hard.titles != "" && s.dropForbiddenNames(reqmemo.Detach(ctx), pr, b.mc, b.served) != nil {
 		return
 	}
 	entry, err := s.prepareHomeEntry(r, b, homeEntry{key: key, route: route, hard: hard, soft: soft,

@@ -841,6 +841,112 @@ func (c batchCatalog) CachedGetMany(_ context.Context, keys []core.RatingKey) (m
 	return out, nil
 }
 
+// A finished Home stays for a viewer with limits while titles change, as long as
+// they may see all it shows and names.
+func TestFinishedHomeIsCheckedForAViewerWithLimits(t *testing.T) {
+	kid := frontend.User{ID: 3, Username: "kid", MaxContentRating: "PG"}
+	film := func(id int64, rating string) core.Title {
+		return core.Title{Key: core.MovieKey(id), Type: core.TypeMovie, Title: fmt.Sprint("Film ", id), ContentRating: rating, Year: 2001, Released: time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC)}
+	}
+	franchise := core.CollectionKey(8092)
+	type shelf struct {
+		row    model.Hub
+		source core.Hub
+	}
+	card := func(id int64) model.Metadata {
+		return model.Metadata{RatingKey: core.MovieKey(id).String(), Title: fmt.Sprintf("Film %d.", id)}
+	}
+	plain := shelf{row: model.Hub{HubIdentifier: "a", Metadata: []model.Metadata{card(1), card(2)}}}
+	because := shelf{row: model.Hub{HubIdentifier: "home.because." + core.MovieKey(9).String(), Title: "Because You Watched Film 9", Metadata: []model.Metadata{card(1)}}}
+	written := shelf{row: model.Hub{HubIdentifier: "home.llm.dark-nights", Title: "Like Film 9", Metadata: []model.Metadata{card(1)}}}
+	collected := shelf{row: model.Hub{HubIdentifier: "c", Title: "Fight Collection", Metadata: []model.Metadata{card(1)}}, source: core.Hub{ID: "c", Key: franchise}}
+	live := shelf{row: model.Hub{HubIdentifier: "livetv.onnow", Context: "hub.livetv.onnow", Metadata: []model.Metadata{{RatingKey: "channel-1", Title: "News"}}}}
+	playlist := shelf{row: model.Hub{HubIdentifier: "home.playlists", Metadata: []model.Metadata{{RatingKey: core.PlaylistKey(1).String(), Type: "playlist", Title: "Mine"}}}}
+	for _, tc := range []struct {
+		name   string
+		shelf  shelf
+		change func(titles map[core.RatingKey]core.Title, cols map[core.RatingKey]core.Collection)
+		stays  bool
+	}{
+		{"a title elsewhere", plain, func(titles map[core.RatingKey]core.Title, _ map[core.RatingKey]core.Collection) { titles[core.MovieKey(7)] = film(7, "R") }, true},
+		{"a title on it", plain, func(titles map[core.RatingKey]core.Title, _ map[core.RatingKey]core.Collection) { titles[core.MovieKey(2)] = film(2, "R") }, false},
+		{"a title on it is gone", plain, func(titles map[core.RatingKey]core.Title, _ map[core.RatingKey]core.Collection) { delete(titles, core.MovieKey(2)) }, false},
+		{"beside a row named after a title", because, func(map[core.RatingKey]core.Title, map[core.RatingKey]core.Collection) {}, true},
+		{"the title a row is named after", because, func(titles map[core.RatingKey]core.Title, _ map[core.RatingKey]core.Collection) { titles[core.MovieKey(9)] = film(9, "R") }, false},
+		{"beside a name nobody can judge", written, func(map[core.RatingKey]core.Title, map[core.RatingKey]core.Collection) {}, false},
+		{"beside a collection", collected, func(map[core.RatingKey]core.Title, map[core.RatingKey]core.Collection) {}, true},
+		{"the collection has another name", collected, func(_ map[core.RatingKey]core.Title, cols map[core.RatingKey]core.Collection) {
+			c := cols[franchise]
+			c.Title = "Film 9 Collection"
+			cols[franchise] = c
+		}, false},
+		{"the collection is gone", collected, func(_ map[core.RatingKey]core.Title, cols map[core.RatingKey]core.Collection) { delete(cols, franchise) }, false},
+		{"beside Live TV", live, func(map[core.RatingKey]core.Title, map[core.RatingKey]core.Collection) {}, true},
+		{"beside their playlists", playlist, func(map[core.RatingKey]core.Title, map[core.RatingKey]core.Collection) {}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rev := experience.HomeRevision{ScopedSectionHubs: true, Viewer: "1.1.1.1.1.1.1.0"}
+			var catalog batchCatalog
+			var cols *fakeCollections
+			f := newFixture(func(d *testServerDeps) {
+				catalog = batchCatalog{d.Catalog.(*fakeCatalog), nil}
+				d.Catalog = catalog
+				cols = d.Collections.(*fakeCollections)
+				d.HomeCache = &testHomeCache{Revision: func(context.Context, *core.User) (experience.HomeRevision, error) { return rev, nil }}
+			})
+			defer f.srv.Close()
+			for _, id := range []int64{1, 2, 7, 9} {
+				catalog.titles[core.MovieKey(id)] = film(id, "G")
+			}
+			cols.cols[franchise] = core.Collection{Key: franchise, Title: "Fight Collection", Kind: "franchise", Type: core.TypeMovie, ChildCount: 1}
+			builds := 0
+			get := func() int {
+				ctx := withRequest(t.Context(), &Request{User: &kid, Format: model.JSON})
+				w := httptest.NewRecorder()
+				f.srv.serveHome(w, httptest.NewRequestWithContext(ctx, http.MethodGet, "/hubs/promoted", nil), "hubs/promoted", func(ctx context.Context, _ *http.Request) homeBuild {
+					if ctx.Value(homeRefreshKey{}) != nil {
+						return homeBuild{mc: &model.MediaContainer{}, skipCache: true} // behind the answer
+					}
+					builds++
+					row := tc.shelf.row
+					row.Size = len(row.Metadata)
+					return homeBuild{mc: &model.MediaContainer{Hub: []model.Hub{row}}, served: map[string]frontend.Hub{row.HubIdentifier: tc.shelf.source}}
+				})
+				if w.Code != http.StatusOK {
+					t.Fatalf("%d: %s", w.Code, w.Body)
+				}
+				return builds
+			}
+			if get() != 1 || get() != 1 {
+				t.Fatal("the first Home is not kept")
+			}
+			// A row named after a title they may not see is not on it at all.
+			if tc.name == "the title a row is named after" {
+				tc.change(catalog.titles, cols.cols)
+				rev.Policy++
+				ctx := withRequest(t.Context(), &Request{User: &kid, Format: model.JSON})
+				w := httptest.NewRecorder()
+				f.srv.serveHome(w, httptest.NewRequestWithContext(ctx, http.MethodGet, "/hubs/promoted?count=5", nil), "hubs/promoted", func(context.Context, *http.Request) homeBuild {
+					return homeBuild{mc: &model.MediaContainer{Hub: []model.Hub{tc.shelf.row, plain.row}}}
+				})
+				if body := w.Body.String(); strings.Contains(body, "Because") || !strings.Contains(body, "Film 2.") {
+					t.Errorf("%s", body)
+				}
+			}
+			for want := 1; want <= 3; want++ {
+				catalog.mu.Lock()
+				tc.change(catalog.titles, cols.cols)
+				catalog.mu.Unlock()
+				rev.Policy++
+				rev.MovieHubs.Visibility++
+				if got := get(); (got == 1) != tc.stays {
+					t.Fatalf("after change %d: %d builds", want, got)
+				}
+			}
+		})
+	}
+}
+
 // A title that a viewer may not see any more, since their Home was begun, is not
 // on it. The others are, and what is no title stays as it is.
 func TestHomeLeavesOutWhatBecameForbiddenMeanwhile(t *testing.T) {
@@ -883,7 +989,7 @@ func TestHomeLeavesOutWhatBecameForbiddenMeanwhile(t *testing.T) {
 			return homeBuild{mc: mc}
 		})
 		body := w.Body.String()
-		if w.Code != http.StatusOK || builds != 1 || w.Header().Get("X-Ether-Home-Partial") == "" {
+		if w.Code != http.StatusOK || builds != 1 || w.Header().Get("X-Ether-Home-Partial") != "" {
 			t.Fatalf("%s: %d after %d builds, headers %v", change, w.Code, builds, w.Header())
 		}
 		if strings.Contains(body, "Film 2.") != (change == "nothing") || !strings.Contains(body, "Film 1.") || !strings.Contains(body, "Film 3.") || !strings.Contains(body, "Mine.") ||

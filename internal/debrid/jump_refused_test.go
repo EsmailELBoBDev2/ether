@@ -94,7 +94,10 @@ func TestJumpAheadOfReserve(t *testing.T) {
 						if server != "accepts" { // the reserve has to come here first
 							limit += time.Duration(float64(behind<<20) / cdn.rate * float64(time.Second))
 						}
-						t.Logf("first bytes after %v, all after %v, %d requests", first, time.Since(began), cdn.requests)
+						cdn.mu.Lock()
+						requests := cdn.requests
+						cdn.mu.Unlock()
+						t.Logf("first bytes after %v, all after %v, %d requests", first, time.Since(began), requests)
 						if first > limit {
 							t.Errorf("the first bytes came after %v, want %v", first, limit)
 						}

@@ -234,7 +234,9 @@ func (m *searchMerger) merge(ctx context.Context, pieces searchPieces) (bool, er
 		return false, err
 	}
 	pages := ChunkRows(withChunkPace(ctx, &m.pace), searchMergePages)
+	reading := time.Now()
 	m.readAhead(ctx, pieces, pages)
+	read := time.Since(reading)
 	var before, after int64
 	var held time.Duration
 	err := m.run(ctx, pieces.table, func(tx *sql.Tx) error {
@@ -252,9 +254,9 @@ func (m *searchMerger) merge(ctx context.Context, pieces searchPieces) (bool, er
 	if err != nil || pieces.most >= searchPiecesPressing {
 		return after-before > 1, err
 	}
-	// The disk is somebody else's for as long.
+	// The disk is somebody else's for as long. On a cold one the reading takes longest.
 	select {
-	case <-time.After(held):
+	case <-time.After(read + held):
 	case <-ctx.Done():
 	}
 	return after-before > 1, ctx.Err() // the statement itself counts as one

@@ -20,7 +20,7 @@ func TestOnlineStepTakesTheTitlesOnlyWhenBlocked(t *testing.T) {
 	step := migration{component: "catalog_franchise_known"}
 	yields := func(errs ...error) (y postgresYields) {
 		for _, err := range errs {
-			y.note(err)
+			y.note(step, err)
 		}
 		return y
 	}

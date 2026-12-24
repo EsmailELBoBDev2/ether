@@ -93,7 +93,7 @@ func runPostgresMigrationChunks(ctx context.Context, conn *sql.Conn, m migration
 			// nothing it wrote stays, and the same range is tried again
 			// shortly, smaller.
 			wait := yields.rest(m) // after what this try waited for
-			yields.note(err)
+			yields.note(m, err)
 			if census := runningCensus(); census != nil {
 				census.countBackfill(fmt.Sprintf("%s/%d", m.component, m.version), CensusBackfill{ChunkYields: 1})
 			}
@@ -155,12 +155,19 @@ type postgresYields struct{ blocked, slow int }
 // postgresTitlesYields is how many times a step gives way before it takes the titles.
 const postgresTitlesYields = 3
 
-func (y *postgresYields) note(err error) {
+// postgresYieldsReported is how many tries it takes until the log tells of them.
+const postgresYieldsReported = 50
+
+func (y *postgresYields) note(m migration, err error) {
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "57014" {
 		y.slow++
 	} else {
 		y.blocked++
+	}
+	if tries := y.blocked + y.slow; tries%postgresYieldsReported == 0 {
+		storeLog().Warn("store: a step of the update gives way again and again", "component", m.component, "version", m.version,
+			"blocked", y.blocked, "slow", y.slow, "takes_titles", y.titlesFirst(m), "err", err)
 	}
 }
 

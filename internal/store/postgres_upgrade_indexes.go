@@ -307,7 +307,7 @@ func RunDeferredPostgresIndexes(ctx context.Context, primary *sql.DB, gate Migra
 				case len(indexes) == 0 && m.pgChunk == nil && postgresChunkYielded(ctx, err):
 					tally.pgBuilds.passedOver.Add(1)
 					wait = yields.rest(m)
-					yields.note(err)
+					yields.note(m, err)
 					wait, err = max(wait, yields.rest(m)), nil
 				case postgresLockConflict(err):
 					tally.pgBuilds.passedOver.Add(1)

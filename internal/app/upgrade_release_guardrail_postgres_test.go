@@ -581,17 +581,14 @@ func TestPostgresStepsAfterListeningDoNotDeadlockWithWriters(t *testing.T) {
 			}
 		})
 	}
-	keys := make([]core.RatingKey, 24)
-	for i := range keys {
-		keys[i] = core.MovieKey(int64(1 + i))
-	}
 	var opened, longestHome atomic.Int64
 	for range 2 {
 		writers.Go(func() {
 			for writing.Err() == nil {
 				began := time.Now()
 				for range 30 { // about the questions of one Home
-					if _, err := c.CachedGetMany(writing, keys); err != nil && writing.Err() == nil {
+					var n int
+					if err := db.QueryRowContext(writing, `SELECT COUNT(title) FROM catalog_titles WHERE type='movie' AND popularity>=?`, 10).Scan(&n); err != nil && writing.Err() == nil {
 						t.Errorf("read: %v", err)
 						return
 					}

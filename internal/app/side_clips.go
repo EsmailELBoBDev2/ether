@@ -12,11 +12,11 @@ import (
 // sideClipSurface adapts the side clip extras service to the frontend contract.
 type sideClipSurface struct{ clips *extras.Service }
 
-func (s sideClipSurface) OpenSideClip(ctx context.Context, videoID string) (*os.File, string, error) {
+func (s sideClipSurface) OpenSideClip(ctx context.Context, videoID string, maxHeight int) (*os.File, string, error) {
 	if s.clips == nil || !s.clips.CommandAvailable() {
 		return nil, "", frontend.ErrNotAvailable
 	}
-	cached, err := s.clips.SideClip(ctx, videoID)
+	cached, err := s.clips.SideClip(ctx, videoID, maxHeight)
 	switch {
 	case errors.Is(err, extras.ErrCachePreparing):
 		return nil, "", frontend.ErrSideClipPreparing

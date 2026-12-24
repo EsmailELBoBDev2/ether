@@ -19,16 +19,35 @@ func TestSideClipRefusesAnythingButAYouTubeID(t *testing.T) {
 	s := New(Options{})
 	defer s.Close()
 	for _, id := range []string{"", "short", "../../etc/passwd", "i0M4ARe9v0Y?x=1", "https://youtu.be/i0M4ARe9v0Y"} {
-		if _, err := s.SideClip(context.Background(), id); !errors.Is(err, ErrSideClipInvalid) {
+		if _, err := s.SideClip(context.Background(), id, 0); !errors.Is(err, ErrSideClipInvalid) {
 			t.Fatalf("SideClip(%q) error = %v, want ErrSideClipInvalid", id, err)
 		}
+	}
+}
+
+func TestSideClipRefusesAQualityOutsideTheChoices(t *testing.T) {
+	s := New(Options{Config: func() config.Extras { return SideClipConfig(config.Extras{}) }})
+	for _, height := range []int{-1, 1, 240, 2160} {
+		if _, err := s.SideClip(context.Background(), "i0M4ARe9v0Y", height); !errors.Is(err, ErrSideClipInvalid) {
+			t.Fatalf("SideClip(height %d) error = %v, want ErrSideClipInvalid", height, err)
+		}
+	}
+}
+
+func TestSideClipQualityGetsItsOwnCacheFile(t *testing.T) {
+	s := New(Options{Config: func() config.Extras { return SideClipConfig(config.Extras{}) }})
+	base := Extra{Site: "YouTube", SiteKey: "i0M4ARe9v0Y", Source: SourceCommand}
+	capped := base
+	capped.maxHeight = 480
+	if s.trailerGeneration(base) == s.trailerGeneration(capped) {
+		t.Fatal("a 480p side clip shares the default clip's cache file")
 	}
 }
 
 func TestSideClipWithoutACacheIsUnavailable(t *testing.T) {
 	s := New(Options{Config: func() config.Extras { return SideClipConfig(config.Extras{}) }})
 	defer s.Close()
-	if _, err := s.SideClip(context.Background(), "i0M4ARe9v0Y"); !errors.Is(err, ErrCacheDisabled) {
+	if _, err := s.SideClip(context.Background(), "i0M4ARe9v0Y", 0); !errors.Is(err, ErrCacheDisabled) {
 		t.Fatalf("SideClip without a cache dir error = %v, want ErrCacheDisabled", err)
 	}
 }

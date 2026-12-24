@@ -42,7 +42,7 @@ func TestTruncateLeavesNothingToWriteWhileWritersWait(t *testing.T) {
 	}
 	truncate := func(want bool) {
 		t.Helper()
-		done, blocked, err := tryReclaimWAL(ctx, conn, frameBytes, 0)
+		done, blocked, err := tryReclaimWAL(ctx, conn, frameBytes, 0, nil)
 		if err != nil || blocked || done != want || (measuredWAL(t, gate) == 0) != want {
 			t.Fatalf("truncated %v, blocked %v, %v, WAL of %d bytes; want truncated %v", done, blocked, err, measuredWAL(t, gate), want)
 		}
@@ -202,7 +202,7 @@ func TestTruncateComesWhoeverWrites(t *testing.T) {
 	}{
 		{name: "a megabyte during every copy", during: megabyte, round: 5 * time.Second, first: 2 * time.Minute, later: 30 * time.Second, least: reclaimTailWait},
 		{name: "a small save every 3 seconds, and a slow sync", during: small, round: 3 * time.Second, first: 20 * time.Second, later: 20 * time.Second},
-		{name: "a disk that can't be synced", during: megabyte, round: 5 * time.Second, unsyncable: true, first: 13 * time.Minute, later: 13 * time.Minute, least: reclaimTailEnd - 2*time.Minute},
+		{name: "a disk that can't be synced", during: megabyte, round: 5 * time.Second, unsyncable: true, first: 13 * time.Minute, later: 13 * time.Minute, least: reclaimTailEnd},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -227,7 +227,7 @@ func TestTruncateComesWhoeverWrites(t *testing.T) {
 			}
 			for hold := range 4 {
 				exec(holdRows)
-				held, most := time.Duration(0), tc.first
+				held, most, began := time.Duration(0), tc.first, time.Now()
 				if hold > 0 {
 					most = tc.later
 				}
@@ -239,7 +239,7 @@ func TestTruncateComesWhoeverWrites(t *testing.T) {
 					}
 					unpin()
 					gate.syncCopied()
-					done, _, err := tryReclaimWAL(ctx, conn, pageSize+walFrameHeaderBytes, 0)
+					done, _, err := tryReclaimWAL(ctx, conn, pageSize+walFrameHeaderBytes, 0, nil)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -253,7 +253,7 @@ func TestTruncateComesWhoeverWrites(t *testing.T) {
 					gate.walTailSince = gate.walTailSince.Add(-tc.round)
 					gate.mu.Unlock()
 				}
-				if hold == 0 && held < tc.least {
+				if hold == 0 && held+time.Since(began) < tc.least { // the real seconds count as well
 					t.Fatalf("a megabyte was written with everybody waiting after only %s", held)
 				}
 				t.Logf("hold %d: %s, wrote %d KB with everybody waiting", hold+1, held, gate.walWritten>>10)
@@ -263,6 +263,78 @@ func TestTruncateComesWhoeverWrites(t *testing.T) {
 			}
 		})
 	}
+
+	// Whoever writes in long turns, one after the other, always has the turn when the
+	// truncate asks for it.
+	t.Run("turns without a gap", func(t *testing.T) {
+		ctx := t.Context()
+		db, gate, _ := openHoldDB(t)
+		if _, err := db.ExecContext(ctx, small); err != nil {
+			t.Fatal(err)
+		}
+		conn, err := db.Conn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		if _, _, _, err := walCheckpoint(ctx, conn, "PASSIVE"); err != nil {
+			t.Fatal(err)
+		}
+		turn, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := turn.ExecContext(ctx, small); err != nil {
+			t.Fatal(err)
+		}
+		for range 3 {
+			if done, _, err := tryReclaimWAL(ctx, conn, 4096+walFrameHeaderBytes, 0, nil); done || err != nil {
+				t.Fatalf("truncated %v beside a turn, %v", done, err)
+			}
+		}
+		gate.mu.Lock()
+		if gate.walTailRefusals != 3 {
+			t.Errorf("%d of 3 attempts without the turn count as refused", gate.walTailRefusals)
+		}
+		gate.walTailSince = gate.walTailSince.Add(-reclaimTailWait)
+		gate.mu.Unlock()
+		go func() { // the turn ends once the truncate stands in the line
+			for waits := 0; waits == 0; time.Sleep(time.Millisecond) {
+				gate.mu.Lock()
+				waits = gate.foreground.Len()
+				gate.mu.Unlock()
+			}
+			_ = turn.Commit()
+		}()
+		if done, _, err := tryReclaimWAL(ctx, conn, 4096+walFrameHeaderBytes, 0, ctx); !done || err != nil {
+			t.Fatalf("not truncated after the turn it waited for: %v", err)
+		}
+
+		// A place in the line is given up when the hold ends, and only the reclaimer
+		// takes one.
+		if turn, err = db.BeginTx(ctx, nil); err != nil {
+			t.Fatal(err)
+		}
+		defer turn.Rollback()
+		gate.mu.Lock()
+		gate.walTailRefusals, gate.walTailSince, gate.walTailLast = 1, time.Now().Add(-reclaimTailWait), time.Now()
+		gate.mu.Unlock()
+		if done, _, err := tryReclaimWAL(ctx, conn, 4096+walFrameHeaderBytes, 0, nil); done || err != nil {
+			t.Fatalf("the checkpointer: truncated %v, %v", done, err)
+		}
+		held, over := context.WithCancel(ctx)
+		go func() {
+			for waits := 0; waits == 0; time.Sleep(time.Millisecond) {
+				gate.mu.Lock()
+				waits = gate.foreground.Len()
+				gate.mu.Unlock()
+			}
+			over()
+		}()
+		if done, _, err := tryReclaimWAL(ctx, conn, 4096+walFrameHeaderBytes, 0, held); done || err != nil || gate.foreground.Len() != 0 {
+			t.Fatalf("after the hold ended: truncated %v, %v, %d in the line", done, err, gate.foreground.Len())
+		}
+	})
 
 	// A bulk writer that doesn't wait for the hold, half a gigabyte during one copy: that
 	// is not taken along, with everybody waiting for minutes.

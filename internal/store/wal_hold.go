@@ -597,6 +597,15 @@ func (g *writeGate) reclaimOnce(ctx context.Context, hold *walHold) error {
 		return err
 	}
 	frameBytes := pageSize + walFrameHeaderBytes
+	held, over := context.WithCancel(ctx) // ends with the hold
+	defer over()
+	go func() {
+		select {
+		case <-hold.done:
+			over()
+		case <-held.Done():
+		}
+	}()
 	// A large copy lets commits in, which the next one copies, and that one is short.
 	// They follow each other at once: a quiet moment may be over soon.
 	for round := 1; ; round++ {
@@ -607,7 +616,7 @@ func (g *writeGate) reclaimOnce(ctx context.Context, hold *walHold) error {
 		if busy == 0 && frames <= 0 {
 			// The WAL has no active frames, and the file still has the space of an
 			// earlier use. Cut it, or it is over the budget again at the next look.
-			_, _, err := tryReclaimWAL(ctx, conn, frameBytes, 0)
+			_, _, err := tryReclaimWAL(ctx, conn, frameBytes, 0, nil)
 			g.endHold(hold)
 			return err
 		}
@@ -621,7 +630,11 @@ func (g *writeGate) reclaimOnce(ctx context.Context, hold *walHold) error {
 		}
 		synced := g.syncCopied()
 		// The fence's release measures the truncated WAL and ends the hold.
-		done, blocked, err := tryReclaimWAL(ctx, conn, frameBytes, wait)
+		var line context.Context
+		if copied == frames {
+			line = held
+		}
+		done, blocked, err := tryReclaimWAL(ctx, conn, frameBytes, wait, line)
 		if blocked {
 			if copied == frames {
 				g.readerRefused()

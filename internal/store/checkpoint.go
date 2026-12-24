@@ -389,7 +389,7 @@ func checkpointLargeWAL(ctx context.Context, db *sql.DB) (walProgress, error) {
 	// or none, are in use.
 	if state.pending == 0 {
 		connGate(conn).syncCopied()
-		done, _, err := tryReclaimWAL(ctx, conn, state.frameBytes, 0)
+		done, _, err := tryReclaimWAL(ctx, conn, state.frameBytes, 0, nil)
 		if done || err != nil {
 			return walProgress{}, err
 		}
@@ -509,8 +509,11 @@ func (g *writeGate) readerWait(readers bool) time.Duration {
 
 // The fence prevents an in-process writer from appending frames between the
 // NOOP check and TRUNCATE. A reader or external writer wins
-// immediately because SQLite's busy handler is off during the attempt.
-func tryReclaimWAL(ctx context.Context, conn *sql.Conn, frameBytes int64, wait time.Duration) (truncated, blocked bool, err error) {
+// immediately because SQLite's busy handler is off during the attempt, unless wait
+// says for how long it may be on. line, if any, is the context in which the attempt may
+// stand in the line for the turn: the reclaimer's, whose copy has come to the end, so
+// that there is one place in it at most, given up when the hold ends.
+func tryReclaimWAL(ctx context.Context, conn *sql.Conn, frameBytes int64, wait time.Duration, line context.Context) (truncated, blocked bool, err error) {
 	gate := connGate(conn)
 	if gate == nil {
 		return false, false, nil
@@ -524,7 +527,24 @@ func tryReclaimWAL(ctx context.Context, conn *sql.Conn, frameBytes int64, wait t
 		}
 	}()
 	if !gate.tryAcquire() {
-		return false, false, nil
+		// Somebody has the turn. Where one long turn follows the other, that is so every
+		// time: it counts as refused, and after reclaimTailWait the truncate stands in the
+		// line, among those who save. What it finds then is judged as always.
+		gate.mu.Lock()
+		refused := gate.refusedLocked(time.Now())
+		gate.mu.Unlock()
+		if line == nil || refused < reclaimTailWait {
+			return false, false, nil
+		}
+		if err := gate.acquire(line); err != nil {
+			if line.Err() != nil || IsDatabaseWriteContention(err) {
+				err = nil // the hold is over, or the turn before is a very long one
+			}
+			return false, false, err
+		}
+		gate.mu.Lock()
+		gate.holder = "wal truncate"
+		gate.mu.Unlock()
 	}
 	// This release measures the WAL for held chunk turns (wal_hold.go) but
 	// is not an event for the reclaimer, whose own truncate this may be: a

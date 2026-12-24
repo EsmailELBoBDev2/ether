@@ -3183,13 +3183,15 @@ func (m *Manager) releaseBlocked(ctx context.Context, id string) bool {
 	return false
 }
 
+// hasActivePlaybackLocked reports whether anybody is watching or about to. A
+// download can run for hours and nobody watches it.
 func (m *Manager) hasActivePlaybackLocked() bool {
 	if m.pendingN > 0 {
 		return true
 	}
 	for _, s := range m.sessions {
 		s.mu.Lock()
-		active := s.stopAt.IsZero() && s.viewerState != "paused"
+		active := s.stopAt.IsZero() && s.viewerState != "paused" && !s.caps.Download
 		s.mu.Unlock()
 		if active {
 			return true
@@ -3199,7 +3201,7 @@ func (m *Manager) hasActivePlaybackLocked() bool {
 }
 
 // userPlaybackActiveLocked reports a playback of userID that is starting
-// or playing (not paused or stopped).
+// or playing (not paused or stopped, and not a download).
 func (m *Manager) userPlaybackActiveLocked(userID int64) bool {
 	if m.pending[userID] > 0 {
 		return true
@@ -3209,7 +3211,7 @@ func (m *Manager) userPlaybackActiveLocked(userID int64) bool {
 			continue
 		}
 		s.mu.Lock()
-		active := s.stopAt.IsZero() && s.viewerState != "paused"
+		active := s.stopAt.IsZero() && s.viewerState != "paused" && !s.caps.Download
 		s.mu.Unlock()
 		if active {
 			return true

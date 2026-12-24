@@ -177,7 +177,7 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 			busyAt = time.Now()
 			busyValue = false
 			check := func() bool {
-				if a.playback != nil && len(a.playback.Sessions()) > 0 {
+				if a.somebodyWatches() {
 					return true
 				}
 				if a.livetv != nil {

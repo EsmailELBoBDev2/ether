@@ -100,6 +100,7 @@ type Service struct {
 	maintainWake          chan struct{}
 	breakWake             chan struct{}
 	personalWake          chan struct{}
+	lengthsWake           chan struct{}
 	showcasePendingTotals map[string][2]int
 	lastClientActivity    time.Time            // guarded by mu
 	sourceUsed            map[string]time.Time // guarded by mu
@@ -140,6 +141,7 @@ type Service struct {
 	healthMu              sync.RWMutex
 	began                 time.Time         // of the process, by the service's clock
 	goneChannels          map[string]string // channel ID to inputsSignature
+	lengths               lengthsCache
 	healthRev             atomic.Uint64
 	nextHealthExpiry      atomic.Int64 // earliest future UnixNano cooldown/failure expiry, 0 if none
 	sourceMu              sync.Mutex
@@ -270,6 +272,7 @@ func New(o Options) (*Service, error) {
 	s.maintainWake = make(chan struct{}, 1)
 	s.breakWake = make(chan struct{}, 1)
 	s.personalWake = make(chan struct{}, 1)
+	s.lengthsWake = make(chan struct{}, 1)
 	s.broadcasts.onAcquire = s.wakeMaintenance
 	s.broadcasts.reclaimViewers = s.reclaimAbandonedBroadcastViewers
 	s.virtualGuide.wake = make(chan struct{}, 1)
@@ -445,7 +448,8 @@ func (s *Service) ReconcileEnabled() {
 		s.wg.Add(1)
 		go s.showcaseLoop()
 	}
-	s.wg.Add(3)
+	s.wg.Add(4)
+	go s.lengthsLoop()
 	go s.vodLoop()
 	go s.maintain()
 	go s.refreshLoop()
@@ -1383,6 +1387,7 @@ func (s *Service) saveChannel(ctx context.Context, c Channel, revision *string) 
 		s.wakeSourceRefresh()
 		s.wakeBreakLoop()
 		s.wakePersonalLoop()
+		s.wakeLengths()
 		s.bumpLineup()
 	}
 	return c, err
@@ -1408,6 +1413,9 @@ func (s *Service) DeleteChannel(ctx context.Context, id string) error {
 	}
 	var invalidated []string
 	if _, err = tx.ExecContext(ctx, `DELETE FROM livetv_channels WHERE id=?`, id); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `DELETE FROM livetv_title_lengths WHERE channel_id=? AND channel_id<>''`, id); err != nil {
 		return err
 	}
 	mergedChanged, inv, err := s.reconcileInputMergesTx(ctx, tx)

@@ -164,3 +164,91 @@ func BenchmarkScheduleWithLengths(b *testing.B) {
 	run("300 changes", newTitleLengths(rows, nil, ""))
 	run("300 changes, placed", newTitleLengths(rows, []loopPlace{{now.Add(-time.Hour).UnixMilli(), 17, loopOrder(c.Items)}}, ""))
 }
+
+// A whole day of every kind of channel, with everything that takes air time. The
+// real length of each title is learned as it starts. There is no hole and no
+// overlap, what has begun stays as it was, and only the owner's grid and fixed
+// times leave a gap, which commercials fill.
+func TestADayOfEverythingOnAir(t *testing.T) {
+	anchor := time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC)
+	reel := &ReelSnapshot{ID: "ads", Anchor: anchor, Order: "sequence", Clips: []ReelClip{{ID: "a", Name: "A", Duration: 12 * time.Second}, {ID: "b", Name: "B", Duration: 20 * time.Second}, {ID: "c", Name: "C", Duration: 28 * time.Second}}}
+	between := &ChannelLook{LookID: "look", Breaks: "between", BreakContent: "reel", ReelID: "ads", BreakSeconds: 60, Placement: "insert"}
+	filling := &ChannelLook{LookID: "look", Breaks: "between", BreakContent: "reel", ReelID: "ads", BreakSeconds: 60}
+	inside, _ := EraBreakPattern("1990s")
+	inside.Inside, inside.NoRepeatMinutes = true, 0
+	weather := &ChannelLook{LookID: "look", Breaks: "between", BreakContent: "segments", SegmentIDs: []string{"plugin:test/weather"}, Placement: "insert"}
+	blocks := []Block{{ID: "news", Start: 18 * 60, End: 19*60 + 30, Items: episodes(3, 45*time.Minute)}}
+	pins := []PinnedSlot{{ID: "film", Start: 21 * 60, End: 23 * 60, Items: []Item{{Key: core.MovieKey(9), Title: "Film", DurationMS: (120 * time.Minute).Milliseconds()}}}}
+	clock := []ClockSlot{{SegmentID: "plugin:test/clock", Minute: 0, EveryMinutes: 60, Until: 1440}}
+	for name, tc := range map[string]struct {
+		c    Channel
+		gaps bool // the owner's fixed times leave some
+	}{
+		"plain":                   {c: Channel{}},
+		"commercials":             {c: Channel{Look: between}},
+		"commercials in episodes": {c: Channel{Look: &ChannelLook{LookID: "look", Breaks: "between", BreakContent: "reel", ReelID: "ads", Placement: "insert", BreakPlacement: "even", BreakPattern: &inside}}},
+		"grid with commercials":   {c: Channel{Align: "half", Fit: "pad", Look: filling}, gaps: true},
+		"grid":                    {c: Channel{Align: "half", Fit: "pad"}, gaps: true},
+		"blocks and pins":         {c: Channel{Blocks: blocks, Pins: pins}, gaps: true},
+		"weather":                 {c: Channel{Look: weather}},
+		"everything":              {c: Channel{Align: "half", Fit: "pad", Blocks: blocks, Pins: pins, Clock: clock, Look: filling}, gaps: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := tc.c
+			c.ID, c.Kind, c.Mode, c.Epoch, c.Items = "c", "virtual", "order", anchor, episodes(9, 30*time.Minute)
+			if name == "plain" {
+				c.Mode = ""
+			}
+			c.clipDuration, c.reel = testGraphics{}.Duration, reel
+			day, end := anchor.Add(72*time.Hour), anchor.Add(96*time.Hour)
+			real := func(key core.RatingKey) int64 { return int64(22*60+7*int(key-core.MovieKey(0))) * 1000 }
+			rows := map[core.RatingKey][]titleLength{}
+			var aired []string
+			var plan []Programme
+			for at := day; at.Before(end); {
+				plan = Schedule(c, day, end)
+				noHoles(t, plan, day, end)
+				for i, was := range aired {
+					if got := airingsOf(plan[i : i+1])[0]; got != was {
+						t.Fatalf("aired %s, the plan says %s now", was, got)
+					}
+				}
+				p := plan[len(aired)]
+				if _, known := rows[p.Item.Key]; p.Item.Key != 0 && !known {
+					rows[p.Item.Key] = []titleLength{{p.Start.Add(-p.sourceOffset).UnixMilli(), real(p.Item.Key)}}
+					c.lengths = lengthsFrom(rows)
+					p = Schedule(c, day, end)[len(aired)]
+				}
+				aired = append(aired, airingsOf([]Programme{p})[0])
+				at = p.End
+			}
+			plan = Schedule(c, day, end)
+			var gap, clips time.Duration
+			for _, p := range plan {
+				length := p.End.Sub(p.Start)
+				if p.Item.Slate == offAirSlate {
+					gap += length
+				}
+				if p.Item.ReelClipID != "" {
+					clips += length
+					if length.Milliseconds() != p.Item.DurationMS {
+						t.Fatalf("a commercial was cut at %v", p.Start)
+					}
+				}
+				if p.Item.Key != 0 && p.sourceOffset+length > time.Duration(real(p.Item.Key))*time.Millisecond {
+					t.Fatalf("%s runs until %v of its file at %v", p.Item.Title, p.sourceOffset+length, p.End)
+				}
+			}
+			if !tc.gaps && gap > 0 {
+				t.Errorf("%v of gaps in a day", gap)
+			}
+			if c.Look != nil && c.Look.BreakContent == "reel" && clips == 0 {
+				t.Error("no commercial was on")
+			}
+			if name == "grid with commercials" && gap > 40*time.Minute {
+				t.Errorf("%v of the gaps have no commercials, %v have", gap, clips)
+			}
+			t.Logf("%d programmes, %v of commercials, %v of gaps", len(plan), clips, gap)
+		})
+	}
+}

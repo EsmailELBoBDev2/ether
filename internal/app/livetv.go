@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/admin"
+	"github.com/braedonsaunders/ether/internal/cluster"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
@@ -107,6 +108,9 @@ func (a *App) buildLiveTV() error {
 		TimeshiftBudgetBytes: func() int64 { return a.cfg.Read().EffectiveCache().BudgetBytes },
 		TimeshiftDir:         a.cfg.Read().Transcode.TempDir,
 		DVR:                  a.liveTVDVRSettings,
+		FileLengths:          a.titleFileLengths,
+		MeasureFile:          a.measureTitleFile,
+		LengthsReady:         a.nodesShareVersion,
 	})
 	if err != nil {
 		return err
@@ -250,4 +254,34 @@ func (a *App) liveTitlesRestricted(u *core.User) bool {
 		return true
 	}
 	return a.catalog != nil && a.catalog.StrictViewer(u)
+}
+
+// titleFileLengths is how long the owner's files of these titles run.
+func (a *App) titleFileLengths(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey][]time.Duration, []core.RatingKey, error) {
+	files := a.localMediaService()
+	if files == nil {
+		return nil, nil, nil
+	}
+	return files.TitleLengths(ctx, keys)
+}
+
+func (a *App) measureTitleFile(ctx context.Context, key core.RatingKey) ([]time.Duration, error) {
+	runner := a.localRunner()
+	if runner == nil {
+		return nil, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute) // a folder in the cloud is slow
+	defer cancel()
+	return runner.MeasureTitle(ctx, key)
+}
+
+// nodesShareVersion reports that every running node of a cluster has this release.
+func (a *App) nodesShareVersion() bool {
+	if !a.clustered() {
+		return true
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	nodes, err := a.cluster.Nodes(ctx)
+	return err == nil && !slices.ContainsFunc(nodes, func(n cluster.Node) bool { return n.Version != a.opts.Version })
 }

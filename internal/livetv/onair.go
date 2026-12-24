@@ -378,6 +378,9 @@ func Logline(summary string) string {
 	return summary
 }
 func (s *Service) graphicsChannel(c Channel) Channel {
+	if c.lengths == nil && c.Kind == "virtual" {
+		c.lengths = s.knownChannelLengths(c.ID)
+	}
 
 	if s.o.Graphics != nil {
 		c.clipDuration = s.o.Graphics.Duration

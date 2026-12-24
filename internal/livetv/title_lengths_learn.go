@@ -1,0 +1,356 @@
+package livetv
+
+import (
+	"context"
+	"maps"
+	"slices"
+	"time"
+
+	"github.com/braedonsaunders/ether/internal/core"
+)
+
+const (
+	// lengthTolerance is what two lengths of one title may differ by. Copies of a
+	// title do, and a plan isn't changed for it.
+	lengthTolerance = 15 * time.Second
+	copyTolerance   = 2 * time.Minute
+	// lengthsEvery is how often the lengths of new files are looked for.
+	lengthsEvery = time.Hour
+	// lengthsAhead is how far away a later change of a plan has to be: apps keep
+	// the guide they fetched.
+	lengthsAhead = 12 * time.Hour
+	// nextOpens is the time the next programme gets to open when a title ends
+	// before anybody knew that it would.
+	nextOpens = 6 * time.Second
+)
+
+// plausibleLength reports a length that one copy of a title is enough for. The
+// lists have a film's length nearly exactly, and for an episode often the place it
+// had in a television schedule. Outside of that the copy can be cut off.
+func plausibleLength(item Item, length time.Duration) bool {
+	listed := time.Duration(item.DurationMS) * time.Millisecond
+	if item.Key.Kind() == core.KindMovie {
+		return length >= listed*9/10 && length <= listed*11/10
+	}
+	return length >= listed*2/3 && length <= listed*3/2
+}
+
+func sameLength(a, b, tolerance time.Duration) bool { return (a - b).Abs() < tolerance }
+
+// lengthOf is the length that the copies of a title say it has: that of the
+// longest plausible one, or one that two of them agree on.
+func lengthOf(item Item, copies []time.Duration) (time.Duration, bool) {
+	slices.Sort(copies)
+	for _, length := range slices.Backward(copies) {
+		if plausibleLength(item, length) {
+			return length, true
+		}
+	}
+	for i := len(copies) - 1; i > 0; i-- {
+		if copies[i] > 0 && sameLength(copies[i], copies[i-1], lengthTolerance) {
+			return copies[i], true
+		}
+	}
+	return 0, false
+}
+
+// titles are all titles a channel can air, with the length its lists give them.
+func (c Channel) titles() map[core.RatingKey]Item {
+	out := map[core.RatingKey]Item{}
+	add := func(lists ...[]Item) {
+		for _, items := range lists {
+			for _, item := range items {
+				if item.Key != 0 && item.Slate == "" && item.DurationMS > 0 {
+					out[item.Key] = item
+				}
+			}
+		}
+	}
+	sources := func(list []ProgramSource) {
+		for _, source := range list {
+			add(source.Items)
+		}
+	}
+	add(c.Items, c.Filler, c.Fallback)
+	sources(c.Sources)
+	for _, b := range c.Blocks {
+		add(b.Items, b.Filler)
+		sources(b.Sources)
+	}
+	for _, p := range c.Pins {
+		add(p.Items)
+		sources(p.Sources)
+	}
+	return out
+}
+
+// lengthsLoop gives the channels the real lengths of their titles.
+func (s *Service) lengthsLoop() {
+	defer s.wg.Done()
+	timer := s.newTimer(lengthsEvery)
+	defer timer.Stop()
+	if s.o.Settled != nil {
+		select {
+		case <-s.o.Settled:
+		case <-s.serviceContext().Done():
+			return
+		}
+	}
+	for {
+		if err := s.collectLengths(s.serviceContext()); err != nil && s.serviceContext().Err() == nil {
+			s.o.Logger.Debug("title lengths not collected", "error", err)
+		}
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+		timer.Reset(lengthsEvery)
+		select {
+		case <-s.serviceContext().Done():
+			return
+		case <-timer.C:
+		case <-s.lengthsWake:
+		}
+	}
+}
+
+func (s *Service) wakeLengths() {
+	select {
+	case s.lengthsWake <- struct{}{}:
+	default:
+	}
+}
+
+// lengthsReady reports that every node of a cluster lays out a channel's plan
+// with lengths that count from a moment on.
+func (s *Service) lengthsReady() bool { return s.o.LengthsReady == nil || s.o.LengthsReady() }
+
+// collectLengths takes the lengths of the owner's files, which cost no look at
+// them, and then measures the ones that are missing, one at a time.
+func (s *Service) collectLengths(ctx context.Context) error {
+	if !s.WorkAllowed() || !s.lengthsReady() {
+		return nil
+	}
+	channels, err := s.lengthChannels(ctx)
+	if err != nil || len(channels) == 0 {
+		return err
+	}
+	wanted := map[core.RatingKey]Item{}
+	for _, c := range channels {
+		maps.Copy(wanted, c.titles())
+	}
+	known, err := s.titleFacts(ctx)
+	if err != nil {
+		return err
+	}
+	if s.o.FileLengths != nil {
+		found, unmeasured, err := s.o.FileLengths(ctx, slices.Sorted(maps.Keys(wanted)))
+		if err != nil {
+			return err
+		}
+		if err := s.keepFileLengths(ctx, wanted, known, found); err != nil {
+			return err
+		}
+		if err := s.giveLengths(ctx, channels, known); err != nil {
+			return err
+		}
+		for _, key := range unmeasured {
+			copies, err := s.o.MeasureFile(ctx, key)
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if err != nil {
+				s.o.Logger.Debug("a file for a channel could not be measured", "key", key, "error", err)
+				continue
+			}
+			if err := s.keepFileLengths(ctx, wanted, known, map[core.RatingKey][]time.Duration{key: copies}); err != nil {
+				return err
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(250 * time.Millisecond):
+			}
+		}
+	}
+	return s.giveLengths(ctx, channels, known)
+}
+
+func (s *Service) lengthChannels(ctx context.Context) ([]Channel, error) {
+	all, err := s.allChannels(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(all, func(c Channel) bool { return c.Kind != "virtual" || !c.Enabled || c.Personal != nil }), nil
+}
+
+// giveLengths brings what is known about the titles of each channel into its
+// plan. The first time that counts from the next programme on. Later it counts
+// from a night on, together with everything else that is learned until then.
+func (s *Service) giveLengths(ctx context.Context, channels []Channel, known map[core.RatingKey]titleFact) error {
+	stored, err := readChannelLengths(ctx, s.o.DB, "")
+	if err != nil {
+		return err
+	}
+	now, changed := s.o.Now(), false
+	for _, c := range channels {
+		lengths, change := stored[c.ID], map[core.RatingKey]time.Duration{}
+		for key, item := range c.titles() {
+			fact, ok := known[key]
+			if !ok || fact.length <= 0 {
+				continue // one copy said something, and no other has yet
+			}
+			counts := time.Duration(lengths.at(item, now.AddDate(100, 0, 0)).DurationMS) * time.Millisecond
+			if !sameLength(fact.length, counts, lengthTolerance) {
+				change[key] = fact.length
+			}
+		}
+		if len(change) == 0 {
+			continue
+		}
+		if _, err := s.setLengths(ctx, c.ID, lengths.nextGiven(now, zoneOf(c.Timezone)), change); err != nil {
+			return err
+		}
+		changed = true
+	}
+	if changed {
+		s.planChanged()
+	}
+	return nil
+}
+
+// nextGiven is when lengths that were learned count: at once on a channel that
+// has none yet, and else with the change that is planned, or in a night far
+// enough ahead.
+func (l *titleLengths) nextGiven(now time.Time, zone *time.Location) time.Time {
+	if l == nil {
+		return now
+	}
+	if last := time.UnixMilli(l.changes[len(l.changes)-1]); last.After(now.Add(lengthsAhead)) {
+		return last
+	}
+	night := dayStart(now.Add(lengthsAhead), zone).Add(4 * time.Hour)
+	if night.Before(now.Add(lengthsAhead)) {
+		night = dayStart(night.Add(30*time.Hour), zone).Add(4 * time.Hour)
+	}
+	return night
+}
+
+// planChanged tells everybody who shows or records a channel's guide.
+func (s *Service) planChanged() {
+	s.RequestGuideRefresh()
+	if s.recorder != nil {
+		s.recorder.Replan()
+	}
+	s.bumpLineup()
+}
+
+// programmeOpened takes the length of a title that opened for a channel. It
+// changes the plan behind it: before the start in both directions, and on air
+// only for a file that runs on, because apps know the end by then.
+func (s *Service) programmeOpened(c Channel, airing Programme, length time.Duration, release string) {
+	listed := time.Duration(airing.Item.DurationMS) * time.Millisecond
+	if airing.Item.Key == 0 || length <= 0 || sameLength(length, listed, lengthTolerance) {
+		return
+	}
+	s.changePlan(func(ctx context.Context) error {
+		real, err := s.learnLength(ctx, airing.Item, length, release)
+		if err != nil {
+			return err
+		}
+		if !real {
+			if length < listed || length > 2*listed {
+				return nil // it can be cut off, or be something else
+			}
+			return s.moveAfter(ctx, c, airing, length, true) // it is shown whole
+		}
+		if (airing.sourceOffset > 0 || !airing.Start.After(s.o.Now())) && length < listed {
+			return nil // it ends early, and then the next one starts
+		}
+		return s.moveAfter(ctx, c, airing, length, false)
+	})
+}
+
+// programmeEnds lets the next programme start where a title that is on air is over,
+// before its time.
+func (s *Service) programmeEnds(c Channel, airing Programme, end time.Time) {
+	if airing.Item.Key == 0 || !airing.End.After(end.Add(lengthTolerance)) {
+		return
+	}
+	s.changePlan(func(ctx context.Context) error {
+		length := airing.sourceOffset + end.Sub(airing.Start)
+		facts, err := s.titleFacts(ctx)
+		if err != nil {
+			return err
+		}
+		// Only a length that is known to be the title's counts the next time, too.
+		return s.moveAfter(ctx, c, airing, length, !sameLength(facts[airing.Item.Key].length, length, lengthTolerance))
+	})
+}
+
+// moveAfter gives a title that is on air or about to start its real length, so
+// that what follows moves.
+func (s *Service) moveAfter(ctx context.Context, c Channel, airing Programme, length time.Duration, once bool) error {
+	if c.Personal != nil {
+		if c.personalViewer == nil {
+			return nil
+		}
+		return s.movePersonal(ctx, c, airing, length)
+	}
+	id, start := c.ID, airing.Start
+	if airing.sourceOffset > 0 {
+		// Breaks and fixed segments divide it. Its length counts from where its
+		// first part began, or would have.
+		c, err := s.Channel(ctx, id)
+		if err != nil {
+			return err
+		}
+		reached := time.Duration(-1)
+		for _, p := range Schedule(s.graphicsChannel(c), start.Add(-12*time.Hour), airing.End) {
+			if p.Item.Key == 0 || p.Start.After(airing.Start) {
+				continue
+			}
+			if reached < 0 || p.Item.Key != airing.Item.Key || p.sourceOffset <= reached {
+				start = p.Start.Add(-p.sourceOffset)
+			}
+			reached = p.sourceOffset
+		}
+	}
+	if _, err := s.storeLengths(ctx, id, start, map[core.RatingKey]time.Duration{airing.Item.Key: length}, once); err != nil {
+		return err
+	}
+	s.o.Logger.Info("a channel's plan follows a title's real length", "channel", id, "programme", airing.ID, "length", length.Round(time.Second))
+	s.planChanged()
+	return nil
+}
+
+// changePlan runs a change of a plan that nobody on air may wait for.
+func (s *Service) changePlan(work func(context.Context) error) {
+	lifetime := s.serviceContext()
+	if lifetime == nil || lifetime.Err() != nil {
+		return
+	}
+	s.wg.Add(1) // broadcasts call this, and they end before the service waits
+	go func() {
+		defer s.wg.Done()
+		ctx, cancel := context.WithTimeout(lifetime, 30*time.Second)
+		defer cancel()
+		if !s.lengthsReady() {
+			return
+		}
+		if err := work(ctx); err != nil && ctx.Err() == nil {
+			s.o.Logger.Warn("a channel's plan could not be changed", "error", err)
+		}
+	}()
+}
+
+// forViewer names the viewer whose plan a personal channel follows.
+func (s *Service) forViewer(c Channel, u *core.User) Channel {
+	if c.Personal != nil && c.personalViewer == nil {
+		viewer := *u
+		c.personalViewer = &viewer
+	}
+	return c
+}

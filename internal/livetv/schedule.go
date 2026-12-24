@@ -65,26 +65,37 @@ func emitCycle(out *[]Programme, c Channel, items []Item, seg segment, anchor, e
 	if seg.endless {
 		cursor, next = c.lengths.loopStart(ordered, anchor, from)
 	}
-	for cursor.Before(until) && cursor.Before(end) && len(*out) < 20000 {
+	walkLoop(c.lengths, ordered, cursor, next, from, func(item Item, start time.Time, _ int) (time.Time, bool) {
+		if !start.Before(end) || !start.Before(until) || len(*out) >= 20000 {
+			return start, false
+		}
+		finish := minTime(start.Add(time.Duration(item.DurationMS)*time.Millisecond), end)
+		appendProgramme(out, c, item, start, finish, from, until)
+		return finish, true
+	})
+}
+
+// walkLoop goes through a list over and over from a place in it. It calls each for
+// the titles from a little before a moment on, with the length they have at that
+// start, until each says that it was the last.
+func walkLoop(lengths *titleLengths, ordered []Item, cursor time.Time, next int, from time.Time, each func(item Item, start time.Time, index int) (end time.Time, more bool)) {
+	for {
 		// While no length changes, whole cycles are skipped in one step.
-		change := c.lengths.nextChange(cursor)
+		change := lengths.nextChange(cursor)
 		if limit := minTime(from, change); limit.After(cursor.Add(6 * time.Hour)) {
 			var cycle time.Duration
 			for _, item := range ordered {
-				cycle += time.Duration(c.lengths.at(item, cursor).DurationMS) * time.Millisecond
+				cycle += time.Duration(lengths.at(item, cursor).DurationMS) * time.Millisecond
 			}
 			cursor = cursor.Add(limit.Sub(cursor) / cycle * cycle)
 		}
 		for range ordered {
-			item := c.lengths.at(ordered[next], cursor)
-			finish := cursor.Add(time.Duration(item.DurationMS) * time.Millisecond)
-			if finish.After(end) {
-				finish = end
+			end, more := each(lengths.at(ordered[next], cursor), cursor, next)
+			if !more {
+				return
 			}
-			appendProgramme(out, c, item, cursor, finish, from, until)
-			cursor = finish
-			next = (next + 1) % len(ordered)
-			if !cursor.Before(end) || !cursor.Before(until) || !cursor.Before(change) {
+			cursor, next = end, (next+1)%len(ordered)
+			if !cursor.Before(change) {
 				break
 			}
 		}

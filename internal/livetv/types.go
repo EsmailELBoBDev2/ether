@@ -525,8 +525,15 @@ type Options struct {
 	BreakAnalyzer *markers.BreakAnalyzer
 	GuideAI       GuideAIClient
 	Reels         func(context.Context, string) (ReelSnapshot, error)
-	InputUser     func(context.Context) (*core.User, error)
-	StyleScreens  func(string) *config.LiveTVScreens
+	// FileLengths returns how long the owner's files of these titles run, without
+	// opening one, and the titles whose files were never measured. MeasureFile
+	// reads the headers of one of those.
+	FileLengths func(context.Context, []core.RatingKey) (lengths map[core.RatingKey][]time.Duration, unmeasured []core.RatingKey, err error)
+	MeasureFile func(context.Context, core.RatingKey) ([]time.Duration, error)
+	// LengthsReady reports that all nodes of a cluster can lay out a plan with them.
+	LengthsReady func() bool
+	InputUser    func(context.Context) (*core.User, error)
+	StyleScreens func(string) *config.LiveTVScreens
 	// AudioTrack applies a user's stream preferences to a programme and
 	// returns the chosen position in info.Streams, or -1 for no preference.
 	// original is the title's original language.

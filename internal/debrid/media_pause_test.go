@@ -333,6 +333,7 @@ func TestStoredFilmPlaysWhileTheAccountRefuses(t *testing.T) {
 		return e
 	}
 	read := func(e *Engine) error {
+		asks := cache.asks.Load()
 		payload, err := h.svc.Acquire(t.Context(), rel)
 		if err != nil {
 			return err
@@ -342,6 +343,9 @@ func TestStoredFilmPlaysWhileTheAccountRefuses(t *testing.T) {
 			return err
 		}
 		defer src.Close()
+		if n := cache.asks.Load() - asks; n >= int64(len(h.media.data)/testBlock) {
+			t.Errorf("asks for %d single blocks before the film opens", n) // each can be a question to the database
+		}
 		if got := readAll(t, src); !bytes.Equal(got, h.media.data) {
 			t.Error("other bytes than the film's")
 		}

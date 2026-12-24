@@ -14,6 +14,9 @@ const (
 	standInApart = 6 * time.Hour
 	// A title that is left out is searched for once in this time.
 	searchAway = 24 * time.Hour
+	// So many titles are searched for one place at most, one in a round, when none
+	// that is known to have a copy can stand in it.
+	standInSearches = 2
 )
 
 // withoutCopies handles the titles that are known to have no copy on a channel
@@ -21,12 +24,18 @@ const (
 // the plan, and until then another title stands in each one's place, so that no time
 // in the guide of today moves.
 func (s *Service) withoutCopies(ctx context.Context, c Channel, ps []Programme) error {
-	replaced := false
+	replaced, searched := false, false
 	for _, p := range ps {
 		if p.Item.Key == 0 || p.sourceOffset != 0 || !p.Start.After(s.o.Now().Add(programmePrewarm)) || !s.unready(p.Item.Key) {
 			continue
 		}
-		if item, ok := s.standInFor(ctx, c, p); ok {
+		item, ok, unknown := s.standInFor(ctx, c, p)
+		if !ok && !searched && unknown.Key != 0 && s.readinessWatched(c.ID) && s.searchStandIn(p) {
+			searched = true
+			s.checkReady(ctx, unknown.Key)
+			item, ok = unknown, s.isReady(unknown.Key)
+		}
+		if ok {
 			sub, _ := joinStandIn(p, item, p.Start)
 			sub.standIn = true
 			s.latchProgramme(sub)
@@ -43,14 +52,14 @@ func (s *Service) withoutCopies(ctx context.Context, c Channel, ps []Programme) 
 }
 
 // standInFor is the ready title of the channel that fits best into a programme's
-// place. It asks nobody.
-func (s *Service) standInFor(ctx context.Context, c Channel, p Programme) (best Item, ok bool) {
+// place, and the one that fits best of those nobody knows about. It asks nobody.
+func (s *Service) standInFor(ctx context.Context, c Channel, p Programme) (best Item, ok bool, unknown Item) {
 	place, lengths := p.End.Sub(p.Start), s.knownChannelLengths(c.ID)
 	near := map[core.RatingKey]bool{}
 	for _, other := range s.readinessSchedule(c, p.Start.Add(-standInApart), p.End.Add(standInApart)) {
 		near[other.Item.Key] = true
 	}
-	cost := time.Duration(-1)
+	cost, unknownCost := time.Duration(-1), time.Duration(-1)
 	for _, item := range c.Items {
 		if near[item.Key] || lengths.out(item.Key) {
 			continue
@@ -60,11 +69,47 @@ func (s *Service) standInFor(ctx context.Context, c Channel, p Programme) (best 
 		if over > 0 {
 			misses = 3 * over // its end would be cut off
 		}
-		if (cost < 0 || misses < cost) && s.storedCopy(ctx, item.Key) {
+		if cost >= 0 && misses >= cost {
+			continue
+		}
+		known, ready := false, false
+		if s.o.Availability != nil {
+			known, ready = s.o.Availability.Available(ctx, item.Key)
+		}
+		if known && ready {
 			best, cost, ok = item, misses, true
+		} else if !known && !s.unready(item.Key) && (unknownCost < 0 || misses < unknownCost) {
+			unknown, unknownCost = item, misses
 		}
 	}
-	return best, ok
+	return best, ok, unknown
+}
+
+// searchStandIn counts a search for a title that can stand in this place, and
+// reports whether it may be done.
+func (s *Service) searchStandIn(p Programme) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.standInSearches == nil {
+		s.standInSearches = map[string]placeSearches{}
+	}
+	for key, place := range s.standInSearches {
+		if place.start.Before(s.o.Now()) {
+			delete(s.standInSearches, key)
+		}
+	}
+	key := programmeReadinessKey(p)
+	place := s.standInSearches[key]
+	if place.searches >= standInSearches {
+		return false
+	}
+	s.standInSearches[key] = placeSearches{p.Start, place.searches + 1}
+	return true
+}
+
+type placeSearches struct {
+	start    time.Time
+	searches int
 }
 
 // leaveOut takes titles out of the plan from the next night on, and brings those
@@ -99,6 +144,7 @@ func (s *Service) leaveOut(ctx context.Context, c Channel, ps []Programme) error
 			if _, again := change[key]; !again {
 				change[key] = 0
 				away++
+				s.noteSearchedAway(key, now) // it was looked for just now
 			}
 		}
 	}
@@ -110,15 +156,19 @@ func (s *Service) leaveOut(ctx context.Context, c Channel, ps []Programme) error
 		s.planChanged()
 	}
 	if search != 0 && s.readinessWatched(c.ID) {
-		s.mu.Lock()
-		if s.awaySearched == nil {
-			s.awaySearched = map[core.RatingKey]time.Time{}
-		}
-		s.awaySearched[search] = now
-		s.mu.Unlock()
+		s.noteSearchedAway(search, now)
 		s.checkReady(ctx, search) // the one real search of this round; the next one reads its answer
 	}
 	return nil
+}
+
+func (s *Service) noteSearchedAway(key core.RatingKey, now time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.awaySearched == nil {
+		s.awaySearched = map[core.RatingKey]time.Time{}
+	}
+	s.awaySearched[key] = now
 }
 
 func (s *Service) searchedAway(key core.RatingKey) time.Time {
@@ -134,6 +184,12 @@ func (s *Service) storedCopy(ctx context.Context, key core.RatingKey) bool {
 	}
 	known, ready := s.o.Availability.Available(ctx, key)
 	return known && ready
+}
+
+func (s *Service) isReady(key core.RatingKey) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.readyTitles[key]
 }
 
 func (s *Service) unready(key core.RatingKey) bool {

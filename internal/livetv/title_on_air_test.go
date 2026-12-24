@@ -484,6 +484,74 @@ func TestSearchesForTitlesThatAreLeftOut(t *testing.T) {
 	})
 }
 
+// On a channel of films that nobody has looked for yet a stand-in is searched for,
+// one in a round and two for a place at most, and only while somebody watches.
+func TestStandInIsSearchedFor(t *testing.T) {
+	for name, tc := range map[string]struct {
+		watched    bool
+		copies     int // the first so many searches find none
+		searches   int
+		standsThen bool
+	}{
+		"nobody watches":          {searches: 0},
+		"the first has a copy":    {watched: true, searches: 1, standsThen: true},
+		"the second has a copy":   {watched: true, copies: 1, searches: 2, standsThen: true},
+		"none of them has a copy": {watched: true, copies: 100, searches: 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				searched := map[core.RatingKey]int{}
+				s := testService(t, Options{Availability: noAnswers{}, CheckAvailability: func(_ context.Context, key core.RatingKey) (bool, bool) {
+					searched[key]++
+					return true, len(searched) > tc.copies
+				}})
+				c := filmChannel("films", 40, 50*time.Minute)
+				if _, err := s.SaveChannel(t.Context(), c); err != nil {
+					t.Fatal(err)
+				}
+				if err := s.RefreshGuide(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				if err := s.buildVirtualGuide(t.Context(), false); err != nil {
+					t.Fatal(err)
+				}
+				s.mu.Lock()
+				if tc.watched {
+					s.sessions["viewer"] = &session{info: SessionInfo{Channel: c}}
+				}
+				s.mu.Unlock()
+				now := time.Now()
+				missing := s.readinessSchedule(c, now, now.Add(3*time.Hour))[2]
+				for range 20 {
+					s.mu.Lock()
+					if s.readyTitles == nil {
+						s.readyTitles = map[core.RatingKey]bool{}
+					}
+					s.readyTitles[missing.Item.Key] = false
+					s.mu.Unlock()
+					before := len(searched)
+					if err := s.withoutCopies(t.Context(), c, s.readinessSchedule(c, now, now.Add(3*time.Hour))); err != nil {
+						t.Fatal(err)
+					}
+					if len(searched) > before+1 {
+						t.Fatal("more than one search in a round")
+					}
+				}
+				got := s.readinessSchedule(c, missing.Start, missing.Start.Add(time.Second))[0]
+				if got.standIn != tc.standsThen || !got.End.Equal(missing.End) {
+					t.Errorf("%s until %v is there, stand-in %t", got.Item.Title, got.End, got.standIn)
+				}
+				if delete(searched, missing.Item.Key); len(searched) != tc.searches {
+					t.Errorf("%d searches, want %d", len(searched), tc.searches)
+				}
+				s.mu.Lock()
+				delete(s.sessions, "viewer")
+				s.mu.Unlock()
+			})
+		})
+	}
+}
+
 type noAnswers struct{}
 
 func (noAnswers) Available(context.Context, core.RatingKey) (known, ready bool) { return false, false }

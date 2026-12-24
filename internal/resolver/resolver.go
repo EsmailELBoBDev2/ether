@@ -1880,7 +1880,7 @@ func (s *Service) searchCached(ctx context.Context, req core.SearchRequest, fres
 			live.mu.Lock()
 			serves := (searchCacheEntry{req: live.req}).serves(req)
 			live.mu.Unlock()
-			if results, _, _, _ := live.snapshot(); serves && len(results) > 0 && early.canUsePartial(ctx, results) {
+			if results, _, _ := live.playSnapshot(); serves && len(results) > 0 && early.canUsePartial(ctx, results) {
 				early.live = live
 				early.partial.Store(true)
 				core.NoteSearchIncomplete(ctx)

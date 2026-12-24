@@ -54,7 +54,7 @@ type appAvailabilityEntry struct {
 	// channelWait marks a check that left out a channel only because its
 	// schedule wasn't ready. It is repeated in the same way.
 	channelWait bool
-	guideSeen uint64
+	guideSeen   uint64
 }
 
 // coldChannelKey carries a *bool that filterLineup sets when it leaves out a

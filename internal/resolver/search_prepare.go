@@ -1088,9 +1088,11 @@ func (p *searchPreparation) searchLive(ctx context.Context, indexer core.Streami
 			// selectable Parts wait, and so can the source go on.
 			round.noteRows(batch)
 			p.arrived(batch)
-			arrivals.add(batch, func(batch []core.Release) {
+			norm := p.svc.normalizeSearchResults(req, slices.Clone(batch))
+			ls.notePlay(norm)
+			arrivals.add(norm, func(norm []core.Release) {
 				defer p.recoverSearchPanic("publish arriving sources", nil)
-				ls.publishBatch(searchCtx, p.svc, batch, p.svc.publishPlayParts)
+				ls.publishBatch(searchCtx, norm, p.svc.publishPlayParts)
 			})
 			return
 		}
@@ -1147,8 +1149,23 @@ func (p *searchPreparation) searchLive(ctx context.Context, indexer core.Streami
 		r, cutoff, e := p.searchPlaybackSources(searchCtx, indexer, req, func(batch []core.Release) { onArrived(searchCtx, batch) })
 		r = p.svc.stripNativeLocalFiles(filterOutPlaceholders(r))
 		var norm, published []core.Release
+		var final searchCacheEntry
 		if e == nil && searchCtx.Err() == nil && !ls.isCanceled() {
 			norm = p.svc.normalizeSearchResults(req, r)
+			incomplete, gapUntil := p.svc.searchCoverage(coverage, norm)
+			scope := ""
+			if incomplete && cutoff {
+				scope = p.shareKey
+			}
+			final = searchCacheEntry{
+				req: req, results: norm, private: core.PrivateHashesFrom(searchCtx).Hashes(),
+				incomplete: incomplete, incompleteScope: scope, gapUntil: gapUntil,
+			}
+			if play {
+				private := final
+				private.results = slices.Clone(norm)
+				ls.notePlayAnswer(private)
+			}
 		}
 		if play {
 			done <- answer{r, e}
@@ -1160,15 +1177,7 @@ func (p *searchPreparation) searchLive(ctx context.Context, indexer core.Streami
 			publishMu.Lock()
 			defer publishMu.Unlock()
 			if e == nil && searchCtx.Err() == nil && !ls.isCanceled() {
-				incomplete, gapUntil := p.svc.searchCoverage(coverage, norm)
-				scope := ""
-				if incomplete && cutoff {
-					scope = p.shareKey
-				}
-				published = p.svc.publishSearchAnswer(ctx, ls, searchCacheEntry{
-					req: req, results: norm, private: core.PrivateHashesFrom(searchCtx).Hashes(),
-					incomplete: incomplete, incompleteScope: scope, gapUntil: gapUntil,
-				})
+				published = p.svc.publishSearchAnswer(ctx, ls, final)
 			}
 			finished = true
 		}()
@@ -1346,10 +1355,10 @@ func (p *searchPreparation) waitForPlaySearch(ctx context.Context, ls *liveSearc
 		round := ls.sourceRound
 		var results []core.Release
 		if rev != seen {
-			results = slices.Clone(ls.all)
+			results = ls.playRowsLocked()
 		}
 		ls.mu.Unlock()
-		if done {
+		if done || answer != nil {
 			p.logSlateDecline("shared search completed")
 			if answer != nil {
 				out := *answer
@@ -1369,7 +1378,7 @@ func (p *searchPreparation) waitForPlaySearch(ctx context.Context, ls *liveSearc
 			return p.followPlaySearch(ls, ready), nil
 		}
 		if overdue && (len(results) > 0 || !p.search.AnimeEpisode() || p.search.AnimeNames() == nil) {
-			if snap, _, _, _ := ls.snapshot(); len(snap) > 0 && p.canUsePartial(ctx, snap) {
+			if snap, _, _ := ls.playSnapshot(); len(snap) > 0 && p.canUsePartial(ctx, snap) {
 				p.logSlateDecline("play deadline")
 				return p.followPlaySearch(ls, snap), nil
 			}
@@ -1381,7 +1390,7 @@ func (p *searchPreparation) waitForPlaySearch(ctx context.Context, ls *liveSearc
 		case <-ticker.C:
 		case <-deadline.C:
 			overdue = true
-			if snap, _, _, _ := ls.snapshot(); len(snap) > 0 && p.canUsePartial(ctx, snap) {
+			if snap, _, _ := ls.playSnapshot(); len(snap) > 0 && p.canUsePartial(ctx, snap) {
 				p.logSlateDecline("play deadline")
 				return p.followPlaySearch(ls, snap), nil
 			}
@@ -1434,7 +1443,7 @@ func (p *searchPreparation) nextResults(ctx context.Context, seen []core.Release
 		ids[r.ID] = true
 	}
 	for {
-		results, _, done, changed := p.live.snapshot()
+		results, done, changed := p.live.playSnapshot()
 		extra := slices.DeleteFunc(results, func(r core.Release) bool { return ids[r.ID] })
 		if len(extra) > 0 || done || !wait || ctx.Err() != nil {
 			return extra

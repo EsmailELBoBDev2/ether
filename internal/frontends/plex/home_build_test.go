@@ -128,9 +128,9 @@ func TestFinishedHomeIsShownWhileANewOneIsBuilt(t *testing.T) {
 		change func(*homeBuildFixture)
 		after  time.Duration // 0: never
 	}{
-		{"ranking", func(h *homeBuildFixture) { h.rev.Ranking = "b" }, homePatience},
-		{"recommendations", func(h *homeBuildFixture) { h.rev.Recommendations++ }, homePatience},
 		{"new release rows", func(h *homeBuildFixture) { h.rev.AvailabilityRows = "b" }, homePatience},
+		{"new release rows and ranking", func(h *homeBuildFixture) { h.rev.AvailabilityRows, h.rev.Ranking = "b", "b" }, homePatience},
+		{"ranking of a page of half an hour ago", func(h *homeBuildFixture) { h.rev.Ranking = "b"; time.Sleep(homeMaxStale) }, homePatience},
 		{"watched", func(h *homeBuildFixture) { h.rev.Viewer = "2.1.1.1.1.1.1.0" }, homeOwnPatience},
 		{"layout", func(h *homeBuildFixture) { h.fresh.Layout++ }, homeOwnPatience},
 		{"settings", func(h *homeBuildFixture) { h.fresh.Config++ }, 0},
@@ -140,8 +140,8 @@ func TestFinishedHomeIsShownWhileANewOneIsBuilt(t *testing.T) {
 		{"not interested", func(h *homeBuildFixture) { h.rev.Viewer = "1.1.1.1.1.2.1.0" }, 0},
 		{"viewer rules", func(h *homeBuildFixture) { h.rev.Viewer = "1.1.1.1.1.1.2.0" }, 0},
 		{"grants", func(h *homeBuildFixture) { h.fresh.Grants++ }, 0},
-		{"accounts and ranking", func(h *homeBuildFixture) { h.fresh.Accounts++; h.rev.Ranking = "b" }, 0},
-		{"libraries", func(h *homeBuildFixture) { h.fresh.Libraries++ }, 0},
+		{"accounts and ranking", func(h *homeBuildFixture) { h.fresh.AccountAccess++; h.rev.Ranking = "b" }, 0},
+		{"libraries", func(h *homeBuildFixture) { h.fresh.LibraryRights++ }, 0},
 		{"safety", func(h *homeBuildFixture) { h.fresh.Safety++ }, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -167,6 +167,51 @@ func TestFinishedHomeIsShownWhileANewOneIsBuilt(t *testing.T) {
 			})
 		})
 	}
+}
+
+// What Ether works out by itself comes with the next opening: the finished Home is
+// shown at once, and the new one is built behind it.
+func TestFinishedHomeIsShownAtOnceWhenOnlyRecommendationsMoved(t *testing.T) {
+	for name, change := range map[string]func(*homeBuildFixture){
+		"ranking":                  func(h *homeBuildFixture) { h.rev.Ranking = "b" },
+		"recommendations":          func(h *homeBuildFixture) { h.rev.Recommendations++ },
+		"a title in the catalogue": func(h *homeBuildFixture) { h.rev.MovieHubs.Visibility++; h.rev.Ranking = "b" },
+		"a scan of files":          func(h *homeBuildFixture) { h.fresh.Libraries++ },
+		"a friend's new picture":   func(h *homeBuildFixture) { h.fresh.Accounts++; h.rev.Ranking = "b" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				h := newHomeBuildFixture(t)
+				defer h.srv.Close()
+				h.get(t, 15*time.Second)
+				change(h)
+				h.takes = 20 * time.Second
+				for range 3 {
+					if got, took := h.get(t, 15*time.Second); got != 1 || took != 0 {
+						t.Errorf("got build %d after %s", got, took)
+					}
+					time.Sleep(time.Second)
+				}
+				time.Sleep(h.takes)
+				if got, took := h.get(t, 15*time.Second); got != 2 || took != 0 || h.builds.Load() != 2 {
+					t.Errorf("later: build %d after %s, %d builds", got, took, h.builds.Load())
+				}
+			})
+		})
+	}
+}
+
+// Neither the end of a scan nor a friend's picture takes a Home away while it is built.
+func TestHomeBuildOutlivesWhatIsNoRight(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHomeBuildFixture(t)
+		defer h.srv.Close()
+		h.takes = 2 * time.Second
+		h.during = func() { h.fresh.Libraries++; h.fresh.Accounts++ }
+		if got, took := h.get(t, 15*time.Second); got != 1 || took != h.takes {
+			t.Errorf("got build %d after %s", got, took)
+		}
+	})
 }
 
 // Rights that change while a Home is built make it useless for everybody.
@@ -252,7 +297,7 @@ func TestFinishedHomeIsNotShownAfterALock(t *testing.T) {
 		defer h.srv.Close()
 		h.get(t, 15*time.Second)
 		h.takes = 20 * time.Second
-		h.rev.Ranking = "b"
+		h.rev.AvailabilityRows = "b"
 		h.srv.mutateHost(func(host *frontend.Host) {
 			start, locked := time.Now(), h.fresh
 			locked.Grants++
@@ -428,11 +473,11 @@ func TestSlowHomeCountsFromItsPlace(t *testing.T) {
 func TestHomeBuildCeilingCountsOnlyWork(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c, work := newHomeCache(), &homeWork{viewer: 1}
-		ended := false
+		var ended atomic.Bool
 		if err := c.enter(t.Context(), work); err != nil {
 			t.Fatal(err)
 		}
-		clock := newHomeClock(func() { ended = true })
+		clock := newHomeClock(func() { ended.Store(true) })
 		time.Sleep(homeBuildCeiling - time.Minute)
 		var people []*homeWork
 		for viewer := range int64(homeBuildSlots) {
@@ -448,17 +493,17 @@ func TestHomeBuildCeilingCountsOnlyWork(t *testing.T) {
 		})
 		start := time.Now()
 		homeStep(context.WithValue(t.Context(), homeStepsKey{}, &homeSteps{c: c, work: work, clock: clock}))
-		if waited := time.Since(start); waited < 10*time.Minute || ended {
-			t.Fatalf("stood still for %s, ended %t", waited, ended)
+		if waited := time.Since(start); waited < 10*time.Minute || ended.Load() {
+			t.Fatalf("stood still for %s, ended %t", waited, ended.Load())
 		}
 		time.Sleep(59 * time.Second)
 		synctest.Wait()
-		if ended {
+		if ended.Load() {
 			t.Fatal("ended before its time")
 		}
 		time.Sleep(2 * time.Second)
 		synctest.Wait()
-		if !ended {
+		if !ended.Load() {
 			t.Fatal("it never ends")
 		}
 	})
@@ -712,7 +757,7 @@ func TestCatalogueLossKeepsHomeUnlessTheViewerHasLimits(t *testing.T) {
 				}
 				// The finished one is shown, and the slow new one is there next time.
 				h.changeRev(tc.change)
-				if got, took := h.get(t, limit); got != 1 || took != homePatience {
+				if got, took := h.get(t, limit); got != 1 || took != 0 {
 					t.Errorf("finished Home: build %d after %s", got, took)
 				}
 				h.changeRev(tc.change)

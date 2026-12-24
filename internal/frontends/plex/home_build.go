@@ -68,6 +68,11 @@ var strictHomeInputs = []string{"policy", "restricted", "viewer rules", "grants"
 // ownHomeInputs are the other changes that somebody made and looks for.
 var ownHomeInputs = []string{"watched", "pending watch", "watchlist", "favorites", "playlists", "layout", "playing", "episode order"}
 
+// sharedHomeInputs change by themselves, whenever Ether has worked something out
+// for anybody. Nobody looks for that, so nobody waits for it: the finished screen
+// is shown, and the next one has it.
+var sharedHomeInputs = []string{"recommendations", "ranking", "sections", "library contents"}
+
 func changedAny(changed, names []string) bool {
 	return slices.ContainsFunc(changed, func(name string) bool { return slices.Contains(names, name) })
 }
@@ -82,6 +87,13 @@ func onlyChecks(failed []string, names ...string) bool {
 	return !slices.ContainsFunc(failed, func(check string) bool {
 		return !slices.ContainsFunc(names, func(name string) bool { return strings.Contains(check, name) })
 	})
+}
+
+// finishedBut reports a whole screen that lacks nothing but changes to the
+// sharedHomeInputs.
+func (e *homeEntry) finishedBut(now homeStamp) bool {
+	return !e.partial && e.outcome == homeComplete && e.hard.rights == now.rights && e.hard.titles == now.titles &&
+		!slices.ContainsFunc(changedHomeInputs(e.hard, now, e.pluginItems), func(name string) bool { return !slices.Contains(sharedHomeInputs, name) })
 }
 
 // patience reports how long a request waits for a new screen before it gets
@@ -136,6 +148,7 @@ type homeResult struct {
 	err        error // the screen could not be built or encoded
 	versionErr error
 	revoked    bool // the viewer's rights changed while it was built
+	revokedBy  []string
 	// once: a title changed somewhere while it was built for a viewer with
 	// limits. Those who already waited get it, and nobody after them.
 	once bool
@@ -522,7 +535,7 @@ func (s *Server) runHomeWork(ctx context.Context, work *homeWork, entry homeEntr
 		if waiting == 0 {
 			work.submitRatings()
 		}
-		s.log.Debug("Plex Home built", "route", entry.route, "took", work.took.Round(time.Millisecond), "waiting", waiting, "revoked", work.revoked, "err", errors.Join(work.err, work.b.err))
+		s.log.Debug("Plex Home built", "route", entry.route, "took", work.took.Round(time.Millisecond), "waiting", waiting, "revoked", work.revoked, "changed", strings.Join(work.revokedBy, ", "), "err", errors.Join(work.err, work.b.err))
 	}()
 	pr := FromContext(ctx)
 	if err := c.enter(ctx, work); err != nil {
@@ -606,7 +619,9 @@ func (s *Server) homePass(ctx context.Context, entry homeEntry, rev frontend.Hom
 	now, _, err := s.homeRevision(reqmemo.Detach(ctx), pr.User)
 	if err == nil {
 		hard, _ := s.homeStamps(ctx, pr, now, entry.route)
-		work.revoked = hard.rights != entry.hard.rights
+		if work.revoked = hard.rights != entry.hard.rights; work.revoked {
+			work.revokedBy = changedHomeInputs(entry.hard, hard, false)
+		}
 		work.once = work.once || hard.titles != entry.hard.titles
 	}
 	if err != nil || work.revoked {

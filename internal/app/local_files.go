@@ -45,7 +45,7 @@ func (a *App) localMediaService() *localmedia.Service {
 		LinkPaths:              a.localLinkPaths,
 		OnMembershipChanged: func(id core.LibraryID) {
 			if a.libraries != nil {
-				a.libraries.Touch()
+				a.libraries.ContentsChanged()
 			}
 			if a.catalog != nil {
 				a.catalog.QueueLibraryMembershipRefresh(core.LocalCatalogueSource(id))

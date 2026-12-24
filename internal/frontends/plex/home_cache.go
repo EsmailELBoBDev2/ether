@@ -35,7 +35,9 @@ import (
 // and the Home layout. A
 // request whose stamp matches is answered from the stored bytes with one
 // revision read, whatever the library size; a different stamp is rebuilt on
-// the request, so Continue Watching and policy changes are never late.
+// the request, so Continue Watching and policy changes are never late. Where
+// only new recommendations or titles are to come, it is rebuilt behind the
+// response (sharedHomeInputs).
 // Shared inputs (catalogue writes, the epoch for unrestricted viewers, the
 // daypart, age) refresh the screen behind the response, one background
 // build at a time. The key includes the viewer and the client's rendering
@@ -194,7 +196,8 @@ func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string,
 	now := time.Now()
 	c.mu.Lock()
 	e := c.entries[key]
-	valid := e != nil && e.hard.matches(hard, e.pluginItems) && responseexpiry.Valid(e.until, s.now())
+	moved := e != nil && !e.hard.matches(hard, e.pluginItems)
+	valid := e != nil && (!moved || e.finishedBut(hard)) && responseexpiry.Valid(e.until, s.now())
 	if valid && len(e.checks) != 0 {
 		c.mu.Unlock()
 		valid = e.checks.Valid(ctx)
@@ -205,13 +208,13 @@ func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string,
 		age := now.Sub(e.builtAt)
 		refreshing := e.flight != nil && e.flight.hard == hard
 		sectionChanged := section && rev.ScopedSectionHubs && e.soft != soft
-		if smallHost || age < homeMaxStale || refreshing || sectionChanged {
+		if smallHost && !moved || age < homeMaxStale || refreshing || sectionChanged && !moved {
 			e.usedAt = now
 			if !head {
 				e.tmpl, e.pr = detachedTemplate(r, pr)
 				e.smallHost = smallHost
 			}
-			stale := e.soft != soft || age >= homeRefreshAfter
+			stale := moved || e.soft != soft || age >= homeRefreshAfter
 			body, gz, offset, total, partial := e.body, e.gz, e.offset, e.total, e.partial
 			impressions, warm, section := e.impressions, e.warm, e.section
 			c.mu.Unlock()
@@ -512,12 +515,14 @@ func (s homeStamp) matches(other homeStamp, pluginItems bool) bool {
 // and the soft one (a mismatch refreshes behind the response).
 func (s *Server) homeStamps(ctx context.Context, pr *Request, rev frontend.HomeRevision, route string) (homeStamp, string) {
 	restricted := s.viewerRestricted(pr.User)
-	userJSON, _ := json.Marshal(pr.User)
-	var layout, config, catalog, libs, kindSync, availability, pins, grants, accounts, safety, episodeOrder uint64
+	viewerJSON := *pr.User
+	viewerJSON.Thumb = "" // Home doesn't show it
+	userJSON, _ := json.Marshal(viewerJSON)
+	var layout, config, catalog, libs, contents, kindSync, availability, pins, grants, accounts, safety, episodeOrder uint64
 	if fn := s.getHost().PageFreshness; fn != nil {
 		f := fn()
-		layout, config, catalog, libs, kindSync, availability = f.Layout, f.Config, f.Catalog, f.Libraries, f.KindSync, f.Availability
-		pins, grants, accounts, safety = f.PlaybackPins, f.Grants, f.Accounts, f.Safety
+		layout, config, catalog, libs, contents, kindSync, availability = f.Layout, f.Config, f.Catalog, f.LibraryRights, f.Libraries, f.KindSync, f.Availability
+		pins, grants, accounts, safety = f.PlaybackPins, f.Grants, f.AccountAccess, f.Safety
 		episodeOrder = f.EpisodeOrder
 	}
 	section := isSectionHome(route)
@@ -549,7 +554,7 @@ func (s *Server) homeStamps(ctx context.Context, pr *Request, rev frontend.HomeR
 		}
 	}
 	hard := homeStampPart("viewer", viewer) + homeStampPart("availability", availability) + homeStampPart("layout", layout) +
-		homeStampPart("settings", config) + homeStampPart("libraries", libs) + homeStampPart("restricted", restricted) +
+		homeStampPart("settings", config) + homeStampPart("libraries", libs) + homeStampPart("library contents", contents) + homeStampPart("restricted", restricted) +
 		homeStampPart("delegated", pr.User.Delegated) + homeStampPart("account", string(userJSON)) + homeStampPart("sections", gateHard) +
 		homeStampPart("grants", grants) + homeStampPart("accounts", accounts) + homeStampPart("safety", safety) + homeStampPart("episode order", episodeOrder)
 	rights := fmt.Sprintf("%t|%t|%s|%q|%q|%q|%d|%d|%d|%d|%d", restricted, pr.User.Delegated, userJSON, rev.ViewerVisibility, rev.ViewerHidden,
@@ -660,7 +665,7 @@ func (s *Server) storeHome(ctx context.Context, e *homeEntry) bool {
 		if old.generation > e.generation || old.hard.recommendations > e.hard.recommendations {
 			return false
 		}
-		if e.partial && old == whole && old.hard.matches(e.hard, old.pluginItems) {
+		if e.partial && old == whole && (old.hard.matches(e.hard, old.pluginItems) || old.finishedBut(e.hard)) {
 			return false // it is still right
 		}
 		c.bytes -= old.size
@@ -767,11 +772,12 @@ func (s *Server) refreshHome(key string) {
 		return
 	}
 	hard, soft := s.homeResponseStamps(ctx, pr, rev, route)
-	if isSectionHome(route) && !recorded.matches(hard, e.pluginItems) {
+	moved := !recorded.matches(hard, e.pluginItems)
+	if isSectionHome(route) && moved && !e.finishedBut(hard) {
 		// This entry cannot be served under the new visibility rules.
 		return
 	}
-	if isSectionHome(route) && !e.partial && recordedSoft == soft && time.Since(e.builtAt) < homeRefreshAfter {
+	if isSectionHome(route) && !moved && !e.partial && recordedSoft == soft && time.Since(e.builtAt) < homeRefreshAfter {
 		return
 	}
 	buildCtx, expiry, cacheable := s.getHost().TrackBrowseExpiry(withSectionHubGateRevision(ctx, rev))

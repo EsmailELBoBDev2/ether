@@ -1088,7 +1088,7 @@ func (a *App) browseFreshness() frontend.PageFreshness {
 		f.Listed = a.watchlist.Generation()
 	}
 	if a.users != nil {
-		f.Accounts = a.users.Generation()
+		f.Accounts, f.AccountAccess = a.users.Generation(), a.users.AccessGeneration()
 	}
 	if a.safety != nil {
 		f.Safety = a.safety.Generation()
@@ -1098,7 +1098,7 @@ func (a *App) browseFreshness() frontend.PageFreshness {
 		f.LayoutSettings = a.personalize.HomeLayoutSettingsVersion()
 	}
 	if a.libraries != nil {
-		f.Libraries = a.libraries.Generation()
+		f.Libraries, f.LibraryRights = a.libraries.Generation(), a.libraries.RightsGeneration()
 	}
 	if a.pluginsRT != nil && a.pluginsRT.pluginitems != nil {
 		f.KindSync = a.pluginsRT.pluginitems.Generation()

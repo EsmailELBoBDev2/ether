@@ -173,24 +173,24 @@ const (
 
 // paintHomeRows prepares and paints the rows of a screen in the given order. The
 // pages of one group are the pieces of one row. When the time is up, the rows
-// that are not done stay empty.
-func (s *Server) paintHomeRows(ctx context.Context, pr *Request, pages []hubRender, groups [][]int, prepare func(context.Context, int) hubRender) []model.Hub {
+// that are not done stay empty. above is how many rows were painted before these.
+func (s *Server) paintHomeRows(ctx context.Context, pr *Request, above int, pages []hubRender, groups [][]int, prepare func(context.Context, int) hubRender) []model.Hub {
 	rows := make([]model.Hub, len(pages))
 	for next := 0; next < len(groups); {
 		var chunk []hubRender
 		var at []int
 		first, part, done, ok := next, ctx, func() bool { return true }, true
-		if first >= homeRowsAlways {
+		if above+first >= homeRowsAlways {
 			if part, done, ok = homePart(ctx); !ok {
 				break
 			}
 		}
 		for ; next < len(groups) && len(at) < homePagesAtOnce; next++ {
-			if next >= homeRowsAlways && !homeStep(ctx) {
+			if above+next >= homeRowsAlways && !homeStep(ctx) {
 				groups = groups[:next]
 				break
 			}
-			if next-first >= homeRowsAlways && (homeIsSlow(ctx) || first == 0 && homeMayBeCut(ctx)) {
+			if next-first >= homeRowsAlways && (homeIsSlow(ctx) || above+first == 0 && homePaintsApart(ctx)) {
 				break // paint what there is before the time is up
 			}
 			for _, i := range groups[next] {
@@ -207,6 +207,7 @@ func (s *Server) paintHomeRows(ctx context.Context, pr *Request, pages []hubRend
 		for n, row := range painted {
 			rows[at[n]], pages[at[n]] = row, chunk[n]
 		}
+		homeRowsPainted(ctx)
 	}
 	return rows
 }

@@ -645,8 +645,20 @@ type homeSteps struct {
 	c            *homeCache
 	work         *homeWork
 	clock        *homeClock
-	started, end time.Time // no end: the whole screen
+	started, end time.Time   // no end: the whole screen
+	painted      atomic.Bool // the first rows
 	cut          atomic.Bool
+}
+
+// partEnd is when the reads of a part that begins now end. A part begins before the
+// screen has to go out, and has half of the time that is left then for the answer. While
+// no row is painted some time stays for the first ones: without them there is no answer.
+func (h *homeSteps) partEnd() time.Time {
+	all := h.end.Sub(h.started)
+	if !h.painted.Load() {
+		return h.started.Add(all * 3 / 4)
+	}
+	return h.end.Add(min(homeCutBefore, all/3) / 2)
 }
 
 // homeStep is called before each part of a screen that can be left out. A build
@@ -676,10 +688,11 @@ func homeStep(ctx context.Context) bool {
 	return true
 }
 
-// homePart is homeStep with a context for the reads of that part, which ends when the
-// screen has to be shown: one read of a cold disk can last longer than all that is left.
-// done reports whether the part was read to its end. One that was not is left out as a
-// whole, as if it had never begun.
+// homePart is homeStep with a context for the reads of that part, which ends in time
+// for the screen (homeSteps.partEnd): one read of a cold disk can last longer than all
+// that is left. done reports whether the part was read to its end. One that was not is
+// left out as a whole, as if it had never begun, with what it says about the screen:
+// the rows that are shown are right for whoever comes next as well.
 func homePart(ctx context.Context) (part context.Context, done func() bool, ok bool) {
 	whole := func() bool { return true }
 	if !homeStep(ctx) {
@@ -689,15 +702,24 @@ func homePart(ctx context.Context) (part context.Context, done func() bool, ok b
 	if steps == nil || steps.end.IsZero() {
 		return ctx, whole, true
 	}
-	part, cancel := context.WithDeadline(ctx, steps.end)
+	part, cancel := context.WithDeadline(ctx, steps.partEnd())
+	part, _, keep := responseexpiry.Fork(part)
 	return part, func() bool {
 		defer cancel()
 		if part.Err() != nil {
 			steps.cut.Store(true)
 			return false
 		}
+		keep()
 		return true
 	}, true
+}
+
+// homeRowsPainted tells that the first rows are there.
+func homeRowsPainted(ctx context.Context) {
+	if steps, ok := ctx.Value(homeStepsKey{}).(*homeSteps); ok {
+		steps.painted.Store(true)
+	}
 }
 
 // homeIsSlow reports a build that has used a good part of its time.
@@ -706,10 +728,14 @@ func homeIsSlow(ctx context.Context) bool {
 	return ok && !steps.end.IsZero() && time.Since(steps.started) > steps.end.Sub(steps.started)/4
 }
 
-// homeMayBeCut reports a build that somebody waits for.
-func homeMayBeCut(ctx context.Context) bool {
+// homeFirstRowsApart is the time after which the first rows are painted by themselves.
+// Together with the others they would share their reads.
+const homeFirstRowsApart = 500 * time.Millisecond
+
+// homePaintsApart reports a build that somebody waits for, and that is not a quick one.
+func homePaintsApart(ctx context.Context) bool {
 	steps, ok := ctx.Value(homeStepsKey{}).(*homeSteps)
-	return ok && !steps.end.IsZero()
+	return ok && !steps.end.IsZero() && time.Since(steps.started) > homeFirstRowsApart
 }
 
 func (s *Server) runHomeWork(ctx context.Context, work *homeWork, entry homeEntry, rev frontend.HomeRevision) {

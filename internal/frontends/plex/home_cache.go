@@ -19,7 +19,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/braedonsaunders/ether/internal/debuggate"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/activity"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
@@ -706,9 +705,10 @@ func (s *Server) storeHome(ctx context.Context, e *homeEntry) bool {
 	c.mu.Lock()
 	last := c.entries[e.key]
 	c.mu.Unlock()
-	no := s.keepHome(ctx, e)
-	if debuggate.Enabled(ctx, s.log) {
-		args := []any{"route", e.route, "rows", len(e.rows), "bytes", len(e.body), "unfinished", e.partial, "behind", e.flight != nil}
+	behind := e.flight != nil
+	no := s.keepHome(ctx, e) // others may change it from now on
+	if s.log.Enabled(ctx, slog.LevelDebug) {
+		args := []any{"route", e.route, "rows", len(e.rows), "bytes", len(e.body), "unfinished", e.partial, "behind", behind}
 		if last != nil {
 			args = append(args, "rows_before", len(last.rows), "gone", strings.Join(slices.DeleteFunc(slices.Clone(last.rows), func(id string) bool { return slices.Contains(e.rows, id) }), ", "))
 		}

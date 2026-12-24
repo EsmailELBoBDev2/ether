@@ -579,7 +579,7 @@ func (s *Server) buildSectionHubs(r *http.Request, sec Section, promotedOnly boo
 		return homeBuild{mc: &mc, served: served, section: sec.ID, outcome: outcome, skipCache: incomplete}
 	}
 	traceSectionHubPhase(ctx, "section_hubs_shelf_render")
-	painted := s.paintHomeRows(ctx, pr, pages, homeRowGroups(ctx, places), func(ctx context.Context, i int) hubRender {
+	painted := s.paintHomeRows(ctx, pr, 0, pages, homeRowGroups(ctx, places), func(ctx context.Context, i int) hubRender {
 		return s.prepareHomeHub(ctx, pr, specs[i], hc, vis)
 	})
 	traceSectionHubPhase(ctx, "section_hubs_layout")
@@ -1279,16 +1279,22 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 	// Select each library's pages before painting so pinned libraries share
 	// the same metadata reads. Finish native pages before waiting for plugin
 	// shelves. Assembly keeps the usual parent and library order.
-	var collectPluginSections []func()
+	var collectPluginSections []func() (forget func())
 	prepare := func(sec Section, withContinue bool, sel map[string]bool) finishSection {
 		if !isPluginKindSection(sec) {
 			return prepareSection(sec, withContinue, sel)
 		}
 		var finish finishSection
-		collectPluginSections = append(collectPluginSections, func() {
+		collectPluginSections = append(collectPluginSections, func() func() {
 			finish = prepareSection(sec, withContinue, sel)
+			return func() { finish = nil }
 		})
-		return func(rows []model.Hub) ([]model.Hub, map[string]frontend.Hub) { return finish(rows) }
+		return func(rows []model.Hub) ([]model.Hub, map[string]frontend.Hub) {
+			if finish == nil {
+				return nil, nil // the time was up
+			}
+			return finish(rows)
+		}
 	}
 	finish := make(map[int]finishSection, len(allowedSecs))
 	for _, sec := range allowedSecs {
@@ -1484,12 +1490,28 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 		}
 		return homeBuild{mc: mc, served: served, section: buildSec, outcome: outcome, err: pluginErr, skipCache: skipCache}
 	}
-	painted := s.paintHomeRows(ctx, pr, pages, homeRowGroups(ctx, places), func(ctx context.Context, i int) hubRender { return preparePages[i](ctx) })
+	groups := homeRowGroups(ctx, places)
+	painted := s.paintHomeRows(ctx, pr, 0, pages, groups, func(ctx context.Context, i int) hubRender { return preparePages[i](ctx) })
 	if native := len(pages); len(collectPluginSections) > 0 {
 		for _, collect := range collectPluginSections {
-			collect()
+			if len(groups) < homeRowsAlways {
+				collect()
+				continue
+			}
+			part, done, ok := homePart(ctx)
+			if !ok {
+				break
+			}
+			whole, before, err, uncacheable, how := ctx, len(pages), pluginErr, pluginUncacheable, outcome
+			ctx = part // for prepareSection
+			forget := collect()
+			ctx = whole
+			if !done() {
+				forget()
+				pages, places, pluginErr, pluginUncacheable, outcome = pages[:before], places[:before], err, uncacheable, how
+			}
 		}
-		painted = append(painted, s.paintHomeRows(ctx, pr, pages[native:], homeRowGroups(ctx, places[native:]), nil)...)
+		painted = append(painted, s.paintHomeRows(ctx, pr, len(groups), pages[native:], homeRowGroups(ctx, places[native:]), nil)...)
 	}
 	if wantPlaylists && wholeHome(ctx) {
 		plHub, ok := s.playlistsHomePart(ctx, pr, count)

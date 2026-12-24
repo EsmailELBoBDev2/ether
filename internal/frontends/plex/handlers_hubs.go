@@ -1460,7 +1460,7 @@ func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
 		})
 		return homeBuild{mc: &mc, served: served, outcome: outcome}
 	}
-	paintedRows := s.paintHomeRows(ctx, pr, pages, homeRowGroups(ctx, places), prepare)
+	paintedRows := s.paintHomeRows(ctx, pr, 0, pages, homeRowGroups(ctx, places), prepare)
 	if wholeHome(ctx) {
 		playlist, hasPlaylist = s.playlistsHomePart(ctx, pr, count)
 	}

@@ -983,7 +983,7 @@ func TestHomeRowsAreDoneFromTheTop(t *testing.T) {
 		ctx = context.WithValue(ctx, homeStepsKey{}, &homeSteps{c: newHomeCache(), work: &homeWork{waiting: 1}, started: now, end: now.Add(time.Second)})
 		var order []string
 		pages := make([]hubRender, len(places))
-		rows := f.srv.paintHomeRows(ctx, pr, pages, groups, func(_ context.Context, i int) hubRender {
+		rows := f.srv.paintHomeRows(ctx, pr, 0, pages, groups, func(_ context.Context, i int) hubRender {
 			order = append(order, places[i].row)
 			time.Sleep(time.Second)
 			return hubRender{paint: func(context.Context) model.Hub { return model.Hub{HubIdentifier: places[i].row} }}
@@ -1012,10 +1012,10 @@ func TestOneSlowReadDoesNotKeepTheOtherRows(t *testing.T) {
 		defer f.srv.Close()
 		pr := &Request{User: &ownerUser}
 		now := time.Now()
-		steps := &homeSteps{c: newHomeCache(), work: &homeWork{waiting: 1}, started: now, end: now.Add(homeCutAfter)}
+		steps := &homeSteps{c: newHomeCache(), work: &homeWork{waiting: 1}, started: now.Add(-time.Second), end: now.Add(homeCutAfter - time.Second)}
 		ctx := context.WithValue(withRequest(t.Context(), pr), homePluginReadKey{}, &atomic.Bool{})
 		ctx = context.WithValue(ctx, homeStepsKey{}, steps)
-		rows := f.srv.paintHomeRows(ctx, pr, make([]hubRender, len(places)), homeRowGroups(ctx, places), func(_ context.Context, i int) hubRender {
+		rows := f.srv.paintHomeRows(ctx, pr, 0, make([]hubRender, len(places)), homeRowGroups(ctx, places), func(_ context.Context, i int) hubRender {
 			return hubRender{paint: func(ctx context.Context) model.Hub {
 				takes := time.Second
 				if i == 7 {
@@ -1034,10 +1034,54 @@ func TestOneSlowReadDoesNotKeepTheOtherRows(t *testing.T) {
 				shown++
 			}
 		}
-		if took := time.Since(now); shown != homeRowsAlways || took != homeCutAfter || !steps.cut.Load() {
+		if took := time.Since(now); shown != homeRowsAlways || took > homeCutAfter || !steps.cut.Load() {
 			t.Errorf("%d rows after %v, cut %t", shown, took, steps.cut.Load())
 		}
 	})
+}
+
+// A part that hangs is cut off. It says that its read failed, as the real ones do. Whoever
+// asks a little later gets the rows that were ready all the same.
+func TestSecondOpeningAfterACut(t *testing.T) {
+	for name, says := range map[string]func(context.Context){
+		"nothing": func(context.Context) {}, "it ends now": func(ctx context.Context) { responseexpiry.Note(ctx, time.Now()) },
+		"left out": func(ctx context.Context) { homeRowLeftOut(ctx, 0) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				h := newHomeBuildFixture(t)
+				defer h.srv.Close()
+				for range 2 {
+					ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+					ctx = withRequest(ctx, &Request{User: h.user, Format: model.JSON, Product: "Plex for Apple TV", Platform: "tvOS"})
+					w, start := httptest.NewRecorder(), time.Now()
+					h.srv.serveHome(w, httptest.NewRequestWithContext(ctx, http.MethodGet, "/hubs/promoted?count=12", nil), "hubs/promoted", func(ctx context.Context, _ *http.Request) homeBuild {
+						mc := &model.MediaContainer{}
+						for i := range homeRowsAlways {
+							mc.Hub = append(mc.Hub, model.Hub{HubIdentifier: fmt.Sprint("row", i), Metadata: []model.Metadata{{RatingKey: core.MovieKey(1).String(), Title: "Film"}}})
+						}
+						homeRowsPainted(ctx)
+						if part, done, ok := homePart(ctx); ok {
+							select {
+							case <-time.After(time.Minute):
+							case <-part.Done():
+								says(part)
+							}
+							if done() {
+								mc.Hub = append(mc.Hub, model.Hub{HubIdentifier: "late"})
+							}
+						}
+						return homeBuild{mc: mc}
+					})
+					cancel()
+					if rows := strings.Count(w.Body.String(), `"hubIdentifier"`); w.Code != http.StatusOK || rows != homeRowsAlways || time.Since(start) > homeCutAfter+time.Second {
+						t.Errorf("%d, %d rows after %v", w.Code, rows, time.Since(start))
+					}
+					time.Sleep(5 * time.Second)
+				}
+			})
+		})
+	}
 }
 
 // Every change to a title of the catalogue counts as a loss somewhere. It keeps

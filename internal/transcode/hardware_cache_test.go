@@ -6,10 +6,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
@@ -190,6 +193,147 @@ func TestHardwareCachePlayDoesNotWaitForSecondDetection(t *testing.T) {
 	awaitHardwareDetection(t, m)
 	if hw := m.HWAccel().Name; hw != AccelVideoToolbox {
 		t.Fatalf("after the answer hardware = %s", hw)
+	}
+}
+
+// Someone is always watching. The detection waits a minute from the start, then
+// runs beside the viewers to its end, however many films start meanwhile.
+func TestHardwareDetectionEndsBesideViewers(t *testing.T) {
+	for name, tc := range map[string]struct {
+		during func(testing.TB, Command) error // a test beside the viewers
+		want   []string
+	}{
+		"films keep starting": {during: func(testing.TB, Command) error {
+			vaapiCalibration.beginEncode()()
+			return errUnhandled
+		}, want: []string{"h264_videotoolbox", "hevc_videotoolbox"}},
+		"busy processor": {during: func(_ testing.TB, cmd Command) error {
+			time.Sleep(35 * time.Second) // longer than a test may take on a quiet server
+			return errUnhandled
+		}, want: []string{"h264_videotoolbox", "hevc_videotoolbox"}},
+		"card full of films": {during: func(_ testing.TB, cmd Command) error {
+			if argValue(cmd.Args, "-c:v") == "hevc_videotoolbox" {
+				return errors.New("exit status 1")
+			}
+			return errUnhandled
+		}, want: []string{"h264_videotoolbox"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := CapabilityCachePath(dir, "hardware.json")
+			synctest.Test(t, func(t *testing.T) {
+				var quiet atomic.Bool
+				var versions atomic.Int64
+				fr := newFakeRunner()
+				begin := time.Now()
+				fr.runFunc = func(ctx context.Context, cmd Command) error {
+					if hasArg(cmd.Args, "-version") {
+						versions.Add(1)
+					}
+					if len(cmd.Args) == 2 && slices.Contains([]string{"-muxers", "-demuxers", "-decoders", "-bsfs", "-protocols"}, cmd.Args[1]) || argValue(cmd.Args, "-h") == "encoder=libx265" {
+						return nil // lists the fake does not know
+					}
+					if quiet.Load() || !strings.HasSuffix(argValue(cmd.Args, "-c:v"), "_videotoolbox") {
+						return errUnhandled
+					}
+					if !cmd.Background || !besideViewers(ctx) || time.Since(begin) < quietPatience {
+						t.Errorf("a test ran beside viewers at %v without care", time.Since(begin))
+					}
+					err := tc.during(t, cmd)
+					if ctx.Err() != nil {
+						return ctx.Err()
+					}
+					return err
+				}
+				filmEnds := sync.OnceFunc(vaapiCalibration.beginEncode()) // one film goes on all the time
+				defer filmEnds()
+				m := newDeferredManagerIn(t, fr, dir, WithHardwareCapabilityCache(path), testHardwareIdentity("GPU:driver1"),
+					WithHardwareProbeIdle(func() bool { return quiet.Load() }))
+				m.StartHardwareDetection()
+				for step := 10 * time.Second; time.Since(begin) < 50*time.Second; {
+					time.Sleep(step)
+					vaapiCalibration.beginEncode()() // another film does not start the minute over
+				}
+				time.Sleep(4 * time.Minute)
+				if hw := m.HWAccel(); hw.Name != AccelVideoToolbox || !slices.Equal(hw.Encoders, tc.want) || versions.Load() != 1 {
+					t.Fatalf("after the minute: %s with %v, %d runs", hw.Name, hw.Encoders, versions.Load())
+				}
+				time.Sleep(20 * time.Minute) // the common picture formats, too
+				_, record, err := ReadCapabilityCache[hardwareCacheResult](path, hardwareCacheVersion)
+				if err != nil || len(record.Devices[0].Decode) == 0 {
+					t.Fatalf("the result was not stored: %v", err)
+				}
+				if refused := len(tc.want) == 1; refused != record.Unsettled {
+					t.Fatalf("a test refused beside films: %v, stored as doubtful: %v", refused, record.Unsettled)
+				}
+				filmEnds()
+				quiet.Store(true)
+				time.Sleep(5 * time.Minute)
+				if hw := m.HWAccel(); len(hw.Encoders) != 2 {
+					t.Fatalf("a quiet server still has only %v", hw.Encoders)
+				}
+			})
+		})
+	}
+}
+
+// The second run after using a card changed it follows the first at once.
+func TestHardwareDetectionRepeatsBesideViewersWithoutAnotherWait(t *testing.T) {
+	dir := t.TempDir()
+	synctest.Test(t, func(t *testing.T) {
+		fr := newFakeRunner()
+		m := newDeferredManagerIn(t, fr, dir, WithHardwareCapabilityCache(CapabilityCachePath(dir, "hardware.json")),
+			WithHardwareProbeIdle(func() bool { return false }), func(o *options) {
+				o.hardwareIdentity = func() ([]string, error) { return []string{fmt.Sprint("in use: ", fr.commands() > 0)}, nil }
+			})
+		m.StartHardwareDetection()
+		time.Sleep(quietPatience + 30*time.Second)
+		if hw := m.HWAccel().Name; hw != AccelVideoToolbox || m.HardwareCapabilityKey() == "" {
+			t.Fatalf("half a minute after the wait: %s", hw)
+		}
+	})
+}
+
+// A clean result after an update, or a card that is in use, loses nothing
+// while someone is always watching.
+func TestHardwareInUseIsKeptBesideViewers(t *testing.T) {
+	for name, tc := range map[string]struct {
+		first     string // what the start before could not test
+		encoders  int
+		asksAgain bool
+	}{
+		"clean result, new version":         {encoders: 2},
+		"doubtful result, card refuses all": {first: "hevc_videotoolbox", encoders: 1, asksAgain: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := CapabilityCachePath(dir, "hardware.json")
+			fr := newFakeRunner()
+			fr.runFunc = func(_ context.Context, cmd Command) error {
+				if tc.first != "" && argValue(cmd.Args, "-c:v") == tc.first {
+					return syscall.EAGAIN
+				}
+				return errUnhandled
+			}
+			m := newDeferredManagerIn(t, fr, dir, WithHardwareCapabilityCache(path), testHardwareIdentity("GPU:driver1"))
+			m.StartHardwareDetection()
+			awaitHardwareDetection(t, m)
+			waitForHardwareCache(t, func() bool { return hardwareBaselineComplete(m.currentHardware()) })
+			if err := m.Close(); err != nil {
+				t.Fatal(err)
+			}
+			synctest.Test(t, func(t *testing.T) {
+				fr := newFakeRunner()
+				fr.failEncode = map[string]bool{"h264_videotoolbox": true, "hevc_videotoolbox": true}
+				m := newDeferredManagerIn(t, fr, dir, WithHardwareCapabilityCache(path), testHardwareIdentity("GPU:driver1"),
+					WithCapabilityIdentity("", "updated-release"), WithHardwareProbeIdle(func() bool { return false }))
+				m.StartHardwareDetection()
+				time.Sleep(time.Hour)
+				if hw := m.HWAccel(); hw.Name != AccelVideoToolbox || len(hw.Encoders) != tc.encoders || (fr.commands() != 0) != tc.asksAgain {
+					t.Fatalf("after an hour: %s with %v, %d commands", hw.Name, hw.Encoders, fr.commands())
+				}
+			})
+		})
 	}
 }
 

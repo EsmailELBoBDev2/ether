@@ -820,7 +820,7 @@ func (c *decodeProbeCache) probe(ctx context.Context, k decodeKey) (bool, string
 		}
 		sample = filepath.Join(dir, "sample.hevc")
 	}
-	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, hardwareTestLimit(ctx, 8*time.Second))
 	defer cancel()
 	detail := ""
 	run := func(args []string) bool {

@@ -314,7 +314,7 @@ func (g *hardwareCapacity) acquire(ctx context.Context, c Command, log *slog.Log
 	if c.hardwareProbe {
 		// A busy device must not be mistaken for a missing encoder when
 		// another Manager initializes or checks a supported profile.
-		queueLimit = 20 * time.Second
+		queueLimit = hardwareTestLimit(ctx, 20*time.Second)
 	}
 	afterBrief := time.Until(c.hardwareAfterBrief)
 	if afterBrief > 0 {
@@ -497,6 +497,9 @@ func endedWithoutAnswer(ctx context.Context, err error) bool {
 	if err == nil || ctx.Err() != nil {
 		return err != nil && ctx.Err() == context.DeadlineExceeded
 	}
+	if errors.Is(err, errHardwareCapacity) {
+		return true
+	}
 	if exit, ok := errors.AsType[*exec.ExitError](err); ok {
 		return exit.ExitCode() < 0 || exit.ExitCode() >= 127
 	}
@@ -587,10 +590,21 @@ func (r hardwareRunner) startUsing(ctx context.Context, c Command, start func(Co
 func (r hardwareRunner) Run(ctx context.Context, c Command) (err error) {
 	if r.cutShort != nil {
 		defer func() {
-			if endedWithoutAnswer(ctx, err) {
+			// A card that films use can refuse a test, and FFmpeg reports that
+			// like an ordinary no.
+			refused := err != nil && c.hardwareProbe && besideViewers(ctx) && ctx.Err() == nil
+			if refused || endedWithoutAnswer(ctx, err) {
 				r.cutShort.Store(true)
 			}
 		}()
+	}
+	if besideViewers(ctx) {
+		c.Background = true
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(besideViewersPause):
+		}
 	}
 	res, err := r.gate.acquire(ctx, c, r.log)
 	if err != nil {

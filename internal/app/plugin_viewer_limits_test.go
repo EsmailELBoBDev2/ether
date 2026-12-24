@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -70,7 +71,7 @@ func testPluginViewerLimits(t *testing.T, field, fields string) {
 		if err := json.Unmarshal(fmt.Appendf(nil, fields, group), &values); err != nil {
 			t.Fatal(err)
 		}
-		items = append(items, core.KindItem{ID: strings.ReplaceAll(title, " ", "-"), Level: "clip", Title: title, Year: 2025, Released: 1704067200, Playable: true, Fields: values,
+		items = append(items, core.KindItem{ID: strings.ReplaceAll(title, " ", "-"), Level: "clip", Title: title, Year: 2025, Released: 1704067200, Rating: map[string]float64{"Drama": 9, "Horror": 5}[group], Playable: true, Fields: values,
 			Art: []core.KindArtRef{{Role: "poster", URL: poster}}})
 	}
 	if _, err := a.pluginsRT.pluginitems.UpsertItems(ctx, pluginID, "clip", items); err != nil {
@@ -163,6 +164,31 @@ func testPluginViewerLimits(t *testing.T, field, fields string) {
 		}
 		if view == "" {
 			t.Fatalf("no Clips library: %s", views)
+		}
+		// A filter the plugin doesn't know never lists everything instead.
+		for filter, want := range map[string][]string{
+			"Tags=nobody": nil, "Filters=IsResumable": nil, "MinCommunityRating=8": {"Clip one"}, "MinCommunityRating=10": nil,
+			"NameStartsWith=C": {"Clip one", "Clip two"}, "NameStartsWith=X": nil, "OfficialRatings=PG": nil,
+			"MinPremiereDate=2030-01-01T00:00:00Z": nil, "Years=1999": nil, "Years=2025": {"Clip one", "Clip two"},
+		} {
+			_, body := call("jellyfin", "GET", "/jellyfin/Items?Recursive=true&SortBy=SortName&ParentId="+view+"&"+filter, "")
+			var page struct {
+				Items            []struct{ Name string }
+				TotalRecordCount int
+			}
+			if err := json.Unmarshal([]byte(body), &page); err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, item := range page.Items {
+				got = append(got, item.Name)
+			}
+			if blocked {
+				want = slices.DeleteFunc(slices.Clone(want), func(name string) bool { return name == "Clip two" })
+			}
+			if !slices.Equal(got, want) || page.TotalRecordCount != len(want) {
+				t.Errorf("blocked=%v %s: %q of %d, want %q", blocked, filter, got, page.TotalRecordCount, want)
+			}
 		}
 		// title: the answer names the title to a viewer without limits.
 		// group: it names the group. Neither may reach the other viewer.

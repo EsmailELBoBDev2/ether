@@ -1266,7 +1266,7 @@ func (s *Service) sanitizePluginLibraryQuery(ctx context.Context, lib core.Libra
 // predicates are handled separately by pluginBrowseQuery, which folds them
 // into the query that reaches the store.
 func pluginQuerySQLReady(q frontend.ItemQuery) bool {
-	if q.AdjacentTo != 0 || q.StartAt != 0 || q.Season != nil || q.RegularEpisodesOnly {
+	if q.AdjacentTo != 0 || q.StartAt != 0 || q.Season != nil || q.RegularEpisodesOnly || q.Resumable {
 		return false
 	}
 	if q.Favorite != nil && *q.Favorite {
@@ -1283,6 +1283,7 @@ func pluginQuerySQLReady(q frontend.ItemQuery) bool {
 		len(f.ContentRatings) == 0 && len(f.ExcludeContentRatings) == 0 && f.MinContentRating == "" &&
 		len(f.IncludeCollectionNames) == 0 && len(f.ExcludeCollectionNames) == 0 &&
 		f.Collection == 0 && len(f.Collections) == 0 && len(f.ExcludeCollections) == 0 &&
+		len(f.Tags) == 0 && len(f.TagNames) == 0 &&
 		len(f.Credits) == 0 && len(f.StudioFilters) == 0 && len(f.TitleFilters) == 0 &&
 		f.FirstCharacter == "" &&
 		f.NameStartsWith == "" && f.NameStartsWithOrGreater == "" && f.NameLessThan == "" &&

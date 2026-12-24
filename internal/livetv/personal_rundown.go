@@ -268,10 +268,7 @@ func (s *Service) buildPersonal(ctx context.Context, c Channel, u *core.User) er
 		return err
 	}
 
-	lengths, err := s.pickLengths(ctx, picks)
-	if err != nil {
-		return err
-	}
+	lengths := s.pickLengths(ctx, picks)
 	safe := picks[:0]
 	for _, p := range picks {
 		if p.Title != nil && lengths[p.Title.Key] > 0 {
@@ -339,11 +336,12 @@ func (s *Service) buildPersonal(ctx context.Context, c Channel, u *core.User) er
 }
 
 // pickLengths are the real lengths of what a personal channel can air, as far as
-// they are known.
-func (s *Service) pickLengths(ctx context.Context, picks []core.PersonalPick) (map[core.RatingKey]time.Duration, error) {
+// they are known. The channel is built without them if they can't be read.
+func (s *Service) pickLengths(ctx context.Context, picks []core.PersonalPick) map[core.RatingKey]time.Duration {
 	known, err := s.titleFacts(ctx)
 	if err != nil {
-		return nil, err
+		s.o.Logger.Debug("title lengths not read for a personal channel", "error", err)
+		return nil
 	}
 	items, out := map[core.RatingKey]Item{}, map[core.RatingKey]time.Duration{}
 	for _, p := range picks {
@@ -353,15 +351,18 @@ func (s *Service) pickLengths(ctx context.Context, picks []core.PersonalPick) (m
 		}
 	}
 	if s.o.FileLengths == nil {
-		return out, nil
+		return out
 	}
-	files, _, err := s.o.FileLengths(ctx, slices.Sorted(maps.Keys(items)))
+	files, _, err := s.o.FileLengths(ctx, slices.Sorted(maps.Keys(items)), time.Time{})
+	if err != nil {
+		s.o.Logger.Debug("file lengths not read for a personal channel", "error", err)
+	}
 	for key, copies := range files {
 		if length, ok := lengthOf(items[key], copies); ok && !known[key].played {
 			out[key] = length
 		}
 	}
-	return out, err
+	return out
 }
 
 // personalPlanned tells a viewer's apps that the plan of a personal channel changed.

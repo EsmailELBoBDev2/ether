@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -180,7 +182,10 @@ func (s *Service) storeLengths(ctx context.Context, id string, at time.Time, len
 		if _, err := tx.ExecContext(ctx, put, id, int64(key), at.UnixMilli(), length.Milliseconds(), ""); err != nil {
 			return time.Time{}, err
 		}
-		if title, ok := c.titles()[key]; ok && once {
+		if !once {
+			continue
+		}
+		if title, ok := c.titles()[key]; ok {
 			next := at.Add(time.Millisecond)
 			if _, err := tx.ExecContext(ctx, put, id, int64(key), next.UnixMilli(), c.lengths.at(title, next).DurationMS, ""); err != nil {
 				return time.Time{}, err
@@ -243,11 +248,14 @@ type titleFact struct {
 	voice  time.Duration // of one copy, which another one has to confirm
 	copy   string        // the release that said it
 	played bool          // it was seen on a channel, not only read from a file
+	rests  time.Time     // no file of it could be measured, and none is until then
+	failed int           // so often
 }
 
 const (
 	factLength = iota // the from_ms of a title's rows without a channel
 	factVoice
+	factRests // until length_ms, with the failures as note
 )
 
 func (s *Service) titleFacts(ctx context.Context) (map[core.RatingKey]titleFact, error) {
@@ -264,7 +272,10 @@ func (s *Service) titleFacts(ctx context.Context) (map[core.RatingKey]titleFact,
 			return nil, err
 		}
 		fact := out[core.RatingKey(key)]
-		if d := time.Duration(length) * time.Millisecond; what == factVoice {
+		if d := time.Duration(length) * time.Millisecond; what == factRests {
+			fact.rests = time.UnixMilli(length)
+			fact.failed, _ = strconv.Atoi(note)
+		} else if what == factVoice {
 			fact.voice, fact.copy = d, note
 		} else {
 			fact.length, fact.played = d, note == "played"
@@ -286,7 +297,33 @@ func (s *Service) keepFileLengths(ctx context.Context, wanted map[core.RatingKey
 		fact.length = length
 		learned[key] = fact
 	}
-	return s.keepFacts(ctx, known, learned)
+	// A large library goes in pieces, so that other writers get their turn.
+	for keys := range slices.Chunk(slices.Collect(maps.Keys(learned)), 500) {
+		part := map[core.RatingKey]titleFact{}
+		for _, key := range keys {
+			part[key] = learned[key]
+		}
+		if err := s.keepFacts(ctx, known, part); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// restTitle leaves a title's files alone for a day when they could not be
+// measured, and for a week after another time.
+func (s *Service) restTitle(ctx context.Context, known map[core.RatingKey]titleFact, key core.RatingKey) error {
+	fact := known[key]
+	pause := 24 * time.Hour
+	if fact.failed++; fact.failed > 1 {
+		pause = 7 * 24 * time.Hour
+	}
+	fact.rests = s.o.Now().Add(pause)
+	known[key] = fact
+	_, err := s.o.DB.ExecContext(ctx, `INSERT INTO livetv_title_lengths(channel_id,title_key,from_ms,length_ms,note) VALUES('',?,?,?,?)
+		ON CONFLICT(channel_id,title_key,from_ms) DO UPDATE SET length_ms=excluded.length_ms,note=excluded.note`,
+		int64(key), factRests, fact.rests.UnixMilli(), strconv.Itoa(fact.failed))
+	return err
 }
 
 func (s *Service) keepFacts(ctx context.Context, known, learned map[core.RatingKey]titleFact) error {

@@ -35,7 +35,7 @@ func TestFilesGiveAChannelItsLengths(t *testing.T) {
 	found.Store(&map[core.RatingKey][]time.Duration{})
 	episode := func(n int) core.RatingKey { return core.EpisodeKey(7, 1, n) }
 	node := func() *Service {
-		return testService(t, Options{DB: db, Now: clock.Now, FileLengths: func(context.Context, []core.RatingKey) (map[core.RatingKey][]time.Duration, []core.RatingKey, error) {
+		return testService(t, Options{DB: db, Now: clock.Now, FileLengths: func(context.Context, []core.RatingKey, time.Time) (map[core.RatingKey][]time.Duration, []core.RatingKey, error) {
 			return *found.Load(), nil, nil
 		}})
 	}
@@ -115,6 +115,14 @@ func TestFilesGiveAChannelItsLengths(t *testing.T) {
 	if at < 0 || second[at].Item.Key != first[i].Item.Key {
 		t.Fatalf("%s of the old guide is %q now", first[i].ID, moved)
 	}
+	// Asked for when it has aired, it is that airing and not the next.
+	clock.Set(first[i].End.Add(2 * time.Hour))
+	past := s.MovedProgrammeID(first[i].ID)
+	at = slices.IndexFunc(second, func(p Programme) bool { return p.ID == past })
+	if at < 0 || second[at].Item.Key != first[i].Item.Key || !second[at].Start.Before(clock.Now()) {
+		t.Fatalf("%s of the old guide is %q after it aired", first[i].ID, past)
+	}
+	clock.Set(now)
 	if id := s.MovedProgrammeID(second[at].ID); id != second[at].ID {
 		t.Fatalf("a programme of the guide is called %q", id)
 	}
@@ -166,7 +174,7 @@ func TestFilesGiveAChannelItsLengths(t *testing.T) {
 // turns out to be shorter or longer.
 func TestPersonalChannelHasRealLengths(t *testing.T) {
 	now := time.Date(2026, 12, 24, 20, 0, 0, 0, time.UTC)
-	s := testService(t, Options{Picker: personalTestPicker{}, Now: func() time.Time { return now }, FileLengths: func(_ context.Context, keys []core.RatingKey) (map[core.RatingKey][]time.Duration, []core.RatingKey, error) {
+	s := testService(t, Options{Picker: personalTestPicker{}, Now: func() time.Time { return now }, FileLengths: func(_ context.Context, keys []core.RatingKey, _ time.Time) (map[core.RatingKey][]time.Duration, []core.RatingKey, error) {
 		return map[core.RatingKey][]time.Duration{keys[0]: {57 * time.Minute}}, nil, nil
 	}})
 	c := testChannel()
@@ -289,4 +297,164 @@ type fixedDVRGuide struct {
 
 func (g fixedDVRGuide) DVRGuide(context.Context, int64, time.Time, time.Time) ([]dvr.Programme, error) {
 	return g.programmes, nil
+}
+
+// A title that a rule records and the viewer cancelled stays cancelled when the
+// plan moves it by hours, and once more.
+func TestCancelledRecordingStaysCancelledWhenThePlanMoves(t *testing.T) {
+	now := time.Date(2026, 12, 24, 20, 10, 0, 0, time.UTC)
+	owner, dir := core.User{ID: 1, IsOwner: true}, t.TempDir()
+	s := testService(t, Options{Now: func() time.Time { return now }, DVR: func() DVRSettings { return DVRSettings{Dir: dir} }, InputUser: func(context.Context) (*core.User, error) { return &owner, nil }})
+	c := Channel{ID: "films", Name: "Films", Number: "1", Kind: "virtual", Enabled: true}
+	key := func(n int) core.RatingKey { return core.MovieKey(int64(n + 1)) }
+	for n := range 12 {
+		c.Items = append(c.Items, Item{Key: key(n), Title: fmt.Sprint("Film ", n+1), DurationMS: (2 * time.Hour).Milliseconds()})
+	}
+	if _, err := s.SaveChannel(t.Context(), c); err != nil {
+		t.Fatal(err)
+	}
+	guide := func() []Programme {
+		t.Helper()
+		if err := s.RefreshGuide(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.buildVirtualGuide(t.Context(), false); err != nil {
+			t.Fatal(err)
+		}
+		return s.virtualProgrammes(c, now, now.Add(23*time.Hour), "guide")
+	}
+	jobs := func() []dvr.Job {
+		t.Helper()
+		var programmes []dvr.Programme
+		for _, p := range guide() {
+			p := dvrProgramme(p, c.Name)
+			p.MediaType = "" // only its title and its time, as an airing without facts
+			programmes = append(programmes, p)
+		}
+		s.recorder.planner.Guide = fixedDVRGuide{s, programmes}
+		if err := s.recorder.planner.RunViewer(t.Context(), owner.ID); err != nil {
+			t.Fatal(err)
+		}
+		out, err := s.recorder.store.Jobs(t.Context(), dvr.JobQuery{UserID: owner.ID, From: now.Add(-time.Hour), Until: now.Add(7 * 24 * time.Hour)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	first := guide()
+	film := first[6].Item
+	if err := s.recorder.store.SaveRule(t.Context(), &dvr.Rule{UserID: owner.ID, Kind: dvr.RuleSeries, Title: film.Title, SlotMinute: -1, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	planned := jobs()
+	if len(planned) == 0 || planned[0].Status != dvr.JobScheduled {
+		t.Fatalf("the rule planned %+v", planned)
+	}
+	stay := len(planned)
+	for i := range planned {
+		planned[i].Status = dvr.JobCancelled
+		if err := s.recorder.store.UpdateJob(t.Context(), &planned[i]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, short := range []time.Duration{80 * time.Minute, 95 * time.Minute} {
+		lengths := map[core.RatingKey]time.Duration{}
+		for n := range 12 {
+			lengths[key(n)] = short
+		}
+		if _, err := s.setLengths(t.Context(), c.ID, first[1].Start, lengths); err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			after := jobs()
+			cancelled := 0
+			for _, job := range after {
+				if job.Status == dvr.JobCancelled {
+					cancelled++
+					continue
+				}
+				on := s.virtualProgrammes(c, job.Programme.Start, job.Programme.Start.Add(time.Second), "guide")
+				if len(on) != 1 || on[0].ID != job.Programme.ID || on[0].Item.Key != film.Key {
+					t.Fatalf("with films of %v a job is at %v, where %v", short, job.Programme.Start, airingsOf(on))
+				}
+			}
+			// Shorter films air more often, and an airing that is new is planned.
+			if cancelled != stay || after[0].Status != dvr.JobCancelled {
+				t.Fatalf("with films of %v %d of %d stayed cancelled", short, cancelled, stay)
+			}
+		}
+	}
+}
+
+// Files that can't be measured are left alone after three in a row, each for a
+// day and then a week, and a look reads only what is new or has changed.
+func TestFilesThatCannotBeMeasuredRest(t *testing.T) {
+	now := time.Date(2026, 12, 24, 20, 10, 0, 0, time.UTC)
+	tried, looked, away := map[core.RatingKey]int{}, []int{}, true
+	s := testService(t, Options{Now: func() time.Time { return now },
+		FileLengths: func(_ context.Context, keys []core.RatingKey, since time.Time) (map[core.RatingKey][]time.Duration, []core.RatingKey, error) {
+			if !since.IsZero() {
+				looked = append(looked, 0)
+				return nil, nil, nil
+			}
+			looked = append(looked, len(keys))
+			return nil, keys, nil
+		},
+		MeasureFile: func(_ context.Context, key core.RatingKey) ([]time.Duration, error) {
+			tried[key]++
+			if away {
+				return nil, context.DeadlineExceeded
+			}
+			return []time.Duration{100 * time.Minute}, nil
+		}})
+	c := Channel{ID: "films", Name: "Films", Number: "1", Kind: "virtual", Enabled: true}
+	const films = 30
+	for n := range films {
+		c.Items = append(c.Items, Item{Key: core.MovieKey(int64(n + 1)), Title: fmt.Sprint(n + 1), DurationMS: (105 * time.Minute).Milliseconds()})
+	}
+	if _, err := s.SaveChannel(t.Context(), c); err != nil {
+		t.Fatal(err)
+	}
+	collect := func(rounds int, every time.Duration) (asked int) {
+		t.Helper()
+		before := 0
+		for _, n := range tried {
+			before += n
+		}
+		for range rounds {
+			if err := s.collectLengths(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			now = now.Add(every)
+		}
+		for _, n := range tried {
+			asked += n
+		}
+		return asked - before
+	}
+	looked = nil
+	if n := collect(5, time.Minute); n != 3 {
+		t.Fatalf("%d files tried within minutes, want 3", n)
+	}
+	if want := []int{films, 0, 0, 0, 0}; !slices.Equal(looked[len(looked)-5:], want) && !slices.Equal(looked, []int{films, 0, 0, 0, 0, 0, 0, 0, 0}) {
+		t.Fatalf("the looks read %v titles", looked)
+	}
+	now = now.Add(time.Hour)
+	if n := collect(60*24, time.Hour); n > films*11 {
+		t.Fatalf("%d tries of %d files in sixty days", n, films)
+	}
+	for key, n := range tried {
+		if n < 5 || n > 11 {
+			t.Fatalf("film %d was tried %d times in sixty days", key.TMDB(), n)
+		}
+	}
+	away = false
+	collect(8*24, time.Hour)
+	if n := collect(24*30, time.Hour); n != 0 {
+		t.Fatalf("%d files measured again", n)
+	}
+	facts, err := s.titleFacts(t.Context())
+	if err != nil || len(facts) != films || facts[core.MovieKey(1)].length != 100*time.Minute {
+		t.Fatalf("%d lengths known (%v)", len(facts), err)
+	}
 }

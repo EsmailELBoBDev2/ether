@@ -4,6 +4,7 @@ import (
 	"context"
 	"maps"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -22,7 +23,20 @@ const (
 	// nextOpens is the time the next programme gets to open when a title ends
 	// before anybody knew that it would.
 	nextOpens = 6 * time.Second
+	// A scan stores what it found a while after it looked.
+	scanTakes = 10 * time.Minute
+	// So many files in a row that can't be measured end a round: the folder is away.
+	mostUnmeasured = 3
 )
+
+// lengthsLook is what the last look at the owner's files covered.
+type lengthsLook struct {
+	mu         sync.Mutex
+	at         time.Time
+	titles     []core.RatingKey // sorted
+	unmeasured map[core.RatingKey]bool
+	measure    time.Time // the next round of measuring
+}
 
 // plausibleLength reports a length that one copy of a title is enough for. The
 // lists have a film's length nearly exactly, and for an episode often the place it
@@ -133,6 +147,8 @@ func (s *Service) collectLengths(ctx context.Context) error {
 	if !s.WorkAllowed() || !s.lengthsReady() {
 		return nil
 	}
+	s.lengthsLook.mu.Lock()
+	defer s.lengthsLook.mu.Unlock()
 	channels, err := s.lengthChannels(ctx)
 	if err != nil || len(channels) == 0 {
 		return err
@@ -146,25 +162,48 @@ func (s *Service) collectLengths(ctx context.Context) error {
 		return err
 	}
 	if s.o.FileLengths != nil {
-		found, unmeasured, err := s.o.FileLengths(ctx, slices.Sorted(maps.Keys(wanted)))
+		found, err := s.lookAtFiles(ctx, slices.Sorted(maps.Keys(wanted)))
 		if err != nil {
 			return err
 		}
 		if err := s.keepFileLengths(ctx, wanted, known, found); err != nil {
+			s.lengthsLook.titles = nil // look at all of them again
 			return err
 		}
 		if err := s.giveLengths(ctx, channels, known); err != nil {
 			return err
 		}
-		for _, key := range unmeasured {
+		look, failed := &s.lengthsLook, 0
+		if s.o.Now().Before(look.measure) {
+			return nil
+		}
+		for _, key := range slices.Sorted(maps.Keys(look.unmeasured)) {
+			if fact := known[key]; fact.length > 0 {
+				delete(look.unmeasured, key)
+				continue
+			} else if s.o.Now().Before(fact.rests) {
+				continue
+			}
 			copies, err := s.o.MeasureFile(ctx, key)
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			if err != nil {
+			if len(copies) == 0 {
+				if err := s.restTitle(ctx, known, key); err != nil {
+					return err
+				}
+				if err == nil {
+					continue
+				}
 				s.o.Logger.Debug("a file for a channel could not be measured", "key", key, "error", err)
+				if failed++; failed == mostUnmeasured {
+					look.measure = s.o.Now().Add(lengthsEvery)
+					break
+				}
 				continue
 			}
+			failed = 0
+			delete(look.unmeasured, key)
 			if err := s.keepFileLengths(ctx, wanted, known, map[core.RatingKey][]time.Duration{key: copies}); err != nil {
 				return err
 			}
@@ -176,6 +215,45 @@ func (s *Service) collectLengths(ctx context.Context) error {
 		}
 	}
 	return s.giveLengths(ctx, channels, known)
+}
+
+// lookAtFiles returns the lengths of the files that are new or have changed since
+// the last look.
+func (s *Service) lookAtFiles(ctx context.Context, titles []core.RatingKey) (map[core.RatingKey][]time.Duration, error) {
+	last, now := &s.lengthsLook, s.o.Now()
+	var added, known []core.RatingKey
+	for _, key := range titles {
+		if _, ok := slices.BinarySearch(last.titles, key); ok {
+			known = append(known, key)
+		} else {
+			added = append(added, key)
+		}
+	}
+	found, unmeasured, err := s.o.FileLengths(ctx, added, time.Time{})
+	if err == nil && len(known) > 0 {
+		var changed map[core.RatingKey][]time.Duration
+		var more []core.RatingKey
+		changed, more, err = s.o.FileLengths(ctx, known, last.at.Add(-scanTakes))
+		if found == nil {
+			found = map[core.RatingKey][]time.Duration{}
+		}
+		maps.Copy(found, changed)
+		unmeasured = append(unmeasured, more...)
+	}
+	if err != nil {
+		return nil, err
+	}
+	next := map[core.RatingKey]bool{}
+	for _, key := range known {
+		if last.unmeasured[key] && len(found[key]) == 0 {
+			next[key] = true
+		}
+	}
+	for _, key := range unmeasured {
+		next[key] = true
+	}
+	last.at, last.titles, last.unmeasured = now, titles, next
+	return found, nil
 }
 
 func (s *Service) lengthChannels(ctx context.Context) ([]Channel, error) {

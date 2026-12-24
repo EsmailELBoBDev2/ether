@@ -18,8 +18,9 @@ type titleFile struct {
 }
 
 // titleFiles are the whole files of films and single episodes among these titles.
-// Files of several episodes, or in parts, say nothing about one title.
-func (s *Service) titleFiles(ctx context.Context, keys []core.RatingKey) ([]titleFile, error) {
+// Files of several episodes, or in parts, say nothing about one title. With since
+// it reads only films and series with a file that changed from then on.
+func (s *Service) titleFiles(ctx context.Context, keys []core.RatingKey, since time.Time) ([]titleFile, error) {
 	wanted, titles := make(map[core.RatingKey]bool, len(keys)), map[core.RatingKey]bool{}
 	for _, key := range keys {
 		title := key
@@ -32,6 +33,14 @@ func (s *Service) titleFiles(ctx context.Context, keys []core.RatingKey) ([]titl
 	}
 	var out []titleFile
 	for chunk := range slices.Chunk(slices.Sorted(maps.Keys(titles)), 200) {
+		if !since.IsZero() {
+			var err error
+			if chunk, err = s.changedTitles(ctx, chunk, since); err != nil {
+				return nil, err
+			} else if len(chunk) == 0 {
+				continue
+			}
+		}
 		args := []any{int(KindVideo)}
 		for _, title := range chunk {
 			args = append(args, int64(title))
@@ -82,10 +91,33 @@ func (s *Service) titleFiles(ctx context.Context, keys []core.RatingKey) ([]titl
 	return out, nil
 }
 
+func (s *Service) changedTitles(ctx context.Context, titles []core.RatingKey, since time.Time) ([]core.RatingKey, error) {
+	args := []any{since.Unix()}
+	for _, title := range titles {
+		args = append(args, int64(title))
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT title_key FROM local_files
+		WHERE updated_at>=? AND title_key IN (`+strings.TrimSuffix(strings.Repeat("?,", len(titles)), ",")+`) AND title_key<>0 AND match_state='matched'`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var changed []core.RatingKey
+	for rows.Next() {
+		var title int64
+		if err := rows.Scan(&title); err != nil {
+			return nil, err
+		}
+		changed = append(changed, core.RatingKey(title))
+	}
+	return changed, rows.Err()
+}
+
 // TitleLengths is how long the files of these titles run, as the last scan found
 // it, and the titles that have only files which were never read. It reads none.
-func (s *Service) TitleLengths(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey][]time.Duration, []core.RatingKey, error) {
-	files, err := s.titleFiles(ctx, keys)
+// With since it leaves out films and series whose files are all as they were then.
+func (s *Service) TitleLengths(ctx context.Context, keys []core.RatingKey, since time.Time) (map[core.RatingKey][]time.Duration, []core.RatingKey, error) {
+	files, err := s.titleFiles(ctx, keys, since)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -108,7 +140,7 @@ func (s *Service) TitleLengths(ctx context.Context, keys []core.RatingKey) (map[
 
 // MeasureTitle reads the headers of a title's files that were never read.
 func (r *Runner) MeasureTitle(ctx context.Context, key core.RatingKey) ([]time.Duration, error) {
-	files, err := r.svc.titleFiles(ctx, []core.RatingKey{key})
+	files, err := r.svc.titleFiles(ctx, []core.RatingKey{key}, time.Time{})
 	if err != nil {
 		return nil, err
 	}
@@ -119,6 +151,6 @@ func (r *Runner) MeasureTitle(ctx context.Context, key core.RatingKey) ([]time.D
 			}
 		}
 	}
-	lengths, _, err := r.svc.TitleLengths(ctx, []core.RatingKey{key})
+	lengths, _, err := r.svc.TitleLengths(ctx, []core.RatingKey{key}, time.Time{})
 	return lengths[key], err
 }

@@ -257,12 +257,12 @@ func (a *App) liveTitlesRestricted(u *core.User) bool {
 }
 
 // titleFileLengths is how long the owner's files of these titles run.
-func (a *App) titleFileLengths(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey][]time.Duration, []core.RatingKey, error) {
+func (a *App) titleFileLengths(ctx context.Context, keys []core.RatingKey, since time.Time) (map[core.RatingKey][]time.Duration, []core.RatingKey, error) {
 	files := a.localMediaService()
 	if files == nil {
 		return nil, nil, nil
 	}
-	return files.TitleLengths(ctx, keys)
+	return files.TitleLengths(ctx, keys, since)
 }
 
 func (a *App) measureTitleFile(ctx context.Context, key core.RatingKey) ([]time.Duration, error) {

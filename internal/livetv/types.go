@@ -528,7 +528,7 @@ type Options struct {
 	// FileLengths returns how long the owner's files of these titles run, without
 	// opening one, and the titles whose files were never measured. MeasureFile
 	// reads the headers of one of those.
-	FileLengths func(context.Context, []core.RatingKey) (lengths map[core.RatingKey][]time.Duration, unmeasured []core.RatingKey, err error)
+	FileLengths func(ctx context.Context, titles []core.RatingKey, since time.Time) (lengths map[core.RatingKey][]time.Duration, unmeasured []core.RatingKey, err error)
 	MeasureFile func(context.Context, core.RatingKey) ([]time.Duration, error)
 	// LengthsReady reports that all nodes of a cluster can lay out a plan with them.
 	LengthsReady func() bool

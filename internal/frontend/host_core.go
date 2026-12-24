@@ -393,6 +393,13 @@ func IsExplicitVersionSlotSelector(selector string) bool {
 	return core.IsExplicitVersionSlotSelector(selector)
 }
 
+// NamesResolutionRow reports whether selector is a configured row for a
+// resolution of the profile (core.VersionSlotSelector.NamesResolution).
+func NamesResolutionRow(selector string) bool {
+	slot, ok := core.ParseVersionSlotSelector(selector)
+	return ok && slot.NamesResolution()
+}
+
 // IsSameQualityAlternative reports whether selector denotes a configured
 // fallback copy without a named resolution tier.
 func IsSameQualityAlternative(selector string) bool {

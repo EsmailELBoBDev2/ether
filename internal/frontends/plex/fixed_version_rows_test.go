@@ -39,10 +39,14 @@ func (i *countingIndexer) FetchNZB(ctx context.Context, r core.Release) ([]byte,
 // them while Auto starts costs nothing either, and a viewer who picks one
 // gets that resolution, also while Auto still hangs.
 func TestPlexListsAndPlaysUnsearchedResolutions(t *testing.T) {
-	for _, pick := range []string{"after Back", "in a new playback session while Auto hangs", "later in the same playback session while Auto hangs"} {
+	for _, pick := range []string{pickLater, "after Back", "in a new playback session while Auto hangs", "later in the same playback session while Auto hangs"} {
 		t.Run(pick, func(t *testing.T) { listAndPlayUnsearchedResolutions(t, pick) })
 	}
 }
+
+// The page has stood open for so long that Ether no longer knows which list the
+// app holds, as after a restart. The app names the row by its place alone.
+const pickLater = "an hour after the page was read"
 
 func listAndPlayUnsearchedResolutions(t *testing.T, pick string) {
 	uhd := mobileSlotRelease("uhd", "Fjord.Harbor.1999.2160p.WEB-DL.H.265.DDP5.1-AAA", 20)
@@ -128,11 +132,26 @@ func listAndPlayUnsearchedResolutions(t *testing.T, pick string) {
 				q := url.Values{"path": {path}, "mediaIndex": {strconv.Itoa(index)}, "partIndex": {"0"},
 					"mediaID": {fmt.Sprint(body.Media[index].ID)}, "session": {session},
 					"protocol": {"hls"}, "directPlay": {"1"}, "directStream": {"1"}}
-				if index > 0 {
+				if pick == pickLater {
+					q.Del("mediaID")
+				} else if index > 0 {
 					q.Set("key", body.Media[index].Part[0].Key)
 				}
 				rec := f.get(t, "/video/:/transcode/universal/decision?"+q.Encode(), headers...)
 				return rec.Code == http.StatusOK && !strings.Contains(rec.Body.String(), `generalDecisionCode="`+strconv.Itoa(codeGeneralError)+`"`)
+			}
+			if pick == pickLater {
+				later.Store(int64(time.Hour))
+				if _, issued := f.srv.playIDs.releases(ik, f.srv.now()); issued {
+					t.Fatal("the list is still known")
+				}
+				if !decide(2, "pick") {
+					t.Fatal("the picked 720p version did not play")
+				}
+				if ps, ok := mgr.SessionFor(ownerUser.ID, "viewer-app", key); !ok || ps.Resolution.Release.ID != "sd" {
+					t.Fatalf("picked 720p, played %+v", ps)
+				}
+				return
 			}
 			if !decide(0, "start") {
 				t.Fatal("Auto did not start")

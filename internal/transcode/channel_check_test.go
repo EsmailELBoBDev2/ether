@@ -225,6 +225,43 @@ func TestOlderCheckStaysInUseWhileUHDIsMeasured(t *testing.T) {
 	}
 }
 
+// A server that was given more cores is measured again. The old answer serves
+// until then, and what a busy server can say about 1080p counts at once.
+func TestMoreCoresAreMeasuredAgain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cores := hoststat.CPUAllowance().Cores
+		path := filepath.Join(t.TempDir(), "channel-capability.json")
+		old := withUHD(storedCheck(3, "release 1"), 2.4)
+		old.Cores = cores / 4
+		if err := WriteCapabilityCache(path, channelCheckFormat, fmt.Sprintf("card/channel-%d", channelCheckVersion), old); err != nil {
+			t.Fatal(err)
+		}
+		m, _, _ := ledgerManager(8)
+		m.log = slog.New(slog.DiscardHandler)
+		m.opts.cpuLoad = func() float64 { return 100 }
+		id := channelIdentity{hardware: "card", check: "release 1"}
+		m.channelCheck.identity = func() channelIdentity { return id }
+		m.channelCheck.measure = func(context.Context) (ChannelCapability, error) {
+			if c, ok := m.ChannelCapability(); m.channelCheck.runs.Load() == 1 && (!ok || c.Cores != cores/4) {
+				t.Errorf("during the first check: %+v", c)
+			}
+			c := storedCheck(9, "")
+			c.uhdDoubt = "1.1x at 4K"
+			return c, nil
+		}
+		if !m.settleChannelCheck(t.Context(), path, id, false) {
+			t.Fatal("the check did not settle")
+		}
+		c, _ := m.ChannelCapability()
+		if _, speed := c.Judge("h264", 1080); speed != 9 || c.Cores != cores || c.UHDChecked() {
+			t.Fatalf("after a busy check: %+v", c)
+		}
+		if verdict, _ := c.Judge("hevc", 2160); verdict != ChannelFast {
+			t.Fatalf("4K is judged %v, and it was fast with fewer cores", verdict)
+		}
+	})
+}
+
 // With 4K, as a check that finished on a quiet server stores it.
 func withUHD(c ChannelCapability, speed float64) ChannelCapability {
 	c.Tiers = append(c.Tiers, ChannelTier{Codec: "hevc", Height: 2160, Backend: AccelNVENC, Speed: speed, Cores: 0.4})

@@ -297,7 +297,7 @@ func (m *Manager) settleChannelCheck(ctx context.Context, path string, id channe
 	if usable && m.channelIdentity().hardware == id.hardware {
 		m.channelCheck.result.Store(&verifiedCapability{id.hardware, stored})
 		tier, _ := stored.Tier("h264", 1080)
-		if stored.Checked == id.check && stored.UHD == uhdCheckVersion && (tier.Backend != AccelNVENC || stored.Sessions > 0) {
+		if stored.Checked == id.check && !outgrown(stored) && stored.UHD == uhdCheckVersion && (tier.Backend != AccelNVENC || stored.Sessions > 0) {
 			return true
 		}
 	}
@@ -317,9 +317,16 @@ func (m *Manager) settleChannelCheck(ctx context.Context, path string, id channe
 	}
 	result, err := m.measureChannels(ctx, func() bool { return m.channelIdentity() == id }, func(c ChannelCapability) {
 		// An earlier full answer for this hardware is worth more than half a new one.
-		if old := m.channelCheck.result.Load(); old == nil || old.hardware != id.hardware || !old.UHDChecked() {
-			keep(c, 0)
+		old := m.channelCheck.result.Load()
+		if old != nil && old.hardware == id.hardware && old.UHDChecked() {
+			if !outgrown(old.ChannelCapability) {
+				return
+			}
+			if uhd, ok := old.Tier("hevc", 2160); ok {
+				c.Tiers = append(c.Tiers, uhd) // it holds with more cores, too
+			}
 		}
+		keep(c, 0)
 	})
 	if ctx.Err() != nil || errors.Is(err, errChannelHardwareChanged) {
 		return false
@@ -338,6 +345,11 @@ func (m *Manager) settleChannelCheck(ctx context.Context, path string, id channe
 	}
 	return true
 }
+
+// outgrown reports a result from when the server had fewer cores, at most four
+// fifths of today's. It stays in use, since more cores only help, until a new
+// check has replaced it.
+func outgrown(c ChannelCapability) bool { return c.Cores <= hoststat.CPUAllowance().Cores*0.8 }
 
 var errChannelHardwareChanged = errors.New("the graphics hardware or its settings changed")
 

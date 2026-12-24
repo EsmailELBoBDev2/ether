@@ -981,7 +981,7 @@ func TestHomeRowsAreDoneFromTheTop(t *testing.T) {
 		pr := &Request{User: &ownerUser}
 		now := time.Now()
 		ctx := context.WithValue(withRequest(t.Context(), pr), homePluginReadKey{}, &atomic.Bool{})
-		ctx = context.WithValue(ctx, homeStepsKey{}, &homeSteps{c: newHomeCache(), work: &homeWork{waiting: 1}, started: now, end: now.Add(time.Second)})
+		ctx = context.WithValue(ctx, homeStepsKey{}, &homeSteps{c: newHomeCache(), work: &homeWork{waiting: 1}, started: now.Add(-time.Second), end: now.Add(time.Second)})
 		var order []string
 		pages := make([]hubRender, len(places))
 		rows := f.srv.paintHomeRows(ctx, pr, 0, pages, groups, func(_ context.Context, i int) hubRender {
@@ -1002,43 +1002,47 @@ func TestHomeRowsAreDoneFromTheTop(t *testing.T) {
 }
 
 // One read of a cold disk lasts longer than all the time that is left. The rows from
-// before are shown in time, and nothing of the one that was cut off.
+// before are shown in time, and nothing of the one that was cut off, also when the
+// build was quick until then.
 func TestOneSlowReadDoesNotKeepTheOtherRows(t *testing.T) {
 	var places []homePagePlace
 	for i := range 9 {
 		places = append(places, homePagePlace{fmt.Sprint("row", i), i, ""})
 	}
-	synctest.Test(t, func(t *testing.T) {
-		f := newFixture()
-		defer f.srv.Close()
-		pr := &Request{User: &ownerUser}
-		now := time.Now()
-		steps := &homeSteps{c: newHomeCache(), work: &homeWork{waiting: 1}, started: now.Add(-time.Second), end: now.Add(homeCutAfter - time.Second)}
-		ctx := context.WithValue(withRequest(t.Context(), pr), homePluginReadKey{}, &atomic.Bool{})
-		ctx = context.WithValue(ctx, homeStepsKey{}, steps)
-		rows := f.srv.paintHomeRows(ctx, pr, 0, make([]hubRender, len(places)), homeRowGroups(ctx, places), func(_ context.Context, i int) hubRender {
-			return hubRender{paint: func(ctx context.Context) model.Hub {
-				takes := time.Second
-				if i == 7 {
-					takes = time.Minute
-				}
-				select {
-				case <-time.After(takes):
-				case <-ctx.Done():
-				}
-				return model.Hub{HubIdentifier: places[i].row}
-			}}
-		})
-		shown := 0
-		for _, row := range rows {
-			if row.HubIdentifier != "" {
-				shown++
+	for _, tc := range []struct {
+		before time.Duration // painting begins
+		above  int
+		want   int
+	}{{0, 0, homeRowsAlways}, {400 * time.Millisecond, 0, homeRowsAlways}, {time.Second, 0, homeRowsAlways}, {time.Second, 1, 0}} {
+		synctest.Test(t, func(t *testing.T) {
+			f := newFixture()
+			defer f.srv.Close()
+			pr := &Request{User: &ownerUser}
+			start := time.Now()
+			steps := &homeSteps{c: newHomeCache(), work: &homeWork{waiting: 1}, started: start, end: start.Add(homeCutAfter)}
+			steps.painted.Store(tc.above > 0)
+			ctx := context.WithValue(withRequest(t.Context(), pr), homePluginReadKey{}, &atomic.Bool{})
+			ctx = context.WithValue(ctx, homeStepsKey{}, steps)
+			time.Sleep(tc.before)
+			rows := f.srv.paintHomeRows(ctx, pr, tc.above, make([]hubRender, len(places)), homeRowGroups(ctx, places), func(_ context.Context, i int) hubRender {
+				return hubRender{paint: func(ctx context.Context) model.Hub {
+					takes := 50 * time.Millisecond
+					if i == 7 {
+						takes = time.Minute
+					}
+					select {
+					case <-time.After(takes):
+					case <-ctx.Done():
+					}
+					return model.Hub{HubIdentifier: places[i].row}
+				}}
+			})
+			shown := paintedGroups(rows, homeRowGroups(ctx, places))
+			if took := time.Since(start); shown != tc.want || took > homeCutAfter+time.Second || !steps.cut.Load() {
+				t.Errorf("painting begins after %v with %d rows above: %d rows after %v, cut %t", tc.before, tc.above, shown, took, steps.cut.Load())
 			}
-		}
-		if took := time.Since(now); shown != homeRowsAlways || took > homeCutAfter || !steps.cut.Load() {
-			t.Errorf("%d rows after %v, cut %t", shown, took, steps.cut.Load())
-		}
-	})
+		})
+	}
 }
 
 // A part that hangs is cut off. It says that its read failed, as the real ones do. Whoever

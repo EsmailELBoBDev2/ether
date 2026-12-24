@@ -173,36 +173,53 @@ const (
 
 // paintHomeRows prepares and paints the rows of a screen in the given order. The
 // pages of one group are the pieces of one row. When the time is up, the rows
-// that are not done stay empty. above is how many rows were painted before these.
+// that are not done stay empty. above is how many rows were painted before these:
+// with one of them there is something to show, so all of these may be left out.
 func (s *Server) paintHomeRows(ctx context.Context, pr *Request, above int, pages []hubRender, groups [][]int, prepare func(context.Context, int) hubRender) []model.Hub {
 	rows := make([]model.Hub, len(pages))
+	apart := homePaintsApart(ctx) // the first rows by themselves
 	for next := 0; next < len(groups); {
+		first, together := next, false
+		part, done := ctx, func() bool { return true }
+		switch {
+		case above > 0 || first >= homeRowsAlways:
+			var ok bool
+			if part, done, ok = homePart(ctx); !ok {
+				return rows
+			}
+		case !apart && len(groups) > homeRowsAlways:
+			part, done, together = homeFirstPart(ctx)
+		}
 		var chunk []hubRender
 		var at []int
-		first, part, done, ok := next, ctx, func() bool { return true }, true
-		if above+first >= homeRowsAlways {
-			if part, done, ok = homePart(ctx); !ok {
-				break
-			}
-		}
+		ended := func() bool { return together && part.Err() != nil }
 		for ; next < len(groups) && len(at) < homePagesAtOnce; next++ {
 			if above+next >= homeRowsAlways && !homeStep(ctx) {
 				groups = groups[:next]
 				break
 			}
-			if next-first >= homeRowsAlways && (homeIsSlow(ctx) || above+first == 0 && homePaintsApart(ctx)) {
+			if next-first >= homeRowsAlways && (homeIsSlow(ctx) || above+first == 0 && apart) {
 				break // paint what there is before the time is up
 			}
 			for _, i := range groups[next] {
-				if pages[i].paint == nil {
-					pages[i] = prepare(part, i)
+				if pages[i].paint == nil && !ended() {
+					if page := prepare(part, i); !ended() {
+						pages[i] = page
+					}
 				}
 				chunk, at = append(chunk, pages[i]), append(at, i)
 			}
 		}
-		painted := s.paintHomePages(part, pr, chunk)
+		var painted []model.Hub
+		if !ended() {
+			painted = s.paintHomePages(part, pr, chunk)
+		}
 		if !done() {
-			break
+			if !together {
+				return rows
+			}
+			next, apart = 0, true // the first rows once more, without the one that hangs
+			continue
 		}
 		for n, row := range painted {
 			rows[at[n]], pages[at[n]] = row, chunk[n]
@@ -210,6 +227,16 @@ func (s *Server) paintHomeRows(ctx context.Context, pr *Request, above int, page
 		homeRowsPainted(ctx)
 	}
 	return rows
+}
+
+// paintedGroups counts the rows that have something on them.
+func paintedGroups(rows []model.Hub, groups [][]int) (n int) {
+	for _, group := range groups {
+		if slices.ContainsFunc(group, func(i int) bool { return rows[i].HubIdentifier != "" }) {
+			n++
+		}
+	}
+	return n
 }
 
 // liveHomePart is liveHomeRows, or nothing when the time is up.

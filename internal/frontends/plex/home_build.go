@@ -702,17 +702,41 @@ func homePart(ctx context.Context) (part context.Context, done func() bool, ok b
 	if steps == nil || steps.end.IsZero() {
 		return ctx, whole, true
 	}
-	part, cancel := context.WithDeadline(ctx, steps.partEnd())
+	part, whole = homeUntil(ctx, steps.partEnd())
+	return part, func() bool {
+		read := whole()
+		if !read {
+			steps.cut.Store(true)
+		}
+		return read
+	}, true
+}
+
+// homeUntil is a context for reads that end at that time, and says whether they did
+// before.
+func homeUntil(ctx context.Context, end time.Time) (part context.Context, done func() bool) {
+	part, cancel := context.WithDeadline(ctx, end)
 	part, _, keep := responseexpiry.Fork(part)
 	return part, func() bool {
 		defer cancel()
 		if part.Err() != nil {
-			steps.cut.Store(true)
 			return false
 		}
 		keep()
 		return true
-	}, true
+	}
+}
+
+// homeFirstPart is homePart for the first rows of a build that was quick so far, when
+// they are painted together with others and share their reads. It ends once the build is
+// slow (homeIsSlow). together is false when nobody waits, and it has no end.
+func homeFirstPart(ctx context.Context) (part context.Context, done func() bool, together bool) {
+	steps, ok := ctx.Value(homeStepsKey{}).(*homeSteps)
+	if !ok || steps.end.IsZero() {
+		return ctx, func() bool { return true }, false
+	}
+	part, done = homeUntil(ctx, steps.started.Add(steps.end.Sub(steps.started)/4))
+	return part, done, true
 }
 
 // homeRowsPainted tells that the first rows are there.

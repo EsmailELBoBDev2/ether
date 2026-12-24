@@ -1493,8 +1493,9 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 	groups := homeRowGroups(ctx, places)
 	painted := s.paintHomeRows(ctx, pr, 0, pages, groups, func(ctx context.Context, i int) hubRender { return preparePages[i](ctx) })
 	if native := len(pages); len(collectPluginSections) > 0 {
+		above := paintedGroups(painted, groups)
 		for _, collect := range collectPluginSections {
-			if len(groups) < homeRowsAlways {
+			if above == 0 {
 				collect()
 				continue
 			}
@@ -1511,7 +1512,7 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 				pages, places, pluginErr, pluginUncacheable, outcome = pages[:before], places[:before], err, uncacheable, how
 			}
 		}
-		painted = append(painted, s.paintHomeRows(ctx, pr, len(groups), pages[native:], homeRowGroups(ctx, places[native:]), nil)...)
+		painted = append(painted, s.paintHomeRows(ctx, pr, above, pages[native:], homeRowGroups(ctx, places[native:]), nil)...)
 	}
 	if wantPlaylists && wholeHome(ctx) {
 		plHub, ok := s.playlistsHomePart(ctx, pr, count)

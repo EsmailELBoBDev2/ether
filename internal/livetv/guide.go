@@ -1276,7 +1276,8 @@ const (
 	// While an update copies the guide into its new form, the copy and a refresh
 	// take SQLite's one writer from each other. A refresh that is due waits, and
 	// looks again after guideCopyRetry, while most channels have guideCopyLeft of
-	// guide left. It does so for guideCopyWait after a start: a copy can also stand,
+	// guide left, and with a guide that no channel uses: nobody sees that one run
+	// out. It does so for guideCopyWait after a start: a copy can also stand,
 	// for want of room on the disk. A source that is read only while somebody uses
 	// it doesn't wait.
 	guideCopyLeft  = 24 * time.Hour
@@ -1390,6 +1391,10 @@ func (s *Service) planRefreshWith(ctx context.Context, srcs []Source, progEnds m
 	horizons := map[string]int64{}
 	covered := map[guideKey]bool{}
 	lasts := map[string]int{} // channels with more than a day of guide left, less those without
+	followed := map[string]bool{}
+	for k := range used {
+		followed[k.source] = true
+	}
 	if len(used) > 0 {
 		nowMS := s.o.Now().UnixMilli()
 		recordEnd := func(k guideKey, end int64) {
@@ -1460,7 +1465,8 @@ func (s *Service) planRefreshWith(ctx context.Context, srcs []Source, progEnds m
 					}
 				}
 			}
-			if later := now.Add(guideCopyRetry); copying && lasts[srcs[i].ID] > 0 && next.Before(later) {
+			waits := lasts[srcs[i].ID] > 0 || !followed[srcs[i].ID] && !srcs[i].UpdatedAt.IsZero()
+			if later := now.Add(guideCopyRetry); copying && waits && next.Before(later) {
 				next = later
 			}
 			srcs[i].NextRefresh = &next

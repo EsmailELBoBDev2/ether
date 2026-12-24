@@ -807,6 +807,17 @@ func TestDueRefreshWaitsForTheCopy(t *testing.T) {
 	if !waits() {
 		t.Error("a refresh runs beside the copy with a day of guide left")
 	}
+	// A guide that no channel uses waits, unless it was never read.
+	unused := []Source{{ID: "epg", GuideURL: "https://owner.invalid/epg.xml", RefreshHours: 1, UpdatedAt: s.o.Now().Add(-48 * time.Hour)}, {ID: "new", GuideURL: "https://owner.invalid/new.xml", RefreshHours: 1}}
+	if err := s.planRefresh(t.Context(), unused); err != nil {
+		t.Fatal(err)
+	}
+	if !unused[0].NextRefresh.After(s.o.Now()) {
+		t.Error("a guide that no channel uses is refreshed beside the copy")
+	}
+	if at := unused[1].NextRefresh; at != nil && at.After(s.o.Now()) {
+		t.Errorf("a new source waits until %v", at)
+	}
 	later.Store(int64(guideCopyWait))
 	if waits() {
 		t.Error("a refresh waits for a copy that has stood for a day")

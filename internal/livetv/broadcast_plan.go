@@ -43,7 +43,7 @@ const (
 	quickProgrammeOpens = 12
 	slowProgrammeOpens  = 50
 	// A copy that played this long was a good one: the counting starts again.
-	programmePlayedWell = 30 * time.Second
+	programmePlayedWell = 10 * time.Second
 )
 
 // admit counts an opening of the programme and reports whether it may happen now.

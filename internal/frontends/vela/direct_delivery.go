@@ -13,6 +13,8 @@ const (
 	directStartupWindow   = 4 * time.Second
 	directDeliveryGap     = 5 * time.Second
 	directStallWindow     = 2 * time.Minute
+	directSettleWindow    = 15 * time.Second // to fill up after a jump or a wait of ours
+	directSettled         = 5 * time.Second  // played in a row: it has filled up
 )
 
 type directDeliveryWindow struct {
@@ -23,6 +25,8 @@ type directDeliveryWindow struct {
 	played                    bool      // the player has shown something since the source, the seek or the session began
 	carried                   bool      // stalls are from the session before (carryStalls)
 	filled                    time.Time // the stall that was only the first filling
+	settles                   time.Time // until then the player may still be filling up
+	playing                   time.Time // since when it plays without a stop
 	observed, attempted       time.Time
 	first, last               time.Time
 	bytes                     int64
@@ -40,19 +44,31 @@ func (s *playSession) observeDirectDelivery(now time.Time, state string, pos tim
 		return
 	}
 	elapsed := now.Sub(d.observed)
-	if d.source != s.source || d.seek != s.seek || elapsed > 2*directBufferingWindow ||
-		pos < s.position-2*time.Second || pos > s.position+elapsed+2*time.Second {
+	jumped := !d.observed.IsZero() && d.source == s.source && elapsed <= 2*directBufferingWindow &&
+		(d.seek != s.seek || pos < s.position-2*time.Second || pos > s.position+elapsed+2*time.Second)
+	if d.source != s.source || d.seek != s.seek || elapsed > 2*directBufferingWindow || jumped {
 		*d = directDeliveryWindow{source: s.source, seek: s.seek}
 	}
 	d.observed = now
-	if state == "buffering" && s.waitingReads.Load() > 0 {
+	waits := s.waitingReads.Load() > 0
+	if jumped || waits {
+		d.settles = now.Add(directSettleWindow)
+	}
+	if state != "playing" {
+		d.playing = time.Time{}
+	} else if d.playing.IsZero() {
+		d.playing = now
+	} else if !waits && now.Sub(d.playing) >= directSettled {
+		d.settles = time.Time{}
+	}
+	if state == "buffering" && waits {
 		// Ether holds the read back until the server answers again. That says
 		// nothing about the line, and another path reads from the same server.
 		d.buffering = time.Time{}
 		return
 	}
 	if state == "buffering" && (d.buffering.IsZero() || pos > d.bufferPosition+time.Second) {
-		if d.buffering.IsZero() && (d.played || !d.carried) {
+		if d.buffering.IsZero() && (d.played || !d.carried) && !d.settling(now) {
 			copy(d.stalls[:], d.stalls[1:])
 			d.stalls[len(d.stalls)-1] = now
 			if !d.played {
@@ -139,6 +155,12 @@ func (d *directDeliveryWindow) add(start, end time.Time, bytes int64) {
 	d.last = end
 }
 
+// settling is the time right after a jump or a wait of ours. The player has
+// nothing in hand and the first bytes come on one connection, so it stops again
+// and again until the others have caught up. Another quality reads from the same
+// source and begins with nothing in hand as well.
+func (d *directDeliveryWindow) settling(now time.Time) bool { return now.Before(d.settles) }
+
 func (d *directDeliveryWindow) repeatedlyStalled(now time.Time) bool {
 	return !d.buffering.IsZero() && !d.stalls[0].IsZero() && now.Sub(d.stalls[0]) <= directStallWindow
 }
@@ -180,6 +202,21 @@ func (d *directDeliveryWindow) starved(now time.Time, mediaBps float64) bool {
 		return rate < 0.9*mediaBps
 	}
 	return d.samples == 0 && now.Sub(d.buffering) >= directBufferingWindow
+}
+
+// lineTooSlow reports an original that its player does not get fast enough. early
+// says that it shows from the first seconds of the film on.
+func (s *playSession) lineTooSlow(now time.Time, mediaBps float64) (early, slow bool) {
+	d := &s.directDelivery
+	if d.settling(now) {
+		return false, false
+	}
+	rate := d.startupRate(now)
+	early = s.source == 1 && s.seek == 1 && rate > 0 && rate < 0.65*mediaBps
+	if s.client.Features.AdaptiveHLS {
+		return early, early || d.starved(now, mediaBps)
+	}
+	return early, early || d.repeatedlyStalled(now)
 }
 
 // handoffPath uses the adaptive master when negotiated. A player with
@@ -237,7 +274,7 @@ func (i *instance) adaptDirectPlayback(w http.ResponseWriter, r *http.Request, v
 	}
 	d := &s.directDelivery
 	now := time.Now()
-	if (d.buffering.IsZero() && !playerFailed) || now.Sub(d.attempted) < 2*directBufferingWindow || s.commandActive {
+	if d.buffering.IsZero() && !playerFailed || now.Sub(d.attempted) < 2*directBufferingWindow || s.commandActive {
 		return false, true
 	}
 	mediaBps := float64(s.media.BitrateKbps) * 1000
@@ -248,16 +285,11 @@ func (i *instance) adaptDirectPlayback(w http.ResponseWriter, r *http.Request, v
 	if d.clientBps > 0 && now.Sub(d.clientAt) <= directBufferingWindow {
 		budget = min(budget, d.clientBps*0.8)
 	}
-	startupRate := d.startupRate(now)
-	early := s.source == 1 && s.seek == 1 && startupRate > 0 && startupRate < 0.65*mediaBps
+	early, slow := s.lineTooSlow(now, mediaBps)
 	if early {
-		budget = min(budget, startupRate*0.8)
+		budget = min(budget, d.startupRate(now)*0.8)
 	}
-	if s.client.Features.AdaptiveHLS {
-		if !playerFailed && !early && !d.starved(now, mediaBps) {
-			return false, true
-		}
-	} else if !playerFailed && !early && !d.repeatedlyStalled(now) {
+	if !playerFailed && !slow {
 		return false, true
 	}
 	path := s.handoffPath(budget)

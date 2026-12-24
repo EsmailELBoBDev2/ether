@@ -112,3 +112,63 @@ func TestPlanShowsWaitingSource(t *testing.T) {
 		shown("ready", 2)
 	})
 }
+
+// Right after a jump, or after Ether waited for the server, the first bytes come
+// on one connection and the player stops once more before the others are ready.
+// That is no reason to give up the original. A line that stays too slow is one.
+func TestStopsAfterJumpKeepTheOriginal(t *testing.T) {
+	const film, line = 28.1e6, 14.6e6 // bits per second
+	type report struct {
+		at    float64
+		state string
+		pos   float64
+		waits bool
+	}
+	for _, tc := range []struct {
+		name    string
+		reports []report
+		down    float64 // the report that steps down, 0 for none
+	}{
+		// Vela on a Google TV, as its server saw it.
+		{"healthy server", []report{{39.7, "buffering", 435.3, false}, {45.1, "playing", 435.4, false}, {45.9, "buffering", 435.8, false}, {47.3, "playing", 435.8, false}, {60, "playing", 448.5, false}}, 0},
+		{"after 20 s of refusal", []report{{22.6, "buffering", 444.5, true}, {42, "buffering", 444.5, true}, {42.6, "buffering", 444.5, false}, {44, "playing", 444.5, false}, {46, "buffering", 445.6, false}, {47.3, "playing", 445.6, false}, {60, "playing", 458.3, false}}, 0},
+		{"slow line", []report{{39.7, "buffering", 435.3, false}, {45.1, "playing", 435.4, false}, {48.6, "buffering", 438.9, false}, {52.5, "playing", 438.9, false}, {56.3, "buffering", 442.7, false}, {60, "playing", 442.7, false}, {64, "buffering", 446.7, false}, {68, "playing", 446.7, false}, {72, "buffering", 450.7, false}}, 56.3},
+		{"slow line from the start", []report{{0, "buffering", 0, false}, {4, "playing", 0, false}, {7, "buffering", 3, false}}, 7},
+	} {
+		for _, adapts := range []bool{true, false} {
+			start := time.Unix(1000, 0)
+			at := func(seconds float64) time.Time { return start.Add(time.Duration(seconds * float64(time.Second))) }
+			s := &playSession{canHandoff: true, source: 1, seek: 1}
+			s.client.Features.AdaptiveHLS = adapts
+			last := 0.0
+			if tc.reports[0].at > 0 { // it has played well until now
+				for t := 0.0; t < tc.reports[0].at; t++ {
+					s.observeDirectDelivery(at(t), "playing", time.Duration(t*float64(time.Second)), 0)
+					s.position, last = time.Duration(t*float64(time.Second)), t
+				}
+			}
+			down := 0.0
+			for _, r := range tc.reports {
+				s.waitingReads.Store(0)
+				if r.waits {
+					s.waitingReads.Store(1)
+				}
+				for t := last; t+1 <= r.at; t++ { // what the server sent meanwhile
+					s.directDelivery.add(at(t), at(t+1), int64(line/8))
+				}
+				pos := time.Duration(r.pos * float64(time.Second))
+				s.observeDirectDelivery(at(r.at), r.state, pos, 0)
+				s.position, last = pos, r.at
+				if _, slow := s.lineTooSlow(at(r.at), film); slow && down == 0 {
+					down = r.at
+				}
+			}
+			if !adapts && tc.name == "slow line" {
+				tc.down = 64 // it needs one stop more
+			}
+			if down != tc.down {
+				t.Errorf("%s, player adapts itself %v: steps down at %v, want %v", tc.name, adapts, down, tc.down)
+			}
+		}
+	}
+}

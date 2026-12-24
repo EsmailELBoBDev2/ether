@@ -98,9 +98,6 @@ func (s *Server) paintHomePages(ctx context.Context, pr *Request, pages []hubRen
 					row.goOn()
 				}
 			}
-			if _, begun := painted[row]; !begun && !homeStep(ctx) {
-				break
-			}
 			painted[row] = false
 		}
 		rows[i] = readPaintedHomeHub(row.context(ctx), pr, func(ctx context.Context) model.Hub {

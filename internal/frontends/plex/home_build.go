@@ -782,12 +782,17 @@ func (l *homeLateRow) prepared() bool {
 	return l == nil || l.timer.Stop()
 }
 
-// goOn gives the row the time that is left once the first ones are painted.
+// goOn gives the row the time that is left once the first ones are painted. All it needs
+// is there by then, also when the reads that the rows share took until the end. So it is
+// not asked whether the time is up, and it has a moment at least.
 func (l *homeLateRow) goOn() {
 	if l.ended.Err() == nil {
-		l.timer.Reset(time.Until(l.steps.partEnd()))
+		l.timer.Reset(max(time.Until(l.steps.partEnd()), homeLastPaint))
 	}
 }
+
+// homeLastPaint is how long a row that is prepared may take to be painted at least.
+const homeLastPaint = 250 * time.Millisecond
 
 // done reports whether the row was read to its end. It is called after painting, which
 // still uses the context that the row was prepared with.

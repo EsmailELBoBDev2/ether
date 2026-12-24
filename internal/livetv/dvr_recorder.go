@@ -501,7 +501,6 @@ func (r *dvrRecorder) pull(ctx context.Context, user *core.User, f *os.File, rec
 }) error {
 	s := r.d.s
 	bg := context.WithoutCancel(ctx)
-	end := r.end
 	windowStart, _ := r.job.Window()
 	sessionID, variant, lastMap := "", "", ""
 	var lastSeq, lastSpan int64
@@ -520,7 +519,7 @@ func (r *dvrRecorder) pull(ctx context.Context, user *core.User, f *os.File, rec
 	defer closeSession()
 	for ctx.Err() == nil {
 		now := s.o.Now()
-		end = r.windowEnd()
+		end := r.windowEnd()
 		if !now.Before(end) {
 			return nil
 		}

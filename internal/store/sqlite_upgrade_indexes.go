@@ -318,7 +318,7 @@ func buildIndexTurnIf(ctx context.Context, db *sql.DB, index SQLiteIndex, wanted
 		if stats, err = gate.indexStats(ctx, db, table, index); err != nil {
 			return false, false, fmt.Errorf("statistics before building %s: %w", index.Name, err)
 		}
-		if gate.putOffForViewers(table, rows, time.Now()) {
+		if gate.putOffForViewers(databaseFile(ctx, db), table, index.Name, rows, time.Now()) {
 			return false, false, errOnlinePutOff
 		}
 		if rows, err = preReadIndexTable(ctx, db, table, shape); err != nil {
@@ -367,6 +367,13 @@ func buildIndexTurnIf(ctx context.Context, db *sql.DB, index SQLiteIndex, wanted
 	if built {
 		if gate != nil {
 			gate.noteIndexHold(table, rows, held)
+			gate.forgetIndexStats(ctx, db, index.Name)
+			gate.swaps.mu.Lock()
+			if gate.swaps.built == nil {
+				gate.swaps.built = map[string]bool{}
+			}
+			gate.swaps.built[index.Name] = true
+			gate.swaps.mu.Unlock()
 		}
 		storeLog().Info("store: built an index", "table", table, "index", index.Name, "rows", rows, "held", held.Round(time.Millisecond))
 		if gate != nil && gate.indexBuilds.promoted.Load() != promoted {
@@ -387,7 +394,7 @@ const longestIndexHold = 30 * time.Second
 // viewersPoll, and stops waiting viewersWait after the first time: on a server
 // where somebody always watches it would never come.
 const (
-	viewersHold = time.Second
+	viewersHold = 5 * time.Second
 	viewersPoll = 30 * time.Second
 	viewersWait = 6 * time.Hour
 	// unmeasuredHold is what a build is taken to hold per row until one on the
@@ -403,9 +410,20 @@ func SetViewers(ctx context.Context, db *sql.DB, watching func() bool) {
 	}
 }
 
+// waitingForViewers is the index whose build waits until nobody is watching, and
+// when it stops waiting. It is "" when none does.
+func (g *writeGate) waitingForViewers(now time.Time) (index string, until time.Time) {
+	g.swaps.mu.Lock()
+	defer g.swaps.mu.Unlock()
+	if g.swaps.putOffIndex == "" || g.swaps.built[g.swaps.putOffIndex] || now.Sub(g.swaps.putOffSeen) > 3*viewersPoll {
+		return "", time.Time{}
+	}
+	return g.swaps.putOffIndex, g.swaps.putOff.Add(viewersWait)
+}
+
 // putOffForViewers reports whether a build on table, which has rows rows, waits
 // for people to finish watching.
-func (g *writeGate) putOffForViewers(table string, rows int64, now time.Time) bool {
+func (g *writeGate) putOffForViewers(path, table, index string, rows int64, now time.Time) bool {
 	if g == nil {
 		return false
 	}
@@ -423,10 +441,20 @@ func (g *writeGate) putOffForViewers(table string, rows int64, now time.Time) bo
 		return false
 	}
 	if g.swaps.putOff.IsZero() {
-		g.swaps.putOff = now
+		if g.swaps.putOff = g.swaps.kept.PutOff; g.swaps.putOff.IsZero() {
+			g.swaps.putOff = now
+		}
+		if path != "" && len(g.swaps.kept.Indexes) != 0 {
+			g.swaps.kept.PutOff = g.swaps.putOff
+			writeKeptIndexStats(path, g.swaps.kept)
+		}
 		storeLog().Info("store: index builds wait until nobody is watching", "table", table, "rows", rows, "at_most", viewersWait)
 	}
-	return now.Sub(g.swaps.putOff) < viewersWait
+	if now.Sub(g.swaps.putOff) >= viewersWait {
+		return false
+	}
+	g.swaps.putOffIndex, g.swaps.putOffSeen = index, now
+	return true
 }
 
 // noteIndexHold records how long a build on table held the writer per row, on
@@ -510,8 +538,15 @@ func (g *writeGate) indexStats(ctx context.Context, db *sql.DB, table string, in
 		return nil, nil
 	}
 	name := strings.ToLower(index.Name)
+	path := databaseFile(ctx, db)
 	g.swaps.mu.Lock()
+	if !g.swaps.keptRead {
+		g.swaps.keptRead, g.swaps.kept = true, readKeptIndexStats(path)
+	}
 	stats, taken := g.swaps.indexStats[name]
+	if kept, ok := g.swaps.kept.Indexes[name]; !taken && ok && kept.DDL == index.DDL {
+		stats, taken = kept.rows(), true
+	}
 	g.swaps.mu.Unlock()
 	if taken {
 		return stats, nil
@@ -535,9 +570,17 @@ func (g *writeGate) indexStats(ctx context.Context, db *sql.DB, table string, in
 	if g.swaps.indexStats == nil {
 		g.swaps.indexStats = map[string]*statRows{}
 	}
-	for _, w := range wanted {
-		g.swaps.indexStats[strings.ToLower(w.Name)] = all[strings.ToLower(w.Name)]
+	if g.swaps.kept.Indexes == nil {
+		g.swaps.kept.Indexes = map[string]keptIndexStatRow{}
 	}
+	for _, w := range wanted {
+		of := strings.ToLower(w.Name)
+		g.swaps.indexStats[of] = all[of]
+		if all[of] != nil {
+			g.swaps.kept.Taken, g.swaps.kept.Indexes[of] = began, keepStatRows(w.DDL, all[of])
+		}
+	}
+	writeKeptIndexStats(path, g.swaps.kept)
 	return g.swaps.indexStats[name], nil
 }
 

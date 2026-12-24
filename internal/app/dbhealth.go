@@ -200,13 +200,18 @@ type databaseUpgrade struct {
 // "backfill" (rewriting stored rows in chunks), "migration" or "repair".
 // Migration is the step, "component/version".
 type databaseUpgradeStep struct {
-	Activity       string                     `json:"activity"`
-	Migration      string                     `json:"migration,omitempty"`
-	Index          string                     `json:"index,omitempty"`
-	Table          string                     `json:"table,omitempty"`
-	ElapsedSeconds int64                      `json:"elapsedSeconds,omitempty"`
-	WaitingWAL     bool                       `json:"waitingWAL,omitempty"`
-	Progress       *store.UpgradeStepProgress `json:"progress,omitempty"`
+	Activity       string `json:"activity"`
+	Migration      string `json:"migration,omitempty"`
+	Index          string `json:"index,omitempty"`
+	Table          string `json:"table,omitempty"`
+	ElapsedSeconds int64  `json:"elapsedSeconds,omitempty"`
+	WaitingWAL     bool   `json:"waitingWAL,omitempty"`
+	// WaitingViewersUntil is set while the index waits until nobody is watching:
+	// it is built then at the latest.
+	WaitingViewersUntil *time.Time                 `json:"waitingViewersUntil,omitempty"`
+	IndexesBuilt        int                        `json:"indexesBuilt,omitempty"`
+	Indexes             int                        `json:"indexes,omitempty"`
+	Progress            *store.UpgradeStepProgress `json:"progress,omitempty"`
 }
 
 // databaseCheck describes a deferred or running check, or the last check
@@ -255,7 +260,11 @@ func describeDatabaseUpgradeStep(step store.UpgradeStep) *databaseUpgradeStep {
 	if !step.Started.IsZero() {
 		elapsed = int64(time.Since(step.Started) / time.Second)
 	}
-	return &databaseUpgradeStep{Activity: step.Activity, Migration: step.Migration,
+	var until *time.Time
+	if !step.ViewersUntil.IsZero() {
+		until = &step.ViewersUntil
+	}
+	return &databaseUpgradeStep{WaitingViewersUntil: until, IndexesBuilt: step.IndexesBuilt, Indexes: step.Indexes, Activity: step.Activity, Migration: step.Migration,
 		Index: step.Index, Table: step.Table, ElapsedSeconds: elapsed,
 		WaitingWAL: step.WaitingWAL, Progress: step.Progress}
 }

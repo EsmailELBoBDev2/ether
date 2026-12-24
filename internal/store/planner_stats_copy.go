@@ -7,8 +7,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/datafs"
 )
 
 // Analysing a large table off the writer.
@@ -126,6 +129,7 @@ type tableSchema struct {
 	indexes []string // CREATE INDEX, in sqlite_schema order
 	columns []string // stored, insertable columns, quoted
 	rowid   bool     // copy the rowid explicitly (no INTEGER PRIMARY KEY alias)
+	order   []string // what the copy goes by, a batch at a time: the rowid or the key
 }
 
 func copySchema(ctx context.Context, conn *sql.Conn, table string) (tableSchema, error) {
@@ -163,6 +167,7 @@ func copySchema(ctx context.Context, conn *sql.Conn, table string) (tableSchema,
 	}
 	var pks int
 	var integerPK bool
+	keys := map[int]string{}
 	for cols.Next() {
 		var name, typ string
 		var pk, hidden int
@@ -177,6 +182,7 @@ func copySchema(ctx context.Context, conn *sql.Conn, table string) (tableSchema,
 		if pk > 0 {
 			pks++
 			integerPK = strings.EqualFold(typ, "INTEGER")
+			keys[pk] = quoteIdent(name)
 		}
 		if hidden == 0 {
 			s.columns = append(s.columns, quoteIdent(name))
@@ -189,7 +195,74 @@ func copySchema(ctx context.Context, conn *sql.Conn, table string) (tableSchema,
 	// An INTEGER PRIMARY KEY column is the rowid; otherwise the rowid is
 	// copied so the index records sqlite_stat4 samples hold match.
 	s.rowid = withoutRowid == 0 && !(pks == 1 && integerPK)
+	if s.rowid {
+		s.order = []string{"rowid"}
+		return s, nil
+	}
+	for i := 1; i <= pks; i++ {
+		s.order = append(s.order, keys[i])
+	}
 	return s, nil
+}
+
+// scratchReserve is what a private copy leaves free on the disk it shares with
+// the database, which could not write any more on a full one.
+const scratchReserve = 1 << 30
+
+var errNoScratchRoom = errors.New("store: too little free space for a private copy")
+
+// scratchUsage is datafs.Usage; tests replace it.
+var scratchUsage = datafs.Usage
+
+// scratchRoom reports whether the copy at scratch may go on growing. Its size is
+// not known before it is done, and to add up that of the table in the database
+// would read all of it.
+func scratchRoom(scratch string) error {
+	_, free, err := scratchUsage(filepath.Dir(scratch))
+	if err != nil {
+		return err
+	}
+	if free < scratchReserve {
+		return fmt.Errorf("%w: %d MB are free", errNoScratchRoom, free>>20)
+	}
+	return nil
+}
+
+// copyScratchRows copies the rows of src.table in batches, going by order. The
+// read snapshot of the source ends with each, so imports and PASSIVE checkpoints
+// can recycle the WAL during the copy.
+func copyScratchRows(ctx context.Context, c *sql.Conn, scratch, table, cols string, order []string) error {
+	const batch = 4096
+	by := strings.Join(order, ",")
+	last := `SELECT ` + by + ` FROM main.` + quoteIdent(table) + ` ORDER BY ` + strings.Join(order, " DESC,") + ` DESC LIMIT 1`
+	// REPLACE: a value that has to be unique may move to a later row meanwhile.
+	first := `INSERT OR REPLACE INTO main.` + quoteIdent(table) + `(` + cols + `) SELECT ` + cols + ` FROM src.` + quoteIdent(table)
+	next := first + ` WHERE (` + by + `)>(` + strings.TrimSuffix(strings.Repeat("?,", len(order)), ",") + `) ORDER BY ` + by + ` LIMIT ` + strconv.Itoa(batch)
+	first += ` ORDER BY ` + by + ` LIMIT ` + strconv.Itoa(batch)
+	after := make([]any, len(order))
+	for query, args := first, []any(nil); ; query, args = next, after {
+		if err := scratchRoom(scratch); err != nil {
+			return err
+		}
+		res, err := c.ExecContext(ctx, query, args...)
+		if err != nil {
+			return fmt.Errorf("copy %s for planner statistics: %w", table, err)
+		}
+		count, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if count < batch {
+			return nil
+		}
+		dest := make([]any, len(order))
+		for i := range after {
+			dest[i] = &after[i]
+		}
+		if err := c.QueryRowContext(ctx, last).Scan(dest...); err != nil {
+			return err
+		}
+	}
 }
 
 // scratchAnalyze copies table's rows into a new scratch database beside path,
@@ -236,35 +309,16 @@ func scratchAnalyze(ctx context.Context, path, table string, s tableSchema) (sta
 			return out, fmt.Errorf("%.60s: %w", q, err)
 		}
 	}
-	copyRows := `INSERT INTO main.` + quoteIdent(table) + `(` + cols + `) SELECT ` + cols + ` FROM src.` + quoteIdent(table)
-	if table == "catalog_titles" {
-		// End the source read snapshot between batches so catalogue imports
-		// and PASSIVE checkpoints can recycle the WAL during the copy.
-		const batch = 4096
-		var after int64
-		for query, args := copyRows+` ORDER BY key LIMIT ?`, []any{batch}; ; query, args = copyRows+` WHERE key>? ORDER BY key LIMIT ?`, []any{after, batch} {
-			res, err := c.ExecContext(ctx, query, args...)
-			if err != nil {
-				return out, fmt.Errorf("copy catalogue for planner statistics: %w", err)
-			}
-			count, err := res.RowsAffected()
-			if err != nil {
-				return out, err
-			}
-			if count < batch {
-				break
-			}
-			if err := c.QueryRowContext(ctx, `SELECT MAX(key) FROM main.catalog_titles`).Scan(&after); err != nil {
-				return out, err
-			}
-		}
-	} else if _, err := c.ExecContext(ctx, copyRows); err != nil {
-		return out, fmt.Errorf("copy %s for planner statistics: %w", table, err)
+	if err := copyScratchRows(ctx, c, scratch, table, cols, s.order); err != nil {
+		return out, err
 	}
 	steps = []string{`DETACH src`}
 	steps = append(steps, s.indexes...)
 	steps = append(steps, `ANALYZE main.`+quoteIdent(table))
 	for _, q := range steps {
+		if err := scratchRoom(scratch); err != nil {
+			return out, err
+		}
 		if _, err := c.ExecContext(ctx, q); err != nil {
 			return out, fmt.Errorf("%.60s: %w", q, err)
 		}

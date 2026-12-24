@@ -148,6 +148,7 @@ func (a *App) runUpgradeWork(ctx context.Context) {
 		if upgrading && !store.OnlineUpgrade(ctx, a.db).Pending() {
 			upgrading = false
 			problem = a.reportUpgradeProblem(problem, "")
+			store.DropKeptIndexStats(path)
 			a.log.Info("database: the upgrade finished in the background", "steps", store.OnlineUpgrade(ctx, a.db).Steps)
 			// The console drops its progress line now rather than at its next poll.
 			a.publishDashboard()

@@ -1613,8 +1613,15 @@ type swapRegistry struct {
 	// indexStats are the statistics taken ahead for indexes still to be
 	// built, by name in lower case; nil for one that has to take its own.
 	indexStats map[string]*statRows
-	// putOff is when a build first waited for viewers (putOffForViewers).
-	putOff time.Time
+	// kept is what of them is on disk; keptRead that it was looked for.
+	kept     keptIndexStats
+	keptRead bool
+	// putOff is when a build first waited for viewers (putOffForViewers), and
+	// putOffIndex and putOffSeen which one did last, and when.
+	putOff, putOffSeen time.Time
+	putOffIndex        string
+	// built are the indexes this process built one by one.
+	built map[string]bool
 	// progress is when a swap last took a turn.
 	progress time.Time
 }

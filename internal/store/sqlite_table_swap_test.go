@@ -1171,27 +1171,27 @@ func TestSwapOnlyWhenABuildWouldHoldTheWriter(t *testing.T) {
 func TestLongIndexBuildsWaitForViewers(t *testing.T) {
 	g := &writeGate{}
 	start := time.Now()
-	if g.putOffForViewers("titles", 4_000_000, start) {
+	if g.putOffForViewers("", "titles", "an_index", 4_000_000, start) {
 		t.Fatal("waits although nobody can tell who is watching")
 	}
 	watching := true
 	hook := func() bool { return watching }
 	g.watching.Store(&hook)
-	if g.putOffForViewers("titles", 100_000, start) {
+	if g.putOffForViewers("", "titles", "an_index", 100_000, start) {
 		t.Error("a short build waits")
 	}
 	g.noteIndexHold("titles", 1_000_000, 2*time.Second)
 	for after, want := range map[time.Duration]bool{0: true, viewersWait - time.Minute: true, viewersWait: false, 2 * viewersWait: false} {
-		if after == 0 && !g.putOffForViewers("titles", 4_000_000, start) {
+		if after == 0 && !g.putOffForViewers("", "titles", "an_index", 4_000_000, start) {
 			t.Error("a long build does not wait for viewers")
 		}
 		g.swaps.putOff = start
-		if got := g.putOffForViewers("titles", 4_000_000, start.Add(after)); got != want {
+		if got := g.putOffForViewers("", "titles", "an_index", 4_000_000, start.Add(after)); got != want {
 			t.Errorf("after %s: waits %t", after, got)
 		}
 	}
 	watching = false
-	if g.putOffForViewers("titles", 4_000_000, start) {
+	if g.putOffForViewers("", "titles", "an_index", 4_000_000, start) {
 		t.Error("waits although nobody is watching")
 	}
 }

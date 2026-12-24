@@ -5197,6 +5197,9 @@ func (e *Engine) spanLimit(maxRun int64) int64 {
 
 type refillBatchKey struct{}
 
+// downloadRequestSeconds is how long one request of a download should last.
+const downloadRequestSeconds = 5
+
 // readAhead is topped up only by a live reader; it has no background pump.
 func (s *httpSource) readAhead(caller, epoch context.Context, from int64) {
 	f := s.f
@@ -5210,15 +5213,14 @@ func (s *httpSource) readAhead(caller, epoch context.Context, from int64) {
 	if closed || paused || ctx != epoch || ctx.Err() != nil {
 		return
 	}
-	if end := core.DownloadEnd(caller); end > 0 && fixed == 0 && sequentialBytes >= 4<<20 &&
-		f.e.cache != nil && s.aheadBudget() >= 64<<20 {
-		s.downloadAhead(caller, epoch, from, end, maxRun)
-		return
-	}
 	// Evaluate the source's current reserve when the transport actually dials,
 	// including retries after a run has waited in admission.
 	ctx = withAccountSample(inheritReadPriority(ctx, caller), caller)
-	ctx = core.WithReadOrigin(ctx, "debrid.readahead", "after client read")
+	if core.DownloadRange(caller) {
+		ctx = core.WithReadOrigin(ctx, "download.original", "after client read") // nobody watches it
+	} else {
+		ctx = core.WithReadOrigin(ctx, "debrid.readahead", "after client read")
+	}
 	ctx = context.WithValue(ctx, readAheadDialKey{}, func() bool { return s.readAheadDialUrgent(epoch) })
 	capRuns := min(cap(f.conns), defaultHostConnections)
 	if f.e.limit != nil {
@@ -5256,6 +5258,13 @@ func (s *httpSource) readAhead(caller, epoch context.Context, from int64) {
 		}
 		reserve := int64(max(rate, float64(f.bitrateFloor.Load())) * 2.5)
 		batch = min(batch, max(1, (window-reserve)/f.e.block))
+	}
+	if core.DownloadRange(caller) && fixed == 0 && measured {
+		// As fast as the server gives, with requests that last a few seconds
+		// each: a fast line would ask for hundreds in a minute otherwise.
+		conns := int64(max(1, capRuns))
+		batch = f.limitLargeRun(max(maxRun, min(int64(tput*downloadRequestSeconds), budget/conns)/f.e.block))
+		window = max(window, min(budget, conns*batch*f.e.block))
 	}
 	lastIdx := min(f.nblocks-1, from+window/f.e.block)
 	run := baseRun

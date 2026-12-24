@@ -123,6 +123,7 @@ func TestPlaybackReserveLeavesDirectPlayItsConnections(t *testing.T) {
 		second       bool    // another viewer of the same file
 		apart        bool    // or of another one
 		other        bool    // Ether reads another film ahead on the same host
+		download     bool    // somebody downloads another film from the same host
 		jump         bool    // the player jumps inside the reserve
 		requests     int     // at most
 		keepsReserve bool    // no request ends early, but for the last of each reserve
@@ -133,6 +134,7 @@ func TestPlaybackReserveLeavesDirectPlayItsConnections(t *testing.T) {
 		"two viewers of one file":          {provider: "realdebrid", perConn: 14, film: 18, second: true, requests: 40},
 		"two viewers of two films, TorBox": {provider: "torbox", perConn: 14, film: 16.5, second: true, apart: true, requests: 50},
 		"another film is read ahead":       {provider: "realdebrid", perConn: 14, film: 31, other: true, requests: 40},
+		"another film is downloaded":       {provider: "realdebrid", perConn: 14, film: 28, download: true, requests: 100},
 		"one connection":                   {provider: "realdebrid", connections: 1, perConn: 14, film: 12, requests: 12, keepsReserve: true},
 		"connections faster than films":    {provider: "realdebrid", perConn: 60, film: 28, requests: 24, keepsReserve: true},
 	} {
@@ -228,6 +230,24 @@ func TestPlaybackReserveLeavesDirectPlayItsConnections(t *testing.T) {
 					window.Observe(1600 << 20)
 					go func() { _, _ = opened.(*httpSource).PrefetchPlaybackRange(ctx, window, 1600<<20, 512<<20) }()
 					time.Sleep(2 * time.Second)
+				}
+				if tc.download {
+					opened, err := engine.Open(ctx, "other", raw)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer opened.Close()
+					go func() {
+						dctx, buf := core.WithDownloadRange(ctx), make([]byte, 256<<10)
+						off := int64(1600 << 20)
+						for ; ctx.Err() == nil && off+int64(len(buf)) < laneFileSize; off += int64(len(buf)) {
+							if _, err := opened.(*httpSource).ReadAtContext(dctx, buf, off); err != nil {
+								break
+							}
+						}
+						t.Logf("the download got %d MB", off>>20-1600)
+					}()
+					time.Sleep(5 * time.Second)
 				}
 				var viewers sync.WaitGroup
 				var failed atomic.Pointer[error]

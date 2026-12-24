@@ -58,38 +58,3 @@ func (f *remoteFile) prefetchBlock(ctx context.Context, idx, blocks int64) ([]by
 	}
 	return data, err
 }
-
-func (s *httpSource) downloadAhead(caller, epoch context.Context, from, end, maxRun int64) {
-	f := s.f
-	run := f.limitLargeRun(f.backgroundRun(maxRun))
-	last := min(f.nblocks-1, (end-1)/f.e.block, from+s.aheadBudget()/f.e.block)
-	for idx := from + 1; idx <= last; idx++ {
-		present := f.present(idx)
-		f.bmu.Lock()
-		active := f.runCount
-		f.bmu.Unlock()
-		if active > 0 {
-			return
-		}
-		if present {
-			continue
-		}
-		select {
-		case f.raSlots <- struct{}{}:
-		default:
-			return
-		}
-		ctx, cancel := context.WithCancel(inheritReadPriority(epoch, caller))
-		ctx = core.WithReadOrigin(ctx, "download.original", "sequential transfer")
-		stop := context.AfterFunc(caller, cancel)
-		release := context.CancelFunc(func() { stop(); cancel() })
-		ctx = context.WithValue(ctx, runDoneKey{}, release)
-		ctx = context.WithValue(ctx, refillBatchKey{}, int64(1))
-		ctx = context.WithValue(ctx, spanFallbackKey{}, maxRun)
-		if _, started := f.startRun(ctx, idx, min(run, last-idx+1), fetchReadAhead, true); !started {
-			release()
-			<-f.raSlots
-		}
-		return
-	}
-}

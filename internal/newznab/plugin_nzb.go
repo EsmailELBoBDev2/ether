@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/netip"
 	"net/url"
 	"path"
 	"strconv"
@@ -18,6 +19,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/nzb"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
+	"github.com/braedonsaunders/ether/internal/safefetch"
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/vault"
 )
@@ -65,18 +67,45 @@ func (m *Manager) ResolvePluginFolderFile(ctx context.Context, plugin, ref strin
 var errPluginNZB = fmt.Errorf("indexer NZB unavailable: %w", core.ErrSourceUnavailable)
 
 // IsIndexerHost is evaluated against the current configuration on every call.
-func (m *Manager) IsIndexerHost(host string) bool {
+// An empty port stands for every one.
+func (m *Manager) IsIndexerHost(host, port string) bool {
 	for _, c := range m.Clients() {
 		cfg := c.Config()
 		if cfg.IsAddon() || cfg.IsStremio() {
 			continue
 		}
-		u, err := url.Parse(cfg.URL)
-		if err == nil && strings.EqualFold(strings.TrimSuffix(u.Hostname(), "."), strings.TrimSuffix(host, ".")) {
+		if ServesAt(cfg.URL, host, port) {
 			return true
 		}
 	}
 	return false
+}
+
+// ServesAt reports whether host and port belong to the service at rawURL. A machine
+// of the owner's network can run other services, so there the port decides. A
+// public service is refused at each port it may answer at too: all of them, or
+// with a port of its own that one and the web's.
+func ServesAt(rawURL, host, port string) bool {
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Hostname() == "" {
+		return false
+	}
+	name, ip := hostIdentity(u.Hostname())
+	if other, _ := hostIdentity(host); name != other {
+		return false
+	}
+	web := func(port string) bool { return port == "80" || port == "443" }
+	own, public := safefetch.URLPort(u), safefetch.IsPublicDNSName(name) || ip.IsValid() && safefetch.IsPublicIP(ip)
+	return port == "" || port == own || web(port) && (web(own) || public) || web(own) && public
+}
+
+// hostIdentity is a host as compared: without case, a final dot or an IPv6 cover.
+func hostIdentity(host string) (string, netip.Addr) {
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	if ip, err := netip.ParseAddr(host); err == nil {
+		return ip.Unmap().String(), ip.Unmap()
+	}
+	return host, netip.Addr{}
 }
 
 type pluginNZBContextKey struct{}

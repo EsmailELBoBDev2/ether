@@ -619,7 +619,7 @@ func (s *StreamSources) prepareDirectURL(ctx context.Context, r core.Release, ra
 		return nil, fmt.Errorf("plugin stream %q invalid url: %w", r.Name, core.ErrSourceUnavailable)
 	}
 	if mgr := s.manager(); mgr != nil {
-		if err := mgr.CheckIndexerNetwork(u.Hostname()); err != nil {
+		if err := mgr.CheckIndexerURL(u); err != nil {
 			return nil, err
 		}
 	}

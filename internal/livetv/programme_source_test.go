@@ -1,6 +1,7 @@
 package livetv
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -706,6 +707,7 @@ type ownCopies struct {
 	lengths []time.Duration
 	slow    time.Duration // the time each copy after the first takes to open
 	unknown bool          // no length is ever known
+	listed  time.Duration // what the library says then
 	opened  int
 }
 
@@ -732,7 +734,7 @@ func (p *ownCopies) PrepareChannel(ctx context.Context, u *core.User, k core.Rat
 		ps.Info.Duration, ps.Info.Estimated = p.lengths[n], p.unknown
 		ps.Resolution = &core.Resolution{Release: core.Release{ID: fmt.Sprint("copy", n)}}
 		if p.unknown {
-			ps.Info.Duration = 11 * time.Minute // as the library lists it
+			ps.Info.Duration = cmp.Or(p.listed, 11*time.Minute)
 		}
 	}
 	return ps, err
@@ -757,8 +759,8 @@ func TestOwnCopiesComeBeforeAnotherTitle(t *testing.T) {
 		"two cut off":                          {lengths: []time.Duration{3 * m, 2 * m, 11 * m}, into: 270 * time.Second, opened: 3},
 		"both over":                            {lengths: []time.Duration{6 * m, 6 * m}, into: 7 * m, opened: 2, card: true},
 		"the only one over":                    {lengths: []time.Duration{6 * m}, into: 7 * m, opened: 1, card: true},
-		"unknown lengths, watched, both over":  {lengths: []time.Duration{2 * m, 2 * m}, into: m, watched: 2 * m, slow: 5 * time.Second, opened: 2, card: true},
-		"unknown length, watched, the only":    {lengths: []time.Duration{2 * m}, into: m, watched: 2 * m, opened: 2, card: true},
+		"unknown lengths, watched, both over":  {lengths: []time.Duration{10 * m, 10 * m}, into: m, watched: 10 * m, slow: 5 * time.Second, opened: 2, card: true},
+		"unknown length, watched, the only":    {lengths: []time.Duration{10 * m}, into: m, watched: 10 * m, opened: 2, card: true},
 		"unknown lengths, watched, the first":  {lengths: []time.Duration{2 * m, 11 * m}, into: m, watched: 2 * m, slow: 5 * time.Second, opened: 2},
 		"unknown length, breaks off, the only": {lengths: []time.Duration{11 * m}, into: m, watched: 2 * m, opened: 2},
 	} {
@@ -813,6 +815,72 @@ func TestOwnCopiesComeBeforeAnotherTitle(t *testing.T) {
 				if pb.opened != tc.opened {
 					t.Errorf("%d files opened, want %d", pb.opened, tc.opened)
 				}
+			})
+		})
+	}
+}
+
+// A film of unknown length whose line breaks off at a third, and again when it is
+// opened anew, isn't over: it goes on when the line is back, and no other title
+// plays until then. After many tries one does.
+func TestFilmGoesOnWhenTheLineIsBack(t *testing.T) {
+	for name, back := range map[string]time.Duration{"after seconds": 5 * time.Second, "after a minute": time.Minute, "never": 0} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				const m = time.Minute
+				f := smallBroadcastFormat()
+				pb := &ownCopies{lengths: []time.Duration{120 * m}, listed: 120 * m, unknown: true, programmeSourcePlayback: programmeSourcePlayback{ready: map[core.RatingKey]string{core.MovieKey(2): "ready-2"}}}
+				s := testService(t, Options{Playback: pb})
+				c := testChannel()
+				c.Items = nil
+				for i := range 2 {
+					c.Items = append(c.Items, Item{Key: core.MovieKey(int64(i + 1)), Title: fmt.Sprint("Film ", i+1), DurationMS: (120 * m).Milliseconds()})
+				}
+				if _, err := s.SaveChannel(t.Context(), c); err != nil {
+					t.Fatal(err)
+				}
+				down := false
+				runner := &broadcastFakeRunner{decoder: func(_ context.Context, r transcode.DecoderRequest) (transcode.Decoder, error) {
+					if down && strings.HasSuffix(r.InputURL, "/"+strconv.FormatUint(uint64(core.MovieKey(1)), 10)) {
+						return nil, fmt.Errorf("Stream ends prematurely: %w", io.EOF)
+					}
+					return &programmeSourceDecoder{broadcastFakeDecoder: &broadcastFakeDecoder{format: f, closed: make(chan struct{}), value: 90}, life: t.Context()}, nil
+				}}
+				start := time.Now().Add(-30 * m)
+				p := &scheduleBroadcastPlanner{s: s, channel: c, user: core.User{ID: 1, IsOwner: true}, format: f, runner: runner, sourceKbps: 3000}
+				plan := p.programme(Programme{ID: "on", ChannelID: c.ID, Start: start, End: start.Add(120 * m), Item: c.Items[0]})
+				d, release, err := plan.open(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				d.Close()
+				release()
+				time.Sleep(time.Until(start.Add(40 * m)))
+				down = true
+				broke := time.Now()
+				input := &broadcastInput{source: d.(*overlayDecoder).source, lastFrameAt: broke}
+				input.decodedFrames = int64(10 * m / f.FrameTime(1))
+				if (&broadcast{planner: p, format: f, logger: s.o.Logger}).finishedProgramme(plan, input, broke) {
+					t.Fatal("the film counts as over")
+				}
+				for err = io.EOF; err != nil; d, release, err = plan.open(t.Context()) {
+					time.Sleep(time.Until(plan.failed(err)))
+					down = back == 0 || time.Since(broke) < back
+					if _, card := p.tailPlan(plan.id); card || time.Since(broke) > 10*m {
+						t.Fatalf("after %v: card %t, %v", time.Since(broke), card, err)
+					}
+				}
+				defer d.Close()
+				defer release()
+				want := core.MovieKey(1)
+				if back == 0 {
+					want = core.MovieKey(2)
+				}
+				after := time.Since(broke)
+				if on := d.(*overlayDecoder).policy.programme.Item.Key; on != want || back > 0 && after > back+30*time.Second || pb.opened > slowProgrammeOpens/2 {
+					t.Fatalf("film %d is on after %v and %d openings", on.TMDB(), after, pb.opened)
+				}
+				t.Logf("film on after %v and %d openings", after, pb.opened)
 			})
 		})
 	}

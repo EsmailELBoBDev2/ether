@@ -170,6 +170,11 @@ func (p *scheduleBroadcastPlanner) openProgrammeSources(parent context.Context, 
 	// gone is that there is no copy of the title: no substitute takes its place.
 	movesUp := !recovering && !state.played && !outputNow().Before(programme.Start) && p.movesUpLocked()
 	gone := skip && movesUp
+	// ends is that a file of unknown length can end at this place. Before it, or
+	// while nothing says so, one that ran out only broke off: it goes on when it can,
+	// and no other title takes its place.
+	broken := state.brokeOff(p.s.o.Now())
+	ends := endsHere(programme.Item, programme.Offset(outputNow()))
 	candidates = slices.DeleteFunc(candidates, func(candidate Programme) bool { return missing(candidate.Item.Key) })
 	p.sourceMu.Unlock()
 	start := func(candidate Programme, ready string) {
@@ -210,7 +215,7 @@ func (p *scheduleBroadcastPlanner) openProgrammeSources(parent context.Context, 
 	// Readiness is queried only from bounded local evidence. A concurrently
 	// finishing active-viewer validation may make a substitute eligible here.
 	launchReady := func() bool {
-		if (pinned && !recovering) || !hasReady {
+		if broken || (pinned && !recovering) || !hasReady {
 			return false
 		}
 		pending := false
@@ -289,7 +294,7 @@ func (p *scheduleBroadcastPlanner) openProgrammeSources(parent context.Context, 
 	}
 	p.sourceMu.Unlock()
 	for winner == nil && (!gone || uhd != nil) {
-		if (over || alone && active == 0) && backup != nil && backup.candidate.Item.Key != programme.Item.Key {
+		if (over || broken || alone && active == 0) && backup != nil && backup.candidate.Item.Key != programme.Item.Key {
 			go backup.close() // its own card follows a title that is over
 			backup = nil
 		}
@@ -309,7 +314,7 @@ func (p *scheduleBroadcastPlanner) openProgrammeSources(parent context.Context, 
 				alone = alone || movesUp && r.candidate.Item.Key == programme.Item.Key
 				pending = pending && !alone
 				p.sourceMu.Lock()
-				ended := errors.Is(r.err, errProgrammeOver) || state.ranOut && r.candidate.Item.Key == programme.Item.Key && r.releaseID != "" && errors.Is(r.err, io.EOF)
+				ended := errors.Is(r.err, errProgrammeOver) || ends && !state.ranOut.IsZero() && r.candidate.Item.Key == programme.Item.Key && r.releaseID != "" && errors.Is(r.err, io.EOF)
 				p.sourceMu.Unlock()
 				if ended {
 					p.sourceMu.Lock()
@@ -338,7 +343,7 @@ func (p *scheduleBroadcastPlanner) openProgrammeSources(parent context.Context, 
 					}
 				} else if key := r.candidate.Item.Key; ctx.Err() == nil && errors.Is(r.err, core.ErrNotAvailable) && (key != programme.Item.Key || !smallest(r.err)) {
 					p.sourceMu.Lock()
-					if key == programme.Item.Key && state.ranOut && !reopened && !asking && len(state.excluded[key]) > 0 {
+					if key == programme.Item.Key && !state.ranOut.IsZero() && !reopened && !asking && len(state.excluded[key]) > 0 {
 						// The only copy ran out and nobody knows its length. It is over if
 						// there is nothing more at this place.
 						delete(state.excluded, key)
@@ -598,7 +603,7 @@ func (p *scheduleBroadcastPlanner) airProgrammeSource(parent context.Context, c 
 	p.sourceMu.Lock()
 	state := p.sourceStateLocked(plan.id)
 	state.key, state.release = winner.candidate.Item.Key, winner.releaseID
-	state.ranOut = false
+	state.ranOut = time.Time{}
 	state.playingSince, state.ended, state.played, p.skipped = p.s.o.Now(), nil, true, 0
 	if state.playingSince.Before(programme.Start) {
 		state.playingSince = programme.Start

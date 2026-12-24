@@ -88,6 +88,12 @@ func (p *scheduleBroadcastPlanner) tailPlan(id string) (broadcastPlan, bool) {
 	}, true
 }
 
+// endsHere reports whether a file that stops at this place can be over. With no
+// length known it can as well have broken off.
+func endsHere(item Item, place time.Duration) bool {
+	return place >= time.Duration(item.DurationMS)*time.Millisecond || plausibleLength(item, place)
+}
+
 func (b *broadcast) finishedProgramme(plan broadcastPlan, input *broadcastInput, now time.Time) bool {
 	p, ok := b.planner.(*scheduleBroadcastPlanner)
 	if !ok || !plan.programme || plan.mediaKey == 0 || input.lastFrameAt.IsZero() {
@@ -101,7 +107,11 @@ func (b *broadcast) finishedProgramme(plan broadcastPlan, input *broadcastInput,
 			source.duration = length
 		}
 		p.sourceMu.Lock()
-		p.sourceStateLocked(plan.id).ranOut = !ok
+		if state := p.sourceStateLocked(plan.id); ok {
+			state.ranOut = time.Time{}
+		} else {
+			state.ranOut = p.s.o.Now()
+		}
 		p.sourceMu.Unlock()
 	}
 	atSourceEnd := source.duration > 0 && position >= source.duration-programmeEOFMargin

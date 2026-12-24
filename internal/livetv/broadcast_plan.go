@@ -24,7 +24,7 @@ type programmeSourceState struct {
 	notBefore     time.Time // earliest time for the next opening
 	playingSince  time.Time // when the open copy began to play, zero without one
 	onAir         bool      // it was opened after its start
-	ranOut        bool      // a copy of unknown length gave no more pictures: broken off, or the end
+	ranOut        time.Time // when a copy of unknown length gave no more pictures: broken off, or the end
 	played        bool      // a copy of it gave a picture
 	// ended are the copies in a row that ended before the programme's slot.
 	ended        map[string]bool
@@ -48,6 +48,8 @@ const (
 	slowProgrammeOpens  = 50
 	// A copy that played this long was a good one: the counting starts again.
 	programmePlayedWell = 10 * time.Second
+	// So long another title waits for one whose line broke off.
+	brokenLineWait = 2 * time.Minute
 )
 
 // admit counts an opening of the programme and reports whether it may happen now.
@@ -78,6 +80,12 @@ func (s *programmeSourceState) noteEnded(release string) bool {
 	}
 	s.ended[release] = true
 	return len(s.ended) > 1
+}
+
+// brokeOff reports a file of unknown length that stopped, for as long as it is
+// opened again without another title.
+func (s *programmeSourceState) brokeOff(now time.Time) bool {
+	return s.recoveryTried == nil && now.Sub(s.ranOut) < brokenLineWait
 }
 
 func (s *programmeSourceState) startCounting() {
@@ -334,7 +342,7 @@ func (p *scheduleBroadcastPlanner) programme(programme Programme, plannedAt ...t
 						retry = p.s.o.Now().Add(time.Second)
 					}
 				} else if !errors.Is(err, core.ErrStreamLimit) {
-					if state.recoveryTried == nil && !(state.withoutCopy(programme.Item.Key) && p.movesUpLocked()) {
+					if state.recoveryTried == nil && !state.brokeOff(p.s.o.Now()) && !(state.withoutCopy(programme.Item.Key) && p.movesUpLocked()) {
 						state.recoveryTried = make(map[core.RatingKey]bool)
 					}
 					retry = p.s.o.Now().Add(time.Second)

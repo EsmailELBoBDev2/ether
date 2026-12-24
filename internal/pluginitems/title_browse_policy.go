@@ -163,6 +163,7 @@ func (p TitleRankPolicy) predicate(d store.Dialect, key, popularity, duration st
 		} else {
 			match, bind = titleGenrePredicate(d, p.TitleGenresIndexed, extraGenres, viewer.BlockedGenres, p.ProbeGenreByItem)
 		}
+		match, bind = orAncestor(match, bind, p.Decl)
 		common = append(common, "NOT ("+match+")")
 		args = append(args, bind...)
 	}

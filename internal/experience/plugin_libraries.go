@@ -1133,6 +1133,13 @@ func (s *Service) allowedPluginViews(ctx context.Context, v *core.User, views ma
 	}
 	type kind struct{ plugin, key string }
 	pending := make(map[kind][]core.RatingKey)
+	if len(views) > 1 && !s.pluginPolicyPassive(v) {
+		titles := make([]core.Title, 0, len(views))
+		for _, piv := range views {
+			titles = append(titles, piv.Title)
+		}
+		ctx = s.preparePageVisibility(ctx, v, titles)
+	}
 	for key, piv := range views {
 		if piv.Title.Key == 0 || !TitleAllowedContext(ctx, s.d.Visibility.Policy, v, &piv.Title) {
 			continue
@@ -2341,6 +2348,9 @@ func (s *Service) filterPluginTitles(ctx context.Context, v *core.User, items []
 	items = s.dropHiddenCopies(ctx, v, items)
 	if len(items) == 0 {
 		return nil, nil
+	}
+	if !s.pluginPolicyPassive(v) {
+		ctx = s.preparePageVisibility(ctx, v, items)
 	}
 	var watched map[core.RatingKey]core.WatchStatus
 	if q.Watched != nil {

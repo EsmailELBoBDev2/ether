@@ -535,6 +535,9 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 		return nil, err
 	}
 	a.closers = append(a.closers, itemsSvc.Close)
+	if a.safety != nil {
+		a.safety.SetPluginAncestors(itemsSvc.BlockedByAncestor)
+	}
 
 	blobDir := filepath.Join(a.cache.Directory(), "plugin-media")
 	blobs := a.mediaFiles

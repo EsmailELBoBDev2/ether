@@ -53,6 +53,16 @@ func TestExtraHeightsRoundDownFromTheCap(t *testing.T) {
 	}
 }
 
+func TestSideClipKeepsOnlyTheFirstMinutes(t *testing.T) {
+	s := New(Options{Config: func() config.Extras { return SideClipConfig(config.Extras{}) }})
+	whole := Extra{Site: "YouTube", SiteKey: "i0M4ARe9v0Y", Source: SourceCommand}
+	clip := whole
+	clip.maxSeconds = SideClipMaxSeconds
+	if s.trailerGeneration(whole) == s.trailerGeneration(clip) {
+		t.Fatal("a shortened clip must not share the full video's cache file")
+	}
+}
+
 func TestYouTubeClientArgKeepsOnlyPlainClientNames(t *testing.T) {
 	if got := youTubeClientArg(nil); got != "" {
 		t.Fatalf("no clients = %q, want yt-dlp's own choice", got)

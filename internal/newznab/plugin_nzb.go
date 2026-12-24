@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"net/url"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -92,22 +93,23 @@ func ServesAt(rawURL, host, port string) bool {
 		return false
 	}
 	name, public := hostIdentity(u.Hostname())
-	other, _ := hostIdentity(host)
-	if name != other && name != "" && other != "" {
+	if other, _ := hostIdentity(host); oddAddress(other) {
+		return true // it could be anywhere
+	} else if name != other {
 		return false
 	}
 	web := func(port int) bool { return port == 80 || port == 443 }
 	// "080" and "http" are port 80 as well.
 	own, err := net.LookupPort("tcp", safefetch.URLPort(u))
 	asked, askedErr := net.LookupPort("tcp", port)
-	if err != nil || askedErr != nil || port == "" || name == "" || other == "" {
+	if err != nil || askedErr != nil || port == "" {
 		return true
 	}
 	return asked == own || web(asked) && (web(own) || public) || web(own) && public
 }
 
 // hostIdentity is a host as compared: without case, a final dot or an IPv6 cover,
-// with one name for this machine. An address in an odd spelling, as 127.1, has none.
+// with one name for this machine.
 func hostIdentity(host string) (name string, public bool) {
 	host = strings.ToLower(strings.TrimSuffix(host, "."))
 	if ip, err := netip.ParseAddr(host); err == nil {
@@ -120,10 +122,23 @@ func hostIdentity(host string) (name string, public bool) {
 	if strings.HasSuffix(host, ".localhost") {
 		return "localhost", false
 	}
-	if last := host[strings.LastIndexByte(host, '.')+1:]; last == "" || last[0] >= '0' && last[0] <= '9' {
-		return "", false
-	}
 	return host, safefetch.IsPublicDNSName(host)
+}
+
+// oddAddress reports an IPv4 address in another spelling, which some systems
+// still accept: 127.1, 2130706433 or 0x7f.0.0.1.
+func oddAddress(host string) bool {
+	if _, err := netip.ParseAddr(host); err == nil {
+		return false
+	}
+	parts := strings.Split(host, ".")
+	return len(parts) <= 4 && !slices.ContainsFunc(parts, func(part string) bool {
+		digits, set := part, "0123456789"
+		if hex, ok := strings.CutPrefix(part, "0x"); ok {
+			digits, set = hex, "0123456789abcdef"
+		}
+		return part == "" || strings.Trim(digits, set) != ""
+	})
 }
 
 type pluginNZBContextKey struct{}

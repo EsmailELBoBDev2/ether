@@ -56,6 +56,7 @@ func TestHalfWatchedFilmGoesOnInTheOwnFile(t *testing.T) {
 		none    bool          // there is no own file
 		broken  bool          // it cannot be opened
 		started bool          // the film has a place to go on at
+		picked  string        // the copy was picked in the version menu
 		want    string
 	}{
 		"the same film":          {file: length, started: true, want: "local:1"},
@@ -65,6 +66,8 @@ func TestHalfWatchedFilmGoesOnInTheOwnFile(t *testing.T) {
 		"length unknown":         {started: true, want: "net"},
 		"it cannot be opened":    {file: length, started: true, broken: true, want: "net"},
 		"no own file":            {none: true, started: true, want: "net"},
+		"a copy picked by hand":  {file: length, started: true, picked: "choose-release:net", want: "net"},
+		"a picked quality":       {file: length, started: true, picked: core.VersionSelectorPrefix + "test-choice", want: "net"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			local := mkv("local:1", 4<<30, length)
@@ -75,12 +78,14 @@ func TestHalfWatchedFilmGoesOnInTheOwnFile(t *testing.T) {
 			res := ownFileResolver{fakeResolver: h.resolver}
 			h.m.deps.Resolver = res
 			caps := defaultCaps("tv")
-			first, err := h.m.Prepare(t.Context(), owner, movieKey, caps)
+			h.m.deps.Resolver = slotTestResolver{Resolver: h.resolver, selector: tc.picked, release: "net"}
+			first, err := h.m.PrepareVariant(t.Context(), owner, movieKey, caps, tc.picked)
 			if err != nil {
 				t.Fatal(err)
 			}
 			h.m.waitResumeSaves()
 			h.m.Stop(first.ID)
+			h.m.deps.Resolver = res
 			if tc.started {
 				h.state.setStatus(owner.ID, core.WatchStatus{Key: movieKey, ViewOffset: 110 * time.Minute, Duration: length})
 			}

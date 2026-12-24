@@ -392,7 +392,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 		res, cached, fromResume = nil, nil, false
 	}
 	ownFile := false
-	if resumeRelease != "" && !res.Release.OwnLocalFile() && s.offlineOriginal == nil && !m.hasAuthoritativeAutoChoice(ctx, s, resumeRelease) {
+	if resumeRelease != "" && !res.Release.OwnLocalFile() && isAutoVersionSelector(res.VersionSelector) && s.offlineOriginal == nil && !m.hasAuthoritativeAutoChoice(ctx, s, resumeRelease) {
 		if file := m.ownFileToResume(ctx, s); file != nil {
 			preparedFallback, preparedFacts, preparedResume = res, cached, fromResume
 			res, cached, fromResume, resumeRelease, ownFile = file, nil, false, "", true

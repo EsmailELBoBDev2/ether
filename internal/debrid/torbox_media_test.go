@@ -281,6 +281,9 @@ func TestPlayFromDiskAsksPausedTorBox(t *testing.T) {
 	clock := newClock()
 	h := newHarnessWithClock(t, 4<<20, clock.now, "torbox")
 	h.cacheEverywhere(testHash)
+	cfg := h.svc.Config()
+	cfg.ReadAheadChunks = -1 // or it brings the piece that is refused below
+	h.svc.UpdateConfig(cfg)
 	rel := torrentRelease("rel-begun")
 	raw, err := h.svc.Acquire(t.Context(), rel)
 	if err != nil {
@@ -346,7 +349,11 @@ func TestPlayFromDiskAsksPausedTorBox(t *testing.T) {
 	named(20 * time.Second)
 	play("a named pause that the film waits out", 0, true)
 	named(time.Minute)
-	src.(*httpSource).SetPlaybackRate(32 * testBlock / 70) // the disk holds 70 s of it
+	held := int64(0)
+	for src.(*httpSource).f.present(held) {
+		held++
+	}
+	src.(*httpSource).SetPlaybackRate(held * testBlock / 70) // the disk holds 70 s of it
 	play("the film on the disk outlasts the pause", 0, true)
 	named(5 * time.Minute)
 	film, err := eng.Open(core.WithExplicitPlay(t.Context()), rel.ID, raw)

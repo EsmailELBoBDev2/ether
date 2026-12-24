@@ -45,12 +45,16 @@ func (breakingEngine) Open(_ context.Context, id string, _ []byte) (core.MediaSo
 // breaks far ahead of the picture, and the app starts again without naming a
 // position or a track.
 func TestPlexGoesOnAtPictureInSameLanguageAfterCopyBreaks(t *testing.T) {
-	t.Run("picked French", func(t *testing.T) { goesOnInLanguage(t, "fra", []string{"eng", "fra"}) })
+	french, english := []string{"fra", "eng"}, []string{"eng", "fra"}
+	t.Run("picked French", func(t *testing.T) { goesOnInLanguage(t, "fra", false, french, english, 2) })
+	t.Run("picked French by hand, app decides", func(t *testing.T) { goesOnInLanguage(t, "fra", true, english, english, 2) })
 	// Nothing is picked: the viewer's own language is, over the file's first track.
-	t.Run("viewer's own English", func(t *testing.T) { goesOnInLanguage(t, "", []string{"fra", "eng"}) })
+	t.Run("viewer's own English", func(t *testing.T) { goesOnInLanguage(t, "", true, french, french, 2) })
 }
 
-func goesOnInLanguage(t *testing.T, picked string, replacement []string) {
+// goesOnInLanguage plays a copy whose tracks are first and goes on in one whose
+// tracks are second. mde: the app decides by itself whether it plays the file.
+func goesOnInLanguage(t *testing.T, picked string, mde bool, firstCopy, secondCopy []string, want int) {
 	cfg := config.Defaults(t.TempDir())
 	cfg.Quality.Default, cfg.Quality.DefaultAway, cfg.Quality.Rules = "test", "", nil
 	cfg.Quality.Profiles = []core.QualityProfile{{Name: "test", MaxHeight: 1080}}
@@ -70,9 +74,9 @@ func goesOnInLanguage(t *testing.T, picked string, replacement []string) {
 	mgr, err := playback.New(playback.Deps{Catalog: f.catalog, Resolver: rs, Engine: breakingEngine{}, Transcoder: tr,
 		SelectProfile: func(c core.ClientCaps, u *core.User, _ string) core.QualityProfile { return rs.ProfileFor(c, u) },
 		NativeProbe: func(_ context.Context, source core.MediaSource) (*core.MediaInfo, error) {
-			languages := []string{"fra", "eng"}
+			languages := firstCopy
 			if source.ReleaseID() == "second" {
-				languages = replacement
+				languages = secondCopy
 			}
 			return &core.MediaInfo{Container: "mkv", Duration: duration, Size: midfilmBytes, BitrateKbps: 5000, Streams: []core.StreamInfo{
 				{Index: 0, Type: "video", Codec: "h264", Profile: "high", Width: 1920, Height: 1080},
@@ -149,7 +153,7 @@ func goesOnInLanguage(t *testing.T, picked string, replacement []string) {
 			query.Set("audioStreamID", fmt.Sprint(stream.ID))
 		}
 	}
-	if picked == "" {
+	if mde {
 		query.Set("hasMDE", "1")
 		query.Set("protocol", "http")
 	}
@@ -182,12 +186,15 @@ func goesOnInLanguage(t *testing.T, picked string, replacement []string) {
 
 	query.Del("audioStreamID")
 	decide()
-	code, body, err := request(http.MethodGet, "/video/:/transcode/universal/start.m3u8?"+query.Encode())
-	if code != http.StatusOK || err != nil && !errors.Is(err, http.ErrBodyReadAfterClose) {
-		t.Fatalf("start HTTP %d, %v\n%s", code, err, body)
+	start := func() {
+		t.Helper()
+		code, body, err := request(http.MethodGet, "/video/:/transcode/universal/start.m3u8?"+query.Encode())
+		if code != http.StatusOK || err != nil && !errors.Is(err, http.ErrBodyReadAfterClose) {
+			t.Fatalf("start HTTP %d, %v\n%s", code, err, body)
+		}
 	}
+	start()
 	tr.mu.Lock()
-	defer tr.mu.Unlock()
 	if len(tr.sessions) != 1 {
 		t.Fatalf("%d encoders", len(tr.sessions))
 	}
@@ -196,8 +203,27 @@ func goesOnInLanguage(t *testing.T, picked string, replacement []string) {
 		if at < picture || at > picture+time.Minute {
 			t.Errorf("goes on at %s, the picture was at %s", at, picture)
 		}
-		if encoder.req.Decision.AudioStream != 2 {
-			t.Errorf("goes on with audio track %d, want 2", encoder.req.Decision.AudioStream)
+		if encoder.req.Decision.AudioStream != want {
+			t.Errorf("goes on with audio track %d, want %d", encoder.req.Decision.AudioStream, want)
 		}
+	}
+	tr.mu.Unlock()
+
+	// The viewer can still pick the other track once the restart plays, which
+	// the session broker notes.
+	mgr.SetDecision(ps.ID, core.Decision{Kind: core.DecisionRemux, VideoCopy: true, AudioCopy: true, AudioStream: want})
+	other := 3 - want
+	for _, stream := range detail().Streams {
+		if stream.Language == secondCopy[other-1] {
+			query.Set("audioStreamID", fmt.Sprint(stream.ID))
+		}
+	}
+	query.Set("session", "tv-3")
+	decide()
+	start()
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	if encoder := tr.sessions["tv-3"]; encoder == nil || encoder.req.Decision.AudioStream != other {
+		t.Errorf("picked track %d, plays %+v", other, encoder)
 	}
 }

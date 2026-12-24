@@ -24,7 +24,8 @@ func TestDirectPlaySwitchKeepsPictureAndLanguage(t *testing.T) {
 		from     int64         // where the app reads from after the report; 0: it went on
 		want     string
 		at       time.Duration
-		language string
+		language string // carried over; empty: the viewer's rules decide
+		unknown  bool
 	}{
 		{name: "read ahead", copies: []string{"DUAL"}, reported: 20 * time.Second, want: "DUAL", at: 20 * time.Second, language: "fr"},
 		{name: "a while after the last report", copies: []string{"DUAL"}, reported: 20 * time.Second, playedOn: 7 * time.Second, want: "DUAL", at: 27 * time.Second, language: "fr"},
@@ -39,6 +40,7 @@ func TestDirectPlaySwitchKeepsPictureAndLanguage(t *testing.T) {
 		{name: "an app that never reports", copies: []string{"DUAL"}, reported: -1, playedOn: 40 * time.Second, want: "DUAL", at: 40 * time.Second, language: "fr"},
 		{name: "an app that never reports, paused", copies: []string{"DUAL"}, reported: -1, playedOn: time.Hour, want: "DUAL", at: 60 * time.Second, language: "fr"},
 		{name: "first copy has another language", copies: []string{"ENG", "DUAL"}, reported: 20 * time.Second, want: "DUAL", at: 20 * time.Second, language: "fr"},
+		{name: "nobody knows what they hear", unknown: true, copies: []string{"DUAL"}, reported: 20 * time.Second, want: "DUAL", at: 20 * time.Second},
 		{name: "no copy has the language", copies: []string{"ENG", "ENG2"}, reported: 20 * time.Second, want: "ENG", at: 20 * time.Second, language: "en"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -57,7 +59,9 @@ func TestDirectPlaySwitchKeepsPictureAndLanguage(t *testing.T) {
 			h := newHarness(t, releases, append([]string{"A"}, c.copies...))
 			ps := h.prepare(owner, movieKey, "tv")
 			french := ps.Info.Streams[releasepolicy.AudioPositionForLanguage(ps.Info, "fr")].Index
-			h.m.SetDecision(ps.ID, core.Decision{Kind: core.DecisionDirectPlay, AudioStream: french})
+			if !c.unknown {
+				h.m.SetDecision(ps.ID, core.Decision{Kind: core.DecisionDirectPlay, AudioStream: french})
+			}
 			s := h.m.lookup(ps.ID)
 			srv := directPlayServer(t, h.m, ps.ID)
 			read := func(from, to int64) {

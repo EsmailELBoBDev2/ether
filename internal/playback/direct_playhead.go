@@ -75,7 +75,12 @@ const viewerReportGap = 30 * time.Second
 // carryAudio picks the track for the restart: the language being heard, else
 // one the viewer prefers. It reports whether the language stays the same, or
 // nothing says that it does not.
+//
+// Without a known language it leaves the choice to the rules of the restart.
 func (g *generation) carryAudio(playing, wanted []string) bool {
+	if len(playing) == 0 {
+		return true
+	}
 	info := g.infoSnapshot()
 	pos, lang := failoverAudioTrack(info, playing)
 	keeps := pos >= 0
@@ -89,6 +94,6 @@ func (g *generation) carryAudio(playing, wanted []string) bool {
 		g.restartAudioStream = &index
 		g.mu.Unlock()
 	}
-	return keeps || len(playing) == 0 || info.Estimated || info.StreamListIncomplete ||
+	return keeps || info.Estimated || info.StreamListIncomplete ||
 		len(releasepolicy.ProbedAudioLanguages(info.Streams)) == 0
 }

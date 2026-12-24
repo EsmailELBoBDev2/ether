@@ -3620,7 +3620,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 	cur, closed, failovers := s.cur, s.closed, s.failovers
 	deliveryDecision := s.deliveryDecision
 	audioDecision := deliveryDecision
-	if audioDecision == nil && s.directAudio != nil {
+	if s.directAudio != nil && (audioDecision == nil || audioDecision.Kind == core.DecisionDirectPlay) {
 		audioDecision = &core.Decision{AudioStream: *s.directAudio}
 	}
 	deliveryVideoCopy := s.decisionVideoCopy
@@ -3896,11 +3896,16 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		return ordered
 	}
 	var wantedAudio, playingAudio []string
-	if direct {
-		playingAudio = failoverAudioLanguages(oldInfo, audioDecision, nil)
-	}
 	if fo.down || fo.hardStall || direct {
-		wantedAudio = failoverAudioLanguages(oldInfo, audioDecision, m.effectiveResolveUser(ctx, s.user).AudioLanguages)
+		wantedAudio = m.effectiveResolveUser(ctx, s.user).AudioLanguages
+		// An app that plays the original file may leave nobody knowing which
+		// track it plays. The file's first one is no answer then.
+		if known := audioDecision != nil && selectedAudio(oldInfo, audioDecision.AudioStream) != nil; known || !direct {
+			wantedAudio = failoverAudioLanguages(oldInfo, audioDecision, wantedAudio)
+			if direct {
+				playingAudio = failoverAudioLanguages(oldInfo, audioDecision, nil)
+			}
+		}
 	}
 	current := cur.res.Release
 	current.Size = cur.src.Size()

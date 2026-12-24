@@ -207,6 +207,11 @@ func SQLiteStatementRetentionCheck(ctx context.Context, t TB, db *sql.DB, query 
 
 var sweepOnce sync.Once
 
+// testProcessStart dates the throwaway schemas and databases. A synctest bubble
+// has a clock of its own that begins in the year 2000: a schema named by it
+// looked stale to every other test program, which dropped it while it was used.
+var testProcessStart = time.Now()
+
 // testTrigramInstall installs pg_trgm for every test schema of a database.
 // Its owning schema must outlive each fixture, including fixtures running in
 // other package processes: an extension belongs to the database, so whichever
@@ -251,7 +256,7 @@ func OpenMemoryOwnDatabase(ctx context.Context) (*sql.DB, error) {
 	if _, err := rand.Read(rnd[:]); err != nil {
 		return nil, err
 	}
-	name := testDatabasePrefix + strconv.FormatInt(time.Now().Unix(), 10) + "_" + hex.EncodeToString(rnd[:])
+	name := testDatabasePrefix + strconv.FormatInt(testProcessStart.Unix(), 10) + "_" + hex.EncodeToString(rnd[:])
 	if err := adminExec(ctx, cfg, `CREATE DATABASE `+name); err != nil {
 		return nil, fmt.Errorf("store: create test database: %w", err)
 	}
@@ -289,7 +294,7 @@ func sweepTestDatabases(ctx context.Context, cfg *pgx.ConnConfig) {
 		return
 	}
 	var stale []string
-	cutoff := time.Now().Add(-2 * time.Hour).Unix()
+	cutoff := testProcessStart.Add(-2 * time.Hour).Unix()
 	for rows.Next() {
 		var name string
 		if rows.Scan(&name) != nil {
@@ -327,7 +332,7 @@ func openTestPostgres(ctx context.Context, cfg *pgx.ConnConfig, dropped func() e
 	if _, err := rand.Read(rnd[:]); err != nil {
 		return nil, err
 	}
-	schema := testSchemaPrefix + strconv.FormatInt(time.Now().Unix(), 10) + "_" + hex.EncodeToString(rnd[:])
+	schema := testSchemaPrefix + strconv.FormatInt(testProcessStart.Unix(), 10) + "_" + hex.EncodeToString(rnd[:])
 	if err := adminExec(ctx, cfg, testTrigramInstall+`CREATE SCHEMA `+schema); err != nil {
 		return nil, fmt.Errorf("store: create test schema: %w", err)
 	}
@@ -443,7 +448,7 @@ func sweepTestSchemas(ctx context.Context, cfg *pgx.ConnConfig) {
 		return
 	}
 	var stale []string
-	cutoff := time.Now().Add(-2 * time.Hour).Unix()
+	cutoff := testProcessStart.Add(-2 * time.Hour).Unix()
 	for rows.Next() {
 		var name string
 		if rows.Scan(&name) != nil {
@@ -482,7 +487,7 @@ func NewTestPostgresTarget(t TB) (string, bool) {
 	}
 	var rnd [6]byte
 	_, _ = rand.Read(rnd[:])
-	schema := testSchemaPrefix + strconv.FormatInt(time.Now().Unix(), 10) + "_" + hex.EncodeToString(rnd[:])
+	schema := testSchemaPrefix + strconv.FormatInt(testProcessStart.Unix(), 10) + "_" + hex.EncodeToString(rnd[:])
 	if err := adminExec(ctx, cfg, testTrigramInstall+`CREATE SCHEMA `+schema); err != nil {
 		t.Fatalf("store: create test schema: %v", err)
 	}

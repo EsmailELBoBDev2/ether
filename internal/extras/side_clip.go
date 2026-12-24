@@ -27,7 +27,7 @@ func SideClipConfig(c config.Extras) config.Extras {
 // SideClipHeights are the quality caps a viewer can pick; 0 keeps the
 // trailer ladder (up to 1080p). Each height is cached as its own file, and
 // a height YouTube lacks rounds down, never up.
-var SideClipHeights = []int{0, 144, 240, 360, 480, 720, 1080}
+var SideClipHeights = []int{0, 144, 240, 360, 480, 720, 1080, 1440, 2160}
 
 // SideClip fills (or reuses) the cached MP4 of one YouTube video through the
 // same yt-dlp fetch and bounded cache trailers use, no taller than maxHeight

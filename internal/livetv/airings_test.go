@@ -8,10 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -693,5 +696,84 @@ func TestGuideStaysSmall(t *testing.T) {
 	t.Logf("%d KB, after 14 refreshes %d KB", (full-empty)>>10, (after-empty)>>10)
 	if grown := after - full; grown > (full-empty)*2/5 {
 		t.Fatalf("refreshes let the guide grow from %d to %d KB", (full-empty)>>10, (after-empty)>>10)
+	}
+}
+
+// A channel nobody can watch has the next day of its guide and no more: one
+// that is switched off, and one of a guide that no channel follows. Switching
+// it on makes the source due, and the refresh brings the rest.
+func TestOnlyChannelsInUseHaveTheirWholeGuide(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Hour)
+	var later atomic.Int64
+	clock := func() time.Time { return now.Add(time.Duration(later.Load())) }
+	_, xml := bigGuide(now, 3, 5*48, func(int, int) string { return "TV-G" }) // five days
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(xml)) }))
+	defer up.Close()
+	s := testService(t, Options{DB: store.OpenTest(t), Now: clock, HTTPClient: up.Client()})
+	playlist := "#EXTM3U\n#EXTINF:-1 tvg-id=\"ch0\",Zero\nhttps://owner.invalid/0.ts\n#EXTINF:-1 tvg-id=\"ch1\",One\nhttps://owner.invalid/1.ts\n"
+	src := Source{ID: "own", Name: "Own", Playlist: playlist}
+	if _, err := s.ImportSource(t.Context(), src); err != nil {
+		t.Fatal(err)
+	}
+	channels, err := s.Channels(t.Context())
+	if err != nil || len(channels) != 2 {
+		t.Fatalf("%d channels, %v", len(channels), err)
+	}
+	for i := range channels {
+		channels[i].GuideSourceID = "epg"
+		channels[i].Enabled = channels[i].Name == "Zero"
+		if channels[i], err = s.SaveChannel(t.Context(), channels[i]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	epg := Source{ID: "epg", Name: "Guide", GuideURL: up.URL + "/guide.xml", RefreshHours: 12}
+	if _, err := s.ImportSource(t.Context(), epg); err != nil {
+		t.Fatal(err)
+	}
+	stored := func(guide string) (n int) {
+		t.Helper()
+		if err := s.o.DB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM livetv_active_airings WHERE source_id='epg' AND channel_id=?`, guide).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	next := func() time.Time {
+		t.Helper()
+		src, err := s.storedSourceByID(t.Context(), "epg")
+		if err != nil {
+			t.Fatal(err)
+		}
+		plan := []Source{src}
+		if err := s.planRefresh(t.Context(), plan); err != nil || plan[0].NextRefresh == nil {
+			t.Fatalf("no next refresh, %v", err)
+		}
+		return *plan[0].NextRefresh
+	}
+	if in, off, unused := stored("ch0"), stored("ch1"), stored("ch2"); in != 5*48 || off != 72 || unused != 72 {
+		t.Fatalf("%d airings of a channel in use, %d of one switched off, %d of one nobody has", in, off, unused)
+	}
+	if at := next(); at.Before(now.Add(11 * time.Hour)) {
+		t.Fatalf("due at %v with nothing to bring", at)
+	}
+	for _, c := range channels {
+		if c.Name == "One" {
+			c.Enabled = true
+			if _, err := s.SaveChannel(t.Context(), c); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if at := next(); !at.Equal(now.Add(minRefreshInterval)) {
+		t.Fatalf("a channel was switched on, next refresh %v, want half an hour after the last", at)
+	}
+	later.Store(int64(time.Hour))
+	if _, err := s.RefreshSource(t.Context(), "epg"); err != nil {
+		t.Fatal(err)
+	}
+	if n := stored("ch1"); n != 5*48 {
+		t.Fatalf("%d airings after the refresh", n)
+	}
+	if at := next(); at.Before(clock().Add(11 * time.Hour)) {
+		t.Fatalf("due again at %v", at)
 	}
 }

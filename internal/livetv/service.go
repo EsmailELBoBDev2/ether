@@ -3445,8 +3445,10 @@ func (s *Service) saveSourceImport(ctx context.Context, src Source, fetched Fetc
 	if err != nil {
 		return src, err
 	}
+	whole := wholeGuides(src, stored, old)
+	guidePlan, cut := progPlan.excerpt(whole, src.UpdatedAt)
 	pw, err := guideImport{
-		source: src.ID, storage: storage, form: form, plan: progPlan, now: src.UpdatedAt,
+		source: src.ID, storage: storage, form: form, plan: guidePlan, now: src.UpdatedAt,
 		archiveSince: importArchiveWindows(src.ID, src.UpdatedAt, old, stored),
 		first:        s.watchedGuides(src.ID, old, stored), saved: savedProgrammes,
 	}.apply(ctx, s.o.DB, marked, guideBatch, page)
@@ -3460,6 +3462,13 @@ func (s *Service) saveSourceImport(ctx context.Context, src Source, fetched Fetc
 	guideCommitted = guideCommitted || gw.changed()
 	if err != nil {
 		return src, err
+	}
+	if lean, err := store.Applied(ctx, s.o.DB, airingsComponent, 1); err != nil {
+		return src, err
+	} else if lean {
+		if err := writeWholeGuides(ctx, s.o.DB, writeGuide, guideBatch, src.ID, whole, cut); err != nil {
+			return src, err
+		}
 	}
 	if dialect == store.Postgres {
 		if err := pruneImportedCatchUpWatch(ctx, writeGuide, form, src.ID, src.UpdatedAt, batch); err != nil {

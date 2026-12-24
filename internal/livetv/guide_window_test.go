@@ -127,6 +127,10 @@ func TestGuideWindowDense128x3h(t *testing.T) {
 	from := now
 	until := now.Add(3 * time.Hour)
 
+	// A server asks once in its life whether the guide is in its lean form.
+	if _, err := s.guideForm(ctx); err != nil {
+		t.Fatal(err)
+	}
 	statsCtx, stats := store.WithQueryStats(ctx)
 	started := time.Now()
 	got, err := s.GuideWindowForChannels(statsCtx, ownerUser(), from, until, reqIDs)

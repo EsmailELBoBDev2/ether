@@ -227,6 +227,111 @@ func (s *Service) postgresGuideBatch(ctx context.Context, sourceID string, write
 	return false, tx.Commit()
 }
 
+// guideExcerpt is how much guide a channel has that nobody can watch: what the
+// console shows and guide matching reads of it, until after the next refresh.
+const guideExcerpt = 36 * time.Hour
+
+// wholeGuides are the guide channels of a source that a channel in use follows.
+// The others get an excerpt. It is nil, for all, when the source is not
+// refreshed by itself: a channel that is switched on would never get the rest.
+func wholeGuides(src Source, lineups ...[]Channel) map[string]bool {
+	if _, refreshes := refreshInterval(src); !refreshes {
+		return nil
+	}
+	whole := map[string]bool{}
+	for i, channels := range lineups {
+		for _, c := range channels {
+			// The first lineup is this import's, which replaces the source's own.
+			if c.Kind == "iptv" && c.Enabled && c.GuideID != "" && guideSource(c) == src.ID && (i == 0 || c.SourceID != src.ID) {
+				whole[c.GuideID] = true
+			}
+		}
+	}
+	return whole
+}
+
+// excerpt is the plan without what is not stored of channels nobody can watch,
+// and the channels of which that leaves something out.
+func (p programmePlan) excerpt(whole map[string]bool, now time.Time) (programmePlan, map[string]bool) {
+	cut := map[string]bool{}
+	if whole == nil {
+		return p, cut
+	}
+	from, until := now.Add(-guideLookback).UnixMilli(), now.Add(guideExcerpt).UnixMilli()
+	out := programmePlan{in: make(map[programmeKey]*programmeIn, len(p.in)), order: make([]programmeKey, 0, len(p.order))}
+	for _, k := range p.order {
+		if in := p.in[k]; whole[k.channel] || in.end > from && k.start < until {
+			out.in[k], out.order = in, append(out.order, k)
+		} else {
+			cut[k.channel] = true
+		}
+	}
+	return out, cut
+}
+
+// writeWholeGuides records which of the source's guide channels have their
+// whole guide stored, also those the guide has nothing for. A channel that is
+// switched on and has no such row makes the source due (planRefreshWith).
+func writeWholeGuides(ctx context.Context, read queryer, write guideImportWriter, size func() int, source string, whole, cut map[string]bool) error {
+	rows, err := read.QueryContext(ctx, `SELECT k.id,k.guide_id,k.whole,CASE WHEN EXISTS(SELECT 1 FROM livetv_airings a WHERE a.channel=k.id) THEN 1 ELSE 0 END
+		FROM livetv_airing_channels k WHERE k.source_id=?`, source)
+	if err != nil {
+		return err
+	}
+	type change struct {
+		id    int64
+		guide string
+		query string
+	}
+	var changes []change
+	seen := map[string]bool{}
+	for rows.Next() {
+		var c change
+		var is, airs int
+		if err := rows.Scan(&c.id, &c.guide, &is, &airs); err != nil {
+			rows.Close()
+			return err
+		}
+		seen[c.guide] = true
+		switch {
+		case airs == 0 && !whole[c.guide]:
+			c.query = `DELETE FROM livetv_airing_channels WHERE id=?`
+		case !cut[c.guide] && is == 0:
+			c.query = `UPDATE livetv_airing_channels SET whole=1 WHERE id=?`
+		case cut[c.guide] && is != 0:
+			c.query = `UPDATE livetv_airing_channels SET whole=0 WHERE id=?`
+		default:
+			continue
+		}
+		changes = append(changes, c)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return err
+	}
+	for guide := range whole {
+		if !seen[guide] {
+			changes = append(changes, change{guide: guide})
+		}
+	}
+	return writeGuideRows(write, size, changes, func(tx *sql.Tx, changes []change) error {
+		if _, lean, err := guideForms(ctx, tx); err != nil || !lean {
+			return err
+		}
+		for _, c := range changes {
+			var err error
+			if c.query != "" {
+				_, err = tx.ExecContext(ctx, c.query, c.id)
+			} else {
+				_, err = tx.ExecContext(ctx, `INSERT INTO livetv_airing_channels(source_id,guide_id,longest_ms) VALUES(?,?,0) ON CONFLICT(source_id,guide_id) DO NOTHING`, source, c.guide)
+			}
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	}, nil)
+}
+
 // guideImport is one import of a source's guide.
 type guideImport struct {
 	source string

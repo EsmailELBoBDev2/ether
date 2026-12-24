@@ -27,6 +27,9 @@ import (
 // longest airing. An airing on now started at most that long ago, so one index
 // on (channel,start_ms) answers what is on, what comes next and a window.
 //
+// Only a channel somebody can watch has its whole guide stored, see
+// wholeGuides. livetv_airing_channels.whole says which have.
+//
 // livetv_programmes and what belongs to it is the form before that. The guide
 // a server holds is copied a page at a time once it listens
 // (livetv_airings/2). Until the last page every read uses the old form and an

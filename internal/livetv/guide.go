@@ -1340,6 +1340,29 @@ func (s *Service) lastProgrammeEnds(ctx context.Context, keys map[guideKey]bool)
 	return ends, rows.Err()
 }
 
+// storedWholeGuides are the guide channels whose whole guide is stored, or nil
+// while that is not known.
+func (s *Service) storedWholeGuides(ctx context.Context, used map[guideKey]bool) (map[guideKey]bool, error) {
+	form, err := s.guideForm(ctx)
+	if err != nil || !form.lean || len(used) == 0 {
+		return nil, err
+	}
+	rows, err := s.o.DB.QueryContext(ctx, `SELECT source_id,guide_id FROM livetv_airing_channels WHERE whole<>0`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	whole := map[guideKey]bool{}
+	for rows.Next() {
+		var k guideKey
+		if err := rows.Scan(&k.source, &k.guide); err != nil {
+			return nil, err
+		}
+		whole[k] = true
+	}
+	return whole, rows.Err()
+}
+
 func (s *Service) planRefreshWith(ctx context.Context, srcs []Source, progEnds map[guideKey]int64) error {
 	if err := s.overlayRefreshStamps(ctx, srcs); err != nil {
 		return err
@@ -1382,6 +1405,10 @@ func (s *Service) planRefreshWith(ctx context.Context, srcs []Source, progEnds m
 			}
 		}
 	}
+	whole, err := s.storedWholeGuides(ctx, used)
+	if err != nil {
+		return err
+	}
 	now := s.o.Now()
 	for i := range srcs {
 		srcs[i].NextRefresh = nil
@@ -1397,9 +1424,12 @@ func (s *Service) planRefreshWith(ctx context.Context, srcs []Source, progEnds m
 			horizon = msTime(h)
 		}
 		if next, ok := nextRefresh(srcs[i], horizon); ok {
-			if s.sourceGuideFeatures(srcs[i]).Remote && (srcs[i].LastErrorAt == nil || !srcs[i].LastErrorAt.After(srcs[i].UpdatedAt)) {
+			if srcs[i].LastErrorAt == nil || !srcs[i].LastErrorAt.After(srcs[i].UpdatedAt) {
+				remote := s.sourceGuideFeatures(srcs[i]).Remote
 				for key := range used {
-					if key.source == srcs[i].ID && !covered[key] {
+					// A channel that was switched on or mapped since the last
+					// refresh has an excerpt of its guide at most.
+					if key.source == srcs[i].ID && (remote && !covered[key] || whole != nil && !whole[key]) {
 						if earlier := srcs[i].UpdatedAt.Add(minRefreshInterval); earlier.Before(next) {
 							next = earlier
 						}

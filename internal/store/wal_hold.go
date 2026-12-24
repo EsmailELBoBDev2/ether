@@ -197,6 +197,11 @@ type walHold struct {
 	// reported: the hold was reported as kept by a reader
 	// (reportStuckHold), so its end is reported too.
 	reported, readerAlert bool
+	// copied is how far into the WAL the copy came at the last refused attempt,
+	// advanced when it last came further. One reader keeps it at the same frame.
+	copied   int
+	advanced time.Time
+	overrun  bool // the hold was logged as kept by commits
 }
 
 // walPath is the WAL of the file SQLite opened on this gate, "" until a
@@ -390,15 +395,33 @@ func (g *writeGate) reportWALHold(r WALHoldReport) {
 // reportStuckHold reports hold, once, after an attempt to truncate the WAL
 // was refused and the hold has lasted walHoldReportAfter. Announced reads
 // are named in the log. Unannounced reads also raise a database problem.
-func (g *writeGate) reportStuckHold(hold *walHold, size int64, sizeErr error) {
+//
+// The copy, which came as far as frame copied, stops at a reader's snapshot, but also
+// before everything that was committed while it ran. If it comes further from one
+// attempt to the next, there is no reader to look for: there are too many commits.
+func (g *writeGate) reportStuckHold(hold *walHold, copied int, size int64, sizeErr error) {
 	g.mu.Lock()
+	if hold.copied > 0 && copied > hold.copied {
+		hold.advanced = time.Now()
+	}
+	hold.copied = copied
 	if g.walHold != hold || hold.reported || time.Since(hold.began) < walHoldReportAfter {
 		g.mu.Unlock()
 		return
 	}
-	hold.reported = true
 	started := hold.began
 	_, reader := g.longReadLocked()
+	if reader == "" && time.Since(hold.advanced) < reclaimTailWait {
+		told := hold.overrun
+		hold.overrun = true
+		g.mu.Unlock()
+		if !told {
+			storeLog().Warn("store: commits during every copy keep the write-ahead log from being truncated; background writers keep waiting for it",
+				"wal", g.walPath(), "hold", hold.seq, "wal_bytes", walLogValue(size, sizeErr), "since", started)
+		}
+		return
+	}
+	hold.reported = true
 	if reader == "" {
 		reader = "an unannounced reader"
 		hold.readerAlert = true
@@ -585,13 +608,13 @@ func (g *writeGate) reclaimOnce(ctx context.Context, hold *walHold) error {
 		return nil
 	}
 	if copied < frames {
-		g.reportStuckHold(hold, size, sizeErr)
+		g.reportStuckHold(hold, copied, size, sizeErr)
 		return nil
 	}
 	// The fence's release measures the truncated WAL and ends the hold.
 	_, blocked, err := tryReclaimWAL(ctx, conn, pageSize+walFrameHeaderBytes)
 	if blocked {
-		g.reportStuckHold(hold, size, sizeErr)
+		g.reportStuckHold(hold, copied, size, sizeErr)
 	}
 	return err
 }

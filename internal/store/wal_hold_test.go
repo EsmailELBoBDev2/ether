@@ -1039,7 +1039,7 @@ func TestWALHoldWarningNamesAnAnnouncedBackup(t *testing.T) {
 	hold.began = time.Now().Add(-walHoldReportAfter)
 	gate.mu.Unlock()
 	for range 2 {
-		gate.reportStuckHold(hold, measuredWAL(t, gate), nil)
+		gate.reportStuckHold(hold, hold.copied, measuredWAL(t, gate), nil)
 	}
 	if got := logs.count(gate, "store: a reader has kept"); got != 1 {
 		t.Fatalf("got %d reader warnings, want 1", got)
@@ -1050,6 +1050,36 @@ func TestWALHoldWarningNamesAnAnnouncedBackup(t *testing.T) {
 		if rec.wal == gate.walPath() && strings.HasPrefix(rec.msg, "store: a reader has kept") && rec.reader != BackupRead {
 			t.Fatalf("warning reader = %q, want %q", rec.reader, BackupRead)
 		}
+	}
+}
+
+// Copies that come further each time are not stopped by a reader. The log says so, and
+// nobody is told to look for one. Copies that end at the same frame are.
+func TestCommitsDuringEveryCopyAreNoReader(t *testing.T) {
+	logs := countLogs(t)
+	db, gate, _ := openHoldDB(t)
+	reports := make(chan WALHoldReport, 4)
+	defer SetWALHoldReporter(t.Context(), db, func(r WALHoldReport) { reports <- r })()
+	defer pinSnapshot(t, db)()
+	holdBehind(t, db, gate)
+	awaitHold(t, gate, 0)
+	gate.mu.Lock()
+	hold := gate.walHold
+	hold.began, hold.copied, hold.advanced = time.Now().Add(-walHoldReportAfter), 50, time.Time{}
+	gate.mu.Unlock()
+	const commits, reader = "store: commits during every copy", "store: a reader has kept"
+	for _, copied := range []int{100, 200, 300, 300} {
+		gate.reportStuckHold(hold, copied, measuredWAL(t, gate), nil)
+	}
+	if n, m := logs.count(gate, commits), logs.count(gate, reader); n != 1 || m != 0 || len(reports) != 0 {
+		t.Fatalf("%d lines about commits, %d about a reader, %d reports", n, m, len(reports))
+	}
+	gate.mu.Lock()
+	hold.advanced = hold.advanced.Add(-reclaimTailWait)
+	gate.mu.Unlock()
+	gate.reportStuckHold(hold, 300, measuredWAL(t, gate), nil)
+	if n := logs.count(gate, reader); n != 1 || len(reports) != 1 {
+		t.Fatalf("a reader keeps it: %d lines, %d reports", n, len(reports))
 	}
 }
 

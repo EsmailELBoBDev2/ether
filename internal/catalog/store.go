@@ -2781,6 +2781,7 @@ const (
 	sortTitleFoldedKey     = "sort_title_folded"
 	sortTitleFoldedVersion = "2"
 	sortTitleFoldBatchSize = 128
+	sortTitleRest          = 10 * time.Millisecond // between two writes, at least
 )
 
 type sortTitleUpdate struct {
@@ -2826,6 +2827,7 @@ func (c *Catalog) ensureSortTitlesFolded(ctx context.Context) {
 	done := 0
 	store.WorkProgress(ctx, "sort_titles", done, total)
 	var updates []sortTitleUpdate
+	var pace summaryPace
 	lastKey := int64(math.MinInt64)
 	for {
 		if ctx.Err() != nil {
@@ -2856,18 +2858,8 @@ func (c *Catalog) ensureSortTitlesFolded(ctx context.Context) {
 		if rows.Err() != nil || closeErr != nil {
 			return
 		}
-		if len(updates) > 0 {
-			if !c.applySortTitleBatch(ctx, updates) {
-				return
-			}
-			// Give queued foreground writes a chance between upgrade batches.
-			timer := time.NewTimer(10 * time.Millisecond)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return
-			case <-timer.C:
-			}
+		if err := c.applySortTitleBatch(ctx, updates, &pace); err != nil {
+			return
 		}
 		done += pageRows
 		store.WorkProgress(ctx, "sort_titles", done, total)
@@ -2878,42 +2870,52 @@ func (c *Catalog) ensureSortTitlesFolded(ctx context.Context) {
 	_ = c.setMeta(ctx, sortTitleFoldedKey, sortTitleFoldedVersion)
 }
 
-func (c *Catalog) applySortTitleBatch(ctx context.Context, updates []sortTitleUpdate) bool {
-	tx, err := c.db.BeginTx(ctx, nil)
-	if err != nil {
-		return false
+// applySortTitleBatch writes updates in chunks. Each waits while the write-ahead log is
+// over its budget, gives way to a save and is made smaller where the disk is slow.
+// After it the writer rests for as long as it worked.
+func (c *Catalog) applySortTitleBatch(ctx context.Context, updates []sortTitleUpdate, pace *summaryPace) error {
+	for start, end := 0, 0; start < len(updates); start = end {
+		end = min(start+pace.limit(sortTitleFoldBatchSize), len(updates))
+		var held time.Duration
+		if err := c.retryCatalogWrite(ctx, func(ctx context.Context) error {
+			return store.RunChunkTx(ctx, c.db, func(tx *sql.Tx) error {
+				began := time.Now()
+				defer func() { held += time.Since(began) }() // a run that gave way counts too
+				return writeSortTitles(ctx, tx, store.DialectOf(c.db), updates[start:end])
+			})
+		}); err != nil {
+			return err
+		}
+		c.writeGen.Add(1)
+		pace.note(end-start, held)
+		if !waitGap(ctx, max(sortTitleRest, held)) {
+			return ctx.Err()
+		}
 	}
-	defer tx.Rollback()
-	if store.DialectOf(c.db) == store.Postgres {
+	return nil
+}
+
+func writeSortTitles(ctx context.Context, tx *sql.Tx, dialect store.Dialect, updates []sortTitleUpdate) error {
+	if dialect == store.Postgres {
 		keys := make([]core.RatingKey, 0, len(updates))
 		for _, update := range updates {
 			keys = append(keys, core.RatingKey(update.key))
 		}
 		if err := lockTitleBatchShows(ctx, tx, keys); err != nil {
-			return false
+			return err
 		}
 	}
 	stmt, err := tx.PrepareContext(ctx, `UPDATE catalog_titles SET sort_title=? WHERE key=? AND title=? AND sort_title=?`)
 	if err != nil {
-		_ = tx.Rollback()
-		return false
+		return err
 	}
+	defer stmt.Close()
 	for _, u := range updates {
 		if _, err := stmt.ExecContext(ctx, u.after, u.key, u.title, u.before); err != nil {
-			_ = stmt.Close()
-			_ = tx.Rollback()
-			return false
+			return err
 		}
 	}
-	if err := stmt.Close(); err != nil {
-		_ = tx.Rollback()
-		return false
-	}
-	if err := tx.Commit(); err != nil {
-		return false
-	}
-	c.writeGen.Add(1)
-	return true
+	return nil
 }
 
 // hydrationKeys uses the same bounded binding representation as catalogue

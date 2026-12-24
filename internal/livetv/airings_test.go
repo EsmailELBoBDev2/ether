@@ -854,6 +854,46 @@ func TestDueRefreshWaitsForTheCopy(t *testing.T) {
 			t.Errorf("%v after the start with %v of guide left: waits %t", tc.started, tc.left, !tc.waits)
 		}
 	}
+	// On a slow disk the copy goes first for hours, as long as it moves.
+	turn := 0
+	moves := func() {
+		t.Helper()
+		turn++
+		if _, err := db.ExecContext(t.Context(), `INSERT INTO schema_migration_progress(component,version,cursor) VALUES(?,?,?) ON CONFLICT(component,version) DO UPDATE SET cursor=excluded.cursor`,
+			airingsComponent, airingsCopied, fmt.Sprintf(`{"Source":"big","Channel":"turn %d"}`, turn)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const began = 72*time.Hour - 6*time.Hour // six hours of guide are left then
+	start(began)
+	for at := time.Duration(0); at < 4*time.Hour; at += 5 * time.Minute {
+		later.Store(int64(began + at))
+		moves()
+		if got, want := waits(), at < guideCopyLong; got != want {
+			t.Errorf("%v after the start the copy moves: waits %t", at, got)
+		}
+	}
+	start(began)
+	for at := time.Duration(0); at < time.Hour; at += 5 * time.Minute {
+		later.Store(int64(began + at))
+		if at <= 40*time.Minute {
+			moves()
+		}
+		if got, want := waits(), at < 50*time.Minute; got != want {
+			t.Errorf("%v after the start the copy stands since 40 minutes: waits %t", at, got)
+		}
+	}
+	start(72*time.Hour - 150*time.Minute) // two and a half hours are left
+	for at := time.Duration(0); at < time.Hour; at += 5 * time.Minute {
+		later.Store(int64(72*time.Hour - 150*time.Minute + at))
+		moves()
+		if got, want := waits(), at < 30*time.Minute; got != want {
+			t.Errorf("with %v of guide left: waits %t", 150*time.Minute-at, got)
+		}
+	}
+	if _, err := db.ExecContext(t.Context(), `UPDATE schema_migration_progress SET cursor='{}' WHERE component=? AND version=?`, airingsComponent, airingsCopied); err != nil {
+		t.Fatal(err)
+	}
 	start(0)
 	later.Store(int64(2 * time.Hour))
 	if err := store.Migrate(context.Background(), db); err != nil {

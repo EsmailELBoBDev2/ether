@@ -1241,11 +1241,32 @@ const (
 	// wait, because its addresses age, and neither does a source that is read only
 	// while somebody uses it.
 	guideCopyFirst = 30 * time.Minute
-	guideCopyLeast = 2 * time.Hour
-	guideCopyLeft  = 24 * time.Hour
-	guideCopyRetry = 5 * time.Minute
-	guideCopyWait  = 24 * time.Hour
+	// On a hard disk the copy takes longer, and beside a refresh it hardly gets on
+	// while both keep everybody else from writing. So it goes first for up to
+	// guideCopyLong as long as it moves, that is unless it stood for guideCopyStands.
+	guideCopyLong   = 3 * time.Hour
+	guideCopyStands = 10 * time.Minute
+	guideCopyLeast  = 2 * time.Hour
+	guideCopyLeft   = 24 * time.Hour
+	guideCopyRetry  = 5 * time.Minute
+	guideCopyWait   = 24 * time.Hour
 )
+
+// guideCopyMoves reports that the copy of the guide into its new form got on within
+// the last guideCopyStands. It looks how far the copy is each time it is asked.
+func (s *Service) guideCopyMoves(ctx context.Context) bool {
+	var cursor string
+	if err := s.o.DB.QueryRowContext(ctx, `SELECT cursor FROM schema_migration_progress WHERE component=? AND version=?`, airingsComponent, airingsCopied).Scan(&cursor); err != nil {
+		return false // done, not begun, or not to be read
+	}
+	s.guideCopyMu.Lock()
+	defer s.guideCopyMu.Unlock()
+	now := s.o.Now()
+	if cursor != s.guideCopyAt || s.guideCopyMoved.IsZero() {
+		s.guideCopyAt, s.guideCopyMoved = cursor, now
+	}
+	return now.Sub(s.guideCopyMoved) < guideCopyStands
+}
 
 // refreshGuideKeys is the guide channels enabled IPTV channels follow
 // (guideSource, GuideID). The refresh planner reads just these columns: it
@@ -1358,7 +1379,10 @@ func (s *Service) planRefreshWith(ctx context.Context, srcs []Source, progEnds m
 		followed[k.source] = true
 	}
 	enough := guideCopyLeft
-	if s.o.Now().Before(s.began.Add(guideCopyFirst)) {
+	if since := s.o.Now().Sub(s.began); since < guideCopyFirst {
+		s.guideCopyMoves(ctx)
+		enough = guideCopyLeast
+	} else if since < guideCopyLong && s.guideCopyMoves(ctx) {
 		enough = guideCopyLeast
 	}
 	if len(used) > 0 {

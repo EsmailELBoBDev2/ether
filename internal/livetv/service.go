@@ -183,7 +183,10 @@ type Service struct {
 	guideEnds        atomic.Pointer[guideEnds]
 	guideEndsBusy    sync.Mutex
 	figuresBusy      sync.Mutex
-	nextSubscription int64 // guarded by mu
+	guideCopyMu      sync.Mutex
+	guideCopyAt      string    // how far the copy of the guide was at the last look
+	guideCopyMoved   time.Time // when that last changed
+	nextSubscription int64     // guarded by mu
 	ctxMu            sync.RWMutex
 	ctx              context.Context
 	cancel           context.CancelFunc

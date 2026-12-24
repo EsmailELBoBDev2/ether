@@ -2,6 +2,7 @@ package debrid
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -21,11 +22,14 @@ func TestEncoderBehindReserve(t *testing.T) {
 		name       string
 		film, conn float64 // Mbit/s
 		requests   int     // at most, in 60 s
+		downloads  int     // of other films, from the same server
 	}{
-		{"half as fast as the film", 28, 14, 45},
-		{"half as fast, 4K", 80, 40, 125},
-		{"three times as fast", 28, 100, 25},
-		{"half as fast, the film's speed unknown", 28, 14, 45},
+		{"half as fast as the film", 28, 14, 45, 0},
+		{"half as fast, 4K", 80, 40, 125, 0},
+		{"three times as fast", 28, 100, 25, 0},
+		{"half as fast, beside a download", 28, 14, 100, 1},
+		{"half as fast, beside two downloads", 28, 14, 100, 2},
+		{"half as fast, the film's speed unknown", 28, 14, 45, 0},
 	} {
 		for _, provider := range []string{"realdebrid", "torbox"} {
 			t.Run(tc.name+", "+provider, func(t *testing.T) {
@@ -58,6 +62,25 @@ func TestEncoderBehindReserve(t *testing.T) {
 					for pos := int64(0); pos < 16<<20; pos += int64(len(buf)) {
 						read(pos) // its speed gets known
 					}
+					for n := range tc.downloads {
+						other, err := engine.Open(ctx, fmt.Sprint("other", n), raw)
+						if err != nil {
+							t.Fatal(err)
+						}
+						defer other.Close()
+						go func() {
+							dctx, buf := core.WithDownloadRange(ctx), make([]byte, 256<<10)
+							pos := int64(0)
+							for ctx.Err() == nil {
+								if _, err := other.(*httpSource).ReadAtContext(dctx, buf, pos); err != nil {
+									break
+								}
+								pos += int64(len(buf))
+							}
+							t.Logf("a download got %d MB", pos>>20)
+						}()
+					}
+					time.Sleep(time.Duration(tc.downloads) * 10 * time.Second)
 					const from = 512 << 20
 					window := new(core.WarmReadWindow)
 					window.Observe(from)

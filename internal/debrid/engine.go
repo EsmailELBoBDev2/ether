@@ -3027,6 +3027,9 @@ func inheritReadPriority(dst, src context.Context) context.Context {
 	if core.IsUnattendedMedia(src) {
 		dst = core.WithUnattendedMedia(dst)
 	}
+	if core.DownloadRange(src) {
+		dst = core.WithDownloadRange(dst)
+	}
 	// A detached range worker can refresh or reacquire a stale source.
 	// Keep the caller's add permission, including live Play promotion.
 	dst = context.WithValue(dst, inheritedAddPermissionKey{}, src)
@@ -4553,18 +4556,19 @@ type httpSource struct {
 	speedAccount         *entry
 	speedSample          sync.Once
 
-	mu       sync.Mutex
-	last     int64           // last block a live read touched
-	priority func() bool     // source-open role, including a promotable warm-up
-	addFrom  context.Context // source-open request: add permission for readers without a request context
-	ctx      context.Context
-	cancel   context.CancelFunc
-	raCtx    context.Context
-	raCancel context.CancelFunc
-	closed   bool
-	paused   bool          // viewer paused: cancels speculative read-ahead until play
-	playing  bool          // counted in f.playback until Close
-	sustain  sourceSustain // guarded by mu; metered only by foreground reads
+	mu        sync.Mutex
+	slowNoted time.Time       // see noteSlowFilm
+	last      int64           // last block a live read touched
+	priority  func() bool     // source-open role, including a promotable warm-up
+	addFrom   context.Context // source-open request: add permission for readers without a request context
+	ctx       context.Context
+	cancel    context.CancelFunc
+	raCtx     context.Context
+	raCancel  context.CancelFunc
+	closed    bool
+	paused    bool          // viewer paused: cancels speculative read-ahead until play
+	playing   bool          // counted in f.playback until Close
+	sustain   sourceSustain // guarded by mu; metered only by foreground reads
 }
 
 // SetPlaybackDuration implements core.PlaybackDurationSetter using the duration
@@ -4900,6 +4904,9 @@ func (s *httpSource) read(ctx context.Context, p []byte, off int64, mode fetchMo
 	parallel, _ := ctx.Value(directRangeKey{}).(*directRange)
 	retain := foreground && f.e.passThrough()
 	if foreground {
+		if !core.DownloadRange(ctx) {
+			s.noteSlowFilm()
+		}
 		s.beginConsumption(f.e.now())
 		defer func() {
 			s.recordConsumption(n, off, meterEpoch)
@@ -5195,6 +5202,24 @@ func (e *Engine) spanLimit(maxRun int64) int64 {
 	return max(maxRun, maxAdaptiveSpan/e.block)
 }
 
+// noteSlowFilm tells the gate, once a second, that somebody watches a film for
+// which one connection is not clearly faster. Downloads make room for it.
+func (s *httpSource) noteSlowFilm() {
+	now := s.f.e.now()
+	s.mu.Lock()
+	due := now.Sub(s.slowNoted) >= time.Second
+	if due {
+		s.slowNoted = now
+	}
+	s.mu.Unlock()
+	if !due || !s.f.slowConnections() {
+		return
+	}
+	p, _ := s.f.payload()
+	s.f.e.gate.watchesSlowFilm(dialAddr(p.URL))
+	s.f.e.mediaGate.watchesSlowFilm(mediaBudget)
+}
+
 type refillBatchKey struct{}
 
 // downloadRequestSeconds is how long one request of a download should last.
@@ -5216,11 +5241,7 @@ func (s *httpSource) readAhead(caller, epoch context.Context, from int64) {
 	// Evaluate the source's current reserve when the transport actually dials,
 	// including retries after a run has waited in admission.
 	ctx = withAccountSample(inheritReadPriority(ctx, caller), caller)
-	if core.DownloadRange(caller) {
-		ctx = core.WithReadOrigin(ctx, "download.original", "after client read") // nobody watches it
-	} else {
-		ctx = core.WithReadOrigin(ctx, "debrid.readahead", "after client read")
-	}
+	ctx = core.WithReadOrigin(ctx, "debrid.readahead", "after client read")
 	ctx = context.WithValue(ctx, readAheadDialKey{}, func() bool { return s.readAheadDialUrgent(epoch) })
 	capRuns := min(cap(f.conns), defaultHostConnections)
 	if f.e.limit != nil {

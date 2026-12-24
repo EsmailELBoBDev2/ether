@@ -75,7 +75,7 @@ func TestDownloadIsNoPlayersPiece(t *testing.T) {
 	if !gateReadOf(ctx, "film", 0).ahead {
 		t.Error("a player's next piece is not known as one")
 	}
-	if gateReadOf(core.WithReadOrigin(ctx, "download.original", "sequential transfer"), "film", 0).ahead {
+	if gateReadOf(core.WithDownloadRange(ctx), "film", 0).ahead {
 		t.Error("a download counts as a player's next piece")
 	}
 	if gateReadOf(context.WithValue(ctx, fetchModeKey{}, fetchPrefetch), "film", 0).ahead {

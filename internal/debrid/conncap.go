@@ -384,6 +384,46 @@ type hostGate struct {
 	foreground map[string]int
 	drains     map[string]map[*drainLease]struct{}
 	active     map[string]map[*gateWaiter]struct{}
+	// Of each host: downloads that hold a slot, and when somebody last read a
+	// film from it for which one connection is not clearly faster.
+	downloads map[string]int
+	slowFilm  map[string]time.Time
+}
+
+// slowFilmWindow is how long such a film counts as watched after a read. A
+// player or an encoder with enough in hand pauses that long.
+const slowFilmWindow = 30 * time.Second
+
+// watchesSlowFilm notes a read of such a film.
+func (g *hostGate) watchesSlowFilm(addr string) {
+	if g == nil || addr == "" {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.slowFilm == nil {
+		g.slowFilm = map[string]time.Time{}
+	}
+	g.slowFilm[addr] = g.now()
+}
+
+// heldLocked reports a download that has to wait: while somebody watches a film
+// that needs several connections, all downloads together get one.
+func (g *hostGate) heldLocked(addr string, w *gateWaiter) bool {
+	return w.read.download && g.downloads[addr] > 0 && g.now().Sub(g.slowFilm[addr]) < slowFilmWindow
+}
+
+// countLocked keeps the number of downloads that hold a slot.
+func (g *hostGate) countLocked(addr string, w *gateWaiter, by int) {
+	if !w.read.download {
+		return
+	}
+	if g.downloads == nil {
+		g.downloads = map[string]int{}
+	}
+	if g.downloads[addr] += by; g.downloads[addr] <= 0 {
+		delete(g.downloads, addr)
+	}
 }
 
 type gateWaiter struct {
@@ -402,13 +442,15 @@ type gateRead struct {
 	start int64 // where in the file
 	ahead bool  // a player's own next pieces, not a reserve, a warm-up or a download
 	near  bool  // the reserve of this file brings it soon as well
+
+	download bool // of the original file, to a device
 }
 
 func gateReadOf(ctx context.Context, file any, start int64) gateRead {
 	mode, _ := ctx.Value(fetchModeKey{}).(fetchMode)
 	lane, _ := ctx.Value(directLaneKey{}).(*directLane)
-	return gateRead{file: file, start: start, near: lane != nil && lane.near,
-		ahead: mode == fetchReadAhead && core.SourceReadOrigin(ctx).Component != "download.original"}
+	download := core.DownloadRange(ctx)
+	return gateRead{file: file, start: start, near: lane != nil && lane.near, ahead: mode == fetchReadAhead && !download, download: download}
 }
 
 // before reports that a gives its connection up rather than b when a request
@@ -478,7 +520,7 @@ func (g *hostGate) wanted(addr string) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	_, reduced := g.limit(addr)
-	return reduced.IsZero() && len(g.waiters[addr]) > 0
+	return reduced.IsZero() && slices.ContainsFunc(g.waiters[addr], func(w *gateWaiter) bool { return !g.heldLocked(addr, w) })
 }
 
 func (g *hostGate) tryDrain(addr string, cancel context.CancelFunc) (func(), bool) {
@@ -526,7 +568,7 @@ func (g *hostGate) acquire(ctx context.Context, addr string, urgent func() bool,
 		g.mu.Unlock()
 		return nil, err
 	}
-	if g.busy[addr] < lim && len(g.waiters[addr]) == 0 {
+	if g.busy[addr] < lim && len(g.waiters[addr]) == 0 && !g.heldLocked(addr, w) {
 		g.busy[addr]++
 		g.trackLocked(addr, w)
 		g.mu.Unlock()
@@ -539,7 +581,7 @@ func (g *hostGate) acquire(ctx context.Context, addr string, urgent func() bool,
 	}
 	// An admitted warm body must yield too; queue priority alone cannot free
 	// a host whose slots are all occupied by background work.
-	if !w.granted && urgent() {
+	if !w.granted && urgent() && !g.heldLocked(addr, w) {
 		var yields *gateWaiter
 		for active := range g.active[addr] {
 			if !until.IsZero() && w.read.near && active.read.file == w.read.file && !active.read.ahead {
@@ -586,6 +628,7 @@ func (g *hostGate) acquire(ctx context.Context, addr string, urgent func() bool,
 			}
 			g.mu.Lock()
 			if w.granted {
+				g.countLocked(addr, w, -1)
 				delete(g.active[addr], w)
 				if len(g.active[addr]) == 0 {
 					delete(g.active, addr)
@@ -665,12 +708,20 @@ func (g *hostGate) dispatchLocked(addr string) {
 		if len(q) == 0 {
 			break
 		}
-		pick := 0
+		pick := -1
 		for i, w := range q {
-			if w.urgent() {
-				pick = i
-				break
+			if g.heldLocked(addr, w) {
+				continue
 			}
+			if urgent := w.urgent(); urgent || pick < 0 {
+				pick = i
+				if urgent {
+					break
+				}
+			}
+		}
+		if pick < 0 {
+			break
 		}
 		w := q[pick]
 		q = append(q[:pick:pick], q[pick+1:]...)
@@ -687,6 +738,7 @@ func (g *hostGate) dispatchLocked(addr string) {
 }
 
 func (g *hostGate) trackLocked(addr string, w *gateWaiter) {
+	g.countLocked(addr, w, 1)
 	if w.preempt == nil {
 		return
 	}
@@ -703,6 +755,7 @@ func (g *hostGate) trackedReleaser(addr string, w *gateWaiter) func() {
 	return func() {
 		once.Do(func() {
 			g.mu.Lock()
+			g.countLocked(addr, w, -1)
 			delete(g.active[addr], w)
 			if len(g.active[addr]) == 0 {
 				delete(g.active, addr)

@@ -1039,21 +1039,26 @@ func (p *searchPreparation) recoverSearchPanic(operation string, report func(err
 
 func (p *searchPreparation) searchLive(ctx context.Context, indexer core.StreamingIndexer, req core.SearchRequest, ls *liveSearch) ([]core.Release, bool, error) {
 	defer p.reportPreferredDebridHold()
-	autoTap := !p.disabled && core.PlexTapPreparation(ctx) && playbackSearch(ctx) &&
-		core.IsAutoVersionSelector(p.req.Prefer) && !p.req.PreferredOnly
+	// A film starts while the numbers of its new copies wait for the database.
+	// One index of a very large library holds SQLite's only writer for seconds.
+	play := !p.disabled && playbackSearch(ctx)
 	var round *sourceRound
+	var batches sync.WaitGroup // of a play, being published
 	onArrived := func(searchCtx context.Context, batch []core.Release) {
 		defer p.recoverSearchPanic("publish arriving sources", nil)
 		batch = p.svc.stripNativeLocalFiles(batch)
 		if len(batch) == 0 {
 			return
 		}
-		if autoTap {
-			// The private Auto slate can be ranked and checked while the
-			// search worker waits to publish the batch's selectable Parts.
+		if play {
+			// The private slate can be ranked and checked while the batch's
+			// selectable Parts wait, and so can the source go on.
 			round.noteRows(batch)
 			p.arrived(batch)
-			ls.publishBatch(searchCtx, p.svc, batch)
+			batches.Go(func() {
+				defer p.recoverSearchPanic("publish arriving sources", nil)
+				ls.publishBatch(searchCtx, p.svc, batch)
+			})
 			return
 		}
 		ls.add(p.svc, batch)
@@ -1099,6 +1104,7 @@ func (p *searchPreparation) searchLive(ctx context.Context, indexer core.Streami
 		defer p.svc.bgWG.Done()
 		defer cancel()
 		defer p.svc.finishLiveSearch(ls, nil)
+		defer batches.Wait()
 		sent := false
 		defer p.recoverSearchPanic("progressive search", func(err error) {
 			if !sent {
@@ -1110,6 +1116,11 @@ func (p *searchPreparation) searchLive(ctx context.Context, indexer core.Streami
 		var norm, published []core.Release
 		if e == nil && searchCtx.Err() == nil && !ls.isCanceled() {
 			norm = p.svc.normalizeSearchResults(req, r)
+		}
+		if play {
+			done <- answer{r, e}
+			sent = true
+			batches.Wait() // the final answer comes after them
 		}
 		func() {
 			publishMu.Lock()
@@ -1128,8 +1139,10 @@ func (p *searchPreparation) searchLive(ctx context.Context, indexer core.Streami
 			finished = true
 		}()
 		p.svc.finishLiveSearch(ls, published)
-		done <- answer{r, e}
-		sent = true
+		if !sent {
+			done <- answer{r, e}
+			sent = true
+		}
 		if searchCtx.Err() == nil && !ls.isCanceled() {
 			p.noteSourceAnswers(searchCtx, round, req, norm, cutoff)
 		}
@@ -1174,11 +1187,11 @@ func (p *searchPreparation) searchLive(ctx context.Context, indexer core.Streami
 				ls.markKeepRunning()
 				p.svc.logger().Info(why, "candidates", len(ready), "elapsed", time.Since(p.firstArrival()),
 					"pending_sources", round.recordHandoff())
-				// Auto can use its private candidates immediately. Cache only
+				// A film can use its private candidates immediately. Cache only
 				// the published snapshot, and leave publication in progress to
 				// the search worker if it is already writing the final answer.
 				locked := publishMu.TryLock()
-				if !locked && !autoTap {
+				if !locked && !play {
 					publishMu.Lock()
 					locked = true
 				}
@@ -1188,7 +1201,7 @@ func (p *searchPreparation) searchLive(ctx context.Context, indexer core.Streami
 						req: req, results: batch,
 						private: core.PrivateHashesFrom(searchCtx).Hashes(), incomplete: true,
 					}
-					if autoTap {
+					if play {
 						entry.results = p.svc.stripNativeLocalFiles(entry.results)
 						p.svc.storePublishedSearchCacheEntry(entry, ls.write)
 					} else {
@@ -1199,7 +1212,7 @@ func (p *searchPreparation) searchLive(ctx context.Context, indexer core.Streami
 				if locked {
 					publishMu.Unlock()
 				}
-				if autoTap && ctx.Err() != nil {
+				if play && ctx.Err() != nil {
 					return nil, false, ctx.Err()
 				}
 				p.live = ls

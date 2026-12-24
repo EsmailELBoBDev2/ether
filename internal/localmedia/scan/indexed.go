@@ -18,6 +18,10 @@ import (
 func (run *scanRun) reconcileIndexedFolders(ctx context.Context, onlyDir string) error {
 	if run.dirs != nil && run.indexedSource != nil {
 		for _, dir := range run.dirs {
+			if dir < run.listAt {
+				continue
+			}
+			run.listAt = dir
 			if err := run.waitGate(ctx); err != nil {
 				return err
 			}
@@ -35,6 +39,10 @@ func (run *scanRun) reconcileIndexedFolders(ctx context.Context, onlyDir string)
 		if onlyDir != "" && dir != onlyDir && !strings.HasPrefix(dir, onlyDir+"/") {
 			continue
 		}
+		if dir < run.listAt {
+			continue
+		}
+		run.listAt = dir
 		if err := run.waitGate(ctx); err != nil {
 			return err
 		}
@@ -120,7 +128,8 @@ type indexedFilePageState interface {
 
 func (run *scanRun) reconcileStreamedFolders(ctx context.Context, onlyDir string) error {
 	state, _ := run.s.State.(nextIndexedDirState)
-	for dir := onlyDir; ; {
+	for dir := max(onlyDir, run.listAt); ; {
+		run.listAt = dir
 		if onlyDir == "" || dir == onlyDir || strings.HasPrefix(dir, onlyDir+"/") {
 			if err := run.waitGate(ctx); err != nil {
 				return err

@@ -237,10 +237,10 @@ func TestManyFilmsThatRadarrDropped(t *testing.T) {
 	for i := range films {
 		f.put(manyFilms(i), "film")
 	}
-	f.more = films
+	f.more.Store(films)
 	f.poll()
 	f.want("Radarr lists it", manyFilms(150), "4")
-	f.more = 0
+	f.more.Store(0)
 	f.poll()
 	dirs := make([]string, films)
 	for i := range films {

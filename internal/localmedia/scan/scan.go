@@ -285,8 +285,16 @@ type Summary struct {
 	linksFollowed int  // links resolved to their destination in a listing
 }
 
-// Rest is where an interrupted walk goes on.
-type Rest struct{ jobs []dirJob }
+// Rest is where an interrupted scan goes on: in the manager's list, at the
+// directory listed, or in the walk after it.
+type Rest struct {
+	inList bool
+	listed string
+	jobs   []dirJob
+}
+
+// InList reports that the scan had not come to the end of the manager's list.
+func (r *Rest) InList() bool { return r != nil && r.inList }
 
 type dirJob struct {
 	rel, diskRel, abs string
@@ -520,7 +528,8 @@ type scanRun struct {
 	indexedDirs   map[string]map[string]IndexedFile
 	indexedKeys   map[string]int
 	indexedSource IndexedSource
-	managed       bool // a full walk of a folder that has a manager
+	managed       bool   // a full walk of a folder that has a manager
+	listAt        string // the directory of the manager's list that is next
 }
 
 func (s *Scanner) scan(ctx context.Context, root Root, onlyDir, onlyDiskRel string, targeted, force bool, dirs []string) (Summary, error) {
@@ -613,9 +622,12 @@ func (s *Scanner) scan(ctx context.Context, root Root, onlyDir, onlyDiskRel stri
 	if s.Resume != nil {
 		rest = s.Resume(ctx)
 	}
-	if rest == nil && (run.managed || s.IndexedOnly != nil && s.IndexedOnly(ctx)) {
+	if rest.InList() {
+		run.listAt = rest.listed
+	}
+	if (rest == nil || rest.inList) && (run.managed || s.IndexedOnly != nil && s.IndexedOnly(ctx)) {
 		if err := run.reconcileIndexedFolders(ctx, onlyDir); errors.Is(err, errYield) {
-			return run.interrupt(ctx, nil)
+			return run.interrupt(ctx, &Rest{inList: true, listed: run.listAt})
 		} else if err != nil {
 			return run.sum, err
 		}
@@ -648,7 +660,7 @@ func (s *Scanner) scan(ctx context.Context, root Root, onlyDir, onlyDiskRel stri
 			stack = append(stack, dirJob{rel: dir, diskRel: dir, abs: filepath.Join(root.Path, filepath.FromSlash(dir)), fromState: true})
 		}
 	}
-	if rest != nil {
+	if rest != nil && !rest.inList {
 		stack = rest.jobs
 	}
 	for len(stack) > 0 {

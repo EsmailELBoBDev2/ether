@@ -173,7 +173,8 @@ type scanRunState struct {
 	fullWalk         bool // of an Arr's folder: also what the Arr doesn't list
 	oneFolder        bool // an import, or somebody's look at one folder
 	rest             *scan.Rest
-	ownFiles         bool // files that the Arr dropped and that Ether reads itself now
+	yieldFrom        time.Time // a scan that makes room works before that as long as it took to begin
+	ownFiles         bool      // files that the Arr dropped and that Ether reads itself now
 	explicitIdentify bool
 	progress         ScanProgress // guarded by Runner.mu
 	ctx              context.Context
@@ -261,7 +262,7 @@ func NewRunner(svc *Service, opts RunnerOptions) *Runner {
 		},
 		Yield: func(ctx context.Context) bool {
 			run, _ := ctx.Value(scanEpochKey{}).(*scanRunState)
-			return run != nil && !run.oneFolder && svc.rootScanLock(run.rootID).urgent.Load() > 0
+			return run != nil && !run.oneFolder && svc.rootScanLock(run.rootID).urgent.Load() > 0 && time.Now().After(run.yieldFrom)
 		},
 		Resume: func(ctx context.Context) *scan.Rest {
 			if run, _ := ctx.Value(scanEpochKey{}).(*scanRunState); run != nil {
@@ -951,6 +952,7 @@ type scanPart struct {
 	binding  Root
 	rest     *scan.Rest
 	fullWalk bool
+	split    bool // it made room before it was through the Arr's list
 	sum      scan.Summary
 	changed  map[string]bool
 	nfo      map[string]bool
@@ -1012,6 +1014,7 @@ func (r *Runner) runPart(ctx context.Context, rootID, dirRel string, mode scanMo
 		life.mu.Unlock()
 	})
 	defer finishScan()
+	began := time.Now()
 	if err := ctx.Err(); err != nil {
 		return ScanSummary{}, err
 	}
@@ -1199,6 +1202,7 @@ func (r *Runner) runPart(ctx context.Context, rootID, dirRel string, mode scanMo
 			}
 		}
 	}
+	rs.yieldFrom = time.Now().Add(time.Since(began))
 	var sum scan.Summary
 	switch {
 	case again != nil:
@@ -1219,7 +1223,7 @@ func (r *Runner) runPart(ctx context.Context, rootID, dirRel string, mode scanMo
 		if err := r.flushDirs(ctx, root.ID); err != nil {
 			return ScanSummary{}, err
 		}
-		*part = scanPart{again: true, binding: root, rest: sum.Rest, fullWalk: rs.fullWalk, arrDirs: map[string]bool{}}
+		*part = scanPart{again: true, binding: root, rest: sum.Rest, fullWalk: rs.fullWalk, split: part.split || sum.Rest.InList(), arrDirs: map[string]bool{}}
 		sum.Interrupted, sum.Rest = false, nil
 		part.sum = sum
 		r.mu.Lock()
@@ -1335,7 +1339,9 @@ func (r *Runner) runPart(ctx context.Context, rootID, dirRel string, mode scanMo
 			return out, err
 		}
 	}
-	if complete && ierr == nil && ctx.Err() == nil && rs.arrManagesRoot && arrRevision.Mappings != "" && rs.arrIndex != nil && len(sum.Pending) == 0 {
+	// A film that the Arr dropped meanwhile can be in the part that was through:
+	// the next poll compares the whole list.
+	if complete && !part.split && ierr == nil && ctx.Err() == nil && rs.arrManagesRoot && arrRevision.Mappings != "" && rs.arrIndex != nil && len(sum.Pending) == 0 {
 		life.clearArrCheckpoint()
 		life.arrCheckpoint, life.arrRevision = rs.arrIndex, arrRevision
 		keepArrCheckpoint = true

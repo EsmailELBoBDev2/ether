@@ -28,7 +28,7 @@ func TestSideClipRefusesAnythingButAYouTubeID(t *testing.T) {
 
 func TestSideClipRefusesAQualityOutsideTheChoices(t *testing.T) {
 	s := New(Options{Config: func() config.Extras { return SideClipConfig(config.Extras{}) }})
-	for _, height := range []int{-1, 1, 200, 2160} {
+	for _, height := range []int{-1, 1, 200, 4320} {
 		if _, err := s.SideClip(context.Background(), "i0M4ARe9v0Y", height); !errors.Is(err, ErrSideClipInvalid) {
 			t.Fatalf("SideClip(height %d) error = %v, want ErrSideClipInvalid", height, err)
 		}
@@ -46,7 +46,7 @@ func TestSideClipQualityGetsItsOwnCacheFile(t *testing.T) {
 }
 
 func TestExtraHeightsRoundDownFromTheCap(t *testing.T) {
-	for height, want := range map[int][]int{0: {1080, 720, 480, 360}, 480: {480, 360}, 240: {240}, 720: {720, 480, 360}} {
+	for height, want := range map[int][]int{0: {1080, 720, 480, 360}, 480: {480, 360}, 240: {240}, 720: {720, 480, 360}, 2160: {2160, 1080, 720, 480, 360}} {
 		if got := extraHeights(height); !slices.Equal(got, want) {
 			t.Fatalf("extraHeights(%d) = %v, want %v", height, got, want)
 		}

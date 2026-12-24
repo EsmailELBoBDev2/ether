@@ -934,6 +934,51 @@ func TestHomeWaitsForRowsThatAreNotReady(t *testing.T) {
 	}
 }
 
+// Rows become ready while a short Home is waited for, the last ones just before the time
+// is up. The build that has them is waited for a moment longer, and it is begun as soon
+// as they are there.
+func TestLastRowsBeforeTheTimeIsUpAreShown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHomeBuildFixture(t)
+		defer h.srv.Close()
+		h.takes = time.Millisecond
+		var ready atomic.Bool
+		for _, at := range []time.Duration{8 * time.Second, 9 * time.Second, 11 * time.Second} {
+			time.AfterFunc(at, frontend.HomeWorkSettled)
+		}
+		time.AfterFunc(11*time.Second, func() {
+			ready.Store(true)
+			h.mu.Lock()
+			h.takes = 200 * time.Millisecond // two seconds for all ten rows
+			h.mu.Unlock()
+		})
+		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+		defer cancel()
+		ctx = withRequest(ctx, &Request{User: h.user, Format: model.JSON, Product: "Plex for Apple TV", Platform: "tvOS"})
+		w, start := httptest.NewRecorder(), time.Now()
+		h.srv.serveHome(w, httptest.NewRequestWithContext(ctx, http.MethodGet, "/hubs/promoted?count=12", nil), "hubs/promoted", func(ctx context.Context, _ *http.Request) homeBuild {
+			mc, rows := &model.MediaContainer{}, 6
+			if ready.Load() {
+				rows = 9
+			}
+			for i := 0; i < rows && homeStep(ctx); i++ {
+				h.mu.Lock()
+				takes := h.takes
+				h.mu.Unlock()
+				time.Sleep(takes)
+				mc.Hub = append(mc.Hub, model.Hub{HubIdentifier: fmt.Sprint("row", i), Metadata: []model.Metadata{{RatingKey: core.MovieKey(1).String(), Title: "Film"}}})
+			}
+			if rows < 9 {
+				frontend.ReportHomeWorkPending(ctx)
+			}
+			return homeBuild{mc: mc}
+		})
+		if rows, took := strings.Count(w.Body.String(), `"hubIdentifier"`), time.Since(start); rows != 9 || took > homeCutAfter+homeLateRows {
+			t.Errorf("%d rows after %v, HTTP %d", rows, took, w.Code)
+		}
+	})
+}
+
 // A whole Home that cannot be shown any more does not keep a newer unfinished one
 // from being stored. Otherwise everybody waited for a build at every opening.
 func TestUnfinishedHomeReplacesOneThatCannotBeShown(t *testing.T) {
@@ -1003,18 +1048,24 @@ func TestHomeRowsAreDoneFromTheTop(t *testing.T) {
 }
 
 // One read of a cold disk lasts longer than all the time that is left. The rows from
-// before are shown in time, and nothing of the one that was cut off, also when the
-// build was quick until then.
+// before are shown in time, and nothing of the one that was cut off, whether it hangs
+// while it is prepared or while it is painted. When the build was quick until then, the
+// rows beside it are there as well.
 func TestOneSlowReadDoesNotKeepTheOtherRows(t *testing.T) {
 	var places []homePagePlace
 	for i := range 9 {
 		places = append(places, homePagePlace{fmt.Sprint("row", i), i, ""})
 	}
 	for _, tc := range []struct {
-		before time.Duration // painting begins
-		above  int
-		want   int
-	}{{0, 0, homeRowsAlways}, {400 * time.Millisecond, 0, homeRowsAlways}, {time.Second, 0, homeRowsAlways}, {time.Second, 1, 0}} {
+		before     time.Duration // painting begins
+		above      int
+		hangs      int
+		inPrepare  bool
+		least, end int // rows at least, and seconds at most
+	}{
+		{0, 0, 7, false, 7, 14}, {400 * time.Millisecond, 0, 7, false, 7, 14}, {time.Second, 0, 7, false, 6, 14}, {time.Second, 1, 7, false, 0, 14},
+		{0, 0, 6, true, 8, 10}, {400 * time.Millisecond, 0, 7, true, 8, 10}, {time.Second, 0, 7, true, 6, 14},
+	} {
 		synctest.Test(t, func(t *testing.T) {
 			f := newFixture()
 			defer f.srv.Close()
@@ -1025,22 +1076,26 @@ func TestOneSlowReadDoesNotKeepTheOtherRows(t *testing.T) {
 			ctx := context.WithValue(withRequest(t.Context(), pr), homePluginReadKey{}, &atomic.Bool{})
 			ctx = context.WithValue(ctx, homeStepsKey{}, steps)
 			time.Sleep(tc.before)
-			rows := f.srv.paintHomeRows(ctx, pr, tc.above, make([]hubRender, len(places)), homeRowGroups(ctx, places), func(_ context.Context, i int) hubRender {
+			read := func(ctx context.Context, hangs bool) {
+				takes := 20 * time.Millisecond
+				if hangs {
+					takes = time.Minute
+				}
+				select {
+				case <-time.After(takes):
+				case <-ctx.Done():
+				}
+			}
+			rows := f.srv.paintHomeRows(ctx, pr, tc.above, make([]hubRender, len(places)), homeRowGroups(ctx, places), func(ctx context.Context, i int) hubRender {
+				read(ctx, tc.inPrepare && i == tc.hangs)
 				return hubRender{paint: func(ctx context.Context) model.Hub {
-					takes := 50 * time.Millisecond
-					if i == 7 {
-						takes = time.Minute
-					}
-					select {
-					case <-time.After(takes):
-					case <-ctx.Done():
-					}
+					read(ctx, !tc.inPrepare && i == tc.hangs)
 					return model.Hub{HubIdentifier: places[i].row}
 				}}
 			})
-			shown := paintedGroups(rows, homeRowGroups(ctx, places))
-			if took := time.Since(start); shown != tc.want || took > homeCutAfter+time.Second || !steps.cut.Load() {
-				t.Errorf("painting begins after %v with %d rows above: %d rows after %v, cut %t", tc.before, tc.above, shown, took, steps.cut.Load())
+			shown, took := paintedGroups(rows, homeRowGroups(ctx, places)), time.Since(start)
+			if shown < tc.least || took > time.Duration(tc.end)*time.Second || !steps.cut.Load() || rows[tc.hangs].HubIdentifier != "" {
+				t.Errorf("%+v: %d rows after %v, cut %t, %q", tc, shown, took, steps.cut.Load(), rows[tc.hangs].HubIdentifier)
 			}
 		})
 	}

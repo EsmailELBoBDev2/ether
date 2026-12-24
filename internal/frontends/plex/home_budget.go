@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"math"
 	"net/http"
 	"runtime/debug"
 	"slices"
@@ -79,9 +78,9 @@ func readPaintedHomeHub(ctx context.Context, pr *Request, paint func(context.Con
 	return row
 }
 
-// paintHomePages paints pages that share their reads. Those from always on may be left
-// out: one of them that hangs does not keep the others.
-func (s *Server) paintHomePages(ctx context.Context, pr *Request, pages []hubRender, always int) []model.Hub {
+// paintHomePages paints pages that share their reads. Those that are late may be left
+// out, each by itself: one that hangs does not keep the others.
+func (s *Server) paintHomePages(ctx context.Context, pr *Request, pages []hubRender, late map[int]*homeLateRow) []model.Hub {
 	if !buildingHomeScreen(ctx) {
 		return s.paintHubPages(ctx, pr, pages)
 	}
@@ -89,29 +88,38 @@ func (s *Server) paintHomePages(ctx context.Context, pr *Request, pages []hubRen
 	rows := make([]model.Hub, len(pages))
 	slotsByRow := make([]slotMediaPage, len(pages))
 	var refs []frontend.VariantRef
-	part, done, shown := ctx, func() bool { return true }, len(pages)
+	painted := map[*homeLateRow]bool{} // to its end
 	for i := range pages {
-		if i == always {
-			var ok bool
-			homeRowsPainted(ctx)
-			if part, done, ok = homePart(ctx); !ok {
-				shown = i
+		row := late[i]
+		if row != nil {
+			if len(painted) == 0 {
+				homeRowsPainted(ctx)
+				for _, row := range late {
+					row.goOn()
+				}
+			}
+			if _, begun := painted[row]; !begun && !homeStep(ctx) {
 				break
 			}
+			painted[row] = false
 		}
-		rows[i] = readPaintedHomeHub(part, pr, func(ctx context.Context) model.Hub {
+		rows[i] = readPaintedHomeHub(row.context(ctx), pr, func(ctx context.Context) model.Hub {
 			rowBatch := batch
 			rowBatch.slots = &slotsByRow[i]
 			return pages[i].paint(context.WithValue(ctx, hubTitlePageKey{}, rowBatch))
 		})
-		if part.Err() != nil {
+		if row != nil && late[i+1] != row {
+			painted[row] = row.done()
+		}
+		if ctx.Err() != nil {
 			break
 		}
 	}
-	if !done() {
-		shown = always
+	for i, row := range late {
+		if !painted[row] {
+			rows[i] = model.Hub{}
+		}
 	}
-	clear(rows[shown:])
 	for i, row := range rows {
 		if row.HubIdentifier != "" {
 			refs = append(refs, slotsByRow[i].refs...)
@@ -206,7 +214,7 @@ func (s *Server) paintHomeRows(ctx context.Context, pr *Request, above int, page
 		}
 		var chunk []hubRender
 		var at []int
-		always := math.MaxInt // from which page on they may be left out
+		var late map[int]*homeLateRow // the pages that may be left out, of those that share their reads with the first rows
 		for ; next < len(groups) && len(at) < homePagesAtOnce; next++ {
 			if above+next >= homeRowsAlways && !homeStep(ctx) {
 				groups = groups[:next]
@@ -215,17 +223,31 @@ func (s *Server) paintHomeRows(ctx context.Context, pr *Request, above int, page
 			if next-first >= homeRowsAlways && (homeIsSlow(ctx) || above+first == 0 && apart) {
 				break // paint what there is before the time is up
 			}
-			if above == 0 && first == 0 && next == homeRowsAlways {
-				always = len(chunk)
+			var row *homeLateRow
+			if above+first == 0 && next >= homeRowsAlways {
+				row = newHomeLateRow(ctx)
 			}
+			inTime := row.context(part)
 			for _, i := range groups[next] {
 				if pages[i].paint == nil {
-					pages[i] = prepare(part, i)
+					pages[i] = prepare(inTime, i)
+				}
+			}
+			if !row.prepared() {
+				row.done()
+				continue // it is not on this screen
+			}
+			for _, i := range groups[next] {
+				if row != nil {
+					if late == nil {
+						late = map[int]*homeLateRow{}
+					}
+					late[len(chunk)] = row
 				}
 				chunk, at = append(chunk, pages[i]), append(at, i)
 			}
 		}
-		painted := s.paintHomePages(part, pr, chunk, always)
+		painted := s.paintHomePages(part, pr, chunk, late)
 		if !done() {
 			return rows
 		}

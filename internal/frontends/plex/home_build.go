@@ -211,9 +211,12 @@ func (s *Server) serveHomeBuild(w http.ResponseWriter, r *http.Request, shape ho
 	// The build takes an admission of its own.
 	frontend.ReleaseCatalogueViewer(ctx)
 	last, checked := shape.last, shape.checked
-	var ask, patience, due <-chan time.Time
+	var ask, patience, due, late <-chan time.Time
+	var dueAt time.Time
 	if end, ok := ctx.Deadline(); ok {
-		timer := time.NewTimer(homeWholeWithin(time.Until(end)))
+		whole := homeWholeWithin(time.Until(end))
+		dueAt = time.Now().Add(whole)
+		timer := time.NewTimer(whole)
 		defer timer.Stop()
 		due = timer.C
 	}
@@ -278,7 +281,7 @@ func (s *Server) serveHomeBuild(w http.ResponseWriter, r *http.Request, shape ho
 		default:
 		}
 		var part *homeResult
-		var broken bool // or its rows are not ready
+		var finished, broken bool // broken: or its rows are not ready
 	wait:
 		for {
 			var ready <-chan *homeEntry // once its time has come
@@ -292,6 +295,7 @@ func (s *Server) serveHomeBuild(w http.ResponseWriter, r *http.Request, shape ho
 			select {
 			case <-work.done:
 				failed := errors.Join(work.err, work.b.err)
+				finished = failed == nil && !work.revoked
 				// The first rows are better than an error, unless it is about rights.
 				if broken = failed != nil && (homeRowUnread(work.b.err) || errors.Is(work.b.err, context.Canceled)); broken && work != outdated {
 					part = work.part
@@ -304,11 +308,16 @@ func (s *Server) serveHomeBuild(w http.ResponseWriter, r *http.Request, shape ho
 			case <-due:
 				over, due, patience = true, nil, nil
 				if short != nil {
-					break wait
+					// The next one was begun because more rows are ready. It is seconds
+					// from its end, and nobody asks again for the rows it has.
+					late = time.After(homeLateRows)
+					continue
 				}
 				if last != nil && checked == nil {
 					checked = s.checkHome(r, last, hard)
 				}
+			case <-late:
+				break wait
 			case <-ask:
 				ask, checked = nil, s.checkHome(r, last, hard)
 			case <-patience:
@@ -328,6 +337,16 @@ func (s *Server) serveHomeBuild(w http.ResponseWriter, r *http.Request, shape ho
 		// whose rows are not ready.
 		if (part != nil || broken || short != nil && over) && serveLast() {
 			return
+		}
+		if late = nil; short != nil && over {
+			// Of two short ones the one with more rows is shown.
+			if part == nil && finished {
+				part = &work.homeResult
+			}
+			if part != nil && len(part.b.mc.Hub) > len(short.b.mc.Hub) {
+				short = &homeWork{hard: work.hard, homeResult: *part}
+			}
+			part = nil
 		}
 		switch {
 		case short != nil && (over || broken):
@@ -367,6 +386,10 @@ func (s *Server) serveHomeBuild(w http.ResponseWriter, r *http.Request, shape ho
 			}
 			if work.unread {
 				pause = max(pause, homeUnreadPause)
+			}
+			if !work.unread && !dueAt.IsZero() {
+				// What is ready near the end must not wait until it is over.
+				pause = max(homeRowsPause, min(pause, time.Until(dueAt)/8))
 			}
 			if homeRowsReady(ctx, work, pause, due) {
 				pause *= 2
@@ -417,6 +440,9 @@ const (
 	// homeRowsPause is how long the rows that a screen lacks are given before it is
 	// built again. It doubles each time.
 	homeRowsPause = 250 * time.Millisecond
+	// homeLateRows is how much longer than for a whole screen the next build is waited
+	// for when there is a short one.
+	homeLateRows = time.Second
 	// homeUnreadPause is the same when they could not be read. Nobody tells when they
 	// can.
 	homeUnreadPause = 2 * time.Second
@@ -713,6 +739,71 @@ func homePart(ctx context.Context) (part context.Context, done func() bool, ok b
 		keep()
 		return true
 	}, true
+}
+
+// homeLateRow is a row that is prepared and painted together with the first ones, and
+// that may be left out. It ends like a part (homePart), but alone: the rows beside it
+// stay.
+type homeLateRow struct {
+	steps *homeSteps
+	ended context.Context
+	end   context.CancelFunc
+	timer *time.Timer
+	keep  []func()
+}
+
+// newHomeLateRow returns nil for a build that nobody waits for.
+func newHomeLateRow(ctx context.Context) *homeLateRow {
+	steps, _ := ctx.Value(homeStepsKey{}).(*homeSteps)
+	if steps == nil || steps.end.IsZero() {
+		return nil
+	}
+	l := &homeLateRow{steps: steps}
+	l.ended, l.end = context.WithCancel(context.WithoutCancel(ctx))
+	l.timer = time.AfterFunc(time.Until(steps.partEnd()), l.end)
+	return l
+}
+
+// context is ctx for the reads of the row.
+func (l *homeLateRow) context(ctx context.Context) context.Context {
+	if l == nil {
+		return ctx
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	context.AfterFunc(l.ended, cancel)
+	ctx, _, keep := responseexpiry.Fork(ctx)
+	l.keep = append(l.keep, keep)
+	return ctx
+}
+
+// prepared reports whether the row is prepared. Until the first ones are painted no time
+// runs against it any more.
+func (l *homeLateRow) prepared() bool {
+	return l == nil || l.timer.Stop()
+}
+
+// goOn gives the row the time that is left once the first ones are painted.
+func (l *homeLateRow) goOn() {
+	if l.ended.Err() == nil {
+		l.timer.Reset(time.Until(l.steps.partEnd()))
+	}
+}
+
+// done reports whether the row was read to its end. It is called after painting, which
+// still uses the context that the row was prepared with.
+func (l *homeLateRow) done() bool {
+	if l == nil {
+		return true
+	}
+	defer l.end()
+	if l.timer.Stop(); l.ended.Err() != nil {
+		l.steps.cut.Store(true)
+		return false
+	}
+	for _, keep := range l.keep {
+		keep()
+	}
+	return true
 }
 
 // homeRowsPainted tells that the first rows are there.

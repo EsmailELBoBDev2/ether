@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strconv"
 	"strings"
@@ -594,6 +595,158 @@ func TestRefusedProgrammeIsNotAskedForWithoutEnd(t *testing.T) {
 					t.Errorf("%d requests in the first hour", n)
 				}
 				t.Logf("%d requests in all", pb.asked)
+			})
+		})
+	}
+}
+
+// shortEpisodes has files of 22 minutes, listed in the guide with 30.
+type shortEpisodes struct {
+	programmeSourcePlayback
+	measured bool // the length is known by the time the file ends
+	copies   int  // there are, if not any number
+	cut      int  // so many of them are cut off, the others run 30 minutes
+	unprobed int  // so many sessions open before the length of their file is known
+}
+
+func (p *shortEpisodes) PrepareChannel(ctx context.Context, u *core.User, k core.RatingKey, c core.ClientCaps, g string) (*core.PlaySession, error) {
+	ps, err := p.programmeSourcePlayback.PrepareChannel(ctx, u, k, c, g)
+	if p.copies > 0 && len(c.BroadcastExclude) >= p.copies {
+		return nil, core.ErrNotAvailable
+	}
+	ps.Info.Duration = 22 * time.Minute
+	if p.cut > 0 && len(c.BroadcastExclude) >= p.cut {
+		ps.Info.Duration = 30 * time.Minute
+	}
+	if len(p.caps) <= p.unprobed {
+		ps.Info.Duration, ps.Info.Estimated = 30*time.Minute, true
+	}
+	return ps, err
+}
+
+func (p *shortEpisodes) Session(string) (*core.PlaySession, bool) {
+	return &core.PlaySession{Info: core.MediaInfo{Duration: 22 * time.Minute}}, p.measured
+}
+
+// Where an episode is shorter than the guide says, the card for the next one
+// fills the rest, also for somebody who tunes in then, and after a file whose
+// length wasn't known. A second copy has to say the same, unless there is none:
+// the first may be cut off. No other episode is tried: they are all as short.
+func TestShortEpisodeIsFollowedByTheNextCard(t *testing.T) {
+	for name, tc := range map[string]struct {
+		into, unprobed, copies, cut int
+		asked                       int // for a copy; the last answer can be that there is none
+		plays                       bool
+	}{
+		"tuned in after its end":           {into: 25, asked: 2},
+		"the only copy":                    {into: 25, copies: 1, asked: 2},
+		"the first copy is cut off":        {into: 25, cut: 1, asked: 2, plays: true},
+		"ended with an unknown length":     {into: 20, unprobed: 1, asked: 2},
+		"the only copy, an unknown length": {into: 20, unprobed: 1, copies: 1, asked: 2},
+		"cut off, with an unknown length":  {into: 20, unprobed: 1, cut: 1, asked: 2, plays: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := smallBroadcastFormat()
+				pb := &shortEpisodes{unprobed: tc.unprobed, copies: tc.copies, cut: tc.cut, programmeSourcePlayback: programmeSourcePlayback{ready: map[core.RatingKey]string{}}}
+				s := testService(t, Options{Playback: pb})
+				c := testChannel()
+				c.Items = nil
+				for i := range 20 {
+					c.Items = append(c.Items, Item{Key: core.MovieKey(int64(i + 1)), Title: fmt.Sprint("Episode ", i+1), DurationMS: (30 * time.Minute).Milliseconds()})
+				}
+				if _, err := s.SaveChannel(t.Context(), c); err != nil {
+					t.Fatal(err)
+				}
+				runner := &broadcastFakeRunner{decoder: func(context.Context, transcode.DecoderRequest) (transcode.Decoder, error) {
+					return &programmeSourceDecoder{broadcastFakeDecoder: &broadcastFakeDecoder{format: f, closed: make(chan struct{}), value: 90}, life: t.Context()}, nil
+				}}
+				start := time.Now().Add(-time.Duration(tc.into) * time.Minute)
+				p := &scheduleBroadcastPlanner{s: s, channel: c, user: core.User{ID: 1, IsOwner: true}, format: f, runner: runner, sourceKbps: 3000}
+				plan := p.programme(Programme{ID: "on", ChannelID: c.ID, Start: start, End: start.Add(30 * time.Minute), Item: c.Items[0]})
+				d, release, err := plan.open(t.Context())
+				if err == nil {
+					d.Close()
+					release()
+					if tc.plays && tc.unprobed == 0 {
+						return
+					}
+					time.Sleep(time.Until(start.Add(22 * time.Minute)))
+					pb.measured = true
+					input := &broadcastInput{source: d.(*overlayDecoder).source, lastFrameAt: time.Now()}
+					input.decodedFrames = int64(2 * time.Minute / f.FrameTime(1))
+					if (&broadcast{planner: p, format: f, logger: s.o.Logger}).finishedProgramme(plan, input, time.Now()) {
+						t.Fatal("no other copy was asked for")
+					}
+					time.Sleep(time.Until(plan.failed(io.EOF)))
+					d, release, err = plan.open(t.Context())
+					if tc.plays && err == nil {
+						d.Close()
+						release()
+						return
+					}
+				}
+				if tail, ok := p.tailPlan(plan.id); !ok || tail.element != "break" || !tail.end.Equal(plan.end) || time.Since(tail.start) > time.Second {
+					t.Fatalf("after %v: %+v", err, tail)
+				}
+				if len(pb.caps) != tc.asked {
+					t.Errorf("%d files opened, want %d", len(pb.caps), tc.asked)
+				}
+			})
+		})
+	}
+}
+
+// Only the end of the file is an end. A stream that breaks off before goes on
+// from the next copy at the same place, also when the length isn't known.
+func TestProgrammeThatBreaksOffGoesOn(t *testing.T) {
+	for name, unprobed := range map[string]int{"known length": 0, "length known since": 1} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := smallBroadcastFormat()
+				pb := &shortEpisodes{unprobed: unprobed, programmeSourcePlayback: programmeSourcePlayback{ready: map[core.RatingKey]string{}}}
+				s := testService(t, Options{Playback: pb})
+				c := testChannel()
+				if _, err := s.SaveChannel(t.Context(), c); err != nil {
+					t.Fatal(err)
+				}
+				var offsets []time.Duration
+				runner := &broadcastFakeRunner{decoder: func(_ context.Context, r transcode.DecoderRequest) (transcode.Decoder, error) {
+					offsets = append(offsets, r.Offset.Round(time.Second))
+					return &programmeSourceDecoder{broadcastFakeDecoder: &broadcastFakeDecoder{format: f, closed: make(chan struct{}), value: 90}, life: t.Context()}, nil
+				}}
+				p := &scheduleBroadcastPlanner{s: s, channel: c, user: core.User{ID: 1, IsOwner: true}, format: f, runner: runner, sourceKbps: 3000}
+				start := time.Now()
+				plan := p.programme(Programme{ID: "on", ChannelID: c.ID, Start: start, End: start.Add(30 * time.Minute), Item: c.Items[0]})
+				b := &broadcast{planner: p, format: f, logger: s.o.Logger}
+				// watch opens the programme and reads it up to a minute of the file.
+				watch := func(until time.Duration) bool {
+					t.Helper()
+					d, release, err := plan.open(t.Context())
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer release()
+					defer d.Close()
+					input := &broadcastInput{source: d.(*overlayDecoder).source, lastFrameAt: time.Now()}
+					input.decodedFrames = int64((until - input.source.offset) / f.FrameTime(1))
+					time.Sleep(time.Until(start.Add(until)))
+					pb.measured = true
+					return b.finishedProgramme(plan, input, time.Now())
+				}
+				if watch(10 * time.Minute) {
+					t.Fatal("a stream that broke off counts as finished")
+				}
+				time.Sleep(time.Until(plan.failed(io.EOF)))
+				if !watch(22 * time.Minute) {
+					t.Fatal("the end of the file counts as a broken stream")
+				}
+				if tail, ok := p.tailPlan(plan.id); !ok || !tail.end.Equal(plan.end) {
+					t.Fatalf("after the end: %+v", tail)
+				}
+				if fmt.Sprint(offsets) != "[0s 10m0s]" || len(pb.caps[1].BroadcastExclude) != 1 {
+					t.Fatalf("opened at %v, without %v", offsets, pb.caps[1].BroadcastExclude)
+				}
 			})
 		})
 	}

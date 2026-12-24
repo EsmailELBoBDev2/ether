@@ -27,6 +27,9 @@ const largerCopyTries = 2
 // uhdCopyAgain is the least time between two reopenings of a 4K copy that failed.
 const uhdCopyAgain = 5 * time.Minute
 
+// errProgrammeOver is that the scheduled title itself has ended before its slot.
+var errProgrammeOver = errors.New("programme is over")
+
 type programmeSourceResult struct {
 	decoder    transcode.Decoder
 	release    func()
@@ -35,7 +38,8 @@ type programmeSourceResult struct {
 	info       core.MediaInfo
 	sourceWall time.Time
 	offset     time.Duration
-	reducedUHD bool // a 4K copy on a smaller channel
+	measured   func() (time.Duration, bool) // see programmeTiming
+	reducedUHD bool                         // a 4K copy on a smaller channel
 	err        error
 }
 
@@ -250,13 +254,19 @@ func (p *scheduleBroadcastPlanner) openProgrammeSources(parent context.Context, 
 	preferDone := false
 	var winner, backup, again *programmeSourceResult
 	last := error(core.ErrNotAvailable)
+	// over is that the title has ended: a second copy says so too, or there is no
+	// other. The first one alone may be cut off.
+	over := false
+	p.sourceMu.Lock()
+	asking := state.overs > 0
+	p.sourceMu.Unlock()
 	for winner == nil {
 		if active == 0 && uhd == nil && backup != nil {
 			winner = backup
 			backup = nil
 			break
 		}
-		if active == 0 && !pending && uhd == nil {
+		if active == 0 && (!pending || over) && uhd == nil {
 			break
 		}
 		select {
@@ -264,13 +274,27 @@ func (p *scheduleBroadcastPlanner) openProgrammeSources(parent context.Context, 
 			active--
 			if r.err != nil {
 				last = r.err
-				if r.releaseID != "" && ctx.Err() == nil && !errors.Is(r.err, context.Canceled) {
+				if errors.Is(r.err, errProgrammeOver) {
+					p.sourceMu.Lock()
+					state.overs++
+					over = state.overs > 1 || pinned || r.releaseID == ""
+					if !over {
+						state.excluded[r.candidate.Item.Key] = append(state.excluded[r.candidate.Item.Key], r.releaseID)
+					}
+					p.sourceMu.Unlock()
+					if !over {
+						start(programme, "")
+						attempts-- // it takes no substitute's place
+						asking = true
+					}
+				} else if r.releaseID != "" && ctx.Err() == nil && !errors.Is(r.err, context.Canceled) {
 					p.sourceMu.Lock()
 					state.excluded[r.candidate.Item.Key] = append(state.excluded[r.candidate.Item.Key], r.releaseID)
 					p.sourceMu.Unlock()
 				} else if key := r.candidate.Item.Key; ctx.Err() == nil && errors.Is(r.err, core.ErrNotAvailable) && (key != programme.Item.Key || !smallest(r.err)) {
 					p.sourceMu.Lock()
 					state.noCopy(key, p.s.o.Now())
+					over = over || asking && key == programme.Item.Key
 					p.sourceMu.Unlock()
 				}
 			} else if r.candidate.Item.Key == programme.Item.Key || preferDone {
@@ -302,7 +326,7 @@ func (p *scheduleBroadcastPlanner) openProgrammeSources(parent context.Context, 
 				backup = nil
 			}
 		case <-poll.C:
-			pending = launchReady()
+			pending = !asking && !over && launchReady()
 		case <-ctx.Done():
 			last = ctx.Err()
 			if backup != nil {
@@ -353,6 +377,12 @@ settled:
 			r := <-uhd
 			r.close()
 		}()
+	}
+	if winner == nil && over && parent.Err() == nil {
+		p.mu.Lock()
+		p.setProgrammeEnd(plan, p.s.o.Now()) // the next programme's card, as for those who watched the end
+		p.mu.Unlock()
+		return nil, nil, last
 	}
 	if winner == nil && !pinned {
 		winner = p.openReducedUHD(parent, c, programme, plan, plannedAt)
@@ -505,7 +535,7 @@ func (p *scheduleBroadcastPlanner) airProgrammeSource(parent context.Context, c 
 	p.sourceMu.Lock()
 	state := p.sourceStateLocked(plan.id)
 	state.key, state.release = winner.candidate.Item.Key, winner.releaseID
-	state.playingSince = p.s.o.Now()
+	state.playingSince, state.overs = p.s.o.Now(), 0
 	if state.playingSince.Before(programme.Start) {
 		state.playingSince = programme.Start
 	}
@@ -520,7 +550,7 @@ func (p *scheduleBroadcastPlanner) airProgrammeSource(parent context.Context, c 
 	}
 	d := &overlayDecoder{source: programmeTiming{
 		duration: duration, estimated: winner.info.DurationEstimated, offset: winner.offset,
-		sourceOffset: winner.candidate.sourceOffset,
+		sourceOffset: winner.candidate.sourceOffset, measured: winner.measured,
 	}, policy: p.s.programmePolicy(parent, winner.candidate), Decoder: winner.decoder, wallStart: winner.sourceWall, format: p.format, reducedUHD: winner.reducedUHD, overlays: p.prepareProgrammeOverlays(parent, programme, winner.info.Chapters)}
 	return d, winner.release, nil
 }
@@ -661,6 +691,13 @@ func (p *scheduleBroadcastPlanner) openProgrammeCandidate(ctx, parent context.Co
 	info := ps.Info
 	// Source preparation can return its estimate while a probe finishes.
 	// Use the latest facts before opening either an indexed or a regular input.
+	result.measured = func() (time.Duration, bool) {
+		latest, ok := p.s.o.Playback.Session(ps.ID)
+		if !ok || latest.Info.Estimated || latest.Info.DurationEstimated || latest.Info.Duration <= 0 {
+			return 0, false
+		}
+		return latest.Info.Duration, true
+	}
 	if info.Estimated || info.DurationEstimated || info.Duration <= 0 {
 		if latest, ok := p.s.o.Playback.Session(ps.ID); ok && !latest.Info.Estimated {
 			info = latest.Info
@@ -668,6 +705,11 @@ func (p *scheduleBroadcastPlanner) openProgrammeCandidate(ctx, parent context.Co
 	}
 	if info.Duration > 0 && offset >= info.Duration {
 		result.err = fmt.Errorf("programme offset %s reaches source duration %s", offset, info.Duration)
+		// A guide says 30 minutes where an episode has 22. A file far shorter
+		// than that is no measure for the programme.
+		if candidate.Item.Key == programme.Item.Key && !info.Estimated && !info.DurationEstimated && info.Duration >= programme.End.Sub(programme.Start)/2 {
+			result.err = fmt.Errorf("%w: %w", errProgrammeOver, result.err)
+		}
 		return
 	}
 	result.sourceWall = time.Now()

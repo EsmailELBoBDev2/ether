@@ -64,11 +64,12 @@ func (f *remoteFile) cutReserveLocked(idx int64) {
 }
 
 // ended reports that the run stops before block idx. A long request keeps its
-// connection only while nobody else needs one: after each plain part it gives
-// way, and the reserve queues again for the next.
+// connection only while nobody else needs one and it is not too slow for the
+// film, which may show only now: after each plain part it gives way, and the
+// reserve queues again for the next. While the server refuses requests it stays.
 func (r *reserveRun) ended(f *remoteFile, idx int64) bool {
 	part := max(1, int64(defaultMaxRunBytes)/f.e.block)
-	giveWay := idx > r.first && (idx-r.first)%part == 0 && f.connectionWanted()
+	giveWay := idx > r.first && (idx-r.first)%part == 0 && (f.connectionWanted() || f.slowConnections() && !f.isRateLimited())
 	f.bmu.Lock()
 	defer f.bmu.Unlock()
 	if giveWay {

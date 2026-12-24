@@ -195,6 +195,25 @@ func (r *directRange) fill(f *remoteFile, ctx context.Context, first, maxRun int
 	}
 }
 
+// reserveRequest is how many blocks the reserve asks for at once. What one
+// request has claimed nobody else asks for, so it must not be large on a
+// connection that is not clearly faster than the film. An encoder would come up
+// behind the reserve there and wait for that single connection to the end.
+func (f *remoteFile) reserveRequest() int64 {
+	maxRun, _, _ := f.e.tuning()
+	if f.slowConnections() {
+		return maxRun
+	}
+	return f.backgroundRun(maxRun)
+}
+
+// slowConnections reports connections measured to be not clearly faster than
+// the film, so that it takes several of them.
+func (f *remoteFile) slowConnections() bool {
+	_, speed, film := f.directCapacity()
+	return speed > 0 && speed < directPlaybackHeadroom*float64(film)
+}
+
 // PrefetchPlaybackRange warms only the open representation at the playhead.
 // It shares the file's background admission and never acquires a new link.
 func (s *httpSource) PrefetchPlaybackRange(ctx context.Context, window *core.WarmReadWindow, offset, length int64) (int64, error) {
@@ -203,8 +222,6 @@ func (s *httpSource) PrefetchPlaybackRange(ctx context.Context, window *core.War
 		return offset, core.ErrNotAvailable
 	}
 	end := offset + min(length, f.size-offset)
-	maxRun, _, _ := f.e.tuning()
-	maxRun = f.backgroundRun(maxRun)
 	ctx = core.WithWarmReadWindow(core.WithReadOrigin(ctx, "playback.reserve", "resume"), window)
 	// A Range often starts well ahead of the last reported viewer position.
 	// Obsolete runs may be retired while we wait for them.
@@ -218,15 +235,15 @@ func (s *httpSource) PrefetchPlaybackRange(ctx context.Context, window *core.War
 		}
 		idx := next / f.e.block
 		if !f.diskHas(ctx, idx) {
-			blocks := (end-1)/f.e.block - idx + 1
-			data, err := f.prefetchBlock(ctx, idx, min(maxRun, blocks))
+			blocks := min(f.reserveRequest(), (end-1)/f.e.block-idx+1)
+			data, err := f.prefetchBlock(ctx, idx, blocks)
 			if errors.Is(err, errRunCancelled) && ctx.Err() == nil {
 				if window.Offset()/f.e.block > idx {
 					continue
 				}
 				// A seek or foreground request took this flight. Join the
 				// replacement at the same block before abandoning the fill.
-				data, err = f.prefetchBlock(ctx, idx, min(maxRun, blocks))
+				data, err = f.prefetchBlock(ctx, idx, blocks)
 			}
 			if err != nil {
 				return next, err

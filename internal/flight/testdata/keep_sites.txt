@@ -42,6 +42,7 @@ debrid.connCap.freed outside No media streaming, acquisition or add claims durin
 debrid.connWatch.ready outside No media streaming, acquisition or add claims during matching.
 debrid.gateWaiter.ready outside No media streaming, acquisition or add claims during matching.
 debrid.hashOwner.done outside No media streaming, acquisition or add claims during matching.
+debrid.laneGroup.settled outside A direct play waits for the server's answer to its own requests; matching opens no media.
 debrid.hostBackoffState.recovered outside Requests to a debrid media host wait out its backoff, with ctx cancellation, or leave when another one succeeds; matching never streams media.
 debrid.limiter.wake quota Spare provider capacity and upstream throttles.
 debrid.listFlight.done outside Inventory reads list directly without shared Find.

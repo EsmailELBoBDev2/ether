@@ -10,6 +10,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/livetv/livetvtest"
 )
 
 func TestCatchUpLibraryWindowAndAccess(t *testing.T) {
@@ -36,7 +37,7 @@ func TestCatchUpLibraryWindowAndAccess(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err = s.o.DB.ExecContext(t.Context(), "INSERT INTO livetv_programmes(source_id,channel_id,start_ms,end_ms,data) VALUES(?,?,?,?,?)", guideSource(ch), ch.GuideID, start.UnixMilli(), p.End.UnixMilli(), raw); err != nil {
+		if _, err = livetvtest.InsertAiring(t.Context(), s.o.DB, guideSource(ch), ch.GuideID, start.UnixMilli(), p.End.UnixMilli(), raw); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -96,7 +97,7 @@ func TestCatchUpLibrarySort(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err = s.o.DB.ExecContext(t.Context(), "INSERT INTO livetv_programmes(source_id,channel_id,start_ms,end_ms,data) VALUES(?,?,?,?,?)", guideSource(ch), ch.GuideID, start.UnixMilli(), prog.End.UnixMilli(), raw); err != nil {
+		if _, err = livetvtest.InsertAiring(t.Context(), s.o.DB, guideSource(ch), ch.GuideID, start.UnixMilli(), prog.End.UnixMilli(), raw); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -153,7 +154,7 @@ func TestCatchUpLibrarySearch(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err = s.o.DB.ExecContext(t.Context(), "INSERT INTO livetv_programmes(source_id,channel_id,start_ms,end_ms,data) VALUES(?,?,?,?,?)", guideSource(ch), ch.GuideID, start.UnixMilli(), prog.End.UnixMilli(), raw); err != nil {
+		if _, err = livetvtest.InsertAiring(t.Context(), s.o.DB, guideSource(ch), ch.GuideID, start.UnixMilli(), prog.End.UnixMilli(), raw); err != nil {
 			t.Fatal(err)
 		}
 	}

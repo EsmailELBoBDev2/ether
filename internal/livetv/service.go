@@ -2096,11 +2096,13 @@ func (s *Service) programmeAt(ctx context.Context, c Channel, at time.Time) (Pro
 		}
 		return ps[0], true, nil
 	}
+	form, err := s.guideForm(ctx)
+	if err != nil {
+		return Programme{}, false, err
+	}
 	var b []byte
-	err := s.o.DB.QueryRowContext(ctx, `SELECT data FROM livetv_programmes WHERE source_id=`+guideStorageParam()+` AND channel_id=? AND start_ms<=? AND end_ms>?
-		AND start_ms > CAST(? AS BIGINT) - COALESCE((SELECT end_ms-start_ms FROM livetv_programmes
-			WHERE source_id=`+guideStorageParam()+` AND channel_id=? ORDER BY end_ms-start_ms DESC LIMIT 1), 0)
-		ORDER BY start_ms DESC LIMIT 1`, guideSource(c), c.GuideID, at.UnixMilli(), at.UnixMilli(), at.UnixMilli(), guideSource(c), c.GuideID).Scan(&b)
+	err = s.o.DB.QueryRowContext(ctx, `SELECT `+form.data()+` FROM `+form.rows("?1", "?2")+` AND p.start_ms<=?3 AND `+form.endsAfter("?3")+`
+		ORDER BY p.start_ms DESC LIMIT 1`, guideSource(c), c.GuideID, at.UnixMilli()).Scan(&b)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Programme{}, false, nil
 	}
@@ -2108,7 +2110,7 @@ func (s *Service) programmeAt(ctx context.Context, c Channel, at time.Time) (Pro
 		return Programme{}, false, err
 	}
 	var p Programme
-	if err = json.Unmarshal(b, &p); err != nil {
+	if err = decodeAiring(b, &p); err != nil {
 		return Programme{}, false, err
 	}
 	if !p.End.After(at) {
@@ -2127,8 +2129,8 @@ func LiveEventStartCeiling(at time.Time) time.Time {
 }
 
 // LiveProgrammes returns every guide programme currently airing on channel c
-// at time at, ordered by start_ms ascending. Uses the (source_id, channel_id,
-// end_ms, start_ms) index so cost depends only on concurrent programmes on c.
+// at time at, ordered by start_ms ascending. The bounds on the start keep the
+// cost to the programmes around at.
 func (s *Service) LiveProgrammes(ctx context.Context, c Channel, at time.Time) ([]Programme, error) {
 	if c.GuideID == "" {
 		return nil, nil
@@ -2137,8 +2139,12 @@ func (s *Service) LiveProgrammes(ctx context.Context, c Channel, at time.Time) (
 	if srcID == "" {
 		return nil, nil
 	}
+	form, err := s.guideForm(ctx)
+	if err != nil {
+		return nil, err
+	}
 	rows, err := s.o.DB.QueryContext(ctx,
-		`SELECT data FROM livetv_programmes WHERE source_id=`+guideStorageParam()+` AND channel_id=? AND end_ms>=? AND start_ms<? ORDER BY start_ms ASC`,
+		`SELECT `+form.data()+` FROM `+form.rows("?1", "?2")+` AND `+form.endsAfter("?3")+` AND p.start_ms<?4 ORDER BY p.start_ms ASC`,
 		srcID, c.GuideID, at.UnixMilli(), LiveEventStartCeiling(at).UnixMilli())
 	if err != nil {
 		return nil, err
@@ -2151,7 +2157,7 @@ func (s *Service) LiveProgrammes(ctx context.Context, c Channel, at time.Time) (
 			return nil, err
 		}
 		var p Programme
-		if err := json.Unmarshal(b, &p); err != nil {
+		if err := decodeAiring(b, &p); err != nil {
 			continue
 		}
 		if !p.End.After(at) {
@@ -2254,7 +2260,7 @@ func (s *Service) readProgrammesAt(ctx context.Context, cs []Channel, at time.Ti
 			if row, ok := batch.guide[guideKey{k.source, k.channel}]; ok {
 				if row.current != nil {
 					var p Programme
-					if err := json.Unmarshal(row.current, &p); err != nil {
+					if err := decodeAiring(row.current, &p); err != nil {
 						return nil, err
 					}
 					if p.End.After(at) {
@@ -2280,11 +2286,13 @@ func (s *Service) readProgrammesAt(ctx context.Context, cs []Channel, at time.Ti
 	if err != nil {
 		return nil, err
 	}
+	form, err := s.guideForm(ctx)
+	if err != nil {
+		return nil, err
+	}
 	rows, err := s.o.DB.QueryContext(ctx, `WITH ch(source_id, channel_id) AS (`+guideKeySet(s.o.DB)+`)
-SELECT ch.source_id, ch.channel_id, (SELECT p.data FROM livetv_programmes p WHERE p.source_id=`+guideStorageFor("ch.source_id")+` AND p.channel_id=ch.channel_id AND p.start_ms<=? AND p.end_ms>?
-	AND p.start_ms > CAST(? AS BIGINT) - COALESCE((SELECT end_ms-start_ms FROM livetv_programmes
-		WHERE source_id=`+guideStorageFor("ch.source_id")+` AND channel_id=ch.channel_id ORDER BY end_ms-start_ms DESC LIMIT 1), 0)
-	ORDER BY p.start_ms DESC LIMIT 1) FROM ch`, string(payload), at.UnixMilli(), at.UnixMilli(), at.UnixMilli())
+SELECT ch.source_id, ch.channel_id, (SELECT `+form.data()+` FROM `+form.rows("ch.source_id", "ch.channel_id")+` AND p.start_ms<=?2 AND `+form.endsAfter("?2")+`
+	ORDER BY p.start_ms DESC LIMIT 1) FROM ch`, string(payload), at.UnixMilli())
 	if err != nil {
 		return nil, err
 	}
@@ -2299,7 +2307,7 @@ SELECT ch.source_id, ch.channel_id, (SELECT p.data FROM livetv_programmes p WHER
 			continue
 		}
 		var p Programme
-		if err = json.Unmarshal(b, &p); err != nil {
+		if err = decodeAiring(b, &p); err != nil {
 			return nil, err
 		}
 		if !p.End.After(at) {
@@ -2365,8 +2373,11 @@ func (s *Service) programmes(ctx context.Context, c Channel, from, until time.Ti
 		}
 		return []Programme{p}, nil
 	}
-	// end_ms leads so the guide index can skip programmes that have already ended.
-	rows, err := s.o.DB.QueryContext(ctx, `SELECT data FROM livetv_programmes WHERE source_id=`+guideStorageParam()+` AND channel_id=? AND end_ms>? AND start_ms<? ORDER BY start_ms`, guideSource(c), c.GuideID, from.UnixMilli(), ceilMillis(until))
+	form, err := s.guideForm(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.o.DB.QueryContext(ctx, `SELECT `+form.data()+` FROM `+form.rows("?1", "?2")+` AND `+form.endsAfter("?3")+` AND p.start_ms<?4 ORDER BY p.start_ms`, guideSource(c), c.GuideID, from.UnixMilli(), ceilMillis(until))
 	if err != nil {
 		return nil, err
 	}
@@ -2378,7 +2389,7 @@ func (s *Service) programmes(ctx context.Context, c Channel, from, until time.Ti
 		if err = rows.Scan(&b); err != nil {
 			return nil, err
 		}
-		if err = json.Unmarshal(b, &p); err != nil {
+		if err = decodeAiring(b, &p); err != nil {
 			return nil, err
 		}
 		if !p.Start.Before(until) {
@@ -2666,23 +2677,26 @@ func (s *Service) guideProgrammes(ctx context.Context, u *core.User, from, until
 }
 
 // programmesForKeys uses bounded channel-key batches for every lineup size.
-// The source/channel/end index skips expired rows and unrelated sources.
 func (s *Service) programmesForKeys(ctx context.Context, wanted map[guideKey][]Channel, from, until time.Time, export bool) (map[guideKey][]Programme, error) {
 	out := make(map[guideKey][]Programme, len(wanted))
 	if len(wanted) == 0 {
 		return out, nil
 	}
+	form, err := s.guideForm(ctx)
+	if err != nil {
+		return nil, err
+	}
 	// Return one ordered schedule per guide key. The wire result carries
 	// the source and channel once instead of repeating them per programme.
-	aggregate := "json_agg(CAST(data AS json) ORDER BY start_ms)"
+	aggregate := "json_agg(CAST(" + form.data() + " AS json) ORDER BY p.start_ms)"
 	if store.DialectOf(s.o.DB) == store.SQLite {
-		aggregate = "json_group_array(json(data) ORDER BY start_ms)"
+		aggregate = "json_group_array(json(" + form.data() + ") ORDER BY p.start_ms)"
 	}
 	scan := func(args []any, pairs string) error {
 		rows, err := s.o.DB.QueryContext(ctx, `WITH ch(source_id, channel_id) AS (`+pairs+`)
 			SELECT ch.source_id, ch.channel_id, `+aggregate+`
-			FROM ch CROSS JOIN livetv_programmes p WHERE p.source_id=`+guideStorageFor("ch.source_id")+`
-			AND p.channel_id=ch.channel_id AND end_ms>? AND start_ms<? GROUP BY ch.source_id, ch.channel_id`, args...)
+			FROM ch CROSS JOIN `+form.rows("ch.source_id", "ch.channel_id")+`
+			AND `+form.endsAfter(fmt.Sprintf("?%d", len(args)-1))+` AND p.start_ms<? GROUP BY ch.source_id, ch.channel_id`, args...)
 		if err != nil {
 			return err
 		}
@@ -2693,9 +2707,12 @@ func (s *Service) programmesForKeys(ctx context.Context, wanted map[guideKey][]C
 			if err = rows.Scan(&k.source, &k.guide, &b); err != nil {
 				return err
 			}
-			var schedule []Programme
-			if err = json.Unmarshal(b, &schedule); err != nil {
+			schedule, err := decodeAirings(b)
+			if err != nil {
 				return err
+			}
+			for i := range schedule {
+				schedule[i].ChannelID = k.guide
 			}
 			out[k] = slices.DeleteFunc(schedule, func(p Programme) bool { return !p.Start.Before(until) })
 		}
@@ -2931,7 +2948,7 @@ func (s *Service) guideNowNext(ctx context.Context, cs []Channel, now, until tim
 				continue
 			}
 			var p Programme
-			if err := json.Unmarshal(data, &p); err != nil {
+			if err := decodeAiring(data, &p); err != nil {
 				return nil, err
 			}
 			// The SQL bound rounds up to whole milliseconds; keep the
@@ -2963,16 +2980,16 @@ func (s *Service) readGuideNowNext(ctx context.Context, keys [][2]string, now, u
 	if err != nil {
 		return nil, err
 	}
+	form, err := s.guideForm(ctx)
+	if err != nil {
+		return nil, err
+	}
+	airing := form.rows("ch.source_id", "ch.channel_id")
 	rows, err := s.o.DB.QueryContext(ctx, `WITH ch(source_id, channel_id) AS (`+guideKeySet(s.o.DB)+`)
 SELECT ch.source_id, ch.channel_id,
- (SELECT p.data FROM livetv_programmes p WHERE p.source_id=`+guideStorageFor("ch.source_id")+` AND p.channel_id=ch.channel_id
-  AND p.start_ms<=? AND p.end_ms>?
-  AND p.start_ms > CAST(? AS BIGINT) - COALESCE((SELECT end_ms-start_ms FROM livetv_programmes
-   WHERE source_id=`+guideStorageFor("ch.source_id")+` AND channel_id=ch.channel_id ORDER BY end_ms-start_ms DESC LIMIT 1), 0)
-  ORDER BY p.start_ms DESC LIMIT 1),
- (SELECT p.data FROM livetv_programmes p WHERE p.source_id=`+guideStorageFor("ch.source_id")+` AND p.channel_id=ch.channel_id
-  AND p.start_ms>? AND p.start_ms<? AND p.end_ms>? ORDER BY p.start_ms LIMIT 1)
-FROM ch`, string(payload), now.UnixMilli(), now.UnixMilli(), now.UnixMilli(), now.UnixMilli(), ceilMillis(until), now.UnixMilli())
+ (SELECT `+form.data()+` FROM `+airing+` AND p.start_ms<=?2 AND `+form.endsAfter("?2")+` ORDER BY p.start_ms DESC LIMIT 1),
+ (SELECT `+form.data()+` FROM `+airing+` AND p.start_ms>?2 AND p.start_ms<?3 AND p.end_ms>?2 ORDER BY p.start_ms LIMIT 1)
+FROM ch`, string(payload), now.UnixMilli(), ceilMillis(until))
 	if err != nil {
 		return nil, err
 	}
@@ -3232,12 +3249,16 @@ func (s *Service) importSource(ctx context.Context, src Source) (Source, error) 
 		progress.setPhase("saving")
 	}
 	fetched.Guide = g
-	progPlan, err := planProgrammes(g.Programmes)
+	form, err := s.guideForm(ctx)
+	if err != nil {
+		return src, err
+	}
+	progPlan, err := planProgrammes(form, g.Programmes)
 	if err != nil {
 		return src, err
 	}
 	for {
-		result, err := s.saveSourceImport(ctx, src, fetched, progPlan, progress)
+		result, err := s.saveSourceImport(ctx, src, fetched, form, progPlan, progress)
 		if !errors.Is(err, errImportLineupChanged) {
 			return result, err
 		}
@@ -3249,7 +3270,7 @@ func (s *Service) importSource(ctx context.Context, src Source) (Source, error) 
 
 var errImportLineupChanged = errors.New("Live TV lineup changed during source import")
 
-func (s *Service) saveSourceImport(ctx context.Context, src Source, fetched Fetched, progPlan programmePlan, progress *progressTracker) (Source, error) {
+func (s *Service) saveSourceImport(ctx context.Context, src Source, fetched Fetched, form guideForm, progPlan programmePlan, progress *progressTracker) (Source, error) {
 	ctx = store.WithSQLiteBackgroundWriter(ctx)
 	cs, g := slices.Clone(fetched.Channels), fetched.Guide
 	pre, err := readImportSnapshot(ctx, s.o.DB, src.ID)
@@ -3424,8 +3445,11 @@ func (s *Service) saveSourceImport(ctx context.Context, src Source, fetched Fetc
 	if err != nil {
 		return src, err
 	}
-	archiveSince := importArchiveWindows(src.ID, src.UpdatedAt, old, stored)
-	pw, err := applyProgrammes(ctx, s.o.DB, marked, guideBatch, page, storage, progPlan, src.UpdatedAt, archiveSince, s.watchedGuides(src.ID, old, stored), savedProgrammes)
+	pw, err := guideImport{
+		source: src.ID, storage: storage, form: form, plan: progPlan, now: src.UpdatedAt,
+		archiveSince: importArchiveWindows(src.ID, src.UpdatedAt, old, stored),
+		first:        s.watchedGuides(src.ID, old, stored), saved: savedProgrammes,
+	}.apply(ctx, s.o.DB, marked, guideBatch, page)
 	guideCommitted = guideCommitted || pw.changed()
 	writes.ProgrammesWritten, writes.ProgrammesDeleted, writes.ProgrammesKept = pw.ProgrammesWritten, pw.ProgrammesDeleted, pw.ProgrammesKept
 	if err != nil {
@@ -3438,7 +3462,7 @@ func (s *Service) saveSourceImport(ctx context.Context, src Source, fetched Fetc
 		return src, err
 	}
 	if dialect == store.Postgres {
-		if err := pruneImportedCatchUpWatch(ctx, writeGuide, src.ID, src.UpdatedAt, batch); err != nil {
+		if err := pruneImportedCatchUpWatch(ctx, writeGuide, form, src.ID, src.UpdatedAt, batch); err != nil {
 			return src, err
 		}
 	}
@@ -3991,7 +4015,28 @@ func (s *Service) DeleteSource(ctx context.Context, id string) error {
 		if _, err := tx.ExecContext(ctx, `UPDATE livetv_guide_generations SET active=0 WHERE source_id=? AND active=1`, id); err != nil {
 			return err
 		}
+		_, lean, err := guideForms(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if lean {
+			// Whoever adds the source again gets channels of its own.
+			if _, err := tx.ExecContext(ctx, `UPDATE livetv_airing_channels SET source_id=?||source_id WHERE source_id=?`, removedAirings+randomID()+":", id); err != nil {
+				return err
+			}
+		}
 	} else {
+		_, lean, err := guideForms(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if lean {
+			for _, q := range []string{`DELETE FROM livetv_airings WHERE channel IN (SELECT id FROM livetv_airing_channels WHERE source_id=?)`, `DELETE FROM livetv_airing_channels WHERE source_id=?`} {
+				if _, err := tx.ExecContext(ctx, q, id); err != nil {
+					return err
+				}
+			}
+		}
 		for _, table := range []string{"livetv_programmes", "livetv_guide_channels", "livetv_login_streams"} {
 			if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE source_id=? OR source_id IN
 				(SELECT storage_id FROM livetv_guide_generations WHERE source_id=?)`, id, id); err != nil {

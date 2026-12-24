@@ -658,20 +658,26 @@ func (s *Service) cachedPrimaryLineup(ctx context.Context, src *Source, cause er
 	for _, c := range cs {
 		guide.Channels[c.GuideID] = c
 	}
-	rows, err = s.o.DB.QueryContext(ctx, `SELECT data FROM livetv_programmes WHERE source_id=`+guideStorageParam()+``, src.ID)
+	form, err := s.guideForm(ctx)
+	if err != nil {
+		return Fetched{}, err
+	}
+	rows, err = s.o.DB.QueryContext(ctx, `SELECT `+form.guide()+`,`+form.data()+` FROM `+form.sourceRows(), src.ID)
 	if err != nil {
 		return Fetched{}, err
 	}
 	for rows.Next() {
 		var b []byte
 		var p Programme
-		if err = rows.Scan(&b); err == nil {
-			err = json.Unmarshal(b, &p)
+		var channel string
+		if err = rows.Scan(&channel, &b); err == nil {
+			err = decodeAiring(b, &p)
 		}
 		if err != nil {
 			rows.Close()
 			return Fetched{}, err
 		}
+		p.ChannelID = channel
 		guide.Programmes = append(guide.Programmes, p)
 	}
 	err = rows.Err()

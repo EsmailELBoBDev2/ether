@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/livetv/livetvtest"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -42,7 +43,7 @@ func TestLiveSearchAcrossGuidesScale(t *testing.T) {
 	stmt.Close()
 	p := Programme{Start: now.Add(-time.Minute), End: now.Add(time.Hour), Item: Item{Title: "Morning Report", EpisodeTitle: "Satellite Launch", Summary: "A telescope explores the stars", Rating: "G"}}
 	b, _ := json.Marshal(p)
-	if _, err = tx.ExecContext(ctx, `INSERT INTO livetv_programmes(source_id,channel_id,start_ms,end_ms,data) VALUES(?,?,?,?,?)`, "provider", "c00042", p.Start.UnixMilli(), p.End.UnixMilli(), b); err != nil {
+	if _, err = livetvtest.InsertAiring(ctx, tx, "provider", "c00042", p.Start.UnixMilli(), p.End.UnixMilli(), b); err != nil {
 		t.Fatal(err)
 	}
 	if err = tx.Commit(); err != nil {
@@ -112,7 +113,7 @@ func TestLiveSearchAcrossGuidesScale(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err = s.o.DB.ExecContext(ctx, `INSERT INTO livetv_programmes(source_id,channel_id,start_ms,end_ms,data) VALUES(?,?,?,?,?)`, "provider", "c00042", airing.Start.UnixMilli(), airing.End.UnixMilli(), raw); err != nil {
+		if _, err = livetvtest.InsertAiring(ctx, s.o.DB, "provider", "c00042", airing.Start.UnixMilli(), airing.End.UnixMilli(), raw); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -210,7 +211,7 @@ func TestLiveSearchAcrossGuidesScale(t *testing.T) {
 	}
 }
 
-func TestLiveProgrammeSearchKeepsActiveGenerationAndCandidateOrder(t *testing.T) {
+func TestLiveProgrammeSearchKeepsSourceAndCandidateOrder(t *testing.T) {
 	ctx := t.Context()
 	now := time.Date(2026, 11, 14, 12, 0, 0, 0, time.UTC)
 	s := testService(t, Options{Now: func() time.Time { return now }})
@@ -219,10 +220,6 @@ func TestLiveProgrammeSearchKeepsActiveGenerationAndCandidateOrder(t *testing.T)
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `INSERT INTO livetv_guide_generations(storage_id,source_id,active)
-		VALUES ('guide-active','guide',1), ('guide-retired','guide',0), ('guide-staged','guide',0)`); err != nil {
-		t.Fatal(err)
-	}
 	// More than 400 channels share the same timestamp and guide ID. Insert
 	// them backwards so the final candidate depends on the channel ID order.
 	for n := 400; n >= 0; n-- {
@@ -238,10 +235,9 @@ func TestLiveProgrammeSearchKeepsActiveGenerationAndCandidateOrder(t *testing.T)
 		}
 	}
 	for i, airing := range []struct{ storage, title string }{
-		{"guide-active", "Bulletin Current"},
-		{"guide-retired", "Bulletin Retired"},
-		{"guide-staged", "Bulletin Staged"},
-		{"guide", "Bulletin Legacy"},
+		{"guide", "Bulletin Current"},
+		{"removed:1:guide", "Bulletin Removed"},
+		{"another", "Bulletin Elsewhere"},
 	} {
 		p := Programme{Start: now.Add(-time.Duration(i+1) * time.Minute), End: now.Add(time.Hour),
 			Item: Item{Title: airing.title, Rating: "G"}}
@@ -249,8 +245,7 @@ func TestLiveProgrammeSearchKeepsActiveGenerationAndCandidateOrder(t *testing.T)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO livetv_programmes(source_id,channel_id,start_ms,end_ms,data) VALUES (?,?,?,?,?)`,
-			airing.storage, "shared", p.Start.UnixMilli(), p.End.UnixMilli(), string(data)); err != nil {
+		if _, err := livetvtest.InsertAiring(ctx, tx, airing.storage, "shared", p.Start.UnixMilli(), p.End.UnixMilli(), string(data)); err != nil {
 			t.Fatal(err)
 		}
 	}

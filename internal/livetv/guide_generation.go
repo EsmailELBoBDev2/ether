@@ -3,6 +3,7 @@ package livetv
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -154,7 +155,7 @@ func (s *Service) retiredGuides(ctx context.Context, source string) (ids []strin
 
 // deleteGuides removes retired partitions, which no import takes up again. Each
 // DELETE uses the source_id index and releases the writer promptly.
-func (s *Service) deleteGuides(ctx context.Context, source string, ids []string) (err error) {
+func (s *Service) deleteGuides(ctx context.Context, source string, ids []string) error {
 	db := s.o.DB
 	if len(ids) == 0 {
 		return nil
@@ -170,21 +171,10 @@ func (s *Service) deleteGuides(ctx context.Context, source string, ids []string)
 			return err
 		}
 	}
-	var deleted int64
-	defer func() {
-		// The current guide's size is the one of its last import.
-		var current sql.NullInt64
-		_ = db.QueryRowContext(context.WithoutCancel(ctx), `SELECT json_extract(data,'$.programmeCount') FROM livetv_sources WHERE id=?`, source).Scan(&current)
-		s.logger().Info("removed old Live TV guides", "source", source, "old_guides", len(ids),
-			"programmes_deleted", deleted, "current_programmes", current.Int64, "complete", err == nil)
-	}()
 	for _, id := range ids {
-		for _, table := range []string{"livetv_programmes", "livetv_guide_channels", "livetv_login_streams"} {
-			n, err := deleteGuideImportBatches(ctx, db, table, "source_id=?", id)
-			if table == "livetv_programmes" {
-				deleted += n
-			}
-			if err != nil {
+		// The airings go with the whole of livetv_programmes, before this.
+		for _, table := range []string{"livetv_guide_channels", "livetv_login_streams"} {
+			if _, err := deleteGuideImportBatches(ctx, db, table, "source_id=?", id); err != nil {
 				return err
 			}
 		}
@@ -287,8 +277,11 @@ func (s *Service) startGuideCleanup() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
+	if lean, err := store.Applied(ctx, s.o.DB, airingsComponent, 1); err != nil || !lean {
+		return // an upgrade is not that far; the next minute asks again
+	}
 	var old bool
-	if err := s.o.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM livetv_guide_generations WHERE active=0)`).Scan(&old); err == nil && !old {
+	if err := s.o.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM livetv_guide_generations WHERE active=0) OR EXISTS(SELECT 1 FROM livetv_airing_channels WHERE source_id GLOB '`+removedAirings+`*')`).Scan(&old); err == nil && !old {
 		return
 	}
 	select {
@@ -330,6 +323,17 @@ func (s *Service) cleanupSQLiteImport(ctx context.Context, src Source, pruneNumb
 // Reclaim work left by a canceled import, process exit, or source deletion.
 // Take the same lease as import to learn which partitions are unpublished.
 func (s *Service) reclaimIdleGuides(ctx context.Context) {
+	if err := s.reclaimRemovedAirings(ctx); err != nil {
+		if ctx.Err() == nil {
+			s.logger().Warn("could not remove the guide of a deleted Live TV source", "error", err)
+		}
+		return
+	}
+	// A partition's marker says which airings of livetv_programmes are not on
+	// show, so it stays until that table is empty.
+	if done, err := store.Applied(ctx, s.o.DB, programmesRetired, 1); err != nil || !done {
+		return
+	}
 	for ctx.Err() == nil {
 		var source string
 		err := s.o.DB.QueryRowContext(ctx, `SELECT g.source_id
@@ -354,6 +358,27 @@ func (s *Service) reclaimIdleGuides(ctx context.Context) {
 				s.logger().Warn("could not clean up Live TV guide rows", "source", source, "error", err)
 			}
 			return
+		}
+	}
+}
+
+// reclaimRemovedAirings removes the airings of deleted sources, a channel's
+// rows at a time and in short turns.
+func (s *Service) reclaimRemovedAirings(ctx context.Context) error {
+	for {
+		var id int64
+		err := s.o.DB.QueryRowContext(ctx, `SELECT id FROM livetv_airing_channels WHERE source_id GLOB '`+removedAirings+`*' LIMIT 1`).Scan(&id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := deleteGuideImportBatches(ctx, s.o.DB, "livetv_airings", "channel=?", id); err != nil {
+			return err
+		}
+		if _, err := s.o.DB.ExecContext(ctx, `DELETE FROM livetv_airing_channels WHERE id=?`, id); err != nil {
+			return err
 		}
 	}
 }

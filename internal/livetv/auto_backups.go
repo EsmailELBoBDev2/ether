@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"math"
 	"slices"
 	"sort"
@@ -339,7 +340,7 @@ func foldProgrammeTitle(raw string) string {
 	return b.String()
 }
 
-func loadAutoBackupSchedules(ctx context.Context, q queryer, keys []guideKey, from, until time.Time) (map[guideKey][]autoProgSlot, error) {
+func loadAutoBackupSchedules(ctx context.Context, q queryer, form guideForm, keys []guideKey, from, until time.Time) (map[guideKey][]autoProgSlot, error) {
 	out := make(map[guideKey][]autoProgSlot, len(keys))
 	if len(keys) == 0 {
 		return out, nil
@@ -361,9 +362,9 @@ func loadAutoBackupSchedules(ctx context.Context, q queryer, keys []guideKey, fr
 		args = append(args, fromMS, untilMS)
 		rows, err := q.QueryContext(ctx,
 			`WITH ch(source_id, channel_id) AS (VALUES `+strings.Join(marks, ",")+`)
-			SELECT ch.source_id, ch.channel_id, p.start_ms, p.data FROM ch CROSS JOIN livetv_programmes p
-			WHERE p.source_id=`+guideStorageFor("ch.source_id")+` AND p.channel_id=ch.channel_id AND end_ms>? AND start_ms<?
-			ORDER BY ch.source_id, ch.channel_id, start_ms`,
+			SELECT ch.source_id, ch.channel_id, p.start_ms, p.data FROM ch CROSS JOIN `+form.rows("ch.source_id", "ch.channel_id")+`
+			AND `+form.endsAfter(fmt.Sprintf("?%d", 2*len(batch)+1))+` AND p.start_ms<?
+			ORDER BY ch.source_id, ch.channel_id, p.start_ms`,
 			args...,
 		)
 		if err != nil {
@@ -1242,7 +1243,11 @@ func (s *Service) planAutoBackups(ctx context.Context, read queryer, all []Chann
 	}
 
 	now := s.o.Now()
-	schedules, err := loadAutoBackupSchedules(ctx, read, keyList, now, now.Add(autoBackupWindow))
+	form, err := s.guideForm(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	schedules, err := loadAutoBackupSchedules(ctx, read, form, keyList, now, now.Add(autoBackupWindow))
 	if err != nil {
 		return nil, nil, err
 	}

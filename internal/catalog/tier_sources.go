@@ -313,7 +313,7 @@ var tierUntouchedTables = []string{
 	// DVR rules, jobs and recordings name channels and guide programmes,
 	// not catalogue titles.
 	"livetv_dvr_",
-	"livetv_programmes", "livetv_guide_", "livetv_group_", "livetv_owner_groups", "livetv_search_", "livetv_numbers", "livetv_sources", "livetv_policies",
+	"livetv_programmes", "livetv_airing", "livetv_guide_", "livetv_group_", "livetv_owner_groups", "livetv_search_", "livetv_numbers", "livetv_sources", "livetv_policies",
 	"livetv_channel_epoch", "livetv_plex_guide_gate", "livetv_source_history", "livetv_login_", "artwork_image_",
 	// Channel asset digests and derived schedule checkpoints do not keep catalogue titles.
 	"livetv_channel_assets", "livetv_strip_checkpoints",

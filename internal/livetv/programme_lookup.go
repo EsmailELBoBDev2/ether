@@ -112,9 +112,13 @@ func (s *Service) matchImportedProgrammes(ctx context.Context, channels map[guid
 	if err != nil {
 		return err
 	}
+	form, err := s.guideForm(ctx)
+	if err != nil {
+		return err
+	}
 	rows, err := s.o.DB.QueryContext(ctx, `WITH ch(source_id, channel_id) AS (`+guideKeySet(s.o.DB)+`)
-		SELECT ch.source_id, ch.channel_id, p.start_ms FROM ch CROSS JOIN livetv_programmes p
-		WHERE p.source_id=`+guideStorageFor("ch.source_id")+` AND p.channel_id=ch.channel_id AND p.end_ms>? AND p.start_ms<?`,
+		SELECT ch.source_id, ch.channel_id, p.start_ms FROM ch CROSS JOIN `+form.rows("ch.source_id", "ch.channel_id")+`
+		AND `+form.endsAfter("?2")+` AND p.start_ms<?3`,
 		string(keySet), from.UnixMilli(), until.UnixMilli())
 	if err != nil {
 		return err
@@ -149,8 +153,8 @@ func (s *Service) matchImportedProgrammes(ctx context.Context, channels map[guid
 	for _, m := range found {
 		var p Programme
 		var raw []byte
-		err := s.o.DB.QueryRowContext(ctx, `SELECT data FROM livetv_programmes
-			WHERE source_id=`+guideStorageParam()+` AND channel_id=? AND start_ms=? AND end_ms>?`,
+		err := s.o.DB.QueryRowContext(ctx, `SELECT `+form.data()+` FROM `+form.rows("?1", "?2")+`
+			AND p.start_ms=?3 AND p.end_ms>?4`,
 			m.key.source, m.key.guide, m.start, from.UnixMilli()).Scan(&raw)
 		if errors.Is(err, sql.ErrNoRows) {
 			continue // The guide refreshed between the identity read and detail read.
@@ -158,7 +162,7 @@ func (s *Service) matchImportedProgrammes(ctx context.Context, channels map[guid
 		if err != nil {
 			return err
 		}
-		if err := json.Unmarshal(raw, &p); err != nil {
+		if err := decodeAiring(raw, &p); err != nil {
 			return err
 		}
 		p.ID, p.ChannelID, p.guideArtworkSource = m.id, m.channel.ID, m.key.source

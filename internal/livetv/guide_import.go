@@ -44,23 +44,30 @@ type programmePlan struct {
 }
 
 type programmeIn struct {
-	end  int64
-	data []byte
-	key  string // catch-up title key
-	seen bool
+	programme *Programme
+	end       int64
+	data      []byte // in the form the plan is for
+	key       string // catch-up title key
+	seen      bool
 }
 
-func planProgrammes(ps []Programme) (programmePlan, error) {
+// planProgrammes keeps ps, whose airings the plan points to.
+func planProgrammes(form guideForm, ps []Programme) (programmePlan, error) {
 	ps = dedupeProgrammes(ps)
 	p := programmePlan{in: make(map[programmeKey]*programmeIn, len(ps)), order: make([]programmeKey, 0, len(ps))}
-	for _, pr := range ps {
-		b, err := json.Marshal(pr)
+	encode := func(p Programme) ([]byte, error) { return json.Marshal(p) }
+	if form.lean {
+		encode = encodeAiring
+	}
+	for i := range ps {
+		pr := ps[i]
+		b, err := encode(pr)
 		if err != nil {
 			return p, err
 		}
 		k := guideProgrammeKey(pr)
 		p.order = append(p.order, k)
-		p.in[k] = &programmeIn{end: pr.End.UnixMilli(), data: b, key: programmeTitleKey(pr.Item.Title)}
+		p.in[k] = &programmeIn{programme: &ps[i], end: pr.End.UnixMilli(), data: b, key: programmeTitleKey(pr.Item.Title)}
 	}
 	return p, nil
 }
@@ -220,34 +227,42 @@ func (s *Service) postgresGuideBatch(ctx context.Context, sourceID string, write
 	return false, tx.Commit()
 }
 
-func writeProgrammes(ctx context.Context, tx *sql.Tx, batch int, sourceID string, plan programmePlan, now time.Time, archiveSince map[string]int64, saved func(int)) (importWrites, error) {
-	return applyProgrammes(ctx, tx, inGuideImportTx(tx), fixedGuideBatch(batch), 0, sourceID, plan, now, archiveSince, nil, saved)
+// guideImport is one import of a source's guide.
+type guideImport struct {
+	source string
+	// storage is the source's partition in livetv_programmes.
+	storage string
+	// form is the form plan is for and the stored guide is read in. What is
+	// written goes into every form there is at the time (guideForms).
+	form         guideForm
+	plan         programmePlan
+	now          time.Time
+	archiveSince map[string]int64
+	first        map[string]bool // the guide channels to write before the others
+	saved        func(int)
 }
 
-// applyProgrammes compares exact stored bytes and retains omitted, ended
-// programmes inside their archive windows. An import reads by primary-key
-// pages, releasing its connection between pages and before all writes. The
-// guide channels in first are written before the others.
-func applyProgrammes(ctx context.Context, read queryer, writeBatch guideImportWriter, batch func() int, pageSize int, sourceID string, plan programmePlan, now time.Time, archiveSince map[string]int64, first map[string]bool, saved func(int)) (importWrites, error) {
+// apply compares exact stored bytes and retains omitted, ended programmes
+// inside their archive windows. An import reads by pages, releasing its
+// connection between them and before all writes.
+func (g guideImport) apply(ctx context.Context, read queryer, writeBatch guideImportWriter, batch func() int, pageSize int) (importWrites, error) {
 	var w importWrites
-	in := plan.in
-	nowMS := now.UnixMilli()
+	in := g.plan.in
+	nowMS := g.now.UnixMilli()
 	var gone []programmeKey
-	var rekey []titleKeyRow
-	var after programmeKey
-	haveAfter := false
+	longest := map[string]int64{}
+	for k, p := range in {
+		longest[k.channel] = max(longest[k.channel], p.end-k.start)
+	}
+	query, args := `SELECT channel_id, start_ms, end_ms, data, title_key FROM livetv_programmes
+		WHERE source_id=? AND (channel_id,start_ms) > (?,?) ORDER BY channel_id,start_ms LIMIT ?`, []any{g.storage}
+	if g.form.lean {
+		query, args = `SELECT k.guide_id, p.start_ms, p.end_ms, p.data, p.title_key FROM livetv_airing_channels k CROSS JOIN livetv_airings p
+			WHERE k.source_id=?1 AND p.channel=k.id AND k.guide_id>=?2 AND (k.guide_id>?2 OR p.start_ms>?3) ORDER BY k.guide_id,p.start_ms LIMIT ?4`, []any{g.source}
+	}
+	after := programmeKey{start: math.MinInt64}
 	for {
-		q := `SELECT channel_id, start_ms, end_ms, data, title_key FROM livetv_programmes WHERE source_id=?`
-		args := []any{sourceID}
-		if pageSize > 0 {
-			if haveAfter {
-				q += ` AND (channel_id,start_ms) > (?,?)`
-				args = append(args, after.channel, after.start)
-			}
-			q += ` ORDER BY channel_id,start_ms LIMIT ?`
-			args = append(args, pageSize)
-		}
-		rows, err := read.QueryContext(ctx, q, args...)
+		rows, err := read.QueryContext(ctx, query, append(args[:1:1], after.channel, after.start, pageSize)...)
 		if err != nil {
 			return w, err
 		}
@@ -255,89 +270,106 @@ func applyProgrammes(ctx context.Context, read queryer, writeBatch guideImportWr
 		for rows.Next() {
 			var k programmeKey
 			var end int64
-			var data []byte
-			var key sql.NullString
+			var data, key []byte
 			if err := rows.Scan(&k.channel, &k.start, &end, &data, &key); err != nil {
 				rows.Close()
 				return w, err
 			}
-			after, haveAfter = k, true
+			after = k
 			count++
 			cur, ok := in[k]
 			switch {
 			case !ok:
-				if since, archived := archiveSince[k.channel]; archived && end <= nowMS && end >= since {
+				if since, archived := g.archiveSince[k.channel]; archived && end <= nowMS && end >= since {
 					w.ProgrammesKept++
-					if !key.Valid {
-						if stored, readable := storedTitleKey(data); readable {
-							rekey = append(rekey, titleKeyRow{source: sourceID, channel: k.channel, start: k.start, key: stored})
-						}
-					}
+					longest[k.channel] = max(longest[k.channel], end-k.start)
 					continue
 				}
 				gone = append(gone, k)
-			case cur.end == end && bytes.Equal(cur.data, data) && key.String == cur.key:
+			case cur.end == end && bytes.Equal(cur.data, data) && bytes.Equal(g.form.storedTitleKey(cur.key), key):
 				cur.seen = true
 				w.ProgrammesKept++
 			}
 		}
-		if err := rows.Close(); err != nil {
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 			return w, err
 		}
-		if err := rows.Err(); err != nil {
-			return w, err
-		}
-		if pageSize == 0 || count < pageSize {
+		if count < pageSize {
 			break
 		}
 		if err := yieldGuideImport(ctx); err != nil {
 			return w, err
 		}
 	}
-	// A kept row written without its key (a restore, or an older node during
-	// an upgrade) is keyed here; an incoming row whose stored key differs is
-	// rewritten below.
-	if err := writeGuideRows(writeBatch, batch, rekey, func(tx *sql.Tx, keys []titleKeyRow) error {
-		return updateTitleKeys(ctx, tx, keys)
-	}, nil); err != nil {
-		return w, err
-	}
-	changes := planGuideChanges(plan, gone, first)
+	changes := planGuideChanges(g.plan, gone, g.first)
 	for {
-		write, remove := changes.turn(batch())
+		write, remove, finished := changes.turn(batch())
 		if len(write)+len(remove) == 0 {
 			return w, nil
 		}
-		if err := writeBatch(len(write)+len(remove), func(tx *sql.Tx) error {
-			if len(remove) > 0 {
-				args := []any{sourceID}
-				for _, k := range remove {
-					args = append(args, k.channel, k.start)
+		airings := make([]airingRow, 0, len(write))
+		for _, k := range write {
+			p := in[k]
+			data := p.data
+			if !g.form.lean {
+				var err error
+				if data, err = encodeAiring(*p.programme); err != nil {
+					return w, err
 				}
-				if _, err := tx.ExecContext(ctx, `DELETE FROM livetv_programmes WHERE source_id=? AND (channel_id,start_ms) IN (`+batchValues("(?,?)", len(remove))+`)`, args...); err != nil {
+			}
+			airings = append(airings, airingRow{k, p.end, data, airingTitleKey(p.key)})
+		}
+		final := make(map[string]int64, len(finished))
+		for _, channel := range finished {
+			final[channel] = longest[channel]
+		}
+		if err := writeBatch(len(write)+len(remove), func(tx *sql.Tx) error {
+			old, lean, err := guideForms(ctx, tx)
+			if err != nil {
+				return err
+			}
+			if lean {
+				if err := writeAirings(ctx, tx, g.source, airings, remove, final, false); err != nil {
 					return err
 				}
 			}
-			if len(write) == 0 {
-				return nil
+			if old {
+				return g.writeOld(ctx, tx, write, remove)
 			}
-			args := make([]any, 0, len(write)*6)
-			for _, k := range write {
-				p := in[k]
-				args = append(args, sourceID, k.channel, k.start, p.end, p.data, p.key)
-			}
-			_, err := tx.ExecContext(ctx, `INSERT INTO livetv_programmes(source_id,channel_id,start_ms,end_ms,data,title_key) VALUES `+batchValues("(?,?,?,?,?,?)", len(write))+`
-			ON CONFLICT(source_id,channel_id,start_ms) DO UPDATE SET end_ms=excluded.end_ms, data=excluded.data, title_key=excluded.title_key`, args...)
-			return err
+			return nil
 		}); err != nil {
 			return w, err
 		}
 		w.ProgrammesWritten += len(write)
 		w.ProgrammesDeleted += len(remove)
-		if saved != nil && len(write) > 0 {
-			saved(w.ProgrammesKept + w.ProgrammesWritten)
+		if g.saved != nil && len(write) > 0 {
+			g.saved(w.ProgrammesKept + w.ProgrammesWritten)
 		}
 	}
+}
+
+// writeOld writes livetv_programmes, for as long as it is read.
+func (g guideImport) writeOld(ctx context.Context, tx *sql.Tx, write, remove []programmeKey) error {
+	if len(remove) > 0 {
+		args := []any{g.storage}
+		for _, k := range remove {
+			args = append(args, k.channel, k.start)
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM livetv_programmes WHERE source_id=? AND (channel_id,start_ms) IN (`+batchValues("(?,?)", len(remove))+`)`, args...); err != nil {
+			return err
+		}
+	}
+	if len(write) == 0 {
+		return nil
+	}
+	args := make([]any, 0, len(write)*6)
+	for _, k := range write {
+		p := g.plan.in[k]
+		args = append(args, g.storage, k.channel, k.start, p.end, p.data, p.key)
+	}
+	_, err := tx.ExecContext(ctx, `INSERT INTO livetv_programmes(source_id,channel_id,start_ms,end_ms,data,title_key) VALUES `+batchValues("(?,?,?,?,?,?)", len(write))+`
+		ON CONFLICT(source_id,channel_id,start_ms) DO UPDATE SET end_ms=excluded.end_ms, data=excluded.data, title_key=excluded.title_key`, args...)
+	return err
 }
 
 // guideChanges is what an import writes and removes, a channel at a time and
@@ -393,8 +425,9 @@ func planGuideChanges(plan programmePlan, gone []programmeKey, first map[string]
 	return changes
 }
 
-// turn takes about size rows for the next turn, none when all are taken.
-func (g *guideChanges) turn(size int) (write, remove []programmeKey) {
+// turn takes about size rows for the next turn, none when all are taken, and
+// names the channels that have none left.
+func (g *guideChanges) turn(size int) (write, remove []programmeKey, finished []string) {
 	for len(g.channels) > 0 && len(write)+len(remove) < size {
 		c := g.channels[0]
 		n := min(size-len(write)-len(remove), len(c.write))
@@ -411,9 +444,10 @@ func (g *guideChanges) turn(size int) (write, remove []programmeKey) {
 		if len(c.write)+len(c.remove) > 0 {
 			break
 		}
+		finished = append(finished, c.channel)
 		g.channels = g.channels[1:]
 	}
-	return write, remove
+	return write, remove, finished
 }
 
 // writeSourceChannels makes the source's stored channel rows equal cs (each

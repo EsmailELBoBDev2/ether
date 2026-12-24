@@ -224,7 +224,8 @@ func (s *Service) readGuideRatings(ctx context.Context, query string, args ...an
 
 func backfillCatchUpRatings(ctx context.Context, tx *sql.Tx, d store.Dialect) error {
 	rating := guideItemRating(d)
-	return collectCatchUpRatings(ctx, tx, "SELECT DISTINCT "+rating+" FROM livetv_programmes p WHERE "+rating+"<>''")
+	// A restored dump brings either form of the guide.
+	return collectCatchUpRatings(ctx, tx, "SELECT "+rating+" FROM livetv_programmes p WHERE "+rating+"<>'' UNION SELECT "+rating+" FROM livetv_airings p WHERE "+rating+"<>''")
 }
 
 // collectCatchUpRatings records the certification labels a query returns.

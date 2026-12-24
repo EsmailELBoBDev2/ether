@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/livetv/livetvtest"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -35,8 +36,8 @@ func waitGuideCleanup(t *testing.T, s *Service) {
 }
 
 const (
-	storedProgrammes = `SELECT COUNT(*) FROM livetv_programmes`
-	oldGuides        = `SELECT COUNT(*) FROM livetv_guide_generations WHERE active=0`
+	storedProgrammes = `SELECT COUNT(*) FROM livetv_airings`
+	oldGuides        = `SELECT COUNT(*) FROM livetv_airing_channels WHERE source_id LIKE 'removed:%'`
 )
 
 // Refresh after refresh of a large guide stores one guide, also after one was
@@ -64,12 +65,12 @@ func TestGuideRefreshesKeepOneGuide(t *testing.T) {
 				start := at.Add(time.Duration(i) * time.Minute)
 				ps = append(ps, Programme{ChannelID: "ch0", Start: start, End: start.Add(time.Minute)})
 			}
-			plan, err := planProgrammes(ps)
+			plan, err := planProgrammes(guideForm{lean: true}, ps)
 			if err != nil {
 				t.Fatal(err)
 			}
 			write, size, page := s.guideWriter(ctx, "big")
-			if _, err := applyProgrammes(ctx, s.o.DB, write, size, page, "big", plan, base, nil, nil, func(int) { cancel() }); err == nil {
+			if _, err := (guideImport{source: "big", form: guideForm{lean: true}, plan: plan, now: base, saved: func(int) { cancel() }}).apply(ctx, s.o.DB, write, size, page); err == nil {
 				t.Fatal("the refresh was not cut off")
 			}
 			cancel()
@@ -120,9 +121,9 @@ func TestGuideRefreshWritesOnlyWhatChanged(t *testing.T) {
 	refresh("TV-G")
 	for _, q := range []string{
 		`CREATE TABLE test_writes(kind TEXT)`,
-		`CREATE TRIGGER test_insert AFTER INSERT ON livetv_programmes BEGIN INSERT INTO test_writes VALUES('insert'); END`,
-		`CREATE TRIGGER test_update AFTER UPDATE ON livetv_programmes BEGIN INSERT INTO test_writes VALUES('update'); END`,
-		`CREATE TRIGGER test_delete AFTER DELETE ON livetv_programmes BEGIN INSERT INTO test_writes VALUES('delete'); END`,
+		`CREATE TRIGGER test_insert AFTER INSERT ON livetv_airings BEGIN INSERT INTO test_writes VALUES('insert'); END`,
+		`CREATE TRIGGER test_update AFTER UPDATE ON livetv_airings BEGIN INSERT INTO test_writes VALUES('update'); END`,
+		`CREATE TRIGGER test_delete AFTER DELETE ON livetv_airings BEGIN INSERT INTO test_writes VALUES('delete'); END`,
 	} {
 		if _, err := s.o.DB.ExecContext(t.Context(), q); err != nil {
 			t.Fatal(err)
@@ -132,7 +133,7 @@ func TestGuideRefreshWritesOnlyWhatChanged(t *testing.T) {
 	if n, all := count(`SELECT COUNT(*) FROM test_writes WHERE kind='update'`), count(`SELECT COUNT(*) FROM test_writes`); n != changed || all != changed {
 		t.Fatalf("a refresh with %d changes updated %d programmes with %d writes", changed, n, all)
 	}
-	if n := count(`SELECT COUNT(*) FROM livetv_active_programmes WHERE source_id='big'`); n != channels*each {
+	if n := count(`SELECT COUNT(*) FROM livetv_active_airings WHERE source_id='big'`); n != channels*each {
 		t.Fatalf("%d programmes shown, want %d", n, channels*each)
 	}
 }
@@ -157,8 +158,8 @@ func TestMovedTimesNeverStandBesideTheOldOnes(t *testing.T) {
 	}
 	const (
 		epoch   = `SELECT generation FROM viewer_policy_generation WHERE id=1`
-		doubled = `SELECT COUNT(*) FROM livetv_programmes a JOIN livetv_programmes b
-			ON b.source_id=a.source_id AND b.channel_id=a.channel_id AND b.start_ms>a.start_ms AND b.start_ms<a.end_ms`
+		doubled = `SELECT COUNT(*) FROM livetv_airings a JOIN livetv_airings b
+			ON b.channel=a.channel AND b.start_ms>a.start_ms AND b.start_ms<a.end_ms`
 	)
 	refresh(0)
 	before := count(epoch)
@@ -178,7 +179,7 @@ func TestMovedTimesNeverStandBesideTheOldOnes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan, err := planProgrammes(g.Programmes)
+	plan, err := planProgrammes(guideForm{lean: true}, g.Programmes)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,7 +202,7 @@ func TestMovedTimesNeverStandBesideTheOldOnes(t *testing.T) {
 			t.Fatalf("after turn %d, %d airings overlap the next one", turns, n)
 		}
 		var channel string
-		if err := s.o.DB.QueryRowContext(t.Context(), `SELECT channel_id FROM livetv_programmes
+		if err := s.o.DB.QueryRowContext(t.Context(), `SELECT channel_id FROM livetv_active_airings
 			WHERE start_ms=? ORDER BY channel_id LIMIT 1`, base.Add(10*time.Minute).UnixMilli()).Scan(&channel); err != nil {
 			return err
 		}
@@ -209,7 +210,8 @@ func TestMovedTimesNeverStandBesideTheOldOnes(t *testing.T) {
 		return nil
 	}
 	first := g.Programmes[len(g.Programmes)-1].ChannelID
-	got, err := applyProgrammes(t.Context(), s.o.DB, write, fixedGuideBatch(40), 100, "big", plan, base, nil, map[string]bool{first: true}, nil)
+	got, err := guideImport{source: "big", form: guideForm{lean: true}, plan: plan, now: base, first: map[string]bool{first: true}}.
+		apply(t.Context(), s.o.DB, write, fixedGuideBatch(40), 100)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -246,10 +248,10 @@ func TestKilledRefreshIsSignalledByTheNext(t *testing.T) {
 	killed := errors.New("killed")
 	for stop, cut := 1, true; cut; stop++ {
 		// Every row differs from what the provider sends.
-		if _, err := s.o.DB.ExecContext(t.Context(), `UPDATE livetv_programmes SET data=data||' '`); err != nil {
+		if _, err := s.o.DB.ExecContext(t.Context(), `UPDATE livetv_airings SET data=data||' '`); err != nil {
 			t.Fatal(err)
 		}
-		plan, err := planProgrammes(g.Programmes)
+		plan, err := planProgrammes(guideForm{lean: true}, g.Programmes)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -268,7 +270,7 @@ func TestKilledRefreshIsSignalledByTheNext(t *testing.T) {
 			}
 			return tx.Commit()
 		}, "big")
-		_, err = applyProgrammes(t.Context(), s.o.DB, write, fixedGuideBatch(30), 100, "big", plan, base, nil, nil, nil)
+		_, err = guideImport{source: "big", form: guideForm{lean: true}, plan: plan, now: base}.apply(t.Context(), s.o.DB, write, fixedGuideBatch(30), 100)
 		if cut = err != nil; cut && !errors.Is(err, killed) {
 			t.Fatal(err)
 		}
@@ -295,109 +297,15 @@ func TestKilledRefreshIsSignalledByTheNext(t *testing.T) {
 	}
 }
 
-// A server that already stores old guides beside the current one, as the betas
-// of 0.4.2 left them, goes on with the current one and removes the others. A
-// refresh does not wait for that, and neither does a source whose only guide is
-// being removed.
-func TestRefreshBesideOldGuides(t *testing.T) {
-	now := time.Now().UTC().Truncate(time.Hour)
-	s, count := guideCleanupFixture(t, nil)
-	if store.DialectOf(s.o.DB) != store.SQLite {
-		t.Skip("PostgreSQL stores no old guides")
-	}
-	const channels, each = 3, 60
-	refresh := func(minutes int) {
-		t.Helper()
-		m3u, xml := bigGuide(now.Add(time.Duration(minutes)*time.Minute), channels, each, func(int, int) string { return "TV-G" })
-		if _, err := s.ImportSource(t.Context(), Source{ID: "big", Name: "big", Playlist: m3u, Guide: xml}); err != nil {
-			t.Fatal(err)
-		}
-		if n := count(`SELECT COUNT(*) FROM livetv_active_programmes WHERE source_id='big'`); n != channels*each {
-			t.Fatalf("%d programmes shown, want %d", n, channels*each)
-		}
-	}
-	exec := func(queries ...string) {
-		t.Helper()
-		for _, q := range queries {
-			if _, err := s.o.DB.ExecContext(t.Context(), q); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	refresh(0)
-	exec(`INSERT INTO livetv_guide_generations(storage_id,source_id,active) VALUES('current','big',1),('big','big',0)`,
-		`INSERT INTO livetv_programmes(source_id,channel_id,start_ms,end_ms,data,title_key)
-			SELECT 'current',channel_id,start_ms,end_ms,data,title_key FROM livetv_programmes WHERE source_id='big'`)
-	refresh(1)
-	if n := count(`SELECT COUNT(*) FROM livetv_programmes WHERE source_id='current'`); n != channels*each {
-		t.Fatalf("%d programmes in the guide of before, want %d", n, channels*each)
-	}
-	waitGuideCleanup(t, s)
-	exec(`UPDATE livetv_guide_generations SET active=0`,
-		`INSERT INTO livetv_guide_generations(storage_id,source_id) VALUES('big','big')`)
-	refresh(2)
-	waitGuideCleanup(t, s)
-	refresh(3)
-	if n := count(storedProgrammes); n != channels*each {
-		t.Fatalf("%d programmes stored, want %d", n, channels*each)
-	}
-}
-
-// A server that already stores several old guides removes them all by itself.
-func TestSeveralOldGuidesAreRemoved(t *testing.T) {
-	now := time.Now().UTC().Truncate(time.Hour)
-	s, count := guideCleanupFixture(t, nil)
-	if store.DialectOf(s.o.DB) != store.SQLite {
-		t.Skip("PostgreSQL stores no old guides")
-	}
-	const channels, each = 3, 60
-	m3u, xml := bigGuide(now, channels, each, func(int, int) string { return "TV-G" })
-	if _, err := s.ImportSource(t.Context(), Source{ID: "big", Name: "big", Playlist: m3u, Guide: xml}); err != nil {
-		t.Fatal(err)
-	}
-	waitGuideCleanup(t, s)
-
-	release, err := s.acquireRefresh(t.Context(), "big") // holds the background pass
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, old := range []string{"old-1", "old-2", "old-3"} {
-		for _, q := range []string{
-			`INSERT INTO livetv_guide_generations(storage_id,source_id,active) VALUES('` + old + `','big',0)`,
-			`INSERT INTO livetv_programmes(source_id,channel_id,start_ms,end_ms,data)
-				SELECT '` + old + `',channel_id,start_ms,end_ms,data FROM livetv_programmes WHERE source_id='big'`,
-		} {
-			if _, err := s.o.DB.ExecContext(t.Context(), q); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	if n := count(storedProgrammes); n != 4*channels*each {
-		t.Fatalf("%d programmes stored", n)
-	}
-	release()
-	s.startGuideCleanup()
-	waitGuideCleanup(t, s)
-	if n, old := count(storedProgrammes), count(oldGuides); n != channels*each || old != 0 {
-		t.Fatalf("%d programmes and %d old guides left, want %d and none", n, old, channels*each)
-	}
-	if n := count(`SELECT COUNT(*) FROM livetv_active_programmes WHERE source_id='big'`); n != channels*each {
-		t.Fatalf("the guide shows %d programmes, want %d", n, channels*each)
-	}
-}
-
-// A guide whose removal a restart cut off goes after the next start, also when
-// no channel is left.
-func TestOldGuideIsRemovedAfterRestart(t *testing.T) {
+// The guide of a deleted source, whose removal a restart cut off, goes after
+// the next start, also when no channel is left.
+func TestRemovedGuideGoesAfterRestart(t *testing.T) {
 	db := store.OpenTest(t)
 	if store.DialectOf(db) != store.SQLite {
-		t.Skip("PostgreSQL stores no old guides")
+		t.Skip("PostgreSQL removes a source with its guide")
 	}
-	for _, q := range []string{
-		`INSERT INTO livetv_guide_generations(storage_id,source_id,active) VALUES('old','gone',0)`,
-		`INSERT INTO livetv_programmes(source_id,channel_id,start_ms,end_ms,data) VALUES('old','ch',1,2,'{}')`,
-	} {
-		if _, err := db.ExecContext(t.Context(), q); err != nil {
+	for at := range int64(3 * guideImportBatch) {
+		if _, err := livetvtest.InsertAiring(t.Context(), db, removedAirings+"1:gone", "ch", at, at+1, "{}"); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -454,7 +362,7 @@ func TestGuideImportGoesOnWhileTheLogIsHeld(t *testing.T) {
 	}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.QueryRowContext(ctx, storedProgrammes).Scan(&n); err != nil || n != len(rows) {
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM livetv_programmes`).Scan(&n); err != nil || n != len(rows) {
 		t.Fatalf("%d of %d programmes stored, %v", n, len(rows), err)
 	}
 }

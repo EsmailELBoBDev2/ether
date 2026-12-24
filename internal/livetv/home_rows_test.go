@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/livetv/livetvtest"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -53,9 +54,7 @@ func TestLiveHomeRankingBatchesGuideAndTitles(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := db.ExecContext(ctx, `INSERT INTO livetv_programmes
-				(source_id,channel_id,start_ms,end_ms,data) VALUES(?,?,?,?,?)`,
-				guideSource(c), c.GuideID, start.UnixMilli(), end.UnixMilli(), string(raw)); err != nil {
+			if _, err := livetvtest.InsertAiring(ctx, db, guideSource(c), c.GuideID, start.UnixMilli(), end.UnixMilli(), string(raw)); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -73,7 +72,7 @@ func TestLiveHomeRankingBatchesGuideAndTitles(t *testing.T) {
 		}
 		var guideReads int64
 		for _, stmt := range stats.Statements() {
-			if strings.Contains(stmt.SQL, "FROM ch") && strings.Contains(stmt.SQL, "livetv_programmes") {
+			if strings.Contains(stmt.SQL, "FROM ch") && strings.Contains(stmt.SQL, "livetv_airings") {
 				guideReads += stmt.Count
 			}
 		}

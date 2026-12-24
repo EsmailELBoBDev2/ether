@@ -175,11 +175,11 @@ func (b *appAvailabilityBatch) loadGuide(ctx context.Context, s *Service) {
 			// Later checks must read afresh if a slot starts or finishes
 			// while this page is being checked.
 			var current, next Programme
-			if row.current != nil && json.Unmarshal(row.current, &current) == nil {
+			if row.current != nil && decodeAiring(row.current, &current) == nil {
 				b.stopAt(current.Start)
 				b.stopAt(current.End)
 			}
-			if row.next != nil && json.Unmarshal(row.next, &next) == nil {
+			if row.next != nil && decodeAiring(row.next, &next) == nil {
 				b.stopAt(next.Start)
 			}
 		}

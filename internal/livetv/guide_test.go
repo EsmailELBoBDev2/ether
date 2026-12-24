@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/livetv/livetvtest"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -993,9 +994,10 @@ func TestGuideChannelsMatchesUnicodeCaseInsensitively(t *testing.T) {
 	if err != nil || len(got) != 1 || got[0].GuideID != "КАНАЛ.fr" {
 		t.Fatalf("GuideChannels(ελλαδα) = %+v, %v, want the updated alias on КАНАЛ.fr", got, err)
 	}
-	if _, err := db.ExecContext(ctx, `INSERT INTO livetv_programmes(source_id,channel_id,start_ms,end_ms,data)
-		VALUES ('legacy', 'ÉTÉ.legacy', 0, 1, '{}'), ('legacy', 'ÉTÉ.legacy', 1, 2, '{}')`); err != nil {
-		t.Fatal(err)
+	for at := range int64(2) {
+		if _, err := livetvtest.InsertAiring(ctx, db, "legacy", "ÉTÉ.legacy", at, at+1, "{}"); err != nil {
+			t.Fatal(err)
+		}
 	}
 	got, err = svc.GuideChannels(ctx, "été.legacy", "legacy", 10)
 	if err != nil || len(got) != 1 || got[0].GuideID != "ÉTÉ.legacy" {

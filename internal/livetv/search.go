@@ -485,10 +485,12 @@ func (h liveTVHost) searchLiveTV(ctx context.Context, viewer *core.Viewer, query
 	// programme scans the whole channel table (25 s for "office" on a large
 	// lineup).
 	cq := `SELECT id FROM livetv_search_channels WHERE livetv_search_channels MATCH ? ORDER BY rank LIMIT 400`
-	pq := `SELECT c.id,p.data FROM livetv_search_programmes f CROSS JOIN livetv_programmes p
-		ON p.source_id=f.source AND p.channel_id=f.channel AND p.start_ms=f.start
-		LEFT JOIN livetv_guide_generations g ON g.storage_id=p.source_id
-		JOIN livetv_channels c ON coalesce(nullif(json_extract(c.data,'$.guideSourceId'),''),json_extract(c.data,'$.sourceId'))=+COALESCE(g.source_id,p.source_id) AND json_extract(c.data,'$.guideId')=+p.channel_id WHERE livetv_search_programmes MATCH ? AND p.source_id=` + guideStorageFor("COALESCE(g.source_id,p.source_id)") + ` AND p.end_ms>? AND p.start_ms<? ORDER BY p.start_ms,c.id,p.source_id,p.channel_id LIMIT 400`
+	form, err := h.s.guideForm(ctx)
+	if err != nil {
+		return out, err
+	}
+	found, ties := form.searched(false)
+	pq := `SELECT c.id,` + form.data() + ` FROM ` + found + ` AND p.end_ms>? AND p.start_ms<? ORDER BY p.start_ms,c.id,` + ties + ` LIMIT 400`
 	if pg {
 		cq = `SELECT id FROM livetv_channels WHERE to_tsvector('simple', livetv_channel_search_text(data::jsonb->>'name', data::jsonb->>'number', data::jsonb->>'guideId')) @@ to_tsquery('simple',?) ORDER BY id LIMIT 400`
 		// Resolve the active storage once per channel. Read the earliest matches
@@ -522,6 +524,29 @@ func (h liveTVHost) searchLiveTV(ctx context.Context, viewer *core.Viewer, query
 		SELECT id,data FROM first_start_times
 		ORDER BY start_ms,id,source_id,channel_id
 		LIMIT 400`
+		if form.lean {
+			pq = `WITH channel_guides AS MATERIALIZED (
+			SELECT c.id, k.id AS channel, k.source_id, k.guide_id
+			FROM livetv_channels c
+			JOIN livetv_airing_channels k ON k.source_id=COALESCE(NULLIF(c.data::jsonb->>'guideSourceId',''),c.data::jsonb->>'sourceId')
+				AND k.guide_id=c.data::jsonb->>'guideId'
+		), first_start_times AS (
+			SELECT c.id,` + form.data() + ` AS data,p.start_ms,c.source_id,c.guide_id
+			FROM livetv_airings p
+			JOIN LATERAL (
+				SELECT c.id,c.source_id,c.guide_id FROM channel_guides c
+				WHERE c.channel=p.channel
+				OFFSET 0
+			) c ON TRUE
+			WHERE to_tsvector('simple', ` + pgProgrammeSearchText + `) @@ to_tsquery('simple',?)
+			AND p.end_ms>? AND p.start_ms<?
+			ORDER BY p.start_ms
+			FETCH FIRST 400 ROWS WITH TIES
+		)
+		SELECT id,data FROM first_start_times
+		ORDER BY start_ms,id,source_id,guide_id
+		LIMIT 400`
+		}
 	}
 	channelCandIDs := []string{}
 	seenCand := map[string]bool{}
@@ -592,7 +617,7 @@ func (h liveTVHost) searchLiveTV(ctx context.Context, viewer *core.Viewer, query
 				break
 			}
 			var p Programme
-			if err = json.Unmarshal(raw, &p); err != nil {
+			if err = decodeAiring(raw, &p); err != nil {
 				break
 			}
 			p.ChannelID = id
@@ -888,7 +913,15 @@ func (s *Service) buildSearchIndex(ctx context.Context, backfill bool) error {
 		return err
 	}
 	if backfill && store.DialectOf(s.o.DB) != store.Postgres {
-		for _, work := range []importedSearchBackfill{channelSearchBackfill, programmeSearchBackfill} {
+		form, err := s.guideForm(ctx)
+		if err != nil {
+			return err
+		}
+		works := []importedSearchBackfill{channelSearchBackfill, programmeSearchBackfill}
+		if form.lean {
+			works = works[:1] // every airing is indexed as it is stored
+		}
+		for _, work := range works {
 			if err := s.backfillImportedSearch(ctx, work); err != nil {
 				return err
 			}

@@ -186,6 +186,13 @@ func (h liveTVHost) CatchUpItem(ctx context.Context, u *frontend.Viewer, id stri
 		}
 		return catchUpLibraryItem(newest, kind), nil
 	}
+	form, err := s.guideForm(ctx)
+	if err != nil {
+		return frontend.CatchUpItem{}, err
+	}
+	if form.lean { // every airing has its key
+		return frontend.CatchUpItem{}, core.ErrNotFound
+	}
 	var unkeyed bool
 	if err := s.o.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM livetv_programmes WHERE title_key IS NULL)`).Scan(&unkeyed); err != nil {
 		return frontend.CatchUpItem{}, err
@@ -466,10 +473,13 @@ func (s *Service) visitCatchUpWindow(ctx context.Context, u *core.User, policy P
 	// Include the programme ID in the seek, including ties shared by
 	// channels pointing at the same guide feed.
 	identity := `(a.id || '-' || CAST(p.start_ms AS TEXT))` + collation
+	form, err := s.guideForm(ctx)
+	if err != nil {
+		return false, err
+	}
 	query := `WITH archive(id, source, guide, earliest) AS (` + set + `)
-		SELECT a.id, p.start_ms, ` + identity + `, p.data
-		FROM archive a JOIN livetv_programmes p
-		ON p.source_id=` + guideStorageFor("a.source") + ` AND p.channel_id=a.guide AND p.start_ms>=a.earliest
+		SELECT a.id, p.start_ms, ` + identity + `, ` + form.data() + `
+		FROM archive a JOIN ` + form.join("a.source", "a.guide") + ` AND p.start_ms>=a.earliest
 		WHERE p.start_ms<? AND ` + catchUpGuidePredicate(store.DialectOf(s.o.DB)) + `
 		AND p.start_ms<=? AND (p.start_ms<? OR ` + identity + `>?)
 		ORDER BY p.start_ms DESC, ` + identity + ` ASC LIMIT ?`
@@ -525,7 +535,7 @@ func (s *Service) visitCatchUpWindow(ctx context.Context, u *core.User, policy P
 // search, when set).
 func catchUpRow(ch Channel, raw []byte, now time.Time, search string) (Programme, bool, error) {
 	var p Programme
-	if err := json.Unmarshal(raw, &p); err != nil {
+	if err := decodeAiring(raw, &p); err != nil {
 		return p, false, err
 	}
 	eligible, _ := frontend.ArchiveFlags(ch.ArchiveDays(), p.Start, p.End, now)

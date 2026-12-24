@@ -33,14 +33,23 @@ CREATE INDEX livetv_programmes_guide_end ON livetv_programmes(source_id, channel
 // guideChannelsCTE lists every source's guide channels. Sources imported
 // before guide channels were persisted fall back to the distinct programme
 // channel ids (named by id) until their next refresh stores the real list.
-const guideChannelsCTE = `WITH gc(source_id, guide_id, name, logo, names) AS (
+func guideChannelsCTE(form guideForm) string {
+	return `WITH gc(source_id, guide_id, name, logo, names) AS (
 	SELECT source_id, guide_id, name, logo, names FROM livetv_active_guide_channels
 	UNION ALL
-	SELECT DISTINCT p.source_id, p.channel_id, p.channel_id, '', '[]'` + guideProgrammeChannels + `)
+	SELECT DISTINCT p.source_id, p.channel_id, p.channel_id, '', '[]'` + guideProgrammeChannels(form) + `)
 `
+}
 
-const guideProgrammeChannels = ` FROM livetv_active_programmes p
+func guideProgrammeChannels(form guideForm) string {
+	from := form.view()
+	if form.lean {
+		from = `(SELECT k.source_id, k.guide_id AS channel_id FROM livetv_airing_channels k
+			WHERE k.source_id NOT LIKE 'removed:%' AND EXISTS (SELECT 1 FROM livetv_airings a WHERE a.channel=k.id))`
+	}
+	return ` FROM ` + from + ` p
 	WHERE NOT EXISTS (SELECT 1 FROM livetv_active_guide_channels x WHERE x.source_id=p.source_id)`
+}
 
 const (
 	defaultRefreshInterval = 6 * time.Hour
@@ -333,6 +342,10 @@ func (s *Service) fillSourceStats(ctx context.Context, srcs []Source) error {
 	fallbackGuides := map[string]int{}
 	progs := map[string]progStats{}
 	progEnds := map[guideKey]int64{}
+	form, err := s.guideForm(ctx)
+	if err != nil {
+		return err
+	}
 	scan := func(q string, fn func(*sql.Rows) error) error {
 		rows, err := s.o.DB.QueryContext(ctx, q)
 		if err != nil {
@@ -355,7 +368,7 @@ func (s *Service) fillSourceStats(ctx context.Context, srcs []Source) error {
 	}); err != nil {
 		return err
 	}
-	if err := scan(`SELECT source_id, channel_id, COUNT(*), MIN(start_ms), MAX(end_ms) FROM livetv_active_programmes GROUP BY source_id, channel_id`, func(r *sql.Rows) error {
+	if err := scan(`SELECT source_id, channel_id, COUNT(*), MIN(start_ms), MAX(end_ms) FROM `+form.view()+` GROUP BY source_id, channel_id`, func(r *sql.Rows) error {
 		var id, chID string
 		var cnt int
 		var from, till int64
@@ -443,11 +456,15 @@ func (s *Service) GuideChannels(ctx context.Context, q, source string, limit int
 	if len(words) > maxGuideSearchWords {
 		words = words[:maxGuideSearchWords]
 	}
-	cte := guideChannelsCTE
+	form, err := s.guideForm(ctx)
+	if err != nil {
+		return nil, err
+	}
+	cte := guideChannelsCTE(form)
 	sortName := `lower(g.name)`
 	exact := store.FoldEqExpr(d, "g.guide_id", q, "?3") + ` OR ` + store.FoldEqExpr(d, "g.name", q, "?3")
 	if d == store.Postgres {
-		cte = postgresGuideSearchCTE
+		cte = postgresGuideSearchCTE(form)
 		sortName = `g.search_name`
 		exact = `g.search_id=?3 OR g.search_name=?3`
 	}
@@ -463,8 +480,8 @@ func (s *Service) GuideChannels(ctx context.Context, q, source string, limit int
 	}
 	rows, err := s.o.DB.QueryContext(ctx, cte+` SELECT source_id, guide_id, name, logo, ahead, until_ms FROM (
 		SELECT g.source_id, g.guide_id, g.name, g.logo,
-			(SELECT COUNT(*) FROM livetv_programmes p WHERE p.source_id=`+guideStorageFor("g.source_id")+` AND p.channel_id=g.guide_id AND p.end_ms>?1) AS ahead,
-			(SELECT MAX(end_ms) FROM livetv_programmes p WHERE p.source_id=`+guideStorageFor("g.source_id")+` AND p.channel_id=g.guide_id) AS until_ms,
+			(SELECT COUNT(*) FROM `+form.rows("g.source_id", "g.guide_id")+` AND `+form.endsAfter("?1")+`) AS ahead,
+			`+form.lastEnd("g.source_id", "g.guide_id")+` AS until_ms,
 			CASE WHEN `+exact+` THEN 1 ELSE 0 END AS exact,
 			`+sortName+` AS sort_name
 		FROM gc g
@@ -499,7 +516,11 @@ type guideStat struct {
 
 // guideStats summarizes every stored guide channel with programmes after from.
 func (s *Service) guideStats(ctx context.Context, from, until time.Time) (map[guideKey]guideStat, error) {
-	rows, err := s.o.DB.QueryContext(ctx, `SELECT source_id, channel_id, SUM(CASE WHEN start_ms<? THEN 1 ELSE 0 END), MAX(end_ms) FROM livetv_active_programmes WHERE end_ms>? GROUP BY source_id, channel_id`, until.UnixMilli(), from.UnixMilli())
+	form, err := s.guideForm(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.o.DB.QueryContext(ctx, `SELECT source_id, channel_id, SUM(CASE WHEN start_ms<? THEN 1 ELSE 0 END), MAX(end_ms) FROM `+form.view()+` WHERE end_ms>? GROUP BY source_id, channel_id`, until.UnixMilli(), from.UnixMilli())
 	if err != nil {
 		return nil, err
 	}
@@ -794,7 +815,11 @@ func (s *Service) MatchGuides(ctx context.Context, req GuideMatchRequest) (Guide
 	if err != nil {
 		return res, err
 	}
-	rows, err := s.o.DB.QueryContext(ctx, guideChannelsCTE+`SELECT source_id, guide_id, name, names FROM gc`)
+	form, err := s.guideForm(ctx)
+	if err != nil {
+		return res, err
+	}
+	rows, err := s.o.DB.QueryContext(ctx, guideChannelsCTE(form)+`SELECT source_id, guide_id, name, names FROM gc`)
 	if err != nil {
 		return res, err
 	}
@@ -1290,9 +1315,13 @@ func (s *Service) lastProgrammeEnds(ctx context.Context, keys map[guideKey]bool)
 	if store.DialectOf(s.o.DB) == store.Postgres {
 		set = `SELECT value->>0 AS source, value->>1 AS guide FROM json_array_elements(CAST(? AS json))`
 	}
-	rows, err := s.o.DB.QueryContext(ctx, `SELECT k.source, k.guide,
-		(SELECT MAX(p.end_ms) FROM livetv_programmes p WHERE p.source_id=`+guideStorageFor("k.source")+` AND p.channel_id=k.guide)
-		FROM (`+set+`) k`, string(arg))
+	form, err := s.guideForm(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.o.DB.QueryContext(ctx, `SELECT c.source, c.guide,
+		`+form.lastEnd("c.source", "c.guide")+`
+		FROM (`+set+`) c`, string(arg))
 	if err != nil {
 		return nil, err
 	}

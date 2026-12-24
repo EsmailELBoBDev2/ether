@@ -118,3 +118,62 @@ func TestDownloadKeepsItsSourceUntilItEnds(t *testing.T) {
 		})
 	}
 }
+
+// The source of a download stops on the way, once or for good. The second try
+// opens it anew, and there is no third.
+func TestDownloadOpensItsSourceAnew(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		fails int
+		err   error
+		tries int
+	}{
+		{"once", 1, &core.DownloadSourceError{EndedAt: time.Minute, Err: errors.New("cut")}, 2},
+		{"for good", 9, &core.DownloadSourceError{Err: errors.New("cut")}, 2},
+		{"another fault", 9, core.ErrDownloadBudget, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, []*fakeRelease{mkv("film", 100_000, 90*time.Minute)}, []string{"film"})
+			remuxer := &failingRemuxer{h: h, fails: tc.fails, err: tc.err}
+			path, _, err := sessions.DownloadJob{Playback: h.m, Remuxer: remuxer}.Run(t.Context(), frontend.DownloadRequest{
+				Viewer: owner, Item: movieKey, Caps: defaultCaps("phone"), Run: 1,
+				NoRelease: func(error) bool { return false },
+				Prepared:  func(*core.PlaySession) (core.DecideOptions, error) { return core.DecideOptions{}, nil },
+			})
+			if (tc.fails < tc.tries) != (err == nil && path == "done") || err != nil && !errors.Is(err, tc.err) {
+				t.Errorf("%q, %v", path, err)
+			}
+			if len(remuxer.inputs) != tc.tries || tc.tries == 2 && remuxer.inputs[0].InputURL == remuxer.inputs[1].InputURL {
+				t.Errorf("tries: %+v", remuxer.inputs)
+			}
+			var source *core.DownloadSourceError
+			if errors.As(tc.err, &source) && remuxer.inputs[1].EndedAt != source.EndedAt {
+				t.Errorf("the second try was not told where the first ended")
+			}
+		})
+	}
+}
+
+type failingRemuxer struct {
+	core.DownloadRemuxer
+	h      *harness
+	fails  int
+	err    error
+	inputs []core.DownloadRemuxRequest
+}
+
+func (r *failingRemuxer) RemuxDownload(ctx context.Context, req core.DownloadRemuxRequest, _ func(float64)) (string, int64, error) {
+	r.inputs = append(r.inputs, req)
+	resp, err := http.Get(req.InputURL) // the address works in every try
+	if err != nil {
+		return "", 0, err
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", 0, errors.New(resp.Status)
+	}
+	if len(r.inputs) <= r.fails {
+		return "", 0, r.err
+	}
+	return "done", 1, nil
+}

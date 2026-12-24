@@ -2,6 +2,7 @@ package sessions
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"time"
 
@@ -17,7 +18,18 @@ type DownloadJob struct {
 	Remuxer  core.DownloadRemuxer
 }
 
+// Run makes the file. When the source stops on the way it is opened anew once,
+// since the address it had may be gone with it.
 func (j DownloadJob) Run(ctx context.Context, q DownloadRequest) (string, int64, error) {
+	path, size, err := j.run(ctx, q, 0)
+	var source *core.DownloadSourceError
+	if errors.As(err, &source) && ctx.Err() == nil {
+		return j.run(ctx, q, source.EndedAt)
+	}
+	return path, size, err
+}
+
+func (j DownloadJob) run(ctx context.Context, q DownloadRequest, endedAt time.Duration) (string, int64, error) {
 	caps := q.Caps
 	caps.Download = true
 	// Separate jobs must not share a source with live playback or another run.
@@ -49,7 +61,7 @@ func (j DownloadJob) Run(ctx context.Context, q DownloadRequest) (string, int64,
 	}
 	return j.Remuxer.RemuxDownload(ctx, core.DownloadRemuxRequest{
 		InputURL: j.Playback.InputURL(ps.ID), Info: ps.Info, AudioStream: opts.AudioStream,
-		ViewerID: viewer, Caps: caps, Options: opts,
+		ViewerID: viewer, Caps: caps, Options: opts, EndedAt: endedAt,
 	}, q.Progress)
 }
 

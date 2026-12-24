@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -417,7 +418,8 @@ func TestLiveRowsArePendingOnceTheirProgrammeIsOver(t *testing.T) {
 	for _, changed := range []bool{false, true} {
 		for _, later := range []time.Duration{0, time.Hour} {
 			now := time.Date(2026, 2, 19, 12, 0, 0, 0, time.UTC)
-			s := testService(t, Options{Now: func() time.Time { return now }})
+			var passed atomic.Int64
+			s := testService(t, Options{Now: func() time.Time { return now.Add(time.Duration(passed.Load())) }})
 			ctx := core.WithLiveApp(t.Context(), "plex")
 			c, err := s.SaveChannel(ctx, Channel{ID: "news", Name: "News", Group: "News", Number: "1", Kind: "iptv", Enabled: true, GuideID: "news-guide", GuideSourceID: "guide", StreamURL: "https://example.invalid/news"})
 			if err != nil {
@@ -441,7 +443,7 @@ func TestLiveRowsArePendingOnceTheirProgrammeIsOver(t *testing.T) {
 			check := func(when string, want int, wantPending bool) {
 				t.Helper()
 				pending := false
-				rows, err := s.HomeLiveRows(core.WithHomeWorkPending(ctx, func() { pending = true }), u, now, now.Add(time.Hour), homeChannelLimit, core.LiveHomeForYou)
+				rows, err := s.HomeLiveRows(core.WithHomeWorkPending(ctx, func() { pending = true }), u, s.o.Now(), s.o.Now().Add(time.Hour), homeChannelLimit, core.LiveHomeForYou)
 				if got := len(rows[core.LiveHomeForYou].Channels); err != nil || got != want || pending != wantPending {
 					t.Errorf("title changed %t, %s later, %s: %d channels, pending %t, %v", changed, later, when, got, pending, err)
 				}
@@ -450,7 +452,7 @@ func TestLiveRowsArePendingOnceTheirProgrammeIsOver(t *testing.T) {
 			check("at first", 1, false)
 			unblock := make(chan struct{})
 			s.appAvailability.enqueue(func() { <-unblock })
-			now = now.Add(later)
+			passed.Store(int64(later))
 			s.ExpireAppAvailability()
 			if changed {
 				if _, err := s.o.DB.ExecContext(ctx, `UPDATE viewer_policy_epoch SET generation=generation+1 WHERE id=1`); err != nil {

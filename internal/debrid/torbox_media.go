@@ -358,7 +358,7 @@ func (t torBoxMediaTransport) RoundTrip(req *http.Request) (*http.Response, erro
 	h.signal()
 	b.mu.Unlock()
 	if b.log != nil {
-		b.log.Warn("TorBox download host refused a read", "host", host, "until", until.UTC(), "named", named,
+		b.log.Warn("TorBox download host refused a read", "region", torBoxCDNRegion(host), "pause", until.Sub(now).Round(time.Second), "named", named,
 			"reader", core.SourceReadOrigin(req.Context()).Component, "requests_last_minute", readers)
 	}
 	resp.Body.Close()

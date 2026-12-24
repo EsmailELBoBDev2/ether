@@ -182,12 +182,12 @@ func TestTorBoxRefusalNamesReaders(t *testing.T) {
 	r.media.mu.Unlock()
 	read("loudness", 7)
 	line := logged.String()
-	for _, want := range []string{"refused a read", "reader=loudness", `requests_last_minute="loudness 3, playback.version_header 1"`, "named=false"} {
+	for _, want := range []string{"refused a read", "reader=loudness", `requests_last_minute="loudness 3, playback.version_header 1"`, "named=false", "region=unknown", "pause=1h7m0s"} {
 		if !strings.Contains(line, want) {
 			t.Errorf("no %s in %s", want, line)
 		}
 	}
-	if u, _ := url.Parse(p.URL); strings.Contains(line, u.Path) {
-		t.Errorf("the log has the link: %s", line)
+	if u, _ := url.Parse(p.URL); strings.Contains(line, u.Path) || strings.Contains(line, u.Hostname()) {
+		t.Errorf("the log has the link or the server: %s", line)
 	}
 }

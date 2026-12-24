@@ -54,6 +54,16 @@ func torBoxCDNHost(host string) bool {
 	return n >= 1 && labels[n] == "tb-cdn" && !slices.Contains(labels, "")
 }
 
+// torBoxCDNRegion is the region a CDN host name states ("SOCE"), or "unknown".
+// It is the last word before tb-cdn that has only letters: nexus-001.soce.tb-cdn.io.
+func torBoxCDNRegion(host string) string {
+	labels := strings.Split(strings.ToUpper(strings.TrimSuffix(host, ".")), ".")
+	if region := labels[max(0, len(labels)-3)]; torBoxCDNHost(host) && region != "NEXUS" && strings.Trim(region, "ABCDEFGHIJKLMNOPQRSTUVWXYZ") == "" {
+		return region
+	}
+	return "unknown"
+}
+
 // limitLocked is addr's effective cap and, while it is reduced, when the
 // reduction ends.
 func (c *connCap) limitLocked(addr string) (int, time.Time) {

@@ -263,3 +263,20 @@ func TestTorBoxCDNConnectionCap(t *testing.T) {
 		}
 	}
 }
+
+func TestTorBoxCDNRegion(t *testing.T) {
+	for host, want := range map[string]string{
+		"nexus-001.soce.tb-cdn.io":  "SOCE",
+		"NEXUS-001.wnam.TB-CDN.st.": "WNAM",
+		"nexus.erth.tb-cdn.earth":   "ERTH",
+		"nexus-001.tb-cdn.io":       "unknown",
+		"nexus.tb-cdn.io":           "unknown",
+		"nexus.soce.example.com":    "unknown",
+		"203.0.113.1":               "unknown",
+		"":                          "unknown",
+	} {
+		if got := torBoxCDNRegion(host); got != want {
+			t.Errorf("%s: %s, want %s", host, got, want)
+		}
+	}
+}

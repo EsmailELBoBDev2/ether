@@ -108,6 +108,8 @@ type Options struct {
 	Discover       DiscoverProvider
 	Config         func() config.Extras
 	Logger         *slog.Logger
+	// LogComponent names this service in the log; empty means "extras".
+	LogComponent   string
 	Now            func() time.Time
 	CacheTTL       time.Duration // list cache; default 7d
 	EmptyCacheTTL  time.Duration // verified-empty list cache; default 24h (capped at CacheTTL)
@@ -244,7 +246,7 @@ func New(o Options) *Service {
 		db:     o.DB, themeCtx: themeCtx, themeCancel: themeCancel, downloadTrailers: downloadTrailers,
 		themeFFmpeg: o.ThemeFFmpeg, themeCurrentShow: o.ThemeShow, trailerTools: o.TrailerTools, themeWait: themeFirstOpenWait, cacheDir: o.CacheDir, cacheHTTP: o.CacheHTTP,
 		videos: o.Videos, discover: o.Discover, cfgFn: o.Config,
-		log: o.Logger.With("component", "extras"), now: o.Now,
+		log: o.Logger.With("component", logComponent(o.LogComponent)), now: o.Now,
 		ttl: o.CacheTTL, emptyTTL: emptyTTL, coldWait: coldWait,
 		runner: o.Runner, look: o.LookPath,
 		downloader: dl,
@@ -963,4 +965,11 @@ func sortExtras(es []Extra, iso string) {
 		}
 		return a.identity < b.identity
 	})
+}
+
+func logComponent(name string) string {
+	if name == "" {
+		return "extras"
+	}
+	return name
 }

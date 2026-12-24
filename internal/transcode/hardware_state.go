@@ -229,6 +229,7 @@ type hwDetectWorker struct {
 	attempt          context.CancelFunc
 	epoch            uint64
 	doneEpoch        uint64
+	repeatEpoch      uint64 // detects once more what changed during the run before
 	forceDecodeEpoch uint64
 	faultEpoch       uint64
 	recoveryEpoch    uint64
@@ -454,8 +455,16 @@ func (m *Manager) runHWDetect(w *hwDetectWorker) {
 			if confirmed != keys {
 				m.mu.Lock()
 				if !m.closed && epoch == w.epoch && faultEpoch == w.faultEpoch {
-					m.log.Warn("graphics detection discarded: the device, driver or tools changed while it ran")
 					m.invalidateHardwareFactsLocked()
+					// The first use of a card can create its device files or
+					// load its driver. What is there now stays, so a second
+					// run counts. A third would only chase the changes.
+					if epoch != w.repeatEpoch && m.scheduleHWDetectLocked(false) {
+						w.repeatEpoch = w.epoch
+						m.log.Info("graphics changed while they were detected; detecting once more")
+					} else {
+						m.log.Warn("graphics detection discarded: the device, driver or tools changed while it ran")
+					}
 				}
 				m.mu.Unlock()
 				keys = hardwareInputKeys{}

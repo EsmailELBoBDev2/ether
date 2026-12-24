@@ -2,6 +2,7 @@ package transcode
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
@@ -524,5 +525,32 @@ func TestHardwareCacheSharedWorkerRelaysMeasurements(t *testing.T) {
 	relaySharedObservations(from, to)
 	if !to.vaapiSpeed.observed[key] || from.vaapiSpeed.observed[key] || to.vaapiSpeed.runs[key] != nil {
 		t.Fatal("the private worker did not pass the format to the parent's quiet scheduler")
+	}
+}
+
+// Using a card for the first time can create its device files. The detection
+// that did so runs once more and counts; graphics that keep changing end it.
+func TestHardwareDetectionRunsAgainAfterItsOwnChange(t *testing.T) {
+	for name, tc := range map[string]struct {
+		identity func(commands int) string
+		want     string
+		counts   bool
+	}{
+		"changes once":       {func(n int) string { return fmt.Sprint("in use: ", n > 0) }, AccelVideoToolbox, true},
+		"changes every time": {func(n int) string { return fmt.Sprint("commands: ", n) }, AccelNone, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fr := newFakeRunner()
+			dir := t.TempDir()
+			m := newDeferredManagerIn(t, fr, dir, WithHardwareCapabilityCache(CapabilityCachePath(dir, "hardware.json")),
+				func(o *options) {
+					o.hardwareIdentity = func() ([]string, error) { return []string{tc.identity(fr.commands())}, nil }
+				})
+			m.StartHardwareDetection()
+			awaitHardwareDetection(t, m)
+			if hw := m.HWAccel().Name; hw != tc.want || (m.HardwareCapabilityKey() != "") != tc.counts {
+				t.Fatalf("detection ended with %s, counted %v", hw, m.HardwareCapabilityKey() != "")
+			}
+		})
 	}
 }

@@ -295,11 +295,11 @@ func (s *Service) lookAtFiles(ctx context.Context, titles []core.RatingKey) (map
 }
 
 func (s *Service) lengthChannels(ctx context.Context) ([]Channel, error) {
-	all, err := s.allChannels(ctx)
+	own, err := s.virtualChannels(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return slices.DeleteFunc(all, func(c Channel) bool { return c.Kind != "virtual" || !c.Enabled || c.Personal != nil || c.fixedTimes() }), nil
+	return slices.DeleteFunc(own, func(c Channel) bool { return !c.Enabled || c.Personal != nil || c.fixedTimes() }), nil
 }
 
 // giveLengths brings what is known about the titles of each channel into its

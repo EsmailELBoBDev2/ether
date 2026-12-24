@@ -52,6 +52,7 @@ type selfServiceRuntime struct {
 	once  sync.Once
 	docs  *selfservice.Store
 	adult adultLibraryCache
+	seed  sync.Once
 }
 
 // adultLibraryCache remembers which libraries come from an adult plugin.
@@ -101,7 +102,44 @@ func (a *App) adultLibraries(ctx context.Context) map[core.LibraryID]bool {
 	c.mu.Lock()
 	c.ids, c.at = next, time.Now()
 	c.mu.Unlock()
+	if len(next) > 0 {
+		a.selfService.seed.Do(func() {
+			libs := make([]int64, 0, len(next))
+			for id := range next {
+				libs = append(libs, int64(id))
+			}
+			go func() {
+				if err := a.selfServiceStore().SeedAdultLibraries(context.WithoutCancel(ctx), libs, a.adultLibraryWatchers); err != nil {
+					a.log.Warn("keeping adult libraries for current viewers failed", "error", err)
+				}
+			}()
+		})
+	}
 	return next
+}
+
+// adultLibraryWatchers lists the viewers with at least one play of an item
+// in a plugin library (state_watch rows keyed PluginKeyOffset + seq).
+func (a *App) adultLibraryWatchers(ctx context.Context, library int64) ([]int64, error) {
+	rows, err := a.db.QueryContext(ctx, `SELECT DISTINCT w.user_id FROM state_watch w
+		JOIN plugin_items i ON i.seq = w.rating_key - ?
+		WHERE w.rating_key > ? AND w.rating_key < ? AND (w.view_count > 0 OR w.last_viewed_at > 0) AND i.library_id = ?`,
+		core.PluginKeyOffset, core.PluginKeyOffset, core.PluginKeyOffset+core.PluginKeyMaxSeq, library)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var viewers []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		if id > 0 {
+			viewers = append(viewers, id)
+		}
+	}
+	return viewers, rows.Err()
 }
 
 // selfServiceLibraryLayout is experience.ServiceDeps.ViewerLibraryLayout:

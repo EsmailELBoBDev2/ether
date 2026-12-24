@@ -32,12 +32,14 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
-// Table is the one table this package owns.
+// Table is the per-viewer table this package owns. selfservice_meta only
+// records one-time steps.
 const Table = "selfservice_viewers"
 
 func init() {
 	store.Register("selfservice", 1, `CREATE TABLE selfservice_viewers(viewer_id INTEGER PRIMARY KEY, document TEXT NOT NULL, revision INTEGER NOT NULL);`)
 	store.RegisterViewerTable("selfservice", Table, "viewer_id", store.ViewerMergeMove)
+	store.Register("selfservice", 2, `CREATE TABLE selfservice_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);`)
 }
 
 // Setting keys. Each names one group of settings on /ether/me and one
@@ -318,4 +320,48 @@ func (s *Store) Put(ctx context.Context, viewerID int64, doc Document) error {
 	}
 	s.remember(viewerID, doc)
 	return nil
+}
+
+// adultSeededKey marks SeedAdultLibraries as done.
+const adultSeededKey = "adult-libraries-seeded"
+
+// SeedAdultLibraries runs once per server, the first time adult libraries
+// are known: a viewer who already watched something in an adult library
+// keeps it turned on, so the update that hides adult libraries by default
+// doesn't take them away from people using them. Everyone else, and every
+// later viewer, starts with them off. watchers lists the viewers with plays
+// in one library.
+func (s *Store) SeedAdultLibraries(ctx context.Context, adult []int64, watchers func(context.Context, int64) ([]int64, error)) error {
+	if s == nil || len(adult) == 0 {
+		return nil
+	}
+	var done int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM selfservice_meta WHERE key=?`, adultSeededKey).Scan(&done); err != nil {
+		return err
+	}
+	if done > 0 {
+		return nil
+	}
+	turnOn := map[int64][]int64{}
+	for _, lib := range CleanIDs(adult) {
+		viewers, err := watchers(ctx, lib)
+		if err != nil {
+			return err
+		}
+		for _, viewer := range viewers {
+			turnOn[viewer] = append(turnOn[viewer], lib)
+		}
+	}
+	for viewer, libs := range turnOn {
+		doc, _, err := s.Get(ctx, viewer)
+		if err != nil {
+			return err
+		}
+		doc.AdultLibraries = append(doc.AdultLibraries, libs...)
+		if err := s.Put(ctx, viewer, doc); err != nil {
+			return err
+		}
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO selfservice_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO NOTHING`, adultSeededKey, s.now().UTC().Format(time.RFC3339))
+	return err
 }

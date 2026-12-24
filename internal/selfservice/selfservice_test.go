@@ -122,3 +122,34 @@ func TestStoreRoundTripAndRevision(t *testing.T) {
 		t.Fatalf("revision = %d, %v", revision, err)
 	}
 }
+
+func TestSeedAdultLibrariesKeepsThemForCurrentWatchersOnce(t *testing.T) {
+	ctx := context.Background()
+	s := New(store.OpenTest(t))
+	calls := 0
+	watchers := func(_ context.Context, lib int64) ([]int64, error) {
+		calls++
+		if lib == 9 {
+			return []int64{4, 5}, nil
+		}
+		return nil, nil
+	}
+	if err := s.SeedAdultLibraries(ctx, []int64{9, 10}, watchers); err != nil {
+		t.Fatal(err)
+	}
+	for _, viewer := range []int64{4, 5} {
+		doc, stored, err := s.Get(ctx, viewer)
+		if err != nil || !stored || doc.HiddenLibrary(9, true) || !doc.HiddenLibrary(10, true) {
+			t.Fatalf("viewer %d: %+v stored=%v err=%v", viewer, doc, stored, err)
+		}
+		if doc.Locks != nil {
+			t.Fatalf("seeding must keep the upgrade lock default, got %v", doc.Locks)
+		}
+	}
+	if _, stored, _ := s.Get(ctx, 6); stored {
+		t.Fatal("a viewer who never watched adult titles got a document")
+	}
+	if err := s.SeedAdultLibraries(ctx, []int64{9, 10}, watchers); err != nil || calls != 2 {
+		t.Fatalf("second run: calls=%d err=%v", calls, err)
+	}
+}

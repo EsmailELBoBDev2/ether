@@ -281,9 +281,7 @@ func (s *Server) allowedCollections(ctx context.Context, u *frontend.User, colle
 		return true
 	}
 	vis := s.visibilityCtx(ctx)
-	labels, _ := s.policy().(interface {
-		CollectionsExcludedByShareLabels(context.Context, *frontend.User, frontend.MediaType, []int64) (map[int64]bool, error)
-	})
+	labels, _ := s.policy().(frontend.CollectionShareLabels)
 	for key, name := range collections {
 		c, err := s.collectionRaw(ctx, u, key)
 		if err != nil || c == nil || c.Title != name || !vis.CollectionAllowed(u, c) {

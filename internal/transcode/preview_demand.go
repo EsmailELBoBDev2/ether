@@ -149,7 +149,6 @@ func (t *Thumbnails) generateRequested(ctx context.Context, src core.TrickplaySo
 		return
 	}
 	toneMapped := keepsHDR(src.Info.Video())
-	t.loadStoredPreview(src)
 	t.restorePreview(src.ReleaseID, toneMapped)
 	if src.Request.EarlyFrame && src.LocalLifetime == nil {
 		t.generateSeekSheet(ctx, src, toneMapped)
@@ -921,9 +920,10 @@ func (t *Thumbnails) readStoredPreview(src core.TrickplaySource) (string, *BIF) 
 // lacks are extracted.
 func (t *Thumbnails) loadStoredPreview(src core.TrickplaySource) {
 	t.mu.Lock()
-	loaded := t.entries[src.ReleaseID].storedLoaded
+	entry := t.entries[src.ReleaseID]
+	done := entry == nil || entry.storedLoaded
 	t.mu.Unlock()
-	if loaded {
+	if done {
 		return
 	}
 	_, bif := t.readStoredPreview(src)

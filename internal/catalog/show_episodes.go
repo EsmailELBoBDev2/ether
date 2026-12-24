@@ -154,7 +154,30 @@ func (c *Catalog) readShowTallies(ctx context.Context, reader *sql.DB, second in
 			e.until = min(e.until, until.Int64)
 		}
 	}
-	return rows.Err()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	rows.Close()
+	// Without a row of its own a show has no date, though its episodes have.
+	own, err := store.QueryRead(ctx, reader, `SELECT key FROM catalog_titles WHERE key IN (`+jsonIntegerRows(c.db)+`)`, ratingKeyJSON(shows))
+	if err != nil {
+		return err
+	}
+	defer own.Close()
+	stored := make(map[core.RatingKey]bool, len(shows))
+	for own.Next() {
+		var key core.RatingKey
+		if err := own.Scan(&key); err != nil {
+			return err
+		}
+		stored[key] = true
+	}
+	for _, show := range shows {
+		if !stored[show] {
+			facts[show].latest = 0
+		}
+	}
+	return own.Err()
 }
 
 // playedEpisodes counts how many aired episodes of each show userID has played,

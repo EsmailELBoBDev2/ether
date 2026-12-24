@@ -43,7 +43,7 @@ func TestSharedShowEpisodesFollowEveryChange(t *testing.T) {
 		show := shows[r.IntN(len(shows))]
 		season, episode := r.IntN(3), 1+r.IntN(5)
 		seasonKey, episodeKey := core.SeasonKey(show.TMDB(), season), core.EpisodeKey(show.TMDB(), season, episode)
-		switch n := r.IntN(12); n {
+		switch n := r.IntN(18); n {
 		case 0, 1, 2:
 			exec(`INSERT INTO catalog_titles(key,type,show_key,season,episode,title,adult,released_ts) VALUES(?,'episode',?,?,?,'E',?,?)
 				ON CONFLICT(key) DO UPDATE SET released_ts=excluded.released_ts`, int64(episodeKey), int64(show), season, episode, r.IntN(8)/7, date())
@@ -70,6 +70,26 @@ func TestSharedShowEpisodesFollowEveryChange(t *testing.T) {
 		case 9:
 			exec(`UPDATE catalog_titles SET show_key=? WHERE key=?`, int64(shows[r.IntN(len(shows))]), int64(episodeKey))
 			return "moved to another show"
+		case 11, 12:
+			// Made by hand, or stored for another order: keys of their own.
+			manual := []string{"", "episode"}[r.IntN(2)]
+			exec(`INSERT INTO catalog_titles(key,type,show_key,season,episode,title,released_ts,manual_type) VALUES(?,'episode',?,?,?,'E',?,?)
+				ON CONFLICT(key) DO UPDATE SET released_ts=excluded.released_ts,manual_type=excluded.manual_type`, int64(5000000000000000)+show.TMDB()*1000+int64(season*10+episode), int64(show), season, episode, date(), manual)
+			return "an episode with a key of its own"
+		case 13:
+			manual := []string{"", "season"}[r.IntN(2)]
+			exec(`INSERT INTO catalog_titles(key,type,show_key,season,title,child_count,released_ts,manual_type) VALUES(?,'season',?,?,'S',?,?,?)
+				ON CONFLICT(key) DO UPDATE SET released_ts=excluded.released_ts,manual_type=excluded.manual_type`, int64(3900000000000000)+show.TMDB()*100+int64(season), int64(show), season, r.IntN(6), date(), manual)
+			return "a season made by hand"
+		case 14:
+			exec(`UPDATE catalog_titles SET manual_type=? WHERE key=?`, []string{"", "episode"}[r.IntN(2)], int64(episodeKey))
+			return "an episode taken over by hand"
+		case 15:
+			exec(`DELETE FROM catalog_titles WHERE key=?`, int64(show))
+			return "the show's own row gone"
+		case 16:
+			exec(`INSERT INTO catalog_titles(key,type,tmdb_id,title,browsable,released_ts) VALUES(?,'show',?,'Show',1,?) ON CONFLICT(key) DO UPDATE SET released_ts=excluded.released_ts`, int64(show), show.TMDB(), date())
+			return "the show's own row"
 		case 10:
 			now = now.Add(time.Duration(r.IntN(30)-10) * time.Hour)
 			return "time"
@@ -78,7 +98,7 @@ func TestSharedShowEpisodesFollowEveryChange(t *testing.T) {
 			return "played"
 		}
 	}
-	for step := range 600 {
+	for step := range 900 {
 		what := fmt.Sprintf("step %d, %s", step, write())
 		shared, err := c.loadAiredCounts(ctx, now, shows)
 		if err != nil {

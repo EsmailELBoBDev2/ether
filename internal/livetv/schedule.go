@@ -107,19 +107,26 @@ func (seg segment) leavesOut(gained time.Duration, start, finish, end time.Time)
 // the titles from a little before a moment on, with the length they have at that
 // start, until each says that it was the last.
 func walkLoop(lengths *titleLengths, ordered []Item, cursor time.Time, next int, from time.Time, each func(item Item, start time.Time, index int) (end time.Time, more bool)) {
-	for {
+	for stuck := false; ; {
 		// While no length changes, whole cycles are skipped in one step.
 		change := lengths.nextChange(cursor)
-		if limit := minTime(from, change); limit.After(cursor.Add(6 * time.Hour)) {
+		if limit := minTime(from, change); !stuck && limit.After(cursor.Add(6*time.Hour)) {
 			var cycle time.Duration
 			for _, item := range ordered {
 				item = lengths.at(item, cursor)
 				cycle += time.Duration(item.DurationMS)*time.Millisecond + lengths.fill(item.Key, cursor)
 			}
-			cursor = cursor.Add(limit.Sub(cursor) / cycle * cycle)
+			if cycle > 0 {
+				cursor = cursor.Add(limit.Sub(cursor) / cycle * cycle)
+			}
 		}
+		began := cursor
 		for range ordered {
-			end, more := each(lengths.at(ordered[next], cursor), cursor, next)
+			item := lengths.at(ordered[next], cursor)
+			if stuck { // all that is left of the list was left out
+				item = ordered[next]
+			}
+			end, more := each(item, cursor, next)
 			if !more {
 				return
 			}
@@ -128,6 +135,7 @@ func walkLoop(lengths *titleLengths, ordered []Item, cursor time.Time, next int,
 				break
 			}
 		}
+		stuck = cursor.Equal(began)
 	}
 }
 

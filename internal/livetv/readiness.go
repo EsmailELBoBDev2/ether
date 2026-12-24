@@ -239,7 +239,10 @@ func (s *Service) readinessSchedule(c Channel, from, until time.Time) []Programm
 }
 func (s *Service) replaceUnready(c Channel, ps []Programme) {
 	if givesWay(c) {
-		return // the next one follows a title that can't be shown, and none takes its place
+		if err := s.leaveOut(s.serviceContext(), c, ps); err != nil && s.serviceContext().Err() == nil {
+			s.o.Logger.Debug("a channel's plan could not leave titles out", "channel", c.ID, "error", err)
+		}
+		return
 	}
 	for _, p := range ps {
 		if p.Item.Key == 0 {

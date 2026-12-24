@@ -325,6 +325,9 @@ func (s *Service) giveLengths(ctx context.Context, channels []Channel, known map
 				continue // one copy said something, and no other has yet
 			}
 			knows = true
+			if lengths.out(key) {
+				continue // see leaveOut
+			}
 			counts := time.Duration(lengths.at(item, last).DurationMS) * time.Millisecond
 			fill, dressedUp := dressed.titleFill(item, fact.length)
 			loaded = loaded && dressedUp

@@ -401,7 +401,11 @@ func (s *Service) movePersonal(ctx context.Context, c Channel, airing Programme,
 	ps := slices.Clone(old.programmes)
 	end := ps[at].Start.Add(length)
 	ps[at].End, ps[at].Item.DurationMS = end, length.Milliseconds()
-	for i := at + 1; i < len(ps); i++ {
+	if at++; length == 0 { // it is left out
+		at--
+		ps = slices.Delete(ps, at, at+1)
+	}
+	for i := at; i < len(ps); i++ {
 		runs := ps[i].End.Sub(ps[i].Start)
 		ps[i].Start, ps[i].End, ps[i].ID = end, end.Add(runs), fmt.Sprintf("%s-%d", c.ID, end.UnixMilli())
 		end = ps[i].End

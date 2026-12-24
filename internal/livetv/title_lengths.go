@@ -36,7 +36,7 @@ type loopPlace struct {
 
 type titleLength struct {
 	from   int64 // Unix milliseconds
-	length int64 // milliseconds
+	length int64 // milliseconds, 0 while the title is left out
 	fill   int64 // milliseconds of commercials behind it, see titleFill
 }
 
@@ -70,6 +70,15 @@ func (l *titleLengths) at(item Item, start time.Time) Item {
 		item.DurationMS = length.length
 	}
 	return item
+}
+
+// out reports a title that is left out of the plan, from the last change on.
+func (l *titleLengths) out(key core.RatingKey) bool {
+	if l == nil || len(l.of[key]) == 0 {
+		return false
+	}
+	lengths := l.of[key]
+	return lengths[len(lengths)-1].length == 0
 }
 
 // fill is the time for commercials behind a title that starts at that moment.

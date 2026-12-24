@@ -151,7 +151,7 @@ func readChannelLengths(ctx context.Context, db lengthsReader, id string) (map[s
 		count = count*1099511628211 ^ key ^ from ^ length<<20 // what the rows say, in order
 		if key == 0 {
 			places = append(places, loopPlace{from, int(length), note})
-		} else if length >= shortestTitle.Milliseconds() {
+		} else if length == 0 || length >= shortestTitle.Milliseconds() {
 			fill, _ := strconv.ParseInt(note, 10, 64)
 			count = count*1099511628211 ^ fill
 			lengths[core.RatingKey(key)] = append(lengths[core.RatingKey(key)], titleLength{from, length, fill})
@@ -225,10 +225,12 @@ func (s *Service) storeLengths(ctx context.Context, id string, at time.Time, len
 	}
 	titles := c.titles()
 	for key, length := range lengths {
-		length = max(length, shortestTitle)
+		if length != 0 {
+			length = max(length, shortestTitle)
+		}
 		title, ok := titles[key]
 		fill := c.lengths.fill(key, at)
-		if once {
+		if once || length == 0 {
 			fill = 0 // the next one follows
 		} else if f, known := dressed.titleFill(title, length); known {
 			fill = f

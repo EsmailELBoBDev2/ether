@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -286,4 +287,108 @@ func TestCommercialsFillWhatTheLengthsLeave(t *testing.T) {
 			t.Fatalf("commercials %t: %v of them", look != nil, commercials)
 		}
 	}
+}
+
+// Ten of forty films have no copy, and Ether knows it. Over a day none of them
+// comes on, no other film stands in their place, there is no hole, and nothing
+// that has begun moves. A film that gets a copy comes back. When most have none,
+// something else is wrong, and the plan stays.
+func TestTitlesWithoutACopyAreLeftOut(t *testing.T) {
+	now := time.Date(2026, 12, 24, 17, 10, 0, 0, time.UTC)
+	clock := &testClock{now: now}
+	var missing knownCopies
+	const films = 40
+	for i := range films {
+		if i%4 == 1 {
+			missing.Store(core.MovieKey(int64(i+1)), true)
+		}
+	}
+	s := testService(t, Options{Now: clock.Now, Availability: &missing})
+	c := filmChannel("films", films, 50*time.Minute)
+	if _, err := s.SaveChannel(t.Context(), c); err != nil {
+		t.Fatal(err)
+	}
+	guide := func() {
+		t.Helper()
+		if err := s.RefreshGuide(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.buildVirtualGuide(t.Context(), false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	round := func() { // what the readiness loop does while somebody watches
+		t.Helper()
+		guide()
+		ps := s.readinessSchedule(c, clock.Now(), clock.Now().Add(3*time.Hour))
+		for _, p := range ps {
+			s.checkReady(t.Context(), p.Item.Key)
+		}
+		if err := s.leaveOut(t.Context(), c, ps); err != nil {
+			t.Fatal(err)
+		}
+		guide()
+	}
+	on := func() Programme {
+		t.Helper()
+		ps := s.virtualProgrammes(c, clock.Now(), clock.Now().Add(time.Second), "guide")
+		if len(ps) != 1 {
+			t.Fatalf("%d programmes at %v", len(ps), clock.Now())
+		}
+		return ps[0]
+	}
+	day := func() (aired []Programme) {
+		t.Helper()
+		for end := clock.Now().Add(26 * time.Hour); clock.Now().Before(end); clock.Set(clock.Now().Add(10 * time.Minute)) {
+			before := on()
+			round()
+			if after := on(); after.ID != before.ID || after.Item.Key != before.Item.Key || !after.End.Equal(before.End) {
+				t.Fatalf("%s was on and is %s", before.Item.Title, after.Item.Title)
+			}
+			if len(aired) == 0 || aired[len(aired)-1].ID != before.ID {
+				if n := len(aired); n > 0 && !aired[n-1].End.Equal(before.Start) {
+					t.Fatalf("a hole of %v before %s", before.Start.Sub(aired[n-1].End), before.Item.Title)
+				}
+				aired = append(aired, before)
+			}
+		}
+		return aired
+	}
+	guide()
+	seen := map[core.RatingKey]int{}
+	for i, p := range day() {
+		if _, gone := missing.Load(p.Item.Key); gone && i > 0 {
+			t.Errorf("%s has no copy and is on at %v", p.Item.Title, p.Start)
+		}
+		if seen[p.Item.Key]++; seen[p.Item.Key] > 1 && i < films-10 {
+			t.Errorf("%s is on twice", p.Item.Title)
+		}
+	}
+	// One gets a copy.
+	found := core.MovieKey(6)
+	missing.Delete(found)
+	if !slices.ContainsFunc(append(day(), day()...), func(p Programme) bool { return p.Item.Key == found }) {
+		t.Error("a film that has a copy again stays away")
+	}
+	// The provider answers for nothing any more.
+	for i := range films {
+		missing.Store(core.MovieKey(int64(i+1)), true)
+	}
+	day()
+	left := 0
+	for _, item := range c.Items {
+		if !s.knownChannelLengths(c.ID).out(item.Key) {
+			left++
+		}
+	}
+	if left < films/2 {
+		t.Errorf("only %d films are left", left)
+	}
+}
+
+type knownCopies struct{ sync.Map }
+
+func (k *knownCopies) Available(_ context.Context, key core.RatingKey) (known, ready bool) {
+	_, gone := k.Load(key)
+	return true, !gone
 }

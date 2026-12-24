@@ -28,16 +28,20 @@ const (
 	// homeBehindBuilds is how many builds may go on that nobody waits for. They
 	// use a place that people leave free, and give it back between two rows.
 	homeBehindBuilds = 1
-	// homeCutAfter is when a build that is not done answers with the rows it
-	// has, or earlier, once half the time its client has left is over. Then it
-	// builds the whole screen. Time spent waiting for a place does not count.
-	homeCutAfter = 8 * time.Second
+	// homeCutAfter is how long a request waits for the whole screen. The apps ask
+	// for Home when it is opened: rows that are missing then stay away until it is
+	// opened again, but a whole answer that comes late still gets on the page. After
+	// that a build that is not done answers with the rows it has, and goes on with
+	// the whole screen.
+	homeCutAfter = 13 * time.Second
+	// homeCutBefore is the time left then for the answer itself.
+	homeCutBefore = 2 * time.Second
 	// homeBuildCeiling ends a build that can no longer be of use. The time it
 	// lets others go first does not count, up to homeMaxStale.
 	homeBuildCeiling = 5 * time.Minute
-	// homePatience is how long a request waits for the whole of a screen that is on
-	// its way when there are only its first rows to show.
-	homePatience = 2500 * time.Millisecond
+	// homeLongBuild is the time after which a build is not made again for a change
+	// that came meanwhile.
+	homeLongBuild = 2500 * time.Millisecond
 	// homeCheckPatience is how long the check of a stored screen may take before a
 	// new one is begun beside it.
 	homeCheckPatience = 250 * time.Millisecond
@@ -178,6 +182,7 @@ type homeResult struct {
 	b          homeBuild
 	err        error // the screen could not be built or encoded
 	versionErr error
+	unread     bool // some of its rows could not be read
 	revoked    bool // the viewer's rights changed while it was built
 	revokedBy  []string
 	// submitRatings runs once, after the first response.
@@ -199,9 +204,14 @@ func (s *Server) serveHomeBuild(w http.ResponseWriter, r *http.Request, shape ho
 	// The build takes an admission of its own.
 	frontend.ReleaseCatalogueViewer(ctx)
 	last, checked := shape.last, shape.checked
-	var ask, patience <-chan time.Time
+	var ask, patience, due <-chan time.Time
+	if end, ok := ctx.Deadline(); ok {
+		timer := time.NewTimer(homeWholeWithin(time.Until(end)))
+		defer timer.Stop()
+		due = timer.C
+	}
 	if last != nil && checked == nil {
-		if use, no := last.use(ctx, hard, s.now()); no == "" {
+		if use, no := s.homeUse(ctx, last, hard); no == "" {
 			// It is asked for in time, but not if a new one is quicker.
 			begin, end := time.NewTimer(use.wait-homeCheckPatience), time.NewTimer(use.wait)
 			defer begin.Stop()
@@ -229,7 +239,7 @@ func (s *Server) serveHomeBuild(w http.ResponseWriter, r *http.Request, shape ho
 			s.writeErr(w, r, err)
 			return true
 		}
-		if _, no := last.use(ctx, hard, s.now()); no != "" {
+		if _, no := s.homeUse(ctx, last, hard); no != "" {
 			last, checked, ask, patience = nil, nil, nil, nil
 			return false
 		}
@@ -246,33 +256,31 @@ func (s *Server) serveHomeBuild(w http.ResponseWriter, r *http.Request, shape ho
 		return serve(<-checked)
 	}
 	var work, outdated *homeWork // the first rows of outdated are not for this request
+	var short *homeWork          // done, but some of its rows were not ready
+	over, pause := due == nil, homeRowsPause
 	for {
 		work = s.homeWork(r, shape, rev, hard)
 		if work == nil {
 			writeHTTPError(w, http.StatusServiceUnavailable) // closing
 			return
 		}
-		var part *homeResult
-		var waited bool // since before the first rows were ready
-		var soon <-chan time.Time
-		parted := work.parted
+		waited := true // since before the first rows were ready
 		select {
-		case <-parted:
-			// The whole screen is on its way.
-			timer := time.NewTimer(homePatience)
-			defer timer.Stop()
-			parted, soon = nil, timer.C
+		case <-work.parted:
+			waited = false
 		default:
 		}
-		if work == outdated {
-			parted, soon = nil, nil
-		}
+		var part *homeResult
 		var broken bool // or its rows are not ready
 	wait:
 		for {
 			var ready <-chan *homeEntry // once its time has come
 			if patience == nil {
 				ready = checked
+			}
+			var parted <-chan struct{} // likewise
+			if over && work != outdated {
+				parted = work.parted
 			}
 			select {
 			case <-work.done:
@@ -284,11 +292,16 @@ func (s *Server) serveHomeBuild(w http.ResponseWriter, r *http.Request, shape ho
 				broken = broken || work.b.partial && last != nil && !last.partial && !changedAny(changedHomeInputs(last.hard, hard, false), ownHomeInputs)
 				break wait
 			case <-parted:
-				part, waited = work.part, true
-				break wait
-			case <-soon:
 				part = work.part
 				break wait
+			case <-due:
+				over, due, patience = true, nil, nil
+				if short != nil {
+					break wait
+				}
+				if last != nil && checked == nil {
+					checked = s.checkHome(r, last, hard)
+				}
 			case <-ask:
 				ask, checked = nil, s.checkHome(r, last, hard)
 			case <-patience:
@@ -309,7 +322,10 @@ func (s *Server) serveHomeBuild(w http.ResponseWriter, r *http.Request, shape ho
 		if (part != nil || broken) && serveLast() {
 			return
 		}
-		if part != nil {
+		switch {
+		case short != nil && (over || broken):
+			over = true
+		case part != nil:
 			if err := restamp(); err != nil {
 				s.writeErr(w, r, err)
 				return
@@ -323,18 +339,47 @@ func (s *Server) serveHomeBuild(w http.ResponseWriter, r *http.Request, shape ho
 			}
 			outdated = work
 			continue
-		}
-		if !work.revoked {
-			if !work.hard.begunBefore(hard) || work.took >= homePatience {
-				break
+		case work.revoked:
+			// What this viewer may see changed meanwhile. Nobody gets that screen.
+			short = nil
+			if err := restamp(); err != nil {
+				s.writeErr(w, r, err)
+				return
 			}
+			continue
+		case work.hard.begunBefore(hard) && work.took < homeLongBuild:
 			continue // it began before a change this request must see
+		case errors.Join(work.err, work.b.err) != nil || !s.homeCache().noteShort(shape.key, work.b.pending || work.unread) || over:
+			short = nil
+		default:
+			// Rows are missing that may be there in time. Those of a plugin have had
+			// their time: one that is stuck must not keep the others.
+			if short == nil || len(work.b.mc.Hub) >= len(short.b.mc.Hub) {
+				short = work
+				publishHomePartial(r, work.e.body)
+			}
+			if work.unread {
+				pause = max(pause, homeUnreadPause)
+			}
+			if homeRowsReady(ctx, work, pause, due) {
+				pause *= 2
+				continue
+			}
+			over = true
 		}
-		// What this viewer may see changed meanwhile. Nobody gets that screen.
+		if short == nil {
+			break
+		}
+		// They were not. The rights may have changed since.
 		if err := restamp(); err != nil {
 			s.writeErr(w, r, err)
 			return
 		}
+		if short.hard.rights == hard.rights {
+			work = short
+			break
+		}
+		short = nil
 	}
 	e, b := work.e, work.b
 	pr.versionErr = work.versionErr
@@ -353,11 +398,45 @@ func (s *Server) serveHomeBuild(w http.ResponseWriter, r *http.Request, shape ho
 		return
 	}
 	publishHomePartial(r, e.body)
-	if b.skipCache || b.partial || b.outcome == homeFailed {
+	if b.short() {
 		writeHomePartialHeaders(w)
 	}
 	if s.writeHomeEntry(w, r, e) {
 		work.submitRatings()
+	}
+}
+
+const (
+	// homeRowsPause is how long the rows that a screen lacks are given before it is
+	// built again. It doubles each time.
+	homeRowsPause = 250 * time.Millisecond
+	// homeUnreadPause is the same when they could not be read. Nobody tells when they
+	// can.
+	homeUnreadPause = 2 * time.Second
+)
+
+// short reports a screen that lacks rows.
+func (b homeBuild) short() bool { return b.skipCache || b.partial || b.outcome == homeFailed }
+
+// homeRowsReady waits until more of the rows that a screen lacks may be ready. It
+// returns false when the time is up.
+func homeRowsReady(ctx context.Context, work *homeWork, pause time.Duration, due <-chan time.Time) bool {
+	least := time.After(pause)
+	poll := time.NewTicker(homeRowsPause)
+	defer poll.Stop()
+	for waited := false; ; {
+		select {
+		case <-least:
+			waited = true
+		case <-poll.C:
+		case <-due:
+			return false
+		case <-ctx.Done():
+			return false
+		}
+		if waited && (work.unread || !work.e.checks.Valid(ctx)) {
+			return true
+		}
 	}
 }
 
@@ -509,10 +588,16 @@ func (c *homeCache) fitsLocked(work *homeWork) bool {
 func (c *homeCache) cutAt(work *homeWork, now time.Time) time.Time {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if left := work.until.Sub(now); left > 0 && left/2 < homeCutAfter {
-		return now.Add(left / 2)
+	if left := work.until.Sub(now); left > 0 {
+		return now.Add(homeWholeWithin(left))
 	}
 	return now.Add(homeCutAfter)
+}
+
+// homeWholeWithin is how long the whole screen is waited for when this much time is
+// left.
+func homeWholeWithin(left time.Duration) time.Duration {
+	return min(homeCutAfter, left-min(homeCutBefore, left/4))
 }
 
 func (c *homeCache) leave(work *homeWork) {
@@ -656,6 +741,7 @@ func (s *Server) homePass(ctx context.Context, entry homeEntry, rev frontend.Hom
 	cut := steps != nil && steps.cut.Load()
 	b.partial = b.partial || cut || expiry.Unread()
 	work.b, work.versionErr = b, pr.versionErr
+	work.unread = expiry.Unread() || b.outcome == homeFailed
 	if b.err != nil {
 		return
 	}

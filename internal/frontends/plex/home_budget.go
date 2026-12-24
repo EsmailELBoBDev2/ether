@@ -155,6 +155,7 @@ func pluginPageError(ctx context.Context, err error, rows int) error {
 // server and for so long. A refresh behind a stored screen never takes its place.
 func homeRowLeftOut(ctx context.Context, keep time.Duration) {
 	frontend.ReportHomeWorkPending(ctx)
+	responseexpiry.From(ctx).MarkUnread()
 	until := responseexpiry.Never
 	if keep > 0 && ctx.Value(homeRefreshKey{}) == nil {
 		until = time.Now().Add(keep)

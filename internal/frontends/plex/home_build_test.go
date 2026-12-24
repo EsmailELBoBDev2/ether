@@ -280,6 +280,7 @@ func TestHomeIsKeptOnABusyServer(t *testing.T) {
 				defer h.srv.Close()
 				h.takes = 10 * time.Millisecond
 				h.slowHome(t, 15*time.Second, note)
+				time.Sleep(time.Second)
 				h.takes = 10 * time.Second
 				if rows, _, took := h.slowHome(t, 15*time.Second, note); rows != 10 || took > homeBriefPatience {
 					t.Errorf("%d rows after %s", rows, took)
@@ -564,7 +565,7 @@ func TestPeopleGetPlacesInTheOrderTheyCame(t *testing.T) {
 func TestSlowHomeCountsFromItsPlace(t *testing.T) {
 	c, now := newHomeCache(), time.Now()
 	for left, want := range map[time.Duration]time.Duration{
-		15 * time.Second: 7500 * time.Millisecond, time.Minute: homeCutAfter, 9 * time.Second: 4500 * time.Millisecond, -time.Second: homeCutAfter,
+		15 * time.Second: 13 * time.Second, time.Minute: homeCutAfter, 9 * time.Second: 7 * time.Second, 4 * time.Second: 3 * time.Second, -time.Second: homeCutAfter,
 	} {
 		if got := c.cutAt(&homeWork{until: now.Add(left)}, now).Sub(now); got != want {
 			t.Errorf("%s left: first rows after %s, want %s", left, got, want)
@@ -659,25 +660,25 @@ func TestSlowHomeShowsItsFirstRowsInTime(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := newHomeBuildFixture(t)
 		defer h.srv.Close()
-		h.takes = 2 * time.Second
+		h.takes = 1900 * time.Millisecond
 		rows, header, took := h.slowHome(t, limit)
-		if rows != 4 || took != 8*time.Second || header.Get("X-Ether-Home-Partial") == "" || header.Get("Cache-Control") != "no-store" {
+		if rows != 7 || took != 7*h.takes || header.Get("X-Ether-Home-Partial") == "" || header.Get("Cache-Control") != "no-store" {
 			t.Fatalf("first opening: %d rows after %s, %v", rows, took, header)
 		}
 		if len(h.srv.homeCache().entries) != 0 {
 			t.Fatal("the first rows were stored")
 		}
 		time.Sleep(5 * time.Second)
-		if rows, _, took := h.slowHome(t, limit); rows != 4 || took != homePatience {
+		if rows, _, took := h.slowHome(t, limit); rows != 7 || took != homeCutAfter {
 			t.Fatalf("while the rest is built: %d rows after %s", rows, took)
 		}
-		time.Sleep(20 * time.Second)
+		time.Sleep(5 * time.Second)
 		if rows, header, took := h.slowHome(t, limit); rows != 10 || took != 0 || header.Get("X-Ether-Home-Partial") != "" || h.builds.Load() != 2 {
 			t.Fatalf("afterwards: %d rows after %s, %d builds, %v", rows, took, h.builds.Load(), header)
 		}
 		// The whole one from before is better than the first rows of a new one.
 		h.changeRev(func(r *experience.HomeRevision) { r.Viewer = "2.1.1.1.1.1.1.0" })
-		if rows, _, took := h.slowHome(t, limit); rows != 10 || took > 8*time.Second {
+		if rows, _, took := h.slowHome(t, limit); rows != 10 || took != homeBriefPatience {
 			t.Fatalf("after a change: %d rows after %s", rows, took)
 		}
 	})
@@ -688,12 +689,12 @@ func TestFirstRowsAreNotShownAfterALock(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := newHomeBuildFixture(t)
 		defer h.srv.Close()
-		h.takes = 2 * time.Second
+		h.takes = 1900 * time.Millisecond
 		h.slowHome(t, 15*time.Second)
 		h.mu.Lock()
 		h.fresh.Grants++
 		h.mu.Unlock()
-		if _, _, took := h.slowHome(t, 15*time.Second); took != 8*time.Second || h.builds.Load() < 3 {
+		if _, _, took := h.slowHome(t, 15*time.Second); took != 7*h.takes || h.builds.Load() < 3 {
 			t.Errorf("answered after %s, %d builds: these are the rows from before", took, h.builds.Load())
 		}
 	})
@@ -704,9 +705,9 @@ func TestFirstRowsAreShownWhenTheBuildEnds(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := newHomeBuildFixture(t)
 		defer h.srv.Close()
-		h.takes = 2 * time.Second
+		h.takes = 1900 * time.Millisecond
 		start := time.Now()
-		if rows, _, _ := h.slowHome(t, 15*time.Second); rows != 4 {
+		if rows, _, _ := h.slowHome(t, 15*time.Second); rows != 7 {
 			t.Fatalf("first opening: %d rows", rows)
 		}
 		h.mu.Lock()
@@ -714,7 +715,7 @@ func TestFirstRowsAreShownWhenTheBuildEnds(t *testing.T) {
 		h.mu.Unlock()
 		time.Sleep(homeBuildCeiling - time.Since(start) - time.Second)
 		rows, header, took := h.slowHome(t, 15*time.Second)
-		if rows != 4 || took > homePatience || header.Get("X-Ether-Home-Partial") == "" || h.builds.Load() != 2 {
+		if rows != 7 || took > 2*time.Second || header.Get("X-Ether-Home-Partial") == "" || h.builds.Load() != 2 {
 			t.Errorf("%d rows after %s, %d builds, %v", rows, took, h.builds.Load(), header)
 		}
 		synctest.Wait()
@@ -748,15 +749,62 @@ func TestFirstRowsAreCheckedForWhoComesLater(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				h := newHomeBuildFixture(t)
 				defer h.srv.Close()
-				h.takes = 5 * time.Second
+				h.takes = 4400 * time.Millisecond
 				var broken atomic.Bool
 				note := func(ctx context.Context) { tc.note(ctx, func(context.Context) bool { return !broken.Load() }) }
-				if rows, _, _ := h.slowHome(t, limit, note); rows != 2 {
+				if rows, _, _ := h.slowHome(t, limit, note); rows != 3 {
 					t.Fatalf("first opening: %d rows", rows)
 				}
 				broken.Store(true)
 				time.Sleep(5 * time.Second)
 				if rows, _, took := h.slowHome(t, limit, note); (rows != 0) != tc.want {
+					t.Errorf("second opening: %d rows after %s", rows, took)
+				}
+			})
+		})
+	}
+}
+
+// Rows that are not ready are waited for. The apps would not show them before Home is
+// opened again.
+func TestHomeWaitsForRowsThatAreNotReady(t *testing.T) {
+	const limit = 15 * time.Second
+	for _, tc := range []struct {
+		name  string
+		ready time.Duration // 0: never
+		note  func(context.Context)
+		took  time.Duration
+		short bool
+	}{
+		{"ready in time", 3 * time.Second, frontend.ReportHomeWorkPending, 3 * time.Second, false},
+		{"never ready", 0, frontend.ReportHomeWorkPending, homeCutAfter, true},
+		{"a read that fails for a while", 3 * time.Second, func(ctx context.Context) { responseexpiry.Note(ctx, time.Now()) }, 6 * time.Second, false},
+		{"a row that never can be read", 0, func(ctx context.Context) { homeRowLeftOut(ctx, 0) }, homeCutAfter, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				h := newHomeBuildFixture(t)
+				defer h.srv.Close()
+				h.takes = time.Millisecond
+				var ready atomic.Bool
+				if tc.ready > 0 {
+					time.AfterFunc(tc.ready, func() { ready.Store(true); frontend.HomeWorkSettled() })
+				}
+				note := func(ctx context.Context) {
+					if !ready.Load() {
+						tc.note(ctx)
+					}
+				}
+				_, header, took := h.slowHome(t, limit, note)
+				if short := header.Get("X-Ether-Home-Partial") != ""; short != tc.short || took < tc.took || took > tc.took+500*time.Millisecond {
+					t.Errorf("first opening: after %s, short %t", took, short)
+				}
+				if h.builds.Load() > 5 {
+					t.Errorf("%d builds", h.builds.Load())
+				}
+				// Nobody waits for them again.
+				time.Sleep(time.Second)
+				if rows, _, took := h.slowHome(t, limit, note); rows != 10 || took > homeBriefPatience {
 					t.Errorf("second opening: %d rows after %s", rows, took)
 				}
 			})

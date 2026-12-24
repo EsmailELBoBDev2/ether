@@ -80,6 +80,7 @@ type homeBuild struct {
 	// partial is set when an input was still pending (frontend.ReportHomeWorkPending).
 	// The screen is stored and served until that work finishes.
 	partial       bool
+	pending       bool // such an input was one of Ether's own, which will be ready
 	deferredShelf bool
 
 	posterRatings *posterRatingPage
@@ -128,6 +129,7 @@ type homeCache struct {
 	builds         map[string]*homeWork // for clients, by key
 	building       map[*homeWork]bool   // those that have a place
 	line           []*homeWork          // those that wait for one, in order
+	short          map[string]shortHome // the screens that lack rows, by key
 	refreshRunning bool
 }
 
@@ -137,7 +139,56 @@ func newHomeCache() *homeCache {
 		queue:    make(chan string, homeRefreshQueue),
 		builds:   make(map[string]*homeWork),
 		building: make(map[*homeWork]bool),
+		short:    make(map[string]shortHome),
 	}
+}
+
+// shortHome is since when, and when last, a screen came out with rows missing.
+type shortHome struct{ since, last time.Time }
+
+// homeShortKept is how long that is remembered.
+const homeShortKept = 10 * time.Minute
+
+// noteShort remembers whether a screen came out with rows missing, and reports
+// whether they may still come in time.
+func (c *homeCache) noteShort(key string, short bool) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !short {
+		delete(c.short, key)
+		return false
+	}
+	now := time.Now()
+	for key, seen := range c.short {
+		if now.Sub(seen.last) > homeShortKept {
+			delete(c.short, key)
+		}
+	}
+	seen, ok := c.short[key]
+	if !ok {
+		seen.since = now
+	}
+	seen.last = now
+	if ok || len(c.short) < homeCacheMaxEntries {
+		c.short[key] = seen
+	}
+	return now.Sub(seen.since) < homeCutAfter
+}
+
+// homeUse is how a request may use a stored screen. The apps never complete one that
+// lacks rows while it is open, so they are waited for, but only once.
+func (s *Server) homeUse(ctx context.Context, e *homeEntry, now homeStamp) (homeUse, string) {
+	use, no := e.use(ctx, now, s.now())
+	if _, limited := ctx.Deadline(); no != "" || !e.partial || !limited {
+		return use, no
+	}
+	c := s.homeCache()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if seen, ok := c.short[e.key]; ok && time.Since(seen.since) < homeCutAfter {
+		use.asIs, use.wait = false, max(use.wait, homeCutAfter)
+	}
+	return use, no
 }
 
 // serveHome answers a Home route from the viewer's cached screen, or builds,
@@ -194,7 +245,7 @@ func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string,
 	c.mu.Unlock()
 	shape := homeShape{key: key, route: route, build: build, last: e}
 	if e != nil {
-		use, no := e.use(ctx, hard, s.now())
+		use, no := s.homeUse(ctx, e, hard)
 		if no == "" {
 			c.mu.Lock()
 			if e.usedAt = time.Now(); !head {
@@ -368,7 +419,7 @@ func (s *Server) buildHomeScreen(r *http.Request, build homeBuildFunc) homeBuild
 	})
 	ctx, posterRatings := s.withPosterRatingPage(ctx)
 	b := build(ctx, r.WithContext(ctx))
-	if pending.Load() {
+	if b.pending = pending.Load(); b.pending {
 		// Stored like any screen, under a check that holds until pending
 		// work finishes (responseexpiry, core.HomeWorkSettled). Rebuilding
 		// before then would read the same unfinished inputs again.
@@ -410,7 +461,7 @@ func (s *Server) writeHomeBuild(w http.ResponseWriter, r *http.Request, b homeBu
 		writePluginShelfError(w, b.err)
 		return
 	}
-	if b.skipCache || b.partial || b.outcome == homeFailed {
+	if b.short() {
 		writeHomePartialHeaders(w)
 	}
 	pr := FromContext(r.Context())

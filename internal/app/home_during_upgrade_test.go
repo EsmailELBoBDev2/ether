@@ -60,6 +60,14 @@ func TestHomeDuringUpgradeIsConstantAndCached(t *testing.T) {
 		if !store.OnlineUpgrade(ctx, f.a.db).Pending() {
 			t.Fatalf("size %d: the upgrade left nothing pending; the fixture no longer exercises it", scale)
 		}
+		// The first page of all starts the work its rows wait for, and is built again
+		// when that is done: as often as this machine takes seconds for it.
+		for _, route := range f.routes {
+			if route.name == "plex" && route.path == "/hubs/promoted" {
+				route.path += "?first=1"
+				f.read(t, route)
+			}
+		}
 		byScale[scale] = map[routeKey]measured{}
 		for _, route := range f.routes {
 			cold := func() homeUpgradeRead {

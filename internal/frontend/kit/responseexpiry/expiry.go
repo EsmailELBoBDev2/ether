@@ -57,11 +57,18 @@ var Never = time.Unix(1, 0)
 func Note(ctx context.Context, at time.Time) {
 	if e := From(ctx); e != nil {
 		if !at.IsZero() && e.Clock != nil && !at.After(e.Clock()) {
-			e.mu.Lock()
-			e.unread = true
-			e.mu.Unlock()
+			e.MarkUnread()
 		}
 		e.Limit(at)
+	}
+}
+
+// MarkUnread notes that a part of the response could not be read.
+func (e *Expiry) MarkUnread() {
+	if e != nil {
+		e.mu.Lock()
+		e.unread = true
+		e.mu.Unlock()
 	}
 }
 

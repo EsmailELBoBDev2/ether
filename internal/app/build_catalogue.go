@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"runtime"
+	"sync"
 
 	"github.com/braedonsaunders/ether/internal/admin"
 	"github.com/braedonsaunders/ether/internal/catalog"
@@ -13,6 +14,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/fanart"
+	"github.com/braedonsaunders/ether/internal/hoststat"
 	"github.com/braedonsaunders/ether/internal/perftrace"
 	"github.com/braedonsaunders/ether/internal/state"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -98,6 +100,16 @@ func (a *App) buildCatalogue(ctx context.Context, cfg config.Config) error {
 		// startup workers start competing for disk I/O.
 		if err := store.PrimeSQLiteReaders(ctx, browseReader, min(4, sqliteBrowseCapacity)); err != nil {
 			log.Warn("catalogue reader initialization", "err", err)
+		}
+		a.keepReaders = func(ctx context.Context) {
+			if hoststat.SmallMemoryHost() {
+				store.KeepSQLiteReaders(ctx, browseReader, 1)
+				return
+			}
+			var both sync.WaitGroup
+			both.Go(func() { store.KeepSQLiteReaders(ctx, browseReader, 2) })
+			both.Go(func() { store.KeepSQLiteReaders(ctx, reader, 1) })
+			both.Wait()
 		}
 		a.sqliteReadGate = store.NewCatalogueReadGate(a.db, browseReader)
 		a.sqliteBulkAdmission = semaphore.NewWeighted(int64(sqliteBrowseCapacity))

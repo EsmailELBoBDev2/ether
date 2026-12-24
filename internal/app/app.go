@@ -258,7 +258,8 @@ type App struct {
 	syncedScope          string
 	catalogueAdmission   *semaphore.Weighted
 	catalogueBulkReserve *semaphore.Weighted
-	settled              chan struct{} // closed once the start has settled; nil where nothing waits for it
+	settled              chan struct{}         // closed once the start has settled; nil where nothing waits for it
+	keepReaders          func(context.Context) // of SQLite, while nobody asks
 	sqliteReadGate       *store.CatalogueReadGate
 	sqliteBulkAdmission  *semaphore.Weighted
 	sqliteBulkRender     *semaphore.Weighted
@@ -1434,6 +1435,9 @@ func (a *App) Run(ctx context.Context) error {
 	background.run(ctx, "keep", a.keepRunner.Run)
 	background.run(ctx, "recommendations ahead", a.loadHomesAhead)
 	background.run(ctx, "live rows ahead", a.prepareLiveHomes)
+	if a.keepReaders != nil {
+		background.run(ctx, "keep catalogue readers", a.keepReaders)
+	}
 	background.run(ctx, "warm playback policy", func(ctx context.Context) { a.warmPlaybackPolicy(ctx) })
 	background.run(ctx, "catalog sort title repair", a.whenSettled(a.catalog.RunSortTitleRepair))
 	background.run(ctx, "repair source aliases", a.whenSettled(a.repairSourceAliases))

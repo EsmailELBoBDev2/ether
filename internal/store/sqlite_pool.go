@@ -365,7 +365,9 @@ func (p *sqliteConns) takeBack(conn *sqliteConn, keep bool) error {
 	// The longest idle connections are first. Close those nobody has
 	// needed for sqliteConnIdleTime, as database/sql's idle cleaner did.
 	var quiet []*sqliteConn
-	for len(p.idle) > 1 && now.Sub(p.idle[0].idleSince) >= sqliteConnIdleTime {
+	// A few stay: a page asks several questions at once, and each new
+	// connection reads the schema before its first (KeepSQLiteReaders).
+	for len(p.idle) > sqliteKeptConns && now.Sub(p.idle[0].idleSince) >= sqliteConnIdleTime {
 		quiet = append(quiet, p.idle[0])
 		p.idle[0] = nil
 		p.idle = p.idle[1:]

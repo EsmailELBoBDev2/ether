@@ -10544,6 +10544,8 @@ export function createFakeServer(opts: FakeOptions = {}) {
         isReleased: t.released ? Date.parse(t.released) <= Date.now() : Boolean(t.manualType),
         episodeOrder: t.type === "show" ? episodeOrder(t.key) : undefined,
         tmdbId: t.manualType ? undefined : Number(t.key) % 1e15,
+        tvdbId: t.manualType ? undefined : 70_000 + (Number(t.key) % 1e6),
+        imdbId: t.manualType ? undefined : `tt${String(Number(t.key) % 1e7).padStart(7, "0")}`,
         cast: t.people.map((id) => PEOPLE.find((p) => p.id === id)).filter(Boolean),
         directors: [],
         keywords: t.keywords.map((id) => KEYWORDS.find((k) => k.id === id)).filter(Boolean),

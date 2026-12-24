@@ -680,10 +680,11 @@ func TestGuideStaysSmall(t *testing.T) {
 			}
 		}
 		refresh()
-	}
-	if store.DialectOf(db) == store.Postgres {
-		if _, err := db.ExecContext(t.Context(), `VACUUM livetv_airings`); err != nil {
-			t.Fatal(err)
+		if store.DialectOf(db) == store.Postgres {
+			// Its own cleaning comes when it finds the time.
+			if _, err := db.ExecContext(t.Context(), `VACUUM livetv_airings`); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	after := storedBytes(t, db)

@@ -642,13 +642,23 @@ func retireProgrammesSQLite(ctx context.Context, tx *sql.Tx, cursor string) (str
 		return cursor, false, err
 	}
 	if exists {
-		limit := store.ChunkRows(ctx, 2000)
-		res, err := tx.ExecContext(ctx, `DELETE FROM `+table.name+` WHERE rowid IN (SELECT rowid FROM `+table.name+` ORDER BY rowid LIMIT ?)`, limit)
-		if err != nil {
-			return cursor, false, fmt.Errorf("empty %s: %w", table.name, err)
+		// A few rows at a time, so that a turn that comes to a cold part of a
+		// slow disk ends soon.
+		began, empty := time.Now(), false
+		for left := store.ChunkRows(ctx, 2000); left > 0 && !empty && time.Since(began) < guideImportHoldTarget; {
+			n := min(left, 50)
+			res, err := tx.ExecContext(ctx, `DELETE FROM `+table.name+` WHERE rowid IN (SELECT rowid FROM `+table.name+` ORDER BY rowid LIMIT ?)`, n)
+			if err != nil {
+				return cursor, false, fmt.Errorf("empty %s: %w", table.name, err)
+			}
+			gone, err := res.RowsAffected()
+			if err != nil {
+				return cursor, false, err
+			}
+			empty, left = gone < int64(n), left-n
 		}
-		if n, err := res.RowsAffected(); err != nil || n == int64(limit) {
-			return at(step, turn+1), false, err
+		if !empty {
+			return at(step, turn+1), false, nil
 		}
 	}
 	if table.drop != "" {

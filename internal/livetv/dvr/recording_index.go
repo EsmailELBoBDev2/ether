@@ -127,6 +127,8 @@ EXECUTE FUNCTION livetv_dvr_recording_correct();`+
 	// before has them in its own record, so it goes through the queue once more.
 	store.Register(component, 12, store.BackfillPending(recordingRequeue))
 	store.RegisterBackfill(recordingRequeue, component, 12, requeueRecordings(false), requeueRecordings(true))
+	// Until it is through, viewers with a blocked genre see no recording.
+	store.RegisterOnlineFirst(recordingRequeue, 1)
 	// A backup may come from before that, or from the middle of it.
 	store.RegisterRestore(recordingRequeue, func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
 		return func(ctx context.Context, tx *sql.Tx) error {

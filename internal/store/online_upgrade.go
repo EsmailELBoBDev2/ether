@@ -813,13 +813,15 @@ func (s *onlineStep) runnable() bool {
 	return !s.finished && s.ready()
 }
 
-// onlineFirst are the index-only migrations an upgrade builds before all others
+// onlineFirst are the migrations an upgrade finishes before all others
 // (RegisterOnlineFirst).
 var onlineFirst = map[migrationVersion]bool{}
 
-// RegisterOnlineFirst has an online upgrade build an index-only migration, and
-// those it waits for, before any other index: a page every viewer opens does
-// without something until then. Call it from init.
+// RegisterOnlineFirst has an online upgrade finish a migration, and those it
+// waits for, before any other: a page viewers open does without something until
+// then. An index-only one goes before the other indexes, a small backfill beside
+// them, so that it doesn't wait for an index that waits for people to stop
+// watching. Call it from init.
 func RegisterOnlineFirst(component string, version int) {
 	onlineFirst[migrationVersion{component, version}] = true
 }
@@ -948,10 +950,14 @@ func (s *onlineStep) status(now time.Time) UpgradeStep {
 //
 // Index-only migrations go first: a release that builds and drops indexes
 // leaves fewer than it found, and every row a backfill writes updates each of
-// them. One that fails no longer holds the backfills back.
+// them. One that fails no longer holds the backfills back. A backfill that is to
+// be first (RegisterOnlineFirst) goes beside them.
 func (p *onlineUpgrade) resume(db *sql.DB) {
 	steps := p.startable()
 	p.mu.Lock()
+	small := slices.DeleteFunc(slices.Clone(steps), func(s *onlineStep) bool {
+		return s.kind == onlineIndexes || !onlineFirst[migrationVersion{s.m.component, s.m.version}]
+	})
 	if indexes := slices.DeleteFunc(slices.Clone(steps), func(s *onlineStep) bool { return s.kind != onlineIndexes || s.failed }); len(indexes) != 0 {
 		steps = indexes
 		// Pages are worse until these are in: they and the indexes they
@@ -959,6 +965,7 @@ func (p *onlineUpgrade) resume(db *sql.DB) {
 		if first := slices.DeleteFunc(slices.Clone(steps), func(s *onlineStep) bool { return !p.leadsToFirst(s) }); len(first) != 0 {
 			steps = first
 		}
+		steps = append(small, steps...)
 	}
 	p.mu.Unlock()
 	for _, s := range steps {

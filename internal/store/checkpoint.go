@@ -155,6 +155,7 @@ func walCheckpoint(ctx context.Context, conn *sql.Conn, mode string) (busy, logF
 	default:
 		return 0, 0, 0, fmt.Errorf("wal checkpoint %s: unknown mode", mode)
 	}
+	began := time.Now()
 	err = conn.QueryRowContext(ctx, query).Scan(&busy, &logFrames, &checkpointed)
 	if err != nil {
 		return busy, logFrames, checkpointed, fmt.Errorf("wal checkpoint %s: %w", mode, err)
@@ -164,7 +165,7 @@ func walCheckpoint(ctx context.Context, conn *sql.Conn, mode string) (busy, logF
 		if err := conn.QueryRowContext(ctx, `PRAGMA wal_checkpoint(NOOP)`).Scan(&again, &frames, &copied); err != nil {
 			return busy, logFrames, checkpointed, fmt.Errorf("wal checkpoint NOOP: %w", err)
 		}
-		connGate(conn).noteCheckpoint(frames, copied)
+		connGate(conn).noteCheckpoint(frames, copied, began)
 	}
 	return busy, logFrames, checkpointed, nil
 }
@@ -175,7 +176,7 @@ func walCheckpoint(ctx context.Context, conn *sql.Conn, mode string) (busy, logF
 // counts the frames as copied all the same, and the next checkpoint that does reach
 // the end syncs them all. So a WAL with nothing left to copy is on the disk, and one
 // with a tail may have everything up to there still to sync.
-func (g *writeGate) noteCheckpoint(frames, copied int) {
+func (g *writeGate) noteCheckpoint(frames, copied int, began time.Time) {
 	if g == nil {
 		return
 	}
@@ -188,6 +189,9 @@ func (g *writeGate) noteCheckpoint(frames, copied int) {
 		g.walTailRefusals = 0
 	}
 	g.walCopied, g.walSalt = copied, salt
+	if began.Sub(g.walTailLast) <= reclaimTailPause {
+		g.walTailLast = time.Now() // a copy is no pause, however long the disk needs
+	}
 	if copied >= frames {
 		g.walUnsynced = 0
 	} else {
@@ -400,8 +404,9 @@ func checkpointLargeWAL(ctx context.Context, db *sql.DB) (walProgress, error) {
 // update's steps among them, would then wait for as long as that goes on. So after
 // reclaimTailWait of that only the tail decides. The system has written older pages
 // to the disk by itself by then, so the wait begins anew with a copy that leaves more
-// than maxReclaimTail unsynced, with a WAL that begins again, and when no attempt was
-// made for reclaimTailPause: a refusal of this morning says nothing about tonight.
+// than maxReclaimTail unsynced, with a WAL that begins again, and when neither a copy
+// nor an attempt was made for reclaimTailPause: a refusal of this morning says nothing
+// about tonight.
 const (
 	maxReclaimTail   = 256 << 10
 	reclaimTailTries = 20

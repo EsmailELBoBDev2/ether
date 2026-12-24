@@ -131,6 +131,20 @@ func TestTruncateLeavesNothingToWriteWhileWritersWait(t *testing.T) {
 	if unsynced() <= maxReclaimTail {
 		t.Fatalf("%d bytes count as not synced; the test proves nothing", unsynced())
 	}
+	// A copy may take longer than the pause that ends a row of refusals.
+	since := gate.walTailSince
+	unpin = pinSnapshot(t, db)
+	exec(short)
+	passive()
+	unpin()
+	gate.mu.Lock()
+	gate.walTailLast = gate.walTailLast.Add(-2 * reclaimTailPause) // the last attempt was before the copy
+	gate.mu.Unlock()
+	gate.noteCheckpoint(gate.walCopied+1, gate.walCopied, gate.walTailLast.Add(reclaimTailPause/2))
+	truncate(false)
+	if !gate.walTailSince.Equal(since) {
+		t.Fatal("a long copy ended the row of refusals")
+	}
 	later(reclaimTailWait, false)
 	overtaken(holdRows) // much that the system may not have written yet
 	truncate(false)

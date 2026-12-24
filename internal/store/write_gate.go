@@ -125,7 +125,7 @@ type writeGate struct {
 	// were in the database file at the last look, walUnsynced how many of them
 	// may not be on the disk, walTailRefusals how often in a row a truncate
 	// gave way to a commit that came after the copy, walTailSince since when,
-	// walTailLast the last time and walTailUnsynced the count at that time.
+	// walTailLast the end of the last attempt or copy and walTailUnsynced the count at that time.
 	// walSalt tells one beginning of the WAL from the next.
 	// walWritten is the most that a truncate has written under a turn.
 	walCopied, walUnsynced, walTailRefusals int

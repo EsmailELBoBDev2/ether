@@ -272,7 +272,7 @@ func (l *LoginLimiter) AdmitPassword(ctx context.Context, identity string, ip ne
 type PasswordAttempt struct {
 	limiter *LoginLimiter
 	keys    [3]string // address, name with address, name
-	at      int64
+	starts  [3]int64  // of the window it was counted in, which another's later clock may have begun
 }
 
 const (
@@ -306,8 +306,8 @@ func (l *LoginLimiter) takeRefunds() []PasswordAttempt {
 	return taken
 }
 
-// refund takes attempts off their buckets, except from a window that has begun after
-// the attempt. What can't be taken off now waits.
+// refund takes attempts off their buckets, if the window they were counted in still
+// runs. What can't be taken off now waits.
 func (l *LoginLimiter) refund(ctx context.Context, attempts []PasswordAttempt) {
 	if len(attempts) == 0 {
 		return
@@ -336,8 +336,8 @@ func (l *LoginLimiter) takeOff(ctx context.Context, tx *sql.Tx, attempts []Passw
 			return strings.Compare(a.keys[bucket], b.keys[bucket])
 		})
 		for _, a := range ordered {
-			if _, err := tx.ExecContext(ctx, `UPDATE identity_rate_buckets SET attempts=attempts-1 WHERE namespace=? AND bucket_key=? AND attempts>0 AND window_start<=?`,
-				l.namespace, a.keys[bucket], a.at); err != nil {
+			if _, err := tx.ExecContext(ctx, `UPDATE identity_rate_buckets SET attempts=attempts-1 WHERE namespace=? AND bucket_key=? AND attempts>0 AND window_start=?`,
+				l.namespace, a.keys[bucket], a.starts[bucket]); err != nil {
 				return err
 			}
 		}
@@ -410,11 +410,11 @@ RETURNING attempts,window_start,app_name`, key, now, l.namespace, kind, remote, 
 	allowed := ipCount <= l.perIP && pairCount <= l.perIdentityIP
 	var delay time.Duration
 	if allowed && password && rateIdentity != "" && l.namespace == "login" {
-		count, _, _, err := update(rateKey(l.namespace, "identity", rateIdentity), "identity", "", idLabel)
+		count, start, _, err := update(rateKey(l.namespace, "identity", rateIdentity), "identity", "", idLabel)
 		if err != nil {
 			return attempt, false, 0, err
 		}
-		attempt = PasswordAttempt{limiter: l, at: now, keys: [3]string{
+		attempt = PasswordAttempt{limiter: l, starts: [3]int64{ipStart, pairStart, start}, keys: [3]string{
 			rateKey(l.namespace, "ip", addr), rateKey(l.namespace, "identity-ip", rateIdentity, addr), rateKey(l.namespace, "identity", rateIdentity),
 		}}
 		excess := min(max(0, count-passwordIdentityBurst), int(passwordIdentityMax/passwordIdentityStep))

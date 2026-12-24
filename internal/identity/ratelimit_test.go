@@ -328,6 +328,42 @@ func TestWaitingRefundOutlastsALockedDatabase(t *testing.T) {
 	}
 }
 
+// Two sign-ins at once, or on two nodes: the one with the later clock may be the
+// first to write. The other is counted in its window and comes off there, too.
+func TestRefundFindsTheWindowItWasCountedIn(t *testing.T) {
+	db := store.OpenTest(t)
+	clock := time.Unix(1_800_000_000, 0)
+	l, err := NewLoginLimiter(db, 15*time.Minute, 100, 100, func() time.Time { return clock })
+	if err != nil {
+		t.Fatal(err)
+	}
+	admit := func() PasswordAttempt {
+		t.Helper()
+		attempt, _, _, err := l.AdmitPassword(t.Context(), "anna", netip.MustParseAddr("10.0.0.1"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return attempt
+	}
+	counted := func(want int) {
+		t.Helper()
+		var n int
+		if err := db.QueryRowContext(t.Context(), `SELECT COALESCE(SUM(attempts),0) FROM identity_rate_buckets`).Scan(&n); err != nil || n != want {
+			t.Fatalf("%d attempts counted, %v, want %d", n, err, want)
+		}
+	}
+	first := admit()
+	clock = clock.Add(-time.Millisecond)
+	second := admit()
+	counted(6)
+	second.Refund(t.Context())
+	counted(3)
+	clock = clock.Add(time.Hour)
+	admit()
+	first.Refund(t.Context()) // its window is over
+	counted(3)
+}
+
 // Right after an outage a household signs in at once and its refunds wait. Taking
 // them off and counting lock the same rows, in the same order.
 func TestRefundsDoNotLockSignInsOut(t *testing.T) {

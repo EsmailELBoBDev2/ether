@@ -34,8 +34,9 @@ const (
 )
 
 type torBoxHostThrottle struct {
-	origin string
-	until  time.Time
+	origin  string
+	until   time.Time
+	assumed bool
 }
 
 func (e *torBoxHostThrottle) Error() string {
@@ -48,7 +49,7 @@ func (e *torBoxHostThrottle) Unwrap() []error {
 	return []error{
 		core.ErrSourceUnavailable,
 		ErrRateLimited,
-		&core.DebridThrottleError{Provider: "TorBox download host", Until: e.until},
+		&core.DebridThrottleError{Provider: "TorBox download host", Until: e.until, Assumed: e.assumed},
 	}
 }
 
@@ -103,9 +104,26 @@ func (h *torBoxMediaHost) readers(now time.Time) string {
 	return strings.Join(names, ", ")
 }
 
-// refuses reports a pause that req has to respect.
+// refuses reports a pause that req has to respect. While a viewer's read asks
+// whether an assumed one is over, the others wait for its answer.
 func (h *torBoxMediaHost) refuses(req *http.Request, now time.Time) bool {
-	return now.Before(h.pausedUntil) && (h.retryAt.IsZero() || now.Before(h.retryAt) || !torBoxPlayback(req))
+	return now.Before(h.pausedUntil) &&
+		(h.retryAt.IsZero() || now.Before(h.retryAt) && h.trial == nil || !torBoxPlayback(req))
+}
+
+// awaitsTrial reports that another read is asking for req too.
+func (h *torBoxMediaHost) awaitsTrial(req *http.Request, now time.Time) bool {
+	return h.trial != nil && h.trial != req && now.Before(h.pausedUntil) && now.Before(h.retryAt)
+}
+
+// throttle is what req is told: when it may ask, which for a viewer during an
+// assumed pause is the next trial and not the end of the lockout.
+func (h *torBoxMediaHost) throttle(req *http.Request, origin string) *torBoxHostThrottle {
+	e := &torBoxHostThrottle{origin: origin, until: h.pausedUntil, assumed: !h.retryAt.IsZero()}
+	if e.assumed && torBoxPlayback(req) {
+		e.until = h.retryAt
+	}
+	return e
 }
 
 func (h *torBoxMediaHost) signal() {
@@ -124,7 +142,9 @@ func torBoxPlayback(req *http.Request) bool {
 		// Discovery uses fetchEdgeProbe, which gateUrgent excludes.
 		return callerUrgent(ctx)
 	}
-	return gateUrgent(ctx) && providerPlayback(ctx)
+	// A Play that somebody has pressed begins with checks of the copy and of its
+	// tracks. He waits for those as he does for the film.
+	return gateUrgent(ctx) && (providerPlayback(ctx) || pressedPlay(ctx))
 }
 
 // Waiters share a single clock per hostname across accounts and transports.
@@ -163,7 +183,7 @@ func (b *torBoxMediaBudget) admit(req *http.Request, host, origin string, now fu
 			return nil, err
 		}
 		if h.refuses(req, now()) {
-			return nil, &torBoxHostThrottle{origin, h.pausedUntil}
+			return nil, h.throttle(req, origin)
 		}
 		if expired, ok := ctx.Value(linkExpiredKey{}).(func() bool); ok && expired() {
 			return nil, errLinkExpired
@@ -172,8 +192,11 @@ func (b *torBoxMediaBudget) admit(req *http.Request, host, origin string, now fu
 		wait := h.next.Sub(wall)
 		if wait <= 0 {
 			first := h.waiters[0]
+			if h.awaitsTrial(req, now()) {
+				first = nil
+			}
 			for _, waiter := range h.waiters {
-				if torBoxPlayback(waiter) {
+				if first != nil && torBoxPlayback(waiter) {
 					first = waiter
 					break
 				}
@@ -223,23 +246,44 @@ func (b *torBoxMediaBudget) pauseUntil(host string) time.Time {
 	return time.Time{}
 }
 
-func (b *torBoxMediaBudget) refusal(req *http.Request, host string, now time.Time) (time.Time, bool) {
+// viewerPause is until when a viewer's read of raw is refused without asking.
+func (b *torBoxMediaBudget) viewerPause(raw string) time.Time {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return time.Time{}
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	h := b.hosts[torBoxMediaHostKey(u)]
+	switch {
+	case h == nil:
+		return time.Time{}
+	case h.retryAt.IsZero():
+		return h.pausedUntil
+	}
+	return h.retryAt
+}
+
+func (b *torBoxMediaBudget) refusal(req *http.Request, host, origin string, now time.Time) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	h := b.hosts[host]
 	if h == nil || !h.refuses(req, now) {
-		return time.Time{}, false
+		return nil
 	}
-	return h.pausedUntil, true
+	return h.throttle(req, origin)
 }
 
 // answered ends an assumed pause once the host served the read that asked. A
-// read sent before the refusal says nothing about it.
-func (b *torBoxMediaBudget) answered(host string, req *http.Request) {
+// read sent before the refusal says nothing about it, nor does one that failed.
+func (b *torBoxMediaBudget) answered(host string, req *http.Request, served bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if h := b.hosts[host]; h != nil && h.trial == req && !h.retryAt.IsZero() {
-		h.pausedUntil, h.retryAt, h.trial = time.Time{}, time.Time{}, nil
+		h.trial = nil
+		if served {
+			h.pausedUntil, h.retryAt = time.Time{}, time.Time{}
+		}
 		h.signal()
 	}
 }
@@ -270,8 +314,8 @@ func (t torBoxMediaTransport) RoundTrip(req *http.Request) (*http.Response, erro
 	host := torBoxMediaHostKey(req.URL)
 	origin := (&url.URL{Scheme: req.URL.Scheme, Host: req.URL.Host}).String()
 	b := t.budget
-	if until, refused := b.refusal(req, host, t.now()); refused {
-		return nil, &torBoxHostThrottle{origin, until}
+	if err := b.refusal(req, host, origin, t.now()); err != nil {
+		return nil, err
 	}
 	ctx, cancel := context.WithCancelCause(req.Context())
 	queued := req.WithContext(ctx)
@@ -317,16 +361,16 @@ func (t torBoxMediaTransport) RoundTrip(req *http.Request) (*http.Response, erro
 			resp.Body.Close()
 		}
 		cancel(cause)
+		b.answered(host, queued, false)
 		return nil, cause
 	}
 	if err != nil {
+		b.answered(host, queued, false)
 		cancel(err)
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusTooManyRequests {
-		if resp.StatusCode/100 == 2 {
-			b.answered(host, queued)
-		}
+		b.answered(host, queued, resp.StatusCode/100 == 2)
 		resp.Body = cancelOnClose{resp.Body, func() { cancel(nil) }}
 		return resp, nil
 	}
@@ -355,6 +399,7 @@ func (t torBoxMediaTransport) RoundTrip(req *http.Request) (*http.Response, erro
 	}
 	until, h.trial = h.pausedUntil, nil
 	readers := h.readers(time.Now())
+	refused := h.throttle(req, origin)
 	h.signal()
 	b.mu.Unlock()
 	if b.log != nil {
@@ -363,7 +408,7 @@ func (t torBoxMediaTransport) RoundTrip(req *http.Request) (*http.Response, erro
 	}
 	resp.Body.Close()
 	cancel(nil)
-	return nil, &torBoxHostThrottle{origin, until}
+	return nil, refused
 }
 
 type providerMediaCredentialKey struct{}
@@ -527,6 +572,12 @@ func (e *Engine) doMediaRequest(hc *http.Client, req *http.Request) (*http.Respo
 
 func (e *Engine) torBoxHostPaused(provider, raw string) bool {
 	return e.mediaRoute(provider).key == config.DebridTorBox && e.torBoxMedia.paused(raw, e.now())
+}
+
+// torBoxViewerPaused reports a host that a viewer may not ask right now. During
+// an assumed pause he may from time to time.
+func (e *Engine) torBoxViewerPaused(provider, raw string) bool {
+	return e.mediaRoute(provider).key == config.DebridTorBox && e.now().Before(e.torBoxMedia.viewerPause(raw))
 }
 
 func (e *Engine) torBoxBackground(ctx context.Context, provider string) bool {

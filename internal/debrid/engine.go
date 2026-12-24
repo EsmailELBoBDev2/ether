@@ -3033,7 +3033,19 @@ func inheritReadPriority(dst, src context.Context) context.Context {
 	// A detached range worker can refresh or reacquire a stale source.
 	// Keep the caller's add permission, including live Play promotion.
 	dst = context.WithValue(dst, inheritedAddPermissionKey{}, src)
+	dst = context.WithValue(dst, pressedPlayKey{}, func() bool { return pressedPlay(src) })
 	return context.WithValue(dst, readPriorityKey{}, func() bool { return callerUrgent(src) })
+}
+
+type pressedPlayKey struct{}
+
+// pressedPlay reports work for a Play that somebody has pressed, also when it
+// runs on a context detached from it.
+func pressedPlay(ctx context.Context) bool {
+	if pressed, ok := ctx.Value(pressedPlayKey{}).(func() bool); ok {
+		return pressed()
+	}
+	return core.ExplicitPlay(ctx) && !core.IsSpeculative(ctx) && !core.IsWarmExtras(ctx) && !isTailPrefetch(ctx)
 }
 
 // gateUrgent distinguishes playhead/probe reads from speculative ranges.
@@ -3102,7 +3114,7 @@ func (f *remoteFile) keepWarmOnYield(abandoned context.Context, finished <-chan 
 func (f *remoteFile) isRateLimited() bool {
 	p, _ := f.payload()
 	return errors.Is(f.checkMediaPause(p.Provider, p.URL), ErrRateLimited) ||
-		f.e.torBoxHostPaused(p.Provider, p.URL)
+		f.e.torBoxViewerPaused(p.Provider, p.URL)
 }
 
 // prefetch warms byte ranges into the cache with bounded concurrency.

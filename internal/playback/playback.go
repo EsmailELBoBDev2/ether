@@ -1828,7 +1828,10 @@ func (m *Manager) runFlight(ctx context.Context, f *flight, fk flightKey, user *
 		delete(m.flights, fk)
 		var cooldown *core.PlaybackCooldownError
 		if errors.As(err, &cooldown) && m.now().Before(cooldown.Until) && fk.id.clientID != "" &&
-			!fk.detail && !f.preroll && (f.playRequest || !f.attemptAt.IsZero()) {
+			!fk.detail && !f.preroll && (f.playRequest || !f.attemptAt.IsZero()) &&
+			// A source that names no time lets a viewer ask again soon. The long
+			// wait is what background work was told, and must not hold a Play.
+			(!cooldown.Assumed || cooldown.Until.Sub(m.now()) <= time.Minute) {
 			if m.cooldownFailures == nil {
 				m.cooldownFailures = lru.New(lru.Options[flightKey, *core.PlaybackCooldownError]{MaxEntries: 512})
 			}

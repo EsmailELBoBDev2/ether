@@ -107,6 +107,9 @@ func PlaybackSourceProblem(err error, languages ...string) (code string, status 
 	_, locale := language.MatchStrings(playbackErrorLocaleMatcher, languages...)
 	text := viewerPlaybackText[locale]
 	if delay := time.Until(core.SourceRetryAt(err)); delay > 0 {
+		if core.SourceRetryAssumed(err) {
+			return "playback_unavailable", http.StatusServiceUnavailable, text.unavailable
+		}
 		minutes := (delay + time.Minute - 1) / time.Minute
 		return "playback_unavailable", http.StatusServiceUnavailable, fmt.Sprintf(playbackRetryText[locale], minutes)
 	}

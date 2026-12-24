@@ -99,6 +99,8 @@ func TestTorBoxViewerAsksDuringAssumedPause(t *testing.T) {
 		return resp, nil
 	})}, clock.now, false, nil)
 	viewer, background := t.Context(), core.WithUnattendedMedia(t.Context())
+	check := core.WithReleaseHealthCheck(t.Context())
+	pressed := core.WithExplicitPlay(check)
 	read := func(what string, ctx context.Context, wantSent, wantServed bool) {
 		t.Helper()
 		before := sent
@@ -122,6 +124,15 @@ func TestTorBoxViewerAsksDuringAssumedPause(t *testing.T) {
 	read("a viewer half a minute later", viewer, true, false)
 	read("the next viewer", viewer, false, false)
 	clock.add(torBoxAssumedRetry + time.Second)
+	read("a check that no Play waits for", check, false, false)
+	read("a warm-up", core.WithWarmExtras(pressed), false, false)
+	warm, _ := core.WithSpeculative(pressed)
+	read("a guess at the next film", warm, false, false)
+	read("the check of a pressed Play", pressed, true, false)
+	for range 3 {
+		read("Play pressed again", pressed, false, false)
+	}
+	clock.add(torBoxAssumedRetry + time.Second)
 	refuse = false
 	read("a viewer when TorBox serves again", viewer, true, true)
 	read("background work after that", background, true, true)
@@ -142,6 +153,75 @@ func TestTorBoxViewerAsksDuringAssumedPause(t *testing.T) {
 	read("background work once those are over", background, true, true)
 }
 
+// During a refusal without a time nobody watches. A Play pressed half a minute
+// later sends one request. If TorBox serves it, this Play has its film, also the
+// reads that came while it was asking. If not, nobody asks for half a minute.
+func TestTorBoxNewPlayAsksDuringAssumedPause(t *testing.T) {
+	clock := newClock()
+	h := newHarnessWithClock(t, 4<<20, clock.now, "torbox")
+	h.cacheEverywhere(testHash)
+	rel := torrentRelease("rel-new-play")
+	raw, err := h.svc.Acquire(t.Context(), rel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := DecodePayload(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := p.URL[strings.LastIndex(p.URL, "/")+1:]
+	answer := func(status int) {
+		h.media.mu.Lock()
+		h.media.status[token] = status
+		h.media.mu.Unlock()
+	}
+	eng := newFixtureEngine(h.svc, EngineOptions{Inner: &fakeInner{}, Cache: newMemCache(), Now: clock.now, HedgeDelay: -1, BlockSize: testBlock, Logger: h.svc.log})
+	defer eng.Close()
+	src, err := eng.Open(t.Context(), rel.ID, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer src.Close()
+	read := func(ctx context.Context, block int64) error {
+		_, err := src.(interface {
+			ReadAtContext(context.Context, []byte, int64) (int, error)
+		}).ReadAtContext(ctx, make([]byte, 100), block*testBlock)
+		return err
+	}
+	pressed := core.WithPlaybackProbe(core.WithExplicitPlay(t.Context()))
+
+	answer(http.StatusTooManyRequests)
+	if read(core.WithUnattendedMedia(t.Context()), 1) == nil {
+		t.Fatal("the refusal was not one")
+	}
+	clock.add(torBoxAssumedRetry + time.Second)
+	before := h.media.requests.Load()
+	for i := range 4 {
+		err := read(pressed, int64(4+4*i))
+		if err == nil {
+			t.Fatal("a refused read was served")
+		}
+		if wait := core.SourceRetryAt(err).Sub(clock.now()); wait > torBoxAssumedRetry || !core.SourceRetryAssumed(err) {
+			t.Errorf("Play %d is told to wait %v (assumed %v)", i, wait, core.SourceRetryAssumed(err))
+		}
+	}
+	if sent := h.media.requests.Load() - before; sent != 1 {
+		t.Fatalf("four Plays in a row sent %d requests, want 1", sent)
+	}
+
+	clock.add(torBoxAssumedRetry + time.Second)
+	answer(0)
+	errs := make(chan error)
+	for i := range 3 {
+		go func() { errs <- read(pressed, int64(20+8*i)) }()
+	}
+	for range 3 {
+		if err := <-errs; err != nil {
+			t.Errorf("a read of the Play that TorBox served: %v", err)
+		}
+	}
+}
+
 // A read that was sent before the refusal does not end the assumed pause.
 func TestTorBoxEarlierReadKeepsAssumedPause(t *testing.T) {
 	h := &torBoxMediaHost{pausedUntil: time.Now().Add(time.Hour), retryAt: time.Now().Add(time.Minute), changed: make(chan struct{})}
@@ -150,7 +230,7 @@ func TestTorBoxEarlierReadKeepsAssumedPause(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b.answered("nexus.example", req)
+	b.answered("nexus.example", req, true)
 	if !b.paused("https://nexus.example/file", time.Now()) {
 		t.Fatal("an earlier read ended the pause")
 	}

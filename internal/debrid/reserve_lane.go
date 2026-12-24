@@ -3,7 +3,6 @@ package debrid
 import (
 	"context"
 	"math"
-	"net/url"
 	"sync/atomic"
 	"time"
 )
@@ -241,8 +240,8 @@ func (f *remoteFile) reserveWait(arrival time.Duration) time.Duration {
 	if until, ok := mediaRefusedUntil(f.checkMediaPause(p.Provider, p.URL)); ok {
 		wait = min(wait, until.Sub(f.e.now()))
 	}
-	if u, err := url.Parse(p.URL); err == nil && f.e.torBoxHostPaused(p.Provider, p.URL) {
-		wait = min(wait, f.e.torBoxMedia.pauseUntil(torBoxMediaHostKey(u)).Sub(f.e.now()))
+	if f.e.torBoxViewerPaused(p.Provider, p.URL) {
+		wait = min(wait, f.e.torBoxMedia.viewerPause(p.URL).Sub(f.e.now()))
 	}
 	return max(wait, time.Millisecond)
 }

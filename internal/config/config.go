@@ -1176,6 +1176,9 @@ type LiveTV struct {
 	Stability string `json:"stability,omitempty"`
 	// DVR configures scheduled recordings.
 	DVR LiveTVDVR `json:"dvr,omitzero"`
+	// ViewerSources lets each viewer add one IPTV playlist of their own on
+	// their viewer page. Its channels are theirs alone. Off by default.
+	ViewerSources bool `json:"viewerSources,omitempty"`
 }
 
 // LiveTVDVR configures scheduled Live TV recordings.

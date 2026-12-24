@@ -42,10 +42,12 @@ admin/admin.go routes GET /api/me/favorites-mirror | read
 admin/admin.go routes GET /api/me/identities | read
 admin/admin.go routes GET /api/me/kids | read
 admin/admin.go routes GET /api/me/kids/{id}/policy | read
+admin/admin.go routes GET /api/me/livetv/source | read
 admin/admin.go routes GET /api/me/owner-contact | read
 admin/admin.go routes GET /api/me/reports | read
 admin/admin.go routes GET /api/me/season | derived
 admin/admin.go routes GET /api/me/season/prefs | read
+admin/admin.go routes GET /api/me/settings | read
 admin/admin.go routes GET /api/me/watch-together | read
 admin/admin.go routes GET /api/metadata/sources | read
 admin/admin.go routes GET /api/outbound/connection | read
@@ -80,6 +82,7 @@ admin/admin.go routes GET /api/viewers/{id}/contact-info | read
 admin/admin.go routes GET /api/viewers/{id}/favorite-episode-alert | read
 admin/admin.go routes GET /api/viewers/{id}/favorites-mirror | read
 admin/admin.go routes GET /api/viewers/{id}/not-interested | read
+admin/admin.go routes GET /api/viewers/{id}/self-service | read
 admin/admin.go routes GET /api/web-player | read
 admin/admin.go routes POST /api/me/trakt | action
 admin/admin.go routes POST /api/me/trakt/device | action

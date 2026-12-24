@@ -337,7 +337,7 @@ export function sameRules(a: StreamRules, b: StreamRules): boolean {
   return keys.every((k) => JSON.stringify(a[k]) === JSON.stringify(b[k]));
 }
 
-const SUBTITLE_MODES = localized(() => [
+export const SUBTITLE_MODES = localized(() => [
   { value: "off", label: t("Off unless I turn them on") },
   { value: "forced-only", label: t("Forced tracks only") },
   { value: "foreign-only", label: t("Only for foreign audio") },

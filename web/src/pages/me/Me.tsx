@@ -24,6 +24,8 @@ import { ConnectApps } from "./ConnectApps";
 import { ReportProblem } from "./ReportProblem";
 import { ProfileEditor } from "../viewers/ProfileEditor";
 import { MyKids } from "./MyKids";
+import { MyLiveTVSource } from "./MyLiveTVSource";
+import { MySettings } from "./MySettings";
 import { PortalTrakt } from "./PortalTrakt";
 import { SeasonalThemes } from "./SeasonalThemes";
 import { WatchTogether } from "./WatchTogether";
@@ -39,6 +41,10 @@ type Viewer = {
   title?: string;
   needsSignInSetup: boolean;
   hasSeasons?: boolean;
+  /** A Kids account: My settings shows fewer settings. */
+  kid?: boolean;
+  /** The server offers My settings. */
+  selfService?: boolean;
 };
 type Approval = { ok: boolean; device?: string; app?: string };
 
@@ -657,7 +663,9 @@ export default function Me() {
             )}
             <ConnectApps base="/me" token={token} />
             <WatchTogether key={`watch-together:${token}`} token={token} />
+            {viewer && !viewer.isOwner && viewer.selfService ? <MySettings token={token} /> : null}
             <MyKids token={token} />
+            {viewer && !viewer.isOwner ? <MyLiveTVSource key={token} token={token} /> : null}
             <PortalTrakt token={token} />
             {viewer?.hasSeasons ? <SeasonalThemes token={token} /> : null}
             <SignInMethods base="/me" token={token} />

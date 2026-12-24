@@ -35,6 +35,8 @@ export function LiveTVSettings({
   onSaved?: () => void;
 }) {
   const offerLabelId = useId();
+  const viewerSourcesLabelId = useId();
+  const viewerSourcesHelpId = useId();
   const sliderId = useId();
   const helperId = useId();
   const config = useAsync(() => api.getSection<LiveTVConfig>("livetv"), []);
@@ -45,6 +47,9 @@ export function LiveTVSettings({
   const stability = draftStability ?? savedStability;
   const [draftOffer, setDraftOffer] = useState<boolean | null>(null);
   const offerToApps = draftOffer ?? savedOffer;
+  const savedViewerSources = config.data?.value?.viewerSources ?? false;
+  const [draftViewerSources, setDraftViewerSources] = useState<boolean | null>(null);
+  const viewerSources = draftViewerSources ?? savedViewerSources;
   const [draft, setDraft] = useState<number | null>(null);
   const minutes = draft ?? saved;
   const savedDVR = dvrConfig(config.data?.value?.dvr);
@@ -52,7 +57,11 @@ export function LiveTVSettings({
   const dvr = { ...savedDVR, ...draftDVR };
   const dvrDirty = JSON.stringify(dvr) !== JSON.stringify(savedDVR);
   const dirty =
-    minutes !== saved || offerToApps !== savedOffer || stability !== savedStability || dvrDirty;
+    minutes !== saved ||
+    offerToApps !== savedOffer ||
+    viewerSources !== savedViewerSources ||
+    stability !== savedStability ||
+    dvrDirty;
   const form = useId();
   function updateDVR(partial: Partial<DVRConfig>) {
     setDraftDVR((prev) => ({ ...prev, ...partial }));
@@ -83,6 +92,7 @@ export function LiveTVSettings({
       const patch: LiveTVConfig = {};
       if (minutes !== saved) patch.timeshiftMinutes = minutes;
       if (offerToApps !== savedOffer) patch.offerToApps = offerToApps;
+      if (viewerSources !== savedViewerSources) patch.viewerSources = viewerSources;
       if (stability !== savedStability) patch.stability = stability;
       if (dvrDirty) {
         patch.dvr = {
@@ -95,6 +105,7 @@ export function LiveTVSettings({
       config.setData({ ...response, value: response.value as LiveTVConfig });
       setDraft(null);
       setDraftOffer(null);
+      setDraftViewerSources(null);
       setDraftStability(null);
       setDraftDVR({});
       if (dvrDirty) onSaved?.();
@@ -148,6 +159,23 @@ export function LiveTVSettings({
               disabled={saving}
               onChange={(e) => setDraftOffer(e.currentTarget.checked)}
             />
+          </div>
+          <div className="space-y-1.5 rounded-xl border border-border bg-surface px-4 py-4">
+            <div className="flex items-center justify-between gap-3 text-sm font-medium text-fg">
+              <span id={viewerSourcesLabelId}>{t("Viewers can add their own IPTV source")}</span>
+              <Switch
+                aria-labelledby={viewerSourcesLabelId}
+                aria-describedby={viewerSourcesHelpId}
+                checked={viewerSources}
+                disabled={saving}
+                onChange={(e) => setDraftViewerSources(e.currentTarget.checked)}
+              />
+            </div>
+            <p id={viewerSourcesHelpId} className="text-sm text-fg-muted">
+              {t(
+                "Each viewer can add one M3U playlist on their viewer page, with up to 500 channels. Only they see those channels. Kids accounts can't.",
+              )}
+            </p>
           </div>
           <div className="space-y-3 rounded-xl border border-border bg-surface px-4 py-4">
             <label htmlFor={sliderId} className="block text-sm font-medium text-fg">

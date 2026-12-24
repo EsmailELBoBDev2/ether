@@ -176,7 +176,10 @@ type Channel struct {
 	// Private channels are hidden from every viewer whose policy does not
 	// grant them: a restricted viewer needs it in Channels, an unrestricted
 	// one in Granted. Owners always see them.
-	Private               bool               `json:"private,omitempty"`
+	Private bool `json:"private,omitempty"`
+	// Viewer is the viewer whose own source supplied this channel. Only
+	// that viewer can see or play it; it is always Private as well.
+	Viewer                int64              `json:"viewer,omitempty"`
 	Number                string             `json:"number"`
 	Name                  string             `json:"name"`
 	Kind                  string             `json:"kind"` // virtual or iptv
@@ -315,6 +318,13 @@ type Source struct {
 	// the last playlist import left out. It is persisted with the source so
 	// the console can report what the import dropped.
 	SkippedVOD int `json:"skippedVod,omitempty"`
+	// Viewer is the viewer who added this source on their viewer page; zero
+	// is an owner source. A viewer source supplies Live TV channels for that
+	// viewer only, never VOD or catch-up, and fetches public addresses only.
+	Viewer int64 `json:"viewer,omitempty"`
+	// CappedChannels counts the channels a viewer source left out because
+	// its playlist had more than MaxViewerSourceChannels.
+	CappedChannels int `json:"cappedChannels,omitempty"`
 	// Read-only statistics computed by Sources(); ignored on import.
 	HasPlaylist       bool       `json:"hasPlaylist"`
 	HasGuide          bool       `json:"hasGuide"`
@@ -532,6 +542,9 @@ type Options struct {
 	Showcase bool
 	// DVR supplies the recording settings. Nil turns scheduled recording off.
 	DVR func() DVRSettings
+	// ViewerSources reports whether the owner lets viewers add their own
+	// IPTV source. Nil or false keeps viewer sources and their channels off.
+	ViewerSources func() bool
 }
 type SessionInfo struct {
 	ActiveSourceID   string                     `json:"activeSourceId,omitempty"`

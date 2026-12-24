@@ -141,6 +141,7 @@
   "liveTV.offerToApps",
   "liveTV.stability",
   "liveTV.timeshiftMinutes",
+  "liveTV.viewerSources",
   "llm",
   "llm.apiKey",
   "llm.baseUrl",

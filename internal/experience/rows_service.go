@@ -40,6 +40,13 @@ type RowServiceDeps struct {
 	PrepareRows func(context.Context, *core.User, []frontend.Row) context.Context
 	// RankedSource disables retries when the source ranks policy-filtered candidates once.
 	RankedSource bool
+	// ViewerRowHidden reports a Home row kind the viewer hid for themselves
+	// (frontend.Row.Kind). It applies to Home on every protocol. Optional.
+	ViewerRowHidden func(context.Context, *core.User, string) bool
+	// ViewerHiddenTitles returns the keys of titles that come from a
+	// library the viewer hid (or an adult library not turned on for them),
+	// so Home rows drop them too. Optional.
+	ViewerHiddenTitles func(context.Context, *core.User, []core.Title) map[core.RatingKey]bool
 }
 
 // RowsService produces viewer-scoped, policy-checked rows.
@@ -169,6 +176,7 @@ func (s *RowsService) rows(ctx context.Context, req frontend.RowRequest, protoco
 		fetch = min(fetch*2, 1000)
 	}
 	out = filterOfferedRows(out, s.d.RowOffered)
+	out = s.filterViewerRows(ctx, req, out)
 	if req.Purpose == "" {
 		out, err = s.appendHomeFallback(ctx, req, out, limit)
 		if err != nil {
@@ -372,7 +380,7 @@ func (s *RowsService) appendHomeFallback(ctx context.Context, req frontend.RowRe
 	if err != nil {
 		return nil, err
 	}
-	for _, row := range filterOfferedRows(fallback, s.d.RowOffered) {
+	for _, row := range s.filterViewerRows(ctx, req, filterOfferedRows(fallback, s.d.RowOffered)) {
 		if !s.d.AllowRow(ctx, req.Viewer, row) {
 			continue
 		}
@@ -488,6 +496,53 @@ func (s *RowsService) IssueRowReceipts(ctx context.Context, req frontend.RowRequ
 		out[n].Handle = tokens[n]
 	}
 	return out, nil
+}
+
+// filterViewerRows drops the Home row kinds the viewer hid for themselves,
+// and the titles in the rest that come from a library they hid. A row left
+// with no entries goes too.
+func (s *RowsService) filterViewerRows(ctx context.Context, req frontend.RowRequest, rows []frontend.Row) []frontend.Row {
+	if req.Placement != frontend.PlacementHome || req.Viewer == nil {
+		return rows
+	}
+	if s.d.ViewerRowHidden != nil {
+		rows = slices.DeleteFunc(rows, func(row frontend.Row) bool {
+			return row.Kind != "" && s.d.ViewerRowHidden(ctx, req.Viewer, row.Kind)
+		})
+	}
+	if s.d.ViewerHiddenTitles == nil || len(rows) == 0 {
+		return rows
+	}
+	var titles []core.Title
+	for _, row := range rows {
+		titles = append(titles, row.Items...)
+		for _, entry := range row.Entries {
+			if entry.Title != nil {
+				titles = append(titles, *entry.Title)
+			}
+		}
+	}
+	hidden := s.d.ViewerHiddenTitles(ctx, req.Viewer, titles)
+	if len(hidden) == 0 {
+		return rows
+	}
+	return dropHiddenTitles(rows, hidden)
+}
+
+// dropHiddenTitles removes the titles in hidden from every row, and rows
+// that held titles but are left empty.
+func dropHiddenTitles(rows []frontend.Row, hidden map[core.RatingKey]bool) []frontend.Row {
+	out := rows[:0]
+	for _, row := range rows {
+		had := len(row.Items) > 0 || len(row.Entries) > 0
+		row.Items = slices.DeleteFunc(slices.Clone(row.Items), func(t core.Title) bool { return hidden[t.Key] })
+		row.Entries = slices.DeleteFunc(slices.Clone(row.Entries), func(e frontend.RowEntry) bool { return e.Title != nil && hidden[e.Title.Key] })
+		if had && len(row.Items) == 0 && len(row.Entries) == 0 {
+			continue
+		}
+		out = append(out, row)
+	}
+	return out
 }
 
 func filterOfferedRows(rows []frontend.Row, offered func(frontend.Row) bool) []frontend.Row {

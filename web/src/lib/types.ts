@@ -731,6 +731,7 @@ export interface EtherConfig {
     logoIndexUrl?: string;
     healthSweepMinutes?: number;
     stability?: "fastest" | "balanced" | "rocksolid" | "";
+    viewerSources?: boolean;
   };
   subtitles?: {
     translateMissing?: boolean;

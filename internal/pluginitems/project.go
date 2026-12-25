@@ -265,7 +265,7 @@ func ProjectWithText(item core.KindItem, decl plugins.MediaKindMeta, present cor
 
 	// Genres, studios, and people from declared fields.
 	t.Genres = extractGenresAndFacets(item, decl)
-	if studios := extractStringsFromFields(item.Fields, "studio", "studios", "channel", "publisher", "author"); len(studios) > 0 {
+	if studios := extractStringsFromFields(item.Fields, core.StudioFieldKeys...); len(studios) > 0 {
 		t.Studios = studios
 	}
 	cast, directors, writers, crew, credits := extractProjectedPeople(item.Fields, decl)
@@ -1042,7 +1042,7 @@ func extractGenresAndFacets(item core.KindItem, decl plugins.MediaKindMeta) []st
 			continue
 		}
 		switch strings.ToLower(key) {
-		case "studio", "studios", "publisher", "publishers", "network", "artist", "artists", "album_artist", "album_artists", "author", "authors", "performer", "performers":
+		case "studio", "studios", "publisher", "publishers", "label", "developer", "network", "artist", "artists", "album_artist", "album_artists", "author", "authors", "performer", "performers":
 			continue
 		}
 		for _, v := range extractStringsFromFields(item.Fields, key) {

@@ -1,10 +1,11 @@
-import { SettingsSection, Switch, toast } from "@braedonsaunders/appkit-ui";
+import { Select, SettingsSection, Switch, toast } from "@braedonsaunders/appkit-ui";
 import { useState } from "react";
 import { ErrorPanel, LoadingRows } from "../../components/feedback";
 import { SettingsRow } from "../../components/SettingsRow";
 import { t } from "../../i18n";
 import { apiFetch, errorMessage } from "../../lib/api";
 import { useAsync } from "../../lib/hooks";
+import { QUALITIES, qualityLabel } from "./shared";
 
 type Reply = {
   owner: boolean;
@@ -14,6 +15,8 @@ type Reply = {
   viewerKeys: string[];
   locks: Record<string, boolean>;
   adultLibraries: { id: number; name: string; enabled: boolean }[];
+  preferredQuality?: string;
+  qualityCapped?: boolean;
 };
 
 function settingLabel(key: string): string {
@@ -25,7 +28,7 @@ function settingLabel(key: string): string {
     case "languages":
       return t("Audio and subtitles");
     case "quality":
-      return t("Preferred quality");
+      return t("Quality");
     case "rating":
       return t("Content rating limit");
     case "bedtime":
@@ -45,17 +48,27 @@ function settingLabel(key: string): string {
  * turned on for them.
  */
 export function ViewerSelfService({ id }: { id: number }) {
-  const saved = useAsync((signal) => apiFetch<Reply>(`/viewers/${id}/self-service`, { signal }), [id]);
+  const saved = useAsync(
+    (signal) => apiFetch<Reply>(`/viewers/${id}/self-service`, { signal }),
+    [id],
+  );
   const [busy, setBusy] = useState(false);
   if (saved.error) return <ErrorPanel error={saved.error} onRetry={() => void saved.reload()} />;
   if (saved.loading && !saved.data) return <LoadingRows rows={2} />;
   const data = saved.data;
   if (!data || data.owner) return null;
 
-  const save = async (body: { locks?: Record<string, boolean>; adultLibraries?: number[] }) => {
+  const save = async (body: {
+    locks?: Record<string, boolean>;
+    adultLibraries?: number[];
+    preferredQuality?: string;
+  }) => {
     setBusy(true);
     try {
-      await apiFetch<Reply>(`/viewers/${id}/self-service`, { method: "PUT", body: JSON.stringify(body) });
+      await apiFetch<Reply>(`/viewers/${id}/self-service`, {
+        method: "PUT",
+        body: JSON.stringify(body),
+      });
       await saved.reload();
     } catch (e) {
       toast.error(errorMessage(e));
@@ -71,6 +84,33 @@ export function ViewerSelfService({ id }: { id: number }) {
         "Settings this viewer can change on their own page. Lock one to keep your value; a limit you set locks on its own.",
       )}
     >
+      {data.preferredQuality ? (
+        <SettingsRow
+          title={t("Preferred quality")}
+          description={
+            data.qualityCapped
+              ? t("A quality cap is set for this viewer.")
+              : t(
+                  "Plays the best copy at or below this quality when there is one. It never forces a conversion.",
+                )
+          }
+          control={
+            <Select
+              className="w-full sm:w-48"
+              aria-label={t("Preferred quality")}
+              value={data.preferredQuality}
+              disabled={busy || data.qualityCapped}
+              onChange={(e) => void save({ preferredQuality: e.currentTarget.value })}
+            >
+              {QUALITIES.map((q) => (
+                <option key={q} value={q}>
+                  {qualityLabel(q)}
+                </option>
+              ))}
+            </Select>
+          }
+        />
+      ) : null}
       {data.viewerKeys.map((key) => (
         <SettingsRow
           key={key}

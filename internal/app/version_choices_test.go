@@ -94,4 +94,19 @@ func TestViewerListsAndClearsVersionChoices(t *testing.T) {
 	if len(a.resolver.ViewerChoices(other)) != 1 {
 		t.Fatal("a refused change cleared a choice")
 	}
+
+	// The owner still chooses the quality of a locked viewer.
+	owned, err := portal.SaveOwnerSettings(ctx, other, map[string]json.RawMessage{"preferredQuality": json.RawMessage(`"720p"`)})
+	if err != nil || owned.(map[string]any)["preferredQuality"] != "720p" {
+		t.Fatalf("owner quality = %v, %v", owned, err)
+	}
+	if rules, err := a.trackprefs.GetRules(ctx, other); err != nil || rules.PreferredSourceHeight() != 720 {
+		t.Fatalf("stored rules = %+v, %v", rules, err)
+	}
+	if _, err := portal.SaveSettings(ctx, other, map[string]json.RawMessage{"preferredQuality": json.RawMessage(`"2160p"`)}); err == nil {
+		t.Fatal("a locked viewer changed the owner's quality")
+	}
+	if _, err := portal.SaveOwnerSettings(ctx, other, map[string]json.RawMessage{"preferredQuality": json.RawMessage(`"9000p"`)}); err == nil {
+		t.Fatal("an unknown quality was saved")
+	}
 }

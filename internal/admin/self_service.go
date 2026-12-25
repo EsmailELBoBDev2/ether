@@ -20,8 +20,8 @@ type SelfService interface {
 	Settings(ctx context.Context, viewerID int64) (any, error)
 	// SaveSettings applies a partial change from the viewer.
 	SaveSettings(ctx context.Context, viewerID int64, fields map[string]json.RawMessage) (any, error)
-	// OwnerSettings is one viewer's locks and the adult libraries the owner
-	// turned on for them.
+	// OwnerSettings is one viewer's locks, preferred quality and the adult
+	// libraries the owner turned on for them.
 	OwnerSettings(ctx context.Context, viewerID int64) (any, error)
 	// SaveOwnerSettings applies a partial change from the owner.
 	SaveOwnerSettings(ctx context.Context, viewerID int64, fields map[string]json.RawMessage) (any, error)

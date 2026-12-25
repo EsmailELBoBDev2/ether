@@ -31,11 +31,12 @@ it("lets the owner change what a viewer chose, locked or not", async () => {
   render(<ViewerSelfService id={7} />);
   expect(await screen.findByText("What this viewer chose")).toBeInTheDocument();
   fireEvent.click(screen.getByLabelText("Trending"));
-  fireEvent.change(screen.getByLabelText("Preferred quality"), { target: { value: "720p" } });
-  await waitFor(() => expect(screen.getByLabelText("Preferred quality")).toHaveValue("720p"));
+  // The select's own element: its label is on the menu button beside it.
+  const quality = () => document.querySelector("select") as HTMLSelectElement;
+  fireEvent.change(quality(), { target: { value: "720p" } });
   fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
   await waitFor(() => expect(bodies).toEqual([{ hiddenRows: [], preferredQuality: "720p" }]));
-  await waitFor(() => expect(screen.getByLabelText("Preferred quality")).toHaveValue("720p"));
+  await waitFor(() => expect(quality()).toHaveValue("720p"));
   expect(screen.getByLabelText("Lock Quality")).toBeChecked();
   // Bedtime has its own console control, so only its lock is here.
   expect(screen.getAllByText("Bedtime")).toHaveLength(1);

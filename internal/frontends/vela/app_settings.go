@@ -5,7 +5,7 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/braedonsaunders/ether/internal/appprefs"
+	"github.com/braedonsaunders/ether/internal/frontend"
 )
 
 // appSettings is GET and PUT /vela/v0/app-settings: the signed-in viewer's
@@ -45,7 +45,7 @@ func (i *instance) appSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reply, err := i.host.AppSettings.SaveAppSettings(r.Context(), viewer.ID, in.Settings)
-	var invalid appprefs.Invalid
+	var invalid frontend.AppSettingsInvalid
 	switch {
 	case errors.As(err, &invalid):
 		problemMessage(w, http.StatusBadRequest, "request", "invalid_app_settings", string(invalid))

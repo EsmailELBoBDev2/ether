@@ -1977,7 +1977,7 @@ func (c *Cache) writePinsFile() error {
 	// Rename publishes the new pin set. Fsyncing this small manifest on every
 	// play and stop dominated time-to-first-byte; a crash may observe the
 	// previous set, and the next playback re-pins from the live session.
-	if err := writeFileAtomic(filepath.Join(c.dir, pinsFileName), b, false); err != nil {
+	if err := writeFileAtomic(filepath.Join(c.dir, pinsFileName), b); err != nil {
 		return fmt.Errorf("segcache: save pins: %w", err)
 	}
 	return nil

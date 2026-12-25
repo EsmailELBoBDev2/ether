@@ -177,7 +177,7 @@ func (c *Cache) queueExperience(dir string, body []byte) {
 			c.logger.Warn("save cache playback metadata", "err", err)
 			return
 		}
-		if err := writeFileAtomic(filepath.Join(dir, "experience.json"), body, false); err != nil {
+		if err := writeFileAtomic(filepath.Join(dir, "experience.json"), body); err != nil {
 			c.logger.Warn("save cache playback metadata", "err", err)
 		}
 		return
@@ -215,7 +215,7 @@ func (c *Cache) drainExperience() {
 				c.logger.Warn("save cache playback metadata", "err", err)
 				continue
 			}
-			if err := writeFileAtomic(filepath.Join(dir, "experience.json"), body, false); err != nil {
+			if err := writeFileAtomic(filepath.Join(dir, "experience.json"), body); err != nil {
 				c.logger.Warn("save cache playback metadata", "err", err)
 			}
 		}

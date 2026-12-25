@@ -202,7 +202,7 @@ func (c *Cache) drainExperience() {
 	for {
 		c.expMu.Lock()
 		batch := c.expPending
-		c.expPending = nil
+		c.expPending, c.expActive = nil, batch
 		if len(batch) == 0 {
 			c.expWriting = false
 			c.expCond.Broadcast()
@@ -230,17 +230,6 @@ func (c *Cache) closeExperience() {
 	}
 	c.expMu.Lock()
 	c.expClosed = true
-	for c.expWriting {
-		c.expCond.Wait()
-	}
-	c.expMu.Unlock()
-}
-
-func (c *Cache) flushExperience() {
-	if c.expCond == nil {
-		return
-	}
-	c.expMu.Lock()
 	for c.expWriting {
 		c.expCond.Wait()
 	}

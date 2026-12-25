@@ -1560,7 +1560,8 @@ unless the plugin explicitly declares a custom mapping.
   MusicAlbum, Audio, AudioBook, Book, PhotoAlbum, Photo` (anything
   else is a manifest error). `homevideos` with a `Folder` level over a
   `Video` level is a plain folder library: its videos carry no series,
-  season or episode number. Any unmapped level is inferred from `media`,
+  season or episode number. This folder presentation may still change
+  until Ether 0.5.0 is stable. Any unmapped level is inferred from `media`,
   `levels[].role`, and hierarchy shape. The resolved type drives the item's `Type`, its
   `MediaType` (`Audio` for `Audio`/`AudioBook`, `Book` for `Book`,
   `Photo` for `Photo`, `Video` for `Movie`/`Episode`/`Video`), `IsFolder`

@@ -470,7 +470,9 @@ it("opens a viewer's page for the server owner and closes it", async () => {
     }
     if (url.endsWith("/ether/api/me")) {
       expect((init?.headers as Record<string, string>).Authorization).toBe("Bearer owner-view");
-      return new Response(JSON.stringify({ id: 7, username: "alice", title: "Alice" }));
+      return new Response(
+        JSON.stringify({ id: 7, username: "alice", title: "Alice", needsSignInSetup: true }),
+      );
     }
   });
   vi.stubGlobal("fetch", fetchMock);
@@ -481,6 +483,8 @@ it("opens a viewer's page for the server owner and closes it", async () => {
         "You're viewing Alice's viewer page as the server owner. Changes apply to them.",
       ),
     ).toBeInTheDocument();
+    // This viewer has not chosen a password yet; that is not the owner's to do.
+    expect(screen.queryByLabelText("New password")).not.toBeInTheDocument();
     expect(sessionStorage.getItem("ether.viewerPortal")).toBe("owner-view");
     fireEvent.click(screen.getByRole("button", { name: "Close" }));
     expect(

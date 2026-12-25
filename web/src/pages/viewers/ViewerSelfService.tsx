@@ -1,11 +1,11 @@
-import { Select, SettingsSection, Switch, toast } from "@braedonsaunders/appkit-ui";
+import { SettingsSection, Switch, toast } from "@braedonsaunders/appkit-ui";
 import { useState } from "react";
 import { ErrorPanel, LoadingRows } from "../../components/feedback";
 import { SettingsRow } from "../../components/SettingsRow";
 import { t } from "../../i18n";
 import { apiFetch, errorMessage } from "../../lib/api";
 import { useAsync } from "../../lib/hooks";
-import { QUALITIES, qualityLabel } from "./shared";
+import { MySettings } from "../me/MySettings";
 
 type Reply = {
   owner: boolean;
@@ -15,8 +15,6 @@ type Reply = {
   viewerKeys: string[];
   locks: Record<string, boolean>;
   adultLibraries: { id: number; name: string; enabled: boolean }[];
-  preferredQuality?: string;
-  qualityCapped?: boolean;
 };
 
 function settingLabel(key: string): string {
@@ -58,11 +56,7 @@ export function ViewerSelfService({ id }: { id: number }) {
   const data = saved.data;
   if (!data || data.owner) return null;
 
-  const save = async (body: {
-    locks?: Record<string, boolean>;
-    adultLibraries?: number[];
-    preferredQuality?: string;
-  }) => {
+  const save = async (body: { locks?: Record<string, boolean>; adultLibraries?: number[] }) => {
     setBusy(true);
     try {
       await apiFetch<Reply>(`/viewers/${id}/self-service`, {
@@ -78,78 +72,57 @@ export function ViewerSelfService({ id }: { id: number }) {
   };
 
   return (
-    <SettingsSection
-      title={t("My settings")}
-      description={t(
-        "Settings this viewer can change on their own page. Lock one to keep your value; a limit you set locks on its own.",
-      )}
-    >
-      {data.preferredQuality ? (
-        <SettingsRow
-          title={t("Preferred quality")}
-          description={
-            data.qualityCapped
-              ? t("A quality cap is set for this viewer.")
-              : t(
-                  "Plays the best copy at or below this quality when there is one. It never forces a conversion.",
-                )
-          }
-          control={
-            <Select
-              className="w-full sm:w-48"
-              aria-label={t("Preferred quality")}
-              value={data.preferredQuality}
-              disabled={busy || data.qualityCapped}
-              onChange={(e) => void save({ preferredQuality: e.currentTarget.value })}
-            >
-              {QUALITIES.map((q) => (
-                <option key={q} value={q}>
-                  {qualityLabel(q)}
-                </option>
-              ))}
-            </Select>
-          }
-        />
-      ) : null}
-      {data.viewerKeys.map((key) => (
-        <SettingsRow
-          key={key}
-          className="max-sm:flex-row max-sm:items-center"
-          title={settingLabel(key)}
-          description={data.locks[key] ? t("Locked by owner") : undefined}
-          control={
-            <Switch
-              aria-label={t("Lock {setting}", { setting: settingLabel(key) })}
-              checked={data.locks[key] === true}
-              disabled={busy}
-              onChange={(e) => void save({ locks: { [key]: e.target.checked } })}
-            />
-          }
-        />
-      ))}
-      {!data.kid && data.adultLibraries.length > 0
-        ? data.adultLibraries.map((lib) => (
-            <SettingsRow
-              key={lib.id}
-              className="max-sm:flex-row max-sm:items-center"
-              title={lib.name}
-              description={t("Adult library. Hidden from this viewer until you turn it on.")}
-              control={
-                <Switch
-                  aria-label={lib.name}
-                  checked={lib.enabled}
-                  disabled={busy}
-                  onChange={(e) => {
-                    const ids = data.adultLibraries
-                      .filter((l) => (l.id === lib.id ? e.target.checked : l.enabled))
-                      .map((l) => l.id);
-                    void save({ adultLibraries: ids });
-                  }}
-                />
-              }
-            />
-          ))
-        : null}
-    </SettingsSection>
+    <>
+      <SettingsSection
+        title={t("My settings")}
+        description={t(
+          "Settings this viewer can change on their own page. Lock one to keep your value; a limit you set locks on its own.",
+        )}
+      >
+        {data.viewerKeys.map((key) => (
+          <SettingsRow
+            key={key}
+            className="max-sm:flex-row max-sm:items-center"
+            title={settingLabel(key)}
+            description={data.locks[key] ? t("Locked by owner") : undefined}
+            control={
+              <Switch
+                aria-label={t("Lock {setting}", { setting: settingLabel(key) })}
+                checked={data.locks[key] === true}
+                disabled={busy}
+                onChange={(e) => void save({ locks: { [key]: e.target.checked } })}
+              />
+            }
+          />
+        ))}
+        {!data.kid && data.adultLibraries.length > 0
+          ? data.adultLibraries.map((lib) => (
+              <SettingsRow
+                key={lib.id}
+                className="max-sm:flex-row max-sm:items-center"
+                title={lib.name}
+                description={t("Adult library. Hidden from this viewer until you turn it on.")}
+                control={
+                  <Switch
+                    aria-label={lib.name}
+                    checked={lib.enabled}
+                    disabled={busy}
+                    onChange={(e) => {
+                      const ids = data.adultLibraries
+                        .filter((l) => (l.id === lib.id ? e.target.checked : l.enabled))
+                        .map((l) => l.id);
+                      void save({ adultLibraries: ids });
+                    }}
+                  />
+                }
+              />
+            ))
+          : null}
+      </SettingsSection>
+      <MySettings
+        key={data.adultLibraries.map((lib) => `${lib.id}:${lib.enabled}`).join()}
+        viewerId={id}
+      />
+    </>
   );
 }

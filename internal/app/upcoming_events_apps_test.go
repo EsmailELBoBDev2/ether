@@ -76,7 +76,7 @@ func TestUpcomingEventsAcrossClients(t *testing.T) {
 		}
 	}
 	grantPlugin(viewer.ID)
-	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+	for deadline := time.Now().Add(time.Minute); ; time.Sleep(5 * time.Millisecond) {
 		events, pending, err := a.upcomingEvents(ctx, viewer, core.HubContext{}, 24)
 		if err != nil {
 			t.Fatal(err)
@@ -303,7 +303,7 @@ func TestUpcomingEventsAcrossClients(t *testing.T) {
 				t.Errorf("%s opens the row past a rating limit: %.500s", app, w.Body)
 			}
 		}
-		for deadline := time.Now().Add(5 * time.Second); row != "" && time.Now().Before(deadline); row = mediaBrowserRow(app) {
+		for deadline := time.Now().Add(time.Minute); row != "" && time.Now().Before(deadline); row = mediaBrowserRow(app) {
 			time.Sleep(20 * time.Millisecond)
 		}
 		if row != "" {

@@ -135,15 +135,17 @@ func (s *Server) upcomingEvent(r *http.Request, id string) (*frontend.LiveEvent,
 }
 
 // eventStillUpcoming reports whether a card on a stored Home may stay: the viewer
-// may see its event, and the event has not started. The schedule is in memory.
+// may see its event, and the event has not started. Somebody waits for Home, so only
+// the stored schedule is asked. An event it doesn't list goes, and comes back with the
+// next Home when it is still to come.
 func (s *Server) eventStillUpcoming(ctx context.Context, viewer *frontend.User, card string) bool {
 	schedule, ok := s.liveEventSchedule()
 	id, named := frontend.UpcomingEventID(card)
 	if !ok || !named {
 		return false
 	}
-	event, err := schedule.UpcomingEvent(ctx, viewer, id)
-	if err != nil {
+	event, ok := schedule.StoredUpcomingEvent(ctx, viewer, id)
+	if !ok {
 		return false
 	}
 	start := frontend.DescribeEvent(*event, s.now().Local(), "").Start

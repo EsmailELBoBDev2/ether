@@ -56,12 +56,12 @@ func (s surfaceLiveEvents) UpcomingEvents(ctx context.Context, viewer *frontend.
 }
 
 func (s surfaceLiveEvents) UpcomingEvent(ctx context.Context, viewer *frontend.Viewer, id string) (*frontend.LiveEvent, error) {
-	hub := s.hub()
-	if hub == nil || !upcomingEventsAllowed(viewer) || !s.app.liveEventPluginAllowed(ctx, viewer, liveEventIDPlugin(id)) {
-		return nil, frontend.ErrNotFound
+	if event, ok := s.StoredUpcomingEvent(ctx, viewer, id); ok {
+		return event, nil
 	}
-	if event, ok := hub.ScheduledEvent(ctx, id); ok {
-		return &titledEvents(hub.ApplySpoilers(ctx, viewer, []core.LiveEvent{event}))[0], nil
+	hub := s.hub()
+	if hub == nil || !s.upcomingEventAllowed(ctx, viewer, id) {
+		return nil, frontend.ErrNotFound
 	}
 	ctx, cancel := context.WithTimeout(ctx, upcomingEventWait)
 	defer cancel()
@@ -73,6 +73,19 @@ func (s surfaceLiveEvents) UpcomingEvent(ctx context.Context, viewer *frontend.V
 		return nil, frontend.ErrNotFound
 	}
 	return &titledEvents(events)[0], nil
+}
+
+func (s surfaceLiveEvents) StoredUpcomingEvent(ctx context.Context, viewer *frontend.Viewer, id string) (*frontend.LiveEvent, bool) {
+	hub := s.hub()
+	event, ok := hub.ScheduledEvent(ctx, id)
+	if !ok || !s.upcomingEventAllowed(ctx, viewer, id) {
+		return nil, false
+	}
+	return &titledEvents(hub.ApplySpoilers(ctx, viewer, []core.LiveEvent{event}))[0], true
+}
+
+func (s surfaceLiveEvents) upcomingEventAllowed(ctx context.Context, viewer *frontend.Viewer, id string) bool {
+	return upcomingEventsAllowed(viewer) && s.app.liveEventPluginAllowed(ctx, viewer, liveEventIDPlugin(id))
 }
 
 func titledEvents(events []core.LiveEvent) []core.LiveEvent {

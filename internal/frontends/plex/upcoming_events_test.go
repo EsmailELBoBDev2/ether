@@ -21,8 +21,9 @@ import (
 
 type eventSchedule struct {
 	frontend.LiveEvents
-	events []frontend.LiveEvent
-	asked  frontend.UpcomingEventsQuery
+	events  []frontend.LiveEvent
+	asked   frontend.UpcomingEventsQuery
+	plugins int // reads that may wait for a plugin
 }
 
 func (e *eventSchedule) UpcomingEvents(_ context.Context, _ *frontend.Viewer, q frontend.UpcomingEventsQuery) ([]frontend.LiveEvent, bool, error) {
@@ -30,13 +31,21 @@ func (e *eventSchedule) UpcomingEvents(_ context.Context, _ *frontend.Viewer, q 
 	return e.events[:min(q.Limit, len(e.events))], false, nil
 }
 
-func (e *eventSchedule) UpcomingEvent(_ context.Context, _ *frontend.Viewer, id string) (*frontend.LiveEvent, error) {
-	for i := range e.events {
-		if e.events[i].ID == id {
-			return &e.events[i], nil
-		}
+func (e *eventSchedule) UpcomingEvent(ctx context.Context, viewer *frontend.Viewer, id string) (*frontend.LiveEvent, error) {
+	e.plugins++
+	if event, ok := e.StoredUpcomingEvent(ctx, viewer, id); ok {
+		return event, nil
 	}
 	return nil, frontend.ErrNotFound
+}
+
+func (e *eventSchedule) StoredUpcomingEvent(_ context.Context, _ *frontend.Viewer, id string) (*frontend.LiveEvent, bool) {
+	for i := range e.events {
+		if e.events[i].ID == id {
+			return &e.events[i], true
+		}
+	}
+	return nil, false
 }
 
 func (*eventSchedule) ScheduleRevision() uint64 { return 1 }
@@ -229,4 +238,7 @@ func TestStoredHomeChecksUpcomingEvents(t *testing.T) {
 	check("the first has started", first)
 	schedule.events = schedule.events[:1]
 	check("the second is gone too", first, second)
+	if schedule.plugins != 0 {
+		t.Errorf("a stored Home asked a plugin for %d events", schedule.plugins)
+	}
 }

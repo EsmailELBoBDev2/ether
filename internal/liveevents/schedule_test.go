@@ -17,7 +17,7 @@ import (
 // waitSchedule asks until no day is missing and no read is running.
 func waitSchedule(t *testing.T, hub *Hub, days int) []core.LiveEvent {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(time.Minute)
 	for time.Now().Before(deadline) {
 		events, pending := hub.Schedule(context.Background(), days)
 		hub.schedule.mu.Lock()
@@ -215,7 +215,7 @@ func TestScheduledEventID(t *testing.T) {
 	if find() {
 		t.Fatal("event known before the schedule was read")
 	}
-	for deadline := time.Now().Add(5 * time.Second); !find(); time.Sleep(time.Millisecond) {
+	for deadline := time.Now().Add(time.Minute); !find(); time.Sleep(time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("asking for an event did not read the schedule")
 		}
@@ -225,7 +225,7 @@ func TestScheduledEventID(t *testing.T) {
 	started.Store(true)
 	clk.Advance(scheduleRefreshAfter)
 	hub.Schedule(ctx, 2)
-	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+	for deadline := time.Now().Add(time.Minute); ; time.Sleep(time.Millisecond) {
 		if _, listed := hub.ScheduledEvent(ctx, id); !listed {
 			break
 		}

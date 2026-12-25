@@ -94,9 +94,12 @@ func (h *Hub) Schedule(ctx context.Context, days int) (events []core.LiveEvent, 
 				due = append(due, date)
 			}
 		}
-		if len(due) > 0 && !c.running[key] {
+		if len(due) > 0 && !c.running[key] && h.beginWork() {
 			c.running[key] = true
-			go h.refreshSchedule(feed, due)
+			go func() {
+				defer h.wg.Done()
+				h.refreshSchedule(feed, due)
+			}()
 		}
 	}
 	for key := range c.days {
@@ -105,6 +108,18 @@ func (h *Hub) Schedule(ctx context.Context, days int) (events []core.LiveEvent, 
 		}
 	}
 	return events, pending
+}
+
+// beginWork counts a background read that Close waits for. It is false once the
+// hub has closed.
+func (h *Hub) beginWork() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed {
+		return false
+	}
+	h.wg.Add(1)
+	return true
 }
 
 // ScheduledEvent returns a stored coming event without asking its plugin.

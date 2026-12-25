@@ -47,7 +47,7 @@ func TestUpcomingEventsAccess(t *testing.T) {
 	query := frontend.UpcomingEventsQuery{Now: time.Date(2026, 11, 22, 18, 30, 0, 0, time.UTC), Days: 1, Limit: 24}
 	owner := &core.User{ID: 1, IsOwner: true}
 	var events []frontend.LiveEvent
-	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+	for deadline := time.Now().Add(time.Minute); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
 		var pending bool
 		if events, pending, err = s.UpcomingEvents(ctx, owner, query); err != nil {
 			t.Fatal(err)

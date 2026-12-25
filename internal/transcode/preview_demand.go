@@ -53,6 +53,23 @@ func (t *Thumbnails) RequestTrickplay(ctx context.Context, src core.TrickplaySou
 	}
 }
 
+// TrickplayPending implements core.TrickplayPending.
+func (t *Thumbnails) TrickplayPending(releaseID string, slot int) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	job := t.running[releaseID]
+	if job == nil {
+		return false
+	}
+	at := time.Duration(slot) * t.interval
+	covers := func(src core.TrickplaySource) bool {
+		req := src.Request
+		return req != nil && (req.Coarse && at%core.TrickplayCoarseInterval == 0 ||
+			at >= req.Start-req.Start%t.interval && at < req.Start+time.Duration(req.Slots)*t.interval)
+	}
+	return !job.canceled && covers(job.source) || slices.ContainsFunc(job.pending, covers)
+}
+
 // previewAbandoned reports a frame request whose app has stopped waiting.
 func previewAbandoned(src core.TrickplaySource) bool {
 	return src.Viewer != nil && src.Viewer.Err() != nil

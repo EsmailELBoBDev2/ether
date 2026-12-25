@@ -212,3 +212,27 @@ func TestStoredPreviewDoesNotWaitForExtraction(t *testing.T) {
 		}
 	}
 }
+
+// Only the end of the video falls back to the frame before. A gap in the middle
+// has none, so it is extracted.
+func TestStoredPreviewWithAGap(t *testing.T) {
+	var frame bytes.Buffer
+	if err := jpeg.Encode(&frame, image.NewRGBA(image.Rect(0, 0, 16, 9)), nil); err != nil {
+		t.Fatal(err)
+	}
+	store := NewThumbnails(ThumbOptions{Runner: &previewBatchRunner{}, FFmpeg: "ffmpeg", OnDemand: true})
+	t.Cleanup(func() { _ = store.Close() })
+	key := core.LocalTrickplayCachePrefix + "key"
+	store.mu.Lock()
+	entry := store.entryLocked(key)
+	entry.duration, entry.storedLoaded = 65*time.Second, true
+	for _, at := range []time.Duration{0, 10, 20, 40, 50} { // no 30, and none at the end
+		entry.frames[at*time.Second] = frame.Bytes()
+	}
+	store.mu.Unlock()
+	for at, want := range map[time.Duration]bool{25 * time.Second: true, 35 * time.Second: false, 64 * time.Second: true} {
+		if _, ok := store.TrickplayFrame(key, at); ok != want {
+			t.Errorf("frame at %s: %t, want %t", at, ok, want)
+		}
+	}
+}

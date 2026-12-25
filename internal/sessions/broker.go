@@ -330,6 +330,7 @@ type Broker struct {
 
 	previews            map[string]previewSession
 	storedIndexes       map[string]storedIndex // by playback, guarded by mu
+	previewWaits        map[string]int         // held frame requests by playback, guarded by mu
 	shortMediaMu        sync.Mutex
 	shortMedia          map[string]shortMediaDelivery
 	endedPreviews       map[string]endedPreview

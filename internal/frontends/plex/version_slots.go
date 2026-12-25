@@ -539,7 +539,7 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 		if ps != nil && ps.Resolution != nil && (id == infoTarget || probedAuto) {
 			previewSession = ps
 		}
-		if s.canAdvertiseVariantPreview(ctx, pr, v.Info, previewSession) {
+		if v.ID != frontend.MoreVersionsSelector && v.Availability != frontend.VersionUnavailable && s.canAdvertiseVariantPreview(ctx, pr, v.Info, previewSession) {
 			m.Part[0].Indexes = "sd"
 		}
 		if externalFacts.ExternalProbe {

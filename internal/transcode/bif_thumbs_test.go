@@ -779,6 +779,36 @@ func TestPreviewDemandRebuildsPreviewsFromBeforeSeekFix(t *testing.T) {
 	}
 }
 
+func TestTrickplayPendingKnowsTheSlot(t *testing.T) {
+	store := NewThumbnails(ThumbOptions{Runner: &previewBatchRunner{}, FFmpeg: "ffmpeg", OnDemand: true})
+	t.Cleanup(func() { _ = store.Close() })
+	request := func(slot, slots int) core.TrickplaySource {
+		return core.TrickplaySource{Request: &core.TrickplayRequest{Start: time.Duration(slot) * store.interval, Slots: slots}}
+	}
+	pending := func(slot int) bool { return store.TrickplayPending("film", slot) }
+	if pending(5) {
+		t.Fatal("a slot is pending without a job")
+	}
+	store.mu.Lock()
+	job := &thumbJob{cancel: func() {}, source: request(4, 3), pending: []core.TrickplaySource{request(20, 1)}}
+	store.running["film"] = job
+	store.mu.Unlock()
+	for slot, want := range map[int]bool{3: false, 4: true, 6: true, 7: false, 20: true, 21: false} {
+		if pending(slot) != want {
+			t.Errorf("slot %d pending: %t, want %t", slot, !want, want)
+		}
+	}
+	store.mu.Lock()
+	job.canceled = true
+	store.mu.Unlock()
+	if pending(5) || !pending(20) {
+		t.Error("a cancelled extraction still counts, or its queue no longer does")
+	}
+	store.mu.Lock()
+	delete(store.running, "film")
+	store.mu.Unlock()
+}
+
 func TestPreviewQueueServesTheSpotUnderThePointer(t *testing.T) {
 	const interval = 10 * time.Second
 	at := func(slot int, viewer context.Context) core.TrickplaySource {

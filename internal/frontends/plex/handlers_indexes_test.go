@@ -368,21 +368,25 @@ func TestVersionSlotsAdvertiseSeekPreviews(t *testing.T) {
 	auto := mkVariant("release-1", "Auto", "", true, 1080, "hevc", "ac3", false, 8000)
 	other := mkVariant("release-2", "Same-quality version 1", "", false, 1080, "h264", "ac3", false, 9000)
 	other.ID = core.VersionSelectorPrefix + "eyJrIjoiYWx0ZXJuYXRpdmUifQ"
+	gone := other
+	gone.Availability = core.VersionUnavailable
 	for _, tc := range []struct {
 		name     string
 		provider core.TrickplayProvider
 		playing  bool
+		second   core.ReleaseVariant
 		want     []string
 	}{
-		{"before playback", &demandTrickplay{}, false, []string{"sd", "sd"}},
-		{"previews off", &fakeTrickplay{}, false, []string{"", ""}},
-		{"only the playing version has frames", &fakeTrickplay{available: true}, true, []string{"sd", ""}},
+		{"before playback", &demandTrickplay{}, false, other, []string{"sd", "sd"}},
+		{"a version that cannot play", &demandTrickplay{}, false, gone, []string{"sd", ""}},
+		{"previews off", &fakeTrickplay{}, false, other, []string{"", ""}},
+		{"only the playing version has frames", &fakeTrickplay{available: true}, true, other, []string{"sd", ""}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture()
 			defer f.srv.Close()
 			f.srv.setTrickplay(tc.provider)
-			f.srv.setVariants(&listSlotVariants{byKey: map[core.RatingKey][]core.ReleaseVariant{fightClub.Key: {auto, other}}})
+			f.srv.setVariants(&listSlotVariants{byKey: map[core.RatingKey][]core.ReleaseVariant{fightClub.Key: {auto, tc.second}}})
 			if tc.playing {
 				addIndexSession(f, fightClub.Key)
 			}

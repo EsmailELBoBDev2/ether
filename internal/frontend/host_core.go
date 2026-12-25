@@ -173,6 +173,9 @@ var (
 // DownloadQueuedError wraps ErrDownloadQueued with optional provider queue context.
 type DownloadQueuedError = core.DownloadQueuedError
 
+// PickedVersionError names a picked version that failed and keeps the cause.
+type PickedVersionError = core.PickedVersionError
+
 // PreparingError carries a suggested retry delay for ErrPreparing.
 type PreparingError = core.PreparingError
 

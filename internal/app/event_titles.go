@@ -70,12 +70,7 @@ func (a *App) upcomingEventsRow(ctx context.Context, req frontend.RowRequest) *f
 	const title = "Upcoming events"
 	row := &frontend.Row{ID: core.UpcomingEvents, Kind: core.UpcomingEvents, Title: title, TitleMessage: rowtext.Label(title), Purpose: frontend.RowEvents}
 	for _, event := range events {
-		title := a.titleOfEvent(ctx, event, req.Device.Language)
-		if frontendHostPolicy(core.Protocol(core.LiveApp(ctx))).UntimedEventPosters {
-			// The app writes the time itself, in the zone of the device.
-			title.Summary = frontend.DescribeEvent(event, a.eventsNow(), req.Device.Language).About
-		}
-		row.Entries = append(row.Entries, frontend.RowEntry{Kind: frontend.RowEntryTitle, Title: title})
+		row.Entries = append(row.Entries, frontend.RowEntry{Kind: frontend.RowEntryTitle, Title: a.titleOfEvent(ctx, event, req.Device.Language)})
 	}
 	return row
 }
@@ -106,7 +101,7 @@ func (a *App) titleOfEvent(ctx context.Context, event frontend.LiveEvent, langua
 		Released: text.Start,
 		// An image request carries no language, and an image address stands for
 		// one picture, so every client gets the server's.
-		Event: &core.TitleEvent{League: event.League.ID, LeagueName: event.League.Name, Short: text.Short, Kind: text.Kind,
+		Event: &core.TitleEvent{League: event.League.ID, LeagueName: event.League.Name, Short: text.Short, Kind: text.Kind, About: text.About,
 			Label: frontend.DescribeEvent(event, now, a.cfg.Read().Catalog.Language).PosterLabel},
 	}
 	if !text.Start.IsZero() {

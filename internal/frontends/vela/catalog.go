@@ -428,6 +428,10 @@ func (i *instance) titlesWithUserData(r *http.Request, v *frontend.Viewer, token
 			}
 		}
 		item := i.titleWithRelease(r, t, regions, showKey)
+		if t.Event != nil && !detail {
+			// The card has the time of the device beside this text.
+			item["summary"] = t.Event.About
+		}
 		if resume, ok := resumes[t.Key]; ok {
 			i.projectClientResume(r, token, t.Key, item, resume)
 		}

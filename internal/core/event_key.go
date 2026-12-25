@@ -31,4 +31,5 @@ type TitleEvent struct {
 	Kind       string // where an app says "Film": Short, or a word for "event" in the viewer's language
 	Label      string // the line under the name on the generated poster: league and time
 	StartsAt   string // RFC 3339 in UTC, "" when the feed gave no time
+	About      string // the summary without the time, for a card whose app writes it itself
 }

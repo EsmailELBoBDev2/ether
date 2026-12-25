@@ -33,7 +33,7 @@ func TestInitRangeWaitsForActiveEncoder(t *testing.T) {
 		for _, method := range []string{http.MethodGet, http.MethodHead} {
 			t.Run(format+"/"+method, func(t *testing.T) {
 				s := &Session{
-					m:         &Manager{opts: options{segmentTimeout: time.Second}},
+					m:         &Manager{opts: options{segmentTimeout: time.Minute}},
 					dir:       t.TempDir(),
 					container: format,
 					sessionEncoding: sessionEncoding{

@@ -29,6 +29,8 @@ func TestOwnedHTTPRetirementFencesLazyStartAndWriter(t *testing.T) {
 		t.Run(map[bool]string{true: "late-start", false: "blocked-writer"}[blockedStart], func(t *testing.T) {
 			fr := newFakeRunner()
 			m := newTestManager(t, fr, config.Transcode{})
+			// Whoever waits for the encoder must not be through before the test gives up.
+			m.encoderTimeout = time.Minute
 			entered, release := make(chan struct{}), make(chan struct{})
 			released := false
 			defer func() {

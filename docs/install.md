@@ -12,7 +12,7 @@ Linux packages and Docker are further down. Packaged installers bundle
 FFmpeg and FFprobe.
 
 Signed macOS releases open normally. An unsigned build needs one right-click -> Open the first time.
-The Windows installer is unsigned and may trigger SmartScreen.
+The Windows installer is signed; SmartScreen can still warn about a new release.
 The automatic-update manifest is signed separately with Ether's release key.
 
 If you already have an Ether executable, run it and open
@@ -1192,11 +1192,20 @@ notes contain the line `<!-- ether-update: critical -->`.
 When an upgrade brings database migrations, Ether first writes a consistent
 copy of a SQLite database (`ether.db.pre-migrate.bak` in the data directory).
 It stores the matching `config.json` and credential key, as they were before
-the upgrade touched them, in `ether.db.pre-migrate.bak.files/`. The three newest
-sets are kept: older ones become `.pre-migrate.bak.1` and `.2`. Everything is
-readable only by the server account. To roll back by hand, stop Ether, install
-the previous version, and replace `ether.db`, `config.json` and
-`.credentials-key` with a set's copies.
+the upgrade touched them, in `ether.db.pre-migrate.bak.files/`. Only the newest
+set is kept: the next upgrade replaces it, and Ether deletes it once the new
+version has run cleanly for seven days. Copy it somewhere else if you want to
+keep a way back for longer. Everything is readable only by the server account.
+To roll back by hand, stop Ether, install the previous version, and replace
+`ether.db`, `config.json` and `.credentials-key` with the set's copies.
+
+Plan for free space of about twice the size of the database, because the copy
+is as large as the database itself. Without room for it, Ether upgrades without
+a copy, and there is no way back. You can use Ether while the copy is written
+and the rest of the upgrade runs behind it. The copy steps aside for people, for
+up to half an hour in all. The longest index builds wait until nobody is
+watching, but for six hours at most. **Maintenance › Database** says what the
+upgrade is waiting for. If Ether restarts in between, it goes on where it was.
 
 Do not start binaries from before the multi-app upgrade against a migrated database. Older
 binaries may merely log newer migration versions and continue running; that

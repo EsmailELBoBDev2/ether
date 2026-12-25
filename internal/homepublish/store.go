@@ -297,7 +297,7 @@ func publish(ctx context.Context, db *sql.DB, replaceKind string, at time.Time, 
 		if err != nil {
 			return 0, err
 		}
-		documents[i] = store.PackJSONText(raw, storedLimit, decodedLimit)
+		documents[i] = store.PackRepeatedJSONText(raw, storedLimit, decodedLimit)
 		if documents[i] == "" {
 			return 0, fmt.Errorf("Home output %s exceeds storage limit", artifact.Kind)
 		}

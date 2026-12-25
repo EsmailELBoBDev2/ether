@@ -292,6 +292,7 @@ var selfServiceFields = map[string]string{
 	"subtitleLanguages":   selfservice.KeyLanguages,
 	"subtitleMode":        selfservice.KeyLanguages,
 	"preferredQuality":    selfservice.KeyQuality,
+	"useAutomatic":        selfservice.KeyQuality,
 	"maxContentRating":    selfservice.KeyRating,
 	"bedtime":             selfservice.KeyBedtime,
 	"allowedHours":        selfservice.KeyBedtime,
@@ -312,6 +313,7 @@ type selfServiceEdit struct {
 	SubtitleLanguages   []string                `json:"subtitleLanguages"`
 	SubtitleMode        string                  `json:"subtitleMode"`
 	PreferredQuality    string                  `json:"preferredQuality"`
+	UseAutomatic        []string                `json:"useAutomatic"`
 	MaxContentRating    string                  `json:"maxContentRating"`
 	Bedtime             *parentBedtime          `json:"bedtime"`
 	AllowedHours        []int                   `json:"allowedHours"`
@@ -482,6 +484,7 @@ func (m selfServicePortal) reply(ctx context.Context, st *selfServiceState) (any
 		"kid": st.kid, "keys": keys, "locks": locks, "settings": settings,
 		"rowKinds": m.a.selfServiceStore().OfferedRowKinds(st.user.ID, st.doc.HiddenRows), "timezone": st.policy.Timezone,
 	}
+	body["versionChoices"] = m.a.versionChoices(ctx, st)
 	if !st.kid {
 		libraries, err := m.libraries(ctx, st)
 		if err != nil {
@@ -674,7 +677,12 @@ func (m selfServicePortal) SaveSettings(ctx context.Context, viewerID int64, fie
 			return nil, err
 		}
 	}
-	if touched[selfservice.KeyLanguages] || touched[selfservice.KeyQuality] {
+	if has("useAutomatic") {
+		if err := a.clearVersionChoices(ctx, st, e.UseAutomatic); err != nil {
+			return nil, err
+		}
+	}
+	if touched[selfservice.KeyLanguages] || has("preferredQuality") {
 		if a.trackprefs == nil {
 			return nil, admin.SelfServiceInvalid("Audio and subtitle settings are not available.")
 		}

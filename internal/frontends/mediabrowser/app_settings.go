@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 
-	"github.com/braedonsaunders/ether/internal/appprefs"
 	"github.com/braedonsaunders/ether/internal/frontend"
 )
 
@@ -25,13 +24,13 @@ import (
 // stay Vela's.
 
 // appSettings is the viewer's app settings, or false when the host has none.
-func (i *instance) appSettings(ctx context.Context, v *frontend.Viewer) (appprefs.Document, bool) {
+func (i *instance) appSettings(ctx context.Context, v *frontend.Viewer) (frontend.AppSettingsDocument, bool) {
 	if i.host.AppSettings == nil || v == nil {
-		return appprefs.Document{}, false
+		return frontend.AppSettingsDocument{}, false
 	}
 	reply, err := i.host.AppSettings.AppSettings(ctx, v.ID)
 	if err != nil {
-		return appprefs.Document{}, false
+		return frontend.AppSettingsDocument{}, false
 	}
 	return reply.Settings, true
 }
@@ -47,7 +46,7 @@ func (i *instance) applyAppSettings(ctx context.Context, v *frontend.Viewer, pol
 	if i.protocol == "emby" {
 		configuration["IntroSkipMode"] = embyIntroSkipMode(settings.SkipIntro)
 	}
-	if limit := appprefs.Bitrate(settings.StreamingQualityWifi); limit > 0 {
+	if limit := frontend.StreamingQualityBitrate(settings.StreamingQualityWifi); limit > 0 {
 		if current, _ := policy["RemoteClientBitrateLimit"].(int); current <= 0 || limit < current {
 			policy["RemoteClientBitrateLimit"] = limit
 		}
@@ -61,7 +60,7 @@ func (i *instance) appStreamingCap(ctx context.Context, v *frontend.Viewer) int 
 	if !ok {
 		return 0
 	}
-	return appprefs.Bitrate(settings.StreamingQualityWifi)
+	return frontend.StreamingQualityBitrate(settings.StreamingQualityWifi)
 }
 
 // embyIntroSkipMode is Emby's IntroSkipMode for a skip mode.

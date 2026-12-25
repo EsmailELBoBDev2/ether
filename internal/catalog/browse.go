@@ -1424,7 +1424,10 @@ func (c *Catalog) browseWhereTierWithMembership(f core.Filter, membershipOnly bo
 		args = append(args, condArgs...)
 	}
 	if f.Query != "" {
-		match, matchArgs := c.titleMatch("t.", f.Query)
+		match, matchArgs, isID := c.titleIDMatch("t.", f.Query)
+		if !isID {
+			match, matchArgs = c.titleMatch("t.", f.Query)
+		}
 		conds = append(conds, match)
 		args = append(args, matchArgs...)
 	}

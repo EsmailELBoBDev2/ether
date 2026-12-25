@@ -7,7 +7,7 @@ new work goes on in the betas.
 
 | Line | Branch | Versions |
 | --- | --- | --- |
-| Stable | `release/0.4.2`, one branch per stable version | `v0.4.2`, then hotfixes `v0.4.3`, `v0.4.4` |
+| Stable | `stable/0.4.2`, one branch per stable version | `v0.4.2`, then hotfixes `v0.4.3`, `v0.4.4` |
 | Beta | `beta` | `v0.5.0-beta.1` and on, the next minor version |
 
 - **Every fix goes into `beta` first.** Take it over to the stable branch with
@@ -19,7 +19,7 @@ new work goes on in the betas.
 - **Docker:** `latest` follows stable releases. `beta` moves only to a version higher
   than what both channels offer, so a hotfix leaves it alone.
 - A tag needs green push CI on its exact commit. Pushes to `main`, `beta` and
-  `release/**` run it.
+  `stable/**` run it.
 - Each line has its own notes in `release-notes/<tag>.md`. The notes of a stable
   release say what changed since the last stable release, not since the last beta.
 
@@ -67,7 +67,7 @@ to 03:00–06:00. Production stays on Stable.
 
 ## Final release
 
-With owner approval, cut `release/X.Y.Z` from the accepted beta commit and take
+With owner approval, cut `stable/X.Y.Z` from the accepted beta commit and take
 proven fixes over from `beta`. Write `release-notes/vX.Y.Z.md`, set `version` and
 `appVersion` in `packaging/helm/ether/Chart.yaml`, run the certification gate for
 the version, and wait for successful push CI on the exact release commit. Tag that

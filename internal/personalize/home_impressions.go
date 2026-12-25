@@ -438,6 +438,51 @@ func pruneHomeRankFeatures(ctx context.Context, db *sql.DB, maxItems int) (int64
 	return removed, nil
 }
 
+const (
+	// homeKeptDays is how long what Home showed is of use: the reports and the rows
+	// look back 90 days, and an example for training ends after 60 (homeRankItem.Expires).
+	homeKeptDays = 100
+	// homePruneBatch is what one turn removes. A row lies on two or three pages.
+	homePruneBatch = 32
+	homePruneRest  = 50 * time.Millisecond
+)
+
+// pruneHomes removes what Home showed more than homeKeptDays ago, a few rows at a time.
+// A server that kept 400 days of it has some ten thousand of them for each viewer.
+func pruneHomes(ctx context.Context, db *sql.DB, now time.Time) (int64, error) {
+	ctx = store.BulkMaintenanceWrite(ctx)
+	cut := ms(now.AddDate(0, 0, -homeKeptDays))
+	const batch = `FROM personalize_home_impressions WHERE observed_at<? ORDER BY observed_at LIMIT ?`
+	var removed int64
+	for {
+		if err := store.GiveWay(ctx, db, time.Minute); err != nil {
+			return removed, err
+		}
+		// Read first: whoever wants to save something does not wait for these pages.
+		var size int64
+		if err := db.QueryRowContext(ctx, `SELECT COALESCE(SUM(LENGTH(payload)),0) FROM (SELECT payload `+batch+`) old`, cut, homePruneBatch).Scan(&size); err != nil || size == 0 {
+			return removed, err
+		}
+		result, err := db.ExecContext(ctx, `DELETE FROM personalize_home_impressions WHERE (user_id,window_id) IN (SELECT user_id,window_id `+batch+`)`, cut, homePruneBatch)
+		if err != nil {
+			return removed, err
+		}
+		n, err := result.RowsAffected()
+		removed += n
+		if err != nil || n < homePruneBatch {
+			return removed, err
+		}
+		select {
+		case <-ctx.Done():
+			return removed, ctx.Err()
+		case <-time.After(homePruneRest):
+		}
+		if err := store.WaitWALBudget(ctx, db); err != nil {
+			return removed, err
+		}
+	}
+}
+
 func init() {
 	const table = `
 CREATE TABLE personalize_home_impressions (

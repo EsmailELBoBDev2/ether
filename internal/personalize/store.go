@@ -558,16 +558,19 @@ func (s *sqlStore) replaceOverrides(ctx context.Context, userID int64, os []core
 // ---- retention -------------------------------------------------------------------
 
 // purge applies retention: item impressions older than itemDays days, row
-// impressions and plays older than 400 days. It returns the rows removed.
+// impressions and plays older than 400 days, and what Home showed (pruneHomes).
+// It returns the rows removed.
 func (s *sqlStore) purge(ctx context.Context, now time.Time, itemRetention time.Duration) (int64, error) {
-	var total int64
+	total, err := pruneHomes(ctx, store.WorkDB(ctx, s.db), now)
+	if err != nil {
+		return total, err
+	}
 	cutItems := dayOf(now.Add(-itemRetention), s.loc)
 	cutRows := dayOf(now.AddDate(0, 0, -400), s.loc)
 	for _, st := range []struct {
 		q   string
 		arg any
 	}{
-		{`DELETE FROM personalize_home_impressions WHERE observed_at < ?`, ms(now.AddDate(0, 0, -400))},
 		{`DELETE FROM personalize_item_impressions WHERE day < ?`, cutItems},
 		{`DELETE FROM personalize_row_impressions WHERE day < ?`, cutRows},
 		{`DELETE FROM personalize_recommendation_days WHERE day < ?`, cutRows},

@@ -20,6 +20,7 @@ import {
   qualityLabel,
   SUBTITLE_MODES,
 } from "../viewers/shared";
+import { HideTitlePicker, type PickableTitle, type PickedTitle } from "./HideTitlePicker";
 
 /** A rule a viewer adds on top of the owner's catalogue rules: hide only. */
 type HideRule = {
@@ -27,7 +28,7 @@ type HideRule = {
   action?: string;
   mediaType: string;
   match: string;
-  rules: { field: string; op: string; value: unknown }[];
+  rules: { field: string; op: string; value: unknown; labels?: string[] }[];
   scope?: string;
 };
 
@@ -107,7 +108,7 @@ const FIELD_KEYS: Record<keyof Settings, string> = {
 };
 
 /** The fields a simple hide rule can test. */
-const HIDE_FIELDS = ["genre", "keyword", "studio", "country", "language"];
+const HIDE_FIELDS = ["title", "genre", "keyword", "studio", "country", "language"];
 
 class SaveError extends Error {
   constructor(readonly status: number) {
@@ -140,6 +141,22 @@ async function call(
   });
   if (!res.ok) throw new SaveError(res.status);
   return (await res.json()) as MySettingsReply;
+}
+
+/** Movies and shows this viewer may see: the server owner's and a parent's blocks apply. */
+async function searchTitles({ token, viewerId }: Source, query: string): Promise<PickableTitle[]> {
+  const q = `?q=${encodeURIComponent(query)}`;
+  if (viewerId !== undefined) {
+    const reply = await apiFetch<{ titles: PickableTitle[] }>(
+      `/viewers/${viewerId}/self-service/titles${q}`,
+    );
+    return reply.titles;
+  }
+  const res = await fetch(`/ether/api/me/settings/titles${q}`, {
+    headers: { Authorization: `Bearer ${token}`, "X-Ether-Request": "1" },
+  });
+  if (!res.ok) throw new SaveError(res.status);
+  return ((await res.json()) as { titles: PickableTitle[] }).titles;
 }
 
 function rowLabel(kind: string): string {
@@ -191,6 +208,8 @@ function choiceDetail(choice: VersionChoice): string {
 
 function hideFieldLabel(field: string): string {
   switch (field) {
+    case "title":
+      return t("Title");
     case "genre":
       return t("Genre");
     case "keyword":
@@ -218,6 +237,20 @@ function makeRule(mediaType: string, field: string, values: string[]): HideRule 
   return { action: "hide", mediaType, match: "all", rules: [{ field, op: "in", value: values }] };
 }
 
+function titleRule(picked: PickedTitle[]): HideRule {
+  const rule = makeRule(
+    "mixed",
+    "title",
+    picked.map((p) => p.key),
+  );
+  return { ...rule, rules: rule.rules.map((r) => ({ ...r, labels: picked.map((p) => p.label) })) };
+}
+
+function pickedTitles(rule: HideRule): PickedTitle[] {
+  const labels = rule.rules[0]?.labels ?? [];
+  return (simpleRule(rule)?.values ?? []).map((key, i) => ({ key, label: labels[i] || key }));
+}
+
 /**
  * "My settings" on /ether/me: the settings a viewer changes for themselves.
  * A setting the owner locked shows read-only; a Kids account gets fewer.
@@ -231,6 +264,7 @@ export function MySettings({ token, viewerId }: { token?: string; viewerId?: num
   const [data, setData] = useState<MySettingsReply | null>(null);
   const [draft, setDraft] = useState<Settings>({});
   const [saving, setSaving] = useState(false);
+  const findTitles = useCallback((query: string) => searchTitles(source, query), [source]);
 
   useEffect(() => {
     let active = true;
@@ -739,8 +773,14 @@ export function MySettings({ token, viewerId }: { token?: string; viewerId?: num
         <>
           <p className="px-5 pt-4 text-sm text-fg-muted">
             {byOwner
-              ? t("Only hides more titles for this viewer, on top of your rules.")
-              : t("Your own rules hide more titles. The server owner's rules still apply.")}
+              ? t(
+                  "Hides more titles, on top of your rules. The viewer can undo these unless you lock this; to block a title for good, use your own rules for this viewer.",
+                )
+              : data.kid
+                ? t(
+                    "Hide movies and shows you don't want to see. Anything a parent or the server owner blocked stays blocked.",
+                  )
+                : t("Your own rules hide more titles. The server owner's rules still apply.")}
           </p>
           {hides.map((rule, index) => {
             const simple = simpleRule(rule);
@@ -753,21 +793,23 @@ export function MySettings({ token, viewerId }: { token?: string; viewerId?: num
                   <div className="flex flex-wrap items-start gap-2">
                     {simple ? (
                       <>
-                        <Select
-                          className="w-full sm:w-40"
-                          aria-label={t("Hide")}
-                          value={rule.mediaType}
-                          onChange={(e) =>
-                            setHide(
-                              index,
-                              makeRule(e.currentTarget.value, simple.field, simple.values),
-                            )
-                          }
-                        >
-                          <option value="mixed">{t("Movies and shows")}</option>
-                          <option value="movie">{t("Movies")}</option>
-                          <option value="show">{t("TV shows")}</option>
-                        </Select>
+                        {simple.field !== "title" ? (
+                          <Select
+                            className="w-full sm:w-40"
+                            aria-label={t("Hide")}
+                            value={rule.mediaType}
+                            onChange={(e) =>
+                              setHide(
+                                index,
+                                makeRule(e.currentTarget.value, simple.field, simple.values),
+                              )
+                            }
+                          >
+                            <option value="mixed">{t("Movies and shows")}</option>
+                            <option value="movie">{t("Movies")}</option>
+                            <option value="show">{t("TV shows")}</option>
+                          </Select>
+                        ) : null}
                         <Select
                           className="w-full sm:w-36"
                           aria-label={t("Where")}
@@ -775,7 +817,14 @@ export function MySettings({ token, viewerId }: { token?: string; viewerId?: num
                           onChange={(e) =>
                             setHide(
                               index,
-                              makeRule(rule.mediaType, e.currentTarget.value, simple.values),
+                              // Title keys and words never carry over to each other.
+                              makeRule(
+                                e.currentTarget.value === "title" ? "mixed" : rule.mediaType,
+                                e.currentTarget.value,
+                                simple.field === "title" || e.currentTarget.value === "title"
+                                  ? []
+                                  : simple.values,
+                              ),
                             )
                           }
                         >
@@ -786,14 +835,23 @@ export function MySettings({ token, viewerId }: { token?: string; viewerId?: num
                           ))}
                         </Select>
                         <div className="min-w-0 flex-1">
-                          <ListText
-                            ariaLabel={hideFieldLabel(simple.field)}
-                            value={simple.values}
-                            disabled={locked("catalogue") || saving}
-                            onChange={(values) =>
-                              setHide(index, makeRule(rule.mediaType, simple.field, values))
-                            }
-                          />
+                          {simple.field === "title" ? (
+                            <HideTitlePicker
+                              picked={pickedTitles(rule)}
+                              search={findTitles}
+                              disabled={locked("catalogue") || saving}
+                              onChange={(picked) => setHide(index, titleRule(picked))}
+                            />
+                          ) : (
+                            <ListText
+                              ariaLabel={hideFieldLabel(simple.field)}
+                              value={simple.values}
+                              disabled={locked("catalogue") || saving}
+                              onChange={(values) =>
+                                setHide(index, makeRule(rule.mediaType, simple.field, values))
+                              }
+                            />
+                          )}
                         </div>
                       </>
                     ) : (
@@ -820,7 +878,7 @@ export function MySettings({ token, viewerId }: { token?: string; viewerId?: num
               variant="outline"
               type="button"
               disabled={hides.length >= maxHides}
-              onClick={() => patch({ catalogueHides: [...hides, makeRule("mixed", "genre", [])] })}
+              onClick={() => patch({ catalogueHides: [...hides, makeRule("mixed", "title", [])] })}
             >
               {t("Add rule")}
             </Button>

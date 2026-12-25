@@ -20,6 +20,8 @@ type SelfService interface {
 	Settings(ctx context.Context, viewerID int64) (any, error)
 	// SaveSettings applies a partial change from the viewer.
 	SaveSettings(ctx context.Context, viewerID int64, fields map[string]json.RawMessage) (any, error)
+	// SearchTitles finds movies and shows the viewer may see, to hide.
+	SearchTitles(ctx context.Context, viewerID int64, query string) (any, error)
 	// OwnerSettings is one viewer's locks, the adult libraries the
 	// owner turned on for them and the viewer's own choices.
 	OwnerSettings(ctx context.Context, viewerID int64) (any, error)
@@ -72,6 +74,40 @@ func (h *Handler) handleMySettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	v, err := h.deps.SelfService.SaveSettings(r.Context(), viewer.ID, fields)
+	h.selfServiceReply(w, r, v, err)
+}
+
+// handleMySettingsTitles is GET /api/me/settings/titles.
+func (h *Handler) handleMySettingsTitles(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !csrfOK(r) {
+		writeError(w, http.StatusForbidden, "csrf", "request rejected")
+		return
+	}
+	viewer, err := h.portalViewer(r)
+	if err != nil || viewer == nil {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "sign in required")
+		return
+	}
+	if h.deps.SelfService == nil {
+		writeError(w, http.StatusNotFound, "not_found", "My settings are not available.")
+		return
+	}
+	v, err := h.deps.SelfService.SearchTitles(r.Context(), viewer.ID, r.URL.Query().Get("q"))
+	h.selfServiceReply(w, r, v, err)
+}
+
+// handleViewerSelfServiceTitles is GET /api/viewers/{id}/self-service/titles.
+func (h *Handler) handleViewerSelfServiceTitles(w http.ResponseWriter, r *http.Request) {
+	u, ok := h.viewerByID(w, r)
+	if !ok {
+		return
+	}
+	if h.deps.SelfService == nil {
+		writeError(w, http.StatusServiceUnavailable, "unavailable", "Viewer settings are not available.")
+		return
+	}
+	v, err := h.deps.SelfService.SearchTitles(r.Context(), u.ID, r.URL.Query().Get("q"))
 	h.selfServiceReply(w, r, v, err)
 }
 

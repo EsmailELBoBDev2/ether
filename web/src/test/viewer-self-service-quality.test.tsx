@@ -29,10 +29,10 @@ it("lets the owner change what a viewer chose, locked or not", async () => {
     }),
   );
   render(<ViewerSelfService id={7} />);
-  fireEvent.change(await screen.findByLabelText("Preferred quality"), {
-    target: { value: "720p" },
-  });
+  expect(await screen.findByText("What this viewer chose")).toBeInTheDocument();
   fireEvent.click(screen.getByLabelText("Trending"));
+  fireEvent.change(screen.getByLabelText("Preferred quality"), { target: { value: "720p" } });
+  await waitFor(() => expect(screen.getByLabelText("Preferred quality")).toHaveValue("720p"));
   fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
   await waitFor(() => expect(bodies).toEqual([{ hiddenRows: [], preferredQuality: "720p" }]));
   await waitFor(() => expect(screen.getByLabelText("Preferred quality")).toHaveValue("720p"));

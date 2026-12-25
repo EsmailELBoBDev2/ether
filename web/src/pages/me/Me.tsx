@@ -505,7 +505,8 @@ export default function Me() {
   const localOn = methods?.includes("local") ?? false;
   const plexOn = methods?.includes("plex") ?? false;
   const inviting = Boolean(inviteSecret);
-  const settingUp = !inviting && Boolean(token && viewer?.needsSignInSetup);
+  // The password is the viewer's to choose, so the owner's view skips that step.
+  const settingUp = !inviting && !ownerView && Boolean(token && viewer?.needsSignInSetup);
   const signedIn = !inviting && !settingUp && Boolean(token && viewer);
   const detail = approved ? approvalDetail(approved.device ?? "", approved.app ?? "") : "";
   const heading = inviting

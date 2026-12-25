@@ -156,6 +156,7 @@ var (
 	ErrPrepareSlow            = core.ErrPrepareSlow
 	ErrPlaybackSourceTimeout  = core.ErrPlaybackSourceTimeout
 	ErrPreparing              = core.ErrPreparing
+	ErrSessionOwnerGone       = core.ErrSessionOwnerGone
 	ErrImageGrantSigning      = errors.New("could not sign artwork")
 	ErrVersionUnavailable     = core.ErrVersionUnavailable
 	ErrJobsBusy               = core.ErrJobsBusy

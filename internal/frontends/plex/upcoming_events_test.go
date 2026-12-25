@@ -33,13 +33,13 @@ func (e *eventSchedule) UpcomingEvents(_ context.Context, _ *frontend.Viewer, q 
 
 func (e *eventSchedule) UpcomingEvent(ctx context.Context, viewer *frontend.Viewer, id string) (*frontend.LiveEvent, error) {
 	e.plugins++
-	if event, ok := e.StoredUpcomingEvent(ctx, viewer, id); ok {
+	if event, ok := e.StoredEvent(ctx, viewer, id); ok {
 		return event, nil
 	}
 	return nil, frontend.ErrNotFound
 }
 
-func (e *eventSchedule) StoredUpcomingEvent(_ context.Context, _ *frontend.Viewer, id string) (*frontend.LiveEvent, bool) {
+func (e *eventSchedule) StoredEvent(_ context.Context, _ *frontend.Viewer, id string) (*frontend.LiveEvent, bool) {
 	for i := range e.events {
 		if e.events[i].ID == id {
 			return &e.events[i], true
@@ -177,7 +177,7 @@ func TestUpcomingEventsRowHidden(t *testing.T) {
 }
 
 func TestUpcomingEventPosterAndBadKeys(t *testing.T) {
-	f, _, _ := eventFixture(t)
+	f, schedule, _ := eventFixture(t)
 	posters := &drawnPosters{}
 	f.srv.setGeneratedPosters(posters)
 	thumb := readEvents(t, f, upcomingEventsPath).MediaContainer.Metadata[0].Thumb
@@ -189,6 +189,9 @@ func TestUpcomingEventPosterAndBadKeys(t *testing.T) {
 		if p := posters.last; p.Title != "Chiefs at Bills" || p.Subtitle != "NFL · Dec 22 7:30 PM" {
 			t.Errorf("%s drew %+v", path, p)
 		}
+	}
+	if schedule.plugins != 0 {
+		t.Errorf("the pictures asked a plugin %d times", schedule.plugins)
 	}
 	for _, key := range []string{"event-", "event-!!", frontend.UpcomingEventKey("no-namespace"), frontend.UpcomingEventKey("a:b:gone")} {
 		if rec := f.get(t, "/library/metadata/"+key, jsonAccept...); rec.Code != http.StatusNotFound {

@@ -66,9 +66,10 @@ type LiveEventSchedule interface {
 	UpcomingEvents(ctx context.Context, viewer *Viewer, q UpcomingEventsQuery) (events []LiveEvent, pending bool, err error)
 	// UpcomingEvent returns one event the viewer may see.
 	UpcomingEvent(ctx context.Context, viewer *Viewer, id string) (*LiveEvent, error)
-	// StoredUpcomingEvent is UpcomingEvent for Home: it never waits for a
-	// plugin, and false also means that the stored schedule doesn't list the event.
-	StoredUpcomingEvent(ctx context.Context, viewer *Viewer, id string) (*LiveEvent, bool)
+	// StoredEvent is UpcomingEvent for Home, lists and pictures: it never waits for
+	// a plugin. It is nil for an event that this server doesn't know. listed is false
+	// for one that the schedule has listed and doesn't any more.
+	StoredEvent(ctx context.Context, viewer *Viewer, id string) (event *LiveEvent, listed bool)
 	// ScheduleRevision changes when the stored schedule does.
 	ScheduleRevision() uint64
 }

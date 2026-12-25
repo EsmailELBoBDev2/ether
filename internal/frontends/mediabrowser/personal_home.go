@@ -1252,7 +1252,7 @@ func (i *instance) personalFolder(r *http.Request, v *frontend.Viewer, shelf per
 		i.jellyfinCollectionFolder(item, shelf.wireID)
 		item["ParentId"] = jellyfinRootID()
 		item["ChildCount"] = shelf.count
-		if shelf.row.Purpose == frontend.RowEvents && isJellyfinWebClient(device(r).Product) {
+		if shelf.row.Purpose == frontend.RowEvents && showsJellyfinWebPages(device(r).Product) {
 			// It opens a folder of films as a film library, under "Recently Added
 			// Movies". A channel is a plain list under its own name, with upright
 			// cards on Home as well and no button to play all.

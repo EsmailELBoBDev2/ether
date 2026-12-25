@@ -119,15 +119,16 @@ func (a *App) titleOfEvent(ctx context.Context, event frontend.LiveEvent, langua
 	return title
 }
 
-// eventTitle is one event the viewer may see.
+// eventTitle is one event the viewer may see. It asks no plugin: lists ask for each of
+// their titles and pictures here, and somebody waits for them.
 func (a *App) eventTitle(ctx context.Context, viewer *core.User, key core.RatingKey) (*core.Title, error) {
 	id, ok := a.liveEvents.ScheduledEventID(ctx, key)
 	if !ok {
 		return nil, core.ErrNotFound
 	}
-	event, err := surfaceLiveEvents{app: a}.UpcomingEvent(ctx, viewer, id)
-	if err != nil {
-		return nil, err
+	event, _ := surfaceLiveEvents{app: a}.StoredEvent(ctx, viewer, id)
+	if event == nil {
+		return nil, core.ErrNotFound
 	}
 	return a.titleOfEvent(ctx, *event, experience.ItemLanguage(ctx)), nil
 }
@@ -139,8 +140,8 @@ func (a *App) storedEventTitle(ctx context.Context, key core.RatingKey) (*core.T
 	if !ok {
 		return nil, core.ErrNotFound
 	}
-	event, ok := a.liveEvents.ScheduledEvent(ctx, id)
-	if !ok {
+	event, _, known := a.liveEvents.KnownEvent(ctx, id)
+	if !known {
 		return nil, core.ErrNotFound
 	}
 	return a.titleOfEvent(ctx, titledEvents([]core.LiveEvent{event})[0], experience.ItemLanguage(ctx)), nil

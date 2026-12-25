@@ -144,8 +144,8 @@ func (s *Server) eventStillUpcoming(ctx context.Context, viewer *frontend.User, 
 	if !ok || !named {
 		return false
 	}
-	event, ok := schedule.StoredUpcomingEvent(ctx, viewer, id)
-	if !ok {
+	event, listed := schedule.StoredEvent(ctx, viewer, id)
+	if !listed {
 		return false
 	}
 	start := frontend.DescribeEvent(*event, s.now().Local(), "").Start
@@ -192,9 +192,15 @@ func (s *Server) serveUpcomingEventArt(w http.ResponseWriter, r *http.Request, k
 		writeHTTPError(w, http.StatusNotFound)
 		return
 	}
-	event, err := s.upcomingEvent(r, id)
-	if err != nil {
-		s.writeErr(w, r, err)
+	schedule, ok := s.liveEventSchedule()
+	if !ok {
+		writeHTTPError(w, http.StatusNotFound)
+		return
+	}
+	// A row asks for a picture of each card: none of them waits for the plugin.
+	event, _ := schedule.StoredEvent(r.Context(), FromContext(r.Context()).User, id)
+	if event == nil {
+		writeHTTPError(w, http.StatusNotFound)
 		return
 	}
 	width := photoCanvasWidth(r, false)

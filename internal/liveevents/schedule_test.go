@@ -236,6 +236,9 @@ func TestScheduledEventID(t *testing.T) {
 	if !find() {
 		t.Fatal("an open details page loses its event once it starts")
 	}
+	if event, listed, known := hub.KnownEvent(ctx, id); !known || listed || event.ID != id {
+		t.Fatalf("a started event is known as %q, %t, listed %t", event.ID, known, listed)
+	}
 	if _, ok := hub.ScheduledEventID(ctx, core.EventKey("plug.a:scores:other")); ok {
 		t.Fatal("unknown event found")
 	}

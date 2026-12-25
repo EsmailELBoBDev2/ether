@@ -135,6 +135,12 @@ func isJellyfinWebClient(product string) bool {
 		isDesktopMediaBrowserClient(product)
 }
 
+// showsJellyfinWebPages reports every app that draws its pages with Jellyfin Web, the
+// ones for LG and Samsung TVs as well.
+func showsJellyfinWebPages(product string) bool {
+	return isJellyfinWebClient(product) || strings.EqualFold(product, "Jellyfin for WebOS") || strings.EqualFold(product, "Jellyfin for Tizen")
+}
+
 // jellyfinDetailMenuClient reports the apps that start playback from Jellyfin
 // Web's detail page. The Android app names itself "Jellyfin for Android".
 func jellyfinDetailMenuClient(product string) bool {

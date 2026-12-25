@@ -33,9 +33,9 @@ type scheduleCache struct {
 type scheduleDay struct {
 	generation uint64
 	events     []core.LiveEvent
-	// ids keeps the events the day has listed, so a details page that is
-	// already open still finds its event once it has started.
-	ids       map[core.RatingKey]string
+	// known keeps the events the day has listed. A page, a list or a picture that is
+	// already open still finds its event once it has started, without asking a plugin.
+	known     map[core.RatingKey]core.LiveEvent
 	fetchedAt time.Time
 	triedAt   time.Time
 }
@@ -124,35 +124,49 @@ func (h *Hub) beginWork() bool {
 
 // ScheduledEvent returns a stored coming event without asking its plugin.
 func (h *Hub) ScheduledEvent(ctx context.Context, id string) (core.LiveEvent, bool) {
-	if h == nil {
+	event, listed, _ := h.KnownEvent(ctx, id)
+	if !listed {
 		return core.LiveEvent{}, false
+	}
+	return event, true
+}
+
+// KnownEvent is ScheduledEvent for what is on a screen already: it also finds an event
+// that the schedule has listed and doesn't any more, because it has started. listed
+// tells the two apart.
+func (h *Hub) KnownEvent(ctx context.Context, id string) (event core.LiveEvent, listed, known bool) {
+	if h == nil {
+		return core.LiveEvent{}, false, false
 	}
 	pluginID, feedID, _, ok := core.ParseLiveEventID(id)
 	if !ok {
-		return core.LiveEvent{}, false
+		return core.LiveEvent{}, false, false
 	}
 	feed, ok := h.lookupFeed(ctx, pluginID, feedID)
 	if !ok {
-		return core.LiveEvent{}, false
+		return core.LiveEvent{}, false, false
 	}
+	key := core.EventKey(id)
 	h.schedule.mu.Lock()
 	defer h.schedule.mu.Unlock()
-	var found *core.LiveEvent
 	var read time.Time
 	for _, day := range h.schedule.days[feed.Key()] {
 		if day.generation != feed.generation {
 			continue
 		}
 		for i := range day.events {
-			if day.events[i].ID == id && (found == nil || day.fetchedAt.After(read)) {
-				found, read = &day.events[i], day.fetchedAt
+			if day.events[i].ID == id && (!listed || day.fetchedAt.After(read)) {
+				event, read, listed, known = day.events[i], day.fetchedAt, true, true
 			}
 		}
+		if earlier, ok := day.known[key]; ok && earlier.ID == id && !listed {
+			event, known = earlier, true
+		}
 	}
-	if found == nil {
-		return core.LiveEvent{}, false
+	if !known {
+		return core.LiveEvent{}, false, false
 	}
-	return found.Clone(), true
+	return event.Clone(), listed, true
 }
 
 // ScheduledEventID returns the event a key names, if the schedule has listed
@@ -174,8 +188,8 @@ func (h *Hub) scheduledEventID(key core.RatingKey) (string, bool) {
 	defer h.schedule.mu.Unlock()
 	for _, feed := range h.schedule.days {
 		for _, day := range feed {
-			if id, ok := day.ids[key]; ok {
-				return id, true
+			if event, ok := day.known[key]; ok {
+				return event.ID, true
 			}
 		}
 	}
@@ -219,11 +233,11 @@ func (h *Hub) refreshSchedule(feed FeedInfo, dates []string) {
 		if err == nil {
 			changed = !slices.EqualFunc(day.events, events, sameScheduledEvent)
 			day.events, day.fetchedAt = events, now
-			if day.ids == nil {
-				day.ids = make(map[core.RatingKey]string, len(events))
+			if day.known == nil {
+				day.known = make(map[core.RatingKey]core.LiveEvent, len(events))
 			}
 			for _, event := range events {
-				day.ids[core.EventKey(event.ID)] = event.ID
+				day.known[core.EventKey(event.ID)] = event
 			}
 		}
 		c.mu.Unlock()

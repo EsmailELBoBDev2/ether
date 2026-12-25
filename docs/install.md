@@ -1118,7 +1118,8 @@ does not encrypt existing snapshots or older downloads.
 Plex apps know every node's address. When a node stops or loses its network,
 apps reconnect through another node and playback resumes from the last
 reported position, usually after a brief pause. A stream that was cut off
-mid-response restarts rather than continuing seamlessly. If the node that
+mid-response restarts rather than continuing seamlessly. Jellyfin and Emby apps
+may need a new Play. If the node that
 failed was the leader, another node takes over plex.tv publishing and
 scheduled work within seconds.
 

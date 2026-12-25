@@ -878,8 +878,10 @@ delivery and controller loss by force-delete and pause at startup and steady
 state; Jellyfin transcode and controller loss; an Emby baseline) and the five
 mode gates (copied-AAC ramp loss at segments 1, 2 and 3, AC3-to-AAC steady
 recovery, bounded-copy steady recovery), each with zero client stalls, all eight
-media checks, successful controls and cleanup inside 15 s. The table, runtimes
-and fixture limits are in
+media checks, successful controls and cleanup inside 15 s. This was measured with
+separate role pods and two transcode nodes, by killing and pausing pods. With full
+pods, losing the pod that plays ends the stream. The table, runtimes and fixture
+limits are in
 [the acceptance guide](kubernetes-acceptance.md#v035-matrix-2026-11-07).
 Native GPU encoder loss with CPU recovery and physical host power loss are not
 measured. Local NVENC restart-clock and software splice proofs remain scoped to

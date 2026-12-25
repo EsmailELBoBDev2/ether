@@ -394,7 +394,7 @@ it("opens a viewer's page for the server owner and closes it", async () => {
     ).toBeInTheDocument();
     // This viewer has not chosen a password yet; that is not the owner's to do.
     expect(await screen.findByRole("heading", { name: "Your account" })).toBeInTheDocument();
-    expect(screen.queryByLabelText("New password")).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Choose your password" })).not.toBeInTheDocument();
     expect(window.location.search).toBe("");
     expect(sessionStorage.getItem("ether.viewerPortal")).toBe("owner-view");
     fireEvent.click(screen.getByRole("button", { name: "Close" }));

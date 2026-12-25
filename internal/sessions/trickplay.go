@@ -89,19 +89,48 @@ func (b *Broker) waitForLocalPreview(ctx context.Context, src core.TrickplaySour
 // title. The Plex apps ask once per hover and do not retry a 503.
 const streamedPreviewWait = 8 * time.Second
 
+// streamedPreviewWaits is how many frame requests one playback may hold. The film's
+// own segments use the same few connections, and not every app gives up old hovers.
+const streamedPreviewWaits = 2
+
+func (b *Broker) holdPreviewWait(playID string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.previewWaits[playID] >= streamedPreviewWaits {
+		return false
+	}
+	if b.previewWaits == nil {
+		b.previewWaits = make(map[string]int)
+	}
+	b.previewWaits[playID]++
+	return true
+}
+
+func (b *Broker) releasePreviewWait(playID string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.previewWaits[playID]--; b.previewWaits[playID] <= 0 {
+		delete(b.previewWaits, playID)
+	}
+}
+
 // waitForStreamedPreview waits for the frame of slot itself: the coarse frame
 // that arrives first can be most of a minute away, and apps keep what they get.
-func (b *Broker) waitForStreamedPreview(ctx context.Context, src core.TrickplaySource, slot int) {
+func (b *Broker) waitForStreamedPreview(ctx context.Context, playID string, src core.TrickplaySource, slot int) {
 	frames, ok := b.deps.Trickplay.(core.TrickplayInspector)
-	if !ok {
+	work, knows := b.deps.Trickplay.(core.TrickplayPending)
+	if !ok || !knows || !b.holdPreviewWait(playID) {
 		return
 	}
+	defer b.releasePreviewWait(playID)
 	ctx, cancel := context.WithTimeout(ctx, streamedPreviewWait)
 	defer cancel()
 	tick := time.NewTicker(50 * time.Millisecond)
 	defer tick.Stop()
 	for {
-		if snap, ok := frames.TrickplaySheetSnapshot(src.ReleaseID, src.Info.Duration, slot, 1); ok && !snap.Fallback ||
+		// Asked before the look, so that a frame made in between is seen.
+		pending := work.TrickplayPending(src.ReleaseID, slot)
+		if snap, ok := frames.TrickplaySheetSnapshot(src.ReleaseID, src.Info.Duration, slot, 1); ok && !snap.Fallback || !pending ||
 			b.trickplayFailed(src.ReleaseID, src.Request) || !src.Current() {
 			return
 		}
@@ -705,7 +734,7 @@ func (b *Broker) SourceTrickplay(ctx context.Context, ps *core.PlaySession, requ
 	demand.RequestTrickplay(ctx, src)
 	b.waitForLocalPreview(ctx, src)
 	if streamed {
-		b.waitForStreamedPreview(ctx, src, int(*frame/interval))
+		b.waitForStreamedPreview(ctx, ps.ID, src, int(*frame/interval))
 	}
 	return !b.trickplayFailed(key, &req)
 }

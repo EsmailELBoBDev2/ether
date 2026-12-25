@@ -475,8 +475,9 @@ func (t *Thumbnails) TrickplayFrame(releaseID string, at time.Duration) ([]byte,
 	if e.local {
 		slot := at - at%t.interval
 		frame := e.frames[slot]
-		if len(frame) == 0 && e.storedLoaded {
-			// A stored index can end one frame short of the video.
+		if len(frame) == 0 && e.storedLoaded && slot+t.interval >= e.duration {
+			// A stored index can end one frame short of the video. A gap in the
+			// middle is extracted instead.
 			frame = e.frames[slot-t.interval]
 		}
 		return append([]byte(nil), frame...), len(frame) != 0

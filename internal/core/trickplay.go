@@ -183,6 +183,12 @@ type TrickplayDemand interface {
 	RequestTrickplay(context.Context, TrickplaySource)
 }
 
+// TrickplayPending is a provider that knows whether the frame of one slot is being
+// made or waits for its turn.
+type TrickplayPending interface {
+	TrickplayPending(releaseID string, slot int) bool
+}
+
 // StoredTrickplay is a provider that can find a preview index another program
 // already made for a local source. The file is complete, or there is no path.
 type StoredTrickplay interface {

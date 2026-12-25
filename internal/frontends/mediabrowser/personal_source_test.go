@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"sync/atomic"
 	"testing"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -217,6 +218,59 @@ func TestCollectionRowFolderPagesTheWholeCollection(t *testing.T) {
 	}
 	if got := latestFolder(t, instance, "Test", views[0].ID); !slices.Equal(got, titleNames(preview)) {
 		t.Fatalf("Latest = %v, want the row", got)
+	}
+}
+
+// changedExperience moves the viewer's policy while the rows are read.
+type changedExperience struct {
+	folderExperience
+	policy *atomic.Int64
+	denied frontend.RatingKey
+}
+
+func (e changedExperience) PolicyGeneration(context.Context) (int64, error) {
+	return e.policy.Load(), nil
+}
+
+func (e changedExperience) BatchTitles(_ context.Context, _ *frontend.Viewer, keys []frontend.RatingKey) ([]frontend.Title, error) {
+	var out []frontend.Title
+	for _, key := range keys {
+		if key != e.denied {
+			out = append(out, frontend.Title{Key: key})
+		}
+	}
+	return out, nil
+}
+
+// Titles change all the time. A folder is still as large as what it opens, and
+// a kind the viewer may see nothing of any more has no folder.
+func TestFoldersAreCountedAgainAfterAChange(t *testing.T) {
+	key := core.SmartKey(16)
+	films, series := movies(1, 60), shows(1, 1)
+	for name, tt := range map[string]struct {
+		denied frontend.RatingKey
+		whole  []frontend.Title
+		want   []int
+	}{
+		"nothing taken away":  {0, slices.Concat(films, series), []int{60, 1}},
+		"the show taken away": {series[0].Key, films, []int{60}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var policy atomic.Int64
+			rows := []frontend.Row{collectionFolderRow(key, slices.Concat(films[:10], series))}
+			exp := changedExperience{folderExperience: folderExperience{collections: map[frontend.RatingKey][]frontend.Title{key: tt.whole}}, policy: &policy, denied: tt.denied}
+			exp.RowsFunc = func(context.Context, frontend.RowRequest) ([]frontend.Row, error) {
+				policy.Add(1)
+				return rows, nil
+			}
+			var got []int
+			for _, view := range splitViews(t, mountFolders(t, exp), infuseAgent, "en") {
+				got = append(got, view.ChildCount)
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Fatalf("folders hold %v, want %v", got, tt.want)
+			}
+		})
 	}
 }
 

@@ -312,7 +312,7 @@ func (i *instance) fillPersonalShelvesLocked(key string, gen personalHomeStamp, 
 				// does for those who wait for it, without what the viewer
 				// may not see now. Later requests get a new one.
 				var err error
-				if shelves, err = i.allowedShelves(ctx, &viewer, shelves); err != nil {
+				if shelves, err = i.allowedShelves(ctx, &viewer, dev, shelves); err != nil {
 					return nil
 				}
 			}
@@ -692,7 +692,7 @@ func (i *instance) RefreshPersonalHome(userID int64) {
 
 // allowedShelves takes the titles out of shelves that the viewer may not see
 // now, and the shelves that nothing is left of.
-func (i *instance) allowedShelves(ctx context.Context, v *frontend.Viewer, shelves []personalShelf) ([]personalShelf, error) {
+func (i *instance) allowedShelves(ctx context.Context, v *frontend.Viewer, dev frontend.Device, shelves []personalShelf) ([]personalShelf, error) {
 	var keys []frontend.RatingKey
 	seen := map[frontend.RatingKey]bool{}
 	for _, shelf := range shelves {
@@ -710,7 +710,8 @@ func (i *instance) allowedShelves(ctx context.Context, v *frontend.Viewer, shelv
 	if !ok {
 		return nil, frontend.ErrNotAvailable
 	}
-	titles, err := reader.BatchTitles(frontend.WithPublishedAvailability(i.host.Experience.NoProviderWait(frontend.WithFreshRequestMemo(reqmemo.Detach(ctx)))), v, keys)
+	ctx = frontend.WithPublishedAvailability(i.host.Experience.NoProviderWait(frontend.WithFreshRequestMemo(reqmemo.Detach(ctx))))
+	titles, err := reader.BatchTitles(ctx, v, keys)
 	if err != nil {
 		return nil, err
 	}
@@ -730,7 +731,10 @@ func (i *instance) allowedShelves(ctx context.Context, v *frontend.Viewer, shelv
 				continue
 			}
 			if personalCollectionCount(shelf.row)+personalPlaylistCount(shelf.row) == 0 {
+				// The whole list behind the folder is counted anew, too.
 				shelf.count = len(shelf.titles)
+				splitPersonalRow(v.ID, shelf.row.ID, &shelf, personalKindCounts(shelf.titles))
+				i.measurePersonalShelf(ctx, v, dev, &shelf)
 			}
 		}
 		out = append(out, shelf)
@@ -1727,6 +1731,10 @@ func (i *instance) writePersonalActivity(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	page, total, err := i.personalRowPage(r, v, shelf, q)
+	if err == nil && latest && len(shelf.titles) == 0 && shelf.only != "" {
+		// The row shows titles of the other kind only.
+		page, total, err = i.personalTitlePage(r, v, shelf, q)
+	}
 	if err != nil {
 		http.Error(w, "Unavailable", http.StatusServiceUnavailable)
 		return

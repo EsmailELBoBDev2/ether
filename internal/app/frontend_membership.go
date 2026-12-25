@@ -41,10 +41,14 @@ func (a *App) watchlistPage(visibility experience.Visibility) func(context.Conte
 	}
 }
 
+func (a *App) membershipRestricted(viewer *core.User) bool {
+	return !viewer.IsOwner && (viewer.MaxContentRating != "" || len(viewer.AllowedLibraries) > 0 || a.safety.Restricted(viewer))
+}
+
 func (a *App) playableMembership(ctx context.Context, viewer *core.User, visibility experience.Visibility, page *frontend.PersonalListPage) error {
 	// Match the policy applied to the old Home-derived watchlist for
 	// restricted viewers, without using its row scopes or availability gate.
-	if !viewer.IsOwner && (viewer.MaxContentRating != "" || len(viewer.AllowedLibraries) > 0 || a.safety.Restricted(viewer)) {
+	if a.membershipRestricted(viewer) {
 		keys := page.Keys[:0]
 		for _, key := range page.Keys {
 			title := page.Titles[key]
@@ -70,6 +74,15 @@ func (a *App) watchlistCount(visibility experience.Visibility) func(context.Cont
 	return func(ctx context.Context, viewer *core.User, unwatched bool) (map[core.MediaType]int, []core.Title, error) {
 		if a.watchlist == nil || a.catalog == nil {
 			return nil, nil, core.ErrNotAvailable
+		}
+		if visibility.SectionFor != nil && a.membershipRestricted(viewer) {
+			// The filters know the built-in libraries. With one of them hidden
+			// or removed, the list itself has to be read.
+			for typ, builtin := range map[core.MediaType]int{core.TypeMovie: int(core.LibraryMovies), core.TypeShow: int(core.LibraryShows)} {
+				if id, ok := visibility.SectionFor(typ); !ok || id != builtin {
+					return nil, nil, core.ErrNotAvailable
+				}
+			}
 		}
 		const checked = 200
 		counts, keys, err := a.catalog.CountWatchlist(ctx, viewer, a.titlePolicyFilters(viewer, "", core.TypeMovie, core.TypeShow), unwatched, checked+1)

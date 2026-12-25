@@ -133,6 +133,7 @@ func (i *instance) measurePersonalShelf(ctx context.Context, v *frontend.Viewer,
 	if len(shelf.titles) == 0 {
 		return
 	}
+	ctx = frontend.WithExportTitlesOnly(ctx) // only the totals are used
 	if key, ok := personalCollection(*shelf); ok {
 		page, err := i.personalCollectionPage(ctx, v, dev, *shelf, key, frontend.ItemQuery{MediaBrowserTypes: true, Limit: 1})
 		if err == nil && page.Total > 0 {
@@ -150,6 +151,11 @@ func (i *instance) measurePersonalShelf(ctx context.Context, v *frontend.Viewer,
 				return
 			}
 			counts[part.Type] = page.Total
+		}
+		if counts[frontend.TypeMovie]+counts[frontend.TypeShow] != shelf.count {
+			// A part pages whole shows, so a list with single episodes stays whole.
+			shelf.parts = nil
+			return
 		}
 		setPersonalKinds(v, shelf, counts)
 		return

@@ -148,6 +148,34 @@ func TestMixedHomeRowsAreMoviesAndShowsFoldersInInfuse(t *testing.T) {
 	}
 }
 
+// The row previews films only, while the watchlist behind it holds shows, too.
+func TestInfuseFolderOfTheKindTheRowDoesNotShow(t *testing.T) {
+	list := append(movies(1, 30), shows(1, 3)...)
+	row := folderRow("watchlist.saved", frontend.RowWatchlist, list[:20])
+	instance := mountFolders(t, folderExperience{watchlist: list}, row)
+	views := splitViews(t, instance, infuseAgent, "en")
+	if len(views) != 2 || views[0].ChildCount != 30 || views[1].ChildCount != 3 {
+		t.Fatalf("Infuse folders = %+v, want 30 movies and 3 shows", views)
+	}
+	var latest []splitFolder
+	readSplit(t, instance, infuseAgent, "en", "/Items/Latest?ParentId="+views[1].ID, &latest)
+	if len(latest) != 3 || latest[0].Name != "Show 1" {
+		t.Fatalf("Latest of the shows = %+v", latest)
+	}
+}
+
+// A part pages whole shows. A watch order that lists single episodes would lose
+// them, so it stays one folder.
+func TestWatchOrderWithEpisodesStaysOneFolder(t *testing.T) {
+	key := core.SmartKey(7)
+	list := append(movies(1, 3), frontend.Title{Key: core.EpisodeKey(1, 1, 1), Type: core.TypeEpisode, Title: "Pilot"})
+	exp := folderExperience{collections: map[frontend.RatingKey][]frontend.Title{key: list}}
+	views := splitViews(t, mountFolders(t, exp, collectionFolderRow(key, list)), infuseAgent, "en")
+	if len(views) != 1 || views[0].ChildCount != 4 {
+		t.Fatalf("Infuse folders = %+v, want one with 4 titles", views)
+	}
+}
+
 func TestInfuseIsNotServedAMixedRowByItsOldFolder(t *testing.T) {
 	instance := mountSplit(t, Jellyfin{MachineID: "test"}, splitRow("Placed", frontend.RowRecommendation, 3, 2, false))
 	whole, err := ids.GUID(ids.View, personalViewNumber(1, "Placed"))

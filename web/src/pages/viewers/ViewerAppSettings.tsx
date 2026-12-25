@@ -319,7 +319,12 @@ export function ViewerAppSettings({ id }: { id: number }) {
                 value={String(brainRot.delay ?? 0)}
                 options={CLIP_DELAYS.map((minutes) => ({
                   value: String(minutes),
-                  label: minutes === 0 ? t("Right away") : minutes === 60 ? t("1 hour") : tn(minutes, "{count} minute", "{count} minutes"),
+                  label:
+                    minutes === 0
+                      ? t("Right away")
+                      : minutes === 60
+                        ? t("1 hour")
+                        : tn(minutes, "{count} minute", "{count} minutes"),
                 }))}
                 disabled={busy}
                 onPick={(value) => void save({ brainRot: { delay: Number(value) } })}

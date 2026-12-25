@@ -312,6 +312,7 @@ type Broker struct {
 	timelineDone     chan struct{}
 
 	previews             map[string]previewSession
+	previewWaits         map[string]int // held frame requests by playback, guarded by mu
 	shortMediaMu         sync.Mutex
 	shortMedia           map[string]shortMediaDelivery
 	endedPreviews        map[string]endedPreview

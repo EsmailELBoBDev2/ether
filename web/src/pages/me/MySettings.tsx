@@ -8,10 +8,11 @@ import {
   toast,
 } from "@braedonsaunders/appkit-ui";
 import { ArrowDown, ArrowUp, X } from "lucide-react";
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { RatingLimitRow } from "../../components/UserLimits";
 import { SettingsRow } from "../../components/SettingsRow";
 import { t } from "../../i18n";
+import { apiFetch, errorMessage } from "../../lib/api";
 import {
   ListText,
   OrderedLanguagePicker,
@@ -79,7 +80,11 @@ type MySettingsReply = {
   libraries?: Library[];
   liveTVAvailable?: boolean;
   maxHideRules?: number;
+  qualityCapped?: boolean;
 };
+
+/** The settings the owner edits here; the others have their own console controls. */
+const OWNER_KEYS = ["libraries", "home", "quality", "catalogue"];
 
 /** Which setting group (lock key) each field belongs to. */
 const FIELD_KEYS: Record<keyof Settings, string> = {
@@ -110,10 +115,20 @@ class SaveError extends Error {
   }
 }
 
+/** Who is changing the settings: the viewer, or the owner in the console. */
+type Source = { token: string; viewerId?: undefined } | { viewerId: number; token?: undefined };
+
 async function call(
-  token: string,
+  { token, viewerId }: Source,
   body?: Partial<Settings> & { useAutomatic?: string[] },
 ): Promise<MySettingsReply> {
+  if (viewerId !== undefined) {
+    const reply = await apiFetch<{ own: MySettingsReply }>(
+      `/viewers/${viewerId}/self-service`,
+      body ? { method: "PUT", body: JSON.stringify(body) } : {},
+    );
+    return reply.own;
+  }
   const res = await fetch("/ether/api/me/settings", {
     method: body ? "PUT" : "GET",
     headers: {
@@ -207,7 +222,12 @@ function makeRule(mediaType: string, field: string, values: string[]): HideRule 
  * "My settings" on /ether/me: the settings a viewer changes for themselves.
  * A setting the owner locked shows read-only; a Kids account gets fewer.
  */
-export function MySettings({ token }: { token: string }) {
+export function MySettings({ token, viewerId }: { token?: string; viewerId?: number }) {
+  const byOwner = viewerId !== undefined;
+  const source = useMemo<Source>(
+    () => (viewerId !== undefined ? { viewerId } : { token: token ?? "" }),
+    [token, viewerId],
+  );
   const [data, setData] = useState<MySettingsReply | null>(null);
   const [draft, setDraft] = useState<Settings>({});
   const [saving, setSaving] = useState(false);
@@ -215,9 +235,9 @@ export function MySettings({ token }: { token: string }) {
   useEffect(() => {
     let active = true;
     setData(null);
-    void call(token)
+    void call(source)
       .then((next) => {
-        if (!active) return;
+        if (!active || !next) return;
         setData(next);
         setDraft(next.settings);
       })
@@ -227,9 +247,12 @@ export function MySettings({ token }: { token: string }) {
     return () => {
       active = false;
     };
-  }, [token]);
+  }, [source]);
 
-  const locked = useCallback((key: string) => data?.locks[key] === true, [data]);
+  const locked = useCallback(
+    (key: string) => !byOwner && data?.locks[key] === true,
+    [byOwner, data],
+  );
 
   const changed = (() => {
     if (!data) return {} as Partial<Settings>;
@@ -256,15 +279,17 @@ export function MySettings({ token }: { token: string }) {
       });
     }
     try {
-      const next = await call(token, body);
+      const next = await call(source, body);
       setData(next);
       setDraft(next.settings);
       toast.success(t("Changes saved"));
     } catch (e) {
       toast.error(
-        e instanceof SaveError && e.status === 403
-          ? t("Set by the server owner.")
-          : t("Your settings could not be saved. Check them and try again."),
+        byOwner
+          ? errorMessage(e)
+          : e instanceof SaveError && e.status === 403
+            ? t("Set by the server owner.")
+            : t("Your settings could not be saved. Check them and try again."),
       );
     } finally {
       setSaving(false);
@@ -276,13 +301,15 @@ export function MySettings({ token }: { token: string }) {
     if (saving) return;
     setSaving(true);
     try {
-      setData(await call(token, { useAutomatic: [id] }));
+      setData(await call(source, { useAutomatic: [id] }));
       toast.success(t("Changes saved"));
     } catch (e) {
       toast.error(
-        e instanceof SaveError && e.status === 403
-          ? t("Set by the server owner.")
-          : t("Your settings could not be saved. Check them and try again."),
+        byOwner
+          ? errorMessage(e)
+          : e instanceof SaveError && e.status === 403
+            ? t("Set by the server owner.")
+            : t("Your settings could not be saved. Check them and try again."),
       );
     } finally {
       setSaving(false);
@@ -290,7 +317,7 @@ export function MySettings({ token }: { token: string }) {
   };
 
   if (!data) return null;
-  const has = (key: string) => data.keys.includes(key);
+  const has = (key: string) => data.keys.includes(key) && (!byOwner || OWNER_KEYS.includes(key));
   const patch = (next: Partial<Settings>) => setDraft((d) => ({ ...d, ...next }));
 
   /** A setting group, read-only with the owner's note when locked. */
@@ -314,7 +341,8 @@ export function MySettings({ token }: { token: string }) {
     );
   };
 
-  const libraries = data.libraries ?? [];
+  // The owner turns adult libraries on with their own switches.
+  const libraries = (data.libraries ?? []).filter((lib) => !byOwner || !lib.ownerOnly);
   const hiddenLibraries = new Set(draft.hiddenLibraries ?? []);
   const orderedLibraries = (() => {
     const order = draft.libraryOrder ?? [];
@@ -341,7 +369,9 @@ export function MySettings({ token }: { token: string }) {
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 className="text-base font-semibold text-fg">{t("My settings")}</h2>
+        <h2 className="text-base font-semibold text-fg">
+          {byOwner ? t("What this viewer chose") : t("My settings")}
+        </h2>
         <div className="flex gap-2">
           {dirty ? (
             <Button
@@ -485,14 +515,19 @@ export function MySettings({ token }: { token: string }) {
         <>
           <SettingsRow
             title={t("Preferred quality")}
-            description={t(
-              "Plays the best copy at or below this quality when there is one. It never forces a conversion.",
-            )}
+            description={
+              byOwner && data.qualityCapped
+                ? t("A quality cap is set for this viewer.")
+                : t(
+                    "Plays the best copy at or below this quality when there is one. It never forces a conversion.",
+                  )
+            }
             control={
               <Select
                 className="w-full sm:w-48"
                 aria-label={t("Preferred quality")}
                 value={draft.preferredQuality ?? "auto"}
+                disabled={byOwner && data.qualityCapped}
                 onChange={(e) => patch({ preferredQuality: e.currentTarget.value })}
               >
                 {QUALITIES.map((q) => (
@@ -505,10 +540,16 @@ export function MySettings({ token }: { token: string }) {
           />
           {choices.length > 0 ? (
             <SettingsRow
-              title={t("Your choices")}
-              description={t(
-                "Versions you picked in an app. Ether plays them again until you use automatic.",
-              )}
+              title={byOwner ? t("Picked versions") : t("Your choices")}
+              description={
+                byOwner
+                  ? t(
+                      "Versions this viewer picked in an app. Ether plays them again until you use automatic.",
+                    )
+                  : t(
+                      "Versions you picked in an app. Ether plays them again until you use automatic.",
+                    )
+              }
             />
           ) : null}
           {choices.map((choice) => (
@@ -697,7 +738,9 @@ export function MySettings({ token }: { token: string }) {
         t("Hide titles"),
         <>
           <p className="px-5 pt-4 text-sm text-fg-muted">
-            {t("Your own rules hide more titles. The server owner's rules still apply.")}
+            {byOwner
+              ? t("Only hides more titles for this viewer, on top of your rules.")
+              : t("Your own rules hide more titles. The server owner's rules still apply.")}
           </p>
           {hides.map((rule, index) => {
             const simple = simpleRule(rule);

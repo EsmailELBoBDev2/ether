@@ -484,6 +484,7 @@ func (m selfServicePortal) reply(ctx context.Context, st *selfServiceState) (any
 		"kid": st.kid, "keys": keys, "locks": locks, "settings": settings,
 		"rowKinds": m.a.selfServiceStore().OfferedRowKinds(st.user.ID, st.doc.HiddenRows), "timezone": st.policy.Timezone,
 	}
+	body["qualityCapped"] = st.rules.MaxHeight != 0
 	body["versionChoices"] = m.a.versionChoices(ctx, st)
 	if !st.kid {
 		libraries, err := m.libraries(ctx, st)
@@ -543,6 +544,19 @@ func cleanTerms(values []string) ([]string, error) {
 }
 
 func (m selfServicePortal) SaveSettings(ctx context.Context, viewerID int64, fields map[string]json.RawMessage) (any, error) {
+	return m.save(ctx, viewerID, fields, false)
+}
+
+// ownerOwnFields are the viewer's own choices the owner may also change on
+// their console page. The other settings have their own console controls.
+var ownerOwnFields = map[string]bool{
+	"hiddenLibraries": true, "libraryOrder": true, "hiddenRows": true,
+	"preferredQuality": true, "useAutomatic": true, "catalogueHides": true,
+}
+
+// save applies a partial change from the viewer, or from the owner, whom
+// locks do not stop.
+func (m selfServicePortal) save(ctx context.Context, viewerID int64, fields map[string]json.RawMessage, owner bool) (any, error) {
 	a := m.a
 	st, err := m.load(ctx, viewerID)
 	if err != nil {
@@ -563,8 +577,11 @@ func (m selfServicePortal) SaveSettings(ctx context.Context, viewerID int64, fie
 		if !selfservice.Allowed(key, st.kid) {
 			return nil, admin.SelfServiceLocked("A parent or the server owner manages this setting.")
 		}
-		if st.locked(key, restricted) {
+		if !owner && st.locked(key, restricted) {
 			return nil, admin.SelfServiceLocked("Set by the server owner.")
+		}
+		if owner && field == "preferredQuality" && st.rules.MaxHeight != 0 {
+			return nil, admin.SelfServiceInvalid("A quality cap is set for this viewer.")
 		}
 		touched[key] = true
 	}
@@ -796,7 +813,13 @@ func (m selfServicePortal) OwnerSettings(ctx context.Context, viewerID int64) (a
 	if err != nil {
 		return nil, err
 	}
-	return m.ownerReply(ctx, st), nil
+	reply := m.ownerReply(ctx, st)
+	if !st.user.IsOwner {
+		if reply["own"], err = m.reply(ctx, st); err != nil {
+			return nil, err
+		}
+	}
+	return reply, nil
 }
 
 func (m selfServicePortal) ownerReply(ctx context.Context, st *selfServiceState) map[string]any {
@@ -818,25 +841,36 @@ func (m selfServicePortal) ownerReply(ctx context.Context, st *selfServiceState)
 			}
 		}
 	}
-	quality := st.rules.PreferredQuality
-	if quality == "" {
-		quality = "auto"
-	}
 	return map[string]any{
-		"preferredQuality": quality, "qualityCapped": st.rules.MaxHeight != 0,
 		"owner": st.user.IsOwner, "kid": st.kid, "keys": selfservice.Keys,
 		"viewerKeys": selfservice.KeysFor(st.kid), "locks": locks, "adultLibraries": adult,
 	}
 }
 
 func (m selfServicePortal) SaveOwnerSettings(ctx context.Context, viewerID int64, fields map[string]json.RawMessage) (any, error) {
+	own, rest := map[string]json.RawMessage{}, map[string]json.RawMessage{}
+	for field, raw := range fields {
+		if ownerOwnFields[field] {
+			own[field] = raw
+		} else {
+			rest[field] = raw
+		}
+	}
+	if len(own) > 0 {
+		if _, err := m.save(ctx, viewerID, own, true); err != nil {
+			return nil, err
+		}
+		if len(rest) == 0 {
+			return m.OwnerSettings(ctx, viewerID)
+		}
+	}
+	fields = rest
 	st, err := m.load(ctx, viewerID)
 	if err != nil {
 		return nil, err
 	}
 	doc := st.doc
 	doc.Materialize(st.restricted())
-	var quality *string
 	for field, raw := range fields {
 		switch field {
 		case "locks":
@@ -866,31 +900,8 @@ func (m selfServicePortal) SaveOwnerSettings(ctx context.Context, viewerID int64
 				}
 			}
 			doc.AdultLibraries = enabled
-		case "preferredQuality":
-			var value string
-			if err := json.Unmarshal(raw, &value); err != nil {
-				return nil, admin.SelfServiceInvalid("Choose a quality from the list.")
-			}
-			if value == "auto" {
-				value = ""
-			} else if _, ok := trackprefs.QualityHeight(value); !ok {
-				return nil, admin.SelfServiceInvalid("Choose a quality from the list.")
-			}
-			if m.a.trackprefs == nil || st.rules.MaxHeight != 0 {
-				return nil, admin.SelfServiceInvalid("A quality cap is set for this viewer.")
-			}
-			quality = &value
 		default:
-			return nil, admin.SelfServiceInvalid("Only locks, preferred quality and adult libraries can be changed here.")
-		}
-	}
-	if quality != nil {
-		if err := m.a.trackprefs.UpdateViewerRules(ctx, viewerID, func(r *trackprefs.Rules) {
-			if r.MaxHeight == 0 {
-				r.PreferredQuality = *quality
-			}
-		}); err != nil {
-			return nil, err
+			return nil, admin.SelfServiceInvalid("That setting cannot be changed here.")
 		}
 	}
 	if err := m.a.selfServiceStore().Put(ctx, viewerID, doc); err != nil {

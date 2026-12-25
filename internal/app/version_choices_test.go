@@ -97,8 +97,14 @@ func TestViewerListsAndClearsVersionChoices(t *testing.T) {
 
 	// The owner still chooses the quality of a locked viewer.
 	owned, err := portal.SaveOwnerSettings(ctx, other, map[string]json.RawMessage{"preferredQuality": json.RawMessage(`"720p"`)})
-	if err != nil || owned.(map[string]any)["preferredQuality"] != "720p" {
-		t.Fatalf("owner quality = %v, %v", owned, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownSettings := func(v any) map[string]any {
+		return v.(map[string]any)["own"].(map[string]any)["settings"].(map[string]any)
+	}
+	if ownSettings(owned)["preferredQuality"] != "720p" {
+		t.Fatalf("owner quality = %v", owned)
 	}
 	if rules, err := a.trackprefs.GetRules(ctx, other); err != nil || rules.PreferredSourceHeight() != 720 {
 		t.Fatalf("stored rules = %+v, %v", rules, err)
@@ -108,5 +114,30 @@ func TestViewerListsAndClearsVersionChoices(t *testing.T) {
 	}
 	if _, err := portal.SaveOwnerSettings(ctx, other, map[string]json.RawMessage{"preferredQuality": json.RawMessage(`"9000p"`)}); err == nil {
 		t.Fatal("an unknown quality was saved")
+	}
+	// So does the rest of what the viewer chose for themselves.
+	lockAll := map[string]json.RawMessage{"locks": json.RawMessage(`{"home":true,"catalogue":true}`)}
+	if _, err := portal.SaveOwnerSettings(ctx, other, lockAll); err != nil {
+		t.Fatal(err)
+	}
+	owned, err = portal.SaveOwnerSettings(ctx, other, map[string]json.RawMessage{
+		"hiddenRows":     json.RawMessage(`["trending"]`),
+		"catalogueHides": json.RawMessage(`[{"mediaType":"mixed","match":"all","rules":[{"field":"genre","op":"in","value":["Horror"]}]}]`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rows, _ := ownSettings(owned)["hiddenRows"].([]string); len(rows) != 1 || rows[0] != "trending" {
+		t.Fatalf("hidden rows = %v", ownSettings(owned)["hiddenRows"])
+	}
+	if hides, _ := ownSettings(owned)["catalogueHides"].([]core.LibraryExclusion); len(hides) != 1 || hides[0].Action != "hide" {
+		t.Fatalf("hide rules = %v", ownSettings(owned)["catalogueHides"])
+	}
+	if locks := owned.(map[string]any)["locks"].(map[string]bool); !locks["home"] || !locks["catalogue"] || !locks["quality"] {
+		t.Fatalf("the owner's change dropped a lock: %v", locks)
+	}
+	// Settings with their own console controls are not taken here.
+	if _, err := portal.SaveOwnerSettings(ctx, other, map[string]json.RawMessage{"maxContentRating": json.RawMessage(`"PG"`)}); err == nil {
+		t.Fatal("the owner route took a viewer-only field")
 	}
 }

@@ -182,6 +182,7 @@ func (r Rules) Validate() error {
 	}
 	return validateAppearance(r.SubtitleAppearance)
 }
+
 // qualityHeights are the preferred quality values and their heights. Auto
 // and original carry no height.
 var qualityHeights = map[string]int{

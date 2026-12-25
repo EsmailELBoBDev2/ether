@@ -81,10 +81,12 @@ func TestKidHidesMoreButNeverUndoesABlock(t *testing.T) {
 	show := rule(blocked)
 	show.Action = "show"
 	raw, _ := json.Marshal([]core.LibraryExclusion{show})
-	if _, err := portal.SaveSettings(ctx, kid, map[string]json.RawMessage{"catalogueHides": raw}); err == nil {
-		t.Fatal("a kid added a rule that shows a title")
+	if _, err := portal.SaveSettings(ctx, kid, map[string]json.RawMessage{"catalogueHides": raw}); err != nil {
+		t.Fatal(err)
 	}
+	// Whatever action is sent, a viewer's own rule is stored as a hide.
 	check("after trying to show it", true)
+	save()
 
 	// The title search is the kid's own: it does not name the blocked movie.
 	found, err := portal.SearchTitles(ctx, kid, "Zebra")

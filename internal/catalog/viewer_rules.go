@@ -47,6 +47,7 @@ type compiledViewerRules struct {
 func (v compiledViewerRules) own() bool {
 	return v.document.Broken || (v.document.Mode != "inherit" && v.document.Mode != "") || len(v.hides) > 0
 }
+
 type viewerRuleCache struct {
 	sync.RWMutex
 	entries map[int64]compiledViewerRules

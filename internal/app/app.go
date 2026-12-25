@@ -367,36 +367,36 @@ type App struct {
 	extras            *extras.Service
 	// sideClips is a second extras service for viewers' side clips: the same
 	// yt-dlp fetch and cache code as trailers, in its own folder and log.
-	sideClips         *extras.Service
-	prerolls          *prerolls.Service
-	pluginContent     *onair.PluginContentCache
-	onair             *onair.Service
-	backups           *backup.Service
-	migration         *migrate.Service
-	safety            *safety.Service
-	updates           *updateState
-	frontends         *frontendRuntime
-	clientsDirOnce    sync.Once
-	clientsDir        config.ClientsDirInfo
-	velaOnce          sync.Once
-	velaDist          *veladist.Manager
-	velaSkinsOnce     sync.Once
-	velaSkins         *vela.SkinStore
-	velaSkinHTTP      *http.Client
-	frontendClients   *frontendClients
-	artwork           *artworkservice.Source
-	downloadRemuxer   core.DownloadRemuxer
-	plexMetaMu        sync.Mutex
-	plexMetaClose     func()
-	spikeLibrary      *spike.Library
-	handler           http.Handler
-	consoleHandler    http.Handler
-	front             atomic.Pointer[frontDoor]
-	instanceLock      *instanceLock
-	closers           []func()
-	closeOnce         sync.Once
-	stopPrewarm       context.CancelFunc
-	prewarmDone       chan struct{}
+	sideClips       *extras.Service
+	prerolls        *prerolls.Service
+	pluginContent   *onair.PluginContentCache
+	onair           *onair.Service
+	backups         *backup.Service
+	migration       *migrate.Service
+	safety          *safety.Service
+	updates         *updateState
+	frontends       *frontendRuntime
+	clientsDirOnce  sync.Once
+	clientsDir      config.ClientsDirInfo
+	velaOnce        sync.Once
+	velaDist        *veladist.Manager
+	velaSkinsOnce   sync.Once
+	velaSkins       *vela.SkinStore
+	velaSkinHTTP    *http.Client
+	frontendClients *frontendClients
+	artwork         *artworkservice.Source
+	downloadRemuxer core.DownloadRemuxer
+	plexMetaMu      sync.Mutex
+	plexMetaClose   func()
+	spikeLibrary    *spike.Library
+	handler         http.Handler
+	consoleHandler  http.Handler
+	front           atomic.Pointer[frontDoor]
+	instanceLock    *instanceLock
+	closers         []func()
+	closeOnce       sync.Once
+	stopPrewarm     context.CancelFunc
+	prewarmDone     chan struct{}
 	// tracker reports this start's progress on the startup status page.
 	tracker *startup.Tracker
 	// restored is the report of a restore applied (or rolled back) at this

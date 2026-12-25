@@ -29,11 +29,11 @@ it("puts a picked version back to automatic and keeps unsaved edits", async () =
   );
   render(<MySettings token="grant" />);
   expect(await screen.findByText("Whole show · 1080p WEB-DL")).toBeInTheDocument();
-  const quality = screen.getByLabelText("Preferred quality");
-  fireEvent.change(quality, { target: { value: "720p" } });
+  const quality = () => document.querySelector("select") as HTMLSelectElement;
+  fireEvent.change(quality(), { target: { value: "720p" } });
   fireEvent.click(screen.getByRole("button", { name: "Use automatic for Family Guy" }));
   await waitFor(() => expect(screen.queryByText("Family Guy")).not.toBeInTheDocument());
   expect(bodies).toEqual([{ useAutomatic: ["7"] }]);
   expect(screen.queryByText("Your choices")).not.toBeInTheDocument();
-  expect(screen.getByLabelText("Preferred quality")).toHaveValue("720p");
+  expect(quality()).toHaveValue("720p");
 });

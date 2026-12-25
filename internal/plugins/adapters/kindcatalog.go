@@ -3992,7 +3992,7 @@ func mapBrowseSort(sortBy core.SortOrder, desc bool) string {
 // studioField is the declared field a studio list and a studio filter read.
 // Project shows the same fields as a title's studios.
 func studioField(decl plugins.MediaKindMeta) string {
-	for _, key := range []string{"studio", "studios", "publisher", "author", "channel"} {
+	for _, key := range core.StudioFieldKeys {
 		for _, fd := range decl.Fields {
 			if fd.Key == key {
 				return key

@@ -1236,7 +1236,7 @@ func (s *Service) sanitizePluginLibraryQuery(ctx context.Context, lib core.Libra
 	if len(q.Filter.Genres) > 0 && (declared["genre"] || declared["genres"] || declared["tags"]) {
 		f.Genres = q.Filter.Genres
 	}
-	if declared["studio"] || declared["studios"] || declared["publisher"] || declared["author"] || declared["channel"] {
+	if slices.ContainsFunc(core.StudioFieldKeys, func(key string) bool { return declared[key] }) {
 		f.Studio, f.Studios = q.Filter.Studio, q.Filter.Studios
 	}
 	for k, vals := range q.Filter.Facets {

@@ -2642,10 +2642,11 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 	if !pinned && !mi.Estimated && !mi.DurationEstimated && mi.Duration > 0 && effTitle != nil && !knownDisc && !(s.ident.discNavigation && s.isKind()) {
 		implicitPair := implicitDoubleEpisode(s.title, res.Release, src.Name(), mi.Duration)
 		slotMismatch := implicitPair && m.broadcastSlotMismatch(ctx, s.title, res, src.Name())
-		// The file fits a same-name show's episode instead of this one. No
-		// show-wide length can excuse that, so the rescues below are skipped.
-		namesakeEpisode := !res.Release.GrantedLocalFile() && !implicitPair &&
-			m.namesakeEpisodeMismatch(ctx, effTitle, res.Release, mi.Duration)
+		// Another copy confirmed this episode's length, and the file fits a
+		// same-name show's episode instead. No show-wide length can excuse
+		// that, so the rescues below are skipped.
+		namesakeEpisode := !implicitPair && m.namesakeEpisodeMismatch(ctx, effTitle, res.Release, src.Name(), mi.Duration)
+		m.confirmEpisodeRuntime(effTitle, res.Release, src.Name(), mi.Duration)
 		mismatch := releaseRuntimeMismatch(effTitle, res.Release, src.Name(), mi.Duration, slotMismatch) ||
 			(!res.Release.GrantedLocalFile() && effTitle.Type == core.TypeMovie && m.namesakeRequest(ctx, effTitle) &&
 				!movieRuntimeVariesByEdition(res.Release) && namesakeDurationMismatch(effTitle.Runtime, mi.Duration)) ||

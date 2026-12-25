@@ -162,7 +162,11 @@ func (c *Catalog) EpisodeNamesakeRuntimes(ctx context.Context, key core.RatingKe
 	dialect := store.DialectOf(c.db)
 	seen := make(map[int64]bool)
 	var out []time.Duration
-	for _, name := range []string{show.t.Title, show.t.OriginalTitle} {
+	names := []string{show.t.Title}
+	if !strings.EqualFold(show.t.OriginalTitle, show.t.Title) {
+		names = append(names, show.t.OriginalTitle)
+	}
+	for _, name := range names {
 		want := releaseparse.NormalizeTitle(name)
 		variants := namesakeTitleVariants(name)
 		if want == "" || len(variants) == 0 {

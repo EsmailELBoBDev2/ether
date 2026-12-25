@@ -209,20 +209,57 @@ func (m *Manager) rememberNamesake(key core.RatingKey, ans bool) {
 	m.namesake.Add(key, namesakeAnswer{match: ans, at: m.now()})
 }
 
-// namesakeTitleConflict reports whether r's reported identifiers name a
-// different catalogue title than t. Only explicit identifier conflicts count;
-// missing identifiers carry no evidence.
 // namesakeEpisodeMismatch reports an episode file whose probed length fits
 // the same-numbered episode of a same-name show and not the episode asked
 // for. An indexer ID alone cannot tell two same-name shows apart, so this is
-// the further check for that case. It runs only when the length is already
-// off and the release name carries nothing else that names the show.
-func (m *Manager) namesakeEpisodeMismatch(ctx context.Context, t *core.Title, r core.Release, probed time.Duration) bool {
-	if t == nil || t.Type != core.TypeEpisode || t.KindLevel != "" || t.Key == 0 ||
-		!namesakeDurationMismatch(t.Runtime, probed) || releaseNamesEpisodeShow(t, r) {
+// the further check for that case. It gives a verdict only when the file
+// itself names this one episode, another copy of the episode has confirmed the
+// catalogue's length, and nothing in the names tells which show it is.
+func (m *Manager) namesakeEpisodeMismatch(ctx context.Context, t *core.Title, r core.Release, filename string, probed time.Duration) bool {
+	if t == nil || t.Type != core.TypeEpisode || t.Key == 0 || !namesakeDurationMismatch(t.Runtime, probed) ||
+		!episodeRuntimeMatchInPack(t, r, filename) || !m.episodeRuntimeConfirmed(t, r) ||
+		movieRuntimeVariesByEdition(r) || movieRuntimeVariesByEdition(core.Release{Name: filename}) ||
+		releaseNamesEpisodeShow(t, r, filename) {
 		return false
 	}
 	return probeFitsNamesakeEpisode(t.Runtime, m.namesakeEpisodeRuntimes(ctx, t.Key), probed)
+}
+
+// confirmedEpisodeRuntime is a copy of an episode whose probed length agreed
+// with the catalogue's.
+type confirmedEpisodeRuntime struct {
+	release  core.Release
+	duration time.Duration
+}
+
+// confirmEpisodeRuntime remembers a file that names this one episode and has
+// the catalogue's length.
+func (m *Manager) confirmEpisodeRuntime(t *core.Title, r core.Release, filename string, probed time.Duration) {
+	if t == nil || t.Type != core.TypeEpisode || t.Key == 0 || !durationsAgree(t.Runtime, probed) ||
+		!episodeRuntimeMatchInPack(t, r, filename) {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.confirmedEpisodes == nil {
+		m.confirmedEpisodes = lru.New(lru.Options[core.RatingKey, confirmedEpisodeRuntime]{MaxEntries: maxNamesakes})
+	}
+	m.confirmedEpisodes.Add(t.Key, confirmedEpisodeRuntime{
+		release:  core.Release{ID: r.ID, SourceHash: r.SourceHash, InfoHash: r.InfoHash, GUID: r.GUID, Indexer: r.Indexer, Name: r.Name},
+		duration: probed,
+	})
+}
+
+// episodeRuntimeConfirmed reports whether a copy other than r confirmed the
+// length the catalogue gives now.
+func (m *Manager) episodeRuntimeConfirmed(t *core.Title, r core.Release) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.confirmedEpisodes == nil {
+		return false
+	}
+	confirmed, ok := m.confirmedEpisodes.Get(t.Key)
+	return ok && durationsAgree(t.Runtime, confirmed.duration) && !sameRuntimeRelease(confirmed.release, r)
 }
 
 // probeFitsNamesakeEpisode reports a probed length within the namesake
@@ -241,16 +278,29 @@ func probeFitsNamesakeEpisode(want time.Duration, others []time.Duration, probed
 	return false
 }
 
-// releaseNamesEpisodeShow reports a release name that identifies the show by
-// more than its name: the series year, the episode's own title or its air date.
-func releaseNamesEpisodeShow(t *core.Title, r core.Release) bool {
-	if year := releaseparse.EpisodeSeriesYear(r.Name, r.Info.Year); year != 0 && t.ShowYear != 0 && releaseparse.SeriesYearMatches(year, t.ShowYear) {
-		return true
+// releaseNamesEpisodeShow reports a release or file name that identifies the
+// show by more than its name: the series year, one of the episode's own titles
+// or its air date. In a pack only the file's name can say it.
+func releaseNamesEpisodeShow(t *core.Title, r core.Release, filename string) bool {
+	filename = strings.TrimSuffix(filename, path.Ext(filename))
+	file := releaseparse.Parse(filename)
+	for _, named := range []struct {
+		name string
+		info core.ReleaseInfo
+	}{{r.Name, r.Info}, {filename, file}} {
+		if year := releaseparse.EpisodeSeriesYear(named.name, named.info.Year); year != 0 && t.ShowYear != 0 && releaseparse.SeriesYearMatches(year, t.ShowYear) {
+			return true
+		}
+		for _, title := range []string{t.Title, t.OriginalTitle, t.EnglishTitle} {
+			if title != "" && releaseparse.EpisodeTitleEvidence(named.name, title) {
+				return true
+			}
+		}
+		if !t.EpisodeAirDate.IsZero() && releaseparse.EpisodeMatchesAirDate(named.info, t.EpisodeAirDate) {
+			return true
+		}
 	}
-	if t.Title != "" && releaseparse.EpisodeTitleEvidence(r.Name, t.Title) {
-		return true
-	}
-	return !t.EpisodeAirDate.IsZero() && releaseparse.EpisodeMatchesAirDate(r.Info, t.EpisodeAirDate)
+	return false
 }
 
 func (m *Manager) namesakeEpisodeRuntimes(ctx context.Context, key core.RatingKey) []time.Duration {
@@ -283,6 +333,9 @@ func (m *Manager) namesakeEpisodeRuntimes(ctx context.Context, key core.RatingKe
 	return runtimes
 }
 
+// namesakeTitleConflict reports whether r's reported identifiers name a
+// different catalogue title than t. Only explicit identifier conflicts count;
+// missing identifiers carry no evidence.
 func namesakeTitleConflict(t *core.Title, r core.Release) bool {
 	if t == nil || t.IDs == (core.IDs{}) || r.TitleIDs == (core.IDs{}) {
 		return false

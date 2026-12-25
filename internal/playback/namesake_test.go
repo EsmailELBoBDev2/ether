@@ -400,34 +400,115 @@ func (c *namesakeEpisodeCatalog) EpisodeNamesakeRuntimes(_ context.Context, key 
 	return c.runtimes[key], nil
 }
 
-// TestNamesakeEpisodeRuntimeRejectsOtherShow is the JoJo case: the 1993 OVA's
-// first episode runs 35 minutes and the 2012 series' runs 24. Releases named
-// only "JoJos.Bizarre.Adventure.E01" carry the OVA's indexer IDs but hold the
-// series' episode. Several of them agree on 24 minutes, which must not
-// outvote the catalogue, and the release with the OVA's length plays.
-func TestNamesakeEpisodeRuntimeRejectsOtherShow(t *testing.T) {
-	const ova = 35 * time.Minute
+// jojoHarness is the JoJo case: the 1993 OVA's first episode runs 35 minutes
+// and the 2012 series' runs 24. Releases named only by the show carry the
+// OVA's indexer IDs but hold the series' episode.
+func jojoHarness(t *testing.T) (*harness, *core.Title, *namesakeEpisodeCatalog) {
+	t.Helper()
 	const series = 23*time.Minute + 42*time.Second
-	h := newHarness(t, []*fakeRelease{
+	const name = "JoJos.Bizarre.Adventure.S01E01.MULTi.1080p.WEB.x264-"
+	rels := []*fakeRelease{
 		mkv("series1", 100_000, series),
 		mkv("series2", 100_000, series),
 		mkv("series3", 100_000, series),
-		mkv("ova", 100_000, ova),
-	}, []string{"series1", "series2", "series3", "ova"})
-	for i := range 3 {
-		h.resolver.candidates[i].Name = "JoJos.Bizarre.Adventure.E01.MULTi.1080p.WEB.x264-AMB3R"
+		mkv("ova", 100_000, 35*time.Minute),
+	}
+	for _, r := range rels {
+		r.Name = name + r.ID + ".mkv"
+	}
+	h := newHarness(t, rels, []string{"series1", "series2", "series3", "ova"})
+	for i := range h.resolver.candidates {
+		h.resolver.candidates[i].Name = name + rels[i].ID
 	}
 	ep := h.catalog.titles[epKey]
-	ep.ShowTitle, ep.Title, ep.ShowYear, ep.Runtime = "JoJo's Bizarre Adventure", "The Man from the Desert", 1993, ova
+	ep.ShowTitle, ep.Title, ep.ShowYear, ep.Runtime = "JoJo's Bizarre Adventure", "The Man from the Desert", 1993, 35*time.Minute
 	cat := &namesakeEpisodeCatalog{fakeCatalog: h.catalog, runtimes: map[core.RatingKey][]time.Duration{epKey: {24 * time.Minute}}}
 	h.m.deps.Catalog = cat
+	return h, ep, cat
+}
+
+// TestNamesakeEpisodeRuntimeRejectsOtherShow: once a copy confirmed the OVA's
+// 35 minutes, several series files agreeing on 24 minutes can't outvote it,
+// and the release with the OVA's length plays.
+func TestNamesakeEpisodeRuntimeRejectsOtherShow(t *testing.T) {
+	h, ep, cat := jojoHarness(t)
+	h.m.confirmEpisodeRuntime(ep, core.Release{ID: "earlier", Name: "JoJo.OVA.S01E01.DVD"}, "JoJo.OVA.S01E01.DVD.mkv", 34*time.Minute)
 
 	ps := h.prepare(owner, epKey, "c1")
-	if got := ps.Info.Duration; got != ova {
-		t.Fatalf("played duration = %v, want %v (the same-name series' episode played)", got, ova)
+	if got := ps.Info.Duration; got != ep.Runtime {
+		t.Fatalf("played duration = %v, want %v (the same-name series' episode played)", got, ep.Runtime)
 	}
 	if cat.asked != 1 {
 		t.Fatalf("namesake episode lookups = %d, want 1 (cached per episode)", cat.asked)
+	}
+}
+
+// TestNamesakeEpisodeRuntimeWithoutConfirmation: while no copy confirmed the
+// catalogue's length, the check gives no verdict and refuses nothing.
+func TestNamesakeEpisodeRuntimeWithoutConfirmation(t *testing.T) {
+	h, _, cat := jojoHarness(t)
+	rec := &rejectCollector{Resolver: h.resolver}
+	h.m.deps.Resolver = rec
+	ps := h.prepare(owner, epKey, "c1")
+	if got, want := ps.Info.Duration, 23*time.Minute+42*time.Second; got != want {
+		t.Fatalf("played duration = %v, want %v", got, want)
+	}
+	if cat.asked != 0 || len(rec.rejected) != 0 {
+		t.Fatalf("lookups = %d, rejected = %v, want neither", cat.asked, rec.rejected)
+	}
+}
+
+// TestPlayedEpisodeConfirmsRuntime: playing a copy with the catalogue's
+// length is what confirms it.
+func TestPlayedEpisodeConfirmsRuntime(t *testing.T) {
+	h, ep, _ := jojoHarness(t)
+	h.resolver.candidates = h.resolver.candidates[3:]
+	h.prepare(owner, epKey, "c1")
+	if !h.m.episodeRuntimeConfirmed(ep, core.Release{ID: "series1", Name: "JoJos.Bizarre.Adventure.S01E01-A"}) {
+		t.Fatal("a played copy of the catalogue's length confirmed nothing")
+	}
+}
+
+// TestNamesakeEpisodeMismatch: a verdict needs a file that names this one
+// episode, another copy that confirmed the length, and names that leave the
+// show open.
+func TestNamesakeEpisodeMismatch(t *testing.T) {
+	const short = 24 * time.Minute
+	const show = "JoJos.Bizarre.Adventure."
+	for _, tc := range []struct {
+		name, release, file string
+		want                bool
+	}{
+		{"single episode", show + "S01E01.1080p-A", show + "S01E01.1080p-A.mkv", true},
+		{"file in a pack", show + "S01.1080p-A", show + "S01E01.mkv", true},
+		{"named double episode", show + "S01E01E02.1080p-A", show + "S01E01E02.1080p-A.mkv", false},
+		{"file names no episode", show + "S01E01.1080p-A", "a8f3c1.mkv", false},
+		{"another cut", show + "S01E01.Extended.1080p-A", show + "S01E01.Extended.1080p-A.mkv", false},
+		{"pack file names the episode's title", show + "S01.1080p-A", show + "S01E01.The.Man.from.the.Desert.mkv", false},
+		{"the confirming copy itself", show + "S01E01.1080p-OK", show + "S01E01.1080p-OK.mkv", false},
+	} {
+		h, ep, _ := jojoHarness(t)
+		h.m.confirmEpisodeRuntime(ep, core.Release{Name: show + "S01E01.1080p-OK"}, show+"S01E01.1080p-OK.mkv", ep.Runtime)
+		if got := h.m.namesakeEpisodeMismatch(t.Context(), ep, core.Release{Name: tc.release}, tc.file, short); got != tc.want {
+			t.Errorf("%s: mismatch = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+
+	h, ep, _ := jojoHarness(t)
+	plain := core.Release{Name: show + "S01E01.1080p-A"}
+	// A broadcast slot in the catalogue: every file is shorter, none confirms.
+	for range 3 {
+		h.m.confirmEpisodeRuntime(ep, plain, show+"S01E01.1080p-A.mkv", short)
+	}
+	if h.m.namesakeEpisodeMismatch(t.Context(), ep, core.Release{Name: show + "S01E01.1080p-B"}, show+"S01E01.1080p-B.mkv", short) {
+		t.Error("files of another length confirmed the catalogue's")
+	}
+	// The catalogue changed after a copy confirmed its earlier length.
+	h.m.confirmEpisodeRuntime(ep, plain, show+"S01E01.1080p-A.mkv", ep.Runtime)
+	moved := *ep
+	moved.Runtime = 50 * time.Minute
+	if h.m.episodeRuntimeConfirmed(&moved, core.Release{Name: show + "S01E01.1080p-B"}) {
+		t.Error("an earlier length still counts after the catalogue changed")
 	}
 }
 
@@ -454,21 +535,22 @@ func TestProbeFitsNamesakeEpisode(t *testing.T) {
 	}
 }
 
-// TestReleaseNamesEpisodeShow: a release that names the series year or the
-// episode's own title already identifies the show, so the length check
-// leaves it to the resolver.
+// TestReleaseNamesEpisodeShow: a release or file that names the series year
+// or one of the episode's own titles already identifies the show.
 func TestReleaseNamesEpisodeShow(t *testing.T) {
-	ep := &core.Title{Type: core.TypeEpisode, ShowTitle: "JoJo's Bizarre Adventure", ShowYear: 1993, Season: 1, Episode: 1, Title: "The Man from the Desert"}
+	ep := &core.Title{Type: core.TypeEpisode, ShowTitle: "JoJo's Bizarre Adventure", ShowYear: 1993, Season: 1, Episode: 1,
+		Title: "L'Homme du desert", EnglishTitle: "The Man from the Desert"}
 	for _, tc := range []struct {
-		name string
-		want bool
+		release, file string
+		want          bool
 	}{
-		{"JoJos.Bizarre.Adventure.E01.MULTi.1080p.WEB.x264-AMB3R", false},
-		{"JoJos.Bizarre.Adventure.1993.S01E01.1080p.BluRay.x264-GROUP", true},
-		{"JoJos.Bizarre.Adventure.S01E01.The.Man.from.the.Desert.1080p-GROUP", true},
+		{"JoJos.Bizarre.Adventure.E01.MULTi.1080p.WEB.x264-AMB3R", "a8f3c1.mkv", false},
+		{"JoJos.Bizarre.Adventure.1993.S01E01.1080p.BluRay.x264-GROUP", "a8f3c1.mkv", true},
+		{"JoJos.Bizarre.Adventure.S01E01.The.Man.from.the.Desert.1080p-GROUP", "a8f3c1.mkv", true},
+		{"JoJos.Bizarre.Adventure.S01.1080p-GROUP", "JoJos.Bizarre.Adventure.S01E01.The.Man.from.the.Desert.mkv", true},
 	} {
-		if got := releaseNamesEpisodeShow(ep, core.Release{Name: tc.name}); got != tc.want {
-			t.Errorf("%s: names the show = %v, want %v", tc.name, got, tc.want)
+		if got := releaseNamesEpisodeShow(ep, core.Release{Name: tc.release}, tc.file); got != tc.want {
+			t.Errorf("%s / %s: names the show = %v, want %v", tc.release, tc.file, got, tc.want)
 		}
 	}
 }

@@ -1556,13 +1556,16 @@ unless the plugin explicitly declares a custom mapping.
 - `mediaBrowser: {collectionType?, itemTypes?, default?}` — Jellyfin/Emby.
   `collectionType` is one of `movies, tvshows, music, audiobooks,
   books, photos, homevideos`. `itemTypes` maps each level key to
-  one of `Movie, Series, Season, Episode, MusicArtist, MusicAlbum,
-  Audio, AudioBook, Book, PhotoAlbum, Photo` (anything else is a
-  manifest error). Any unmapped level is inferred from `media`,
+  one of `Movie, Series, Season, Episode, Video, Folder, MusicArtist,
+  MusicAlbum, Audio, AudioBook, Book, PhotoAlbum, Photo` (anything
+  else is a manifest error). `homevideos` with a `Folder` level over a
+  `Video` level is a plain folder library: its videos carry no series,
+  season or episode number. This folder presentation may still change
+  until Ether 0.5.0 is stable. Any unmapped level is inferred from `media`,
   `levels[].role`, and hierarchy shape. The resolved type drives the item's `Type`, its
   `MediaType` (`Audio` for `Audio`/`AudioBook`, `Book` for `Book`,
-  `Photo` for `Photo`, `Video` for `Movie`/`Episode`), `IsFolder`
-  (`MusicArtist`/`MusicAlbum`/`PhotoAlbum`/`Series`/`Season` hold
+  `Photo` for `Photo`, `Video` for `Movie`/`Episode`/`Video`), `IsFolder`
+  (`MusicArtist`/`MusicAlbum`/`PhotoAlbum`/`Series`/`Season`/`Folder` hold
   children), parent links (a track's `Album`/`AlbumId` name its
   album) and `IncludeItemTypes` filtering. Audio
   items serve through the same media routes; their MediaSources
@@ -2327,9 +2330,10 @@ Defaults: 2 GiB memory ceiling (up to 4 GiB; omitted heap request stays 32 MiB),
 12h, effectively unlimited background work units, 2 hosted WASM instances (`poolSize`,
 requestable up to the owner ceiling, default ceiling 4 and raisable up to 16; with
 `poolSize >= 3` at least one instance is reserved exclusively for playback resolves
-and background jobs hold at most `poolSize - 2`; with `poolSize == 2` background jobs
-and frontend adapters share at most one instance so playback resolves and health
-checks keep one free; queued resolves also take priority and start their execution
+and background jobs hold at most `poolSize - 2`; with `poolSize == 2` background jobs,
+library syncs and event deliveries run on one more instance of their own, started
+when it is first needed, and frontend adapters hold at most one of the two so
+playback resolves and health checks keep one free; queued resolves also take priority and start their execution
 deadline once an instance is acquired), 8 GiB download/member,
 32 GiB total expansion, 65,535 archive members, and 2,000,000 stored catalogue items
 (`maxItems`, with no upper cap when raised by the owner). Remote plugins can

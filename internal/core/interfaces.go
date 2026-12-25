@@ -317,8 +317,9 @@ type Filter struct {
 	// filters). It does not replace MaxContentRating or ContentRatings.
 	MinContentRating string `json:"-"`
 	// IncludeCollectionNames / ExcludeCollectionNames match
-	// Title.CollectionName (plex.tv share label filters). An empty
-	// collection name is unmappable and is not excluded.
+	// Title.CollectionName (plex.tv share label filters). A title
+	// without a collection name passes an exclusion, but not an inclusion:
+	// nothing shows that it carries the label.
 	IncludeCollectionNames []string `json:"-"`
 	ExcludeCollectionNames []string `json:"-"`
 }
@@ -1231,7 +1232,8 @@ type CompressedZipMemberSource interface {
 	CompressedZipMember() (name string, method uint16, uncompressedSize int64, expectedCRC32 uint32)
 }
 
-// NZBProbeOpener opens an NZB at background priority for bounded metadata reads.
+// NZBProbeOpener opens an NZB at background priority for bounded metadata
+// reads, or ahead of background work when a viewer waits (WithAwaitedProbe).
 type NZBProbeOpener interface {
 	OpenForProbe(ctx context.Context, releaseID string, nzbData []byte) (MediaSource, error)
 }

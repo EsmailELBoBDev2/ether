@@ -2,7 +2,9 @@ package core
 
 import (
 	"context"
+	"sync"
 	"sync/atomic"
+	"time"
 )
 
 type searchPendingKey struct{}
@@ -46,7 +48,19 @@ func ScopedSearch(ctx context.Context) bool {
 // from what it already holds while a slower lookup (a plugin's remote
 // catalogue) is still running in the background. The response then tells
 // the client that asking again shortly returns more.
-type SearchPending struct{ pending atomic.Bool }
+type SearchPending struct {
+	pending atomic.Bool
+	mu      sync.Mutex
+	live    []liveLookup
+}
+
+// liveLookup is one plugin live search still running when a source
+// answered: done closes when it finishes, started bounds how long a waiting
+// client may still give it, and superseded closes on a newer keystroke.
+type liveLookup struct {
+	done, superseded <-chan struct{}
+	started          time.Time
+}
 
 // WithSearchPending makes the search in ctx answer without waiting on remote
 // lookups: sources start them in the background, return local results, and
@@ -79,3 +93,83 @@ func (p *SearchPending) Mark() {
 // Pending reports whether any lookup was still running when the search
 // answered.
 func (p *SearchPending) Pending() bool { return p != nil && p.pending.Load() }
+
+// MarkLive is Mark for a plugin live search a client may wait for
+// (WaitLive). AI-search lookups use Mark: nothing ever waits on them.
+func (p *SearchPending) MarkLive(done <-chan struct{}, started time.Time, superseded <-chan struct{}) {
+	if p == nil {
+		return
+	}
+	p.pending.Store(true)
+	p.mu.Lock()
+	p.live = append(p.live, liveLookup{done: done, superseded: superseded, started: started})
+	p.mu.Unlock()
+}
+
+// WaitLive waits for the live lookups MarkLive recorded, each until it
+// finishes or limit after it started, whichever is sooner; a newer
+// keystroke or ctx ends the wait at once. It reports whether any lookup
+// finished, so the search has something new to read. Clients that never
+// re-ask a pending answer (Jellyfin, Emby, Plex) use it only when the
+// answer is otherwise empty.
+func (p *SearchPending) WaitLive(ctx context.Context, limit time.Duration) bool {
+	if p == nil {
+		return false
+	}
+	p.mu.Lock()
+	live := append([]liveLookup(nil), p.live...)
+	p.mu.Unlock()
+	superseded := SearchSuperseded(ctx)
+	cancelled := func(l liveLookup) bool {
+		select {
+		case <-ctx.Done():
+		case <-superseded:
+		case <-l.superseded:
+		default:
+			return false
+		}
+		return true
+	}
+	deadline := time.Now().Add(limit)
+	finished := false
+	for _, l := range live {
+		if cancelled(l) {
+			return false
+		}
+		end := l.started.Add(limit)
+		if deadline.Before(end) {
+			end = deadline
+		}
+		wait := time.Until(end)
+		if wait <= 0 {
+			select {
+			case <-l.done:
+				finished = true
+			default:
+			}
+			continue
+		}
+		t := time.NewTimer(wait)
+		select {
+		case <-l.done:
+			finished = true
+		case <-t.C:
+		case <-l.superseded:
+			t.Stop()
+			return false
+		case <-superseded:
+			t.Stop()
+			return false
+		case <-ctx.Done():
+			t.Stop()
+			return false
+		}
+		t.Stop()
+	}
+	for _, l := range live {
+		if cancelled(l) {
+			return false
+		}
+	}
+	return finished
+}

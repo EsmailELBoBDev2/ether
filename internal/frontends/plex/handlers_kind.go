@@ -48,6 +48,9 @@ func (s *Server) sectionKindList(w http.ResponseWriter, r *http.Request, sec Sec
 		}
 		mc.Title2 = "Search for '" + queryStr + "'"
 		trimmed := strings.TrimSpace(queryStr)
+		r, leave := s.enterSearch(r, trimmed)
+		defer leave()
+		ctx = s.withSectionVisibilityScope(r.Context(), sec, pr.User)
 		if trimmed == "" {
 			mc.SetPage(0, 0)
 			s.write(w, r, mc)
@@ -80,7 +83,7 @@ func (s *Server) sectionKindList(w http.ResponseWriter, r *http.Request, sec Sec
 		}
 		page, err := s.exp().LibraryItems(ctx, pr.User, plexDevice(pr), sec.IDString(), iq)
 		if err != nil {
-			s.writeErr(w, r, err)
+			s.writeSearchErr(w, r, err, mc)
 			return
 		}
 		items := page.Items

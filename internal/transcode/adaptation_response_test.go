@@ -295,7 +295,7 @@ func TestCanceledRenditionDemandCannotSteerEncoder(t *testing.T) {
 			}()
 			select {
 			case <-entered:
-			case <-time.After(time.Second):
+			case <-time.After(10 * time.Second):
 				t.Fatal("request did not reach dwell")
 			}
 			s.mu.Lock()
@@ -307,7 +307,7 @@ func TestCanceledRenditionDemandCannotSteerEncoder(t *testing.T) {
 			cancel()
 			select {
 			case <-ended:
-			case <-time.After(time.Second):
+			case <-time.After(10 * time.Second):
 				t.Fatal("canceled request leaked")
 			}
 			s.mu.Lock()

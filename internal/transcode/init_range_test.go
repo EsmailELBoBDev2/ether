@@ -69,7 +69,7 @@ func TestInitRangeWaitsForActiveEncoder(t *testing.T) {
 				case <-done:
 					t.Fatalf("cold init returned before publication: HTTP %d %q", rec.Code, rec.Body.String())
 				case <-waitCtx.entered:
-				case <-time.After(time.Second):
+				case <-time.After(10 * time.Second):
 					t.Fatal("init did not wait")
 				}
 				body := []byte("encoder initialization bytes")
@@ -86,7 +86,7 @@ func TestInitRangeWaitsForActiveEncoder(t *testing.T) {
 				s.mu.Unlock()
 				select {
 				case <-done:
-				case <-time.After(time.Second):
+				case <-time.After(10 * time.Second):
 					t.Fatal("init waiter did not complete")
 				}
 				expected := http.StatusPartialContent

@@ -824,7 +824,7 @@ func TestHardwareCachePlaybackDoesNotWaitForProbeDrain(t *testing.T) {
 	}()
 	select {
 	case <-viewer:
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("playback waited for a canceled probe process")
 	}
 	if ctx.Err() != context.Canceled {

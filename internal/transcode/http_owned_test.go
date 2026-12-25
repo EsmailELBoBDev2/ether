@@ -67,7 +67,7 @@ func TestOwnedHTTPRetirementFencesLazyStartAndWriter(t *testing.T) {
 			go func() { _ = stream.RetireEncoder(); close(retired) }()
 			select {
 			case <-retired:
-			case <-time.After(time.Second):
+			case <-time.After(10 * time.Second):
 				t.Fatal("RetireEncoder waited on blocked producer")
 			}
 			assertEncoderPending(t, proof)

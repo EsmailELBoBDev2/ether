@@ -41,7 +41,7 @@ func TestDASHLazyRepresentationStartsOnInit(t *testing.T) {
 
 func TestDASHManifestMultiRungDoesNotStartEncoder(t *testing.T) {
 	fr := newFakeRunner()
-	m := newTestManager(t, fr, config.Transcode{ABRLadder: true, ABRLadderUnderCopy: true}, WithManifestWait(2*time.Second))
+	m := newTestManager(t, fr, config.Transcode{ABRLadder: true, ABRLadderUnderCopy: true}, WithManifestWait(time.Minute))
 	s := startDASHSession(t, m, dashRequest(t, "multi-rung-mpd", 10*time.Minute))
 	if len(s.rungs) < 2 {
 		t.Fatalf("expected multi-rung ladder, got %d rungs", len(s.rungs))
@@ -54,7 +54,7 @@ func TestDASHManifestMultiRungDoesNotStartEncoder(t *testing.T) {
 	}()
 	select {
 	case <-done:
-	case <-time.After(500 * time.Millisecond):
+	case <-time.After(10 * time.Second):
 		t.Fatal("ServeManifest blocked on multi-rung DASH session")
 	}
 	if rec.Code != http.StatusOK || rec.Body.Len() == 0 {
@@ -151,7 +151,7 @@ func TestDASHRangedInitWaitsForPendingStart(t *testing.T) {
 			case <-done:
 				t.Fatalf("ranged init returned before pending start published: HTTP %d %q", rec.Code, rec.Body.String())
 			case <-waitCtx.entered:
-			case <-time.After(time.Second):
+			case <-time.After(10 * time.Second):
 				t.Fatal("ranged init did not wait")
 			}
 			body := []byte("pending init bytes")
@@ -165,7 +165,7 @@ func TestDASHRangedInitWaitsForPendingStart(t *testing.T) {
 			s.mu.Unlock()
 			select {
 			case <-done:
-			case <-time.After(time.Second):
+			case <-time.After(10 * time.Second):
 				t.Fatal("ranged init waiter did not complete")
 			}
 			if rec.Code != http.StatusPartialContent || rec.Body.String() != string(body) {

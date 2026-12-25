@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/reqmemo"
@@ -38,6 +39,14 @@ func (s *Service) NamedFacetIDs(ctx context.Context, viewer *core.Viewer, _ core
 	}
 	loaded, err := reqmemo.Do(ctx, namedFacetMemoKey(s, active.ID, key, kind), func() (namedFacetTitle, error) {
 		var title *core.Title
+		if key.IsPluginKey() {
+			// The catalogue readers below know no plugin title.
+			title, err := s.item(ctx, active, key)
+			if err != nil {
+				return namedFacetTitle{}, err
+			}
+			return namedFacetTitle{title}, nil
+		}
 		rows, err := s.visibilityRows(ctx, active, []core.RatingKey{key}, facts)
 		if err != nil {
 			return namedFacetTitle{}, err
@@ -287,4 +296,46 @@ func (s *Service) lookupPluginNamedFacet(ctx context.Context, libs []core.Librar
 		}
 	}
 	return core.FacetValue{}, core.ErrNotFound
+}
+
+// resolvePluginFacet names the studio or genre id identifies among the plugin
+// libraries the viewer may open: viewID's, or every one for "". Which titles
+// the viewer may see under it is the filtered page's business.
+func (s *Service) resolvePluginFacet(ctx context.Context, viewer *core.Viewer, viewID, kind, id string) (core.FacetValue, bool, error) {
+	if s.d.PluginLibraries == nil || (kind != "studio" && kind != "genre") || !isHexFacetID(id) {
+		return core.FacetValue{}, false, nil
+	}
+	finder, ok := s.d.PluginLibraries.(interface {
+		FindFacetValue(context.Context, core.Library, string, func(string) bool) (string, bool, error)
+	})
+	if !ok {
+		return core.FacetValue{}, false, nil
+	}
+	v, err := s.viewer(ctx, viewer)
+	if err != nil {
+		return core.FacetValue{}, false, err
+	}
+	if s.pluginTitlesHidden(v) {
+		return core.FacetValue{}, false, nil
+	}
+	libs, err := s.d.PluginLibraries.Libraries(ctx)
+	if err != nil {
+		return core.FacetValue{}, false, err
+	}
+	for _, lib := range libs {
+		if lib.Source != core.LibraryPlugin || !v.AllowsLibrary(lib.ID) || (viewID != "" && strconv.FormatInt(int64(lib.ID), 10) != viewID) {
+			continue
+		}
+		if _, _, published := s.publishedLibrary(ctx, lib); !published {
+			continue
+		}
+		name, found, err := finder.FindFacetValue(ctx, lib, kind, func(name string) bool { return facetID(kind, name) == id })
+		if err != nil {
+			return core.FacetValue{}, false, err
+		}
+		if found {
+			return core.FacetValue{ID: id, Key: name, Title: name}, true, nil
+		}
+	}
+	return core.FacetValue{}, false, nil
 }

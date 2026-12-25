@@ -2162,6 +2162,31 @@ func (c *KindCatalog) HasNamedFacet(ctx context.Context, lib core.Library, kind,
 	return false, nil
 }
 
+// FindFacetValue returns the first value of a declared facet that match
+// accepts, over every value the library holds.
+func (c *KindCatalog) FindFacetValue(ctx context.Context, lib core.Library, kind string, match func(string) bool) (string, bool, error) {
+	if c == nil || c.items == nil || match == nil {
+		return "", false, nil
+	}
+	rec, err := c.kindForLibrary(ctx, lib)
+	if err != nil {
+		return "", false, err
+	}
+	levels := []string{""}
+	for _, level := range rec.Decl.Levels {
+		levels = append(levels, level.Key)
+	}
+	for _, field := range resolveFacetFields(rec.Decl, kind) {
+		for _, level := range levels {
+			value, found, err := c.items.FindFacetValue(ctx, lib.ID, level, field, match)
+			if err != nil || found {
+				return value, found, err
+			}
+		}
+	}
+	return "", false, nil
+}
+
 // Search implements experience.PluginLibraries: local FTS5/tsvector search plus
 // optional 2-second bounded live plugin search with background upsert (§15.4).
 func (c *KindCatalog) Search(ctx context.Context, lib core.Library, query string, q frontend.ItemQuery, limit int) ([]core.Title, error) {
@@ -3714,6 +3739,19 @@ func mapBrowseSort(sortBy core.SortOrder, desc bool) string {
 	return col + ":asc"
 }
 
+// studioField is the declared field a studio list and a studio filter read.
+// Project shows the same fields as a title's studios.
+func studioField(decl plugins.MediaKindMeta) string {
+	for _, key := range []string{"studio", "studios", "publisher", "author", "channel"} {
+		for _, fd := range decl.Fields {
+			if fd.Key == key {
+				return key
+			}
+		}
+	}
+	return ""
+}
+
 func resolveFacetFields(decl plugins.MediaKindMeta, facet string) []string {
 	for _, f := range decl.Browse.Facets {
 		if f == facet {
@@ -3723,6 +3761,11 @@ func resolveFacetFields(decl plugins.MediaKindMeta, facet string) []string {
 	for _, fd := range decl.Fields {
 		if fd.Key == facet {
 			return []string{fd.Key}
+		}
+	}
+	if facet == "studio" {
+		if field := studioField(decl); field != "" {
+			return []string{field}
 		}
 	}
 	if facet == "genre" {
@@ -3792,11 +3835,8 @@ func mapFilterToFacets(decl plugins.MediaKindMeta, f core.Filter) map[string][]s
 		}
 	}
 	if f.Studio != "" {
-		for _, cand := range []string{"studio", "studios", "publisher", "author", "channel"} {
-			if declared[cand] {
-				out[cand] = append(out[cand], f.Studio)
-				break
-			}
+		if field := studioField(decl); field != "" {
+			out[field] = append(out[field], f.Studio)
 		}
 	}
 	if len(out) > 0 {

@@ -60,8 +60,10 @@ const (
 var Keys = []string{KeyLibraries, KeyHome, KeyLanguages, KeyQuality, KeyRating, KeyBedtime, KeyBlocked, KeyLiveTV, KeyCatalogue}
 
 // kidKeys are the settings a Kids account may change: the rest are a
-// parent's or the owner's.
-var kidKeys = map[string]bool{KeyHome: true, KeyLanguages: true, KeyQuality: true}
+// parent's or the owner's. Libraries and own hide rules only ever hide more
+// of what the account may already see, so they cannot undo a parent's or the
+// owner's block.
+var kidKeys = map[string]bool{KeyLibraries: true, KeyHome: true, KeyLanguages: true, KeyQuality: true, KeyCatalogue: true}
 
 // KeysFor lists the setting keys a viewer may see and change, kid or not.
 func KeysFor(kid bool) []string {

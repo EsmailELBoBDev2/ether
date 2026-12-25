@@ -121,28 +121,13 @@ func (a *App) adultLibraries(ctx context.Context) map[core.LibraryID]bool {
 	return next
 }
 
-// adultLibraryWatchers lists the viewers with at least one play of an item
-// in a plugin library (state_watch rows keyed PluginKeyOffset + seq).
+// adultLibraryWatchers lists the viewers who played an item of a plugin
+// library.
 func (a *App) adultLibraryWatchers(ctx context.Context, library int64) ([]int64, error) {
-	rows, err := a.db.QueryContext(ctx, `SELECT DISTINCT w.user_id FROM state_watch w
-		JOIN plugin_items i ON i.seq = w.rating_key - ?
-		WHERE w.rating_key > ? AND w.rating_key < ? AND (w.view_count > 0 OR w.last_viewed_at > 0) AND i.library_id = ?`,
-		core.PluginKeyOffset, core.PluginKeyOffset, core.PluginKeyOffset+core.PluginKeyMaxSeq, library)
-	if err != nil {
-		return nil, err
+	if a.state == nil {
+		return nil, nil
 	}
-	defer rows.Close()
-	var viewers []int64
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		if id > 0 {
-			viewers = append(viewers, id)
-		}
-	}
-	return viewers, rows.Err()
+	return a.state.PluginLibraryWatchers(ctx, core.LibraryID(library))
 }
 
 // selfServiceLibraryLayout is experience.ServiceDeps.ViewerLibraryLayout:
@@ -486,14 +471,14 @@ func (m selfServicePortal) reply(ctx context.Context, st *selfServiceState) (any
 	}
 	body["qualityCapped"] = st.rules.MaxHeight != 0
 	body["versionChoices"] = m.a.versionChoices(ctx, st)
+	libraries, err := m.libraries(ctx, st)
+	if err != nil {
+		return nil, err
+	}
+	body["libraries"] = libraries
+	body["maxHideRules"] = selfservice.MaxHideRules
 	if !st.kid {
-		libraries, err := m.libraries(ctx, st)
-		if err != nil {
-			return nil, err
-		}
-		body["libraries"] = libraries
 		body["liveTVAvailable"] = st.live != nil
-		body["maxHideRules"] = selfservice.MaxHideRules
 	}
 	return body, nil
 }
@@ -515,6 +500,9 @@ func (m selfServicePortal) libraries(ctx context.Context, st *selfServiceState) 
 		}
 		id := int64(lib.ID)
 		isAdult := adult[lib.ID]
+		if isAdult && st.kid {
+			continue // a Kids account never learns of an adult library
+		}
 		out = append(out, selfServiceLibrary{
 			ID: id, Name: lib.Name, Adult: isAdult, Hidden: st.doc.HiddenLibrary(id, isAdult),
 			OwnerOnly: isAdult && !slices.Contains(st.doc.AdultLibraries, id),

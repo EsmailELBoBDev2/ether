@@ -45,11 +45,11 @@ func TestOwnerChangeLocksRestrictedSetting(t *testing.T) {
 }
 
 func TestKidKeys(t *testing.T) {
-	if got := KeysFor(true); !slices.Equal(got, []string{KeyHome, KeyLanguages, KeyQuality}) {
+	if got := KeysFor(true); !slices.Equal(got, []string{KeyLibraries, KeyHome, KeyLanguages, KeyQuality, KeyCatalogue}) {
 		t.Fatalf("kid keys = %v", got)
 	}
-	if Allowed(KeyRating, true) || Allowed(KeyLiveTV, true) || Allowed(KeyLibraries, true) {
-		t.Fatal("a Kids account must not change rating, Live TV or libraries")
+	if Allowed(KeyRating, true) || Allowed(KeyLiveTV, true) || Allowed(KeyBlocked, true) || Allowed(KeyBedtime, true) {
+		t.Fatal("a Kids account must not change rating, Live TV, blocks or bedtime")
 	}
 	if !Allowed(KeyRating, false) || Allowed("nope", false) {
 		t.Fatal("adult keys")

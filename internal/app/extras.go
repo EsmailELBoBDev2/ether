@@ -119,7 +119,7 @@ func (a *App) buildExtras() {
 	if cacheDir != "" {
 		a.sideClips = extras.New(extras.Options{
 			OperatorPolicy: a.cfg.OperatorPolicy(),
-			TrailerTools:   func() (string, string) {
+			TrailerTools: func() (string, string) {
 				if a.transcoder != nil {
 					return a.transcoder.FFmpegPath(), a.transcoder.FFprobePath()
 				}

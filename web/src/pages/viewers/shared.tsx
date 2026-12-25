@@ -337,6 +337,26 @@ export function sameRules(a: StreamRules, b: StreamRules): boolean {
   return keys.every((k) => JSON.stringify(a[k]) === JSON.stringify(b[k]));
 }
 
+/** The preferred qualities a viewer or the owner can choose. */
+export const QUALITIES = [
+  "auto",
+  "original",
+  "2160p",
+  "1440p",
+  "1080p",
+  "720p",
+  "480p",
+  "360p",
+  "240p",
+  "144p",
+];
+
+export function qualityLabel(value: string): string {
+  if (value === "auto") return t("Automatic");
+  if (value === "original") return t("Original");
+  return value;
+}
+
 export const SUBTITLE_MODES = localized(() => [
   { value: "off", label: t("Off unless I turn them on") },
   { value: "forced-only", label: t("Forced tracks only") },

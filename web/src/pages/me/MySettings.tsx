@@ -12,7 +12,13 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { RatingLimitRow } from "../../components/UserLimits";
 import { SettingsRow } from "../../components/SettingsRow";
 import { t } from "../../i18n";
-import { ListText, OrderedLanguagePicker, SUBTITLE_MODES } from "../viewers/shared";
+import {
+  ListText,
+  OrderedLanguagePicker,
+  QUALITIES,
+  qualityLabel,
+  SUBTITLE_MODES,
+} from "../viewers/shared";
 
 /** A rule a viewer adds on top of the owner's catalogue rules: hide only. */
 type HideRule = {
@@ -95,19 +101,6 @@ const FIELD_KEYS: Record<keyof Settings, string> = {
   catalogueHides: "catalogue",
 };
 
-const QUALITIES = [
-  "auto",
-  "original",
-  "2160p",
-  "1440p",
-  "1080p",
-  "720p",
-  "480p",
-  "360p",
-  "240p",
-  "144p",
-];
-
 /** The fields a simple hide rule can test. */
 const HIDE_FIELDS = ["genre", "keyword", "studio", "country", "language"];
 
@@ -169,12 +162,6 @@ function rowLabel(kind: string): string {
       return text.charAt(0).toUpperCase() + text.slice(1);
     }
   }
-}
-
-function qualityLabel(value: string): string {
-  if (value === "auto") return t("Automatic");
-  if (value === "original") return t("Original");
-  return value;
 }
 
 function choiceDetail(choice: VersionChoice): string {

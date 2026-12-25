@@ -136,8 +136,9 @@ func localAgentGUID(key frontend.RatingKey) string {
 // Cast & Crew.
 func movieGUID(t *frontend.Title, plexType string) string {
 	guid := guidFor(t)
-	if plexType == plexBaseMovie && t.Key.IsPluginKey() && guid == localAgentGUID(t.Key) {
-		return "local://" + t.Key.String()
+	if id, ok := strings.CutPrefix(guid, "com.plexapp.agents.none://"); ok && plexType == plexBaseMovie && t.Key.IsPluginKey() {
+		id, _, _ = strings.Cut(id, "?")
+		return "local://" + id
 	}
 	return guid
 }

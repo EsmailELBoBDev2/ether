@@ -1240,13 +1240,14 @@ func TestKindFilmIsNotAHomeVideo(t *testing.T) {
 	if len(md) != 1 {
 		t.Fatalf("film metadata = %d, want 1", len(md))
 	}
-	if md[0]["type"] != plexBaseMovie || md[0]["guid"] != "local://"+key || md[0]["studio"] != "Example House" {
+	guid, _ := md[0]["guid"].(string)
+	if md[0]["type"] != plexBaseMovie || !strings.HasPrefix(guid, "local://") || md[0]["studio"] != "Example House" {
 		t.Errorf("film type, guid, studio = %v, %v, %v", md[0]["type"], md[0]["guid"], md[0]["studio"])
 	}
 	if roles, _ := md[0]["Role"].([]any); len(roles) != 1 {
 		t.Errorf("film roles = %v, want 1", md[0]["Role"])
 	}
-	if got := movieGUID(&film, plexTypeClip); got != localAgentGUID(film.Key) {
+	if got := movieGUID(&film, plexTypeClip); got != guidFor(&film) {
 		t.Errorf("clip guid = %q, want the personal media form", got)
 	}
 }

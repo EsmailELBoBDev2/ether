@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"testing"
 	"time"
@@ -14,7 +15,12 @@ import (
 
 func TestPersonIDUsesIndexedLocalIMDbCredits(t *testing.T) {
 	db := store.OpenTest(t)
-	c, err := New(db, nil, config.Catalog{}, nil)
+	rule := core.LibraryExclusion{
+		Name: "French", MediaType: "movie", Match: "all", Scope: core.VisibilityEverywhere,
+		Rules: []core.CollectionRule{{Field: "language", Op: "is", Value: json.RawMessage(`"fr"`)}},
+	}
+	cfg := config.Catalog{Exclusions: []core.LibraryExclusion{rule}}
+	c, err := New(db, nil, cfg, nil, WithLibraryPolicies(testPolicies(cfg.Exclusions, cfg.VisibilityDefault)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -23,7 +29,7 @@ func TestPersonIDUsesIndexedLocalIMDbCredits(t *testing.T) {
 	title := core.Title{
 		Key: core.MovieKey(42), Type: core.TypeMovie, IDs: core.IDs{TMDB: 42},
 		Title: "Known credit", Released: time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC),
-		Cast: []core.Person{{TMDB: 6193, IMDB: "nm0000138", Name: "Actor"}},
+		Cast: []core.Person{{TMDB: 6193, IMDB: "nm0000138", Name: "Actor", Role: "Lead"}},
 	}
 	if err := c.UpsertDetailedTitle(ctx, title); err != nil {
 		t.Fatal(err)

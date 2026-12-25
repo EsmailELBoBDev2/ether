@@ -63,7 +63,9 @@ func TestPlexLiveSearchUsesOneWaitForAllSections(t *testing.T) {
 						// All three lookups stay pending. The fake clock advances only
 						// when the request blocks, so a per-section wait would add up.
 						start := time.Now()
-						rec := f.get(t, path+"?query="+tc.query, jsonAccept...)
+						// The search turn table outlives a synctest bubble, so each
+						// case searches as its own client.
+						rec := f.get(t, path+"?query="+tc.query, "Accept", "application/json", "X-Plex-Client-Identifier", t.Name())
 						elapsed := time.Since(start)
 						if rec.Code != http.StatusOK || exp.calls.Load() != 3 {
 							t.Fatalf("status=%d plugin calls=%d, want status=200 and 3 calls, body=%s", rec.Code, exp.calls.Load(), rec.Body)

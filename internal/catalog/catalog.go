@@ -197,7 +197,9 @@ CREATE INDEX catalog_credits_person_kind ON catalog_credits(person_tmdb, kind, k
 ALTER TABLE catalog_titles ADD COLUMN summary_language TEXT NOT NULL DEFAULT '';
 ALTER TABLE catalog_titles ADD COLUMN tagline_language TEXT NOT NULL DEFAULT '';
 `)
-	store.Register("catalog", 95, `CREATE INDEX catalog_people_imdb ON catalog_people(imdb) WHERE imdb<>'';`)
+	// Upstream ships this index as catalog/95. The fork keeps it under its own
+	// component and name, so moving to or from an official build stays safe.
+	store.Register("fork_catalog", 1, `CREATE INDEX fork_catalog_people_imdb ON catalog_people(imdb) WHERE imdb<>'';`)
 }
 
 // dropUnkeyableEpisodes removes mirrored seasons and episodes whose numbers

@@ -3,6 +3,7 @@ package stremio
 import (
 	"context"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
@@ -55,5 +56,23 @@ func TestStremioTrailers(t *testing.T) {
 	}
 	if streams[0]["ytId"] != "abc123" || streams[0]["title"] != "Official Trailer" {
 		t.Fatalf("unexpected trailerStreams %#v", streams)
+	}
+}
+
+func TestStremioLinksNameCastAndStudio(t *testing.T) {
+	title := frontend.Title{Genres: []string{"Drama"}}
+	if links := stremioLinks("movie", title); links != nil {
+		t.Fatalf("genres alone made links: %v", links)
+	}
+	title.Cast = []frontend.Person{{Name: "Ann Lee"}, {Name: "Ann Lee"}, {Name: ""}}
+	title.Studios = []string{"North & Co"}
+	got := map[string]string{}
+	links := stremioLinks("movie", title)
+	for _, link := range links {
+		got[link["category"]+":"+link["name"]] = link["url"]
+	}
+	if len(links) != 3 || got["Cast:Ann Lee"] != "stremio:///search?search=Ann%20Lee" ||
+		got["Studios:North & Co"] == "" || !strings.HasSuffix(got["Genres:Drama"], "/movie/top?genre=Drama") {
+		t.Fatalf("links %v", links)
 	}
 }

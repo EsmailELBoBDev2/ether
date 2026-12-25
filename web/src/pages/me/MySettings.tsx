@@ -1,4 +1,12 @@
-import { Badge, Button, Input, Select, SettingsSection, Switch, toast } from "@braedonsaunders/appkit-ui";
+import {
+  Badge,
+  Button,
+  Input,
+  Select,
+  SettingsSection,
+  Switch,
+  toast,
+} from "@braedonsaunders/appkit-ui";
 import { ArrowDown, ArrowUp, X } from "lucide-react";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { RatingLimitRow } from "../../components/UserLimits";
@@ -45,7 +53,18 @@ type Settings = {
 
 type Library = { id: number; name: string; adult?: boolean; hidden: boolean; ownerOnly?: boolean };
 
+/** A version the viewer picked in an app, which Ether plays again. */
+type VersionChoice = {
+  id: string;
+  title: string;
+  kind: "movie" | "show" | "episode";
+  season?: number;
+  episode?: number;
+  label: string;
+};
+
 type MySettingsReply = {
+  versionChoices?: VersionChoice[];
   kid: boolean;
   keys: string[];
   locks: Record<string, boolean>;
@@ -76,7 +95,18 @@ const FIELD_KEYS: Record<keyof Settings, string> = {
   catalogueHides: "catalogue",
 };
 
-const QUALITIES = ["auto", "original", "2160p", "1440p", "1080p", "720p", "480p", "360p", "240p", "144p"];
+const QUALITIES = [
+  "auto",
+  "original",
+  "2160p",
+  "1440p",
+  "1080p",
+  "720p",
+  "480p",
+  "360p",
+  "240p",
+  "144p",
+];
 
 /** The fields a simple hide rule can test. */
 const HIDE_FIELDS = ["genre", "keyword", "studio", "country", "language"];
@@ -87,7 +117,10 @@ class SaveError extends Error {
   }
 }
 
-async function call(token: string, body?: Partial<Settings>): Promise<MySettingsReply> {
+async function call(
+  token: string,
+  body?: Partial<Settings> & { useAutomatic?: string[] },
+): Promise<MySettingsReply> {
   const res = await fetch("/ether/api/me/settings", {
     method: body ? "PUT" : "GET",
     headers: {
@@ -142,6 +175,16 @@ function qualityLabel(value: string): string {
   if (value === "auto") return t("Automatic");
   if (value === "original") return t("Original");
   return value;
+}
+
+function choiceDetail(choice: VersionChoice): string {
+  const what =
+    choice.kind === "show"
+      ? t("Whole show")
+      : choice.kind === "movie"
+        ? t("Movie")
+        : `S${choice.season ?? 0}E${choice.episode ?? 0}`;
+  return choice.label ? `${what} · ${choice.label}` : what;
 }
 
 function hideFieldLabel(field: string): string {
@@ -241,6 +284,24 @@ export function MySettings({ token }: { token: string }) {
     }
   };
 
+  /** Applies at once and leaves unsaved edits on the page alone. */
+  const useAutomatic = async (id: string) => {
+    if (saving) return;
+    setSaving(true);
+    try {
+      setData(await call(token, { useAutomatic: [id] }));
+      toast.success(t("Changes saved"));
+    } catch (e) {
+      toast.error(
+        e instanceof SaveError && e.status === 403
+          ? t("Set by the server owner.")
+          : t("Your settings could not be saved. Check them and try again."),
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
+
   if (!data) return null;
   const has = (key: string) => data.keys.includes(key);
   const patch = (next: Partial<Settings>) => setDraft((d) => ({ ...d, ...next }));
@@ -250,7 +311,10 @@ export function MySettings({ token }: { token: string }) {
     if (!has(key)) return null;
     const isLocked = locked(key);
     return (
-      <SettingsSection title={title} description={isLocked ? t("Set by the server owner.") : undefined}>
+      <SettingsSection
+        title={title}
+        description={isLocked ? t("Set by the server owner.") : undefined}
+      >
         {isLocked ? (
           <div className="px-5 pt-4">
             <Badge variant="secondary">{t("Locked by owner")}</Badge>
@@ -282,6 +346,7 @@ export function MySettings({ token }: { token: string }) {
   };
   const hiddenRows = new Set(draft.hiddenRows ?? []);
   const hides = draft.catalogueHides ?? [];
+  const choices = data.versionChoices ?? [];
   const maxHides = data.maxHideRules ?? 20;
   const setHide = (index: number, rule: HideRule) =>
     patch({ catalogueHides: hides.map((r, i) => (i === index ? rule : r)) });
@@ -292,7 +357,12 @@ export function MySettings({ token }: { token: string }) {
         <h2 className="text-base font-semibold text-fg">{t("My settings")}</h2>
         <div className="flex gap-2">
           {dirty ? (
-            <Button variant="outline" type="button" disabled={saving} onClick={() => setDraft(data.settings)}>
+            <Button
+              variant="outline"
+              type="button"
+              disabled={saving}
+              onClick={() => setDraft(data.settings)}
+            >
               {t("Discard")}
             </Button>
           ) : null}
@@ -424,25 +494,56 @@ export function MySettings({ token }: { token: string }) {
 
       {group(
         "quality",
-        t("Preferred quality"),
-        <SettingsRow
-          title={t("Preferred quality")}
-          description={t("Plays the best copy at or below this quality when there is one. It never forces a conversion.")}
-          control={
-            <Select
-              className="w-full sm:w-48"
-              aria-label={t("Preferred quality")}
-              value={draft.preferredQuality ?? "auto"}
-              onChange={(e) => patch({ preferredQuality: e.currentTarget.value })}
-            >
-              {QUALITIES.map((q) => (
-                <option key={q} value={q}>
-                  {qualityLabel(q)}
-                </option>
-              ))}
-            </Select>
-          }
-        />,
+        t("Quality"),
+        <>
+          <SettingsRow
+            title={t("Preferred quality")}
+            description={t(
+              "Plays the best copy at or below this quality when there is one. It never forces a conversion.",
+            )}
+            control={
+              <Select
+                className="w-full sm:w-48"
+                aria-label={t("Preferred quality")}
+                value={draft.preferredQuality ?? "auto"}
+                onChange={(e) => patch({ preferredQuality: e.currentTarget.value })}
+              >
+                {QUALITIES.map((q) => (
+                  <option key={q} value={q}>
+                    {qualityLabel(q)}
+                  </option>
+                ))}
+              </Select>
+            }
+          />
+          {choices.length > 0 ? (
+            <SettingsRow
+              title={t("Your choices")}
+              description={t(
+                "Versions you picked in an app. Ether plays them again until you use automatic.",
+              )}
+            />
+          ) : null}
+          {choices.map((choice) => (
+            <SettingsRow
+              key={choice.id}
+              className="max-sm:flex-row max-sm:items-center"
+              title={choice.title}
+              description={choiceDetail(choice)}
+              control={
+                <Button
+                  variant="outline"
+                  size="sm"
+                  type="button"
+                  aria-label={t("Use automatic for {title}", { title: choice.title })}
+                  onClick={() => void useAutomatic(choice.id)}
+                >
+                  {t("Use automatic")}
+                </Button>
+              }
+            />
+          ))}
+        </>,
       )}
 
       {group(
@@ -487,7 +588,9 @@ export function MySettings({ token }: { token: string }) {
                     className="rounded border border-border bg-background px-3 py-2"
                     aria-label={t("Bedtime on school nights")}
                     value={draft.bedtime.time}
-                    onChange={(e) => patch({ bedtime: { ...draft.bedtime!, time: e.target.value } })}
+                    onChange={(e) =>
+                      patch({ bedtime: { ...draft.bedtime!, time: e.target.value } })
+                    }
                   />
                 }
               />
@@ -500,7 +603,9 @@ export function MySettings({ token }: { token: string }) {
                     aria-label={t("Bedtime on weekend nights")}
                     value={draft.bedtime.weekendTime ?? ""}
                     onChange={(e) =>
-                      patch({ bedtime: { ...draft.bedtime!, weekendTime: e.target.value || undefined } })
+                      patch({
+                        bedtime: { ...draft.bedtime!, weekendTime: e.target.value || undefined },
+                      })
                     }
                   />
                 }
@@ -513,7 +618,9 @@ export function MySettings({ token }: { token: string }) {
                     className="rounded border border-border bg-background px-3 py-2"
                     aria-label={t("Wake time")}
                     value={draft.bedtime.wakeTime || "06:00"}
-                    onChange={(e) => patch({ bedtime: { ...draft.bedtime!, wakeTime: e.target.value } })}
+                    onChange={(e) =>
+                      patch({ bedtime: { ...draft.bedtime!, wakeTime: e.target.value } })
+                    }
                   />
                 }
               />
@@ -621,7 +728,10 @@ export function MySettings({ token }: { token: string }) {
                           aria-label={t("Hide")}
                           value={rule.mediaType}
                           onChange={(e) =>
-                            setHide(index, makeRule(e.currentTarget.value, simple.field, simple.values))
+                            setHide(
+                              index,
+                              makeRule(e.currentTarget.value, simple.field, simple.values),
+                            )
                           }
                         >
                           <option value="mixed">{t("Movies and shows")}</option>
@@ -633,7 +743,10 @@ export function MySettings({ token }: { token: string }) {
                           aria-label={t("Where")}
                           value={simple.field}
                           onChange={(e) =>
-                            setHide(index, makeRule(rule.mediaType, e.currentTarget.value, simple.values))
+                            setHide(
+                              index,
+                              makeRule(rule.mediaType, e.currentTarget.value, simple.values),
+                            )
                           }
                         >
                           {HIDE_FIELDS.map((field) => (
@@ -654,7 +767,9 @@ export function MySettings({ token }: { token: string }) {
                         </div>
                       </>
                     ) : (
-                      <span className="text-sm text-fg-muted">{rule.name || t("Rule {number}", { number: index + 1 })}</span>
+                      <span className="text-sm text-fg-muted">
+                        {rule.name || t("Rule {number}", { number: index + 1 })}
+                      </span>
                     )}
                     <Button
                       variant="ghost"

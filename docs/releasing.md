@@ -54,7 +54,7 @@ push CI is still pending for all new commits, the train tries again on its
 next scheduled run. The release workflow also requires green push CI for the
 tagged SHA.
 
-`release-notes/beta-version` sets the target minor, starting at `v0.4.0`.
+`release-notes/beta-version` sets the target minor, `v0.5.0` now.
 Each series starts at `-beta.1`. Once that minor has a stable release, the train
 moves to the next minor. The annotated tag points to the verified commit and
 carries the same notes as the separate notes commit on `beta`. The train

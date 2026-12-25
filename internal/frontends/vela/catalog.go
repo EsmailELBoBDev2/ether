@@ -93,6 +93,18 @@ func titleWireForShow(t frontend.Title, regions []string, showKey frontend.Ratin
 	if t.DateDisplay == "date" {
 		out["dateDisplay"] = "date"
 	}
+	if event := t.Event; event != nil {
+		// The app says when it starts, in the zone of the device, where a film has its year.
+		wire := object{"label": event.Kind}
+		if event.LeagueName != "" {
+			wire["league"] = event.LeagueName
+		}
+		if event.StartsAt != "" {
+			wire["startsAt"] = event.StartsAt
+		}
+		out["event"] = wire
+		delete(out, "year")
+	}
 	if t.Runtime > 0 {
 		out["durationSeconds"] = t.Runtime.Seconds()
 	}
@@ -1597,6 +1609,9 @@ func (i *instance) detail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx, pending := frontend.WithDetailPending(frontend.WithColdDetail(reqmemo.WithPageSnapshot(r.Context()), k), k)
+	if k.IsEventKey() {
+		ctx = frontend.WithViewerZone(ctx, r.URL.Query().Get("timezone"))
+	}
 	r = r.WithContext(ctx)
 	extrasOnly := strings.HasSuffix(r.URL.Path, "/extras")
 	if !extrasOnly {

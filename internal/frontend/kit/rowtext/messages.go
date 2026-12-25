@@ -8,6 +8,7 @@ var messages = [...]extend.Text{
 	extend.T("Newly added"),
 	extend.T("Not available yet"),
 	extend.T("Upcoming events"),
+	extend.T("Event"),
 	extend.T("Today"),
 	extend.T("Tomorrow"),
 	extend.T("Venue: {venue}"),

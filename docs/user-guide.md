@@ -775,9 +775,9 @@ Live TV does not have to be on.
 3. Choose **Save** and reload your app.
 
 Each card opens a details page with the start time, venue and broadcasters. It
-cannot be played. In Plex the card's name starts with the time; in the other
-apps the time is on the poster. Times are in the server's time zone, because
-apps do not send theirs. Ether reads the schedule in the background, so the row can take a
+cannot be played. In Plex the card's name starts with the time, and in
+Jellyfin, Emby and Silo the poster shows it, both in the server's time zone.
+Vela shows it in the time zone of your device. Ether reads the schedule in the background, so the row can take a
 minute to appear the first time. It is hidden when nothing is coming up, and
 from viewers with a content rating limit, because events carry no rating.
 

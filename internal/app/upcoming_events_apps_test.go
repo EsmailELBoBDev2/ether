@@ -204,6 +204,38 @@ func TestUpcomingEventsAcrossClients(t *testing.T) {
 		}
 	}
 
+	// Jellyfin Web opens a folder of films under "Recently Added Movies". A channel is a
+	// list under its own name, and stays out of the tiles of the libraries.
+	native := headers["jellyfin"]
+	headers["jellyfin"] = map[string]string{"Authorization": strings.Replace(native["Authorization"], `Client="Fixture"`, `Client="Jellyfin Web"`, 1)}
+	var webViews struct {
+		Items []struct {
+			ID, Name, Type string
+			CollectionType *string
+		}
+	}
+	get("jellyfin", "/jellyfin/Users/"+user+"/Views", &webViews)
+	webRow := ""
+	for _, view := range webViews.Items {
+		if view.Name != "Upcoming events" {
+			continue
+		}
+		if webRow = view.ID; view.Type != "Channel" || view.CollectionType != nil {
+			t.Errorf("Jellyfin Web gets the row as %+v", view)
+		}
+	}
+	var webPage struct{ Items []mediaBrowserItem }
+	get("jellyfin", "/jellyfin/Users/"+user+"/Items?ParentId="+webRow+"&SortBy=&Fields=SortName", &webPage)
+	if webRow == "" || len(webPage.Items) != 2 || webPage.Items[0].Name != names[0] {
+		t.Errorf("Jellyfin Web's page of row %q = %+v", webRow, webPage.Items)
+	}
+	var branding struct{ CustomCSS string }
+	get("jellyfin", "/jellyfin/Branding/Configuration", &branding)
+	if !strings.Contains(branding.CustomCSS, `[data-type="Channel"]`) {
+		t.Error("Jellyfin Web shows the row among the tiles of the libraries")
+	}
+	headers["jellyfin"] = native
+
 	type siloItem struct {
 		Title, Overview string
 		PosterURL       string `json:"poster_url"`
@@ -230,7 +262,9 @@ func TestUpcomingEventsAcrossClients(t *testing.T) {
 
 	type velaTitle struct {
 		Name, Summary string
+		Year          int
 		CanPlay       bool
+		Event         struct{ Label, League, StartsAt string }
 		Artwork       []struct {
 			Kind  string
 			Sizes []struct{ URL string }
@@ -254,6 +288,27 @@ func TestUpcomingEventsAcrossClients(t *testing.T) {
 	}
 	summary("vela", velaDetail.Title.Summary)
 	poster("vela", velaDetail.Title.Artwork[0].Sizes[0].URL)
+	// Vela names the league where a film says so, and writes the time itself: neither
+	// the row nor the poster, which is the same for everybody, may give the server's.
+	card := rows.Items[0].Items[0].Title
+	for from, title := range map[string]velaTitle{"row": card, "page": velaDetail.Title} {
+		if title.Year != 0 || title.Event.Label != "BET" || title.Event.League != "Beta Cup" || title.Event.StartsAt != start.Format(time.RFC3339) {
+			t.Errorf("vela's %s has %+v, year %d", from, title.Event, title.Year)
+		}
+	}
+	if strings.Contains(card.Summary, start.Local().Format("3:04 PM")) {
+		t.Errorf("vela's card gives the server's time: %q", card.Summary)
+	}
+	for _, zone := range []string{"Asia/Tokyo", "America/Toronto"} {
+		location, err := time.LoadLocation(zone)
+		if err != nil {
+			t.Fatal(err)
+		}
+		get("vela", "/vela/v0/titles/"+item+"?timezone="+zone, &velaDetail)
+		if want := start.In(location).Format("3:04 PM MST"); !strings.Contains(velaDetail.Title.Summary, want) {
+			t.Errorf("vela's page in %s says %q, want %q", zone, velaDetail.Title.Summary, want)
+		}
+	}
 
 	// Events belong to no library, so limiting a viewer to some keeps them.
 	scoped := *viewer

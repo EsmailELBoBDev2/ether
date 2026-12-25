@@ -23,8 +23,12 @@ func (k RatingKey) IsEventKey() bool {
 	return k.Kind() == KindLocal && p >= eventKeyBase && p < eventKeyBase+eventKeySpan
 }
 
-// TitleEvent is what a live event's generated poster shows besides its name.
+// TitleEvent is what an app shows of a live event besides its name.
 type TitleEvent struct {
-	League string // picks the colour, so events of one league share it
-	Label  string
+	League     string // its id. It picks the poster's colour, so events of one league share it
+	LeagueName string
+	Short      string // the league's short name, else its name
+	Kind       string // where an app says "Film": Short, or a word for "event" in the viewer's language
+	Label      string // the line under the name on the generated poster: league and time
+	StartsAt   string // RFC 3339 in UTC, "" when the feed gave no time
 }

@@ -996,7 +996,7 @@ func (i *instance) detail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req := frontend.ItemRequest{Viewer: v, Device: device(r), Key: key}
-	d, err := i.host.Experience.Item(frontend.WithColdDetail(r.Context(), key), req)
+	d, err := i.host.Experience.Item(frontend.WithViewerZone(frontend.WithColdDetail(r.Context(), key), r.URL.Query().Get("timezone")), req)
 	if err != nil {
 		if detailOpensSource(r.URL.Path) && writePlaybackSourceProblem(w, i.host.UnreleasedPlaybackError(r.Context(), req, time.Now(), err), r.Header.Get("Accept-Language")) {
 			return

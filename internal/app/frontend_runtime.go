@@ -169,9 +169,9 @@ func newFrontendRuntime(a *App, cfg config.Config) (*frontendRuntime, error) {
 	for _, protocol := range []frontend.Protocol{"plex", "jellyfin", "emby", "silo", "vela"} {
 		surfaceArtwork := artwork
 		if source, ok := artwork.(interface {
-			WithLandscapeThumb(bool) frontend.Artwork
+			WithHostPolicy(core.FrontendHostPolicy) frontend.Artwork
 		}); ok {
-			surfaceArtwork = source.WithLandscapeThumb(frontendHostPolicy(protocol).LandscapeThumb)
+			surfaceArtwork = source.WithHostPolicy(frontendHostPolicy(protocol))
 		}
 		experience, err := a.newSurfaceExperience(protocol, surfaceArtwork)
 		if err != nil {
@@ -295,9 +295,9 @@ func newFrontendRuntime(a *App, cfg config.Config) (*frontendRuntime, error) {
 		}
 		artwork := artwork
 		if source, ok := artwork.(interface {
-			WithLandscapeThumb(bool) frontend.Artwork
+			WithHostPolicy(core.FrontendHostPolicy) frontend.Artwork
 		}); ok {
-			artwork = source.WithLandscapeThumb(frontendHostPolicy(id).LandscapeThumb)
+			artwork = source.WithHostPolicy(frontendHostPolicy(id))
 		}
 		experience := experiences[id]
 		if experience == nil {

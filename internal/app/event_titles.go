@@ -70,7 +70,12 @@ func (a *App) upcomingEventsRow(ctx context.Context, req frontend.RowRequest) *f
 	const title = "Upcoming events"
 	row := &frontend.Row{ID: core.UpcomingEvents, Kind: core.UpcomingEvents, Title: title, TitleMessage: rowtext.Label(title), Purpose: frontend.RowEvents}
 	for _, event := range events {
-		row.Entries = append(row.Entries, frontend.RowEntry{Kind: frontend.RowEntryTitle, Title: a.titleOfEvent(event, req.Device.Language)})
+		title := a.titleOfEvent(ctx, event, req.Device.Language)
+		if frontendHostPolicy(core.Protocol(core.LiveApp(ctx))).UntimedEventPosters {
+			// The app writes the time itself, in the zone of the device.
+			title.Summary = frontend.DescribeEvent(event, a.eventsNow(), req.Device.Language).About
+		}
+		row.Entries = append(row.Entries, frontend.RowEntry{Kind: frontend.RowEntryTitle, Title: title})
 	}
 	return row
 }
@@ -93,18 +98,20 @@ func (a *App) upcomingEventsRevision(ctx context.Context, viewer *core.User, pro
 	return fmt.Sprintf(".events-%x", h.Sum64())
 }
 
-func (a *App) titleOfEvent(event frontend.LiveEvent, language string) *core.Title {
+func (a *App) titleOfEvent(ctx context.Context, event frontend.LiveEvent, language string) *core.Title {
 	now := a.eventsNow()
-	text := frontend.DescribeEvent(event, now, language)
+	text := frontend.DescribeEvent(event, now.In(frontend.ViewerZone(ctx)), language)
 	title := &core.Title{
 		Key: core.EventKey(event.ID), Type: core.TypeMovie, Title: text.Title, Tagline: text.When, Summary: text.Summary,
 		Released: text.Start,
 		// An image request carries no language, and an image address stands for
 		// one picture, so every client gets the server's.
-		Event: &core.TitleEvent{League: event.League.ID, Label: frontend.DescribeEvent(event, now, a.cfg.Read().Catalog.Language).PosterLabel},
+		Event: &core.TitleEvent{League: event.League.ID, LeagueName: event.League.Name, Short: text.Short, Kind: text.Kind,
+			Label: frontend.DescribeEvent(event, now, a.cfg.Read().Catalog.Language).PosterLabel},
 	}
 	if !text.Start.IsZero() {
 		title.Year = text.Start.Year()
+		title.Event.StartsAt = text.Start.UTC().Format(time.RFC3339)
 	}
 	if event.League.Name != "" {
 		title.Studios = []string{event.League.Name}
@@ -122,7 +129,7 @@ func (a *App) eventTitle(ctx context.Context, viewer *core.User, key core.Rating
 	if err != nil {
 		return nil, err
 	}
-	return a.titleOfEvent(*event, experience.ItemLanguage(ctx)), nil
+	return a.titleOfEvent(ctx, *event, experience.ItemLanguage(ctx)), nil
 }
 
 // storedEventTitle reads the schedule without a viewer, for callers that have
@@ -136,7 +143,7 @@ func (a *App) storedEventTitle(ctx context.Context, key core.RatingKey) (*core.T
 	if !ok {
 		return nil, core.ErrNotFound
 	}
-	return a.titleOfEvent(titledEvents([]core.LiveEvent{event})[0], experience.ItemLanguage(ctx)), nil
+	return a.titleOfEvent(ctx, titledEvents([]core.LiveEvent{event})[0], experience.ItemLanguage(ctx)), nil
 }
 
 func (a *App) eventTitleAllowed(ctx context.Context, viewer *core.User, key core.RatingKey) bool {

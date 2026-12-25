@@ -353,6 +353,9 @@ func TestLiveSearchItemsAsksThePluginForAnUnstoredID(t *testing.T) {
 			t.Fatalf("live search by ID = %+v, %d calls", found, calls.Load())
 		}
 	}
+	if found := h.kc.LiveSearchItems(ctx, h.lib, pluginitems.SearchQuery{Query: "367470", CollectionID: 5}); found != nil {
+		t.Fatalf("a list narrowed to a collection asked the plugin: %+v", found)
+	}
 	if found := h.kc.LiveSearchItems(ctx, core.Library{Source: core.LibraryCollection}, pluginitems.SearchQuery{Query: "367470"}); found != nil {
 		t.Fatalf("a collection asked the plugin: %+v", found)
 	}

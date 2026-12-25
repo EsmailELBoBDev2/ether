@@ -2502,7 +2502,8 @@ func (c *KindCatalog) collectPluginSearchOffer(ctx context.Context, rec pluginit
 // console uses it when the stored library matched nothing, so a provider's ID
 // or link finds a title there as it does in the apps.
 func (c *KindCatalog) LiveSearchItems(ctx context.Context, lib core.Library, sq pluginitems.SearchQuery) []core.KindItem {
-	if c == nil || c.items == nil || c.mgr == nil || lib.Source != core.LibraryPlugin {
+	if c == nil || c.items == nil || c.mgr == nil || lib.Source != core.LibraryPlugin ||
+		sq.CollectionID != 0 { // a list narrowed to a collection shows its titles only
 		return nil
 	}
 	rec, err := c.kindForLibrary(ctx, lib)

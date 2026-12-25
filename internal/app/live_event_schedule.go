@@ -29,7 +29,7 @@ func (s surfaceLiveEvents) UpcomingEvents(ctx context.Context, viewer *frontend.
 	var favorites []string
 	if q.FavoritesOnly {
 		var err error
-		favorites, err = appFavoriteEntities{app: s.app}.ListEntityKeys(ctx, viewer)
+		favorites, err = appFavoriteEntities(s).ListEntityKeys(ctx, viewer)
 		if err != nil {
 			return nil, false, err
 		}

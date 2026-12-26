@@ -846,6 +846,7 @@ func (c *KindCatalog) BrowseBatch(ctx context.Context, lib core.Library, queries
 			PersonID:         q.Filter.Person,
 			Sort:             kindBrowseSort(rec, lib, q.Sort, q.Desc),
 			Facets:           mapFilterToFacets(rec.Decl, q.Filter),
+			AnyGroups:        studioGroups(rec.Decl, q.Filter),
 			Watched:          q.Watched,
 			MaxContentRating: q.Filter.MaxContentRating,
 			ExcludeKeys:      q.Filter.ExcludeKeys,
@@ -1073,7 +1074,7 @@ func (c *KindCatalog) SearchCollectionPage(ctx context.Context, lib core.Library
 	page, err := c.items.Search(ctx, pluginitems.SearchQuery{
 		LibraryID: browse.LibraryID, CollectionID: browse.CollectionID, Policy: browse.Policy.ForSearch(), ScopePolicy: browse.ScopePolicy.ForSearch(),
 		TabPolicy: browse.TabPolicy.ForSearch(), ViewerID: browse.ViewerID, Query: query, Cursor: cursor, Offset: max(q.Offset, 0), NoTotal: q.NoTotal, Level: browse.Level, Levels: browse.Levels,
-		PersonID: browse.PersonID, Facets: browse.Facets, ExcludeFacets: browse.ExcludeFacets, MaxContentRating: browse.MaxContentRating,
+		PersonID: browse.PersonID, Facets: browse.Facets, AnyGroups: browse.AnyGroups, ExcludeFacets: browse.ExcludeFacets, MaxContentRating: browse.MaxContentRating,
 		Watched: browse.Watched, ExcludeKeys: browse.ExcludeKeys, Limit: limit, Sort: browse.Sort,
 		ProjectedVisibility: browse.ProjectedVisibility, ProjectedVisibilityArgs: browse.ProjectedVisibilityArgs, TitleFilter: browse.TitleFilter,
 	})
@@ -1132,6 +1133,7 @@ func (c *KindCatalog) browseQuery(ctx context.Context, lib core.Library, q front
 		PersonID:         q.Filter.Person,
 		Sort:             kindBrowseSort(rec, lib, q.Sort, q.Desc),
 		Facets:           mapFilterToFacets(rec.Decl, q.Filter),
+		AnyGroups:        studioGroups(rec.Decl, q.Filter),
 		Watched:          q.Watched,
 		MaxContentRating: q.Filter.MaxContentRating,
 		ExcludeKeys:      q.Filter.ExcludeKeys,
@@ -2013,6 +2015,7 @@ func (c *KindCatalog) ChildrenQuery(ctx context.Context, parent core.RatingKey, 
 		TitleFilter: q.PluginTitleFilter, Offset: q.Offset, PersonID: q.Filter.Person,
 		MaxContentRating: q.Filter.MaxContentRating, ExcludeKeys: q.Filter.ExcludeKeys,
 		Facets:              mapFilterToFacets(rec.Decl, q.Filter),
+		AnyGroups:           studioGroups(rec.Decl, q.Filter),
 		ProjectedVisibility: rule.Where, ProjectedVisibilityArgs: rule.Args,
 	}
 	c.items.HideGenres(ctx, &listing, rec.Decl, q.Filter.ExcludeGenres)
@@ -2481,6 +2484,7 @@ func (c *KindCatalog) Search(ctx context.Context, lib core.Library, query string
 		Levels:    searchLevels,
 		PersonID:  q.Filter.Person,
 		Facets:    mapFilterToFacets(rec.Decl, q.Filter),
+		AnyGroups: studioGroups(rec.Decl, q.Filter),
 		Limit:     min(limit, pluginitems.MaxBrowseLimit),
 	}
 	if len(q.Filter.TabRules) > 0 || q.Filter.TabFallback != "" {
@@ -2537,7 +2541,7 @@ func (c *KindCatalog) mergeLiveSearch(ctx context.Context, rec pluginitems.KindR
 	}
 	page, err := c.items.Browse(core.WithExplicitSearch(ctx), pluginitems.BrowseQuery{
 		NoTotal: true, AnyLevel: true, LibraryID: sq.LibraryID, ViewerID: sq.ViewerID,
-		MemberRefs: refs, Levels: sq.Levels, PersonID: sq.PersonID, Facets: sq.Facets,
+		MemberRefs: refs, Levels: sq.Levels, PersonID: sq.PersonID, Facets: sq.Facets, AnyGroups: sq.AnyGroups,
 		Policy: policy, TabPolicy: sq.TabPolicy, Limit: len(refs),
 	})
 	if err != nil {
@@ -3991,20 +3995,52 @@ func mapBrowseSort(sortBy core.SortOrder, desc bool) string {
 	return col + ":asc"
 }
 
-// studioField is the declared field a studio list and a studio filter read.
-// Project shows the same fields as a title's studios.
-func studioField(decl plugins.MediaKindMeta) string {
+// studioFields are the declared fields a studio list, a studio id and a studio
+// filter read: every one Project shows among a title's studios. A people field
+// (a book's author) names credits, not studios.
+func studioFields(decl plugins.MediaKindMeta) []string {
+	var out []string
 	for _, key := range core.StudioFieldKeys {
 		for _, fd := range decl.Fields {
-			if fd.Key == key {
-				return key
+			if fd.Key == key && fd.Type != "people" {
+				out = append(out, key)
+				break
 			}
 		}
 	}
-	return ""
+	return out
+}
+
+// studioNames are the studios a filter asks for, any of them.
+func studioNames(f core.Filter) []string {
+	names := append([]string(nil), f.Studios...)
+	if f.Studio != "" {
+		names = append(names, f.Studio)
+	}
+	return names
+}
+
+// studioGroups matches a studio filter against every studio field of a kind
+// that declares several. mapFilterToFacets carries the single-field case.
+func studioGroups(decl plugins.MediaKindMeta, f core.Filter) []core.KindBrowseFacetGroup {
+	names := studioNames(f)
+	fields := studioFields(decl)
+	if len(names) == 0 || len(fields) < 2 {
+		return nil
+	}
+	var group core.KindBrowseFacetGroup
+	for _, field := range fields {
+		group.Any = append(group.Any, core.KindBrowseFacetAlt{Field: field, Values: names})
+	}
+	return []core.KindBrowseFacetGroup{group}
 }
 
 func resolveFacetFields(decl plugins.MediaKindMeta, facet string) []string {
+	if facet == "studio" {
+		if fields := studioFields(decl); len(fields) > 0 {
+			return fields
+		}
+	}
 	for _, f := range decl.Browse.Facets {
 		if f == facet {
 			return []string{f}
@@ -4013,11 +4049,6 @@ func resolveFacetFields(decl plugins.MediaKindMeta, facet string) []string {
 	for _, fd := range decl.Fields {
 		if fd.Key == facet {
 			return []string{fd.Key}
-		}
-	}
-	if facet == "studio" {
-		if field := studioField(decl); field != "" {
-			return []string{field}
 		}
 	}
 	if facet == "genre" {
@@ -4072,12 +4103,9 @@ func mapFilterToFacets(decl plugins.MediaKindMeta, f core.Filter) map[string][]s
 			out[fields[0]] = append(out[fields[0]], f.Genres...)
 		}
 	}
-	if f.Studio != "" || len(f.Studios) > 0 {
-		if field := studioField(decl); field != "" {
-			out[field] = append(out[field], f.Studios...)
-			if f.Studio != "" {
-				out[field] = append(out[field], f.Studio)
-			}
+	if names := studioNames(f); len(names) > 0 {
+		if fields := studioFields(decl); len(fields) == 1 {
+			out[fields[0]] = append(out[fields[0]], names...)
 		}
 	}
 	if len(out) > 0 {
@@ -4402,7 +4430,7 @@ func (c *KindCatalog) Presentation(ctx context.Context, lib core.Library) (exper
 		SortLabels:   sortLabels,
 		Facets:       facets,
 		HiddenFacets: hiddenFacets,
-		Studio:       studioField(decl) != "",
+		Studio:       len(studioFields(decl)) > 0,
 		Shelves:      shelves,
 		TabShelves:   tabShelves,
 		RootLevel:    rootLevel,

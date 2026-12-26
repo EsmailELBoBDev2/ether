@@ -1,0 +1,17 @@
+name: CI check
+on:
+  push:
+    branches: [ci-check-iptvapp]
+jobs:
+  app:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        run: ['LiveTV|Livetv|Live|IPTV|Guide|Worker', 'Admin|Owner|Route|My|Viewer|Config']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: {go-version-file: go.mod}
+      - run: sudo apt-get update -q && sudo apt-get install -yq ffmpeg
+      - run: go test -timeout 40m ./internal/app -run '${{ matrix.run }}'

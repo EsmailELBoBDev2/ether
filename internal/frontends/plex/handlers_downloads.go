@@ -22,7 +22,7 @@ import (
 // Offline downloads (PMS Download Queue API). Each queue belongs to one
 // (user, client); items move deciding -> waiting -> processing ->
 // available as the title is resolved with caps.Download set and its
-// streams are copied to a temporary faststart MP4 by SessionRuntime.Downloads().
+// streams are copied to a temporary MP4 by SessionRuntime.Downloads().
 // Queue state is persisted asynchronously when a database is wired. Completed
 // files remain subject to the configured retention and disk budget.
 

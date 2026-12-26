@@ -15,7 +15,7 @@ import (
 func TestDownloadWatchdogMidStreamStallRetries(t *testing.T) {
 	fr := newFakeRunner()
 	fr.runFunc = func(ctx context.Context, cmd Command) error {
-		if !hasArg(cmd.Args, "-movflags") {
+		if !isMP4DownloadCommand(cmd.Args) {
 			return errUnhandled
 		}
 		out := cmd.Args[len(cmd.Args)-1]
@@ -50,13 +50,13 @@ func TestDownloadWatchdogMidStreamStallRetries(t *testing.T) {
 func TestDownloadWatchdogSurvivesPostEOFFinalization(t *testing.T) {
 	fr := newFakeRunner()
 	fr.runFunc = func(ctx context.Context, cmd Command) error {
-		if !hasArg(cmd.Args, "-movflags") {
+		if !isMP4DownloadCommand(cmd.Args) {
 			return errUnhandled
 		}
 		out := cmd.Args[len(cmd.Args)-1]
 		if cmd.Stdout != nil {
 			// Report 99.5% of the 100s film duration, then pause past stallTimeout
-			// simulating MP4 +faststart trailer relocation with no progress lines.
+			// simulating MP4 trailer/flush finalization with no progress lines.
 			_, _ = io.WriteString(cmd.Stdout, "frame=2400\nout_time_us=99500000\nprogress=continue\n")
 		}
 		select {
@@ -64,7 +64,7 @@ func TestDownloadWatchdogSurvivesPostEOFFinalization(t *testing.T) {
 		case <-ctx.Done():
 			return ctx.Err()
 		}
-		return os.WriteFile(out, []byte("faststart-mp4"), 0o644)
+		return os.WriteFile(out, []byte("mp4"), 0o644)
 	}
 	m := newTestManager(t, fr, config.Transcode{})
 	m.opts.stallTimeout = 200 * time.Millisecond
@@ -79,8 +79,8 @@ func TestDownloadWatchdogSurvivesPostEOFFinalization(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RemuxDownload killed during finalization: %v", err)
 	}
-	if size != int64(len("faststart-mp4")) {
-		t.Fatalf("size = %d, want %d", size, len("faststart-mp4"))
+	if size != int64(len("mp4")) {
+		t.Fatalf("size = %d, want %d", size, len("mp4"))
 	}
 	d.ReleaseDownload(path)
 }
@@ -88,14 +88,14 @@ func TestDownloadWatchdogSurvivesPostEOFFinalization(t *testing.T) {
 func TestDownloadWatchdogKeepsAliveWhilePartFileUpdates(t *testing.T) {
 	fr := newFakeRunner()
 	fr.runFunc = func(ctx context.Context, cmd Command) error {
-		if !hasArg(cmd.Args, "-movflags") {
+		if !isMP4DownloadCommand(cmd.Args) {
 			return errUnhandled
 		}
 		out := cmd.Args[len(cmd.Args)-1]
 		if err := os.WriteFile(out, []byte("chunk"), 0o644); err != nil {
 			return err
 		}
-		// Unknown duration and no -progress updates, but mtime advances (like +faststart shift).
+		// Unknown duration and no -progress updates, but mtime advances (like trailer flush).
 		for i := 0; i < 6; i++ {
 			select {
 			case <-time.After(90 * time.Millisecond):
@@ -134,7 +134,7 @@ func TestDownloadWatchdogFinalizeTimeoutNotSourceError(t *testing.T) {
 
 	fr := newFakeRunner()
 	fr.runFunc = func(ctx context.Context, cmd Command) error {
-		if !hasArg(cmd.Args, "-movflags") {
+		if !isMP4DownloadCommand(cmd.Args) {
 			return errUnhandled
 		}
 		if cmd.Stdout != nil {

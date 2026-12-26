@@ -188,6 +188,7 @@ type Options struct {
 // App is a running Ether server.
 type App struct {
 	catalogueAdmission *semaphore.Weighted
+	shelfCandidates    shelfCandidates // plugin shelves shared by one viewer's requests
 
 	badReleaseWake   chan struct{}
 	badReleaseBus    *clusterbus.Invalidator

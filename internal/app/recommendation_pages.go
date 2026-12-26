@@ -211,14 +211,29 @@ func (a *App) pluginPageCandidates(ctx context.Context, viewer *core.User, id co
 	if v == nil {
 		v = &core.User{}
 	}
-	cands, err := svc.Service.PluginLibraryCandidateRows(ctx, v, strconv.FormatInt(int64(id), 10), tab)
+	view := strconv.FormatInt(int64(id), 10)
+	read := func(ctx context.Context) ([]core.HomeRow, error) {
+		cands, err := svc.Service.PluginLibraryCandidateRows(ctx, v, view, tab)
+		if err != nil {
+			return nil, err
+		}
+		rows := make([]core.HomeRow, 0, len(cands))
+		for _, r := range cands {
+			rows = append(rows, core.HomeRow{HubID: r.ID, Title: r.Title, Kind: r.Kind, Source: core.RowSourcePrecomposed, Items: r.Items, Present: core.RowPresentation{Personal: r.Layout.Present.Personal},
+				Hub: core.Hub{ID: r.ID, Title: r.Title, Items: r.Items, ItemCount: len(r.Items)}})
+		}
+		return rows, nil
+	}
+	if v.ID > 0 {
+		if stamp, err := a.shelfCandidatesStamp(ctx, svc, v); err == nil {
+			key := strconv.FormatInt(v.ID, 10) + "|" + view + "|" + tab
+			return a.shelfCandidates.rows(ctx, key, stamp, read)
+		}
+	}
+	// The owner's editor previews what is stored now.
+	rows, err := read(ctx)
 	if err != nil {
 		return nil
-	}
-	rows := make([]core.HomeRow, 0, len(cands))
-	for _, r := range cands {
-		rows = append(rows, core.HomeRow{HubID: r.ID, Title: r.Title, Kind: r.Kind, Source: core.RowSourcePrecomposed, Items: r.Items, Present: core.RowPresentation{Personal: r.Layout.Present.Personal},
-			Hub: core.Hub{ID: r.ID, Title: r.Title, Items: r.Items, ItemCount: len(r.Items)}})
 	}
 	return rows
 }

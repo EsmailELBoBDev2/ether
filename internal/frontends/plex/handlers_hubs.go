@@ -1610,10 +1610,14 @@ func (s *Server) findHub(ctx context.Context, pr *Request, id string, sections [
 		}
 		return hubSpec{}, false, nil
 	}
-	if hubs, err := s.recommendHome(ctx, pr, s.hubContext(pr, 0), count); len(sections) == 0 && err == nil {
-		for _, h := range hubs {
-			if h.ID == id {
-				return hubSpec{Hub: h}, true, nil
+	// Building Home reads every library's shelves. A library's row is not
+	// taken from it, so only a row without a library asks for it.
+	if len(sections) == 0 {
+		if hubs, err := s.recommendHome(ctx, pr, s.hubContext(pr, 0), count); err == nil {
+			for _, h := range hubs {
+				if h.ID == id {
+					return hubSpec{Hub: h}, true, nil
+				}
 			}
 		}
 	}

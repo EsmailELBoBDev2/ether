@@ -58,9 +58,9 @@ func TestSectionCategoriesArePaged(t *testing.T) {
 			srv.sectionFacet(rec, req, sec, tc.sub)
 			var out struct {
 				MediaContainer struct {
-					Size      int                `json:"size"`
-					Offset    *int               `json:"offset"`
-					TotalSize *int               `json:"totalSize"`
+					Size      int  `json:"size"`
+					Offset    *int `json:"offset"`
+					TotalSize *int `json:"totalSize"`
 					Directory []struct {
 						Title string `json:"title"`
 					} `json:"Directory"`

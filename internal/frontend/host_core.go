@@ -156,6 +156,7 @@ var (
 	ErrPrepareSlow            = core.ErrPrepareSlow
 	ErrPlaybackSourceTimeout  = core.ErrPlaybackSourceTimeout
 	ErrPreparing              = core.ErrPreparing
+	ErrSessionOwnerGone       = core.ErrSessionOwnerGone
 	ErrImageGrantSigning      = errors.New("could not sign artwork")
 	ErrVersionUnavailable     = core.ErrVersionUnavailable
 	ErrJobsBusy               = core.ErrJobsBusy
@@ -171,6 +172,9 @@ var (
 
 // DownloadQueuedError wraps ErrDownloadQueued with optional provider queue context.
 type DownloadQueuedError = core.DownloadQueuedError
+
+// PickedVersionError names a picked version that failed and keeps the cause.
+type PickedVersionError = core.PickedVersionError
 
 // PreparingError carries a suggested retry delay for ErrPreparing.
 type PreparingError = core.PreparingError
@@ -530,6 +534,7 @@ func ReportDetailPending(ctx context.Context, key RatingKey, fields ...string) {
 
 var IsWatchlistHub = core.IsWatchlistHub
 var WatchlistHubAvailable = core.WatchlistHubAvailable
+var WatchlistHubComing = core.WatchlistHubComing
 
 // HLSMasterRungs selects the HLS variants a player can switch between.
 var HLSMasterRungs = core.HLSMasterRungs

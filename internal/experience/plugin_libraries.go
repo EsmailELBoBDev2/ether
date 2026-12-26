@@ -1244,6 +1244,8 @@ func (s *Service) readCommittedPluginPage(ctx context.Context, scope string, lib
 		}
 		return rev, nil
 	}
+	var lastPage core.Page
+	var havePage bool
 	for range 3 {
 		revisionScope, err := revision()
 		if err != nil {
@@ -1269,11 +1271,15 @@ func (s *Service) readCommittedPluginPage(ctx context.Context, scope string, lib
 		if err != nil {
 			return core.Page{}, err
 		}
+		lastPage, havePage = page, true
+		if revisionScope == "" {
+			return page, nil
+		}
 		current, err := revision()
 		if err != nil {
 			return core.Page{}, err
 		}
-		if revisionScope != "" && current == revisionScope {
+		if current == revisionScope {
 			s.pluginCursors.put(prefix, older.offset, older.cursor)
 			s.pluginCursors.put(prefix, latest.offset, latest.cursor)
 			return page, nil
@@ -1281,6 +1287,12 @@ func (s *Service) readCommittedPluginPage(ctx context.Context, scope string, lib
 		if err := ctx.Err(); err != nil {
 			return core.Page{}, err
 		}
+	}
+	if havePage {
+		// Under sustained catalogue writes (such as a large background sync),
+		// serve the latest freshly read page without caching unstable cursor
+		// checkpoints rather than returning a 500 to a paging client.
+		return lastPage, nil
 	}
 	return core.Page{}, fmt.Errorf("plugin catalogue changed while paging")
 }

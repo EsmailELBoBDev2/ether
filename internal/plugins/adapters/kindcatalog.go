@@ -3820,7 +3820,9 @@ func browseLevelsForQuery(decl plugins.MediaKindMeta, present core.Presentations
 		return lv.Key, nil, false, true
 	}
 	if len(q.Types) == 0 && len(q.UnservedTypes) == 0 {
-		if q.Filter.Person > 0 {
+		// A record label is on the albums, not on the artists above them.
+		studioPage := q.MediaBrowserTypes && q.Recursive && (q.Filter.Studio != "" || len(q.Filter.Studios) > 0)
+		if q.Filter.Person > 0 || studioPage {
 			if len(q.ExcludedTypes) == 0 {
 				return "", nil, true, true
 			}
@@ -4400,6 +4402,7 @@ func (c *KindCatalog) Presentation(ctx context.Context, lib core.Library) (exper
 		SortLabels:   sortLabels,
 		Facets:       facets,
 		HiddenFacets: hiddenFacets,
+		Studio:       studioField(decl) != "",
 		Shelves:      shelves,
 		TabShelves:   tabShelves,
 		RootLevel:    rootLevel,

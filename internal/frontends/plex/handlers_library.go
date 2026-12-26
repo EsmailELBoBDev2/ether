@@ -2143,6 +2143,18 @@ func (s *Server) sectionFacet(w http.ResponseWriter, r *http.Request, sec Sectio
 	if sub == "year" || sub == "decade" {
 		sort.SliceStable(mc.Directory, func(i, j int) bool { return mc.Directory[i].Title > mc.Directory[j].Title })
 	}
+	if sub == "categories" {
+		// Plex Web shows this tab as empty unless the answer says how many
+		// categories there are, and it asks for them a page at a time.
+		total, offset := len(mc.Directory), 0
+		if pr := FromContext(ctx); pr != nil && pr.HasPage {
+			var size int
+			offset, size = pr.pageOf(0)
+			start := min(max(offset, 0), total)
+			mc.Directory = mc.Directory[start:min(start+max(size, 0), total)]
+		}
+		mc.SetPage(offset, total)
+	}
 	mc.Size = len(mc.Directory)
 	s.write(w, r, mc)
 }

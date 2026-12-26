@@ -796,10 +796,10 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 				return core.Page{Items: []core.Title{}, Total: 0, TotalExact: true}, nil
 			}
 			pq := s.sanitizePluginLibraryQuery(ctx, lib, q)
-			// A studio or genre page asks every library for its facet. A
+			// A studio or genre request, typed or not, asks every library for its facet. A
 			// plugin that cannot apply it answers empty, not its whole
 			// catalogue: every music artist was listed under Netflix.
-			if facetListing && facetFilterDropped(q.Filter, pq.Filter) {
+			if q.MediaBrowserTypes && facetFilterDropped(q.Filter, pq.Filter) {
 				return core.Page{Items: []core.Title{}, Total: 0, TotalExact: true}, nil
 			}
 			return s.pluginLibraryItems(ctx, v, lib, pq)

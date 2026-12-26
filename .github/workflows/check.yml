@@ -1,0 +1,24 @@
+name: CI check
+on:
+  push:
+    branches: [ci-check-iptv]
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: {go-version-file: go.mod}
+      - run: test -z "$(gofmt -l internal | tee /dev/stderr)" || { gofmt -d internal; exit 1; }
+      - run: go build ./... && go vet ./internal/livetv/... ./internal/frontends/mediabrowser/... ./internal/frontends/vela/... ./internal/admin/...
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        pkg: [livetv, frontends/mediabrowser, frontends/vela, admin]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: {go-version-file: go.mod}
+      - run: go test -timeout 40m ./internal/${{ matrix.pkg }}/...

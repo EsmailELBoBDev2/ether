@@ -760,6 +760,17 @@ func TestSetupGatingOfflineBrowseRolesAndRemovePurge(t *testing.T) {
 			}
 		}
 	}
+	// Jellyfin Web's studio page names no item type; the album that carries the
+	// studio is below the library's top level. The library offers no studio
+	// filter of its own, which must not turn the page into the whole library.
+	for name, want := range map[string]int{"North Quay": 1, "Unknown House": 0} {
+		page, err := exp.LibraryItems(ctx, h.users[1], core.Device{}, pluginView.ID, frontend.ItemQuery{
+			Recursive: true, MediaBrowserTypes: true, Limit: 10, Filter: core.Filter{Studio: name},
+		})
+		if err != nil || len(page.Items) != want {
+			t.Fatalf("studio page %q: %+v %v, want %d", name, page.Items, err, want)
+		}
+	}
 	studios, err := exp.Facets(ctx, h.users[1], core.Device{}, pluginView.ID, "studio")
 	if err != nil || len(studios) != 2 {
 		t.Fatalf("studio list: %+v %v", studios, err)

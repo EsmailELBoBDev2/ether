@@ -105,6 +105,7 @@ type PluginPresentation struct {
 	SortLabels   map[string]string
 	Facets       []frontend.ViewFacet
 	HiddenFacets map[string]bool // omitted from picker metadata but accepted by queries
+	Studio       bool            // a studio filter works without a studio facet in the picker
 	Shelves      []PluginShelf
 	TabShelves   map[string][]PluginShelf // per-tab shelves keyed by recommended tab key
 	KindLevels   []core.KindLevelView
@@ -1092,7 +1093,7 @@ func (s *Service) sanitizePluginLibraryQuery(ctx context.Context, lib core.Libra
 	if len(q.Filter.Genres) > 0 && (declared["genre"] || declared["genres"] || declared["tags"]) {
 		f.Genres = q.Filter.Genres
 	}
-	if q.Filter.Studio != "" && slices.ContainsFunc(core.StudioFieldKeys, func(key string) bool { return declared[key] }) {
+	if q.Filter.Studio != "" && (p.Studio || slices.ContainsFunc(core.StudioFieldKeys, func(key string) bool { return declared[key] })) {
 		f.Studio = q.Filter.Studio
 	}
 	for k, vals := range q.Filter.Facets {

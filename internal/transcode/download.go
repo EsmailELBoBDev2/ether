@@ -537,11 +537,11 @@ func (d *DownloadRemuxer) runDownload(ctx context.Context, hw *hardwareState, re
 		cmd.Stdout = &progressWriter{dur: req.Info.Duration, fn: progress}
 	}
 	d.m.log.Info("download "+kind+" starting", "input", req.InputURL, "estimateBytes", est)
-	err := d.runDownloadWatched(ctx, cmd, part, grow)
+	err := d.runDownloadWatched(ctx, cmd, part, req.Info.Duration, grow)
 	if errors.Is(err, errVAAPIUHDDecodeBusy) {
 		stderr.Reset() // judge the second run by its own words
 		cmd.Args = argsFn(part, true)
-		err = d.runDownloadWatched(ctx, cmd, part, grow)
+		err = d.runDownloadWatched(ctx, cmd, part, req.Info.Duration, grow)
 	}
 	if ctx.Err() != nil {
 		return "", 0, ctx.Err()
@@ -549,6 +549,9 @@ func (d *DownloadRemuxer) runDownload(ctx context.Context, hw *hardwareState, re
 	broke := sourceBroke(stderr.String())
 	if err != nil {
 		stalled := errors.Is(err, errDownloadStalled)
+		if errors.Is(err, errDownloadFinalizeStalled) {
+			broke = false // post-EOF finalization stall is not a dead source
+		}
 		if convert != nil && looksLikeEncoderFailure(stderr.String(), *convert) {
 			broke = false // an encoder's own read and write errors have the same words
 		}

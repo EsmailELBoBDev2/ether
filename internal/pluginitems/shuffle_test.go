@@ -27,6 +27,22 @@ func TestShuffleRankMatchesSQL(t *testing.T) {
 	}
 }
 
+func TestShuffleReadyFollowsItsMigration(t *testing.T) {
+	s, db := openTestService(t, Options{})
+	if _, err := db.ExecContext(t.Context(), "DELETE FROM schema_migrations WHERE component=?", shuffleOrderComponent); err != nil {
+		t.Fatal(err)
+	}
+	if s.ShuffleReady(t.Context()) {
+		t.Fatal("ready before the index is built")
+	}
+	if _, err := db.ExecContext(t.Context(), "INSERT INTO schema_migrations(component,version) VALUES (?,1)", shuffleOrderComponent); err != nil {
+		t.Fatal(err)
+	}
+	if !s.ShuffleReady(t.Context()) {
+		t.Fatal("not ready once the index is built")
+	}
+}
+
 func TestShuffledBrowseListsEveryItemOnce(t *testing.T) {
 	ctx := context.Background()
 	s, db := openTestService(t, Options{DisableWriteChunkBudget: true})

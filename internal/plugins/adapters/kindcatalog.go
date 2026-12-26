@@ -1181,6 +1181,11 @@ func (c *KindCatalog) CatalogRevision(ctx context.Context) (uint64, bool) {
 
 var _ experience.PluginBrowseSkipper = (*KindCatalog)(nil)
 
+// ShuffleReady reports whether a shuffled order can be read from its index.
+func (c *KindCatalog) ShuffleReady(ctx context.Context) bool {
+	return c.items != nil && c.items.ShuffleReady(ctx)
+}
+
 // SkipBrowse implements experience.PluginBrowseSkipper: the cursor after the
 // first n rows of the browse, read from item_ref and the sort key alone. It
 // builds the query Browse builds and projects nothing.

@@ -47,7 +47,10 @@ func (i *instance) facets(kind string) http.HandlerFunc {
 		total := 0
 		viewID := facetView(r)
 		// The filter dialogs ask for a list without a Limit and show what they
-		// get: that is the whole list, not its first page.
+		// get: that is the whole list, not its first page. A list over
+		// maxPageSize names starts with the ones on the most titles; a request
+		// for the rest (a StartIndex without a Limit, which these dialogs do
+		// not send) goes on by name, so it can repeat or miss some.
 		whole := kind != "person" && term == "" && len(route.Query(r.URL.Query(), "Limit")) == 0
 		if whole {
 			limit = maxPageSize

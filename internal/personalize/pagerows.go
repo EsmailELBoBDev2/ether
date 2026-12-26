@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 
+	"golang.org/x/sync/errgroup"
+
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/rowtext"
 )
@@ -67,7 +69,7 @@ func (e *Engine) pageRows(ctx context.Context, pl *pagePlan, m *userModel, owner
 		return nil
 	}
 	var out []*candRow
-	plugin := e.pluginRowsMemo(user)
+	plugin := e.pluginRowsMemo(user, e.homePluginLibraries(pl, user, section, scopedLibrary...)...)
 	for _, r := range pl.derived {
 		if r.Status == "off" || r.Gate != "" || r.row == nil {
 			continue
@@ -523,13 +525,72 @@ func (e *Engine) sourceNeeds(kind string) []string {
 	return nil
 }
 
+// pluginReadsAtOnce is how many plugin libraries a page reads side by side.
+// Each read keeps a database connection busy, and artwork needs some too.
+const pluginReadsAtOnce = 3
+
+// homePluginLibraries are the plugin libraries the rows of Home read their
+// titles from, in the order the rows ask for them.
+func (e *Engine) homePluginLibraries(pl *pagePlan, user *core.User, section core.MediaType, scopedLibrary ...core.LibraryID) []core.LibraryID {
+	if pl.key != core.PageHome {
+		return nil
+	}
+	var only core.LibraryID
+	if len(scopedLibrary) > 0 {
+		only = scopedLibrary[0]
+	}
+	var out []core.LibraryID
+	for _, r := range pl.derived {
+		if r.Status == "off" || r.Gate != "" || r.row == nil || !e.metadataRowAvailable(r.row.Source.Kind, section) {
+			continue
+		}
+		row := r.row
+		shelf, added := row.Source.Kind == SourceShelf, row.Source.Kind == KindRecentlyAdded
+		if !shelf && !added && len(row.Scope.Libraries) == 0 && !row.Scope.PerLibrary {
+			continue
+		}
+		needs := []string{core.CapShelves}
+		if !shelf {
+			needs = e.sourceNeeds(row.Source.Kind)
+		}
+		libs := pl.scopeLibraries(row, user, needs)
+		if row.Scope.PerLibrary {
+			libs = libs[:min(len(libs), core.MaxRowsPerLibraryRow)]
+		}
+		for _, lib := range libs {
+			skipped := only != 0 && only != lib.ID && (added || !shelf && row.Scope.PerLibrary)
+			if lib.Plugin != "" && !skipped && !slices.Contains(out, lib.ID) {
+				out = append(out, lib.ID)
+			}
+		}
+	}
+	return out
+}
+
 // pluginRowsMemo reads each plugin library's candidate rows at most once
-// per page build.
-func (e *Engine) pluginRowsMemo(user *core.User) func(context.Context, core.LibraryID) []core.HomeRow {
+// per page build. The first read also brings in the libraries named by ahead,
+// side by side: one after another, their reads add up to most of the wait.
+func (e *Engine) pluginRowsMemo(user *core.User, ahead ...core.LibraryID) func(context.Context, core.LibraryID) []core.HomeRow {
 	seen := map[core.LibraryID][]core.HomeRow{}
 	return func(ctx context.Context, id core.LibraryID) []core.HomeRow {
 		if e.opts.PageCandidates == nil {
 			return nil
+		}
+		if len(ahead) > 1 && slices.Contains(ahead, id) {
+			read := make([][]core.HomeRow, len(ahead))
+			var g errgroup.Group
+			g.SetLimit(pluginReadsAtOnce)
+			for i, lib := range ahead {
+				g.Go(func() error {
+					read[i] = e.opts.PageCandidates(ctx, user, lib, "")
+					return nil
+				})
+			}
+			_ = g.Wait()
+			for i, lib := range ahead {
+				seen[lib] = read[i]
+			}
+			ahead = nil
 		}
 		rows, ok := seen[id]
 		if !ok {

@@ -19,6 +19,29 @@ func TestProbedRegionalFrenchAudioKeepsBothTags(t *testing.T) {
 	}
 }
 
+func TestProbedRegionalTagHidesOnlyItsOwnLanguage(t *testing.T) {
+	for _, tc := range []struct {
+		name, language, title string
+		want                  []string
+	}{
+		{"two languages, one with a region", "und", "English / Spanish (Latin America)", []string{"en", "english", "es-419"}},
+		{"the other way round", "", "Español Latino / English", []string{"es-419", "en", "english"}},
+		{"a region refines its own language", "spa", "Español Latino", []string{"es-419"}},
+		{"two plain languages", "und", "English / French", []string{"en", "english", "fr", "french"}},
+		{"two regions of one language", "und", "Spanish (Spain) / Spanish (Latin America)", []string{"es-ES", "es-419"}},
+		// Known limit: a language named for the subtitles counts, with a region as without one.
+		{"subtitles beside a plain tag", "und", "Spanish [English subtitles]", []string{"es", "spanish", "en", "english"}},
+		{"subtitles beside a region", "und", "Spanish (Latin America) [English subtitles]", []string{"es-419", "en", "english"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ProbedAudioLanguages([]core.StreamInfo{{Type: "audio", Language: tc.language, Title: tc.title}})
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("probed audio languages = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestUnverifiedAudioLanguagesAndProbedVerification(t *testing.T) {
 	englishOnly, err := Compile([]core.ReleaseRule{{
 		ID: "eng", Name: "English audio", Action: "require",

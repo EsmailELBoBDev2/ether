@@ -1075,7 +1075,7 @@ func (s *Service) sanitizePluginLibraryQuery(ctx context.Context, lib core.Libra
 	if !ok {
 		return q
 	}
-	if !musicArtistListing(q) && q.Sort != "" && !q.Sort.IsLastViewed() && q.Sort != core.SortKey && q.Sort != core.SortUpdated && !slices.Contains(p.Sorts, string(q.Sort)) {
+	if !musicArtistListing(q) && q.Sort != "" && !q.Sort.IsLastViewed() && q.Sort != core.SortKey && q.Sort != core.SortUpdated && q.Sort != core.SortRandom && !slices.Contains(p.Sorts, string(q.Sort)) {
 		q.Sort, q.Desc = "", false
 	}
 	declared := make(map[string]bool, len(p.Facets))
@@ -1093,8 +1093,8 @@ func (s *Service) sanitizePluginLibraryQuery(ctx context.Context, lib core.Libra
 	if len(q.Filter.Genres) > 0 && (declared["genre"] || declared["genres"] || declared["tags"]) {
 		f.Genres = q.Filter.Genres
 	}
-	if q.Filter.Studio != "" && (p.Studio || slices.ContainsFunc(core.StudioFieldKeys, func(key string) bool { return declared[key] })) {
-		f.Studio = q.Filter.Studio
+	if (q.Filter.Studio != "" || len(q.Filter.Studios) > 0) && (p.Studio || slices.ContainsFunc(core.StudioFieldKeys, func(key string) bool { return declared[key] })) {
+		f.Studio, f.Studios = q.Filter.Studio, q.Filter.Studios
 	}
 	for k, vals := range q.Filter.Facets {
 		if declared[k] && len(vals) > 0 {
@@ -1415,6 +1415,7 @@ func (s *Service) pluginLibraryItems(ctx context.Context, v *core.User, lib core
 	if (q.Favorite != nil && *q.Favorite) || (lib.IsPluginBacked() && s.pluginTitlesHidden(v)) {
 		return core.Page{Items: []core.Title{}, TotalExact: true}, nil
 	}
+	q = s.shuffledPluginQuery(ctx, v, lib, q)
 	// A studio or performer opened for the first time fills its catalogue
 	// before the page is read (MaybeExpand waits, bounded, on the first page),
 	// so the viewer sees every title the first time.

@@ -1,6 +1,7 @@
 package pluginitems
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/base64"
@@ -751,6 +752,13 @@ func (s *Service) Browse(ctx context.Context, q BrowseQuery) (BrowsePage, error)
 	}
 
 	col, kind, desc, defaultDesc := parseBrowseSort(q)
+	shuffle, shuffled := parseShuffleSort(q)
+	cursorSort := ""
+	if shuffled {
+		// Planned as the key order: its index walk checks every filter.
+		col, kind, desc, defaultDesc = "seq", "int", shuffle.desc, shuffle.desc
+		cursorSort = shuffle.cursorSort()
+	}
 	var fieldSort indexedBrowseSort
 	if kind == "field" {
 		var err error
@@ -773,7 +781,7 @@ func (s *Service) Browse(ctx context.Context, q BrowseQuery) (BrowsePage, error)
 		if err != nil {
 			return BrowsePage{}, err
 		}
-		if !parsedCursor.matchesSort(col, desc, kind == "field" || kind == "last_viewed") {
+		if !parsedCursor.matchesSort(cmp.Or(cursorSort, col), desc, kind == "field" || kind == "last_viewed") {
 			return BrowsePage{}, errInvalidPageCursor
 		}
 	}
@@ -820,7 +828,9 @@ func (s *Service) Browse(ctx context.Context, q BrowseQuery) (BrowsePage, error)
 	}
 
 	var items []core.KindItem
-	if col == "released" {
+	if shuffled {
+		items, _, err = s.browseShuffled(ctx, shufflePlan(plan), shuffle, parsedCursor, 0, limit+1)
+	} else if col == "released" {
 		items, err = s.browseReleased(ctx, plan, parsedCursor, desc, limit+1)
 	} else {
 		pageWhere := plan.baseWhere
@@ -851,6 +861,9 @@ func (s *Service) Browse(ctx context.Context, q BrowseQuery) (BrowsePage, error)
 			Int:   browseIntSortValue(col, last),
 			Float: last.Rating,
 		})
+		if shuffled {
+			cur = shuffle.cursor(last)
+		}
 		nextCursor = encodeBrowseCursor(cur)
 	}
 
@@ -1671,7 +1684,7 @@ func (s *Service) Facets(ctx context.Context, libraryID core.LibraryID, level, f
 	if libraryID <= 0 || fieldKey == "" {
 		return FacetPage{}, fmt.Errorf("pluginitems: library_id and field_key are required")
 	}
-	if limit <= 0 || limit > 500 {
+	if limit <= 0 || limit > MaxFacetValues {
 		limit = 200
 	}
 	fetch := limit + 1

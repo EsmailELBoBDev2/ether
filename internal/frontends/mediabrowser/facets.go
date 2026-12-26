@@ -1,6 +1,7 @@
 package mediabrowser
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"github.com/braedonsaunders/ether/internal/frontend"
@@ -45,6 +46,12 @@ func (i *instance) facets(kind string) http.HandlerFunc {
 		var page []frontend.FacetValue
 		total := 0
 		viewID := facetView(r)
+		// The filter dialogs ask for a list without a Limit and show what they
+		// get: that is the whole list, not its first page.
+		whole := kind != "person" && term == "" && len(route.Query(r.URL.Query(), "Limit")) == 0
+		if whole {
+			limit = maxPageSize
+		}
 		levelHint := ""
 		if viewID != "" {
 			if rawTypes := route.Query(r.URL.Query(), "IncludeItemTypes"); len(rawTypes) > 0 {
@@ -94,6 +101,11 @@ func (i *instance) facets(kind string) http.HandlerFunc {
 			jsonReply(w, i.queryResult([]any{}, 0, offset))
 			return
 		}
+		if whole && offset == 0 && total > len(page) {
+			if used := i.mostUsedFacets(r, v, viewID, levelHint, queryKind); len(used) > 0 {
+				page = used
+			}
+		}
 		items := make([]any, 0, len(page))
 		typeName := map[string]string{"genre": "Genre", "musicgenre": "MusicGenre", "studio": "Studio", "person": "Person", "tag": "Tag"}[kind]
 		for _, facet := range page {
@@ -107,6 +119,33 @@ func (i *instance) facets(kind string) http.HandlerFunc {
 		}
 		jsonReply(w, i.queryResult(items, total, offset))
 	}
+}
+
+// mostUsedFacets is the values of a library's longest lists that a filter is
+// likely to want, by name: the ones on the most titles. A catalogue names tens
+// of thousands of studios, and its first thousand by name end within "A".
+func (i *instance) mostUsedFacets(r *http.Request, v *frontend.Viewer, viewID, level, kind string) []frontend.FacetValue {
+	reader, ok := i.host.Experience.(frontend.LibraryFacetCollections)
+	if !ok || viewID == "" || (kind != "studio" && kind != "genre") {
+		return nil
+	}
+	page, err := reader.LibraryFacetCollections(r.Context(), v, device(r), viewID, kind, "count", frontend.PageQuery{
+		NamesOnly: true, Level: level, Limit: maxPageSize,
+	})
+	if err != nil {
+		if !errors.Is(err, frontend.ErrNotFound) {
+			i.logFacetFailure(kind, err)
+		}
+		return nil
+	}
+	values := make([]frontend.FacetValue, 0, len(page.Items))
+	for _, item := range page.Items {
+		values = append(values, frontend.FacetValue{ID: frontend.FacetID(kind, item.ID), Key: item.ID, Title: item.Name})
+	}
+	slices.SortFunc(values, func(a, b frontend.FacetValue) int {
+		return cmp.Or(cmp.Compare(strings.ToLower(a.Title), strings.ToLower(b.Title)), cmp.Compare(a.Title, b.Title))
+	})
+	return values
 }
 
 // searchFacetValues searches the scoped facet vocabulary before pagination.
@@ -178,6 +217,7 @@ func (i *instance) resolveBrowseFilters(r *http.Request, v *frontend.Viewer, q *
 }
 
 func (i *instance) resolveItemFacetFilters(r *http.Request, q *frontend.ItemQuery, artistIDs bool, resolve func(string, string) (frontend.FacetValue, error)) error {
+	var studios []string
 	for _, field := range []struct {
 		name, kind string
 	}{
@@ -192,8 +232,12 @@ func (i *instance) resolveItemFacetFilters(r *http.Request, q *frontend.ItemQuer
 		if artist && !artistIDs {
 			continue
 		}
+		// The upstream Items endpoint resolves Studios in place of StudioIds.
+		if field.kind == "studio" && (q.Filter.Studio != "" || len(q.Filter.Studios) > 0) {
+			continue
+		}
 		for _, value := range route.Query(r.URL.Query(), field.name) {
-			for _, id := range strings.Split(value, ",") {
+			for _, id := range strings.FieldsFunc(value, func(c rune) bool { return c == ',' || field.kind == "studio" && c == '|' }) {
 				id = strings.TrimSpace(id)
 				if id == "" {
 					continue
@@ -214,10 +258,7 @@ func (i *instance) resolveItemFacetFilters(r *http.Request, q *frontend.ItemQuer
 				case "genre":
 					q.Filter.Genres = append(q.Filter.Genres, facet.Key)
 				case "studio":
-					if q.Filter.Studio != "" && q.Filter.Studio != facet.Key {
-						return strconv.ErrSyntax
-					}
-					q.Filter.Studio = facet.Key
+					studios = append(studios, facet.Key)
 				case "person":
 					n, e := strconv.ParseInt(facet.Key, 10, 64)
 					if e != nil || n <= 0 || (q.Filter.Person != 0 && q.Filter.Person != n) {
@@ -228,6 +269,7 @@ func (i *instance) resolveItemFacetFilters(r *http.Request, q *frontend.ItemQuer
 			}
 		}
 	}
+	addStudios(&q.Filter, studios)
 	if q.Filter.Person == 0 {
 		for _, value := range route.Query(r.URL.Query(), "Artists") {
 			for _, name := range strings.Split(value, ",") {
@@ -405,4 +447,27 @@ func favoriteFilter(r *http.Request) *bool {
 func favoritesRequested(r *http.Request) bool {
 	filter := favoriteFilter(r)
 	return filter != nil && *filter
+}
+
+// addStudios unions names and resolved IDs, keeping the indexed path for a single studio.
+func addStudios(f *frontend.Filter, studios []string) {
+	if len(studios) == 0 {
+		return
+	}
+	all := slices.Clone(f.Studios)
+	if f.Studio != "" {
+		all = append(all, f.Studio)
+	}
+	for _, studio := range studios {
+		if studio != "" && !slices.Contains(all, studio) {
+			all = append(all, studio)
+		}
+	}
+	switch len(all) {
+	case 0:
+	case 1:
+		f.Studio, f.Studios = all[0], nil
+	default:
+		f.Studio, f.Studios = "", all
+	}
 }

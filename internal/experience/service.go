@@ -304,11 +304,12 @@ type ServiceDeps struct {
 }
 
 type Service struct {
-	d             ServiceDeps
-	cursors       *episodeCursors
-	pluginCursors *pluginCursorCache
-	searchGate    *descriptiveGate
-	imports       *importJobs
+	d              ServiceDeps
+	cursors        *episodeCursors
+	pluginCursors  *pluginCursorCache
+	searchGate     *descriptiveGate
+	imports        *importJobs
+	pluginShuffles *pluginShuffleSeeds
 }
 
 func (s *Service) ensureSearchGate() *descriptiveGate {
@@ -342,7 +343,7 @@ func NewService(d ServiceDeps) (*Service, error) {
 		gate = newDescriptiveGate()
 		d.Search.gate = gate
 	}
-	return &Service{d: d, cursors: &episodeCursors{}, pluginCursors: newPluginCursorCache(), searchGate: gate}, nil
+	return &Service{d: d, cursors: &episodeCursors{}, pluginCursors: newPluginCursorCache(), pluginShuffles: &pluginShuffleSeeds{}, searchGate: gate}, nil
 }
 
 func (s *Service) libraries() []Library {
@@ -1190,7 +1191,7 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 }
 
 func plainItemFilter(f core.Filter) bool {
-	return f.Group == nil && !f.KnownAddedDate && f.IncludeKeys == nil && len(f.ExcludeKeys) == 0 && f.Type == "" && len(f.Genres) == 0 && f.YearFrom == 0 && f.YearTo == 0 && len(f.Years) == 0 && len(f.ExcludeYears) == 0 && len(f.ReleasedFilters) == 0 && f.MinRating == 0 && f.MaxRuntime == 0 && f.MinRuntime == 0 && len(f.Languages) == 0 && len(f.Countries) == 0 && len(f.ContentRatings) == 0 && f.MaxContentRating == "" && f.Collection == 0 && f.Person == 0 && f.Studio == "" && f.FirstCharacter == "" && f.NameStartsWith == "" && f.NameStartsWithOrGreater == "" && f.NameLessThan == "" && f.Query == ""
+	return f.Group == nil && !f.KnownAddedDate && f.IncludeKeys == nil && len(f.ExcludeKeys) == 0 && f.Type == "" && len(f.Genres) == 0 && f.YearFrom == 0 && f.YearTo == 0 && len(f.Years) == 0 && len(f.ExcludeYears) == 0 && len(f.ReleasedFilters) == 0 && f.MinRating == 0 && f.MaxRuntime == 0 && f.MinRuntime == 0 && len(f.Languages) == 0 && len(f.Countries) == 0 && len(f.ContentRatings) == 0 && f.MaxContentRating == "" && f.Collection == 0 && f.Person == 0 && f.Studio == "" && len(f.Studios) == 0 && f.FirstCharacter == "" && f.NameStartsWith == "" && f.NameStartsWithOrGreater == "" && f.NameLessThan == "" && f.Query == ""
 }
 
 // filterHasLibraryScope reports whether f carries a library, tab, preview,
@@ -2873,7 +2874,7 @@ func (s *Service) searchCandidates(ctx context.Context, v *core.User, q frontend
 	if len(q.Filter.Countries) > 0 || len(q.Filter.ExcludeCountries) > 0 {
 		facts |= core.FactCountries
 	}
-	if q.Filter.Studio != "" || len(q.Filter.StudioFilters) > 0 {
+	if q.Filter.Studio != "" || len(q.Filter.Studios) > 0 || len(q.Filter.StudioFilters) > 0 {
 		facts |= core.FactStudios
 	}
 	return &core.SearchCandidates{Facts: facts, Detail: detail}
@@ -4123,7 +4124,10 @@ func matchesFilter(t core.Title, f core.Filter) bool {
 	if len(f.ExcludeCollections) > 0 && slices.Contains(f.ExcludeCollections, t.CollectionID) {
 		return false
 	}
-	if f.Studio != "" && len(f.StudioFilters) == 0 && !intersects(t.Studios, []string{f.Studio}) {
+	if !intersects(t.Studios, f.Studios) {
+		return false
+	}
+	if len(f.Studios) == 0 && f.Studio != "" && len(f.StudioFilters) == 0 && !intersects(t.Studios, []string{f.Studio}) {
 		return false
 	}
 	if !studioFiltersMatch(t.Studios, f.StudioFilters) {
@@ -4521,7 +4525,7 @@ func facetListingRequest(q frontend.ItemQuery) bool {
 		return false
 	}
 	f := q.Filter
-	return len(f.Genres) > 0 || f.Studio != "" || len(f.TagNames) > 0 || len(f.Tags) > 0
+	return len(f.Genres) > 0 || f.Studio != "" || len(f.Studios) > 0 || len(f.TagNames) > 0 || len(f.Tags) > 0
 }
 
 // facetFilterDropped reports a studio or genre filter that a plugin
@@ -4530,7 +4534,7 @@ func facetFilterDropped(asked, kept core.Filter) bool {
 	if len(asked.Genres) > 0 && len(kept.Genres) == 0 {
 		return true
 	}
-	return asked.Studio != "" && kept.Studio == ""
+	return (asked.Studio != "" || len(asked.Studios) > 0) && kept.Studio == "" && len(kept.Studios) == 0
 }
 
 // facetListingTypes narrows a facet listing to the library's titles.

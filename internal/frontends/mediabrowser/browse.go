@@ -1085,11 +1085,9 @@ sortKeys:
 			q.Filter.ContentRatings = append(q.Filter.ContentRatings, contentrating.FromPrefixed(v))
 		}
 	}
-	if values := route.Query(r.URL.Query(), "Studios"); len(values) == 1 {
-		names := splitCSV(values[0])
-		if len(names) == 1 {
-			q.Filter.Studio = names[0]
-		}
+	// A name keeps its commas; several names are repeated or piped.
+	for _, value := range route.Query(r.URL.Query(), "Studios") {
+		addStudios(&q.Filter, strings.Split(value, "|"))
 	}
 	// The alphabet jump: NameStartsWith=B for a letter, NameLessThan=A
 	// for "#", NameStartsWithOrGreater=B to start the list there.
@@ -1659,8 +1657,13 @@ func (i *instance) items(w http.ResponseWriter, r *http.Request) {
 			r = withBrowseMemo(r.WithContext(i.host.Experience.NoProviderWait(r.Context())))
 		}
 		random := !countOnly && sortByRandom(r) && q.Limit > 0
-		if random && !i.pluginView(r, v, parent[0]) {
-			// Catalogue libraries shuffle the whole library in SQL. The
+		shuffles := random && !i.pluginView(r, v, parent[0])
+		if random && !shuffles {
+			shuffler, ok := i.host.Experience.(frontend.LibraryShuffler)
+			shuffles = ok && shuffler.ShufflesLibrary(r.Context(), ids.Decimal(id))
+		}
+		if shuffles {
+			// These libraries shuffle the whole library in SQL. The
 			// scope keeps one seed while the app pages through it; a new
 			// first page draws a new one.
 			pq.Sort = frontend.SortRandom
@@ -1669,7 +1672,7 @@ func (i *instance) items(w http.ResponseWriter, r *http.Request) {
 		}
 		random = random && q.Offset == 0
 		if random {
-			// Plugin libraries use a bounded random window. The reply
+			// Plugin collections use a bounded random window. The reply
 			// still reports the offset the app requested.
 			probe := q
 			probe.Sort, probe.Desc, probe.Limit = "", false, 1

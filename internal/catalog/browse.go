@@ -1399,7 +1399,10 @@ func (c *Catalog) browseWhereTierWithMembership(f core.Filter, membershipOnly bo
 		conds = append(conds, studioINListSQL(names))
 		args = append(args, nameArgs...)
 	}
-	if f.Studio != "" && len(f.StudioFilters) == 0 {
+	if len(f.Studios) > 0 {
+		names, nameArgs, _ := c.positiveStudioNames(f)
+		byStudio(names, nameArgs)
+	} else if f.Studio != "" && len(f.StudioFilters) == 0 {
 		byStudio(`SELECT ?`, []any{f.Studio})
 	}
 	for _, sf := range f.StudioFilters {

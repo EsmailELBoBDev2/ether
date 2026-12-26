@@ -58,7 +58,7 @@ func applyCatalogueFacetBuckets(f *core.Filter, canon string, bucketIDs []string
 		f.Genres = append(f.Genres, bucketIDs...)
 		return true
 	case "studio", "network":
-		if len(bucketIDs) != 1 || f.Studio != "" {
+		if len(bucketIDs) != 1 || f.Studio != "" || len(f.Studios) > 0 {
 			return false
 		}
 		f.Studio = bucketIDs[0]

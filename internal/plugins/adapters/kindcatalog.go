@@ -2115,7 +2115,7 @@ func (c *KindCatalog) FacetsAtLevel(ctx context.Context, lib core.Library, level
 	}
 	merged := make(map[string]int)
 	for _, fieldKey := range fields {
-		page, err := c.items.Facets(ctx, lib.ID, targetLevel, fieldKey, 500)
+		page, err := c.items.Facets(ctx, lib.ID, targetLevel, fieldKey, pluginitems.MaxFacetValues)
 		if err != nil {
 			return nil, err
 		}
@@ -3537,7 +3537,7 @@ func browseLevelsForQuery(decl plugins.MediaKindMeta, present core.Presentations
 	}
 	if len(q.Types) == 0 && len(q.UnservedTypes) == 0 {
 		// A record label is on the albums, not on the artists above them.
-		studioPage := q.MediaBrowserTypes && q.Recursive && q.Filter.Studio != ""
+		studioPage := q.MediaBrowserTypes && q.Recursive && (q.Filter.Studio != "" || len(q.Filter.Studios) > 0)
 		if q.Filter.Person > 0 || studioPage {
 			if len(q.ExcludedTypes) == 0 {
 				return "", nil, true, true
@@ -3704,6 +3704,9 @@ func pluginTitleHasTerms(title, query []string) bool {
 }
 
 func mapBrowseSort(sortBy core.SortOrder, desc bool) string {
+	if _, ok := core.ShuffleSortSeed(string(sortBy)); ok {
+		return string(sortBy)
+	}
 	if sortBy.IsLastViewed() {
 		sortBy = core.SortLastViewed
 	}
@@ -3762,6 +3765,9 @@ func studioFields(decl plugins.MediaKindMeta) []string {
 
 // studioNames are the studios a filter asks for.
 func studioNames(f core.Filter) []string {
+	if len(f.Studios) > 0 {
+		return f.Studios
+	}
 	if f.Studio == "" {
 		return nil
 	}
@@ -3836,7 +3842,7 @@ func mapExcludeGenresToFacets(decl plugins.MediaKindMeta, genres []string) map[s
 }
 
 func mapFilterToFacets(decl plugins.MediaKindMeta, f core.Filter) map[string][]string {
-	if len(f.Genres) == 0 && f.Studio == "" && len(f.Facets) == 0 {
+	if len(f.Genres) == 0 && f.Studio == "" && len(f.Studios) == 0 && len(f.Facets) == 0 {
 		return nil
 	}
 	declared := make(map[string]bool, len(decl.Fields))

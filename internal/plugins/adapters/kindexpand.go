@@ -135,7 +135,7 @@ func (c *KindCatalog) MaybeExpand(ctx context.Context, lib core.Library, q front
 			})
 		}
 
-	case core.IsPluginPersonID(q.Filter.Person) && len(q.Filter.Facets) == 0 && len(q.Filter.Genres) == 0 && q.Filter.Studio == "":
+	case core.IsPluginPersonID(q.Filter.Person) && len(q.Filter.Facets) == 0 && len(q.Filter.Genres) == 0 && q.Filter.Studio == "" && len(q.Filter.Studios) == 0:
 		var expandPeople []string
 		for _, fk := range rec.Decl.Browse.Expand.Facets {
 			if peopleFields[fk] && !slices.Contains(expandPeople, fk) {

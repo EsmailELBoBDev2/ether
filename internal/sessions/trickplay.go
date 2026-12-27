@@ -632,7 +632,7 @@ func (b *Broker) TrickplayOffer(ctx context.Context, a frontend.SessionAccess, i
 func (b *Broker) TrickplaySheet(ctx context.Context, a frontend.SessionAccess, item core.RatingKey, index int) ([]byte, error) {
 	findroid := a.Protocol == "jellyfin" && strings.EqualFold(a.Device.Client, "Findroid")
 	request := b.sheetTrickplayRequest(0, index, findroid)
-	if !findroid && request != nil {
+	if !findroid && request != nil && a.Viewer != nil {
 		hover, leave := b.hoverSheet(ctx, fmt.Sprintf("%d/%s/%s", a.Viewer.ID, a.Device.ID, item))
 		defer leave()
 		ctx = context.WithValue(ctx, previewViewerKey{}, hover)

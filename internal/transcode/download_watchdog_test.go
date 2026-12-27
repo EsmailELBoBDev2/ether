@@ -140,10 +140,6 @@ func TestDownloadWatchdogFinalizeTimeoutNotSourceError(t *testing.T) {
 		if cmd.Stdout != nil {
 			_, _ = io.WriteString(cmd.Stdout, "frame=2400\nout_time_us=100000000\nprogress=continue\n")
 		}
-		// Emit a line matching sourceBroke to verify finalization timeout never retries as source error.
-		if cmd.Stderr != nil {
-			_, _ = io.WriteString(cmd.Stderr, "HTTP error 500 transient earlier\n")
-		}
 		<-ctx.Done()
 		return ctx.Err()
 	}
@@ -164,4 +160,125 @@ func TestDownloadWatchdogFinalizeTimeoutNotSourceError(t *testing.T) {
 	if errors.As(err, &srcErr) {
 		t.Fatalf("err = %v, must not be wrapped as *core.DownloadSourceError", err)
 	}
+}
+
+func TestDownloadWatchdogFinalizeTimeoutWithSourceErrorRetries(t *testing.T) {
+	orig := downloadFinalizeTimeout
+	downloadFinalizeTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { downloadFinalizeTimeout = orig })
+
+	fr := newFakeRunner()
+	fr.runFunc = func(ctx context.Context, cmd Command) error {
+		if !isMP4DownloadCommand(cmd.Args) {
+			return errUnhandled
+		}
+		if cmd.Stdout != nil {
+			_, _ = io.WriteString(cmd.Stdout, "frame=2400\nout_time_us=100000000\nprogress=end\n")
+		}
+		if cmd.Stderr != nil {
+			_, _ = io.WriteString(cmd.Stderr, "HTTP error 500 Internal Server Error\n")
+		}
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	m := newTestManager(t, fr, config.Transcode{})
+	m.opts.stallTimeout = 100 * time.Millisecond
+	d, err := m.NewDownloadRemuxer(config.Downloads{})
+	if err != nil {
+		t.Fatalf("NewDownloadRemuxer: %v", err)
+	}
+
+	_, _, err = d.RemuxDownload(context.Background(), core.DownloadRemuxRequest{
+		InputURL: "http://127.0.0.1/source", Info: downloadInfo(), AudioStream: -1,
+	}, nil)
+	if err == nil || !errors.Is(err, errDownloadFinalizeStalled) {
+		t.Fatalf("err = %v, want errDownloadFinalizeStalled", err)
+	}
+	var srcErr *core.DownloadSourceError
+	if !errors.As(err, &srcErr) {
+		t.Fatalf("err = %v, want *core.DownloadSourceError when stderr reports a source error", err)
+	}
+}
+
+func TestDownloadWatchdogLastMinuteLongFilmStallsFast(t *testing.T) {
+	orig := downloadFinalizeTimeout
+	downloadFinalizeTimeout = 2 * time.Second
+	t.Cleanup(func() { downloadFinalizeTimeout = orig })
+
+	fr := newFakeRunner()
+	fr.runFunc = func(ctx context.Context, cmd Command) error {
+		if !isMP4DownloadCommand(cmd.Args) {
+			return errUnhandled
+		}
+		if cmd.Stdout != nil {
+			// 1h59m00s of a 2h film: 60s left, inside the old w.film/100 (72s) window.
+			_, _ = io.WriteString(cmd.Stdout, "frame=171360\nout_time_us=7140000000\nprogress=continue\n")
+		}
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	m := newTestManager(t, fr, config.Transcode{})
+	m.opts.stallTimeout = 150 * time.Millisecond
+	d, err := m.NewDownloadRemuxer(config.Downloads{})
+	if err != nil {
+		t.Fatalf("NewDownloadRemuxer: %v", err)
+	}
+
+	info := downloadInfo()
+	info.Duration = 2 * time.Hour
+	start := time.Now()
+	_, _, err = d.RemuxDownload(context.Background(), core.DownloadRemuxRequest{
+		InputURL: "http://127.0.0.1/source", Info: info, AudioStream: -1,
+	}, nil)
+	elapsed := time.Since(start)
+	if err == nil || !errors.Is(err, errDownloadStalled) {
+		t.Fatalf("err = %v, want errDownloadStalled", err)
+	}
+	var srcErr *core.DownloadSourceError
+	if !errors.As(err, &srcErr) {
+		t.Fatalf("err = %v, want *core.DownloadSourceError", err)
+	}
+	if elapsed >= downloadFinalizeTimeout {
+		t.Fatalf("elapsed = %v, want well before downloadFinalizeTimeout (%v)", elapsed, downloadFinalizeTimeout)
+	}
+}
+
+func TestDownloadWatchdogDisabledStaysOffNearEnd(t *testing.T) {
+	orig := downloadFinalizeTimeout
+	downloadFinalizeTimeout = 150 * time.Millisecond
+	t.Cleanup(func() { downloadFinalizeTimeout = orig })
+
+	fr := newFakeRunner()
+	fr.runFunc = func(ctx context.Context, cmd Command) error {
+		if !isMP4DownloadCommand(cmd.Args) {
+			return errUnhandled
+		}
+		out := cmd.Args[len(cmd.Args)-1]
+		if cmd.Stdout != nil {
+			_, _ = io.WriteString(cmd.Stdout, "frame=2400\nout_time_us=100000000\nprogress=end\n")
+		}
+		select {
+		case <-time.After(350 * time.Millisecond):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		return os.WriteFile(out, []byte("mp4"), 0o644)
+	}
+	m := newTestManager(t, fr, config.Transcode{})
+	m.opts.stallTimeout = 0
+	d, err := m.NewDownloadRemuxer(config.Downloads{})
+	if err != nil {
+		t.Fatalf("NewDownloadRemuxer: %v", err)
+	}
+
+	path, size, err := d.RemuxDownload(context.Background(), core.DownloadRemuxRequest{
+		InputURL: "http://127.0.0.1/source", Info: downloadInfo(), AudioStream: -1,
+	}, nil)
+	if err != nil {
+		t.Fatalf("RemuxDownload failed with watchdog disabled: %v", err)
+	}
+	if size != int64(len("mp4")) {
+		t.Fatalf("size = %d, want %d", size, len("mp4"))
+	}
+	d.ReleaseDownload(path)
 }

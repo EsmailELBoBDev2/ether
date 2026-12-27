@@ -549,9 +549,6 @@ func (d *DownloadRemuxer) runDownload(ctx context.Context, hw *hardwareState, re
 	broke := sourceBroke(stderr.String())
 	if err != nil {
 		stalled := errors.Is(err, errDownloadStalled)
-		if errors.Is(err, errDownloadFinalizeStalled) {
-			broke = false // post-EOF finalization stall is not a dead source
-		}
 		if convert != nil && looksLikeEncoderFailure(stderr.String(), *convert) {
 			broke = false // an encoder's own read and write errors have the same words
 		}

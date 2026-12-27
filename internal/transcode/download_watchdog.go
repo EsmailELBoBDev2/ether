@@ -12,7 +12,8 @@ import (
 var (
 	errDownloadStalled         = errors.New("transcode: download encoder stalled")
 	errDownloadFinalizeStalled = errors.New("transcode: download finalization stalled")
-	downloadFinalizeTimeout    = 10 * time.Minute
+	downloadFinalizeTimeout    = 2 * time.Minute
+	downloadFinalizeTail       = 3 * time.Second
 )
 
 // downloadProgressWatch tracks meaningful output progress. The parser is
@@ -70,7 +71,13 @@ func (w *downloadProgressWatch) touch(now time.Time) {
 func (w *downloadProgressWatch) nearEnd() bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return w.ended || (w.film > 0 && w.out+max(3*time.Second, w.film/100) >= w.film)
+	if w.ended {
+		return true
+	}
+	if w.film <= 0 {
+		return false
+	}
+	return w.out+min(downloadFinalizeTail, w.film/10) >= w.film
 }
 func (w *downloadProgressWatch) idle(now time.Time) time.Duration {
 	w.mu.Lock()
@@ -82,7 +89,7 @@ func (w *downloadProgressWatch) idle(now time.Time) time.Duration {
 // Unlike progressive output, a download's unpublished partial file can be
 // discarded and retried from the start. During MP4 +faststart finalization,
 // ffmpeg emits no progress lines while rewriting the file, so file writes
-// (size/mtime) and a longer finalization window prevent killing a complete run.
+// (size/mtime) and a 2-minute quiet pause prevent killing a complete run.
 func (d *DownloadRemuxer) runDownloadWatched(ctx context.Context, cmd Command, part string, film time.Duration, grow func(int64) error) error {
 	timeout := d.m.opts.stallTimeout
 	attempt, cancel := context.WithCancelCause(ctx)
@@ -120,13 +127,16 @@ func (d *DownloadRemuxer) runDownloadWatched(ctx context.Context, cmd Command, p
 					lastMod = info.ModTime()
 				}
 			}
+			if timeout <= 0 {
+				continue
+			}
 			limit := timeout
 			stallErr := errDownloadStalled
 			if watch.nearEnd() {
 				limit = max(timeout, downloadFinalizeTimeout)
 				stallErr = errDownloadFinalizeStalled
 			}
-			if limit > 0 && watch.idle(now) >= limit {
+			if watch.idle(now) >= limit {
 				select {
 				case err := <-done:
 					return err

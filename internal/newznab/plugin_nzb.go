@@ -3,10 +3,12 @@ package newznab
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
+	"net"
 	"net/url"
 	"path"
 	"strconv"
@@ -14,6 +16,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/logredact"
 	"github.com/braedonsaunders/ether/internal/nzb"
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/vault"
@@ -60,6 +63,44 @@ func (m *Manager) ResolvePluginFolderFile(ctx context.Context, plugin, ref strin
 }
 
 var errPluginNZB = fmt.Errorf("indexer NZB unavailable: %w", core.ErrSourceUnavailable)
+
+// pluginNZBFailure is errPluginNZB with a reason the owner can act on. The
+// reason is a fixed text: it never carries the indexer's name, address, key
+// or own words, because plugins can read this error.
+type pluginNZBFailure struct{ reason string }
+
+func (e *pluginNZBFailure) Error() string { return "indexer NZB unavailable: " + e.reason }
+func (e *pluginNZBFailure) Unwrap() error { return errPluginNZB }
+
+// failPluginNZB reports why a release file could not be handed to a plugin.
+// The full error stays in Ether's own log.
+func (m *Manager) failPluginNZB(ctx context.Context, reason string, err error) error {
+	m.log.WarnContext(ctx, "plugin release file unavailable", "reason", reason)
+	if err != nil {
+		m.log.DebugContext(ctx, "plugin release file error", "err", logredact.String(err.Error()))
+	}
+	return &pluginNZBFailure{reason}
+}
+
+func pluginNZBReason(err error) string {
+	var api *APIError
+	var network net.Error
+	switch {
+	case errors.Is(err, vault.ErrPayloadMissing), errors.Is(err, vault.ErrNotFound):
+		return "the saved copy is missing"
+	case errors.Is(err, core.ErrUnauthorized):
+		return "the indexer refused the API key"
+	case errors.As(err, &api) && api.HTTPStatus >= 400:
+		return fmt.Sprintf("the indexer answered with HTTP %d", api.HTTPStatus)
+	case errors.As(err, &api):
+		return fmt.Sprintf("the indexer answered with error %d", api.Code)
+	case errors.As(err, &network) && network.Timeout():
+		return "the indexer did not answer in time"
+	case errors.As(err, &network):
+		return "the indexer could not be reached"
+	}
+	return "the download from the indexer failed"
+}
 
 // IsIndexerHost is evaluated against the current configuration on every call.
 func (m *Manager) IsIndexerHost(host string) bool {
@@ -194,7 +235,13 @@ func (m *Manager) openPluginRef(ctx context.Context, purpose, ref string) (plugi
 			}
 			sealed = value.(string)
 		} else if err := m.db.QueryRowContext(ctx, `SELECT descriptor FROM newznab_plugin_refs WHERE ref=?`, ref).Scan(&sealed); err != nil {
-			return release, errPluginNZB
+			if ctx.Err() != nil {
+				return release, ctx.Err()
+			}
+			if errors.Is(err, sql.ErrNoRows) {
+				return release, m.failPluginNZB(ctx, "the saved search result is gone", nil)
+			}
+			return release, m.failPluginNZB(ctx, "the database did not answer", err)
 		}
 		purpose += "/" + ref
 	}
@@ -410,6 +457,7 @@ func (m *Manager) RequestPluginNZB(ctx context.Context, ref string, hint core.Re
 				var nextErr error
 				data, nextErr = m.FetchNZB(grabCtx, alternate)
 				if nextErr == nil {
+					hint = alternate
 					err = nil
 					break
 				}
@@ -432,7 +480,7 @@ func (m *Manager) RequestPluginNZB(ctx context.Context, ref string, hint core.Re
 				return nil, "", public
 			}
 		}
-		return nil, "", errPluginNZB
+		return nil, "", m.failPluginNZB(ctx, pluginNZBReason(err), err)
 	}
 	if vaultedOnly {
 		return data, "", nil
@@ -440,12 +488,28 @@ func (m *Manager) RequestPluginNZB(ctx context.Context, ref string, hint core.Re
 	if key == "" {
 		doc, parseErr := nzb.Parse(data)
 		if parseErr != nil {
-			return nil, "", errPluginNZB
+			return nil, "", m.failPluginNZB(ctx, "the indexer sent a damaged release file", parseErr)
 		}
 		key = vault.ContentKey(doc)
 		// A successful central grab must have reached durable storage.
-		if _, err := m.opts.Vault.Entry(ctx, key); err != nil {
-			return nil, "", errPluginNZB
+		_, entryErr := m.opts.Vault.Entry(ctx, key)
+		if errors.Is(entryErr, vault.ErrNotFound) && !isPluginSearchNZB(hint) {
+			// SQLite playback returns the bytes while their vault write is
+			// still queued. The plugin needs a durable reference, so store
+			// those same bytes here instead of calling them unavailable.
+			client, bound, err := m.boundClient(hint)
+			if err != nil {
+				return nil, "", m.failPluginNZB(ctx, "its indexer is no longer set up", err)
+			}
+			if entryErr = client.persistPlaybackNZB(ctx, bound, data); entryErr == nil {
+				_, entryErr = m.opts.Vault.Entry(ctx, key)
+			}
+		}
+		if ctx.Err() != nil {
+			return nil, "", ctx.Err()
+		}
+		if entryErr != nil {
+			return nil, "", m.failPluginNZB(ctx, "the release file could not be saved", entryErr)
 		}
 	}
 	storeRef := ref
@@ -453,7 +517,7 @@ func (m *Manager) RequestPluginNZB(ctx context.Context, ref string, hint core.Re
 		storeRef = m.savePluginRef(ctx, pluginNZBSeal, pluginNZBReference{Key: key})
 	}
 	if storeRef == "" {
-		return nil, "", errPluginNZB
+		return nil, "", m.failPluginNZB(ctx, "its reference could not be saved", nil)
 	}
 	return data, storeRef, nil
 }

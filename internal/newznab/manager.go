@@ -691,6 +691,22 @@ func (m *Manager) RefreshAddonStream(ctx context.Context, ref core.AddonStreamRe
 	return core.Release{}, fmt.Errorf("the add-on did not provide a matching stream: %w", core.ErrSourceUnavailable)
 }
 
+// boundClient finds the indexer of r and fills in what a bare release lacks.
+func (m *Manager) boundClient(r core.Release) (*Client, core.Release, error) {
+	cl, err := m.releaseClient(r)
+	if err != nil {
+		return nil, r, err
+	}
+	if r.IndexerID == "" {
+		if cl.Config().UsesBackend() {
+			r = cl.bindReleases([]core.Release{r})[0]
+		} else {
+			r = cl.feedReleases([]core.Release{r})[0]
+		}
+	}
+	return cl, r, nil
+}
+
 // FetchNZB implements core.Indexer by routing to the originating client.
 // Events are emitted by the client at the point of cache hit, budget refusal
 // or HTTP download.
@@ -710,16 +726,9 @@ func (m *Manager) FetchNZB(ctx context.Context, r core.Release) ([]byte, error) 
 		touchVaultForRead(ctx, m.opts.Vault, key)
 		return rec.XML, nil
 	}
-	cl, err := m.releaseClient(r)
+	cl, r, err := m.boundClient(r)
 	if err != nil {
 		return nil, err
-	}
-	if r.IndexerID == "" {
-		if cl.Config().UsesBackend() {
-			r = cl.bindReleases([]core.Release{r})[0]
-		} else {
-			r = cl.feedReleases([]core.Release{r})[0]
-		}
 	}
 	b, _, err := cl.fetchNZBReporting(ctx, r)
 	return b, namedBudgetError(err, cl.Config().Name)

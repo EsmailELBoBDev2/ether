@@ -118,6 +118,8 @@ export function BulkViewerBar({
     reportResult(t("Signed out everywhere"), failures, selected.length);
   }
 
+  // Beside the page's tabs there is room for all of these on a wide screen only;
+  // elsewhere they wait in a menu, so the header keeps its height and the list its place.
   const actions = [
     {
       key: "copy",
@@ -126,20 +128,28 @@ export function BulkViewerBar({
       disabled: busy,
       onSelect: () => setCopying(true),
     },
-    {
-      key: "pause",
-      label: t("Pause access"),
-      icon: PauseCircle,
-      disabled: busy || pausable.length === 0,
-      onSelect: () => void setPaused(true),
-    },
-    {
-      key: "resume",
-      label: t("Resume access"),
-      icon: PlayCircle,
-      disabled: busy || resumable.length === 0,
-      onSelect: () => void setPaused(false),
-    },
+    ...(pausable.length > 0
+      ? [
+          {
+            key: "pause",
+            label: t("Pause access"),
+            icon: PauseCircle,
+            disabled: busy,
+            onSelect: () => void setPaused(true),
+          },
+        ]
+      : []),
+    ...(resumable.length > 0
+      ? [
+          {
+            key: "resume",
+            label: t("Resume access"),
+            icon: PlayCircle,
+            disabled: busy,
+            onSelect: () => void setPaused(false),
+          },
+        ]
+      : []),
     {
       key: "signout",
       label: t("Sign out everywhere"),
@@ -154,7 +164,7 @@ export function BulkViewerBar({
         {tn(selected.length, "{count} viewer selected", "{count} viewers selected")}
       </span>
       <ResponsiveActions
-        breakpoint="lg"
+        breakpoint="2xl"
         primary={
           <Button size="sm" variant="ghost" disabled={busy} onClick={onClear}>
             <X size={14} /> {t("Clear selection")}

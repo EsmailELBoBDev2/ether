@@ -3704,7 +3704,7 @@ func (f *remoteFile) rangeGet(ctx context.Context, start, end int64, urgent bool
 				return nil, tm, servedBy{}, directMediaError(payload, fmt.Errorf("debrid: link for %s keeps failing (HTTP %d): %w", f.name(), resp.StatusCode, failure))
 			}
 			if payload.IsDirect() && payload.OnDemand && payload.URL == payload.Link {
-				return nil, tm, servedBy{}, core.ErrSourceUnavailable
+				return nil, tm, servedBy{}, core.SourceUnavailable("the add-on's link stopped working")
 			}
 			if _, _, err := f.link(ctx, true, gen); err != nil {
 				return nil, tm, servedBy{}, err

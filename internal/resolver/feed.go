@@ -372,23 +372,23 @@ func (s *Service) VerifyFeedCandidate(ctx context.Context, t *core.Title, r core
 		// On-demand HTTP streams (e.g. Stremio/AIOStreams) have no NZB to fetch
 		// and must not be opened speculatively during background checks.
 		if r.StreamURL == "" {
-			return core.ErrSourceUnavailable
+			return core.SourceUnavailable("the stream has no link")
 		}
 		if len(r.DebridUncached) > 0 && !core.OnDemandCached(r) {
 			return core.ErrNotCached
 		}
 		if r.StreamOnDemand {
-			return core.ErrSourceUnavailable
+			return core.SourceUnavailable("the stream is only checked when someone plays it")
 		}
 		return nil
 	}
 	if s.health == nil {
-		return core.ErrSourceUnavailable
+		return core.SourceUnavailable("health checks are off")
 	}
 	if protocolOf(r) == core.ProtocolUsenet && s.usenetVerdicts != nil {
 		if urlKey := s.usenetVerdictURLKey(r); urlKey != "" {
 			if verdict, ok := s.usenetVerdicts.Lookup(s.now(), urlKey, "", ""); ok && !verdict.Available {
-				return gone(core.ErrSourceUnavailable)
+				return gone(core.SourceUnavailable("an earlier check found missing parts on Usenet"))
 			}
 		}
 	}
@@ -411,7 +411,7 @@ func (s *Service) VerifyFeedCandidate(ctx context.Context, t *core.Title, r core
 				if ckeys := s.releaseContentKeys(r, extraKeys...); len(ckeys) > 0 {
 					s.noteFailedGrab(ctx, ckeys, "health: unhealthy")
 				}
-				return gone(core.ErrSourceUnavailable)
+				return gone(core.SourceUnavailable("an earlier check found missing parts on Usenet"))
 			}
 			reusedVerdict = true
 		}
@@ -433,7 +433,7 @@ func (s *Service) VerifyFeedCandidate(ctx context.Context, t *core.Title, r core
 			if ckeys := s.releaseContentKeys(r, extraKeys...); len(ckeys) > 0 {
 				s.noteFailedGrab(ctx, ckeys, "health: unhealthy")
 			}
-			return gone(core.ErrSourceUnavailable)
+			return gone(core.SourceUnavailable("parts are missing on Usenet"))
 		}
 		s.recordUsenetVerdict(r, payload, true, "")
 	}

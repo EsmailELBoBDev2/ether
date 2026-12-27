@@ -358,3 +358,21 @@ func TestPluginNZBUsesNextIndexerAfterGrabBudgetRefusal(t *testing.T) {
 		t.Fatalf("grab came from %q, want %q", id, second.ID)
 	}
 }
+
+func TestPluginNZBFailureNamesTheReason(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{&APIError{Code: 503, HTTPStatus: 503, Description: "https://indexer.example/get?apikey=hidden"}, "the indexer answered with HTTP 503"},
+		{&APIError{Code: 100, Description: "hidden"}, "the indexer refused the API key"},
+		{&APIError{Code: 300, Description: "hidden"}, "the indexer answered with error 300"},
+		{fmt.Errorf("get: %w", vault.ErrPayloadMissing), "the saved copy is missing"},
+		{errors.New("https://indexer.example/get?apikey=hidden"), "the download from the indexer failed"},
+	} {
+		err := NewManager(nil, nil, Options{}).failPluginNZB(t.Context(), pluginNZBReason(tc.err), tc.err)
+		if err.Error() != "indexer NZB unavailable: "+tc.want || !errors.Is(err, core.ErrSourceUnavailable) || !errors.Is(err, errPluginNZB) {
+			t.Errorf("%v became %q", tc.err, err)
+		}
+	}
+}

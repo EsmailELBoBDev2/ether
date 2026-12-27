@@ -54,6 +54,7 @@ const (
 	RowLive             RowPurpose = "live"
 	RowWatchlist        RowPurpose = "watchlist"
 	RowRecentContexts   RowPurpose = core.PurposeRecentContexts
+	RowEvents           RowPurpose = core.PurposeEvents
 	RowLiked            RowPurpose = core.PurposeLiked
 )
 
@@ -1106,7 +1107,10 @@ type ItemDetail struct {
 	// example embedded audiobook chapters or part-derived chapters).
 	Chapters []core.Chapter
 	Markers  []Marker
-	Extras   []Extra
+	// MarkerMedia is the source whose timeline Markers was read for. An
+	// estimate means that no source is known yet.
+	MarkerMedia core.MediaInfo
+	Extras      []Extra
 }
 
 // ResolvedEventSubject is viewer-authorized current data for an event entity.
@@ -1446,6 +1450,17 @@ type Experience interface {
 	SetRating(context.Context, *core.Viewer, core.RatingKey, float64) error
 	SetLikes(context.Context, *core.Viewer, core.RatingKey, *bool) error
 	RemoveFromContinue(context.Context, *core.Viewer, core.RatingKey) error
+}
+
+// ContinueCard is what a client saw on the card it asks to remove.
+type ContinueCard = core.ContinueCard
+
+// ContinueDismisser is an optional interface implemented by Experience hosts
+// that check a Continue Watching or Next Up card before removing it. It
+// reports false, and removes nothing, when the viewer has watched the title or
+// another episode of its show since the card was drawn.
+type ContinueDismisser interface {
+	DismissContinue(context.Context, *core.Viewer, core.RatingKey, ContinueCard) (bool, error)
 }
 
 // ReadingProgressWriter is an optional interface implemented by Experience

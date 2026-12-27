@@ -67,9 +67,12 @@ type ServiceDeps struct {
 	BuiltinNative       func(core.MediaType) string
 
 	// BeginPeopleRead supplies fresh, fenced policy facts for the optional People API.
-	BeginPeopleRead       func(context.Context, *core.User) (PeopleRead, error)
-	FavoriteKeysPage      func(context.Context, *core.User, int, int) ([]core.RatingKey, bool, error)
-	WatchlistPage         func(context.Context, *core.User, int, int, string) (frontend.PersonalListPage, error)
+	BeginPeopleRead  func(context.Context, *core.User) (PeopleRead, error)
+	FavoriteKeysPage func(context.Context, *core.User, int, int) ([]core.RatingKey, bool, error)
+	WatchlistPage    func(context.Context, *core.User, int, int, string) (frontend.PersonalListPage, error)
+	// WatchlistCount counts WatchlistPage's titles by kind, or the unwatched
+	// ones. The titles it returns are allowed but not counted, and may be watched.
+	WatchlistCount        func(context.Context, *core.User, bool) (map[core.MediaType]int, []core.Title, error)
 	NotInterestedKeysPage func(context.Context, *core.User, int, int) ([]core.RatingKey, bool, error)
 	NotInterestedEntry    func(context.Context, *core.User, core.RatingKey) (frontend.NotInterestedEntry, error)
 	NotInterestedSource   func(context.Context, *core.User) ([]frontend.NotInterestedEntry, error)
@@ -293,6 +296,7 @@ type ServiceDeps struct {
 	WatchlistMembership     func(context.Context, *core.User, core.RatingKey) (frontend.Membership, error)
 	SetWatchlistSource      func(context.Context, *core.User, core.RatingKey, bool) error
 	RemoveContinue          func(context.Context, *core.User, core.RatingKey) error
+	DismissContinue         func(context.Context, *core.User, core.RatingKey, core.ContinueCard) (bool, error)
 	CanFavoriteEntity       func(context.Context, *core.User, frontend.FavoriteRef) bool
 	SetEntityFavoriteSource func(context.Context, *core.User, frontend.FavoriteRef, bool) error
 	EntityFavoritesSource   func(context.Context, *core.User, []frontend.FavoriteRef) (map[frontend.FavoriteRef]bool, error)
@@ -1501,7 +1505,7 @@ func (s *Service) StoredItem(ctx context.Context, req frontend.ItemRequest) (fro
 	}
 	req.Key = key
 	if s.IsLocalPersonalKey(req.Key) {
-		return s.localPersonalStoredDetail(ctx, v, req.Key)
+		return s.localPersonalStoredDetail(WithItemLanguage(ctx, req.Device.Language), v, req.Key)
 	}
 	if req.Key.IsPluginKey() {
 		itemCtx := ctx
@@ -1526,6 +1530,7 @@ func (s *Service) StoredItem(ctx context.Context, req frontend.ItemRequest) (fro
 		if err != nil {
 			return frontend.ItemDetail{}, err
 		}
+		core.AdmitTitle(ctx, v, title.Key)
 		return frontend.ItemDetail{Title: *title}, nil
 	}
 	if s.d.CachedGet == nil {
@@ -1556,6 +1561,7 @@ func (s *Service) StoredItem(ctx context.Context, req frontend.ItemRequest) (fro
 			}
 		}
 	}
+	core.AdmitTitle(ctx, v, title.Key)
 	return frontend.ItemDetail{Title: *title}, nil
 }
 
@@ -1580,6 +1586,7 @@ func (s *Service) Item(ctx context.Context, req frontend.ItemRequest) (frontend.
 	}
 	req.Key = key
 	if s.IsLocalPersonalKey(req.Key) {
+		ctx = WithItemLanguage(ctx, req.Device.Language)
 		if req.IntroOnly || req.MarkersOnly {
 			return s.localPersonalStoredDetail(ctx, v, req.Key)
 		}
@@ -1712,6 +1719,7 @@ func (s *Service) Item(ctx context.Context, req frontend.ItemRequest) (frontend.
 			}
 		}
 	}
+	core.AdmitTitle(ctx, v, title.Key)
 	d := frontend.ItemDetail{Title: *title}
 	if req.IntroOnly {
 		return d, nil
@@ -4133,6 +4141,22 @@ func (s *Service) RemoveFromContinue(ctx context.Context, v *core.Viewer, k core
 		}
 		return core.ErrNotFound
 	})
+}
+
+var _ frontend.ContinueDismisser = (*Service)(nil)
+
+func (s *Service) DismissContinue(ctx context.Context, v *core.Viewer, k core.RatingKey, card core.ContinueCard) (bool, error) {
+	ctx = state.WithOrigin(ctx, state.Origin{Surface: s.d.Protocol})
+	removed := false
+	err := s.mutate(ctx, v, k, func(u *core.User, k core.RatingKey) error {
+		if s.d.DismissContinue == nil {
+			return core.ErrNotAvailable
+		}
+		var err error
+		removed, err = s.d.DismissContinue(ctx, u, k, card)
+		return err
+	})
+	return removed, err
 }
 
 func (s *Service) LibraryGUIDs() frontend.LibraryGUIDs {

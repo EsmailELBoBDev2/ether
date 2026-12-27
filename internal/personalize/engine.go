@@ -145,7 +145,7 @@ type Options struct {
 	Users UserSource
 	// Collections supplies owner-designed collection rows.
 	Collections core.CollectionLayoutSource
-	// CollectionTitlesWatched selects the viewer's unwatched window in curated Home rows.
+	// CollectionTitlesWatched selects the viewer's unwatched window in collection Home rows.
 	CollectionTitlesWatched core.TitleWatchLookup
 	LLM                     recommend.LLMSource
 	Trakt                   recommend.TraktSource
@@ -183,6 +183,11 @@ type Options struct {
 	// ClockFormat reports the micro-reason finish-time style (#31):
 	// "12h", "24h", a locale like "en-GB", or "" for 12h.
 	ClockFormat func() string
+	// Language is the server's language, for clients that name none.
+	Language func() string
+	// ViewerZone is where a viewer is, or nil when nobody said. The decision
+	// header then names the finish time in the server's zone.
+	ViewerZone func(*core.User) *time.Location
 
 	ModelTTL        time.Duration // rebuild an active viewer's model after this (default 3h)
 	RefreshEvery    time.Duration // background scheduler period (default 15m; <0 disables)

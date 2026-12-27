@@ -474,11 +474,14 @@ func TestUHDChannelGoesOnAt1080p(t *testing.T) {
 			// The first viewer only goes on asking for its playlist.
 			var body string
 			for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(20 * time.Millisecond) {
-				code, text := get(func(w http.ResponseWriter, r *http.Request) { s.serveBroadcastPlaylist(w, r, first) })
+				// Asked before the playlist: one that was made while the channel changed
+				// over is rightly empty, also when that is done by the time it is here.
 				first.mu.Lock()
 				lease := first.broadcast
 				first.mu.Unlock()
-				if _, err := lease.output(); code == http.StatusOK && err == nil {
+				_, err := lease.output()
+				code, text := get(func(w http.ResponseWriter, r *http.Request) { s.serveBroadcastPlaylist(w, r, first) })
+				if code == http.StatusOK && err == nil {
 					body = text
 					break
 				}

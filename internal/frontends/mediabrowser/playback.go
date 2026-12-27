@@ -1629,6 +1629,8 @@ func mediaStreams(streams []frontend.StreamInfo) []any {
 				m["Language"] = effective.Language()
 			}
 			if s.Type == "subtitle" {
+				code, _ := m["Language"].(string)
+				m["Language"] = subtitleLanguageCode(code)
 				m["IsForced"] = effective.Partial
 				m["IsHearingImpaired"] = streamFlag(effective.SDH, s.HearingImpaired)
 			}

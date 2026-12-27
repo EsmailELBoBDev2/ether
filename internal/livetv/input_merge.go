@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -87,6 +88,13 @@ func heightQualityTier(height int) (int, string) {
 	return qualityTierSD, "SD"
 }
 
+// namesQuality reports whether an input name states its resolution. The owner
+// may correct a playlist that labels a 1080p feed "4K" by renaming the input.
+func namesQuality(name string) bool {
+	tier, _ := streamQualityTier(name)
+	return tier != qualityTierUnknown
+}
+
 func streamQualityTier(names ...string) (int, string) {
 	best := qualityTierUnknown
 	sawSD := false
@@ -144,6 +152,29 @@ func streamQualityTier(names ...string) (int, string) {
 		}
 		return qualityTierUnknown, ""
 	}
+}
+
+// statedFrameRate is the frame rate an input name states ("1080p50", "50fps"),
+// or 0. Between equal resolutions, sport is worth its 50 frames.
+func statedFrameRate(names ...string) int {
+	best := 0
+	for _, name := range names {
+		for _, tok := range strings.FieldsFunc(strings.ToLower(name), func(r rune) bool {
+			return (r < 'a' || r > 'z') && (r < '0' || r > '9')
+		}) {
+			if _, marker, _ := classifyQualityToken(tok); !marker {
+				continue
+			}
+			rate, ok := strings.CutSuffix(tok, "fps")
+			if i := strings.LastIndexByte(rate, 'p'); i >= 0 {
+				rate, ok = rate[i+1:], true
+			}
+			if n, err := strconv.Atoi(rate); ok && err == nil && n <= 120 {
+				best = max(best, n)
+			}
+		}
+	}
+	return best
 }
 
 func sourcePriorityKey(s Source) int {
@@ -303,6 +334,7 @@ type mergeInputCandidate struct {
 	sourceID     string
 	sourceRank   int
 	qualityRank  int
+	frameRate    int
 	quality      string
 	ownPrimary   bool
 	saved        bool
@@ -387,7 +419,7 @@ func planChannelMerge(target *Channel, donors []Channel, rule *compiledOwnerGrou
 		}
 		return mergeInputCandidate{
 			input: input, channel: channel, donorInputID: donorInputID, sourceID: sourceID,
-			sourceRank: sourceRank, qualityRank: qualityRank, quality: quality,
+			sourceRank: sourceRank, qualityRank: qualityRank, frameRate: statedFrameRate(qualityNames...), quality: quality,
 			ownPrimary: ownPrimary, saved: saved,
 		}
 	}
@@ -403,7 +435,7 @@ func planChannelMerge(target *Channel, donors []Channel, rule *compiledOwnerGrou
 		usedIDs[src.ID], nativeURLs[src.URL] = true, true
 		primary := src.ID == stableID(target.ID, "playlist") || src.ID == stableID(target.ID, "primary")
 		names := []string{src.Name}
-		if primary {
+		if primary && !namesQuality(src.Name) {
 			names = append(names, target.TvgName, target.sourceName())
 		}
 		plan.candidates = append(plan.candidates, rank(src, target, "", primary, true, names...))
@@ -436,7 +468,11 @@ func planChannelMerge(target *Channel, donors []Channel, rule *compiledOwnerGrou
 			}
 			usedIDs[id] = true
 			input, saved := syncMergedDonorInput(*donor, src, id, previous)
-			plan.candidates = append(plan.candidates, rank(input, donor, src.ID, false, saved, src.Name, donor.sourceName(), donor.TvgName))
+			names := []string{src.Name, donor.sourceName(), donor.TvgName}
+			if namesQuality(input.MergedName) {
+				names = []string{input.MergedName}
+			}
+			plan.candidates = append(plan.candidates, rank(input, donor, src.ID, false, saved, names...))
 		}
 		if matched {
 			plan.matchCount++
@@ -458,6 +494,9 @@ func planChannelMerge(target *Channel, donors []Channel, rule *compiledOwnerGrou
 		}
 		if a.qualityRank != b.qualityRank {
 			return a.qualityRank < b.qualityRank
+		}
+		if a.frameRate != b.frameRate {
+			return a.frameRate > b.frameRate
 		}
 		return a.ownPrimary && !b.ownPrimary
 	})

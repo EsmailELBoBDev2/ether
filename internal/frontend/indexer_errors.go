@@ -130,7 +130,10 @@ func PlaybackSourceProblem(err error, languages ...string) (code string, status 
 	var uncached *core.UncachedError
 	var recording *core.RecordingNodeOfflineError
 	var sources *core.SourcesError
+	var plugin *core.PluginNotAvailableError
 	switch {
+	case errors.As(err, &plugin) && plugin.Message != "":
+		return "not_available", http.StatusNotFound, plugin.Message
 	case errors.As(err, &recording):
 		message := core.RecordingNodeOfflineMessage
 		fallback := strings.ReplaceAll(message, "{node}", recording.Node)

@@ -2446,6 +2446,16 @@ own plugin's items. Catalogue events include available `tmdbId`, `tvdbId` and
 `imdbId` fields. For episodes these are the series IDs, paired with `season`
 and `episode`. Season zero represents specials.
 
+### Telling a viewer why nothing plays
+
+When `/resolve` has no source for an item, answer `404`, or `200` with an empty
+`sources`, and add `{"error":{"code":"not_found","message":"No source holds this
+yet"}}`. Clients show the message to the person who pressed Play, as one line of plain
+text of at most 512 characters. Write one sentence for them, and leave out the names of
+indexers and services, addresses and credentials. `reason` and `debug` remain diagnostics
+for the owner and are never sent to a client. The message is kept with the short pause
+before the plugin is asked again.
+
 ### Client runtime launches
 
 A hosted content plugin can declare `launchable: true` on a leaf instead of

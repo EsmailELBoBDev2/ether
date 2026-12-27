@@ -3613,23 +3613,42 @@ ON CONFLICT(item_ref) DO UPDATE SET
 // SaveNegativeResolution caches a not_available resolution result for 60s so
 // a dead kind cannot stampede the plugin (spec §4.4).
 func (s *Service) SaveNegativeResolution(ctx context.Context, ref core.ItemRef) error {
-	return s.SaveNegativePartResolution(ctx, ref, nil)
+	return s.SaveNegativePartResolution(ctx, ref, nil, "")
+}
+
+// negativeSource is what a negative resolution keeps in place of a source: the reason
+// its plugin gave for viewers.
+func negativeSource(reason string) string {
+	if reason == "" {
+		return "{}"
+	}
+	raw, _ := json.Marshal(core.PluginNotAvailableError{Message: reason})
+	return string(raw)
+}
+
+// negativeError is ErrNotAvailable with the reason negativeSource kept.
+func negativeError(source string) error {
+	var reason core.PluginNotAvailableError
+	if json.Unmarshal([]byte(source), &reason) == nil && reason.Message != "" {
+		return &reason
+	}
+	return core.ErrNotAvailable
 }
 
 // SaveNegativePartResolution caches a not_available resolution result for ref
 // and optional partIdx for 60s (spec §4.4, #576).
-func (s *Service) SaveNegativePartResolution(ctx context.Context, ref core.ItemRef, partIdx *int) error {
+func (s *Service) SaveNegativePartResolution(ctx context.Context, ref core.ItemRef, partIdx *int, reason string) error {
 	exp := s.now().Add(ResolutionNegativeCacheTTL).Unix()
 	_, err := s.db.ExecContext(ctx, `
 INSERT INTO plugin_resolutions(item_ref, pattern, source, candidates, negative, expires_at)
-VALUES(?, '', '{}', '', 1, ?)
+VALUES(?, '', ?, '', 1, ?)
 ON CONFLICT(item_ref) DO UPDATE SET
 	pattern    = '',
-	source     = '{}',
+	source     = excluded.source,
 	candidates = '',
 	negative   = 1,
 	expires_at = excluded.expires_at`,
-		resolutionStorageKey(ref, partIdx), exp)
+		resolutionStorageKey(ref, partIdx), negativeSource(reason), exp)
 	return err
 }
 
@@ -3639,19 +3658,19 @@ const firstTrackMiss = 2
 
 // SaveTrackPartMiss grants one immediate retry per track part before backoff.
 // A Play that asked again during the backoff and found nothing starts it anew.
-func (s *Service) SaveTrackPartMiss(ctx context.Context, ref core.ItemRef, partIdx *int) error {
+func (s *Service) SaveTrackPartMiss(ctx context.Context, ref core.ItemRef, partIdx *int, reason string) error {
 	now := s.now()
 	_, err := s.db.ExecContext(ctx, `
 INSERT INTO plugin_resolutions(item_ref, pattern, source, candidates, negative, expires_at)
-VALUES(?, '', '{}', '', ?, ?)
+VALUES(?, '', ?, '', ?, ?)
 ON CONFLICT(item_ref) DO UPDATE SET
 	pattern = '',
-	source = '{}',
+	source = excluded.source,
 	candidates = '',
 	negative = CASE WHEN plugin_resolutions.negative != 0 AND plugin_resolutions.expires_at > ? THEN 1 ELSE excluded.negative END,
 	expires_at = excluded.expires_at
 WHERE plugin_resolutions.negative != 1 OR plugin_resolutions.expires_at <= ?`,
-		resolutionStorageKey(ref, partIdx), firstTrackMiss, now.Add(ResolutionNegativeCacheTTL).Unix(),
+		resolutionStorageKey(ref, partIdx), negativeSource(reason), firstTrackMiss, now.Add(ResolutionNegativeCacheTTL).Unix(),
 		now.Unix(), now.Add(ResolutionNegativeCacheTTL-resolutionNegativePlayHold).Unix())
 	return err
 }
@@ -3872,12 +3891,13 @@ func (s *Service) partCandidates(ctx context.Context, ref core.ItemRef, partIdx 
 	nowUnix := s.now().Unix()
 	var (
 		candidatesJSON string
+		sourceJSON     string
 		negative       int
 		expiresAt      int64
 	)
 	err := s.db.QueryRowContext(ctx,
-		`SELECT candidates, negative, expires_at FROM plugin_resolutions WHERE item_ref = ?`,
-		resolutionStorageKey(ref, partIdx)).Scan(&candidatesJSON, &negative, &expiresAt)
+		`SELECT candidates, source, negative, expires_at FROM plugin_resolutions WHERE item_ref = ?`,
+		resolutionStorageKey(ref, partIdx)).Scan(&candidatesJSON, &sourceJSON, &negative, &expiresAt)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, false, nil
@@ -3889,7 +3909,7 @@ func (s *Service) partCandidates(ctx context.Context, ref core.ItemRef, partIdx 
 		return nil, false, nil
 	}
 	if negative != 0 {
-		return nil, true, core.ErrNotAvailable
+		return nil, true, negativeError(sourceJSON)
 	}
 	if candidatesJSON == "" {
 		return nil, false, nil
@@ -3945,7 +3965,7 @@ func (s *Service) partResolution(ctx context.Context, ref core.ItemRef, partIdx 
 		return core.PlayableSource{}, false, false, nil
 	}
 	if negative != 0 {
-		return core.PlayableSource{}, true, false, core.ErrNotAvailable
+		return core.PlayableSource{}, true, false, negativeError(sourceJSON)
 	}
 	if pattern == "" || sourceJSON == "" || sourceJSON == "{}" {
 		return core.PlayableSource{}, false, false, nil

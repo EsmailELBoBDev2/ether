@@ -149,8 +149,11 @@ func (r *KindResolver) recordKindDecision(ctx context.Context, pluginID string, 
 		tr.PlaybackReason = r.cleanKindDiagnostic(ctx, pluginID, skipReason)
 	} else {
 		var failure *kindSourceOpenError
+		var unavailable *core.PluginNotAvailableError
 		if errors.As(err, &failure) {
 			tr.PlaybackReason = failure.reason
+		} else if errors.As(err, &unavailable) {
+			tr.PlaybackReason = r.cleanKindDiagnostic(ctx, pluginID, unavailable.Message)
 		}
 	}
 	var decision *kindDecisionError
@@ -504,14 +507,18 @@ func (r *KindResolver) emptyKindResolve(ctx context.Context, rec pluginitems.Kin
 		}
 		return kindResolveResult{}, state.searchError(cause, reason)
 	}
+	reason := core.ParseResolverProblem(reply).Message
 	if key.source == "" && !excluded {
 		if !key.background && r.items != nil && ctx.Value(kindPriorityProbeKey{}) == nil {
 			if isKindTrack(rec, lib, item) {
-				_ = r.items.SaveTrackPartMiss(ctx, item.Ref, part)
+				_ = r.items.SaveTrackPartMiss(ctx, item.Ref, part, reason)
 			} else {
-				_ = r.items.SaveNegativePartResolution(ctx, item.Ref, part)
+				_ = r.items.SaveNegativePartResolution(ctx, item.Ref, part, reason)
 			}
 		}
+	}
+	if reason != "" {
+		return kindResolveResult{}, &core.PluginNotAvailableError{Message: reason}
 	}
 	return kindResolveResult{}, core.ErrNotAvailable
 }

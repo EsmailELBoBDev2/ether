@@ -615,9 +615,7 @@ type Host struct {
 	// ExtraStreams opens a playable trailer or extra. Nil means extras are not
 	// configured; listing routes still authorize the parent and return nothing.
 	ExtraStreams ExtraStreams
-	// SideClips serves viewers' side clips. Nil means the server has no clip cache.
-	SideClips SideClips
-	Themes    Themes
+	Themes       Themes
 	// ThemeTitle authorizes cached metadata without discovery or detail enrichment.
 	ThemeTitle func(context.Context, *Viewer, RatingKey) (*Title, error)
 	// DirectProxy selects the proxy for trailer fetches. Nil follows the

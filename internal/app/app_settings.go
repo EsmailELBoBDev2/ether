@@ -12,8 +12,7 @@ import (
 // under Settings, kept per viewer on the server so they follow the viewer
 // to every device. Vela reads and writes them over /vela/v0/app-settings,
 // the owner from the viewer's console page, and the Jellyfin and Emby
-// frontends read the ones their clients support. A Kids account never gets
-// brain rot mode.
+// frontends read the ones their clients support.
 
 // appSettingsRuntime is the App's app settings state.
 type appSettingsRuntime struct {
@@ -32,21 +31,12 @@ func (a *App) appSettingsStore() *appprefs.Store {
 // the console.
 type appSettingsHost struct{ a *App }
 
-func (h appSettingsHost) kid(viewerID int64) bool {
-	return h.a.safety != nil && h.a.safety.Get(viewerID).KidProfile
-}
-
 func (h appSettingsHost) AppSettings(ctx context.Context, viewerID int64) (appprefs.Reply, error) {
 	doc, stored, err := h.a.appSettingsStore().Get(ctx, viewerID)
 	if err != nil {
 		return appprefs.Reply{}, err
 	}
-	kid := h.kid(viewerID)
-	if kid {
-		// The viewer may have become a Kids account after saving it.
-		doc.BrainRot.Show = "off"
-	}
-	return appprefs.Reply{Settings: doc, Stored: stored, Kid: kid}, nil
+	return appprefs.Reply{Settings: doc, Stored: stored}, nil
 }
 
 func (h appSettingsHost) SaveAppSettings(ctx context.Context, viewerID int64, change json.RawMessage) (appprefs.Reply, error) {
@@ -57,14 +47,13 @@ func (h appSettingsHost) SaveAppSettings(ctx context.Context, viewerID int64, ch
 	if err != nil {
 		return appprefs.Reply{}, err
 	}
-	kid := h.kid(viewerID)
-	next, err := appprefs.Patch(current, change, kid)
+	next, err := appprefs.Patch(current, change)
 	if err != nil {
 		return appprefs.Reply{}, err
 	}
-	saved, err := docs.Put(ctx, viewerID, next, kid)
+	saved, err := docs.Put(ctx, viewerID, next)
 	if err != nil {
 		return appprefs.Reply{}, err
 	}
-	return appprefs.Reply{Settings: saved, Stored: true, Kid: kid}, nil
+	return appprefs.Reply{Settings: saved, Stored: true}, nil
 }

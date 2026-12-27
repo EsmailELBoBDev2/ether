@@ -12,7 +12,7 @@ import (
 
 func TestDefaultIsValid(t *testing.T) {
 	doc := Default()
-	if err := doc.Validate(false); err != nil {
+	if err := doc.Validate(); err != nil {
 		t.Fatal(err)
 	}
 	if doc != Default() {
@@ -23,26 +23,19 @@ func TestDefaultIsValid(t *testing.T) {
 func TestPatchValidatesStrictly(t *testing.T) {
 	cases := map[string]string{
 		"unknown field":       `{"preferredQuality":"1080p"}`,
-		"quality":             `{"streamingQualityWifi":"1080"}`,
-		"mobile quality":      `{"streamingQualityMobile":"8k"}`,
+		"wifi quality":        `{"streamingQualityWifi":"1080p"}`,
+		"mobile quality":      `{"streamingQualityMobile":"720p"}`,
+		"brain rot":           `{"brainRot":{"show":"corner"}}`,
 		"still watching":      `{"stillWatching":4}`,
 		"skip mode":           `{"skipIntro":"auto"}`,
 		"credits":             `{"skipCredits":""}`,
-		"brain rot show":      `{"brainRot":{"show":"pip"}}`,
-		"brain rot corner":    `{"brainRot":{"corner":"middle"}}`,
-		"brain rot size":      `{"brainRot":{"size":"huge"}}`,
-		"brain rot quality":   `{"brainRot":{"quality":"1080p"}}`,
-		"brain rot side":      `{"brainRot":{"side":"center"}}`,
-		"not youtube":         `{"brainRot":{"url":"https://vimeo.com/12345"}}`,
-		"youtube without id":  `{"brainRot":{"url":"https://www.youtube.com/watch"}}`,
-		"javascript url":      `{"brainRot":{"url":"javascript:alert(1)"}}`,
 		"wrong type":          `{"autoplayNext":"yes"}`,
 		"trailing document":   `{} {}`,
 		"spoilers wrong type": `{"hideSpoilers":{"names":1}}`,
 	}
 	for name, raw := range cases {
 		t.Run(name, func(t *testing.T) {
-			got, err := Patch(Default(), json.RawMessage(raw), false)
+			got, err := Patch(Default(), json.RawMessage(raw))
 			var invalid Invalid
 			if !errors.As(err, &invalid) {
 				t.Fatalf("err = %v, want Invalid", err)
@@ -52,59 +45,35 @@ func TestPatchValidatesStrictly(t *testing.T) {
 			}
 		})
 	}
-	long := `{"brainRot":{"url":"https://youtu.be/i0M4ARe9v0Y?x=` + strings.Repeat("a", MaxURL) + `"}}`
-	if _, err := Patch(Default(), json.RawMessage(long), false); err == nil {
-		t.Fatal("an over-long link must be refused")
-	}
 }
 
 func TestPatchKeepsUnchangedFields(t *testing.T) {
 	current := Default()
 	current.SkipCredits = "off"
-	got, err := Patch(current, json.RawMessage(`{"streamingQualityWifi":"1080p","hideSpoilers":{"names":true},"brainRot":{"show":"corner","url":"  youtu.be/i0M4ARe9v0Y  "}}`), false)
+	got, err := Patch(current, json.RawMessage(`{"skipIntro":"automatic","hideSpoilers":{"names":true}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.StreamingQualityWifi != "1080p" || got.SkipCredits != "off" || !got.HideSpoilers.Names || got.HideSpoilers.Stills {
+	if got.SkipIntro != "automatic" || got.SkipCredits != "off" || !got.HideSpoilers.Names || got.HideSpoilers.Stills {
 		t.Fatalf("patched = %+v", got)
 	}
-	if got.BrainRot.Show != "corner" || got.BrainRot.Corner != "bottom-right" || got.BrainRot.URL != "youtu.be/i0M4ARe9v0Y" {
-		t.Fatalf("brain rot = %+v", got.BrainRot)
-	}
 }
 
-func TestKidsNeverGetBrainRot(t *testing.T) {
-	got, err := Patch(Default(), json.RawMessage(`{"brainRot":{"show":"split"},"autoplayNext":false}`), true)
-	if err != nil {
+// Streaming quality stays on each device, whatever an older build stored.
+func TestStoredStreamingQualityIsLeftOut(t *testing.T) {
+	ctx := context.Background()
+	s := New(store.OpenTest(t))
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO appprefs_viewers(viewer_id,document,updated_at) VALUES(7,?,0)`,
+		`{"streamingQualityWifi":"720p","streamingQualityMobile":"144p","autoplayNext":false,"stillWatching":5,"skipIntro":"off","skipCredits":"button","skipRecap":"button"}`); err != nil {
 		t.Fatal(err)
 	}
-	if got.BrainRot.Show != "off" || got.AutoplayNext {
-		t.Fatalf("kid = %+v", got)
+	doc, stored, err := s.Get(ctx, 7)
+	if err != nil || !stored || doc.AutoplayNext || doc.StillWatching != 5 || doc.SkipIntro != "off" {
+		t.Fatalf("read = %+v %v %v", doc, stored, err)
 	}
-}
-
-func TestYouTubeVideoID(t *testing.T) {
-	for _, c := range []struct{ link, want string }{
-		{"i0M4ARe9v0Y", "i0M4ARe9v0Y"},
-		{"https://www.youtube.com/watch?v=i0M4ARe9v0Y", "i0M4ARe9v0Y"},
-		{"https://youtu.be/i0M4ARe9v0Y", "i0M4ARe9v0Y"},
-		{"m.youtube.com/shorts/i0M4ARe9v0Y", "i0M4ARe9v0Y"},
-		{"https://www.youtube-nocookie.com/embed/i0M4ARe9v0Y", "i0M4ARe9v0Y"},
-		{"https://music.youtube.com/watch?v=abc", ""},
-		{"https://evil.example/watch?v=i0M4ARe9v0Y", ""},
-		{"ftp://youtu.be/i0M4ARe9v0Y", ""},
-	} {
-		if got := YouTubeVideoID(c.link); got != c.want {
-			t.Errorf("YouTubeVideoID(%q) = %q, want %q", c.link, got, c.want)
-		}
-	}
-}
-
-func TestBitrate(t *testing.T) {
-	for quality, want := range map[string]int{"original": 0, "2160p": 40_000_000, "1080p": 10_000_000, "720p": 4_000_000, "144p": 208_000, "bogus": 0} {
-		if got := Bitrate(quality); got != want {
-			t.Errorf("Bitrate(%q) = %d, want %d", quality, got, want)
-		}
+	raw, err := json.Marshal(Reply{Settings: doc, Stored: stored})
+	if err != nil || strings.Contains(string(raw), "streamingQuality") {
+		t.Fatalf("given out: %s, %v", raw, err)
 	}
 }
 
@@ -117,7 +86,7 @@ func TestStoreRoundTrip(t *testing.T) {
 	}
 	doc.AutoplayNext = false
 	doc.StillWatching = 0
-	if _, err := s.Put(ctx, 7, doc, false); err != nil {
+	if _, err := s.Put(ctx, 7, doc); err != nil {
 		t.Fatal(err)
 	}
 	// A fresh Store reads the database, not this one's copy.
@@ -127,27 +96,10 @@ func TestStoreRoundTrip(t *testing.T) {
 	}
 	bad := doc
 	bad.SkipRecap = "never"
-	if _, err := s.Put(ctx, 7, bad, false); err == nil {
+	if _, err := s.Put(ctx, 7, bad); err == nil {
 		t.Fatal("Put must validate")
 	}
 	if got, _, _ := s.Get(ctx, 7); got != doc {
 		t.Fatalf("a refused Put changed the stored settings: %+v", got)
-	}
-}
-
-func TestBrainRotAttentionSpan(t *testing.T) {
-	doc := Default()
-	if doc.BrainRot.Delay != 0 {
-		t.Fatalf("default attention span = %d, want 0", doc.BrainRot.Delay)
-	}
-	next, err := Patch(doc, json.RawMessage(`{"brainRot":{"delay":10}}`), false)
-	if err != nil || next.BrainRot.Delay != 10 {
-		t.Fatalf("10 minutes: %+v, %v", next.BrainRot, err)
-	}
-	if _, err := Patch(doc, json.RawMessage(`{"brainRot":{"delay":7}}`), false); err == nil {
-		t.Fatal("7 minutes is not a choice and should be refused")
-	}
-	if _, err := Patch(doc, json.RawMessage(`{"brainRot":{"delay":-1}}`), false); err == nil {
-		t.Fatal("a negative attention span should be refused")
 	}
 }

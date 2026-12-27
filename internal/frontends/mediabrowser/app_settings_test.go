@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http/httptest"
-	"net/netip"
 	"testing"
 
 	"github.com/braedonsaunders/ether/internal/appprefs"
@@ -22,7 +21,7 @@ func (f *fakeAppSettings) AppSettings(context.Context, int64) (appprefs.Reply, e
 }
 
 func (f *fakeAppSettings) SaveAppSettings(_ context.Context, _ int64, change json.RawMessage) (appprefs.Reply, error) {
-	next, err := appprefs.Patch(f.doc, change, false)
+	next, err := appprefs.Patch(f.doc, change)
 	if err != nil {
 		return appprefs.Reply{}, err
 	}
@@ -35,7 +34,6 @@ func TestUserShowsAppSettings(t *testing.T) {
 	doc := appprefs.Default()
 	doc.AutoplayNext = false
 	doc.SkipIntro = "automatic"
-	doc.StreamingQualityWifi = "720p"
 	for _, protocol := range []frontend.Protocol{"jellyfin", "emby"} {
 		t.Run(string(protocol), func(t *testing.T) {
 			i := &instance{protocol: protocol, host: frontend.Host{AppSettings: &fakeAppSettings{doc: doc}}}
@@ -45,8 +43,8 @@ func TestUserShowsAppSettings(t *testing.T) {
 			if cfg["EnableNextEpisodeAutoPlay"] != false {
 				t.Fatalf("EnableNextEpisodeAutoPlay = %#v", cfg["EnableNextEpisodeAutoPlay"])
 			}
-			if policy["RemoteClientBitrateLimit"] != 4_000_000 {
-				t.Fatalf("RemoteClientBitrateLimit = %#v", policy["RemoteClientBitrateLimit"])
+			if limit, _ := policy["RemoteClientBitrateLimit"].(int); limit != 0 {
+				t.Fatalf("the settings limit the bitrate: %d", limit)
 			}
 			want := any(nil)
 			if protocol == "emby" {
@@ -56,20 +54,6 @@ func TestUserShowsAppSettings(t *testing.T) {
 				t.Fatalf("IntroSkipMode = %#v, want %#v", cfg["IntroSkipMode"], want)
 			}
 		})
-	}
-}
-
-func TestAppSettingsNeverRaiseTheOwnersCap(t *testing.T) {
-	ownerKbps := 2000
-	caps := func(context.Context, *frontend.Viewer, frontend.Device, netip.Addr) (frontend.ViewerCapabilities, error) {
-		return frontend.ViewerCapabilities{RemoteBitrateKbps: &ownerKbps}, nil
-	}
-	doc := appprefs.Default()
-	doc.StreamingQualityWifi = "1080p"
-	i := &instance{protocol: "jellyfin", host: frontend.Host{ViewerCapabilities: caps, AppSettings: &fakeAppSettings{doc: doc}}}
-	policy := i.userDTO(httptest.NewRequest("GET", "/", nil), &frontend.Viewer{ID: 1})["Policy"].(map[string]any)
-	if policy["RemoteClientBitrateLimit"] != 2_000_000 {
-		t.Fatalf("RemoteClientBitrateLimit = %#v, want the owner's lower cap", policy["RemoteClientBitrateLimit"])
 	}
 }
 

@@ -678,6 +678,7 @@ var partIndexFrameRe = regexp.MustCompile(`^/library/parts/(\d+)/indexes/([^/]+)
 // absolute TMDB image URL. Each source handler authorizes its artwork
 // before transforming the returned bytes.
 func (s *Server) handlePhotoTranscode(w http.ResponseWriter, r *http.Request) {
+	defer s.watchSlowPhoto()()
 	q := r.URL.Query()
 	// PMS validates dimensions before resolving the image.
 	for _, name := range []string{"width", "height"} {

@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 
+	"golang.org/x/sync/errgroup"
+
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/homefilter"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
@@ -16,6 +18,64 @@ import (
 
 func isVideoSection(sec Section) bool {
 	return sec.PluginID == "" && (sec.Type == frontend.TypeMovie || sec.Type == frontend.TypeShow)
+}
+
+// Home reads this many libraries side by side. Plugin shelves have a limit of
+// their own for the whole server (pluginShelfMaxConcurrentReads), and past it a
+// read fails, so one Home leaves room for another viewer's.
+const (
+	homeSectionReads       = 3
+	homePluginSectionReads = 2
+)
+
+// homeSectionRead is what one library contributes to Home before it is laid out.
+type homeSectionRead struct {
+	plugin pluginSectionPaint
+	hubs   []frontend.Hub
+	err    error
+}
+
+// readHomeSections reads the libraries of a Home side by side. In turn, their
+// reads add up to nearly all of the wait for it.
+func readHomeSections(secs []Section, read func(Section) homeSectionRead) map[int]homeSectionRead {
+	out := make([]homeSectionRead, len(secs))
+	failed := make([]any, len(secs))
+	var videos, plugins errgroup.Group
+	videos.SetLimit(homeSectionReads)
+	plugins.SetLimit(homePluginSectionReads)
+	start := func(g *errgroup.Group, i int) {
+		g.Go(func() error {
+			// The server answers a panic of the request itself, not of its helpers.
+			defer func() { failed[i] = recover() }()
+			out[i] = read(secs[i])
+			return nil
+		})
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i, sec := range secs {
+			if isPluginKindSection(sec) {
+				start(&plugins, i)
+			}
+		}
+		_ = plugins.Wait()
+	}()
+	for i, sec := range secs {
+		if !isPluginKindSection(sec) {
+			start(&videos, i)
+		}
+	}
+	_ = videos.Wait()
+	<-done
+	byID := make(map[int]homeSectionRead, len(secs))
+	for i, sec := range secs {
+		if failed[i] != nil {
+			panic(failed[i])
+		}
+		byID[sec.ID] = out[i]
+	}
+	return byID
 }
 
 func isPluginKindSection(sec Section) bool {
@@ -826,25 +886,41 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 		}
 		return nil
 	}
+	readSection := func(sec Section) homeSectionRead {
+		var read homeSectionRead
+		pc := s.hubContext(pr, sec.ID)
+		pc.HomeScoped = true
+		if isPluginKindSection(sec) {
+			read.plugin = s.preparePluginSectionHubs(ctx, pr, sec, count)
+			if composed {
+				read.hubs, read.err = s.recommendSectionFor(ctx, pr, sec, pc, s.saferFetchCount(pr.User, count))
+			}
+			return read
+		}
+		if s.recommender() != nil {
+			read.hubs, read.err = s.recommendSectionFor(s.withSectionVisibilityScope(ctx, sec, pr.User), pr, sec, pc, s.saferFetchCount(pr.User, candidateCount))
+		}
+		return read
+	}
+	var reads map[int]homeSectionRead
 	prepareSection := func(sec Section, withContinue bool, sel map[string]bool) finishSection {
 		secServed := map[string]frontend.Hub{}
 		pc := s.hubContext(pr, sec.ID)
 		pc.HomeScoped = true
+		read := reads[sec.ID]
 		progress := s.homeProgressSpecs(ctx, pr, sel, withContinue && sec.ID == firstSec, count)
 		if isPluginKindSection(sec) {
 			progressStart := len(pages)
 			for _, spec := range progress {
 				pages = append(pages, s.prepareHub(ctx, pr, spec, hubCtx{}, s.visibilityCtx(ctx)))
 			}
-			plan := s.preparePluginSectionHubs(ctx, pr, sec, count)
+			plan := read.plugin
 			pluginScanTruncated = pluginScanTruncated || plan.scanTruncated
 			if plan.err != nil {
 				pluginErr = plan.err
 			}
 			if composed {
-				pc := s.hubContext(pr, sec.ID)
-				pc.HomeScoped = true
-				recent, err := s.recommendSectionFor(ctx, pr, sec, pc, s.saferFetchCount(pr.User, count))
+				recent, err := read.hubs, read.err
 				if err != nil {
 					s.log.Warn("plugin Home hubs", "section", sec.ID, "err", err)
 					outcome = homeFailed
@@ -937,7 +1013,7 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 			}
 		}
 		if s.recommender() != nil {
-			sectionHubs, err := s.recommendSectionFor(secCtx, pr, sec, pc, s.saferFetchCount(pr.User, candidateCount))
+			sectionHubs, err := read.hubs, read.err
 			if err != nil {
 				s.log.Warn("section home hubs", "section", sec.ID, "err", err)
 			}
@@ -1089,6 +1165,13 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 	// Select each library's pages before painting so pinned libraries share
 	// the same metadata reads. Keep parent and subset layout in their usual order.
 	finish := make(map[int]finishSection, len(allowedSecs))
+	needed := slices.Clone(allowedSecs)
+	for _, sec := range explicitPinnedSecs {
+		if neededParents[sec.ID] && !slices.ContainsFunc(needed, func(have Section) bool { return have.ID == sec.ID }) {
+			needed = append(needed, sec)
+		}
+	}
+	reads = readHomeSections(needed, readSection)
 	for _, sec := range allowedSecs {
 		if selected != nil || parentOf[sec.ID] == 0 {
 			finish[sec.ID] = prepareSection(sec, includeContinue, candidateSelection)

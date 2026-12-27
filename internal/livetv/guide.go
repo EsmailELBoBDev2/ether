@@ -1508,7 +1508,7 @@ func (s *Service) refreshSource(ctx context.Context, id, reason string) (Source,
 	if err != nil {
 		return src, err
 	}
-	if src.Disabled || (src.Viewer != 0 && !s.ViewerSourcesAllowed()) {
+	if src.Disabled || (src.Viewer != 0 && !s.viewerSourceRuns(src.Viewer)) {
 		return src, core.ErrNotAvailable
 	}
 	// Recheck after admission: another node may have completed the refresh
@@ -1596,8 +1596,8 @@ func (s *Service) loadScheduledSources(ctx context.Context) ([]Source, error) {
 		if rows.Scan(&id, &kind, &playlist, &guide, &playlistGuide, &hours, &updated, &failed, &failures, &activityMinutes, &gridRetries, &viewer) != nil {
 			continue
 		}
-		if viewer.Int64 != 0 && !s.ViewerSourcesAllowed() {
-			continue // viewer sources wait while the owner has them switched off
+		if viewer.Int64 != 0 && !s.viewerSourceRuns(viewer.Int64) {
+			continue // switched off by the owner, or a Kids account's
 		}
 		src := Source{ID: id, Kind: kind.String, PlaylistURL: playlist.String, GuideURL: guide.String, PlaylistGuide: playlistGuide.String == "true" || playlistGuide.String == "1", RefreshHours: int(hours.Int64), RefreshFailures: int(failures.Int64), Viewer: viewer.Int64}
 		src.ActivityRefreshMinutes = int(activityMinutes.Int64)

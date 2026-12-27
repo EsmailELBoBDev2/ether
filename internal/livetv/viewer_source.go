@@ -29,6 +29,14 @@ const (
 	minViewerRefreshHours = 6
 	// viewerRefreshGap is the shortest time between a viewer's own refreshes.
 	viewerRefreshGap = 10 * time.Minute
+	// maxViewerSourceTries is how many new addresses or sign-ins a viewer may
+	// save within viewerTryWindow. A save that changes neither waits for
+	// viewerRefreshGap, like a refresh.
+	maxViewerSourceTries = 5
+	viewerTryWindow      = time.Hour
+	// viewerRefreshBudget bounds one read of a viewer source; the owner's
+	// large playlists have refreshBudget.
+	viewerRefreshBudget = 2 * time.Minute
 	// Document caps for viewer sources, well below the owner's.
 	maxViewerPlaylistBytes = 20 << 20
 	maxViewerGuideBytes    = 50 << 20
@@ -73,6 +81,18 @@ type ViewerSourceView struct {
 func (s *Service) ViewerSourcesAllowed() bool {
 	return s.o.ViewerSources != nil && s.o.ViewerSources()
 }
+
+// viewerSourceRuns reports whether this viewer's source may load now: the
+// owner allows viewer sources and the viewer is not a Kids account.
+func (s *Service) viewerSourceRuns(viewerID int64) bool {
+	return s.ViewerSourcesAllowed() && !s.kidViewer(viewerID)
+}
+
+func (s *Service) kidViewer(viewerID int64) bool {
+	return viewerID > 0 && s.o.KidViewer != nil && s.o.KidViewer(viewerID)
+}
+
+var errKidViewerSource = ViewerSourceError("A Kids account can't have its own Live TV source.")
 
 // limitViewerSource keeps a viewer source to what a viewer may use: an M3U
 // playlist URL, an optional guide URL and an optional basic sign-in. It
@@ -177,13 +197,85 @@ func (s *Service) viewerSourceView(ctx context.Context, src Source) ViewerSource
 	return v
 }
 
+// viewerSourceState is what one viewer's saves share on this node.
+type viewerSourceState struct {
+	mu    sync.Mutex
+	tries []time.Time // saves that fetched, within viewerTryWindow
+}
+
+func (s *Service) viewerSourceState(viewerID int64) *viewerSourceState {
+	v, _ := s.viewerSourceLocks.LoadOrStore(viewerID, &viewerSourceState{})
+	return v.(*viewerSourceState)
+}
+
 // viewerSourceLock serializes one viewer's saves, so a viewer never ends up
 // with two sources.
 func (s *Service) viewerSourceLock(viewerID int64) func() {
-	v, _ := s.viewerSourceLocks.LoadOrStore(viewerID, &sync.Mutex{})
-	mu := v.(*sync.Mutex)
-	mu.Lock()
-	return mu.Unlock
+	st := s.viewerSourceState(viewerID)
+	st.mu.Lock()
+	return st.mu.Unlock
+}
+
+// admitViewerSave limits how often a viewer's save fetches their provider,
+// and counts this one. Its caller holds viewerSourceLock. old is the saved
+// source, or a zero Source.
+func (s *Service) admitViewerSave(viewerID int64, old, src Source) error {
+	st, now := s.viewerSourceState(viewerID), s.o.Now()
+	st.tries = slices.DeleteFunc(st.tries, func(at time.Time) bool { return now.Sub(at) >= viewerTryWindow })
+	if sameViewerProvider(old, src) {
+		last := viewerSourceLoaded(old)
+		if n := len(st.tries); n > 0 && st.tries[n-1].After(last) {
+			last = st.tries[n-1]
+		}
+		if now.Sub(last) < viewerRefreshGap {
+			return errViewerSourceRecent
+		}
+	} else if len(st.tries) >= maxViewerSourceTries {
+		return ViewerSourceError("You have tried several addresses in the last hour. Try again later.")
+	}
+	st.tries = append(st.tries, now)
+	return nil
+}
+
+var errViewerSourceRecent = ViewerSourceError("Your source was loaded a few minutes ago. Try again later.")
+
+// sameViewerProvider reports whether src reads the saved source's addresses
+// with the saved sign-in.
+func sameViewerProvider(old, src Source) bool {
+	if old.ID == "" || old.PlaylistURL != src.PlaylistURL || old.GuideURL != src.GuideURL {
+		return false
+	}
+	var a, b SourceAuth
+	if old.Auth != nil {
+		a = *old.Auth
+	}
+	if src.Auth != nil {
+		b = *src.Auth
+	}
+	return a.Username == b.Username && (b.Password == redactedSecret || a.Password == b.Password)
+}
+
+// viewerSourceLoaded is when the source was last read, whether or not that
+// worked.
+func viewerSourceLoaded(src Source) time.Time {
+	if src.LastErrorAt != nil && src.LastErrorAt.After(src.UpdatedAt) {
+		return *src.LastErrorAt
+	}
+	return src.UpdatedAt
+}
+
+// viewerImportError is what a viewer is told when reading their source fails.
+// ctx is the request's own context: running out of viewerRefreshBudget is the
+// provider's doing, a cancelled request is not.
+func viewerImportError(ctx context.Context, err error) error {
+	var invalid ViewerSourceError
+	switch {
+	case errors.As(err, &invalid), ctx.Err() != nil, errors.Is(err, context.Canceled):
+		return err
+	case errors.Is(err, context.DeadlineExceeded):
+		return ViewerSourceError("Your provider took too long to answer. Try again later.")
+	}
+	return ViewerSourceError(viewerErrorText(err.Error()))
 }
 
 // ViewerSource is the viewer's own source, or core.ErrNotFound.
@@ -206,6 +298,9 @@ func (s *Service) SaveViewerSource(ctx context.Context, viewerID int64, in Viewe
 	}
 	if !s.ViewerSourcesAllowed() {
 		return ViewerSourceView{}, ViewerSourceError("The server owner has not turned on your own Live TV source.")
+	}
+	if s.kidViewer(viewerID) {
+		return ViewerSourceView{}, errKidViewerSource
 	}
 	in.Name = strings.TrimSpace(in.Name)
 	in.PlaylistURL = strings.TrimSpace(in.PlaylistURL)
@@ -237,6 +332,14 @@ func (s *Service) SaveViewerSource(ctx context.Context, viewerID int64, in Viewe
 	}
 	unlock := s.viewerSourceLock(viewerID)
 	defer unlock()
+	if s.o.ViewerExists != nil {
+		// The viewer may have been removed while this save waited its turn.
+		if ok, err := s.o.ViewerExists(ctx, viewerID); err != nil {
+			return ViewerSourceView{}, err
+		} else if !ok {
+			return ViewerSourceView{}, core.ErrNotFound
+		}
+	}
 	src := Source{Name: in.Name, PlaylistURL: in.PlaylistURL, GuideURL: in.GuideURL, Viewer: viewerID}
 	old, err := s.viewerStoredSource(ctx, viewerID)
 	switch {
@@ -256,16 +359,15 @@ func (s *Service) SaveViewerSource(ctx context.Context, viewerID int64, in Viewe
 			src.Auth.Password = redactedSecret // keep the saved password
 		}
 	}
+	if err := s.admitViewerSave(viewerID, old, src); err != nil {
+		return ViewerSourceView{}, err
+	}
 	saved, err := s.ImportSource(ctx, src)
 	if err != nil {
 		if errors.Is(err, errSourceSecretMoved) {
 			return ViewerSourceView{}, ViewerSourceError("Enter the password again for the new address.")
 		}
-		var invalid ViewerSourceError
-		if errors.As(err, &invalid) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return ViewerSourceView{}, err
-		}
-		return ViewerSourceView{}, ViewerSourceError(viewerErrorText(err.Error()))
+		return ViewerSourceView{}, viewerImportError(ctx, err)
 	}
 	return s.viewerSourceView(ctx, saved), nil
 }
@@ -278,6 +380,9 @@ func (s *Service) RefreshViewerSource(ctx context.Context, viewerID int64) (View
 	if !s.ViewerSourcesAllowed() {
 		return ViewerSourceView{}, ViewerSourceError("The server owner has not turned on your own Live TV source.")
 	}
+	if s.kidViewer(viewerID) {
+		return ViewerSourceView{}, errKidViewerSource
+	}
 	src, err := s.viewerStoredSource(ctx, viewerID)
 	if err != nil {
 		return ViewerSourceView{}, err
@@ -285,20 +390,12 @@ func (s *Service) RefreshViewerSource(ctx context.Context, viewerID int64) (View
 	if src.Disabled {
 		return ViewerSourceView{}, ViewerSourceError("The server owner paused your source.")
 	}
-	last := src.UpdatedAt
-	if src.LastErrorAt != nil && src.LastErrorAt.After(last) {
-		last = *src.LastErrorAt
-	}
-	if s.o.Now().Sub(last) < viewerRefreshGap {
-		return ViewerSourceView{}, ViewerSourceError("Your source was loaded a few minutes ago. Try again later.")
+	if s.o.Now().Sub(viewerSourceLoaded(src)) < viewerRefreshGap {
+		return ViewerSourceView{}, errViewerSourceRecent
 	}
 	refreshed, err := s.RefreshSource(ctx, src.ID)
 	if err != nil {
-		var invalid ViewerSourceError
-		if errors.As(err, &invalid) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return ViewerSourceView{}, err
-		}
-		return ViewerSourceView{}, ViewerSourceError(viewerErrorText(err.Error()))
+		return ViewerSourceView{}, viewerImportError(ctx, err)
 	}
 	return s.viewerSourceView(ctx, refreshed), nil
 }

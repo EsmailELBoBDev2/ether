@@ -501,6 +501,9 @@ type Policy struct {
 	channelSet map[string]struct{} // Channels as a set for long lists; see indexChannels
 	// blockedGenres comes from the viewer's own limits, not from this record.
 	blockedGenres []string
+	// kid is set for a Kids account: channels from a source of their own stay
+	// off. Like blockedGenres, it is not part of the stored record.
+	kid bool
 }
 type Options struct {
 	// Offers, when set, remembers who was offered Live TV across restarts.
@@ -511,6 +514,13 @@ type Options struct {
 	// ViewerSources reports whether the owner lets viewers add their own
 	// IPTV source. Nil or false keeps viewer sources and their channels off.
 	ViewerSources func() bool
+	// KidViewer reports whether a viewer is a Kids account. A Kids account
+	// neither loads nor watches a source of its own, also when it was added
+	// before the account became one.
+	KidViewer func(viewerID int64) bool
+	// ViewerExists reports whether a viewer still has an account. A save that
+	// waited while its viewer was removed stops there. Nil means they do.
+	ViewerExists func(ctx context.Context, viewerID int64) (bool, error)
 	// WorkAllowed gates the local Live TV worker. Shared lineup reads remain
 	// available on the serving node when media processing is placed elsewhere.
 	WorkAllowed     func() bool

@@ -94,10 +94,10 @@ func (s *Service) readBroadcastPolicy(ctx context.Context, ss *session, u *core.
 	s.virtualGuide.mu.RLock()
 	revision := s.virtualGuide.revision
 	s.virtualGuide.mu.RUnlock()
-	var genres Policy
-	s.loadViewerGenres(u, &genres)
+	var limits Policy
+	s.loadViewerLimits(u, &limits)
 	stale := func(cache broadcastViewerPolicy) bool {
-		return cache.decisions == nil || !slices.Equal(cache.policy.blockedGenres, genres.blockedGenres) || cache.epoch != epoch || cache.revision != revision || cache.raw != raw || !reflect.DeepEqual(cache.user, *u)
+		return cache.decisions == nil || !slices.Equal(cache.policy.blockedGenres, limits.blockedGenres) || cache.policy.kid != limits.kid || cache.epoch != epoch || cache.revision != revision || cache.raw != raw || !reflect.DeepEqual(cache.user, *u)
 	}
 	ss.mu.Lock()
 	missing := stale(ss.broadcastPolicy) && s.chanSnap.atGeneration(epoch) == nil
@@ -137,7 +137,7 @@ func (s *Service) readBroadcastPolicy(ctx context.Context, ss *session, u *core.
 			return ctx, err
 		}
 		pol.indexChannels()
-		pol.blockedGenres = genres.blockedGenres
+		pol.blockedGenres, pol.kid = limits.blockedGenres, limits.kid
 		cache = broadcastViewerPolicy{epoch: epoch, revision: revision, raw: raw, user: *u, channel: c, policy: pol, decisions: map[*broadcastPolicyTag]bool{}}
 	}
 	// An earlier lookup that finishes late can serve its own snapshot but

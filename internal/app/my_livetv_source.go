@@ -45,6 +45,24 @@ func (m myLiveTVSourcePortal) allowed(ctx context.Context, viewerID int64) (bool
 	return !pol.Disabled, nil
 }
 
+// kidViewer reports whether the viewer is a Kids account now. Live TV asks
+// before it loads or shows a viewer's own source.
+func (a *App) kidViewer(viewerID int64) bool {
+	return a.safety != nil && a.safety.Get(viewerID).KidProfile
+}
+
+// viewerExists reports whether the viewer still has an active account.
+func (a *App) viewerExists(ctx context.Context, viewerID int64) (bool, error) {
+	if a.users == nil {
+		return true, nil
+	}
+	u, err := a.users.ActiveUser(ctx, viewerID)
+	if errors.Is(err, core.ErrUnauthorized) || errors.Is(err, core.ErrNotFound) {
+		return false, nil
+	}
+	return u != nil, err
+}
+
 func (m myLiveTVSourcePortal) reply(ctx context.Context, viewerID int64, src *livetv.ViewerSourceView) (myLiveTVSourceReply, error) {
 	ok, err := m.allowed(ctx, viewerID)
 	if err != nil {

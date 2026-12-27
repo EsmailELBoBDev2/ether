@@ -145,8 +145,8 @@ func (b *Broker) waitForStreamedPreview(ctx context.Context, playID string, src 
 // sheetHover is one request waiting for a sheet of previews.
 type sheetHover struct{ end context.CancelFunc }
 
-// previewViewerKey carries the context that ends when nobody waits for a sheet.
-type previewViewerKey struct{}
+// previewSheetKey carries the context that ends when nobody waits for a sheet.
+type previewSheetKey struct{}
 
 // hoverSheet makes ctx wait for a sheet. Jellyfin Web asks once per spot and
 // keeps its grey box after a 503, and it does not close the requests of the
@@ -245,7 +245,7 @@ func (b *Broker) ensureTrickplay(ctx context.Context, s *brokerSession, until ti
 		return
 	}
 	src := core.TrickplaySource{Current: currentSource, ReleaseID: cacheKey, InputURL: input, Info: ps.Info, AvailableUntil: until, LocalLifetime: b.localPreviewLifetime(input)}
-	src.Viewer, _ = ctx.Value(previewViewerKey{}).(context.Context)
+	src.Sheet, _ = ctx.Value(previewSheetKey{}).(context.Context)
 	if len(requests) > 0 {
 		interval, _ := trickplayShape(b.deps.Trickplay)
 		request, ok := core.BoundTrickplayRequest(ps.Info.Duration, interval, requests[0])
@@ -637,7 +637,7 @@ func (b *Broker) TrickplaySheet(ctx context.Context, a frontend.SessionAccess, i
 	if !findroid && request != nil && a.Viewer != nil {
 		hover, leave := b.hoverSheet(ctx, fmt.Sprintf("%d/%s/%s", a.Viewer.ID, a.Device.ID, item))
 		defer leave()
-		ctx = context.WithValue(ctx, previewViewerKey{}, hover)
+		ctx = context.WithValue(ctx, previewSheetKey{}, hover)
 		release, info, interval, width, err := b.trickplayReady(ctx, a, item, request)
 		if err != nil {
 			return nil, err

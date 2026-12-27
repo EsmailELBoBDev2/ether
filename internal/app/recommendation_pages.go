@@ -7,6 +7,7 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/admin"
 	"github.com/braedonsaunders/ether/internal/core"
@@ -213,7 +214,9 @@ func (a *App) pluginPageCandidates(ctx context.Context, viewer *core.User, id co
 	}
 	view := strconv.FormatInt(int64(id), 10)
 	read := func(ctx context.Context) ([]core.HomeRow, error) {
+		start := time.Now()
 		cands, err := svc.Service.PluginLibraryCandidateRows(ctx, v, view, tab)
+		a.log.Debug("plugin shelves read", "library", view, "rows", len(cands), "took", time.Since(start).Round(time.Millisecond), "err", err)
 		if err != nil {
 			return nil, err
 		}

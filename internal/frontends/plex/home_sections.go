@@ -737,6 +737,7 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 	rawDir := strings.TrimSpace(q.Get("contentDirectoryID"))
 	dirIDs, wantPlaylists := parseContentDirectories(rawDir)
 	allowedSecs := s.allowedContentSections(pr.User, dirIDs)
+	perftrace.CataloguePhase(ctx, "home_setup")
 	composed := s.designerPageActive()
 	splitHome := splitContinueHomeScope(pr, q)
 	pinIndependentHome := composed && designerHomeClient(pr) &&
@@ -849,6 +850,7 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 	}
 	var sharedDisc []frontend.Hub
 	if needDiscovery {
+		perftrace.CataloguePhase(ctx, "home_discovery")
 		disc, filter, err := s.sharedDiscovery(ctx, pr, s.hubContext(pr, 0), rawDir, pinned, count)
 		if filter != nil {
 			ctx = homefilter.With(ctx, filter)
@@ -863,6 +865,7 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 	if composed {
 		candidateSelection = nil
 	}
+	perftrace.CataloguePhase(ctx, "home_live_tv")
 	var live *model.Hub
 	if !shelves && (candidateSelection == nil || candidateSelection[liveHomeHubID]) &&
 		slices.ContainsFunc(allowedSecs, func(sec Section) bool { return sec.ID == firstSec }) {
@@ -1171,7 +1174,9 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 			needed = append(needed, sec)
 		}
 	}
+	perftrace.CataloguePhase(ctx, "home_section_reads")
 	reads = readHomeSections(needed, readSection)
+	perftrace.CataloguePhase(ctx, "home_prepare")
 	for _, sec := range allowedSecs {
 		if selected != nil || parentOf[sec.ID] == 0 {
 			finish[sec.ID] = prepareSection(sec, includeContinue, candidateSelection)
@@ -1188,7 +1193,9 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 			finish[sec.ID] = prepareSection(sec, includeContinue, candidateSelection)
 		}
 	}
+	perftrace.CataloguePhase(ctx, "home_paint")
 	painted := s.paintHubPages(ctx, pr, pages)
+	perftrace.CataloguePhase(ctx, "home_finish")
 
 	served := map[string]frontend.Hub{}
 	secBuilt := make(map[int][]model.Hub, len(allowedSecs))
@@ -1365,6 +1372,9 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 		buildSec = allowedSecs[0].ID
 	}
 	skipCache := pluginErr != nil || pluginScanTruncated
+	if skipCache {
+		s.log.Debug("home screen not kept", "directory", rawDir, "truncated", pluginScanTruncated, "err", pluginErr)
+	}
 	if multiSection {
 		// The plugin read already logged its failure. Serve the other libraries
 		// and let the next request rebuild the missing rows.

@@ -52,6 +52,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/homefilter"
+	"github.com/braedonsaunders/ether/internal/perftrace"
 	"github.com/braedonsaunders/ether/internal/recommend"
 	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/state"
@@ -784,11 +785,13 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 		u = *user
 	}
 	p := core.HomePreview{GeneratedAt: e.now(), Context: hc, Rows: []core.HomeRow{}}
+	perftrace.CataloguePhase(ctx, "rec_exclusions")
 	excluded, exclusionSig, exclusionErr := e.exclusions(ctx, &u)
 	if exclusionErr != nil {
 		e.log.Warn("personalize: recommendation exclusions unavailable", "user", u.ID, "err", exclusionErr)
 		return p
 	}
+	perftrace.CataloguePhase(ctx, "rec_model")
 	var m, shared *userModel
 	if !wait {
 		m, shared = e.modelForPage(ctx, &u, hc, exclusionSig)
@@ -802,7 +805,9 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 		return p
 	}
 	m, chartVersion := withSharedChart(m, shared)
+	perftrace.CataloguePhase(ctx, "rec_library_pool")
 	m, libraryCandidates, libraryViewer := e.libraryCandidates(ctx, &u, section, hc, m)
+	perftrace.CataloguePhase(ctx, "rec_progress")
 	stats := e.statsFor(ctx)
 	var inprog []core.WatchStatus
 	if !inLibrary && !m.generic && e.state != nil {
@@ -847,6 +852,7 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 	} else {
 		observe = nil
 	}
+	perftrace.CataloguePhase(ctx, "rec_owner_rows")
 	owner, ownerVer := e.ownerRows(ctx, &u, hc, section, pl, wait, m)
 	// Rows the page builds for itself (another window, chosen libraries,
 	// one row per library) join the owner rows: the same gates, dedupe and
@@ -855,7 +861,9 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 	if hc.HomeScoped {
 		scopedLibrary = core.LibraryID(hc.SectionID)
 	}
+	perftrace.CataloguePhase(ctx, "rec_page_rows")
 	owner = append(owner, e.pageRows(ctx, pl, m, owner, &u, section, scopedLibrary)...)
+	perftrace.CataloguePhase(ctx, "rec_home_lead")
 	day := dayOf(hc.Now, e.loc)
 	intent, intentVer := e.intentFor(u.ID, hc.Now)
 	tune := resolveTuning(pl)
@@ -889,6 +897,7 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 	if allow != nil && !inLibrary {
 		policyContinue = e.continueFrom(ctx, inprog)
 	}
+	perftrace.CataloguePhase(ctx, "rec_availability")
 	hidden := map[core.RatingKey]bool{}
 	// A custom library's section rows come only from that library's titles:
 	// membership is applied to the full candidate pools here, before
@@ -972,6 +981,7 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 		key.limits += fmt.Sprint(keys)
 	}
 
+	perftrace.CataloguePhase(ctx, "rec_assemble")
 	metadataRows := func(kind string) bool { return e.metadataRowAvailable(kind, section) }
 	for _, kind := range []string{KindTrending, KindPopular, KindAiringToday, KindUpcoming} {
 		if !metadataRows(kind) {

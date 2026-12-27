@@ -82,12 +82,14 @@ func (e *pluginNZBFailure) Unwrap() []error {
 }
 
 // failPluginNZB reports why a release file could not be handed to a plugin.
-// The full error stays in Ether's own log.
+// One title can try many copies, so a single copy stays at debug. A title that
+// cannot be opened at all gets one warning, which names these reasons.
 func (m *Manager) failPluginNZB(ctx context.Context, reason string, err error) error {
-	m.log.WarnContext(ctx, "plugin release file unavailable", "reason", reason)
+	detail := ""
 	if err != nil {
-		m.log.DebugContext(ctx, "plugin release file error", "err", logredact.String(err.Error()))
+		detail = logredact.String(err.Error())
 	}
+	m.log.DebugContext(ctx, "plugin release file unavailable", "reason", reason, "err", detail)
 	return &pluginNZBFailure{reason}
 }
 

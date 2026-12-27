@@ -1,9 +1,11 @@
 package newznab
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -373,6 +375,18 @@ func TestPluginNZBFailureNamesTheReason(t *testing.T) {
 		err := NewManager(nil, nil, Options{}).failPluginNZB(t.Context(), pluginNZBReason(tc.err), tc.err)
 		if err.Error() != "indexer NZB unavailable: "+tc.want || !errors.Is(err, core.ErrSourceUnavailable) || !errors.Is(err, errPluginNZB) {
 			t.Errorf("%v became %q", tc.err, err)
+		}
+	}
+}
+
+// One title can try many copies. Only the title itself is worth a warning.
+func TestOneFailedCopyStaysOutOfTheOrdinaryLog(t *testing.T) {
+	for level, want := range map[slog.Level]bool{slog.LevelInfo: false, slog.LevelDebug: true} {
+		var out bytes.Buffer
+		log := slog.New(slog.NewTextHandler(&out, &slog.HandlerOptions{Level: level}))
+		_ = NewManager(nil, nil, Options{Logger: log}).failPluginNZB(t.Context(), "the saved copy is missing", vault.ErrPayloadMissing)
+		if got := strings.Contains(out.String(), "the saved copy is missing"); got != want {
+			t.Errorf("log at %s names the copy: %t, want %t", level, got, want)
 		}
 	}
 }

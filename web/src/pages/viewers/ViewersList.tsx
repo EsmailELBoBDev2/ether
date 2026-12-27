@@ -9,7 +9,7 @@ import {
   cn,
   toast,
 } from "@braedonsaunders/appkit-ui";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   ArrowDown,
   ArrowUp,
@@ -54,6 +54,9 @@ import { WatchlistAlerts } from "./sections/WatchlistDefaults";
 import "../../components/paged-table-toolbar.css";
 import "./people.css";
 
+/** The viewers checked on the People list, for the actions in the page header. */
+type Selection = { viewers: Viewer[]; clear: () => void; reload: () => void };
+
 type PeopleFilter = "all" | "active" | "paused" | "plex";
 
 const TABS = localized(
@@ -92,6 +95,7 @@ export default function ViewersList({ tab = "people" }: { tab?: ViewersTab }) {
   const [syncing, setSyncing] = useState(false);
   const [importing, setImporting] = useState(false);
   const [version, setVersion] = useState(0);
+  const [selection, setSelection] = useState<Selection | null>(null);
   const syncPlex = async () => {
     setSyncing(true);
     try {
@@ -145,7 +149,13 @@ export default function ViewersList({ tab = "people" }: { tab?: ViewersTab }) {
       active={tab === "access" && !hasAccess ? "people" : tab}
       tabHref={tabHref}
       actions={
-        tab === "people" ? (
+        tab === "people" && selection ? (
+          <BulkViewerBar
+            selected={selection.viewers}
+            onClear={selection.clear}
+            onChange={selection.reload}
+          />
+        ) : tab === "people" ? (
           <ResponsiveActions
             primary={
               <Button size="sm" onClick={() => setAdding(true)}>
@@ -164,7 +174,7 @@ export default function ViewersList({ tab = "people" }: { tab?: ViewersTab }) {
     >
       {tab === "people" && (
         <>
-          <People key={version} />
+          <People key={version} onSelection={setSelection} />
           <AddViewerDrawer
             open={adding}
             onClose={() => setAdding(false)}
@@ -206,7 +216,7 @@ function limitsSummary(u: EtherUser | undefined): string {
 
 const DEFAULT_PEOPLE_SORT: PagedTableSort = { key: "name", dir: "asc" };
 
-function People() {
+function People({ onSelection }: { onSelection: (selection: Selection | null) => void }) {
   const isPhone = useMediaQuery("(max-width: 767px)");
   const navigate = useNavigate();
   const plexConnected = useAppOptional()?.boot.plexEnabled !== false;
@@ -265,6 +275,16 @@ function People() {
     void state.reload();
     void users.reload();
   };
+  useEffect(() => {
+    onSelection(
+      canSelect && selected.length > 0
+        ? { viewers: selected, clear: () => setSelectedIds(new Set()), reload }
+        : null,
+    );
+    // The selection only changes with the checked viewers and the loaded list.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [canSelect, selectedIds, state.data]);
+  useEffect(() => () => onSelection(null), [onSelection]);
   const phoneFilterActive =
     status !== "active" ||
     sort?.key !== DEFAULT_PEOPLE_SORT.key ||
@@ -430,13 +450,6 @@ function People() {
         </div>
       ) : (
         <div className={isPhone ? undefined : "paged-table-results"}>
-          {canSelect && selected.length > 0 && (
-            <BulkViewerBar
-              selected={selected}
-              onClear={() => setSelectedIds(new Set())}
-              onChange={reload}
-            />
-          )}
           <PagedTable<Viewer>
             rows={filtered}
             rowKey={(v) => String(v.id)}

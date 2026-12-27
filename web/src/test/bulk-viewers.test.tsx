@@ -18,6 +18,20 @@ describe("Bulk viewer actions", () => {
     expect(screen.queryByRole("region", { name: "Selected viewers" })).toBeNull();
   });
 
+  it("puts the actions into the page header and leaves the list where it is", async () => {
+    renderApp("/viewers");
+    const table = await screen.findByRole("table", {}, WAIT);
+    const before = table.parentElement?.previousElementSibling ?? null;
+    expect(screen.getByRole("button", { name: "Add viewer" })).toBeInTheDocument();
+    const bar = await selectSamAndKids();
+    expect(bar.closest(".domain-page-scroll")).toBeNull();
+    expect(table.parentElement?.previousElementSibling ?? null).toBe(before);
+    expect(screen.queryByRole("button", { name: "Add viewer" })).toBeNull();
+    fireEvent.click(within(bar).getByRole("button", { name: "Clear selection" }));
+    expect(await screen.findByRole("button", { name: "Add viewer" }, WAIT)).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Selected viewers" })).toBeNull();
+  });
+
   it("copies one viewer's settings onto every selected viewer", async () => {
     const { fake } = renderApp("/viewers");
     const bar = await selectSamAndKids();

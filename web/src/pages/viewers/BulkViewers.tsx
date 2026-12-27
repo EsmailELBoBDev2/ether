@@ -3,6 +3,7 @@ import { Copy, LogOut, PauseCircle, PlayCircle, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Drawer } from "../../components/Drawer";
 import { viewerName } from "../../components/pickers";
+import { ResponsiveActions } from "../../components/ResponsiveActions";
 import { t, tn } from "../../i18n";
 import { api, apiFetch, errorMessage } from "../../lib/api";
 import type { Viewer } from "../../lib/contract";
@@ -43,7 +44,7 @@ function reportResult(done: string, failures: Failure[], total: number) {
 }
 
 /**
- * Actions for the viewers checked on the People list: copy one viewer's
+ * The page header's actions while viewers are checked on the People list: copy one viewer's
  * settings onto all of them, pause or resume their access, or sign them out
  * everywhere. Each runs for one viewer at a time and lists any that failed.
  */
@@ -117,40 +118,55 @@ export function BulkViewerBar({
     reportResult(t("Signed out everywhere"), failures, selected.length);
   }
 
+  const actions = [
+    {
+      key: "copy",
+      label: t("Copy settings from…"),
+      icon: Copy,
+      disabled: busy,
+      onSelect: () => setCopying(true),
+    },
+    {
+      key: "pause",
+      label: t("Pause access"),
+      icon: PauseCircle,
+      disabled: busy || pausable.length === 0,
+      onSelect: () => void setPaused(true),
+    },
+    {
+      key: "resume",
+      label: t("Resume access"),
+      icon: PlayCircle,
+      disabled: busy || resumable.length === 0,
+      onSelect: () => void setPaused(false),
+    },
+    {
+      key: "signout",
+      label: t("Sign out everywhere"),
+      icon: LogOut,
+      disabled: busy,
+      onSelect: () => void signOut(),
+    },
+  ];
   return (
-    <div
-      role="region"
-      aria-label={t("Selected viewers")}
-      className="col-span-full flex flex-wrap items-center gap-2 rounded-xl border border-border bg-bg-subtle px-3 py-2"
-    >
-      <span className="mr-auto text-sm font-medium text-fg">
+    <div role="region" aria-label={t("Selected viewers")} className="flex items-center gap-2">
+      <span className="whitespace-nowrap text-sm font-medium text-fg">
         {tn(selected.length, "{count} viewer selected", "{count} viewers selected")}
       </span>
-      <Button size="sm" variant="outline" disabled={busy} onClick={() => setCopying(true)}>
-        <Copy size={14} /> {t("Copy settings from…")}
-      </Button>
-      <Button
-        size="sm"
-        variant="outline"
-        disabled={busy || pausable.length === 0}
-        onClick={() => void setPaused(true)}
-      >
-        <PauseCircle size={14} /> {t("Pause access")}
-      </Button>
-      <Button
-        size="sm"
-        variant="outline"
-        disabled={busy || resumable.length === 0}
-        onClick={() => void setPaused(false)}
-      >
-        <PlayCircle size={14} /> {t("Resume access")}
-      </Button>
-      <Button size="sm" variant="outline" disabled={busy} onClick={() => void signOut()}>
-        <LogOut size={14} /> {t("Sign out everywhere")}
-      </Button>
-      <Button size="sm" variant="ghost" disabled={busy} onClick={onClear}>
-        <X size={14} /> {t("Clear selection")}
-      </Button>
+      <ResponsiveActions
+        breakpoint="lg"
+        primary={
+          <Button size="sm" variant="ghost" disabled={busy} onClick={onClear}>
+            <X size={14} /> {t("Clear selection")}
+          </Button>
+        }
+        secondary={actions.map(({ key, label, icon: Icon, disabled, onSelect }) => (
+          <Button key={key} size="sm" variant="outline" disabled={disabled} onClick={onSelect}>
+            <Icon size={14} /> {label}
+          </Button>
+        ))}
+        menuItems={actions}
+      />
       <BulkCopySettingsDrawer
         open={copying}
         targets={selected}

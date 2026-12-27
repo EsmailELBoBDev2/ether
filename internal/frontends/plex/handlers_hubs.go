@@ -518,6 +518,7 @@ func (s *Server) paintHubPages(ctx context.Context, pr *Request, pages []hubRend
 	for _, page := range pages {
 		all = append(all, page.titles...)
 	}
+	defer s.watchSlowPaint(len(pages), len(all))()
 	batch := hubTitlePage{slots: &slotMediaPage{}}
 	if len(all) > 0 {
 		ctx = s.withSeriesRows(ctx, pr.User, all)

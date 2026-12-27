@@ -348,6 +348,9 @@ type Engine struct {
 
 	shared sharedBrowses // catalogue browses shared by unrestricted viewers
 
+	tasteTagsMu sync.Mutex
+	tasteTags   map[int64]tasteTags
+
 	presentationMu sync.Mutex
 	presentations  map[memoKey]presentation
 

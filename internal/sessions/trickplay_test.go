@@ -475,7 +475,7 @@ func TestHoveredSheetWaitsForItsPictures(t *testing.T) {
 			t.Errorf("waiting requests left behind: %d", len(b.sheetHovers))
 		}
 		for _, src := range provider.ensured {
-			if src.Viewer == nil {
+			if src.Sheet == nil || src.Viewer != nil {
 				t.Error("a hovered sheet was queued behind older ones")
 			}
 		}

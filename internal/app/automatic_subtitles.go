@@ -31,6 +31,12 @@ func (a *App) automaticSubtitleWork(ctx context.Context, b *sessions.Broker, sta
 	if !lookup && !translate {
 		return
 	}
+	// The lookup and the translation both read the title from the catalogue,
+	// which does not hold plugin titles.
+	if start.Item.IsPluginKey() {
+		a.log.Info("automatic subtitle skipped", "viewer", start.Access.Viewer.ID, "key", start.Item, "protocol", start.Access.Protocol, "reason", "plugin_title")
+		return
+	}
 	leaseSource := a.playback.LeaseSubtitleSource
 	if atStart {
 		leaseSource = a.playback.LeaseStartingSubtitleSource

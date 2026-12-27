@@ -47,7 +47,26 @@ func RunPoolLimit(ctx context.Context, db *sql.DB) {
 			db.SetMaxIdleConns(limit.size)
 			if limit.size > before {
 				storeLog().Info("store: every database connection is in use; allowing more", "connections", limit.size)
+				serveWaiting(ctx, db, limit.size-before)
 			}
+		}
+	}
+}
+
+// serveWaiting opens up to n connections and hands each to a request that is
+// already waiting. Raising the limit alone only helps requests that come
+// later: database/sql gives a waiting one a connection when one is returned.
+func serveWaiting(ctx context.Context, db *sql.DB, n int) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	for range n {
+		conn, err := db.Conn(ctx)
+		if err != nil {
+			return
+		}
+		_ = conn.Close()
+		if db.Stats().Idle > 0 {
+			return
 		}
 	}
 }

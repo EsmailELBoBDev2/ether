@@ -54,9 +54,39 @@ func TestPoolLimitRisesWhenEveryConnectionIsHeld(t *testing.T) {
 		}
 		defer c.Close()
 	}
-	var n int
-	if err := db.QueryRowContext(ctx, `SELECT 1`).Scan(&n); err != nil {
-		t.Fatalf("a read could not pass held connections: %v", err)
+	// More readers than one step allows, all waiting before the limit rises.
+	var wg sync.WaitGroup
+	for range 2 * sqliteIdleConns {
+		wg.Go(func() {
+			var n int
+			if err := db.QueryRowContext(ctx, `SELECT 1`).Scan(&n); err != nil {
+				t.Errorf("a read could not pass held connections: %v", err)
+			}
+		})
+	}
+	wg.Wait()
+}
+
+func TestPoolLimitServesWaitersThatKeepTheirConnection(t *testing.T) {
+	db := limitedPool(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	var wg sync.WaitGroup
+	held := make(chan *sql.Conn, 3*sqliteIdleConns)
+	for range cap(held) {
+		wg.Go(func() {
+			c, err := db.Conn(ctx)
+			if err != nil {
+				t.Errorf("a waiter was never served: %v", err)
+				return
+			}
+			held <- c
+		})
+	}
+	wg.Wait()
+	close(held)
+	for c := range held {
+		_ = c.Close()
 	}
 }
 

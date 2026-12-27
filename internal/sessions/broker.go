@@ -313,6 +313,7 @@ type Broker struct {
 
 	previews             map[string]previewSession
 	previewWaits         map[string]int // held frame requests by playback, guarded by mu
+	sheetHovers          map[string][]*sheetHover // waiting sheet requests by player, oldest first, guarded by mu
 	shortMediaMu         sync.Mutex
 	shortMedia           map[string]shortMediaDelivery
 	endedPreviews        map[string]endedPreview

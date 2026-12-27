@@ -2,6 +2,7 @@ package newznab
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -123,5 +124,77 @@ func TestPluginNZBUsesNextIndexerAfterGrabBudgetRefusal(t *testing.T) {
 	id, _ := m.PluginReleaseIndexer(ctx, core.Release{Protocol: core.ProtocolUsenet, NZBRef: ref})
 	if id != second.ID {
 		t.Fatalf("grab came from %q, want %q", id, second.ID)
+	}
+}
+
+type pluginCallKey struct{}
+
+// queuedWriteVault holds the writes that playback left in the queue.
+type queuedWriteVault struct {
+	vault.Store
+	release chan struct{}
+}
+
+func (v *queuedWriteVault) Hold(ids ...string) func() { return vault.Hold(v.Store, ids...) }
+
+func (v *queuedWriteVault) Put(ctx context.Context, req vault.PutRequest) (vault.Key, error) {
+	if ctx.Value(pluginCallKey{}) == nil {
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-v.release:
+		}
+	}
+	return v.Store.Put(ctx, req)
+}
+
+// A downloaded release file must not be called unavailable because playback
+// has not saved it yet.
+func TestPluginPlaybackSavesReleaseFileStillQueued(t *testing.T) {
+	db := store.OpenTest(t)
+	if store.DialectOf(db) != store.SQLite {
+		t.Skip("PostgreSQL saves the release file before the download returns")
+	}
+	lib, err := vault.Open(t.Context(), vault.Options{DB: db, Dir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealer, err := config.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := testConfig(newFakeIndexer(t, "").server.URL)
+	cfg.ID = "atlas"
+	held := &queuedWriteVault{Store: lib, release: make(chan struct{})}
+	m := NewManager(db, []config.Indexer{cfg}, Options{Vault: held, PluginReferences: sealer})
+	t.Cleanup(m.Close)
+	t.Cleanup(func() { close(held.release) })
+	results, err := m.Search(t.Context(), core.SearchRequest{Type: core.TypeMovie, Title: "The Signal", Year: 1999})
+	if err != nil || len(results) == 0 {
+		t.Fatalf("search: %v, %v", results, err)
+	}
+	refs, _ := m.PluginReleaseReferences(t.Context(), results[:1])
+	ctx := context.WithValue(core.WithIndexerPurpose(t.Context(), core.IndexerPurposePlayback), pluginCallKey{}, true)
+	data, ref, err := m.RequestPluginNZB(ctx, refs[0], core.Release{})
+	if err != nil || ref == "" || string(data) != fakeNZB {
+		t.Fatalf("queued release file: ref=%q bytes=%d err=%v", ref, len(data), err)
+	}
+}
+
+func TestPluginNZBFailureNamesTheReason(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{&APIError{Code: 503, HTTPStatus: 503, Description: "https://indexer.example/get?apikey=hidden"}, "the indexer answered with HTTP 503"},
+		{&APIError{Code: 100, Description: "hidden"}, "the indexer refused the API key"},
+		{&APIError{Code: 300, Description: "hidden"}, "the indexer answered with error 300"},
+		{fmt.Errorf("get: %w", vault.ErrPayloadMissing), "the saved copy is missing"},
+		{errors.New("https://indexer.example/get?apikey=hidden"), "the download from the indexer failed"},
+	} {
+		err := NewManager(nil, nil, Options{}).failPluginNZB(t.Context(), pluginNZBReason(tc.err), tc.err)
+		if err.Error() != "indexer NZB unavailable: "+tc.want || !errors.Is(err, core.ErrSourceUnavailable) || !errors.Is(err, errPluginNZB) {
+			t.Errorf("%v became %q", tc.err, err)
+		}
 	}
 }

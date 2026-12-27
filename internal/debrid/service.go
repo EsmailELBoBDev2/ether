@@ -2854,7 +2854,7 @@ func (s *Service) Refresh(ctx context.Context, p Payload, force bool) (Payload, 
 				if p.hasAddonLink() {
 					return s.refreshAddonStream(ctx, p, true)
 				}
-				return Payload{}, core.ErrSourceUnavailable
+				return Payload{}, core.SourceUnavailable("the add-on's link stopped working")
 			}
 			p.URL = p.Link
 			p.directUnresolved = true
@@ -2987,7 +2987,7 @@ func (s *Service) alternateProvider(ctx context.Context, p Payload) (Payload, er
 			return p, ctx.Err()
 		}
 	}
-	return p, core.ErrSourceUnavailable
+	return p, core.SourceUnavailable("no debrid account could serve the file again")
 }
 
 func (e *entry) link(ctx context.Context, h Handle) (DirectLink, error) {

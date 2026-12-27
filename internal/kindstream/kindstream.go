@@ -282,7 +282,7 @@ func openSource(ctx context.Context, src core.PlayableSource, deps Deps) (ByteSo
 	switch pattern {
 	case PatternFile:
 		if deps.OpenFile == nil {
-			return nil, core.ErrSourceUnavailable
+			return nil, core.SourceUnavailable("local files are not set up for this plugin")
 		}
 		bs, err := deps.OpenFile(ctx, src)
 		if err != nil || !digests.hasHash() {
@@ -632,7 +632,7 @@ func routeTieredSources(sources []core.PlayableSource, router SourceRouter, relF
 // file) still advance to later releases.
 func OpenSources(ctx context.Context, sources []core.PlayableSource, deps Deps) (ByteSource, core.PlayableSource, error) {
 	if len(sources) == 0 {
-		return nil, core.PlayableSource{}, core.ErrSourceUnavailable
+		return nil, core.PlayableSource{}, core.SourceUnavailable("no copy was found")
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, core.PlayableSource{}, err

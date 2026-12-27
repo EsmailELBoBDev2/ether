@@ -413,7 +413,7 @@ func (r *KindResolver) OpenKind(ctx context.Context, viewer *core.Viewer, key co
 // items reach the resolver and indexer search just like playback/reading does.
 func (r *KindResolver) ResolveForMatch(ctx context.Context, lib core.Library, rec pluginitems.KindRecord, item core.KindItem, accept []string) ([]core.PlayableSource, error) {
 	if r == nil || r.mgr == nil {
-		return nil, core.ErrSourceUnavailable
+		return nil, core.SourceUnavailable("plugins are not running")
 	}
 	if item.Unavailable != nil {
 		return nil, core.ErrNotAvailable
@@ -2574,7 +2574,7 @@ func (r *KindResolver) ResolveSources(ctx context.Context, pluginID string, q co
 
 	case "release_files":
 		if len(q.ArchiveFile) > 1024 {
-			return nil, core.ErrSourceUnavailable
+			return nil, core.SourceUnavailable("the archive file name is too long")
 		}
 		cand := core.SourceCandidate{
 			InfoHash:   strings.ToLower(strings.TrimSpace(q.InfoHash)),
@@ -3088,7 +3088,7 @@ func (r *KindResolver) kindstreamDeps(ctx context.Context, rec pluginitems.KindR
 			}
 			if !info.Mode().IsRegular() {
 				f.Close()
-				return nil, core.ErrSourceUnavailable
+				return nil, core.SourceUnavailable("the plugin's file is not a regular file")
 			}
 			return &kindLocalFile{File: f, size: info.Size(), mime: src.MIME, resolvedPath: resolved}, nil
 		},
@@ -4039,7 +4039,7 @@ func (r *KindResolver) callPluginResolve(ctx context.Context, rec pluginitems.Ki
 	}
 	pr, err := r.mgr.Get(ctx, rec.PluginID)
 	if err != nil || !pr.Enabled || !pr.Manifest.HasCapability(plugins.CapKindResolver) {
-		return kindResolveResult{}, core.ErrSourceUnavailable
+		return kindResolveResult{}, core.SourceUnavailable("the plugin is off or no longer installed")
 	}
 	var clientMap map[string]any
 	hostRefused, _ := ctx.Value(hostRefusedKey{}).([]string)
@@ -4131,7 +4131,7 @@ func (r *KindResolver) callPluginResolve(ctx context.Context, rec pluginitems.Ki
 	fallback := resp.PendingFallback()
 	if resp.Status == http.StatusAccepted && fallback == nil {
 		if searchState.indexerLookupLimitHit() {
-			return kindResolveResult{}, core.ErrSourceUnavailable
+			return kindResolveResult{}, core.SourceUnavailable("the plugin reached its indexer search limit")
 		}
 		if searchState.shouldReportBudgetSkip() && !searchState.hasPending() {
 			r.clearResolveProgress(fk)
@@ -4155,7 +4155,7 @@ func (r *KindResolver) callPluginResolve(ctx context.Context, rec pluginitems.Ki
 	}
 	if resolved.Pending && fallback == nil {
 		if searchState.indexerLookupLimitHit() {
-			return kindResolveResult{}, core.ErrSourceUnavailable
+			return kindResolveResult{}, core.SourceUnavailable("the plugin reached its indexer search limit")
 		}
 		return kindResolveResult{}, core.PreparingFromPending(resolved.RetryInMS)
 	}
@@ -4465,7 +4465,7 @@ func kindDefaultMIME(decl plugins.MediaKindMeta) string {
 func releaseFromSource(src core.PlayableSource, defaultTitle, fallbackMIME string) (core.Release, error) {
 	src = kindstream.NormalizeNZBSource(src)
 	if src.Release == nil {
-		return core.Release{}, core.ErrSourceUnavailable
+		return core.Release{}, core.SourceUnavailable("the plugin sent no release")
 	}
 	rel, err := releaseFromHint(*src.Release, defaultTitle)
 	if err != nil {
@@ -4613,7 +4613,7 @@ func (r *KindResolver) openRelease(ctx context.Context, hint core.ReleaseHint) (
 
 func (r *KindResolver) openReleaseWithCategory(ctx context.Context, hint core.ReleaseHint, fallbackCategory int) (core.MediaSource, error) {
 	if r.engine == nil {
-		return nil, core.ErrSourceUnavailable
+		return nil, core.SourceUnavailable("no Usenet engine is set up")
 	}
 	if hint.CachedOnly && isReleaseQueueMode(ctx) {
 		ctx = withoutReleaseQueueMode(ctx)
@@ -4641,7 +4641,7 @@ func (r *KindResolver) openReleaseForSourceWithCategory(ctx context.Context, src
 
 func (r *KindResolver) openReleaseForSourcePart(ctx context.Context, src core.PlayableSource, fallbackMIME string, fallbackCategory int, partIdx *int, secretFn func(context.Context, string) (string, error)) (core.MediaSource, error) {
 	if r.engine == nil {
-		return nil, core.ErrSourceUnavailable
+		return nil, core.SourceUnavailable("no Usenet engine is set up")
 	}
 	if src.Release != nil && src.Release.CachedOnly && isReleaseQueueMode(ctx) {
 		ctx = withoutReleaseQueueMode(ctx)
@@ -4857,7 +4857,7 @@ func (r *KindResolver) openPreparedRelease(ctx context.Context, rel core.Release
 	rel = r.stripReleaseAuth(rel)
 	if rel.Protocol == core.ProtocolTorrent || rel.InfoHash != "" || rel.MagnetURL != "" {
 		if r.debrid == nil {
-			return nil, core.ErrSourceUnavailable
+			return nil, core.SourceUnavailable("no debrid service is set up")
 		}
 		rel.Protocol = core.ProtocolTorrent
 		queueMode := isReleaseQueueMode(ctx)
@@ -4927,7 +4927,7 @@ func (r *KindResolver) openPreparedRelease(ctx context.Context, rel core.Release
 	}
 	if rel.NZBURL != "" || rel.NZBRef != "" {
 		if r.indexer == nil && r.pluginNZBs == nil {
-			return nil, core.ErrSourceUnavailable
+			return nil, core.SourceUnavailable("no indexer is set up")
 		}
 		rel.Protocol = core.ProtocolUsenet
 		releaseKey := candidateNZBKey(core.SourceCandidate{NZBURL: rel.NZBURL, NZBRef: rel.NZBRef})
@@ -5036,7 +5036,7 @@ func (r *KindResolver) openPreparedRelease(ctx context.Context, rel core.Release
 		}
 		return r.wrapUsenetPlaybackSource(ms, releaseKey, nzbHash, contentID), nil
 	}
-	return nil, core.ErrSourceUnavailable
+	return nil, core.SourceUnavailable("the release has no download link")
 }
 
 // ensureNonVideoNZB attaches ether-nonvideo metadata (and narrows explicit file

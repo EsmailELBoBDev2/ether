@@ -70,7 +70,10 @@ var errPluginNZB = fmt.Errorf("indexer NZB unavailable: %w", core.ErrSourceUnava
 type pluginNZBFailure struct{ reason string }
 
 func (e *pluginNZBFailure) Error() string { return "indexer NZB unavailable: " + e.reason }
-func (e *pluginNZBFailure) Unwrap() error { return errPluginNZB }
+
+func (e *pluginNZBFailure) Unwrap() []error {
+	return []error{errPluginNZB, core.SourceUnavailable(e.reason)}
+}
 
 // failPluginNZB reports why a release file could not be handed to a plugin.
 // The full error stays in Ether's own log.

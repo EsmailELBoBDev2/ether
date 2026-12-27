@@ -172,8 +172,9 @@ func (s *Service) pruneImportedNumbers(ctx context.Context, now time.Time) error
 // viewerSourceOwners maps each viewer's own source to its viewer. The owner's
 // sources are not in it, so they read as 0.
 func viewerSourceOwners(ctx context.Context, q store.Querier) (map[string]int64, error) {
-	// Only viewer sources write the key, and they hold no uploads.
-	rows, err := q.QueryContext(ctx, `SELECT id,data FROM livetv_sources WHERE data LIKE '%"viewer"%'`)
+	// Only viewer sources write the key, and they hold no uploads. SQLite keeps
+	// data as a blob, which LIKE never matches without the cast.
+	rows, err := q.QueryContext(ctx, `SELECT id,data FROM livetv_sources WHERE CAST(data AS TEXT) LIKE '%"viewer"%'`)
 	if err != nil {
 		return nil, err
 	}

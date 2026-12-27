@@ -179,11 +179,16 @@ func TestAViewersSourceLeavesWithThem(t *testing.T) {
 	for _, q := range []string{
 		`SELECT COUNT(*) FROM livetv_sources WHERE id=?`,
 		`SELECT COUNT(*) FROM livetv_numbers WHERE source_id=?`,
-		`SELECT COUNT(*) FROM livetv_channels WHERE data LIKE '%'||?||'%'`,
-		`SELECT COUNT(*) FROM livetv_refresh_leases WHERE id=?`,
+		`SELECT COUNT(*) FROM livetv_channels WHERE CAST(data AS TEXT) LIKE '%'||?||'%'`,
 	} {
 		if n := countRows(t, s, q, gone.ID); n != 0 {
 			t.Errorf("%s: %d rows left", q, n)
+		}
+	}
+	// The cleanup of the guide holds the lease for a moment.
+	for deadline := time.Now().Add(10 * time.Second); countRows(t, s, `SELECT COUNT(*) FROM livetv_refresh_leases WHERE id=?`, gone.ID) != 0; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the removed source's lease stays")
 		}
 	}
 	if got := ownChannels(t, s, 7); len(got) != 0 {

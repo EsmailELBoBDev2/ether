@@ -41,7 +41,7 @@ export function ResponsiveActions({
             size="icon"
             label={menuLabel}
             items={menuItems}
-            className="size-10"
+            className="size-10 md:size-8"
           />
         ) : null
       ) : (

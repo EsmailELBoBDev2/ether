@@ -1196,6 +1196,7 @@ func (a *App) Run(ctx context.Context) error {
 
 	background.start(func() { a.housekeeping(ctx) })
 	background.start(func() { a.checkpointWAL(ctx) })
+	background.start(func() { store.RunPoolLimit(ctx, a.db) })
 	if a.catalog != nil {
 		background.start(func() { a.catalog.RunPlannerStats(ctx) })
 	}

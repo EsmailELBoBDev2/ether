@@ -21,7 +21,7 @@ import (
 const (
 	// sqliteIdleConns is the warm pool the per-connection cache budget is
 	// divided across (openSQLite's SetMaxIdleConns).
-	sqliteIdleConns = 8
+	sqliteIdleConns = 16
 	// sqliteCacheBudgetFloor and Cap bound the server-wide page-cache
 	// budget. The floor keeps a tiny or unsized host usable; the cap
 	// leaves the rest of RAM to the heap and the OS page cache behind

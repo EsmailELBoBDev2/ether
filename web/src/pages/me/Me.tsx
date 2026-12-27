@@ -1039,10 +1039,7 @@ function FirstPassword({
 /** Ether is still starting; the page asks again by itself. */
 function StartingNotice() {
   return (
-    <p
-      role="status"
-      className="flex items-center justify-center gap-2 text-center text-sm text-fg-muted"
-    >
+    <p role="status" className="flex flex-col items-center gap-2 text-center text-sm text-fg-muted">
       <Loader2 size={16} aria-hidden="true" className="shrink-0 animate-spin" />
       {t("Ether is starting. This page continues by itself in a moment.")}
     </p>

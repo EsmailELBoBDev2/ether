@@ -182,8 +182,7 @@ func NewThumbnails(o ThumbOptions) *Thumbnails {
 		runner: o.Runner, ffmpeg: o.FFmpeg, log: o.Logger.With("component", "trickplay"),
 		interval: o.Interval, width: o.Width, quality: o.Quality,
 		frameTimeout: o.FrameTimeout, batchFrames: o.BatchFrames, batchPause: o.BatchPause,
-		seekSheetTimeout: o.SeekSheetTimeout,
-		maxBytes: o.MaxBytes, maxReleases: o.MaxReleases, retryBackoff: o.RetryBackoff,
+		maxBytes: o.MaxBytes, maxReleases: o.MaxReleases, retryBackoff: o.RetryBackoff, seekSheetTimeout: o.SeekSheetTimeout,
 		ctx: ctx, cancel: cancel, sem: make(chan struct{}, o.MaxConcurrent),
 		entries: map[string]*thumbEntry{}, running: map[string]*thumbJob{},
 	}

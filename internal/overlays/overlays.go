@@ -28,6 +28,7 @@ import (
 	"image/jpeg"
 	_ "image/png"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -394,6 +395,20 @@ func (s *Service) SaveArtwork(ctx context.Context, key core.RatingKey, v Artwork
 	_, e = s.db.ExecContext(ctx, `INSERT INTO overlays_artwork(item_key,value) VALUES(?,?) ON CONFLICT(item_key) DO UPDATE SET value=excluded.value`, key, string(raw))
 	return e
 }
+
+// tasteDecides reports whether a viewer's taste can change what choose picks:
+// it only breaks a tie between two saved images, by their tags.
+func tasteDecides(variants []Variant, pinned string) bool {
+	return pinned == "" && len(variants) > 1 && slices.ContainsFunc(variants, func(v Variant) bool { return len(v.Tags) > 0 })
+}
+
+func (s *Service) tasteFor(ctx context.Context, u *core.User, cfg Settings, decides bool) []string {
+	if !decides || !cfg.Personalize || s.o.Taste == nil {
+		return nil
+	}
+	return s.o.Taste(ctx, u)
+}
+
 func choose(variants []Variant, pinned, fallback string, pref selection.Preference, taste []string) string {
 	path, _ := selection.Pick(pref, variants, pinned, fallback, func(v Variant) (string, string, int) {
 		score := 0
@@ -427,10 +442,7 @@ func (s *Service) PathsWithBackdropPin(ctx context.Context, u *core.User, t *cor
 	if e != nil {
 		return poster, backdrop, false
 	}
-	var taste []string
-	if cfg.Personalize && s.o.Taste != nil {
-		taste = s.o.Taste(ctx, u)
-	}
+	taste := s.tasteFor(ctx, u, cfg, tasteDecides(v.Posters, v.PinnedPoster) || tasteDecides(v.Backdrops, v.PinnedBackdrop))
 	var pref selection.Preference
 	if cfg.Localize {
 		pref = selection.New(lang, t.Language)

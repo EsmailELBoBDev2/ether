@@ -157,29 +157,7 @@ func (a *App) buildDiscovery() {
 	a.discoveryPersonal.HomeLayout = a.personalize
 	a.discoveryPersonal.NotInterested = a.notInterestedSignals
 	a.discoveryPersonal.AllowedFacts = a.safety.TitleFacts
-	a.overlays = overlays.New(a.db, overlays.Options{CacheDir: filepath.Join(a.opts.DataDir, "cache", "overlays"), Images: a.images, Allowed: a.safety.Allowed, Ratings: a.ratings, FactsFor: a.overlayFacts, PreparePage: a.prepareOverlayPage, Variants: a.artworkVariants, PluginBadges: a.overlayPluginBadgeSets, Taste: func(ctx context.Context, u *core.User) []string {
-		p, err := a.personalize.Taste(ctx, u)
-		if err != nil {
-			return nil
-		}
-		var tags []string
-		for _, g := range p.Genres {
-			if g.Weight > 0 {
-				tags = append(tags, strings.ToLower(g.Name))
-			}
-		}
-		for _, person := range p.People {
-			if person.Weight > 0 {
-				tags = append(tags, strings.ToLower(person.Name))
-			}
-		}
-		for _, kw := range p.Keywords {
-			if kw.Weight > 0 {
-				tags = append(tags, strings.ToLower(kw.Name))
-			}
-		}
-		return tags
-	}})
+	a.overlays = overlays.New(a.db, overlays.Options{CacheDir: filepath.Join(a.opts.DataDir, "cache", "overlays"), Images: a.images, Allowed: a.safety.Allowed, Ratings: a.ratings, FactsFor: a.overlayFacts, PreparePage: a.prepareOverlayPage, Variants: a.artworkVariants, PluginBadges: a.overlayPluginBadgeSets, Taste: a.personalize.TasteTags})
 	a.discoveryFeatures = &discovery.Features{Watchlist: a.watchlist, Ratings: a.ratings, Overlays: a.overlays, Personal: a.discoveryPersonal, LLM: a.llm, Localize: a.localizedMetadata}
 	a.lang = langfeat.New(langfeat.Options{
 		Dir:           filepath.Join(a.opts.DataDir, "cache", "langfeat"),

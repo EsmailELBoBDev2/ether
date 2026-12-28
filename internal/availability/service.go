@@ -562,6 +562,22 @@ func (s *Service) needsPlayableGate(t core.Title, now time.Time, cfg config.Avai
 	}
 }
 
+// uncheckedRest is how long a copy that needs no check rests. Each look writes its row,
+// and a server can hold tens of thousands. Only another date of the title can bring the
+// need back: a change of the settings looks at every copy at once.
+func uncheckedRest(t core.Title, now time.Time) time.Duration {
+	if !t.IsReleased(now) {
+		if out := t.Released.Sub(now); out > 0 {
+			return min(max(out, time.Minute), positiveCheckAge)
+		}
+		return positiveCheckAge
+	}
+	if now.Sub(t.Released) > 180*24*time.Hour {
+		return 24 * time.Hour
+	}
+	return positiveCheckAge
+}
+
 func (s *Service) verifyTitle(ctx context.Context, key core.RatingKey, now time.Time) (*core.Title, error) {
 	t, err := s.d.Catalog.CachedTitle(ctx, key)
 	if err == nil && t != nil {
@@ -1159,11 +1175,11 @@ func (s *Service) verifyPass(parent context.Context, freeOnly bool) (bool, error
 		t = s.withReleaseDates(parent, t, nowTime)
 		// Only content-addressed torrents can be checked across generations.
 		// An old grab or stream link still needs a current descriptor.
-		canCheck := !titleChecked && (cfg.Verify || s.needsPlayableGate(*t, nowTime, cfg)) &&
-			(t.IsReleased(nowTime) || t.Type == core.TypeEpisode) &&
-			s.usable(protocol) && !unverifiableHTTPStream(r, protocol) &&
+		checkable := s.usable(protocol) && !unverifiableHTTPStream(r, protocol) &&
 			(protocol != core.ProtocolTorrent || r.InfoHash != "" && s.hasTorrentCacheCheck()) &&
 			(!olderGeneration || protocol == core.ProtocolTorrent)
+		canCheck := checkable && !titleChecked && (cfg.Verify || s.needsPlayableGate(*t, nowTime, cfg)) &&
+			(t.IsReleased(nowTime) || t.Type == core.TypeEpisode)
 		metered := protocol != core.ProtocolHTTP && protocol != core.ProtocolTorrent
 		// A film or an episode with a real copy that isn't shown yet is checked at
 		// once, outside the daily allowance.
@@ -1194,7 +1210,11 @@ func (s *Service) verifyPass(parent context.Context, freeOnly bool) (bool, error
 			continue
 		}
 		if !canCheck {
-			if err := s.deferObservation(parent, q, policy, now+3600); err != nil {
+			rest := uncheckedRest(*t, nowTime)
+			if titleChecked || !checkable {
+				rest = max(rest, positiveCheckAge)
+			}
+			if err := s.deferObservation(parent, q, policy, nowTime.Add(rest).Unix()); err != nil {
 				return false, err
 			}
 			continue
@@ -1212,7 +1232,16 @@ func (s *Service) verifyPass(parent context.Context, freeOnly bool) (bool, error
 			}
 		}
 		if budgetFull && metered && !waiting {
-			if err := s.deferObservation(parent, q, policy, now+3600); err != nil {
+			// The day's allowance is given out bit by bit: a new title takes the
+			// next one within the hour, a check of an old one can wait.
+			rest := time.Hour
+			if !s.needsPlayableGate(*t, nowTime, cfg) {
+				rest = positiveCheckAge
+			}
+			if used >= int64(cfg.Checks) {
+				rest = min(positiveCheckAge, nowTime.UTC().Truncate(24*time.Hour).Add(24*time.Hour).Sub(nowTime))
+			}
+			if err := s.deferObservation(parent, q, policy, nowTime.Add(rest).Unix()); err != nil {
 				return false, err
 			}
 			continue

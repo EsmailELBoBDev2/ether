@@ -207,6 +207,9 @@ func (p *relayProducer) step(ctx context.Context, in *hlsIngest) (bool, error) {
 	from, cut := p.startedAt, p.cut
 	p.endWait = end
 	p.mu.Unlock()
+	// Once frames appear, let the normal playlist wait finish. Repeated
+	// early returns would expose a slow encoder to the no-segment watchdog.
+	check = check && report.Progress().Frame == 0
 	if check {
 		var cancel context.CancelFunc
 		wait, cancel = context.WithTimeout(wait, max(relayStartWait, 2*cut))

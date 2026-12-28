@@ -45,7 +45,7 @@ func TestReplacementEncoderNeedsPictureProgress(t *testing.T) {
 			p.tl.ingestBatch([]*ownedSegment{{dur: relaySegment, ext: "ts"}, {dur: relaySegment, ext: "ts"}, {dur: relaySegment, ext: "ts"}})
 			encoder := &reportingEncoder{lateEncoder: &lateEncoder{closed: make(chan struct{})}, started: time.Now(), advances: slow}
 			if slow {
-				encoder.first = time.Now().Add(10 * time.Second)
+				encoder.first = time.Now().Add(22 * time.Second)
 			}
 			if err := p.adopt("encoder", encoder, func() {}, info, dec, relaySegment, false); err != nil {
 				t.Fatal(err)
@@ -53,7 +53,11 @@ func TestReplacementEncoderNeedsPictureProgress(t *testing.T) {
 			p.escalated = true
 			lease := s.runRelay(ss, p)
 			defer lease.release()
-			for range 12 {
+			seconds := 12
+			if slow {
+				seconds = 24
+			}
+			for range seconds {
 				g.hls.mu.Lock()
 				g.hls.given = append(g.hls.given, hlsGiven{time.Now(), time.Second})
 				g.hls.mu.Unlock()

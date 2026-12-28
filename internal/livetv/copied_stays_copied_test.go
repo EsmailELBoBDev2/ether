@@ -321,9 +321,6 @@ func TestAGapTooLongToCopyEndsACopy(t *testing.T) {
 					t.Errorf("the reconnect screen came %d times, want %d", got, tc.cards)
 				}
 				lease.release()
-				if next, why := s.historyDecision(ss, info, dec, 2*time.Second); !next.VideoCopy || why != "" {
-					t.Errorf("the next start is converted: %q", why)
-				}
 			})
 		})
 	}

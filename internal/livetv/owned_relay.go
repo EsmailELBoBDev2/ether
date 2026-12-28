@@ -126,16 +126,24 @@ type relayProducer struct {
 	// far as it was known when the producer started.
 	pieces    [8]time.Duration
 	pieceNext int
-	gop       time.Duration
+	// openingLead is set while the reader runs ahead only for the first list.
+	openingLead bool
+	gop         time.Duration
 	// openingBusy lets the tune deadline report local encoder admission.
 	openingBusy atomic.Bool
 	// damaged is set when copy segments failed their decode check: the
 	// source is delivering damage copy passes straight to the player.
 	damaged atomic.Bool
+	// damageRetryAt is when a copy that no encoder could take over is looked at for damage
+	// again (mu).
+	damageRetryAt time.Time
 	// badSegments counts the damaged copy segments in a row, badMedia is
 	// their length (run loop only).
 	badSegments int
 	badMedia    time.Duration
+	// torn is how often packets of the picture had been missing in the input at the last
+	// piece (run loop only).
+	torn int64
 	// description is the last one (sequence and picture headers) the copied stream brought.
 	// Pieces that bring none of their own are judged with it.
 	description []byte
@@ -197,6 +205,18 @@ const browserOpeningSegments = 3
 // wait for a second segment. An app that hears nothing for longer gives the start up.
 const startPairLimit = 12 * time.Second
 
+// plexAppleLook is how often Plex on Apple's devices asks for a running list, whatever
+// target the list names.
+const plexAppleLook = 6 * time.Second
+
+// plexAppleOpening is the picture its first list holds: enough until the second look,
+// and half a second for that look's answer.
+const plexAppleOpening = plexAppleLook + 500*time.Millisecond
+
+func plexOnApple(caps core.ClientCaps) bool {
+	return caps.Protocol == "plex" && transcode.AppleClient(caps) && !browserRelayStartup(caps) && !caps.AppleBrowserHLS
+}
+
 func (s *Service) newRelayProducer(ss *session, info core.MediaInfo, caps core.ClientCaps, dec core.Decision, cut time.Duration) *relayProducer {
 	c := ss.info.Channel
 	log := s.sessionLog(ss).With("owned", "relay")
@@ -256,6 +276,21 @@ func (s *Service) newRelayProducer(ss *session, info core.MediaInfo, caps core.C
 			if began := ss.info.StartedAt; !began.IsZero() {
 				tl.startPairEnd = began.Add(startPairLimit)
 			}
+		}
+	}
+	// The tune's answer waits for this, never the list itself: Apple's player hangs on a
+	// first list that takes a target to come.
+	switch {
+	case plexOnApple(caps):
+		tl.startHold, tl.startWait, tl.look = plexAppleOpening, plexAppleOpening, plexAppleLook
+	case !dec.VideoCopy && leavesStillPlaylist(caps):
+		// The encoder opens with pieces of a quarter second. On one of those this player
+		// starts late or not at all.
+		tl.startHold, tl.startWait = cut, cut+time.Second
+	}
+	if tl.startHold > 0 {
+		if began := ss.info.StartedAt; !began.IsZero() {
+			tl.startHoldEnd = began.Add(startPairLimit)
 		}
 	}
 	p := &relayProducer{s: s, tl: tl, log: log, caps: caps, info: info, dec: dec, cut: cut, copyFirst: ss.copyFirst, created: time.Now()}
@@ -343,7 +378,8 @@ func (p *relayProducer) start(ctx context.Context, info core.MediaInfo, dec core
 	}
 
 	id, hls, cancel, err := p.launch(ctx, info, dec, cut, newFormat)
-	if errors.Is(err, transcode.ErrTooManyTranscodes) && ctx.Err() == nil && p.retireForReplacement() {
+	// A copy has no encoder to give back.
+	if errors.Is(err, transcode.ErrTooManyTranscodes) && ctx.Err() == nil && !p.copying() && p.retireForReplacement() {
 		id, hls, cancel, err = p.launch(ctx, info, dec, cut, newFormat)
 	}
 	if err != nil {
@@ -364,6 +400,12 @@ func (p *relayProducer) noteLeftCardLocked(hls core.HLSSession) {
 	if left, ok := hls.(interface{ LeftCard() bool }); ok && left.LeftCard() {
 		p.leftCard = true
 	}
+}
+
+func (p *relayProducer) copying() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.hls != nil && p.dec.VideoCopy
 }
 
 func (p *relayProducer) retireForReplacement() bool {
@@ -534,14 +576,26 @@ func (p *relayProducer) setHandOverLocked(cut time.Duration) {
 			piece = p.gop
 		}
 		piece = min(piece, relayCopyTargetLimit)
-		lead = handOver(p.tl.expectedTarget(), piece)
+		look := p.tl.expectedTarget()
+		if plexOnApple(p.caps) {
+			look = max(look, plexAppleLook)
+		}
+		lead = handOver(look, piece)
 		if browserRelayStartup(p.caps) {
 			// These players only get a list that holds this many.
 			lead = max(lead, browserOpeningSegments*piece+time.Second)
 		}
 	}
 	if g != nil {
-		g.handOver.Store(int64(lead))
+		ahead := lead
+		p.openingLead = false
+		if p.dec.VideoCopy && transcode.HEVC4K(p.info) && plexOnApple(p.caps) && !p.tl.started() {
+			// The first list waits for this much. What was sent already is not to
+			// take its time once more; from the list on the 4K reader stays close.
+			p.openingLead = true
+			ahead = plexAppleOpening + max(p.cut, min(p.gop, relayCopyTargetLimit))
+		}
+		g.handOver.Store(int64(ahead))
 		g.mu.Lock()
 		tap := g.tap
 		g.mu.Unlock()
@@ -748,8 +802,20 @@ func (p *relayProducer) accept(seg *ownedSegment) bool {
 			return false
 		}
 	}
-	if piece != nil && p.s != nil {
-		damaged, detail := p.s.segmentDamaged(piece...)
+	torn := p.tornSince()
+	if copyMode && !p.copyFirst && !p.damaged.Load() && p.s != nil {
+		var damaged bool
+		var detail string
+		if piece != nil {
+			damaged, detail = p.s.segmentDamaged(piece...)
+		}
+		// ffmpeg leaves a picture out that misses packets, so the piece looks sound to the
+		// decoder. The input counted them. That runs ahead of the pieces, so it says nothing
+		// about those a channel opens with.
+		missing := !damaged && torn && opened
+		if missing {
+			damaged, detail = true, "packets of the picture were missing in the input"
+		}
 		if !damaged {
 			p.badSegments, p.badMedia = 0, 0
 		} else {
@@ -777,8 +843,17 @@ func (p *relayProducer) accept(seg *ownedSegment) bool {
 			// playlist. Before the start nobody has a picture yet: there three
 			// are enough, however short, or one that leaves too little time.
 			if late || p.badSegments >= brokenAfterSegments && (!p.tl.started() || p.badMedia >= brokenAfterSegments*cut) {
-				p.damaged.Store(true)
-				return false
+				p.mu.Lock()
+				rests := time.Now().Before(p.damageRetryAt)
+				p.mu.Unlock()
+				if rests {
+					p.badSegments, p.badMedia = 0, 0
+				} else {
+					p.damaged.Store(true)
+					if !missing {
+						return false
+					}
+				}
 			}
 		}
 	}
@@ -803,7 +878,7 @@ func (p *relayProducer) accept(seg *ownedSegment) bool {
 	before := slices.Max(p.pieces[:])
 	p.pieces[p.pieceNext] = seg.dur
 	p.pieceNext = (p.pieceNext + 1) % len(p.pieces)
-	if longest := slices.Max(p.pieces[:]); longest != before || !p.tl.started() {
+	if longest := slices.Max(p.pieces[:]); longest != before || !p.tl.started() || p.openingLead {
 		p.setHandOverLocked(longest)
 	}
 	p.openedMedia = true
@@ -812,7 +887,7 @@ func (p *relayProducer) accept(seg *ownedSegment) bool {
 }
 
 // brokenAfterSegments is how many damaged segments in a row end a copy, once
-// they also last that many targets or the channel has not started. A start that has
+// they also last that many cuts or the channel has not started. A start that has
 // used half its time waits for no other.
 const brokenAfterSegments = 3
 
@@ -1172,6 +1247,11 @@ func (p *relayProducer) run(ctx context.Context) {
 		case !p.copyFirst && copyMode && !escalated && p.damaged.Load():
 			// Re-encode at once (it conceals); Steady takes over when it
 			// has capacity, sharing one encode across viewers.
+			if !p.convertsInTime() {
+				p.log.Info("owned relay stays a copy", "reason", "no card converts a picture this large")
+				p.staysCopied()
+				break
+			}
 			p.wantSteady(ctx, "damage")
 			p.escalate(ctx, "input damage: re-encoding conceals it")
 		case !p.copyFirst && copyMode && !escalated && !started && !mediaTimedCopy && starvedFor > starveLimit && !h.silent():
@@ -1216,9 +1296,19 @@ func (p *relayProducer) reencodeDecision() (core.Decision, bool) {
 	p.mu.Lock()
 	info, dec := p.info, p.dec
 	p.mu.Unlock()
-	next := p.s.transcoder().Decide(info, p.caps, liveAudioOptions(info, p.caps))
+	caps, opts := p.caps, liveAudioOptions(info, p.caps)
+	next := p.s.transcoder().Decide(info, caps, opts)
 	if next.VideoCopy {
 		return next, false
+	}
+	if caps.Protocol == "vela" && next.VideoCodec == "hevc" && transcode.OutputDynamicRange(info, next) == "sdr" &&
+		caps.SupportsVideo("h264") && (len(caps.TranscodeVideoCodecs) == 0 || slices.Contains(caps.TranscodeVideoCodecs, "h264")) {
+		// The encoder has a troubled stream to decode as well. H.264 spares a processor
+		// that has to do both from making HEVC at live speed.
+		caps.TranscodeVideoCodecs = []string{"h264"}
+		if other := p.s.transcoder().Decide(info, caps, opts); other.EncodesVideo(info) && other.VideoCodec == "h264" {
+			next = other
+		}
 	}
 	next.Container = dec.Container
 	return next, true
@@ -1486,6 +1576,42 @@ func (p *relayProducer) expireOverlap() {
 	p.overlap = nil
 	p.mu.Unlock()
 	o.close()
+}
+
+// staysCopied lets a damaged copy play on with its faults, because no encoder can take
+// over. Two minutes later it may ask again. Whatever else ends a copy still does.
+func (p *relayProducer) staysCopied() {
+	p.mu.Lock()
+	p.escalated = false
+	p.damageRetryAt = time.Now().Add(steadyRetry)
+	p.mu.Unlock()
+	p.badSegments, p.badMedia = 0, 0
+	p.damaged.Store(false)
+}
+
+// convertsInTime is false for a picture above HD on a server without a card: its
+// processor would fall behind, and that is worse than some damage.
+func (p *relayProducer) convertsInTime() bool {
+	p.mu.Lock()
+	v := p.info.Video()
+	p.mu.Unlock()
+	if v == nil || v.Width <= 1920 && v.Height <= 1088 {
+		return true
+	}
+	hw := p.s.transcoder().HWAccel()
+	return hw.Name != "" && hw.Name != transcode.AccelNone
+}
+
+// tornSince reports that packets of the picture went missing in the input since the piece
+// before.
+func (p *relayProducer) tornSince() bool {
+	if p.s == nil {
+		return false
+	}
+	h, _ := p.s.inputHealth(p.sess.Load())
+	before := p.torn
+	p.torn = h.torn
+	return h.torn > before
 }
 
 // damageCheckable limits the per-segment decode check to pictures it can
@@ -1761,6 +1887,10 @@ func (p *relayProducer) escalate(ctx context.Context, why string) {
 	if err := p.start(sctx, info, next, cut, false, false); err != nil {
 		p.encodeFrom.leave()
 		p.log.Warn("owned relay re-encode producer failed", Diagnose("relay_escalate", err).LogAttrs()...)
+		if p.damaged.Load() && p.copying() && ctx.Err() == nil {
+			p.staysCopied()
+			return
+		}
 		p.recover(ctx, "re-encode start failed")
 	}
 }

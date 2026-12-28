@@ -162,8 +162,8 @@ func (s *Service) screenStyle(c Channel, offair bool) string {
 // Steady decode/re-encode pipeline instead of trying direct copy/remux first.
 // Standard IPTV channels copy or remux by default and only escalate to Steady
 // when the viewer cannot decode the source video, the owner opts in (force
-// transcode, rock-solid reserve, or station look), a shared Steady broadcast
-// is already active, or the channel's preferred source has proven flaky.
+// transcode, rock-solid reserve, or station look), or a shared Steady broadcast
+// is already active. What went wrong in an earlier start says nothing here.
 func (s *Service) preferSteadyAtTune(c Channel, key broadcastKey) bool {
 	if c.Kind != "iptv" {
 		return true
@@ -173,22 +173,6 @@ func (s *Service) preferSteadyAtTune(c Channel, key broadcastKey) bool {
 	}
 	if s.broadcasts.running(key) != nil {
 		return true
-	}
-	if candidates := s.orderedSourceCandidates(c); len(candidates) > 0 {
-		// Only the leading candidate decides the initial delivery mode.
-		src := candidates[0]
-		if history, ok := s.sourceHistory(c.ID, src); ok {
-			if facts := history.TuneFacts; facts != nil && s.o.Now().Sub(facts.At) < tuneFactsLifetime {
-				code, _ := steadyRefusal(&facts.Info)
-				if code == steadyRefusedUHD || code == steadyRefusedHDR {
-					// The Direct tune verifies the current stream. Avoid a
-					// separate Steady admission probe for a feed that Steady
-					// could not serve when last measured.
-					return false
-				}
-			}
-		}
-		return s.steadyClass(c, src) == steadyClassFlaky
 	}
 	return false
 }

@@ -147,6 +147,7 @@ type tsSplicer struct {
 	// Evidence for the source history, as the provider sent it.
 	inputCC map[int]byte // last continuity counter seen per PID, this connection
 	damage  int64        // continuity breaks, transport-error packets, lost sync
+	torn    int64        // those of the picture
 	lastKey int64        // clock of the last committed keyframe, -1 none
 	maxGap  time.Duration
 	// Recent gaps for copy cadence, independent of source history reports.
@@ -1029,6 +1030,12 @@ func (s *tsSplicer) observe(pkt []byte, video bool) (anew bool) {
 // packets and continuity-counter breaks the provider did not announce with
 // a discontinuity indicator. Duplicates (a repeated counter) are legal.
 func (s *tsSplicer) inspect(pkt []byte, id int) {
+	before := s.damage
+	defer func() {
+		if id == s.videoPID {
+			s.torn += s.damage - before
+		}
+	}()
 	if pkt[1]&0x80 != 0 {
 		s.damage++
 	}

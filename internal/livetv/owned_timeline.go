@@ -74,6 +74,16 @@ type ownedTimeline struct {
 	startPair time.Duration
 	// startPairEnd, when set, is when that wait ends for the app's sake.
 	startPairEnd time.Time
+	// startHold, when set, is how much media the first playlist holds, unless
+	// startWait or startHoldEnd comes first.
+	startHold    time.Duration
+	startHoldEnd time.Time
+	// look is how often the app of an Apple player asks for the list (the target when
+	// 0), looked when it last did, foundNew whether that look showed it anything new, and
+	// crowded when two looks last came too close together to be one app's.
+	look            time.Duration
+	looked, crowded time.Time
+	foundNew        bool
 	// startMinMedia, when set, requires the first playlist to hold both
 	// startSegs segments and at least max(startMinMedia, ~2*target) of
 	// media (within startWait) so a player does not stall on a single short
@@ -579,6 +589,9 @@ func (t *ownedTimeline) tickLocked(now time.Time) {
 			// played this one. The next is then only just there, or not.
 			enough = false
 		}
+		if depth < t.startHold && (t.startHoldEnd.IsZero() || now.Before(t.startHoldEnd)) {
+			enough = false
+		}
 		if len(t.pending) < min(t.startPieces, browserOpeningSegments) && now.Sub(t.firstAt) < startPiecesWait {
 			// An app asks again only after the target. What is there already
 			// belongs in the first list, or it has nothing to play until then.
@@ -607,14 +620,17 @@ func (t *ownedTimeline) tickLocked(now time.Time) {
 		for _, s := range t.pending[:n] {
 			burst += s.dur
 		}
-		if minMedia > 0 {
-			need := minMedia * 19 / 20
+		if need := max(minMedia*19/20, t.startHold); need > 0 {
 			for n < len(t.pending) && burst < need {
 				burst += t.pending[n].dur
 				n++
 			}
 		}
 		t.lastPDT = now.Add(-burst)
+		if t.startHold > 0 && t.startBehind > 0 {
+			// An app that begins where the list says is to play all that was waited for.
+			t.startBehind = max(t.startBehind, burst)
+		}
 		for i := 0; i < n; i++ {
 			t.publishLocked(t.pending[0], now)
 			t.pending = t.pending[1:]
@@ -679,6 +695,9 @@ func (t *ownedTimeline) tickLocked(now time.Time) {
 		await := max(lateSegmentTargets*t.target, t.lastDur+t.target)
 		if t.leavesStill.Load() {
 			await = 5 * t.target / 4 // the longest segment it takes is in by then
+			if sending && t.lookCanWaitLocked(now) {
+				await = max(await, elapsed+1)
+			}
 		}
 		if sending && t.slating == 0 && t.copyOutputDeadline && !t.leavesStill.Load() && elapsed < copyCutWait {
 			// A copy is cut where the provider has a full picture, so this segment may
@@ -737,6 +756,25 @@ func (t *ownedTimeline) tickLocked(now time.Time) {
 	if changed {
 		t.wakeLocked()
 	}
+}
+
+// lookMargin is how long before an app's look the list is made ready for it.
+const lookMargin = 500 * time.Millisecond
+
+// lookCanWaitLocked says that a reconnect screen listed now would be too early: the app
+// looks again only later, or will find something new and has picture until the look after.
+// It leaves a list in which it finds nothing new.
+func (t *ownedTimeline) lookCanWaitLocked(now time.Time) bool {
+	every := max(t.look, t.target)
+	// An app that found nothing new gives up soon, and looks again before its time.
+	if !t.foundNew || !t.crowded.IsZero() && now.Sub(t.crowded) < 2*every {
+		return false
+	}
+	next := t.looked.Add(every - lookMargin)
+	if now.Before(next) {
+		return true
+	}
+	return t.lastAt.After(t.looked) && t.inHandLocked(now) > every+lookMargin
 }
 
 // startPiecesWait bounds the wait for pieces that only have to be cut, in case the
@@ -1403,6 +1441,14 @@ func (t *ownedTimeline) render(seg func(seq int64, ext string) string, res func(
 func (t *ownedTimeline) renderSnapshot(seg func(int64, string) string, res func(string) string, exact bool) ([]byte, frontend.LiveWindow) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if t.leavesStill.Load() && len(t.window) > 0 {
+		now := t.now()
+		if !t.looked.IsZero() && now.Sub(t.looked) < max(t.look, t.target)/2 {
+			t.crowded = now
+		}
+		t.foundNew = t.looked.IsZero() || t.lastAt.After(t.looked)
+		t.looked = now
+	}
 	window, _ := t.liveWindowLocked()
 	var b bytes.Buffer
 	version := 3

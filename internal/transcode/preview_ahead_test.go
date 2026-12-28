@@ -16,12 +16,14 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/hoststat"
 )
 
 func TestAheadOrder(t *testing.T) {
@@ -1033,6 +1035,14 @@ func TestRoomForPreviewsAhead(t *testing.T) {
 		{"nothing, one place", 1, func(*testing.T, *Manager) {}, true, true},
 		{"a film whose speed is known", 0, session(true), false, true},
 		{"a film on the only place", 1, session(true), false, false},
+		{"a film that the processor converts", 0, func(t *testing.T, m *Manager) {
+			session(true)(t, m)
+			m.processorWork.Store(1)
+		}, false, false},
+		{"a download that the processor converts", 0, func(t *testing.T, m *Manager) {
+			hold(SlotBackground)(t, m)
+			m.processorWork.Store(1)
+		}, false, false},
 		{"a video whose speed nobody knows", 0, session(false), false, false},
 		{"a live channel", 0, hold(SlotViewer), false, false},
 		{"a channel that is made ready", 0, hold(SlotLivePrep), false, false},
@@ -1070,6 +1080,27 @@ func TestRoomForPreviewsAhead(t *testing.T) {
 			m.mu.Unlock()
 		})
 	}
+}
+
+// "Automatic" has no limit for a card. Previews keep to the number that a
+// processor would get, also those nobody has asked for.
+func TestAheadOnACardWithoutALimit(t *testing.T) {
+	m := newTestManager(t, newFakeRunner(), config.Transcode{HWAccel: "auto", MaxTranscodes: config.AutomaticTranscodes})
+	if m.VideoEncoderLimit() != 0 {
+		t.Fatal("the card has a limit")
+	}
+	number := automaticEncoderLimit(false, hoststat.CPUAllowance().Cores)
+	m.encoders = map[*encoderLifetime]struct{}{}
+	for n := range number + 1 {
+		if got, want := m.roomForPreviewAhead(true), n < number; got != want {
+			t.Errorf("room beside %d films that keep up: %v", n, got)
+		}
+		life := &encoderLifetime{m: m}
+		life.encoding.Store(true)
+		life.speedKnown.Store(true)
+		m.encoders[life] = struct{}{}
+	}
+	m.encoders = nil
 }
 
 func TestPreviewAheadFits(t *testing.T) {
@@ -1214,6 +1245,39 @@ func TestPointedThumbnailComesFirst(t *testing.T) {
 			}
 		})
 	}
+	t.Run("while the processor converts a film", func(t *testing.T) {
+		var converting atomic.Bool
+		inAheadBubble(t, func(o *ThumbOptions) { o.Converting = converting.Load }, func(t *testing.T, r *aheadRig) {
+			src := r.source("film", time.Hour)
+			converting.Store(true)
+			point(r, src, 550, 500)
+			time.Sleep(r.slow)
+			if got := there(r); !slices.Equal(got, seconds(550)) {
+				t.Errorf("%v after one frame", got)
+			}
+			time.Sleep(time.Minute)
+			point(r, src, 2050, 2000)
+			time.Sleep(r.slow + convertingPoll)
+			if got := there(r); !slices.Equal(got, seconds(550, 2050)) {
+				t.Errorf("%v at the second place", got)
+			}
+			// Somebody else hovers over the same film: both get theirs.
+			point(r, src, 3000, 3000)
+			point(r, src, 3050, 3000)
+			hover := src
+			hover.Viewer, hover.Request = t.Context(), &core.TrickplayRequest{Start: 1000 * time.Second, Slots: 1}
+			r.thumbs.RequestTrickplay(context.Background(), hover)
+			time.Sleep(4 * r.slow)
+			if got := r.frames("film"); len(got[3050*time.Second]) == 0 || len(got[1000*time.Second]) == 0 {
+				t.Errorf("%v with two viewers", there(r))
+			}
+			converting.Store(false)
+			time.Sleep(time.Minute)
+			if got := there(r); len(got) < 11 || !slices.Contains(got, 3090*time.Second) {
+				t.Errorf("%v after the film", got)
+			}
+		})
+	})
 	t.Run("then somewhere else", func(t *testing.T) {
 		inAheadBubble(t, nil, func(t *testing.T, r *aheadRig) {
 			src := r.source("film", time.Hour)

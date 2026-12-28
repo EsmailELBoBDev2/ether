@@ -108,11 +108,13 @@ const encodeBehindHold = 30 * time.Second
 // beside what this server does now. It takes no place among the conversions,
 // so it counts for nobody who asks how many run or whether one is free.
 //
-// Without a graphics chip there is no room beside any conversion. With one it
-// is the conversions that fall behind, and those of which nobody knows whether
-// they do: live TV, archives, work for others, and any in its first seconds.
-// Downloads and other work in the background are nobody's to wait for. A
-// measurement that waits for a quiet server is: it would come out wrong.
+// Without a graphics chip there is no room beside any conversion. With one
+// there is none while the processor converts all the same, for whomever: a card
+// can refuse a film, or a step of it. Beside that it is the conversions that
+// fall behind, and those of which nobody knows whether they do: live TV,
+// archives, work for others, and any in its first seconds. Downloads and other
+// work in the background are nobody's to wait for. A measurement that waits for
+// a quiet server is: it would come out wrong.
 func (m *Manager) MayPreviewAhead(video *core.StreamInfo) bool {
 	return previewAheadFits(hoststat.SmallMemoryHost(), video) && m.roomForPreviewAhead(m.workingHardwareEncoder())
 }
@@ -124,12 +126,15 @@ func previewAheadFits(smallHost bool, video *core.StreamInfo) bool {
 }
 
 func (m *Manager) roomForPreviewAhead(chip bool) bool {
+	if m.ConvertsOnProcessor() {
+		return false
+	}
 	if at := m.encodeBehindAt.Load(); at != 0 && m.now().Sub(time.Unix(0, at)) < encodeBehindHold {
 		return false
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.closed || vaapiCalibration.measuring() || m.slotViewers.Len() > 0 || m.livePrepEncodes > 0 || m.transcodeFullLocked("", "") {
+	if m.closed || vaapiCalibration.measuring() || m.slotViewers.Len() > 0 || m.livePrepEncodes > 0 || m.crowdedLocked("", "") {
 		return false
 	}
 	if !chip {

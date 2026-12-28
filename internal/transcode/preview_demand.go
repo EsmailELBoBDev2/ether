@@ -82,7 +82,7 @@ func pointedAt(src core.TrickplaySource) bool {
 	if src.Viewer != nil {
 		return src.Viewer.Err() == nil
 	}
-	return src.LocalLifetime != nil && src.Request != nil && !src.Request.Coarse && src.Request.Slots == 1
+	return src.Request != nil && src.Request.Slots == 1 && (src.Request.Pointed || src.LocalLifetime != nil && !src.Request.Coarse)
 }
 
 func (t *Thumbnails) converts() bool { return t.converting != nil && t.converting() }

@@ -325,7 +325,9 @@ func (t *Thumbnails) EnsureTrickplay(_ context.Context, src core.TrickplaySource
 			job.pointAt(src)
 		} else if t.demand {
 			if t.converts() && pointedAt(src) {
-				job.pending = slices.DeleteFunc(job.pending, func(left core.TrickplaySource) bool { return left.Viewer == nil && pointedAt(left) })
+				job.pending = slices.DeleteFunc(job.pending, func(left core.TrickplaySource) bool {
+					return left.Viewer == nil && !left.Request.Pointed && pointedAt(left)
+				})
 			}
 			job.enqueuePreview(src, t.interval)
 		} else if job.canceled {

@@ -1,6 +1,7 @@
 package playback
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"sync"
@@ -85,6 +86,13 @@ func (m *Manager) emitEventContext(ctx context.Context, kind string, s *session,
 	}
 	ev := Event{Kind: kind, At: m.now(), queryStats: playbackEventAttribution(ctx)}
 	if s != nil {
+		if kind == "stop" {
+			// The app's wait ended when it dropped the request, not when the
+			// preparation kept for a retry was released.
+			s.mu.Lock()
+			ev.At = cmp.Or(s.abandonedAt, ev.At)
+			s.mu.Unlock()
+		}
 		ev.Session = s.snapshot(ev.At)
 		ev.Session.PlaybackSource = frontend.PlayingSourceDisplay(ev.Session)
 		ev.Session.Source = nil

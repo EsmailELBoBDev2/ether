@@ -420,6 +420,7 @@ type session struct {
 
 	mu                 sync.Mutex
 	preparedOnly       bool
+	abandonedAt        time.Time // when the last caller dropped an unclaimed preparation
 	discPrewarm        bool
 	switchFrom         string // staged source, awaiting the active session handover
 	preparedForPreroll bool

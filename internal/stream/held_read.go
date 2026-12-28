@@ -72,6 +72,11 @@ func (s *source) ReadHeldAtContext(ctx context.Context, p []byte, off int64) (n 
 	if off >= s.plan.size {
 		return 0, io.EOF
 	}
+	done, err := s.e.diskTurns.take(ctx, diskOther) // the player's reads go first
+	if err != nil {
+		return 0, err
+	}
+	defer done()
 	cache, _ := s.e.cache.(core.HeldSegments)
 	s.heldSlots(off, int64(len(p)), func(h heldSlot) bool {
 		if ctx.Err() != nil {

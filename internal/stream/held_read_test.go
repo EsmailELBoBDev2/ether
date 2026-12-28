@@ -126,6 +126,38 @@ func (c *forgetfulCache) HasIndexedSegment(id string, slot int) bool {
 	return c.stale.Load() || c.Cache.HasIndexedSegment(id, slot)
 }
 
+// A held read lets the player's read under way go first at the cache disk.
+func TestHeldReadGivesWayToThePlayerAtTheDisk(t *testing.T) {
+	const part = 100_000
+	f := newFakeFetcher()
+	data := mkvBytes(7, 4*part)
+	disk := openCache(t, 1<<30)
+	c := heldCheck{t, disk, f, openSource(t, quietEngine(t, f, disk), "film", post(t, f, part, postFile{name: "film.mkv", data: data})).(*source), data}
+	c.fetch(0, 2*part)
+	waitFor(t, "articles on disk", func() bool { return onDisk(c.src, disk, 0, 2*part) })
+	turns := c.src.e.diskTurns
+	played, err := turns.take(t.Context(), diskPlayer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	buf, done := make([]byte, 2*part), make(chan error, 1)
+	go func() {
+		_, err := c.src.ReadHeldAtContext(t.Context(), buf, 0)
+		done <- err
+	}()
+	waitFor(t, "the read to wait its turn", func() bool { return len(turns.places[diskOther]) == 1 || len(done) == 1 })
+	if len(done) == 1 {
+		t.Error("it did not wait for the player")
+	}
+	played()
+	if err := <-done; err != nil || !bytes.Equal(buf, data[:2*part]) {
+		t.Errorf("after the player: %v", err)
+	}
+	if len(turns.places[diskOther]) != 0 {
+		t.Error("it keeps its place")
+	}
+}
+
 func TestHeldReadInArchives(t *testing.T) {
 	t.Run("stored RAR", func(t *testing.T) {
 		f := newFakeFetcher()

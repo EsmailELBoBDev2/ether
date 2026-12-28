@@ -74,7 +74,8 @@ type breaker struct {
 
 	connectFailures     int
 	connectUntil        time.Time
-	connectIPLocked     bool // only a fresh recovery probe can clear an IP refusal
+	connectFrom         time.Time // when that rest began, if no connection could be made at all
+	connectIPLocked     bool      // only a fresh recovery probe can clear an IP refusal
 	commandFailures     int
 	commandUntil        time.Time
 	answeredAt          time.Time     // a DATE ended the command failures, and no BODY has succeeded since
@@ -544,8 +545,12 @@ func (b *breaker) open(failures *int, until *time.Time, cause tripCause, err err
 	d = min(d, b.maxBackoff)
 	backoff = d
 	*until = b.now().Add(d)
-	if cause == tripConnect && isIPLimitErr(err) {
-		b.connectIPLocked = true
+	if cause == tripConnect {
+		b.connectFrom = time.Time{}
+		if isUnreachable(err) {
+			b.connectFrom = b.now()
+		}
+		b.connectIPLocked = b.connectIPLocked || isIPLimitErr(err)
 	}
 	b.cause = cause
 	b.signalLocked()
@@ -717,6 +722,24 @@ func (b *breaker) blockedUntil() time.Time {
 		until = b.commandUntil
 	}
 	return until
+}
+
+// waitedRest is the longest rest of a provider that can't be reached while a viewer
+// waits for it, so that the film goes on soon after the provider is back.
+const waitedRest = 5 * time.Second
+
+// awaited shortens the rest for a viewer who waits. A provider that was reached and
+// refused, for its limits or a wrong password, rests as long as before: more tries
+// make that worse.
+func (b *breaker) awaited() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if end := b.connectFrom.Add(waitedRest); !b.connectFrom.IsZero() && end.Before(b.connectUntil) {
+		b.connectUntil = end
+		b.connectFrom = time.Time{}
+		b.connectFailures-- // a rest cut short doesn't lengthen the next
+		b.signalLocked()
+	}
 }
 
 // signalLocked wakes requests whose last usable provider is recovering.

@@ -112,6 +112,8 @@ type generation struct {
 	// articleMissing records that a read hit core.ErrArticleMissing.
 	articleMissing         atomic.Bool
 	deadRead               atomic.Pointer[sourceRead] // most recent hard stall
+	awayRead               atomic.Pointer[sourceRead] // most recent read that waits for a news server that is away
+	awayAt                 atomic.Int64               // when one last did
 	deadReadAttempt        atomic.Pointer[sourceRead] // most recent attempted recovery
 	backgroundFailover     atomic.Bool                // at most one recovery worker for this source
 	refusalLooked          atomic.Int64               // when another copy was looked for because of a refusal

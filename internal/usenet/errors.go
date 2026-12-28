@@ -54,6 +54,12 @@ var (
 	ErrConnBroken = errors.New("nntp: connection broken")
 )
 
+// connectError is a connection that could not be made because the network or
+// the provider did not answer. No article was asked for.
+type connectError struct{ error }
+
+func (e connectError) Unwrap() error { return e.error }
+
 // errStaleReuse is a network failure on a socket the pool had already used.
 // The server dropped it while it sat idle. It is not a provider fault: the
 // command is retried once on a fresh dial and the breaker is left alone.
@@ -161,6 +167,12 @@ func isNetworkError(err error) bool {
 func isPeerClosed(err error) bool {
 	return sockerr.IsConnReset(err) || sockerr.IsConnAborted(err) || errors.Is(err, syscall.EPIPE) ||
 		errors.Is(err, io.ErrClosedPipe) || errors.Is(err, net.ErrClosed)
+}
+
+// isUnreachable reports a connection that was refused, or that nobody answered.
+func isUnreachable(err error) bool {
+	var op *net.OpError
+	return errors.As(err, &op) && op.Op == "dial" || isTimeoutError(err)
 }
 
 // isTimeoutError reports a deadline or inactivity timeout: the connection

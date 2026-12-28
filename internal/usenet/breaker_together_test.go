@@ -3,10 +3,13 @@ package usenet
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
+	"slices"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -152,5 +155,58 @@ func TestProviderIsAskedSoonAfterParallelDialsFail(t *testing.T) {
 	now = now.Add(time.Millisecond)
 	if id, err := p.brk.admit(); id == 0 || err != nil {
 		t.Fatalf("not asked again after %v: %v %v", DefaultBackoffMin, id, err)
+	}
+}
+
+// While a viewer waits, a provider that can't be reached is asked every five seconds at
+// most. One that was reached and refuses rests as long as without a viewer.
+func TestAViewerShortensOnlyTheRestOfAProviderThatIsAway(t *testing.T) {
+	seconds := func(n ...time.Duration) (rests []time.Duration) {
+		for _, s := range n {
+			rests = append(rests, s*time.Second)
+		}
+		return rests
+	}
+	refused := fmt.Errorf("nntp: dial news:563: %w", &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED})
+	doubling := seconds(1, 2, 4, 8, 16, 32)
+	for _, tc := range []struct {
+		name string
+		err  error
+		none bool // nobody waits
+		want []time.Duration
+	}{
+		{"refused", refused, false, seconds(1, 2, 4, 5, 5, 5)},
+		{"no answer", fmt.Errorf("nntp: dial news:563: %w", context.DeadlineExceeded), false, seconds(1, 2, 4, 5, 5, 5)},
+		{"refused, and nobody waits", refused, true, doubling},
+		{"too many connections", fmt.Errorf("%w: 502 too many connections", ErrConnectionLimit), false, doubling},
+		{"too many addresses", errors.New("481 max number of simultaneous IP addresses"), false, doubling},
+		{"cut off at the greeting", io.ErrUnexpectedEOF, false, doubling},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Unix(1_800_000_000, 0)
+			b := newBreaker(DefaultBackoffMin, DefaultBackoffMax, 1, func() time.Time { return now })
+			fail := func(waited bool) time.Duration {
+				b.connFailure(tc.err)
+				for range 2 { // two reads wait
+					if waited {
+						b.awaited()
+					}
+				}
+				rest := b.blockedUntil().Sub(now)
+				now = now.Add(rest)
+				return rest
+			}
+			var got []time.Duration
+			for range tc.want {
+				got = append(got, fail(!tc.none))
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("rests of %v, want %v", got, tc.want)
+			}
+			// The short rests have not made the later ones longer.
+			if rest := fail(false); tc.want[5] == 5*time.Second && rest != 8*time.Second {
+				t.Errorf("when the viewer has left it rests %v", rest)
+			}
+		})
 	}
 }

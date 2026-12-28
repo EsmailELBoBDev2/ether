@@ -1,0 +1,256 @@
+package playback
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/braedonsaunders/ether/internal/config"
+	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/stream"
+	"github.com/braedonsaunders/ether/internal/transcode"
+	"github.com/braedonsaunders/ether/internal/usenet"
+	"github.com/braedonsaunders/ether/internal/usenet/nntptest"
+)
+
+// newsEngine opens the release "news" through the real news layer.
+type newsEngine struct {
+	core.Engine
+	news *stream.Engine
+	doc  []byte
+}
+
+func (e newsEngine) Open(ctx context.Context, id string, doc []byte) (core.MediaSource, error) {
+	if id == "news" {
+		return e.news.Open(ctx, id, e.doc)
+	}
+	return e.Engine.Open(ctx, id, doc)
+}
+
+func (e newsEngine) Prefetch(context.Context, string, []byte, int64, int64) error { return nil }
+
+// lineConn is a connection that is cut, or goes silent, while the line is out.
+type lineConn struct {
+	net.Conn
+	out   func() time.Duration
+	quiet bool
+	done  chan struct{}
+}
+
+func (c *lineConn) Read(p []byte) (int, error) {
+	if d := c.out(); d > 0 {
+		if !c.quiet {
+			return 0, syscall.ECONNRESET
+		}
+		select {
+		case <-c.done:
+			return 0, net.ErrClosed
+		case <-time.After(d):
+		}
+	}
+	return c.Conn.Read(p)
+}
+
+func (c *lineConn) Close() error {
+	select {
+	case <-c.done:
+	default:
+		close(c.done)
+	}
+	return c.Conn.Close()
+}
+
+// A film whose news server goes away in the middle. The watch over reads that bring
+// nothing leaves the read alone while it can only wait for a connection, and the watch
+// over the encoder of a converted film knows why nothing comes.
+func TestAFilmWaitsForANewsServerThatWentAway(t *testing.T) {
+	const size, from, n = 24 << 20, 16 << 20, 2 << 20
+	for _, tc := range []struct {
+		name      string
+		out       time.Duration
+		hangs     bool          // a new connection isn't refused, it gets no answer
+		slow      time.Duration // the first articles after that take so long
+		quiet     bool          // the connections stay and nothing comes
+		converted bool          // an encoder reads the film, not the player
+		lacks     bool          // the service doesn't have the other copy
+		torrent   bool          // another copy, not on the news server
+		whole     bool          // the response has all its bytes
+		after, by time.Duration // when it ends, or the other copy plays
+		plays     string
+	}{
+		{name: "refused for 10 s", out: 10 * time.Second, whole: true, after: 10 * time.Second, by: 16 * time.Second, plays: "news"},
+		{name: "refused for 35 s", out: 35 * time.Second, whole: true, after: 35 * time.Second, by: 41 * time.Second, plays: "news"},
+		{name: "no answer for 35 s", out: 35 * time.Second, hangs: true, whole: true, after: 35 * time.Second, by: 41 * time.Second, plays: "news"},
+		{name: "back, but slow at first", out: 12 * time.Second, slow: 4 * time.Second, whole: true, after: 16 * time.Second, by: 22 * time.Second, plays: "news"},
+		{name: "converted, refused for 25 s", out: 25 * time.Second, converted: true, whole: true, after: 25 * time.Second, by: 31 * time.Second, plays: "news"},
+		{name: "with a torrent", out: 35 * time.Second, torrent: true, by: 20 * time.Second, plays: "other"},
+		{name: "with a torrent the service lacks", out: 35 * time.Second, torrent: true, lacks: true, whole: true, after: 35 * time.Second, by: 41 * time.Second, plays: "news"},
+		{name: "connections that stay silent", out: 35 * time.Second, quiet: true, after: 8 * time.Second, by: 12 * time.Second, plays: "news"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				srv := nntptest.Start(t, nntptest.Options{Pipe: true, Latency: 20 * time.Millisecond})
+				film := decoyMKV(time.Minute, size)
+				posted, err := srv.Post(map[string][]byte{"The.Signal.1999.1080p.mkv": film}, 256<<10, nntptest.PostOptions{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				var back atomic.Int64
+				out := func() time.Duration { return time.Until(time.Unix(0, back.Load())) }
+				silent := slog.New(slog.NewTextHandler(io.Discard, nil))
+				fetcher := usenet.New([]config.UsenetProvider{srv.Provider("news", 4)}, usenet.Options{Logger: silent, MinIdle: -1, KeepAlive: -1,
+					DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+						if d := out(); d > 0 {
+							if !tc.hangs {
+								return nil, &net.OpError{Op: "dial", Net: network, Err: syscall.ECONNREFUSED}
+							}
+							if err := sleepWithin(ctx, nil, d); err != nil {
+								return nil, err
+							}
+						}
+						c, err := srv.Dial(ctx, network, addr)
+						if err != nil {
+							return nil, err
+						}
+						return &lineConn{Conn: c, out: out, quiet: tc.quiet, done: make(chan struct{})}, nil
+					}})
+				defer fetcher.Close()
+				engine := stream.New(fetcher, nil, stream.Options{}, silent)
+				defer engine.Close()
+				copies := []*fakeRelease{mkv("news", size, time.Minute)}
+				ids := []string{"news"}
+				if tc.torrent {
+					copies, ids = append(copies, mkv("other", size, time.Minute)), append(ids, "other")
+				}
+				h := newBubbleHarness(t, copies, ids, func(h *harness, o *Options) {
+					o.Now, o.SpeedCheckInterval = time.Now, 2*time.Second
+					h.testEngine = newsEngine{Engine: h.engine, news: engine, doc: posted.NZB}
+					h.nativeProbe = func(ctx context.Context, src core.MediaSource) (*core.MediaInfo, error) {
+						info := &core.MediaInfo{Container: "mkv", Size: size, Duration: time.Minute}
+						if src.ReleaseID() == "news" {
+							read, err := transcode.ProbeSource(ctx, src, src.Size())
+							if err != nil {
+								return nil, err
+							}
+							info = read
+						}
+						info.Streams = []core.StreamInfo{{Type: "video", Codec: "h264", Height: 1080}, {Index: 1, Type: "audio", Codec: "aac"}}
+						return info, nil
+					}
+				})
+				h.resolver.candidates[0].Protocol = core.ProtocolUsenet
+				if tc.torrent {
+					h.resolver.candidates[1].Protocol = core.ProtocolTorrent
+				}
+				h.m.deps.FetchNZB = func(_ context.Context, r core.Release) ([]byte, error) {
+					if tc.lacks && r.ID == "other" {
+						return nil, core.ErrNotAvailable
+					}
+					return []byte("nzb-" + r.ID), nil
+				}
+				ps := h.prepare(owner, movieKey, "tv")
+				h.m.SetDecision(ps.ID, core.Decision{Kind: core.DecisionDirectPlay})
+				s := h.m.lookup(ps.ID)
+				<-s.current().indexReady
+				if err := h.m.streamClient(t.Context(), io.Discard, s, 0, 1<<20); err != nil {
+					t.Fatal(err)
+				}
+				s.mu.Lock()
+				s.viewerState = "playing"
+				s.mu.Unlock()
+
+				began := time.Now()
+				back.Store(began.Add(tc.out).UnixNano())
+				if !tc.quiet {
+					fetcher.Redial() // the server closed what was open
+				}
+				if tc.slow > 0 {
+					srv.SetFault(func(cmd, _ string) nntptest.Fault {
+						if cmd == "BODY" && time.Since(began) < tc.out+tc.slow-time.Second {
+							return nntptest.Fault{Delay: tc.slow}
+						}
+						return nntptest.Fault{}
+					})
+				}
+				var got bytes.Buffer
+				if tc.converted {
+					h.m.SetDecision(ps.ID, core.Decision{Kind: core.DecisionTranscode})
+					err = encoderReads(t, h, s, &got, from, n, tc.out)
+				} else {
+					err = h.m.streamClient(t.Context(), &got, s, from, n)
+				}
+				asked := 0
+				for tc.torrent && s.current().releaseID() != "other" && time.Since(began) < tc.out {
+					time.Sleep(time.Second) // and the player asks again
+					got.Reset()
+					asked, err = asked+1, h.m.streamClient(t.Context(), &got, s, from, n)
+					if err == nil {
+						break
+					}
+				}
+				if asked > 1 && tc.lacks {
+					t.Errorf("the player had to ask %d times more", asked)
+				}
+				if took := time.Since(began); took < tc.after || took > tc.by {
+					t.Errorf("it took %v and ended with %v, want %v to %v", took, err, tc.after, tc.by)
+				}
+				if whole := err == nil && s.current().releaseID() == "news" && bytes.Equal(got.Bytes(), film[from:from+n]); whole != tc.whole {
+					t.Errorf("%d bytes, then %v", got.Len(), err)
+				}
+				if tc.quiet && !errors.Is(err, core.ErrSourceUnavailable) {
+					t.Errorf("the response ended with %v", err)
+				}
+				if id := s.current().releaseID(); id != tc.plays {
+					t.Errorf("plays %s, want %s", id, tc.plays)
+				}
+				if h.m.releaseNeedsStallVerification(movieKey, "news") != tc.quiet {
+					t.Error("the copy is taken for one that stalls, or a silent one isn't")
+				}
+			})
+		})
+	}
+}
+
+// encoderReads reads a part of the film as FFmpeg does. While the news server is out its
+// watch has to hear that the input waits for it.
+func encoderReads(t *testing.T, h *harness, s *session, w *bytes.Buffer, from, n int64, out time.Duration) error {
+	g := s.current()
+	scope := inputLease(t, h.m, s.id, s.sources)
+	if err := scope.ClaimInput(func(error) {}); err != nil {
+		return err
+	}
+	input := h.m.urlFor(g)
+	headers, err := scope.HeadersForInput(input)
+	if err != nil {
+		return err
+	}
+	r := httptest.NewRequest(http.MethodGet, input, nil)
+	r.SetPathValue("session", s.id)
+	r.SetPathValue("token", g.token)
+	r.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", from, from+n-1))
+	for name, value := range headers {
+		r.Header.Set(name, value)
+	}
+	for _, at := range []time.Duration{5 * time.Second, out - time.Second, out + 10*time.Second} {
+		time.AfterFunc(at, func() {
+			if waits := scope.EncoderInputRefused(); waits != (at < out) {
+				t.Errorf("after %v the encoder's input waits for the server: %v", at, waits)
+			}
+		})
+	}
+	answer := httptest.NewRecorder()
+	answer.Body = w
+	h.m.serveLoopback(answer, r)
+	return nil
+}

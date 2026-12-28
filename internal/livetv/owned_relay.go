@@ -1194,7 +1194,7 @@ func (p *relayProducer) run(ctx context.Context) {
 		}
 		ended := errors.Is(err, errOriginEnded) || failures >= 15
 		var next *pieceStart
-		if started && p.tl.leavesStill.Load() && copyMode && !p.copyFirst && !escalated {
+		if started && copyMode && !p.copyFirst && !escalated {
 			next = p.nextPiece()
 		}
 		switch {
@@ -1215,11 +1215,11 @@ func (p *relayProducer) run(ctx context.Context) {
 			p.overlong, p.encodeFrom = false, next
 			p.escalate(ctx, "the player leaves a playlist that stands still")
 		case started && copyMode && !p.copyFirst && !escalated && !h.silent() &&
-			tooLong > 0 && starvedFor >= tooLong-2*time.Second:
-			// The provider was sending for as long as this cut lasts (the cut
-			// before may have come late), so it is no jump in the timestamps:
-			// the keyframes are too far apart, and each such gap costs the
-			// viewers the picture until the next cut.
+			(next != nil && next.gap > relayCopyTargetLimit || tooLong > 0 && starvedFor >= tooLong-2*time.Second):
+			// A continuous run of pictures in the reader proves the gap
+			// before the copy has cut it. Without that evidence keep the
+			// elapsed-time check to distinguish timestamp jumps.
+			p.encodeFrom = next
 			p.escalate(ctx, "a gap between keyframes is too long to copy")
 		case started && cold && copyMode && !p.copyFirst && !escalated && !h.silent() &&
 			(ended && starvedFor > copyCutWait || starvedFor > producerHangs):

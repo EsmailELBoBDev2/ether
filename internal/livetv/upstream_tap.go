@@ -1872,9 +1872,7 @@ func (s *Service) openTap(t *upstreamTap, g *inputGrant, raw string, hdr http.He
 		t.close(nil)
 		return
 	}
-	if g.login != nil {
-		g.login.served.Store(true)
-	}
+	s.loginServed(g.login, g.refusingSource())
 	idle := time.AfterFunc(relayIOTimeout, connCancel)
 	body := bufio.NewReaderSize(&idleReader{r: res.Body, t: idle}, 32<<10)
 	if magic, _ := body.Peek(2); len(magic) == 2 && magic[0] == 0x1f && magic[1] == 0x8b {

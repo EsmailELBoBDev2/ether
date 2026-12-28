@@ -221,6 +221,7 @@ func (s *Service) sourceAccountHealthy(sourceID string, entry authEntry, now tim
 		src := entry.pool
 		candidates := append([]ProviderLogin{{ID: "primary", Account: src.Account}}, src.Logins...)
 		p := &s.loginPool
+		p.know(sourceID, entry)
 		p.mu.Lock()
 		var earliestRetry time.Time
 		usable := false

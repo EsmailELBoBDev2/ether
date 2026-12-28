@@ -17,10 +17,10 @@ import (
 
 const (
 	// refusedLoginLast is how long a sign-in that refused a stream is tried after the
-	// others, and how long a panel's answer about it isn't asked for again.
+	// others.
 	refusedLoginLast = time.Minute
-	// refusalAnswerWait is how long a viewer whom every sign-in refused waits to
-	// hear why. The question itself goes on, and the next one gets its answer.
+	// refusalAnswerWait is how long a viewer without a sign-in waits for what the
+	// panel says. The question itself goes on, and the next one gets its answer.
 	refusalAnswerWait = 2 * time.Second
 )
 
@@ -33,6 +33,7 @@ var errLoginsRefused = errors.New("livetv: every sign-in refused this stream")
 // loginRefusal is the last stream a sign-in refused.
 type loginRefusal struct {
 	key  string    // the stream
+	at   time.Time // when, by the clock of the panel's answers
 	last time.Time // the sign-in is tried after the others until then
 	full time.Time // it had no room, so this stream isn't asked of it until then
 }
@@ -60,6 +61,49 @@ func refusedStatus(status int) bool {
 	return status == http.StatusUnauthorized || status == http.StatusForbidden
 }
 
+// know drops what is remembered of a sign-in whose name, password or address has
+// changed since. Every node does so when it next uses the source.
+func (p *loginPool) know(source string, e authEntry) {
+	auth, playlist, logins := e.auth, "", []ProviderLogin(nil)
+	if e.pool != nil {
+		playlist, logins = e.pool.PlaylistURL, e.pool.Logins
+		if auth == nil {
+			auth = e.pool.Auth
+		}
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.who == nil {
+		p.who = map[string]string{}
+	}
+	note := func(account, who string) {
+		key := source + "\x00" + account
+		if before, ok := p.who[key]; ok && before != who {
+			delete(p.accounts, key)
+			delete(p.asked, key)
+			delete(p.refused, key)
+			delete(p.failed, key)
+			delete(p.full, key)
+		}
+		p.who[key] = who
+	}
+	note("primary", loginWho(auth, playlist))
+	for _, l := range logins {
+		if a, ok := loginAuth(e, l.ID); ok {
+			note(l.ID, loginWho(&a, ""))
+		} else {
+			note(l.ID, l.PlaylistURL)
+		}
+	}
+}
+
+func loginWho(auth *SourceAuth, playlist string) string {
+	if auth == nil || auth.Type != "xtream" {
+		return playlist
+	}
+	return auth.Server + "\x00" + auth.Username + "\x00" + auth.Password
+}
+
 // loginRefused is what follows when the provider answers 401 or 403 for a stream,
 // whichever way it was opened. l is nil for a source without further sign-ins; pause
 // is what the caller knows of the provider having no room.
@@ -74,7 +118,7 @@ func (s *Service) loginRefused(l *loginLease, source string, status int, pause t
 		pause = cmp.Or(pause, p.fullPauseLocked(l, now))
 	}
 	before := p.refused[key]
-	r := loginRefusal{key: stream, last: now.Add(refusedLoginLast)}
+	r := loginRefusal{key: stream, at: s.o.Now(), last: now.Add(refusedLoginLast)}
 	if pause > 0 {
 		r.full = now.Add(pause)
 	}
@@ -85,15 +129,70 @@ func (s *Service) loginRefused(l *loginLease, source string, status int, pause t
 	p.mu.Unlock()
 	switch {
 	case l == nil:
-	case pause == endedLoginPause || pause > 0 && before.key != stream && now.Before(before.full):
+	case pause > 0 && pause <= endedLoginPause || pause > 0 && before.key != stream && now.Before(before.full):
 		// A stream has just ended on it, or it refused another channel too.
 		s.setLoginAside(l, pause, true)
 	default:
 		s.loseLogin(l)
 	}
 	if pause == 0 {
-		s.askLogin(source, account, status)
+		s.askLogin(source, account, status, loginRecheckAfter)
 	}
+}
+
+// loginServed notes a stream the provider delivers. When the panel has called its
+// sign-in ended, that was wrong or is over: it is asked again.
+func (s *Service) loginServed(l *loginLease, source string) {
+	account := "primary"
+	if l != nil {
+		l.served.Store(true)
+		source, account = l.source, l.accountID
+	}
+	if source == "" {
+		return
+	}
+	entry, err := s.sourceEntry(s.serviceContext(), source)
+	if err != nil {
+		return
+	}
+	s.loginPool.know(source, entry)
+	said := entry.account
+	if account != "primary" && entry.pool != nil {
+		for _, login := range entry.pool.Logins {
+			if login.ID == account {
+				said = login.Account
+			}
+		}
+	}
+	if !accountUsableAt(s.loginPool.newest(source+"\x00"+account, said), s.o.Now()) {
+		s.askLogin(source, account, 0, 0)
+	}
+}
+
+// loginRenewed asks the panel about sign-ins it called ended, for a viewer who has
+// found no other, and reports whether one works again.
+func (s *Service) loginRenewed(ctx context.Context, source string, ended []string) bool {
+	var asked []<-chan struct{}
+	for _, account := range ended {
+		if done := s.askLogin(source, account, 0, loginRecheckAfter); done != nil {
+			asked = append(asked, done)
+		}
+	}
+	timer := time.NewTimer(refusalAnswerWait)
+	defer timer.Stop()
+	for i, done := range asked {
+		select {
+		case <-done:
+		case <-timer.C:
+			timer.Reset(0)
+		case <-ctx.Done():
+			return false
+		}
+		if accountUsableAt(s.loginPool.newest(source+"\x00"+ended[i], &ProviderAccount{Status: "Disabled"}), s.o.Now()) {
+			return true
+		}
+	}
+	return false
 }
 
 // fullPauseLocked is tapRegistry.fullPause for streams that hold no connection the
@@ -125,9 +224,9 @@ func (s *Service) loseLogin(l *loginLease) {
 }
 
 // askLogin asks the panel of an Xtream source what it says of a sign-in, without
-// making anybody wait. The channel it returns is closed when that is known. A
-// playlist has nothing to ask: nil.
-func (s *Service) askLogin(source, account string, status int) <-chan struct{} {
+// making anybody wait, unless it was asked less than least ago. The channel it returns
+// is closed when that is known. A playlist has nothing to ask: nil.
+func (s *Service) askLogin(source, account string, status int, least time.Duration) <-chan struct{} {
 	ctx, cancel := context.WithTimeout(s.serviceContext(), loginRecheckWait)
 	entry, err := s.sourceEntry(ctx, source)
 	auth, known := loginAuth(entry, account)
@@ -137,11 +236,20 @@ func (s *Service) askLogin(source, account string, status int) <-chan struct{} {
 	}
 	key, now := source+"\x00"+account, time.Now()
 	p := &s.loginPool
+	p.know(source, entry)
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if a := p.asked[key]; a != nil && now.Sub(a.at) < refusedLoginLast {
-		cancel()
-		return a.done
+	if a := p.asked[key]; a != nil {
+		answered := false
+		select {
+		case <-a.done:
+			answered = true
+		default:
+		}
+		if !answered || now.Sub(a.at) < least {
+			cancel()
+			return a.done
+		}
 	}
 	if p.asked == nil {
 		p.asked = map[string]*loginAnswer{}
@@ -196,8 +304,14 @@ func (s *Service) noteLoginAnswer(source, account string, auth SourceAuth, acct 
 	if p.accounts == nil {
 		p.accounts = map[string]*ProviderAccount{}
 	}
-	p.accounts[source+"\x00"+account] = acct
+	current := p.who[source+"\x00"+account] == loginWho(&auth, "")
+	if current {
+		p.accounts[source+"\x00"+account] = acct
+	}
 	p.mu.Unlock()
+	if !current {
+		return // the owner has changed the sign-in meanwhile
+	}
 	if !s.saveLoginAnswer(source, account, auth, *acct, errors.Is(err, errPanelRefused)) {
 		return
 	}
@@ -335,9 +449,9 @@ func (s *Service) refusalAnswer(ctx context.Context, source string, refused []st
 	for _, account := range refused {
 		key := source + "\x00" + account
 		p.mu.Lock()
-		asked, full := p.asked[key], time.Now().Before(p.refused[key].full)
+		asked, r := p.asked[key], p.refused[key]
 		p.mu.Unlock()
-		if full {
+		if time.Now().Before(r.full) {
 			return ErrProviderBusy
 		}
 		if asked != nil {
@@ -356,7 +470,7 @@ func (s *Service) refusalAnswer(ctx context.Context, source string, refused []st
 		}
 		if accountUsableAt(a, s.o.Now()) {
 			ended = false
-			if a.MaxConnections > 0 && a.ActiveConnections >= a.MaxConnections {
+			if a.MaxConnections > 0 && a.ActiveConnections >= a.MaxConnections && !a.CheckedAt.Before(r.at) {
 				return ErrProviderBusy
 			}
 		}

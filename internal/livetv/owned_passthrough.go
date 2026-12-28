@@ -411,9 +411,7 @@ func (p *passthroughProducer) open(ctx context.Context, src StreamSource, raw st
 		return err
 	}
 	p.releaseInput()
-	if lease != nil {
-		lease.served.Store(true)
-	}
+	p.s.loginServed(lease, source)
 	p.login, p.releaseSlot = lease, release
 	p.inputKey, p.inputAccount = key, source
 	p.heldInput.Store(&recordingInput{ref: providerInputRef{source, key}, login: lease})

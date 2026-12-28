@@ -271,6 +271,7 @@ type loginPool struct {
 	refused  map[string]loginRefusal
 	asked    map[string]*loginAnswer
 	ended    map[string]time.Time // when a stream last ended on a sign-in
+	who      map[string]string    // whose sign-in all this is about (know)
 }
 
 // newest is what the provider last said of a sign-in.
@@ -366,7 +367,9 @@ func (s *Service) recheckLogin(ctx context.Context, src *Source, source string, 
 	if p.accounts == nil {
 		p.accounts = map[string]*ProviderAccount{}
 	}
-	p.accounts[source+"\x00"+login.ID] = now
+	if p.who[source+"\x00"+login.ID] == loginWho(&auth, "") {
+		p.accounts[source+"\x00"+login.ID] = now
+	}
 	return now
 }
 
@@ -414,6 +417,7 @@ func (s *Service) leaseLoginFor(ctx context.Context, e authEntry, source, raw st
 	src := e.pool
 	p := &s.loginPool
 	key := source + "\x00" + inputKey
+	p.know(source, e)
 	for {
 		p.mu.Lock()
 		if p.live == nil {
@@ -447,6 +451,17 @@ func (s *Service) leaseLoginFor(ctx context.Context, e authEntry, source, raw st
 		}()
 		break
 	}
+	l, ended, err := s.claimLogin(ctx, src, source, raw, headers, key)
+	if len(ended) > 0 && err != nil && s.loginRenewed(ctx, source, ended) {
+		l, _, err = s.claimLogin(ctx, src, source, raw, headers, key)
+	}
+	return l, err
+}
+
+// claimLogin takes a place at the first sign-in that has one. ended names those the
+// provider reports disabled or expired.
+func (s *Service) claimLogin(ctx context.Context, src *Source, source, raw string, headers http.Header, key string) (_ *loginLease, ended []string, _ error) {
+	p := &s.loginPool
 	candidates := append([]ProviderLogin{{ID: "primary", Account: src.Account}}, src.Logins...)
 	now := time.Now()
 	p.mu.Lock()
@@ -457,11 +472,9 @@ func (s *Service) leaseLoginFor(ctx context.Context, e authEntry, source, raw st
 		}
 	}
 	p.mu.Unlock()
-	// inactive names the logins the provider itself reports disabled or
-	// expired, refused those that refused this very stream, and other counts
-	// the rest. Only when every login is inactive is the account the reason,
-	// and the tune says so instead of "all connections in use".
-	var inactive []string
+	// refused counts the logins that refused this very stream, and other the
+	// rest that haven't ended. Only when every login has is the account the
+	// reason, and the tune says so instead of "all connections in use".
 	refused, other := 0, 0
 	for _, index := range p.loginOrder(source, candidates, now) {
 		candidate := candidates[index]
@@ -471,7 +484,7 @@ func (s *Service) leaseLoginFor(ctx context.Context, e authEntry, source, raw st
 		account := source + "\x00" + candidate.ID
 		a := p.newest(account, candidate.Account)
 		if !accountUsableAt(a, now) {
-			inactive = append(inactive, candidate.ID)
+			ended = append(ended, candidate.ID)
 			continue
 		}
 		if p.resting(account, key, now) {
@@ -503,12 +516,12 @@ func (s *Service) leaseLoginFor(ctx context.Context, e authEntry, source, raw st
 					if errors.Is(err, sql.ErrNoRows) {
 						continue
 					}
-					return nil, err
+					return nil, nil, err
 				}
 				var er error
 				target, _, er = config.OpenWith(s.o.Sealer, sealed, "livetv_login_streams", source, candidate.ID, streamKey)
 				if er != nil {
-					return nil, er
+					return nil, nil, er
 				}
 				h = http.Header{}
 			}
@@ -541,11 +554,11 @@ func (s *Service) leaseLoginFor(ctx context.Context, e authEntry, source, raw st
 				claimed = time.Now()
 				slot, _, err = s.claimLoginSlot(ctx, source, slotLogin, holder, a, limit, unmanaged)
 			} else if !accountUsableAt(p.newest(account, nil), now) {
-				inactive, other = append(inactive, candidate.ID), other-1
+				ended, other = append(ended, candidate.ID), other-1
 			}
 		}
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if slot >= 0 {
 			run, cancel := context.WithCancel(s.serviceContext())
@@ -563,20 +576,16 @@ func (s *Service) leaseLoginFor(ctx context.Context, e authEntry, source, raw st
 			p.live[key] = l
 			p.mu.Unlock()
 			go s.renewLogin(run, l)
-			return l, nil
+			return l, nil, nil
 		}
 	}
 	if refused > 0 && other == 0 {
-		return nil, errLoginsRefused
+		return nil, ended, errLoginsRefused
 	}
-	if len(inactive) > 0 && other == 0 {
-		// A renewed account works at the next press, not at the next import.
-		for _, id := range inactive {
-			s.askLogin(source, id, 0)
-		}
-		return nil, ErrProviderAccountInactive
+	if len(ended) > 0 && other == 0 {
+		return nil, ended, ErrProviderAccountInactive
 	}
-	return nil, ErrProviderBusy
+	return nil, ended, ErrProviderBusy
 }
 
 // Count and claim in the same transaction so different inputs and nodes

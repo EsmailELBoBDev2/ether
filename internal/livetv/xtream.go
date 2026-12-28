@@ -104,7 +104,11 @@ func (x xtreamAPI) account(ctx context.Context, now time.Time) (*ProviderAccount
 		return nil, "", err
 	}
 	u := login.UserInfo
-	if u == nil || !u.Auth.truthy() {
+	if u == nil || u.Auth == "" {
+		// Half an answer, as a panel gives in a bad minute, is no word on the account.
+		return nil, "", fmt.Errorf("the Xtream panel said nothing about this account")
+	}
+	if !u.Auth.truthy() {
 		return nil, "", errPanelRefused
 	}
 	acct := &ProviderAccount{

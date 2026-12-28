@@ -157,6 +157,9 @@ func TestRefusedStreamWritesNoSignInOff(t *testing.T) {
 		for name, panel := range map[string]map[string]string{
 			"the panel says active":     {"first": activePanel, "a": activePanel},
 			"the panel doesn't answer":  {},
+			"the panel says {}":         {"first": `{}`, "a": `{}`},
+			"the panel says []":         {"first": `[]`, "a": `[]`},
+			"the panel says no auth":    {"first": `{"user_info":{}}`, "a": `{"user_info":null}`},
 			"the panel says it is used": {"first": strings.Replace(activePanel, `_cons":"0"`, `_cons":"1"`, 1), "a": activePanel},
 		} {
 			t.Run(ext+" "+name, func(t *testing.T) {
@@ -216,18 +219,10 @@ func TestEndedAccountIsSkippedUntilRenewed(t *testing.T) {
 			}
 			p.set(func(string, string) bool { return false }, map[string]string{"first": activePanel, "a": activePanel})
 			s.loginPool.mu.Lock()
-			clear(s.loginPool.asked) // a minute later
+			clear(s.loginPool.asked) // some seconds later
 			s.loginPool.mu.Unlock()
-			if _, err := p.sniff(t, s, "c2"); !errors.Is(err, ErrProviderAccountInactive) {
+			if _, err := p.sniff(t, s, "c2"); err != nil {
 				t.Fatalf("renewed, first press: %v", err)
-			}
-			for try := 0; ; try++ {
-				if _, err := p.sniff(t, s, "c2"); err == nil {
-					break
-				} else if try == 200 {
-					t.Fatalf("renewed: %v", err)
-				}
-				time.Sleep(10 * time.Millisecond)
 			}
 			if n := rejectedSignIns(rec); n != 2 {
 				t.Errorf("the owner heard %d times of two ended accounts", n)
@@ -304,6 +299,10 @@ func TestLineUsedElsewhereIsBackWhenItIsFree(t *testing.T) {
 				if _, err := p.sniff(t, s, "c2"); err == nil {
 					t.Fatal("a line in use played")
 				}
+				s.loginPool.mu.Lock()
+				asked := s.loginPool.asked["pool\x00a"]
+				s.loginPool.mu.Unlock()
+				<-asked.done
 				p.set(func(string, string) bool { return false }, map[string]string{"first": activePanel, "a": panels[1]})
 				s.loginPool.mu.Lock()
 				if a := s.loginPool.accounts["pool\x00a"]; a != nil {
@@ -314,6 +313,114 @@ func TestLineUsedElsewhereIsBackWhenItIsFree(t *testing.T) {
 					t.Fatalf("the line is free: %q %v", login, err)
 				}
 			})
+		}
+	}
+}
+
+// One of two sign-ins has ended and is renewed while the other is in use. The next
+// press has a picture, not at the next import.
+func TestRenewedAccountIsAskedWhileTheOtherIsInUse(t *testing.T) {
+	p, s, _ := newRefusingPanel(t, ".ts", 2)
+	p.set(func(string, string) bool { return false }, map[string]string{"first": activePanel, "a": activePanel})
+	src := storedPool(t, s)
+	src.Logins[0].Account = &ProviderAccount{Status: "Expired", MaxConnections: 1, CheckedAt: s.o.Now().Add(-time.Hour)}
+	storePool(t, s, src)
+	c, err := s.Channel(t.Context(), "c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	watched, err := s.leaseLogin(t.Context(), "pool", c.StreamURL, http.Header{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.releaseLogin(watched)
+	if login, err := p.sniff(t, s, "c2"); err != nil || login != "a" {
+		t.Fatalf("%q %v", login, err)
+	}
+}
+
+// The panel calls a sign-in unknown once, and it plays after that. Its channels are
+// offered for a match again, also when it is the source's only one.
+func TestPlayingStreamTakesTheEndedMarkAway(t *testing.T) {
+	for _, pool := range []bool{false, true} {
+		t.Run(fmt.Sprint("pool ", pool), func(t *testing.T) {
+			p, s, _ := newRefusingPanel(t, ".ts", 1)
+			src := storedPool(t, s)
+			src.LoginPool = pool
+			storePool(t, s, src)
+			healthy := func() bool {
+				entry, err := s.sourceEntry(t.Context(), "pool")
+				if err != nil {
+					t.Fatal(err)
+				}
+				return s.sourceAccountHealthy("pool", entry, s.o.Now())
+			}
+			p.set(func(string, string) bool { return true }, map[string]string{"first": `{"user_info":{"auth":0}}`})
+			if _, err := p.sniff(t, s, "c1"); !errors.Is(err, ErrProviderAccountInactive) {
+				t.Fatal(err)
+			}
+			if healthy() {
+				t.Fatal("an unknown sign-in is offered")
+			}
+			quiet(s)
+			p.set(func(string, string) bool { return false }, map[string]string{"first": activePanel})
+			if pool {
+				s.loginPool.mu.Lock()
+				clear(s.loginPool.asked) // some seconds later
+				s.loginPool.mu.Unlock()
+			}
+			if _, err := p.sniff(t, s, "c1"); err != nil {
+				t.Fatal(err)
+			}
+			for try := 0; !healthy(); try++ {
+				if try == 500 {
+					t.Fatal("the source stays ended although it plays")
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+		})
+	}
+}
+
+// The panel's count is from before this refusal, so it doesn't tell why.
+func TestOldCountIsNoReasonForARefusal(t *testing.T) {
+	p, s, _ := newRefusingPanel(t, ".ts", 1)
+	src := storedPool(t, s)
+	src.LoginPool = false
+	storePool(t, s, src)
+	p.set(func(string, string) bool { return true }, map[string]string{"first": strings.Replace(activePanel, `_cons":"0"`, `_cons":"1"`, 1)})
+	if _, err := p.sniff(t, s, "c1"); !errors.Is(err, ErrProviderBusy) {
+		t.Fatalf("the panel counts a stream elsewhere: %v", err)
+	}
+	if _, err := p.sniff(t, s, "c2"); err == nil || errors.Is(err, ErrProviderBusy) {
+		t.Fatalf("an old count: %v", err)
+	}
+}
+
+// The panel didn't know a sign-in. The owner types the right password while the panel
+// is silent. What it said was of the old one, on every node.
+func TestNewPasswordForgetsWhatThePanelSaid(t *testing.T) {
+	p, s, _ := newRefusingPanel(t, ".ts", 2)
+	other := testService(t, Options{DB: s.o.DB, Transcoder: &fakeTranscoder{}, HTTPClient: p.Client()})
+	unknown := `{"user_info":{"auth":0}}`
+	p.set(func(string, string) bool { return true }, map[string]string{"first": unknown, "a": unknown})
+	for _, node := range []*Service{s, other} {
+		if _, err := p.sniff(t, node, "c1"); !errors.Is(err, ErrProviderAccountInactive) {
+			t.Fatal(err)
+		}
+		if a := node.loginPool.newest("pool\x00a", nil); accountUsableAt(a, node.o.Now()) {
+			t.Fatal("a node doesn't remember what the panel said")
+		}
+	}
+	p.set(func(string, string) bool { return false }, nil)
+	src := storedPool(t, s)
+	src.Logins[0].Password, src.Logins[0].Account, src.Logins[0].Error = "right", nil, "login unavailable"
+	storePool(t, s, src)
+	other.dropSourceCache([]string{"pool"}, false) // what the bus does
+	for _, node := range []*Service{s, other} {
+		quiet(node)
+		if login, err := p.sniff(t, node, "c1"); err != nil || login != "a" {
+			t.Fatalf("%q %v", login, err)
 		}
 	}
 }

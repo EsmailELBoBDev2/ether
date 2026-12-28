@@ -146,7 +146,7 @@ func authEntryFromSource(src Source, now time.Time) authEntry {
 	if src.LoginPool || len(src.Logins) > 0 {
 		e.limit = loginLimit(src.Account)
 		for _, l := range src.Logins {
-			if accountUsableAt(l.Account, time.Now()) {
+			if accountUsableAt(l.Account, now) {
 				e.limit += loginLimit(l.Account)
 			}
 		}

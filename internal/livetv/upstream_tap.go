@@ -1202,9 +1202,11 @@ func (g *inputGrant) paceLead() time.Duration {
 	return max(tapPaceLead, time.Duration(g.handOver.Load()))
 }
 
-// leadPictures bounds a lead beyond tapPaceLead: the list the pieces are taken from
-// names only the newest ten, and a piece that it no longer names is lost.
-const leadPictures = 8
+// leadPictures bounds a lead beyond tapPaceLead: the lists the pieces are taken from
+// name the newest transcode.LiveOpeningList, and a piece they no longer name is lost.
+// About half of that covers plexAppleOpening with one every quarter second, and leaves
+// room for a look that comes late.
+const leadPictures = 32
 
 // leadEndLocked is the clock up to which a reader due at the given one may have media:
 // lead beyond it, but beyond tapPaceLead no more than leadPictures full pictures.

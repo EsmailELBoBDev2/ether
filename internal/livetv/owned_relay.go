@@ -1952,6 +1952,23 @@ func (p *relayProducer) recover(ctx context.Context, why string) {
 		}
 	}
 	p.log.Warn("owned relay recovering", "reason", why, "input", cur.ID, "candidates", len(candidates))
+	inputFailed := false
+	switch why {
+	case "input failed", "input stalled, backup available", "shared input switching to a backup", "no segment":
+		// The recovery already observed an input failure, even if the tap
+		// has since reconnected or the source never had a health snapshot.
+		inputFailed = true
+	default:
+		// Reopening or switching can revoke the current grant. Read its
+		// condition before starting either operation.
+		if h, ok := p.s.inputHealth(ss); ok {
+			target := p.s.latencyPolicy().SegmentDuration()
+			if p.tl != nil {
+				target = max(target, p.tl.targetDuration())
+			}
+			inputFailed = h.silent() || h.Stalled || liveInputOutage(h, target)
+		}
+	}
 	var due time.Time // when an input may be opened again
 	for _, src := range candidates {
 		if ctx.Err() != nil {
@@ -1976,7 +1993,9 @@ func (p *relayProducer) recover(ctx context.Context, why string) {
 			continue
 		}
 		if src.ID != cur.ID {
-			p.s.recordSourceHealth(c.ID, cur, errOriginStalled, false)
+			if inputFailed {
+				p.s.recordSourceHealth(c.ID, cur, errOriginStalled, false)
+			}
 			p.s.emitSourceFailover(c, cur.ID, src.ID, why, "relay")
 			p.log.Warn("owned relay switched source", append([]any{"from", cur.ID, "to", src.ID}, p.s.duplicateFailoverLogAttrs(c, cur, src)...)...)
 		}

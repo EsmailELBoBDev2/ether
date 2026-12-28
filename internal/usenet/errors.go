@@ -169,6 +169,12 @@ func isPeerClosed(err error) bool {
 		errors.Is(err, io.ErrClosedPipe) || errors.Is(err, net.ErrClosed)
 }
 
+// isUnreachable reports a connection that was refused, or that nobody answered.
+func isUnreachable(err error) bool {
+	var op *net.OpError
+	return errors.As(err, &op) && op.Op == "dial" || isTimeoutError(err)
+}
+
 // isTimeoutError reports a deadline or inactivity timeout: the connection
 // it happened on is unusable, but it says nothing about its idle siblings.
 func isTimeoutError(err error) bool {

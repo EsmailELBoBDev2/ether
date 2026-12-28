@@ -345,7 +345,7 @@ func TestAPlayersReadWaitsWhileNoConnectionCanBeMade(t *testing.T) {
 }
 
 // However many reads wait, a provider that can't be reached is asked again after
-// ever longer rests, also beside one that answers but lacks the article.
+// rests of 1, 2, 4 and then 5 seconds, 13 to 16 times in 45 seconds, also beside one that answers but lacks the article.
 func TestWaitingReadsLetAProviderRest(t *testing.T) {
 	for _, second := range []bool{false, true} {
 		for name, answer := range map[string]func(context.Context) error{
@@ -395,7 +395,7 @@ func TestWaitingReadsLetAProviderRest(t *testing.T) {
 						})
 					}
 					wg.Wait()
-					if took, n := time.Since(start), dials.Load(); took < DefaultBackoffHold || n > 2*reads {
+					if took, n := time.Since(start), dials.Load(); took < DefaultBackoffHold || n > 2*reads-2 {
 						t.Errorf("%d connections tried in %v for %d reads", n, took, reads)
 					}
 				})

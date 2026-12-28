@@ -74,7 +74,7 @@ func (f *Fetcher) WaitRest(ctx context.Context) bool {
 	return first.brk.waitReady(ctx) == nil
 }
 
-// WaitProviderBackoff waits until at least one provider able to serve
+// WaitProviderBackoff is for a viewer's read. It waits until at least one provider able to serve
 // messageID leaves backoff (or returns an idle connection), or until no
 // non-disabled provider remains, or ctx ends. It returns ok=true when the
 // caller should retry the article fetch.
@@ -113,6 +113,7 @@ func (f *Fetcher) WaitProviderBackoff(ctx context.Context, messageID string, cau
 			if slices.Contains(knownMissing, p.key) {
 				continue
 			}
+			p.brk.awaited()
 			ready, disabled, hasTimer, wait, brkCh, idleCh := p.backoffWait()
 			if disabled {
 				continue

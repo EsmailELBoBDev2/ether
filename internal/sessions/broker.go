@@ -252,7 +252,6 @@ type brokerSession struct {
 	playID                string
 	clientID              string
 	playbackID            string
-	startupSuccessAt      time.Time
 	startupRetryFailure   *startupRetryFailure
 	startOver             bool
 	confirmedPlayback     bool // accepted playing timeline for this binding
@@ -381,7 +380,6 @@ type Broker struct {
 	lazyCleanupDone      chan struct{}
 	versionOffersShown   *lru.Cache[versionOfferScope, core.ReleaseVariant]
 	devices              map[deviceKey]frontend.SessionCapabilities
-	startupExpiryLogs    *lru.Cache[startupExpiryLogKey, struct{}] // guarded by mu
 	ownStartupFailures   map[ownStartupFailure]startupVideoFailure // guarded by mu
 	playCapsWriteMu      sync.Mutex
 	playCapsByDevice     map[deviceKey]rememberedPlayCaps
@@ -887,8 +885,6 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 	if req.Item != 0 {
 		if req.Intent.DeclaredCaps {
 			b.rememberPlayCaps(ctx, v, req.Protocol, req.Device, req.Item, req.Caps)
-		} else if play && !req.Intent.Estimate && !req.Caps.StaticRead && startupRecoverySurface(req.Protocol) && req.Caps.Version != "" {
-			b.refreshStartupClientVersion(ctx, v.ID, req.Protocol, req.Device.ID, req.Caps.Version)
 		}
 	}
 	// clientCap tracks Vela's own streaming cap (client.maxBitrate, together
@@ -2463,8 +2459,6 @@ func (b *Broker) Report(ctx context.Context, a frontend.SessionAccess, id string
 		switch {
 		case s.public.Protocol == "vela" && t.DecoderError:
 			b.notePlayerStartupVideoFailure(ctx, s, false)
-		case s.public.Protocol == "jellyfin" && t.SourceError && terminal:
-			b.notePlayerStartupVideoFailure(ctx, s, true)
 		case t.DecoderError || terminal:
 			b.noteStartupVideoFailure(ctx, s)
 		}
@@ -2835,11 +2829,7 @@ func (b *Broker) ReportItemProgress(ctx context.Context, a frontend.SessionAcces
 			if t.SourceError {
 				if (t.PlaybackID == "" || t.PlaybackID == s.public.ID || t.PlaybackID == s.playbackID) &&
 					s.matchesMediaSource(t.MediaSourceHandle, t.DefaultSource) {
-					if s.public.Protocol == "jellyfin" {
-						b.notePlayerStartupVideoFailure(ctx, s, true)
-					} else {
-						b.noteStartupVideoFailure(ctx, s)
-					}
+					b.noteStartupVideoFailure(ctx, s)
 				}
 				b.notePlayerFailure(s, true)
 			}
@@ -3035,7 +3025,6 @@ func (b *Broker) stopSessionLocked(ctx context.Context, s *brokerSession, retire
 	if !ok {
 		return nil
 	}
-	b.saveStartupRetryFailure(ctx, s)
 	if s.sourcePinned {
 		if pins, ok := b.deps.Playback.(core.PlaybackRevisionPin); ok {
 			pins.UnpinSourceRevision(s.playID)

@@ -344,6 +344,9 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 				startupRetry = local
 			}
 		}
+		if startupRetry == nil {
+			startupRetry = b.takeStartupRetryFailure(s) // what the player reported before it asked again
+		}
 		if ps, ok := b.deps.Playback.Session(s.playID); ok && ps != nil {
 			d := s.decision
 			if ps.DeliveryDecision != nil {

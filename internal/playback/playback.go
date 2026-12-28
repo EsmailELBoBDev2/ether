@@ -3384,7 +3384,7 @@ func (m *Manager) SetVelaOpeningDecisionContext(ctx context.Context, id string, 
 			prev.VideoCodec != d.VideoCodec || prev.MaxHeight != d.MaxHeight || prev.BitrateKbps != d.BitrateKbps ||
 			prev.Container != d.Container {
 			s.reserveRevision++
-			s.outputViewing = outputViewingClock{}
+			s.outputViewing = viewingClock{}
 		}
 		s.deliveryDecision = &d
 		s.decisionReason = d.Reason

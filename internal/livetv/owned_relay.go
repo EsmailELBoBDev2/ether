@@ -270,10 +270,17 @@ func (s *Service) newRelayProducer(ss *session, info core.MediaInfo, caps core.C
 			}
 		}
 	}
-	if dec.VideoCopy && plexOnApple(caps) {
-		// The tune's answer waits for this, never the list itself: Apple's
-		// player hangs on a first list that takes a target to come.
+	// The tune's answer waits for this, never the list itself: Apple's player hangs on a
+	// first list that takes a target to come.
+	switch {
+	case plexOnApple(caps):
 		tl.startHold, tl.startWait = plexAppleOpening, plexAppleOpening
+	case !dec.VideoCopy && leavesStillPlaylist(caps):
+		// The encoder opens with pieces of a quarter second. On one of those this player
+		// starts late or not at all.
+		tl.startHold, tl.startWait = cut, cut+time.Second
+	}
+	if tl.startHold > 0 {
 		if began := ss.info.StartedAt; !began.IsZero() {
 			tl.startHoldEnd = began.Add(startPairLimit)
 		}

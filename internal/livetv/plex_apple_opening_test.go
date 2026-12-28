@@ -79,7 +79,7 @@ func TestTheWaitForPlexOnAppleTVIsOnlyForWhatIsMissing(t *testing.T) {
 		"Plex on Android":     {caps: core.ClientCaps{Protocol: "plex", Platform: "Android"}, dec: copied, pieces: 1, listed: 2 * time.Second},
 		"Plex Web in Safari":  {caps: core.ClientCaps{Protocol: "plex", Product: "Plex Web", Platform: "Safari"}, dec: copied, pieces: 1, listed: 2 * time.Second},
 		"Jellyfin on an iPad": {caps: core.ClientCaps{Protocol: "jellyfin", Platform: "iPadOS"}, dec: copied, pieces: 1, listed: 2 * time.Second},
-		"converted":           {caps: plexTV, dec: core.Decision{Container: transcode.ContainerMPEGTS, VideoCodec: "h264"}, pieces: 1, listed: 2 * time.Second},
+		"converted":           {caps: plexTV, dec: core.Decision{Container: transcode.ContainerMPEGTS, VideoCodec: "h264"}, pieces: 4, listed: 8 * time.Second},
 	} {
 		t.Run(name, func(t *testing.T) {
 			now := time.Unix(1_000_000, 0)

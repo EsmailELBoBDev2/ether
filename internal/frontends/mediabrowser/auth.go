@@ -532,6 +532,10 @@ func (i *instance) fastResult(w http.ResponseWriter, r *http.Request, token stri
 		return
 	}
 	user, session := i.authUserDTO(v), i.authSessionDTO(r, v)
+	if err := i.applyAppSettings(r.Context(), v, user); err != nil {
+		http.Error(w, "Sign-in is temporarily unavailable. Try again later.", http.StatusServiceUnavailable)
+		return
+	}
 	i.attachViewerAvatarTag(r, user, v, token)
 	if i.protocol == "jellyfin" {
 		now := wireTime(time.Now())
@@ -802,7 +806,7 @@ func (i *instance) routes() error {
 				http.Error(w, "Unauthorized", 401)
 				return
 			}
-			jsonReply(w, i.userDTOWithTimes(r, v, token))
+			i.replyOwnUser(w, r, v, token)
 		}},
 		{"GET", "/Users/{userId}", i.getUserByID},
 		{"POST", "/Sessions/Logout", func(w http.ResponseWriter, r *http.Request) {

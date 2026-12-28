@@ -100,3 +100,45 @@ func TestPassingIncompleteTokenRowDoesNotRevokeFriend(t *testing.T) {
 		t.Fatal("incomplete row revoked an existing friend")
 	}
 }
+
+func TestObservedFriendRemovalNeedsConfirmation(t *testing.T) {
+	s, _, c := setup(t)
+	ctx := t.Context()
+	alice := plextv.Friend{PlexID: 100, Token: "alice-access"}
+	bob := plextv.Friend{PlexID: 101, Token: "bob-access"}
+	observe := func(fs ...plextv.Friend) {
+		t.Helper()
+		if err := s.SyncObservedFriends(ctx, fs); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(want bool) {
+		t.Helper()
+		if (s.ActivePlexUserByPlexID(101) != nil) != want {
+			t.Fatalf("Bob active, want %v at %v", want, c.now())
+		}
+		if _, err := s.Authenticate(ctx, bob.Token); (err == nil) != want {
+			t.Fatalf("Bob token, want access %v: %v", want, err)
+		}
+	}
+	observe(alice)
+	c.add(4 * time.Minute)
+	observe(alice)
+	check(true)
+	observe(alice, bob)
+	c.add(30 * time.Minute)
+	observe(alice)
+	check(true)
+	c.add(30 * time.Minute)
+	observe(alice)
+	check(false)
+	observe(alice, bob)
+	check(true)
+	id := s.ActivePlexUserByPlexID(101).ID
+	if err := s.SetOwnerEnabled(ctx, id, false); err != nil {
+		t.Fatal(err)
+	}
+	check(false)
+	observe(alice, bob)
+	check(false)
+}

@@ -1902,11 +1902,33 @@ RETURNING id, title`),
 	return uid, nil
 }
 
-// SyncFriends implements plextv.UserSync: it replaces the synced access
-// tokens, upserts friends' profiles (never their Ether settings) and
-// deactivates every non-owner absent from the authoritative membership list,
-// including viewers first discovered through personal-token validation.
+func init() {
+	// Share absence evidence across restarts and cluster nodes. A later
+	// positive observation on any node cancels the pending removal.
+	store.Register("auth", 19, `ALTER TABLE auth_users ADD COLUMN plex_missing_since BIGINT;
+ ALTER TABLE auth_users ADD COLUMN plex_missing_owner BIGINT;`)
+}
+
+// SyncObservedFriends accepts a complete remote observation. A missing
+// membership must be confirmed by another poll at least five minutes later.
+func (s *Service) SyncObservedFriends(ctx context.Context, friends []plextv.Friend) error {
+	if len(friends) == 0 {
+		return nil
+	}
+	for _, f := range friends {
+		if strings.TrimSpace(f.Token) == "" || (!f.Owned && f.PlexID <= 0) {
+			return nil
+		}
+	}
+	return s.syncFriends(ctx, friends, true)
+}
+
+// SyncFriends applies an authoritative local list without a confirmation delay.
 func (s *Service) SyncFriends(ctx context.Context, friends []plextv.Friend) error {
+	return s.syncFriends(ctx, friends, false)
+}
+
+func (s *Service) syncFriends(ctx context.Context, friends []plextv.Friend, observed bool) error {
 	s.membershipMu.Lock()
 	defer s.membershipMu.Unlock()
 	now := s.o.Now().Unix()
@@ -1926,24 +1948,27 @@ func (s *Service) SyncFriends(ctx context.Context, friends []plextv.Friend) erro
 	// in-memory snapshot may lag another node's last sync.
 	shareRulesChanged := make(map[int64]bool)
 	type priorFriend struct {
-		name   string
-		shared bool
+		missingSince, missingOwner sql.NullInt64
+		plexID                     int64
+		name                       string
+		shared                     bool
 	}
 	priorUsers := map[int64]priorFriend{}
-	rows, err := tx.QueryContext(ctx, `SELECT id, username, title, plex_shared
+	rows, err := tx.QueryContext(ctx, `SELECT id, username, title, plex_shared, plex_id, plex_missing_since, plex_missing_owner
 		FROM auth_users WHERE is_owner=0 AND plex_id IS NOT NULL`)
 	if err != nil {
 		return err
 	}
 	for rows.Next() {
-		var id int64
+		var since, owner sql.NullInt64
+		var id, plexID int64
 		var username, title string
 		var shared int
-		if err := rows.Scan(&id, &username, &title, &shared); err != nil {
+		if err := rows.Scan(&id, &username, &title, &shared, &plexID, &since, &owner); err != nil {
 			rows.Close()
 			return err
 		}
-		priorUsers[id] = priorFriend{name: plexViewerLabel(username, title, ""), shared: shared == 1}
+		priorUsers[id] = priorFriend{missingSince: since, missingOwner: owner, plexID: plexID, name: plexViewerLabel(username, title, ""), shared: shared == 1}
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
@@ -1961,6 +1986,31 @@ func (s *Service) SyncFriends(ctx context.Context, friends []plextv.Friend) erro
 		}
 	}
 	keep := map[int64]bool{}
+	// Preserve both the previous profile and its working tokens until
+	// absence (including a switch to pending) is confirmed. A positive
+	// observation clears the timer even when another viewer is missing.
+	missing := make(map[int64]bool)
+	preserve := make(map[int64]bool)
+	if observed {
+		for id, prev := range priorUsers {
+			n, present := lastProfile[prev.plexID]
+			if !prev.shared || (present && !friends[n].Pending) {
+				continue
+			}
+			since := prev.missingSince
+			if !since.Valid || prev.missingOwner.Int64 != ownerPlexID {
+				if _, err := tx.ExecContext(ctx, `UPDATE auth_users SET plex_missing_since=?,plex_missing_owner=? WHERE id=?`, now, ownerPlexID, id); err != nil {
+					return err
+				}
+				since.Int64 = now
+			}
+			if now-since.Int64 < 300 {
+				missing[id] = true
+				preserve[prev.plexID] = true
+				keep[id] = true
+			}
+		}
+	}
 	currentTokens := make(map[string]bool, len(friends))
 	var joined []ViewerEvent
 	for n, f := range friends {
@@ -1971,7 +2021,7 @@ func (s *Service) SyncFriends(ctx context.Context, friends []plextv.Friend) erro
 				continue
 			}
 			uid = ownerLocal
-		case f.PlexID == 0:
+		case f.PlexID == 0 || preserve[f.PlexID]:
 			continue
 		default:
 			p := normalizePlexProfile(f.PlexID, f.UUID, f.Username, f.Title, f.Email, f.Thumb)
@@ -1986,6 +2036,7 @@ func (s *Service) SyncFriends(ctx context.Context, friends []plextv.Friend) erro
 			}
 			if err := tx.QueryRowContext(ctx, InsertAccountSQL(`plex_id, uuid, username, title, plex_title_derived, email, thumb, is_home, restricted, active, plex_shared, origin, plex_sections, created_at, updated_at, plex_home_pin`, `?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'friend', ?, ?, ?, ?`, `ON CONFLICT(plex_id) DO UPDATE SET `+mergePlexProfileSQL+`
 	is_home=excluded.is_home, restricted=excluded.restricted,
+ plex_missing_since=NULL, plex_missing_owner=NULL,
 	plex_shared=CASE WHEN auth_users.is_owner=1 THEN 1 ELSE excluded.active END,
  active=CASE WHEN auth_users.is_owner=1 THEN 1 WHEN auth_users.owner_enabled=1 THEN excluded.active ELSE 0 END,
 	origin=CASE WHEN auth_users.origin='owner' THEN auth_users.origin ELSE 'friend' END,
@@ -2042,18 +2093,19 @@ RETURNING id, username, title, plex_shared, is_owner, is_home`),
 			return err
 		}
 	}
-	tokenRows, err := tx.QueryContext(ctx, `SELECT token_hash FROM auth_tokens WHERE source=? ORDER BY token_hash`, sourceFriend)
+	tokenRows, err := tx.QueryContext(ctx, `SELECT token_hash,user_id FROM auth_tokens WHERE source=? ORDER BY token_hash`, sourceFriend)
 	if err != nil {
 		return err
 	}
 	var removedTokens []string
 	for tokenRows.Next() {
 		var hash string
-		if err := tokenRows.Scan(&hash); err != nil {
+		var uid int64
+		if err := tokenRows.Scan(&hash, &uid); err != nil {
 			tokenRows.Close()
 			return err
 		}
-		if !currentTokens[hash] {
+		if !missing[uid] && !currentTokens[hash] {
 			removedTokens = append(removedTokens, hash)
 		}
 	}
@@ -2089,7 +2141,7 @@ RETURNING id, username, title, plex_shared, is_owner, is_home`),
 		return err
 	}
 	for _, id := range gone {
-		if _, err := tx.ExecContext(ctx, `UPDATE auth_users SET active=0, plex_shared=0, updated_at=? WHERE id=?`, now, id); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE auth_users SET active=0, plex_shared=0, plex_missing_since=NULL, plex_missing_owner=NULL, updated_at=? WHERE id=?`, now, id); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM auth_plex_defaults WHERE user_id=?`, id); err != nil {
@@ -2099,6 +2151,7 @@ RETURNING id, username, title, plex_shared, is_owner, is_home`),
 	if err := tx.Commit(); err != nil {
 		return err
 	}
+
 	if len(gone) > 0 {
 		s.accessChanged()
 		s.log.Info("friends lost access", "count", len(gone))

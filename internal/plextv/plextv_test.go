@@ -344,7 +344,7 @@ const accessTokensXML = `<?xml version="1.0" encoding="UTF-8"?>
     <sections><section key="1"/><section key="/library/sections/2"/></sections>
   </token>
   <token token="friend-b" owned="0" username="bob" id="101" all_libraries="1"/>
-  <token owned="0" username="notoken" id="102"/>
+  <token tokenDisabled="1" token="disabled" id="102"/>
 </tokens>`
 
 const usersXML = `<?xml version="1.0" encoding="UTF-8"?>
@@ -770,7 +770,7 @@ func (u *fakeUsers) SetOwner(ctx context.Context, a Account, tok string) error {
 	return nil
 }
 
-func (u *fakeUsers) SyncFriends(ctx context.Context, fs []Friend) error {
+func (u *fakeUsers) SyncObservedFriends(ctx context.Context, fs []Friend) error {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	u.syncCalls++
@@ -1282,5 +1282,13 @@ func TestRegistrarFriendSyncBackoffAndManualRecheck(t *testing.T) {
 	r.runDue(ctx)
 	if st := r.Status(); st.FriendSyncError != "" || st.Friends != 2 {
 		t.Fatalf("after manual recheck: err=%q friends=%d", st.FriendSyncError, st.Friends)
+	}
+}
+
+func TestMembershipRowsRejectIncompleteLists(t *testing.T) {
+	for _, body := range []string{"", "null", "<tokens/>", "<html><token/></html>", "<tokens><token/>", "<tokens><token/></tokens><other/>", "<tokens><bad/></tokens>", `<tokens size="2"><token/></tokens>`, `<MediaContainer offset="1"><token/></MediaContainer>`} {
+		if _, err := membershipRows([]byte(body), "token"); err == nil {
+			t.Errorf("accepted %q", body)
+		}
 	}
 }

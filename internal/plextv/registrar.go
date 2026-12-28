@@ -32,7 +32,7 @@ type ConfigStore interface {
 // internal/auth).
 type UserSync interface {
 	SetOwner(ctx context.Context, owner Account, serverToken string) error
-	SyncFriends(ctx context.Context, friends []Friend) error
+	SyncObservedFriends(ctx context.Context, friends []Friend) error
 }
 
 // WANDetector finds the public IP (remote.WANDetector).
@@ -1571,7 +1571,7 @@ func (r *Registrar) SyncFriendsNow(ctx context.Context) error {
 			}
 		}
 		fromUsers = true
-		err = r.o.Users.SyncFriends(ctx, friends)
+		err = r.o.Users.SyncObservedFriends(ctx, friends)
 	}
 	defer r.notifyChange()
 	r.mu.Lock()
@@ -1587,6 +1587,9 @@ func (r *Registrar) SyncFriendsNow(ctx context.Context) error {
 	r.st.ServerTokenRequired = serverTokenRequired(err)
 	if err != nil {
 		switch {
+		case errors.Is(err, errIncompleteMembership):
+			r.st.FriendSyncError = err.Error()
+			r.next[taskFriends] = r.o.Now().Add(r.o.FriendSyncInterval)
 		case serverTokenRequired(err):
 			r.st.ServerTokenRequired = true
 			r.st.FriendSyncError = err.Error()

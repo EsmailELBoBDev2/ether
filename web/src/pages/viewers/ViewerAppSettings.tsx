@@ -138,13 +138,6 @@ export function ViewerAppSettings({ id }: { id: number }) {
       title={t("App settings")}
       description={t("Used by Vela, and by Jellyfin and Emby where they support it.")}
     >
-      {!reply.stored ? (
-        <p className="text-sm text-fg-muted">
-          {t(
-            "Vela sends this viewer's own choices the first time they open it, unless you change one here first.",
-          )}
-        </p>
-      ) : null}
       <SettingsRow
         className="max-sm:flex-row max-sm:items-center"
         title={t("Play the next episode automatically")}

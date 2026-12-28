@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/braedonsaunders/ether/internal/store"
@@ -86,20 +87,68 @@ func TestStoreRoundTrip(t *testing.T) {
 	}
 	doc.AutoplayNext = false
 	doc.StillWatching = 0
-	if _, err := s.Put(ctx, 7, doc); err != nil {
-		t.Fatal(err)
+	if saved, err := s.Save(ctx, 7, json.RawMessage(`{"autoplayNext":false,"stillWatching":0}`)); err != nil || saved != doc {
+		t.Fatalf("save = %+v %v, want %+v", saved, err, doc)
 	}
 	// A fresh Store reads the database, not this one's copy.
 	got, stored, err := New(s.db).Get(ctx, 7)
 	if err != nil || !stored || got != doc {
 		t.Fatalf("get = %+v %v %v, want %+v", got, stored, err, doc)
 	}
-	bad := doc
-	bad.SkipRecap = "never"
-	if _, err := s.Put(ctx, 7, bad); err == nil {
-		t.Fatal("Put must validate")
+	var invalid Invalid
+	if _, err := s.Save(ctx, 7, json.RawMessage(`{"skipRecap":"never"}`)); !errors.As(err, &invalid) {
+		t.Fatalf("Save must validate, got %v", err)
 	}
-	if got, _, _ := s.Get(ctx, 7); got != doc {
-		t.Fatalf("a refused Put changed the stored settings: %+v", got)
+	if got, _, _ := New(s.db).Get(ctx, 7); got != doc {
+		t.Fatalf("a refused change was stored: %+v", got)
+	}
+}
+
+// Two nodes share one database, and each keeps a copy for a few seconds. A
+// change made through one must not undo what the other just saved.
+func TestSaveKeepsAnotherNodesChange(t *testing.T) {
+	ctx := context.Background()
+	first := New(store.OpenTest(t))
+	second := New(first.db)
+	for _, s := range []*Store{first, second} {
+		if _, _, err := s.Get(ctx, 7); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := first.Save(ctx, 7, json.RawMessage(`{"autoplayNext":false}`)); err != nil {
+		t.Fatal(err)
+	}
+	if doc, _, _ := second.Get(ctx, 7); !doc.AutoplayNext {
+		t.Fatal("the second node has no older copy, so this proves nothing")
+	}
+	want := Default()
+	want.AutoplayNext = false
+	want.SkipIntro = "automatic"
+	if got, err := second.Save(ctx, 7, json.RawMessage(`{"skipIntro":"automatic"}`)); err != nil || got != want {
+		t.Fatalf("saved = %+v %v, want %+v", got, err, want)
+	}
+	if got, _, err := New(first.db).Get(ctx, 7); err != nil || got != want {
+		t.Fatalf("stored = %+v %v, want %+v", got, err, want)
+	}
+}
+
+func TestSavesAtTheSameTimeAreAllKept(t *testing.T) {
+	ctx := context.Background()
+	db := store.OpenTest(t)
+	var wg sync.WaitGroup
+	for _, change := range []string{
+		`{"autoplayNext":false}`, `{"stillWatching":5}`, `{"skipIntro":"off"}`, `{"skipCredits":"off"}`,
+		`{"skipRecap":"off"}`, `{"hideSpoilers":{"stills":true}}`, `{"hideSpoilers":{"names":true}}`,
+	} {
+		wg.Go(func() {
+			if _, err := New(db).Save(ctx, 7, json.RawMessage(change)); err != nil {
+				t.Errorf("%s: %v", change, err)
+			}
+		})
+	}
+	wg.Wait()
+	want := Document{StillWatching: 5, SkipIntro: "off", SkipCredits: "off", SkipRecap: "off", HideSpoilers: Spoilers{Stills: true, Names: true}}
+	if got, _, err := New(db).Get(ctx, 7); err != nil || got != want {
+		t.Fatalf("stored = %+v %v, want %+v", got, err, want)
 	}
 }

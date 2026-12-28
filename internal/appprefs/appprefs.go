@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -146,10 +147,21 @@ func (s *Store) Get(ctx context.Context, viewerID int64) (Document, bool, error)
 	if ok && s.now().Sub(entry.at) < cacheTTL {
 		return entry.doc, entry.stored, nil
 	}
+	doc, stored, err := read(ctx, s.db, viewerID)
+	if err != nil {
+		return Default(), false, err
+	}
+	s.remember(viewerID, doc, stored)
+	return doc, stored, nil
+}
+
+// read answers from the database itself.
+func read(ctx context.Context, q interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}, viewerID int64) (Document, bool, error) {
 	var raw string
-	err := s.db.QueryRowContext(ctx, `SELECT document FROM appprefs_viewers WHERE viewer_id=?`, viewerID).Scan(&raw)
+	err := q.QueryRowContext(ctx, `SELECT document FROM appprefs_viewers WHERE viewer_id=?`, viewerID).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
-		s.remember(viewerID, Default(), false)
 		return Default(), false, nil
 	}
 	if err != nil {
@@ -160,7 +172,6 @@ func (s *Store) Get(ctx context.Context, viewerID int64) (Document, bool, error)
 	if json.Unmarshal([]byte(raw), &doc) != nil || doc.Validate() != nil {
 		doc = Default()
 	}
-	s.remember(viewerID, doc, true)
 	return doc, true, nil
 }
 
@@ -173,21 +184,40 @@ func (s *Store) remember(viewerID int64, doc Document, stored bool) {
 	s.cache[viewerID] = cached{doc: doc, stored: stored, at: s.now()}
 }
 
-// Put validates and stores a viewer's settings.
-func (s *Store) Put(ctx context.Context, viewerID int64, doc Document) (Document, error) {
+// Save applies a change (see Patch) to the stored settings. It reads them in
+// the transaction that writes them, never from the copy Get may answer with,
+// so a change another node made a moment ago is kept.
+func (s *Store) Save(ctx context.Context, viewerID int64, change json.RawMessage) (Document, error) {
 	if s == nil || viewerID <= 0 {
-		return doc, errors.New("appprefs: invalid viewer")
+		return Default(), errors.New("appprefs: invalid viewer")
 	}
-	if err := doc.Validate(); err != nil {
-		return doc, err
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Default(), err
+	}
+	defer tx.Rollback()
+	// A viewer without a row has none to lock, so the lock is on a key.
+	if err := store.LockKey(ctx, store.DialectOf(s.db), tx, "app-settings:"+strconv.FormatInt(viewerID, 10)); err != nil {
+		return Default(), err
+	}
+	current, _, err := read(ctx, tx, viewerID)
+	if err != nil {
+		return Default(), err
+	}
+	doc, err := Patch(current, change)
+	if err != nil {
+		return current, err
 	}
 	raw, err := json.Marshal(doc)
 	if err != nil {
-		return doc, err
+		return current, err
 	}
-	if _, err := s.db.ExecContext(ctx, `INSERT INTO appprefs_viewers(viewer_id,document,updated_at) VALUES(?,?,?)
+	if _, err := tx.ExecContext(ctx, `INSERT INTO appprefs_viewers(viewer_id,document,updated_at) VALUES(?,?,?)
 		ON CONFLICT(viewer_id) DO UPDATE SET document=excluded.document,updated_at=excluded.updated_at`, viewerID, string(raw), s.now().Unix()); err != nil {
-		return doc, err
+		return current, err
+	}
+	if err := tx.Commit(); err != nil {
+		return current, err
 	}
 	s.remember(viewerID, doc, true)
 	return doc, nil

@@ -18,7 +18,7 @@ import (
 type appSettingsRuntime struct {
 	once sync.Once
 	docs *appprefs.Store
-	// mu keeps one change from overwriting another made at the same time.
+	// mu saves one change at a time, so the copy this node keeps is the last one.
 	mu sync.Mutex
 }
 
@@ -42,16 +42,7 @@ func (h appSettingsHost) AppSettings(ctx context.Context, viewerID int64) (apppr
 func (h appSettingsHost) SaveAppSettings(ctx context.Context, viewerID int64, change json.RawMessage) (appprefs.Reply, error) {
 	h.a.appSettings.mu.Lock()
 	defer h.a.appSettings.mu.Unlock()
-	docs := h.a.appSettingsStore()
-	current, _, err := docs.Get(ctx, viewerID)
-	if err != nil {
-		return appprefs.Reply{}, err
-	}
-	next, err := appprefs.Patch(current, change)
-	if err != nil {
-		return appprefs.Reply{}, err
-	}
-	saved, err := docs.Put(ctx, viewerID, next)
+	saved, err := h.a.appSettingsStore().Save(ctx, viewerID, change)
 	if err != nil {
 		return appprefs.Reply{}, err
 	}

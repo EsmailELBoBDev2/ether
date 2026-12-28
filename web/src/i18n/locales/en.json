@@ -13660,7 +13660,6 @@
   "m_1b94048db90379": "Refresh now",
   "m_1b9487fe72b9eb": "Sets the name each viewer sees for their personal channel in the guide. The viewer's name replaces the placeholder: 'Viewer's name + TV', '... + Live' or 'Made for ...'. A name set on a viewer's own page wins.",
   "m_1b955a79ea9204": "Run the test",
-  "m_1b963143929e98": "Vela sends this viewer's own choices the first time they open it, unless you change one here first.",
   "m_1b96a978d413b5": "One model call per title and language, then cached. Hosted providers may charge for it.",
   "m_1b9974c46bf10e": "The news server's port.",
   "m_1b99f695e00b83": "Pick a value to apply this rule. It's left out of the preview until then.",

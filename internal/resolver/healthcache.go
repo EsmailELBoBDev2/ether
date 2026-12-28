@@ -323,7 +323,7 @@ func (s *Service) VerifyPlaybackResolution(ctx context.Context, res *core.Resolu
 				// After a restart only this link says which content failed.
 				rel, extraKeys = s.learnReleaseContent(ctx, res.Title, rel, res.NZB)
 			}
-			s.recordUsenetVerdict(rel, res.NZB, false, err.Error())
+			s.recordUsenetRejection(rel, res.NZB, err)
 			s.recordFailedValidation(ctx, rel, validation{nzb: res.NZB, err: err, healthChecked: true, extraContentKeys: extraKeys})
 			if confirmedAbsent && id != "" && namedFile(rel, res.NZB) == "" {
 				// The existing bookkeeping queue detaches the write from

@@ -817,12 +817,10 @@ func (s *Service) validateOne(ctx context.Context, rel core.Release) (result val
 				if !v.healthCached && v.stagedHealth == nil && !pinned && ctx.Value(speculativeHealthKey{}) == nil {
 					if v.healthy && v.err == nil {
 						s.recordUsenetVerdict(rel, v.nzb, true, "")
-					} else if (!v.healthy && v.err == nil) || permanentFailure(v.err) && !errors.Is(v.err, core.ErrArticleMissing) {
-						reason := "health_unhealthy"
-						if v.err != nil {
-							reason = v.err.Error()
-						}
-						s.recordUsenetVerdict(rel, v.nzb, false, reason)
+					} else if v.err == nil {
+						s.recordUsenetVerdict(rel, v.nzb, false, "health_unhealthy")
+					} else if permanentFailure(v.err) && !errors.Is(v.err, core.ErrArticleMissing) {
+						s.recordUsenetRejection(rel, v.nzb, v.err)
 					}
 				}
 			}

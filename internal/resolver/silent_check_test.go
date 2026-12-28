@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -217,32 +218,129 @@ func TestTheCheckBeforeOpeningGivesUpWithoutAVerdict(t *testing.T) {
 	}
 }
 
-type packWithoutVideo struct{ checks atomic.Int32 }
-
-func (h *packWithoutVideo) Check(context.Context, []byte) (bool, error) {
-	h.checks.Add(1)
-	return false, fmt.Errorf("%w: %w: 7z holds no video (9 files)", core.ErrReleaseRejected, stream.ErrNoPlayableFile)
+// packHealth is a check of a pack for one episode. It gives err for the ones in lacks.
+type packHealth struct {
+	episode int
+	lacks   []int
+	err     error
+	checks  int
 }
 
-// What a pack holds does not change. The next Play of the same episode leaves it out; for
-// another episode it is looked at.
-func TestAPackWithoutTheEpisodeIsCheckedOnce(t *testing.T) {
-	h := &packWithoutVideo{}
-	s := New(&fakeIndexer{}, h, nil, testCfg(), Options{HealthTTL: -1})
-	defer s.Close()
-	now := time.Now()
-	s.now = func() time.Time { return now }
-	verify := func(episode int, checks int32) {
-		t.Helper()
-		rel := core.Release{ID: fmt.Sprintf("pack-e%d", episode), Name: "Show.S01.1080p", Protocol: core.ProtocolUsenet, ContentID: "nzb:pack",
-			Info: core.ReleaseInfo{Title: "Show", Seasons: []int{1}, FullSeason: true}, Target: &core.ReleaseTarget{Season: 1, Episode: episode}}
-		err := s.VerifyPlaybackResolution(core.WithExplicitPlay(t.Context()), &core.Resolution{Release: rel, NZB: []byte("nzb:pack")})
-		if err == nil || h.checks.Load() != checks {
-			t.Fatalf("episode %d: %v after %d checks, want %d", episode, err, h.checks.Load(), checks)
+func (h *packHealth) Check(context.Context, []byte) (bool, error) {
+	h.checks++
+	if slices.Contains(h.lacks, h.episode) {
+		return false, h.err
+	}
+	return true, nil
+}
+
+type packIndexer struct{ *fakeIndexer }
+
+func (packIndexer) FetchNZB(context.Context, core.Release) ([]byte, error) {
+	return []byte(scopedNZB), nil
+}
+
+// packRun plays episodes of one season pack.
+type packRun struct {
+	s *Service
+	h *packHealth
+	t *testing.T
+}
+
+func newPackRun(t *testing.T, err error, lacks ...int) *packRun {
+	h := &packHealth{err: fmt.Errorf("%w: %w", core.ErrReleaseRejected, err), lacks: lacks}
+	s := New(packIndexer{&fakeIndexer{}}, h, nil, testCfg(), Options{HealthTTL: -1})
+	t.Cleanup(func() { _ = s.Close() })
+	return &packRun{s, h, t}
+}
+
+func (r *packRun) release(episode int) core.Release {
+	r.h.episode = episode
+	rel := core.Release{ID: fmt.Sprintf("pack-e%d", episode), Name: "Show.S01.1080p", Protocol: core.ProtocolUsenet, NZBURL: "https://indexer.example/get/1",
+		Info: core.ReleaseInfo{Title: "Show", Seasons: []int{1}, FullSeason: true}, Target: &core.ReleaseTarget{Season: 1, Episode: episode}}
+	r.s.rememberReleases(&core.Title{Key: core.EpisodeKey(1, 1, episode), Type: core.TypeEpisode}, []core.Release{rel})
+	return rel
+}
+
+// The ways a copy is looked at: just before it opens, and in the ranked search, which notes
+// what it finds.
+func (r *packRun) verify(episode int) error {
+	rel := r.release(episode)
+	return r.s.VerifyPlaybackResolution(core.WithExplicitPlay(r.t.Context()), &core.Resolution{Title: core.EpisodeKey(1, 1, episode), Release: rel, NZB: []byte(scopedNZB)})
+}
+
+func (r *packRun) rank(episode int) error {
+	rel := r.release(episode)
+	v := r.s.validateOne(core.WithExplicitPlay(r.t.Context()), rel)
+	if v.err != nil {
+		r.s.recordFailedValidation(r.t.Context(), rel, v)
+	}
+	return v.err
+}
+
+// What a pack holds does not change: an episode it lacks is looked for once. It says
+// nothing about the others. Missing volumes do.
+func TestAPackIsRejectedForTheEpisodeItLacks(t *testing.T) {
+	open := func(r *packRun, episode int) error { // it opened unchecked and did not play
+		return errors.Join(r.h.err, r.s.MarkUnreadable(r.t.Context(), r.release(episode), []byte(scopedNZB), "invalid source on open"))
+	}
+	for name, first := range map[string]func(*packRun, int) error{"before opening": (*packRun).verify, "ranked": (*packRun).rank, "opened": open} {
+		for _, err := range []error{stream.ErrNoPlayableFile, core.ErrWrongContent, stream.ErrIncomplete} {
+			whole := err == stream.ErrIncomplete
+			if whole && name == "opened" {
+				continue // nobody looked at the rest of the pack
+			}
+			t.Run(name+"/"+err.Error(), func(t *testing.T) {
+				r := newPackRun(t, err, 5)
+				now := time.Now()
+				r.s.now = func() time.Time { return now }
+				if first(r, 5) == nil {
+					t.Fatal("episode 5 passed")
+				}
+				now = now.Add(failedHealthTTL + time.Minute)
+				before := r.h.checks
+				if r.verify(5) == nil || r.rank(5) == nil || r.h.checks != before {
+					t.Fatalf("episode 5 was checked %d times more", r.h.checks-before)
+				}
+				if err := r.rank(6); (err != nil) != whole {
+					t.Fatalf("episode 6 in the ranked search: %v", err)
+				}
+			})
 		}
 	}
-	verify(5, 1)
-	now = now.Add(failedHealthTTL + time.Minute)
-	verify(5, 1)
-	verify(6, 2)
+}
+
+// The owner's own passed check of the copy, or allowing it, lifts all of that.
+func TestTheOwnerLiftsARejectedPack(t *testing.T) {
+	lift := map[string]func(*packRun, string) error{
+		"checked": func(r *packRun, id string) error {
+			_, err := r.s.CheckRelease(r.t.Context(), id, core.EpisodeKey(1, 1, 5))
+			return err
+		},
+		"allowed": func(r *packRun, id string) error {
+			if _, err := r.s.Unblock(r.t.Context(), id); err != nil && !errors.Is(err, core.ErrNotFound) {
+				return err
+			}
+			return nil
+		},
+	}
+	for name, lift := range lift {
+		for way, first := range map[string]func(*packRun, int) error{"before opening": (*packRun).verify, "ranked": (*packRun).rank} {
+			for _, err := range []error{stream.ErrNoPlayableFile, stream.ErrIncomplete} {
+				t.Run(name+"/"+way+"/"+err.Error(), func(t *testing.T) {
+					r := newPackRun(t, err, 5)
+					if first(r, 5) == nil {
+						t.Fatal("episode 5 passed")
+					}
+					r.h.lacks = nil
+					if err := lift(r, "pack-e5"); err != nil {
+						t.Fatal(err)
+					}
+					if err := r.rank(5); err != nil {
+						t.Fatalf("afterwards: %v", err)
+					}
+				})
+			}
+		}
+	}
 }

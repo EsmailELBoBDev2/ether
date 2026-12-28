@@ -1,0 +1,51 @@
+package auth
+
+import (
+	"context"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/braedonsaunders/ether/internal/plextv"
+)
+
+type passingPlexReply func(*http.Request) (*http.Response, error)
+
+func (f passingPlexReply) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestPassingNullResourcesDoNotRevokeViewer(t *testing.T) {
+	s, _, clock := setup(t)
+	ctx := context.Background()
+	resources := `[{"clientIdentifier":"mid","provides":"server","ownerId":42}]`
+	hc := &http.Client{Transport: passingPlexReply(func(r *http.Request) (*http.Response, error) {
+		body := `{"id":300,"username":"kid"}`
+		if r.URL.Path == "/api/v2/resources" {
+			body = resources
+		}
+		return &http.Response{Request: r, StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}
+	c, err := plextv.New(plextv.Options{BaseURL: "https://example.invalid", HTTPClient: hc, Identity: plextv.Identity{Product: "Plex Media Server", ClientIdentifier: "mid"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.o.Validator = PlexTVValidator{Client: c, MachineID: "mid", ClaimedOwner: func() int64 { return 42 }}
+	u, err := s.Authenticate(ctx, "home-user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	good := resources
+	clock.add(11 * time.Minute)
+	resources = "null"
+	_, _ = s.Authenticate(ctx, "home-user")
+	resources = good
+	clock.add(2 * time.Hour)
+	if _, err := s.Authenticate(ctx, "home-user"); err != nil {
+		var active int
+		if e := s.db.QueryRow("SELECT active FROM auth_users WHERE id=?", u.ID).Scan(&active); e != nil {
+			t.Fatal(e)
+		}
+		t.Fatalf("healthy recheck after null resources: %v, stored active=%d", err, active)
+	}
+}

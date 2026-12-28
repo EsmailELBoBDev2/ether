@@ -3267,7 +3267,8 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 		resumeHint = s.resumeStartHint(ctx, pr, p, entry, priorEntry)
 	}
 	startAt := ps.SourcePosition(p.offset)
-	if restartAt := directRestartOffset(ps, p, entry, priorEntry); restartAt > 0 {
+	restartAt := directRestartOffset(ps, p, entry, priorEntry)
+	if restartAt > 0 {
 		startAt, resumeHint = restartAt, 0
 	}
 	startupOffset := startAt - ps.SegmentStart
@@ -3284,9 +3285,10 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 		// the container index proves the cuts.
 		indexedCopyOpening = 3
 	}
-	if roku {
-		// Roku seeks to the resume point on the playlist's clock. Preserve
-		// the full media timeline so the player doesn't apply the offset twice.
+	if roku || (restartAt > 0 && ps.SegmentStart == 0) {
+		// A player recovering from Direct Play can seek on the full playlist
+		// just like Roku. Start only the encoder at the replacement position.
+		// A combined file still needs the preceding episodes trimmed.
 		startAt, firstSegmentAt = 0, startAt
 	}
 	if roku && dec.EncodesVideo(ps.Info) {

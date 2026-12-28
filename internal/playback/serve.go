@@ -456,13 +456,17 @@ func (m *Manager) streamClientRange(ctx context.Context, w io.Writer, s *session
 		first, last := g.info.Keyframes[0], g.info.Keyframes[len(g.info.Keyframes)-1]
 		media = core.MediaByteSpan{Start: first.Offset, End: last.Offset + int64(max(1, last.SampleSize))}
 	}
+	// Direct songs often have no video index or probed media span. Written
+	// audio counts as delivery even when the player only preloads the song.
+	// The playing report still decides whether the listener started it.
+	audio := media.End <= media.Start && !g.info.Estimated && g.info.AudioOnly()
 	g.mu.Unlock()
 	writeOffset := start
 	checkStartupMedia := !core.IsPlaybackProbe(ctx)
 	count := func(n int) {
 		now := m.now()
 		nextOffset := writeOffset + int64(n)
-		if n > 0 && checkStartupMedia && media.Overlaps(writeOffset, nextOffset) {
+		if n > 0 && checkStartupMedia && (audio || media.Overlaps(writeOffset, nextOffset)) {
 			s.noteStartupMedia(g, now)
 			checkStartupMedia = false
 		}

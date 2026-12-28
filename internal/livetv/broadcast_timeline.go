@@ -28,6 +28,7 @@ type broadcastTimeline struct {
 	spans  []*deliverySpan // oldest first
 	opened int             // spans ever opened
 	epoch  time.Time       // wall time of the session's media second zero
+	early  *time.Duration  // see ahead
 	cutoff time.Time       // media that ended before this no longer exists for the viewer
 	closed bool
 }
@@ -335,6 +336,20 @@ func (t *broadcastTimeline) origin(fallback func() (time.Time, error)) (time.Tim
 		t.epoch = epoch
 	}
 	return t.epoch, nil
+}
+
+// ahead is how far the media of the session's first list lay ahead of the clock.
+// An output is made ahead of time as far as its provider allows, but by DASH's
+// clock a piece doesn't exist before its last picture is due: a player waits for it
+// or leaves it out. The session's clock therefore starts that much earlier for good.
+func (t *broadcastTimeline) ahead(now time.Duration) time.Duration {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.early == nil {
+		now = max(0, now)
+		t.early = &now
+	}
+	return *t.early
 }
 
 // initName is the span's init section in this viewer's playlists.

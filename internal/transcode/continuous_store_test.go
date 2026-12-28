@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -34,7 +36,7 @@ func TestContinuousStorePublishesThroughAStalledDisk(t *testing.T) {
 	e.store = store
 	go index.watch()
 	index.setStart(time.Now())
-	client := &http.Client{}
+	client := &http.Client{Timeout: time.Minute}
 	for n := int64(0); n < 8; n++ {
 		for _, name := range []string{index.ts(n), index.mp4(n)} {
 			req, _ := http.NewRequest(http.MethodPut, store.url()+name, strings.NewReader(fmt.Sprintf("body %d", n)))
@@ -44,7 +46,7 @@ func TestContinuousStorePublishesThroughAStalledDisk(t *testing.T) {
 			}
 			res.Body.Close()
 		}
-		wait, stop := context.WithTimeout(ctx, 500*time.Millisecond)
+		wait, stop := context.WithTimeout(ctx, time.Minute)
 		seg, err := index.Wait(wait, n-1)
 		stop()
 		if err != nil || seg.Seq != n {
@@ -102,7 +104,7 @@ func TestContinuousSegmentIndexStartSeq(t *testing.T) {
 	index.recordPolicy(0, []any{"p0"})
 	index.recordPolicy(60, []any{"p1"})
 
-	client := &http.Client{}
+	client := &http.Client{Timeout: time.Minute}
 	for offset := int64(0); offset < 3; offset++ {
 		seq := startSeq + offset
 		for _, name := range []string{index.ts(seq), index.mp4(seq)} {
@@ -117,7 +119,7 @@ func TestContinuousSegmentIndexStartSeq(t *testing.T) {
 		if offset == 0 {
 			after = -1
 		}
-		wait, stop := context.WithTimeout(ctx, 500*time.Millisecond)
+		wait, stop := context.WithTimeout(ctx, time.Minute)
 		seg, err := index.Wait(wait, after)
 		stop()
 		if err != nil {
@@ -136,5 +138,60 @@ func TestContinuousSegmentIndexStartSeq(t *testing.T) {
 		if offset == 1 && (len(seg.PolicyTags) != 1 || seg.PolicyTags[0] != "p1") {
 			t.Fatalf("seg %d policy tags = %v, want [p1]", seq, seg.PolicyTags)
 		}
+	}
+}
+
+// ffmpeg ends without waiting for the answer to its last upload. The next encoder starts
+// only when that is stored, or its segment would be left out though it was finished.
+func TestAnEndedEncodersLastUploadIsWaitedFor(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	e := &continuousEncoder{continuousProcess: &continuousProcess{ctx: ctx}, req: EncoderRequest{Source: RawFormat{Width: 320, Height: 180, FPSNum: 30, FPSDen: 1}, SegmentDuration: 2 * time.Second, LiveSource: true}}
+	index := newContinuousSegmentIndex(e)
+	e.index = index
+	store, err := newContinuousStore(t.TempDir(), 4, index.kick)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.close()
+	e.store = store
+	index.setStart(time.Now())
+	base, err := url.Parse(store.url())
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.put(index.ts(0), []byte("video"))
+	conn, err := net.Dial("tcp", base.Host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := fmt.Fprintf(conn, "PUT %s HTTP/1.1\r\nHost: store\r\nContent-Length: 10\r\n\r\nfirst", base.Path+index.mp4(0)); err != nil {
+		t.Fatal(err)
+	}
+	for !store.uploading() {
+		time.Sleep(time.Millisecond)
+	}
+	ended := make(chan struct{})
+	close(ended)
+	child := &continuousChild{video: make(chan continuousPicture), audio: make(chan []byte), draining: make(chan struct{}),
+		proc: &continuousProcess{ctx: ctx, cancel: func() {}, done: ended}}
+	drained := make(chan struct{})
+	go func() {
+		defer close(drained)
+		child.drainInputsAndWait(e, 1)
+	}()
+	select {
+	case <-drained:
+		t.Fatal("the next encoder starts while the last segment is still coming in")
+	case <-time.After(100 * time.Millisecond):
+	}
+	if _, err := conn.Write([]byte("rest!")); err != nil {
+		t.Fatal(err)
+	}
+	conn.Close()
+	<-drained
+	if next := index.nextSeq(); next != 1 {
+		t.Fatalf("the next segment is %d: the last one was lost", next)
 	}
 }

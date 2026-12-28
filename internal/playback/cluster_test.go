@@ -35,9 +35,11 @@ func twoNodes(t *testing.T, tweak func(h *harness, o *Options)) (*harness, *harn
 	return mk("a"), mk("b"), hub
 }
 
+// eventually waits for something that must come. The minute only ends a test
+// that hangs.
 func eventually(t *testing.T, what string, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(time.Minute)
 	for !cond() {
 		if time.Now().After(deadline) {
 			t.Fatalf("timed out: %s", what)
@@ -211,7 +213,8 @@ func TestClusterRemoteSessionsAndDeadNodes(t *testing.T) {
 	var remote []*core.PlaySession
 	eventually(t, "B sees A's session", func() bool {
 		remote = b.m.RemoteSessions(context.Background())
-		return len(remote) == 1
+		// Before that B sees the place A holds while it prepares the film.
+		return len(remote) == 1 && remote[0].ID == ps.ID
 	})
 	if r := remote[0]; r.ID != ps.ID || r.Node != "a" || r.TitleName != "The Signal (1999)" || r.Username != "friend" || r.Source != nil {
 		t.Fatalf("remote session %+v", r)

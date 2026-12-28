@@ -223,6 +223,11 @@ func (p *perfObserver) wrap(surface string, next http.Handler) http.Handler {
 			defer span.End()
 		}
 		ctx, stats := store.WithQueryStats(perftrace.WithOrigin(spanCtx, "http "+surface))
+		if savesSomething(r.Method, r.URL.Path) {
+			var done func()
+			ctx, done = store.WithPressed(ctx)
+			defer done()
+		}
 		p.mu.Lock()
 		fileTrace := p.encoder != nil
 		tracing := fileTrace
@@ -251,6 +256,7 @@ func (p *perfObserver) wrap(surface string, next http.Handler) http.Handler {
 		if perfTestRequest != nil {
 			perfTestRequest(ctx, r)
 		}
+		ctx = core.WithTitleAdmissions(ctx)
 		if r.Method == http.MethodGet || r.Method == http.MethodHead {
 			ctx = core.WithReadRequest(reqmemo.With(ctx))
 			w = reqmemo.Writer(ctx, w)

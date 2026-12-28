@@ -84,10 +84,26 @@ func titleWireForShow(t frontend.Title, regions []string, showKey frontend.Ratin
 		out["year"] = t.Year
 	}
 	if date := cmp.Or(t.EpisodeAirDate, t.Released); !date.IsZero() {
-		out["airDate"] = date.UTC().Format("2006-01-02")
+		if !t.Key.IsEventKey() {
+			// An event has a start time. Its day is the one the summary names.
+			date = date.UTC()
+		}
+		out["airDate"] = date.Format("2006-01-02")
 	}
 	if t.DateDisplay == "date" {
 		out["dateDisplay"] = "date"
+	}
+	if event := t.Event; event != nil {
+		// The app says when it starts, in the zone of the device, where a film has its year.
+		wire := object{"label": event.Kind}
+		if event.LeagueName != "" {
+			wire["league"] = event.LeagueName
+		}
+		if event.StartsAt != "" {
+			wire["startsAt"] = event.StartsAt
+		}
+		out["event"] = wire
+		delete(out, "year")
 	}
 	if t.Runtime > 0 {
 		out["durationSeconds"] = t.Runtime.Seconds()
@@ -412,6 +428,10 @@ func (i *instance) titlesWithUserData(r *http.Request, v *frontend.Viewer, token
 			}
 		}
 		item := i.titleWithRelease(r, t, regions, showKey)
+		if t.Event != nil && !detail {
+			// The card has the time of the device beside this text.
+			item["summary"] = t.Event.About
+		}
 		if resume, ok := resumes[t.Key]; ok {
 			i.projectClientResume(r, token, t.Key, item, resume)
 		}
@@ -901,6 +921,7 @@ func (i *instance) homeVisit(r *http.Request, v *frontend.Viewer, token string, 
 			if row.Layout.Present.Surface != nil {
 				wireID = surfaceRowWire(row)["id"].(string)
 			}
+			noteBootstrapPlainRow(r, wireID, view)
 			rowLeases[wireID] = rowLease{id: view.ID, expires: expiry, limit: pageRequest(view).Limit}
 			rows = append(rows, row)
 		}
@@ -1491,6 +1512,9 @@ func (i *instance) buildBootstrap(r *http.Request, v *frontend.Viewer, t string,
 	if e != nil {
 		return nil, e
 	}
+	if lease, ok := r.Context().Value(bootstrapDeadlineKey{}).(*bootstrapDeadline); ok {
+		lease.heroes = sources
+	}
 	var heroes []object
 	settings, _ := i.velaSettings()
 	if offersFeaturedBanner(settings) {
@@ -1593,6 +1617,9 @@ func (i *instance) detail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx, pending := frontend.WithDetailPending(frontend.WithColdDetail(reqmemo.WithPageSnapshot(r.Context()), k), k)
+	if k.IsEventKey() {
+		ctx = frontend.WithViewerZone(ctx, r.URL.Query().Get("timezone"))
+	}
 	r = r.WithContext(ctx)
 	extrasOnly := strings.HasSuffix(r.URL.Path, "/extras")
 	if !extrasOnly {
@@ -1726,7 +1753,9 @@ func (i *instance) detail(w http.ResponseWriter, r *http.Request) {
 	if d.CanPlay == nil || *d.CanPlay {
 		frontend.RefillDetailSearch(i.host.Editions, i.host.DetailBursts(&i.detailBursts), v.ID, requestDevice(r).ID, d.Title)
 	}
-	i.warmDetail(r, v, d)
+	if i.warmDetail(r, v, d) && out["mediaSummary"] == nil {
+		frontend.ReportDetailPending(r.Context(), d.Title.Key, "media")
+	}
 	varyLanguage(w)
 	cacheDetail(w, r, out, pending)
 }

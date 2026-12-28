@@ -49,14 +49,18 @@ import (
 // Deps are the components playback orchestrates. Resolver, Engine,
 // Transcoder, Catalog and SelectProfile are required.
 type Deps struct {
-	QueueVideoLoudness     func(core.VideoLoudnessInput)
 	AwaitingDigitalRelease func(context.Context, core.Title) bool
 	OpenResolution         func(context.Context, *core.Resolution) (core.MediaSource, error)
 	CheckResolution        func(context.Context, *core.Resolution) error
 	AugmentMedia           func(context.Context, *core.Title, *core.User, *core.Resolution, core.MediaSource, *core.MediaInfo) // synchronous enrichment before publishing a generation
-	OnDetailTracks         func(*core.Title, *core.User, core.ClientCaps, core.Release, core.MediaInfo)
+	// OnUpNext reports the file of what begins after this, while this still plays.
+	OnUpNext       func(core.RatingKey, core.MediaInfo)
+	OnDetailTracks func(*core.Title, *core.User, core.ClientCaps, core.Release, core.MediaInfo)
 	// OnPlayTracks reports the file of a Plex Play as soon as its tracks are known.
 	OnPlayTracks func(*core.Title, *core.User, core.ClientCaps, core.Release, core.MediaInfo)
+	// OnPageMeasured runs when the file behind a title's open page has been
+	// measured, so that the page can show it.
+	OnPageMeasured func(*core.Title, *core.User, core.ClientCaps)
 	// NativeProbe, when set, reads stream parameters straight from the
 	// source's container headers before falling back to Transcoder.Probe.
 	// It must return an error unless every decision-relevant field is
@@ -68,8 +72,11 @@ type Deps struct {
 	ReadMatroskaTracks func(context.Context, io.ReaderAt, int64) []core.StreamInfo
 	Resolver           core.Resolver
 	Engine             core.Engine
-	Transcoder         core.Transcoder
-	Catalog            core.Catalog
+	// WaitSourceRest waits for an account that rests after failures and reports
+	// whether one is ready again. False means none rests, or not before ctx ends.
+	WaitSourceRest func(context.Context) bool
+	Transcoder     core.Transcoder
+	Catalog        core.Catalog
 	// Cache, when set, receives pins for live and in-progress releases.
 	Cache core.SegmentCache
 	// State, when set, tells which titles are in progress (cache protection).
@@ -254,6 +261,9 @@ type Options struct {
 	// DeliveryOutboundPolicy supplies the live routing policy for redirect
 	// decisions (defaults to egress.Current).
 	DeliveryOutboundPolicy func() egress.Policy
+	// DirectReadBudget is how long a read of the original file may bring nothing
+	// from a source that can try again (default 25s).
+	DirectReadBudget time.Duration
 	// Now is the clock (tests).
 	Now func() time.Time
 }
@@ -279,6 +289,7 @@ func (o *Options) defaults() {
 	def(&o.IndexTimeout, 60*time.Second)
 	def(&o.SpeedCheckInterval, 2*time.Second)
 	def(&o.SpeedGrace, 20*time.Second)
+	def(&o.DirectReadBudget, 25*time.Second)
 	if o.SpeedThreshold <= 0 {
 		o.SpeedThreshold = 0.8
 	}
@@ -319,9 +330,11 @@ type Manager struct {
 	identityFailures  playbackIdentityFailures
 	fileFailures      map[string]string
 	openFailures      map[core.RatingKey]map[string]bool
+	brokenAt          map[core.RatingKey]time.Time // when copies in openFailures began to fail
 	stalledMu         sync.Mutex
 	stalledRanges     map[stalledReleaseKey]map[stalledFileRange]uint64
 	stalledVersion    uint64
+	stalledChecked    map[stalledReleaseKey]time.Time // last check that got no answer
 	subtitleScheduled map[string]bool
 	subtitleRunning   bool
 	channelWarmActive int
@@ -383,6 +396,10 @@ type Manager struct {
 	warm           map[identity]*warmEntry
 	warmRequests   map[warmBudgetKey][]time.Time
 	warmFocus      *lru.Cache[warmViewerDevice, warmForegroundFocus]
+	allowances     map[core.RatingKey]titleAllowance // mu
+	pagesAsked     map[int64][]time.Time             // by viewer; mu
+	pageSlots      chan struct{}                     // pages that may ask an indexer at once
+	pageHold       time.Duration                     // tests; 0 is onDemandWarmHold
 	warmPlayProbes map[identity]int
 	warmMisses     map[identity]time.Time // warm-ups that ended without a source (warmMissTTL)
 
@@ -396,10 +413,13 @@ type Manager struct {
 	// by warm-ups (onDemandWarmAdmit); lazily created under mu.
 	onDemandWarmAt      map[int64]time.Time
 	onDemandWarmByAddon map[string][]time.Time
-	stalePrefers        map[stalePreferKey]stalePreference         // picked releases that fell back (stalePreferTTL)
-	audioFallbacks      map[audioFallbackKey]time.Time             // releases accepted as audio fallback after exhausting candidates (audioFallbackTTL)
-	namesake            *lru.Cache[core.RatingKey, namesakeAnswer] // cached namesake lookups (namesake.go)
-	probedRuntimes      map[core.RatingKey]probedRuntime           // probed runtimes overriding stale metadata (namesake.go)
+	stalePrefers        map[stalePreferKey]stalePreference                  // picked releases that fell back (stalePreferTTL)
+	audioFallbacks      map[audioFallbackKey]time.Time                      // releases accepted as audio fallback after exhausting candidates (audioFallbackTTL)
+	namesake            *lru.Cache[core.RatingKey, namesakeAnswer]          // cached namesake lookups (namesake.go)
+	namesakeEpisodes    *lru.Cache[core.RatingKey, namesakeEpisodeAnswer]   // cached same-name episode runtimes (namesake.go)
+	confirmedEpisodes   *lru.Cache[core.RatingKey, confirmedEpisodeRuntime] // episodes whose catalogue length another copy confirmed (namesake.go)
+	probedRuntimes      map[core.RatingKey]probedRuntime                    // probed runtimes overriding stale metadata (namesake.go)
+	encoderSilence      time.Duration                                       // maxEncoderSilence, shorter in tests
 	episodeRuntimes     map[core.RatingKey]episodeRuntimeObservation
 
 	pinReconcileMu sync.Mutex // serializes reconciliation through resume and payload cleanup
@@ -468,6 +488,7 @@ type flightKey struct {
 	noVideoTranscode  bool
 	clientCopyOnly    bool
 	checkVideoCopy    bool
+	checkSource       bool
 	fullKindProbe     bool
 	kindAllowStereo   bool
 	kindStereoMode    string
@@ -505,6 +526,7 @@ type flight struct {
 	addonPlay *core.OnDemandPlay
 	done      chan struct{}
 	sourced   chan struct{} // closed when Prepare starts opening a resolved release
+	arrival   *startupArrival
 	headers   plexHeaderProbe
 	cancel    context.CancelFunc
 	waiters   int
@@ -643,18 +665,19 @@ func New(deps Deps, cfg config.Config, opts Options) (*Manager, error) {
 		deps.HLSLookup = func(id string) (core.HLSSession, bool) { return tr.Session(id) }
 	}
 	m := &Manager{
-		deps:     deps,
-		opts:     opts,
-		log:      deps.Logger.With("component", "playback"),
-		now:      opts.Now,
-		cfg:      cfg,
-		sessions: map[string]*session{},
-		byIdent:  map[identity]*session{},
-		tokens:   map[string]*generation{},
-		flights:  map[flightKey]*flight{},
-		pending:  map[int64]int{},
-		lastCaps: map[int64]core.ClientCaps{},
-		warm:     map[identity]*warmEntry{}, warmRequests: map[warmBudgetKey][]time.Time{}, warmMisses: map[identity]time.Time{},
+		deps:      deps,
+		opts:      opts,
+		log:       deps.Logger.With("component", "playback"),
+		now:       opts.Now,
+		cfg:       cfg,
+		sessions:  map[string]*session{},
+		byIdent:   map[identity]*session{},
+		tokens:    map[string]*generation{},
+		flights:   map[flightKey]*flight{},
+		pending:   map[int64]int{},
+		pageSlots: make(chan struct{}, 2),
+		lastCaps:  map[int64]core.ClientCaps{},
+		warm:      map[identity]*warmEntry{}, warmRequests: map[warmBudgetKey][]time.Time{}, warmMisses: map[identity]time.Time{},
 		livePins:         map[string]int{},
 		progressPins:     map[string]bool{},
 		pinKick:          make(chan struct{}, 1),
@@ -1246,6 +1269,17 @@ func (m *Manager) PrepareVersionSwitch(ctx context.Context, wait time.Duration, 
 	return ps, err
 }
 
+// playStarts tells the transcoder that somebody pressed Play, if ctx is that
+// person's: a measurement of the server gives way. Call opened when the film is
+// open or could not be opened.
+func (m *Manager) playStarts(ctx context.Context) (opened func()) {
+	starts, ok := m.deps.Transcoder.(interface{ PlayStarts() func() })
+	if !ok || !core.ExplicitPlay(ctx) || core.SpeculativeIndexerWork(ctx) || core.IsBackgroundCheck(ctx) || core.IsBackgroundAnalysis(ctx) {
+		return func() {}
+	}
+	return starts.PlayStarts()
+}
+
 func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, user *core.User, key core.RatingKey, caps core.ClientCaps, prefer string, exact, deferSupersession, playRequested bool, reuseID string) (prepared *core.PlaySession, retired core.SourceRetirement, prepareErr error) {
 	prepareStarted := time.Now()
 	preroll := core.PrerollPreparation(ctx)
@@ -1282,10 +1316,7 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 	}
 	arrived, play := m.now(), !preroll && (!deferSupersession || playRequested)
 	recordRefusal := play || core.ExplicitPlay(ctx) || core.IsPlaybackDelivery(ctx)
-	if starts, ok := m.deps.Transcoder.(interface{ PlayStarts() func() }); ok && core.ExplicitPlay(ctx) &&
-		!core.SpeculativeIndexerWork(ctx) && !core.IsBackgroundCheck(ctx) && !core.IsBackgroundAnalysis(ctx) {
-		defer starts.PlayStarts()()
-	}
+	defer m.playStarts(ctx)()
 	// A new Auto start must revisit local files after a passive preparation
 	// or a stopped session. A paused seek or resume can reuse its source.
 	recheckLocal := recordRefusal && !core.DiscNavigation(ctx) &&
@@ -1540,7 +1571,7 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 	detail := core.IndexerPurpose(ctx) == core.IndexerPurposeDetail
 	unattended := core.UnattendedIndexerSearch(ctx)
 	discPrewarm := core.DiscPrewarm(ctx)
-	fk := flightKey{id: id, reuseID: reuseID, prefer: prefer, exact: exact, deferSupersession: deferSupersession, detail: detail, unattended: unattended, discPrewarm: discPrewarm, offerID: offerID, offerAudio: offer.AudioLanguage, noVideoTranscode: caps.NoVideoTranscode, clientCopyOnly: core.ClientConversionDisabled(ctx), checkVideoCopy: selection.CheckVideoCopy != nil}
+	fk := flightKey{id: id, reuseID: reuseID, prefer: prefer, exact: exact, deferSupersession: deferSupersession, detail: detail, unattended: unattended, discPrewarm: discPrewarm, offerID: offerID, offerAudio: offer.AudioLanguage, noVideoTranscode: caps.NoVideoTranscode, clientCopyOnly: core.ClientConversionDisabled(ctx), checkVideoCopy: selection.CheckVideoCopy != nil, checkSource: core.SourceCheck(ctx) != nil}
 	if fk.noVideoTranscode {
 		fk.copyMaxHeight, fk.copyMaxKbps = caps.MaxHeight, caps.MaxBitrateKbps
 	}
@@ -1606,6 +1637,7 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 		wctx, cancel := m.startupContext(parent, caps, !detail && !unattended && !preroll)
 		wctx, play := core.WithExplicitPlayLatch(wctx)
 		f = &flight{addonPlay: &core.OnDemandPlay{}, sources: newSourceLifetime(user.ID, string(caps.Protocol), caps.ClientID), done: make(chan struct{}), sourced: make(chan struct{}), cancel: cancel, play: play, preroll: preroll}
+		f.arrival, _ = wctx.Value(startupArrivalKey{}).(*startupArrival)
 		m.flights[fk] = f
 		u := *user
 		m.startFlight(wctx, f, fk, &u, caps)
@@ -1775,6 +1807,9 @@ func (m *Manager) expireAbandonedFlight(fk flightKey, f *flight, gen int) {
 		return
 	}
 	g := m.detachSessionLocked(s)
+	s.mu.Lock()
+	s.appLeftAt = f.canceledAt
+	s.mu.Unlock()
 	m.mu.Unlock()
 	ctx := perftrace.WithOrigin(context.Background(), "abandoned playback preparation")
 	m.log.DebugContext(ctx, "abandoned preparation was not claimed; releasing it", "session", s.id, "key", fk.id.key)
@@ -2087,6 +2122,11 @@ func (m *Manager) prepare(ctx context.Context, id identity, user *core.User, cap
 	var err error
 	releaseClaim := func() {}
 	admit := func(g *generation) error {
+		if check := core.SourceCheck(ctx); check != nil && g.res != nil {
+			if err := check(ctx, g.res.Release, g.infoSnapshot()); err != nil {
+				return err
+			}
+		}
 		if reuseID != "" {
 			if active := m.matchVersionSwitchSource(s, g, reuseID); active != nil {
 				f.reused = active
@@ -2110,7 +2150,20 @@ func (m *Manager) prepare(ctx context.Context, id identity, user *core.User, cap
 			log.DebugContext(ctx, "Vela Play source preparation ready to resolve",
 				"prepare_to_resolve_ms", openStart.Sub(prepareAt).Milliseconds())
 		}
-		g, err = m.selectInitial(allowStagedHealth(ctx, s), s, profile, admit)
+		g, err = m.selectInitial(m.allowStagedHealth(ctx, s), s, profile, admit)
+		for _, again := range []func() bool{
+			func() bool { return m.takeSilentCopies(ctx, s, err) || m.pressAgain(ctx, s, openStart, err) },
+			func() bool { return err != nil && m.waitSourceRest(ctx, s, openStart, err) },
+		} {
+			if !again() {
+				continue
+			}
+			if releaseClaim != nil {
+				releaseClaim() // of a copy admitted in the round before, if any
+			}
+			releaseClaim = func() {}
+			g, err = m.selectInitial(m.allowStagedHealth(ctx, s), s, profile, admit)
+		}
 	}
 	if os.Getenv("ETHER_TRACE_PLAYBACK") != "" {
 		var relID string
@@ -2379,6 +2432,11 @@ func (m *Manager) sessionLiveness(s *session, now time.Time) core.SessionLivenes
 		}
 	}
 	l := core.EvaluateSessionLiveness(in, now)
+	if l.Expired && l.State == core.SessionLivenessIdle {
+		// While the database is away every request is refused: that is no silence.
+		from := m.deps.Availability.HeardFrom()
+		l.Expired = from.IsZero() || now.Sub(from) > m.opts.IdleTimeout
+	}
 	if staged && l.State == core.SessionLivenessStarting {
 		l.State = core.SessionLivenessIdle
 		return l
@@ -2463,6 +2521,7 @@ func (m *Manager) TrackEncodedDeliveryContext(ctx context.Context, id string) (r
 			s.recordMediaBytes(n, m.now())
 			if n > 0 {
 				m.recordDeliveredRelease(ctx, s, s.current())
+				m.noteFirstBytes(ctx, s)
 			}
 		}, func() {
 			if active {
@@ -2796,10 +2855,11 @@ func (m *Manager) setSurfacePrepared(id string, prepared bool) bool {
 
 // addBuffered reports how far media is ready ahead of the current playhead.
 // HLS sessions publish a decoded buffer; direct sources report downloaded
-// read-ahead bytes.
-func (m *Manager) addBuffered(ps *core.PlaySession) {
+// read-ahead bytes. measured is true when the source looked up what is kept
+// for this session's own playhead, a finished reserve included.
+func (m *Manager) addBuffered(ps *core.PlaySession) (measured bool) {
 	if ps == nil {
-		return
+		return false
 	}
 	if m.deps.HLSLookup != nil {
 		if hls, ok := m.deps.HLSLookup(ps.ID); ok && hls != nil {
@@ -2808,18 +2868,30 @@ func (m *Manager) addBuffered(ps *core.PlaySession) {
 				if b.ReadyUntil > b.Position {
 					ps.BufferedUntil = b.ReadyUntil
 					ps.BufferedBytes = bytesForDuration(ps.Info, b.ReadyUntil-b.Position)
-					return
+					return false
 				}
+			}
+		}
+	}
+	if src, ok := ps.Source.(core.PlayheadBufferSource); ok && ps.ViewOffset != nil {
+		pos := time.Duration(*ps.ViewOffset) * time.Millisecond
+		if from, ok := indexedOffset(ps.Info, pos); ok {
+			if n, ok := src.BufferedFrom(ps.ID, from); ok {
+				ps.BufferedBytes = n
+				if n > 0 {
+					ps.BufferedUntil = max(pos, indexedTime(ps.Info, from+n))
+				}
+				return true
 			}
 		}
 	}
 	src, ok := ps.Source.(core.BufferedSource)
 	if !ok {
-		return
+		return false
 	}
 	ps.BufferedBytes = src.BufferedAhead()
 	if ps.BufferedBytes <= 0 || ps.Info.Size <= 0 || ps.Info.Duration <= 0 {
-		return
+		return false
 	}
 	ahead := time.Duration(float64(ps.BufferedBytes) / float64(ps.Info.Size) * float64(ps.Info.Duration))
 	pos := time.Duration(0)
@@ -2827,6 +2899,7 @@ func (m *Manager) addBuffered(ps *core.PlaySession) {
 		pos = time.Duration(*ps.ViewOffset) * time.Millisecond
 	}
 	ps.BufferedUntil = pos + ahead
+	return false
 }
 
 // addReserved counts a completed source reserve (reserve.go) as read-ahead
@@ -3022,8 +3095,9 @@ func (m *Manager) snapshotSessions(includeReservations bool) []*core.PlaySession
 		if claims[s] > 0 && !core.SessionVisible(ps) {
 			ps.Liveness = core.SessionLivenessStarting
 		}
-		m.addBuffered(ps)
-		m.addReserved(s, ps)
+		if !m.addBuffered(ps) {
+			m.addReserved(s, ps)
+		}
 		out = append(out, ps)
 	}
 	sortSessions(out)
@@ -3146,6 +3220,9 @@ func (m *Manager) finishSessionStop(ctx context.Context, s *session, g *generati
 	}
 	if stopEv, ok := timelineStopEvent(s, m.now()); ok {
 		m.recordTimelineContext(ctx, s, stopEv)
+	}
+	if g != nil {
+		m.tellSourceGone(s, g)
 	}
 	if !s.discPrewarm {
 		m.emitEventContext(ctx, "stop", s, nil)

@@ -15,9 +15,12 @@ type TrickplaySource struct {
 	Current func() bool `json:"-"`
 	// LocalLifetime permits independent seeks through an open local source.
 	LocalLifetime context.Context `json:"-"`
-	ReleaseID     string
-	InputURL      string
-	Info          MediaInfo
+	// Viewer ends when the app gives up on this one frame, as the Plex apps do
+	// on every move along the seek bar. Nil means nobody is waiting for it.
+	Viewer    context.Context `json:"-"`
+	ReleaseID string
+	InputURL  string
+	Info      MediaInfo
 	// AvailableUntil is the playback position already read by the client.
 	// Generators must only fill intervals at or before this point and may
 	// advance it on later calls as playback progresses.
@@ -190,6 +193,12 @@ type TrickplayDemand interface {
 // for one. It then wants an Ensure without a request for each playback report,
 // with the position in AvailableUntil.
 type TrickplayAhead interface{ TrickplayAhead() bool }
+
+// TrickplayPending is a provider that knows whether the frame of one slot is being
+// made or waits for its turn.
+type TrickplayPending interface {
+	TrickplayPending(releaseID string, slot int) bool
+}
 
 // StoredTrickplay is a provider that can find a preview index another program
 // already made for a local source. The file is complete, or there is no path.

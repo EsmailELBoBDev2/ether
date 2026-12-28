@@ -55,9 +55,144 @@ func (t *Thumbnails) RequestTrickplay(ctx context.Context, src core.TrickplaySou
 	}
 }
 
+// TrickplayPending implements core.TrickplayPending.
+func (t *Thumbnails) TrickplayPending(releaseID string, slot int) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	job := t.running[releaseID]
+	if job == nil {
+		return false
+	}
+	at := time.Duration(slot) * t.interval
+	covers := func(src core.TrickplaySource) bool {
+		req := src.Request
+		return req != nil && (req.Coarse && at%core.TrickplayCoarseInterval == 0 ||
+			at >= req.Start-req.Start%t.interval && at < req.Start+time.Duration(req.Slots)*t.interval)
+	}
+	return !job.canceled && covers(job.source) || slices.ContainsFunc(job.pending, covers)
+}
+
+// previewAbandoned reports a frame request whose app has stopped waiting.
+func previewAbandoned(src core.TrickplaySource) bool {
+	return src.Viewer != nil && src.Viewer.Err() != nil
+}
+
+// pointedAt reports the one picture somebody waits for along the seek bar.
+func pointedAt(src core.TrickplaySource) bool {
+	if src.Viewer != nil {
+		return src.Viewer.Err() == nil
+	}
+	return src.LocalLifetime != nil && src.Request != nil && !src.Request.Coarse && src.Request.Slots == 1
+}
+
+func (t *Thumbnails) converts() bool { return t.converting != nil && t.converting() }
+
+func (job *thumbJob) take(ctx context.Context, place chan struct{}) bool {
+	select {
+	case place <- struct{}{}:
+		job.place = place
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+func (job *thumbJob) leave() {
+	if job.place != nil {
+		<-job.place
+		job.place = nil
+	}
+}
+
+const convertingPoll = 100 * time.Millisecond
+
+// maxEmptyPreviewRuns is when a request that is broken off again and again gives
+// up. What it has made stays, and a later request makes the rest.
+const maxEmptyPreviewRuns = 2
+
+// awaitProcessor waits while the processor converts a film, and holds no place
+// meanwhile. It's false when src isn't wanted any more, or went back into the
+// queue behind a picture that somebody points at.
+func (t *Thumbnails) awaitProcessor(ctx context.Context, src core.TrickplaySource) bool {
+	if pointedAt(src) {
+		return true
+	}
+	t.mu.Lock()
+	job := t.running[src.ReleaseID]
+	t.mu.Unlock()
+	for t.converts() {
+		job.leave()
+		for t.converts() {
+			select {
+			case <-ctx.Done():
+				return false
+			case <-time.After(convertingPoll):
+			}
+			if !previewSourceCurrent(ctx, src) {
+				return false
+			}
+			t.mu.Lock()
+			behind := len(job.pending) > 0 && pointedAt(job.pending[0])
+			if behind {
+				job.pending = append(job.pending, src)
+			}
+			t.mu.Unlock()
+			if behind {
+				return false
+			}
+		}
+		if !job.take(ctx, t.sem) {
+			return false
+		}
+	}
+	return true
+}
+
+// untilConverting ends ctx when the processor begins to convert a film.
+func (t *Thumbnails) untilConverting(ctx context.Context, src core.TrickplaySource) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(ctx)
+	if t.converting == nil || pointedAt(src) {
+		return ctx, cancel
+	}
+	go func() {
+		tick := time.NewTicker(convertingPoll)
+		defer tick.Stop()
+		for !t.converts() {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+			}
+		}
+		cancel()
+	}()
+	return ctx, cancel
+}
+
+// previewSuperseded reports whether src was abandoned while other work waits.
+// An abandoned frame is still made when the queue is empty, for the next hover.
+func (t *Thumbnails) previewSuperseded(src core.TrickplaySource) bool {
+	if !previewAbandoned(src) {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	job := t.running[src.ReleaseID]
+	return job != nil && len(job.pending) > 0
+}
+
 // Keep adjacent sheet requests in arrival order. Retrying one window
 // should not displace other windows while FFmpeg works.
 func (job *thumbJob) enqueuePreview(src core.TrickplaySource, interval time.Duration) {
+	const maxPendingWindows = 32
+	if src.Viewer != nil {
+		// The spot under the pointer goes first; the ones it left are dropped.
+		job.pending = slices.DeleteFunc(job.pending, previewAbandoned)
+		if len(job.pending) < maxPendingWindows {
+			job.pending = slices.Insert(job.pending, 0, src)
+		}
+		return
+	}
 	req := *src.Request
 	end := req.Start + time.Duration(req.Slots)*interval
 	contains := func(other core.TrickplaySource) bool {
@@ -83,7 +218,6 @@ func (job *thumbJob) enqueuePreview(src core.TrickplaySource, interval time.Dura
 			return
 		}
 	}
-	const maxPendingWindows = 32
 	if len(job.pending) < maxPendingWindows {
 		if src.LocalLifetime != nil && !req.Coarse && req.Slots == 1 {
 			job.pending = slices.Insert(job.pending, 0, src)
@@ -180,7 +314,6 @@ func (t *Thumbnails) generateRequested(ctx context.Context, src core.TrickplaySo
 		return
 	}
 	toneMapped := keepsHDR(src.Info.Video())
-	t.loadStoredPreview(src)
 	t.restorePreview(src.ReleaseID, toneMapped)
 	if src.Request.EarlyFrame && src.LocalLifetime == nil {
 		t.generateSeekSheet(ctx, src, toneMapped)
@@ -199,10 +332,9 @@ func (t *Thumbnails) generateRequested(ctx context.Context, src core.TrickplaySo
 	} else if indexed {
 		previewBatch = 10
 	}
-	const maxPreemptionsPerBatch = 2
-	preemptions := 0
+	empty := 0 // runs in a row that were broken off without a picture
 	for start := 0; start < len(slots); {
-		if !previewSourceCurrent(ctx, src) {
+		if !previewSourceCurrent(ctx, src) || t.previewSuperseded(src) {
 			return
 		}
 		// Publish the first coarse image independently. An indexed fine
@@ -221,8 +353,13 @@ func (t *Thumbnails) generateRequested(ctx context.Context, src core.TrickplaySo
 			start = end
 			continue
 		}
+		if !t.awaitProcessor(ctx, src) {
+			return
+		}
 		started := time.Now()
-		jpegs, err := t.extractPreviews(ctx, src, targets)
+		run, stop := t.untilConverting(ctx, src)
+		jpegs, err := t.extractPreviews(run, src, targets)
+		stop()
 		if !previewSourceCurrent(ctx, src) {
 			return
 		}
@@ -237,7 +374,9 @@ func (t *Thumbnails) generateRequested(ctx context.Context, src core.TrickplaySo
 		}
 		for i, at := range targets {
 			if i < len(jpegs) && len(jpegs[i]) > 0 {
-				t.publishPreviewLocked(src.ReleaseID, at, jpegs[i])
+				if t.publishPreviewLocked(src.ReleaseID, at, jpegs[i]) {
+					empty = 0
+				}
 			} else if hardFailure && len(entry.frames[at]) == 0 {
 				if entry.failedSlots == nil {
 					entry.failedSlots = make(map[time.Duration]bool)
@@ -248,13 +387,12 @@ func (t *Thumbnails) generateRequested(ctx context.Context, src core.TrickplaySo
 		}
 		t.mu.Unlock()
 		if preempted {
-			preemptions++
-			if preemptions >= maxPreemptionsPerBatch {
+			if empty++; empty >= maxEmptyPreviewRuns {
 				return // Leave missing slots eligible for the next request.
 			}
 			continue
 		}
-		preemptions = 0
+		empty = 0
 		if !hardFailure {
 			break // A later request can retry the remaining work.
 		}
@@ -963,9 +1101,10 @@ func (t *Thumbnails) readStoredPreview(src core.TrickplaySource) (string, *BIF) 
 // lacks are extracted.
 func (t *Thumbnails) loadStoredPreview(src core.TrickplaySource) {
 	t.mu.Lock()
-	loaded := t.entries[src.ReleaseID].storedLoaded
+	entry := t.entries[src.ReleaseID]
+	done := entry == nil || entry.storedLoaded
 	t.mu.Unlock()
-	if loaded {
+	if done {
 		return
 	}
 	_, bif := t.readStoredPreview(src)

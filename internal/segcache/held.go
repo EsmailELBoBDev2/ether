@@ -18,7 +18,7 @@ func (c *Cache) ReadIndexedSegment(releaseID string, segment int) ([]byte, bool)
 	if c = c.localIndex(); c == nil {
 		return nil, false
 	}
-	st := c.stripe(releaseID, segment)
+	st := c.segmentLock(releaseID, segment)
 	st.RLock()
 	defer st.RUnlock()
 	c.mu.Lock()

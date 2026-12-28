@@ -54,6 +54,7 @@ const (
 	RowLive             RowPurpose = "live"
 	RowWatchlist        RowPurpose = "watchlist"
 	RowRecentContexts   RowPurpose = core.PurposeRecentContexts
+	RowEvents           RowPurpose = core.PurposeEvents
 	RowLiked            RowPurpose = core.PurposeLiked
 )
 
@@ -349,16 +350,15 @@ const (
 // Handle is an opaque, server-issued interaction capability scoped to the
 // viewer and device; it is not an account credential.
 type RowEntry struct {
-	DetailCollectionMember bool `json:"-"`
-	Watchlist              bool
-	Badge                  string
-	Kind                   RowEntryKind
-	Handle                 string
-	Title                  *core.Title
-	Collection             *core.Collection
-	Playlist               *core.Playlist
-	LiveChannel            *RowLiveChannel
-	Directory              *RowDirectory
+	Watchlist   bool
+	Badge       string
+	Kind        RowEntryKind
+	Handle      string
+	Title       *core.Title
+	Collection  *core.Collection
+	Playlist    *core.Playlist
+	LiveChannel *RowLiveChannel
+	Directory   *RowDirectory
 }
 
 // RowLiveChannel contains viewer-visible channel metadata, never source URLs.
@@ -662,6 +662,8 @@ type ItemQuery struct {
 	Recursive           bool
 	Season              *int // Optional presented season number.
 	RegularEpisodesOnly bool // Exclude episodes in the presented Specials season.
+	// NoPlaceholders leaves out the episodes that are only announced or wait for a copy.
+	NoPlaceholders      bool
 	CollectionKey       core.RatingKey
 	CollectionSortTerms []core.BrowseSortTerm
 	Filter              core.Filter
@@ -755,6 +757,9 @@ type Image struct {
 	// ThumbHash is padded base64 of the cached source's standard ThumbHash;
 	// empty means the background computation has not completed.
 	ThumbHash string
+	// WideVersion, on a backdrop, is the version of the owner's design of the
+	// title's wide card. WideCardArtwork carries it to the image request.
+	WideVersion string
 }
 
 // SameImage compares stable authorization identity, excluding optional metadata.
@@ -1106,7 +1111,10 @@ type ItemDetail struct {
 	// example embedded audiobook chapters or part-derived chapters).
 	Chapters []core.Chapter
 	Markers  []Marker
-	Extras   []Extra
+	// MarkerMedia is the source whose timeline Markers was read for. An
+	// estimate means that no source is known yet.
+	MarkerMedia core.MediaInfo
+	Extras      []Extra
 }
 
 // ResolvedEventSubject is viewer-authorized current data for an event entity.
@@ -1448,6 +1456,17 @@ type Experience interface {
 	RemoveFromContinue(context.Context, *core.Viewer, core.RatingKey) error
 }
 
+// ContinueCard is what a client saw on the card it asks to remove.
+type ContinueCard = core.ContinueCard
+
+// ContinueDismisser is an optional interface implemented by Experience hosts
+// that check a Continue Watching or Next Up card before removing it. It
+// reports false, and removes nothing, when the viewer has watched the title or
+// another episode of its show since the card was drawn.
+type ContinueDismisser interface {
+	DismissContinue(context.Context, *core.Viewer, core.RatingKey, ContinueCard) (bool, error)
+}
+
 // ReadingProgressWriter is an optional interface implemented by Experience
 // hosts that persist book reading progress alongside video/audio watch state.
 type ReadingProgressWriter interface {
@@ -1473,17 +1492,17 @@ type PlayIntent struct {
 	// ReadChapters resolves deferred container chapters for an explicit detail request.
 	ReadChapters bool
 	// ReadTracks allows DetailWarmer to use inferred caps when a client
-	// explicitly requests media sources on a detail page.
+	// reads a detail page with its media sources.
 	ReadTracks bool `json:",omitempty"`
 	// ExactVersion treats PlanRequest.Version as a scoped opaque handle and
 	// refuses any substitute release, including during later source failover.
 	ExactVersion bool
 	// AllowVersionFallback lets a new playback start use a previously issued
 	// version handle even after it leaves the current list, and try another
-	// copy of the same version when the selected copy cannot open.
+	// copy of the same version, then Auto, when the selected copy cannot open.
 	AllowVersionFallback bool
-	// KeepVersion disallows a substitute copy while still permitting lookup
-	// of a previously issued handle.
+	// KeepVersion is for an app that asks for this version and no other. It still
+	// permits lookup of a previously issued handle.
 	KeepVersion bool
 	// AutoVersion marks an ExactVersion handle that Auto chose rather than
 	// the viewer: it opens that release, then fails over like Auto.

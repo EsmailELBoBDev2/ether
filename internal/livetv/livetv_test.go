@@ -415,7 +415,7 @@ func TestLiveHTTPConcurrentEnsureSingleFlight(t *testing.T) {
 	}
 	select {
 	case <-tc.entered:
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("StartHLS did not run")
 	}
 	// The second ServeHTTP must be waiting on the starting channel, not

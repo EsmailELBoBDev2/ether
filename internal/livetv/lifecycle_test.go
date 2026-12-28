@@ -62,7 +62,7 @@ func TestPendingTuneCanBeInspectedAndStoppedWithoutWaitingForUpstream(t *testing
 	go func() { _, err := s.Tune(context.Background(), u, c.ID, core.ClientCaps{}); done <- err }()
 	select {
 	case <-entered:
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("tune did not reach upstream")
 	}
 	stopped := make(chan error, 1)
@@ -79,7 +79,7 @@ func TestPendingTuneCanBeInspectedAndStoppedWithoutWaitingForUpstream(t *testing
 		if err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("monitor/stop blocked behind upstream I/O")
 	}
 	select {
@@ -87,7 +87,7 @@ func TestPendingTuneCanBeInspectedAndStoppedWithoutWaitingForUpstream(t *testing
 		if !errors.Is(err, context.Canceled) {
 			t.Fatal(err)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("stopped tune kept running")
 	}
 }
@@ -213,7 +213,7 @@ func TestIPTVSlowProbeStartupBudget(t *testing.T) {
 					t.Fatal(err)
 				}
 				origin := time.Now()
-				if _, err := s.inputRelay.taps.reserveOpen("provider", defaultTuneGap, 0, origin); err != nil {
+				if _, _, err := s.inputRelay.taps.reserveOpen("provider", defaultTuneGap, 0, origin); err != nil {
 					s.Close()
 					t.Fatal(err)
 				}

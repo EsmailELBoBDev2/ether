@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -57,6 +58,8 @@ type Thumbnails struct {
 	demand              bool
 	cacheDir            string
 	waitForPlayback     func(context.Context) (context.Context, func(), error)
+	converting          func() bool
+	pointed             chan struct{} // the place of the picture somebody points at while a film converts
 	previewInput        func(context.Context, string) (string, func(), error)
 	indexedPreviewInput func(context.Context, string, time.Duration) (string, func(), error)
 	hardware            func(*core.StreamInfo) previewDecoder
@@ -75,10 +78,13 @@ const thumbReadBehind = 30 * time.Second
 // ThumbOptions tunes a Thumbnails store. Runner and FFmpeg are required;
 // zero limits take the defaults documented on each field.
 type ThumbOptions struct {
-	CacheDir            string
-	OnDemand            bool
-	Disabled            bool
-	WaitForPlayback     func(context.Context) (context.Context, func(), error)
+	CacheDir        string
+	OnDemand        bool
+	Disabled        bool
+	WaitForPlayback func(context.Context) (context.Context, func(), error)
+	// Converting reports that the processor converts a film. Previews wait then,
+	// all but the one picture somebody points at.
+	Converting          func() bool
 	PreviewInput        func(context.Context, string) (string, func(), error)
 	IndexedPreviewInput func(context.Context, string, time.Duration) (string, func(), error)
 	Hardware            func(*core.StreamInfo) previewDecoder
@@ -113,6 +119,7 @@ type thumbJob struct {
 	tap          *previewTap
 	previewDirty bool
 	previewDone  bool
+	place        chan struct{} // the extraction place it holds; only its own goroutine uses it
 }
 
 type thumbEntry struct {
@@ -196,7 +203,7 @@ func NewThumbnails(o ThumbOptions) *Thumbnails {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Thumbnails{
-		disabled: o.Disabled, demand: o.OnDemand, cacheDir: o.CacheDir, waitForPlayback: o.WaitForPlayback, previewInput: o.PreviewInput, indexedPreviewInput: o.IndexedPreviewInput, hardware: o.Hardware, storedPreview: o.StoredPreview,
+		disabled: o.Disabled, demand: o.OnDemand, cacheDir: o.CacheDir, waitForPlayback: o.WaitForPlayback, converting: o.Converting, pointed: make(chan struct{}, 1), previewInput: o.PreviewInput, indexedPreviewInput: o.IndexedPreviewInput, hardware: o.Hardware, storedPreview: o.StoredPreview,
 		runner: o.Runner, ffmpeg: o.FFmpeg, log: o.Logger.With("component", "trickplay"),
 		interval: o.Interval, width: o.Width, quality: o.Quality,
 		frameTimeout: o.FrameTimeout, batchFrames: o.BatchFrames, batchPause: o.BatchPause,
@@ -317,6 +324,9 @@ func (t *Thumbnails) EnsureTrickplay(_ context.Context, src core.TrickplaySource
 		if t.demand && src.Request.Pointed && src.Request.Slots == 1 {
 			job.pointAt(src)
 		} else if t.demand {
+			if t.converts() && pointedAt(src) {
+				job.pending = slices.DeleteFunc(job.pending, func(left core.TrickplaySource) bool { return left.Viewer == nil && pointedAt(left) })
+			}
 			job.enqueuePreview(src, t.interval)
 		} else if job.canceled {
 			job.pending = []core.TrickplaySource{src}
@@ -499,7 +509,13 @@ func (t *Thumbnails) TrickplayFrame(releaseID string, at time.Duration) ([]byte,
 	}
 	t.touchLocked(e)
 	if e.local {
-		frame := e.frames[at-at%t.interval]
+		slot := at - at%t.interval
+		frame := e.frames[slot]
+		if len(frame) == 0 && e.storedLoaded && slot+t.interval >= e.duration {
+			// A stored index can end one frame short of the video. A gap in the
+			// middle is extracted instead.
+			frame = e.frames[slot-t.interval]
+		}
 		return append([]byte(nil), frame...), len(frame) != 0
 	}
 	var best, first time.Duration
@@ -1007,13 +1023,21 @@ func (t *Thumbnails) generate(ctx context.Context, src core.TrickplaySource) {
 	}()
 	if t.demand {
 		defer t.finishPreviewJob(src)
+		// Reading a stored preview decodes no video, so it must not wait
+		// behind another title's extraction or a starting playback.
+		t.loadStoredPreview(src)
 	}
-	select {
-	case t.sem <- struct{}{}:
-		defer func() { <-t.sem }()
-	case <-ctx.Done():
+	place := t.sem
+	if t.demand && t.converts() && pointedAt(src) {
+		place = t.pointed
+	}
+	t.mu.Lock()
+	job := t.running[src.ReleaseID]
+	t.mu.Unlock()
+	if !job.take(ctx, place) {
 		return
 	}
+	defer job.leave()
 	if t.demand {
 		t.generateRequested(ctx, src)
 		return

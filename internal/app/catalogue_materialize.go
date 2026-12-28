@@ -25,7 +25,7 @@ import (
 const tvdbCatalogueLimit = 100
 
 func materializedCatalogueSource(id string) bool {
-	return id == "tvdb" || core.IsArrCatalogueSource(id) || core.IsIPTVCatalogueSource(id) || strings.HasPrefix(id, "stremio:") || strings.HasPrefix(id, core.ListCatalogueSourcePrefix)
+	return id == "tvdb" || core.IsArrCatalogueSource(id) || core.IsIPTVCatalogueSource(id) || core.IsKeptCatalogueSource(id) || strings.HasPrefix(id, "stremio:") || strings.HasPrefix(id, core.ListCatalogueSourcePrefix)
 }
 
 type forceCatalogueSyncKey struct{}
@@ -116,6 +116,9 @@ func (a *App) resolveCatalogueSource(ctx context.Context, id string) (catalogueS
 		}
 		return catalogueSourceRef{iptvProvider: providerID, label: src.Name}, nil
 	}
+	if typ, _, ok := core.KeptCatalogueSource(id); ok {
+		return catalogueSourceRef{typ: string(typ)}, nil
+	}
 	parts := strings.SplitN(id, ":", 3)
 	if len(parts) != 3 || (parts[0] != "plugin" && parts[0] != "stremio") {
 		return catalogueSourceRef{}, fmt.Errorf("unknown catalogue source %q", id)
@@ -177,7 +180,11 @@ func (a *App) resolveCatalogueSource(ctx context.Context, id string) (catalogueS
 	}
 	return ref, nil
 }
-func (a *App) validateCatalogueSources(ctx context.Context, lib core.Library, ids []string) error {
+
+// validateCatalogueSources checks the sources a library is to have. Those it has already
+// (had) stay, whatever became of them: one whose plugin or connection is gone must not keep
+// the owner from adding another, or from removing it.
+func (a *App) validateCatalogueSources(ctx context.Context, lib core.Library, ids, had []string) error {
 	if (len(ids) == 0 && lib.Source != core.LibraryCatalog) || len(ids) > 32 {
 		return fmt.Errorf("choose between one and 32 catalogue sources")
 	}
@@ -206,16 +213,20 @@ func (a *App) validateCatalogueSources(ctx context.Context, lib core.Library, id
 			}
 			continue
 		}
-		ref, err := a.resolveCatalogueSource(ctx, id)
-		if err != nil {
-			return err
-		}
 		if lib.Source == core.LibraryPlugin {
 			_, named := core.PluginCatalogueSourceKey(id, lib.PluginID, lib.KindKey)
 			if !named && (len(ids) != 1 || id != "plugin:"+lib.PluginID+":"+lib.KindKey) {
 				return fmt.Errorf("choose catalogue sources from this library's content kind")
 			}
-		} else if !ref.supportsMediaType(typ) {
+		}
+		if slices.Contains(had, id) {
+			continue
+		}
+		ref, err := a.resolveCatalogueSource(ctx, id)
+		if err != nil {
+			return err
+		}
+		if lib.Source != core.LibraryPlugin && !ref.supportsMediaType(typ) {
 			return fmt.Errorf("choose sources with the same media type")
 		}
 	}
@@ -232,6 +243,24 @@ const catalogueSyncSlots = 2
 func catalogueSyncTimeout(limit int) time.Duration {
 	n := (limit + plugins.DefaultListItems - 1) / plugins.DefaultListItems
 	return time.Duration(max(n, 1)) * 30 * time.Second
+}
+
+// catalogueWriteContext is for storing a list that was read. Whoever asked for it can leave.
+// SQLite stores the list in one transaction, and nobody's progress is saved until it ends:
+// it gets 10 seconds. PostgreSQL stores it in parts and holds nobody up. Its limit is there
+// for a write that hangs, and grows with the titles: a busy server took 14 ms for each new
+// series. It ends when Ether stops.
+func catalogueWriteContext(ctx, server context.Context, d store.Dialect, titles int) (context.Context, context.CancelFunc) {
+	ctx = context.WithoutCancel(ctx)
+	if d != store.Postgres {
+		return context.WithTimeout(ctx, 10*time.Second)
+	}
+	write, cancel := context.WithTimeout(ctx, min(10*time.Second+time.Duration(titles)*50*time.Millisecond, 15*time.Minute))
+	stop := context.AfterFunc(server, cancel)
+	return write, func() {
+		stop()
+		cancel()
+	}
 }
 
 // One loader per App. A list never synced (or whose last sync failed)
@@ -351,7 +380,7 @@ func (a *App) wireCatalogueSourcesWithArr(arrOptions arrCatalogueOptions) {
 				unique = append(unique, title)
 			}
 		}
-		writeCtx, writeCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		writeCtx, writeCancel := catalogueWriteContext(ctx, appCtx, store.DialectOf(a.db), len(unique))
 		defer writeCancel()
 		if err := a.catalog.UpsertCollectionTitles(writeCtx, unique); err != nil {
 			return err
@@ -637,6 +666,11 @@ func replaceCatalogueMembers(ctx context.Context, tx *sql.Tx, dialect store.Dial
 			delete(wanted, title.Key)
 		}
 	}
+	return writeCatalogueKeys(ctx, tx, dialect, id, added, removed)
+}
+
+// writeCatalogueKeys changes the members of a source, whose lock the caller has.
+func writeCatalogueKeys(ctx context.Context, tx *sql.Tx, dialect store.Dialect, id string, added, removed []int64) error {
 	if len(added)+len(removed) == 0 {
 		return nil
 	}

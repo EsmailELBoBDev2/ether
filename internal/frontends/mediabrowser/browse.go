@@ -169,6 +169,10 @@ func (i *instance) itemDTO(r *http.Request, t frontend.Title, state frontend.Wat
 		}
 		responseexpiry.Note(ctx, boundary)
 	}
+	if t.Key.IsEventKey() && i.protocol == "jellyfin" {
+		// Jellyfin reads an overview as Markdown, which joins single lines.
+		summary = strings.ReplaceAll(summary, "\n", "\n\n")
+	}
 	kind := mbItemType(t)
 	if state.Duration <= 0 && state.ViewOffset > 0 && t.Runtime > 0 {
 		// A resume point saved without the media's duration (older watch
@@ -177,7 +181,7 @@ func (i *instance) itemDTO(r *http.Request, t frontend.Title, state frontend.Wat
 		state.Duration = t.Runtime
 	}
 	m := map[string]any{"Id": ids.RatingKeyGUID(t.Key), "Name": t.Title, "Type": kind, "LocationType": "FileSystem", "IsFolder": mbIsFolder(t), "Overview": summary, "ProductionYear": t.Year, "RunTimeTicks": t.Runtime.Nanoseconds() / 100, "UserData": i.userDataDTO(ids.RatingKeyGUID(t.Key), state)}
-	if added := t.DateAdded(now); !added.IsZero() {
+	if added := t.DateAdded(now); !added.IsZero() && !(t.CountsLate && t.AddedAt.IsZero()) {
 		m["DateCreated"] = wireTime(added)
 	}
 	m["CanDelete"] = false
@@ -452,6 +456,7 @@ func (i *instance) queryResult(items []any, total, offset int) map[string]any {
 func (i *instance) browseRoutes() error {
 	add := func(method, path string, h http.HandlerFunc) error { return i.router.Handle(method, path, h) }
 	views := func(w http.ResponseWriter, r *http.Request) {
+		began := time.Now()
 		r = withBrowseMemo(r)
 		v, _, err := i.viewer(r)
 		if err != nil || v == nil {
@@ -468,6 +473,15 @@ func (i *instance) browseRoutes() error {
 			return
 		}
 		progressive := frontend.FullHomeBuild(r.Context())
+		var shelves []any
+		whole := true
+		listFirst := !progressive && !frontend.SmallHostHomeRead(r.Context())
+		if listFirst {
+			// The numbers of the libraries read a lot from a slow disk, and the list can go out
+			// without them. They have the time that the rest of it leaves.
+			shelves, whole = i.prependPersonalViews(r, v, nil)
+			r = r.WithContext(withCountsSince(r.Context(), began))
+		}
 		folders := make([]map[string]any, len(vs))
 		if frontend.SmallHostHomeRead(r.Context()) || progressive {
 			// Publish navigation before artwork, counts and synthetic views.
@@ -524,7 +538,14 @@ func (i *instance) browseRoutes() error {
 		}
 		publishMediaHomeRow(r, i.queryResult(items, len(items), 0))
 		frontend.SetHomeBuildStage(r.Context(), "personal views")
-		items = i.prependPersonalViews(r, v, items)
+		if listFirst {
+			items = append(shelves, items...)
+		} else {
+			items, whole = i.prependPersonalViews(r, v, items)
+		}
+		if !whole {
+			tellPartialHome(w)
+		}
 		i.replyItems(w, r, i.queryResult(items, len(items), 0))
 	}
 	rowHandler := func(purpose frontend.RowPurpose, asArray bool) http.HandlerFunc {
@@ -759,6 +780,7 @@ func (i *instance) browseRoutes() error {
 			}
 			return
 		}
+		noteDetailPage(r, key)
 		rokuChapters := i.protocol == "jellyfin" && isJellyfinRoku(device(r)) && fieldSet(r)["chapters"]
 		if !rokuChapters && d.Collection == nil && d.Playlist == nil && !mbIsBookItem(d.Title) && (d.Title.Type == "movie" || d.Title.Type == "episode") {
 			if versionID == "" {
@@ -919,6 +941,7 @@ func (i *instance) browseRoutes() error {
 		if i.protocol == "emby" {
 			i.setVideoCanDownload(v, dto, d.Title)
 			i.embyItemDetailDTO(dto, d)
+			i.attachUnplayedCount(r, v, dto, d.Title)
 			i.embyLyricStream(dto, d.Title)
 		}
 		i.stripPlaceholderMedia(dto, d.Title)
@@ -1077,6 +1100,52 @@ func parseIncludedItemTypes(r *http.Request, q *frontend.ItemQuery) {
 
 }
 
+// mediaTypeItems lists the item types of each media type a Jellyfin server
+// reports. Types without one (series, seasons, collections, people) never
+// match a MediaTypes filter.
+var mediaTypeItems = map[string][]string{
+	"video": {"movie", "episode", "video", "musicvideo", "trailer", "livetvchannel", "tvchannel", "livetvprogram", "program"},
+	"audio": {"audio", "audiobook"},
+	"photo": {"photo"},
+	"book":  {"book"},
+}
+
+// narrowToMediaTypes applies MediaTypes to a search. Included types it does
+// not cover become excluded, so a request for only those answers empty.
+func narrowToMediaTypes(r *http.Request, q *frontend.ItemQuery) {
+	var allowed []string
+	for _, value := range route.Query(r.URL.Query(), "MediaTypes") {
+		for _, typ := range splitCSV(value) {
+			allowed = append(allowed, mediaTypeItems[strings.ToLower(typ)]...)
+		}
+	}
+	if len(allowed) == 0 {
+		return
+	}
+	q.ExcludedTypes = append(q.ExcludedTypes, "boxset")
+	if len(q.Types) == 0 && len(q.UnservedTypes) == 0 {
+		for _, name := range allowed {
+			switch name {
+			case "movie", "episode":
+				q.Types = append(q.Types, frontend.MediaType(name))
+			default:
+				q.UnservedTypes = append(q.UnservedTypes, name)
+			}
+		}
+		return
+	}
+	for _, typ := range q.Types {
+		if !slices.Contains(allowed, string(typ)) {
+			q.ExcludedTypes = append(q.ExcludedTypes, typ)
+		}
+	}
+	for _, name := range q.UnservedTypes {
+		if !slices.Contains(allowed, name) {
+			q.ExcludedTypes = append(q.ExcludedTypes, frontend.MediaType(name))
+		}
+	}
+}
+
 func itemSort(r *http.Request, q *frontend.ItemQuery, collection bool) {
 	search := strings.TrimSpace(firstListValue(route.Query(r.URL.Query(), "SearchTerm"))) != ""
 	q.Sort, q.Desc, q.SeriesTitleSort, q.EpisodeTitleTieBreak = "", false, false, false
@@ -1172,6 +1241,9 @@ func itemQuery(r *http.Request) frontend.ItemQuery {
 	}
 	if values := route.Query(r.URL.Query(), "SearchTerm"); len(values) == 1 {
 		q.Filter.Query = strings.TrimSpace(values[0])
+		if q.Filter.Query != "" {
+			narrowToMediaTypes(r, &q)
+		}
 	}
 	if values := route.Query(r.URL.Query(), "MinRuntimeTicks"); len(values) == 1 {
 		if n, e := strconv.ParseInt(values[0], 10, 64); e == nil && n > 0 {
@@ -1208,6 +1280,7 @@ func itemQuery(r *http.Request) frontend.ItemQuery {
 			q.Watched = &played
 		}
 	}
+	q.NoPlaceholders = !queryBool(r, "IsMissing", true) || !queryBool(r, "IsVirtualUnaired", true)
 	q.Favorite = favoriteFilter(r)
 	q.ProviderIDs, q.FilterByProviderIDs = parseAnyProviderIDEquals(route.Query(r.URL.Query(), "AnyProviderIdEquals"))
 	return q
@@ -1297,7 +1370,7 @@ func (i *instance) pageWithCount(w http.ResponseWriter, r *http.Request, v *fron
 	if !beginItemPage(w, r) {
 		return
 	}
-	items := i.renderTitlePage(r, v, page.Items, anchor, version, 0, nil)
+	items := i.renderTitlePage(r, v, page.Items, anchor, version)
 	total := max(page.Total+len(items)-len(page.Items), len(items))
 	if count != nil && !*count || !queryBool(r, "EnableTotalRecordCount", true) {
 		total = 0
@@ -1309,9 +1382,19 @@ func (i *instance) pageWithCount(w http.ResponseWriter, r *http.Request, v *fron
 	i.replyItems(w, r, result)
 }
 
-func (i *instance) renderTitlePage(r *http.Request, v *frontend.Viewer, titles []frontend.Title, anchor frontend.RatingKey, version string, insertAt int, insert []any) []any {
+// titlePageInsert puts other items before title at of a page, or at its end.
+type titlePageInsert struct {
+	at    int
+	items []any
+}
+
+func (i *instance) renderTitlePage(r *http.Request, v *frontend.Viewer, titles []frontend.Title, anchor frontend.RatingKey, version string, inserts ...titlePageInsert) []any {
 	if len(titles) == 0 {
-		return append([]any{}, insert...)
+		items := []any{}
+		for _, insert := range inserts {
+			items = append(items, insert.items...)
+		}
+		return items
 	}
 	r = withJellyfinListFiles(withBrowseMemo(withListMediaEstimate(withSeriesStudioCache(r))))
 	keys := make([]frontend.RatingKey, 0, len(titles))
@@ -1371,8 +1454,10 @@ func (i *instance) renderTitlePage(r *http.Request, v *frontend.Viewer, titles [
 	images := i.gridListImages(r, titles)
 	perftrace.CataloguePhase(r.Context(), "render")
 	for idx, title := range titles {
-		if idx == insertAt {
-			items = append(items, insert...)
+		for _, insert := range inserts {
+			if idx == insert.at {
+				items = append(items, insert.items...)
+			}
 		}
 		editions := rankedEditions[title.Key]
 		if rankedEditions == nil && !mbIsBookItem(title) {
@@ -1428,8 +1513,10 @@ func (i *instance) renderTitlePage(r *http.Request, v *frontend.Viewer, titles [
 		applyRowCounts(r, item, title)
 		items = append(items, item)
 	}
-	if insertAt == len(titles) {
-		items = append(items, insert...)
+	for _, insert := range inserts {
+		if insert.at == len(titles) {
+			items = append(items, insert.items...)
+		}
 	}
 	return items
 }
@@ -1813,9 +1900,8 @@ func (i *instance) items(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	// Recursive watch-state episode pages count only when requested.
 	countOnly := q.Limit == 0
-	q.NoTotal = !queryBool(r, "EnableTotalRecordCount", !watchEpisodes)
+	q.NoTotal = !queryBool(r, "EnableTotalRecordCount", true)
 	if countOnly && q.NoTotal {
 		count := false
 		i.pageWithCount(w, r, v, frontend.Page{}, q.Offset, 0, "", &count)
@@ -1949,8 +2035,8 @@ func (i *instance) itemCollections(w http.ResponseWriter, r *http.Request) {
 		ctx := i.host.Experience.NoProviderWait(r.Context())
 		req := frontend.ItemRequest{Viewer: v, Device: device(r), Key: key, IntroOnly: true}
 		if detail, err := i.host.Experience.Item(ctx, req); err == nil && detail.Title.CollectionID > 0 {
-			req.Key = frontend.CollectionKey(detail.Title.CollectionID)
-			if detail, err := i.host.Experience.Item(frontend.WithDetailCollectionPolicy(ctx), req); err == nil && detail.Collection != nil {
+			req.Key, req.IntroOnly = frontend.CollectionKey(detail.Title.CollectionID), false // with the number of its films
+			if detail, err := i.host.Experience.Item(ctx, req); err == nil && detail.Collection != nil && detail.Collection.ChildCount > 0 {
 				total = 1
 				if start == 0 && queryInt(r, "Limit", 50) != 0 {
 					items = append(items, i.boxSetDTO(*detail.Collection))
@@ -2164,6 +2250,11 @@ func (i *instance) selectSeasonID(r *http.Request, viewer *frontend.Viewer, show
 		return nil, frontend.ErrNotFound
 	}
 	title, ok := i.storedListTitle(r, viewer, key)
+	if !ok && viewer != nil {
+		// Of a season without a row only its episodes are stored. /Items opens it, too.
+		detail, err := i.host.Experience.Item(frontend.WithNoContainerExpand(r.Context()), frontend.ItemRequest{Viewer: viewer, Device: device(r), Key: key})
+		title, ok = detail.Title, err == nil && detail.Title.Key == key
+	}
 	// Swiftfin sends the season id as the path id too
 	// (/Shows/{seasonId}/Episodes?seasonId={seasonId}); Jellyfin answers from
 	// SeasonId alone, so accept the season itself in place of its series.

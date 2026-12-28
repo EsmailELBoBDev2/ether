@@ -1,6 +1,7 @@
 package playback
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"sync"
@@ -57,6 +58,23 @@ func (m *Manager) emitEvent(kind string, s *session, err error) {
 	m.emitEventContext(context.Background(), kind, s, err)
 }
 
+// shownFailure is why a film that has already played ended. "No release" is no
+// reason then, there was one: it is what the search for another copy came back
+// with, and the source's own error tells more.
+func (s *session) shownFailure(played *core.PlaySession, err error) error {
+	// Not every app tells how far it is. One that got a part of the film had a release.
+	pictured := played.Watched > 0 || played.Experience != nil && played.Experience.Pictured || s.mediaBytes.Load() > 0
+	if !pictured || events.ClassifyAttempt("playback", err, s.title, OwnerError(err)).State != core.AttemptEmpty {
+		return err
+	}
+	if g := s.current(); g != nil {
+		if cause := g.sourceFailure(); cause != nil && !errors.Is(cause, context.Canceled) {
+			return cause
+		}
+	}
+	return core.ErrSourceUnavailable
+}
+
 func (m *Manager) emitEventContext(ctx context.Context, kind string, s *session, err error) {
 	if s != nil && s.decisionPending.Load() {
 		if kind != "error" || s.ident.decisionHead {
@@ -69,10 +87,18 @@ func (m *Manager) emitEventContext(ctx context.Context, kind string, s *session,
 	}
 	ev := Event{Kind: kind, At: m.now(), queryStats: playbackEventAttribution(ctx)}
 	if s != nil {
+		if kind == "stop" {
+			s.mu.Lock()
+			ev.At = cmp.Or(s.appLeftAt, ev.At)
+			s.mu.Unlock()
+		}
 		ev.Session = s.snapshot(ev.At)
 		ev.Session.PlaybackSource = frontend.PlayingSourceDisplay(ev.Session)
 		ev.Session.Source = nil
 		ev.Session.Resolution = nil
+	}
+	if kind == "error" && err != nil && ev.Session != nil {
+		err = s.shownFailure(ev.Session, err)
 	}
 	if err != nil {
 		ev.Error = OwnerError(err)

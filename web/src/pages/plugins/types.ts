@@ -59,6 +59,8 @@ export interface PluginHealth {
 export interface PluginGrants {
   viewers?: number[];
   folders?: string[];
+  livetvSources?: string[];
+  livetvIncludeAdult?: boolean;
   revoked?: string[];
   lan?: boolean;
   localHosts?: string[];
@@ -83,6 +85,7 @@ export interface DeclaredPermissions {
   };
   collections?: string;
   folders?: string;
+  livetv?: string;
   sources?: string;
   ai?: string;
   media?: string;
@@ -188,6 +191,7 @@ export interface PluginLiveEventSummary {
   competitors: PluginLiveEventCompetitor[];
   ranking?: PluginLiveEventRankRow[];
   venue?: string;
+  broadcasts?: { name: string; kind?: string; region?: string }[];
   watchCount: number;
   watch?: PluginLiveWatchTarget[];
 }
@@ -245,7 +249,7 @@ export interface PluginManifest {
     contributes?: {
       source?: { class?: string };
       frontendAdapters?: { uploadPaths?: { path: string; maxBytes: number }[] }[];
-      mediaKinds?: { key: string; label: string; library: { name: string } }[];
+      mediaKinds?: { key: string; label: string; library?: { name: string } }[];
       liveFeeds?: LiveFeedContribution[];
       screens?: ScreenContribution[];
       setup?: import("../libraries/api").SetupCopy & {
@@ -299,6 +303,7 @@ export interface PluginDetail extends PluginSummary {
     grants: PluginGrants;
     needsViewers: boolean;
     needsFolders: boolean;
+    needsLiveTVSources?: boolean;
     needsOperatorHosts?: boolean;
   };
   blockedLocalHosts?: string[];
@@ -339,6 +344,7 @@ export interface InstallPreview {
   permissions: string[];
   needsViewers: boolean;
   needsFolders: boolean;
+  needsLiveTVSources?: boolean;
   needsOperatorHosts?: boolean;
   localHosts?: string[];
   pendingOperatorHosts?: string[];
@@ -711,6 +717,13 @@ export function buildGrantItems(detail: PluginDetail): GrantItem[] {
     items.push({
       key: "folders",
       label: t("Reads folders you choose"),
+      revocable: true,
+    });
+  }
+  if (d.livetv === "read") {
+    items.push({
+      key: "livetv",
+      label: t("Reads IPTV channels from sources you choose"),
       revocable: true,
     });
   }

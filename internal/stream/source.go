@@ -107,11 +107,16 @@ type source struct {
 	playPaused      atomic.Bool        // true while viewer playback is paused
 	playWaiting     atomic.Bool        // loop waits for new work, outside provider backoff
 	playPauseCancel context.CancelFunc // cancels in-flight play-ahead batch/run on pause; protected by mu
+	playPausedAt    time.Time          // when the present or last pause began; protected by mu
 	playWake        chan struct{}      // coalesced wakeups of the playback read-ahead loop
 	playRunning     bool               // protected by mu
 
-	playLog  *playLog                      // owned by the play-ahead loop
-	playLead atomic.Pointer[readAheadLead] // position and length from one playback report
+	playLog *playLog // owned by the play-ahead loop
+	// playAside holds the viewers whose last range failed, and until when they
+	// wait. Owned by the play-ahead loop.
+	playAside  map[*sessionTally]time.Time
+	playLead   atomic.Pointer[readAheadLead] // position and length from one playback report
+	playLeadAt atomic.Int64                  // when that report came
 
 	meter      deliveryMeter  // network delivery for this source (delivery.go)
 	sessions   sessionTallies // per playback session: bytes served and fetched (session_tally.go)
@@ -402,13 +407,24 @@ func (s *source) readAtOpts(parent context.Context, p []byte, off int64, ahead b
 		s.observeThroughputRead(parent, cur, afterJump)
 		fo.throughputCursor = cur
 	}
+	if prio == core.PriorityLive {
+		fo.diskWait = s.diskPatience(off)
+		fo.patient = core.IsSubtitleTrackRead(parent) || core.IsBackgroundCheck(parent)
+	}
 	fo.prefixFailure = failure
 	fo.afterJump = afterJump
 	fo.views = views
 	if cur != nil && !afterJump && prio == core.PriorityLive {
 		fo.windowRead = windowRead{source: s, cursor: cur, ctx: ctx, offset: off}
 	}
-	n, err := s.read(ctx, want, off, prio, fo)
+	n, err := func() (int, error) {
+		done, err := s.diskTurn(ctx, off, int64(len(want)), prio)
+		if err != nil {
+			return 0, err
+		}
+		defer done()
+		return s.read(ctx, want, off, prio, fo)
+	}()
 	if err != nil {
 		if errors.Is(err, context.Canceled) && s.ctx.Err() != nil {
 			err = ErrClosed
@@ -1008,6 +1024,18 @@ func (s *source) repairNeeded(c *cursor, begin, end int64) bool {
 	return false
 }
 
+// untilRead is how long the reader takes to get to off at the pace of the
+// film, 0 when the pace or the reader isn't known.
+func (s *source) untilRead(c *cursor, off int64) time.Duration {
+	rate := s.playRate.Load()
+	if c == nil || rate <= 0 {
+		return 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return time.Duration(float64(max(0, off-c.next)) / float64(rate) * float64(time.Second))
+}
+
 func (s *source) scheduleCursor(from, to int64, c *cursor) int64 {
 	lay := s.plan.layout()
 	for _, pc := range lay.pieces(from, to-from) {
@@ -1080,6 +1108,7 @@ func (s *source) scheduleCursor(from, to int64, c *cursor) int64 {
 					return s.repairNeeded(c, inner, innerEnd)
 				}
 				fo.throughputCursor = c
+				fo.near = func() time.Duration { return s.untilRead(c, inner) }
 				if c != nil {
 					fo.tally = c.tally.Load()
 				}
@@ -1205,6 +1234,14 @@ func (e *Engine) prefetchRangeN(ctx context.Context, rel *release, p *plan, rele
 	covered := func(pf *postedFile, i int) bool {
 		return fo.noHot && hc != nil && !ownCopy && e.coveredByOtherListing(pf, i, releaseID)
 	}
+	has := func(slot int) bool {
+		// Opening each file of a stored film to look at it takes a hard disk's time
+		// from the player. A damaged one shows when it is read.
+		if index, ok := e.cache.(listedCache); ok && !ownCopy && index.Listed(releaseID, slot) {
+			return true
+		}
+		return hc.Has(releaseID, slot)
+	}
 	pieces, base := p.fetchPiecesAt(offset, length)
 	for _, pc := range pieces {
 		if err := ctx.Err(); err != nil {
@@ -1212,7 +1249,7 @@ func (e *Engine) prefetchRangeN(ctx context.Context, rel *release, p *plan, rele
 		}
 		pf := p.vols[pc.vol]
 		for _, i := range pf.slotsFor(pc.off, pc.n) {
-			if fo.noHot && hc != nil && hc.Has(releaseID, pf.cacheSlot(i)) {
+			if fo.noHot && hc != nil && has(pf.cacheSlot(i)) {
 				continue
 			}
 			if e.hot.has(segKey{rel.digest, pf.cacheSlot(i)}) && !fo.noHot {
@@ -1292,7 +1329,12 @@ func (e *Engine) prefetchRangeN(ctx context.Context, rel *release, p *plan, rele
 			if rctx.Err() == nil && fo.noHot && hc != nil && !hc.Has(releaseID, global) && !covered(j.pf, j.i) &&
 				e.beginCacheWrite(rel, releaseID) {
 				defer e.endCacheWrite(rel, releaseID)
-				if perr := e.putSegment(releaseID, global, seg); perr != nil {
+				release, perr := e.diskRoom.Wait(rctx, int64(cap(seg.data)))
+				if perr == nil {
+					defer release()
+					perr = e.putSegment(releaseID, global, seg)
+				}
+				if perr != nil {
 					if debuggate.Enabled(rctx, e.log) {
 						e.log.Debug("prefetch cache put failed", "release_ref", logredact.Fingerprint(releaseID), "segment", global, "outcome", logredact.ErrorKind(perr))
 					}

@@ -14,6 +14,7 @@ var (
 	_ core.DamageReporter         = (*source)(nil)
 	_ core.PlaybackDurationSetter = (*source)(nil)
 	_ core.ReadAheadLeadSetter    = (*source)(nil)
+	_ core.PlayheadBufferSource   = (*source)(nil)
 	_ core.SourceDeliveryReporter = (*source)(nil)
 	_ core.SessionSourceReporter  = (*source)(nil)
 	_ core.SessionSourceReporter  = (*archiveVolumesSource)(nil)

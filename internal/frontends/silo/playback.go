@@ -103,7 +103,7 @@ func (i *instance) playbackStart(w http.ResponseWriter, r *http.Request) {
 	requested := time.Now()
 	v, _, err := i.deviceViewer(r)
 	if err != nil || v == nil {
-		http.Error(w, "Unauthorized", 401)
+		refused(w, err)
 		return
 	}
 	if i.host.Sessions == nil || i.host.Capabilities == nil {
@@ -849,7 +849,7 @@ type progressRequest struct {
 func (i *instance) progress(w http.ResponseWriter, r *http.Request) {
 	v, _, err := i.deviceViewer(r)
 	if err != nil || v == nil {
-		http.Error(w, "Unauthorized", 401)
+		refused(w, err)
 		return
 	}
 	if i.host.Sessions == nil {
@@ -1049,7 +1049,7 @@ func playbackErrorFor(w http.ResponseWriter, policy any, viewer *frontend.Viewer
 func (i *instance) playbackCapabilities(w http.ResponseWriter, r *http.Request) {
 	v, _, err := i.viewer(r)
 	if err != nil || v == nil {
-		http.Error(w, "Unauthorized", 401)
+		refused(w, err)
 		return
 	}
 	state := "available"
@@ -1083,7 +1083,7 @@ func (i *instance) playbackCapabilities(w http.ResponseWriter, r *http.Request) 
 func (i *instance) playbackControlCapabilities(w http.ResponseWriter, r *http.Request) {
 	v, _, err := i.viewer(r)
 	if err != nil || v == nil {
-		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		refused(w, err)
 		return
 	}
 	_, hasDeviceIdentity := i.host.Identity.(frontend.DeviceIdentity)
@@ -1136,7 +1136,7 @@ func nonFailureReplan(operation string) bool {
 func (i *instance) playbackReplan(w http.ResponseWriter, r *http.Request) {
 	v, _, err := i.deviceViewer(r)
 	if err != nil || v == nil {
-		http.Error(w, "Unauthorized", 401)
+		refused(w, err)
 		return
 	}
 	if i.host.Sessions == nil {
@@ -1478,7 +1478,7 @@ type routeEventRequest struct {
 func (i *instance) routeEvent(w http.ResponseWriter, r *http.Request) {
 	v, _, err := i.deviceViewer(r)
 	if err != nil || v == nil {
-		http.Error(w, "Unauthorized", 401)
+		refused(w, err)
 		return
 	}
 	var b routeEventRequest
@@ -1515,7 +1515,7 @@ func (i *instance) serveSessionMedia(w http.ResponseWriter, r *http.Request, ses
 	}
 	viewer, _, err := i.deviceViewer(r)
 	if err != nil || viewer == nil {
-		http.Error(w, "Unauthorized", 401)
+		refused(w, err)
 		return
 	}
 	if _, ok := i.catchUpSession(r, viewer, sessionID); ok {
@@ -1542,11 +1542,11 @@ func (i *instance) playbackRoutes() error {
 	if err := i.router.Handle("POST", "/api/v2/playback/route-events", http.HandlerFunc(i.routeEvent)); err != nil {
 		return err
 	}
-	if err := i.router.Handle("POST", "/api/v2/playback/{session}/replan", http.HandlerFunc(i.playbackReplan)); err != nil {
+	if err := i.router.Handle("POST", "/api/v2/playback/{session}/replan", i.atOwner(i.playbackReplan)); err != nil {
 		return err
 	}
 	for _, method := range []string{http.MethodGet, http.MethodHead} {
-		if err := i.router.Handle(method, "/api/v2/playback/transcode/{session}/{path...}", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := i.router.Handle(method, "/api/v2/playback/transcode/{session}/{path...}", i.atOwner(func(w http.ResponseWriter, r *http.Request) {
 			session := r.PathValue("session")
 			serveSiloHLS(w, r, r.PathValue("path"), func(w http.ResponseWriter, r *http.Request, resource string) {
 				i.serveSessionMedia(w, r, session, resource)
@@ -1558,17 +1558,17 @@ func (i *instance) playbackRoutes() error {
 	if err := i.router.Handle("GET", "/api/v2/playback/sessions/control/capabilities", http.HandlerFunc(i.playbackControlCapabilities)); err != nil {
 		return err
 	}
-	if err := i.router.Handle("POST", "/api/v2/playback/sessions/{session}/control/ws-ticket", http.HandlerFunc(i.controlTicket)); err != nil {
+	if err := i.router.Handle("POST", "/api/v2/playback/sessions/{session}/control/ws-ticket", i.atOwner(i.controlTicket)); err != nil {
 		return err
 	}
-	if err := i.router.Handle("GET", "/api/v2/playback/sessions/{session}/control/ws", http.HandlerFunc(i.controlSocket)); err != nil {
+	if err := i.router.Handle("GET", "/api/v2/playback/sessions/{session}/control/ws", i.atOwner(i.controlSocket)); err != nil {
 		return err
 	}
 	if err := i.router.Handle("GET", "/api/v2/playback/capabilities", http.HandlerFunc(i.playbackCapabilities)); err != nil {
 		return err
 	}
 	for _, e := range []struct{ method, path string }{{"POST", "/api/v2/playback/{session}/progress"}, {"DELETE", "/api/v2/playback/{session}"}} {
-		if err := i.router.Handle(e.method, e.path, http.HandlerFunc(i.progress)); err != nil {
+		if err := i.router.Handle(e.method, e.path, i.atOwner(i.progress)); err != nil {
 			return err
 		}
 	}
@@ -1580,6 +1580,9 @@ func (i *instance) playbackRoutes() error {
 			sessionID, resource, ok := strings.Cut(r.PathValue("path"), "/")
 			if !ok {
 				sessionID, resource = r.PathValue("path"), "file"
+			}
+			if i.answeredByOwner(w, r, sessionID) {
+				return
 			}
 			i.serveSessionMedia(w, r, sessionID, resource)
 		})); err != nil {

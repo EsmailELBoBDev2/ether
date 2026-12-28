@@ -716,14 +716,19 @@ func (s *Server) liveGuideMetadataCapture(r *http.Request, captured *[]frontend.
 	if !until.After(from) || until.Sub(from) > 7*24*time.Hour {
 		return nil, fmt.Errorf("%w: window", errLiveBadRequest)
 	}
+	guideCtx := r.Context()
+	if programmeID == "" && captured == nil {
+		// The grid. One channel that is held up doesn't keep the others back.
+		guideCtx = frontend.WithGuideInTime(guideCtx)
+	}
 	// Read only the requested channels. Plex can send comma-separated or
 	// repeated grid keys; treating the list as one ID produces an empty guide.
 	var ps []frontend.LiveTVProgramme
 	var err error
 	if gridKey != "" {
-		ps, err = s.svc().liveTV.GuideForChannels(r.Context(), FromContext(r.Context()).User, from, until, strings.Split(gridKey, ","))
+		ps, err = s.svc().liveTV.GuideForChannels(guideCtx, FromContext(r.Context()).User, from, until, strings.Split(gridKey, ","))
 	} else {
-		ps, err = s.svc().liveTV.GuideWindow(r.Context(), FromContext(r.Context()).User, from, until)
+		ps, err = s.svc().liveTV.GuideWindow(guideCtx, FromContext(r.Context()).User, from, until)
 	}
 	if err != nil {
 		return nil, err
@@ -1548,11 +1553,13 @@ func liveTuneCaps(caps frontend.ClientCaps) frontend.ClientCaps {
 	if len(caps.HLSContainers) == 0 && strings.EqualFold(caps.Product, "Plex Web") {
 		caps.HLSContainers = []string{"fmp4"}
 	}
-	// Plex for Android's Live TV player expects MPEG-TS HLS segments matching
-	// the mpegts container advertised in liveSessionMetadata. Without an
-	// explicit TS target, HEVC channels fall into Apple's fMP4 default and
-	// stall in ExoPlayer without starting playback.
-	if len(caps.HLSContainers) == 0 && strings.HasPrefix(strings.ToLower(strings.TrimSpace(caps.Product)), "plex for android") {
+	// Plex for Android and Plex for LG (webOS) Live TV players expect MPEG-TS
+	// HLS segments matching the mpegts container advertised in
+	// liveSessionMetadata. Without an explicit TS target, HEVC channels fall
+	// into Apple's fMP4 default and stall without starting playback.
+	productLower := strings.ToLower(strings.TrimSpace(caps.Product))
+	platformLower := strings.ToLower(strings.TrimSpace(caps.Platform))
+	if len(caps.HLSContainers) == 0 && (strings.HasPrefix(productLower, "plex for android") || productLower == "plex for lg" || platformLower == "webos") {
 		caps.HLSContainers = []string{"mpegts"}
 	}
 	return caps

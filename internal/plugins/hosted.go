@@ -763,10 +763,25 @@ func (b hostBridge) CallHost(ctx context.Context, name string, raw json.RawMessa
 		var ids []string
 		if len(args) > 1 {
 			if err := json.Unmarshal(args[1], &ids); err != nil {
-				return nil, &wasm.Fault{Code: "bad_arguments", Message: "kinds.delete takes (kind, ids[])"}
+				return nil, &wasm.Fault{Code: "bad_arguments", Message: "kinds.delete takes (kind, ids[], options?)"}
 			}
 		}
-		return result(nil, b.h.KindDelete(ctx, str(0), ids))
+		opts := struct {
+			KeepTouched bool `json:"keepTouched"`
+		}{}
+		if len(args) > 2 {
+			if err := json.Unmarshal(args[2], &opts); err != nil {
+				return nil, &wasm.Fault{Code: "bad_arguments", Message: "kinds.delete takes (kind, ids[], options?)"}
+			}
+		}
+		wh, ok := b.h.(interface {
+			KindDeleteKeeping(context.Context, string, []string, bool) ([]string, error)
+		})
+		if !ok {
+			return result(nil, b.h.KindDelete(ctx, str(0), ids))
+		}
+		kept, err := wh.KindDeleteKeeping(ctx, str(0), ids, opts.KeepTouched)
+		return result(map[string]any{"kept": append([]string{}, kept...)}, err)
 	case "kinds.items":
 		page, err := b.h.KindItems(ctx, str(0), str(1), int(num(2)))
 		return result(page, err)
@@ -963,6 +978,18 @@ func (b hostBridge) CallHost(ctx context.Context, name string, raw json.RawMessa
 		return result(v, err)
 	case "folders.stat":
 		v, err := b.h.FoldersStat(ctx, str(0), str(1))
+		return result(v, err)
+	case "livetv.sources":
+		v, err := b.h.LiveTVSources(ctx)
+		return result(v, err)
+	case "livetv.channels":
+		var opts LiveTVChannelsOptions
+		if len(args) > 1 && len(bytes.TrimSpace(args[1])) > 0 && string(bytes.TrimSpace(args[1])) != "null" {
+			if err := json.Unmarshal(args[1], &opts); err != nil {
+				return nil, &wasm.Fault{Code: "bad_arguments", Message: "invalid livetv channels options"}
+			}
+		}
+		v, err := b.h.LiveTVChannels(ctx, str(0), opts)
 		return result(v, err)
 	case "events.publish":
 		key := str(0)

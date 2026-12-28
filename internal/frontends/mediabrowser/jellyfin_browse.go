@@ -279,6 +279,7 @@ func (i *instance) shapeJellyfinItem(r *http.Request, viewer *frontend.Viewer, i
 		if i.protocol == "emby" {
 			i.applyListedVersionCount(r, viewer, item, title)
 			i.embyInfuseListFile(r, item, title)
+			i.attachUnplayedCount(r, viewer, item, title)
 		}
 		return
 	}
@@ -352,15 +353,16 @@ func (i *instance) shapeJellyfinItem(r *http.Request, viewer *frontend.Viewer, i
 	}
 	if fields["datecreated"] {
 		if _, ok := item["DateCreated"]; !ok {
-			if added := title.DateAdded(time.Now()); !added.IsZero() {
+			if added := title.DateAdded(time.Now()); !added.IsZero() && !(title.CountsLate && title.AddedAt.IsZero()) {
 				item["DateCreated"] = wireTime(added)
 			}
 		}
 	}
-	if fields["childcount"] {
+	// The numbers of a series that are still being counted are left out, never 0.
+	if fields["childcount"] && !title.CountsLate {
 		setMissing(item, "ChildCount", title.ChildCount)
 	}
-	if fields["recursiveitemcount"] {
+	if fields["recursiveitemcount"] && !title.CountsLate {
 		setMissing(item, "RecursiveItemCount", title.LeafCount)
 	}
 	if sources, ok := item["MediaSources"].([]any); ok {
@@ -391,17 +393,23 @@ func (i *instance) shapeJellyfinItem(r *http.Request, viewer *frontend.Viewer, i
 }
 
 // attachUnplayedCount sets UserData.UnplayedItemCount from the viewer's watch
-// state of the real child episodes. A failed or non-episode child listing
-// leaves the field absent.
+// state of the real child episodes. A failed, empty or non-episode child
+// listing leaves the field absent.
 func (i *instance) attachUnplayedCount(r *http.Request, viewer *frontend.Viewer, item map[string]any, title frontend.Title) {
-	if i == nil || i.protocol != "jellyfin" || r == nil || viewer == nil || i.host.Experience == nil {
+	if i == nil || i.protocol != "jellyfin" && i.protocol != "emby" || r == nil || viewer == nil || i.host.Experience == nil {
 		return
 	}
 	if title.Type != "show" && title.Type != "season" {
 		return
 	}
+	i.countBegunWaiting(r, viewer, item, title)
 	if counts, ok := unplayedCountsFrom(r); ok {
 		if counts.absent[title.Key] {
+			// Only its episodes can tell that a series has been watched to the end. Until
+			// they are counted the page says nothing of it rather than "not watched".
+			if data, _ := item["UserData"].(map[string]any); counts.late[title.Key] && data["Played"] != true {
+				delete(item, "UserData")
+			}
 			return
 		}
 		if n, found := counts.n[title.Key]; found {
@@ -409,7 +417,7 @@ func (i *instance) attachUnplayedCount(r *http.Request, viewer *frontend.Viewer,
 			if !ok {
 				return
 			}
-			data["UnplayedItemCount"] = n
+			setUnplayedCount(data, n)
 			return
 		}
 	}
@@ -427,7 +435,7 @@ func (i *instance) attachUnplayedCount(r *http.Request, viewer *frontend.Viewer,
 				episodes = append(episodes, child.Key)
 			}
 		}
-		if len(listed) > 0 && len(episodes) == 0 {
+		if len(episodes) == 0 {
 			return
 		}
 	} else {
@@ -445,7 +453,7 @@ func (i *instance) attachUnplayedCount(r *http.Request, viewer *frontend.Viewer,
 				episodes = append(episodes, child.Key)
 			}
 		}
-		if len(page.Items) > 0 && len(episodes) == 0 {
+		if len(episodes) == 0 {
 			return
 		}
 	}
@@ -463,7 +471,17 @@ func (i *instance) attachUnplayedCount(r *http.Request, viewer *frontend.Viewer,
 	if !ok {
 		return
 	}
+	setUnplayedCount(data, unplayed)
+}
+
+// setUnplayedCount writes a series' or season's badge. Jellyfin and Emby also
+// report a container with nothing left to watch as played; it has no watch row
+// of its own to say so.
+func setUnplayedCount(data map[string]any, unplayed int) {
 	data["UnplayedItemCount"] = unplayed
+	if unplayed == 0 {
+		data["Played"] = true
+	}
 }
 
 // attachCumulativeRuntime sums the runtimes of a complete episode list.

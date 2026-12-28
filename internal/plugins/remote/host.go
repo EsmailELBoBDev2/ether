@@ -88,6 +88,9 @@ type Host interface {
 
 	NotifyOwner(ctx context.Context, pluginID, text string) error
 	Log(ctx context.Context, pluginID, level, msg string, attrs map[string]any) error
+
+	LiveTVSources(ctx context.Context, pluginID string) ([]plugins.GrantedLiveTVSource, error)
+	LiveTVChannels(ctx context.Context, pluginID, sourceID string, opts plugins.LiveTVChannelsOptions) (plugins.LiveTVChannelsPage, error)
 }
 
 // Body caps for host calls. KV values get the largest allowance; the
@@ -178,6 +181,8 @@ func NewHostHandler(opts HostOptions) *HostHandler {
 	mux.HandleFunc("POST /ether/plugin-host/log", h.logLine)
 	mux.HandleFunc("POST /ether/plugin-host/screens/invalidate", h.screensInvalidate)
 	mux.HandleFunc("POST /ether/plugin-host/screens/records", h.screensPutRecords)
+	mux.HandleFunc("GET /ether/plugin-host/livetv/sources", h.liveTVSources)
+	mux.HandleFunc("POST /ether/plugin-host/livetv/channels", h.liveTVChannels)
 	h.mux = mux
 	return h
 }
@@ -543,6 +548,7 @@ func (h *HostHandler) kindDelete(w http.ResponseWriter, r *http.Request) {
 	var envelope struct {
 		IDs         []string `json:"ids"`
 		ExternalIDs []string `json:"externalIds"`
+		KeepTouched bool     `json:"keepTouched"`
 	}
 	if err := json.Unmarshal(raw, &envelope); err == nil && (envelope.IDs != nil || envelope.ExternalIDs != nil) {
 		ids = envelope.IDs
@@ -553,10 +559,18 @@ func (h *HostHandler) kindDelete(w http.ResponseWriter, r *http.Request) {
 		writeHostError(w, http.StatusBadRequest, "invalid", `Body must be {"ids": [...]} or a JSON array of item ids`)
 		return
 	}
-	if !h.finishErr(w, h.host.KindDelete(r.Context(), pluginIDOf(r), r.PathValue("kind"), ids)) {
+	var kept []string
+	if wh, ok := h.host.(interface {
+		KindDeleteKeeping(context.Context, string, string, []string, bool) ([]string, error)
+	}); ok {
+		kept, err = wh.KindDeleteKeeping(r.Context(), pluginIDOf(r), r.PathValue("kind"), ids, envelope.KeepTouched)
+	} else {
+		err = h.host.KindDelete(r.Context(), pluginIDOf(r), r.PathValue("kind"), ids)
+	}
+	if !h.finishErr(w, err) {
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "kept": append([]string{}, kept...)})
 }
 
 // kindVisible returns the subset of external IDs in {kind} allowed by the
@@ -1146,4 +1160,35 @@ func (h *HostHandler) dataCall(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+func (h *HostHandler) liveTVSources(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	sources, err := h.host.LiveTVSources(r.Context(), pluginIDOf(r))
+	if !h.finishErr(w, err) {
+		return
+	}
+	if sources == nil {
+		sources = []plugins.GrantedLiveTVSource{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"sources": sources})
+}
+
+func (h *HostHandler) liveTVChannels(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	var body struct {
+		SourceID string `json:"sourceId"`
+		plugins.LiveTVChannelsOptions
+	}
+	if !h.decode(w, r, maxHostBodyBytes, &body) {
+		return
+	}
+	page, err := h.host.LiveTVChannels(r.Context(), pluginIDOf(r), body.SourceID, body.LiveTVChannelsOptions)
+	if !h.finishErr(w, err) {
+		return
+	}
+	if page.Channels == nil {
+		page.Channels = []plugins.GrantedLiveTVChannel{}
+	}
+	writeJSON(w, http.StatusOK, page)
 }

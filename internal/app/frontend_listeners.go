@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/startup"
@@ -41,6 +42,7 @@ type frontendListeners struct {
 	prepareCatalogue     func(context.Context) (context.Context, error)
 	catalogueBulkReserve *semaphore.Weighted
 	sqliteReadGate       *store.CatalogueReadGate
+	pageBuilds           *atomic.Int64
 	sqliteBulkAdmission  *semaphore.Weighted
 	sqliteBulkRender     *semaphore.Weighted
 	observed             *observedAddresses
@@ -323,6 +325,30 @@ func (m *frontendListeners) sharedHandlerOn(path string, listener frontend.Proto
 		return m.observe(chosen, matchedPrefix, instance.Handler(), tracker)
 	}
 	return nil
+}
+
+// handlerOf is the mounted handler of one protocol for path, whichever port it
+// serves.
+func (m *frontendListeners) handlerOf(id frontend.Protocol, path string) http.Handler {
+	instance, ok := m.registry.Instance(id)
+	if !ok {
+		return nil
+	}
+	mount, _, _ := strings.Cut(strings.TrimPrefix(path, "/"), "/")
+	m.mu.Lock()
+	var tracker *requestlog.UnauthorizedSummary
+	prefix := ""
+	if running := m.running[id]; running != nil {
+		tracker = running.unauthorized
+		for _, shared := range running.sharedPrefixes {
+			if (path == shared || strings.HasPrefix(path, shared+"/") ||
+				shared == "/emby" && strings.EqualFold(mount, "emby")) && len(shared) > len(prefix) {
+				prefix = shared
+			}
+		}
+	}
+	m.mu.Unlock()
+	return m.observe(id, prefix, instance.Handler(), tracker)
 }
 
 func (m *frontendListeners) sharedHandlerWithPrefix(path, mountPrefix string) http.Handler {
@@ -618,7 +644,7 @@ func (m *frontendListeners) observe(id frontend.Protocol, mountPrefix string, ne
 		return nil
 	}
 	next = m.observeTraffic(id, mountPrefix, withCatalogueRevision(next, m.prepareCatalogue), tracker)
-	observed := m.perf.wrap(string(id), catalogueDeadline(string(id), next, m.catalogueAdmission, m.sqliteBulkAdmission, m.sqliteBulkRender, m.sqliteReadGate, m.catalogueBulkReserve))
+	observed := m.perf.wrap(string(id), countAsking(string(id), m.pageBuilds, catalogueDeadline(string(id), appSaves(next), m.catalogueAdmission, m.sqliteBulkAdmission, m.sqliteBulkRender, m.sqliteReadGate, m.catalogueBulkReserve)))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet || r.Method == http.MethodHead {
 			ctx := context.WithValue(r.Context(), frontendQueryContextKey{}, true)

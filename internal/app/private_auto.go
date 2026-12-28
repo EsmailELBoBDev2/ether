@@ -1206,6 +1206,10 @@ func (a *App) startAutoSpecialistPrivate(ctx context.Context) (func(), error) {
 			a.receiveLiveTVWorker(w, r, peer)
 			return
 		}
+		if r.URL.Path == sessionRequestPath {
+			a.receiveSessionRequest(w, r, peer)
+			return
+		}
 		if strings.HasPrefix(r.URL.Path, "/vela/v0/download/pd-") {
 			a.receiveVelaDownload(w, r, peer)
 			return
@@ -1254,7 +1258,7 @@ func (a *App) startAutoSpecialistPrivate(ctx context.Context) (func(), error) {
 	}
 
 	launch(func() {
-		err := srv.Serve(tls.NewListener(netutil.LimitListener(ln, 256), srv.TLSConfig))
+		err := srv.Serve(tls.NewListener(netutil.LimitListener(ln, privateConnections), srv.TLSConfig))
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			p.ready.Store(false)
 			p.protocol.Store(0)
@@ -1576,6 +1580,7 @@ func (a *App) runAutoSpecialist(ctx context.Context) error {
 	}
 	background.start(func() { lane.Run(ctx, a.log.With("component", "lane")) })
 	background.start(func() { a.runNodeControl(ctx) })
+	a.startKeptReaders(ctx, &background)
 	if a.fetcher != nil {
 		background.start(func() { a.runBudgets(ctx) })
 		background.start(func() { a.runEgress(ctx) })

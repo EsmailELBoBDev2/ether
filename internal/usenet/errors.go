@@ -43,7 +43,7 @@ var (
 	ErrNoProviders = fmt.Errorf("usenet: no usable providers: %w", core.ErrSourceUnavailable)
 	// ErrProviderBackoff means a provider is temporarily skipped after
 	// repeated connection failures.
-	ErrProviderBackoff = fmt.Errorf("usenet: provider backing off after connection failures: %w", core.ErrSourceUnavailable)
+	ErrProviderBackoff = fmt.Errorf("usenet: provider backing off after connection failures: %w", core.ErrSourceResting)
 	// ErrProviderDisabled means a provider is disabled after an
 	// authentication failure, until a background login probe succeeds or
 	// its settings change.
@@ -156,6 +156,13 @@ func isNetworkError(err error) bool {
 	return errors.As(err, &ne)
 }
 
+// isPeerClosed reports that the other side has closed the connection. A read then ends at
+// once after what had arrived; on a network that is down it would wait for its deadline.
+func isPeerClosed(err error) bool {
+	return sockerr.IsConnReset(err) || sockerr.IsConnAborted(err) || errors.Is(err, syscall.EPIPE) ||
+		errors.Is(err, io.ErrClosedPipe) || errors.Is(err, net.ErrClosed)
+}
+
 // isTimeoutError reports a deadline or inactivity timeout: the connection
 // it happened on is unusable, but it says nothing about its idle siblings.
 func isTimeoutError(err error) bool {
@@ -179,3 +186,15 @@ func ctxErr(ctx context.Context) error {
 	}
 	return nil
 }
+
+// backoffError is ErrProviderBackoff with the time it ends.
+type backoffError struct {
+	now, until time.Time
+	cause      error
+}
+
+func (e *backoffError) Error() string {
+	return fmt.Sprintf("%v for %s: %v", ErrProviderBackoff, e.until.Sub(e.now).Round(time.Millisecond), e.cause)
+}
+func (e *backoffError) Unwrap() error          { return ErrProviderBackoff }
+func (e *backoffError) PausedUntil() time.Time { return e.until }

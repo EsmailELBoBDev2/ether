@@ -255,7 +255,11 @@ func (in *hlsIngest) step(ctx context.Context) (progress bool, err error) {
 			case segs[0].msn > in.lastMSN:
 				// Lost media between reloads.
 				from = 0
-				in.gapNext = true
+				lost := segs[0].msn - in.lastMSN - 1
+				if in.live && lost > 0 {
+					in.log.Warn("owned live relay lost pieces of its own copy or encoder", "pieces", lost, "after", in.lastMSN)
+				}
+				in.gapNext = in.gapNext || lost > 0 || !in.live
 			case segs[len(segs)-1].msn >= in.lastMSN:
 				// Same numbering, rotated URIs (signed segment URLs).
 				from = int(in.lastMSN + 1 - segs[0].msn)

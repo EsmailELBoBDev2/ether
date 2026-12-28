@@ -111,6 +111,13 @@ func (b *Broker) keepStartupFailure(s *brokerSession, failure *startupRetryFailu
 		b.mu.Unlock()
 		return
 	}
+	if kept := current.startupRetryFailure; kept != nil && kept.prefix == failure.prefix {
+		if failed := kept.heightOf(failure.codec); failed > 0 && failed <= failure.height {
+			b.mu.Unlock()
+			return // known
+		}
+		failure.before = kept
+	}
 	current.startupRetryFailure = failure
 	b.mu.Unlock()
 	b.playCapsLog().Info("This start failed; its next try in this play uses a simpler picture", "protocol", s.public.Protocol,
@@ -180,18 +187,11 @@ func (b *Broker) applyStartupRecovery(req *frontend.PlanRequest, ps *core.PlaySe
 		return false
 	}
 	ceiling := startupAVCMaxHeight
-	encodedFailure := 0
-	if retry.codec == startupAVCEncode {
-		encodedFailure = retry.height
-	}
+	encodedFailure := retry.heightOf(startupAVCEncode)
 	if encodedFailure > 0 && encodedFailure <= startupAVCMaxHeight {
 		ceiling = startupAVCLowerHeight
 	}
-	matchedCodec := codec
-	failed := 0
-	if retry.codec == codec {
-		failed = retry.height
-	}
+	matchedCodec, failed := codec, retry.heightOf(codec)
 	if codec == "h264" && (failed == 0 || encodedFailure > 0 && encodedFailure < failed) {
 		matchedCodec, failed = startupAVCEncode, encodedFailure
 	}
@@ -327,6 +327,18 @@ type startupRetryFailure struct {
 	prefix string
 	codec  string
 	height int
+	before *startupRetryFailure // what failed earlier in the same play
+}
+
+// heightOf is the smallest picture in codec that failed in this play, 0 if none did.
+func (f *startupRetryFailure) heightOf(codec string) int {
+	height := 0
+	for ; f != nil; f = f.before {
+		if f.codec == codec {
+			height = stricterLimit(height, f.height)
+		}
+	}
+	return height
 }
 
 // Some clients ask for a narrower delivery mode before stopping the first

@@ -187,6 +187,47 @@ func TestAFailedEncoderCountsForItsPlayAlone(t *testing.T) {
 	}
 }
 
+// A play whose copied picture and then its 1080p conversion fail goes on to 720p
+// and not back to the picture that failed first.
+func TestAPlayRemembersEachOfItsFailures(t *testing.T) {
+	for _, app := range startupApps {
+		t.Run(app.product, func(t *testing.T) {
+			copied := core.Decision{Kind: core.DecisionRemux, VideoCopy: true}
+			ps := failedStartFilm()
+			req := failedStartRequest(app.protocol, app.product, ps)
+			playback := &fakePlayback{sessions: map[string]*core.PlaySession{ps.ID: ps}}
+			b := &Broker{deps: BrokerDeps{Now: time.Now, Playback: playback}, sessions: map[string]*brokerSession{"first": {
+				public: frontend.Session{ID: "first", Protocol: app.protocol, Item: ps.Key, ViewerID: 7, Device: req.Device, StartedAt: time.Now()},
+				playID: ps.ID, caps: req.Caps, opts: req.Intent.Options, decision: copied}}}
+			for i, tc := range []struct {
+				fails  core.Decision
+				height int
+			}{
+				{copied, 1080},
+				{core.Decision{Kind: core.DecisionTranscode, VideoCodec: "h264", MaxHeight: 1080}, 720},
+				{copied, 720}, // told once more
+			} {
+				ps.DeliveryDecision = &tc.fails
+				b.NoteEncoderStartupFailure(t.Context(), "first", playback.InputURL(ps.ID))
+				for _, decision := range []core.Decision{{Kind: core.DecisionDirectPlay}, copied} {
+					next := req // the app asks anew, with all it can play
+					simpler := b.applyStartupRecovery(&next, ps, ps.Info, decision, b.noteClientStartupRetry(next, ps, "first"))
+					if !simpler || next.Caps.MaxHeight != tc.height || !next.Caps.StartupAVC {
+						t.Errorf("after failure %d: simpler %v, height %d, want %d", i+1, simpler, next.Caps.MaxHeight, tc.height)
+					}
+				}
+			}
+			kept := 0
+			for f := b.sessions["first"].startupRetryFailure; f != nil; f = f.before {
+				kept++
+			}
+			if kept != 2 {
+				t.Errorf("%d failures kept, want the two different ones", kept)
+			}
+		})
+	}
+}
+
 func failedStartFilm() *core.PlaySession {
 	return &core.PlaySession{ID: "play", Key: core.MovieKey(7),
 		Source: &revisionSource{id: "release", name: "film.mkv", size: 1024},

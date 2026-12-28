@@ -1021,3 +1021,11 @@ func TestLiveGrowingQueueJustBelowRealtime(t *testing.T) {
 	}
 	t.Fatal("the picture falls further behind on every sample")
 }
+
+func TestLiveStepAfterReturn(t *testing.T) {
+	h := pictureHealth{beforeResize: .9}
+	h.returned(time.Unix(1, 0))
+	if h.beforeResize != 0 {
+		t.Fatal("old speed held across a return")
+	}
+}

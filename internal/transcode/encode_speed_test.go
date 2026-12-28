@@ -301,6 +301,55 @@ func TestLiveReaderPressure(t *testing.T) {
 	}
 }
 
+func TestRelayDecodeDeficitDropsFramesOnce(t *testing.T) {
+	for _, codec := range []string{"h264", "hevc"} {
+		t.Run(codec, func(t *testing.T) {
+			f := newEncodeSpeedFixture(core.ProtocolHLS)
+			s, r := f.s, f.r
+			r.spec.Decision.VideoCodec = codec
+			r.spec.Decision.Container = ContainerFMP4
+			s.log = slog.New(slog.DiscardHandler)
+			s.liveInput, s.ownedRelay, r.spec.LiveInput = true, true, true
+			s.headerRecovering = true
+			s.container = ContainerFMP4
+			r.produced, r.maxDone = 10, 9
+			var given, out time.Duration
+			s.liveInputGiven = func(time.Time) (time.Duration, time.Time) { return given, r.started }
+			for sec := 2; sec <= 40; sec += 2 {
+				given = time.Duration(sec) * time.Second
+				out += 1400 * time.Millisecond
+				f.sample(given, out)
+				if d, ok := s.capacityDecisions[0]; ok {
+					r.spec.Decision = d
+				}
+			}
+			if d := r.spec.Decision; d.MaxHeight != 1440 || d.H264FrameRate != 25 {
+				t.Fatalf("4K50 after the size step failed to help: %dp at %g", d.MaxHeight, d.H264FrameRate)
+			}
+			r.spec.Info.Streams = append(r.spec.Info.Streams, core.StreamInfo{Type: "audio", Codec: "aac", Index: 1})
+			r.spec.Decision.AudioCodec = "aac"
+			r.spec.Decision.AudioStream = 1
+			spec := baseSpec(r.spec.Info, r.spec.Decision)
+			spec.LiveInput = true
+			args := buildArgs(spec)
+			full := spec
+			full.Decision.H264FrameRate = 0
+			old := buildArgs(full)
+			for _, key := range []string{"-force_key_frames", "-hls_time", "-af", "-ar", "-c:a"} {
+				if argValue(args, key) != argValue(old, key) {
+					t.Errorf("clock changed for %s", key)
+				}
+			}
+			if argValue(args, "-c:a") == "" || argValue(args, "-force_key_frames") == "" || hasArg(args, "-g") {
+				t.Fatal("expected time-based keyframes")
+			}
+			if argValue(args, "-skip_frame") != "noref" || argValue(args, "-r") != "25" {
+				t.Fatalf("reader did not reduce work: %v", args)
+			}
+		})
+	}
+}
+
 // The input keeps only the last 32 segment deliveries. The machine can
 // start falling behind later, with a different first delivery each time.
 func TestLiveReaderPressureAfterLongTune(t *testing.T) {
@@ -331,5 +380,86 @@ func TestLiveReaderPressureAfterLongTune(t *testing.T) {
 	}
 	if s.capacityDecisions[0].MaxHeight == 0 {
 		t.Fatal("full delivery history hid sustained pressure")
+	}
+}
+
+func TestLiveStepNearRealtime(t *testing.T) {
+	for _, tc := range []struct {
+		after float64
+		want  bool
+	}{{.98, true}, {.955, false}, {1, true}} {
+		if LiveStepHelped(.95, tc.after) != tc.want {
+			t.Errorf(".95 to %g, want improved %t", tc.after, tc.want)
+		}
+	}
+}
+
+func TestLiveStepAfterReturn(t *testing.T) {
+	f := newEncodeSpeedFixture(core.ProtocolHLS)
+	s, r := f.s, f.r
+	s.log = slog.New(slog.DiscardHandler)
+	s.liveInput, s.ownedRelay, r.spec.LiveInput = true, true, true
+	s.headerRecovering = true
+	s.container = ContainerMPEGTS
+	r.produced, r.maxDone = 10, 9
+	s.liveInputGiven = func(time.Time) (time.Duration, time.Time) { return f.now.Sub(r.started), r.started }
+	for stretch := range 2 {
+		for n := 1; n <= 6; n++ {
+			at := time.Duration(stretch*3600+2*n) * time.Second
+			f.sample(at, at*9/10)
+		}
+		if got := s.capacityDecisions[0].MaxHeight; got != 1440 {
+			t.Fatalf("stretch %d got %dp", stretch, got)
+		}
+		delete(s.capacityDecisions, 0)
+		r.speedSampler = encodeSpeedSampler{}
+	}
+}
+
+func TestLiveRateAtThirtyOrLess(t *testing.T) {
+	for _, rate := range []float64{24, 25, 30} {
+		f := newEncodeSpeedFixture(core.ProtocolHLS)
+		spec := f.r.spec
+		spec.LiveInput = true
+		spec.Info.Video().FrameRate = rate
+		spec.Info.Video().Interlaced = rate == 25
+		spec.Decision.Reason = lowerQualityForSpeed
+		if lighterLiveRate(spec) {
+			t.Fatalf("halved %v", rate)
+		}
+	}
+}
+
+func TestLiveStepDeficitShrinks(t *testing.T) {
+	for _, tc := range []struct {
+		after time.Duration
+		want  int
+	}{{1960, 1080}, {1910, 1440}} {
+		f := newEncodeSpeedFixture(core.ProtocolHLS)
+		s, r := f.s, f.r
+		s.log = slog.New(slog.DiscardHandler)
+		s.liveInput, s.ownedRelay, r.spec.LiveInput = true, true, true
+		s.headerRecovering = true
+		s.container = ContainerMPEGTS
+		r.produced, r.maxDone = 10, 9
+		s.liveInputGiven = func(time.Time) (time.Duration, time.Time) { return f.now.Sub(r.started), r.started }
+		var out time.Duration
+		for n := 1; n <= 30; n++ {
+			gain := time.Duration(1900)
+			switch r.spec.Decision.MaxHeight {
+			case 1440:
+				gain = tc.after
+			case 1080:
+				gain = 2000
+			}
+			out += gain * time.Millisecond
+			f.sample(time.Duration(n)*2*time.Second, out)
+			if d, ok := s.capacityDecisions[0]; ok {
+				r.spec.Decision = d
+			}
+		}
+		if got := r.spec.Decision.MaxHeight; got != tc.want {
+			t.Errorf("second step at %d ms per 2 s: got %d want %d", tc.after, got, tc.want)
+		}
 	}
 }

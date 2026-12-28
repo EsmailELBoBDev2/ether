@@ -18,9 +18,11 @@ const (
 )
 
 type ladderSpeedSample struct {
-	admission      float64
-	estimate       float64
-	beforeLiveStep float64
+	admission             float64
+	estimate              float64
+	beforeLiveStep        float64
+	liveDevice, liveCodec string
+	liveDecode            bool
 }
 
 // A sample belongs to a specific encoding workload and the load observed while
@@ -54,7 +56,7 @@ type LiveEncodeSpeed struct {
 
 // LiveStepHelped requires a clear speed gain before another size cut.
 // A zero baseline means this is the first cut.
-func LiveStepHelped(before, now float64) bool { return now >= 1.1*before }
+func LiveStepHelped(before, now float64) bool { return now >= 1.1*before || 1-now <= (1-before)/2 }
 
 // LowerHeight asks for a smaller picture only after three consecutive
 // windows of encoder pressure. Choose the nearest rung whose pixel count
@@ -191,6 +193,10 @@ func (s *Session) observeEncodeSpeedLocked(r *run) {
 	if sample.key != key {
 		*sample = encodeSpeedSampler{key: key, baseline: p, checkedAt: p.Updated}
 		if s.liveInput {
+			prior := s.ladderSpeeds[r.track]
+			if r.spec.Decision.Reason != lowerQualityForSpeed || prior.liveDevice != key.device || prior.liveDecode != key.hardwareDecode || prior.liveCodec != key.inputCodec {
+				delete(s.ladderSpeeds, r.track)
+			}
 			sample.given, sample.first = s.liveInputGiven(r.requested)
 			sample.delivered = p.Updated
 			sample.live.since = p.Updated
@@ -323,7 +329,15 @@ func (s *Session) lowerForSpeedLocked(r *run, key encodeSpeedKey, speed float64,
 	// request racing this restart still has normal ownership priority.
 	d := lowerEncodeDecision(r.spec, height, lowerQualityForSpeed)
 	if s.liveInput && !LiveStepHelped(s.ladderSpeeds[r.track].beforeLiveStep, speed) {
-		return
+		// Size did not help. Read fewer pictures once on a high-rate
+		// source, with the current size and the same device.
+		fps := r.spec.Info.Video().FrameRate
+		rate := max(24, fps/2)
+		if fps <= 30 || d.H264FrameRate > 0 && d.H264FrameRate <= rate {
+			return
+		}
+		d = lowerEncodeDecision(r.spec, key.height, lowerQualityForSpeed)
+		d.H264FrameRate = rate
 	}
 	if s.capacityDecisions == nil {
 		s.capacityDecisions = make(map[int]core.Decision)
@@ -333,7 +347,7 @@ func (s *Session) lowerForSpeedLocked(r *run, key encodeSpeedKey, speed float64,
 		if s.ladderSpeeds == nil {
 			s.ladderSpeeds = make(map[int]ladderSpeedSample)
 		}
-		s.ladderSpeeds[r.track] = ladderSpeedSample{beforeLiveStep: speed}
+		s.ladderSpeeds[r.track] = ladderSpeedSample{beforeLiveStep: speed, liveDevice: key.device, liveDecode: key.hardwareDecode, liveCodec: key.inputCodec}
 	}
 	if s.container == ContainerMPEGTS {
 		if s.liveDiscontinuities == nil {
@@ -436,4 +450,10 @@ func (s *Session) ladderDecisionSpeedLocked(d core.Decision) (admission, estimat
 		return speed, speed
 	}
 	return ladderAdmissionSpeed, 0
+}
+
+// A negotiated H.264 limit alone never changes how the reader works.
+func lighterLiveRate(s runSpec) bool {
+	v := s.Info.Video()
+	return s.LiveInput && s.Decision.Reason == lowerQualityForSpeed && v != nil && v.FrameRate > 30 && s.Decision.H264FrameRate == max(24, v.FrameRate/2)
 }

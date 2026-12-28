@@ -26,6 +26,9 @@ func TestSlowUHDReadStaysOnCard(t *testing.T) {
 	for _, scan := range []string{"progressive", "tt"} {
 		state := &LiveDecodeState{}
 		req := DecoderRequest{Live: true, LiveDecode: state, InputVideo: &core.StreamInfo{Codec: "hevc", Width: 3840, Height: 2160, FrameRate: 50, FieldOrder: scan}, Format: RawFormat{Width: 1920, Height: 1080, FPSNum: 50, FPSDen: 1}}
+		if scan == "tt" {
+			req.InputVideo.FrameRate, req.InputVideo.Interlaced = 25, true
+		}
 		d := &liveHardwareDecoder{request: req, accel: core.HWAccel{Name: AccelVAAPI}}
 		d.current.Store(&continuousDecoder{hardwareFault: make(chan struct{})})
 		if !d.RetrySlowLiveVideo() || d.RetrySlowLiveVideo() || state.FallbackReason() != "" {

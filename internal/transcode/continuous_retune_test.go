@@ -273,6 +273,13 @@ func TestALighterStepHalvesThePicturesOnACardToo(t *testing.T) {
 				Decision: core.Decision{VideoCodec: "h264", AudioCodec: "aac", MaxHeight: 1080, BitrateKbps: 6000}, SegmentDuration: 2 * time.Second, LiveSource: true}
 			filters := func() []string {
 				args := m.continuousEncodeArgsAt(r, socks, "http://127.0.0.1:9999/seg", 0, 0, accel)
+				rate := fps
+				if r.faster && fps > 30 {
+					rate /= 2
+				}
+				if argValue(args, "-g") != strconv.Itoa(rate*2) || argValue(args, "-ar") != "48000" || argValue(args, "-force_key_frames") == "" {
+					t.Fatalf("cut or audio clock changed for %d fps: %v", rate, args)
+				}
 				return strings.Split(args[slices.Index(args, "-vf")+1], ",")
 			}
 			full := filters()

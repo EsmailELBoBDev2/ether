@@ -296,6 +296,7 @@ type broadcastPrepared struct {
 	plan  broadcastPlan
 }
 type broadcast struct {
+	qualitySource        atomic.Pointer[providerBroadcastDecoder] // published by the playout clock
 	startupUntil         time.Time
 	share                *transcode.RawShare // this output's share of the raw lookahead budget, while it runs
 	startupTarget        time.Duration
@@ -1280,6 +1281,16 @@ func (b *broadcast) acceptFrame(f *transcode.RawFrame, ok bool) bool {
 }
 
 func (b *broadcast) step(now time.Time) bool {
+	if b.current != nil && !b.shared() {
+		d := b.current.decoder
+		if overlay, ok := d.(*overlayDecoder); ok {
+			d = overlay.Decoder
+		}
+		source, _ := d.(*providerBroadcastDecoder)
+		if b.qualitySource.Load() != source {
+			b.qualitySource.Store(source)
+		}
+	}
 	b.waitingProgramme = false
 	var startupPictures map[*broadcastFrameQueue]int64
 	if b.bursting && now.After(time.Now()) {

@@ -768,6 +768,9 @@ func buildCodecArgs(s runSpec) []string {
 		args = append(args, "-qsv_device", s.Accel.Device)
 	}
 	args = append(args, vp.inputArgs...)
+	if lighterLiveRate(s) && !v.Interlaced && liveScan(v) != "interlaced" {
+		args = append(args, "-skip_frame", "noref")
+	}
 	args = append(args, inputTimestampArgs(s)...)
 	if s.LoopInput {
 		args = append(args, "-stream_loop", "-1")
@@ -2533,9 +2536,9 @@ func planEncodeArgs(s runSpec, pic picturePlan, enc, codec string, hwFrames bool
 		} else {
 			e = append(e, "-refs", "3", "-bf", "2")
 		}
-		if s.Decision.H264FrameRate > 0 {
-			e = append(e, "-r", strconv.FormatFloat(s.Decision.H264FrameRate, 'f', -1, 64))
-		}
+	}
+	if codec == "h264" && s.Decision.H264Level > 0 && s.Decision.H264FrameRate > 0 || lighterLiveRate(s) {
+		e = append(e, "-r", strconv.FormatFloat(s.Decision.H264FrameRate, 'f', -1, 64))
 	}
 	if codec == "hevc" {
 		e = append(e, "-tag:v", "hvc1")

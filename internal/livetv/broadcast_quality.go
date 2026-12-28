@@ -413,6 +413,8 @@ const (
 
 // pictureHealth turns samples into step-down and return decisions.
 type pictureHealth struct {
+	source                                   *providerBroadcastDecoder
+	epoch                                    uint64
 	speed                                    transcode.LiveEncodeSpeed
 	beforeResize                             float64
 	slowSince, healthySince, settled, raised time.Time
@@ -480,6 +482,8 @@ func (h *pictureHealth) lowered(now time.Time) {
 }
 
 func (h *pictureHealth) returned(now time.Time) {
+	h.speed = transcode.LiveEncodeSpeed{}
+	h.beforeResize = 0
 	h.raised = now
 	h.settle(now)
 }
@@ -587,6 +591,17 @@ func (b *broadcast) watchPicture(ctx context.Context, r *broadcastRendition) {
 // stepPicture applies one sample and reports the change it asked for, and whether
 // r was lowered for load before it.
 func (b *broadcast) stepPicture(now time.Time, r *broadcastRendition, sample pictureSample, yielding bool) (change *stepChange, was bool) {
+	source := b.qualitySource.Load()
+	var epoch uint64
+	if source != nil {
+		epoch = source.decodeEpoch.Load()
+	}
+	if source != r.health.source || epoch != r.health.epoch {
+		r.health.source, r.health.epoch = source, epoch
+		r.health.beforeResize = 0
+		r.health.speed = transcode.LiveEncodeSpeed{}
+		r.health.repeats = nil
+	}
 	growing := sample.backlog > r.health.backlog && sample.backlog > sample.fps/4
 	repeated := len(r.health.repeats) > 0 && sample.repeats > r.health.repeats[len(r.health.repeats)-1]
 	down, up := r.health.observe(now, sample)

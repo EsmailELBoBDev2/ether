@@ -61,6 +61,9 @@ function Choice({
  * server so it follows them to every device. Jellyfin and Emby read the
  * ones they support. Each change saves at once, like the viewer's own
  * Settings screen.
+ *
+ * Not on the viewer's page yet: it goes to the end of ViewerPlayback once a
+ * released Vela reads these settings (vela#235).
  */
 export function ViewerAppSettings({ id }: { id: number }) {
   const saved = useAsync(

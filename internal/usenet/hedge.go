@@ -61,9 +61,14 @@ type liveHedger struct {
 	mu      sync.Mutex
 	seq     uint64
 	pending map[*liveFetch]struct{}
-	hedging map[string]bool // message-ids with a hedge in flight; true for the near read-ahead's
+	hedging map[hedgeKey]struct{} // the hedges in flight
 	active  int
 	late    int // of active, the near read-ahead's
+}
+
+type hedgeKey struct {
+	id   string // message-id
+	late bool   // the near read-ahead's
 }
 
 type liveFetch struct {
@@ -75,7 +80,7 @@ type liveFetch struct {
 }
 
 func newLiveHedger() *liveHedger {
-	return &liveHedger{policy: defaultHedgePolicy, pending: make(map[*liveFetch]struct{}), hedging: make(map[string]bool)}
+	return &liveHedger{policy: defaultHedgePolicy, pending: make(map[*liveFetch]struct{}), hedging: make(map[hedgeKey]struct{})}
 }
 
 func (h *liveHedger) begin(key any, opening bool) *liveFetch {
@@ -107,7 +112,7 @@ func (h *liveHedger) end(lf *liveFetch, ok bool) {
 
 // admit reserves the single hedge allowed for id within the global cap. One
 // for the near read-ahead of key goes behind what somebody waits for: it does
-// not count there, and none is sent while another title opens.
+// not count there, for id neither, and none is sent while another title opens.
 func (h *liveHedger) admit(id string, limit int, late bool, key any) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -121,10 +126,12 @@ func (h *liveHedger) admit(id string, limit int, late bool, key any) bool {
 	} else {
 		active -= h.late
 	}
-	if _, busy := h.hedging[id]; busy || active >= limit {
+	_, waited := h.hedging[hedgeKey{id, false}]
+	_, ahead := h.hedging[hedgeKey{id, true}]
+	if waited || ahead && late || active >= limit {
 		return false
 	}
-	h.hedging[id] = late
+	h.hedging[hedgeKey{id, late}] = struct{}{}
 	h.active++
 	if late {
 		h.late++
@@ -132,12 +139,12 @@ func (h *liveHedger) admit(id string, limit int, late bool, key any) bool {
 	return true
 }
 
-func (h *liveHedger) release(id string) {
+func (h *liveHedger) release(id string, late bool) {
 	h.mu.Lock()
-	if h.hedging[id] {
+	if late {
 		h.late--
 	}
-	delete(h.hedging, id)
+	delete(h.hedging, hedgeKey{id, late})
 	h.active--
 	h.mu.Unlock()
 }
@@ -431,7 +438,8 @@ func (f *Fetcher) bodyLive(ctx context.Context, id string, groups []string, prio
 // returns nil when the bounds or spare capacity do not allow one now.
 func (f *Fetcher) startHedge(ctx context.Context, id string, groups []string, primary *pool, race *hedgeRace, blocksWindow, promoted bool, cancelPrimary context.CancelCauseFunc) (chan hedgeResult, context.CancelCauseFunc) {
 	h := f.live
-	if !h.admit(id, f.hedgeLimit(), core.UsenetLate(ctx) != nil, core.StreamKey(ctx)) {
+	late := core.UsenetLate(ctx) != nil
+	if !h.admit(id, f.hedgeLimit(), late, core.StreamKey(ctx)) {
 		return nil, nil
 	}
 	hint := core.ProviderMissHintFrom(ctx)
@@ -440,7 +448,7 @@ func (f *Fetcher) startHedge(ctx context.Context, id string, groups []string, pr
 		race.mu.Lock()
 		if race.startupHedgeClosed {
 			race.mu.Unlock()
-			h.release(id)
+			h.release(id, late)
 			return nil, nil
 		}
 	}
@@ -453,7 +461,7 @@ func (f *Fetcher) startHedge(ctx context.Context, id string, groups []string, pr
 		race.mu.Unlock()
 	}
 	if target == nil {
-		h.release(id)
+		h.release(id, late)
 		return nil, nil
 	}
 	race.setTarget(target)
@@ -467,7 +475,7 @@ func (f *Fetcher) startHedge(ctx context.Context, id string, groups []string, pr
 		}
 		defer target.bodyWG.Done()
 		defer stop()
-		defer h.release(id)
+		defer h.release(id, late)
 		start := debuggate.Start(hctx, f.log)
 		part, wire, err := target.hedgeBody(hctx, id, groups)
 		if errors.Is(err, errHedgeDialSkipped) {

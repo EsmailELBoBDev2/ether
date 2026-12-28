@@ -238,9 +238,9 @@ func routePools(ctx context.Context, req routeReq, known []string, pools []*pool
 	if req.joinable != nil && req.joinable(first) {
 		return promotePool(pools, head), nil
 	}
-	if prio == core.PriorityLive && first.overtaken() {
-		// Somebody waits for this one, and what is asked here right now comes
-		// much later than elsewhere, whether a connection is free or not.
+	if prio != core.PriorityPrefetch && first.overtaken() {
+		// Somebody waits for this one or soon will, and what is asked here right
+		// now comes much later than elsewhere, whether a connection is free or not.
 		for i := head + 1; i < len(pools); i++ {
 			p := pools[i]
 			if p.paid() || !usable(p) || p.overtaken() || hint != nil && !hint.LacksWholeFile(first.key) && hint.LacksWholeFile(p.key) ||

@@ -284,7 +284,7 @@ func TestHedgeAdmissionBounds(t *testing.T) {
 	if !h.admit("y", 2, false, nil) || h.admit("z", 2, false, nil) {
 		t.Fatal("global cap not enforced")
 	}
-	h.release("x")
+	h.release("x", false)
 	if !h.admit("z", 2, false, nil) {
 		t.Fatal("released capacity not reusable")
 	}

@@ -31,6 +31,7 @@ func TestAWaitingViewerIsSentWhereArticlesArrive(t *testing.T) {
 		{"nothing comes from the second", []time.Duration{8 * s, 8 * s}, 0, 0, false, core.PriorityLive, "first"},
 		{"one bad connection", []time.Duration{8 * s}, s / 5, s / 5, false, core.PriorityLive, "first"},
 		{"the second is paid by the gigabyte", []time.Duration{8 * s, 8 * s}, s / 5, 0, true, core.PriorityLive, "first"},
+		{"somebody soon waits for it", []time.Duration{8 * s, 8 * s}, s / 5, 0, false, core.PriorityReadahead, "second"},
 		{"nobody waits for it", []time.Duration{8 * s, 8 * s}, s / 5, 0, false, core.PriorityPrefetch, "first"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -82,8 +83,11 @@ func TestSecondCopiesOfAFilmGoBehindAWaitingViewer(t *testing.T) {
 	if !h.admit("d", 2, false, other) || !h.admit("e", 2, false, other) || h.admit("f", 2, false, other) {
 		t.Fatal("what somebody waits for has its own two")
 	}
-	for _, id := range []string{"a", "b", "d", "e"} {
-		h.release(id)
+	for _, id := range []string{"a", "b"} {
+		h.release(id, true)
+	}
+	for _, id := range []string{"d", "e"} {
+		h.release(id, false)
 	}
 	opening := h.begin(other, true)
 	if h.admit("g", 2, true, film) {
@@ -92,13 +96,37 @@ func TestSecondCopiesOfAFilmGoBehindAWaitingViewer(t *testing.T) {
 	if !h.admit("h", 2, true, other) {
 		t.Error("the title that opens gets none for itself")
 	}
-	h.release("h")
+	h.release("h", true)
 	h.end(opening, true)
 	if !h.admit("g", 2, true, film) {
 		t.Error("none goes out after the other title has opened")
 	}
-	h.release("g")
+	h.release("g", true)
 	if h.active != 0 || h.late != 0 {
 		t.Errorf("%d and %d still counted", h.active, h.late)
+	}
+}
+
+// The read-ahead's second copy may have gone to a slow provider as well. Who
+// then waits for that article gets a copy of their own beside it.
+func TestAWaitingViewerGetsACopyBesideTheReadAheads(t *testing.T) {
+	h := newLiveHedger()
+	film := new(int)
+	if !h.admit("a", 2, true, film) || h.admit("a", 2, true, film) {
+		t.Fatal("the near read-ahead has one copy of an article")
+	}
+	if !h.admit("a", 2, false, film) {
+		t.Fatal("who waits for the article stands behind the read-ahead's copy")
+	}
+	if h.admit("a", 2, false, film) {
+		t.Error("two copies for one who waits")
+	}
+	h.release("a", true)
+	if h.admit("a", 2, true, film) {
+		t.Error("the read-ahead asks again for what somebody already gets a copy of")
+	}
+	h.release("a", false)
+	if h.active != 0 || h.late != 0 || len(h.hedging) != 0 {
+		t.Errorf("%d and %d still counted, %d kept", h.active, h.late, len(h.hedging))
 	}
 }

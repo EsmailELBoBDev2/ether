@@ -1214,7 +1214,7 @@ func (s *Service) markBad(ctx context.Context, releaseID string, reason string) 
 	s.mu.Unlock()
 	// An episode of a pack that did not play says nothing about the others in it.
 	rel, _ := s.LookupRelease(releaseID)
-	if urlKey, nzbHash, contentID := s.usenetKeysForReleaseID(releaseID, contentKeys); !rel.HasFileOrEpisodeScope() && (urlKey != "" || nzbHash != "" || contentID != "") {
+	if urlKey, nzbHash, contentID := s.usenetKeysForReleaseID(releaseID, contentKeys); !holdsOthers(rel, contentKeys...) && (urlKey != "" || nzbHash != "" || contentID != "") {
 		s.usenetVerdicts.RecordPlaybackFailure(s.now(), urlKey, nzbHash, contentID, reason, false)
 	}
 	return s.verifiedScopes(releaseID, contentKeys...), func(ctx context.Context) error {

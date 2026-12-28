@@ -344,3 +344,30 @@ func TestTheOwnerLiftsARejectedPack(t *testing.T) {
 		}
 	}
 }
+
+// A post of one episode has no others, also when it is numbered another way: what did not
+// play is left out under the same address too. A file of a pack is known by its content
+// after a restart.
+func TestWhichPostsHoldMoreThanWhatWasAskedFor(t *testing.T) {
+	one := core.Release{Protocol: core.ProtocolUsenet, Info: core.ReleaseInfo{Title: "Show", Seasons: []int{1}, Episodes: []int{5}},
+		Target: &core.ReleaseTarget{Season: 1, Episode: 5, Aliases: []core.EpisodeNumber{{Season: 2, Episode: 1}}}}
+	pack, file := one, one
+	pack.Info = core.ReleaseInfo{Title: "Show", Seasons: []int{1}, FullSeason: true}
+	file.Target = &core.ReleaseTarget{ExactFile: "Show/e05.mkv"}
+	for _, tc := range []struct {
+		name   string
+		rel    core.Release
+		keys   []string
+		others bool
+	}{
+		{"one episode", one, []string{one.ScopedContentID("nzb:post")}, false},
+		{"a season", pack, nil, true},
+		{"a file", file, nil, true},
+		{"a file after a restart", core.Release{}, []string{file.ScopedContentID("nzb:post")}, true},
+		{"a film after a restart", core.Release{}, []string{"nzb:post"}, false},
+	} {
+		if got := holdsOthers(tc.rel, tc.keys...); got != tc.others {
+			t.Errorf("%s: %v", tc.name, got)
+		}
+	}
+}

@@ -494,12 +494,18 @@ func (s *Service) usenetVerdictKeys(rel core.Release, payload []byte) (urlKey, n
 	return urlKey, nzbHash, contentID
 }
 
+// holdsOthers reports a post of which rel is only a part, such as a season pack. contentKeys
+// tell it for a release that nobody looked for since the start.
+func holdsOthers(rel core.Release, contentKeys ...string) bool {
+	return rel.Info.FullSeason || rel.UsenetEpisodePack() || rel.HasExplicitFileTarget() ||
+		slices.ContainsFunc(contentKeys, func(k string) bool { return unscopedNZBContentID(k) != "" && unscopedNZBContentID(k) != k })
+}
+
 // recordUsenetRejection keeps a rejection for the whole post. One about what is inside says
 // only that a pack lacks the episode or file that was asked for: it holds the others, and
 // recordFailedValidation remembers it for that one.
 func (s *Service) recordUsenetRejection(rel core.Release, payload []byte, err error) {
-	if (rel.Info.FullSeason || rel.HasFileOrEpisodeScope()) &&
-		(errors.Is(err, stream.ErrNoPlayableFile) || errors.Is(err, core.ErrWrongContent)) {
+	if holdsOthers(rel) && (errors.Is(err, stream.ErrNoPlayableFile) || errors.Is(err, core.ErrWrongContent)) {
 		return
 	}
 	s.recordUsenetVerdict(rel, payload, false, err.Error())

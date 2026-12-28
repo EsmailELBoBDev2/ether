@@ -136,6 +136,9 @@ type relayProducer struct {
 	// their length (run loop only).
 	badSegments int
 	badMedia    time.Duration
+	// torn is how often packets of the picture had been missing in the input at the last
+	// piece (run loop only).
+	torn int64
 	// description is the last one (sequence and picture headers) the copied stream brought.
 	// Pieces that bring none of their own are judged with it.
 	description []byte
@@ -370,7 +373,8 @@ func (p *relayProducer) start(ctx context.Context, info core.MediaInfo, dec core
 	}
 
 	id, hls, cancel, err := p.launch(ctx, info, dec, cut, newFormat)
-	if errors.Is(err, transcode.ErrTooManyTranscodes) && ctx.Err() == nil && p.retireForReplacement() {
+	// A copy has no encoder to give back.
+	if errors.Is(err, transcode.ErrTooManyTranscodes) && ctx.Err() == nil && !p.copying() && p.retireForReplacement() {
 		id, hls, cancel, err = p.launch(ctx, info, dec, cut, newFormat)
 	}
 	if err != nil {
@@ -391,6 +395,12 @@ func (p *relayProducer) noteLeftCardLocked(hls core.HLSSession) {
 	if left, ok := hls.(interface{ LeftCard() bool }); ok && left.LeftCard() {
 		p.leftCard = true
 	}
+}
+
+func (p *relayProducer) copying() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.hls != nil && p.dec.VideoCopy
 }
 
 func (p *relayProducer) retireForReplacement() bool {
@@ -778,8 +788,20 @@ func (p *relayProducer) accept(seg *ownedSegment) bool {
 			return false
 		}
 	}
-	if piece != nil && p.s != nil {
-		damaged, detail := p.s.segmentDamaged(piece...)
+	torn := p.tornSince()
+	if copyMode && !p.copyFirst && !p.damaged.Load() && p.s != nil {
+		var damaged bool
+		var detail string
+		if piece != nil {
+			damaged, detail = p.s.segmentDamaged(piece...)
+		}
+		// ffmpeg leaves a picture out that misses packets, so the piece looks sound to the
+		// decoder. The input counted them. That runs ahead of the pieces, so it says nothing
+		// about those a channel opens with.
+		missing := !damaged && torn && opened
+		if missing {
+			damaged, detail = true, "packets of the picture were missing in the input"
+		}
 		if !damaged {
 			p.badSegments, p.badMedia = 0, 0
 		} else {
@@ -808,7 +830,9 @@ func (p *relayProducer) accept(seg *ownedSegment) bool {
 			// are enough, however short, or one that leaves too little time.
 			if late || p.badSegments >= brokenAfterSegments && (!p.tl.started() || p.badMedia >= brokenAfterSegments*cut) {
 				p.damaged.Store(true)
-				return false
+				if !missing {
+					return false
+				}
 			}
 		}
 	}
@@ -842,7 +866,7 @@ func (p *relayProducer) accept(seg *ownedSegment) bool {
 }
 
 // brokenAfterSegments is how many damaged segments in a row end a copy, once
-// they also last that many targets or the channel has not started. A start that has
+// they also last that many cuts or the channel has not started. A start that has
 // used half its time waits for no other.
 const brokenAfterSegments = 3
 
@@ -1202,6 +1226,13 @@ func (p *relayProducer) run(ctx context.Context) {
 		case !p.copyFirst && copyMode && !escalated && p.damaged.Load():
 			// Re-encode at once (it conceals); Steady takes over when it
 			// has capacity, sharing one encode across viewers.
+			if !p.convertsInTime() {
+				p.mu.Lock()
+				p.escalated = true
+				p.mu.Unlock()
+				p.log.Info("owned relay stays a copy", "reason", "no card converts a picture this large")
+				break
+			}
 			p.wantSteady(ctx, "damage")
 			p.escalate(ctx, "input damage: re-encoding conceals it")
 		case !p.copyFirst && copyMode && !escalated && !started && !mediaTimedCopy && starvedFor > starveLimit && !h.silent():
@@ -1518,6 +1549,31 @@ func (p *relayProducer) expireOverlap() {
 	o.close()
 }
 
+// convertsInTime is false for a picture above HD on a server without a card: its
+// processor would fall behind, and that is worse than some damage.
+func (p *relayProducer) convertsInTime() bool {
+	p.mu.Lock()
+	v := p.info.Video()
+	p.mu.Unlock()
+	if v == nil || v.Width <= 1920 && v.Height <= 1088 {
+		return true
+	}
+	hw := p.s.transcoder().HWAccel()
+	return hw.Name != "" && hw.Name != transcode.AccelNone
+}
+
+// tornSince reports that packets of the picture went missing in the input since the piece
+// before.
+func (p *relayProducer) tornSince() bool {
+	if p.s == nil {
+		return false
+	}
+	h, _ := p.s.inputHealth(p.sess.Load())
+	before := p.torn
+	p.torn = h.torn
+	return h.torn > before
+}
+
 // damageCheckable limits the per-segment decode check to pictures it can
 // decode well inside a segment's time on one thread.
 func damageCheckable(f mediaFormat) bool {
@@ -1791,6 +1847,9 @@ func (p *relayProducer) escalate(ctx context.Context, why string) {
 	if err := p.start(sctx, info, next, cut, false, false); err != nil {
 		p.encodeFrom.leave()
 		p.log.Warn("owned relay re-encode producer failed", Diagnose("relay_escalate", err).LogAttrs()...)
+		if p.damaged.Load() && p.copying() && ctx.Err() == nil {
+			return // the copy plays on, with its faults
+		}
 		p.recover(ctx, "re-encode start failed")
 	}
 }

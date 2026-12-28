@@ -3023,6 +3023,7 @@ func (t *upstreamTap) healthForLocked(g *inputGrant, now time.Time, decision tap
 		h.bufferedEOFReconnect = !t.closed && !liveSocket && t.eofReconnect && decision.minDepth >= standbyReserveFloor
 		h.EdgePTS = t.ts.maxPTS
 		h.copyCadence = t.ts.cadence()
+		h.torn = t.ts.torn
 	}
 	h.Connected = liveSocket && !t.stalled
 	if !t.lastData.IsZero() {

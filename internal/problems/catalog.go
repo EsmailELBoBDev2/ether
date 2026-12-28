@@ -23,6 +23,7 @@ const (
 	TypeIndexerFailing       = "indexer.failing"
 	TypeIndexerBudget        = "indexer.budget"
 	TypeIndexerRateLimited   = "indexer.rate_limited"
+	TypeIndexerAccount       = "indexer.account"
 	TypeProviderAuth         = "provider.auth"
 	TypeProviderOutage       = "provider.outage"
 	TypeProviderQuota        = "provider.quota"
@@ -153,6 +154,8 @@ var (
 	budgetSummaryBare       = def("indexer.budget.summary_no_limit", "{name} has used up what it allows in a day. Ether won't use it again until the limit resets.")
 	indexerFailingSummary   = def("indexer.failing.summary", "Many requests to {name} failed in a short time. Its address, key or account may need attention.")
 	indexerFailingStatus    = def("indexer.failing.summary_status", "Many requests to {name} failed in a short time. It answered with error {status}. Its address, key or account may need attention.")
+	indexerAccountWords     = def("indexer.account.summary_words", "{name} answered: “{words}”. Ether asks it again now and then, and at once when you change its key or address or press Test.")
+	indexerAccountSummary   = def("indexer.account.summary", "{name} doesn't accept the key or account Ether uses there. Ether asks it again now and then, and at once when you change its key or address or press Test.")
 	saturatedSummary        = def("provider.saturated.summary", "Every connection your {name} plan allows ({max}) was busy, so some video had to wait.")
 	saturatedSummaryBare    = def("provider.saturated.summary_no_max", "Every connection your {name} plan allows was busy, so some video had to wait.")
 	debridSummary           = defN("provider.debrid_failed.summary", "{name} couldn't get {count} title ready to play.", "{name} couldn't get {count} titles ready to play.")
@@ -458,6 +461,12 @@ var catalog = map[string]spec{
 		summary:     throttleSummary,
 		alreadyDone: []template{def("indexer.rate_limited.done.waited", "Waited before asking again")},
 		fixes:       []fixSpec{link(fixIndexerUsage, "/sources/usage")},
+	},
+	TypeIndexerAccount: {severity: Warning,
+		headline:    fixed(def("indexer.account.headline", "{name} refuses Ether's account")),
+		summary:     withFact(indexerAccountWords, indexerAccountSummary, "words", "words"),
+		alreadyDone: []template{def("indexer.account.done.stopped", "Stopped searching and downloading from this indexer"), doneOtherIndexers},
+		fixes:       []fixSpec{link(fixIndexerSettings, "/sources/indexers")},
 	},
 	TypeProviderAuth: {severity: Critical,
 		headline:    fixed(def("provider.auth.headline", "{name} rejected Ether's sign-in")),

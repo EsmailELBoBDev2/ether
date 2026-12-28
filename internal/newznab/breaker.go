@@ -370,7 +370,8 @@ func (c *Client) guardSearch(ctx context.Context, hostURL string, adaptive bool,
 		return res, nil
 	}
 	var releaseRefusal *GrabRefusal
-	if err != nil && (errors.Is(err, core.ErrBudgetExhausted) || errors.Is(err, core.ErrIndexerHostBusy) || errors.As(err, &releaseRefusal) || callerLeft(ctx)) {
+	var rest *accountRestError
+	if err != nil && (errors.As(err, &rest) || errors.Is(err, core.ErrBudgetExhausted) || errors.Is(err, core.ErrIndexerHostBusy) || errors.As(err, &releaseRefusal) || callerLeft(ctx)) {
 		// The caller went away, or a budget or rate-limit pause (which
 		// has its own back-off) refused the request: no verdict.
 		settled = true
@@ -455,6 +456,9 @@ func (c *Client) noteCapsTimeout(ctx context.Context, br *breaker, err error, st
 // every caller until a known time is a gap (searchGapError). For Keep it is none, for the
 // failures say nothing of when the indexer answers again.
 func (c *Client) searchPaused(ctx context.Context) error {
+	if err := c.accountRest(ctx, false); err != nil {
+		return err
+	}
 	now := c.now()
 	if c.br.blocked(now) || (backgroundFlight(ctx) && c.backgroundBR.blocked(now)) {
 		err := fmt.Errorf("indexer %q: %w", c.Name(), ErrIndexerPaused)

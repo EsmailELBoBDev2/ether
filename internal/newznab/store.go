@@ -87,12 +87,14 @@ var ErrMissingDefinition = fmt.Errorf("indexer definition is not installed: %w",
 type Remaining = core.IndexerStatus
 
 // indexerHealth is the current availability shown in source diagnostics.
-func indexerHealth(enabled, missingDefinition bool, pausedUntil, retryAt, now int64) string {
+func indexerHealth(enabled, missingDefinition, refused bool, pausedUntil, retryAt, now int64) string {
 	switch {
 	case !enabled:
 		return "disabled"
 	case missingDefinition:
 		return "missing_definition"
+	case refused:
+		return "auth_failed"
 	case pausedUntil > now:
 		return "paused"
 	case retryAt > now:
@@ -106,7 +108,7 @@ func indexerHealth(enabled, missingDefinition bool, pausedUntil, retryAt, now in
 func (c *Client) Health(ctx context.Context) string {
 	now := c.now()
 	retryAt, _ := c.rateLimitUntil(ctx)
-	return indexerHealth(c.Config().Enabled, c.missingDefinition(), c.br.pausedUntil(now), deadlineSeconds(retryAt), now.Unix())
+	return indexerHealth(c.Config().Enabled, c.missingDefinition(), c.restsRefused(ctx), c.br.pausedUntil(now), deadlineSeconds(retryAt), now.Unix())
 }
 
 func (c *Client) missingDefinition() bool {
@@ -516,6 +518,9 @@ func reserveBudget(c *Client, ctx context.Context, kind string, timeout time.Dur
 		} else if blocked := c.cooldownError(until); blocked != nil {
 			c.reportThrottleImpact(ctx, until)
 			return nil, blocked
+		}
+		if err := c.accountRest(ctx, true); err != nil {
+			return nil, err
 		}
 	}
 	cfg := c.Config()

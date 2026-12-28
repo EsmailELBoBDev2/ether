@@ -717,6 +717,9 @@ func (c *Client) resolveTorrent(ctx context.Context, r core.Release) (core.Relea
 		return r, true, fmt.Errorf("newznab: torrent %q: %w", r.Name, err)
 	}
 	applyHint()
+	if c.ownAddress(rawURL) {
+		c.noteAccountAccepted(began)
+	}
 	r.InfoHash = meta.InfoHash
 	r.Private = r.Private || meta.Private
 	r.TorrentFiles = meta.Files

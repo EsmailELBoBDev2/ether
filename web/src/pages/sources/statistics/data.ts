@@ -465,6 +465,7 @@ export function sourceRows(data: StatsData, plugins: PluginSourceSummary[]): Sou
     const [health, healthLabel]: [Health, string] = {
       disabled: ["off", t("Turned off")],
       missing_definition: ["danger", t("Definition missing")],
+      auth_failed: ["danger", t("Account refused")],
       paused: ["warning", t("Needs attention")],
       rate_limited: ["warning", t("Daily limit reached")],
       ok: ["ok", t("Healthy")],

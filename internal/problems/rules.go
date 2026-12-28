@@ -275,6 +275,17 @@ var rules = map[string]rule{
 		until := ev.OccurredAt.Add(time.Duration(p.num("retryAfterMs")) * time.Millisecond)
 		return rateLimitOccurrence(TypeIndexerRateLimited, s, until), true
 	}},
+	events.EventIndexerAccountRefused: {build: func(ev events.Envelope, p payload) (Occurrence, bool) {
+		s := indexerSubject(p)
+		words := p.str("message")
+		o := Occurrence{Type: TypeIndexerAccount, Subject: s, Detail: p.detail("code", "since", "retryAt"),
+			Facts: map[string]string{"words": words}, Correlate: []string{s.Name, s.ID}}
+		o.Text = s.Name + " refused Ether's account"
+		if words != "" {
+			o.Text += ": “" + words + "”"
+		}
+		return o, true
+	}},
 	events.EventProviderQuotaExhausted: {build: func(ev events.Envelope, p payload) (Occurrence, bool) {
 		s := providerSubject(p)
 		if p.str("metric") == "rate_limit" {
@@ -500,6 +511,10 @@ var recoveries = map[string]func(p payload) []Recovery{
 		id := indexerSubject(p).ID
 		text := indexerSubject(p).Name + " is answering again"
 		return []Recovery{{TypeIndexerOutage, id, text}, {TypeIndexerFailing, id, text}}
+	},
+	events.EventIndexerAccountAccepted: func(p payload) []Recovery {
+		s := indexerSubject(p)
+		return []Recovery{{TypeIndexerAccount, s.ID, s.Name + " no longer refuses Ether's account"}}
 	},
 	events.EventProviderServiceRecovered: func(p payload) []Recovery {
 		id := providerSubject(p).ID

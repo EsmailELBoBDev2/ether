@@ -763,7 +763,10 @@ func (s *soundAlone) sent() {
 // reach fps or aresample on that clock: they would fill a +5000 s jump with
 // hours of repeated pictures and silence, and drop everything after a reset.
 // Each stream continues its own timeline across a backwards step or a forward
-// step over 10 s (ffmpeg's dts_delta_threshold); shorter forward gaps are
+// gap over 10 s (ffmpeg's dts_delta_threshold). Compare missing media,
+// excluding the normal picture or audio packet interval. Otherwise a
+// shared loss near 10 s can close only in video and leave sound 10 s late.
+// Shorter forward gaps are
 // packet loss and stay, so fps and aresample keep pictures and sound in sync.
 //
 // A forward step that only one stream takes (pictures lost, sound intact)
@@ -771,11 +774,11 @@ func (s *soundAlone) sent() {
 // against picture for the rest of the session. A lost playlist segment
 // gaps both streams and is skipped whole by the assembler (liveFill).
 func liveAudioJumps(forward float64) string {
-	return fmt.Sprintf("asetpts='if(eq(N,0),PTS,if(gt((PTS-PREV_INPTS)*TB,%g)+lt((PTS-PREV_INPTS)*TB,-0.5),PREV_OUTPTS+NB_SAMPLES/(SR*TB),PREV_OUTPTS+PTS-PREV_INPTS))',", forward)
+	return fmt.Sprintf("asetpts='if(eq(N,0),PTS,if(gt((PTS-PREV_INPTS)*TB-NB_SAMPLES/SR,%g)+lt((PTS-PREV_INPTS)*TB,-0.5),PREV_OUTPTS+NB_SAMPLES/(SR*TB),PREV_OUTPTS+PTS-PREV_INPTS))',", forward)
 }
 
 func liveVideoJumps(f RawFormat, forward float64) string {
-	return fmt.Sprintf("setpts='if(eq(N,0),PTS,if(gt((PTS-PREV_INPTS)*TB,%g)+lt((PTS-PREV_INPTS)*TB,-0.5),PREV_OUTPTS+%d/(%d*TB),PREV_OUTPTS+PTS-PREV_INPTS))',", forward, f.FPSDen, f.FPSNum)
+	return fmt.Sprintf("setpts='if(eq(N,0),PTS,if(gt((PTS-PREV_INPTS)*TB-%[2]d/%[3]d,%[1]g)+lt((PTS-PREV_INPTS)*TB,-0.5),PREV_OUTPTS+%[2]d/(%[3]d*TB),PREV_OUTPTS+PTS-PREV_INPTS))',", forward, f.FPSDen, f.FPSNum)
 }
 
 // liveForwardJump is the forward timestamp step a live input closes rather

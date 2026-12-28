@@ -90,7 +90,6 @@ func TestStoreRoundTrip(t *testing.T) {
 	if saved, err := s.Save(ctx, 7, json.RawMessage(`{"autoplayNext":false,"stillWatching":0}`)); err != nil || saved != doc {
 		t.Fatalf("save = %+v %v, want %+v", saved, err, doc)
 	}
-	// A fresh Store reads the database, not this one's copy.
 	got, stored, err := New(s.db).Get(ctx, 7)
 	if err != nil || !stored || got != doc {
 		t.Fatalf("get = %+v %v %v, want %+v", got, stored, err, doc)
@@ -104,8 +103,8 @@ func TestStoreRoundTrip(t *testing.T) {
 	}
 }
 
-// Two nodes share one database, and each keeps a copy for a few seconds. A
-// change made through one must not undo what the other just saved.
+// Two nodes share one database. A change made through one is seen by the
+// other at once, and the other's next change does not undo it.
 func TestSaveKeepsAnotherNodesChange(t *testing.T) {
 	ctx := context.Background()
 	first := New(store.OpenTest(t))
@@ -118,8 +117,8 @@ func TestSaveKeepsAnotherNodesChange(t *testing.T) {
 	if _, err := first.Save(ctx, 7, json.RawMessage(`{"autoplayNext":false}`)); err != nil {
 		t.Fatal(err)
 	}
-	if doc, _, _ := second.Get(ctx, 7); !doc.AutoplayNext {
-		t.Fatal("the second node has no older copy, so this proves nothing")
+	if doc, stored, err := second.Get(ctx, 7); err != nil || !stored || doc.AutoplayNext {
+		t.Fatalf("the second node reads %+v %v %v, want the first node's change", doc, stored, err)
 	}
 	want := Default()
 	want.AutoplayNext = false

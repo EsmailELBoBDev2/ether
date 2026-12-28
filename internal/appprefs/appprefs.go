@@ -16,7 +16,6 @@ import (
 	"errors"
 	"slices"
 	"strconv"
-	"sync"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/store"
@@ -111,28 +110,16 @@ func Patch(current Document, raw json.RawMessage) (Document, error) {
 	return next, nil
 }
 
-// cacheTTL bounds how long another node's write can go unseen. A write on
-// this node is seen at once.
-const cacheTTL = 15 * time.Second
-
-type cached struct {
-	doc    Document
-	stored bool
-	at     time.Time
-}
-
-// Store reads and writes documents. Jellyfin and Emby read them on every
-// user lookup, so reads come from a short-lived in-memory copy.
+// Store reads and writes documents. Every read is one lookup by primary key
+// and keeps no copy, so a change made on any node is seen at once.
 type Store struct {
-	db    *sql.DB
-	now   func() time.Time
-	mu    sync.Mutex
-	cache map[int64]cached
+	db  *sql.DB
+	now func() time.Time
 }
 
 // New returns a Store on db.
 func New(db *sql.DB) *Store {
-	return &Store{db: db, now: time.Now, cache: map[int64]cached{}}
+	return &Store{db: db, now: time.Now}
 }
 
 // Get reads a viewer's settings and whether any are stored. A viewer with
@@ -141,18 +128,7 @@ func (s *Store) Get(ctx context.Context, viewerID int64) (Document, bool, error)
 	if s == nil || viewerID <= 0 {
 		return Default(), false, nil
 	}
-	s.mu.Lock()
-	entry, ok := s.cache[viewerID]
-	s.mu.Unlock()
-	if ok && s.now().Sub(entry.at) < cacheTTL {
-		return entry.doc, entry.stored, nil
-	}
-	doc, stored, err := read(ctx, s.db, viewerID)
-	if err != nil {
-		return Default(), false, err
-	}
-	s.remember(viewerID, doc, stored)
-	return doc, stored, nil
+	return read(ctx, s.db, viewerID)
 }
 
 // read answers from the database itself.
@@ -175,18 +151,9 @@ func read(ctx context.Context, q interface {
 	return doc, true, nil
 }
 
-func (s *Store) remember(viewerID int64, doc Document, stored bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if len(s.cache) > 4096 {
-		clear(s.cache)
-	}
-	s.cache[viewerID] = cached{doc: doc, stored: stored, at: s.now()}
-}
-
 // Save applies a change (see Patch) to the stored settings. It reads them in
-// the transaction that writes them, never from the copy Get may answer with,
-// so a change another node made a moment ago is kept.
+// the transaction that writes them, so a change another node made a moment
+// ago is kept.
 func (s *Store) Save(ctx context.Context, viewerID int64, change json.RawMessage) (Document, error) {
 	if s == nil || viewerID <= 0 {
 		return Default(), errors.New("appprefs: invalid viewer")
@@ -219,6 +186,5 @@ func (s *Store) Save(ctx context.Context, viewerID int64, change json.RawMessage
 	if err := tx.Commit(); err != nil {
 		return current, err
 	}
-	s.remember(viewerID, doc, true)
 	return doc, nil
 }

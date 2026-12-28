@@ -700,8 +700,8 @@ export default function Me() {
                     value={method}
                     onChange={setMethod}
                     options={[
-                      { value: "plex", label: t("Plex") },
-                      { value: "local", label: t("Password") },
+                      { value: "plex", label: t("Sign in with Plex") },
+                      { value: "local", label: t("Username & password") },
                     ]}
                   />
                 ) : null}

@@ -62,13 +62,13 @@ function portalFetch(extra?: (url: string, init?: RequestInit) => Response | und
 }
 
 async function choosePassword() {
-  fireEvent.click(await screen.findByRole("radio", { name: "Password" }));
+  fireEvent.click(await screen.findByRole("radio", { name: "Username & password" }));
 }
 
 it("shows a sign-in toggle and asks for a password only for that method", async () => {
   vi.stubGlobal("fetch", portalFetch());
   renderPortal();
-  expect(await screen.findByRole("radio", { name: "Plex" })).toBeChecked();
+  expect(await screen.findByRole("radio", { name: "Sign in with Plex" })).toBeChecked();
   expect(screen.queryByLabelText("Username")).not.toBeInTheDocument();
   await choosePassword();
   expect(screen.getByLabelText("Username")).toBeInTheDocument();
@@ -483,7 +483,7 @@ it("stands the list beside the open screen on a wide window", async () => {
 it("names the reason for signing in only when a TV's code brought the viewer here", async () => {
   vi.stubGlobal("fetch", portalFetch());
   const plain = renderPortal("/me/account/password");
-  expect(await screen.findByRole("heading", { name: "Sign in" })).toBeInTheDocument();
+  expect(await screen.findByRole("heading", { name: "Sign in to Ether" })).toBeInTheDocument();
   plain.unmount();
   renderPortal("/me?code=k7p-4qx");
   expect(await screen.findByRole("heading", { name: "Approve a TV" })).toBeInTheDocument();
@@ -496,7 +496,7 @@ it("signs out from the Account tab", async () => {
   renderPortal("/me/account");
   await screen.findByRole("tab", { name: "Account" });
   fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
-  expect(await screen.findByRole("heading", { name: "Sign in" })).toBeInTheDocument();
+  expect(await screen.findByRole("heading", { name: "Sign in to Ether" })).toBeInTheDocument();
   expect(sessionStorage.getItem("ether.viewerPortal")).toBeNull();
 });
 

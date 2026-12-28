@@ -545,7 +545,7 @@ function defaultConfig(remoteBudgetDemo = false): EtherConfig {
       tempDir: "/tmp/ether-transcode",
       maxTranscodes: 2,
       seekPreviews: true,
-      seekPreviewsNearby: 10,
+      seekPreviewsAhead: true,
       pauseReleaseMinutes: 15,
       throttleSeconds: 0,
       remoteMaxBitrateKbps: 8000,

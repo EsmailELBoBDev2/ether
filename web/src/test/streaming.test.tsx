@@ -1615,30 +1615,26 @@ describe("Playback", () => {
     });
   });
 
-  it("stores the distance between thumbnails made ahead of time, and greys it out without seek previews", async () => {
+  it("switches thumbnails ahead of time off, and greys the switch out without seek previews", async () => {
     const { fake } = renderApp("/playback/transcoding");
-    const nearby = await screen.findByRole(
-      "button",
-      { name: "Thumbnails around where you are" },
-      WAIT,
-    );
-    expect(nearby).toHaveTextContent("Every 10 seconds");
-    expect(nearby).toBeEnabled();
+    const ahead = await screen.findByRole("switch", { name: "Thumbnails ahead of time" }, WAIT);
+    expect(ahead).toBeChecked();
+    expect(ahead).toBeEnabled();
     expect(screen.getByText(/playing always goes first/)).toBeInTheDocument();
-    await choose("Thumbnails around where you are", "Off");
-    expect(nearby).toHaveTextContent("Off");
+    fireEvent.click(ahead);
+    expect(ahead).not.toBeChecked();
 
     const previews = screen.getByRole("switch", { name: "Seek previews" });
     fireEvent.click(previews);
-    expect(nearby).toBeDisabled();
+    expect(ahead).toBeDisabled();
     fireEvent.click(previews);
-    expect(nearby).toBeEnabled();
+    expect(ahead).toBeEnabled();
 
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await waitFor(() => expect(calls(fake, "PUT", "/config/transcode")).toHaveLength(1), WAIT);
     expect(calls(fake, "PUT", "/config/transcode")[0]!.body).toMatchObject({
       seekPreviews: true,
-      seekPreviewsNearby: 0,
+      seekPreviewsAhead: false,
     });
   });
 });

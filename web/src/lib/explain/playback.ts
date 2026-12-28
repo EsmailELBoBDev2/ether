@@ -512,12 +512,12 @@ export const entries: Record<string, Explain> = {
     },
     related: ["seekPreviews"],
   },
-  seekPreviewsNearby: {
+  seekPreviewsAhead: {
     get label() {
-      return t("Thumbnails around where you are");
+      return t("Thumbnails ahead of time");
     },
-    aliases: ["thumbnails", "trickplay", "scrub", "preview spacing", "ahead of time"],
-    config: "transcode.seekPreviewsNearby",
+    aliases: ["thumbnails", "trickplay", "scrub", "seek previews"],
+    config: "transcode.seekPreviewsAhead",
     get summary() {
       return t("Makes thumbnails before anyone seeks, from video that has already loaded.");
     },
@@ -529,7 +529,7 @@ export const entries: Record<string, Explain> = {
     },
     get impact() {
       return t(
-        "Each thumbnail takes some processor time, and a shorter distance makes more of them. Playing, converting and thumbnails that somebody waits for always go first.",
+        "Each thumbnail takes some processor time. Playing, converting and thumbnails that somebody waits for always go first.",
       );
     },
     get bestFor() {
@@ -542,7 +542,7 @@ export const entries: Record<string, Explain> = {
       return t("Leave on.");
     },
     get default() {
-      return t("Every 10 seconds.");
+      return t("On.");
     },
     related: ["seekPreviews"],
   },

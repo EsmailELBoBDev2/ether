@@ -708,8 +708,8 @@ export interface EtherConfig {
   };
   transcode: {
     seekPreviews?: boolean;
-    /** Seconds between thumbnails made ahead of time; 0 is off. */
-    seekPreviewsNearby?: number;
+    /** Make thumbnails before anyone seeks. */
+    seekPreviewsAhead?: boolean;
     pauseReleaseMinutes?: number;
     videoTranscoding?: "on" | "off";
     ffmpegPath: string;

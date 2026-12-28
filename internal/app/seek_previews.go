@@ -62,12 +62,14 @@ func (a *App) previewsAhead(c config.Config) transcode.PreviewAhead {
 	}
 }
 
-// previewsAheadSpacing takes any number that is no choice in the settings,
-// as a file written by hand can hold, for off.
+// previewsAheadEvery is every place of a sheet. With fewer, somebody who rests
+// on a place between two would still wait for its frame.
+const previewsAheadEvery = core.TrickplayDefaultInterval
+
+// previewsAheadSpacing is 0 with the switch off.
 func previewsAheadSpacing(c config.Config) time.Duration {
-	switch n := c.Transcode.SeekPreviewsNearby; n {
-	case 10, 30, 60:
-		return time.Duration(n) * time.Second
+	if c.Transcode.SeekPreviewsAhead {
+		return previewsAheadEvery
 	}
 	return 0
 }

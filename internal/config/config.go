@@ -1081,14 +1081,11 @@ type Transcode struct {
 
 	RTXVideo RTXVideo `json:"rtxVideo"`
 
-	// SeekPreviewsNearby is the seconds between the previews made ahead of time
-	// from what playback has already loaded: 0 (off), 10, 30 or 60.
-	SeekPreviewsNearby int `json:"seekPreviewsNearby"`
-
 	SeekPreviews        bool   `json:"seekPreviews"`
-	PlexMediaDir        string `json:"plexMediaDir"`     // a Plex server's Media folder; local files use the previews stored there
-	VideoTranscoding    string `json:"videoTranscoding"` // "on" (default) or "off" (movies and shows only; Live TV is unaffected)
-	FFmpegPath          string `json:"ffmpegPath"`       // empty = bundled, then PATH
+	SeekPreviewsAhead   bool   `json:"seekPreviewsAhead"` // make them before anyone seeks; nothing without SeekPreviews
+	PlexMediaDir        string `json:"plexMediaDir"`      // a Plex server's Media folder; local files use the previews stored there
+	VideoTranscoding    string `json:"videoTranscoding"`  // "on" (default) or "off" (movies and shows only; Live TV is unaffected)
+	FFmpegPath          string `json:"ffmpegPath"`        // empty = bundled, then PATH
 	FFprobePath         string `json:"ffprobePath"`
 	HWAccel             string `json:"hwAccel"` // "auto", "none", "videotoolbox", "nvenc", "qsv", "vaapi", "amf"
 	VAAPIDevice         string `json:"vaapiDevice"`

@@ -49,11 +49,8 @@ func (k keyLock[K]) Unlock()  { k.lock.Unlock(); k.done() }
 func (k keyLock[K]) RLock()   { k.lock.RLock() }
 func (k keyLock[K]) RUnlock() { k.lock.RUnlock(); k.done() }
 
-func (k keyLock[K]) TryLock() bool  { return k.tried(k.lock.TryLock()) }
-func (k keyLock[K]) TryRLock() bool { return k.tried(k.lock.TryRLock()) }
-
-// tried gives the use of the key back when its lock wasn't free.
-func (k keyLock[K]) tried(locked bool) bool {
+func (k keyLock[K]) TryLock() bool {
+	locked := k.lock.TryLock()
 	if !locked {
 		k.done()
 	}

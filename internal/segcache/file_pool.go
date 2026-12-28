@@ -111,9 +111,10 @@ const trimStep = 32 << 20
 
 // sweep is what the steps of one sweep share.
 type sweep struct {
-	going   bool     // it has begun, so it goes on to the low watermark
-	more    bool     // the last step stopped at trimStep
-	victims []*entry // out of the index, their files still to be deleted
+	going    bool     // it has begun, so it goes on to the low watermark
+	more     bool     // the last step stopped at trimStep
+	previews bool     // the last step left previews over their share
+	victims  []*entry // out of the index, their files still to be deleted
 }
 
 // trimInSteps gives the allocation lock away between the steps and deletes the
@@ -122,15 +123,17 @@ type sweep struct {
 func (c *Cache) trimInSteps(ctx context.Context, files FilePool, policy roomPolicy) error {
 	policy.sweep = &sweep{}
 	for {
+		policy.sweep.previews = false
 		err := c.trimFiles(ctx, files, policy)
 		victims := policy.sweep.victims
 		policy.sweep.victims = nil
 		if derr := c.deleteFiles(victims, false); derr != nil {
 			c.logger.Warn("evict segments", "err", derr)
 		}
-		if err != nil || !policy.sweep.more || ctx.Err() != nil {
+		if err != nil || !policy.sweep.more && !policy.sweep.previews || ctx.Err() != nil {
 			return err
 		}
+		policy.sweep.going = policy.sweep.more // a step for the previews' share alone begins nothing
 	}
 }
 
@@ -190,7 +193,7 @@ func (c *Cache) makeRoom(accounted, unwritten, additional int64, candidates File
 	defer c.publishFileUsage(accounted - unwritten)()
 	c.mu.Lock()
 	c.fileAccounted, c.filesKnown = accounted, true
-	trimPreviews := !policy.admission && c.previewExcessLocked() > 0
+	trimPreviews := policy.sweep != nil && c.previewExcessLocked() > 0
 	c.publishRoomLocked()
 	c.mu.Unlock()
 	defer func() {

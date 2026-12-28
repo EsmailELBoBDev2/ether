@@ -6,7 +6,6 @@ import (
 	"errors"
 	"math/rand/v2"
 	"os"
-	"path/filepath"
 	"strconv"
 	"testing"
 	"testing/synctest"
@@ -20,6 +19,7 @@ func previews(c *Cache) core.SegmentPreviewCache { return c }
 func previewCacheT(t *testing.T, pooled bool, budget int64) *Cache {
 	t.Helper()
 	c := openT(t, t.TempDir(), budget)
+	c.previewMargin = 0 // for figures in bytes; marginCacheT has one
 	if pooled {
 		c.SetFilePool(&fixedFilePool{})
 	}
@@ -30,16 +30,41 @@ func previewCacheT(t *testing.T, pooled bool, budget int64) *Cache {
 	return c
 }
 
+// watch pins releases and makes their folders, as their first play does.
+func watch(t *testing.T, c *Cache, ids ...string) {
+	t.Helper()
+	for _, id := range ids {
+		pin(t, c, id, livePlaybackPin)
+		c.mu.Lock()
+		r := c.releaseLocked(id)
+		c.mu.Unlock()
+		if err := c.ensureReleaseDir(r, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// putPicture leaves a film that nobody plays as it was, without the sweep at the end
+// of its last viewer.
 func putPicture(t *testing.T, c *Cache, id string, seg int, tag byte) {
 	t.Helper()
+	c.mu.Lock()
+	_, live := c.pins[id][livePlaybackPin]
+	c.mu.Unlock()
+	watch(t, c, id)
 	head := [8]byte{tag}
-	if err := previews(c).PutPreviewParts(t.Context(), id, seg, head, head[:], []byte{1, 2}); err != nil {
+	err := previews(c).PutPreviewParts(t.Context(), id, seg, head, head[:], []byte{1, 2})
+	if !live {
+		err = errors.Join(err, c.unpin(id, livePlaybackPin, false))
+	}
+	if err != nil {
 		t.Fatal(err)
 	}
 }
 
 func TestPreviewLimits(t *testing.T) {
 	c := previewCacheT(t, false, 1000)
+	pin(t, c, "a", livePlaybackPin, "b", livePlaybackPin)
 	p := previews(c)
 	tag := [8]byte{1}
 	if !p.PreviewRoom("a", tag, 20) || p.PreviewRoom("a", tag, 21) || p.PreviewRoom("a", tag, 0) || p.PreviewRoom("", tag, 1) {
@@ -55,7 +80,7 @@ func TestPreviewLimits(t *testing.T) {
 		t.Fatalf("canceled write: %v", err)
 	}
 	putPicture(t, c, "b", 1, 1)
-	if err := p.PutPreviewParts(t.Context(), "b", 2, tag, nil, []byte{1}); !errors.Is(err, core.ErrPreviewFull) || c.Has("b", 2) || !c.Has("b", 1) || !c.Has("a", 0) {
+	if err := p.PutPreviewParts(t.Context(), "b", 2, tag, nil, []byte{1}); !errors.Is(err, core.ErrPreviewBusy) || c.Has("b", 2) || !c.Has("b", 1) || !c.Has("a", 0) {
 		t.Fatalf("full share: %v", err)
 	}
 	c.SetBudget(32 << 30)
@@ -63,7 +88,9 @@ func TestPreviewLimits(t *testing.T) {
 	if !p.PreviewRoom("a", tag, film-10) || p.PreviewRoom("a", tag, film-9) || !p.PreviewRoom("a", [8]byte{2}, film) || p.PreviewRoom("a", [8]byte{2}, film+1) {
 		t.Fatal("film limit must follow both release and tag")
 	}
-	if !previews(previewCacheT(t, false, 1000)).PreviewRoom("a", tag, 20) {
+	other := previewCacheT(t, false, 1000)
+	pin(t, other, "a", livePlaybackPin)
+	if !previews(other).PreviewRoom("a", tag, 20) {
 		t.Fatal("another cache lost room")
 	}
 }
@@ -73,6 +100,7 @@ func TestPreviewPlaybackReadPromotesPiece(t *testing.T) {
 	now := time.Unix(1000, 0)
 	c.now = func() time.Time { return now }
 	mustPut(t, c, "a", 0, []byte{1})
+	pin(t, c, "a", livePlaybackPin)
 	old := now.UnixNano()
 	now = now.Add(time.Hour)
 	putPicture(t, c, "a", 1, 1)
@@ -136,63 +164,19 @@ func TestPreviewRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	next := openT(t, c.dir, 1000)
+	next.previewMargin = 0
 	if !next.Has("a", 1) {
 		t.Fatal("lazy miss")
 	}
 	if err := next.Account(t.Context()); err != nil {
 		t.Fatal(err)
 	}
+	pin(t, next, "a", livePlaybackPin)
 	p := previews(next)
 	if next.ReleaseBytes("a") != 20 || !p.PreviewRoom("a", [8]byte{}, 20) || p.PromotePreview("a", 1, [8]byte{1}) || p.PromotePreview("a", 2, [8]byte{1}) {
 		t.Fatal("marks survived or bytes counted twice")
 	}
 	checkInvariants(t, next)
-}
-
-func TestPreviewPressure(t *testing.T) {
-	for _, tc := range []struct {
-		name             string
-		pooled, adaptive bool
-	}{
-		{"local", false, false}, {"pool", true, false}, {"adaptive", false, true}, {"adaptive pool", true, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			c := previewCacheT(t, tc.pooled, 2000)
-			if tc.adaptive {
-				c.SetPolicy(Policy{Mode: "adaptive", ReplayBoost: time.Hour})
-			}
-			mustPut(t, c, "old", 0, make([]byte, 4))
-			mustPut(t, c, "old", 1, make([]byte, 6))
-			mustPut(t, c, "protected", 0, make([]byte, 980))
-			c.Protect(func() map[string]bool { return map[string]bool{"protected": true} })
-			for _, id := range []string{"playing", "new"} {
-				if err := c.Pin(id, livePlaybackPin); err != nil {
-					t.Fatal(err)
-				}
-			}
-			putPicture(t, c, "playing", 0, 1)
-			c.SetBudget(1000)
-			p := previews(c)
-			if !p.PreviewRoom("new", [8]byte{2}, 10) {
-				t.Fatal("refused replaceable bytes")
-			}
-			req := c.evictReq.Load()
-			putPicture(t, c, "new", 0, 2)
-			c.waitEvict()
-			if c.ReleaseBytes("old") != 0 || c.ReleaseBytes("protected") != 980 || !c.Has("playing", 0) || !c.Has("new", 0) || c.evictReq.Load() != req {
-				t.Fatal("preview started a sweep or displaced the wrong bytes")
-			}
-			if !p.PromotePreview("new", 0, [8]byte{2}) {
-				t.Fatal("lost preview")
-			}
-			if err := c.Pin("new", "owner"); err != nil {
-				t.Fatal(err)
-			}
-			if p.PreviewRoom("next", [8]byte{}, 10) || !errors.Is(p.PutPreviewParts(t.Context(), "next", 0, [8]byte{}, nil, make([]byte, 10)), core.ErrPreviewFull) || !c.Has("playing", 0) {
-				t.Fatal("no ordinary victim")
-			}
-		})
-	}
 }
 
 func TestPreviewTrim(t *testing.T) {
@@ -317,39 +301,49 @@ func TestPreviewHardBudget(t *testing.T) {
 }
 
 func TestPreviewUnavailable(t *testing.T) {
+	full, busy := core.ErrPreviewFull, core.ErrPreviewBusy
 	for _, tc := range []struct {
 		name  string
+		want  error
 		setup func(*Cache)
 	}{
-		{"off", func(c *Cache) { c.SetPolicy(Policy{Mode: "off"}) }},
-		{"unbounded", func(c *Cache) { c.SetBudget(0) }},
-		{"unmeasured", func(c *Cache) { c.mu.Lock(); c.floorEnabled = true; c.mu.Unlock() }},
-		{"failed", func(c *Cache) { c.SetDiskUsage(func() (int64, int64, error) { return 0, 0, os.ErrPermission }) }},
-		{"failed pool", func(c *Cache) {
+		{"off", full, func(c *Cache) { c.SetPolicy(Policy{Mode: "off"}) }},
+		{"no limit", busy, func(c *Cache) { c.SetBudget(0) }},
+		{"no limit yet", busy, func(c *Cache) {
+			c.SetBudget(0)
+			c.SetDiskUsage(func() (int64, int64, error) { return 0, 0, os.ErrPermission })
+		}},
+		{"reserve", busy, func(c *Cache) { c.SetDiskUsage(func() (int64, int64, error) { return 2000, 0, nil }) }},
+		{"small", full, func(c *Cache) { c.SetBudget(499) }},
+		{"blocked", full, func(c *Cache) { c.SetBlockCheck(func(string) bool { return true }) }},
+		{"closed", full, func(c *Cache) { _ = c.Close() }},
+		{"unmeasured", busy, func(c *Cache) { c.mu.Lock(); c.floorEnabled = true; c.mu.Unlock() }},
+		{"failed", busy, func(c *Cache) { c.SetDiskUsage(func() (int64, int64, error) { return 0, 0, os.ErrPermission }) }},
+		{"failed pool", busy, func(c *Cache) {
 			c.SetFilePool(&fixedFilePool{})
 			c.SetDiskUsage(func() (int64, int64, error) { return 0, 0, os.ErrPermission })
 		}},
-		{"full pool", func(c *Cache) { c.SetFilePool(&fixedFilePool{accounted: 1000}) }},
-		{"blocked", func(c *Cache) { c.SetBlockCheck(func(string) bool { return true }) }},
-		{"closed", func(c *Cache) { _ = c.Close() }},
+		{"full pool", busy, func(c *Cache) { c.SetFilePool(&fixedFilePool{accounted: 1000}) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := previewCacheT(t, false, 1000)
+			watch(t, c, "a")
 			tc.setup(c)
-			checkPreviewUnavailable(t, c)
+			checkPreviewUnavailable(t, c, tc.want)
 		})
 	}
-	checkPreviewUnavailable(t, openT(t, t.TempDir(), 1000))
-	checkPreviewUnavailable(t, OpenPassThrough("", nil))
+	unmeasured := openT(t, t.TempDir(), 1000)
+	watch(t, unmeasured, "a")
+	checkPreviewUnavailable(t, unmeasured, busy)
+	checkPreviewUnavailable(t, OpenPassThrough("", nil), full)
 	shared, _ := openSharedT(t, t.TempDir(), 1000, "a")
-	checkPreviewUnavailable(t, shared)
+	checkPreviewUnavailable(t, shared, full)
 }
 
-func checkPreviewUnavailable(t *testing.T, c *Cache) {
+func checkPreviewUnavailable(t *testing.T, c *Cache, want error) {
 	t.Helper()
-	p := previews(c)
-	if p.PreviewRoom("a", [8]byte{}, 10) || p.PutPreviewParts(t.Context(), "a", 0, [8]byte{}, nil, make([]byte, 10)) == nil {
-		t.Fatal("unavailable cache accepted preview")
+	if err := putPreview(c, "a", 0, 10); !errors.Is(err, want) || previews(c).PreviewRoom("a", [8]byte{1}, 10) {
+		t.Fatalf("got %v, want %v", err, want)
 	}
 }
 
@@ -357,6 +351,7 @@ func TestPreviewWriteRace(t *testing.T) {
 	c := previewCacheT(t, false, 1000)
 	data := []byte("ordinary")
 	mustPut(t, c, "a", 1, data)
+	pin(t, c, "a", livePlaybackPin)
 	p := previews(c)
 	if err := p.PutPreviewParts(t.Context(), "a", 1, [8]byte{}, nil, []byte{1}); !errors.Is(err, core.ErrPreviewTaken) {
 		t.Fatalf("occupied slot: %v", err)
@@ -365,7 +360,7 @@ func TestPreviewWriteRace(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- p.PutPreviewParts(t.Context(), "a", 3, [8]byte{}, nil, []byte{1}) }()
 	mustPut(t, c, "a", 3, data)
-	if err := <-done; err != nil && !errors.Is(err, core.ErrPreviewTaken) {
+	if err := <-done; err != nil && !errors.Is(err, core.ErrPreviewTaken) && !errors.Is(err, core.ErrPreviewBusy) {
 		t.Fatal(err)
 	}
 	putPicture(t, c, "a", 2, 1)
@@ -374,89 +369,6 @@ func TestPreviewWriteRace(t *testing.T) {
 	for _, seg := range []int{1, 2, 3} {
 		if got, ok := c.Get("a", seg); !ok || !bytes.Equal(got, data) {
 			t.Fatalf("ordinary write lost at %d", seg)
-		}
-	}
-}
-
-type previewPool struct {
-	fixedFilePool
-	before func()
-}
-
-func (pool *previewPool) WithAllocation(ctx context.Context, fn func(int64, int64, FileCandidates) error) error {
-	if pool.before != nil {
-		run := pool.before
-		pool.before = nil
-		run()
-	}
-	return pool.fixedFilePool.WithAllocation(ctx, fn)
-}
-
-func TestPreviewPublication(t *testing.T) {
-	for _, mode := range []string{"playback", "budget", "pool", "cancel"} {
-		t.Run(mode, func(t *testing.T) {
-			c := previewCacheT(t, false, 1000)
-			pool := &previewPool{}
-			c.SetFilePool(pool)
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			p := previews(c)
-			pool.before = func() {
-				switch mode {
-				case "playback":
-					mustPut(t, c, "a", 1, []byte("play"))
-				case "budget":
-					c.SetBudget(400)
-				case "pool":
-					pool.accounted = 1000
-				case "cancel":
-					cancel()
-				}
-			}
-			if err := p.PutPreviewParts(ctx, "a", 1, [8]byte{}, nil, make([]byte, 10)); err == nil || pool.before != nil {
-				t.Fatal("write missed change before publication")
-			}
-			got, ok := c.Get("a", 1)
-			if mode == "playback" {
-				if !ok || string(got) != "play" {
-					t.Fatal("overwrote playback")
-				}
-			} else if ok {
-				t.Fatal("refused piece on disk")
-			}
-		})
-	}
-}
-
-func TestPreviewNoChurn(t *testing.T) {
-	for _, pooled := range []bool{false, true} {
-		c := previewCacheT(t, pooled, 2000)
-		mustPut(t, c, "old", 0, make([]byte, 5))
-		mustPut(t, c, "large", 0, make([]byte, 995))
-		if err := c.Pin("large", "owner"); err != nil {
-			t.Fatal(err)
-		}
-		c.SetBudget(1000)
-		checkPreviewUnavailable(t, c)
-		if !c.Has("old", 0) || !c.Has("large", 0) || c.Metrics().EvictedBytes != 0 {
-			t.Fatal("partial eviction on refusal")
-		}
-	}
-}
-
-func TestPreviewFloorAtWrite(t *testing.T) {
-	for _, pooled := range []bool{false, true} {
-		c := previewCacheT(t, pooled, 2000)
-		v := &fakeVolume{total: 2000, cache: func() int64 { u, _ := c.Usage(); return u }}
-		c.SetDiskUsage(v.usage)
-		p := previews(c)
-		calls := v.stats.Load()
-		if !p.PreviewRoom("a", [8]byte{}, 10) || v.stats.Load() != calls {
-			t.Fatal("room should use the last measurement")
-		}
-		v.other.Store(1800)
-		if p.PutPreviewParts(t.Context(), "a", 1, [8]byte{}, nil, make([]byte, 10)) == nil || c.Has("a", 1) {
-			t.Fatal("write ignored new disk limit")
 		}
 	}
 }
@@ -508,52 +420,6 @@ func TestPreviewPlayingFilmSurvivesWrites(t *testing.T) {
 	})
 }
 
-func TestPreviewEndedFilmGivesWay(t *testing.T) {
-	previewModes(t, func(t *testing.T, pooled bool) {
-		c := previewCacheT(t, pooled, 2000)
-		mustPut(t, c, "old", 0, make([]byte, 980))
-		for _, id := range []string{"ended", "playing"} {
-			if err := c.Pin(id, livePlaybackPin); err != nil {
-				t.Fatal(err)
-			}
-		}
-		putPicture(t, c, "ended", 0, 1)
-		putPicture(t, c, "playing", 0, 1)
-		c.SetBudget(1000)
-		p := previews(c)
-		if p.PreviewRoom("playing", [8]byte{1}, 10) {
-			t.Fatal("would replace live pieces")
-		}
-		if err := c.Unpin("ended", livePlaybackPin); err != nil {
-			t.Fatal(err)
-		}
-		if !p.PreviewRoom("playing", [8]byte{1}, 10) {
-			t.Fatal("ended film still fills the share")
-		}
-		putPicture(t, c, "playing", 1, 1)
-		if c.Has("ended", 0) || !c.Has("playing", 0) || !c.Has("old", 0) || c.previewUsed.Load() != 20 {
-			t.Fatal("wrong replacement")
-		}
-	})
-}
-
-func TestPreviewMixedSizes(t *testing.T) {
-	previewModes(t, func(t *testing.T, pooled bool) {
-		c := previewCacheT(t, pooled, 2000)
-		for i, size := range []int{4, 9, 987} {
-			mustPut(t, c, "old", i, make([]byte, size))
-		}
-		c.SetBudget(1000)
-		if !previews(c).PreviewRoom("film", [8]byte{1}, 10) {
-			t.Fatal("refused 13 bytes for 10")
-		}
-		putPicture(t, c, "film", 0, 1)
-		if c.Has("old", 0) || c.Has("old", 1) || !c.Has("old", 2) || c.Metrics().EvictedBytes != 13 {
-			t.Fatal("did not stop after two pieces")
-		}
-	})
-}
-
 func TestPreviewWholeFileBeforePlayingFilm(t *testing.T) {
 	c := previewCacheT(t, false, 1000)
 	if err := c.Pin("film", livePlaybackPin); err != nil {
@@ -593,40 +459,31 @@ func TestPreviewAnswers(t *testing.T) {
 	put := func(seg int) error {
 		return p.PutPreviewParts(t.Context(), "film", seg, [8]byte{1}, nil, make([]byte, 10))
 	}
+	pin(t, c, "film", livePlaybackPin)
 	putPicture(t, c, "film", 0, 1)
-	taken, full := put(0), put(1)
+	taken, share := put(0), put(1)
+	full := p.PutPreviewParts(t.Context(), "film", 1, [8]byte{1}, nil, make([]byte, 11))
 	p.PromotePreview("film", 0, [8]byte{1})
-	c.evictMu.Lock()
+	st := c.segmentLock("film", 1)
+	st.Lock()
 	busy := put(1)
-	c.evictMu.Unlock()
-	if !errors.Is(taken, core.ErrPreviewTaken) || !errors.Is(full, core.ErrPreviewFull) || !errors.Is(busy, core.ErrPreviewBusy) {
-		t.Fatalf("taken=%v full=%v busy=%v", taken, full, busy)
+	st.Unlock()
+	if !errors.Is(taken, core.ErrPreviewTaken) || !errors.Is(share, core.ErrPreviewBusy) || !errors.Is(full, core.ErrPreviewFull) || !errors.Is(busy, core.ErrPreviewBusy) {
+		t.Fatalf("taken=%v share=%v full=%v busy=%v", taken, share, full, busy)
 	}
 	if err := put(1); err != nil {
 		t.Fatal(err)
 	}
-}
-
-func TestPreviewRoomDoesNotUnpark(t *testing.T) {
-	c := previewCacheT(t, false, 2000)
-	mustPut(t, c, "film", 0, make([]byte, 1000))
-	c.SetBudget(1000)
-	c.mu.Lock()
-	e := c.lru.tail
-	c.lru.remove(e)
-	c.parked.pushFront(e)
-	e.parked, c.parkDirty = true, true
-	c.mu.Unlock()
-	if !previews(c).PreviewRoom("next", [8]byte{}, 10) || !e.parked {
-		t.Fatal("room changed or missed parked piece")
-	}
-	// An earlier pass may already have consumed the unpark signal.
-	c.mu.Lock()
-	c.parkDirty = false
-	c.mu.Unlock()
-	putPicture(t, c, "next", 0, 1)
-	if used, limit := c.Usage(); used > limit || c.Has("film", 0) {
-		t.Fatalf("missed parked victim: %d/%d", used, limit)
+	for name, setup := range map[string]func(*Cache){
+		"off":    func(c *Cache) { c.mu.Lock(); c.policy.Mode = "off"; c.mu.Unlock() },
+		"closed": func(c *Cache) { _ = c.Close() },
+	} {
+		c := previewCacheT(t, true, 500)
+		putPicture(t, c, "film", 0, 1)
+		setup(c)
+		if err := putPreview(c, "film", 0, 10); !errors.Is(err, core.ErrPreviewFull) {
+			t.Errorf("a piece that is there, in a cache that is %s: %v", name, err)
+		}
 	}
 }
 
@@ -636,9 +493,7 @@ func TestPreviewMixedWrites(t *testing.T) {
 			c := previewCacheT(t, pooled, 1000)
 			p := previews(c)
 			rng := rand.New(rand.NewPCG(9, 7))
-			if err := c.Pin("live", livePlaybackPin); err != nil {
-				t.Fatal(err)
-			}
+			watch(t, c, "live")
 			for i := range 300 {
 				seg := rng.IntN(32)
 				tag := [8]byte{byte(seg % 2)}
@@ -647,7 +502,7 @@ func TestPreviewMixedWrites(t *testing.T) {
 					p.PromotePreview("live", seg, tag)
 				case 1, 2:
 					err := p.PutPreviewParts(t.Context(), "live", seg, tag, nil, make([]byte, 1+rng.IntN(12)))
-					if err != nil && !errors.Is(err, core.ErrPreviewTaken) && !errors.Is(err, core.ErrPreviewFull) {
+					if err != nil && !errors.Is(err, core.ErrPreviewTaken) && !errors.Is(err, core.ErrPreviewBusy) {
 						t.Fatal(err)
 					}
 				default:
@@ -664,47 +519,22 @@ func TestPreviewMixedWrites(t *testing.T) {
 	})
 }
 
+// Whoever has the piece, a play that writes it or a removal, goes first.
 func TestPreviewSegmentLock(t *testing.T) {
 	previewModes(t, func(t *testing.T, pooled bool) {
-		synctest.Test(t, func(t *testing.T) {
-			c := previewCacheT(t, pooled, 1000)
-			for _, cancelWait := range []bool{true, false} {
-				ctx, cancel := context.WithCancel(t.Context())
-				st := c.segmentLock("film", 0)
-				st.Lock()
-				done := make(chan error, 1)
-				go func() { done <- previews(c).PutPreviewParts(ctx, "film", 0, [8]byte{}, nil, []byte{1}) }()
-				synctest.Wait()
-				if cancelWait {
-					cancel()
-				}
-				st.Unlock()
-				err := <-done
-				cancel()
-				if cancelWait && !errors.Is(err, context.Canceled) || !cancelWait && err != nil {
-					t.Fatalf("cancel=%v: %v", cancelWait, err)
-				}
-			}
-		})
-	})
-}
-
-func TestPreviewPoolWait(t *testing.T) {
-	c := previewCacheT(t, false, 1000)
-	pool := &previewPool{}
-	c.SetFilePool(pool)
-	pool.before = func() {
-		owner := c.ownerLocks.key("film")
-		if !owner.TryLock() {
-			t.Fatal("waiting for the pool blocked owner clearing")
+		c := previewCacheT(t, pooled, 1000)
+		watch(t, c, "film")
+		st := c.segmentLock("film", 0)
+		st.Lock()
+		err := putPreview(c, "film", 0, 1)
+		st.Unlock()
+		if !errors.Is(err, core.ErrPreviewBusy) {
+			t.Fatal(err)
 		}
-		owner.Unlock()
-		c.SetBlockCheck(func(id string) bool { return id == "film" })
-	}
-	err := previews(c).PutPreviewParts(t.Context(), "film", 0, [8]byte{}, nil, []byte{1})
-	if !errors.Is(err, core.ErrPreviewFull) || c.Has("film", 0) {
-		t.Fatalf("owner block missed: %v", err)
-	}
+		if err := putPreview(c, "film", 0, 1); err != nil {
+			t.Fatal(err)
+		}
+	})
 }
 
 func TestPreviewLiveShareAtWatermark(t *testing.T) {
@@ -712,6 +542,7 @@ func TestPreviewLiveShareAtWatermark(t *testing.T) {
 		for _, reason := range []string{"owner", livePlaybackPin} {
 			// The share holds four pictures. At 99%, only one fits
 			// alongside the playback byte and its replacement reservation.
+			// They came while there was room, and the sweeps leave them.
 			for _, tc := range []struct{ percent, pictures int }{{90, 4}, {94, 4}, {96, 4}, {99, 1}} {
 				t.Run(reason+"/"+strconv.Itoa(tc.percent), func(t *testing.T) {
 					synctest.Test(t, func(t *testing.T) {
@@ -723,24 +554,20 @@ func TestPreviewLiveShareAtWatermark(t *testing.T) {
 							t.Fatal(err)
 						}
 						mustPut(t, c, "held", 0, make([]byte, 20*tc.percent))
-						mustPut(t, c, "old", 0, make([]byte, 10))
-						mustPut(t, c, "old", 1, make([]byte, 1990-20*tc.percent))
+						mustPut(t, c, "old", 0, make([]byte, 2000-20*tc.percent-10*tc.pictures))
+						for i := range tc.pictures {
+							putPicture(t, c, "film", i+1, 1)
+						}
 						c.SetBudget(2000)
-						p := previews(c)
-						kept := 0
 						for i := range 100 {
-							if p.PreviewRoom("film", [8]byte{1}, 10) {
-								kept++
-								putPicture(t, c, "film", kept, 1)
-							}
 							mustPut(t, c, "film", 0, []byte{byte(i)})
 							synctest.Wait()
-							if !c.Has("film", 0) || !c.Has("film", kept) || c.previewUsed.Load() != int64(10*kept) {
-								t.Fatalf("round %d: kept %d of %d bytes", i+1, c.previewUsed.Load(), 10*kept)
+							if !c.Has("film", 0) || !c.Has("film", tc.pictures) || c.previewUsed.Load() != int64(10*tc.pictures) {
+								t.Fatalf("round %d: kept %d of %d bytes", i+1, c.previewUsed.Load(), 10*tc.pictures)
 							}
 						}
-						if kept != tc.pictures {
-							t.Fatalf("admitted %d pictures", kept)
+						if c.Has("old", 0) {
+							t.Fatal("no sweep")
 						}
 					})
 				})
@@ -769,100 +596,13 @@ func TestPreviewPlaybackTakesOnlyWhatItNeeds(t *testing.T) {
 	})
 }
 
-func TestPreviewProtectionShrank(t *testing.T) {
-	c := previewCacheT(t, false, 2000)
-	pool := &previewPool{}
-	c.SetFilePool(pool)
-	mustPut(t, c, "old", 0, make([]byte, 990))
-	mustPut(t, c, "other", 0, make([]byte, 10))
-	c.SetBudget(1000)
-	protected := true
-	c.Protect(func() map[string]bool { return map[string]bool{"old": protected} })
-	pool.before = func() {
-		// Another eviction has seen the smaller set and consumed
-		// the unpark signal by the time the allocation lock is ours.
-		protected = false
-		c.refreshProtection()
-		if _, err := c.evictSegmentsBefore(0, 0, time.Time{}, roomPolicy{}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	p := previews(c)
-	putPicture(t, c, "film", 0, 1)
-	if !p.PreviewRoom("film", [8]byte{1}, 10) {
-		t.Fatal("missed unprotected bytes")
-	}
-	putPicture(t, c, "film", 1, 1)
-	if used, limit := c.Usage(); used > limit || c.Has("old", 0) || !c.Has("other", 0) {
-		t.Fatalf("stale protection left %d/%d bytes", used, limit)
-	}
-}
-
-func TestPreviewRefusedBeforeWrite(t *testing.T) {
-	c := previewCacheT(t, false, 1000)
-	pool := &previewPool{fixedFilePool: fixedFilePool{accounted: 1000}}
-	c.SetFilePool(pool)
-	put := func() error {
-		return previews(c).PutPreviewParts(t.Context(), "film", 0, [8]byte{}, nil, make([]byte, 10))
-	}
-	path := segPath(c, "film", 0)
-	if err := put(); !errors.Is(err, core.ErrPreviewFull) {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(filepath.Dir(path)); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("known refusal created a directory: %v", err)
-	}
-	pool.accounted = 0
-	c.Sweep()
-	pool.before = func() {
-		pool.accounted = 1000
-		// A rename here would give a filesystem error.
-		if err := os.Mkdir(path, 0700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := put(); !errors.Is(err, core.ErrPreviewFull) || pool.before != nil {
-		t.Fatalf("pool filled before rename: %v", err)
-	}
-}
-
-func TestPreviewUnlinkAllowsPlayback(t *testing.T) {
-	previewModes(t, func(t *testing.T, pooled bool) {
-		synctest.Test(t, func(t *testing.T) {
-			c := previewCacheT(t, pooled, 2000)
-			mustPut(t, c, "old", 0, make([]byte, 10))
-			mustPut(t, c, "old", 1, make([]byte, 990))
-			c.SetBudget(1000)
-			called := false
-			c.beforeUnlink = func() {
-				c.beforeUnlink = nil
-				called = true
-				if c.roomUnlinkBytes != 10 || !c.evictMu.TryLock() {
-					t.Fatal("preview unlink held eviction lock or lost pending bytes")
-				}
-				c.evictMu.Unlock()
-				mustPut(t, c, "film", 1, []byte{1})
-			}
-			putPicture(t, c, "film", 0, 1)
-			synctest.Wait()
-			if !called || c.roomUnlinkBytes != 0 {
-				t.Fatal("missing preview unlink or leaked charge")
-			}
-		})
-	})
-}
-
 func TestPreviewOwnerKeepsIdleFilm(t *testing.T) {
 	c := previewCacheT(t, false, 500)
 	putPicture(t, c, "idle", 0, 1)
-	if err := c.Pin("idle", "owner"); err != nil {
-		t.Fatal(err)
-	}
-	if err := c.Pin("film", livePlaybackPin); err != nil {
-		t.Fatal(err)
-	}
+	watch(t, c, "film")
+	pin(t, c, "idle", "owner")
 	p := previews(c)
-	if p.PreviewRoom("film", [8]byte{}, 10) || !errors.Is(p.PutPreviewParts(t.Context(), "film", 0, [8]byte{}, nil, make([]byte, 10)), core.ErrPreviewFull) {
+	if p.PreviewRoom("film", [8]byte{}, 10) || !errors.Is(p.PutPreviewParts(t.Context(), "film", 0, [8]byte{}, nil, make([]byte, 10)), core.ErrPreviewBusy) {
 		t.Fatal("counted the owner's picture as replaceable")
 	}
 	c.SetBudget(400)
@@ -871,47 +611,23 @@ func TestPreviewOwnerKeepsIdleFilm(t *testing.T) {
 	}
 }
 
-func TestPreviewDeleting(t *testing.T) {
-	c := previewCacheT(t, false, 1000)
-	pool := &previewPool{}
-	c.SetFilePool(pool)
-	var victim *entry
-	pool.before = func() {
-		mustPut(t, c, "film", 0, []byte("play"))
-		c.mu.Lock()
-		victim = c.rels["film"].segs[0]
-		c.dropLocked(victim)
-		c.mu.Unlock()
-	}
-	// First the removal starts during admission, then it is already
-	// pending when the next write starts.
-	for range 2 {
-		err := previews(c).PutPreviewParts(t.Context(), "film", 0, [8]byte{}, nil, []byte{1})
-		if !errors.Is(err, core.ErrPreviewBusy) {
-			t.Fatalf("write during deletion: %v", err)
-		}
-	}
-	if err := c.deleteFiles([]*entry{victim}, false); err != nil {
-		t.Fatal(err)
-	}
-	putPicture(t, c, "film", 0, 1)
-}
-
+// Room is AdmissibleRoom: to one byte below the mark at which a sweep starts, without
+// the bytes that writes have reserved and those still to be deleted.
 func TestPreviewOutstandingBytes(t *testing.T) {
 	previewModes(t, func(t *testing.T, pooled bool) {
-		c := previewCacheT(t, pooled, 2000)
-		mustPut(t, c, "held", 0, make([]byte, 980))
-		if err := c.Pin("held", "owner"); err != nil {
-			t.Fatal(err)
-		}
-		c.SetBudget(1000)
+		c := previewCacheT(t, pooled, 1000)
+		watch(t, c, "film")
+		mustPut(t, c, "held", 0, make([]byte, 929))
 		c.mu.Lock()
 		c.segmentReserved, c.roomUnlinkBytes = 5, 6
+		c.publishRoomLocked()
 		c.mu.Unlock()
 		p := previews(c)
-		if !p.PreviewRoom("film", [8]byte{}, 9) || p.PreviewRoom("film", [8]byte{}, 10) ||
-			!errors.Is(p.PutPreviewParts(t.Context(), "film", 0, [8]byte{}, nil, make([]byte, 10)), core.ErrPreviewFull) {
-			t.Fatal("expected nine bytes after reservations and pending removals")
+		if room := c.AdmissibleRoom(); room != 9 || !p.PreviewRoom("film", [8]byte{}, 9) || p.PreviewRoom("film", [8]byte{}, 10) || !errors.Is(putPreview(c, "film", 0, 10), core.ErrPreviewBusy) {
+			t.Fatalf("expected nine bytes, and there are %d", room)
+		}
+		if err := putPreview(c, "film", 0, 9); err != nil || c.AdmissibleRoom() != 0 {
+			t.Fatal(err)
 		}
 	})
 }
@@ -924,41 +640,6 @@ func TestPreviewLastPieceAboveLowWatermark(t *testing.T) {
 	c.evictLocal(true)
 	if !c.Has("old", 0) || c.Has("idle", 0) {
 		t.Fatal("sweep should keep the last ordinary piece if it fits")
-	}
-}
-
-type cancelOnRename struct {
-	context.Context
-	path   string
-	cancel func()
-	t      *testing.T
-}
-
-func (ctx cancelOnRename) Err() error {
-	if info, err := os.Stat(ctx.path); err == nil && !info.IsDir() {
-		// Leave a nonempty directory where rollback will try to unlink.
-		if err := os.Rename(ctx.path, ctx.path+".saved"); err != nil {
-			ctx.t.Fatal(err)
-		}
-		if err := os.Mkdir(ctx.path, 0700); err != nil {
-			ctx.t.Fatal(err)
-		}
-		if err := os.Rename(ctx.path+".saved", filepath.Join(ctx.path, "piece")); err != nil {
-			ctx.t.Fatal(err)
-		}
-		ctx.cancel()
-	}
-	return ctx.Context.Err()
-}
-
-func TestPreviewFailedRollback(t *testing.T) {
-	c := previewCacheT(t, false, 1000)
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	fault := cancelOnRename{ctx, segPath(c, "film", 0), cancel, t}
-	err := previews(c).PutPreviewParts(fault, "film", 0, [8]byte{}, nil, make([]byte, 10))
-	if err == nil || errors.Is(err, context.Canceled) || ctx.Err() == nil || c.ReleaseBytes("film") != 10 || c.previewUsed.Load() != 0 || c.segCount != 1 {
-		t.Fatalf("failed rollback must charge one ordinary piece: %v", err)
 	}
 }
 

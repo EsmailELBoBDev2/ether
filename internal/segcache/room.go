@@ -46,13 +46,9 @@ func (c *Cache) publishRoomLocked() {
 	c.room.Store(c.roomLocked(limit))
 }
 
-func (c *Cache) roomUnknownLocked() bool {
-	return c.closed || c.passThrough || c.shared != nil || c.policy.Mode == "off" || !c.indexed.Load() ||
-		(c.files != nil && !c.filesKnown) || c.admissionFailed || c.floorFailed || c.floorEnabled && !c.floorOKSnap && !c.measuredFloor.valid
-}
-
 func (c *Cache) roomLocked(limit int64) int64 {
-	if c.roomUnknownLocked() {
+	if c.closed || c.passThrough || c.shared != nil || c.policy.Mode == "off" || !c.indexed.Load() ||
+		(c.files != nil && !c.filesKnown) || c.admissionFailed || c.floorFailed || c.floorEnabled && !c.floorOKSnap && !c.measuredFloor.valid {
 		return 0 // includes a floor with no measurement yet
 	}
 	if limit < 0 {

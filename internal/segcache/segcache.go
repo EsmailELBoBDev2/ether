@@ -18,7 +18,8 @@
 // worker to unlink.
 //
 // With a file pool attached, ordinary writes reserve space before IO.
-// Previews check space at publication. Idle previews go first under pressure.
+// Previews only use what is free (preview.go). Idle previews go first under
+// pressure.
 // A segment larger than the whole budget is rejected by Put with ErrTooLarge.
 package segcache
 
@@ -100,6 +101,9 @@ type Cache struct {
 	segCount           int
 	previewUsed        atomic.Int64
 	previews           map[previewKey]*previewFilm
+	previewWrites      []*previewWrite
+	previewMargin      int64
+	previewBars        map[string]int // releases being removed; no picture of them may begin
 	rels               map[string]*release
 	pins               map[string]map[string]struct{}
 	lru                lruList  // evictable candidates, head = most recent
@@ -299,6 +303,7 @@ func openLocal(dir string, budget int64, logger *slog.Logger, now func() time.Ti
 		return nil, err
 	}
 
+	c.previewMargin = defaultPreviewMargin
 	c.expCond = sync.NewCond(&c.expMu)
 	c.publishRoomLocked()
 	c.initEvictWorker(true)
@@ -412,9 +417,7 @@ func (c *Cache) GetContext(ctx context.Context, releaseID string, segment int) (
 	c.metrics.ServedBytes += int64(len(data))
 	if r.segs[segment] == e && !e.preview { // may have been evicted while we read; data is still valid
 		e.unverified = false
-		c.listOf(e).remove(e)
-		e.parked = false
-		r.removeEntry(e)
+		c.unlinkEntryLocked(e)
 		c.useEntryLocked(e, nowNs)
 		if time.Duration(nowNs-e.touched) >= c.touchEvery {
 			e.touched = nowNs
@@ -1098,6 +1101,7 @@ func (c *Cache) Remove(releaseID string) error {
 	if c.shared != nil {
 		return c.shared.remove(releaseID)
 	}
+	defer c.barPreviews(releaseID)()
 	c.evictMu.Lock() // a floor measurement must not see these bytes half-freed
 	defer c.evictMu.Unlock()
 	c.drainPendingUnlinks()
@@ -1235,6 +1239,7 @@ func (c *Cache) Close() error {
 	c.closed = true
 	c.publishRoomLocked()
 	c.mu.Unlock()
+	c.awaitPreviews("")
 	if c.evictStop != nil {
 		c.evictStopOnce.Do(func() {
 			close(c.evictStop)
@@ -1716,8 +1721,11 @@ func (c *Cache) dropOverHardBudget() {
 		c.mu.Unlock()
 		return
 	}
+	if c.protShrank.Swap(false) {
+		c.parkDirty = true
+	}
 	before, start := c.used, len(c.pendingUnlinks)
-	c.pendingUnlinks = c.dropForRoomLocked(c.budget, -1, c.budget, time.Time{}, prot, c.pendingUnlinks)
+	c.pendingUnlinks = c.dropForRoomLocked(c.budget, -1, c.budget, c.previewExcessLocked(), time.Time{}, prot, c.pendingUnlinks)
 	c.pendingUnlinkBytes += before - c.used
 	c.recordEvictionLocked(before-c.used, len(c.pendingUnlinks)-start, &pending)
 	c.checkBudgetTransitionLocked(&pending)
@@ -1825,7 +1833,7 @@ func (c *Cache) evictLocalTarget(watermarked, forceFloor bool, need, soft int64,
 		c.mu.Unlock()
 		return 0, nil
 	}
-	if shrank {
+	if shrank || c.protShrank.Swap(false) {
 		c.parkDirty = true
 	}
 	trigger, target, limit := c.evictThresholdsLocked(floorCap, floorOK, watermarked)
@@ -1836,13 +1844,23 @@ func (c *Cache) evictLocalTarget(watermarked, forceFloor bool, need, soft int64,
 	} else if !trigger {
 		target, liveTarget = c.used, c.used
 	}
+	// A write pays for what it needs, and a sweep trims the share in its steps too.
+	excess := c.previewExcessLocked()
+	if later != nil {
+		excess = min(excess, trimStep)
+	} else if need >= 0 {
+		excess = min(excess, need)
+	}
 	before := c.used
 	lastLimit := int64(-1)
 	if watermarked {
 		lastLimit = limit
 	}
-	victims := c.dropForRoomLocked(target, lastLimit, liveTarget, cutoff, prot, nil)
+	victims := c.dropForRoomLocked(target, lastLimit, liveTarget, excess, cutoff, prot, nil)
 	evictedBytes := before - c.used
+	if later != nil && evictedBytes > 0 && c.previewExcessLocked() > 0 {
+		later.previews = true
+	}
 	var pending pendingCacheEvents
 	c.recordEvictionLocked(evictedBytes, len(victims), &pending)
 	c.checkBudgetTransitionLocked(&pending)
@@ -1879,11 +1897,12 @@ func (c *Cache) evictLocalTarget(watermarked, forceFloor bool, need, soft int64,
 
 // Idle previews go first. A live preview within the share goes only after
 // every ordinary candidate, including whole files, has had its turn,
-// and only to meet the hard limit, never the low watermark.
-func (c *Cache) dropForRoomLocked(target, lastLimit, liveTarget int64, cutoff time.Time, prot map[string]bool, victims []*entry) []*entry {
-	if c.previewUsed.Load() > 0 {
-		victims = c.dropPreviewsLocked(max(c.previewExcessLocked(), c.used-target), false, victims)
-		victims = c.dropPreviewsLocked(c.previewExcessLocked(), true, victims)
+// and only to meet the hard limit, never the low watermark. excess is what
+// goes because the previews are over their share.
+func (c *Cache) dropForRoomLocked(target, lastLimit, liveTarget, excess int64, cutoff time.Time, prot map[string]bool, victims []*entry) []*entry {
+	if used := c.previewUsed.Load(); used > 0 {
+		victims = c.dropPreviewsLocked(max(excess, c.used-target), false, victims)
+		victims = c.dropPreviewsLocked(excess-(used-c.previewUsed.Load()), true, victims)
 	}
 	victims = c.dropOrdinaryLocked(target, lastLimit, cutoff, prot, victims)
 	if cutoff.IsZero() && c.used > liveTarget {
@@ -1894,7 +1913,7 @@ func (c *Cache) dropForRoomLocked(target, lastLimit, liveTarget int64, cutoff ti
 
 // A watermarked pass keeps the last piece if it fits the hard limit.
 func (c *Cache) dropOrdinaryLocked(target, lastLimit int64, cutoff time.Time, prot map[string]bool, victims []*entry) []*entry {
-	if c.protShrank.Swap(false) || c.parkDirty {
+	if c.parkDirty {
 		c.unparkLocked()
 		c.parkDirty = false
 	}

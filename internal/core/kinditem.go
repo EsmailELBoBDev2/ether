@@ -1201,8 +1201,6 @@ type KindResolveRequest struct {
 	Client     map[string]any `json:"client,omitempty"`
 }
 
-// KindResolveResponse is the response returned by a plugin's kind_resolve
-// handler (spec §4.1).
 // ResolverProblem is what a plugin's resolver tells the person who pressed Play or
 // Launch when it has nothing: {"error":{"code","message"}}. Unlike the diagnostics a
 // resolver adds for the owner, the message is written for people.
@@ -1253,6 +1251,8 @@ type PluginNotAvailableError struct {
 func (e *PluginNotAvailableError) Error() string { return ErrNotAvailable.Error() }
 func (e *PluginNotAvailableError) Unwrap() error { return ErrNotAvailable }
 
+// KindResolveResponse is the response returned by a plugin's kind_resolve
+// handler (spec §4.1).
 type KindResolveResponse struct {
 	// AllowStereo opts sources in this reply into compatible automatic 3D playback.
 	AllowStereo bool `json:"allowStereo,omitempty"`

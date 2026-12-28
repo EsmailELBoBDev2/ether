@@ -923,6 +923,9 @@ type SourceCandidate struct {
 	Size    int64  `json:"size,omitempty"`
 	Seeders int    `json:"seeders,omitempty"`
 	Cached  bool   `json:"cached,omitempty"`
+	// Unknown is set on debrid_check when no service confirmed a cache hit
+	// and at least one could not answer for this hash.
+	Unknown bool `json:"unknown,omitempty"`
 	// CachedBy lists the owner-configured debrid services holding this
 	// torrent in the order Ether would acquire from them (or, on
 	// debrid_acquire, the service that served it). Omitted when uncached.

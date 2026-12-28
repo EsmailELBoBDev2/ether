@@ -924,11 +924,14 @@ in Go, `ctx.ether.kinds.resolveSourcesWithResult` in TypeScript, or
 
 `ResolveSources({kind: "debrid_check", infoHashes})` (or `infoHash`) checks
 which owner-configured debrid services currently hold each torrent and returns
-one candidate per hash with `cached` and `cachedBy: [{id, name}]` in the
-priority order Ether would acquire from them (using the service's configured
-ID and display name, e.g. `"TorBox"` or the owner's account name; omitted when
-not cached). The result also includes the owner's `cachedOnly` policy at the
-top level. `indexer_search` candidates that Ether already knows are cached
+one candidate per hash. If any service confirms a hit, the candidate has
+`cached: true` and `cachedBy: [{id, name}]` in the order Ether would try those
+services. If there is no hit and at least one enabled service could not answer
+for that hash, the candidate has `unknown: true` instead. When every enabled
+service says it has no copy, both fields are omitted. Plugins can still offer
+an unknown torrent and let Ether try it at playback under the owner's cache
+policy. The result includes that `cachedOnly` policy at the top level.
+`indexer_search` candidates that Ether already knows are cached
 and `debrid_acquire` results carry the same `cachedBy` field (for
 `debrid_acquire`, the service that actually served the acquisition).
 

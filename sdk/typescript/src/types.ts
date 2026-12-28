@@ -1550,6 +1550,8 @@ export interface SourceCandidate {
   size?: number;
   seeders?: number;
   cached?: boolean;
+  /** On debrid_check, no service confirmed a cache hit and at least one could not answer for this hash. */
+  unknown?: boolean;
   /** Configured debrid services holding this torrent in acquisition order (or the service that served debrid_acquire); omitted when uncached. */
   cachedBy?: DebridServiceRef[];
   indexer?: string;

@@ -1414,6 +1414,17 @@ func (s *Service) CheckCachedBy(ctx context.Context, hashes []string) (map[strin
 	return by, def
 }
 
+// CheckCachedByHash reports the services holding each hash and marks hashes
+// for which no service said yes and at least one service could not answer.
+func (s *Service) CheckCachedByHash(ctx context.Context, hashes []string) (by map[string][]core.DebridServiceRef, unknown map[string]bool) {
+	unknown = make(map[string]bool)
+	_, by, _ = s.checkCachedProvidersWithFiles(ctx, hashes, false, s.active(), nil, unknown)
+	for h := range by {
+		delete(unknown, h)
+	}
+	return by, unknown
+}
+
 // VerifyCached asks configured providers directly for an owner-requested check.
 func (s *Service) VerifyCached(ctx context.Context, hash string) (bool, bool) {
 	hits, _, def := s.checkCachedDetail(ctx, []string{hash}, true)
@@ -1426,21 +1437,40 @@ func (s *Service) checkCachedDetail(ctx context.Context, hashes []string, refres
 }
 
 func (s *Service) checkCachedProviders(ctx context.Context, hashes []string, refresh bool, entries []*entry) (map[string]bool, map[string][]core.DebridServiceRef, bool) {
-	return s.checkCachedProvidersWithFiles(ctx, hashes, refresh, entries, nil)
+	return s.checkCachedProvidersWithFiles(ctx, hashes, refresh, entries, nil, nil)
 }
 
 // CheckCachedFiles uses the same bulk check and provider budgets as CheckCached.
 // Providers that can return files are queried for their lists in that batch.
 func (s *Service) CheckCachedFiles(ctx context.Context, hashes []string) (map[string]bool, map[string][][]File, bool) {
 	files := map[string][][]File{}
-	hits, _, definitive := s.checkCachedProvidersWithFiles(ctx, hashes, false, s.active(), files)
+	hits, _, definitive := s.checkCachedProvidersWithFiles(ctx, hashes, false, s.active(), files, nil)
 	return hits, files, definitive
 }
 
-func (s *Service) checkCachedProvidersWithFiles(ctx context.Context, hashes []string, refresh bool, entries []*entry, files map[string][][]File) (map[string]bool, map[string][]core.DebridServiceRef, bool) {
+func (s *Service) checkCachedProvidersWithFiles(ctx context.Context, hashes []string, refresh bool, entries []*entry, files map[string][][]File, unknown map[string]bool) (map[string]bool, map[string][]core.DebridServiceRef, bool) {
 	out := map[string]bool{}
 	by := map[string][]core.DebridServiceRef{}
-	if len(hashes) == 0 || len(entries) == 0 || ctx.Err() != nil {
+	if len(hashes) == 0 || len(entries) == 0 {
+		return out, by, false
+	}
+	definitive := true
+	noAnswer := func(hashes ...string) {
+		definitive = false
+		if unknown != nil {
+			for _, h := range hashes {
+				unknown[h] = true
+			}
+		}
+	}
+	stopEarly := func(provider int, ask []string) {
+		if provider+1 < len(entries) {
+			ask = hashes // Later providers haven't answered for any hash.
+		}
+		noAnswer(ask...)
+	}
+	if ctx.Err() != nil {
+		noAnswer(hashes...)
 		return out, by, false
 	}
 	addService := func(h string, ref core.DebridServiceRef) {
@@ -1451,10 +1481,9 @@ func (s *Service) checkCachedProvidersWithFiles(ctx context.Context, hashes []st
 		}
 		by[h] = append(by[h], ref)
 	}
-	definitive := true
-	for _, e := range entries {
+	for i, e := range entries {
 		if e.blocked(s.now()) != nil {
-			definitive = false
+			noAnswer(hashes...)
 			continue
 		}
 		ref := e.serviceRef()
@@ -1483,10 +1512,11 @@ func (s *Service) checkCachedProvidersWithFiles(ctx context.Context, hashes []st
 		if err := e.acquire(accountCtx); err != nil {
 			finish()
 			if ctx.Err() == nil && (cachedPlaybackOnly(e.config().Kind) || errors.Is(err, core.ErrDebridThrottled)) {
-				definitive = false
+				noAnswer(ask...)
 				continue
 			}
-			return out, by, false
+			stopEarly(i, ask)
+			break
 		}
 		cctx, cancel := context.WithTimeout(accountCtx, 10*time.Second)
 		var verdicts map[string]CacheVerdict
@@ -1513,17 +1543,18 @@ func (s *Service) checkCachedProvidersWithFiles(ctx context.Context, hashes []st
 		e.release()
 		finish()
 		if errors.Is(err, ErrUnsupported) {
-			definitive = false
+			noAnswer(ask...)
 			continue
 		}
 		if err != nil && ctx.Err() != nil {
 			// A caller's short discovery budget says nothing about the
 			// provider's availability. Do not open its circuit for that.
-			return out, by, false
+			stopEarly(i, ask)
+			break
 		}
 		s.observe(e, err)
 		if err != nil {
-			definitive = false
+			noAnswer(ask...)
 			continue
 		}
 		var rows []torrentVerdict
@@ -1534,12 +1565,12 @@ func (s *Service) checkCachedProvidersWithFiles(ctx context.Context, hashes []st
 				// A non-answer (degraded/transient upstream): the hash
 				// stays undecided on this provider and is never
 				// remembered as not cached.
-				definitive = false
+				noAnswer(h)
 				continue
 			}
 			c := v.State == CacheCached
 			if guardProviderFiles(e.config().APIKey, v.Files) != nil {
-				definitive = false
+				noAnswer(h)
 				continue
 			}
 			out[h] = out[h] || c

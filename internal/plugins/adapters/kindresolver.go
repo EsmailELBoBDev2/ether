@@ -64,8 +64,8 @@ type DebridSourceBackend interface {
 	ListReleaseFiles(ctx context.Context, rel core.Release) ([]core.ReleaseFile, error)
 }
 
-type debridCachedByBackend interface {
-	CheckCachedBy(ctx context.Context, hashes []string) (map[string][]core.DebridServiceRef, bool)
+type debridCachedByHashBackend interface {
+	CheckCachedByHash(ctx context.Context, hashes []string) (map[string][]core.DebridServiceRef, map[string]bool)
 }
 
 type debridKnownCachedByBackend interface {
@@ -2735,7 +2735,7 @@ func (r *KindResolver) ResolveSources(ctx context.Context, pluginID string, q co
 				if c, ok := byHash[h]; ok {
 					out[i] = c
 				} else {
-					out[i] = core.SourceCandidate{InfoHash: h}
+					out[i] = core.SourceCandidate{InfoHash: h, Unknown: true}
 				}
 			}
 			return out
@@ -2748,23 +2748,26 @@ func (r *KindResolver) ResolveSources(ctx context.Context, pluginID string, q co
 		defer endWork()
 		raw, _, err := r.runDetachedSourceFlight(ctx, workKey, sourceDebridCheckTimeout, func(workCtx context.Context) (any, error) {
 			out := make([]core.SourceCandidate, len(sortedHashes))
-			if byBackend, ok := r.debrid.(debridCachedByBackend); ok {
-				by, _ := byBackend.CheckCachedBy(workCtx, sortedHashes)
+			if byBackend, ok := r.debrid.(debridCachedByHashBackend); ok {
+				by, unknown := byBackend.CheckCachedByHash(workCtx, sortedHashes)
 				for i, h := range sortedHashes {
 					services := by[h]
 					out[i] = core.SourceCandidate{
 						InfoHash: h,
 						Cached:   len(services) > 0,
 						CachedBy: services,
+						Unknown:  len(services) == 0 && unknown[h],
 					}
 				}
 				return out, nil
 			}
-			cached, _ := r.debrid.CheckCached(workCtx, sortedHashes)
+			cached, definitive := r.debrid.CheckCached(workCtx, sortedHashes)
 			for i, h := range sortedHashes {
+				c, answered := cached[h]
 				out[i] = core.SourceCandidate{
 					InfoHash: h,
-					Cached:   cached[h],
+					Cached:   c,
+					Unknown:  !c && (!answered || !definitive),
 				}
 			}
 			return out, nil

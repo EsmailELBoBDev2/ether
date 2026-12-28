@@ -49,11 +49,11 @@ func excludedResolution(exclusions core.ReleaseExclusions, res *core.Resolution)
 }
 
 // sourceSelectionExclusions keeps earlier attempts out of discovery and alternate opens.
-func (m *Manager) sourceSelectionExclusions(ctx context.Context, req core.ResolveRequest, key core.RatingKey, ownerPreference string) core.ResolveRequest {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (s *session) sourceSelectionExclusions(ctx context.Context, req core.ResolveRequest, ownerPreference string) core.ResolveRequest {
 	req.Exclude = append(slices.Clone(req.Exclude), core.TriedVersions(ctx)...)
-	for id := range m.openFailures[key] {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for id := range s.openFailures {
 		if id != ownerPreference && !slices.Contains(req.Exclude, id) {
 			req.Exclude = append(req.Exclude, id)
 		}
@@ -124,12 +124,6 @@ func (m *Manager) recordPreferenceFallback(ctx context.Context, s *session, play
 	}
 }
 
-// titleHasBroken reports that a copy of the title could not be read.
-func (m *Manager) titleHasBroken(key core.RatingKey) bool {
-	_, broken := m.doubtOldChecks(context.Background(), key)
-	return broken
-}
-
 // NoteReleaseSilent ends a queue open that still has not sent anything.
 func (m *Manager) NoteReleaseSilent(user *core.User, key core.RatingKey, caps core.ClientCaps, release core.Release) {
 	m.forgetWarmPick(key, &core.Resolution{Release: release})
@@ -164,30 +158,28 @@ func (m *Manager) dropSilentFlights(key core.RatingKey) {
 	}
 }
 
-// doubtOldChecks lets only checks count that ran after a copy of the title turned out to
-// be broken. It reports whether one did.
-func (m *Manager) doubtOldChecks(ctx context.Context, key core.RatingKey) (context.Context, bool) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if len(m.openFailures[key]) == 0 {
+// Only checks made since a copy broke in this play can vouch for another one.
+func (s *session) doubtOldChecks(ctx context.Context) (context.Context, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.openFailures) == 0 {
 		return ctx, false
 	}
-	return core.WithHealthSince(ctx, m.brokenAt[key]), true
+	return core.WithHealthSince(ctx, s.brokenAt), true
 }
 
-// ForgetCopyFailures opens copies again that could not be read before and count as
-// whole now: those of the given releases, or all for nil.
-func (m *Manager) ForgetCopyFailures(releases []string) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if releases == nil {
-		clear(m.openFailures)
-		clear(m.brokenAt)
-		return
-	}
-	for _, failed := range m.openFailures {
-		for _, id := range releases {
-			delete(failed, id)
-		}
-	}
+func (s *session) hasBrokenCopy() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.openFailures) > 0
+}
+
+func (s *session) openFailed(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.openFailures[id]
+}
+
+func (m *Manager) releaseRejected(ctx context.Context, s *session, r core.Release) bool {
+	return slices.Contains(core.TriedVersions(ctx), r.ID) || s.openFailed(r.ID) || m.titleReleaseRejected(ctx, s.ident.key, r)
 }

@@ -21,7 +21,6 @@ func (m *Manager) ReplaceWarmSource(ctx context.Context, user *core.User, key co
 	}
 	ctx = core.WithUnattendedSearch(ctx)
 	id := identity{userID: user.ID, key: key, clientID: caps.ClientID}
-	m.rememberOpenFailure(&session{ident: id}, old, failure)
 	var mismatch *runtimeMismatchError
 	if !errors.As(failure, &mismatch) {
 		if err := m.markUnreadable(ctx, old, nil, failure.Error()); err != nil {
@@ -37,6 +36,7 @@ func (m *Manager) ReplaceWarmSource(ctx context.Context, user *core.User, key co
 	}
 	profile := m.selectProfile(caps, user, key)
 	s := newSession(randomID(16), id, user, caps, title, profileKey(profile), m.now())
+	m.rememberOpenFailure(s, old, failure)
 	s.threeDMode = profile.ThreeDMode
 	s.originalLanguage = title.Language
 	defer s.sources.seal()

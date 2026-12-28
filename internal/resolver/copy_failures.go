@@ -127,13 +127,6 @@ func (s *Service) forgetCopyFailuresHere(content string, keys []string) (gone []
 			s.usenetVerdicts.Delete(urlKey, hash)
 		}
 	}
-	if s.copyFailuresForgotten != nil {
-		if content == "" {
-			s.copyFailuresForgotten(nil)
-		} else {
-			s.copyFailuresForgotten(append(slices.Clone(keys), gone...))
-		}
-	}
 	s.InvalidateDetailVariants()
 	return gone
 }

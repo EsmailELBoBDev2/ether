@@ -166,7 +166,6 @@ type Deps struct {
 
 // Options tune the manager. Zero values take the defaults noted.
 type Options struct {
-	EtherVersion string // deterministic media failures are specific to this build
 	// SessionSurface maps adapter identities to their session namespace.
 	SessionSurface func(string) string
 	// DataDir is where NZBs of resumable releases are kept (DataDir/playback/nzb).
@@ -328,9 +327,6 @@ type Manager struct {
 	deliveryHosts     map[string]redirectHost
 	identityLogs      identityRejectionLogs
 	identityFailures  playbackIdentityFailures
-	fileFailures      map[string]string
-	openFailures      map[core.RatingKey]map[string]bool
-	brokenAt          map[core.RatingKey]time.Time // when copies in openFailures began to fail
 	stalledMu         sync.Mutex
 	stalledRanges     map[stalledReleaseKey]map[stalledFileRange]uint64
 	stalledVersion    uint64
@@ -1461,8 +1457,7 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 					}
 					if restarting && !away {
 						// This is a new play, not another step in the old
-						// recovery chain. Proven permanent failures remain
-						// in openFailures and the resolver's bad-source store.
+						// recovery chain.
 						s.invalidateDirectRetryLocked()
 						s.resetTriedForNewPlayLocked()
 						if s.viewerState != "paused" || s.stoppedBySurface {

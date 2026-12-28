@@ -213,9 +213,6 @@ func TestResumeTriesSavedSourceFirstAndSetAsideSlowUsesDedicatedField(t *testing
 	// later marked slow: AutomaticSourceMatchesPin returns false, and Prepare
 	// sets SAVED aside via SetAsideSlow (not Exclude) without marking failover.
 	h.state.set(owner.ID, movieKey, 0)
-	h.m.mu.Lock()
-	delete(h.m.openFailures, movieKey)
-	h.m.mu.Unlock()
 
 	// The failover play above remembered ALT as the serving source, so a
 	// prewarm would reuse ALT. This phase needs SAVED itself prepared

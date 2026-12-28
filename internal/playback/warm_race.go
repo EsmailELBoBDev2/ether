@@ -176,9 +176,9 @@ func (m *Manager) preparedLeads(ctx context.Context, s *session, e *warmEntry, r
 		return true
 	}
 	u := m.effectiveResolveUser(ctx, s.user)
-	req := m.sourceSelectionExclusions(ctx, core.ResolveRequest{
+	req := s.sourceSelectionExclusions(ctx, core.ResolveRequest{
 		Title: s.title, Client: s.caps, User: &u, Prefer: s.prefer,
-	}, s.ident.key, "")
+	}, "")
 	return leader.PreparedLeads(core.WithIndexerPurpose(ctx, core.IndexerPurposePlayback), req, res, waited)
 }
 

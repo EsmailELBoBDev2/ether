@@ -54,7 +54,6 @@ type generation struct {
 	probeRangeReads      atomic.Pointer[probeRangeReads]
 	filePlaybackFailure  atomic.Pointer[string]
 	loopbackFailure      atomic.Pointer[string]
-	fileFailureKey       string
 	restartAudioStream   *int // selected on an unpublished down-failover generation
 	usenetUsed           atomic.Bool
 	usenetReadUntil      atomic.Int64
@@ -280,6 +279,7 @@ func (s *session) resetTriedForNewPlayLocked() {
 		s.preferenceFailed = true
 	}
 	s.tried, s.downTried, s.slowSourceTried = nil, nil, nil
+	s.openFailures, s.brokenAt = nil, time.Time{}
 	s.downMisses, s.stallDownAttempts = 0, 0
 	s.clientLinkStalls = 0
 	if s.cur != nil {
@@ -445,6 +445,8 @@ type session struct {
 	cur                  *generation
 	virtualGen           *generation // generation whose layout virtual mirrors
 	gens                 int
+	openFailures         map[string]bool // failed opens in this play, guarded by mu
+	brokenAt             time.Time       // first failure in the current group
 	tried                []string
 	preference           string // owner's preferred release when the session opened
 	preferenceFailed     bool   // the session tried the preference and fell back; survives unpause

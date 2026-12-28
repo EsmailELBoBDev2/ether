@@ -346,7 +346,7 @@ func (m *Manager) kindSourceGeneration(ctx context.Context, s *session, res *cor
 		_ = src.Close()
 		return nil, err
 	}
-	if m.titleReleaseRejected(ctx, s.ident.key, rel) {
+	if m.releaseRejected(ctx, s, rel) {
 		_ = src.Close()
 		return nil, core.ErrReleaseRejected
 	}

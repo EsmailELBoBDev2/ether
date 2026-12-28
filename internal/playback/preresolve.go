@@ -1587,7 +1587,6 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 		}
 		e.setCancel(cancel)
 		ctx = context.WithValue(ctx, warmOpenOwnerKey{}, e)
-		ctx, _ = m.doubtOldChecks(ctx, key)
 		ctx = core.WithSourceProgress(e.arrival.watch(ctx), &core.SourceProgress{Received: e.arrival.note})
 		if caps.Protocol == "plex" {
 			ctx = context.WithValue(ctx, plexHeaderProbeKey{}, &e.headers)
@@ -1754,13 +1753,13 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 		}
 		if page != nil {
 			prepared := *page.res
-			if next := m.reweighPrepared(resolveCtx, session, &prepared, key); next != nil {
+			if next := m.reweighPrepared(resolveCtx, session, &prepared); next != nil {
 				res, fromResume, alternates = next, false, next.Alternates
 			} else if m.adoptPagePick(id, e, page, u) {
 				return
 			}
 		} else if reweigh && fromResume {
-			if next := m.reweighPrepared(resolveCtx, session, res, key); next != nil {
+			if next := m.reweighPrepared(resolveCtx, session, res); next != nil {
 				res, fromResume, alternates = next, false, next.Alternates
 			}
 		}
@@ -1794,7 +1793,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 					req := core.ResolveRequest{Title: title, Client: caps, User: &u, Prefer: id.variant, PreferredOnly: id.exact}
 					if !id.exact {
 						pref, _ := m.preferredRelease(session)
-						req = m.sourceSelectionExclusions(ctx, req, key, pref)
+						req = session.sourceSelectionExclusions(ctx, req, pref)
 					}
 					res, err = m.deps.Resolver.Resolve(resolveCtx, req)
 					endTurn := func() {}
@@ -1877,7 +1876,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 			}
 			pinned := m.ownerChoiceCovers(session, res.Release.ID)
 			if !pinned && !cachedMetadata && !detailOnly {
-				if m.titleReleaseRejected(ctx, key, res.Release) || audioExcluded(audioRejected, res.Release) {
+				if m.releaseRejected(ctx, session, res.Release) || audioExcluded(audioRejected, res.Release) {
 					tried = append(tried, res.Release.ID)
 					if len(res.Alternates) > 0 {
 						alternates = res.Alternates
@@ -2508,13 +2507,13 @@ func (m *Manager) nextWarmResolution(ctx context.Context, s *session, tried *[]s
 		return nil, core.ErrNotAvailable
 	}
 	pref, _ := m.preferredRelease(s)
-	req := m.sourceSelectionExclusions(ctx, core.ResolveRequest{
+	req := s.sourceSelectionExclusions(ctx, core.ResolveRequest{
 		Prefer: s.prefer, PreferredOnly: s.exact, Exclude: append(slices.Clone(*tried), s.caps.BroadcastExclude...), ExcludeReleases: audioRejected,
-	}, s.ident.key, pref)
+	}, pref)
 	exclusions := req.ReleaseExclusions()
 	gate := m.preferenceGate(s, req.Exclude)
 	for i, alt := range alternates {
-		if alt.ID == "" || !m.sourceAllowedByAlwaysUsenet(alt) || !m.ownerPinAllows(s, alt.ID) || gate.blocks(alt.ID) || !m.channelSourceAllowed(ctx, s, alt) || m.titleReleaseRejected(ctx, s.ident.key, alt) || m.releaseNamesakeRejected(ctx, s, alt) || exclusions.Match(alt) != core.ReleaseNotExcluded || !m.releaseMatchesTitle(ctx, alt, s.title) {
+		if alt.ID == "" || !m.sourceAllowedByAlwaysUsenet(alt) || !m.ownerPinAllows(s, alt.ID) || gate.blocks(alt.ID) || !m.channelSourceAllowed(ctx, s, alt) || m.releaseRejected(ctx, s, alt) || m.releaseNamesakeRejected(ctx, s, alt) || exclusions.Match(alt) != core.ReleaseNotExcluded || !m.releaseMatchesTitle(ctx, alt, s.title) {
 			continue
 		}
 		vk := vault.KeyOf(alt)
@@ -2550,8 +2549,7 @@ func (m *Manager) nextWarmResolution(ctx context.Context, s *session, tried *[]s
 // resumeResolution it does not require the profile selection key the
 // release was chosen under, so a page opened with other capabilities (home
 // versus away) still lists that file's stored tracks. The release must
-// still match the title, be allowed by the source preference, carry no open
-// failure or title rejection, satisfy the current profile's release rules
+// still match the title, be allowed by the source preference, carry no title rejection, satisfy the current profile's release rules
 // and original-audio language, and fit these caps and the profile's height,
 // codec, HDR and size bounds as far as its name and size tell.
 // resumePoint already drops a blocked release and an episode payload for
@@ -2981,12 +2979,12 @@ func (e *warmEntry) pickedByPlay(now time.Time) bool {
 
 // reweighPrepared weighs prepared as an Auto Play does and returns the source
 // that replaces it, or nil when it stays.
-func (m *Manager) reweighPrepared(ctx context.Context, s *session, prepared *core.Resolution, key core.RatingKey) *core.Resolution {
+func (m *Manager) reweighPrepared(ctx context.Context, s *session, prepared *core.Resolution) *core.Resolution {
 	checker, ok := m.deps.Resolver.(preparedAutoRechecker)
 	if !ok || m.ownerChoiceCovers(s, prepared.Release.ID) {
 		return nil
 	}
-	req := m.sourceSelectionExclusions(ctx, core.ResolveRequest{Title: s.title, Client: s.caps, User: &s.user, Prefer: s.prefer, Exclude: slices.Clone(prepared.FailedReleases)}, key, "")
+	req := s.sourceSelectionExclusions(ctx, core.ResolveRequest{Title: s.title, Client: s.caps, User: &s.user, Prefer: s.prefer, Exclude: slices.Clone(prepared.FailedReleases)}, "")
 	next, err := checker.RecheckPreparedAuto(ctx, req, prepared)
 	if err != nil || next == nil || next.Release.ID == prepared.Release.ID && bytes.Equal(next.NZB, prepared.NZB) {
 		return nil

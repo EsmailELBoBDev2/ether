@@ -2,6 +2,7 @@ package livetv
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/mediaproc"
+	"github.com/braedonsaunders/ether/internal/transcode"
 )
 
 // A browser opens a converted channel with enough in hand to never run dry, and by
@@ -168,5 +170,53 @@ func TestABrowsersCushionNeverCostsTheStart(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+// Whoever joins a channel that has been running opens at once: what the first viewer
+// had to wait for is there. Neither needs more than the other.
+func TestABrowserJoinsARunningChannelWithoutAWait(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := smallBroadcastFormat()
+		b, err := newBroadcast(t.Context(), &tuneStartupRunner{segment: 2 * time.Second}, elementBroadcastPlanner{broadcastPlan{id: "programme", programme: true, start: time.Now().Add(-time.Minute), end: time.Now().Add(time.Hour), open: coldHoldOpen(f, 90, 0)}, broadcastPlan{id: "after", start: time.Now().Add(time.Hour)}}, f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer b.close()
+		b.segment = 2 * time.Second
+		if _, err = b.addRendition(t.Context(), "main", core.Decision{}); err != nil {
+			t.Fatal(err)
+		}
+		b.start()
+		for _, viewer := range []string{"first", "second"} {
+			lease := &broadcastLease{broadcast: b, rendition: "main", joined: viewer == "second", reusedRendition: viewer == "second"}
+			began := time.Now()
+			if err := awaitBroadcastCushion(t.Context(), lease, true, false, browserOpeningSegments); err != nil {
+				t.Fatal(err)
+			}
+			// The clock is a made-up one: this counts waiting, not the machine's speed.
+			if waited := time.Since(began); viewer == "second" && waited != 0 {
+				t.Fatalf("the second viewer waited %s", waited)
+			} else if viewer == "first" && waited < 2*time.Second {
+				t.Fatalf("the first viewer waited only %s, so this row shows nothing", waited)
+			}
+		}
+	})
+}
+
+// A copied channel opens in a browser with its first three pieces. It isn't converted,
+// so the cushion of a converted one is none of its business.
+func TestACopiedChannelOpensInABrowserAsBefore(t *testing.T) {
+	clock := time.Unix(1_000_000, 0)
+	s := &Service{o: Options{Logger: slog.New(slog.DiscardHandler), Now: time.Now}}
+	ss := &session{ctx: t.Context(), info: SessionInfo{ID: "copied"}}
+	info := core.MediaInfo{Container: "mpegts", Streams: []core.StreamInfo{{Type: "video", Codec: "h264", Width: 1280, Height: 720}}}
+	p := s.newRelayProducer(ss, info, core.ClientCaps{Protocol: "plex", Product: "Plex Web"}, core.Decision{Container: transcode.ContainerMPEGTS, VideoCopy: true}, time.Second)
+	p.tl.now, p.tl.slates = func() time.Time { return clock }, nil
+	for n := range browserOpeningSegments {
+		p.tl.ingest(&ownedSegment{dur: time.Second, ext: "ts", data: []byte{byte(n)}})
+	}
+	if !p.tl.started() {
+		t.Fatal("three pieces of a second are there, and the list still waits")
 	}
 }

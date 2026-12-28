@@ -228,6 +228,7 @@ func (s runSpec) gpuDecodeRoute(v *core.StreamInfo) string {
 type decodeProbeCache struct {
 	mu                   sync.Mutex
 	results              map[decodeKey]bool
+	expiredFailures      map[decodeKey]expiredHardwareFailure // status display only
 	unsupported          map[decodeKey]time.Time
 	refused              map[decodeRefusal]time.Time // by one source, until then
 	pending              map[decodeKey]chan struct{}
@@ -663,6 +664,7 @@ func (st *hardwareState) forgetDecodeChecks() {
 			clear(c.results)
 			clear(c.reasons)
 			clear(c.retries)
+			clear(c.expiredFailures)
 			c.mu.Unlock()
 		}
 	}
@@ -713,7 +715,7 @@ func (c *decodeProbeCache) work() {
 					retry = capabilityRetry{}
 				} else {
 					retry.attempts = min(retry.attempts+1, 8)
-					retry.at = c.now().Add(time.Minute << (retry.attempts - 1))
+					retry.at = c.now().Add(retry.delay())
 				}
 				// A sample that could not be constructed or verified does not
 				// establish hardware failure. Retry it in memory.
@@ -725,6 +727,7 @@ func (c *decodeProbeCache) work() {
 		c.mu.Lock()
 		published := c.ctx.Err() == nil
 		if published {
+			delete(c.expiredFailures, k)
 			if k.operation != "" && (c.results[k] != ok || (ok && capabilityMethod(c.reasons[k]) != capabilityMethod(reason))) {
 				c.toneRevision++
 				if _, previouslyKnown := c.results[k]; !known || previouslyKnown {

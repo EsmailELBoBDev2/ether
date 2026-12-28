@@ -138,13 +138,21 @@ func (c *decodeProbeCache) snapshotForHardwareCache() (string, string, []cachedH
 
 func (c *decodeProbeCache) hardwareVerdictsLocked() []cachedHardwareVerdict {
 	var results []cachedHardwareVerdict
-	for k, supported := range c.results {
-		retry := c.retries[k]
+	appendVerdict := func(k decodeKey, supported bool, reason string, retry capabilityRetry) {
 		results = append(results, cachedHardwareVerdict{
 			Accel: k.accel, Device: k.device, Codec: k.codec, Profile: k.profile, Pixel: k.pixel,
 			Operation: k.operation, Variant: k.variant, Depth: k.depth,
-			Supported: supported, Reason: c.reasons[k], RetryAt: retry.at, Attempts: retry.attempts,
+			Supported: supported, Reason: reason, RetryAt: retry.at, Attempts: retry.attempts,
 		})
+	}
+	for k, supported := range c.results {
+		appendVerdict(k, supported, c.reasons[k], c.retries[k])
+	}
+	for k, failure := range c.expiredFailures {
+		if len(results) >= maxDecodeVerdicts {
+			break
+		}
+		appendVerdict(k, false, failure.reason, failure.retry)
 	}
 	return results
 }
@@ -154,13 +162,16 @@ func (c *decodeProbeCache) restoreHardwareCache(s cachedHardwareDevice) {
 		c.buildOnce.Do(func() { c.build, c.deviceIdentity = s.DecodeBuild, s.DecodeIdentity })
 	}
 	for _, result := range s.Decode {
-		if !result.Supported && !c.now().Before(result.RetryAt) {
-			continue
-		}
 		key := decodeKey{accel: result.Accel, device: result.Device, codec: result.Codec,
 			profile: result.Profile, pixel: result.Pixel, operation: result.Operation, variant: result.Variant, depth: result.Depth}
+		retry := capabilityRetry{at: result.RetryAt, attempts: result.Attempts}
+		if !result.Supported && !c.now().Before(result.RetryAt) {
+			c.keepExpiredFailure(key, result.Reason, retry)
+			continue
+		}
+		delete(c.expiredFailures, key)
 		c.results[key], c.reasons[key] = result.Supported, result.Reason
-		c.retries[key] = capabilityRetry{at: result.RetryAt, attempts: result.Attempts}
+		c.retries[key] = retry
 	}
 }
 

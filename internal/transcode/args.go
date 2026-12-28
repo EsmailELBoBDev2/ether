@@ -1891,15 +1891,15 @@ func matroskaSubtitle(s runSpec) *core.StreamInfo {
 	return sub
 }
 
-// MuxedSourceSubtitle reports a decision whose selected subtitle is a track of
-// the source file, written into the Matroska segments. Any node that reads the
+// MuxedSourceSubtitle reports a decision whose selected subtitle is a text track
+// of the source file, written into the Matroska segments. Any node that reads the
 // source can write it: nothing is fetched, staged or burned.
 func MuxedSourceSubtitle(info core.MediaInfo, d core.Decision, protocol string) bool {
 	if d.SubtitleStream < 0 || d.BurnSubtitles || protocol != "" && protocol != core.ProtocolHLS {
 		return false
 	}
 	sub := matroskaSubtitle(runSpec{Info: info, Decision: d, Protocol: core.ProtocolHLS})
-	return sub != nil && !sub.External && sub.ExternalURL == ""
+	return sub != nil && IsTextSubtitle(sub.Codec) && !sub.External && sub.ExternalURL == ""
 }
 
 // matroskaSubtitleTrackArgs describes the one subtitle track the segments

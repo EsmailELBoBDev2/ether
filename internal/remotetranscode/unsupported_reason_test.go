@@ -82,6 +82,9 @@ func TestSourceSubtitleInMatroskaNeedsACapableWorker(t *testing.T) {
 		"DASH":           func(r *core.HLSRequest) { r.Protocol = core.ProtocolDASH },
 		"not a subtitle": func(r *core.HLSRequest) { r.Decision.SubtitleStream = 0 },
 		"missing track":  func(r *core.HLSRequest) { r.Decision.SubtitleStream = 9 },
+		"picture subtitle": func(r *core.HLSRequest) {
+			r.Info.Streams = []core.StreamInfo{r.Info.Streams[0], {Index: 2, Type: "subtitle", Codec: "hdmv_pgs_subtitle"}}
+		},
 		"external subtitle": func(r *core.HLSRequest) {
 			r.Info.Streams = []core.StreamInfo{r.Info.Streams[0], {Index: 2, Type: "subtitle", Codec: "subrip", External: true}}
 		},

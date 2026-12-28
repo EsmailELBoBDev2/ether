@@ -27,7 +27,7 @@ var ErrUncertain = errors.New("remotetranscode: execution responsibility require
 // probe, subtitles, DASH, HTTP Matroska, ABR and optional session controls are not supported.
 type Capabilities struct {
 	HLS, SegmentSeek, DASH, HTTP, Probe, SourceSwap, Subtitles, ABR, SoftSubtitles, Controls, Observations, Keyframes bool
-	// MuxedSubtitles: the worker writes a selected subtitle from the source
+	// MuxedSubtitles: the worker writes a selected text subtitle from the source
 	// file into the Matroska segments itself.
 	MuxedSubtitles bool `json:",omitempty"`
 	// RecoveryStart negotiates instruction transport only, never successful recovery.

@@ -71,6 +71,26 @@ func TestFallbackDoesNotPublishIncompleteAnswers(t *testing.T) {
 	m.get(t, handler, 503)
 }
 
+// A refusal that was not kept is asked once more, one that was kept is not.
+func TestOnlyANewRefusalIsAskedAgain(t *testing.T) {
+	var play Play
+	refused := errors.New("no")
+	k := Keeper{Down: func() bool { return false }, Alone: func() bool { return false }, Now: func() time.Time { return time.Unix(1, 0) }, Window: 45 * time.Second,
+		Reach: func(context.Context) error { return nil }}
+	for i, want := range []int{2, 1} {
+		reads := 0
+		k.Serve(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if err := Check(r.Context(), "other surface", func(context.Context) error { reads++; return refused }); err != refused {
+				t.Fatal(err)
+			}
+			w.WriteHeader(200)
+		}), httptest.NewRecorder(), httptest.NewRequest("GET", "/piece", nil), &play, "grant", false)
+		if reads != want {
+			t.Fatalf("piece %d read %d times, want %d", i, reads, want)
+		}
+	}
+}
+
 type fileWriter struct {
 	*httptest.ResponseRecorder
 	copied bool

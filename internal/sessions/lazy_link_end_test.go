@@ -2,6 +2,7 @@ package sessions
 
 import (
 	"context"
+	"database/sql"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/mediacheck"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -27,8 +29,10 @@ func (g *linkGrants) GrantReference(_ context.Context, surface, _ string) (strin
 }
 
 func (g *linkGrants) ValidateGrantReference(ctx context.Context, surface, _ string, _ int64) error {
-	_, _, err := g.GrantReference(ctx, surface, "")
-	return err
+	return mediacheck.Check(ctx, "grant", func(ctx context.Context) error {
+		_, _, err := g.GrantReference(ctx, surface, "")
+		return err
+	})
 }
 
 // linkServer is one Ether server with stateless links. Two of them share the
@@ -227,5 +231,82 @@ func TestAStremioLinkEndsForStartingOnly(t *testing.T) {
 			here.forget()
 			here.want("next day, a new start", entry, 404)
 		})
+	}
+}
+
+type answeringLive struct {
+	LiveBackend
+	answer func() error
+}
+
+func (l answeringLive) Allowed(context.Context, *core.Viewer, string) error { return l.answer() }
+
+// The database answers who is asking and then stops, before it says whether the
+// film or channel is still allowed. Some checks pass its error on, some only say no.
+// What plays goes on with the kept yes; without one the app is told to ask again.
+func TestALinkGoesOnWhenALaterQuestionIsNotAnswered(t *testing.T) {
+	away := func(context.Context) error { return sql.ErrConnDone }
+	there := func(context.Context) error { return nil }
+	for kind, piece := range map[string]string{"channel": "relay/0.ts", "film": "base/00000.ts"} {
+		for name, fault := range map[string]error{"error": sql.ErrConnDone, "only a no": core.ErrNotFound} {
+			t.Run(kind+", "+name, func(t *testing.T) {
+				world := newLinkWorld(t, "stremio")
+				server, other := world.servers[0], world.servers[1]
+				var err error
+				no := 0 // this many times, or always if below zero
+				answer := func() error {
+					if no == 0 {
+						return nil
+					}
+					no--
+					return err
+				}
+				for _, s := range world.servers {
+					deps := &s.broker.deps
+					deps.Live = answeringLive{deps.Live, answer}
+					title := deps.MediaLookup
+					deps.MediaLookup = func(ctx context.Context, v *core.Viewer, d core.Device, key core.RatingKey) (*core.Title, error) {
+						if err := answer(); err != nil {
+							return nil, err
+						}
+						return title(ctx, v, d, key)
+					}
+				}
+				keeper := mediacheck.Keeper{Down: func() bool { return false }, Alone: func() bool { return false }, Now: func() time.Time { return world.now }, Window: 45 * time.Second, Reach: there}
+				read := func(what string, s *linkServer, path string, code int) {
+					t.Helper()
+					w, r := httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, path, nil)
+					if play, key := s.broker.Piece(r); !keeper.Serve(s.lazy, w, r, play, key, false) {
+						s.lazy.ServeHTTP(w, r)
+					}
+					if w.Code != code || (code == 503) != (w.Header().Get("Retry-After") != "") {
+						t.Fatalf("%s: status %d, want %d, Retry-After %q", what, w.Code, code, w.Header().Get("Retry-After"))
+					}
+				}
+				entry := world.link(t, kind, 0)
+				segment := entry[:strings.LastIndex(entry, "/")+1] + piece
+				read("start", server, entry, 200)
+				read("first piece", server, segment, 200)
+
+				err, no, keeper.Reach = fault, -1, away
+				read("piece without an answer", server, segment, 200)
+				read("playlist without an answer", server, entry, 200)
+				world.now = world.now.Add(45 * time.Second)
+				read("piece, the kept yes is too old", server, segment, 503)
+				if fault == sql.ErrConnDone {
+					read("start without an answer", other, entry, 503)
+				}
+				no, keeper.Reach = 0, there
+				read("the database is back", server, segment, 200)
+				no = 1
+				read("one read failed", server, segment, 200)
+				read("the next piece", server, segment, 200)
+
+				err, no = core.ErrNotFound, -1
+				read("a real no", server, segment, 404)
+				err, keeper.Reach = fault, away
+				read("without an answer after a real no", server, segment, 503)
+			})
+		}
 	}
 }

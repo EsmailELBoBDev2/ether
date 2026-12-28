@@ -18,6 +18,8 @@ type Keeper struct {
 	Down, Alone func() bool
 	Now         func() time.Time
 	Window      time.Duration
+	// Reach asks the database for a sign of life.
+	Reach func(context.Context) error
 }
 type Play struct {
 	mu   sync.Mutex
@@ -78,6 +80,7 @@ func Ask[T any](ctx context.Context, question any, read func(context.Context) (T
 	}
 	var v T
 	err := sql.ErrConnDone
+	kept, ok := p.old.values[question].(answer[T])
 	if !p.Down() {
 		q := ctx
 		if p.usable() {
@@ -86,6 +89,18 @@ func Ask[T any](ctx context.Context, question any, read func(context.Context) (T
 			defer cancel()
 		}
 		v, err = read(q)
+		// Many checks say no where they could not read. So a refusal that this
+		// play has not kept yet counts only from a database that answers.
+		if kept.err == nil && p.Reach != nil && err != nil && !store.IsTemporary(err) {
+			if p.Reach(q) != nil {
+				err = sql.ErrConnDone
+			} else {
+				v, err = read(q)
+			}
+		}
+		if err != nil && q.Err() != nil {
+			err = q.Err()
+		}
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -93,7 +108,7 @@ func Ask[T any](ctx context.Context, question any, read func(context.Context) (T
 		return v, ctx.Err()
 	}
 	if store.IsTemporary(err) {
-		if kept, ok := p.old.values[question].(answer[T]); ok && p.usable() {
+		if ok && p.usable() {
 			p.borrowed = true
 			return kept.value, kept.err
 		}

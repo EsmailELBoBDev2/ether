@@ -556,6 +556,20 @@ func (s *lazyStreams) OpenFileMetadata(ctx context.Context, credential string, r
 	return playback.WebDAVFileMetadata(active.playID)
 }
 
+// linkQuestion is what a link asks about its film or channel, under its play.
+type linkQuestion struct{}
+
+// refuseLink answers a request that may not go on. An app takes 404 for the end of
+// what it plays, so a question the database left open is 503 and is asked again.
+func refuseLink(w http.ResponseWriter, r *http.Request, err error) {
+	if !policyUnanswered(err) {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Retry-After", "2")
+	http.Error(w, "playback unavailable", http.StatusServiceUnavailable)
+}
+
 func (s *lazyStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	mediasafety.SetHeaders(w)
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
@@ -630,8 +644,14 @@ func (s *lazyStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		binding = hash + "/" + base64.RawURLEncoding.EncodeToString([]byte(channel))
 	}
 	over := err == nil && s.linkOver(expires)
-	if err != nil || over && !s.mayOutliveLink(binding) || s.grants.ValidateGrantReference(ctx, string(s.protocol), reference, viewerID) != nil {
-		http.NotFound(w, r)
+	if err == nil && over && !s.mayOutliveLink(binding) {
+		err = core.ErrUnauthorized
+	}
+	if err == nil {
+		err = s.grants.ValidateGrantReference(ctx, string(s.protocol), reference, viewerID)
+	}
+	if err != nil {
+		refuseLink(w, r, err)
 		return
 	}
 	if tokenPeer != "" {
@@ -643,7 +663,7 @@ func (s *lazyStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	viewer, err := s.broker.deps.ActiveViewer(ctx, viewerID)
 	if err != nil || viewer == nil {
-		http.NotFound(w, r)
+		refuseLink(w, r, err)
 		return
 	}
 	var stored struct {
@@ -696,52 +716,71 @@ func (s *lazyStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	fresh, err := confirm(ctx, viewer, req.Caps)
 	if err != nil || (req.Item == 0) == (req.Channel == "") {
 		reportFailure(err, nil)
-		http.NotFound(w, r)
+		refuseLink(w, r, err)
 		return
 	}
 	viewer = fresh
 	req.Viewer = viewer
 	if req.Channel != "" {
-		if !strings.HasPrefix(tail, "live/") || s.broker.deps.Live == nil || !mediacheck.Silent(ctx) && s.broker.deps.Live.Allowed(core.WithLiveApp(ctx, string(s.protocol)), viewer, req.Channel) != nil {
+		if !strings.HasPrefix(tail, "live/") || s.broker.deps.Live == nil {
 			http.NotFound(w, r)
 			return
+		}
+		if !mediacheck.Silent(ctx) {
+			if err := mediacheck.Check(ctx, linkQuestion{}, func(ctx context.Context) error {
+				return s.broker.deps.Live.Allowed(core.WithLiveApp(ctx, string(s.protocol)), viewer, req.Channel)
+			}); err != nil {
+				refuseLink(w, r, err)
+				return
+			}
 		}
 	} else if stored.HLS == nil && tail != "file" || stored.HLS != nil && !strings.HasPrefix(tail, "hls/") || s.broker.deps.MediaLookup == nil {
 		http.NotFound(w, r)
 		return
 	} else if !mediacheck.Silent(ctx) {
 		// Running pieces pass the same item check before delivery.
-		lookup, starts := s.broker.deps.MediaLookup, true
 		s.broker.mu.Lock()
 		existingID := s.broker.lazySessions[binding].id
 		s.broker.mu.Unlock()
 		access := frontend.SessionAccess{Viewer: viewer, Device: req.Device, Protocol: s.protocol}
-		if existingID != "" && s.broker.deps.CurrentMediaLookup != nil {
-			if _, _, err := s.broker.access(ctx, access, existingID); err == nil {
-				lookup, starts = s.broker.deps.CurrentMediaLookup, false
+		var title *core.Title
+		err := mediacheck.Check(ctx, linkQuestion{}, func(ctx context.Context) error {
+			lookup, starts := s.broker.deps.MediaLookup, true
+			if existingID != "" && s.broker.deps.CurrentMediaLookup != nil {
+				if _, _, err := s.broker.access(ctx, access, existingID); err == nil {
+					lookup, starts = s.broker.deps.CurrentMediaLookup, false
+				} else if policyUnanswered(err) {
+					return sql.ErrConnDone
+				}
 			}
-		}
-		liveCtx := core.WithLiveApp(ctx, string(req.Protocol))
-		title, err := lookup(liveCtx, viewer, req.Device, req.Item)
-		if err == nil && (title == nil || title.Key != req.Item) {
-			err = core.ErrNotFound
-		}
-		if err == nil && starts {
-			err = s.broker.startAllowed(liveCtx, viewer, title)
-		}
-		if err == nil && s.broker.titleUnreleased(ctx, title) {
-			err = &core.UnreleasedError{Title: title.Title, Date: title.Released}
-		}
+			ctx = core.WithLiveApp(ctx, string(req.Protocol))
+			var err error
+			title, err = lookup(ctx, viewer, req.Device, req.Item)
+			if err == nil && (title == nil || title.Key != req.Item) {
+				err = core.ErrNotFound
+			}
+			if err == nil && starts {
+				err = s.broker.startAllowed(ctx, viewer, title)
+			}
+			if err == nil && s.broker.titleUnreleased(ctx, title) {
+				err = &core.UnreleasedError{Title: title.Title, Date: title.Released}
+			}
+			return err
+		})
 		if err != nil {
 			reportFailure(err, title)
-			http.NotFound(w, r)
+			refuseLink(w, r, err)
 			return
 		}
 	}
 	fileHead := r.Method == http.MethodHead && req.Item != 0 && stored.HLS == nil
 	if r.Method == http.MethodHead {
-		if s.linkOver(expires) && !s.mayOutliveLink(binding) || s.grants.ValidateGrantReference(ctx, string(s.protocol), reference, viewerID) != nil {
+		if s.linkOver(expires) && !s.mayOutliveLink(binding) {
 			http.NotFound(w, r)
+			return
+		}
+		if err := s.grants.ValidateGrantReference(ctx, string(s.protocol), reference, viewerID); err != nil {
+			refuseLink(w, r, err)
 			return
 		}
 		if fileHead {
@@ -830,6 +869,10 @@ func (s *lazyStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		streamCtx, release, err := s.acquireXtreamConnection(r, reference, viewerID, target)
+		if policyUnanswered(err) {
+			refuseLink(w, r, err)
+			return
+		}
 		if err != nil {
 			http.Error(w, "Connection limit reached", http.StatusTooManyRequests)
 			return
@@ -848,8 +891,8 @@ func (s *lazyStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if s.grants.ValidateGrantReference(ctx, string(s.protocol), reference, viewerID) != nil {
-		http.NotFound(w, r)
+	if err := s.grants.ValidateGrantReference(ctx, string(s.protocol), reference, viewerID); err != nil {
+		refuseLink(w, r, err)
 		return
 	}
 	s.broker.mu.Lock()
@@ -865,7 +908,10 @@ func (s *lazyStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	progressive := (s.protocol == "stremio" || s.protocol == "xtream") && req.Intent.Options.Protocol == core.ProtocolHTTP
 	var decision core.DecisionKind
 	if id != "" {
-		if existing, _, err := s.broker.access(ctx, access, id); err != nil {
+		if existing, _, err := s.broker.access(ctx, access, id); policyUnanswered(err) || err != nil && mediacheck.Silent(ctx) {
+			refuseLink(w, r, sql.ErrConnDone)
+			return
+		} else if err != nil {
 			id = ""
 		} else if req.Caps.Remote != existing.caps.Remote {
 			if err := s.broker.Stop(ctx, access, id); err != nil {
@@ -904,7 +950,12 @@ func (s *lazyStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if (over || mediacheck.Silent(ctx)) && id == "" {
+	if id == "" && mediacheck.Silent(ctx) {
+		// Only a database can say whether something new may start.
+		refuseLink(w, r, sql.ErrConnDone)
+		return
+	}
+	if id == "" && over {
 		// Only a playback that already ran may go on under this link.
 		http.NotFound(w, r)
 		return

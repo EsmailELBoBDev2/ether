@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -36,9 +37,10 @@ type hardwareState struct {
 	// unsettled marks a result that is good for work now but is detected again
 	// at the next start: no graphics card found, the configured one missing, or
 	// a test that ended without an answer.
-	unsettled    bool
-	alternatives []*hardwareState
-	original     *hardwareState // shared by copies retaining this device snapshot
+	unsettled      bool
+	encoderAnswers map[string]string // non-nil while an encoder or OpenCL check is open
+	alternatives   []*hardwareState
+	original       *hardwareState // shared by copies retaining this device snapshot
 }
 
 var emptyHardwareState = &hardwareState{
@@ -332,6 +334,9 @@ func (m *Manager) runHWDetect(w *hwDetectWorker) {
 	// Nothing waits for a detection that can no longer run.
 	defer m.markHardwareReady()
 	var quietTick <-chan time.Time
+	var retryAt time.Time
+	var retryKey string
+	var retries int
 	if m.opts.hardwareCachePath != "" {
 		ticker := time.NewTicker(time.Second)
 		defer ticker.Stop()
@@ -344,7 +349,8 @@ func (m *Manager) runHWDetect(w *hwDetectWorker) {
 			return
 		case <-quietTick:
 			if !m.detecting.Load() {
-				if w.confirmQuiet && m.hardwareChecksIdle() {
+				if (w.confirmQuiet || !retryAt.IsZero() && !time.Now().Before(retryAt)) && m.hardwareChecksIdle() {
+					retryAt = time.Time{}
 					w.confirmQuiet = false
 					m.mu.Lock()
 					if m.scheduleHWDetectLocked(false) {
@@ -387,7 +393,7 @@ func (m *Manager) runHWDetect(w *hwDetectWorker) {
 
 		prev := m.currentHardware()
 		unconfirmed := prev.pending || prev.unsettled || prev.hw.Name == AccelNone && m.graphicsEnabled(cfg)
-		if unconfirmed && epoch != w.quietEpoch {
+		if unconfirmed && epoch != w.quietEpoch && prev.encoderAnswers == nil {
 			// A film never starts this minute over, and neither does the
 			// second run after the graphics changed.
 			switch epoch {
@@ -472,6 +478,11 @@ func (m *Manager) runHWDetect(w *hwDetectWorker) {
 			m.mu.Lock()
 			defer m.mu.Unlock()
 			return !m.closed && epoch == w.epoch
+		}
+		if !forceDecode && keys.full != "" && keys.full == retryKey && prev.encoderAnswers != nil && epoch == w.quietEpoch {
+			ctx = context.WithValue(ctx, encoderAnswersKey{}, prev.encoderAnswers)
+		} else {
+			retries = 0
 		}
 		next, err := m.detectHardwareWhenIdle(ctx, cfg, prev, forceDecode, isCurrent)
 		if left, limited := quietOverdue(ctx); limited && left <= 0 && (next == nil || next.unsettled) {
@@ -563,6 +574,12 @@ func (m *Manager) runHWDetect(w *hwDetectWorker) {
 			continue
 		}
 
+		retryAt = time.Time{}
+		retryKey = keys.full
+		if retryKey != "" && next.encoderAnswers != nil && retries < 3 {
+			retryAt = time.Now().Add(time.Second << retries)
+			retries++
+		}
 		if previews := m.seekPreviews.Load(); previews != nil && next.ffmpeg != "" {
 			previews.SetFFmpeg(next.ffmpeg)
 		}
@@ -783,6 +800,8 @@ func losesEncoders(now *hardwareState, next []*hardwareState) bool {
 
 var errGraphicsBusy = errors.New("transcode: viewers kept the graphics card busy")
 
+type encoderAnswersKey struct{}
+
 func (m *Manager) detectHardware(ctx context.Context, cfg config.Transcode, prev *hardwareState, initial, forceDecode bool) (*hardwareState, error) {
 	// The first detection of a deferred manager: nothing probed to carry
 	// over, and a failure keeps the executables it found.
@@ -846,6 +865,14 @@ func (m *Manager) detectHardware(ctx context.Context, cfg config.Transcode, prev
 		renderDevices: m.opts.renderDevices,
 		vendor:        m.opts.gpuVendor,
 	}
+	if graphics && m.opts.hardwareCachePath != "" {
+		previous, _ := ctx.Value(encoderAnswersKey{}).(map[string]string)
+		if prev == nil || prev.ffmpeg != ffmpeg || prev.version != version {
+			previous = nil
+		}
+		detector.checks = &encoderChecks{answers: map[string]string{}}
+		maps.Copy(detector.checks.answers, previous)
+	}
 	if !graphics {
 		feat = feat.withoutHardwareFilters()
 	} else if feat.hwaccels["opencl"] && feat.hasFilter("tonemap_opencl") {
@@ -908,6 +935,8 @@ func (m *Manager) detectHardware(ctx context.Context, cfg config.Transcode, prev
 		inventory = []core.HWAccel{hw}
 	}
 	doviTool, _ := f.find("dovi_tool", "", filepath.Dir(ffmpeg))
+	checks := detector.checks
+	detector.checks = nil // never memoize later format checks
 	var states []*hardwareState
 	for _, device := range inventory {
 		var previous *hardwareState
@@ -953,7 +982,10 @@ func (m *Manager) detectHardware(ctx context.Context, cfg config.Transcode, prev
 	found := func(name string) bool {
 		return slices.ContainsFunc(states, func(device *hardwareState) bool { return device.hw.Name == name })
 	}
-	st.unsettled = cutShort.Load() || feat.probeDetail != "" || videoEncoderUnavailable ||
+	if checks != nil && checks.open {
+		st.encoderAnswers = checks.answers
+	}
+	st.unsettled = st.encoderAnswers != nil || cutShort.Load() || feat.probeDetail != "" || videoEncoderUnavailable ||
 		graphics && (found(AccelNone) || st.configuredEncoderFamily != "" && !found(st.configuredEncoderFamily))
 	m.log.Info("transcoder ready", "ffmpeg", ffmpeg, "ffprobe", ffprobe, "version", version,
 		"hwaccel", hw.Name, "encoders", hw.Encoders, "devices", len(states), "tempDir", m.tempDir)

@@ -59,6 +59,8 @@ func (m *Manager) HardwareRetestEpoch() uint64 {
 }
 
 type hardwareCacheResult struct {
+	CheckedRefusals           bool // older results also treated temporary refusals as final
+	OpenChecks                bool // resume incomplete encoder detection only when idle
 	Compatibility             string
 	FFmpeg, FFprobe, DoviTool string
 	Version, Family, Reason   string
@@ -199,7 +201,12 @@ func (m *Manager) restoreHardware(path *hardwareState, cfg config.Transcode, f f
 	st := states[0]
 	st.reason, st.configuredEncoderFamily = record.Reason, record.Family
 	st.videoEncoderUnavailable = record.Unavailable && !cfg.VideoEncodeBlocked()
-	st.alternatives, st.unsettled = states[1:], record.Unsettled
+	st.alternatives, st.unsettled = states[1:], record.Unsettled || !record.CheckedRefusals && graphics
+	if graphics && (record.OpenChecks || !record.CheckedRefusals) {
+		// Never reuse probe answers across process starts.
+		st.encoderAnswers = map[string]string{}
+		st.unsettled = true
+	}
 	return st, hardwareInputKeys{full: key, compatible: record.Compatibility}
 }
 
@@ -207,12 +214,15 @@ func (m *Manager) writeHardwareCache(st *hardwareState, keys hardwareInputKeys) 
 	if m.opts.hardwareCachePath == "" || keys.full == "" || st == nil || st.pending || st.detectErr != "" {
 		return false
 	}
-	record := hardwareCacheResult{FFmpeg: st.ffmpeg, FFprobe: st.ffprobe, DoviTool: st.doviTool, Version: st.version,
+	record := hardwareCacheResult{CheckedRefusals: true, OpenChecks: st.encoderAnswers != nil, FFmpeg: st.ffmpeg, FFprobe: st.ffprobe, DoviTool: st.doviTool, Version: st.version,
 		Reason: st.reason, Family: st.configuredEncoderFamily, Unavailable: st.videoEncoderUnavailable, Unsettled: st.unsettled, Compatibility: keys.compatible}
 	for _, device := range st.devices() {
 		hw := device.hw
 		entry := cachedHardwareDevice{Hardware: hw, VAAPIDeinterlace: hw.VAAPIDeinterlace, VAAPIMain10Scale: hw.VAAPIMain10Scale,
 			Features: saveHardwareFeatures(device.feat)}
+		if record.OpenChecks && entry.Features.OpenCL != nil && !*entry.Features.OpenCL {
+			entry.Features.OpenCL = nil
+		}
 		if c, ok := device.feat.decode.(*decodeProbeCache); ok {
 			entry.DecodeBuild, entry.DecodeIdentity, entry.Decode = c.snapshotForHardwareCache()
 		}

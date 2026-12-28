@@ -3268,12 +3268,10 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 			return nil, clientRejected, titleRej, err
 		}
 		ct.CustomFormats = sc.matches
-		// Imported packs use -10000 (TRaSH) or -999999 (Dictionarry)
-		// for forbidden formats. They remain hard vetoes even if another
-		// matching format would offset the penalty.
+		// A format veto stands even if another match offsets the penalty.
 		blocked := false
 		for _, match := range sc.matches {
-			if core.CountsTowardMinimum(match.ID) && match.Score <= -10000 {
+			if core.FormatBlocksRelease(match.ID, match.Score) {
 				ct.Rejected, ct.Reason = true, "blocked custom format: "+match.Name
 				blocked = true
 				break

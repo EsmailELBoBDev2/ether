@@ -15,7 +15,9 @@ import (
 	"github.com/braedonsaunders/ether/internal/transcode"
 )
 
-var hlsURI = regexp.MustCompile(`URI="([^"]+)"`)
+// FFmpeg also accepts unquoted attributes despite the HLS requirement to quote URIs.
+var hlsURI = regexp.MustCompile(`URI[ \t]*=[ \t]*(?:"([^"]*)"|([^, \t\r\n"]+))`)
+var hlsURIOrQuoted = regexp.MustCompile(hlsURI.String() + `|"[^"]*"`)
 
 // rewriteHLS resolves every URI against the final response URL after redirects,
 // including encryption keys, initialization maps and rendition playlists. Tags
@@ -63,9 +65,20 @@ func rewriteHLS(body []byte, base *url.URL, rewrite func(string) string) ([]byte
 			continue
 		}
 		var rewriteErr error
-		lines[i] = hlsURI.ReplaceAllStringFunc(line, func(m string) string {
+		lines[i] = hlsURIOrQuoted.ReplaceAllStringFunc(line, func(m string) string {
+			if m[0] == '"' {
+				return m
+			}
 			parts := hlsURI.FindStringSubmatch(m)
-			u, err := resolve(parts[1])
+			raw := parts[1]
+			if raw == "" {
+				raw = parts[2]
+			}
+			if raw == "" {
+				rewriteErr = fmt.Errorf("empty HLS URI")
+				return m
+			}
+			u, err := resolve(raw)
 			if err != nil {
 				rewriteErr = err
 				return m
@@ -82,33 +95,27 @@ func rewriteHLS(body []byte, base *url.URL, rewrite func(string) string) ([]byte
 func (s *Service) upstreamWithHeaders(ctx context.Context, raw string, r *http.Request, headers http.Header, source string, policy streamURLPolicy, public ...http.Header) (*http.Response, error) {
 	originURL, err := url.Parse(source)
 	if err != nil {
-		return nil, err
+		return nil, policy.requestError(err)
 	}
 	origin := relayOrigin(originURL)
 	client := *s.o.HTTPClient
 	scopeInputRedirects(&client, origin, headers, defaultUserAgent(), public...)
-	s.applyStreamURLPolicy(&client, policy)
+	forward := relayRequestHeaders(r, "Range", "If-Range", "If-None-Match", "If-Modified-Since")
+	s.applyStreamURLPolicy(&client, policy, forward)
+	var media http.Header
+	if len(public) > 0 {
+		media = public[0]
+	}
 	var last error
 	for attempt := 0; attempt < 3; attempt++ {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
 		if err != nil {
-			return nil, err
+			return nil, policy.requestError(err)
 		}
-		if relayOrigin(req.URL) == origin {
-			req.Header = headers.Clone()
-		}
-		if req.Header == nil {
-			req.Header = make(http.Header)
-		}
-		if len(public) > 0 {
-			applyMediaHeaders(req, public[0])
-		}
-		for _, name := range []string{"Range", "If-Range", "If-None-Match", "If-Modified-Since"} {
-			if v := r.Header.Get(name); v != "" {
-				req.Header.Set(name, v)
-			}
-		}
+		policy.requestHeaders(req, origin, headers, media)
+		applyMediaHeaders(req, forward)
 		res, err := client.Do(req)
+		err = policy.requestError(err)
 		if err == nil && res.StatusCode < 500 && res.StatusCode != 429 {
 			return res, nil
 		}

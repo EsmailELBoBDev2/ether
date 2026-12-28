@@ -315,7 +315,7 @@ func (s *Service) grantInputForContext(ctx context.Context, ss *session, src Str
 	if err != nil {
 		return err
 	}
-	if _, _, err := policy.authorizeURL(ctx, u); err != nil {
+	if err := policy.bindStart(ctx, src.URL); err != nil {
 		return err
 	}
 	var b [32]byte
@@ -1586,7 +1586,8 @@ func (s *Service) relayFetchAs(ctx context.Context, cancel context.CancelFunc, g
 		})
 		if !errors.Is(err, errCopyObjectTooLarge) {
 			if err == nil && g.policy.pluginID != "" {
-				if err = g.policy.checkRaw(ctx, res.Request.URL.String()); err != nil {
+				req := res.Request
+				if _, _, _, err = g.policy.authorizeURL(ctx, req.URL, req.Response != nil); err != nil {
 					res.Body.Close()
 					return nil, err
 				}
@@ -1636,11 +1637,8 @@ func (s *Service) fetchRelayUpstream(ctx context.Context, cancel context.CancelF
 			return nil
 		}
 	}
-	u, err := url.Parse(raw)
-	if err != nil {
-		return nil, errRelayUnsupported
-	}
-	s.applyStreamURLPolicy(&client, g.policy)
+	forward := relayRequestHeaders(in, "Range", "If-Range")
+	s.applyStreamURLPolicy(&client, g.policy, forward)
 	var account string
 	var limit int
 	if !segment && !g.finite {
@@ -1680,18 +1678,11 @@ func (s *Service) fetchRelayUpstream(ctx context.Context, cancel context.CancelF
 		if err != nil {
 			return nil, errRelayUnsupported
 		}
-		if relayOrigin(u) == origin {
-			req.Header = headers.Clone()
-		}
-		applyMediaHeaders(req, mediaHeaders)
+		g.policy.requestHeaders(req, origin, headers, mediaHeaders)
 		if req.Header.Get("User-Agent") == "" && ua != "" {
 			req.Header.Set("User-Agent", ua)
 		}
-		for _, name := range []string{"Range", "If-Range"} {
-			if v := in.Header.Get(name); v != "" {
-				req.Header.Set(name, v)
-			}
-		}
+		applyMediaHeaders(req, forward)
 		door, opening := &s.inputRelay.door, ""
 		if !segment && g.opens(raw) {
 			opening = g.openingKey(raw)
@@ -1710,6 +1701,7 @@ func (s *Service) fetchRelayUpstream(ctx context.Context, cancel context.CancelF
 		var timedOut atomic.Bool
 		t := time.AfterFunc(budget(), func() { timedOut.Store(true); cancel() })
 		res, err := client.Do(req)
+		err = g.policy.requestError(err)
 		if err == nil && g.refreshable && streamAccessExpired(res.StatusCode) {
 			g.streamDenied.Store(true)
 		}

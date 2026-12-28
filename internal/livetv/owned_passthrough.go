@@ -433,7 +433,7 @@ func (p *passthroughProducer) openAttempt(ctx context.Context, src StreamSource,
 	if err != nil {
 		return err
 	}
-	if err := policy.checkRaw(ctx, raw); err != nil {
+	if err := policy.bindStart(ctx, raw); err != nil {
 		return err
 	}
 	o := &providerOrigin{policy: policy, s: p.s, mediaURL: raw, source: raw, headers: headers, public: redirectMediaHeaders(src.Headers), name: "provider:" + src.ID}
@@ -486,7 +486,7 @@ func (p *passthroughProducer) openAttempt(ctx context.Context, src StreamSource,
 		}
 		o.mediaURL = v.uri
 		p.log.Info("owned passthrough variant selected", "bandwidth", v.bandwidth, "height", v.height, "codecs", v.codecs, "variants", len(m.variants))
-	} else if base != nil {
+	} else if base != nil && policy.pluginID == "" {
 		o.mediaURL = base.String()
 	}
 	seed, seedBase := body, base

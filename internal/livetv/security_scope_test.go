@@ -4,13 +4,19 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/egress"
 	"github.com/braedonsaunders/ether/internal/safefetch"
 )
 
@@ -128,17 +134,20 @@ func TestPluginPlaybackChecksRedirectsAndResources(t *testing.T) {
 	t.Cleanup(origin.Close)
 	const pluginID = "example.channels"
 	s := testService(t, Options{HTTPClient: origin.Client()})
-	s.SetPluginStreamURLAuthorizer(func(ctx context.Context, id string, u *url.URL, _ func() bool) (context.Context, bool, error) {
+	s.SetPluginStreamURLAuthorizer(func(ctx context.Context, id string, u *url.URL, _ *url.URL, _ func(string) bool) (context.Context, bool, bool, error) {
 		if id != pluginID || "http://"+u.Host != origin.URL {
-			return ctx, false, errStreamDestination
+			return ctx, false, false, errStreamDestination
 		}
-		return safefetch.WithTrustedHosts(ctx, []string{u.Host}), true, nil
+		return safefetch.WithTrustedHosts(ctx, []string{u.Host}), true, false, nil
 	})
 	const sourceID = "channels"
 	_, err := s.o.DB.ExecContext(t.Context(), `INSERT INTO livetv_sources(id,data) VALUES(?,?)`, sourceID,
 		`{"id":"channels","kind":"plugin:example.channels/channels"}`)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if _, err := s.streamPolicy(t.Context(), Channel{SourceID: sourceID}, StreamSource{URL: "plugin://other.channels/open"}); !errors.Is(err, errStreamDestination) {
+		t.Fatalf("a stream opener borrowed another plugin's source: %v", err)
 	}
 	// A merged backup retains the identity of the source it came from.
 	policy, err := s.streamPolicy(t.Context(), Channel{}, StreamSource{AuthSourceID: sourceID, URL: origin.URL})
@@ -173,5 +182,244 @@ func TestPluginPlaybackChecksRedirectsAndResources(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestPluginStreamRedirectScope(t *testing.T) {
+	s := testService(t, Options{})
+	ctx := t.Context()
+	const sourceID = "panel"
+	const origin = "https://panel.example"
+	const start = origin + "/root?token=private-start"
+	const edge = "https://edge.example"
+	headers := http.Header{"Authorization": {"Bearer secret"}, "Cookie": {"secret=1"}, "X-Provider-Secret": {"secret"}, "Referer": {origin + "/private-referrer"}, "User-Agent": {"Player/12"}}
+	in := httptest.NewRequest(http.MethodGet, "/", nil)
+	in.Header.Set("Range", "bytes=0-99")
+	s.SetPluginStreamURLAuthorizer(func(ctx context.Context, _ string, u, root *url.URL, allowCDN func(string) bool) (context.Context, bool, bool, error) {
+		approved := allowCDN != nil && allowCDN(u.Hostname())
+		if approved || u.Hostname() == "panel.example" || root != nil && allowCDN(root.Hostname()) {
+			return ctx, true, approved, nil
+		}
+		return ctx, false, false, errStreamDestination
+	})
+	_, err := s.o.DB.ExecContext(ctx, "INSERT INTO livetv_sources(id,data) VALUES(?,?)", sourceID,
+		`{"id":"panel","kind":"plugin:example.channels/channels","playbackCdnDomains":["panel.example"]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := StreamSource{AuthSourceID: sourceID, URL: start}
+	if _, _, err := s.resolveStreamSource(ctx, Channel{}, &input); err != nil {
+		t.Fatal(err)
+	}
+	policy := *input.resolvedPolicy
+	var seen []string
+	s.pluginStreamClient = &http.Client{Transport: lifecycleTransport(func(req *http.Request) (*http.Response, error) {
+		seen = append(seen, req.URL.Path)
+		for _, name := range []string{"Authorization", "Cookie", "X-Provider-Secret"} {
+			if (req.Header.Get(name) != "") != (req.URL.Path == "/root" || req.URL.Path == "/same") {
+				t.Errorf("%s: unexpected %s", req.URL.Path, name)
+			}
+		}
+		wantReferer := ""
+		if req.URL.Path == "/root" || req.URL.Path == "/same" {
+			wantReferer = origin + "/private-referrer"
+		}
+		if req.Header.Get("Referer") != wantReferer {
+			t.Errorf("%s: referrer did not stay scoped", req.URL.Path)
+		}
+		if req.URL.User != nil || req.Header.Get("User-Agent") != "Player/12" || req.Header.Get("Range") != "bytes=0-99" {
+			t.Errorf("%s: URL userinfo, user agent or range was mishandled", req.URL.Path)
+		}
+		location := map[string]string{
+			"/root": "/same", "/same": "https://user:private-password@edge.example/edge?token=private-edge",
+			"/edge": origin + "/return",
+		}[req.URL.Path]
+		res := &http.Response{Request: req, Header: make(http.Header), Body: http.NoBody, StatusCode: http.StatusNoContent}
+		if location != "" {
+			res.Header.Set("Location", location)
+			res.StatusCode = http.StatusFound
+		}
+		return res, nil
+	})}
+	run := func(fetch func() (*http.Response, error)) {
+		t.Helper()
+		seen = nil
+		res, err := fetch()
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if got := strings.Join(seen, ","); got != "/root,/same,/edge,/return" {
+			t.Fatalf("wrong provider requests: %s", got)
+		}
+	}
+	run(func() (*http.Response, error) {
+		return s.upstreamWithHeaders(ctx, start, in, headers, start, policy)
+	})
+	run(func() (*http.Response, error) {
+		child, cancel := context.WithCancel(ctx)
+		defer cancel()
+		g := &inputGrant{policy: policy, origin: relayOrigin(policy.start), headers: headers}
+		return s.relayFetchAs(child, cancel, g, start, in, true)
+	})
+	seen = nil
+	if _, err := s.upstreamWithHeaders(ctx, edge+"/edge", in, headers, start, policy); !errors.Is(err, errStreamDestination) || len(seen) != 0 {
+		t.Fatalf("direct resource used redirect scope: %v (%d provider requests)", err, len(seen))
+	}
+}
+
+func TestPluginStreamRedirectStopsAndHidesURLs(t *testing.T) {
+	const start = "https://panel.example/0?token=private-start"
+	for _, mode := range []string{"loop", "limit", "malformed", "disabled"} {
+		t.Run(mode, func(t *testing.T) {
+			s := testService(t, Options{})
+			ctx := t.Context()
+			disabled := false
+			policy := streamURLPolicy{
+				pluginID: "example.channels",
+				source: func(context.Context) (Source, error) {
+					return Source{Disabled: disabled}, nil
+				},
+				authorize: func(ctx context.Context, _ string, u, start *url.URL, _ func(string) bool) (context.Context, bool, bool, error) {
+					return ctx, true, true, nil
+				},
+			}
+			if err := policy.bindStart(ctx, start); err != nil {
+				t.Fatal(err)
+			}
+			requests := 0
+			s.pluginStreamClient = &http.Client{Transport: lifecycleTransport(func(req *http.Request) (*http.Response, error) {
+				requests++
+				location := fmt.Sprintf("https://edge.example/%d?token=private-edge", requests)
+				switch mode {
+				case "loop":
+					location = start
+				case "malformed":
+					location = "http://%zz/private-edge"
+				case "disabled":
+					disabled = true
+				}
+				return &http.Response{Request: req, Header: http.Header{"Location": {location}}, Body: http.NoBody, StatusCode: http.StatusFound}, nil
+			})}
+			res, err := s.upstreamWithHeaders(ctx, start, httptest.NewRequest(http.MethodGet, "/", nil), nil, start, policy)
+			if res != nil {
+				res.Body.Close()
+			}
+			if err == nil || strings.Contains(err.Error(), "private-") || strings.Contains(fmt.Sprintf("%+v", errors.Unwrap(err)), "private-") {
+				t.Fatalf("expected a sanitized error: %v", err)
+			}
+			want := map[string]int{"loop": 1, "limit": 10, "malformed": 3, "disabled": 1}[mode]
+			if requests != want {
+				t.Fatalf("%d requests, expected %d", requests, want)
+			}
+		})
+	}
+}
+
+func TestPluginStreamRedirectProxyDNS(t *testing.T) {
+	t.Setenv("NO_PROXY", "bypass.edge.example")
+	t.Setenv("no_proxy", "")
+	previous := egress.Current()
+	t.Cleanup(func() { egress.Set(previous) })
+	var proxyRequests, startLookups, privateLookups, bypassLookups atomic.Int64
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		proxyRequests.Add(1)
+		switch req.URL.Hostname() + req.URL.Path {
+		case "panel.example/live":
+			http.Redirect(w, req, "http://first.edge.example/stream", http.StatusFound)
+		case "first.edge.example/stream":
+			http.Redirect(w, req, "http://second.edge.example/stream", http.StatusFound)
+		case "second.edge.example/stream":
+			_, _ = io.WriteString(w, "media from proxy-only names")
+		case "panel.example/private":
+			http.Redirect(w, req, "http://first.edge.example/private", http.StatusFound)
+		case "first.edge.example/private":
+			http.Redirect(w, req, "http://private.edge.example/stream", http.StatusFound)
+		case "panel.example/bypass":
+			http.Redirect(w, req, "http://bypass.edge.example/stream", http.StatusFound)
+		case "panel.example/pinned":
+			http.Redirect(w, req, "http://known.edge.example/stream", http.StatusFound)
+		case "192.0.2.7/stream":
+			_, _ = io.WriteString(w, "media from the pinned address")
+		default:
+			t.Errorf("proxy received an unexpected destination: %s", req.URL.Hostname())
+			w.WriteHeader(http.StatusBadGateway)
+		}
+	}))
+	t.Cleanup(proxy.Close)
+	proxyURL, err := url.Parse(proxy.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	egress.Set(egress.Policy{Enabled: true, LiveTV: true, Proxy: proxyURL})
+	lookupFailure := &net.DNSError{Err: "no local answer", IsNotFound: true}
+	guard := &safefetch.Guard{LookupIP: func(_ context.Context, host string) ([]netip.Addr, error) {
+		switch host {
+		case "panel.example":
+			startLookups.Add(1)
+		case "private.edge.example":
+			privateLookups.Add(1)
+			return []netip.Addr{netip.MustParseAddr("192.0.2.7"), netip.MustParseAddr("10.1.2.3")}, lookupFailure
+		case "known.edge.example":
+			return []netip.Addr{netip.MustParseAddr("192.0.2.7")}, nil
+		case "bypass.edge.example":
+			bypassLookups.Add(1)
+		}
+		return nil, lookupFailure
+	}}
+	s := testService(t, Options{})
+	s.pluginStreamClient = guard.Client(egress.Client(egress.CapLiveTV, 0))
+	t.Cleanup(s.pluginStreamClient.CloseIdleConnections)
+	in := httptest.NewRequest(http.MethodGet, "/", nil)
+	fetch := func(path string) (string, error) {
+		t.Helper()
+		ctx := t.Context()
+		raw := "http://panel.example" + path
+		policy := streamURLPolicy{
+			pluginID: "example.channels",
+			authorize: func(ctx context.Context, _ string, u, start *url.URL, _ func(string) bool) (context.Context, bool, bool, error) {
+				approved := u.Hostname() == "panel.example"
+				if !approved && start == nil {
+					return ctx, false, false, errStreamDestination
+				}
+				return safefetch.WithLinkLocalBlocked(ctx), true, approved, nil
+			},
+		}
+		if err := policy.bindStart(ctx, raw); err != nil {
+			t.Fatal(err)
+		}
+		res, err := s.upstreamWithHeaders(ctx, raw, in, nil, raw, policy)
+		if err != nil {
+			return "", err
+		}
+		defer res.Body.Close()
+		body, err := io.ReadAll(res.Body)
+		return string(body), err
+	}
+	if body, err := fetch("/live"); err != nil || body != "media from proxy-only names" || startLookups.Load() != 0 || proxyRequests.Load() != 3 {
+		t.Fatalf("proxy-only chain: body=%q err=%v start lookups=%d proxy requests=%d", body, err, startLookups.Load(), proxyRequests.Load())
+	}
+	if _, err := fetch("/private"); !errors.Is(err, errStreamDestination) || privateLookups.Load() != 1 || proxyRequests.Load() != 5 {
+		t.Fatalf("second redirect with private DNS: err=%v lookups=%d proxy requests=%d", err, privateLookups.Load(), proxyRequests.Load())
+	}
+	if body, err := fetch("/pinned"); err != nil || body != "media from the pinned address" || proxyRequests.Load() != 7 {
+		t.Fatalf("public local DNS: body=%q err=%v proxy requests=%d", body, err, proxyRequests.Load())
+	}
+	checkBypass := func() {
+		t.Helper()
+		before, lookups := proxyRequests.Load(), bypassLookups.Load()
+		if _, err := fetch("/bypass"); err == nil || bypassLookups.Load() == lookups || proxyRequests.Load()-before != bypassLookups.Load()-lookups {
+			t.Fatalf("NO_PROXY target: err=%v lookups=%d proxy attempts=%d", err, bypassLookups.Load()-lookups, proxyRequests.Load()-before)
+		}
+	}
+	checkBypass()
+	egress.Set(egress.PolicyFrom(config.Outbound{Enabled: true, LiveTV: true, URL: proxy.URL, Rules: []config.OutboundRule{
+		{Host: "bypass.edge.example", Proxy: proxy.URL},
+	}}))
+	checkBypass()
+	egress.Set(egress.Policy{})
+	before := proxyRequests.Load()
+	if _, err := fetch("/live"); err == nil || startLookups.Load() == 0 || proxyRequests.Load() != before {
+		t.Fatalf("failed DNS without a proxy: err=%v start lookups=%d proxy requests=%d", err, startLookups.Load(), proxyRequests.Load()-before)
 	}
 }

@@ -64,11 +64,11 @@ func TestPlaybackCDNSourceGrants(t *testing.T) {
 	transport.TLSClientConfig.ServerName = "example.com"
 	tlsClient.Transport = transport
 	s.pluginStreamClient = guard.Client(&tlsClient)
-	s.SetPluginStreamURLAuthorizer(func(ctx context.Context, id string, u *url.URL, allowCDN func() bool) (context.Context, bool, error) {
-		if id == pluginID && (u.Hostname() == "origin.example.com" || allowCDN()) {
-			return ctx, true, nil
+	s.SetPluginStreamURLAuthorizer(func(ctx context.Context, id string, u *url.URL, _ *url.URL, allowCDN func(string) bool) (context.Context, bool, bool, error) {
+		if id == pluginID && (u.Hostname() == "origin.example.com" || (allowCDN != nil && allowCDN(u.Hostname()))) {
+			return ctx, true, false, nil
 		}
-		return ctx, false, errStreamDestination
+		return ctx, false, false, errStreamDestination
 	})
 	const edge = "https://edge.cdn.example.com/segment"
 	input := StreamSource{AuthSourceID: "a", URL: edge}

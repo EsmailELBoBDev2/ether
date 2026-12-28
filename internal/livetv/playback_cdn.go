@@ -46,11 +46,7 @@ func sourcePluginID(src Source) string {
 	return livePluginID(src.PlaylistURL)
 }
 
-func (s *Service) sourceAllowsPlaybackHost(ctx context.Context, sourceID, pluginID, host string) bool {
-	src, err := s.storedSourceByID(ctx, sourceID)
-	if err != nil || src.Disabled || sourcePluginID(src) != pluginID {
-		return false
-	}
+func sourceAllowsPlaybackHost(src Source, host string) bool {
 	host = strings.TrimSuffix(strings.ToLower(host), ".")
 	for _, pattern := range src.PlaybackCDNDomains {
 		if suffix, wildcard := strings.CutPrefix(pattern, "*"); wildcard {

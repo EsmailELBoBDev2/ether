@@ -492,6 +492,10 @@ type upstreamTap struct {
 
 func (g *inputGrant) rootTapKey(raw string, headers, mediaHeaders http.Header) string {
 	key := tapKey(g.source+"\x00"+g.policy.pluginID+"\x00"+raw+"\x00"+tapKey("", mediaHeaders), headers)
+	if g.policy.pluginID != "" {
+		// Two channels may name the same URL but have different playback grants.
+		key += "\x00" + g.histChannel + "\x00" + strconv.FormatBool(g.policy.ownerApproved)
+	}
 	if g.login != nil {
 		key += "\x00" + g.login.login
 	}

@@ -141,7 +141,10 @@ func TestAdapterTicketSeekAfterTTL(t *testing.T) {
 	viewer := &core.Viewer{ID: 1}
 	in := core.KindInput{Title: &core.Title{Key: core.PluginKey(1), Type: core.TypeMovie, Title: "Ticket video"}}
 	opens := 0
-	in.OpenCandidate = func(context.Context, []string) (core.MediaSource, core.Release, error) {
+	in.OpenCandidate = func(ctx context.Context, _ []string) (core.MediaSource, core.Release, error) {
+		if !core.ViewerWaitingForAdapterMedia(ctx) || core.ExplicitPlay(ctx) {
+			t.Errorf("detached candidate open: viewer waiting = %v, explicit Play = %v", core.ViewerWaitingForAdapterMedia(ctx), core.ExplicitPlay(ctx))
+		}
 		opens++
 		source := &ticketTestSource{name: "A.mkv", fakeUsenetKindSource: fakeUsenetKindSource{
 			releaseID: "A", data: bytes.Repeat([]byte("A"), 300000),

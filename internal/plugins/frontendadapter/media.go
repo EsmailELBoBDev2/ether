@@ -139,6 +139,9 @@ func (h *MediaHandler) serveGrant(w http.ResponseWriter, r *http.Request, grant 
 		h.refuse(w, http.StatusForbidden, "viewer_invalid", "The viewer this ticket was issued to can no longer play.", err, grant.ItemID)
 		return
 	}
+	if r.Method == http.MethodGet && grant.Wait == 0 {
+		r = r.WithContext(core.WithViewerWaitingForAdapterMedia(r.Context()))
+	}
 	accept := parseAccept(r.Header.Get("Accept"))
 	// Downloads and strict source picks keep their original byte contract.
 	if token != "" && h.deps.PrepareTicket != nil && grant.Wait == 0 && (grant.Source == "" || grant.Fallback) {

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os/exec"
+	"sync"
 	"testing"
 	"time"
 
@@ -87,12 +88,14 @@ func TestATornChannelIsConvertedWhileItRuns(t *testing.T) {
 			t.Parallel()
 			up, lines := tornProvider(t, tc.codec...)
 			m := oneEncoder(t)
+			release := func() {}
 			if tc.full {
 				busy, err := m.ReserveChannelEncoder(t.Context(), transcode.ChannelWork{Codec: "h264", Height: 720, FPSNum: 25, FPSDen: 1}, "")
 				if err != nil {
 					t.Fatal(err)
 				}
-				defer busy.Release()
+				release = sync.OnceFunc(busy.Release)
+				defer release()
 			}
 			s := testService(t, Options{HTTPClient: up.Client(), Transcoder: m})
 			c, err := s.SaveChannel(t.Context(), Channel{Name: "One", Number: "1", Kind: "iptv", Enabled: true, StreamURL: up.URL + "/one.ts"})
@@ -157,7 +160,7 @@ func TestATornChannelIsConvertedWhileItRuns(t *testing.T) {
 			defer stop()
 			opened := lines.Load()
 			_, before := state()
-			until("nobody tried to convert it", p.damaged.Load)
+			until("nobody tried to convert it", func() bool { _, now := state(); return now > before })
 			listed := func() int64 { p.tl.mu.Lock(); defer p.tl.mu.Unlock(); return p.tl.window[len(p.tl.window)-1].seq }
 			last := listed()
 			until("the copy stands still", func() bool { return listed() >= last+5 })
@@ -165,6 +168,18 @@ func TestATornChannelIsConvertedWhileItRuns(t *testing.T) {
 			if !copied || after > before+1 || lines.Load() != opened || p.tl.slateRunCount() != 0 {
 				t.Fatalf("copied %t, %d producers after %d, %d lines after %d, %d reconnect screens", copied, after, before, lines.Load(), opened, p.tl.slateRunCount())
 			}
+			// An encoder is free again, and the two minutes are over.
+			release()
+			p.mu.Lock()
+			escalated := p.escalated
+			p.mu.Unlock()
+			if escalated {
+				t.Fatal("nothing else can end this copy any more")
+			}
+			p.mu.Lock()
+			p.damageRetryAt = time.Time{}
+			p.mu.Unlock()
+			until("it is not converted although an encoder is free", func() bool { copied, _ := state(); return !copied })
 		})
 	}
 }

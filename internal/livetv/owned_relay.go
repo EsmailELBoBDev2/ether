@@ -132,6 +132,9 @@ type relayProducer struct {
 	// damaged is set when copy segments failed their decode check: the
 	// source is delivering damage copy passes straight to the player.
 	damaged atomic.Bool
+	// damageRetryAt is when a copy that no encoder could take over is looked at for damage
+	// again (mu).
+	damageRetryAt time.Time
 	// badSegments counts the damaged copy segments in a row, badMedia is
 	// their length (run loop only).
 	badSegments int
@@ -829,9 +832,16 @@ func (p *relayProducer) accept(seg *ownedSegment) bool {
 			// playlist. Before the start nobody has a picture yet: there three
 			// are enough, however short, or one that leaves too little time.
 			if late || p.badSegments >= brokenAfterSegments && (!p.tl.started() || p.badMedia >= brokenAfterSegments*cut) {
-				p.damaged.Store(true)
-				if !missing {
-					return false
+				p.mu.Lock()
+				rests := time.Now().Before(p.damageRetryAt)
+				p.mu.Unlock()
+				if rests {
+					p.badSegments, p.badMedia = 0, 0
+				} else {
+					p.damaged.Store(true)
+					if !missing {
+						return false
+					}
 				}
 			}
 		}
@@ -1227,10 +1237,8 @@ func (p *relayProducer) run(ctx context.Context) {
 			// Re-encode at once (it conceals); Steady takes over when it
 			// has capacity, sharing one encode across viewers.
 			if !p.convertsInTime() {
-				p.mu.Lock()
-				p.escalated = true
-				p.mu.Unlock()
 				p.log.Info("owned relay stays a copy", "reason", "no card converts a picture this large")
+				p.staysCopied()
 				break
 			}
 			p.wantSteady(ctx, "damage")
@@ -1559,6 +1567,17 @@ func (p *relayProducer) expireOverlap() {
 	o.close()
 }
 
+// staysCopied lets a damaged copy play on with its faults, because no encoder can take
+// over. Two minutes later it may ask again. Whatever else ends a copy still does.
+func (p *relayProducer) staysCopied() {
+	p.mu.Lock()
+	p.escalated = false
+	p.damageRetryAt = time.Now().Add(steadyRetry)
+	p.mu.Unlock()
+	p.badSegments, p.badMedia = 0, 0
+	p.damaged.Store(false)
+}
+
 // convertsInTime is false for a picture above HD on a server without a card: its
 // processor would fall behind, and that is worse than some damage.
 func (p *relayProducer) convertsInTime() bool {
@@ -1858,7 +1877,8 @@ func (p *relayProducer) escalate(ctx context.Context, why string) {
 		p.encodeFrom.leave()
 		p.log.Warn("owned relay re-encode producer failed", Diagnose("relay_escalate", err).LogAttrs()...)
 		if p.damaged.Load() && p.copying() && ctx.Err() == nil {
-			return // the copy plays on, with its faults
+			p.staysCopied()
+			return
 		}
 		p.recover(ctx, "re-encode start failed")
 	}

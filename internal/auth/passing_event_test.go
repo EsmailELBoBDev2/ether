@@ -76,3 +76,27 @@ func TestPassingMaintenancePageDoesNotRevokeAllFriends(t *testing.T) {
 		}
 	}
 }
+
+func TestPassingIncompleteTokenRowDoesNotRevokeFriend(t *testing.T) {
+	s, _, _ := setup(t)
+	ctx := context.Background()
+	hc := &http.Client{Transport: passingPlexReply(func(r *http.Request) (*http.Response, error) {
+		body := "<MediaContainer/>"
+		if r.URL.Path == "/api/v2/server/access_tokens" {
+			body = `<tokens><token userID="100" token="alice-access"/><token userID="101" username="bob"/></tokens>`
+		}
+		return &http.Response{Request: r, StatusCode: 200, Header: http.Header{"Content-Type": {"application/xml"}}, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}
+	c, err := plextv.New(plextv.Options{BaseURL: "https://example.invalid", HTTPClient: hc, Identity: plextv.Identity{Product: "Plex Media Server", ClientIdentifier: "mid"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if friends, err := c.Friends(ctx, "server-token"); err == nil {
+		if err := s.SyncFriends(ctx, friends); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if s.ActivePlexUserByPlexID(101) == nil {
+		t.Fatal("incomplete row revoked an existing friend")
+	}
+}

@@ -380,7 +380,6 @@ type Broker struct {
 	lazyCleanupDone      chan struct{}
 	versionOffersShown   *lru.Cache[versionOfferScope, core.ReleaseVariant]
 	devices              map[deviceKey]frontend.SessionCapabilities
-	ownStartupFailures   map[ownStartupFailure]startupVideoFailure // guarded by mu
 	playCapsWriteMu      sync.Mutex
 	playCapsByDevice     map[deviceKey]rememberedPlayCaps
 	owners               *PlaybackOwners
@@ -1570,7 +1569,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 	admit := b.admitPlanDecision
 	if play && !selectedDisc {
 		retry := b.noteClientStartupRetry(req, ps, req.Intent.RetrySessionID)
-		admit = b.startupAdmission(ctx, retry)
+		admit = b.startupAdmission(retry)
 	}
 	decideStarted := time.Now()
 	dec, originalChoice, err := b.admitWithClientCap(ps, &req, planClientCap, admit)
@@ -2445,7 +2444,6 @@ func (b *Broker) Report(ctx context.Context, a frontend.SessionAccess, id string
 		}
 	}
 	if t.StartupStalled && s.public.Protocol == "plex" && t.State == "stopped" {
-		b.noteStartupVideoFailure(ctx, s)
 		if playback, ok := b.deps.Playback.(interface{ NoteStalledStart(string) }); ok {
 			playback.NoteStalledStart(s.playID)
 		}
@@ -2456,11 +2454,8 @@ func (b *Broker) Report(ctx context.Context, a frontend.SessionAccess, id string
 	}
 	if t.SourceError || t.DecoderError {
 		terminal := t.State == "stopped" || t.State == "ended"
-		switch {
-		case s.public.Protocol == "vela" && t.DecoderError:
-			b.notePlayerStartupVideoFailure(ctx, s, false)
-		case t.DecoderError || terminal:
-			b.noteStartupVideoFailure(ctx, s)
+		if s.public.Protocol == "vela" && t.DecoderError {
+			b.keepStartupFailure(s, b.startupVideoFailure(s, false), "player reported startup failure")
 		}
 		if t.SourceError {
 			b.notePlayerFailure(s, terminal)
@@ -2497,9 +2492,6 @@ func (b *Broker) Report(ctx context.Context, a frontend.SessionAccess, id string
 		return nil
 	}
 	if mediaBrowserStopWithoutProgress(s.public.Protocol, t) {
-		if !t.SourceError {
-			b.noteStartupVideoFailure(ctx, s)
-		}
 		return b.stopLocked(ctx, s)
 	}
 	if err := b.observeSubtitleSelection(ctx, s, t); err != nil && !errors.Is(err, core.ErrSourceChanged) {
@@ -2615,9 +2607,6 @@ func (b *Broker) Report(ctx context.Context, a frontend.SessionAccess, id string
 		reserved = false
 	}
 	if t.State == "stopped" {
-		if !t.SourceError && !t.DecoderError {
-			b.noteStartupVideoFailure(ctx, s)
-		}
 		return b.stopLocked(ctx, s)
 	}
 	if err = b.saveNeutralBinding(ctx, id, true); err != nil {
@@ -2827,10 +2816,6 @@ func (b *Broker) ReportItemProgress(ctx context.Context, a frontend.SessionAcces
 				b.applyJellyfinTimeline(s, t)
 			}
 			if t.SourceError {
-				if (t.PlaybackID == "" || t.PlaybackID == s.public.ID || t.PlaybackID == s.playbackID) &&
-					s.matchesMediaSource(t.MediaSourceHandle, t.DefaultSource) {
-					b.noteStartupVideoFailure(ctx, s)
-				}
 				b.notePlayerFailure(s, true)
 			}
 			if err := b.stopLocked(ctx, s); err != nil {

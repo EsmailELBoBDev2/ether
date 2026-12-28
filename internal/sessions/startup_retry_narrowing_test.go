@@ -154,7 +154,7 @@ func TestNoteClientStartupRetryServerUploadBudgetAndDeliveryDecision(t *testing.
 				}
 				got = b.noteClientStartupRetry(req, ps, "sess-1")
 			} else {
-				got = b.noteStartupVideoFailure(t.Context(), b.sessions["sess-1"])
+				got = b.ownStartupVideoFailure(b.sessions["sess-1"])
 			}
 			if got != nil {
 				t.Fatalf("unexpected failure: %v", got)

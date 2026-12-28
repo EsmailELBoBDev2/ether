@@ -26,7 +26,7 @@ func TestStartupRecoveryUsesOnlyTheFailedSource(t *testing.T) {
 			tryRecovery := func(ps *core.PlaySession) (frontend.PlanRequest, bool) {
 				req := frontend.PlanRequest{Protocol: client.protocol, Viewer: &core.Viewer{ID: 7}, Device: core.Device{ID: "fire-cube"}, Item: ps.Key, Caps: caps,
 					Intent: frontend.PlayIntent{Options: core.DecideOptions{DirectStream: true, Protocol: core.ProtocolHLS}}}
-				recovered := b.applyStartupRecovery(t.Context(), &req, ps, ps.Info, core.Decision{Kind: core.DecisionDirectPlay}, failure)
+				recovered := b.applyStartupRecovery(&req, ps, ps.Info, core.Decision{Kind: core.DecisionDirectPlay}, failure)
 				return req, recovered
 			}
 			retry := *failedSource
@@ -85,12 +85,12 @@ func TestStartupRecoveryKeepsAPickedQuality(t *testing.T) {
 	failure := &startupRetryFailure{prefix: startupFailurePrefix(ps), codec: startupAVCEncode, height: 1080}
 	req := frontend.PlanRequest{Viewer: &core.Viewer{ID: 7}, Protocol: "jellyfin", Device: core.Device{ID: "device"}, Item: core.MovieKey(7)}
 	req.Intent.Options.UserSelectedQuality = true
-	if b.applyStartupRecovery(t.Context(), &req, ps, ps.Info, core.Decision{Kind: core.DecisionDirectPlay}, failure) {
+	if b.applyStartupRecovery(&req, ps, ps.Info, core.Decision{Kind: core.DecisionDirectPlay}, failure) {
 		t.Fatal("a failure overrode explicit playback quality")
 	}
 	req.Intent.Options.UserSelectedQuality = false
 	req.Intent.Options.QualityPinned = true // a routine MediaBrowser bitrate limit
-	if !b.applyStartupRecovery(t.Context(), &req, ps, ps.Info, core.Decision{Kind: core.DecisionDirectPlay}, failure) {
+	if !b.applyStartupRecovery(&req, ps, ps.Info, core.Decision{Kind: core.DecisionDirectPlay}, failure) {
 		t.Fatal("routine bitrate limit disabled automatic startup recovery")
 	}
 }
@@ -168,45 +168,9 @@ func TestVelaExplicitStartupFailures(t *testing.T) {
 			if err := b.Report(ctx, access, session.ID, frontend.Timeline{State: "buffering", DecoderError: true}); err != nil {
 				t.Fatal(err)
 			}
-			if got := b.takeStartupRetryFailure(binding); got == nil || got.codec != "h264" || got.height != 1080 {
+			if got := b.keptStartupFailure(binding); got == nil || got.codec != "h264" || got.height != 1080 {
 				t.Fatalf("the player's report is not with its play: %+v", got)
 			}
-			if again := b.takeStartupRetryFailure(binding); again != nil {
-				t.Fatalf("one report counted twice: %+v", again)
-			}
 		})
-	}
-}
-
-func TestEncoderStartupFailureSteersNextAutomaticPick(t *testing.T) {
-	ctx := t.Context()
-	item := core.MovieKey(7)
-	info := core.MediaInfo{Streams: []core.StreamInfo{{Type: "video", Codec: "hevc", Width: 3840, Height: 2160}}}
-	decision := core.Decision{Kind: core.DecisionTranscode, VideoCodec: "h264", MaxHeight: 2160}
-	ps := &core.PlaySession{ID: "play", Key: item, Info: info, DeliveryDecision: &decision}
-	viewer := &core.Viewer{ID: 7}
-	device := core.Device{ID: "device"}
-	binding := &brokerSession{public: frontend.Session{ID: "encoder", Protocol: "jellyfin", ViewerID: viewer.ID, Device: device, Item: item}, playID: ps.ID}
-	playback := &fakePlayback{sessions: map[string]*core.PlaySession{ps.ID: ps}}
-	b := &Broker{deps: BrokerDeps{Now: time.Now, Playback: playback}, sessions: map[string]*brokerSession{binding.public.ID: binding}}
-	req := frontend.PlanRequest{Viewer: viewer, Device: device, Protocol: "jellyfin", Item: item}
-	b.NoteEncoderStartupFailure(ctx, binding.public.ID, playback.InputURL("previous-source"))
-	if b.applyStartupRecovery(ctx, &req, ps, info, decision, nil) {
-		t.Fatal("failure on a replaced input changed automatic playback")
-	}
-	b.NoteEncoderStartupFailure(ctx, binding.public.ID, playback.InputURL(ps.ID))
-	automatic := req
-	if !b.applyStartupRecovery(ctx, &req, ps, info, decision, nil) || req.Caps.MaxHeight != 1080 {
-		t.Fatalf("failed 2160p encode did not steer the next automatic pick: %+v", req.Caps)
-	}
-	// Soon the file is made in full size again.
-	other := automatic
-	other.Device.ID = "another device"
-	if b.applyStartupRecovery(ctx, &other, ps, info, decision, nil) {
-		t.Fatal("the failure steered another device")
-	}
-	b.deps.Now = func() time.Time { return time.Now().Add(ownFailureTTL) }
-	if b.applyStartupRecovery(ctx, &automatic, ps, info, decision, nil) {
-		t.Fatalf("an old failure of this server still limits the picture: %+v", automatic.Caps)
 	}
 }

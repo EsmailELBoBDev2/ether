@@ -338,14 +338,13 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 	if !req.PrepareOnly && (req.StartupRetry || req.ReencodeVideo || (s.format != "" && req.Format != s.format)) {
 		if req.StartupRetry {
 			if s.public.Protocol == "vela" {
-				startupRetry = b.notePlayerStartupVideoFailure(ctx, s, true)
-			}
-			if local := b.noteStartupVideoFailure(ctx, s); local != nil {
-				startupRetry = local
+				startupRetry = b.startupVideoFailure(s, true)
+			} else {
+				startupRetry = b.ownStartupVideoFailure(s)
 			}
 		}
 		if startupRetry == nil {
-			startupRetry = b.takeStartupRetryFailure(s) // what the player reported before it asked again
+			startupRetry = b.keptStartupFailure(s) // from before the player asked again
 		}
 		if ps, ok := b.deps.Playback.Session(s.playID); ok && ps != nil {
 			d := s.decision
@@ -353,7 +352,7 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 				d = *ps.DeliveryDecision
 			}
 			retry := frontend.PlanRequest{Viewer: viewer, Device: s.public.Device, Protocol: s.public.Protocol, Item: s.public.Item, Caps: s.caps, Intent: frontend.PlayIntent{Options: s.opts, AllowTranscoding: s.allowTranscoding}}
-			if b.applyStartupRecovery(ctx, &retry, ps, ps.Info, d, startupRetry) {
+			if b.applyStartupRecovery(&retry, ps, ps.Info, d, startupRetry) {
 				s.caps, s.opts = retry.Caps, retry.Intent.Options
 				recovering, reencode = true, true
 			}

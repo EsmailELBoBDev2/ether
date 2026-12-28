@@ -37,7 +37,7 @@ func TestAFailedStartWrittenDownBeforeChangesNoStart(t *testing.T) {
 				`{"`+startupFailurePrefix(ps)+`hevc":{"height":720,"at":`+strconv.FormatInt(time.Now().UnixMilli(), 10)+`}}`); err != nil {
 				t.Fatal(err)
 			}
-			if b.applyStartupRecovery(ctx, &req, ps, ps.Info, core.Decision{Kind: core.DecisionDirectPlay}, nil) {
+			if b.applyStartupRecovery(&req, ps, ps.Info, core.Decision{Kind: core.DecisionDirectPlay}, nil) {
 				t.Fatalf("an earlier start took the picture from this one: height %d, HDR %v", req.Caps.MaxHeight, req.Caps.HDR10)
 			}
 		})
@@ -70,7 +70,7 @@ func TestOnlyADroppedWayOfPlayingIsAFailedStart(t *testing.T) {
 					sessions: map[string]*brokerSession{"first": first}}
 				req.Intent.Options = tc.next
 				retry := b.noteClientStartupRetry(req, ps, "first")
-				simpler := b.applyStartupRecovery(t.Context(), &req, ps, ps.Info, core.Decision{Kind: core.DecisionDirectPlay}, retry)
+				simpler := b.applyStartupRecovery(&req, ps, ps.Info, core.Decision{Kind: core.DecisionDirectPlay}, retry)
 				if simpler != tc.fails || req.Caps.HDR10 == tc.fails {
 					t.Fatalf("simpler picture = %v, HDR = %v; want a failure = %v", simpler, req.Caps.HDR10, tc.fails)
 				}
@@ -144,6 +144,46 @@ func TestAReportedFailureEndsWithItsPlay(t *testing.T) {
 	}
 	if _, second := press(); second.StartupAVC || second.Kind != first.Kind {
 		t.Fatalf("the next press of Play is still held to the failure: %+v, first %+v", second, first)
+	}
+}
+
+// When Ether itself could not make the picture, the app's next request within the
+// play gets a simpler one. The next press of Play begins again with the whole.
+func TestAFailedEncoderCountsForItsPlayAlone(t *testing.T) {
+	for _, app := range startupApps {
+		t.Run(app.product, func(t *testing.T) {
+			decision := core.Decision{Kind: core.DecisionTranscode, VideoCodec: "h264", MaxHeight: 2160}
+			ps := failedStartFilm()
+			ps.DeliveryDecision = &decision
+			req := failedStartRequest(app.protocol, app.product, ps)
+			play := func(id string) *brokerSession {
+				return &brokerSession{public: frontend.Session{ID: id, Protocol: app.protocol, Item: ps.Key, ViewerID: 7, Device: req.Device, StartedAt: time.Now()},
+					playID: ps.ID, caps: req.Caps, opts: req.Intent.Options, decision: decision}
+			}
+			playback := &fakePlayback{sessions: map[string]*core.PlaySession{ps.ID: ps}}
+			b := &Broker{deps: BrokerDeps{Now: time.Now, Playback: playback}, sessions: map[string]*brokerSession{"first": play("first")}}
+			simpler := func(id string) bool {
+				next := req
+				return b.applyStartupRecovery(&next, ps, ps.Info, decision, b.noteClientStartupRetry(next, ps, id))
+			}
+			b.NoteEncoderStartupFailure(t.Context(), "first", playback.InputURL("previous-source"))
+			if simpler("first") {
+				t.Fatal("the failure of a file that is no longer played counts")
+			}
+			b.NoteEncoderStartupFailure(t.Context(), "first", playback.InputURL(ps.ID))
+			for range 2 { // Plex asks twice within one start.
+				if !simpler("first") {
+					t.Fatal("the play is not led to a simpler picture")
+				}
+			}
+			if b.sessions["second"] = play("second"); simpler("second") || simpler("") {
+				t.Fatal("the next press of Play is held to the failure of the first")
+			}
+			ps.Experience = &core.PlayExperience{Pictured: true}
+			if simpler("first") {
+				t.Fatal("the failure outlives the first picture")
+			}
+		})
 	}
 }
 

@@ -125,6 +125,7 @@
   "extras.resolverTimeout",
   "extras.themeMusic",
   "extras.trailerCacheMaxBytes",
+  "extras.youtubeClients",
   "frontendPorts",
   "frontends",
   "indexerSites",

@@ -851,6 +851,7 @@ func (s *Service) downloadExtra(ctx context.Context, e Extra, stage string, limi
 		if proxy != nil {
 			args = append(args, "--proxy", proxy.String())
 		}
+		args = append(args, youTubeClientArgs(cfg)...)
 		args = append(args,
 			"--no-playlist", "--no-cache-dir", "--no-progress", "--no-warnings",
 			"-f", trailerFormatSelector(maxHeight, softLimit),

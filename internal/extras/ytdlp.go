@@ -709,6 +709,7 @@ func (d *Downloader) Download(ctx context.Context, req DownloadRequest) (Downloa
 				args = append(args, "--ffmpeg-location", ff)
 			}
 		}
+		args = append(args, youTubeClientArgs(cfg)...)
 		args = append(args, "-o", outTemplate, "--", req.URL)
 	}
 

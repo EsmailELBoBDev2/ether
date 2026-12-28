@@ -74,6 +74,25 @@ const defaultTrailerFormat = "bv*[vcodec^=avc1][height<=1080]+ba[acodec^=mp4a]/b
 // (or one muxed URL) for the watch page.
 var DefaultResolverArgs = []string{"-g", "-f", defaultTrailerFormat, "--no-playlist", "{url}"}
 
+// youTubeClientArgs names the owner's YouTube player clients
+// (Extras.YouTubeClients) to yt-dlp, or is nil for yt-dlp's own choice. Other
+// sites ignore it. Only plain client names pass, so the setting cannot carry
+// other extractor arguments.
+func youTubeClientArgs(cfg config.Extras) []string {
+	var clients []string
+	for _, name := range cfg.YouTubeClients {
+		name = strings.TrimSpace(name)
+		if name == "" || strings.Trim(name, "abcdefghijklmnopqrstuvwxyz0123456789_") != "" {
+			continue
+		}
+		clients = append(clients, name)
+	}
+	if len(clients) == 0 {
+		return nil
+	}
+	return []string{"--extractor-args", "youtube:player_client=" + strings.Join(clients, ",")}
+}
+
 const (
 	maxResolverOutput = 64 << 10
 	maxResolverStderr = 8 << 10
@@ -153,9 +172,12 @@ func runResolver(ctx context.Context, cfg config.Extras, e Extra, runner Command
 	sub := strings.NewReplacer(
 		"{url}", page, "{site}", strings.ToLower(e.Site),
 		"{key}", e.SiteKey, "{id}", e.SiteKey)
-	out := make([]string, 0, len(args)+2)
+	out := make([]string, 0, len(args)+4)
 	if proxy != nil && !customArgs {
 		out = append(out, "--proxy", proxy.String())
+	}
+	if !customArgs {
+		out = append(out, youTubeClientArgs(cfg)...)
 	}
 	for _, a := range args {
 		out = append(out, sub.Replace(a))

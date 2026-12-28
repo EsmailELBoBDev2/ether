@@ -4339,7 +4339,7 @@ func rejectPolicy(rel core.Release, t *core.Title, profile core.QualityProfile, 
 	if size > 0 && t.Runtime > 0 {
 		mbPerMin := float64(size) / (1 << 20) / t.Runtime.Minutes()
 		cfgMin, cfgMax := profile.SizeBoundsFor(t)
-		minMBPerMin := effectiveMinSizeMBPerMin(cfgMin, rel.Info)
+		minMBPerMin := effectiveMinSizeMBPerMin(cfgMin, configuredMaxHeight(profile), rel)
 		if !preferred && minMBPerMin > 0 && mbPerMin < minMBPerMin {
 			return "size too small for runtime"
 		}
@@ -4384,13 +4384,19 @@ func floorHeight(info core.ReleaseInfo) int {
 	return 0
 }
 
-// effectiveMinSizeMBPerMin scales a profile's size floor down for lower-resolution
-// or high-efficiency legacy encodes so a 4K/1080p profile does not reject valid
-// 480p/576p/720p DVDRip/PDTV/HEVC releases of older titles, while preserving the
-// full floor for 1080p H.264 and 2160p releases.
-func effectiveMinSizeMBPerMin(profileMin float64, info core.ReleaseInfo) float64 {
+// effectiveMinSizeMBPerMin keeps the legacy size floors, except for a minimum
+// above 5 at the profile's own highest resolution.
+func effectiveMinSizeMBPerMin(profileMin float64, profileMax int, rel core.Release) float64 {
 	if profileMin <= 0 {
 		return 0
+	}
+	if profileMax <= 0 {
+		profileMax = 2160
+	}
+	info := rel.Info
+	// A probe can supply a resolution the release never advertised.
+	if profileMin > 5 && info.MatchesResolution(profileMax) && releaseparse.Parse(rel.Name).MatchesResolution(profileMax) {
+		return profileMin
 	}
 	tier := info.ResolutionTier()
 	switch {

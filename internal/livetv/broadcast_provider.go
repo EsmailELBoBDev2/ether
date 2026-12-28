@@ -1026,6 +1026,8 @@ type providerBroadcastDecoder struct {
 	frame      time.Duration
 	passed     bool
 	skipped    int
+	oldEdge    int64
+	oldEdgeAt  time.Time
 	onlyOld    atomic.Bool // what it decoded so far was on air before
 	decodedAt  atomic.Int64
 	aired      atomic.Int64
@@ -1107,7 +1109,7 @@ func (d *providerBroadcastDecoder) next(ctx context.Context) (transcode.RawFrame
 			floor, seen := d.planner.lastAired[d.sourceID]
 			anew := d.planner.clockAnew[d.sourceID]
 			d.planner.mu.Unlock()
-			if seen && !anew && frame.SourcePTS <= floor && floor-frame.SourcePTS < steadyClockReset && time.Duration(d.skipped)*d.frame < steadyReplayLimit {
+			if seen && !anew && frame.SourcePTS <= floor && floor-frame.SourcePTS < steadyClockReset && time.Duration(d.skipped)*d.frame < steadyReplayLimit && !d.freshClock(floor, frame.SourcePTS) {
 				d.skipped++
 				d.onlyOld.Store(true)
 				frame.ReleaseVideo()
@@ -1126,6 +1128,37 @@ func (d *providerBroadcastDecoder) next(ctx context.Context) (transcode.RawFrame
 		d.decodedPairs.Add(1)
 		return frame, nil
 	}
+}
+
+// A reader may be behind the last aired picture. If the live edge
+// itself is behind, and advances with the new pictures in real time,
+// this connection has a new clock. Keep it instead of opening again.
+// A burst of old frames, a stopped edge and playlists prove nothing.
+func (d *providerBroadcastDecoder) freshClock(floor, pts time.Duration) bool {
+	if d.inputHealth == nil {
+		return false
+	}
+	now := time.Now()
+	h := d.inputHealth()
+	edge := time.Duration(h.EdgePTS) * time.Second / tsClockHz
+	if h.Kind != "ts" || !h.LiveSocket || !h.Connected || h.Stalled || h.Failed || h.EdgePTS < 0 || edge < pts || edge >= floor {
+		d.oldEdgeAt = time.Time{}
+		return false
+	}
+	if d.oldEdgeAt.IsZero() {
+		d.oldEdgeAt, d.oldEdge = now, h.EdgePTS
+		return false
+	}
+	elapsed := now.Sub(d.oldEdgeAt)
+	if elapsed < steadyStarvedAfter {
+		return false
+	}
+	advance := time.Duration(h.EdgePTS-d.oldEdge) * time.Second / tsClockHz
+	if advance <= 0 || advance > elapsed*3/2 {
+		d.oldEdgeAt, d.oldEdge = now, h.EdgePTS
+		return false
+	}
+	return advance >= steadyStarvedAfter
 }
 
 // oldForItsWholeTime reports an opening whose time ran out while pictures still

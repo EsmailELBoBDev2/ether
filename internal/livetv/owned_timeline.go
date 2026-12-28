@@ -627,6 +627,16 @@ func (t *ownedTimeline) tickLocked(now time.Time) {
 				n++
 			}
 		}
+		// Apple holds us to the first target. Allow one missed keyframe
+		// only when the reader and the first list already cover that reload.
+		// Never wait for extra cuts or raise a published target.
+		if t.leavesStill.Load() && t.copyOutputDeadline && t.startPieces >= 2 && n >= 3 {
+			piece := min(t.pending[0].dur, t.pending[1].dur, t.pending[2].dur)
+			doubled := segmentHLSTarget(2 * piece)
+			if doubled <= relayCopyTargetLimit && burst >= doubled+lookMargin {
+				t.target = max(t.target, doubled)
+			}
+		}
 		t.lastPDT = now.Add(-burst)
 		if t.startHold > 0 && t.startBehind > 0 {
 			// An app that begins where the list says is to play all that was waited for.

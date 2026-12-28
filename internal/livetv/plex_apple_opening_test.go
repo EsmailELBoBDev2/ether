@@ -1,6 +1,7 @@
 package livetv
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -96,5 +97,19 @@ func TestTheWaitForPlexOnAppleTVIsOnlyForWhatIsMissing(t *testing.T) {
 				t.Fatalf("the first list holds %v, want %v", p.tl.elapsed, tc.listed)
 			}
 		})
+	}
+}
+
+// Plex on Apple waits for three or four pieces. An app that begins where the list
+// tells it to must not skip the first of them.
+func TestTheStartMarkCoversWhatTheWaitCollected(t *testing.T) {
+	now := time.Unix(1_000_000, 0)
+	p := plexAppleProducer(t, "mpegts", plexTV, &now, core.Decision{VideoCopy: true, Container: transcode.ContainerMPEGTS}, 0)
+	for range 4 {
+		p.tl.ingest(&ownedSegment{dur: 2 * time.Second, ext: "ts", data: []byte("piece")})
+	}
+	list := string(p.tl.render(func(int64, string) string { return "x" }, func(string) string { return "" }))
+	if !strings.Contains(list, "#EXT-X-START:TIME-OFFSET=-8.000,") {
+		t.Fatal(list)
 	}
 }

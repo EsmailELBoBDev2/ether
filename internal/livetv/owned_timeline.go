@@ -621,6 +621,10 @@ func (t *ownedTimeline) tickLocked(now time.Time) {
 			}
 		}
 		t.lastPDT = now.Add(-burst)
+		if t.startHold > 0 && t.startBehind > 0 {
+			// An app that begins where the list says is to play all that was waited for.
+			t.startBehind = max(t.startBehind, burst)
+		}
 		for i := 0; i < n; i++ {
 			t.publishLocked(t.pending[0], now)
 			t.pending = t.pending[1:]

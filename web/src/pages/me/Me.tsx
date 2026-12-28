@@ -219,6 +219,8 @@ export default function Me() {
   const [tvFlow] = useState(() => Boolean(new URLSearchParams(location.search).get("code")));
   const [token, setToken] = useState(() => sessionStorage.getItem(SESSION_KEY) ?? "");
   const [starting, setStarting] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const [viewerStarting, setViewerStarting] = useState(false);
   const [viewerAttempt, setViewerAttempt] = useState(0);
   const [editingProfile, setEditingProfile] = useState(false);
@@ -265,11 +267,12 @@ export default function Me() {
   }, []);
 
   // While Ether starts, bootstrap fails or is not ready yet: wait and ask
-  // again instead of saying there is no way to sign in.
+  // again instead of saying there is no way to sign in. When it keeps failing
+  // although Ether is ready, waiting won't help: show the error.
   useEffect(() => {
     let stop = false;
     let timer: number | undefined;
-    async function load() {
+    async function load(again = false) {
       let boot: Bootstrap | null = null;
       try {
         const res = await fetch("/ether/api/bootstrap", {
@@ -283,13 +286,22 @@ export default function Me() {
       const offered = (boot?.viewerSignInMethods ?? boot?.signInMethods ?? []).filter(
         (item): item is Method => item === "local" || item === "plex",
       );
-      if (!boot || (offered.length === 0 && !(await etherReady()))) {
+      if (!boot || offered.length === 0) {
+        const ready = await etherReady();
         if (stop) return;
-        setStarting(true);
-        timer = window.setTimeout(() => void load(), STARTUP_POLL_MS);
-        return;
+        if (!ready) {
+          setStarting(true);
+          timer = window.setTimeout(() => void load(), STARTUP_POLL_MS);
+          return;
+        }
+        if (!boot) {
+          // Ether may have become ready just after bootstrap failed.
+          if (!again) return load(true);
+          setStarting(false);
+          setLoadFailed(true);
+          return;
+        }
       }
-      if (stop) return;
       setStarting(false);
       setMethods(offered);
       setMethod(offered.includes("plex") ? "plex" : "local");
@@ -299,7 +311,7 @@ export default function Me() {
       stop = true;
       window.clearTimeout(timer);
     };
-  }, []);
+  }, [loadAttempt]);
 
   useEffect(() => {
     if (!token) {
@@ -341,6 +353,11 @@ export default function Me() {
   useEffect(() => {
     if (viewer && !approved) codeRef.current?.focus();
   }, [viewer, approved]);
+
+  function retryLoad() {
+    setLoadFailed(false);
+    setLoadAttempt((n) => n + 1);
+  }
 
   async function redeemInvite() {
     setBusy(true);
@@ -727,7 +744,9 @@ export default function Me() {
             </div>
           ) : settingUp && viewer ? (
             methods === null ? (
-              starting ? (
+              loadFailed ? (
+                <LoadFailed onRetry={retryLoad} />
+              ) : starting ? (
                 <StartingNotice />
               ) : (
                 <p role="status">{t("Loading…")}</p>
@@ -751,7 +770,9 @@ export default function Me() {
             )
           ) : !token ? (
             methods == null ? (
-              starting ? (
+              loadFailed ? (
+                <LoadFailed onRetry={retryLoad} />
+              ) : starting ? (
                 <StartingNotice />
               ) : (
                 <p role="status" className="text-center text-sm text-fg-muted">
@@ -1032,6 +1053,20 @@ function FirstPassword({
           ) : null}
         </div>
       ) : null}
+    </div>
+  );
+}
+
+/** The sign-in choices couldn't be loaded, and waiting won't change that. */
+function LoadFailed({ onRetry }: { onRetry: () => void }) {
+  return (
+    <div className="space-y-4">
+      <Alert variant="destructive" role="alert">
+        <AlertDescription>{t("The request could not be completed. Try again.")}</AlertDescription>
+      </Alert>
+      <Button type="button" variant="outline" className="w-full" onClick={onRetry}>
+        {t("Try again")}
+      </Button>
     </div>
   );
 }

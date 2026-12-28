@@ -456,3 +456,44 @@ it("waits for Ether to start instead of saying there is no sign-in method", asyn
     await screen.findByRole("radio", { name: "Sign in with Plex" }, { timeout: 5000 }),
   ).toBeChecked();
 }, 10000);
+
+it("shows an error with Try again when Ether is ready but the page can't load", async () => {
+  let blocked = true;
+  let asked = 0;
+  vi.stubGlobal(
+    "fetch",
+    portalFetch((url) => {
+      if (url.endsWith("/startup-status")) return new Response(JSON.stringify({ ready: true }));
+      if (url.endsWith("/bootstrap")) {
+        asked++;
+        if (blocked) return new Response("", { status: 403 });
+      }
+    }),
+  );
+  renderPortal();
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "The request could not be completed. Try again.",
+  );
+  expect(asked).toBe(2);
+  expect(
+    screen.queryByText("Ether is starting. This page continues by itself in a moment."),
+  ).not.toBeInTheDocument();
+  blocked = false;
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(await screen.findByRole("radio", { name: "Sign in with Plex" })).toBeChecked();
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
+
+it("shows no error when Ether gets ready between the two questions", async () => {
+  let asked = 0;
+  vi.stubGlobal(
+    "fetch",
+    portalFetch((url) => {
+      if (url.endsWith("/startup-status")) return new Response(JSON.stringify({ ready: true }));
+      if (url.endsWith("/bootstrap") && ++asked === 1) return new Response("", { status: 503 });
+    }),
+  );
+  renderPortal();
+  expect(await screen.findByRole("radio", { name: "Sign in with Plex" })).toBeChecked();
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});

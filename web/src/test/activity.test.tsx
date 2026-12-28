@@ -421,7 +421,7 @@ describe("Activity", () => {
       ended: 1_763_661_800,
       bytes: 5000,
       watchedMs: 0,
-      completed: false,
+      completed: true,
       failovers: 0,
       error: "",
     };
@@ -439,10 +439,34 @@ describe("Activity", () => {
           liveness: "playing",
         },
         { ID: "unknown", TitleName: "Plugin item", pluginItem: true, liveness: "playing" },
+        {
+          ID: "film-in-plugin",
+          Key: 1_000_000_000_000_001,
+          TitleName: "A film in a plugin app",
+          pluginName: "Example Reader",
+          Client: { protocol: "plugin:x", product: "x" },
+          Decision: "directplay",
+          liveness: "playing",
+        },
       ],
       history: [
         book,
-        { ...book, id: "failed-book", title: "A failed book", failedStart: true, error: "Failed" },
+        { ...book, id: "unfinished-book", title: "An unfinished book", completed: false },
+        {
+          ...book,
+          id: "unknown-ended",
+          title: "An ended plugin item",
+          mediaClass: undefined,
+          completed: false,
+        },
+        {
+          ...book,
+          id: "failed-book",
+          title: "A failed book",
+          completed: false,
+          failedStart: true,
+          error: "Failed",
+        },
       ],
     });
     renderAt("/activity");
@@ -452,6 +476,10 @@ describe("Activity", () => {
     expect(within(card).queryByText("Waiting for playback position")).toBeNull();
     const unknown = screen.getByText("Plugin item").closest("article")!;
     expect(within(unknown).getByText("In use")).toBeVisible();
+    const film = screen.getByText("A film in a plugin app").closest("article")!;
+    expect(within(film).getByText("Direct play")).toBeVisible();
+    expect(within(film).getByText("Waiting for playback position")).toBeVisible();
+    expect(within(film).queryByText("In use")).toBeNull();
 
     fireEvent.click(within(card).getByRole("button", { name: "An open book" }));
     const drawer = await screen.findByRole("dialog", { name: "An open book" }, WAIT);
@@ -466,6 +494,22 @@ describe("Activity", () => {
     fireEvent.click(within(drawer).getByRole("button", { name: "Close" }));
     fireEvent.click(screen.getByRole("tab", { name: "History" }));
     expect(await screen.findByText("Read", {}, WAIT)).toBeVisible();
+    for (const title of ["An unfinished book", "An ended plugin item"]) {
+      const row = screen.getByRole("row", { name: new RegExp(title) });
+      expect(within(row).getByText("Ended")).toBeVisible();
+      expect(within(row).queryByText("Read")).toBeNull();
+      expect(within(row).queryByText("In use")).toBeNull();
+      fireEvent.click(within(row).getByText(title));
+      const ended = await screen.findByRole("dialog", { name: title }, WAIT);
+      expect(within(ended).getByText("Ended", { selector: ":not(dt)" })).toBeVisible();
+      expect(within(ended).queryByText("Read")).toBeNull();
+      expect(within(ended).queryByText("In use")).toBeNull();
+      if (title === "An ended plugin item") {
+        expect(within(ended).getByText("Viewing time")).toBeVisible();
+      }
+      fireEvent.click(within(ended).getByRole("button", { name: "Close" }));
+      await waitFor(() => expect(ended).not.toBeInTheDocument());
+    }
     expect(screen.getByText("Never started")).toBeVisible();
     fireEvent.click(screen.getByText("A failed book"));
     const failed = await screen.findByRole("dialog", { name: "A failed book" }, WAIT);

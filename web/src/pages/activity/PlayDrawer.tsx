@@ -62,9 +62,9 @@ import {
 } from "./experience-format";
 import { LiveProvider } from "./LiveProvider";
 import {
+  activityCompleted,
   activityMedium,
   activityNow,
-  activityPast,
   hasPlaybackFigures,
   historyDevice,
 } from "./activity-media";
@@ -920,16 +920,13 @@ export function PlayDrawer({
                   <>
                     {isLivePlay ? <Badge variant="info">{t("Live TV")}</Badge> : null}
                     <Badge variant={p!.completed ? "success" : "secondary"}>
-                      {medium !== "video" &&
-                      !hasFailure &&
-                      !p!.failedStart &&
-                      p!.attemptOutcome?.state !== "failed"
-                        ? activityPast(medium)
-                        : p!.completed
-                          ? t("Completed")
-                          : p!.ended
-                            ? t("Ended")
-                            : t("Last observed")}
+                      {p!.completed
+                        ? !hasFailure && !p!.failedStart && p!.attemptOutcome?.state !== "failed"
+                          ? activityCompleted(medium)
+                          : t("Completed")
+                        : p!.ended
+                          ? t("Ended")
+                          : t("Last observed")}
                     </Badge>
                   </>
                 )}
@@ -1048,7 +1045,7 @@ export function PlayDrawer({
           ) : p ? (
             <div className="grid grid-cols-2 gap-3">
               <Kpi
-                label={activityPast(medium)}
+                label={medium === "video" ? t("Watched") : t("Viewing time")}
                 value={formatViewingTime(p.watchedMs)}
                 detail={
                   !isLivePlay && p.durationMs

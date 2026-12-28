@@ -34,7 +34,12 @@ import type { EtherUser } from "../../lib/types";
 import { PlayDrawer, usePlayParam } from "./PlayDrawer";
 import { viewerConnectionFallback } from "../../lib/quality-fallback";
 import { ActivityTable } from "./ActivityTable";
-import { activityMedium, activityPast, hasPlaybackFigures, historyDevice } from "./activity-media";
+import {
+  activityCompleted,
+  activityMedium,
+  hasPlaybackFigures,
+  historyDevice,
+} from "./activity-media";
 import { ToneValue } from "./ExperienceDrawer";
 import {
   audioEffectsLabel,
@@ -295,8 +300,7 @@ function softwareEncodeExplanation(p: Play): string | undefined {
 function statusCell(p: Play) {
   const openedPaused = p.attemptOutcome?.code === "opened_while_paused";
   const medium = activityMedium(p, isLivePlay(p));
-  const showActivity =
-    medium !== "video" && !openedPaused && !p.error && p.attemptOutcome?.state !== "failed";
+  const showCompletion = !openedPaused && !p.error && p.attemptOutcome?.state !== "failed";
   return (
     <div className="space-y-1">
       <div className="flex flex-wrap gap-1">
@@ -305,15 +309,15 @@ function statusCell(p: Play) {
           <Badge variant="destructive">{t("Never started")}</Badge>
         ) : (
           <Badge variant={p.completed ? "success" : "secondary"}>
-            {showActivity
-              ? activityPast(medium)
-              : p.completed
-                ? t("Completed")
-                : openedPaused
-                  ? t("Opened while paused")
-                  : p.ended
-                    ? t("Ended")
-                    : t("Last observed")}
+            {p.completed
+              ? showCompletion
+                ? activityCompleted(medium)
+                : t("Completed")
+              : openedPaused
+                ? t("Opened while paused")
+                : p.ended
+                  ? t("Ended")
+                  : t("Last observed")}
           </Badge>
         )}
         {p.failovers ? (

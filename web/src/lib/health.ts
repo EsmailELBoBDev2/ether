@@ -1735,7 +1735,8 @@ export function normalizeSessions(v: unknown): NowPlaying[] {
       title: str(pick(s, "TitleName", "titleName", "title")) || t("Untitled"),
       isLive: liveChannel !== null,
       mediaClass: str(s.mediaClass),
-      pluginItem: s.pluginItem === true || !!pluginID,
+      // An adapter app can also play ordinary catalogue titles.
+      pluginItem: s.pluginItem === true,
       pluginName,
       channelId: liveChannel ? str(pick(liveChannel, "id", "ID")).trim() : "",
       channelName: liveChannel ? str(pick(liveChannel, "name", "Name")).trim() : "",

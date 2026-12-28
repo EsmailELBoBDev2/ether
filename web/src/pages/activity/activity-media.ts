@@ -42,7 +42,7 @@ export function activityNow(medium: Medium) {
   }
 }
 
-export function activityPast(medium: Medium) {
+export function activityCompleted(medium: Medium) {
   switch (medium) {
     case "audio":
       return t("Listened");
@@ -50,10 +50,8 @@ export function activityPast(medium: Medium) {
       return tc("activity history status", "Read");
     case "photo":
       return t("Viewed");
-    case "unknown":
-      return t("In use");
     default:
-      return t("Watched");
+      return t("Completed");
   }
 }
 

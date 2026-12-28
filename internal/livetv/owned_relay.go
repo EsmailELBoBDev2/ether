@@ -197,6 +197,18 @@ const browserOpeningSegments = 3
 // wait for a second segment. An app that hears nothing for longer gives the start up.
 const startPairLimit = 12 * time.Second
 
+// plexAppleLook is how often Plex on Apple's devices asks for a running list, whatever
+// target the list names.
+const plexAppleLook = 6 * time.Second
+
+// plexAppleOpening is the picture its first list holds: enough until the second look,
+// and half a second for that look's answer.
+const plexAppleOpening = plexAppleLook + 500*time.Millisecond
+
+func plexOnApple(caps core.ClientCaps) bool {
+	return caps.Protocol == "plex" && transcode.AppleClient(caps) && !browserRelayStartup(caps) && !caps.AppleBrowserHLS
+}
+
 func (s *Service) newRelayProducer(ss *session, info core.MediaInfo, caps core.ClientCaps, dec core.Decision, cut time.Duration) *relayProducer {
 	c := ss.info.Channel
 	log := s.sessionLog(ss).With("owned", "relay")
@@ -256,6 +268,14 @@ func (s *Service) newRelayProducer(ss *session, info core.MediaInfo, caps core.C
 			if began := ss.info.StartedAt; !began.IsZero() {
 				tl.startPairEnd = began.Add(startPairLimit)
 			}
+		}
+	}
+	if dec.VideoCopy && plexOnApple(caps) {
+		// The tune's answer waits for this, never the list itself: Apple's
+		// player hangs on a first list that takes a target to come.
+		tl.startHold, tl.startWait = plexAppleOpening, plexAppleOpening
+		if began := ss.info.StartedAt; !began.IsZero() {
+			tl.startHoldEnd = began.Add(startPairLimit)
 		}
 	}
 	p := &relayProducer{s: s, tl: tl, log: log, caps: caps, info: info, dec: dec, cut: cut, copyFirst: ss.copyFirst, created: time.Now()}
@@ -533,7 +553,11 @@ func (p *relayProducer) setHandOverLocked(cut time.Duration) {
 			piece = p.gop
 		}
 		piece = min(piece, relayCopyTargetLimit)
-		lead = handOver(p.tl.expectedTarget(), piece)
+		look := p.tl.expectedTarget()
+		if plexOnApple(p.caps) {
+			look = max(look, plexAppleLook)
+		}
+		lead = handOver(look, piece)
 		if browserRelayStartup(p.caps) {
 			// These players only get a list that holds this many.
 			lead = max(lead, browserOpeningSegments*piece+time.Second)

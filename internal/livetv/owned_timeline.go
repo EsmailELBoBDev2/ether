@@ -74,6 +74,10 @@ type ownedTimeline struct {
 	startPair time.Duration
 	// startPairEnd, when set, is when that wait ends for the app's sake.
 	startPairEnd time.Time
+	// startHold, when set, is how much media the first playlist holds, unless
+	// startWait or startHoldEnd comes first.
+	startHold    time.Duration
+	startHoldEnd time.Time
 	// startMinMedia, when set, requires the first playlist to hold both
 	// startSegs segments and at least max(startMinMedia, ~2*target) of
 	// media (within startWait) so a player does not stall on a single short
@@ -579,6 +583,9 @@ func (t *ownedTimeline) tickLocked(now time.Time) {
 			// played this one. The next is then only just there, or not.
 			enough = false
 		}
+		if depth < t.startHold && (t.startHoldEnd.IsZero() || now.Before(t.startHoldEnd)) {
+			enough = false
+		}
 		if len(t.pending) < min(t.startPieces, browserOpeningSegments) && now.Sub(t.firstAt) < startPiecesWait {
 			// An app asks again only after the target. What is there already
 			// belongs in the first list, or it has nothing to play until then.
@@ -607,8 +614,7 @@ func (t *ownedTimeline) tickLocked(now time.Time) {
 		for _, s := range t.pending[:n] {
 			burst += s.dur
 		}
-		if minMedia > 0 {
-			need := minMedia * 19 / 20
+		if need := max(minMedia*19/20, t.startHold); need > 0 {
 			for n < len(t.pending) && burst < need {
 				burst += t.pending[n].dur
 				n++

@@ -547,19 +547,25 @@ func RunRankedWindow[R any](ctx context.Context, cfg RankedWindowConfig[R]) Rank
 
 // coldPlay reports whether this is a viewer's automatic source selection.
 func coldPlay(ctx context.Context) bool {
-	return core.PlaybackAudioSearch(ctx) == nil && viewerAutoPlay(ctx)
+	_, auto := equivalentGraceFrom(ctx)
+	return auto && core.PlaybackAudioSearch(ctx) == nil && viewerPlay(ctx)
 }
 
 // languagePlay is coldPlay for a viewer who prefers an audio language, until
-// a copy without that language made the search count its attempts.
+// a copy without that language made the search count its attempts. It is also
+// true of a preparation that such a Play joined after the ranking.
 func languagePlay(ctx context.Context) bool {
+	auto, _ := ctx.Value(unpinnedAutoKey{}).(bool)
 	search := core.PlaybackAudioSearch(ctx)
-	return search != nil && search.Remaining() < 0 && viewerAutoPlay(ctx)
+	return auto && search != nil && search.Remaining() < 0 && viewerPlay(ctx)
 }
 
-func viewerAutoPlay(ctx context.Context) bool {
-	_, auto := equivalentGraceFrom(ctx)
-	return auto && core.ExplicitPlay(ctx) && playbackSearch(ctx) &&
+// unpinnedAutoKey marks a selection without a picked version, a pin or a
+// remembered choice, whether or not a viewer waits for it yet.
+type unpinnedAutoKey struct{}
+
+func viewerPlay(ctx context.Context) bool {
+	return core.ExplicitPlay(ctx) && playbackSearch(ctx) &&
 		!core.IsSpeculative(ctx) && !core.SpeculativeIndexerWork(ctx) && !core.IsBackgroundCheck(ctx) &&
 		!core.DiscNavigation(ctx) && !channelAvailabilityCheck(ctx)
 }

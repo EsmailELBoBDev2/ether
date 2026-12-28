@@ -38,9 +38,12 @@ func (pass *resolvePass) prepareCandidates() passAnswer {
 
 	// A viewer's Auto Play lets an already healthy equivalent source win
 	// without a fresh grace on top of the time discovery already spent.
-	if playbackSearch(pass.ctx) && core.IsAutoVersionSelector(pass.req.Prefer) && !pass.req.PreferredOnly &&
+	if core.IsAutoVersionSelector(pass.req.Prefer) && !pass.req.PreferredOnly &&
 		pass.pin == nil && pass.titleChoice == nil && pass.showChoice == nil {
-		pass.ctx = withEquivalentGrace(pass.ctx, pass.early.firstArrival())
+		pass.ctx = context.WithValue(pass.ctx, unpinnedAutoKey{}, true)
+		if playbackSearch(pass.ctx) {
+			pass.ctx = withEquivalentGrace(pass.ctx, pass.early.firstArrival())
+		}
 	}
 	if core.IsAutoVersionSelector(pass.req.Prefer) {
 		rankAutoVideoCopy(pass.candidates)

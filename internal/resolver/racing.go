@@ -523,18 +523,23 @@ func (s *Service) validateCandidates(ctx context.Context, cands []candidate, tr 
 	var transient error
 	budgetHit := false
 	// With a preferred audio language the first copy runs alone. Once it has
-	// failed, the next ones share the places of any other Play.
-	share := width == 1 && ownerRace != 1 && languagePlay(ctx)
-	if share && len(cands) > 0 && plainUsenet(cands[0].rel) && cands[0].keys.addonOrder == 0 {
+	// failed, the next ones share the places of any other Play. A preparation
+	// goes on in line until a viewer's Play joins it.
+	share := width == 1 && ownerRace != 1 && core.PlaybackAudioSearch(ctx) != nil
+	if share && languagePlay(ctx) && len(cands) > 0 && plainUsenet(cands[0].rel) && cands[0].keys.addonOrder == 0 {
 		return s.validateRankedFrom(ctx, cands, 0, tr)
 	}
+	var places *checkPlaces
 	if share {
-		places := newCheckPlaces(ctx, coldPlayCheckWidth(ownerRace))
+		places = newCheckPlaces(ctx, coldPlayCheckWidth(ownerRace))
+		viewer := ctx
+		places.wanted = func() bool { return languagePlay(viewer) }
+		places.waited() // a Play that is here from the start stays one
 		places.enter(true)
 		ctx = withCheckPlaces(ctx, places)
 	}
 	for base := 0; base < limit && !core.PlaybackAudioSearch(ctx).Exhausted(); {
-		if share && base > 0 {
+		if base > 0 && places.waited() {
 			winner, nzb, err := s.validateRankedFrom(ctx, cands, base, tr)
 			if winner < 0 {
 				if errors.Is(err, errHealthBudget) && transient != nil {

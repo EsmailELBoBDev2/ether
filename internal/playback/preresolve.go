@@ -3318,6 +3318,10 @@ func (m *Manager) takeWarmResolution(ctx context.Context, id identity, profile c
 			release()
 		}
 	}()
+	if joining {
+		// The preparation now works for a viewer who waits.
+		e.markPlay(ctx)
+	}
 	if joining && !e.playProbe {
 		e.markPromoted()
 		select {

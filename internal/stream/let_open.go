@@ -1,40 +1,42 @@
 package stream
 
 import (
-	"context"
+	"sync"
 	"time"
-
-	"github.com/braedonsaunders/ether/internal/core"
 )
 
+// While somebody waits for a picture, a running film orders only what its own
+// player reads within the next seconds. The rest would take the connections and
+// the line the other title needs. Held back is what is not ordered yet, so it
+// keeps no worker busy, and nobody can come to wait for it.
+//
+// Somebody waits from Play or a jump until a few seconds of film are in hand,
+// and never longer than letOpenAtMost: on a line that cannot carry both, or for
+// a player that never holds much, the running film would otherwise lose its
+// reserve for good.
 const (
 	// comfortable is how long before the player reads an article it can still
 	// be ordered in peace.
 	comfortable = 10 * time.Second
-	// letOpenCheck is how often a held order looks whether it may go.
+	// letOpenAtMost is how long one Play, jump or opening article counts.
+	letOpenAtMost = 15 * time.Second
+	// letOpenCheck is how often a film looks whether it may order again.
 	letOpenCheck = 250 * time.Millisecond
 )
 
-// letOthersOpen holds back what a running film orders ahead while somebody else
-// waits for a picture: its articles would take the connections and the line the
-// other title needs. What the player reads within the next seconds is not held,
-// so the film runs on.
-func (e *Engine) letOthersOpen(ctx context.Context, prio core.Priority, fo fetchOpts) error {
-	if fo.meter == nil || fo.meter.owner == nil || prio == core.PriorityLive {
-		return nil
+// noteOpening counts an article a title needs to open until it is called back.
+func (e *Engine) noteOpening() (done func()) {
+	e.openings.Add(1)
+	end := sync.OnceFunc(func() { e.openings.Add(-1) })
+	t := time.AfterFunc(letOpenAtMost, end)
+	return func() {
+		t.Stop()
+		end()
 	}
-	for (prio == core.PriorityPrefetch || fo.near != nil && fo.near() > comfortable) && e.anotherWaits(fo.meter.owner) {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(letOpenCheck):
-		}
-	}
-	return nil
 }
 
-// anotherWaits reports whether a title is just being opened, or one other than
-// self's is being read that has next to nothing in hand.
+// anotherWaits reports whether a title is being opened, or somebody waits for
+// the picture of one other than self's.
 func (e *Engine) anotherWaits(self *source) bool {
 	if e.openings.Load() > 0 {
 		return true
@@ -42,12 +44,23 @@ func (e *Engine) anotherWaits(self *source) bool {
 	if e.active.Load() <= 1 {
 		return false
 	}
-	cutoff := time.Now().Add(-activeStreamWindow).UnixNano()
+	now := time.Now().UnixNano()
 	found := false
 	e.sources.Range(func(k, _ any) bool {
 		s := k.(*source)
-		found = s != self && s.waits.Load() && !s.playPaused.Load() && s.lastRead.Load() > cutoff && s.ctx.Err() == nil
+		found = s != self && s.waitsUntil.Load() > now && !s.playPaused.Load() && s.ctx.Err() == nil
 		return !found
 	})
 	return found
+}
+
+// orderLater has the near read-ahead look again soon.
+func (s *source) orderLater() {
+	if s.letsOpen.Swap(true) {
+		return
+	}
+	time.AfterFunc(letOpenCheck, func() {
+		s.letsOpen.Store(false)
+		s.kickReadAhead()
+	})
 }

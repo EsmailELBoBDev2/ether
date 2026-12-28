@@ -61,6 +61,10 @@ func (s *source) observeThroughputRead(ctx context.Context, c *cursor, jump bool
 		t.first, t.trialSince = time.Time{}, time.Time{}
 		t.backups = nil
 	}
+	if !c.waited || jump {
+		c.waited = true
+		s.waitsUntil.Store(time.Now().Add(letOpenAtMost).UnixNano())
+	}
 	t.demand = demand
 	s.sampleThroughput(t, time.Now())
 }
@@ -190,7 +194,9 @@ func (s *source) sampleThroughput(t *playbackThroughput, now time.Time) bool {
 	}
 	t.borrowing.Store(t.active && t.trialSince.IsZero())
 	t.at, t.delivery, t.buffer, t.rate, t.need = now, delivered, buffer, rate, need
-	s.waits.Store(float64(buffer) < min(need*predictiveRunway.Seconds(), float64(s.plan.size-off)))
+	if float64(buffer) >= min(float64(s.playRate.Load())*predictiveRunway.Seconds(), float64(s.plan.size-off)) {
+		s.waitsUntil.Store(0)
+	}
 	return true
 }
 

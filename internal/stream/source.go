@@ -47,6 +47,7 @@ type cursor struct {
 	scheduled      int64 // confirmed frontier after the scheduler returns
 	used           time.Time
 	verifying      bool // one archive-layout verification per cursor
+	waited         bool // counted as waiting for a picture (noteWaits); guarded by the source's throughput.mu
 	blocked        bool // failed verification waits for a new foreground read
 	backoffBlocked bool // paused during provider backoff; resumes once active read succeeds
 
@@ -105,7 +106,8 @@ type source struct {
 	retentionBase [][2]int64
 
 	playRate        atomic.Int64       // playback bytes per second; 0 = unknown
-	waits           atomic.Bool        // the viewer has next to nothing in hand; see sampleThroughput
+	waitsUntil      atomic.Int64       // UnixNano; the viewer waits for a picture (noteWaits)
+	letsOpen        atomic.Bool        // a look whether orders held back may go is due
 	lastRead        atomic.Int64       // UnixNano of the last demand read
 	playPaused      atomic.Bool        // true while viewer playback is paused
 	playWaiting     atomic.Bool        // loop waits for new work, outside provider backoff
@@ -1140,6 +1142,10 @@ func (s *source) scheduleCursor(from, to int64, c *cursor) int64 {
 			if s.e.hot.has(key) {
 				continue
 			}
+			if c != nil && s.untilRead(c, inner) > comfortable && s.e.anotherWaits(s) {
+				s.orderLater()
+				return inner
+			}
 			started := s.startRA(func() bool {
 				fo := s.fo
 				if s.e.repairOptions().Enabled {
@@ -1237,6 +1243,7 @@ type rangeOpts struct {
 	// retries the range after backing off.
 	failFast bool
 	missing  func(begin, end int64) bool // affected media range in playback read-ahead
+	hold     func(off int64) bool        // the article at off is not ordered yet; asked again until it may be
 }
 
 // prefetchRangeN is prefetchRange as o says.
@@ -1325,6 +1332,20 @@ func (e *Engine) prefetchRangeN(ctx context.Context, rel *release, p *plan, rele
 		if yield != nil && yield() {
 			wg.Wait()
 			return context.Canceled
+		}
+		if o.hold != nil {
+			begin, _, _ := j.pf.rangeOf(j.i)
+			at := base + j.pc.bufOff + max(begin, j.pc.off) - j.pc.off
+			for rctx.Err() == nil && o.hold(at) {
+				select {
+				case <-rctx.Done():
+				case <-time.After(letOpenCheck):
+				}
+			}
+			if rctx.Err() != nil {
+				<-sem
+				break
+			}
 		}
 		wg.Add(1)
 		go func(j job) {

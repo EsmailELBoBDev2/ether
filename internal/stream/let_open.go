@@ -10,15 +10,17 @@ import (
 // the line the other title needs. Held back is what is not ordered yet, so it
 // keeps no worker busy, and nobody can come to wait for it.
 //
-// Somebody waits from Play or a jump until a few seconds of film are in hand,
-// and never longer than letOpenAtMost: on a line that cannot carry both, or for
-// a player that never holds much, the running film would otherwise lose its
-// reserve for good.
+// Somebody waits from Play or a jump until a few seconds of film are in hand.
+// Neither that nor the film held back goes on for longer than letOpenAtMost: on
+// a line that cannot carry both, for a player that never holds much, or while a
+// title goes through one copy after the other, the running film would otherwise
+// lose its reserve.
 const (
 	// comfortable is how long before the player reads an article it can still
 	// be ordered in peace.
 	comfortable = 10 * time.Second
-	// letOpenAtMost is how long one Play, jump or opening article counts.
+	// letOpenAtMost is how long one Play, jump or opening article counts, and
+	// how long a film is held back until nobody has waited for as long.
 	letOpenAtMost = 15 * time.Second
 	// letOpenCheck is how often a film looks whether it may order again.
 	letOpenCheck = 250 * time.Millisecond
@@ -52,6 +54,34 @@ func (e *Engine) anotherWaits(self *source) bool {
 		return !found
 	})
 	return found
+}
+
+// letOpen adds up how long a film has been held back.
+type letOpen struct {
+	mu   sync.Mutex
+	last time.Time // when somebody was last seen waiting
+	held time.Duration
+}
+
+// may reports whether the film is held back once more, now that somebody waits.
+// Between two copies nobody waits for a moment, so a short gap ends nothing.
+func (l *letOpen) may(now time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	switch gap := now.Sub(l.last); {
+	case gap >= letOpenAtMost:
+		l.held = 0
+	case gap <= 2*letOpenCheck:
+		l.held += gap
+	}
+	l.last = now
+	return l.held < letOpenAtMost
+}
+
+// holdsBack reports whether the article at off is left for later because
+// another title waits for its picture.
+func (s *source) holdsBack(c *cursor, off int64) bool {
+	return s.untilRead(c, off) > comfortable && s.e.anotherWaits(s) && s.lets.may(time.Now())
 }
 
 // orderLater has the near read-ahead look again soon.

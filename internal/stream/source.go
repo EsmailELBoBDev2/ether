@@ -47,7 +47,7 @@ type cursor struct {
 	scheduled      int64 // confirmed frontier after the scheduler returns
 	used           time.Time
 	verifying      bool // one archive-layout verification per cursor
-	waited         bool // counted as waiting for a picture (noteWaits); guarded by the source's throughput.mu
+	waited         bool // counted as waiting for a picture ; guarded by the source's throughput.mu
 	blocked        bool // failed verification waits for a new foreground read
 	backoffBlocked bool // paused during provider backoff; resumes once active read succeeds
 
@@ -106,7 +106,8 @@ type source struct {
 	retentionBase [][2]int64
 
 	playRate        atomic.Int64       // playback bytes per second; 0 = unknown
-	waitsUntil      atomic.Int64       // UnixNano; the viewer waits for a picture (noteWaits)
+	waitsUntil      atomic.Int64       // UnixNano; the viewer waits for a picture until then at most
+	lets            letOpen            // how long another title has held this film's orders back
 	letsOpen        atomic.Bool        // a look whether orders held back may go is due
 	lastRead        atomic.Int64       // UnixNano of the last demand read
 	playPaused      atomic.Bool        // true while viewer playback is paused
@@ -1142,7 +1143,7 @@ func (s *source) scheduleCursor(from, to int64, c *cursor) int64 {
 			if s.e.hot.has(key) {
 				continue
 			}
-			if c != nil && s.untilRead(c, inner) > comfortable && s.e.anotherWaits(s) {
+			if c != nil && s.holdsBack(c, inner) {
 				s.orderLater()
 				return inner
 			}

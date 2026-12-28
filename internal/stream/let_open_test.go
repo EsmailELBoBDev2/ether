@@ -151,3 +151,39 @@ func TestAnOpeningTitleCountsAsWaiting(t *testing.T) {
 		}
 	})
 }
+
+// A title that goes through one slow copy after the other holds a running film
+// back once and not for the whole search. The next Play counts anew.
+func TestALongSearchHoldsAFilmBackOnlyOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const article = 50 << 10
+		f := newFakeFetcher()
+		e := newTestEngine(t, f, &memSegmentCache{}, Options{})
+		film := openSource(t, e, "film", post(t, f, article, postFile{name: "film.mkv", data: mkvBytes(9, 40*article)})).(*source)
+		film.SetPlaybackDuration(200 * time.Second)
+		held := func(d time.Duration) (held time.Duration) {
+			for ; d > 0; d -= letOpenCheck {
+				if film.holdsBack(&cursor{}, 10*article) {
+					held += letOpenCheck
+				}
+				time.Sleep(letOpenCheck)
+			}
+			return held
+		}
+		search := func() (all time.Duration) {
+			for range 5 {
+				done := e.noteOpening()
+				all += held(12 * time.Second)
+				done()
+				all += held(time.Second)
+			}
+			return all
+		}
+		for i := range 2 {
+			if got := search(); got < letOpenAtMost-time.Second || got > letOpenAtMost+time.Second {
+				t.Errorf("search %d held the film back for %v, want about %v", i+1, got, letOpenAtMost)
+			}
+			time.Sleep(letOpenAtMost)
+		}
+	})
+}

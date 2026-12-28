@@ -130,6 +130,7 @@ type fetchOpts struct {
 	burstUntil       time.Time
 	parallel         int                   // independent bulk-reader window concurrency
 	repairValid      func() bool           // readahead cursor still needs this work
+	elsewhere        func() bool           // the viewer has a copy that needs no news server
 	onMissing        func() bool           // speculative caller found a gap, before repair
 	cacheID          string                // release ID for the disk cache; "" = don't use it
 	meter            *deliveryMeter        // the source this fetch delivers for; nil = none
@@ -1238,7 +1239,14 @@ func (e *Engine) fetchFlight(ctx context.Context, fl *flight, pf *postedFile, i 
 			return seg, false, err
 		}
 		if prio == core.PriorityLive && fl != nil {
-			if bw, ok := e.fetcher.(providerBackoffWaiter); ok && bw.IsProviderBackoff(err) {
+			bw, _ := e.fetcher.(providerBackoffWaiter)
+			// A connection that could not be made is waited out only while the
+			// viewer has no other source to go on with.
+			waits := func(err error) bool {
+				return bw != nil && bw.IsProviderBackoff(err) &&
+					(errors.Is(err, core.ErrSourceResting) || fo.elsewhere == nil || !fo.elsewhere())
+			}
+			if waits(err) {
 				for {
 					until, liveCtx := e.flightHoldState(fl)
 					if until.IsZero() || liveCtx == nil || !time.Now().Before(until) || liveCtx.Err() != nil {
@@ -1264,7 +1272,7 @@ func (e *Engine) fetchFlight(ctx context.Context, fl *flight, pf *postedFile, i 
 						fo.tally.fetchedSlot(pf, i, seg)
 						return seg, false, nerr
 					}
-					if !bw.IsProviderBackoff(err) {
+					if !waits(err) {
 						break
 					}
 				}

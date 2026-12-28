@@ -2,6 +2,7 @@ package playback
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -156,6 +157,17 @@ func startingUsenetSnapshot(s *session) *core.PlaySession {
 		IndependentRead: s.ident.staticRead || s.ident.discNavigation, PlaybackGroup: s.playbackGroup}
 }
 
+// playsElsewhere reports whether s has a copy left that needs no news server.
+func (m *Manager) playsElsewhere(s *session) bool {
+	s.mu.Lock()
+	alternates, tried := slices.Clone(s.alternates), slices.Clone(s.tried)
+	s.mu.Unlock()
+	return slices.ContainsFunc(alternates, func(alt core.Release) bool {
+		return alt.Protocol != core.ProtocolUsenet && !slices.Contains(tried, alt.ID) && !m.alternateUnreachable(alt) &&
+			m.sourceAllowedByAlwaysUsenet(alt) && m.ownerPinAllows(s, alt.ID)
+	})
+}
+
 // withUsenetPlaybackDemand tags actual viewer and encoder reads. It uses
 // source bitrate at real time until the encoder reports a faster input pace.
 func (m *Manager) withUsenetPlaybackDemand(ctx context.Context, g *generation, encoder bool) context.Context {
@@ -168,6 +180,7 @@ func (m *Manager) withUsenetPlaybackDemand(ctx context.Context, g *generation, e
 				m.noteUsenetThroughput(g.sess, ev)
 			}
 		},
+		Elsewhere: func() bool { return m.playsElsewhere(g.sess) },
 	}
 	if encoder && m.deps.HLSLookup != nil {
 		demand.EncoderSpeed = func() float64 {

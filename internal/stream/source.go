@@ -47,7 +47,7 @@ type cursor struct {
 	scheduled      int64 // confirmed frontier after the scheduler returns
 	used           time.Time
 	verifying      bool // one archive-layout verification per cursor
-	waited         bool // counted as waiting for a picture ; guarded by the source's throughput.mu
+	waited         bool // counted as waiting for a picture; guarded by the source's throughput.mu
 	blocked        bool // failed verification waits for a new foreground read
 	backoffBlocked bool // paused during provider backoff; resumes once active read succeeds
 
@@ -409,7 +409,9 @@ func (s *source) readAtOpts(parent context.Context, p []byte, off int64, ahead b
 	defer cancel()
 	fo := s.fo
 	fo.tally, fo.reader = tally, tally
-	if cur != nil && prio == core.PriorityLive && core.UsenetPlaybackDemandFrom(parent).Report != nil {
+	demand := core.UsenetPlaybackDemandFrom(parent)
+	fo.elsewhere = demand.Elsewhere
+	if cur != nil && prio == core.PriorityLive && demand.Report != nil {
 		s.observeThroughputRead(parent, cur, afterJump)
 		fo.throughputCursor = cur
 	}

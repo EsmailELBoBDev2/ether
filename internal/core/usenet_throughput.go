@@ -44,6 +44,8 @@ type UsenetThroughputEvent struct {
 type UsenetPlaybackDemand struct {
 	EncoderSpeed func() float64
 	Report       func(UsenetThroughputEvent)
+	// Elsewhere reports whether a copy that needs no news server can take over.
+	Elsewhere func() bool
 }
 
 type usenetPlaybackDemandKey struct{}

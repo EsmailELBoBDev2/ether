@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -286,13 +287,22 @@ func openMedia(t *testing.T, e *Engine, id string, nzbData []byte) core.MediaSou
 }
 
 // While the line is out no connection can be made. The first read to find out
-// meets the failure itself, before the provider is known to rest, and waits too.
+// meets the failure itself, before the provider is known to rest, and waits too,
+// unless the viewer can go on with a copy from elsewhere.
 func TestAPlayersReadWaitsWhileNoConnectionCanBeMade(t *testing.T) {
 	for _, tc := range []struct {
-		out  time.Duration
-		want bool
-	}{{10 * time.Second, true}, {20 * time.Second, true}, {35 * time.Second, true}, {5 * time.Minute, false}} {
-		t.Run(tc.out.String(), func(t *testing.T) {
+		name      string
+		out       time.Duration
+		elsewhere bool
+		want      bool
+	}{
+		{"10 s", 10 * time.Second, false, true},
+		{"20 s", 20 * time.Second, false, true},
+		{"35 s", 35 * time.Second, false, true},
+		{"minutes", 5 * time.Minute, false, false},
+		{"a copy elsewhere", 35 * time.Second, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				const part = 64 << 10
 				want := mkvBytes(41, 8*part)
@@ -311,20 +321,85 @@ func TestAPlayersReadWaitsWhileNoConnectionCanBeMade(t *testing.T) {
 					}})
 				defer fetcher.Close()
 				e := newTestEngine(t, fetcher, nil, Options{})
-				film := openSource(t, e, "film", posted.NZB)
+				film := openSource(t, e, "film", posted.NZB).(*source)
 				back = time.Now().Add(tc.out)
 				fetcher.Redial()
+				ctx := core.WithUsenetPlaybackDemand(t.Context(), core.UsenetPlaybackDemand{Elsewhere: func() bool { return tc.elsewhere }})
 				start := time.Now()
 				got := make([]byte, part)
-				_, err = film.ReadAt(got, 5*part)
+				_, err = film.ReadAtContext(ctx, got, 5*part)
 				took := time.Since(start)
 				if (err == nil) != tc.want || err == nil && !bytes.Equal(got, want[5*part:6*part]) {
 					t.Errorf("the read ended with %v after %v", err, took)
 				}
-				if took > min(tc.out, DefaultBackoffHold)+20*time.Second {
+				limit := min(tc.out, DefaultBackoffHold) + 20*time.Second
+				if tc.elsewhere {
+					limit = usenet.DefaultDialTimeout + time.Second
+				}
+				if took > limit {
 					t.Errorf("the read took %v", took)
 				}
 			})
 		})
+	}
+}
+
+// However many reads wait, a provider that can't be reached is asked again after
+// ever longer rests, also beside one that answers but lacks the article.
+func TestWaitingReadsLetAProviderRest(t *testing.T) {
+	for _, second := range []bool{false, true} {
+		for name, answer := range map[string]func(context.Context) error{
+			"refuses at once": func(context.Context) error {
+				return &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}
+			},
+			"does not answer": func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() },
+		} {
+			t.Run(fmt.Sprintf("%s, another provider %v", name, second), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					const part, reads = 64 << 10, 10
+					srv := nntptest.Start(t, nntptest.Options{Pipe: true})
+					without := nntptest.Start(t, nntptest.Options{Pipe: true})
+					posted, err := srv.Post(map[string][]byte{"video.mkv": mkvBytes(41, 40*part)}, part, nntptest.PostOptions{})
+					if err != nil {
+						t.Fatal(err)
+					}
+					providers := []config.UsenetProvider{srv.Provider("first", reads)}
+					if second {
+						providers = append(providers, without.Provider("second", reads))
+					}
+					var down atomic.Bool
+					var dials atomic.Int64
+					fetcher := usenet.New(providers, usenet.Options{MinIdle: -1, KeepAlive: -1,
+						DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+							if addr == net.JoinHostPort(without.Host(), fmt.Sprint(without.Port())) {
+								return without.Dial(ctx, network, addr)
+							}
+							if down.Load() {
+								dials.Add(1)
+								return nil, answer(ctx)
+							}
+							return srv.Dial(ctx, network, addr)
+						}})
+					defer fetcher.Close()
+					e := newTestEngine(t, fetcher, nil, Options{})
+					film := openSource(t, e, "film", posted.NZB)
+					down.Store(true)
+					fetcher.Redial()
+					start := time.Now()
+					var wg sync.WaitGroup
+					for i := range int64(reads) {
+						wg.Go(func() {
+							if _, err := film.ReadAt(make([]byte, 1000), (3*i+5)*part); err == nil {
+								t.Error("a read got an article from nowhere")
+							}
+						})
+					}
+					wg.Wait()
+					if took, n := time.Since(start), dials.Load(); took < DefaultBackoffHold || n > 2*reads {
+						t.Errorf("%d connections tried in %v for %d reads", n, took, reads)
+					}
+				})
+			})
+		}
 	}
 }

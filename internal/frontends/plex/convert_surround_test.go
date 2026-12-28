@@ -1,11 +1,13 @@
 package plex
 
 import (
+	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend"
 )
 
 func TestConvertSurroundAudioPlexAndroidMobile(t *testing.T) {
@@ -170,7 +172,7 @@ func TestAndroidMDEDecisionSurroundAudio(t *testing.T) {
 			f.srv.setTranscoder(&realDecider{f.trans})
 			f.playback.resolution = tc.source
 			if tc.stalled {
-				f.srv.starts.Remember(surroundHintKey(&Request{User: &ownerUser, ClientID: "android-client"}), f.srv.now())
+				f.srv.starts.Remember(frontend.StartHintKey{UserID: ownerUser.ID, ClientID: "android-client", Key: fightClub.Key}, frontend.StartStereo)
 			}
 			channels := tc.channels
 			if channels == 0 {
@@ -231,5 +233,27 @@ func TestAndroidMDEDecisionSurroundAudio(t *testing.T) {
 				t.Fatalf("want E-AC-3 5.1, got %v", audio)
 			}
 		})
+	}
+}
+
+func TestStereoReplayCoversBothPlans(t *testing.T) {
+	f := newFixture()
+	defer f.srv.Close()
+	f.srv.starts.Remember(frontend.StartHintKey{UserID: ownerUser.ID, ClientID: "app", Key: fightClub.Key}, frontend.StartStereo)
+	for _, want := range []bool{true, false} {
+		pr := &Request{User: &ownerUser, ClientID: "app"}
+		r := httptest.NewRequest("GET", "/video/:/transcode/universal/decision?path=/library/metadata/"+fightClub.Key.String(), nil)
+		r = r.WithContext(withRequest(t.Context(), pr))
+		first, err := f.srv.parseStartRequest(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		second, err := f.srv.parsePlayRequest(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if first.sourceSelectionCaps().SegmentedSurroundOff != want || second.caps.SegmentedSurroundOff != want {
+			t.Fatalf("stereo fallback before and after admission = %v, %v, want %v", first.sourceSelectionCaps().SegmentedSurroundOff, second.caps.SegmentedSurroundOff, want)
+		}
 	}
 }

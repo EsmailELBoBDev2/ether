@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/lru"
 )
 
 // Stalled-start protection. A native player can accept a decision, fetch
@@ -22,12 +23,9 @@ import (
 // for the rest of that session.
 //
 // Plex cannot be told to restart a player, and a player that has parsed the
-// stream header keeps it, so the session ends with a terminationText. A Dolby
-// Vision copy with an HDR10 base is remembered for this viewer, client and
-// title. The next start then delivers the base layer without
-// another prompt. A Plex for Android start that delivered Dolby/DTS audio in
-// segmented output is remembered for this viewer and client, and the next
-// start converts that audio. Anything else asks for another version.
+// stream header keeps it, so the session ends with a terminationText.
+// The promised HDR10 or stereo fallback belongs to the next play of this
+// title by this viewer on this client. Anything else asks for another version.
 const (
 	startStallWindow = 20 * time.Second
 	startStallAhead  = 30 * time.Second
@@ -37,8 +35,7 @@ const (
 
 	startWatchMax = 256
 	startWatchTTL = 10 * time.Minute
-	dvBaseHintMax = 512
-	dvBaseHintTTL = 24 * time.Hour
+	startHintMax  = 512
 )
 
 type startWatch struct {
@@ -52,7 +49,7 @@ type startWatch struct {
 type StartGuard struct {
 	mu      sync.Mutex
 	watches map[string]*startWatch // transcode session id
-	hints   map[StartHintKey]time.Time
+	hints   *lru.Cache[StartHintKey, frontend.StartFallback]
 }
 
 // Observe records one timeline for transcode session tid. It returns true
@@ -115,32 +112,28 @@ func (g *StartGuard) Forget(tid string) {
 	delete(g.watches, tid)
 }
 
-func (g *StartGuard) Remember(k StartHintKey, now time.Time) {
+func (g *StartGuard) Remember(k StartHintKey, fallback frontend.StartFallback) {
+	if k.ClientID == "" || k.Key == 0 {
+		return
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.hints == nil {
-		g.hints = map[StartHintKey]time.Time{}
+		g.hints = lru.New(lru.Options[StartHintKey, frontend.StartFallback]{MaxEntries: startHintMax})
 	}
-	g.expireLocked(now)
-	if _, ok := g.hints[k]; !ok && len(g.hints) >= dvBaseHintMax {
-		var oldest StartHintKey
-		var at time.Time
-		for hk, t := range g.hints {
-			if at.IsZero() || t.Before(at) {
-				oldest, at = hk, t
-			}
-		}
-		delete(g.hints, oldest)
-	}
-	g.hints[k] = now
+	previous, _ := g.hints.Get(k)
+	g.hints.Add(k, previous|fallback)
 }
 
-// BaseOnly reports a remembered, unexpired hint for k.
-func (g *StartGuard) BaseOnly(k StartHintKey, now time.Time) bool {
+func (g *StartGuard) Take(k StartHintKey) frontend.StartFallback {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	at, ok := g.hints[k]
-	return ok && now.Sub(at) < dvBaseHintTTL
+	if g.hints == nil {
+		return 0
+	}
+	fallback, _ := g.hints.Get(k)
+	g.hints.Remove(k)
+	return fallback
 }
 
 func (g *StartGuard) Expire(now time.Time) {
@@ -153,11 +146,6 @@ func (g *StartGuard) expireLocked(now time.Time) {
 	for id, w := range g.watches {
 		if now.Sub(w.seen) > startWatchTTL {
 			delete(g.watches, id)
-		}
-	}
-	for k, at := range g.hints {
-		if now.Sub(at) >= dvBaseHintTTL {
-			delete(g.hints, k)
 		}
 	}
 }

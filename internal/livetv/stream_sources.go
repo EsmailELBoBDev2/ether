@@ -877,6 +877,7 @@ type streamURLAuthorizer func(context.Context, string, *url.URL, *url.URL, func(
 
 type streamURLPolicy struct {
 	pluginID      string
+	sourceID      string
 	authorize     streamURLAuthorizer
 	source        func(context.Context) (Source, error)
 	sourceCDN     bool
@@ -1001,7 +1002,7 @@ func markStreamAnonymous(req *http.Request) {
 	*req = *req.WithContext(context.WithValue(req.Context(), streamAnonymousKey{}, true))
 }
 
-func (s *Service) applyStreamURLPolicy(client *http.Client, policy streamURLPolicy, resource bool, forward http.Header) {
+func (s *Service) applyStreamURLPolicy(client *http.Client, policy streamURLPolicy, resource bool, forward, media http.Header) {
 	if policy.pluginID != "" {
 		client.Transport = streamURLTransport{policy: policy, resource: resource, base: client.Transport, guarded: sourceUserAgentTransport{base: s.pluginStreamClient.Transport}}
 		client.Jar = nil
@@ -1030,6 +1031,7 @@ func (s *Service) applyStreamURLPolicy(client *http.Client, policy streamURLPoli
 				ua := via[0].Header.Get("User-Agent")
 				req.Header = forward.Clone()
 				req.Header.Set("User-Agent", ua)
+				applyMediaHeaders(req, media)
 				req.URL.User = nil
 				req.Host = ""
 				markStreamAnonymous(req)
@@ -1067,7 +1069,6 @@ func (p streamURLPolicy) requestHeaders(req *http.Request, origin string, header
 	}
 	if anonymous {
 		req.URL.User = nil
-		media = http.Header{"User-Agent": media.Values("User-Agent")}
 		markStreamAnonymous(req)
 	} else if sameOrigin {
 		req.Header = headers.Clone()
@@ -1097,6 +1098,13 @@ func (p streamURLPolicy) requestError(err error) error {
 	return &detail
 }
 
+func (p streamURLPolicy) openingAddress(raw string) string {
+	if p.pluginID != "" {
+		return ""
+	}
+	return raw
+}
+
 func livePluginID(raw string) string {
 	if path, ok := strings.CutPrefix(strings.TrimSpace(raw), "plugin:"); ok {
 		id, _, _ := strings.Cut(strings.TrimPrefix(path, "//"), "/")
@@ -1123,7 +1131,8 @@ func (s *Service) loadStreamPolicy(ctx context.Context, c Channel, input StreamS
 	var pluginID string
 	var source func(context.Context) (Source, error)
 	var sourceCDN bool
-	if sourceID := streamSourceOwner(c, input); sourceID != "" {
+	sourceID := streamSourceOwner(c, input)
+	if sourceID != "" {
 		src, err := s.storedSourceByID(ctx, sourceID)
 		if err != nil {
 			if requireOwner {
@@ -1143,13 +1152,13 @@ func (s *Service) loadStreamPolicy(ctx context.Context, c Channel, input StreamS
 		}
 		sourceCDN = pluginID != ""
 		sourcePlugin := pluginID
-		source = func(ctx context.Context) (Source, error) {
+		source = runningPlaybackSource(func(ctx context.Context) (Source, error) {
 			current, err := s.storedSourceByID(ctx, sourceID)
 			if err == nil && sourcePluginID(current) != sourcePlugin {
 				return Source{}, errStreamDestination
 			}
 			return current, err
-		}
+		})
 	}
 	if pluginID == "" {
 		pluginID = livePluginID(input.URL)
@@ -1166,7 +1175,7 @@ func (s *Service) loadStreamPolicy(ctx context.Context, c Channel, input StreamS
 	r.mu.RLock()
 	authorize := r.streamAuthorize
 	r.mu.RUnlock()
-	return streamURLPolicy{pluginID: pluginID, authorize: authorize, source: source, sourceCDN: sourceCDN}, nil
+	return streamURLPolicy{pluginID: pluginID, sourceID: sourceID, authorize: authorize, source: source, sourceCDN: sourceCDN}, nil
 }
 
 var errSilentInput = errors.New("live input has no audio")

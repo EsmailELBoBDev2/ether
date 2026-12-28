@@ -1009,7 +1009,7 @@ func (s *Service) serveInputRelay(w http.ResponseWriter, r *http.Request) {
 		s.serveRelayManifest(w, g, raw, streamPlaylistBase(res), body, hls)
 		return
 	}
-	if b, _ := body.Peek(min(body.Buffered(), 512)); root && !g.finite && textAnswer(b, raw) != nil {
+	if b, _ := body.Peek(min(body.Buffered(), 512)); root && !g.finite && textAnswer(b, g.policy.openingAddress(raw)) != nil {
 		http.Error(w, "upstream unavailable", http.StatusBadGateway)
 		return
 	}
@@ -1653,7 +1653,7 @@ func (s *Service) fetchRelayUpstream(ctx context.Context, cancel context.CancelF
 	}
 	forward := relayRequestHeaders(in, "Range", "If-Range")
 	policy, resource := g.requestPolicy(raw)
-	s.applyStreamURLPolicy(&client, policy, resource, forward)
+	s.applyStreamURLPolicy(&client, policy, resource, forward, mediaHeaders)
 	var account string
 	var limit int
 	if !segment && !g.finite {
@@ -1716,6 +1716,9 @@ func (s *Service) fetchRelayUpstream(ctx context.Context, cancel context.CancelF
 		var timedOut atomic.Bool
 		t := time.AfterFunc(budget(), func() { timedOut.Store(true); cancel() })
 		res, err := client.Do(req)
+		if err == nil {
+			err = policy.checkMedia(res)
+		}
 		err = policy.requestError(err)
 		if err == nil && g.refreshable && streamAccessExpired(res.StatusCode) {
 			g.streamDenied.Store(true)
@@ -1739,8 +1742,15 @@ func (s *Service) fetchRelayUpstream(ctx context.Context, cancel context.CancelF
 			}
 			return nil, context.DeadlineExceeded
 		}
+		if refusedInText(err) && res != nil {
+			if opening != "" {
+				door.failed(opening, err)
+			}
+			res.Body.Close()
+			return nil, err
+		}
 		if opening != "" && err == nil && res.StatusCode < 400 {
-			res.Body = &openingBody{ReadCloser: res.Body, door: door, key: opening, input: raw, opened: time.Now()}
+			res.Body = &openingBody{ReadCloser: res.Body, door: door, key: opening, input: policy.openingAddress(raw), opened: time.Now()}
 		} else if opening != "" && err == nil {
 			door.failed(opening, providerResponseError(res.StatusCode))
 		}

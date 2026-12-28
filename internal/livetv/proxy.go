@@ -154,11 +154,11 @@ func (s *Service) upstreamWithHeaders(ctx context.Context, raw string, r *http.R
 	client := *s.o.HTTPClient
 	scopeInputRedirects(&client, origin, headers, defaultUserAgent(), public...)
 	forward := relayRequestHeaders(r, "Range", "If-Range", "If-None-Match", "If-Modified-Since")
-	s.applyStreamURLPolicy(&client, policy, resource, forward)
 	var media http.Header
 	if len(public) > 0 {
 		media = public[0]
 	}
+	s.applyStreamURLPolicy(&client, policy, resource, forward, media)
 	var last error
 	for attempt := 0; attempt < 3; attempt++ {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
@@ -168,6 +168,9 @@ func (s *Service) upstreamWithHeaders(ctx context.Context, raw string, r *http.R
 		policy.requestHeaders(req, origin, headers, media)
 		applyMediaHeaders(req, forward)
 		res, err := client.Do(req)
+		if err == nil {
+			err = policy.checkMedia(res)
+		}
 		err = policy.requestError(err)
 		if err == nil && res.StatusCode < 500 && res.StatusCode != 429 {
 			return res, nil
@@ -177,6 +180,9 @@ func (s *Service) upstreamWithHeaders(ctx context.Context, raw string, r *http.R
 		}
 		if errors.Is(err, errStreamDestination) {
 			return nil, Diagnose("upstream_headers", err)
+		}
+		if refusedInText(err) {
+			return nil, err
 		}
 		last = err
 		if last == nil {

@@ -330,7 +330,7 @@ func TestPluginStreamRedirectProxyDNS(t *testing.T) {
 		case "first.edge.example/stream":
 			http.Redirect(w, req, "http://second.edge.example/stream", http.StatusFound)
 		case "second.edge.example/stream":
-			_, _ = io.WriteString(w, "media from proxy-only names")
+			_, _ = io.WriteString(w, "\x00media from proxy-only names")
 		case "panel.example/private":
 			http.Redirect(w, req, "http://first.edge.example/private", http.StatusFound)
 		case "first.edge.example/private":
@@ -340,7 +340,7 @@ func TestPluginStreamRedirectProxyDNS(t *testing.T) {
 		case "panel.example/pinned":
 			http.Redirect(w, req, "http://known.edge.example/stream", http.StatusFound)
 		case "192.0.2.7/stream":
-			_, _ = io.WriteString(w, "media from the pinned address")
+			_, _ = io.WriteString(w, "\x00media from the pinned address")
 		default:
 			t.Errorf("proxy received an unexpected destination: %s", req.URL.Hostname())
 			w.WriteHeader(http.StatusBadGateway)
@@ -396,13 +396,13 @@ func TestPluginStreamRedirectProxyDNS(t *testing.T) {
 		body, err := io.ReadAll(res.Body)
 		return string(body), err
 	}
-	if body, err := fetch("/live"); err != nil || body != "media from proxy-only names" || startLookups.Load() != 0 || proxyRequests.Load() != 3 {
+	if body, err := fetch("/live"); err != nil || body != "\x00media from proxy-only names" || startLookups.Load() != 0 || proxyRequests.Load() != 3 {
 		t.Fatalf("proxy-only chain: body=%q err=%v start lookups=%d proxy requests=%d", body, err, startLookups.Load(), proxyRequests.Load())
 	}
 	if _, err := fetch("/private"); !errors.Is(err, errStreamDestination) || privateLookups.Load() != 1 || proxyRequests.Load() != 5 {
 		t.Fatalf("second redirect with private DNS: err=%v lookups=%d proxy requests=%d", err, privateLookups.Load(), proxyRequests.Load())
 	}
-	if body, err := fetch("/pinned"); err != nil || body != "media from the pinned address" || proxyRequests.Load() != 7 {
+	if body, err := fetch("/pinned"); err != nil || body != "\x00media from the pinned address" || proxyRequests.Load() != 7 {
 		t.Fatalf("public local DNS: body=%q err=%v proxy requests=%d", body, err, proxyRequests.Load())
 	}
 	checkBypass := func() {
@@ -430,6 +430,8 @@ func TestPluginStreamPlaylistReferences(t *testing.T) {
 	const start = "https://panel.example/start.m3u8?token=opaque"
 	const edge = "https://playlist.example/show/media.m3u8"
 	const local = "https://panel.example/segment.ts"
+	const referer = "https://panel.example/watch"
+	const aesKey = "0123456789abcdef"
 	const master = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2000000\n" + edge + "\n"
 	const media = "#EXTM3U\n#EXT-X-TARGETDURATION:4\n" +
 		"#EXT-X-KEY:METHOD=AES-128,URI=\"https://keys.example/key.bin\"\n" +
@@ -439,12 +441,15 @@ func TestPluginStreamPlaylistReferences(t *testing.T) {
 	bodies := map[string]string{
 		"panel.example/start.m3u8":         master,
 		"playlist.example/show/media.m3u8": media,
-		"playlist.example/show/part.m4s":   "DATA",
-		"keys.example/key.bin":             "KEY",
+		"assets.example/part.m4s":          "DATA",
+		"keys.example/key.bin":             aesKey,
 		"init.example/init.mp4":            "INIT",
 		"panel.example/segment.ts":         "BACK",
 	}
 	s.pluginStreamClient = &http.Client{Transport: lifecycleTransport(func(req *http.Request) (*http.Response, error) {
+		if req.Header.Get("Referer") != referer {
+			return &http.Response{Request: req, StatusCode: http.StatusForbidden, Header: make(http.Header), Body: http.NoBody}, nil
+		}
 		for _, name := range []string{"Authorization", "Cookie", "X-Provider-Secret"} {
 			if (req.Header.Get(name) != "") != (req.URL.Path == "/start.m3u8") {
 				t.Errorf("%s got incorrect %s scope", req.URL.Path, name)
@@ -453,13 +458,20 @@ func TestPluginStreamPlaylistReferences(t *testing.T) {
 		if req.URL.Fragment != "" {
 			t.Error("internal provenance reached an upstream request")
 		}
+		if req.URL.Hostname() == "playlist.example" && req.URL.Path == "/show/part.m4s" {
+			return &http.Response{Request: req, StatusCode: http.StatusFound, Header: http.Header{"Location": {"https://assets.example/part.m4s"}}, Body: http.NoBody}, nil
+		}
 		key := req.URL.Hostname() + req.URL.Path
 		body, ok := bodies[key]
 		if !ok {
 			t.Errorf("unexpected upstream path %s", req.URL.Path)
 			return nil, errors.New("unexpected upstream path")
 		}
-		return &http.Response{Request: req, Header: make(http.Header), StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), ContentLength: int64(len(body))}, nil
+		header := make(http.Header)
+		if req.URL.Hostname() == "keys.example" {
+			header.Set("Content-Type", "application/octet-stream")
+		}
+		return &http.Response{Request: req, Header: header, StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), ContentLength: int64(len(body))}, nil
 	})}
 	s.SetPluginStreamURLAuthorizer(func(ctx context.Context, _ string, u, root *url.URL, allowCDN func(string) bool) (context.Context, bool, bool, error) {
 		granted := allowCDN != nil && allowCDN(u.Hostname())
@@ -478,7 +490,7 @@ func TestPluginStreamPlaylistReferences(t *testing.T) {
 	if _, err := s.setPlaybackDomains(ctx, "owner", []string{"panel.example"}); err != nil {
 		t.Fatal(err)
 	}
-	input := StreamSource{ID: "main", AuthSourceID: "owner", URL: start, Enabled: true}
+	input := StreamSource{ID: "main", AuthSourceID: "owner", URL: start, Enabled: true, Headers: map[string]string{"Referer": referer}}
 	c := Channel{ID: "plugin-playlist", SourceID: "owner"}
 	ss := &session{info: SessionInfo{Channel: c}, ctx: ctx, archiveInput: true}
 	if err := s.grantInputForContext(ctx, ss, input, headers, false, 0); err != nil {
@@ -499,7 +511,7 @@ func TestPluginStreamPlaylistReferences(t *testing.T) {
 	if code != http.StatusOK || len(refs) != 4 || strings.Contains(body, "example/") || strings.Contains(body, "opaque") {
 		t.Fatalf("loopback media: status=%d resources=%d", code, len(refs))
 	}
-	for i, want := range []string{"KEY", "INIT", "DATA", "BACK"} {
+	for i, want := range []string{aesKey, "INIT", "DATA", "BACK"} {
 		code, _, got := relayGet(t, refs[i], nil)
 		if code != http.StatusOK || got != want {
 			t.Fatalf("loopback resource %d: status=%d body=%q", i, code, got)
@@ -513,7 +525,7 @@ func TestPluginStreamPlaylistReferences(t *testing.T) {
 	if err := policy.bindStart(ctx, start); err != nil {
 		t.Fatal(err)
 	}
-	o := &providerOrigin{s: s, policy: policy, mediaURL: start, source: start, headers: headers}
+	o := &providerOrigin{s: s, policy: policy, mediaURL: start, source: start, headers: headers, public: redirectMediaHeaders(input.Headers)}
 	bodyBytes, base, err := o.media(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -619,6 +631,9 @@ func TestPluginStreamPlaylistProxyDNS(t *testing.T) {
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		proxyRequests.Add(1)
 		if body, ok := upstream[req.URL.String()]; ok {
+			if req.URL.Path == "/segment.ts" {
+				w.Header().Set("Content-Type", "video/mp2t")
+			}
 			_, _ = io.WriteString(w, body)
 			return
 		}

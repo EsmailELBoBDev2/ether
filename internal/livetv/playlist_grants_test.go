@@ -56,6 +56,7 @@ func TestPluginRelayPreservesExplicitPlaybackGrants(t *testing.T) {
 				} else if req.URL.Path == "/media.m3u8" {
 					fmt.Fprintf(w, "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\n%s\n#EXT-X-ENDLIST\n", row.piece)
 				} else {
+					w.Header().Set("Content-Type", "video/mp2t")
 					_, _ = io.WriteString(w, "media")
 				}
 			})
@@ -171,6 +172,7 @@ func TestPluginRelayPreservesStremioLANOrigin(t *testing.T) {
 		case "/other.m3u8":
 			fmt.Fprintf(w, "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\n%s/piece.ts\n#EXT-X-ENDLIST\n", foreign.URL)
 		case "/piece.ts":
+			w.Header().Set("Content-Type", "video/mp2t")
 			fmt.Fprint(w, "media")
 		default:
 			http.NotFound(w, req)

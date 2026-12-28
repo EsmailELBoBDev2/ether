@@ -703,6 +703,8 @@ names, point this computer's resolver at the VPN. `ALL_PROXY` is ignored.
 off. While it is on, a routed call that cannot reach the proxy fails; Ether
 does not dial that call directly.
 
+Ether hands a plugin stream address it can't look up itself to the proxy you configured, which may look it up in its own network.
+
 Hosted deployments can set the same address and routes with
 `ETHER_OUTBOUND_PROXY` (or `ETHER_OUTBOUND_PROXY_FILE` for a URL containing
 credentials) and `ETHER_OUTBOUND_PROXY_ROUTES`. Those fields become read-only

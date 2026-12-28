@@ -1,7 +1,9 @@
 package livetv
 
 import (
+	"bufio"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"errors"
 	"fmt"
@@ -374,20 +376,73 @@ func (b *openingBody) Close() error {
 // openingHead is how much of an answer is looked at.
 const openingHead = 1024
 
+// checkMedia inspects the same response that will be read by the tap or relay,
+// before it can reach ffmpeg or the shared segment cache.
+func (p streamURLPolicy) checkMedia(res *http.Response) error {
+	if p.pluginID == "" || res.StatusCode != http.StatusOK && res.StatusCode != http.StatusPartialContent {
+		return nil
+	}
+	// An AES-128 key may consist entirely of printable bytes.
+	if res.ContentLength == 16 && strings.HasPrefix(res.Header.Get("Content-Type"), "application/octet-stream") {
+		return nil
+	}
+	reader := bufio.NewReaderSize(res.Body, 512)
+	if magic, _ := reader.Peek(3); bytes.Equal(magic, []byte{0x1f, 0x8b, 0x08}) {
+		compressed := res.Body
+		decoded, err := gzip.NewReader(reader)
+		if err != nil {
+			return err
+		}
+		res.Body = struct {
+			io.Reader
+			io.Closer
+		}{decoded, closeFunc(func() error { return errors.Join(decoded.Close(), compressed.Close()) })}
+		res.ContentLength = -1
+		res.Header.Del("Content-Length")
+		res.Header.Del("Content-Encoding")
+		reader = bufio.NewReaderSize(res.Body, 512)
+	}
+	if _, err := reader.Peek(8); err != nil && !errors.Is(err, io.EOF) {
+		return err
+	}
+	_ = sniffHead(reader)
+	head, _ := reader.Peek(min(reader.Buffered(), 512))
+	if err := textAnswer(head, ""); err != nil {
+		return err
+	}
+	if len(head) < 8 && strings.HasPrefix(strings.ToLower(res.Header.Get("Content-Type")), "text/") &&
+		!bytes.HasPrefix(trimManifestHead(head), []byte("#EXTM3U")) {
+		return textRefusal(head, "")
+	}
+	res.Body = struct {
+		io.Reader
+		io.Closer
+	}{reader, res.Body}
+	return nil
+}
+
 // textAnswer is the refusal in an answer of plain text or a web page where a
 // stream or a playlist was asked for; nil for anything else. The first bytes
 // of a stream may look like text, so a very short head proves nothing, nor
-// does one that begins like a transport stream or is no valid text.
+// does one that begins like a transport stream or is no valid text. An empty
+// input suppresses the provider's words entirely.
 func textAnswer(head []byte, input string) error {
 	trimmed := trimManifestHead(head)
-	if len(trimmed) < 8 || head[0] == 0x47 && len(head) <= tsPacket ||
+	if len(trimmed) < 8 || input != "" && head[0] == 0x47 && len(head) <= tsPacket ||
 		bytes.HasPrefix(trimmed, []byte("#EXTM3U")) || bytes.HasPrefix(trimmed, []byte("<?xml")) || bytes.HasPrefix(trimmed, []byte("<MPD")) ||
 		!utf8.Valid(head) && !utf8.Valid(head[:len(head)-1]) && !utf8.Valid(head[:len(head)-2]) && !utf8.Valid(head[:len(head)-3]) ||
 		!strings.HasPrefix(http.DetectContentType(head), "text/") {
 		return nil
 	}
-	return &TuneError{Code: "provider_rate_limited", Stage: "upstream_headers", UpstreamStatus: http.StatusOK, cause: core.ErrNotAvailable,
-		ownerCause: fmt.Errorf("the provider answered with text instead of a stream: %q", providerWords(head, input))}
+	return textRefusal(head, input)
+}
+
+func textRefusal(head []byte, input string) error {
+	answer := &TuneError{Code: "provider_rate_limited", Stage: "upstream_headers", UpstreamStatus: http.StatusOK, cause: core.ErrNotAvailable}
+	if input != "" {
+		answer.ownerCause = fmt.Errorf("the provider answered with text instead of a stream: %q", providerWords(head, input))
+	}
+	return answer
 }
 
 // providerWords is what a provider wrote, for the log. Reports carry logs, so

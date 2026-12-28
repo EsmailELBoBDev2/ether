@@ -1,0 +1,221 @@
+package livetv
+
+import (
+	"bytes"
+	"compress/gzip"
+	"context"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+
+	"github.com/braedonsaunders/ether/internal/core"
+)
+
+const (
+	followupStart = "https://panel.example/live.m3u8?token=start-secret"
+	followupPiece = "https://edge.example/piece.ts?token=edge-secret"
+	followupList  = "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\n" + followupPiece + "\n"
+)
+
+func pluginFollowupSource(t *testing.T, log *slog.Logger, fetch lifecycleTransport) (*Service, Channel, StreamSource) {
+	t.Helper()
+	s := testService(t, Options{Logger: log})
+	s.pluginStreamClient = &http.Client{Transport: fetch}
+	s.SetPluginStreamURLAuthorizer(func(ctx context.Context, _ string, u, root *url.URL, allowCDN func(string) bool) (context.Context, bool, bool, error) {
+		if allowCDN != nil && allowCDN(u.Hostname()) {
+			return ctx, true, true, nil
+		}
+		if root != nil && allowCDN != nil && allowCDN(root.Hostname()) {
+			return ctx, true, false, nil
+		}
+		return ctx, false, false, errStreamDestination
+	})
+	if _, err := s.o.DB.ExecContext(t.Context(), "INSERT INTO livetv_sources(id,data) VALUES(?,?)", "plugin-source",
+		`{"id":"plugin-source","kind":"plugin:example.channels/channels","playbackCdnDomains":["panel.example"]}`); err != nil {
+		t.Fatal(err)
+	}
+	return s, Channel{ID: "plugin-channel", SourceID: "plugin-source"}, StreamSource{ID: "main", URL: followupStart, Enabled: true}
+}
+
+func followupResponse(req *http.Request, body string) *http.Response {
+	return &http.Response{Request: req, Header: make(http.Header), StatusCode: http.StatusOK,
+		Body: io.NopCloser(strings.NewReader(body)), ContentLength: int64(len(body))}
+}
+
+func TestPluginRelayUsesLastSourceAnswerWhileTheDatabaseIsAway(t *testing.T) {
+	for _, row := range []struct {
+		name, source string
+		want         int
+	}{
+		{"database away", "", http.StatusOK},
+		{"disabled", `{"id":"plugin-source","kind":"plugin:example.channels/channels","disabled":true}`, http.StatusBadGateway},
+		{"reassigned", `{"id":"plugin-source","kind":"plugin:another.channels/channels"}`, http.StatusBadGateway},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			s, c, input := pluginFollowupSource(t, nil, func(req *http.Request) (*http.Response, error) {
+				if req.URL.Path == "/live.m3u8" {
+					return followupResponse(req, followupList), nil
+				}
+				return followupResponse(req, "MEDIA"), nil
+			})
+			ss := &session{info: SessionInfo{Channel: c}, ctx: t.Context(), archiveInput: true}
+			if err := s.grantInputForContext(t.Context(), ss, input, http.Header{}, false, 0); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { s.revokeInput(ss) })
+			root, err := s.relayInput(ss)
+			if err != nil {
+				t.Fatal(err)
+			}
+			status, _, body := relayGet(t, root, nil)
+			refs := playlistURIs(body)
+			if status != http.StatusOK || len(refs) != 1 {
+				t.Fatalf("initial manifest: HTTP %d, %d pieces", status, len(refs))
+			}
+			if row.source == "" {
+				if err := s.o.DB.Close(); err != nil {
+					t.Fatal(err)
+				}
+			} else if _, err := s.o.DB.ExecContext(t.Context(), "UPDATE livetv_sources SET data=? WHERE id=?", row.source, c.SourceID); err != nil {
+				t.Fatal(err)
+			}
+			if status, _, body = relayGet(t, refs[0], nil); status != row.want || status == http.StatusOK && body != "MEDIA" {
+				t.Fatalf("piece after source change: HTTP %d (%q), want HTTP %d", status, body, row.want)
+			}
+			if row.source != "" {
+				if err := s.o.DB.Close(); err != nil {
+					t.Fatal(err)
+				}
+				if status, _, _ := relayGet(t, refs[0], nil); status != http.StatusBadGateway {
+					t.Fatalf("database failure restored a source that had been withdrawn: HTTP %d", status)
+				}
+			}
+		})
+	}
+}
+
+func TestPluginRelayRejectsTextAfterRedirectWithoutShowingIt(t *testing.T) {
+	const page = "Gateway response that must stay with the provider"
+	const pageURL = "https://other.example/refused?token=page-secret"
+	const rootPageURL = "https://other.example/refused.gz?token=page-secret"
+	var packed bytes.Buffer
+	zip := gzip.NewWriter(&packed)
+	_, _ = io.WriteString(zip, page)
+	if err := zip.Close(); err != nil {
+		t.Fatal(err)
+	}
+	buf := &lockedBuffer{}
+	log := slog.New(slog.NewTextHandler(buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	s, c, input := pluginFollowupSource(t, log, func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Path {
+		case "/live.m3u8":
+			return followupResponse(req, followupList), nil
+		case "/refused":
+			res := followupResponse(req, page)
+			res.Header.Set("Content-Type", "text/plain")
+			return res, nil
+		case "/refused.gz":
+			return followupResponse(req, packed.String()), nil
+		case "/redirect":
+			return &http.Response{Request: req, StatusCode: http.StatusFound, Header: http.Header{"Location": {rootPageURL}}, Body: http.NoBody}, nil
+		default:
+			return &http.Response{Request: req, StatusCode: http.StatusFound, Header: http.Header{"Location": {pageURL}}, Body: http.NoBody}, nil
+		}
+	})
+	ctx := t.Context()
+	ss := &session{info: SessionInfo{Channel: c}, ctx: ctx, archiveInput: true}
+	if err := s.grantInputForContext(ctx, ss, input, http.Header{}, false, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.revokeInput(ss) })
+	root, err := s.relayInput(ss)
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, _, body := relayGet(t, root, nil)
+	refs := playlistURIs(body)
+	if status != http.StatusOK || len(refs) != 1 {
+		t.Fatalf("initial manifest: HTTP %d, %d pieces", status, len(refs))
+	}
+	status, _, relayError := relayGet(t, refs[0], nil)
+	if status != http.StatusBadGateway || strings.Contains(relayError, page) {
+		t.Errorf("relay returned text as media: HTTP %d", status)
+	}
+	policy, err := s.streamPolicy(ctx, c, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := policy.bindStart(ctx, input.URL); err != nil {
+		t.Fatal(err)
+	}
+	o := &providerOrigin{s: s, policy: policy, source: input.URL, mediaURL: input.URL}
+	if _, err := o.get(ctx, followupPiece, 0, 0); err == nil || strings.Contains(err.Error(), page) || strings.Contains(err.Error(), "page-secret") {
+		t.Error("passthrough should refuse the page with a generic error")
+	}
+
+	input.URL = "https://panel.example/redirect?token=root-secret"
+	live := &session{info: SessionInfo{ID: "live", Channel: c}, ctx: ctx, inputURL: input.URL, inputSource: input}
+	if err := s.grantInputForContext(ctx, live, input, http.Header{}, false, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.revokeInput(live) })
+	if _, _, err := s.sniffInput(ctx, live, 7); err == nil {
+		t.Error("tap accepted a plain text root")
+	} else {
+		log.Warn("opening failed", Diagnose("source_start", err).LogAttrs()...)
+		for _, secret := range []string{page, "root-secret", "page-secret"} {
+			if strings.Contains(err.Error(), secret) || strings.Contains(buf.String(), secret) || strings.Contains(relayError, secret) {
+				t.Error("a provider body or token reached a playback error or the log")
+			}
+		}
+	}
+}
+
+func TestPluginPassthroughRefreshesTheRedirectedPlaylist(t *testing.T) {
+	for _, once := range []bool{false, true} {
+		t.Run(fmt.Sprintf("start_once=%t", once), func(t *testing.T) {
+			starts := 0
+			log := slog.New(slog.DiscardHandler)
+			s, c, input := pluginFollowupSource(t, log, func(req *http.Request) (*http.Response, error) {
+				if req.URL.Hostname() != "panel.example" {
+					return followupResponse(req, followupList), nil
+				}
+				starts++
+				if once && starts > 1 {
+					return &http.Response{Request: req, Header: make(http.Header), StatusCode: http.StatusGone, Body: http.NoBody}, nil
+				}
+				edge := fmt.Sprintf("https://edge-%d.example/playlist.m3u8", starts)
+				return &http.Response{Request: req, StatusCode: http.StatusFound, Body: http.NoBody, Header: http.Header{"Location": {edge}}}, nil
+			})
+			p := passthroughProducer{s: s, c: c, log: log, caps: core.ClientCaps{}, tl: newOwnedTimeline("test", log, nil, 0, nil)}
+			if err := p.openAttempt(t.Context(), input, input.URL, http.Header{}, false, false); err != nil {
+				t.Fatal(err)
+			}
+			for range 3 {
+				_, base, err := p.ingest.origin.media(t.Context())
+				if err != nil || base.Hostname() != "edge-1.example" {
+					t.Fatalf("did not refresh the selected playlist: %v", err)
+				}
+			}
+			if starts != 1 {
+				t.Fatalf("opened the one-time redirector %d times", starts)
+			}
+		})
+	}
+}
+
+func TestPluginTapSharesOneSourceAcrossChannels(t *testing.T) {
+	a := &inputGrant{source: "source", histChannel: "first", policy: streamURLPolicy{pluginID: "plugin", sourceID: "owner", ownerApproved: true}}
+	b := &inputGrant{source: "source", histChannel: "second", policy: a.policy}
+	if a.rootTapKey(followupStart, nil, nil) != b.rootTapKey(followupStart, nil, nil) {
+		t.Fatal("two channels of one source opened separate taps")
+	}
+	b.policy.sourceID = "another-owner"
+	if a.rootTapKey(followupStart, nil, nil) == b.rootTapKey(followupStart, nil, nil) {
+		t.Fatal("unrelated sources shared a plugin tap")
+	}
+}

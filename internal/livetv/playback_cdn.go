@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"sync"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -58,6 +59,42 @@ func sourceAllowsPlaybackHost(src Source, host string) bool {
 		}
 	}
 	return false
+}
+
+// Keep a running stream's last observed source configuration when the store
+// cannot answer. A successful revocation or removal replaces that answer.
+// Plugin grants are still checked independently on each request.
+func runningPlaybackSource(read func(context.Context) (Source, error)) func(context.Context) (Source, error) {
+	var mu sync.Mutex
+	var last Source
+	var lastErr error
+	var observed bool
+	return func(ctx context.Context) (Source, error) {
+		// Serialize reads so a stale answer can't replace a revocation.
+		mu.Lock()
+		defer mu.Unlock()
+		if ctx.Err() != nil {
+			return Source{}, ctx.Err()
+		}
+		src, err := read(ctx)
+		if ctx.Err() != nil {
+			return Source{}, ctx.Err()
+		}
+		var unreadable *sourceUnreadable
+		if !errors.As(err, &unreadable) && store.IsTemporary(err) {
+			if observed {
+				return last, lastErr
+			}
+			return Source{}, err
+		}
+		// Only the playback authorization fields need to live with the stream.
+		last = Source{Disabled: src.Disabled, PlaybackCDNDomains: src.PlaybackCDNDomains}
+		if plugin := sourcePluginID(src); plugin != "" {
+			last.Kind = "plugin:" + plugin
+		}
+		lastErr, observed = err, true
+		return last, lastErr
+	}
 }
 
 // setPlaybackDomains edits the grant independently of source imports. It also

@@ -237,7 +237,7 @@ func (o *providerOrigin) fetch(ctx context.Context, raw string, n, off int64, li
 	}
 	body, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, o.policy.requestError(err)
 	}
 	if int64(len(body)) > limit {
 		return nil, nil, fmt.Errorf("livetv: upstream object exceeds %d bytes", limit)
@@ -486,7 +486,7 @@ func (p *passthroughProducer) openAttempt(ctx context.Context, src StreamSource,
 		}
 		o.mediaURL = v.uri
 		p.log.Info("owned passthrough variant selected", "bandwidth", v.bandwidth, "height", v.height, "codecs", v.codecs, "variants", len(m.variants))
-	} else if base != nil && policy.pluginID == "" {
+	} else if base != nil {
 		o.mediaURL = base.String()
 	}
 	seed, seedBase := body, base

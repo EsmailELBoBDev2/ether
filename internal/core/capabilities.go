@@ -234,6 +234,10 @@ type SourceDeliveryReporter interface{ SourceDelivery() SourceDelivery }
 // Zero while nothing is awaited, and while the source itself waits before it asks again.
 type SilentSource interface{ SilentFor() time.Duration }
 
+// ConnectionWaiter tells whether what the source is asked for only waits for a
+// connection to a server. An open connection that brings nothing is not that.
+type ConnectionWaiter interface{ WaitsForConnection() bool }
+
 // RefusingSource tells whether the source's server gave an error as its last answer, a
 // short while ago. The source asks again by itself before a read says so.
 type RefusingSource interface{ Refuses() bool }

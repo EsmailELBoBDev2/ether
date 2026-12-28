@@ -48,6 +48,29 @@ func (f *Fetcher) HasServingProvider() bool {
 	return false
 }
 
+// Unreachable reports whether no provider that may have messageID has a connection:
+// each of them rests after a failed one, or is trying the next.
+func (f *Fetcher) Unreachable(messageID string) bool {
+	id, err := normalizeMessageID(messageID)
+	if f == nil || err != nil {
+		return false
+	}
+	f.mu.RLock()
+	pools := f.pools
+	f.mu.RUnlock()
+	missing, found := f.misses.get(id), false
+	for _, p := range pools {
+		if slices.Contains(missing, p.key) || p.brk.authDisabled() != nil {
+			continue
+		}
+		if p.establishedCount() > 0 {
+			return false
+		}
+		found = true
+	}
+	return found
+}
+
 // WaitRest waits for the first account to end a rest it takes after failures. It
 // reports false at once when none rests, or when ctx ends before that rest does.
 func (f *Fetcher) WaitRest(ctx context.Context) bool {

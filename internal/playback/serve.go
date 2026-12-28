@@ -1191,6 +1191,7 @@ func (m *Manager) copyRange(ctx context.Context, w io.Writer, g *generation, off
 			select {
 			case c, ok = <-ch:
 			default:
+				input.reads.Store(g)
 				input.waitingForData.Add(1)
 				c, ok = <-ch
 				input.waitingForData.Add(-1)

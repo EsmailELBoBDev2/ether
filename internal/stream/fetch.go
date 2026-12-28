@@ -22,6 +22,7 @@ import (
 type providerBackoffWaiter interface {
 	IsProviderBackoff(err error) bool
 	WaitProviderBackoff(ctx context.Context, messageID string, cause error) (bool, error)
+	Unreachable(messageID string) bool
 }
 
 func (e *Engine) isProviderBackoff(err error) bool {
@@ -53,6 +54,7 @@ type flightKey struct {
 
 // flight is one in-progress segment fetch that same-priority requests join.
 type flight struct {
+	id          string // message-ID of the article
 	encoderWarm bool
 	warmDemand  atomic.Pointer[warmArticleDemand]
 	transfer    core.SourceTransfer
@@ -381,6 +383,7 @@ func (e *Engine) segmentOnce(ctx context.Context, rel *release, pf *postedFile, 
 			fo.windowRead = windowRead{}
 		}
 		fl = &flight{
+			id:          id,
 			encoderWarm: prio == core.PriorityReadahead && core.IsEncoderWarm(ctx),
 			decoded:     make(chan struct{}),
 			stored:      make(chan struct{}),

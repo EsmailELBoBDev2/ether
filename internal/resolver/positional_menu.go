@@ -474,7 +474,7 @@ func descriptorAudioLanguages(rel core.Release, original string) []string {
 // menuRequest is req as a menu reads it: no pick, exclusion or history.
 func menuRequest(req core.ResolveRequest) core.ResolveRequest {
 	req.Prefer, req.PreferredOnly = "", false
-	req.Exclude, req.ExcludeReleases, req.SetAsideSlow = nil, nil, nil
+	req.Exclude, req.ExcludeReleases = nil, nil
 	req.PlayedRelease, req.PlayedSelector, req.PlayedReleaseRecord = "", "", nil
 	req.PresentedAudioLanguages = nil
 	req.ResumePlayback = false

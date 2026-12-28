@@ -412,20 +412,11 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 	}
 	var recheckLocalFallback bool
 	var preparedTried []string
-	var setAsideSlowID string
 	reusePlexTap := s.caps.Protocol == "plex" && probeViewer != nil && res != nil &&
 		(res.ProfileIdentity == "" || res.ProfileIdentity == profileKey(profile))
 	settledRelease := ""
 	if reusePlexTap && res.AudioSettled {
 		settledRelease = res.Release.ID
-	}
-	slowPrepared := !replaying && !reusePlexTap && auto && res != nil && !racedWarm && resumeRelease == "" && s.offlineOriginal == nil && !s.caps.Download &&
-		s.caps.BroadcastBitrateKbps == 0 && !core.DiscNavigation(ctx) &&
-		m.rememberedSourceSlow(ctx, s.ident.key, playbackDeliveryRelease(res, nil)) && !m.hasAuthoritativeAutoChoice(ctx, s, res.Release.ID)
-	if slowPrepared {
-		preparedFallback, preparedFacts, preparedResume = res, cached, fromResume
-		setAsideSlowID = res.Release.ID
-		res, cached, fromResume = nil, nil, false
 	}
 	profileChanged := res != nil && res.ProfileIdentity != "" && res.ProfileIdentity != profileKey(profile)
 	if res != nil && !s.exact && !profileChanged {
@@ -771,10 +762,6 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 	defer func() { m.dropRace(besideLead) }()
 	for attempt := 0; (m.attemptAllowed(attempt) || besideLead != nil || res == nil && preparedFallback != nil) && ctx.Err() == nil && !audioSearch.Exhausted(); attempt++ {
 		resetPlexHeaderProbe(ctx)
-		if slowPrepared && (capFallbackAttempted || !m.attemptAllowed(attempt)) {
-			slowPrepared, capFallbackAttempted = false, false
-			alternates = nil
-		}
 		if capFallbackAttempted {
 			alternates = slices.DeleteFunc(slices.Clone(alternates), func(alt core.Release) bool {
 				return len(verifiedAlternates[alt.ID]) == 0
@@ -791,7 +778,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 		if s.caps.Protocol == "plex" {
 			alternates = m.plexAudioAlternates(ctx, audioSearch, alternates)
 		}
-		if !slowPrepared && !capFallbackAttempted && res == nil && preparedFallback != nil && (!hdrAuto || len(alternates) == 0) {
+		if !capFallbackAttempted && res == nil && preparedFallback != nil && (!hdrAuto || len(alternates) == 0) {
 			localAlternate := auto && slices.ContainsFunc(alternates, func(r core.Release) bool {
 				return r.GrantedLocalFile() && !slices.Contains(tried, r.ID)
 			})
@@ -902,7 +889,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 				resolveCtx = core.WithValidationPass(resolveCtx, continuation, morePasses == maxMoreCandidatePasses)
 			}
 			var rankedPool core.RankedCandidatePool
-			checkAudioPool := !checkedAudioPool && auto && len(wanted) > 0 && supportsAudioVerdicts && len(tried) == 0 && setAsideSlowID == "" && len(alternates) == 0
+			checkAudioPool := !checkedAudioPool && auto && len(wanted) > 0 && supportsAudioVerdicts && len(tried) == 0 && len(alternates) == 0
 			if checkAudioPool {
 				checkedAudioPool = true
 				resolveCtx = core.WithRankedCandidatePool(resolveCtx, func(pool core.RankedCandidatePool) { rankedPool = pool })
@@ -915,17 +902,17 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 			if s.caps.Protocol == "plex" && len(audioRejected) > 0 && len(alternates) > 0 && mode == searchAllAlternates {
 				// A usable source is already held. Try the ranked alternates
 				// before widening discovery or switching search strategy.
-				res, err = m.nextResolutionWithSetAside(resolveCtx, s, &tried, audioRejected, alternates, searchKnownAlternates, nil, setAsideSlowID)
+				res, err = m.nextResolutionWithBudget(resolveCtx, s, &tried, audioRejected, alternates, searchKnownAlternates, nil)
 				if res == nil && ctx.Err() == nil && !audioSearch.Exhausted() && !transientDatabaseOpen(err) {
 					if !searchExhausted(err) {
 						noteTransientSearch(resolveCtx)
 					}
 					// The alternate receipt is bounded and can omit sources
 					// from late discovery, rescue, or a lower quality tier.
-					res, err = m.nextResolutionWithSetAside(resolveCtx, s, &tried, audioRejected, nil, mode, nil, setAsideSlowID)
+					res, err = m.nextResolutionWithBudget(resolveCtx, s, &tried, audioRejected, nil, mode, nil)
 				}
 			} else {
-				res, err = m.nextResolutionWithSetAside(resolveCtx, s, &tried, audioRejected, alternates, mode, nil, setAsideSlowID)
+				res, err = m.nextResolutionWithBudget(resolveCtx, s, &tried, audioRejected, alternates, mode, nil)
 			}
 			if transientDatabaseOpen(err) {
 				return nil, preparingOpen(err)
@@ -960,7 +947,6 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 					continue
 				}
 				if preparedFallback != nil && ctx.Err() == nil {
-					slowPrepared = false
 					alternates = nil
 					continue
 				}
@@ -1662,10 +1648,6 @@ func (s *session) claimSlowSourceCandidate(current, candidate core.Release) bool
 // resolver results when selected for opening. Resolver passes that only
 // discover candidates do not spend a candidate attempt.
 func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, tried *[]string, audioRejected []core.Release, alternates []core.Release, mode alternateSearch, budget *failoverBudget) (*core.Resolution, error) {
-	return m.nextResolutionWithSetAside(ctx, s, tried, audioRejected, alternates, mode, budget, "")
-}
-
-func (m *Manager) nextResolutionWithSetAside(ctx context.Context, s *session, tried *[]string, audioRejected []core.Release, alternates []core.Release, mode alternateSearch, budget *failoverBudget, setAsideSlowID string) (*core.Resolution, error) {
 	if s.trials != nil {
 		ctx = s.trials.Context(ctx)
 	}
@@ -1696,9 +1678,6 @@ func (m *Manager) nextResolutionWithSetAside(ctx context.Context, s *session, tr
 	// Disc admission selected a specific source. Keep its exact fence
 	// unless a recovery mode below explicitly permits another source.
 	req := core.ResolveRequest{Title: s.title, Client: s.caps, Prefer: prefer, PreferredOnly: exact, Exclude: exclude, ExcludeReleases: audioRejected}
-	if setAsideSlowID != "" && !slices.Contains(exclude, setAsideSlowID) {
-		req.SetAsideSlow = []string{setAsideSlowID}
-	}
 	if slowSearch {
 		req.ExcludeReleases = append(slices.Clone(req.ExcludeReleases), s.slowSourceExclusions(slowCurrent)...)
 	}

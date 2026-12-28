@@ -166,11 +166,7 @@ func (pass *resolvePass) hedgeRescue() passAnswer {
 	// better was on offer, here or in a release this failover excludes)
 	// waits until everything comparable, a rescue search included, has
 	// failed. Then it plays, and the trace says why.
-	referenceExclude := pass.req.Exclude
-	if len(pass.req.SetAsideSlow) > 0 {
-		referenceExclude = append(slices.Clone(pass.req.Exclude), pass.req.SetAsideSlow...)
-	}
-	pass.reference = s.referenceHeight(pass.candidates, referenceExclude)
+	pass.reference = s.referenceHeight(pass.candidates, pass.req.Exclude)
 	if errors.Is(pass.optimisticErr, core.ErrBudgetExhausted) {
 		pass.budgetErr = pass.optimisticErr
 		pass.optimisticErr = nil

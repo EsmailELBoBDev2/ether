@@ -60,7 +60,6 @@ type candidate struct {
 	graceStart         time.Time       // discovery start, set only when preparation overran the grace
 	fallbacks          []candidate     // quiet fallbacks inside the same near-duplicate repost group
 
-	playbackSlowness     int
 	preDeliveryBandwidth int
 	deliveryDemotion     core.AutoSelectionReason
 	autoReason           core.AutoSelectionReason

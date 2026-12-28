@@ -105,9 +105,9 @@ type generation struct {
 	ctx           context.Context
 	cancel        context.CancelFunc
 
-	deliveryVerdict playbackDeliveryVerdict
-	downloadFailure sync.Once // marks the release unhealthy once per generation
-	deferredHealth  sync.Once
+	reportedRecovery atomic.Bool
+	downloadFailure  sync.Once // marks the release unhealthy once per generation
+	deferredHealth   sync.Once
 	// articleMissing records that a read hit core.ErrArticleMissing.
 	articleMissing         atomic.Bool
 	deadRead               atomic.Pointer[sourceRead] // most recent hard stall

@@ -1084,7 +1084,7 @@ func IsSurroundAudioCodec(c string) bool {
 		return true
 	}
 	switch strings.ToLower(strings.TrimSpace(c)) {
-	case "ac3", "dts", "dtshd", "dts-hd", "dtshd_ma", "dca", "dca-ma", "truehd", "mlp":
+	case "ac3", "dts", "dtshd", "dts-hd", "dts_hd", "dtshd_ma", "dca", "dca-ma", "truehd", "mlp":
 		return true
 	}
 	return false
@@ -1145,6 +1145,14 @@ func (c ClientCaps) DeliveryVideoCodecs() []string {
 func (c ClientCaps) SupportsVideo(codec string) bool {
 	if codec == "av1" || codec == "av01" {
 		return contains(c.VideoCodecs, "av1") || contains(c.VideoCodecs, "av01")
+	}
+	// Release names say "mpeg2" and "xvid"; players and probes say "mpeg2video"
+	// and "mpeg4". XviD is one MPEG-4 Part 2 encoder, so only that way round.
+	switch codec {
+	case "mpeg2", "mpeg2video":
+		return contains(c.VideoCodecs, "mpeg2") || contains(c.VideoCodecs, "mpeg2video")
+	case "xvid":
+		return contains(c.VideoCodecs, "xvid") || contains(c.VideoCodecs, "mpeg4")
 	}
 	return contains(c.VideoCodecs, codec)
 }
@@ -1209,13 +1217,13 @@ func canonicalAudioCodec(codec string) string {
 	switch s {
 	case "mp4a":
 		return "aac"
-	case "eac3", "ec3", "ec-3", "e-ac3", "e-ac-3", "eac3-joc":
+	case "eac3", "ec3", "ec-3", "e-ac3", "e-ac-3", "eac3-joc", "eac3_joc":
 		return "eac3"
 	case "ac-3":
 		return "ac3"
 	case "dca":
 		return "dts"
-	case "dts-hd", "dtshd_ma", "dca-ma":
+	case "dts-hd", "dts_hd", "dtshd_ma", "dca-ma":
 		return "dtshd"
 	case "mlp":
 		return "truehd"

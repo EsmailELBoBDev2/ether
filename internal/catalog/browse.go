@@ -549,18 +549,22 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 	// A title-sorted page probes a positive studio filter per row instead of
 	// enumerating every matching title; the total (above) keeps the
 	// studio-index-driven IN-list form.
+	fewOfStudio := false
 	if resolvedStudios == nil {
-		pageWhere = c.studioProbe(ctx, pageWhere, q.Filter)
+		pageWhere, fewOfStudio = c.studioProbe(ctx, pageWhere, q.Filter)
 	}
 	keysetHint := c.browseIndexHint(q.Filter)
 	withoutLast := false
-	if keysetHint == "" && q.Filter.IncludeKeys == nil && (indexedClientPage || manyWithout(q) && wholeType(q.Filter)) {
+	// The few titles of a small studio are found by the studio and sorted. An index
+	// named here would lead through the whole library, up to its end when the studio
+	// has less than a page.
+	if keysetHint == "" && !fewOfStudio && q.Filter.IncludeKeys == nil && (indexedClientPage || manyWithout(q) && wholeType(q.Filter)) {
 		if index := plexClientCoverIndex(q); index != "" {
 			keysetHint = c.indexedBy(index)
 			withoutLast = manyWithout(q) && c.readsInOrder(index)
 		}
 	}
-	if keysetHint == "" && q.Sort == core.SortTitle && !q.SortLastViewed && len(q.SecondarySorts) == 0 && q.Filter.IncludeKeys == nil &&
+	if keysetHint == "" && !fewOfStudio && q.Sort == core.SortTitle && !q.SortLastViewed && len(q.SecondarySorts) == 0 && q.Filter.IncludeKeys == nil &&
 		slices.Contains(conditions, "t.adult=0") && (titleUnionScopes{scopes: []titleUnionCountScope{{filter: q.Filter}}}).walkable() {
 		// By name: without it a title that somebody plays, or a library with sources, had
 		// SQLite find every title through other indexes and sort them.
@@ -721,7 +725,7 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 		}
 		latestWhere := strings.Join(latestConds, " AND ")
 		if resolvedStudios == nil {
-			latestWhere = c.studioProbe(ctx, latestWhere, q.Filter)
+			latestWhere, _ = c.studioProbe(ctx, latestWhere, q.Filter)
 		}
 		// A known date added excludes titles released after now. A
 		// series' date added is its latest aired episode, or its premiere,

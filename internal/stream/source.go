@@ -1,6 +1,7 @@
 package stream
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -919,6 +920,27 @@ func (s *source) kickReadAhead() {
 	s.mu.Unlock()
 }
 
+// shareAmongViewers puts the viewers' present positions first, whoever has the
+// least ordered ahead before the others. cursors are in order of their last
+// read. By that order alone one who has enough and reads all the time would
+// take every free slot from one who waits for a read.
+func shareAmongViewers(cursors []*cursor) {
+	viewers := 0
+	for i, c := range cursors {
+		tally := c.tally.Load()
+		if slices.ContainsFunc(cursors[:viewers], func(v *cursor) bool { return v.tally.Load() == tally }) {
+			continue
+		}
+		// The rest move back by one, in their order.
+		copy(cursors[viewers+1:i+1], cursors[viewers:i])
+		cursors[viewers] = c
+		viewers++
+	}
+	slices.SortStableFunc(cursors[:viewers], func(a, b *cursor) int {
+		return cmp.Compare(max(a.frontier-a.next, 0), max(b.frontier-b.next, 0))
+	})
+}
+
 func (s *source) pumpReadAhead() {
 	defer s.raWG.Done()
 	for {
@@ -936,6 +958,7 @@ func (s *source) pumpReadAhead() {
 		// An old cursor may still serve another active reader, so leave its
 		// in-flight reads alone and service it when the new window is filled.
 		slices.SortStableFunc(cursors, func(a, b *cursor) int { return b.used.Compare(a.used) })
+		shareAmongViewers(cursors)
 		s.mu.Unlock()
 		cutoff, share := s.readAheadShare(time.Now())
 		for _, c := range cursors {

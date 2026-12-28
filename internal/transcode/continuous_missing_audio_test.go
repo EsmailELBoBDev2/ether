@@ -86,3 +86,20 @@ func TestLiveEmptyAudioPID(t *testing.T) {
 		frame.ReleaseVideo()
 	}
 }
+
+func TestLiveOnePictureThenNothing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		p := &continuousProcess{ctx: ctx, done: make(chan struct{}), stderr: newTailBuffer(256)}
+		d := &continuousDecoder{alone: &soundAlone{format: RawFormat{SampleRate: 48000, Channels: 2, FPSNum: 25, FPSDen: 1}}}
+		d.audioStart.Store(-1)
+		time.AfterFunc(12*time.Second, func() { cancel(); close(p.done) })
+		var pcm []byte
+		began := time.Now()
+		skip, err := d.alignAudio(p, make(chan decoderBuffer), make(chan decoderBuffer), &pcm, 0, 40*time.Millisecond)
+		if skip || err != nil || len(pcm) != d.alone.need() || time.Since(began) > liveStarvedAfter {
+			t.Fatalf("first picture held %v for silent input: %v", time.Since(began), err)
+		}
+	})
+}

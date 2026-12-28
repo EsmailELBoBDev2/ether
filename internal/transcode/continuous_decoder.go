@@ -326,7 +326,7 @@ func (m *Manager) startRawDecoderFor(st *hardwareState, ctx context.Context, r D
 		defer frame.ReleaseVideo()
 		for {
 			d.stage.Store(1)
-			v, err := d.receive(p, vq, aq, watch && paired, liveVideoStarved)
+			v, err := d.receive(p, vq, aq, watch && (paired || d.silentOpening), liveVideoStarved)
 			if err != nil {
 				d.readErr = err
 				return
@@ -1036,9 +1036,9 @@ func (d *continuousDecoder) alignAudio(p *continuousProcess, aq, vq chan decoder
 		case <-p.ctx.Done():
 			return false, p.result()
 		case <-time.After(liveStarvedAfter):
-			if len(vq) > 0 {
-				d.silentOpening = true
-			}
+			// The assembler already holds a picture. Let it air even
+			// if nothing follows. The next read watches the input.
+			d.silentOpening = true
 		}
 	}
 	for wait := time.Now().Add(250 * time.Millisecond); d.audioStart.Load() < 0 && time.Now().Before(wait); {

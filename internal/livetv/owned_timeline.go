@@ -1330,6 +1330,21 @@ func (t *ownedTimeline) slateProfileLocked() slateProfile {
 	}
 	if t.mapRes != "" && !strings.HasPrefix(t.mapRes, "slate-") {
 		p.container = "fmp4"
+		// The opening probe can belong to an earlier producer. Use the
+		// decoder configuration the viewer actually received.
+		tracks, _ := transcode.ParseDASHInit(t.resources[t.mapRes].data)
+		for _, tr := range tracks {
+			codec, _, _ := strings.Cut(tr.Codec, ".")
+			switch codec {
+			case "hvc1", "hev1", "dvh1", "dvhe":
+				p.video, p.width, p.height = "hevc", tr.Width, tr.Height
+			case "avc1", "avc3":
+				p.video, p.width, p.height = "h264", tr.Width, tr.Height
+			case "mp4a", "ac-3", "ec-3":
+				p.audio = map[string]string{"mp4a": "aac", "ac-3": "ac3", "ec-3": "eac3"}[codec]
+				p.sampleRate, p.channels = tr.SampleRate, tr.Channels
+			}
+		}
 	} else if p.container == "" {
 		p.container = "ts"
 	}
@@ -1347,8 +1362,11 @@ func (t *ownedTimeline) warmSlate() {
 	}
 	t.mu.Lock()
 	p := t.slateProfileLocked()
+	skip := t.copyOutputDeadline && !t.leavesStill.Load() && (t.listsHEVCLocked() || t.format.video == "" && t.mapRes == "" && p.video == "hevc")
 	t.mu.Unlock()
-	t.slates(p)
+	if !skip {
+		t.slates(p)
+	}
 }
 
 func (t *ownedTimeline) publishSlateLocked() bool {

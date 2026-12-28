@@ -227,7 +227,7 @@ func (o *providerOrigin) fetch(ctx context.Context, raw string, n, off int64, li
 	if n > 0 {
 		in.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", off, off+n-1))
 	}
-	res, err := o.s.upstreamWithHeaders(ctx, raw, in, o.headers, o.source, o.policy, o.public)
+	res, err := o.s.upstreamWithHeaders(ctx, raw, in, o.headers, o.source, o.policy, raw != o.source, o.public)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -249,7 +249,7 @@ func (o *providerOrigin) fetch(ctx context.Context, raw string, n, off int64, li
 		}
 		body = body[off : off+n]
 	}
-	return body, res.Request.URL, nil
+	return body, streamPlaylistBase(res), nil
 }
 
 type passthroughProducer struct {

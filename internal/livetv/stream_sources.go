@@ -943,27 +943,36 @@ func (p *streamURLPolicy) bindStart(ctx context.Context, raw string) error {
 	return err
 }
 
-func (p streamURLPolicy) checkRaw(ctx context.Context, raw string) error {
+func (p streamURLPolicy) checkRaw(ctx context.Context, raw string, followed bool) error {
 	u, _ := url.Parse(raw)
-	_, _, _, err := p.authorizeURL(ctx, u, false)
+	_, _, _, err := p.authorizeURL(ctx, u, followed)
 	return err
 }
 
 type streamURLTransport struct {
 	policy        streamURLPolicy
 	base, guarded http.RoundTripper
+	resource      bool
 }
 
 type streamAnonymousKey struct{}
+type streamLocalParentKey struct{}
 
 func (t streamURLTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	ctx, guarded, approved, err := t.policy.authorizeURL(req.Context(), req.URL, req.Response != nil)
+	if depth, _ := req.Context().Value(streamPlaylistDepthKey{}).(int); depth > maxStreamPlaylistDepth {
+		return nil, errStreamDestination
+	}
+	ctx, guarded, approved, err := t.policy.authorizeURL(req.Context(), req.URL, t.resource || req.Response != nil)
 	if err != nil {
 		return nil, err
 	}
 	if guarded {
 		approvedStart := approved && t.policy.ownerApproved && relayOrigin(req.URL) == relayOrigin(t.policy.start)
-		if (req.Response != nil || streamAnonymous(req)) && !(t.policy.ownerApproved && safefetch.LocalPlaybackResponse(req.Response)) {
+		localParent := safefetch.LocalPlaybackResponse(req.Response)
+		if req.Response == nil && t.resource {
+			localParent = req.Context().Value(streamLocalParentKey{}) == true
+		}
+		if (t.resource || req.Response != nil || streamAnonymous(req)) && !(t.policy.ownerApproved && localParent) {
 			// A public hop cannot regain access to a trusted local origin.
 			ctx = safefetch.WithTrustedHosts(ctx, nil)
 			ctx = safefetch.WithTrustedOriginFor(ctx, "", "")
@@ -992,9 +1001,9 @@ func markStreamAnonymous(req *http.Request) {
 	*req = *req.WithContext(context.WithValue(req.Context(), streamAnonymousKey{}, true))
 }
 
-func (s *Service) applyStreamURLPolicy(client *http.Client, policy streamURLPolicy, forward http.Header) {
+func (s *Service) applyStreamURLPolicy(client *http.Client, policy streamURLPolicy, resource bool, forward http.Header) {
 	if policy.pluginID != "" {
-		client.Transport = streamURLTransport{policy: policy, base: client.Transport, guarded: sourceUserAgentTransport{base: s.pluginStreamClient.Transport}}
+		client.Transport = streamURLTransport{policy: policy, resource: resource, base: client.Transport, guarded: sourceUserAgentTransport{base: s.pluginStreamClient.Transport}}
 		client.Jar = nil
 		check := client.CheckRedirect
 		client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
@@ -1043,13 +1052,25 @@ func relayRequestHeaders(in *http.Request, names ...string) http.Header {
 }
 
 func (p streamURLPolicy) requestHeaders(req *http.Request, origin string, headers, media http.Header) {
-	if relayOrigin(req.URL) == origin {
-		req.Header = headers.Clone()
-	} else if p.pluginID != "" {
-		// A playlist may supply URL userinfo or a Referer alongside its URL.
+	sameOrigin := relayOrigin(req.URL) == origin
+	var anonymous bool
+	if p.pluginID != "" {
+		depth, stripped, local, tagged := playlistScope(req.URL)
+		if tagged {
+			req.URL.Fragment, req.URL.RawFragment = "", ""
+			if local {
+				*req = *req.WithContext(context.WithValue(req.Context(), streamLocalParentKey{}, true))
+			}
+		}
+		anonymous = stripped || !sameOrigin
+		*req = *req.WithContext(context.WithValue(req.Context(), streamPlaylistDepthKey{}, depth))
+	}
+	if anonymous {
 		req.URL.User = nil
 		media = http.Header{"User-Agent": media.Values("User-Agent")}
 		markStreamAnonymous(req)
+	} else if sameOrigin {
+		req.Header = headers.Clone()
 	}
 	if req.Header == nil {
 		req.Header = make(http.Header)

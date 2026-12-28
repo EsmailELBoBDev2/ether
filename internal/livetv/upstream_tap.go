@@ -1862,7 +1862,7 @@ func (s *Service) openTap(t *upstreamTap, g *inputGrant, raw string, hdr http.He
 	}
 	closer := closeFunc(func() error { connCancel(); return res.Body.Close() })
 	openingBody = closer
-	t.status, t.header, t.base = res.StatusCode, res.Header.Clone(), res.Request.URL
+	t.status, t.header, t.base = res.StatusCode, res.Header.Clone(), streamPlaylistBase(res)
 	t.ctype = res.Header.Get("Content-Type")
 	t.headersReceived.Store(true)
 	if g.log != nil {

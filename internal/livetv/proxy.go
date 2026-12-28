@@ -12,12 +12,65 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/safefetch"
 	"github.com/braedonsaunders/ether/internal/transcode"
 )
 
 // FFmpeg also accepts unquoted attributes despite the HLS requirement to quote URIs.
 var hlsURI = regexp.MustCompile(`URI[ \t]*=[ \t]*(?:"([^"]*)"|([^, \t\r\n"]+))`)
 var hlsURIOrQuoted = regexp.MustCompile(hlsURI.String() + `|"[^"]*"`)
+
+// Playlist parsers and caches pass resource URLs as strings. An internal
+// fragment carries reference depth, credential scope and local route provenance.
+// It confers no access and is removed before sending an upstream request.
+const streamPlaylistFragment = "ether-playlist-"
+const maxStreamPlaylistDepth = 10
+
+type streamPlaylistDepthKey struct{}
+
+func playlistScope(u *url.URL) (depth int, anonymous, local, ok bool) {
+	raw, ok := strings.CutPrefix(u.Fragment, streamPlaylistFragment)
+	if !ok {
+		return 0, false, false, false
+	}
+	raw, anonymous = strings.CutPrefix(raw, "anonymous-")
+	raw, local = strings.CutPrefix(raw, "local-")
+	depth, err := strconv.Atoi(raw)
+	return depth, anonymous, local, err == nil && depth >= 0
+}
+
+func setPlaylistScope(u *url.URL, depth int, anonymous, local bool) {
+	u.RawFragment = ""
+	u.Fragment = streamPlaylistFragment
+	if anonymous {
+		u.Fragment += "anonymous-"
+	}
+	if local {
+		u.Fragment += "local-"
+	}
+	u.Fragment += strconv.Itoa(depth)
+}
+
+func streamPlaylistBase(res *http.Response) *url.URL {
+	depth, ok := res.Request.Context().Value(streamPlaylistDepthKey{}).(int)
+	if !ok {
+		return res.Request.URL
+	}
+	u := *res.Request.URL
+	setPlaylistScope(&u, depth, streamAnonymous(res.Request), safefetch.LocalPlaybackResponse(res))
+	return &u
+}
+
+func resolvePlaylistURL(base, ref *url.URL) *url.URL {
+	u := base.ResolveReference(ref)
+	if depth, anonymous, local, ok := playlistScope(base); ok {
+		setPlaylistScope(u, depth+1, anonymous, local)
+	} else if strings.HasPrefix(u.Fragment, streamPlaylistFragment) {
+		// An upstream URI cannot supply its own scope.
+		u.Fragment, u.RawFragment = "", ""
+	}
+	return u
+}
 
 // rewriteHLS resolves every URI against the final response URL after redirects,
 // including encryption keys, initialization maps and rendition playlists. Tags
@@ -28,7 +81,7 @@ func rewriteHLS(body []byte, base *url.URL, rewrite func(string) string) ([]byte
 		if err != nil {
 			return "", err
 		}
-		u = base.ResolveReference(u)
+		u = resolvePlaylistURL(base, u)
 		if !validHTTP(u.String()) {
 			return "", fmt.Errorf("unsupported HLS URI")
 		}
@@ -92,7 +145,7 @@ func rewriteHLS(body []byte, base *url.URL, rewrite func(string) string) ([]byte
 	return []byte(strings.Join(lines, "\n")), nil
 }
 
-func (s *Service) upstreamWithHeaders(ctx context.Context, raw string, r *http.Request, headers http.Header, source string, policy streamURLPolicy, public ...http.Header) (*http.Response, error) {
+func (s *Service) upstreamWithHeaders(ctx context.Context, raw string, r *http.Request, headers http.Header, source string, policy streamURLPolicy, resource bool, public ...http.Header) (*http.Response, error) {
 	originURL, err := url.Parse(source)
 	if err != nil {
 		return nil, policy.requestError(err)
@@ -101,7 +154,7 @@ func (s *Service) upstreamWithHeaders(ctx context.Context, raw string, r *http.R
 	client := *s.o.HTTPClient
 	scopeInputRedirects(&client, origin, headers, defaultUserAgent(), public...)
 	forward := relayRequestHeaders(r, "Range", "If-Range", "If-None-Match", "If-Modified-Since")
-	s.applyStreamURLPolicy(&client, policy, forward)
+	s.applyStreamURLPolicy(&client, policy, resource, forward)
 	var media http.Header
 	if len(public) > 0 {
 		media = public[0]

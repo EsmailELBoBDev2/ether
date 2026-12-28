@@ -705,6 +705,22 @@ func (g *inputGrant) rootURL() string {
 	return ""
 }
 
+func (g *inputGrant) requestPolicy(raw string) (streamURLPolicy, bool) {
+	policy := g.policy
+	if policy.start == nil {
+		return policy, false
+	}
+	start := policy.start.String()
+	root := g.rootURL()
+	if root != "" && root != start {
+		// A direct-stream refresh can replace the root. Its replacement does
+		// not inherit the previous address's permission to follow references.
+		policy.ownerApproved = false
+		start = root
+	}
+	return policy, raw != start
+}
+
 // syncDirect aligns this grant with the latest resolved direct-stream URL and
 // headers. Replacing resource "0" with a fresh struct keeps lookupResource
 // lock-free on the resource value while preserving the loopback path name so
@@ -975,7 +991,7 @@ func (s *Service) serveInputRelay(w http.ResponseWriter, r *http.Request) {
 				zr.Close()
 				if err == nil && len(plain) <= relayManifestLimit {
 					if t := trimManifestHead(plain); bytes.HasPrefix(t, []byte("#EXTM3U")) {
-						s.serveRelayManifest(w, g, raw, res.Request.URL, bytes.NewReader(plain), true)
+						s.serveRelayManifest(w, g, raw, streamPlaylistBase(res), bytes.NewReader(plain), true)
 						return
 					}
 				}
@@ -990,7 +1006,7 @@ func (s *Service) serveInputRelay(w http.ResponseWriter, r *http.Request) {
 	mpd := bytes.HasPrefix(head, []byte("<?xml")) || bytes.HasPrefix(head, []byte("<MPD")) ||
 		(bytes.HasPrefix(head, []byte("<")) && strings.Contains(ctype, "xml"))
 	if hls || mpd {
-		s.serveRelayManifest(w, g, raw, res.Request.URL, body, hls)
+		s.serveRelayManifest(w, g, raw, streamPlaylistBase(res), body, hls)
 		return
 	}
 	if b, _ := body.Peek(min(body.Buffered(), 512)); root && !g.finite && textAnswer(b, raw) != nil {
@@ -1110,11 +1126,8 @@ func (s *Service) writeRelayManifest(w http.ResponseWriter, g *inputGrant, base 
 	host := s.inputRelay.host
 	s.inputRelay.mu.Unlock()
 	exact := func(raw string) (string, error) {
-		// A playlist fetched over TLS may name plain-HTTP segment hosts (an
-		// https origin serving http://<ip>:80 segments). The provider chose
-		// them, and every IPTV player fetches them, exactly as with an http
-		// redirect hop (scopeInputRedirects). The source's credentials stay
-		// on its own origin: relayFetchAs sends them only there.
+		// Each registered URL is authorized at fetch time, including every
+		// redirect, so late grant changes also apply to cached playlists.
 		if _, err := url.Parse(raw); err != nil || !validHTTP(raw) {
 			return "", errRelayUnsupported
 		}
@@ -1195,7 +1208,7 @@ func (s *Service) fetchRelayPlaylist(ctx context.Context, g *inputGrant, raw str
 			zr.Close()
 			if perr == nil && len(plain) <= relayManifestLimit {
 				if t := trimManifestHead(plain); bytes.HasPrefix(t, []byte("#EXTM3U")) {
-					return relayPlaylistFetch{body: plain, base: res.Request.URL, status: res.StatusCode, ctype: res.Header.Get("Content-Type"), hls: true}
+					return relayPlaylistFetch{body: plain, base: streamPlaylistBase(res), status: res.StatusCode, ctype: res.Header.Get("Content-Type"), hls: true}
 				}
 			}
 		}
@@ -1212,7 +1225,7 @@ func (s *Service) fetchRelayPlaylist(ctx context.Context, g *inputGrant, raw str
 	head := trimManifestHead(b)
 	return relayPlaylistFetch{
 		body:   b,
-		base:   res.Request.URL,
+		base:   streamPlaylistBase(res),
 		status: res.StatusCode,
 		ctype:  res.Header.Get("Content-Type"),
 		hls:    bytes.HasPrefix(head, []byte("#EXTM3U")),
@@ -1570,7 +1583,8 @@ func (s *Service) relayFetch(ctx context.Context, cancel context.CancelFunc, g *
 // the reserve plays on; a slow answer would stall the decoder instead.
 func (s *Service) relayFetchAs(ctx context.Context, cancel context.CancelFunc, g *inputGrant, raw string, in *http.Request, segment bool) (*http.Response, error) {
 	if input := g.copyInput; input != nil && input.hasManifest() {
-		if err := g.policy.checkRaw(ctx, raw); err != nil {
+		policy, resource := g.requestPolicy(raw)
+		if err := policy.checkRaw(ctx, raw, resource); err != nil {
 			return nil, err
 		}
 		key := copyObjectKey{url: raw, byteRange: in.Header.Get("Range"), ifRange: in.Header.Get("If-Range")}
@@ -1587,7 +1601,7 @@ func (s *Service) relayFetchAs(ctx context.Context, cancel context.CancelFunc, g
 		if !errors.Is(err, errCopyObjectTooLarge) {
 			if err == nil && g.policy.pluginID != "" {
 				req := res.Request
-				if _, _, _, err = g.policy.authorizeURL(ctx, req.URL, req.Response != nil); err != nil {
+				if _, _, _, err = policy.authorizeURL(ctx, req.URL, resource || req.Response != nil); err != nil {
 					res.Body.Close()
 					return nil, err
 				}
@@ -1638,7 +1652,8 @@ func (s *Service) fetchRelayUpstream(ctx context.Context, cancel context.CancelF
 		}
 	}
 	forward := relayRequestHeaders(in, "Range", "If-Range")
-	s.applyStreamURLPolicy(&client, g.policy, forward)
+	policy, resource := g.requestPolicy(raw)
+	s.applyStreamURLPolicy(&client, policy, resource, forward)
 	var account string
 	var limit int
 	if !segment && !g.finite {
@@ -1678,7 +1693,7 @@ func (s *Service) fetchRelayUpstream(ctx context.Context, cancel context.CancelF
 		if err != nil {
 			return nil, errRelayUnsupported
 		}
-		g.policy.requestHeaders(req, origin, headers, mediaHeaders)
+		policy.requestHeaders(req, origin, headers, mediaHeaders)
 		if req.Header.Get("User-Agent") == "" && ua != "" {
 			req.Header.Set("User-Agent", ua)
 		}
@@ -1701,7 +1716,7 @@ func (s *Service) fetchRelayUpstream(ctx context.Context, cancel context.CancelF
 		var timedOut atomic.Bool
 		t := time.AfterFunc(budget(), func() { timedOut.Store(true); cancel() })
 		res, err := client.Do(req)
-		err = g.policy.requestError(err)
+		err = policy.requestError(err)
 		if err == nil && g.refreshable && streamAccessExpired(res.StatusCode) {
 			g.streamDenied.Store(true)
 		}

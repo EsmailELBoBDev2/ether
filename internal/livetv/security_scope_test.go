@@ -42,7 +42,7 @@ func TestResourceCredentialOriginAndRedirect(t *testing.T) {
 	s := testService(t, Options{HTTPClient: origin.Client()})
 	headers := http.Header{"Authorization": {"Bearer secret"}, "X-Provider-Secret": {"secret"}}
 	for _, target := range []string{origin.URL, origin.URL + "/redirect?token=secret", foreign.URL} {
-		res, err := s.upstreamWithHeaders(context.Background(), target, httptest.NewRequest("GET", "/", nil), headers, origin.URL, streamURLPolicy{})
+		res, err := s.upstreamWithHeaders(context.Background(), target, httptest.NewRequest("GET", "/", nil), headers, origin.URL, streamURLPolicy{}, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -108,7 +108,7 @@ func TestPublicCDNHTTPRedirectStillWorks(t *testing.T) {
 	origin := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, cdn.URL, http.StatusFound) }))
 	defer origin.Close()
 	s := testService(t, Options{HTTPClient: origin.Client()})
-	res, err := s.upstreamWithHeaders(context.Background(), origin.URL, httptest.NewRequest("GET", "/", nil), http.Header{"Authorization": {"secret"}, "X-Provider-Secret": {"secret"}}, origin.URL, streamURLPolicy{})
+	res, err := s.upstreamWithHeaders(context.Background(), origin.URL, httptest.NewRequest("GET", "/", nil), http.Header{"Authorization": {"secret"}, "X-Provider-Secret": {"secret"}}, origin.URL, streamURLPolicy{}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,7 +163,7 @@ func TestPluginPlaybackChecksRedirectsAndResources(t *testing.T) {
 			return s.relayFetchAs(ctx, cancel, grant, raw, in, true)
 		},
 		"owned passthrough": func(raw string) (*http.Response, error) {
-			return s.upstreamWithHeaders(t.Context(), raw, in, nil, origin.URL, policy)
+			return s.upstreamWithHeaders(t.Context(), raw, in, nil, origin.URL, policy, false)
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -254,7 +254,7 @@ func TestPluginStreamRedirectScope(t *testing.T) {
 		}
 	}
 	run(func() (*http.Response, error) {
-		return s.upstreamWithHeaders(ctx, start, in, headers, start, policy)
+		return s.upstreamWithHeaders(ctx, start, in, headers, start, policy, false)
 	})
 	run(func() (*http.Response, error) {
 		child, cancel := context.WithCancel(ctx)
@@ -263,7 +263,7 @@ func TestPluginStreamRedirectScope(t *testing.T) {
 		return s.relayFetchAs(child, cancel, g, start, in, true)
 	})
 	seen = nil
-	if _, err := s.upstreamWithHeaders(ctx, edge+"/edge", in, headers, start, policy); !errors.Is(err, errStreamDestination) || len(seen) != 0 {
+	if _, err := s.upstreamWithHeaders(ctx, edge+"/edge", in, headers, start, policy, false); !errors.Is(err, errStreamDestination) || len(seen) != 0 {
 		t.Fatalf("direct resource used redirect scope: %v (%d provider requests)", err, len(seen))
 	}
 }
@@ -301,7 +301,7 @@ func TestPluginStreamRedirectStopsAndHidesURLs(t *testing.T) {
 				}
 				return &http.Response{Request: req, Header: http.Header{"Location": {location}}, Body: http.NoBody, StatusCode: http.StatusFound}, nil
 			})}
-			res, err := s.upstreamWithHeaders(ctx, start, httptest.NewRequest(http.MethodGet, "/", nil), nil, start, policy)
+			res, err := s.upstreamWithHeaders(ctx, start, httptest.NewRequest(http.MethodGet, "/", nil), nil, start, policy, false)
 			if res != nil {
 				res.Body.Close()
 			}
@@ -388,7 +388,7 @@ func TestPluginStreamRedirectProxyDNS(t *testing.T) {
 		if err := policy.bindStart(ctx, raw); err != nil {
 			t.Fatal(err)
 		}
-		res, err := s.upstreamWithHeaders(ctx, raw, in, nil, raw, policy)
+		res, err := s.upstreamWithHeaders(ctx, raw, in, nil, raw, policy, false)
 		if err != nil {
 			return "", err
 		}
@@ -421,5 +421,259 @@ func TestPluginStreamRedirectProxyDNS(t *testing.T) {
 	before := proxyRequests.Load()
 	if _, err := fetch("/live"); err == nil || startLookups.Load() == 0 || proxyRequests.Load() != before {
 		t.Fatalf("failed DNS without a proxy: err=%v start lookups=%d proxy requests=%d", err, startLookups.Load(), proxyRequests.Load()-before)
+	}
+}
+
+func TestPluginStreamPlaylistReferences(t *testing.T) {
+	s := testService(t, Options{})
+	ctx := t.Context()
+	const start = "https://panel.example/start.m3u8?token=opaque"
+	const edge = "https://playlist.example/show/media.m3u8"
+	const local = "https://panel.example/segment.ts"
+	const master = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2000000\n" + edge + "\n"
+	const media = "#EXTM3U\n#EXT-X-TARGETDURATION:4\n" +
+		"#EXT-X-KEY:METHOD=AES-128,URI=\"https://keys.example/key.bin\"\n" +
+		"#EXT-X-MAP:URI=https://init.example/init.mp4\n" +
+		"#EXTINF:4,\npart.m4s?token=opaque\n#EXTINF:4,\n" + local + "\n#EXT-X-ENDLIST\n"
+	headers := http.Header{"Authorization": {"Bearer private"}, "Cookie": {"private=1"}, "X-Provider-Secret": {"private"}}
+	bodies := map[string]string{
+		"panel.example/start.m3u8":         master,
+		"playlist.example/show/media.m3u8": media,
+		"playlist.example/show/part.m4s":   "DATA",
+		"keys.example/key.bin":             "KEY",
+		"init.example/init.mp4":            "INIT",
+		"panel.example/segment.ts":         "BACK",
+	}
+	s.pluginStreamClient = &http.Client{Transport: lifecycleTransport(func(req *http.Request) (*http.Response, error) {
+		for _, name := range []string{"Authorization", "Cookie", "X-Provider-Secret"} {
+			if (req.Header.Get(name) != "") != (req.URL.Path == "/start.m3u8") {
+				t.Errorf("%s got incorrect %s scope", req.URL.Path, name)
+			}
+		}
+		if req.URL.Fragment != "" {
+			t.Error("internal provenance reached an upstream request")
+		}
+		key := req.URL.Hostname() + req.URL.Path
+		body, ok := bodies[key]
+		if !ok {
+			t.Errorf("unexpected upstream path %s", req.URL.Path)
+			return nil, errors.New("unexpected upstream path")
+		}
+		return &http.Response{Request: req, Header: make(http.Header), StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), ContentLength: int64(len(body))}, nil
+	})}
+	s.SetPluginStreamURLAuthorizer(func(ctx context.Context, _ string, u, root *url.URL, allowCDN func(string) bool) (context.Context, bool, bool, error) {
+		granted := allowCDN != nil && allowCDN(u.Hostname())
+		if u.Path == "/start.m3u8" || granted || root != nil && allowCDN != nil && allowCDN(root.Hostname()) {
+			return ctx, true, granted, nil
+		}
+		return ctx, false, false, errStreamDestination
+	})
+	for _, id := range []string{"owner", "manifest"} {
+		_, err := s.o.DB.ExecContext(ctx, "INSERT INTO livetv_sources(id,data) VALUES(?,?)", id,
+			`{"id":"`+id+`","kind":"plugin:example.channels/channels"}`)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.setPlaybackDomains(ctx, "owner", []string{"panel.example"}); err != nil {
+		t.Fatal(err)
+	}
+	input := StreamSource{ID: "main", AuthSourceID: "owner", URL: start, Enabled: true}
+	c := Channel{ID: "plugin-playlist", SourceID: "owner"}
+	ss := &session{info: SessionInfo{Channel: c}, ctx: ctx, archiveInput: true}
+	if err := s.grantInputForContext(ctx, ss, input, headers, false, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.revokeInput(ss) })
+	root, err := s.relayInput(ss)
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, _, body := relayGet(t, root, nil)
+	variants := playlistURIs(body)
+	if code != http.StatusOK || len(variants) != 1 || strings.Contains(body, "playlist.example") {
+		t.Fatalf("loopback master: status=%d variants=%d", code, len(variants))
+	}
+	code, _, body = relayGet(t, variants[0], nil)
+	refs := playlistURIs(body)
+	if code != http.StatusOK || len(refs) != 4 || strings.Contains(body, "example/") || strings.Contains(body, "opaque") {
+		t.Fatalf("loopback media: status=%d resources=%d", code, len(refs))
+	}
+	for i, want := range []string{"KEY", "INIT", "DATA", "BACK"} {
+		code, _, got := relayGet(t, refs[i], nil)
+		if code != http.StatusOK || got != want {
+			t.Fatalf("loopback resource %d: status=%d body=%q", i, code, got)
+		}
+	}
+
+	policy, err := s.streamPolicy(ctx, c, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := policy.bindStart(ctx, start); err != nil {
+		t.Fatal(err)
+	}
+	o := &providerOrigin{s: s, policy: policy, mediaURL: start, source: start, headers: headers}
+	bodyBytes, base, err := o.media(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	variant, ok := pickVariant(parseMasterPlaylist(bodyBytes, base), core.ClientCaps{})
+	if !ok {
+		t.Fatal("provider master has no variant")
+	}
+	o.mediaURL = variant.uri
+	bodyBytes, base, err = o.media(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, ok := parseMediaPlaylist(bodyBytes, base)
+	if !ok || len(list.segments) != 2 {
+		t.Fatal("provider media playlist has no segments")
+	}
+	for i, want := range []string{"DATA", "BACK"} {
+		got, err := o.get(ctx, list.segments[i].uri, 0, 0)
+		if err != nil || string(got) != want {
+			t.Fatalf("passthrough resource %d: %q %v", i, got, err)
+		}
+	}
+	other, err := s.streamPolicy(ctx, Channel{SourceID: "manifest"}, StreamSource{URL: start})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := other.bindStart(ctx, start); err != nil {
+		t.Fatal(err)
+	}
+	if err := other.checkRaw(ctx, edge, true); !errors.Is(err, errStreamDestination) {
+		t.Fatalf("manifest-only stream inherited the other stream's grant: %v", err)
+	}
+	if _, err := s.setPlaybackDomains(ctx, "manifest", []string{"playlist.example"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := other.checkRaw(ctx, edge, true); err != nil {
+		t.Fatalf("explicit resource grant stopped working: %v", err)
+	}
+	if _, err := s.setPlaybackDomains(ctx, "owner", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := o.get(ctx, list.segments[0].uri, 0, 0); !errors.Is(err, errStreamDestination) {
+		t.Fatalf("passthrough kept a revoked start grant: %v", err)
+	}
+	if code, _, _ := relayGet(t, refs[2], nil); code != http.StatusBadGateway {
+		t.Fatalf("relay reused a revoked start grant: %d", code)
+	}
+}
+
+func TestPluginStreamPlaylistLoopStops(t *testing.T) {
+	s := testService(t, Options{})
+	const start = "https://panel.example/master.m3u8"
+	ctx := t.Context()
+	policy := streamURLPolicy{
+		pluginID: "example.channels",
+		authorize: func(ctx context.Context, _ string, u, start *url.URL, _ func(string) bool) (context.Context, bool, bool, error) {
+			return ctx, true, true, nil
+		},
+	}
+	if err := policy.bindStart(ctx, start); err != nil {
+		t.Fatal(err)
+	}
+	requests := 0
+	s.pluginStreamClient = &http.Client{Transport: lifecycleTransport(func(req *http.Request) (*http.Response, error) {
+		requests++
+		next := "https://edge.example/master.m3u8"
+		if req.URL.Hostname() == "edge.example" {
+			next = start
+		}
+		body := "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1200\n" + next + "\n"
+		return &http.Response{Request: req, Header: make(http.Header), StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}
+	o := &providerOrigin{s: s, policy: policy, mediaURL: start, source: start}
+	for depth := 0; depth <= maxStreamPlaylistDepth; depth++ {
+		body, base, err := o.media(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		v, ok := pickVariant(parseMasterPlaylist(body, base), core.ClientCaps{})
+		if !ok {
+			t.Fatal("fixture has no variant")
+		}
+		o.mediaURL = v.uri
+	}
+	if _, _, err := o.media(ctx); !errors.Is(err, errStreamDestination) || requests != maxStreamPlaylistDepth+1 {
+		t.Fatalf("playlist loop continued: %d requests, final error %v", requests, err)
+	}
+}
+
+func TestPluginStreamPlaylistProxyDNS(t *testing.T) {
+	t.Setenv("NO_PROXY", "")
+	t.Setenv("no_proxy", "")
+	previous := egress.Current()
+	t.Cleanup(func() { egress.Set(previous) })
+	const start = "http://panel.example/playlist"
+	upstream := map[string]string{
+		start:                             "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nhttp://edge.example/media\n",
+		"http://edge.example/media":       "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"http://private.example/key\"\n#EXTINF:4,\nhttp://files.example/segment.ts\n",
+		"http://files.example/segment.ts": "media",
+	}
+	var proxyRequests, lookups atomic.Int64
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		proxyRequests.Add(1)
+		if body, ok := upstream[req.URL.String()]; ok {
+			_, _ = io.WriteString(w, body)
+			return
+		}
+		t.Errorf("proxy received an unexpected destination: %s", req.URL.Hostname())
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	t.Cleanup(proxy.Close)
+	egress.Set(egress.PolicyFrom(config.Outbound{Enabled: true, LiveTV: true, URL: proxy.URL}))
+	s := testService(t, Options{})
+	guard := &safefetch.Guard{LookupIP: func(_ context.Context, host string) ([]netip.Addr, error) {
+		lookups.Add(1)
+		if host == "private.example" {
+			return []netip.Addr{netip.MustParseAddr("192.168.1.6")}, nil
+		}
+		return nil, &net.DNSError{Err: "no local answer", IsNotFound: true}
+	}}
+	s.pluginStreamClient = guard.Client(egress.Client(egress.CapLiveTV, 0))
+	t.Cleanup(s.pluginStreamClient.CloseIdleConnections)
+	ctx := t.Context()
+	policy := streamURLPolicy{
+		pluginID: "example.channels",
+		authorize: func(ctx context.Context, _ string, u, start *url.URL, _ func(string) bool) (context.Context, bool, bool, error) {
+			approved := u.Hostname() == "panel.example"
+			if approved || start != nil {
+				return safefetch.WithLinkLocalBlocked(ctx), true, approved, nil
+			}
+			return ctx, false, false, errStreamDestination
+		},
+	}
+	if err := policy.bindStart(ctx, start); err != nil {
+		t.Fatal(err)
+	}
+	o := &providerOrigin{s: s, policy: policy, mediaURL: start, source: start}
+	body, base, err := o.media(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, ok := pickVariant(parseMasterPlaylist(body, base), core.ClientCaps{})
+	if !ok {
+		t.Fatal("master has no variant")
+	}
+	o.mediaURL = v.uri
+	body, base, err = o.media(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, ok := parseMediaPlaylist(body, base)
+	if !ok || len(list.segments) != 1 {
+		t.Fatal("media playlist did not contain the segment")
+	}
+	seg := list.segments[0]
+	if data, err := o.get(ctx, seg.uri, 0, 0); err != nil || string(data) != "media" {
+		t.Fatalf("proxy-only media: %q %v", data, err)
+	}
+	if _, err := o.get(ctx, seg.key.uri, 0, 0); !errors.Is(err, errStreamDestination) || proxyRequests.Load() != 3 || lookups.Load() != 3 {
+		t.Fatalf("private key: err=%v proxy requests=%d local lookups=%d", err, proxyRequests.Load(), lookups.Load())
 	}
 }

@@ -448,7 +448,7 @@ func (m *Manager) AuthorizeLivePlaybackURL(ctx context.Context, pluginID string,
 
 // AuthorizeLivePlaybackRequest checks a Live TV request and reports whether
 // its destination has an owner grant. Live TV passes the start of this stream
-// only when following provider redirects from an owner-approved start.
+// only when following redirects or playlist references from an owner-approved start.
 func (m *Manager) AuthorizeLivePlaybackRequest(ctx context.Context, pluginID string, u, start *url.URL, allowCDN func(string) bool) (context.Context, bool, bool, error) {
 	// Owner-approved local playback still excludes cloud and link-local IPs.
 	ctx = safefetch.WithLinkLocalBlocked(ctx)

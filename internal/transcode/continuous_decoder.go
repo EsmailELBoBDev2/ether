@@ -1052,13 +1052,14 @@ func (d *continuousDecoder) alignAudio(p *continuousProcess, aq, vq chan decoder
 	if offset > liveAlignLimit || offset < -liveAlignLimit {
 		return false, nil
 	}
-	if offset >= frame {
+	if offset >= frame && d.alone.ticks == 0 {
 		return true, nil
 	}
 	const bytesPerSample = 4 // s16le stereo
 	samples := int(math.Round(offset.Seconds()*48000)) * bytesPerSample
 	if samples > 0 {
-		// Sound starts within this picture: lead with that much silence.
+		// Once pictures are on air, keep all of them. Pad to the
+		// first sound sample even if it is several pictures ahead.
 		*pcm = append(make([]byte, samples), *pcm...)
 		return false, nil
 	}

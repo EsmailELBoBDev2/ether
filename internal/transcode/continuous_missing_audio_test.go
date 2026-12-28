@@ -103,3 +103,34 @@ func TestLiveOnePictureThenNothing(t *testing.T) {
 		}
 	})
 }
+
+func TestLiveLateSoundKeepsPictures(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := &continuousProcess{ctx: t.Context()}
+		aq, vq := make(chan decoderBuffer, 1), make(chan decoderBuffer)
+		f := RawFormat{SampleRate: 48000, Channels: 2, FPSNum: 25, FPSDen: 1}
+		a := soundAlone{format: f}
+		d := &continuousDecoder{alone: &a}
+		d.audioStart.Store(-1)
+		for tick := 0; tick <= 95; tick++ {
+			if tick == 75 {
+				d.audioStart.Store(int64(3800 * time.Millisecond))
+				real := make([]byte, a.need())
+				real[0] = 7
+				aq <- decoderBuffer{data: real}
+			}
+			if tick == 0 || d.silentOpening {
+				skip, err := d.alignAudio(p, aq, vq, &a.pcm, time.Duration(tick)*40*time.Millisecond, 40*time.Millisecond)
+				if err != nil || skip {
+					t.Fatalf("lost picture %d: %v", tick, err)
+				}
+			}
+			if len(a.pcm) < a.need() {
+				t.Fatalf("empty sound at picture %d", tick)
+			}
+			if real := a.take()[0] == 7; real != (tick == 95) {
+				t.Fatalf("sound out of time at picture %d", tick)
+			}
+		}
+	})
+}

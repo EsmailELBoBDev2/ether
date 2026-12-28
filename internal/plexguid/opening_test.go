@@ -86,6 +86,9 @@ func TestLookupBeforeTheDetailsIsNoAnswer(t *testing.T) {
 	s := New(db, Options{BaseURL: upstream.URL, Token: func() string { return "fixture" },
 		EnsureTitle: func(context.Context, core.RatingKey) error { return ensured }})
 	defer s.Close()
+	if s.BeginOpen(t.Context(), k) != nil {
+		t.Error("a page would wait for the catalogue")
+	}
 	if guid, err := s.Resolve(t.Context(), k); err == nil || guid != "" {
 		t.Fatalf("Resolve = %q, %v before the details", guid, err)
 	}
@@ -98,5 +101,46 @@ func TestLookupBeforeTheDetailsIsNoAnswer(t *testing.T) {
 	}
 	if guid, err := s.Resolve(t.Context(), k); err != nil || guid == "" {
 		t.Fatalf("Resolve = %q, %v once the details are stored", guid, err)
+	}
+}
+
+// An answer that proves nothing is not waited for again, by no page of the
+// title or of its episodes. Who needs the identity still gets Plex asked, and
+// an identity that was proven stays.
+func TestUnusableAnswerIsWaitedForOnce(t *testing.T) {
+	const show = "5d9c086fe9d5a1001f4e6a01"
+	var asked atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked.Add(1)
+		row := fmt.Sprintf(`{"guid":"plex://show/%s","type":"show","title":"Boundary Bay","year":2008,"Guid":[{"id":"tmdb://1396"}]}`, show)
+		if strings.HasSuffix(r.URL.Path, "/children") {
+			season := `{"guid":"plex://season/602e67d61d3358002c411c01","type":"season","index":1}`
+			row = season + "," + season
+		}
+		fmt.Fprintf(w, `{"MediaContainer":{"Metadata":[%s]}}`, row)
+	}))
+	defer upstream.Close()
+	db := store.OpenTest(t)
+	seedCatalogTitle(t, db, core.ShowKey(1396), "show", "Boundary Bay", 2008)
+	s := New(db, Options{BaseURL: upstream.URL, Token: func() string { return "fixture" }})
+	defer s.Close()
+
+	for _, k := range []core.RatingKey{core.SeasonKey(1396, 1), core.EpisodeKey(1396, 1, 1)} {
+		opened := s.BeginOpen(t.Context(), k)
+		if opened == nil {
+			t.Fatalf("%v: the first page doesn't wait", k)
+		}
+		<-opened
+		if s.BeginOpen(t.Context(), k) != nil {
+			t.Errorf("%v: the second page waits again", k)
+		}
+		before := asked.Load()
+		if _, err := s.Resolve(t.Context(), k); err == nil || asked.Load() == before {
+			t.Errorf("%v: Resolve = %v after %d requests, want Plex asked again", k, err, asked.Load()-before)
+		}
+	}
+	s.noteUnusable(t.Context(), core.ShowKey(1396))
+	if s.Cached(t.Context(), core.ShowKey(1396)) == "" {
+		t.Error("the proven identity of the series is gone")
 	}
 }

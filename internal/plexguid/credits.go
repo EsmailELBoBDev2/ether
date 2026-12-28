@@ -726,10 +726,8 @@ func (s *Service) BeginOpen(ctx context.Context, k core.RatingKey) <-chan struct
 		if _, ok := s.storedCredits(ctx, k, guid); ok {
 			return nil
 		}
-	} else if !s.unprovenMapping(ctx, k) {
-		if _, ok := s.freshCached(ctx, k); ok {
-			return nil // Plex doesn't have it
-		}
+	} else if s.undated(ctx, k) || !s.unprovenMapping(ctx, k) && s.answered(ctx, k) {
+		return nil // rendering has it looked up behind the page
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()

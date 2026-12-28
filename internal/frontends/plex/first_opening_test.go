@@ -20,6 +20,7 @@ import (
 
 const (
 	openFilm    = "5d7768265af944001f1f6976"
+	openTwin    = "5d7768265af944001f1f6977"
 	openShow    = "5d9c086fe9d5a1001f4e6a01"
 	openSeason  = "602e67d61d3358002c411c01"
 	openEpisode = "5d9c1275e9d5a1001f4ff001"
@@ -33,6 +34,7 @@ type openingPlex struct {
 	asked map[string]int
 	hold  chan struct{} // not nil: nothing is answered until it closes
 	down  bool
+	twin  bool // a second record claims the film
 }
 
 func newOpeningPlex(t *testing.T) *openingPlex {
@@ -46,7 +48,7 @@ func newOpeningPlex(t *testing.T) *openingPlex {
 		what := strings.TrimPrefix(r.URL.Path, "/library/metadata/")
 		p.mu.Lock()
 		p.asked[what]++
-		hold, down := p.hold, p.down
+		hold, down, twin := p.hold, p.down, p.twin
 		p.mu.Unlock()
 		if hold != nil {
 			select {
@@ -65,6 +67,11 @@ func newOpeningPlex(t *testing.T) *openingPlex {
 			if r.URL.Query().Get("type") == "2" {
 				body = show
 			}
+		}
+		if other := strings.ReplaceAll(film, openFilm, openTwin); twin && what == "matches" {
+			body = film + "," + other
+		} else if twin && what == openTwin {
+			body = other
 		}
 		if body == "" {
 			http.NotFound(w, r)
@@ -215,6 +222,34 @@ func TestFirstOpeningAfterPlexWasDown(t *testing.T) {
 	page := openPage(t, f, fightClub.Key)
 	if missing := missingFrom(page, "plex://movie/"+openFilm); missing != nil {
 		t.Errorf("the next opening has no %v: %s", missing, page)
+	}
+}
+
+// An answer that proves nothing hardly does so the next time. The page waits
+// for it once. It is asked for again behind the page.
+func TestFirstOpeningOfAnAmbiguousTitle(t *testing.T) {
+	plex := newOpeningPlex(t)
+	plex.twin = true
+	f, pg := openingFixture(t, plex, time.Hour)
+	openPage(t, f, fightClub.Key)
+	pg.Wait()
+
+	hold := make(chan struct{})
+	release := sync.OnceFunc(func() { close(hold) })
+	defer release()
+	plex.set(hold, false)
+	openPage(t, f, fightClub.Key) // comes back although Plex doesn't answer
+
+	plex.mu.Lock()
+	plex.twin = false
+	plex.mu.Unlock()
+	release()
+	pg.Wait()
+	openPage(t, f, fightClub.Key)
+	pg.Wait()
+	page := openPage(t, f, fightClub.Key)
+	if missing := missingFrom(page, "plex://movie/"+openFilm); missing != nil {
+		t.Errorf("once Plex tells them apart, the page has no %v: %s", missing, page)
 	}
 }
 

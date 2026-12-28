@@ -604,9 +604,7 @@ func (s *Service) fetchAndStoreList(ctx context.Context, parent *core.Title, lan
 	now := s.now()
 	ttl := s.ttl
 	persist := sourcesFailed == 0 || sourcesFailed < sourcesTried
-	// Plex was never asked while it isn't known which title this is.
-	unasked := discoverOn && discoverHex == "" && len(out) == 0
-	if (sourcesFailed > 0 && persist) || unasked {
+	if sourcesFailed > 0 && persist {
 		ttl = min(ttl, 5*time.Minute)
 	} else if len(out) == 0 {
 		ttl = min(ttl, s.emptyTTL)

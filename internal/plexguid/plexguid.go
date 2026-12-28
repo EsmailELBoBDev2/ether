@@ -662,6 +662,10 @@ func (s *Service) Resolve(ctx context.Context, k core.RatingKey) (string, error)
 			bg, cancel := context.WithTimeout(perftrace.WithOrigin(s.ctx, "plexguid resolve"), flightTimeout)
 			defer cancel()
 			f.guid, f.err = s.resolve(bg, k, true)
+			var unusable answerError
+			if errors.As(f.err, &unusable) || errors.Is(f.err, ErrAmbiguous) {
+				s.noteUnusable(bg, k)
+			}
 			s.mu.Lock()
 			delete(s.flights, k)
 			s.mu.Unlock()
@@ -901,12 +905,12 @@ func (s *Service) getChildren(ctx context.Context, hex string, parent core.Ratin
 		end := start + len(page)
 		if end > maxChildrenItems || expectedTotal > maxChildrenItems ||
 			(expectedTotal > 0 && (end > expectedTotal || (end < expectedTotal && len(page) == 0))) {
-			return nil, fmt.Errorf("Plex child list incomplete")
+			return nil, answerError("Plex child list incomplete")
 		}
 		for _, item := range page {
 			if item.GUID != "" {
 				if _, duplicate := seen[item.GUID]; duplicate {
-					return nil, fmt.Errorf("Plex child list repeated a row")
+					return nil, answerError("Plex child list repeated a row")
 				}
 				seen[item.GUID] = struct{}{}
 			}
@@ -914,7 +918,7 @@ func (s *Service) getChildren(ctx context.Context, hex string, parent core.Ratin
 				continue
 			}
 			if item.ParentGUID != "" && item.ParentGUID != parentGUID {
-				return nil, fmt.Errorf("Plex child parent does not match")
+				return nil, answerError("Plex child parent does not match")
 			}
 			if childKind == "episode" && item.GrandparentGUID != "" {
 				if grandparentGUID == "" {
@@ -927,7 +931,7 @@ func (s *Service) getChildren(ctx context.Context, hex string, parent core.Ratin
 					}
 				}
 				if item.GrandparentGUID != grandparentGUID {
-					return nil, fmt.Errorf("Plex child grandparent does not match")
+					return nil, answerError("Plex child grandparent does not match")
 				}
 			}
 		}
@@ -937,7 +941,7 @@ func (s *Service) getChildren(ctx context.Context, hex string, parent core.Ratin
 		}
 		start = end
 	}
-	return nil, fmt.Errorf("Plex child list incomplete")
+	return nil, answerError("Plex child list incomplete")
 }
 
 func (s *Service) clientIdentifier() string {
@@ -990,6 +994,49 @@ type localIdentity struct {
 	imdb      string
 	directors []string // catalogue directors, TMDB order
 	cast      []string // top-billed cast, TMDB billing order
+}
+
+// answerError is an answer of Plex's that proves no identity, and hardly will
+// the next time. A request that failed is none.
+type answerError string
+
+func (e answerError) Error() string { return string(e) }
+
+// noteUnusable stores that Plex answered for k and it was of no use. It is due
+// to be asked again at once, so Resolve does; only a page doesn't wait for it
+// again (answered). An identity that is proven stays.
+func (s *Service) noteUnusable(ctx context.Context, k core.RatingKey) {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO plexguid_mappings(rating_key,guid,checked_at) VALUES(?,'',?)
+		ON CONFLICT(rating_key) DO UPDATE SET guid=excluded.guid,checked_at=excluded.checked_at
+		WHERE plexguid_mappings.guid='' OR NOT EXISTS (SELECT 1 FROM plexguid_identity i WHERE i.rating_key=plexguid_mappings.rating_key AND i.guid=plexguid_mappings.guid AND i.credits_rule=2)`,
+		int64(k), time.Now().Add(-recheckInterval).Unix())
+	if err != nil {
+		slog.Default().Debug("plexguid: answer not stored", "rating_key", int64(k), "err", err)
+	}
+}
+
+// answered reports whether Plex's last answer for k is of these two days, also
+// one that is due to be asked again. A page doesn't wait for the next one.
+func (s *Service) answered(ctx context.Context, k core.RatingKey) bool {
+	var yes bool
+	_ = s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM plexguid_mappings WHERE rating_key=? AND checked_at>?)`,
+		int64(k), time.Now().Add(-2*recheckInterval).Unix()).Scan(&yes)
+	return yes
+}
+
+// undated reports whether the film or series of k has neither a year nor its
+// details, so that a lookup would first have to wait for the catalogue.
+func (s *Service) undated(ctx context.Context, k core.RatingKey) bool {
+	if k.Kind() == core.KindSeason || k.Kind() == core.KindEpisode {
+		show, _, _, _, err := store.ChildCoordinates(ctx, s.db, k)
+		if err != nil {
+			return true
+		}
+		k = show
+	}
+	var dated bool
+	_ = s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM catalog_titles WHERE key=? AND (year>0 OR COALESCE(detail_at,0)>0))`, int64(k)).Scan(&dated)
+	return !dated
 }
 
 // errUndated means the catalogue doesn't have the title's details yet. A
@@ -1341,7 +1388,7 @@ func (s *Service) matchMovieOrShow(ctx context.Context, k core.RatingKey, kind s
 			continue
 		}
 		if foundGUID != "" && foundGUID != item.GUID {
-			return identityRecord{}, "", fmt.Errorf("ambiguous Plex identity")
+			return identityRecord{}, "", answerError("ambiguous Plex identity")
 		}
 		found, foundGUID = id, item.GUID
 	}

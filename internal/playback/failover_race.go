@@ -82,6 +82,14 @@ func (m *Manager) alternateUnreachable(alt core.Release) bool {
 	return m.deps.UnreachableRelease != nil && m.deps.UnreachableRelease(alt) != nil
 }
 
+// mayTakeOver reports whether alt is a copy to go on with, as far as is known before
+// it is opened.
+func (m *Manager) mayTakeOver(ctx context.Context, s *session, alt core.Release, gate preferenceGate, tried []string) bool {
+	return alt.ID != "" && !m.alternateUnreachable(alt) && m.sourceAllowedByAlwaysUsenet(alt) && m.ownerPinAllows(s, alt.ID) &&
+		!gate.blocks(alt.ID) && !slices.Contains(tried, alt.ID) &&
+		!m.titleReleaseRejected(ctx, s.ident.key, alt) && m.releaseMatchesTitle(ctx, alt, s.title)
+}
+
 func (m *Manager) fetchAlternate(ctx context.Context, alt core.Release, fetch func(context.Context, core.Release) ([]byte, error)) ([]byte, error) {
 	if payload := verifiedAlternate(ctx, alt); len(payload) > 0 {
 		return payload, nil
@@ -139,7 +147,7 @@ func (m *Manager) raceGenerations(ctx context.Context, s *session, tried []strin
 		gate.untried = ""
 	}
 	for _, alt := range alternates {
-		if alt.ID != "" && !m.alternateUnreachable(alt) && m.sourceAllowedByAlwaysUsenet(alt) && m.ownerPinAllows(s, alt.ID) && !gate.blocks(alt.ID) && !alt.OpensOnDemand() && !slices.Contains(tried, alt.ID) && !m.titleReleaseRejected(ctx, s.ident.key, alt) && m.releaseMatchesTitle(ctx, alt, s.title) {
+		if !alt.OpensOnDemand() && m.mayTakeOver(ctx, s, alt, gate, tried) {
 			cands = append(cands, alt)
 		}
 	}

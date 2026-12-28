@@ -18,6 +18,7 @@ func TestPlaysElsewhere(t *testing.T) {
 		alternates []core.Release
 		tried      []string
 		down       bool
+		rejected   bool
 		want       bool
 	}{
 		{name: "none"},
@@ -25,6 +26,7 @@ func TestPlaysElsewhere(t *testing.T) {
 		{name: "a torrent", alternates: []core.Release{news, torrent}, want: true},
 		{name: "a torrent that was tried", alternates: []core.Release{news, torrent}, tried: []string{"torrent"}},
 		{name: "a torrent whose service is down", alternates: []core.Release{news, torrent}, down: true},
+		{name: "a torrent that didn't open", alternates: []core.Release{news, torrent}, rejected: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h.m.deps.UnreachableRelease = func(core.Release) error {
@@ -35,6 +37,10 @@ func TestPlaysElsewhere(t *testing.T) {
 			}
 			s := preferenceSession(h)
 			s.alternates, s.tried = tc.alternates, tc.tried
+			h.m.openFailures = nil
+			if tc.rejected {
+				h.m.openFailures = map[core.RatingKey]map[string]bool{s.ident.key: {"torrent": true}}
+			}
 			if got := h.m.playsElsewhere(s); got != tc.want {
 				t.Errorf("another copy to go on with: %v, want %v", got, tc.want)
 			}

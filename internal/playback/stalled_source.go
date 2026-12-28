@@ -49,9 +49,12 @@ func (m *Manager) recoverStalledRead(s *session, g *generation, hls core.HLSSess
 		g.deadReadAttempt.CompareAndSwap(waited, nil) // silence is another reason to look
 	}
 	first := noted.Swap(read) != read
-	// Without a copy from elsewhere an end would only show the viewer an error. The read
-	// waits for the connection, until the switch below finds a copy after all.
-	waits := away && read.interrupt != nil && !m.playsElsewhere(s)
+	attempted := g.deadReadAttempt.Load()
+	sameRange := attempted != nil && attempted.offset == read.offset && attempted.length == read.length
+	// Without a copy from elsewhere, or when none of them has opened, an end would only show
+	// the viewer an error. The read waits for the connection, until the switch below finds
+	// a copy after all.
+	waits := away && read.interrupt != nil && (sameRange && !g.backgroundFailover.Load() || !m.playsElsewhere(s))
 	if first && !away {
 		m.rememberStalledRead(g, read)
 		// A live read that made no progress is source evidence on its
@@ -71,8 +74,6 @@ func (m *Manager) recoverStalledRead(s *session, g *generation, hls core.HLSSess
 		output.NoteStalledInput(m.urlFor(g), at, recovery.SeekAt, func() bool { return g.reads.contains(read) })
 	}
 
-	attempted := g.deadReadAttempt.Load()
-	sameRange := attempted != nil && attempted.offset == read.offset && attempted.length == read.length
 	if !sameRange {
 		if m.startDownFailover(s, g, at, failoverOpts{
 			reason: "media source stalled", hardStall: true, followPlayer: true, preserveBuffer: true, quietFailure: waits,

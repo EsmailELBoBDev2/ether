@@ -157,14 +157,18 @@ func startingUsenetSnapshot(s *session) *core.PlaySession {
 		IndependentRead: s.ident.staticRead || s.ident.discNavigation, PlaybackGroup: s.playbackGroup}
 }
 
-// playsElsewhere reports whether s has a copy left that needs no news server.
+// playsElsewhere reports whether s has a copy left that needs no news server and that
+// the switch would try.
 func (m *Manager) playsElsewhere(s *session) bool {
 	s.mu.Lock()
 	alternates, tried := slices.Clone(s.alternates), slices.Clone(s.tried)
 	s.mu.Unlock()
+	if g := s.current(); g != nil {
+		tried = append(tried, g.releaseID())
+	}
+	gate := m.failoverPreferenceGate(m.ctx, s, tried)
 	return slices.ContainsFunc(alternates, func(alt core.Release) bool {
-		return alt.Protocol != core.ProtocolUsenet && !slices.Contains(tried, alt.ID) && !m.alternateUnreachable(alt) &&
-			m.sourceAllowedByAlwaysUsenet(alt) && m.ownerPinAllows(s, alt.ID)
+		return alt.Protocol != core.ProtocolUsenet && m.mayTakeOver(m.ctx, s, alt, gate, tried)
 	})
 }
 

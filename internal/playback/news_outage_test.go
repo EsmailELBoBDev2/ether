@@ -83,6 +83,7 @@ func TestAFilmWaitsForANewsServerThatWentAway(t *testing.T) {
 		slow      time.Duration // the first articles after that take so long
 		quiet     bool          // the connections stay and nothing comes
 		converted bool          // an encoder reads the film, not the player
+		lacks     bool          // the service doesn't have the other copy
 		torrent   bool          // another copy, not on the news server
 		whole     bool          // the response has all its bytes
 		after, by time.Duration // when it ends, or the other copy plays
@@ -94,6 +95,7 @@ func TestAFilmWaitsForANewsServerThatWentAway(t *testing.T) {
 		{name: "back, but slow at first", out: 12 * time.Second, slow: 4 * time.Second, whole: true, after: 16 * time.Second, by: 22 * time.Second, plays: "news"},
 		{name: "converted, refused for 25 s", out: 25 * time.Second, converted: true, whole: true, after: 25 * time.Second, by: 31 * time.Second, plays: "news"},
 		{name: "with a torrent", out: 35 * time.Second, torrent: true, by: 20 * time.Second, plays: "other"},
+		{name: "with a torrent the service lacks", out: 35 * time.Second, torrent: true, lacks: true, whole: true, after: 35 * time.Second, by: 41 * time.Second, plays: "news"},
 		{name: "connections that stay silent", out: 35 * time.Second, quiet: true, after: 8 * time.Second, by: 12 * time.Second, plays: "news"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -151,7 +153,12 @@ func TestAFilmWaitsForANewsServerThatWentAway(t *testing.T) {
 				if tc.torrent {
 					h.resolver.candidates[1].Protocol = core.ProtocolTorrent
 				}
-				h.m.deps.FetchNZB = func(_ context.Context, r core.Release) ([]byte, error) { return []byte("nzb-" + r.ID), nil }
+				h.m.deps.FetchNZB = func(_ context.Context, r core.Release) ([]byte, error) {
+					if tc.lacks && r.ID == "other" {
+						return nil, core.ErrNotAvailable
+					}
+					return []byte("nzb-" + r.ID), nil
+				}
 				ps := h.prepare(owner, movieKey, "tv")
 				h.m.SetDecision(ps.ID, core.Decision{Kind: core.DecisionDirectPlay})
 				s := h.m.lookup(ps.ID)
@@ -183,14 +190,22 @@ func TestAFilmWaitsForANewsServerThatWentAway(t *testing.T) {
 				} else {
 					err = h.m.streamClient(t.Context(), &got, s, from, n)
 				}
+				asked := 0
 				for tc.torrent && s.current().releaseID() != "other" && time.Since(began) < tc.out {
 					time.Sleep(time.Second) // and the player asks again
-					_ = h.m.streamClient(t.Context(), io.Discard, s, from, n)
+					got.Reset()
+					asked, err = asked+1, h.m.streamClient(t.Context(), &got, s, from, n)
+					if err == nil {
+						break
+					}
+				}
+				if asked > 1 && tc.lacks {
+					t.Errorf("the player had to ask %d times more", asked)
 				}
 				if took := time.Since(began); took < tc.after || took > tc.by {
 					t.Errorf("it took %v and ended with %v, want %v to %v", took, err, tc.after, tc.by)
 				}
-				if whole := err == nil && bytes.Equal(got.Bytes(), film[from:from+n]); whole != tc.whole {
+				if whole := err == nil && s.current().releaseID() == "news" && bytes.Equal(got.Bytes(), film[from:from+n]); whole != tc.whole {
 					t.Errorf("%d bytes, then %v", got.Len(), err)
 				}
 				if tc.quiet && !errors.Is(err, core.ErrSourceUnavailable) {

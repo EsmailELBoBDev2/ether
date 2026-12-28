@@ -1425,8 +1425,8 @@ type DecisionArms interface {
 type StartGuard interface {
 	Observe(tid, state string, offset, ahead time.Duration, now time.Time) bool
 	Forget(tid string)
-	Remember(StartHintKey, StartFallback)
-	Take(StartHintKey) StartFallback
+	Remember(StartHintKey, StartFallback, time.Time)
+	Take(StartHintKey, time.Time) StartFallback
 	Expire(now time.Time)
 }
 

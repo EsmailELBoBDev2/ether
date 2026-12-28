@@ -25,7 +25,8 @@ import (
 // Plex cannot be told to restart a player, and a player that has parsed the
 // stream header keeps it, so the session ends with a terminationText.
 // The promised HDR10 or stereo fallback belongs to the next play of this
-// title by this viewer on this client. Anything else asks for another version.
+// title by this viewer on this client, if it comes within startHintTTL.
+// Anything else asks for another version.
 const (
 	startStallWindow = 20 * time.Second
 	startStallAhead  = 30 * time.Second
@@ -36,6 +37,9 @@ const (
 	startWatchMax = 256
 	startWatchTTL = 10 * time.Minute
 	startHintMax  = 512
+	// The viewer reads the promise and plays again. Whoever comes back later
+	// begins anew, with the picture and sound the version has.
+	startHintTTL = 5 * time.Minute
 )
 
 type startWatch struct {
@@ -45,11 +49,16 @@ type startWatch struct {
 	done        bool      // disarmed after playback, or fired
 }
 
+type startHint struct {
+	fallback frontend.StartFallback
+	until    time.Time
+}
+
 // StartGuard holds bounded per-session watches and per-title fallbacks.
 type StartGuard struct {
 	mu      sync.Mutex
 	watches map[string]*startWatch // transcode session id
-	hints   *lru.Cache[StartHintKey, frontend.StartFallback]
+	hints   *lru.Cache[StartHintKey, startHint]
 }
 
 // Observe records one timeline for transcode session tid. It returns true
@@ -112,28 +121,34 @@ func (g *StartGuard) Forget(tid string) {
 	delete(g.watches, tid)
 }
 
-func (g *StartGuard) Remember(k StartHintKey, fallback frontend.StartFallback) {
+func (g *StartGuard) Remember(k StartHintKey, fallback frontend.StartFallback, now time.Time) {
 	if k.ClientID == "" || k.Key == 0 {
 		return
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.hints == nil {
-		g.hints = lru.New(lru.Options[StartHintKey, frontend.StartFallback]{MaxEntries: startHintMax})
+		g.hints = lru.New(lru.Options[StartHintKey, startHint]{MaxEntries: startHintMax})
 	}
-	previous, _ := g.hints.Get(k)
-	g.hints.Add(k, previous|fallback)
+	if previous, ok := g.hints.Get(k); ok && now.Before(previous.until) {
+		fallback |= previous.fallback
+	}
+	g.hints.Add(k, startHint{fallback, now.Add(startHintTTL)})
 }
 
-func (g *StartGuard) Take(k StartHintKey) frontend.StartFallback {
+// Take returns what this play was promised, once.
+func (g *StartGuard) Take(k StartHintKey, now time.Time) frontend.StartFallback {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.hints == nil {
 		return 0
 	}
-	fallback, _ := g.hints.Get(k)
+	hint, ok := g.hints.Get(k)
 	g.hints.Remove(k)
-	return fallback
+	if !ok || !now.Before(hint.until) {
+		return 0
+	}
+	return hint.fallback
 }
 
 func (g *StartGuard) Expire(now time.Time) {

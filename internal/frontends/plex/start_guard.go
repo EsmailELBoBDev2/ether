@@ -57,7 +57,7 @@ func (s *Server) watchDV81Opening(w http.ResponseWriter, r *http.Request, e *tra
 			}
 			if current, ok := s.transcodes.get(e.id); ok && current.requested.dv81Opening == opening {
 				opening.failed = true
-				s.starts.Remember(frontend.StartHintKey{UserID: e.userID, ClientID: e.clientID, Key: e.key}, frontend.StartHDR10)
+				s.starts.Remember(frontend.StartHintKey{UserID: e.userID, ClientID: e.clientID, Key: e.key}, frontend.StartHDR10, s.now())
 			}
 		}
 	}
@@ -127,11 +127,11 @@ func (s *Server) checkStartStall(pr *Request, key frontend.RatingKey, state stri
 			"position", offset, "requested", live.RequestedPosition(), "videoCopy", d.VideoCopy, "stripDolbyVision", d.StripDolbyVision, "audioCopy", d.AudioCopy, "audio", d.AudioCodec)
 		if v != nil && d.VideoCopy && v.DolbyVision && !d.StripDolbyVision && frontend.HasHDR10Base(v, e.caps) &&
 			!e.caps.OwnerPlayback.DV && !e.caps.OwnerPlayback.DVProfiles {
-			s.starts.Remember(frontend.StartHintKey{UserID: pr.User.ID, ClientID: pr.ClientID, Key: key}, frontend.StartHDR10)
+			s.starts.Remember(frontend.StartHintKey{UserID: pr.User.ID, ClientID: pr.ClientID, Key: key}, frontend.StartHDR10, now)
 			return stallTextDV
 		}
 		if pr.ClientID != "" && segmentedSurround(pr, d) && !e.caps.OwnerPlayback.SupportsAudio(d.AudioCodec) {
-			s.starts.Remember(frontend.StartHintKey{UserID: pr.User.ID, ClientID: pr.ClientID, Key: key}, frontend.StartStereo)
+			s.starts.Remember(frontend.StartHintKey{UserID: pr.User.ID, ClientID: pr.ClientID, Key: key}, frontend.StartStereo, now)
 			return stallTextAudio
 		}
 		return stallTextOther
@@ -146,7 +146,7 @@ func (s *Server) parseStartRequest(r *http.Request) (playRequest, error) {
 	pr := FromContext(r.Context())
 	if err == nil && r.Method == http.MethodGet && pr.User != nil && pr.ClientID != "" {
 		key := frontend.StartHintKey{UserID: pr.User.ID, ClientID: pr.ClientID, Key: p.key}
-		pr.startFallback = s.starts.Take(key)
+		pr.startFallback = s.starts.Take(key, s.now())
 		if pr.startFallback != 0 {
 			p.applyStartFallback(pr.startFallback)
 		}

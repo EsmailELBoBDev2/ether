@@ -77,9 +77,9 @@ func TestStartGuardFiresOnlyAfterDeliveredMediaStalls(t *testing.T) {
 		t.Fatalf("stale watches kept: %d", len(b.watches))
 	}
 	for i := 0; i < startHintMax+10; i++ {
-		b.Remember(StartHintKey{UserID: int64(i), ClientID: "app", Key: 1}, frontend.StartStereo)
+		b.Remember(StartHintKey{UserID: int64(i), ClientID: "app", Key: 1}, frontend.StartStereo, at(0))
 	}
-	if b.hints.Len() != startHintMax || b.Take(StartHintKey{ClientID: "app", Key: 1}) != 0 || b.Take(StartHintKey{UserID: startHintMax + 9, ClientID: "app", Key: 1}) != frontend.StartStereo {
+	if b.hints.Len() != startHintMax || b.Take(StartHintKey{ClientID: "app", Key: 1}, at(0)) != 0 || b.Take(StartHintKey{UserID: startHintMax + 9, ClientID: "app", Key: 1}, at(0)) != frontend.StartStereo {
 		t.Fatal("did not keep the newest fallbacks")
 	}
 }
@@ -95,20 +95,43 @@ func TestStalledStartChangesOnlyThePromisedReplay(t *testing.T) {
 		if !g.Observe("play", "buffering", 0, startStallAhead, now) {
 			t.Fatal("did not catch the stalled start")
 		}
-		g.Remember(key, fallback)
+		g.Remember(key, fallback, now)
 		for _, other := range []StartHintKey{{UserID: 8, ClientID: "app", Key: 1}, {UserID: 7, ClientID: "other", Key: 1}, {UserID: 7, ClientID: "app", Key: 2}} {
-			if g.Take(other) != 0 {
+			if g.Take(other, now) != 0 {
 				t.Fatal("changed another play", other)
 			}
 		}
-		if got := g.Take(key); got != fallback {
+		if got := g.Take(key, now); got != fallback {
 			t.Fatalf("replay got %v, want %v", got, fallback)
 		}
 		if g.Observe("play", "buffering", 0, startStallAhead, now.Add(startStallWindow)) {
 			t.Fatal("same stall fired twice")
 		}
-		if g.Take(key) != 0 {
+		if g.Take(key, now) != 0 {
 			t.Fatal("the following play still lost the original")
 		}
+	}
+}
+
+// The promise is for the replay the viewer was told to start, not for an evening
+// weeks later.
+func TestThePromisedReplayHasAnEnd(t *testing.T) {
+	key := StartHintKey{UserID: 7, ClientID: "app", Key: 1}
+	now := time.Unix(1000, 0)
+	for _, tc := range []struct {
+		later time.Duration
+		want  frontend.StartFallback
+	}{{time.Second, frontend.StartHDR10}, {startHintTTL - time.Second, frontend.StartHDR10}, {startHintTTL, 0}} {
+		var g StartGuard
+		g.Remember(key, frontend.StartHDR10, now)
+		if got := g.Take(key, now.Add(tc.later)); got != tc.want {
+			t.Errorf("after %v the replay got %v, want %v", tc.later, got, tc.want)
+		}
+	}
+	var g StartGuard
+	g.Remember(key, frontend.StartHDR10, now)
+	g.Remember(key, frontend.StartStereo, now.Add(startHintTTL))
+	if got := g.Take(key, now.Add(startHintTTL)); got != frontend.StartStereo {
+		t.Errorf("a promise that was over came back: %v", got)
 	}
 }

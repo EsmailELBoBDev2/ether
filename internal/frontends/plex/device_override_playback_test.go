@@ -80,7 +80,7 @@ func TestAndroidTVDeviceOverrideDecision(t *testing.T) {
 			headers := append(slices.Clone(jsonAccept), "X-Plex-Product", "Plex for Android (TV)",
 				"X-Plex-Platform", "Android", "X-Plex-Device", "Android TV", "X-Plex-Client-Identifier", clientID)
 			for i, identity := range [][]string{{"X-Plex-Device-Name", device}, {"X-Plex-Model", device}} {
-				f.srv.starts.Remember(frontend.StartHintKey{UserID: ownerUser.ID, ClientID: clientID, Key: fightClub.Key}, frontend.StartStereo|frontend.StartHDR10)
+				f.srv.starts.Remember(frontend.StartHintKey{UserID: ownerUser.ID, ClientID: clientID, Key: fightClub.Key}, frontend.StartStereo|frontend.StartHDR10, f.srv.now())
 				session := []string{"by-name", "by-model"}[i]
 				q.Set("session", session)
 				rec := f.get(t, "/video/:/transcode/universal/decision?"+q.Encode(), append(slices.Clone(headers), identity...)...)

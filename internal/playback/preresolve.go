@@ -1962,7 +1962,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 					}
 					return
 				}
-				m.rememberOpenFailure(session, res.Release, err)
+				m.rememberOpenFailure(ctx, session, res.Release, err)
 				if auto && !pinned && !detailOnly && !cachedMetadata && !e.openingAborted() && invalidatesWarmPick(err, fromResume) {
 					m.forgetWarmPick(key, res)
 				}
@@ -2018,7 +2018,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 					return
 				}
 				if !errors.Is(err, errRuntimeMismatchDeferred) {
-					m.rememberOpenFailure(session, res.Release, err)
+					m.rememberOpenFailure(ctx, session, res.Release, err)
 					if auto && !pinned && !detailOnly && !cachedMetadata && !e.openingAborted() && invalidatesWarmPick(err, fromResume) {
 						m.forgetWarmPick(key, res)
 					}
@@ -2256,6 +2256,9 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 		e.ready.Do(func() { close(e.done) })
 		played := e.plexTap
 		m.mu.Unlock()
+		if page != nil {
+			m.dropReplacedPage(id, e, page) // it needs its connections no longer
+		}
 		if facts != nil && e.detailPreparation && m.deps.OnDetailTracks != nil {
 			m.deps.OnDetailTracks(title, &u, caps, res.Release, facts.info)
 		} else if facts != nil && played && m.deps.OnPlayTracks != nil {
@@ -2326,7 +2329,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 					}
 					m.mu.Unlock()
 				}()
-				m.rememberOpenFailure(session, res.Release, err)
+				m.rememberOpenFailure(ctx, session, res.Release, err)
 				if m.ownerChoiceCovers(session, res.Release.ID) {
 					return
 				}
@@ -3340,7 +3343,7 @@ func (m *Manager) takeWarmResolution(ctx context.Context, id identity, profile c
 				}
 				m.mu.Unlock()
 				if stalled != nil {
-					m.forgetWarmPick(id.key, stalled)
+					m.noteFailedAttempt(ctx, id.key, stalled, waitErr)
 					if silent, ok := ctx.Value(silentWarmKey{}).(*core.Resolution); ok && silent.Release.ID == "" {
 						*silent = *stalled
 					}

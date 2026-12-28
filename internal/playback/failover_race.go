@@ -516,9 +516,9 @@ func (m *Manager) raceInitialAlternates(openCtx context.Context, s *session, pro
 			if err != nil {
 				if rememberStartup && !m.ownerChoiceCovers(s, res.Release.ID) && m.ctx.Err() == nil {
 					if openCtx.Err() == nil && rctx.Err() == nil && invalidatesWarmPick(err, false) {
-						m.forgetWarmPick(s.ident.key, res)
+						m.noteFailedAttempt(openCtx, s.ident.key, res, err)
 					} else if playbackAttemptTimedOut(openCtx) && !startupArriving(openCtx) {
-						m.forgetWarmPick(s.ident.key, res)
+						m.noteFailedAttempt(openCtx, s.ident.key, res, openCtx.Err())
 					}
 				}
 				publish(initialRaceResult{alt: res.Release, err: err})

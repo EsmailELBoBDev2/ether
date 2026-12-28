@@ -1276,6 +1276,7 @@ func (m *Manager) playStarts(ctx context.Context) (opened func()) {
 }
 
 func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, user *core.User, key core.RatingKey, caps core.ClientCaps, prefer string, exact, deferSupersession, playRequested bool, reuseID string) (*core.PlaySession, core.SourceRetirement, error) {
+	ctx = core.WithPress(ctx)
 	prepareStarted := time.Now()
 	preroll := core.PrerollPreparation(ctx)
 	if user == nil {

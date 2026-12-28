@@ -50,7 +50,12 @@ func excludedResolution(exclusions core.ReleaseExclusions, res *core.Resolution)
 
 // sourceSelectionExclusions keeps earlier attempts out of discovery and alternate opens.
 func (s *session) sourceSelectionExclusions(ctx context.Context, req core.ResolveRequest, ownerPreference string) core.ResolveRequest {
-	req.Exclude = append(slices.Clone(req.Exclude), core.TriedVersions(ctx)...)
+	req.Exclude = slices.Clone(req.Exclude)
+	for _, id := range core.TriedVersions(ctx) {
+		if id != ownerPreference && !slices.Contains(req.Exclude, id) {
+			req.Exclude = append(req.Exclude, id)
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for id := range s.openFailures {
@@ -100,9 +105,17 @@ func invalidatesWarmPick(err error, fromResume bool) bool {
 	return true
 }
 
-// A failed open can invalidate a cached success. It never excludes a future pick.
-// noteUnansweredStart also reports an exact choice that timed out before opening.
-func (m *Manager) noteTransientAttemptFailure(key core.RatingKey, _ *core.Title, res *core.Resolution, _ error) {
+// noteFailedAttempt keeps a copy that failed for a moment, or sent nothing, out of
+// what this press of Play chooses next. A cached success no longer counts for it
+// either. The next press asks it again.
+func (m *Manager) noteFailedAttempt(ctx context.Context, key core.RatingKey, res *core.Resolution, err error) {
+	if res == nil || res.Release.ID == "" {
+		return
+	}
+	core.NoteTriedVersion(ctx, res.Release.ID, false)
+	if errors.Is(err, core.ErrPlaybackSourceTimeout) && !errors.Is(err, core.ErrPlaybackSourceArriving) {
+		core.NoteSilentCopy(ctx)
+	}
 	m.forgetWarmPick(key, res)
 }
 

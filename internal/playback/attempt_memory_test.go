@@ -274,3 +274,61 @@ func TestAutoDoesNotOpenTheFailedPickAgainInThisPress(t *testing.T) {
 		t.Fatal("the pick never opened")
 	}
 }
+
+// One press of Play makes several choices. The copy that kept the first one waiting is left out of the next.
+func TestASilentCopyIsAskedOncePerPress(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		other bool
+	}{{"another copy is there", true}, {"it is the only copy", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			first := mkv("first", 200000, time.Minute)
+			first.OpenErr = core.ErrPlaybackSourceTimeout // it sends nothing for a moment
+			ids := []string{"first"}
+			releases := []*fakeRelease{first}
+			if tc.other {
+				ids, releases = append(ids, "other"), append(releases, mkv("other", 200000, time.Minute))
+			}
+			h := newHarness(t, releases, ids)
+			caps := defaultCaps("viewer")
+			opened := func() (n int) {
+				h.engine.mu.Lock()
+				defer h.engine.mu.Unlock()
+				for _, id := range h.engine.opens {
+					if id == "first" {
+						n++
+					}
+				}
+				return n
+			}
+			press := core.WithPress(core.WithExplicitPlay(t.Context()))
+			if ps, err := h.m.PrepareExactVariant(press, owner, movieKey, caps, "first"); err == nil {
+				t.Fatalf("pick: %+v", ps)
+			}
+			picked := opened()
+			if picked == 0 || !slices.Contains(core.TriedVersions(press), "first") {
+				t.Fatalf("opened %d times, noted %v", picked, core.TriedVersions(press))
+			}
+			h.engine.mu.Lock()
+			first.OpenErr = nil
+			h.engine.mu.Unlock()
+			want := "first"
+			if tc.other {
+				want = "other"
+			}
+			ps, err := h.m.Prepare(press, owner, movieKey, caps)
+			if err != nil || ps.Resolution.Release.ID != want {
+				t.Fatalf("same press: %+v, %v", ps, err)
+			}
+			if tc.other && opened() != picked {
+				t.Fatal("the same press asked the silent copy again")
+			}
+			h.m.Stop(ps.ID)
+
+			next, err := h.m.PrepareVariant(core.WithExplicitPlay(t.Context()), owner, movieKey, caps, "first")
+			if err != nil || next.Resolution.Release.ID != "first" {
+				t.Fatalf("next press: %+v, %v", next, err)
+			}
+		})
+	}
+}

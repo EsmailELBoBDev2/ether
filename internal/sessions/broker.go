@@ -789,6 +789,7 @@ func (b *Broker) Plan(ctx context.Context, req frontend.PlanRequest) (frontend.P
 
 // plan serves Plan and DetailPlan; play is false for a detail plan.
 func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) (planned frontend.PlayPlan, planErr error) {
+	ctx = core.WithPress(ctx)
 	planReqStarted := time.Now()
 	requested := b.deps.Now()
 	if at := core.PlaybackRequestTime(ctx); !at.IsZero() && !at.After(requested) && play {

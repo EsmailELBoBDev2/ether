@@ -36,7 +36,7 @@ func (m *Manager) ReplaceWarmSource(ctx context.Context, user *core.User, key co
 	}
 	profile := m.selectProfile(caps, user, key)
 	s := newSession(randomID(16), id, user, caps, title, profileKey(profile), m.now())
-	m.rememberOpenFailure(s, old, failure)
+	m.rememberOpenFailure(ctx, s, old, failure)
 	s.threeDMode = profile.ThreeDMode
 	s.originalLanguage = title.Language
 	defer s.sources.seal()
@@ -76,7 +76,7 @@ func (m *Manager) ReplaceWarmSource(ctx context.Context, user *core.User, key co
 		return core.ErrNotAvailable
 	}
 	if err := m.deps.Engine.Prefetch(ctx, res.Release.ID, res.NZB, start, length); err != nil {
-		m.rememberOpenFailure(s, res.Release, err)
+		m.rememberOpenFailure(ctx, s, res.Release, err)
 		if permanentSourceFailure(err) {
 			m.markBad(res.Release, res.NZB, err.Error())
 		}

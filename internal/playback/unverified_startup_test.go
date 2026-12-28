@@ -120,7 +120,7 @@ func TestAnUnansweredCopyOpensAfterAnotherBroke(t *testing.T) {
 			s := newSession("play", identity{key: movieKey, userID: owner.ID, clientID: caps.ClientID}, owner, caps, title, "", h.m.now())
 			defer s.stopCancel()
 			defer s.sources.seal()
-			h.m.rememberOpenFailure(s, core.Release{ID: "broken"}, core.ErrArticleMissing)
+			h.m.rememberOpenFailure(t.Context(), s, core.Release{ID: "broken"}, core.ErrArticleMissing)
 			res, err := checks.Resolve(ctx, core.ResolveRequest{Title: title})
 			if err != nil {
 				t.Fatal(err)

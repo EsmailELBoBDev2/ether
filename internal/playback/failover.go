@@ -1319,13 +1319,13 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 		}
 		if kept && s.exact && s.ident.automaticVersion && (leadInterrupted || playbackAttemptTimedOut(ctx) && m.ctx.Err() == nil) {
 			// It was remembered as Auto's choice, and Auto is asked again at once.
-			m.forgetWarmPick(s.ident.key, res)
+			m.noteFailedAttempt(ctx, s.ident.key, res, err)
 		}
 		if ctx.Err() != nil {
 			if !s.exact && playbackAttemptTimedOut(ctx) && m.ctx.Err() == nil {
 				m.log.WarnContext(ctx, "release failed to open", "session", s.id, "release", res.Release.Name, "err", err)
 				if auto && !pinned && (kept || !startupArriving(ctx)) {
-					m.forgetWarmPick(s.ident.key, res)
+					m.noteFailedAttempt(ctx, s.ident.key, res, err)
 				}
 				if fallbackGen != nil {
 					return adoptFallback(false, res.Release.ID)
@@ -1385,7 +1385,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 			}
 			if errors.Is(err, core.ErrPlaybackSourceTimeout) && invalidatesWarmPick(err, false) {
 				// Auto may come next in the same press and must not meet it again.
-				m.forgetWarmPick(s.ident.key, res)
+				m.noteFailedAttempt(ctx, s.ident.key, res, err)
 			}
 			if errors.Is(err, frontend.ErrTrackSourceUnavailable) || errors.Is(err, core.ErrDownloadQueued) ||
 				errors.Is(err, core.ErrPreparing) || errors.Is(err, core.ErrDownloadLimit) || errors.Is(err, core.ErrDownloadRefused) ||
@@ -1409,7 +1409,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 			openCtx = core.WithSilentCopy(openCtx)
 		}
 		if auto && !pinned && (leadInterrupted || invalidatesWarmPick(err, fromResume)) {
-			m.forgetWarmPick(s.ident.key, res)
+			m.noteFailedAttempt(ctx, s.ident.key, res, err)
 		}
 		if !pinned && !leadInterrupted && !errors.Is(err, core.ErrLocalRootOffline) && core.SourceRetryAt(err).IsZero() {
 			m.notePreferredOpenFailure(ctx, s, res.PreferenceUsed, res.Release.ID, err)
@@ -1681,6 +1681,7 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 	if slowSearch {
 		req.ExcludeReleases = append(slices.Clone(req.ExcludeReleases), s.slowSourceExclusions(slowCurrent)...)
 	}
+	unfiltered := req
 	req = s.sourceSelectionExclusions(ctx, req, pref)
 	exclusions := req.ReleaseExclusions()
 	fetch := m.deps.FetchNZB
@@ -1886,6 +1887,20 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 		return m.deps.Resolver.Resolve(ctx, req)
 	})
 	finishResolve()
+	if err != nil && ctx.Err() == nil && !exact && isAutoVersionSelector(prefer) && !req.PreferredOnly && len(*tried) == 0 && len(audioRejected) == 0 && !slowSearch &&
+		(errors.Is(err, core.ErrNotAvailable) || errors.Is(err, core.ErrNoSources)) && core.RetryUnbrokenVersions(ctx) {
+		// Nothing else is left: what this press could not open for a moment may be the only copy.
+		req = s.sourceSelectionExclusions(ctx, unfiltered, pref)
+		exclusions = req.ReleaseExclusions()
+		finishRetry := m.velaSelectionStage(ctx, s, "resolver")
+		res, err = resolveWithSearchEvidence(ctx, func(ctx context.Context) (*core.Resolution, error) {
+			if core.ExplicitPlay(ctx) {
+				ctx = core.WithPlaybackIdentityCheck(ctx, m.checkCandidateIdentity)
+			}
+			return m.deps.Resolver.Resolve(ctx, req)
+		})
+		finishRetry()
+	}
 	if givesWay, _ := ctx.Value(pickGivesWayKey{}).(bool); givesWay && isSlot && ctx.Err() == nil &&
 		(errors.Is(err, core.ErrNotAvailable) || errors.Is(err, core.ErrNoSources) || errors.Is(err, core.ErrVersionUnavailable)) {
 		// No copy is left of the version the viewer picked. Any other one goes on.
@@ -2173,7 +2188,7 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 		if transientDatabaseOpen(err) {
 			return nil, preparingOpen(err)
 		}
-		m.rememberOpenFailure(s, res.Release, err)
+		m.rememberOpenFailure(ctx, s, res.Release, err)
 		if ctx.Err() == nil && !pinned && permanentSourceFailure(err) {
 			m.markBad(res.Release, res.NZB, "invalid source on open")
 		}
@@ -2255,7 +2270,7 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 		return nil, ctx.Err()
 	}
 	if !errors.Is(err, errRuntimeMismatchDeferred) && !errors.Is(err, frontend.ErrVersionUnavailable) {
-		m.rememberOpenFailure(s, res.Release, err)
+		m.rememberOpenFailure(ctx, s, res.Release, err)
 	}
 	if err != nil {
 		if ctx.Err() == nil {
@@ -3412,7 +3427,7 @@ func (m *Manager) forgetUnreadable(s *session, g *generation, reason string) {
 		m.notePinnedFailure(m.ctx, s, g.res.Release, cause)
 		return
 	}
-	m.rememberOpenFailure(s, g.res.Release, g.sourceFailure())
+	m.rememberOpenFailure(m.ctx, s, g.res.Release, g.sourceFailure())
 	m.markBad(g.res.Release, g.res.NZB, reason)
 }
 
@@ -5894,11 +5909,12 @@ func replacementBps(g *generation, duration time.Duration) float64 {
 
 const brokenTogether = 10 * time.Minute
 
-func (m *Manager) rememberOpenFailure(s *session, r core.Release, err error) {
+func (m *Manager) rememberOpenFailure(ctx context.Context, s *session, r core.Release, err error) {
 	var mismatch *runtimeMismatchError
 	if !permanentSourceFailure(err) || errors.As(err, &mismatch) || m.ownerChoiceCovers(s, r.ID) {
 		return
 	}
+	core.NoteTriedVersion(ctx, r.ID, true)
 	now := m.now()
 	s.mu.Lock()
 	defer s.mu.Unlock()

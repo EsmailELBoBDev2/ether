@@ -2219,7 +2219,7 @@ func (s *Server) awaitSource(ctx context.Context, r *http.Request, pr *Request, 
 	if !strings.HasSuffix(r.URL.Path, "/decision") {
 		endpoint = "start"
 	}
-	sourceCtx, caps := p.sourceDecisionContext(ctx), p.sourceSelectionCaps()
+	sourceCtx, caps := frontend.WithPress(p.sourceDecisionContext(ctx)), p.sourceSelectionCaps()
 	// A mobile client that lowers its cap mid-stream (offset > 0) keeps the
 	// copy it was playing (warm, live or just stopped) and only transcodes it
 	// down; the declared-height preference applies to a new play only. If

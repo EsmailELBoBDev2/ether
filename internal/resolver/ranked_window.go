@@ -685,6 +685,7 @@ func (s *Service) validateRankedFrom(ctx context.Context, cands []candidate, fro
 		},
 		Run: func(workCtx context.Context, i int, finalWave bool) validation {
 			defer places.leave()
+			workCtx = withCheckWidth(workCtx, limit)
 			if !claimed[i] {
 				return validation{index: i, err: errHealthBudget, budgetExhausted: true}
 			}

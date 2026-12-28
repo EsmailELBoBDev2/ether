@@ -2,9 +2,14 @@ package debrid
 
 import (
 	"context"
-	"github.com/braedonsaunders/ether/internal/config"
+	"errors"
+	"io"
+	"net/http"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/config"
 )
 
 func TestPassingOffcloudIPBlockDoesNotCondemnPack(t *testing.T) {
@@ -49,5 +54,35 @@ func TestPassingFileRefusalDoesNotDisableDebridAccount(t *testing.T) {
 				t.Fatalf("unrelated request still blocked: %v", got)
 			}
 		})
+	}
+}
+
+func TestPassingDebridgeQuotaWithdrawnByAccount(t *testing.T) {
+	now := time.Date(2026, 12, 2, 1, 0, 0, 0, time.UTC)
+	streams := 0
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		status, body := 200, `{"byte_cap_per_month":1000,"limit_used":0.2,"byo_upstreams":[{"enabled":true}]}`
+		if r.URL.Path == "/v1/streams" {
+			streams++
+			if streams == 1 {
+				status, body = 403, `{"error":"quota_exceeded"}`
+			} else {
+				body = "{}"
+			}
+		}
+		return &http.Response{StatusCode: status, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+	})}
+	p := newDebridge(testKey, ProviderOptions{BaseURL: "https://provider.invalid", Now: func() time.Time { return now }, HTTPClient: client, paces: &accountPaces{}})
+	ctx := context.Background()
+	play := func() error { return p.do(ctx, client, http.MethodPost, "/v1/streams", nil, &struct{}{}) }
+	if err := play(); !errors.Is(err, errDebridgeQuota) {
+		t.Fatalf("expected quota, got %v", err)
+	}
+	now = now.Add(20 * 24 * time.Hour)
+	if a, err := p.Account(ctx); err != nil || !a.Premium {
+		t.Fatalf("account did not recover: %+v %v", a, err)
+	}
+	if err := play(); err != nil {
+		t.Fatalf("renewed quota ignored after 20 days, stream requests %d: %v", streams, err)
 	}
 }

@@ -991,7 +991,9 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 			timings.startStream = time.Since(startStreamStarted)
 			timings.format = string(format)
 			if err != nil {
-				_ = i.host.Sessions.Stop(r.Context(), frontend.SessionAccess{Viewer: v, Device: dev, Protocol: i.protocol}, session.ID)
+				_ = frontend.StopAfterRequest(r.Context(), func(ctx context.Context) error {
+					return i.host.Sessions.Stop(ctx, frontend.SessionAccess{Viewer: v, Device: dev, Protocol: i.protocol}, session.ID)
+				})
 				if !jellyfinStaticFallback(err) || !staticPlayable {
 					i.playbackInfoFailure(w, r, v, "start stream", err)
 					return
@@ -1352,7 +1354,9 @@ func (i *instance) liveStreamsOpen(w http.ResponseWriter, r *http.Request) {
 	startHLSStarted := time.Now()
 	url, err := i.host.Sessions.StartStream(r.Context(), frontend.SessionAccess{Viewer: v, Device: dev, Protocol: i.protocol}, session.ID, frontend.StreamRequest{Format: frontend.StreamHLS})
 	if err != nil {
-		_ = i.host.Sessions.Stop(r.Context(), frontend.SessionAccess{Viewer: v, Device: dev, Protocol: i.protocol}, session.ID)
+		_ = frontend.StopAfterRequest(r.Context(), func(ctx context.Context) error {
+			return i.host.Sessions.Stop(ctx, frontend.SessionAccess{Viewer: v, Device: dev, Protocol: i.protocol}, session.ID)
+		})
 		streamError(i.protocol, w, err, r.Header.Get("Accept-Language"))
 		return
 	}

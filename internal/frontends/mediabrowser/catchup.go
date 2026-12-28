@@ -1,6 +1,7 @@
 package mediabrowser
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/url"
@@ -324,7 +325,9 @@ func (i *instance) catchUpTimeline(w http.ResponseWriter, r *http.Request, v *fr
 		return true
 	}
 	if stopped {
-		_ = live.Stop(r.Context(), body.PlaySessionId, v)
+		_ = frontend.StopAfterRequest(r.Context(), func(ctx context.Context) error {
+			return live.Stop(ctx, body.PlaySessionId, v)
+		})
 	} else {
 		_ = archive.TouchLiveSession(r.Context(), v, body.PlaySessionId)
 	}

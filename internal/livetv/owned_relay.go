@@ -126,7 +126,9 @@ type relayProducer struct {
 	// far as it was known when the producer started.
 	pieces    [8]time.Duration
 	pieceNext int
-	gop       time.Duration
+	// openingLead is set while the reader runs ahead only for the first list.
+	openingLead bool
+	gop         time.Duration
 	// openingBusy lets the tune deadline report local encoder admission.
 	openingBusy atomic.Bool
 	// damaged is set when copy segments failed their decode check: the
@@ -585,7 +587,15 @@ func (p *relayProducer) setHandOverLocked(cut time.Duration) {
 		}
 	}
 	if g != nil {
-		g.handOver.Store(int64(lead))
+		ahead := lead
+		p.openingLead = false
+		if p.dec.VideoCopy && transcode.HEVC4K(p.info) && plexOnApple(p.caps) && !p.tl.started() {
+			// The first list waits for this much. What was sent already is not to
+			// take its time once more; from the list on the 4K reader stays close.
+			p.openingLead = true
+			ahead = plexAppleOpening + max(p.cut, min(p.gop, relayCopyTargetLimit))
+		}
+		g.handOver.Store(int64(ahead))
 		g.mu.Lock()
 		tap := g.tap
 		g.mu.Unlock()
@@ -868,7 +878,7 @@ func (p *relayProducer) accept(seg *ownedSegment) bool {
 	before := slices.Max(p.pieces[:])
 	p.pieces[p.pieceNext] = seg.dur
 	p.pieceNext = (p.pieceNext + 1) % len(p.pieces)
-	if longest := slices.Max(p.pieces[:]); longest != before || !p.tl.started() {
+	if longest := slices.Max(p.pieces[:]); longest != before || !p.tl.started() || p.openingLead {
 		p.setHandOverLocked(longest)
 	}
 	p.openedMedia = true

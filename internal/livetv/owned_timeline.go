@@ -47,6 +47,7 @@ type ownedTimeline struct {
 	// Relay recovery must finish within a tune budget after media runs out.
 	stopRecovery   context.CancelFunc
 	recoverySince  time.Time
+	lastRetry      time.Time  // start of the latest reopen since the last picture
 	recoveryFailed *TuneError // retained after the producer shuts down
 
 	passthroughOutputDeadline bool
@@ -664,7 +665,7 @@ func (t *ownedTimeline) tickLocked(now time.Time) {
 			t.recoverySince = time.Time{}
 		case t.recoverySince.IsZero() && !now.Before(t.lastAt.Add(t.nextDueLocked())):
 			t.recoverySince = now
-		case !t.recoverySince.IsZero() && now.Sub(t.recoverySince) >= silentChannelEnd:
+		case !t.recoverySince.IsZero() && t.silenceExpiredLocked(now):
 			t.endSilentLocked()
 			return
 		}
@@ -815,6 +816,45 @@ func (t *ownedTimeline) expectedTarget() time.Duration {
 // The reconnect screen stands meanwhile and the inputs are asked again and again.
 const silentChannelEnd = 5 * time.Minute
 
+// Give the last reopen the same time to produce a complete piece as a
+// tune. Never keep a producer that sends bytes but no pictures indefinitely.
+func (t *ownedTimeline) silenceExpiredLocked(now time.Time) bool {
+	silence := now.Sub(t.recoverySince)
+	if silence < silentChannelEnd {
+		return false
+	}
+	if !t.lastRetry.IsZero() {
+		deadline := t.recoverySince.Add(silentChannelEnd)
+		if t.lastRetry.Before(deadline) {
+			return silence >= silentChannelEnd+openingRest+iptvStartMax
+		}
+		return now.Sub(t.lastRetry) >= iptvStartMax || silence >= silentChannelEnd+openingRest+iptvStartMax
+	}
+	if silence >= silentChannelEnd+iptvStartMax {
+		return true
+	}
+	if t.inputHealth != nil {
+		if h, ok := t.inputHealth(); ok && h.Reconnects > 0 && h.Connected && !liveInputOutage(h, t.target) {
+			return false
+		}
+	}
+	return true
+}
+
+func (t *ownedTimeline) lastRetryDue() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.lastRetry.IsZero() || t.recoverySince.IsZero() || t.now().Sub(t.recoverySince) < silentChannelEnd || !t.lastRetry.Before(t.recoverySince.Add(silentChannelEnd)) {
+		return false
+	}
+	if t.inputHealth != nil {
+		if h, ok := t.inputHealth(); ok && !liveInputOutage(h, t.target) {
+			return false
+		}
+	}
+	return true
+}
+
 func (t *ownedTimeline) endSilentLocked() {
 	t.recoveryFailed = ownedStartError("timeout", context.DeadlineExceeded, nil)
 	t.err = t.recoveryFailed
@@ -866,6 +906,7 @@ func (t *ownedTimeline) relayFailure() *TuneError {
 
 func (t *ownedTimeline) publishLocked(seg *ownedSegment, at time.Time) {
 	if !seg.slate {
+		t.lastRetry = time.Time{}
 		t.recoverySince = time.Time{}
 	}
 	if len(t.window) == 0 && len(t.history) == 0 {

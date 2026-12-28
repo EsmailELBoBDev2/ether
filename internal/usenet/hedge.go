@@ -27,7 +27,9 @@ import (
 // A foreground article blocking delivery behind a full near read-ahead
 // window also qualifies for the shorter threshold. The first verified
 // result wins and the other side is cancelled.
-// Speculative lanes are never hedged, block accounts only once the primary
+// An article of the near read-ahead is raced like that as soon as it would
+// arrive after the player reads it (core.WithUsenetLate).
+// Other speculative work is never hedged, block accounts only once the primary
 // path has already fallen back to them, and a small fetcher-wide cap bounds
 // concurrent hedges so a slow network cannot double its own load.
 
@@ -263,15 +265,20 @@ type bodyServing struct {
 // bodyLive is BodyPart's live path: the ordinary provider chain, raced by at
 // most one hedge once the fetch looks stalled. Healthy fetches pay one timer
 // and goroutine; nothing waits on the hedge machinery.
-func (f *Fetcher) bodyLive(ctx context.Context, id string, groups []string, progress *core.ArticleProgress) (*yenc.Part, error) {
+func (f *Fetcher) bodyLive(ctx context.Context, id string, groups []string, prio core.Priority, progress *core.ArticleProgress) (*yenc.Part, error) {
 	h := f.live
 	opening := core.IsStartupArticle(ctx)
 	if h.policy.off || core.IsUsenetCacheFill(ctx) || (opening && core.MeteredUsenetBody(ctx)) {
-		return f.bodyChain(ctx, id, groups, core.PriorityLive, nil, progress, nil)
+		return f.bodyChain(ctx, id, groups, prio, nil, progress, nil)
 	}
-	lf := h.begin(core.StreamKey(ctx))
+	late := core.UsenetLate(ctx)
 	ok := false
-	defer func() { h.end(lf, ok) }()
+	var overtaken chan struct{}
+	if late == nil {
+		lf := h.begin(core.StreamKey(ctx))
+		overtaken = lf.overtaken
+		defer func() { h.end(lf, ok) }()
+	}
 
 	race := &hedgeRace{startup: opening}
 	var startup *hedgeRace
@@ -296,7 +303,7 @@ func (f *Fetcher) bodyLive(ctx context.Context, id string, groups []string, prog
 		if primaryDone != nil {
 			defer close(primaryDone)
 		}
-		part, err := f.bodyChain(pctx, id, groups, core.PriorityLive, &serving, progress, startup)
+		part, err := f.bodyChain(pctx, id, groups, prio, &serving, progress, startup)
 		if err == nil && !race.claim() {
 			if !superseded(pctx, ctx) {
 				race.wasted(int64(len(part.Data)))
@@ -310,7 +317,6 @@ func (f *Fetcher) bodyLive(ctx context.Context, id string, groups []string, prog
 	timer := time.NewTimer(min(h.policy.floor, h.policy.overtakenFloor))
 	defer timer.Stop()
 	timerC := timer.C
-	overtaken := lf.overtaken
 	isOvertaken := false
 	var hedged chan hedgeResult
 	var hcancel context.CancelCauseFunc
@@ -321,13 +327,18 @@ func (f *Fetcher) bodyLive(ctx context.Context, id string, groups []string, prog
 	}()
 	windowHead := core.UsenetWindowHead(ctx)
 	consider := func() {
+		if late != nil && !late() {
+			timer.Reset(h.policy.recheck)
+			timerC = timer.C
+			return
+		}
 		blocksWindow := windowHead != nil && windowHead()
 		var p *pool
 		var promoted bool
 		if current := serving.Load(); current != nil {
 			p, promoted = current.pool, current.promoted
 		}
-		if wait := h.threshold(p, isOvertaken || blocksWindow) - time.Since(start); wait > 0 {
+		if wait := h.threshold(p, isOvertaken || blocksWindow) - time.Since(start); wait > 0 && late == nil {
 			if windowHead != nil && !blocksWindow {
 				wait = min(wait, h.policy.recheck)
 			}
@@ -399,13 +410,11 @@ func (f *Fetcher) bodyLive(ctx context.Context, id string, groups []string, prog
 // startHedge sends the one duplicate a stalled live fetch may have. It
 // returns nil when the bounds or spare capacity do not allow one now.
 func (f *Fetcher) startHedge(ctx context.Context, id string, groups []string, primary *pool, race *hedgeRace, blocksWindow, promoted bool, cancelPrimary context.CancelCauseFunc) (chan hedgeResult, context.CancelCauseFunc) {
-	assist := core.UsenetThroughputRouteFrom(ctx)
 	h := f.live
 	if !h.admit(id, f.hedgeLimit()) {
 		return nil, nil
 	}
 	hint := core.ProviderMissHintFrom(ctx)
-	primaryOnly := assist.PrimaryOnly != nil && assist.PrimaryOnly()
 	var startupDone chan struct{}
 	if race.startup {
 		race.mu.Lock()
@@ -415,7 +424,7 @@ func (f *Fetcher) startHedge(ctx context.Context, id string, groups []string, pr
 			return nil, nil
 		}
 	}
-	target := f.hedgeTarget(id, primary, hint, blocksWindow, promoted, primaryOnly, race.startup)
+	target := f.hedgeTarget(id, primary, hint, blocksWindow, promoted, race.startup)
 	if race.startup {
 		if target != nil {
 			startupDone = make(chan struct{})
@@ -515,7 +524,7 @@ func (p *pool) paid() bool {
 // hedgeTarget reserves a spare live slot for a hedge: another provider in the
 // usual order first, then the primary's own pool. Block accounts qualify only
 // when the primary path has already fallen back to one.
-func (f *Fetcher) hedgeTarget(id string, primary *pool, hint *core.ProviderMissHint, blocksWindow, blockThroughput, primaryOnly, unmeteredOnly bool) *pool {
+func (f *Fetcher) hedgeTarget(id string, primary *pool, hint *core.ProviderMissHint, blocksWindow, blockThroughput, unmeteredOnly bool) *pool {
 	if primary != nil && primary.paid() && blockThroughput {
 		// A block account engaged for speed must not start a second block
 		// transfer. The existing hedge can still use a regular account.
@@ -524,21 +533,19 @@ func (f *Fetcher) hedgeTarget(id string, primary *pool, hint *core.ProviderMissH
 	known := f.misses.get(id)
 	backfill := !unmeteredOnly && primary != nil && primary.paid()
 	minSamples := f.live.policy.minSamples
-	if !primaryOnly {
-		pools, balanced := f.orderSnapshot()
-		for _, p := range demoteMissed(hint, pools, balanced) {
-			if p == primary || (p.paid() && !backfill) || slices.Contains(known, p.key) {
-				continue
-			}
-			if hint != nil && hint.LacksWholeFile(p.key) {
-				continue // the sequential fallback still asks this provider
-			}
-			if p.reserveHedge(minSamples, blocksWindow) {
-				return p
-			}
+	pools, balanced := f.orderSnapshot()
+	for _, p := range demoteMissed(hint, pools, balanced) {
+		if p == primary || (p.paid() && !backfill) || slices.Contains(known, p.key) {
+			continue
+		}
+		if hint != nil && hint.LacksWholeFile(p.key) {
+			continue // the sequential fallback still asks this provider
+		}
+		if p.reserveHedge(minSamples, blocksWindow) {
+			return p
 		}
 	}
-	if primary != nil && (!(primaryOnly || unmeteredOnly) || !primary.paid()) &&
+	if primary != nil && (!unmeteredOnly || !primary.paid()) &&
 		!slices.Contains(known, primary.key) && primary.reserveHedge(minSamples, blocksWindow) {
 		return primary
 	}

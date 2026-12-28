@@ -16,10 +16,6 @@ type bodySpillClaimKey struct{}
 var errBodyCapacitySpill = errors.New("usenet: BODY moved to a provider with a free connection")
 
 func claimBodySpill(ctx context.Context, primary *pool, prio core.Priority, pools []*pool, known []string) (int, func()) {
-	assist := core.UsenetThroughputRouteFrom(ctx)
-	if assist.PrimaryOnly != nil && assist.PrimaryOnly() {
-		return -1, nil
-	}
 	until := burstUntil(ctx)
 	hint := core.ProviderMissHintFrom(ctx)
 	for i, p := range pools {
@@ -196,62 +192,19 @@ func routePools(ctx context.Context, req routeReq, known []string, pools []*pool
 	if req.joinable != nil && req.joinable(first) {
 		return promotePool(pools, head), nil
 	}
-	if !req.health && prio != core.PriorityPrefetch && !core.IsBackgroundCheck(ctx) {
-		assist := core.UsenetThroughputRouteFrom(ctx)
-		if assist.PrimaryOnly != nil && assist.PrimaryOnly() {
-			// Keep the fallback chain for missing articles and provider errors.
-			return promotePool(pools, head), nil
-		}
-		if assist.PreferBackup {
-			// Try extra capacity before the ordinary busy-primary spill. A
-			// lower tier can contribute while the primary still has slots.
-			// Only the playback lane's normal spare slots are eligible.
-			pick := -1
-			var tier core.UsenetAssistTier
-			age := postAge(core.PostedAtFrom(ctx))
-			for i := head + 1; i < len(pools); i++ {
-				p := pools[i]
-				candidate := core.UsenetAssistRegular
-				switch {
-				case p.cfg.Metered:
-					continue // paid by the gigabyte: only for what the others lack
-				case p.cfg.Backfill:
-					if !assist.Starting && !assist.AllowBackfill {
-						continue
-					}
-					candidate = core.UsenetAssistBackfill
-				}
-				sameTier := candidate == core.UsenetAssistRegular && samePoolTier(first, p, balanced)
-				if sameTier || !usable(p) || p.retention.lacks(age) || (hint != nil && hint.Demoted(p.key)) ||
-					p.spare(prio, until) <= 0 {
-					continue
-				}
-				if pick < 0 || candidate < tier {
-					pick, tier = i, candidate
-				}
-				if tier == core.UsenetAssistRegular {
-					break
-				}
-			}
-			if pick >= 0 {
-				p := pools[pick]
-				if assist.UseBackup == nil || assist.UseBackup(providerLabel(first.cfg), providerLabel(p.cfg), tier) {
-					return promotePool(pools, pick), p
-				}
-			}
-			if assist.PrimaryOnly != nil && assist.PrimaryOnly() {
-				return promotePool(pools, head), nil
-			}
-		}
-	}
 	if first.spare(prio, until) > 0 {
 		return promotePool(pools, head), nil
 	}
+	var assist core.UsenetThroughputRoute
+	if !req.health && prio != core.PriorityPrefetch && !core.IsBackgroundCheck(ctx) {
+		assist = core.UsenetThroughputRouteFrom(ctx)
+	}
+	age := postAge(core.PostedAtFrom(ctx))
 	preferred := hint != nil && !hint.Demoted(first.key)
 	for i := head + 1; i < len(pools); i++ {
 		p := pools[i]
-		if p.cfg.Backfill {
-			break
+		if p.cfg.Backfill && (!assist.AllowBackfill || p.cfg.Metered || p.retention.lacks(age)) {
+			continue
 		}
 		if !usable(p) {
 			continue
@@ -265,7 +218,8 @@ func routePools(ctx context.Context, req routeReq, known []string, pools []*pool
 			continue
 		}
 		ok := p.spare(prio, until) > 0
-		if !sameTier && prio != core.PriorityLive {
+		lends := assist.Borrow && !sameTier && !p.cfg.Metered
+		if !sameTier && !lends && prio != core.PriorityLive {
 			ok = p.quiet(prio, until)
 		}
 		if !ok {
@@ -275,6 +229,13 @@ func routePools(ctx context.Context, req routeReq, known []string, pools []*pool
 		if sameTier {
 			// Load balancing inside a tier, not a spill.
 			return out, nil
+		}
+		if lends && assist.Borrowed != nil {
+			tier := core.UsenetAssistRegular
+			if p.cfg.Backfill {
+				tier = core.UsenetAssistBackfill
+			}
+			assist.Borrowed(providerLabel(first.cfg), providerLabel(p.cfg), tier)
 		}
 		return out, p
 	}

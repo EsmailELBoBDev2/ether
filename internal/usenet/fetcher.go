@@ -553,7 +553,10 @@ func (f *Fetcher) fetchPart(ctx context.Context, messageID string, groups []stri
 		return nil, err
 	}
 	if clampPriority(prio) == core.PriorityLive && !core.IsBackgroundCheck(ctx) {
-		return f.bodyLive(ctx, id, groups, progress)
+		return f.bodyLive(ctx, id, groups, core.PriorityLive, progress)
+	}
+	if clampPriority(prio) == core.PriorityReadahead && core.UsenetLate(ctx) != nil && !core.IsBackgroundCheck(ctx) {
+		return f.bodyLive(ctx, id, groups, prio, nil)
 	}
 	return f.bodyChain(ctx, id, groups, prio, nil, nil, nil)
 }

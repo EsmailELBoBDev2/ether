@@ -643,7 +643,8 @@ const (
 // within d, going by how its bytes have come so far.
 func (fl *flight) arrivesWithin(size int64, d time.Duration) bool {
 	got := fl.received.Load()
-	if got < arrivingBytes || d <= 0 {
+	// More than the article has: it is being sent a second time.
+	if got < arrivingBytes || d <= 0 || got > size+size/8 {
 		return false
 	}
 	took := time.Since(time.Unix(0, fl.receiving.Load()))
@@ -712,6 +713,32 @@ func (e *Engine) awaitArriving(ctx context.Context, rel *release, pf *postedFile
 			return nil, ErrClosed
 		}
 	}
+}
+
+// arrivesFaster reports whether another article arrives at least twice as fast
+// as fl right now. If none does, the line is slow and not the one provider or
+// connection: a second copy would only take from the others.
+func (e *Engine) arrivesFaster(fl *flight) bool {
+	own := fl.pace()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, other := range e.flights {
+		if other != fl && !other.decodedClosed && other.received.Load() >= arrivingBytes && other.pace() >= 2*own {
+			return true
+		}
+	}
+	return false
+}
+
+// pace is how fast fl's article has been arriving, in bytes a second.
+func (fl *flight) pace() float64 {
+	got := fl.received.Load()
+	if got == 0 {
+		return 0
+	}
+	// A first piece alone would look endlessly fast.
+	took := max(time.Since(time.Unix(0, fl.receiving.Load())), arrivingCheck)
+	return float64(got) / took.Seconds()
 }
 
 // settlePeersLocked publishes seg, a live or read-ahead flight's validated
@@ -1246,6 +1273,24 @@ func (e *Engine) bodyPart(ctx context.Context, pf *postedFile, i int, id string,
 	})
 	if prio == core.PriorityLive && fo.windowHead != nil && fo.allowance == nil {
 		ctx = core.WithUsenetWindowHead(ctx, fo.windowHead)
+	}
+	if g, _ := ctx.Value(raisedGrantKey{}).(*raisedGrant); g != nil && prio == core.PriorityReadahead && fo.near != nil && fo.allowance == nil {
+		begin, end, _ := pf.rangeOf(i)
+		ctx = core.WithUsenetLate(ctx, func() bool {
+			left := fo.near()
+			if left <= 0 {
+				return false // the player's own read sees to it
+			}
+			if g.fl.received.Load() < arrivingBytes {
+				// Nothing to judge by yet: it may be waiting behind another.
+				if time.Since(started) < left {
+					return false
+				}
+			} else if g.fl.arrivesWithin(end-begin, left) {
+				return false
+			}
+			return e.arrivesFaster(g.fl)
+		})
 	}
 	if fo.progress != nil {
 		data, part, err = e.fetcher.(core.ProgressiveArticleFetcher).BodyPartProgress(ctx, id, pf.groups, prio, fo.progress)

@@ -130,3 +130,53 @@ func TestAWaitingViewerGetsACopyBesideTheReadAheads(t *testing.T) {
 		t.Errorf("%d and %d still counted, %d kept", h.active, h.late, len(h.hedging))
 	}
 }
+
+// While the quick provider has no place free, a second copy waits for one. Sent to
+// the slow provider it would be the only copy, and as slow as the first.
+func TestASecondCopyDoesNotGoToTheSlowProvider(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := New([]config.UsenetProvider{
+			{ID: "first", Enabled: true, Host: "first.test", Port: 119, Connections: 10},
+			{ID: "second", Enabled: true, Host: "second.test", Port: 119, Connections: 10, Priority: 1},
+		}, Options{MinIdle: -1})
+		defer f.Close()
+		pools, _ := f.orderSnapshot()
+		first, second := pools[0], pools[1]
+		target := func() *pool {
+			p := f.hedgeTarget("a", first, nil, false, false, false)
+			if p != nil { // give back what it reserved
+				p.mu.Lock()
+				p.limit.hedgeReserved--
+				p.limit.activeHedges--
+				p.mu.Unlock()
+				p.sem.Release(core.PriorityLive)
+				p.bodyWG.Done()
+			}
+			return p
+		}
+		for range 10 {
+			if err := second.sem.Acquire(t.Context(), core.PriorityLive); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := target(); got != first {
+			t.Error("a first provider that is not slow gets the copy when the other one is full")
+		}
+		first.bodyMu.Lock()
+		first.bodyFlights[bodyKey{id: "a"}] = &bodyFlight{started: true, startedAt: time.Now().Add(-8 * time.Second)}
+		first.bodyMu.Unlock()
+		f.noteArrived(second, 200*time.Millisecond)
+		if got := target(); got != nil {
+			t.Errorf("the copy goes to %s while the quick provider is full", got.cfg.ID)
+		}
+		for range 10 {
+			second.sem.Release(core.PriorityLive)
+		}
+		if got := target(); got != second {
+			t.Error("the copy does not go to the quick provider that has places again")
+		}
+		first.bodyMu.Lock()
+		clear(first.bodyFlights)
+		first.bodyMu.Unlock()
+	})
+}

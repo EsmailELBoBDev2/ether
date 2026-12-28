@@ -551,7 +551,9 @@ func (p *pool) paid() bool {
 
 // hedgeTarget reserves a spare live slot for a hedge: another provider in the
 // usual order first, then the primary's own pool. Block accounts qualify only
-// when the primary path has already fallen back to one.
+// when the primary path has already fallen back to one. A provider that is much
+// slower than another one now gets no second copy: the one asked again shortly
+// may have a place by then.
 func (f *Fetcher) hedgeTarget(id string, primary *pool, hint *core.ProviderMissHint, blocksWindow, blockThroughput, unmeteredOnly bool) *pool {
 	if primary != nil && primary.paid() && blockThroughput {
 		// A block account engaged for speed must not start a second block
@@ -569,11 +571,11 @@ func (f *Fetcher) hedgeTarget(id string, primary *pool, hint *core.ProviderMissH
 		if hint != nil && hint.LacksWholeFile(p.key) {
 			continue // the sequential fallback still asks this provider
 		}
-		if p.reserveHedge(minSamples, blocksWindow) {
+		if !p.overtaken() && p.reserveHedge(minSamples, blocksWindow) {
 			return p
 		}
 	}
-	if primary != nil && (!unmeteredOnly || !primary.paid()) &&
+	if primary != nil && (!unmeteredOnly || !primary.paid()) && !primary.overtaken() &&
 		!slices.Contains(known, primary.key) && primary.reserveHedge(minSamples, blocksWindow) {
 		return primary
 	}

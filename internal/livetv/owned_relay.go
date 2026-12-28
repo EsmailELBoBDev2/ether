@@ -280,7 +280,7 @@ func (s *Service) newRelayProducer(ss *session, info core.MediaInfo, caps core.C
 	// first list that takes a target to come.
 	switch {
 	case plexOnApple(caps):
-		tl.startHold, tl.startWait = plexAppleOpening, plexAppleOpening
+		tl.startHold, tl.startWait, tl.look = plexAppleOpening, plexAppleOpening, plexAppleLook
 	case !dec.VideoCopy && leavesStillPlaylist(caps):
 		// The encoder opens with pieces of a quarter second. On one of those this player
 		// starts late or not at all.

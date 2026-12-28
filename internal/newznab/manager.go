@@ -902,7 +902,7 @@ func (m *Manager) SourceCooldown(ctx context.Context, r core.Release) error {
 		return nil
 	}
 	if err = c.activeCooldown(); err == nil {
-		return c.accountRest(ctx, false)
+		return c.accountRest(withAPIFunction(ctx, functionDownload), false)
 	}
 	c.reportThrottleImpact(ctx, core.SourceRetryAt(err))
 	return err

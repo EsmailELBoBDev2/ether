@@ -25,6 +25,8 @@ import (
 type refusingSite struct {
 	srv           *httptest.Server
 	refuse        atomic.Pointer[string]
+	refuseOnly    map[string]bool // the functions it refuses, nil for all
+	functions     sync.Map        // how often each was asked, *atomic.Int32
 	asked, grabs  atomic.Int32
 	hold, arrived chan struct{}
 }
@@ -38,11 +40,13 @@ func newRefusingSite(t *testing.T) *refusingSite {
 			return
 		}
 		s.asked.Add(1)
+		n, _ := s.functions.LoadOrStore(q.Get("t"), new(atomic.Int32))
+		n.(*atomic.Int32).Add(1)
 		if s.arrived != nil {
 			s.arrived <- struct{}{}
 			<-s.hold
 		}
-		if doc := s.refuse.Load(); doc != nil {
+		if doc := s.refuse.Load(); doc != nil && (s.refuseOnly == nil || s.refuseOnly[q.Get("t")]) {
 			fmt.Fprint(w, *doc)
 			return
 		}
@@ -125,7 +129,11 @@ func TestRefusedAccountIsLeftAlone(t *testing.T) {
 			for range 10 {
 				_ = r.search(play, m)
 			}
-			bad.wantAsked(t, 1, "ten Plays")
+			first := int32(1)
+			if code == 102 {
+				first = 2 // it may speak of one kind of search only
+			}
+			bad.wantAsked(t, first, "ten Plays")
 			if n := good.asked.Load(); n < 10 {
 				t.Errorf("the other indexer was asked %d times for ten Plays", n)
 			}
@@ -263,7 +271,7 @@ func TestOwnersTestAlwaysAsksARefusingIndexer(t *testing.T) {
 		}
 	}
 	s.wantAsked(t, 3, "three Tests")
-	if times := m.clients[0].refused.times; times != 1 {
+	if times := m.clients[0].refused.rests[wholeAccount].times; times != 1 {
 		t.Errorf("Test counted as a refusal: %d", times)
 	}
 	s.refuse.Store(nil)
@@ -320,4 +328,124 @@ func TestOwnerHearsWhatARefusingIndexerSaid(t *testing.T) {
 	cfg.APIKey = "fedcba9876543210"
 	m.Reload([]config.Indexer{cfg})
 	rec.WaitFor(t, events.EventIndexerAccountAccepted, 5*time.Second)
+}
+
+func (s *refusingSite) count(function string) int32 {
+	n, ok := s.functions.Load(function)
+	if !ok {
+		return 0
+	}
+	return n.(*atomic.Int32).Swap(0)
+}
+
+// An account may lack one kind of search. The other kind still finds the film.
+func TestRefusedKindOfSearchLeavesTheOthers(t *testing.T) {
+	r, s := newRefusedRig(t), newRefusingSite(t)
+	bus, rec := events.NewTestBus(t)
+	r.opts.Events = bus
+	s.refuseWith(102, "insufficient privileges")
+	s.refuseOnly = map[string]bool{"movie": true}
+	m := r.manager(s.indexer("a"))
+	for i := range 5 {
+		_ = r.search(refusedPlay(t), m)
+		if n := s.count("search"); n == 0 {
+			t.Fatalf("Play %d: the plain search wasn't asked", i)
+		}
+		want := int32(0)
+		if i == 0 {
+			want = 1
+		}
+		if n := s.count("movie"); n != want {
+			t.Errorf("Play %d: the refused search was asked %d times, want %d", i, n, want)
+		}
+	}
+	if err := r.fetch(refusedPlay(t), m, s, "a"); err != nil {
+		t.Errorf("a download: %v", err)
+	}
+	if n := len(rec.OfType(events.EventIndexerAccountRefused)); n != 0 {
+		t.Errorf("the owner heard %d times of an indexer that finds and delivers", n)
+	}
+}
+
+// An account that may search and not download rests for downloads, longer each
+// time, however many searches it answers between.
+func TestRefusedDownloadsRestAlone(t *testing.T) {
+	for _, searchedBefore := range []bool{true, false} {
+		t.Run(fmt.Sprint("searched before ", searchedBefore), func(t *testing.T) {
+			r, s := newRefusedRig(t), newRefusingSite(t)
+			s.refuseWith(101, "suspended")
+			s.refuseOnly = map[string]bool{"get": true}
+			m := r.manager(s.indexer("a"))
+			if searchedBefore {
+				_ = r.search(refusedPlay(t), m)
+			}
+			_ = r.fetch(refusedPlay(t), m, s, "a")
+			if s.count("get") != 1 {
+				t.Fatal("the first download wasn't asked")
+			}
+			for i, pause := range []time.Duration{5 * time.Minute, 10 * time.Minute, 20 * time.Minute} {
+				if i > 0 || searchedBefore {
+					s.asked.Store(0)
+					if err := r.search(refusedPlay(t), m); err != nil || s.asked.Load() == 0 {
+						t.Errorf("pause %d: the searches rest too: %v", i+1, err)
+					}
+				}
+				r.pass(pause - time.Second)
+				_ = r.fetch(refusedPlay(t), m, s, "a")
+				if n := s.count("get"); n != 0 {
+					t.Errorf("pause %d: asked %d times before its end", i+1, n)
+				}
+				r.pass(2 * time.Second)
+				for range 3 {
+					if !searchedBefore && i == 0 {
+						_ = r.search(refusedPlay(t), m)
+					}
+					_ = r.fetch(refusedPlay(t), m, s, "a")
+				}
+				if n := s.count("get"); n != 1 {
+					t.Errorf("after pause %d: asked %d times, want 1", i+1, n)
+				}
+			}
+			waitUsageWrites(t, m.clients[0])
+			restarted := r.manager(s.indexer("a"))
+			s.asked.Store(0)
+			_ = r.fetch(refusedPlay(t), restarted, s, "a")
+			s.wantAsked(t, 0, "a download after a restart")
+			if err := r.search(refusedPlay(t), restarted); err != nil || s.asked.Load() == 0 {
+				t.Errorf("a search after a restart: %v", err)
+			}
+		})
+	}
+}
+
+// A database that doesn't answer holds up no search of a healthy indexer.
+func TestSilentDatabaseHoldsUpNoSearch(t *testing.T) {
+	r, s := newRefusedRig(t), newRefusingSite(t)
+	m := r.manager(s.indexer("a"))
+	c := m.clients[0]
+	c.refused.mu.Lock()
+	c.refused.loadedAt = time.Time{}
+	c.refused.mu.Unlock()
+	silent, looks := c.db, 0
+	defer func() { c.db = silent }()
+	if err := silent.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for range 5 {
+		before := c.refused.loadedAt
+		if err := c.accountRest(refusedPlay(t), true); err != nil {
+			t.Fatal(err)
+		}
+		if c.refused.loadedAt != before {
+			looks++
+		}
+	}
+	if looks != 1 {
+		t.Errorf("five searches looked %d times", looks)
+	}
+	r.pass(2 * refusedReread)
+	_ = c.accountRest(refusedPlay(t), true)
+	if !c.refused.loadedAt.Equal(c.now()) {
+		t.Error("the database isn't asked again")
+	}
 }

@@ -612,6 +612,7 @@ func (c *Client) resolveTorrent(ctx context.Context, r core.Release) (core.Relea
 	if err != nil {
 		return r, false, err
 	}
+	ctx = withAPIFunction(ctx, functionDownload)
 	hctx, releaseHost, err := c.acquireHost(ctx, rawURL)
 	if err != nil {
 		return r, false, err
@@ -718,7 +719,7 @@ func (c *Client) resolveTorrent(ctx context.Context, r core.Release) (core.Relea
 	}
 	applyHint()
 	if c.ownAddress(rawURL) {
-		c.noteAccountAccepted(began)
+		c.noteAccountAccepted(functionDownload, began)
 	}
 	r.InfoHash = meta.InfoHash
 	r.Private = r.Private || meta.Private

@@ -2011,7 +2011,8 @@ func (c *Client) doSearch(ctx context.Context, params url.Values, id config.Iden
 }
 
 func (c *Client) requestSearch(ctx context.Context, params url.Values, id config.Identity, media config.IdentityMediaType) ([]core.Release, error) {
-	ctx = c.withQuotaEndpoint(ctx)
+	function := params.Get("t")
+	ctx = withAPIFunction(c.withQuotaEndpoint(ctx), function)
 	if err := c.searchPaused(ctx); err != nil {
 		if debuggate.Enabled(ctx, c.logger()) {
 			c.logger().Debug("newznab search skipped", append([]any{"purpose", usagePurpose(ctx), "reason", "paused"}, safeSearchLogAttrs(params)...)...)
@@ -2126,7 +2127,7 @@ func (c *Client) requestSearch(ctx context.Context, params url.Values, id config
 		}
 	}
 	if err == nil {
-		c.noteAccountAccepted(began)
+		c.noteAccountAccepted(function, began)
 		stampMissingCategory(results, media)
 	}
 	core.NotePrivate(ctx, results)
@@ -3322,7 +3323,7 @@ func (c *Client) fetchNZBReporting(ctx context.Context, r core.Release) ([]byte,
 	}
 	err := c.activeCooldown()
 	if err == nil {
-		err = c.accountRest(ctx, false)
+		err = c.accountRest(withAPIFunction(ctx, functionDownload), false)
 	}
 	if err != nil {
 		if body, keptErr := c.keptNZB(ctx, r); body != nil || keptErr != nil {
@@ -3689,7 +3690,7 @@ func (c *Client) fetchNZB(ctx context.Context, r core.Release) ([]byte, bool, er
 		hc = *c.keepGrabs
 	}
 	hc.Timeout = c.nzbTimeout
-	gctx := withIdentityRequestType(hctx, RequestTypeNZBGrab)
+	gctx := withAPIFunction(withIdentityRequestType(hctx, RequestTypeNZBGrab), functionDownload)
 	began := c.now()
 	body, sent, err := c.get(gctx, &hc, rawURL, c.maxNZB, id, "grab")
 	if sent {
@@ -3729,7 +3730,7 @@ func (c *Client) fetchNZB(ctx context.Context, r core.Release) ([]byte, bool, er
 		return nil, true, fmt.Errorf("newznab: response for %q is %w: the indexer sent %s", r.Name, errNotNZB, kind)
 	}
 	if c.ownAddress(rawURL) {
-		c.noteAccountAccepted(began)
+		c.noteAccountAccepted(functionDownload, began)
 	}
 	body = nzb.WithoutHints(doc)
 	if err := c.keepPlaybackNZB(ctx, r, body); errors.Is(err, core.ErrNotMediaFile) {

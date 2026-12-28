@@ -68,7 +68,7 @@ func (c *Client) noteRefusal(ctx context.Context, resp *http.Response, ae *APIEr
 	if c.accountRefused(ae, resp) {
 		c.noteAccountRefused(ctx, ae)
 	} else {
-		c.noteAccountUndecided()
+		c.noteAccountUndecided(ctx)
 	}
 	return ae
 }

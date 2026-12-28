@@ -655,16 +655,22 @@ func (s *Server) playNearestVersion(ctx context.Context, pr *Request, t *fronten
 	if !frontend.IsPlaybackProbe(ctx) {
 		ctx = frontend.WithExplicitPlay(ctx)
 	}
-	if ctx.Err() == nil {
-		s.noteSilentPick(pr, t.Key, caps, selector, err)
+	if ctx.Err() == nil && s.noteSilentPick(pr, t.Key, caps, selector, err) {
+		ctx = frontend.WithSilentCopy(ctx)
 	}
-	if ps := s.openCopyInstead(ctx, pr, t, caps, selector, pressed, ready, err); ps != nil {
+	failed := map[string]bool{s.pickedRelease(s.playIdentityFor(pr, t.Key), selector).ID: true}
+	if ps := s.openCopyInstead(ctx, pr, t, caps, selector, pressed, ready, err, failed); ps != nil {
 		return ps, nil
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	s.log.Info("plex: listed release unavailable, playing auto version", "key", t.Key, "selector", selector, "err", err)
+	for id, dead := range failed {
+		if dead {
+			ctx = frontend.WithTriedVersion(ctx, id)
+		}
+	}
 	ps, err := s.prepareForRelease(ctx, pr.User, t.Key, caps, "", false)
 	if err == nil {
 		s.pickedPresses.remember(pressKey{s.playIdentityFor(pr, t.Key), selector}, "", pr.SessionID, time.Now())
@@ -711,7 +717,7 @@ const silentCopyWait = 1500 * time.Millisecond
 // It returns nil when none opens in time, whatever the reason: Auto comes next
 // and says what the viewer has to know. While a copy is known to be ready, others are
 // tried only within the time the picked one had.
-func (s *Server) openCopyInstead(ctx context.Context, pr *Request, t *frontend.Title, caps frontend.ClientCaps, selector string, pressed *frontend.PickedPress, ready []frontend.ReleaseVariant, err error) *frontend.PlaySession {
+func (s *Server) openCopyInstead(ctx context.Context, pr *Request, t *frontend.Title, caps frontend.ClientCaps, selector string, pressed *frontend.PickedPress, ready []frontend.ReleaseVariant, err error, dead map[string]bool) *frontend.PlaySession {
 	ctx, cancel := context.WithTimeout(ctx, copyInsteadWait)
 	defer cancel()
 	atHand := make(map[string]bool)
@@ -720,14 +726,10 @@ func (s *Server) openCopyInstead(ctx context.Context, pr *Request, t *frontend.T
 	}
 	// Copies of this title sent nothing before: one more gets a moment, at best one that
 	// is at hand. Then Auto opens several beside each other.
-	silent := s.copySilent(pr, t.Key, caps)
+	silent := frontend.HasSilentCopy(ctx) || s.copySilent(pr, t.Key, caps)
 	triedOne := false
-	dead := make(map[string]bool)
 	try := func(id string, languages []string) *frontend.PlaySession {
 		wait := releaseChoiceWait
-		if s.releaseSilent(t.Key, id) {
-			return nil
-		}
 		if len(ready) > 0 && !atHand[id] {
 			if wait = min(wait, pickedSilentWait-pressed.Took(time.Now())); wait <= 0 {
 				return nil

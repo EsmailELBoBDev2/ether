@@ -63,7 +63,7 @@ func (m *Manager) unverifiedLeadContext(ctx context.Context, s *session, res *co
 			exclude = append(exclude, id)
 		}
 	}
-	req, _, _ := m.sourceSelectionExclusions(ctx, core.ResolveRequest{
+	req := m.sourceSelectionExclusions(ctx, core.ResolveRequest{
 		Prefer: s.prefer, PreferredOnly: s.exact, Exclude: exclude, ExcludeReleases: audioRejected,
 	}, s.ident.key, pref)
 	exclusions := req.ReleaseExclusions()

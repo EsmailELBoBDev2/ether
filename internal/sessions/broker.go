@@ -1372,8 +1372,10 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		}
 		if err != nil && givesWay && ctx.Err() == nil && (openCtx.Err() != nil || core.VersionGivesWay(err)) {
 			// One press ends in an error only when nothing plays at all.
-			b.noteSilentPick(v, req, picked, err)
-			autoCtx := core.WithAutomaticVersion(ctx)
+			autoCtx := core.WithAutomaticVersion(core.WithTriedVersion(ctx, picked.ID))
+			if b.noteSilentPick(v, req, picked, err) {
+				autoCtx = core.WithSilentCopy(autoCtx)
+			}
 			if b.videoOff(req.Caps) {
 				autoCtx = b.withVideoCopyAdmission(autoCtx, req, title, clientCap)
 			}
@@ -1395,7 +1397,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		// still preparing (ErrPrepareSlow) is not a failed choice: its flight
 		// keeps running for the retry, so no other release is started here.
 		if err != nil && !(boundedPrepare && errors.Is(err, core.ErrPrepareSlow)) && !discStart && detail == nil && req.ExpectedSourceETag == "" && (rememberedFallback || autoRelease) {
-			if fallbackPS, fallbackErr := b.prepareSurface(ctx, playback, v, req.Item, req.Caps, "", false); fallbackErr == nil && fallbackPS != nil {
+			if fallbackPS, fallbackErr := b.prepareSurface(core.WithTriedVersion(ctx, release), playback, v, req.Item, req.Caps, "", false); fallbackErr == nil && fallbackPS != nil {
 				ps, err = fallbackPS, nil
 				prepareExact, rememberedFallback = false, false
 				req.Intent.ExactVersion = false

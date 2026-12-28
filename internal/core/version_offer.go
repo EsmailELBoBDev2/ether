@@ -7,6 +7,22 @@ import (
 	"slices"
 )
 
+type triedVersionsKey struct{}
+
+// WithTriedVersion carries a failed pick into the next choice of this press.
+func WithTriedVersion(ctx context.Context, id string) context.Context {
+	if id == "" || IsExplicitVersionSlotSelector(id) || IsAutoVersionSelector(id) {
+		return ctx
+	}
+	return context.WithValue(ctx, triedVersionsKey{}, append(slices.Clip(TriedVersions(ctx)), id))
+}
+
+// TriedVersions lists the concrete choices already tried in this press.
+func TriedVersions(ctx context.Context) []string {
+	ids, _ := ctx.Value(triedVersionsKey{}).([]string)
+	return ids
+}
+
 type versionOfferKey struct{}
 
 // VersionOffer holds the displayed facts for a concrete release behind a slot.

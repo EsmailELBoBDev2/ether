@@ -22,7 +22,7 @@ func HealthSince(ctx context.Context) time.Time {
 
 type silentCopyKey struct{}
 
-// WithSilentCopy marks a Play of a title one copy of which lately sent nothing. A copy
+// WithSilentCopy marks a Play in which a copy sent nothing. A copy
 // that is known to play then comes before better ones nobody has tried: each of those
 // may cost the full wait. What is not known to play is opened before its full check.
 func WithSilentCopy(ctx context.Context) context.Context {

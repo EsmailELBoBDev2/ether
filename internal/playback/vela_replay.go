@@ -181,7 +181,7 @@ func (m *Manager) resolveVelaReplay(ctx context.Context, s *session, profile cor
 	m.mu.Unlock()
 	for _, r := range previous.candidates {
 		id := r.Release.ID
-		if failures[id] || m.isReleaseStale(ctx, s.ident.key, id) || m.releaseNeedsStallVerification(s.ident.key, id) ||
+		if failures[id] || slices.Contains(core.TriedVersions(ctx), id) || m.releaseNeedsStallVerification(s.ident.key, id) ||
 			m.releaseBlockedLocally(id) || m.alternateUnreachable(r.Release) || !m.sourceAllowedByAlwaysUsenet(r.Release) {
 			continue
 		}

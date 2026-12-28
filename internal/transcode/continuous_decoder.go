@@ -48,18 +48,19 @@ type continuousDecoder struct {
 	// waitingSince is when the assembler began waiting for one stream (unix
 	// ns, 0 while not waiting); other is the queue of the stream it is not
 	// waiting for. Together they tell a starving stream from a quiet input.
-	audioStart   atomic.Int64 // first audio frame's source PTS (ns), -1 until seen
-	waitingSince atomic.Int64
-	awaySince    atomic.Int64       // since when sound has come without a picture going in
-	flowing      atomic.Int64       // how long the other stream has gone on arriving, 0 while it stands still
-	kept         [2][]decoderBuffer // taken out of a full queue to see whether more arrives
-	alone        *soundAlone        // goes on with the sound while the picture is away; assembler only
-	picturesIn   func() (PictureCount, bool)
-	queuedSince  atomic.Int64 // one stream has a backlog while the other waits
-	otherStream  atomic.Int64 // reads index of the stream not waited for
-	otherAtWait  atomic.Int64 // its buffers read when the wait began
-	errorLines   atomic.Int64 // decoder error lines on stderr
-	errorsAtWait atomic.Int64
+	silentOpening bool         // assembler only, until the first PCM tick
+	audioStart    atomic.Int64 // first audio frame's source PTS (ns), -1 until seen
+	waitingSince  atomic.Int64
+	awaySince     atomic.Int64       // since when sound has come without a picture going in
+	flowing       atomic.Int64       // how long the other stream has gone on arriving, 0 while it stands still
+	kept          [2][]decoderBuffer // taken out of a full queue to see whether more arrives
+	alone         *soundAlone        // goes on with the sound while the picture is away; assembler only
+	picturesIn    func() (PictureCount, bool)
+	queuedSince   atomic.Int64 // one stream has a backlog while the other waits
+	otherStream   atomic.Int64 // reads index of the stream not waited for
+	otherAtWait   atomic.Int64 // its buffers read when the wait began
+	errorLines    atomic.Int64 // decoder error lines on stderr
+	errorsAtWait  atomic.Int64
 	// fillSkipped counts filler ticks liveFill dropped; lastPTS is the newest
 	// picture's source time (ns), for live diagnostics.
 	fillSkipped atomic.Int64
@@ -372,7 +373,7 @@ func (m *Manager) startRawDecoderFor(st *hardwareState, ctx context.Context, r D
 			}
 			a := alone.take()
 			alone.at = stamp
-			paired = true
+			paired = !d.silentOpening
 			frame.PCM, frame.SourcePTS, frame.SourcePTSValid = a, stamp, r.Live && stamp >= 0
 			out := []RawFrame{frame}
 			if r.Live {
@@ -1016,12 +1017,29 @@ const liveAlignLimit = 2 * time.Second
 // alignAudio trims or pads the opening sound so its first sample plays with
 // the first picture: the source's own A/V offset, kept to the sample.
 func (d *continuousDecoder) alignAudio(p *continuousProcess, aq, vq chan decoderBuffer, pcm *[]byte, video, frame time.Duration) (bool, error) {
+	// A declared track can stay empty forever. The picture queue can
+	// fill before FFmpeg reaches sound, so release it after one normal
+	// starvation interval. Keep trying for a real first tick on every
+	// picture, and align that tick to the picture now being shown.
 	for len(*pcm) == 0 {
-		b, err := d.receive(p, aq, vq, false, 0)
-		if err != nil {
-			return false, err
+		if d.silentOpening && len(aq) == 0 {
+			*pcm = make([]byte, d.alone.need())
+			return false, nil
 		}
-		*pcm = append(*pcm, b.data...)
+		select {
+		case b, ok := <-aq:
+			if !ok {
+				return false, p.result()
+			}
+			d.silentOpening = false
+			*pcm = append(*pcm, b.data...)
+		case <-p.ctx.Done():
+			return false, p.result()
+		case <-time.After(liveStarvedAfter):
+			if len(vq) > 0 {
+				d.silentOpening = true
+			}
+		}
 	}
 	for wait := time.Now().Add(250 * time.Millisecond); d.audioStart.Load() < 0 && time.Now().Before(wait); {
 		time.Sleep(5 * time.Millisecond)

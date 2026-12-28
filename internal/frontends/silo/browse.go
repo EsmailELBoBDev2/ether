@@ -1355,7 +1355,9 @@ func (i *instance) detail(w http.ResponseWriter, r *http.Request) {
 							choseDefault = stream.Default
 						}
 						audioOrdinal++
-						track := map[string]any{}
+						// Silo's Apple app opens no page with a track that lacks this
+						// field. Before the probe no track is known to be the default.
+						track := map[string]any{"default": false}
 						if !estimated {
 							track["default"] = stream.Default
 							if slotAudio >= 0 {

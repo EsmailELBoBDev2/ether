@@ -84,7 +84,8 @@ import (
 //     each time: some lock an account that is refused often. Once it accepts
 //     one, the next follows at once, and then twice as many each time as long
 //     as it allows more than it refused at. teardownFor after the last refusal
-//     all may dial together again.
+//     all may dial together again. The breaker's recovery try rests after a
+//     refusal too.
 //   - An excused refusal is not the provider failing. A read waits it out
 //     without spending one of its tries, and it never opens the provider's
 //     breaker, even with none of our sockets open. Only a refusal that is
@@ -103,8 +104,8 @@ import (
 // Failed handshakes pace the next dial on this pool: refusals by a short
 // pause (as above), other failures exponentially (until the circuit breaker
 // takes over). The pause holds every normal dial that has yet to reserve its
-// slot, except the breaker's half-open probe: once the breaker has tripped, its
-// own backoff gates dials, and stacking both would only stretch recovery. The
+// slot. The breaker's half-open probe waits only after a refusal: once the breaker
+// has tripped, its own backoff gates dials, and stacking both would only stretch recovery. The
 // breaker alone misses one case this covers: new dials failing while command
 // successes on existing connections keep resetting it. Dials are never paced
 // before a failure, so parallel cold connections keep first frame fast.

@@ -936,6 +936,10 @@ func (p *pool) waitForDialLocked(ctx context.Context, probe uint64, prio core.Pr
 		var delay time.Duration
 		if probe == 0 {
 			delay = time.Until(p.limit.pausedUntil(prio))
+		} else {
+			// The breaker's own wait came before this one. It says nothing
+			// about a server that answers now, but only to refuse.
+			delay = time.Until(p.limit.lastRefusal.Add(p.o.limits.refusalPause))
 		}
 		if !tearingDown && !waitingOnDetached && !blocked && delay <= 0 {
 			return nil

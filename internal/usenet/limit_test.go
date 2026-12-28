@@ -773,6 +773,91 @@ func TestASlowServersFreePlaceIsTakenAtOnce(t *testing.T) {
 	})
 }
 
+// Two films run when a provider cuts their connections. For three seconds it answers that
+// it is out of service, so the breaker opens, and then only "too many connections". However
+// many reads wait, the recovery try rests between two refusals like any other, and the films
+// go on once the provider has a place.
+func TestARefusedRecoveryTryRests(t *testing.T) {
+	for _, full := range []time.Duration{3 * time.Second, time.Minute} {
+		t.Run(full.String(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				const size, viewers, reads, latency, down = 10, 2, 9, time.Millisecond, 3 * time.Second
+				s := nntptest.Start(t, nntptest.Options{Pipe: true, Latency: latency})
+				dial := nntptest.Dialer(s)
+				var cut time.Time
+				var mu sync.Mutex
+				var asked []time.Duration // while it is full, since then
+				f := newFetcher(t, []config.UsenetProvider{s.Provider("p", size)}, Options{DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+					since := time.Since(cut) - down
+					if cut.IsZero() || since >= full {
+						return dial(ctx, network, addr)
+					}
+					answer := "400 service temporarily unavailable"
+					if since >= 0 {
+						answer = "502 too many connections"
+						mu.Lock()
+						asked = append(asked, since)
+						mu.Unlock()
+					}
+					time.Sleep(latency)
+					ours, theirs := net.Pipe()
+					go func() {
+						fmt.Fprint(theirs, answer+"\r\n")
+						theirs.Close()
+					}()
+					return ours, nil
+				}})
+				p := poolFor(t, f, "p")
+				var films []*Conn
+				for range size {
+					c, err := p.dialNew(t.Context(), 0)
+					if err != nil {
+						t.Fatal(err)
+					}
+					films = append(films, c)
+				}
+				for _, c := range films {
+					p.discard(c)
+				}
+				cut = time.Now()
+				var wg sync.WaitGroup
+				for i := range viewers * reads {
+					id := fmt.Sprintf("a%d@x", i)
+					addSeg(t, s, id, []byte("film"))
+					wg.Go(func() {
+						for {
+							_, err := f.Body(t.Context(), id, nil, core.PriorityLive)
+							if err == nil {
+								return
+							}
+							if ok, _ := f.WaitProviderBackoff(t.Context(), id, err); !ok {
+								time.Sleep(100 * time.Millisecond) // the player asks again
+							}
+						}
+					})
+				}
+				wg.Wait()
+				late := time.Since(cut) - down - full
+				first := 0
+				for i, at := range asked {
+					if at < 10*time.Second {
+						first++
+					}
+					if i >= 3 && at-asked[i-3] < time.Second {
+						if !t.Failed() {
+							t.Errorf("a full provider was asked four times within a second: %v", asked[i-3:i+1])
+						}
+					}
+				}
+				t.Logf("asked %d times in %v, %d of them in the first 10 s; both films went on %v after it had a place", len(asked), full, first, late)
+				if late > 20*time.Second {
+					t.Errorf("the films went on only %v after the provider had a place", late)
+				}
+			})
+		})
+	}
+}
+
 // A login refused to the read-ahead holds the next ones of the read-ahead, not that of a
 // viewer's own read. One refused to a viewer holds both.
 func TestAViewersLoginDoesNotWaitForTheReadAheads(t *testing.T) {

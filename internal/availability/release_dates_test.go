@@ -269,12 +269,16 @@ func TestUpdateJudgesARefusedOldFilmAgain(t *testing.T) {
 	}
 }
 
+// filmDay is the films' clock: today, because some steps of the update go by the
+// database's own clock. A film that comes out in three days must do so on both.
+var filmDay = time.Now().UTC().Truncate(24 * time.Hour).Add(18 * time.Hour)
+
 // filmFixture is a film in cinemas for 25 days with saved Usenet copies that are
 // judged by the film rule.
 func filmFixture(t *testing.T, names ...string) (*fixture, core.RatingKey) {
 	t.Helper()
 	x := setup(t)
-	x.now = time.Date(2026, 12, 25, 18, 0, 0, 0, time.UTC)
+	x.now = filmDay
 	x.c.Availability.Verify = false
 	x.c.Availability.CatchUp = false
 	key := core.MovieKey(1)
@@ -317,7 +321,7 @@ func (filmEvaluation) Evaluate(_ context.Context, t *core.Title, rs []core.Relea
 	if t.Type != core.TypeMovie {
 		return out, nil
 	}
-	for i, j := range releasepolicy.DefaultFilmRule.Judge(t, copies, time.Date(2026, 12, 25, 18, 0, 0, 0, time.UTC)).Copies {
+	for i, j := range releasepolicy.DefaultFilmRule.Judge(t, copies, filmDay).Copies {
 		switch {
 		case j.Use == releasepolicy.CopyDoubted:
 			out[i] = core.FeedVerdict{Reason: releasepolicy.PostedBeforeHomeRelease, Volatile: true}
@@ -560,7 +564,7 @@ func (namesakeEvaluation) Evaluate(_ context.Context, _ *core.Title, rs []core.R
 // from the film's first two weeks there.
 func TestUpdateJudgesEveryOpenFilmOnce(t *testing.T) {
 	day := func(n float64) time.Time {
-		return time.Date(2026, 12, 25, 18, 0, 0, 0, time.UTC).Add(-time.Duration(n * 24 * float64(time.Hour)))
+		return filmDay.Add(-time.Duration(n * 24 * float64(time.Hour)))
 	}
 	type film struct {
 		name    string

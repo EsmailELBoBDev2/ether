@@ -451,6 +451,7 @@ plugins/remote/host.go NewHostHandler GET /ether/plugin-host/kv | protocol
 plugins/remote/host.go NewHostHandler GET /ether/plugin-host/kv-usage | protocol
 plugins/remote/host.go NewHostHandler GET /ether/plugin-host/kv/{key...} | protocol
 plugins/remote/host.go NewHostHandler GET /ether/plugin-host/limits | protocol
+plugins/remote/host.go NewHostHandler GET /ether/plugin-host/livetv/sources | protocol
 plugins/remote/host.go NewHostHandler GET /ether/plugin-host/settings | protocol
 plugins/remote/host.go NewHostHandler GET /ether/plugin-host/viewers/granted | protocol
 plugins/remote/host.go NewHostHandler GET /ether/plugin-host/viewers/{viewerId}/history | protocol

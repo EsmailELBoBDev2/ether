@@ -609,6 +609,9 @@ func TestFailedUHDStartsLeaveTheNextChannelAlone(t *testing.T) {
 		if err := s.startBroadcast(t.Context(), ss); err != nil {
 			t.Fatalf("channel %s: %v", number, err)
 		}
+		// The channel ends here. One that runs on and falls behind on a slow machine
+		// rightly gives the next one the busy server's picture.
+		defer s.broadcasts.discardCold(ss.broadcast.broadcast)
 		defer ss.broadcast.close()
 		return ss.broadcast.broadcast.format.Height
 	}

@@ -447,6 +447,7 @@ var theatreCopyTags = []string{
 	"MD", "LD", "LINE", "MIC",
 	"HD-CAM", "HQ-CAM", "NEWCAM",
 	"TS-RIP", "TCRIP", "TC-RIP",
+	"CAM2DVD", "TS2DVD", "TC2DVD",
 	"PDVD", "PREDVD", "PRE-DVD", "PREDVDRIP", "HDPRE",
 }
 

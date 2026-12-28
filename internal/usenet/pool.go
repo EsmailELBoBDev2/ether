@@ -703,6 +703,9 @@ func (p *pool) accountDialFailure(dialCtx context.Context, err error, probe uint
 		p.brk.releaseProbe(probe)
 	default:
 		p.connectFailed(probe, err)
+		if isNetworkError(err) {
+			return connectError{err}
+		}
 	}
 	return err
 }

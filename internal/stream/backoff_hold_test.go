@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/archive/archivetest"
@@ -281,4 +283,48 @@ func openMedia(t *testing.T, e *Engine, id string, nzbData []byte) core.MediaSou
 	}
 	t.Cleanup(func() { _ = m.Close() })
 	return m
+}
+
+// While the line is out no connection can be made. The first read to find out
+// meets the failure itself, before the provider is known to rest, and waits too.
+func TestAPlayersReadWaitsWhileNoConnectionCanBeMade(t *testing.T) {
+	for _, tc := range []struct {
+		out  time.Duration
+		want bool
+	}{{10 * time.Second, true}, {20 * time.Second, true}, {35 * time.Second, true}, {5 * time.Minute, false}} {
+		t.Run(tc.out.String(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				const part = 64 << 10
+				want := mkvBytes(41, 8*part)
+				srv := nntptest.Start(t, nntptest.Options{Pipe: true})
+				posted, err := srv.Post(map[string][]byte{"video.mkv": want}, part, nntptest.PostOptions{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				var back time.Time
+				fetcher := usenet.New([]config.UsenetProvider{srv.Provider("primary", 4)}, usenet.Options{MinIdle: -1, KeepAlive: -1,
+					DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+						if err := quietFor(ctx, time.Until(back)); err != nil {
+							return nil, err
+						}
+						return srv.Dial(ctx, network, addr)
+					}})
+				defer fetcher.Close()
+				e := newTestEngine(t, fetcher, nil, Options{})
+				film := openSource(t, e, "film", posted.NZB)
+				back = time.Now().Add(tc.out)
+				fetcher.Redial()
+				start := time.Now()
+				got := make([]byte, part)
+				_, err = film.ReadAt(got, 5*part)
+				took := time.Since(start)
+				if (err == nil) != tc.want || err == nil && !bytes.Equal(got, want[5*part:6*part]) {
+					t.Errorf("the read ended with %v after %v", err, took)
+				}
+				if took > min(tc.out, DefaultBackoffHold)+20*time.Second {
+					t.Errorf("the read took %v", took)
+				}
+			})
+		})
+	}
 }

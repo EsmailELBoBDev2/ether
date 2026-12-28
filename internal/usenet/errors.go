@@ -54,6 +54,12 @@ var (
 	ErrConnBroken = errors.New("nntp: connection broken")
 )
 
+// connectError is a connection that could not be made because the network or
+// the provider did not answer. No article was asked for.
+type connectError struct{ error }
+
+func (e connectError) Unwrap() error { return e.error }
+
 // errStaleReuse is a network failure on a socket the pool had already used.
 // The server dropped it while it sat idle. It is not a provider fault: the
 // command is retried once on a fresh dial and the breaker is left alone.

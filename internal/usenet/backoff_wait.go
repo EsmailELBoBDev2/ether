@@ -8,9 +8,12 @@ import (
 	"time"
 )
 
-// IsProviderBackoff reports whether err indicates Usenet provider backoff.
+// IsProviderBackoff reports whether err indicates Usenet provider backoff, or a
+// connection that could not be made: the first ones to fail in an outage meet
+// it before the provider is known to rest.
 func (f *Fetcher) IsProviderBackoff(err error) bool {
-	return errors.Is(err, ErrProviderBackoff)
+	var connect connectError
+	return errors.Is(err, ErrProviderBackoff) || errors.As(err, &connect)
 }
 
 // HasServingProvider reports whether at least one enabled primary Usenet
@@ -76,7 +79,7 @@ func (f *Fetcher) WaitRest(ctx context.Context) bool {
 // non-disabled provider remains, or ctx ends. It returns ok=true when the
 // caller should retry the article fetch.
 func (f *Fetcher) WaitProviderBackoff(ctx context.Context, messageID string, cause error) (bool, error) {
-	if f == nil || !errors.Is(cause, ErrProviderBackoff) {
+	if f == nil || !f.IsProviderBackoff(cause) {
 		return false, nil
 	}
 	id, err := normalizeMessageID(messageID)

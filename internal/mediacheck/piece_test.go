@@ -1,0 +1,96 @@
+package mediacheck
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+)
+
+type mediaTest struct {
+	play Play
+	down bool
+}
+
+func (m *mediaTest) get(t *testing.T, handler http.HandlerFunc, want int) {
+	t.Helper()
+	w := httptest.NewRecorder()
+	k := Keeper{Down: func() bool { return m.down }, Alone: func() bool { return true }, Now: func() time.Time { return time.Unix(1, 0) }, Window: 45 * time.Second}
+	k.Serve(handler, w, httptest.NewRequest("GET", "/piece", nil), &m.play, "grant", false)
+	if w.Code != want || want == 503 && w.Header().Get("Retry-After") == "" {
+		t.Fatalf("got %d, want %d", w.Code, want)
+	}
+}
+
+func TestMissingSegmentBesideRead(t *testing.T) {
+	m := new(mediaTest)
+	piece := func(w http.ResponseWriter, r *http.Request) {
+		if err := Check(r.Context(), "viewer", func(context.Context) error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+		w.WriteHeader(200)
+	}
+	m.get(t, piece, 200)
+	m.get(t, func(w http.ResponseWriter, r *http.Request) {
+		m.get(t, http.NotFound, 404)
+		piece(w, r)
+	}, 200)
+	m.down = true
+	m.get(t, piece, 200)
+}
+
+func TestSurfaceFallbackReplaysBothAnswers(t *testing.T) {
+	m := new(mediaTest)
+	denied := errors.New("other surface")
+	handler := func(w http.ResponseWriter, r *http.Request) {
+		first := Check(r.Context(), "first", func(context.Context) error { return denied })
+		second := Check(r.Context(), "second", func(context.Context) error { return nil })
+		if first != denied || second != nil {
+			t.Fatalf("answers %v, %v", first, second)
+		}
+		w.WriteHeader(206)
+	}
+	m.get(t, handler, 206)
+	m.down = true
+	m.get(t, handler, 206)
+}
+
+func TestFallbackDoesNotPublishIncompleteAnswers(t *testing.T) {
+	m := new(mediaTest)
+	handler := func(w http.ResponseWriter, r *http.Request) {
+		_ = Check(r.Context(), "policy", func(context.Context) error { return sql.ErrConnDone })
+		w.WriteHeader(200)
+	}
+	m.get(t, handler, 200)
+	m.down = true
+	m.get(t, handler, 503)
+}
+
+type fileWriter struct {
+	*httptest.ResponseRecorder
+	copied bool
+}
+
+func (w *fileWriter) ReadFrom(r io.Reader) (int64, error) {
+	w.copied = true
+	return io.Copy(w.ResponseRecorder, r)
+}
+
+func TestPieceKeepsReaderFrom(t *testing.T) {
+	w := &fileWriter{ResponseRecorder: httptest.NewRecorder()}
+	k := Keeper{Down: func() bool { return false }}
+	k.Serve(http.HandlerFunc(func(out http.ResponseWriter, _ *http.Request) {
+		_, err := io.Copy(out, io.LimitReader(strings.NewReader("file"), 4))
+		if err != nil {
+			t.Fatal(err)
+		}
+	}), w, httptest.NewRequest("GET", "/file", nil), new(Play), "grant", false)
+	if !w.copied || w.Body.String() != "file" {
+		t.Fatal("file did not reach ReaderFrom")
+	}
+}

@@ -7,8 +7,46 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/mediacheck"
 	"github.com/braedonsaunders/ether/internal/streamgrant"
 )
+
+func (s *Service) ForgetPieces(id int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, ss := range s.sessions {
+		if ss.info.UserID == id {
+			ss.piece.Forget()
+		}
+	}
+}
+func (s *Service) Piece(r *http.Request) (*mediacheck.Play, string) {
+	id, ok := liveMediaSessionID(r.URL.Path)
+	if !ok {
+		return nil, ""
+	}
+	s.mu.Lock()
+	ss := s.sessions[id]
+	s.mu.Unlock()
+	if ss == nil {
+		return nil, ""
+	}
+	ss.mu.Lock()
+	defer ss.mu.Unlock()
+	if !ss.ready || ss.closed {
+		return nil, ""
+	}
+	if token := r.Header.Get("X-Plex-Token"); token != "" {
+		return &ss.piece, "account:" + token
+	}
+	if token := r.URL.Query().Get("X-Plex-Token"); token != "" {
+		return &ss.piece, "account:" + token
+	}
+	if g := r.URL.Query().Get(streamgrant.StreamGrantParam); g == ss.streamGrant {
+		return &ss.piece, g
+	}
+	return nil, ""
+}
 
 // liveMediaSessionID is a playback path under one live session. Session
 // metadata and stop routes are not media.

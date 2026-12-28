@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 
+	"github.com/braedonsaunders/ether/internal/mediacheck"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -83,6 +84,9 @@ DELETE FROM auth_removed_plex_tokens;`)
 
 // Reload shared credentials when another node changes Plex membership or tokens.
 func (s *Service) syncPlexCredential(ctx context.Context) error {
+	return mediacheck.Check(ctx, "plex epoch", s.readPlexCredential)
+}
+func (s *Service) readPlexCredential(ctx context.Context) error {
 	var epoch int64
 	if err := s.db.QueryRowContext(ctx, `SELECT epoch FROM auth_plex_epoch WHERE id=1`).Scan(&epoch); err != nil {
 		return err

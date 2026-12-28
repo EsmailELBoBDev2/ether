@@ -15,6 +15,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/identity"
+	"github.com/braedonsaunders/ether/internal/mediacheck"
 )
 
 type surfaceIdentity struct {
@@ -95,7 +96,14 @@ func (s surfaceIdentity) ReceiptCurrent(ctx context.Context, r frontend.Credenti
 		return core.ErrUnauthorized
 	}
 	if acc, ok := s.users.(frontend.CredentialAcceptor); ok {
-		return acc.ReceiptCurrent(ctx, r)
+		err := acc.ReceiptCurrent(ctx, r)
+		if err == nil && mediacheck.Silent(ctx) && s.app != nil && s.app.safety != nil {
+			u, err := s.ActiveUser(ctx, r.ViewerID())
+			if err != nil || !s.app.safety.RunningAllowed(ctx, u, s.app.safety.Get(r.ViewerID()), time.Now()) {
+				return core.ErrUnauthorized
+			}
+		}
+		return err
 	}
 	return core.ErrUnauthorized
 }

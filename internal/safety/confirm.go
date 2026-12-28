@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/mediacheck"
 	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/viewerpolicy"
 )
@@ -106,39 +107,45 @@ func (s *Service) confirmPlayback(ctx context.Context, u *core.User, remote bool
 		return nil, core.PlaybackPolicyUnavailable
 	}
 	restricted := s.Restricted(u)
-	if !restricted {
-		epoch, err := viewerpolicy.Read(ctx, s.db)
-		if err == nil {
-			if merged, policy, ok := s.cachedConfirm(u.ID, epoch); ok {
-				if !CanPlayWithPolicy(merged, policy, remote, now) {
-					return nil, core.PlaybackRemoteDisabled
+	var started time.Time
+	saved, err := mediacheck.Ask(ctx, u.ID, func(ctx context.Context) (playbackConfirm, error) {
+		if !restricted {
+			if epoch, err := viewerpolicy.Read(ctx, s.db); err == nil {
+				if v, p, ok := s.cachedConfirm(u.ID, epoch); ok {
+					return playbackConfirm{epoch, *v, p}, nil
 				}
-				if admission {
-					if err := CheckBedtime(merged, policy, now); err != nil {
-						return nil, err
-					}
-					if err := s.CheckWatchTime(ctx, merged, policy, now); err != nil {
-						return nil, err
-					}
-				}
-				return merged, nil
 			}
 		}
-	}
-	started := time.Now()
-	merged, policy, epoch, err := readFreshPlayback(ctx, s.db, u)
+		started = time.Now()
+		v, p, epoch, err := readFreshPlayback(ctx, s.db, u)
+		if err != nil {
+			return playbackConfirm{}, err
+		}
+		return playbackConfirm{epoch, *v, p}, nil
+	})
 	if errors.Is(err, core.ErrUnauthorized) {
 		return nil, err
 	}
 	if err != nil {
 		return confirmFallback(ctx, restricted)
 	}
-	ended := time.Now()
-	if !CanPlayWithPolicy(merged, policy, remote, started) || !CanPlayWithPolicy(merged, policy, remote, ended) || !CanPlayWithPolicy(merged, policy, remote, now) {
-		return nil, core.PlaybackRemoteDisabled
-	}
-	if !s.Restricted(merged) {
-		s.storeConfirm(merged.ID, epoch, merged, policy)
+	merged, policy := &saved.user, saved.policy
+	if mediacheck.Silent(ctx) {
+		if !s.RunningAllowed(ctx, merged, policy, now) {
+			return nil, core.PlaybackPolicyDenied
+		}
+	} else {
+		if !CanPlayWithPolicy(merged, policy, remote, now) {
+			return nil, core.PlaybackRemoteDisabled
+		}
+		if !started.IsZero() {
+			if !CanPlayWithPolicy(merged, policy, remote, started) || !CanPlayWithPolicy(merged, policy, remote, time.Now()) {
+				return nil, core.PlaybackRemoteDisabled
+			}
+			if !s.Restricted(merged) {
+				s.storeConfirm(merged.ID, saved.epoch, merged, policy)
+			}
+		}
 	}
 	if admission {
 		if err := CheckBedtime(merged, policy, now); err != nil {

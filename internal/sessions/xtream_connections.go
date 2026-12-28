@@ -11,6 +11,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/mediacheck"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -53,7 +54,9 @@ func (s *lazyStreams) acquireXtreamConnection(r *http.Request, reference string,
 	update := func(ctx context.Context) error {
 		// A segment or heartbeat may only renew its existing admission. Once a
 		// primary URL supersedes it, it cannot recreate the old slot and fight back.
-		return s.admitXtream(ctx, reference, viewer, peer, target, "", xtreamConnectionTTL, false)
+		return mediacheck.Check(ctx, "lease"+peer, func(ctx context.Context) error {
+			return s.admitXtream(ctx, reference, viewer, peer, target, "", xtreamConnectionTTL, false)
+		})
 	}
 
 	if err := update(r.Context()); err != nil {

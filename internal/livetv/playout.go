@@ -13,6 +13,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/mediacheck"
 	"github.com/braedonsaunders/ether/internal/operatorpolicy"
 	"github.com/braedonsaunders/ether/internal/streamgrant"
 	"github.com/braedonsaunders/ether/internal/transcode"
@@ -59,6 +60,7 @@ type DirectStream struct {
 }
 
 type session struct {
+	piece                mediacheck.Play
 	velaLive             *core.VelaLivePlayback // immutable observations replaced under mu
 	velaEventMu          sync.Mutex
 	velaReplaced         bool                         // a Go Live successor retained the public Vela ID
@@ -1115,7 +1117,7 @@ func (s *Service) getSession(ctx context.Context, id string, u *core.User) (*ses
 	}
 	ctx, cancel := ss.bindContext(ctx)
 	defer cancel()
-	if u == nil || ss.info.UserID != u.ID || s.o.CanPlay != nil && !s.o.CanPlay(u, ss.caps.Remote, s.o.Now()) {
+	if u == nil || ss.info.UserID != u.ID || s.o.CanPlay != nil && !s.o.CanPlay(u, mediacheck.Remote(ctx, ss.caps.Remote), s.o.Now()) {
 		return nil, core.ErrUnauthorized
 	}
 	ss.mu.Lock()
@@ -1140,7 +1142,7 @@ func (s *Service) getSession(ctx context.Context, id string, u *core.User) (*ses
 		}
 	} else {
 		var err error
-		if view, err = s.mayWatch(ctx, ss, u); err != nil {
+		if view, err = mediacheck.Ask(ctx, id, func(ctx context.Context) (viewing, error) { return s.mayWatch(ctx, ss, u) }); err != nil {
 			return nil, err
 		}
 	}

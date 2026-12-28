@@ -13,9 +13,50 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/mediacheck"
 )
 
 const streamGrantParam = frontend.StreamGrantParam
+
+func (f Frontend) pieceServer() *Server {
+	if f.Server != nil || f.state == nil {
+		return f.Server
+	}
+	f.state.mu.Lock()
+	defer f.state.mu.Unlock()
+	return f.state.server
+}
+func (f Frontend) ForgetPieces(viewer int64) {
+	if s := f.pieceServer(); s != nil {
+		t := s.transcodes.table
+		for _, id := range t.IDs() {
+			if e, ok := t.Get(id); ok && e.UserID == viewer {
+				e.Piece.Forget()
+			}
+		}
+	}
+}
+func (f Frontend) Piece(r *http.Request) (*mediacheck.Play, string) {
+	id, ok := strictPlexMediaID(r)
+	if !ok {
+		return nil, ""
+	}
+	s := f.pieceServer()
+	if s == nil {
+		return nil, ""
+	}
+	e, ok := s.transcodes.table.Get(id)
+	if !ok || !e.Started || e.LocalOnly || e.PlayID == "" {
+		return nil, ""
+	}
+	if token := plexParam(r, "X-Plex-Token"); token != "" {
+		return e.Piece, "account:" + token
+	}
+	if g := r.URL.Query().Get(streamGrantParam); g != "" && g == e.StreamToken {
+		return e.Piece, "grant:" + g
+	}
+	return nil, ""
+}
 
 func transcodeSessionID(path string) string {
 	var rest string

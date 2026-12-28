@@ -32,8 +32,10 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontends/xtream"
 	"github.com/braedonsaunders/ether/internal/identity"
 	"github.com/braedonsaunders/ether/internal/livetv"
+	"github.com/braedonsaunders/ether/internal/mediacheck"
 	"github.com/braedonsaunders/ether/internal/plextv"
 	"github.com/braedonsaunders/ether/internal/sessions"
+	"github.com/braedonsaunders/ether/internal/startup"
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/trackprefs"
 	"github.com/braedonsaunders/ether/internal/updater"
@@ -558,6 +560,32 @@ func newFrontendRuntime(a *App, cfg config.Config) (*frontendRuntime, error) {
 	}
 	r.control.listeners.log = a.log.With("component", "frontend-listeners")
 	r.control.listeners.perf = a.perf
+	r.plex = plex.NewFrontend()
+	if a.dbOutage == nil {
+		a.dbOutage = startup.NewDatabaseOutage()
+		a.dbOutage.MediaOnly = true
+		if a.opts.front != nil {
+			a.opts.front.dbOutage.Store(a.dbOutage)
+		}
+	}
+	keeper := mediacheck.Keeper{Down: a.dbAvail.Down, Alone: a.liveTVAloneNow, Window: livetv.LoginPlaceFor, Now: time.Now}
+	a.dbOutage.SetMedia(func(next http.Handler, w http.ResponseWriter, req *http.Request) bool {
+		if req.Method != "GET" && req.Method != "HEAD" || req.URL.RawPath != "" {
+			return false
+		}
+		p, key := r.broker.Piece(req)
+		if p == nil {
+			p, key = r.plex.Piece(req)
+		}
+		if p == nil && a.livetv != nil {
+			p, key = a.livetv.Piece(req)
+		}
+		if p == nil {
+			return false
+		}
+		ip, ok := a.frontendClientIP(req)
+		return keeper.Serve(next, w, req, p, key, !ok || !a.playbackLAN(ip))
+	})
 	r.control.listeners.databaseOutage = a.dbOutage
 	r.control.listeners.catalogueAdmission = a.catalogueAdmission
 	if a.clustered() && a.catalog != nil {
@@ -582,7 +610,7 @@ func newFrontendRuntime(a *App, cfg config.Config) (*frontendRuntime, error) {
 		return countFrontendStreams((ownerPlayback{Playback: a.playback, app: a}).Sessions(ctx)), true
 	}
 	r.control.sharedStatus = r.sharedStatus
-	r.plex = plex.NewFrontend()
+
 	cfgFrontends := builtinfrontends.Config{
 		Plex:      r.plex,
 		MachineID: cfg.Server.MachineIdentifier,

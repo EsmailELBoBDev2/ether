@@ -22,6 +22,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/mediasafety"
 	"github.com/braedonsaunders/ether/internal/handles/capability"
+	"github.com/braedonsaunders/ether/internal/mediacheck"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -680,7 +681,7 @@ func (s *lazyStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		req.Caps.Remote = s.remote(r)
 	}
 	confirm := s.broker.confirmCurrent
-	if (s.statelessLinks || ticketed) && r.Method == http.MethodHead {
+	if (s.statelessLinks || ticketed) && r.Method == http.MethodHead && !mediacheck.Silent(ctx) {
 		confirm = func(ctx context.Context, u *core.Viewer, caps core.ClientCaps) (*core.Viewer, error) {
 			return s.broker.confirmPreview(ctx, u, caps, false)
 		}
@@ -701,17 +702,15 @@ func (s *lazyStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	viewer = fresh
 	req.Viewer = viewer
 	if req.Channel != "" {
-		if !strings.HasPrefix(tail, "live/") || s.broker.deps.Live == nil || s.broker.deps.Live.Allowed(core.WithLiveApp(ctx, string(s.protocol)), viewer, req.Channel) != nil {
+		if !strings.HasPrefix(tail, "live/") || s.broker.deps.Live == nil || !mediacheck.Silent(ctx) && s.broker.deps.Live.Allowed(core.WithLiveApp(ctx, string(s.protocol)), viewer, req.Channel) != nil {
 			http.NotFound(w, r)
 			return
 		}
-	} else {
-		// Missing cache facts fail closed rather than causing network lookups on
-		// every range request.
-		if (stored.HLS == nil && tail != "file") || (stored.HLS != nil && !strings.HasPrefix(tail, "hls/")) || s.broker.deps.MediaLookup == nil {
-			http.NotFound(w, r)
-			return
-		}
+	} else if stored.HLS == nil && tail != "file" || stored.HLS != nil && !strings.HasPrefix(tail, "hls/") || s.broker.deps.MediaLookup == nil {
+		http.NotFound(w, r)
+		return
+	} else if !mediacheck.Silent(ctx) {
+		// Running pieces pass the same item check before delivery.
 		lookup, starts := s.broker.deps.MediaLookup, true
 		s.broker.mu.Lock()
 		existingID := s.broker.lazySessions[binding].id
@@ -824,7 +823,7 @@ func (s *lazyStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}()
 	if s.protocol == "xtream" {
 		target := strconv.FormatInt(int64(req.Item), 10) + "/" + req.Channel
-		if stateless && (tail == "file" || tail == "hls/master.m3u8" || liveEntryTail(tail)) {
+		if stateless && !mediacheck.Silent(ctx) && (tail == "file" || tail == "hls/master.m3u8" || liveEntryTail(tail)) {
 			if err := s.prepareXtreamConnection(r, reference, viewerID, target, req.Device.ID); err != nil {
 				frontend.WriteAppConnectionError(w, r, err)
 				return
@@ -905,7 +904,7 @@ func (s *lazyStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if over && id == "" {
+	if (over || mediacheck.Silent(ctx)) && id == "" {
 		// Only a playback that already ran may go on under this link.
 		http.NotFound(w, r)
 		return
@@ -966,6 +965,9 @@ func (s *lazyStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			s.broker.startPlanSweeperLocked()
 		}
 		s.broker.lazySessions[binding] = entry
+		if live := s.broker.sessions[id]; stateless && live != nil {
+			live.lazyKey = lazyHash(token) + "/" + base64.RawURLEncoding.EncodeToString([]byte(channel))
+		}
 		s.broker.mu.Unlock()
 	}
 	format := frontend.StreamDirect
@@ -1301,6 +1303,13 @@ func (s *lazyStreams) heartbeatBinding(ctx context.Context, cancel context.Cance
 // answered runs the check that lets a stream go on. A refusal counts only when
 // the database was there for it: while it is away, nothing that plays ends.
 func answered(ctx context.Context, databaseAway func(context.Context) bool, check func(context.Context) error) error {
+	if mediacheck.Marked(ctx) {
+		original := check
+		check = func(ctx context.Context) error { return mediacheck.Recheck(ctx, original) }
+		if mediacheck.Silent(ctx) {
+			return check(ctx)
+		}
+	}
 	err := check(ctx)
 	for err != nil && ctx.Err() == nil {
 		away := false
@@ -1343,8 +1352,12 @@ func (s *lazyStreams) confirmBinding(ctx context.Context, reference string, view
 		return err
 	}
 	access := frontend.SessionAccess{Viewer: viewer, Device: req.Device, Protocol: s.protocol}
-	if _, _, err := s.broker.access(ctx, access, id); err != nil {
+	existing, _, err := s.broker.access(ctx, access, id)
+	if err != nil {
 		return err
+	}
+	if mediacheck.Silent(ctx) {
+		return s.broker.itemRefusal(ctx, viewer, existing)
 	}
 	if req.Channel != "" {
 		if s.broker.deps.Live == nil {

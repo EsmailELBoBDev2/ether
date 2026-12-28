@@ -23,6 +23,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/langtag"
+	"github.com/braedonsaunders/ether/internal/mediacheck"
 	plexmeta "github.com/braedonsaunders/ether/internal/plexmeta"
 	"github.com/braedonsaunders/ether/internal/releasepolicy"
 	"github.com/braedonsaunders/ether/internal/trackmatch"
@@ -686,11 +687,12 @@ func LocalPlayback(ctx context.Context) bool {
 }
 
 type Binding[R any] struct {
-	LocalOnly   bool   // this binding cannot issue portable media credentials
-	ID          string // client "session" param
-	StreamToken string // independent random capability; never a client-chosen ID
-	PlayID      string // core.PlaySession.ID
-	PlaybackID  string // explicit X-Plex-Session-IDentifier owning this encoder
+	Piece       *mediacheck.Play `json:"-"`
+	LocalOnly   bool             // this binding cannot issue portable media credentials
+	ID          string           // client "session" param
+	StreamToken string           // independent random capability; never a client-chosen ID
+	PlayID      string           // core.PlaySession.ID
+	PlaybackID  string           // explicit X-Plex-Session-IDentifier owning this encoder
 	UserID      int64
 	ClientID    string
 	Key         core.RatingKey
@@ -1205,7 +1207,13 @@ func NewBindingTable[R any]() *BindingTable[R] { return &BindingTable[R]{m: map[
 func (t *BindingTable[R]) Put(e *Binding[R]) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if e.Started {
+		e.Piece = new(mediacheck.Play)
+	}
 	if old, ok := t.m[e.ID]; ok {
+		if old.Started && e.Started && old.PlayID == e.PlayID && old.Key == e.Key {
+			e.Piece = old.Piece
+		}
 		if old.UserID != e.UserID || old.ClientID != e.ClientID {
 			return
 		}

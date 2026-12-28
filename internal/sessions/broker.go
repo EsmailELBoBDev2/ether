@@ -26,6 +26,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/handles/capability"
 	"github.com/braedonsaunders/ether/internal/lru"
+	"github.com/braedonsaunders/ether/internal/mediacheck"
 	"github.com/braedonsaunders/ether/internal/state"
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/transcode"
@@ -214,6 +215,8 @@ type clientCapPolicy struct {
 	ownerHeight int
 }
 type brokerSession struct {
+	piece                   *mediacheck.Play
+	lazyKey, piecePlay      string
 	uploadReservation       *uploadbudget.Reservation
 	firstRenditionRequested bool // guarded by Broker.mu
 	versionAdmission        versionAdmission

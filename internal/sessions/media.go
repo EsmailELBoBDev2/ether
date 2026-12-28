@@ -20,6 +20,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend/kit/caps"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/mediasafety"
+	"github.com/braedonsaunders/ether/internal/mediacheck"
 	"github.com/braedonsaunders/ether/internal/perftrace"
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/streamgrant"
@@ -1690,6 +1691,9 @@ func (b *Broker) currentItemPolicy(ctx context.Context, viewer *core.Viewer, s *
 }
 
 func (b *Broker) itemRefusal(ctx context.Context, viewer *core.Viewer, s *brokerSession) error {
+	return mediacheck.Check(ctx, "item"+s.playID, func(ctx context.Context) error { return b.readItem(ctx, viewer, s) })
+}
+func (b *Broker) readItem(ctx context.Context, viewer *core.Viewer, s *brokerSession) error {
 	if s.live {
 		if b.deps.Live == nil {
 			return core.ErrUnauthorized

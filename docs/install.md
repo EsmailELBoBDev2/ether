@@ -657,7 +657,11 @@ Stremio apps require an **`https://`** addon URL unless you are connecting to
   link with that `https://` address.
 - **With Tailscale:** enable HTTPS in your tailnet and run
   `tailscale serve --bg 32400`, then open `/ether/me` over your
-  `https://<machine>.<tailnet>.ts.net` address.
+  `https://<machine>.<tailnet>.ts.net` address. With Docker bridge networking,
+  keep the published port bound to loopback on the host and add the Docker
+  gateway address Ether sees to **Apps › Overview › Away from home › Reverse proxy**
+  (or set `ETHER_TRUSTED_PROXIES` to that address). Trust just that address.
+  The console's reverse-proxy hint shows which gateway forwarded the request.
 - **With a reverse proxy:** terminate TLS in Caddy, Nginx, Traefik, or
   Cloudflare Tunnel in front of port `32400` and open `/ether/me` over that
   `https://` domain.

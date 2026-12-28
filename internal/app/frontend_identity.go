@@ -263,6 +263,17 @@ func (s surfaceIdentity) allow(ctx context.Context, limiter *identity.LoginLimit
 	return s.allowApp(ctx, limiter, key, "")
 }
 
+func loginAdmissionReason(err error) string {
+	switch {
+	case errors.Is(err, frontend.ErrRateLimited):
+		return "rate_limited"
+	case errors.Is(err, core.ErrUnauthorized):
+		return "client_address_unknown"
+	default:
+		return "unavailable"
+	}
+}
+
 func (s surfaceIdentity) resetIdentity(ctx context.Context, key string) {
 	if s.login == nil || key == "" {
 		return
@@ -309,7 +320,7 @@ func (s surfaceIdentity) SignIn(ctx context.Context, username, password string, 
 		return allowed, retry, err
 	}
 	if err := s.allowAttempt(ctx, admit, origUsername, appName); err != nil {
-		s.app.emitLoginFailed(username, "password", "rate_limited", clientName, string(s.surface), remoteIP)
+		s.app.emitLoginFailed(username, "password", loginAdmissionReason(err), clientName, string(s.surface), remoteIP)
 		return "", identityLookupErr(err) // a locked database could not count it, and nobody looked at the password
 	}
 	failed := func(err error, method, reason string) error {
@@ -361,11 +372,6 @@ func (s surfaceIdentity) SignInWithPlex(ctx context.Context, plexToken string, d
 	if s.policy.ExternalIdentity || s.grants == nil || s.login == nil || s.users == nil {
 		return "", core.ErrUnauthorized
 	}
-	ip, ok := frontend.ClientIP(ctx)
-	if !ok || ip.IsUnspecified() || ip.IsMulticast() {
-		return "", core.ErrUnauthorized
-	}
-	remoteIP := ip.String()
 	clientName := device.Product
 	if clientName == "" {
 		clientName = device.Client
@@ -373,20 +379,32 @@ func (s surfaceIdentity) SignInWithPlex(ctx context.Context, plexToken string, d
 			clientName = device.DeviceName
 		}
 	}
+	ip, ok := frontend.ClientIP(ctx)
+	if !ok || ip.IsUnspecified() || ip.IsMulticast() {
+		s.app.emitLoginFailed("", "plex", "client_address_unknown", clientName, string(s.surface), "")
+		return "", core.ErrUnauthorized
+	}
+	remoteIP := ip.String()
+	admissionFailed := func(err error) error {
+		s.app.emitLoginFailed("", "plex", loginAdmissionReason(err), clientName, string(s.surface), remoteIP)
+		return identityLookupErr(err)
+	}
 	appName := s.surfaceAppName(device)
 	exceeded, err := s.login.IPExceeded(ctx, ip)
 	if err != nil {
-		return "", err
+		return "", admissionFailed(err)
 	}
 	if exceeded {
-		s.app.emitLoginFailed("", "plex", "rate_limited", clientName, string(s.surface), remoteIP)
-		return "", s.allowApp(ctx, s.login, ip.String(), appName)
+		err := s.allowApp(ctx, s.login, ip.String(), appName)
+		if err == nil {
+			err = &frontend.IdentityRateLimitError{}
+		}
+		return "", admissionFailed(err)
 	}
 	if s.hostConfig != nil {
 		if cfgTok := strings.TrimSpace(s.hostConfig().Plex.Token); cfgTok != "" && subtle.ConstantTimeCompare([]byte(strings.TrimSpace(plexToken)), []byte(cfgTok)) == 1 {
 			if err := s.allowApp(ctx, s.login, ip.String(), appName); err != nil {
-				s.app.emitLoginFailed("", "plex", "rate_limited", clientName, string(s.surface), remoteIP)
-				return "", err
+				return "", admissionFailed(err)
 			}
 			s.app.emitLoginFailed("", "plex", "invalid_credentials", clientName, string(s.surface), remoteIP)
 			return "", core.ErrUnauthorized
@@ -395,7 +413,7 @@ func (s surfaceIdentity) SignInWithPlex(ctx context.Context, plexToken string, d
 	plexAuth, ok := s.users.(plexAccountAuthenticator)
 	if !ok {
 		if err := s.allowApp(ctx, s.login, ip.String(), appName); err != nil {
-			return "", err
+			return "", admissionFailed(err)
 		}
 		s.app.emitLoginFailed("", "plex", "unavailable", clientName, string(s.surface), remoteIP)
 		return "", core.ErrUnauthorized
@@ -406,8 +424,7 @@ func (s surfaceIdentity) SignInWithPlex(ctx context.Context, plexToken string, d
 		key = "plex:" + strconv.FormatInt(plexID, 10)
 	}
 	if err := s.allowApp(ctx, s.login, key, appName); err != nil {
-		s.app.emitLoginFailed("", "plex", "rate_limited", clientName, string(s.surface), remoteIP)
-		return "", err
+		return "", admissionFailed(err)
 	}
 	if authErr != nil {
 		if errors.Is(authErr, frontend.ErrPlexNotShared) {

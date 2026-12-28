@@ -228,7 +228,14 @@ func (s runSpec) vaapiToneMethod(v *core.StreamInfo, pic picturePlan) vaapiToneM
 	if cache, ok := s.Features.decode.(*decodeProbeCache); ok && cache.nonblocking && v != nil {
 		key.probeHeight = max(v.Height, v.Width*9/16)
 	}
-	return s.Features.vaapiToneMap(key)
+	method := s.Features.vaapiToneMap(key)
+	// Both copied Vulkan graphs move the picture through host memory
+	// twice. On Radeon, use the existing scale-before-tonemapx path
+	// instead. Native VPP and mapped OpenCL never make that round trip.
+	if (method == vaapiToneVulkan || method == vaapiToneVulkanVPP) && !pic.tenBit && s.Features.hasFilter("tonemapx") && s.Features.drmGraphics(s.Accel).Vendor == "amd" {
+		return ""
+	}
+	return method
 }
 
 func vaapiVulkanDirectCandidate(f features, hw core.HWAccel) bool {

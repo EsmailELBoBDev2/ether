@@ -1,6 +1,7 @@
 package transcode
 
 import (
+	"log/slog"
 	"testing"
 	"time"
 
@@ -182,4 +183,49 @@ func TestEncodeSpeedWindowLimits(t *testing.T) {
 			t.Fatalf("stale progress left sampler state: %+v", sample)
 		}
 	})
+}
+
+func TestLiveSpeedNeedsInputAheadOfPicture(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		input, output time.Duration
+		lower         bool
+	}{
+		{"slow encoder", 2 * time.Second, 1600 * time.Millisecond, true},
+		{"slow provider", 1600 * time.Millisecond, 1600 * time.Millisecond, false},
+		{"fast encoder", 2 * time.Second, 2 * time.Second, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newEncodeSpeedFixture(core.ProtocolHLS)
+			s, r := f.s, f.r
+			s.log = slog.New(slog.DiscardHandler)
+			s.liveInput, s.ownedRelay, r.spec.LiveInput = true, true, true
+			s.autoEncodeQuality, s.headerRecovering = true, true // hold actual process replacement
+			s.container = ContainerFMP4
+			r.speedCommand = Command{}
+			r.trackEncodeSpeed(Command{Args: []string{"-c:v", "libx264"}})
+			r.produced, r.maxDone = 10, 9
+			var given time.Duration
+			s.liveInputGiven = func(time.Time) (time.Duration, time.Time) { return given, r.started }
+			for i := time.Duration(1); i <= 6; i++ {
+				given = i * tc.input
+				f.sample(i*2*time.Second, i*tc.output)
+			}
+			got := s.capacityDecisions[0].MaxHeight
+			if (got > 0 && got < 2160) != tc.lower || s.m.encodeSpeeds != nil {
+				t.Fatalf("height %d, shared measurement %v", got, s.m.encodeSpeeds != nil)
+			}
+		})
+	}
+}
+
+func TestLiveEncodeWindows(t *testing.T) {
+	var l LiveEncodeSpeed
+	now := time.Unix(1, 0)
+	for i, speed := range []float64{.8, .8, 1, .8, .8, .8, .8} {
+		got := l.LowerHeight(now.Add(time.Duration(i)*speedSampleWindow), 2160, speed, true)
+		if i < 6 && got != 0 || i == 6 && got != 1440 {
+			t.Fatalf("window %d chose %d", i, got)
+		}
+	}
 }

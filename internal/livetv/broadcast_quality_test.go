@@ -946,3 +946,49 @@ func TestAProvidersPauseSaysNothingAboutTheEncoder(t *testing.T) {
 		}
 	}
 }
+
+func TestLivePictureStillBehindAfterHalving(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		height, repeats int
+		speed           float64
+		shrink          bool
+	}{
+		{"card", 2160, 10, .8, true}, {"processor", 1080, 30, .4, true}, {"provider", 2160, 0, .4, false}, {"caught up", 1080, 0, 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				h := newStepOutput(&stagedChannel{c: Channel{ID: "live"}, now: time.Now(), b: &broadcast{ctx: ctx, cancel: cancel, segment: 2 * time.Second, renditions: map[string]*broadcastRendition{}}}, 1)
+				defer h.stop()
+				b := h.b
+				b.format.FPSNum, b.format.Height, b.ladder, b.picture = 50, tc.height, pictureLadder{}, libraryPicture{}
+				r, _, err := b.attachRendition(t.Context(), "live", core.Decision{VideoCodec: "h264", MaxHeight: tc.height, BitrateKbps: 12000}, core.ClientCaps{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer b.releaseRendition("live", r, 0)
+				for sec := range 60 {
+					h.runner.mu.Lock()
+					r.encoder.(*stepEncoder).speed = tc.speed
+					h.runner.mu.Unlock()
+					r.queue.mu.Lock()
+					if sec < 20 {
+						r.queue.repeats += 10
+					} else {
+						r.queue.repeats += tc.repeats
+					}
+					r.queue.mu.Unlock()
+					time.Sleep(time.Second)
+				}
+				synctest.Wait()
+				b.mu.Lock()
+				got := r.now
+				b.mu.Unlock()
+				if !got.faster || (got.height < tc.height) != tc.shrink {
+					t.Fatalf("after a minute with %d repeated frames/s at %.2fx: %+v", tc.repeats, tc.speed, got)
+				}
+			})
+		})
+	}
+}

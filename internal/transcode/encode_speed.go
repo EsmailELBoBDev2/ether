@@ -38,6 +38,44 @@ type encodeSpeedSampler struct {
 	slow       int
 	ladderSlow int
 	checkedAt  time.Time
+	live       LiveEncodeSpeed
+	given      time.Duration
+	first      time.Time
+}
+
+// LiveEncodeSpeed belongs to one running encoder. A slow output alone
+// cannot tell a late input from a machine that cannot keep up.
+type LiveEncodeSpeed struct {
+	since time.Time
+	slow  int
+}
+
+// LowerHeight asks for a smaller picture only after three consecutive
+// windows of encoder pressure. Choose the nearest rung whose pixel count
+// fits the measured throughput. Nothing is remembered about the device.
+func (l *LiveEncodeSpeed) LowerHeight(now time.Time, height int, speed float64, pressure bool) int {
+	if !pressure || !(speed > 0 && speed < slowEncodeSpeed) {
+		*l = LiveEncodeSpeed{}
+		return 0
+	}
+	if l.since.IsZero() || now.Sub(l.since) > 3*speedSampleWindow {
+		*l = LiveEncodeSpeed{since: now}
+		return 0
+	}
+	if now.Sub(l.since) < speedSampleWindow {
+		return 0
+	}
+	l.since = now
+	l.slow++
+	if l.slow < 3 {
+		return 0
+	}
+	*l = LiveEncodeSpeed{}
+	next := nextEncodeHeight(height)
+	for next > 0 && float64(next*next) > speed*float64(height*height) && nextEncodeHeight(next) > 0 {
+		next = nextEncodeHeight(next)
+	}
+	return next
 }
 
 func (m *Manager) encodeSpeedKey(spec runSpec, cmd Command, held *hardwareReservation) encodeSpeedKey {
@@ -55,6 +93,9 @@ func (m *Manager) encodeSpeedKey(spec runSpec, cmd Command, held *hardwareReserv
 		outputFPS: int(math.Round(spec.Decision.H264FrameRate * 10)), inputDepth: video.BitDepth,
 		inputRange: encodedRange(video), toneRoute: encodeToneRoute(spec, cmd.Args),
 		toneMap: spec.Decision.ToneMap, burn: spec.Decision.BurnSubtitles, hardwareDecode: hasHardwareDecode(cmd.Args),
+	}
+	if spec.LiveInput {
+		return key
 	}
 	if runner, ok := m.runner.(hardwareRunner); ok && device != "" {
 		cmd.hardwareReservation = held
@@ -108,6 +149,9 @@ type encodeSpeedSample struct {
 // The cumulative speed includes startup and any time spent paused for the player.
 func (s *Session) observeEncodeSpeedLocked(r *run) {
 	sample := &r.speedSampler
+	if s.liveInput && (!s.ownedRelay || s.liveInputGiven == nil) {
+		return
+	}
 	if r.speedCommand.Args == nil || r.paused || r.stopped || r.finished || s.cur != r {
 		*sample = encodeSpeedSampler{}
 		return
@@ -139,6 +183,10 @@ func (s *Session) observeEncodeSpeedLocked(r *run) {
 	key := s.m.encodeSpeedKey(r.spec, r.speedCommand, r.speedReservation)
 	if sample.key != key {
 		*sample = encodeSpeedSampler{key: key, baseline: p, checkedAt: p.Updated}
+		if s.liveInput {
+			sample.given, sample.first = s.liveInputGiven(r.requested)
+			sample.live.since = p.Updated
+		}
 		return
 	}
 	sample.checkedAt = p.Updated
@@ -158,6 +206,22 @@ func (s *Session) observeEncodeSpeedLocked(r *run) {
 	if speed < 0 || math.IsNaN(speed) || math.IsInf(speed, 0) || elapsed > 3*speedSampleWindow {
 		sample.slow = 0
 		sample.ladderSlow = 0
+		sample.live = LiveEncodeSpeed{}
+		return
+	}
+
+	if s.liveInput {
+		// Only Ether's relay can reopen its existing input. The reader's
+		// media clock, not arriving bytes, proves that it supplied enough.
+		if r.produced == 0 || s.closed || r.stalled {
+			return
+		}
+		given, first := s.liveInputGiven(r.requested)
+		ready := !first.IsZero() && first.Equal(sample.first) && float64(given-sample.given) >= slowEncodeSpeed*float64(elapsed)
+		sample.given, sample.first = given, first
+		if height := sample.live.LowerHeight(p.Updated, key.height, speed, ready); height > 0 {
+			s.lowerForSpeedLocked(r, key, speed, height)
+		}
 		return
 	}
 
@@ -212,7 +276,15 @@ func (s *Session) observeEncodeSpeedLocked(r *run) {
 
 	next, height := r.next(), nextEncodeHeight(key.height)
 	if sample.slow < 2 || !s.autoEncodeQuality || s.speculative || s.encodeQualityPinnedLocked(r.track) ||
-		height == 0 || next > s.lastReq+3 || next >= s.total || r.planEnd > 0 && next >= r.planEnd ||
+		next > s.lastReq+3 || next >= s.total {
+		return
+	}
+	s.lowerForSpeedLocked(r, key, speed, height)
+}
+
+func (s *Session) lowerForSpeedLocked(r *run, key encodeSpeedKey, speed float64, height int) {
+	next := r.next()
+	if height == 0 || r.planEnd > 0 && next >= r.planEnd ||
 		!s.canChangeEncodeQualityLocked(r.track, next, r.planEnd) {
 		return
 	}
@@ -265,7 +337,7 @@ func (s *Session) canChangeEncodeQualityLocked(track, segment, end int) bool {
 }
 
 func (r *run) trackEncodeSpeed(cmd Command) {
-	if !r.spec.Decision.EncodesVideo(r.spec.Info) || r.spec.LiveInput || r.spec.ArchiveInput ||
+	if !r.spec.Decision.EncodesVideo(r.spec.Info) || r.spec.ArchiveInput ||
 		r.rtx || r.spec.FastStart {
 		return
 	}

@@ -243,6 +243,7 @@ func (b *broadcast) wantLocked(r *broadcastRendition, busy bool) pictureStep {
 	case !busy:
 	case !b.shared():
 		want.kbps = min(want.kbps, max(2000, want.kbps*5/8))
+		want.height = r.now.height
 	case b.isFull(r):
 		want = b.steps().busy
 	}
@@ -270,7 +271,10 @@ func (r *broadcastRendition) headingLocked() (step pictureStep, busy bool) {
 // settleLocked asks r's encoder for the bitrate its viewers and load now want,
 // from its next segment. It returns the change under way, or nil.
 func (b *broadcast) settleLocked(r *broadcastRendition, busy bool) *stepChange {
-	want := b.wantLocked(r, busy)
+	return b.retuneLocked(r, b.wantLocked(r, busy), busy)
+}
+
+func (b *broadcast) retuneLocked(r *broadcastRendition, want pictureStep, busy bool) *stepChange {
 	if heading, was := r.headingLocked(); heading.same(want) && was == busy {
 		return r.change
 	}
@@ -409,6 +413,7 @@ const (
 
 // pictureHealth turns samples into step-down and return decisions.
 type pictureHealth struct {
+	speed                                    transcode.LiveEncodeSpeed
 	slowSince, healthySince, settled, raised time.Time
 	wait                                     time.Duration
 	backlog, late                            int
@@ -592,6 +597,15 @@ func (b *broadcast) stepPicture(now time.Time, r *broadcastRendition, sample pic
 		busy = false
 	}
 	want := b.wantLocked(r, busy)
+	if !b.shared() && r.busy {
+		// Only the encoder queue repeats pictures under pressure. Neither
+		// the provider's held picture nor a player's downloads are counted.
+		current := min(cmp.Or(r.now.height, b.format.Height), b.format.Height)
+		if height := r.health.speed.LowerHeight(now, current, sample.speed, down); height > 0 {
+			want.height = height
+			return b.retuneLocked(r, want, true), r.busy
+		}
+	}
 	if want.kbps > r.now.kbps && !up && !r.health.steady(now) {
 		return nil, r.busy
 	}

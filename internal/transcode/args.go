@@ -1624,7 +1624,7 @@ func hlsMuxArgs(s runSpec) []string {
 	}
 	muxCut := segDur
 	if s.LiveInput && s.Decision.VideoCopy && s.ChunkDir == "" {
-		muxCut = liveCopyCut(segDur)
+		muxCut = liveCopyCut(s.Info, segDur)
 	}
 	args := []string{
 		"-avoid_negative_ts", "disabled",
@@ -1707,8 +1707,21 @@ const LiveOpeningList = 60
 // from the last cut: segment n ends at the first keyframe past n times this
 // length. With keyframes a little closer than the target it passed one over
 // every minute or so, and that segment came out twice as long. With half the
-// target no keyframe is passed over unless two of them fit in the target.
-func liveCopyCut(segDur time.Duration) time.Duration { return segDur / 2 }
+// target no keyframe is passed over unless two of them fit in the target. A 4K
+// HEVC copy has a target that holds such a segment, and is cut at the whole length:
+// more and shorter ones would only slide out of the lists sooner.
+func liveCopyCut(info core.MediaInfo, segDur time.Duration) time.Duration {
+	if HEVC4K(info) {
+		return segDur
+	}
+	return segDur / 2
+}
+
+// HEVC4K reports the picture whose live copy gets a target of 11 s at least.
+func HEVC4K(info core.MediaInfo) bool {
+	v := info.Video()
+	return v != nil && v.Codec == "hevc" && (v.Height >= 2160 || v.Width >= 3840)
+}
 
 // chunkCut is a chunked run's muxer segment length: short enough that the
 // muxer cuts at every keyframe (it cuts at the first keyframe past

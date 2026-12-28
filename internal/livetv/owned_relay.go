@@ -557,7 +557,8 @@ func (p *relayProducer) inputSession() *session {
 
 // setHandOverLocked lets the reader of the input and the playlist run ahead by whole
 // pieces of the given length while the picture is copied. An encoder cuts where it
-// likes and needs none of it.
+// likes and needs none of it. Nor does a 4K HEVC copy: under its target of 11 s and
+// more that would be so many pieces at once that some are lost before anybody looks.
 func (p *relayProducer) setHandOverLocked(cut time.Duration) {
 	ss := p.inputSession()
 	if p.s == nil || ss == nil {
@@ -566,7 +567,7 @@ func (p *relayProducer) setHandOverLocked(cut time.Duration) {
 	g := p.s.sessionGrant(ss)
 	var lead time.Duration
 	pieces := 0
-	if p.dec.VideoCopy && keyframeRelayOpening(p.info) {
+	if p.dec.VideoCopy && keyframeRelayOpening(p.info) && !transcode.HEVC4K(p.info) {
 		// One late full picture must not empty the store into the app for good.
 		piece := cut
 		if piece == 0 {

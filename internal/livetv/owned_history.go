@@ -60,8 +60,7 @@ func (s *Service) relayCopyTarget(ss *session, info core.MediaInfo, cut time.Dur
 		// The muxer waits until the first keyframe after its requested cut.
 		target = max(target, min(gop+cut, relayCopyTargetLimit))
 	}
-	v := info.Video()
-	if v != nil && v.Codec == "hevc" && (v.Height >= 2160 || v.Width >= 3840) {
+	if transcode.HEVC4K(info) {
 		// A short UHD probe can see only a regular part of a variable GOP
 		// sequence. Leave room for irregular cuts such as 8.008 or 10.01 s.
 		target = max(target, 11*time.Second)

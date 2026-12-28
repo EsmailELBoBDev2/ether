@@ -25,6 +25,10 @@ func (f *fakeAppSettings) AppSettings(_ context.Context, viewerID int64) (apppre
 	return appprefs.Reply{Settings: doc, Stored: ok}, nil
 }
 
+func (f *fakeAppSettings) AppSettingsMany(context.Context, []int64) (map[int64]appprefs.Document, error) {
+	return nil, nil
+}
+
 func (f *fakeAppSettings) SaveAppSettings(_ context.Context, viewerID int64, change json.RawMessage) (appprefs.Reply, error) {
 	current, _ := f.AppSettings(context.Background(), viewerID)
 	next, err := appprefs.Patch(current.Settings, change)

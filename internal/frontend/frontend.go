@@ -511,6 +511,9 @@ type ViewerReports interface {
 // clients read from the user's configuration where they support it.
 type AppSettings interface {
 	AppSettings(ctx context.Context, viewerID int64) (appprefs.Reply, error)
+	// AppSettingsMany reads the settings of a page's viewers at once, with
+	// the defaults for a viewer who never saved any.
+	AppSettingsMany(ctx context.Context, viewerIDs []int64) (map[int64]appprefs.Document, error)
 	// SaveAppSettings applies a change to any subset of the fields. A
 	// change that breaks a rule is an appprefs.Invalid.
 	SaveAppSettings(ctx context.Context, viewerID int64, change json.RawMessage) (appprefs.Reply, error)

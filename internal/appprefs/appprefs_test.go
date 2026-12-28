@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"strings"
 	"sync"
 	"testing"
@@ -149,5 +150,24 @@ func TestSavesAtTheSameTimeAreAllKept(t *testing.T) {
 	want := Document{StillWatching: 5, SkipIntro: "off", SkipCredits: "off", SkipRecap: "off", HideSpoilers: Spoilers{Stills: true, Names: true}}
 	if got, _, err := New(db).Get(ctx, 7); err != nil || got != want {
 		t.Fatalf("stored = %+v %v, want %+v", got, err, want)
+	}
+}
+
+func TestGetManyReadsOnlyThePagesViewers(t *testing.T) {
+	ctx := context.Background()
+	s := New(store.OpenTest(t))
+	for id, change := range map[int64]string{7: `{"autoplayNext":false}`, 8: `{"skipIntro":"off"}`, 9: `{"skipIntro":"automatic"}`} {
+		if _, err := s.Save(ctx, id, json.RawMessage(change)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seven, eight := Default(), Default()
+	seven.AutoplayNext, eight.SkipIntro = false, "off"
+	got, err := s.GetMany(ctx, []int64{7, 8, 10})
+	if want := map[int64]Document{7: seven, 8: eight}; err != nil || !maps.Equal(got, want) {
+		t.Fatalf("got %+v %v, want %+v", got, err, want)
+	}
+	if got, err := s.GetMany(ctx, nil); err != nil || len(got) != 0 {
+		t.Fatalf("an empty page reads %+v %v", got, err)
 	}
 }

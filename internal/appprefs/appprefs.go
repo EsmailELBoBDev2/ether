@@ -143,12 +143,48 @@ func read(ctx context.Context, q interface {
 	if err != nil {
 		return Default(), false, err
 	}
-	// Fields added later keep their defaults.
+	return decode(raw), true, nil
+}
+
+// decode reads a stored document. Fields added later keep their defaults, and
+// a document that cannot be read is Default.
+func decode(raw string) Document {
 	doc := Default()
 	if json.Unmarshal([]byte(raw), &doc) != nil || doc.Validate() != nil {
 		doc = Default()
 	}
-	return doc, true, nil
+	return doc
+}
+
+// GetMany reads the settings of the viewers on one page at once. A viewer with
+// none stored is not in the answer.
+func (s *Store) GetMany(ctx context.Context, viewerIDs []int64) (map[int64]Document, error) {
+	out := make(map[int64]Document, len(viewerIDs))
+	if s == nil || len(viewerIDs) == 0 {
+		return out, nil
+	}
+	ids, err := json.Marshal(viewerIDs)
+	if err != nil {
+		return nil, err
+	}
+	wanted := `SELECT value FROM json_each(?)`
+	if store.DialectOf(s.db) == store.Postgres {
+		wanted = `SELECT CAST(value AS BIGINT) FROM json_array_elements_text(CAST(? AS JSON))`
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT viewer_id,document FROM appprefs_viewers WHERE viewer_id IN (`+wanted+`)`, string(ids))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var raw string
+		if err := rows.Scan(&id, &raw); err != nil {
+			return nil, err
+		}
+		out[id] = decode(raw)
+	}
+	return out, rows.Err()
 }
 
 // Save applies a change (see Patch) to the stored settings. It reads them in

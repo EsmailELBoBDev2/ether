@@ -25,19 +25,26 @@ import (
 // holds the defaults until then, and an app that later saves the whole
 // configuration back would store them as the viewer's own choice.
 func (i *instance) applyAppSettings(ctx context.Context, v *frontend.Viewer, user map[string]any) error {
-	configuration, ok := user["Configuration"].(map[string]any)
-	if i.host.AppSettings == nil || v == nil || !ok {
+	if i.host.AppSettings == nil || v == nil {
 		return nil
 	}
 	reply, err := i.host.AppSettings.AppSettings(ctx, v.ID)
 	if err != nil {
 		return err
 	}
-	configuration["EnableNextEpisodeAutoPlay"] = reply.Settings.AutoplayNext
-	if i.protocol == "emby" {
-		configuration["IntroSkipMode"] = embyIntroSkipMode(reply.Settings.SkipIntro)
-	}
+	i.writeAppSettings(user, reply.Settings)
 	return nil
+}
+
+func (i *instance) writeAppSettings(user map[string]any, settings frontend.AppSettingsDocument) {
+	configuration, ok := user["Configuration"].(map[string]any)
+	if !ok {
+		return
+	}
+	configuration["EnableNextEpisodeAutoPlay"] = settings.AutoplayNext
+	if i.protocol == "emby" {
+		configuration["IntroSkipMode"] = embyIntroSkipMode(settings.SkipIntro)
+	}
 }
 
 // replyOwnUser answers the signed-in viewer's own user.

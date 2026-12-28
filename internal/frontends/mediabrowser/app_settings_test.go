@@ -19,10 +19,23 @@ type fakeAppSettings struct {
 	stored bool
 	saves  int
 	err    error // what a read answers
+	pages  [][]int64
 }
 
 func (f *fakeAppSettings) AppSettings(context.Context, int64) (appprefs.Reply, error) {
 	return appprefs.Reply{Settings: f.doc, Stored: f.stored}, f.err
+}
+
+func (f *fakeAppSettings) AppSettingsMany(_ context.Context, ids []int64) (map[int64]appprefs.Document, error) {
+	f.pages = append(f.pages, ids)
+	docs := map[int64]appprefs.Document{}
+	for _, id := range ids {
+		docs[id] = appprefs.Default()
+	}
+	if len(ids) > 0 {
+		docs[ids[0]] = f.doc
+	}
+	return docs, f.err
 }
 
 func (f *fakeAppSettings) SaveAppSettings(_ context.Context, _ int64, change json.RawMessage) (appprefs.Reply, error) {
@@ -159,6 +172,56 @@ func TestUserIsNotAnsweredWithoutTheViewersAppSettings(t *testing.T) {
 			}
 			if settings.saves != 0 {
 				t.Errorf("saves = %d, want none", settings.saves)
+			}
+		})
+	}
+}
+
+// The owner's list reads the settings of the viewers on the page at once.
+func TestUserListReadsAppSettingsOncePerPage(t *testing.T) {
+	for _, protocol := range []frontend.Protocol{"jellyfin", "emby"} {
+		t.Run(string(protocol), func(t *testing.T) {
+			owner := &frontend.Viewer{ID: 1, Username: "owner", IsOwner: true}
+			member := &frontend.Viewer{ID: 2, Username: "member"}
+			settings := &fakeAppSettings{doc: appprefs.Default()}
+			settings.doc.AutoplayNext = false
+			inst, err := mount(t.Context(), frontend.Host{
+				Identity:    &memAPIKeyIdentity{owner: owner, member: member},
+				ViewerAdmin: newMemViewerAdmin(owner, member, nil),
+				AppSettings: settings,
+			}, "app-settings-list", protocol)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = inst.Close(context.Background()) })
+			list := func() (*httptest.ResponseRecorder, []struct {
+				ID            string
+				Configuration struct{ EnableNextEpisodeAutoPlay bool }
+			}) {
+				r := httptest.NewRequest("GET", "/Users", nil)
+				r.Header.Set("X-Emby-Token", "owner-grant")
+				w := httptest.NewRecorder()
+				inst.Handler().ServeHTTP(w, r)
+				var users []struct {
+					ID            string
+					Configuration struct{ EnableNextEpisodeAutoPlay bool }
+				}
+				_ = json.Unmarshal(w.Body.Bytes(), &users)
+				return w, users
+			}
+			w, users := list()
+			if w.Code != 200 || len(users) != 2 || len(settings.pages) != 1 || len(settings.pages[0]) != 2 {
+				t.Fatalf("list = %d %s, read pages %v, want one with both viewers", w.Code, w.Body, settings.pages)
+			}
+			for _, u := range users {
+				id, err := ids.ParseGUID(ids.User, u.ID)
+				if err != nil || u.Configuration.EnableNextEpisodeAutoPlay != (id != settings.pages[0][0]) {
+					t.Errorf("viewer %d (%v) has another viewer's autoplay: %+v", id, err, u.Configuration)
+				}
+			}
+			settings.err = errors.New("the database does not answer")
+			if w, _ := list(); w.Code < 500 {
+				t.Errorf("list without the settings = %d %s", w.Code, w.Body)
 			}
 		})
 	}

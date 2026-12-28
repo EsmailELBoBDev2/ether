@@ -204,6 +204,12 @@ func (i *instance) managedUsersPage(r *http.Request, callerToken string, offset,
 			pageTimes = make(map[int64]frontend.ViewerTimes)
 		}
 	}
+	var pageSettings map[int64]frontend.AppSettingsDocument
+	if i.host.AppSettings != nil && len(pageIDs) > 0 {
+		if pageSettings, err = i.host.AppSettings.AppSettingsMany(r.Context(), pageIDs); err != nil {
+			return nil, 0, err
+		}
+	}
 	if batch, ok := i.host.Preferences.(interface {
 		GetMany(context.Context, []int64, string, string) (map[int64]json.RawMessage, error)
 	}); ok && len(pageIDs) > 0 {
@@ -249,8 +255,8 @@ func (i *instance) managedUsersPage(r *http.Request, callerToken string, offset,
 		}
 		total++
 		if inPage {
-			if err := i.applyAppSettings(r.Context(), &mv.User, dto); err != nil {
-				return nil, 0, err
+			if settings, ok := pageSettings[mv.User.ID]; ok {
+				i.writeAppSettings(dto, settings)
 			}
 			out = append(out, dto)
 		}

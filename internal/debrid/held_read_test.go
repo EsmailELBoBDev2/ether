@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,6 +17,18 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/segcache"
 )
+
+// awaitDisk waits until no block of the file is on its way to the disk.
+func awaitDisk(t *testing.T, f *remoteFile) {
+	t.Helper()
+	if !waitUntil(time.Minute, func() bool {
+		f.bmu.Lock()
+		defer f.bmu.Unlock()
+		return len(f.writing) == 0
+	}) {
+		t.Fatal("the blocks were not stored")
+	}
+}
 
 // A held read gives what is in memory or on disk and never asks the debrid
 // service, whatever is missing.
@@ -56,6 +69,7 @@ func TestHeldReadNeverAsksTheService(t *testing.T) {
 		if n, err := src.ReadAtPrefetchContext(t.Context(), buf, from*testBlock); n != len(buf) || err != nil {
 			t.Fatalf("fetch %d to %d: %d, %v", from, to, n, err)
 		}
+		awaitDisk(t, src.f)
 	}
 	held := func(what string, off, length, want int64) {
 		t.Helper()
@@ -114,6 +128,7 @@ func TestHeldReadNeverAsksTheService(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
+	awaitDisk(t, src.f)
 
 	// Thrown out between the look and the read.
 	src.f.dropMemory()
@@ -146,5 +161,67 @@ func TestHeldReadNeverAsksTheService(t *testing.T) {
 	}
 	if asked.Load() != asks {
 		t.Error("a deleted block was asked for")
+	}
+}
+
+// indexedCache is a memCache that names what it has, as the disk cache does.
+type indexedCache struct{ heldCache }
+
+func (c indexedCache) HasIndexedSegment(id string, seg int) bool { return c.Has(id, seg) }
+func (c indexedCache) ReadIndexedSegment(id string, seg int) ([]byte, bool) {
+	return c.Get(id, seg)
+}
+func (c indexedCache) IndexedSegments(string) int { return int(c.puts.Load()) }
+
+// A block that waits for the disk is here, and stays here when it gets there. A
+// kept file's blocks have a place of their own in the cache.
+func TestHeldReadOfBlocksOnTheirWayToTheDisk(t *testing.T) {
+	const blocks = 40
+	for _, kept := range []bool{false, true} {
+		t.Run(map[bool]string{false: "a film", true: "a kept film"}[kept], func(t *testing.T) {
+			r := newEngineRig(t, blocks*testBlock, -1)
+			cache := indexedCache{heldCache{r.cache, make(chan struct{})}}
+			r.eng.cache = cache
+			opened, err := r.eng.Open(t.Context(), r.rel.ID, r.pl)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer opened.Close()
+			src := opened.(*httpSource)
+			if kept {
+				src.f.part = 7
+			}
+			parts := src.HeldParts()
+			want := make([]byte, 4*testBlock)
+			if n, err := src.ReadAtPrefetchContext(t.Context(), want, 10*testBlock); n != len(want) || err != nil {
+				t.Fatalf("fetch: %d, %v", n, err)
+			}
+			held := func(what string) {
+				t.Helper()
+				src.f.dropMemory()
+				r.eng.memoryCache.Clear()
+				if src.HeldParts() == parts {
+					t.Errorf("%s: four new blocks do not show", what)
+				}
+				if got := src.HeldFrom(10*testBlock, 5*testBlock); got != int64(len(want)) {
+					t.Errorf("%s: %d bytes held, want %d", what, got, len(want))
+				}
+				got := make([]byte, len(want))
+				if n, err := src.ReadHeldAtContext(t.Context(), got, 10*testBlock); n != len(got) || err != nil || !bytes.Equal(got, want) {
+					t.Errorf("%s: %d bytes read, %v", what, n, err)
+				}
+			}
+			asks, own, last := r.eng.Stats().BlocksFetched, slices.Clone(src.own.bits), src.last
+			held("on their way")
+			close(cache.let)
+			awaitDisk(t, src.f)
+			held("on the disk")
+			if n := r.eng.Stats().BlocksFetched; n != asks {
+				t.Errorf("%d blocks were asked for", n-asks)
+			}
+			if !slices.Equal(src.own.bits, own) || src.last != last {
+				t.Error("a held read counts as one of the player")
+			}
+		})
 	}
 }

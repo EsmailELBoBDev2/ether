@@ -8,14 +8,23 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
-// heldBlockLocked returns a block that is whole in memory, not one that is
-// still on its way.
+// heldBlockLocked returns a block that is whole in memory, also while it waits
+// for the disk, not one that is still on its way here. It is memGetLocked
+// without a trace.
 func (f *remoteFile) heldBlockLocked(idx int64) []byte {
+	if w := f.writing[idx]; w != nil {
+		return w.data
+	}
 	if data := f.edges[idx]; data != nil {
 		return data
 	}
 	if data, ok := f.mem.Peek(idx); ok {
 		return data
+	}
+	if f.text != nil {
+		if data, ok := f.text.Peek(idx); ok {
+			return data
+		}
 	}
 	if data, ok := f.e.memoryCache.Peek(f.memoryKey(idx)).([]byte); ok {
 		return data
@@ -29,7 +38,7 @@ func (f *remoteFile) heldOnDisk(idx int64) []byte {
 	if !ok {
 		return nil
 	}
-	raw, ok := cache.ReadIndexedSegment(f.id, int(idx))
+	raw, ok := cache.ReadIndexedSegment(f.id, f.segment(idx))
 	if !ok || int64(len(raw)) != 8+f.blockLen(idx) || !bytes.Equal(raw[:8], f.tag[:]) {
 		return nil
 	}
@@ -40,7 +49,7 @@ func (f *remoteFile) heldOnDisk(idx int64) []byte {
 func (s *httpSource) HeldParts() int {
 	f := s.f
 	f.bmu.Lock()
-	parts := f.mem.Len() + len(f.edges)
+	parts := f.mem.Len() + len(f.edges) + len(f.writing)
 	f.bmu.Unlock()
 	if cache, ok := f.e.cache.(core.HeldSegments); ok {
 		parts += cache.IndexedSegments(f.id)
@@ -62,7 +71,7 @@ func (s *httpSource) HeldFrom(off, limit int64) int64 {
 		f.bmu.Lock()
 		have := f.heldBlockLocked(idx) != nil
 		f.bmu.Unlock()
-		if !have && (disk == nil || !disk.HasIndexedSegment(f.id, int(idx))) {
+		if !have && (disk == nil || !disk.HasIndexedSegment(f.id, f.segment(idx))) {
 			break
 		}
 		at = min(end, (idx+1)*f.e.block)

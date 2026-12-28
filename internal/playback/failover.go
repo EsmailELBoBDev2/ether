@@ -5722,7 +5722,7 @@ func probedAudioAcceptableFor(info core.MediaInfo, wanted []string, original boo
 			return true
 		}
 		for _, w := range wanted {
-			if langtag.BestStreamMatchRank(w, lang, st.Title) > 0 || releaseparse.LanguageMatch(lang, w) != releaseparse.LanguageNoMatch {
+			if langtag.BestStreamMatchRank(w, lang, langtag.AudioTitle(st.Title)) > 0 || releaseparse.LanguageMatch(lang, w) != releaseparse.LanguageNoMatch {
 				return true
 			}
 		}

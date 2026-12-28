@@ -236,7 +236,7 @@ func ProbedAudioLanguages(streams []core.StreamInfo) []string {
 		if st.Type != "audio" {
 			continue
 		}
-		tags := langtag.EffectiveLanguages(st.Language, st.Title)
+		tags := langtag.EffectiveLanguages(st.Language, langtag.AudioTitle(st.Title))
 		// A tag with a region or script stands for its own language only.
 		specific := map[string]bool{}
 		for _, tag := range tags {

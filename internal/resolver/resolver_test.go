@@ -836,6 +836,7 @@ func TestMinimumSizeAtProfileResolution(t *testing.T) {
 		{"unlimited profile at 2160p", "Title.2160p.WEB-DL.HEVC-GRP", 3000, film, anyHeight, false, small},
 		{"explicit pick", "Title.1080p.WEB-DL.H.264-GRP", 1034, film, hd, true, ""},
 		{"default 4K", "Title.2160p.WEB-DL.HEVC-GRP", 2000, film, defaults[0], false, small},
+		{"default 4K DVD", "Title.2160p.DVDRip.H.264-GRP", 1034, film, defaults[0], false, ""},
 		{"default 1080p HEVC", "Title.1080p.WEB-DL.HEVC-GRP", 400, film, defaults[1], false, ""},
 		{"default 720p", "Title.720p.WEB-DL.H.264-GRP", 273, film, defaults[2], false, small},
 	} {

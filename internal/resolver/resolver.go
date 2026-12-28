@@ -4382,37 +4382,39 @@ func floorHeight(info core.ReleaseInfo) int {
 	return 0
 }
 
-// effectiveMinSizeMBPerMin keeps the legacy size floors, except for a minimum
-// above 5 at the profile's own highest resolution.
+// effectiveMinSizeMBPerMin honors a higher minimum at the profile's top
+// resolution while keeping the legacy floor for DVD, XviD and MPEG-2.
 func effectiveMinSizeMBPerMin(profileMin float64, profileMax int, rel core.Release) float64 {
 	if profileMin <= 0 {
 		return 0
 	}
-	if profileMax <= 0 {
-		profileMax = 2160
-	}
 	info := rel.Info
-	// A probe can supply a resolution the release never advertised.
-	if profileMin > 5 && info.MatchesResolution(profileMax) && releaseparse.Parse(rel.Name).MatchesResolution(profileMax) {
-		return profileMin
+	if info.Source == core.SourceDVD || info.VideoCodec == "xvid" || info.VideoCodec == "mpeg2" {
+		return min(profileMin, 1.2)
 	}
+	floor := profileMin
 	tier := info.ResolutionTier()
 	switch {
 	case tier > 0 && tier <= 576:
-		return min(profileMin, 1.2)
-	case info.Source == core.SourceDVD || info.VideoCodec == "xvid" || info.VideoCodec == "mpeg2":
-		return min(profileMin, 1.2)
-	case tier == 720:
-		return min(profileMin, 2.5)
-	case tier == 1080 && (info.VideoCodec == "hevc" || info.VideoCodec == "av1"):
-		return min(profileMin, 2.5)
+		floor = min(profileMin, 1.2)
+	case tier == 720, tier == 1080 && (info.VideoCodec == "hevc" || info.VideoCodec == "av1"):
+		floor = min(profileMin, 2.5)
 	case tier == 1080:
-		return min(profileMin, 5.0)
+		floor = min(profileMin, 5.0)
 	case info.Height == 0:
-		return min(profileMin, 1.5)
-	default:
+		floor = min(profileMin, 1.5)
+	}
+	if floor == profileMin || profileMin <= 5 {
+		return floor
+	}
+	if profileMax <= 0 {
+		profileMax = 2160
+	}
+	// A probe can supply a resolution the release never advertised.
+	if info.MatchesResolution(profileMax) && releaseparse.Parse(rel.Name).MatchesResolution(profileMax) {
 		return profileMin
 	}
+	return floor
 }
 
 // releaseNumbers keeps canonical single-episode numbers when they fit. Packs

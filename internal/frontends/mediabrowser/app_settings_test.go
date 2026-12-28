@@ -3,21 +3,26 @@ package mediabrowser
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/braedonsaunders/ether/internal/appprefs"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/frontendtest"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 )
 
 type fakeAppSettings struct {
 	doc    appprefs.Document
 	stored bool
 	saves  int
+	err    error // what a read answers
 }
 
 func (f *fakeAppSettings) AppSettings(context.Context, int64) (appprefs.Reply, error) {
-	return appprefs.Reply{Settings: f.doc, Stored: f.stored}, nil
+	return appprefs.Reply{Settings: f.doc, Stored: f.stored}, f.err
 }
 
 func (f *fakeAppSettings) SaveAppSettings(_ context.Context, _ int64, change json.RawMessage) (appprefs.Reply, error) {
@@ -37,7 +42,11 @@ func TestUserShowsAppSettings(t *testing.T) {
 	for _, protocol := range []frontend.Protocol{"jellyfin", "emby"} {
 		t.Run(string(protocol), func(t *testing.T) {
 			i := &instance{protocol: protocol, host: frontend.Host{AppSettings: &fakeAppSettings{doc: doc}}}
-			user := i.userDTO(httptest.NewRequest("GET", "/", nil), &frontend.Viewer{ID: 1})
+			v := &frontend.Viewer{ID: 1}
+			user := i.userDTO(httptest.NewRequest("GET", "/", nil), v)
+			if err := i.applyAppSettings(context.Background(), v, user); err != nil {
+				t.Fatal(err)
+			}
 			cfg := user["Configuration"].(map[string]any)
 			policy := user["Policy"].(map[string]any)
 			if cfg["EnableNextEpisodeAutoPlay"] != false {
@@ -83,6 +92,75 @@ func TestSavedConfigurationChangesAppSettingsOnlyWhenDifferent(t *testing.T) {
 	patch, err = parseUserConfiguration(map[string]any{"EnableNextEpisodeAutoPlay": "yes", "IntroSkipMode": "Sometimes"})
 	if err != nil || patch.hasApp() {
 		t.Fatalf("lenient parse: %+v %v", patch, err)
+	}
+}
+
+// Apps save the whole configuration they were answered. So the user at
+// sign-in and the user asked for later both carry the viewer's own choices, and
+// no user goes out, and no save is confirmed, when they can't be read.
+func TestUserIsNotAnsweredWithoutTheViewersAppSettings(t *testing.T) {
+	for _, protocol := range []frontend.Protocol{"jellyfin", "emby"} {
+		t.Run(string(protocol), func(t *testing.T) {
+			settings := &fakeAppSettings{doc: appprefs.Default()}
+			settings.doc.AutoplayNext = false
+			settings.doc.SkipIntro = "off"
+			identity := frontendtest.Identity{
+				SignInFunc:  func(context.Context, string, string, frontend.Device) (string, error) { return "grant", nil },
+				ResolveFunc: func(context.Context, string) (*frontend.Viewer, error) { return &frontend.Viewer{ID: 7}, nil },
+			}
+			inst, err := mount(context.Background(), frontend.Host{Identity: identity, AppSettings: settings}, "test", protocol)
+			if err != nil {
+				t.Fatal(err)
+			}
+			id, err := ids.GUID(ids.User, 7)
+			if err != nil {
+				t.Fatal(err)
+			}
+			do := func(method, path, body string) *httptest.ResponseRecorder {
+				r := httptest.NewRequest(method, path, strings.NewReader(body))
+				r.Header.Set("X-Emby-Token", "grant")
+				w := httptest.NewRecorder()
+				inst.Handler().ServeHTTP(w, r)
+				return w
+			}
+			signIn := func() *httptest.ResponseRecorder {
+				return do("POST", "/Users/AuthenticateByName", `{"Username":"user","Pw":"password"}`)
+			}
+			me := func() *httptest.ResponseRecorder { return do("GET", "/Users/Me", "") }
+			check := func(name string, w *httptest.ResponseRecorder, user func([]byte) map[string]any) {
+				t.Helper()
+				if w.Code != 200 {
+					t.Fatalf("%s = %d %s", name, w.Code, w.Body)
+				}
+				cfg, _ := user(w.Body.Bytes())["Configuration"].(map[string]any)
+				if cfg["EnableNextEpisodeAutoPlay"] != false || protocol == "emby" && cfg["IntroSkipMode"] != "None" {
+					t.Fatalf("%s answers %v, want the viewer's choices", name, cfg)
+				}
+			}
+			check("sign-in", signIn(), func(raw []byte) map[string]any {
+				var out struct{ User map[string]any }
+				_ = json.Unmarshal(raw, &out)
+				return out.User
+			})
+			check("own user", me(), func(raw []byte) map[string]any {
+				var out map[string]any
+				_ = json.Unmarshal(raw, &out)
+				return out
+			})
+
+			settings.err = errors.New("the database does not answer")
+			for name, w := range map[string]*httptest.ResponseRecorder{
+				"sign-in": signIn(), "own user": me(),
+				"save": do("POST", "/Users/"+id+"/Configuration", `{"EnableNextEpisodeAutoPlay":true}`),
+			} {
+				if w.Code != 503 {
+					t.Errorf("%s = %d %s, want 503", name, w.Code, w.Body)
+				}
+			}
+			if settings.saves != 0 {
+				t.Errorf("saves = %d, want none", settings.saves)
+			}
+		})
 	}
 }
 

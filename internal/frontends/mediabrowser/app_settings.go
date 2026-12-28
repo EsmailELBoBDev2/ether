@@ -3,6 +3,7 @@ package mediabrowser
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 )
@@ -19,28 +20,34 @@ import (
 // Skip credits and recap, "Are you still watching?" and spoilers have no
 // field these clients read, so they stay Vela's.
 
-// appSettings is the viewer's app settings, or false when the host has none.
-func (i *instance) appSettings(ctx context.Context, v *frontend.Viewer) (frontend.AppSettingsDocument, bool) {
-	if i.host.AppSettings == nil || v == nil {
-		return frontend.AppSettingsDocument{}, false
+// applyAppSettings writes the viewer's app settings into the configuration of
+// a user about to be answered. The answer must not go out when it fails: it
+// holds the defaults until then, and an app that later saves the whole
+// configuration back would store them as the viewer's own choice.
+func (i *instance) applyAppSettings(ctx context.Context, v *frontend.Viewer, user map[string]any) error {
+	configuration, ok := user["Configuration"].(map[string]any)
+	if i.host.AppSettings == nil || v == nil || !ok {
+		return nil
 	}
 	reply, err := i.host.AppSettings.AppSettings(ctx, v.ID)
 	if err != nil {
-		return frontend.AppSettingsDocument{}, false
+		return err
 	}
-	return reply.Settings, true
+	configuration["EnableNextEpisodeAutoPlay"] = reply.Settings.AutoplayNext
+	if i.protocol == "emby" {
+		configuration["IntroSkipMode"] = embyIntroSkipMode(reply.Settings.SkipIntro)
+	}
+	return nil
 }
 
-// applyAppSettings writes the viewer's app settings into a user's configuration.
-func (i *instance) applyAppSettings(ctx context.Context, v *frontend.Viewer, configuration map[string]any) {
-	settings, ok := i.appSettings(ctx, v)
-	if !ok {
+// replyOwnUser answers the signed-in viewer's own user.
+func (i *instance) replyOwnUser(w http.ResponseWriter, r *http.Request, v *frontend.Viewer, credential string) {
+	user := i.userDTOWithTimes(r, v, credential)
+	if err := i.applyAppSettings(r.Context(), v, user); err != nil {
+		http.Error(w, "Unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	configuration["EnableNextEpisodeAutoPlay"] = settings.AutoplayNext
-	if i.protocol == "emby" {
-		configuration["IntroSkipMode"] = embyIntroSkipMode(settings.SkipIntro)
-	}
+	jsonReply(w, user)
 }
 
 // embyIntroSkipMode is Emby's IntroSkipMode for a skip mode.
@@ -73,13 +80,14 @@ func appSkipMode(emby string) string {
 // written, so a client echoing the whole configuration back (as Jellyfin Web
 // does for any change) never stores settings the viewer did not change.
 func (i *instance) saveAppSettings(ctx context.Context, v *frontend.Viewer, patch userConfigurationPatch) error {
-	if !patch.hasApp() {
+	if !patch.hasApp() || i.host.AppSettings == nil || v == nil {
 		return nil
 	}
-	current, ok := i.appSettings(ctx, v)
-	if !ok {
-		return nil
+	reply, err := i.host.AppSettings.AppSettings(ctx, v.ID)
+	if err != nil {
+		return err
 	}
+	current := reply.Settings
 	change := map[string]any{}
 	if patch.nextEpisodeAutoPlay != nil && *patch.nextEpisodeAutoPlay != current.AutoplayNext {
 		change["autoplayNext"] = *patch.nextEpisodeAutoPlay

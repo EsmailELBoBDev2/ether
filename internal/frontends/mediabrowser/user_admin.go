@@ -123,7 +123,7 @@ func (i *instance) getUserByID(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if targetID == p.viewer.ID {
-		jsonReply(w, i.userDTOWithTimes(r, p.viewer, p.token))
+		i.replyOwnUser(w, r, p.viewer, p.token)
 		return
 	}
 	if !isOwner {
@@ -143,7 +143,12 @@ func (i *instance) getUserByID(w http.ResponseWriter, r *http.Request) {
 		mediaBrowserProblem(w, r, http.StatusInternalServerError, "Could not load user.")
 		return
 	}
-	jsonReply(w, i.managedUserDTO(r, mv, p.token))
+	user := i.managedUserDTO(r, mv, p.token)
+	if err := i.applyAppSettings(r.Context(), &mv.User, user); err != nil {
+		mediaBrowserProblem(w, r, http.StatusInternalServerError, "Could not load user.")
+		return
+	}
+	jsonReply(w, user)
 }
 
 func optionalQueryBool(r *http.Request, name string) (bool, bool) {
@@ -244,6 +249,9 @@ func (i *instance) managedUsersPage(r *http.Request, callerToken string, offset,
 		}
 		total++
 		if inPage {
+			if err := i.applyAppSettings(r.Context(), &mv.User, dto); err != nil {
+				return nil, 0, err
+			}
 			out = append(out, dto)
 		}
 	}

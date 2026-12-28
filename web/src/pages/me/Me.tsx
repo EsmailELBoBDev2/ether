@@ -40,19 +40,25 @@ const SESSION_KEY = "ether.viewerPortal";
 const CODE_LENGTH = 6;
 const STARTUP_POLL_MS = 3000;
 
-/** False while Ether is still starting or can't be reached. */
+/**
+ * False while Ether is still starting or can't be reached. A starting Ether
+ * answers ready: false itself, and a proxy without Ether behind it answers 5xx.
+ * Any other refusal comes from something in between, and waiting won't end it.
+ */
 async function etherReady(): Promise<boolean> {
+  let res: Response;
   try {
-    const res = await fetch("/ether/api/startup-status", {
+    res = await fetch("/ether/api/startup-status", {
       cache: "no-store",
       headers: { Accept: "application/json" },
     });
-    if (!res.ok) return false;
-    const status = (await res.json()) as { ready?: boolean } | null;
-    return status?.ready !== false;
   } catch {
     return false;
   }
+  if (res.status >= 500) return false;
+  if (!res.ok) return true;
+  const status = (await res.json().catch(() => null)) as { ready?: boolean } | null;
+  return status?.ready !== false;
 }
 
 function portalTabs() {

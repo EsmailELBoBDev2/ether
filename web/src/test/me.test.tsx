@@ -607,3 +607,34 @@ it("shows no error when Ether gets ready between the two questions", async () =>
   expect(await screen.findByRole("radio", { name: "Sign in with Plex" })).toBeChecked();
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });
+
+it("shows the error, not that Ether is starting, when something in between refuses both questions", async () => {
+  for (const status of [401, 403, 404]) {
+    vi.stubGlobal(
+      "fetch",
+      portalFetch((url) => {
+        if (url.endsWith("/startup-status") || url.endsWith("/bootstrap"))
+          return new Response("", { status });
+      }),
+    );
+    const page = renderPortal();
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "The request could not be completed. Try again.",
+    );
+    expect(screen.queryByText(/^Ether is starting/)).not.toBeInTheDocument();
+    page.unmount();
+  }
+});
+
+it("waits while a proxy finds no Ether behind it", async () => {
+  vi.stubGlobal(
+    "fetch",
+    portalFetch((url) => {
+      if (url.endsWith("/startup-status") || url.endsWith("/bootstrap"))
+        return new Response("", { status: 502 });
+    }),
+  );
+  renderPortal();
+  expect(await screen.findByText(/^Ether is starting/)).toBeInTheDocument();
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});

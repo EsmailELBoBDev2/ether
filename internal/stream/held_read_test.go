@@ -2,10 +2,12 @@ package stream
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"slices"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/archive/archivetest"
 	"github.com/braedonsaunders/ether/internal/core"
@@ -155,6 +157,138 @@ func TestHeldReadGivesWayToThePlayerAtTheDisk(t *testing.T) {
 	}
 	if len(turns.places[diskOther]) != 0 {
 		t.Error("it keeps its place")
+	}
+}
+
+// diskReads counts what is read from the disk cache for thumbnails ahead of time.
+type diskReads struct {
+	*segcache.Cache
+	reads  atomic.Int32
+	before func()
+}
+
+func (c *diskReads) ReadIndexedSegment(id string, slot int) ([]byte, bool) {
+	c.reads.Add(1)
+	if c.before != nil {
+		c.before()
+	}
+	return c.Cache.ReadIndexedSegment(id, slot)
+}
+
+// While playback leaves a slow disk alone, a held read leaves it alone too:
+// nothing counts as here, and it takes no turn. Afterwards all is here again,
+// and shows as new to somebody who only watches the number of parts.
+func TestHeldReadLeavesASlowDiskAlone(t *testing.T) {
+	const part = 100_000
+	f := newFakeFetcher()
+	data := mkvBytes(7, 4*part)
+	disk := &diskReads{Cache: openCache(t, 1<<30)}
+	c := heldCheck{t, disk.Cache, f, openSource(t, quietEngine(t, f, disk), "film", post(t, f, part, postFile{name: "film.mkv", data: data})).(*source), data}
+	c.fetch(0, 4*part)
+	waitFor(t, "articles on disk", func() bool { return onDisk(c.src, disk.Cache, 0, 4*part) })
+	e, parts := c.src.e, c.src.HeldParts()
+	rest := func(d time.Duration) {
+		e.disk.mu.Lock()
+		defer e.disk.mu.Unlock()
+		if e.disk.until = time.Now().Add(d); d == 0 {
+			e.disk.until = time.Time{}
+		}
+	}
+	read := func(ctx context.Context) error {
+		n, err := c.src.ReadHeldAtContext(ctx, make([]byte, 4*part), 0)
+		if err != nil && !errors.Is(err, core.ErrNotAvailable) || err == nil && n != 4*part {
+			t.Errorf("%d bytes, %v", n, err)
+		}
+		return err
+	}
+	brief := func() context.Context {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		t.Cleanup(cancel)
+		return ctx
+	}
+
+	rest(time.Hour)
+	c.held("while the disk rests", 0, part, 0)
+	if now := c.src.HeldParts(); now == parts {
+		t.Error("the parts do not tell that the disk rests")
+	}
+	for range diskAside { // checks that wait for this disk have every place
+		done, err := e.diskTurns.take(t.Context(), diskOther)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer done()
+	}
+	if read(brief()) == nil || disk.reads.Load() != 0 {
+		t.Errorf("%d reads of a disk that rests", disk.reads.Load())
+	}
+	rest(-time.Second) // over, but it has answered no player yet
+	if read(brief()) == nil || disk.reads.Load() != 0 {
+		t.Errorf("%d reads of a disk that has yet to answer", disk.reads.Load())
+	}
+	rest(0)
+	if now := c.src.HeldParts(); now != parts {
+		t.Errorf("%d parts after the rest, %d before", now, parts)
+	}
+}
+
+func TestHeldReadStopsWhenTheDiskBeginsToRest(t *testing.T) {
+	const part = 100_000
+	f := newFakeFetcher()
+	data := mkvBytes(7, 4*part)
+	disk := &diskReads{Cache: openCache(t, 1<<30)}
+	c := heldCheck{t, disk.Cache, f, openSource(t, quietEngine(t, f, disk), "film", post(t, f, part, postFile{name: "film.mkv", data: data})).(*source), data}
+	c.fetch(0, 4*part)
+	waitFor(t, "articles on disk", func() bool { return onDisk(c.src, disk.Cache, 0, 4*part) })
+	e := c.src.e
+	rest := func() {
+		e.disk.mu.Lock()
+		defer e.disk.mu.Unlock()
+		e.disk.until = time.Now().Add(time.Hour)
+	}
+	disk.before = rest // the first article is slow
+	if n, err := c.src.ReadHeldAtContext(t.Context(), make([]byte, 4*part), 0); n != part || !errors.Is(err, core.ErrNotAvailable) || disk.reads.Load() != 1 {
+		t.Errorf("%d bytes, %v, %d reads", n, err, disk.reads.Load())
+	}
+	// It begins while the read waits behind the player.
+	e.disk.mu.Lock()
+	e.disk.until = time.Time{}
+	e.disk.mu.Unlock()
+	disk.reads.Store(0)
+	played, err := e.diskTurns.take(t.Context(), diskPlayer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.src.ReadHeldAtContext(t.Context(), make([]byte, 4*part), 0)
+		done <- err
+	}()
+	waitFor(t, "the read to wait its turn", func() bool { return len(e.diskTurns.places[diskOther]) == 1 })
+	rest()
+	played()
+	if err := <-done; !errors.Is(err, core.ErrNotAvailable) || disk.reads.Load() != 0 {
+		t.Errorf("%v, %d reads", err, disk.reads.Load())
+	}
+}
+
+// A cache that cannot tell what it holds is no reason to stand in the line.
+func TestHeldReadTakesNoTurnWithoutSuchACache(t *testing.T) {
+	const part = 100_000
+	f := newFakeFetcher()
+	disk := struct{ core.SegmentCache }{openCache(t, 1<<30)}
+	src := openSource(t, quietEngine(t, f, disk), "film", post(t, f, part, postFile{name: "film.mkv", data: mkvBytes(7, 4*part)})).(*source)
+	for range diskAside {
+		done, err := src.e.diskTurns.take(t.Context(), diskOther)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer done()
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if _, err := src.ReadHeldAtContext(ctx, make([]byte, part), 0); !errors.Is(err, core.ErrNotAvailable) {
+		t.Error(err)
 	}
 }
 

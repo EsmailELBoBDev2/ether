@@ -20,7 +20,8 @@ type heldSlot struct {
 // the local disk cache and checked. It says no where a read would first have
 // to look at the archive, or gives other bytes than the articles hold:
 // encrypted and nested archives, unchecked volumes, clips joined in one
-// timeline. walk returns whether to go on.
+// timeline. Nothing counts as here while playback leaves a slow disk alone.
+// walk returns whether to go on.
 func (s *source) heldSlots(off, n int64, walk func(heldSlot) bool) {
 	cache, ok := s.e.cache.(core.HeldSegments)
 	if !ok || s.releaseID == "" || s.ctx.Err() != nil || off < 0 || off >= s.plan.size || n <= 0 ||
@@ -32,7 +33,7 @@ func (s *source) heldSlots(off, n int64, walk func(heldSlot) bool) {
 		next, stop := pc.off, pc.off+pc.n
 		for _, slot := range file.slotsFor(pc.off, pc.n) {
 			begin, until, exact := file.rangeOf(slot)
-			if !exact || begin > next || until <= next || !cache.HasIndexedSegment(s.releaseID, file.cacheSlot(slot)) {
+			if !exact || begin > next || until <= next || s.e.disk.unused() || !cache.HasIndexedSegment(s.releaseID, file.cacheSlot(slot)) {
 				return
 			}
 			until = min(until, stop)
@@ -58,9 +59,10 @@ func (s *source) HeldFrom(off, limit int64) (n int64) {
 	return n
 }
 
-// HeldParts implements core.HeldReaderAt.
+// HeldParts implements core.HeldReaderAt. It changes when the disk begins to
+// rest and when that ends, so whoever looks again only then does.
 func (s *source) HeldParts() int {
-	if cache, ok := s.e.cache.(core.HeldSegments); ok {
+	if cache, ok := s.e.cache.(core.HeldSegments); ok && !s.e.disk.unused() {
 		return cache.IndexedSegments(s.releaseID)
 	}
 	return 0
@@ -72,12 +74,15 @@ func (s *source) ReadHeldAtContext(ctx context.Context, p []byte, off int64) (n 
 	if off >= s.plan.size {
 		return 0, io.EOF
 	}
+	cache, ok := s.e.cache.(core.HeldSegments)
+	if !ok || s.e.disk.unused() {
+		return 0, core.ErrNotAvailable
+	}
 	done, err := s.e.diskTurns.take(ctx, diskOther) // the player's reads go first
 	if err != nil {
 		return 0, err
 	}
 	defer done()
-	cache, _ := s.e.cache.(core.HeldSegments)
 	s.heldSlots(off, int64(len(p)), func(h heldSlot) bool {
 		if ctx.Err() != nil {
 			return false

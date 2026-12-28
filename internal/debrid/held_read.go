@@ -50,6 +50,9 @@ func (s *httpSource) HeldParts() int {
 	f := s.f
 	f.bmu.Lock()
 	parts := f.mem.Len() + len(f.edges) + len(f.writing)
+	if f.text != nil {
+		parts += f.text.Len()
+	}
 	f.bmu.Unlock()
 	if cache, ok := f.e.cache.(core.HeldSegments); ok {
 		parts += cache.IndexedSegments(f.id)

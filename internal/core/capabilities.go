@@ -150,7 +150,8 @@ type HeldReaderAt interface {
 	// ReadHeldAtContext fills p as far as its bytes are here. With fewer
 	// bytes it returns an error, ErrNotAvailable where one is missing.
 	ReadHeldAtContext(ctx context.Context, p []byte, off int64) (int, error)
-	// HeldParts is a number that changes when more of the title gets here.
+	// HeldParts is a number that changes when more of the title gets here, or
+	// can be read again.
 	HeldParts() int
 }
 

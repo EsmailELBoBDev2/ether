@@ -54,7 +54,7 @@ func (m *Manager) recoverStalledRead(s *session, g *generation, hls core.HLSSess
 	// Without a copy from elsewhere, or when none of them has opened, an end would only show
 	// the viewer an error. The read waits for the connection, until the switch below finds
 	// a copy after all.
-	waits := away && read.interrupt != nil && (sameRange && !g.backgroundFailover.Load() || !m.playsElsewhere(s))
+	waits := away && read.interrupt != nil && (hls != nil || sameRange && !g.backgroundFailover.Load() || !m.playsElsewhere(s))
 	if first && !away {
 		m.rememberStalledRead(g, read)
 		// A live read that made no progress is source evidence on its
@@ -70,7 +70,7 @@ func (m *Manager) recoverStalledRead(s *session, g *generation, hls core.HLSSess
 	}
 	if output, ok := hls.(interface {
 		NoteStalledInput(string, time.Duration, time.Time, func() bool)
-	}); ok && first {
+	}); ok && first && !away {
 		output.NoteStalledInput(m.urlFor(g), at, recovery.SeekAt, func() bool { return g.reads.contains(read) })
 	}
 

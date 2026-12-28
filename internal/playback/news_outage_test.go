@@ -71,6 +71,20 @@ func (c *lineConn) Close() error {
 	return c.Conn.Close()
 }
 
+// An unpublished first segment must keep its GET while the encoder waits
+// for the news connection. NoteStalledInput would end that GET with a 503.
+type openingNewsHLS struct {
+	*fakeHLS
+	t *testing.T
+}
+
+func (*openingNewsHLS) RecoveryBuffer() core.RecoveryBuffer { return core.RecoveryBuffer{} }
+func (h *openingNewsHLS) NoteStalledInput(_ string, _ time.Duration, _ time.Time, pending func() bool) {
+	if pending() {
+		h.t.Error("first segment refused during the outage")
+	}
+}
+
 // A film whose news server goes away in the middle. The watch over reads that bring
 // nothing leaves the read alone while it can only wait for a connection, and the watch
 // over the encoder of a converted film knows why nothing comes.
@@ -82,6 +96,8 @@ func TestAFilmWaitsForANewsServerThatWentAway(t *testing.T) {
 		hangs     bool          // a new connection isn't refused, it gets no answer
 		slow      time.Duration // the first articles after that take so long
 		quiet     bool          // the connections stay and nothing comes
+		opening   bool
+		reported  bool
 		converted bool          // an encoder reads the film, not the player
 		lacks     bool          // the service doesn't have the other copy
 		torrent   bool          // another copy, not on the news server
@@ -93,6 +109,8 @@ func TestAFilmWaitsForANewsServerThatWentAway(t *testing.T) {
 		{name: "refused for 35 s", out: 35 * time.Second, whole: true, after: 35 * time.Second, by: 41 * time.Second, plays: "news"},
 		{name: "no answer for 35 s", out: 35 * time.Second, hangs: true, whole: true, after: 35 * time.Second, by: 41 * time.Second, plays: "news"},
 		{name: "back, but slow at first", out: 12 * time.Second, slow: 4 * time.Second, whole: true, after: 16 * time.Second, by: 22 * time.Second, plays: "news"},
+		{name: "converted start two seconds into 35 s outage", opening: true, converted: true, out: 35 * time.Second, whole: true, after: 35 * time.Second, by: 41 * time.Second, plays: "news"},
+		{name: "converted provisional play during outage", opening: true, reported: true, converted: true, out: 35 * time.Second, whole: true, after: 35 * time.Second, by: 41 * time.Second, plays: "news"},
 		{name: "converted, refused for 25 s", out: 25 * time.Second, converted: true, whole: true, after: 25 * time.Second, by: 31 * time.Second, plays: "news"},
 		{name: "with a torrent", out: 35 * time.Second, torrent: true, by: 20 * time.Second, plays: "other"},
 		{name: "with a torrent the service lacks", out: 35 * time.Second, torrent: true, lacks: true, whole: true, after: 35 * time.Second, by: 41 * time.Second, plays: "news"},
@@ -163,12 +181,21 @@ func TestAFilmWaitsForANewsServerThatWentAway(t *testing.T) {
 				h.m.SetDecision(ps.ID, core.Decision{Kind: core.DecisionDirectPlay})
 				s := h.m.lookup(ps.ID)
 				<-s.current().indexReady
-				if err := h.m.streamClient(t.Context(), io.Discard, s, 0, 1<<20); err != nil {
-					t.Fatal(err)
+				if tc.opening {
+					output := &openingNewsHLS{h.tr.addHLS(ps.ID), t}
+					h.m.deps.HLSLookup = func(string) (core.HLSSession, bool) { return output, true }
+					if tc.reported {
+						// A provisional playing timeline can precede the first segment.
+						h.m.PlaybackSessionProgress(ps.ID, 0, "playing")
+					}
+				} else {
+					if err := h.m.streamClient(t.Context(), io.Discard, s, 0, 1<<20); err != nil {
+						t.Fatal(err)
+					}
+					s.mu.Lock()
+					s.viewerState = "playing"
+					s.mu.Unlock()
 				}
-				s.mu.Lock()
-				s.viewerState = "playing"
-				s.mu.Unlock()
 
 				began := time.Now()
 				back.Store(began.Add(tc.out).UnixNano())
@@ -186,9 +213,18 @@ func TestAFilmWaitsForANewsServerThatWentAway(t *testing.T) {
 				var got bytes.Buffer
 				if tc.converted {
 					h.m.SetDecision(ps.ID, core.Decision{Kind: core.DecisionTranscode})
-					err = encoderReads(t, h, s, &got, from, n, tc.out)
+					wait := tc.out
+					if tc.opening {
+						time.Sleep(2 * time.Second)
+						wait -= 2 * time.Second
+						h.m.NotePlayRequest(ps.ID, time.Now())
+					}
+					err = encoderReads(t, h, s, &got, from, n, wait)
 				} else {
 					err = h.m.streamClient(t.Context(), &got, s, from, n)
+				}
+				if tc.opening && h.m.lookup(ps.ID) == nil {
+					t.Fatal("play ended before the first segment")
 				}
 				asked := 0
 				for tc.torrent && s.current().releaseID() != "other" && time.Since(began) < tc.out {

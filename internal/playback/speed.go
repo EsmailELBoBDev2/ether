@@ -606,6 +606,15 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 		}
 	}
 	blocked := evidence.blocked
+	// While the encoder waits for a news connection, let the stalled-read
+	// path look for another source without ending the play. The outage
+	// is no evidence against this copy, including before segment zero.
+	if hasHLS && evidence.pending != nil && g.waitsForConnection() {
+		if blocked >= deadSourceReadTime {
+			m.recoverStalledRead(s, g, hls, seekSource, recovery, evidence.pending, now, realPlay)
+		}
+		return
+	}
 	if (tracksSeeks || (!hasHLS && decision == core.DecisionDirectPlay)) &&
 		m.checkStartupStarvation(s, g, recovery, evidence.pending, blocked, evidence.netProgress, now, startupEpoch) {
 		return

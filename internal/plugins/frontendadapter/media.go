@@ -55,6 +55,8 @@ type MediaDeps struct {
 	TrackWait func(pluginID string, budget time.Duration, cancel context.CancelFunc) func()
 	// ReportOpenFailure records terminal raw playback failures outside shared sessions.
 	ReportOpenFailure func(context.Context, *core.Viewer, StreamGrant, error)
+	// RecordWaitTimeout writes the History outcome of an expired held download.
+	RecordWaitTimeout func(context.Context, *core.Viewer, StreamGrant)
 	// Log records refusals and stream read failures (optional).
 	Log *slog.Logger
 }
@@ -191,9 +193,9 @@ func (h *MediaHandler) serveGrant(w http.ResponseWriter, r *http.Request, grant 
 	}
 	ctx := r.Context()
 	if grant.Wait > 0 && h.deps.Tickets.waits.acquire(grant.Adapter) {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithCancel(plugins.WithFrontendPreparationHold(ctx))
-		defer cancel() // The returned stream may still use this context.
+		var cancel context.CancelCauseFunc
+		ctx, cancel = context.WithCancelCause(plugins.WithFrontendPreparationHold(ctx))
+		defer cancel(nil) // The returned stream may still use this context.
 		openOnce := open
 		open = func(ctx context.Context) (*frontend.KindMedia, error) {
 			defer h.deps.Tickets.waits.release(grant.Adapter)
@@ -208,6 +210,9 @@ func (h *MediaHandler) serveGrant(w http.ResponseWriter, r *http.Request, grant 
 		return
 	}
 	if err != nil || media == nil {
+		if h.deps.RecordWaitTimeout != nil && errors.Is(context.Cause(ctx), errMediaWaitExpired) && !plugins.FrontendPreparationRecorded(ctx) {
+			h.deps.RecordWaitTimeout(r.Context(), viewer, grant)
+		}
 		if r.Method == http.MethodGet && grant.Wait == 0 && h.deps.ReportOpenFailure != nil {
 			if err == nil {
 				err = core.ErrNotAvailable

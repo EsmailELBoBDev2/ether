@@ -665,6 +665,15 @@ func (a *App) adapterMediaHandler() *frontendadapter.MediaHandler {
 		TrackRawTicket: a.trackRawAdapterTicket,
 		Log:            a.log.With("component", "kind-media"),
 		TrackWait:      a.pluginsRT.mgr.TrackFrontendPreparationWait,
+		RecordWaitTimeout: func(ctx context.Context, viewer *core.Viewer, grant frontendadapter.StreamGrant) {
+			ref, err := core.ParseItemRef(grant.ItemID)
+			if err != nil {
+				return
+			}
+			if item, _, err := items.GetByRef(ctx, ref); err == nil {
+				resolver.RecordFrontendPreparationTimeout(ctx, viewer, item)
+			}
+		},
 		ReportOpenFailure: func(ctx context.Context, viewer *core.Viewer, grant frontendadapter.StreamGrant, failure error) {
 			if a.playback == nil {
 				return

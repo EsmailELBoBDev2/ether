@@ -4,11 +4,13 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -19,17 +21,37 @@ const ResolverTotal = 25 * time.Second
 
 type frontendPreparationHoldKey struct{}
 
+type frontendPreparationHold struct{ recorded atomic.Bool }
+
 // WithFrontendPreparationHold marks a media open whose caller owns the wait
 // deadline. It can join the full shared flight instead of yielding at the
 // play request's retry interval.
 func WithFrontendPreparationHold(ctx context.Context) context.Context {
-	return context.WithValue(ctx, frontendPreparationHoldKey{}, true)
+	return context.WithValue(ctx, frontendPreparationHoldKey{}, &frontendPreparationHold{})
 }
 
 // FrontendPreparationHold reports whether the media caller owns the wait.
 func FrontendPreparationHold(ctx context.Context) bool {
-	held, _ := ctx.Value(frontendPreparationHoldKey{}).(bool)
-	return held
+	return ctx.Value(frontendPreparationHoldKey{}) != nil
+}
+
+// FrontendPreparationPending reports the replies retried by a held download.
+func FrontendPreparationPending(err error) bool {
+	return errors.Is(err, core.ErrPreparing) || errors.Is(err, core.ErrPrepareSlow) || errors.Is(err, core.ErrDownloadQueued)
+}
+
+// NoteFrontendPreparationDecision remembers a History row from a held open.
+func NoteFrontendPreparationDecision(ctx context.Context) {
+	if hold, _ := ctx.Value(frontendPreparationHoldKey{}).(*frontendPreparationHold); hold != nil {
+		hold.recorded.Store(true)
+	}
+}
+
+// FrontendPreparationRecorded prevents a timeout racing a recorded decision
+// from adding a second History row.
+func FrontendPreparationRecorded(ctx context.Context) bool {
+	hold, _ := ctx.Value(frontendPreparationHoldKey{}).(*frontendPreparationHold)
+	return hold != nil && hold.recorded.Load()
 }
 
 type resolveSliceHookKey struct{}

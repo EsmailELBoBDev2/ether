@@ -14,6 +14,15 @@ import (
 // The input already holds a continuous 13s group immediately after
 // the first 3 cuts. The viewer must not run out before the handoff.
 func TestBufferedLongGroupChangesBeforePlaybackRunsDry(t *testing.T) {
+	checkBufferedGap(t, false)
+}
+
+func TestBufferedTimestampJumpDoesNotConvert(t *testing.T) {
+	checkBufferedGap(t, true)
+}
+
+func checkBufferedGap(t *testing.T, jump bool) {
+	t.Helper()
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
@@ -23,6 +32,10 @@ func TestBufferedLongGroupChangesBeforePlaybackRunsDry(t *testing.T) {
 		tap, feed := keyStartTap()
 		gen := &tsGen{cc: map[int]byte{}, gop: 1 << 30, dts: 900000}
 		for f := range 20 * 25 {
+			if jump && f > 150 && f < 475 {
+				gen.dts += 3600
+				continue
+			}
 			gen.frame = 1
 			if f == 0 || f == 50 || f == 100 || f == 150 || f == 475 {
 				gen.frame = 0
@@ -38,6 +51,11 @@ func TestBufferedLongGroupChangesBeforePlaybackRunsDry(t *testing.T) {
 		p := s.newRelayProducer(ss, info, ss.caps, dec, relaySegment)
 		p.tl.slates = func(slateProfile) *slateClip { return &slateClip{ext: "ts", dur: relaySegment, data: slateTS(0)} }
 		feedCopy := &scriptedCopy{start: time.Now(), cuts: []float64{2, 2, 2, 13}, ext: "ts"}
+		if jump {
+			// The clock jumped, so the next full picture came at once.
+			feedCopy.after = map[int]float64{3: 0.04}
+			feedCopy.cuts = append(feedCopy.cuts, 2, 2, 2, 2)
+		}
 		if err := p.adopt("copy", feedCopy, func() {}, info, dec, relaySegment, false); err != nil {
 			t.Fatal(err)
 		}
@@ -53,7 +71,11 @@ func TestBufferedLongGroupChangesBeforePlaybackRunsDry(t *testing.T) {
 		if ok, err := p.ingest.step(ctx); err != nil || !ok {
 			t.Fatal(err)
 		}
-		if n := p.nextPiece(); n == nil || n.gap <= relayCopyTargetLimit {
+		if n := p.nextPiece(); jump {
+			if n != nil && n.gap > relayCopyTargetLimit {
+				t.Fatalf("clock jump counted as continuous media: %+v", n)
+			}
+		} else if n == nil || n.gap <= relayCopyTargetLimit {
 			t.Fatalf("fixture has no long group: %+v", n)
 		}
 		lease := s.runRelay(ss, p)
@@ -63,7 +85,7 @@ func TestBufferedLongGroupChangesBeforePlaybackRunsDry(t *testing.T) {
 		p.mu.Lock()
 		copied := p.dec.VideoCopy
 		p.mu.Unlock()
-		if copied || p.tl.slateRunCount() > 0 {
+		if copied != jump || p.tl.slateRunCount() > 0 {
 			t.Fatalf("six seconds exhausted, copied %t, reconnects %d", copied, p.tl.slateRunCount())
 		}
 	})

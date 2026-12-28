@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os/exec"
 	"reflect"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -608,13 +610,17 @@ func (s *Service) StreamSourceStatuses(ctx context.Context, channelID string) ([
 }
 
 func (s *Service) recordSourceHealth(channelID string, src StreamSource, err error, played bool) {
+	var executable *exec.Error
 	if src.ID == "" || strings.HasPrefix(channelID, directChannelPrefix) || errors.Is(err, context.Canceled) ||
 		errors.Is(err, core.ErrStreamLimit) || errors.Is(err, transcode.ErrTooManyTranscodes) ||
-		errors.Is(err, ErrProviderPaced) || errors.Is(err, ErrProviderAccountInactive) || errors.Is(err, errStreamDestination) {
+		errors.Is(err, ErrProviderPaced) || errors.Is(err, ErrProviderAccountInactive) || errors.Is(err, errStreamDestination) ||
+		errors.Is(err, core.ErrVideoTranscodingDisabled) || errors.Is(err, transcode.ErrEncoderCapacity) ||
+		errors.Is(err, transcode.ErrNoChannelCapacity) || errors.Is(err, transcode.ErrStartupOutput) ||
+		errors.As(err, &executable) || errors.Is(err, syscall.ENOSPC) {
 		return
 	}
-	if tune := (*TuneError)(nil); errors.As(err, &tune) && tune.early {
-		return // it was not asked, which says nothing against it
+	if tune := (*TuneError)(nil); errors.As(err, &tune) && (tune.early || tune.Code == "live_tv_worker_unavailable") {
+		return // the failure says nothing about the provider
 	}
 	s.sourceMu.Lock()
 	if s.sourceHealth == nil {

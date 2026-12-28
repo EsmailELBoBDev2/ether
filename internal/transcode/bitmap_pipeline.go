@@ -29,6 +29,20 @@ func bitmapPipeline(s runSpec, v *core.StreamInfo, pic picturePlan, accel string
 		if pic.tonemap {
 			method := s.vaapiToneMethod(v, pic)
 			if method == "" {
+				// Size both canvases before compositing. Let the ordinary
+				// non-burn path scale on VAAPI when decode is available.
+				if f.drmGraphics(s.Accel).Vendor == "amd" && f.hasFilter("tonemapx") && f.hasFilter("overlay") && f.hasFilter("hwupload") {
+					size := func(c []string) []string {
+						if pic.scaling {
+							return append(c, fmt.Sprintf("scale=%d:%d", pic.w, pic.h))
+						}
+						return c
+					}
+					input, chain, _ = planFilterChain(s, v, pic, accel, false, size, func(c []string) []string { return c })
+					if slices.ContainsFunc(chain, func(part string) bool { return strings.HasPrefix(part, "tonemapx=") }) {
+						return input, chain, "overlay=eof_action=pass,format=" + swFmt + ",hwupload", "", true
+					}
+				}
 				return
 			}
 			if method == vaapiToneVulkanDirect {

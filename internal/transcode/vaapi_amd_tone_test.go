@@ -52,3 +52,41 @@ func TestRadeonHDRUsesOneDownload(t *testing.T) {
 		})
 	}
 }
+
+func TestRadeonToneMapFallbackAndBitmap(t *testing.T) {
+	info := mustParse(t, "mkv_hevc_hdr10.json")
+	for i := range info.Streams {
+		if info.Streams[i].Index == 4 {
+			info.Streams[i].Codec = "hdmv_pgs_subtitle"
+		}
+	}
+	st := toneCard(AccelVAAPI, func(st *hardwareState) {
+		st.hw.Encoders = append(st.hw.Encoders, "hevc_vaapi")
+		st.feat.drm = &drmGraphicsFacts{Vendor: "amd", VCNMajor: 4}
+		st.feat.vaapiToneMap = func(vaapiToneKey) vaapiToneMethod { return vaapiToneVulkanVPP }
+		for _, name := range []string{"tonemapx", "scale_vaapi", "overlay", "hwdownload", "hwupload", "scale", "format"} {
+			st.feat.filters[name] = true
+		}
+	})
+	t.Run("no Main10 encoder", func(t *testing.T) {
+		caps := core.ClientCaps{HDR10: true, VideoCodecs: []string{"hevc", "h264"}}
+		opts := core.DecideOptions{MaxHeight: 1080, MaxBitrateKbps: 8000, AudioStream: -1, SubtitleStream: -1}
+		d := (&Manager{}).decideFor(st, info, caps, opts)
+		if !d.ToneMap || !d.VAAPISDRFallback {
+			t.Fatalf("no SDR fallback: %+v", d)
+		}
+		s := baseSpec(info, d)
+		s.Accel, s.Features = st.hw, st.feat
+		mustContain(t, buildArgs(s), "-c:v hevc_vaapi", "tonemapx=")
+	})
+	t.Run("PGS", func(t *testing.T) {
+		s := baseSpec(info, core.Decision{Kind: core.DecisionTranscode, Container: ContainerFMP4, VideoCodec: "h264", MaxHeight: 1080, AudioStream: 1, AudioCopy: true, SubtitleStream: 4, BurnSubtitles: true, ToneMap: true})
+		s.Accel, s.Features = st.hw, st.feat
+		args := buildArgs(s)
+		g := filterGraph(args)
+		if at := strings.Index(g, "scale_vaapi=w=1920:h=1080"); at < 0 || at > strings.Index(g, "tonemapx=") || !strings.Contains(g, "[0:4]scale=1920:1080[sub]") {
+			t.Fatalf("full canvas: %s", g)
+		}
+		mustContain(t, args, "[base][sub]overlay", "-c:v h264_vaapi")
+	})
+}

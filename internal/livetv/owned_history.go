@@ -185,6 +185,8 @@ func (p *relayProducer) wantSteady(ctx context.Context, class string) {
 	}()
 }
 
+var errSilentReplacement = errors.New("livetv: replacement received pictures but encoded none")
+
 // step asks the producer once for new segments. A new encoder answers at its
 // first one, or after 30 s without any, and the run loop would not see a ready
 // Steady feed before that: the feed ends this wait.
@@ -196,14 +198,32 @@ func (p *relayProducer) step(ctx context.Context, in *hlsIngest) (bool, error) {
 		p.mu.Unlock()
 		return false, nil
 	}
+	// A replacement's playlist can block longer than the viewer's
+	// supply of media. Look at what the encoder was actually given
+	// before treating an empty playlist as a dead converter.
+	report, reports := p.hls.(interface{ Progress() transcode.Progress })
+	check := reports && !p.openedMedia && !p.retriedEncoder && p.steady == nil &&
+		p.dec.EncodesVideo(p.info) && p.tl.started()
+	from, cut := p.startedAt, p.cut
 	p.endWait = end
 	p.mu.Unlock()
+	if check {
+		var cancel context.CancelFunc
+		wait, cancel = context.WithTimeout(wait, max(relayStartWait, 2*cut))
+		defer cancel()
+	}
 	progress, err := in.step(wait)
 	p.mu.Lock()
 	p.endWait = nil
 	p.mu.Unlock()
 	if wait.Err() != nil && ctx.Err() == nil {
 		err = nil // the wait ended, not the producer
+		if check && !progress && errors.Is(wait.Err(), context.DeadlineExceeded) {
+			media, first := p.s.inputGiven(p.inputSession())(from)
+			if media >= cut && !first.IsZero() && time.Since(first) >= cut && report.Progress().Frame == 0 {
+				err = errSilentReplacement
+			}
+		}
 	}
 	return progress, err
 }

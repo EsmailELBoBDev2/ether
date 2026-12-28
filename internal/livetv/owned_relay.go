@@ -130,7 +130,8 @@ type relayProducer struct {
 	openingLead bool
 	gop         time.Duration
 	// openingBusy lets the tune deadline report local encoder admission.
-	openingBusy atomic.Bool
+	openingBusy    atomic.Bool
+	retriedEncoder bool // one early restart until a picture arrives (run loop)
 	// damaged is set when copy segments failed their decode check: the
 	// source is delivering damage copy passes straight to the player.
 	damaged atomic.Bool
@@ -1028,6 +1029,7 @@ func (p *relayProducer) run(ctx context.Context) {
 		}
 		now := time.Now()
 		if progress {
+			p.retriedEncoder = false
 			failures = 0
 			p.mu.Lock()
 			p.progress = now
@@ -1224,6 +1226,10 @@ func (p *relayProducer) run(ctx context.Context) {
 			// A copy that was started anew brings nothing either while the
 			// input sends: there is no keyframe to cut at.
 			p.escalate(ctx, "copy cannot cut segments from this source")
+			failures = 0
+		case errors.Is(err, errSilentReplacement) && healthy && !h.Stalled && !h.Failed && !h.silent():
+			p.retriedEncoder = true
+			p.restartEncoder(ctx, err.Error())
 			failures = 0
 		case ended:
 			p.recover(ctx, "relay ended")

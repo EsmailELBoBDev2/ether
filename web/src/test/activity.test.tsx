@@ -4,6 +4,7 @@ import { describe, it, expect, vi } from "vitest";
 import { setToken } from "../lib/api";
 import { descriptors as notifyDescriptors } from "../mock/extend/descriptors/notify";
 import Activity from "../pages/activity/Activity";
+import type { Play } from "../pages/activity/types";
 import Notifications from "../pages/notifications/Notifications";
 import { HardwareStatus } from "../pages/playback/Hardware";
 import { SourceStatistics } from "../pages/sources/statistics/Statistics";
@@ -39,6 +40,7 @@ function backend(
   cluster = false,
   summaryOverride: Record<string, unknown> = emptySummary,
   liveTV = false,
+  activity: { sessions?: Record<string, unknown>[]; history?: Play[] } = {},
 ) {
   const calls: { url: string; init?: RequestInit }[] = [];
   vi.stubGlobal(
@@ -84,8 +86,12 @@ function backend(
         };
       else if (url.includes("/extend/registry")) v = { version: 1, descriptors: notifyDescriptors };
       else if (url.includes("/stats/summary")) v = summaryOverride;
-      else if (url.includes("/stats/history")) v = emptyHistory;
-      else if (url.endsWith("/stats/plays/other"))
+      else if (url.includes("/stats/history"))
+        v = activity.history ? { ...emptyHistory, rows: activity.history } : emptyHistory;
+      else if (url.includes("/stats/plays/") && activity.history) {
+        const play = activity.history.find((p) => url.endsWith(`/stats/plays/${p.id}`));
+        if (play) v = { ...play, failed: play.failedStart };
+      } else if (url.endsWith("/stats/plays/other"))
         v = {
           id: "other",
           userId: 12,
@@ -132,6 +138,7 @@ function backend(
       else if (url.endsWith("/status/sessions"))
         v = {
           value: [
+            ...(activity.sessions ?? []),
             ...(liveTV
               ? [
                   {
@@ -375,6 +382,8 @@ describe("Activity", () => {
     const card = screen.getByText("Example film").closest("article")!;
     expect(within(card).getByText("Sam")).toBeInTheDocument();
     expect(within(card).getByText("Phone")).toBeInTheDocument();
+    expect(within(card).getByText("Direct stream")).toBeInTheDocument();
+    expect(within(card).getByText("Waiting for playback position")).toBeInTheDocument();
     await choose("Protocol", "jellyfin");
     expect(screen.queryByText("Example film")).toBeNull();
     expect(screen.getByText("Other film")).toBeInTheDocument();
@@ -392,6 +401,76 @@ describe("Activity", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     fireEvent.click(screen.getByRole("tab", { name: "History" }));
     expect(await screen.findByText("No plays yet", {}, WAIT)).toBeInTheDocument();
+  });
+
+  it("shows books and unclassified plugin activity with the installed app name", async () => {
+    localStorage.removeItem("ether.activity.nowView");
+    const book: Play = {
+      id: "finished-book",
+      title: "A finished book",
+      userId: 7,
+      username: "Sam",
+      pluginItem: true,
+      mediaClass: "book",
+      clientProtocol: "plugin:reader",
+      pluginName: "Example Reader",
+      device: "reader",
+      platform: "",
+      decision: "directplay",
+      started: 1_763_660_000,
+      ended: 1_763_661_800,
+      bytes: 5000,
+      watchedMs: 0,
+      completed: false,
+      failovers: 0,
+      error: "",
+    };
+    backend(false, emptySummary, false, {
+      sessions: [
+        {
+          ID: "book",
+          TitleName: "An open book",
+          mediaClass: "book",
+          pluginItem: true,
+          pluginName: "Example Reader",
+          Client: { protocol: "plugin:reader", product: "reader" },
+          Decision: "directplay",
+          bitrateKbps: 7000,
+          liveness: "playing",
+        },
+        { ID: "unknown", TitleName: "Plugin item", pluginItem: true, liveness: "playing" },
+      ],
+      history: [
+        book,
+        { ...book, id: "failed-book", title: "A failed book", failedStart: true, error: "Failed" },
+      ],
+    });
+    renderAt("/activity");
+    const card = (await screen.findByText("An open book", {}, WAIT)).closest("article")!;
+    expect(within(card).getByText("Reading now")).toBeVisible();
+    expect(within(card).queryByText("Bitrate")).toBeNull();
+    expect(within(card).queryByText("Waiting for playback position")).toBeNull();
+    const unknown = screen.getByText("Plugin item").closest("article")!;
+    expect(within(unknown).getByText("In use")).toBeVisible();
+
+    fireEvent.click(within(card).getByRole("button", { name: "An open book" }));
+    const drawer = await screen.findByRole("dialog", { name: "An open book" }, WAIT);
+    for (const label of ["Bitrate", "Buffering", "Start time", "Waiting for playback position"]) {
+      expect(within(drawer).queryByText(label)).toBeNull();
+    }
+    for (const label of ["Device", "App"]) {
+      expect(
+        within(drawer).getByText(label, { selector: "dt" }).nextElementSibling,
+      ).toHaveTextContent("Example Reader");
+    }
+    fireEvent.click(within(drawer).getByRole("button", { name: "Close" }));
+    fireEvent.click(screen.getByRole("tab", { name: "History" }));
+    expect(await screen.findByText("Read", {}, WAIT)).toBeVisible();
+    expect(screen.getByText("Never started")).toBeVisible();
+    fireEvent.click(screen.getByText("A failed book"));
+    const failed = await screen.findByRole("dialog", { name: "A failed book" }, WAIT);
+    expect(within(failed).getByText("Never started")).toBeVisible();
+    expect(within(failed).queryByText("Read")).toBeNull();
   });
 
   it("sends a player message from a Now Playing card in a drawer", async () => {

@@ -61,6 +61,13 @@ import {
   startTone,
 } from "./experience-format";
 import { LiveProvider } from "./LiveProvider";
+import {
+  activityMedium,
+  activityNow,
+  activityPast,
+  hasPlaybackFigures,
+  historyDevice,
+} from "./activity-media";
 import { BadRelease, useCanBlockRelease } from "./BadRelease";
 import { PlayerMessageDrawer, sendPlayerMessage } from "./PlayerMessage";
 import type { PlayDetail, PlayTimeline, TimelineEntry, TimelineLevel } from "./types";
@@ -250,7 +257,7 @@ function conversionReason(kind: PlayDetail["reasonKind"] | undefined, detail = "
   return why ? t("Converted because of {reason}", { reason: why }) : "";
 }
 
-function timelineDetail(entry: TimelineEntry) {
+function timelineDetail(entry: TimelineEntry, video: boolean) {
   if (entry.kind === "usenet_check_missing" || entry.kind === "local_disk_wait") {
     return "";
   }
@@ -319,9 +326,10 @@ function timelineDetail(entry: TimelineEntry) {
     }
     return qualityFallback(releaseReasonLabel(entry.detail));
   }
-  return entry.kind === "read_ahead_gap"
-    ? t("Around {position} in the video", { position: entry.detail })
-    : qualityFallback(entry.detail);
+  if (entry.kind === "read_ahead_gap") {
+    return video ? t("Around {position} in the video", { position: entry.detail }) : entry.detail;
+  }
+  return qualityFallback(entry.detail);
 }
 
 function formatTimelineCopy(
@@ -329,6 +337,7 @@ function formatTimelineCopy(
   startedAt: Date | null,
   failureCause: string,
   timeline: PlayTimeline,
+  video: boolean,
 ): string {
   const lines: string[] = [title];
   if (startedAt) {
@@ -340,7 +349,7 @@ function formatTimelineCopy(
   lines.push("");
   for (const e of timeline.entries ?? []) {
     const kind = e.type === "log" ? " (log)" : "";
-    const detail = timelineDetail(e);
+    const detail = timelineDetail(e, video);
     lines.push(
       `${formatTimelineOffset(e.offsetMs)} [${levelTag(e.level)}]${kind} ${timelineMessage(e)}${detail ? ` — ${detail}` : ""}`,
     );
@@ -349,7 +358,15 @@ function formatTimelineCopy(
 }
 
 /** Watched share, plus the read-ahead buffer when it runs past the playhead. */
-export function progressLabel(progress: number, buffered: number) {
+export function progressLabel(progress: number, buffered: number, audio = false) {
+  if (audio) {
+    return buffered > progress
+      ? t("{listened} listened · {buffered} buffered", {
+          listened: formatPercent(progress),
+          buffered: formatPercent(buffered),
+        })
+      : formatPercent(progress);
+  }
   return buffered > progress
     ? t("{watched} watched · {buffered} buffered", {
         watched: formatPercent(progress),
@@ -407,6 +424,7 @@ function TimelinePanel({
   hasFailure,
   failureRaw,
   failureCause,
+  video,
 }: {
   timeline: ReturnType<typeof useAsync<PlayTimeline | null>>;
   tl: PlayTimeline | null;
@@ -414,6 +432,7 @@ function TimelinePanel({
   hasFailure: boolean;
   failureRaw: string;
   failureCause: string;
+  video: boolean;
 }) {
   if (timeline.error && !tl) {
     return <ErrorPanel error={timeline.error} onRetry={() => void timeline.reload()} />;
@@ -479,7 +498,7 @@ function TimelinePanel({
                 {visibleEntries.map((entry) => {
                   const isLog = entry.type === "log";
                   const message = timelineMessage(entry);
-                  const detail = timelineDetail(entry);
+                  const detail = timelineDetail(entry, video);
                   const why = conversionReason(entry.reasonKind, entry.reasonDetail);
                   return (
                     <li key={entry.seq} className="relative text-sm">
@@ -664,6 +683,11 @@ export function PlayDrawer({
       ? channelLabel({ channelName: p.channelName ?? "", channelNumber: p.channelNumber ?? "" })
       : "";
 
+  const medium = activityMedium(
+    { mediaClass: live?.mediaClass || p?.mediaClass, pluginItem: live?.pluginItem || p?.pluginItem },
+    isLivePlay,
+  );
+  const figures = hasPlaybackFigures(medium);
   const converting = live ? isStreamConverting(live) : p?.decision === "transcode";
   const decision = live ? liveDecisionLabel(live) : p ? historyDecisionLabel(p.decision) : "";
   const why =
@@ -671,7 +695,8 @@ export function PlayDrawer({
 
   const viewer = live?.user || p?.username || t("Unknown viewer");
   const userId = live?.userId || p?.userId || 0;
-  const device = live?.device || p?.device || p?.platform || t("Unknown");
+  const device = live?.device || (p && historyDevice(p)) || t("Unknown");
+  const app = live?.pluginName || p?.pluginName || live?.protocol;
   const platform = live?.platform || p?.platform || "";
   const product = live?.product && live.product !== device ? live.product : "";
   const secondaryDevice = [
@@ -716,7 +741,7 @@ export function PlayDrawer({
       ? t("Started {time}", { time: relativeTime(live.startedAt) })
       : startedAt
         ? startedAt.toLocaleString(getLocale())
-        : t("Streaming now")
+        : activityNow(medium)
     : p
       ? new Date(p.started * 1000).toLocaleString(getLocale())
       : undefined;
@@ -789,6 +814,7 @@ export function PlayDrawer({
                     startedAt,
                     failureRaw || failureCause,
                     tl,
+                    medium === "video",
                   )}
                   label={t("Copy timeline")}
                 />
@@ -854,6 +880,7 @@ export function PlayDrawer({
           hasFailure={hasFailure}
           failureRaw={failureRaw}
           failureCause={failureCause}
+          video={medium === "video"}
         />
       ) : !live && play.error && !p ? (
         <ErrorPanel error={play.error} onRetry={() => void play.reload()} />
@@ -888,24 +915,33 @@ export function PlayDrawer({
             <div className="min-w-0 flex-1 space-y-1.5">
               <div className="flex flex-wrap gap-1">
                 {live ? (
-                  <Badge variant="info">{live.isLive ? t("Live") : t("Streaming now")}</Badge>
+                  <Badge variant="info">{live.isLive ? t("Live") : activityNow(medium)}</Badge>
                 ) : (
                   <>
                     {isLivePlay ? <Badge variant="info">{t("Live TV")}</Badge> : null}
                     <Badge variant={p!.completed ? "success" : "secondary"}>
-                      {p!.completed ? t("Completed") : p!.ended ? t("Ended") : t("Last observed")}
+                      {medium !== "video" &&
+                      !hasFailure &&
+                      !p!.failedStart &&
+                      p!.attemptOutcome?.state !== "failed"
+                        ? activityPast(medium)
+                        : p!.completed
+                          ? t("Completed")
+                          : p!.ended
+                            ? t("Ended")
+                            : t("Last observed")}
                     </Badge>
                   </>
                 )}
                 {!live && p?.failed ? (
                   <Badge variant="destructive">{t("Never started")}</Badge>
                 ) : null}
-                {decision ? (
+                {figures && decision ? (
                   <Badge variant={live ? (converting ? "warning" : "success") : "secondary"}>
                     {decision}
                   </Badge>
                 ) : null}
-                {live?.bitrateCapSource === "upload_budget" ? (
+                {figures && live?.bitrateCapSource === "upload_budget" ? (
                   <Badge variant="info">{t("Upload budget")}</Badge>
                 ) : null}
                 {uhd ? <Badge variant="secondary">4K</Badge> : null}
@@ -943,7 +979,7 @@ export function PlayDrawer({
             </div>
           </div>
 
-          {live ? (
+          {live && figures ? (
             live.isLive ? (
               <p className="text-xs text-fg-muted">{t("Live")}</p>
             ) : live.progress !== null ? (
@@ -958,16 +994,18 @@ export function PlayDrawer({
                       })
                     : undefined
                 }
-                valueLabel={progressLabel(live.progress, live.buffered)}
+                valueLabel={progressLabel(live.progress, live.buffered, medium === "audio")}
               />
-            ) : (
+            ) : medium !== "unknown" ? (
               <p className="text-xs text-fg-muted">{t("Waiting for playback position")}</p>
-            )
+            ) : null
           ) : null}
 
           {fallback ? <p className="text-sm text-fg-muted">{qualityFallback(fallback)}</p> : null}
 
-          {live ? (
+          {!figures ? (
+            <Kpi label={t("Transferred")} value={bytes ? formatBytes(bytes) : DASH} />
+          ) : live ? (
             <div className="grid grid-cols-2 gap-3">
               <Kpi
                 label={t("Bitrate")}
@@ -1010,7 +1048,7 @@ export function PlayDrawer({
           ) : p ? (
             <div className="grid grid-cols-2 gap-3">
               <Kpi
-                label={t("Watched")}
+                label={activityPast(medium)}
                 value={formatViewingTime(p.watchedMs)}
                 detail={
                   !isLivePlay && p.durationMs
@@ -1080,7 +1118,7 @@ export function PlayDrawer({
                   <span className="block text-xs text-fg-muted">{secondaryDevice}</span>
                 ) : null}
               </Detail>
-              {live?.protocol ? <Detail label={t("App")}>{live.protocol}</Detail> : null}
+              {app ? <Detail label={t("App")}>{app}</Detail> : null}
               <Detail label={t("Network")}>
                 {remote ? t("Away from home") : t("At home")}
                 {ip ? <span className="block font-mono text-xs text-fg-muted">{ip}</span> : null}
@@ -1091,26 +1129,28 @@ export function PlayDrawer({
             </dl>
           </section>
 
-          <section aria-label={t("Playback")}>
+          <section aria-label={figures ? t("Playback") : t("Delivery")}>
             <h3 className="mb-1 text-xs font-semibold uppercase tracking-wider text-fg-subtle">
-              {t("Playback")}
+              {figures ? t("Playback") : t("Delivery")}
             </h3>
             <dl className="divide-y divide-border">
-              <Detail label={t("Delivered as")}>
-                {decision || DASH}
-                {why ? <span className="block text-xs text-fg-muted">{why}</span> : null}
-                {live && live.decision !== "directplay" && live.decisionReason ? (
-                  <span className="block text-xs text-fg-muted">
-                    {decisionReasonLabel(live.decisionReason)}
-                  </span>
-                ) : null}
-              </Detail>
+              {figures ? (
+                <Detail label={t("Delivered as")}>
+                  {decision || DASH}
+                  {why ? <span className="block text-xs text-fg-muted">{why}</span> : null}
+                  {live && live.decision !== "directplay" && live.decisionReason ? (
+                    <span className="block text-xs text-fg-muted">
+                      {decisionReasonLabel(live.decisionReason)}
+                    </span>
+                  ) : null}
+                </Detail>
+              ) : null}
               {(!live || !live.cluster) && (p?.transcodeNodeName || p?.transcodeNodeId) ? (
                 <Detail label={t("Transcoding node")}>
                   {p.transcodeNodeName || p.transcodeNodeId}
                 </Detail>
               ) : null}
-              {live?.bitrateCapSource === "upload_budget" && live.bitrateCapKbps ? (
+              {figures && live?.bitrateCapSource === "upload_budget" && live.bitrateCapKbps ? (
                 <Detail label={t("Bitrate cap")}>
                   <span>{configuredUploadBudgetLabel(live.bitrateCapKbps)}</span>
                   <span className="block text-xs text-fg-muted">
@@ -1135,15 +1175,17 @@ export function PlayDrawer({
               {p?.chapterCount != null ? (
                 <Detail label={t("Detected chapters")}>{p.chapterCount}</Detail>
               ) : null}
-              <Detail label={t("Buffering")}>
-                {measured && bufferEvents != null
-                  ? bufferEvents
-                    ? tn(bufferEvents, "{count} time, {time}", "{count} times, {time}", {
-                        time: formatSeconds(bufferMs),
-                      })
-                    : t("none")
-                  : DASH}
-              </Detail>
+              {figures ? (
+                <Detail label={t("Buffering")}>
+                  {measured && bufferEvents != null
+                    ? bufferEvents
+                      ? tn(bufferEvents, "{count} time, {time}", "{count} times, {time}", {
+                          time: formatSeconds(bufferMs),
+                        })
+                      : t("none")
+                    : DASH}
+                </Detail>
+              ) : null}
               <Detail label={t("Source switches")}>{String(switches)}</Detail>
               <Detail label={t("Source")}>
                 {playbackSourceLabel(origin, live?.sourceServedBytes, live?.sourceCachedBytes) ||
@@ -1202,7 +1244,7 @@ export function PlayDrawer({
               ) : null}
             </dl>
           </section>
-          {!live && p && !p.measured ? (
+          {figures && !live && p && !p.measured ? (
             <p className="text-xs text-fg-muted">
               {t("This play was recorded before start time and buffering were measured.")}
             </p>

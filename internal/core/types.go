@@ -857,6 +857,8 @@ func embeddedImageSubtitleFormat(codec string) string {
 }
 
 type ClientCaps struct {
+	// PluginName is the installed app's display name for owner Activity.
+	PluginName string `json:"-"`
 	// RestartSourceID carries an authenticated delivery binding's previous
 	// source ID into local playback accounting.
 	RestartSourceID string `json:"-"`

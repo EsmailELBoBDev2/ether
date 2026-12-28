@@ -3123,6 +3123,17 @@ func (s *Service) GetByRef(ctx context.Context, ref core.ItemRef) (core.KindItem
 	return s.getOne(ctx, `SELECT `+itemCols+` FROM plugin_items WHERE item_ref = ?`, string(ref))
 }
 
+// ActivityItem reads the ticket's item and display metadata in the same lookup.
+func (s *Service) ActivityItem(ctx context.Context, ref core.ItemRef) (core.KindItem, core.MediaClass, string, error) {
+	var decl, name string
+	item, _, err := s.getOne(ctx, `SELECT `+prefixedItemCols("i.")+`,COALESCE(k.decl,''),COALESCE(app.name,'')
+		FROM plugin_items i
+		LEFT JOIN plugin_kinds k ON k.plugin_id=i.plugin_id AND k.kind_key=i.kind_key
+		LEFT JOIN plugins_installed app ON app.id=i.plugin_id
+		WHERE i.item_ref=?`, string(ref), &decl, &name)
+	return item, ActivityMediaClass(item.Level, decl), name, err
+}
+
 // GetByKey returns one stored KindItem and its LibraryID by its PluginKey RatingKey.
 func (s *Service) GetByKey(ctx context.Context, key core.RatingKey) (core.KindItem, core.LibraryID, error) {
 	seq := key.PluginSeq()
@@ -3137,8 +3148,8 @@ func (s *Service) GetByExternal(ctx context.Context, pluginID, kindKey, external
 	return s.GetByRef(ctx, core.NewItemRef(pluginID, kindKey, externalID))
 }
 
-func (s *Service) getOne(ctx context.Context, query string, arg any) (core.KindItem, core.LibraryID, error) {
-	it, libID, _, err := scanItemRow(s.db.QueryRowContext(ctx, query, arg))
+func (s *Service) getOne(ctx context.Context, query string, arg any, extra ...any) (core.KindItem, core.LibraryID, error) {
+	it, libID, _, err := scanItemRowExtra(s.db.QueryRowContext(ctx, query, arg), extra...)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return core.KindItem{}, 0, core.ErrNotFound

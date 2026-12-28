@@ -34,6 +34,7 @@ import type { EtherUser } from "../../lib/types";
 import { PlayDrawer, usePlayParam } from "./PlayDrawer";
 import { viewerConnectionFallback } from "../../lib/quality-fallback";
 import { ActivityTable } from "./ActivityTable";
+import { activityMedium, activityPast, hasPlaybackFigures, historyDevice } from "./activity-media";
 import { ToneValue } from "./ExperienceDrawer";
 import {
   audioEffectsLabel,
@@ -293,6 +294,9 @@ function softwareEncodeExplanation(p: Play): string | undefined {
 
 function statusCell(p: Play) {
   const openedPaused = p.attemptOutcome?.code === "opened_while_paused";
+  const medium = activityMedium(p, isLivePlay(p));
+  const showActivity =
+    medium !== "video" && !openedPaused && !p.error && p.attemptOutcome?.state !== "failed";
   return (
     <div className="space-y-1">
       <div className="flex flex-wrap gap-1">
@@ -301,13 +305,15 @@ function statusCell(p: Play) {
           <Badge variant="destructive">{t("Never started")}</Badge>
         ) : (
           <Badge variant={p.completed ? "success" : "secondary"}>
-            {p.completed
-              ? t("Completed")
-              : openedPaused
-                ? t("Opened while paused")
-                : p.ended
-                  ? t("Ended")
-                  : t("Last observed")}
+            {showActivity
+              ? activityPast(medium)
+              : p.completed
+                ? t("Completed")
+                : openedPaused
+                  ? t("Opened while paused")
+                  : p.ended
+                    ? t("Ended")
+                    : t("Last observed")}
           </Badge>
         )}
         {p.failovers ? (
@@ -627,13 +633,15 @@ export function PlayHistory({
               header: t("Device"),
               mobileRole: "meta",
               cell: (p) => {
+                const device = historyDevice(p) || t("Unknown");
+                if (!hasPlaybackFigures(activityMedium(p, isLivePlay(p)))) return device;
                 const explanation =
                   p.reasonKind === "mp4_interleave" && p.deliveryKind === "direct-stream"
                     ? mp4InterleaveRemuxLabel()
                     : softwareEncodeExplanation(p);
                 return (
                   <>
-                    {p.device || p.platform || t("Unknown")}
+                    {device}
                     <span className="block text-xs text-fg-muted">{deliveryLabel(p)}</span>
                     {explanation && (
                       <span className="block text-xs text-fg-muted">{explanation}</span>
@@ -665,24 +673,30 @@ export function PlayHistory({
               mobileRole: "meta",
               mobileLabel: tc("playback start duration", "Start"),
               align: "right",
-              sortValue: (p) => p.startMs,
-              cell: (p) => (
-                <span className="whitespace-nowrap">
-                  <ToneValue
-                    value={formatSeconds(p.startMs)}
-                    tone={startTone(p.startMs)}
-                    dot={false}
-                  />
-                </span>
-              ),
+              sortValue: (p) =>
+                hasPlaybackFigures(activityMedium(p, isLivePlay(p))) ? p.startMs : null,
+              cell: (p) =>
+                hasPlaybackFigures(activityMedium(p, isLivePlay(p))) ? (
+                  <span className="whitespace-nowrap">
+                    <ToneValue
+                      value={formatSeconds(p.startMs)}
+                      tone={startTone(p.startMs)}
+                      dot={false}
+                    />
+                  </span>
+                ) : null,
             },
             {
               key: "duration",
               header: t("Viewing time"),
               mobileRole: "meta",
               align: "right",
-              sortValue: (p) => p.watchedMs,
-              cell: (p) => formatViewingTime(p.watchedMs),
+              sortValue: (p) =>
+                hasPlaybackFigures(activityMedium(p, isLivePlay(p))) ? p.watchedMs : null,
+              cell: (p) =>
+                hasPlaybackFigures(activityMedium(p, isLivePlay(p)))
+                  ? formatViewingTime(p.watchedMs)
+                  : null,
             },
             { key: "status", header: t("Status"), mobileRole: "badge", cell: statusCell },
           ]}

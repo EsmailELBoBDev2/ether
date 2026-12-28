@@ -879,6 +879,10 @@ func (s *session) snapshot(now time.Time) *core.PlaySession {
 		SourceRedirectAbandoned: s.redirect.host != "" && !s.redirect.confirmed && s.redirect.relay,
 	}
 	ps.RestartBitrateKbps = s.directRestartBitrate
+	ps.PluginName = caps.PluginName
+	if s.title != nil {
+		ps.MediaClass = s.title.MediaClass
+	}
 	ps.ReplacementRestartHeight = s.replacementRestartHeight
 	if s.requiresRemux && s.cur != nil {
 		ps.RestartAudioStream = s.cur.restartAudioStream

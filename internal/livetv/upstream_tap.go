@@ -1188,7 +1188,7 @@ func (t *upstreamTap) paceLocked(rd *tapReader, off int64) int64 {
 	if !p.anchored {
 		p.anchored, p.clock, p.wall = true, t.clockAtLocked(off), now
 	}
-	limit := p.dueClock(now) + int64(rd.g.paceLead()/time.Millisecond)*tsClockHz/1000
+	limit := t.leadEndLocked(p.dueClock(now), rd.g.paceLead())
 	i := sort.Search(len(t.marks), func(i int) bool { return t.marks[i].clock > limit })
 	if i == len(t.marks) {
 		return t.written
@@ -1200,6 +1200,29 @@ func (t *upstreamTap) paceLocked(rd *tapReader, off int64) int64 {
 // its app nothing but whole pieces, so it runs ahead by those (handOver).
 func (g *inputGrant) paceLead() time.Duration {
 	return max(tapPaceLead, time.Duration(g.handOver.Load()))
+}
+
+// leadPictures bounds a lead beyond tapPaceLead: the list the pieces are taken from
+// names only the newest ten, and a piece that it no longer names is lost.
+const leadPictures = 8
+
+// leadEndLocked is the clock up to which a reader due at the given one may have media:
+// lead beyond it, but beyond tapPaceLead no more than leadPictures full pictures.
+func (t *upstreamTap) leadEndLocked(due int64, lead time.Duration) int64 {
+	end := due + int64(lead/time.Millisecond)*tsClockHz/1000
+	sure := due + int64(tapPaceLead/time.Millisecond)*tsClockHz/1000
+	if end <= sure {
+		return end
+	}
+	n := 0
+	for i := sort.Search(len(t.marks), func(i int) bool { return t.marks[i].clock > due }); i < len(t.marks) && t.marks[i].clock <= end; i++ {
+		if t.marks[i].key {
+			if n++; n == leadPictures {
+				return max(sure, t.marks[i].clock)
+			}
+		}
+	}
+	return end
 }
 
 // wholePieces is how many pieces of at least cut, from one full picture to a later
@@ -1216,16 +1239,16 @@ func (t *upstreamTap) wholePieces(g *inputGrant, cut time.Duration) int {
 			from = rd.start
 		}
 	}
-	n, begun, last := 0, false, int64(0)
+	n, begun, last, end := 0, false, int64(0), int64(0)
 	for _, m := range t.marks {
 		if from < 0 || !m.key || m.entry < from {
 			continue
 		}
 		if !begun {
-			begun, last, from = true, m.clock, m.entry
+			begun, last, end = true, m.clock, t.leadEndLocked(t.clockAtLocked(m.entry), g.paceLead())
 			continue
 		}
-		if time.Duration(m.clock-t.clockAtLocked(from))*time.Second/tsClockHz > g.paceLead() {
+		if m.clock > end {
 			break
 		}
 		if time.Duration(m.clock-last)*time.Second/tsClockHz >= cut {

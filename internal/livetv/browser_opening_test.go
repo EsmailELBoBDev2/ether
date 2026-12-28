@@ -115,13 +115,64 @@ func TestABrowserOpensAConvertedChannelWithEnoughInHand(t *testing.T) {
 
 // The clock of a session is set by its first list alone, and never runs behind.
 func TestTheDASHClockStartsAheadOnce(t *testing.T) {
+	now := time.Unix(50_000, 0)
 	for _, tc := range []struct{ first, want time.Duration }{{2 * time.Second, 2 * time.Second}, {-time.Second, 0}} {
 		var line broadcastTimeline
 		for _, later := range []time.Duration{tc.first, 5 * time.Second, 0} {
-			if got := line.ahead(later); got != tc.want {
+			line.spans = []*deliverySpan{{end: now.Add(later)}}
+			if got := line.ahead(now); got != tc.want {
 				t.Fatalf("first list %s ahead, then %s: the clock starts %s early, want %s", tc.first, later, got, tc.want)
 			}
 		}
+	}
+}
+
+// A library channel is made up to ten seconds ahead of time. Whoever joins it on a web
+// page has that in hand besides the usual delay, and may fetch all of it, also when
+// their first list was one of the past.
+func TestWhoJoinsARunningChannelKeepsWhatWasMadeAhead(t *testing.T) {
+	const lead = 10 * time.Second
+	for _, first := range []string{"", "?offset=20"} {
+		t.Run("first list"+first, func(t *testing.T) {
+			h := newStagedChannel(t)
+			index := &stagedIndex{name: "main"}
+			index.run(h.tag, 0, h.now.Add(lead-time.Minute), 30, 1080)
+			ss := h.viewer("x", h.rendition("main", 1080, index), core.ClientCaps{})
+			var list string
+			for _, query := range []string{first, ""} {
+				w := httptest.NewRecorder()
+				if err := h.s.serveBroadcastDASH(w, httptest.NewRequest(http.MethodGet, "/x.mpd"+query, nil), ss); err != nil {
+					t.Fatal(err)
+				}
+				list = w.Body.String()
+			}
+			value := func(name string) string {
+				t.Helper()
+				m := regexp.MustCompile(name + `="([^"]+)"`).FindStringSubmatch(list)
+				if m == nil {
+					t.Fatalf("no %s in %s", name, list)
+				}
+				return m[1]
+			}
+			opened, err := time.Parse(time.RFC3339Nano, value("availabilityStartTime"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			delay, err := time.ParseDuration(strings.ToLower(strings.TrimPrefix(value("suggestedPresentationDelay"), "PT")))
+			if err != nil {
+				t.Fatal(err)
+			}
+			pieces := regexp.MustCompile(`<S t="(\d+)" d="(\d+)"`).FindAllStringSubmatch(list, -1)
+			start, _ := strconv.ParseInt(pieces[len(pieces)-1][1], 10, 64)
+			length, _ := strconv.ParseInt(pieces[len(pieces)-1][2], 10, 64)
+			clock, end := h.now.Sub(opened), time.Duration(start+length)
+			if end > clock {
+				t.Errorf("the newest piece ends %s after the start of the clock, where it is only %s", end, clock)
+			}
+			if held, want := end-(clock-delay), lead+h.s.latencyPolicy().TargetLatency(); held < want {
+				t.Errorf("the player starts with %s in hand, want %s", held, want)
+			}
+		})
 	}
 }
 

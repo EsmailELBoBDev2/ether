@@ -338,16 +338,20 @@ func (t *broadcastTimeline) origin(fallback func() (time.Time, error)) (time.Tim
 	return t.epoch, nil
 }
 
-// ahead is how far the media of the session's first list lay ahead of the clock.
-// An output is made ahead of time as far as its provider allows, but by DASH's
-// clock a piece doesn't exist before its last picture is due: a player waits for it
-// or leaves it out. The session's clock therefore starts that much earlier for good.
-func (t *broadcastTimeline) ahead(now time.Duration) time.Duration {
+// ahead is how far the newest piece lay ahead of the clock at the session's first
+// list, whatever part of the channel that one named. An output is made ahead of time
+// as far as its provider allows, but by DASH's clock a piece doesn't exist before its
+// last picture is due: a player waits for it or leaves it out. The session's clock
+// therefore starts that much earlier for good.
+func (t *broadcastTimeline) ahead(now time.Time) time.Duration {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.early == nil {
-		now = max(0, now)
-		t.early = &now
+		var early time.Duration
+		if span := t.currentLocked(); span != nil {
+			early = max(0, span.end.Sub(now))
+		}
+		t.early = &early
 	}
 	return *t.early
 }

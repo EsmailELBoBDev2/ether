@@ -570,12 +570,12 @@ func (s *Service) serveBroadcastDASH(w http.ResponseWriter, r *http.Request, ss 
 		listed[i] = segment.Segment
 	}
 	minBufSec, windowSec, delaySec := s.broadcastDASHWindow(ss, lease, listed...)
-	available := origin
-	if n := len(listed); n > 0 {
-		available = origin.Add(-ss.delivery.ahead(listed[n-1].Start.Add(listed[n-1].Duration).Sub(s.o.Now())))
-	}
+	early := ss.delivery.ahead(s.o.Now())
+	// Whoever joins a running channel starts this far behind the clock, and keeps in
+	// hand what was made ahead of it. The first viewer is held by the list's beginning.
+	delaySec += int(math.Ceil(early.Seconds()))
 	var b strings.Builder
-	fmt.Fprintf(&b, `<?xml version="1.0" encoding="utf-8"?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="dynamic" profiles="urn:mpeg:dash:profile:isoff-live:2011" availabilityStartTime="%s" publishTime="%s" minimumUpdatePeriod="PT1S" minBufferTime="PT%dS" timeShiftBufferDepth="PT%dS" suggestedPresentationDelay="PT%dS">`, available.UTC().Format(time.RFC3339Nano), s.o.Now().UTC().Format(time.RFC3339Nano), minBufSec, windowSec, delaySec)
+	fmt.Fprintf(&b, `<?xml version="1.0" encoding="utf-8"?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="dynamic" profiles="urn:mpeg:dash:profile:isoff-live:2011" availabilityStartTime="%s" publishTime="%s" minimumUpdatePeriod="PT1S" minBufferTime="PT%dS" timeShiftBufferDepth="PT%dS" suggestedPresentationDelay="PT%dS">`, origin.Add(-early).UTC().Format(time.RFC3339Nano), s.o.Now().UTC().Format(time.RFC3339Nano), minBufSec, windowSec, delaySec)
 	for len(segments) > 0 {
 		n := 1
 		for n < len(segments) && segments[n].span == segments[0].span {

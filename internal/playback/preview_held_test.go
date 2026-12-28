@@ -30,6 +30,7 @@ type heldReadSource struct {
 	parts    int         // goes up when more gets here
 	fromHere []mp4Range  // reads of what is here
 	damaged  io.ReaderAt // what is here instead of the file
+	reading  func(off int64)
 }
 
 func (s *heldReadSource) note(p []byte, off int64) {
@@ -68,6 +69,9 @@ func (s *heldReadSource) HeldParts() int {
 }
 
 func (s *heldReadSource) ReadHeldAtContext(ctx context.Context, p []byte, off int64) (int, error) {
+	if s.reading != nil {
+		s.reading(off)
+	}
 	n := s.HeldFrom(off, int64(len(p)))
 	s.mu.Lock()
 	s.fromHere = append(s.fromHere, mp4Range{off, off + int64(len(p))})
@@ -327,6 +331,37 @@ func TestHeldPreviewsTeachNothing(t *testing.T) {
 		g.preview.headMu.Unlock()
 		if look, busy := h.m.HeldPreviews(input); look == nil || busy {
 			t.Errorf("a look afterwards: %v, busy %v", look != nil, busy)
+		}
+	})
+
+	t.Run("somebody asks while one is read from here", func(t *testing.T) {
+		h, held, info, input, g := open(t, file)
+		held.set(all, nil)
+		asked := 0
+		held.reading = func(off int64) {
+			if off < info.Keyframes[0].Offset {
+				return // the setup, which both need
+			}
+			asked++
+			if !g.preview.headMu.TryLock() {
+				t.Error("a read of a frame ahead of time keeps the setup to itself")
+				return
+			}
+			g.preview.headMu.Unlock()
+			_, done, err := h.m.IndexedPreviewInput(t.Context(), input, 4*time.Second)
+			if err != nil {
+				t.Errorf("the asked frame: %v", err)
+				return
+			}
+			done()
+		}
+		_, done, err := h.m.HeldPreviewInput(t.Context(), input, 2*time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		done()
+		if asked != 1 {
+			t.Errorf("asked %d times", asked)
 		}
 	})
 

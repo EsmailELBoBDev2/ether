@@ -129,10 +129,9 @@ func (m *Manager) HeldPreviewInput(ctx context.Context, input string, at time.Du
 func (m *Manager) heldPreviewClip(ctx context.Context, g *generation, index previewIndex, at time.Duration) (clip []byte, err error) {
 	point, _, _ := index.at(at)
 	off, length, ok := index.heldSpan(at)
-	if !ok || g.preview.isOdd() || !g.preview.headMu.TryLock() {
+	if !ok || g.preview.isOdd() {
 		return nil, core.ErrNotAvailable
 	}
-	defer g.preview.headMu.Unlock()
 	defer func() {
 		// As in readPreviewClip: the bytes come from strangers.
 		if cause := recover(); cause != nil {
@@ -140,7 +139,7 @@ func (m *Manager) heldPreviewClip(ctx context.Context, g *generation, index prev
 			clip, err = nil, errPreviewLayout
 		}
 	}()
-	head, err := g.previewHeadLocked(ctx, index.points[0].Offset, index.source == core.KeyframeIndexMP4SIDX, readHeldSpan)
+	head, err := g.heldPreviewSetup(ctx, index)
 	if err != nil {
 		return nil, err
 	}
@@ -152,6 +151,16 @@ func (m *Manager) heldPreviewClip(ctx context.Context, g *generation, index prev
 		err = core.ErrNotAvailable // longer than a preview may read
 	}
 	return clip, err
+}
+
+// heldPreviewSetup keeps the lock no longer than it needs for the decoder setup:
+// a frame that somebody asks for needs that too.
+func (g *generation) heldPreviewSetup(ctx context.Context, index previewIndex) (*previewHead, error) {
+	if !g.preview.headMu.TryLock() {
+		return nil, core.ErrNotAvailable
+	}
+	defer g.preview.headMu.Unlock()
+	return g.previewHeadLocked(ctx, index.points[0].Offset, index.source == core.KeyframeIndexMP4SIDX, readHeldSpan)
 }
 
 func readHeldSpan(ctx context.Context, g *generation, off, length int64) ([]byte, error) {

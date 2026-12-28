@@ -2175,16 +2175,21 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 		m.log.DebugContext(ctx, "playback pre-open verification", "session", s.id,
 			"release_ref", logredact.Fingerprint(res.Release.ID), "verify_ms", time.Since(started).Milliseconds(),
 			"outcome", logredact.ErrorKind(err))
-		if err != nil {
-			if transientDatabaseOpen(err) {
-				return nil, preparingOpen(err)
-			}
+		checked := *res
+		switch {
+		case err == nil:
+			noteStartupAdvance(ctx)
+			checked.HealthVerified = true
+		case canDeferHealth && errors.Is(err, core.ErrPlaybackSourceTimeout) && ctx.Err() == nil:
+			// The check got no answer, which says nothing about the copy. The opening has the
+			// rest of the time to send something, and the full check comes after the start.
+			deferHealth, checked.DeferredPlaybackHealth = true, true
+		case transientDatabaseOpen(err):
+			return nil, preparingOpen(err)
+		default:
 			return nil, fmt.Errorf("check %s before playback: %w", res.Release.Name, err)
 		}
-		noteStartupAdvance(ctx)
-		verified := *res
-		verified.HealthVerified = true
-		res = &verified
+		res = &checked
 	}
 	noteStartupPhase(ctx, "open")
 	ctx = observeUsenetOpen(ctx)

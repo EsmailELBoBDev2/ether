@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/stream"
 	"github.com/braedonsaunders/ether/internal/vault"
 )
 
@@ -184,4 +185,64 @@ func TestWatchOfACheckHandsOnWhatItReceives(t *testing.T) {
 	if ctx, _ := withUnverifiedPool(speculative); opensAnyway(ctx, rel) {
 		t.Error("speculative work gives up a check early")
 	}
+}
+
+// The check just before a copy opens is given up after the same silence. That says nothing
+// about the copy: it is not marked, and the caller opens it.
+func TestTheCheckBeforeOpeningGivesUpWithoutAVerdict(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		h    *providerHealth
+		want error
+		took time.Duration
+	}{
+		{"no answer", &providerHealth{}, core.ErrPlaybackSourceTimeout, silentCheckTime},
+		{"slow answers", &providerHealth{beat: 1500 * time.Millisecond, takes: 6 * time.Second}, nil, 6 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := New(&fakeIndexer{}, tc.h, nil, testCfg(), Options{HealthTTL: -1})
+				defer s.Close()
+				res := &core.Resolution{Title: 1, Release: continuationReleases(1)[0], NZB: []byte("nzb:kept")}
+				started := time.Now()
+				err := s.VerifyPlaybackResolution(core.WithExplicitPlay(t.Context()), res)
+				if took := time.Since(started); !errors.Is(err, tc.want) || took < tc.took || took > tc.took+500*time.Millisecond {
+					t.Fatalf("check = %v after %s, want %v after %s", err, took, tc.want, tc.took)
+				}
+				if s.barred(t.Context(), res.Release, res.NZB) {
+					t.Fatal("the copy is marked as broken")
+				}
+			})
+		})
+	}
+}
+
+type packWithoutVideo struct{ checks atomic.Int32 }
+
+func (h *packWithoutVideo) Check(context.Context, []byte) (bool, error) {
+	h.checks.Add(1)
+	return false, fmt.Errorf("%w: %w: 7z holds no video (9 files)", core.ErrReleaseRejected, stream.ErrNoPlayableFile)
+}
+
+// What a pack holds does not change. The next Play of the same episode leaves it out; for
+// another episode it is looked at.
+func TestAPackWithoutTheEpisodeIsCheckedOnce(t *testing.T) {
+	h := &packWithoutVideo{}
+	s := New(&fakeIndexer{}, h, nil, testCfg(), Options{HealthTTL: -1})
+	defer s.Close()
+	now := time.Now()
+	s.now = func() time.Time { return now }
+	verify := func(episode int, checks int32) {
+		t.Helper()
+		rel := core.Release{ID: fmt.Sprintf("pack-e%d", episode), Name: "Show.S01.1080p", Protocol: core.ProtocolUsenet, ContentID: "nzb:pack",
+			Info: core.ReleaseInfo{Title: "Show", Seasons: []int{1}, FullSeason: true}, Target: &core.ReleaseTarget{Season: 1, Episode: episode}}
+		err := s.VerifyPlaybackResolution(core.WithExplicitPlay(t.Context()), &core.Resolution{Release: rel, NZB: []byte("nzb:pack")})
+		if err == nil || h.checks.Load() != checks {
+			t.Fatalf("episode %d: %v after %d checks, want %d", episode, err, h.checks.Load(), checks)
+		}
+	}
+	verify(5, 1)
+	now = now.Add(failedHealthTTL + time.Minute)
+	verify(5, 1)
+	verify(6, 2)
 }

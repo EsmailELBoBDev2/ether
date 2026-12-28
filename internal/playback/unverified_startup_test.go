@@ -119,3 +119,31 @@ func TestAnUnansweredCopyOpensAfterAnotherBroke(t *testing.T) {
 		})
 	}
 }
+
+// silentCheck is a provider that does not answer the check of a kept copy.
+type silentCheck struct {
+	*fakeResolver
+	after atomic.Int32
+}
+
+func (*silentCheck) VerifyPlaybackResolution(context.Context, *core.Resolution) error {
+	return core.ErrPlaybackSourceTimeout
+}
+
+func (r *silentCheck) CheckDeferredPlaybackHealth(*core.Resolution) { r.after.Add(1) }
+
+// A check without an answer does not fail the copy: it opens, and is checked once it plays.
+// The other copy holds nothing to play.
+func TestAKeptCopyOpensWhenItsCheckGetsNoAnswer(t *testing.T) {
+	empty := mkv("empty", 20_000, time.Minute)
+	empty.OpenErr = core.ErrReleaseRejected
+	r := &silentCheck{}
+	h := newHarness(t, []*fakeRelease{mkv("kept", 20_000, time.Minute), empty}, []string{"kept", "empty"}, func(h *harness, _ *Options) {
+		r.fakeResolver = h.resolver
+		h.testEngine, h.testResolver = &contextEngine{h.engine}, r
+	})
+	ps, err := h.m.PrepareSurface(core.WithExplicitPlay(t.Context()), owner, movieKey, defaultCaps("kept"), "", false)
+	if err != nil || ps.Resolution.Release.ID != "kept" || r.after.Load() == 0 {
+		t.Fatalf("Play = %+v, %v; checked %d times after the start", ps, err, r.after.Load())
+	}
+}

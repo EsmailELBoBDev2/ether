@@ -570,7 +570,7 @@ func (s *Service) validateOne(ctx context.Context, rel core.Release) (result val
 		err := s.verifyVault(checkCtx, key)
 		endWatch()
 		if err != nil {
-			if ctx.Err() != nil || !silent() || !errors.Is(err, context.Canceled) {
+			if ctx.Err() != nil || !silent() || !wasGivenUp(err) {
 				return validation{err: err}
 			}
 			noteSilentCheck(ctx, rel.ID) // no second check below: the opening shows whether it sends anything
@@ -783,7 +783,7 @@ func (s *Service) validateOne(ctx context.Context, rel core.Release) (result val
 				} else {
 					v.healthy, v.healthCached, v.err = s.checkHealthCachedKeys(healthCtx, rel.ID, verifyKeys, v.nzb)
 				}
-				if !v.healthy && silent() && ctx.Err() == nil && errors.Is(v.err, context.Canceled) {
+				if !v.healthy && silent() && ctx.Err() == nil && wasGivenUp(v.err) {
 					noteSilentCheck(ctx, rel.ID)
 					unknown := errors.Is(v.err, core.ErrSourceLayoutUnknown)
 					v.err = context.DeadlineExceeded

@@ -203,9 +203,13 @@ func (m *Manager) vaapiHDRFallback(st *hardwareState, info core.MediaInfo, caps 
 				continue
 			}
 			m.guardDecode(&spec, "")
+			amdTone := device.feat.hasFilter("tonemapx") && device.feat.drmGraphics(device.hw).Vendor == "amd"
+			if !amdTone && spec.vaapiToneMethod(v, planPicture(spec, v, codec)) == "" {
+				continue
+			}
 			plan := planVideo(spec, v)
 			// The card can encode SDR even when the processor maps HDR.
-			if plan.err == nil && (hardwareToneGraph(plan) || device.feat.drmGraphics(device.hw).Vendor == "amd" && strings.Contains(plan.graph, "tonemapx=")) {
+			if plan.err == nil && (hardwareToneGraph(plan) || amdTone && strings.Contains(plan.graph, "tonemapx=")) {
 				return sdr, true
 			}
 		}

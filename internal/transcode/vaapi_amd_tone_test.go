@@ -79,6 +79,18 @@ func TestRadeonToneMapFallbackAndBitmap(t *testing.T) {
 		s.Accel, s.Features = st.hw, st.feat
 		mustContain(t, buildArgs(s), "-c:v hevc_vaapi", "tonemapx=")
 	})
+	t.Run("Intel without a tone method", func(t *testing.T) {
+		intel := toneCard(AccelVAAPI, func(st *hardwareState) {
+			st.hw.Encoders = append(st.hw.Encoders, "hevc_vaapi")
+			st.feat.drm = &drmGraphicsFacts{Vendor: "intel"}
+			st.feat.vaapiToneMap = func(vaapiToneKey) vaapiToneMethod { return "" }
+			st.feat.filters["tonemapx"] = true
+		})
+		d := (&Manager{}).decideFor(intel, info, core.ClientCaps{HDR10: true, VideoCodecs: []string{"hevc", "h264"}}, core.DecideOptions{MaxHeight: 1080, MaxBitrateKbps: 8000, AudioStream: -1, SubtitleStream: -1})
+		if d.ToneMap || d.VAAPISDRFallback || d.VideoCodec != "hevc" {
+			t.Fatalf("lost HEVC HDR: %+v", d)
+		}
+	})
 	t.Run("PGS", func(t *testing.T) {
 		s := baseSpec(info, core.Decision{Kind: core.DecisionTranscode, Container: ContainerFMP4, VideoCodec: "h264", MaxHeight: 1080, AudioStream: 1, AudioCopy: true, SubtitleStream: 4, BurnSubtitles: true, ToneMap: true})
 		s.Accel, s.Features = st.hw, st.feat

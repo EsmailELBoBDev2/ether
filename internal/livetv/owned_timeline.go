@@ -135,7 +135,11 @@ type ownedTimeline struct {
 	mapRes       string      // newest published media init section
 	hint         slateProfile
 	needDisc     bool // the next media segment starts a new span
-	slating      int  // consecutive slate segments in the current run
+	heldPicture  *slateClip
+	holdChecked  bool // attempt extraction only once for each published source cut
+	resumeCC     map[uint16]byte
+	resumeTicks  int64 // TS offset from a held picture until the next discontinuity
+	slating      int   // consecutive slate segments in the current run
 	slateCC      map[uint16]byte
 	notify       chan struct{}
 	inflight     bool // a producer is fetching a segment it has seen listed
@@ -735,7 +739,16 @@ func (t *ownedTimeline) tickLocked(now time.Time) {
 			// provider may well be back before they are through.
 			quiet, inputFailed, outputLate = false, false, false
 		}
-		if t.slating == 0 && !t.leavesStill.Load() && t.listsHEVCLocked() {
+		veto := t.slating == 0 && !t.leavesStill.Load() && t.listsHEVCLocked()
+		if veto && t.copyOutputDeadline && !t.holdChecked && len(t.window) > 0 &&
+			(quiet || inputFailed || outputLate) && elapsed >= t.nextDueLocked() {
+			t.holdChecked = true
+			last := t.window[len(t.window)-1]
+			if !last.slate && last.key.method == "" && last.data != nil {
+				t.heldPicture = t.holdHEVCLocked(last)
+			}
+		}
+		if veto && t.heldPicture == nil {
 			// A weak box's HEVC decoder stands still for good after the reconnect
 			// screen, while its player goes on fetching. So the last picture stays as
 			// long as the playlist can still move. After that the channel ends, and
@@ -941,6 +954,22 @@ func (t *ownedTimeline) publishLocked(seg *ownedSegment, at time.Time) {
 	if t.slating > 0 {
 		t.log.Info("owned live timeline rejoined media", "slate_segments", t.slating, "origin", seg.origin)
 	}
+	if seg.disc {
+		t.resumeTicks, t.resumeCC = 0, nil
+		if t.heldPicture != nil && t.heldPicture.ext == "ts" && seg.ext == "ts" && seg.key.method == "" {
+			last := t.window[len(t.window)-1]
+			prev, havePrev := tsSegmentFirstPTS(last.data)
+			here, ok := tsSegmentFirstPTS(seg.data)
+			if ok && havePrev {
+				t.resumeCC = t.slateCC
+				t.resumeTicks = ptsDiff(prev, here) + int64(last.dur.Seconds()*90000+0.5)
+			}
+		}
+	}
+	if t.resumeCC != nil && seg.ext == "ts" && seg.key.method == "" {
+		seg.data = shiftTS(seg.data, t.resumeTicks, t.resumeCC)
+	}
+	t.heldPicture, t.holdChecked = nil, false
 	t.slating = 0
 	t.slateCC = nil
 	t.format = mergeFormat(t.format, seg.format)
@@ -955,7 +984,9 @@ func (t *ownedTimeline) appendLocked(seg *ownedSegment, at time.Time) {
 	t.elapsed += seg.dur
 	seg.seq = t.nextSeq
 	t.nextSeq++
-	t.rebaseLocked(seg)
+	if t.heldPicture == nil {
+		t.rebaseLocked(seg)
+	}
 	pdt := t.lastPDT
 	if len(t.window) > 0 {
 		last := t.window[len(t.window)-1]
@@ -1370,14 +1401,19 @@ func (t *ownedTimeline) warmSlate() {
 }
 
 func (t *ownedTimeline) publishSlateLocked() bool {
-	clip := t.slates(t.slateProfileLocked())
+	clip := t.heldPicture
+	if clip == nil {
+		clip = t.slates(t.slateProfileLocked())
+	}
 	if clip == nil || clip.dur <= 0 || segmentHLSTarget(clip.dur) > t.target {
 		return false
 	}
 	seg := &ownedSegment{dur: clip.dur, ext: clip.ext, slate: true, origin: "slate"}
 	k := t.slating
 	if clip.ext == "m4s" {
-		t.resources[clip.initRes] = ownedResource{data: clip.init, ctype: "video/mp4"}
+		if t.heldPicture == nil {
+			t.resources[clip.initRes] = ownedResource{data: clip.init, ctype: "video/mp4"}
+		}
 		seg.mapRes = clip.initRes
 		seg.data = shiftFMP4(clip.data, clip.scales, float64(k)*clip.dur.Seconds(), uint32(k+1))
 	} else {
@@ -1387,12 +1423,17 @@ func (t *ownedTimeline) publishSlateLocked() bool {
 		seg.data = shiftTS(clip.data, int64(k)*int64(clip.dur.Seconds()*90000+0.5), t.slateCC)
 	}
 	if k == 0 {
-		seg.disc = true
-		t.spans++
+		if t.heldPicture == nil {
+			seg.disc = true
+			t.spans++
+		}
 		t.slateRuns++
 		t.needDisc = true
 		t.log.Warn("owned live timeline publishing slate", "since_last_segment", t.now().Sub(t.lastAt), "target", t.target, "reserve_depth", t.depthLocked(),
 			"producing", t.producing != nil && t.producing(), "input_failed", t.inputFailed, "fetch_in_flight", t.inflight)
+	}
+	if t.heldPicture != nil {
+		seg.span = t.spans
 	}
 	t.slating++
 	t.slateSegments++

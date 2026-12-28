@@ -63,6 +63,7 @@ type cursor struct {
 	// those reads, sorted and disjoint.
 	delivered   int64
 	raisedAfter int64 // completed-byte threshold following the last forward jump
+	playsAfter  int64 // the same following the viewer's return from another place
 	spans       []byteSpan
 }
 
@@ -414,6 +415,7 @@ func (s *source) readAtOpts(parent context.Context, p []byte, off int64, ahead b
 	}
 	fo.prefixFailure = failure
 	fo.afterJump = afterJump
+	fo.playing = cur != nil && prio == core.PriorityLive && s.playsAt(cur)
 	fo.views = views
 	if cur != nil && !afterJump && prio == core.PriorityLive {
 		fo.windowRead = windowRead{source: s, cursor: cur, ctx: ctx, offset: off}
@@ -729,6 +731,11 @@ func (s *source) readAheadPast(off, n, past int64, tally *sessionTally) (*cursor
 			s.cursors[oldest] = c
 		}
 	} else {
+		if tally := c.tally.Load(); slices.ContainsFunc(s.cursors, func(other *cursor) bool {
+			return other != c && other.tally.Load() == tally && other.used.After(c.used)
+		}) {
+			c.playsAfter = c.delivered + s.playMinBytes()
+		}
 		if off > c.next {
 			// A short jump can still match the same cursor's window.
 			// Let queued tails drain while sequential delivery resumes.
@@ -1045,6 +1052,17 @@ func (s *source) repairNeeded(c *cursor, begin, end int64) bool {
 		}
 	}
 	return false
+}
+
+// playsAt reports whether a viewer has been playing at c for a while: not at
+// the start and not after a jump.
+func (s *source) playsAt(c *cursor) bool {
+	if s.playRate.Load() <= 0 {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return c.delivered >= max(s.playMinBytes(), c.raisedAfter, c.playsAfter)
 }
 
 // untilRead is how long the reader takes to get to off at the pace of the

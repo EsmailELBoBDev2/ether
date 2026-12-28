@@ -153,6 +153,7 @@ type fetchOpts struct {
 	noHot        bool // don't fill the hot buffer (background prefetch)
 	maybeStored  bool // the disk was not asked or is late: a missing article may be there
 	hedged       bool // a live read already waited out the hedge delay on a lower lane
+	playing      bool // a live read of a viewer who has played at this place for a while
 	// drain keeps a slot charged through persistence if the waiter started
 	// the flight or is its last waiter. Other waiters may still use the data.
 	drain bool
@@ -601,6 +602,13 @@ func (e *Engine) hedgeSpeculative(ctx context.Context, rel *release, pf *postedF
 	select {
 	case <-lower.decoded:
 	case <-timer.C:
+		if fo.playing && !lower.encoderWarm {
+			// On a line with little to spare every article takes longer than
+			// the hedge delay. Ordered twice each time, they would leave the
+			// line no room to recover.
+			begin, end, _ := pf.rangeOf(i)
+			e.awaitSoon(ctx, lower, end-begin)
+		}
 		// Prefer decoded bytes if completion and the hedge deadline raced.
 		select {
 		case <-lower.decoded:
@@ -637,6 +645,11 @@ const (
 	arrivingCheck = 250 * time.Millisecond
 	// arrivingStall is how long the article may stand still meanwhile.
 	arrivingStall = time.Second
+	// arrivingSoon is how much longer the player's own read waits at most by
+	// the forecast. An order of its own would hardly be quicker.
+	arrivingSoon = time.Second
+	// arrivingEnd is when it orders its own whatever the forecast still says.
+	arrivingEnd = 1500 * time.Millisecond
 )
 
 // arrivesWithin reports whether the rest of an article of size bytes arrives
@@ -651,6 +664,55 @@ func (fl *flight) arrivesWithin(size int64, d time.Duration) bool {
 	return float64(size-got)*took.Seconds() <= float64(got)*d.Seconds()
 }
 
+// arrival is an article somebody waits for, looked at every arrivingCheck.
+type arrival struct {
+	fl   *flight
+	size int64
+	got  int64
+	last time.Time // when got changed
+}
+
+// within is arrivesWithin, and false once the article has stood still for
+// arrivingStall.
+func (a *arrival) within(d time.Duration) bool {
+	now := time.Now()
+	if got := a.fl.received.Load(); got != a.got || a.last.IsZero() {
+		a.got, a.last = got, now
+	} else if now.Sub(a.last) >= arrivingStall {
+		return false
+	}
+	return a.fl.arrivesWithin(a.size, d)
+}
+
+// awaitSoon keeps the player's own read waiting for fl as long as the rest of
+// the article is about to arrive.
+func (e *Engine) awaitSoon(ctx context.Context, fl *flight, size int64) {
+	coming := arrival{fl: fl, size: size}
+	if !coming.within(arrivingSoon) {
+		return
+	}
+	tick := time.NewTicker(arrivingCheck)
+	defer tick.Stop()
+	end := time.NewTimer(arrivingEnd)
+	defer end.Stop()
+	for {
+		select {
+		case <-fl.decoded:
+			return
+		case <-end.C:
+			return
+		case <-tick.C:
+			if !coming.within(arrivingSoon) {
+				return
+			}
+		case <-ctx.Done():
+			return
+		case <-e.ctx.Done():
+			return
+		}
+	}
+}
+
 // awaitArriving waits for slot i of pf if the reserve is receiving it and will
 // have it before the player reads it. Ordered a second time it would take its
 // size from the line again: once the player has caught up with the reserve, a
@@ -658,7 +720,7 @@ func (fl *flight) arrivesWithin(size int64, d time.Duration) bool {
 // never grows. An article still waiting for its connection, one that comes too
 // slowly or stands still, one that fails and one the reserve cannot have are
 // the caller's to order: nil, nil. The player's own read does not wait here
-// (hedgeSpeculative).
+// (hedgeSpeculative, awaitSoon).
 func (e *Engine) awaitArriving(ctx context.Context, rel *release, pf *postedFile, i int, fo fetchOpts) (*segData, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -688,7 +750,7 @@ func (e *Engine) awaitArriving(ctx context.Context, rel *release, pf *postedFile
 	}()
 	tick := time.NewTicker(arrivingCheck)
 	defer tick.Stop()
-	got, still := fl.received.Load(), time.Duration(0)
+	coming := arrival{fl: fl, size: end - begin}
 	for {
 		select {
 		case <-fl.decoded:
@@ -699,12 +761,7 @@ func (e *Engine) awaitArriving(ctx context.Context, rel *release, pf *postedFile
 			e.coalesced.Add(1)
 			return fl.seg, nil
 		case <-tick.C:
-			if now := fl.received.Load(); now != got {
-				got, still = now, 0
-			} else if still += arrivingCheck; still >= arrivingStall {
-				return nil, nil
-			}
-			if !fl.arrivesWithin(end-begin, fo.near()) || e.hot.has(key) {
+			if !coming.within(fo.near()) || e.hot.has(key) {
 				return nil, nil
 			}
 		case <-ctx.Done():

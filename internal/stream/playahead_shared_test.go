@@ -806,6 +806,24 @@ func TestNearReadingIsSharedByTwoViewers(t *testing.T) {
 	}
 }
 
+// A line that just carries two viewers of one film. Neither has much in hand, so
+// each article takes long: the players' own reads must not order again what is
+// about to arrive.
+func TestALineThatJustCarriesTwoViewers(t *testing.T) {
+	const often = 500 * time.Millisecond
+	for _, near := range []int64{1 << 20, 10 << 20} {
+		t.Run(fmt.Sprintf("%d MiB", near>>20), func(t *testing.T) {
+			r := sharedPlay{
+				viewers: []sharedViewer{{every: often}, {at: sharedFilm / 2, every: often}},
+				speed:   2.1, parallel: defaultPrefetchParallel, length: 200 * time.Second, near: near,
+			}.play(t)
+			if stood := max(r.dry[0], r.dry[1]); stood > 3*time.Second {
+				t.Errorf("a picture stood still for %v\n%v", stood, r)
+			}
+		})
+	}
+}
+
 // Several viewers ask for few articles again that each of them would not ask
 // for again alone, also when two of them read at the same place.
 func TestSeveralViewersRepeatFewRequests(t *testing.T) {

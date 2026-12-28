@@ -45,3 +45,11 @@ func (h appSettingsHost) SaveAppSettings(ctx context.Context, viewerID int64, ch
 	}
 	return appprefs.Reply{Settings: saved, Stored: true}, nil
 }
+
+func (h appSettingsHost) SaveFirstAppSettings(ctx context.Context, viewerID int64, settings json.RawMessage) (appprefs.Reply, error) {
+	saved, err := appprefs.New(h.a.db).SaveFirst(ctx, viewerID, settings)
+	if err != nil {
+		return appprefs.Reply{}, err
+	}
+	return appprefs.Reply{Settings: saved, Stored: true}, nil
+}

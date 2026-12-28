@@ -171,3 +171,31 @@ func TestGetManyReadsOnlyThePagesViewers(t *testing.T) {
 		t.Fatalf("an empty page reads %+v %v", got, err)
 	}
 }
+
+func TestSaveFirstKeepsWhatNothingIsStoredFor(t *testing.T) {
+	ctx := context.Background()
+	s := New(store.OpenTest(t))
+	want := Default()
+	want.StillWatching = 5
+	if got, err := s.SaveFirst(ctx, 7, json.RawMessage(`{"stillWatching":5}`)); err != nil || got != want {
+		t.Fatalf("saved = %+v %v, want %+v", got, err, want)
+	}
+	if got, stored, err := s.Get(ctx, 7); err != nil || !stored || got != want {
+		t.Fatalf("stored = %+v %v %v, want %+v", got, stored, err, want)
+	}
+}
+
+func TestSaveFirstLeavesTheOwnersChange(t *testing.T) {
+	ctx := context.Background()
+	s := New(store.OpenTest(t))
+	owner, err := s.Save(ctx, 7, json.RawMessage(`{"autoplayNext":false}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.SaveFirst(ctx, 7, json.RawMessage(`{"autoplayNext":true,"skipIntro":"off"}`)); err != nil || got != owner {
+		t.Fatalf("answered = %+v %v, want the owner's %+v", got, err, owner)
+	}
+	if got, _, err := s.Get(ctx, 7); err != nil || got != owner {
+		t.Fatalf("stored = %+v %v, want the owner's %+v", got, err, owner)
+	}
+}

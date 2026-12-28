@@ -48,6 +48,13 @@ func (f *fakeAppSettings) SaveAppSettings(_ context.Context, _ int64, change jso
 	return appprefs.Reply{Settings: next, Stored: true}, nil
 }
 
+func (f *fakeAppSettings) SaveFirstAppSettings(ctx context.Context, id int64, settings json.RawMessage) (appprefs.Reply, error) {
+	if f.stored {
+		return appprefs.Reply{Settings: f.doc, Stored: true}, nil
+	}
+	return f.SaveAppSettings(ctx, id, settings)
+}
+
 func TestUserShowsAppSettings(t *testing.T) {
 	doc := appprefs.Default()
 	doc.AutoplayNext = false
@@ -172,6 +179,56 @@ func TestUserIsNotAnsweredWithoutTheViewersAppSettings(t *testing.T) {
 			}
 			if settings.saves != 0 {
 				t.Errorf("saves = %d, want none", settings.saves)
+			}
+		})
+	}
+}
+
+// What an app saves in the user's configuration comes back in the next user it
+// asks for, also while the console shows none of it.
+func TestAppSettingsSavedByAnAppComeBack(t *testing.T) {
+	for _, protocol := range []frontend.Protocol{"jellyfin", "emby"} {
+		t.Run(string(protocol), func(t *testing.T) {
+			settings := &fakeAppSettings{doc: appprefs.Default()}
+			identity := frontendtest.Identity{
+				ResolveFunc: func(context.Context, string) (*frontend.Viewer, error) { return &frontend.Viewer{ID: 7}, nil },
+			}
+			inst, err := mount(context.Background(), frontend.Host{Identity: identity, AppSettings: settings}, "test", protocol)
+			if err != nil {
+				t.Fatal(err)
+			}
+			id, err := ids.GUID(ids.User, 7)
+			if err != nil {
+				t.Fatal(err)
+			}
+			do := func(method, path, body string) *httptest.ResponseRecorder {
+				r := httptest.NewRequest(method, path, strings.NewReader(body))
+				r.Header.Set("X-Emby-Token", "grant")
+				w := httptest.NewRecorder()
+				inst.Handler().ServeHTTP(w, r)
+				return w
+			}
+			for _, step := range []struct {
+				autoplay bool
+				intro    string
+			}{{false, "None"}, {true, "AutoSkip"}, {false, "ShowButton"}} {
+				change := map[string]any{"EnableNextEpisodeAutoPlay": step.autoplay}
+				if protocol == "emby" {
+					change["IntroSkipMode"] = step.intro
+				}
+				body, _ := json.Marshal(change)
+				if w := do("POST", "/Users/"+id+"/Configuration", string(body)); w.Code != 204 {
+					t.Fatalf("save %s = %d %s", body, w.Code, w.Body)
+				}
+				var me struct{ Configuration map[string]any }
+				if w := do("GET", "/Users/Me", ""); w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &me) != nil {
+					t.Fatalf("own user = %d %s", w.Code, w.Body)
+				}
+				for key, want := range change {
+					if got := me.Configuration[key]; got != want {
+						t.Errorf("after saving %s, %s = %v, want %v", body, key, got, want)
+					}
+				}
 			}
 		})
 	}

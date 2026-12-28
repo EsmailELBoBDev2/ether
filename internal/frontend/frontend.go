@@ -517,6 +517,9 @@ type AppSettings interface {
 	// SaveAppSettings applies a change to any subset of the fields. A
 	// change that breaks a rule is an appprefs.Invalid.
 	SaveAppSettings(ctx context.Context, viewerID int64, change json.RawMessage) (appprefs.Reply, error)
+	// SaveFirstAppSettings is SaveAppSettings while nothing is stored for
+	// the viewer. Otherwise it changes nothing and answers what is stored.
+	SaveFirstAppSettings(ctx context.Context, viewerID int64, settings json.RawMessage) (appprefs.Reply, error)
 }
 
 // VelaPlayback joins a public Vela session and device to its current play.

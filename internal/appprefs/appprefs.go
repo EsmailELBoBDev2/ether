@@ -191,6 +191,17 @@ func (s *Store) GetMany(ctx context.Context, viewerIDs []int64) (map[int64]Docum
 // the transaction that writes them, so a change another node made a moment
 // ago is kept.
 func (s *Store) Save(ctx context.Context, viewerID int64, change json.RawMessage) (Document, error) {
+	return s.save(ctx, viewerID, change, false)
+}
+
+// SaveFirst is Save for the settings a device had before the server kept any.
+// It writes only while nothing is stored for the viewer. Otherwise it answers
+// what is stored: the owner may have chosen something since the device asked.
+func (s *Store) SaveFirst(ctx context.Context, viewerID int64, settings json.RawMessage) (Document, error) {
+	return s.save(ctx, viewerID, settings, true)
+}
+
+func (s *Store) save(ctx context.Context, viewerID int64, change json.RawMessage, first bool) (Document, error) {
 	if s == nil || viewerID <= 0 {
 		return Default(), errors.New("appprefs: invalid viewer")
 	}
@@ -203,9 +214,12 @@ func (s *Store) Save(ctx context.Context, viewerID int64, change json.RawMessage
 	if err := store.LockKey(ctx, store.DialectOf(s.db), tx, "app-settings:"+strconv.FormatInt(viewerID, 10)); err != nil {
 		return Default(), err
 	}
-	current, _, err := read(ctx, tx, viewerID)
+	current, stored, err := read(ctx, tx, viewerID)
 	if err != nil {
 		return Default(), err
+	}
+	if first && stored {
+		return current, nil
 	}
 	doc, err := Patch(current, change)
 	if err != nil {

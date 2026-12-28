@@ -13,6 +13,9 @@ import (
 // answers {settings, stored}; stored is false until the viewer or the
 // owner first saves them, so Vela can upload what a device already had. PUT
 // takes {settings: {...any subset...}, idempotencyKey} and answers like GET.
+// With firstUpload: true it writes only while nothing is stored, and otherwise
+// answers what is stored, so a device's own settings never undo what the owner
+// or another device saved after this one asked.
 // Servers without app settings answer 404, and Vela keeps them per device.
 func (i *instance) appSettings(w http.ResponseWriter, r *http.Request) {
 	viewer, _, err := i.viewer(r)
@@ -37,14 +40,19 @@ func (i *instance) appSettings(w http.ResponseWriter, r *http.Request) {
 	// PATCH, DELETE), so the body is still on the request: read it here,
 	// as the other PUT routes do. Saving the same settings twice is harmless.
 	var in struct {
-		Settings json.RawMessage `json:"settings"`
+		Settings    json.RawMessage `json:"settings"`
+		FirstUpload bool            `json:"firstUpload"`
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10))
 	if dec.Decode(&in) != nil || len(in.Settings) == 0 || in.Settings[0] != '{' {
 		problem(w, http.StatusBadRequest, "request", "invalid_request")
 		return
 	}
-	reply, err := i.host.AppSettings.SaveAppSettings(r.Context(), viewer.ID, in.Settings)
+	save := i.host.AppSettings.SaveAppSettings
+	if in.FirstUpload {
+		save = i.host.AppSettings.SaveFirstAppSettings
+	}
+	reply, err := save(r.Context(), viewer.ID, in.Settings)
 	var invalid frontend.AppSettingsInvalid
 	switch {
 	case errors.As(err, &invalid):

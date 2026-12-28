@@ -39,6 +39,13 @@ func (f *fakeAppSettings) SaveAppSettings(_ context.Context, viewerID int64, cha
 	return appprefs.Reply{Settings: next, Stored: true}, nil
 }
 
+func (f *fakeAppSettings) SaveFirstAppSettings(ctx context.Context, viewerID int64, settings json.RawMessage) (appprefs.Reply, error) {
+	if doc, ok := f.docs[viewerID]; ok {
+		return appprefs.Reply{Settings: doc, Stored: true}, nil
+	}
+	return f.SaveAppSettings(ctx, viewerID, settings)
+}
+
 func appSettingsRequest(t *testing.T, i *instance, method, body string) (*httptest.ResponseRecorder, appprefs.Reply) {
 	t.Helper()
 	// The body travels on the request itself, as from a real client: PUT is
@@ -75,6 +82,26 @@ func TestAppSettingsReadAndSave(t *testing.T) {
 	w, reply = appSettingsRequest(t, i, http.MethodGet, "")
 	if w.Code != http.StatusOK || !reply.Stored || reply.Settings.SkipIntro != "automatic" {
 		t.Fatalf("read back = %d %+v", w.Code, reply)
+	}
+}
+
+// A device sends what it had, asking to keep it only if it is the first.
+func TestAppSettingsFirstUpload(t *testing.T) {
+	const upload = `{"settings":{"autoplayNext":true,"skipIntro":"automatic"},"firstUpload":true}`
+	settings := &fakeAppSettings{docs: map[int64]appprefs.Document{}}
+	i := &instance{host: frontend.Host{Identity: identityFake{}, AppSettings: settings}}
+	if w, reply := appSettingsRequest(t, i, http.MethodPut, upload); w.Code != http.StatusOK || !reply.Stored || reply.Settings.SkipIntro != "automatic" {
+		t.Fatalf("the first upload = %d %s", w.Code, w.Body)
+	}
+	owner := appprefs.Default()
+	owner.AutoplayNext, owner.SkipIntro = false, "off"
+	settings.docs[1] = owner
+	if w, reply := appSettingsRequest(t, i, http.MethodPut, upload); w.Code != http.StatusOK || !reply.Stored || reply.Settings != owner || settings.docs[1] != owner {
+		t.Fatalf("an upload after the owner's change = %d %s, stored %+v", w.Code, w.Body, settings.docs[1])
+	}
+	// Without the mark it is an ordinary change.
+	if _, reply := appSettingsRequest(t, i, http.MethodPut, `{"settings":{"skipIntro":"button"}}`); reply.Settings.SkipIntro != "button" || reply.Settings.AutoplayNext {
+		t.Fatalf("a later change = %+v", reply)
 	}
 }
 

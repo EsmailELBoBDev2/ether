@@ -33,6 +33,7 @@ type searchCacheWrite struct {
 	private           []string
 	keys              []namedSecret
 	expires           time.Time
+	storedAt          time.Time
 	elapsedExpiry     time.Time
 	indexer, identity string
 }
@@ -326,8 +327,8 @@ func (w *searchCacheWriter) flush(ctx context.Context, batch []*searchCacheWrite
 		if len(packed) > searchCacheRowLimit {
 			overflow[job.key], packed = packed, searchCachePartsMarker
 		}
-		values = append(values, "(?,?,?,?)")
-		args = append(args, job.key, job.indexer, packed, job.expires.Unix())
+		values = append(values, "(?,?,?,?,?)")
+		args = append(args, job.key, job.indexer, packed, job.expires.Unix(), job.storedAt.Unix())
 		keys = append(keys, job.key)
 	}
 	if len(values) == 0 {
@@ -351,8 +352,8 @@ func (w *searchCacheWriter) persist(ctx context.Context, values []string, args, 
 		return err
 	}
 	defer finish()
-	if _, err := tx.ExecContext(ctx, `INSERT INTO newznab_cache(cache_key,indexer_id,results,expires_at) VALUES `+strings.Join(values, ",")+
-		` ON CONFLICT(cache_key) DO UPDATE SET results=excluded.results, expires_at=excluded.expires_at`, args...); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO newznab_cache(cache_key,indexer_id,results,expires_at,stored_at) VALUES `+strings.Join(values, ",")+
+		` ON CONFLICT(cache_key) DO UPDATE SET results=excluded.results, expires_at=excluded.expires_at, stored_at=excluded.stored_at`, args...); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM newznab_cache_parts WHERE cache_key IN (`+

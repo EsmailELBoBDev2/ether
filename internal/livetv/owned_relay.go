@@ -1277,9 +1277,19 @@ func (p *relayProducer) reencodeDecision() (core.Decision, bool) {
 	p.mu.Lock()
 	info, dec := p.info, p.dec
 	p.mu.Unlock()
-	next := p.s.transcoder().Decide(info, p.caps, liveAudioOptions(info, p.caps))
+	caps, opts := p.caps, liveAudioOptions(info, p.caps)
+	next := p.s.transcoder().Decide(info, caps, opts)
 	if next.VideoCopy {
 		return next, false
+	}
+	if caps.Protocol == "vela" && next.VideoCodec == "hevc" && transcode.OutputDynamicRange(info, next) == "sdr" &&
+		caps.SupportsVideo("h264") && (len(caps.TranscodeVideoCodecs) == 0 || slices.Contains(caps.TranscodeVideoCodecs, "h264")) {
+		// The encoder has a troubled stream to decode as well. H.264 spares a processor
+		// that has to do both from making HEVC at live speed.
+		caps.TranscodeVideoCodecs = []string{"h264"}
+		if other := p.s.transcoder().Decide(info, caps, opts); other.EncodesVideo(info) && other.VideoCodec == "h264" {
+			next = other
+		}
 	}
 	next.Container = dec.Container
 	return next, true

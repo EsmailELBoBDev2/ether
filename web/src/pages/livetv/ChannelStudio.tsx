@@ -1165,7 +1165,6 @@ function SourceHealth({ status }: { status?: SourceStatus }) {
     learned?.formatChanges
       ? tn(learned.formatChanges, "{count} format change", "{count} format changes")
       : "",
-    learned?.startsConverted ? t("starts converted for a clean picture") : "",
   ]
     .filter(Boolean)
     .join(" · ");

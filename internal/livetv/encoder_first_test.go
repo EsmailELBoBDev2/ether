@@ -80,8 +80,8 @@ func encoders(t *testing.T, limit int) *transcode.Manager {
 	return m
 }
 
-// A channel whose history asks for conversion plays copied when no encoder is
-// free, over one line. Only somebody who can't take its picture is told that the
+// A channel with a history of trouble plays copied where no encoder is free, over one
+// line. Only somebody who can't take its picture is told that the
 // server is full, and only for them a recording gives way.
 func TestAFullServerCopiesWhatNeedsNoEncoder(t *testing.T) {
 	for _, tc := range []struct {
@@ -120,9 +120,6 @@ func TestAFullServerCopiesWhatNeedsNoEncoder(t *testing.T) {
 			}
 			tc.evidence.Media = time.Minute
 			s.noteSourceEvidence(c.ID, c.StreamSources[0], tc.evidence)
-			if !s.preferSteadyAtTune(c, broadcastKey{channelID: c.ID}) {
-				t.Fatal("the channel would be copied anyway")
-			}
 			busy, err := spy.ReserveChannelEncoder(t.Context(), transcode.ChannelWork{Codec: "h264", Height: 720, FPSNum: 25, FPSDen: 1}, "")
 			if err != nil {
 				t.Fatal(err)
@@ -160,7 +157,8 @@ func TestAFullServerCopiesWhatNeedsNoEncoder(t *testing.T) {
 			if err == nil {
 				defer s.Stop(context.Background(), info.ID, owner)
 				requests, encoders := spy.snapshot()
-				if encoders != 0 || len(requests) == 0 || requests[len(requests)-1].Decision.VideoCopy != tc.copied {
+				if relayed := len(requests) > 0; tc.copied && (encoders != 0 || !relayed || !requests[len(requests)-1].Decision.VideoCopy) ||
+					!tc.copied && encoders == 0 && (!relayed || requests[len(requests)-1].Decision.VideoCopy) {
 					t.Fatalf("%d encoders of the shared output, then %+v", encoders, requests)
 				}
 			}

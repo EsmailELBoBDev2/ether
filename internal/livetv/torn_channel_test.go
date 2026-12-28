@@ -1,6 +1,7 @@
 package livetv
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"os/exec"
@@ -66,7 +67,8 @@ func tornProvider(t *testing.T, args ...string) (*httptest.Server, *providerLine
 }
 
 // A channel whose picture is damaged for good begins as a copy and changes to the encoder
-// while it runs, for a viewer of MP4 pieces as well. Where no encoder is free, the copy
+// while it runs, for a viewer of MP4 pieces as well, at the second and third start as at
+// the first. Where no encoder is free, the copy
 // plays on undisturbed, over the same line.
 func TestATornChannelIsConvertedWhileItRuns(t *testing.T) {
 	hevc := []string{"-c:v", "libx265", "-preset", "ultrafast", "-x265-params", "keyint=50:min-keyint=50:scenecut=0:repeat-headers=1:log-level=none", "-b:v", "2M"}
@@ -97,33 +99,41 @@ func TestATornChannelIsConvertedWhileItRuns(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if err := normalizeStreamSources(&c); err != nil {
+				t.Fatal(err)
+			}
 			u := &core.User{ID: 1, IsOwner: true}
-			info, err := s.Tune(t.Context(), u, c.ID, core.ClientCaps{ClientID: "tv", Protocol: "vela", VideoCodecs: []string{"h264", "hevc"}, AudioCodecs: []string{"aac"}, HLSContainers: []string{tc.container}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer s.Stop(t.Context(), info.ID, u)
-			ss, err := s.getSession(t.Context(), info.ID, u)
-			if err != nil {
-				t.Fatal(err)
-			}
-			ss.mu.Lock()
-			lease := ss.owned
-			ss.mu.Unlock()
-			if lease == nil || lease.relay == nil {
-				t.Fatal("the channel does not start as a copy")
-			}
-			p := lease.relay
-			state := func() (copied bool, producers int, container string) {
+			start := func() (*relayProducer, func() (bool, int), func()) {
+				t.Helper()
+				info, err := s.Tune(t.Context(), u, c.ID, core.ClientCaps{ClientID: "tv", Protocol: "vela", VideoCodecs: []string{"h264", "hevc"}, AudioCodecs: []string{"aac"}, HLSContainers: []string{tc.container}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				ss, err := s.getSession(t.Context(), info.ID, u)
+				if err != nil {
+					t.Fatal(err)
+				}
+				ss.mu.Lock()
+				lease := ss.owned
+				ss.mu.Unlock()
+				if lease == nil || lease.relay == nil {
+					t.Fatal("the channel does not start as a copy")
+				}
+				p := lease.relay
+				state := func() (copied bool, producers int) {
+					p.mu.Lock()
+					defer p.mu.Unlock()
+					return p.dec.VideoCopy, p.gen
+				}
+				copied, _ := state()
 				p.mu.Lock()
-				defer p.mu.Unlock()
-				return p.dec.VideoCopy, p.gen, p.dec.Container
+				container := p.dec.Container
+				p.mu.Unlock()
+				if want := map[string]string{"fmp4": transcode.ContainerFMP4, "mpegts": transcode.ContainerMPEGTS}[tc.container]; !copied || container != want {
+					t.Fatalf("starts copied %t, in %s", copied, container)
+				}
+				return p, state, func() { s.Stop(context.Background(), info.ID, u) }
 			}
-			copied, before, container := state()
-			if want := map[string]string{"fmp4": transcode.ContainerFMP4, "mpegts": transcode.ContainerMPEGTS}[tc.container]; !copied || container != want {
-				t.Fatalf("starts copied %t, in %s", copied, container)
-			}
-			opened := lines.Load()
 			until := func(what string, done func() bool) {
 				t.Helper()
 				for began := time.Now(); !done(); time.Sleep(50 * time.Millisecond) {
@@ -133,14 +143,25 @@ func TestATornChannelIsConvertedWhileItRuns(t *testing.T) {
 				}
 			}
 			if !tc.full {
-				until("the broken picture is copied on", func() bool { copied, _, _ := state(); return !copied })
+				for i := range 3 {
+					_, state, stop := start()
+					began := time.Now()
+					until("the broken picture is copied on", func() bool { copied, _ := state(); return !copied })
+					t.Logf("start %d: converted %.1f s after the answer", i+1, time.Since(began).Seconds())
+					stop()
+					until("the damage is not in the history", func() bool { h, _ := s.sourceHistory(c.ID, c.StreamSources[0]); return h.DamageEvents > 0 })
+				}
 				return
 			}
+			p, state, stop := start()
+			defer stop()
+			opened := lines.Load()
+			_, before := state()
 			until("nobody tried to convert it", p.damaged.Load)
 			listed := func() int64 { p.tl.mu.Lock(); defer p.tl.mu.Unlock(); return p.tl.window[len(p.tl.window)-1].seq }
 			last := listed()
 			until("the copy stands still", func() bool { return listed() >= last+5 })
-			copied, after, _ := state()
+			copied, after := state()
 			if !copied || after > before+1 || lines.Load() != opened || p.tl.slateRunCount() != 0 {
 				t.Fatalf("copied %t, %d producers after %d, %d lines after %d, %d reconnect screens", copied, after, before, lines.Load(), opened, p.tl.slateRunCount())
 			}

@@ -339,7 +339,6 @@ export type SourceStatus = {
     longGop?: boolean;
     stallsPerHour?: number;
     formatChanges?: number;
-    startsConverted?: boolean;
   };
 };
 export type PreviewSession = {

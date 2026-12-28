@@ -49,3 +49,30 @@ func TestPassingNullResourcesDoNotRevokeViewer(t *testing.T) {
 		t.Fatalf("healthy recheck after null resources: %v, stored active=%d", err, active)
 	}
 }
+
+func TestPassingMaintenancePageDoesNotRevokeAllFriends(t *testing.T) {
+	s, _, _ := setup(t)
+	ctx := context.Background()
+	hc := &http.Client{Transport: passingPlexReply(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{Request: r, StatusCode: 200, Header: http.Header{"Content-Type": {"text/html"}}, Body: io.NopCloser(strings.NewReader("<html><body>Service temporarily unavailable</body></html>"))}, nil
+	})}
+	c, err := plextv.New(plextv.Options{BaseURL: "https://example.invalid", HTTPClient: hc, Identity: plextv.Identity{Product: "Plex Media Server", ClientIdentifier: "mid"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []int64{100, 101} {
+		if s.ActivePlexUserByPlexID(id) == nil {
+			t.Fatalf("fixture missing %d", id)
+		}
+	}
+	if friends, err := c.Friends(ctx, "server-token"); err == nil {
+		if err := s.SyncFriends(ctx, friends); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, id := range []int64{100, 101} {
+		if s.ActivePlexUserByPlexID(id) == nil {
+			t.Errorf("maintenance page revoked friend %d", id)
+		}
+	}
+}

@@ -97,7 +97,21 @@ func TestNearReadAheadTakesOverWhatIsArriving(t *testing.T) {
 			reserve: func(ctx context.Context, receive func(int)) error {
 				return errors.Join(quietFor(ctx, 10*time.Second), receiveFor(ctx, receive, time.Second))
 			},
-			asked: []core.Priority{reserve, near}, nearBy: 1500 * time.Millisecond, reserveBy: 11 * time.Second,
+			asked: []core.Priority{reserve, near}, nearBy: 4500 * time.Millisecond, reserveBy: 11 * time.Second,
+		},
+		{
+			name: "only just ordered",
+			reserve: func(ctx context.Context, receive func(int)) error {
+				return errors.Join(quietFor(ctx, 3*time.Second), receiveFor(ctx, receive, 2*time.Second))
+			},
+			asked: []core.Priority{reserve}, nearBy: 5 * time.Second, reserveBy: 5 * time.Second,
+		},
+		{
+			name: "only just ordered, and the player reads it soon", ahead: 9 * time.Second,
+			reserve: func(ctx context.Context, receive func(int)) error {
+				return errors.Join(quietFor(ctx, 3*time.Second), receiveFor(ctx, receive, 2*time.Second))
+			},
+			asked: []core.Priority{reserve, near}, nearBy: 1500 * time.Millisecond, reserveBy: 5 * time.Second,
 		},
 		{
 			name: "asked of the next provider after an answer without the article",
@@ -105,7 +119,7 @@ func TestNearReadAheadTakesOverWhatIsArriving(t *testing.T) {
 				receive(40)
 				return errors.Join(quietFor(ctx, 10*time.Second), receiveFor(ctx, receive, time.Second))
 			},
-			asked: []core.Priority{reserve, near}, nearBy: 1500 * time.Millisecond, reserveBy: 11 * time.Second,
+			asked: []core.Priority{reserve, near}, nearBy: 4500 * time.Millisecond, reserveBy: 11 * time.Second,
 		},
 		{
 			name: "standing still",

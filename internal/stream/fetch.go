@@ -641,6 +641,9 @@ func (e *Engine) hedgeSpeculative(ctx context.Context, rel *release, pf *postedF
 const (
 	// arrivingBytes is more than a provider's answer without an article.
 	arrivingBytes = 512
+	// arrivingFirst is how long the near read-ahead leaves the reserve's order
+	// to bring its first bytes, when the player is far from needing it.
+	arrivingFirst = 3 * time.Second
 	// arrivingCheck is how often the near read-ahead looks at an article it
 	// waits for.
 	arrivingCheck = 250 * time.Millisecond
@@ -716,22 +719,30 @@ func (e *Engine) awaitSoon(ctx context.Context, fl *flight, size int64) {
 
 // awaitArriving waits for slot i of pf if the reserve is receiving it and will
 // have it before the player reads it. Ordered a second time it would take its
-// size from the line again: once the player has caught up with the reserve, a
-// line without much to spare then carries every article twice and the reserve
-// never grows. An article still waiting for its connection, one that comes too
-// slowly or stands still, one that fails and one the reserve cannot have are
-// the caller's to order: nil, nil. The player's own read does not wait here
-// (hedgeSpeculative, awaitSoon).
+// size from the line again: once the near read-ahead has caught up with the
+// reserve, both order the same articles at the same moment, a line without much
+// to spare carries each of them twice, and the reserve never grows. One without
+// a byte yet has arrivingFirst for that, unless the player reads it soon. One
+// that comes too slowly or stands still, one that fails and one the reserve
+// cannot have are the caller's to order: nil, nil. The player's own read does
+// not wait here (hedgeSpeculative, awaitSoon).
 func (e *Engine) awaitArriving(ctx context.Context, rel *release, pf *postedFile, i int, fo fetchOpts) (*segData, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	key := segKey{rel.digest, pf.cacheSlot(i)}
 	begin, end, _ := pf.rangeOf(i)
-	inTime := fo.near()
+	left, asked := fo.near(), time.Now()
 	e.mu.Lock()
 	fl := e.flights[flightKey{key, core.PriorityPrefetch}]
-	if e.closed || fl == nil || fl.waiters == 0 || fl.decodedClosed || fl.cacheID != fo.cacheID || !fl.arrivesWithin(end-begin, inTime) ||
+	coming := arrival{fl: fl, size: end - begin}
+	inTime := func(left time.Duration) bool {
+		if fl.received.Load() < arrivingBytes {
+			return left > comfortable && time.Since(asked) < arrivingFirst
+		}
+		return coming.within(left)
+	}
+	if e.closed || fl == nil || fl.waiters == 0 || fl.decodedClosed || fl.cacheID != fo.cacheID || !inTime(left) ||
 		e.hot.has(key) || e.flights[flightKey{key, core.PriorityLive}] != nil || e.flights[flightKey{key, core.PriorityReadahead}] != nil {
 		e.mu.Unlock()
 		return nil, nil
@@ -751,7 +762,6 @@ func (e *Engine) awaitArriving(ctx context.Context, rel *release, pf *postedFile
 	}()
 	tick := time.NewTicker(arrivingCheck)
 	defer tick.Stop()
-	coming := arrival{fl: fl, size: end - begin}
 	for {
 		select {
 		case <-fl.decoded:
@@ -762,7 +772,7 @@ func (e *Engine) awaitArriving(ctx context.Context, rel *release, pf *postedFile
 			e.coalesced.Add(1)
 			return fl.seg, nil
 		case <-tick.C:
-			if !coming.within(fo.near()) || e.hot.has(key) {
+			if !inTime(fo.near()) || e.hot.has(key) {
 				return nil, nil
 			}
 		case <-ctx.Done():

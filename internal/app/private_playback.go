@@ -50,6 +50,7 @@ func (a *App) buildClusterPlaybackOptionsWithGuard(p *deploymentRuntime, ledger 
 	// both real worker preflight and execution; all other extensions stay closed.
 	capabilities := remotetranscode.Supported()
 	capabilities.Keyframes = true
+	capabilities.MuxedSubtitles = true
 	capabilities.AuthoredRamp = true
 	capabilities.CopyTimeline = true
 	o.RemoteCapabilities, o.WorkerCapabilities = capabilities, capabilities

@@ -1934,6 +1934,17 @@ func matroskaSubtitle(s runSpec) *core.StreamInfo {
 	return sub
 }
 
+// MuxedSourceSubtitle reports a decision whose selected subtitle is a text track
+// of the source file, written into the Matroska segments. Any node that reads the
+// source can write it: nothing is fetched, staged or burned.
+func MuxedSourceSubtitle(info core.MediaInfo, d core.Decision, protocol string) bool {
+	if d.SubtitleStream < 0 || d.BurnSubtitles || protocol != "" && protocol != core.ProtocolHLS {
+		return false
+	}
+	sub := matroskaSubtitle(runSpec{Info: info, Decision: d, Protocol: core.ProtocolHLS})
+	return sub != nil && IsTextSubtitle(sub.Codec) && !sub.External && sub.ExternalURL == ""
+}
+
 // matroskaSubtitleTrackArgs describes the one subtitle track the segments
 // carry. It is the track the viewer picked, so it is flagged default:
 // ExoPlayer (Plex for Android and Android TV) picks a text track by its

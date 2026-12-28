@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
@@ -16,6 +17,25 @@ type encodeSpeedFixture struct {
 	s   *Session
 	r   *run
 	now time.Time
+}
+
+// launchFrom starts the same owned HLS producer even for a DASH player.
+// Protocol and StableTSOpening are both unset in that request.
+func TestLiveProducerCanResize(t *testing.T) {
+	for _, container := range []string{ContainerMPEGTS, ContainerFMP4} {
+		t.Run(container, func(t *testing.T) {
+			m := newTestManager(t, newFakeRunner(), config.Transcode{})
+			f := newEncodeSpeedFixture(core.ProtocolHLS)
+			d := f.r.spec.Decision
+			d.Container = container
+			s := startSession(t, m, core.HLSRequest{SessionID: "livetv-test", InputURL: "http://localhost/input", LiveInput: true, OwnedRelay: true, Info: f.r.spec.Info, Decision: d, SegmentDuration: 2 * time.Second, LazyStart: true})
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			if !s.ownedRelay || s.isDASH() || s.contract != nil || s.sourceLimitPicture != nil || s.staticTSQuality || !s.canChangeEncodeQualityLocked(0, 1, 0) {
+				t.Fatal("relay producer cannot change at the next unpublished segment")
+			}
+		})
+	}
 }
 
 func newEncodeSpeedFixture(proto string) *encodeSpeedFixture {
@@ -227,5 +247,89 @@ func TestLiveEncodeWindows(t *testing.T) {
 		if i < 6 && got != 0 || i == 6 && got != 1440 {
 			t.Fatalf("window %d chose %d", i, got)
 		}
+	}
+}
+
+func TestLiveReaderPressure(t *testing.T) {
+	for _, tc := range []struct {
+		name                    string
+		piece, cadence, percent int
+		speculative, lower      bool
+	}{
+		{"selected size", 2, 2, 70, false, true},
+		{"slightly behind", 2, 2, 96, false, true},
+		{"almost", 2, 2, 99, false, true},
+		{"six", 6, 6, 70, false, true},
+		{"ten", 10, 10, 70, false, true},
+		{"six late", 6, 10, 100, false, false},
+		{"ten late", 10, 16, 100, false, false},
+		{"speculative", 2, 2, 70, true, false},
+		{"decoder unchanged", 2, 2, 70, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newEncodeSpeedFixture(core.ProtocolHLS)
+			s, r := f.s, f.r
+			s.log = slog.New(slog.DiscardHandler)
+			s.liveInput, s.ownedRelay, r.spec.LiveInput = true, true, true
+			s.qualityPinned, s.speculative, s.headerRecovering = true, tc.speculative, true
+			s.container = ContainerMPEGTS
+			r.produced, r.maxDone = 10, 9
+			var given, out time.Duration
+			s.liveInputGiven = func(time.Time) (time.Duration, time.Time) { return given, r.started }
+			for sec := 2; sec <= 42; sec += 2 {
+				given = time.Duration((1+sec/tc.cadence)*tc.piece) * time.Second
+				out = min(given, out+time.Duration(tc.percent)*20*time.Millisecond)
+				f.sample(time.Duration(sec)*time.Second, out)
+				if d, ok := s.capacityDecisions[0]; ok {
+					if tc.name == "decoder unchanged" && r.spec.Decision.MaxHeight == 2160 {
+						r.spec.Decision = d
+						continue
+					}
+					if !tc.lower && (tc.name != "decoder unchanged" || d.MaxHeight < 1440) {
+						t.Fatalf("unnecessary %dp at %ds", d.MaxHeight, sec)
+					}
+					if tc.lower {
+						t.Logf("first step at %ds", sec)
+						return
+					}
+				}
+			}
+			if tc.lower || tc.name == "decoder unchanged" && r.spec.Decision.MaxHeight == 2160 {
+				t.Fatal("never got smaller")
+			}
+		})
+	}
+}
+
+// The input keeps only the last 32 segment deliveries. The machine can
+// start falling behind later, with a different first delivery each time.
+func TestLiveReaderPressureAfterLongTune(t *testing.T) {
+	f := newEncodeSpeedFixture(core.ProtocolHLS)
+	s, r := f.s, f.r
+	s.log = slog.New(slog.DiscardHandler)
+	s.liveInput, s.ownedRelay, r.spec.LiveInput = true, true, true
+	s.headerRecovering = true
+	s.container = ContainerFMP4
+	r.spec.Info.Container = "hls"
+	r.produced, r.maxDone = 40, 39
+	s.liveInputGiven = func(from time.Time) (time.Duration, time.Time) {
+		var first time.Time
+		var media time.Duration
+		for n := range 32 {
+			at := f.now.Add(-time.Duration(31-n) * 2 * time.Second)
+			if !at.Before(from) {
+				if first.IsZero() {
+					first = at
+				}
+				media += 2 * time.Second
+			}
+		}
+		return media, first
+	}
+	for sec := 100; sec <= 120; sec += 2 {
+		f.sample(time.Duration(sec)*time.Second, time.Duration(sec)*700*time.Millisecond)
+	}
+	if s.capacityDecisions[0].MaxHeight == 0 {
+		t.Fatal("full delivery history hid sustained pressure")
 	}
 }

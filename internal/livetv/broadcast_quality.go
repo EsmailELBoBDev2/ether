@@ -414,6 +414,7 @@ const (
 // pictureHealth turns samples into step-down and return decisions.
 type pictureHealth struct {
 	speed                                    transcode.LiveEncodeSpeed
+	beforeResize                             float64
 	slowSince, healthySince, settled, raised time.Time
 	wait                                     time.Duration
 	backlog, late                            int
@@ -449,7 +450,7 @@ func (h *pictureHealth) observe(now time.Time, s pictureSample) (down, up bool) 
 	}
 	h.repeats = h.repeats[max(0, len(h.repeats)-pictureRepeatLooks):]
 	often := s.repeats-h.repeats[0] > s.fps
-	if s.repeating || s.speed > 0 && s.speed < 0.98 && growing {
+	if s.repeating || s.speed > 0 && s.speed < 1 && growing {
 		if h.slowSince.IsZero() {
 			h.slowSince = now
 		}
@@ -546,7 +547,8 @@ func (b *broadcast) watchPicture(ctx context.Context, r *broadcastRendition) {
 		case <-yielded:
 			yielding = true
 		}
-		change, was := b.stepPicture(time.Now(), r, b.samplePicture(r), yielding)
+		sample := b.samplePicture(r)
+		change, was := b.stepPicture(time.Now(), r, sample, yielding)
 		if change == nil {
 			if yielding {
 				// Nothing to give up yet. Ask again in a second.
@@ -574,6 +576,9 @@ func (b *broadcast) watchPicture(ctx context.Context, r *broadcastRendition) {
 		case was && !busy:
 			r.health.returned(now)
 		default:
+			if busy && !b.shared() {
+				r.health.beforeResize = sample.speed
+			}
 			r.health.settle(now)
 		}
 	}
@@ -582,6 +587,8 @@ func (b *broadcast) watchPicture(ctx context.Context, r *broadcastRendition) {
 // stepPicture applies one sample and reports the change it asked for, and whether
 // r was lowered for load before it.
 func (b *broadcast) stepPicture(now time.Time, r *broadcastRendition, sample pictureSample, yielding bool) (change *stepChange, was bool) {
+	growing := sample.backlog > r.health.backlog && sample.backlog > sample.fps/4
+	repeated := len(r.health.repeats) > 0 && sample.repeats > r.health.repeats[len(r.health.repeats)-1]
 	down, up := r.health.observe(now, sample)
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -601,7 +608,10 @@ func (b *broadcast) stepPicture(now time.Time, r *broadcastRendition, sample pic
 		// Only the encoder queue repeats pictures under pressure. Neither
 		// the provider's held picture nor a player's downloads are counted.
 		current := min(cmp.Or(r.now.height, b.format.Height), b.format.Height)
-		if height := r.health.speed.LowerHeight(now, current, sample.speed, down); height > 0 {
+		// LowerHeight has its own six-second confirmation window. Do
+		// not wait another five seconds for the bitrate alarm as well.
+		pressure := !now.Before(r.health.settled) && (sample.repeating || repeated || growing)
+		if height := r.health.speed.LowerHeight(now, current, sample.speed, pressure); height > 0 && transcode.LiveStepHelped(r.health.beforeResize, sample.speed) {
 			want.height = height
 			return b.retuneLocked(r, want, true), r.busy
 		}

@@ -955,6 +955,7 @@ func TestLivePictureStillBehindAfterHalving(t *testing.T) {
 		shrink          bool
 	}{
 		{"card", 2160, 10, .8, true}, {"processor", 1080, 30, .4, true}, {"provider", 2160, 0, .4, false}, {"caught up", 1080, 0, 1, false},
+		{"slight", 2160, 10, .99, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -968,6 +969,8 @@ func TestLivePictureStillBehindAfterHalving(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer b.releaseRendition("live", r, 0)
+				first, lighter, smaller := time.Now(), time.Time{}, time.Time{}
+				firstHeight := 0
 				for sec := range 60 {
 					h.runner.mu.Lock()
 					r.encoder.(*stepEncoder).speed = tc.speed
@@ -980,15 +983,41 @@ func TestLivePictureStillBehindAfterHalving(t *testing.T) {
 					}
 					r.queue.mu.Unlock()
 					time.Sleep(time.Second)
+					synctest.Wait()
+					b.mu.Lock()
+					if lighter.IsZero() && r.now.faster {
+						lighter = time.Now()
+					}
+					if smaller.IsZero() && r.now.height < tc.height {
+						smaller = time.Now()
+						firstHeight = r.now.height
+					}
+					b.mu.Unlock()
 				}
 				synctest.Wait()
 				b.mu.Lock()
 				got := r.now
 				b.mu.Unlock()
+				if !smaller.IsZero() {
+					if firstHeight != got.height {
+						t.Errorf("no speed improvement at %d, but stepped again to %d", firstHeight, got.height)
+					}
+					t.Logf("lighter after %s, smaller after %s (%s later)", lighter.Sub(first), smaller.Sub(first), smaller.Sub(lighter))
+				}
 				if !got.faster || (got.height < tc.height) != tc.shrink {
 					t.Fatalf("after a minute with %d repeated frames/s at %.2fx: %+v", tc.repeats, tc.speed, got)
 				}
 			})
 		})
 	}
+}
+
+func TestLiveGrowingQueueJustBelowRealtime(t *testing.T) {
+	var h pictureHealth
+	for sec := range 15 {
+		if down, _ := h.observe(time.Unix(int64(sec+1), 0), pictureSample{fps: 50, speed: .99, backlog: 20 + sec, provider: true}); down {
+			return
+		}
+	}
+	t.Fatal("the picture falls further behind on every sample")
 }

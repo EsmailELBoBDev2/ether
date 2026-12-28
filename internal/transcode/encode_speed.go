@@ -18,8 +18,9 @@ const (
 )
 
 type ladderSpeedSample struct {
-	admission float64
-	estimate  float64
+	admission      float64
+	estimate       float64
+	beforeLiveStep float64
 }
 
 // A sample belongs to a specific encoding workload and the load observed while
@@ -33,14 +34,15 @@ type encodeSpeedKey struct {
 }
 
 type encodeSpeedSampler struct {
-	key        encodeSpeedKey
-	baseline   Progress
-	slow       int
-	ladderSlow int
-	checkedAt  time.Time
-	live       LiveEncodeSpeed
-	given      time.Duration
-	first      time.Time
+	key                      encodeSpeedKey
+	baseline                 Progress
+	slow                     int
+	ladderSlow               int
+	checkedAt                time.Time
+	live                     LiveEncodeSpeed
+	given                    time.Duration
+	first                    time.Time
+	delivered, suppliedUntil time.Time
 }
 
 // LiveEncodeSpeed belongs to one running encoder. A slow output alone
@@ -50,11 +52,15 @@ type LiveEncodeSpeed struct {
 	slow  int
 }
 
+// LiveStepHelped requires a clear speed gain before another size cut.
+// A zero baseline means this is the first cut.
+func LiveStepHelped(before, now float64) bool { return now >= 1.1*before }
+
 // LowerHeight asks for a smaller picture only after three consecutive
 // windows of encoder pressure. Choose the nearest rung whose pixel count
 // fits the measured throughput. Nothing is remembered about the device.
 func (l *LiveEncodeSpeed) LowerHeight(now time.Time, height int, speed float64, pressure bool) int {
-	if !pressure || !(speed > 0 && speed < slowEncodeSpeed) {
+	if !pressure || !(speed > 0 && speed < 1) {
 		*l = LiveEncodeSpeed{}
 		return 0
 	}
@@ -149,7 +155,8 @@ type encodeSpeedSample struct {
 // The cumulative speed includes startup and any time spent paused for the player.
 func (s *Session) observeEncodeSpeedLocked(r *run) {
 	sample := &r.speedSampler
-	if s.liveInput && (!s.ownedRelay || s.liveInputGiven == nil) {
+	if s.liveInput && (!s.ownedRelay || s.liveInputGiven == nil || s.speculative) {
+		*sample = encodeSpeedSampler{}
 		return
 	}
 	if r.speedCommand.Args == nil || r.paused || r.stopped || r.finished || s.cur != r {
@@ -185,6 +192,7 @@ func (s *Session) observeEncodeSpeedLocked(r *run) {
 		*sample = encodeSpeedSampler{key: key, baseline: p, checkedAt: p.Updated}
 		if s.liveInput {
 			sample.given, sample.first = s.liveInputGiven(r.requested)
+			sample.delivered = p.Updated
 			sample.live.since = p.Updated
 		}
 		return
@@ -217,9 +225,32 @@ func (s *Session) observeEncodeSpeedLocked(r *run) {
 			return
 		}
 		given, first := s.liveInputGiven(r.requested)
-		ready := !first.IsZero() && first.Equal(sample.first) && float64(given-sample.given) >= slowEncodeSpeed*float64(elapsed)
+		if r.spec.Info.Container == "hls" {
+			// HLS keeps a sliding log, not a lifetime total. Only ask
+			// for segments completed since the previous delivery.
+			pieces, _ := s.liveInputGiven(sample.delivered.Add(time.Nanosecond))
+			given, first = sample.given+pieces, sample.first
+		}
+		// A playlist reader advances by whole segments. Compare successive
+		// deliveries and credit only the duration actually supplied. A new
+		// reader, a late delivery or exhausted credit breaks the streak.
+		if first.IsZero() || !first.Equal(sample.first) || given < sample.given {
+			*sample = encodeSpeedSampler{}
+			return
+		}
+		if delta := given - sample.given; delta > 0 {
+			sample.suppliedUntil = time.Time{}
+			if delta >= p.Updated.Sub(sample.delivered) {
+				sample.suppliedUntil = p.Updated.Add(delta)
+			}
+			sample.delivered = p.Updated
+		}
+		ready := p.Updated.Before(sample.suppliedUntil)
 		sample.given, sample.first = given, first
 		if height := sample.live.LowerHeight(p.Updated, key.height, speed, ready); height > 0 {
+			// A viewer's choice caps live size. Even at an explicit size
+			// keep the picture moving. If fewer pixels made no difference
+			// (e.g. source decode is the bottleneck), stop losing detail.
 			s.lowerForSpeedLocked(r, key, speed, height)
 		}
 		return
@@ -291,10 +322,19 @@ func (s *Session) lowerForSpeedLocked(r *run, key encodeSpeedKey, speed float64,
 	// Continue from the first unpublished segment. A seek or rendition
 	// request racing this restart still has normal ownership priority.
 	d := lowerEncodeDecision(r.spec, height, lowerQualityForSpeed)
+	if s.liveInput && !LiveStepHelped(s.ladderSpeeds[r.track].beforeLiveStep, speed) {
+		return
+	}
 	if s.capacityDecisions == nil {
 		s.capacityDecisions = make(map[int]core.Decision)
 	}
 	s.capacityDecisions[r.track] = d
+	if s.liveInput {
+		if s.ladderSpeeds == nil {
+			s.ladderSpeeds = make(map[int]ladderSpeedSample)
+		}
+		s.ladderSpeeds[r.track] = ladderSpeedSample{beforeLiveStep: speed}
+	}
 	if s.container == ContainerMPEGTS {
 		if s.liveDiscontinuities == nil {
 			s.liveDiscontinuities = make(map[int]bool)

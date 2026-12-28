@@ -22,6 +22,31 @@ func TestSlowStretchLeavesTheChannelOnTheCard(t *testing.T) {
 	}
 }
 
+func TestSlowUHDReadStaysOnCard(t *testing.T) {
+	for _, scan := range []string{"progressive", "tt"} {
+		state := &LiveDecodeState{}
+		req := DecoderRequest{Live: true, LiveDecode: state, InputVideo: &core.StreamInfo{Codec: "hevc", Width: 3840, Height: 2160, FrameRate: 50, FieldOrder: scan}, Format: RawFormat{Width: 1920, Height: 1080, FPSNum: 50, FPSDen: 1}}
+		d := &liveHardwareDecoder{request: req, accel: core.HWAccel{Name: AccelVAAPI}}
+		d.current.Store(&continuousDecoder{hardwareFault: make(chan struct{})})
+		if !d.RetrySlowLiveVideo() || d.RetrySlowLiveVideo() || state.FallbackReason() != "" {
+			t.Fatal("expected one lighter read on the same card")
+		}
+		feat := features{hwaccels: map[string]bool{"vaapi": true}, filters: map[string]bool{"scale_vaapi": true, "deinterlace_vaapi": true, "hwdownload": true}}
+		graph := liveHardwareGraph(d.accel, feat, req, AccelVAAPI)
+		filter := liveDecoderVideoFilter(req.Format, graph)
+		if argValue(graph.input, "-hwaccel") != "vaapi" || !strings.Contains(filter, "fps=50/2,scale_vaapi=") || !strings.HasSuffix(filter, "fps=50/1") || strings.Contains(filter, "rate=field") {
+			t.Fatalf("heavy path still in use: %v %s", graph.input, filter)
+		}
+		if scan == "progressive" && argValue(graph.input, "-skip_frame") != "noref" {
+			t.Fatal("unreferenced pictures still decoded")
+		}
+		req.LiveDecode = &LiveDecodeState{}
+		if graph := liveHardwareGraph(d.accel, feat, req, AccelVAAPI); hasArg(graph.input, "-skip_frame") {
+			t.Fatal("another channel inherited the lighter read")
+		}
+	}
+}
+
 func TestLiveFramePTSUsesExactTicks(t *testing.T) {
 	const log = "[Parsed_showinfo_4 @ 0x1] n:  10 pts: 2500001 pts_time:100000"
 	got := liveLogStamps(log)

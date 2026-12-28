@@ -1634,13 +1634,12 @@ func hlsMuxArgs(s runSpec) []string {
 	}
 	if s.LiveKeyframeOpening && start == 0 && segDur >= time.Second {
 		// The private muxer uses an initial time only with a finite list.
-		// Keep enough entries for the collector to see a connect burst.
 		// FFmpeg still cuts exclusively at video keyframes.
 		openingCut := 250 * time.Millisecond
 		if !s.Decision.VideoCopy {
 			openingCut = min(125*time.Millisecond, segDur/16)
 		}
-		args = append(args, "-hls_list_size", "12", "-hls_init_time", secs(openingCut))
+		args = append(args, "-hls_list_size", strconv.Itoa(liveOpeningList), "-hls_init_time", secs(openingCut))
 	} else {
 		args = append(args, "-hls_list_size", "0", "-hls_playlist_type", "event")
 	}
@@ -1697,6 +1696,12 @@ func hlsMuxArgs(s runSpec) []string {
 	)
 	return args
 }
+
+// liveOpeningList is how many segments the first producer's private playlist names. A
+// provider that sends ahead has ffmpeg write many before the collector looks again, and
+// one it never saw ends the run. This is 30 s with a keyframe every half second. FFmpeg
+// also keeps to the short opening cut until the list is full, so it is no larger.
+const liveOpeningList = 60
 
 // liveCopyCut is the muxer length of a copied channel. FFmpeg does not count
 // from the last cut: segment n ends at the first keyframe past n times this

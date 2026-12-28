@@ -105,6 +105,7 @@ type source struct {
 	retentionBase [][2]int64
 
 	playRate        atomic.Int64       // playback bytes per second; 0 = unknown
+	waits           atomic.Bool        // the viewer has next to nothing in hand; see sampleThroughput
 	lastRead        atomic.Int64       // UnixNano of the last demand read
 	playPaused      atomic.Bool        // true while viewer playback is paused
 	playWaiting     atomic.Bool        // loop waits for new work, outside provider backoff

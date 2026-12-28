@@ -1323,6 +1323,13 @@ func (e *Engine) bodyPart(ctx context.Context, pf *postedFile, i int, id string,
 			}
 		}
 	}
+	if prio == core.PriorityLive && core.IsStartupArticle(ctx) {
+		e.openings.Add(1)
+		defer e.openings.Add(-1)
+	}
+	if err := e.letOthersOpen(ctx, prio, fo); err != nil {
+		return nil, core.ArticlePart{}, err
+	}
 	release, raised, waitErr := fo.meter.acquireRaised(ctx, prio)
 	if waitErr != nil {
 		return nil, core.ArticlePart{}, waitErr

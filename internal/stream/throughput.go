@@ -190,6 +190,7 @@ func (s *source) sampleThroughput(t *playbackThroughput, now time.Time) bool {
 	}
 	t.borrowing.Store(t.active && t.trialSince.IsZero())
 	t.at, t.delivery, t.buffer, t.rate, t.need = now, delivered, buffer, rate, need
+	s.waits.Store(float64(buffer) < min(need*predictiveRunway.Seconds(), float64(s.plan.size-off)))
 	return true
 }
 

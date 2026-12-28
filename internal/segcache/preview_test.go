@@ -361,7 +361,7 @@ func TestPreviewWriteRace(t *testing.T) {
 	if err := p.PutPreviewParts(t.Context(), "a", 1, [8]byte{}, nil, []byte{1}); !errors.Is(err, core.ErrPreviewTaken) {
 		t.Fatalf("occupied slot: %v", err)
 	}
-	// Either write may reach the stripe first. Playback owns the result.
+	// Either write may reach the segment first. Playback owns the result.
 	done := make(chan error, 1)
 	go func() { done <- p.PutPreviewParts(t.Context(), "a", 3, [8]byte{}, nil, []byte{1}) }()
 	mustPut(t, c, "a", 3, data)
@@ -664,13 +664,13 @@ func TestPreviewMixedWrites(t *testing.T) {
 	})
 }
 
-func TestPreviewStripe(t *testing.T) {
+func TestPreviewSegmentLock(t *testing.T) {
 	previewModes(t, func(t *testing.T, pooled bool) {
 		synctest.Test(t, func(t *testing.T) {
 			c := previewCacheT(t, pooled, 1000)
 			for _, cancelWait := range []bool{true, false} {
 				ctx, cancel := context.WithCancel(t.Context())
-				st := c.stripe("film", 0)
+				st := c.segmentLock("film", 0)
 				st.Lock()
 				done := make(chan error, 1)
 				go func() { done <- previews(c).PutPreviewParts(ctx, "film", 0, [8]byte{}, nil, []byte{1}) }()
@@ -694,10 +694,11 @@ func TestPreviewPoolWait(t *testing.T) {
 	pool := &previewPool{}
 	c.SetFilePool(pool)
 	pool.before = func() {
-		if !c.ownerMu.TryLock() {
+		owner := c.ownerLocks.key("film")
+		if !owner.TryLock() {
 			t.Fatal("waiting for the pool blocked owner clearing")
 		}
-		c.ownerMu.Unlock()
+		owner.Unlock()
 		c.SetBlockCheck(func(id string) bool { return id == "film" })
 	}
 	err := previews(c).PutPreviewParts(t.Context(), "film", 0, [8]byte{}, nil, []byte{1})
@@ -782,7 +783,7 @@ func TestPreviewProtectionShrank(t *testing.T) {
 		// the unpark signal by the time the allocation lock is ours.
 		protected = false
 		c.refreshProtection()
-		if _, err := c.evictSegmentsBefore(0, 0, time.Time{}, false); err != nil {
+		if _, err := c.evictSegmentsBefore(0, 0, time.Time{}, roomPolicy{}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -962,7 +963,7 @@ func TestPreviewFailedRollback(t *testing.T) {
 }
 
 func TestPreviewEmptyPromotion(t *testing.T) {
-	// With no marks, even the stripe hash need not be initialized.
+	// With no marks, not even the index need be initialized.
 	if previews(new(Cache)).PromotePreview("film", 0, [8]byte{}) {
 		t.Fatal("promoted a missing piece")
 	}

@@ -36,9 +36,13 @@ func (c *Cache) previewExcessLocked() int64 {
 
 // PreviewRoom checks the last measurement. It reserves no bytes.
 func (c *Cache) PreviewRoom(id string, tag [8]byte, size int64) bool {
-	c.ownerMu.RLock()
-	defer c.ownerMu.RUnlock()
-	if id == "" || c.shared != nil || c.blockCheck != nil && c.blockCheck(id) {
+	if id == "" || c.shared != nil {
+		return false
+	}
+	owner := c.ownerLocks.key(id)
+	owner.RLock()
+	defer owner.RUnlock()
+	if c.blocked(id) {
 		return false
 	}
 	_, gen, ok := c.tryProtected()
@@ -49,6 +53,13 @@ func (c *Cache) PreviewRoom(id string, tag [8]byte, size int64) bool {
 	defer c.mu.Unlock()
 	_, _, _, err := c.checkPreviewRoomLocked(previewKey{id, tag}, size, gen, c.files)
 	return err == nil
+}
+
+func (c *Cache) blocked(id string) bool {
+	c.mu.Lock()
+	check := c.blockCheck
+	c.mu.Unlock()
+	return check != nil && check(id)
 }
 
 func (c *Cache) previewFitsLocked(key previewKey, size int64) bool {
@@ -130,7 +141,7 @@ func (c *Cache) checkPreviewRoomLocked(key previewKey, size int64, gen uint64, p
 	return need, idle, prot, nil
 }
 
-// PutPreviewParts writes the same bytes as PutParts. The stripe hides the
+// PutPreviewParts writes the same bytes as PutParts. The segment lock hides the
 // rename until admission checks the current pins and both byte limits.
 func (c *Cache) PutPreviewParts(ctx context.Context, id string, seg int, tag [8]byte, head, data []byte) error {
 	if err := ctx.Err(); err != nil {
@@ -172,9 +183,10 @@ func (c *Cache) PutPreviewParts(ctx context.Context, id string, seg int, tag [8]
 		}()
 	}
 
-	c.ownerMu.RLock()
-	blocked := c.blockCheck != nil && c.blockCheck(id)
-	c.ownerMu.RUnlock()
+	owner := c.ownerLocks.key(id)
+	owner.RLock()
+	blocked := c.blocked(id)
+	owner.RUnlock()
 	if blocked {
 		return core.ErrPreviewFull
 	}
@@ -197,13 +209,12 @@ func (c *Cache) PutPreviewParts(ctx context.Context, id string, seg int, tag [8]
 			return err
 		}
 	}
-	tmp, err := writeSegmentTemp(r.dir, seg, head, data)
+	tmp, err := c.writeTemp(r.dir, seg, head, data)
 	if err != nil {
 		return err
 	}
 	defer os.Remove(tmp)
 
-	st := c.stripe(id, seg)
 	final := filepath.Join(r.dir, segName(seg))
 	var pending pendingCacheEvents
 	var victims []*entry
@@ -215,15 +226,17 @@ func (c *Cache) PutPreviewParts(ctx context.Context, id string, seg int, tag [8]
 		}
 		// The pool may have waited for a sweep. Recheck the owner here
 		// without holding up ordinary writers during that wait.
-		if !c.ownerMu.TryRLock() {
+		owner := c.ownerLocks.key(id)
+		if !owner.TryRLock() {
 			return core.ErrPreviewBusy
 		}
-		defer c.ownerMu.RUnlock()
-		if c.blockCheck != nil && c.blockCheck(id) {
+		defer owner.RUnlock()
+		if c.blocked(id) {
 			return core.ErrPreviewFull
 		}
+		st := c.segmentLock(id, seg)
 		if !st.TryLock() {
-			return errPreviewStripe
+			return errPreviewSegment
 		}
 		defer st.Unlock()
 		if !c.evictMu.TryLock() {
@@ -248,7 +261,13 @@ func (c *Cache) PutPreviewParts(ctx context.Context, id string, seg int, tag [8]
 		if err != nil {
 			return err
 		}
-		if err := os.Rename(tmp, final); err != nil {
+		if c.beforeRename != nil {
+			c.beforeRename(id)
+		}
+		renaming := time.Now()
+		err = os.Rename(tmp, final)
+		c.noteDisk(diskRename, renaming)
+		if err != nil {
 			return err
 		}
 
@@ -305,16 +324,18 @@ func (c *Cache) PutPreviewParts(ctx context.Context, id string, seg int, tag [8]
 		} else {
 			err = publish(0, 0, nil)
 		}
-		if !errors.Is(err, errPreviewStripe) {
+		if !errors.Is(err, errPreviewSegment) {
 			break
 		}
 		// Never hold the allocation or eviction lock while waiting on IO.
+		st := c.segmentLock(id, seg)
 		for !st.TryLock() {
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
 			case <-time.After(time.Millisecond):
 			}
+			st = c.segmentLock(id, seg)
 		}
 		st.Unlock()
 	}
@@ -333,7 +354,7 @@ func (c *Cache) PutPreviewParts(ctx context.Context, id string, seg int, tag [8]
 	return err
 }
 
-var errPreviewStripe = errors.New("preview stripe in use")
+var errPreviewSegment = errors.New("preview segment in use")
 
 func (c *Cache) markPreviewLocked(e *entry, key previewKey) {
 	if c.previews == nil {
@@ -377,7 +398,7 @@ func (c *Cache) PromotePreview(id string, seg int, tag [8]byte) bool {
 	if c.previewUsed.Load() == 0 {
 		return false
 	}
-	st := c.stripe(id, seg)
+	st := c.segmentLock(id, seg)
 	st.RLock()
 	defer st.RUnlock()
 	c.mu.Lock()

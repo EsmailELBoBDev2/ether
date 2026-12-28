@@ -3,8 +3,10 @@
 package plexguid
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -67,6 +69,7 @@ const (
 	bgWorkers        = 2
 	bgQueueSize      = 256
 	bgLookupTimeout  = 10 * time.Second
+	flightTimeout    = time.Minute // a long season is many pages; each request has its own limit
 	childrenPageSize = 50
 	maxChildrenItems = 2500
 )
@@ -89,6 +92,9 @@ type Options struct {
 	// via reverse GUID lookup so identity verification has the local title and
 	// release year even when the title has never been opened before.
 	EnsureTitle func(context.Context, core.RatingKey) error
+	// Record receives the record that proved an identity, as Plex sent it, so
+	// nobody asks for the same one again. Optional.
+	Record func(ctx context.Context, k core.RatingKey, guid string, record json.RawMessage)
 }
 
 type Service struct {
@@ -110,16 +116,18 @@ type Service struct {
 	force         map[core.RatingKey]bool
 	jobs          chan core.RatingKey
 	flights       map[core.RatingKey]*resolveFlight
+	openings      map[core.RatingKey]chan struct{}
 	creditFlights map[creditRevision]*creditFlight
 	creditFails   map[core.RatingKey]creditFailure
 }
 
+// resolveFlight is the one lookup of a title that everybody who needs its
+// identity waits for.
 type resolveFlight struct {
 	done chan struct{}
 	guid string
+	err  error
 }
-
-const maxBoundedResolveFlights = 8
 
 func New(db *sql.DB, o Options) *Service {
 	if o.HTTP == nil {
@@ -142,6 +150,9 @@ func New(db *sql.DB, o Options) *Service {
 		cancel:  cancel,
 		pending: map[core.RatingKey]bool{},
 		force:   map[core.RatingKey]bool{},
+		flights: map[core.RatingKey]*resolveFlight{},
+
+		openings: map[core.RatingKey]chan struct{}{},
 	}
 	s.idle = sync.NewCond(&s.mu)
 	if o.Background {
@@ -501,6 +512,8 @@ type identityRecord struct {
 	Title     string
 	Year      int
 	Allocated bool
+	// item is the title's own record, where the proof read it.
+	item *providerItem
 }
 
 // storeMapping records a title's own identity. A guid is stored with the
@@ -613,52 +626,42 @@ func (s *Service) storeMappingIdentity(ctx context.Context, k core.RatingKey, id
 			return err
 		}
 	}
-	return tx.Commit()
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	if id.item != nil {
+		s.keepRecord(ctx, k, guid, *id.item)
+	}
+	return nil
 }
 
 func (s *Service) Resolve(ctx context.Context, k core.RatingKey) (string, error) {
-	return s.resolve(ctx, k, true)
-}
-
-// ResolveBounded returns a cached verified plex:// GUID immediately, or waits
-// at most wait for one deduplicated detached resolution to finish. With a
-// zero or expired wait, the lookup continues in the background within the service
-// lifecycle so subsequent opens hit the durable cache without blocking this
-// response beyond wait.
-func (s *Service) ResolveBounded(ctx context.Context, k core.RatingKey, wait time.Duration) string {
-	if s == nil || !resolvableKey(k) || s.ctx.Err() != nil {
-		return ""
-	}
-	if g := s.Cached(ctx, k); g != "" {
-		return g
-	}
-	if s.o.Token == nil || s.o.Token() == "" {
-		return ""
+	if !resolvableKey(k) {
+		return "", nil
 	}
 	if !s.unprovenMapping(ctx, k) {
 		if cached, ok := s.freshCached(ctx, k); ok {
-			return cached
+			return cached, nil
 		}
+	}
+	if s.o.Token == nil || s.o.Token() == "" {
+		return "", core.ErrUnauthorized
 	}
 	s.mu.Lock()
-	if s.ctx.Err() != nil {
+	if err := s.ctx.Err(); err != nil {
 		s.mu.Unlock()
-		return ""
+		return "", err
 	}
 	f := s.flights[k]
-	if f == nil && len(s.flights) < maxBoundedResolveFlights {
-		if s.flights == nil {
-			s.flights = map[core.RatingKey]*resolveFlight{}
-		}
+	if f == nil {
 		f = &resolveFlight{done: make(chan struct{})}
 		s.flights[k] = f
 		s.wg.Add(1)
 		go func() {
 			defer s.wg.Done()
-			bg, cancel := context.WithTimeout(s.ctx, bgLookupTimeout)
+			bg, cancel := context.WithTimeout(perftrace.WithOrigin(s.ctx, "plexguid resolve"), flightTimeout)
 			defer cancel()
-			g, _ := s.Resolve(bg, k)
-			f.guid = g
+			f.guid, f.err = s.resolve(bg, k, true)
 			s.mu.Lock()
 			delete(s.flights, k)
 			s.mu.Unlock()
@@ -666,18 +669,11 @@ func (s *Service) ResolveBounded(ctx context.Context, k core.RatingKey, wait tim
 		}()
 	}
 	s.mu.Unlock()
-	if f == nil || wait <= 0 {
-		return ""
-	}
-	timer := time.NewTimer(wait)
-	defer timer.Stop()
 	select {
 	case <-f.done:
-		return f.guid
-	case <-timer.C:
-		return ""
+		return f.guid, f.err
 	case <-ctx.Done():
-		return ""
+		return "", ctx.Err()
 	}
 }
 
@@ -795,6 +791,20 @@ type providerItem struct {
 			Type string `json:"type"`
 		} `json:"AgeRating"`
 	} `json:"CommonSenseMedia"`
+
+	// raw is the whole record, of a title's own page only (getRecord).
+	raw json.RawMessage
+}
+
+// titleRecord is a providerItem that keeps what Plex sent.
+type titleRecord struct{ providerItem }
+
+func (r *titleRecord) UnmarshalJSON(b []byte) error {
+	if err := json.Unmarshal(b, &r.providerItem); err != nil {
+		return err
+	}
+	r.raw = bytes.Clone(b)
+	return nil
 }
 
 type providerPerson struct {
@@ -811,6 +821,23 @@ type providerPerson struct {
 }
 
 func (s *Service) getPage(ctx context.Context, path string, q url.Values) ([]providerItem, int, error) {
+	return readPage[providerItem](ctx, s, path, q)
+}
+
+// getRecord reads a title's own record, with its credits and ratings.
+func (s *Service) getRecord(ctx context.Context, hex string) ([]providerItem, int, error) {
+	records, total, err := readPage[titleRecord](ctx, s, "/library/metadata/"+hex, url.Values{"includeGuids": {"1"}})
+	if err != nil {
+		return nil, 0, err
+	}
+	items := make([]providerItem, len(records))
+	for i := range records {
+		items[i] = records[i].providerItem
+	}
+	return items, total, nil
+}
+
+func readPage[T any](ctx context.Context, s *Service, path string, q url.Values) ([]T, int, error) {
 	u := strings.TrimRight(s.o.BaseURL, "/") + path
 	if len(q) > 0 {
 		u += "?" + q.Encode()
@@ -837,7 +864,7 @@ func (s *Service) getPage(ctx context.Context, path string, q url.Values) ([]pro
 	if resp.StatusCode != 200 {
 		return nil, 0, fmt.Errorf("Plex metadata HTTP %d", resp.StatusCode)
 	}
-	return plexprovider.ReadPage[providerItem](resp.Body)
+	return plexprovider.ReadPage[T](resp.Body)
 }
 
 func (s *Service) getItems(ctx context.Context, path string, q url.Values) ([]providerItem, error) {
@@ -957,6 +984,7 @@ func conflictingTMDB(item providerItem, tmdbID string) bool {
 // localIdentity is what Ether knows about a local title, read once per
 // resolution so verification can compare identity rather than title text.
 type localIdentity struct {
+	detailed  bool // the catalogue has its details
 	title     string
 	year      int
 	imdb      string
@@ -964,9 +992,29 @@ type localIdentity struct {
 	cast      []string // top-billed cast, TMDB billing order
 }
 
+// errUndated means the catalogue doesn't have the title's details yet. A
+// lookup proves nothing without its year, so that is no answer to keep.
+var errUndated = errors.New("the title's details aren't stored yet")
+
+// settledIdentity is localIdentity once the title's details are stored.
+func (s *Service) settledIdentity(ctx context.Context, k core.RatingKey) (localIdentity, error) {
+	li := s.localIdentity(ctx, k)
+	if li.year > 0 || s.o.EnsureTitle == nil {
+		return li, nil
+	}
+	if err := s.o.EnsureTitle(ctx, k); err != nil && !errors.Is(err, core.ErrNotFound) {
+		return li, err
+	}
+	li = s.localIdentity(ctx, k)
+	if li.year <= 0 && !li.detailed {
+		return li, errUndated
+	}
+	return li, nil
+}
+
 func (s *Service) localIdentity(ctx context.Context, k core.RatingKey) localIdentity {
 	var li localIdentity
-	_ = s.db.QueryRowContext(ctx, `SELECT title, year, imdb FROM catalog_titles WHERE key=?`, int64(k)).Scan(&li.title, &li.year, &li.imdb)
+	_ = s.db.QueryRowContext(ctx, `SELECT title, year, imdb, COALESCE(detail_at,0)>0 FROM catalog_titles WHERE key=?`, int64(k)).Scan(&li.title, &li.year, &li.imdb, &li.detailed)
 	li.directors = s.localCreditNames(ctx, k, "director", 0)
 	li.cast = s.localCreditNames(ctx, k, "cast", topBilledCast)
 	return li
@@ -1005,7 +1053,7 @@ func (s *Service) localCreditNames(ctx context.Context, k core.RatingKey, kind s
 // title and year must agree within the release-year tolerance. Without a
 // title/year match the external ids alone are not proof for a movie or show.
 func (s *Service) verifyTitle(ctx context.Context, k core.RatingKey, kind, guid string, li localIdentity, wantIDs ...string) (identityRecord, bool, error) {
-	items, err := s.getItems(ctx, "/library/metadata/"+guidHex(guid, kind), url.Values{"includeGuids": {"1"}})
+	items, _, err := s.getRecord(ctx, guidHex(guid, kind))
 	if errors.Is(err, core.ErrNotFound) {
 		return identityRecord{}, false, nil // no canonical record: not verified
 	}
@@ -1080,7 +1128,7 @@ func (s *Service) verifyItemsWithProof(ctx context.Context, k core.RatingKey, ki
 				"rating_key", int64(k), "guid", guid, "kind", kind)
 			continue
 		}
-		return identityRecord{GUID: guid, TMDB: k.TMDB(), Title: item.Title, Year: item.Year, Allocated: k.Allocated()}
+		return identityRecord{GUID: guid, TMDB: k.TMDB(), Title: item.Title, Year: item.Year, Allocated: k.Allocated(), item: &item}
 	}
 	return identityRecord{}
 }
@@ -1239,7 +1287,10 @@ func validIMDBID(id string) bool {
 
 func (s *Service) resolveMovieOrShow(ctx context.Context, k core.RatingKey, kind, typ string) (string, error) {
 	tmdbID := fmt.Sprintf("tmdb://%d", k.TMDB())
-	li := s.localIdentity(ctx, k)
+	li, err := s.settledIdentity(ctx, k)
+	if err != nil {
+		return "", err
+	}
 	if k.Allocated() {
 		found, guid, err := s.resolveAllocatedTitle(ctx, k, kind, typ, li)
 		if err != nil {

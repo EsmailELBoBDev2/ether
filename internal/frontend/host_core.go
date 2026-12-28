@@ -489,6 +489,11 @@ func WithClientRead(ctx context.Context) context.Context {
 	return core.WithClientRead(ctx)
 }
 
+// WithColdDetailUntil gives all that a title page's first opening waits for one end.
+func WithColdDetailUntil(ctx context.Context, until time.Time) context.Context {
+	return core.WithColdDetailUntil(ctx, until)
+}
+
 // WithColdDetail identifies the single title page allowed a minimum cold fill.
 func WithColdDetail(ctx context.Context, key RatingKey) context.Context {
 	return core.WithColdDetail(ctx, key)

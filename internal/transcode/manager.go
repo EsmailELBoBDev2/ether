@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1419,6 +1420,15 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 	if ValidCopyTimeline(req) {
 		adapt.FastStart, adapt.Governor, adapt.Ladder = false, false, false
 	}
+	// A VOD playlist may be read only once. Size processor tone
+	// mapping before publishing either the base or any alternatives.
+	autoTone := !req.LiveInput && !req.ArchiveInput && !req.QualityPinned && req.Resume == nil && req.RecoveryStart == nil
+	if autoTone {
+		toneLimit := m.radeonToneLimit(hw, req.Info, d)
+		if toneLimit > 0 {
+			d = lowerEncodeDecision(runSpec{Info: req.Info, Decision: d}, toneLimit, lowerQualityForSpeed)
+		}
+	}
 	req.AdaptiveHLS = req.AdaptiveHLS && proto == core.ProtocolHLS && !req.LiveInput && v != nil
 	if req.AdaptiveHLS {
 		req.LazyStart, req.Continuous = true, true
@@ -1486,6 +1496,12 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 			}
 		}
 		rungs = allowed
+	}
+	if autoTone && len(rungs) > 1 {
+		kept := slices.DeleteFunc(rungs[1:], func(r rung) bool {
+			return m.radeonToneLimit(hw, req.Info, r.decision) > 0
+		})
+		rungs = rungs[:1+len(kept)]
 	}
 	if checkLadderSpeed && (automaticLadder || req.SDRFallbackRungID != "") {
 		kept := rungs[:1]

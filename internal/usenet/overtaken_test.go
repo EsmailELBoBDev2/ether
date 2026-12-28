@@ -1,0 +1,104 @@
+package usenet
+
+import (
+	"context"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/braedonsaunders/ether/internal/config"
+	"github.com/braedonsaunders/ether/internal/core"
+)
+
+// Somebody who waits is not sent to a provider whose articles come much later
+// than another one's right now, although it has a free connection. Nothing of
+// that outlasts the articles, and one bad connection is no slow provider.
+func TestAWaitingViewerIsSentWhereArticlesArrive(t *testing.T) {
+	const s = time.Second
+	for _, tc := range []struct {
+		name    string
+		first   []time.Duration // how long the first provider has had its articles
+		backup  time.Duration   // what the second took for one; 0: none came
+		here    time.Duration   // what the first took for another
+		metered bool
+		prio    core.Priority
+		want    string
+	}{
+		{"nothing is known", nil, s / 5, 0, false, core.PriorityLive, "first"},
+		{"it creeps", []time.Duration{8 * s, 8 * s, 8 * s}, s / 5, 0, false, core.PriorityLive, "second"},
+		{"it creeps, some were just ordered", []time.Duration{8 * s, s / 10, s / 10, s / 10}, s / 5, 0, false, core.PriorityLive, "second"},
+		{"most came in time", []time.Duration{8 * s, s, s, s}, s, 0, false, core.PriorityLive, "first"},
+		{"nothing comes from the second", []time.Duration{8 * s, 8 * s}, 0, 0, false, core.PriorityLive, "first"},
+		{"one bad connection", []time.Duration{8 * s}, s / 5, s / 5, false, core.PriorityLive, "first"},
+		{"the second is paid by the gigabyte", []time.Duration{8 * s, 8 * s}, s / 5, 0, true, core.PriorityLive, "first"},
+		{"nobody waits for it", []time.Duration{8 * s, 8 * s}, s / 5, 0, false, core.PriorityPrefetch, "first"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := New([]config.UsenetProvider{
+					{ID: "first", Enabled: true, Host: "first.test", Port: 119, Connections: 10},
+					{ID: "second", Enabled: true, Host: "second.test", Port: 119, Connections: 10, Priority: 1, Metered: tc.metered},
+				}, Options{MinIdle: -1})
+				defer f.Close()
+				pools, balanced := f.orderSnapshot()
+				first, second := pools[0], pools[1]
+				first.bodyMu.Lock()
+				for i, age := range tc.first {
+					first.bodyFlights[bodyKey{id: string(rune('a' + i))}] = &bodyFlight{started: true, startedAt: time.Now().Add(-age)}
+				}
+				first.bodyMu.Unlock()
+				if tc.backup > 0 {
+					f.noteArrived(second, tc.backup)
+				}
+				if tc.here > 0 {
+					f.noteArrived(first, tc.here)
+				}
+				order, _ := routePools(context.Background(), routeReq{prio: tc.prio}, nil, pools, balanced)
+				if got := order[0].cfg.ID; got != tc.want {
+					t.Errorf("asked %s first, want %s", got, tc.want)
+				}
+				if len(order) != 2 {
+					t.Errorf("%d providers left to ask, want 2", len(order))
+				}
+				first.bodyMu.Lock()
+				clear(first.bodyFlights)
+				first.bodyMu.Unlock()
+				if order, _ := routePools(context.Background(), routeReq{prio: tc.prio}, nil, pools, balanced); order[0] != first {
+					t.Error("the first provider is still passed over after its articles are gone")
+				}
+			})
+		})
+	}
+}
+
+// Second copies for the near read-ahead of a film that runs take nothing from
+// what somebody waits for, and none is sent while another title opens.
+func TestSecondCopiesOfAFilmGoBehindAWaitingViewer(t *testing.T) {
+	h := newLiveHedger()
+	film, other := new(int), new(int)
+	if !h.admit("a", 2, true, film) || !h.admit("b", 2, true, film) || h.admit("c", 2, true, film) {
+		t.Fatal("the near read-ahead has two at a time")
+	}
+	if !h.admit("d", 2, false, other) || !h.admit("e", 2, false, other) || h.admit("f", 2, false, other) {
+		t.Fatal("what somebody waits for has its own two")
+	}
+	for _, id := range []string{"a", "b", "d", "e"} {
+		h.release(id)
+	}
+	opening := h.begin(other, true)
+	if h.admit("g", 2, true, film) {
+		t.Error("a second copy went out while another title opens")
+	}
+	if !h.admit("h", 2, true, other) {
+		t.Error("the title that opens gets none for itself")
+	}
+	h.release("h")
+	h.end(opening, true)
+	if !h.admit("g", 2, true, film) {
+		t.Error("none goes out after the other title has opened")
+	}
+	h.release("g")
+	if h.active != 0 || h.late != 0 {
+		t.Errorf("%d and %d still counted", h.active, h.late)
+	}
+}

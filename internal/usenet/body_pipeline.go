@@ -32,6 +32,8 @@ type bodyFlight struct {
 	staleRetried bool          // one free fresh dial after a dropped idle socket
 	started      bool          // BODY window flushed; guarded by bodyMu
 	startedAt    time.Time     // when the BODY went on the wire; guarded by bodyMu
+	overtaken    bool          // another provider delivered in half its time (Fetcher.noteArrived); guarded by bodyMu
+	outrun       bool          // so did this one, on another connection; guarded by bodyMu
 	behind       bool          // pipelined behind a reply not yet received; guarded by bodyMu
 	liveWaiters  int           // urgent callers sharing a transmitted speculative flight
 	abandonTimer *time.Timer   // defers cancelling a freshly-sent BODY while 222 is in transit; guarded by bodyMu
@@ -924,7 +926,7 @@ func (p *pool) runBodyBatchContext(parent context.Context, c *Conn, batch []*bod
 		if err != nil {
 			p.bodyMu.Lock()
 			f.stopAbandonTimerLocked()
-			f.started = false
+			f.started, f.overtaken, f.outrun = false, false, false
 			f.firstBodyByte.Store(false)
 			p.bodyMu.Unlock()
 		}
@@ -973,6 +975,9 @@ func (p *pool) runBodyBatchContext(parent context.Context, c *Conn, batch []*bod
 				p.addSoloLocked(c.lastRTT, time.Since(start))
 			}
 			p.latMu.Unlock()
+			if p.onArrived != nil {
+				p.onArrived(p, time.Since(f.startedAt))
+			}
 		}
 		p.statTrust.noteBodyResult(f.key.id, err, bodyStarted, f.ctx)
 		if f.ctx.Err() != nil {

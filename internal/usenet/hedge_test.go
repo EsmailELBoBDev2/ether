@@ -278,14 +278,14 @@ func TestHedgeGlobalCap(t *testing.T) {
 
 func TestHedgeAdmissionBounds(t *testing.T) {
 	h := newLiveHedger()
-	if !h.admit("x", 2) || h.admit("x", 2) {
+	if !h.admit("x", 2, false, nil) || h.admit("x", 2, false, nil) {
 		t.Fatal("a second hedge for one article was admitted")
 	}
-	if !h.admit("y", 2) || h.admit("z", 2) {
+	if !h.admit("y", 2, false, nil) || h.admit("z", 2, false, nil) {
 		t.Fatal("global cap not enforced")
 	}
 	h.release("x")
-	if !h.admit("z", 2) {
+	if !h.admit("z", 2, false, nil) {
 		t.Fatal("released capacity not reusable")
 	}
 }

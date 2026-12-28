@@ -358,6 +358,7 @@ func (f *Fetcher) replacePoolsLocked(providers []config.UsenetProvider) []*pool 
 		if p == nil {
 			key := cmp.Or(cfg.ID, cfg.Host) + "#" + strconv.FormatUint(f.gen.Add(1), 10)
 			p = newPool(key, cfg, &f.o, f.log, f.minIdle, &f.sockets)
+			p.onArrived = f.noteArrived
 			created = append(created, p)
 			p.dialGen = f.dialGen
 			p.setShare(shareFor(f.share, p.size))

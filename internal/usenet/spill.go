@@ -123,6 +123,52 @@ func (p *pool) quiet(prio core.Priority, until time.Time) bool {
 	return queued == 0 && p.spare(prio, until) > 0
 }
 
+// overtakenAfter is how long an article is under way at least before it says
+// anything about its provider.
+const overtakenAfter = 500 * time.Millisecond
+
+// noteArrived marks the articles that have been under way for at least twice as
+// long as from took to deliver one. The mark is gone with the article: it says
+// what a provider does now and is no verdict on it.
+func (f *Fetcher) noteArrived(from *pool, took time.Duration) {
+	pools, _ := f.providerSet()
+	if len(pools) < 2 {
+		return
+	}
+	now := time.Now()
+	for _, p := range pools {
+		p.bodyMu.Lock()
+		for _, b := range p.bodyFlights {
+			if b.started && !b.behind && now.Sub(b.startedAt) >= max(2*took, overtakenAfter) {
+				if p == from {
+					b.outrun = true
+				} else {
+					b.overtaken = true
+				}
+			}
+		}
+		p.bodyMu.Unlock()
+	}
+}
+
+// overtaken reports whether most of what this provider has been sending for a
+// while was overtaken by another one. An article its own provider outran as
+// well is on a bad connection, not at a slow provider.
+func (p *pool) overtaken() bool {
+	p.bodyMu.Lock()
+	defer p.bodyMu.Unlock()
+	marked, all := 0, 0
+	for _, b := range p.bodyFlights {
+		if b.started && !b.behind && time.Since(b.startedAt) >= overtakenAfter {
+			all++
+			if b.overtaken && !b.outrun {
+				marked++
+			}
+		}
+	}
+	return 2*marked > all
+}
+
 // routeReq describes one request for route.
 type routeReq struct {
 	prio core.Priority // the slot priority the request will take
@@ -191,6 +237,18 @@ func routePools(ctx context.Context, req routeReq, known []string, pools []*pool
 	first := pools[head]
 	if req.joinable != nil && req.joinable(first) {
 		return promotePool(pools, head), nil
+	}
+	if prio == core.PriorityLive && first.overtaken() {
+		// Somebody waits for this one, and what is asked here right now comes
+		// much later than elsewhere, whether a connection is free or not.
+		for i := head + 1; i < len(pools); i++ {
+			p := pools[i]
+			if p.paid() || !usable(p) || p.overtaken() || hint != nil && !hint.LacksWholeFile(first.key) && hint.LacksWholeFile(p.key) ||
+				p.retention.lacks(postAge(core.PostedAtFrom(ctx))) || req.health && p.statTrust.isUntrusted() {
+				continue
+			}
+			return promotePool(pools, i), p
+		}
 	}
 	if first.spare(prio, until) > 0 {
 		return promotePool(pools, head), nil

@@ -39,9 +39,9 @@ type pool struct {
 	bodyFlights          map[bodyKey]*bodyFlight
 	bodyAdmission        *prioSem
 	bodySpillClaims      atomic.Int32
-	onArrived            func(from *pool, took time.Duration) // Fetcher.noteArrived; nil in some tests
-	raisedBodies         int                                  // registered raised flights, guarded by bodyMu
-	raisedChanged        chan struct{}                        // closed on completion or capacity changes
+	onArrived            func(from *pool, size int64, took time.Duration) // Fetcher.noteArrived; nil in some tests
+	raisedBodies         int                                              // registered raised flights, guarded by bodyMu
+	raisedChanged        chan struct{}                                    // closed on completion or capacity changes
 	bodyBatches          atomic.Int64
 	bodyPipelined        atomic.Int64
 	speculativeBodyUntil atomic.Int64

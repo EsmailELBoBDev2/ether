@@ -128,9 +128,11 @@ func (p *pool) quiet(prio core.Priority, until time.Time) bool {
 const overtakenAfter = 500 * time.Millisecond
 
 // noteArrived marks the articles that have been under way for at least twice as
-// long as from took to deliver one. The mark is gone with the article: it says
-// what a provider does now and is no verdict on it.
-func (f *Fetcher) noteArrived(from *pool, took time.Duration) {
+// long as from took to deliver one of size bytes, and still have less than that.
+// So a small article says nothing about a large one that comes along well. The
+// mark is gone with the article: it says what a provider does now and is no
+// verdict on it.
+func (f *Fetcher) noteArrived(from *pool, size int64, took time.Duration) {
 	pools, _ := f.providerSet()
 	if len(pools) < 2 {
 		return
@@ -139,7 +141,7 @@ func (f *Fetcher) noteArrived(from *pool, took time.Duration) {
 	for _, p := range pools {
 		p.bodyMu.Lock()
 		for _, b := range p.bodyFlights {
-			if b.started && !b.behind && now.Sub(b.startedAt) >= max(2*took, overtakenAfter) {
+			if b.started && !b.behind && now.Sub(b.startedAt) >= max(2*took, overtakenAfter) && b.received.Load() < size {
 				if p == from {
 					b.outrun = true
 				} else {

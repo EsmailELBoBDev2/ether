@@ -49,10 +49,10 @@ func TestAWaitingViewerIsSentWhereArticlesArrive(t *testing.T) {
 				}
 				first.bodyMu.Unlock()
 				if tc.backup > 0 {
-					f.noteArrived(second, tc.backup)
+					f.noteArrived(second, 750_000, tc.backup)
 				}
 				if tc.here > 0 {
-					f.noteArrived(first, tc.here)
+					f.noteArrived(first, 750_000, tc.here)
 				}
 				order, _ := routePools(context.Background(), routeReq{prio: tc.prio}, nil, pools, balanced)
 				if got := order[0].cfg.ID; got != tc.want {
@@ -165,7 +165,7 @@ func TestASecondCopyDoesNotGoToTheSlowProvider(t *testing.T) {
 		first.bodyMu.Lock()
 		first.bodyFlights[bodyKey{id: "a"}] = &bodyFlight{started: true, startedAt: time.Now().Add(-8 * time.Second)}
 		first.bodyMu.Unlock()
-		f.noteArrived(second, 200*time.Millisecond)
+		f.noteArrived(second, 750_000, 200*time.Millisecond)
 		if got := target(); got != nil {
 			t.Errorf("the copy goes to %s while the quick provider is full", got.cfg.ID)
 		}
@@ -179,4 +179,61 @@ func TestASecondCopyDoesNotGoToTheSlowProvider(t *testing.T) {
 		clear(first.bodyFlights)
 		first.bodyMu.Unlock()
 	})
+}
+
+// A small article comes quickly from any provider. It says nothing about large
+// ones that already have more than it was, neither against their provider nor for it.
+func TestASmallArticleSaysNothingAboutLargeOnes(t *testing.T) {
+	const s = time.Second
+	type arrival struct {
+		second bool
+		size   int64
+		took   time.Duration
+	}
+	small, large := int64(100_000), int64(750_000)
+	for _, tc := range []struct {
+		name     string
+		age      time.Duration // how long the first provider has had its articles
+		received int64         // what it has of each
+		arrived  []arrival
+		want     string
+	}{
+		{"a healthy one, a small article elsewhere", s, 375_000, []arrival{{true, small, s / 10}}, "first"},
+		{"it sent nothing, a small article elsewhere", 2 * s, 0, []arrival{{true, small, s / 10}}, "second"},
+		{"it creeps, a large article elsewhere", 8 * s, 130_000, []arrival{{true, large, s / 5}}, "second"},
+		{"it creeps and sends a small one", 8 * s, 130_000, []arrival{{false, small, s / 10}, {true, large, s / 5}}, "second"},
+		{"it sends a large one as quickly", 8 * s, 130_000, []arrival{{true, large, s / 5}, {false, large, s / 5}}, "first"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := New([]config.UsenetProvider{
+					{ID: "first", Enabled: true, Host: "first.test", Port: 119, Connections: 10},
+					{ID: "second", Enabled: true, Host: "second.test", Port: 119, Connections: 10, Priority: 1},
+				}, Options{MinIdle: -1})
+				defer f.Close()
+				pools, balanced := f.orderSnapshot()
+				first := pools[0]
+				first.bodyMu.Lock()
+				for _, id := range []string{"a", "b", "c"} {
+					b := &bodyFlight{started: true, startedAt: time.Now().Add(-tc.age)}
+					b.receive(int(tc.received))
+					first.bodyFlights[bodyKey{id: id}] = b
+				}
+				first.bodyMu.Unlock()
+				for _, a := range tc.arrived {
+					from := first
+					if a.second {
+						from = pools[1]
+					}
+					f.noteArrived(from, a.size, a.took)
+				}
+				if order, _ := routePools(context.Background(), routeReq{prio: core.PriorityLive}, nil, pools, balanced); order[0].cfg.ID != tc.want {
+					t.Errorf("asked %s first, want %s", order[0].cfg.ID, tc.want)
+				}
+				first.bodyMu.Lock()
+				clear(first.bodyFlights)
+				first.bodyMu.Unlock()
+			})
+		})
+	}
 }

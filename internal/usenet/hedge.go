@@ -695,7 +695,7 @@ func (p *pool) hedgeBody(ctx context.Context, id string, groups []string) (*yenc
 	p.brk.success()
 	p.articles.Add(1)
 	if p.onArrived != nil {
-		p.onArrived(p, took)
+		p.onArrived(p, wire, took)
 	}
 	p.latMu.Lock()
 	p.latency.add(rtt)

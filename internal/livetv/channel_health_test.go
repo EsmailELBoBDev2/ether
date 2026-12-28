@@ -62,7 +62,7 @@ func TestChannelHealthComesFromUse(t *testing.T) {
 
 // A provider that refuses a second stream while it delivers one is full. Its
 // sign-in works, so nobody is told to look at it. Without another stream the same
-// answer is a rejected sign-in.
+// answer proves nothing about the sign-in either: only a panel can say that.
 func TestRefusedSecondStreamIsNoRejectedSignIn(t *testing.T) {
 	ctx := t.Context()
 	var busy atomic.Bool
@@ -110,8 +110,8 @@ func TestRefusedSecondStreamIsNoRejectedSignIn(t *testing.T) {
 		}
 		return n
 	}
-	if _, err := s.Tune(ctx, &core.User{ID: 2}, cs[1].ID, caps); err == nil {
-		t.Fatal("a refused stream played")
+	if _, err := s.Tune(ctx, &core.User{ID: 2}, cs[1].ID, caps); !errors.Is(err, ErrProviderBusy) {
+		t.Fatalf("beside a running stream: %v", err)
 	}
 	if n := rejected(); n != 0 {
 		t.Fatalf("%d rejected sign-ins reported beside a running stream", n)
@@ -134,5 +134,7 @@ func TestRefusedSecondStreamIsNoRejectedSignIn(t *testing.T) {
 	if _, err := s.Tune(ctx, &core.User{ID: 2}, cs[1].ID, caps); err == nil {
 		t.Fatal("a refused stream played")
 	}
-	rec.WaitFor(t, events.EventLiveTVProviderAuthFailed, 5*time.Second)
+	if n := rejected(); n != 0 {
+		t.Fatalf("%d rejected sign-ins reported for a refused stream", n)
+	}
 }

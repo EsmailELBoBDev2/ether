@@ -225,16 +225,13 @@ func (s *Service) sourceAccountHealthy(sourceID string, entry authEntry, now tim
 		var earliestRetry time.Time
 		usable := false
 		for _, cand := range candidates {
-			if cand.Error != "" {
-				continue
-			}
 			if until := p.failed[sourceID+"\x00"+cand.ID]; now.Before(until) {
 				if earliestRetry.IsZero() || until.Before(earliestRetry) {
 					earliestRetry = until
 				}
 				continue
 			}
-			if !accountUsableAt(cand.Account, now) {
+			if !accountUsableAt(p.newestLocked(sourceID+"\x00"+cand.ID, cand.Account), now) {
 				continue
 			}
 			usable = true

@@ -1866,27 +1866,14 @@ func (s *Service) openTap(t *upstreamTap, g *inputGrant, raw string, hdr http.He
 	}
 	if res.StatusCode != http.StatusOK && res.StatusCode != http.StatusPartialContent {
 		closer.Close()
-		refused := res.StatusCode == 401 || res.StatusCode == 403
-		if pause := s.inputRelay.taps.fullPause(t, time.Now()); refused && pause > 0 {
-			// The provider is full, whatever it calls it: the sign-in works.
-			s.setLoginAside(g.login, pause, true)
-		} else if refused {
-			s.failedLogin(g.login)
-			providerID := g.source
-			accountID := ""
-			if g.login != nil {
-				if providerID == "" {
-					providerID = g.login.source
-				}
-				accountID = g.login.accountID
-			}
-			if providerID == "" {
-				providerID = g.histSrc.AuthSourceID
-			}
-			s.emitProviderAuthFailed(providerID, "", accountID, res.StatusCode, providerResponseError(res.StatusCode))
+		if refusedStatus(res.StatusCode) {
+			s.loginRefused(g.login, g.refusingSource(), res.StatusCode, s.inputRelay.taps.fullPause(t, time.Now()))
 		}
 		t.close(nil)
 		return
+	}
+	if g.login != nil {
+		g.login.served.Store(true)
 	}
 	idle := time.AfterFunc(relayIOTimeout, connCancel)
 	body := bufio.NewReaderSize(&idleReader{r: res.Body, t: idle}, 32<<10)
@@ -3177,11 +3164,15 @@ func (s *Service) sniffInputAttempt(ctx context.Context, ss *session, n int, ref
 		return nil, "", err
 	}
 	if t.openErr != nil || t.status != http.StatusOK && t.status != http.StatusPartialContent {
-		if refusals < loginTries-1 && !g.finite && g.login != nil && (t.status == 401 || t.status == 403) {
+		if refusals < loginTries-1 && !g.finite && g.login != nil && refusedStatus(t.status) {
+			ctx = afterRefusal(ctx, g.login.accountID)
 			src := ss.inputSource
 			src.URL = ss.inputURL
 			s.revokeInput(ss)
 			if err := s.grantInputForContext(ctx, ss, src, ss.inputHeaders, g.steady, g.lead); err != nil {
+				if errors.Is(err, errLoginsRefused) {
+					err = s.refusalAnswer(ctx, g.login.source, refusedLogins(ctx), t.status)
+				}
 				return nil, "", err
 			}
 			return s.sniffInputAttempt(ctx, ss, n, refreshed, refusals+1)
@@ -3192,6 +3183,9 @@ func (s *Service) sniffInputAttempt(ctx context.Context, ss *session, n int, ref
 		}
 		if t.openErr != nil {
 			return nil, "", Diagnose("upstream_headers", t.openErr)
+		}
+		if g.login == nil && refusedStatus(t.status) {
+			return nil, "", s.refusalAnswer(ctx, g.refusingSource(), []string{"primary"}, t.status)
 		}
 		return nil, "", providerResponseError(t.status)
 	}

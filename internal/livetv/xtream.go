@@ -2,6 +2,7 @@ package livetv
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/url"
@@ -104,7 +105,7 @@ func (x xtreamAPI) account(ctx context.Context, now time.Time) (*ProviderAccount
 	}
 	u := login.UserInfo
 	if u == nil || !u.Auth.truthy() {
-		return nil, "", fmt.Errorf("the Xtream panel refused this username and password")
+		return nil, "", errPanelRefused
 	}
 	acct := &ProviderAccount{
 		Status: strings.TrimSpace(u.Status), Trial: u.IsTrial.truthy(),
@@ -178,8 +179,8 @@ func fetchXtream(ctx context.Context, s *Service, src *Source) (Fetched, error) 
 	if err != nil {
 		if len(src.Logins) > 0 {
 			src.Account = acct
-			if src.Account == nil {
-				src.Account = &ProviderAccount{Status: "Disabled", Inferred: true, CheckedAt: s.o.Now()}
+			if errors.Is(err, errPanelRefused) {
+				src.Account = &ProviderAccount{Status: "Disabled", CheckedAt: s.o.Now().UTC()}
 			}
 			return s.cachedPrimaryLineup(ctx, src, err)
 		}

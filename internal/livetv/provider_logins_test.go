@@ -76,7 +76,7 @@ func TestProviderLoginLeaseInvariant(t *testing.T) {
 	for i, lease := range leases {
 		owners[i].releaseLogin(lease)
 	}
-	s.failedLogin(l)
+	s.loginRefused(l, "", http.StatusForbidden, 0)
 	s.releaseLogin(l)
 	fallback, err := s.leaseLogin(ctx, src.ID, raw, http.Header{})
 	if err != nil {
@@ -244,8 +244,8 @@ func TestLiveProviderActivityShapeAndMasking(t *testing.T) {
 }
 
 // The tune blames the account only when the provider reports every login
-// disabled or expired; a login whose playlist could not be fetched says
-// nothing about the account, so that case stays "busy".
+// disabled or expired; a login that could not be read at the last import says
+// nothing about the account, so it is tried.
 func TestProviderLoginInactiveOnlyWhenProviderSaysSo(t *testing.T) {
 	ctx := context.Background()
 	raw := "https://panel.example/live/first/secret/1.ts"
@@ -271,8 +271,8 @@ func TestProviderLoginInactiveOnlyWhenProviderSaysSo(t *testing.T) {
 			if got := errors.Is(err, ErrProviderAccountInactive); got != tc.inactive {
 				t.Fatalf("lease error %v: inactive=%v, want %v", err, got, tc.inactive)
 			}
-			if !tc.inactive && !errors.Is(err, ErrProviderBusy) {
-				t.Fatalf("lease error %v, want busy", err)
+			if !tc.inactive && err != nil {
+				t.Fatalf("lease error %v, want the other login", err)
 			}
 			if code := Diagnose("tune", err).Code; tc.inactive && code != "provider_account_inactive" {
 				t.Fatalf("diagnosis %q", code)
@@ -283,7 +283,7 @@ func TestProviderLoginInactiveOnlyWhenProviderSaysSo(t *testing.T) {
 
 // A real Xtream refresh must carry explicit panel-reported inactive statuses
 // through to the login pool without misclassifying them as fetch failures,
-// while still treating unreachable panel checks as "busy".
+// while a panel that couldn't be reached keeps nobody out.
 func TestProviderLoginInactiveThroughXtreamRefresh(t *testing.T) {
 	ctx := context.Background()
 	cases := []struct {
@@ -295,8 +295,8 @@ func TestProviderLoginInactiveThroughXtreamRefresh(t *testing.T) {
 	}{
 		{"all explicitly disabled", "Disabled", "Disabled", true, false},
 		{"primary disabled secondary expired", "Disabled", "Expired", true, false},
-		{"secondary unreachable stays busy", "Disabled", "", false, true},
-		{"primary unreachable stays busy", "", "Disabled", false, false},
+		{"secondary unreachable is tried", "Disabled", "", false, true},
+		{"primary unreachable is tried", "", "Disabled", false, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -369,8 +369,8 @@ func TestProviderLoginInactiveThroughXtreamRefresh(t *testing.T) {
 			if got := errors.Is(err, ErrProviderAccountInactive); got != tc.wantInactive {
 				t.Fatalf("lease error %v: inactive=%v, want %v", err, got, tc.wantInactive)
 			}
-			if !tc.wantInactive && !errors.Is(err, ErrProviderBusy) {
-				t.Fatalf("lease error %v, want busy", err)
+			if !tc.wantInactive && err != nil {
+				t.Fatalf("lease error %v, want the login the panel said nothing of", err)
 			}
 			if tc.wantInactive && Diagnose("tune", err).Code != "provider_account_inactive" {
 				t.Fatalf("diagnosis %q, want provider_account_inactive", Diagnose("tune", err).Code)

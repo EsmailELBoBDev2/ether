@@ -401,9 +401,8 @@ type ProviderAccount struct {
 	ActiveConnections int        `json:"activeConnections"`
 	Formats           []string   `json:"formats,omitempty"`
 	CheckedAt         time.Time  `json:"checkedAt"`
-	// Inferred is true when Ether synthesized Status locally (unreachable
-	// panel, failed playlist fetch, or stream-level auth refusal) rather than
-	// reading it from the provider's account info.
+	// Inferred marks a Status that Ether up to 0.4.3-beta.1 wrote without the
+	// provider having said so. It is only read, to forget it.
 	Inferred bool `json:"inferred,omitempty"`
 }
 

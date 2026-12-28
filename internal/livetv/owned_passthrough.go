@@ -394,10 +394,26 @@ func (p *passthroughProducer) open(ctx context.Context, src StreamSource, raw st
 		keep = false
 	}
 	if err = p.openAttempt(ctx, src, target, upstreamHeaders, keep, false); err != nil {
-		p.noteLoginFailure(lease, err)
+		status := p.noteLoginFailure(lease, source, err)
+		if status == 0 || lease == nil || len(refusedLogins(ctx)) >= loginTries-1 {
+			return err
+		}
+		// The next sign-in, as every other stream does it.
+		p.s.releaseLogin(lease)
+		if release != nil {
+			release()
+		}
+		accepted = true
+		ctx = afterRefusal(ctx, lease.accountID)
+		if err = p.open(ctx, src, raw, headers, keep); errors.Is(err, errLoginsRefused) {
+			err = p.s.refusalAnswer(ctx, source, refusedLogins(ctx), status)
+		}
 		return err
 	}
 	p.releaseInput()
+	if lease != nil {
+		lease.served.Store(true)
+	}
 	p.login, p.releaseSlot = lease, release
 	p.inputKey, p.inputAccount = key, source
 	p.heldInput.Store(&recordingInput{ref: providerInputRef{source, key}, login: lease})
@@ -498,12 +514,14 @@ func (p *passthroughProducer) openAttempt(ctx context.Context, src StreamSource,
 	return nil
 }
 
-func (p *passthroughProducer) noteLoginFailure(lease *loginLease, err error) {
+// noteLoginFailure returns the status of a stream the provider refused, or 0.
+func (p *passthroughProducer) noteLoginFailure(lease *loginLease, source string, err error) int {
 	var te *TuneError
-	if lease != nil && errors.As(err, &te) &&
-		(te.UpstreamStatus == http.StatusUnauthorized || te.UpstreamStatus == http.StatusForbidden) {
-		p.s.failedLogin(lease)
+	if !errors.As(err, &te) || !refusedStatus(te.UpstreamStatus) {
+		return 0
 	}
+	p.s.loginRefused(lease, source, te.UpstreamStatus, 0)
+	return te.UpstreamStatus
 }
 
 func (p *passthroughProducer) servingProvider() *providerChange {
@@ -656,7 +674,7 @@ func (p *passthroughProducer) run(ctx context.Context) {
 			p.invalidateDirect(status)
 		}
 		if !isSegErr {
-			p.noteLoginFailure(p.login, err)
+			p.noteLoginFailure(p.login, p.inputAccount, err)
 		}
 		terminal := !isSegErr && isHardProviderError(err) || errors.Is(err, errOriginEnded)
 		if terminal {

@@ -1340,6 +1340,31 @@ func (c *Catalog) browseWhereForCandidates(ctx context.Context, f core.Filter, m
 	return strings.Join(conditions, " AND "), args, err
 }
 
+// requireImagesSQL is the any-of image condition of a browse filter on
+// one catalog_titles alias. It is "" when nothing is required, and
+// matches nothing when only kinds no row can show were named. An
+// episode's still is its primary picture on a row, so poster admits it.
+func requireImagesSQL(alias string, require []string) string {
+	if len(require) == 0 {
+		return ""
+	}
+	var kinds []string
+	for _, kind := range require {
+		switch kind {
+		case "poster":
+			kinds = append(kinds, "("+alias+".poster<>'' OR "+alias+".still<>'')")
+		case "backdrop":
+			kinds = append(kinds, alias+".backdrop<>''")
+		case "logo":
+			kinds = append(kinds, alias+".logo<>''")
+		}
+	}
+	if len(kinds) == 0 {
+		return "0=1"
+	}
+	return "(" + strings.Join(kinds, " OR ") + ")"
+}
+
 func countryExistsSQL(n int, limit string) string {
 	return `EXISTS (SELECT 1 FROM catalog_countries co WHERE co.key=t.key AND co.country IN (` + placeholders(n) + `)` + limit + `)`
 }
@@ -1962,6 +1987,9 @@ func (c *Catalog) browseConditionsWithPerson(ctx context.Context, f core.Filter,
 		} else {
 			conds = append(conds, "0=1")
 		}
+	}
+	if cond := requireImagesSQL("t", f.RequireImages); cond != "" {
+		conds = append(conds, cond)
 	}
 	keySQL := ""
 	if c.ownerCollectionLabels {

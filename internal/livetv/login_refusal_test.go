@@ -22,6 +22,7 @@ type refusingPanel struct {
 	refuse func(login, channel string) bool
 	panel  map[string]string // what it says of a sign-in; "" doesn't answer
 	asked  []string          // login/channel, in order
+	opened time.Time         // when sniff had its picture
 }
 
 func (p *refusingPanel) set(refuse func(login, channel string) bool, panel map[string]string) {
@@ -118,6 +119,7 @@ func (p *refusingPanel) sniff(t *testing.T, s *Service, channel string) (login s
 	if _, _, err := s.sniffInput(ctx, ss, 8); err != nil {
 		return "", err
 	}
+	p.opened = time.Now()
 	return s.sessionGrant(ss).provider.provider.LoginID, nil
 }
 
@@ -422,5 +424,33 @@ func TestNewPasswordForgetsWhatThePanelSaid(t *testing.T) {
 		if login, err := p.sniff(t, node, "c1"); err != nil || login != "a" {
 			t.Fatalf("%q %v", login, err)
 		}
+	}
+}
+
+// The database goes silent while the provider answers, and nothing of the source is
+// remembered. The stream that is open then is handed on at once.
+func TestSilentDatabaseHoldsUpNoOpenStream(t *testing.T) {
+	p, s, _ := newRefusingPanel(t, ".ts", 1)
+	s.o.DB.SetMaxOpenConns(1)
+	var once sync.Once
+	p.set(func(string, string) bool {
+		once.Do(func() {
+			held, err := s.o.DB.Conn(context.Background())
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			time.AfterFunc(loginRecheckWait, func() { held.Close() })
+			s.dropSourceCache(nil, true)
+		})
+		return false
+	}, map[string]string{"first": activePanel})
+	began := time.Now()
+	if _, err := p.sniff(t, s, "c1"); err != nil {
+		t.Fatal(err)
+	}
+	// Not the end of the stream: that writes to the database.
+	if took := p.opened.Sub(began); took >= loginRecheckWait/2 {
+		t.Fatalf("the open stream waited %v for the database", took)
 	}
 }

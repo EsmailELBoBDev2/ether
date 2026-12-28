@@ -148,10 +148,15 @@ func (s *Service) loginServed(l *loginLease, source string) {
 		l.served.Store(true)
 		source, account = l.source, l.accountID
 	}
-	if source == "" {
-		return
+	if source != "" {
+		go s.askEndedLogin(source, account) // the stream waits for no database
 	}
-	entry, err := s.sourceEntry(s.serviceContext(), source)
+}
+
+func (s *Service) askEndedLogin(source, account string) {
+	ctx, cancel := context.WithTimeout(s.serviceContext(), loginRecheckWait)
+	defer cancel()
+	entry, err := s.sourceEntry(ctx, source)
 	if err != nil {
 		return
 	}

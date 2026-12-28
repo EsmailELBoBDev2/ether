@@ -41,8 +41,8 @@ func (f *pacedFetcher) BodyPart(ctx context.Context, id string, groups []string,
 }
 
 // An article of the near read-ahead is worth a second order when the player
-// would read it before it arrives, and another one arrives much faster in the
-// same moment. If all are slow, it is the line.
+// would read it before it arrives, and another one arrives much faster or has
+// done so meanwhile. If all are slow, it is the line.
 func TestAnArticleIsLateWhenOthersArriveFaster(t *testing.T) {
 	const slow, quick = 200, 1000 // of 50 KiB: in 25 and in 5 seconds
 	for _, tc := range []struct {
@@ -52,10 +52,13 @@ func TestAnArticleIsLateWhenOthersArriveFaster(t *testing.T) {
 		late  bool
 	}{
 		{"it creeps, another doesn't", []int{slow, quick}, 10 * time.Second, true},
+		{"it creeps, another has just arrived", []int{slow, 50 << 10}, 10 * time.Second, true},
+		{"no byte yet, another has just arrived", []int{0, 50 << 10}, 6 * time.Second, true},
+		{"no byte yet, another creeps", []int{0, slow}, 6 * time.Second, false},
 		{"both creep", []int{slow, slow}, 10 * time.Second, false},
 		{"it creeps alone", []int{slow}, 10 * time.Second, false},
 		{"it creeps, but arrives in time", []int{slow, quick}, time.Minute, false},
-		{"no byte yet, another arrives", []int{0, quick}, 6 * time.Second, true},
+		{"no byte yet, another comes too late itself", []int{0, quick}, 6 * time.Second, false},
 		{"no byte yet, but there is time", []int{0, quick}, time.Minute, false},
 		{"no byte of any", []int{0, 0}, 6 * time.Second, false},
 	} {

@@ -58,6 +58,7 @@ type flight struct {
 	transfer    core.SourceTransfer
 	received    atomic.Int64     // bytes of the article that arrived, for awaitArriving
 	receiving   atomic.Int64     // when the first of them did, in Unix nanoseconds
+	passed      float64          // fastest pace of an article that arrived while this one was under way; guarded by Engine.mu
 	nearWaiters int              // near read-ahead that took this over; guarded by Engine.mu
 	decoded     chan struct{}    // validated bytes ready; independent of cache persistence
 	stored      chan struct{}    // completed any cache persistence, for durable prefetch waiters
@@ -773,23 +774,44 @@ func (e *Engine) awaitArriving(ctx context.Context, rel *release, pf *postedFile
 }
 
 // arrivesFaster reports whether another article arrives at least twice as fast
-// as fl right now. If none does, the line is slow and not the one provider or
-// connection: a second copy would only take from the others.
-func (e *Engine) arrivesFaster(fl *flight) bool {
-	own := fl.pace()
+// as fl, or has arrived so while fl was under way: a quick one is often over
+// before anybody looks. If none does, the line is slow and not the one provider
+// or connection: a second copy would only take from the others. Beside an
+// article without a byte, twice as fast says nothing: the other's pace has to
+// bring size bytes within left.
+func (e *Engine) arrivesFaster(fl *flight, size int64, left time.Duration) bool {
+	enough := 2 * fl.pace(size)
+	if fl.received.Load() < arrivingBytes {
+		enough = float64(size) / left.Seconds()
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if fl.passed >= enough {
+		return true
+	}
 	for _, other := range e.flights {
-		if other != fl && !other.decodedClosed && other.received.Load() >= arrivingBytes && other.pace() >= 2*own {
+		if other != fl && !other.decodedClosed && other.received.Load() >= arrivingBytes && other.pace(size) >= enough {
 			return true
 		}
 	}
 	return false
 }
 
-// pace is how fast fl's article has been arriving, in bytes a second.
-func (fl *flight) pace() float64 {
-	got := fl.received.Load()
+// notePassedLocked tells the articles still under way how fast fl's arrived,
+// size bytes of it. It is gone with them. e.mu must be held.
+func (e *Engine) notePassedLocked(fl *flight, size int64) {
+	pace := fl.pace(size)
+	for _, other := range e.flights {
+		if other != fl {
+			other.passed = max(other.passed, pace)
+		}
+	}
+}
+
+// pace is how fast fl's article has been arriving, in bytes a second. What two
+// copies brought counts as the size of one.
+func (fl *flight) pace(size int64) float64 {
+	got := min(fl.received.Load(), size)
 	if got == 0 {
 		return 0
 	}
@@ -1083,6 +1105,9 @@ func (e *Engine) run(ctx context.Context, fl *flight, key flightKey, rel *releas
 			rel.liveArticles.Add(1)
 		}
 		e.learnSegment(rel, pf, i, seg)
+		if !fromCache {
+			e.notePassedLocked(fl, int64(len(seg.data)))
+		}
 	}
 	registered := false
 	pkey := persistKey{key.segKey, fo.cacheID}
@@ -1346,7 +1371,7 @@ func (e *Engine) bodyPart(ctx context.Context, pf *postedFile, i int, id string,
 			} else if g.fl.arrivesWithin(end-begin, left) {
 				return false
 			}
-			return e.arrivesFaster(g.fl)
+			return e.arrivesFaster(g.fl, end-begin, left)
 		})
 	}
 	if fo.progress != nil {

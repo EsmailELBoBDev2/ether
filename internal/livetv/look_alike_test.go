@@ -249,7 +249,7 @@ func TestAnIPTVAppChangesChannelRightAfterARestart(t *testing.T) {
 					if known == 0 && lag == 5*time.Second {
 						// A known fault: three of the channel's five openings go to streams from
 						// before the restart, and the one that would get the line is the sixth.
-						if err == nil || asked > openingBurst {
+						if err == nil || asked != 5 {
 							t.Errorf("asked %d times: %v. If it plays now, the known fault is gone", asked, err)
 						}
 						return

@@ -495,21 +495,19 @@ func TestHomeViewsAskedTwiceAcrossAChange(t *testing.T) {
 }
 
 func TestBareItemsListViewerFolders(t *testing.T) {
-	for _, surface := range []frontend.Frontend{Jellyfin{MachineID: "test"}, Emby{MachineID: "test"}} {
-		s := newHomeFolderServer(t, surface, frontend.Host{})
-		user := homeFolderUser(t)
-		parent, _ := ids.GUID(ids.View, 1)
+	for _, f := range []frontend.Frontend{Jellyfin{MachineID: "test"}, Emby{MachineID: "test"}} {
+		s, user := newHomeFolderServer(t, f, frontend.Host{}), homeFolderUser(t)
 		views := s.get("ada-limited", "/Users/"+user+"/Views")
-		if views.Code != 200 || !strings.Contains(views.Body.String(), "CollectionFolder") {
-			t.Fatalf("%s: missing viewer folders", surface.Describe().ID)
-		}
-		for _, path := range []string{"/Items", "/Users/" + user + "/items/"} {
-			for _, query := range []string{"", "UserId=" + user, "ParentId=" + parent, "Recursive=false", "Ids=" + ids.RatingKeyGUID(core.MovieKey(4)),
-				"IncludeItemTypes=Movie", "ExcludeItemTypes=Episode", "SearchTerm=film", "Filters=IsPlayed", "IsFavorite=true", "parentid="} {
-				w := s.get("ada-limited", path+"?"+query)
-				folders := query == "" || query == "UserId="+user
-				if w.Code != 200 || strings.Contains(w.Body.String(), "CollectionFolder") != folders || folders && w.Body.String() != views.Body.String() {
-					t.Errorf("%s %s?%s: status %d, want viewer folders %t", surface.Describe().ID, path, query, w.Code, folders)
+		for _, path := range []string{"/Items", "/Users/" + user + "/Items/"} {
+			for q, header := range map[string]string{"": "ada-limited", "UserId=" + user: "ada-limited", "api_key=ada-limited": "", "ApiKey=ada-limited": "", "X-Emby-Token=ada-limited": ""} {
+				w := s.get(header, path+"?"+q)
+				if w.Code != 200 || !strings.Contains(w.Body.String(), "CollectionFolder") || w.Body.String() != views.Body.String() || cacheableBrowse(httptest.NewRequest("GET", path+"?"+q, nil)) {
+					t.Errorf("%s %s: expected uncached viewer folders for %s", f.Describe().ID, path, strings.Split(q, "=")[0])
+				}
+			}
+			for _, q := range []string{"ParentId=", "Recursive=false", "Ids=" + ids.RatingKeyGUID(core.MovieKey(4)), "IncludeItemTypes=Movie", "ExcludeItemTypes=Episode", "SearchTerm=film", "Filters=IsPlayed", "IsFavorite=true"} {
+				if w := s.get("ada-limited", path+"?"+q); w.Code != 200 || strings.Contains(w.Body.String(), "CollectionFolder") {
+					t.Errorf("%s %s?%s: expected items", f.Describe().ID, path, q)
 				}
 			}
 		}

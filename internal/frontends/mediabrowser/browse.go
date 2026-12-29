@@ -453,6 +453,17 @@ func (i *instance) queryResult(items []any, total, offset int) map[string]any {
 	}
 	return result
 }
+
+// Even Recursive=false selects items. Only viewer identity and credentials leave the root bare.
+func folderQuery(r *http.Request) bool {
+	for k := range r.URL.Query() {
+		if !slices.Contains([]string{"userid", "api_key", "apikey", "x-emby-token"}, strings.ToLower(k)) {
+			return false
+		}
+	}
+	return true
+}
+
 func (i *instance) browseRoutes() error {
 	add := func(method, path string, h http.HandlerFunc) error { return i.router.Handle(method, path, h) }
 	views := func(w http.ResponseWriter, r *http.Request) {
@@ -957,18 +968,12 @@ func (i *instance) browseRoutes() error {
 		}
 		i.replyItems(w, r, dto)
 	}
-	// An unfiltered root lists the viewer's folders. Even Recursive=false
-	// explicitly requests an item query, so check presence, not values.
 	items := func(w http.ResponseWriter, r *http.Request) {
-		for name := range r.URL.Query() {
-			switch strings.ToLower(name) {
-			case "userid", "api_key", "x-emby-token", "x-mediabrowser-token":
-				continue
-			}
-			i.items(w, r)
-			return
+		serve := i.items
+		if folderQuery(r) {
+			serve = views
 		}
-		views(w, r)
+		serve(w, r)
 	}
 	endpoints := []struct {
 		path    string

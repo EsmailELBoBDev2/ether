@@ -246,9 +246,9 @@ func cacheableBrowse(r *http.Request) bool {
 	if strings.Contains(p, "/Images/") || strings.Contains(p, "/Playback") || strings.Contains(p, "/Download") || strings.Contains(p, "/File") || strings.Contains(p, "/Subtitles/") || strings.Contains(p, "/Videos/") {
 		return false
 	}
-	// User views and their synthetic children share a short-lived Home
-	// snapshot. Never retain their bodies beyond the shelf snapshot.
-	if strings.HasSuffix(p, "/Views") || strings.HasSuffix(p, "/UserViews") || personalParent(r) {
+	// Views, bare Items and their children expire with the Home snapshot.
+	if strings.HasSuffix(strings.TrimRight(p, "/"), "/Items") && folderQuery(r) ||
+		strings.HasSuffix(p, "/Views") || strings.HasSuffix(p, "/UserViews") || personalParent(r) {
 		return false
 	}
 	// Search responses can reflect superseded search-as-you-type waits or

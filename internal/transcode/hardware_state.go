@@ -373,7 +373,7 @@ func (m *Manager) runHWDetect(w *hwDetectWorker) {
 	var quietTick <-chan time.Time
 	var retryAt time.Time
 	var retryKey string
-	var retries int
+	retryDelay := time.Second
 	if m.opts.hardwareCachePath != "" {
 		ticker := time.NewTicker(time.Second)
 		defer ticker.Stop()
@@ -519,7 +519,7 @@ func (m *Manager) runHWDetect(w *hwDetectWorker) {
 		if !forceDecode && keys.full != "" && keys.full == retryKey && prev.encoderAnswers != nil && (playRequested(ctx) || epoch == w.quietEpoch) {
 			ctx = context.WithValue(ctx, encoderAnswersKey{}, prev.encoderAnswers)
 		} else {
-			retries = 0
+			retryDelay = time.Second
 		}
 		next, err := m.detectHardwareWhenIdle(ctx, cfg, prev, forceDecode, isCurrent)
 		if left, limited := quietOverdue(ctx); limited && left <= 0 && (next == nil || next.unsettled) {
@@ -566,6 +566,9 @@ func (m *Manager) runHWDetect(w *hwDetectWorker) {
 					notify = true
 				}
 				w.attempt = nil
+				if w.hurried {
+					w.lastPlayCheck = time.Now()
+				}
 				m.detecting.Store(false)
 			}
 			m.mu.Unlock()
@@ -616,9 +619,11 @@ func (m *Manager) runHWDetect(w *hwDetectWorker) {
 
 		retryAt = time.Time{}
 		retryKey = keys.full
-		if retryKey != "" && next.encoderAnswers != nil && retries < 3 {
-			retryAt = time.Now().Add(time.Second << retries)
-			retries++
+		if retryKey != "" && next.encoderAnswers != nil {
+			// A temporary refusal can outlast the first few seconds.
+			// Keep asking only while idle and reuse every settled answer.
+			retryAt = time.Now().Add(retryDelay)
+			retryDelay = min(2*retryDelay, 5*time.Minute)
 		}
 		if previews := m.seekPreviews.Load(); previews != nil && next.ffmpeg != "" {
 			previews.SetFFmpeg(next.ffmpeg)

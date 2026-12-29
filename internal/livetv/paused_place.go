@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/mediacheck"
 )
 
 // pausedPlace tracks the viewer's most recent playlist and the public play
@@ -296,6 +297,13 @@ func (s *Service) openPaused(ctx context.Context, ss *session, keep *parkedLive)
 	ss.mu.Lock()
 	u, caps, ephemeral, reserve := ss.user, ss.caps, ss.ephemeral, ss.paused.reserve
 	ss.mu.Unlock()
+	if s.o.ConfirmAdmission != nil {
+		current, err := s.o.ConfirmAdmission(ctx, &u, mediacheck.Remote(ctx, caps.Remote), s.clockNow())
+		if err != nil {
+			return err
+		}
+		u = *current
+	}
 	if !ephemeral {
 		view, err := s.mayWatch(ctx, ss, &u)
 		if err != nil {
@@ -342,6 +350,7 @@ func (s *Service) openPaused(ctx context.Context, ss *session, keep *parkedLive)
 		}
 	}
 	ss.mu.Lock()
+	ss.user = u
 	ss.tuneStartedAt = s.clockNow()
 	ss.mu.Unlock()
 	err = s.startWithEncoder(ctx, func() error {

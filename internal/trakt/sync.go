@@ -198,6 +198,10 @@ func (c *Client) scrobble(ctx context.Context, userID int64, key core.RatingKey,
 	if err != nil && status == 0 {
 		return err
 	}
+	var rested *restError
+	if errors.As(err, &rested) {
+		return err // deferred by the pending stop, never an attempt
+	}
 	// A status whose body could not be read is judged by the status.
 	// Trakt returns 409 when the same item was just scrobbled.
 	if status != http.StatusCreated && status != http.StatusOK && status != http.StatusConflict {
@@ -449,6 +453,14 @@ type pendingStop struct {
 	attempts int
 	first    time.Time
 	next     time.Time
+	deadline time.Time // first + stopRetryMaxAge; a rest deferral moves it past the rest
+}
+
+func (p *pendingStop) expiresAt() time.Time {
+	if !p.deadline.IsZero() {
+		return p.deadline
+	}
+	return p.first.Add(stopRetryMaxAge)
 }
 
 const (
@@ -610,6 +622,7 @@ func (c *Client) stop(ctx context.Context, k scrobbleKey, linkID string, progres
 		return nil
 	}
 	p := &pendingStop{progress: progress, linkID: linkID, first: c.now()}
+	p.deadline = p.first.Add(stopRetryMaxAge)
 	c.stops[k] = p
 	c.scMu.Unlock()
 	return c.sendStop(ctx, k, p)
@@ -634,6 +647,15 @@ func (c *Client) sendStop(ctx context.Context, k scrobbleKey, p *pendingStop) er
 		return err
 	}
 	p.cancel = nil
+	var rested *restError
+	if errors.As(err, &rested) {
+		// Nothing was asked: the stop waits out the rest, its
+		// attempts untouched, with a fresh age after the rest.
+		p.next = rested.until
+		p.deadline = rested.until.Add(stopRetryMaxAge)
+		c.wakeStopRetries()
+		return err
+	}
 	p.attempts++
 	switch {
 	case err == nil && progress < traktWatched && p.progress >= traktWatched:
@@ -684,7 +706,7 @@ func (c *Client) runStopRetries(ctx context.Context) {
 				if p.cancel != nil || p.next.IsZero() {
 					continue
 				}
-				wait := min(p.next.Sub(now), p.first.Add(stopRetryMaxAge).Sub(now))
+				wait := min(p.next.Sub(now), p.expiresAt().Sub(now))
 				if !pending || wait < delay {
 					delay, pending = wait, true
 				}
@@ -754,7 +776,7 @@ func (c *Client) retryStops(ctx context.Context) {
 		if p.cancel != nil || p.next.IsZero() {
 			continue
 		}
-		if now.Sub(p.first) >= stopRetryMaxAge {
+		if !now.Before(p.expiresAt()) {
 			delete(c.stops, k)
 			c.log.Warn("trakt scrobble stop expired; giving up", "user", k.user, "key", k.key, "attempts", p.attempts)
 		} else if !now.Before(p.next) {
@@ -780,7 +802,7 @@ func (c *Client) retryStops(ctx context.Context) {
 		if live {
 			continue
 		}
-		remaining := p.first.Add(stopRetryMaxAge).Sub(c.now())
+		remaining := p.expiresAt().Sub(c.now())
 		if remaining <= 0 {
 			continue
 		}
@@ -865,11 +887,34 @@ func (c *Client) Start(ctx context.Context) {
 			c.queue = c.queue[1:]
 			c.evMu.Unlock()
 			ectx, cancel := context.WithTimeout(ctx, 30*time.Second)
-			c.HandleEvent(ectx, ev)
+			c.processEvent(ectx, ev)
 			cancel()
 		}
 		if err := c.drainImports(ctx); err != nil && ctx.Err() == nil {
 			c.log.Warn("trakt imported history sync deferred", "err", err)
+		}
+	}
+}
+
+// processEvent is the worker's handling of one queued event.
+func (c *Client) processEvent(ctx context.Context, ev state.Event) {
+	if (ev.Kind == state.EventScrobble || ev.Kind == state.EventUnscrobble || ev.Kind == state.EventRated) && c.hasWaitingImport(ctx, ev.UserID, ev.Key) {
+		if ev.At.IsZero() {
+			ev.At = c.now()
+		}
+		c.enqueueImport(ev)
+		return
+	}
+	if err := c.handleEvent(ctx, ev); err != nil {
+		var rested *restError
+		switch {
+		case errors.As(err, &rested) && (ev.Kind == state.EventScrobble || ev.Kind == state.EventUnscrobble || ev.Kind == state.EventRated):
+			// A watched or rated mark made during the rest
+			// waits in the durable import queue and is sent
+			// when Trakt answers again.
+			c.enqueueImport(ev)
+		default:
+			c.log.Debug("trakt sync failed", "kind", ev.Kind, "user", ev.UserID, "key", ev.Key, "err", err)
 		}
 	}
 }

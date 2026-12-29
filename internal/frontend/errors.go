@@ -65,6 +65,9 @@ var ErrStreamLimit = core.ErrStreamLimit
 // ServerStreamLimitError identifies the server-wide concurrency policy.
 type ServerStreamLimitError = core.ServerStreamLimitError
 
+// ViewerStreamLimitError identifies a viewer's own concurrency limit.
+type ViewerStreamLimitError = core.ViewerStreamLimitError
+
 // ProviderConnectionCapError reports that a live media provider's concurrent
 // connection limit has been reached.
 type ProviderConnectionCapError = core.ProviderConnectionCapError

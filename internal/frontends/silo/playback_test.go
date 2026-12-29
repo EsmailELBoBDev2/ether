@@ -452,6 +452,20 @@ func TestPlaybackUsesScopedBroker(t *testing.T) {
 	if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != "2" || !strings.Contains(w.Body.String(), "transcode_capacity") {
 		t.Fatalf("open capacity: %d %v %s", w.Code, w.Header(), w.Body.String())
 	}
+	for _, stage := range []string{"plan", "open"} {
+		planErr, openErr = nil, nil
+		if stage == "plan" {
+			planErr = &core.ViewerStreamLimitError{Viewer: "fixture", Limit: 1, InUse: 1}
+		} else {
+			openErr = &core.ViewerStreamLimitError{Viewer: "fixture", Limit: 1, InUse: 1}
+		}
+		w := call("POST", "/api/v2/playback/start", `{"protocol_version":3,"file_id":"101","profile_id":"7","installation_id":"install","playback_attempt_id":"limit-`+stage+`"}`)
+		if w.Code != http.StatusTooManyRequests || w.Header().Get("Content-Type") != "application/problem+json" ||
+			w.Header().Get("X-Ether-Media-Error") != frontend.PlaybackCapacityCode ||
+			!strings.Contains(w.Body.String(), "Too many streams are playing right now. Stop one to watch this.") {
+			t.Errorf("Silo %s viewer limit: %d %v %s", stage, w.Code, w.Header(), w.Body.String())
+		}
+	}
 	openErr = nil
 	planErr = errors.New("exact release unavailable")
 	w = call("POST", "/api/v2/playback/start", `{"protocol_version":3,"file_id":"101","profile_id":"7","installation_id":"install","playback_attempt_id":"another"}`)

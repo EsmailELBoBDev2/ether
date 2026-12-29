@@ -198,6 +198,12 @@ func WriteAppConnectionError(w http.ResponseWriter, r *http.Request, err error) 
 	if WritePlaybackPending(w, err, r.Header.Get("Accept-Language")) || WritePlaybackSourceProblem(w, err, r.Header.Get("Accept-Language")) {
 		return
 	}
+	if errors.As(err, new(*core.ViewerStreamLimitError)) {
+		w.Header().Set("X-Ether-Media-Error", PlaybackCapacityCode)
+		w.Header().Set("Cache-Control", "no-store")
+		http.Error(w, PlaybackStreamLimitMessage(r.Header.Get("Accept-Language")), http.StatusTooManyRequests)
+		return
+	}
 	var reqLang *RequiredAudioLanguageError
 	if errors.As(err, &reqLang) {
 		http.Error(w, reqLang.Error(), http.StatusUnprocessableEntity)

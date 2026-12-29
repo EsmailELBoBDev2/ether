@@ -962,6 +962,9 @@ func (i *instance) playbackError(w http.ResponseWriter, v *frontend.Viewer, err 
 
 func writePlaybackSourceProblem(w http.ResponseWriter, err error, languages ...string) bool {
 	code, status, msg := frontend.PlaybackSourceProblem(err, languages...)
+	if msg == "" && errors.As(err, new(*frontend.ViewerStreamLimitError)) {
+		code, status, msg = frontend.PlaybackCapacityCode, http.StatusTooManyRequests, frontend.PlaybackStreamLimitMessage(languages...)
+	}
 	if msg == "" {
 		return false
 	}

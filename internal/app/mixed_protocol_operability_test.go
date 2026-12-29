@@ -268,12 +268,13 @@ func TestMixedProtocolOperability(t *testing.T) {
 	}
 	var logs strings.Builder
 	a, err := New(ctx, Options{
-		DataDir:           dir,
-		Logger:            slog.New(slog.NewTextHandler(&logs, nil)),
-		FixtureMedia:      media,
-		FixtureTranscoder: budget,
-		plextvHTTP:        &http.Client{Transport: fakePlexTVTransport{}},
-		diskUsage:         func() (int64, int64, error) { return 1 << 40, 1 << 39, nil },
+		fixtureEphemeralFrontendPorts: true,
+		DataDir:                       dir,
+		Logger:                        slog.New(slog.NewTextHandler(&logs, nil)),
+		FixtureMedia:                  media,
+		FixtureTranscoder:             budget,
+		plextvHTTP:                    &http.Client{Transport: fakePlexTVTransport{}},
+		diskUsage:                     func() (int64, int64, error) { return 1 << 40, 1 << 39, nil },
 	})
 	if err != nil {
 		t.Fatal(err)

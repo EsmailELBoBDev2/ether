@@ -77,8 +77,16 @@ type clockFixturePart struct {
 }
 
 type clockFixture struct {
-	parts          []clockFixturePart
-	pat, pmt, null []byte
+	parts                   []clockFixturePart
+	pat, pmt, null, payload []byte
+	wide, damaged           bool
+}
+
+func (f clockFixture) keyPackets(part clockFixturePart) int64 {
+	if f.wide {
+		return (3<<19 + tsPacket - 1) / tsPacket // 1.5 MiB of TS packets
+	}
+	return part.packetsPerFrame
 }
 
 func (f clockFixture) ReadAt(dst []byte, off int64) (int, error) {
@@ -86,18 +94,32 @@ func (f clockFixture) ReadAt(dst []byte, off int64) (int, error) {
 	var frames int64
 	var n int
 	for _, part := range f.parts {
-		count := part.seconds * 25
-		packets := count * part.packetsPerFrame
+		keyPackets := f.keyPackets(part)
+		packetsPerGOP := keyPackets + 24*part.packetsPerFrame
+		packets := part.seconds * packetsPerGOP
 		for at < packets && n < len(dst) {
+			frame := frames + at/packetsPerGOP*25
+			inFrame := at % packetsPerGOP
+			key := inFrame < keyPackets
+			if !key {
+				frame += 1 + (inFrame-keyPackets)/part.packetsPerFrame
+				inFrame = (inFrame - keyPackets) % part.packetsPerFrame
+			}
 			packet := f.null
-			switch at % part.packetsPerFrame {
-			case 0:
-				packet = f.pat
-			case 1:
-				packet = f.pmt
-			case 2:
-				dts := (frames+at/part.packetsPerFrame)*3600 + part.shift + 60*90000
-				packet = makeSyntheticPES(256, 0xe0, dts, &dts, true)
+			if f.wide && key {
+				packet = f.payload
+			}
+			if !f.damaged || frame < 3 || frame >= 20 {
+				switch inFrame {
+				case 0:
+					packet = f.pat
+				case 1:
+					packet = f.pmt
+				case 2:
+					dts := frame*3600 + part.shift + 60*90000
+					randomAccess := key || !f.wide
+					packet = makeSyntheticPES(256, 0xe0, dts, &dts, randomAccess && (!f.damaged || frame != 20))
+				}
 			}
 			n += copy(dst[n:], packet)
 			at++
@@ -105,7 +127,7 @@ func (f clockFixture) ReadAt(dst []byte, off int64) (int, error) {
 		if n == len(dst) {
 			return n, nil
 		}
-		frames += count
+		frames += part.seconds * 25
 		at -= packets
 	}
 	return n, io.EOF
@@ -154,6 +176,46 @@ func TestDVRLegacyRecordingFindsSmallJumpsAcrossLongFiles(t *testing.T) {
 			}
 			if reader.reads > dvrClockReadLimit || reader.bytes > dvrClockReadLimit*dvrClockProbeSize {
 				t.Fatalf("read beyond the budget: %d reads, %d bytes", reader.reads, reader.bytes)
+			}
+		})
+	}
+}
+
+func TestDVRLegacyRecordingKeepsLookingPastOddWindows(t *testing.T) {
+	const back = -44 * 90000
+	for _, row := range []struct {
+		name                  string
+		packets               int64
+		wide, damaged, cancel bool
+	}{
+		{name: "1.5 MiB key pictures", packets: 230, wide: true},
+		{name: "damaged pictures in the first sample", packets: 50, damaged: true},
+		{name: "opposite jumps with matching total are unclear", packets: 230, cancel: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			parts := []clockFixturePart{{3600, row.packets, 0}, {3600, row.packets, back}}
+			if row.cancel {
+				parts = []clockFixturePart{{2400, row.packets, 0}, {2400, row.packets, back}, {2400, row.packets, 0}}
+			}
+			f := clockFixture{
+				parts: parts, wide: row.wide, damaged: row.damaged,
+				pat: makeSyntheticPAT(4096), pmt: makeSyntheticPMT(4096, 256, 0),
+				null:    makeSyntheticTSPacket(8191, false, false, nil),
+				payload: makeSyntheticTSPacket(256, false, false, nil),
+			}
+			packetsPerGOP := f.keyPackets(parts[0]) + 24*row.packets
+			size := 7200 * packetsPerGOP * tsPacket
+			reader := &recordingSampleCounter{ReaderAt: f}
+			spans, err := FindDVRClockSpans(reader, size, 2*time.Hour, 2)
+			if row.cancel {
+				if !errors.Is(err, ErrUnclearDVRClock) || len(spans) != 0 {
+					t.Fatalf("an equal total across two unverified interruptions is not a clean clock: %v, %v", spans, err)
+				}
+				return
+			}
+			want := []dvr.RecordingSpan{{Offset: 3600 * packetsPerGOP * tsPacket, Delta: -back}}
+			if err != nil || !slices.Equal(spans, want) {
+				t.Fatalf("spans %v, want %v, error %v, reads %d", spans, want, err, reader.reads)
 			}
 		})
 	}

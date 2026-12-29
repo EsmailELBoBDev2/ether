@@ -119,9 +119,10 @@ type dvrRegFlight struct {
 
 // dvrLibrary keeps the recordings libraries in step with the DVR store.
 type dvrLibrary struct {
-	a      *App
-	store  *dvr.Store
-	clocks singleflight.Group
+	a          *App
+	store      *dvr.Store
+	clocks     singleflight.Group
+	clockWaits recordingClockWaiters
 	// items is taken once at build: the sync runs in the background and
 	// must not read App fields that tests or shutdown may clear.
 	items *pluginitems.Service

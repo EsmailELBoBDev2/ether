@@ -94,6 +94,11 @@ func FindDVRClockSpans(file io.ReaderAt, size int64, duration time.Duration, gap
 	if len(s.spans) > gaps {
 		return nil, ErrUnclearDVRClock
 	}
+	if len(s.spans) == 0 && gaps > 1 && len(s.intervals) > 0 {
+		// Opposite jumps can hide in the unsampled intervals and leave the
+		// total unchanged. A matching total cannot establish a clean clock.
+		return nil, ErrUnclearDVRClock
+	}
 	slices.SortFunc(s.spans, func(a, b dvr.RecordingSpan) int { return cmp.Compare(a.Offset, b.Offset) })
 	var offset int64
 	for i := range s.spans {
@@ -109,10 +114,10 @@ func (s *dvrClockScan) measure(a, b dvrClockPoint, adjacent bool) error {
 		// Byte rate only orders the search. It is never evidence of a join.
 		expected := float64(b.at-a.at) * float64(s.ticks) / float64(s.size)
 		s.intervals = append(s.intervals, dvrClockInterval{a, b, math.Abs(float64(gap) - expected)})
-	} else if gap < -45000 || gap > max(45000, 3*a.frame) {
-		// In a contiguous sample, a PAT followed by a key picture establishes
-		// exactly where the new clock starts.
-		if b.pat <= a.at || !b.key || a.frame == 0 || len(s.spans) == dvrClockReadLimit {
+	} else if (gap < -45000 || gap > max(45000, 3*a.frame)) && b.pat > a.at && b.key && a.frame != 0 {
+		// A PAT followed by a key picture confirms the new clock. Across a
+		// damaged stretch without this evidence, keep the measured distance.
+		if len(s.spans) == dvrClockReadLimit {
 			return ErrUnclearDVRClock
 		}
 		s.spans = append(s.spans, dvr.RecordingSpan{Offset: b.pat, Delta: tsClockDistance(a.dts+a.frame, b.dts)})
@@ -137,6 +142,9 @@ func (s *dvrClockScan) refine() error {
 	points, err := s.sample(off)
 	if err != nil {
 		return err
+	}
+	if len(points) == 0 {
+		return nil // The interval still contributes its raw clock distance.
 	}
 	s.elapsed -= tsClockDistance(b.dts, a.dts)
 	last := a
@@ -212,9 +220,6 @@ func (s *dvrClockScan) sample(off int64) ([]dvrClockPoint, error) {
 			points = append(points, dvrClockPoint{at: off + int64(at), pat: pat,
 				dts: dts, frame: frame, key: p[3]&0x20 != 0 && p[4] > 0 && p[5]&0x40 != 0})
 		}
-	}
-	if len(points) == 0 {
-		return nil, ErrUnclearDVRClock
 	}
 	return points, nil
 }

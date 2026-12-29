@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"math"
@@ -14,7 +15,9 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -307,7 +310,7 @@ func TestDVRLegacyRecordingCachesUnclearClockByVersion(t *testing.T) {
 		return rec, info
 	}
 	rec, info := save("unclear")
-	old := dvr.RecordingClock{Size: info.Size(), MTime: info.ModTime().UnixNano()}
+	old := dvr.RecordingClock{Size: info.Size(), MTime: info.ModTime().UnixNano(), ScanVersion: recordingClockScanVersion - 1}
 	if err := l.store.SaveRecordingClock(ctx, rec, old); err != nil {
 		t.Fatal(err)
 	}
@@ -344,5 +347,77 @@ func TestDVRLegacyRecordingCachesUnclearClockByVersion(t *testing.T) {
 	rec, err = l.store.Recording(ctx, rec.ID)
 	if err != nil || rec.ClockRepair != nil {
 		t.Fatalf("shutdown changed the recording's clock: %+v, %v", rec.ClockRepair, err)
+	}
+}
+
+type timedDVRClockDisk time.Duration
+
+func (d timedDVRClockDisk) ReadAt(p []byte, _ int64) (int, error) {
+	time.Sleep(time.Duration(d))
+	return len(p), nil
+}
+
+func TestDVRLegacyRecordingPacesOnlyWhenNobodyWaits(t *testing.T) {
+	for _, row := range []struct {
+		name                         string
+		readTime, secondAt, scanTime time.Duration
+		firstRepaired                bool
+	}{
+		{name: "first play gets the repair", readTime: 12 * time.Millisecond, scanTime: 300 * time.Millisecond, firstRepaired: true},
+		{name: "timed out play leaves a paced scan", readTime: 60 * time.Millisecond, scanTime: 1780 * time.Millisecond},
+		{name: "overlapping caller keeps priority", readTime: 60 * time.Millisecond, secondAt: 900 * time.Millisecond, scanTime: 1500 * time.Millisecond},
+		{name: "later caller wakes a paced scan", readTime: 60 * time.Millisecond, secondAt: 1030 * time.Millisecond, scanTime: 1510 * time.Millisecond},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				l := &dvrLibrary{}
+				const key = "recording"
+				started := time.Now()
+				finished := make(chan time.Duration, 1)
+				var saved atomic.Pointer[dvr.RecordingClock]
+				plan := &dvr.RecordingClock{Spans: []dvr.RecordingSpan{{Offset: 188, Delta: 90000}}}
+				scan := func() (any, error) {
+					r := &recordingClockReader{ctx: t.Context(), file: timedDVRClockDisk(row.readTime), waits: &l.clockWaits, key: key}
+					var buf [1]byte
+					for range 25 {
+						if _, err := r.ReadAt(buf[:], 0); err != nil {
+							return nil, err
+						}
+					}
+					saved.Store(plan)
+					finished <- time.Since(started)
+					return plan, nil
+				}
+				play := func() *dvr.RecordingClock {
+					if hit := saved.Load(); hit != nil {
+						return hit
+					}
+					wait, cancel := context.WithTimeout(t.Context(), time.Second)
+					defer cancel()
+					return l.awaitRecordingClock(wait, key, scan)
+				}
+				second := make(chan *dvr.RecordingClock, 1)
+				if row.secondAt != 0 {
+					go func() {
+						time.Sleep(row.secondAt)
+						second <- play()
+					}()
+				}
+				first := play()
+				if (first == plan) != row.firstRepaired || !row.firstRepaired && time.Since(started) != time.Second {
+					t.Fatalf("first play returned %+v after %s", first, time.Since(started))
+				}
+				if elapsed := <-finished; elapsed != row.scanTime {
+					t.Fatalf("25 reads took %s, want %s", elapsed, row.scanTime)
+				}
+				later := play()
+				if row.secondAt != 0 {
+					later = <-second
+				}
+				if later != plan {
+					t.Fatalf("second play did not get the repair: %+v", later)
+				}
+			})
+		})
 	}
 }

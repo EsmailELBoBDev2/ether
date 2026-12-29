@@ -162,10 +162,8 @@ func TestLegacyPlexRecheckRequiresProofAndOwnerConsent(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if _, err := s.db.Exec("UPDATE auth_users SET active=0,plex_shared=0 WHERE id=?", u.ID); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := s.db.Exec(markLegacyPlexRechecks); err != nil {
+			// An upgrade adds the nullable column without rewriting old viewers.
+			if _, err := s.db.Exec("UPDATE auth_users SET active=0,plex_shared=0,plex_recheck=NULL WHERE id=?", u.ID); err != nil {
 				t.Fatal(err)
 			}
 			v.access["home-user"] = tc.shared
@@ -177,6 +175,10 @@ func TestLegacyPlexRecheckRequiresProofAndOwnerConsent(t *testing.T) {
 			if tc.enabled && tc.shared {
 				if err != nil || got.ID != u.ID {
 					t.Fatalf("recheck failed: %v", err)
+				}
+				var marker int64
+				if err := s.db.QueryRow("SELECT plex_recheck FROM auth_users WHERE id=?", u.ID).Scan(&marker); err != nil || marker != 0 {
+					t.Fatalf("restored viewer marker=%d: %v", marker, err)
 				}
 			} else if err == nil {
 				t.Fatal("reactivated without current share and owner consent")

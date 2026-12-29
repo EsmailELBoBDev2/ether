@@ -1267,7 +1267,7 @@ func (s *Service) validateOnce(ctx context.Context, token, h string, ownerRead b
 	var pendingConfirmation bool
 	var recheck bool
 	if revoked && !ownerRead && owner != 0 {
-		if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM auth_users WHERE id=? AND plex_id=? AND origin='validated' AND owner_enabled=1 AND plex_shared=0 AND plex_recheck=?)`, localID, acct.ID, owner).Scan(&recheck); err != nil {
+		if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM auth_users WHERE `+plexRecheckWhere+`)`, localID, acct.ID, owner, owner).Scan(&recheck); err != nil {
 			return validation{}, err
 		}
 	}
@@ -1304,8 +1304,7 @@ func (s *Service) validateOnce(ctx context.Context, token, h string, ownerRead b
 		if inactive && recheck && err == nil && ok && currentID == localID {
 			// Compare again in the write in case the owner acted during HasServer.
 			result, e := s.db.ExecContext(ctx, `UPDATE auth_users SET active=1,plex_shared=1,plex_recheck=0,plex_missing_since=NULL,plex_missing_owner=NULL
- WHERE id=? AND plex_id=? AND origin='validated' AND owner_enabled=1 AND active=0 AND plex_shared=0
- AND plex_recheck=? AND EXISTS (SELECT 1 FROM auth_users WHERE is_owner=1 AND plex_id=?)`, localID, acct.ID, owner, owner)
+ WHERE `+plexRecheckWhere, localID, acct.ID, owner, owner)
 			if e != nil {
 				return validation{}, e
 			}
@@ -1702,8 +1701,8 @@ func saveValidatedProfile(ctx context.Context, tx *sql.Tx, a *plextv.Account, ow
 	}
 	p := normalizePlexProfile(a.ID, a.UUID, a.Username, explicitTitle, a.Email, a.Thumb)
 	var display string
-	err := tx.QueryRowContext(ctx, `INSERT INTO auth_users (plex_id, uuid, username, title, plex_title_derived, email, thumb, is_home, restricted, active, origin, created_at, updated_at)
-SELECT CAST(? AS BIGINT), ?, ?, ?, CAST(? AS INTEGER), ?, ?, CAST(? AS INTEGER), CAST(? AS INTEGER), 1, ?, CAST(? AS BIGINT), CAST(? AS BIGINT)
+	err := tx.QueryRowContext(ctx, `INSERT INTO auth_users (plex_id, uuid, username, title, plex_title_derived, email, thumb, is_home, restricted, active, origin, created_at, updated_at, plex_recheck)
+SELECT CAST(? AS BIGINT), ?, ?, ?, CAST(? AS INTEGER), ?, ?, CAST(? AS INTEGER), CAST(? AS INTEGER), 1, ?, CAST(? AS BIGINT), CAST(? AS BIGINT), 0
 WHERE EXISTS (SELECT 1 FROM auth_users WHERE is_owner=1 AND plex_id=?)
 AND (CAST(? AS BIGINT)=0 OR EXISTS (SELECT 1 FROM auth_users WHERE id=? AND plex_id=? AND active=1 AND updated_at<=?))
 ON CONFLICT(plex_id) DO UPDATE SET `+mergePlexProfileSQL+`updated_at=excluded.updated_at
@@ -1980,17 +1979,21 @@ RETURNING id, title`),
 	return uid, nil
 }
 
-// A legacy resources error and a real share loss left identical rows.
-// Only a fresh proof for the same owner can reactivate one of these rows.
-// Store the owner whose grant must be proved again.
-const markLegacyPlexRechecks = `UPDATE auth_users SET plex_recheck=COALESCE((SELECT plex_id FROM auth_users WHERE is_owner=1),0) WHERE origin='validated' AND active=0 AND plex_shared=0 AND owner_enabled=1 AND is_owner=0 AND plex_id IS NOT NULL`
+// Old versions could lock out a validated viewer on a single bad response.
+// Treat NULL as eligible for a fresh check only for those inactive rows.
+// Test the same conditions before contacting Plex and when applying proof.
+const plexRecheckWhere = `id=? AND plex_id=? AND origin='validated'
+ AND active=0 AND plex_shared=0 AND owner_enabled=1 AND is_owner=0
+ AND (plex_recheck IS NULL OR plex_recheck=?)
+ AND EXISTS (SELECT 1 FROM auth_users WHERE is_owner=1 AND plex_id=?)`
 
 func init() {
-	store.Register("auth", 20, `ALTER TABLE auth_users ADD COLUMN plex_recheck BIGINT NOT NULL DEFAULT 0;`+markLegacyPlexRechecks)
 	// Share absence evidence across restarts and cluster nodes. A later
 	// positive observation on any node cancels the pending removal.
 	store.Register("auth", 19, `ALTER TABLE auth_users ADD COLUMN plex_missing_since BIGINT;
  ALTER TABLE auth_users ADD COLUMN plex_missing_owner BIGINT;`)
+	// Leave legacy rows untouched so upgrade work before listening is constant.
+	store.Register("auth", 20, `ALTER TABLE auth_users ADD COLUMN plex_recheck BIGINT;`)
 }
 
 // FriendConfirmation returns the earliest outstanding confirmation.

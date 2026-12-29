@@ -266,6 +266,7 @@ func TestLiveTVEmitsAllEvents(t *testing.T) {
 	// 10-11. livetv.channel.tuned + livetv.channel.stopped (via session lifecycle).
 	ss := &session{
 		ready:       true,
+		view:        core.PlaySession{StartedAt: baseNow},
 		bytesServed: 2048,
 		inputSource: ch.StreamSources[0],
 		user:        core.User{ID: 42, Username: "alex"},

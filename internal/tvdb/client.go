@@ -89,7 +89,19 @@ func (t *transport) pace(ctx context.Context, fp keypause.Key) error {
 	return nil
 }
 
-func (t *transport) request(ctx context.Context, method, path, token, key string, refreshable bool, body []byte, out any) error {
+// Only two title 401s separated by a token refresh confirm a refusal.
+// A 403 can trigger the same refresh without counting against the key.
+var errRefreshBearer = errors.New("refresh TheTVDB bearer")
+
+type authAttempt int
+
+const (
+	ordinary authAttempt = iota
+	firstBearer
+	afterUnauthorized
+)
+
+func (t *transport) request(ctx context.Context, method, path, token, key string, attempt authAttempt, body []byte, out any) error {
 	base := strings.TrimRight(t.baseURL, "/")
 	if base == "" {
 		base = EffectiveBaseURL()
@@ -132,9 +144,15 @@ func (t *transport) request(ctx context.Context, method, path, token, key string
 	switch res.StatusCode {
 	case http.StatusOK:
 	case http.StatusUnauthorized, http.StatusForbidden:
-		// Give an expired bearer one refresh before resting the key.
-		if res.StatusCode == http.StatusUnauthorized && !refreshable {
-			t.pauses.Refused(fp, ErrUnauthorized)
+		if res.StatusCode == http.StatusUnauthorized {
+			switch attempt {
+			case firstBearer:
+				return errRefreshBearer
+			case afterUnauthorized:
+				t.pauses.RefusedAfterRefresh(fp, sent, ErrUnauthorized)
+			default:
+				t.pauses.Refused(fp, sent, ErrUnauthorized)
+			}
 		}
 		return ErrUnauthorized
 	case http.StatusNotFound:
@@ -169,7 +187,7 @@ func (t *transport) login(ctx context.Context, key string) (string, error) {
 		} `json:"data"`
 		Status string `json:"status"`
 	}
-	if err := t.request(ctx, http.MethodPost, "/login", "", key, false, body, &res); err != nil {
+	if err := t.request(ctx, http.MethodPost, "/login", "", key, ordinary, body, &res); err != nil {
 		return "", err
 	}
 	if res.Status != "success" || strings.TrimSpace(res.Data.Token) == "" {
@@ -295,8 +313,12 @@ func (c *Client) fetchResponse(ctx context.Context, path string) (response, erro
 	if err != nil {
 		return res, err
 	}
-	err = c.transport.request(ctx, http.MethodGet, path, auth.token, key, true, nil, &res)
-	if errors.Is(err, ErrUnauthorized) {
+	err = c.transport.request(ctx, http.MethodGet, path, auth.token, key, firstBearer, nil, &res)
+	if err == errRefreshBearer || errors.Is(err, ErrUnauthorized) {
+		retry := ordinary
+		if err == errRefreshBearer {
+			retry = afterUnauthorized
+		}
 		c.authMu.Lock()
 		if c.auth == auth {
 			c.auth = bearer{}
@@ -304,7 +326,7 @@ func (c *Client) fetchResponse(ctx context.Context, path string) (response, erro
 		c.authMu.Unlock()
 		if auth, err = c.token(ctx, key, operator); err == nil {
 			res = response{}
-			err = c.transport.request(ctx, http.MethodGet, path, auth.token, key, false, nil, &res)
+			err = c.transport.request(ctx, http.MethodGet, path, auth.token, key, retry, nil, &res)
 		}
 	}
 	if err == nil && (res.Status != "success" || len(res.Data) == 0) {

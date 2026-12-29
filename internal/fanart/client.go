@@ -146,7 +146,7 @@ func (t *transport) get(ctx context.Context, path, key string, project bool) ([]
 	case http.StatusOK:
 	case http.StatusUnauthorized, http.StatusForbidden:
 		if res.StatusCode == http.StatusUnauthorized {
-			t.pauses.Refused(fp, ErrUnauthorized)
+			t.pauses.Refused(fp, sent, ErrUnauthorized)
 		}
 		return nil, ErrUnauthorized
 	case http.StatusNotFound:

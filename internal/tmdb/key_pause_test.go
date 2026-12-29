@@ -83,8 +83,8 @@ func TestRejectedKeyKeepsStoredTitleAvailable(t *testing.T) {
 	if title, err := c.MovieDetails(ctx, 550); err != nil || title.Title != "Fjord Harbor" {
 		t.Fatalf("stored title %v, err %v", title, err)
 	}
-	if hits.Load() != 2 {
-		t.Fatalf("%d requests, want one stored title and one refusal", hits.Load())
+	if hits.Load() != 3 {
+		t.Fatalf("%d requests, want one stored title and two refusals", hits.Load())
 	}
 	refuse.Store(false)
 	if err := c.TestKey(t.Context(), "other"); err != nil {
@@ -96,7 +96,7 @@ func TestRejectedKeyKeepsStoredTitleAvailable(t *testing.T) {
 	if err := c.TestKey(t.Context(), "key"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.MovieDetails(t.Context(), 701); err != nil || hits.Load() != 5 {
+	if _, err := c.MovieDetails(t.Context(), 701); err != nil || hits.Load() != 6 {
 		t.Fatalf("after passed test: %d requests, err %v", hits.Load(), err)
 	}
 }

@@ -603,7 +603,7 @@ func (c *Client) doAttempts(ctx context.Context, path, full, etag string, cfg cl
 					// Only later callers were prevented from checking their title.
 					paused := *he
 					paused.keyWait = true
-					c.pauses.Refused(fp, &paused)
+					c.pauses.Refused(fp, sent, &paused)
 				}
 				if resp.StatusCode == http.StatusNotFound {
 					c.logAttempt(ctx, start, "tmdb: request", path, attempt+1, resp.StatusCode, 0, he)

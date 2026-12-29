@@ -23,7 +23,7 @@ type yearPauseTransport struct {
 func (rt *yearPauseTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	res := &http.Response{Request: r, Header: http.Header{}, StatusCode: http.StatusNotFound}
 	body := "{}"
-	if rt.calls.Add(1) == 1 {
+	if n := rt.calls.Add(1); n == 1 || (rt.status == 401 && n == 2) {
 		res.StatusCode = rt.status
 		if rt.status == 429 {
 			res.Header.Set("Retry-After", "3600")
@@ -71,6 +71,15 @@ func TestMovieYearsStayQueuedDuringKeyPause(t *testing.T) {
 					}
 					return n
 				}
+				var initial int32 = 1
+				if tc.status == 401 {
+					// A single authentication failure still allows the next request.
+					if _, err := client.MovieDetails(ctx, 100); err == nil || errors.Is(err, tmdb.ErrUnavailable) {
+						t.Fatalf("first refusal: %v", err)
+					}
+					time.Sleep(time.Second)
+					initial++
+				}
 				fetch(1)
 				if c.yearPaused() != (tc.status == 429) || checked(1) != map[int]int{429: 0, 401: 1}[tc.status] {
 					t.Errorf("first response: paused %v, checked %d", c.yearPaused(), checked(1))
@@ -78,7 +87,7 @@ func TestMovieYearsStayQueuedDuringKeyPause(t *testing.T) {
 				for id := int64(2); id <= 11; id++ {
 					fetch(id)
 				}
-				if !c.yearPaused() || checked(2) != 0 || rt.calls.Load() != 1 {
+				if !c.yearPaused() || checked(2) != 0 || rt.calls.Load() != initial {
 					t.Errorf("during pause: paused %v, checked %d, calls %d", c.yearPaused(), checked(2), rt.calls.Load())
 				}
 				_, err := client.MovieDetails(ctx, 12)
@@ -94,7 +103,7 @@ func TestMovieYearsStayQueuedDuringKeyPause(t *testing.T) {
 				for id := int64(2); id <= 11; id++ {
 					fetch(id)
 				}
-				if checked(2) != 10 || rt.calls.Load() != 11 {
+				if checked(2) != 10 || rt.calls.Load() != initial+10 {
 					t.Fatalf("after pause: checked %d, calls %d", checked(2), rt.calls.Load())
 				}
 			})

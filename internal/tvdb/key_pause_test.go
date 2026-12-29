@@ -12,7 +12,7 @@ import (
 )
 
 // A key TheTVDB turns away at login is not presented again for every
-// later title: one login attempt, then the per-key pause answers.
+// later title: two successive login attempts, then the per-key pause answers.
 func TestRejectedKeyLoginIsNotRepeated(t *testing.T) {
 	var logins atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -24,32 +24,36 @@ func TestRejectedKeyLoginIsNotRepeated(t *testing.T) {
 	tr.baseURL = srv.URL
 	c := &Client{transport: tr, snapshots: make(map[string]changeSnapshot)}
 	ctx := context.Background()
-	for i := range 5 {
+	// One failed settings test must still let the first title try.
+	if _, err := tr.login(keypause.Testing(ctx), "bad-key"); !errors.Is(err, ErrUnauthorized) {
+		t.Fatal(err)
+	}
+	for i := range 4 {
 		if _, err := c.token(ctx, "bad-key", false); !errors.Is(err, ErrUnauthorized) {
 			t.Fatalf("call %d: got %v, want ErrUnauthorized", i, err)
 		}
 	}
-	if got := logins.Load(); got != 1 {
-		t.Fatalf("TheTVDB rejected the key but login was tried %d times for 5 calls, want 1", got)
+	if got := logins.Load(); got != 2 {
+		t.Fatalf("TheTVDB rejected the key but login was tried %d times for 5 calls, want 2", got)
 	}
 	// A different key starts with a clean sheet.
 	if _, err := c.token(ctx, "another-key", false); !errors.Is(err, ErrUnauthorized) {
 		t.Fatalf("new key: got %v, want ErrUnauthorized from the wire", err)
 	}
-	if got := logins.Load(); got != 2 {
-		t.Fatalf("new key did not reach the wire: %d logins, want 2", got)
+	if got := logins.Load(); got != 3 {
+		t.Fatalf("new key did not reach the wire: %d logins, want 3", got)
 	}
 	// The owner's own test always asks, even for the paused key.
 	if _, err := tr.login(keypause.Testing(ctx), "bad-key"); !errors.Is(err, ErrUnauthorized) {
 		t.Fatalf("test login: got %v, want ErrUnauthorized from the wire", err)
 	}
-	if got := logins.Load(); got != 3 {
-		t.Fatalf("owner test did not reach the wire: %d logins, want 3", got)
+	if got := logins.Load(); got != 4 {
+		t.Fatalf("owner test did not reach the wire: %d logins, want 4", got)
 	}
 }
 
 func TestBearerRefreshBeforeKeyPause(t *testing.T) {
-	for _, status := range []int{401, 403} {
+	for _, codes := range [][2]int{{401, 401}, {403, 403}, {403, 401}} {
 		var logins, requests atomic.Int32
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == "/login" {
@@ -57,8 +61,8 @@ func TestBearerRefreshBeforeKeyPause(t *testing.T) {
 				_, _ = w.Write([]byte(`{"status":"success","data":{"token":"bearer"}}`))
 				return
 			}
-			requests.Add(1)
-			w.WriteHeader(status)
+			n := requests.Add(1)
+			w.WriteHeader(codes[(n-1)%2])
 		}))
 		tr := newTransport()
 		tr.baseURL = srv.URL
@@ -69,11 +73,11 @@ func TestBearerRefreshBeforeKeyPause(t *testing.T) {
 			}
 		}
 		srv.Close()
-		if status == 401 && (logins.Load() != 2 || requests.Load() != 2) {
+		if codes[0] == 401 && (logins.Load() != 2 || requests.Load() != 2) {
 			t.Fatalf("expected one refresh then pause: %d logins, %d requests", logins.Load(), requests.Load())
 		}
-		if status == 403 && requests.Load() != 4 {
-			t.Fatalf("filter paused the key after %d requests", requests.Load())
+		if codes[0] == 403 && requests.Load() != 4 {
+			t.Fatalf("%v paused the key after %d requests", codes, requests.Load())
 		}
 	}
 }

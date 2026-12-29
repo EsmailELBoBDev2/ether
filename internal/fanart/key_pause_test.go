@@ -9,7 +9,7 @@ import (
 )
 
 func TestOnlyUnauthorizedPausesKey(t *testing.T) {
-	for status, want := range map[int]int32{401: 1, 403: 5} {
+	for status, want := range map[int]int32{401: 2, 403: 5} {
 		var hits atomic.Int32
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			hits.Add(1)

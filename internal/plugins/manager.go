@@ -252,6 +252,9 @@ type Manager struct {
 	// degradedSince tracks when a plugin entered an error/attention state
 	// (guarded by healthMu) so recovery reports accurate downtimeMs.
 	degradedSince map[string]time.Time
+	// quietWait marks a plugin whose rate limit wait has not been announced
+	// as degraded (guarded by healthMu), so its recovery stays quiet too.
+	quietWait map[string]bool
 	// rankingSkipping caches whether a plugin's ranking step is currently
 	// being left out (Health.RankingSkipped > 0), so a resolve whose
 	// plugins all ranked in time writes nothing (nil = not loaded).
@@ -1368,7 +1371,7 @@ func (m *Manager) callOnce(ctx context.Context, pluginID string, req Request) (R
 		return resp, nil
 	}
 	if rec.Failure.IsRetryable() {
-		m.recordUnhealthy(ctx, pluginID, rec.Failure.Error(), false, max(time.Second, rec.Failure.RetryAfter()))
+		m.recordUnhealthy(ctx, pluginID, rec.Failure.Error(), false, max(time.Second, rec.Failure.RetryAfter()), rec.Failure.Code == "rate_limited")
 	}
 	var pending PendingReply
 	_ = json.Unmarshal(resp.Body, &pending)
@@ -1452,11 +1455,13 @@ func redactValue(v any) any {
 // no successful call in between) disables the plugin with a console notice. A
 // success clears the count, see recordOK.
 func (m *Manager) recordFailure(ctx context.Context, pluginID, reason string, restart bool) {
-	m.recordUnhealthy(ctx, pluginID, reason, restart, 0)
+	m.recordUnhealthy(ctx, pluginID, reason, restart, 0, false)
 }
 
 // A positive upstream delay records degradation without spending the fault budget.
-func (m *Manager) recordUnhealthy(ctx context.Context, pluginID, reason string, restart bool, upstreamDelay time.Duration) {
+// A rate limit wait is announced only once it outlasts rateLimitGrace: a plugin
+// that paces its sync asks for a short wait every minute and is not broken.
+func (m *Manager) recordUnhealthy(ctx context.Context, pluginID, reason string, restart bool, upstreamDelay time.Duration, rateLimited bool) {
 	// A cancelled call (Ether shutting down or restarting the plugin, or a
 	// caller that stopped waiting) says nothing about the plugin; counting it
 	// switched plugins off on every restart that interrupted a sync.
@@ -1499,6 +1504,7 @@ func (m *Manager) recordUnhealthy(ctx context.Context, pluginID, reason string, 
 		backoff := min(time.Second<<min(len(kept)-1, 8), maxPluginBackoff)
 		h.NextRetry = now.Add(backoff)
 	}
+	wasOK := h.Status == "ok" || h.Status == ""
 	h.LastError = reason
 	h.Status = "error"
 	h.Reason = reason
@@ -1506,6 +1512,7 @@ func (m *Manager) recordUnhealthy(ctx context.Context, pluginID, reason string, 
 		m.failing = map[string]bool{}
 	}
 	m.failing[pluginID] = true
+	quiet := m.quietWaitLocked(pluginID, rateLimited, wasOK, now)
 	m.markDegradedSinceLocked(pluginID, now)
 	_ = m.store.putHealth(ctx, pluginID, h)
 	pluginName := m.pluginDisplayName(ctx, pluginID)
@@ -1537,6 +1544,9 @@ func (m *Manager) recordUnhealthy(ctx context.Context, pluginID, reason string, 
 		if m.deps.Backends.Notice != nil {
 			m.deps.Backends.Notice(msg)
 		}
+	}
+	if quiet {
+		return
 	}
 	m.emitBusEvent(events.EventPluginHealthDegraded, pluginID, events.PluginHealthDegradedPayload{
 		PluginID:            pluginID,
@@ -1817,7 +1827,12 @@ func (m *Manager) recordOK(ctx context.Context, pluginID string) {
 	}
 	m.failing[pluginID] = false
 	if wasDegraded && h.Status == "ok" {
+		quiet := m.quietWait[pluginID]
+		delete(m.quietWait, pluginID)
 		downtimeMS := m.clearDegradedSinceLocked(pluginID, now)
+		if quiet {
+			return
+		}
 		m.emitBusEvent(events.EventPluginHealthRecovered, pluginID, events.PluginHealthRecoveredPayload{
 			PluginID:   pluginID,
 			Name:       m.pluginDisplayName(ctx, pluginID),

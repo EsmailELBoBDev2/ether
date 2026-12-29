@@ -496,6 +496,9 @@ func (s *Service) claimLogin(ctx context.Context, src *Source, source, raw strin
 			continue
 		}
 		other++
+		if p.refusedStart(ctx, account, key) {
+			continue
+		}
 		target := raw
 		h := headers.Clone()
 		if candidate.ID != "primary" {

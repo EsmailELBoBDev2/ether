@@ -1032,6 +1032,7 @@ func liveInputHasAudio(info *core.MediaInfo) bool {
 // budget. It never substitutes another provider's bytes, keys or media
 // sequence into the active HLS resource map.
 func (s *Service) startIPTV(ctx context.Context, ss *session, relaySeed *steadyLink) error {
+	ctx = withStartRefusals(ctx)
 	c := ss.info.Channel
 	if !ss.ephemeral {
 		if err := normalizeStreamSources(&c); err != nil {

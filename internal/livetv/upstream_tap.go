@@ -3163,7 +3163,7 @@ func (s *Service) sniffInputAttempt(ctx context.Context, ss *session, n int, ref
 	}
 	if t.openErr != nil || t.status != http.StatusOK && t.status != http.StatusPartialContent {
 		if refusals < loginTries-1 && !g.finite && g.login != nil && refusedStatus(t.status) {
-			ctx = afterRefusal(ctx, g.login.accountID)
+			ctx = s.loginPool.afterRefusal(ctx, g.login)
 			src := ss.inputSource
 			src.URL = ss.inputURL
 			s.revokeInput(ss)

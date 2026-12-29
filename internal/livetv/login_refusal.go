@@ -48,8 +48,44 @@ type refusedLoginsKey struct{}
 
 // afterRefusal names a sign-in that refused the stream of this tune, so that the tune
 // asks each of them once.
-func afterRefusal(ctx context.Context, account string) context.Context {
-	return context.WithValue(ctx, refusedLoginsKey{}, append(slices.Clip(refusedLogins(ctx)), account))
+func (p *loginPool) afterRefusal(ctx context.Context, l *loginLease) context.Context {
+	if start, _ := ctx.Value(startRefusalsKey{}).(*startRefusals); start != nil {
+		account := l.source + "\x00" + l.accountID
+		p.mu.Lock()
+		if p.refused[account].full.IsZero() {
+			if start.at == nil {
+				start.at = map[string]time.Time{}
+			}
+			start.at[account+"\x00"+l.key] = time.Now()
+		}
+		p.mu.Unlock()
+	}
+	return context.WithValue(ctx, refusedLoginsKey{}, append(slices.Clip(refusedLogins(ctx)), l.accountID))
+}
+
+// startRefusals are the sign-ins that refused a stream while nothing of ours ran or had
+// just ended on them. A start of a channel can ask more than once, for a line that is
+// closing, and these have none.
+type startRefusals struct {
+	at map[string]time.Time // under loginPool.mu
+}
+
+type startRefusalsKey struct{}
+
+func withStartRefusals(ctx context.Context) context.Context {
+	return context.WithValue(ctx, startRefusalsKey{}, &startRefusals{})
+}
+
+// refusedStart reports a sign-in that this start needn't ask again.
+func (p *loginPool) refusedStart(ctx context.Context, account, key string) bool {
+	start, _ := ctx.Value(startRefusalsKey{}).(*startRefusals)
+	if start == nil {
+		return false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	at := start.at[account+"\x00"+key]
+	return !at.IsZero() && time.Since(at) < fullLoginPause && !p.ended[account].After(at)
 }
 
 func refusedLogins(ctx context.Context) []string {

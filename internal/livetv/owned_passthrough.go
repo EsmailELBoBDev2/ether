@@ -404,7 +404,7 @@ func (p *passthroughProducer) open(ctx context.Context, src StreamSource, raw st
 			release()
 		}
 		accepted = true
-		ctx = afterRefusal(ctx, lease.accountID)
+		ctx = p.s.loginPool.afterRefusal(ctx, lease)
 		if err = p.open(ctx, src, raw, headers, keep); errors.Is(err, errLoginsRefused) {
 			err = p.s.refusalAnswer(ctx, source, refusedLogins(ctx), status)
 		}

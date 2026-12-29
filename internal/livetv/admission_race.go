@@ -30,6 +30,7 @@ const (
 // from the probe's measured latency. Provider tune-gap waits happen before a
 // candidate's probe timer starts so provider pacing never eats startup time.
 func (s *Service) raceSteadyInputsSeed(ctx context.Context, c Channel, candidates []StreamSource, direct *directStreamState, manifest *cachedManifest) (*steadyAdmission, []TuneInputFailure, bool, bool, error) {
+	ctx = withStartRefusals(ctx)
 	type result struct {
 		src         StreamSource
 		account     string

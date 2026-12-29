@@ -104,17 +104,22 @@ func storePool(t *testing.T, s *Service, src Source) {
 // sniff opens a channel the way a tune does and lets it go again.
 func (p *refusingPanel) sniff(t *testing.T, s *Service, channel string) (login string, err error) {
 	t.Helper()
+	return p.sniffIn(t.Context(), t, s, channel)
+}
+
+func (p *refusingPanel) sniffIn(start context.Context, t *testing.T, s *Service, channel string) (login string, err error) {
+	t.Helper()
 	c, err := s.Channel(t.Context(), channel)
 	if err != nil {
 		t.Fatal(err)
 	}
 	src := StreamSource{ID: stableID(c.ID, "playlist"), URL: c.StreamURL, Enabled: true}
 	ss := &session{ctx: s.serviceContext(), info: SessionInfo{Channel: c}, inputSource: src, inputURL: src.URL, inputHeaders: http.Header{}}
-	if err := s.grantInput(ss, src, http.Header{}); err != nil {
+	if err := s.grantInputForContext(start, ss, src, http.Header{}, false, 0); err != nil {
 		return "", err
 	}
 	defer s.revokeInput(ss)
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(start, 10*time.Second)
 	defer cancel()
 	if _, _, err := s.sniffInput(ctx, ss, 8); err != nil {
 		return "", err
@@ -452,5 +457,36 @@ func TestSilentDatabaseHoldsUpNoOpenStream(t *testing.T) {
 	// Not the end of the stream: that writes to the database.
 	if took := p.opened.Sub(began); took >= loginRecheckWait/2 {
 		t.Fatalf("the open stream waited %v for the database", took)
+	}
+}
+
+// A start asks again when a line of the provider closes. It needn't ask the sign-ins again
+// that refused it and had no line. The next press asks them all.
+func TestStartAsksARefusingLoginOnce(t *testing.T) {
+	p, s, _ := newRefusingPanel(t, ".ts", 2)
+	p.set(func(string, string) bool { return true }, map[string]string{"first": activePanel, "a": activePanel})
+	streams := func() int {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return len(p.asked)
+	}
+	start := withStartRefusals(t.Context())
+	if _, err := p.sniffIn(start, t, s, "c1"); err == nil {
+		t.Fatal("played")
+	}
+	if n := streams(); n != 2 {
+		t.Fatalf("%d sign-ins asked, want both", n)
+	}
+	if _, err := p.sniffIn(start, t, s, "c1"); !errors.Is(err, ErrProviderBusy) || streams() != 2 {
+		t.Fatalf("asked again in the same start: %v, %d", err, streams())
+	}
+	if _, _ = p.sniff(t, s, "c1"); streams() != 4 {
+		t.Fatalf("%d asked after the next press, want both again", streams())
+	}
+	s.loginPool.mu.Lock()
+	s.loginPool.ended = map[string]time.Time{"pool\x00a": time.Now()}
+	s.loginPool.mu.Unlock()
+	if _, _ = p.sniffIn(start, t, s, "c1"); streams() != 5 {
+		t.Fatalf("%d asked after a stream on one of them ended, want that one again", streams())
 	}
 }

@@ -25,10 +25,12 @@ type tidyRow struct {
 	Logo     string `json:"logo,omitempty"`
 	NextName string `json:"nextName"`
 	NextLogo string `json:"nextLogo,omitempty"`
+	Related  bool   `json:"related,omitempty"`
 	Hidden   bool   `json:"hidden,omitempty"`
 }
 type tidyResult struct {
 	Revision string    `json:"revision"`
+	Selected int       `json:"selected"`
 	Total    int       `json:"total"`
 	Rows     []tidyRow `json:"rows"`
 	Changed  int       `json:"changed"`
@@ -77,7 +79,7 @@ func (s *Service) tidyChannels(ctx context.Context, r tidyRequest, save bool) (t
 	if err := r.validate(); err != nil {
 		return tidyResult{}, err
 	}
-	if save && r.Revision == "" {
+	if (save || r.Offset > 0) && r.Revision == "" {
 		return tidyResult{}, ErrChannelChanged
 	}
 	for attempt := 0; attempt < 3; attempt++ {
@@ -93,6 +95,21 @@ func (s *Service) reviewLabels(ctx context.Context, r tidyRequest, save bool) (r
 	gen, err := tidyGeneration(ctx, s.o.DB)
 	if err != nil {
 		return result, false, err
+	}
+	// A checkbox edits the reviewed proposal. Validate every page of the
+	// previous selection before issuing a revision for the new selection.
+	if r.PreviousExclude != nil {
+		if save {
+			return result, false, ErrChannelChanged
+		}
+		previous := r
+		previous.Exclude = *r.PreviousExclude
+		previous.PreviousExclude = nil
+		if _, retry, err := s.reviewLabels(ctx, previous, false); err != nil || retry {
+			return result, retry, err
+		}
+		r.Revision = ""
+		r.PreviousExclude = nil
 	}
 	p, err := readTidyPolicy(ctx, s.o.DB)
 	if err != nil {
@@ -131,10 +148,6 @@ func (s *Service) reviewLabels(ctx context.Context, r tidyRequest, save bool) (r
 		if r.Restore || len(ids) != 0 {
 			return result, false, ErrChannelChanged
 		}
-		prior, err := s.compileTidy(ctx, p, nil, s.o.Now())
-		if err != nil {
-			return result, false, err
-		}
 		excluded := map[string]bool{}
 		for _, id := range r.Exclude {
 			excluded[id] = true
@@ -147,9 +160,6 @@ func (s *Service) reviewLabels(ctx context.Context, r tidyRequest, save bool) (r
 			target := targetFromSummary(*c)
 			if !match.matches(target) {
 				continue
-			}
-			if !prior.clean.matches(target) {
-				p.Keep[c.ID] = true
 			}
 			delete(excluded, c.ID)
 		}
@@ -175,7 +185,7 @@ func (s *Service) reviewLabels(ctx context.Context, r tidyRequest, save bool) (r
 				add = append(add, key)
 			}
 		}
-		p.change(tidyRequest{Groups: add})
+		p.change(tidyRequest{Groups: add, Exclude: r.Exclude})
 	} else {
 		p.change(r)
 	}
@@ -204,23 +214,31 @@ func (s *Service) reviewLabels(ctx context.Context, r tidyRequest, save bool) (r
 	result.Rows = []tidyRow{}
 	for i := range list {
 		c := &list[i]
-		if c.Kind != "iptv" || c.SourceID == "" || c.MergedInto != "" || (!ids[c.ID] && !match.matches(targetFromSummary(*c))) {
+		if c.Kind != "iptv" || c.SourceID == "" || c.MergedInto != "" {
 			continue
 		}
-		result.Total++
+		direct := ids[c.ID] || match.matches(targetFromSummary(*c))
 		raw := rawSummary(*c)
 		after := next.show(Channel{ID: c.ID, Name: raw.Name, Logo: raw.Logo})
 		flags := tidyFlags(after)
-		if err := enc.Encode([]any{c.ID, c.Number, c.Name, c.Group, c.SourceID, c.Logo, after.Name, after.Logo, flags.Heading}); err != nil {
-			return result, false, err
+		changed := c.Name != after.Name || c.Logo != after.Logo || (c.Tidy != nil && c.Tidy.Heading) != flags.Heading
+		if !direct && !changed {
+			continue
 		}
-		if c.Name != after.Name || c.Logo != after.Logo || (c.Tidy != nil && c.Tidy.Heading) != flags.Heading {
+		result.Total++
+		if direct {
+			result.Selected++
+		}
+		if changed {
 			result.Changed++
+		}
+		if err := enc.Encode([]any{c.ID, c.Number, c.Name, c.Group, c.SourceID, c.Logo, after.Name, after.Logo, flags.Heading, direct}); err != nil {
+			return result, false, err
 		}
 		if save || result.Total <= r.Offset || len(result.Rows) >= r.Limit {
 			continue
 		}
-		row := tidyRow{ID: c.ID, Number: c.Number, Name: c.Name, Group: c.Group, SourceID: c.SourceID, NextName: after.Name, Hidden: flags.Heading}
+		row := tidyRow{Related: !direct, ID: c.ID, Number: c.Number, Name: c.Name, Group: c.Group, SourceID: c.SourceID, NextName: after.Name, Hidden: flags.Heading}
 		if c.Logo != "" {
 			row.Logo = "/ether/api/livetv/channels/" + url.PathEscape(c.ID) + "/logo"
 		}
@@ -231,7 +249,7 @@ func (s *Service) reviewLabels(ctx context.Context, r tidyRequest, save bool) (r
 		}
 		result.Rows = append(result.Rows, row)
 	}
-	if len(ids) > 0 && result.Total != len(ids) || result.Total == 0 && !r.Restore {
+	if len(ids) > 0 && result.Selected != len(ids) || result.Selected == 0 && !r.Restore {
 		return result, false, core.ErrNotFound
 	}
 	result.Revision = hex.EncodeToString(hash.Sum(nil))
@@ -239,7 +257,11 @@ func (s *Service) reviewLabels(ctx context.Context, r tidyRequest, save bool) (r
 		return result, false, ErrChannelChanged
 	}
 	if !save {
-		return result, false, nil
+		current, err := tidyGeneration(ctx, s.o.DB)
+		if err != nil {
+			return result, false, err
+		}
+		return result, current != gen, nil
 	}
 	data, err := json.Marshal(p)
 	if err != nil {

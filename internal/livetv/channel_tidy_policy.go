@@ -29,23 +29,34 @@ func init() {
 	store.Register("livetv_cleanup", 1, `CREATE TABLE livetv_cleanup_rules(id INTEGER PRIMARY KEY,data TEXT NOT NULL);`)
 }
 
+// One selection shares its exclusions across newly enabled groups. Store
+// the two lists once, never their Cartesian product.
+type tidyExceptions struct {
+	Groups []tidyGroup `json:"groups"`
+	IDs    []string    `json:"ids"`
+}
 type tidyPolicy struct {
-	Clean tidyScope       `json:"clean"`
-	Keep  map[string]bool `json:"keep,omitempty"`
+	Exceptions []tidyExceptions `json:"exceptions,omitempty"`
+	Clean      tidyScope        `json:"clean"`
+	Keep       map[string]bool  `json:"keep,omitempty"`
 }
 type tidyRequest struct {
-	Action     string      `json:"action"`
-	Restore    bool        `json:"restore,omitempty"`
-	All        bool        `json:"all,omitempty"`
-	Groups     []tidyGroup `json:"groups,omitempty"`
-	ChannelIDs []string    `json:"channelIds,omitempty"`
-	Exclude    []string    `json:"exclude,omitempty"`
-	Offset     int         `json:"offset,omitempty"`
-	Limit      int         `json:"limit,omitempty"`
-	Revision   string      `json:"revision,omitempty"`
+	Action          string      `json:"action"`
+	Restore         bool        `json:"restore,omitempty"`
+	All             bool        `json:"all,omitempty"`
+	Groups          []tidyGroup `json:"groups,omitempty"`
+	ChannelIDs      []string    `json:"channelIds,omitempty"`
+	PreviousExclude *[]string   `json:"previousExclude,omitempty"`
+	Exclude         []string    `json:"exclude,omitempty"`
+	Offset          int         `json:"offset,omitempty"`
+	Limit           int         `json:"limit,omitempty"`
+	Revision        string      `json:"revision,omitempty"`
 }
 
 func (r *tidyRequest) validate() error {
+	if r.PreviousExclude != nil && (r.Revision == "" || len(*r.PreviousExclude) > 200000) {
+		return ErrChannelChanged
+	}
 	if r.Action != "clean" {
 		return errors.New("choose a channel action")
 	}
@@ -89,10 +100,22 @@ func readTidyPolicy(ctx context.Context, q store.Querier) (p tidyPolicy, err err
 }
 func (p *tidyPolicy) change(r tidyRequest) {
 	if len(r.ChannelIDs) != 0 {
+		if !r.Restore {
+			ids := map[string]bool{}
+			for _, id := range r.ChannelIDs {
+				ids[id] = true
+			}
+			for i := range p.Exceptions {
+				x := &p.Exceptions[i]
+				x.IDs = slices.DeleteFunc(x.IDs, func(id string) bool { return ids[id] })
+			}
+			p.Exceptions = slices.DeleteFunc(p.Exceptions, func(x tidyExceptions) bool { return len(x.IDs) == 0 })
+		}
 		return
 	}
 	scope := &p.Clean
 	if r.All {
+		p.Exceptions = nil
 		*scope = tidyScope{All: !r.Restore}
 		return
 	}
@@ -104,6 +127,28 @@ func (p *tidyPolicy) change(r tidyRequest) {
 	chosen := make(map[tidyGroup]bool, len(r.Groups))
 	for _, g := range r.Groups {
 		chosen[g] = true
+	}
+	if r.Restore {
+		for i := range p.Exceptions {
+			x := &p.Exceptions[i]
+			x.Groups = slices.DeleteFunc(x.Groups, func(g tidyGroup) bool { return chosen[g] })
+		}
+		p.Exceptions = slices.DeleteFunc(p.Exceptions, func(x tidyExceptions) bool { return len(x.Groups) == 0 })
+	} else if len(r.Exclude) > 0 {
+		existing := map[tidyGroup]bool{}
+		for _, g := range *list {
+			existing[g] = true
+		}
+		var added []tidyGroup
+		for _, g := range r.Groups {
+			if !existing[g] {
+				added = append(added, g)
+				existing[g] = true
+			}
+		}
+		if len(added) > 0 {
+			p.Exceptions = append(p.Exceptions, tidyExceptions{Groups: added, IDs: r.Exclude})
+		}
 	}
 	*list = slices.DeleteFunc(slices.Clone(*list), func(g tidyGroup) bool { return chosen[g] })
 	if scope.All == r.Restore {
@@ -117,9 +162,12 @@ func (p *tidyPolicy) change(r tidyRequest) {
 }
 
 type tidyMatcher struct {
-	all       bool
-	providers map[tidyGroup]bool
-	owners    []*compiledOwnerGroup
+	providerSkip map[tidyGroup]map[string]bool
+	ownerSkip    map[*compiledOwnerGroup]map[string]bool
+	skipped      map[string]bool
+	all          bool
+	providers    map[tidyGroup]bool
+	owners       []*compiledOwnerGroup
 }
 
 func compileTidyScope(scope tidyScope, owners map[string]*compiledOwnerGroup) tidyMatcher {
@@ -142,12 +190,35 @@ func compileTidyScope(scope tidyScope, owners map[string]*compiledOwnerGroup) ti
 	}
 	return m
 }
+func (m *tidyMatcher) exceptions(batches []tidyExceptions, owners map[string]*compiledOwnerGroup) {
+	if len(batches) == 0 {
+		return
+	}
+	m.providerSkip = map[tidyGroup]map[string]bool{}
+	m.ownerSkip = map[*compiledOwnerGroup]map[string]bool{}
+	m.skipped = map[string]bool{}
+	for _, batch := range batches {
+		skip := make(map[string]bool, len(batch.IDs))
+		for _, id := range batch.IDs {
+			skip[id] = true
+			m.skipped[id] = true
+		}
+		for _, g := range batch.Groups {
+			if g.OwnerGroupID != "" {
+				m.ownerSkip[owners[g.OwnerGroupID]] = skip
+			} else {
+				m.providerSkip[g] = skip
+			}
+		}
+	}
+}
 func (m tidyMatcher) matches(t channelRuleTarget) bool {
-	if m.providers[tidyGroup{SourceID: t.SourceID, Group: t.Group}] {
+	key := tidyGroup{SourceID: t.SourceID, Group: t.Group}
+	if m.providers[key] && !m.providerSkip[key][t.ID] {
 		return !m.all
 	}
 	for _, g := range m.owners {
-		if g.matchesTarget(t) {
+		if !m.ownerSkip[g][t.ID] && g.matchesTarget(t) {
 			return !m.all
 		}
 	}

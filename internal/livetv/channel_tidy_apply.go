@@ -22,7 +22,9 @@ func (s *Service) compileTidy(ctx context.Context, p tidyPolicy, idx *channelLog
 	if err != nil {
 		return nil, err
 	}
-	return &tidyPlan{clean: compileTidyScope(p.Clean, owners), index: idx, now: now, keep: p.Keep}, nil
+	matcher := compileTidyScope(p.Clean, owners)
+	matcher.exceptions(p.Exceptions, owners)
+	return &tidyPlan{clean: matcher, index: idx, now: now, keep: p.Keep}, nil
 }
 
 func tidyEligible(c Channel) bool { return c.Kind == "iptv" && c.SourceID != "" && c.MergedInto == "" }
@@ -119,7 +121,7 @@ func rawSummary(c ChannelSummary) ChannelSummary {
 // Every surface including preview uses this decision. Membership and
 // collision checks take raw input. Hand edits reserve their own spelling.
 func (p *tidyPlan) presentation(c ChannelSummary, l channelLabel, g *labelGroup, guide string) *ChannelTidy {
-	if p.keep[c.ID] {
+	if p.keep[c.ID] || (p.clean.skipped[c.ID] && !p.clean.matches(targetFromSummary(c))) {
 		return &ChannelTidy{KeepOriginal: true}
 	}
 	if !p.clean.matches(targetFromSummary(c)) {
@@ -221,8 +223,9 @@ func (s *Service) projectLabels(ctx context.Context, list []ChannelSummary, poli
 			c := rawSummary(list[i])
 			selected := p.clean.matches(targetFromSummary(c))
 			active = active || selected
-			e.stamp += labelStamp(c, selected, p.keep[c.ID], logoFor(c))
-			if p.keep[c.ID] {
+			kept := p.keep[c.ID] || (!selected && p.clean.skipped[c.ID])
+			e.stamp += labelStamp(c, selected, kept, logoFor(c))
+			if kept {
 				lookup.byID[c.ID] = &ChannelTidy{KeepOriginal: true}
 			}
 		}

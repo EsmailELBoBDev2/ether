@@ -2016,27 +2016,25 @@ func (s *Service) lookupAllowedChannel(ctx context.Context, u *core.User, key st
 	if !errors.Is(err, core.ErrNotFound) {
 		return Channel{}, err
 	}
+	var all []ChannelSummary
 	if tune && s.tidyActive.Load() {
-		// Numeric fallback must also avoid the presentation snapshot. Reuse
-		// the normal raw channel order and check all candidates for visibility.
+		// Only sort the matching IDs. Never mutate the shared raw snapshot.
 		rows, _, err := s.channelSnapshot(ctx)
 		if err != nil {
 			return Channel{}, err
 		}
-		for _, row := range rows {
-			if row.Number != key || !row.Enabled || row.MergedInto != "" {
-				continue
-			}
-			c, err := s.allowedChannelRecord(ctx, u, row)
-			if !errors.Is(err, core.ErrNotFound) {
-				return c, err
+		for i := range rows {
+			row := &rows[i]
+			if row.Number == key && row.Enabled && row.MergedInto == "" {
+				all = append(all, ChannelSummary{ID: row.ID, SourceID: row.SourceID, Number: key, Enabled: true})
 			}
 		}
-		return Channel{}, core.ErrNotFound
-	}
-	all, err := s.channelSummaries(ctx)
-	if err != nil {
-		return Channel{}, err
+		sort.Slice(all, func(i, j int) bool { return channelTieLess(all[i], all[j]) })
+	} else {
+		all, err = s.channelSummaries(ctx)
+		if err != nil {
+			return Channel{}, err
+		}
 	}
 	for _, summary := range all {
 		if summary.Number != key || !summary.Enabled || summary.MergedInto != "" {

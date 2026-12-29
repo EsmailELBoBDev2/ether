@@ -104,7 +104,12 @@ export function TidyPreview({
   disabled?: boolean;
 }) {
   const [page, setPage] = useState<Page>();
-  const [cursor, setCursor] = useState<{ offset: number; revision?: string; back: number[] }>({
+  const [cursor, setCursor] = useState<{
+    offset: number;
+    revision?: string;
+    previousExclude?: string[];
+    back: number[];
+  }>({
     offset: 0,
     back: [],
   });
@@ -116,6 +121,7 @@ export function TidyPreview({
   const single = "channelIds" in request;
   const selectable = !single && !request.restore;
   const rows = page?.rows ?? [];
+  const selected = (page?.selected ?? page?.total ?? 0) - exclude.size;
   const fail = (err: unknown) => {
     setPage(undefined);
     if ((err as { code?: string })?.code === "group_removed") {
@@ -131,10 +137,17 @@ export function TidyPreview({
   useEffect(() => {
     const controller = new AbortController();
     tidy
-      .preview(request, cursor.offset, controller.signal, cursor.revision, exclude)
+      .preview(
+        request,
+        cursor.offset,
+        controller.signal,
+        cursor.revision,
+        exclude,
+        cursor.previousExclude,
+      )
       .then((result) => {
         if (controller.signal.aborted) return;
-        if (cursor.revision && result.revision !== cursor.revision) {
+        if (!cursor.previousExclude && cursor.revision && result.revision !== cursor.revision) {
           fail({ status: 409 });
           return;
         }
@@ -207,14 +220,20 @@ export function TidyPreview({
               key={row.id}
               className="flex items-center gap-2 px-3 py-3 hover:bg-surface-hover"
             >
-              {selectable && (
+              {selectable && !row.related && (
                 <Checkbox
                   checked={!exclude.has(row.id)}
-                  disabled={saving}
+                  disabled={saving || !page?.revision}
                   onChange={() => {
-                    keepPosition.current = true;
-                    setPage((prev) => prev && { ...prev, revision: "" });
-                    setCursor((prev) => ({ ...prev, revision: undefined }));
+                    if (!page?.revision) return;
+                    keepPosition.current = cursor.offset === 0;
+                    setPage({ ...page, revision: "" });
+                    setCursor({
+                      offset: 0,
+                      back: [],
+                      revision: page.revision,
+                      previousExclude: [...exclude],
+                    });
                     setExclude((prev) => {
                       const next = new Set(prev);
                       if (!next.delete(row.id)) next.add(row.id);
@@ -263,7 +282,7 @@ export function TidyPreview({
         <strong>{label(request.restore)}</strong>
         {selectable && page && (
           <span aria-live="polite">
-            {tn(page.total - exclude.size, "{count} selected", "{count} selected")}
+            {tn(selected, "{count} selected", "{count} selected")}
           </span>
         )}
         {page && (cursor.offset > 0 || page.total > rows.length) && (
@@ -307,7 +326,7 @@ export function TidyPreview({
         ) : (
           <Button
             size="sm"
-            disabled={saving || disabled || !page?.revision || (selectable && exclude.size === page.total)}
+            disabled={saving || disabled || !page?.revision || (selectable && selected === 0)}
             onClick={() => void apply()}
           >
             {t("Apply")}

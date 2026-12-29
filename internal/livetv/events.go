@@ -386,7 +386,7 @@ func (s *Service) publishNamed(id, raw string, send func(string)) {
 		}
 		send(raw)
 	}
-	if s.labelsPending() && s.updateLabels(deliver) {
+	if (s.labelsPending() || s.deliveringLabels()) && s.updateLabels(deliver) {
 		return
 	}
 	deliver()

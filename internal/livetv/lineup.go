@@ -122,6 +122,14 @@ func (s *Service) ChannelSummaries(ctx context.Context) ([]ChannelSummary, error
 	return out, nil
 }
 
+// Equal channel numbers must resolve identically in the list and at tune.
+func channelTieLess(a, b ChannelSummary) bool {
+	if a.SourceID != b.SourceID {
+		return a.SourceID < b.SourceID
+	}
+	return a.ID < b.ID
+}
+
 func (s *Service) channelSummaries(ctx context.Context) ([]ChannelSummary, error) {
 	prevGroupRev, prevGroupIdx := s.getOwnerGroupCacheState()
 	var rev int64
@@ -270,10 +278,7 @@ func (s *Service) channelSummaries(ctx context.Context) ([]ChannelSummary, error
 		if cmp := a.numberKey.compare(b.numberKey); cmp != 0 {
 			return cmp < 0
 		}
-		if a.SourceID != b.SourceID {
-			return a.SourceID < b.SourceID
-		}
-		return a.ID < b.ID
+		return channelTieLess(a, b)
 	})
 	// Cache numeric/name/id/source orders once per lineup generation. Paging
 	// never sorts 10,000 channels, and equal keys keep a stable ID tie-break.

@@ -139,6 +139,8 @@ it("preserves exclusions across pages and requires another review on conflict", 
   fireEvent.click(await screen.findByText("Harbor"));
   expect(screen.getByText("Apply")).toBeDisabled();
   await waitFor(() => expect(screen.getByText("Next")).toBeEnabled());
+  expect(preview.mock.calls[1]?.[3]).toBe("v1");
+  expect(preview.mock.calls[1]?.[5]).toEqual([]);
   expect(preview.mock.calls[1]?.[4]).toEqual(new Set(["one"]));
   fireEvent.click(screen.getByText("Next"));
   await screen.findByText("Hidden");
@@ -153,6 +155,35 @@ it("preserves exclusions across pages and requires another review on conflict", 
   await screen.findByText("Harbor");
   fireEvent.click(screen.getByText("Apply"));
   expect(apply).toHaveBeenLastCalledWith({ action: "clean", all: true }, "v2", new Set());
+});
+
+it("checks the prior revision on a second-page exclusion and shows related rows read-only", async () => {
+  const preview = vi
+    .spyOn(tidy, "preview")
+    .mockResolvedValueOnce({
+      ...page,
+      total: 2,
+      selected: 1,
+      rows: [{ ...sample, nextName: "Harbor", related: true }],
+    })
+    .mockResolvedValueOnce({
+      ...page,
+      total: 2,
+      selected: 1,
+      rows: [{ ...sample, id: "two", nextName: "Other" }],
+    })
+    .mockRejectedValueOnce({ status: 409 });
+  const apply = vi.spyOn(tidy, "apply");
+  render(
+    <TidyPreview request={{ action: "clean", all: true }} onSaved={vi.fn()} onCancel={vi.fn()} />,
+  );
+  await screen.findByText("Harbor");
+  expect(screen.queryByRole("checkbox")).toBeNull();
+  fireEvent.click(screen.getByText("Next"));
+  fireEvent.click(await screen.findByText("Other"));
+  await screen.findByRole("alert");
+  expect(preview.mock.calls[2]?.slice(3)).toEqual(["v1", new Set(["two"]), []]);
+  expect(apply).not.toHaveBeenCalled();
 });
 
 it("restores headings and protects unsaved edits", async () => {

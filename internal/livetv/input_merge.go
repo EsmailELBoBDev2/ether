@@ -903,7 +903,7 @@ func (s *Service) saveChannelWithMerges(ctx context.Context, c *Channel, revisio
 		c.ProviderAdult = old.ProviderAdult
 		if old.SourceID != "" {
 			switch source := old.sourceName(); {
-			case c.explicitName:
+			case c.explicitName && c.Name == old.Name && old.ProviderName == "":
 				c.ProviderName = source
 			case c.Name == strings.TrimSpace(old.Name):
 				c.ProviderName = old.ProviderName

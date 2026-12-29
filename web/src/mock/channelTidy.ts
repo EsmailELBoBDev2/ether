@@ -22,6 +22,8 @@ type MockChannel = {
 export function createTidyMock() {
   const policies: Policies = { clean: {} };
   let version = 0;
+  const skipped = new Map<string, Set<string>>();
+  const manual = new Set<string>();
   return (
     route: string,
     body: unknown,
@@ -32,6 +34,7 @@ export function createTidyMock() {
     const input = body as Request & {
       revision?: string;
       exclude?: string[];
+      previousExclude?: string[];
       offset?: number;
       limit?: number;
     };
@@ -67,6 +70,14 @@ export function createTidyMock() {
           };
     const enabled = policyIndex(next);
     const previous = policyIndex(scope);
+    const pending = new Map(skipped);
+    for (const group of scope.groups ?? []) {
+      if (!enabled(group)) pending.delete(groupKey(group));
+    }
+    for (const group of next.groups ?? []) {
+      if (!previous(group) && input.exclude?.length)
+        pending.set(groupKey(group), new Set(input.exclude));
+    }
     const rows: Proposal[] = [];
     const edits = new Map<string, () => void>();
     for (const c of channels) {
@@ -79,7 +90,11 @@ export function createTidyMock() {
       const single = "channelIds" in input;
       if (single ? !input.channelIds.includes(c.id) : !membership.some(match)) continue;
       const state = { ...c.tidy };
-      const active = single ? !input.restore : membership.some(enabled) && !state.keepOriginal;
+      const active = single
+        ? !input.restore
+        : !manual.has(c.id) &&
+          membership.some((g) => enabled(g) && !pending.get(groupKey(g))?.has(c.id));
+      state.keepOriginal = manual.has(c.id) || (!active && membership.some(enabled));
       let name = c.name;
       if (!c.providerName || state.cleanName) {
         state.heading = active && raw === "=== Weekend ===";
@@ -97,17 +112,27 @@ export function createTidyMock() {
       });
       edits.set(c.id, () => {
         if (input.exclude?.includes(c.id)) {
-          if (!membership.some(previous)) c.tidy = { ...c.tidy, keepOriginal: true };
+          if (!active) c.tidy = { ...c.tidy, keepOriginal: state.keepOriginal };
           return;
         }
-        if (single) state.keepOriginal = !!input.restore;
+        if (single) {
+          state.keepOriginal = !!input.restore;
+          if (input.restore) manual.add(c.id);
+          else {
+            manual.delete(c.id);
+            pending.forEach((ids) => ids.delete(c.id));
+          }
+        }
         c.providerName = raw === name ? undefined : raw;
         c.name = name;
         c.tidy = state;
       });
     }
-    const revision = String(version);
+    const revisionFor = (ids?: string[]) => JSON.stringify([version, ids ?? []]);
+    const revision = revisionFor(input.exclude);
     if (route === "POST /tidy/preview") {
+      if (input.revision && input.revision !== revisionFor(input.previousExclude ?? input.exclude))
+        return { status: 409, body: { error: { message: "Preview changed" } } };
       const offset = input.offset ?? 0;
       return {
         body: {
@@ -121,6 +146,8 @@ export function createTidyMock() {
       return { status: 409, body: { error: { message: "Preview changed" } } };
     if (!("channelIds" in input)) policies[input.action] = next;
     edits.forEach((edit) => edit());
+    skipped.clear();
+    pending.forEach((ids, key) => skipped.set(key, ids));
     version++;
     return {
       body: {

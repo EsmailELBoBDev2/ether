@@ -21,8 +21,9 @@ export type Proposal = {
   nextName: string;
   nextLogo?: string;
   hidden?: boolean;
+  related?: boolean;
 };
-export type Page = { revision: string; total: number; rows: Proposal[] | null };
+export type Page = { revision: string; total: number; selected?: number; rows: Proposal[] | null };
 
 export function groupKey(g: TidyGroup) {
   return JSON.stringify("ownerGroupId" in g ? [g.ownerGroupId] : [g.sourceId, g.group ?? ""]);
@@ -38,10 +39,24 @@ export function policyIndex(scope: Scope) {
 
 export const tidy = {
   policies: (signal: AbortSignal) => apiFetch<Policies>("/livetv/tidy", { signal }),
-  preview: (request: Request, offset: number, signal: AbortSignal, revision?: string, exclude?: Set<string>) =>
+  preview: (
+    request: Request,
+    offset: number,
+    signal: AbortSignal,
+    revision?: string,
+    exclude?: Set<string>,
+    previousExclude?: string[],
+  ) =>
     apiFetch<Page>("/livetv/tidy/preview", {
       method: "POST",
-      body: JSON.stringify({ ...request, offset, limit: 100, revision, exclude: exclude ? [...exclude] : [] }),
+      body: JSON.stringify({
+        ...request,
+        offset,
+        limit: 100,
+        revision,
+        exclude: exclude ? [...exclude] : [],
+        previousExclude,
+      }),
       signal,
     }),
   apply: (request: Request, revision: string, exclude: Set<string>) =>

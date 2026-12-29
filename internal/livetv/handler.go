@@ -376,6 +376,16 @@ func (s *Service) ownerHandler(logos channelLogoFetcher, middleware ...func(http
 			rev := ChannelRevision(current)
 			revision = &rev
 			c, err = patchImportedChannel(current, fields)
+			// Typing the underlying spelling over an automatic name is an
+			// owner edit. A normal reset to the provider name follows imports.
+			if err == nil && c.explicitName {
+				c.explicitName = false
+				if s.tidyActive.Load() && current.ProviderName == "" && c.displayName() == current.displayName() {
+					one := map[string]Channel{current.ID: current}
+					err = s.presentLabels(r.Context(), one)
+					c.explicitName = automaticName(one[current.ID].Tidy)
+				}
+			}
 			if err != nil {
 				ownerResult(w, nil, err)
 				return

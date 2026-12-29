@@ -1,6 +1,7 @@
 package sessions
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -46,8 +47,10 @@ const (
 
 // Each login/peer/item has one renewable lease. Different items can play
 // together, with admission serialized on the viewer row across cluster nodes.
-func (s *lazyStreams) acquireXtreamConnection(r *http.Request, reference string, viewer int64, target string) (context.Context, func(), error) {
-	peer, target, err := xtreamBinding(r, target)
+// The lease of a link stays that of the place the link was given to, and follows
+// its viewer to another network.
+func (s *lazyStreams) acquireXtreamConnection(r *http.Request, reference string, viewer int64, place, target string) (context.Context, func(), error) {
+	peer, target, err := xtreamBinding(r, place, target)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -111,7 +114,7 @@ func (s *lazyStreams) AppConnections(ctx context.Context, credential string) (in
 	return count, err
 }
 
-func xtreamBinding(r *http.Request, target string) (string, string, error) {
+func xtreamBinding(r *http.Request, place, target string) (string, string, error) {
 	peer, _, err := net.SplitHostPort(r.RemoteAddr)
 	if ip, ok := frontend.ClientIP(r.Context()); ok {
 		peer = ip.String()
@@ -120,7 +123,8 @@ func xtreamBinding(r *http.Request, target string) (string, string, error) {
 	if err != nil {
 		return "", "", fmt.Errorf("invalid stream peer")
 	}
-	return lazyHash(peer), lazyHash(peer + "/" + target), nil
+	peer = lazyHash(peer)
+	return peer, lazyHash(cmp.Or(place, peer) + "/" + target), nil
 }
 
 // DefersAppConnectionAdmission lets the playback redirect defer admission
@@ -137,11 +141,11 @@ func (s *lazyStreams) PrepareAppConnection(r *http.Request, credential string, r
 	if err != nil {
 		return err
 	}
-	return s.prepareXtreamConnection(r, ref, v.ID, fmt.Sprint(req.Item)+"/"+req.Channel, req.Device.ID)
+	return s.prepareXtreamConnection(r, ref, v.ID, "", fmt.Sprint(req.Item)+"/"+req.Channel, req.Device.ID)
 }
 
-func (s *lazyStreams) prepareXtreamConnection(r *http.Request, ref string, viewer int64, target, device string) error {
-	peer, target, err := xtreamBinding(r, target)
+func (s *lazyStreams) prepareXtreamConnection(r *http.Request, ref string, viewer int64, place, target, device string) error {
+	peer, target, err := xtreamBinding(r, place, target)
 	if err != nil {
 		return err
 	}
@@ -153,7 +157,7 @@ func (s *lazyStreams) RenewAppConnection(r *http.Request, credential string, req
 	if err != nil {
 		return nil, nil, err
 	}
-	return s.acquireXtreamConnection(r, ref, viewer.ID, fmt.Sprint(req.Item)+"/"+req.Channel)
+	return s.acquireXtreamConnection(r, ref, viewer.ID, "", fmt.Sprint(req.Item)+"/"+req.Channel)
 }
 
 func (s *lazyStreams) xtreamConnectionGrant(ctx context.Context, credential string, req frontend.PlanRequest) (string, *core.Viewer, error) {
@@ -229,7 +233,7 @@ func (s *lazyStreams) admitXtream(ctx context.Context, ref string, id int64, pee
 	if !primary {
 		// An existing but idle lease may resume if capacity permits. A removed
 		// lease was superseded/pruned and cannot be brought back by old segments.
-		if err := tx.QueryRowContext(ctx, `SELECT device_id FROM sessions_xtream_connections WHERE grant_reference=? AND viewer_id=? AND peer=? AND target=?`, ref, id, peer, target).Scan(&deviceID); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT device_id FROM sessions_xtream_connections WHERE grant_reference=? AND viewer_id=? AND target=?`, ref, id, target).Scan(&deviceID); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return core.ErrStreamLimit
 			}
@@ -271,7 +275,7 @@ func (s *lazyStreams) admitXtream(ctx context.Context, ref string, id int64, pee
 			return err
 		}
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO sessions_xtream_connections(grant_reference,viewer_id,target,peer,expires,device_id,created) VALUES(?,?,?,?,?,?,?) ON CONFLICT(grant_reference,target) DO UPDATE SET expires=excluded.expires,device_id=excluded.device_id`, ref, id, target, peer, now+ttl.Milliseconds(), deviceID, now)
+	_, err = tx.ExecContext(ctx, `INSERT INTO sessions_xtream_connections(grant_reference,viewer_id,target,peer,expires,device_id,created) VALUES(?,?,?,?,?,?,?) ON CONFLICT(grant_reference,target) DO UPDATE SET peer=excluded.peer,expires=excluded.expires,device_id=excluded.device_id`, ref, id, target, peer, now+ttl.Milliseconds(), deviceID, now)
 	if err != nil {
 		return err
 	}

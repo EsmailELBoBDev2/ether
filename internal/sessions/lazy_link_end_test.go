@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -126,7 +127,16 @@ func (s *linkServer) forget() {
 
 func (w *linkWorld) link(t *testing.T, kind string, ttl time.Duration) string {
 	t.Helper()
+	return w.linkAt(t, kind, ttl, netip.Addr{})
+}
+
+// linkAt issues a link to a viewer at the address ip.
+func (w *linkWorld) linkAt(t *testing.T, kind string, ttl time.Duration, ip netip.Addr) string {
+	t.Helper()
 	ctx, lazy := context.Background(), w.servers[0].lazy
+	if ip.IsValid() {
+		ctx = frontend.WithClientIP(ctx, ip)
+	}
 	if ttl > 0 {
 		defer func(was time.Duration) { lazy.ttl = was }(lazy.ttl)
 		lazy.ttl = ttl
@@ -230,6 +240,58 @@ func TestAStremioLinkEndsForStartingOnly(t *testing.T) {
 			here.want("next day, still watching", segment, 200)
 			here.forget()
 			here.want("next day, a new start", entry, 404)
+		})
+	}
+}
+
+// A phone leaves the house in the middle of a channel or an HLS film. What runs goes on
+// from the other network. The place it holds on its login goes with it: a login for one
+// stream plays the next channel there at once, and nobody else gets in.
+func TestAStreamGoesWithItsViewerToAnotherNetwork(t *testing.T) {
+	const home, street, neighbour = "192.0.2.1", "203.0.113.7", "203.0.113.8"
+	for _, tc := range []struct {
+		surface     frontend.Protocol
+		kind, piece string
+	}{{"m3u", "list", "relay/0.ts"}, {"xtream", "channel", "relay/0.ts"}, {"stremio", "channel", "relay/0.ts"}, {"stremio", "film", "base/00000.ts"}} {
+		t.Run(string(tc.surface)+", "+tc.kind, func(t *testing.T) {
+			world := newLinkWorld(t, tc.surface)
+			s := world.servers[0]
+			s.lazy.remote = func(r *http.Request) bool { return !strings.HasPrefix(r.RemoteAddr, home) }
+			if tc.surface == "xtream" {
+				if _, err := s.lazy.db.Exec(`UPDATE identity_grants SET xtream_stream_limit=1`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			from := func(what, ip, path string, code int) {
+				t.Helper()
+				w, r := httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, path, nil)
+				r.RemoteAddr = ip + ":1234"
+				s.lazy.ServeHTTP(w, r)
+				if w.Code != code {
+					t.Errorf("%s: status %d, want %d", what, w.Code, code)
+				}
+			}
+			ip := netip.MustParseAddr(home)
+			entry := world.linkAt(t, tc.kind, 0, ip)
+			segment := entry[:strings.LastIndex(entry, "/")+1] + tc.piece
+			from("start", home, entry, 200)
+			from("piece at home", home, segment, 200)
+			from("piece on the street", street, segment, 200)
+			from("playlist on the street", street, entry, 200)
+			from("next piece", street, segment, 200)
+			from("back home", home, segment, 200)
+			from("on the street again", street, segment, 200)
+			if n := s.live.tunes.Load() + s.live.stops.Load(); tc.kind != "film" && n != 1 {
+				t.Errorf("the channel was opened and ended %d times", n)
+			}
+			if tc.surface != "xtream" {
+				return
+			}
+			other := world.linkAt(t, tc.kind, 0, netip.MustParseAddr(neighbour))
+			from("the same login elsewhere, while its one stream runs", neighbour, other, 429)
+			next := world.linkAt(t, tc.kind, 0, netip.MustParseAddr(street))
+			from("the next start on the street", street, next, 200)
+			from("the stream before it", street, segment, 429)
 		})
 	}
 }

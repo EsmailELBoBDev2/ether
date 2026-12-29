@@ -75,7 +75,7 @@ func (s *lazyStreams) admitLocalXtream(ctx context.Context, ref string, viewer i
 	key := xtreamLeaseKey{ref, target}
 	current, exists := leases[key]
 	if !primary {
-		if !exists || current.peer != peer {
+		if !exists {
 			return "", core.ErrStreamLimit
 		}
 		device = current.device
@@ -130,7 +130,7 @@ func (b *Broker) saveXtreamLease(ctx context.Context, key xtreamLeaseKey, row xt
 		return err
 	}
 	_, err := b.deps.DB.ExecContext(ctx, `INSERT INTO sessions_xtream_connections(grant_reference,viewer_id,target,peer,expires,device_id,created)
-VALUES(?,?,?,?,?,?,?) ON CONFLICT(grant_reference,target) DO UPDATE SET expires=excluded.expires,device_id=excluded.device_id,created=excluded.created`,
+VALUES(?,?,?,?,?,?,?) ON CONFLICT(grant_reference,target) DO UPDATE SET peer=excluded.peer,expires=excluded.expires,device_id=excluded.device_id,created=excluded.created`,
 		key.ref, row.viewer, key.target, row.peer, row.expires, row.device, row.created)
 	return err
 }

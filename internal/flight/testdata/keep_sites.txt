@@ -110,6 +110,8 @@ livetv.ownedTimeline.notify outside No live stream, guide or VOD work in torrent
 livetv.personalPlan.done outside Whoever opens a personal channel or its guide waits for its first plan, bounded by their request or a set time. The plan is made with the service's lifetime. Torrent matching never reads a channel's plan.
 livetv.personalPlan.first outside A viewer who opens a personal channel waits for the first programmes of its plan, bounded by their own request. It closes with them, or when the plan ends in any way. Torrent matching never makes one.
 livetv.providerBroadcastPlanner.guideDone outside No live stream, guide or VOD work in torrent matching.
+livetv.refreshLease.done outside Only the goroutine that keeps the claim of a refresh waits for its end, beside a ticker. Whoever ends the refresh closes it and waits for nobody. Torrent matching never refreshes a source.
+livetv.question.done outside A start of a channel waits for the panel's answers about the sign-ins it called ended, bounded by a set time and the end of its request. Torrent matching never tunes a channel.
 livetv.scheduleBroadcastPlanner.workerDone outside No live stream, guide or VOD work in torrent matching.
 livetv.session.httpStart outside No live stream, guide or VOD work in torrent matching.
 livetv.session.rejoinDone outside No live stream, guide or VOD work in torrent matching.

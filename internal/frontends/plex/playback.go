@@ -4645,6 +4645,9 @@ func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
 		writeHTTPError(w, http.StatusUnauthorized)
 		return
 	}
+	if s.serveRunningPart(w, r, pr) {
+		return
+	}
 
 	id, err := strconv.ParseInt(chi.URLParam(r, "part"), 10, 64)
 	if err != nil || s.playback() == nil {
@@ -5040,7 +5043,6 @@ func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
 		dlPolicy.RecordDownloadBytes(context.WithoutCancel(ctx), pr.User, key, downloadBooking, downloadBytes)
 	}
 	downloadServed = true
-	cw := s.newCountWriter(w, r)
 	q := parts.Request(r)
 	if download {
 		q = q.WithContext(frontend.WithDownloadRange(q.Context()))
@@ -5048,24 +5050,21 @@ func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
 			q = q.WithContext(frontend.WithDownloadSourceEnded(q.Context(), func() { s.sourceEnded.mark(endedKey, s.now()) }))
 		}
 	}
-	var recoverOriginal func()
-	if reader, ok := s.broker().(frontend.OriginalRangeReader); ok && !download {
-		if rt := s.brokerRuntime(); rt != nil {
-			access := s.plexAccess(pr)
-			if id, err := rt.PlexSessionForSource(q.Context(), access, key, ps.ID); err == nil {
-				request := reader.OriginalRange(q.Context(), access, id, releaseID, q.URL.Query().Get("sourceRevision"))
-				if recover := request.Lost; recover != nil {
-					request.Lost = func() { recoverOriginal = recover }
-					q = q.WithContext(frontend.WithOriginalRange(q.Context(), request))
-				}
-			}
+	play := partPlay{owner: s.playIdentityFor(pr, key), source: ps.ID, release: releaseID, media: int64(key)}
+	access := s.plexAccess(pr)
+	if rt := s.brokerRuntime(); rt != nil && !download {
+		play.session, _ = rt.PlexSessionForSource(q.Context(), access, key, ps.ID)
+	}
+	if play.session != "" && !anonymousContinuation && !s.isExpKindKey(key) {
+		if releaseID != "" {
+			play.media = id
 		}
+		if ps.Resolution != nil {
+			play.admittedRelease = ps.Resolution.Release.ID
+		}
+		s.noteRunningPart(r, pr, play)
 	}
-	s.plexSources().ServePart(cw, q, ps.ID)
-	cw.finish()
-	if recoverOriginal != nil {
-		recoverOriginal()
-	}
+	s.servePartRange(w, q, access, play)
 }
 
 // Part acquisition failures distinguish an absent provider file from a failed

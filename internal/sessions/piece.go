@@ -98,10 +98,53 @@ func (b *Broker) Piece(r *http.Request) (*mediacheck.Play, string) {
 	if credential == "" && grant != "" && grant == s.grant {
 		credential = grant
 	}
+	return s.keptAnswers(), credential
+}
+
+// keptAnswers are those of the play the session has now. The caller holds the broker's lock.
+func (s *brokerSession) keptAnswers() *mediacheck.Play {
 	if s.piece == nil || s.piecePlay != s.playID {
 		s.piecePlay, s.piece = s.playID, new(mediacheck.Play)
 	}
-	return s.piece, credential
+	return s.piece
+}
+
+// RunningPart is what the play of an original file keeps, or nil once this server
+// doesn't send it any more. Plex apps read such a file by an address that names no play.
+func (b *Broker) RunningPart(id, source string) *mediacheck.Play {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	s := b.sessions[id]
+	if s == nil || s.live || s.distributed || source == "" || s.playID != source {
+		return nil
+	}
+	return s.keptAnswers()
+}
+
+// KeepPart gives a play that keeps nothing yet the answers of its first read.
+func (b *Broker) KeepPart(id, source string, kept *mediacheck.Play) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if s := b.sessions[id]; s != nil && kept != nil && s.playID == source && s.piecePlay != source {
+		s.piecePlay, s.piece = source, kept
+	}
+}
+
+// PartRefusal says why the viewer may not go on reading that play, or nil.
+func (b *Broker) PartRefusal(ctx context.Context, viewer *core.Viewer, id, source string) error {
+	b.mu.Lock()
+	s := b.sessions[id]
+	if s == nil || s.playID != source {
+		b.mu.Unlock()
+		return core.ErrNotFound
+	}
+	running := *s
+	b.mu.Unlock()
+	err := b.mediaRefusal(ctx, viewer, &running)
+	if err != nil && policyUnanswered(err) {
+		return core.PlaybackPolicyUnavailable
+	}
+	return err
 }
 
 // RunningFile is the address of the original file that a running play of this

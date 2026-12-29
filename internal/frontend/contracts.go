@@ -2214,6 +2214,15 @@ type StreamDecisionReader interface {
 	StreamDecision(context.Context, SessionAccess, string) (core.Decision, error)
 }
 
+// RunningPartReader lets an app go on reading an original file by the answers its play
+// keeps, without a look for its title and its session at every range.
+type RunningPartReader interface {
+	RunningPart(id, source string) *KeptAnswers
+	// KeepPart gives a play that keeps nothing yet the answers of its first read.
+	KeepPart(id, source string, kept *KeptAnswers)
+	PartRefusal(ctx context.Context, viewer *Viewer, id, source string) error
+}
+
 // OriginalRangeReader associates a direct byte-range read with its broker session.
 type OriginalRangeReader interface {
 	OriginalRange(ctx context.Context, access SessionAccess, sessionID, releaseID, revision string) core.OriginalRange

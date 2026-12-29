@@ -703,6 +703,9 @@ func LocalPlayback(ctx context.Context) bool {
 // KeptAnswers is what is kept with a running play for when the database stops answering.
 type KeptAnswers = mediacheck.Play
 
+// KeptWith is the play that this request's answers are kept with, or nil.
+func KeptWith(ctx context.Context) *KeptAnswers { return mediacheck.Kept(ctx) }
+
 type Binding[R any] struct {
 	Piece       *KeptAnswers `json:"-"`
 	LocalOnly   bool         // this binding cannot issue portable media credentials

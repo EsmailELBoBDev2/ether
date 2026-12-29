@@ -145,9 +145,9 @@ func TestSiloLiveLateReport(t *testing.T) {
 			SurfacePolicy: testSessionPolicy, DB: db, Cluster: bus, Live: live, Events: events,
 			Playback: &fakePlayback{sessions: map[string]*core.PlaySession{}, limit: 2},
 			Progress: &fakeProgress{}, ActiveViewer: active,
-			CanPlay: func(*core.Viewer, bool, time.Time) bool { return true },
+			CanPlay:      func(*core.Viewer, bool, time.Time) bool { return true },
 			BitrateLimit: func(*core.Viewer) int { return 0 },
-			OnTimeline: func(*core.Viewer, core.RatingKey, time.Duration, time.Duration, string) {},
+			OnTimeline:   func(*core.Viewer, core.RatingKey, time.Duration, time.Duration, string) {},
 			Lookup: func(_ context.Context, _ *core.Viewer, _ core.Device, k core.RatingKey) (*core.Title, error) {
 				return &core.Title{Key: k}, nil
 			},

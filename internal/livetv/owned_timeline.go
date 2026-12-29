@@ -1034,21 +1034,29 @@ func (t *ownedTimeline) liveSegmentCountLocked() int {
 
 func (t *ownedTimeline) trimWindowLocked() {
 	keep := t.liveSegmentCountLocked()
-	if t.dvr != nil && len(t.window) > keep {
-		aged := t.window[len(t.window)-keep-1]
-		if aged.data != nil {
-			if span := t.dashSpanLocked(aged); span != nil {
-				for _, tr := range span.tracks {
-					if start, dur, ok := aged.trackTime(tr); ok {
-						aged.trackTimes = append(aged.trackTimes, ownedTrackTime{tr.ID, start, dur})
-					}
+	// Longer cuts can push several segments into disk history at once.
+	// Stop at the first segment already released by a previous trim.
+	for i := len(t.window) - keep - 1; t.dvr != nil && i >= 0; i-- {
+		aged := t.window[i]
+		if aged.data == nil {
+			break
+		}
+		// Even a ready file can be evicted before a player fetches the
+		// previous playlist. Share one grace allowance with unlisted history.
+		if !aged.disk.Ready() {
+			t.dvr.DiscardThrough(aged.seq)
+		}
+		if i >= len(t.window)-keep-ownedHistory {
+			continue
+		}
+		if span := t.dashSpanLocked(aged); span != nil {
+			for _, tr := range span.tracks {
+				if start, dur, ok := aged.trackTime(tr); ok {
+					aged.trackTimes = append(aged.trackTimes, ownedTrackTime{tr.ID, start, dur})
 				}
 			}
-			aged.data = nil
-			if !aged.disk.Ready() {
-				t.dvr.DiscardThrough(aged.seq)
-			}
 		}
+		aged.data = nil
 	}
 	for len(t.window) > 1 {
 		first := t.window[0]
@@ -1058,6 +1066,13 @@ func (t *ownedTimeline) trimWindowLocked() {
 			break
 		}
 		t.unlistOldestLocked()
+	}
+	if t.dvr != nil {
+		// Some of the four recent pieces may still be listed for rewind.
+		listed := max(0, len(t.window)-keep)
+		for i := 0; i < len(t.history) && len(t.history)-i+listed > ownedHistory; i++ {
+			t.history[i].data = nil
+		}
 	}
 }
 

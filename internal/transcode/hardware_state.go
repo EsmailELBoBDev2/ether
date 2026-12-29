@@ -38,6 +38,7 @@ type hardwareState struct {
 	// at the next start: no graphics card found, the configured one missing, or
 	// a test that ended without an answer.
 	unsettled      bool
+	retryEncoder   bool              // no usable card and at least one unanswered hardware encode
 	idleRefresh    bool              // clean saved result missing information added by an update
 	encoderAnswers map[string]string // non-nil while an encoder or OpenCL check is open
 	alternatives   []*hardwareState
@@ -260,8 +261,10 @@ type hwDetectWorker struct {
 	epoch            uint64
 	doneEpoch        uint64
 	repeatEpoch      uint64 // detects once more what changed during the run before
-	quietEpoch       uint64 // confirms a result found beside viewers, and waits for quiet
-	confirmQuiet     bool   // such a run is due
+	playNow          chan struct{}
+	playWait         chan struct{} // guarded by m.mu, shared by starts awaiting publication
+	quietEpoch       uint64        // confirms a result found beside viewers, and waits for quiet
+	confirmQuiet     bool          // such a run is due
 	quietUntil       time.Time
 	forceDecodeEpoch uint64
 	startupInputs    hardwareInputKeys
@@ -294,6 +297,7 @@ func (m *Manager) scheduleHWDetectLocked(forceDecode bool) bool {
 	}
 	w := m.hwDetect
 	w.epoch++
+	w.playNow = make(chan struct{})
 	if keys := m.hardwareKeys.Load(); keys != nil {
 		m.hardwareKeys.Store(&hardwareInputKeys{compatible: keys.compatible})
 	}
@@ -329,6 +333,46 @@ func (m *Manager) invalidateHardwareFactsLocked() {
 	m.retired = append(m.retired, st)
 }
 
+// A start can bring forward an unanswered check. The viewer's wait
+// ends independently of the worker so even a slow answer helps the next play.
+func (m *Manager) awaitEncoder(ctx context.Context, encode bool) {
+	m.awaitFirstLook(ctx)
+	if !encode || !m.currentHardware().retryEncoder {
+		return
+	}
+	m.mu.Lock()
+	w := m.hwDetect
+	if m.closed || w == nil || w.epoch == 0 || !m.currentHardware().retryEncoder {
+		m.mu.Unlock()
+		return
+	}
+	if !m.detecting.Load() {
+		keys := m.hardwareKeys.Load()
+		m.scheduleHWDetectLocked(false)
+		m.hardwareKeys.Store(keys)
+	}
+	if w.playWait == nil {
+		w.playWait = make(chan struct{})
+		close(w.playNow)
+	}
+	done := w.playWait
+	m.mu.Unlock()
+	select {
+	case <-done:
+	case <-ctx.Done():
+	case <-m.stop:
+	case <-time.After(time.Second):
+	}
+}
+
+func (m *Manager) finishDetectionLocked(w *hwDetectWorker) {
+	m.detecting.Store(false)
+	if w.playWait != nil {
+		close(w.playWait)
+		w.playWait = nil
+	}
+}
+
 func (m *Manager) runHWDetect(w *hwDetectWorker) {
 	defer m.wg.Done()
 	defer close(w.done)
@@ -354,7 +398,7 @@ func (m *Manager) runHWDetect(w *hwDetectWorker) {
 					retryAt = time.Time{}
 					w.confirmQuiet = false
 					m.mu.Lock()
-					if m.scheduleHWDetectLocked(false) {
+					if !m.detecting.Load() && m.scheduleHWDetectLocked(false) {
 						w.quietEpoch = w.epoch
 					}
 					m.mu.Unlock()
@@ -381,14 +425,14 @@ func (m *Manager) runHWDetect(w *hwDetectWorker) {
 			return
 		}
 		if w.doneEpoch == w.epoch {
-			m.detecting.Store(false)
+			m.finishDetectionLocked(w)
 			m.mu.Unlock()
 			continue
 		}
 		cfg := m.cfg
 		epoch := w.epoch
 		forceDecode := w.doneEpoch < w.forceDecodeEpoch
-		ctx, cancel := context.WithCancel(w.ctx)
+		ctx, cancel := context.WithCancel(context.WithValue(w.ctx, playNowKey{}, w.playNow))
 		w.attempt = cancel
 		m.mu.Unlock()
 
@@ -462,7 +506,7 @@ func (m *Manager) runHWDetect(w *hwDetectWorker) {
 					if w.savedCompatible == "" {
 						m.hardwareVerdictRevision.Add(1)
 					}
-					m.detecting.Store(false)
+					m.finishDetectionLocked(w)
 				}
 				m.mu.Unlock()
 				cancel()
@@ -480,7 +524,7 @@ func (m *Manager) runHWDetect(w *hwDetectWorker) {
 			defer m.mu.Unlock()
 			return !m.closed && epoch == w.epoch
 		}
-		if !forceDecode && keys.full != "" && keys.full == retryKey && prev.encoderAnswers != nil && epoch == w.quietEpoch {
+		if !forceDecode && keys.full != "" && keys.full == retryKey && prev.encoderAnswers != nil && (playRequested(ctx) || epoch == w.quietEpoch) {
 			ctx = context.WithValue(ctx, encoderAnswersKey{}, prev.encoderAnswers)
 		} else {
 			retries = 0
@@ -530,7 +574,7 @@ func (m *Manager) runHWDetect(w *hwDetectWorker) {
 					notify = true
 				}
 				w.attempt = nil
-				m.detecting.Store(false)
+				m.finishDetectionLocked(w)
 			}
 			m.mu.Unlock()
 			if notify {
@@ -549,7 +593,7 @@ func (m *Manager) runHWDetect(w *hwDetectWorker) {
 			w.doneEpoch = epoch
 			w.attempt = nil
 			old := m.state.Swap(next)
-			m.detecting.Store(false)
+			m.finishDetectionLocked(w)
 			if next.detectErr == "" {
 				if keys.full != "" {
 					m.hardwareKeys.Store(&keys)
@@ -631,6 +675,8 @@ func (m *Manager) waitHardwareChecksIdle(ctx context.Context) bool {
 		case <-ctx.Done():
 			timer.Stop()
 			return false
+		case <-playNow(ctx):
+			timer.Stop()
 		case <-timer.C:
 		}
 	}
@@ -985,6 +1031,7 @@ func (m *Manager) detectHardware(ctx context.Context, cfg config.Transcode, prev
 	}
 	if checks != nil && checks.open {
 		st.encoderAnswers = checks.answers
+		st.retryEncoder = checks.encoderOpen && hw.Name == AccelNone
 	}
 	st.unsettled = st.encoderAnswers != nil || cutShort.Load() || feat.probeDetail != "" || videoEncoderUnavailable ||
 		graphics && (found(AccelNone) || st.configuredEncoderFamily != "" && !found(st.configuredEncoderFamily))

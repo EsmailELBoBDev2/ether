@@ -112,7 +112,8 @@ func TestTwoReadersReplaceFailedTap(t *testing.T) {
 				if err := <-recovered; err != nil {
 					t.Fatalf("recording interrupted: %v", err)
 				}
-				if <-done != old || <-done != old || opens.Load() != 1 || time.Since(start) != 100*time.Millisecond || r.open("provider") != 1 {
+				firstTap, secondTap := <-done, <-done
+				if firstTap != old || secondTap != old || opens.Load() != 1 || time.Since(start) != 100*time.Millisecond || r.open("provider") != 1 {
 					t.Fatalf("opens %d, waited %v", opens.Load(), time.Since(start))
 				}
 				read(old, right, 35)

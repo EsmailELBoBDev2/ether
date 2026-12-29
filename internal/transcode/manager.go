@@ -1170,6 +1170,7 @@ func (m *Manager) StartHLS(ctx context.Context, req core.HLSRequest) (core.HLSSe
 
 func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encoderLifetime, hardwareSession string, warmAt ...int) (result core.HLSSession, resultErr error) {
 	setupStarted := time.Now()
+	life.sourceID = req.ActivitySourceID
 	defer life.finishWork()
 	defer func() {
 		if result == nil {

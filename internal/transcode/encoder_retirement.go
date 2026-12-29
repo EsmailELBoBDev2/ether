@@ -28,6 +28,7 @@ var encoderCleanup = struct {
 type encoderLifetime struct {
 	m               *Manager
 	id              string
+	sourceID        string // immutable once the encoder ID is claimed
 	mu              sync.Mutex
 	session         *Session
 	work            int

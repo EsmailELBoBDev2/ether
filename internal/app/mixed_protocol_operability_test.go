@@ -150,7 +150,7 @@ func (t *operabilityTranscoder) StartHLS(_ context.Context, req core.HLSRequest)
 	if id == "" {
 		id = "hls"
 	}
-	s := &operabilityHLS{id: id, lease: req.InputLease}
+	s := &operabilityHLS{id: id, source: req.ActivitySourceID, lease: req.InputLease}
 	if req.Protocol == core.ProtocolHTTP {
 		t.live[id] = &operabilityHTTP{operabilityHLS: s}
 	} else {
@@ -187,9 +187,15 @@ func (t *operabilityTranscoder) starts() int {
 	return t.start
 }
 
+func (t *operabilityTranscoder) OwnsPlexExecution(id, playID string) bool {
+	hs, _ := t.Session(id)
+	s, ok := hs.(*operabilityHLS)
+	return ok && playID != "" && s.source == playID
+}
+
 type operabilityHLS struct {
-	id    string
-	lease core.EncoderInputLease
+	id, source string
+	lease      core.EncoderInputLease
 }
 
 func (s *operabilityHLS) ID() string { return s.id }

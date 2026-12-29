@@ -478,7 +478,13 @@ func TestXtreamAdmissionFailureStatus(t *testing.T) {
 	for _, tc := range []struct {
 		err    error
 		status int
-	}{{frontend.ErrStreamLimit, 429}, {frontend.ErrUnauthorized, 401}, {fmt.Errorf("storage unavailable"), 503}} {
+		body   string
+	}{
+		{&core.ViewerStreamLimitError{Viewer: "Fixture Viewer", Limit: 1, InUse: 1}, 429, "Too many streams are playing right now. Stop one to watch this."},
+		{frontend.ErrStreamLimit, 429, "Playback unavailable"},
+		{frontend.ErrUnauthorized, 401, "Playback unavailable"},
+		{fmt.Errorf("storage unavailable"), 503, "Playback unavailable"},
+	} {
 		host, _ := testHost(t)
 		host.Experience = frontendtest.Experience{ItemFunc: func(_ context.Context, r frontend.ItemRequest) (frontend.ItemDetail, error) {
 			return frontend.ItemDetail{Title: frontend.Title{Key: r.Key, Type: "movie"}}, nil
@@ -487,8 +493,8 @@ func TestXtreamAdmissionFailureStatus(t *testing.T) {
 		host.LazyStreams = &unavailableAdmission{err: tc.err}
 		id, _ := host.IDs.Compact(context.Background(), "xtream", "item", fmt.Sprint(core.MovieKey(1)))
 		w := request(mount(t, host), fmt.Sprintf("/movie/%s/eg1_test/%d.mkv", frontend.XtreamUsername("eg1_test"), id))
-		if w.Code != tc.status {
-			t.Fatalf("%v: %d want %d", tc.err, w.Code, tc.status)
+		if w.Code != tc.status || strings.TrimSpace(w.Body.String()) != tc.body {
+			t.Errorf("%v: %d %q, want %d %q", tc.err, w.Code, w.Body.String(), tc.status, tc.body)
 		}
 	}
 

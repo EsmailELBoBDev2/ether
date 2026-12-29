@@ -98,8 +98,9 @@ func (s *reminderState) commitBefore(ctx context.Context, db *sql.DB, viewer int
 	}
 	data := string(prefs)
 	var result sql.Result
-	if s.revision == 0 {
-		// The first write has no revision row to serialize against removal.
+	if s.revision == 0 || len(save) > 0 {
+		// A purge waiting for the revision row could miss inserts made after
+		// its PostgreSQL statement snapshot. Serialize inserts with membership.
 		if err := store.LockViewerMembership(ctx, tx); err != nil {
 			return err
 		}
@@ -110,6 +111,8 @@ func (s *reminderState) commitBefore(ctx context.Context, db *sql.DB, viewer int
 		if !active {
 			return core.ErrUnauthorized
 		}
+	}
+	if s.revision == 0 {
 		result, err = tx.ExecContext(ctx, "INSERT INTO livetv_reminders VALUES(?,'',1,'',0,?) ON CONFLICT(viewer_id,id) DO NOTHING", viewer, data)
 	} else {
 		result, err = tx.ExecContext(ctx, "UPDATE livetv_reminders SET revision=revision+1,data=? WHERE viewer_id=? AND id='' AND revision=?", data, viewer, s.revision)

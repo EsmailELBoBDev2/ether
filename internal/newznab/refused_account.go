@@ -150,15 +150,20 @@ func (c *Client) accountRefused(ae *APIError, resp *http.Response) bool {
 	return false
 }
 
-// refusedKey is the account a rest belongs to. A backend indexer's
-// credentials live in its settings, so there the whole search identity
-// is the endpoint: saving a new password ends the rest at once.
-func (c *Client) refusedKey() cooldownAccount {
-	account := c.cooldownAccount()
-	if cfg := c.Config(); cfg.UsesBackend() {
-		account.endpoint = searchIdentity(cfg)
+// Snapshot both identities from the same configuration. A backend's
+// password is part of its search identity, but not its rate limit key.
+type requestAccounts struct {
+	cooldown, refused cooldownAccount
+}
+
+func (c *Client) requestAccounts() requestAccounts {
+	cfg := c.Config()
+	account := cooldownAccountFor(cfg)
+	keys := requestAccounts{cooldown: account, refused: account}
+	if cfg.UsesBackend() {
+		keys.refused.endpoint = searchIdentity(cfg)
 	}
-	return account
+	return keys
 }
 
 // noteBackendRefused rests the account for a backend's refusal, in the
@@ -195,7 +200,7 @@ func (c *Client) loadRefusedAccount() {
 // loadRefusedLocked reads the stored rests once, and then now and again while
 // one lasts. A database that doesn't answer is asked again as seldom.
 func (c *Client) loadRefusedLocked(ctx context.Context) {
-	r, account, now := &c.refused, c.refusedKey(), c.now()
+	r, account, now := &c.refused, c.requestAccounts().refused, c.now()
 	if r.account != account {
 		if r.account.id != "" {
 			r.loadedAt, r.unread = now, false // the change dropped what was stored
@@ -337,9 +342,6 @@ func (c *Client) noteAccountRefused(ctx context.Context, ae *APIError) {
 	if caps || core.IndexerPurpose(ctx) == core.IndexerPurposeTest {
 		return
 	}
-	if account, ok := ctx.Value(cooldownAccountKey{}).(cooldownAccount); ok && account.id != c.refusedKey().id {
-		return // the refusal belongs to a configuration since replaced
-	}
 	function := apiFunction(ctx)
 	r := &c.refused
 	r.mu.Lock()
@@ -347,6 +349,10 @@ func (c *Client) noteAccountRefused(ctx context.Context, ae *APIError) {
 		r.loadedAt = time.Time{} // another node may have been refused already
 	}
 	c.loadRefusedLocked(context.WithoutCancel(ctx))
+	if sent, ok := ctx.Value(cooldownAccountKey{}).(requestAccounts); ok && sent.refused != r.account {
+		r.mu.Unlock()
+		return // the refusal belongs to a configuration since replaced
+	}
 	now := c.now()
 	rest, _ := r.restLocked(function)
 	if rest != nil && !rest.probe && now.Before(rest.until) {
@@ -434,7 +440,7 @@ func (c *Client) noteAccountUndecided(ctx context.Context) {
 func (c *Client) noteAccountAccepted(function string, began time.Time) {
 	r := &c.refused
 	r.mu.Lock()
-	if r.account != c.refusedKey() {
+	if r.account != c.requestAccounts().refused {
 		r.mu.Unlock()
 		return
 	}

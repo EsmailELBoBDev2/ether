@@ -248,6 +248,11 @@ func configureStreamingTransport(tr *http.Transport, limit *connCap, wrap ...fun
 		dial = apply(dial)
 	}
 	if limit != nil {
+		// Do not start a speculative extra dial in a full transport.
+		// It would ask both pools to drop idle connections just as
+		// the completed responses return theirs. The shared cap still
+		// covers the two transports together and host cooldowns.
+		tr.MaxConnsPerHost = limit.limit
 		dial = limit.wrap(dial)
 	}
 	tr.DialContext = dial

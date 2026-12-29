@@ -25,8 +25,8 @@ func (p *benchFilePool) WithAllocation(ctx context.Context, fn func(int64, int64
 	return p.fixedFilePool.WithAllocation(ctx, fn)
 }
 
-// Each round starts full. A viewer stops after ten writes. The continuing
-// viewer writes a rolling window, catching up with each picture next turn.
+// Each round starts full. A viewer stops after two writes. The continuing
+// viewer writes new pieces, catching up with each picture next turn.
 func BenchmarkPreviewPlayback(b *testing.B) {
 	for _, mode := range []string{"alone", "pictures"} {
 		b.Run(mode, func(b *testing.B) {
@@ -65,13 +65,12 @@ func measurePreviewPlayback(b *testing.B, pictures bool) {
 			b.Fatal(err)
 		}
 	}
-	for i := range 32 {
+	for i := range 38 {
 		mustPut(b, c, "stopping", i, data)
 	}
 	mustPut(b, c, "film", 0, data)
-	for i := range 7 {
-		mustPut(b, c, "old", i, data)
-	}
+	mustPut(b, c, "old", 0, data)
+	data = data[:64<<10]
 	times := make([]time.Duration, 100)
 	stopped, picture := make(chan error, 1), make(chan error, 1)
 	var wrote, refused int
@@ -79,18 +78,26 @@ func measurePreviewPlayback(b *testing.B, pictures bool) {
 	ctx := b.Context()
 	b.StartTimer()
 	for i := range times {
-		if i == 10 {
+		if i == 2 {
 			go func() {
 				stopped <- errors.Join(c.Unpin("stopping", livePlaybackPin), c.Remove("stopping"))
 			}()
 		}
+		// Keep four puts beside the stop, then let its disk work finish.
+		// Otherwise a fast caller can spend every sample on a full pool.
+		if i == 6 {
+			failures = errors.Join(failures, <-stopped)
+		}
 		if pictures {
+			ready := make(chan struct{})
 			go func() {
-				picture <- c.PutPreviewParts(ctx, "film", (i+1)%16, [8]byte{1}, nil, data)
+				close(ready)
+				picture <- c.PutPreviewParts(ctx, "film", i+1, [8]byte{1}, nil, data)
 			}()
+			<-ready
 		}
 		begin := time.Now()
-		err := c.Put("film", i%16, data)
+		err := c.Put("film", i, data)
 		times[i] = time.Since(begin)
 		if errors.Is(err, ErrPoolFull) {
 			refused++
@@ -106,8 +113,8 @@ func measurePreviewPlayback(b *testing.B, pictures bool) {
 		}
 	}
 	b.StopTimer()
-	if err := errors.Join(failures, <-stopped); err != nil {
-		b.Fatal(err)
+	if failures != nil {
+		b.Fatal(failures)
 	}
 	c.waitEvict()
 	if err := c.Close(); err != nil {

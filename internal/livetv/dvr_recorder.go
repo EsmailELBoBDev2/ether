@@ -32,7 +32,10 @@ const (
 
 const dvrMediaPrefixSize = 4096
 
-var errDVRMediaUnavailable = errors.New("cannot find the original recording file")
+var (
+	errDVRMediaUnavailable = errors.New("cannot find the original recording file")
+	errDVRWriteInterrupted = errors.New("recording database write interrupted")
+)
 
 // dvrCaps asks a live session for MPEG-TS segments in the codecs IPTV
 // carries, so the session copies the stream instead of transcoding it.
@@ -195,6 +198,10 @@ func (r *dvrRecorder) run(parent context.Context) {
 	// under the lease, so closing after a takeover cannot flush stale data.
 	closeErr := f.Close()
 	if errors.Is(writeErr, dvr.ErrLeaseLost) {
+		return
+	}
+	if errors.Is(writeErr, errDVRWriteInterrupted) {
+		log.Warn("dvr could not checkpoint the next piece", "error", writeErr)
 		return
 	}
 	if writeErr == nil {
@@ -663,26 +670,40 @@ func (r *dvrRecorder) pull(ctx context.Context, user *core.User, f *os.File, rec
 				n := min(len(first), dvrMediaPrefixSize)
 				sum := sha256.Sum256(first[:n])
 				rec.MediaPrefix = &dvr.MediaPrefix{Size: n, Hash: hex.EncodeToString(sum[:])}
-				if err := r.d.store.WithLease(bg, r.lease, 0, func(tx dvr.LeaseTx) error {
-					return tx.SaveRecording(rec)
+				if err := retryDVRPostgresWrite(ctx, func(bool) error {
+					return r.d.store.WithLease(bg, r.lease, 0, func(tx dvr.LeaseTx) error {
+						return tx.SaveRecording(rec)
+					})
 				}); err != nil {
 					return err
 				}
 			}
 
 			saved := *rec
-			err = r.d.store.WithLease(bg, r.lease, 0, func(tx dvr.LeaseTx) error {
-				for _, part := range [][]byte{init, data} {
-					if len(part) != 0 {
-						if _, err := f.Write(part); err != nil {
-							return errors.Join(err, f.Truncate(prog.bytes))
+			err = retryDVRPostgresWrite(ctx, func(retry bool) error {
+				return r.d.store.WithLease(bg, r.lease, 0, func(tx dvr.LeaseTx) error {
+					if retry {
+						// An aborted COMMIT can leave the piece in the file.
+						// Rewind only under a verified lease.
+						if err := f.Truncate(prog.bytes); err != nil {
+							return err
 						}
 					}
-				}
-				if err := saveDVRProgress(tx, &saved, next); err != nil {
-					return errors.Join(err, f.Truncate(prog.bytes))
-				}
-				return nil
+					for _, part := range [][]byte{init, data} {
+						if len(part) != 0 {
+							if _, err := f.Write(part); err != nil {
+								return errors.Join(err, f.Truncate(prog.bytes))
+							}
+						}
+					}
+					if err := saveDVRProgress(tx, &saved, next); err != nil {
+						if truncateErr := f.Truncate(prog.bytes); truncateErr != nil {
+							return truncateErr
+						}
+						return err
+					}
+					return nil
+				})
 			})
 			if err != nil {
 				return err
@@ -709,6 +730,22 @@ func (r *dvrRecorder) pull(ctx context.Context, user *core.User, f *os.File, rec
 		r.wait(ctx, pause, end)
 	}
 	return nil
+}
+
+// Retry only when PostgreSQL has confirmed that the transaction rolled back.
+func retryDVRPostgresWrite(ctx context.Context, write func(retry bool) error) error {
+	const attempts = 12
+	for attempt := 1; ; attempt++ {
+		err := write(attempt > 1)
+		var pg interface{ SQLState() string }
+		if !errors.As(err, &pg) || pg.SQLState() != "40P01" && pg.SQLState() != "40001" {
+			return err
+		}
+		if attempt == attempts || ctx.Err() != nil {
+			// Leave the last checkpoint for the next attempt to reopen.
+			return fmt.Errorf("%w: %w", errDVRWriteInterrupted, err)
+		}
+	}
 }
 
 func (r *dvrRecorder) waitForTuner(ctx context.Context) error {

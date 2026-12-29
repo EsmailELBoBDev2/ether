@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -205,23 +206,23 @@ func runDVRClockTool(t *testing.T, binary string, args ...string) []byte {
 
 func recordDVRClockFixture(t *testing.T, dir string, pieces [][]byte, breaks []int, restart int, converted bool) dvr.Recording {
 	t.Helper()
+	return recordDVRClockWithDB(t, store.OpenTest(t), dir, pieces, breaks, restart, converted)
+}
+
+func recordDVRClockWithDB(t *testing.T, db *sql.DB, dir string, pieces [][]byte, breaks []int, restart int, converted bool) dvr.Recording {
+	t.Helper()
 	ctx := t.Context()
-	db, err := store.OpenMemory(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { db.Close() })
 	now, advance := dvrTestClock()
 	start := now()
 	owner := &core.User{ID: 1, IsOwner: true}
 	// The fixture starts each recorder itself, including after restarting
 	// the service. Keep the background planner from claiming the same job.
 	options := Options{DB: db, Now: now, WorkAllowed: func() bool { return false },
-		DVR: func() DVRSettings { return DVRSettings{Dir: dir} },
+		DVR:       func() DVRSettings { return DVRSettings{Dir: dir} },
 		InputUser: func(context.Context) (*core.User, error) { return owner, nil }}
 	s := testService(t, options)
 	channel := Channel{ID: "clock", Name: "Clock", Number: "1", Kind: "iptv", Enabled: true, Transcode: converted, StreamURL: "http://example.invalid/clock"}
-	channel, err = s.SaveChannel(ctx, channel)
+	channel, err := s.SaveChannel(ctx, channel)
 	if err != nil {
 		t.Fatal(err)
 	}

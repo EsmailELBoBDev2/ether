@@ -58,6 +58,18 @@ CREATE TRIGGER livetv_dvr_recording_insert AFTER INSERT ON livetv_dvr_recordings
 CREATE TRIGGER livetv_dvr_recording_update AFTER UPDATE ON livetv_dvr_recordings BEGIN `+subtract+add+` END;
 CREATE TRIGGER livetv_dvr_recording_finish AFTER UPDATE OF status ON livetv_dvr_recordings WHEN OLD.status<>NEW.status BEGIN `+project+recLatest("json_extract(rule.data,'$.keep.mode')")+` END;
 CREATE TRIGGER livetv_dvr_recording_delete AFTER DELETE ON livetv_dvr_recordings BEGIN `+subtract+unproject+` END;`)
+	pgRecordingChange := func(subtract string) string {
+		return `FUNCTION livetv_dvr_recording_change() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP <> 'INSERT' THEN ` + subtract + ` END IF;
+  IF TG_OP = 'DELETE' THEN ` + unproject + ` RETURN OLD; END IF;
+  ` + add + `
+  IF TG_OP = 'INSERT' OR OLD.status <> NEW.status THEN
+    ` + project + recLatest("(rule.data::jsonb->'keep'->>'mode')") + `
+  END IF;
+  RETURN NEW;
+END; $$;`
+	}
 	store.RegisterDialect(component, 3, store.Postgres, schema+
 		`CREATE INDEX livetv_dvr_rules_timed ON livetv_dvr_rules((data::jsonb->'keep'->>'mode'));
 CREATE FUNCTION livetv_dvr_rule_latest() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -66,16 +78,7 @@ BEGIN
   RETURN NEW;
 END; $$;
 CREATE TRIGGER livetv_dvr_rule_latest AFTER UPDATE ON livetv_dvr_rules FOR EACH ROW EXECUTE FUNCTION livetv_dvr_rule_latest();
-CREATE FUNCTION livetv_dvr_recording_change() RETURNS trigger LANGUAGE plpgsql AS $$
-BEGIN
-  IF TG_OP <> 'INSERT' THEN `+subtract+` END IF;
-  IF TG_OP = 'DELETE' THEN `+unproject+` RETURN OLD; END IF;
-  `+add+`
-  IF TG_OP = 'INSERT' OR OLD.status <> NEW.status THEN
-    `+project+recLatest("(rule.data::jsonb->'keep'->>'mode')")+`
-  END IF;
-  RETURN NEW;
-END; $$;
+CREATE `+pgRecordingChange(subtract)+`
 CREATE TRIGGER livetv_dvr_recording_change AFTER INSERT OR UPDATE OR DELETE ON livetv_dvr_recordings FOR EACH ROW EXECUTE FUNCTION livetv_dvr_recording_change();`)
 
 	// Reproject older recordings with their guide ratings and show GUIDs,
@@ -129,6 +132,14 @@ EXECUTE FUNCTION livetv_dvr_recording_correct();`+
 	store.RegisterBackfill(recordingRequeue, component, 12, requeueRecordings(false), requeueRecordings(true))
 	// Until it is through, viewers with a blocked genre see no recording.
 	store.RegisterOnlineFirst(recordingRequeue, 1)
+
+	// Inserts already lock the global total before the owner's. Match that
+	// order on updates and deletes, independent of the PostgreSQL query plan.
+	const pgSubtract = `UPDATE livetv_dvr_totals SET count=count-1,bytes=bytes-OLD.size_bytes WHERE user_id=0;
+UPDATE livetv_dvr_totals SET count=count-1,bytes=bytes-OLD.size_bytes WHERE user_id=OLD.user_id AND OLD.user_id<>0;
+UPDATE livetv_dvr_rule_usage SET count=count-1 WHERE rule_id=OLD.rule_id;`
+	store.Register(component, 13, "")
+	store.RegisterDialect(component, 13, store.Postgres, "CREATE OR REPLACE "+pgRecordingChange(pgSubtract))
 	// A backup may come from before that, or from the middle of it.
 	store.RegisterRestore(recordingRequeue, func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
 		return func(ctx context.Context, tx *sql.Tx) error {

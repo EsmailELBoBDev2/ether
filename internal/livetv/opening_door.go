@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -48,10 +49,12 @@ type openingDoor struct {
 	mu     sync.Mutex
 	inputs map[string]*openings
 	// waits has the channels with a start that waits for an input (startWhenOpen).
-	waits map[string]chan struct{}
+	waits   map[string]chan struct{}
+	retries sync.Map // session ID -> openingRetry, only while its extra start runs
 }
 
 type openings struct {
+	retry  bool      // last opening was an extra turn, not a new press
 	failed int       // openings in a row that have not brought a picture
 	last   time.Time // the last one, or when it was due if a start had it earlier
 	opened time.Time // the last one
@@ -80,6 +83,10 @@ func (e *earlyOpeningError) Unwrap() error {
 // enter waits until key may be opened and counts the opening. Whoever has no time left for
 // it gets what the provider answered last.
 func (d *openingDoor) enter(ctx context.Context, key string) error {
+	return d.enterAfter(ctx, key, 0)
+}
+
+func (d *openingDoor) enterAfter(ctx context.Context, key string, previousAttempts int) error {
 	now := time.Now()
 	d.mu.Lock()
 	for k, o := range d.inputs {
@@ -95,6 +102,13 @@ func (d *openingDoor) enter(ctx context.Context, key string) error {
 		}
 		d.inputs[key] = o
 	}
+	// A competing press always has priority, including one that arrived
+	// while this start was resolving the input.
+	if previousAttempts > 0 && o.failed != previousAttempts {
+		err := &earlyOpeningError{until: o.next(), why: o.why}
+		d.mu.Unlock()
+		return err
+	}
 	at := later(o.next(), now)
 	wait := at.Sub(now)
 	if deadline, ok := ctx.Deadline(); wait > openingWait || wait > 0 && ok && !at.Before(deadline) {
@@ -104,6 +118,7 @@ func (d *openingDoor) enter(ctx context.Context, key string) error {
 	}
 	previous := *o
 	o.failed++
+	o.retry = previousAttempts > 0
 	o.opened = now.Add(max(wait, 0))
 	o.last = o.opened
 	if rested := previous.last.Add(openingRest); previous.ahead && o.opened.Before(rested) {
@@ -115,6 +130,7 @@ func (d *openingDoor) enter(ctx context.Context, key string) error {
 	if wait > 0 && !sleepCtx(ctx, wait) {
 		d.mu.Lock()
 		if o.failed--; o.last.Equal(mine) {
+			o.retry = previous.retry
 			o.last, o.opened, o.ahead = previous.last, previous.opened, previous.ahead
 		}
 		why := o.why
@@ -530,6 +546,86 @@ func waitForOpening(ctx context.Context, err error) bool {
 	return errors.As(err, &early) && sleepCtx(ctx, time.Until(early.until))
 }
 
+func connectionLost(e *TuneError) bool {
+	if e.UpstreamStatus != 0 {
+		return e.UpstreamStatus >= 500 && e.UpstreamStatus != 509
+	}
+	var transport *url.Error
+	return e.Stage == "upstream_headers" && e.Code != "plugin_network_denied" && e.Code != "cancelled" &&
+		(e.Code == "timeout" || errors.As(e, &transport) || errors.Is(e, syscall.ECONNREFUSED) || errors.Is(e, syscall.ECONNRESET) || errors.Is(e, io.EOF) || errors.Is(e, io.ErrUnexpectedEOF))
+}
+
+type openingRetry struct {
+	why    *TuneError
+	until  time.Time
+	after  int
+	inputs []string
+}
+
+// retryDropped gives only a first, direct tune on a capped login another
+// chance. The ordinary fetch has already tried all its sources. A later
+// press changes failed, so the original press leaves the next turn to it.
+func (s *Service) retryDropped(ctx context.Context, ss *session, start func() error, err error) error {
+	d := &s.inputRelay.door
+	retried := false
+	for i, delay := range []time.Duration{openingGap, 2 * openingGap, 10500 * time.Millisecond} {
+		var tune *TuneError
+		if !errors.As(err, &tune) || ctx.Err() != nil {
+			return err
+		}
+		retry := openingRetry{after: i + 1, why: tune, until: ss.tuneStartedAt.Add(12 * time.Second)}
+		at := ss.tuneStartedAt.Add(delay)
+		if len(tune.Inputs) == 1 && tune.Inputs[0].retryAfter > retry.after {
+			continue
+		}
+		d.mu.Lock()
+		for _, f := range tune.Inputs {
+			if f.retryAfter != retry.after {
+				continue
+			}
+			o := d.inputs[openingKey(ss.info.Channel.ID, f.Input)]
+			if o != nil && (!retried || o.retry) && o.failed == retry.after && !o.opened.Before(ss.tuneStartedAt) {
+				retry.inputs = append(retry.inputs, f.Input)
+				at = later(at, o.next())
+			}
+		}
+		d.mu.Unlock()
+		until := retry.until
+		if len(retry.inputs) == 0 || at.After(until) {
+			return err
+		}
+		if !sleepCtx(ctx, time.Until(at)) {
+			return ctx.Err()
+		}
+		if time.Now().After(until) {
+			return err
+		}
+		// Another viewer may have taken the turn during the sleep.
+		// A picture clears the entry. In that case join in the usual way.
+		played := false
+		d.mu.Lock()
+		retry.inputs = slices.DeleteFunc(retry.inputs, func(input string) bool {
+			o := d.inputs[openingKey(ss.info.Channel.ID, input)]
+			played = played || o == nil
+			return o == nil || o.failed != retry.after
+		})
+		d.mu.Unlock()
+		if played {
+			return start()
+		}
+		if len(retry.inputs) == 0 {
+			return err
+		}
+		retried = true
+		err = func() error {
+			d.retries.Store(ss.info.ID, retry)
+			defer d.retries.Delete(ss.info.ID)
+			return start()
+		}()
+	}
+	return err
+}
+
 // startWhenOpen runs a start of a channel. A person presses once: where Ether
 // did not ask an input because it had asked a moment ago, the start waits until
 // it may and runs again. Of several starts of a channel one waits and asks, the
@@ -547,6 +643,9 @@ func (s *Service) startWhenOpen(ctx context.Context, ss *session, start func() e
 			return start()
 		}()
 		at := askAgainAt(err)
+		if at.IsZero() && err != nil && !opensByLink(ss.caps) && !ss.ephemeral {
+			return s.retryDropped(ctx, ss, start, err)
+		}
 		if at.IsZero() || ctx.Err() != nil {
 			return err
 		}

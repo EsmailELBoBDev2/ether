@@ -153,6 +153,7 @@ type inputGrant struct {
 	// original source entry, not the resolved URL); immutable.
 	histChannel   string
 	histSrc       StreamSource
+	retryAfter    atomic.Int32 // one extra opening after normal startup retries
 	lineRetry     atomic.Int32 // active fetches waiting for a provider line after HTTP 509
 	backupWaiting atomic.Bool  // a converted channel still needs a place for its standby
 	admitting     atomic.Bool  // cold admission tries another input after one refusal
@@ -436,6 +437,7 @@ func (s *Service) transferInput(from, to *session) *inputGrant {
 		r.mu.Unlock()
 		return nil
 	}
+	g.retryAfter.Store(0)
 	delete(r.bySess, from)
 	old := r.bySess[to]
 	if old != nil && old != g {
@@ -545,6 +547,12 @@ func (s *Service) paceGrant(ctx context.Context, g *inputGrant) (time.Duration, 
 	wait, booked, err := s.inputRelay.taps.reserveOpen(g.source, e.gap, e.perHour, time.Now())
 	if err != nil || wait <= 0 {
 		return 0, err
+	}
+	if g.retryAfter.Load() != 0 {
+		// Another tune booked the gap between the check and admission.
+		s.inputRelay.taps.giveBack(g.source, e.gap, booked, time.Now())
+		g.paced.Store(false)
+		return 0, ErrProviderPaced
 	}
 	if g.log != nil {
 		g.log.Info("live provider tune gap", "wait", wait)
@@ -1706,7 +1714,14 @@ func (s *Service) fetchRelayUpstream(ctx context.Context, cancel context.CancelF
 	// A provider that sells connections counts every attempt; it gets one,
 	// apart from paced retries for a connection-limit refusal.
 	attempts := 3
-	if cached || g.admitting.Load() && !segment {
+	// Only the first root request belongs to the retry. Once the input
+	// becomes HLS the same grant may load that playlist again.
+	previous := 0
+	if !segment && g.retryAfter.Load() != 0 && g.opens(raw) {
+		previous = int(g.retryAfter.Swap(0))
+	}
+	once := previous > 0
+	if cached || once || g.admitting.Load() && !segment {
 		attempts = 1
 	} else if segment {
 		attempts = 2
@@ -1753,7 +1768,7 @@ func (s *Service) fetchRelayUpstream(ctx context.Context, cancel context.CancelF
 		door, opening := &s.inputRelay.door, ""
 		if !segment && g.opens(raw) {
 			opening = g.openingKey(raw)
-			if err := door.enter(ctx, opening); err != nil {
+			if err := door.enterAfter(ctx, opening, previous); err != nil {
 				// The opening burst can end a retry before another
 				// request goes out. Keep the provider's last answer.
 				if refusedKey != "" && ctx.Err() == nil {
@@ -1835,7 +1850,7 @@ func (s *Service) fetchRelayUpstream(ctx context.Context, cancel context.CancelF
 			last = providerResponseError(res.StatusCode)
 			if res.StatusCode == 509 && account != "" {
 				s.inputRelay.taps.noteProviderRelease(account, true, time.Now())
-				if cached || limitRetries >= 2 {
+				if cached || once || limitRetries >= 2 {
 					return finish()
 				}
 				if limitRetries == 0 && opening != "" {

@@ -26,6 +26,7 @@ type TuneInputFailure struct {
 	UpstreamStatus int       `json:"upstream_status,omitempty"`
 	BlockedHost    string    `json:"blocked_host,omitempty"`
 	askAt          time.Time // see TuneError
+	retryAfter     int       // previous openings for a dropped direct input on a capped login
 }
 
 func inputFailure(id string, err error) TuneInputFailure {

@@ -48,6 +48,13 @@ func (s *Service) presentOwnerChannels(ctx context.Context, cs []Channel) {
 			// A save compares the name with this one, to tell a new name
 			// from one the source changed since the page was opened.
 			cs[i].ProviderName = cs[i].sourceName()
+			// Whole-row clients echo the original automatic label even
+			// after the rule has been removed in another editor.
+			if automaticName(cs[i].Tidy) {
+				state := *cs[i].Tidy
+				state.DisplayName = cs[i].Name
+				cs[i].Tidy = &state
+			}
 		}
 	}
 	idx, err := s.cachedOwnerGroupIndex(ctx)
@@ -109,6 +116,7 @@ func (s *Service) reconcileOwnerChannelApps(ctx context.Context, c *Channel) {
 func (s *Service) ownerHandler(logos channelLogoFetcher, middleware ...func(http.Handler) http.Handler) http.Handler {
 	r := chi.NewRouter()
 	r.Get("/search", s.ownerSearchRoute)
+	s.tidyRoutes(r)
 	r.Get("/groups", s.ownerGroupsRoute)
 	r.Put("/groups", s.ownerGroupsRoute)
 	r.Post("/groups", s.ownerGroupsRoute)
@@ -130,52 +138,60 @@ func (s *Service) ownerHandler(logos channelLogoFetcher, middleware ...func(http
 		ownerResult(w, map[string]any{"maintenance": s.MaintenanceDiagnostics()}, nil)
 	})
 	r.Post("/channels/{id}/timeline", s.timelineRoute)
-	r.Get("/channels/{id}/logo", func(w http.ResponseWriter, r *http.Request) {
-		c, err := s.Channel(r.Context(), chi.URLParam(r, "id"))
-		if err != nil || (c.Logo == "" && c.GuideID == "") {
-			http.NotFound(w, r)
-			return
-		}
-		src := c.Logo
-		var (
-			data []byte
-			ct   string
-		)
-		if src != "" {
-			fetchCtx := s.ChannelLogoContext(r.Context(), c, src, false)
-			data, ct, err = logos.GetUntrustedURL(fetchCtx, src)
-		}
-		if (src == "" || err != nil || len(data) == 0) && c.GuideID != "" {
-			if guideLogo := s.GuideChannelLogo(r.Context(), c); guideLogo != "" && guideLogo != c.Logo {
-				src = guideLogo
-				fetchCtx := s.ChannelLogoContext(r.Context(), c, src, true)
-				data, ct, err = logos.GetUntrustedURL(fetchCtx, src)
+	serveLogo := func(preview bool) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			c, err := s.Channel(r.Context(), chi.URLParam(r, "id"))
+			if preview && err == nil {
+				c.Logo = s.openTidyLogo(c.ID, r.URL.Query().Get("image"))
+				c.GuideID = ""
 			}
-		}
-		if err != nil || len(data) == 0 {
-			http.NotFound(w, r)
-			return
-		}
-		if strings.HasPrefix(ct, "image/svg+xml") {
-			data, ct, err = raster.Rasterize(r.Context(), src, data, artwork.RasterOptions{Format: "png"})
-			if err != nil {
+			if err != nil || (c.Logo == "" && c.GuideID == "") {
 				http.NotFound(w, r)
 				return
 			}
+			src := c.Logo
+			var (
+				data []byte
+				ct   string
+			)
+			if src != "" {
+				fetchCtx := s.ChannelLogoContext(r.Context(), c, src, false)
+				data, ct, err = logos.GetUntrustedURL(fetchCtx, src)
+			}
+			if (src == "" || err != nil || len(data) == 0) && c.GuideID != "" {
+				if guideLogo := s.GuideChannelLogo(r.Context(), c); guideLogo != "" && guideLogo != c.Logo {
+					src = guideLogo
+					fetchCtx := s.ChannelLogoContext(r.Context(), c, src, true)
+					data, ct, err = logos.GetUntrustedURL(fetchCtx, src)
+				}
+			}
+			if err != nil || len(data) == 0 {
+				http.NotFound(w, r)
+				return
+			}
+			if strings.HasPrefix(ct, "image/svg+xml") {
+				data, ct, err = raster.Rasterize(r.Context(), src, data, artwork.RasterOptions{Format: "png"})
+				if err != nil {
+					http.NotFound(w, r)
+					return
+				}
+			}
+			// The console draws the logo on a tile; tell it which tile keeps the
+			// ink legible. Decode failures keep dark.
+			background := logotile.Dark
+			if ev, decodeErr := logotile.DecideBytes(data); decodeErr == nil {
+				background = ev.Background
+			}
+			w.Header().Set(logotile.Header, string(background))
+			w.Header().Set("Content-Type", ct)
+			w.Header().Set("X-Content-Type-Options", "nosniff")
+			w.Header().Set("Content-Security-Policy", "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox")
+			w.Header().Set("Cache-Control", "private, max-age=300")
+			_, _ = w.Write(data)
 		}
-		// The console draws the logo on a tile; tell it which tile keeps the
-		// ink legible. Decode failures keep dark.
-		background := logotile.Dark
-		if ev, decodeErr := logotile.DecideBytes(data); decodeErr == nil {
-			background = ev.Background
-		}
-		w.Header().Set(logotile.Header, string(background))
-		w.Header().Set("Content-Type", ct)
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Content-Security-Policy", "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox")
-		w.Header().Set("Cache-Control", "private, max-age=300")
-		_, _ = w.Write(data)
-	})
+	}
+	r.Get("/channels/{id}/logo", serveLogo(false))
+	r.Get("/tidy/logo/{id}", serveLogo(true))
 	r.Get("/channels/{id}/programme-art/{programme}", func(w http.ResponseWriter, r *http.Request) {
 		channel := chi.URLParam(r, "id")
 		id := chi.URLParam(r, "programme")
@@ -349,7 +365,27 @@ func (s *Service) ownerHandler(logos channelLogoFetcher, middleware ...func(http
 	})
 	save := func(w http.ResponseWriter, r *http.Request) {
 		var c Channel
-		if !ownerBody(w, r, &c) {
+		var revision *string
+		editApps := true
+		if r.Method == http.MethodPatch {
+			var fields map[string]json.RawMessage
+			if !ownerBody(w, r, &fields) {
+				return
+			}
+			current, err := s.Channel(r.Context(), chi.URLParam(r, "id"))
+			if err != nil {
+				ownerResult(w, nil, err)
+				return
+			}
+			editApps = fields["hiddenApps"] != nil || fields["shownApps"] != nil
+			rev := ChannelRevision(current)
+			revision = &rev
+			c, err = patchImportedChannel(current, fields)
+			if err != nil {
+				ownerResult(w, nil, err)
+				return
+			}
+		} else if !ownerBody(w, r, &c) {
 			return
 		}
 		if id := chi.URLParam(r, "id"); id != "" {
@@ -359,8 +395,10 @@ func (s *Service) ownerHandler(logos channelLogoFetcher, middleware ...func(http
 			ownerResult(w, nil, e)
 			return
 		}
-		s.reconcileOwnerChannelApps(r.Context(), &c)
-		v, e := s.SaveChannel(r.Context(), c)
+		if editApps {
+			s.reconcileOwnerChannelApps(r.Context(), &c)
+		}
+		v, e := s.saveChannel(r.Context(), c, revision)
 		if e == nil {
 			one := []Channel{v}
 			s.redactAddonChannels(r.Context(), one)
@@ -371,6 +409,7 @@ func (s *Service) ownerHandler(logos channelLogoFetcher, middleware ...func(http
 	}
 	r.Post("/channels", save)
 	r.Put("/channels/{id}", save)
+	r.Patch("/channels/{id}", save)
 	r.Put("/channels/{id}/viewers", func(w http.ResponseWriter, r *http.Request) {
 		var change ChannelViewers
 		if !ownerBody(w, r, &change) {

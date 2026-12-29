@@ -28,6 +28,9 @@ var Apps = []string{"plex", "jellyfin", "emby", "silo", "xtream", "m3u", "vela"}
 //     ShownApps and therefore inherit their group's Apps rule automatically.
 //  4. Default -> true (channels appear in every app unless hidden).
 func (s *Service) publishedTo(ctx context.Context, c Channel) bool {
+	if c.Tidy != nil && c.Tidy.Heading {
+		return false
+	}
 	app := core.LiveApp(ctx)
 	if app == "" {
 		return true

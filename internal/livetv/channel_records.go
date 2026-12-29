@@ -46,7 +46,7 @@ type channelRecord struct {
 func (r *channelRecords) unpack(id string, raw []byte) (Channel, error) {
 	if r == nil || len(raw) < sharedRecordBytes {
 		var c Channel
-		err := json.Unmarshal(raw, &c)
+		err := unmarshalStoredChannel(raw, &c)
 		return c, err
 	}
 	sum := sha256.Sum256(raw)
@@ -99,7 +99,11 @@ func (r *channelRecords) unpackRecord(raw []byte, record *channelRecord) error {
 		*items = slices.Clip(known)
 		return nil
 	})
-	return jsonv2.Unmarshal(raw, &record.channel, json.DefaultOptionsV1(), jsonv2.WithUnmarshalers(titles))
+	if err := jsonv2.Unmarshal(raw, &record.channel, json.DefaultOptionsV1(), jsonv2.WithUnmarshalers(titles)); err != nil {
+		return err
+	}
+	projectTidyName(&record.channel.Name, &record.channel.ProviderName, record.channel.Tidy)
+	return nil
 }
 
 // keep forgets the channels that are not in the lineup any more, and the lists that

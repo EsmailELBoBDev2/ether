@@ -3,7 +3,7 @@ package livetv
 import (
 	"context"
 	"database/sql/driver"
-	"encoding/json"
+
 	"strconv"
 	"strings"
 
@@ -121,7 +121,7 @@ func (s *Service) ChannelByGUID(ctx context.Context, guid string) (c Channel, fo
 		if err := rows.Scan(&raw); err != nil {
 			return c, false, false, err
 		}
-		if err := json.Unmarshal(raw, &c); err != nil {
+		if err := unmarshalStoredChannel(raw, &c); err != nil {
 			return c, false, false, err
 		}
 		found = c.Enabled

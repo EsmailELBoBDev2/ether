@@ -2,6 +2,7 @@ package livetv
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"unicode"
 
 	"github.com/braedonsaunders/ether/internal/egress"
+	"github.com/braedonsaunders/ether/internal/ramcache"
 	"github.com/braedonsaunders/ether/internal/safefetch"
 )
 
@@ -28,17 +30,95 @@ func logoName(s string) string {
 // matchLogos is called on the import path, never while serving the guide.
 // The owner supplies the index; Ether ships none. A failed index leaves the
 // channels intact and the existing name fallback remains available.
-func (s *Service) matchLogos(ctx context.Context, cs []Channel) {
+func (s *Service) matchLogos(ctx context.Context, cs []Channel) *channelLogoIndex {
+	idx := s.readLogoIndex(ctx)
+	if idx != nil {
+		for i := range cs {
+			if cs[i].Logo == "" {
+				cs[i].Logo = idx.entries[logoName(cs[i].Name)].url
+				cs[i].LogoMatched = cs[i].Logo != ""
+			}
+		}
+	}
+	return idx
+}
+
+type channelLogoEntry struct{ name, url string }
+type channelLogoIndex struct {
+	config   [32]byte
+	until    time.Time
+	cost     int64
+	entries  map[string]channelLogoEntry
+	revision string
+}
+
+func (idx *channelLogoIndex) exact(name string) string {
+	if idx == nil {
+		return ""
+	}
+	e := idx.entries[logoName(name)]
+	if !strings.EqualFold(strings.TrimSpace(e.name), strings.TrimSpace(name)) {
+		return ""
+	}
+	return e.url
+}
+
+func (s *Service) readLogoIndex(ctx context.Context) *channelLogoIndex {
 	if s.o.LogoIndexURL == nil {
-		return
+		return nil
 	}
 	raw := strings.TrimSpace(s.o.LogoIndexURL())
 	if raw == "" {
-		return
+		return nil
 	}
+	return s.loadLogoIndex(ctx, raw)
+}
+
+// A single immutable review index per server, charged to the shared byte
+// limit. Keep imports fresh. Eviction or expiry simply rechecks the content
+// revision on the next page, so changed artwork needs a new preview.
+func (s *Service) reviewLogoIndex(ctx context.Context) *channelLogoIndex {
+	if s.o.LogoIndexURL == nil {
+		return nil
+	}
+	raw := strings.TrimSpace(s.o.LogoIndexURL())
+	if raw == "" {
+		return nil
+	}
+	cache := s.o.ReviewCache
+	if cache == nil {
+		return s.loadLogoIndex(ctx, raw)
+	}
+	s.reviewLogoMu.Lock()
+	defer s.reviewLogoMu.Unlock()
+	key := ramcache.Key{Kind: ramcache.LiveLogoIndex, ID: fmt.Sprintf("%p", s)}
+	digest := sha256.Sum256([]byte(raw))
+	if hit, ok := cache.Get(key).(*channelLogoIndex); ok && hit.config == digest && time.Now().Before(hit.until) {
+		return hit
+	}
+	idx := s.loadLogoIndex(ctx, raw)
+	if idx == nil {
+		return nil
+	}
+	const ttl = 5 * time.Minute
+	idx.config, idx.until = digest, time.Now().Add(ttl)
+	cache.Put(key, idx, idx.cost)
+	if cache.Has(key) {
+		// Capture only the deadline, never pin an evicted map in a timer.
+		until := idx.until
+		time.AfterFunc(ttl, func() {
+			if current, ok := cache.Get(key).(*channelLogoIndex); ok && current.until == until {
+				cache.Remove(key)
+			}
+		})
+	}
+	return idx
+}
+
+func (s *Service) loadLogoIndex(ctx context.Context, raw string) *channelLogoIndex {
 	data, err := s.fetchLogoIndex(ctx, raw)
 	if err != nil {
-		return
+		return nil
 	}
 	var entries []struct {
 		Name    string `json:"name"`
@@ -47,10 +127,9 @@ func (s *Service) matchLogos(ctx context.Context, cs []Channel) {
 		Channel string `json:"channel"`
 	}
 	if json.Unmarshal(data, &entries) != nil {
-		return
+		return nil
 	}
-	logos := map[string]string{}
-	ambiguous := map[string]bool{}
+	idx := &channelLogoIndex{entries: make(map[string]channelLogoEntry), revision: fmt.Sprintf("%x", sha256.Sum256(data))}
 	for _, entry := range entries {
 		name := entry.Name
 		if name == "" {
@@ -64,21 +143,14 @@ func (s *Service) matchLogos(ctx context.Context, cs []Channel) {
 		if key == "" || !validHTTP(logo) {
 			continue
 		}
-		if prior, ok := logos[key]; ok && prior != logo {
-			ambiguous[key] = true
-		}
-		logos[key] = logo
-	}
-	for i := range cs {
-		if cs[i].Logo != "" {
+		if prior, ok := idx.entries[key]; ok && prior.url != logo {
+			idx.entries[key] = channelLogoEntry{}
 			continue
 		}
-		key := logoName(cs[i].Name)
-		if !ambiguous[key] {
-			cs[i].Logo = logos[key]
-			cs[i].LogoMatched = cs[i].Logo != ""
-		}
+		idx.entries[key] = channelLogoEntry{name, logo}
 	}
+	idx.cost = 512 + int64(len(data))*2 + int64(len(idx.entries))*160
+	return idx
 }
 
 // fetchLogoIndex downloads the owner's logo index (8 MiB at most) through

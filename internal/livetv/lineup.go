@@ -28,27 +28,29 @@ const (
 // ChannelSummary is the console lineup identity: everything the list, search
 // and guide rows need, without stream URLs, items or programming.
 type ChannelSummary struct {
-	PINLocked       bool     `json:"pinLocked,omitempty"`
-	PINLockedTitles []string `json:"pinLockedTitles,omitempty"`
-	ID              string   `json:"id"`
-	Number          string   `json:"number"`
-	Name            string   `json:"name"`
-	Kind            string   `json:"kind"`
-	Private         bool     `json:"private,omitempty"`
-	Enabled         bool     `json:"enabled"`
-	HiddenApps      []string `json:"hiddenApps,omitempty"`
-	ShownApps       []string `json:"shownApps,omitempty"`
-	Favorite        bool     `json:"favorite"`
-	Rating          string   `json:"rating,omitempty"`
-	Logo            string   `json:"logo,omitempty"`
-	SourceID        string   `json:"sourceId,omitempty"`
-	GuideID         string   `json:"guideId,omitempty"`
-	GuideSourceID   string   `json:"guideSourceId,omitempty"`
-	Group           string   `json:"group,omitempty"`
-	MergedInto      string   `json:"mergedInto,omitempty"`
-	ArchiveDays     int      `json:"archiveDays,omitempty"`
-	Health          string   `json:"health,omitempty"`
-	OwnerGroupIDs   []string `json:"ownerGroupIds,omitempty"`
+	Tidy            *ChannelTidy `json:"tidy,omitempty"`
+	ProviderName    string       `json:"providerName,omitempty"`
+	PINLocked       bool         `json:"pinLocked,omitempty"`
+	PINLockedTitles []string     `json:"pinLockedTitles,omitempty"`
+	ID              string       `json:"id"`
+	Number          string       `json:"number"`
+	Name            string       `json:"name"`
+	Kind            string       `json:"kind"`
+	Private         bool         `json:"private,omitempty"`
+	Enabled         bool         `json:"enabled"`
+	HiddenApps      []string     `json:"hiddenApps,omitempty"`
+	ShownApps       []string     `json:"shownApps,omitempty"`
+	Favorite        bool         `json:"favorite"`
+	Rating          string       `json:"rating,omitempty"`
+	Logo            string       `json:"logo,omitempty"`
+	SourceID        string       `json:"sourceId,omitempty"`
+	GuideID         string       `json:"guideId,omitempty"`
+	GuideSourceID   string       `json:"guideSourceId,omitempty"`
+	Group           string       `json:"group,omitempty"`
+	MergedInto      string       `json:"mergedInto,omitempty"`
+	ArchiveDays     int          `json:"archiveDays,omitempty"`
+	Health          string       `json:"health,omitempty"`
+	OwnerGroupIDs   []string     `json:"ownerGroupIds,omitempty"`
 
 	rawHiddenApps []string
 	numberKey     numberKey
@@ -56,6 +58,7 @@ type ChannelSummary struct {
 	styleID       string
 	reelID        string
 	personal      bool
+	ownerLabel    bool
 }
 
 type ChannelCounts struct {
@@ -145,7 +148,9 @@ func (s *Service) channelSummaries(ctx context.Context) ([]ChannelSummary, error
 	if err != nil {
 		return nil, err
 	}
-	out := make([]ChannelSummary, 0, 1024)
+	// After decoration the count is unchanged. Growing from scratch at
+	// 200k rows retains several generations of this large backing array.
+	out := make([]ChannelSummary, 0, max(1024, len(s.lineupIndex)))
 	for rows.Next() {
 		var b []byte
 		if err = rows.Scan(&b); err != nil {
@@ -157,17 +162,28 @@ func (s *Service) channelSummaries(ctx context.Context) ([]ChannelSummary, error
 			rows.Close()
 			return nil, err
 		}
+		projectTidyName(&c.Name, &c.ProviderName, c.Tidy)
+		// A nil raw list here means the channel inherits all app choices.
+		// Preserve that distinction from a summary with no raw snapshot.
 		c.rawHiddenApps = c.HiddenApps
+		if c.rawHiddenApps == nil {
+			c.rawHiddenApps = []string{}
+		}
 		var stream struct {
-			Look          *ChannelLook    `json:"look"`
-			StreamURL     string          `json:"streamUrl"`
-			StreamSources []StreamSource  `json:"streamSources"`
-			Archive       *ChannelArchive `json:"archive"`
-			Personal      *struct{}       `json:"personal"`
+			TvgName          string            `json:"tvgName"`
+			PlaylistIdentity *playlistIdentity `json:"playlistIdentity"`
+			Look             *ChannelLook      `json:"look"`
+			StreamURL        string            `json:"streamUrl"`
+			StreamSources    []StreamSource    `json:"streamSources"`
+			Archive          *ChannelArchive   `json:"archive"`
+			Personal         *struct{}         `json:"personal"`
 		}
 		if err = json.Unmarshal(b, &stream); err != nil {
 			rows.Close()
 			return nil, err
+		}
+		if stream.PlaylistIdentity != nil || c.ProviderName != "" {
+			c.ownerLabel = ownerNamed(Channel{Name: c.Name, ProviderName: c.ProviderName, Tidy: c.Tidy, Group: c.Group, TvgName: stream.TvgName, PlaylistIdentity: stream.PlaylistIdentity})
 		}
 		if stream.Look != nil {
 			c.styleID = stream.Look.LookID
@@ -187,7 +203,11 @@ func (s *Service) channelSummaries(ctx context.Context) ([]ChannelSummary, error
 
 	groupIdx := prevGroupIdx
 	if groupIdx == nil || rev != prevGroupRev {
-		decoded, err := s.loadOwnerGroupIndexWithTargets(ctx, rev, rawGroups, targetsFromSummaries(out))
+		var targets []channelRuleTarget
+		if rawGroups != "[]" && rawGroups != "" {
+			targets = targetsFromSummaries(out)
+		}
+		decoded, err := s.loadOwnerGroupIndexWithTargets(ctx, rev, rawGroups, targets)
 		if err != nil {
 			return nil, err
 		}
@@ -217,6 +237,10 @@ func (s *Service) channelSummaries(ctx context.Context) ([]ChannelSummary, error
 	})
 	// Cache numeric/name/id/source orders once per lineup generation. Paging
 	// never sorts 10,000 channels, and equal keys keep a stable ID tie-break.
+	folded := make([]string, len(out))
+	for i := range out {
+		folded[i] = strings.ToLower(out[i].Name)
+	}
 	orders := map[string][]int{}
 	for _, kind := range []string{"number", "source", "name", "id"} {
 		order := make([]int, len(out))
@@ -230,7 +254,7 @@ func (s *Service) channelSummaries(ctx context.Context) ([]ChannelSummary, error
 				if cmp := a.numberKey.compare(b.numberKey); cmp != 0 {
 					return cmp < 0
 				}
-				return strings.ToLower(a.Name) < strings.ToLower(b.Name)
+				return folded[order[i]] < folded[order[j]]
 			})
 		case "source":
 			sort.SliceStable(order, func(i, j int) bool {
@@ -243,7 +267,7 @@ func (s *Service) channelSummaries(ctx context.Context) ([]ChannelSummary, error
 		case "name":
 			sort.SliceStable(order, func(i, j int) bool {
 				a, b := out[order[i]], out[order[j]]
-				na, nb := strings.ToLower(a.Name), strings.ToLower(b.Name)
+				na, nb := folded[order[i]], folded[order[j]]
 				if na != nb {
 					return na < nb
 				}
@@ -259,6 +283,7 @@ func (s *Service) channelSummaries(ctx context.Context) ([]ChannelSummary, error
 	s.lineupOrders = orders
 	s.lineupIndex = out
 	s.lineupRev = rev
+	s.lineupIDsRev = rev
 	return out, nil
 }
 
@@ -365,7 +390,7 @@ func channelMatches(c ChannelSummary, q ChannelPageQuery, ends map[guideKey]int6
 		}
 	}
 	if needle := strings.ToLower(strings.TrimSpace(q.Q)); needle != "" {
-		if !strings.Contains(strings.ToLower(c.Number+" "+c.Name+" "+c.Group), needle) && !channelMatchesText(c.Name, c.Number, c.Group, needle) {
+		if !strings.Contains(strings.ToLower(c.Number+" "+c.Name+" "+c.Group+" "+c.ProviderName), needle) && !channelMatchesText(c.Name, c.Number, c.Group, needle) {
 			return false
 		}
 	}

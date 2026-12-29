@@ -183,6 +183,13 @@ func (s *Service) GuideChannelLogo(ctx context.Context, c Channel) string {
 
 // GuideChannelLogos reads the matched logos for a rendered channel set.
 func (s *Service) GuideChannelLogos(ctx context.Context, channels []Channel) map[string]string {
+	if s.o.DB == nil {
+		return map[string]string{}
+	}
+	return guideChannelLogos(ctx, s.o.DB, channels)
+}
+
+func guideChannelLogos(ctx context.Context, q store.Querier, channels []Channel) map[string]string {
 	type match struct{ source, guide string }
 	matches := make(map[match][]string)
 	var keys []match
@@ -197,9 +204,7 @@ func (s *Service) GuideChannelLogos(ctx context.Context, channels []Channel) map
 		matches[key] = append(matches[key], c.ID)
 	}
 	logos := make(map[string]string)
-	if s.o.DB == nil {
-		return logos
-	}
+
 	for start := 0; start < len(keys); start += 200 {
 		part := keys[start:min(start+200, len(keys))]
 		args := make([]any, 0, len(part)*2)
@@ -207,7 +212,7 @@ func (s *Service) GuideChannelLogos(ctx context.Context, channels []Channel) map
 			args = append(args, key.source, key.guide)
 		}
 		values := strings.TrimSuffix(strings.Repeat("(CAST(? AS TEXT),CAST(? AS TEXT)),", len(part)), ",")
-		rows, err := s.o.DB.QueryContext(ctx, `WITH wanted(source_id,guide_id) AS (VALUES `+values+`)
+		rows, err := q.QueryContext(ctx, `WITH wanted(source_id,guide_id) AS (VALUES `+values+`)
 			SELECT w.source_id,g.guide_id,g.logo FROM wanted w
 			JOIN livetv_guide_channels g ON g.source_id=`+guideStorageFor("w.source_id")+` AND g.guide_id=w.guide_id`, args...)
 		if err != nil {
@@ -975,7 +980,7 @@ func (s *Service) MatchGuides(ctx context.Context, req GuideMatchRequest) (Guide
 				return res, err
 			}
 			var current Channel
-			if err = json.Unmarshal(raw, &current); err != nil {
+			if err = unmarshalStoredChannel(raw, &current); err != nil {
 				return res, err
 			}
 			if orig, ok := origByID[c.ID]; ok && aiHash(current) != aiHash(orig) {
@@ -1007,7 +1012,7 @@ func (s *Service) MatchGuides(ctx context.Context, req GuideMatchRequest) (Guide
 			return res, err
 		}
 		var current Channel
-		if err = json.Unmarshal(raw, &current); err != nil {
+		if err = unmarshalStoredChannel(raw, &current); err != nil {
 			return res, err
 		}
 		if orig, ok := origByID[c.ID]; !req.Overwrite && ok && (current.GuideID != orig.GuideID || current.GuideSourceID != orig.GuideSourceID) {
@@ -1587,7 +1592,7 @@ func (s *Service) wakeSourceRefresh() {
 func (s *Service) loadScheduledSources(ctx context.Context) ([]Source, error) {
 	// Only scheduling fields are read; inline uploads can be large.
 	d := store.DialectOf(s.o.DB)
-	rows, err := s.o.DB.QueryContext(ctx, `SELECT id, `+store.JSONText(d, "data", "kind")+`, `+store.JSONText(d, "data", "playlistUrl")+`, `+store.JSONText(d, "data", "guideUrl")+`, `+store.JSONText(d, "data", "playlistGuide")+`, `+store.JSONInt(d, "data", "refreshHours")+`, `+store.JSONText(d, "data", "updatedAt")+`, `+store.JSONText(d, "data", "lastErrorAt")+`, `+store.JSONInt(d, "data", "refreshFailures")+`, `+store.JSONInt(d, "data", "activityRefreshMinutes")+`, `+store.JSONText(d, "data", "plexGridRetries")+` FROM livetv_sources WHERE COALESCE(CAST(`+store.JSONText(d, "data", "disabled")+` AS TEXT), 'false') NOT IN ('true', '1') ORDER BY id`)
+	rows, err := s.o.DB.QueryContext(ctx, `SELECT id, `+store.JSONText(d, "data", "kind")+`, `+store.JSONText(d, "data", "playlistUrl")+`, `+store.JSONText(d, "data", "guideUrl")+`, `+store.JSONText(d, "data", "playlistGuide")+`, `+store.JSONInt(d, "data", "refreshHours")+`, `+store.JSONText(d, "data", "updatedAt")+`, `+store.JSONText(d, "data", "lastErrorAt")+`, `+store.JSONInt(d, "data", "refreshFailures")+`, `+store.JSONInt(d, "data", "activityRefreshMinutes")+`, `+store.JSONText(d, "data", "plexGridRetries")+`, EXISTS(SELECT 1 FROM livetv_cleanup_job) FROM livetv_sources WHERE COALESCE(CAST(`+store.JSONText(d, "data", "disabled")+` AS TEXT), 'false') NOT IN ('true', '1') ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -1597,8 +1602,12 @@ func (s *Service) loadScheduledSources(ctx context.Context) ([]Source, error) {
 		var id string
 		var kind, playlist, guide, playlistGuide, updated, failed, gridRetries sql.NullString
 		var hours, failures, activityMinutes sql.NullInt64
-		if rows.Scan(&id, &kind, &playlist, &guide, &playlistGuide, &hours, &updated, &failed, &failures, &activityMinutes, &gridRetries) != nil {
+		var pending bool
+		if rows.Scan(&id, &kind, &playlist, &guide, &playlistGuide, &hours, &updated, &failed, &failures, &activityMinutes, &gridRetries, &pending) != nil {
 			continue
+		}
+		if pending {
+			s.wakeTidyRecovery()
 		}
 		src := Source{ID: id, Kind: kind.String, PlaylistURL: playlist.String, GuideURL: guide.String, PlaylistGuide: playlistGuide.String == "true" || playlistGuide.String == "1", RefreshHours: int(hours.Int64), RefreshFailures: int(failures.Int64)}
 		src.ActivityRefreshMinutes = int(activityMinutes.Int64)

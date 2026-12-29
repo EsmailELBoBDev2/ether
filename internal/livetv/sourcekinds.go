@@ -19,6 +19,7 @@ import (
 // their ordered stream inputs) and guide data. ImportSource persists it
 // atomically, preserving owner mapping, numbering and access rules.
 type Fetched struct {
+	logos    *channelLogoIndex
 	Channels []Channel
 	Guide    XMLGuide
 	// AddonInputs marks channels whose inputs an add-on owns (ids carry

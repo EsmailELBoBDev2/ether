@@ -129,7 +129,7 @@ func (s *Service) commitGuideReview(ctx context.Context, req GuideMatchRequest) 
 		if e = tx.QueryRowContext(ctx, `SELECT data FROM livetv_channels WHERE id=?`, v.ChannelID).Scan(&raw); e != nil {
 			return res, e
 		}
-		if e = json.Unmarshal(raw, &c); e != nil {
+		if e = unmarshalStoredChannel(raw, &c); e != nil {
 			return res, e
 		}
 		beforeSource, beforeGuide, afterSource, afterGuide := v.BeforeSource, v.BeforeGuide, v.AfterSource, v.AfterGuide

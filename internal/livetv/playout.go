@@ -1778,7 +1778,7 @@ func (s *Service) awaitOwnedStart(ctx context.Context, ss *session) error {
 	}
 	segments := 1
 	if browserRelayStartup(ss.caps) {
-		segments = browserOpeningSegments
+		segments = lease.browserOpening(ctx, ss.caps)
 	}
 	var err error
 	if lease.relay != nil {

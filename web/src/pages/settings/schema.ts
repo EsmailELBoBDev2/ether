@@ -565,6 +565,15 @@ export const TRANSCODE: FieldGroup[] = localized(() => {
     help: t("Show thumbnails when scrubbing."),
   };
 
+  const SEEK_PREVIEWS_AHEAD = {
+    key: "seekPreviewsAhead",
+    label: t("Thumbnails ahead of time"),
+    kind: "bool" as const,
+    help: t(
+      "Makes thumbnails before anyone seeks, from video that has already loaded. Each one takes some processor time, and playing always goes first.",
+    ),
+  };
+
   const VIDEO_TRANSCODING = {
     key: "videoTranscoding",
     label: t("Video transcoding"),
@@ -669,7 +678,7 @@ export const TRANSCODE: FieldGroup[] = localized(() => {
     {
       id: "convert",
       title: t("Converting for the app"),
-      fields: [SEEK_PREVIEWS, VIDEO_TRANSCODING, HW_ACCEL],
+      fields: [SEEK_PREVIEWS, SEEK_PREVIEWS_AHEAD, VIDEO_TRANSCODING, HW_ACCEL],
       more: [
         {
           key: "plexMediaDir",

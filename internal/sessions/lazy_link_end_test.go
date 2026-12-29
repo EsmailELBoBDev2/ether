@@ -262,11 +262,15 @@ func TestAStreamGoesWithItsViewerToAnotherNetwork(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			away := false
+			keeper := mediacheck.Keeper{Down: func() bool { return away }, Alone: func() bool { return true }, Now: func() time.Time { return world.now }, Window: 45 * time.Second}
 			from := func(what, ip, path string, code int) {
 				t.Helper()
 				w, r := httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, path, nil)
 				r.RemoteAddr = ip + ":1234"
-				s.lazy.ServeHTTP(w, r)
+				if play, key := s.broker.Piece(r); !keeper.Serve(s.lazy, w, r, play, key, s.lazy.remote(r)) {
+					s.lazy.ServeHTTP(w, r)
+				}
 				if w.Code != code {
 					t.Errorf("%s: status %d, want %d", what, w.Code, code)
 				}
@@ -281,6 +285,10 @@ func TestAStreamGoesWithItsViewerToAnotherNetwork(t *testing.T) {
 			from("next piece", street, segment, 200)
 			from("back home", home, segment, 200)
 			from("on the street again", street, segment, 200)
+			away = true
+			from("home while the database is away", home, segment, 200)
+			away = false
+			from("on the street once more", street, segment, 200)
 			if n := s.live.tunes.Load() + s.live.stops.Load(); tc.kind != "film" && n != 1 {
 				t.Errorf("the channel was opened and ended %d times", n)
 			}

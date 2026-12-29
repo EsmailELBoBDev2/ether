@@ -38,7 +38,7 @@ func headingHidden(ctx context.Context, c Channel) bool {
 func (s *Service) publishedTo(ctx context.Context, c Channel) bool {
 	// Admission uses the raw row and never waits for a lineup build.
 	// Only a potential heading needs a policy check. It needs no siblings.
-	if c.Tidy == nil && s.tidyActive.Load() && tidyEligible(c) && !ownerNamed(c) && isHeadingLabel(c.displayName()) && ctx.Value(playingChannelKey{}) != c.ID {
+	if !c.labelChecked && c.Tidy == nil && s.tidyActive.Load() && tidyEligible(c) && !ownerNamed(c) && isHeadingLabel(c.displayName()) && ctx.Value(playingChannelKey{}) != c.ID {
 		p, err := readTidyPolicy(ctx, s.o.DB)
 		if err != nil {
 			return false

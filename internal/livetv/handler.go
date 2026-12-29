@@ -47,6 +47,7 @@ func (s *Service) presentOwnerChannels(ctx context.Context, cs []Channel) {
 		if cs[i].Kind == "iptv" && cs[i].SourceID != "" {
 			// A save compares the name with this one, to tell a new name
 			// from one the source changed since the page was opened.
+			cs[i].EditRevision = cs[i].presentationRevision()
 			cs[i].ProviderName = cs[i].sourceName()
 
 		}
@@ -688,6 +689,9 @@ func ownerResult(w http.ResponseWriter, v any, err error, languages ...string) {
 	w.Header().Set("Content-Type", "application/json")
 	if err != nil {
 		status := 400
+		if errors.Is(err, ErrChannelChanged) {
+			status = http.StatusConflict
+		}
 		if errors.Is(err, core.ErrNotFound) {
 			status = 404
 		}

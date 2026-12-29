@@ -1445,6 +1445,9 @@ func (s *Service) saveChannel(ctx context.Context, c Channel, revision *string) 
 	}
 	invalidated, err := s.saveChannelWithMerges(ctx, &c, revision)
 	if err == nil {
+		if labels := s.tidyIndex.Load(); labels != nil && tidyEligible(c) && ownerNamed(c) && (!hasOld || old.displayName() != c.displayName() || !ownerNamed(old) || old.Group != c.Group) {
+			labels.reserved.Store(nameReservation{labelGroupKey(c), strings.ToLower(c.displayName())}, c.ID)
+		}
 		if !c.Enabled {
 			s.cancelGraphics(c.ID)
 		}
@@ -1991,6 +1994,10 @@ func (s *Service) filterLineup(ctx context.Context, u *core.User, pol Policy, cs
 // policy check as AllowedChannels without loading the lineup. Plex tune used
 // the whole list only to find the requested channel.
 func (s *Service) AllowedChannel(ctx context.Context, u *core.User, key string) (Channel, error) {
+	return s.lookupAllowedChannel(ctx, u, key, false)
+}
+
+func (s *Service) lookupAllowedChannel(ctx context.Context, u *core.User, key string, tune bool) (Channel, error) {
 	if !s.Enabled() {
 		return Channel{}, core.ErrNotAvailable
 	}
@@ -1998,12 +2005,34 @@ func (s *Service) AllowedChannel(ctx context.Context, u *core.User, key string) 
 	if err != nil {
 		return Channel{}, err
 	}
-	c, err := s.DisplayChannel(ctx, key)
+	lookup := s.DisplayChannel
+	if tune {
+		lookup = s.Channel
+	}
+	c, err := lookup(ctx, key)
 	if err == nil {
 		return s.allowedChannelRecord(ctx, u, c)
 	}
 	if !errors.Is(err, core.ErrNotFound) {
 		return Channel{}, err
+	}
+	if tune && s.tidyActive.Load() {
+		// Numeric fallback must also avoid the presentation snapshot. Reuse
+		// the normal raw channel order and check all candidates for visibility.
+		rows, _, err := s.channelSnapshot(ctx)
+		if err != nil {
+			return Channel{}, err
+		}
+		for _, row := range rows {
+			if row.Number != key || !row.Enabled || row.MergedInto != "" {
+				continue
+			}
+			c, err := s.allowedChannelRecord(ctx, u, row)
+			if !errors.Is(err, core.ErrNotFound) {
+				return c, err
+			}
+		}
+		return Channel{}, core.ErrNotFound
 	}
 	all, err := s.channelSummaries(ctx)
 	if err != nil {
@@ -2013,7 +2042,7 @@ func (s *Service) AllowedChannel(ctx context.Context, u *core.User, key string) 
 		if summary.Number != key || !summary.Enabled || summary.MergedInto != "" {
 			continue
 		}
-		c, err = s.DisplayChannel(ctx, summary.ID)
+		c, err = lookup(ctx, summary.ID)
 		if errors.Is(err, core.ErrNotFound) {
 			continue
 		}
@@ -2506,7 +2535,7 @@ func channelFromSummary(c ChannelSummary) Channel {
 		hidden = c.HiddenApps
 	}
 	return Channel{
-		ID: c.ID, Number: c.Number, Name: c.Name, Kind: c.Kind, inputsKey: c.inputsKey, Tidy: c.Tidy, ProviderName: c.ProviderName,
+		ID: c.ID, Number: c.Number, Name: c.Name, Kind: c.Kind, inputsKey: c.inputsKey, Tidy: c.Tidy, ProviderName: c.ProviderName, labelChecked: c.labelChecked,
 		PINLocked: c.PINLocked, PINLockedTitles: c.PINLockedTitles,
 		Private: c.Private, Enabled: c.Enabled, Favorite: c.Favorite, HiddenApps: hidden, ShownApps: c.ShownApps,
 		Rating: c.Rating, Logo: c.Logo, SourceID: c.SourceID,

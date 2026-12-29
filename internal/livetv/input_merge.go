@@ -858,6 +858,12 @@ func (s *Service) saveChannelWithMerges(ctx context.Context, c *Channel, revisio
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
+	if c.EditRevision != "" {
+		if old.ID != "" && c.EditRevision != old.presentationRevision() {
+			return nil, ErrChannelChanged
+		}
+		c.EditRevision = ""
+	}
 	// Whole-row clients can echo an old presentation after Restore.
 	// Compare automatic fields only with their own echoed values.
 	if t := c.Tidy; t != nil && old.ID != "" {
@@ -897,6 +903,8 @@ func (s *Service) saveChannelWithMerges(ctx context.Context, c *Channel, revisio
 		c.ProviderAdult = old.ProviderAdult
 		if old.SourceID != "" {
 			switch source := old.sourceName(); {
+			case c.explicitName:
+				c.ProviderName = source
 			case c.Name == strings.TrimSpace(old.Name):
 				c.ProviderName = old.ProviderName
 			case c.Name == shown && old.ProviderName == "":

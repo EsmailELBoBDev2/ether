@@ -125,6 +125,38 @@ func (s *Service) reviewLabels(ctx context.Context, r tidyRequest, save bool) (r
 			delete(p.Keep, id)
 		}
 	}
+	// An unchecked row stays under its existing rules. Reserve the raw
+	// spelling only for a channel that would be newly enrolled.
+	if len(r.Exclude) != 0 {
+		if r.Restore || len(ids) != 0 {
+			return result, false, ErrChannelChanged
+		}
+		prior, err := s.compileTidy(ctx, p, nil, s.o.Now())
+		if err != nil {
+			return result, false, err
+		}
+		excluded := map[string]bool{}
+		for _, id := range r.Exclude {
+			excluded[id] = true
+		}
+		for i := range list {
+			c := &list[i]
+			if !excluded[c.ID] || c.Kind != "iptv" || c.SourceID == "" || c.MergedInto != "" {
+				continue
+			}
+			target := targetFromSummary(*c)
+			if !match.matches(target) {
+				continue
+			}
+			if !prior.clean.matches(target) {
+				p.Keep[c.ID] = true
+			}
+			delete(excluded, c.ID)
+		}
+		if len(excluded) > 0 {
+			return result, false, ErrChannelChanged
+		}
+	}
 	if r.All && !r.Restore {
 		groups, err := s.OwnerGroups(ctx)
 		if err != nil {
@@ -158,16 +190,16 @@ func (s *Service) reviewLabels(ctx context.Context, r tidyRequest, save bool) (r
 	hash := sha256.New()
 	enc := json.NewEncoder(hash)
 	scope := r
-	scope.Offset, scope.Limit, scope.Exclude, scope.Revision = 0, 0, nil, ""
+	scope.Offset, scope.Limit, scope.Revision = 0, 0, ""
+	// Bind All to the actual groups reviewed, even if their members overlap.
+	if r.All && !r.Restore {
+		scope.Groups = p.Clean.Groups
+	}
 	if err := enc.Encode(scope); err != nil {
 		return result, false, err
 	}
 	if r.Limit == 0 {
 		r.Limit = channelPageDefault
-	}
-	excluded := map[string]bool{}
-	for _, id := range r.Exclude {
-		excluded[id] = true
 	}
 	result.Rows = []tidyRow{}
 	for i := range list {
@@ -181,10 +213,6 @@ func (s *Service) reviewLabels(ctx context.Context, r tidyRequest, save bool) (r
 		flags := tidyFlags(after)
 		if err := enc.Encode([]any{c.ID, c.Number, c.Name, c.Group, c.SourceID, c.Logo, after.Name, after.Logo, flags.Heading}); err != nil {
 			return result, false, err
-		}
-		if excluded[c.ID] {
-			p.Keep[c.ID] = true
-			continue
 		}
 		if c.Name != after.Name || c.Logo != after.Logo || (c.Tidy != nil && c.Tidy.Heading) != flags.Heading {
 			result.Changed++
@@ -212,14 +240,6 @@ func (s *Service) reviewLabels(ctx context.Context, r tidyRequest, save bool) (r
 	}
 	if !save {
 		return result, false, nil
-	}
-	// Exceptions can change the names reserved by a sibling. Recompute
-	// the final policy before the transaction, never under the writer.
-	if len(excluded) > 0 {
-		next, err = s.projectLabels(ctx, list, p, idx)
-		if err != nil {
-			return result, false, err
-		}
 	}
 	data, err := json.Marshal(p)
 	if err != nil {

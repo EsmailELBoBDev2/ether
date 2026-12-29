@@ -28,6 +28,7 @@ const (
 // ChannelSummary is the console lineup identity: everything the list, search
 // and guide rows need, without stream URLs, items or programming.
 type ChannelSummary struct {
+	labelChecked    bool
 	Tidy            *ChannelTidy `json:"tidy,omitempty"`
 	ProviderName    string       `json:"providerName,omitempty"`
 	PINLocked       bool         `json:"pinLocked,omitempty"`
@@ -248,6 +249,7 @@ func (s *Service) channelSummaries(ctx context.Context) ([]ChannelSummary, error
 		labels.generation = rev
 		for i := range out {
 			c := &out[i]
+			c.labelChecked = true
 			c.Tidy = labels.byID[c.ID]
 			if t := c.Tidy; t != nil {
 				if t.CleanName {

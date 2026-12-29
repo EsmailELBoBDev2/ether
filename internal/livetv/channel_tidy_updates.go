@@ -1,8 +1,9 @@
 package livetv
 
 import (
-	"github.com/braedonsaunders/ether/internal/core"
 	"sync"
+
+	"github.com/braedonsaunders/ether/internal/core"
 )
 
 // A cold observation is the first request for a display name if the viewer
@@ -12,7 +13,7 @@ import (
 type labelUpdates struct {
 	mu                     sync.Mutex
 	running, closed, again bool
-	pending                []func()
+	pending                []labelDelivery
 	wg                     sync.WaitGroup
 }
 
@@ -23,22 +24,45 @@ func (u *labelUpdates) close() {
 	u.wg.Wait()
 }
 
+type labelDelivery struct {
+	send    func()
+	session string
+}
+
 func (s *Service) updateLabels(then func()) bool {
+	return s.enqueueLabel(labelDelivery{send: then})
+}
+
+func (s *Service) enqueueLabel(item labelDelivery) bool {
 	u := &s.labelUpdates
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if u.closed || s.appAvailabilityContext == nil {
 		return false
 	}
-	if then != nil {
-		// Never let a burst of monitoring events retain unbounded session data.
-		if len(u.pending) >= 256 {
-			return false
+	if item.send != nil {
+		// A heartbeat may replace a later heartbeat for this session, but its
+		// first observation and its end must always drain in order. A ready
+		// snapshot does not let new events overtake a batch still in delivery.
+		if len(u.pending) >= 256 && item.session != "" {
+			last := -1
+			for i := len(u.pending) - 1; i >= 0; i-- {
+				if u.pending[i].session != item.session {
+					continue
+				}
+				if last >= 0 {
+					// Drop only the superseded heartbeat, preserving order across sessions.
+					copy(u.pending[last:], u.pending[last+1:])
+					u.pending[len(u.pending)-1] = item
+					return true
+				}
+				last = i
+			}
 		}
-		u.pending = append(u.pending, then)
+		u.pending = append(u.pending, item)
 	}
 	if u.running {
-		if then == nil {
+		if item.send == nil {
 			u.again = true
 		}
 		return true
@@ -58,8 +82,8 @@ func (s *Service) updateLabels(then func()) bool {
 			batch := u.pending
 			u.pending = nil
 			u.mu.Unlock()
-			for _, send := range batch {
-				send()
+			for _, delivery := range batch {
+				delivery.send()
 			}
 			u.mu.Lock()
 			if !u.again && len(u.pending) == 0 {
@@ -82,12 +106,23 @@ func (s *Service) labelsPending() bool {
 	return l == nil || l.generation < s.labelEpoch.Load()
 }
 
+func (s *Service) deliveringLabels() bool {
+	u := &s.labelUpdates
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.running
+}
+
 func (s *Service) withSessionLabel(observe func(*core.PlaySession, bool, string)) func(*core.PlaySession, bool, string) {
 	return func(p *core.PlaySession, ended bool, problem string) {
-		if p != nil && p.LiveChannel != nil && s.labelsPending() {
+		if p != nil && p.LiveChannel != nil && (s.labelsPending() || s.deliveringLabels()) {
 			copySession, ch := *p, *p.LiveChannel
 			copySession.LiveChannel = &ch
-			if s.updateLabels(func() { observe(s.sessionLabel(&copySession), ended, problem) }) {
+			item := labelDelivery{send: func() { observe(s.sessionLabel(&copySession), ended, problem) }}
+			if !ended && problem == "" {
+				item.session = p.ID
+			}
+			if s.enqueueLabel(item) {
 				return
 			}
 		}

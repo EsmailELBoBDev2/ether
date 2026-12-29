@@ -121,9 +121,11 @@ it("preserves exclusions across pages and requires another review on conflict", 
   const preview = vi
     .spyOn(tidy, "preview")
     .mockResolvedValueOnce({ ...page, total: 2 })
+    .mockResolvedValueOnce({ ...page, total: 2, revision: "revised" })
     .mockResolvedValueOnce({
       ...page,
       total: 2,
+      revision: "revised",
       rows: [{ ...sample, id: "two", nextName: "Other", hidden: true }],
     })
     .mockResolvedValue({ ...page, revision: "v2" });
@@ -135,12 +137,16 @@ it("preserves exclusions across pages and requires another review on conflict", 
     <TidyPreview request={{ action: "clean", all: true }} onSaved={vi.fn()} onCancel={vi.fn()} />,
   );
   fireEvent.click(await screen.findByText("Harbor"));
+  expect(screen.getByText("Apply")).toBeDisabled();
+  await waitFor(() => expect(screen.getByText("Next")).toBeEnabled());
+  expect(preview.mock.calls[1]?.[4]).toEqual(new Set(["one"]));
   fireEvent.click(screen.getByText("Next"));
   await screen.findByText("Hidden");
-  expect(preview.mock.calls[1]?.[1]).toBe(1);
-  expect(preview.mock.calls[1]?.[3]).toBe("v1");
+  expect(preview.mock.calls[2]?.[1]).toBe(1);
+  expect(preview.mock.calls[2]?.[3]).toBe("revised");
   fireEvent.click(screen.getByText("Apply"));
   await screen.findByRole("alert");
+  expect(apply.mock.calls[0]?.[1]).toBe("revised");
   expect(apply.mock.calls[0]?.[2]).toEqual(new Set(["one"]));
   expect(screen.queryByText("Apply")).toBeNull();
   fireEvent.click(screen.getByText("Refresh preview"));

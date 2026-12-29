@@ -38,10 +38,10 @@ export function policyIndex(scope: Scope) {
 
 export const tidy = {
   policies: (signal: AbortSignal) => apiFetch<Policies>("/livetv/tidy", { signal }),
-  preview: (request: Request, offset: number, signal: AbortSignal, revision?: string) =>
+  preview: (request: Request, offset: number, signal: AbortSignal, revision?: string, exclude?: Set<string>) =>
     apiFetch<Page>("/livetv/tidy/preview", {
       method: "POST",
-      body: JSON.stringify({ ...request, offset, limit: 100, revision }),
+      body: JSON.stringify({ ...request, offset, limit: 100, revision, exclude: exclude ? [...exclude] : [] }),
       signal,
     }),
   apply: (request: Request, revision: string, exclude: Set<string>) =>

@@ -66,6 +66,7 @@ export function createTidyMock() {
             ],
           };
     const enabled = policyIndex(next);
+    const previous = policyIndex(scope);
     const rows: Proposal[] = [];
     const edits = new Map<string, () => void>();
     for (const c of channels) {
@@ -91,12 +92,12 @@ export function createTidyMock() {
         number: c.number,
         group: c.group ?? "",
         sourceId: c.sourceId ?? "",
-        nextName: name,
+        nextName: input.exclude?.includes(c.id) ? c.name : name,
         hidden: state.heading,
       });
       edits.set(c.id, () => {
         if (input.exclude?.includes(c.id)) {
-          c.tidy = { ...c.tidy, keepOriginal: true };
+          if (!membership.some(previous)) c.tidy = { ...c.tidy, keepOriginal: true };
           return;
         }
         if (single) state.keepOriginal = !!input.restore;

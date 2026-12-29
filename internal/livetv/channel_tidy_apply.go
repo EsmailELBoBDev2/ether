@@ -3,6 +3,8 @@ package livetv
 import (
 	"context"
 	"hash/maphash"
+	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 )
@@ -39,7 +41,15 @@ func labelGroupKey(c Channel) tidyGroup { return tidyGroup{SourceID: c.SourceID,
 
 // Only the rule is durable. These labels belong to the same generation
 // as the console sort orders. Never mutate the underlying channel cache.
+type nameReservation struct {
+	group tidyGroup
+	name  string
+}
+
 type tidyLookup struct {
+	// A manual spelling takes precedence immediately while sibling evidence
+	// is rebuilt. These entries expire with this generation.
+	reserved   sync.Map // nameReservation -> channel ID
 	generation int64
 	byID       map[string]*ChannelTidy
 	groups     map[tidyGroup]*groupEvidence
@@ -72,6 +82,7 @@ func (l *tidyLookup) show(c Channel) Channel {
 }
 func withLabel(c Channel, label *ChannelTidy) Channel {
 	c = rawChannel(c)
+	c.labelChecked = true
 	c.Tidy = label
 	if t := c.Tidy; t != nil {
 		if t.CleanName {
@@ -310,6 +321,12 @@ func (s *Service) presentLabels(ctx context.Context, cs map[string]Channel) erro
 			group = &e.labelGroup
 		}
 		t := plan.presentation(summary, readChannelLabel(c.Name, plan.now, nil), group, logos[id])
+		if automaticName(t) {
+			if other, ok := old.reserved.Load(nameReservation{labelGroupKey(c), strings.ToLower(t.DisplayName)}); ok && other != c.ID {
+				// Do not attribute the disputed spelling's artwork to another channel.
+				t = nil
+			}
+		}
 		cs[id] = withLabel(c, t)
 	}
 	return nil

@@ -145,6 +145,9 @@ type ChannelArchive struct {
 }
 
 type Channel struct {
+	labelChecked         bool
+	explicitName         bool
+	EditRevision         string       `json:"editRevision,omitempty"`
 	Tidy                 *ChannelTidy `json:"tidy,omitempty"`
 	PINLocked            bool         `json:"pinLocked,omitempty"`
 	PINLockedTitles      []string     `json:"pinLockedTitles,omitempty"`

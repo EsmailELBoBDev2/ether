@@ -32,6 +32,7 @@ func groupRuleName(name, provider string, t *ChannelTidy) string {
 
 // projected channels are never passed to a storage or matching boundary.
 func rawChannel(c Channel) Channel {
+	c.labelChecked = false
 	if t := c.Tidy; t != nil {
 		if t.CleanName {
 			c.Name, c.ProviderName = c.ProviderName, ""
@@ -48,6 +49,24 @@ func tidyFlags(c Channel) ChannelTidy {
 		return *c.Tidy
 	}
 	return ChannelTidy{}
+}
+
+// A whole-row owner editor can be left open across an artwork or name edit.
+// Only compare the editable presentation inputs, excluding transient health.
+func (c Channel) presentationRevision() string {
+	c = rawChannel(c)
+	// A provider refresh must not invalidate a favourite-only save.
+	var name, logo string
+	if ownerNamed(c) {
+		name = c.displayName()
+	}
+	if c.CustomLogo {
+		logo = c.Logo
+	}
+	if name == "" && !c.CustomLogo {
+		return "original"
+	}
+	return ChannelRevision([]any{c.ID, name, logo, c.CustomLogo})
 }
 
 // Merge top-level editor changes onto a fresh row. An absent property
@@ -67,7 +86,7 @@ func patchImportedChannel(current Channel, changes map[string]json.RawMessage) (
 	}
 	for k, v := range changes {
 		switch k {
-		case "tidy", "id", "sourceId", "kind", "providerName":
+		case "editRevision", "tidy", "id", "sourceId", "kind", "providerName":
 			continue
 		}
 		fields[k] = v
@@ -81,6 +100,11 @@ func patchImportedChannel(current Channel, changes map[string]json.RawMessage) (
 	d.DisallowUnknownFields()
 	if err = d.Decode(&c); err != nil {
 		return Channel{}, err
+	}
+	c.explicitName = changes["name"] != nil
+	if changes["logo"] != nil && c.Logo == "" {
+		c.CustomLogo = true
+		c.LogoMatched = false
 	}
 	return c, nil
 }

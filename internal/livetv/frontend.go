@@ -337,7 +337,7 @@ func (h liveTVHost) AllowedChannels(ctx context.Context, u *frontend.User) ([]fr
 }
 
 func (h liveTVHost) AllowedChannel(ctx context.Context, u *frontend.User, id string) (frontend.LiveTVChannel, error) {
-	c, err := h.s.AllowedChannel(ctx, u, id)
+	c, err := h.s.lookupAllowedChannel(ctx, u, id, frontend.LiveTuneLookup(ctx))
 	if err != nil {
 		return frontend.LiveTVChannel{}, err
 	}

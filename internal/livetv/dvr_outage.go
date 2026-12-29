@@ -318,6 +318,12 @@ func (r *dvrRecorder) appendWithLease(ctx context.Context, f *os.File, rec *dvr.
 	}
 	if !r.databaseAway() {
 		appended, err := r.writeProgress(ctx, f, rec, next, prev.bytes, init, data)
+		if errors.Is(err, errDVRFolderFull) && next.bytes <= r.d.settings().MaxBytes {
+			err = r.d.reclaimDVRAppendSpace(ctx, next.bytes-prev.bytes)
+			if err == nil {
+				appended, err = r.writeProgress(ctx, f, rec, next, prev.bytes, init, data)
+			}
+		}
 		if err == nil {
 			return nil
 		}

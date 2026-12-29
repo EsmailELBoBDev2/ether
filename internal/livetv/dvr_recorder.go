@@ -180,7 +180,17 @@ func (r *dvrRecorder) run(parent context.Context) {
 		}
 		return
 	}
-	if reason := r.d.preflight(ctx, r.job); reason != "" {
+	preflight := func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if reason := r.d.preflight(ctx, r.job); reason != "" {
+			return dvrPreflightFailure(reason)
+		}
+		return ctx.Err()
+	}
+	rec, f, err := r.openChecked(bg, preflight)
+	if err != nil {
 		if r.stopRequested() {
 			r.cancelBeforeStart(bg)
 			return
@@ -188,15 +198,11 @@ func (r *dvrRecorder) run(parent context.Context) {
 		if parent.Err() != nil {
 			return
 		}
-		r.finishOrFail(bg, reason)
-		return
-	}
-	if r.stopRequested() {
-		r.cancelBeforeStart(bg)
-		return
-	}
-	rec, f, err := r.open(bg)
-	if err != nil {
+		var reason dvrPreflightFailure
+		if errors.As(err, &reason) {
+			r.finishOrFail(bg, reason.Error())
+			return
+		}
 		if errors.Is(err, dvr.ErrLeaseLost) {
 			return
 		}
@@ -362,18 +368,36 @@ func (r *dvrRecorder) cancelBeforeStart(ctx context.Context) {
 	}
 }
 
+type dvrPreflightFailure string
+
+func (e dvrPreflightFailure) Error() string { return string(e) }
+
 // open resumes the job's recording, or creates its file and row.
 func (r *dvrRecorder) open(ctx context.Context) (dvr.Recording, *os.File, error) {
+	return r.openChecked(ctx, nil)
+}
+
+func (r *dvrRecorder) openChecked(ctx context.Context, preflight func() error) (dvr.Recording, *os.File, error) {
 	dir := r.d.settings().Dir
 	if dir == "" || !filepath.IsAbs(dir) {
 		return dvr.Recording{}, nil, fmt.Errorf("no recordings folder is set")
 	}
-	rec, err := r.d.store.RecordingForJob(ctx, r.job.ID)
+	var rec dvr.Recording
+	err := dvrDatabaseAttempt(ctx, func(ctx context.Context) error {
+		var err error
+		rec, err = r.d.store.RecordingForJob(ctx, r.job.ID)
+		return err
+	})
 	if err != nil && !errors.Is(err, core.ErrNotFound) {
 		return dvr.Recording{}, nil, err
 	}
 	fresh := rec.ID == ""
 	if fresh {
+		if preflight != nil {
+			if err := preflight(); err != nil {
+				return rec, nil, err
+			}
+		}
 		name := dvrRelPath(r.job.Programme)
 		ext := filepath.Ext(name)
 		id := randomID()
@@ -419,18 +443,27 @@ func (r *dvrRecorder) open(ctx context.Context) (dvr.Recording, *os.File, error)
 		}
 		return nil
 	})
+	if err == nil {
+		r.leaseSent = sent
+		// The reopened file now ends at its verified checkpoint. Count
+		// space after trimming, so the abandoned tail cannot evict a file.
+		if !fresh && f != nil && preflight != nil {
+			err = preflight()
+		}
+	}
 	if err != nil && f != nil {
 		_ = f.Close()
 		f = nil
-	}
-	if err == nil {
-		r.leaseSent = sent
 	}
 	return rec, f, err
 }
 
 func dvrHasCheckpoint(rec dvr.Recording) bool {
 	return rec.SizeBytes > 0 || rec.DurationMS > 0 || rec.MediaPrefix != nil
+}
+
+func dvrHasReplayPoint(rec dvr.Recording) bool {
+	return rec.Capture != nil || rec.MediaPrefix != nil && rec.SizeBytes == 0
 }
 
 func (r *dvrRecorder) openDVRFile(dir string, rec *dvr.Recording) (*os.File, error) {
@@ -493,7 +526,7 @@ func (r *dvrRecorder) openDVRFile(dir string, rec *dvr.Recording) (*os.File, err
 		_ = f.Close()
 		return nil, errDVRMediaUnavailable
 	}
-	if (rec.Capture != nil || rec.MediaPrefix != nil && rec.SizeBytes == 0) && info.Size() > rec.SizeBytes {
+	if dvrHasReplayPoint(*rec) && info.Size() > rec.SizeBytes {
 		// Replay bytes written before the source checkpoint committed.
 		if err := r.checkFileLease(); err != nil {
 			_ = f.Close()
@@ -818,6 +851,9 @@ func (r *dvrRecorder) pull(ctx context.Context, user *core.User, f *os.File, rec
 				if errors.Is(err, errDVRBufferFull) {
 					break
 				}
+				if mediaCtx.Err() != nil && errors.Is(err, mediaCtx.Err()) {
+					return nil
+				}
 				return err
 			}
 			*prog = next
@@ -952,7 +988,7 @@ func (r *dvrRecorder) finish(ctx context.Context, rec dvr.Recording, prog dvrPro
 			if size < 0 && dvrHasCheckpoint(expected) {
 				return errDVRMediaUnavailable
 			}
-			if r.d.s.clustered() && rec.Capture != nil && size > expected.SizeBytes {
+			if r.d.s.clustered() && dvrHasReplayPoint(rec) && size > expected.SizeBytes {
 				file, err := root.OpenFile(partial, os.O_WRONLY, 0)
 				if err != nil {
 					return err

@@ -134,6 +134,29 @@ func (d *dvrRuntime) checkDVRVolume(tx dvr.LeaseTx, fileIO dvrFileStep, set DVRS
 	})
 }
 
+// Reclaim space outside the failed write transaction. The caller must
+// check it again under the volume lock before appending.
+func (d *dvrRuntime) reclaimDVRAppendSpace(ctx context.Context, size int64) error {
+	return dvrDatabaseAttempt(ctx, func(ctx context.Context) error {
+		for !d.storageMu.TryLock() {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(25 * time.Millisecond):
+			}
+		}
+		defer d.storageMu.Unlock()
+		space, err := d.cleanStorage(ctx, size)
+		if err != nil {
+			return err
+		}
+		if space.short(size) {
+			return errDVRFolderFull
+		}
+		return ctx.Err()
+	})
+}
+
 func (d *dvrRuntime) trimmedDVRBytes(size int64) {
 	b := &d.appendBudget
 	b.Lock()
@@ -225,6 +248,9 @@ func (d *dvrRuntime) cleanStorage(ctx context.Context, need int64) (dvrSpace, er
 			}
 			cursor = recs[len(recs)-1]
 			for _, rec := range recs {
+				if err := ctx.Err(); err != nil {
+					return sp, err
+				}
 				if removed == dvrEvictionLimit || !sp.short(need) {
 					break
 				}

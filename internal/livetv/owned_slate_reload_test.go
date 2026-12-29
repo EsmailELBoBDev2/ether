@@ -2,8 +2,10 @@ package livetv
 
 import (
 	"context"
+	"io"
 	"log/slog"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -23,7 +25,7 @@ func TestHEVCHoldAtLastLook(t *testing.T) {
 		tl.rebaseMedia = true
 		tl.stopRecovery = func() { t.Fatal("ended") }
 		tl.addResource("source", clip.init, "video/mp4")
-		health := UpstreamHealth{Kind: "ts", Connected: true, LiveSocket: true}
+		health := UpstreamHealth{Kind: "ts", Connected: true, LiveSocket: true, normalCadence: true}
 		tl.inputHealth = func() (UpstreamHealth, bool) { return health, true }
 		media := func() { tl.ingest(&ownedSegment{dur: 2 * time.Second, ext: "m4s", mapRes: "source", data: clip.data}) }
 		look := func() {
@@ -86,7 +88,7 @@ func TestHEVCHoldReaders(t *testing.T) {
 			tl.setRelayOutputDeadline(false, true, true)
 			tl.expectStart(1, 2*time.Second)
 
-			h := UpstreamHealth{Kind: "ts", Connected: true, LiveSocket: true, StallAfter: 2 * time.Second}
+			h := UpstreamHealth{Kind: "ts", Connected: true, LiveSocket: true, normalCadence: true, StallAfter: 2 * time.Second}
 			tl.inputHealth = func() (UpstreamHealth, bool) { return h, true }
 			media := func() { tl.ingest(&ownedSegment{dur: 2 * time.Second, ext: "ts", data: []byte{1}}) }
 			look := func() {
@@ -136,6 +138,7 @@ func TestHEVCHoldReaders(t *testing.T) {
 			}
 			if mode[:1] == "b" {
 				gap := time.Duration(mode[5]-'0') * time.Second
+				h.normalCadence = false
 				h.StallAfter = max(h.StallAfter, gap*3/2)
 				var seq int64
 				for at := time.Duration(0); at < 10*time.Minute; at += 100 * time.Millisecond {
@@ -175,6 +178,66 @@ func TestHEVCHoldReaders(t *testing.T) {
 				t.Fatalf("missing hold for %s at last reload", mode)
 			}
 			fetch(5)
+		})
+	}
+}
+
+// Exercise the published tap threshold with real media clock progress.
+// The provider advances in 100 ms steps or delivers entire bursts.
+func TestHEVCHoldPublishedTap(t *testing.T) {
+	for _, gap := range []time.Duration{100 * time.Millisecond, 2 * time.Second, 4 * time.Second, 6 * time.Second} {
+		t.Run(gap.String(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				g := &inputGrant{ctx: t.Context()}
+				body, w := io.Pipe()
+				defer body.Close()
+				defer w.Close()
+				tap := &upstreamTap{body: body, ts: newTSSplicer(), refs: map[*inputGrant]struct{}{g: {}}, lastData: time.Now(), epochStart: time.Now()}
+				tap.ts.haveClock = true
+				tl := newOwnedTimeline("test", slog.New(slog.DiscardHandler), time.Now, 0, func(slateProfile) *slateClip { t.Fatal("card"); return nil })
+				tl.setRelayOutputDeadline(false, true, true)
+				tl.expectStart(1, 2*time.Second)
+				tl.inputHealth = g.snapHealth
+				steady := gap < time.Second
+				stop := 10 * time.Minute
+				if steady {
+					stop = 9100 * time.Millisecond
+				}
+				var seq int64
+				for at := time.Duration(0); at <= stop; at += 100 * time.Millisecond {
+					now := time.Now()
+					if at%gap == 0 && (!steady || at <= 8*time.Second) {
+						before := tap.ts.clock
+						tap.ts.clock += int64(gap) * tsClockHz / int64(time.Second)
+						tap.observeRhythmLocked(now, now.Sub(tap.lastData), before, nil)
+						tap.lastData = now
+						tap.dataAt.Store(now.UnixNano())
+						tap.epochBytes += tsPacket
+					}
+					tap.publishHealthLocked(now, tap.stallDecisionLocked(now))
+					if at%(2*time.Second) == 0 {
+						tl.ingest(&ownedSegment{dur: 2 * time.Second, ext: "ts", data: []byte{1}})
+					}
+					tl.tickLocked(now)
+					if at%(2*time.Second) == 1100*time.Millisecond {
+						tl.heldPicture = &slateClip{ext: "ts", dur: 2 * time.Second, data: make([]byte, tsPacket)}
+						tl.holdChecked = true
+						tl.holdAtLookLocked(now)
+						tl.looked = now
+						tl.heldPicture = nil
+						tl.holdChecked = false
+						if (tl.slateSegments > 0) != (steady && at == stop) {
+							h, _ := g.snapHealth()
+							t.Fatalf("at %v, age %v, threshold %v, holds %d", at, h.DataAge, h.pictureThreshold(), tl.slateSegments)
+						}
+						if _, _, err := tl.segment(t.Context(), seq); err != nil {
+							t.Fatal(err)
+						}
+						seq++
+					}
+					time.Sleep(100 * time.Millisecond)
+				}
+			})
 		})
 	}
 }

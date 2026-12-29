@@ -197,7 +197,7 @@ func (t *ownedTimeline) holdAtLookLocked(now time.Time) {
 	if !ok || h.Kind != "ts" || h.ReserveDepth > 0 {
 		return
 	}
-	steady := !t.steadySince.IsZero() && t.lastBytes.Sub(t.steadySince) >= t.target && h.pictureThreshold() <= tapStallAfter
+	steady := !t.steadySince.IsZero() && t.lastBytes.Sub(t.steadySince) >= t.target && h.normalCadence
 	if !liveInputOutage(h, t.target) && !(h.silent() && steady) {
 		return
 	}

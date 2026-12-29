@@ -566,6 +566,14 @@ func (t *ownedTimeline) tickLocked(now time.Time) {
 	if t.closed || t.recoveryFailed != nil {
 		return
 	}
+	var health UpstreamHealth
+	var haveHealth bool
+	if t.inputHealth != nil && t.slates != nil {
+		health, haveHealth = t.inputHealth()
+		if haveHealth && t.copyOutputDeadline && health.Kind == "ts" {
+			t.observeBytesLocked(now.Add(-health.DataAge))
+		}
+	}
 	changed := false
 	if len(t.window) == 0 {
 		if len(t.pending) == 0 {
@@ -693,16 +701,11 @@ func (t *ownedTimeline) tickLocked(now time.Time) {
 		// media received unless the producer has transport health.
 		quiet := now.Sub(t.lastIngestAt) >= 2*t.target
 		sending, encoderOnly := !quiet, false
-		if t.inputHealth != nil {
-			if health, ok := t.inputHealth(); ok {
-				if t.copyOutputDeadline && health.Kind == "ts" {
-					t.observeBytesLocked(now.Add(-health.DataAge))
-				}
-				quiet = liveInputOutage(health, t.target)
-				sending = !quiet && !health.Stalled
-				// The producer also ends when Ether's own encoder stops.
-				encoderOnly = sending
-			}
+		if haveHealth {
+			quiet = liveInputOutage(health, t.target)
+			sending = !quiet && !health.Stalled
+			// The producer also ends when Ether's own encoder stops.
+			encoderOnly = sending
 		}
 		elapsed := now.Sub(t.lastAt)
 		inputFailed := t.inputFailed

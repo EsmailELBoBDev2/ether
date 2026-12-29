@@ -57,6 +57,9 @@ type Service struct {
 	searchBuilt bool
 	searchDone  chan struct{}
 
+	refreshMu  sync.Mutex
+	refreshing map[string]*refreshLease // the refreshes that run here
+
 	pluginStreamClient *http.Client
 	pluginStreamOpen   singleflight.Group
 	// recorder runs scheduled recordings; nil when the app supplies no settings.

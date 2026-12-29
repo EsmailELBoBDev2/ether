@@ -3,7 +3,6 @@ package livetv
 import (
 	"context"
 	"errors"
-	"maps"
 	"os"
 	"path/filepath"
 	"sync"
@@ -37,68 +36,110 @@ type dvrAppendBudget struct {
 	used, pending int64
 	generation    uint64
 	known         bool
-	fileEnds      map[string]dvr.UncheckpointedRecording
 }
 
-func (d *dvrRuntime) reserveDVRAppend(rec dvr.Recording, position, size int64, offline bool, committed *int64) (func(int64, string), error) {
+func (d *dvrRuntime) reserveDVRAppend(rec dvr.Recording, size int64, offline bool) (func(int64), error) {
 	set := d.settings()
 	if !offline && set.MaxBytes == 0 {
-		return func(int64, string) {}, nil
+		return func(int64) {}, nil
 	}
 	b := &d.appendBudget
 	b.Lock()
 	defer b.Unlock()
 	if offline {
-		used, known := b.used, b.known
-		if committed != nil {
-			used, known = *committed, true
-		}
-		if set.MaxBytes > 0 && (!known || used+b.pending+size > set.MaxBytes) {
+		if set.MaxBytes > 0 && (!b.known || b.used+b.pending+size > set.MaxBytes) {
 			return nil, errDVRFolderFull
 		}
-		space := d.diskSpace(set, used)
+		space := d.diskSpace(set, b.used)
 		if !space.FreeKnown || space.freeShort(b.pending+size) {
 			return nil, &os.PathError{Op: "record", Path: rec.Path, Err: syscall.ENOSPC}
 		}
 	}
 	b.generation++
 	b.pending += size
-	return func(added int64, generation string) {
+	return func(added int64) {
 		b.Lock()
 		b.generation++
 		b.pending -= size
 		b.used += added
-		if generation != "" && added > 0 {
-			if b.fileEnds == nil {
-				b.fileEnds = make(map[string]dvr.UncheckpointedRecording)
-			}
-			end := position + added
-			if previous := b.fileEnds[rec.ID]; previous.Generation == generation {
-				end = max(end, previous.End)
-			}
-			b.fileEnds[rec.ID] = dvr.UncheckpointedRecording{End: end, Generation: generation}
-		}
 		b.Unlock()
 	}, nil
 }
 
-// Count an unconfirmed append until its checkpoint is written or its bytes
-// are trimmed. A totals refresh only sees the saved checkpoints.
-func (d *dvrRuntime) reconcileDVRAppend(rec dvr.Recording, trimmed int64) {
-	b := &d.appendBudget
-	b.Lock()
-	defer b.Unlock()
-	if end := b.fileEnds[rec.ID].End; end > 0 {
-		b.used -= min(max(0, end-rec.SizeBytes), trimmed)
-		delete(b.fileEnds, rec.ID)
-		b.generation++
+// Include only the excess above each checkpoint. Looking at the volume
+// also counts a peer's uncommitted tail and drops it after a peer trims it.
+func dvrFolderBytes(dir string, usage dvr.RecordingFolderUsage) (int64, error) {
+	if len(usage.Current) == 0 {
+		return usage.Bytes, nil
 	}
+	root, err := os.OpenRoot(dir)
+	if os.IsNotExist(err) {
+		return usage.Bytes, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	defer root.Close()
+	used := usage.Bytes
+	for _, entry := range usage.Current {
+		if !dvrInside(dir, entry.Path) {
+			continue
+		}
+		rel, err := filepath.Rel(dir, entry.Path)
+		if err != nil {
+			return 0, err
+		}
+		// A failed final COMMIT can leave an unfinished row with a
+		// published file. The rename is atomic, but check the partial
+		// first so we still see it if the rename races this count.
+		partial, err := recordingFileSize(root, rel+dvrPartialSuffix)
+		if err != nil {
+			return 0, err
+		}
+		if partial < 0 {
+			partial, err = recordingFileSize(root, rel)
+			if err != nil {
+				return 0, err
+			}
+		}
+		used += max(0, partial-entry.Bytes)
+	}
+	return used, nil
 }
 
-func (b *dvrAppendBudget) snapshot() (uint64, map[string]dvr.UncheckpointedRecording) {
+func (d *dvrRuntime) checkDVRVolume(tx dvr.LeaseTx, fileIO dvrFileStep, set DVRSettings, path string, size int64, flush bool) error {
+	var usage dvr.RecordingFolderUsage
+	if set.MaxBytes > 0 {
+		var err error
+		usage, err = tx.FolderUsage()
+		if err != nil {
+			return err
+		}
+	}
+	return fileIO(func() error {
+		used, err := dvrFolderBytes(set.Dir, usage)
+		if err != nil {
+			return err
+		}
+		if set.MaxBytes > 0 && used+size > set.MaxBytes {
+			return errDVRFolderFull
+		}
+		if flush {
+			space := d.diskSpace(set, used)
+			if !space.FreeKnown || space.freeShort(size) {
+				return &os.PathError{Op: "record", Path: path, Err: syscall.ENOSPC}
+			}
+		}
+		return nil
+	})
+}
+
+func (d *dvrRuntime) trimmedDVRBytes(size int64) {
+	b := &d.appendBudget
 	b.Lock()
-	defer b.Unlock()
-	return b.generation, maps.Clone(b.fileEnds)
+	b.used = max(0, b.used-size)
+	b.generation++
+	b.Unlock()
 }
 
 // dvrSpace is the recordings folder's use and the disk's free space.
@@ -148,11 +189,17 @@ func (sp dvrSpace) freeShort(need int64) bool {
 func (d *dvrRuntime) cleanStorage(ctx context.Context, need int64) (dvrSpace, error) {
 	set := d.settings()
 	b := &d.appendBudget
-	generation, ends := b.snapshot()
+	b.Lock()
+	generation := b.generation
+	b.Unlock()
 	var used int64
 	var err error
 	if set.MaxBytes > 0 {
-		used, err = d.store.RecordingFolderBytes(ctx, ends)
+		var usage dvr.RecordingFolderUsage
+		usage, err = d.store.FolderUsage(ctx)
+		if err == nil {
+			used, err = dvrFolderBytes(set.Dir, usage)
+		}
 	} else {
 		var totals dvr.RecordingTotals
 		totals, err = d.store.Totals(ctx, 0)

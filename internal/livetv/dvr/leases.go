@@ -84,14 +84,14 @@ func (t LeaseTx) DeleteRecording(id string) error {
 	return deleteRecording(t.ctx, t.tx, id)
 }
 
-// LockRecordingVolume serializes buffered flushes across nodes so each
-// flush checks the volume's free space after the previous one has written.
+// LockRecordingVolume serializes buffered flushes and capped writes across
+// nodes so each sees the bytes the previous writer left on the volume.
 func (t LeaseTx) LockRecordingVolume() error {
 	return store.LockKey(t.ctx, t.dialect, t.tx, "livetv-dvr-recording-volume")
 }
 
-func (t LeaseTx) RecordingFolderBytes(fileEnds map[string]UncheckpointedRecording) (int64, error) {
-	return recordingFolderBytes(t.ctx, t.tx, t.dialect, fileEnds)
+func (t LeaseTx) FolderUsage() (RecordingFolderUsage, error) {
+	return recordingFolderUsage(t.ctx, t.tx)
 }
 
 // CheckRecordingVolume verifies that this transaction still has its session

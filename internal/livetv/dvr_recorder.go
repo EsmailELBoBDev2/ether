@@ -151,6 +151,9 @@ func (r *dvrRecorder) run(parent context.Context) {
 		if err := dvrDatabaseAttempt(ctx, func(ctx context.Context) error {
 			return r.d.store.WithLease(ctx, r.lease, dvrLeaseFor, nil)
 		}); err != nil {
+			if r.stopRequested() {
+				r.cancelBeforeStart(bg)
+			}
 			return
 		}
 		r.leaseSent = sent
@@ -422,9 +425,6 @@ func (r *dvrRecorder) open(ctx context.Context) (dvr.Recording, *os.File, error)
 	}
 	if err == nil {
 		r.leaseSent = sent
-		if f != nil {
-			r.d.reconcileDVRAppend(rec, 0)
-		}
 	}
 	return rec, f, err
 }
@@ -503,7 +503,7 @@ func (r *dvrRecorder) openDVRFile(dir string, rec *dvr.Recording) (*os.File, err
 			_ = f.Close()
 			return nil, err
 		}
-		r.d.reconcileDVRAppend(*rec, info.Size()-rec.SizeBytes)
+		r.d.trimmedDVRBytes(info.Size() - rec.SizeBytes)
 	} else {
 		rec.SizeBytes = info.Size()
 	}
@@ -952,6 +952,21 @@ func (r *dvrRecorder) finish(ctx context.Context, rec dvr.Recording, prog dvrPro
 			if size < 0 && dvrHasCheckpoint(expected) {
 				return errDVRMediaUnavailable
 			}
+			if r.d.s.clustered() && rec.Capture != nil && size > expected.SizeBytes {
+				file, err := root.OpenFile(partial, os.O_WRONLY, 0)
+				if err != nil {
+					return err
+				}
+				if err := r.checkFileLease(); err != nil {
+					_ = file.Close()
+					return err
+				}
+				trimErr := file.Truncate(expected.SizeBytes)
+				if err := errors.Join(trimErr, file.Close()); err != nil {
+					return err
+				}
+				size = expected.SizeBytes
+			}
 			prog.bytes = max(size, 0)
 			if size > 0 {
 				if err := r.checkFileLease(); err != nil {
@@ -1047,7 +1062,6 @@ func (r *dvrRecorder) finish(ctx context.Context, rec dvr.Recording, prog dvrPro
 		log.Warn("dvr finalization failed", "error", err)
 		return
 	}
-	r.d.reconcileDVRAppend(rec, 0)
 	r.retryRelease = false
 	if r.job.Status == dvr.JobFailed {
 		log.Warn("dvr recording failed", "reason", r.job.Reason)

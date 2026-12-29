@@ -1,6 +1,7 @@
 package livetv
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
@@ -36,25 +37,25 @@ func TestDVRSharedFlushesUseOneStorageBudget(t *testing.T) {
 			s.recorder.appendBudget.known = true
 			a, b := filepath.Join(dir, "first.ts"), filepath.Join(dir, "second.ts")
 			first, second := dvr.Recording{ID: "first", Path: a}, dvr.Recording{ID: "second", Path: b}
-			finish, err := s.recorder.reserveDVRAppend(first, 0, 6, true, nil)
+			finish, err := s.recorder.reserveDVRAppend(first, 6, true)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if release, err := s.recorder.reserveDVRAppend(second, 0, 5, true, nil); !errors.Is(err, row.wantErr) {
+			if release, err := s.recorder.reserveDVRAppend(second, 5, true); !errors.Is(err, row.wantErr) {
 				if release != nil {
-					release(0, "")
+					release(0)
 				}
 				t.Fatalf("another flush spent the same space: %v", err)
 			}
 			// The first write used only four bytes. Releasing its
 			// reservation makes the remaining six available.
 			free -= 4
-			finish(4, "fixture")
-			release, err := s.recorder.reserveDVRAppend(second, 0, 6, true, nil)
+			finish(4)
+			release, err := s.recorder.reserveDVRAppend(second, 6, true)
 			if err != nil {
 				t.Fatalf("the next flush could not use the remaining space: %v", err)
 			}
-			release(0, "")
+			release(0)
 		})
 	}
 }
@@ -78,20 +79,34 @@ func (f *dvrBudgetFixtureFile) Write(p []byte) (int, error) {
 	return n, err
 }
 
+func (f *dvrBudgetFixtureFile) Truncate(size int64) error {
+	info, err := f.File.Stat()
+	if err != nil {
+		return err
+	}
+	if err := f.File.Truncate(size); err != nil {
+		return err
+	}
+	f.free.Add(info.Size() - size)
+	return nil
+}
+
 func TestDVRTwoNodesUseOneVolumeReserveWhenFlushing(t *testing.T) {
 	for _, row := range []struct {
-		name               string
-		folder, cutSession bool
+		name                         string
+		folder, cutSession, shutdown bool
 	}{
 		{name: "volume reserve"},
 		{name: "recordings folder cap", folder: true},
 		{name: "session cut between pieces", cutSession: true},
+		{name: "session cut before shutdown flush", cutSession: true, shutdown: true},
+		{name: "folder recount after session cut", folder: true, cutSession: true},
 	} {
-		t.Run(row.name, func(t *testing.T) { testTwoDVRFlushes(t, row.folder, row.cutSession) })
+		t.Run(row.name, func(t *testing.T) { testTwoDVRFlushes(t, row.folder, row.cutSession, row.shutdown) })
 	}
 }
 
-func testTwoDVRFlushes(t *testing.T, folder, cutSession bool) {
+func testTwoDVRFlushes(t *testing.T, folder, cutSession, shutdown bool) {
 	rawURL := os.Getenv(store.TestPostgresEnv)
 	if rawURL == "" {
 		t.Skip("requires PostgreSQL")
@@ -149,9 +164,9 @@ func testTwoDVRFlushes(t *testing.T, folder, cutSession bool) {
 		}
 		r.beginOutage()
 		next := first
-		for _, size := range parts {
+		for i, size := range parts {
 			next.bytes += int64(size)
-			if err := r.bufferPieces(first, nil, make([]byte, size)); err != nil {
+			if err := r.bufferPieces(first, nil, bytes.Repeat([]byte{byte('A' + i)}, size)); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -161,6 +176,9 @@ func testTwoDVRFlushes(t *testing.T, folder, cutSession bool) {
 	firstParts := []int{6 << 20}
 	if cutSession {
 		firstParts = []int{1 << 20, 5 << 20}
+		if folder {
+			firstParts = []int{5 << 20, 1 << 20}
+		}
 	}
 	first := makeWriter(a, "first-node", firstParts...)
 	defer first.releaseClaim()
@@ -213,9 +231,55 @@ func testTwoDVRFlushes(t *testing.T, folder, cutSession bool) {
 			t.Fatal("the peer could not obtain the volume lock after the wire cut")
 		}
 		unblock()
-		if errFirst := <-firstDone; errFirst == nil || errSecond != nil || free.Load() != dvrDiskFloor+3<<20 {
+		errFirst := <-firstDone
+		if !folder && (errFirst == nil || errSecond != nil || free.Load() != dvrDiskFloor+3<<20) {
 			t.Fatalf("a writer continued after losing its volume lock: first %v, second %v, remaining %d",
 				errFirst, errSecond, free.Load()-dvrDiskFloor)
+		}
+		firstSize, firstStatErr := first.file.Stat()
+		secondSize, secondStatErr := second.file.Stat()
+		if firstStatErr != nil || secondStatErr != nil {
+			t.Fatalf("reading partial sizes: %v, %v", firstStatErr, secondStatErr)
+		}
+		if folder && (errFirst == nil || !errors.Is(errSecond, errDVRFolderFull) || firstSize.Size()+secondSize.Size() > limit) {
+			t.Errorf("a peer spent room occupied by an unsaved piece: first %d, second %d, cap %d, errors %v and %v",
+				firstSize.Size(), secondSize.Size(), limit, errFirst, errSecond)
+		}
+		wire.switchTo("")
+		if folder {
+			// The peer reopens the same job, trims its tail, and stops
+			// without writing or keeping a lease. A's recount must use
+			// the bytes that remain on disk.
+			first.releaseClaim()
+			peer := &dvrRecorder{d: b.recorder, job: first.job}
+			release := claimDVRFixture(t, peer)
+			_, file, err := peer.open(ctx)
+			if err != nil || file == nil {
+				t.Fatalf("peer could not trim the old tail: %v", err)
+			}
+			file.Close()
+			release()
+			want := int64(6) + secondSize.Size()
+			if space, err := a.recorder.cleanStorage(ctx, 0); err != nil || space.Used != want {
+				t.Errorf("recount after peer trimmed and released: %d, want %d, err %v", space.Used, want, err)
+			}
+			return
+		}
+		// Allow this writer to complete the buffered batch. Its first
+		// piece remains on disk from the failed transaction.
+		// Other activity frees enough disk for it to finish the batch.
+		free.Add(2 << 20)
+		if shutdown {
+			errFirst = first.saveOfflineProgressUntil(ctx, owner, current, &first.rec, first.prog, time.Now().Add(dvrDatabaseWait))
+		} else {
+			errFirst = first.saveOfflineProgress(ctx, owner, current, &first.rec, first.prog)
+		}
+		want := append(append([]byte("first|"), bytes.Repeat([]byte("A"), firstParts[0])...), bytes.Repeat([]byte("B"), firstParts[1])...)
+		got, readErr := os.ReadFile(first.rec.Path + dvrPartialSuffix)
+		saved, sqlErr := b.recorder.store.RecordingForJob(ctx, first.job.ID)
+		if errFirst != nil || readErr != nil || sqlErr != nil || !bytes.Equal(got, want) || saved.SizeBytes != int64(len(want)) {
+			t.Fatalf("recovered partial: file %d, want %d, checkpoint %d, errors %v, %v, %v",
+				len(got), len(want), saved.SizeBytes, errFirst, readErr, sqlErr)
 		}
 		return
 	}

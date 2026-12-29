@@ -2,6 +2,7 @@ package livetv
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -249,6 +250,45 @@ func testDVRCommittedBatchReplyLost(t *testing.T, takeOver bool) {
 	}
 }
 
+func TestDVRPermissionDenialPublishesOnlyCompletePieces(t *testing.T) {
+	ctx := t.Context()
+	dir, now := t.TempDir(), time.Now()
+	s := testService(t, Options{Clustered: func() bool { return true },
+		DVR: func() DVRSettings { return DVRSettings{Dir: dir} }})
+	job := dvr.Job{ID: "deny-after-partial-batch", UserID: 1, Programme: dvr.Programme{
+		ID: "fixture", ChannelID: "fixture", Title: "Programme", Start: now, End: now.Add(time.Minute),
+	}}
+	if err := s.recorder.store.InsertJob(ctx, &job); err != nil {
+		t.Fatal(err)
+	}
+	r := &dvrRecorder{d: s.recorder, job: job}
+	defer claimDVRFixture(t, r)()
+	rec, f, err := r.open(ctx)
+	if err != nil || f == nil {
+		t.Fatalf("opening recording: %v", err)
+	}
+	defer f.Close()
+	first := dvrProgress{bytes: 6, duration: 2 * time.Second,
+		capture: dvr.CaptureProgress{End: now.Add(2 * time.Second)}}
+	if _, err := r.writeProgress(ctx, f, &rec, first, 0, []byte("first|")); err != nil {
+		t.Fatal(err)
+	}
+	// A buffered write reached disk before the connection dropped.
+	// Permission is withdrawn before the next checkpoint.
+	if _, err := f.WriteString("abandoned|"); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	first.permissionWithdrawn()
+	r.finish(ctx, rec, first, nil)
+	data, readErr := os.ReadFile(rec.Path)
+	saved, dbErr := s.recorder.store.RecordingForJob(ctx, job.ID)
+	if readErr != nil || dbErr != nil || string(data) != "first|" || saved.SizeBytes != first.bytes || saved.Status != dvr.JobPartial {
+		t.Fatalf("published %q with checkpoint %d and status %s, errors %v and %v",
+			data, saved.SizeBytes, saved.Status, readErr, dbErr)
+	}
+}
+
 func TestDVRManualStopDuringAccountLookupCancelsPendingJob(t *testing.T) {
 	ctx := t.Context()
 	dir := t.TempDir()
@@ -272,6 +312,51 @@ func TestDVRManualStopDuringAccountLookupCancelsPendingJob(t *testing.T) {
 	s.recorder.mu.Unlock()
 	defer claimDVRFixture(t, r)()
 	r.run(ctx)
+	saved, err := s.recorder.store.Job(ctx, job.ID)
+	if err != nil || saved.Status != dvr.JobCancelled {
+		t.Fatalf("manual stop left job %s: %v", saved.Status, err)
+	}
+}
+
+func TestDVRManualStopDuringAccountLeaseRenewalCancelsPendingJob(t *testing.T) {
+	ctx := t.Context()
+	db := store.OpenTest(t)
+	db.SetMaxOpenConns(1)
+	dir, now := t.TempDir(), time.Now()
+	s := testService(t, Options{DB: db, DVR: func() DVRSettings { return DVRSettings{Dir: dir} },
+		InputUser: func(context.Context) (*core.User, error) {
+			return nil, errors.New("temporary account lookup failure")
+		}})
+	job := dvr.Job{ID: "stop-during-renewal", UserID: 1, Programme: dvr.Programme{
+		ID: "fixture", ChannelID: "fixture", Title: "Programme", Start: now, End: now.Add(time.Minute),
+	}}
+	if err := s.recorder.store.InsertJob(ctx, &job); err != nil {
+		t.Fatal(err)
+	}
+	r := &dvrRecorder{d: s.recorder, job: job}
+	defer claimDVRFixture(t, r)()
+	s.recorder.mu.Lock()
+	s.recorder.active[job.ID] = r
+	s.recorder.mu.Unlock()
+	held, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	before := db.Stats().WaitCount
+	done := make(chan struct{})
+	go func() { defer close(done); r.run(ctx) }()
+	deadline := time.Now().Add(time.Second)
+	for db.Stats().WaitCount <= before && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	waiting := db.Stats().WaitCount > before
+	stopped := s.recorder.stop(job.ID)
+	held.Close()
+	<-done
+	if !waiting || !stopped {
+		t.Fatalf("did not stop the waiting recorder: waiting %v, stopped %v", waiting, stopped)
+	}
 	saved, err := s.recorder.store.Job(ctx, job.ID)
 	if err != nil || saved.Status != dvr.JobCancelled {
 		t.Fatalf("manual stop left job %s: %v", saved.Status, err)

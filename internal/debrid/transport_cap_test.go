@@ -105,17 +105,26 @@ func TestStreamingTransportWaitsForReuse(t *testing.T) {
 			t.Fatalf("redial after cancellation: %d", dials.Load())
 		}
 		// The other transport still has to ask the full pool for space.
-		drain(open(hedge))
+		active := open(hedge)
 		synctest.Wait()
 		if sweeps.Load() != 1 || c.inUse(addr) != 1 {
 			t.Fatalf("hedge: sweeps=%d open=%d", sweeps.Load(), c.inUse(addr))
 		}
+		drain(active)
+		// The sweep runs on both transports and may also close the
+		// returning hedge. Leave an idle socket for the reduced case.
+		drain(open(hedge))
+		synctest.Wait()
+		if c.inUse(addr) != 1 {
+			t.Fatal("expected one idle hedge connection")
+		}
 		c.reduce(addr)
-		drain(open(primary))
+		active = open(primary)
 		synctest.Wait()
 		if c.inUse(addr) != 1 {
 			t.Fatalf("reduced host: open=%d", c.inUse(addr))
 		}
+		drain(active)
 	})
 }
 

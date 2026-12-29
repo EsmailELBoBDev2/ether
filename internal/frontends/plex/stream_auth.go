@@ -13,7 +13,6 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
-	"github.com/braedonsaunders/ether/internal/mediacheck"
 )
 
 const streamGrantParam = frontend.StreamGrantParam
@@ -36,7 +35,7 @@ func (f Frontend) ForgetPieces(viewer int64) {
 		}
 	}
 }
-func (f Frontend) Piece(r *http.Request) (*mediacheck.Play, string) {
+func (f Frontend) Piece(r *http.Request) (*frontend.KeptAnswers, string) {
 	id, ok := strictPlexMediaID(r)
 	if !ok {
 		return nil, ""

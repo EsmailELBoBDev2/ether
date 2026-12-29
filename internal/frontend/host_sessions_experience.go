@@ -686,13 +686,16 @@ func LocalPlayback(ctx context.Context) bool {
 	return local
 }
 
+// KeptAnswers is what is kept with a running play for when the database stops answering.
+type KeptAnswers = mediacheck.Play
+
 type Binding[R any] struct {
-	Piece       *mediacheck.Play `json:"-"`
-	LocalOnly   bool             // this binding cannot issue portable media credentials
-	ID          string           // client "session" param
-	StreamToken string           // independent random capability; never a client-chosen ID
-	PlayID      string           // core.PlaySession.ID
-	PlaybackID  string           // explicit X-Plex-Session-IDentifier owning this encoder
+	Piece       *KeptAnswers `json:"-"`
+	LocalOnly   bool         // this binding cannot issue portable media credentials
+	ID          string       // client "session" param
+	StreamToken string       // independent random capability; never a client-chosen ID
+	PlayID      string       // core.PlaySession.ID
+	PlaybackID  string       // explicit X-Plex-Session-IDentifier owning this encoder
 	UserID      int64
 	ClientID    string
 	Key         core.RatingKey
@@ -1208,7 +1211,7 @@ func (t *BindingTable[R]) Put(e *Binding[R]) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if e.Started {
-		e.Piece = new(mediacheck.Play)
+		e.Piece = new(KeptAnswers)
 	}
 	if old, ok := t.m[e.ID]; ok {
 		if old.Started && e.Started && old.PlayID == e.PlayID && old.Key == e.Key {

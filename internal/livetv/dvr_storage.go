@@ -36,12 +36,13 @@ type dvrAppendBudget struct {
 	used, pending int64
 	generation    uint64
 	known         bool
+	unconfirmed   map[string]int64
 }
 
-func (d *dvrRuntime) reserveDVRAppend(path string, size int64, offline bool) (func(int64), error) {
+func (d *dvrRuntime) reserveDVRAppend(path string, size int64, offline bool) (func(int64, bool), error) {
 	set := d.settings()
 	if !offline && set.MaxBytes == 0 {
-		return func(int64) {}, nil
+		return func(int64, bool) {}, nil
 	}
 	b := &d.appendBudget
 	b.Lock()
@@ -57,13 +58,32 @@ func (d *dvrRuntime) reserveDVRAppend(path string, size int64, offline bool) (fu
 	}
 	b.generation++
 	b.pending += size
-	return func(added int64) {
+	return func(added int64, unconfirmed bool) {
 		b.Lock()
 		b.generation++
 		b.pending -= size
 		b.used += added
+		if unconfirmed && added > 0 {
+			if b.unconfirmed == nil {
+				b.unconfirmed = make(map[string]int64)
+			}
+			b.unconfirmed[path] += added
+		}
 		b.Unlock()
 	}, nil
+}
+
+// Count an unconfirmed append until its checkpoint is written or its bytes
+// are trimmed. A totals refresh only sees the saved checkpoints.
+func (d *dvrRuntime) reconcileDVRAppend(path string, trimmed int64) {
+	b := &d.appendBudget
+	b.Lock()
+	defer b.Unlock()
+	if n := b.unconfirmed[path]; n > 0 {
+		b.used -= min(n, trimmed)
+		delete(b.unconfirmed, path)
+		b.generation++
+	}
 }
 
 // dvrSpace is the recordings folder's use and the disk's free space.
@@ -115,12 +135,16 @@ func (d *dvrRuntime) cleanStorage(ctx context.Context, need int64) (dvrSpace, er
 	b := &d.appendBudget
 	b.Lock()
 	generation := b.generation
+	var unconfirmed int64
+	for _, size := range b.unconfirmed {
+		unconfirmed += size
+	}
 	b.Unlock()
 	totals, err := d.store.Totals(ctx, 0)
 	if err != nil {
 		return dvrSpace{}, err
 	}
-	used := totals.Bytes
+	used := totals.Bytes + unconfirmed
 	if set.MaxBytes > 0 {
 		pending, err := d.store.PendingRemovalBytes(ctx)
 		if err != nil {

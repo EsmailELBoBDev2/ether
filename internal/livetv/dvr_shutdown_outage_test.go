@@ -203,3 +203,50 @@ func TestDVRClusterKeepsBatchWhenCommitReplyIsLost(t *testing.T) {
 		t.Fatalf("recovered file: %q, checkpoint %d, %v", got, rec.SizeBytes, err)
 	}
 }
+
+func TestDVRShutdownDuringAccountLookupDoesNotRenew(t *testing.T) {
+	rawURL := os.Getenv(store.TestPostgresEnv)
+	if rawURL == "" {
+		t.Skip("requires PostgreSQL")
+	}
+	ctx := t.Context()
+	wire, proxy := newDVRDatabaseWire(t, rawURL)
+	db, err := store.OpenTestPostgres(ctx, proxy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	run, cancel := context.WithCancel(ctx)
+	defer cancel()
+	dir, now := t.TempDir(), time.Now()
+	s := testService(t, Options{DB: db, DVR: func() DVRSettings { return DVRSettings{Dir: dir} },
+		InputUser: func(ctx context.Context) (*core.User, error) {
+			wire.switchTo("silent")
+			cancel()
+			return nil, ctx.Err()
+		}})
+	job := dvr.Job{ID: "shutdown-during-account", UserID: 1, Programme: dvr.Programme{
+		ID: "fixture", ChannelID: "fixture", Title: "Programme", Start: now, End: now.Add(time.Minute),
+	}}
+	if err := s.recorder.store.InsertJob(ctx, &job); err != nil {
+		t.Fatal(err)
+	}
+	r := &dvrRecorder{d: s.recorder, job: job}
+	defer claimDVRFixture(t, r)()
+	defer wire.switchTo("")
+	db.SetMaxIdleConns(0)
+	done := make(chan struct{})
+	go func() { defer close(done); r.run(run) }()
+	select {
+	case <-done:
+	case <-time.After(4 * time.Second):
+		wire.switchTo("")
+		<-done
+		t.Fatal("shutdown renewed the lease against a silent database after cancelling the account lookup")
+	}
+	wire.switchTo("")
+	saved, err := s.recorder.store.Job(ctx, job.ID)
+	if err != nil || !saved.Status.Pending() {
+		t.Fatalf("shutdown changed the scheduled recording: %s, %v", saved.Status, err)
+	}
+}

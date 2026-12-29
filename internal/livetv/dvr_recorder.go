@@ -136,18 +136,21 @@ func (r *dvrRecorder) run(parent context.Context) {
 		if err == nil {
 			break
 		}
+		if ctx.Err() != nil {
+			return
+		}
 		if err == core.ErrNotFound {
-			if ctx.Err() == nil {
-				r.finishOrFail(bg, "the account that scheduled this recording is gone")
-			}
+			r.finishOrFail(bg, "the account that scheduled this recording is gone")
 			return
 		}
-		if ctx.Err() == nil {
-			log.Warn("dvr account lookup failed", "error", err)
-		}
-		if err := r.d.store.WithLease(bg, r.lease, dvrLeaseFor, func(dvr.LeaseTx) error { return nil }); err != nil {
+		log.Warn("dvr account lookup failed", "error", err)
+		sent := s.o.Now()
+		if err := dvrDatabaseAttempt(ctx, func(ctx context.Context) error {
+			return r.d.store.WithLease(ctx, r.lease, dvrLeaseFor, nil)
+		}); err != nil {
 			return
 		}
+		r.leaseSent = sent
 		r.wait(ctx, 5*time.Second, r.end)
 	}
 	if r.stopRequested() {
@@ -188,6 +191,9 @@ func (r *dvrRecorder) run(parent context.Context) {
 	}
 	rec, f, err := r.open(bg)
 	if err != nil {
+		if errors.Is(err, dvr.ErrLeaseLost) {
+			return
+		}
 		if dvrDatabaseError(err) {
 			r.retryRelease = true
 			return
@@ -396,7 +402,7 @@ func (r *dvrRecorder) open(ctx context.Context) (dvr.Recording, *os.File, error)
 	sent := r.d.s.o.Now()
 	err = r.d.store.WithLease(ctx, r.lease, dvrLeaseFor, func(tx dvr.LeaseTx) error {
 		var err error
-		f, err = openDVRFile(dir, &rec)
+		f, err = r.openDVRFile(dir, &rec)
 		if err != nil {
 			return err
 		}
@@ -411,6 +417,9 @@ func (r *dvrRecorder) open(ctx context.Context) (dvr.Recording, *os.File, error)
 	}
 	if err == nil {
 		r.leaseSent = sent
+		if f != nil {
+			r.d.reconcileDVRAppend(rec.Path, 0)
+		}
 	}
 	return rec, f, err
 }
@@ -419,7 +428,7 @@ func dvrHasCheckpoint(rec dvr.Recording) bool {
 	return rec.SizeBytes > 0 || rec.DurationMS > 0 || rec.MediaPrefix != nil
 }
 
-func openDVRFile(dir string, rec *dvr.Recording) (*os.File, error) {
+func (r *dvrRecorder) openDVRFile(dir string, rec *dvr.Recording) (*os.File, error) {
 	hasMedia := dvrHasCheckpoint(*rec)
 	if !hasMedia {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -481,10 +490,15 @@ func openDVRFile(dir string, rec *dvr.Recording) (*os.File, error) {
 	}
 	if (rec.Capture != nil || rec.MediaPrefix != nil && rec.SizeBytes == 0) && info.Size() > rec.SizeBytes {
 		// Replay bytes written before the source checkpoint committed.
+		if err := r.checkFileLease(); err != nil {
+			_ = f.Close()
+			return nil, err
+		}
 		if err := f.Truncate(rec.SizeBytes); err != nil {
 			_ = f.Close()
 			return nil, err
 		}
+		r.d.reconcileDVRAppend(rec.Path, info.Size()-rec.SizeBytes)
 	} else {
 		rec.SizeBytes = info.Size()
 	}
@@ -511,6 +525,8 @@ func checkedDVRFileSize(root *os.Root, path string, rec dvr.Recording) (int64, e
 	return validateDVRFileSize(root, path, size, rec)
 }
 
+var readDVRMediaPrefix = io.ReadFull
+
 func validateDVRFileSize(root *os.Root, path string, size int64, rec dvr.Recording) (int64, error) {
 	if size < rec.SizeBytes || (size == 0 && rec.DurationMS > 0) {
 		return 0, errDVRMediaUnavailable
@@ -526,7 +542,7 @@ func validateDVRFileSize(root *os.Root, path string, size int64, rec dvr.Recordi
 		}
 		defer file.Close()
 		data := make([]byte, n)
-		if _, err := io.ReadFull(file, data); err != nil {
+		if _, err := readDVRMediaPrefix(file, data); err != nil {
 			return 0, err
 		}
 		sum := sha256.Sum256(data)
@@ -933,16 +949,25 @@ func (r *dvrRecorder) finish(ctx context.Context, rec dvr.Recording, prog dvrPro
 			}
 			prog.bytes = max(size, 0)
 			if size > 0 {
+				if err := r.checkFileLease(); err != nil {
+					return err
+				}
 				if err := root.Rename(partial, rel); err != nil {
 					return err
 				}
 			} else if size == 0 {
+				if err := r.checkFileLease(); err != nil {
+					return err
+				}
 				if err := root.Remove(partial); err != nil {
 					return err
 				}
 			}
 		}
 		if prog.bytes == 0 && final == 0 {
+			if err := r.checkFileLease(); err != nil {
+				return err
+			}
 			return root.Remove(rel)
 		}
 		return nil
@@ -1017,6 +1042,7 @@ func (r *dvrRecorder) finish(ctx context.Context, rec dvr.Recording, prog dvrPro
 		log.Warn("dvr finalization failed", "error", err)
 		return
 	}
+	r.d.reconcileDVRAppend(rec.Path, 0)
 	r.retryRelease = false
 	if r.job.Status == dvr.JobFailed {
 		log.Warn("dvr recording failed", "reason", r.job.Reason)

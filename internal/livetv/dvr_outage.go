@@ -104,11 +104,15 @@ func (f *dvrAppend) Truncate(size int64) error {
 	return nil
 }
 
-func (r *dvrRecorder) checkAppendLease() error {
+func (r *dvrRecorder) checkFileLease() error {
 	// A disconnected transaction loses its lock and any tentative renewal.
 	// Use the last committed lease before each file operation. An operation
 	// already in the kernel can still finish, as it could before buffering.
-	if r.d.s.clustered() && !r.d.s.o.Now().Before(r.leaseSent.Add(dvrLeaseFor-dvrBufferLeaseMargin)) {
+	sent := r.leaseSent
+	if sent.IsZero() {
+		sent = r.lease.SentAt
+	}
+	if r.d.s.clustered() && !r.d.s.o.Now().Before(sent.Add(dvrLeaseFor-dvrBufferLeaseMargin)) {
 		return dvr.ErrLeaseLost
 	}
 	return nil
@@ -179,21 +183,29 @@ func (r *dvrRecorder) writeProgress(ctx context.Context, f dvrAppendFile, rec *d
 
 func (r *dvrRecorder) writeProgressUntil(ctx context.Context, f dvrAppendFile, rec *dvr.Recording, next dvrProgress, position int64, until time.Time, parts ...[]byte) (bool, error) {
 	recovering := r.databaseAway()
+	sharedFlush := recovering && r.d.s.clustered()
 	withLease := r.d.store.WithLease
 	if recovering && !r.d.s.clustered() {
 		withLease = r.d.store.RenewOwnedLease
 	}
-	file := &dvrAppend{dvrAppendFile: f, check: r.checkAppendLease}
+	file := &dvrAppend{dvrAppendFile: f, check: r.checkFileLease}
 	var size int64
 	for _, part := range parts {
 		size += int64(len(part))
 	}
-	if size != 0 {
-		release, err := r.d.reserveDVRAppend(rec.Path, size, recovering)
+	var release func(int64, bool)
+	commitConfirmed := false
+	defer func() {
+		if release != nil {
+			release(file.added, !commitConfirmed)
+		}
+	}()
+	if size != 0 && !sharedFlush {
+		var err error
+		release, err = r.d.reserveDVRAppend(rec.Path, size, recovering)
 		if err != nil {
 			return false, err
 		}
-		defer func() { release(file.added) }()
 	}
 	saved, appended := *rec, false
 	var sent time.Time
@@ -205,12 +217,30 @@ func (r *dvrRecorder) writeProgressUntil(ctx context.Context, f dvrAppendFile, r
 					return errDVRWriteInterrupted
 				}
 				if size != 0 {
+					if sharedFlush {
+						if err := tx.LockRecordingVolume(); err != nil {
+							return err
+						}
+					}
 					if err := fileIO(func() error {
+						if r.buffer.expired(r.d.s.o.Now()) {
+							return errDVRWriteInterrupted
+						}
 						if retry {
 							if err := file.Truncate(position); err != nil {
 								return err
 							}
 							appended = false
+						}
+						if sharedFlush {
+							if release != nil {
+								release(file.added, false)
+							}
+							var err error
+							release, err = r.d.reserveDVRAppend(rec.Path, size, true)
+							if err != nil {
+								return err
+							}
 						}
 						err := writeDVRParts(file, position, parts...)
 						appended = err == nil
@@ -236,6 +266,8 @@ func (r *dvrRecorder) writeProgressUntil(ctx context.Context, f dvrAppendFile, r
 		err = write(false)
 	}
 	if err == nil {
+		commitConfirmed = true
+		r.d.reconcileDVRAppend(rec.Path, 0)
 		*rec = saved
 		r.leaseSent = sent
 		if recovering {
@@ -281,7 +313,7 @@ func (r *dvrRecorder) appendWithLease(ctx context.Context, f *os.File, rec *dvr.
 		return err
 	}
 	file := &dvrAppend{dvrAppendFile: f}
-	defer func() { release(file.added) }()
+	defer func() { release(file.added, true) }()
 	return writeDVRParts(file, prev.bytes, init, data)
 }
 
@@ -348,11 +380,11 @@ func (r *dvrRecorder) releaseBufferedPieces() {
 	r.buffer.bytes, r.buffer.parts = 0, nil
 }
 
-func (r *dvrRecorder) saveOfflineProgress(ctx context.Context, user *core.User, file *os.File, rec *dvr.Recording, progress dvrProgress) error {
+func (r *dvrRecorder) saveOfflineProgress(ctx context.Context, user *core.User, file dvrAppendFile, rec *dvr.Recording, progress dvrProgress) error {
 	return r.saveOfflineProgressUntil(ctx, user, file, rec, progress, time.Time{})
 }
 
-func (r *dvrRecorder) saveOfflineProgressUntil(ctx context.Context, user *core.User, file *os.File, rec *dvr.Recording, progress dvrProgress, until time.Time) error {
+func (r *dvrRecorder) saveOfflineProgressUntil(ctx context.Context, user *core.User, file dvrAppendFile, rec *dvr.Recording, progress dvrProgress, until time.Time) error {
 	if r.buffer.expired(r.d.s.o.Now()) {
 		return errDVRWriteInterrupted
 	}

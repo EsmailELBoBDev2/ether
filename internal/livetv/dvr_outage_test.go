@@ -165,6 +165,7 @@ func TestDVRStandaloneDatabaseOutage(t *testing.T) {
 		name                  string
 		outage                time.Duration
 		ends, reserve, folder bool
+		recount               bool
 		withdraw              bool
 		silent, thenDrop      bool
 	}{
@@ -175,6 +176,7 @@ func TestDVRStandaloneDatabaseOutage(t *testing.T) {
 		{name: "permission withdrawn after last piece", outage: 20 * time.Second, ends: true, withdraw: true},
 		{name: "disk reserve while disconnected", outage: 20 * time.Second, reserve: true},
 		{name: "recordings folder limit while disconnected", outage: 20 * time.Second, folder: true},
+		{name: "folder limit across two outages and a recount", outage: 20 * time.Second, folder: true, recount: true},
 		{name: "silent database", outage: 20 * time.Second, silent: true},
 		{name: "hang followed by refusal", outage: 20 * time.Second, silent: true, thenDrop: true},
 	} {
@@ -262,7 +264,7 @@ func TestDVRStandaloneDatabaseOutage(t *testing.T) {
 				s.mu.Unlock()
 				return ss.info, nil
 			}
-			lost, recovered := false, false
+			lost, recovered, recounted := false, false, false
 			var held *time.Timer
 			defer func() {
 				if held != nil {
@@ -288,6 +290,21 @@ func TestDVRStandaloneDatabaseOutage(t *testing.T) {
 					}
 					lost = true
 				}
+				if row.recount && lost && !recounted && !now().Before(start.Add(22*time.Second)) {
+					wire.switchTo("")
+					availability.OK()
+					totals, totalsErr := s.recorder.store.Totals(ctx, 0)
+					s.recorder.storageMu.Lock()
+					space, err := s.recorder.cleanStorage(ctx, 0)
+					s.recorder.storageMu.Unlock()
+					if totalsErr != nil || totals.Bytes != 6<<20 || err != nil || space.Used != 33<<20 || !r.offline.Load() {
+						t.Errorf("recount lost uncheckpointed media: database %d, budget %d, errors %v and %v",
+							totals.Bytes, space.Used, totalsErr, err)
+					}
+					wire.switchTo("refused")
+					availability.Fail(errors.New("connection refused after recount"))
+					recounted = true
+				}
 				if lost && !recovered && !now().Before(returnTime) {
 					wire.switchTo("")
 					if row.withdraw {
@@ -312,12 +329,20 @@ func TestDVRStandaloneDatabaseOutage(t *testing.T) {
 				}
 			}
 			r.run(ctx)
+			if row.recount && !recounted {
+				t.Fatal("storage was never recounted before the next cut")
+			}
 			wire.switchTo("")
 			availability.OK()
 			rec, err := s.recorder.store.RecordingForJob(ctx, job.ID)
 			if err != nil {
 				t.Fatal(err)
 			}
+			defer func() {
+				if err := s.recorder.store.DeleteRecording(ctx, rec.ID); err != nil {
+					t.Error(err)
+				}
+			}()
 			got, _ := os.ReadFile(rec.Path)
 			expected := numPieces
 			status := dvr.JobCompleted

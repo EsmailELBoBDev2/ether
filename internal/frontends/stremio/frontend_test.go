@@ -756,11 +756,85 @@ func TestSeriesPublicationWait(t *testing.T) {
 				w := httptest.NewRecorder()
 				inst.Handler().ServeHTTP(w, httptest.NewRequest("GET", "/stremio/valid/meta/series/tmdb:42.json", nil))
 				body := w.Body.String()
-				budget := core.ColdPublicationWait(t.Context())
-				if w.Code != 200 || time.Since(start) != min(budget, delay) || !strings.Contains(body, "First") || strings.Contains(body, "Second") != (delay < budget) || strings.Contains(body, `"cacheMaxAge":0`) != (delay > budget) {
+				if w.Code != 200 || time.Since(start) != delay || !strings.Contains(body, "First") || !strings.Contains(body, "Second") || strings.Contains(body, `"cacheMaxAge":0`) {
 					t.Fatalf("after %v got %d %s", time.Since(start), w.Code, body)
 				}
 			})
+		})
+	}
+}
+
+func TestPendingSeriesUsesOneSnapshot(t *testing.T) {
+	episodes := make([]core.Title, 502)
+	for n := range episodes {
+		episodes[n] = core.Title{Key: core.EpisodeKey(42, 1, n+1), Type: core.TypeEpisode, Episode: n + 1}
+	}
+	stored := episodes[1:]
+	reads := 0
+	exp := frontendtest.Experience{ChildrenFunc: func(ctx context.Context, _ *frontend.Viewer, _ frontend.Device, key frontend.RatingKey, q frontend.ItemQuery) (frontend.Page, error) {
+		if !core.ReportPendingEpisodeList(ctx, key) {
+			return core.Page{}, core.ErrDetailPending
+		}
+		reads++
+		snapshot := stored
+		stored = episodes // Episode one commits just after this read.
+		end := len(snapshot)
+		if q.Limit > 0 {
+			end = min(end, q.Offset+q.Limit)
+		}
+		return core.Page{Items: snapshot[q.Offset:end], Total: len(snapshot)}, nil
+	}}
+	i := instance{host: frontend.Host{Experience: exp}}
+	videos, partial, err := i.seriesVideos(t.Context(), &frontend.Viewer{ID: 7}, frontend.Device{}, core.ShowKey(42), core.Title{}, nil)
+	if err != nil || !partial || len(videos) != 501 || reads != 1 {
+		t.Fatalf("%d reads, %d videos, partial %v, err %v", reads, len(videos), partial, err)
+	}
+	for n, video := range videos {
+		if video["episode"] != n+2 {
+			t.Fatalf("index %d got %v", n, video)
+		}
+	}
+}
+
+func TestSeriesAfterPublicationFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		err    error
+		stored bool
+		status int
+	}{
+		{"pending", core.ErrDetailPending, true, 200},
+		{"failed", core.ErrNotAvailable, true, 200},
+		{"empty", core.ErrDetailPending, false, 503},
+		{"denied", core.ErrUnauthorized, true, 503},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			exp := frontendtest.Experience{
+				ItemFunc: func(_ context.Context, req frontend.ItemRequest) (frontend.ItemDetail, error) {
+					return frontend.ItemDetail{Title: frontend.Title{Key: req.Key, Type: "show", Title: "Series"}}, nil
+				},
+				ChildrenFunc: func(ctx context.Context, _ *frontend.Viewer, _ frontend.Device, key frontend.RatingKey, _ frontend.ItemQuery) (frontend.Page, error) {
+					if !core.ReportPendingEpisodeList(ctx, key) {
+						return core.Page{}, tc.err
+					}
+					if !tc.stored {
+						return core.Page{}, nil
+					}
+					return core.Page{Items: []core.Title{{Key: core.EpisodeKey(42, 1, 1), Type: "episode", Title: "First"}}, Total: 1}, nil
+				},
+			}
+			identity := frontendtest.Identity{ResolveFunc: func(context.Context, string) (*frontend.Viewer, error) { return &frontend.Viewer{ID: 7}, nil }}
+			inst, err := (Frontend{}).Mount(t.Context(), frontend.Host{Identity: identity, Experience: exp, Sessions: frontendtest.Sessions{}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer inst.Close(context.Background())
+			w := httptest.NewRecorder()
+			inst.Handler().ServeHTTP(w, httptest.NewRequest("GET", "/stremio/valid/meta/series/tmdb:42.json", nil))
+			body := w.Body.String()
+			if w.Code != tc.status || strings.Contains(body, "First") != (tc.status == 200) || strings.Contains(body, `"cacheMaxAge":0`) != (tc.status == 200) {
+				t.Fatalf("got %d %s", w.Code, body)
+			}
 		})
 	}
 }

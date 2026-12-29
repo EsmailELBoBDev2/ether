@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
@@ -106,38 +105,27 @@ func pluginItemRefs(ctx context.Context, viewer *frontend.Viewer, refs frontend.
 	return refs.RefsForKeys(ctx, viewer, keys)
 }
 
-// A complete series read can wait until the request ends. Limit only its
-// publication wait, leaving ordinary database reads on the request clock.
+// Give the complete list its normal wait. Only a failed catalogue load
+// may fall back to visible episodes already stored for this show.
 func (i *instance) seriesVideos(ctx context.Context, viewer *frontend.Viewer, device frontend.Device, key frontend.RatingKey, title frontend.Title, refs frontend.KindRefKeys) ([]map[string]any, bool, error) {
-	if key.Kind() != frontend.KindShow || key.IsPluginKey() {
-		videos, err := i.metaVideos(ctx, viewer, device, key, title, refs)
+	videos, err := i.metaVideos(ctx, viewer, device, key, title, refs, 500)
+	if err == nil || ctx.Err() != nil || key.Kind() != frontend.KindShow || key.IsPluginKey() ||
+		errors.Is(err, frontend.ErrUnauthorized) || errors.Is(err, frontend.ErrNotFound) {
 		return videos, false, err
 	}
-	read, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
-	read = frontend.WithPublicationWaitScope(read, func(wait func() error) error {
-		timer := time.AfterFunc(frontend.ColdPublicationWait(ctx), func() { cancel(frontend.ErrDetailPending) })
-		defer timer.Stop()
-		return wait()
-	})
-	videos, err := i.metaVideos(read, viewer, device, key, title, refs)
-	if err == nil || ctx.Err() != nil || (!errors.Is(err, frontend.ErrDetailPending) && context.Cause(read) != frontend.ErrDetailPending) {
-		return videos, false, err
-	}
+	// One snapshot: an earlier episode can arrive and shift every page offset.
 	preview, pending := frontend.WithPendingEpisodeList(frontend.WithColdPublicationWait(ctx, 0), key)
-	videos, err = i.metaVideos(preview, viewer, device, key, title, refs)
-	if err == nil && pending() && len(videos) == 0 {
-		// With nothing to show, retain the original complete read.
-		videos, err = i.metaVideos(ctx, viewer, device, key, title, refs)
-		return videos, false, err
+	stored, readErr := i.metaVideos(preview, viewer, device, key, title, refs, 0)
+	if readErr != nil || len(stored) == 0 {
+		return nil, false, err
 	}
-	return videos, pending(), err
+	return stored, pending(), nil
 }
 
-func (i *instance) metaVideos(ctx context.Context, viewer *frontend.Viewer, device frontend.Device, key frontend.RatingKey, title frontend.Title, refs frontend.KindRefKeys) ([]map[string]any, error) {
+func (i *instance) metaVideos(ctx context.Context, viewer *frontend.Viewer, device frontend.Device, key frontend.RatingKey, title frontend.Title, refs frontend.KindRefKeys, limit int) ([]map[string]any, error) {
 	videos := make([]map[string]any, 0)
 	for offset := 0; ; {
-		page, err := i.host.Experience.Children(ctx, viewer, device, key, frontend.ItemQuery{Offset: offset, Limit: 500, Recursive: true})
+		page, err := i.host.Experience.Children(ctx, viewer, device, key, frontend.ItemQuery{Offset: offset, Limit: limit, Recursive: true})
 		if err != nil {
 			return nil, err
 		}
@@ -169,7 +157,7 @@ func (i *instance) metaVideos(ctx context.Context, viewer *frontend.Viewer, devi
 			}
 		}
 		offset += len(page.Items)
-		if len(page.Items) == 0 || offset >= page.Total {
+		if limit == 0 || len(page.Items) == 0 || offset >= page.Total {
 			return videos, nil
 		}
 	}

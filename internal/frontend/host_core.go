@@ -508,11 +508,6 @@ func WithColdPublicationWait(ctx context.Context, wait time.Duration) context.Co
 	return core.WithColdPublicationWait(ctx, wait)
 }
 
-// ColdPublicationWait returns the catalogue allowance for one publication.
-func ColdPublicationWait(ctx context.Context) time.Duration {
-	return core.ColdPublicationWait(ctx)
-}
-
 // WithPublicationWaitScope lets a request yield admission while publication runs.
 func WithPublicationWaitScope(ctx context.Context, scope func(func() error) error) context.Context {
 	return core.WithPublicationWaitScope(ctx, scope)

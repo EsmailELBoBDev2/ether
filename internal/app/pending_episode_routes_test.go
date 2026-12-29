@@ -31,7 +31,7 @@ func checkEpisodeRoutes(t *testing.T, publisher string) {
 	gate := make(chan struct{})
 	release := sync.OnceFunc(func() { close(gate) })
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.Contains(r.URL.Path, "/season/") {
+		if strings.Contains(r.URL.Path, "/season/") && (publisher != "stremio" || strings.Contains(r.URL.Path, "/season/2")) {
 			select {
 			case started <- struct{}{}:
 			default:
@@ -61,7 +61,11 @@ func checkEpisodeRoutes(t *testing.T, publisher string) {
 	const id = 7331
 	show, season := core.ShowKey(id), core.SeasonKey(id, 1)
 	day := time.Date(2021, 10, 29, 0, 0, 0, 0, time.UTC)
-	if err := a.catalog.UpsertDetailedTitle(ctx, core.Title{Key: show, Type: core.TypeShow, IDs: core.IDs{TMDB: id}, Title: "Series 7331", Released: day, ChildCount: 1, LeafCount: 2}); err != nil {
+	seasons := 1
+	if publisher == "stremio" {
+		seasons = 2
+	}
+	if err := a.catalog.UpsertDetailedTitle(ctx, core.Title{Key: show, Type: core.TypeShow, IDs: core.IDs{TMDB: id}, Title: "Series 7331", Released: day, ChildCount: seasons, LeafCount: 2 * seasons}); err != nil {
 		t.Fatal(err)
 	}
 	for _, title := range []core.Title{
@@ -69,6 +73,11 @@ func checkEpisodeRoutes(t *testing.T, publisher string) {
 		{Key: core.EpisodeKey(id, 1, 1), Type: core.TypeEpisode, ShowKey: show, ParentKey: season, Season: 1, Episode: 1, Title: "Part 1", Released: day},
 	} {
 		if err := a.catalog.UpsertTitle(ctx, title, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if seasons == 2 {
+		if err := a.catalog.UpsertTitle(ctx, core.Title{Key: core.SeasonKey(id, 2), Type: core.TypeSeason, ShowKey: show, Season: 2, Title: "Season 2", Released: day, ChildCount: 2}, false); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -120,15 +129,15 @@ func checkEpisodeRoutes(t *testing.T, publisher string) {
 					read = core.WithPublicationWaitScope(read, func(wait func() error) error {
 						if phase == "cancel" {
 							cancel()
+						} else if publisher == "stremio" {
+							timer := time.AfterFunc(5*time.Second, release)
+							defer timer.Stop()
 						} else {
 							release()
 						}
 						return wait()
 					})
 				case "pending":
-					if tc.app == "stremio" {
-						break
-					}
 					read = core.WithPublicationWaitScope(read, func(func() error) error { return core.ErrDetailPending })
 				}
 				r := httptest.NewRequest("GET", tc.path, nil).WithContext(read)
@@ -154,6 +163,9 @@ func checkEpisodeRoutes(t *testing.T, publisher string) {
 					if tc.app == "stremio" && !strings.Contains(b, `"cacheMaxAge":0`) {
 						t.Error("missing zero cache age")
 					}
+				}
+				if publisher == "stremio" && (strings.Count(b, `"season":2`) != 2 || strings.Contains(b, `"cacheMaxAge":0`)) {
+					t.Errorf("expected both seasons without a fallback: %.900s", b)
 				}
 				if w.Code != 200 || !strings.Contains(b, "Part 1") || strings.Contains(b, "Part 2") != (phase == "complete" || phase == "publish") {
 					t.Errorf("%s unexpected list: %d %.220s", tc.path, w.Code, b)

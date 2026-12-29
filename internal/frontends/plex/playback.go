@@ -3808,13 +3808,6 @@ func (s *Server) handleTranscodeStop(w http.ResponseWriter, r *http.Request) {
 	if !transcodeControlSession(w, r) {
 		return
 	}
-	// Lookup and owner locks must survive the same disconnect as Stop.
-	_ = frontend.StopAfterRequest(r.Context(), func(ctx context.Context) error {
-		s.finishTranscodeStop(w, r.WithContext(ctx))
-		return nil
-	})
-}
-func (s *Server) finishTranscodeStop(w http.ResponseWriter, r *http.Request) {
 	id := sanitizeSessionID(r.URL.Query().Get("session"))
 	pr := FromContext(r.Context())
 	explicitStop := r.Method == http.MethodGet || r.Method == http.MethodPost
@@ -3823,14 +3816,23 @@ func (s *Server) finishTranscodeStop(w http.ResponseWriter, r *http.Request) {
 		// on another cluster node. Resolve the authenticated broker session.
 		if rt, b := s.brokerRuntime(), s.broker(); rt != nil && b != nil && pr.User != nil && id != "" {
 			access := s.plexAccess(pr)
-			if sid, err := rt.PlexSessionForPlayback(r.Context(), access, 0, pr.SessionID, id); err == nil && sid == id {
+			matched := false
+			err := frontend.StopAfterRequest(r.Context(), func(ctx context.Context) error {
+				sid, err := rt.PlexSessionForPlayback(ctx, access, 0, pr.SessionID, id)
+				if err != nil || sid != id {
+					return nil
+				}
+				matched = true
 				if explicitStop && pr.SessionID != "" {
 					access.DecisionStop = &frontend.StoppedDecisionSource{PlaybackID: pr.SessionID}
 				}
-				if err := b.Stop(r.Context(), access, sid); err != nil {
-					s.writeErr(w, r, err)
-					return
-				}
+				return b.Stop(ctx, access, sid)
+			})
+			if err != nil {
+				s.writeErr(w, r, err)
+				return
+			}
+			if matched {
 				w.WriteHeader(http.StatusOK)
 				return
 			}
@@ -3842,7 +3844,7 @@ func (s *Server) finishTranscodeStop(w http.ResponseWriter, r *http.Request) {
 		if s.svc().liveTV != nil && pr.User != nil && id != "" {
 			if liveID, le, ok := s.liveManifests.lookup(id); ok && le.userID == pr.User.ID && (s.liveTVEnabled() || s.isCatchUpSession(pr.User, liveID)) {
 				s.liveManifests.dropByID(liveID)
-				_ = s.stopLiveSession(r.Context(), liveID, pr)
+				_ = frontend.StopAfterRequest(r.Context(), func(ctx context.Context) error { return s.stopLiveSession(ctx, liveID, pr) })
 				w.WriteHeader(http.StatusOK)
 				return
 			}
@@ -3902,25 +3904,32 @@ func (s *Server) finishTranscodeStop(w http.ResponseWriter, r *http.Request) {
 		// Broker Stop would release it. The last encoder stops the broker
 		// session that owns the source.
 		if !superseded && !shared {
-			s.endVersionFlow(r.Context(), playIdentityKey{userID: e.userID, clientID: e.clientID, key: e.key})
-			if lookup := s.brokerRuntime(); lookup != nil && pr.User != nil {
-				sid, lookupErr := lookup.PlexSessionForPlayback(r.Context(), s.plexAccess(pr), e.key, pr.SessionID, id)
-				if lookupErr == nil && sid != "" {
-					playID, known := lookup.PlexSessionSource(sid)
-					if sid == id || (known && playID == e.playID) {
-						if b := s.broker(); b != nil {
-							access := s.plexAccess(pr)
-							access.Item = e.key
-							if explicitStop {
-								access.DecisionStop = &frontend.StoppedDecisionSource{PlaybackID: e.playbackID, SourceID: e.playID}
-							}
-							if err := b.Stop(r.Context(), access, sid); err != nil {
-								s.writeErr(w, r, err)
-								return
-							}
-						}
-					}
+			// Both gates are held and this encoder still owns the source.
+			// A disconnect must not interrupt the lookup or the resulting stop.
+			err := frontend.StopAfterRequest(r.Context(), func(ctx context.Context) error {
+				s.endVersionFlow(ctx, playIdentityKey{userID: e.userID, clientID: e.clientID, key: e.key})
+				lookup, b := s.brokerRuntime(), s.broker()
+				if lookup == nil || b == nil || pr.User == nil {
+					return nil
 				}
+				access := s.plexAccess(pr)
+				sid, lookupErr := lookup.PlexSessionForPlayback(ctx, access, e.key, pr.SessionID, id)
+				if lookupErr != nil || sid == "" {
+					return nil
+				}
+				playID, known := lookup.PlexSessionSource(sid)
+				if sid != id && (!known || playID != e.playID) {
+					return nil
+				}
+				access.Item = e.key
+				if explicitStop {
+					access.DecisionStop = &frontend.StoppedDecisionSource{PlaybackID: e.playbackID, SourceID: e.playID}
+				}
+				return b.Stop(ctx, access, sid)
+			})
+			if err != nil {
+				s.writeErr(w, r, err)
+				return
 			}
 		}
 		if s.transcoder() != nil {

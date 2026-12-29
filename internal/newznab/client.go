@@ -3634,9 +3634,11 @@ func (c *Client) fetchNZB(ctx context.Context, r core.Release) ([]byte, bool, er
 			if errors.As(err, &limited) {
 				err = c.recordRateLimit(hctx, limited.RetryAfter, err)
 			}
+			c.noteBackendRefused(withAPIFunction(hctx, functionDownload), err)
 			return nil, reserved, err
 		}
 		if reserved {
+			c.noteAccountAccepted(functionDownload, began)
 			c.throttleRecovered(hctx, began)
 		}
 		if err := wholeNZB(body); err != nil {
@@ -3830,6 +3832,10 @@ func (c *Client) backend() (Backend, error) {
 // caller's fleet search coverage is marked incomplete.
 func (c *Client) backendSearch(ctx context.Context, req core.SearchRequest) ([]core.Release, bool, error) {
 	started := time.Now()
+	ctx = withAPIFunction(ctx, functionSearch)
+	if err := c.accountRest(ctx, false); err != nil {
+		return nil, false, err
+	}
 	b, err := c.backend()
 	if err != nil {
 		return nil, false, err
@@ -3947,6 +3953,7 @@ func FinishBackendLookup(ctx context.Context, err error) error {
 // (GuardSeasonRequest) goes behind the guard and is counted.
 func (c *Client) stampBackend(ctx context.Context, kind string, seasonRow bool, run func(context.Context, func(context.Context, string) error) ([]core.Release, error)) ([]core.Release, error) {
 	started := time.Now()
+	began := c.now()
 	admitted := false
 	hits := 0
 	var refused error
@@ -4000,8 +4007,9 @@ func (c *Client) stampBackend(ctx context.Context, kind string, seasonRow bool, 
 		hostURL = c.Config().URL
 	}
 	prl := &partialRateLimit{}
+	prf := &partialRefused{}
 	ctx = c.withCooldownAccount(ctx)
-	runCtx := context.WithValue(ctx, partialRateLimitKey{}, prl)
+	runCtx := context.WithValue(context.WithValue(ctx, partialRateLimitKey{}, prl), partialRefusedKey{}, prf)
 	guard := func(ctx context.Context, do func(context.Context) ([]core.Release, error)) ([]core.Release, error) {
 		if stremio {
 			rows, err := do(context.WithValue(ctx, backendLookupKey{}, finishLookup))
@@ -4066,9 +4074,22 @@ func (c *Client) stampBackend(ctx context.Context, kind string, seasonRow bool, 
 		if errors.As(err, &rl) && !errors.Is(err, ErrSharedFailure) && !limitRecorded {
 			err = c.recordRateLimit(ctx, rl.RetryAfter, err)
 		}
+		// A bare 403 in a search that also got an answer rests
+		// nothing: the same account was accepted a moment before, so
+		// the refusal is about that title, not the account. A refused
+		// sign-in (401, login) still rests.
+		var rf *AccountRefusedError
+		if !(errors.As(err, &rf) && rf.Code == http.StatusForbidden && len(results) > 0) {
+			c.noteBackendRefused(ctx, err)
+		}
 	} else if rl := prl.get(); rl != nil {
 		_ = c.recordRateLimit(ctx, rl.RetryAfter, rl)
+	} else if rf := prf.get(); rf != nil && rf.Code != http.StatusForbidden {
+		// A partial refusal by definition follows a success, so a
+		// bare 403 there never rests the account.
+		c.noteBackendRefused(withAPIFunction(ctx, functionSearch), rf)
 	} else if hits > 0 {
+		c.noteAccountAccepted(functionSearch, began)
 		c.throttleRecovered(ctx, started)
 	}
 	if err == nil {

@@ -121,6 +121,79 @@ func (p *partialRateLimit) get() *RateLimitError {
 	return p.rl
 }
 
+// AccountRefusedError is a backend's account refusal: the site turned
+// Ether's key, login or session away (Code is its HTTP status when it
+// gave one, else 0). The Client rests the account exactly as for a
+// Newznab refusal, so a backend never has to keep its own pause.
+type AccountRefusedError struct {
+	Code int
+	Err  error
+}
+
+func (e *AccountRefusedError) Error() string { return e.Err.Error() }
+
+func (e *AccountRefusedError) Unwrap() []error { return []error{e.Err, core.ErrSourceAuth} }
+
+// refusalCode is the status or document code that turned the account
+// away, from whichever refusal shape carries it, else 0.
+func refusalCode(err error) int {
+	var rest *accountRestError
+	if errors.As(err, &rest) {
+		return rest.code
+	}
+	var refused *AccountRefusedError
+	if errors.As(err, &refused) {
+		return refused.Code
+	}
+	var ae *APIError
+	if errors.As(err, &ae) {
+		// The document code says what the indexer meant; the HTTP
+		// status only says how it was carried (a 403 can carry a
+		// document "100 incorrect API key").
+		if ae.DocumentCode != 0 {
+			return ae.DocumentCode
+		}
+		if ae.HTTPStatus != 0 {
+			return ae.HTTPStatus
+		}
+		return ae.Code
+	}
+	return 0
+}
+
+type partialRefusedKey struct{}
+
+type partialRefused struct {
+	mu sync.Mutex
+	rf *AccountRefusedError
+}
+
+func (p *partialRefused) set(rf *AccountRefusedError) {
+	p.mu.Lock()
+	if p.rf == nil {
+		p.rf = rf
+	}
+	p.mu.Unlock()
+}
+
+func (p *partialRefused) get() *AccountRefusedError {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.rf
+}
+
+// NoteBackendAccountRefused records an account refusal observed after an
+// earlier lookup in the same backend search succeeded, so the Client
+// still rests the account while returning the partial results.
+func NoteBackendAccountRefused(ctx context.Context, rf *AccountRefusedError) {
+	if rf == nil {
+		return
+	}
+	if p, ok := ctx.Value(partialRefusedKey{}).(*partialRefused); ok && p != nil {
+		p.set(rf)
+	}
+}
+
 // NoteBackendRateLimit records a rate-limit response observed after an earlier
 // lookup in the same backend search succeeded, so the Client still pauses the
 // indexer while returning the partial results.

@@ -593,6 +593,7 @@ func (c *Client) resolveTorrent(ctx context.Context, r core.Release) (core.Relea
 			fetchRel.NZBURL = authURL
 		}
 		reserved := false
+		began := c.now()
 		out, err := b.ResolveTorrent(hctx, fetchRel, func(rctx context.Context, kind string) error {
 			if err := c.reserve(rctx, kind); err != nil {
 				return err
@@ -600,6 +601,11 @@ func (c *Client) resolveTorrent(ctx context.Context, r core.Release) (core.Relea
 			reserved = true
 			return nil
 		})
+		if err != nil {
+			c.noteBackendRefused(withAPIFunction(hctx, functionDownload), err)
+		} else if reserved {
+			c.noteAccountAccepted(functionDownload, began)
+		}
 		if err == nil && r.NZBURL != fetchRel.NZBURL && out.NZBURL == fetchRel.NZBURL {
 			out.NZBURL = r.NZBURL
 		}

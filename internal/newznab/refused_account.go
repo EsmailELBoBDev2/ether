@@ -2,6 +2,7 @@ package newznab
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -27,6 +28,7 @@ CREATE TABLE newznab_refused_accounts (
   since_ns BIGINT NOT NULL,
   retry_at_ns BIGINT NOT NULL,
   times INTEGER NOT NULL,
+  code INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (indexer_id, function)
 );`)
 }
@@ -75,6 +77,7 @@ const (
 
 type refusedState struct {
 	refused string // the function whose refusal began it
+	code    int    // what turned the account away; 403 alone is never a wrong key
 	times   int    // refusals in a row
 	since   time.Time
 	at      time.Time // the latest refusal
@@ -126,6 +129,7 @@ func apiFunction(ctx context.Context) string {
 type accountRestError struct {
 	name  string
 	until time.Time
+	code  int // what began the rest; a 403 is never reported as a wrong key
 }
 
 func (e *accountRestError) Error() string {
@@ -134,14 +138,42 @@ func (e *accountRestError) Error() string {
 func (e *accountRestError) Unwrap() error { return core.ErrSourceAuth }
 
 // accountRefused reports that ae turns the account away, not one request.
+// A 403 from the indexer's own address rests too: it can be an IP ban or a
+// challenge rather than a wrong key, and no owner text calls it one (B3).
 func (c *Client) accountRefused(ae *APIError, resp *http.Response) bool {
 	switch ae.DocumentCode {
 	case 100, 101, 102:
 		return true
 	case 0:
-		return resp.StatusCode == http.StatusUnauthorized && resp.Request != nil && c.ownAddress(resp.Request.URL.String())
+		return (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) && resp.Request != nil && c.ownAddress(resp.Request.URL.String())
 	}
 	return false
+}
+
+// refusedKey is the account a rest belongs to. A backend indexer's
+// credentials live in its settings, so there the whole search identity
+// is the endpoint: saving a new password ends the rest at once.
+func (c *Client) refusedKey() cooldownAccount {
+	account := c.cooldownAccount()
+	if cfg := c.Config(); cfg.UsesBackend() {
+		account.endpoint = searchIdentity(cfg)
+	}
+	return account
+}
+
+// noteBackendRefused rests the account for a backend's refusal, in the
+// function's name the request carries (searches are tagged in
+// backendSearch, downloads in their fetch paths).
+func (c *Client) noteBackendRefused(ctx context.Context, err error) {
+	var refused *AccountRefusedError
+	if !errors.As(err, &refused) {
+		return
+	}
+	code := refused.Code
+	if code == 0 {
+		code = http.StatusUnauthorized
+	}
+	c.noteAccountRefused(ctx, &APIError{Code: code, HTTPStatus: code, Description: "sign-in refused"})
 }
 
 func (c *Client) ownAddress(rawURL string) bool {
@@ -152,7 +184,7 @@ func (c *Client) ownAddress(rawURL string) bool {
 // loadRefusedAccount reads the rest a run before this one left, so that no
 // Play has to.
 func (c *Client) loadRefusedAccount() {
-	if c.db == nil || c.Config().UsesBackend() {
+	if c.db == nil {
 		return
 	}
 	c.refused.mu.Lock()
@@ -163,7 +195,7 @@ func (c *Client) loadRefusedAccount() {
 // loadRefusedLocked reads the stored rests once, and then now and again while
 // one lasts. A database that doesn't answer is asked again as seldom.
 func (c *Client) loadRefusedLocked(ctx context.Context) {
-	r, account, now := &c.refused, c.cooldownAccount(), c.now()
+	r, account, now := &c.refused, c.refusedKey(), c.now()
 	if r.account != account {
 		if r.account.id != "" {
 			r.loadedAt, r.unread = now, false // the change dropped what was stored
@@ -199,7 +231,7 @@ func (c *Client) loadRefusedLocked(ctx context.Context) {
 func (c *Client) readRefused(ctx context.Context, account cooldownAccount) (map[string]*refusedState, error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	rows, err := c.db.QueryContext(ctx, `SELECT function, refused, since_ns, retry_at_ns, times FROM newznab_refused_accounts WHERE indexer_id=? AND endpoint=?`, account.id, account.endpoint)
+	rows, err := c.db.QueryContext(ctx, `SELECT function, refused, since_ns, retry_at_ns, times, code FROM newznab_refused_accounts WHERE indexer_id=? AND endpoint=?`, account.id, account.endpoint)
 	if err != nil {
 		return nil, err
 	}
@@ -209,7 +241,7 @@ func (c *Client) readRefused(ctx context.Context, account cooldownAccount) (map[
 		var function string
 		var since int64
 		s := &refusedState{saved: true}
-		if err := rows.Scan(&function, &s.refused, &since, &s.stored, &s.times); err != nil {
+		if err := rows.Scan(&function, &s.refused, &since, &s.stored, &s.times, &s.code); err != nil {
 			return nil, err
 		}
 		s.since, s.until = time.Unix(0, since), time.Unix(0, s.stored)
@@ -223,8 +255,15 @@ func (c *Client) readRefused(ctx context.Context, account cooldownAccount) (map[
 // probe, and all others wait for its answer. Keep work never is that probe,
 // nor a request for capabilities, which many indexers answer without a key.
 func (c *Client) accountRest(ctx context.Context, send bool) error {
-	if core.IndexerPurpose(ctx) == core.IndexerPurposeTest || c.Config().UsesBackend() {
+	if core.IndexerPurpose(ctx) == core.IndexerPurposeTest {
 		return nil
+	}
+	if c.Config().UsesBackend() {
+		// A backend search is several lookups under one reservation
+		// apiece; claiming the single probe here would refuse the
+		// probe's own later lookups. The first whole search after the
+		// pause is the try instead (gated in backendSearch).
+		send = false
 	}
 	function := apiFunction(ctx)
 	r := &c.refused
@@ -238,7 +277,7 @@ func (c *Client) accountRest(ctx context.Context, send bool) error {
 	now := c.now()
 	_, _, caps := capsRequest(ctx)
 	if now.Before(rest.until) || caps || keepFlight(ctx) {
-		return &searchGapError{until: later(rest.until, now), err: &accountRestError{name: c.Name(), until: rest.until}}
+		return &searchGapError{until: later(rest.until, now), err: &accountRestError{name: c.Name(), until: rest.until, code: rest.code}}
 	}
 	if !send {
 		return nil
@@ -257,7 +296,7 @@ WHERE indexer_id=? AND function=? AND endpoint=? AND (retry_at_ns<=? OR retry_at
 				if rest, _ = r.restLocked(function); rest == nil {
 					return nil
 				} else if now.Before(rest.until) {
-					return &searchGapError{until: rest.until, err: &accountRestError{name: c.Name(), until: rest.until}}
+					return &searchGapError{until: rest.until, err: &accountRestError{name: c.Name(), until: rest.until, code: rest.code}}
 				}
 			} else {
 				rest.stored = until.UnixNano()
@@ -295,8 +334,11 @@ func (r *refusedAccount) refusedForLocked(function string, code int) string {
 // noteAccountRefused starts or lengthens the rest.
 func (c *Client) noteAccountRefused(ctx context.Context, ae *APIError) {
 	_, _, caps := capsRequest(ctx)
-	if caps || core.IndexerPurpose(ctx) == core.IndexerPurposeTest || c.requestCooldownAccount(ctx) != c.cooldownAccount() {
+	if caps || core.IndexerPurpose(ctx) == core.IndexerPurposeTest {
 		return
+	}
+	if account, ok := ctx.Value(cooldownAccountKey{}).(cooldownAccount); ok && account.id != c.refusedKey().id {
+		return // the refusal belongs to a configuration since replaced
 	}
 	function := apiFunction(ctx)
 	r := &c.refused
@@ -325,6 +367,9 @@ func (c *Client) noteAccountRefused(ctx context.Context, ae *APIError) {
 		}
 	}
 	rest.times++
+	if rest.code == 0 || rest.code == http.StatusForbidden {
+		rest.code = ae.Code // a clear key answer outranks an earlier 403
+	}
 	rest.at, rest.probe, rest.saved = now, false, false
 	rest.until = now.Add(refusedPause(rest.times))
 	rest.stored, r.loadedAt = rest.until.UnixNano(), now
@@ -355,9 +400,9 @@ func (c *Client) saveRefused(account cooldownAccount, name string, s refusedStat
 		if _, err := tx.ExecContext(ctx, `DELETE FROM newznab_refused_accounts WHERE indexer_id=? AND (?=1 OR function IN (?,?))`, account.id, store.BoolInt(name == wholeAccount), name, wholeAccount); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO newznab_refused_accounts(indexer_id, function, refused, endpoint, since_ns, retry_at_ns, times) VALUES (?,?,?,?,?,?,?)
-ON CONFLICT(indexer_id, function) DO UPDATE SET refused=excluded.refused, endpoint=excluded.endpoint, since_ns=excluded.since_ns, retry_at_ns=excluded.retry_at_ns, times=excluded.times`,
-			account.id, name, s.refused, account.endpoint, s.since.UnixNano(), s.stored, s.times); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO newznab_refused_accounts(indexer_id, function, refused, endpoint, since_ns, retry_at_ns, times, code) VALUES (?,?,?,?,?,?,?,?)
+ON CONFLICT(indexer_id, function) DO UPDATE SET refused=excluded.refused, endpoint=excluded.endpoint, since_ns=excluded.since_ns, retry_at_ns=excluded.retry_at_ns, times=excluded.times, code=excluded.code`,
+			account.id, name, s.refused, account.endpoint, s.since.UnixNano(), s.stored, s.times, s.code); err != nil {
 			return err
 		}
 		if err := tx.Commit(); err != nil {
@@ -389,7 +434,7 @@ func (c *Client) noteAccountUndecided(ctx context.Context) {
 func (c *Client) noteAccountAccepted(function string, began time.Time) {
 	r := &c.refused
 	r.mu.Lock()
-	if r.account != c.cooldownAccount() {
+	if r.account != c.refusedKey() {
 		r.mu.Unlock()
 		return
 	}
@@ -473,15 +518,23 @@ func (c *Client) endRefused(all bool) {
 	})
 }
 
-// restsRefused reports a known rest for the status pages.
-func (c *Client) restsRefused(ctx context.Context) bool {
-	if c.Config().UsesBackend() {
-		return false
-	}
+// refusedHealth reports a known rest for the status pages: "auth_failed"
+// when the indexer turned the key away, "refused" when only a 403 did
+// (which can be a ban or a challenge, never called a wrong key), and ""
+// when no rest worth telling of holds.
+func (c *Client) refusedHealth(ctx context.Context) string {
 	c.refused.mu.Lock()
 	defer c.refused.mu.Unlock()
 	c.loadRefusedLocked(ctx)
-	return c.refused.tellLocked()
+	if !c.refused.tellLocked() {
+		return ""
+	}
+	for _, s := range c.refused.rests {
+		if s.code != http.StatusForbidden {
+			return "auth_failed"
+		}
+	}
+	return "refused"
 }
 
 var (

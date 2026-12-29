@@ -1075,3 +1075,43 @@ func TestCleanLegacyHardwareWaitsForIdle(t *testing.T) {
 		}
 	})
 }
+
+func TestLegacyRefusalSurvivesBusyRestartUnchecked(t *testing.T) {
+	dir := t.TempDir()
+	path := makeSavedHardware(t, dir)
+	key, old, err := ReadCapabilityCache[hardwareCacheResult](path, hardwareCacheVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old.CheckedRefusals = false
+	old.Devices[0].Hardware.Encoders = []string{"h264_videotoolbox"}
+	if err := WriteCapabilityCache(path, hardwareCacheVersion, key, old); err != nil {
+		t.Fatal(err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		fr := newFakeRunner()
+		m := newDeferredManagerIn(t, fr, dir, WithHardwareCapabilityCache(path), testHardwareIdentity("GPU:driver1"), WithHardwareProbeIdle(func() bool { return false }))
+		m.StartHardwareDetection()
+		time.Sleep(time.Hour)
+		if err := m.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if fr.commands() != 0 {
+			t.Fatal("legacy result tested during playback")
+		}
+	})
+	fr := newFakeRunner()
+	var hevc atomic.Int32
+	fr.runFunc = func(_ context.Context, cmd Command) error {
+		if argValue(cmd.Args, "-c:v") == "hevc_videotoolbox" {
+			hevc.Add(1)
+		}
+		return errUnhandled
+	}
+	m := newDeferredManagerIn(t, fr, dir, WithHardwareCapabilityCache(path), testHardwareIdentity("GPU:driver1"))
+	m.StartHardwareDetection()
+	awaitHardwareDetection(t, m)
+	if hevc.Load() == 0 || len(m.HWAccel().Encoders) != 2 {
+		t.Fatalf("after quiet restart: %d HEVC checks, encoders %v", hevc.Load(), m.HWAccel().Encoders)
+	}
+}

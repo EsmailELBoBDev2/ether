@@ -236,7 +236,7 @@ func (m *Manager) writeHardwareCache(st *hardwareState, keys hardwareInputKeys) 
 	if m.opts.hardwareCachePath == "" || keys.full == "" || st == nil || st.pending || st.detectErr != "" {
 		return false
 	}
-	record := hardwareCacheResult{CheckedRefusals: true, OpenChecks: st.encoderAnswers != nil, FFmpeg: st.ffmpeg, FFprobe: st.ffprobe, DoviTool: st.doviTool, Version: st.version,
+	record := hardwareCacheResult{CheckedRefusals: !st.idleRefresh, OpenChecks: st.encoderAnswers != nil, FFmpeg: st.ffmpeg, FFprobe: st.ffprobe, DoviTool: st.doviTool, Version: st.version,
 		Reason: st.reason, Family: st.configuredEncoderFamily, Unavailable: st.videoEncoderUnavailable, Unsettled: st.unsettled, Compatibility: keys.compatible}
 	for _, device := range st.devices() {
 		hw := device.hw

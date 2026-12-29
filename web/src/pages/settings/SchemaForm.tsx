@@ -75,6 +75,7 @@ export type FieldDef = { environmentLock?: string; visibleWhen?: FieldVisibility
       label: string;
       help?: ReactNode;
       kind: "select";
+      wide?: boolean;
       options: { value: string; label: string }[];
       /** Runtime option source when options is empty (plugin /ether/options). */
       optionsFrom?: string;
@@ -1058,7 +1059,7 @@ function SelectRow({
         </>
       }
       control={
-        <div className="w-full sm:w-48">
+        <div className={cn("w-full sm:w-48", def.wide && "lg:w-56")}>
           <SearchSelect
             value={String(raw)}
             onChange={(v) => onChange(def.numeric ? Number(v) : v)}

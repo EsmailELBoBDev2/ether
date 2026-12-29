@@ -17,6 +17,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/collections"
 	"github.com/braedonsaunders/ether/internal/config"
+	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/experience"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -60,10 +61,12 @@ func TestPostgresCollectionsSharedMemory(t *testing.T) {
 	// seed transaction below PostgreSQL's lock table capacity.
 	for first := 1; first <= titleCount; first += 1000 {
 		last := min(first+999, titleCount)
-		if _, err := seed.ExecContext(ctx, `INSERT INTO catalog_titles(key,type,tmdb_id,title,sort_title,released_ts,browsable,content_rating,enforcement_rating)
-			SELECT CAST(? AS BIGINT)+i,'movie',i,'Fictional Film '||i,'fictional film '||i,1600000000,1,
-				CASE WHEN i%2=0 THEN 'PG' ELSE 'R' END, CASE WHEN i%2=0 THEN 'PG' ELSE 'R' END
-			FROM generate_series(CAST(? AS INTEGER),CAST(? AS INTEGER)) i`, core.MovieKey(0), first, last); err != nil {
+		if _, err := seed.ExecContext(ctx, `INSERT INTO catalog_titles(key,type,tmdb_id,title,sort_title,released_ts,browsable,release_known,detail,content_rating,enforcement_rating,content_rating_rank)
+			SELECT CAST(? AS BIGINT)+i,'movie',i,'Fictional Film '||i,'fictional film '||i,1600000000,1,1,1,
+				CASE WHEN i%2=0 THEN 'PG' ELSE 'R' END, CASE WHEN i%2=0 THEN 'PG' ELSE 'R' END,
+				CASE WHEN i%2=0 THEN CAST(? AS INTEGER) ELSE CAST(? AS INTEGER) END
+			FROM generate_series(CAST(? AS INTEGER),CAST(? AS INTEGER)) i`,
+			core.MovieKey(0), int(contentrating.EnforceLevelOf("PG")), int(contentrating.EnforceLevelOf("R")), first, last); err != nil {
 			t.Fatalf("seed titles %d to %d: %v", first, last, err)
 		}
 		for _, query := range []string{

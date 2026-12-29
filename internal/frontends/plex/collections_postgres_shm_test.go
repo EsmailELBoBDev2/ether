@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -66,8 +67,8 @@ func TestPostgresCollectionsSharedMemory(t *testing.T) {
 			t.Fatalf("seed titles %d to %d: %v", first, last, err)
 		}
 		for _, query := range []string{
-			`INSERT INTO catalog_genres(key,genre) SELECT key,'Fictional Genre '||tmdb_id%10 FROM catalog_titles WHERE key BETWEEN ? AND ?`,
-			`INSERT INTO catalog_studios(key,studio) SELECT key,'Fictional Studio '||tmdb_id%20 FROM catalog_titles WHERE key BETWEEN ? AND ?`,
+			`INSERT INTO catalog_genres(key,genre) SELECT key,CASE WHEN tmdb_id%2=0 THEN 'Fictional Genre '||tmdb_id%10 ELSE 'Restricted Genre' END FROM catalog_titles WHERE key BETWEEN ? AND ?`,
+			`INSERT INTO catalog_studios(key,studio) SELECT key,CASE WHEN tmdb_id%2=0 THEN 'Fictional Studio '||tmdb_id%20 ELSE 'Restricted Studio' END FROM catalog_titles WHERE key BETWEEN ? AND ?`,
 			`INSERT INTO catalog_countries(key,country) SELECT key,CASE WHEN tmdb_id%2=0 THEN 'CA' ELSE 'GB' END FROM catalog_titles WHERE key BETWEEN ? AND ?`,
 		} {
 			if _, err := seed.ExecContext(ctx, query, core.MovieKey(int64(first)), core.MovieKey(int64(last))); err != nil {
@@ -133,8 +134,12 @@ func TestPostgresCollectionsSharedMemory(t *testing.T) {
 	exp := experience.NewDirectService(experience.ServiceDeps{
 		Active: active, Catalog: cat, Collections: cols, Franchises: cat, CollectionMemberCounts: cat.CollectionMemberCounts,
 		Recommender: recommend,
-		Libraries:   []experience.Library{{ID: 1, Type: core.TypeMovie}},
-		Visibility:  experience.Visibility{SectionFor: func(core.MediaType) (int, bool) { return 1, true }},
+		FacetFilter: cat.FacetFilter,
+		PageExclusions: func(context.Context, *core.User, core.MediaType) experience.LibraryPageExclusions {
+			return experience.LibraryPageExclusions{AvailabilityInSQL: true}
+		},
+		Libraries:  []experience.Library{{ID: 1, Type: core.TypeMovie}},
+		Visibility: experience.Visibility{SectionFor: func(core.MediaType) (int, bool) { return 1, true }},
 	})
 	f := newFixture(func(d *testServerDeps) {
 		d.Experience = exp
@@ -219,6 +224,11 @@ func TestPostgresCollectionsSharedMemory(t *testing.T) {
 					if len(mc.Directory) == 0 {
 						t.Errorf("%s: expected visible filter choices", route.label)
 					}
+					for _, entry := range mc.Directory {
+						if strings.HasPrefix(entry.Title, "Restricted ") || entry.Key == "GB" || entry.Title == "United Kingdom" {
+							t.Errorf("%s: restricted choice %q", route.label, entry.Title)
+						}
+					}
 				} else if mc.TotalSize == nil || *mc.TotalSize != collectionCount || len(mc.Metadata) != route.count {
 					t.Errorf("%s: wrong collection total or page length (cards=%d, want %d)", route.label, len(mc.Metadata), route.count)
 				}
@@ -229,6 +239,8 @@ func TestPostgresCollectionsSharedMemory(t *testing.T) {
 	}
 	if tiny {
 		checkWorkers(0)
+	} else {
+		checkWorkers(2)
 	}
 }
 

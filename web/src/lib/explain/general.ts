@@ -706,12 +706,12 @@ export const entries: Record<string, Explain> = {
     config: "updates.maxDrain",
     get what() {
       return t(
-        "On a cluster node about to install an update, Ether lets no new streams start and waits for the node's own streams to finish. If they have not finished by this limit, it installs anyway, still inside the window. A standalone server ignores this and waits for idle.",
+        "On a cluster node about to install an update, Ether lets no new streams start and waits for the node's own streams to finish. If somebody still watches at this limit, the node serves again and tries later. A standalone server ignores this and waits for idle.",
       );
     },
     get impact() {
       return t(
-        "A longer limit protects viewers but delays the update; a shorter one updates sooner and cuts off long streams.",
+        "A longer limit lets long films end before the update. A shorter one gives the node back to your viewers sooner.",
       );
     },
     get suggestion() {

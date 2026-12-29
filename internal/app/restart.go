@@ -11,6 +11,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/admin"
 	"github.com/braedonsaunders/ether/internal/backup"
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
 	"github.com/braedonsaunders/ether/internal/service"
 )
@@ -42,12 +43,30 @@ type restartWait struct {
 // restartPoll is how often a held restart checks for viewers.
 var restartPoll = 5 * time.Second
 
-// restartActive counts what a restart would interrupt.
+// restartActive counts what a restart would interrupt: whoever watches or listens,
+// begins to or has paused, a picture made for another server, and every recording.
 func (a *App) restartActive() int {
 	if a.restart.active != nil {
 		return a.restart.active()
 	}
-	return a.activeSessionCount()
+	n := a.sessionCount(a.restartSessions())
+	if a.livetv != nil {
+		_, recordings := a.livetv.ActiveWork()
+		n += recordings
+	}
+	return n
+}
+
+// restartSessions lists this server's viewers as the console shows them, so that a
+// source prepared for somebody who plays already is not a second viewer.
+func (a *App) restartSessions() []*core.PlaySession {
+	var out []*core.PlaySession
+	for _, row := range ownerSessionStatuses((ownerPlayback{Playback: a.playback, app: a}).localConsoleSessions()) {
+		if !liveProgrammeSource(row.PlaySession) {
+			out = append(out, row.PlaySession)
+		}
+	}
+	return out
 }
 
 // bindRestart lets restarts cancel this Run.
@@ -185,12 +204,7 @@ type restartStatus struct {
 }
 
 func (a *App) restartStatus() restartStatus {
-	sessions := (ownerPlayback{Playback: a.playback, app: a}).activeLocalSessions()
-	active := len(sessions)
-	if a.restart.active != nil {
-		active = a.restart.active()
-	}
-	st := restartStatus{Restart: service.DetectRestart(), Active: active, Clustered: a.clustered(), Sessions: sessions}
+	st := restartStatus{Restart: service.DetectRestart(), Active: a.restartActive(), Clustered: a.clustered(), Sessions: a.restartSessions()}
 	a.restart.mu.Lock()
 	if w := a.restart.waiting; w != nil {
 		cp := *w

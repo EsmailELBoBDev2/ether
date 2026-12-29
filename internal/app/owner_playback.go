@@ -72,18 +72,6 @@ func (p ownerPlayback) activeSessions(ctx context.Context) []*core.PlaySession {
 	return out
 }
 
-// activeLocalSessions returns this node's actively playing sessions only.
-func (p ownerPlayback) activeLocalSessions() []*core.PlaySession {
-	all := p.localSessions()
-	out := make([]*core.PlaySession, 0, len(all))
-	for _, s := range all {
-		if core.SessionActiveStream(s) && !liveProgrammeSource(s) {
-			out = append(out, s)
-		}
-	}
-	return out
-}
-
 // localSessions is this node's share of Sessions: in-memory snapshots only,
 // no cluster calls, excluding away sessions.
 func (p ownerPlayback) localSessions() []*core.PlaySession {

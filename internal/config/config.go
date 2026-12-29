@@ -1401,8 +1401,8 @@ type Updates struct {
 	MaintenanceEnd   string `json:"maintenanceEnd"`
 	// MaxDrain bounds how long a clustered node about to install an update
 	// waits for its own playback sessions to end (it admits no new ones
-	// meanwhile) before installing anyway inside the window. 0 means 30
-	// minutes. Ignored on a standalone server, which waits for idle.
+	// meanwhile). If somebody still watches then, it serves again and tries
+	// later. 0 means 30 minutes. Ignored on a standalone server.
 	MaxDrain Duration `json:"maxDrain,omitempty"`
 }
 

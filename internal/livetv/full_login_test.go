@@ -3,6 +3,7 @@ package livetv
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -40,8 +41,25 @@ func TestFullSignInGivesWayToTheNext(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			var mu sync.Mutex
 			busy, ended, asked := false, false, map[string]int{}
+			passwords := map[string]string{"first": "secret"}
+			for i := range tc.logins {
+				passwords[string(rune('a'+i))] = "other"
+			}
 			up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				login := strings.Split(r.URL.Path, "/")[2]
+				// Ether asks the panel about a sign-in whose stream was refused.
+				if q := r.URL.Query(); r.URL.Path == "/player_api.php" && !q.Has("action") && passwords[q.Get("username")] == q.Get("password") && q.Has("password") {
+					fmt.Fprint(w, `{"user_info":{"auth":1,"status":"Active","active_cons":"0","max_connections":"2"}}`)
+					return
+				}
+				var login, file string
+				if parts := strings.Split(r.URL.Path, "/"); len(parts) == 5 && parts[1] == "live" && parts[3] != "" && passwords[parts[2]] == parts[3] {
+					login, file = parts[2], parts[4]
+				}
+				if file != "1.ts" && file != "2.ts" {
+					t.Errorf("asked for something else: %s %s", r.Method, r.URL.Path)
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
 				mu.Lock()
 				asked[login]++
 				refuse := login == "first" && busy || login != "first" && int(login[0]-'a') < tc.refusing
@@ -68,7 +86,7 @@ func TestFullSignInGivesWayToTheNext(t *testing.T) {
 			src := Source{ID: "pool", Name: "Provider", LoginPool: true, Auth: &SourceAuth{Type: "xtream", Server: up.URL, Username: "first", Password: "secret"}, Account: two}
 			for i := range tc.logins {
 				id := string(rune('a' + i))
-				src.Logins = append(src.Logins, ProviderLogin{ID: id, Username: id, Password: "other", Account: two})
+				src.Logins = append(src.Logins, ProviderLogin{ID: id, Username: id, Password: passwords[id], Account: two})
 			}
 			data, err := s.encodeSource(src)
 			if err != nil {

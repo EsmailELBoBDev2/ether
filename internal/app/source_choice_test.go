@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/cluster"
@@ -29,13 +30,15 @@ func (sourceChoiceMedia) Open(context.Context, string, []byte) (core.MediaSource
 
 type sourceMembership struct {
 	*liveMembers
-	stop  context.CancelFunc
+	err   error
 	reads int
 }
 
 func (m *sourceMembership) Nodes(ctx context.Context) ([]cluster.Node, error) {
 	m.reads++
-	defer m.stop() // one real budget pass, then stop polling
+	if m.err != nil {
+		return nil, m.err
+	}
 	return m.liveMembers.Nodes(ctx)
 }
 
@@ -45,7 +48,7 @@ func TestSpecialistSourceConversion(t *testing.T) {
 	members := &sourceMembership{liveMembers: &liveMembers{fakeMembers: fakeMembers{Solo: self}}}
 	a := &App{cluster: members, log: quietLog()}
 	tc := sourceProbeOnly{app: a}
-	for _, kind := range []string{"live", "missing", "mixed", "disabled", "draining", "server", "off", "solo"} {
+	for _, kind := range []string{"live", "read failure", "missing", "mixed", "disabled", "draining", "server", "off", "solo"} {
 		t.Run(kind, func(t *testing.T) {
 			n := worker
 			cfg := config.Config{}
@@ -69,10 +72,24 @@ func TestSpecialistSourceConversion(t *testing.T) {
 				n.ID, n.Draining = "leaving", true
 				members.set(n, worker)
 			}
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			members.stop, members.reads = cancel, 0
-			a.runBudgets(ctx)
+			members.reads = 0
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				go a.runBudgets(ctx)
+				synctest.Wait()
+				if kind == "read failure" {
+					if tc.VideoTranscodingOff() {
+						t.Fatal("live worker unavailable before error")
+					}
+					members.err = errors.New("membership temporarily unavailable")
+					time.Sleep(budgetPoll)
+					synctest.Wait()
+					members.err = nil
+				}
+				cancel()
+				synctest.Wait()
+			})
 			for _, protocol := range []string{"jellyfin", "plex", "vela"} {
 				t.Run(protocol, func(t *testing.T) {
 					title := core.Title{Key: core.MovieKey(1), Type: core.TypeMovie, Title: "Movie", Runtime: time.Minute}
@@ -94,7 +111,7 @@ func TestSpecialistSourceConversion(t *testing.T) {
 					defer m.Close()
 					caps := core.ClientCaps{Protocol: core.Protocol(protocol), VideoCodecs: []string{"h264"}, Containers: []string{"mp4"}, AudioCodecs: []string{"aac"}}
 					ps, _, err := m.PrepareSurfaceSource(t.Context(), &core.User{ID: 1}, title.Key, caps, "", false)
-					if kind != "live" && kind != "mixed" {
+					if kind != "live" && kind != "mixed" && kind != "read failure" {
 						if !errors.Is(err, core.ErrVideoTranscodingDisabled) {
 							t.Fatalf("expected conversion refusal, got %v", err)
 						}
@@ -109,8 +126,12 @@ func TestSpecialistSourceConversion(t *testing.T) {
 					}
 				})
 			}
-			if members.reads != 1 {
-				t.Fatalf("membership reads including all source choices = %d, want one budget pass", members.reads)
+			wantReads := 1
+			if kind == "read failure" {
+				wantReads++
+			}
+			if members.reads != wantReads {
+				t.Fatalf("membership reads including all source choices = %d, want %d budget passes", members.reads, wantReads)
 			}
 		})
 	}

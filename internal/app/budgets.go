@@ -139,7 +139,8 @@ func (a *App) runBudgets(ctx context.Context) {
 				a.applyBudgets(m)
 			}
 		} else if ctx.Err() == nil {
-			a.clusterVideo.Store(false)
+			// A failed read says nothing about the last known workers.
+			// Placement checks actual availability before starting a conversion.
 			a.log.Debug("cluster: read members for budgets", "err", err)
 		}
 		select {

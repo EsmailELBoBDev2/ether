@@ -487,7 +487,7 @@ func (c *Client) requestWithRetry(ctx context.Context, path, full, etag string, 
 		// The caller gave up; that says nothing about TMDB.
 	case err != nil && !errors.Is(err, core.ErrNotFound) && retryableFailure(err):
 		var he *HTTPError
-		if errors.As(err, &he) {
+		if errors.As(err, &he) && !he.keyWait {
 			// Transport failures were counted per attempt; an exhausted
 			// 429/5xx ladder counts once.
 			brk.failure(time.Now())
@@ -610,10 +610,15 @@ func (c *Client) doAttempts(ctx context.Context, path, full, etag string, cfg cl
 				if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
 					lastErr = he
 					wait := backoff
-					if ra, _ := retryafter.Parse(resp.Header.Get("Retry-After"), time.Now(), 0); ra > 0 {
-						c.pauses.Wait(fp, ra, he)
-						c.logAttempt(ctx, start, "tmdb: request", path, attempt+1, resp.StatusCode, 0, he)
-						return nil, "", false, he
+					if ra, _ := retryafter.Parse(resp.Header.Get("Retry-After"), time.Now(), time.Hour); ra > 0 {
+						// Keep short waits and gateway failures local to this request.
+						if resp.StatusCode == http.StatusTooManyRequests && ra > time.Minute {
+							he.keyWait = true
+							c.pauses.Wait(fp, ra, he)
+							c.logAttempt(ctx, start, "tmdb: request", path, attempt+1, resp.StatusCode, 0, he)
+							return nil, "", false, he
+						}
+						wait = min(ra, time.Minute)
 					}
 					if attempt < c.opts.maxRetries && !stopped() {
 						c.logAttempt(ctx, start, "tmdb: rate-limit backoff", path, attempt+1, resp.StatusCode, wait, he)

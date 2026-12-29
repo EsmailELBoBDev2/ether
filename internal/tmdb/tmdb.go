@@ -49,6 +49,7 @@ type HTTPError struct {
 	TMDBCode  int
 	StatusMsg string
 	Body      string
+	keyWait   bool // a long 429 already pauses this key independently of the breaker
 }
 
 // IsInvalidPage identifies TMDB error 22. Some proxies return the message

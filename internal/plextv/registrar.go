@@ -1645,8 +1645,9 @@ func (r *Registrar) SyncFriendsNow(ctx context.Context) error {
 	r.st.FriendSyncError = ""
 	r.st.ServerTokenRequired = false
 	if ctx.Err() == nil {
-		next := r.o.Now().Add(r.o.FriendSyncInterval)
-		if !confirm.IsZero() && confirm.Before(next) {
+		now := r.o.Now()
+		next := now.Add(r.o.FriendSyncInterval)
+		if confirm.After(now) && confirm.Before(next) {
 			next = confirm
 		}
 		r.next[taskFriends] = next

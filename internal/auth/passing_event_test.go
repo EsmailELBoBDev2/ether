@@ -276,3 +276,34 @@ func TestCorroboratedEmptyListRemovesLastFriend(t *testing.T) {
 		c.add(5 * time.Minute)
 	}
 }
+
+func TestMissingShareOnSecondDeviceUsesNegativeCache(t *testing.T) {
+	s, v, c := setup(t)
+	ctx := t.Context()
+	if _, err := s.Authenticate(ctx, "home-user"); err != nil {
+		t.Fatal(err)
+	}
+	v.accounts["second"] = v.accounts["home-user"]
+	before, proofs := v.calls.Load(), v.hasCalls.Load()
+	for range 50 {
+		if _, err := s.Authenticate(ctx, "second"); err == nil {
+			t.Fatal("unverified device admitted")
+		}
+		c.add(time.Second)
+	}
+	if v.calls.Load()-before != 1 || v.hasCalls.Load()-proofs != 1 {
+		t.Fatalf("account calls %d, resource calls %d", v.calls.Load()-before, v.hasCalls.Load()-proofs)
+	}
+}
+func TestPendingReinviteWithoutTokenCountsAsAbsence(t *testing.T) {
+	s, _, c := setup(t)
+	for n := range 2 {
+		if err := s.SyncObservedFriends(t.Context(), []plextv.Friend{{PlexID: 100, Pending: true}}); err != nil {
+			t.Fatal(err)
+		}
+		if (s.ActivePlexUserByPlexID(100) != nil) != (n == 0) {
+			t.Fatal("wrong access during pending invitation")
+		}
+		c.add(5 * time.Minute)
+	}
+}

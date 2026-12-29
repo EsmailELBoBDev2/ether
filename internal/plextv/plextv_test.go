@@ -1340,7 +1340,8 @@ func TestLastHomeProfilePlexResponses(t *testing.T) {
 }
 
 func TestRegistrarConfirmationBudget(t *testing.T) {
-	for _, bad := range []bool{false, true} {
+	for _, mode := range []string{"missing", "bad", "past"} {
+		bad := mode == "bad"
 		f := newFakePlexTV(t, testMachineID)
 		f.addUser("server-token-42", owner())
 		f.accessXML = accessTokensXML
@@ -1353,6 +1354,9 @@ func TestRegistrarConfirmationBudget(t *testing.T) {
 		cfg.Plex.Claimed = true
 		now := time.Unix(1700000000, 0)
 		users := &fakeUsers{confirm: now.Add(5 * time.Minute)}
+		if mode == "past" {
+			users.confirm = now.Add(-time.Minute)
+		}
 		r, err := NewRegistrar(RegistrarOptions{Config: &memConfig{cfg: cfg}, Client: newServerClient(t, f), Users: users, WAN: &fakeWAN{}, Mapper: &fakeMapper{}, Now: func() time.Time { return now }})
 		if err != nil {
 			t.Fatal(err)
@@ -1369,7 +1373,7 @@ func TestRegistrarConfirmationBudget(t *testing.T) {
 				}
 			}
 			want := 1
-			if minute >= 5 && !bad {
+			if minute >= 5 && mode == "missing" {
 				want++
 			}
 			if got := f.count("GET /api/v2/server/access_tokens"); got != want {

@@ -1351,13 +1351,14 @@ func (s *Service) validateOnce(ctx context.Context, token, h string, ownerRead b
 				e := s.db.QueryRowContext(ctx, `UPDATE auth_users SET
  active=CASE WHEN plex_missing_owner=? AND plex_missing_since<=? THEN 0 ELSE active END,
  plex_shared=CASE WHEN plex_missing_owner=? AND plex_missing_since<=? THEN 0 ELSE plex_shared END,
- plex_recheck=CASE WHEN plex_missing_owner=? AND plex_missing_since<=? THEN ? ELSE 0 END,
+ plex_recheck=CASE WHEN plex_missing_owner=? AND plex_missing_since<=? THEN CAST(? AS BIGINT) ELSE 0 END,
  plex_missing_since=CASE WHEN plex_missing_owner=? THEN COALESCE(plex_missing_since,?) ELSE ? END,
  plex_missing_owner=?
  WHERE id=? AND plex_id=? AND origin='validated' AND is_owner=0 AND active=1 AND owner_enabled=1
  RETURNING active`, owner, now-300, owner, now-300, owner, now-300, owner, owner, now, now, owner, localID, acct.ID).Scan(&active)
 				if errors.Is(e, sql.ErrNoRows) {
-					return validation{}, core.ErrUnauthorized
+					s.rejectNotShared(h, acct.ID)
+					return validation{plexID: acct.ID, notShared: true}, core.ErrUnauthorized
 				}
 				if e != nil {
 					return validation{}, e
@@ -1371,7 +1372,8 @@ func (s *Service) validateOnce(ctx context.Context, token, h string, ownerRead b
 						pendingConfirmation = true
 						break
 					}
-					return validation{}, core.ErrUnauthorized
+					s.rejectNotShared(h, acct.ID)
+					return validation{plexID: acct.ID, notShared: true}, core.ErrUnauthorized
 				}
 				s.accessChanged()
 				if err := s.reload(ctx); err != nil {
@@ -2077,7 +2079,7 @@ func (s *Service) syncFriends(ctx context.Context, friends []plextv.Friend, obse
 			return strings.TrimSpace(a) != "" && strings.EqualFold(strings.TrimSpace(a), strings.TrimSpace(b))
 		}
 		for _, f := range friends {
-			if !f.Incomplete() {
+			if !f.Incomplete() || (f.Pending && f.PlexID > 0) {
 				valid = append(valid, f)
 				continue
 			}
@@ -2274,7 +2276,7 @@ RETURNING id, username, title, plex_shared, is_owner, is_home`),
 		recheckOwner = ownerPlexID
 	}
 	for _, id := range gone {
-		if _, err := tx.ExecContext(ctx, `UPDATE auth_users SET active=0, plex_shared=0, plex_recheck=CASE WHEN origin='validated' THEN ? ELSE 0 END, plex_missing_since=NULL, plex_missing_owner=NULL, updated_at=? WHERE id=?`, recheckOwner, now, id); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE auth_users SET active=0, plex_shared=0, plex_recheck=CASE WHEN origin='validated' THEN CAST(? AS BIGINT) ELSE 0 END, plex_missing_since=NULL, plex_missing_owner=NULL, updated_at=? WHERE id=?`, recheckOwner, now, id); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM auth_plex_defaults WHERE user_id=?`, id); err != nil {

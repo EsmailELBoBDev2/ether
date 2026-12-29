@@ -1,6 +1,7 @@
 package livetv
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"slices"
@@ -194,11 +195,12 @@ func (p *providerBroadcastPlanner) watchStandby(ctx context.Context) {
 				// not shorten the only decoder that can actually start.
 				if slices.ContainsFunc(sb.more, func(src StreamSource) bool {
 					rest := rests[src.ID]
-					if rest.tries > 3 || now.Before(rest.next) || !round.failed && now.Before(rest.lostUntil) {
+					if now.Before(rest.next) || !round.failed && now.Before(rest.lostUntil) {
 						return false
 					}
-					// Closing the silent backup gives its own account a place.
-					return providerSourceID(p.channel, src) == providerSourceID(p.channel, sb.src) || p.standbyRoom(ctx, src)
+					// A plugin may return a different input next time. An old
+					// match alone must never cost the opening decoder its place.
+					return p.standbyRoom(ctx, src, sb, providerInputRef{})
 				}) {
 					limit = steadyFirstFrameRejoin
 				} else {
@@ -583,6 +585,8 @@ type standbyRound struct {
 // delay after a loss can be waived during a complete outage.
 type standbyRests map[string]standbyRest
 type standbyRest struct {
+	plugin    providerInputRef
+	renewAt   time.Time
 	lostUntil time.Time
 	tries     int
 	next      time.Time
@@ -594,6 +598,28 @@ func (r standbyRests) lost(id string, now time.Time) {
 	r[id] = v
 }
 
+// Merges and automatic backups assign their own IDs but keep the
+// original plugin reference. A live grant for that reference on the
+// same account can signal an unannounced rotation. Resolve afresh and
+// let admission check the actual address and headers.
+func (p *providerBroadcastPlanner) pluginRefresh(src StreamSource, rest standbyRest) bool {
+	if !rest.renewAt.IsZero() && !p.s.o.Now().Before(rest.renewAt) {
+		return true
+	}
+	want := cmp.Or(src.streamOpenURL, src.URL)
+	if !isPluginStreamURL(want) {
+		return false
+	}
+	account := providerSourceID(p.channel, src)
+	found := false
+	p.s.inputRelay.health.Range(func(_, value any) bool {
+		g := value.(*inputGrant)
+		found = g.source == account && !g.finite && g.ctx.Err() == nil && cmp.Or(g.histSrc.streamOpenURL, g.histSrc.URL) == want
+		return !found
+	})
+	return found
+}
+
 func (round *standbyRound) retryAt(at time.Time) {
 	if round.retry.IsZero() || at.Before(round.retry) {
 		round.retry = at
@@ -602,10 +628,43 @@ func (round *standbyRound) retryAt(at time.Time) {
 
 // The actual grant still arbitrates admission. Avoid resolving a provider
 // URL just to rediscover a local limit on every retry.
-func (p *providerBroadcastPlanner) standbyRoom(ctx context.Context, src StreamSource) bool {
+func (p *providerBroadcastPlanner) standbyRoom(ctx context.Context, src StreamSource, closing *steadyStandby, join providerInputRef) bool {
 	account := providerSourceID(p.channel, src)
 	limit := p.s.sourceConnectionLimit(ctx, account)
-	return limit <= 0 || p.s.inputRelay.taps.inUse(account) < limit
+	if limit <= 0 {
+		return true
+	}
+	var ref providerInputRef
+	if closing != nil {
+		if grant := p.s.sessionGrant(closing.link.ss); grant != nil {
+			ref = grant.inputRef
+		}
+	}
+	// A full account can still share an existing upstream. Derive the
+	// grant key only for a direct URL, without contacting a resolver.
+	if join.source != account {
+		join = providerInputRef{}
+	}
+	if src.streamOpenURL == "" && validHTTP(src.URL) {
+		if headers, err := p.s.upstreamHeaders(ctx, p.channel, src); err == nil {
+			join = providerInputRef{account, providerInputKey(src.URL, headers, src.Headers)}
+		}
+	}
+	// A viewer or recording can share the exact same logical input.
+	// Closing this standby helps only if its grant owns the last reference.
+	r := &p.s.inputRelay.taps
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if join.key != "" {
+		if r.retiringInputs[join] {
+			return false
+		}
+		if r.inputs[account][join.key] > 0 {
+			return true
+		}
+	}
+	used := r.inUseLocked(account)
+	return used < limit || used == limit && ref.source == account && r.inputs[account][ref.key] == 1
 }
 
 // openStandby opens a backup beside primary. The input just left stays closed: it
@@ -634,9 +693,6 @@ func (p *providerBroadcastPlanner) openStandby(ctx context.Context, primary Stre
 			continue
 		}
 		refusal := round.rests[src.ID]
-		if refusal.tries > 3 {
-			continue
-		}
 		if !round.failed && time.Now().Before(refusal.lostUntil) {
 			round.retryAt(refusal.lostUntil)
 			continue
@@ -645,7 +701,7 @@ func (p *providerBroadcastPlanner) openStandby(ctx context.Context, primary Stre
 			round.retryAt(refusal.next)
 			continue
 		}
-		if (retrying || refusal.tries > 0) && !p.standbyRoom(ctx, src) {
+		if (retrying || refusal.tries > 0) && !p.standbyRoom(ctx, src, nil, refusal.plugin) && !p.pluginRefresh(src, refusal) {
 			round.retryAt(time.Now().Add(3 * time.Second))
 			continue
 		}
@@ -653,15 +709,21 @@ func (p *providerBroadcastPlanner) openStandby(ctx context.Context, primary Stre
 		link, err := p.s.linkSteadySource(ctx, c, src, "broadcast-"+c.ID+steadyStandbyID+"-"+strconv.Itoa(serial), 0)
 		if err != nil {
 			if errors.Is(err, ErrProviderBusy) {
-				// The local count can be free while a plugin or login
-				// pool still refuses. Bound actual opens independently.
+				// Short recoveries may never reset the delays. Keep checking
+				// a busy opener occasionally so a newly free backup can return.
+				delay := 5 * time.Minute
 				rests := [...]time.Duration{3 * time.Second, 10 * time.Second, 30 * time.Second}
 				if refusal.tries < len(rests) {
-					refusal.next = time.Now().Add(rests[refusal.tries])
-					delete(round.tried, src.ID)
-					round.retryAt(refusal.next)
+					delay = rests[refusal.tries]
+					refusal.tries++
 				}
-				refusal.tries++
+				var busy *busyPluginInput
+				if errors.As(err, &busy) {
+					refusal.plugin, refusal.renewAt = busy.ref, busy.renewAt
+				}
+				refusal.next = time.Now().Add(delay)
+				delete(round.tried, src.ID)
+				round.retryAt(refusal.next)
 				round.rests[src.ID] = refusal
 				round.reason = "no free connection"
 			} else {

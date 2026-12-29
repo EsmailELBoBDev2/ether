@@ -1460,7 +1460,8 @@ WHERE h.rating_key=? AND h.release_id<>'' AND h.resolved_at>=? AND h.background=
 			keys[key] = struct{}{}
 		}
 	}
-	err := s.forgetSlowPlaybackSources(ctx, t.Key, releases)
+	s.clearReleaseStalls(releases)
+	var err error
 	forgotAt := s.now()
 	for key := range keys {
 		s.noteForgotPlayback(key, forgotAt)

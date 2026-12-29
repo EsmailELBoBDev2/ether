@@ -166,7 +166,6 @@ type Deps struct {
 
 // Options tune the manager. Zero values take the defaults noted.
 type Options struct {
-	EtherVersion string // deterministic media failures are specific to this build
 	// SessionSurface maps adapter identities to their session namespace.
 	SessionSurface func(string) string
 	// DataDir is where NZBs of resumable releases are kept (DataDir/playback/nzb).
@@ -328,9 +327,6 @@ type Manager struct {
 	deliveryHosts     map[string]redirectHost
 	identityLogs      identityRejectionLogs
 	identityFailures  playbackIdentityFailures
-	fileFailures      map[string]string
-	openFailures      map[core.RatingKey]map[string]bool
-	brokenAt          map[core.RatingKey]time.Time // when copies in openFailures began to fail
 	stalledMu         sync.Mutex
 	stalledRanges     map[stalledReleaseKey]map[stalledFileRange]uint64
 	stalledVersion    uint64
@@ -413,7 +409,6 @@ type Manager struct {
 	// by warm-ups (onDemandWarmAdmit); lazily created under mu.
 	onDemandWarmAt      map[int64]time.Time
 	onDemandWarmByAddon map[string][]time.Time
-	stalePrefers        map[stalePreferKey]stalePreference                  // picked releases that fell back (stalePreferTTL)
 	audioFallbacks      map[audioFallbackKey]time.Time                      // releases accepted as audio fallback after exhausting candidates (audioFallbackTTL)
 	namesake            *lru.Cache[core.RatingKey, namesakeAnswer]          // cached namesake lookups (namesake.go)
 	namesakeEpisodes    *lru.Cache[core.RatingKey, namesakeEpisodeAnswer]   // cached same-name episode runtimes (namesake.go)
@@ -1280,7 +1275,8 @@ func (m *Manager) playStarts(ctx context.Context) (opened func()) {
 	return starts.PlayStarts()
 }
 
-func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, user *core.User, key core.RatingKey, caps core.ClientCaps, prefer string, exact, deferSupersession, playRequested bool, reuseID string) (prepared *core.PlaySession, retired core.SourceRetirement, prepareErr error) {
+func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, user *core.User, key core.RatingKey, caps core.ClientCaps, prefer string, exact, deferSupersession, playRequested bool, reuseID string) (*core.PlaySession, core.SourceRetirement, error) {
+	ctx = core.WithPress(ctx)
 	prepareStarted := time.Now()
 	preroll := core.PrerollPreparation(ctx)
 	if user == nil {
@@ -1329,7 +1325,7 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 			return false
 		}
 		g := s.current()
-		if refusedSources[g] {
+		if refusedSources[g] || g != nil && slices.Contains(core.TriedVersions(ctx), g.releaseID()) {
 			return false
 		}
 		if g != nil && g.filePlaybackFailure.Load() != nil && !caps.Download && !caps.StaticRead && !core.DiscNavigation(ctx) {
@@ -1364,33 +1360,9 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 			variantID := id
 			variantID.variant, variantID.exact = picked, exact
 			if prep := m.byIdent[variantID]; prep != nil && matchesOffer(prep) {
-				stale := !exact && m.pickedPreferenceStaleLocked(ctx, key, picked, m.now())
-				if fits(prep, picked) || (stale && prep.prefer == picked && fits(prep, "")) {
+				if fits(prep, picked) {
 					promotedReplaced = m.promotePreparedLocked(id, variantID, prep, caps.Protocol != "plex")
 				}
-			}
-		}
-		if prefer != "" && !exact && m.pickedPreferenceStaleLocked(ctx, key, prefer, m.now()) {
-			entry := m.stalePrefers[stalePreferKey{key, prefer}]
-			latchedPick := prefer
-			retry := entry.ttl - m.now().Sub(entry.at)
-			// Record after admission, outside m.mu, including when Auto reused
-			// an existing session and never called Resolve.
-			defer func() {
-				entry.played = ""
-				if prepared != nil && prepared.Resolution != nil {
-					entry.played = prepared.Resolution.Release.ID
-				}
-				if prepareErr != nil {
-					entry.reason += "; automatic preparation: " + prepareErr.Error()
-				}
-				m.recordPreferenceFallback(ctx, key, latchedPick, entry, retry, true)
-			}()
-			// The picked version fell back moments ago: this open is the
-			// automatic choice (stale_prefer.go).
-			prefer = ""
-			if deferSupersession {
-				id.variant = ""
 			}
 		}
 		m.lastCaps[user.ID] = caps
@@ -1486,8 +1458,7 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 					}
 					if restarting && !away {
 						// This is a new play, not another step in the old
-						// recovery chain. Proven permanent failures remain
-						// in openFailures and the resolver's bad-source store.
+						// recovery chain.
 						s.invalidateDirectRetryLocked()
 						s.resetTriedForNewPlayLocked()
 						if s.viewerState != "paused" || s.stoppedBySurface {
@@ -3384,7 +3355,7 @@ func (m *Manager) SetVelaOpeningDecisionContext(ctx context.Context, id string, 
 			prev.VideoCodec != d.VideoCodec || prev.MaxHeight != d.MaxHeight || prev.BitrateKbps != d.BitrateKbps ||
 			prev.Container != d.Container {
 			s.reserveRevision++
-			s.outputViewing = outputViewingClock{}
+			s.outputViewing = viewingClock{}
 		}
 		s.deliveryDecision = &d
 		s.decisionReason = d.Reason

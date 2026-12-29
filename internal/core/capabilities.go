@@ -451,11 +451,9 @@ type SourceDeliveryObserver interface {
 	ObserveSourceStall(Release, float64)
 }
 
-// PlaybackSourceSpeedObserver tracks delivery evidence for a release during
-// a real play, scoped to the selected title so episode rates stay separate.
+// PlaybackSourceSpeedObserver clears a live stall when delivery recovers.
 type PlaybackSourceSpeedObserver interface {
-	ObserveSlowPlaybackSource(RatingKey, Release)
-	ObserveRecoveredPlaybackSource(RatingKey, Release)
+	ObserveRecoveredPlaybackSource(Release)
 }
 
 // ConcurrentRangeReaderAt keeps active demuxer range requests independent.

@@ -24,7 +24,6 @@ type hangingPick struct {
 func (p *hangingPick) CopySilent(*core.User, core.RatingKey, core.ClientCaps) bool {
 	return p.silent || p.noted
 }
-func (p *hangingPick) ReleaseSilent(core.RatingKey, string) bool { return p.noted }
 func (p *hangingPick) NoteReleaseSilent(_ *core.User, _ core.RatingKey, _ core.ClientCaps, r core.Release) {
 	p.noted = r.ID == "picked"
 }

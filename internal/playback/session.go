@@ -54,7 +54,6 @@ type generation struct {
 	probeRangeReads      atomic.Pointer[probeRangeReads]
 	filePlaybackFailure  atomic.Pointer[string]
 	loopbackFailure      atomic.Pointer[string]
-	fileFailureKey       string
 	restartAudioStream   *int // selected on an unpublished down-failover generation
 	usenetUsed           atomic.Bool
 	usenetReadUntil      atomic.Int64
@@ -106,9 +105,9 @@ type generation struct {
 	ctx           context.Context
 	cancel        context.CancelFunc
 
-	deliveryVerdict playbackDeliveryVerdict
-	downloadFailure sync.Once // marks the release unhealthy once per generation
-	deferredHealth  sync.Once
+	reportedRecovery atomic.Bool
+	downloadFailure  sync.Once // marks the release unhealthy once per generation
+	deferredHealth   sync.Once
 	// articleMissing records that a read hit core.ErrArticleMissing.
 	articleMissing         atomic.Bool
 	deadRead               atomic.Pointer[sourceRead] // most recent hard stall
@@ -280,6 +279,7 @@ func (s *session) resetTriedForNewPlayLocked() {
 		s.preferenceFailed = true
 	}
 	s.tried, s.downTried, s.slowSourceTried = nil, nil, nil
+	s.openFailures, s.brokenAt = nil, time.Time{}
 	s.downMisses, s.stallDownAttempts = 0, 0
 	s.clientLinkStalls = 0
 	if s.cur != nil {
@@ -334,7 +334,7 @@ type session struct {
 	viewerAt              time.Time
 	viewerState           string
 	viewing               viewingClock          // guarded by mu
-	outputViewing         outputViewingClock    // guarded by mu
+	outputViewing         viewingClock          // guarded by mu
 	choiceStartSet        bool                  // guarded by mu; tracks real-play duration on an explicit version
 	choiceLastPos         time.Duration         // guarded by mu
 	choicePlayed          time.Duration         // guarded by mu
@@ -445,6 +445,8 @@ type session struct {
 	cur                  *generation
 	virtualGen           *generation // generation whose layout virtual mirrors
 	gens                 int
+	openFailures         map[string]bool // failed opens in this play, guarded by mu
+	brokenAt             time.Time       // first failure in the current group
 	tried                []string
 	preference           string // owner's preferred release when the session opened
 	preferenceFailed     bool   // the session tried the preference and fell back; survives unpause
@@ -839,9 +841,8 @@ func (s *session) snapshot(now time.Time) *core.PlaySession {
 	}
 	caps.NoVideoTranscode = s.noVideoTranscodeActive()
 	ps := &core.PlaySession{
-		ObservedAudioEffects:       s.observedAudioEffects,
-		StartupMediaServed:         s.startupMediaServedLocked(),
-		StartupDeliveryInterrupted: s.startupDeliveryInterrupted,
+		ObservedAudioEffects: s.observedAudioEffects,
+		StartupMediaServed:   s.startupMediaServedLocked(),
 
 		PreparedOnly:      s.preparedOnly,
 		IndependentRead:   s.ident.staticRead || s.ident.discNavigation,
@@ -901,7 +902,6 @@ func (s *session) snapshot(now time.Time) *core.PlaySession {
 	}
 	ps.Watched, ps.PlayedTo = s.viewing.watched, s.viewing.reached
 	ps.OutputWatched = s.outputViewing.watched
-	ps.OutputConfirmedAt = s.outputViewing.confirmedAt
 	ps.PlaybackInfoRead = s.playbackInfoRead
 	if !caps.NoPlaybackTelemetry {
 		ps.Experience = s.exp.snapshot(now)

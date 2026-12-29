@@ -1030,9 +1030,15 @@ type VariantRef struct {
 	ReleaseID string
 }
 
-// StartHintKey names one remembered fallback. A title Key is the Dolby
-// Vision HDR10-base hint for that title; a zero Key is client-wide: this
-// viewer's client stalled on surround audio in segmented output.
+// StartFallback is what the player should try on the promised replay.
+type StartFallback uint8
+
+const (
+	StartHDR10 StartFallback = 1 << iota
+	StartStereo
+)
+
+// StartHintKey names the viewer, app and title of a stalled start.
 type StartHintKey struct {
 	UserID   int64
 	ClientID string
@@ -1433,8 +1439,8 @@ type DecisionArms interface {
 type StartGuard interface {
 	Observe(tid, state string, offset, ahead time.Duration, now time.Time) bool
 	Forget(tid string)
-	Remember(k StartHintKey, now time.Time)
-	BaseOnly(k StartHintKey, now time.Time) bool
+	Remember(StartHintKey, StartFallback, time.Time)
+	Take(StartHintKey, time.Time) StartFallback
 	Expire(now time.Time)
 }
 

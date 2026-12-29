@@ -136,9 +136,6 @@ func (b *Broker) applyTimelineEffects(ctx context.Context, s *brokerSession, v *
 			progress.PlaybackProgress(s.public.ViewerID, s.clientID, s.public.Item, t.Position, t.State)
 		}
 	}
-	if t.State == "playing" && t.Position >= core.StartupSuccessProgress && !t.DecoderError && !t.SourceError {
-		b.noteStartupVideoSuccess(ctx, s)
-	}
 	b.onTimeline(ctx, v, s.public.Item, t)
 }
 

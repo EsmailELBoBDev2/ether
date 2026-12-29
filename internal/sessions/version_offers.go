@@ -159,15 +159,17 @@ func (b *Broker) titleSilent(v *core.User, req frontend.PlanRequest) bool {
 
 // noteSilentPick notes a picked copy that was given up because it sent nothing. Auto does
 // not wait as long for each of the others then.
-func (b *Broker) noteSilentPick(v *core.User, req frontend.PlanRequest, picked core.Release, err error) {
+func (b *Broker) noteSilentPick(v *core.User, req frontend.PlanRequest, picked core.Release, err error) bool {
 	silence, ok := b.deps.Playback.(frontend.SilentCopies)
 	source, looks := b.deps.Playback.(sourceArrival)
 	if !ok || !looks || !errors.Is(err, context.Canceled) {
-		return
+		return false
 	}
 	if arriving, disk := source.SourceArriving(v, req.Item, req.Caps); !arriving && !disk {
 		silence.NoteReleaseSilent(v, req.Item, req.Caps, picked)
+		return true
 	}
+	return false
 }
 
 type sourceArrival interface {

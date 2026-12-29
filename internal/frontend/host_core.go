@@ -393,6 +393,10 @@ var RetryVersionCopy = core.RetryVersionCopy
 // VersionGivesWay reports a picked version that another one may replace (core.VersionGivesWay).
 func VersionGivesWay(err error) bool { return core.VersionGivesWay(err) }
 
+var WithPress = core.WithPress
+var WithTriedVersion = core.WithTriedVersion
+var WithSilentCopy = core.WithSilentCopy
+var HasSilentCopy = core.HasSilentCopy
 var WithExactReleaseChoice = core.WithExactReleaseChoice
 var WithSourceCheck = core.WithSourceCheck
 var WithVersionVariantOffer = core.WithVersionVariantOffer

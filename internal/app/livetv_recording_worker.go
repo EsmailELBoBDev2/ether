@@ -61,8 +61,13 @@ func openPlacedRecordingBytes(ctx context.Context, source core.PlayableSource, e
 	rangeSource := source
 	rangeSource.Pattern, rangeSource.URL = kindstream.PatternRange, endpoint.String()
 	file, err := kindstream.Open(ctx, rangeSource, kindstream.Deps{
-		HTTP:      client,
-		AllowHost: func(host string) bool { return host == endpoint.Hostname() },
+		HTTP: client,
+		AllowHost: func(host, _ string) error {
+			if host != endpoint.Hostname() {
+				return core.ErrUnauthorized
+			}
+			return nil
+		},
 	})
 	if err == nil && clock != "" {
 		file = &dvrClockByteSource{ByteSource: file, repaired: file, resumeLimit: time.Duration(source.DurationSec * float64(time.Second))}

@@ -297,6 +297,14 @@ func (r *KindResolver) rangeBasicAuth(pluginID string, playback bool) func(conte
 	}
 }
 
+func (r *KindResolver) sourceHostCheck(ctx context.Context, pluginID string) kindstream.HostCheck {
+	return func(host, port string) error {
+		hctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		return r.mgr.CheckNetworkHost(hctx, pluginID, host, port)
+	}
+}
+
 func (r *KindResolver) sourceURLAuthorizer(pluginID string) func(context.Context, *url.URL) (context.Context, error) {
 	if r.mgr == nil {
 		return nil
@@ -3246,18 +3254,13 @@ func (r *KindResolver) kindstreamDeps(ctx context.Context, rec pluginitems.KindR
 		r.blobs.BindPluginLibrary(rec.PluginID, lib.Key)
 		ns = r.blobs.Namespace(lib.Key, quota)
 	}
-	var allowHost func(string) bool
+	var allowHost kindstream.HostCheck
 	var secretFn func(context.Context, string) (string, error)
 	if r.mgr != nil {
 		// The byte source outlives the prepare request (the client fetches
 		// the media later), so the allowlist check must not use the
 		// request's cancellable context.
-		allowCtx := context.WithoutCancel(ctx)
-		allowHost = func(host string) bool {
-			hctx, cancel := context.WithTimeout(allowCtx, 5*time.Second)
-			defer cancel()
-			return r.mgr.AllowNetworkHost(hctx, rec.PluginID, host)
-		}
+		allowHost = r.sourceHostCheck(context.WithoutCancel(ctx), rec.PluginID)
 		host := r.mgr.HostFor(rec.PluginID)
 		secretFn = func(sctx context.Context, name string) (string, error) {
 			return host.SecretGet(sctx, name)

@@ -2,8 +2,6 @@ package subtitles
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -215,9 +213,8 @@ func (s *Service) runAutomaticLanguage(ctx context.Context, budget *AutomaticBud
 	if found && selectionSatisfies(sel, p.Preferences) {
 		return attach(sidecarStream(0, sel.languageOr(lang), sel))
 	}
-	lookupSum := sha256.Sum256([]byte(cacheRelease + "\x00" + prefSig(p.Preferences)))
-	lookupKey := hex.EncodeToString(lookupSum[:16])
-	attempt, ok, err := budget.Begin(ctx, p.Viewer, p.Title.Key, lang, s.now())
+	lookupKey := automaticLookupKey(cacheRelease, p.Preferences)
+	attempt, ok, err := budget.Begin(ctx, p.Viewer, p.Title.Key, lang, automaticReleaseOf(p.Release, hash), s.now())
 	if err != nil || !ok {
 		if err == nil && target.NoMatch != nil && budget.recentLookupMiss(ctx, p.Viewer, p.Title.Key, lang, lookupKey, s.now()) {
 			target.NoMatch(lang)
@@ -398,6 +395,11 @@ func (s *Service) recordAutomaticSelection(title *core.Title, lang, cacheRelease
 	s.pickMu.Lock()
 	defer s.pickMu.Unlock()
 	return sel, s.writeIndexFile(path, raw)
+}
+
+func (s *Service) automaticRelease(title *core.Title, name string) automaticRelease {
+	hash, _ := s.lookupVideoHash(title, name)
+	return automaticReleaseOf(name, hash)
 }
 
 // Search ranks the list by hash, release and language. Keep its first

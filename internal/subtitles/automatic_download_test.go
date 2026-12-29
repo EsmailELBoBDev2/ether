@@ -127,7 +127,7 @@ func TestAutomaticLogsWhyADownloadFailed(t *testing.T) {
 			if strings.Contains(got.log.String(), automaticLinkSecret) {
 				t.Errorf("the log holds the download link:\n%s", got.log.String())
 			}
-			status, err := got.budget.Status(t.Context(), 1, episode.Key, "pl")
+			status, err := got.budget.Status(t.Context(), 1, episode.Key, "pl", automaticFixture().Release)
 			if err != nil || status.Status != "error" || !status.Spent || got.links.Load() != 2 {
 				t.Errorf("status %+v, links %d, err %v", status, got.links.Load(), err)
 			}
@@ -190,7 +190,7 @@ func TestAutomaticTriesTheNextProviderAfterAFailedFile(t *testing.T) {
 			if got.links.Load() != 2 || !strings.Contains(got.log.String(), "automatic subtitle failed") {
 				t.Errorf("links %d\n%s", got.links.Load(), got.log.String())
 			}
-			status, err := got.budget.Status(t.Context(), 1, episode.Key, "pl")
+			status, err := got.budget.Status(t.Context(), 1, episode.Key, "pl", automaticFixture().Release)
 			if err != nil || status.Status != "attached" || !status.Spent {
 				t.Errorf("status %+v, %v", status, err)
 			}
@@ -251,7 +251,7 @@ func TestOfferServesTheNextProviderAfterAFailedFile(t *testing.T) {
 	if later := svc.PrepareTracks(ctx, start, budget, p, src, time.Now().Add(10*time.Second)); len(later) != 1 || later[0].ExternalURL != offers[0].ExternalURL {
 		t.Errorf("the offer changed its address: %+v", later)
 	}
-	status, err := budget.Status(ctx, p.Viewer, p.Title.Key, "pl")
+	status, err := budget.Status(ctx, p.Viewer, p.Title.Key, "pl", p.Release)
 	if err != nil || status.Status != "attached" || !strings.Contains(log.String(), "404 Not Found") {
 		t.Fatalf("status %+v, %v\n%s", status, err, log.String())
 	}
@@ -324,7 +324,7 @@ type attemptRow struct {
 func (f *refusingService) row() attemptRow {
 	var row attemptRow
 	var retry int64
-	if err := f.budget.db.QueryRowContext(f.t.Context(), `SELECT status,spent,failures,retry_at FROM subtitles_auto_attempts WHERE viewer_id=1 AND rating_key=? AND language='de'`,
+	if err := f.budget.db.QueryRowContext(f.t.Context(), `SELECT status,spent,failures,retry_at FROM subtitles_auto_releases WHERE viewer_id=1 AND rating_key=? AND language='de'`,
 		int64(episode.Key)).Scan(&row.status, &row.spent, &row.failures, &retry); err != nil {
 		f.t.Fatal(err)
 	}

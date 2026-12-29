@@ -152,11 +152,11 @@ func TestRefusedAutomaticSubtitleComesBack(t *testing.T) {
 			f.answer.Store(&works)
 			f.now = f.now.Add(5 * time.Hour)
 			f.open(f.service(), episode.Key)
-			if f.downloads.Load() != 1 || f.budget.canStartPreparedDownload(t.Context(), 1, episode.Key, "de", f.now, true) {
+			if f.downloads.Load() != 1 || f.budget.canStartPreparedDownload(t.Context(), 1, episode.Key, "de", automaticReleaseOf(automaticFixture().Release, ""), f.now, true) {
 				t.Fatalf("%d requests during the rest", f.downloads.Load())
 			}
 			f.now = f.now.Add(19 * time.Hour)
-			if !f.budget.canStartPreparedDownload(t.Context(), 1, episode.Key, "de", f.now, true) {
+			if !f.budget.canStartPreparedDownload(t.Context(), 1, episode.Key, "de", automaticReleaseOf(automaticFixture().Release, ""), f.now, true) {
 				t.Fatal("not offered after the rest")
 			}
 			f.open(f.service(), episode.Key)

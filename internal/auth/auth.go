@@ -333,12 +333,16 @@ func (v PlexTVValidator) HasServer(ctx context.Context, token string, accountID,
 	if v.ClaimedOwner() != ownerID {
 		return false, core.ErrUnauthorized
 	}
-	if len(resources) == 0 {
-		return false, errors.New("plextv: empty resources response")
-	}
+
+	incomplete := false
 	for _, resource := range resources {
-		if strings.TrimSpace(resource.ClientIdentifier) == "" || strings.TrimSpace(resource.Provides) == "" {
-			return false, errors.New("plextv: incomplete resource")
+		if strings.TrimSpace(resource.ClientIdentifier) == "" {
+			incomplete = true
+			continue
+		}
+		if strings.EqualFold(resource.ClientIdentifier, v.MachineID) && strings.TrimSpace(resource.Provides) == "" {
+			incomplete = true
+			continue
 		}
 		if !strings.EqualFold(resource.ClientIdentifier, v.MachineID) || !resource.ProvidesServer() {
 			continue
@@ -350,6 +354,9 @@ func (v PlexTVValidator) HasServer(ctx context.Context, token string, accountID,
 		} else if resource.OwnerID != nil && *resource.OwnerID == ownerID {
 			return true, nil
 		}
+	}
+	if incomplete {
+		return false, errors.New("plextv: incomplete resource")
 	}
 	return false, nil
 }
@@ -1257,9 +1264,10 @@ func (s *Service) validateOnce(ctx context.Context, token, h string, ownerRead b
 		s.mu.Unlock()
 		return validation{}, core.ErrUnauthorized
 	}
+	var pendingConfirmation bool
 	var recheck bool
 	if revoked && !ownerRead && owner != 0 {
-		if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM auth_users WHERE id=? AND plex_id=? AND origin='validated' AND owner_enabled=1 AND plex_shared=0 AND plex_recheck=1)`, localID, acct.ID).Scan(&recheck); err != nil {
+		if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM auth_users WHERE id=? AND plex_id=? AND origin='validated' AND owner_enabled=1 AND plex_shared=0 AND plex_recheck=?)`, localID, acct.ID, owner).Scan(&recheck); err != nil {
 			return validation{}, err
 		}
 	}
@@ -1293,9 +1301,11 @@ func (s *Service) validateOnce(ctx context.Context, token, h string, ownerRead b
 		synced := current != nil && current.Active && current.Origin == originFriend
 		inactive := current != nil && !current.Active
 		s.mu.RUnlock()
-		if inactive && recheck && err == nil && currentID == localID {
+		if inactive && recheck && err == nil && ok && currentID == localID {
 			// Compare again in the write in case the owner acted during HasServer.
-			result, e := s.db.ExecContext(ctx, `UPDATE auth_users SET active=?,plex_shared=?,plex_recheck=0 WHERE id=? AND plex_id=? AND origin='validated' AND owner_enabled=1 AND active=0 AND plex_shared=0 AND plex_recheck=1 AND EXISTS (SELECT 1 FROM auth_users WHERE is_owner=1 AND plex_id=?)`, store.BoolInt(ok), store.BoolInt(ok), localID, acct.ID, owner)
+			result, e := s.db.ExecContext(ctx, `UPDATE auth_users SET active=1,plex_shared=1,plex_recheck=0,plex_missing_since=NULL,plex_missing_owner=NULL
+ WHERE id=? AND plex_id=? AND origin='validated' AND owner_enabled=1 AND active=0 AND plex_shared=0
+ AND plex_recheck=? AND EXISTS (SELECT 1 FROM auth_users WHERE is_owner=1 AND plex_id=?)`, localID, acct.ID, owner, owner)
 			if e != nil {
 				return validation{}, e
 			}
@@ -1303,7 +1313,7 @@ func (s *Service) validateOnce(ctx context.Context, token, h string, ownerRead b
 			if e != nil {
 				return validation{}, e
 			}
-			if n == 1 && ok {
+			if n == 1 {
 				if e := s.reload(ctx); e != nil {
 					return validation{}, e
 				}
@@ -1334,8 +1344,34 @@ func (s *Service) validateOnce(ctx context.Context, token, h string, ownerRead b
 		}
 		if !ok {
 			if known {
-				if _, err := s.db.ExecContext(ctx, `UPDATE auth_users SET active=0, plex_shared=0 WHERE id=? AND origin=? AND is_owner=0 AND active=1`, localID, originValidated); err != nil {
-					return validation{}, err
+				now := s.o.Now().Unix()
+				// Only a previously authenticated token can keep playing while
+				// waiting for a second observation. Never admit a new token here.
+				var active int
+				e := s.db.QueryRowContext(ctx, `UPDATE auth_users SET
+ active=CASE WHEN plex_missing_owner=? AND plex_missing_since<=? THEN 0 ELSE active END,
+ plex_shared=CASE WHEN plex_missing_owner=? AND plex_missing_since<=? THEN 0 ELSE plex_shared END,
+ plex_recheck=CASE WHEN plex_missing_owner=? AND plex_missing_since<=? THEN ? ELSE 0 END,
+ plex_missing_since=CASE WHEN plex_missing_owner=? THEN COALESCE(plex_missing_since,?) ELSE ? END,
+ plex_missing_owner=?
+ WHERE id=? AND plex_id=? AND origin='validated' AND is_owner=0 AND active=1 AND owner_enabled=1
+ RETURNING active`, owner, now-300, owner, now-300, owner, now-300, owner, owner, now, now, owner, localID, acct.ID).Scan(&active)
+				if errors.Is(e, sql.ErrNoRows) {
+					return validation{}, core.ErrUnauthorized
+				}
+				if e != nil {
+					return validation{}, e
+				}
+				if active == 1 {
+					s.mu.RLock()
+					previous, exists := s.pos[h]
+					s.mu.RUnlock()
+					if exists && previous.userID == localID && s.o.Now().Before(previous.expires.Add(s.o.StaleTTL)) {
+						// Recheck at the confirmation boundary even with a longer positive TTL.
+						pendingConfirmation = true
+						break
+					}
+					return validation{}, core.ErrUnauthorized
 				}
 				s.accessChanged()
 				if err := s.reload(ctx); err != nil {
@@ -1346,6 +1382,11 @@ func (s *Service) validateOnce(ctx context.Context, token, h string, ownerRead b
 			s.log.Info("token without access to this server", "plexId", acct.ID, "username", acct.Username)
 			s.rejectNotShared(h, acct.ID)
 			return validation{plexID: acct.ID, notShared: true}, core.ErrUnauthorized
+		}
+		if currentID > 0 {
+			if _, e := s.db.ExecContext(ctx, `UPDATE auth_users SET plex_missing_since=NULL,plex_missing_owner=NULL WHERE id=? AND plex_id=? AND active=1 AND plex_missing_since IS NOT NULL`, currentID, acct.ID); e != nil {
+				return validation{}, e
+			}
 		}
 		// A sync may have revoked this account during HasServer. The upsert
 		// preserves active=0 on existing rows; activeUser below then refuses it.
@@ -1417,7 +1458,11 @@ func (s *Service) validateOnce(ctx context.Context, token, h string, ownerRead b
 			}
 		}
 	}
-	expires := s.o.Now().Add(s.o.CacheTTL)
+	ttl := s.o.CacheTTL
+	if pendingConfirmation {
+		ttl = min(ttl, 5*time.Minute)
+	}
+	expires := s.o.Now().Add(ttl)
 	s.mu.Lock()
 	u := s.activePlexUser(localID)
 	var acc Acceptance
@@ -1935,28 +1980,34 @@ RETURNING id, title`),
 
 // A legacy resources error and a real share loss left identical rows.
 // Only a fresh proof for the same owner can reactivate one of these rows.
-// Mark them once on upgrade so later revocations remain authoritative.
-const markLegacyPlexRechecks = `UPDATE auth_users SET plex_recheck=1 WHERE origin='validated' AND active=0 AND plex_shared=0 AND owner_enabled=1 AND is_owner=0 AND plex_id IS NOT NULL`
+// Store the owner whose grant must be proved again.
+const markLegacyPlexRechecks = `UPDATE auth_users SET plex_recheck=COALESCE((SELECT plex_id FROM auth_users WHERE is_owner=1),0) WHERE origin='validated' AND active=0 AND plex_shared=0 AND owner_enabled=1 AND is_owner=0 AND plex_id IS NOT NULL`
 
 func init() {
-	store.Register("auth", 20, `ALTER TABLE auth_users ADD COLUMN plex_recheck INTEGER NOT NULL DEFAULT 0;`+markLegacyPlexRechecks)
+	store.Register("auth", 20, `ALTER TABLE auth_users ADD COLUMN plex_recheck BIGINT NOT NULL DEFAULT 0;`+markLegacyPlexRechecks)
 	// Share absence evidence across restarts and cluster nodes. A later
 	// positive observation on any node cancels the pending removal.
 	store.Register("auth", 19, `ALTER TABLE auth_users ADD COLUMN plex_missing_since BIGINT;
  ALTER TABLE auth_users ADD COLUMN plex_missing_owner BIGINT;`)
 }
 
+// FriendConfirmation returns the earliest outstanding confirmation.
+// A failed confirmation falls back to the regular schedule.
+func (s *Service) FriendConfirmation(ctx context.Context) (time.Time, error) {
+	var since sql.NullInt64
+	err := s.db.QueryRowContext(ctx, `SELECT MIN(plex_missing_since) FROM auth_users WHERE plex_shared=1 AND plex_missing_since IS NOT NULL AND plex_missing_owner=(SELECT plex_id FROM auth_users WHERE is_owner=1)`).Scan(&since)
+	if err != nil || !since.Valid {
+		return time.Time{}, err
+	}
+	return time.Unix(since.Int64, 0).Add(5 * time.Minute), nil
+}
+
 // SyncObservedFriends accepts a complete remote observation. A missing
 // membership must be confirmed by another poll at least five minutes later.
 func (s *Service) SyncObservedFriends(ctx context.Context, friends []plextv.Friend) error {
-	if len(friends) == 0 {
+	if friends == nil {
 		return nil
-	}
-	for _, f := range friends {
-		if strings.TrimSpace(f.Token) == "" || (!f.Owned && f.PlexID <= 0) {
-			return nil
-		}
-	}
+	} // Only a corroborated empty observation is non-nil.
 	return s.syncFriends(ctx, friends, true)
 }
 
@@ -1985,13 +2036,14 @@ func (s *Service) syncFriends(ctx context.Context, friends []plextv.Friend, obse
 	// in-memory snapshot may lag another node's last sync.
 	shareRulesChanged := make(map[int64]bool)
 	type priorFriend struct {
+		uuid, username, email      string
 		missingSince, missingOwner sql.NullInt64
 		plexID                     int64
 		name                       string
 		shared                     bool
 	}
 	priorUsers := map[int64]priorFriend{}
-	rows, err := tx.QueryContext(ctx, `SELECT id, username, title, plex_shared, plex_id, plex_missing_since, plex_missing_owner
+	rows, err := tx.QueryContext(ctx, `SELECT id, username, title, plex_shared, plex_id, plex_missing_since, plex_missing_owner,uuid,email
 		FROM auth_users WHERE is_owner=0 AND plex_id IS NOT NULL`)
 	if err != nil {
 		return err
@@ -1999,13 +2051,13 @@ func (s *Service) syncFriends(ctx context.Context, friends []plextv.Friend, obse
 	for rows.Next() {
 		var since, owner sql.NullInt64
 		var id, plexID int64
-		var username, title string
+		var username, title, uuid, email string
 		var shared int
-		if err := rows.Scan(&id, &username, &title, &shared, &plexID, &since, &owner); err != nil {
+		if err := rows.Scan(&id, &username, &title, &shared, &plexID, &since, &owner, &uuid, &email); err != nil {
 			rows.Close()
 			return err
 		}
-		priorUsers[id] = priorFriend{missingSince: since, missingOwner: owner, plexID: plexID, name: plexViewerLabel(username, title, ""), shared: shared == 1}
+		priorUsers[id] = priorFriend{uuid: uuid, username: username, email: email, missingSince: since, missingOwner: owner, plexID: plexID, name: plexViewerLabel(username, title, ""), shared: shared == 1}
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
@@ -2016,6 +2068,37 @@ func (s *Service) syncFriends(ctx context.Context, friends []plextv.Friend, obse
 	// row locks in the same order.
 	friends = append([]plextv.Friend(nil), friends...)
 	sort.SliceStable(friends, func(i, j int) bool { return friends[i].PlexID < friends[j].PlexID })
+	// Keep incomplete identities separate from grants. They can only
+	// preserve an existing viewer and their existing permissions.
+	protected := map[int64]bool{}
+	if observed {
+		valid := friends[:0]
+		same := func(a, b string) bool {
+			return strings.TrimSpace(a) != "" && strings.EqualFold(strings.TrimSpace(a), strings.TrimSpace(b))
+		}
+		for _, f := range friends {
+			if !f.Incomplete() {
+				valid = append(valid, f)
+				continue
+			}
+			if strings.TrimSpace(f.Token) != "" {
+				var uid int64
+				err := tx.QueryRowContext(ctx, `SELECT user_id FROM auth_tokens WHERE token_hash=?`, HashToken(f.Token)).Scan(&uid)
+				if err != nil && !errors.Is(err, sql.ErrNoRows) {
+					return err
+				}
+				if err == nil {
+					protected[uid] = true
+				}
+			}
+			for id, prev := range priorUsers {
+				if (f.PlexID > 0 && f.PlexID == prev.plexID) || same(f.UUID, prev.uuid) || same(f.Username, prev.username) || same(f.Email, prev.email) {
+					protected[id] = true
+				}
+			}
+		}
+		friends = valid
+	}
 	lastProfile := make(map[int64]int, len(friends))
 	for n, f := range friends {
 		if !f.Owned {
@@ -2031,6 +2114,15 @@ func (s *Service) syncFriends(ctx context.Context, friends []plextv.Friend, obse
 	if observed {
 		for id, prev := range priorUsers {
 			n, present := lastProfile[prev.plexID]
+			if protected[id] && (!present || friends[n].Pending) {
+				keep[id], preserve[prev.plexID] = true, true
+				if prev.missingSince.Valid {
+					if _, err := tx.ExecContext(ctx, `UPDATE auth_users SET plex_missing_since=NULL,plex_missing_owner=NULL WHERE id=?`, id); err != nil {
+						return err
+					}
+				}
+				continue
+			}
 			if !prev.shared || (present && !friends[n].Pending) {
 				continue
 			}
@@ -2142,7 +2234,7 @@ RETURNING id, username, title, plex_shared, is_owner, is_home`),
 			tokenRows.Close()
 			return err
 		}
-		if !missing[uid] && !currentTokens[hash] {
+		if !protected[uid] && !missing[uid] && !currentTokens[hash] {
 			removedTokens = append(removedTokens, hash)
 		}
 	}
@@ -2177,8 +2269,12 @@ RETURNING id, username, title, plex_shared, is_owner, is_home`),
 	if err := rows.Err(); err != nil {
 		return err
 	}
+	var recheckOwner int64
+	if observed {
+		recheckOwner = ownerPlexID
+	}
 	for _, id := range gone {
-		if _, err := tx.ExecContext(ctx, `UPDATE auth_users SET active=0, plex_shared=0, plex_missing_since=NULL, plex_missing_owner=NULL, updated_at=? WHERE id=?`, now, id); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE auth_users SET active=0, plex_shared=0, plex_recheck=CASE WHEN origin='validated' THEN ? ELSE 0 END, plex_missing_since=NULL, plex_missing_owner=NULL, updated_at=? WHERE id=?`, recheckOwner, now, id); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM auth_plex_defaults WHERE user_id=?`, id); err != nil {

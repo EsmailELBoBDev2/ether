@@ -184,3 +184,95 @@ func TestLegacyPlexRecheckRequiresProofAndOwnerConsent(t *testing.T) {
 		})
 	}
 }
+
+func TestResourceOmissionRecovers(t *testing.T) {
+	for _, mode := range []string{"once", "twice", "paused", "sync"} {
+		t.Run(mode, func(t *testing.T) {
+			s, v, c := setup(t)
+			ctx := t.Context()
+			u, err := s.Authenticate(ctx, "home-user")
+			if err != nil {
+				t.Fatal(err)
+			}
+			check := func(want bool) {
+				t.Helper()
+				if _, err := s.Authenticate(ctx, "home-user"); (err == nil) != want {
+					t.Fatalf("want access %v, got %v at %v", want, err, c.now())
+				}
+				if (s.ActivePlexUserByPlexID(300) != nil) != want {
+					t.Fatalf("stored membership does not match %v", want)
+				}
+			}
+			c.add(11 * time.Minute)
+			v.access["home-user"] = false
+			check(true)
+			c.add(5 * time.Minute)
+			if mode == "once" {
+				v.access["home-user"] = true
+				check(true)
+				c.add(11 * time.Minute)
+				v.access["home-user"] = false
+				check(true)
+				return
+			}
+			if mode == "sync" {
+				if err = s.SyncObservedFriends(ctx, []plextv.Friend{{PlexID: 100, Token: "alice-access"}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			check(false)
+			c.add(2 * time.Minute)
+			check(false)
+			if mode == "paused" {
+				if err = s.SetOwnerEnabled(ctx, u.ID, false); err != nil {
+					t.Fatal(err)
+				}
+			}
+			c.add(2 * time.Minute)
+			v.access["home-user"] = true
+			check(mode != "paused")
+		})
+	}
+}
+
+func TestOddRowsProtectOnlyMatchingMembers(t *testing.T) {
+	for _, odd := range []plextv.Friend{{PlexID: 100}, {Token: "alice-access"}, {Username: "ALICE"}, {Email: "A@example.com"}, {UUID: "uuid-a"}} {
+		s, _, c := setup(t)
+		if _, err := s.db.Exec("UPDATE auth_users SET uuid='uuid-a' WHERE plex_id=100"); err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			if err := s.SyncObservedFriends(t.Context(), []plextv.Friend{odd, {Username: "unknown"}, {PlexID: 222, Token: "new-access"}}); err != nil {
+				t.Fatal(err)
+			}
+			c.add(5 * time.Minute)
+		}
+		if _, err := s.Authenticate(t.Context(), "alice-access"); err != nil {
+			t.Fatalf("lost matching member: %v", err)
+		}
+		if s.ActivePlexUserByPlexID(101) != nil || s.ActivePlexUserByPlexID(222) == nil {
+			t.Fatal("odd row blocked unrelated membership changes")
+		}
+	}
+}
+
+func TestCorroboratedEmptyListRemovesLastFriend(t *testing.T) {
+	s, _, c := setup(t)
+	ctx := t.Context()
+	if err := s.SyncFriends(ctx, []plextv.Friend{{PlexID: 100, Token: "alice-access"}}); err != nil {
+		t.Fatal(err)
+	}
+	for n := range 2 {
+		if err := s.SyncObservedFriends(ctx, []plextv.Friend{}); err != nil {
+			t.Fatal(err)
+		}
+		due, err := s.FriendConfirmation(ctx)
+		if err != nil || (n == 0 && !due.Equal(c.now().Add(5*time.Minute))) || (n == 1 && !due.IsZero()) {
+			t.Fatalf("confirmation %v %v", due, err)
+		}
+		if (s.ActivePlexUserByPlexID(100) != nil) != (n == 0) {
+			t.Fatal("incorrect last friend access")
+		}
+		c.add(5 * time.Minute)
+	}
+}

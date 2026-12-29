@@ -33,6 +33,7 @@ type ConfigStore interface {
 type UserSync interface {
 	SetOwner(ctx context.Context, owner Account, serverToken string) error
 	SyncObservedFriends(ctx context.Context, friends []Friend) error
+	FriendConfirmation(context.Context) (time.Time, error)
 }
 
 // WANDetector finds the public IP (remote.WANDetector).
@@ -1539,6 +1540,7 @@ func (r *Registrar) SyncFriendsNow(ctx context.Context) error {
 	}
 	r.diagnosticOwnerToken = ""
 	r.mu.Unlock()
+	var confirm time.Time
 	friends, err := r.client.Friends(ctx, cfg.Plex.Token)
 	if serverTokenRequired(err) {
 		r.diagnoseServerToken(ctx, cfg, diagnosticOwner)
@@ -1571,7 +1573,13 @@ func (r *Registrar) SyncFriendsNow(ctx context.Context) error {
 			}
 		}
 		fromUsers = true
+		if r.o.Config.Read().Plex.Token != cfg.Plex.Token {
+			return errors.New("plextv: claim changed during friend sync")
+		}
 		err = r.o.Users.SyncObservedFriends(ctx, friends)
+		if err == nil {
+			confirm, err = r.o.Users.FriendConfirmation(ctx)
+		}
 	}
 	defer r.notifyChange()
 	r.mu.Lock()
@@ -1627,7 +1635,7 @@ func (r *Registrar) SyncFriendsNow(ctx context.Context) error {
 	}
 	n := 0
 	for _, f := range friends {
-		if !f.Owned {
+		if !f.Owned && !f.Incomplete() {
 			n++
 		}
 	}
@@ -1637,7 +1645,11 @@ func (r *Registrar) SyncFriendsNow(ctx context.Context) error {
 	r.st.FriendSyncError = ""
 	r.st.ServerTokenRequired = false
 	if ctx.Err() == nil {
-		r.next[taskFriends] = r.o.Now().Add(r.o.FriendSyncInterval)
+		next := r.o.Now().Add(r.o.FriendSyncInterval)
+		if !confirm.IsZero() && confirm.Before(next) {
+			next = confirm
+		}
+		r.next[taskFriends] = next
 	}
 	return nil
 }

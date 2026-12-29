@@ -44,6 +44,7 @@ func TestRelayRecoveryCountsOnlyInputFailures(t *testing.T) {
 		{"already reconnected", "input stalled, backup available", &UpstreamHealth{Kind: "ts", Stalls: 2}, false, 1},
 		{"silent", "no segment", &UpstreamHealth{Kind: "ts", DataAge: time.Second}, false, 1},
 		{"no snapshot", "no segment", nil, false, 1},
+		{"last check without a snapshot", "last check after silence", nil, false, 1},
 		{"shared copy already failing over", "shared input switching to a backup", nil, false, 1},
 		{"provider ended for good", "relay ended", &UpstreamHealth{Kind: "ts", Failed: true}, true, 1},
 	} {

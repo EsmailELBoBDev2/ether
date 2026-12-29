@@ -1954,7 +1954,7 @@ func (p *relayProducer) recover(ctx context.Context, why string) {
 	p.log.Warn("owned relay recovering", "reason", why, "input", cur.ID, "candidates", len(candidates))
 	inputFailed := false
 	switch why {
-	case "input failed", "input stalled, backup available", "shared input switching to a backup", "no segment":
+	case "input failed", "input stalled, backup available", "shared input switching to a backup", "no segment", "last check after silence":
 		// The recovery already observed an input failure, even if the tap
 		// has since reconnected or the source never had a health snapshot.
 		inputFailed = true

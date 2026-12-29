@@ -16,7 +16,11 @@ func TestAConvertedChannelOpensOnAppleWithMoreThanAQuarterSecond(t *testing.T) {
 		least time.Duration // in the first list
 	}{
 		"Plex on Apple TV":     {plexTV, plexAppleOpening},
-		"Plex on iPhone":       {core.ClientCaps{Protocol: "plex", Platform: "iOS"}, plexAppleOpening},
+		"Plex tvOS":            {core.ClientCaps{Protocol: "plex", Product: "Plex", Platform: "tvOS"}, plexAppleOpening},
+		"iPhone":               {core.ClientCaps{Protocol: "plex", Product: "Plex for iOS", Platform: "iOS"}, 0},
+		"iPad":                 {core.ClientCaps{Protocol: "plex", Product: "Plex", Platform: "iPadOS"}, 0},
+		"Mac":                  {core.ClientCaps{Protocol: "plex", Product: "Plex HTPC", Platform: "macOS"}, 0},
+		"Plezy":                {core.ClientCaps{Protocol: "plex", Product: "Plezy", Platform: "tvOS"}, 0},
 		"Vela on iPhone":       {core.ClientCaps{Protocol: "vela", Platform: "iOS"}, 2 * time.Second},
 		"Jellyfin on Apple TV": {core.ClientCaps{Protocol: "jellyfin", Platform: "tvOS"}, 2 * time.Second},
 		"Plex on Android":      {core.ClientCaps{Protocol: "plex", Platform: "Android"}, 0},

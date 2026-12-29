@@ -62,6 +62,11 @@ func TestThe4KReaderCoversTheWaitOfPlexOnApple(t *testing.T) {
 		lead time.Duration
 	}{
 		"Plex on Apple TV": {plexTV, plexAppleOpening + 2*time.Second},
+		"Plex tvOS":        {core.ClientCaps{Protocol: "plex", Product: "Plex", Platform: "tvOS"}, plexAppleOpening + 2*time.Second},
+		"iPhone":           {core.ClientCaps{Protocol: "plex", Product: "Plex for iOS", Platform: "iOS"}, 0},
+		"iPad":             {core.ClientCaps{Protocol: "plex", Product: "Plex", Platform: "iPadOS"}, 0},
+		"Mac":              {core.ClientCaps{Protocol: "plex", Product: "Plex HTPC", Platform: "macOS"}, 0},
+		"Plezy":            {core.ClientCaps{Protocol: "plex", Product: "Plezy", Platform: "tvOS"}, 0},
 		"Plex on Android":  {core.ClientCaps{Protocol: "plex", Platform: "Android"}, 0},
 	} {
 		s, ss, g := &Service{}, &session{}, &inputGrant{ctx: t.Context(), steady: true}

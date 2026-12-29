@@ -215,7 +215,7 @@ const browserOpeningSegments = 3
 // wait for a second segment. An app that hears nothing for longer gives the start up.
 const startPairLimit = 12 * time.Second
 
-// plexAppleLook is how often Plex on Apple's devices asks for a running list, whatever
+// plexAppleLook is how often Plex on Apple TV asks for a running list, whatever
 // target the list names.
 const plexAppleLook = 6 * time.Second
 
@@ -225,6 +225,13 @@ const plexAppleOpening = plexAppleLook + 500*time.Millisecond
 
 func plexOnApple(caps core.ClientCaps) bool {
 	return caps.Protocol == "plex" && transcode.AppleClient(caps) && !browserRelayStartup(caps) && !caps.AppleBrowserHLS
+}
+
+// Match the official player identities used by the Plex live tune.
+func plexOnAppleTV(caps core.ClientCaps) bool {
+	product := strings.TrimSpace(caps.Product)
+	return plexOnApple(caps) && (strings.EqualFold(product, "Plex for Apple TV") ||
+		(strings.EqualFold(product, "Plex") && strings.EqualFold(strings.TrimSpace(caps.Platform), "tvOS")))
 }
 
 func (s *Service) newRelayProducer(ss *session, info core.MediaInfo, caps core.ClientCaps, dec core.Decision, cut time.Duration) *relayProducer {
@@ -291,9 +298,10 @@ func (s *Service) newRelayProducer(ss *session, info core.MediaInfo, caps core.C
 	// The tune's answer waits for this, never the list itself: Apple's player hangs on a
 	// first list that takes a target to come.
 	switch {
-	case plexOnApple(caps):
+	case plexOnAppleTV(caps):
 		tl.startHold, tl.startWait, tl.look = plexAppleOpening, plexAppleOpening, plexAppleLook
-	case !dec.VideoCopy && leavesStillPlaylist(caps):
+	// Other native Plex players on Apple devices start with the first piece.
+	case !dec.VideoCopy && leavesStillPlaylist(caps) && !plexOnApple(caps):
 		// The encoder opens with pieces of a quarter second. On one of those this player
 		// starts late or not at all.
 		tl.startHold, tl.startWait = cut, cut+time.Second
@@ -642,7 +650,7 @@ func (p *relayProducer) setHandOverLocked(cut time.Duration) {
 		}
 		piece = min(piece, relayCopyTargetLimit)
 		look := p.tl.expectedTarget()
-		if plexOnApple(p.caps) {
+		if plexOnAppleTV(p.caps) {
 			look = max(look, plexAppleLook)
 		}
 		lead = handOver(look, piece)
@@ -654,7 +662,7 @@ func (p *relayProducer) setHandOverLocked(cut time.Duration) {
 	if g != nil {
 		ahead := lead
 		p.openingLead = false
-		if p.dec.VideoCopy && transcode.HEVC4K(p.info) && plexOnApple(p.caps) && !p.tl.started() {
+		if p.dec.VideoCopy && transcode.HEVC4K(p.info) && plexOnAppleTV(p.caps) && !p.tl.started() {
 			// The first list waits for this much. What was sent already is not to
 			// take its time once more; from the list on the 4K reader stays close.
 			p.openingLead = true

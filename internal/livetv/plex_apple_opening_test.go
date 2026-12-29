@@ -75,7 +75,11 @@ func TestTheWaitForPlexOnAppleTVIsOnlyForWhatIsMissing(t *testing.T) {
 		listed time.Duration
 	}{
 		"enough sent ahead":   {caps: plexTV, dec: copied, pieces: 4, listed: 8 * time.Second},
-		"iPhone":              {caps: core.ClientCaps{Protocol: "plex", Platform: "iOS"}, dec: copied, pieces: 4, listed: 8 * time.Second},
+		"Plex tvOS":           {caps: core.ClientCaps{Protocol: "plex", Product: "Plex", Platform: "tvOS"}, dec: copied, pieces: 4, listed: 8 * time.Second},
+		"iPhone":              {caps: core.ClientCaps{Protocol: "plex", Product: "Plex for iOS", Platform: "iOS"}, dec: copied, pieces: 1, listed: 2 * time.Second},
+		"iPad":                {caps: core.ClientCaps{Protocol: "plex", Product: "Plex", Platform: "iPadOS"}, dec: copied, pieces: 1, listed: 2 * time.Second},
+		"Mac":                 {caps: core.ClientCaps{Protocol: "plex", Product: "Plex HTPC", Platform: "macOS"}, dec: copied, pieces: 1, listed: 2 * time.Second},
+		"Plezy":               {caps: core.ClientCaps{Protocol: "plex", Product: "Plezy", Platform: "tvOS"}, dec: copied, pieces: 1, listed: 2 * time.Second},
 		"called long ago":     {caps: plexTV, dec: copied, called: startPairLimit, pieces: 1, listed: 2 * time.Second},
 		"Plex on Android":     {caps: core.ClientCaps{Protocol: "plex", Platform: "Android"}, dec: copied, pieces: 1, listed: 2 * time.Second},
 		"Plex Web in Safari":  {caps: core.ClientCaps{Protocol: "plex", Product: "Plex Web", Platform: "Safari"}, dec: copied, pieces: 1, listed: 2 * time.Second},

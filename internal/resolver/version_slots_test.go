@@ -922,7 +922,7 @@ func TestEqualCopiesKeepDeliveredAuto(t *testing.T) {
 			if done := svc.RefillSearchCache(req.Title); done != nil {
 				<-done
 			}
-			svc.RecordDeliveredAuto(ctx, req, res)
+			svc.PrepareDeliveredAutoNote(ctx, req, res)()
 			for _, saved := range []bool{false, true} {
 				if saved {
 					req.PlayedRelease, req.PlayedReleaseRecord = torrent.ID, &res.Release

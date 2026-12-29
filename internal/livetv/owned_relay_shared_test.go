@@ -2,8 +2,11 @@ package livetv
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -58,6 +61,9 @@ func TestTwoReadersReplaceFailedTap(t *testing.T) {
 					if n < 35 {
 						right = read(old, right, n)
 					}
+				}
+				if off := old.joinLocked(grant(), ""); off != 26*tsPacket {
+					t.Fatalf("healthy join lost reserve: %d", off)
 				}
 				time.Sleep(20 * time.Second)
 				// The last reconnect failed. The pump is waiting for its next attempt.
@@ -120,6 +126,92 @@ func TestTwoReadersReplaceFailedTap(t *testing.T) {
 				r.release(a)
 				r.release(b)
 			})
+		})
+	}
+}
+
+// A recording and a viewer have exhausted the ring. The provider has
+// accepted the next connection but has not sent its first packet yet.
+func TestNewViewerWaitsForAcceptedReconnect(t *testing.T) {
+	for _, limit := range []int{0, 1} {
+		synctest.Test(t, func(t *testing.T) {
+			var r tapRegistry
+			viewer, recording := &inputGrant{ctx: t.Context()}, &inputGrant{ctx: t.Context()}
+			old, _, err := r.acquire("channel", "provider", limit, viewer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if other, _, err := r.acquire("channel", "provider", limit, recording); err != nil || other != old {
+				t.Fatal("not shared")
+			}
+			old.ctx, old.cancel = context.WithCancel(t.Context())
+			defer old.cancel()
+			old.ts = newTSSplicer()
+			old.ring = make([]byte, 4*tsPacket)
+			old.writeLocked(make([]byte, tsPacket))
+			old.marks = []tsMark{{key: true}}
+			old.failures = tapFailAfter - 1
+			var calls atomic.Int32
+			entered := make(chan struct{})
+			rd, wr := io.Pipe()
+			defer wr.Close()
+			var countedUntil time.Time
+			s := Service{o: Options{HTTPClient: &http.Client{Transport: lifecycleTransport(func(req *http.Request) (*http.Response, error) {
+				if calls.Add(1) > 1 && limit == 1 && time.Now().Before(countedUntil) {
+					return nil, errors.New("previous line still counted")
+				}
+				context.AfterFunc(req.Context(), func() { rd.Close() })
+				close(entered)
+				return &http.Response{StatusCode: 200, Body: rd, Request: req}, nil
+			})}}}
+			result := make(chan error, 1)
+			go func() {
+				body, err := s.reconnectTap(old, "http://provider/channel", io.EOF, tapStallDecision{})
+				if err != nil {
+					old.close(err)
+					result <- err
+					return
+				}
+				var pkt [tsPacket]byte
+				_, err = io.ReadFull(body, pkt[:])
+				old.mu.Lock()
+				old.marks = append(old.marks, tsMark{off: old.written, entry: old.written, key: true, clock: tsClockHz})
+				old.writeLocked(pkt[:])
+				old.mu.Unlock()
+				result <- err
+			}()
+			<-entered
+			synctest.Wait()
+			countedUntil = time.Now().Add(4 * time.Second)
+			fresh := &inputGrant{ctx: t.Context(), reserve: 12 * time.Second}
+			joined := make(chan *upstreamTap, 1)
+			go func() {
+				tap, _, _ := r.acquire("channel", "provider", limit, fresh)
+				joined <- tap
+			}()
+			synctest.Wait()
+			time.Sleep(100 * time.Millisecond)
+			pkt := make([]byte, tsPacket)
+			pkt[0] = 0x47
+			if _, err := wr.Write(pkt); err != nil {
+				t.Fatalf("limit %d: interrupted recording after HTTP 200: %v", limit, err)
+			}
+			if err := <-result; err != nil {
+				t.Fatal(err)
+			}
+			if got := <-joined; got != old || calls.Load() != 1 || time.Until(countedUntil) != 3900*time.Millisecond {
+				t.Fatalf("limit %d: replaced=%t opens=%d", limit, got != old, calls.Load())
+			}
+			off := old.joinLocked(fresh, "")
+			for _, at := range []int64{tsPacket, tsPacket, off} {
+				var b [tsPacket]byte
+				if _, _, err := old.read(t.Context(), at, b[:]); err != nil || b[0] != 0x47 {
+					t.Fatalf("old picture at offset %d: %v", at, err)
+				}
+			}
+			r.release(viewer)
+			r.release(recording)
+			r.release(fresh)
 		})
 	}
 }

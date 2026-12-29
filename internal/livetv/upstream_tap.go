@@ -405,6 +405,8 @@ type upstreamTap struct {
 	ready      chan struct{} // closed once the first response is known
 	closedDone chan struct{} // closed after the upstream body and registry entry are gone
 	opening    chan struct{} // set under mu while opening the first response
+	reopening  chan struct{} // serial reconnect through the first packet
+	freshFrom  int64         // after a failed stretch new grants must not play the old reserve
 	// Set before ready closes and immutable after.
 	status     int
 	header     http.Header
@@ -576,9 +578,15 @@ func (r *tapRegistry) tryAcquireOrManifest(key, source string, limit int, g *inp
 		if available {
 			t.refs[g] = struct{}{}
 		} else if t.failed && !t.closed && t.body == nil && t.cancel != nil {
+			if done := t.reopening; done != nil {
+				// Headers may already be in. A recording still on this tap
+				// must not lose the accepted connection to a new viewer.
+				t.mu.Unlock()
+				return nil, nil, false, done, ErrProviderBusy
+			}
 			// A new grant would start in the failed input's old reserve.
-			// Stop its reconnect loop even if other grants still read it.
-			// The pump closes the tap after the pending open unwinds.
+			// Stop only a resting pump. It closes the tap even when
+			// other grants still read it.
 			// Readers can drain the ring, and closedDone lets one caller
 			// open the replacement for all of them.
 			t.cancel()
@@ -876,7 +884,12 @@ func (t *upstreamTap) joinOffsetLocked() int64 {
 // HTTP live readers start cleanly without skipping forward; "format" is the
 // first keyframe of the current program format (after the latest PMT change),
 // so a decoder reopened for a codec change reads the new format's backlog at once.
-func (t *upstreamTap) joinLocked(g *inputGrant, join string) int64 {
+func (t *upstreamTap) joinLocked(g *inputGrant, join string) (off int64) {
+	if t.freshFrom > 0 && join == "" {
+		// The ring is still readable by the old readers. A new reader
+		// starts no earlier than the bytes that ended the failure.
+		defer func() { off = max(off, t.freshFrom) }()
+	}
 	if join == "format" && t.ts != nil {
 		if off, ok := t.formatEntryLocked(); ok {
 			return off
@@ -2867,7 +2880,21 @@ func (s *Service) reconnectTap(t *upstreamTap, raw string, cause error, decision
 				return nil, io.EOF
 			}
 		}
+		t.mu.Lock()
+		if t.closed || ctx.Err() != nil {
+			t.mu.Unlock()
+			return nil, io.EOF
+		}
+		if t.failed {
+			t.freshFrom = t.written
+		}
+		t.reopening = make(chan struct{})
+		t.mu.Unlock()
 		body, err := s.reopenTap(ctx, t, g, raw)
+		t.mu.Lock()
+		close(t.reopening)
+		t.reopening = nil
+		t.mu.Unlock()
 		if err == nil {
 			if g.log != nil {
 				g.log.Info("live provider reconnected", "reconnects", t.reconnectCount(), "cause", cause,

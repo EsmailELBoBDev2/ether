@@ -20,13 +20,14 @@ func (s *Service) withProviderCapacity(ctx context.Context, c Channel, src Strea
 		return err
 	}
 	account := providerSourceID(c, src)
+	s.endLeftOn(ctx, account, c.ID)
+	s.recorder.letRecordingAsk(ctx, account)
 	try := admit
 	admit = func(ctx context.Context) error {
 		return s.tryProviderAfterDVRWindow(ctx, account, try)
 	}
 	err := admit(ctx)
-	viewer := ctx.Value(deviceSwitchKey{}) != nil
-	for errors.Is(err, ErrProviderBusy) && ctx.Err() == nil && s.yieldPaused(providerSourceID(c, src), c.ID, viewer) {
+	for errors.Is(err, ErrProviderBusy) && account != "" && s.makeRoom(ctx, need{account: account, channel: c.ID}) {
 		err = admit(ctx)
 	}
 	if !errors.Is(err, ErrProviderBusy) {
@@ -42,28 +43,18 @@ func (s *Service) withProviderCapacity(ctx context.Context, c Channel, src Strea
 	if account != "" {
 		defer s.inputRelay.taps.preferViewer(account)()
 	}
-	tx, _ := ctx.Value(deviceSwitchKey{}).(*deviceSwitch)
-	if tx != nil && account != "" && tx.dropPrevious(ctx, account) {
-		err = admit(ctx)
-	}
-	if errors.Is(err, ErrProviderBusy) && ctx.Err() == nil && s.preemptIdleProvider(account, c.ID) {
-		err = admit(ctx)
-	}
 	until, several := ctx.Value(providerWaitKey{}).(time.Time)
 	if several && until.IsZero() {
 		return err
-	}
-	// No recording is stopped for a place that is just getting free.
-	if errors.Is(err, ErrProviderBusy) && account != "" && lookupErr == nil && tx != nil && !s.roomSoon(account) &&
-		tx.yieldRecording(ctx, viewerCapacity{account: account, entry: entry}) {
-		err = admit(ctx)
 	}
 	if errors.Is(err, ErrProviderBusy) && lookupErr == nil && entry.slotWait > 0 {
 		budget := entry.slotWait
 		if several {
 			budget = min(budget, time.Until(until))
 		}
-		err = s.providerWait.wait(ctx, account, budget, err, admit)
+		left, end := patienceOf(ctx).begin()
+		err = s.providerWait.wait(ctx, account, min(budget, left), err, admit)
+		end()
 	}
 	if errors.Is(err, ErrProviderBusy) && entry.limit > 0 {
 		used := max(s.inputRelay.taps.inUse(account), entry.limit)
@@ -121,17 +112,6 @@ func (s *Service) awaitFreeSource(ctx context.Context, c Channel, srcs []StreamS
 		}
 		of[i] = accounts[id]
 	}
-	if tx, _ := ctx.Value(deviceSwitchKey{}).(*deviceSwitch); tx != nil {
-		for i, a := range of {
-			// No recording is stopped for a place that is just getting free.
-			if a.id == "" || s.roomSoon(a.id) || !tx.yieldRecording(ctx, viewerCapacity{account: a.id, entry: a.entry}) {
-				continue
-			}
-			if err := admit(ctx, i); !errors.Is(err, busy) {
-				return i, err
-			}
-		}
-	}
 	if longest > 0 {
 		for _, a := range accounts {
 			if a.wait > 0 {
@@ -140,7 +120,9 @@ func (s *Service) awaitFreeSource(ctx context.Context, c Channel, srcs []StreamS
 				a.turn = turn
 			}
 		}
-		wait, cancel := context.WithTimeout(ctx, longest)
+		left, end := patienceOf(ctx).begin()
+		defer end()
+		wait, cancel := context.WithTimeout(ctx, min(longest, left))
 		defer cancel()
 		started := time.Now()
 		tick := time.NewTicker(providerWaitTick)
@@ -193,7 +175,9 @@ func (s *Service) runningFirst(ctx context.Context, c Channel, srcs []StreamSour
 		if tx != nil && tx.previous[id] {
 			continue
 		}
-		ss.mu.Lock()
+		if !ss.mu.TryLock() { // nobody waits for one start with every channel's lock in hand
+			continue
+		}
 		if ss.info.Channel.ID == c.ID && ss.ready && !ss.closed && ss.catchUp == nil {
 			running[ss.info.ActiveSourceID] = true
 		}
@@ -281,7 +265,9 @@ func (q *providerWaitQueue) wait(ctx context.Context, account string, budget tim
 	return busy
 }
 
-func (s *Service) preemptIdleProvider(account, exceptChannel string) bool {
+// preemptIdleProvider ends the outputs that nobody watches and that hold a line of account,
+// and reports whether it is worth asking again: a line came free, or the press has waited.
+func (s *Service) preemptIdleProvider(ctx context.Context, account, exceptChannel string) bool {
 	if account == "" {
 		return false
 	}
@@ -296,10 +282,10 @@ func (s *Service) preemptIdleProvider(account, exceptChannel string) bool {
 	s.mu.Unlock()
 	r := &s.broadcasts
 	r.mu.Lock()
-	waiting := map[*broadcast]bool{}
+	var ending []*closing
 	for b, key := range r.retiring {
 		if channels[key.channelID] {
-			waiting[b] = true
+			ending = append(ending, r.retireLocked(b, key))
 		}
 	}
 	for key, b := range r.outputs {
@@ -313,20 +299,10 @@ func (s *Service) preemptIdleProvider(account, exceptChannel string) bool {
 			b.closed = true
 			b.cancel()
 			delete(r.outputs, key)
-			if r.retiring == nil {
-				r.retiring = map[*broadcast]broadcastKey{}
-			}
-			r.retiring[b] = key
-			waiting[b] = true
+			ending = append(ending, r.retireLocked(b, key))
 		}
 		b.mu.Unlock()
 	}
 	r.mu.Unlock()
-	for b := range waiting {
-		b.close()
-		r.mu.Lock()
-		delete(r.retiring, b)
-		r.mu.Unlock()
-	}
-	return len(waiting) > 0
+	return awaitClosing(ctx, ending)
 }

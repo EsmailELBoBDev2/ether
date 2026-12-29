@@ -28,6 +28,7 @@ type steadyStandby struct {
 	opened     time.Time
 	checkSince time.Time // nonzero when another candidate can follow a final refusal
 	others     []StreamSource
+	chosen     bool // the output goes on with it; held by the planner's lock
 	produced   atomic.Bool
 	failed     atomic.Bool
 	done       chan struct{}
@@ -188,6 +189,12 @@ func (p *providerBroadcastPlanner) watchStandby(ctx context.Context) {
 		renewAt := p.s.o.Now()
 		p.mu.Lock()
 		a, sb := p.attempt, p.standby
+		if a != nil && sb != nil {
+			sb.chosen = false // the output went on with another input
+		}
+		if a != round.primary {
+			p.recovered = false
+		}
 		p.mu.Unlock()
 		if a != round.primary {
 			previous := grant
@@ -361,6 +368,7 @@ func (p *providerBroadcastPlanner) watchStandby(ctx context.Context) {
 			if p.attempt == a && p.standby == sb {
 				p.attempt = nil
 				p.ladder.next, p.ladder.liveEdge = sb.src.ID, false
+				sb.chosen = true
 			} else {
 				retry = nil
 			}
@@ -383,6 +391,7 @@ func (p *providerBroadcastPlanner) watchStandby(ctx context.Context) {
 			lastStress = now
 			recovery = standbyRecovery{}
 			p.mu.Lock()
+			p.recovered = false
 			racing := p.stalledAttempt != nil
 			p.mu.Unlock()
 			if !racing && beside == a && (round.finished || sb == nil && round.retry.After(now) || sb != nil && sb.src.ID == backup.ID && (sb.checkSince.IsZero() || needsLine)) {
@@ -427,6 +436,9 @@ func (p *providerBroadcastPlanner) watchStandby(ctx context.Context) {
 		if recovered && grant != nil {
 			grant.backupWaiting.Store(reserve)
 		}
+		p.mu.Lock()
+		p.recovered = recovered
+		p.mu.Unlock()
 		if (round.tried != nil || round.lingering != "") && recovered {
 			if round.tried != nil && !round.finished && round.retry.IsZero() {
 				p.logger().Info("live input kept", "input", a.src.ID, "reason", "primary recovered first")
@@ -688,13 +700,8 @@ func (p *providerBroadcastPlanner) standbyRoom(ctx context.Context, src StreamSo
 	r := &p.s.inputRelay.taps
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if join.key != "" {
-		if r.retiringInputs[join] {
-			return false
-		}
-		if r.inputs[account][join.key] > 0 {
-			return true
-		}
+	if join.key != "" && r.inputs[account][join.key] > 0 {
+		return true
 	}
 	return r.inUseLocked(account) < limit
 }
@@ -739,7 +746,7 @@ func (p *providerBroadcastPlanner) openStandby(ctx context.Context, primary Stre
 		}
 		round.tried[src.ID] = true
 		requested := time.Now()
-		link, err := p.s.linkSteadySource(ctx, c, src, "broadcast-"+c.ID+steadyStandbyID+"-"+strconv.Itoa(serial), 0)
+		link, err := p.s.linkSteadySource(context.WithValue(ctx, spareKey{}, true), c, src, "broadcast-"+c.ID+steadyStandbyID+"-"+strconv.Itoa(serial), 0)
 		if err != nil {
 			if errors.Is(err, ErrProviderBusy) {
 				// Short recoveries may never reset the delays. Keep checking
@@ -795,6 +802,27 @@ func (p *providerBroadcastPlanner) openStandby(ctx context.Context, primary Stre
 		}
 		p.standby = sb
 		p.mu.Unlock()
+		// The output goes on with it, or a recording would have a gap without it.
+		keptLocked := func(records bool) bool { return sb.chosen || records && !p.recovered }
+		forget := p.s.inputRelay.taps.holdSpareFor(providerSourceID(c, src), func() bool {
+			records := p.s.recorder.records(c.ID)
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			return p.standby == sb && keptLocked(records)
+		}, func() <-chan struct{} {
+			records := p.s.recorder.records(c.ID)
+			p.mu.Lock()
+			spare := p.standby == sb && !keptLocked(records)
+			if spare {
+				p.standby = nil
+			}
+			p.mu.Unlock()
+			if !spare {
+				return nil
+			}
+			return aside(func() { sb.close(p.s) })
+		})
+		context.AfterFunc(link.ss.ctx, forget)
 		p.logger().Info("live standby opened", append([]any{"input", src.ID, "primary", primary.ID,
 			"silence", h.DataAge, "threshold", threshold, "reserve", h.ReserveDepth}, p.s.duplicateFailoverLogAttrs(c, primary, src)...)...)
 		return

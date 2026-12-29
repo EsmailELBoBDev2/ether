@@ -42,6 +42,7 @@ func testService(t *testing.T, o Options) *Service {
 	t.Cleanup(func() { s.Close() })
 	// Most fixtures exercise an already-running service. Startup admission is
 	// tested separately with New and cold guide reads.
+	s.inputRelay.taps.noteBoot(time.Time{})
 	if err := s.refreshVirtualGuide(t.Context()); err != nil {
 		t.Fatal(err)
 	}

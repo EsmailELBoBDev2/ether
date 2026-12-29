@@ -129,9 +129,14 @@ func PlaybackSourceProblem(err error, languages ...string) (code string, status 
 	var limit *core.ServerStreamLimitError
 	var uncached *core.UncachedError
 	var recording *core.RecordingNodeOfflineError
+	var lines *core.ProviderConnectionCapError
 	var sources *core.SourcesError
 	var plugin *core.PluginNotAvailableError
 	switch {
+	case errors.As(err, new(*core.RecordingHoldsError)):
+		return ProviderBusyCode, http.StatusServiceUnavailable, RecordingHoldsMessage(err, languages...)
+	case errors.As(err, &lines):
+		return ProviderBusyCode, http.StatusServiceUnavailable, LiveTVPlaybackMessage(ProviderBusyCode, "", languages...)
 	case errors.As(err, &plugin) && plugin.Message != "":
 		return "not_available", http.StatusNotFound, plugin.Message
 	case errors.As(err, &recording):
@@ -189,6 +194,9 @@ func WritePlaybackSourceProblem(w http.ResponseWriter, err error, languages ...s
 	}
 	w.Header().Set("X-Ether-Media-Error", code)
 	w.Header().Set("Cache-Control", "no-store")
+	if code == ProviderBusyCode {
+		SetPlaybackRetry(w, code, 5)
+	}
 	http.Error(w, msg, status)
 	return true
 }

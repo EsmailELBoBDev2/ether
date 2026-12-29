@@ -76,9 +76,17 @@ type dvrRecorder struct {
 	piece        mediacheck.Play
 	waitFor      func(context.Context, time.Duration)
 
-	mu      sync.Mutex
-	cancel  context.CancelFunc
-	stopped bool
+	place   atomic.Pointer[viewerPlace]            // among its viewer's streams
+	running atomic.Bool                            // something of it is recorded: it keeps its places
+	work    atomic.Pointer[transcode.ChannelWork]  // what the session that has just ended converted
+	encoder atomic.Pointer[transcode.ChannelGrant] // its converting place while it has no session
+	login   atomic.Pointer[loginLease]             // its sign-in of a pool while it has no session
+
+	mu       sync.Mutex
+	cancel   context.CancelFunc
+	stopped  bool
+	accounts []string      // the provider accounts it asks for its line again (asks)
+	asking   chan struct{} // closed once it has
 }
 
 func (r *dvrRecorder) requestStop() {
@@ -122,6 +130,7 @@ func (r *dvrRecorder) run(parent context.Context) {
 	defer cancel()
 	defer r.d.releaseSpace(r.job.ID)
 	defer r.releaseBufferedPieces()
+	defer r.endPlaces()
 	s := r.d.s
 	bg := context.WithoutCancel(parent)
 	if stopped {
@@ -643,12 +652,15 @@ func (r *dvrRecorder) pull(ctx context.Context, user *core.User, f *os.File, rec
 	leaseAt := s.o.Now()
 	closeSession := func() {
 		if sessionID != "" {
+			r.session.Store(nil)
 			_ = s.Stop(bg, sessionID, user)
 			sessionID = ""
-			r.session.Store(nil)
+			r.holdEncoder(ctx)
 		}
 	}
+	r.running.Store(prog.duration > 0)
 	defer closeSession()
+	refusal := "" // of the last try, said once
 	mediaCtx := ctx
 	var cancelGrace context.CancelFunc
 	for mediaCtx.Err() == nil {
@@ -728,11 +740,20 @@ func (r *dvrRecorder) pull(ctx context.Context, user *core.User, f *os.File, rec
 			}
 			caps := dvrCaps
 			caps.ClientID = "ether-dvr-" + r.job.ID + "-" + r.lease.Generation
-			info, err := r.d.tune(context.WithValue(ctx, dvrTuneKey{}, true), user, r.job.Programme.ChannelID, caps, caps.ClientID)
+			info, err := r.d.tune(context.WithValue(ctx, dvrTuneKey{}, r), user, r.job.Programme.ChannelID, caps, caps.ClientID)
+			r.asked()
 			if err != nil {
+				r.holdEncoder(ctx)
+				again := 10 * time.Second
 				if ctx.Err() == nil {
 					prog.lastErr = "could not tune the channel"
-					log.Warn("dvr tune failed", "error", err)
+					if said := err.Error(); said != refusal {
+						log.Warn("dvr tune failed", "error", err)
+						refusal = said
+					}
+					if errors.Is(err, core.ErrStreamLimit) && !errors.Is(err, ErrProviderBusy) {
+						again = time.Second // it asks nobody else, and begins as soon as its viewer stops
+					}
 					if errors.Is(err, core.ErrStreamLimit) || errors.Is(err, transcode.ErrTooManyTranscodes) {
 						prog.lastErr = "no tuner became available"
 						if err := r.waitForTuner(bg, held); err != nil {
@@ -740,10 +761,14 @@ func (r *dvrRecorder) pull(ctx context.Context, user *core.User, f *os.File, rec
 						}
 					}
 				}
-				r.wait(ctx, 10*time.Second, end)
+				r.wait(ctx, again, end)
 				continue
 			}
 			sessionID, variant, lastMap, lastNew, failures = info.ID, "", "", now, 0
+			s.inputRelay.taps.dropLine(r.job.ID)
+			r.dropLogin()
+			r.giveEncoder()
+			r.work.Store(nil)
 			haveLast = false
 			id := info.ID
 			r.session.Store(&id)
@@ -759,6 +784,9 @@ func (r *dvrRecorder) pull(ctx context.Context, user *core.User, f *os.File, rec
 				return nil // keep the existing input, and never retune for the tail
 			}
 			failures++
+			if errors.Is(err, core.ErrNotFound) {
+				failures = 3 // it is gone
+			}
 			if failures >= 3 || now.Sub(lastNew) > dvrStall {
 				if ctx.Err() == nil {
 					prog.lastErr = "the stream stopped: " + err.Error()
@@ -767,6 +795,7 @@ func (r *dvrRecorder) pull(ctx context.Context, user *core.User, f *os.File, rec
 					}
 				}
 				closeSession()
+				continue
 			}
 			r.wait(ctx, 2*time.Second, waitUntil)
 			continue
@@ -855,6 +884,7 @@ func (r *dvrRecorder) pull(ctx context.Context, user *core.User, f *os.File, rec
 			*prog = next
 			lastSeq, lastSpan, lastMap, haveLast = seg.n, seg.span, seg.init, true
 			lastNew, failures = s.o.Now(), 0
+			r.running.Store(true)
 		}
 		if ending && !prog.capture.End.Before(end) {
 			return nil
@@ -882,6 +912,8 @@ func (r *dvrRecorder) pull(ctx context.Context, user *core.User, f *os.File, rec
 	return nil
 }
 
+const waitingForTuner = "waiting for a tuner"
+
 // Retry only when PostgreSQL has confirmed that the transaction rolled back.
 func retryDVRPostgresWrite(ctx context.Context, write func(retry bool) error) error {
 	const attempts = 12
@@ -899,11 +931,10 @@ func retryDVRPostgresWrite(ctx context.Context, write func(retry bool) error) er
 }
 
 func (r *dvrRecorder) waitForTuner(ctx context.Context, held bool) error {
-	const reason = "waiting for a tuner"
-	if r.job.Status == dvr.JobConflict && r.job.Reason == reason {
+	if r.job.Status == dvr.JobConflict && r.job.Reason == waitingForTuner {
 		return nil
 	}
-	r.job.Status, r.job.Reason = dvr.JobConflict, reason
+	r.job.Status, r.job.Reason = dvr.JobConflict, waitingForTuner
 	if err := r.recordDatabase(ctx, held, r.updateJob); err != nil {
 		r.d.s.logger().Warn("dvr tuner wait update failed", "dvrJob", r.job.ID, "error", err)
 		return err

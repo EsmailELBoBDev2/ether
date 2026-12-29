@@ -45,6 +45,7 @@ func (i *instance) catchUp(w http.ResponseWriter, r *http.Request, l login) {
 	}
 	client := profile.Client
 	client.HLSContainers = []string{"mpegts"}
+	client.App, client.AppLimit = l.device.ID, i.connectionLimit(r, l)
 	req := frontend.CatchUpRequest{ChannelID: channel.ID, Start: at, Duration: duration}
 	admission := frontend.PlanRequest{Viewer: l.viewer, Device: device, Protocol: "xtream", Channel: "archive/" + channel.ID, Caps: client}
 	if primary := !xtreamplayback.ArchiveHLS(r) || !r.URL.Query().Has("session"); primary && !i.admit(w, r.WithContext(ctx), l, admission) {

@@ -331,6 +331,7 @@ type instance struct {
 	replayMu          sync.Mutex
 	replaySwept       atomic.Int64
 	replays           map[string]*replay
+	livePresses       map[string][]*livePress // starts under way, by device; replayMu
 	publicReplays     map[string]*replay
 	localReplays      *writequeue.Queue[string, localReplayWrite]
 	plexSelMu         sync.Mutex
@@ -569,7 +570,7 @@ func failWithPolicy(w http.ResponseWriter, policy any, viewer *frontend.Viewer, 
 	}
 	var capErr *frontend.ProviderConnectionCapError
 	if errors.As(err, &capErr) {
-		sendProviderConnectionCap(w, acceptLanguage)
+		sendProviderConnectionCap(w, err, acceptLanguage)
 		return
 	}
 	var bedtime *frontend.ErrBedtime
@@ -1018,6 +1019,7 @@ func (i *instance) serve(w http.ResponseWriter, r *http.Request) {
 		i.mux.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), bodyKey{}, raw)))
 		return
 	}
+	r = r.WithContext(frontend.WithPressed(r.Context(), time.Now())) // before anything waits
 	if h := strings.TrimSpace(r.Header.Get("Idempotency-Key")); h != "" {
 		// The header wins over body.idempotencyKey when a client sends both.
 		envelope.IdempotencyKey = &h
@@ -1126,6 +1128,7 @@ func (i *instance) serve(w http.ResponseWriter, r *http.Request) {
 	entries[key] = entry
 	i.replayMu.Unlock()
 	var mutationBound time.Duration
+	var pressed *livePressTarget
 	switch {
 	case authRoute:
 		// Finish short identity mutations after a transport disconnect.
@@ -1133,15 +1136,13 @@ func (i *instance) serve(w http.ResponseWriter, r *http.Request) {
 	case recordingDelete || r.Pattern == "POST /vela/v0/live/recording-rules":
 		mutationBound = liveRecordingMutationBound
 	case r.Pattern == "POST /vela/v0/playback":
-		var target struct {
-			ChannelID string
-			catchUpTarget
-		}
+		var target livePressTarget
 		if json.Unmarshal(raw, &target) == nil && target.ChannelID != "" && !target.catchUpTarget.specified() {
 			// A disconnect between tune and stream projection would release the
 			// claim and let the same Play tune again. Finish the receipt so a
 			// reconnect with the same key gets the original session.
 			mutationBound = livePlaybackMutationBound
+			pressed = &target
 		}
 	}
 	if mutationBound > 0 {
@@ -1154,6 +1155,17 @@ func (i *instance) serve(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	r = r.WithContext(ctx)
+	// run is for a request that has no answer yet. One that only fetches the answer to
+	// an earlier press is no new press. ended tells that it was cut short.
+	run := func(w http.ResponseWriter, r *http.Request) (ended bool) {
+		ctx, done := r.Context(), func() {}
+		if pressed != nil {
+			ctx, done = i.pressLive(ctx, scope, *pressed)
+		}
+		defer done()
+		i.mux.ServeHTTP(w, r.WithContext(ctx))
+		return ctx.Err() != nil
+	}
 	out := httptest.NewRecorder()
 	claimed := false
 	defer func() {
@@ -1178,11 +1190,11 @@ func (i *instance) serve(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 	if !durable {
-		i.mux.ServeHTTP(out, r)
+		run(out, r)
 	} else if i.localReplays != nil {
-		i.serveLocalMutation(out, r, replayDevice, key, digest)
+		i.serveLocalMutation(out, r, replayDevice, key, digest, run)
 	} else {
-		i.serveDurableMutation(out, r, replayDevice, key, digest, &claimed)
+		i.serveDurableMutation(out, r, replayDevice, key, digest, run, &claimed)
 	}
 
 	entry.status = out.Code
@@ -1205,7 +1217,7 @@ func (i *instance) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (i *instance) serveDurableMutation(out *httptest.ResponseRecorder, r *http.Request, replayDevice device, key, digest string, claimed *bool) {
+func (i *instance) serveDurableMutation(out *httptest.ResponseRecorder, r *http.Request, replayDevice device, key, digest string, run func(http.ResponseWriter, *http.Request) bool, claimed *bool) {
 	pctx, pcancel := persistContext(r)
 	persisted, conflict, claimErr := i.claim(pctx, key, digest)
 	pcancel()
@@ -1221,14 +1233,14 @@ func (i *instance) serveDurableMutation(out *httptest.ResponseRecorder, r *http.
 		i.writeMutationReplay(out, r, replayDevice, *persisted)
 	} else {
 		*claimed = true
-		i.mux.ServeHTTP(out, r)
+		ended := run(out, r)
 		// The claim's 5 s bound covers the claim only: a slow handler (a
 		// release still being prepared) outlives it, and releasing or saving
 		// with that expired context left the key pending for the whole lease,
 		// so the protocol retry got 409 mutation_outcome_unknown.
 		sctx, scancel := persistContext(r)
 		defer scancel()
-		if releasable(r, out, r.Context().Err() != nil) {
+		if releasable(r, out, ended) {
 			if err := i.release(sctx, key); err != nil {
 				slog.Warn("vela replay claim not released", "route", r.Pattern, "status", out.Code, "err", err)
 			}

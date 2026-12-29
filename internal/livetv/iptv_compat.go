@@ -121,7 +121,8 @@ func (s *Service) startIPTVRelay(ctx context.Context, ss *session, info core.Med
 	}
 	if steady {
 		prevTranscode := ss.info.Channel.Transcode
-		s.revokeInput(ss)
+		ctx, letGo := s.keepLine(ctx, ss)
+		defer letGo()
 		c := ss.info.Channel
 		c.Transcode = true
 		ss.info.Channel = c

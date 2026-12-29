@@ -53,6 +53,7 @@ type providerBroadcastPlanner struct {
 	awayTried       map[string]bool // left for sound alone since the last steady pictures
 	leftAway        bool            // a source was left because it sent sound without a picture
 	standby         *steadyStandby
+	recovered       bool // the input has delivered for a second since it was last in trouble
 	lastOpened      StreamSource
 	pendingStandby  bool
 	retryAt         time.Time
@@ -472,6 +473,9 @@ func (p *providerBroadcastPlanner) failed(err error) time.Time {
 		// Hot standby: the backup is already decoding at its live edge.
 		p.ladder.next, p.ladder.liveEdge = sb.src.ID, false
 		at = now
+	}
+	if sb := p.standby; sb != nil && p.ladder.next == sb.src.ID {
+		sb.chosen = true
 	}
 	var nextSrc StreamSource
 	for _, cand := range candidates {

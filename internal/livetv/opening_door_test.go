@@ -506,6 +506,30 @@ func TestAPressWaitsUntilItsInputMayBeAsked(t *testing.T) {
 	}
 }
 
+// A provider refuses one channel all the time, while others on the account open and close.
+// That changes nothing of how often it is asked.
+func TestAClosedLineAddsNoOpenings(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const key = "c\x00one"
+		var d openingDoor
+		asked := 0
+		for began, n := time.Now(), 0; time.Since(began) < 5*time.Minute; n++ {
+			if n%70 == 0 {
+				d.beforeClose("c", "one", time.Now().Add(lineNoticed))
+			}
+			if d.enter(t.Context(), key) == nil {
+				d.failed(key, providerResponseError(http.StatusForbidden))
+				asked++
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		if most := openingBurst + int((5*time.Minute-4*openingGap)/openingRest); asked > most {
+			t.Errorf("%d openings in five minutes, want %d", asked, most)
+		}
+		t.Logf("%d openings in five minutes", asked)
+	})
+}
+
 // The wait ends 15 seconds after the press, also where one start hands over to
 // another, and a start that falls over does not hold the next one up.
 func TestAPressWaitsOnceAndLeavesNoMark(t *testing.T) {

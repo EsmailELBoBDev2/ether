@@ -60,7 +60,7 @@ func (s *Service) emitDirectVelaPlayback(ctx context.Context, ss *session, kind 
 	ss.mu.Lock()
 	identity := ss.velaLive
 	if (observation != nil && observation != identity) || identity == nil || identity.SessionID == "" || !ss.ready ||
-		(ss.closed != (kind == "SessionStopped")) || (kind == "SessionStopped" && ss.velaReplaced) {
+		(ss.closed != (kind == "SessionStopped")) || (kind == "SessionStopped" && ss.velaReplaced.Load()) {
 		ss.mu.Unlock()
 		return
 	}

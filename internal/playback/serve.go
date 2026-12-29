@@ -328,6 +328,14 @@ func (m *Manager) serveRange(w http.ResponseWriter, r *http.Request, sessionID s
 	rep.body = func(w io.Writer, start, length int64) error {
 		s.activeReads.Add(1)
 		defer s.activeReads.Add(-1)
+		var err error
+		answered := s.asked.begin(r.Context(), true, m.now)
+		defer func() {
+			rangeWriter.offer, rangeWriter.took = nil, nil // the request no longer counts, nor does what is written after it
+			answered(err)
+		}()
+		rangeWriter.offer = func() { s.asked.offer(m.now()) }
+		rangeWriter.took = func(n int) { s.asked.took(n, m.now()) }
 		began := time.Now()
 		var meter *remoteDeliveryMeter
 		if m.remoteDelivery.Load() != nil {
@@ -368,7 +376,7 @@ func (m *Manager) serveRange(w http.ResponseWriter, r *http.Request, sessionID s
 				w = meter
 			}
 		}
-		err := m.streamClientRange(withViewPolicy(readCtx, r), w, s, rangeGen, start, length, freshCoordinates, capacityFailover, grant)
+		err = m.streamClientRange(withViewPolicy(readCtx, r), w, s, rangeGen, start, length, freshCoordinates, capacityFailover, grant)
 		if errors.Is(err, core.ErrOriginalLost) && onOriginalLost != nil {
 			onOriginalLost()
 		}

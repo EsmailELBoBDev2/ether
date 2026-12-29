@@ -216,7 +216,9 @@ type clientCapPolicy struct {
 }
 type brokerSession struct {
 	piece                   *mediacheck.Play
-	lazyKey, piecePlay      string
+	lazyKeys                []string // the links that read it; see Piece
+	piecePlay               string
+	xtreamLease             *xtreamLease
 	uploadReservation       *uploadbudget.Reservation
 	firstRenditionRequested bool // guarded by Broker.mu
 	versionAdmission        versionAdmission
@@ -415,6 +417,7 @@ type Broker struct {
 	localLazyFlights     map[string]capability.Header
 	localLazyFlightsDone chan struct{}
 	xtreamWriteMu        sync.Mutex
+	xtreamNumber         int64 // the last one given here; guarded by xtreamWriteMu
 	noPeer               sync.Once
 	xtreamWrites         *store.Outbox[xtreamLeaseKey, xtreamLeaseWrite]
 	deliveryOrder        uint64
@@ -512,7 +515,9 @@ func NewBroker(d BrokerDeps) (*Broker, error) {
 				SQLiteDB: d.DB,
 				Name:     "Xtream playback connections", Cap: sessionBarrierLimit, Timeout: time.Second,
 				MinBackoff: 100 * time.Millisecond, MaxBackoff: 500 * time.Millisecond,
-				Apply: b.saveXtreamLease,
+				Apply: func(ctx context.Context, _ xtreamLeaseKey, row xtreamLeaseWrite) error {
+					return saveXtreamLease(ctx, d.DB, row)
+				},
 			})
 			b.lazyFlightWrites = store.NewOutbox(store.OutboxOptions[string, lazyFlightWrite]{
 				SQLiteDB: d.DB,
@@ -1944,7 +1949,7 @@ func (b *Broker) Open(ctx context.Context, req frontend.OpenRequest) (openedSess
 	if err := b.enrichCapabilities(ctx, &session); err != nil {
 		return frontend.Session{}, err
 	}
-	b.publishSessionDeviceID(ctx, session.Device.ID)
+	b.publishSessionDeviceID(ctx, cmp.Or(p.request.Caps.App, session.Device.ID))
 	deliverySession := p.request.Intent.ClientSessionID
 	if deliverySession == "" {
 		deliverySession = id
@@ -2535,7 +2540,7 @@ func (b *Broker) Report(ctx context.Context, a frontend.SessionAccess, id string
 	if b.policy(s.public.Protocol).ExternalAdmission && s.playbackID != "" {
 		originSession = s.playbackID
 	}
-	ctx = state.WithOrigin(ctx, state.Origin{Surface: s.public.Protocol, SessionID: originSession, StartOver: s.startOver, ClientID: s.public.Device.ID})
+	ctx = state.WithOrigin(ctx, state.Origin{Surface: s.public.Protocol, SessionID: originSession, StartOver: s.startOver, ClientID: s.public.Device.ID, App: s.caps.App})
 	if s.discAuthored {
 		ctx = core.WithDiscNavigation(ctx)
 	}

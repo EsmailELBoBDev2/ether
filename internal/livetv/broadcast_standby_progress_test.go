@@ -17,6 +17,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/livetv/dvr"
 	"github.com/braedonsaunders/ether/internal/transcode"
 )
 
@@ -117,8 +118,18 @@ func mergedPluginInput(t *testing.T, targetID string, donor Channel) StreamSourc
 }
 
 func TestStandbyProgress(t *testing.T) {
-	for _, kind := range []string{"healthy", "silent", "failed", "slow", "all silent", "all failed", "recording", "recovered", "no backup", "sole slow", "burst2", "burst4", "burst6", "503", "HLS busy", "HLS full", "plugin busy", "busy last", "frees later", "shared slot", "shared holder", "both held", "joins later", "plugin joins", "plugin full", "plugin expires", "plugin rotates", "plugin donor", "plugin merged", "plugin original", "plugin unrelated", "plugin stale", "earlier busy", "half rate", "two fps", "no picture", "sound stopped", "lingering", "silence2", "silence4", "reserve2", "reserve4"} {
+	// Stop the service before sharing the fixture with a virtual clock.
+	// Its background database work must stay outside the test bubble.
+	owner := testService(t, Options{})
+	if _, err := owner.ImportSource(t.Context(), Source{ID: "account", Name: "Local", Playlist: "#EXTM3U\n#EXTINF:-1,Local\nhttp://provider.test/primary.ts\n"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := owner.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{"healthy", "silent", "failed", "slow", "all silent", "all failed", "recording", "recovered", "no backup", "sole slow", "burst2", "burst4", "burst6", "503", "HLS busy", "HLS full", "plugin busy", "busy last", "frees later", "shared slot", "shared holder", "both held", "joins later", "plugin joins", "plugin full", "plugin expires", "plugin rotates", "plugin donor", "plugin merged", "plugin original", "plugin unrelated", "plugin stale", "earlier busy", "half rate", "two fps", "no picture", "sound stopped", "lingering", "silence2", "silence4", "reserve2", "reserve4", "press viewer", "press recording", "press chosen", "press recorded", "press stalls"} {
 		t.Run(kind, func(t *testing.T) {
+			press := strings.HasPrefix(kind, "press ")
 			var times []time.Duration
 			info := core.MediaInfo{Streams: []core.StreamInfo{{Type: "video", FrameRate: 2, Width: 64, Height: 36}}}
 			shape := steadyShapeFor(&info)
@@ -210,8 +221,8 @@ func TestStandbyProgress(t *testing.T) {
 						return OpenedStream{}, ErrProviderBusy
 					})
 				}
-				if kind == "recording" || burst != 0 || (kind == "503" || kind == "HLS busy" || kind == "HLS full") || kind == "recovered" {
-					s.o.DB = standbyAccounts(t)
+				if press || kind == "recording" || burst != 0 || (kind == "503" || kind == "HLS busy" || kind == "HLS full") || kind == "recovered" {
+					s.o.DB = owner.o.DB
 					p.channel.SourceID = "account"
 					for i := range p.channel.StreamSources {
 						p.channel.StreamSources[i].AuthSourceID = "account"
@@ -299,7 +310,7 @@ func TestStandbyProgress(t *testing.T) {
 				if kind == "no backup" {
 					p.channel.StreamSources = p.channel.StreamSources[:1]
 				}
-				if kind == "sole slow" || kind == "HLS busy" || delay > 0 {
+				if press || kind == "sole slow" || kind == "HLS busy" || delay > 0 {
 					p.channel.StreamSources = p.channel.StreamSources[:2]
 				}
 				p.retry = func() { switched = time.Since(start); chosen = p.ladder.next }
@@ -351,9 +362,9 @@ func TestStandbyProgress(t *testing.T) {
 							d.closed = true
 						case "sole slow":
 							d.delay = 6 * time.Second
-						case "slow":
+						case "slow", "press recorded", "press stalls":
 							d.delay = 3 * time.Second
-						case "both held", "shared slot", "silent", "all silent", "recovered", "lingering":
+						case "both held", "shared slot", "silent", "all silent", "recovered", "lingering", "press viewer", "press recording":
 							d.delay = time.Hour
 						case "failed", "all failed":
 							d.closed = true
@@ -362,7 +373,77 @@ func TestStandbyProgress(t *testing.T) {
 					return d, nil
 				}}
 				defer func() { cancel(); synctest.Wait(); p.standby.close(s) }()
+				if kind == "press recorded" || kind == "press stalls" {
+					r := &dvrRecorder{job: dvr.Job{Programme: dvr.Programme{ChannelID: "channel"}}}
+					r.running.Store(true)
+					s.recorder = &dvrRuntime{s: s, active: map[string]*dvrRecorder{"job": r}}
+				}
 				go p.watchStandby(ctx)
+				if press {
+					admit := context.WithValue(ctx, providerWaitKey{}, time.Time{})
+					if kind == "press recording" {
+						admit = context.WithValue(admit, dvrTuneKey{}, true)
+					}
+					presses := func(gets bool) {
+						t.Helper()
+						synctest.Wait()
+						at := time.Now()
+						release, err := s.acquireProviderInput(admit, "account", "other", 2)
+						if release != nil {
+							defer release()
+						}
+						synctest.Wait()
+						p.mu.Lock()
+						spare := p.standby != nil
+						p.mu.Unlock()
+						if (err == nil) != gets || spare == gets || time.Since(at) != 0 {
+							t.Errorf("after %v: %v, the backup is there: %t, took %v", at.Sub(start), err, spare, time.Since(at))
+						}
+					}
+					switch kind {
+					case "press chosen":
+						time.Sleep(3 * time.Second)
+						synctest.Wait()
+						if chosen != "a" {
+							t.Fatal("the backup wasn't chosen")
+						}
+						presses(false) // the output goes on with it at its next picture
+					case "press recorded", "press stalls":
+						time.Sleep(2500 * time.Millisecond)
+						for n := range 60 {
+							if n == 5 {
+								presses(false) // the input has only just come back
+							}
+							x.send(t, 1)
+							dec.realPairs.Add(1)
+							dec.decodedAt.Store(time.Now().UnixNano())
+							time.Sleep(40 * time.Millisecond)
+						}
+						if kind == "press stalls" {
+							// A press has just seen that nobody needs the backup. Its input falls
+							// silent again before it takes it.
+							taps := &s.inputRelay.taps
+							taps.mu.Lock()
+							line := taps.spares["account"][0]
+							taps.mu.Unlock()
+							for !taps.keepsSpare([]string{"account"}) && time.Since(start) < time.Minute {
+								time.Sleep(time.Millisecond)
+							}
+							line.end()
+							p.mu.Lock()
+							defer p.mu.Unlock()
+							if p.standby == nil {
+								t.Error("the recording lost its backup")
+							}
+							return
+						}
+						presses(true)
+					default:
+						time.Sleep(2 * time.Second)
+						presses(true)
+					}
+					return
+				}
 				if burst != 0 {
 					for tick := 1; tick <= 60*25; tick++ {
 						time.Sleep(40 * time.Millisecond)

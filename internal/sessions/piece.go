@@ -3,6 +3,7 @@ package sessions
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -11,6 +12,19 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
 	"github.com/braedonsaunders/ether/internal/mediacheck"
 )
+
+// maxLinksOfOne is how many links to one stream are known without the database.
+const maxLinksOfOne = 8
+
+func (s *brokerSession) readBy(link string) {
+	if slices.Contains(s.lazyKeys, link) {
+		return
+	}
+	if len(s.lazyKeys) >= maxLinksOfOne {
+		s.lazyKeys = slices.Delete(s.lazyKeys, 0, 1)
+	}
+	s.lazyKeys = append(s.lazyKeys, link)
+}
 
 func (b *Broker) ForgetPieces(id int64) {
 	b.mu.Lock()
@@ -75,7 +89,7 @@ func (b *Broker) Piece(r *http.Request) (*mediacheck.Play, string) {
 	defer b.mu.Unlock()
 	if lazy {
 		for _, s := range b.sessions {
-			if s.lazyKey == credential {
+			if slices.Contains(s.lazyKeys, credential) {
 				id = s.public.ID
 				break
 			}

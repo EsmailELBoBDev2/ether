@@ -138,10 +138,11 @@ func (b *broadcast) steps() pictureLadder {
 
 // reduce ends a 4K channel's 4K encoder for good and leaves its slot to the
 // 1080p one that replaces it. The channel runs on; viewers go over at one marked
-// break in their playlist. startMu is held.
-func (b *broadcast) reduce(limit core.ChannelPictureLimit, reason string) bool {
+// break in their playlist. That one waits until the other has ended (attachRendition).
+// startMu is held. A press that was given up meanwhile ends nobody's 4K.
+func (b *broadcast) reduce(ctx context.Context, limit core.ChannelPictureLimit, reason string) bool {
 	b.mu.Lock()
-	if b.closed || b.ctx.Err() != nil || b.picture.height <= 1080 || b.reduced.Load() != nil {
+	if ctx.Err() != nil || b.closed || b.ctx.Err() != nil || b.picture.height <= 1080 || b.reduced.Load() != nil {
 		b.mu.Unlock()
 		return false
 	}
@@ -165,18 +166,20 @@ func (b *broadcast) reduce(limit core.ChannelPictureLimit, reason string) bool {
 		r.cancel()
 	}
 	b.lastViewer = time.Now()
+	b.endLocked(func() {
+		for _, r := range ended {
+			_ = r.encoder.Close()
+		}
+		b.mu.Lock()
+		if b.pictureGrant == nil && len(grants) > 0 && !b.closed && b.ctx.Err() == nil {
+			b.pictureGrant, grants = grants[0], grants[1:]
+		}
+		b.mu.Unlock()
+		for _, g := range grants {
+			g.Release()
+		}
+	})
 	b.mu.Unlock()
-	for _, r := range ended {
-		_ = r.encoder.Close()
-	}
-	b.mu.Lock()
-	if b.pictureGrant == nil && len(grants) > 0 && !b.closed && b.ctx.Err() == nil {
-		b.pictureGrant, grants = grants[0], grants[1:]
-	}
-	b.mu.Unlock()
-	for _, g := range grants {
-		g.Release()
-	}
 	b.logger.Info("4K channel goes on at 1080p", "reason", reason)
 	return true
 }
@@ -187,8 +190,26 @@ func (b *broadcast) attachReduced(ctx context.Context, decision core.Decision, c
 	if caps.MaxHeight > 0 && caps.MaxHeight < 1080 || caps.MaxBitrateKbps > 0 && caps.MaxBitrateKbps < lastShareKbps || b.renditionID == nil {
 		return nil, refused
 	}
-	b.startMu.Lock()
-	defer b.startMu.Unlock()
+	if err := b.lockStart(ctx); err != nil {
+		return nil, err
+	}
+	may := b.reduceFor(ctx, decision)
+	b.startMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if !may {
+		return nil, refused
+	}
+	// Someone else may have done it since this viewer was refused.
+	full := b.steps().full
+	decision.MaxHeight, decision.BitrateKbps, decision.VideoCodec = full.height, full.kbps, pictureCodec(full.height)
+	r, _, err := b.attachRendition(ctx, b.renditionID(full.height, full.kbps, decision.AppliedAudioEffects()), decision, caps)
+	return r, err
+}
+
+// reduceFor reports whether the channel is at 1080p now for such a viewer. startMu is held.
+func (b *broadcast) reduceFor(ctx context.Context, decision core.Decision) bool {
 	if b.reduced.Load() == nil {
 		b.mu.Lock()
 		uhd := false
@@ -196,17 +217,9 @@ func (b *broadcast) attachReduced(ctx context.Context, decision core.Decision, c
 			uhd = uhd || r.own.height > 1080 && r.audioEffects == decision.AppliedAudioEffects()
 		}
 		b.mu.Unlock()
-		if !uhd || !b.reduce(core.ChannelPictureViewer, pictureUHDShared) {
-			return nil, refused
-		}
-	} else if b.picture.height <= 1080 {
-		return nil, refused
+		return uhd && b.reduce(ctx, core.ChannelPictureViewer, pictureUHDShared)
 	}
-	// Someone else may have done it since this viewer was refused.
-	full := b.steps().full
-	decision.MaxHeight, decision.BitrateKbps, decision.VideoCodec = full.height, full.kbps, pictureCodec(full.height)
-	r, _, err := b.attachLocked(ctx, b.renditionID(full.height, full.kbps, decision.AppliedAudioEffects()), decision, caps)
-	return r, err
+	return b.picture.height > 1080
 }
 
 // reducedStep is what a viewer who was to get 4K shares instead.
@@ -220,12 +233,13 @@ func (b *broadcast) reducedStep(decision core.Decision, caps core.ClientCaps) (s
 // viewers to ask: every second counts against what their players hold.
 func (b *broadcast) continueReduced(decision core.Decision) {
 	b.startMu.Lock()
-	defer b.startMu.Unlock()
-	if !b.reduce(core.ChannelPictureGraphics, pictureUHDStopped) || b.renditionID == nil {
+	reduced := b.reduce(b.ctx, core.ChannelPictureGraphics, pictureUHDStopped)
+	b.startMu.Unlock()
+	if !reduced || b.renditionID == nil {
 		return
 	}
 	id, decision := b.reducedStep(decision, core.ClientCaps{})
-	r, err := b.startRendition(b.ctx, id, decision, core.ClientCaps{})
+	r, _, err := b.attachRendition(b.ctx, id, decision)
 	if err != nil {
 		b.logger.Warn("1080p encoder did not start yet", "reason", err) // the next request tries again
 		return

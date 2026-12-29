@@ -257,8 +257,8 @@ func TestRefusalBesideAStreamKeepsOnlyThatChannelOut(t *testing.T) {
 	if err := watch("1"); err != nil {
 		t.Fatal(err)
 	}
-	if err := watch("2"); !errors.Is(err, ErrProviderBusy) {
-		t.Fatalf("the refused channel: %v", err)
+	if err := watch("2"); err == nil || errors.Is(err, ErrProviderBusy) {
+		t.Fatalf("a channel that never played, refused although lines should be free: %v", err)
 	}
 	if err := watch("3"); err != nil {
 		t.Fatalf("another channel: %v", err)

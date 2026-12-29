@@ -60,9 +60,10 @@ func TestChannelHealthComesFromUse(t *testing.T) {
 	}
 }
 
-// A provider that refuses a second stream while it delivers one is full. Its
-// sign-in works, so nobody is told to look at it. Without another stream the same
-// answer proves nothing about the sign-in either: only a panel can say that.
+// The sign-in of a provider that refuses a second stream while it delivers one works, so
+// nobody is told to look at it. Whether it is full or the channel isn't in the package, this
+// answer doesn't tell (TestAFullLineSaysSo). Without another stream it proves nothing about
+// the sign-in either: only a panel can say that.
 func TestRefusedSecondStreamIsNoRejectedSignIn(t *testing.T) {
 	ctx := t.Context()
 	var busy atomic.Bool
@@ -111,7 +112,7 @@ func TestRefusedSecondStreamIsNoRejectedSignIn(t *testing.T) {
 		return n
 	}
 	if _, err := s.Tune(ctx, &core.User{ID: 2}, cs[1].ID, caps); !errors.Is(err, ErrProviderBusy) {
-		t.Fatalf("beside a running stream: %v", err)
+		t.Fatalf("a channel that never played, beside one that does, where nobody told how many lines there are: %v", err)
 	}
 	if n := rejected(); n != 0 {
 		t.Fatalf("%d rejected sign-ins reported beside a running stream", n)

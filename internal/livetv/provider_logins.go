@@ -518,7 +518,11 @@ func (s *Service) claimLogin(ctx context.Context, src *Source, source, raw strin
 	// reason, and the tune says so instead of "all connections in use".
 	refused, other := 0, 0
 	asked := map[string]bool{} // the servers asked for their places (askHolders)
-	for _, index := range p.loginOrder(source, candidates, now) {
+	recording, order := recorderOf(ctx), p.loginOrder(source, candidates, now)
+	slices.SortStableFunc(order, func(a, b int) int {
+		return recording.keptLast(source, candidates[a].ID) - recording.keptLast(source, candidates[b].ID)
+	})
+	for _, index := range order {
 		candidate := candidates[index]
 		if strings.HasPrefix(raw, "vod:") && candidate.ID != "primary" {
 			continue
@@ -529,12 +533,12 @@ func (s *Service) claimLogin(ctx context.Context, src *Source, source, raw strin
 			ended = append(ended, candidate.ID)
 			continue
 		}
-		if p.resting(account, key, now) {
-			other++
-			continue
-		}
 		if slices.Contains(refusedLogins(ctx), candidate.ID) {
 			refused++
+			continue
+		}
+		if ctx.Value(lineTurnKey{}) == nil && p.resting(account, key, now) { // at its turn a full one is asked
+			other++
 			continue
 		}
 		other++
@@ -584,6 +588,9 @@ func (s *Service) claimLogin(ctx context.Context, src *Source, source, raw strin
 			}
 		}
 		slotLogin := tapKey(identity, nil)
+		if l := recording.moveLogin(source, slotLogin, key, target, h); l != nil {
+			return l, nil, nil
+		}
 		limit := loginLimit(a)
 		unmanaged := 0
 		if candidate.ID == "primary" {
@@ -892,20 +899,6 @@ func (s *Service) setLoginAside(l *loginLease, pause time.Duration, full bool) {
 	p.mu.Unlock()
 	s.bumpHealthRevision()
 	s.noteHealthExpiry(until)
-}
-
-// roomSoon reports a sign-in of the source on which a stream has just ended,
-// and which the provider still called full.
-func (s *Service) roomSoon(source string) bool {
-	p := &s.loginPool
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	for account, pause := range p.full {
-		if pause == endedLoginPause && strings.HasPrefix(account, source+"\x00") && time.Now().Before(p.failed[account]) {
-			return true
-		}
-	}
-	return false
 }
 
 // An expired primary must not disable healthy additional accounts. Keep its

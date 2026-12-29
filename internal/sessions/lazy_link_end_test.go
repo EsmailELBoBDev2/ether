@@ -3,6 +3,7 @@ package sessions
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -20,11 +21,15 @@ import (
 type linkGrants struct {
 	surface string
 	revoked atomic.Bool
+	viewer  atomic.Int64 // who signs in; the first viewer if 0
 }
 
 func (g *linkGrants) GrantReference(_ context.Context, surface, _ string) (string, *core.Viewer, error) {
 	if surface != g.surface || g.revoked.Load() {
 		return "", nil, core.ErrUnauthorized
+	}
+	if id := g.viewer.Load(); id > 1 {
+		return fmt.Sprint("grant-reference-", id), &core.Viewer{ID: id}, nil
 	}
 	return "grant-reference", &core.Viewer{ID: 1}, nil
 }
@@ -112,13 +117,13 @@ func (s *linkServer) want(what, path string, code int) {
 func (s *linkServer) forget() {
 	s.t.Helper()
 	s.broker.mu.Lock()
-	var ids []string
+	devices := map[string]core.Device{}
 	for _, entry := range s.broker.lazySessions {
-		ids = append(ids, entry.id)
+		devices[entry.id] = s.broker.sessions[entry.id].public.Device
 	}
 	s.broker.mu.Unlock()
-	access := frontend.SessionAccess{Viewer: &core.Viewer{ID: 1}, Device: core.Device{ID: "device"}, Protocol: s.lazy.protocol}
-	for _, id := range ids {
+	for id, device := range devices {
+		access := frontend.SessionAccess{Viewer: &core.Viewer{ID: 1}, Device: device, Protocol: s.lazy.protocol}
 		if err := s.broker.Stop(context.Background(), access, id); err != nil {
 			s.t.Fatal(err)
 		}
@@ -245,10 +250,9 @@ func TestAStremioLinkEndsForStartingOnly(t *testing.T) {
 }
 
 // A phone leaves the house in the middle of a channel or an HLS film. What runs goes on
-// from the other network. The place it holds on its login goes with it: a login for one
-// stream plays the next channel there at once, and nobody else gets in.
+// from the other network, and the lease of its login goes with it.
 func TestAStreamGoesWithItsViewerToAnotherNetwork(t *testing.T) {
-	const home, street, neighbour = "192.0.2.1", "203.0.113.7", "203.0.113.8"
+	const home, street = "192.0.2.1", "203.0.113.7"
 	for _, tc := range []struct {
 		surface     frontend.Protocol
 		kind, piece string
@@ -257,11 +261,6 @@ func TestAStreamGoesWithItsViewerToAnotherNetwork(t *testing.T) {
 			world := newLinkWorld(t, tc.surface)
 			s := world.servers[0]
 			s.lazy.remote = func(r *http.Request) bool { return !strings.HasPrefix(r.RemoteAddr, home) }
-			if tc.surface == "xtream" {
-				if _, err := s.lazy.db.Exec(`UPDATE identity_grants SET xtream_stream_limit=1`); err != nil {
-					t.Fatal(err)
-				}
-			}
 			away := false
 			keeper := mediacheck.Keeper{Down: func() bool { return away }, Alone: func() bool { return true }, Now: func() time.Time { return world.now }, Window: 45 * time.Second}
 			from := func(what, ip, path string, code int) {
@@ -299,11 +298,11 @@ func TestAStreamGoesWithItsViewerToAnotherNetwork(t *testing.T) {
 			if tc.surface != "xtream" {
 				return
 			}
-			other := world.linkAt(t, tc.kind, 0, netip.MustParseAddr(neighbour))
-			from("the same login elsewhere, while its one stream runs", neighbour, other, 429)
-			next := world.linkAt(t, tc.kind, 0, netip.MustParseAddr(street))
-			from("the next start on the street", street, next, 200)
-			from("the stream before it", street, segment, 429)
+			var peer string
+			var leases int
+			if err := s.lazy.db.QueryRow(`SELECT COUNT(*),MAX(peer) FROM sessions_xtream_connections`).Scan(&leases, &peer); err != nil || leases != 1 || peer != lazyHash(street) {
+				t.Errorf("%d leases, on the street %v, %v", leases, peer == lazyHash(street), err)
+			}
 		})
 	}
 }

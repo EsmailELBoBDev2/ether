@@ -384,8 +384,9 @@ type hlsInput struct {
 	startupCache map[string]hlsCachedResource
 	// Steady prefetch (reserve_hls_prefetch.go).
 	fetches           map[string]*hlsFetch
-	queue             []*hlsFetch // waiting, in playlist order
-	fetching, helping bool        // the own fetcher and the extra-slot helper are running
+	queue             []*hlsFetch        // waiting, in playlist order
+	fetching, helping bool               // the own fetcher and the extra-slot helper are running
+	stopHelp          context.CancelFunc // gives the helper's line to somebody who needs it
 	held              int
 	renewalClosing    bool
 	given             []hlsGiven // the newest segments a reader got whole; see gave

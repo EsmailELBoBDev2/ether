@@ -82,7 +82,7 @@ func encoders(t *testing.T, limit int) *transcode.Manager {
 
 // A channel with a history of trouble plays copied where no encoder is free, over one
 // line. Only somebody who can't take its picture is told that the
-// server is full, and only for them a recording gives way.
+// server is full, or that a recording has the encoder: it goes on.
 func TestAFullServerCopiesWhatNeedsNoEncoder(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -99,9 +99,9 @@ func TestAFullServerCopiesWhatNeedsNoEncoder(t *testing.T) {
 		{name: "damage", codec: "libx264", evidence: SourceEvidence{DamageEvents: 30, Stalls: 1}, plays: true, copied: true, lines: 1},
 		{name: "a recording goes on", codec: "libx264", evidence: SourceEvidence{KeyframeGap: 5 * time.Second}, recording: true, plays: true, copied: true, lines: 1},
 		{name: "the viewer can't take the picture", codec: "mpeg2video", evidence: SourceEvidence{KeyframeGap: 5 * time.Second}, lines: 1},
-		{name: "a recording gives way to that viewer", codec: "mpeg2video", evidence: SourceEvidence{KeyframeGap: 5 * time.Second}, recording: true, plays: true},
+		{name: "a recording keeps its encoder", codec: "mpeg2video", evidence: SourceEvidence{KeyframeGap: 5 * time.Second}, recording: true, lines: 1},
 		{name: "pieces too long for Plex Web", codec: "libx264", product: "Plex Web", evidence: SourceEvidence{KeyframeGap: 5 * time.Second}, lines: 1},
-		{name: "a recording gives way to Plex Web", codec: "libx264", product: "Plex Web", evidence: SourceEvidence{KeyframeGap: 5 * time.Second}, recording: true, plays: true},
+		{name: "a recording keeps its encoder from Plex Web", codec: "libx264", product: "Plex Web", evidence: SourceEvidence{KeyframeGap: 5 * time.Second}, recording: true, lines: 1},
 		{name: "the same pieces for another app", codec: "libx264", product: "Jellyfin Web", evidence: SourceEvidence{KeyframeGap: 5 * time.Second}, plays: true, copied: true, lines: 1},
 		{name: "always converted", codec: "libx264", convert: true},
 	} {
@@ -133,6 +133,8 @@ func TestAFullServerCopiesWhatNeedsNoEncoder(t *testing.T) {
 				s.sessions[recording.info.ID] = recording
 				s.mu.Unlock()
 				rec := &dvrRecorder{d: s.recorder, userID: 2}
+				rec.running.Store(true)
+				recording.recorder = rec
 				rec.session.Store(&recording.info.ID)
 				s.recorder.mu.Lock()
 				s.recorder.active["job"] = rec
@@ -165,7 +167,10 @@ func TestAFullServerCopiesWhatNeedsNoEncoder(t *testing.T) {
 			if got := lines.Load(); tc.lines > 0 && got != tc.lines || !tc.plays && got > tc.lines {
 				t.Fatalf("%d lines opened at the provider", got)
 			}
-			if recording != nil && recording.isClosed() == tc.copied {
+			if tc.recording && err != nil && !errors.As(err, new(*core.RecordingHoldsError)) {
+				t.Fatalf("the viewer isn't told of the recording: %v", err)
+			}
+			if recording != nil && recording.isClosed() {
 				t.Fatalf("the recording ended: %v", recording.isClosed())
 			}
 		})

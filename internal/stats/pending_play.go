@@ -211,7 +211,7 @@ func (s *Service) PendingPlaybackDevices() []PlaybackDeviceObservation {
 	out := make([]PlaybackDeviceObservation, 0, len(pending))
 	for _, r := range pending {
 		p := r.p
-		id := cmp.Or(p.Client.ClientID, p.ClientID)
+		id := cmp.Or(p.Client.App, p.Client.ClientID, p.ClientID)
 		if id == "" || p.Experience != nil && p.Experience.AttemptMS != nil {
 			continue
 		}

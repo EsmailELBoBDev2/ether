@@ -3,6 +3,7 @@
 package stats
 
 import (
+	"cmp"
 	"container/list"
 	"context"
 	"database/sql"
@@ -728,13 +729,14 @@ func (s *Service) record(ctx context.Context, r playSnapshot) error {
 	if clientID == "" {
 		clientID = p.ClientID
 	}
+	deviceID := cmp.Or(p.Client.App, clientID)
 	var registered Device
-	if clientID != "" {
+	if deviceID != "" {
 		deviceCtx := ctx
 		if r.deviceQueryStats != nil {
 			deviceCtx = store.CarryQueryStats(ctx, r.deviceQueryStats)
 		}
-		registered = s.dash.seeDeviceContext(deviceCtx, clientID, device, p.Client.Platform)
+		registered = s.dash.seeDeviceContext(deviceCtx, deviceID, device, p.Client.Platform)
 	}
 	q := r.measure
 	watchedMS := r.watchedMS
@@ -820,13 +822,13 @@ func (s *Service) record(ctx context.Context, r playSnapshot) error {
 		d := r.delivery
 		d.once.Do(func() { s.opts.DeliveredVOD(d.id, d.viewer, d.key, d.protocol, d.started) })
 	}
-	if err == nil && clientID != "" {
+	if err == nil && deviceID != "" {
 		if s.dash.registry.localWrites != nil {
 			if registered.ID > 1 {
 				err = s.dash.registry.noteLocalPlay(ctx, registered, now.Unix(), p.ID, p.Client.Version)
 			}
 		} else {
-			_, err = s.db.ExecContext(ctx, `UPDATE stats_device_registry SET last_seen=?,latest_play_id=?,app_version=COALESCE(NULLIF(?,''),app_version) WHERE client_identifier=? AND last_seen<=?`, now.Unix(), p.ID, p.Client.Version, clientID, now.Unix())
+			_, err = s.db.ExecContext(ctx, `UPDATE stats_device_registry SET last_seen=?,latest_play_id=?,app_version=COALESCE(NULLIF(?,''),app_version) WHERE client_identifier=? AND last_seen<=?`, now.Unix(), p.ID, p.Client.Version, deviceID, now.Unix())
 		}
 	}
 	return err
@@ -870,7 +872,7 @@ func (s *Service) ObserveState(ev state.Event) {
 			if s.opts.AccountName != nil {
 				name = s.opts.AccountName(ev.UserID)
 			}
-			s.dash.RecordPlay(ev.UserID, name, ev.Origin.ClientID, typ, int64(ev.Duration/time.Second))
+			s.dash.RecordPlay(ev.UserID, name, cmp.Or(ev.Origin.App, ev.Origin.ClientID), typ, int64(ev.Duration/time.Second))
 		}
 	}
 }

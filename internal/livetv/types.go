@@ -500,6 +500,8 @@ type Policy struct {
 	blockedGenres []string
 }
 type Options struct {
+	// AwayStreams, when set, knows what a viewer's app for lists plays on other servers.
+	AwayStreams AwayStreams
 	// Offers, when set, remembers who was offered Live TV across restarts.
 	Offers OfferStore
 	// Settled, when set, holds back the first plan of the guide refreshes

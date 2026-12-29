@@ -376,6 +376,14 @@ func TestXtreamPlaybackUsesBrokerAndPreservesRange(t *testing.T) {
 	if w.Code != 307 || w.Header().Get("Location") != "http://ether.test/xtream/sessions/lazy/opaque/live/index.m3u8" || strings.Contains(w.Header().Get("Location"), "eg1_") {
 		t.Fatal(w.Code, w.Header())
 	}
+	// As one stream and in pieces it is two streams: one doesn't end the other.
+	inPieces := lazy.got.Device.ID
+	request(h, fmt.Sprintf("/live/%s/eg1_test/%d.ts", frontend.XtreamUsername("eg1_test"), id))
+	inOne := lazy.got.Device.ID
+	request(h, fmt.Sprintf("/live/%s/eg1_test/%d.m3u8", frontend.XtreamUsername("eg1_test"), id))
+	if inPieces == inOne || lazy.got.Device.ID != inPieces {
+		t.Errorf("in pieces it is %q and then %q, as one stream %q", inPieces, lazy.got.Device.ID, inOne)
+	}
 }
 func TestXtreamSeriesSeasonsAndEpisodeIdentity(t *testing.T) {
 	host, _ := testHost(t)

@@ -633,7 +633,7 @@ func (s *Service) StreamSourceStatuses(ctx context.Context, channelID string) ([
 
 func (s *Service) recordSourceHealth(channelID string, src StreamSource, err error, played bool) {
 	var executable *exec.Error
-	if src.ID == "" || strings.HasPrefix(channelID, directChannelPrefix) || errors.Is(err, context.Canceled) ||
+	if src.ID == "" || strings.HasPrefix(channelID, directChannelPrefix) || errors.Is(err, context.Canceled) || tooManyRequests(err) ||
 		errors.Is(err, core.ErrStreamLimit) || errors.Is(err, transcode.ErrTooManyTranscodes) ||
 		errors.Is(err, ErrProviderPaced) || errors.Is(err, ErrProviderAccountInactive) || errors.Is(err, errStreamDestination) ||
 		errors.Is(err, errPluginLiveAccess) ||
@@ -1284,16 +1284,50 @@ func (s *Service) startIPTV(ctx context.Context, ss *session, relaySeed *steadyL
 	}
 	var full []fullInput
 	var admitted *fullInput
-	waited, refused := false, 0
+	waited := false
 	// An input that sent without a keyframe Ether can see and left the turn to others.
 	var unseen *StreamSource
 	lastTried := false
 	noWait := context.WithValue(ctx, providerWaitKey{}, time.Time{})
+	asks := &lineAsks{}
+	refused := 0    // openings that were refused before the last one, and count at the door
+	turned := false // a line has closed since the last refusal
+	turnCtx := ctx  // marks the opening of that turn
+	defer func() { turnOf(turnCtx).done() }()
+	// askAgain gives a refused input another turn while the line it needs is closing.
+	// Others go first, unless the provider was asked too early to say anything.
+	askAgain := func(index int, src StreamSource, err error) bool {
+		turnOf(turnCtx).end(fullFor(err))
+		again, soon := s.askLineAgain(ctx, asks, c, src, err)
+		if !again {
+			return false
+		}
+		if !soon && !errors.Is(err, ErrProviderBusy) {
+			refused++
+		}
+		at := primaryCount
+		if index >= primaryCount || soon {
+			at = index + 1
+		}
+		if index < primaryCount {
+			primaryCount++
+		}
+		candidates = slices.Insert(candidates, at, candidates[index])
+		s.sessionLog(ss).Info("live source refused while a line is closing; asking again", append(Diagnose("source_start", err).LogAttrs(), "input", src.ID, "in", time.Until(asks.next[providerSourceID(c, src)].at))...)
+		return true
+	}
 	grantInput := func(ctx context.Context, in fullInput) error {
+		if ask := turnOf(turnCtx); turned && ask != nil {
+			ctx = context.WithValue(ctx, lineTurnKey{}, ask)
+		}
 		ss.inputURL, ss.inputSource = in.grant.URL, in.grant
 		ss.inputHeaders = in.headers.Clone()
 		ss.setSniffedManifest(nil)
-		return s.grantInputForContext(ctx, ss, in.grant, in.headers, true, s.latencyPolicy().TargetLatency())
+		if err := s.grantInputForContext(ctx, ss, in.grant, in.headers, true, s.latencyPolicy().TargetLatency()); err != nil {
+			return err
+		}
+		s.markStart(ctx, ss, len(asks.next) > 0)
+		return nil
 	}
 	for index := 0; ; index++ {
 		if index == primaryCount && len(full) > 0 && !waited {
@@ -1349,6 +1383,30 @@ func (s *Service) startIPTV(ctx context.Context, ss *session, relaySeed *steadyL
 			break
 		}
 		src := candidates[index]
+		turnOf(turnCtx).done()
+		turned, turnCtx = false, ctx
+		if account := providerSourceID(c, src); admitted != nil {
+		} else if asks.over[account] {
+			failures = append(failures, inputFailure(src.ID, last)) // it waits for the same line
+			continue
+		} else if turn, waits := asks.next[account]; waits {
+			var refusal error
+			if turnCtx, refusal = s.awaitTurn(ctx, c, src, turn); ctx.Err() != nil {
+				return ctx.Err()
+			}
+			turned = refusal == nil
+			if !turned && !errors.Is(refusal, ErrProviderBusy) {
+				if askAgain(index, src, refusal) {
+					continue
+				}
+				err := s.lineInUse(ctx, c, src, refusal)
+				last = Diagnose("source_start", err)
+				failures = append(failures, inputFailure(src.ID, last))
+				s.recordSourceHealth(c.ID, src, err, false)
+				s.sessionLog(ss).Warn("live source attempt failed", append(Diagnose("source_start", err).LogAttrs(), "input", src.ID)...)
+				continue
+			}
+		}
 		if relaySeed != nil && (index > 0 || src.ID != relaySeed.src.ID) {
 			// Give different candidates the full provider capacity.
 			relaySeed.close(s)
@@ -1444,6 +1502,9 @@ func (s *Service) startIPTV(ctx context.Context, ss *session, relaySeed *steadyL
 				relaySeed.close(s)
 				relaySeed = nil
 				remaining = max(remaining-min(resolveElapsed, connectBudget), 0)
+				if unseen == nil && askAgain(index, src, err) {
+					continue
+				}
 				full = append(full, in)
 				log.Debug("live source has no free connection", "next_candidate", index+1 < primaryCount)
 				continue
@@ -1512,7 +1573,7 @@ func (s *Service) startIPTV(ctx context.Context, ss *session, relaySeed *steadyL
 			return nil
 		}
 		if openingGrant != nil {
-			used.inherit(&openingGrant.turn)
+			used.inherit(&openingGrant.early)
 		}
 		h, known := s.inputHealth(ss)
 		ss.owned.close()
@@ -1525,15 +1586,12 @@ func (s *Service) startIPTV(ctx context.Context, ss *session, relaySeed *steadyL
 			log.Info("live silent source deferred", "reason", "trying other candidates before silent fallback")
 			continue
 		}
-		if retry.after == 0 && refusedInText(err) && unseen == nil && refused < openingBurst && remaining > openingGap && ctx.Err() == nil {
-			// The account is full, often only until the place of the channel
-			// watched before is free. Ask again after the other inputs, unless
-			// one of them sends.
-			refused++
-			candidates = append(candidates, candidates[index])
-			log.Info("live source refused the stream in plain text; asking again", Diagnose("source_start", err).LogAttrs()...)
-			continue
+		if retry.after == 0 && unseen == nil {
+			if askAgain(index, src, err) {
+				continue
+			}
 		}
+		err = s.lineInUse(ctx, c, src, err)
 		attempt := Diagnose("source_start", err)
 		if opened == nil && !attempt.early && !errors.Is(err, ErrProviderBusy) {
 			opened = attempt
@@ -1545,7 +1603,7 @@ func (s *Service) startIPTV(ctx context.Context, ss *session, relaySeed *steadyL
 		last = attempt
 		failure := inputFailure(src.ID, last)
 		if openingGrant != nil {
-			openingGrant.turn.record(&failure, attempt)
+			openingGrant.early.record(&failure, attempt)
 		}
 		if !attempt.early && connectionLost(attempt) {
 			id := providerSourceID(c, src)

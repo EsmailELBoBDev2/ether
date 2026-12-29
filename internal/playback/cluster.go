@@ -121,6 +121,21 @@ type unitRow struct {
 	user                        int64
 	data                        string
 	started                     int64
+
+	// Of a claim: its app's name, limit and other players on this node.
+	app               string
+	appLimit, appHere int
+}
+
+// remoteApp counts the players of an app on the other nodes.
+func remoteApp(rows []unitRow, claim unitRow) int {
+	players := map[string]bool{}
+	for _, u := range rows {
+		if u.kind != unitUsenetClaim && u.kind != unitVelaPaused && u.user == claim.user && u.client != claim.client && strings.Contains(u.client, claim.app+"-") {
+			players[u.client] = true
+		}
+	}
+	return len(players)
 }
 
 func newRegistry(m *Manager, db *sql.DB, node clusterbus.Node) *registry {
@@ -557,7 +572,7 @@ func remoteUsenetCount(rows []unitRow, id identity) int {
 // claim (row) atomically. localUser/localTotal are this node's counts
 // (excluding the claim itself), already checked against the limits.
 func (r *registry) admit(ctx context.Context, user *core.User, id identity, claim unitRow, localUser, localTotal, userLimit, serverLimit int) error {
-	if userLimit <= 0 && serverLimit <= 0 {
+	if userLimit <= 0 && serverLimit <= 0 && claim.appLimit <= 0 {
 		// Nothing to enforce; still record the claim for status pages.
 		if !id.decisionHead {
 			r.pokeContext(ctx)
@@ -584,6 +599,11 @@ func (r *registry) admit(ctx context.Context, user *core.User, id identity, clai
 		}
 		if userLimit > 0 && localUser+ru >= userLimit {
 			return &core.ViewerStreamLimitError{Viewer: userLabel(user), InUse: localUser + ru, Limit: userLimit, Cluster: true}
+		}
+		if claim.appLimit > 0 && claim.app != "" {
+			if n := claim.appHere + remoteApp(rows, claim); n >= claim.appLimit {
+				return &core.ViewerStreamLimitError{Viewer: userLabel(user), InUse: n, Limit: claim.appLimit, Cluster: true}
+			}
 		}
 		if serverLimit > 0 && localTotal+rt >= serverLimit {
 			err := &core.ServerStreamLimitError{Limit: serverLimit}

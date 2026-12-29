@@ -1,6 +1,7 @@
 package livetv
 
 import (
+	"context"
 	"sync/atomic"
 	"time"
 )
@@ -18,7 +19,7 @@ type pausedPlace struct {
 // pausedLocked reports a viewer whose player is there and fetches no media.
 // Caller holds ss.mu.
 func (s *Service) pausedLocked(ss *session, now time.Time) bool {
-	return ss.ready && !ss.closed && ss.mediaStarted && ss.catchUp == nil &&
+	return ss.recorder == nil && ss.ready && !ss.closed && ss.mediaStarted && ss.catchUp == nil &&
 		now.Sub(time.Unix(0, ss.paused.asked.Load())) <= viewerIdle
 }
 
@@ -48,7 +49,7 @@ func (s *Service) takePlaceBack(ss *session) bool {
 	ss.reserved = !closed
 	ss.mu.Unlock()
 	if closed {
-		limiter.EndChannel(ss.info.ID)
+		ss.endGroup(limiter)
 	}
 	return !closed
 }
@@ -66,15 +67,11 @@ func (s *Service) endPaused(ss *session) {
 	s.notifySessionsChanged()
 }
 
-// yieldPaused ends the channel on this provider account that has been paused
-// longest. It reports whether one ended, so that the caller can ask again. While
-// somebody else watches the same channel its end would free nothing. A channel
-// whose provider has brought no picture for iptvStartMax gives way like a paused
-// one, but only to a viewer: another channel's recovery is no better off.
-func (s *Service) yieldPaused(account, exceptChannel string, viewer bool) bool {
-	if account == "" {
-		return false
-	}
+// endLongestPaused ends the channel that has been paused longest of those n could come from,
+// or whose app is gone, or, if silent, the one whose provider has brought no picture for
+// iptvStartMax longest. While somebody else watches the same channel its end would free
+// nothing. A press that was given up meanwhile ends none.
+func (s *Service) endLongestPaused(ctx context.Context, n need, silent bool) bool {
 	now := s.clockNow()
 	type pause struct {
 		ss    *session
@@ -88,10 +85,17 @@ func (s *Service) yieldPaused(account, exceptChannel string, viewer bool) bool {
 			watched[ss.info.Channel.ID] = true // it is starting or stopping
 			continue
 		}
-		silent := viewer && ss.owned != nil && ss.info.Channel.ID != exceptChannel && ss.owned.tl.silentFor() >= iptvStartMax
-		if !silent && (!s.pausedLocked(ss, now) || !s.sessionLivenessLocked(ss, now).Expired) {
+		var may bool
+		if n.gone {
+			may = s.silentLocked(ss, now)
+		} else if silent {
+			may = ss.recorder == nil && ss.owned != nil && ss.info.Channel.ID != n.channel && ss.owned.tl.silentFor() >= iptvStartMax
+		} else {
+			may = ss.recorder == nil && (s.goneLocked(ss, now) || s.pausedLocked(ss, now) && s.sessionLivenessLocked(ss, now).Expired)
+		}
+		if !may {
 			watched[ss.info.Channel.ID] = true
-		} else if ss.holdsAccountLocked(account) {
+		} else if n.hasLocked(ss) {
 			paused = append(paused, pause{ss, ss.last})
 		}
 		ss.mu.Unlock()
@@ -103,25 +107,25 @@ func (s *Service) yieldPaused(account, exceptChannel string, viewer bool) bool {
 			longest, since = p.ss, p.since
 		}
 	}
-	if longest != nil {
-		delete(s.sessions, longest.info.ID)
+	var ended []*session // all who have paused this channel: they share what it holds
+	for _, p := range paused {
+		if longest != nil && p.ss.info.Channel.ID == longest.info.Channel.ID {
+			if ss := s.takeLocked(ctx, p.ss.info.ID); ss != nil {
+				ended = append(ended, ss)
+			}
+		}
 	}
 	s.mu.Unlock()
-	if longest == nil {
-		return false
+	for _, ss := range ended {
+		s.sessionLog(ss).Info("paused live session ended", "reason", "its place is needed", "silent", silent, "paused", now.Sub(since).Round(time.Second))
+		patienceOf(ctx).ends(ctx, func() { s.endPaused(ss) })
 	}
-	s.sessionLog(longest).Info("paused live session ended", "reason", "its provider connection is needed", "paused", now.Sub(since).Round(time.Second))
-	s.endPaused(longest)
-	s.preemptIdleProvider(account, exceptChannel)
-	return true
+	return len(ended) > 0
 }
 
 // providerWanted reports a viewer who waits for a connection of this account.
 func (s *Service) providerWanted(account string) bool {
-	r := &s.inputRelay.taps
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return account != "" && r.waitingViewers[account] > 0
+	return s.inputRelay.taps.wanted(account)
 }
 
 func (ss *session) providerAccountLocked() string {

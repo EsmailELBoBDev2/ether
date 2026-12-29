@@ -109,6 +109,7 @@ type Service struct {
 	lastClientActivity    time.Time            // guarded by mu
 	sourceUsed            map[string]time.Time // guarded by mu
 	vodRefreshMu          sync.Mutex
+	vodStages             map[string]*vodStage // lists of a refresh that made way for somebody; vodRefreshMu
 	vodDetailFetch        singleflight.Group
 	maintenance           maintenanceHealth
 	virtualGuide          virtualGuideCache
@@ -409,6 +410,9 @@ func (s *Service) ReconcileEnabled() {
 	defer s.lifecycleMu.Unlock()
 	workAllowed := s.WorkAllowed()
 	workStopped := s.workWasAllowed && !workAllowed
+	if workAllowed && !s.workWasAllowed {
+		s.inputRelay.taps.noteBoot(time.Now())
+	}
 	s.workWasAllowed = workAllowed
 	enabled := workAllowed && s.Enabled()
 	if enabled == s.running && !workStopped {
@@ -835,7 +839,7 @@ func (s *Service) expireSessions() {
 	s.mu.Unlock()
 	if limiter, ok := s.o.Playback.(channelLimiter); ok {
 		for _, ss := range paused {
-			limiter.EndChannel(ss.info.ID)
+			ss.endGroup(limiter)
 		}
 	}
 	for _, ss := range stale {

@@ -1049,6 +1049,48 @@ func UserStreamLimit(cfg config.Config, u *core.User) int {
 	return 0
 }
 
+// placesNow is a limit as it counts for this start: one that makes its place once it is
+// open may be one above it until then.
+func placesNow(ctx context.Context, limit int) int {
+	if limit > 0 && core.PlaceLater(ctx) {
+		limit++
+	}
+	return limit
+}
+
+func viewerLimit(ctx context.Context, cfg config.Config, u *core.User) int {
+	return placesNow(ctx, UserStreamLimit(cfg, u))
+}
+
+// appStreamsLocked counts the players of caps.App beside this one and the channel group.
+// Caller holds m.mu.
+func (m *Manager) appStreamsLocked(userID int64, caps core.ClientCaps, group string) int {
+	if caps.App == "" || caps.AppLimit <= 0 {
+		return 0
+	}
+	players := map[string]bool{}
+	add := func(user int64, other core.ClientCaps) {
+		if user == userID && other.App == caps.App && other.ClientID != caps.ClientID {
+			players[other.ClientID] = true
+		}
+	}
+	for g, slot := range m.externalGroups {
+		if g != group {
+			add(slot.user.ID, slot.caps)
+		}
+	}
+	now := m.now()
+	for _, s := range m.sessions {
+		if m.sessionCountsForLimit(s, now) {
+			add(s.user.ID, s.caps)
+		}
+	}
+	for _, r := range m.reservations {
+		add(r.UserID, r.Client)
+	}
+	return len(players)
+}
+
 // Article fetches borrow shared pool connections. Eight is a planning
 // estimate for parallel reads, not a minimum number of sockets per stream.
 const defaultConnectionsPerStream = 8
@@ -1092,7 +1134,8 @@ type viewingReservation struct {
 // checks the same limits against the whole cluster (see registry.admit).
 func (m *Manager) reserve(ctx context.Context, user *core.User, caps core.ClientCaps, id identity) error {
 	cfg := m.config()
-	userLimit := UserStreamLimit(cfg, user)
+	userLimit := viewerLimit(ctx, cfg, user)
+	caps.AppLimit = placesNow(ctx, caps.AppLimit)
 	serverLimit := cfg.Server.MaxStreams
 	m.mu.Lock()
 	if m.closed {
@@ -1116,6 +1159,12 @@ func (m *Manager) reserve(ctx context.Context, user *core.User, caps core.Client
 		m.mu.Unlock()
 		m.emitConcurrencyExceeded(user, caps, id.key, userLimit, userN)
 		return &core.ViewerStreamLimitError{Viewer: userLabel(user), InUse: userN, Limit: userLimit}
+	}
+	appN := m.appStreamsLocked(user.ID, caps, "")
+	if caps.AppLimit > 0 && appN >= caps.AppLimit {
+		m.mu.Unlock()
+		m.emitConcurrencyExceeded(user, caps, id.key, caps.AppLimit, appN)
+		return &core.ViewerStreamLimitError{Viewer: userLabel(user), InUse: appN, Limit: caps.AppLimit}
 	}
 	if serverLimit > 0 && total >= serverLimit {
 		m.mu.Unlock()
@@ -1160,7 +1209,8 @@ func (m *Manager) reserve(ctx context.Context, user *core.User, caps core.Client
 		}
 		return nil
 	}
-	claim := unitRow{id: pending.ID, user: id.userID, client: clusterClientID(id), grp: group, kind: unitPending, data: sharedSnapshot(&pending), started: pending.StartedAt.UnixMilli()}
+	claim := unitRow{id: pending.ID, user: id.userID, client: clusterClientID(id), grp: group, kind: unitPending, data: sharedSnapshot(&pending), started: pending.StartedAt.UnixMilli(),
+		app: caps.App, appHere: appN, appLimit: caps.AppLimit}
 	if err := m.reg.admit(ctx, user, id, claim, userN, total, userLimit, serverLimit); err != nil {
 		m.mu.Lock()
 		m.unreserveLocked(id)
@@ -1407,9 +1457,14 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 				now := m.now()
 				if reuseID == "" && !m.sessionCountsForLimit(s, now) {
 					cfg := m.config()
-					userLimit := UserStreamLimit(cfg, user)
+					userLimit := viewerLimit(ctx, cfg, user)
 					serverLimit := cfg.Server.MaxStreams
 					userN, total, _ := m.reservationCountsLocked(id)
+					if limit := placesNow(ctx, caps.AppLimit); limit > 0 {
+						if n := m.appStreamsLocked(user.ID, caps, ""); n >= limit {
+							userN, userLimit = n, limit
+						}
+					}
 					automaticUsenet := serverLimit == 0 && s.current().usesUsenet()
 					if automaticUsenet {
 						serverLimit = ServerStreamLimit(cfg, m.opts.ConnectionsPerStream)
@@ -2491,6 +2546,7 @@ func (m *Manager) TrackEncodedDeliveryContext(ctx context.Context, id string) (r
 	s.encodedOutput = true
 	s.mu.Unlock()
 	active := false
+	answered := s.asked.begin(ctx, core.OneFile(ctx), m.now)
 	return func(n int) {
 			if !active {
 				active = true
@@ -2502,6 +2558,7 @@ func (m *Manager) TrackEncodedDeliveryContext(ctx context.Context, id string) (r
 				m.noteFirstBytes(ctx, s)
 			}
 		}, func() {
+			answered(nil)
 			if active {
 				now := m.now()
 				m.recordEncodedOutput(s, now)

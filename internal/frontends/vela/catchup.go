@@ -239,7 +239,7 @@ func minArchiveTime(a, b time.Time) time.Time {
 func (i *instance) failCatchUp(w http.ResponseWriter, r *http.Request, v *frontend.Viewer, err error) {
 	var capErr *frontend.ProviderConnectionCapError
 	if errors.As(err, &capErr) {
-		sendProviderConnectionCap(w, requestDevice(r).Language)
+		sendProviderConnectionCap(w, err, requestDevice(r).Language)
 		return
 	}
 	var archive *frontend.CatchUpError

@@ -218,13 +218,14 @@ func (s *Service) StartCatchUp(ctx context.Context, u *core.User, req CatchUpReq
 	if clientSessionID == "" {
 		clientSessionID = caps.ClientID
 	}
-	if err := switchTx.lockAdmission(ctx, u); err != nil {
+	switchTx.archive = true
+	if err := switchTx.lockAdmission(ctx, u, c); err != nil {
 		return CatchUpInfo{}, err
 	}
 	s.nextSubscription++
 	ss := &session{
 		velaLive:      velaDirectLivePlayback(ctx, info.ID, c),
-		tuneStartedAt: now, archiveInput: true, ephemeral: true, streamGrant: newMediaGrant(ctx), user: *u, caps: caps, last: now,
+		tuneStartedAt: now, archiveInput: true, ephemeral: true, streamGrant: newMediaGrant(ctx), user: *u, caps: caps, last: now, pressed: switchTx.pressed,
 		info: SessionInfo{ID: info.ID, SubscriptionID: s.nextSubscription, ActivityID: liveSessionID(),
 			ClientSessionID: clientSessionID, UserID: u.ID, Channel: c, StartedAt: now},
 		view: view,
@@ -252,7 +253,7 @@ func (s *Service) StartCatchUp(ctx context.Context, u *core.User, req CatchUpReq
 		return nil
 	}
 	ss.ctx, ss.cancel = context.WithCancel(s.serviceContext())
-	s.sessions[info.ID] = ss
+	switchTx.insertLocked(ss)
 	s.mu.Unlock()
 	started := false
 	defer func() {
@@ -261,24 +262,24 @@ func (s *Service) StartCatchUp(ctx context.Context, u *core.User, req CatchUpReq
 		}
 	}()
 	s.notifySessionsChanged()
-	if limiter, ok := s.o.Playback.(channelLimiter); ok {
-		if err := switchTx.reserve(ctx, func() error { return limiter.BeginChannel(u, caps, info.ID) }); err != nil {
+	limiter, _ := s.o.Playback.(channelLimiter)
+	if limiter != nil {
+		ss.paused.reserve = func() error {
+			return ss.reservePlace(func(id string) error { return limiter.BeginChannel(u, caps, id) })
+		}
+		if err := switchTx.reserve(ctx, ss.takeShare(limiter)); err != nil {
 			return CatchUpInfo{}, err
 		}
-		ss.mu.Lock()
-		if ss.closed {
-			ss.mu.Unlock()
-			limiter.EndChannel(info.ID)
-			return CatchUpInfo{}, core.ErrNotFound
-		}
-		ss.reserved = true
-		ss.mu.Unlock()
 	}
 	opened, err := s.openCatchUp(ctx, ss, info)
 	if err != nil {
 		return CatchUpInfo{}, err
 	}
-	if err := switchTx.commit(ctx, ss, opened); err != nil {
+	err = switchTx.settle(ctx, ss.takeShare(limiter))
+	if err == nil {
+		err = switchTx.commit(ctx, ss, opened)
+	}
+	if err != nil {
 		opened.close(s)
 		return CatchUpInfo{}, err
 	}

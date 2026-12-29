@@ -24,6 +24,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/mediacheck"
 	"github.com/braedonsaunders/ether/internal/nodewire"
 	"github.com/braedonsaunders/ether/internal/nodewire/outbound"
+	"github.com/braedonsaunders/ether/internal/sessions"
 )
 
 const liveTVWorkerPath = "/private/live-tv/"
@@ -211,6 +212,10 @@ func liveTVFailure(err error) *liveTVWorkFailure {
 	if err == nil {
 		return nil
 	}
+	var recording *core.RecordingHoldsError
+	if errors.As(err, &recording) {
+		return &liveTVWorkFailure{Code: "recording-holds", Stage: string(recording.Holds)}
+	}
 	var dash *livetv.VirtualDASHError
 	if errors.As(err, &dash) {
 		return &liveTVWorkFailure{Code: "virtual-dash", Message: dash.Message}
@@ -249,6 +254,8 @@ func (f *liveTVWorkFailure) err() error {
 	switch f.Code {
 	case "live_tv_worker_unavailable":
 		return livetv.WorkerUnavailable()
+	case "recording-holds":
+		return &core.RecordingHoldsError{Holds: core.RecordingPlace(f.Stage), Cause: livetv.ErrProviderBusy}
 	case "virtual-dash":
 		return &livetv.VirtualDASHError{Err: core.ErrNotAvailable, Message: f.Message}
 	case "preparing":
@@ -477,6 +484,8 @@ func (a *App) liveTVControl(ctx context.Context, method string, in liveTVWorkReq
 		return l.LiveWindow(ctx, in.ID)
 	case "encoded":
 		return l.LiveVideoEncoded(in.ID)
+	case "running":
+		return l.Running(in.ID), nil
 	case "owner-stop":
 		return nil, h.Stop(ctx, in.ID, &core.User{IsOwner: true})
 	case "activity":
@@ -854,6 +863,28 @@ func (a *App) liveTVSessionExpired(id string) {
 		defer cancel()
 		broker.CleanupStoppedLive(ctx, id)
 	})
+}
+
+// awayStreams asks the broker, which is made after Live TV.
+type awayStreams struct{ a *App }
+
+func (s awayStreams) broker() *sessions.Broker {
+	if s.a.frontends == nil {
+		return nil
+	}
+	return s.a.frontends.broker
+}
+
+func (s awayStreams) LeftAway(ctx context.Context, viewer int64, caps core.ClientCaps) []core.FilmLeaver {
+	if b := s.broker(); b != nil {
+		return b.LeftAway(ctx, viewer, caps)
+	}
+	return nil
+}
+
+func (s awayStreams) EndLeftAway(ctx context.Context, viewer int64, caps core.ClientCaps, id string) bool {
+	b := s.broker()
+	return b != nil && b.EndLeftAway(ctx, viewer, caps, id)
 }
 
 func (a *App) placedViewingSessions() []*core.PlaySession {

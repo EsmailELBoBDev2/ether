@@ -191,7 +191,7 @@ func TestAPausedChannelGivesWay(t *testing.T) {
 				if _, err := tune("fifth", 1); !errors.Is(err, core.ErrStreamLimit) {
 					t.Errorf("somebody took the connection after 8 seconds of silence: %v", err)
 				}
-				if s.yieldPaused("provider", "", false) {
+				if s.makeRoom(t.Context(), need{account: "provider"}) {
 					t.Error("another channel's recovery took the connection")
 				}
 				passed.Add(int64(4 * time.Second))

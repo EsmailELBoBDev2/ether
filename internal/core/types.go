@@ -960,8 +960,14 @@ type ClientCaps struct {
 	Model           string                    `json:"model,omitempty"` // X-Plex-Model, e.g. "AppleTV5,3"; recorded for display
 	ClientID        string                    `json:"clientId"`        // X-Plex-Client-Identifier
 	Version         string                    `json:"version"`
-	MultiviewGroup  string                    `json:"multiviewGroup,omitempty"`
-	MultiviewTile   int                       `json:"multiviewTile,omitempty"`
+	// App names the list or sign-in of an app that doesn't say which device it is. ClientID
+	// then tells the players of that list apart; the device list and the history show
+	// App. AppLimit is how many streams the list itself may have at once; 0 is no limit
+	// beyond its viewer's.
+	App            string `json:"app,omitempty"`
+	AppLimit       int    `json:"appLimit,omitempty"`
+	MultiviewGroup string `json:"multiviewGroup,omitempty"`
+	MultiviewTile  int    `json:"multiviewTile,omitempty"`
 
 	// PreferredSourceHeight softly favors a known HD source for a new quality
 	// request. It never constrains eligibility or replaces an active source.
@@ -1277,6 +1283,27 @@ func (e *ViewerStreamLimitError) Error() string {
 }
 
 func (e *ViewerStreamLimitError) Unwrap() error { return ErrStreamLimit }
+
+// RecordingHoldsError is a refusal whose reason is a recording that runs. It isn't ended
+// for somebody who presses.
+type RecordingHoldsError struct {
+	Holds RecordingPlace
+	Cause error
+}
+
+// RecordingPlace is what a recording has that somebody else would need.
+type RecordingPlace string
+
+const (
+	RecordingLine    RecordingPlace = "line"    // a connection of the TV source
+	RecordingEncoder RecordingPlace = "encoder" // a place for converting video
+	RecordingStream  RecordingPlace = "stream"  // one of its viewer's streams
+)
+
+func (e *RecordingHoldsError) Error() string {
+	return "a running recording has the " + string(e.Holds) + ": " + e.Cause.Error()
+}
+func (e *RecordingHoldsError) Unwrap() error { return e.Cause }
 
 // ServerStreamLimitError identifies a refusal by the server's concurrent
 // stream cap. It also matches ErrStreamLimit for generic admission handling.

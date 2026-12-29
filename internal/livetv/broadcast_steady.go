@@ -386,7 +386,7 @@ func (s *Service) admitSteadySeed(ctx context.Context, c Channel, key broadcastK
 			started()
 		}
 	}()
-	candidates := s.runningFirst(ctx, c, s.orderedSourceCandidates(c))
+	candidates := keptFirst(ctx, s.runningFirst(ctx, c, s.orderedSourceCandidates(c)))
 	probed, failures, silent, radio, last := s.raceSteadyInputsSeed(ctx, c, candidates, direct, manifest)
 	if radio && probed == nil {
 		return nil, steadyRefusedAudioOnly, "audio-only source plays direct", nil
@@ -407,24 +407,28 @@ func (s *Service) admitSteadySeed(ctx context.Context, c Channel, key broadcastK
 		detail.Inputs = failures
 		return nil, "", "", &detail
 	}
-	if code, detail := steadyRefusal(probed.info); code != "" {
-		if relaySeed != nil && probed.link != nil && probed.info.Container == "mpegts" &&
-			(code == steadyRefusedUHD || code == steadyRefusedHDR) {
-			// Keep the already-probed TS tap open for the initial relay tune.
+	plays := func(code, detail string) (*steadyAdmission, string, string, error) {
+		if relaySeed != nil && probed.link != nil && probed.info != nil && probed.info.Container == "mpegts" {
+			// Keep the already-probed TS tap open for the direct start.
 			// Its own grant still performs the normal source and header checks.
 			if g := s.sessionGrant(probed.link.ss); g != nil {
 				g.backupWaiting.Store(false)
 			}
 			*relaySeed = probed.link
-			return nil, code, detail, nil
+		} else {
+			probed.link.close(s)
 		}
-		probed.link.close(s)
 		return nil, code, detail, nil
+	}
+	if probed.info != nil && probed.info.Video() == nil {
+		return plays(steadyRefusedAudioOnly, "audio-only source plays direct")
+	}
+	if code, detail := steadyRefusal(probed.info); code != "" {
+		return plays(code, detail)
 	}
 	code, detail := s.steadyAllocation(c, probed.shape.format)
 	if code != "" {
-		probed.link.close(s)
-		return nil, code, detail, nil
+		return plays(code, detail)
 	}
 	if probed.link != nil && len(candidates) > 0 && probed.link.src.ID != candidates[0].ID {
 		s.logger().Info("live admission switched source", append([]any{"channel", c.ID, "from", candidates[0].ID, "to", probed.link.src.ID}, s.duplicateFailoverLogAttrs(c, candidates[0], probed.link.src)...)...)
@@ -464,7 +468,10 @@ func (s *Service) reserveSteadyEncoder(ctx context.Context, key broadcastKey, mu
 		s.steadyStartMu.Lock()
 		defer s.steadyStartMu.Unlock()
 		start := s.steadyStarts[key]
-		grant, err := source.ReserveChannelEncoder(ctx, work, multiviewGroup)
+		grant, err := source.ReserveChannelEncoder(recorderOf(ctx).withEncoder(ctx), work, multiviewGroup)
+		if err == nil {
+			recorderOf(ctx).giveEncoder()
+		}
 		if err != nil {
 			if start != nil {
 				return nil, start.done, err
@@ -482,13 +489,15 @@ func (s *Service) reserveSteadyEncoder(ctx context.Context, key broadcastKey, mu
 		return grant, nil, nil
 	}
 	grant, other, err := reserve()
-	if errors.Is(err, transcode.ErrTooManyTranscodes) && other == nil && ctx.Err() == nil && s.broadcasts.makeRoom(ctx, nil) {
+	for errors.Is(err, transcode.ErrTooManyTranscodes) && other == nil && ctx.Err() == nil && s.broadcasts.makeRoom(ctx, nil) {
 		grant, other, err = reserve()
 	}
 	if err == nil {
 		return grant, sync.OnceFunc(func() { s.endSteadyStart(key) }), nil
 	}
-	if wait := time.Until(until); errors.Is(err, transcode.ErrTooManyTranscodes) && other != nil && wait > 0 {
+	left, end := patienceOf(ctx).begin()
+	defer end()
+	if wait := min(time.Until(until), left); errors.Is(err, transcode.ErrTooManyTranscodes) && other != nil && wait > 0 {
 		timer := time.NewTimer(wait)
 		defer timer.Stop()
 		select {
@@ -559,9 +568,10 @@ func (s *Service) probeSteadyLink(life context.Context, sniffBudget, budget time
 	// The probe opens the input on behalf of the link. Preserve its turn
 	// before releasing the temporary grant, even when the sniff failed.
 	if parent, child := s.sessionGrant(link.ss), s.sessionGrant(probe); parent != nil && child != nil {
-		defer parent.turn.inherit(&child.turn)
+		defer parent.early.inherit(&child.early)
 	}
 	s.setInputAdmission(probe, true)
+	s.markStart(life, probe, s.startsAgain(link.ss))
 	// The link's own grant already booked and waited any provider tune gap for
 	// this tune; probing the same input must not pace against itself.
 	s.markInputPaced(probe)
@@ -712,14 +722,19 @@ func (s *Service) reserveDirectViewer(ctx context.Context, u *core.User, caps co
 	ss.mu.Lock()
 	reserved := ss.reserved
 	ss.mu.Unlock()
-	if !reserved {
+	if ss.recorder != nil {
 		return nil
 	}
-	limiter.EndChannel(ss.info.ID)
-	reserve := func() error { return limiter.BeginChannel(u, caps, ss.info.ID) }
+	reserve := func() error {
+		return ss.reservePlace(func(id string) error { return limiter.BeginChannel(u, caps, id) })
+	}
 	ss.mu.Lock()
 	ss.paused.reserve = reserve
 	ss.mu.Unlock()
+	if !reserved { // it settles for its place once it has a picture
+		return nil
+	}
+	ss.endGroup(limiter)
 	tx, _ := ctx.Value(deviceSwitchKey{}).(*deviceSwitch)
 	if err := tx.reserve(ctx, reserve); err != nil {
 		ss.mu.Lock()

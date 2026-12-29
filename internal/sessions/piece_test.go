@@ -83,7 +83,7 @@ func TestRunningPiece(t *testing.T) {
 				session.live = true
 				session.format = ""
 				session.public.Channel = "news"
-				session.lazyKey = lazyHash("signed") + "/"
+				session.lazyKeys = []string{lazyHash("signed") + "/"}
 				path = frontend.LazyStreamPathPrefix + "signed/live/1.ts"
 			case "plex":
 				path = "/video/:/transcode/universal/session/running/base/1.ts"

@@ -133,8 +133,6 @@ func (e *TuneError) Error() string {
 	switch e.Code {
 	case "plugin_network_denied":
 		return frontend.LiveTVNetworkDeniedMessage(e.BlockedHost)
-	case "provider_busy":
-		return "All connections allowed by this Live TV provider are in use."
 	case "provider_account_inactive":
 		return "The Live TV provider reports this account as disabled or expired."
 	case "provider_paced":
@@ -328,6 +326,7 @@ type mediaObservation struct {
 	credited    int
 	writeFailed bool
 	continuous  bool
+	inParts     bool // see writeParts
 	head        bool
 	shortWrite  bool
 }
@@ -343,7 +342,16 @@ func (w *mediaObservation) Write(p []byte) (int, error) {
 	if w.status == 0 {
 		w.WriteHeader(http.StatusOK)
 	}
-	n, err := w.ResponseWriter.Write(p)
+	w.ss.signs.moved.Store(w.s.clockNow().UnixNano())
+	w.ss.signs.writing.Add(1)
+	var n int
+	var err error
+	if w.inParts {
+		n, err = w.writeParts(p)
+	} else {
+		n, err = w.ResponseWriter.Write(p)
+	}
+	w.ss.signs.writing.Add(-1)
 	if w.bytes == 0 && n > 0 && err == nil {
 		w.ss.mu.Lock()
 		first := !w.ss.firstMediaByte

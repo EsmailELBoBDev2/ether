@@ -421,6 +421,9 @@ func DiagnoseLiveTV(stage string, err error, languages ...string) LiveTVTuneDiag
 	if errors.As(err, &archive) {
 		return LiveTVTuneDiagnosis{Code: archive.Code, Stage: stage, Message: archive.Error()}
 	}
+	if message := RecordingHoldsMessage(err, languages...); message != "" {
+		return LiveTVTuneDiagnosis{Code: ProviderBusyCode, Stage: stage, Message: message}
+	}
 	if code, _, message := PlaybackSourceProblem(err, languages...); code == PlaybackCapacityCode {
 		return LiveTVTuneDiagnosis{Code: code, Stage: stage, Message: message}
 	}

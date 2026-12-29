@@ -483,9 +483,26 @@ func (p *loginPool) resting(account, key string, now time.Time) bool {
 	return now.Before(p.failed[account]) || r.key == key && now.Before(r.full)
 }
 
+// streamsOn counts our streams on a sign-in, with one that its provider may still count.
+func (p *loginPool) streamsOn(source, account string) (n int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, l := range p.live {
+		if l.source == source && l.accountID == account && l.served.Load() && !l.lost.Load() {
+			n++
+		}
+	}
+	if ended := p.ended[source+"\x00"+account]; !ended.IsZero() && time.Since(ended) < heldAfterClose {
+		n++
+	}
+	return n
+}
+
 // refusalAnswer is what a viewer hears when every sign-in the tune could ask has
 // refused the stream: that the account has ended or is in use elsewhere when the
-// panel says so, and otherwise the provider's own answer.
+// panel says so, and otherwise the provider's own answer. Unless every line of a sign-in
+// is taken by a stream of ours, a refusal beside one can also be about this channel alone:
+// lineInUse knows the channel.
 func (s *Service) refusalAnswer(ctx context.Context, source string, refused []string, status int) error {
 	timer := time.NewTimer(refusalAnswerWait)
 	defer timer.Stop()
@@ -496,7 +513,7 @@ func (s *Service) refusalAnswer(ctx context.Context, source string, refused []st
 		p.mu.Lock()
 		asked, r := p.asked[key], p.refused[key]
 		p.mu.Unlock()
-		if time.Now().Before(r.full) {
+		if a := p.newest(key, nil); time.Now().Before(r.full) && a != nil && a.MaxConnections > 0 && p.streamsOn(source, account) >= a.MaxConnections {
 			return ErrProviderBusy
 		}
 		if asked != nil {

@@ -1,6 +1,13 @@
 package frontend
 
-import "golang.org/x/text/language"
+import (
+	"errors"
+	"strings"
+
+	"golang.org/x/text/language"
+
+	"github.com/braedonsaunders/ether/internal/core"
+)
 
 // In playbackErrorLocaleMatcher order.
 var liveTVNetworkDeniedText = [...]string{
@@ -35,27 +42,27 @@ func LiveTVNetworkDeniedMessage(host string, languages ...string) string {
 }
 
 // In playbackErrorLocaleMatcher order.
-var liveTVPlaybackText = [...]struct{ startTimeout, missing string }{
-	{"This channel took too long to start. Try again.", "The provider couldn't find this channel."},
-	{"Dieser Sender hat zu lange zum Starten gebraucht. Versuche es erneut.", "Der Anbieter konnte diesen Sender nicht finden."},
-	{"Este canal tardó demasiado en empezar. Inténtalo de nuevo.", "El proveedor no encontró este canal."},
-	{"Cette chaîne a mis trop de temps à démarrer. Réessayez.", "Le fournisseur n’a pas trouvé cette chaîne."},
-	{"Questo canale ha impiegato troppo tempo ad avviarsi. Riprova.", "Il provider non ha trovato questo canale."},
-	{"このチャンネルの再生開始に時間がかかりすぎました。もう一度お試しください。", "配信元でこのチャンネルが見つかりませんでした。"},
-	{"이 채널을 시작하는 데 시간이 너무 오래 걸렸습니다. 다시 시도하세요.", "제공업체에서 이 채널을 찾을 수 없습니다."},
-	{"Het duurde te lang om dit kanaal te starten. Probeer het opnieuw.", "De aanbieder kon dit kanaal niet vinden."},
-	{"Det tok for lang tid å starte denne kanalen. Prøv igjen.", "Leverandøren fant ikke denne kanalen."},
-	{"Uruchomienie tego kanału trwało zbyt długo. Spróbuj ponownie.", "Dostawca nie znalazł tego kanału."},
-	{"Este canal demorou muito para começar. Tente novamente.", "O provedor não encontrou este canal."},
-	{"Запуск этого канала занял слишком много времени. Попробуйте снова.", "Поставщик не нашёл этот канал."},
-	{"Det tog för lång tid att starta den här kanalen. Försök igen.", "Leverantören kunde inte hitta den här kanalen."},
-	{"Bu kanalın açılması çok uzun sürdü. Tekrar deneyin.", "Sağlayıcı bu kanalı bulamadı."},
-	{"Запуск цього каналу зайняв надто багато часу. Спробуйте ще раз.", "Постачальник не знайшов цей канал."},
-	{"此频道启动时间过长。请重试。", "提供商找不到此频道。"},
-	{"此頻道啟動時間過長。請再試一次。", "供應商找不到此頻道。"},
-	{"Det tog for lang tid at starte denne kanal. Prøv igen.", "Udbyderen kunne ikke finde denne kanal."},
-	{"Tämän kanavan käynnistyminen kesti liian kauan. Yritä uudelleen.", "Palveluntarjoaja ei löytänyt tätä kanavaa."},
-	{"Spuštění tohoto kanálu trvalo příliš dlouho. Zkuste to znovu.", "Poskytovatel tento kanál nenašel."},
+var liveTVPlaybackText = [...]struct{ startTimeout, missing, inUse string }{
+	{"This channel took too long to start. Try again.", "The provider couldn't find this channel.", "All connections of this TV source are in use. Try again when one is free."},
+	{"Dieser Sender hat zu lange zum Starten gebraucht. Versuche es erneut.", "Der Anbieter konnte diesen Sender nicht finden.", "Alle Verbindungen dieser TV-Quelle sind belegt. Versuche es erneut, sobald eine frei ist."},
+	{"Este canal tardó demasiado en empezar. Inténtalo de nuevo.", "El proveedor no encontró este canal.", "Todas las conexiones de esta fuente de TV están en uso. Inténtalo de nuevo cuando haya una libre."},
+	{"Cette chaîne a mis trop de temps à démarrer. Réessayez.", "Le fournisseur n’a pas trouvé cette chaîne.", "Toutes les connexions de cette source TV sont utilisées. Réessayez quand l’une d’elles sera libre."},
+	{"Questo canale ha impiegato troppo tempo ad avviarsi. Riprova.", "Il provider non ha trovato questo canale.", "Tutte le connessioni di questa sorgente TV sono in uso. Riprova quando se ne libera una."},
+	{"このチャンネルの再生開始に時間がかかりすぎました。もう一度お試しください。", "配信元でこのチャンネルが見つかりませんでした。", "このTVソースの接続はすべて使用中です。空いてからもう一度お試しください。"},
+	{"이 채널을 시작하는 데 시간이 너무 오래 걸렸습니다. 다시 시도하세요.", "제공업체에서 이 채널을 찾을 수 없습니다.", "이 TV 소스의 모든 연결이 사용 중입니다. 연결이 비면 다시 시도하세요."},
+	{"Het duurde te lang om dit kanaal te starten. Probeer het opnieuw.", "De aanbieder kon dit kanaal niet vinden.", "Alle verbindingen van deze tv-bron zijn in gebruik. Probeer het opnieuw zodra er een vrij is."},
+	{"Det tok for lang tid å starte denne kanalen. Prøv igjen.", "Leverandøren fant ikke denne kanalen.", "Alle tilkoblingene til denne TV-kilden er i bruk. Prøv igjen når en er ledig."},
+	{"Uruchomienie tego kanału trwało zbyt długo. Spróbuj ponownie.", "Dostawca nie znalazł tego kanału.", "Wszystkie połączenia tego źródła TV są zajęte. Spróbuj ponownie, gdy któreś się zwolni."},
+	{"Este canal demorou muito para começar. Tente novamente.", "O provedor não encontrou este canal.", "Todas as conexões desta fonte de TV estão em uso. Tente novamente quando uma estiver livre."},
+	{"Запуск этого канала занял слишком много времени. Попробуйте снова.", "Поставщик не нашёл этот канал.", "Все подключения этого ТВ-источника заняты. Попробуйте снова, когда одно освободится."},
+	{"Det tog för lång tid att starta den här kanalen. Försök igen.", "Leverantören kunde inte hitta den här kanalen.", "Alla anslutningar för den här tv-källan används. Försök igen när en är ledig."},
+	{"Bu kanalın açılması çok uzun sürdü. Tekrar deneyin.", "Sağlayıcı bu kanalı bulamadı.", "Bu TV kaynağının tüm bağlantıları kullanımda. Biri boşaldığında tekrar deneyin."},
+	{"Запуск цього каналу зайняв надто багато часу. Спробуйте ще раз.", "Постачальник не знайшов цей канал.", "Усі підключення цього ТВ-джерела зайняті. Спробуйте ще раз, коли одне звільниться."},
+	{"此频道启动时间过长。请重试。", "提供商找不到此频道。", "此电视来源的所有连接都在使用中。请在有空闲连接时重试。"},
+	{"此頻道啟動時間過長。請再試一次。", "供應商找不到此頻道。", "此電視來源的所有連線都在使用中。請在有空閒連線時再試一次。"},
+	{"Det tog for lang tid at starte denne kanal. Prøv igen.", "Udbyderen kunne ikke finde denne kanal.", "Alle forbindelser til denne tv-kilde er i brug. Prøv igen, når en er ledig."},
+	{"Tämän kanavan käynnistyminen kesti liian kauan. Yritä uudelleen.", "Palveluntarjoaja ei löytänyt tätä kanavaa.", "Kaikki tämän TV-lähteen yhteydet ovat käytössä. Yritä uudelleen, kun jokin vapautuu."},
+	{"Spuštění tohoto kanálu trvalo příliš dlouho. Zkuste to znovu.", "Poskytovatel tento kanál nenašel.", "Všechna připojení tohoto zdroje TV jsou obsazená. Zkuste to znovu, až se některé uvolní."},
 }
 
 // In playbackErrorLocaleMatcher order.
@@ -116,6 +123,9 @@ func LiveTVChannelUnavailableMessage(languages ...string) string {
 	return liveTVGuideFallbackText[locale].unavailable
 }
 
+// ProviderBusyCode is a channel whose provider has no connection left for it.
+const ProviderBusyCode = "provider_busy"
+
 func LiveTVPlaybackMessage(code, stage string, languages ...string) string {
 	switch {
 	case code == "no_current_programme":
@@ -133,6 +143,9 @@ func LiveTVPlaybackMessage(code, stage string, languages ...string) string {
 	case code == "provider_channel_missing":
 		_, locale := language.MatchStrings(playbackErrorLocaleMatcher, languages...)
 		return liveTVPlaybackText[locale].missing
+	case code == ProviderBusyCode:
+		_, locale := language.MatchStrings(playbackErrorLocaleMatcher, languages...)
+		return liveTVPlaybackText[locale].inUse
 	default:
 		return ""
 	}
@@ -172,4 +185,50 @@ func LiveTVPlaybackCDNDeniedMessage(host string, languages ...string) string {
 		return host + " — " + liveTVPlaybackCDNDeniedText[locale]
 	}
 	return liveTVPlaybackCDNDeniedText[locale]
+}
+
+// In playbackErrorLocaleMatcher order.
+var recordingHoldsText = [...]struct{ line, encoder, stream, then string }{
+	{"A recording is using the last connection.", "A recording is using the last free place for converting video.", "A recording counts towards your stream limit, which is reached.", "You can watch this channel when the recording ends or is stopped."},
+	{"Eine Aufnahme nutzt die letzte Verbindung.", "Eine Aufnahme nutzt den letzten freien Platz zum Umwandeln von Video.", "Eine Aufnahme zählt zu deinem Limit für gleichzeitige Streams, und das ist erreicht.", "Du kannst diesen Sender ansehen, sobald die Aufnahme endet oder gestoppt wird."},
+	{"Una grabación está usando la última conexión.", "Una grabación está usando la última plaza libre para convertir vídeo.", "Una grabación cuenta para tu límite de reproducciones simultáneas, que ya se ha alcanzado.", "Podrás ver este canal cuando la grabación termine o se detenga."},
+	{"Un enregistrement utilise la dernière connexion.", "Un enregistrement utilise la dernière place libre pour la conversion vidéo.", "Un enregistrement compte dans votre limite de lectures simultanées, qui est atteinte.", "Vous pourrez regarder cette chaîne quand l’enregistrement sera terminé ou arrêté."},
+	{"Una registrazione sta usando l’ultima connessione.", "Una registrazione sta usando l’ultimo posto libero per la conversione video.", "Una registrazione rientra nel tuo limite di riproduzioni simultanee, che è stato raggiunto.", "Potrai guardare questo canale quando la registrazione finirà o verrà interrotta."},
+	{"録画が最後の接続を使用しています。", "録画が最後の空いている動画変換枠を使用しています。", "録画も同時視聴数の上限に含まれ、上限に達しています。", "録画が終了または停止すると、このチャンネルを視聴できます。"},
+	{"녹화가 마지막 연결을 사용하고 있습니다.", "녹화가 마지막 남은 동영상 변환 자리를 사용하고 있습니다.", "녹화도 동시 재생 한도에 포함되며, 한도에 도달했습니다.", "녹화가 끝나거나 중지되면 이 채널을 시청할 수 있습니다."},
+	{"Een opname gebruikt de laatste verbinding.", "Een opname gebruikt de laatste vrije plek voor het omzetten van video.", "Een opname telt mee voor je limiet voor gelijktijdige streams, en die is bereikt.", "Je kunt dit kanaal bekijken zodra de opname klaar is of wordt gestopt."},
+	{"Et opptak bruker den siste tilkoblingen.", "Et opptak bruker den siste ledige plassen for videokonvertering.", "Et opptak teller med i grensen din for samtidige strømmer, og den er nådd.", "Du kan se denne kanalen når opptaket er ferdig eller stoppes."},
+	{"Nagranie używa ostatniego połączenia.", "Nagranie zajmuje ostatnie wolne miejsce na konwersję wideo.", "Nagranie wlicza się do Twojego limitu jednoczesnych odtworzeń, który został osiągnięty.", "Obejrzysz ten kanał, gdy nagranie się zakończy lub zostanie zatrzymane."},
+	{"Uma gravação está usando a última conexão.", "Uma gravação está usando a última vaga livre para converter vídeo.", "Uma gravação conta para o seu limite de reproduções simultâneas, que foi atingido.", "Você poderá assistir a este canal quando a gravação terminar ou for interrompida."},
+	{"Последнее подключение занято записью.", "Запись занимает последнее свободное место для преобразования видео.", "Запись учитывается в вашем лимите одновременных просмотров, и он исчерпан.", "Этот канал можно будет смотреть, когда запись закончится или будет остановлена."},
+	{"En inspelning använder den sista anslutningen.", "En inspelning använder den sista lediga platsen för videokonvertering.", "En inspelning räknas in i din gräns för samtidiga strömmar, och den är nådd.", "Du kan titta på den här kanalen när inspelningen är klar eller stoppas."},
+	{"Bir kayıt son bağlantıyı kullanıyor.", "Bir kayıt, video dönüştürme için son boş yeri kullanıyor.", "Bir kayıt, eşzamanlı yayın sınırınıza dahildir ve bu sınıra ulaşıldı.", "Kayıt bittiğinde veya durdurulduğunda bu kanalı izleyebilirsiniz."},
+	{"Останнє підключення зайняте записом.", "Запис займає останнє вільне місце для перетворення відео.", "Запис враховується у вашому ліміті одночасних переглядів, і його вичерпано.", "Цей канал можна буде дивитися, коли запис завершиться або його зупинять."},
+	{"有一项录制正在使用最后一个连接。", "有一项录制正在使用最后一个空闲的视频转换名额。", "录制会计入您的同时播放上限，而该上限已达到。", "录制结束或停止后，您即可观看此频道。"},
+	{"有一項錄製正在使用最後一個連線。", "有一項錄製正在使用最後一個空閒的影片轉換名額。", "錄製會計入您的同時播放上限，而該上限已達到。", "錄製結束或停止後，您即可觀看此頻道。"},
+	{"En optagelse bruger den sidste forbindelse.", "En optagelse bruger den sidste ledige plads til videokonvertering.", "En optagelse tæller med i din grænse for samtidige streams, og den er nået.", "Du kan se denne kanal, når optagelsen er færdig eller stoppes."},
+	{"Tallennus käyttää viimeistä yhteyttä.", "Tallennus käyttää viimeistä vapaata videomuunnoksen paikkaa.", "Tallennus lasketaan samanaikaisten toistojesi rajaan, ja raja on täynnä.", "Voit katsoa tätä kanavaa, kun tallennus päättyy tai pysäytetään."},
+	{"Nahrávání používá poslední připojení.", "Nahrávání používá poslední volné místo pro převod videa.", "Nahrávání se počítá do vašeho limitu současných přehrávání, který je vyčerpán.", "Tento kanál budete moci sledovat, až nahrávání skončí nebo bude zastaveno."},
+}
+
+// RecordingHoldsMessage tells whoever presses that a recording has what they need; empty
+// for any other refusal.
+func RecordingHoldsMessage(err error, languages ...string) string {
+	var recording *core.RecordingHoldsError
+	if !errors.As(err, &recording) {
+		return ""
+	}
+	_, locale := language.MatchStrings(playbackErrorLocaleMatcher, languages...)
+	text := recordingHoldsText[locale]
+	why := text.line
+	switch recording.Holds {
+	case core.RecordingEncoder:
+		why = text.encoder
+	case core.RecordingStream:
+		why = text.stream
+	}
+	if strings.HasSuffix(why, "。") {
+		return why + text.then
+	}
+	return why + " " + text.then
 }

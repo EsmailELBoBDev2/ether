@@ -175,14 +175,18 @@ var (
 )
 
 type tapRegistry struct {
-	retiringInputs map[providerInputRef]bool
+	kept           map[string]map[string]bool // lines of recordings whose stream has ended before them
 	waitingViewers map[string]int
 	external       map[string]int
+	spares         map[string][]*spareLine
 	inputs         map[string]map[string]int
 	mu             sync.Mutex
 	byKey          map[string]*upstreamTap
 	bySource       map[string]map[*upstreamTap]struct{}
 	pace           map[string]*sourcePace
+	booted         time.Time            // when Live TV started
+	fromBefore     map[string]time.Time // when streams from before that count as ended (oldStreams)
+	asking         map[string]*turnAsk
 }
 
 // sourcePace spaces a source's new provider streams.
@@ -209,12 +213,20 @@ func (r *tapRegistry) noteProviderRelease(account string, refused bool, now time
 	}
 }
 
-func (r *tapRegistry) providerReleaseAt(account string, limit int, now time.Time) time.Time {
+// A start that asks again by itself waits only until the end can have been noticed, and
+// only where no other line is free.
+func (r *tapRegistry) providerReleaseAt(account string, limit int, now time.Time, starting bool) time.Time {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	p := r.pace[account]
 	if p == nil {
 		return time.Time{}
+	}
+	if starting {
+		if p.closedAt.IsZero() || !r.noSpareLocked(account, limit) {
+			return time.Time{}
+		}
+		return p.closedAt.Add(lineNoticed)
 	}
 	last := p.refusedAt
 	if limit == 1 || limit == 0 && last.Add(providerLimitMemory).After(now) {
@@ -226,12 +238,12 @@ func (r *tapRegistry) providerReleaseAt(account string, limit int, now time.Time
 	return last.Add(providerReleaseGrace)
 }
 
-func (r *tapRegistry) waitForProviderRelease(ctx context.Context, account string, limit int) error {
+func (r *tapRegistry) waitForProviderRelease(ctx context.Context, account string, limit int, starting bool) error {
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		at := r.providerReleaseAt(account, limit, time.Now())
+		at := r.providerReleaseAt(account, limit, time.Now(), starting)
 		wait := time.Until(at)
 		if wait <= 0 {
 			return nil
@@ -445,6 +457,7 @@ type upstreamTap struct {
 	raceWinner io.Reader
 	raceDone   chan struct{}
 	lastRaceAt time.Time
+	backAt     time.Time // when it first sent again after the race began
 
 	// Reserve state; ts is nil for an input that is not a transport stream.
 	ts               *tsSplicer
@@ -718,6 +731,14 @@ func (r *tapRegistry) fullPause(t *upstreamTap, now time.Time) time.Duration {
 	defer r.mu.Unlock()
 	if t.source == "" {
 		return 0
+	}
+	if p := r.pace[t.source]; p != nil {
+		if at := nextAsk(p.closedAt, now); !at.IsZero() {
+			return at.Sub(now) // a start asks again then
+		}
+	}
+	if now.Before(r.booted.Add(afterBoot)) {
+		return endedLoginPause // by the streams from before Ether's own start
 	}
 	for other := range r.bySource[t.source] {
 		if other != t && other.headersReceived.Load() && (other.status == http.StatusOK || other.status == http.StatusPartialContent) {
@@ -1900,7 +1921,7 @@ func (s *Service) openTap(t *upstreamTap, g *inputGrant, raw string, hdr http.He
 	})
 	defer stop() // initial body inspection is part of opening the stream
 	wait, err := s.paceGrant(ctx, g)
-	connCtx, connCancel := context.WithCancel(ctx)
+	connCtx, connCancel := context.WithCancel(g.opensStart(ctx))
 	var reqCtx context.Context = connCtx
 	if dl, ok := opener.Deadline(); ok {
 		reqCtx = openContext{Context: context.WithValue(connCtx, sharedOpeningKey{}, true), deadline: dl.Add(wait)}
@@ -2224,6 +2245,9 @@ func (t *upstreamTap) fillTS(body io.Reader) error {
 					}
 					t.lastData = now
 					t.dataAt.Store(now.UnixNano())
+					if t.raceActive && t.backAt.Before(t.lastRaceAt) {
+						t.backAt = now
+					}
 					recovered = t.stalled && t.body != nil
 					if recovered {
 						t.stalled = false
@@ -2675,7 +2699,18 @@ func (s *Service) reserveParallelTapSlot(account string, limit int) (func(), err
 	if account == "" {
 		return func() {}, nil
 	}
-	return s.inputRelay.taps.reserve(account, limit, false)
+	return s.inputRelay.taps.reserveSpare(account, limit, true)
+}
+
+// recorded reports a running recording of any channel that this connection feeds.
+func (t *upstreamTap) recorded(s *Service) bool {
+	t.mu.Lock()
+	var channels []string
+	for ref := range t.refs {
+		channels = append(channels, ref.histChannel)
+	}
+	t.mu.Unlock()
+	return slices.ContainsFunc(channels, s.recorder.records)
 }
 
 // startTapRace launches a parallel replacement connection on t if the source's
@@ -2754,7 +2789,38 @@ func (s *Service) startTapRace(t *upstreamTap, decision tapStallDecision) bool {
 	t.attempts = append(t.attempts, t.lastRaceAt)
 	t.mu.Unlock()
 
-	go s.runTapRace(candCtx, candCancel, done, t, g, raw, release, decision)
+	released := make(chan struct{})
+	silentLocked := func() bool {
+		return t.stalled || t.backAt.Before(t.lastRaceAt) || time.Since(t.backAt) < time.Second
+	}
+	forget := t.reg.holdSpareFor(source, func() bool {
+		records := t.recorded(s)
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		return records && silentLocked()
+	}, func() <-chan struct{} {
+		records := t.recorded(s)
+		t.mu.Lock()
+		if records && silentLocked() {
+			t.mu.Unlock()
+			return nil
+		}
+		lost := t.raceDone == done
+		if lost {
+			t.raceCancel, t.raceDone, t.raceActive = nil, nil, false
+		}
+		t.mu.Unlock()
+		if lost {
+			candCancel()
+			close(done)
+		}
+		return released
+	})
+	go func() {
+		defer close(released)
+		defer forget()
+		s.runTapRace(candCtx, candCancel, done, t, g, raw, release, decision)
+	}()
 	return true
 }
 

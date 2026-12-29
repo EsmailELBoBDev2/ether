@@ -50,7 +50,7 @@ func (a *App) buildLiveTV() error {
 	if a.state != nil {
 		waitingLists = a.state
 	}
-	svc, err := livetv.New(livetv.Options{Offers: liveOffers{a.personalHomeDisk()}, Settled: a.settled, WaitingLists: waitingLists, CatchUpTitleAdmission: a.catchUpTitleAdmission, WorkAllowed: workAllowed, Database: a.dbAvail, Alone: a.liveTVAloneNow, Node: a.clusterNodeID(), AskPlaces: a.askShownPlaces, AdmitWork: a.admitLiveTVWork, PlacedVODSearch: a.searchPlacedVOD, PlacedGuide: placedGuide, CheckProfilePIN: func(ctx context.Context, viewer int64, pin core.LivePIN) error {
+	svc, err := livetv.New(livetv.Options{AwayStreams: awayStreams{a}, Offers: liveOffers{a.personalHomeDisk()}, Settled: a.settled, WaitingLists: waitingLists, CatchUpTitleAdmission: a.catchUpTitleAdmission, WorkAllowed: workAllowed, Database: a.dbAvail, Alone: a.liveTVAloneNow, Node: a.clusterNodeID(), AskPlaces: a.askShownPlaces, AdmitWork: a.admitLiveTVWork, PlacedVODSearch: a.searchPlacedVOD, PlacedGuide: placedGuide, CheckProfilePIN: func(ctx context.Context, viewer int64, pin core.LivePIN) error {
 		return identity.CheckLivePIN(ctx, a.db, viewer, pin)
 	}, OperatorPolicy: a.cfg.OperatorPolicy(), ActivityChanged: a.onair.SetEnabled, SessionsChanged: a.notifySessionsChanged, UHDWorks: a.resolveUHDPaused, SessionExpired: a.liveTVSessionExpired, VelaPlaybackEvent: a.publishVelaDirectLiveEvent, ObserveSession: func(p *core.PlaySession, ended bool, problem string) {
 		if a.stats == nil || p == nil {

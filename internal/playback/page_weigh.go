@@ -127,7 +127,7 @@ func (m *Manager) weighPlayed(ctx context.Context, id identity, user *core.User,
 		if res == nil || m.ownerChoiceCovers(s, res.Release.ID) {
 			return nil, true
 		}
-		req, _, _ := m.sourceSelectionExclusions(ctx, core.ResolveRequest{Title: title, Client: caps, User: &viewer}, id.key, "")
+		req := core.ResolveRequest{Title: title, Client: caps, User: &viewer}
 		return res, leader.PreparedLeads(core.WithIndexerPurpose(core.WithLocalResponse(ctx), core.IndexerPurposePlayback), req, res, true)
 	}
 	res, leads := weigh()

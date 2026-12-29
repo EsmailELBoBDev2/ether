@@ -898,6 +898,15 @@ func (p *providerBroadcastPlanner) manifestForLocked(raw string) *cachedManifest
 	return nil
 }
 
+// Keep only the admission key when a resolved plugin input finds no
+// place. A standby can then notice another viewer sharing that input.
+type busyPluginInput struct {
+	error
+	ref providerInputRef
+}
+
+func (e *busyPluginInput) Unwrap() error { return e.error }
+
 // linkSteadySource reserves the provider account's connection, resolves the
 // input and grants it to the loopback relay.
 func (s *Service) linkSteadySource(ctx context.Context, c Channel, src StreamSource, reservation string, lead time.Duration) (*steadyLink, error) {
@@ -975,6 +984,9 @@ func (s *Service) linkSteadySourceWithState(ctx context.Context, c Channel, src 
 		err = s.grantInputForContext(ctx, ss, grant, headers, true, lead)
 	}
 	if err != nil {
+		if errors.Is(err, ErrProviderBusy) && isPluginStreamURL(src.streamOpenURL) {
+			return nil, &busyPluginInput{err, providerInputRef{account, providerInputKey(resolved, headers, grant.Headers)}}
+		}
 		return nil, err
 	}
 	sl := newSteadyLink(src, ss, release, s.cachedInputFormat(ss))

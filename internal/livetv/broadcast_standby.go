@@ -197,7 +197,7 @@ func (p *providerBroadcastPlanner) watchStandby(ctx context.Context) {
 					if now.Before(rest.next) || !round.failed && now.Before(rest.lostUntil) {
 						return false
 					}
-					return p.standbyRoom(ctx, src, sb)
+					return p.standbyRoom(ctx, src, sb, rest.plugin)
 				}) {
 					limit = steadyFirstFrameRejoin
 				} else {
@@ -582,6 +582,7 @@ type standbyRound struct {
 // delay after a loss can be waived during a complete outage.
 type standbyRests map[string]standbyRest
 type standbyRest struct {
+	plugin    providerInputRef
 	lostUntil time.Time
 	tries     int
 	next      time.Time
@@ -601,7 +602,7 @@ func (round *standbyRound) retryAt(at time.Time) {
 
 // The actual grant still arbitrates admission. Avoid resolving a provider
 // URL just to rediscover a local limit on every retry.
-func (p *providerBroadcastPlanner) standbyRoom(ctx context.Context, src StreamSource, closing *steadyStandby) bool {
+func (p *providerBroadcastPlanner) standbyRoom(ctx context.Context, src StreamSource, closing *steadyStandby, join providerInputRef) bool {
 	account := providerSourceID(p.channel, src)
 	limit := p.s.sourceConnectionLimit(ctx, account)
 	if limit <= 0 {
@@ -615,7 +616,9 @@ func (p *providerBroadcastPlanner) standbyRoom(ctx context.Context, src StreamSo
 	}
 	// A full account can still share an existing upstream. Derive the
 	// grant key only for a direct URL, without contacting a resolver.
-	var join providerInputRef
+	if join.source != account {
+		join = providerInputRef{}
+	}
 	if src.streamOpenURL == "" && validHTTP(src.URL) {
 		if headers, err := p.s.upstreamHeaders(ctx, p.channel, src); err == nil {
 			join = providerInputRef{account, providerInputKey(src.URL, headers, src.Headers)}
@@ -672,7 +675,7 @@ func (p *providerBroadcastPlanner) openStandby(ctx context.Context, primary Stre
 			round.retryAt(refusal.next)
 			continue
 		}
-		if (retrying || refusal.tries > 0) && !p.standbyRoom(ctx, src, nil) {
+		if (retrying || refusal.tries > 0) && !p.standbyRoom(ctx, src, nil, refusal.plugin) {
 			round.retryAt(time.Now().Add(3 * time.Second))
 			continue
 		}
@@ -687,6 +690,10 @@ func (p *providerBroadcastPlanner) openStandby(ctx context.Context, primary Stre
 				if refusal.tries < len(rests) {
 					delay = rests[refusal.tries]
 					refusal.tries++
+				}
+				var busy *busyPluginInput
+				if errors.As(err, &busy) {
+					refusal.plugin = busy.ref
 				}
 				refusal.next = time.Now().Add(delay)
 				delete(round.tried, src.ID)

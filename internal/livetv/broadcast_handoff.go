@@ -45,7 +45,7 @@ func (s *Service) steadyHandoff(ctx context.Context, ss *session, known *core.Me
 }
 
 func (s *Service) steadyHandoffFrom(ctx context.Context, ss *session, known *core.MediaInfo, position sourcePosition) (SteadyFeed, error) {
-	if !s.steadyAllowedFor(ss, known != nil) {
+	if known != nil && known.AudioOnly() || !s.steadyAllowedFor(ss, known != nil) {
 		return nil, core.ErrNotAvailable
 	}
 	runner, ok := s.transcoder().(transcode.ContinuousRunner)

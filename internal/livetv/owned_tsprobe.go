@@ -25,6 +25,8 @@ type mediaFormat struct {
 	height int
 	audio  []audioFormat // ordered by PID
 	known  bool          // a PMT was found
+	// A video PID can rule out radio even when we cannot inspect its codec.
+	unparsedVideo bool
 	// mislabeled: an audio payload is not the codec the PMT declares (a
 	// copy remux keeps its first PMT across a source codec change).
 	mislabeled bool
@@ -226,7 +228,7 @@ func inspectTS(b []byte) mediaFormat {
 		case pid == 0 && pusi && pmtPID < 0:
 			pmtPID = ownedParsePAT(payload)
 		case pmtPID >= 0 && int(pid) == pmtPID && pusi && streams == nil:
-			streams = ownedParsePMT(payload)
+			streams, f.unparsedVideo = ownedProgramStreams(payload)
 			if streams != nil {
 				f.known = true
 			}
@@ -365,10 +367,16 @@ func ownedPSISection(payload []byte, table byte) []byte {
 }
 
 func ownedParsePMT(payload []byte) map[uint16]*tsStream {
+	streams, _ := ownedProgramStreams(payload)
+	return streams
+}
+
+func ownedProgramStreams(payload []byte) (map[uint16]*tsStream, bool) {
 	sec := ownedPSISection(payload, 2)
 	if len(sec) < 12 {
-		return nil
+		return nil, false
 	}
+	var unparsedVideo bool
 	infoLen := int(binary.BigEndian.Uint16(sec[10:]) & 0x0fff)
 	i := 12 + infoLen
 	end := len(sec) - 4
@@ -384,10 +392,12 @@ func ownedParsePMT(payload []byte) map[uint16]*tsStream {
 		kind, codec := tsStreamCodec(typ, desc)
 		if kind != "" {
 			out[pid] = &tsStream{pid: pid, kind: kind, codec: codec}
+		} else if tsVideoType(typ) {
+			unparsedVideo = true
 		}
 		i += 5 + esLen
 	}
-	return out
+	return out, unparsedVideo
 }
 
 func tsStreamCodec(typ byte, desc []byte) (string, string) {

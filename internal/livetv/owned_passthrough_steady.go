@@ -56,7 +56,7 @@ func (p *passthroughProducer) waitingForSteady() bool {
 
 // wantSteady starts a hand-off of the whole channel in the background.
 func (p *passthroughProducer) wantSteady(ctx context.Context, class string) {
-	if p.viewer == nil || !p.tl.tsOnly() {
+	if p.viewer == nil || !p.tl.tsOnly() || p.tl.audioOnly() {
 		return
 	}
 	p.steadyMu.Lock()

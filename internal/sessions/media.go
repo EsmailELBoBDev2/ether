@@ -699,6 +699,14 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 	unpinnedDecision := dec
 	request := core.HLSRequest{WaitForEncoder: !req.PrepareOnly && !req.NoEncoderWait, EncoderViewer: viewer.Username, FirstSegmentAt: firstSegmentAt, LazyStart: req.LazyStart, Diagnostics: req.Continuous, Continuous: req.Continuous, RequireIndependentProof: b.policy(s.public.Protocol).DistributedBindings, SessionID: id, ReleaseID: ps.SourceReleaseID(), InputURL: b.deps.Playback.InputURL(s.playID), NoVideoTranscode: !s.live && b.videoOff(s.caps), Info: ps.Info, Decision: dec, StartOffset: startAt, SegmentDuration: req.SegmentDuration, Protocol: proto}
 	request.QualityPinned = s.opts.QualityPinned
+	// Jellyfin Web reports a bitrate even on Auto. Preserve the planning
+	// and copy admission rules above, but let an already necessary encode
+	// shrink within that budget unless the viewer also chose a size.
+	if mediaBrowser && s.caps.ExplicitMaxBitrate && dec.EncodesVideo(ps.Info) &&
+		!s.opts.UserSelectedQuality && !qualityChanged && !s.opts.AllowStreamSizeLimit &&
+		s.opts.MaxWidth == 0 && s.opts.MaxHeight == 0 && s.opts.EncodeMaxWidth == 0 && s.opts.EncodeMaxHeight == 0 {
+		request.QualityPinned = false
+	}
 	request.CopyRecovery = req.CopyRecovery
 	request.VelaRungSwitch = s.public.Protocol == "vela" && (adaptive || proto == core.ProtocolDASH)
 	// MediaBrowser profiles describe supported formats, but do not declare

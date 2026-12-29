@@ -1,6 +1,7 @@
 package segcache
 
 import (
+	"errors"
 	"testing"
 	"testing/synctest"
 )
@@ -20,4 +21,19 @@ func TestPreviewWakesDueSweep(t *testing.T) {
 			t.Fatalf("no sweep for stale floor: %v", err)
 		}
 	})
+}
+
+func TestPreviewTemporaryDiskSpace(t *testing.T) {
+	c := marginCacheT(t, true, 1000, 0)
+	err := putPreviewThen(c, "film", 0, 10, func() {
+		// The sample predates the temporary file. Eleven more bytes
+		// would put the volume below its reserve.
+		policy := roomPolicy{admission: true, disk: diskLimit{bytes: 20, valid: true}}
+		if err := c.makeRoom(0, 0, 11, nil, policy); !errors.Is(err, ErrPoolFull) {
+			t.Errorf("temporary file missing from disk admission: %v", err)
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 }

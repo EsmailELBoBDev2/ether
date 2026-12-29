@@ -174,6 +174,7 @@ func (c *Cache) beginPreview(p *previewWrite) error {
 	p.rel = c.rels[p.key.id]
 	p.rel.users++
 	c.previewWrites = append(c.previewWrites, p)
+	c.previewPending += p.size
 	return nil
 }
 
@@ -181,6 +182,7 @@ func (c *Cache) endPreview(p *previewWrite) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.previewWrites = slices.DeleteFunc(c.previewWrites, func(q *previewWrite) bool { return q == p })
+	c.previewPending -= p.size
 	c.releaseUseLocked(p.rel)
 }
 
@@ -262,6 +264,7 @@ func (c *Cache) placePreview(p *previewWrite, tmp string) error {
 	now := c.now().UnixNano()
 	c.markPreviewLocked(c.indexEntryLocked(p.rel, p.seg, p.size, now), p.key)
 	wake = c.shouldWakeEvictLocked(now)
+	c.previewPending -= p.size
 	p.size = 0
 	c.mu.Unlock()
 	return nil

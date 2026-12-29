@@ -391,7 +391,8 @@ func (c *Cache) pendingSegmentUnlinks() int64 {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.pendingUnlinkBytes
+	// In-flight pictures spend disk reserve, never a playback budget slot.
+	return c.pendingUnlinkBytes + c.previewPending
 }
 
 func (s *sharedCache) pendingWritesSQL() string {

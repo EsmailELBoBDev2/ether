@@ -102,6 +102,7 @@ type Cache struct {
 	previewUsed        atomic.Int64
 	previews           map[previewKey]*previewFilm
 	previewWrites      []*previewWrite
+	previewPending     int64 // temporary payloads that already need disk space
 	previewMargin      int64
 	previewBars        map[string]int // releases being removed; no picture of them may begin
 	rels               map[string]*release
@@ -1698,7 +1699,7 @@ func (c *Cache) shouldWakeEvictLocked(nowNs int64) bool {
 		if !c.floorOKSnap || nowNs-c.floorAtNs >= int64(floorStatEvery) {
 			return true
 		}
-		if c.used > c.floorCapSnap {
+		if c.used+c.previewPending > c.floorCapSnap {
 			return true
 		}
 	}
@@ -1775,6 +1776,7 @@ func (c *Cache) drainPendingUnlinks() {
 }
 
 func (c *Cache) evictThresholdsLocked(floorCap int64, floorOK bool, watermarked bool) (trigger bool, target, limit int64) {
+	floorCap = max(0, floorCap-c.previewPending)
 	limit = c.limitLocked(floorCap, floorOK)
 	if limit < 0 {
 		return false, -1, -1

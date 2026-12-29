@@ -234,7 +234,7 @@ func (d *dvrRuntime) startJob(ctx context.Context, id string) {
 
 	job, start, end, lease, err := d.leaseJob(ctx, id)
 	done := func() {
-		retry := rec.offline.Load()
+		retry := rec.retryRelease
 		if lease.Generation != "" {
 			release := func(ctx context.Context) error { return d.store.ReleaseClaim(ctx, lease) }
 			if retry {

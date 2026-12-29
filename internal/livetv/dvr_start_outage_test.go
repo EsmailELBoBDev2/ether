@@ -14,13 +14,19 @@ import (
 )
 
 func TestDVRDatabaseFailsBeforeFirstPiece(t *testing.T) {
-	if os.Getenv(store.TestPostgresEnv) == "" {
+	rawURL := os.Getenv(store.TestPostgresEnv)
+	if rawURL == "" {
 		t.Skip("requires PostgreSQL")
 	}
 	mockDVRFreeSpace(t)
-	db := store.OpenTest(t)
+	wire, proxyURL := newDVRDatabaseWire(t, rawURL)
 	ctx := t.Context()
-	_, err := db.ExecContext(ctx, `
+	db, err := store.OpenTestPostgres(ctx, proxyURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	_, err = db.ExecContext(ctx, `
 CREATE SEQUENCE dvr_tune_fault;
 CREATE FUNCTION dvr_test_tune_failure() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
@@ -35,8 +41,18 @@ FOR EACH ROW WHEN (NEW.status = 'recording') EXECUTE FUNCTION dvr_test_tune_fail
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, clustered := range []bool{false, true} {
-		t.Run(fmt.Sprintf("clustered-%v", clustered), func(t *testing.T) {
+	for i, row := range []struct {
+		name      string
+		clustered bool
+		outage    time.Duration
+	}{
+		{name: "standalone statement refusal"},
+		{name: "cluster statement refusal", clustered: true},
+		{name: "connection refusal for three seconds", outage: 3 * time.Second},
+		{name: "connection refusal for twenty seconds", outage: 20 * time.Second},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			clustered := row.clustered
 			now, advance := dvrTestClock()
 			dir := t.TempDir()
 			viewer := &core.User{ID: 1, IsOwner: true}
@@ -47,7 +63,7 @@ FOR EACH ROW WHEN (NEW.status = 'recording') EXECUTE FUNCTION dvr_test_tune_fail
 			if clustered {
 				next = testService(t, opts)
 			}
-			id := fmt.Sprintf("start-outage-%t", clustered)
+			id := fmt.Sprintf("start-outage-%d", i)
 			channel, err := first.SaveChannel(ctx, Channel{ID: id, Name: id, Number: "1", Enabled: true,
 				Kind: "iptv", StreamURL: "http://example.invalid/fixture"})
 			if err != nil {
@@ -64,15 +80,31 @@ FOR EACH ROW WHEN (NEW.status = 'recording') EXECUTE FUNCTION dvr_test_tune_fail
 				t.Fatal(err)
 			}
 			var tunes atomic.Int32
+			restored, retuned := make(chan time.Time, 1), make(chan time.Time, 1)
+			var resume *time.Timer
+			defer func() {
+				if resume != nil {
+					resume.Stop()
+				}
+				wire.switchTo("")
+			}()
 			tune := func(s *Service) {
 				s.recorder.tune = func(ctx context.Context, _ *core.User, _ string, caps core.ClientCaps, _ string) (SessionInfo, error) {
 					s.recorder.mu.Lock()
 					s.recorder.active[job.ID].waitFor = advance
 					s.recorder.mu.Unlock()
 					if tunes.Add(1) == 1 {
-						if _, err := db.ExecContext(ctx, "SELECT setval('dvr_tune_fault',1,true)"); err != nil {
+						if row.outage != 0 {
+							wire.switchTo("refused")
+							resume = time.AfterFunc(row.outage, func() {
+								wire.switchTo("")
+								restored <- time.Now()
+							})
+						} else if _, err := db.ExecContext(ctx, "SELECT setval('dvr_tune_fault',1,true)"); err != nil {
 							return SessionInfo{}, err
 						}
+					} else {
+						retuned <- time.Now()
 					}
 					tl := newOwnedTimeline("dvr first-piece fixture", s.logger(), now, 0, nil)
 					tl.target, tl.lastPDT = 2*time.Second, start
@@ -95,7 +127,7 @@ FOR EACH ROW WHEN (NEW.status = 'recording') EXECUTE FUNCTION dvr_test_tune_fail
 			run := func(s *Service) {
 				t.Helper()
 				s.recorder.startJob(t.Context(), job.ID)
-				for deadline := time.Now().Add(12 * time.Second); ; {
+				for deadline := time.Now().Add(row.outage + 6*time.Second); ; {
 					s.recorder.mu.Lock()
 					running := s.recorder.active[job.ID] != nil
 					s.recorder.mu.Unlock()
@@ -109,7 +141,26 @@ FOR EACH ROW WHEN (NEW.status = 'recording') EXECUTE FUNCTION dvr_test_tune_fail
 				}
 			}
 			run(first)
+			if row.outage != 0 {
+				select {
+				case <-first.recorder.wake:
+				default:
+					t.Error("releasing the old claim did not wake the recorder")
+				}
+			}
 			run(next)
+			if row.outage != 0 {
+				select {
+				case at := <-retuned:
+					delay := at.Sub(<-restored)
+					if delay > 5*time.Second {
+						t.Errorf("database was back for %s before retune", delay)
+					}
+					t.Logf("retuned %s after reconnect, all six seconds of source still available", delay)
+				default:
+					t.Error("old claim blocked the next tune")
+				}
+			}
 			rec, err := first.recorder.store.RecordingForJob(ctx, job.ID)
 			if err != nil {
 				t.Fatalf("recording never began again after the database returned: %v", err)

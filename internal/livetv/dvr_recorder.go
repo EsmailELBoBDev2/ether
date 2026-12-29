@@ -69,7 +69,8 @@ type dvrRecorder struct {
 	userID       int64
 	session      atomic.Pointer[string]
 	captureUntil atomic.Int64
-	offline      atomic.Bool
+	offline      atomic.Bool // a standalone capture has uncheckpointed bytes
+	retryRelease bool
 	piece        mediacheck.Play
 	waitFor      func(context.Context, time.Duration)
 
@@ -185,7 +186,7 @@ func (r *dvrRecorder) run(parent context.Context) {
 	rec, f, err := r.open(bg)
 	if err != nil {
 		if dvrDatabaseError(err) {
-			r.offline.Store(true)
+			r.retryRelease = true
 			return
 		}
 		log.Warn("dvr cannot write recording", "error", err)
@@ -598,9 +599,12 @@ func (r *dvrRecorder) pull(ctx context.Context, user *core.User, f *os.File, rec
 			}
 		}
 		if !r.offline.Load() && now.Sub(leaseAt) >= dvrLeaseFor/4 {
-			if err := r.recordDatabase(ctx, local, func(ctx context.Context) error { return s.DVRRecordAccess(ctx, user) }); errors.Is(err, ErrDVRNotAllowed) {
-				prog.permissionWithdrawn()
-				return nil
+			if err := r.recordDatabase(ctx, local, func(ctx context.Context) error { return s.DVRRecordAccess(ctx, user) }); err != nil {
+				if errors.Is(err, ErrDVRNotAllowed) {
+					prog.permissionWithdrawn()
+					return nil
+				}
+				return err
 			}
 			// Checkpoint the size so storage limits see this recording.
 			written := prog.bytes - rec.SizeBytes

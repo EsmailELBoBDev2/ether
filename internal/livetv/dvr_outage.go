@@ -45,6 +45,7 @@ func (r *dvrRecorder) recordDatabase(ctx context.Context, local bool, work func(
 		return err
 	}
 	if local && dvrDatabaseError(err) {
+		r.retryRelease = true
 		r.offline.Store(true)
 		return nil
 	}
@@ -56,7 +57,7 @@ func (r *dvrRecorder) interruptDatabase(err error) error {
 		return err
 	}
 	if dvrDatabaseError(err) {
-		r.offline.Store(true)
+		r.retryRelease = true
 	}
 	return fmt.Errorf("%w: %w", errDVRWriteInterrupted, err)
 }
@@ -75,7 +76,7 @@ func writeDVRParts(f *os.File, position int64, init, data []byte) error {
 func (r *dvrRecorder) appendWithLease(ctx context.Context, f *os.File, rec *dvr.Recording, prev, next dvrProgress, init, data []byte) error {
 	bg := context.WithoutCancel(ctx)
 	local := !r.d.s.clustered() && rec.Capture != nil
-	if !r.offline.Load() {
+	if !local || !r.offline.Load() {
 		saved := *rec
 		appended := false
 		err := retryDVRPostgresWrite(ctx, func(retry bool) error {
@@ -114,6 +115,7 @@ func (r *dvrRecorder) appendWithLease(ctx context.Context, f *os.File, rec *dvr.
 		if !local {
 			return r.interruptDatabase(err)
 		}
+		r.retryRelease = true
 		r.offline.Store(true)
 		// COMMIT may have reached the database before the connection broke.
 		// Keep a complete append and checkpoint it again after reconnecting.
@@ -155,7 +157,10 @@ func (r *dvrRecorder) waitForDatabase(ctx context.Context, work func(context.Con
 		if !dvrDatabaseError(err) {
 			return err
 		}
-		r.offline.Store(true)
+		r.retryRelease = true
+		if !r.d.s.clustered() {
+			r.offline.Store(true)
+		}
 		r.wait(ctx, time.Second, r.d.s.o.Now().Add(time.Second))
 	}
 	return ctx.Err()

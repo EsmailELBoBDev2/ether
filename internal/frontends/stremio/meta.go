@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
@@ -57,19 +58,9 @@ func (i *instance) meta(w http.ResponseWriter, r *http.Request) {
 	if typ == "series" && key.IsLocalFileKey() {
 		meta["videos"] = []map[string]any{{"id": rawID, "title": detail.Title.Title, "season": 1, "episode": 1}}
 	} else if typ == "series" {
-		read := r.Context()
-		var pending func() bool
-		if key.Kind() == frontend.KindShow && !key.IsPluginKey() {
-			read, pending = frontend.WithPendingEpisodeList(frontend.WithColdPublicationWait(read, 0), key)
-		}
-		videos, err := i.metaVideos(read, viewer, device, key, detail.Title, refs)
-		if err == nil && pending != nil && pending() {
-			if len(videos) == 0 {
-				// No visible episode yet. Keep the original complete read.
-				videos, err = i.metaVideos(r.Context(), viewer, device, key, detail.Title, refs)
-			} else {
-				response["cacheMaxAge"] = 0
-			}
+		videos, partial, err := i.seriesVideos(r.Context(), viewer, device, key, detail.Title, refs)
+		if partial {
+			response["cacheMaxAge"] = 0
 		}
 		if err != nil {
 			http.Error(w, "Unavailable", http.StatusServiceUnavailable)
@@ -113,6 +104,34 @@ func pluginItemRefs(ctx context.Context, viewer *frontend.Viewer, refs frontend.
 		return nil, nil
 	}
 	return refs.RefsForKeys(ctx, viewer, keys)
+}
+
+// A complete series read can wait until the request ends. Limit only its
+// publication wait, leaving ordinary database reads on the request clock.
+func (i *instance) seriesVideos(ctx context.Context, viewer *frontend.Viewer, device frontend.Device, key frontend.RatingKey, title frontend.Title, refs frontend.KindRefKeys) ([]map[string]any, bool, error) {
+	if key.Kind() != frontend.KindShow || key.IsPluginKey() {
+		videos, err := i.metaVideos(ctx, viewer, device, key, title, refs)
+		return videos, false, err
+	}
+	read, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	read = frontend.WithPublicationWaitScope(read, func(wait func() error) error {
+		timer := time.AfterFunc(frontend.ColdPublicationWait(ctx), func() { cancel(frontend.ErrDetailPending) })
+		defer timer.Stop()
+		return wait()
+	})
+	videos, err := i.metaVideos(read, viewer, device, key, title, refs)
+	if err == nil || ctx.Err() != nil || (!errors.Is(err, frontend.ErrDetailPending) && context.Cause(read) != frontend.ErrDetailPending) {
+		return videos, false, err
+	}
+	preview, pending := frontend.WithPendingEpisodeList(frontend.WithColdPublicationWait(ctx, 0), key)
+	videos, err = i.metaVideos(preview, viewer, device, key, title, refs)
+	if err == nil && pending() && len(videos) == 0 {
+		// With nothing to show, retain the original complete read.
+		videos, err = i.metaVideos(ctx, viewer, device, key, title, refs)
+		return videos, false, err
+	}
+	return videos, pending(), err
 }
 
 func (i *instance) metaVideos(ctx context.Context, viewer *frontend.Viewer, device frontend.Device, key frontend.RatingKey, title frontend.Title, refs frontend.KindRefKeys) ([]map[string]any, error) {

@@ -10,7 +10,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/frontendtest"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
@@ -709,6 +712,55 @@ func TestStreamDeliveryForNativeAndWebClients(t *testing.T) {
 					t.Fatalf("native %s decision = %+v, response = %s", codec, d, w.Body.String())
 				}
 			}
+		})
+	}
+}
+
+func TestSeriesPublicationWait(t *testing.T) {
+	for _, delay := range []time.Duration{time.Second, 5 * time.Second} {
+		t.Run(delay.String(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				ready := time.After(delay)
+				exp := frontendtest.Experience{
+					ItemFunc: func(_ context.Context, req frontend.ItemRequest) (frontend.ItemDetail, error) {
+						return frontend.ItemDetail{Title: frontend.Title{Key: req.Key, Type: "show", Title: "Series"}}, nil
+					},
+					ChildrenFunc: func(ctx context.Context, _ *frontend.Viewer, _ frontend.Device, key frontend.RatingKey, _ frontend.ItemQuery) (frontend.Page, error) {
+						episodes := []core.Title{{Key: core.EpisodeKey(42, 1, 1), Type: "episode", Title: "First"}}
+						if core.ColdPublicationWait(ctx) > 0 {
+							err := core.DuringPublicationWait(ctx, func() error {
+								select {
+								case <-ctx.Done():
+									return ctx.Err()
+								case <-ready:
+									return nil
+								}
+							})
+							if err != nil {
+								return core.Page{}, err
+							}
+							episodes = append(episodes, core.Title{Key: core.EpisodeKey(42, 1, 2), Type: "episode", Title: "Second"})
+						} else if !core.ReportPendingEpisodeList(ctx, key) {
+							return core.Page{}, core.ErrDetailPending
+						}
+						return core.Page{Items: episodes, Total: len(episodes)}, nil
+					},
+				}
+				identity := frontendtest.Identity{ResolveFunc: func(context.Context, string) (*frontend.Viewer, error) { return &frontend.Viewer{ID: 7}, nil }}
+				inst, err := (Frontend{}).Mount(t.Context(), frontend.Host{Identity: identity, Experience: exp, Sessions: frontendtest.Sessions{}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer inst.Close(context.Background())
+				w := httptest.NewRecorder()
+				inst.Handler().ServeHTTP(w, httptest.NewRequest("GET", "/stremio/valid/meta/series/tmdb:42.json", nil))
+				body := w.Body.String()
+				budget := core.ColdPublicationWait(t.Context())
+				if w.Code != 200 || time.Since(start) != min(budget, delay) || !strings.Contains(body, "First") || strings.Contains(body, "Second") != (delay < budget) || strings.Contains(body, `"cacheMaxAge":0`) != (delay > budget) {
+					t.Fatalf("after %v got %d %s", time.Since(start), w.Code, body)
+				}
+			})
 		})
 	}
 }

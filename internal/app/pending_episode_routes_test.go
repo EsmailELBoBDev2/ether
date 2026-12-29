@@ -17,6 +17,15 @@ import (
 )
 
 func TestEpisodeRoutesDuringSeasonPublication(t *testing.T) {
+	checkEpisodeRoutes(t, "silo")
+}
+
+func TestStremioJoinsSeasonPublication(t *testing.T) {
+	checkEpisodeRoutes(t, "stremio")
+}
+
+func checkEpisodeRoutes(t *testing.T, publisher string) {
+	t.Helper()
 	ctx := t.Context()
 	started := make(chan struct{}, 1)
 	gate := make(chan struct{})
@@ -77,7 +86,7 @@ func TestEpisodeRoutesDuringSeasonPublication(t *testing.T) {
 		{"vela", "/vela/v0/titles/" + guid(show)},
 	}
 	// Start a real publication and exhaust only the list reader's wait.
-	// The worker remains blocked until Silo joins the publication.
+	// The worker remains blocked until the selected reader joins the publication.
 	cold := core.WithColdDetail(catalog.WithReadWaitBudget(ctx, 0), show)
 	_, _ = a.catalog.Grandchildren(core.WithColdPublicationWait(core.WithCompleteEpisodeList(cold, show), 0), show)
 	select {
@@ -85,7 +94,11 @@ func TestEpisodeRoutesDuringSeasonPublication(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("season fetch never started")
 	}
-	for _, phase := range []string{"pending", "cancel", "publish", "complete"} {
+	phases := []string{"pending", "cancel", "publish", "complete"}
+	if publisher == "stremio" {
+		phases = []string{"publish"}
+	}
+	for _, phase := range phases {
 		if phase == "complete" {
 			release() // Also publish when only the complete subtests are selected.
 			waitUntil(t, "second episode published", func() bool {
@@ -94,7 +107,7 @@ func TestEpisodeRoutesDuringSeasonPublication(t *testing.T) {
 			})
 		}
 		for _, tc := range cases {
-			if (phase == "cancel" || phase == "publish") && tc.app != "silo" {
+			if (phase == "cancel" || phase == "publish") && tc.app != publisher {
 				continue
 			}
 			t.Run(phase+"/"+tc.app, func(t *testing.T) {
@@ -113,6 +126,9 @@ func TestEpisodeRoutesDuringSeasonPublication(t *testing.T) {
 						return wait()
 					})
 				case "pending":
+					if tc.app == "stremio" {
+						break
+					}
 					read = core.WithPublicationWaitScope(read, func(func() error) error { return core.ErrDetailPending })
 				}
 				r := httptest.NewRequest("GET", tc.path, nil).WithContext(read)

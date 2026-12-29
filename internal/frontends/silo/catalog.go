@@ -2,7 +2,6 @@ package silo
 
 import (
 	"bytes"
-	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -481,11 +480,7 @@ func (i *instance) childItems(w http.ResponseWriter, r *http.Request) {
 	// publication a longer wait, still bounded by this request.
 	ctx := r.Context()
 	if query.Season != nil && key.Kind() == frontend.KindShow && !key.IsPluginKey() {
-		const seasonWait = 6 * time.Second
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, seasonWait)
-		defer cancel()
-		ctx = frontend.WithColdPublicationWait(ctx, seasonWait)
+		ctx = frontend.WithColdPublicationWait(ctx, 6*time.Second)
 	}
 	page, err := i.host.Experience.Children(ctx, v, device(r), key, query)
 	if err != nil {

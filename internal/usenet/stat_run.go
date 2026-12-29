@@ -115,6 +115,9 @@ func (p *pool) statCanBorrow(prio core.Priority, extra bool) bool {
 // together (its last reply arrives soon after its first) or serves the
 // commands one after another.
 type statPipeGate struct {
+	// When a silent check last handed connections to queued checks
+	// on this provider. Any STAT answer ends that silence.
+	yielded atomic.Int64
 	mu      sync.Mutex
 	samples [statPipeSamples]statPipeSample
 	next    int
@@ -267,12 +270,16 @@ func (r *statRun) next(now time.Time) *statWork {
 
 // listen gives w a context that notes each answer and hands it on.
 func (r *statRun) listen(w *statWork) {
+	yielded := &r.ps.p.statPipe.yielded
 	before := core.SourceProgressFrom(r.ctx)
 	var progress core.SourceProgress
 	if before != nil {
 		progress = *before
 	}
 	progress.Answered = func() {
+		if yielded.Load() != 0 {
+			yielded.Store(0)
+		}
 		r.heard.Store(time.Now().UnixNano())
 		if r.firstAnswer != nil {
 			r.firstAnswer()
@@ -283,7 +290,12 @@ func (r *statRun) listen(w *statWork) {
 	}
 	progress.Asked = func() {
 		if !w.asked.Swap(true) && r.asking.Add(1) == 1 {
-			r.heard.Store(time.Now().UnixNano()) // only from here on it can be silent
+			// Waiting for ordinary work or a login costs no response
+			// time. Taking the slots another silent check gave back
+			// must not restart the same silence for the next waiter.
+			if yielded.Load() <= w.started.UnixNano() {
+				r.heard.Store(time.Now().UnixNano())
+			}
 		}
 		if before != nil && before.Asked != nil {
 			before.Asked()
@@ -332,6 +344,9 @@ func (r *statRun) giveBack(now time.Time) {
 		return
 	}
 	r.width = 1
+	if r.asking.Load() > 1 {
+		r.ps.p.statPipe.yielded.Store(now.UnixNano())
+	}
 	keep := max(0, slices.IndexFunc(r.inflight, func(w *statWork) bool { return w.asked.Load() }))
 	for i, w := range r.inflight {
 		if i != keep && w.cancel != nil {

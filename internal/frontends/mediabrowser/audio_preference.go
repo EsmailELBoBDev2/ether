@@ -7,7 +7,7 @@ import (
 	"golang.org/x/text/language"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
-	"github.com/braedonsaunders/ether/internal/langtag"
+	wirelanguage "github.com/braedonsaunders/ether/internal/frontend/kit/language"
 )
 
 var errBadAudioLanguage = errors.New("bad audio language preference")
@@ -20,11 +20,11 @@ const originalLanguage = "OriginalLanguage"
 // Clients select a saved language by comparing it with that list, so any
 // other spelling shows an empty picker. An unknown language is unchanged.
 func cultureCode(lang string) string {
-	canonical := langtag.CanonicalBCP47(lang)
-	if canonical == "" {
+	primary := wirelanguage.Base(lang)
+	if primary == "" {
 		return lang
 	}
-	base, confidence := language.Make(canonical).Base()
+	base, confidence := language.Make(primary).Base()
 	if code := base.ISO3(); confidence != language.No && code != "" && code != "und" {
 		return code
 	}
@@ -33,7 +33,7 @@ func cultureCode(lang string) string {
 
 // audioLanguagePreference is the one audio language a client can show, empty
 // when the viewer has none.
-func audioLanguagePreference(protocol string, prefs frontend.TrackPreferences) string {
+func audioLanguagePreference(protocol frontend.Protocol, prefs frontend.TrackPreferences) string {
 	if prefs.PreferOriginal && protocol == "jellyfin" {
 		return originalLanguage
 	}
@@ -64,7 +64,7 @@ func parseAudioLanguageChoice(posted string) (audioLanguageChoice, error) {
 // apply changes prefs only when the choice differs from what the client was
 // shown. Clients post the whole configuration when any setting is saved, and
 // an echo must not drop further languages the client cannot show.
-func (c audioLanguageChoice) apply(protocol string, prefs *frontend.TrackPreferences) {
+func (c audioLanguageChoice) apply(protocol frontend.Protocol, prefs *frontend.TrackPreferences) {
 	posted := ""
 	switch {
 	case c.original:

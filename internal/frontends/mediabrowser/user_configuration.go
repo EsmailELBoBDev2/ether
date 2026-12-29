@@ -113,7 +113,7 @@ func (p userConfigurationPatch) hasTracks() bool {
 	return p.hasSubtitle() || p.audio != nil
 }
 
-func (p userConfigurationPatch) updateTracks(protocol string) frontend.SubtitlePreferenceUpdate {
+func (p userConfigurationPatch) updateTracks(protocol frontend.Protocol) frontend.SubtitlePreferenceUpdate {
 	return func(prefs *frontend.TrackPreferences) {
 		p.updateSubtitle(prefs)
 		if p.audio != nil {

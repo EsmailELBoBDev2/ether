@@ -25,11 +25,12 @@ func TestCultureCodeMatchesTheLanguagePicker(t *testing.T) {
 
 func TestAudioLanguageChoice(t *testing.T) {
 	for name, tc := range map[string]struct {
-		protocol, posted string
-		from             frontend.TrackPreferences
-		want             []string
-		original         bool
-		shown            string
+		protocol frontend.Protocol
+		posted   string
+		from     frontend.TrackPreferences
+		want     []string
+		original bool
+		shown    string
 	}{
 		"new language":            {"jellyfin", "deu", frontend.TrackPreferences{}, []string{"deu"}, false, "deu"},
 		"another language":        {"emby", "deu", frontend.TrackPreferences{AudioLanguages: []string{"en"}}, []string{"deu"}, false, "deu"},

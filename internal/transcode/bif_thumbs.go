@@ -119,7 +119,8 @@ type thumbJob struct {
 	tap          *previewTap
 	previewDirty bool
 	previewDone  bool
-	place        chan struct{} // the extraction place it holds; only its own goroutine uses it
+	place        chan struct{} // the place currently held; only the worker uses it
+	wantedPlace  chan struct{} // the place to reclaim after playback admission
 }
 
 type thumbEntry struct {

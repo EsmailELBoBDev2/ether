@@ -91,6 +91,7 @@ func (job *thumbJob) take(ctx context.Context, place chan struct{}) bool {
 	select {
 	case place <- struct{}{}:
 		job.place = place
+		job.wantedPlace = place
 		return true
 	case <-ctx.Done():
 		return false
@@ -102,6 +103,47 @@ func (job *thumbJob) leave() {
 		<-job.place
 		job.place = nil
 	}
+}
+
+// An admission wait must not occupy a preview place. Reclaim the same
+// place after playback capacity is granted, using its preemptible context.
+func (t *Thumbnails) waitForPreviewPlayback(ctx context.Context, src core.TrickplaySource) (context.Context, func(), error) {
+	t.mu.Lock()
+	job := t.running[src.ReleaseID]
+	t.mu.Unlock()
+	var place chan struct{}
+	if job != nil {
+		place = job.wantedPlace
+		job.leave()
+	}
+
+	// An abandoned hover can still finish an extraction already in progress.
+	// There is no extraction to save while admission is waiting.
+	wait, cancel := context.WithCancel(ctx)
+	if src.Viewer != nil {
+		stop := context.AfterFunc(src.Viewer, cancel)
+		defer stop()
+		if previewAbandoned(src) {
+			cancel()
+		}
+	}
+	ready, release, err := t.waitForPlayback(wait)
+	if err != nil {
+		cancel()
+		return nil, nil, err
+	}
+	done := func() {
+		release()
+		cancel()
+	}
+	if (place != nil && !job.take(ready, place)) || !previewSourceCurrent(ready, src) || previewAbandoned(src) {
+		if job != nil {
+			job.leave()
+		}
+		done()
+		return nil, nil, context.Canceled
+	}
+	return ready, done, nil
 }
 
 const convertingPoll = 100 * time.Millisecond
@@ -589,7 +631,7 @@ func (t *Thumbnails) extractPreviews(ctx context.Context, src core.TrickplaySour
 		return t.extractLocalPreview(ctx, src, targets[0])
 	}
 	if t.waitForPlayback != nil {
-		ready, release, err := t.waitForPlayback(ctx)
+		ready, release, err := t.waitForPreviewPlayback(ctx, src)
 		if err != nil {
 			return nil, errors.Join(errPreviewSetup, err)
 		}

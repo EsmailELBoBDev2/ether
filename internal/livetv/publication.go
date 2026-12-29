@@ -16,6 +16,14 @@ import (
 // App names are publication identities, not protocol behavior switches.
 var Apps = []string{"plex", "jellyfin", "emby", "silo", "xtream", "m3u", "vela"}
 
+// Existing sessions still enforce app, viewer and programme permissions.
+// A cosmetic heading edit only removes the row from new selections.
+type playingChannelKey struct{}
+
+func headingHidden(ctx context.Context, c Channel) bool {
+	return c.Tidy != nil && c.Tidy.Heading && ctx.Value(playingChannelKey{}) != c.ID
+}
+
 // publishedTo decides whether channel c is published to the request's Live TV
 // app surface (core.LiveApp(ctx)).
 //
@@ -28,7 +36,7 @@ var Apps = []string{"plex", "jellyfin", "emby", "silo", "xtream", "m3u", "vela"}
 //     ShownApps and therefore inherit their group's Apps rule automatically.
 //  4. Default -> true (channels appear in every app unless hidden).
 func (s *Service) publishedTo(ctx context.Context, c Channel) bool {
-	if c.Tidy != nil && c.Tidy.Heading {
+	if headingHidden(ctx, c) {
 		return false
 	}
 	app := core.LiveApp(ctx)

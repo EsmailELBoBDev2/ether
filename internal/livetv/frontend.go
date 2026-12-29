@@ -352,6 +352,9 @@ func (h liveTVHost) Channel(ctx context.Context, id string) (frontend.LiveTVChan
 	if err != nil {
 		return frontend.LiveTVChannel{}, err
 	}
+	if headingHidden(ctx, c) {
+		return frontend.LiveTVChannel{}, core.ErrNotFound
+	}
 	return ToFrontendChannel(c), nil
 }
 
@@ -359,6 +362,9 @@ func (h liveTVHost) ChannelForViewer(ctx context.Context, u *frontend.User, id s
 	c, err := h.s.ChannelForViewer(ctx, u, id)
 	if err != nil {
 		return frontend.LiveTVChannel{}, err
+	}
+	if headingHidden(ctx, c) {
+		return frontend.LiveTVChannel{}, core.ErrNotFound
 	}
 	return ToFrontendChannel(c), nil
 }
@@ -371,7 +377,13 @@ func (h liveTVHost) AllChannels(ctx context.Context) ([]frontend.LiveTVChannel, 
 	if err != nil {
 		return nil, err
 	}
-	return toFrontendChannels(cs), nil
+	out := make([]frontend.LiveTVChannel, 0, len(cs))
+	for _, c := range cs {
+		if !headingHidden(ctx, c) {
+			out = append(out, ToFrontendChannel(c))
+		}
+	}
+	return out, nil
 }
 
 func (h liveTVHost) PermittedChannels(ctx context.Context, u *frontend.User, ids []string) (map[string]frontend.LiveTVChannel, error) {

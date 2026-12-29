@@ -246,7 +246,7 @@ func (s *Service) StartCatchUp(ctx context.Context, u *core.User, req CatchUpReq
 		if found {
 			programme = &p
 		}
-		if !s.allowedProgramme(ctx, viewer, ch, programme) {
+		if !s.allowedProgramme(context.WithValue(ctx, playingChannelKey{}, ch.ID), viewer, ch, programme) {
 			return core.ErrUnauthorized
 		}
 		return nil

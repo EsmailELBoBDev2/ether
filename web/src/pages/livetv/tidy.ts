@@ -25,7 +25,7 @@ export type Proposal = {
 export type Page = { revision: string; total: number; rows: Proposal[] | null };
 
 export function groupKey(g: TidyGroup) {
-  return JSON.stringify("ownerGroupId" in g ? [g.ownerGroupId] : [g.sourceId, g.group]);
+  return JSON.stringify("ownerGroupId" in g ? [g.ownerGroupId] : [g.sourceId, g.group ?? ""]);
 }
 export function policyIndex(scope: Scope) {
   const included = new Set(scope.groups?.map(groupKey));

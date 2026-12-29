@@ -230,7 +230,7 @@ func (s *Service) loadBroadcastPolicy(ctx, asked context.Context, ss *session, u
 			if len(rawChannel) == 0 {
 				return ctx, core.ErrNotFound
 			}
-			if err := json.Unmarshal(rawChannel, &c); err != nil {
+			if err := unmarshalStoredChannel(rawChannel, &c); err != nil {
 				return ctx, err
 			}
 		} else if !exists {
@@ -267,6 +267,9 @@ func (s *Service) broadcastTagsAllowed(ctx context.Context, ss *session, tags []
 	defer cancel()
 	user = cache.user
 	c := cache.channel
+	if c.Tidy != nil && c.Tidy.Heading && ss.ctx != nil && !ss.isClosed() {
+		ctx = context.WithValue(ctx, playingChannelKey{}, c.ID)
+	}
 	ctx = context.WithValue(ctx, channelPINKey{}, ss.channelPIN)
 	if !channelPINAllows(ctx, c, nil) || s.sourcePaused(ctx, c) {
 		return false

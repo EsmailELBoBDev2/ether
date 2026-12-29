@@ -1548,6 +1548,24 @@ type and flags invalid patterns before you save. Matched channels inherit the
 group's **Show in apps** and unrated content-rating settings automatically,
 including channels a provider adds on a later refresh.
 
+### Clean up channel names and logos
+
+In **Live TV › Channels**, select a group or several groups under **Providers**
+or **Your groups**. Choose **All groups** to include every imported group
+you have now. Select **Clean up** to preview the changes. Uncheck any channel
+you want to leave alone before you apply them.
+
+For example, **UK| Willow 1 HD** can become **Willow 1**. Ether keeps channel
+numbers and names you edited yourself. It uses matching guide artwork or an
+exact match in your logo index to fill an empty logo. Playlist headings stay
+in the console and disappear from viewer apps.
+
+New and renamed channels in the selected groups follow the same rules on
+refresh. Review new groups separately. You can still search for the provider’s
+name in Channels. To use it again, open the channel and choose **Restore**.
+For a group, choose **Restore names and logos**. If another selected group
+still covers a channel, its rule continues to apply.
+
 ### Channel logos from your own network
 
 Ether loads a channel logo from the internet or from the channel's own source.

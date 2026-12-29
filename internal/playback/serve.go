@@ -990,6 +990,16 @@ func (m *Manager) copyRange(ctx context.Context, w io.Writer, g *generation, off
 	var interrupt context.CancelCauseFunc
 	if meter && !encoderRange {
 		interrupt = cancelRead
+		if newsDemand {
+			// A stall tick must not cancel the GET whose alternate is
+			// still opening. Retirement and the read deadline still win.
+			interrupt = func(cause error) {
+				if cause == errStalledPlaybackRead && waiting.Load() != nil && g.waitsForConnection() {
+					return
+				}
+				cancelRead(cause)
+			}
+		}
 	} else if _, news := g.src.(core.ConnectionWaiter); meter && encoderRange && news && g.ctx != nil {
 		// A live encoder can drain the previous copy after a switch.
 		// The server can go away at retirement or during that drain.

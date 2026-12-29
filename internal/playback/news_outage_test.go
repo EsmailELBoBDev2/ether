@@ -363,14 +363,21 @@ func TestNewsSwitchBelongsToBlockedRead(t *testing.T) {
 		{"resumes", map[int64]time.Duration{4 << 20: 2 * time.Second}, 1, false},
 		{"stays away", map[int64]time.Duration{8 << 20: 20 * time.Second}, 1, true},
 		{"adjacent", map[int64]time.Duration{4 << 20: 2 * time.Second, (4 << 20) + (256 << 10): 20 * time.Second}, 1, true},
+		{"slow success", map[int64]time.Duration{8 << 20: 20 * time.Second}, 1, true},
+		{"slow adjacent", map[int64]time.Duration{4 << 20: 2 * time.Second, (4 << 20) + (256 << 10): 20 * time.Second}, 1, true},
+		{"slow miss", map[int64]time.Duration{4 << 20: 2 * time.Second, (4 << 20) + (256 << 10): 20 * time.Second}, 2, true},
 		{"first misses", map[int64]time.Duration{4 << 20: 2 * time.Second, (4 << 20) + (256 << 10): 20 * time.Second}, 2, true},
 		{"both miss", map[int64]time.Duration{4 << 20: 2 * time.Second, (4 << 20) + (256 << 10): 9 * time.Second}, 2, false},
 		{"twice", map[int64]time.Duration{4 << 20: 2 * time.Second, 12 << 20: 20 * time.Second}, 2, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
+				slow := tc.name == "slow success" || tc.name == "slow miss" || tc.name == "slow adjacent"
 				h := newBubbleHarness(t, []*fakeRelease{mkv("news", size, time.Minute), mkv("other", size, time.Minute)}, []string{"news", "other"}, func(h *harness, o *Options) {
 					o.Now = time.Now
+					if slow {
+						o.SpeedCheckInterval = 250 * time.Millisecond
+					}
 					o.ChunkSize = 256 << 10
 					o.ReadAhead = 1
 					h.engine.wrap = func(id string, src core.MediaSource) core.MediaSource {
@@ -386,10 +393,17 @@ func TestNewsSwitchBelongsToBlockedRead(t *testing.T) {
 				h.m.deps.FetchNZB = func(ctx context.Context, r core.Release) ([]byte, error) {
 					if r.ID == "other" {
 						attempt := opens.Add(1)
-						if err := sleepWithin(ctx, nil, 4*time.Second); err != nil {
+						delay := 4 * time.Second
+						if tc.name == "slow success" || tc.name == "slow adjacent" {
+							delay = 12 * time.Second
+						}
+						if tc.name == "slow miss" {
+							delay = 6 * time.Second
+						}
+						if err := sleepWithin(ctx, nil, delay); err != nil {
 							return nil, err
 						}
-						if tc.name == "both miss" || tc.name == "first misses" && attempt == 1 {
+						if tc.name == "both miss" || (tc.name == "first misses" || tc.name == "slow miss") && attempt == 1 {
 							return nil, core.ErrNotAvailable
 						}
 					}
@@ -403,6 +417,9 @@ func TestNewsSwitchBelongsToBlockedRead(t *testing.T) {
 				synctest.Wait()
 				s.mu.Lock()
 				s.startupReady = true // the viewer is already in the film
+				// Production returns a nil interface on a miss. The fake
+				// returns a typed nil that the stall watch takes for HLS.
+				h.m.deps.HLSLookup = func(string) (core.HLSSession, bool) { return nil, false }
 				s.mu.Unlock()
 				var log bytes.Buffer
 				h.m.log = slog.New(slog.NewTextHandler(&log, nil))
@@ -410,6 +427,9 @@ func TestNewsSwitchBelongsToBlockedRead(t *testing.T) {
 				synctest.Wait()
 				if (s.current() != g) != tc.change || opens.Load() != tc.opens || !tc.change && n != 16<<20 {
 					t.Errorf("got %d bytes, %v %v, opens %d, changed %v", n, re, we, opens.Load(), s.current() != g)
+				}
+				if slow && g.awayAt.Load() == 0 {
+					t.Error("stall watch never ran")
 				}
 				if tc.change && s.directRestartAt != g.directFailureTime(n) {
 					t.Errorf("wanted switch at %v for byte %d, log %s", g.directFailureTime(n), n, log.String())

@@ -25,7 +25,7 @@ export function SessionArtwork({
         alt={s.title}
         title={posterTitle}
         className={className}
-        mediaClass={s.mediaClass}
+        mediaClass={s.mediaClass || (s.pluginItem ? "unknown" : undefined)}
       />
     );
   return (

@@ -496,6 +496,7 @@ describe("Activity", () => {
       "Waiting for playback position",
       "Source switches",
       "Source",
+      "Delivery",
     ]) {
       expect(within(drawer).queryByText(label)).toBeNull();
     }
@@ -519,7 +520,13 @@ describe("Activity", () => {
       expect(within(ended).queryByText("In use")).toBeNull();
       if (title === "An ended plugin item") {
         expect(within(ended).getByText("Viewing time")).toBeVisible();
-        for (const label of ["Average bitrate", "Start time", "Source switches", "Delivered as"]) {
+        for (const label of [
+          "Average bitrate",
+          "Start time",
+          "Source switches",
+          "Delivered as",
+          "Playback",
+        ]) {
           expect(within(ended).queryByText(label)).toBeNull();
         }
       }

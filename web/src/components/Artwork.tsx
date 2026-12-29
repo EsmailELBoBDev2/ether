@@ -1,5 +1,5 @@
 import { cn } from "@braedonsaunders/appkit-ui";
-import { BookOpen, Film, Headphones, Image, Music, Podcast } from "lucide-react";
+import { BookOpen, Film, Headphones, Image, Music, Podcast, Puzzle } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { t } from "../i18n";
 import { consoleImage, consoleImageNeedsFetch } from "../lib/api";
@@ -54,7 +54,9 @@ export function Artwork({
             ? Podcast
             : mediaClass === "photo"
               ? Image
-              : Film;
+              : mediaClass === "unknown"
+                ? Puzzle
+                : Film;
   const [failedPreferred, setFailedPreferred] = useState<string | null>(null);
   const src =
     !preferredSrc || (failedPreferred === preferredSrc && fallbackSrc) ? fallbackSrc : preferredSrc;

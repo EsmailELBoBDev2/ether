@@ -9,7 +9,7 @@ import {
   Info,
   XCircle,
 } from "lucide-react";
-import { Suspense, useEffect, useRef, useState, type ComponentProps } from "react";
+import { Children, Suspense, useEffect, useRef, useState, type ComponentProps } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useAppOptional } from "../../app-context";
 import { ActionMenu } from "../../components/ActionMenu";
@@ -413,6 +413,19 @@ function Detail({ label, children }: { label: string; children: React.ReactNode 
       <dt className="text-fg-muted">{label}</dt>
       <dd className="min-w-0 break-words text-fg">{children}</dd>
     </div>
+  );
+}
+
+/** A titled list of details; without a single one the title goes too. */
+function Details({ title, children }: { title: string; children: React.ReactNode }) {
+  if (!Children.toArray(children).length) return null;
+  return (
+    <section aria-label={title}>
+      <h3 className="mb-1 text-xs font-semibold uppercase tracking-wider text-fg-subtle">
+        {title}
+      </h3>
+      <dl className="divide-y divide-border">{children}</dl>
+    </section>
   );
 }
 
@@ -915,7 +928,7 @@ export function PlayDrawer({
                   alt={displayTitle}
                   title={displayTitle}
                   className="aspect-[2/3] w-14 shrink-0 rounded-md"
-                  mediaClass={p?.mediaClass}
+                  mediaClass={p?.mediaClass || (p?.pluginItem ? "unknown" : undefined)}
                 />
               )}
             </TitleLink>
@@ -1141,81 +1154,76 @@ export function PlayDrawer({
             </dl>
           </section>
 
-          <section aria-label={figures ? t("Playback") : t("Delivery")}>
-            <h3 className="mb-1 text-xs font-semibold uppercase tracking-wider text-fg-subtle">
-              {figures ? t("Playback") : t("Delivery")}
-            </h3>
-            <dl className="divide-y divide-border">
-              {showsDelivery(medium, converting) ? (
-                <Detail label={t("Delivered as")}>
-                  {decision || DASH}
-                  {why ? <span className="block text-xs text-fg-muted">{why}</span> : null}
-                  {live && live.decision !== "directplay" && live.decisionReason ? (
-                    <span className="block text-xs text-fg-muted">
-                      {decisionReasonLabel(live.decisionReason)}
-                    </span>
-                  ) : null}
-                </Detail>
-              ) : null}
-              {(!live || !live.cluster) && (p?.transcodeNodeName || p?.transcodeNodeId) ? (
-                <Detail label={t("Transcoding node")}>
-                  {p.transcodeNodeName || p.transcodeNodeId}
-                </Detail>
-              ) : null}
-              {figures && live?.bitrateCapSource === "upload_budget" && live.bitrateCapKbps ? (
-                <Detail label={t("Bitrate cap")}>
-                  <span>{configuredUploadBudgetLabel(live.bitrateCapKbps)}</span>
+          <Details title={figures ? t("Playback") : t("Delivery")}>
+            {showsDelivery(medium, converting) ? (
+              <Detail label={t("Delivered as")}>
+                {decision || DASH}
+                {why ? <span className="block text-xs text-fg-muted">{why}</span> : null}
+                {live && live.decision !== "directplay" && live.decisionReason ? (
                   <span className="block text-xs text-fg-muted">
-                    {t("Capped to {rate} to share remote upload capacity", {
-                      rate: formatBitrate(live.bitrateCapKbps * 1000),
-                    })}
+                    {decisionReasonLabel(live.decisionReason)}
                   </span>
-                </Detail>
-              ) : null}
-              {live && (live.sourceVideo || live.outputVideo) ? (
-                <Detail label={t("Video")}>
-                  <Flow from={live.sourceVideo} to={live.outputVideo} />
-                </Detail>
-              ) : null}
-              {live && (live.sourceAudio || live.outputAudio) ? (
-                <Detail label={t("Audio")}>
-                  <Flow from={live.sourceAudio} to={live.outputAudio} />
-                </Detail>
-              ) : null}
-              {live?.container ? <Detail label={t("Container")}>{live.container}</Detail> : null}
-              {live?.subtitle ? <Detail label={t("Subtitles")}>{live.subtitle}</Detail> : null}
-              {p?.chapterCount != null ? (
-                <Detail label={t("Detected chapters")}>{p.chapterCount}</Detail>
-              ) : null}
-              {showsFigure(medium, measured) ? (
-                <Detail label={t("Buffering")}>
-                  {measured && bufferEvents != null
-                    ? bufferEvents
-                      ? tn(bufferEvents, "{count} time, {time}", "{count} times, {time}", {
-                          time: formatSeconds(bufferMs),
-                        })
-                      : t("none")
-                    : DASH}
-                </Detail>
-              ) : null}
-              {switches || showsFigure(medium, false) ? (
-                <Detail label={t("Source switches")}>{String(switches)}</Detail>
-              ) : null}
-              {source || release || showsFigure(medium, false) ? (
-                <Detail label={t("Source")}>
-                  {source || (showsFigure(medium, false) ? DASH : null)}
-                  {release ? (
-                    <span
-                      className="block font-mono text-xs text-fg-muted [overflow-wrap:anywhere]"
-                      title={release}
-                    >
-                      {release}
-                    </span>
-                  ) : null}
-                </Detail>
-              ) : null}
-            </dl>
-          </section>
+                ) : null}
+              </Detail>
+            ) : null}
+            {(!live || !live.cluster) && (p?.transcodeNodeName || p?.transcodeNodeId) ? (
+              <Detail label={t("Transcoding node")}>
+                {p.transcodeNodeName || p.transcodeNodeId}
+              </Detail>
+            ) : null}
+            {figures && live?.bitrateCapSource === "upload_budget" && live.bitrateCapKbps ? (
+              <Detail label={t("Bitrate cap")}>
+                <span>{configuredUploadBudgetLabel(live.bitrateCapKbps)}</span>
+                <span className="block text-xs text-fg-muted">
+                  {t("Capped to {rate} to share remote upload capacity", {
+                    rate: formatBitrate(live.bitrateCapKbps * 1000),
+                  })}
+                </span>
+              </Detail>
+            ) : null}
+            {live && (live.sourceVideo || live.outputVideo) ? (
+              <Detail label={t("Video")}>
+                <Flow from={live.sourceVideo} to={live.outputVideo} />
+              </Detail>
+            ) : null}
+            {live && (live.sourceAudio || live.outputAudio) ? (
+              <Detail label={t("Audio")}>
+                <Flow from={live.sourceAudio} to={live.outputAudio} />
+              </Detail>
+            ) : null}
+            {live?.container ? <Detail label={t("Container")}>{live.container}</Detail> : null}
+            {live?.subtitle ? <Detail label={t("Subtitles")}>{live.subtitle}</Detail> : null}
+            {p?.chapterCount != null ? (
+              <Detail label={t("Detected chapters")}>{p.chapterCount}</Detail>
+            ) : null}
+            {showsFigure(medium, measured) ? (
+              <Detail label={t("Buffering")}>
+                {measured && bufferEvents != null
+                  ? bufferEvents
+                    ? tn(bufferEvents, "{count} time, {time}", "{count} times, {time}", {
+                        time: formatSeconds(bufferMs),
+                      })
+                    : t("none")
+                  : DASH}
+              </Detail>
+            ) : null}
+            {switches || showsFigure(medium, false) ? (
+              <Detail label={t("Source switches")}>{String(switches)}</Detail>
+            ) : null}
+            {source || release || showsFigure(medium, false) ? (
+              <Detail label={t("Source")}>
+                {source || (showsFigure(medium, false) ? DASH : null)}
+                {release ? (
+                  <span
+                    className="block font-mono text-xs text-fg-muted [overflow-wrap:anywhere]"
+                    title={release}
+                  >
+                    {release}
+                  </span>
+                ) : null}
+              </Detail>
+            ) : null}
+          </Details>
 
           {live?.cluster ? (
             <section aria-label={t("Cluster")}>

@@ -219,6 +219,32 @@ func TestAutomaticTriesAreCountedPerRelease(t *testing.T) {
 	}
 }
 
+// The file of the phone's release fails. Later the projector gets that very file as its
+// nearest match. From then on the phone has it too, although its release still rests.
+func TestAutomaticStoredFileComesBeforeTheReservation(t *testing.T) {
+	f := newReleasePlays(t, phoneRelease)
+	f.provider.broken = true
+	if got := f.play(1, phoneRelease); got != "" {
+		t.Fatalf("broken file: %q", got)
+	}
+	f.provider.broken = false
+	if got := f.play(1, phoneRelease); got != "" {
+		t.Fatalf("during the rest: %q", got)
+	}
+	if got := f.play(1, projectorRelease); !strings.Contains(got, "File 41") {
+		t.Fatalf("projector: %q", got)
+	}
+	searches := f.provider.searches
+	for range 2 {
+		if got := f.play(1, phoneRelease); !strings.Contains(got, "File 41") {
+			t.Fatalf("phone: %q", got)
+		}
+	}
+	if f.downloaded(41, 41); f.provider.searches != searches {
+		t.Fatalf("%d searches for a stored file", f.provider.searches-searches)
+	}
+}
+
 // The hash of a release becomes known between two plays. It is the same release.
 func TestAutomaticReleaseKeepsItsCountWhenItsHashIsKnown(t *testing.T) {
 	f := newReleasePlays(t, projectorRelease)

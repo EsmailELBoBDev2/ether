@@ -3320,14 +3320,6 @@ func (b *Broker) Close(ctx context.Context) {
 	}
 }
 
-// lifetime is the broker's own context; see Broker.life.
-func (b *Broker) lifetime() context.Context {
-	if b.life == nil {
-		return context.Background()
-	}
-	return b.life
-}
-
 func queueClose[K comparable, V any](q *store.Outbox[K, V]) func(context.Context) error {
 	if q == nil {
 		return nil

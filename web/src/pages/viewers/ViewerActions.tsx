@@ -53,6 +53,7 @@ import {
 type Panel =
   | "invite"
   | "password"
+  | "passwordLink"
   | "tvcode"
   | "copy"
   | "merge"
@@ -249,6 +250,16 @@ export function ViewerActions({
           } satisfies ContextMenuEntry,
         ]
       : []),
+    ...(!plexManaged && !viewer.isOwner
+      ? [
+          {
+            key: "passwordLink",
+            label: t("Send password reset link"),
+            icon: Link2,
+            onSelect: () => setPanel("passwordLink"),
+          } satisfies ContextMenuEntry,
+        ]
+      : []),
     ...(directory.data?.link || (directory.data?.canLink && directory.data.providers.length)
       ? [
           {
@@ -378,7 +389,22 @@ export function ViewerActions({
           }}
         />
       )}
-      <InvitePanel viewerId={id} open={panel === "invite"} onClose={() => setPanel(null)} />
+      <LinkPanel
+        path={`/users/${id}/invite`}
+        title={t("Send invite link")}
+        hint={t("Send them this link so they can finish setting up their sign-in.")}
+        open={panel === "invite"}
+        onClose={() => setPanel(null)}
+      />
+      <LinkPanel
+        path={`/users/${id}/password-link`}
+        title={t("Send password reset link")}
+        hint={t(
+          "Send them this link so they can choose a new password. It works once, for 24 hours, and replaces any earlier reset link. Their current password works until then.",
+        )}
+        open={panel === "passwordLink"}
+        onClose={() => setPanel(null)}
+      />
       <ResetPasswordPanel
         viewer={viewer}
         open={panel === "password"}
@@ -397,12 +423,17 @@ export function ViewerActions({
   );
 }
 
-function InvitePanel({
-  viewerId,
+/** Asks the server for a one-use link when it opens, and offers it to copy. */
+function LinkPanel({
+  path,
+  title,
+  hint,
   open,
   onClose,
 }: {
-  viewerId: number;
+  path: string;
+  title: string;
+  hint: string;
   open: boolean;
   onClose: () => void;
 }) {
@@ -415,7 +446,7 @@ function InvitePanel({
     setLink("");
     setError("");
     setBusy(true);
-    apiFetch<{ url: string }>(`/users/${viewerId}/invite`, {
+    apiFetch<{ url: string }>(path, {
       method: "POST",
       body: JSON.stringify({}),
     })
@@ -423,7 +454,12 @@ function InvitePanel({
         if (!cancelled) setLink(new URL(result.url, window.location.origin).href);
       })
       .catch((e: unknown) => {
-        if (!cancelled) setError(errorMessage(e));
+        if (cancelled) return;
+        setError(
+          e instanceof ApiError && e.code === "no_local_sign_in"
+            ? t("This viewer hasn't set up a password yet. Send an invite link instead.")
+            : errorMessage(e),
+        );
       })
       .finally(() => {
         if (!cancelled) setBusy(false);
@@ -431,13 +467,11 @@ function InvitePanel({
     return () => {
       cancelled = true;
     };
-  }, [open, viewerId]);
+  }, [open, path]);
   return (
-    <Drawer open={open} onClose={onClose} title={t("Send invite link")}>
+    <Drawer open={open} onClose={onClose} title={title}>
       <div className="space-y-4">
-        <p className="text-sm text-fg-muted">
-          {t("Send them this link so they can finish setting up their sign-in.")}
-        </p>
+        <p className="text-sm text-fg-muted">{hint}</p>
         {error ? (
           <p role="alert" className="text-sm text-danger">
             {error}

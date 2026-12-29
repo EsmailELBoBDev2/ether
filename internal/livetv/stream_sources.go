@@ -1386,10 +1386,10 @@ func (s *Service) startIPTV(ctx context.Context, ss *session, relaySeed *steadyL
 		turnOf(turnCtx).done()
 		turned, turnCtx = false, ctx
 		if account := providerSourceID(c, src); admitted != nil {
-		} else if asks.over[account] {
+		} else if asks.skips(account, src.ID) {
 			failures = append(failures, inputFailure(src.ID, last)) // it waits for the same line
 			continue
-		} else if turn, waits := asks.next[account]; waits {
+		} else if turn, waits := asks.turn(account, src.ID); waits {
 			var refusal error
 			if turnCtx, refusal = s.awaitTurn(ctx, c, src, turn); ctx.Err() != nil {
 				return ctx.Err()

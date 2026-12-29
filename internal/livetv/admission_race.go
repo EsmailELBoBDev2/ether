@@ -120,7 +120,7 @@ func (s *Service) raceSteadyInputsSeed(ctx context.Context, c Channel, candidate
 				}
 				entry, err := s.sourceEntry(life, account)
 				// Those of an account that was full wait for the same line, one after another.
-				if _, waits := asks.next[account]; (waits || err == nil && entry.limit > 0) && active[account] > 0 {
+				if _, waits := asks.turn(account, src.ID); (waits || err == nil && entry.limit > 0) && active[account] > 0 {
 					continue
 				}
 				if err == nil {
@@ -150,7 +150,8 @@ func (s *Service) raceSteadyInputsSeed(ctx context.Context, c Channel, candidate
 			active[account]++
 			running++
 			admission := context.WithValue(life, providerWaitKey{}, waitUntil)
-			turn, waits := asks.next[account]
+			turn, waits := asks.turn(account, src.ID)
+			_, again := asks.next[account]
 			go func(src StreamSource, account string, serial bool) {
 				turnCtx := life
 				if waits {
@@ -199,7 +200,7 @@ func (s *Service) raceSteadyInputsSeed(ctx context.Context, c Channel, candidate
 					}
 					restoreProbe(min(beforeOpen, remainingProbe()+link.admissionWait))
 					s.setInputAdmission(link.ss, true)
-					s.markStart(turnCtx, link.ss, waits)
+					s.markStart(turnCtx, link.ss, again)
 					rem := remainingProbe()
 					paceStarted := time.Now()
 					paceWait, err := s.paceSessionInput(life, link.ss)
@@ -308,10 +309,10 @@ func (s *Service) raceSteadyInputsSeed(ctx context.Context, c Channel, candidate
 				}
 				continue
 			}
-			if asks.over[r.account] {
-				// The others of this account wait for the same line.
+			if _, over := asks.over[r.account]; over {
+				// The others of this account that had an answer wait for the same line.
 				pending = slices.DeleteFunc(pending, func(src StreamSource) bool {
-					same := cmp.Or(src.AuthSourceID, c.SourceID) == r.account
+					same := cmp.Or(src.AuthSourceID, c.SourceID) == r.account && asks.skips(r.account, src.ID)
 					if same {
 						left.Add(-1)
 						failures = append(failures, inputFailure(src.ID, r.err))

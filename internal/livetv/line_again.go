@@ -89,9 +89,10 @@ func (r *tapRegistry) mayBeFull(account string, limit int) bool {
 // lineAsks is what one start waits for, by account: of several inputs on it one is asked at
 // each turn.
 type lineAsks struct {
-	next map[string]lineTurn
-	over map[string]bool // the accounts that have refused it for good
-	left map[string]*leaving
+	next  map[string]lineTurn
+	over  map[string]bool // the accounts that get no more turns; true where the account itself is full
+	asked map[string]bool // the inputs that have had an answer
+	left  map[string]*leaving
 }
 
 // lineTurn is when an account is asked again, as far as that is known: it can also wait for
@@ -111,14 +112,32 @@ const (
 )
 
 // refused ends the turns of an account.
-func (a *lineAsks) refused(account string) (again, soon bool) {
+func (a *lineAsks) refused(account string, err error) (again, soon bool) {
 	if _, had := a.next[account]; had {
 		if a.over == nil {
 			a.over = map[string]bool{}
 		}
-		a.over[account] = true
+		a.over[account] = a.over[account] || ofAccount(err)
 	}
 	return false, false
+}
+
+// ofAccount reports a refusal that goes for every input of an account. Any other can be about
+// the one input it was given for, and the next one is asked as if nothing had been said.
+func ofAccount(err error) bool {
+	return saysFull(err) || tooManyRequests(err) || errors.Is(err, ErrProviderBusy) || errors.As(err, new(*othersRefusal))
+}
+
+// turn is what an input waits for before it is asked.
+func (a *lineAsks) turn(account, input string) (turn lineTurn, waits bool) {
+	turn, waits = a.next[account]
+	return turn, waits && (a.asked[input] || ofAccount(turn.err))
+}
+
+// skips reports an input that is not asked any more.
+func (a *lineAsks) skips(account, input string) bool {
+	full, over := a.over[account]
+	return over && (full || a.asked[input])
 }
 
 // awaitTurn holds the start until the turn of its input has come, and returns the context to
@@ -335,8 +354,16 @@ func (s *Service) askLineAgain(ctx context.Context, asks *lineAsks, c Channel, s
 	if account == "" || ctx.Err() != nil || !noPlace(err) && !errors.Is(err, ErrProviderBusy) {
 		return false, false
 	}
-	if _, had := asks.next[account]; errors.As(err, new(*notClosed)) || had && patienceOf(ctx).over() {
-		return asks.refused(account)
+	inVain := errors.As(err, new(*notClosed))
+	if !inVain && !errors.Is(err, ErrProviderBusy) && !errors.As(err, new(*othersRefusal)) {
+		if asks.asked == nil {
+			asks.asked = map[string]bool{}
+		}
+		asks.asked[src.ID] = true
+	}
+	_, over := asks.over[account]
+	if _, had := asks.next[account]; inVain || over || had && patienceOf(ctx).over() {
+		return asks.refused(account, err)
 	}
 	taps, now := &s.inputRelay.taps, time.Now()
 	turn := lineTurn{err: err}
@@ -390,10 +417,10 @@ func (s *Service) askLineAgain(ctx context.Context, asks *lineAsks, c Channel, s
 		}
 	}
 	if turn.at.IsZero() && !now.Before(turn.ending) && (turn.left == nil || !turn.left.worth(ctx, pressOf(ctx), turn.need)) {
-		return asks.refused(account)
+		return asks.refused(account, err)
 	}
 	if deadline, ok := ctx.Deadline(); ok && !turn.at.Before(deadline) {
-		return asks.refused(account)
+		return asks.refused(account, err)
 	}
 	if asks.next == nil {
 		asks.next = map[string]lineTurn{}

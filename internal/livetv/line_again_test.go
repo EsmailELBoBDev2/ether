@@ -488,10 +488,55 @@ func TestTheInputsOfOneAccountShareTheTurns(t *testing.T) {
 				}
 				p.mu.Lock()
 				defer p.mu.Unlock()
-				if n := p.total - before; n > 1+len(askAfterClose) {
+				// Each is asked once by itself; the turns after that are for all of them.
+				if n := p.total - before; n > inputs+len(askAfterClose) {
 					t.Errorf("asked %d times", n)
 				}
 			})
+		}
+	}
+}
+
+// A refusal is about the input it was given for: the next one of the same account is asked
+// next, without a wait and however few turns are left. Only an answer that means a full
+// account goes for them all.
+func TestARefusedInputLeavesTheNextOneItsChance(t *testing.T) {
+	o, media := strictMedia(t)
+	for _, convert := range []bool{false, true} {
+		for _, known := range []int{0, 1} {
+			for _, status := range []int{http.StatusForbidden, 509} {
+				t.Run(fmt.Sprintf("convert=%t/known=%d/%d", convert, known, status), func(t *testing.T) {
+					p := newStrictProvider(t, media, 1, status, 0)
+					p.gone = map[string]bool{"/1.ts": true, "/dead.ts": true}
+					s := strictService(t, o, p, known, convert)
+					c, err := s.Channel(t.Context(), strictChannel(t, s, "C1"))
+					if err != nil {
+						t.Fatal(err)
+					}
+					for _, name := range []string{"dead", "2"} {
+						c.StreamSources = append(c.StreamSources, StreamSource{ID: name, Name: name, URL: p.URL + "/" + name + ".ts", AuthSourceID: "p", Enabled: true})
+					}
+					if _, err := s.SaveChannel(t.Context(), c); err != nil {
+						t.Fatal(err)
+					}
+					// A stream of the account ended a while ago: one turn is left at most.
+					taps := &s.inputRelay.taps
+					taps.mu.Lock()
+					taps.fromBefore = map[string]time.Time{"p": time.Now().Add(-4 * time.Second)}
+					taps.mu.Unlock()
+					_, err = s.Tune(t.Context(), &core.User{ID: 1}, c.ID, strictCaps)
+					first, _ := p.count("/1.ts")
+					dead, _ := p.count("/dead.ts")
+					next, _ := p.count("/2.ts")
+					t.Logf("asked %d, %d and %d times: %v", first, dead, next, err)
+					if status == http.StatusForbidden && (err != nil || next != 1) {
+						t.Error("the input that works was not asked")
+					}
+					if first+dead > 2+len(askAfterClose) {
+						t.Error("the others were asked again and again")
+					}
+				})
+			}
 		}
 	}
 }

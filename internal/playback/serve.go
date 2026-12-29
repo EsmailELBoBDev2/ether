@@ -977,8 +977,14 @@ func (m *Manager) copyRange(ctx context.Context, w io.Writer, g *generation, off
 	ctx, cancelRead := context.WithCancelCause(ctx)
 	cancel := func() { cancelRead(nil) }
 	defer cancel()
-	if !background && !indexedPreview && !core.IsSubtitleRead(ctx) {
-		ctx = m.withUsenetPlaybackDemand(ctx, g, encoderRange, off, cancelRead)
+	// A GET can span several outages. Only the source read still waiting
+	// for its bytes may publish a replacement.
+	newsDemand := !background && !indexedPreview && !core.IsSubtitleRead(ctx) && g.tracksUsenetReads()
+	demandAt := func(pos int64) (context.Context, func()) {
+		if !newsDemand {
+			return ctx, nil
+		}
+		return m.withUsenetPlaybackDemand(ctx, g, encoderRange, pos, cancelRead)
 	}
 	var interrupt context.CancelCauseFunc
 	if meter && !encoderRange {
@@ -1053,7 +1059,11 @@ func (m *Manager) copyRange(ctx context.Context, w io.Writer, g *generation, off
 			!(encoderRange && g.encoderWarmPending(pos)) && grant.CompareAndSwap(true, false) {
 			if _, concurrent := g.src.(core.ConcurrentRangeReaderAt); !concurrent {
 				if src, ok := g.src.(core.ProvisionalReaderAt); ok {
-					n, proceed := m.copyArticlePrefix(ctx, g, src, ch, pool, pos, rem, meter, encoderRange, interrupt)
+					prefixCtx, done := demandAt(pos)
+					n, proceed := m.copyArticlePrefix(prefixCtx, g, src, ch, pool, pos, rem, meter, encoderRange, interrupt)
+					if done != nil {
+						done()
+					}
 					if !proceed {
 						return
 					}
@@ -1085,9 +1095,9 @@ func (m *Manager) copyRange(ctx context.Context, w io.Writer, g *generation, off
 			var views [][]byte
 			readAt := time.Now()
 			var readFinished func()
-			sourceCtx := ctx
+			sourceCtx, done := demandAt(pos)
 			if encoderRange && !background && g.encoderWarmPending(pos) {
-				sourceCtx = core.WithEncoderWarmPending(ctx)
+				sourceCtx = core.WithEncoderWarmPending(sourceCtx)
 			}
 			if meter && g.sess.current() == g {
 				readFinished = g.reads.beginRange(m.now(), pos, want, interrupt)
@@ -1134,6 +1144,9 @@ func (m *Manager) copyRange(ctx context.Context, w io.Writer, g *generation, off
 				}
 			} else {
 				n, err = g.src.ReadAt((*bp)[:want], pos)
+			}
+			if done != nil {
+				done()
 			}
 			if err != nil && errors.Is(readCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
 				err = errDirectReadDeadline

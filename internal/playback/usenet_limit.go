@@ -174,10 +174,11 @@ func (m *Manager) playsElsewhere(s *session) bool {
 
 // withUsenetPlaybackDemand tags actual viewer and encoder reads. It uses
 // source bitrate at real time until the encoder reports a faster input pace.
-func (m *Manager) withUsenetPlaybackDemand(ctx context.Context, g *generation, encoder bool, off int64, interrupt context.CancelCauseFunc) context.Context {
+func (m *Manager) withUsenetPlaybackDemand(ctx context.Context, g *generation, encoder bool, off int64, interrupt context.CancelCauseFunc) (context.Context, func()) {
 	if !g.tracksUsenetReads() || g.sess.current() != g || g.sess.caps.Download || core.IsPlaybackProbe(ctx) {
-		return ctx
+		return ctx, nil
 	}
+	var done func()
 	demand := core.UsenetPlaybackDemand{
 		Report: func(ev core.UsenetThroughputEvent) {
 			if g.sess.current() == g {
@@ -191,8 +192,10 @@ func (m *Manager) withUsenetPlaybackDemand(ctx context.Context, g *generation, e
 		// read and its original deadline while trying the other copy.
 		// A successful switch retires g and wakes this range immediately.
 		var once sync.Once
+		var finished atomic.Bool
+		done = func() { finished.Store(true) }
 		demand.Elsewhere = func() bool {
-			if ctx.Err() != nil || g.sess.current() != g {
+			if finished.Load() || ctx.Err() != nil || g.sess.current() != g {
 				return true
 			}
 			if m.playsElsewhere(g.sess) {
@@ -201,7 +204,7 @@ func (m *Manager) withUsenetPlaybackDemand(ctx context.Context, g *generation, e
 					context.AfterFunc(ctx, func() { stop() })
 					m.startDownFailover(g.sess, g, g.directFailureTime(off), failoverOpts{
 						reason: "news server unavailable", hardStall: true, strictDirect: true, quietFailure: true,
-						stillNeeded: func() bool { return ctx.Err() == nil && g.sess.current() == g },
+						stillNeeded: func() bool { return !finished.Load() && ctx.Err() == nil && g.sess.current() == g },
 					})
 				})
 			}
@@ -221,5 +224,5 @@ func (m *Manager) withUsenetPlaybackDemand(ctx context.Context, g *generation, e
 			return 1
 		}
 	}
-	return core.WithUsenetPlaybackDemand(ctx, demand)
+	return core.WithUsenetPlaybackDemand(ctx, demand), done
 }

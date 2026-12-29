@@ -324,3 +324,84 @@ func encoderReads(t *testing.T, h *harness, s *session, w *bytes.Buffer, from, n
 	h.m.serveLoopback(answer, r)
 	return nil
 }
+
+type intermittentNews struct {
+	core.MediaSource
+	outages map[int64]time.Duration
+}
+
+func (*intermittentNews) UsesUsenetReadCallback() bool { return true }
+func (s *intermittentNews) ReadAtContext(ctx context.Context, p []byte, off int64) (int, error) {
+	if d := s.outages[off]; d > 0 {
+		if try := core.UsenetPlaybackDemandFrom(ctx).Elsewhere; try != nil {
+			try()
+			try()
+			if err := sleepWithin(ctx, nil, d); err != nil {
+				return 0, err
+			}
+		}
+	}
+	return s.ReadAt(p, off)
+}
+
+type slowNewsViewer struct{}
+
+func (slowNewsViewer) Write(p []byte) (int, error) { time.Sleep(time.Second); return len(p), nil }
+
+func TestNewsSwitchBelongsToBlockedRead(t *testing.T) {
+	const size = 32 << 20
+	for _, tc := range []struct {
+		name    string
+		outages map[int64]time.Duration
+		opens   int32
+		change  bool
+	}{
+		{"resumes", map[int64]time.Duration{4 << 20: 2 * time.Second}, 1, false},
+		{"stays away", map[int64]time.Duration{8 << 20: 20 * time.Second}, 1, true},
+		{"twice", map[int64]time.Duration{4 << 20: 2 * time.Second, 12 << 20: 20 * time.Second}, 2, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				h := newBubbleHarness(t, []*fakeRelease{mkv("news", size, time.Minute), mkv("other", size, time.Minute)}, []string{"news", "other"}, func(h *harness, o *Options) {
+					o.Now = time.Now
+					o.ChunkSize = 256 << 10
+					o.ReadAhead = 1
+					h.engine.wrap = func(id string, src core.MediaSource) core.MediaSource {
+						if id == "news" {
+							return &intermittentNews{src, tc.outages}
+						}
+						return src
+					}
+				})
+				h.resolver.candidates[0].Protocol = core.ProtocolUsenet
+				h.resolver.candidates[1].Protocol = core.ProtocolTorrent
+				var opens atomic.Int32
+				h.m.deps.FetchNZB = func(ctx context.Context, r core.Release) ([]byte, error) {
+					if r.ID == "other" {
+						opens.Add(1)
+						if err := sleepWithin(ctx, nil, 4*time.Second); err != nil {
+							return nil, err
+						}
+					}
+					return []byte("nzb-" + r.ID), nil
+				}
+				ps := h.prepare(owner, movieKey, "tv")
+				h.m.SetDecision(ps.ID, core.Decision{Kind: core.DecisionDirectPlay})
+				s := h.m.lookup(ps.ID)
+				g := s.current()
+				<-g.indexReady
+				synctest.Wait()
+				var log bytes.Buffer
+				h.m.log = slog.New(slog.NewTextHandler(&log, nil))
+				n, re, we := h.m.copyRange(t.Context(), slowNewsViewer{}, g, 0, 16<<20, func(int) {}, false, nil)
+				synctest.Wait()
+				if (s.current() != g) != tc.change || opens.Load() != tc.opens || !tc.change && n != 16<<20 {
+					t.Errorf("got %d bytes, %v %v, opens %d, changed %v", n, re, we, opens.Load(), s.current() != g)
+				}
+				if tc.change && !bytes.Contains(log.Bytes(), []byte("at="+g.directFailureTime(n).String()+" ")) {
+					t.Errorf("wanted switch at %v for byte %d, log %s", g.directFailureTime(n), n, log.String())
+				}
+			})
+		})
+	}
+}

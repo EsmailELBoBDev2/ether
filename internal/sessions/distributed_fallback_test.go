@@ -721,3 +721,30 @@ func TestWorkerSelectedText(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestAppleTVWorkerSubtitleKeepsPlaying(t *testing.T) {
+	pb := &leasePlayback{fakePlayback: &fakePlayback{sessions: map[string]*core.PlaySession{}, limit: 4}}
+	remote := newFakeFallbackDistributed()
+	b := newFallbackTestBroker(t, &specialistStubTranscoder{}, remote, pb)
+	viewer := &core.Viewer{ID: 5}
+	ps := openPlexFallbackFixture(t, b, pb, viewer, "replacement", "revision")
+	b.mu.Lock()
+	next := b.sessions["replacement"]
+	next.caps.Product = "Plex for Apple TV"
+	prior := *next
+	prior.public.ID = "playing"
+	prior.public.StartedAt = next.public.StartedAt.Add(-time.Minute)
+	prior.confirmedPlayback = true
+	b.sessions["playing"] = &prior
+	b.mu.Unlock()
+
+	selected := 3
+	q := core.HLSRequest{SessionID: "replacement", ReleaseID: ps.SourceReleaseID(), Info: core.MediaInfo{Streams: []core.StreamInfo{{Index: 3, Type: "subtitle", Codec: "subrip"}}}, SelectedSubtitle: &selected, Decision: core.Decision{Container: "mpegts", SubtitleStream: -1}}
+	_, err := b.StartSegmentedHLS(t.Context(), viewer, ps.ID, "replacement", q)
+	b.mu.Lock()
+	kept := b.sessions["playing"] == &prior
+	b.mu.Unlock()
+	if !errors.Is(err, frontend.ErrWorkerSubtitle) || !kept || remote.startCalls != 0 {
+		t.Fatalf("error=%v prior kept=%v remote starts=%d", err, kept, remote.startCalls)
+	}
+}

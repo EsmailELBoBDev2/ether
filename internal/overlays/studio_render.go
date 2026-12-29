@@ -1152,7 +1152,13 @@ func (s *Service) paintStudioInterior(ctx context.Context, dst *image.RGBA, elem
 				paintLogoBox(target, logoBytes, *cfg.Layers.Logo, posterAccent)
 				return nil
 			}
-			paintClearlogo(target, logoBytes, cfg.LogoSize, logoBottomReserve, scale)
+			stacked := cfg.landscapeTarget && len(overflow) > 0
+			if stacked && cfg.Canvas != nil {
+				_, logoPlaced := cfg.Canvas.Objects["logo"]
+				_, ratingsPlaced := cfg.Canvas.Objects["ratings"]
+				stacked = !logoPlaced && !ratingsPlaced
+			}
+			paintClearlogo(target, logoBytes, cfg.LogoSize, logoBottomReserve, scale, stacked)
 			return nil
 		})
 	}
@@ -1400,7 +1406,7 @@ func decodeLandscapeLogo(data []byte) image.Image {
 	return logo
 }
 
-func paintClearlogo(dst *image.RGBA, logoBytes []byte, sizeMode string, bottomReserve int, scale float64) {
+func paintClearlogo(dst *image.RGBA, logoBytes []byte, sizeMode string, bottomReserve int, scale float64, stackedRatings bool) {
 	cfg, _, err := image.DecodeConfig(bytes.NewReader(logoBytes))
 	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > 20_000_000 {
 		return
@@ -1437,8 +1443,10 @@ func paintClearlogo(dst *image.RGBA, logoBytes []byte, sizeMode string, bottomRe
 
 	x := (w - tw) / 2
 	y := h - bottomReserve - th - max(8, int(math.Round(12*scale)))
-	if y < int(float64(h)*0.42) {
-		y = int(float64(h) * 0.42)
+	// Keep the usual top limit unless it would push the logo into a ratings row.
+	minY := int(float64(h) * 0.42)
+	if !stackedRatings || minY+th <= h-bottomReserve {
+		y = max(y, minY)
 	}
 
 	// Soft drop shadow from logo alpha channel so white logos read on bright frames.

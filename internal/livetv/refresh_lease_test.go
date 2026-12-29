@@ -1,7 +1,9 @@
 package livetv
 
 import (
+	"encoding/json"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -76,5 +78,68 @@ func TestARefreshThatIsGoneHoldsNobodyUp(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+	}
+}
+
+// A server that stood still while it refreshed a source comes back with an old list. Another
+// one has refreshed the source meanwhile, or the owner has deleted it: neither is undone.
+func TestALateRefreshWritesNothing(t *testing.T) {
+	db := store.OpenTest(t)
+	clock := &testClock{now: guideTestNow}
+	here, there := testService(t, Options{DB: db, Now: clock.Now}), testService(t, Options{DB: db, Now: clock.Now})
+	save := func(s *Service, lease *refreshLease, read *sourceSettings, name string) error {
+		_, err := s.saveSourceImport(t.Context(), Source{ID: "home", Name: "Home", read: read},
+			Fetched{Channels: []Channel{{ID: "one", Name: name, Kind: "iptv", Enabled: true, StreamURL: "https://example.invalid/" + name}}},
+			guideForm{lean: true}, planProgrammes(nil), nil, lease, func() {})
+		return err
+	}
+	stored := func() (names []string) {
+		t.Helper()
+		rows, err := db.QueryContext(t.Context(), `SELECT data FROM livetv_channels`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var raw []byte
+			var c Channel
+			if err := errors.Join(rows.Scan(&raw), json.Unmarshal(raw, &c)); err != nil {
+				t.Fatal(err)
+			}
+			names = append(names, c.Name)
+		}
+		return names
+	}
+	take := func(s *Service) *refreshLease {
+		t.Helper()
+		lease, err := s.acquireRefresh(t.Context(), "home")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(lease.release)
+		return lease
+	}
+	stoodStill := take(there)
+	clock.Set(clock.Now().Add(ownerEditLeaseWait))
+	if err := save(here, take(here), nil, "new"); err != nil {
+		t.Fatal(err)
+	}
+	if err := save(there, stoodStill, nil, "old"); !errors.Is(err, errSourceBusy) {
+		t.Errorf("the older refresh ended with %v", err)
+	}
+	if got := stored(); !slices.Equal(got, []string{"new"}) {
+		t.Errorf("stored %v", got)
+	}
+	if _, err := db.ExecContext(t.Context(), `DELETE FROM livetv_channels`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(t.Context(), `DELETE FROM livetv_sources`); err != nil {
+		t.Fatal(err)
+	}
+	if err := save(here, here.refreshing["home"], &sourceSettings{}, "deleted"); !errors.Is(err, errSourceDeleted) {
+		t.Errorf("the refresh of a deleted source ended with %v", err)
+	}
+	if got := stored(); len(got) != 0 {
+		t.Errorf("stored %v of a deleted source", got)
 	}
 }

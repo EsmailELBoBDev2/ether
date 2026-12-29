@@ -251,6 +251,27 @@ func (l *refreshLease) keep(ctx context.Context) error {
 	return nil
 }
 
+// held refuses a write once another refresh has the source. This process may have stood
+// still for as long as it takes to lose its lease, and what it read is then the older.
+// The row stays locked until tx ends, so none can take it in between.
+func (l *refreshLease) held(ctx context.Context, tx *sql.Tx) error {
+	if l == nil {
+		return nil
+	}
+	q := `SELECT holder FROM livetv_refresh_leases WHERE id=?`
+	if store.DialectOf(l.s.o.DB) == store.Postgres {
+		q += ` FOR UPDATE`
+	}
+	var holder string
+	if err := tx.QueryRowContext(ctx, q, l.id).Scan(&holder); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if holder != l.holder {
+		return errSourceBusy
+	}
+	return nil
+}
+
 func (l *refreshLease) end() {
 	l.s.refreshMu.Lock()
 	defer l.s.refreshMu.Unlock()

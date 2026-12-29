@@ -3243,6 +3243,10 @@ func (s *Service) ImportSource(ctx context.Context, src Source) (Source, error) 
 func (s *Service) importSourceLogged(ctx context.Context, src Source, refreshReason string, lease *refreshLease) (Source, error) {
 	started := s.o.Now()
 	v, err := s.importSource(ctx, src, refreshReason != "", lease)
+	if overtaken(err) {
+		s.o.Logger.Info("Live TV source import given up", "sourceId", src.ID, "reason", err)
+		return v, err
+	}
 	if err != nil {
 		s.o.Logger.Warn("Live TV source import failed",
 			"sourceId", v.ID, "source", v.Name, "url", sourceOrigin(v), "error", err)
@@ -3403,7 +3407,7 @@ func (s *Service) importSource(whole context.Context, src Source, refreshing boo
 	}
 	progPlan := planProgrammes(g.Programmes)
 	for {
-		result, err := s.saveSourceImport(ctx, src, fetched, form, progPlan, progress, moved)
+		result, err := s.saveSourceImport(ctx, src, fetched, form, progPlan, progress, lease, moved)
 		if !errors.Is(err, errImportLineupChanged) {
 			if err != nil && whole.Err() == nil && ctx.Err() != nil {
 				err = context.Cause(ctx)
@@ -3445,7 +3449,7 @@ func storingTime(ctx context.Context, began time.Time, lease *refreshLease) (_ c
 
 func inMinutes(d time.Duration) string { return fmt.Sprintf("%d minutes", d/time.Minute) }
 
-func (s *Service) saveSourceImport(ctx context.Context, src Source, fetched Fetched, form guideForm, progPlan programmePlan, progress *progressTracker, moved func()) (Source, error) {
+func (s *Service) saveSourceImport(ctx context.Context, src Source, fetched Fetched, form guideForm, progPlan programmePlan, progress *progressTracker, lease *refreshLease, moved func()) (Source, error) {
 	ctx = store.WithSQLiteBackgroundWriter(ctx)
 	cs, g := slices.Clone(fetched.Channels), fetched.Guide
 	pre, err := readImportSnapshot(ctx, s.o.DB, src.ID)
@@ -3519,6 +3523,9 @@ func (s *Service) saveSourceImport(ctx context.Context, src Source, fetched Fetc
 	// Bulk edits share this source lock, so refresh cannot restore a stale
 	// enabled/favourite/group snapshot over an edit that already succeeded.
 	if err := s.lockSourceEdits(ctx, tx, []string{src.ID}); err != nil {
+		return src, err
+	}
+	if err := lease.held(ctx, tx); err != nil {
 		return src, err
 	}
 	if err := s.keepNewerSettings(ctx, tx, &src); err != nil {
@@ -3614,7 +3621,12 @@ func (s *Service) saveSourceImport(ctx context.Context, src Source, fetched Fetc
 
 	writeBatch, guideBatch, page := s.guideWriter(ctx, src.ID)
 	writeGuide := func(rows int, write func(*sql.Tx) error) error {
-		err := writeBatch(rows, write)
+		err := writeBatch(rows, func(tx *sql.Tx) error {
+			if err := lease.held(ctx, tx); err != nil {
+				return err
+			}
+			return write(tx)
+		})
 		if err == nil {
 			moved()
 		}

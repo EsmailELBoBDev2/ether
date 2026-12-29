@@ -309,7 +309,7 @@ func (h *host) SecretDelete(ctx context.Context, name string) error {
 	return h.m.store.deleteDerivedSecret(ctx, h.plugin, name)
 }
 
-var errIndexerNetwork = fmt.Errorf("%w: configured indexers must use the indexer host API (sources.resolve with kind nzb_request)", ErrPermissionDenied)
+var errIndexerNetwork = fmt.Errorf("%w: address belongs to a configured indexer or Prowlarr. Use the indexer host API (sources.resolve with kind nzb_request)", ErrPermissionDenied)
 
 // CheckIndexerURL rejects a plugin network request to a configured indexer.
 func (m *Manager) CheckIndexerURL(u *url.URL) error {
@@ -328,35 +328,41 @@ func (m *Manager) checkIndexerNetwork(hostName, port string) error {
 // AllowNetworkHost reports whether pluginID is enabled, still holds its
 // network grant, and declared hostName in permissions.network.
 func (m *Manager) AllowNetworkHost(ctx context.Context, pluginID, hostName string) bool {
-	if m.checkIndexerNetwork(hostName, "") != nil {
-		return false
+	return m.CheckNetworkHost(ctx, pluginID, hostName, "") == nil
+}
+
+// CheckNetworkHost checks the network grant and reserves indexer endpoints.
+// Pass an empty port only for a host-wide rule such as keepHeadersOnRedirect.
+func (m *Manager) CheckNetworkHost(ctx context.Context, pluginID, hostName, port string) error {
+	if err := m.checkIndexerNetwork(hostName, port); err != nil {
+		return err
 	}
 	h := &host{m: m, plugin: pluginID}
 	r, g, err := h.record(ctx)
 	if err != nil || r.Manifest.Ether == nil {
-		return false
+		return ErrPermissionDenied
 	}
 	if g.revoked("network") {
 		h.noteDenied(ctx, "network")
-		return false
+		return ErrPermissionDenied
 	}
 	network := r.Manifest.Ether.Permissions.Network
 	local := IsLocalNetworkHost(hostName)
 	if (!local && (hostAllowed(network, hostName) || localListCoversHost(network, hostName))) ||
 		g.allowsLocalHostName(hostName) ||
 		(DeclaresOperatorHosts(r.Manifest) && g.allowsOperatorHostName(hostName)) {
-		return true
+		return nil
 	}
 	if DeclaresOperatorHosts(r.Manifest) {
 		m.noteBlockedOperatorHost(ctx, pluginID, hostName)
-		return false
+		return ErrPermissionDenied
 	}
 	if local {
 		m.noteBlockedLocalHost(ctx, pluginID, hostName)
-		return false
+		return ErrPermissionDenied
 	}
 	h.noteDenied(ctx, "network")
-	return false
+	return ErrPermissionDenied
 }
 
 // ArtworkNetworkPolicy authorizes artwork fetches and their redirects for a
@@ -387,8 +393,11 @@ func (m *Manager) ArtworkNetworkPolicy(ctx context.Context, pluginID, artworkURL
 	}
 	signed := HasQuerySecret(artworkURL)
 	return string(scope), func(ctx context.Context, u *url.URL) (context.Context, error) {
-		if u == nil || u.User != nil || u.Hostname() == "" || (u.Scheme != "https" && u.Scheme != "http") || m.CheckIndexerURL(u) != nil {
+		if u == nil || u.User != nil || u.Hostname() == "" || (u.Scheme != "https" && u.Scheme != "http") {
 			return ctx, ErrPermissionDenied
+		}
+		if err := m.CheckIndexerURL(u); err != nil {
+			return ctx, err
 		}
 		ctx = safefetch.WithoutMediaURLPolicy(ctx)
 		ctx = safefetch.WithTrustedOriginFor(ctx, "", u.String())

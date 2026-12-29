@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/kindstream"
@@ -407,11 +406,7 @@ func (r *KindResolver) openPluginRelease(ctx context.Context, ref core.PluginRel
 		Secret: func(sctx context.Context, name string) (string, error) {
 			return host.SecretGet(sctx, name)
 		},
-		AllowHost: func(h string) bool {
-			hctx, cancel := context.WithTimeout(allowCtx, 5*time.Second)
-			defer cancel()
-			return r.mgr.AllowNetworkHost(hctx, rec.ID, h)
-		},
+		AllowHost: r.sourceHostCheck(allowCtx, rec.ID),
 	})
 	if err != nil {
 		// The plugin's own stream URL answers 404 or 410: the plugin no

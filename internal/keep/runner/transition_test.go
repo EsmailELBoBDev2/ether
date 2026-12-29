@@ -779,7 +779,7 @@ func TestCountOfNoRelease(t *testing.T) {
 	none := Result{Verdict: NoRelease}
 	many := make([]keep.Attempt, keep.NZBFlag)
 	for i := range many {
-		many[i] = keep.Attempt{ReleaseID: string(rune('a' + i)), Outcome: "no-nzb"}
+		many[i] = keep.Attempt{ReleaseID: string(rune('a' + i)), Outcome: keep.NZBRefused, Final: true}
 	}
 	for _, tc := range []struct {
 		name     string

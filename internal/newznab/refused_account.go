@@ -2,6 +2,7 @@ package newznab
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -148,6 +149,32 @@ func (c *Client) accountRefused(ae *APIError, resp *http.Response) bool {
 	return false
 }
 
+// refusedKey is the account a rest belongs to. A backend indexer's
+// credentials live in its settings, so there the whole search identity
+// is the endpoint: saving a new password ends the rest at once.
+func (c *Client) refusedKey() cooldownAccount {
+	account := c.cooldownAccount()
+	if cfg := c.Config(); cfg.UsesBackend() {
+		account.endpoint = searchIdentity(cfg)
+	}
+	return account
+}
+
+// noteBackendRefused rests the account for a backend's refusal, in the
+// function's name the request carries (searches are tagged in
+// backendSearch, downloads in their fetch paths).
+func (c *Client) noteBackendRefused(ctx context.Context, err error) {
+	var refused *AccountRefusedError
+	if !errors.As(err, &refused) {
+		return
+	}
+	code := refused.Code
+	if code == 0 {
+		code = http.StatusUnauthorized
+	}
+	c.noteAccountRefused(ctx, &APIError{Code: code, HTTPStatus: code, Description: "sign-in refused"})
+}
+
 func (c *Client) ownAddress(rawURL string) bool {
 	own := hostKey(c.Config().URL)
 	return own != "" && hostKey(rawURL) == own
@@ -156,7 +183,7 @@ func (c *Client) ownAddress(rawURL string) bool {
 // loadRefusedAccount reads the rest a run before this one left, so that no
 // Play has to.
 func (c *Client) loadRefusedAccount() {
-	if c.db == nil || c.Config().UsesBackend() {
+	if c.db == nil {
 		return
 	}
 	c.refused.mu.Lock()
@@ -167,7 +194,7 @@ func (c *Client) loadRefusedAccount() {
 // loadRefusedLocked reads the stored rests once, and then now and again while
 // one lasts. A database that doesn't answer is asked again as seldom.
 func (c *Client) loadRefusedLocked(ctx context.Context) {
-	r, account, now := &c.refused, c.cooldownAccount(), c.now()
+	r, account, now := &c.refused, c.refusedKey(), c.now()
 	if r.account != account {
 		if r.account.id != "" {
 			r.loadedAt, r.unread = now, false // the change dropped what was stored
@@ -227,8 +254,15 @@ func (c *Client) readRefused(ctx context.Context, account cooldownAccount) (map[
 // probe, and all others wait for its answer. Keep work never is that probe,
 // nor a request for capabilities, which many indexers answer without a key.
 func (c *Client) accountRest(ctx context.Context, send bool) error {
-	if core.IndexerPurpose(ctx) == core.IndexerPurposeTest || c.Config().UsesBackend() {
+	if core.IndexerPurpose(ctx) == core.IndexerPurposeTest {
 		return nil
+	}
+	if c.Config().UsesBackend() {
+		// A backend search is several lookups under one reservation
+		// apiece; claiming the single probe here would refuse the
+		// probe's own later lookups. The first whole search after the
+		// pause is the try instead (gated in backendSearch).
+		send = false
 	}
 	function := apiFunction(ctx)
 	r := &c.refused
@@ -299,8 +333,11 @@ func (r *refusedAccount) refusedForLocked(function string, code int) string {
 // noteAccountRefused starts or lengthens the rest.
 func (c *Client) noteAccountRefused(ctx context.Context, ae *APIError) {
 	_, _, caps := capsRequest(ctx)
-	if caps || core.IndexerPurpose(ctx) == core.IndexerPurposeTest || c.requestCooldownAccount(ctx) != c.cooldownAccount() {
+	if caps || core.IndexerPurpose(ctx) == core.IndexerPurposeTest {
 		return
+	}
+	if account, ok := ctx.Value(cooldownAccountKey{}).(cooldownAccount); ok && account.id != c.refusedKey().id {
+		return // the refusal belongs to a configuration since replaced
 	}
 	function := apiFunction(ctx)
 	r := &c.refused
@@ -396,7 +433,7 @@ func (c *Client) noteAccountUndecided(ctx context.Context) {
 func (c *Client) noteAccountAccepted(function string, began time.Time) {
 	r := &c.refused
 	r.mu.Lock()
-	if r.account != c.cooldownAccount() {
+	if r.account != c.refusedKey() {
 		r.mu.Unlock()
 		return
 	}
@@ -485,9 +522,6 @@ func (c *Client) endRefused(all bool) {
 // (which can be a ban or a challenge, never called a wrong key), and ""
 // when no rest worth telling of holds.
 func (c *Client) refusedHealth(ctx context.Context) string {
-	if c.Config().UsesBackend() {
-		return ""
-	}
 	c.refused.mu.Lock()
 	defer c.refused.mu.Unlock()
 	c.loadRefusedLocked(ctx)

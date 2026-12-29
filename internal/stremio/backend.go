@@ -205,6 +205,9 @@ func (b *Backend) Search(ctx context.Context, req core.SearchRequest, reserve fu
 		if rl := rateLimited(err); rl != nil {
 			return nil, rl
 		}
+		if rf := accountRefused(err); rf != nil {
+			return nil, rf
+		}
 		if ctx.Err() == nil {
 			core.NoteSearchIncomplete(ctx)
 			slog.Default().Warn("stremio: manifest not read, title not asked", "host", b.base.Host, "err", err)
@@ -260,6 +263,18 @@ func (b *Backend) Search(ctx context.Context, req core.SearchRequest, reserve fu
 				}
 				return nil, rl
 			}
+			if rf := accountRefused(err); rf != nil {
+				if succeeded > 0 {
+					incomplete = true
+					if firstErr == nil {
+						firstErr = rf
+					}
+					newznab.NoteBackendAccountRefused(ctx, rf)
+					slog.Default().Warn("stremio: stream lookup refused", "host", b.base.Host, "kind", look.kind, "id", look.id, "err", err)
+					break
+				}
+				return nil, rf
+			}
 			if ctx.Err() != nil {
 				return nil, err
 			}
@@ -299,6 +314,16 @@ func (b *Backend) Search(ctx context.Context, req core.SearchRequest, reserve fu
 	}
 	b.logSkipped(totalNoHash, totalAmbiguous)
 	return merged, nil
+}
+
+// accountRefused is err as an account refusal when the addon turned
+// Ether away (401/403), else nil. The indexer client rests it then.
+func accountRefused(err error) *newznab.AccountRefusedError {
+	var he *httpError
+	if errors.As(err, &he) && (he.status == http.StatusUnauthorized || he.status == http.StatusForbidden) {
+		return &newznab.AccountRefusedError{Code: he.status, Err: err}
+	}
+	return nil
 }
 
 // rateLimited is err as a rate limit when the addon asked Ether to wait,

@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -101,22 +100,7 @@ func TestDVRClusterDatabaseOutage(t *testing.T) {
 			peerDB := db
 			if row.isolated {
 				peerAvailable = store.NewAvailability(now)
-				var schema string
-				if err := db.QueryRowContext(ctx, "SELECT current_schema()").Scan(&schema); err != nil {
-					t.Fatal(err)
-				}
-				address, err := url.Parse(rawURL)
-				if err != nil {
-					t.Fatal(err)
-				}
-				q := address.Query()
-				q.Set("search_path", schema)
-				address.RawQuery = q.Encode()
-				peerDB, err = store.OpenPostgresMonitor(address.String())
-				if err != nil {
-					t.Fatal(err)
-				}
-				t.Cleanup(func() { peerDB.Close() })
+				peerDB = dvrOutagePeerPool(t, db, rawURL)
 			}
 			type request struct {
 				delay time.Duration

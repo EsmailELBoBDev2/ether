@@ -14,7 +14,7 @@ import (
 
 type fakeGuide map[int64][]Programme
 
-func TestRecordingFolderUsageReturnsUnfinishedCheckpoints(t *testing.T) {
+func TestRecordingFolderBytesIncludesPendingRemoval(t *testing.T) {
 	ctx := t.Context()
 	db := store.OpenTest(t)
 	st := NewStore(db, time.Now)
@@ -29,9 +29,9 @@ func TestRecordingFolderUsageReturnsUnfinishedCheckpoints(t *testing.T) {
 	if _, err := db.ExecContext(ctx, `INSERT INTO livetv_dvr_removals(id,path,size_bytes,retry_ms) VALUES('removal','old.ts',7,0)`); err != nil {
 		t.Fatal(err)
 	}
-	usage, err := st.FolderUsage(ctx)
-	if err != nil || usage.Bytes != 143 || !slices.Equal(usage.Current, []RecordingFileSize{{Path: "open.ts", Bytes: 36}}) {
-		t.Fatalf("folder usage: %+v, %v", usage, err)
+	used, err := st.RecordingFolderBytes(ctx)
+	if err != nil || used != 143 {
+		t.Fatalf("folder usage: %d, %v", used, err)
 	}
 }
 

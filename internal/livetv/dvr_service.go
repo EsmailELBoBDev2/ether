@@ -49,10 +49,10 @@ type dvrRuntime struct {
 	mu     sync.Mutex
 	active map[string]*dvrRecorder
 
-	storageMu     sync.Mutex
-	appendBudget  dvrAppendBudget
-	reserved      map[string]int64
-	watchedCursor map[string]dvr.Recording
+	storageMu        sync.Mutex
+	diskReservations dvrDiskReservations
+	reserved         map[string]int64
+	watchedCursor    map[string]dvr.Recording
 
 	// tune opens the live session a job records; tests replace it.
 	tune func(context.Context, *core.User, string, core.ClientCaps, string) (SessionInfo, error)

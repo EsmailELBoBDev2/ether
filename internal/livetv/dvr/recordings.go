@@ -270,47 +270,12 @@ func (s *Store) Totals(ctx context.Context, userID int64) (RecordingTotals, erro
 	return t, err
 }
 
-type RecordingFileSize struct {
-	Path  string
-	Bytes int64
-}
-
-type RecordingFolderUsage struct {
-	Bytes   int64
-	Current []RecordingFileSize
-}
-
-// FolderUsage reads committed totals and the checkpoints of unfinished
-// files in one snapshot. A volume can hold more bytes than those checkpoints.
-func (s *Store) FolderUsage(ctx context.Context) (RecordingFolderUsage, error) {
-	return recordingFolderUsage(ctx, s.db)
-}
-
-type recordingUsageReader interface {
-	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
-}
-
-func recordingFolderUsage(ctx context.Context, db recordingUsageReader) (RecordingFolderUsage, error) {
-	rows, err := db.QueryContext(ctx, `SELECT '', COALESCE((SELECT bytes FROM livetv_dvr_totals WHERE user_id=0),0)
-		+ COALESCE((SELECT SUM(size_bytes) FROM livetv_dvr_removals),0)
-		UNION ALL SELECT path,size_bytes FROM livetv_dvr_recordings WHERE status='recording' AND path<>''`)
-	if err != nil {
-		return RecordingFolderUsage{}, err
-	}
-	defer rows.Close()
-	var usage RecordingFolderUsage
-	for rows.Next() {
-		var file RecordingFileSize
-		if err := rows.Scan(&file.Path, &file.Bytes); err != nil {
-			return RecordingFolderUsage{}, err
-		}
-		if file.Path == "" {
-			usage.Bytes = file.Bytes
-		} else {
-			usage.Current = append(usage.Current, file)
-		}
-	}
-	return usage, rows.Err()
+// RecordingFolderBytes includes committed media pending removal.
+func (s *Store) RecordingFolderBytes(ctx context.Context) (int64, error) {
+	var size int64
+	err := s.db.QueryRowContext(ctx, `SELECT COALESCE((SELECT bytes FROM livetv_dvr_totals WHERE user_id=0),0)
+		+ COALESCE((SELECT SUM(size_bytes) FROM livetv_dvr_removals),0)`).Scan(&size)
+	return size, err
 }
 
 // DeleteRecording removes the row. The caller deletes the file.

@@ -8,11 +8,14 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/livetv/dvr"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 func TestDVRCappedSchedulerPreservesOrReclaimsSpace(t *testing.T) {
@@ -23,10 +26,15 @@ func TestDVRCappedSchedulerPreservesOrReclaimsSpace(t *testing.T) {
 		checkpoint int
 		older      int
 		piece      int
+		outage     bool
+		protected  bool
 	}{
 		{name: "takeover with no older file", checkpoint: 6 * mib, piece: mib},
 		{name: "takeover preserves the older file", checkpoint: 4 * mib, older: 2 * mib, piece: mib},
-		{name: "healthy high bitrate reclaims space", older: 4 * mib, piece: 2 * mib},
+		{name: "healthy preflight makes room", older: 8 * mib, piece: mib},
+		{name: "healthy preflight refuses protected recordings", older: 8 * mib, piece: mib, protected: true},
+		{name: "healthy high bitrate reaches the next cleanup", older: 4 * mib, piece: 2 * mib},
+		{name: "buffered high bitrate reaches the next cleanup", older: 4 * mib, piece: 2 * mib, outage: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -36,6 +44,23 @@ func TestDVRCappedSchedulerPreservesOrReclaimsSpace(t *testing.T) {
 			o := Options{Now: now, Clustered: func() bool { return true }, WorkAllowed: func() bool { return false },
 				DVR:       func() DVRSettings { return DVRSettings{Dir: dir, MaxBytes: 10 * mib, Placed: true} },
 				InputUser: func(context.Context) (*core.User, error) { return owner, nil }}
+			var wire *dvrDatabaseWire
+			if row.outage {
+				raw := os.Getenv(store.TestPostgresEnv)
+				if raw == "" {
+					t.Skip("requires PostgreSQL")
+				}
+				var address string
+				wire, address = newDVRDatabaseWire(t, raw)
+				db, err := store.OpenTestPostgres(ctx, address)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { db.Close() })
+				defer wire.switchTo("")
+				o.DB = db
+				o.Database = store.NewAvailability(now)
+			}
 			peer := testService(t, o)
 			o.DB = peer.o.DB
 			first := testService(t, o)
@@ -60,7 +85,7 @@ func TestDVRCappedSchedulerPreservesOrReclaimsSpace(t *testing.T) {
 					t.Fatal(err)
 				}
 				older := dvr.Recording{ID: "older", Path: olderPath, UserID: owner.ID, JobID: "older",
-					Status: dvr.JobCompleted, SizeBytes: int64(row.older), Created: start.Add(-time.Hour)}
+					Status: dvr.JobCompleted, SizeBytes: int64(row.older), Protect: row.protected, Created: start.Add(-time.Hour)}
 				if err := first.recorder.store.SaveRecording(ctx, &older); err != nil {
 					t.Fatal(err)
 				}
@@ -86,14 +111,45 @@ func TestDVRCappedSchedulerPreservesOrReclaimsSpace(t *testing.T) {
 			}
 			tl := newOwnedTimeline("capped recording", peer.logger(), now, 0, nil)
 			tl.target, tl.lastPDT = time.Second, start
+			publish := func(i int, data []byte) {
+				tl.mu.Lock()
+				tl.publishLocked(&ownedSegment{data: data, dur: time.Second, ext: "ts"}, start.Add(time.Duration(i+1)*time.Second))
+				tl.mu.Unlock()
+			}
+			var finalPiece []byte
 			for i := range 4 {
 				data := bytes.Repeat([]byte{byte('a' + i)}, row.piece)
-				tl.publishLocked(&ownedSegment{data: data, dur: time.Second, ext: "ts"}, start.Add(time.Duration(i+1)*time.Second))
+				if row.outage && i == 3 {
+					finalPiece = data
+				} else {
+					publish(i, data)
+				}
 				want = append(want, data...)
 			}
+			var buffered atomic.Bool
 			peer.recorder.tune = func(ctx context.Context, _ *core.User, _ string, caps core.ClientCaps, _ string) (SessionInfo, error) {
 				peer.recorder.mu.Lock()
-				peer.recorder.active[job.ID].waitFor = advance
+				r := peer.recorder.active[job.ID]
+				r.waitFor = advance
+				if row.outage {
+					cut := false
+					r.waitFor = func(ctx context.Context, delay time.Duration) {
+						if !cut {
+							rec, err := peer.recorder.store.RecordingForJob(ctx, job.ID)
+							if err != nil || rec.SizeBytes != int64(3*row.piece) {
+								t.Errorf("checkpoint before SQL cut: %d, %v", rec.SizeBytes, err)
+							}
+							wire.switchTo("refused")
+							o.Database.Fail(errors.New("fixture connection refused"))
+							publish(3, finalPiece)
+							cut = true
+						} else if r.buffer.bytes != 0 && !buffered.Swap(true) {
+							wire.switchTo("")
+							o.Database.OK()
+						}
+						advance(ctx, delay)
+					}
+				}
 				peer.recorder.mu.Unlock()
 				ss := &session{info: SessionInfo{ID: job.ID, Channel: channel, UserID: owner.ID, StartedAt: now()},
 					ctx: ctx, user: *owner, caps: caps, ready: true, last: now(), owned: &ownedLease{tl: tl, release: func() {}}}
@@ -115,7 +171,19 @@ func TestDVRCappedSchedulerPreservesOrReclaimsSpace(t *testing.T) {
 				}
 				time.Sleep(10 * time.Millisecond)
 			}
+			if row.outage && !buffered.Load() {
+				t.Error("the last piece was never buffered while SQL was disconnected")
+			}
 			got, jobErr := peer.recorder.store.Job(ctx, job.ID)
+			if row.protected {
+				if jobErr != nil || got.Status != dvr.JobFailed || got.Reason != "the recordings folder is full" {
+					t.Fatalf("healthy preflight: %s, %s, %v", got.Status, got.Reason, jobErr)
+				}
+				if _, err := os.Stat(olderPath); err != nil {
+					t.Fatalf("protected recording was removed: %v", err)
+				}
+				return
+			}
 			rec, recErr := peer.recorder.store.RecordingForJob(ctx, job.ID)
 			data, fileErr := os.ReadFile(rec.Path)
 			if jobErr != nil || recErr != nil || fileErr != nil || got.Status != dvr.JobCompleted ||
@@ -125,8 +193,23 @@ func TestDVRCappedSchedulerPreservesOrReclaimsSpace(t *testing.T) {
 			}
 			if row.older != 0 {
 				_, err := os.Stat(olderPath)
-				if row.checkpoint != 0 && err != nil || row.checkpoint == 0 && !os.IsNotExist(err) {
-					t.Errorf("older file after capped recording: %v", err)
+				if row.checkpoint != 0 || row.piece == 2*mib {
+					if err != nil {
+						t.Errorf("recording removed a film before cleanup: %v", err)
+					}
+				} else if !os.IsNotExist(err) {
+					t.Errorf("healthy preflight did not reclaim space: %v", err)
+				}
+				if row.piece == 2*mib {
+					if err := peer.recorder.sweepStorage(ctx); err != nil {
+						t.Fatal(err)
+					}
+					if _, err := os.Stat(olderPath); !os.IsNotExist(err) {
+						t.Errorf("ordinary cleanup did not remove the old film: %v", err)
+					}
+					if usage, err := peer.recorder.store.RecordingFolderBytes(ctx); err != nil || usage != int64(len(want)) {
+						t.Errorf("folder after cleanup: %d, %v", usage, err)
+					}
 				}
 			}
 		})
@@ -201,7 +284,127 @@ func TestDVRReclaimStopsAfterCancellation(t *testing.T) {
 		cancel()
 		return true, time.Time{}
 	})
-	if err := s.recorder.reclaimDVRAppendSpace(ctx, 6); !errors.Is(err, context.Canceled) || watchChecks != 1 {
+	if err := func() error { _, err := s.recorder.cleanStorage(ctx, 6); return err }(); !errors.Is(err, context.Canceled) || watchChecks != 1 {
 		t.Fatalf("cleanup after cancellation: %v, checked %d recordings", err, watchChecks)
+	}
+}
+
+func TestDVRConcurrentReclaimKeepsSecondOldRecording(t *testing.T) {
+	raw := os.Getenv(store.TestPostgresEnv)
+	if raw == "" {
+		t.Skip("requires PostgreSQL")
+	}
+	mockDVRFreeSpace(t)
+	ctx := t.Context()
+	dir, now := t.TempDir(), time.Now()
+	db := store.OpenTest(t)
+	peerDB := dvrOutagePeerPool(t, db, raw)
+	o := Options{DB: db, Clustered: func() bool { return true },
+		DVR: func() DVRSettings { return DVRSettings{Dir: dir, MaxBytes: 100, Placed: true} }}
+	a := testService(t, o)
+	o.DB = peerDB
+	b := testService(t, o)
+	for i, id := range []string{"older-x", "older-y"} {
+		path := filepath.Join(dir, id+".ts")
+		if err := os.WriteFile(path, make([]byte, 10), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		rec := dvr.Recording{ID: id, Path: path, JobID: id, UserID: 1, Status: dvr.JobCompleted,
+			SizeBytes: 10, Created: now.Add(time.Duration(i-2) * time.Hour)}
+		if err := a.recorder.store.SaveRecording(ctx, &rec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	type writer struct {
+		r    *dvrRecorder
+		file *os.File
+		rec  dvr.Recording
+		done func()
+	}
+	first := dvrProgress{bytes: 40, duration: time.Second,
+		capture: dvr.CaptureProgress{End: now.Add(time.Second)}}
+	next := first
+	next.bytes += 2
+	makeWriter := func(s *Service, id string) writer {
+		t.Helper()
+		job := dvr.Job{ID: id, UserID: 1, Programme: dvr.Programme{
+			ID: id, ChannelID: "fixture", Title: "Programme", Start: now, End: now.Add(time.Minute),
+		}}
+		if err := s.recorder.store.InsertJob(ctx, &job); err != nil {
+			t.Fatal(err)
+		}
+		r := &dvrRecorder{d: s.recorder, job: job}
+		release := claimDVRFixture(t, r)
+		rec, file, err := r.open(ctx)
+		if err != nil || file == nil {
+			t.Fatalf("open %s: %v", id, err)
+		}
+		t.Cleanup(func() { file.Close() })
+		if _, err := r.writeProgress(ctx, file, &rec, first, 0, bytes.Repeat([]byte("x"), 40)); err != nil {
+			t.Fatal(err)
+		}
+		return writer{r: r, file: file, rec: rec, done: release}
+	}
+	one, two := makeWriter(a, "writer-a"), makeWriter(b, "writer-b")
+	defer one.done()
+	defer two.done()
+	if err := one.r.appendWithLease(ctx, one.file, &one.rec, first, next, nil, []byte("A|")); err != nil {
+		t.Fatal(err)
+	}
+	if err := two.r.appendWithLease(ctx, two.file, &two.rec, first, next, nil, []byte("B|")); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"older-x", "older-y"} {
+		if _, err := os.Stat(filepath.Join(dir, id+".ts")); err != nil {
+			t.Fatalf("an append removed %s before cleanup: %v", id, err)
+		}
+	}
+	watching, resume := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(resume) })
+	defer release()
+	pause := sync.OnceFunc(func() {
+		close(watching)
+		<-resume
+	})
+	b.SetDVRWatched(func(rec dvr.Recording) (bool, time.Time) {
+		if rec.ID == "older-x" {
+			pause()
+		}
+		return true, now
+	})
+	cleanCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- b.recorder.sweepStorage(cleanCtx) }()
+	select {
+	case <-watching:
+	case err := <-done:
+		t.Fatalf("peer never saw the old recordings: %v", err)
+	case <-time.After(3 * time.Second):
+		release()
+		<-done
+		t.Fatal("peer never reached the watched check")
+	}
+	errFirst := a.recorder.sweepStorage(cleanCtx)
+	_, before := os.Stat(filepath.Join(dir, "older-x.ts"))
+	release()
+	if errSecond := <-done; errFirst != nil || errSecond != nil || before != nil {
+		t.Fatalf("competing cleanup did not skip its turn: %v, %v, old recording %v", errFirst, errSecond, before)
+	}
+	for i, w := range []writer{one, two} {
+		data, fileErr := os.ReadFile(w.rec.Path + dvrPartialSuffix)
+		saved, dbErr := a.recorder.store.RecordingForJob(ctx, w.r.job.ID)
+		if fileErr != nil || dbErr != nil || len(data) != 42 || data[40] != byte('A'+i) || saved.SizeBytes != 42 {
+			t.Fatalf("writer %d: %q, checkpoint %d, errors %v and %v", i, data, saved.SizeBytes, fileErr, dbErr)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "older-x.ts")); !os.IsNotExist(err) {
+		t.Errorf("the first old recording should make room for both appends: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "older-y.ts")); err != nil {
+		t.Errorf("the other old recording was removed: %v", err)
+	}
+	if _, err := a.recorder.store.Recording(ctx, "older-y"); err != nil {
+		t.Errorf("the other old recording's row was removed: %v", err)
 	}
 }

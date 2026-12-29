@@ -28,7 +28,9 @@ func dvrOutagePeerPool(t *testing.T, db *sql.DB, address string) *sql.DB {
 	q := endpoint.Query()
 	q.Set("search_path", schema)
 	endpoint.RawQuery = q.Encode()
-	peer, err := store.OpenPostgresMonitor(endpoint.String())
+	// A recorder needs a query connection while the cleanup lease is held
+	// on the separate lock pool.
+	peer, _, err := store.OpenWith(t.Context(), store.Options{URL: endpoint.String()})
 	if err != nil {
 		t.Fatal(err)
 	}

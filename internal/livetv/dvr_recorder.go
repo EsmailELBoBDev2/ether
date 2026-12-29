@@ -184,8 +184,8 @@ func (r *dvrRecorder) run(parent context.Context) {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if reason := r.d.preflight(ctx, r.job); reason != "" {
-			return dvrPreflightFailure(reason)
+		if err := r.d.preflight(ctx, r.job); err != nil {
+			return err
 		}
 		return ctx.Err()
 	}
@@ -203,7 +203,7 @@ func (r *dvrRecorder) run(parent context.Context) {
 			r.finishOrFail(bg, reason.Error())
 			return
 		}
-		if errors.Is(err, dvr.ErrLeaseLost) {
+		if errors.Is(err, dvr.ErrLeaseLost) || errors.Is(err, errDVRStorageBusy) {
 			return
 		}
 		if dvrDatabaseError(err) {
@@ -277,11 +277,6 @@ func (r *dvrRecorder) run(parent context.Context) {
 	}
 	if errors.Is(writeErr, ErrDVRNotAllowed) {
 		prog.permissionWithdrawn()
-		writeErr = nil
-	}
-	if errors.Is(writeErr, errDVRFolderFull) {
-		prog.gaps++
-		prog.lastErr = errDVRFolderFull.Error()
 		writeErr = nil
 	}
 	if writeErr == nil {
@@ -536,7 +531,6 @@ func (r *dvrRecorder) openDVRFile(dir string, rec *dvr.Recording) (*os.File, err
 			_ = f.Close()
 			return nil, err
 		}
-		r.d.trimmedDVRBytes(info.Size() - rec.SizeBytes)
 	} else {
 		rec.SizeBytes = info.Size()
 	}

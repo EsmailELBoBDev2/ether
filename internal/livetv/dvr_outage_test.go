@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -175,8 +176,8 @@ func TestDVRStandaloneDatabaseOutage(t *testing.T) {
 		{name: "programme ends before return", outage: 20 * time.Second, ends: true},
 		{name: "permission withdrawn after last piece", outage: 20 * time.Second, ends: true, withdraw: true},
 		{name: "disk reserve while disconnected", outage: 20 * time.Second, reserve: true},
-		{name: "recordings folder limit while disconnected", outage: 20 * time.Second, folder: true},
-		{name: "folder limit across two outages and a recount", outage: 20 * time.Second, folder: true, recount: true},
+		{name: "full folder through a five minute outage", outage: 5 * time.Minute, folder: true},
+		{name: "folder cleanup waits for offline checkpoint", outage: 20 * time.Second, folder: true, recount: true},
 		{name: "silent database", outage: 20 * time.Second, silent: true},
 		{name: "hang followed by refusal", outage: 20 * time.Second, silent: true, thenDrop: true},
 	} {
@@ -196,7 +197,7 @@ func TestDVRStandaloneDatabaseOutage(t *testing.T) {
 			availability := store.NewAvailability(now)
 			settings := DVRSettings{Dir: dir}
 			if row.folder {
-				settings.MaxBytes = 35 << 20
+				settings.MaxBytes = int64(end.Sub(start)/time.Second)*dvrBytesPerSecond + 8<<20
 			}
 			s := testService(t, Options{DB: db, Now: now, Database: availability, WorkAllowed: func() bool { return false },
 				DVR: func() DVRSettings { return settings }, InputUser: func(context.Context) (*core.User, error) { return owner, nil }})
@@ -241,7 +242,7 @@ func TestDVRStandaloneDatabaseOutage(t *testing.T) {
 			piece := func(n int) string {
 				label := fmt.Sprintf("piece-%03d|", n)
 				if row.folder {
-					label += strings.Repeat("x", (3<<20)-len(label))
+					label += strings.Repeat("x", (256<<10)-len(label))
 				}
 				return label
 			}
@@ -264,6 +265,7 @@ func TestDVRStandaloneDatabaseOutage(t *testing.T) {
 				s.mu.Unlock()
 				return ss.info, nil
 			}
+			olderPath := filepath.Join(dir, "older.ts")
 			lost, recovered, recounted := false, false, false
 			var held *time.Timer
 			defer func() {
@@ -274,6 +276,23 @@ func TestDVRStandaloneDatabaseOutage(t *testing.T) {
 			r.waitFor = func(ctx context.Context, wait time.Duration) {
 				advance(ctx, wait)
 				if !lost && !now().Before(cut) {
+					if row.folder {
+						saved, err := s.recorder.store.RecordingForJob(ctx, job.ID)
+						if err != nil || saved.SizeBytes == 0 {
+							t.Fatalf("checkpoint before filling the folder: %d, %v", saved.SizeBytes, err)
+						}
+						old := dvr.Recording{ID: "older-" + id, JobID: "older-" + id, Path: olderPath, UserID: owner.ID,
+							Status: dvr.JobCompleted, SizeBytes: settings.MaxBytes - saved.SizeBytes, Created: start.Add(-time.Hour)}
+						if err := os.WriteFile(old.Path, nil, 0o600); err != nil {
+							t.Fatal(err)
+						}
+						if err := os.Truncate(old.Path, old.SizeBytes); err != nil {
+							t.Fatal(err)
+						}
+						if err := s.recorder.store.SaveRecording(ctx, &old); err != nil {
+							t.Fatal(err)
+						}
+					}
 					if row.outage > dvrLeaseFor {
 						if _, err := db.ExecContext(ctx, "UPDATE livetv_dvr_leases SET until_ms=1 WHERE job_id=?", job.ID); err != nil {
 							t.Fatal(err)
@@ -293,13 +312,11 @@ func TestDVRStandaloneDatabaseOutage(t *testing.T) {
 				if row.recount && lost && !recounted && !now().Before(start.Add(22*time.Second)) {
 					wire.switchTo("")
 					availability.OK()
-					totals, totalsErr := s.recorder.store.Totals(ctx, 0)
-					s.recorder.storageMu.Lock()
-					space, err := s.recorder.cleanStorage(ctx, 0)
-					s.recorder.storageMu.Unlock()
-					if totalsErr != nil || totals.Bytes != 6<<20 || err != nil || space.Used != 33<<20 || !r.offline.Load() {
-						t.Errorf("recount lost uncheckpointed media: database %d, budget %d, errors %v and %v",
-							totals.Bytes, space.Used, totalsErr, err)
+					if err := s.recorder.sweepStorage(ctx); err != nil || !r.offline.Load() {
+						t.Errorf("cleanup while the checkpoint was offline: %v", err)
+					}
+					if _, err := os.Stat(olderPath); err != nil {
+						t.Errorf("cleanup deleted the older file before the checkpoint: %v", err)
 					}
 					wire.switchTo("refused")
 					availability.Fail(errors.New("connection refused after recount"))
@@ -351,11 +368,18 @@ func TestDVRStandaloneDatabaseOutage(t *testing.T) {
 				expected = int(reserveAt.Sub(start) / (2 * time.Second))
 			}
 			if row.folder {
-				status = dvr.JobPartial
-				expected = 11
-				job, err := s.recorder.store.Job(ctx, job.ID)
-				if err != nil || job.Reason != "the recordings folder is full" {
-					t.Errorf("recordings folder limit: job reason %q, err %v", job.Reason, err)
+				if _, err := os.Stat(olderPath); err != nil {
+					t.Errorf("the recorder removed the old recording during the outage: %v", err)
+				}
+				total, err := s.recorder.store.RecordingFolderBytes(ctx)
+				if err != nil || total <= settings.MaxBytes {
+					t.Errorf("completed recording should have exceeded the cap: %d, %v", total, err)
+				}
+				if err := s.recorder.sweepStorage(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if total, err = s.recorder.store.RecordingFolderBytes(ctx); err != nil || total != rec.SizeBytes || total > settings.MaxBytes {
+					t.Errorf("ordinary cleanup left %d bytes, want %d: %v", total, rec.SizeBytes, err)
 				}
 			}
 			if row.withdraw {

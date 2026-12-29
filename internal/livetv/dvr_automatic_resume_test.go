@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -41,22 +40,7 @@ func TestDVRClusterAutomaticallyContinues(t *testing.T) {
 			}
 			t.Cleanup(func() { db.Close() })
 			defer wire.switchTo("")
-			var schema string
-			if err := db.QueryRowContext(ctx, "SELECT current_schema()").Scan(&schema); err != nil {
-				t.Fatal(err)
-			}
-			address, err := url.Parse(proxyURL)
-			if err != nil {
-				t.Fatal(err)
-			}
-			q := address.Query()
-			q.Set("search_path", schema)
-			address.RawQuery = q.Encode()
-			peerDB, err := store.OpenPostgresMonitor(address.String())
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { peerDB.Close() })
+			peerDB := dvrOutagePeerPool(t, db, proxyURL)
 			available := store.NewAvailability(nil)
 			dir := t.TempDir()
 			owner := &core.User{ID: 1, IsOwner: true}

@@ -259,6 +259,12 @@ func (a *archiveVolumesSource) ReleasePausedBuffers() {
 	}
 }
 
+func (a *archiveVolumesSource) StopFetching() {
+	for _, vol := range a.vols {
+		vol.StopFetching()
+	}
+}
+
 func (a *archiveVolumesSource) Close() error {
 	var first error
 	a.closeOnce.Do(func() {
@@ -271,6 +277,10 @@ func (a *archiveVolumesSource) Close() error {
 	return first
 }
 
+// StopFetching cancels provider work without waiting for disk reads or
+// releasing the source's index. Close can run once its readers finish.
+func (s *source) StopFetching() { s.cancel() }
+
 // Close stops read-ahead and releases the index. Safe to call twice.
 func (s *source) Close() error {
 	s.mu.Lock()
@@ -280,7 +290,7 @@ func (s *source) Close() error {
 	}
 	s.closed = true
 	s.mu.Unlock()
-	s.cancel()
+	s.StopFetching()
 	s.raWG.Wait()
 	if debuggate.Enabled(context.Background(), s.e.log) {
 		s.e.log.Debug("stream: source closed",
@@ -1208,7 +1218,7 @@ func (s *source) startRA(fn func() bool) bool {
 		return false
 	}
 	s.mu.Lock()
-	if s.closed {
+	if s.closed || s.ctx.Err() != nil {
 		s.mu.Unlock()
 		<-s.raSem
 		return false
@@ -1217,7 +1227,7 @@ func (s *source) startRA(fn func() bool) bool {
 	s.mu.Unlock()
 	go func() {
 		defer s.raWG.Done()
-		progress := fn()
+		progress := s.ctx.Err() == nil && fn()
 		<-s.raSem
 		if progress {
 			s.kickReadAhead()

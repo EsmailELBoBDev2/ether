@@ -168,11 +168,22 @@ func (g *generation) release() {
 	}
 }
 
-// retire stops new reads and closes the source when the last read ends.
-func (g *generation) retire() {
+// stopFetching leaves file ownership with in-flight reads. A cache call
+// that cannot be canceled must not keep an idle provider fetching.
+func (g *generation) stopFetching() {
 	if g.cancel != nil {
 		g.cancel()
 	}
+	if shared, ok := g.share.(*sharedSource); ok {
+		shared.stopFetching()
+		return
+	}
+	stopMediaSourceFetching(g.src)
+}
+
+// retire stops new reads and closes the source when the last read ends.
+func (g *generation) retire() {
+	g.stopFetching()
 	g.mu.Lock()
 	if g.retired {
 		g.mu.Unlock()

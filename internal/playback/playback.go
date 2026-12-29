@@ -3226,6 +3226,9 @@ func (m *Manager) detachSessionLocked(s *session) *generation {
 }
 
 func (m *Manager) finishSessionStop(ctx context.Context, s *session, g *generation) {
+	if g != nil {
+		g.stopFetching()
+	}
 	id := s.id
 	s.mu.Lock()
 	delivered := s.startupMediaDeliveredLocked()

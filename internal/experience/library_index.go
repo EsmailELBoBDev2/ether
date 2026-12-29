@@ -1,7 +1,6 @@
 package experience
 
 import (
-	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -416,7 +415,7 @@ func applyViewerBrowseFilter(filter core.Filter, v *core.User, ex LibraryPageExc
 func MergeShareFilter(filter, share core.Filter) (out core.Filter, none bool) {
 	filter.ContentRatings, none = intersectRatingAllow(filter.ContentRatings, share.ContentRatings)
 	filter.ExcludeContentRatings = append(append([]string{}, share.ExcludeContentRatings...), filter.ExcludeContentRatings...)
-	filter.MinContentRating = cmp.Or(filter.MinContentRating, share.MinContentRating)
+	filter.MinContentRating = raiseRating(filter.MinContentRating, share.MinContentRating)
 	filter.MaxContentRating = tightenRating(filter.MaxContentRating, share.MaxContentRating)
 	filter.IncludeCollectionNames = append(append([]string{}, share.IncludeCollectionNames...), filter.IncludeCollectionNames...)
 	filter.ExcludeCollectionNames = append(append([]string{}, share.ExcludeCollectionNames...), filter.ExcludeCollectionNames...)
@@ -445,6 +444,14 @@ func intersectRatingAllow(a, b []string) ([]string, bool) {
 		}
 	}
 	return out, len(out) == 0
+}
+
+// raiseRating is tightenRating for a lower bound: the higher of the two counts.
+func raiseRating(current, extra string) string {
+	if extra != "" && (current == "" || contentrating.EnforceLevelOf(extra) > contentrating.EnforceLevelOf(current)) {
+		return extra
+	}
+	return current
 }
 
 func tightenRating(current, extra string) string {

@@ -287,9 +287,14 @@ type Filter struct {
 	Languages              []string        `json:"languages,omitempty"`
 	Countries              []string        `json:"countries,omitempty"`
 	ExcludeCountries       []string        `json:"excludeCountries,omitempty"`
-	ContentRatings         []string        `json:"contentRatings,omitempty"`
-	ExcludeContentRatings  []string        `json:"excludeContentRatings,omitempty"`
-	MaxContentRating       string          `json:"maxContentRating,omitempty"` // per-user limit
+	// RequireImages admits only titles that have at least one of the named
+	// image kinds ("poster", "backdrop", "logo", the frontend.Image kinds
+	// a list row can show). Any-of, as Jellyfin's imageTypes. An episode's
+	// still counts as its poster, as it does on the row.
+	RequireImages         []string `json:"-"`
+	ContentRatings        []string `json:"contentRatings,omitempty"`
+	ExcludeContentRatings []string `json:"excludeContentRatings,omitempty"`
+	MaxContentRating      string   `json:"maxContentRating,omitempty"` // per-user limit
 	// SaferPlexRating applies cached Plex content-rating levels in SQL
 	// together with MaxContentRating so paging and counts stay correct.
 	SaferPlexRating bool `json:"-"`

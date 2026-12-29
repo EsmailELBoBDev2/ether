@@ -234,7 +234,9 @@ func TestPreviewPins(t *testing.T) {
 			if err != nil || space.Protected != 10 || !c.Has("a", 0) || previews(c).PreviewRoom("a", [8]byte{}, 1) {
 				t.Fatal("retention pin ignored")
 			}
-			if err := c.Unpin("a", reason); err != nil || c.Has("a", 0) {
+			err = c.Unpin("a", reason)
+			c.waitEvict()
+			if err != nil || c.Has("a", 0) {
 				t.Fatalf("left over share: %v", err)
 			}
 		})

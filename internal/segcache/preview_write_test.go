@@ -804,7 +804,9 @@ func TestPreviewIdleFilms(t *testing.T) {
 		if p.PreviewRoom("film", tag, 1) {
 			t.Fatal("pinned pictures don't count")
 		}
-		if err := c.Unpin("idle", "owner"); err != nil || c.previewUsed.Load() != 20 {
+		err := c.Unpin("idle", "owner")
+		c.waitEvict()
+		if err != nil || c.previewUsed.Load() != 20 {
 			t.Fatalf("%d bytes after the last pin: %v", c.previewUsed.Load(), err)
 		}
 		putPicture(t, c, "film", 0, 1)
@@ -812,7 +814,9 @@ func TestPreviewIdleFilms(t *testing.T) {
 		if n := c.previewUsed.Load(); n != 40 {
 			t.Fatalf("%d bytes, want two shares", n)
 		}
-		if err := c.Unpin("film", livePlaybackPin); err != nil || c.previewUsed.Load() != 20 {
+		err = c.Unpin("film", livePlaybackPin)
+		c.waitEvict()
+		if err != nil || c.previewUsed.Load() != 20 {
 			t.Fatalf("%d bytes after the last viewer: %v", c.previewUsed.Load(), err)
 		}
 	})

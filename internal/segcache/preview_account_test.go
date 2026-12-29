@@ -86,3 +86,20 @@ func TestPreviewKeptBytes(t *testing.T) {
 		t.Fatal("played picture missing")
 	}
 }
+
+func TestPreviewReplacesStuckPiece(t *testing.T) {
+	c := marginCacheT(t, true, 1000, 0)
+	empty := c.AdmissibleRoom()
+	mustPut(t, c, "film", 0, make([]byte, 100))
+	c.mu.Lock()
+	e := c.rels["film"].segs[0]
+	c.dropLocked(e)
+	c.finishDroppedLocked(e, false)
+	c.mu.Unlock()
+	if err := putPreview(c, "film", 0, 10); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.AdmissibleRoom(); got != empty {
+		t.Errorf("room %d, want %d", got, empty)
+	}
+}

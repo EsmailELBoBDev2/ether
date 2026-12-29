@@ -107,7 +107,10 @@ func TestRefusingBackendRestsLikeAnIndexer(t *testing.T) {
 	if fb.searches != 1 {
 		t.Fatalf("refusing backend was searched %d times for 5 searches, want 1", fb.searches)
 	}
-	c = New(cfg, db, opts) // a restart
+	// Manager.Close drains the queued refusal before a normal restart.
+	c.closeUsage(ctx)
+	c = New(cfg, db, opts)
+	defer c.closeUsage(ctx)
 	if _, err := c.Search(ctx, core.SearchRequest{Type: core.TypeMovie, Title: "Film"}); err == nil {
 		t.Fatal("search after restart: want an error")
 	}

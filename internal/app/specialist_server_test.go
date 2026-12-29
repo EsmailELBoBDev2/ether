@@ -13,6 +13,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/clusterconfig"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/diagnostics"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/identity"
 	"github.com/braedonsaunders/ether/internal/plextv"
@@ -41,6 +42,9 @@ func TestServerRoleConstructionBoundary(t *testing.T) {
 		t.Fatal("unexpected fresh server sessions")
 	}
 	_ = a.overlayFacts(context.Background(), &core.User{ID: 1}, &core.Title{Key: core.MovieKey(1), Type: core.TypeMovie}, false, true)
+	if _, ok := a.frontends.broker.LatestDecision(core.MovieKey(1)); ok {
+		t.Fatal("unexpected trace without a resolver")
+	}
 	if a.privateServicesReady() {
 		t.Fatal("public server ready before listener installation")
 	}
@@ -59,6 +63,7 @@ func testSpecialistServer(t *testing.T) *App {
 	t.Cleanup(func() { cfg.Close() })
 	ca, key := privateIssuerFiles(t, dir)
 	a := &App{opts: Options{DataDir: dir}, cfg: cfg, db: store.OpenTest(t), log: slog.New(slog.NewTextHandler(io.Discard, nil)), deployment: &deploymentRuntime{settings: clusterconfig.Deployment{Roles: config.NodeRoles{config.RoleServer}, LedgerCapacity: 4096, Capacity: 1, ClockBoundKnown: true, CAFile: ca, CAKeyFile: key, RootsFile: ca, InternalAddress: "https://127.0.0.1:32401"}}}
+	a.support = diagnostics.New(diagnostics.Deps{})
 	a.perf = newPerfObserver(a.log)
 	a.closers = append(a.closers, a.perf.close)
 	if err = a.buildCluster(store.SQLite); err != nil {
@@ -115,18 +120,30 @@ func TestSpecialistPlexConversion(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer rt.close()
-	for _, available := range []bool{true, false} {
+	for _, row := range []struct {
+		route     string
+		available bool
+	}{{"decision", true}, {"start.m3u8", true}, {"decision", false}} {
+		available := row.available
 		a.clusterVideo.Store(available)
 
-		req := httptest.NewRequest("GET", fmt.Sprintf("/video/:/transcode/universal/decision?path=/library/metadata/%d&directPlay=0&directStream=0&maxVideoBitrate=500&protocol=hls&mediaIndex=0&partIndex=0&videoResolution=640x360&videoQuality=60&location=lan&hasMDE=1&session=spec%v", title.Key, available), nil)
+		req := httptest.NewRequest("GET", fmt.Sprintf("/video/:/transcode/universal/%s?path=/library/metadata/%d&directPlay=0&directStream=0&maxVideoBitrate=500&protocol=hls&mediaIndex=0&partIndex=0&videoResolution=640x360&videoQuality=60&location=lan&hasMDE=1&session=spec%v%s", row.route, title.Key, available, row.route), nil)
 		req.Host = "192.168.1.2:32400"
 		req.RemoteAddr = "192.168.1.20:5000"
-		req.Header.Set("X-Plex-Client-Identifier", fmt.Sprint("lan-tv-", available))
+		req.Header.Set("X-Plex-Client-Identifier", fmt.Sprint("lan-tv-", available, row.route))
 		req.Header.Set("X-Plex-Product", "Plex Web")
 		req.Header.Set("X-Plex-Platform", "Chrome")
 		req.Header.Set("X-Plex-Version", "4.156.0")
 		rec := httptest.NewRecorder()
 		rt.plexHandler().ServeHTTP(rec, req)
+		if row.route == "start.m3u8" {
+			// No real worker is installed in this fixture. The start should reach
+			// the ordinary unavailable response, even with support observation.
+			if rec.Code != 404 {
+				t.Errorf("start.m3u8 status %d", rec.Code)
+			}
+			continue
+		}
 		want := "Conversion OK"
 		if !available {
 			want = "No video converter is available"

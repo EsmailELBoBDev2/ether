@@ -5,12 +5,51 @@ import (
 	"encoding/binary"
 	"strings"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/core"
 )
 
-// RepeatHEVCPicture builds a hold from the source IDR without a new
+// HoldAudio reads the codec configuration, since the sample entry alone
+// can report stereo for a surround channel.
+func HoldAudio(init []byte) (core.StreamInfo, bool) {
+	var sound core.StreamInfo
+	boxes, _ := readBoxes(init, 0, len(init))
+	for _, box := range boxes {
+		if box.typ != "moov" {
+			continue
+		}
+		kids, _ := readBoxes(init, box.start+box.hdr, box.end)
+		for _, trak := range kids {
+			if trak.typ != "trak" {
+				continue
+			}
+			ti, err := parseTrak(init, box, trak)
+			if err != nil {
+				return core.StreamInfo{}, false
+			}
+			if ti.Handler != "soun" {
+				continue
+			}
+			if sound.Codec != "" {
+				return core.StreamInfo{}, false
+			}
+			stsd, ok := path(init, trak, "mdia", "minf", "stbl", "stsd")
+			if !ok {
+				return core.StreamInfo{}, false
+			}
+			entries, err := readBoxes(init, stsd.start+stsd.hdr+8, stsd.end)
+			if err != nil || len(entries) != 1 || mp4Audio(init, entries[0], &sound) != nil {
+				return core.StreamInfo{}, false
+			}
+		}
+	}
+	return sound, sound.Codec != ""
+}
+
+// RepeatHEVCPicture builds a hold from the source random access picture without a new
 // sample description. Unknown layouts, encrypted samples and dependent
 // pictures cannot be used to keep a decoder alive.
-func RepeatHEVCPicture(init, media []byte, duration time.Duration, silence []byte) []byte {
+func RepeatHEVCPicture(init, media []byte, duration time.Duration, silence []byte, samples uint32) []byte {
 	tracks, err := ParseDASHInit(init)
 	if err != nil || len(tracks) != 2 || len(silence) == 0 || duration <= 0 || duration > 3*time.Second {
 		return nil
@@ -23,7 +62,7 @@ func RepeatHEVCPicture(init, media []byte, duration time.Duration, silence []byt
 			audio = tr
 		}
 	}
-	if !(strings.HasPrefix(video.Codec, "hvc1") || strings.HasPrefix(video.Codec, "hev1")) || video.Timescale == 0 || audio.Timescale != 48000 || audio.Channels != 2 || audio.Codec != "mp4a.40.2" {
+	if !(strings.HasPrefix(video.Codec, "hvc1") || strings.HasPrefix(video.Codec, "hev1")) || video.Timescale == 0 || audio.Timescale == 0 || samples == 0 || (audio.Codec != "mp4a.40.2" && audio.Codec != "ac-3" && audio.Codec != "ec-3") {
 		return nil
 	}
 	boxes, err := readBoxes(media, 0, len(media))
@@ -49,7 +88,7 @@ func RepeatHEVCPicture(init, media []byte, duration time.Duration, silence []byt
 			break
 		}
 	}
-	idr := false
+	independent := false
 	for rest := sample; len(rest) > 0; {
 		if len(rest) < 6 {
 			return nil
@@ -63,11 +102,11 @@ func RepeatHEVCPicture(init, media []byte, duration time.Duration, silence []byt
 			if kind != 19 && kind != 20 {
 				return nil
 			}
-			idr = true
+			independent = true
 		}
 		rest = rest[n+4:]
 	}
-	if !idr {
+	if !independent {
 		return nil
 	}
 	var out []byte
@@ -82,13 +121,13 @@ func RepeatHEVCPicture(init, media []byte, duration time.Duration, silence []byt
 		if tr.Kind == "video" {
 			frag.samples = []fragSample{{dur: ticks, size: uint32(len(data))}}
 		} else {
-			frames := int(ticks / 1024)
-			if frames == 0 || ticks%1024 != 0 {
+			frames := int(ticks / samples)
+			if frames == 0 || ticks%samples != 0 {
 				return nil
 			}
 			data = bytes.Repeat(silence, frames)
 			for range frames {
-				frag.samples = append(frag.samples, fragSample{dur: 1024, size: uint32(len(silence))})
+				frag.samples = append(frag.samples, fragSample{dur: samples, size: uint32(len(silence))})
 			}
 		}
 		out = append(out, frag.moof()...)

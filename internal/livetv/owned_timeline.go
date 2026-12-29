@@ -744,8 +744,17 @@ func (t *ownedTimeline) tickLocked(now time.Time) {
 			(quiet || inputFailed || outputLate) && elapsed >= t.nextDueLocked() {
 			t.holdChecked = true
 			last := t.window[len(t.window)-1]
-			if !last.slate && last.key.method == "" && last.data != nil {
-				t.heldPicture = t.holdHEVCLocked(last)
+			var reason string
+			switch {
+			case last.key.method != "":
+				reason = "encrypted"
+			case last.slate || last.data == nil:
+				reason = "no source picture"
+			default:
+				t.heldPicture, reason = t.holdHEVCLocked(last)
+			}
+			if reason != "" {
+				t.log.Info("copied HEVC hold unavailable", "reason", reason)
 			}
 		}
 		if veto && t.heldPicture == nil {
@@ -1352,10 +1361,10 @@ func (t *ownedTimeline) slateProfileLocked() slateProfile {
 		case "aac", "ac3", "eac3":
 			p.audio = a.codec
 		}
-		if a.codec == "aac" && a.rate > 0 {
+		if p.audio == a.codec && a.rate > 0 {
 			p.sampleRate = a.rate
 		}
-		if a.codec == "aac" && a.channels > 0 {
+		if p.audio == a.codec && a.channels > 0 {
 			p.channels = a.channels
 		}
 	}
@@ -1374,6 +1383,9 @@ func (t *ownedTimeline) slateProfileLocked() slateProfile {
 			case "mp4a", "ac-3", "ec-3":
 				p.audio = map[string]string{"mp4a": "aac", "ac-3": "ac3", "ec-3": "eac3"}[codec]
 				p.sampleRate, p.channels = tr.SampleRate, tr.Channels
+				if a, ok := transcode.HoldAudio(t.resources[t.mapRes].data); ok {
+					p.sampleRate, p.channels = a.SampleRate, a.Channels
+				}
 			}
 		}
 	} else if p.container == "" {

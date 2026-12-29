@@ -2,25 +2,32 @@ package livetv
 
 import (
 	"bytes"
+	"fmt"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/transcode"
 )
 
 // repeatTS keeps the source's tables, parameter sets and complete opening
-// IDR. Replaying a converted picture, even in HEVC, can strand the decoder.
-func repeatTS(seg *ownedSegment, dur time.Duration) *slateClip {
+// random access picture. Replaying a converted picture, even in HEVC, can strand the decoder.
+func repeatTS(seg *ownedSegment, dur time.Duration) (*slateClip, string) {
 	b := seg.data
 	pics := readTSPictures(b, "hevc")
-	if !pics.opens || pics.first < 0 || len(seg.format.audio) != 1 {
-		return nil
+	if len(seg.format.audio) != 1 {
+		return nil, fmt.Sprintf("%d audio tracks", len(seg.format.audio))
 	}
-	a := seg.format.audio[0]
-	if a.codec != "aac" || a.rate != 48000 || a.channels != 2 {
-		return nil
+	if !pics.opens || pics.first < 0 {
+		return nil, "parameter sets missing from first picture"
+	}
+	a, ok := silenceFor(seg.format.audio[0], dur)
+	if !ok {
+		return nil, soundReason(seg.format.audio[0])
+	}
+	end, ok := a.endPTS(b)
+	if !ok {
+		return nil, "incomplete or unsupported audio frames"
 	}
 	var video, es []byte
-	var pts uint64
 	for i := pics.first; i+tsPacket <= len(b); i += tsPacket {
 		pkt := b[i : i+tsPacket]
 		if int(pkt[1]&31)<<8|int(pkt[2]) != pics.pid {
@@ -32,15 +39,14 @@ func repeatTS(seg *ownedSegment, dur time.Duration) *slateClip {
 				break
 			}
 			if len(pl) < 14 || pl[7]&128 == 0 || 9+int(pl[8]) > len(pl) {
-				return nil
+				return nil, "invalid video PES"
 			}
-			pts = parsePESTime(pl[9:14])
 			pl = pl[9+int(pl[8]):]
 		}
 		video = append(video, pkt...)
 		es = append(es, pl...)
 	}
-	var vps, sps, pps, idr bool
+	var vps, sps, pps, idr, cra bool
 	for i := 0; i+5 < len(es); i++ {
 		if es[i] != 0 || es[i+1] != 0 || es[i+2] != 1 {
 			continue
@@ -54,11 +60,23 @@ func repeatTS(seg *ownedSegment, dur time.Duration) *slateClip {
 			pps = true
 		case 19, 20:
 			idr = true
+		case 21:
+			cra = true
+		default:
+			if (es[i+3]>>1)&63 < 32 {
+				return nil, "dependent picture"
+			}
 		}
 	}
 	desc, _ := pictureDescription(es, "hevc")
-	if !vps || !sps || !pps || !idr || !bytes.Equal(desc, pics.description) {
-		return nil
+	if !vps || !sps || !pps || !bytes.Equal(desc, pics.description) {
+		return nil, "missing or changed VPS/SPS/PPS"
+	}
+	if cra {
+		return nil, "CRA picture"
+	}
+	if !idr {
+		return nil, "no random access picture"
 	}
 	// Carry the input's continuity counters across the boundary.
 	cc := map[uint16]byte{}
@@ -68,41 +86,52 @@ func repeatTS(seg *ownedSegment, dur time.Duration) *slateClip {
 			cc[uint16(pkt[1]&31)<<8|uint16(pkt[2])] = pkt[3] & 15
 		}
 	}
-	data := append(pics.tables, video...)
-	// One silent AAC-LC access unit per 1024 samples. Keep complete frames
-	// and time the next hold from the actual sample count.
-	frames := (dur*48000/time.Second + 512) / 1024
-	if frames <= 0 {
-		return nil
-	}
-	for i := range frames {
-		pkt := bytes.Repeat([]byte{0xff}, tsPacket)
-		pkt[0], pkt[1], pkt[2], pkt[3] = 0x47, 0x40|byte(a.pid>>8), byte(a.pid), 0x30
-		payload := []byte{0, 0, 1, 0xc0, 0, 21, 0x80, 0x80, 5, 0x21, 0, 1, 0, 1,
-			0xff, 0xf1, 0x4c, 0x80, 1, 0xbf, 0xfc, 0x21, 0x10, 0, 0, 0, 0x1c}
-		shiftPESTime(payload[9:14], int64(pts)+int64(i)*1920)
-		pkt[4], pkt[5] = byte(tsPacket-5-len(payload)), 0
-		copy(pkt[tsPacket-len(payload):], payload)
-		data = append(data, pkt...)
-	}
-	return &slateClip{ext: "ts", data: shiftTS(data, int64(seg.dur.Seconds()*90000+0.5), cc), dur: frames * 1024 * time.Second / 48000}
+	data := pics.tables
+	data = append(data, video...)
+	delta := int64(seg.dur.Seconds()*90000 + 0.5)
+	data = a.appendTS(data, end-delta)
+	return &slateClip{ext: "ts", data: shiftTS(data, delta, cc), dur: a.duration()}, ""
 }
 
-func (t *ownedTimeline) holdHEVCLocked(seg *ownedSegment) *slateClip {
+func (t *ownedTimeline) holdHEVCLocked(seg *ownedSegment) (*slateClip, string) {
 	dur := min(2*time.Second, t.target)
 	if seg.ext == "ts" {
 		return repeatTS(seg, dur)
 	}
 	if seg.mapRes == "" {
-		return nil
+		return nil, "no init"
 	}
 	init := t.resources[seg.mapRes].data
-	frames := (dur*48000/time.Second + 512) / 1024
-	dur = frames * 1024 * time.Second / 48000
-	silence := []byte{0x21, 0x10, 0, 0, 0, 0x1c}
-	data := transcode.RepeatHEVCPicture(init, seg.data, dur, silence)
-	if data == nil {
-		return nil
+	tracks, _ := transcode.ParseDASHInit(init)
+	n := 0
+	for _, tr := range tracks {
+		if tr.Kind == "audio" {
+			n++
+		}
 	}
-	return &slateClip{ext: "m4s", dur: dur, data: data, initRes: seg.mapRes, scales: mp4Timescales(init)}
+	if n != 1 {
+		return nil, fmt.Sprintf("%d audio tracks", n)
+	}
+	sound, ok := transcode.HoldAudio(init)
+	if !ok {
+		return nil, "unsupported audio description"
+	}
+	a, ok := silenceFor(audioFormat{codec: sound.Codec, rate: sound.SampleRate, channels: sound.Channels}, dur)
+	if !ok {
+		return nil, soundReason(audioFormat{codec: sound.Codec, rate: sound.SampleRate, channels: sound.Channels})
+	}
+	dur = a.duration()
+	unit := a.unit
+	if sound.Codec == "aac" {
+		unit = unit[7:]
+	}
+	data := transcode.RepeatHEVCPicture(init, seg.data, dur, unit, uint32(a.samples))
+	if data == nil {
+		return nil, "dependent picture or unsupported fragment"
+	}
+	return &slateClip{ext: "m4s", dur: dur, data: data, initRes: seg.mapRes, scales: mp4Timescales(init)}, ""
+}
+
+func soundReason(a audioFormat) string {
+	return fmt.Sprintf("unsupported audio %s %d Hz %d channels", a.codec, a.rate, a.channels)
 }

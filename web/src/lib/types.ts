@@ -707,6 +707,9 @@ export interface EtherConfig {
     migrationNote?: { at: string; dismissed: boolean } | null;
   };
   transcode: {
+    seekPreviews?: boolean;
+    /** Make thumbnails before anyone seeks. */
+    seekPreviewsAhead?: boolean;
     pauseReleaseMinutes?: number;
     videoTranscoding?: "on" | "off";
     ffmpegPath: string;

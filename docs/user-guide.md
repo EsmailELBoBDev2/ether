@@ -1044,7 +1044,18 @@ file under these names:
   environment, use `ETHER_USENET_STAGED_HEALTH=true` or `false`.
 
 Preview thumbnails appear while a title plays and fill in as playback
-progresses.
+progresses. There are two ways:
+
+- When someone drags the seek bar, Ether makes the ones they look at.
+- **Thumbnails ahead of time** makes one for every 10 seconds before anyone
+  seeks, for the parts of the video that have already loaded. It never downloads
+  anything for them. For a 4K film on a server without a graphics chip that
+  takes about 3 % of one processor core. Playing, converting and thumbnails that
+  someone waits for always go first. It is on unless you switch it off under
+  **Playback > Streams & transcoding**; your choice stays when you update.
+  Without **Seek previews** it does nothing.
+
+Thumbnails are kept in the data folder, so the next play finds them.
 
 If a Plex Media Server that uses the same local files has already made
 thumbnails, Ether can show those instead. Give Ether read-only access to the

@@ -1104,6 +1104,12 @@ func (c *Cache) peekReleaseDisk(ctx context.Context, id string) core.ReleaseCach
 // SetBudget changes the budget (<=0 = unlimited) and evicts immediately if
 // the cache is now over it.
 func (c *Cache) SetBudget(budget int64) {
+	c.SetBudgetBeforeEviction(budget, nil)
+}
+
+// SetBudgetBeforeEviction publishes the admission cap before trimming other
+// data on the same budget, then runs the media cache's eviction pass.
+func (c *Cache) SetBudgetBeforeEviction(budget int64, beforeEviction func()) {
 	if c.shared != nil {
 		if fallback := c.shared.localFallback(); fallback != nil {
 			fallback.SetBudget(budget)
@@ -1116,6 +1122,9 @@ func (c *Cache) SetBudget(budget int64) {
 	c.checkBudgetTransitionLocked(&pending)
 	c.mu.Unlock()
 	c.publishPendingEvents(pending)
+	if beforeEviction != nil {
+		beforeEviction()
+	}
 	c.evict()
 }
 

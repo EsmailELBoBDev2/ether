@@ -287,6 +287,10 @@ func (s *Service) encodeSlate(ctx context.Context, c Channel, p slateProfile) (*
 	}
 	var stderr limitedBuffer
 	cmd.Stderr = &stderr
+	// The slate uses a software encoder even on a hardware-equipped server.
+	if processor, ok := s.transcoder().(interface{ TrackSoftwareEncode() func() }); ok {
+		defer processor.TrackSoftwareEncode()()
+	}
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}

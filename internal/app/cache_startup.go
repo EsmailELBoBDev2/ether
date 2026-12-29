@@ -48,6 +48,15 @@ func (a *App) openStartupCache(ctx context.Context, cfg config.Config) (vault.St
 
 func (a *App) tryCacheBackend(ctx context.Context, policy config.Cache, sharedPolicy, passThrough bool) (vault.Store, error) {
 	dir := policy.Dir
+	mediaBudget := policy.BudgetBytes
+	if a.previewDisk != nil {
+		var share int64
+		mediaBudget, share, _ = seekPreviewCacheBudgets(policy, a.cfg.Read().Transcode)
+		if share < a.previewDisk.Budget() {
+			a.previewDisk.SetBudget(share)
+			a.previewDisk.Trim()
+		}
+	}
 	var (
 		cache *segcache.Cache
 		err   error
@@ -72,7 +81,7 @@ func (a *App) tryCacheBackend(ctx context.Context, policy config.Cache, sharedPo
 		}
 	default:
 		if err = segcache.ValidateLocalMount(dir); err == nil {
-			cache, err = segcache.Open(dir, policy.BudgetBytes, a.log)
+			cache, err = segcache.Open(dir, mediaBudget, a.log)
 		}
 	}
 	if err != nil {

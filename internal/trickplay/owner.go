@@ -104,6 +104,18 @@ func (p *borrowed) TrickplayPending(id string, slot int) bool {
 	return ok && work.TrickplayPending(id, slot)
 }
 
+func (p *borrowed) TrickplayAhead() bool {
+	ahead, ok := p.TrickplayProvider.(core.TrickplayAhead)
+	return ok && ahead.TrickplayAhead()
+}
+
+func (p *borrowed) TrickplayAheadFollowing(key, input string, at time.Duration) bool {
+	ahead, ok := p.TrickplayProvider.(interface {
+		TrickplayAheadFollowing(key, input string, at time.Duration) bool
+	})
+	return ok && ahead.TrickplayAheadFollowing(key, input, at)
+}
+
 func (p *borrowed) TrickplayFailed(id string, request *core.TrickplayRequest) bool {
 	failures, ok := p.TrickplayProvider.(core.TrickplayFailures)
 	return ok && failures.TrickplayFailed(id, request)
@@ -188,6 +200,8 @@ func (l *lease) Release(cancelIfIdle bool) {
 		delete(o.holders, l.release)
 		if cancelIfIdle {
 			o.cancel(l.release)
+		} else if ahead, ok := o.backend.(interface{ LeaveTrickplayAhead(string) }); ok {
+			ahead.LeaveTrickplayAhead(l.release)
 		}
 	}
 }

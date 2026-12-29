@@ -90,7 +90,8 @@ type generation struct {
 	finishSource         func(error)
 	res                  *core.Resolution
 	info                 core.MediaInfo
-	pluginAudioHeader    bool // prepared from verified audio headers for original-file delivery
+	previewMediaVersion  atomic.Uint64 // changes when an ahead preview’s media snapshot changes
+	pluginAudioHeader    bool          // prepared from verified audio headers for original-file delivery
 	audioFallback        *core.AudioFallbackTracks
 	tmap                 TimeMap
 
@@ -166,11 +167,22 @@ func (g *generation) release() {
 	}
 }
 
-// retire stops new reads and closes the source when the last read ends.
-func (g *generation) retire() {
+// stopFetching leaves file ownership with in-flight reads. A cache call
+// that cannot be canceled must not keep an idle provider fetching.
+func (g *generation) stopFetching() {
 	if g.cancel != nil {
 		g.cancel()
 	}
+	if shared, ok := g.share.(*sharedSource); ok {
+		shared.stopFetching()
+		return
+	}
+	stopMediaSourceFetching(g.src)
+}
+
+// retire stops new reads and closes the source when the last read ends.
+func (g *generation) retire() {
+	g.stopFetching()
 	g.mu.Lock()
 	if g.retired {
 		g.mu.Unlock()
@@ -227,6 +239,7 @@ func (g *generation) setIndex(points []IndexPoint, source core.KeyframeIndexSour
 	} else {
 		g.info.KeyframesSource = ""
 	}
+	g.previewMediaVersion.Add(1)
 	g.mu.Unlock()
 }
 
@@ -259,6 +272,7 @@ func (g *generation) publishInfo(info core.MediaInfo, observation core.PlaybackS
 	g.info = info
 	g.observation = observation
 	g.tmap = tmap
+	g.previewMediaVersion.Add(1)
 	g.mu.Unlock()
 }
 

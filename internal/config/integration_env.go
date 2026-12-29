@@ -299,6 +299,7 @@ func integrationEnvironmentLocks() (map[string]settingLock, error) {
 	}
 	for _, setting := range []struct{ path, variable string }{
 		{"transcode.seekPreviews", "ETHER_SEEK_PREVIEWS"},
+		{"transcode.seekPreviewsAhead", "ETHER_SEEK_PREVIEWS_AHEAD"},
 		{"transcode.acceptRemoteTranscodes", AcceptRemoteTranscodesEnv},
 		{"database.deferMigrations", DatabaseDeferMigrationsEnv},
 		{"resolver.oneVersionPerResolution", "ETHER_ONE_VERSION_PER_RESOLUTION"},

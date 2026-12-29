@@ -66,6 +66,7 @@ owns it.
 | `ETHER_MAINTENANCE_START`, `ETHER_MAINTENANCE_END` | `config/updates` maintenance hours. |
 | `ETHER_PLEX_MEDIA_DIR` | `transcode.plexMediaDir`. The Media folder of a Plex server that indexes the same files, mounted read-only. Local files use the seek previews stored there. |
 | `ETHER_SEEK_PREVIEWS`, `ETHER_PREFER_DIRECT_VERSIONS` | `transcode.seekPreviews` and `resolver.preferDirectVersions`. |
+| `ETHER_SEEK_PREVIEWS_AHEAD` | `transcode.seekPreviewsAhead`. |
 | `ETHER_USENET_STAGED_HEALTH`, `ETHER_USENET_SERVE_ARTICLE_PREFIX`, `ETHER_RELEASE_BLOCKLIST_URLS`, `ETHER_RELEASE_HEALTH_HUB_URL`, `ETHER_RELEASE_HEALTH_DEFAULTS` | `config/usenet` includes release health configuration and a separate environment status block for hub and list defaults. |
 | `ETHER_ARR_INTEGRATIONS`, `ETHER_USENET_PROVIDERS`, `ETHER_DEBRID_PROVIDERS`, `ETHER_SOURCES_FILE` | Dedicated Arr routes and Usenet, debrid and indexer settings. Declared rows are visible with secrets masked. Change a declared row at its source. Owner-managed rows use the normal save routes. |
 | `ETHER_DEBRID_DEFAULT_URLS`, `ETHER_DEBRID_DEFAULT_URLS_LOCKED`, `ETHER_REAL_DEBRID_SKIP_ADD_NAMES` | `config/debrid` and the Console bootstrap supply the saved and default provider URLs and their lock state. An unlocked default can be replaced per provider. |

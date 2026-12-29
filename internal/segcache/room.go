@@ -64,11 +64,32 @@ func (c *Cache) roomForLocked(limit, resident int64) int64 {
 	} else {
 		limit = highWatermark(limit) - 1
 	}
+	return max(0, limit-c.accountedForLocked(resident))
+}
+
+// WithinLocalBudget reports whether the local cache is within its configured
+// share. A lowered budget can leave pinned bytes in place until playback ends.
+func (c *Cache) WithinLocalBudget() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.shared != nil || c.budget <= 0 {
+		return true
+	}
+	return c.indexed.Load() && (c.files == nil || c.filesKnown) && c.accountedBytesLocked() <= c.budget
+}
+
+// accountedBytesLocked is all that is on this disk, unused previews and those
+// being written included. Playback's room leaves them out, they give way to it.
+func (c *Cache) accountedBytesLocked() int64 {
+	return c.accountedForLocked(c.used + c.previewPending)
+}
+
+func (c *Cache) accountedForLocked(resident int64) int64 {
 	used := resident + c.segmentReserved + c.roomUnlinkBytes
 	if c.files != nil {
 		// Conservative against the segment volume floor when whole files
 		// live on a separate disk. Both still count against the budget.
 		used += c.fileAccounted
 	}
-	return max(0, limit-used)
+	return used
 }

@@ -114,7 +114,7 @@ func TestAFilmWaitsForANewsServerThatWentAway(t *testing.T) {
 		{name: "converted start two seconds into 35 s outage", opening: true, converted: true, out: 35 * time.Second, whole: true, after: 35 * time.Second, by: 41 * time.Second, plays: "news"},
 		{name: "converted provisional play during outage", opening: true, reported: true, converted: true, out: 35 * time.Second, whole: true, after: 35 * time.Second, by: 41 * time.Second, plays: "news"},
 		{name: "converted, refused for 25 s", out: 25 * time.Second, converted: true, whole: true, after: 25 * time.Second, by: 31 * time.Second, plays: "news"},
-		{name: "converted with a torrent before outage", late: true, after: 3 * time.Second, converted: true, out: 35 * time.Second, torrent: true, by: 20 * time.Second, plays: "other"},
+		{name: "converted with a torrent before outage", late: true, after: time.Second, converted: true, out: 35 * time.Second, torrent: true, by: 2 * time.Second, plays: "other"},
 		{name: "converted with a torrent", converted: true, out: 35 * time.Second, torrent: true, by: 20 * time.Second, plays: "other"},
 		{name: "converted opening with a torrent", opening: true, converted: true, out: 35 * time.Second, torrent: true, by: 20 * time.Second, plays: "other"},
 		{name: "with a torrent", out: 35 * time.Second, torrent: true, by: 20 * time.Second, plays: "other"},
@@ -130,11 +130,15 @@ func TestAFilmWaitsForANewsServerThatWentAway(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				var back atomic.Int64
+				var back, retiredDials, retiredBodies atomic.Int64
+				var watched atomic.Pointer[generation]
 				out := func() time.Duration { return time.Until(time.Unix(0, back.Load())) }
 				silent := slog.New(slog.NewTextHandler(io.Discard, nil))
 				fetcher := usenet.New([]config.UsenetProvider{srv.Provider("news", 4)}, usenet.Options{Logger: silent, MinIdle: -1, KeepAlive: -1,
 					DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+						if old := watched.Load(); old != nil && old.ctx.Err() != nil {
+							retiredDials.Add(1)
+						}
 						if d := out(); d > 0 {
 							if !tc.hangs {
 								return nil, &net.OpError{Op: "dial", Net: network, Err: syscall.ECONNREFUSED}
@@ -209,21 +213,31 @@ func TestAFilmWaitsForANewsServerThatWentAway(t *testing.T) {
 				}
 
 				began := time.Now()
+				var outageStarted chan struct{}
+				var bodiesBefore int
 				if tc.late {
-					// Keep the old encoder range in flight across the switch.
+					outageStarted = make(chan struct{})
+					bodiesBefore = srv.Stats().Commands["BODY"]
+					g := s.current()
+					watched.Store(g)
+					// Start the old encoder range before changing copies. The
+					// provider would still be holding it when the outage begins.
 					srv.SetFault(func(cmd, _ string) nntptest.Fault {
 						if cmd == "BODY" {
+							if s.current() != g {
+								retiredBodies.Add(1)
+							}
 							return nntptest.Fault{Delay: 4 * time.Second}
 						}
 						return nntptest.Fault{}
 					})
-					g := s.current()
 					time.AfterFunc(time.Second, func() {
 						if g.waitsForConnection() || !h.m.startDownFailover(s, g, 40*time.Second, failoverOpts{reason: "switch before outage", hardStall: true}) {
 							t.Error("could not switch while connected")
 						}
 					})
 					time.AfterFunc(3*time.Second, func() {
+						defer close(outageStarted)
 						if s.current() == g {
 							t.Error("outage preceded the switch")
 						}
@@ -278,6 +292,21 @@ func TestAFilmWaitsForANewsServerThatWentAway(t *testing.T) {
 				if whole := err == nil && s.current().releaseID() == "news" && bytes.Equal(got.Bytes(), film[from:from+n]); whole != tc.whole {
 					t.Errorf("%d bytes, then %v", got.Len(), err)
 				}
+				if tc.late {
+					if err != nil || srv.Stats().Commands["BODY"] <= bodiesBefore {
+						t.Fatalf("old encoder range did not retire after a provider read: %v", err)
+					}
+					<-outageStarted
+					var replacement bytes.Buffer
+					err := encoderReads(t, h, s, &replacement, from, n, 0)
+					if err != nil || replacement.Len() != n {
+						t.Errorf("replacement encoder range during the outage: %d bytes, %v", replacement.Len(), err)
+					}
+					synctest.Wait()
+					if bodies, opened := retiredBodies.Load(), retiredDials.Load(); bodies != 0 || opened != 0 {
+						t.Errorf("retired provider received %d article requests and %d dial attempts", bodies, opened)
+					}
+				}
 				if tc.quiet && !errors.Is(err, core.ErrSourceUnavailable) {
 					t.Errorf("the response ended with %v", err)
 				}
@@ -312,16 +341,21 @@ func encoderReads(t *testing.T, h *harness, s *session, w *bytes.Buffer, from, n
 	for name, value := range headers {
 		r.Header.Set(name, value)
 	}
-	for _, at := range []time.Duration{5 * time.Second, out - time.Second, out + 10*time.Second} {
-		time.AfterFunc(at, func() {
-			if waits := scope.EncoderInputRefused(); waits != (at < out && s.current() == g) && (at != 5*time.Second || s.current() == g) {
-				t.Errorf("after %v the encoder's input waits for the server: %v", at, waits)
-			}
-		})
+	if out > 0 {
+		for _, at := range []time.Duration{5 * time.Second, out - time.Second, out + 10*time.Second} {
+			time.AfterFunc(at, func() {
+				if waits := scope.EncoderInputRefused(); waits != (at < out && s.current() == g) && (at != 5*time.Second || s.current() == g) {
+					t.Errorf("after %v the encoder's input waits for the server: %v", at, waits)
+				}
+			})
+		}
 	}
 	answer := httptest.NewRecorder()
 	answer.Body = w
 	h.m.serveLoopback(answer, r)
+	if out == 0 && answer.Code != http.StatusPartialContent {
+		return fmt.Errorf("replacement encoder range returned HTTP %d", answer.Code)
+	}
 	return nil
 }
 

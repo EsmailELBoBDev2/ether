@@ -189,30 +189,6 @@ export function inOwnerGroup(channel: ChannelSummary, groupId: string): boolean 
   return channel.ownerGroupIds?.includes(groupId) ?? false;
 }
 
-export type ChannelCounts = {
-  all: number;
-  live: number;
-  favorites: number;
-  virtual: number;
-  iptv: number;
-  off: number;
-  missing: number;
-};
-export type ChannelGroup = {
-  key: string;
-  sourceId?: string;
-  kind: "virtual" | "iptv";
-  count: number;
-  start: number;
-};
-export type ChannelPage = {
-  channels: Channel[];
-  total: number;
-  counts: ChannelCounts;
-  groups: ChannelGroup[];
-  coverage: Record<string, boolean>;
-  nextNumber: string;
-};
 /** A provider group reference inside one of the owner's groups. */
 export type ProviderGroupRef = {
   sourceId: string;
@@ -795,7 +771,6 @@ export type LiveUsage = {
     gapSeconds: number;
   }[];
 };
-export const CHANNELS_PER_PAGE = 200;
 
 // Diff the two editor drafts, never a freshly refreshed channel. An import
 // may already have changed the channel when the save reaches the server.
@@ -825,29 +800,6 @@ export const tv = {
     apiFetch<PlexLineup[]>(
       `/livetv/plex-guide/lineups?country=${enc(country)}&postalCode=${enc(postalCode)}`,
     ),
-  channels: (signal?: AbortSignal) => apiFetch<Channel[]>("/livetv/channels", { signal }),
-  channelPage: (
-    q: {
-      offset?: number;
-      limit?: number;
-      q?: string;
-      filter?: string;
-      source?: string;
-      group?: string;
-      sort?: string;
-    },
-    signal?: AbortSignal,
-  ) => {
-    const p = new URLSearchParams();
-    p.set("offset", String(q.offset ?? 0));
-    p.set("limit", String(q.limit ?? CHANNELS_PER_PAGE));
-    if (q.q?.trim()) p.set("q", q.q.trim());
-    if (q.filter) p.set("filter", q.filter);
-    if (q.source) p.set("source", q.source);
-    if (q.group) p.set("group", q.group);
-    if (q.sort) p.set("sort", q.sort);
-    return apiFetch<ChannelPage>(`/livetv/channels/page?${p}`, { signal });
-  },
   channel: (id: string, signal?: AbortSignal) =>
     apiFetch<Channel>(`/livetv/channels/${enc(id)}`, { signal }),
   channelSummaries: (signal?: AbortSignal) =>

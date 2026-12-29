@@ -54,16 +54,6 @@ function mockBackend(sources: unknown[] = [], extraDescriptors: Descriptor[] = [
       if (url.endsWith("/api/collections") && method === "GET") {
         return jsonResponse({ collections: [] });
       }
-      if (url.includes("/api/livetv/channels/page") && method === "GET") {
-        return jsonResponse({
-          channels: [seedChannel],
-          total: 1,
-          counts: { all: 1, live: 1, favorites: 0, virtual: 0, iptv: 1, off: 0, missing: 1 },
-          groups: [{ key: "src-src-1", sourceId: "src-1", kind: "iptv", count: 1, start: 0 }],
-          coverage: { "ch-1": false },
-          nextNumber: "101",
-        });
-      }
       if (url.endsWith("/api/livetv/channels/summary") && method === "GET") {
         return jsonResponse([seedChannel]);
       }

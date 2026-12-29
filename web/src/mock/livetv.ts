@@ -1037,53 +1037,6 @@ export function createLiveTVMock(titles: FakeTitle[], empty = false) {
         })),
       };
     }
-    if (route === "GET /channels/page") {
-      const needle = (q.get("q") || "").toLowerCase();
-      const filter = q.get("filter") || "all";
-      const matches = (c: Channel) =>
-        filter === "all" ||
-        (filter === "virtual" || filter === "iptv"
-          ? c.kind === filter
-          : filter === "favorites"
-            ? c.favorite
-            : filter === "off"
-              ? !c.enabled
-              : filter === "missing"
-                ? !c.guideId && c.kind === "iptv"
-                : c.enabled);
-      const visible = channels.filter((c) => !c.mergedInto);
-      const all = visible.filter(
-        (c) => matches(c) && `${c.name} ${c.number}`.toLowerCase().includes(needle),
-      );
-      const offset = Number(q.get("offset") || 0),
-        limit = Number(q.get("limit") || 200);
-      const groups = [...new Set(all.map((c) => c.kind))].map((kind) => ({
-        key: kind,
-        kind,
-        count: all.filter((c) => c.kind === kind).length,
-        start: all.findIndex((c) => c.kind === kind),
-      }));
-      return {
-        body: {
-          channels: all.slice(offset, offset + limit),
-          total: all.length,
-          counts: {
-            all: channels.length,
-            live: channels.filter((c) => c.enabled).length,
-            favorites: channels.filter((c) => c.favorite).length,
-            virtual: channels.filter((c) => c.kind === "virtual").length,
-            iptv: channels.filter((c) => c.kind === "iptv").length,
-            off: channels.filter((c) => !c.enabled).length,
-            missing: channels.filter((c) => !c.guideId && c.kind === "iptv").length,
-          },
-          groups,
-          coverage: Object.fromEntries(
-            channels.map((c) => [c.id, c.kind === "virtual" || Boolean(c.guideId)]),
-          ),
-          nextNumber: String(Math.max(0, ...channels.map((c) => Number(c.number))) + 1),
-        },
-      };
-    }
     if (
       method === "GET" &&
       seg[1] === "channels" &&

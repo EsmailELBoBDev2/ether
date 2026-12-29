@@ -2174,7 +2174,16 @@ func (p *relayProducer) switchSource(ctx context.Context, ss *session, c Channel
 	info, dec, cut := p.info, p.dec, p.cut
 	p.mu.Unlock()
 	if probe {
+		// ffprobe can reload a live list twice in each of its two passes.
+		// The opening read already has the answer for this target interval.
+		grant := p.s.sessionGrant(ss)
+		if grant != nil {
+			grant.beginBackupProbe(ss.sniffedManifestFor(raw))
+		}
 		probed, err := p.s.probeSessionInput(sctx, ss)
+		if grant != nil {
+			grant.emptyProbe.Store(nil)
+		}
 		if err != nil {
 			return err
 		}

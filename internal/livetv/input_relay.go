@@ -83,8 +83,34 @@ type cachedManifest struct {
 	isMaster bool
 }
 
+// Only a backup probe can reuse an empty live window. Each opening
+// gets a new grant, and the player must always see fresh reloads.
+type emptyProbeWindow struct {
+	list  *cachedManifest
+	until time.Time
+}
+
+func (g *inputGrant) beginBackupProbe(cm *cachedManifest) {
+	if cm == nil || !cm.hls || cm.isMaster || bytes.Contains(cm.body, []byte("#EXTINF:")) {
+		return
+	}
+	m := parseHLSMedia(cm.body, cm.base)
+	if m.ended || m.master || len(m.segs) != 0 || m.target <= 0 {
+		return
+	}
+	g.emptyProbe.Store(&emptyProbeWindow{list: cm, until: time.Now().Add(m.target)})
+}
+
+func (g *inputGrant) probeWindow(raw string) *cachedManifest {
+	if window := g.emptyProbe.Load(); window != nil && window.list.raw == raw && time.Now().Before(window.until) {
+		return window.list
+	}
+	return nil
+}
+
 type inputGrant struct {
 	firstStart          atomic.Bool
+	emptyProbe          atomic.Pointer[emptyProbeWindow]
 	policy              streamURLPolicy
 	finite              bool
 	copyInput           *sharedCopyInput
@@ -911,6 +937,12 @@ func (s *Service) serveInputRelay(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	// The input itself is read through its shared provider connection.
+	if root {
+		if cm := g.probeWindow(raw); cm != nil {
+			s.serveRelayManifest(w, g, raw, cm.base, bytes.NewReader(cm.body), true)
+			return
+		}
+	}
 	if root && s.serveTapped(w, r, g, raw) {
 		return
 	}

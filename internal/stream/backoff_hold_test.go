@@ -403,3 +403,111 @@ func TestWaitingReadsLetAProviderRest(t *testing.T) {
 		}
 	}
 }
+
+func TestAnotherCopySkipsRefusedConnectionRest(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const part = 64 << 10
+		srv := nntptest.Start(t, nntptest.Options{Pipe: true})
+		posted, err := srv.Post(map[string][]byte{"video.mkv": mkvBytes(41, 8*part)}, part, nntptest.PostOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var down atomic.Bool
+		var dials atomic.Int64
+		fetcher := usenet.New([]config.UsenetProvider{srv.Provider("primary", 4)}, usenet.Options{MinIdle: -1, KeepAlive: -1,
+			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+				if down.Load() {
+					dials.Add(1)
+					return nil, &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}
+				}
+				return srv.Dial(ctx, network, addr)
+			}})
+		defer fetcher.Close()
+		e := newTestEngine(t, fetcher, nil, Options{})
+		film := openSource(t, e, "film", posted.NZB).(*source)
+		down.Store(true)
+		fetcher.Redial()
+		ctx := core.WithUsenetPlaybackDemand(t.Context(), core.UsenetPlaybackDemand{Elsewhere: func() bool { return true }})
+		start := time.Now()
+		_, err = film.ReadAtContext(ctx, make([]byte, part), 5*part)
+		took := time.Since(start)
+		t.Logf("read took %v, %d dials, %v", took, dials.Load(), err)
+		if err == nil || dials.Load() == 0 || took >= time.Second {
+			t.Fatal("expected refused connection and no wait for the breaker")
+		}
+	})
+}
+
+// Only the first reader can switch to another copy. Keep its first dial
+// open until the second reader has joined exactly that segment.
+func TestProviderRestFollowsEachReader(t *testing.T) {
+	for _, shared := range []bool{true, false} {
+		t.Run(fmt.Sprintf("shared=%v", shared), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				const part = 64 << 10
+				want := mkvBytes(41, 8*part)
+				srv := nntptest.Start(t, nntptest.Options{Pipe: true})
+				posted, err := srv.Post(map[string][]byte{"video.mkv": want}, part, nntptest.PostOptions{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				var down atomic.Bool
+				var dials atomic.Int64
+				entered, release := make(chan struct{}), make(chan struct{})
+				fetcher := usenet.New([]config.UsenetProvider{srv.Provider("primary", 4)}, usenet.Options{MinIdle: -1, KeepAlive: -1,
+					DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+						if down.Load() {
+							if dials.Add(1) == 1 {
+								close(entered)
+							}
+							select {
+							case <-release:
+							case <-ctx.Done():
+								return nil, ctx.Err()
+							}
+							return nil, &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}
+						}
+						return srv.Dial(ctx, network, addr)
+					}})
+				defer fetcher.Close()
+				e := newTestEngine(t, fetcher, nil, Options{})
+				film := openSource(t, e, "film", posted.NZB).(*source)
+				down.Store(true)
+				fetcher.Redial()
+				start := time.Now()
+				var alternate atomic.Bool
+				alternate.Store(true)
+				ctx := core.WithUsenetPlaybackDemand(t.Context(), core.UsenetPlaybackDemand{Elsewhere: alternate.Load})
+				first := make(chan error, 1)
+				go func() { _, err := film.ReadAtContext(ctx, make([]byte, part), 5*part); first <- err }()
+				<-entered
+				got := make([]byte, part)
+				second := make(chan error, 1)
+				read := func(ctx context.Context) { _, err := film.ReadAtContext(ctx, got, 5*part); second <- err }
+				if shared {
+					before := e.coalesced.Load()
+					go read(t.Context())
+					synctest.Wait()
+					if e.coalesced.Load() == before {
+						t.Fatal("second read did not join")
+					}
+				}
+				close(release)
+				if err := <-first; err == nil || time.Since(start) >= time.Second {
+					t.Fatalf("first reader after %v: %v", time.Since(start), err)
+				}
+				if !shared {
+					// The alternative proved unusable. Return to this same article.
+					alternate.Store(false)
+					go read(ctx)
+				}
+				time.AfterFunc(4*time.Second, func() { down.Store(false) })
+				err = <-second
+				t.Logf("second read after %v, %d failed dials", time.Since(start), dials.Load())
+				if err != nil || !bytes.Equal(got, want[5*part:6*part]) || time.Since(start) > DefaultBackoffHold || dials.Load() > 18 {
+					t.Fatalf("second reader: %v, %d dials", err, dials.Load())
+				}
+			})
+		})
+	}
+}

@@ -353,6 +353,11 @@ func (e *Engine) segmentOnce(ctx context.Context, rel *release, pf *postedFile, 
 			parent = core.WithInterruptiblePrefetch(parent)
 		}
 		if prio == core.PriorityLive {
+			// The shared fetch has its own context. Keep the live reader's
+			// alternate check for the provider's own recovery wait as well.
+			if fo.elsewhere != nil {
+				parent = core.WithUsenetPlaybackDemand(parent, core.UsenetPlaybackDemand{Elsewhere: fo.elsewhere})
+			}
 			if core.IndependentUsenetLive(ctx) {
 				parent = core.WithIndependentUsenetLive(parent)
 			}
@@ -462,7 +467,9 @@ func (e *Engine) segmentOnce(ctx context.Context, rel *release, pf *postedFile, 
 		e.mu.Unlock()
 
 		if berr != nil {
-			if prio != core.PriorityLive || !hasCallerHold || !time.Now().Before(callerHold) {
+			// A different viewer waiting on this same article may still
+			// need it. Only detach the reader that can switch copies.
+			if prio != core.PriorityLive || !hasCallerHold || !time.Now().Before(callerHold) || (fo.elsewhere != nil && fo.elsewhere()) {
 				detach()
 				return nil, false, fmt.Errorf("stream: %s part %d: %w", pf.Name(), i+1, berr)
 			}
@@ -1242,14 +1249,7 @@ func (e *Engine) fetchFlight(ctx context.Context, fl *flight, pf *postedFile, i 
 			return seg, false, err
 		}
 		if prio == core.PriorityLive && fl != nil {
-			bw, _ := e.fetcher.(providerBackoffWaiter)
-			// A connection that could not be made is waited out only while the
-			// viewer has no other source to go on with.
-			waits := func(err error) bool {
-				return bw != nil && bw.IsProviderBackoff(err) &&
-					(errors.Is(err, core.ErrSourceResting) || fo.elsewhere == nil || !fo.elsewhere())
-			}
-			if waits(err) {
+			if bw, ok := e.fetcher.(providerBackoffWaiter); ok && bw.IsProviderBackoff(err) {
 				for {
 					until, liveCtx := e.flightHoldState(fl)
 					if until.IsZero() || liveCtx == nil || !time.Now().Before(until) || liveCtx.Err() != nil {
@@ -1275,7 +1275,7 @@ func (e *Engine) fetchFlight(ctx context.Context, fl *flight, pf *postedFile, i 
 						fo.tally.fetchedSlot(pf, i, seg)
 						return seg, false, nerr
 					}
-					if !waits(err) {
+					if !bw.IsProviderBackoff(err) {
 						break
 					}
 				}

@@ -267,8 +267,8 @@ func TestPageAndPlayAgree(t *testing.T) {
 					}
 				}
 				t.Logf("page %v then %v, Play opened %s %v", first.audio, second.audio, ps.Resolution.Release.ID, tracks)
-				if p == "silo" && ps.VersionPick != want {
-					t.Errorf("file %s selected %q, want %s", second.id, ps.VersionPick, want)
+				if ps.VersionPick != "" {
+					t.Errorf("Auto was kept as the chosen version %q", ps.VersionPick)
 				}
 				expected := []string{"eng"}
 				if !half {

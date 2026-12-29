@@ -24,7 +24,7 @@ func TestRussianSeriesAttributes(t *testing.T) {
 		t.Fatalf("feed: %d rows, %v", len(rows), err)
 	}
 	for i, row := range rows {
-		if i > 0 && (len(row.Info.Seasons) != 1 || row.Info.Seasons[0] != i) {
+		if len(row.Info.Seasons) != []int{3, 1, 1}[i] || row.Info.Seasons[0] != []int{1, 1, 2}[i] {
 			t.Errorf("item %d seasons %v", i, row.Info.Seasons)
 		}
 		if got := releaseparse.EpisodeSeriesYearFor(&row, []int{1991, 2018, 2018}[i]); got != []int{1991, 2018, 0}[i] {

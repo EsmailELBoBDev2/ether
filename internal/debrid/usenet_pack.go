@@ -97,10 +97,11 @@ func coreTrackToNZB(t *core.TrackHint) *nzb.TrackHint {
 
 func episodeHintForTarget(t *core.ReleaseTarget, singleOK bool) nzb.EpisodeHint {
 	hint := nzb.EpisodeHint{
-		Season:   t.Season,
-		Episode:  t.Episode,
-		Absolute: t.AbsoluteEpisode,
-		SingleOK: singleOK,
+		Season:          t.Season,
+		Episode:         t.Episode,
+		Absolute:        t.AbsoluteEpisode,
+		ThroughNumbered: t.ThroughNumbered,
+		SingleOK:        singleOK,
 	}
 	for _, n := range t.Aliases {
 		if n.Season > 0 && n.Episode > 0 {
@@ -548,6 +549,12 @@ func pickPackUnits(units []packUnit, t *core.ReleaseTarget) []packUnit {
 	var best, seasonCounted []packUnit
 	for _, u := range units {
 		if !fileCourMatchesTarget(u.name+".mkv", t) || !sizeGate.Accept(u.name+".mkv", u.bytes) {
+			continue
+		}
+		if t.ThroughNumbered {
+			if releaseparse.ThroughNumberedFile(u.name+".mkv", t.Season, t.Episode, t.AbsoluteEpisode) {
+				best = append(best, u)
+			}
 			continue
 		}
 		info := releaseparse.Parse(u.name)

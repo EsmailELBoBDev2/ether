@@ -572,10 +572,13 @@ func episodeSeriesYear(name string) seriesYear {
 	consider(reSeasonWord.FindStringIndex(spaced))
 	consider(reOrdinalSeasonWord.FindStringIndex(spaced))
 	consider(reMiniseriesPart.FindStringIndex(spaced))
-	consider(reRussianSeason.FindStringIndex(spaced))
-	consider(reRussianSeasonSuffix.FindStringIndex(spaced))
-	consider(reRussianEpisode.FindStringIndex(spaced))
-	consider(reRussianEpisodeSuffix.FindStringIndex(spaced))
+	if strings.IndexByte(spaced, 0xd0) >= 0 || strings.IndexByte(spaced, 0xd1) >= 0 {
+		consider(reRussianSeason.FindStringIndex(spaced))
+		consider(reRussianSeasonSuffix.FindStringIndex(spaced))
+		consider(reRussianEpisode.FindStringIndex(spaced))
+		consider(reRussianEpisodeSuffix.FindStringIndex(spaced))
+		consider(reRussianCount.FindStringIndex(spaced))
+	}
 	if cut < 0 {
 		return seriesYear{}
 	}

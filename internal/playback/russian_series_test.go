@@ -30,3 +30,13 @@ func TestRussianSeriesPacks(t *testing.T) {
 		})
 	}
 }
+
+func TestRussianPackResume(t *testing.T) {
+	title := &core.Title{Type: core.TypeEpisode, Season: 2, Episode: 5, AbsoluteEpisode: 70}
+	for file, want := range map[string]bool{"05. Начало.mkv": false, "70. Конец.mkv": true, "S02E05.mkv": true, "video.mkv": false} {
+		data := []byte(debridPayloadPrefix + `{"path":"` + file + `","target":{"season":2,"episode":5,"absoluteEpisode":70,"throughNumbered":true}}`)
+		if payloadMatchesTitle(data, title) != want {
+			t.Errorf("resume %q: want match %t", file, want)
+		}
+	}
+}

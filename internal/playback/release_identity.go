@@ -86,6 +86,9 @@ func payloadMatchesTitle(nzb []byte, title *core.Title) bool {
 		addonEpisodeSeriesConflict(baseInfo.Title, title, p.Target) {
 		return false
 	}
+	if p.Target != nil && p.Target.ThroughNumbered {
+		return releaseparse.ThroughNumberedFile(normPath, season, episode, absolute)
+	}
 	// The file's own season, else the one its nearest season folder
 	// names: in a range pack "Show.S01-S05/S02/..." the whole path reads
 	// as seasons 1 to 5 and would accept another season's file.

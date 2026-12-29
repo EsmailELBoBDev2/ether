@@ -97,7 +97,10 @@ type ReleaseTarget struct {
 	ArchivePassword string `json:"-"`
 	// FileName is the source-matched file hint, never proof of episode identity.
 	FileName string `json:"fileName,omitempty"`
-	// AbsoluteEpisode is the verified anime episode number across seasons.
+	// ThroughNumbered marks a multi-season pack whose bare numbers
+	// count from the start of the series.
+	ThroughNumbered bool `json:"throughNumbered,omitempty"`
+	// AbsoluteEpisode is the verified episode number across seasons.
 	AbsoluteEpisode int `json:"absoluteEpisode,omitempty"`
 	// Cour and CourEpisode identify the cour (part) and relative episode
 	// within a multi-cour anime season pack (0 when unmapped).

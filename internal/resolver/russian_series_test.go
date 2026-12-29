@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/debrid"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 )
 
@@ -31,5 +32,52 @@ func TestRussianSeriesPacks(t *testing.T) {
 				t.Error("missing episode target")
 			}
 		})
+	}
+}
+
+func TestRussianPackFileSelection(t *testing.T) {
+	name := "Черный Плаш / Darkwing Duck / Сезон: 1-3 / Серии: 0-91 из 91 [1991-1992, США, DVDRemux]"
+	rel := core.Release{ID: "pack", Name: name, Info: releaseparse.Parse(name), Protocol: core.ProtocolTorrent}
+	for _, tc := range []struct {
+		label    string
+		absolute int
+		files    []string
+		want     string
+	}{
+		{"shows", 0, []string{"Other.S02E05.mkv", "Darkwing.Duck.S02E05.mkv"}, "Darkwing.Duck.S02E05.mkv"},
+		{"season", 0, []string{"S01E05.mkv", "S02E05.mkv"}, "S02E05.mkv"},
+		{"absolute", 70, []string{"05. Начало.mkv", "70. Конец.mkv"}, "70. Конец.mkv"},
+		{"unknown", 0, []string{"05. Начало.mkv", "70. Конец.mkv"}, ""},
+		{"unmarked", 0, []string{"video.mkv"}, ""},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			req := core.SearchRequest{Type: core.TypeEpisode, Title: "Darkwing Duck", Year: 1991, EpisodeTitle: "The Mystery", Season: 2, Episode: 5, AbsoluteEpisode: tc.absolute}
+			target := withTarget(rel, req).Target
+			if target == nil {
+				t.Fatal("missing pack target")
+			}
+			var files []debrid.File
+			for _, path := range tc.files {
+				files = append(files, debrid.File{Path: path, Size: 400 << 20})
+			}
+			f, err := debrid.ChooseFile(files, target)
+			if f.Path != tc.want || (err != nil) != (tc.want == "") {
+				t.Fatalf("got %q, %v, want %q", f.Path, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestRussianPackNZB(t *testing.T) {
+	name := "Черный Плаш / Darkwing Duck / Сезон: 1-3 / Серии: 0-91 из 91"
+	r := core.Release{ID: "pack", Name: name, Info: releaseparse.Parse(name), Protocol: core.ProtocolUsenet}
+	req := core.SearchRequest{Type: core.TypeEpisode, Season: 2, Episode: 5, AbsoluteEpisode: 70}
+	data := []byte(`<nzb>
+<file poster="p" date="1" subject="&quot;05. Начало.mkv&quot; yEnc (1/1)"><groups><group>a.b</group></groups><segments><segment bytes="100" number="1">a@x</segment></segments></file>
+<file poster="p" date="1" subject="&quot;70. Конец.mkv&quot; yEnc (1/1)"><groups><group>a.b</group></groups><segments><segment bytes="100" number="1">b@x</segment></segments></file>
+</nzb>`)
+	got, err := debrid.PackEpisodeNZB(data, withTarget(r, req))
+	if err != nil || strings.Contains(string(got), "a@x") || !strings.Contains(string(got), "b@x") {
+		t.Fatalf("wrong file: %s, %v", got, err)
 	}
 }

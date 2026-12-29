@@ -4494,6 +4494,11 @@ func withTarget(rel core.Release, sreq core.SearchRequest) core.Release {
 	if sreq.Type != core.TypeEpisode || sreq.Episode <= 0 || (!dateMatch && seasonSplitTarget(rel, sreq)) {
 		return rel
 	}
+	through := rel.Info.FullSeason && len(rel.Info.Seasons) > 1 && releaseparse.RussianSeries(rel.Name, &rel.Info)
+	absolute := releaseparse.AnimeSearchEpisode(sreq)
+	if through {
+		absolute = absoluteEpisode(sreq)
+	}
 	targetSeason, targetEpisode := releaseNumbers(rel, sreq)
 	if rel.Info.FullSeason && targetEpisode <= 0 {
 		return rel
@@ -4567,7 +4572,7 @@ func withTarget(rel core.Release, sreq core.SearchRequest) core.Release {
 		} else {
 			target.PackTitles = specialShowTitles(sreq)
 		}
-		target.AbsoluteEpisode = releaseparse.AnimeSearchEpisode(sreq)
+		target.AbsoluteEpisode, target.ThroughNumbered = absolute, through
 		target.Cour, target.CourEpisode, target.Anime = sreq.Cour, sreq.CourEpisode, sreq.Anime
 		if !keepCour {
 			target.Cour, target.CourEpisode = 0, 0
@@ -4580,7 +4585,7 @@ func withTarget(rel core.Release, sreq core.SearchRequest) core.Release {
 	if !sreq.Released.IsZero() {
 		airDate = sreq.Released.UTC().Format("2006-01-02")
 	}
-	target := core.ReleaseTarget{AbsoluteEpisode: releaseparse.AnimeSearchEpisode(sreq), Aliases: aliases, Cour: sreq.Cour, CourEpisode: sreq.CourEpisode, Anime: sreq.Anime, Season: targetSeason, Episode: targetEpisode, AirDate: airDate, BroadcastDate: broadcastDate, CrosswalkPack: crosswalkPack, ShowYear: sreq.Year, EpisodeTitle: sreq.EpisodeTitle, ExpectedIDs: sreq.IDs, ReportedIDs: rel.ReportedTitleIDs(), FileName: rel.FileName}
+	target := core.ReleaseTarget{AbsoluteEpisode: absolute, ThroughNumbered: through, Aliases: aliases, Cour: sreq.Cour, CourEpisode: sreq.CourEpisode, Anime: sreq.Anime, Season: targetSeason, Episode: targetEpisode, AirDate: airDate, BroadcastDate: broadcastDate, CrosswalkPack: crosswalkPack, ShowYear: sreq.Year, EpisodeTitle: sreq.EpisodeTitle, ExpectedIDs: sreq.IDs, ReportedIDs: rel.ReportedTitleIDs(), FileName: rel.FileName}
 	if alternate || hasAliases || sreq.EpisodeCrosswalk != nil {
 		target.CanonicalSeason, target.CanonicalEpisode = sreq.Season, sreq.Episode
 	}

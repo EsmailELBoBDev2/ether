@@ -597,6 +597,15 @@ func (r standbyRests) lost(id string, now time.Time) {
 	r[id] = v
 }
 
+// Compare automatic backups and their original inputs using the same
+// identity that syncAutoDonorInput assigns, whichever one opened first.
+func standbyDonorID(channel string, src StreamSource) string {
+	if src.AutoFrom != "" {
+		return src.ID
+	}
+	return autoBackupInputID(Channel{ID: channel}, src)
+}
+
 // A plugin can rotate an address without announcing an expiry. A live
 // grant for this same channel input is a reason to resolve again. Never
 // reuse its address or bypass the ordinary admission check.
@@ -608,10 +617,11 @@ func (p *providerBroadcastPlanner) pluginRefresh(src StreamSource, rest standbyR
 		return false
 	}
 	account := providerSourceID(p.channel, src)
+	want := standbyDonorID(p.channel.ID, src)
 	found := false
 	p.s.inputRelay.health.Range(func(_, value any) bool {
 		g := value.(*inputGrant)
-		found = g.histChannel == p.channel.ID && g.histSrc.ID == src.ID && g.source == account && !g.finite && g.ctx.Err() == nil
+		found = g.source == account && !g.finite && g.ctx.Err() == nil && standbyDonorID(g.histChannel, g.histSrc) == want
 		return !found
 	})
 	return found

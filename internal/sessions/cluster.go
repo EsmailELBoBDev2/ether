@@ -325,6 +325,11 @@ func (c *brokerCluster) forwardReport(ctx context.Context, a frontend.SessionAcc
 		if a.Item != 0 && a.Item != r.session.Item {
 			return nil
 		}
+		// Forwarding is asynchronous. Check the owner's last accepted sequence
+		// here too, before acknowledging the report to the player.
+		if r.session.Protocol == "silo" && r.session.Channel != "" && timeline.Sequence != 0 && r.sequence >= fmt.Sprintf("%020d", timeline.Sequence) {
+			return frontend.ErrStaleLiveReport
+		}
 		payload, err := json.Marshal(remoteReport{Node: r.node, ID: id, ActorID: v.ID, DeviceID: a.Device.ID, Protocol: a.Protocol, Owner: owner, Timeline: timeline, Item: a.Item})
 		if err != nil {
 			return err

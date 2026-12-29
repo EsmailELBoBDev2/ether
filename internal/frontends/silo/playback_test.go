@@ -530,14 +530,18 @@ func TestOnNowChannelStartsLivePlayback(t *testing.T) {
 }
 
 func TestOnNowLiveCardFullAppleTVSequence(t *testing.T) {
-	testAppleTVLiveStop(t, false)
+	testAppleTVLiveStop(t, false, false)
 }
 
 func TestAppleTVLiveStopWithFinalSample(t *testing.T) {
-	testAppleTVLiveStop(t, true)
+	testAppleTVLiveStop(t, true, false)
 }
 
-func testAppleTVLiveStop(t *testing.T, finalSample bool) {
+func TestAppleTVLiveProgressWithoutPlan(t *testing.T) {
+	testAppleTVLiveStop(t, true, true)
+}
+
+func testAppleTVLiveStop(t *testing.T, finalSample, missingPlan bool) {
 	viewer := &frontend.Viewer{ID: 7}
 	channelID, err := ids.StringGUID(ids.Channel, "news")
 	if err != nil {
@@ -555,6 +559,7 @@ func testAppleTVLiveStop(t *testing.T, finalSample bool) {
 	var format frontend.StreamFormat
 	var stopped string
 	var reported frontend.Timeline
+	var active bool
 
 	exp := frontendtest.Experience{
 		RowsFunc: func(context.Context, frontend.RowRequest) ([]frontend.Row, error) {
@@ -599,6 +604,12 @@ func testAppleTVLiveStop(t *testing.T, finalSample bool) {
 		},
 	}
 	sessions := testScopedMedia{frontendtest.Sessions{
+		SessionsFunc: func(context.Context, frontend.SessionAccess) ([]frontend.Session, error) {
+			if !active || stopped != "" {
+				return nil, nil
+			}
+			return []frontend.Session{{ID: sessionID, Protocol: "silo", ViewerID: viewer.ID, Device: frontend.Device{ID: "tv"}, Channel: "news"}}, nil
+		},
 		PlanFunc: func(_ context.Context, r frontend.PlanRequest) (frontend.PlayPlan, error) {
 			if r.Item != 0 || r.Channel != "news" || r.Protocol != "silo" || r.Intent.AllowTranscoding == nil || !*r.Intent.AllowTranscoding {
 				t.Fatalf("unexpected live plan request: %+v", r)
@@ -626,6 +637,9 @@ func testAppleTVLiveStop(t *testing.T, finalSample bool) {
 			return "", frontend.ErrNotAvailable
 		},
 		ReportFunc: func(_ context.Context, _ frontend.SessionAccess, _ string, tl frontend.Timeline) error {
+			if tl.Sequence < reported.Sequence {
+				return frontend.ErrStaleLiveReport
+			}
 			reported = tl
 			return nil
 		},
@@ -841,13 +855,32 @@ func testAppleTVLiveStop(t *testing.T, finalSample bool) {
 	if hlsRes.Code != http.StatusOK || !strings.Contains(hlsRes.Body.String(), "#EXTM3U") {
 		t.Fatalf("hls master: %d %s", hlsRes.Code, hlsRes.Body.String())
 	}
+	active = true
+	if missingPlan {
+		inst.(*instance).forgetPlaybackPlan(sessionID, frontend.SessionAccess{Viewer: viewer, Device: frontend.Device{ID: "tv"}})
+		deviceID = "other"
+		wrong := call("DELETE", "/api/v2/playback/"+sessionID, `{"installation_id":"`+capDoc.InstallationID+`","stop_id":"other","sequence":1,"position":5,"is_paused":false}`)
+		if wrong.Code == 200 || stopped != "" {
+			t.Fatal("another device stopped the channel")
+		}
+		deviceID = "tv"
+	}
 	progRes := call("POST", "/api/v2/playback/"+sessionID+"/progress", `{"installation_id":"`+capDoc.InstallationID+`","sequence":1,"position":5,"is_paused":false}`)
 	if progRes.Code != http.StatusOK || reported.Sequence != 1 {
 		t.Errorf("live progress: %d %s", progRes.Code, progRes.Body.String())
 	}
+	progress := "/api/v2/playback/" + sessionID + "/progress"
+	second := call("POST", progress, `{"installation_id":"`+capDoc.InstallationID+`","sequence":2,"position":6,"is_paused":false}`)
+	if second.Code != 200 || reported.Sequence != 2 {
+		t.Errorf("second live progress: %d %s", second.Code, second.Body)
+	}
+	late := call("POST", progress, `{"installation_id":"`+capDoc.InstallationID+`","sequence":1,"position":5,"is_paused":false}`)
+	if late.Code != 200 || !strings.Contains(late.Body.String(), `"outcome":"stale_sample"`) || strings.Contains(late.Body.String(), "accepted") {
+		t.Errorf("late live progress: %d %s", late.Code, late.Body)
+	}
 	body := `{"installation_id":"` + capDoc.InstallationID + `","stop_id":"stop-live-1"`
 	if finalSample {
-		body += `,"sequence":2,"position":6,"is_paused":true`
+		body += `,"sequence":3,"position":6,"is_paused":true`
 	}
 	stopRes := call("DELETE", "/api/v2/playback/"+sessionID, body+"}")
 	if stopRes.Code != http.StatusOK || stopped != sessionID {

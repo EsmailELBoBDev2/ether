@@ -3,6 +3,9 @@ package livetv
 import (
 	"context"
 	"fmt"
+	"io"
+	"net/http"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -124,5 +127,46 @@ func TestFailedReserveStartsInCurrentFormat(t *testing.T) {
 	}
 	if off := tap.joinLocked(g, ""); off != tap.written {
 		t.Fatal("replayed on restart")
+	}
+}
+
+func TestFirstStartCountsOnlyAvailableInputs(t *testing.T) {
+	for _, backup := range []string{"disabled", "resting", "enabled"} {
+		t.Run(backup, func(t *testing.T) {
+			c := Channel{ID: "news", Kind: "iptv", Enabled: true, StreamSources: []StreamSource{
+				{ID: "one", URL: "http://one.invalid/live", Enabled: true},
+				{ID: "two", URL: "http://two.invalid/live", Enabled: backup != "disabled", Priority: 1},
+			}}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			ss := &session{ctx: ctx, cancel: cancel, info: SessionInfo{ID: "viewer", Channel: c}}
+			var s *Service
+			seen := make(chan bool, 1)
+			client := &http.Client{Transport: lifecycleTransport(func(r *http.Request) (*http.Response, error) {
+				if g := s.sessionGrant(ss); g != nil {
+					select {
+					case seen <- g.firstStart.Load():
+					default:
+					}
+				}
+				return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/vnd.apple.mpegurl"}}, Body: io.NopCloser(strings.NewReader("#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\nseg.ts\n")), Request: r}, nil
+			})}
+			s = testService(t, Options{HTTPClient: client})
+			defer s.revokeInput(ss)
+			if backup == "resting" {
+				s.recordSourceHealth(c.ID, c.StreamSources[1], providerResponseError(503), false)
+			}
+			if err := s.startIPTV(t.Context(), ss, nil); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case first := <-seen:
+				if first != (backup == "disabled") {
+					t.Errorf("firstStart=%t with %s backup", first, backup)
+				}
+			default:
+				t.Fatal("no opening grant")
+			}
+		})
 	}
 }

@@ -1253,6 +1253,7 @@ func (s *Service) startIPTV(ctx context.Context, ss *session, relaySeed *steadyL
 	}
 	candidates = s.runningFirst(ctx, c, candidates)
 	only, primaryCount := len(candidates) == 1, len(candidates)
+	soleInput := len(candidates)+len(resting) == 1
 	// Every input is asked for a place before the viewer waits for one.
 	type fullInput struct {
 		candidate, src, grant StreamSource
@@ -1404,7 +1405,7 @@ func (s *Service) startIPTV(ctx context.Context, ss *session, relaySeed *steadyL
 		}
 		// Provider pacing and slot contention have their own budgets.
 		if err == nil {
-			if g := s.sessionGrant(ss); g != nil && len(inputs) == 1 && ctx.Value(dvrTuneKey{}) == nil {
+			if g := s.sessionGrant(ss); g != nil && soleInput && ctx.Value(dvrTuneKey{}) == nil {
 				g.firstStart.Store(true)
 			}
 			_, err = s.paceSessionInput(ctx, ss)

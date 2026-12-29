@@ -57,6 +57,11 @@ func TestLivePlaylistResumesAfterSilentPause(t *testing.T) {
 	if playlist.Code != http.StatusOK || !strings.Contains(playlist.Body.String(), "#EXTINF:") {
 		t.Fatalf("original play's playlist after pause = %d %q", playlist.Code, playlist.Body.String())
 	}
+	piece = httptest.NewRecorder()
+	s.ServeRelaySegment(piece, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/relay/0.ts", nil), info.ID, 0, u)
+	if piece.Code != http.StatusOK || piece.Body.String() != "live piece" {
+		t.Fatalf("resumed media = %d %q", piece.Code, piece.Body.String())
+	}
 }
 
 func TestPausedConvertedChannelReleasesItsOutput(t *testing.T) {

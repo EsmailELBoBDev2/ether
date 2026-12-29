@@ -4,6 +4,8 @@ import (
 	"context"
 	"sync/atomic"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/core"
 )
 
 // pausedPlace belongs to a viewer who had a picture and now only asks for the
@@ -16,11 +18,19 @@ type pausedPlace struct {
 	reserve func() error // counts the viewer again; guarded by the session's lock
 }
 
-// pausedLocked reports a viewer whose player is there and fetches no media.
+// pausedLocked reports a viewer that may have paused its playback.
 // Caller holds ss.mu.
 func (s *Service) pausedLocked(ss *session, now time.Time) bool {
-	return ss.recorder == nil && ss.ready && !ss.closed && ss.mediaStarted && ss.catchUp == nil &&
-		now.Sub(time.Unix(0, ss.paused.asked.Load())) <= viewerIdle
+	if ss.recorder != nil || !ss.ready || ss.closed || !ss.mediaStarted || ss.catchUp != nil {
+		return false
+	}
+	if now.Sub(time.Unix(0, ss.paused.asked.Load())) <= viewerIdle {
+		return true
+	}
+	// Some players send nothing at all while paused. Keep the same play
+	// reachable during a silent pause after it delivered media.
+	return ss.firstMediaDelivered && ss.caps.MultiviewGroup == "" && ss.signs.left.Load() == 0 &&
+		(ss.owned != nil || ss.broadcast != nil) && now.Sub(ss.last) <= core.PausedSessionRetention
 }
 
 // takePlaceBack counts a viewer who plays on. When the place has gone to

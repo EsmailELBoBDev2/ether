@@ -563,11 +563,6 @@ func (r *dvrRecorder) pull(ctx context.Context, user *core.User, f *os.File, rec
 	defer closeSession()
 	mediaCtx := ctx
 	var cancelGrace context.CancelFunc
-	defer func() {
-		if cancelGrace != nil {
-			cancelGrace()
-		}
-	}()
 	for mediaCtx.Err() == nil {
 		now := s.o.Now()
 		end := r.windowEnd()
@@ -581,6 +576,7 @@ func (r *dvrRecorder) pull(ctx context.Context, user *core.User, f *os.File, rec
 			}
 			if cancelGrace == nil {
 				mediaCtx, cancelGrace = context.WithTimeout(ctx, waitUntil.Sub(now))
+				defer cancelGrace()
 			}
 		}
 		local := !s.clustered() && rec.Capture != nil

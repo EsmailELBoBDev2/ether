@@ -256,7 +256,7 @@ func TestIndependentOpening(t *testing.T) {
 	}
 }
 func TestImportedChannelOpening(t *testing.T) {
-	for _, mode := range []string{"return", "cancel", "switch", "uncapped cancel", "uncapped switch", "late switch", "hourly", "long gap", "long gap 60"} {
+	for _, mode := range []string{"return", "cancel", "switch", "uncapped cancel", "uncapped switch", "late switch", "hourly", "long gap", "long gap 60", "slow refusal"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
 			var calls atomic.Int32
@@ -269,6 +269,9 @@ func TestImportedChannelOpening(t *testing.T) {
 				if r.URL.Path == "/a" {
 					n := calls.Add(1)
 					if n == 1 {
+						if mode == "slow refusal" {
+							time.Sleep(5100 * time.Millisecond)
+						}
 						close(first)
 					}
 					if mode != "return" || n < 4 {
@@ -285,6 +288,9 @@ func TestImportedChannelOpening(t *testing.T) {
 				limit = 0
 			}
 			hour, gap := 0, 0
+			if mode == "slow refusal" {
+				gap = 5
+			}
 			if mode == "hourly" {
 				hour = 2
 			}
@@ -342,6 +348,9 @@ func TestImportedChannelOpening(t *testing.T) {
 			elapsed := time.Since(now)
 			prior := <-done
 			t.Logf("switch %v, first ended %v, calls %d/%d", elapsed, ended.Sub(now), before, calls.Load())
+			if mode == "slow refusal" && calls.Load() != 1 {
+				t.Errorf("slow refusal took %d openings, want one", calls.Load())
+			}
 			if err != nil || prior == nil || calls.Load() != before {
 				t.Errorf("previous %v, next %v, calls %d/%d", prior, err, before, calls.Load())
 			}

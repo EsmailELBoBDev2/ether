@@ -1528,7 +1528,7 @@ func (s *Service) startIPTV(ctx context.Context, ss *session, relaySeed *steadyL
 		if !attempt.early && connectionLost(attempt) {
 			id := providerSourceID(c, src)
 			entry, lookup := s.sourceEntry(ctx, id)
-			if lookup == nil && entry.limit > 0 && entry.perHour == 0 && s.inputRelay.taps.queued(id, time.Now()) <= openingGap {
+			if lookup == nil && entry.limit > 0 && entry.perHour == 0 && entry.gap <= openingGap {
 				failure.retryAfter = retry.after + 1
 				// A text reply can already have used a turn before the final 503.
 				if only {

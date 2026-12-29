@@ -1781,36 +1781,16 @@ func (m *Manager) expireAbandonedFlight(fk flightKey, f *flight, gen int) {
 		m.mu.Unlock()
 		return
 	}
-	replaced := !f.canceledAt.IsZero() && f.canceledAt.Sub(f.attemptAt) < leftoverRequestWait && m.clientPlaysAnotherLocked(s)
+	// Keep the request time even when another title is open. Only
+	// History knows whether this title actually played and when it ended.
 	g := m.detachSessionLocked(s)
 	s.mu.Lock()
 	s.appLeftAt = f.canceledAt
-	if replaced {
-		s.exp.requestedAt = time.Time{}
-	}
 	s.mu.Unlock()
 	m.mu.Unlock()
 	ctx := perftrace.WithOrigin(context.Background(), "abandoned playback preparation")
 	m.log.DebugContext(ctx, "abandoned preparation was not claimed; releasing it", "session", s.id, "key", fk.id.key)
 	m.finishSessionStop(ctx, s, g)
-}
-
-// leftoverRequestWait bounds a request the app dropped at once, such as a last
-// read of the previous episode after the next one started.
-const leftoverRequestWait = 2 * time.Second
-
-// clientPlaysAnotherLocked reports whether the client of s has another title
-// open. Caller holds m.mu.
-func (m *Manager) clientPlaysAnotherLocked(s *session) bool {
-	if s.ident.clientID == "" {
-		return false
-	}
-	for _, other := range m.sessions {
-		if other != s && other.claimed && other.ident.userID == s.ident.userID && other.ident.clientID == s.ident.clientID && other.ident.key != s.ident.key {
-			return true
-		}
-	}
-	return false
 }
 
 // Keep the result long enough for a feature to follow its trailers.

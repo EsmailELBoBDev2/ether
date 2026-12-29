@@ -2,6 +2,7 @@ package stats
 
 import (
 	"cmp"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -379,6 +380,40 @@ func (v *viewing) endedAround(request time.Time) bool {
 	return v.advancedPlayback() && !request.Before(v.started) && request.Unix() <= v.last.Unix()
 }
 
+// Plex can make one last short read of the previous episode after the
+// next one starts. Compare the request time, not the end of prepare grace.
+func (vs *viewings) droppedAfterSwitch(prev *viewing, open failedOpen) bool {
+	k := prev.k
+	if k.protocol != "plex" || k.user <= 0 || !k.key.Valid() || !prev.advancedPlayback() || !prev.latest.ended {
+		return false
+	}
+	since, waited := open.begin.Sub(prev.last), open.end.Sub(open.begin)
+	if since <= 0 || since > 30*time.Second || waited < 0 || waited >= 2*time.Second {
+		return false
+	}
+	// Neither a native player's synthetic token/peer ID nor the diagnostic
+	// IP fallback establishes that the two requests came from one device.
+	if k.client == "" || strings.HasPrefix(k.client, "native-") {
+		return false
+	}
+	if _, err := netip.ParseAddr(k.client); err == nil {
+		return false
+	}
+	for _, next := range vs.bySession {
+		other := next.k
+		if other.key == k.key || !other.key.Valid() || other.user != k.user || other.client != k.client || other.protocol != k.protocol {
+			continue
+		}
+		if next.started.After(open.begin) || next.latest.ended || next.latest.p.ViewerState != "playing" {
+			continue
+		}
+		if !next.start.picturedAt.IsZero() && !next.start.picturedAt.After(open.begin) {
+			return true
+		}
+	}
+	return false
+}
+
 func (v *viewing) endedPart(id string) bool {
 	for _, e := range v.endedIDs {
 		if e == id {
@@ -548,7 +583,7 @@ func (vs *viewings) observe(p core.PlaySession, now time.Time, ended bool, probl
 		}
 		vs.detachCanceledProbe(sessionID)
 		retry := vs.byKey[k]
-		if retry != nil && retry.endedAround(open.begin) {
+		if retry != nil && (retry.endedAround(open.begin) || vs.droppedAfterSwitch(retry, open)) {
 			return playSnapshot{}, "", nil, false
 		}
 		retryMatches := retry != nil && cancellationMatchesRetry(cmp.Or(retry.start.requestedAt, retry.started), at)

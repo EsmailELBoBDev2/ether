@@ -1728,9 +1728,13 @@ func (s *Service) fetchRelayUpstream(ctx context.Context, cancel context.CancelF
 	} else if g.source != "" && s.sourceConnectionLimit(ctx, g.source) > 0 {
 		attempts = 1
 	}
-	// Headers wait at most relayIOTimeout, and never past the opener's
-	// startup deadline.
+	// openTap handles the first reader's deadline by checking for other
+	// readers. A second, unconditional timer would cut them off too.
+	// Cached redirect attempts still have their own shorter limit.
 	budget := func() time.Duration {
+		if !cached && ctx.Value(sharedOpeningKey{}) != nil {
+			return relayIOTimeout
+		}
 		if dl, ok := ctx.Deadline(); ok && time.Until(dl) < relayIOTimeout {
 			return max(time.Until(dl), 0)
 		}

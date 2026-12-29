@@ -1844,9 +1844,11 @@ type openContext struct {
 
 func (c openContext) Deadline() (time.Time, bool) { return c.deadline, true }
 
+type sharedOpeningKey struct{}
+
 // openTap makes the tap's one upstream request and starts filling the ring.
-// opener is the first reader's context: its deadline bounds the connect,
-// and the open is abandoned if it ends first.
+// The first reader bounds admission and dialing. Its cancellation stops
+// an outstanding request only if no other reader still needs it.
 func (s *Service) openTap(t *upstreamTap, g *inputGrant, raw string, hdr http.Header, opener context.Context) {
 	started := time.Now()
 	var openingBody io.Closer
@@ -1901,7 +1903,7 @@ func (s *Service) openTap(t *upstreamTap, g *inputGrant, raw string, hdr http.He
 	connCtx, connCancel := context.WithCancel(ctx)
 	var reqCtx context.Context = connCtx
 	if dl, ok := opener.Deadline(); ok {
-		reqCtx = openContext{Context: connCtx, deadline: dl.Add(wait)}
+		reqCtx = openContext{Context: context.WithValue(connCtx, sharedOpeningKey{}, true), deadline: dl.Add(wait)}
 	}
 	var res *http.Response
 	if err == nil {
@@ -3275,7 +3277,7 @@ func (s *Service) sniffInputAttempt(ctx context.Context, ss *session, n int, ref
 		// Even the first tune can be joined by a different viewer.
 		// Each reader waits below on its own clock. The last grant
 		// closes the shared request, including a pending header read.
-		go s.openTap(t, g, raw, hdr, g.ctx)
+		go s.openTap(t, g, raw, hdr, ctx)
 	}
 	select {
 	case <-t.ready:

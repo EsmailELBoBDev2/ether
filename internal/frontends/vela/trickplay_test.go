@@ -133,6 +133,7 @@ type allSessions = frontend.Sessions
 
 type sheetReads struct {
 	allSessions
+	frontend.PlayingReleaseReader
 	made []bool
 	slot []int
 	err  error
@@ -271,10 +272,15 @@ func TestVelaTrickplayPlanAndSheetRoute(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	bound := sessions.BindSurface(broker, "vela")
+	sheets := &sheetReads{
+		allSessions:          bound,
+		PlayingReleaseReader: bound.(frontend.PlayingReleaseReader),
+	}
 	host := frontend.Host{
 		Identity:     mvMultiIdentityFake{},
 		Experience:   frontendtest.Experience{},
-		Sessions:     sessions.BindSurface(broker, "vela"),
+		Sessions:     sheets,
 		Capabilities: frontendtest.Capabilities{},
 	}
 	inst, err := (Frontend{DB: db, ReplayKey: make([]byte, 32)}).Mount(ctx, host)
@@ -605,8 +611,7 @@ func TestVelaTrickplayPlanAndSheetRoute(t *testing.T) {
 	})
 
 	// A sheet can be read without asking for what it lacks. It is the same one.
-	sheets := &sheetReads{allSessions: velaInst.host.Sessions}
-	velaInst.host.Sessions = sheets
+	sheets.made, sheets.slot = nil, nil
 	for _, query := range []string{"", "?made=1", "?slot=2", "?slot=-2", "?made=1&slot=1"} {
 		if w := getSheet("tok-1", "dev-1", sheetURL+query, ""); w.Code != http.StatusOK || w.Header().Get("ETag") != etag2 {
 			t.Fatalf("%q: status=%d, ETag %s, want %s", query, w.Code, w.Header().Get("ETag"), etag2)
@@ -616,7 +621,12 @@ func TestVelaTrickplayPlanAndSheetRoute(t *testing.T) {
 		t.Fatalf("read with made = %v, slot = %v", sheets.made, sheets.slot)
 	}
 	// The place in a request counts only when the request does.
+	velaInst.mu.Lock()
 	playing := velaInst.sessions[sessionID]
+	velaInst.mu.Unlock()
+	if playing == nil {
+		t.Fatal("missing session for the sheet")
+	}
 	for _, c := range []struct {
 		name, device, path string
 		err                error
@@ -631,12 +641,19 @@ func TestVelaTrickplayPlanAndSheetRoute(t *testing.T) {
 		{"another device", "dev-9", sheetURL + "?slot=2", nil, 0},
 		{"not allowed", "dev-1", sheetURL + "?slot=2", frontend.ErrForbidden, 0},
 	} {
-		sheets.err, playing.trickplayPointed = c.err, 0
-		if w := getSheet("tok-1", c.device, c.path, ""); playing.trickplayPointed != c.want {
-			t.Errorf("%s: noted %d, want %d (status %d)", c.name, playing.trickplayPointed, c.want, w.Code)
+		sheets.err = c.err
+		playing.mu.Lock()
+		playing.trickplayPointed = 0
+		playing.mu.Unlock()
+		response := getSheet("tok-1", c.device, c.path, "")
+		playing.mu.Lock()
+		pointed := playing.trickplayPointed
+		playing.mu.Unlock()
+		if pointed != c.want {
+			t.Errorf("%s: noted %d, want %d (status %d)", c.name, pointed, c.want, response.Code)
 		}
 	}
-	velaInst.host.Sessions = sheets.allSessions
+	sheets.err = nil
 
 	// 8. Stopping the session invalidates the route even with a matching If-None-Match.
 	w, _ = callJSON("tok-1", "dev-1", "POST", "/vela/v0/sessions/"+sessionID+"/commands", object{

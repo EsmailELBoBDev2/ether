@@ -11,7 +11,8 @@ type keyLocks[K comparable] struct {
 
 type countedLock struct {
 	sync.RWMutex
-	users int
+	users      int32
+	discarding bool // a rejected picture is being unlinked, guarded by RWMutex
 }
 
 // keyLock is the lock of one key, for one Lock or RLock and its unlock.

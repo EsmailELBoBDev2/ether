@@ -175,6 +175,11 @@ func (c *Cache) beginPreview(p *previewWrite) error {
 	if len(c.previewWrites) == maxPreviewWriters {
 		return core.ErrPreviewBusy
 	}
+	for _, q := range c.previewWrites {
+		if q.key.id == p.key.id && q.seg == p.seg {
+			return core.ErrPreviewBusy
+		}
+	}
 	p.rel = c.rels[p.key.id]
 	p.rel.users++
 	c.temps.refs.Add(1)
@@ -233,16 +238,10 @@ func (c *Cache) placePreview(p *previewWrite, tmp string) error {
 	path := filepath.Join(p.rel.dir, segName(p.seg))
 	if err == nil && stuck {
 		// Link cannot replace the unindexed file. Retry its failed unlink.
-		err = os.Remove(path)
-		if errors.Is(err, os.ErrNotExist) {
-			err = nil
-		}
-		if err == nil {
-			c.mu.Lock()
-			c.unstickLocked(id, p.seg)
-			c.publishRoomLocked()
-			c.mu.Unlock()
-		}
+		err = c.discardPicture(st, p, path, true)
+		c.mu.Lock()
+		generation = p.rel.unlinkGeneration
+		c.mu.Unlock()
 	}
 	st.Unlock()
 	if err != nil {
@@ -289,10 +288,7 @@ func (c *Cache) placePreview(p *previewWrite, tmp string) error {
 	}
 	if err != nil {
 		c.mu.Unlock()
-		if removeErr := os.Remove(path); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
-			return errors.Join(err, removeErr)
-		}
-		return err
+		return errors.Join(err, c.discardPicture(st, p, path, false))
 	}
 	now := c.now().UnixNano()
 	c.markPreviewLocked(c.indexEntryLocked(p.rel, p.seg, p.size, now), p.key)
@@ -301,6 +297,43 @@ func (c *Cache) placePreview(p *previewWrite, tmp string) error {
 	wake = c.shouldWakeEvictLocked(now)
 	c.mu.Unlock()
 	return nil
+}
+
+// discardPicture is called with the piece locked and returns with it
+// locked. Keep the key registered, but let playback pass during the unlink.
+// The deleting count also keeps a directory scan from adopting the file.
+func (c *Cache) discardPicture(st keyLock[segmentKey], p *previewWrite, path string, retry bool) error {
+	c.mu.Lock()
+	r := p.rel
+	if r.deleting == nil {
+		r.deleting = make(map[int]int)
+	}
+	r.deleting[p.seg]++
+	hook := c.beforeUnlink
+	c.mu.Unlock()
+	st.lock.discarding = true
+	st.lock.Unlock()
+	if hook != nil {
+		hook()
+	}
+	err := os.Remove(path)
+	st.lock.Lock()
+	st.lock.discarding = false
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err == nil || errors.Is(err, os.ErrNotExist) {
+		c.finishDeletingLocked(r, p.seg)
+		c.unstickLocked(r.id, p.seg)
+		c.publishRoomLocked()
+		return nil
+	}
+	if retry {
+		c.finishDeletingLocked(r, p.seg) // the previous failure is still charged
+	} else {
+		c.roomUnlinkBytes += p.size
+		c.finishDroppedLocked(&entry{rel: r, seg: p.seg, size: p.size}, false)
+	}
+	return err
 }
 
 // barPreviews prevents another picture from starting during removal.

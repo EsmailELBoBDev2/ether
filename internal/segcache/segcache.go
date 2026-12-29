@@ -92,7 +92,7 @@ type Cache struct {
 	segmentLocks keyLocks[segmentKey]
 	writers      chan struct{} // maxWriters places
 	times        diskTimes
-	beforeRename func(string) // tests: runs while a writer holds its segment's lock
+	beforeRename func(string) // tests: just before a write publishes its file
 
 	mu                 sync.Mutex // guards everything below up to saveMu
 	closed             bool
@@ -676,6 +676,13 @@ func (c *Cache) PutParts(releaseID string, segment int, head, data []byte) error
 	final := filepath.Join(r.dir, segName(segment))
 	st := c.segmentLock(releaseID, segment)
 	st.Lock()
+	if st.lock.discarding {
+		// A late unlink would remove this write. Skip just this cache
+		// fill instead of holding a playback writer slot behind it.
+		st.Unlock()
+		os.Remove(tmp)
+		return ErrPoolFull
+	}
 	if c.beforeRename != nil {
 		c.beforeRename(releaseID)
 	}

@@ -103,3 +103,29 @@ func TestPreviewReplacesStuckPiece(t *testing.T) {
 		t.Errorf("room %d, want %d", got, empty)
 	}
 }
+
+func TestPlaybackSkipsOnlyPieceBeingDiscarded(t *testing.T) {
+	c := marginCacheT(t, true, 1000, 0)
+	c.beforeRename = func(string) {
+		c.beforeRename = nil
+		setBudget(c, 400)
+	}
+	called := false
+	c.beforeUnlink = func() {
+		called = true
+		st := c.segmentLock("film", 0)
+		if !st.TryLock() {
+			t.Fatal("picture cleanup holds the playback lock")
+		}
+		st.Unlock()
+		if err := c.Put("film", 0, []byte("play")); !errors.Is(err, ErrPoolFull) {
+			t.Errorf("write to retiring path: %v", err)
+		}
+		mustPut(t, c, "film", 1, []byte("other"))
+	}
+	if err := putPreview(c, "film", 0, 10); err == nil || !called {
+		t.Fatalf("no rollback: %v", err)
+	}
+	noFile(t, c, "film", 0)
+	mustPut(t, c, "film", 0, []byte("play"))
+}

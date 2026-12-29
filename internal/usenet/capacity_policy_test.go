@@ -22,6 +22,8 @@ func TestProviderCapacityPolicy(t *testing.T) {
 			want error
 		}{
 			{481, "Authentication failed: too many connections", ErrConnectionLimit},
+			{481, "All slots in use", ErrConnectionLimit},
+			{502, "All slots are in use", ErrConnectionLimit},
 			{481, "Authentication failed: connection limit (10) reached", ErrConnectionLimit},
 			{481, "Authentication rejected: max connections exceeded", ErrConnectionLimit},
 			{481, "Login failed: account already in use", ErrConnectionLimit},

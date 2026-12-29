@@ -62,6 +62,7 @@ type continuousDecoder struct {
 	flowing      atomic.Int64 // how long the other stream has gone on arriving, 0 while it stands still
 	liveInput    bool
 	interleave   []func()
+	sincePicture int                // distance to the previous retained picture during thinning
 	kept         [2][]decoderBuffer // taken out of a full queue to see whether more arrives
 	alone        *soundAlone        // goes on with the sound while the picture is away; assembler only
 	picturesIn   func() (PictureCount, bool)
@@ -531,16 +532,25 @@ func (d *continuousDecoder) receive(p *continuousProcess, ch, other chan decoder
 	}
 	if kept := d.kept[self]; len(kept) > 0 {
 		b := kept[0]
-		if self == 0 && b.data == nil {
-			// A picture beyond the byte budget still has a time and a
-			// sound tick. Show the nearest retained picture with it.
-			for _, next := range kept[1:] {
-				if next.data != nil {
+		if self == 0 {
+			if b.data == nil {
+				d.sincePicture++
+				for i, next := range kept[1:] {
+					if next.data == nil {
+						continue
+					}
 					b = next
+					if d.sincePicture <= i+1 && d.alone.fill != nil && d.alone.fill.prev.Video != nil {
+						prev := d.alone.fill.prev
+						b = decoderBuffer{data: prev.Video, video: prev.videoBuffer}
+					}
 					RawFrame{videoBuffer: b.video}.RetainVideo()
 					break
 				}
+			} else {
+				d.sincePicture = 0
 			}
+			d.releaseInterleave(len(kept)-1, len(b.data))
 		}
 		kept[0] = decoderBuffer{}
 		d.kept[self] = kept[1:]
@@ -734,18 +744,21 @@ func (d *continuousDecoder) keepAhead(b decoderBuffer) bool {
 		}
 	}
 	if len(kept) > 0 && len(kept) >= max(1, slots+len(d.interleave)) {
-		// Merge the closest pair in time. Keep earlier pictures in
-		// order rather than letting the whole queue run ahead of sound.
-		count, closest, at, next := 0, len(kept)+1, 0, len(kept)
-		for i := len(kept) - 1; i >= 0; i-- {
-			if kept[i].data == nil {
-				continue
+		// Preserve both endpoints. Removing the middle of the
+		// shortest span spreads retained pictures across the wait.
+		count, span, at := 0, len(kept)+2, 0
+		prev, mid := -1, -1
+		for i := 0; i <= len(kept); i++ {
+			if i < len(kept) {
+				if kept[i].data == nil {
+					continue
+				}
+				count++
 			}
-			count++
-			if next-i < closest {
-				closest, at = next-i, i
+			if prev >= 0 && i-prev < span {
+				span, at = i-prev, mid
 			}
-			next = i
+			prev, mid = mid, i
 		}
 		if count >= max(1, slots+len(d.interleave)) {
 			old := RawFrame{videoBuffer: kept[at].video}
@@ -755,6 +768,16 @@ func (d *continuousDecoder) keepAhead(b decoderBuffer) bool {
 	}
 	d.kept[0] = append(kept, b)
 	return len(d.kept[0]) < liveInterleaveTicks
+}
+
+func (d *continuousDecoder) releaseInterleave(left, size int) {
+	need := max(0, left-liveKeptBytes/max(1, size))
+	for len(d.interleave) > need {
+		last := len(d.interleave) - 1
+		d.interleave[last]()
+		d.interleave[last] = nil
+		d.interleave = d.interleave[:last]
+	}
 }
 
 // keepSound takes all waiting sound out of its queue and keeps it for the picture. After
@@ -942,9 +965,7 @@ func (d *continuousDecoder) Close() error {
 		for frame := range d.frames {
 			frame.ReleaseVideo()
 		}
-		for _, release := range d.interleave {
-			release()
-		}
+		d.releaseInterleave(0, 0)
 		d.releaseLookahead()
 	})
 	return nil

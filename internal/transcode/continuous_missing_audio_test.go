@@ -326,10 +326,11 @@ func TestLiveOpeningHoldStopsAndResumes(t *testing.T) {
 // keeping their original timestamps. Both streams share one input pipe.
 func TestLiveDelayedSoundSingleTransport(t *testing.T) {
 	for _, src := range []string{"testsrc2", "color"} {
-		t.Run(src, func(t *testing.T) { testDelayedTransport(t, src) })
+		t.Run(src, func(t *testing.T) { testDelayedTransport(t, src, 40) })
 	}
+	t.Run("lag2.5s", func(t *testing.T) { testDelayedTransport(t, "testsrc2", 125) })
 }
-func testDelayedTransport(t *testing.T, src string) {
+func testDelayedTransport(t *testing.T, src string, lag int) {
 	e := newRealEnv(t, WithoutHWDetection())
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
@@ -337,7 +338,7 @@ func testDelayedTransport(t *testing.T, src string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var packets [450][]byte
+	var packets [530][]byte
 	picture := 0
 	for ; len(ts) >= 188; ts = ts[188:] {
 		pid := int(ts[1]&31)<<8 | int(ts[2])
@@ -346,7 +347,7 @@ func testDelayedTransport(t *testing.T, src string) {
 		}
 		at := picture
 		if pid == 0x101 {
-			at += 40
+			at += lag
 		}
 		packets[at] = append(packets[at], ts[:188]...)
 	}
@@ -382,10 +383,21 @@ func testDelayedTransport(t *testing.T, src string) {
 			defer d.Close()
 			first, back := -1, -1
 			var startPTS time.Duration
+			var prev []byte
+			distinct, run, longest := 0, 0, 0
 			for tick := range 260 {
 				frame, err := d.Next(ctx)
 				if err != nil {
 					t.Fatalf("picture %d: %v %.350s", tick, err, d.(*continuousDecoder).Diagnostics())
+				}
+				if lag == 125 {
+					if !bytes.Equal(prev, frame.Video) {
+						distinct++
+						run = 0
+						prev = append(prev[:0], frame.Video...)
+					}
+					run++
+					longest = max(longest, run)
 				}
 				if tick == 0 {
 					startPTS = frame.SourcePTS
@@ -406,7 +418,10 @@ func testDelayedTransport(t *testing.T, src string) {
 					back = mediaTick
 				}
 			}
-			t.Logf("sound at %d, 4s marker at %d", first, back)
+			t.Logf("sound at %d, 4s marker at %d, distinct %d longest %d", first, back, distinct, longest)
+			if lag == 125 && (longest > 10 || distinct < 50) {
+				t.Errorf("only %d changes, longest hold %d", distinct, longest)
+			}
 			if first < 0 || first > 140 || back < 198 || back > 202 {
 				t.Errorf("late or unaligned sound: first=%d marker=%d", first, back)
 			}
@@ -483,5 +498,83 @@ func TestLiveInterleaveBound(t *testing.T) {
 		if err != nil || len(b.data) != len(data) {
 			t.Fatalf("tick %d lost", i)
 		}
+	}
+}
+
+func TestLiveCatchUpReturnsLookahead(t *testing.T) {
+	f := RawFormat{Width: 1920, Height: 1080}
+	d := continuousDecoder{alone: &soundAlone{format: f}}
+	defer func() {
+		for _, release := range d.interleave {
+			release()
+		}
+	}()
+	before := rawLookaheadBytes.Load()
+	data := make([]byte, f.Width*f.Height*3/2)
+	for range 12 {
+		d.keepAhead(decoderBuffer{data: data})
+	}
+	if len(d.interleave) == 0 {
+		t.Skip("no shared lookahead available")
+	}
+	for len(d.kept[0]) > 0 {
+		if _, err := d.receive(nil, nil, nil, false, liveVideoStarved); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := rawLookaheadBytes.Load() - before; got != 0 || len(d.interleave) != 0 {
+		t.Errorf("drained decoder still holds %d bytes before close", got)
+	}
+}
+
+func TestLiveCatchUpSpacing(t *testing.T) {
+	f := RawFormat{Width: 2048, Height: 1080}
+	d := continuousDecoder{alone: &soundAlone{format: f, fill: &liveFill{}}}
+	defer func() {
+		for _, release := range d.interleave {
+			release()
+		}
+	}()
+	size := f.Width * f.Height * 3 / 2
+	data := make([]byte, size+125)
+	for i := range 125 {
+		data[i] = byte(i)
+		d.keepAhead(decoderBuffer{data: data[i : i+size]})
+	}
+	if liveKeptBytes/size+len(d.interleave) < 40 {
+		t.Skip("shared slots busy")
+	}
+	last := -1
+	for i, b := range d.kept[0] {
+		if b.data == nil {
+			continue
+		}
+		if i-last > 4 || last < 0 && i != 0 {
+			t.Fatalf("gap from %d to %d", last, i)
+		}
+		last = i
+	}
+	if last != 124 {
+		t.Fatal("last picture missing")
+	}
+	for tick := range 125 {
+		want, dist := -1, 126
+		for i := 0; i < 125; i++ {
+			if i >= tick && d.kept[0][i-tick].data != nil {
+				want, dist = i, i-tick
+				break
+			}
+		}
+		if tick-last <= dist && last <= tick {
+			want = last
+		}
+		if d.kept[0][0].data != nil {
+			last = tick
+		}
+		b, err := d.receive(nil, nil, nil, false, liveVideoStarved)
+		if err != nil || int(b.data[0]) != want {
+			t.Fatalf("tick %d got %d want %d", tick, b.data[0], want)
+		}
+		d.alone.fill.prev.Video = b.data
 	}
 }

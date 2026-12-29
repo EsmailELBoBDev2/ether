@@ -1,6 +1,7 @@
 package transcode
 
 import (
+	"bytes"
 	"context"
 	"net/http"
 	"net/http/httptest"
@@ -133,4 +134,88 @@ func TestLiveLateSoundKeepsPictures(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestLiveAudioAfterBurst(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		decoded   time.Duration
+		start, at int
+	}{
+		{"six second burst", 800 * time.Millisecond, 0, 150},
+		{"sound ahead", 800 * time.Millisecond, 75, 1},
+		{"ordinary", 500 * time.Millisecond, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p := &continuousProcess{ctx: t.Context()}
+				aq, vq := make(chan decoderBuffer, 170), make(chan decoderBuffer)
+				a := soundAlone{format: RawFormat{SampleRate: 48000, Channels: 2, FPSNum: 25, FPSDen: 1}}
+				d := &continuousDecoder{alone: &a}
+				d.audioStart.Store(-1)
+				time.AfterFunc(tc.decoded, func() {
+					d.audioStart.Store(int64(tc.start) * int64(40*time.Millisecond))
+					for n := tc.start; n <= 160; n++ {
+						aq <- decoderBuffer{data: bytes.Repeat([]byte{byte(n + 1)}, 48000*4/25)}
+					}
+				})
+				start := time.Now()
+				for tick := 0; tick <= max(tc.at, tc.start); tick++ {
+					if tick == tc.at {
+						time.Sleep(time.Until(start.Add(tc.decoded)))
+						synctest.Wait()
+						d.newestVideo.Store(int64(6 * time.Second))
+					}
+					if tick == 0 || d.silentOpening {
+						if skip, err := d.alignAudio(p, aq, vq, &a.pcm, time.Duration(tick)*40*time.Millisecond, 40*time.Millisecond); skip || err != nil {
+							t.Fatalf("lost picture %d: %v", tick, err)
+						}
+					}
+					want := byte(0)
+					if tick >= max(tc.at, tc.start) {
+						want = byte(tick + 1)
+					}
+					if len(a.pcm) < a.need() {
+						t.Fatalf("short tick at %d", tick)
+					}
+					if got := a.take(); !bytes.Equal(got, bytes.Repeat([]byte{want}, len(got))) {
+						t.Fatalf("picture %d, first byte %d want %d", tick, got[0], want)
+					}
+				}
+			})
+		})
+	}
+}
+
+func TestLiveAudioStopsWhileTrimming(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		p := &continuousProcess{ctx: ctx, done: make(chan struct{}), stderr: newTailBuffer(256)}
+		aq := make(chan decoderBuffer, 1)
+		a := soundAlone{format: RawFormat{SampleRate: 48000, Channels: 2, FPSNum: 25, FPSDen: 1}, ticks: 25}
+		d := &continuousDecoder{alone: &a, silentOpening: true}
+		aq <- decoderBuffer{data: make([]byte, a.need())}
+		time.AfterFunc(12*time.Second, func() { cancel(); close(p.done) })
+		start := time.Now()
+		skip, err := d.alignAudio(p, aq, nil, &a.pcm, time.Second, 40*time.Millisecond)
+		if skip || err != nil || len(a.pcm) != a.need() || time.Since(start) > 40*time.Millisecond {
+			t.Fatalf("picture held %s during trim: %v", time.Since(start), err)
+		}
+	})
+}
+
+func TestLiveUnrelatedAudioClock(t *testing.T) {
+	for _, silent := range []bool{false, true} {
+		a := soundAlone{format: RawFormat{SampleRate: 48000, Channels: 2, FPSNum: 25, FPSDen: 1}}
+		d := continuousDecoder{alone: &a, silentOpening: silent}
+		d.audioStart.Store(int64(3 * time.Hour))
+		aq := make(chan decoderBuffer, 1)
+		real := bytes.Repeat([]byte{7}, a.need())
+		aq <- decoderBuffer{data: real}
+		skip, err := d.alignAudio(&continuousProcess{ctx: t.Context()}, aq, nil, &a.pcm, time.Second, 40*time.Millisecond)
+		if skip || err != nil || !bytes.Equal(a.pcm, real) {
+			t.Fatalf("unrelated clock changed opening, silent=%v", silent)
+		}
+	}
 }

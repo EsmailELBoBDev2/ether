@@ -45,22 +45,26 @@ type continuousDecoder struct {
 	decodeUnsupported atomic.Bool
 	decodeDeviceFault atomic.Bool
 	videoStarved      atomic.Bool
+	newestVideo       atomic.Int64 // latest decoded picture, even if its stamp queue filled
+	firstVideo        time.Duration
+	pendingSound      []byte
+	trimmedSound      int64
+	silentOpening     bool         // assembler only, until the first PCM tick
+	audioStart        atomic.Int64 // first audio frame's source PTS (ns), -1 until seen
 	// waitingSince is when the assembler began waiting for one stream (unix
 	// ns, 0 while not waiting); other is the queue of the stream it is not
 	// waiting for. Together they tell a starving stream from a quiet input.
-	silentOpening bool         // assembler only, until the first PCM tick
-	audioStart    atomic.Int64 // first audio frame's source PTS (ns), -1 until seen
-	waitingSince  atomic.Int64
-	awaySince     atomic.Int64       // since when sound has come without a picture going in
-	flowing       atomic.Int64       // how long the other stream has gone on arriving, 0 while it stands still
-	kept          [2][]decoderBuffer // taken out of a full queue to see whether more arrives
-	alone         *soundAlone        // goes on with the sound while the picture is away; assembler only
-	picturesIn    func() (PictureCount, bool)
-	queuedSince   atomic.Int64 // one stream has a backlog while the other waits
-	otherStream   atomic.Int64 // reads index of the stream not waited for
-	otherAtWait   atomic.Int64 // its buffers read when the wait began
-	errorLines    atomic.Int64 // decoder error lines on stderr
-	errorsAtWait  atomic.Int64
+	waitingSince atomic.Int64
+	awaySince    atomic.Int64       // since when sound has come without a picture going in
+	flowing      atomic.Int64       // how long the other stream has gone on arriving, 0 while it stands still
+	kept         [2][]decoderBuffer // taken out of a full queue to see whether more arrives
+	alone        *soundAlone        // goes on with the sound while the picture is away; assembler only
+	picturesIn   func() (PictureCount, bool)
+	queuedSince  atomic.Int64 // one stream has a backlog while the other waits
+	otherStream  atomic.Int64 // reads index of the stream not waited for
+	otherAtWait  atomic.Int64 // its buffers read when the wait began
+	errorLines   atomic.Int64 // decoder error lines on stderr
+	errorsAtWait atomic.Int64
 	// fillSkipped counts filler ticks liveFill dropped; lastPTS is the newest
 	// picture's source time (ns), for live diagnostics.
 	fillSkipped atomic.Int64
@@ -246,8 +250,10 @@ func (m *Manager) startRawDecoderFor(st *hardwareState, ctx context.Context, r D
 			// stalls ffmpeg itself (it cannot write its next line), and with it
 			// the pictures the assembler is waiting for: a deadlock that froze
 			// live channels every 25-45 s whenever stamps ran 16 ahead of pictures.
+			at := stamp.at(f.FPSDen, f.FPSNum)
+			d.newestVideo.Store(int64(at))
 			select {
-			case pts <- stamp.at(f.FPSDen, f.FPSNum):
+			case pts <- at:
 			default:
 			}
 		}
@@ -1021,9 +1027,12 @@ func (d *continuousDecoder) alignAudio(p *continuousProcess, aq, vq chan decoder
 	// fill before FFmpeg reaches sound, so release it after one normal
 	// starvation interval. Keep trying for a real first tick on every
 	// picture, and align that tick to the picture now being shown.
+	if !d.silentOpening && len(*pcm) == 0 {
+		d.firstVideo = video
+	}
 	for len(*pcm) == 0 {
-		if d.silentOpening && len(aq) == 0 {
-			*pcm = make([]byte, d.alone.need())
+		if d.silentOpening {
+			d.joinOpeningSound(aq, pcm, video)
 			return false, nil
 		}
 		select {
@@ -1031,7 +1040,6 @@ func (d *continuousDecoder) alignAudio(p *continuousProcess, aq, vq chan decoder
 			if !ok {
 				return false, p.result()
 			}
-			d.silentOpening = false
 			*pcm = append(*pcm, b.data...)
 		case <-p.ctx.Done():
 			return false, p.result()
@@ -1052,14 +1060,12 @@ func (d *continuousDecoder) alignAudio(p *continuousProcess, aq, vq chan decoder
 	if offset > liveAlignLimit || offset < -liveAlignLimit {
 		return false, nil
 	}
-	if offset >= frame && d.alone.ticks == 0 {
+	if offset >= frame {
 		return true, nil
 	}
 	const bytesPerSample = 4 // s16le stereo
 	samples := int(math.Round(offset.Seconds()*48000)) * bytesPerSample
 	if samples > 0 {
-		// Once pictures are on air, keep all of them. Pad to the
-		// first sound sample even if it is several pictures ahead.
 		*pcm = append(make([]byte, samples), *pcm...)
 		return false, nil
 	}
@@ -1075,6 +1081,47 @@ func (d *continuousDecoder) alignAudio(p *continuousProcess, aq, vq chan decoder
 		*pcm, drop = (*pcm)[n:], drop-n
 	}
 	return false, nil
+}
+
+// joinOpeningSound runs only after pictures have gone on air in silence.
+// Test the clocks against the whole decoded interval. A burst may have
+// put either stream seconds ahead of the picture currently in hand.
+func (d *continuousDecoder) joinOpeningSound(aq chan decoderBuffer, pcm *[]byte, video time.Duration) {
+	need := d.alone.need()
+	audio := time.Duration(d.audioStart.Load())
+	newest := max(video, time.Duration(d.newestVideo.Load()))
+	var offset int64
+	if audio >= 0 && video >= 0 && audio >= d.firstVideo-liveAlignLimit && audio <= newest+liveAlignLimit {
+		offset = int64(math.Round((audio-video).Seconds()*48000))*4 + d.trimmedSound
+	}
+	// Keep future samples on their own clock. Never wait for the next
+	// audio buffer while trimming old samples, even partway through a tick.
+	for offset < int64(need) {
+		if offset >= 0 && int64(len(d.pendingSound))+offset >= int64(need) {
+			*pcm = append(make([]byte, offset), d.pendingSound...)
+			d.pendingSound = nil
+			d.silentOpening = false
+			return
+		}
+		if len(d.pendingSound) == 0 || offset >= 0 {
+			if len(d.kept[1]) > 0 {
+				d.pendingSound = append(d.pendingSound, d.kept[1][0].data...)
+				d.kept[1][0] = decoderBuffer{}
+				d.kept[1] = d.kept[1][1:]
+			} else if len(aq) > 0 {
+				d.pendingSound = append(d.pendingSound, (<-aq).data...)
+			} else {
+				break
+			}
+		}
+		if offset < 0 {
+			n := min(-offset, int64(len(d.pendingSound)))
+			d.pendingSound = d.pendingSound[n:]
+			d.trimmedSound += n
+			offset += n
+		}
+	}
+	*pcm = make([]byte, need)
 }
 
 func (d *continuousDecoder) processExited() bool {

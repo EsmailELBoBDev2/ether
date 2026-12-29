@@ -169,8 +169,10 @@ func TestPreviewWritesAreInvisibleToPlayback(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			c := marginCacheT(t, pooled, 1000, 20)
 			pin(t, c, "film", livePlaybackPin)
-			// Keep the physical floor clear here. Temporary bytes can bind
-			// that floor independently of the budget (TestPreviewTemporaryDiskSpace).
+			// The fake disk omits both 10-byte temporaries. At 2000 bytes
+			// seed 6 reports 20 more bytes of limit with identical room and
+			// pieces. Keep the floor clear and compare every figure exactly.
+			// TestPreviewTemporaryDiskSpace covers a binding floor.
 			volume := &fakeVolume{total: 2400, cache: func() int64 { used, _ := c.SegmentUsage(); return used }}
 			volume.other.Store(700)
 			c.SetDiskUsage(volume.usage)

@@ -429,7 +429,7 @@ func TestPreviewBeforeWholeFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	putPicture(t, c, "film", 0, 1)
-		mustPut(t, c, "film", 1, make([]byte, 10))
+	mustPut(t, c, "film", 1, make([]byte, 10))
 	c.SetFilePool(&fixedFilePool{accounted: 980})
 	evicted := false
 	if err := c.MakeFileRoom(980, 0, 1, func() ([]FileCandidate, error) {

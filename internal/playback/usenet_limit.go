@@ -195,8 +195,11 @@ func (m *Manager) withUsenetPlaybackDemand(ctx context.Context, g *generation, e
 		var finished atomic.Bool
 		done = func() { finished.Store(true) }
 		demand.Elsewhere = func() bool {
-			if finished.Load() || ctx.Err() != nil || g.sess.current() != g {
+			if g.sess.current() != g {
 				return true
+			}
+			if finished.Load() || ctx.Err() != nil {
+				return m.playsElsewhere(g.sess)
 			}
 			if m.playsElsewhere(g.sess) {
 				once.Do(func() {

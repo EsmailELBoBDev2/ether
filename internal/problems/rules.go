@@ -273,7 +273,15 @@ var rules = map[string]rule{
 	events.EventIndexerRateLimited: {build: func(ev events.Envelope, p payload) (Occurrence, bool) {
 		s := indexerSubject(p)
 		until := ev.OccurredAt.Add(time.Duration(p.num("retryAfterMs")) * time.Millisecond)
-		return rateLimitOccurrence(TypeIndexerRateLimited, s, until), true
+		o := rateLimitOccurrence(TypeIndexerRateLimited, s, until)
+		// Document 500/501 says a request/download limit is reached,
+		// not that requests came too fast; the words follow the code.
+		o.Facts["documentCode"] = strconv.FormatInt(int64(p.num("documentCode")), 10)
+		o.Detail = p.detail("documentCode", "statusCode")
+		if code := p.num("documentCode"); code == 500 || code == 501 {
+			o.Text = s.Name + " ran out of its allowance"
+		}
+		return o, true
 	}},
 	events.EventIndexerAccountRefused: {build: func(ev events.Envelope, p payload) (Occurrence, bool) {
 		s := indexerSubject(p)

@@ -234,6 +234,10 @@ func (c *connCap) acquire(ctx context.Context, addr string) error {
 					c.mu.Unlock()
 					return nil
 				}
+				// Another slot may already be free. The grant replaced
+				// freed, so waiting on it now could miss that wakeup.
+				c.mu.Unlock()
+				continue
 			}
 		}
 		// A spare slot gets a timer even when another waiter is currently

@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 	"testing/synctest"
+	"time"
 )
 
 type huntWaitContext struct {
@@ -57,4 +58,61 @@ func TestHuntCancelledDialCannotAbsorbNextGrant(t *testing.T) {
 			t.Fatalf("next dial stranded with no sockets open, cap counts %d", c.open[addr])
 		}
 	})
+}
+
+// Hold the first waiter outside the lock, just before it can see a wakeup.
+type sleepingDial struct {
+	context.Context
+	wake chan struct{}
+}
+
+func (s sleepingDial) Done() <-chan struct{} {
+	<-s.wake
+	return s.Context.Done()
+}
+
+func TestConnCapGrantsBothFreePlaces(t *testing.T) {
+	for _, gap := range []time.Duration{0, 250 * time.Millisecond} {
+		t.Run(gap.String(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				const addr = "media.invalid:443"
+				c := newConnCap(2)
+				c.dialGap = gap
+				ctx, cancel := context.WithCancel(context.WithValue(t.Context(), fetchModeKey{}, fetchUrgent))
+				defer cancel()
+				for range 2 {
+					if err := c.acquire(ctx, addr); err != nil {
+						t.Fatal(err)
+					}
+				}
+				wake := make(chan struct{})
+				first, second := make(chan error, 1), make(chan error, 1)
+				go func() { first <- c.acquire(sleepingDial{ctx, wake}, addr) }()
+				synctest.Wait()
+				go func() { second <- c.acquire(ctx, addr) }()
+				synctest.Wait()
+				// Only the second waiter can run. Give it both slots at once.
+				c.mu.Lock()
+				delete(c.open, addr)
+				c.signalLocked()
+				c.mu.Unlock()
+				synctest.Wait()
+				close(wake)
+				synctest.Wait()
+				for _, result := range []chan error{first, second} {
+					select {
+					case err := <-result:
+						if err != nil {
+							t.Fatal(err)
+						}
+					default:
+						cancel()
+						t.Fatal("urgent dial still waiting with a place free")
+					}
+				}
+				c.release(addr)
+				c.release(addr)
+			})
+		})
+	}
 }

@@ -3735,7 +3735,7 @@ func scoreReleaseWith(scorer *FormatScorer, rel core.Release, profile core.Quali
 			sourceCodecNeedsTranscode(formatRel.Info, caps) {
 			continue
 		}
-		if id == core.FormatRepackProper && revisionScored {
+		if id == core.FormatRepackProper && revisionScored && !core.FormatBlocksRelease(id, profile.CustomFormatScores[id]) {
 			// The profile scores revisions with its own Repack/Proper
 			// format; the built-in one would count them twice.
 			continue

@@ -115,6 +115,9 @@ func (p *pool) statCanBorrow(prio core.Priority, extra bool) bool {
 // together (its last reply arrives soon after its first) or serves the
 // commands one after another.
 type statPipeGate struct {
+	// When a silent check last handed connections to queued checks
+	// on this provider. Any STAT answer ends that silence.
+	yielded atomic.Int64
 	mu      sync.Mutex
 	samples [statPipeSamples]statPipeSample
 	next    int
@@ -168,10 +171,13 @@ type poolPass struct {
 	claimed map[string]bool
 }
 
+type statGrantKey struct{}
+
 // statWork is one batch handed to a worker.
 type statWork struct {
 	ids     []string
 	started time.Time
+	granted time.Time     // latest grant before login, zero for a borrowed connection
 	hedge   bool          // a re-send of one of a straggler's unanswered ids
 	waited  time.Duration // (re-send) how long the straggler had been out
 	since   time.Time     // (re-send) when the straggler was sent
@@ -267,12 +273,16 @@ func (r *statRun) next(now time.Time) *statWork {
 
 // listen gives w a context that notes each answer and hands it on.
 func (r *statRun) listen(w *statWork) {
+	yielded := &r.ps.p.statPipe.yielded
 	before := core.SourceProgressFrom(r.ctx)
 	var progress core.SourceProgress
 	if before != nil {
 		progress = *before
 	}
 	progress.Answered = func() {
+		if yielded.Load() != 0 {
+			yielded.Store(0)
+		}
 		r.heard.Store(time.Now().UnixNano())
 		if r.firstAnswer != nil {
 			r.firstAnswer()
@@ -283,13 +293,22 @@ func (r *statRun) listen(w *statWork) {
 	}
 	progress.Asked = func() {
 		if !w.asked.Swap(true) && r.asking.Add(1) == 1 {
-			r.heard.Store(time.Now().UnixNano()) // only from here on it can be silent
+			// Waiting for ordinary work or a login costs no response
+			// time. Taking the slots another silent check gave back
+			// must not restart the same silence for the next waiter.
+			// A login already holding a slot at the handoff did not
+			// inherit one, even if it finished after the handoff.
+			at := yielded.Load()
+			if at <= w.started.UnixNano() || (!w.granted.IsZero() && at > w.granted.UnixNano()) {
+				r.heard.Store(time.Now().UnixNano())
+			}
 		}
 		if before != nil && before.Asked != nil {
 			before.Asked()
 		}
 	}
-	w.ctx, w.cancel = context.WithCancel(core.WithSourceProgress(r.ctx, &progress))
+	ctx := context.WithValue(r.ctx, statGrantKey{}, &w.granted)
+	w.ctx, w.cancel = context.WithCancel(core.WithSourceProgress(ctx, &progress))
 }
 
 // ended notes that the batch no longer waits for an answer.
@@ -332,6 +351,9 @@ func (r *statRun) giveBack(now time.Time) {
 		return
 	}
 	r.width = 1
+	if r.asking.Load() > 1 {
+		r.ps.p.statPipe.yielded.Store(now.UnixNano())
+	}
 	keep := max(0, slices.IndexFunc(r.inflight, func(w *statWork) bool { return w.asked.Load() }))
 	for i, w := range r.inflight {
 		if i != keep && w.cancel != nil {

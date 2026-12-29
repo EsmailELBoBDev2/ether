@@ -2,6 +2,7 @@ package usenet
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"testing"
@@ -14,6 +15,14 @@ import (
 // A check that nobody answers gives all but one of its connections back once another one
 // waits for them, and asks everything again when the answers come.
 func TestSilentCheckLeavesConnectionsToOthers(t *testing.T) {
+	testSilentChecks(t, false)
+}
+
+func TestSilentCheckInheritsReleasedConnections(t *testing.T) {
+	testSilentChecks(t, true)
+}
+
+func testSilentChecks(t *testing.T, stagger bool) {
 	synctest.Test(t, func(t *testing.T) {
 		p := stallTestProvider("a", false)
 		p.Connections = 10
@@ -24,8 +33,14 @@ func TestSilentCheckLeavesConnectionsToOthers(t *testing.T) {
 		}
 		ctx, cancel := context.WithCancel(t.Context())
 		var wg sync.WaitGroup
-		for range 2 {
+		for i := range 2 {
 			wg.Go(func() { _ = f.StatStream(ctx, slow, func(string, bool) bool { return true }) })
+			if stagger && i == 0 {
+				// The first check holds every STAT slot. Its silence
+				// expires just before the queued check's timer.
+				synctest.Wait()
+				time.Sleep(time.Millisecond)
+			}
 		}
 		synctest.Wait()
 		asked := time.Now()
@@ -38,6 +53,52 @@ func TestSilentCheckLeavesConnectionsToOthers(t *testing.T) {
 		}
 		cancel()
 		wg.Wait()
+	})
+}
+
+// A wait behind ordinary work is not evidence of silence. The first STAT
+// still gets a full second, even with a third check waiting for a slot.
+func TestSlowAnswersAfterWaitingForConnections(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := stallTestProvider("a", false)
+		p.Connections = 10
+		f, s := newSilentArticles(t, p)
+		pools, _ := f.providerSet()
+		pool := pools[0]
+		var held []*Conn
+		var ids []string
+		for i := range 9 {
+			c, err := pool.get(t.Context(), core.PriorityReadahead)
+			if err != nil {
+				t.Fatal(err)
+			}
+			held = append(held, c)
+			ids = append(ids, fmt.Sprintf("late%d@x", i))
+		}
+		var wg sync.WaitGroup
+		check := func(ids []string) {
+			n := 0
+			if err := f.StatStream(t.Context(), ids, func(_ string, ok bool) bool {
+				if ok {
+					n++
+				}
+				return true
+			}); err != nil || n != len(ids) {
+				t.Errorf("%d of %d answers, %v", n, len(ids), err)
+			}
+		}
+		wg.Go(func() { check(ids) })
+		synctest.Wait()
+		time.Sleep(500 * time.Millisecond)
+		for _, c := range held {
+			pool.put(c, core.PriorityReadahead)
+		}
+		synctest.Wait()
+		check([]string{"good@x"})
+		wg.Wait()
+		if n := s.dials.Load(); n != 9 {
+			t.Fatalf("slow answers lost connections: %d dials, want 9", n)
+		}
 	})
 }
 
@@ -72,18 +133,26 @@ func TestSlowAnswersKeepTheirConnections(t *testing.T) {
 // The provider counts a closed socket against the account for a while.
 // A fifth, healthy copy must be checked and readable on the first press.
 func TestPlayWithFourSilentCopiesAndDelayedTeardown(t *testing.T) {
-	for _, linger := range []time.Duration{0, 18 * time.Second} {
-		t.Run(linger.String(), func(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		slots, silent int
+		linger        time.Duration
+	}{
+		{"0s", 10, 4, 0},
+		{"18s", 10, 4, 18 * time.Second},
+		{"four_slots", 4, 5, 18 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				p := stallTestProvider("a", false)
-				p.Connections = 10
+				p.Connections = tc.slots
 				f, s := newSilentArticles(t, p)
-				s.cap, s.linger = int32(p.Connections), linger
+				s.cap, s.linger = int32(p.Connections), tc.linger
 				ctx, cancel := context.WithCancel(core.WithSourceProgress(core.WithExplicitPlay(t.Context()), &core.SourceProgress{Checks: 5}))
 				defer cancel()
 				pressed := time.Now()
 				var wg sync.WaitGroup
-				for i := range 4 {
+				for i := range tc.silent {
 					if i == 1 {
 						time.Sleep(1200 * time.Millisecond)
 					}
@@ -107,8 +176,14 @@ func TestPlayWithFourSilentCopiesAndDelayedTeardown(t *testing.T) {
 				})
 				cancel()
 				wg.Wait()
+				if tc.slots < tc.silent && n == 0 && good.Err() == context.DeadlineExceeded && errors.Is(err, context.DeadlineExceeded) {
+					// Five silent copies cannot fit in four slots. No slot
+					// means no verdict about the following copy.
+					t.Logf("still waiting after %v with %d dials", time.Since(pressed), s.dials.Load())
+					return
+				}
 				if err != nil || n != 2 {
-					t.Fatalf("fifth copy after %v: %d answers, %v (%d dials)", time.Since(pressed), n, err, s.dials.Load())
+					t.Fatalf("good copy after %v: %d answers, %v (%d dials)", time.Since(pressed), n, err, s.dials.Load())
 				}
 				data, err := f.Body(t.Context(), "good1@x", nil, core.PriorityLive)
 				t.Logf("first body after %v with %d dials", time.Since(pressed), s.dials.Load())

@@ -202,6 +202,7 @@ func (c *Cache) placePreview(p *previewWrite, tmp string) error {
 		return core.ErrPreviewBusy
 	}
 	c.mu.Lock()
+	generation := p.rel.unlinkGeneration
 	err = c.checkPreviewLocked(p, 0)
 	if err == nil {
 		p.source = tmp
@@ -224,22 +225,37 @@ func (c *Cache) placePreview(p *previewWrite, tmp string) error {
 	st.Lock()
 	defer st.Unlock()
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	p.source = ""
-	if c.closed {
-		return core.ErrPreviewFull
-	}
-	if p.gone {
-		return core.ErrPreviewBusy
+	if c.closed || p.gone {
+		stopped := c.previewOpenLocked(p)
+		// Removal owns the directory, or the next cache already uses it.
+		c.mu.Unlock()
+		return stopped
 	}
 	if p.rel.segs[p.seg] != nil {
+		c.mu.Unlock()
 		return core.ErrPreviewTaken
 	}
 	if err != nil {
+		c.mu.Unlock()
+		return err
+	}
+	// A play could have filled the pool, or replaced and evicted this
+	// piece. Check against the same snapshot in which we enter it.
+	err = c.checkPreviewLocked(p, 0)
+	if err == nil && generation != p.rel.unlinkGeneration {
+		err = core.ErrPreviewBusy
+	}
+	if err != nil {
+		c.mu.Unlock()
+		if removeErr := os.Remove(path); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+			return errors.Join(err, removeErr)
+		}
 		return err
 	}
 	c.markPreviewLocked(c.indexEntryLocked(p.rel, p.seg, p.size, c.now().UnixNano()), p.key)
 	p.size = 0
+	c.mu.Unlock()
 	return nil
 }
 

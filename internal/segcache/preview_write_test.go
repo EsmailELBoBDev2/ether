@@ -286,10 +286,11 @@ func TestPreviewRenameAllowsPlayback(t *testing.T) {
 				t.Error("no room was needed")
 			}
 		})
-		if err := putPreview(c, "film", 1, 10); err != nil {
+		if err := putPreview(c, "film", 1, 10); !errors.Is(err, core.ErrPreviewBusy) {
 			t.Fatal(err)
 		}
-		if used, _ := c.Usage(); used != 980 || !c.Has("film", 0) || !c.Has("film", 1) {
+		noFile(t, c, "film", 1)
+		if used, _ := c.Usage(); used != 970 || !c.Has("film", 0) {
 			t.Fatalf("%d bytes used", used)
 		}
 	})
@@ -632,8 +633,23 @@ func TestPreviewLastCheck(t *testing.T) {
 	noFile(t, c, "film", 0)
 }
 
-// Nothing is taken back after the last check. The next sweep finds what is too much.
-func TestPreviewStandsAfterItsLastCheck(t *testing.T) {
+func TestPreviewRechecksRoomAfterRename(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := marginCacheT(t, true, 100, 8)
+		c.files.(*serialPool).accounted = 80
+		c.trimPool()
+		whileRenaming(t, c, func() { play(t, c, "film", 1, 20) })
+		if err := putPreview(c, "film", 0, 1); !errors.Is(err, core.ErrPreviewBusy) {
+			t.Errorf("picture took playback room: %v", err)
+		}
+		noFile(t, c, "film", 0)
+		if used, _ := c.Usage(); used != 100 || !c.Has("film", 1) {
+			t.Fatalf("%d bytes used", used)
+		}
+	})
+}
+
+func TestPreviewRechecksLimitsAfterRename(t *testing.T) {
 	for name, change := range map[string]func(*Cache){
 		"budget": func(c *Cache) { c.SetBudget(400) },
 		"floor":  func(c *Cache) { c.SetDiskUsage(func() (int64, int64, error) { return 1000, 60, nil }) },
@@ -644,19 +660,10 @@ func TestPreviewStandsAfterItsLastCheck(t *testing.T) {
 			writeModes(t, func(t *testing.T, pooled bool) {
 				c := marginCacheT(t, pooled, 1000, 0)
 				whileRenaming(t, c, func() { change(c) })
-				if err := putPreview(c, "film", 0, 10); err != nil {
-					t.Fatal(err)
+				if err := putPreview(c, "film", 0, 10); err == nil {
+					t.Error("picture admitted after limit changed")
 				}
-				if used, _ := c.Usage(); used != 10 || c.previewUsed.Load() != 10 {
-					t.Fatalf("%d bytes charged", used)
-				}
-				if err := c.Unpin("film", livePlaybackPin); err != nil {
-					t.Fatal(err)
-				}
-				c.Sweep()
-				if name != "pool" {
-					noFile(t, c, "film", 0)
-				}
+				noFile(t, c, "film", 0)
 			})
 		})
 	}

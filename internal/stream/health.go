@@ -906,24 +906,12 @@ func (e *Engine) checkProbes(parent context.Context, postedAt time.Time, plan []
 	}
 	events := make(chan event, len(plan)+1)
 	bodySlots := make(chan struct{}, e.opts.HealthParallel)
-	// Start as many BODY probes as fit beside STAT. Any others join
-	// on the first answer or when STAT gives up.
-	early := 0
+	// The STAT workers already use this copy's share of the account.
+	// Let BODY probes join on the first reply, or when STAT gives up.
 	var ready chan struct{}
 	if progress := core.SourceProgressFrom(ctx); progress != nil && progress.Checks > 1 {
 		if _, ok := e.fetcher.(statStreamer); ok {
 			ready = make(chan struct{})
-			if f, ok := e.fetcher.(interface {
-				ShareCheck(context.Context, int) (context.Context, int)
-			}); ok {
-				bodies := 0
-				for _, probe := range plan {
-					if probe.body {
-						bodies++
-					}
-				}
-				ctx, early = f.ShareCheck(ctx, min(bodies, e.opts.HealthParallel))
-			}
 		}
 	}
 
@@ -975,16 +963,12 @@ func (e *Engine) checkProbes(parent context.Context, postedAt time.Time, plan []
 			events <- event{body: body, missing: true, ref: ref}
 		case body:
 			out.bodyProbes++
-			wait := ready
-			if out.bodyProbes <= early {
-				wait = nil
-			}
 			wg.Add(1)
 			go func(ref slotRef, id string, full bool) {
 				defer wg.Done()
-				if wait != nil {
+				if ready != nil {
 					select {
-					case <-wait:
+					case <-ready:
 					case <-ctx.Done():
 						return
 					}

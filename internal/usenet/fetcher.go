@@ -868,21 +868,6 @@ func (f *Fetcher) Stat(ctx context.Context, messageID string) (bool, error) {
 // providers can answer several batches concurrently.
 const liveStatFanout = 16
 
-type checkStatWidth struct{}
-
-// ShareCheck starts header reads alongside STAT, keeping one connection
-// for each remaining copy. Count the headers before any goroutine starts.
-func (f *Fetcher) ShareCheck(ctx context.Context, bodies int) (context.Context, int) {
-	progress := core.SourceProgressFrom(ctx)
-	pools := f.order()
-	if progress == nil || progress.Checks <= 1 || len(pools) == 0 {
-		return ctx, 0
-	}
-	width := max(1, pools[0].spare(core.PriorityLive, time.Time{})-(progress.Checks-1))
-	early := min(bodies, width-1)
-	return context.WithValue(ctx, checkStatWidth{}, width-early), early
-}
-
 // StatStream checks a set of articles with pipelined STAT, reporting each
 // article to fn as soon as its fate is decided: present=true the moment any
 // STAT-trusted provider answers 223 (or an untrusted provider's 223 passes BODY
@@ -1143,16 +1128,7 @@ func (f *Fetcher) StatStream(ctx context.Context, messageIDs []string, fn func(i
 				if answered != nil {
 					// Don't wait for the last answer of a pipelined batch.
 					run.firstAnswer = sync.OnceFunc(func() { answered <- run })
-					run.width = max(1, p.spare(slotPrio, time.Time{})-(progress.Checks-1))
-					if width, ok := ctx.Value(checkStatWidth{}).(int); ok {
-						run.width = min(run.width, width)
-					}
-					if run.width < base+extra {
-						// A small tail handed to a new connection on the first
-						// reply can take a full handshake. Let the original
-						// workers carry up to one more pipeline each.
-						run.pull = min(2*depth, (n+run.width-1)/run.width)
-					}
+					run.width = max(1, p.spare(slotPrio, time.Time{})/progress.Checks)
 				}
 				runs = append(runs, run)
 				for i := range base + extra {

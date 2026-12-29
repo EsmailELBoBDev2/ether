@@ -575,6 +575,9 @@ func (s *Service) probeSteadyLink(life context.Context, sniffBudget, budget time
 	if err != nil {
 		return nil, waited, Diagnose("input_sniff", err)
 	}
+	if err := s.followLogin(ctx, link.ss, probe, grant, inputHeaders); err != nil {
+		return nil, waited, err
+	}
 	if len(prefix) > 0 && prefix[0] == 0x47 {
 		waiting := time.Now()
 		found := s.awaitOpeningKey(life, probe, copyCutWait)
@@ -618,6 +621,24 @@ func (s *Service) probeSteadyLink(life context.Context, sniffBudget, budget time
 		return nil, waited, Diagnose("probe", err)
 	}
 	return info, waited, nil
+}
+
+// followLogin gives link the sign-in on which probe has opened their input. The one
+// they both began with was refused.
+func (s *Service) followLogin(ctx context.Context, link, probe *session, src StreamSource, headers http.Header) error {
+	r := &s.inputRelay
+	r.mu.Lock()
+	from, to := r.bySess[link], r.bySess[probe]
+	r.mu.Unlock()
+	if from == nil || to == nil || from.login == to.login {
+		return nil
+	}
+	if err := s.grantInputForContext(ctx, link, src, headers, from.steady, from.lead); err != nil {
+		return err
+	}
+	s.setInputAdmission(link, true)
+	s.markInputPaced(link)
+	return nil
 }
 
 func (s *Service) retainProbedTap(from, into *session) {

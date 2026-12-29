@@ -1532,6 +1532,7 @@ func (s *Service) startIPTVSource(ctx context.Context, ss *session, sniffBudget,
 	// A cold tune overlaps codec analysis with the prefix read. When a
 	// previous tune supplied facts, verify them while the relay starts.
 	facts := s.lastTuneFacts(ss)
+	first := s.sessionGrant(ss)
 	probeCh, probeCancel := s.startEarlyProbe(probeCtx, ss, probe && facts == nil)
 	defer probeCancel()
 	// The sniff joins the input's provider connection, which the probe and
@@ -1539,6 +1540,18 @@ func (s *Service) startIPTVSource(ctx context.Context, ss *session, sniffBudget,
 	prefix, ctype, err := s.sniffInput(sniffCtx, ss, 7)
 	if err != nil {
 		return Diagnose("input_sniff", err)
+	}
+	if s.sessionGrant(ss) != first {
+		// The first sign-in was refused, and the sniff opened the stream on another.
+		// The probe read the first one's address, so it looks again, with all its time.
+		probeCancel()
+		stopProbe()
+		probeStarted = time.Now()
+		var stop, cancel context.CancelFunc
+		probeCtx, stop = context.WithDeadline(ctx, probeStarted.Add(probeBudget))
+		defer stop()
+		probeCh, cancel = s.startEarlyProbe(probeCtx, ss, probe && facts == nil)
+		defer cancel()
 	}
 	if len(prefix) > 0 && prefix[0] == 0x47 {
 		// The provider sends. How far away its first keyframe is says

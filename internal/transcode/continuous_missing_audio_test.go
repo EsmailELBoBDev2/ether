@@ -572,6 +572,9 @@ func TestLiveCatchUpSpacing(t *testing.T) {
 			last = tick
 		}
 		b, err := d.receive(nil, nil, nil, false, liveVideoStarved)
+		if b.held != (want != tick) {
+			t.Errorf("tick %d from %d: held=%t", tick, want, b.held)
+		}
 		if err != nil || int(b.data[0]) != want {
 			t.Fatalf("tick %d got %d want %d", tick, b.data[0], want)
 		}

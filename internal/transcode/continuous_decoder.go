@@ -22,6 +22,7 @@ import (
 
 type decoderBuffer struct {
 	arrived time.Time
+	held    bool
 	data    []byte
 	video   *rawVideoBuffer
 }
@@ -352,7 +353,7 @@ func (m *Manager) startRawDecoderFor(st *hardwareState, ctx context.Context, r D
 				d.readErr = err
 				return
 			}
-			frame = RawFrame{Video: v.data, videoBuffer: v.video}
+			frame = RawFrame{Video: v.data, videoBuffer: v.video, HeldPicture: v.held}
 			stamp := time.Duration(0)
 			if r.Live {
 				d.stage.Store(2)
@@ -559,6 +560,7 @@ func (d *continuousDecoder) receive(p *continuousProcess, ch, other chan decoder
 						prev := d.alone.fill.prev
 						b = decoderBuffer{data: prev.Video, video: prev.videoBuffer}
 					}
+					b.held = true
 					RawFrame{videoBuffer: b.video}.RetainVideo()
 					break
 				}
@@ -850,6 +852,7 @@ func (s *soundAlone) next(kept []decoderBuffer) (RawFrame, []decoderBuffer) {
 		return RawFrame{}, kept
 	}
 	frame := s.fill.prev.RetainVideo()
+	frame.HeldPicture = true
 	frame.PCM = append([]byte(nil), s.pcm[:s.need()]...)
 	frame.SourcePTS, frame.SourcePTSValid = s.at+frameDuration(s.format), true
 	return frame, kept

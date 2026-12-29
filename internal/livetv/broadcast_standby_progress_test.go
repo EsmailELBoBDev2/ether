@@ -6,12 +6,17 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/config"
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/transcode"
 )
 
@@ -108,8 +113,14 @@ func TestStandbyProgress(t *testing.T) {
 	if err := owner.Close(); err != nil {
 		t.Fatal(err)
 	}
-	for _, kind := range []string{"healthy", "silent", "failed", "slow", "all silent", "all failed", "recording", "recovered", "no backup", "sole slow", "burst2", "burst4", "burst6", "503", "half rate", "two fps", "no picture", "sound stopped"} {
+	for _, kind := range []string{"healthy", "silent", "failed", "slow", "all silent", "all failed", "recording", "recovered", "no backup", "sole slow", "burst2", "burst4", "burst6", "503", "HLS busy", "HLS full", "plugin busy", "busy last", "frees later", "shared slot", "earlier busy", "half rate", "two fps", "no picture", "sound stopped", "lingering", "silence2", "silence4", "reserve2", "reserve4"} {
 		t.Run(kind, func(t *testing.T) {
+			var times []time.Duration
+			info := core.MediaInfo{Streams: []core.StreamInfo{{Type: "video", FrameRate: 2, Width: 64, Height: 36}}}
+			shape := steadyShapeFor(&info)
+			if kind == "two fps" {
+				times = standbyTwoFPS(t, shape.format)
+			}
 			burst := map[string]int{"burst2": 2, "burst4": 4, "burst6": 6}[kind]
 			synctest.Test(t, func(t *testing.T) {
 				ctx, cancel := context.WithCancel(t.Context())
@@ -135,17 +146,41 @@ func TestStandbyProgress(t *testing.T) {
 						t.Fatalf("burst limit %v", h.pictureThreshold())
 					}
 				}
+				delay := map[string]int{"silence2": 2, "silence4": 4, "reserve2": 2, "reserve4": 4}[kind]
+				var reserve time.Duration
+				if strings.HasPrefix(kind, "reserve") {
+					x.supply(t, 30)
+					x.consume(t, x.reader.off)
+					h, _ := s.inputHealth(ss)
+					reserve = h.ReserveDepth
+					if reserve < 1100*time.Millisecond || reserve > 1300*time.Millisecond {
+						t.Fatalf("reserve=%v", reserve)
+					}
+				}
 				start := time.Now()
-				dec := &providerBroadcastDecoder{}
+				dec := &providerBroadcastDecoder{frame: 40 * time.Millisecond}
 				dec.decodedAt.Store(start.UnixNano())
 				if kind == "no picture" {
 					dec.decodedAt.Store(0)
 				}
 				asks := map[string]int{}
-				var switched time.Duration
+				var switched, opened time.Duration
 				var chosen string
 				p := &providerBroadcastPlanner{s: s, channel: Channel{ID: "channel", StreamSources: []StreamSource{primary, a, b}}, ladder: newSteadyLadder(), format: transcode.RawFormat{Width: 640, Height: 360, FPSNum: 25, FPSDen: 1, Channels: 2, SampleRate: 48000, PixelFormat: "yuv420p"}, attempt: &steadyAttempt{src: primary, link: &steadyLink{ss: ss}, decoder: dec}}
-				if kind == "recording" || burst != 0 || kind == "503" || kind == "recovered" {
+				var tries []time.Time
+				if kind == "plugin busy" {
+					p.channel.StreamSources = p.channel.StreamSources[:2]
+					p.channel.StreamSources[1].URL = "plugin://p/backup"
+					s.kinds = NewKindRegistry()
+					s.SetPluginStreamURLAuthorizer(func(ctx context.Context, _ string, _ *url.URL, _ *url.URL, _ func(string) bool) (context.Context, bool, bool, error) {
+						return ctx, true, false, nil
+					})
+					s.SetStreamOpener(func(context.Context, Channel, StreamSource) (OpenedStream, error) {
+						tries = append(tries, time.Now())
+						return OpenedStream{}, ErrProviderBusy
+					})
+				}
+				if kind == "recording" || burst != 0 || (kind == "503" || kind == "HLS busy" || kind == "HLS full") || kind == "recovered" {
 					s.o.DB = owner.o.DB
 					p.channel.SourceID = "account"
 					for i := range p.channel.StreamSources {
@@ -163,20 +198,48 @@ func TestStandbyProgress(t *testing.T) {
 						defer release()
 					}
 				}
-				if kind == "503" {
+				if kind == "503" || kind == "HLS busy" || kind == "HLS full" {
 					p.channel.StreamSources[2].AuthSourceID = ""
 					p.channel.SourceID = ""
 					s.o.HTTPClient = &http.Client{Transport: lifecycleTransport(func(r *http.Request) (*http.Response, error) {
 						return &http.Response{StatusCode: http.StatusServiceUnavailable, Header: make(http.Header), Body: http.NoBody, Request: r}, nil
 					})}
 				}
+				checkLine := kind == "busy last" || kind == "frees later" || kind == "earlier busy" || kind == "shared slot"
+				var free func()
+				if checkLine {
+					if kind != "earlier busy" {
+						p.channel.StreamSources[2].AuthSourceID = "account"
+					}
+					if kind == "shared slot" || kind == "earlier busy" {
+						p.channel.StreamSources[1].AuthSourceID = "account"
+					}
+					s.o.DB = owner.o.DB
+					s.setSourceEntry("account", authEntry{limit: 1, at: time.Now()})
+					var err error
+					free, err = s.acquireProviderInput(ctx, "account", "other", 1)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer free()
+					if kind == "shared slot" {
+						free()
+					}
+				}
+				if kind == "HLS full" {
+					p.channel.StreamSources[2].AuthSourceID = "account"
+					p.channel.StreamSources[1].AuthSourceID = ""
+					s.setSourceEntry("account", authEntry{limit: 1, at: time.Now()})
+				}
 				if kind == "two fps" {
-					dec.frame = time.Second / 2
+					p.format = shape.format
+					dec.frame = time.Second * time.Duration(p.format.FPSDen) / time.Duration(p.format.FPSNum)
+					s.probeCache = map[string]liveProbeEntry{probeCacheKey(ss): {info: info}}
 				}
 				if kind == "no backup" {
 					p.channel.StreamSources = p.channel.StreamSources[:1]
 				}
-				if kind == "sole slow" {
+				if kind == "sole slow" || kind == "HLS busy" || delay > 0 {
 					p.channel.StreamSources = p.channel.StreamSources[:2]
 				}
 				p.retry = func() { switched = time.Since(start); chosen = p.ladder.next }
@@ -195,11 +258,15 @@ func TestStandbyProgress(t *testing.T) {
 					}
 					s.inputRelay.mu.Unlock()
 					asks[id]++
+					opened = time.Since(start)
 					t.Logf("opening %q at %v", id, time.Since(start))
-					d := &standbyFirstFrame{}
+					d := &standbyFirstFrame{delay: time.Duration(delay) * time.Second}
+					if kind == "earlier busy" && id == "b" {
+						d.delay = time.Hour
+					}
 					if id == "a" || kind == "all silent" || kind == "all failed" {
 						switch kind {
-						case "503":
+						case "503", "HLS busy", "HLS full":
 							fetch, stop := context.WithCancel(ctx)
 							defer stop()
 							grant.admitting.Store(true)
@@ -210,12 +277,20 @@ func TestStandbyProgress(t *testing.T) {
 							if !s.inputRelay.door.full("channel", "a", start) {
 								t.Error("503 did not reach opening door")
 							}
+							if kind == "HLS full" {
+								d.delay = time.Hour
+							} else {
+								d.closed = true
+							}
+						case "busy last":
+							d.delay = 6 * time.Second
+						case "frees later":
 							d.closed = true
 						case "sole slow":
 							d.delay = 6 * time.Second
 						case "slow":
 							d.delay = 3 * time.Second
-						case "silent", "all silent", "recovered":
+						case "shared slot", "silent", "all silent", "recovered", "lingering":
 							d.delay = time.Hour
 						case "failed", "all failed":
 							d.closed = true
@@ -254,7 +329,116 @@ func TestStandbyProgress(t *testing.T) {
 					}
 					return
 				}
-				if kind == "sound stopped" {
+				if checkLine {
+					l := &hlsList{target: 2 * time.Second}
+					hls := &hlsInput{g: x.reader.g, lists: map[string]*hlsList{"primary": l}}
+					for tick := 0; tick < 800; tick++ {
+						if tick == 400 || kind == "earlier busy" && tick == 300 {
+							free()
+						}
+						if tick%200 == 0 {
+							l.advancedAt = time.Now()
+							l.fetchedAt = time.Now()
+							h, due := hls.healthLocked(time.Now())
+							hls.g.snap.Store(&healthSnap{h: h, due: due})
+						}
+						if tick%200 < 150 && tick%200%3 == 0 {
+							dec.realPairs.Add(1)
+							dec.decodedAt.Store(time.Now().UnixNano())
+						}
+						time.Sleep(20 * time.Millisecond)
+					}
+					synctest.Wait()
+					t.Logf("switched %q at %v asks %v", chosen, switched, asks)
+					if kind == "shared slot" && (chosen != "b" || switched > 11*time.Second) || kind == "earlier busy" && (chosen != "a" || switched > 11*time.Second) {
+						t.Error("available alternative missed the four-second cutoff")
+					}
+					if kind == "busy last" && (chosen != "a" || switched > 12*time.Second || asks["a"] != 1 || asks["b"] != 0) {
+						t.Error("busy alternative shortened the usable backup")
+					}
+					if kind == "frees later" && (chosen != "b" || switched < 8*time.Second || switched > 14*time.Second || asks["a"] != 1 || asks["b"] != 1) {
+						t.Error("local refusal used up the backup")
+					}
+					return
+				}
+				if kind == "plugin busy" {
+					time.Sleep(10 * time.Minute)
+					synctest.Wait()
+					t.Logf("%d busy attempts", len(tries))
+					if len(tries) != 4 {
+						t.Fatal("expected one attempt and three retries")
+					}
+					for i, gap := range []time.Duration{3 * time.Second, 10 * time.Second, 30 * time.Second} {
+						if tries[i+1].Sub(tries[i]) < gap {
+							t.Error("retry too soon")
+						}
+					}
+					return
+				}
+				if kind == "HLS busy" || kind == "HLS full" {
+					l := &hlsList{target: 2 * time.Second, advancedAt: start, fetchedAt: start, stalled: true}
+					hls := &hlsInput{g: x.reader.g, lists: map[string]*hlsList{"primary": l}}
+					h, due := hls.healthLocked(start)
+					hls.g.snap.Store(&healthSnap{h: h, due: due})
+					end := 8 * time.Second
+					if kind == "HLS full" {
+						end = 14 * time.Second
+					}
+					for range int(end / (40 * time.Millisecond)) {
+						time.Sleep(40 * time.Millisecond)
+						dec.decodedAt.Store(time.Now().UnixNano())
+						dec.realPairs.Add(1)
+					}
+					time.Sleep(2 * time.Second)
+					synctest.Wait()
+					t.Logf("busy backup chosen at %v", switched)
+					if chosen != "a" || switched < end+400*time.Millisecond || switched > end+time.Second {
+						t.Error("left buffered HLS while pictures still playing or failed to leave it")
+					}
+					return
+				}
+				if delay > 0 {
+					// Two successive interruptions. The second starts nine seconds after the first.
+					for i, gap := range []time.Duration{8070 * time.Millisecond, 8240 * time.Millisecond} {
+						if i == 1 {
+							time.Sleep(9*time.Second - time.Since(start))
+						}
+						if reserve > 0 {
+							for range 30 {
+								time.Sleep(40 * time.Millisecond)
+								dec.decodedAt.Store(time.Now().UnixNano())
+							}
+							x.consume(t, x.tap.written)
+						}
+						time.Sleep(gap - time.Since(start) + time.Duration(i)*9*time.Second)
+						synctest.Wait()
+						if chosen != "" {
+							break
+						}
+						for range 23 {
+							x.send(t, 1)
+							dec.decodedAt.Store(time.Now().UnixNano())
+							time.Sleep(40 * time.Millisecond)
+						}
+					}
+					// The beta.1 watcher opened at 8s. With no reserve it switched
+					// at 17s, with 1.2s it missed both interruptions.
+					t.Logf("reserve %v open %v switch %v held %v", reserve, opened, switched, switched-reserve)
+					if chosen != "a" || asks["a"] != 1 || switched-reserve > time.Duration(delay)*time.Second+1500*time.Millisecond {
+						t.Error("learned pause delayed backup")
+					}
+					return
+				}
+				if kind == "lingering" {
+					time.Sleep(1500 * time.Millisecond)
+					for range 50 {
+						x.send(t, 1)
+						dec.realPairs.Add(1)
+						dec.decodedAt.Store(time.Now().UnixNano())
+						time.Sleep(40 * time.Millisecond)
+					}
+					time.Sleep(12 * time.Second)
+				} else if kind == "sound stopped" {
 					for range 100 {
 						x.send(t, 1)
 						time.Sleep(40 * time.Millisecond)
@@ -266,11 +450,15 @@ func TestStandbyProgress(t *testing.T) {
 						dec.decodedAt.Store(time.Now().UnixNano())
 					}
 				} else if kind == "two fps" {
-					for i := 1; i <= 1200; i++ {
-						time.Sleep(500 * time.Millisecond)
+					next := 6 * time.Second
+					for _, at := range times {
+						elapsed := at - times[0]
+						time.Sleep(elapsed - time.Since(start))
 						dec.decodedAt.Store(time.Now().UnixNano())
-						if i%12 == 0 {
+						dec.realPairs.Add(1)
+						if elapsed >= next {
 							x.send(t, 150)
+							next += 6 * time.Second
 						}
 					}
 					synctest.Wait()
@@ -280,19 +468,11 @@ func TestStandbyProgress(t *testing.T) {
 					return
 				} else if kind == "recovered" {
 					time.Sleep(2 * time.Second)
-					for i := range 65 {
+					for range 170 {
 						dec.decodedAt.Store(time.Now().UnixNano())
+						dec.realPairs.Add(5)
 						x.send(t, 5)
 						time.Sleep(200 * time.Millisecond)
-						if i == 1 {
-							synctest.Wait()
-							release, err := s.acquireProviderInput(ctx, "account", "viewer", 2)
-							if err != nil {
-								t.Error("recovered primary did not return standby place")
-							} else {
-								release()
-							}
-						}
 					}
 				} else {
 					time.Sleep(20 * time.Second)
@@ -347,7 +527,7 @@ func TestStandbyProgress(t *testing.T) {
 					if chosen != "a" {
 						t.Error("half speed with empty reserve stayed on primary")
 					}
-				case "503", "failed", "silent":
+				case "503", "failed", "silent", "lingering":
 					if chosen != "b" || asks["a"] != 1 {
 						t.Error("blocked next backup")
 					}
@@ -368,7 +548,7 @@ func TestStandbyCoveredBursts(t *testing.T) {
 			ss := &session{}
 			x := newStandbyTransport(t.Context(), s, ss)
 			x.supply(t, 100)
-			dec := &providerBroadcastDecoder{}
+			dec := &providerBroadcastDecoder{frame: 40 * time.Millisecond}
 			var delivered int64
 			for range 600 / seconds {
 				x.supply(t, 25*seconds)
@@ -400,4 +580,338 @@ func TestStandbyCoveredBursts(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestStandbyRepeatedLoss(t *testing.T) {
+	for _, kind := range []string{"one pair", "short recovery", "sound only", "both slow", "both recover", "HLS slow", "HLS choppy", "HLS rotating", "HLS busy gaps", "HLS busy outage", "HLS fails", "radio5", "radio10", "three radio", "three good", "three again", "three alternate", "held only", "list2", "list4", "list6"} {
+		t.Run(kind, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				s := &Service{ctx: ctx, o: Options{Now: time.Now, Logger: slog.New(slog.DiscardHandler)}, inputRelay: inputRelay{host: "unused.test", grants: make(map[[32]byte]*inputGrant), bySess: make(map[*session]*inputGrant)}}
+				s.history.s = s
+				src := []StreamSource{{ID: "p", URL: "http://provider.test/p.ts", Enabled: true}, {ID: "b", URL: "http://provider.test/b.ts", Enabled: true}}
+				three := strings.HasPrefix(kind, "three") || kind == "HLS rotating" || kind == "HLS busy outage"
+				if three {
+					src = append(src, StreamSource{ID: "c", URL: "http://provider.test/c.ts", Enabled: true, Priority: 2})
+				}
+				p := &providerBroadcastPlanner{s: s, channel: Channel{ID: "channel", StreamSources: src}, ladder: newSteadyLadder(), format: transcode.RawFormat{Width: 640, Height: 360, FPSNum: 25, FPSDen: 1, Channels: 2, SampleRate: 48000, PixelFormat: "yuv420p"}}
+				var tries []time.Time
+				if kind == "HLS busy gaps" || kind == "HLS busy outage" {
+					src[len(src)-1].URL = "plugin://p/backup"
+					s.kinds = NewKindRegistry()
+					s.SetPluginStreamURLAuthorizer(func(ctx context.Context, _ string, _ *url.URL, _ *url.URL, _ func(string) bool) (context.Context, bool, bool, error) {
+						return ctx, true, false, nil
+					})
+					s.SetStreamOpener(func(context.Context, Channel, StreamSource) (OpenedStream, error) {
+						tries = append(tries, time.Now())
+						return OpenedStream{}, ErrProviderBusy
+					})
+				}
+				opens, changes := 0, 0
+				delay := map[string]time.Duration{"one pair": 2 * time.Second, "short recovery": 3 * time.Second, "sound only": 6 * time.Second, "list2": 2 * time.Second, "list4": 4 * time.Second, "list6": 6 * time.Second}[kind]
+				p.runner = &broadcastFakeRunner{decoder: func(context.Context, transcode.DecoderRequest) (transcode.Decoder, error) {
+					opens++
+					return &standbyFirstFrame{delay: delay}, nil
+				}}
+				radio := map[string]int{"radio5": 5, "radio10": 10, "held only": 10, "sound only": 10}[kind]
+				if strings.HasPrefix(kind, "three") {
+					radio = 10
+				}
+				var selected []string
+				var tap *standbyTransport
+				var list *hlsList
+				var playlist *hlsInput
+				var dec *providerBroadcastDecoder
+				var input standbyPairs
+				start := time.Now()
+				attach := func() {
+					input = standbyPairs{}
+					ss := &session{}
+					tap = newStandbyTransport(ctx, s, ss)
+					if radio > 0 {
+						tap.send(t, 1)
+					} else {
+						tap.send(t, 25)
+					}
+					list, playlist = nil, nil
+					if strings.HasPrefix(kind, "HLS ") || changes == 0 && strings.HasPrefix(kind, "list") {
+						list = &hlsList{target: 2 * time.Second}
+						playlist = &hlsInput{g: tap.reader.g, lists: map[string]*hlsList{"primary": list}}
+					}
+					current := src[changes%len(src)]
+					if three {
+						for _, candidate := range src {
+							if candidate.ID == p.ladder.next {
+								current = candidate
+							}
+						}
+					}
+					dec = &providerBroadcastDecoder{planner: p, sourceID: current.ID, frame: 40 * time.Millisecond, decoder: &input, passed: true, ready: func() {}}
+					dec.decodedAt.Store(time.Now().UnixNano())
+					p.firstAired = true
+					p.stalledAttempt = nil
+					p.attempt = &steadyAttempt{src: current, link: &steadyLink{ss: ss}, decoder: dec}
+				}
+				attach()
+				var first time.Duration
+				change := make(chan struct{}, 1)
+				p.retry = func() { change <- struct{}{} }
+				adopt := func() {
+					changes++
+					if kind == "HLS fails" && changes == 2 && time.Since(start) > 11*time.Second {
+						t.Error("waited too long to return to the only working input")
+					}
+					if first == 0 {
+						first = time.Since(start)
+					}
+					p.mu.Lock()
+					defer p.mu.Unlock()
+					sb := p.standby
+					p.standby = nil
+					sb.close(s)
+					attach()
+				}
+				defer func() { cancel(); synctest.Wait(); p.standby.close(s) }()
+				go p.watchStandby(ctx)
+				for tick := 1; tick <= 30000; tick++ {
+					time.Sleep(20 * time.Millisecond)
+					synctest.Wait()
+					select {
+					case <-change:
+						adopt()
+						if kind == "HLS busy outage" && changes == 2 {
+							if len(tries) != 3 || time.Since(tries[2]) > 5*time.Second {
+								t.Fatalf("late return, busy tries %v", tries)
+							}
+							return
+						}
+					default:
+					}
+					if tick%2 != 0 && kind != "one pair" {
+						continue
+					}
+					input.held = false
+					if changes == 0 || delay == 0 {
+						switch kind {
+						case "list2", "list4", "list6":
+							if tick > 300 {
+								continue
+							}
+						case "HLS busy outage":
+							if changes == 0 {
+								if tick%200 >= 100 {
+									continue
+								}
+							} else if len(tries) >= 3 || tick%4 != 0 {
+								continue
+							}
+						case "HLS choppy", "HLS rotating", "HLS busy gaps", "HLS fails":
+							if tick%200 >= 100 || kind == "HLS fails" && changes == 1 && tick >= 300 {
+								continue
+							}
+						case "one pair":
+							if tick%75 != 0 {
+								continue
+							}
+						case "short recovery":
+							if tick%200 < 150 {
+								continue
+							}
+						case "both slow", "both recover", "HLS slow":
+							if (kind != "both recover" || tick < 1500) && tick%4 != 0 {
+								continue
+							}
+						}
+					} else if tick%2 != 0 {
+						continue
+					}
+					if radio > 0 {
+						input.held = tick%(50*radio) != 0
+						if kind == "sound only" {
+							input.held = changes == 0
+						}
+						if kind == "three alternate" {
+							input.held = tick%750 >= 250
+						} else if three && kind != "three radio" {
+							input.held = changes < 2 || kind == "three again" && changes == 2 && tick >= 4000
+						}
+						input.away = 0
+						if input.held {
+							g := &tap.gen
+							data := g.pkt(0x101, true, nil, append(pesHeader(0xc0, g.dts, g.dts), 0xff, 0xf1))
+							g.dts += 3600
+							if err := tap.tap.fillTS(bytes.NewReader(data)); err != io.EOF {
+								t.Fatal(err)
+							}
+							tap.consume(t, tap.tap.written)
+							if kind != "held only" {
+								age := dec.sinceDecoded(time.Now())
+								if age >= 600*time.Millisecond {
+									input.away = age
+								}
+								if dec.pictureLeft() {
+									p.failed(errPictureAway)
+									if three {
+										if kind == "three good" && changes == 1 && time.Since(start) > 65*time.Second {
+											t.Error("late third input")
+										}
+										selected = append(selected, p.ladder.next)
+										t.Logf("next %q at %v", p.ladder.next, time.Since(start))
+										if kind != "three alternate" && p.ladder.next != src[(changes+1)%len(src)].ID {
+											t.Fatal("wrong backup")
+										}
+									}
+									opens++
+									adopt()
+									continue
+								}
+								if age < 3*time.Second {
+									continue
+								}
+							}
+						} else {
+							tap.send(t, 1)
+						}
+					} else if playlist == nil {
+						tap.send(t, 1)
+					} else if list.advancedAt.IsZero() || strings.HasPrefix(kind, "HLS ") && time.Since(list.advancedAt) >= 4*time.Second {
+						list.advancedAt = time.Now()
+						list.fetchedAt = list.advancedAt
+						h, due := playlist.healthLocked(time.Now())
+						playlist.g.snap.Store(&healthSnap{h: h, due: due})
+					}
+					dec.aired.Add(1)
+					if _, err := dec.Next(ctx); err != nil {
+						t.Fatal(err)
+					}
+				}
+				synctest.Wait()
+				// beta.1 stayed on a half-speed primary (zero changes in ten
+				// minutes). Allow one chance to reach a healthy backup.
+				t.Logf("%d opens, %d switches, first %v", opens, changes, first)
+				if radio > 0 {
+					if kind == "three alternate" {
+						if changes > 8 {
+							t.Error("more changes than the previous minute guard")
+						}
+						return
+					}
+					if three {
+
+						want := "bc"
+						if kind == "three again" {
+							want = "bcp"
+						}
+						if strings.Join(selected, "") != want || changes != len(want) || opens != changes {
+							t.Errorf("expected %s once each", want)
+						}
+						return
+					}
+					if changes > 1 || opens > 1 {
+						t.Error("repeated a picture-only failover")
+					}
+					if (kind == "sound only" || kind == "radio10") && first != 5*time.Second {
+						t.Error("expected the five-second picture leave")
+					}
+					if (kind == "radio5" || kind == "held only") && opens != 0 {
+						t.Error("unnecessary standby")
+					}
+					return
+				}
+				// beta.1 warms on the first poll more than one second after
+				// the two-second target and changes after 400ms without a picture.
+				// Allow one poll to notice the first backup picture.
+				if strings.HasPrefix(kind, "list") && (first < 6400*time.Millisecond || first > max(6500*time.Millisecond, 3250*time.Millisecond+delay+250*time.Millisecond)+20*time.Millisecond) {
+					t.Error("lost playlist head start or switched during delivery")
+				}
+				switch kind {
+				case "HLS busy outage":
+					t.Fatalf("no return: busy calls %d", len(tries))
+				case "HLS rotating":
+					if changes < 2 || changes > 20 || opens > 20 {
+						t.Errorf("rotation: %d opens", opens)
+					}
+					return
+				case "HLS busy gaps":
+					if len(tries) != 4 {
+						t.Errorf("busy calls %d", len(tries))
+					}
+					return
+				}
+				if kind == "HLS choppy" {
+					// The beta.1 watcher opened 150 times in this trace.
+					if changes == 0 || changes > 10 || opens > 10 {
+						t.Error("repeated changes")
+					}
+					return
+				}
+				if kind == "HLS fails" && changes < 2 {
+					t.Error("ignored a complete stall")
+				}
+				if kind == "HLS fails" {
+					return
+				}
+				if changes != 1 || opens != 1 || first > 15*time.Second {
+					t.Error("expected one prompt takeover")
+				}
+			})
+		})
+	}
+}
+
+type standbyPairs struct {
+	held bool
+	away time.Duration
+}
+
+func (d *standbyPairs) PictureAway() time.Duration { return d.away }
+
+func (*standbyPairs) Close() error { return nil }
+func (d *standbyPairs) Next(context.Context) (transcode.RawFrame, error) {
+	return transcode.RawFrame{SourcePTSValid: true, HeldPicture: d.held}, nil
+}
+
+// Decode a low-rate source onto the actual Steady clock. Reproduce the
+// decoder's output timestamps against the controlled transport clock.
+func standbyTwoFPS(t *testing.T, f transcode.RawFormat) []time.Duration {
+	t.Helper()
+	ff, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("no ffmpeg")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	file := filepath.Join(t.TempDir(), "slow.mkv")
+	cmd := exec.CommandContext(ctx, ff, "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=64x36:rate=2:d=604", "-f", "lavfi", "-i", "sine=sample_rate=48000:d=604", "-c:v", "ffv1", "-c:a", "pcm_s16le", file)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	m, err := transcode.New(config.Transcode{TempDir: t.TempDir(), HWAccel: "none"}, slog.New(slog.DiscardHandler), transcode.WithoutHWDetection())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	f.Width, f.Height = 64, 36 // retain the real frame and audio rates
+	dec, err := m.StartDecoder(ctx, transcode.DecoderRequest{InputURL: file, Live: true, Format: f})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dec.Close()
+	var at []time.Duration
+	for {
+		fr, err := dec.Next(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fr.ReleaseVideo()
+		if !fr.SourcePTSValid || fr.HeldPicture {
+			t.Fatal("rate conversion marked as missing picture")
+		}
+		at = append(at, fr.SourcePTS)
+		if fr.SourcePTS-at[0] >= 10*time.Minute {
+			break
+		}
+	}
+	t.Logf("2 fps decoded to %d/%d, %d frames", f.FPSNum, f.FPSDen, len(at))
+	return at
 }

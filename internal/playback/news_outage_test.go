@@ -112,6 +112,8 @@ func TestAFilmWaitsForANewsServerThatWentAway(t *testing.T) {
 		{name: "converted start two seconds into 35 s outage", opening: true, converted: true, out: 35 * time.Second, whole: true, after: 35 * time.Second, by: 41 * time.Second, plays: "news"},
 		{name: "converted provisional play during outage", opening: true, reported: true, converted: true, out: 35 * time.Second, whole: true, after: 35 * time.Second, by: 41 * time.Second, plays: "news"},
 		{name: "converted, refused for 25 s", out: 25 * time.Second, converted: true, whole: true, after: 25 * time.Second, by: 31 * time.Second, plays: "news"},
+		{name: "converted with a torrent", converted: true, out: 35 * time.Second, torrent: true, by: 20 * time.Second, plays: "other"},
+		{name: "converted opening with a torrent", opening: true, converted: true, out: 35 * time.Second, torrent: true, by: 20 * time.Second, plays: "other"},
 		{name: "with a torrent", out: 35 * time.Second, torrent: true, by: 20 * time.Second, plays: "other"},
 		{name: "with a torrent the service lacks", out: 35 * time.Second, torrent: true, lacks: true, whole: true, after: 35 * time.Second, by: 41 * time.Second, plays: "news"},
 		{name: "connections that stay silent", out: 35 * time.Second, quiet: true, after: 8 * time.Second, by: 12 * time.Second, plays: "news"},
@@ -280,7 +282,7 @@ func encoderReads(t *testing.T, h *harness, s *session, w *bytes.Buffer, from, n
 	}
 	for _, at := range []time.Duration{5 * time.Second, out - time.Second, out + 10*time.Second} {
 		time.AfterFunc(at, func() {
-			if waits := scope.EncoderInputRefused(); waits != (at < out) {
+			if waits := scope.EncoderInputRefused(); waits != (at < out && s.current() == g) {
 				t.Errorf("after %v the encoder's input waits for the server: %v", at, waits)
 			}
 		})

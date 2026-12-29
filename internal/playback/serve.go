@@ -983,6 +983,15 @@ func (m *Manager) copyRange(ctx context.Context, w io.Writer, g *generation, off
 	var interrupt context.CancelCauseFunc
 	if meter && !encoderRange {
 		interrupt = cancelRead
+	} else if meter && encoderRange && g.ctx != nil {
+		// A live encoder can drain the previous copy after a switch.
+		// An input waiting for a news connection has nothing to drain.
+		stop := context.AfterFunc(g.ctx, func() {
+			if g.waitsForConnection() {
+				cancelRead(errRetired)
+			}
+		})
+		defer stop()
 	}
 	if meter && core.DirectSeekReadFrom(ctx).Length > 0 {
 		if source, ok := g.src.(interface {

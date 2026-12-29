@@ -98,7 +98,7 @@ func (s *Server) noteRunningPart(r *http.Request, pr *Request, play partPlay) {
 // false where the whole way has to answer, a refusal among them.
 func (s *Server) serveRunningPart(w http.ResponseWriter, r *http.Request, pr *Request) bool {
 	play, kept := s.runningPart(r)
-	if kept == nil || play.owner.userID != pr.User.ID {
+	if kept == nil || play.owner.userID != pr.User.ID || isReleaseChoice(play.release) && !s.canChooseRelease(pr.User) {
 		return false
 	}
 	switch err := s.broker().(frontend.RunningPartReader).PartRefusal(r.Context(), pr.User, play.session, play.source, pr.Remote); {

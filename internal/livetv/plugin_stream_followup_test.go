@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -46,6 +47,133 @@ func pluginFollowupSource(t *testing.T, log *slog.Logger, fetch lifecycleTranspo
 func followupResponse(req *http.Request, body string) *http.Response {
 	return &http.Response{Request: req, Header: make(http.Header), StatusCode: http.StatusOK,
 		Body: io.NopCloser(strings.NewReader(body)), ContentLength: int64(len(body))}
+}
+
+func TestRelayKeepsAnEmptyHLSKeyURI(t *testing.T) {
+	const none = `#EXT-X-KEY:METHOD=NONE,URI=""`
+	for _, name := range []string{"ordinary", "plugin"} {
+		t.Run(name, func(t *testing.T) {
+			fetch := lifecycleTransport(func(req *http.Request) (*http.Response, error) {
+				if req.URL.Path == "/live.m3u8" {
+					return followupResponse(req, "#EXTM3U\n#EXT-X-TARGETDURATION:4\n"+none+"\n#EXTINF:4,\n/piece.ts\n"), nil
+				}
+				return followupResponse(req, "MEDIA"), nil
+			})
+			s, c, input := pluginFollowupSource(t, nil, fetch)
+			if name == "ordinary" {
+				c.SourceID = ""
+				s.o.HTTPClient = &http.Client{Transport: fetch}
+			}
+			ctx := t.Context()
+			ss := &session{ctx: ctx, info: SessionInfo{ID: c.ID, Channel: c}, inputURL: input.URL, inputSource: input}
+			if err := s.grantInputForContext(ctx, ss, input, nil, false, 0); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { s.revokeInput(ss) })
+			root, err := s.relayInput(ss)
+			if err != nil {
+				t.Fatal(err)
+			}
+			status, _, body := relayGet(t, root, nil)
+			refs := playlistURIs(body)
+			if status != http.StatusOK || !strings.Contains(body, none) || len(refs) != 1 {
+				t.Fatalf("playlist = HTTP %d, %q", status, body)
+			}
+			if status, _, content := relayGet(t, refs[0], nil); status != http.StatusOK || content != "MEDIA" {
+				t.Fatalf("piece = HTTP %d, %q", status, content)
+			}
+		})
+	}
+}
+
+func TestPluginOpenerRenewalChecksTheNewStart(t *testing.T) {
+	for _, row := range []struct {
+		name, host string
+		approved   bool
+	}{
+		{"same approved host", "panel.example", true},
+		{"newly approved host", "other-panel.example", true},
+		{"manifest-only host", "manifest.example", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			fresh := "https://" + row.host + "/live.m3u8?token=fresh"
+			var opens, renewed, foreignAuth, localHits int
+			log := slog.New(slog.DiscardHandler)
+			s, c, input := pluginFollowupSource(t, log, func(req *http.Request) (*http.Response, error) {
+				switch req.URL.String() {
+				case followupStart:
+					return followupResponse(req, followupList), nil
+				case fresh:
+					renewed++
+					if req.Header.Get("Authorization") == "" || req.Header.Get("Cookie") == "" || req.Header.Get("X-Source") == "" {
+						t.Error("the renewed start did not receive its headers")
+					}
+					location := "https://edge.example/new.m3u8"
+					if !row.approved {
+						location = "https://192.168.1.20/live.m3u8"
+					}
+					return &http.Response{Request: req, StatusCode: http.StatusFound, Body: http.NoBody, Header: http.Header{"Location": {location}}}, nil
+				}
+				if req.Header.Get("Authorization") != "" || req.Header.Get("Cookie") != "" || req.Header.Get("X-Source") != "" {
+					foreignAuth++
+				}
+				switch req.URL.Hostname() {
+				case "192.168.1.20":
+					localHits++
+				case "edge.example":
+					if req.URL.Path == "/new.m3u8" {
+						return followupResponse(req, followupList), nil
+					}
+				}
+				return followupResponse(req, "MEDIA"), nil
+			})
+			ctx := t.Context()
+			s.SetPluginStreamURLAuthorizer(func(ctx context.Context, _ string, u, root *url.URL, allowed func(string) bool) (context.Context, bool, bool, error) {
+				if allowed(u.Hostname()) {
+					return ctx, true, true, nil
+				}
+				if u.Hostname() == "manifest.example" || root != nil && allowed(root.Hostname()) {
+					return ctx, true, false, nil
+				}
+				return ctx, false, false, errStreamDestination
+			})
+			s.SetStreamOpener(func(context.Context, Channel, StreamSource) (OpenedStream, error) {
+				opens++
+				if opens == 1 {
+					return OpenedStream{URL: followupStart}, nil
+				}
+				return OpenedStream{URL: fresh, Headers: http.Header{
+					"Authorization": {"source-secret"}, "Cookie": {"source=cookie"}, "X-Source": {"private"},
+				}}, nil
+			})
+			input.URL = "plugin://example.channels/stream/channels/main"
+			p := passthroughProducer{s: s, c: c, src: input, log: log, tl: newOwnedTimeline("test", log, nil, 0, nil)}
+			t.Cleanup(p.releaseInput)
+			if err := p.reresolve(ctx); err != nil {
+				t.Fatalf("initial open: %v", err)
+			}
+			// The owner can change the source while the first link is playing.
+			if _, err := s.o.DB.ExecContext(ctx, "UPDATE livetv_sources SET data=? WHERE id=?",
+				`{"id":"plugin-source","kind":"plugin:example.channels/channels","playbackCdnDomains":["panel.example","other-panel.example"]}`, c.SourceID); err != nil {
+				t.Fatal(err)
+			}
+			err := p.reresolve(ctx)
+			if row.approved {
+				if err != nil {
+					t.Fatalf("approved renewal: %v", err)
+				}
+				piece, err := p.ingest.origin.get(ctx, followupPiece, 0, 0)
+				if err != nil || string(piece) != "MEDIA" {
+					t.Fatalf("renewed piece: %q, %v", piece, err)
+				}
+			} else if !errors.Is(err, errStreamDestination) {
+				t.Fatalf("an unlisted start followed its redirect: %v", err)
+			}
+			if opens != 2 || renewed != 1 || localHits != 0 || foreignAuth != 0 {
+				t.Errorf("opener calls=%d, renewed origin hits=%d, local hits=%d, foreign credentials=%d", opens, renewed, localHits, foreignAuth)
+			}
+		})
+	}
 }
 
 func TestPluginRelayUsesLastSourceAnswerWhileTheDatabaseIsAway(t *testing.T) {

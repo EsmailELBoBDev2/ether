@@ -128,7 +128,6 @@ func rewriteHLS(body []byte, base *url.URL, rewrite func(string) string) ([]byte
 				raw = parts[2]
 			}
 			if raw == "" {
-				rewriteErr = fmt.Errorf("empty HLS URI")
 				return m
 			}
 			u, err := resolve(raw)

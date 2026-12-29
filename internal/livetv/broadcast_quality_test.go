@@ -1029,3 +1029,27 @@ func TestLiveStepAfterReturn(t *testing.T) {
 		t.Fatal("old speed held across a return")
 	}
 }
+
+type refusedResize struct {
+	costEncoder
+	from transcode.RetuneStep
+}
+
+func (e *refusedResize) Retune(to, from transcode.RetuneStep) <-chan transcode.RetuneResult {
+	e.from = from
+	ch := make(chan transcode.RetuneResult, 1)
+	ch <- transcode.RetuneResult{Err: transcode.ErrNoChannelCapacity}
+	return ch
+}
+func TestLiveRollbackFromSourceHeight(t *testing.T) {
+	e := &refusedResize{}
+	b := &broadcast{logger: slog.New(slog.DiscardHandler), format: transcode.RawFormat{Height: 1080, FPSNum: 50, FPSDen: 1}}
+	r := &broadcastRendition{encoder: e, now: pictureStep{kbps: 8000}}
+	b.mu.Lock()
+	change := b.retuneLocked(r, pictureStep{height: 720, kbps: 5000}, true)
+	b.mu.Unlock()
+	<-change.done
+	if change.err == nil || e.from.Work.Height != 1080 || r.now.height != 0 {
+		t.Fatalf("refused resize restarted at %dp", e.from.Work.Height)
+	}
+}

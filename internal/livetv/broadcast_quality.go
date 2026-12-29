@@ -291,7 +291,11 @@ func (b *broadcast) retuneLocked(r *broadcastRendition, want pictureStep, busy b
 	}
 	change := &stepChange{target: want, busy: busy, done: make(chan struct{})}
 	r.change = change
-	result := encoder.Retune(step(want), step(r.now))
+	// Zero meant "source size" when the encoder opened. A rollback
+	// must explicitly undo the failed height, not retain it.
+	from := r.now
+	from.height = cmp.Or(from.height, b.format.Height)
+	result := encoder.Retune(step(want), step(from))
 	b.wg.Add(1)
 	go func() {
 		defer b.wg.Done()

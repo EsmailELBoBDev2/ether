@@ -43,6 +43,7 @@ type encodeSpeedSampler struct {
 	checkedAt                time.Time
 	live                     LiveEncodeSpeed
 	given                    time.Duration
+	offered, made, window    time.Duration
 	first                    time.Time
 	delivered, suppliedUntil time.Time
 }
@@ -216,11 +217,13 @@ func (s *Session) observeEncodeSpeedLocked(r *run) {
 		}
 		speed = min(speed, float64(p.Frame-sample.baseline.Frame)/elapsed.Seconds()/fps)
 	}
+	produced := p.OutTime - sample.baseline.OutTime
 	sample.baseline = p
 	if speed < 0 || math.IsNaN(speed) || math.IsInf(speed, 0) || elapsed > 3*speedSampleWindow {
 		sample.slow = 0
 		sample.ladderSlow = 0
 		sample.live = LiveEncodeSpeed{}
+		sample.offered, sample.made, sample.window = 0, 0, 0
 		return
 	}
 
@@ -228,6 +231,7 @@ func (s *Session) observeEncodeSpeedLocked(r *run) {
 		// Only Ether's relay can reopen its existing input. The reader's
 		// media clock, not arriving bytes, proves that it supplied enough.
 		if r.produced == 0 || s.closed || r.stalled {
+			*sample = encodeSpeedSampler{}
 			return
 		}
 		given, first := s.liveInputGiven(r.requested)
@@ -244,7 +248,8 @@ func (s *Session) observeEncodeSpeedLocked(r *run) {
 			*sample = encodeSpeedSampler{}
 			return
 		}
-		if delta := given - sample.given; delta > 0 {
+		delta := given - sample.given
+		if delta > 0 {
 			sample.suppliedUntil = time.Time{}
 			if delta >= p.Updated.Sub(sample.delivered) {
 				sample.suppliedUntil = p.Updated.Add(delta)
@@ -253,7 +258,18 @@ func (s *Session) observeEncodeSpeedLocked(r *run) {
 		}
 		ready := p.Updated.Before(sample.suppliedUntil)
 		sample.given, sample.first = given, first
-		if height := sample.live.LowerHeight(p.Updated, key.height, speed, ready); height > 0 {
+		// A live encoder follows the input clock. Normal scheduling
+		// jitter can leave three samples just below 1x. Count lost
+		// media across the streak, bounding a burst by elapsed time.
+		if ready && speed > 0 && speed < 1 && produced > 0 {
+			sample.offered += delta
+			sample.made += produced
+			sample.window += elapsed
+		} else {
+			sample.offered, sample.made, sample.window = 0, 0, 0
+		}
+		lost := min(sample.offered, sample.window) - sample.made
+		if height := sample.live.LowerHeight(p.Updated, key.height, speed, ready); height > 0 && lost >= time.Second/2 {
 			// A viewer's choice caps live size. Even at an explicit size
 			// keep the picture moving. If fewer pixels made no difference
 			// (e.g. source decode is the bottleneck), stop losing detail.

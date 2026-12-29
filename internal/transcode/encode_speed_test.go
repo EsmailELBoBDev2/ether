@@ -2,6 +2,7 @@ package transcode
 
 import (
 	"log/slog"
+	"math/rand/v2"
 	"testing"
 	"time"
 
@@ -276,7 +277,7 @@ func TestLiveReaderPressure(t *testing.T) {
 			r.produced, r.maxDone = 10, 9
 			var given, out time.Duration
 			s.liveInputGiven = func(time.Time) (time.Duration, time.Time) { return given, r.started }
-			for sec := 2; sec <= 42; sec += 2 {
+			for sec := 2; sec <= 80; sec += 2 {
 				given = time.Duration((1+sec/tc.cadence)*tc.piece) * time.Second
 				out = min(given, out+time.Duration(tc.percent)*20*time.Millisecond)
 				f.sample(time.Duration(sec)*time.Second, out)
@@ -444,7 +445,7 @@ func TestLiveStepDeficitShrinks(t *testing.T) {
 		r.produced, r.maxDone = 10, 9
 		s.liveInputGiven = func(time.Time) (time.Duration, time.Time) { return f.now.Sub(r.started), r.started }
 		var out time.Duration
-		for n := 1; n <= 30; n++ {
+		for n := 1; n <= 50; n++ {
 			gain := time.Duration(1900)
 			switch r.spec.Decision.MaxHeight {
 			case 1440:
@@ -460,6 +461,26 @@ func TestLiveStepDeficitShrinks(t *testing.T) {
 		}
 		if got := r.spec.Decision.MaxHeight; got != tc.want {
 			t.Errorf("second step at %d ms per 2 s: got %d want %d", tc.after, got, tc.want)
+		}
+	}
+}
+
+func TestLiveRelayClockJitter(t *testing.T) {
+	f := newEncodeSpeedFixture(core.ProtocolHLS)
+	s, r := f.s, f.r
+	s.log = slog.New(slog.DiscardHandler)
+	s.liveInput, s.ownedRelay, r.spec.LiveInput = true, true, true
+	s.headerRecovering = true
+	s.container = ContainerMPEGTS
+	r.produced, r.maxDone = 10, 9
+	s.liveInputGiven = func(time.Time) (time.Duration, time.Time) { return f.now.Sub(r.started), r.started }
+	rnd := rand.New(rand.NewPCG(1, 2))
+	var lag time.Duration
+	for at := 2 * time.Second; at <= 24*time.Hour; at += 2 * time.Second {
+		lag = max(0, min(1500*time.Millisecond, lag+time.Duration(rnd.IntN(3)-1)*40*time.Millisecond))
+		f.sample(at, at-lag)
+		if d, ok := s.capacityDecisions[0]; ok {
+			t.Fatalf("normal clock variations triggered %dp at %s", d.MaxHeight, at)
 		}
 	}
 }

@@ -1,3 +1,4 @@
+import { PhoneFilters } from "../../components/PhoneFilters";
 import { Button, Popover, buttonVariants, cn } from "@braedonsaunders/appkit-ui";
 import {
   Archive,
@@ -443,31 +444,11 @@ export default function Calendar() {
                   <SlidersHorizontal size={14} aria-hidden />
                   {t("Filter")}
                 </Button>
-                <Drawer
+                <PhoneFilters
                   open={filterOpen}
                   onClose={() => setFilterOpen(false)}
-                  size="sm"
-                  title={t("Filters")}
-                  footer={
-                    <div className="flex items-center justify-between gap-2">
-                      {filtered ? (
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          onClick={() =>
-                            update({ viewer: null, types: null, movies: null, kept: null })
-                          }
-                        >
-                          {t("Reset")}
-                        </Button>
-                      ) : (
-                        <span />
-                      )}
-                      <Button size="sm" onClick={() => setFilterOpen(false)}>
-                        {t("Done")}
-                      </Button>
-                    </div>
-                  }
+                  active={filtered}
+                  onReset={() => update({ viewer: null, types: null, movies: null, kept: null })}
                 >
                   <div className="space-y-4">
                     <div className="space-y-1.5">
@@ -548,7 +529,7 @@ export default function Calendar() {
                     ) : null}
                     {keptToggle}
                   </div>
-                </Drawer>
+                </PhoneFilters>
               </>
             ) : (
               <>

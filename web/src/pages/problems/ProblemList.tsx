@@ -1,3 +1,4 @@
+import { PhoneFilters, PhoneSort } from "../../components/PhoneFilters";
 import {
   Badge,
   Button,
@@ -5,15 +6,13 @@ import {
   EmptyState,
   Input,
   SearchSelect,
-  Select,
   cn,
   confirmDialog,
   toast,
 } from "@braedonsaunders/appkit-ui";
-import { ArrowDown, ArrowUp, CheckCircle2, History, Search, SlidersHorizontal } from "lucide-react";
+import { CheckCircle2, History, Search, SlidersHorizontal } from "lucide-react";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { Drawer } from "../../components/Drawer";
 import { PagedTable, type PagedTableSort } from "../../components/PagedTable";
 import { ErrorPanel, LoadingRows } from "../../components/feedback";
 import { StatusDot } from "../../components/status";
@@ -311,32 +310,15 @@ export function ProblemList({
               {selectedActions}
             </div>
           ) : null}
-          <Drawer
+          <PhoneFilters
             open={filterOpen}
             onClose={() => setFilterOpen(false)}
-            size="sm"
-            title={t("Filters")}
-            footer={
-              <div className="flex items-center justify-between gap-2">
-                {phoneFilterActive ? (
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => {
-                      setFilter("");
-                      setSort(null);
-                    }}
-                  >
-                    {t("Clear filters")}
-                  </Button>
-                ) : (
-                  <span />
-                )}
-                <Button size="sm" onClick={() => setFilterOpen(false)}>
-                  {t("Done")}
-                </Button>
-              </div>
-            }
+            active={phoneFilterActive}
+            onReset={() => {
+              setFilter("");
+              setSort(null);
+            }}
+            resetLabel={t("Clear filters")}
           >
             <div className="space-y-4">
               <div className="space-y-1.5">
@@ -351,48 +333,17 @@ export function ProblemList({
                   options={filterOptions}
                 />
               </div>
-              <div className="space-y-1.5">
-                <span className="text-xs font-medium text-fg-muted">{t("Sort by")}</span>
-                <div className="flex items-center gap-2">
-                  <Select
-                    aria-label={t("Sort by")}
-                    className="h-10 min-w-0 flex-1 text-sm"
-                    value={sort?.key ?? ""}
-                    onChange={(e) => {
-                      const next = e.target.value;
-                      setSort(next ? { key: next, dir: sort?.dir ?? "asc" } : null);
-                    }}
-                  >
-                    <option value="">{t("Default")}</option>
-                    <option value="severity">{t("Severity")}</option>
-                    <option value="headline">{t("Problem")}</option>
-                    <option value="affected">{t("Affected")}</option>
-                    <option value="firstSeen">{t("First seen")}</option>
-                    <option value="lastSeen">{t("Last seen")}</option>
-                    <option value="occurrences">{t("Times")}</option>
-                  </Select>
-                  {sort ? (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="icon"
-                      className="size-10 shrink-0"
-                      aria-label={t("Sort direction")}
-                      onClick={() =>
-                        setSort((current) =>
-                          current
-                            ? { key: current.key, dir: current.dir === "asc" ? "desc" : "asc" }
-                            : null,
-                        )
-                      }
-                    >
-                      {sort.dir === "asc" ? <ArrowUp size={15} /> : <ArrowDown size={15} />}
-                    </Button>
-                  ) : null}
-                </div>
-              </div>
+              <PhoneSort sort={sort} setSort={setSort}>
+                <option value="">{t("Default")}</option>
+                <option value="severity">{t("Severity")}</option>
+                <option value="headline">{t("Problem")}</option>
+                <option value="affected">{t("Affected")}</option>
+                <option value="firstSeen">{t("First seen")}</option>
+                <option value="lastSeen">{t("Last seen")}</option>
+                <option value="occurrences">{t("Times")}</option>
+              </PhoneSort>
             </div>
-          </Drawer>
+          </PhoneFilters>
         </>
       ) : (
         <div className="flex flex-wrap items-center gap-2" role="search">

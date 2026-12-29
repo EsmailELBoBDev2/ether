@@ -3608,6 +3608,8 @@ func (m *Manager) recordEncoderFailure(g *generation, reason string, loopback bo
 // failoverOpts controls candidate selection and recovery behavior. Permanent
 // source failures are marked bad independently of these options.
 type failoverOpts struct {
+	newsOffset func() *int64 // current blocked read in a direct GET
+
 	ownerBlocked    bool
 	encoder         bool        // encoder shortage: only accept a video-copy candidate
 	stillNeeded     func() bool // speculative recovery rechecks before publishing a swap
@@ -4930,6 +4932,15 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 	publishCtx := ctx
 	if hasHLS {
 		publishCtx = context.WithoutCancel(ctx)
+	}
+	if !hasHLS && fo.newsOffset != nil {
+		off := fo.newsOffset()
+		if off == nil || !fo.stillNeeded() || off != fo.newsOffset() {
+			m.unpinLive(g.releaseID())
+			m.dropGeneration(g)
+			return cur, nil
+		}
+		at = cur.directFailureTime(*off)
 	}
 	if direct {
 		// at is where the source was read, which can be minutes ahead of

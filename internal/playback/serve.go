@@ -980,11 +980,12 @@ func (m *Manager) copyRange(ctx context.Context, w io.Writer, g *generation, off
 	// A GET can span several outages. Only the source read still waiting
 	// for its bytes may publish a replacement.
 	newsDemand := !background && !indexedPreview && !core.IsSubtitleRead(ctx) && g.tracksUsenetReads()
+	var waiting atomic.Pointer[int64]
 	demandAt := func(pos int64) (context.Context, func()) {
 		if !newsDemand {
 			return ctx, nil
 		}
-		return m.withUsenetPlaybackDemand(ctx, g, encoderRange, pos, cancelRead)
+		return m.withUsenetPlaybackDemand(ctx, g, encoderRange, pos, cancelRead, &waiting)
 	}
 	var interrupt context.CancelCauseFunc
 	if meter && !encoderRange {

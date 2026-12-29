@@ -174,7 +174,7 @@ func (m *Manager) playsElsewhere(s *session) bool {
 
 // withUsenetPlaybackDemand tags actual viewer and encoder reads. It uses
 // source bitrate at real time until the encoder reports a faster input pace.
-func (m *Manager) withUsenetPlaybackDemand(ctx context.Context, g *generation, encoder bool, off int64, interrupt context.CancelCauseFunc) (context.Context, func()) {
+func (m *Manager) withUsenetPlaybackDemand(ctx context.Context, g *generation, encoder bool, off int64, interrupt context.CancelCauseFunc, waiting *atomic.Pointer[int64]) (context.Context, func()) {
 	if !g.tracksUsenetReads() || g.sess.current() != g || g.sess.caps.Download || core.IsPlaybackProbe(ctx) {
 		return ctx, nil
 	}
@@ -196,6 +196,11 @@ func (m *Manager) withUsenetPlaybackDemand(ctx context.Context, g *generation, e
 		// read and its original deadline while trying the other copy.
 		// A successful switch retires g and wakes this range immediately.
 		var once sync.Once
+		done = func() {
+			finished.Store(true)
+			once.Do(func() {}) // no late callback can register a finished read
+			waiting.CompareAndSwap(&off, nil)
+		}
 		demand.Elsewhere = func() bool {
 			if !active() {
 				// Another range may have switched before this first refusal.
@@ -206,12 +211,28 @@ func (m *Manager) withUsenetPlaybackDemand(ctx context.Context, g *generation, e
 			}
 			if m.playsElsewhere(g.sess) {
 				once.Do(func() {
+					waiting.Store(&off)
 					stop := context.AfterFunc(g.ctx, func() { interrupt(errRetired) })
 					context.AfterFunc(ctx, func() { stop() })
-					m.startDownFailover(g.sess, g, g.directFailureTime(off), failoverOpts{
+					opts := failoverOpts{
 						reason: "news server unavailable", hardStall: true, strictDirect: true, quietFailure: true,
-						stillNeeded: active,
-					})
+						newsOffset:  waiting.Load,
+						stillNeeded: func() bool { return waiting.Load() != nil && ctx.Err() == nil && g.sess.current() == g },
+					}
+					// Let an earlier attempt supply this GET first. Only a real
+					// start counts for the concurrent watch over stalled reads.
+					go func() {
+						for attempt := 0; attempt < 2 && active(); attempt++ {
+							if m.startDownFailover(g.sess, g, g.directFailureTime(off), opts) {
+								if r := g.reads.oldest(m.now().Add(time.Nanosecond)); r != nil && r.offset == off {
+									g.deadReadAttempt.Store(r)
+								}
+								return
+							}
+							for attempt == 0 && g.backgroundFailover.Load() && active() && sleepWithin(ctx, nil, 20*time.Millisecond) == nil {
+							}
+						}
+					}()
 				})
 			}
 			return false

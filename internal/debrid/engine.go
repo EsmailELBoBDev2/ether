@@ -288,6 +288,7 @@ func NewEngine(svc *Service, opts EngineOptions) *Engine {
 		configureStreamingTransport(t, limit, e.wrapProviderDial)
 		guard := &safefetch.Guard{Dial: t.DialContext, RequireProxyDNSOrigin: true}
 		guarded := guard.Client(base)
+		guarded.Transport = capTransport{guarded.Transport, limit}
 		owned = append(owned, guarded)
 		if opts.WrapMediaTransport != nil {
 			wrapped := *guarded

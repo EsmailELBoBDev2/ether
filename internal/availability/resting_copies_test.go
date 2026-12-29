@@ -40,14 +40,22 @@ func quietDay(t *testing.T, x *fixture, hours int) (perCopy float64) {
 
 func titlesWithCopies(t *testing.T, protocol string, verify bool, released time.Duration) *fixture {
 	t.Helper()
+	return titlesWithCopiesOf(t, protocol, false, released, func(a *config.Availability) { a.Verify = verify })
+}
+
+func titlesWithCopiesOf(t *testing.T, protocol string, episodes bool, released time.Duration, set func(*config.Availability)) *fixture {
+	t.Helper()
 	x := setup(t)
 	x.c.Availability = config.DefaultAvailability()
-	x.c.Availability.Verify = verify
+	set(&x.c.Availability)
 	x.c.Debrid.Providers = []config.DebridProvider{{Enabled: true, Kind: "fake", APIKey: "key"}}
 	x.f.sources[0].Protocol = protocol
 	var page []core.Release
 	for n := range 30 {
 		title := core.Title{Key: core.MovieKey(int64(100 + n)), Type: core.TypeMovie, Title: fmt.Sprintf("Film %d", n), Released: x.now.Add(-released), HomeReleased: x.now.Add(-released)}
+		if episodes {
+			title.Key, title.Type = core.EpisodeKey(7, 1, n+1), core.TypeEpisode
+		}
 		x.cat.titles[title.Key] = title
 		for c := range 3 {
 			r := core.Release{ID: fmt.Sprintf("r%d-%d", n, c), Name: title.Title, IndexerID: "f", Protocol: protocol}

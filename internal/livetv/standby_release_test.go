@@ -104,10 +104,11 @@ func TestStandbyNeedsPrimaryLine(t *testing.T) {
 						return err
 					}}, nil
 				}}
-				var picked, first time.Duration
+				var handoff atomic.Int64
+				var first time.Duration
 				var before int32
 				p.retry = func() {
-					picked = time.Since(start)
+					handoff.Store(int64(time.Since(start)))
 					before = requests.Load()
 					d, release, err := p.open(ctx)
 					if err != nil {
@@ -147,12 +148,14 @@ func TestStandbyNeedsPrimaryLine(t *testing.T) {
 					if reply := blocked.Load(); reply == nil || reply.UpstreamStatus != 509 || !reply.early || reply.RetryAfter <= 0 {
 						t.Errorf("blocked retry should return the paced 509, got %+v", reply)
 					}
+					picked := time.Duration(handoff.Load())
 					if !door.full(c.ID, b.ID, start) || picked != 0 || requests.Load() != 1 {
 						t.Errorf("refusal lost or buffered primary left, handoff %v requests %d", picked, requests.Load())
 					}
 				}
 				time.Sleep(12 * time.Second)
 				synctest.Wait()
+				picked := time.Duration(handoff.Load())
 				t.Logf("handoff %v, first picture %v, requests before handoff %d total %d", picked, first, before, requests.Load())
 				if kind == "buffered" {
 					if picked < 3*time.Second || picked > 4*time.Second || first == 0 || first > 5*time.Second || before != 1 || requests.Load() != 2 {

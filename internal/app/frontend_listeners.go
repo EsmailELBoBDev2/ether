@@ -57,9 +57,8 @@ type frontendListeners struct {
 	ephemeralPorts       bool
 	// listen, when set, opens dedicated listeners in place of net.Listen
 	// (Options.fixtureListen).
-	listen       func(network, address string) (net.Listener, error)
-	explicitPort func(frontend.Protocol) bool
-	waitPort     func(context.Context, time.Duration) bool
+	listen   func(network, address string) (net.Listener, error)
+	waitPort func(context.Context, time.Duration) bool
 	// keep, when set, keeps the ports bound across an in-place App swap.
 	keep *listenerKeeper
 }
@@ -224,10 +223,9 @@ func (m *frontendListeners) start(ctx context.Context, id frontend.Protocol) err
 			server: &http.Server{Handler: readClosingPOSTBody(handler), ConnContext: sockerr.WithConn, ReadHeaderTimeout: 30 * time.Second, IdleTimeout: 120 * time.Second}})
 	}
 	var pending []frontendPort
-	explicit := id != "plex" && m.explicitPort != nil && m.explicitPort(id)
 	if err == nil {
 		for _, port := range ports {
-			ln, bindErr := m.bindPort(ctx, id, port.address, explicit)
+			ln, bindErr := m.bindPort(ctx, id, port.address)
 			if bindErr == nil {
 				m.addBoundPort(run, port, ln)
 			} else if len(run.sharedPrefixes) == 0 || ctx.Err() != nil {
@@ -279,23 +277,20 @@ func (m *frontendListeners) start(ctx context.Context, id frontend.Protocol) err
 		m.servePort(id, run, srv, run.listeners[i])
 	}
 	if len(pending) > 0 {
-		go m.retryPorts(retryCtx, id, run, pending, explicit, entry)
+		go m.retryPorts(retryCtx, id, run, pending, entry)
 	} else if run.sharedDiscovery {
 		_ = m.discovery.add(id, entry)
 	}
 	return nil
 }
 
-func (m *frontendListeners) bindPort(ctx context.Context, id frontend.Protocol, address string, explicit bool) (net.Listener, error) {
+func (m *frontendListeners) bindPort(ctx context.Context, id frontend.Protocol, address string) (net.Listener, error) {
 	var lc net.ListenConfig
 	bind := func(network, address string) (net.Listener, error) { return lc.Listen(ctx, network, address) }
 	if m.listen != nil {
 		bind = m.listen
 	}
 	open := func() (net.Listener, error) {
-		if explicit {
-			return bind("tcp", address)
-		}
 		return listenFrontendWith(id, address, bind)
 	}
 	if m.keep != nil {
@@ -360,12 +355,12 @@ func waitForFrontendPort(ctx context.Context, delay time.Duration) bool {
 	}
 }
 
-func (m *frontendListeners) retryPorts(ctx context.Context, id frontend.Protocol, run *runningFrontend, pending []frontendPort, explicit bool, entry discoveryEntry) {
+func (m *frontendListeners) retryPorts(ctx context.Context, id frontend.Protocol, run *runningFrontend, pending []frontendPort, entry discoveryEntry) {
 	defer close(run.portRetryDone)
 	for delay := 15 * time.Second; m.waitPort(ctx, delay); delay = min(2*delay, time.Minute) {
 		next := pending[:0]
 		for _, port := range pending {
-			ln, err := m.bindPort(ctx, id, port.address, explicit)
+			ln, err := m.bindPort(ctx, id, port.address)
 			if ctx.Err() != nil {
 				if ln != nil {
 					_ = ln.Close()

@@ -46,11 +46,7 @@ type frontendControl struct {
 type listenerSettings struct{ Port, Discovery, ServeOnMainPort any }
 
 func newFrontendControl(r *frontend.Registry, c *config.Store) *frontendControl {
-	listeners := newFrontendListeners(r)
-	if c != nil {
-		listeners.explicitPort = func(id frontend.Protocol) bool { return c.Read().FrontendPorts[string(id)] > 0 }
-	}
-	return &frontendControl{registry: r, listeners: listeners, config: c, applied: make(map[frontend.Protocol]listenerSettings)}
+	return &frontendControl{registry: r, listeners: newFrontendListeners(r), config: c, applied: make(map[frontend.Protocol]listenerSettings)}
 }
 
 func (f *frontendControl) UploadVelaWordmark(ctx context.Context, r io.Reader) (admin.VelaWordmark, error) {

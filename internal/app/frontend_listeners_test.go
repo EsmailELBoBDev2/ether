@@ -474,7 +474,7 @@ func TestFrontendPortRetryStopsWithTheAppOrPortChange(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			const oldAddress = "127.0.0.1:8090"
+			const oldAddress = "127.0.0.1:18090"
 			reg := frontend.NewRegistry(func(frontend.Protocol) frontend.Host { return frontend.Host{} })
 			if err := reg.Register(retryPortFrontend{"silo", func() retryPortInstance {
 				address := net.JoinHostPort("127.0.0.1", strconv.Itoa(cfg.Read().FrontendPorts["silo"]))
@@ -512,17 +512,17 @@ func TestFrontendPortRetryStopsWithTheAppOrPortChange(t *testing.T) {
 				}
 				control.Reconcile(t.Context(), cfg.Read())
 			}
-			update(8090, true)
+			update(18090, true)
 			select {
 			case <-started:
 			case <-ctx.Done():
-				t.Fatal("explicit default port did not enter retry")
+				t.Fatal("custom port did not enter retry")
 			}
 			m.mu.Lock()
 			done := m.running["silo"].portRetryDone
 			m.mu.Unlock()
 			if !change {
-				update(8090, false)
+				update(18090, false)
 				if st := m.status(ctx, "silo"); st.Mounted || st.Error != "" || m.sharedHandler("/silo") != nil || len(tried) != 1 {
 					t.Errorf("after stop status=%+v, attempted %v", st, tried)
 				}
@@ -547,6 +547,73 @@ func TestFrontendPortRetryStopsWithTheAppOrPortChange(t *testing.T) {
 				t.Error("old port retry survived reconciliation")
 			}
 		})
+	}
+}
+
+func TestFrontendSavedDefaultPortStillFallsBack(t *testing.T) {
+	const original = "127.0.0.1:8096"
+	// Emby and Vela reserve 8097 and 8098, even if neither is enabled.
+	const alternate = "127.0.0.1:8099"
+	blocker, err := net.Listen("tcp", original)
+	if err != nil {
+		t.Skipf("port 8096 unavailable for test setup: %v", err)
+	}
+	defer blocker.Close()
+	available, err := net.Listen("tcp", alternate)
+	if err != nil {
+		t.Skipf("port 8099 unavailable for test setup: %v", err)
+	}
+	_ = available.Close()
+	cfg, err := config.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.Update(func(c *config.Config) error {
+		c.FrontendPorts = map[string]int{"jellyfin": 8096}
+		c.Frontends = map[string]config.Frontend{"jellyfin": {Enabled: true}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reg := frontend.NewRegistry(func(frontend.Protocol) frontend.Host { return frontend.Host{} })
+	if err := reg.Register(retryPortFrontend{"jellyfin", func() retryPortInstance {
+		address := net.JoinHostPort("127.0.0.1", strconv.Itoa(cfg.Read().FrontendPorts["jellyfin"]))
+		return retryPortInstance{sharedInstance: sharedInstance{"jellyfin", "/jellyfin"}, address: address}
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	control := newFrontendControl(reg, cfg)
+	m := control.listeners
+	t.Cleanup(func() { _ = m.close(context.Background()) })
+	main := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if h := m.sharedHandler(r.URL.Path); h != nil {
+			h.ServeHTTP(w, r)
+		} else {
+			http.NotFound(w, r)
+		}
+	}))
+	defer main.Close()
+	client := &http.Client{Timeout: 10 * time.Second}
+	for range 2 {
+		control.Reconcile(t.Context(), cfg.Read())
+		st := m.status(t.Context(), "jellyfin")
+		if !st.Mounted || st.Error != "" || st.BusyPort != 8096 || st.ActualPort != 8099 ||
+			len(st.Addresses) != 1 || st.Addresses[0] != alternate {
+			t.Fatalf("saved default port did not keep its alternate: %+v", st)
+		}
+		for _, base := range []string{main.URL, "http://" + alternate} {
+			res, err := client.Get(base + "/jellyfin")
+			if err != nil {
+				t.Fatal(err)
+			}
+			res.Body.Close()
+			if res.StatusCode != http.StatusOK {
+				t.Errorf("%s returned HTTP %d", base, res.StatusCode)
+			}
+		}
+		if err := m.stop(t.Context(), "jellyfin"); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

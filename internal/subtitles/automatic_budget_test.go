@@ -179,7 +179,9 @@ func TestAutomaticBudgetMergePreservesSpentAndFencesSearch(t *testing.T) {
 	}
 }
 
-func TestAutomaticBudgetMigrationPreservesLegacySpends(t *testing.T) {
+// Rows from before languages show neither a language nor a release: spent or not, they
+// hold until their rest is over.
+func TestAutomaticBudgetMigrationPreservesLegacyRests(t *testing.T) {
 	ctx := t.Context()
 	db, err := store.Open(store.WithMigrationCeiling(ctx, map[string]int{"subtitles_auto": 1}), t.TempDir())
 	if err != nil {
@@ -188,20 +190,19 @@ func TestAutomaticBudgetMigrationPreservesLegacySpends(t *testing.T) {
 	defer db.Close()
 	key, now := core.MovieKey(10), time.Now()
 	if _, err := db.ExecContext(ctx, `INSERT INTO subtitles_auto_attempts (viewer_id,rating_key,token,retry_at,spent,status)
- VALUES (1,?,'old',?,1,'reserved'), (2,?,'old',?,0,'no_match')`, int64(key), now.UnixMilli(), int64(key), now.Add(time.Hour).UnixMilli()); err != nil {
+ VALUES (1,?,'old',?,1,'reserved'), (2,?,'old',?,0,'no_match')`, int64(key), now.Add(time.Hour).UnixMilli(), int64(key), now.Add(time.Hour).UnixMilli()); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.Migrate(ctx, db); err != nil {
 		t.Fatal(err)
 	}
 	budget := NewAutomaticBudget(db)
-	if _, ok, err := budget.Begin(ctx, 1, key, "hu", played, now.Add(24*time.Hour)); err != nil || ok {
-		t.Fatal("legacy spend was refunded", ok, err)
-	}
-	if _, ok, err := budget.Begin(ctx, 2, key, "hu", played, now); err != nil || ok {
-		t.Fatal("legacy backoff was lost", ok, err)
-	}
-	if _, ok, err := budget.Begin(ctx, 2, key, "hu", played, now.Add(time.Hour)); err != nil || !ok {
-		t.Fatal("legacy backoff did not expire", ok, err)
+	for viewer := int64(1); viewer <= 2; viewer++ {
+		if _, ok, err := budget.Begin(ctx, viewer, key, "hu", played, now); err != nil || ok {
+			t.Fatal("legacy backoff was lost", viewer, ok, err)
+		}
+		if _, ok, err := budget.Begin(ctx, viewer, key, "hu", played, now.Add(time.Hour)); err != nil || !ok {
+			t.Fatal("legacy backoff did not expire", viewer, ok, err)
+		}
 	}
 }

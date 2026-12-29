@@ -24,8 +24,8 @@ func init() {
  CREATE TABLE subtitles_auto_provider_pause (
  provider TEXT PRIMARY KEY, until_at INTEGER NOT NULL);
  `)
-	// Legacy attempts did not record a language. Keep their backoff and
-	// irreversible spends as title-wide fences.
+	// Legacy attempts did not record a language. Until their rest is over they
+	// hold back every language of the title (automaticRelease.oldRows).
 	store.Register("subtitles_auto", 2, `
  CREATE TABLE subtitles_auto_attempts_by_language (
  viewer_id INTEGER NOT NULL, rating_key INTEGER NOT NULL, language TEXT NOT NULL,
@@ -39,7 +39,7 @@ func init() {
 	store.Register("subtitles_auto", 3, `ALTER TABLE subtitles_auto_attempts ADD COLUMN lookup_key TEXT NOT NULL DEFAULT '';`)
 	store.Register("subtitles_auto", 4, `ALTER TABLE subtitles_auto_attempts ADD COLUMN failures INTEGER NOT NULL DEFAULT 0;`)
 	// Attempts count per release. The old table stays for older nodes of a cluster,
-	// and its rows go on counting (automaticRelease.oldRows).
+	// and its rows go on counting as far as automaticRelease.oldRows says.
 	store.Register("subtitles_auto", 5, `
  CREATE TABLE subtitles_auto_releases (
  viewer_id INTEGER NOT NULL, rating_key INTEGER NOT NULL, language TEXT NOT NULL, release_sig TEXT NOT NULL,
@@ -103,13 +103,14 @@ func automaticLookupKey(cacheRelease string, prefs Preferences) string {
 }
 
 // oldRows selects the rows that versions before counted per title, as far as they hold
-// for the release. A row whose lookup key names another release does not. One without a
-// key, or without a token because two viewers were joined, doesn't show its release: it
-// holds for every release of the title.
-func (r automaticRelease) oldRows(viewer int64, key core.RatingKey, language string) (string, []any) {
-	return ` FROM subtitles_auto_attempts WHERE viewer_id=? AND rating_key=? AND (language='' OR language=?
- AND (token='' OR lookup_key='' OR lookup_key IN (?` + strings.Repeat(",?", len(r.old)-1) + `)))`,
-		append([]any{viewer, int64(key), language}, r.old...)
+// for the release at the time given. A row whose lookup key names the release goes on
+// counting for it, and for no other. One without a key, or without a token because two
+// viewers were joined, doesn't show its release: it holds back every release of the
+// title until its retry_at, and from then on it counts for none.
+func (r automaticRelease) oldRows(viewer int64, key core.RatingKey, language string, now time.Time) (string, []any) {
+	return ` FROM subtitles_auto_attempts WHERE viewer_id=? AND rating_key=? AND (language='' OR language=?)
+ AND ((token='' OR lookup_key='') AND retry_at>? OR token<>'' AND lookup_key IN (?` + strings.Repeat(",?", len(r.old)-1) + `))`,
+		append([]any{viewer, int64(key), language, now.UnixMilli()}, r.old...)
 }
 
 const (
@@ -149,7 +150,7 @@ func (b *AutomaticBudget) canStartPreparedDownload(ctx context.Context, viewer i
 		checkPause = 1
 	}
 	lang = langtag.Normalize(lang)
-	old, args := release.oldRows(viewer, key, lang)
+	old, args := release.oldRows(viewer, key, lang, now)
 	args = append(args, now.UnixMilli(), now.UnixMilli(), viewer, int64(key), lang, release.sig, now.UnixMilli(), now.UnixMilli(), checkPause, now.UnixMilli())
 	var allowed bool
 	err := b.db.QueryRowContext(ctx, `SELECT NOT EXISTS (SELECT 1`+old+` AND `+automaticBlocked("subtitles_auto_attempts")+`
@@ -174,7 +175,7 @@ var ErrAutomaticBudgetUnavailable = errors.New("automatic subtitle budget unavai
 
 // Begin reserves search work, with a durable six-hour negative/retry boundary.
 // Expiry allows another search, and another download as far as automaticBlocked does.
-// A release's first attempt takes over the failures of the old rows that hold for it.
+// A release's first attempt takes over the failures of the old rows that name it.
 // SQL errors fail closed.
 func (b *AutomaticBudget) Begin(ctx context.Context, viewer int64, key core.RatingKey, language string, release automaticRelease, now time.Time) (AutomaticAttempt, bool, error) {
 	language = langtag.Normalize(language)
@@ -186,7 +187,7 @@ func (b *AutomaticBudget) Begin(ctx context.Context, viewer int64, key core.Rati
 		return AutomaticAttempt{}, false, err
 	}
 	a := AutomaticAttempt{viewer: viewer, key: key, language: language, token: hex.EncodeToString(nonce[:]), release: release}
-	old, oldArgs := release.oldRows(viewer, key, language)
+	old, oldArgs := release.oldRows(viewer, key, language, now)
 	args := []any{viewer, int64(key), language, release.sig, a.token, now.Add(automaticSearchRest).UnixMilli()}
 	args = append(append(args, oldArgs...), oldArgs...)
 	args = append(args, now.UnixMilli(), now.UnixMilli(), now.UnixMilli(), now.UnixMilli())
@@ -209,7 +210,7 @@ func (b *AutomaticBudget) Spend(ctx context.Context, a AutomaticAttempt, now tim
 	if b == nil || b.db == nil || a.token == "" {
 		return false, ErrAutomaticBudgetUnavailable
 	}
-	old, oldArgs := a.release.oldRows(a.viewer, a.key, a.language)
+	old, oldArgs := a.release.oldRows(a.viewer, a.key, a.language, now)
 	args := []any{now.Add(automaticUncertainRest).UnixMilli(), automaticUnknownOutcome, a.viewer, int64(a.key), a.language, a.release.sig, a.token, now.UnixMilli()}
 	args = append(append(args, oldArgs...), now.UnixMilli(), now.UnixMilli(), openSubtitles, now.UnixMilli())
 	result, err := b.db.ExecContext(ctx, `UPDATE subtitles_auto_releases SET spent=1,status='reserved',retry_at=?,failures=failures+?

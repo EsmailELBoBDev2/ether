@@ -257,7 +257,8 @@ func TestAutomaticReleaseKeepsItsCountWhenItsHashIsKnown(t *testing.T) {
 }
 
 // Rows from before counted per title. They go on counting for the release that their
-// lookup key names, and for every release when they have none.
+// lookup key names. The others hold back every release until their rest is over, and then
+// each release starts its own count.
 func TestAutomaticRowsFromBeforeReleases(t *testing.T) {
 	const (
 		hash = "8e245d9679d31e12"
@@ -270,10 +271,11 @@ func TestAutomaticRowsFromBeforeReleases(t *testing.T) {
 	if got := at(projectorRelease, "normal"); got != projectorKey {
 		t.Fatalf("lookup key %s, want %s", got, projectorKey)
 	}
-	day := 24 * time.Hour
+	day, start := 24*time.Hour, time.Date(2026, 12, 24, 18, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		name                       string
 		status, token, key         string
+		anyLanguage                bool // from before languages were stored
 		spent, failures            int
 		rest                       time.Duration
 		projectorTries, phoneTries int           // how often the release may ask from now on
@@ -282,18 +284,24 @@ func TestAutomaticRowsFromBeforeReleases(t *testing.T) {
 		{name: "a file for the projector", status: "attached", token: "old", key: projectorKey, spent: 1, failures: 10, rest: day, phoneTries: 2},
 		{name: "a file for the projector with its hash", status: "attached", token: "old", key: at(subtitleCacheRelease(projectorRelease, hash), "normal"), spent: 1, failures: 10, rest: day, phoneTries: 2},
 		{name: "a file for the projector with other rules", status: "attached", token: "old", key: at(projectorRelease, "sdh"), spent: 1, failures: 10, rest: day, phoneTries: 2},
-		{name: "a file for an unknown release", status: "attached", token: "old", spent: 1, failures: 10, rest: day},
-		{name: "two viewers joined", status: "cancelled", key: projectorKey, spent: 1, failures: 10, rest: day},
 		{name: "no match for the projector", status: "no_match", token: "old", key: projectorKey, rest: 6 * time.Hour, projectorFirst: 6 * time.Hour, projectorTries: 2, phoneTries: 2},
-		{name: "one failure", status: "error", token: "old", spent: 1, failures: 10, rest: day, projectorFirst: day, projectorTries: 1, phoneFirst: day, phoneTries: 1},
-		{name: "one failure, before failures were counted", status: "error", token: "old", spent: 1, rest: 6 * time.Hour, projectorFirst: 6 * time.Hour, projectorTries: 1, phoneFirst: 6 * time.Hour, phoneTries: 1},
-		{name: "two failures", status: "error", token: "old", spent: 1, failures: 20, rest: day},
+		{name: "one failure for the projector", status: "error", token: "old", key: projectorKey, spent: 1, failures: 10, rest: day, projectorFirst: day, projectorTries: 1, phoneTries: 2},
+		{name: "two failures for the projector", status: "error", token: "old", key: projectorKey, spent: 1, failures: 20, rest: day, phoneTries: 2},
+		{name: "a file for an unknown release", status: "attached", token: "old", spent: 1, failures: 10, rest: day, projectorFirst: day, projectorTries: 2, phoneFirst: day, phoneTries: 2},
+		{name: "a file for an unknown release, without a rest", status: "attached", token: "old", spent: 1, failures: 10, rest: time.UnixMilli(0).Sub(start), projectorTries: 2, phoneTries: 2},
+		{name: "two viewers joined", status: "cancelled", key: projectorKey, spent: 1, failures: 10, rest: day, projectorFirst: day, projectorTries: 2, phoneFirst: day, phoneTries: 2},
+		{name: "one failure", status: "error", token: "old", spent: 1, failures: 10, rest: day, projectorFirst: day, projectorTries: 2, phoneFirst: day, phoneTries: 2},
+		{name: "one failure, before failures were counted", status: "error", token: "old", spent: 1, rest: 6 * time.Hour, projectorFirst: 6 * time.Hour, projectorTries: 2, phoneFirst: 6 * time.Hour, phoneTries: 2},
+		{name: "two failures", status: "error", token: "old", spent: 1, failures: 20, rest: day, projectorFirst: day, projectorTries: 2, phoneFirst: day, phoneTries: 2},
 		{name: "refused", status: "quota", token: "old", failures: 1, rest: 20 * time.Hour, projectorFirst: 20 * time.Hour, projectorTries: 2, phoneFirst: 20 * time.Hour, phoneTries: 2},
+		{name: "refused three times", status: "quota", token: "old", spent: 1, failures: int(start.Add(-day).Unix())*automaticFirstRefusal + automaticRefusals, rest: day, projectorFirst: day, projectorTries: 2, phoneFirst: day, phoneTries: 2},
+		{name: "a file in an unknown language", status: "cancelled", anyLanguage: true, spent: 1, rest: day, projectorFirst: day, projectorTries: 2, phoneFirst: day, phoneTries: 2},
+		{name: "a search in an unknown language", status: "cancelled", anyLanguage: true, rest: day, projectorFirst: day, projectorTries: 2, phoneFirst: day, phoneTries: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			budget, start := NewAutomaticBudget(store.OpenTest(t)), time.Date(2026, 12, 24, 18, 0, 0, 0, time.UTC)
-			if _, err := budget.db.ExecContext(t.Context(), `INSERT INTO subtitles_auto_attempts(viewer_id,rating_key,language,token,retry_at,spent,status,lookup_key,failures) VALUES(1,?,'de',?,?,?,?,?,?)`,
-				int64(film.Key), tc.token, start.Add(tc.rest).UnixMilli(), tc.spent, tc.status, tc.key, tc.failures); err != nil {
+			budget := NewAutomaticBudget(store.OpenTest(t))
+			if _, err := budget.db.ExecContext(t.Context(), `INSERT INTO subtitles_auto_attempts(viewer_id,rating_key,language,token,retry_at,spent,status,lookup_key,failures) VALUES(1,?,?,?,?,?,?,?,?)`,
+				int64(film.Key), map[bool]string{false: "de"}[tc.anyLanguage], tc.token, start.Add(tc.rest).UnixMilli(), tc.spent, tc.status, tc.key, tc.failures); err != nil {
 				t.Fatal(err)
 			}
 			for _, r := range []struct {
@@ -329,7 +337,8 @@ func TestAutomaticRowsFromBeforeReleases(t *testing.T) {
 	}
 }
 
-// Two viewers are joined, each with a row of the present kind or from before.
+// Two viewers are joined, each with a row of the present kind or from before. The row
+// from before holds back every release, but only until its rest is over.
 func TestAutomaticBudgetMergeIsPerRelease(t *testing.T) {
 	ctx, now := t.Context(), time.Now()
 	projector, phone := automaticReleaseOf(projectorRelease, ""), automaticReleaseOf(phoneRelease, "")
@@ -337,7 +346,7 @@ func TestAutomaticBudgetMergeIsPerRelease(t *testing.T) {
 		t.Run(map[bool]string{false: "present", true: "from before"}[before], func(t *testing.T) {
 			b := NewAutomaticBudget(store.OpenTest(t))
 			if before {
-				if _, err := b.db.ExecContext(ctx, `INSERT INTO subtitles_auto_attempts(viewer_id,rating_key,language,token,retry_at,spent,status) VALUES(1,?,'de','old',?,1,'attached')`, int64(film.Key), now.UnixMilli()); err != nil {
+				if _, err := b.db.ExecContext(ctx, `INSERT INTO subtitles_auto_attempts(viewer_id,rating_key,language,token,retry_at,spent,status) VALUES(1,?,'de','old',?,1,'attached')`, int64(film.Key), now.Add(automaticSearchRest).UnixMilli()); err != nil {
 					t.Fatal(err)
 				}
 			} else if a, ok, err := b.Begin(ctx, 1, film.Key, "de", projector, now); err != nil || !ok {
@@ -371,8 +380,8 @@ func TestAutomaticBudgetMergeIsPerRelease(t *testing.T) {
 					t.Fatalf("%s: spent %v, want %v, %v", name, ok, want, err)
 				}
 			}
-			if _, ok, err := b.Begin(ctx, 2, film.Key, "de", projector, now.Add(365*24*time.Hour)); err != nil || ok {
-				t.Fatalf("the join gave a download back: %v, %v", ok, err)
+			if _, ok, err := b.Begin(ctx, 2, film.Key, "de", projector, now.Add(365*24*time.Hour)); err != nil || ok != before {
+				t.Fatalf("a year later: begun %v, want %v, %v", ok, before, err)
 			}
 		})
 	}

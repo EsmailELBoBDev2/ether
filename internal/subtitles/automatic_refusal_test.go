@@ -189,16 +189,22 @@ func TestThreeRefusalsOfOneDayDoNotLockTheTitle(t *testing.T) {
 }
 
 // Rows that 0.4.1 and the betas locked for good get one more try once the six hours
-// they were given are over. One that brought its file does not.
+// they were given are over. One that brought its file does not. A row that doesn't show
+// its release no longer counts then: the release has its own two tries.
 func TestLockedAutomaticSubtitlesGetOneMoreTry(t *testing.T) {
+	p := automaticFixture()
+	shown := automaticLookupKey(p.Release, p.Preferences)
 	for _, tc := range []struct {
-		status string
-		want   int32
-	}{{"error", 1}, {"reserved", 1}, {"quota", 1}, {"attached", 0}, {"cached", 0}, {"cancelled", 0}} {
-		t.Run(tc.status, func(t *testing.T) {
+		status, key string
+		want        int32
+	}{
+		{"error", shown, 1}, {"reserved", shown, 1}, {"quota", shown, 1}, {"attached", shown, 0}, {"cached", shown, 0}, {"cancelled", shown, 0},
+		{"error", "", 2}, {"reserved", "", 2}, {"quota", "", 2}, {"attached", "", 2}, {"cached", "", 2}, {"cancelled", "", 2},
+	} {
+		t.Run(tc.status+map[bool]string{true: ", release not shown"}[tc.key == ""], func(t *testing.T) {
 			f := newRefusingService(t, broken)
-			if _, err := f.budget.db.ExecContext(t.Context(), `INSERT INTO subtitles_auto_attempts(viewer_id,rating_key,language,token,retry_at,spent,status) VALUES(1,?,'de','old',?,1,?)`,
-				int64(episode.Key), f.now.Add(6*time.Hour).UnixMilli(), tc.status); err != nil {
+			if _, err := f.budget.db.ExecContext(t.Context(), `INSERT INTO subtitles_auto_attempts(viewer_id,rating_key,language,token,retry_at,spent,status,lookup_key) VALUES(1,?,'de','old',?,1,?,?)`,
+				int64(episode.Key), f.now.Add(6*time.Hour).UnixMilli(), tc.status, tc.key); err != nil {
 				t.Fatal(err)
 			}
 			for hour := range 7 * 24 {

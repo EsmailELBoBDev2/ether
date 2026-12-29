@@ -7556,8 +7556,6 @@ export function createFakeServer(opts: FakeOptions = {}) {
       case "PUT /stats/costs":
         saveCost(body as { kind: string; id: string; monthly: number; currency: string });
         return json({ ok: true });
-      case "GET /config/defaults":
-        return json(configDefaults);
       case "GET /config": {
         if (q.getAll("include").includes("defaults")) {
           return json({
@@ -9193,12 +9191,6 @@ export function createFakeServer(opts: FakeOptions = {}) {
       case "PATCH /cluster/live-tv": {
         liveTVNode = (body as { nodeId: string }).nodeId;
         return json({});
-      }
-      case "PATCH /cluster/node": {
-        const req = body as { weight?: number; draining?: boolean };
-        if (req.weight !== undefined) state.config.server.clusterWeight = req.weight;
-        if (req.draining !== undefined) nodePaused = req.draining;
-        return json({ weight: state.config.server.clusterWeight || 1, draining: nodePaused });
       }
       case "GET /cluster/settings":
         return json(

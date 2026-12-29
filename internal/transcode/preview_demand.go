@@ -558,7 +558,7 @@ func (t *Thumbnails) extractPreviews(ctx context.Context, src core.TrickplaySour
 		return t.extractLocalPreview(ctx, src, targets[0])
 	}
 	if t.waitForPlayback != nil {
-		ready, release, err := t.waitForPlayback(ctx)
+		ready, release, err := t.waitForPlayback(ctx, pointedAt(src))
 		if err != nil {
 			return nil, errors.Join(errPreviewSetup, err)
 		}

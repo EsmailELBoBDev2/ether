@@ -135,3 +135,61 @@ func (t *ownedTimeline) holdHEVCLocked(seg *ownedSegment) (*slateClip, string) {
 func soundReason(a audioFormat) string {
 	return fmt.Sprintf("unsupported audio %s %d Hz %d channels", a.codec, a.rate, a.channels)
 }
+
+func (t *ownedTimeline) prepareHoldLocked() {
+	if t.holdChecked {
+		return
+	}
+	t.holdChecked = true
+	last := t.window[len(t.window)-1]
+	var reason string
+	switch {
+	case last.key.method != "":
+		reason = "encrypted"
+	case last.slate || last.data == nil:
+		reason = "no source picture"
+	default:
+		t.heldPicture, reason = t.holdHEVCLocked(last)
+	}
+	if reason != "" {
+		t.log.Info("copied HEVC hold unavailable", "reason", reason)
+	}
+}
+
+// holdAtLookLocked is called just before returning the playlist. On the
+// TX1 the next request came after the sound had run dry. Count the cuts
+// still to fetch and the unplayed part of the last fetch, then cover the
+// next look only when the transport has actually stopped sending.
+func (t *ownedTimeline) holdAtLookLocked(now time.Time) {
+	if t.closed || t.recoveryFailed != nil || t.slates == nil || t.inputHealth == nil || len(t.pending) != 0 || t.inflight || t.looked.IsZero() || t.fetchedAt.IsZero() {
+		return
+	}
+	interval := now.Sub(t.looked)
+	if interval <= 0 || interval > t.target+lookMargin {
+		return
+	}
+	unclaimed := t.elapsed - t.fetchedUntil
+	remaining := max(0, t.fetchedDur-now.Sub(t.fetchedAt))
+	if unclaimed+remaining > interval+lookMargin || t.inHandLocked(now) > interval+lookMargin {
+		return
+	}
+	if t.slating > 0 && (t.heldPicture == nil || now.Sub(t.lastAt)+lookMargin < t.nextDueLocked()) {
+		return
+	}
+	h, ok := t.inputHealth()
+	if !ok || !h.silent() || h.ReserveDepth > 0 {
+		return
+	}
+	if t.slating == 0 {
+		t.prepareHoldLocked()
+		if t.heldPicture == nil {
+			return
+		}
+		if t.recoverySince.IsZero() {
+			t.recoverySince = t.lastAt.Add(t.nextDueLocked())
+		}
+	}
+	if t.publishSlateLocked() {
+		t.wakeLocked()
+	}
+}

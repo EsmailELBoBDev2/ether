@@ -85,6 +85,9 @@ type ownedTimeline struct {
 	look            time.Duration
 	looked, crowded time.Time
 	foundNew        bool
+	fetchedDur      time.Duration
+	fetchedUntil    time.Duration // media end of the newest cut fetched by an HLS reader
+	fetchedAt       time.Time
 	// startMinMedia, when set, requires the first playlist to hold both
 	// startSegs segments and at least max(startMinMedia, ~2*target) of
 	// media (within startWait) so a player does not stall on a single short
@@ -742,20 +745,7 @@ func (t *ownedTimeline) tickLocked(now time.Time) {
 		veto := t.slating == 0 && !t.leavesStill.Load() && t.listsHEVCLocked()
 		if veto && t.copyOutputDeadline && !t.holdChecked && len(t.window) > 0 &&
 			(quiet || inputFailed || outputLate) && elapsed >= t.nextDueLocked() {
-			t.holdChecked = true
-			last := t.window[len(t.window)-1]
-			var reason string
-			switch {
-			case last.key.method != "":
-				reason = "encrypted"
-			case last.slate || last.data == nil:
-				reason = "no source picture"
-			default:
-				t.heldPicture, reason = t.holdHEVCLocked(last)
-			}
-			if reason != "" {
-				t.log.Info("copied HEVC hold unavailable", "reason", reason)
-			}
+			t.prepareHoldLocked()
 		}
 		if veto && t.heldPicture == nil {
 			// A weak box's HEVC decoder stands still for good after the reconnect
@@ -1506,6 +1496,9 @@ func (t *ownedTimeline) segment(ctx context.Context, seq int64) (*ownedSegment, 
 		t.mu.Lock()
 		t.trimWindowLocked()
 		if seg := t.segmentLocked(seq); seg != nil {
+			if end := seg.start + seg.dur; t.copyOutputDeadline && end > t.fetchedUntil {
+				t.fetchedUntil, t.fetchedAt, t.fetchedDur = end, t.now(), seg.dur
+			}
 			snapshot := *seg
 			t.mu.Unlock()
 			data, err := snapshot.bytes()
@@ -1563,6 +1556,11 @@ func (t *ownedTimeline) render(seg func(seq int64, ext string) string, res func(
 func (t *ownedTimeline) renderSnapshot(seg func(int64, string) string, res func(string) string, exact bool) ([]byte, frontend.LiveWindow) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if !t.leavesStill.Load() && t.copyOutputDeadline && len(t.window) > 0 && t.listsHEVCLocked() {
+		now := t.now()
+		t.holdAtLookLocked(now)
+		t.looked = now
+	}
 	if t.leavesStill.Load() && len(t.window) > 0 {
 		now := t.now()
 		if !t.looked.IsZero() && now.Sub(t.looked) < max(t.look, t.target)/2 {

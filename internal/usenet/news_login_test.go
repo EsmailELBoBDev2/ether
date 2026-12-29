@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
@@ -148,5 +149,76 @@ func TestLoginRefusedForeverIsRarelyTried(t *testing.T) {
 				t.Errorf("accepted again: %s", st)
 			}
 		})
+	}
+}
+
+func TestConcurrentFirstLoginRestoresAccount(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := nntptest.Start(t, nntptest.Options{Pipe: true, Username: "u", Password: "p"})
+		addSeg(t, s, "a@x", []byte("film"))
+		held, release := make(chan struct{}), make(chan struct{})
+		var calls atomic.Int32
+		s.SetFault(func(cmd, arg string) nntptest.Fault {
+			if cmd == "AUTHINFO" {
+				switch calls.Add(1) {
+				case 1:
+					close(held)
+					<-release
+				case 2:
+					return nntptest.Fault{Code: 481, Text: "Authentication failed"}
+				}
+			}
+			return nntptest.Fault{}
+		})
+		f := New([]config.UsenetProvider{s.Provider("p", 2)}, Options{KeepAlive: -1, MinIdle: -1, DialContext: s.Dial})
+		defer f.Close()
+		p := poolFor(t, f, "p")
+		done := make(chan error, 1)
+		go func() {
+			c, err := p.get(t.Context(), core.PriorityLive)
+			if err == nil {
+				p.put(c, core.PriorityLive)
+			}
+			done <- err
+		}()
+		<-held
+		_, err := p.get(t.Context(), core.PriorityLive)
+		close(release)
+		if err == nil {
+			t.Fatal("second login should fail")
+		}
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if st := statsFor(f, "p"); st.State != StateOK {
+			t.Errorf("after acceptance: %s", st.State)
+		}
+		start := time.Now()
+		data, err := f.Body(t.Context(), "a@x", nil, core.PriorityLive)
+		if err != nil || string(data) != "film" || time.Since(start) != 0 || s.Stats().Accepted != 2 {
+			t.Fatalf("BODY after %v: %q, %v, %d connections", time.Since(start), data, err, s.Stats().Accepted)
+		}
+	})
+}
+
+// A successful dial is waiting to record its result as the refusal is
+// classified. Let it finish as soon as the breaker releases its lock.
+func TestLoginAcceptedDuringRefusal(t *testing.T) {
+	b := newBreaker(DefaultBackoffMin, DefaultBackoffMax, DefaultFailThreshold, time.Now)
+	entered, accepted := make(chan struct{}), make(chan struct{})
+	b.hasHealthy = func() bool {
+		go func() { close(entered); b.loginAccepted(); close(accepted) }()
+		<-entered
+		return false
+	}
+	b.onTransition = func(_, to string, _, _ time.Duration, _ error) {
+		if to == StateAuthFail {
+			<-accepted
+		}
+	}
+	b.loginRefused(0, ErrAuthFailed)
+	<-accepted
+	if st, _, _, _ := b.state(); st != StateOK {
+		t.Fatalf("after acceptance: %s", st)
 	}
 }

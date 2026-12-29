@@ -593,6 +593,12 @@ const (
 // loginAccepted records a login the provider accepted.
 func (b *breaker) loginAccepted() {
 	b.mu.Lock()
+	// Another dial may have disabled the account while this one was
+	// signing in. Its successful login proves the credentials work.
+	if b.authErr != nil {
+		b.authRecoveredAndUnlock()
+		return
+	}
 	b.loginOK, b.loginRests, b.loginsAlone = true, 0, 0
 	b.mu.Unlock()
 }
@@ -607,11 +613,10 @@ func (b *breaker) loginRefused(probeID uint64, err error) (rest time.Duration, w
 	wrong = !b.loginOK || b.authErr != nil || own && !up && b.loginsAlone >= loginAloneMax-1
 	if wrong {
 		b.loginOK = false
+		// Publish the refusal before a concurrent acceptance can enter.
+		return b.authFailureAndUnlock(probeID, err), true
 	}
 	b.mu.Unlock()
-	if wrong {
-		return b.authFailureProbe(probeID, err), true
-	}
 	return b.open(&b.connectFailures, &b.connectUntil, tripDial, err, true, probeID, 0), false
 }
 
@@ -635,10 +640,11 @@ func (b *breaker) loginRestLocked() time.Duration {
 // not probing (concurrent dials racing the first one) do not grow the
 // backoff.
 func (b *breaker) authFailure(err error) time.Duration {
-	return b.authFailureProbe(0, err)
+	b.mu.Lock()
+	return b.authFailureAndUnlock(0, err)
 }
 
-func (b *breaker) authFailureProbe(probeID uint64, err error) time.Duration {
+func (b *breaker) authFailureAndUnlock(probeID uint64, err error) time.Duration {
 	var notify bool
 	var trans bool
 	var prevState, curState string
@@ -651,7 +657,6 @@ func (b *breaker) authFailureProbe(probeID uint64, err error) time.Duration {
 			b.onChange()
 		}
 	}()
-	b.mu.Lock()
 	defer b.mu.Unlock()
 	if probeID != 0 && b.networkProbe != probeID {
 		return 0
@@ -708,6 +713,11 @@ func (b *breaker) authProbeDue() bool {
 
 // authRecovered re-enables the provider after a successful login probe.
 func (b *breaker) authRecovered() {
+	b.mu.Lock()
+	b.authRecoveredAndUnlock()
+}
+
+func (b *breaker) authRecoveredAndUnlock() {
 	var notify bool
 	var trans bool
 	var prevState, curState string
@@ -720,7 +730,6 @@ func (b *breaker) authRecovered() {
 			b.onChange()
 		}
 	}()
-	b.mu.Lock()
 	defer b.mu.Unlock()
 	var prevErr string
 	prevState, prevErr = b.reportedLocked()

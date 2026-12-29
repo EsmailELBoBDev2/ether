@@ -12,6 +12,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/admin"
 	"github.com/braedonsaunders/ether/internal/backup"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/extend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
 	"github.com/braedonsaunders/ether/internal/service"
 )
@@ -43,8 +44,15 @@ type restartWait struct {
 // restartPoll is how often a held restart checks for viewers.
 var restartPoll = 5 * time.Second
 
+// restartTakes is how long before a recording Ether does not begin a restart any more.
+const restartTakes = 5 * time.Minute
+
+// inUse says why a change that restarts Ether has to wait.
+var inUse = extend.T("Somebody is watching or listening on this server, or a recording runs or starts soon. Try again when that has ended.").Source
+
 // restartActive counts what a restart would interrupt: whoever watches or listens,
-// begins to or has paused, a picture made for another server, and every recording.
+// begins to or has paused, a picture made for another server, and every recording that
+// runs or is about to.
 func (a *App) restartActive() int {
 	if a.restart.active != nil {
 		return a.restart.active()
@@ -53,6 +61,9 @@ func (a *App) restartActive() int {
 	if a.livetv != nil {
 		_, recordings := a.livetv.ActiveWork()
 		n += recordings
+		if a.liveTVWorkAllowed() {
+			n += a.livetv.RecordingsSoon(restartTakes)
+		}
 	}
 	return n
 }

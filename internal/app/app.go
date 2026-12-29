@@ -362,6 +362,7 @@ type App struct {
 	draining    atomic.Bool
 	carried     carriedSessions
 	drainOwners atomic.Uint32
+	newRoles    atomic.Pointer[config.NodeRoles] // wait for the next restart
 	// serving is set once the public listener serves requests and cleared
 	// when Run returns. A full server without a deployment file reports
 	// cluster readiness from it (see fullServerDiagnostics).

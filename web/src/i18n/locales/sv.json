@@ -818,7 +818,6 @@
   "m_01aab2aa0b83a4": "Ändra cachens storlek",
   "m_01aac44b990a0a": "Granska AI-förslagen. Säkerheten är en uppskattning.",
   "m_01aca8f1224bba": "Fortsatte visa den senaste guiden den hade",
-  "m_01ad19860058cf": "Vänta tills pågående uppspelning är klar och försök igen.",
   "m_01aec828db9a82": "Jellyfin webb",
   "m_01af9435193543": {
     "one": "En gång i timmen per tittare",
@@ -9624,7 +9623,6 @@
     "other": "{count} dagar"
   },
   "m_12e742ade0ffce": "Strömmar på den här enheten",
-  "m_12e8c3dcac323e": "Servern startar om för att slutföra uppdateringen. Strömmar som fortfarande pågår när väntetiden går ut på en klusternod avbryts.",
   "m_12e8d695200224": "Lägg till headerändring",
   "m_12e926c9216094": "Person",
   "m_12e9d9cc84b07d": "Lämna tomt för att behålla den sparade inloggningen.",
@@ -13009,7 +13007,6 @@
   "m_197fa1b5e8b47d": "Inga bevis ännu.",
   "m_197fef09772e0d": "Länk",
   "m_0edf27e8fe240a": "Innan en klusternod installerar en uppdatering startar Ether inga nya uppspelningar på den och väntar tills nodens egna är klara. Om någon fortfarande tittar när gränsen nås tar noden emot tittare igen och försöker senare. En fristående server ignorerar detta och väntar tills inget spelas upp.",
-  "m_1982450ba983f2": "När inställningen är på installerar Ether nya versioner automatiskt under underhållsintervallet. En fristående server väntar tills inget spelas upp. En klusternod väntar tills dess egna strömmar är klara, högst så länge som anges nedan.",
   "m_1982dc436baac0": "Webbplatsinställningar",
   "m_1983a5473350ed": "På den här kanalen",
   "m_1983b9b0ef1f2a": {
@@ -13316,10 +13313,6 @@
   "m_1a2acfeb9a0de8": "Rättar filmår · {done} klara · {pending} kvar",
   "m_1a2b0bac07cb94": "En Profilarr-databas, till exempel en fork av Dictionarry.",
   "m_1a2b439e4baffb": "RTX Video: {status}",
-  "m_1a2c259bfff2f5": {
-    "one": "och {count} ström till (omkodning eller Live-TV)",
-    "other": "och {count} strömmar till (omkodning eller Live-TV)"
-  },
   "m_1a2c8f09ee3357": "Filmer från Spanien och Latinamerika.",
   "m_1a2cd729085b00": "Läs titlar",
   "m_1a2d20c6d9aff7": "Nedladdningsklienten är inte registrerad",
@@ -15910,10 +15903,6 @@
   "m_1f588a9f9f81b2": "Din nästa kanal börjar här.",
   "m_1f5a01ebe68f8c": "Valv",
   "m_1f5a59b77f5995": "Tvåbokstavsregion för utgivningsdatum och streamingtillgänglighet.",
-  "m_1f5b08da64d5bb": {
-    "one": "{count} ström spelas",
-    "other": "{count} strömmar spelas"
-  },
   "m_1f5c8af3f88810": "Onlinesökningen misslyckades. Visar lokala utgåvor.",
   "m_1f5e0f8763ca10": "Visas fortfarande: den här servern har inte kontrollerats än. Den första kontrollen körs snart.",
   "m_1f5edbc594c658": "Stoppade vid",
@@ -16245,6 +16234,8 @@
     "one": "Återuppta åtkomsten för {count} tittare?",
     "other": "Återuppta åtkomsten för {count} tittare?"
   },
+  "m_01db6a74f717a3": "Någon tittar eller lyssnar på den här servern, eller en inspelning pågår eller startar snart. Försök igen när det är klart.",
+  "m_0225fc8d152de5": "Används just nu",
   "m_0255c39f7c3183": {
     "one": "{count} tittare markerad",
     "other": "{count} tittare markerade"
@@ -16256,8 +16247,10 @@
   "m_0781756c944ced": "Konto nekat",
   "m_0bde5c9b3c7db1": "{done} av {total}",
   "m_0c7fc768d5a4db": "De kan logga in och titta igen.",
+  "m_0f9d0940b816d0": "Inspelningar (pågående eller på väg att starta) och arbete för andra servrar: {count}",
   "m_1592fdc08b191f": "Markerade tittare",
   "m_16031223458925": "De loggas ut från alla appar och enheter. De kan logga in igen.",
+  "m_165262f20f51ed": "När det är på installerar Ether själv nya versioner under underhållsfönstret, när ingen tittar eller lyssnar på den här servern och inget spelas in. En klusternod tar inte emot nya strömmar medan den väntar, högst till gränsen nedan.",
   "m_168157e0b803f6": {
     "one": "Pausa åtkomsten för {count} tittare?",
     "other": "Pausa åtkomsten för {count} tittare?"
@@ -16271,6 +16264,7 @@
     "other": "Kopiera inställningarna från {source} till {count} tittare?"
   },
   "m_1820961113fcab": "Markera alla tittare i den här listan",
+  "m_1978b9090738eb": "Servern startar om för att slutföra uppdateringen. Det gör den aldrig av sig själv medan någon tittar, lyssnar eller har pausat, eller medan den spelar in.",
   "m_1b5030263e4709": "{failed} av {total} tittare ändrades inte",
   "m_1c339c52d695cc": "Deras strömgräns, åldersgräns, bibliotek, föräldrakontroll, ljud- och undertextval samt åtkomst till live-tv ersätts med inställningarna från {source}.",
   "m_1d8618610cd529": "De behåller sin historik, startsida och sina inställningar, men kan inte titta förrän du återupptar åtkomsten.",

@@ -829,7 +829,6 @@
   "m_01aab2aa0b83a4": "Alterar o tamanho do cache",
   "m_01aac44b990a0a": "Revise as sugestões da IA. A confiança é uma estimativa.",
   "m_01aca8f1224bba": "Continuou mostrando o último guia que tinha",
-  "m_01ad19860058cf": "Espere as reproduções ativas terminarem e tente novamente.",
   "m_01aec828db9a82": "Jellyfin web",
   "m_01af9435193543": {
     "many": "Uma vez a cada {count} horas por espectador",
@@ -9835,7 +9834,6 @@
     "other": "{count} dias"
   },
   "m_12e742ade0ffce": "Reproduções neste dispositivo",
-  "m_12e8c3dcac323e": "O servidor reinicia para concluir a atualização. Uma reprodução que continuar ativa no fim do prazo de espera de um nó do cluster será interrompida.",
   "m_12e8d695200224": "Adicionar edição de cabeçalho",
   "m_12e926c9216094": "Pessoa",
   "m_12e9d9cc84b07d": "Deixe em branco para manter os dados de acesso salvos.",
@@ -13297,7 +13295,6 @@
   "m_197fa1b5e8b47d": "Ainda não há evidências.",
   "m_197fef09772e0d": "Link",
   "m_0edf27e8fe240a": "Antes de um nó do cluster instalar uma atualização, o Ether não inicia novas reproduções nele e espera as que estão em andamento terminarem. Se alguém ainda estiver assistindo ao atingir o limite, o nó volta a atender e tenta mais tarde. Um servidor independente ignora isso e espera até não haver reproduções.",
-  "m_1982450ba983f2": "Com a opção ativada, o Ether instala as novas versões automaticamente durante o período de manutenção. Um servidor independente espera todas as reproduções terminarem. Um nó do cluster espera as próprias reproduções até o limite definido abaixo.",
   "m_1982dc436baac0": "Configurações do site",
   "m_1983a5473350ed": "Neste canal",
   "m_1983b9b0ef1f2a": {
@@ -13606,11 +13603,6 @@
   "m_1a2acfeb9a0de8": "Corrigindo os anos dos filmes · {done} concluídos · {pending} restantes",
   "m_1a2b0bac07cb94": "Um banco de dados Profilarr, por exemplo um fork do Dictionarry.",
   "m_1a2b439e4baffb": "RTX Video: {status}",
-  "m_1a2c259bfff2f5": {
-    "many": "e mais {count} streams (transcodificação ou TV ao vivo)",
-    "one": "e mais {count} stream (transcodificação ou TV ao vivo)",
-    "other": "e mais {count} streams (transcodificação ou TV ao vivo)"
-  },
   "m_1a2c8f09ee3357": "Filmes da Espanha e da América Latina.",
   "m_1a2cd729085b00": "Ler títulos",
   "m_1a2d20c6d9aff7": "Cliente de download não registrado",
@@ -16247,11 +16239,6 @@
   "m_1f588a9f9f81b2": "Seu próximo canal começa aqui.",
   "m_1f5a01ebe68f8c": "Cofre",
   "m_1f5a59b77f5995": "Região de duas letras para datas de lançamento e disponibilidade em streaming.",
-  "m_1f5b08da64d5bb": {
-    "many": "{count} streams em reprodução",
-    "one": "{count} stream em reprodução",
-    "other": "{count} streams em reprodução"
-  },
   "m_1f5c8af3f88810": "A busca online falhou. Mostrando as versões locais.",
   "m_1f5e0f8763ca10": "Ainda visível: este servidor ainda não foi verificado. A primeira verificação ocorrerá em breve.",
   "m_1f5edbc594c658": "Parou em",
@@ -16595,6 +16582,8 @@
     "many": "Retomar o acesso de {count} espectadores?",
     "other": "Retomar o acesso de {count} espectadores?"
   },
+  "m_01db6a74f717a3": "Alguém está assistindo ou ouvindo neste servidor, ou há uma gravação em andamento ou prestes a começar. Tente novamente quando terminar.",
+  "m_0225fc8d152de5": "Em uso agora",
   "m_0255c39f7c3183": {
     "one": "{count} espectador selecionado",
     "many": "{count} espectadores selecionados",
@@ -16607,8 +16596,10 @@
   "m_0781756c944ced": "Conta recusada",
   "m_0bde5c9b3c7db1": "{done} de {total}",
   "m_0c7fc768d5a4db": "Eles podem entrar e assistir novamente.",
+  "m_0f9d0940b816d0": "Gravações (em andamento ou prestes a começar) e trabalho para outros servidores: {count}",
   "m_1592fdc08b191f": "Espectadores selecionados",
   "m_16031223458925": "Isso os desconecta de todos os apps e dispositivos. Eles podem entrar novamente.",
+  "m_165262f20f51ed": "Quando ativado, o Ether instala sozinho as novas versões na janela de manutenção, quando ninguém assiste nem ouve neste servidor e nada está sendo gravado. Um nó do cluster não aceita novas reproduções enquanto espera, até o limite definido abaixo.",
   "m_168157e0b803f6": {
     "one": "Pausar o acesso de {count} espectador?",
     "many": "Pausar o acesso de {count} espectadores?",
@@ -16625,6 +16616,7 @@
     "other": "Copiar as configurações de {source} para {count} espectadores?"
   },
   "m_1820961113fcab": "Selecionar todos os espectadores desta lista",
+  "m_1978b9090738eb": "O servidor reinicia para concluir a atualização. Ele nunca faz isso sozinho enquanto alguém assiste, ouve ou pausou, nem enquanto grava.",
   "m_1b5030263e4709": "{failed} de {total} espectadores não foram alterados",
   "m_1c339c52d695cc": "O limite de transmissões, o limite de classificação, as bibliotecas, o controle parental, as escolhas de áudio e legendas e o acesso à TV ao vivo são substituídos pelos de {source}.",
   "m_1d8618610cd529": "Eles mantêm o histórico, o Início e as configurações, mas não podem assistir até você retomar o acesso.",

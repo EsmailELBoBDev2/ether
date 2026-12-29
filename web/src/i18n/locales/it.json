@@ -829,7 +829,6 @@
   "m_01aab2aa0b83a4": "Cambia la dimensione della cache",
   "m_01aac44b990a0a": "Controlla i suggerimenti dell’IA. L’affidabilità è una stima.",
   "m_01aca8f1224bba": "Continuato a mostrare l’ultima guida disponibile",
-  "m_01ad19860058cf": "Attendi la fine delle riproduzioni in corso e riprova.",
   "m_01aec828db9a82": "Jellyfin web",
   "m_01af9435193543": {
     "many": "Una volta ogni {count} ore per spettatore",
@@ -9835,7 +9834,6 @@
     "other": "{count} giorni"
   },
   "m_12e742ade0ffce": "Riproduzioni su questo dispositivo",
-  "m_12e8c3dcac323e": "Il server si riavvia per terminare l’aggiornamento. Quando scade l’attesa per un nodo del cluster, le riproduzioni ancora aperte si interrompono.",
   "m_12e8d695200224": "Aggiungi modifica intestazione",
   "m_12e926c9216094": "Persona",
   "m_12e9d9cc84b07d": "Lascia vuoto per conservare le credenziali salvate.",
@@ -13297,7 +13295,6 @@
   "m_197fa1b5e8b47d": "Ancora nessuna prova.",
   "m_197fef09772e0d": "Link",
   "m_0edf27e8fe240a": "Prima che un nodo del cluster installi un aggiornamento, Ether non vi avvia nuove riproduzioni e attende la fine di quelle in corso. Se allo scadere del limite qualcuno sta ancora guardando, il nodo torna in servizio e riprova più tardi. Un server singolo ignora questa impostazione e attende che non ci siano riproduzioni.",
-  "m_1982450ba983f2": "Se l’opzione è attiva, Ether installa da solo le nuove versioni durante la manutenzione. Un server autonomo attende che ogni riproduzione termini. Ogni nodo del cluster aspetta che finiscano le proprie riproduzioni, fino al limite sotto.",
   "m_1982dc436baac0": "Impostazioni del sito",
   "m_1983a5473350ed": "Su questo canale",
   "m_1983b9b0ef1f2a": {
@@ -13606,11 +13603,6 @@
   "m_1a2acfeb9a0de8": "Correzione degli anni dei film · {done} fatti · {pending} rimasti",
   "m_1a2b0bac07cb94": "Un database Profilarr, ad esempio un fork di Dictionarry.",
   "m_1a2b439e4baffb": "RTX Video: {status}",
-  "m_1a2c259bfff2f5": {
-    "many": "e altri {count} stream (transcodifica o TV in diretta)",
-    "one": "e {count} altro stream (transcodifica o TV in diretta)",
-    "other": "e altri {count} stream (transcodifica o TV in diretta)"
-  },
   "m_1a2c8f09ee3357": "Film dalla Spagna e dall'America Latina.",
   "m_1a2cd729085b00": "Leggi i titoli",
   "m_1a2d20c6d9aff7": "Client di download non registrato",
@@ -16247,11 +16239,6 @@
   "m_1f588a9f9f81b2": "Il tuo prossimo canale inizia qui.",
   "m_1f5a01ebe68f8c": "Vault",
   "m_1f5a59b77f5995": "Regione di due lettere per le date di uscita e la disponibilità in streaming.",
-  "m_1f5b08da64d5bb": {
-    "many": "{count} stream in riproduzione",
-    "one": "{count} stream in riproduzione",
-    "other": "{count} stream in riproduzione"
-  },
   "m_1f5c8af3f88810": "La ricerca online non è riuscita. Sono mostrate le versioni locali.",
   "m_1f5e0f8763ca10": "Ancora visibile: questo server non è ancora stato controllato. Il primo controllo avverrà a breve.",
   "m_1f5edbc594c658": "Interrotto a",
@@ -16595,6 +16582,8 @@
     "many": "Ripristinare l'accesso di {count} spettatori?",
     "other": "Ripristinare l'accesso di {count} spettatori?"
   },
+  "m_01db6a74f717a3": "Qualcuno sta guardando o ascoltando su questo server, oppure una registrazione è in corso o sta per iniziare. Riprova quando sarà finita.",
+  "m_0225fc8d152de5": "In uso in questo momento",
   "m_0255c39f7c3183": {
     "one": "{count} spettatore selezionato",
     "many": "{count} spettatori selezionati",
@@ -16607,8 +16596,10 @@
   "m_0781756c944ced": "Account rifiutato",
   "m_0bde5c9b3c7db1": "{done} di {total}",
   "m_0c7fc768d5a4db": "Possono accedere e guardare di nuovo.",
+  "m_0f9d0940b816d0": "Registrazioni (in corso o in procinto di iniziare) e lavoro per altri server: {count}",
   "m_1592fdc08b191f": "Spettatori selezionati",
   "m_16031223458925": "Vengono disconnessi da tutte le app e i dispositivi. Possono accedere di nuovo.",
+  "m_165262f20f51ed": "Se l’opzione è attiva, Ether installa da solo le nuove versioni nella finestra di manutenzione, quando nessuno guarda o ascolta su questo server e nulla è in registrazione. Un nodo del cluster non accetta nuove riproduzioni mentre aspetta, fino al limite impostato sotto.",
   "m_168157e0b803f6": {
     "one": "Sospendere l'accesso di {count} spettatore?",
     "many": "Sospendere l'accesso di {count} spettatori?",
@@ -16625,6 +16616,7 @@
     "other": "Copiare le impostazioni di {source} su {count} spettatori?"
   },
   "m_1820961113fcab": "Seleziona tutti gli spettatori in questo elenco",
+  "m_1978b9090738eb": "Il server si riavvia per terminare l’aggiornamento. Non lo fa mai da solo mentre qualcuno guarda, ascolta o ha messo in pausa, né durante una registrazione.",
   "m_1b5030263e4709": "{failed} spettatori su {total} non sono stati modificati",
   "m_1c339c52d695cc": "Il limite di streaming, il limite di classificazione, le librerie, il controllo genitori, le preferenze di audio e sottotitoli e l’accesso alla Live TV vengono sostituiti con quelli di {source}.",
   "m_1d8618610cd529": "Mantengono cronologia, Home e impostazioni, ma non possono guardare nulla finché non ripristini l'accesso.",

@@ -643,12 +643,12 @@ export const entries: Record<string, Explain> = {
     config: "updates.autoUpdate",
     get what() {
       return t(
-        "When on, Ether installs new releases by itself inside the maintenance window. A single server waits until nothing is playing; a cluster node waits for its own playback to end, up to the limit set below.",
+        "When on, Ether installs new releases by itself inside the maintenance window, once nobody watches or listens on this server and nothing records. A cluster node takes no new streams while it waits, up to the limit set below.",
       );
     },
     get impact() {
       return t(
-        "The server restarts to finish an update, so a stream still running when a cluster node's wait runs out is cut off.",
+        "The server restarts to finish an update. It never does that by itself while somebody watches, listens or has paused, or while it records.",
       );
     },
     get bestFor() {

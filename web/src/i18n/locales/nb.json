@@ -818,7 +818,6 @@
   "m_01aab2aa0b83a4": "Endre størrelsen på hurtigbufferen",
   "m_01aac44b990a0a": "Se gjennom KI-forslagene. Sikkerheten er et anslag.",
   "m_01aca8f1224bba": "Fortsatte å vise den siste guiden den hadde",
-  "m_01ad19860058cf": "Vent til aktiv avspilling er ferdig, og prøv igjen.",
   "m_01aec828db9a82": "Jellyfin web",
   "m_01af9435193543": {
     "one": "Én gang i timen per seer",
@@ -9624,7 +9623,6 @@
     "other": "{count} dager"
   },
   "m_12e742ade0ffce": "Strømmer på denne enheten",
-  "m_12e8c3dcac323e": "Serveren starter på nytt for å fullføre en oppdatering. Strømmer som fortsatt kjører når klyngenodens ventetid utløper, avbrytes.",
   "m_12e8d695200224": "Legg til headerendring",
   "m_12e926c9216094": "Person",
   "m_12e9d9cc84b07d": "La feltet stå tomt for å beholde den lagrede påloggingen.",
@@ -13009,7 +13007,6 @@
   "m_197fa1b5e8b47d": "Ingen bevis ennå.",
   "m_197fef09772e0d": "Lenke",
   "m_0edf27e8fe240a": "Før en klyngenode installerer en oppdatering, starter Ether ingen nye avspillinger på den og venter til nodens egne er ferdige. Hvis noen fortsatt ser på når grensen er nådd, tar noden imot seere igjen og prøver senere. En frittstående server ignorerer dette og venter til ingenting spilles av.",
-  "m_1982450ba983f2": "På lar Ether installere nye utgivelser automatisk i vedlikeholdsvinduet. En enkelt server venter til ingenting spilles av. En klyngenode venter til egen avspilling slutter, opptil grensen nedenfor.",
   "m_1982dc436baac0": "Nettstedsinnstillinger",
   "m_1983a5473350ed": "På denne kanalen",
   "m_1983b9b0ef1f2a": {
@@ -13316,10 +13313,6 @@
   "m_1a2acfeb9a0de8": "Retter filmår · {done} ferdige · {pending} igjen",
   "m_1a2b0bac07cb94": "En Profilarr-database, for eksempel en fork av Dictionarry.",
   "m_1a2b439e4baffb": "RTX Video: {status}",
-  "m_1a2c259bfff2f5": {
-    "one": "og {count} strøm til (transkoding eller Direkte-TV)",
-    "other": "og {count} strømmer til (transkoding eller Direkte-TV)"
-  },
   "m_1a2c8f09ee3357": "Filmer fra Spania og Latin-Amerika.",
   "m_1a2cd729085b00": "Les titler",
   "m_1a2d20c6d9aff7": "Nedlastingsklienten er ikke registrert",
@@ -15910,10 +15903,6 @@
   "m_1f588a9f9f81b2": "Din neste kanal starter her.",
   "m_1f5a01ebe68f8c": "Hvelv",
   "m_1f5a59b77f5995": "Tobokstavs region for utgivelsesdatoer og strømmetilgjengelighet.",
-  "m_1f5b08da64d5bb": {
-    "one": "{count} strøm spilles av",
-    "other": "{count} strømmer spilles av"
-  },
   "m_1f5c8af3f88810": "Nettsøket mislyktes. Viser lokale utgivelser.",
   "m_1f5e0f8763ca10": "Vises fortsatt: denne serveren er ikke sjekket ennå. Den første sjekken kjører snart.",
   "m_1f5edbc594c658": "Stoppet ved",
@@ -16245,6 +16234,8 @@
     "one": "Gjenoppta tilgangen for {count} seer?",
     "other": "Gjenoppta tilgangen for {count} seere?"
   },
+  "m_01db6a74f717a3": "Noen ser eller lytter på denne serveren, eller et opptak pågår eller starter snart. Prøv igjen når det er ferdig.",
+  "m_0225fc8d152de5": "I bruk akkurat nå",
   "m_0255c39f7c3183": {
     "one": "{count} seer valgt",
     "other": "{count} seere valgt"
@@ -16256,8 +16247,10 @@
   "m_0781756c944ced": "Konto avvist",
   "m_0bde5c9b3c7db1": "{done} av {total}",
   "m_0c7fc768d5a4db": "De kan logge inn og se igjen.",
+  "m_0f9d0940b816d0": "Opptak (pågår eller starter straks) og arbeid for andre servere: {count}",
   "m_1592fdc08b191f": "Valgte seere",
   "m_16031223458925": "Dette logger dem ut av alle apper og enheter. De kan logge inn igjen.",
+  "m_165262f20f51ed": "Når dette er på, installerer Ether nye versjoner selv i vedlikeholdsvinduet, når ingen ser eller lytter på denne serveren og ingenting tas opp. En klyngenode tar ikke imot nye strømmer mens den venter, opp til grensen nedenfor.",
   "m_168157e0b803f6": {
     "one": "Sette tilgangen på pause for {count} seer?",
     "other": "Sette tilgangen på pause for {count} seere?"
@@ -16271,6 +16264,7 @@
     "other": "Kopiere innstillingene fra {source} til {count} seere?"
   },
   "m_1820961113fcab": "Velg alle seere i denne listen",
+  "m_1978b9090738eb": "Serveren starter på nytt for å fullføre en oppdatering. Det gjør den aldri av seg selv mens noen ser, lytter eller har satt på pause, eller mens den tar opp.",
   "m_1b5030263e4709": "{failed} av {total} seere ble ikke endret",
   "m_1c339c52d695cc": "Strømmegrensen, aldersgrensen, bibliotekene, foreldrekontrollen, lyd- og undertekstvalgene og tilgangen til direkte-TV erstattes med innstillingene fra {source}.",
   "m_1d8618610cd529": "De beholder historikken, startsiden og innstillingene sine, men kan ikke se noe før du gjenopptar tilgangen.",

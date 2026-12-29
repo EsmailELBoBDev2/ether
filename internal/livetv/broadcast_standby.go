@@ -58,7 +58,9 @@ func (sb *steadyStandby) run(ctx context.Context) {
 			sb.failed.Store(true)
 			return
 		}
-		sb.produced.Store(true)
+		if !frame.HeldPicture {
+			sb.produced.Store(true)
+		}
 		select {
 		case sb.frames <- frame:
 		case <-ctx.Done():
@@ -137,8 +139,10 @@ func (d *standbyDecoder) Diagnostics() string {
 	return "standby"
 }
 
+const steadyStandbyLinger = 30 * time.Second
+
 // watchStandby opens a backup when the primary input shows stress and
-// returns its place as soon as the primary supplies pictures again.
+// keeps the spare through brief recoveries. A waiting viewer has priority.
 // Stress is upstream data older than a second when little reserve remains,
 // or, without that signal, a decoder that produced no picture for a second.
 func (p *providerBroadcastPlanner) watchStandby(ctx context.Context) {
@@ -147,6 +151,10 @@ func (p *providerBroadcastPlanner) watchStandby(ctx context.Context) {
 	serial := 0
 	var round standbyRound
 	var supply standbySupply
+	var recovery standbyRecovery
+	var pause time.Duration
+	var lastStress time.Time
+	var switchedSlow bool
 	// Often one login has one place: a backup is refused as long as the silent
 	// input holds it. beside is the input whose backup found no place beside it.
 	var beside *steadyAttempt
@@ -166,6 +174,14 @@ func (p *providerBroadcastPlanner) watchStandby(ctx context.Context) {
 		if a != round.primary {
 			round = standbyRound{primary: a}
 			supply = standbySupply{}
+			recovery = standbyRecovery{}
+			pause = steadyStarvedAfter
+			if a != nil {
+				pause = max(pause, 2*a.decoder.frame)
+				if v := p.s.steadyDecodeVideo(a.link); v != nil && v.FrameRate >= 1 && v.FrameRate < 5 {
+					pause = max(pause, time.Duration(2*float64(time.Second)/v.FrameRate))
+				}
+			}
 		}
 		// Give the last candidate the whole picture hold. Earlier ones
 		// get one rejoin interval so a silent playlist cannot block the rest.
@@ -242,10 +258,14 @@ func (p *providerBroadcastPlanner) watchStandby(ctx context.Context) {
 		// The decoder reports complete pairs on the output clock. Allow
 		// at least two ticks on low-rate outputs. Before the first pair
 		// only the input can tell us that the channel has stopped.
-		pause := max(steadyStarvedAfter, 2*a.decoder.frame)
 		waiting := a.decoder.decodedAt.Load() == 0
 		stressed, threshold := standbyStress(h, healthy, sinceDecoded)
-		short := supply.behind(h, now)
+		short := !switchedSlow && supply.behind(h, now, a.decoder)
+		if h.Kind == "hls" && h.Connected && !h.Failed && !waiting && sinceDecoded <= pause {
+			// A late playlist alone is not a lost picture. A sustained
+			// shortage may try another input once, as with a TS tap.
+			stressed = false
+		}
 		if healthy && h.LiveSocket && !h.Failed && !waiting {
 			if sinceDecoded <= pause {
 				stressed = false
@@ -280,7 +300,8 @@ func (p *providerBroadcastPlanner) watchStandby(ctx context.Context) {
 		if starved && healthy && h.LiveSocket && !h.Failed && sinceDecoded < threshold {
 			starved = false
 		}
-		if sb.ready() && (short || starved || healthy && h.Failed) {
+		lost := starved || healthy && h.Failed
+		if sb.ready() && (short || lost) {
 			p.mu.Lock()
 			retry := p.retry
 			if p.attempt == a && p.standby == sb {
@@ -291,6 +312,10 @@ func (p *providerBroadcastPlanner) watchStandby(ctx context.Context) {
 			}
 			p.mu.Unlock()
 			if retry != nil {
+				if short && !lost {
+					switchedSlow = true
+					supply = standbySupply{}
+				}
 				p.s.recordSourceHealth(p.channel.ID, a.src, errSteadyStarved, false)
 				p.logger().Info("live input lost", append([]any{"input", a.src.ID, "reason", errSteadyStarved, "next", sb.src.ID, "standby", true}, p.s.duplicateFailoverLogAttrs(p.channel, a.src, sb.src)...)...)
 				retry()
@@ -298,6 +323,8 @@ func (p *providerBroadcastPlanner) watchStandby(ctx context.Context) {
 			continue
 		}
 		if stressed || short {
+			lastStress = now
+			recovery = standbyRecovery{}
 			p.mu.Lock()
 			racing := p.stalledAttempt != nil
 			p.mu.Unlock()
@@ -315,14 +342,22 @@ func (p *providerBroadcastPlanner) watchStandby(ctx context.Context) {
 			}
 			continue
 		}
-		if round.tried != nil && sinceDecoded <= steadyStress {
+		// A lone returning picture cannot clear the attempts for this
+		// silence. Require a whole second of delivery or a rebuilt reserve.
+		good := recovery.observe(a.decoder, now, !waiting && sinceDecoded <= pause)
+		// Only rearm after the same healthy stretch as the input ladder.
+		if good >= steadyDelivered {
+			switchedSlow = false
+		}
+		recovered := good >= time.Second || healthy && h.ReserveDepth >= standbyReserveFloor
+		if round.tried != nil && recovered {
 			if !round.finished {
 				p.logger().Info("live input kept", "input", a.src.ID, "reason", "primary recovered first")
 			}
 			round = standbyRound{primary: a}
 		}
 		p.mu.Lock()
-		if p.attempt == a && !waiting && sinceDecoded <= pause && p.standby == sb && sb != nil {
+		if recovered && now.Sub(lastStress) >= steadyStandbyLinger && p.attempt == a && p.standby == sb && sb != nil {
 			p.standby = nil
 		} else {
 			sb = nil
@@ -416,6 +451,32 @@ func standbyStress(h UpstreamHealth, hasHealth bool, sinceDecoded time.Duration)
 	return sinceDecoded > steadyStress || lowReserve && h.DataAge > threshold, threshold
 }
 
+// Count source pairs, not calls to the decoder. A half-speed source
+// can supply a frame on every watch tick without keeping up.
+type standbyRecovery struct {
+	start time.Time
+	pairs int64
+	good  time.Duration
+}
+
+func (r *standbyRecovery) observe(d *providerBroadcastDecoder, now time.Time, active bool) time.Duration {
+	if !active {
+		*r = standbyRecovery{}
+		return 0
+	}
+	n := d.realPairs.Load()
+	elapsed := now.Sub(r.start)
+	if r.start.IsZero() || elapsed >= time.Second {
+		if !r.start.IsZero() && time.Duration(n-r.pairs)*d.frame+d.frame >= elapsed {
+			r.good += elapsed
+		} else {
+			r.good = 0
+		}
+		r.start, r.pairs = now, n
+	}
+	return r.good
+}
+
 // Compare the transport clock only at fresh arrivals. Sampling in
 // the middle of a healthy batch pause would mistake it for lost media.
 type standbySupply struct {
@@ -424,7 +485,18 @@ type standbySupply struct {
 	short      bool
 }
 
-func (s *standbySupply) behind(h UpstreamHealth, now time.Time) bool {
+func (s *standbySupply) behind(h UpstreamHealth, now time.Time, d *providerBroadcastDecoder) bool {
+	// HLS reports lateness from the next segment due, not an edge
+	// PTS. Require both a late playlist and too few delivered pairs.
+	if h.Kind == "hls" && h.ReserveDepth < standbyReserveFloor {
+		pairs := d.realPairs.Load()
+		if elapsed := now.Sub(s.at); s.at.IsZero() || elapsed >= slowDecodeWindow {
+			delivered := time.Duration(pairs-s.edge) * d.frame
+			s.short = !s.at.IsZero() && delivered > 0 && delivered < elapsed*3/4
+			s.at, s.edge = now, pairs
+		}
+		return s.short && h.DataAge > steadyStress
+	}
 	if h.Kind != "ts" || !h.LiveSocket || h.EdgePTS < 0 || h.DataAge > steadyStress || h.ReserveDepth >= standbyReserveFloor {
 		*s = standbySupply{}
 		return false

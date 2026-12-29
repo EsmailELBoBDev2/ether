@@ -6,12 +6,16 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/config"
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/transcode"
 )
 
@@ -110,6 +114,12 @@ func TestStandbyProgress(t *testing.T) {
 	}
 	for _, kind := range []string{"healthy", "silent", "failed", "slow", "all silent", "all failed", "recording", "recovered", "no backup", "sole slow", "burst2", "burst4", "burst6", "503", "half rate", "two fps", "no picture", "sound stopped"} {
 		t.Run(kind, func(t *testing.T) {
+			var times []time.Duration
+			info := core.MediaInfo{Streams: []core.StreamInfo{{Type: "video", FrameRate: 2, Width: 64, Height: 36}}}
+			shape := steadyShapeFor(&info)
+			if kind == "two fps" {
+				times = standbyTwoFPS(t, shape.format)
+			}
 			burst := map[string]int{"burst2": 2, "burst4": 4, "burst6": 6}[kind]
 			synctest.Test(t, func(t *testing.T) {
 				ctx, cancel := context.WithCancel(t.Context())
@@ -136,7 +146,7 @@ func TestStandbyProgress(t *testing.T) {
 					}
 				}
 				start := time.Now()
-				dec := &providerBroadcastDecoder{}
+				dec := &providerBroadcastDecoder{frame: 40 * time.Millisecond}
 				dec.decodedAt.Store(start.UnixNano())
 				if kind == "no picture" {
 					dec.decodedAt.Store(0)
@@ -171,7 +181,9 @@ func TestStandbyProgress(t *testing.T) {
 					})}
 				}
 				if kind == "two fps" {
-					dec.frame = time.Second / 2
+					p.format = shape.format
+					dec.frame = time.Second * time.Duration(p.format.FPSDen) / time.Duration(p.format.FPSNum)
+					s.probeCache = map[string]liveProbeEntry{probeCacheKey(ss): {info: info}}
 				}
 				if kind == "no backup" {
 					p.channel.StreamSources = p.channel.StreamSources[:1]
@@ -266,11 +278,15 @@ func TestStandbyProgress(t *testing.T) {
 						dec.decodedAt.Store(time.Now().UnixNano())
 					}
 				} else if kind == "two fps" {
-					for i := 1; i <= 1200; i++ {
-						time.Sleep(500 * time.Millisecond)
+					next := 6 * time.Second
+					for _, at := range times {
+						elapsed := at - times[0]
+						time.Sleep(elapsed - time.Since(start))
 						dec.decodedAt.Store(time.Now().UnixNano())
-						if i%12 == 0 {
+						dec.realPairs.Add(1)
+						if elapsed >= next {
 							x.send(t, 150)
+							next += 6 * time.Second
 						}
 					}
 					synctest.Wait()
@@ -280,19 +296,11 @@ func TestStandbyProgress(t *testing.T) {
 					return
 				} else if kind == "recovered" {
 					time.Sleep(2 * time.Second)
-					for i := range 65 {
+					for range 170 {
 						dec.decodedAt.Store(time.Now().UnixNano())
+						dec.realPairs.Add(5)
 						x.send(t, 5)
 						time.Sleep(200 * time.Millisecond)
-						if i == 1 {
-							synctest.Wait()
-							release, err := s.acquireProviderInput(ctx, "account", "viewer", 2)
-							if err != nil {
-								t.Error("recovered primary did not return standby place")
-							} else {
-								release()
-							}
-						}
 					}
 				} else {
 					time.Sleep(20 * time.Second)
@@ -368,7 +376,7 @@ func TestStandbyCoveredBursts(t *testing.T) {
 			ss := &session{}
 			x := newStandbyTransport(t.Context(), s, ss)
 			x.supply(t, 100)
-			dec := &providerBroadcastDecoder{}
+			dec := &providerBroadcastDecoder{frame: 40 * time.Millisecond}
 			var delivered int64
 			for range 600 / seconds {
 				x.supply(t, 25*seconds)
@@ -400,4 +408,166 @@ func TestStandbyCoveredBursts(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestStandbyRepeatedLoss(t *testing.T) {
+	for _, kind := range []string{"one pair", "short recovery", "sound only", "both slow", "both recover", "HLS slow"} {
+		t.Run(kind, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				s := &Service{ctx: ctx, o: Options{Now: time.Now, Logger: slog.New(slog.DiscardHandler)}, inputRelay: inputRelay{host: "unused.test", grants: make(map[[32]byte]*inputGrant), bySess: make(map[*session]*inputGrant)}}
+				s.history.s = s
+				src := []StreamSource{{ID: "p", URL: "http://provider.test/p.ts", Enabled: true}, {ID: "b", URL: "http://provider.test/b.ts", Enabled: true}}
+				p := &providerBroadcastPlanner{s: s, channel: Channel{ID: "channel", StreamSources: src}, ladder: newSteadyLadder(), format: transcode.RawFormat{Width: 640, Height: 360, FPSNum: 25, FPSDen: 1, Channels: 2, SampleRate: 48000, PixelFormat: "yuv420p"}}
+				opens, changes := 0, 0
+				delay := map[string]time.Duration{"one pair": 2 * time.Second, "short recovery": 3 * time.Second, "sound only": 6 * time.Second}[kind]
+				p.runner = &broadcastFakeRunner{decoder: func(context.Context, transcode.DecoderRequest) (transcode.Decoder, error) {
+					opens++
+					return &standbyFirstFrame{delay: delay}, nil
+				}}
+				var tap *standbyTransport
+				var list *hlsList
+				var playlist *hlsInput
+				var dec *providerBroadcastDecoder
+				var input standbyPairs
+				start := time.Now()
+				attach := func() {
+					ss := &session{}
+					tap = newStandbyTransport(ctx, s, ss)
+					tap.send(t, 25)
+					if kind == "HLS slow" {
+						list = &hlsList{target: 2 * time.Second}
+						playlist = &hlsInput{g: tap.reader.g, lists: map[string]*hlsList{"primary": list}}
+					}
+					dec = &providerBroadcastDecoder{frame: 40 * time.Millisecond, decoder: &input, passed: true, ready: func() {}}
+					dec.decodedAt.Store(time.Now().UnixNano())
+					p.attempt = &steadyAttempt{src: src[changes%2], link: &steadyLink{ss: ss}, decoder: dec}
+				}
+				attach()
+				var first time.Duration
+				change := make(chan struct{}, 1)
+				p.retry = func() { change <- struct{}{} }
+				adopt := func() {
+					changes++
+					if first == 0 {
+						first = time.Since(start)
+					}
+					p.mu.Lock()
+					defer p.mu.Unlock()
+					sb := p.standby
+					p.standby = nil
+					sb.close(s)
+					attach()
+				}
+				defer func() { cancel(); synctest.Wait(); p.standby.close(s) }()
+				go p.watchStandby(ctx)
+				for tick := 1; tick <= 30000; tick++ {
+					time.Sleep(20 * time.Millisecond)
+					synctest.Wait()
+					select {
+					case <-change:
+						adopt()
+					default:
+					}
+					if tick%2 != 0 && kind != "one pair" {
+						continue
+					}
+					input.held = false
+					if changes == 0 || delay == 0 {
+						switch kind {
+						case "one pair":
+							if tick%75 != 0 {
+								continue
+							}
+						case "short recovery":
+							if tick%200 < 150 {
+								continue
+							}
+						case "sound only":
+							if tick < 150 {
+								continue
+							}
+							input.held = true
+						case "both slow", "both recover", "HLS slow":
+							if (kind != "both recover" || tick < 1500) && tick%4 != 0 {
+								continue
+							}
+						}
+					} else if tick%2 != 0 {
+						continue
+					}
+					if playlist == nil {
+						tap.send(t, 1)
+					} else if list.advancedAt.IsZero() || time.Since(list.advancedAt) >= 4*time.Second {
+						list.advancedAt = time.Now()
+						list.fetchedAt = list.advancedAt
+						h, due := playlist.healthLocked(time.Now())
+						playlist.g.snap.Store(&healthSnap{h: h, due: due})
+					}
+					if _, err := dec.Next(ctx); err != nil {
+						t.Fatal(err)
+					}
+				}
+				synctest.Wait()
+				// beta.1 stayed on a half-speed primary (zero changes in ten
+				// minutes). Allow one chance to reach a healthy backup.
+				t.Logf("%d opens, %d switches, first %v", opens, changes, first)
+				if changes != 1 || opens != 1 || first > 15*time.Second {
+					t.Error("expected one prompt takeover")
+				}
+			})
+		})
+	}
+}
+
+type standbyPairs struct{ held bool }
+
+func (*standbyPairs) Close() error { return nil }
+func (d *standbyPairs) Next(context.Context) (transcode.RawFrame, error) {
+	return transcode.RawFrame{SourcePTSValid: true, HeldPicture: d.held}, nil
+}
+
+// Decode a low-rate source onto the actual Steady clock. Reproduce the
+// decoder's output timestamps against the controlled transport clock.
+func standbyTwoFPS(t *testing.T, f transcode.RawFormat) []time.Duration {
+	t.Helper()
+	ff, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("no ffmpeg")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	file := filepath.Join(t.TempDir(), "slow.mkv")
+	cmd := exec.CommandContext(ctx, ff, "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=64x36:rate=2:d=604", "-f", "lavfi", "-i", "sine=sample_rate=48000:d=604", "-c:v", "ffv1", "-c:a", "pcm_s16le", file)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	m, err := transcode.New(config.Transcode{TempDir: t.TempDir(), HWAccel: "none"}, slog.New(slog.DiscardHandler), transcode.WithoutHWDetection())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	f.Width, f.Height = 64, 36 // retain the real frame and audio rates
+	dec, err := m.StartDecoder(ctx, transcode.DecoderRequest{InputURL: file, Live: true, Format: f})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dec.Close()
+	var at []time.Duration
+	for {
+		fr, err := dec.Next(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fr.ReleaseVideo()
+		if !fr.SourcePTSValid || fr.HeldPicture {
+			t.Fatal("rate conversion marked as missing picture")
+		}
+		at = append(at, fr.SourcePTS)
+		if fr.SourcePTS-at[0] >= 10*time.Minute {
+			break
+		}
+	}
+	t.Logf("2 fps decoded to %d/%d, %d frames", f.FPSNum, f.FPSDen, len(at))
+	return at
 }

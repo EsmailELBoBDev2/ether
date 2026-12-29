@@ -1048,6 +1048,7 @@ type providerBroadcastDecoder struct {
 	pictureBack    bool // the last decoder ended because pictures come in again
 	backAt         transcode.PictureBackError
 	decodedPairs   atomic.Int64
+	realPairs      atomic.Int64 // excludes temporary substitutes made by the assembler
 	// Only the output clock samples decoding throughput.
 	inputHealth        func() UpstreamHealth
 	decodeSampleAt     time.Time
@@ -1094,7 +1095,10 @@ func (d *providerBroadcastDecoder) next(ctx context.Context) (transcode.RawFrame
 			frame.ReleaseVideo()
 			return transcode.RawFrame{}, fmt.Errorf("live decoder did not report a source timestamp")
 		}
-		d.decodedAt.Store(time.Now().UnixNano())
+		if !frame.HeldPicture {
+			d.decodedAt.Store(time.Now().UnixNano())
+			d.realPairs.Add(1)
+		}
 		if !d.passed {
 			// A reopened input may start inside media this source already aired
 			// (a provider playlist that stopped advancing, a reserve backlog).

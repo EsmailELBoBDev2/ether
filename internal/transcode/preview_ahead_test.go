@@ -1268,6 +1268,7 @@ func TestPointedThumbnailComesFirst(t *testing.T) {
 			hover.Viewer, hover.Request = t.Context(), &core.TrickplayRequest{Start: 1000 * time.Second, Slots: 1}
 			r.thumbs.RequestTrickplay(context.Background(), hover)
 			time.Sleep(4 * r.slow)
+			synctest.Wait() // the last of the four is through at this moment
 			if got := r.frames("film"); len(got[3050*time.Second]) == 0 || len(got[1000*time.Second]) == 0 {
 				t.Errorf("%v with two viewers", there(r))
 			}

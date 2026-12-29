@@ -829,6 +829,7 @@ export function createLiveTVMock(titles: FakeTitle[], empty = false) {
         groups
           .filter((g) => g.match({ ...c, kind: "iptv", name: c.providerName ?? c.name }))
           .map((g) => g.id),
+        q.has("all"),
       );
     }
     if (route === "GET /groups") return { body: ownerGroups };

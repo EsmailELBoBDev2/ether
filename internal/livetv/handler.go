@@ -133,60 +133,52 @@ func (s *Service) ownerHandler(logos channelLogoFetcher, middleware ...func(http
 		ownerResult(w, map[string]any{"maintenance": s.MaintenanceDiagnostics()}, nil)
 	})
 	r.Post("/channels/{id}/timeline", s.timelineRoute)
-	serveLogo := func(preview bool) http.HandlerFunc {
-		return func(w http.ResponseWriter, r *http.Request) {
-			c, err := s.DisplayChannel(r.Context(), chi.URLParam(r, "id"))
-			if preview && err == nil {
-				c.Logo = s.openTidyLogo(c.ID, r.URL.Query().Get("image"))
-				c.GuideID = ""
-			}
-			if err != nil || (c.Logo == "" && c.GuideID == "") {
-				http.NotFound(w, r)
-				return
-			}
-			src := c.Logo
-			var (
-				data []byte
-				ct   string
-			)
-			if src != "" {
-				fetchCtx := s.ChannelLogoContext(r.Context(), c, src, false)
+	r.Get("/channels/{id}/logo", func(w http.ResponseWriter, r *http.Request) {
+		c, err := s.Channel(r.Context(), chi.URLParam(r, "id"))
+		if err != nil || (c.Logo == "" && c.GuideID == "") {
+			http.NotFound(w, r)
+			return
+		}
+		src := c.Logo
+		var (
+			data []byte
+			ct   string
+		)
+		if src != "" {
+			fetchCtx := s.ChannelLogoContext(r.Context(), c, src, false)
+			data, ct, err = logos.GetUntrustedURL(fetchCtx, src)
+		}
+		if (src == "" || err != nil || len(data) == 0) && c.GuideID != "" {
+			if guideLogo := s.GuideChannelLogo(r.Context(), c); guideLogo != "" && guideLogo != c.Logo {
+				src = guideLogo
+				fetchCtx := s.ChannelLogoContext(r.Context(), c, src, true)
 				data, ct, err = logos.GetUntrustedURL(fetchCtx, src)
 			}
-			if (src == "" || err != nil || len(data) == 0) && c.GuideID != "" {
-				if guideLogo := s.GuideChannelLogo(r.Context(), c); guideLogo != "" && guideLogo != c.Logo {
-					src = guideLogo
-					fetchCtx := s.ChannelLogoContext(r.Context(), c, src, true)
-					data, ct, err = logos.GetUntrustedURL(fetchCtx, src)
-				}
-			}
-			if err != nil || len(data) == 0 {
+		}
+		if err != nil || len(data) == 0 {
+			http.NotFound(w, r)
+			return
+		}
+		if strings.HasPrefix(ct, "image/svg+xml") {
+			data, ct, err = raster.Rasterize(r.Context(), src, data, artwork.RasterOptions{Format: "png"})
+			if err != nil {
 				http.NotFound(w, r)
 				return
 			}
-			if strings.HasPrefix(ct, "image/svg+xml") {
-				data, ct, err = raster.Rasterize(r.Context(), src, data, artwork.RasterOptions{Format: "png"})
-				if err != nil {
-					http.NotFound(w, r)
-					return
-				}
-			}
-			// The console draws the logo on a tile; tell it which tile keeps the
-			// ink legible. Decode failures keep dark.
-			background := logotile.Dark
-			if ev, decodeErr := logotile.DecideBytes(data); decodeErr == nil {
-				background = ev.Background
-			}
-			w.Header().Set(logotile.Header, string(background))
-			w.Header().Set("Content-Type", ct)
-			w.Header().Set("X-Content-Type-Options", "nosniff")
-			w.Header().Set("Content-Security-Policy", "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox")
-			w.Header().Set("Cache-Control", "private, max-age=300")
-			_, _ = w.Write(data)
 		}
-	}
-	r.Get("/channels/{id}/logo", serveLogo(false))
-	r.Get("/tidy/logo/{id}", serveLogo(true))
+		// The console draws the logo on a tile; tell it which tile keeps the
+		// ink legible. Decode failures keep dark.
+		background := logotile.Dark
+		if ev, decodeErr := logotile.DecideBytes(data); decodeErr == nil {
+			background = ev.Background
+		}
+		w.Header().Set(logotile.Header, string(background))
+		w.Header().Set("Content-Type", ct)
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox")
+		w.Header().Set("Cache-Control", "private, max-age=300")
+		_, _ = w.Write(data)
+	})
 	r.Get("/channels/{id}/programme-art/{programme}", func(w http.ResponseWriter, r *http.Request) {
 		channel := chi.URLParam(r, "id")
 		id := chi.URLParam(r, "programme")

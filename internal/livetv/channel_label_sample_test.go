@@ -44,7 +44,7 @@ func TestChannelLabelSample(t *testing.T) {
 	const total = 50000
 	seen := make(map[string]bool, total)
 	var names [total]string
-	var groups [total / 250]labelGroup
+	var groups [total / 250]map[string]int
 	for i := 0; i < total; i++ {
 		var raw string
 		if i < len(doubtful) {
@@ -67,17 +67,22 @@ func TestChannelLabelSample(t *testing.T) {
 		}
 		seen[raw] = true
 		names[i] = raw
-		groups[i/250].observe(raw)
+		if i%250 == 0 {
+			groups[i/250] = map[string]int{}
+		}
 	}
 	for i, raw := range names {
-		g := &groups[i/250]
-		g.count(g.proposed(readChannelLabel(raw, now, time.UTC)))
+		g := groups[i/250]
+		g[strings.ToLower(readChannelLabel(raw, now, time.UTC).Clean)]++
 	}
 	var cleaned, already, events, radio, collision, unclear int
 	for i, raw := range names {
-		g := &groups[i/250]
+		g := groups[i/250]
 		l := readChannelLabel(raw, now, time.UTC)
-		clean := g.clean(l, raw)
+		clean := l.Clean
+		if g[strings.ToLower(clean)] > 1 {
+			clean = raw
+		}
 		if i < len(doubtful) {
 			t.Logf("example %q → %q", raw, clean)
 		}
@@ -91,7 +96,7 @@ func TestChannelLabelSample(t *testing.T) {
 			events++
 		case l.Radio:
 			radio++
-		case g.proposed(l) != raw:
+		case l.Clean != raw:
 			collision++
 		case strings.HasSuffix(raw, " VIP") || strings.HasPrefix(raw, "HD ") || strings.HasSuffix(raw, " 1080"):
 			unclear++

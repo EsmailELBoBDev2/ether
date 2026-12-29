@@ -16,7 +16,6 @@ import (
 	"github.com/braedonsaunders/ether/internal/livetv/guideprovider"
 	"github.com/braedonsaunders/ether/internal/markers"
 	"github.com/braedonsaunders/ether/internal/operatorpolicy"
-	"github.com/braedonsaunders/ether/internal/ramcache"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -579,7 +578,6 @@ type Options struct {
 	Transcoder            core.Transcoder
 	HTTPClient            *http.Client
 	LogoHTTP              *http.Client // optional test transport for the logo index; nil uses the guarded client
-	ReviewCache           *ramcache.Cache
 	LogoIndexURL          func() string
 	LogoHosts             func() []string // owner-approved LAN hosts for channel logos; nil trusts none
 	TimeshiftMinutes      func() int

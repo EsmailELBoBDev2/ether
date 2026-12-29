@@ -89,12 +89,16 @@ func benchmarkTidyGroups(b *testing.B, file bool) {
 			now := time.Now()
 			for _, state := range []string{"off", "on"} {
 				if state == "on" {
-					req := tidyRequest{Action: "clean", All: true, Limit: 100}
-					p, err := s.tidyChannels(ctx, req, false)
+					groups, err := s.tidyGroups(ctx)
 					if err != nil {
 						b.Fatal(err)
 					}
-					req.Revision = p.Revision
+					req := tidyDraft{tidyPolicy: tidyPolicy{Groups: groups}, Limit: 100}
+					_, err = s.tidyChannels(ctx, req, false)
+					if err != nil {
+						b.Fatal(err)
+					}
+
 					if _, err = s.tidyChannels(ctx, req, true); err != nil {
 						b.Fatal(err)
 					}
@@ -154,7 +158,7 @@ func benchmarkTidyGroups(b *testing.B, file bool) {
 						case "direct":
 							var c Channel
 							c, err = s.DisplayChannel(q, ids[0])
-							if err == nil && (c.Logo == "https://img.invalid/w.png") != (state == "on") {
+							if err == nil && c.Logo != "" {
 								b.Fatal("guide logo", state, c.Logo)
 							}
 							if err == nil && (c.Name == "Willow 1") != (state == "on") {

@@ -6,18 +6,74 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/braedonsaunders/ether/internal/core"
-	"github.com/braedonsaunders/ether/internal/ramcache"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
-func tidyCall(t *testing.T, s *Service, action string, req tidyRequest, status int) tidyResult {
+// Mirror the console: send the complete wanted rule on each request.
+type tidyRequest struct {
+	Action, Revision    string
+	Groups              []tidyGroup
+	All, Restore        bool
+	ChannelIDs, Exclude []string
+	Limit               int
+}
+type previewReply struct {
+	tidyResult
+	Revision string
+}
+
+func draftFor(t *testing.T, s *Service, r tidyRequest) tidyDraft {
 	t.Helper()
-	raw, err := json.Marshal(req)
+	p, err := readTidyPolicy(t.Context(), s.o.DB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.All {
+		if r.Restore {
+			p.Groups = nil
+			p.Keep = nil
+		} else {
+			p.Groups, err = s.tidyGroups(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+	} else {
+		for _, g := range r.Groups {
+			p.Groups = slices.DeleteFunc(p.Groups, func(x tidyGroup) bool { return x == g })
+			if !r.Restore {
+				p.Groups = append(p.Groups, g)
+			}
+		}
+	}
+	if p.Keep == nil {
+		p.Keep = map[string]bool{}
+	}
+	for _, id := range r.ChannelIDs {
+		if r.Restore {
+			p.Keep[id] = true
+		} else {
+			delete(p.Keep, id)
+		}
+	}
+	for _, id := range r.Exclude {
+		p.Keep[id] = true
+	}
+	return tidyDraft{tidyPolicy: p, Limit: r.Limit}
+}
+func tidyCall(t *testing.T, s *Service, action string, req tidyRequest, status int) previewReply {
+	t.Helper()
+	draft := draftFor(t, s, req)
+	if action == "apply" {
+		draft.Revision = req.Revision
+	}
+	raw, err := json.Marshal(draft)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -25,12 +81,12 @@ func tidyCall(t *testing.T, s *Service, action string, req tidyRequest, status i
 	if code := ownerJSON(t, s, "POST", "/tidy/"+action, string(raw), &result); code != status {
 		t.Fatalf("%s: got %d want %d", action, code, status)
 	}
-	return result
+	return previewReply{result, draft.Revision}
 }
 func applyGroupRule(t *testing.T, s *Service, req tidyRequest) tidyResult {
 	t.Helper()
 	req.Revision = tidyCall(t, s, "preview", req, 200).Revision
-	return tidyCall(t, s, "apply", req, 200)
+	return tidyCall(t, s, "apply", req, 200).tidyResult
 }
 
 func TestTidyGroupRefreshAndRestore(t *testing.T) {
@@ -83,7 +139,7 @@ func TestTidyGroupRefreshAndRestore(t *testing.T) {
 	tidyCall(t, s, "apply", req, 409)
 	req.Revision = ""
 	first := get("a", "c0")
-	if first.Name != "Harbor Sports" || first.Logo != "https://img.invalid/harbor.png" || !automaticName(first.Tidy) || first.ProviderName != get("b", "c0").Name {
+	if first.Name != "Harbor Sports" || first.Logo != "" || !automaticName(first.Tidy) || first.ProviderName != get("b", "c0").Name {
 		t.Fatalf("first %+v", first)
 	}
 	second := get("a", "c1")
@@ -136,9 +192,7 @@ func TestTidyUndoReadsFreshValues(t *testing.T) {
 		t.Fatal(err)
 	}
 	req.Revision = page.Revision
-	tidyCall(t, s, "apply", req, 409)
-	req.Revision = ""
-	if got := applyGroupRule(t, s, req); got.Changed != 2 {
+	if got := tidyCall(t, s, "apply", req, 200); got.Changed != 2 {
 		t.Fatalf("old membership after import %+v", got)
 	}
 }
@@ -178,56 +232,6 @@ func TestTidyPagedGroupCollision(t *testing.T) {
 	if len(want) != 0 {
 		t.Fatal(want)
 	}
-}
-
-func TestTidyLogoRequests(t *testing.T) {
-	var calls atomic.Int64
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls.Add(1)
-		fmt.Fprint(w, `[{"name":"Hills","url":"https://image.invalid/hills"}]`)
-	}))
-	defer srv.Close()
-	ctx := t.Context()
-	cache := ramcache.New()
-	defer cache.Close()
-	cache.SetBudget(8 << 20)
-	s := testService(t, Options{ReviewCache: cache, LogoHTTP: srv.Client(), LogoIndexURL: func() string { return srv.URL }})
-	if _, err := s.ImportSource(ctx, Source{ID: "local", Name: "Local", Playlist: m3uFixture("a=US| Hills HD", "b=US| Bay HD")}); err != nil {
-		t.Fatal(err)
-	}
-	calls.Store(0)
-	req := tidyRequest{Action: "clean", All: true, Limit: 1}
-	req.Revision = tidyCall(t, s, "preview", req, 200).Revision
-	req.Offset++
-	tidyCall(t, s, "preview", req, 200)
-	tidyCall(t, s, "apply", req, 200)
-	if calls.Load() != 1 {
-		t.Fatalf("index fetched %d times in one review", calls.Load())
-	}
-	rows, err := s.Channels(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, c := range rows {
-		if c.Name != "Hills" {
-			continue
-		}
-		if !tidyFlags(c).CleanLogo {
-			t.Fatal("missing automatic logo")
-		}
-		applyGroupRule(t, s, tidyRequest{Action: "clean", All: true, Restore: true})
-		c.Favorite = true
-		body, err := json.Marshal(c)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var saved Channel
-		if code := ownerJSON(t, s, "PUT", "/channels/"+c.ID, string(body), &saved); code != 200 || saved.CustomLogo || saved.Logo != "" || saved.Name != "US| Hills HD" || !saved.Favorite {
-			t.Fatal(code, saved)
-		}
-		return
-	}
-	t.Fatal("missing cleaned channel")
 }
 
 func TestTidyOffKeepsExistingQueries(t *testing.T) {
@@ -446,9 +450,9 @@ func TestTidyPresentationBoundaries(t *testing.T) {
 	if status := ownerJSON(t, s, "PATCH", "/channels/"+raw.ID, `{"name":"Family"}`, &edited); status != 200 || edited.Name != "Family" {
 		t.Fatal(status, edited.Name)
 	}
-	tidyCall(t, s, "apply", draft, 409)
-	if rule, err := readTidyPolicy(ctx, s.o.DB); err != nil || len(rule.Clean.Groups) == 0 {
-		t.Fatal("conflict saved a rule", err)
+	tidyCall(t, s, "apply", draft, 200)
+	if c, err := s.DisplayChannel(ctx, raw.ID); err != nil || c.Name != "Family" {
+		t.Fatal(c.Name, err)
 	}
 }
 
@@ -476,21 +480,9 @@ func TestTidyColdObserver(t *testing.T) {
 	}
 	p := &core.PlaySession{LiveChannel: &core.LiveChannel{ID: raw.ID, Name: raw.Name}}
 	s.o.ObserveSession(p, false, "")
-	s.publishNamed(raw.ID, raw.Name, func(name string) { observed <- name })
-	n := len(observed)
 	s.lineupMu.Unlock()
-	if n != 0 {
-		t.Fatal("premature name")
-	}
-	for range 2 {
-		select {
-		case name := <-observed:
-			if name != "Willow" {
-				t.Fatal(name)
-			}
-		case <-ctx.Done():
-			t.Fatal(ctx.Err())
-		}
+	if name := <-observed; name != raw.Name {
+		t.Fatal(name)
 	}
 	if p.LiveChannel.Name != raw.Name {
 		t.Fatal("changed active session")

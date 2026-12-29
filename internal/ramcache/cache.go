@@ -16,7 +16,6 @@ const (
 	Debrid Kind = iota
 	Usenet
 	Transcode
-	LiveLogoIndex
 )
 
 type Key struct {

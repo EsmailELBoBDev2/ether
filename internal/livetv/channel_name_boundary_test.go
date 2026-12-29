@@ -43,7 +43,7 @@ func TestChannelNameBoundaries(t *testing.T) {
 	local, _ := cfg.Check("livetv", fs, files, info)
 	allowed := strings.Fields(`
  displayName rawChannel rawSummary presentation withLabel ownerNamed projectLabels reviewLabels
- labelStamp presentLabels
+ presentLabels
  defaultAutoBackupName channelRegion MatchGuides channelGuideNames shortlist aiGuideMatches
  planGuideChannels commitGuideReview refreshSnapshotMetadata parseM3U mergeXMLGuide formatXMLTV
  syncMergedDonorInput saveChannelWithMerges sameButForLabels PreviewChannelMerge

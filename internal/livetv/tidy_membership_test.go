@@ -60,9 +60,8 @@ func TestTidyGroupRemovedDuringPreview(t *testing.T) {
 	if err = s.SaveOwnerGroups(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = s.tidyChannels(ctx, req, true); err != errTidyGroupRemoved {
-		t.Fatalf("expected deleted group, got %v", err)
+	tidyCall(t, s, "apply", req, 200)
+	if c, err := s.DisplayChannel(ctx, rows[0].ID); err != nil || !tidyFlags(c).Heading {
+		t.Fatal(c, err)
 	}
-	tidyCall(t, s, "apply", req, 409)
-	assertTidyEmpty(t, s)
 }

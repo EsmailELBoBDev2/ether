@@ -180,16 +180,9 @@ type Service struct {
 
 	progressMu       sync.Mutex
 	progress         map[string]*progressTracker
-	reviewLogoMu     sync.Mutex
-	reviewStarted    atomic.Bool
-	reviewVersion    atomic.Uint64
-	logoRequest      atomic.Uint64
-	logoPublished    uint64 // guarded by reviewLogoMu
+	labelWake        chan struct{}
 	tidyIndex        atomic.Pointer[tidyLookup]
-	tidyArt          atomic.Pointer[channelLogoIndex]
 	tidyActive       atomic.Bool
-	labelUpdates     labelUpdates
-	labelEpoch       atomic.Int64
 	lineupMu         sync.Mutex
 	lineupIndex      []ChannelSummary
 	lineupOrders     map[string][]int
@@ -278,7 +271,7 @@ func New(o Options) (*Service, error) {
 		lineupUnix:    o.Now().Unix(),
 	}
 	if observe := o.ObserveSession; observe != nil {
-		s.o.ObserveSession = s.withSessionLabel(observe)
+		s.o.ObserveSession = func(p *core.PlaySession, ended bool, problem string) { observe(s.sessionLabel(p), ended, problem) }
 	}
 	s.pluginStreamClient = pluginClient
 	// Identity and wake channels stay stable across worker restarts. History
@@ -304,6 +297,7 @@ func New(o Options) (*Service, error) {
 	s.lifetimeStop = make(chan struct{})
 	s.lifetimeDone = make(chan struct{})
 	s.lifetimeWake = make(chan struct{}, 1)
+	s.labelWake = make(chan struct{}, 1)
 	s.recorder = newDVRRuntime(s)
 	if tc, ok := o.Transcoder.(*transcode.Manager); ok {
 		tc.SetLiveEncoderReclaimer(s.reclaimBroadcastCapacity)
@@ -329,6 +323,8 @@ func New(o Options) (*Service, error) {
 			select {
 			case <-s.lifetimeStop:
 				return
+			case <-s.labelWake:
+				_, _ = s.currentLabels(s.appAvailabilityContext)
 			case <-s.lifetimeWake:
 				s.ReconcileEnabled()
 				if s.o.ActivityChanged != nil {
@@ -364,20 +360,15 @@ func (s *Service) LineupWritten(ctx context.Context) {
 // when another cluster node reports one (SetBus).
 func (s *Service) enabled(ctx context.Context) bool {
 	var exists, active bool
-	var generation int64
-	if err := s.o.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM livetv_channels LIMIT 1),EXISTS(SELECT 1 FROM livetv_cleanup_rules),generation FROM livetv_channel_epoch WHERE id=1`).Scan(&exists, &active, &generation); err != nil {
+	if err := s.o.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM livetv_channels LIMIT 1),EXISTS(SELECT 1 FROM livetv_cleanup_rules)`).Scan(&exists, &active); err != nil {
 		return false
 	}
-	if s.tidyActive.Swap(active) != active {
-		if active {
-			s.wakeSourceRefresh()
-		} else {
-			s.tidyArt.Store(nil)
+	s.tidyActive.Store(active)
+	if active && s.tidyIndex.Load() != nil {
+		select {
+		case s.labelWake <- struct{}{}:
+		default:
 		}
-	}
-	s.labelEpoch.Store(generation)
-	if active && s.tidyIndex.Load() != nil && s.labelsPending() {
-		s.updateLabels(nil)
 	}
 	if s.hasChannels.Swap(exists) != exists {
 		select {
@@ -577,7 +568,6 @@ func (s *Service) Close() error {
 		s.searchClosed = true
 		s.searchMu.Unlock()
 		s.appAvailabilityCancel()
-		s.labelUpdates.close()
 		<-s.appAvailabilityDone
 		s.guideCleanupCancel()
 		<-s.guideCleanupDone
@@ -1449,9 +1439,6 @@ func (s *Service) saveChannel(ctx context.Context, c Channel, revision *string) 
 	}
 	invalidated, err := s.saveChannelWithMerges(ctx, &c, revision)
 	if err == nil {
-		if labels := s.tidyIndex.Load(); labels != nil && tidyEligible(c) && ownerNamed(c) && (!hasOld || old.displayName() != c.displayName() || !ownerNamed(old) || old.Group != c.Group) {
-			labels.reserved.Store(nameReservation{labelGroupKey(c), strings.ToLower(c.displayName())}, c.ID)
-		}
 		if !c.Enabled {
 			s.cancelGraphics(c.ID)
 		}
@@ -3404,9 +3391,7 @@ func (s *Service) importSource(whole context.Context, src Source, lease *refresh
 		return src, err
 	}
 	cs, g := fetched.Channels, fetched.Guide
-	if idx := s.matchLogos(ctx, cs); idx != nil && (s.tidyActive.Load() || s.reviewStarted.Load()) {
-		s.installTidyArt(idx)
-	}
+	s.matchLogos(ctx, cs)
 	g.Programmes = dedupeProgrammes(g.Programmes)
 	s.enrichImportedArtwork(ctx, g.Programmes)
 	if progress != nil {

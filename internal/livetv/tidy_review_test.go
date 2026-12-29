@@ -10,40 +10,6 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
-func TestTidyReviewedScope(t *testing.T) {
-	ctx := t.Context()
-	s := testService(t, Options{})
-	if _, err := s.ImportSource(ctx, Source{ID: "bay", Name: "Bay", Playlist: m3uFixture("a=UK| Willow HD", "b=US| Willow HD")}); err != nil {
-		t.Fatal(err)
-	}
-	req := tidyRequest{Action: "clean", All: true}
-	p := tidyCall(t, s, "preview", req, 200)
-	if len(p.Rows) != 2 || p.Changed != 0 {
-		t.Fatal(p)
-	}
-	a, b := p.Rows[0], p.Rows[1]
-	g := OwnerGroup{ID: "shore", Name: "Shore", Channels: []string{b.ID}}
-	if err := s.SaveOwnerGroups(ctx, []OwnerGroup{g}); err != nil {
-		t.Fatal(err)
-	}
-	req.Revision = p.Revision
-	if _, err := s.tidyChannels(ctx, req, true); err != ErrChannelChanged {
-		t.Errorf("unreviewed group: %v", err)
-	}
-	req.Revision = ""
-	req.Exclude = []string{b.ID}
-	preview := tidyCall(t, s, "preview", req, 200)
-	if preview.Changed != 1 || preview.Rows[0].NextName != "Willow" {
-		t.Errorf("preview %+v", preview)
-	}
-	req.Revision = preview.Revision
-	if got := tidyCall(t, s, "apply", req, 200); got.Changed != 1 {
-		t.Errorf("apply %+v", got)
-	}
-	if c, err := s.DisplayChannel(ctx, a.ID); err != nil || c.Name != "Willow" {
-		t.Error(c.Name, err)
-	}
-}
 func TestTidyReviewedOverlap(t *testing.T) {
 	ctx := t.Context()
 	s := testService(t, Options{})
@@ -61,7 +27,7 @@ func TestTidyReviewedOverlap(t *testing.T) {
 	}
 	applyGroupRule(t, s, tidyRequest{Action: "clean", Groups: []tidyGroup{{OwnerGroupID: g.ID}}})
 	applyGroupRule(t, s, tidyRequest{Action: "clean", Groups: []tidyGroup{{SourceID: a.SourceID, Group: a.Group}}, Exclude: []string{a.ID}})
-	if c, err := s.DisplayChannel(ctx, a.ID); err != nil || !automaticName(c.Tidy) {
+	if c, err := s.DisplayChannel(ctx, a.ID); err != nil || !tidyFlags(c).KeepOriginal {
 		t.Error(c.Name, err)
 	}
 	var saved Channel
@@ -124,38 +90,6 @@ func TestTidyHeadingQueryBudget(t *testing.T) {
 	}
 
 }
-func TestTidyObserverBacklog(t *testing.T) {
-	ctx := t.Context()
-	order := make(chan bool, 300)
-	s := testService(t, Options{ObserveSession: func(_ *core.PlaySession, end bool, _ string) { order <- end }})
-	if _, err := s.ImportSource(ctx, Source{ID: "bay", Name: "Bay", Playlist: m3uFixture("a=UK| Willow HD")}); err != nil {
-		t.Fatal(err)
-	}
-	applyGroupRule(t, s, tidyRequest{Action: "clean", All: true})
-	s.lineupMu.Lock()
-	s.lineupRev = -1
-	s.tidyIndex.Store(nil)
-	p := &core.PlaySession{ID: "one", LiveChannel: &core.LiveChannel{ID: "one"}}
-	for range 256 {
-		s.o.ObserveSession(p, false, "")
-	}
-	s.o.ObserveSession(p, true, "")
-	s.lineupMu.Unlock()
-	if <-order {
-		t.Fatal("session ended before it started")
-	}
-	for {
-		select {
-		case end := <-order:
-			if end {
-				return
-			}
-		case <-ctx.Done():
-			t.Fatal(ctx.Err())
-		}
-	}
-}
-
 func TestTidyManualSibling(t *testing.T) {
 	ctx := t.Context()
 	s := testService(t, Options{})
@@ -184,7 +118,7 @@ func TestTidyManualSibling(t *testing.T) {
 	defer s.lineupMu.Unlock()
 	latest := s.tidyIndex.Swap(prior)
 	defer s.tidyIndex.Store(latest)
-	if c, err := s.DisplayChannel(ctx, a.ID); err != nil || c.Name != "UK| Willow HD" {
+	if c, err := s.DisplayChannel(ctx, a.ID); err != nil || c.Name != "Willow" {
 		t.Fatal(c.Name, err)
 	}
 }

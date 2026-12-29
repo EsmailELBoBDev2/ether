@@ -1548,23 +1548,25 @@ type and flags invalid patterns before you save. Matched channels inherit the
 group's **Show in apps** and unrated content-rating settings automatically,
 including channels a provider adds on a later refresh.
 
-### Clean up channel names and logos
+### Clean up channel names
 
-In **Live TV › Channels**, select a group or several groups under **Providers**
-or **Your groups**. Choose **All groups** to include every imported group
-you have now. Select **Clean up** to preview the changes. Uncheck any channel
-you want to leave alone before you apply them.
+In **Live TV › Channels**, select one or more groups under **Providers** or
+**Your groups**. **All groups** selects the groups you have now. New channels
+in those groups follow the rule. New groups wait for you to select them.
 
-For example, **UK| Willow 1 HD** can become **Willow 1**. Ether keeps channel
-numbers and names you edited yourself. It uses matching guide artwork or an
-exact match in your logo index to fill an empty logo. Playlist headings stay
-in the console and disappear from viewer apps.
+Choose **Clean up** to preview changes. **UK| Willow 1 HD** can become
+**Willow 1**. If two channels in the same provider group would have the
+same name, both keep their full names. Your own names and channel numbers
+stay as you set them. Playlist headings stay editable in the console and
+disappear from viewer apps.
 
-New and renamed channels in the selected groups follow the same rules on
-refresh. Review new groups separately. You can still search for the provider’s
-name in Channels. To use it again, open the channel and choose **Restore**.
-For a group, choose **Restore names and logos**. If another selected group
-still covers a channel, its rule continues to apply.
+Uncheck a channel to keep its provider name in every group. Choose
+**Original** to check it again. **Apply** uses the latest channel list.
+You can still search for the provider name.
+
+**Restore** on a channel keeps its original name. **Restore** on a group
+removes that group from cleanup. Other groups and your individual choices
+stay in effect. **All groups › Restore** clears both.
 
 ### Channel logos from your own network
 

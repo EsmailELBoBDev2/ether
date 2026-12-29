@@ -11,11 +11,9 @@ import (
 // ChannelTidy records automatic changes separately from owner edits.
 // A nil value is the ordinary imported channel.
 type ChannelTidy struct {
-	DisplayLogo  string `json:"displayLogo,omitempty"`
 	DisplayName  string `json:"displayName,omitempty"`
 	Heading      bool   `json:"heading,omitempty"`
 	CleanName    bool   `json:"cleanName,omitempty"`
-	CleanLogo    bool   `json:"cleanLogo,omitempty"`
 	KeepOriginal bool   `json:"keepOriginal,omitempty"`
 }
 
@@ -36,9 +34,6 @@ func rawChannel(c Channel) Channel {
 	if t := c.Tidy; t != nil {
 		if t.CleanName {
 			c.Name, c.ProviderName = c.ProviderName, ""
-		}
-		if t.CleanLogo {
-			c.Logo, c.LogoMatched = "", false
 		}
 		c.Tidy = nil
 	}

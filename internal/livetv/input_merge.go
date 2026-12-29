@@ -870,9 +870,6 @@ func (s *Service) saveChannelWithMerges(ctx context.Context, c *Channel, revisio
 		if t.CleanName && c.Name == t.DisplayName {
 			c.Name = old.Name
 		}
-		if t.CleanLogo && c.Logo == t.DisplayLogo {
-			c.Logo, c.LogoMatched, c.CustomLogo = old.Logo, old.LogoMatched, old.CustomLogo
-		}
 	}
 	if revision != nil {
 		storedRevision := ""

@@ -60,7 +60,6 @@ type ChannelSummary struct {
 	reelID        string
 	personal      bool
 	ownerLabel    bool
-	customLogo    bool
 }
 
 type ChannelCounts struct {
@@ -189,7 +188,6 @@ func (s *Service) channelSummaries(ctx context.Context) ([]ChannelSummary, error
 			c.rawHiddenApps = []string{}
 		}
 		var stream struct {
-			CustomLogo       bool              `json:"customLogo"`
 			TvgName          string            `json:"tvgName"`
 			PlaylistIdentity *playlistIdentity `json:"playlistIdentity"`
 			Look             *ChannelLook      `json:"look"`
@@ -202,7 +200,6 @@ func (s *Service) channelSummaries(ctx context.Context) ([]ChannelSummary, error
 			rows.Close()
 			return nil, err
 		}
-		c.customLogo = stream.CustomLogo
 		if stream.PlaylistIdentity != nil || c.ProviderName != "" {
 			c.ownerLabel = ownerNamed(Channel{Name: c.Name, ProviderName: c.ProviderName, Tidy: c.Tidy, Group: c.Group, TvgName: stream.TvgName, PlaylistIdentity: stream.PlaylistIdentity})
 		}
@@ -250,7 +247,7 @@ func (s *Service) channelSummaries(ctx context.Context) ([]ChannelSummary, error
 		if err := json.Unmarshal([]byte(rules), &p); err != nil {
 			return nil, err
 		}
-		labels, err = s.projectLabels(ctx, out, p, s.tidyArt.Load(), nil)
+		labels, err = s.projectLabels(ctx, out, p)
 		if err != nil {
 			return nil, err
 		}
@@ -262,9 +259,6 @@ func (s *Service) channelSummaries(ctx context.Context) ([]ChannelSummary, error
 			if t := c.Tidy; t != nil {
 				if t.CleanName {
 					c.Name, c.ProviderName = t.DisplayName, c.Name
-				}
-				if t.CleanLogo {
-					c.Logo = t.DisplayLogo
 				}
 			}
 		}

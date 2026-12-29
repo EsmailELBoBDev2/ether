@@ -43,8 +43,8 @@ func (s *Service) publishedTo(ctx context.Context, c Channel) bool {
 		if err != nil {
 			return false
 		}
-		plan, err := s.compileTidy(ctx, p, nil, s.o.Now())
-		if err != nil || plan.clean.matches(targetFromChannel(c)) {
+		plan, err := s.compileTidy(ctx, p)
+		if err != nil || !p.Keep[c.ID] && plan.covers(targetFromChannel(c)) {
 			return false
 		}
 	}

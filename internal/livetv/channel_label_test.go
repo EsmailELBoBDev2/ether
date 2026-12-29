@@ -73,27 +73,3 @@ func TestChannelLabelDecorations(t *testing.T) {
 		}
 	}
 }
-
-func TestChannelLabelGroupEvidence(t *testing.T) {
-	for _, tc := range []struct{ raw, want []string }{
-		{[]string{"HD Willow", "HD Bayside", "HD Summit", "HD Delta", "River 1080", "Sky 1080p", "Riverbank"}, []string{"Willow", "Bayside", "Summit", "Delta", "River", "Sky", "Riverbank"}},
-		{[]string{"US| Elm UHD", "US| Elm HD", "##### SPORTS #####", "--- UK ---"}, []string{"US| Elm UHD", "US| Elm HD", "##### SPORTS #####", "--- UK ---"}},
-		{[]string{"Elm VIP", "Bay VIP", "US| PPV 02: Winter Card VIP", "UK| SPORT 03 | Otters @ Comets | 29 Dec 1 PM HD", "Pine VIP"}, []string{"Elm", "Bay", "US| PPV 02: Winter Card VIP", "UK| SPORT 03 | Otters @ Comets | 29 Dec 1 PM HD", "Pine"}},
-	} {
-		var g labelGroup
-		var labels []channelLabel
-		for _, raw := range tc.raw {
-			g.observe(raw)
-			labels = append(labels, readChannelLabel(raw, time.Time{}, nil))
-		}
-		for _, l := range labels {
-			g.count(g.proposed(l))
-		}
-		for i, l := range labels {
-			raw := tc.raw[i]
-			if got := g.clean(l, raw); got != tc.want[i] || l.Heading != (strings.HasPrefix(raw, "###") || strings.HasPrefix(raw, "---")) || !l.Start.IsZero() || !l.End.IsZero() {
-				t.Errorf("%q got %q %+v want %q", raw, got, l, tc.want[i])
-			}
-		}
-	}
-}

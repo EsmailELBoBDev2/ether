@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"log/slog"
+	"os"
 	"testing"
 )
 
@@ -36,4 +38,37 @@ func TestPostgresReadCanBeReplayed(t *testing.T) {
 	if retryablePostgresRead(ctx, "SELECT key FROM catalog_titles") {
 		t.Fatal("a cancelled read can be replayed")
 	}
+}
+
+func TestPostgresMigrationReadsAreSerialOnlyWithinMigration(t *testing.T) {
+	if os.Getenv(TestPostgresEnv) == "" {
+		t.Skip("requires PostgreSQL")
+	}
+	ctx := t.Context()
+	db := OpenTest(t)
+	db.SetMaxOpenConns(1)
+	if _, err := db.ExecContext(ctx, `SET max_parallel_workers_per_gather = 2; SET max_parallel_maintenance_workers = 3`); err != nil {
+		t.Fatal(err)
+	}
+	checkWorkers := func(q Querier, wantQueries int) {
+		t.Helper()
+		var queries, maintenance int
+		if err := q.QueryRowContext(ctx, `SELECT current_setting('max_parallel_workers_per_gather'), current_setting('max_parallel_maintenance_workers')`).Scan(&queries, &maintenance); err != nil {
+			t.Fatal(err)
+		}
+		if queries != wantQueries || maintenance != 3 {
+			t.Errorf("query workers=%d, maintenance workers=%d; want %d and 3", queries, maintenance, wantQueries)
+		}
+	}
+	checkWorkers(db, 2)
+	func() {
+		tx, release, err := beginPostgresMigration(ctx, db, slog.Default())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer release()
+		defer tx.Rollback()
+		checkWorkers(tx, 0)
+	}()
+	checkWorkers(db, 2)
 }

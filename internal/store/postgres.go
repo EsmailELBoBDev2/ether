@@ -455,6 +455,13 @@ func beginPostgresMigration(ctx context.Context, db *sql.DB, log *slog.Logger) (
 			if !since.IsZero() {
 				log.Info("database: the other schema or index work is done; migrating", "waited", time.Since(since).Round(time.Millisecond))
 			}
+			// An error aborts this migration transaction. Keep its reads
+			// independent of PostgreSQL's dynamic shared memory, and leave
+			// the session's query and maintenance settings for other work.
+			if _, err := tx.ExecContext(ctx, postgresMigrationReadMode); err != nil {
+				_ = tx.Rollback()
+				return nil, nil, err
+			}
 			return tx, release, nil
 		}
 		if err := tx.Rollback(); err != nil {
@@ -483,6 +490,8 @@ func beginPostgresMigration(ctx context.Context, db *sql.DB, log *slog.Logger) (
 // (beginPostgresMigration); the second half is the schema's hash, as for
 // migrationLockKey.
 const openerWaitingKey int32 = 0x4574686f
+
+const postgresMigrationReadMode = `SET LOCAL max_parallel_workers_per_gather = 0`
 
 // The pause between two tries for the migration lock starts short, since
 // most holders keep it for a moment, and grows to a second.

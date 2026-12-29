@@ -9,6 +9,9 @@ import (
 func TestReminderStore(t *testing.T) {
 	db := store.OpenTest(t)
 	ctx := t.Context()
+	if _, err := db.Exec("INSERT INTO auth_users(id,username,title,active,created_at,updated_at) VALUES(?,'viewer','Viewer',1,0,0)", 1); err != nil {
+		t.Fatal(err)
+	}
 	var n int
 	if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM livetv_reminders").Scan(&n); err != nil || n != 0 {
 		t.Fatal(n, err)
@@ -47,5 +50,17 @@ func TestReminderStore(t *testing.T) {
 	}
 	if after := read(1); after.revision != 2 || len(after.marks) != 0 {
 		t.Fatal(after)
+	}
+}
+
+func TestReminderRemovedDuringWrite(t *testing.T) {
+	db := store.OpenTest(t)
+	ctx := t.Context()
+	st, err := readReminders(ctx, db, 9)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.commit(ctx, db, 9, nil, reminderMark{ID: "late"}); err == nil {
+		t.Fatal("restored deleted viewer")
 	}
 }

@@ -39,7 +39,8 @@ func (s *Service) Reminders(ctx context.Context, u *core.User, q frontend.Remind
 		if err == errReminderConflict {
 			continue
 		}
-		result.Now, result.Revision, result.Preferences = now, state.revision, state.preferences
+		result.Revision, result.Preferences = state.revision, state.preferences
+		finishReminders(&result, s.o.Now().UTC())
 		return result, err
 	}
 }
@@ -137,4 +138,15 @@ func (s *Service) applyReminder(ctx context.Context, u *core.User, q frontend.Re
 	slices.Sort(out.ProgrammeIDs)
 	slices.SortFunc(out.Items, func(a, b frontend.ReminderItem) int { return a.StartsAt.Compare(b.StartsAt) })
 	return out, nil
+}
+
+// Authorization may have crossed the start or expiry while reading the guide.
+func finishReminders(out *frontend.ReminderResult, now time.Time) {
+	out.Now = now
+	out.Items = slices.DeleteFunc(out.Items, func(item frontend.ReminderItem) bool { return !now.Before(item.ExpiresAt) })
+	for i := range out.Items {
+		if !now.Before(out.Items[i].StartsAt) {
+			out.Items[i].Mode = "ask"
+		}
+	}
 }

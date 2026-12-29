@@ -18,7 +18,7 @@ func init() {
  viewer_id INTEGER NOT NULL, id TEXT NOT NULL, revision INTEGER NOT NULL,
  channel_id TEXT NOT NULL, expires_ms INTEGER NOT NULL, data TEXT NOT NULL,
  PRIMARY KEY(viewer_id,id));
- CREATE INDEX livetv_reminder_channels ON livetv_reminders(channel_id,expires_ms) WHERE id<>'';`)
+ CREATE INDEX livetv_reminder_channels ON livetv_reminders(expires_ms,channel_id,viewer_id);`)
 }
 
 // The empty id is the viewer's preferences and revision, even after the last answer.
@@ -99,6 +99,17 @@ func (s *reminderState) commitBefore(ctx context.Context, db *sql.DB, viewer int
 	data := string(prefs)
 	var result sql.Result
 	if s.revision == 0 {
+		// The first write has no revision row to serialize against removal.
+		if err := store.LockViewerMembership(ctx, tx); err != nil {
+			return err
+		}
+		var active bool
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM auth_users WHERE id=? AND active=1)", viewer).Scan(&active); err != nil {
+			return err
+		}
+		if !active {
+			return core.ErrUnauthorized
+		}
 		result, err = tx.ExecContext(ctx, "INSERT INTO livetv_reminders VALUES(?,'',1,'',0,?) ON CONFLICT(viewer_id,id) DO NOTHING", viewer, data)
 	} else {
 		result, err = tx.ExecContext(ctx, "UPDATE livetv_reminders SET revision=revision+1,data=? WHERE viewer_id=? AND id='' AND revision=?", data, viewer, s.revision)

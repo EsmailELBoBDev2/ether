@@ -168,3 +168,17 @@ func TestReminderClaimDeadline(t *testing.T) {
 		t.Fatal(after, err)
 	}
 }
+
+func TestReminderResponseDeadline(t *testing.T) {
+	start := guideTestNow
+	item := frontend.ReminderItem{StartsAt: start, ExpiresAt: start.Add(time.Minute), Mode: "switch"}
+	out := frontend.ReminderResult{Items: []frontend.ReminderItem{item}}
+	finishReminders(&out, start)
+	if out.Now != start || out.Items[0].Mode != "ask" {
+		t.Fatal(out)
+	}
+	finishReminders(&out, item.ExpiresAt)
+	if len(out.Items) != 0 {
+		t.Fatal(out)
+	}
+}

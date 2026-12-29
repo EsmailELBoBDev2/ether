@@ -14,6 +14,9 @@ func reminderFixture(t *testing.T, now *atomic.Int64) (*Service, *core.User, Pro
 	ctx := t.Context()
 	s := testService(t, Options{Now: func() time.Time { return time.UnixMilli(now.Load()).UTC() }})
 	u := &core.User{ID: 2}
+	if _, err := s.o.DB.Exec("INSERT INTO auth_users(id,username,title,active,created_at,updated_at) VALUES(?,'viewer','Viewer',1,0,0)", 2); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := s.ImportSource(ctx, Source{ID: "src", Name: "IPTV", Playlist: m3uFixture("news=News"), Guide: xmltvFixture(4, "news=News")}); err != nil {
 		t.Fatal(err)
 	}

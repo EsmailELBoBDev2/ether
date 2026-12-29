@@ -186,6 +186,8 @@ type Service struct {
 	progress         map[string]*progressTracker
 	labelWake        chan struct{}
 	tidyIndex        atomic.Pointer[tidyLookup]
+	orderMu          sync.Mutex
+	orders           atomic.Pointer[groupOrders]
 	tidyActive       atomic.Bool
 	summaryMu        sync.Mutex
 	summaryList      []ChannelSummary
@@ -256,8 +258,8 @@ func New(o Options) (*Service, error) {
 	pluginClient := (&safefetch.Guard{}).Client(o.HTTPClient)
 	o.HTTPClient = sourceHTTPClient(o.HTTPClient)
 	ctx, cancel := liveTVContext()
-	var exists, active bool
-	if err := o.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM livetv_channels LIMIT 1),EXISTS(SELECT 1 FROM livetv_cleanup_rules WHERE id=1)`).Scan(&exists, &active); err != nil {
+	var exists, active, ordered bool
+	if err := o.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM livetv_channels LIMIT 1),EXISTS(SELECT 1 FROM livetv_cleanup_rules WHERE id=1),EXISTS(SELECT 1 FROM livetv_source_order)`).Scan(&exists, &active, &ordered); err != nil {
 		cancel()
 		return nil, err
 	}
@@ -277,6 +279,10 @@ func New(o Options) (*Service, error) {
 		ctx:           ctx,
 		cancel:        cancel,
 		lineupUnix:    o.Now().Unix(),
+	}
+	if err := s.loadOrders(ctx, ordered); err != nil {
+		cancel()
+		return nil, err
 	}
 	if observe := o.ObserveSession; observe != nil {
 		s.o.ObserveSession = func(p *core.PlaySession, ended bool, problem string) { observe(s.sessionLabel(p), ended, problem) }
@@ -367,9 +373,12 @@ func (s *Service) LineupWritten(ctx context.Context) {
 // only when the lineup changed: after a commit on this node (bumpLineup) and
 // when another cluster node reports one (SetBus).
 func (s *Service) enabled(ctx context.Context) bool {
-	var exists, active bool
-	if err := s.o.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM livetv_channels LIMIT 1),EXISTS(SELECT 1 FROM livetv_cleanup_rules WHERE id=1)`).Scan(&exists, &active); err != nil {
+	var exists, active, ordered bool
+	if err := s.o.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM livetv_channels LIMIT 1),EXISTS(SELECT 1 FROM livetv_cleanup_rules WHERE id=1),EXISTS(SELECT 1 FROM livetv_source_order)`).Scan(&exists, &active, &ordered); err != nil {
 		return false
+	}
+	if err := s.loadOrders(ctx, ordered); err != nil {
+		s.o.Logger.Warn("load source order", "error", err)
 	}
 	s.tidyActive.Store(active)
 	if active && s.tidyIndex.Load() != nil {
@@ -4277,7 +4286,7 @@ func (s *Service) DeleteSource(ctx context.Context, id string) error {
 	if err := deleteSourceFigures(ctx, tx, id); err != nil {
 		return err
 	}
-	for _, q := range []string{`DELETE FROM livetv_channels WHERE ` + store.JSONText(d, "data", "sourceId") + `=?`, `DELETE FROM livetv_sources WHERE id=?`, `DELETE FROM livetv_source_refresh WHERE id=?`, `DELETE FROM livetv_source_refresh WHERE id='` + unsignalledGuides + `'||?`, `DELETE FROM xtream_vod WHERE provider=?`, `DELETE FROM xtream_vod_refresh WHERE provider=?`,
+	for _, q := range []string{`DELETE FROM livetv_channels WHERE ` + store.JSONText(d, "data", "sourceId") + `=?`, `DELETE FROM livetv_source_order WHERE source_id=?`, `DELETE FROM livetv_sources WHERE id=?`, `DELETE FROM livetv_source_refresh WHERE id=?`, `DELETE FROM livetv_source_refresh WHERE id='` + unsignalledGuides + `'||?`, `DELETE FROM xtream_vod WHERE provider=?`, `DELETE FROM xtream_vod_refresh WHERE provider=?`,
 		`UPDATE livetv_channels SET data=` + store.JSONRemove(d, "data", "guideSourceId") + ` WHERE ` + store.JSONText(d, "data", "guideSourceId") + `=?`} {
 		if _, err = tx.ExecContext(ctx, q, id); err != nil {
 			return err

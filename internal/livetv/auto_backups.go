@@ -670,6 +670,11 @@ func (s *Service) autoBackupHistory(targetID string, src StreamSource) SourceHis
 	failures := out.Failures
 	if donorHist.Updated.After(out.Updated) {
 		failures = donorHist.Failures
+		out.RetryAfter = donorHist.RetryAfter
+	}
+	if donorHist.TuneFacts != nil && (out.TuneFacts == nil || donorHist.TuneFacts.At.After(out.TuneFacts.At)) {
+		out.TuneFacts = donorHist.TuneFacts
+		out.LastPlayed = donorHist.LastPlayed
 	}
 	out.Failures = failures
 	out.OpenFailures += donorHist.OpenFailures

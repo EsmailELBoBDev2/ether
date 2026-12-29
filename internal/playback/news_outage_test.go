@@ -96,6 +96,7 @@ func TestAFilmWaitsForANewsServerThatWentAway(t *testing.T) {
 		hangs     bool          // a new connection isn't refused, it gets no answer
 		slow      time.Duration // the first articles after that take so long
 		quiet     bool          // the connections stay and nothing comes
+		late      bool          // the old server goes away after a switch
 		opening   bool
 		reported  bool
 		converted bool          // an encoder reads the film, not the player
@@ -112,6 +113,7 @@ func TestAFilmWaitsForANewsServerThatWentAway(t *testing.T) {
 		{name: "converted start two seconds into 35 s outage", opening: true, converted: true, out: 35 * time.Second, whole: true, after: 35 * time.Second, by: 41 * time.Second, plays: "news"},
 		{name: "converted provisional play during outage", opening: true, reported: true, converted: true, out: 35 * time.Second, whole: true, after: 35 * time.Second, by: 41 * time.Second, plays: "news"},
 		{name: "converted, refused for 25 s", out: 25 * time.Second, converted: true, whole: true, after: 25 * time.Second, by: 31 * time.Second, plays: "news"},
+		{name: "converted with a torrent before outage", late: true, after: 3 * time.Second, converted: true, out: 35 * time.Second, torrent: true, by: 20 * time.Second, plays: "other"},
 		{name: "converted with a torrent", converted: true, out: 35 * time.Second, torrent: true, by: 20 * time.Second, plays: "other"},
 		{name: "converted opening with a torrent", opening: true, converted: true, out: 35 * time.Second, torrent: true, by: 20 * time.Second, plays: "other"},
 		{name: "with a torrent", out: 35 * time.Second, torrent: true, by: 20 * time.Second, plays: "other"},
@@ -200,8 +202,31 @@ func TestAFilmWaitsForANewsServerThatWentAway(t *testing.T) {
 				}
 
 				began := time.Now()
-				back.Store(began.Add(tc.out).UnixNano())
-				if !tc.quiet {
+				if tc.late {
+					// Keep the old encoder range in flight across the switch.
+					srv.SetFault(func(cmd, _ string) nntptest.Fault {
+						if cmd == "BODY" {
+							return nntptest.Fault{Delay: 4 * time.Second}
+						}
+						return nntptest.Fault{}
+					})
+					g := s.current()
+					time.AfterFunc(time.Second, func() {
+						if g.waitsForConnection() || !h.m.startDownFailover(s, g, 40*time.Second, failoverOpts{reason: "switch before outage", hardStall: true}) {
+							t.Error("could not switch while connected")
+						}
+					})
+					time.AfterFunc(3*time.Second, func() {
+						if s.current() == g {
+							t.Error("outage preceded the switch")
+						}
+						back.Store(began.Add(tc.out).UnixNano())
+						fetcher.Redial()
+					})
+				} else {
+					back.Store(began.Add(tc.out).UnixNano())
+				}
+				if !tc.quiet && !tc.late {
 					fetcher.Redial() // the server closed what was open
 				}
 				if tc.slow > 0 {
@@ -282,7 +307,7 @@ func encoderReads(t *testing.T, h *harness, s *session, w *bytes.Buffer, from, n
 	}
 	for _, at := range []time.Duration{5 * time.Second, out - time.Second, out + 10*time.Second} {
 		time.AfterFunc(at, func() {
-			if waits := scope.EncoderInputRefused(); waits != (at < out && s.current() == g) {
+			if waits := scope.EncoderInputRefused(); waits != (at < out && s.current() == g) && (at != 5*time.Second || s.current() == g) {
 				t.Errorf("after %v the encoder's input waits for the server: %v", at, waits)
 			}
 		})

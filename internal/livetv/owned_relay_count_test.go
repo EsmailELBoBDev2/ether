@@ -69,6 +69,7 @@ func TestFailedChannelOpeningCount(t *testing.T) {
 							_, err := s.reconnectTap(old, raw, io.EOF, tapStallDecision{})
 							old.close(err)
 						}()
+						time.Sleep(250 * time.Millisecond) // keep arrivals off the timeout boundary
 						var wg sync.WaitGroup
 						for ctx.Err() == nil {
 							for range readers {
@@ -104,5 +105,58 @@ func TestFailedChannelOpeningCount(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+// A successful HTTP response is not proof of four seconds of programme.
+// The recording should get the same retry budget with or without viewers.
+func TestRecordingSurvivesShortReconnects(t *testing.T) {
+	var alone time.Duration
+	for _, joining := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			opens := 0
+			s := Service{ctx: ctx, o: Options{HTTPClient: &http.Client{Transport: lifecycleTransport(func(req *http.Request) (*http.Response, error) {
+				opens++
+				return &http.Response{StatusCode: 200, Request: req, Body: io.NopCloser(strings.NewReader(string(makeValidTSPacket())))}, nil
+			})}}}
+			r := &s.inputRelay.taps
+			rec := &inputGrant{ctx: ctx}
+			tap, _, err := r.acquire("same", "account", 1, rec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tap.ctx, tap.cancel = context.WithCancel(ctx)
+			tap.ts = newTSSplicer()
+			tap.ring = make([]byte, 64*tsPacket)
+			close(tap.ready)
+			start := time.Now()
+			go s.pumpTap(tap, "http://provider/channel", strings.NewReader(""))
+			if joining {
+				go func() {
+					for sleepCtx(ctx, time.Second) {
+						go func() {
+							g := &inputGrant{ctx: ctx}
+							_, _, _ = r.acquire("same", "account", 1, g)
+							r.release(g)
+						}()
+					}
+				}()
+			}
+			<-tap.closedDone
+			elapsed := time.Since(start)
+			cancel()
+			synctest.Wait()
+			t.Logf("joins=%v, EOF after %v, failures=%d opens=%d", joining, elapsed, tap.failures, opens)
+			if tap.failures != tapGiveUpAfter || opens != tapGiveUpAfter-1 {
+				t.Fatal("wrong attempt count")
+			}
+			if !joining {
+				alone = elapsed
+			} else if elapsed != alone {
+				t.Fatalf("recording ended at %s, alone %s", elapsed, alone)
+			}
+		})
 	}
 }

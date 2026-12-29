@@ -407,6 +407,8 @@ type upstreamTap struct {
 	opening    chan struct{} // set under mu while opening the first response
 	reopening  chan struct{} // failed input recovery through the first packet
 	wake       chan struct{} // one early wake per outage
+	woke       bool          // reset with failures after sustained media
+	advanced   time.Duration // retry delay owed if the early response ends too soon
 	freshFrom  int64         // after a failed stretch new grants must not play the old reserve
 	// Set before ready closes and immutable after.
 	status     int
@@ -2194,6 +2196,7 @@ func (t *upstreamTap) fillTS(body io.Reader) error {
 				if time.Duration(t.ts.clock-t.epochClock)*time.Second/tsClockHz >= tapHealthy {
 					t.burstProbeUsed = false
 					t.failures, t.refusals, t.failed = 0, 0, false
+					t.woke, t.advanced = false, 0
 				}
 				if sent && t.raceCancel != nil {
 					abortRace, doneRace = t.raceCancel, t.raceDone
@@ -2836,8 +2839,6 @@ func (s *Service) reconnectTap(t *upstreamTap, raw string, cause error, decision
 	}
 	// Advance one local retry. If it fails, carry the skipped portion
 	// into the following delay so repeated joins cannot raise the rate.
-	var advanced time.Duration
-	var woke bool
 	for {
 		t.mu.Lock()
 		if t.closed {
@@ -2880,11 +2881,11 @@ func (s *Service) reconnectTap(t *upstreamTap, raw string, cause error, decision
 				t.reopening = make(chan struct{})
 				t.freshFrom = t.written
 			}
-			if delay > 0 && !woke {
+			if delay > 0 && !t.woke {
 				wake = make(chan struct{})
-			} else if delay > 0 && advanced > 0 {
-				delay += advanced
-				advanced = 0
+			} else if delay > 0 && t.advanced > 0 {
+				delay += t.advanced
+				t.advanced = 0
 			}
 			t.wake = wake
 		}
@@ -2897,17 +2898,24 @@ func (s *Service) reconnectTap(t *upstreamTap, raw string, cause error, decision
 		if g == nil {
 			return nil, io.EOF
 		}
+		early := false
 		if delay > 0 {
 			select {
 			case <-wake:
-				woke = true
-				advanced = max(0, delay-time.Since(now))
+				early = true
 			case <-time.After(delay):
 			case <-ctx.Done():
 				return nil, io.EOF
 			}
 		}
 		body, err := s.reopenTap(ctx, t, g, raw)
+		if early {
+			t.mu.Lock()
+			t.woke = true
+			// Provider pacing may already have consumed part of the rest.
+			t.advanced = max(0, delay-time.Since(now))
+			t.mu.Unlock()
+		}
 		if err == nil {
 			if g.log != nil {
 				g.log.Info("live provider reconnected", "reconnects", t.reconnectCount(), "cause", cause,

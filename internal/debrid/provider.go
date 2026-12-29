@@ -62,6 +62,13 @@ var (
 	// transient aggregator state). The release is skipped for now and
 	// must never be remembered as not cached.
 	ErrTransient = fmt.Errorf("debrid: transient non-answer: %w", core.ErrSourceUnavailable)
+	// errBareForbidden is an unexplained 403: the provider refused this
+	// request without saying anything about the key, the account or the
+	// release. Alone it proves nothing (one refused file); several in a
+	// row with no good answer between them are how a wrong key looks on
+	// providers that answer everything with a bare 403, and the entry
+	// breaker counts those (bareForbiddenLimit in service.go).
+	errBareForbidden = fmt.Errorf("debrid: refused without words: %w", ErrTransient)
 	ErrPending   = fmt.Errorf("debrid: provider is still processing the torrent: %w", core.ErrSourceUnavailable)
 	// ErrAddRefused is a temporary refusal to add a torrent. The release is
 	// skipped on that provider for now and repeated refusals pause adds.
@@ -1127,7 +1134,7 @@ func statusError(kind string, status int, msg string) error {
 	case status == http.StatusForbidden && authWording(msg):
 		return fmt.Errorf("%s: %s: %w", kind, msg, ErrAuth)
 	case status == http.StatusForbidden:
-		return fmt.Errorf("%s: %s: %w", kind, msg, ErrTransient)
+		return fmt.Errorf("%s: %s: %w", kind, msg, errBareForbidden)
 	case status == http.StatusNotFound || status == http.StatusGone:
 		return fmt.Errorf("%s: %s: %w", kind, msg, ErrGone)
 	case status == http.StatusUnavailableForLegalReasons:

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -97,6 +98,67 @@ func TestPassingRealDebridTrafficAndIPAreNotAuthFailures(t *testing.T) {
 				t.Fatalf("%s still pausing the account at 14m: %v", tc.name, got)
 			}
 		})
+	}
+}
+
+// A provider that answers a wrong key with a bare 403 on everything is
+// still recognised: after a few unexplained 403s with no good answer the
+// account pauses as refused, so an hour of asking stays a handful of
+// requests. One refused file followed by a good answer pauses nothing.
+func TestPassingBareForbiddenStreakPausesOnlyWithoutAGoodAnswer(t *testing.T) {
+	bare := statusError("provider", http.StatusForbidden, "Forbidden")
+	if !errors.Is(bare, errBareForbidden) || errors.Is(bare, ErrAuth) {
+		t.Fatalf("bare 403 classified as %v, want a non-auth non-answer", bare)
+	}
+	newEntry := func() *entry {
+		e := &entry{}
+		e.cfg.Store(&config.DebridProvider{ID: "bare403"})
+		return e
+	}
+	now := time.Unix(1000, 0)
+
+	one := newEntry()
+	one.observe(now, bare)
+	one.observe(now, nil) // the next file is fine
+	one.observe(now, bare)
+	one.observe(now, bare)
+	if got := one.blocked(now.Add(14 * time.Minute)); got != nil {
+		t.Fatalf("one refused file then a good answer still pausing: %v", got)
+	}
+
+	all := newEntry()
+	asks := 0
+	for minute := 0; minute <= 60; minute++ {
+		at := now.Add(time.Duration(minute) * time.Minute)
+		if all.blocked(at) != nil {
+			continue // paused: nothing is asked
+		}
+		asks++
+		all.observe(at, bare)
+	}
+	if asks > 16 {
+		t.Fatalf("wrong key asked %d times in an hour, want a handful", asks)
+	}
+	if got := all.blocked(now.Add(60 * time.Minute)); !errors.Is(got, ErrAuth) {
+		t.Fatalf("wrong key not shown as refused after bare 403s: %v", got)
+	}
+	if all.state != "auth_failed" {
+		t.Fatalf("owner does not see the account as refused: state %q", all.state)
+	}
+}
+
+// Where the account itself is asked, a bare 403 already means the key.
+func TestPassingBareForbiddenOnAccountTestMeansTheKey(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer srv.Close()
+	pc := config.DebridProvider{ID: "rd", Kind: config.DebridRealDebrid, APIKey: testKey, Enabled: true}
+	svc := NewService(config.Debrid{Providers: []config.DebridProvider{pc}}, Options{ProviderOptions: fastOpts(srv.URL)})
+	defer svc.Close()
+	err := svc.Test(context.Background(), pc)
+	if err == nil || !strings.Contains(err.Error(), "rejected the API key") {
+		t.Fatalf("account test with bare 403 = %v, want the key to be named", err)
 	}
 }
 

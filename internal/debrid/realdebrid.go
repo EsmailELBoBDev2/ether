@@ -163,6 +163,19 @@ func (p *realDebrid) request(ctx context.Context, r apiRequest, out any) error {
 	return err
 }
 
+// hasWord reports whether word appears in name as a whole word, where
+// words are runs of letters ("ip" must not match inside "description").
+func hasWord(name, word string) bool {
+	for _, w := range strings.FieldsFunc(name, func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z')
+	}) {
+		if strings.EqualFold(w, word) {
+			return true
+		}
+	}
+	return false
+}
+
 // classify maps Real-Debrid error codes (documented on the API page).
 func (p *realDebrid) classify(status int, e rdError) error {
 	msg := cleanDiagnostic(e.Error, p.key)
@@ -174,7 +187,7 @@ func (p *realDebrid) classify(status int, e rdError) error {
 	// back off like other rate limits and keep the provider's own words.
 	if name := strings.ToLower(e.Error); strings.Contains(name, "traffic") ||
 		strings.Contains(name, "fair") && strings.Contains(name, "usage") ||
-		strings.Contains(name, "ip") && (strings.Contains(name, "allowed") || strings.Contains(name, "blocked") || strings.Contains(name, "address")) {
+		hasWord(name, "ip") && (strings.Contains(name, "allowed") || strings.Contains(name, "blocked") || strings.Contains(name, "address")) {
 		return fmt.Errorf("real-debrid: %s: %w", msg, ErrRateLimited)
 	}
 	switch e.ErrorCode {

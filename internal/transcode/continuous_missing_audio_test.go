@@ -223,7 +223,7 @@ func TestLiveUnrelatedAudioClock(t *testing.T) {
 
 func TestLiveSoundArrivesSteadilyBehindPicture(t *testing.T) {
 	for _, burst := range []int{0, 150} {
-		for _, lag := range []time.Duration{300 * time.Millisecond, 800 * time.Millisecond} {
+		for _, lag := range []time.Duration{300 * time.Millisecond, 800 * time.Millisecond, 2500 * time.Millisecond} {
 			t.Run(fmt.Sprintf("burst%d/%s", burst, lag), func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
 					p := &continuousProcess{ctx: t.Context()}
@@ -241,13 +241,13 @@ func TestLiveSoundArrivesSteadilyBehindPicture(t *testing.T) {
 					defer func() { <-done }()
 					go func() {
 						defer close(done)
-						for n := 0; n <= burst+50; n++ {
+						for n := 0; n <= burst+100; n++ {
 							time.Sleep(time.Until(start.Add(lag + time.Duration(max(0, n-burst))*frame)))
 							d.audioStart.Store(0)
 							aq <- decoderBuffer{data: bytes.Repeat([]byte{byte(n + 1)}, 48000*4/25)}
 						}
 					}()
-					for tick := 1; tick <= burst+50; tick++ {
+					for tick := 1; tick <= burst+100; tick++ {
 						time.Sleep(time.Until(start.Add(time.Duration(max(0, tick-burst)) * frame)))
 						synctest.Wait()
 						if skip, err := d.alignAudio(p, aq, nil, &a.pcm, time.Duration(tick)*frame, frame); skip || err != nil {
@@ -255,7 +255,7 @@ func TestLiveSoundArrivesSteadilyBehindPicture(t *testing.T) {
 						}
 						got := a.take()[0]
 						if got != 0 {
-							if got != byte(tick+1) || time.Since(start) > 2*time.Second {
+							if got != byte(tick+1) || time.Since(start) > max(2*time.Second, 2*lag+200*time.Millisecond) {
 								t.Fatalf("picture %d sound %d after %s", tick, got, time.Since(start))
 							}
 							return
@@ -301,6 +301,7 @@ func TestLiveOpeningHoldStopsAndResumes(t *testing.T) {
 		if got := a.take()[0]; got != 0 || time.Since(start) != liveStarvedAfter {
 			t.Fatalf("after stop %d at %s", got, time.Since(start))
 		}
+		time.Sleep(100 * time.Millisecond) // 700 ms without a new buffer
 		start = time.Now()
 		d.joinOpeningSound(t.Context(), aq, &a.pcm, 1040*time.Millisecond)
 		if got := a.take()[0]; got != 0 || time.Since(start) != 0 {
@@ -319,4 +320,168 @@ func TestLiveOpeningHoldStopsAndResumes(t *testing.T) {
 			t.Fatalf("after return %d at %s", got, time.Since(start))
 		}
 	})
+}
+
+// Interleave the original audio transport packets forty pictures late,
+// keeping their original timestamps. Both streams share one input pipe.
+func TestLiveDelayedSoundSingleTransport(t *testing.T) {
+	for _, src := range []string{"testsrc2", "color"} {
+		t.Run(src, func(t *testing.T) { testDelayedTransport(t, src) })
+	}
+}
+func testDelayedTransport(t *testing.T, src string) {
+	e := newRealEnv(t, WithoutHWDetection())
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	ts, err := exec.CommandContext(ctx, e.ffmpeg, "-v", "error", "-f", "lavfi", "-i", src+"=size=1920x1080:rate=50:d=8", "-f", "lavfi", "-i", "sine=frequency=1000:sample_rate=48000:d=8", "-af", "volume=enable='between(t,3,4)':volume=0", "-c:v", "libx264", "-preset", "ultrafast", "-threads", "2", "-bf", "0", "-g", "50", "-c:a", "aac", "-pes_payload_size", "0", "-mpegts_start_pid", "0x100", "-f", "mpegts", "-").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var packets [450][]byte
+	picture := 0
+	for ; len(ts) >= 188; ts = ts[188:] {
+		pid := int(ts[1]&31)<<8 | int(ts[2])
+		if pid == 0x100 && ts[1]&64 != 0 {
+			picture++
+		}
+		at := picture
+		if pid == 0x101 {
+			at += 40
+		}
+		packets[at] = append(packets[at], ts[:188]...)
+	}
+	if picture != 400 {
+		t.Fatalf("pictures %d", picture)
+	}
+	for _, burst := range []int{0, 100} {
+		t.Run(fmt.Sprintf("burst%d", burst), func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "video/mp2t")
+				start := time.Now()
+				for i, b := range packets {
+					if i > burst {
+						select {
+						case <-r.Context().Done():
+							return
+						case <-time.After(time.Until(start.Add(time.Duration(i-burst) * 20 * time.Millisecond))):
+						}
+					}
+					if _, err := w.Write(b); err != nil {
+						return
+					}
+					w.(http.Flusher).Flush()
+				}
+				<-r.Context().Done()
+			}))
+			defer srv.Close()
+			f := RawFormat{Width: 1920, Height: 1080, FPSNum: 50, FPSDen: 1, SampleRate: 48000, Channels: 2, PixelFormat: "yuv420p"}
+			d, err := e.m.StartDecoder(ctx, DecoderRequest{InputURL: srv.URL + "/late.ts", InputFormat: "mpegts", Format: f, Live: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer d.Close()
+			first, back := -1, -1
+			var startPTS time.Duration
+			for tick := range 260 {
+				frame, err := d.Next(ctx)
+				if err != nil {
+					t.Fatalf("picture %d: %v %.350s", tick, err, d.(*continuousDecoder).Diagnostics())
+				}
+				if tick == 0 {
+					startPTS = frame.SourcePTS
+				}
+				mediaTick := int((frame.SourcePTS - startPTS) / (20 * time.Millisecond))
+				loud := false
+				for i := 1; i < len(frame.PCM); i += 2 {
+					if v := int8(frame.PCM[i]); v > 4 || v < -4 {
+						loud = true
+						break
+					}
+				}
+				frame.ReleaseVideo()
+				if loud && first < 0 {
+					first = tick
+				}
+				if loud && mediaTick > 165 && back < 0 {
+					back = mediaTick
+				}
+			}
+			t.Logf("sound at %d, 4s marker at %d", first, back)
+			if first < 0 || first > 140 || back < 198 || back > 202 {
+				t.Errorf("late or unaligned sound: first=%d marker=%d", first, back)
+			}
+		})
+	}
+}
+
+func TestLiveOpeningExhaustedHoldStillPlaysSound(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := soundAlone{format: RawFormat{SampleRate: 48000, Channels: 2, FPSNum: 25, FPSDen: 1}, ticks: 150}
+		d := continuousDecoder{alone: &a, silentOpening: true, lastSound: time.Now(), catchUntil: time.Now().Add(-time.Millisecond)}
+		aq := make(chan decoderBuffer, 1)
+		aq <- decoderBuffer{data: bytes.Repeat([]byte{7}, a.need())}
+		d.joinOpeningSound(t.Context(), aq, &a.pcm, 6*time.Second)
+		if d.silentOpening || a.take()[0] != 7 {
+			t.Fatal("flowing sound discarded after the only hold")
+		}
+	})
+}
+
+func TestLiveSoundBehindFullPictureQueue(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		a := soundAlone{format: RawFormat{Width: 1920, Height: 1080, SampleRate: 48000, Channels: 2, FPSNum: 50, FPSDen: 1}, ticks: 40}
+		aq, vq := make(chan decoderBuffer, 2), make(chan decoderBuffer, 8)
+		d := continuousDecoder{alone: &a, silentOpening: true, vq: vq}
+		go func() {
+			for i := 0; i <= 40; i++ {
+				select {
+				case vq <- decoderBuffer{data: []byte{byte(i)}}:
+				case <-ctx.Done():
+					return
+				}
+				select {
+				case aq <- decoderBuffer{data: bytes.Repeat([]byte{byte(i + 1)}, 48000*4/50)}:
+				case <-ctx.Done():
+					return
+				}
+			}
+		}()
+		synctest.Wait()
+		d.joinOpeningSound(ctx, aq, &a.pcm, 800*time.Millisecond)
+		if got := a.take()[0]; got != 41 {
+			t.Fatalf("got sound %d with %d pictures waiting", got, len(vq))
+		}
+	})
+}
+
+func TestLiveInterleaveBound(t *testing.T) {
+	f := RawFormat{Width: 3840, Height: 2160, FPSNum: 50, FPSDen: 1}
+	d := continuousDecoder{alone: &soundAlone{format: f}}
+	defer func() {
+		for _, release := range d.interleave {
+			release()
+		}
+	}()
+	// Model the charge at full size without allocating 300 different pictures.
+	data := make([]byte, f.Width*f.Height*3/2)
+	for i := range liveInterleaveTicks {
+		if more := d.keepAhead(decoderBuffer{data: data}); more != (i+1 < liveInterleaveTicks) {
+			t.Fatalf("limit at %d", i)
+		}
+	}
+	size := 0
+	for _, b := range d.kept[0] {
+		size += len(b.data)
+	}
+	if size > 128<<20 || size > liveKeptBytes+len(d.interleave)*len(data) {
+		t.Fatalf("held %d bytes with %d extra slots", size, len(d.interleave))
+	}
+	for i := range liveInterleaveTicks {
+		b, err := d.receive(nil, nil, nil, false, liveVideoStarved)
+		if err != nil || len(b.data) != len(data) {
+			t.Fatalf("tick %d lost", i)
+		}
+	}
 }

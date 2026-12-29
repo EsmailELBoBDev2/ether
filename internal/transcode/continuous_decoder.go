@@ -58,8 +58,10 @@ type continuousDecoder struct {
 	// ns, 0 while not waiting); other is the queue of the stream it is not
 	// waiting for. Together they tell a starving stream from a quiet input.
 	waitingSince atomic.Int64
-	awaySince    atomic.Int64       // since when sound has come without a picture going in
-	flowing      atomic.Int64       // how long the other stream has gone on arriving, 0 while it stands still
+	awaySince    atomic.Int64 // since when sound has come without a picture going in
+	flowing      atomic.Int64 // how long the other stream has gone on arriving, 0 while it stands still
+	liveInput    bool
+	interleave   []func()
 	kept         [2][]decoderBuffer // taken out of a full queue to see whether more arrives
 	alone        *soundAlone        // goes on with the sound while the picture is away; assembler only
 	picturesIn   func() (PictureCount, bool)
@@ -197,7 +199,7 @@ func (m *Manager) startRawDecoderFor(st *hardwareState, ctx context.Context, r D
 	// ahead of the sockets by its own queues, so stamps may lead pictures by
 	// dozens; the queue holds far more than that.
 	pts := make(chan time.Duration, 4096)
-	d := &continuousDecoder{videoRoute: core.HWAccel{Name: AccelNone}, args: args, picturesIn: r.PicturesIn}
+	d := &continuousDecoder{liveInput: r.Live, videoRoute: core.HWAccel{Name: AccelNone}, args: args, picturesIn: r.PicturesIn}
 	if library != nil {
 		d.libraryRoute = library.route
 	}
@@ -498,17 +500,18 @@ func (m *Manager) continuousDecoderArgsFor(st *hardwareState, r DecoderRequest, 
 // the other stream goes on arriving. What was queued before says nothing: when
 // everything stops, the wait is the provider's.
 const (
-	liveStarvedAfter = 600 * time.Millisecond
-	liveStarvedPoll  = liveStarvedAfter / 6
-	liveQuietAfter   = 300 * time.Millisecond // without a new buffer the other stream has stopped too
-	liveFullOut      = 2 * liveStarvedAfter   // a full picture that went in has come out by then
-	livePicturesIn   = 3                      // pictures that go in and don't come out; fewer can be on their way
-	liveKeptMax      = 16                     // buffers, and
-	liveKeptBytes    = 32 << 20               // bytes taken out of a full queue
-	liveKeptSound    = 60 * 48000 * 4         // bytes of sound kept for a picture that is away
-	liveSoundAlone   = 3 * time.Second        // the picture may only be late: until then the reserve covers it
-	liveVideoStarved = 16                     // audio ticks queued while no picture arrives (~0.5 s)
-	liveAudioStarved = 6                      // pictures queued while no audio arrives
+	liveStarvedAfter    = 600 * time.Millisecond
+	liveStarvedPoll     = liveStarvedAfter / 6
+	liveQuietAfter      = 300 * time.Millisecond // without a new buffer the other stream has stopped too
+	liveFullOut         = 2 * liveStarvedAfter   // a full picture that went in has come out by then
+	livePicturesIn      = 3                      // pictures that go in and don't come out; fewer can be on their way
+	liveInterleaveTicks = 5 * 60                 // five seconds at 60 pictures/s, including repeats
+	liveKeptMax         = 16                     // buffers, and
+	liveKeptBytes       = 32 << 20               // bytes taken out of a full queue
+	liveKeptSound       = 60 * 48000 * 4         // bytes of sound kept for a picture that is away
+	liveSoundAlone      = 3 * time.Second        // the picture may only be late: until then the reserve covers it
+	liveVideoStarved    = 16                     // audio ticks queued while no picture arrives (~0.5 s)
+	liveAudioStarved    = 6                      // pictures queued while no audio arrives
 )
 
 // receive takes the next buffer from ch. With watch set it reports
@@ -528,6 +531,17 @@ func (d *continuousDecoder) receive(p *continuousProcess, ch, other chan decoder
 	}
 	if kept := d.kept[self]; len(kept) > 0 {
 		b := kept[0]
+		if self == 0 && b.data == nil {
+			// A picture beyond the byte budget still has a time and a
+			// sound tick. Show the nearest retained picture with it.
+			for _, next := range kept[1:] {
+				if next.data != nil {
+					b = next
+					RawFrame{videoBuffer: b.video}.RetainVideo()
+					break
+				}
+			}
+		}
 		kept[0] = decoderBuffer{}
 		d.kept[self] = kept[1:]
 		return b, nil
@@ -539,6 +553,10 @@ func (d *continuousDecoder) receive(p *continuousProcess, ch, other chan decoder
 		}
 		return b, nil
 	default:
+	}
+	var pictures chan decoderBuffer
+	if self == 1 && d.liveInput && len(d.kept[0]) < liveInterleaveTicks {
+		pictures = other
 	}
 	var poll <-chan time.Time
 	var wait starvation
@@ -563,6 +581,10 @@ func (d *continuousDecoder) receive(p *continuousProcess, ch, other chan decoder
 			}
 		}
 		select {
+		case picture, open := <-pictures:
+			if !open || !d.keepAhead(picture) {
+				pictures = nil
+			}
 		case out <- next:
 			d.alone.sent()
 			continue
@@ -685,7 +707,7 @@ func (d *continuousDecoder) arriving(w *starvation, stream int, other chan decod
 // it first.
 func (d *continuousDecoder) keep(stream int, queue chan decoderBuffer) bool {
 	kept := d.kept[stream]
-	if len(kept) >= liveKeptMax || len(kept) > 0 && (len(kept)+1)*len(kept[0].data) > liveKeptBytes {
+	if len(kept) >= liveKeptMax || len(kept) > 0 && (kept[0].data == nil || (len(kept)+1)*len(kept[0].data) > liveKeptBytes) {
 		return false
 	}
 	select {
@@ -696,6 +718,43 @@ func (d *continuousDecoder) keep(stream int, queue chan decoderBuffer) bool {
 	default:
 	}
 	return true
+}
+
+// FFmpeg writes both sockets from the same transport. A picture queue
+// left full while waiting for sound stops it reading the next audio PES.
+// Charge extra slots to the common raw budget, at most 128 MiB here.
+// If a large picture cannot fit, repeat a neighbour for that tick only.
+func (d *continuousDecoder) keepAhead(b decoderBuffer) bool {
+	kept := d.kept[0]
+	size := len(b.data)
+	slots := liveKeptBytes / max(1, size)
+	if len(kept) >= slots+len(d.interleave) && (len(kept)+1)*size <= 128<<20 {
+		if n, release := ReserveRawLookahead(d.alone.format, 0, 1); n != 0 {
+			d.interleave = append(d.interleave, release)
+		}
+	}
+	if len(kept) > 0 && len(kept) >= max(1, slots+len(d.interleave)) {
+		// Merge the closest pair in time. Keep earlier pictures in
+		// order rather than letting the whole queue run ahead of sound.
+		count, closest, at, next := 0, len(kept)+1, 0, len(kept)
+		for i := len(kept) - 1; i >= 0; i-- {
+			if kept[i].data == nil {
+				continue
+			}
+			count++
+			if next-i < closest {
+				closest, at = next-i, i
+			}
+			next = i
+		}
+		if count >= max(1, slots+len(d.interleave)) {
+			old := RawFrame{videoBuffer: kept[at].video}
+			old.ReleaseVideo()
+			kept[at] = decoderBuffer{}
+		}
+	}
+	d.kept[0] = append(kept, b)
+	return len(d.kept[0]) < liveInterleaveTicks
 }
 
 // keepSound takes all waiting sound out of its queue and keeps it for the picture. After
@@ -882,6 +941,9 @@ func (d *continuousDecoder) Close() error {
 		}
 		for frame := range d.frames {
 			frame.ReleaseVideo()
+		}
+		for _, release := range d.interleave {
+			release()
 		}
 		d.releaseLookahead()
 	})
@@ -1112,7 +1174,8 @@ func (d *continuousDecoder) joinOpeningSound(ctx context.Context, aq chan decode
 	}
 	// A steady stream trailing video cannot catch a moving target.
 	// Hold one picture only after two buffers prove sound is flowing.
-	// A lone buffer, a stopped track or an exhausted budget gets silence.
+	// Never discard flowing sound forever. After the one catch-up
+	// allowance, join the next complete tick even on a broken clock.
 	for offset < int64(need) {
 		if offset >= 0 && int64(len(d.pendingSound))+offset >= int64(need) {
 			*pcm = append(make([]byte, offset), d.pendingSound...)
@@ -1126,6 +1189,9 @@ func (d *continuousDecoder) joinOpeningSound(ctx context.Context, aq chan decode
 				break
 			}
 			d.pendingSound = append(d.pendingSound, b.data...)
+		}
+		if offset < 0 && !d.catchUntil.IsZero() && !time.Now().Before(d.catchUntil) {
+			offset = 0
 		}
 		if offset < 0 {
 			n := min(-offset, int64(len(d.pendingSound)))
@@ -1157,20 +1223,32 @@ func (d *continuousDecoder) openingBuffer(ctx context.Context, aq chan decoderBu
 			}
 			wait = time.After(left)
 		}
-		select {
-		case next, open := <-aq:
-			if !open {
+		var pictures chan decoderBuffer
+		if wait != nil && len(d.kept[0]) < liveInterleaveTicks {
+			pictures = d.vq
+		}
+		for {
+			select {
+			case next, open := <-aq:
+				if !open {
+					return b, false
+				}
+				b = next
+			case picture, open := <-pictures:
+				if !open || !d.keepAhead(picture) {
+					pictures = nil
+				}
+				continue
+			case <-ctx.Done():
+				return b, false
+			case <-wait:
 				return b, false
 			}
-			b = next
-		case <-ctx.Done():
-			return b, false
-		case <-wait:
-			return b, false
+			break
 		}
 	}
 	if !d.lastSound.IsZero() && d.catchUntil.IsZero() {
-		d.catchUntil = time.Now().Add(liveAlignLimit)
+		d.catchUntil = time.Now().Add(5 * time.Second) // flowing sound can arrive later than the clock tolerance
 	}
 	d.lastSound = time.Now()
 	return b, true

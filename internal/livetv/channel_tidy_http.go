@@ -30,6 +30,7 @@ type tidyResult struct {
 }
 
 func (s *Service) tidyRoutes(r chi.Router) {
+	s.sourceOrderRoutes(r)
 	r.Get("/tidy", func(w http.ResponseWriter, r *http.Request) {
 		p, err := readTidyPolicy(r.Context(), s.o.DB)
 		if err == nil && r.URL.Query().Has("all") {

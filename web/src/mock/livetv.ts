@@ -487,6 +487,7 @@ export function createLiveTVMock(titles: FakeTitle[], empty = false) {
     },
   );
   const tidyMock = createTidyMock();
+  const sourceOrders = new Map<string, string>();
   if (new URLSearchParams(window.location.search).has("tidyFixture")) {
     ["US| Harbor Sports FHD VIP", "US| Ridge FHD", "=== Weekend ==="].forEach((name, i) => {
       channels.push({
@@ -816,6 +817,26 @@ export function createLiveTVMock(titles: FakeTitle[], empty = false) {
           };
         }
       }
+    }
+    if (route === "POST /source-order") {
+      const { group, preference } = body as { group: object; preference?: string };
+      const key = JSON.stringify(group);
+      if (preference) sourceOrders.set(key, preference);
+      const example = {
+        channel: "Comets v Otters",
+        input: "Arena Live",
+        scan: "p",
+        height: 720,
+        rate: 60,
+      };
+      const examples = key.includes("Sports")
+        ? {
+            automatic: example,
+            motion: example,
+            resolution: { ...example, input: "Arena HD", height: 1080, rate: 30 },
+          }
+        : null;
+      return { body: { preference: sourceOrders.get(key) ?? "automatic", examples } };
     }
     if (["GET /tidy", "POST /tidy/preview", "POST /tidy/apply"].includes(route)) {
       const names = new Map(sources.map((s) => [s.id, s.name]));

@@ -1184,6 +1184,7 @@ function SourceHealth({ status }: { status?: SourceStatus }) {
         h.className,
       )}
     >
+      {status.first ? t("First choice") + " · " : ""}
       {h.label}
     </span>
   );

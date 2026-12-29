@@ -1,3 +1,4 @@
+import { SourceOrder } from "./SourceOrder";
 import { Button, Checkbox, toast } from "@braedonsaunders/appkit-ui";
 import { useEffect, useMemo, useState } from "react";
 import { t } from "../../i18n";
@@ -77,6 +78,7 @@ export function GroupActions({
           </Button>
         ),
       )}
+      {groups?.length === 1 && <SourceOrder group={groups[0]!} disabled={disabled} />}
     </>
   );
 }

@@ -304,6 +304,7 @@ export type SourceAuth = {
   output?: "ts" | "m3u8";
 };
 export type SourceStatus = {
+  first?: boolean;
   id: string;
   state: "unchecked" | "available" | "cooling_down" | "retry_ready" | "disabled" | string;
   failures?: number;

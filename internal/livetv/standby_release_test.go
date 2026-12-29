@@ -2,6 +2,7 @@ package livetv
 
 import (
 	"context"
+	"database/sql"
 	"log/slog"
 	"net/http"
 	"sync/atomic"
@@ -15,16 +16,6 @@ import (
 // The provider allows one line but has not told us its limit. It sends
 // pictures only after the original connection is actually released.
 func TestStandbyNeedsPrimaryLine(t *testing.T) {
-	owner := testService(t, Options{})
-	if _, err := owner.ImportSource(t.Context(), Source{ID: "account", Name: "Local", Playlist: "#EXTM3U\n#EXTINF:-1,Local\nhttp://provider.test/primary.ts\n"}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := owner.ImportSource(t.Context(), Source{ID: "other", Name: "Other", Playlist: "#EXTM3U\n#EXTINF:-1,Other\nhttp://provider.test/x.ts\n"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := owner.Close(); err != nil {
-		t.Fatal(err)
-	}
 	for _, kind := range []string{"fresh", "busy before", "busy after", "fills during", "four failures", "buffered"} {
 		t.Run(kind, func(t *testing.T) {
 			history := 0
@@ -34,7 +25,7 @@ func TestStandbyNeedsPrimaryLine(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
-				s := &Service{ctx: ctx, o: Options{DB: owner.o.DB, Now: time.Now, Logger: slog.New(slog.DiscardHandler)}, inputRelay: inputRelay{host: "unused.test", grants: make(map[[32]byte]*inputGrant), bySess: make(map[*session]*inputGrant)}}
+				s := &Service{ctx: ctx, o: Options{DB: standbyAccounts(t), Now: time.Now, Logger: slog.New(slog.DiscardHandler)}, inputRelay: inputRelay{host: "unused.test", grants: make(map[[32]byte]*inputGrant), bySess: make(map[*session]*inputGrant)}}
 				s.history.s = s
 				s.setSourceEntry("account", authEntry{at: time.Now()})
 				a := StreamSource{ID: "primary", URL: "http://provider.test/a.ts", Enabled: true, AuthSourceID: "account"}
@@ -193,4 +184,21 @@ func (d *lineDecoder) Next(ctx context.Context) (transcode.RawFrame, error) {
 	f, err := d.standbyTestDecoder.Next(ctx)
 	f.SourcePTSValid = true
 	return f, err
+}
+
+// Keep the two provider policy rows and the connection that reads them
+// inside this clock. A shared pgx connection can retain a bubble timer.
+func standbyAccounts(t *testing.T) *sql.DB {
+	t.Helper()
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec(`CREATE TABLE livetv_sources (id TEXT PRIMARY KEY, data TEXT);
+		INSERT INTO livetv_sources VALUES ('account','{"id":"account"}'), ('other','{"id":"other"}')`); err != nil {
+		t.Fatal(err)
+	}
+	return db
 }

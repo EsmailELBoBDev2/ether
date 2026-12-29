@@ -44,13 +44,6 @@ func (*relayWaitProbe) ProbeLive(context.Context, string) (*core.MediaInfo, erro
 }
 
 func TestRelayBackupWait(t *testing.T) {
-	owner := testService(t, Options{})
-	if _, err := owner.ImportSource(t.Context(), Source{ID: "account", Name: "Local", Playlist: "#EXTM3U\n#EXTINF:-1,Local\nhttp://provider.test/primary.ts\n"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := owner.Close(); err != nil {
-		t.Fatal(err)
-	}
 	for _, tc := range []struct {
 		name                 string
 		viewers, dead, delay int
@@ -114,7 +107,7 @@ func TestRelayBackupWait(t *testing.T) {
 				s := &Service{ctx: ctx, o: Options{Transcoder: &relayWaitProbe{fakeTranscoder: &fakeTranscoder{}}, HTTPClient: client, Now: time.Now, Logger: slog.New(slog.DiscardHandler)}, inputRelay: inputRelay{host: "unused.test", grants: make(map[[32]byte]*inputGrant), bySess: make(map[*session]*inputGrant)}}
 				s.history.s = s
 				if oneLine {
-					s.o.DB = owner.o.DB
+					s.o.DB = standbyAccounts(t)
 				}
 				c := Channel{ID: "channel", Kind: "iptv", OwnerStreamSources: true}
 				for i := 0; i < tc.dead+2; i++ {

@@ -15,13 +15,6 @@ import (
 )
 
 func TestConvertedBackupOrder(t *testing.T) {
-	owner := testService(t, Options{})
-	if _, err := owner.ImportSource(t.Context(), Source{ID: "account", Name: "Local", Playlist: "#EXTM3U\n#EXTINF:-1,Local\nhttp://provider.test/primary.ts\n"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := owner.Close(); err != nil {
-		t.Fatal(err)
-	}
 	for _, kind := range []string{"temporary", "509 retry", "509 exhausted", "slow", "old refusal", "458", "same line", "full after", "full before"} {
 		t.Run(kind, func(t *testing.T) {
 			temporary := kind == "temporary" || kind == "509 retry"
@@ -64,7 +57,7 @@ func TestConvertedBackupOrder(t *testing.T) {
 					c.StreamSources = append(c.StreamSources, StreamSource{ID: id, URL: "http://provider.test/" + id + ".ts", Enabled: true})
 				}
 				if kind == "509 retry" || exhausted {
-					s.o.DB = owner.o.DB
+					s.o.DB = standbyAccounts(t)
 					c.SourceID = "account"
 					c.StreamSources[0].AuthSourceID = "account"
 					c.StreamSources[1].AuthSourceID = "account"
@@ -80,13 +73,13 @@ func TestConvertedBackupOrder(t *testing.T) {
 					defer release()
 				}
 				if kind == "same line" {
-					s.o.DB = owner.o.DB
+					s.o.DB = standbyAccounts(t)
 					s.setSourceEntry("account", authEntry{limit: 1, at: start})
 					c.StreamSources[1].AuthSourceID = "account"
 					c.StreamSources[2].AuthSourceID = "account"
 				}
 				if kind == "full after" || kind == "full before" {
-					s.o.DB = owner.o.DB
+					s.o.DB = standbyAccounts(t)
 					s.setSourceEntry("account", authEntry{limit: 1, at: start})
 					release, err := s.acquireProviderInput(ctx, "account", "occupied", 1)
 					if err != nil {
@@ -206,13 +199,6 @@ func (p *pauseAccountLookup) Value(key any) any {
 }
 
 func TestStandbyBeforeParallelReplacement(t *testing.T) {
-	owner := testService(t, Options{})
-	if _, err := owner.ImportSource(t.Context(), Source{ID: "account", Name: "Local", Playlist: "#EXTM3U\n#EXTINF:-1,Local\nhttp://provider.test/primary.ts\n"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := owner.Close(); err != nil {
-		t.Fatal(err)
-	}
 	for _, tc := range []struct {
 		name         string
 		limit        int
@@ -225,7 +211,7 @@ func TestStandbyBeforeParallelReplacement(t *testing.T) {
 				ctx, cancel := context.WithCancel(t.Context())
 				s := &Service{ctx: ctx, o: Options{Now: time.Now, Logger: slog.New(slog.DiscardHandler), HTTPClient: &http.Client{Transport: lifecycleTransport(func(*http.Request) (*http.Response, error) { return nil, io.EOF })}}, inputRelay: inputRelay{host: "unused.test", grants: make(map[[32]byte]*inputGrant), bySess: make(map[*session]*inputGrant)}}
 				s.history.s = s
-				s.o.DB = owner.o.DB
+				s.o.DB = standbyAccounts(t)
 				s.setSourceEntry("account", authEntry{limit: tc.limit, at: time.Now()})
 				src := StreamSource{ID: "primary", URL: "http://provider.test/primary.ts", Enabled: true, AuthSourceID: "account"}
 				c := Channel{ID: "channel", SourceID: "account", Kind: "iptv", StreamSources: []StreamSource{src}}

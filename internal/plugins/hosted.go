@@ -1096,6 +1096,8 @@ func mapHostError(err error) error {
 			}
 		}
 		return f
+	case errors.Is(err, ErrJobsBusy):
+		return &wasm.Fault{Code: "jobs_busy", Message: core.JobsBusyMessage(err), RetryAfterSec: int64(core.JobsBusyRetrySeconds(err, 5))}
 	case errors.Is(err, context.DeadlineExceeded):
 		return &wasm.Fault{Code: string(wasm.StatusTimeout), Message: "host call timed out"}
 	default:

@@ -8,6 +8,7 @@ import (
 	"io"
 	"testing"
 
+	"github.com/braedonsaunders/ether/internal/blobcache"
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
@@ -92,5 +93,89 @@ func TestFetchToCacheStoresAPluginRelease(t *testing.T) {
 	}
 	if len(asked) != 2 {
 		t.Fatalf("opened %d times, want 2", len(asked))
+	}
+}
+
+// shortMedia announces more bytes than it has.
+type shortMedia struct {
+	releaseMedia
+	size int64
+}
+
+func (m shortMedia) Size() int64 { return m.size }
+
+// A release file that ends early, or one the library has no room for, is an
+// error and leaves nothing in the calling plugin's cache.
+func TestFetchToCacheKeepsNoPartOfAPluginRelease(t *testing.T) {
+	ctx := t.Context()
+	env := newTestEnv(t)
+	rec := installContent(t, env)
+	rec.Manifest.Ether.Permissions.Sources = "search"
+	var err error
+	if rec.ManifestRaw, err = json.Marshal(rec.Manifest); err != nil {
+		t.Fatal(err)
+	}
+	if err = env.m.store.upsert(ctx, rec); err != nil {
+		t.Fatal(err)
+	}
+	cache, err := blobcache.Open(t.TempDir(), blobcache.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cache.Close() })
+	library := core.PluginLibraryKey(rec.ID, "recording")
+	files := cache.Namespace(library, blobcache.Quota{})
+
+	const body = "123456789"
+	var limit int64
+	media := core.MediaSource(releaseMedia{bytes.NewReader([]byte(body))})
+	env.m.SetKindBackends(KindBackends{
+		CacheLimit: func(string, string) int64 { return limit },
+		CachePut: func(ctx context.Context, _, _, name string, r io.Reader) (string, error) {
+			size := int64(-1)
+			if known, ok := r.(interface{ ExpectedSize() int64 }); ok {
+				size = known.ExpectedSize()
+			}
+			ref, err := files.Put(ctx, name, r, size)
+			return string(ref), err
+		},
+		OpenRelease: func(context.Context, string, core.PluginReleaseRef, string) (core.MediaSource, error) {
+			return media, nil
+		},
+	})
+	h := env.m.HostFor(rec.ID)
+	fetch := func() error {
+		_, err := h.(*host).HTTPFetchToCache(ctx, FetchCacheRequest{
+			Release: &core.PluginReleaseRef{Plugin: "community.example.engine", ID: "r1"}, File: "disc.cue",
+			LibraryKey: library, Name: "disc.cue",
+		})
+		return err
+	}
+	empty := func(when string) {
+		t.Helper()
+		if held, blobs := files.Stats(); held != 0 || blobs != 0 {
+			t.Fatalf("%s: %d bytes in %d blobs were kept", when, held, blobs)
+		}
+	}
+
+	whole := media
+	media = shortMedia{releaseMedia{bytes.NewReader([]byte(body))}, int64(len(body)) + 1}
+	if err := fetch(); err == nil {
+		t.Fatal("a file that ended early was saved")
+	}
+	empty("short read")
+
+	media, limit = whole, int64(len(body))-1
+	if err := fetch(); !errors.Is(err, ErrQuotaExceeded) {
+		t.Fatalf("a full library: %v", err)
+	}
+	empty("full library")
+
+	limit = int64(len(body))
+	if err := fetch(); err != nil {
+		t.Fatalf("a file that just fits: %v", err)
+	}
+	if held, blobs := files.Stats(); held != int64(len(body)) || blobs != 1 {
+		t.Fatalf("saved %d bytes in %d blobs", held, blobs)
 	}
 }

@@ -137,6 +137,11 @@ func (s *Service) refreshLogins(ctx context.Context, src *Source, primary []Chan
 		}
 		// M3U tokens belong to the URL; primary HTTP credentials are never sent
 		// to the additional account's host.
+		// prepareLogins carries the account over only for the same login.
+		// Until its playlist is fully matched, keep its previous addresses.
+		if l.Account != nil {
+			src.loginStreams[l.ID] = nil
+		}
 		text, _, err := s.readURLWith(ctx, l.PlaylistURL, maxPlaylistBytes, nil, "playlist")
 		if err != nil {
 			l.Error = "could not fetch this login's playlist"
@@ -213,7 +218,11 @@ func (s *Service) writeLoginStreams(ctx context.Context, write guideImportWriter
 		if err := rows.Scan(&r.login, &r.key, &r.sealed); err != nil {
 			return false, err
 		}
-		raw, wanted := src.loginStreams[r.login][r.key]
+		streams, present := src.loginStreams[r.login]
+		if present && streams == nil {
+			continue // unread, unlike a removed login or a complete empty list
+		}
+		raw, wanted := streams[r.key]
 		if !wanted {
 			gone = append(gone, r)
 			continue

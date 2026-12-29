@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -655,4 +656,51 @@ func TestAnOldCountOfAProviderKeepsNobodyOut(t *testing.T) {
 	if s.recheckLogin(ctx, &src, src.ID, ProviderLogin{ID: "primary"}, &checked); asked != 5 || len(s.loginPool.silent) != 1 {
 		t.Fatalf("the next tune asked %d times, silent %v", asked-4, s.loginPool.silent)
 	}
+}
+
+func TestM3ULoginKeepsStreamsUntilRead(t *testing.T) {
+	const news = "#EXTM3U\n#EXTINF:-1 tvg-id=\"news\",News\nhttps://tv.example/news"
+	const sport = "\n#EXTINF:-1 tvg-id=\"sport\",Sport\nhttps://tv.example/sport"
+	var reply atomic.Value
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body := reply.Load().(string)
+		if body == "" {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		fmt.Fprint(w, body)
+	}))
+	defer up.Close()
+	ctx := t.Context()
+	s := testService(t, Options{HTTPClient: up.Client()})
+	src := Source{ID: "pool", Name: "Pool", Playlist: news + sport,
+		Logins: []ProviderLogin{{ID: "second", PlaylistURL: up.URL}}}
+	refresh := func(body string, rows int) {
+		t.Helper()
+		reply.Store(body)
+		if _, err := s.ImportSource(ctx, src); err != nil {
+			t.Fatal(err)
+		}
+		var n int
+		if err := s.o.DB.QueryRow("SELECT COUNT(*) FROM livetv_login_streams WHERE login_id='second'").Scan(&n); err != nil || n != rows {
+			t.Errorf("saved %d addresses, want %d, err %v", n, rows, err)
+		}
+	}
+	refresh(news+"2"+sport+"2", 2)
+	refresh("", 2)
+	first, err := s.leaseLogin(ctx, src.ID, "https://tv.example/news", nil)
+	if err != nil || first == nil || first.accountID != "primary" {
+		t.Fatalf("primary login: %v", err)
+	}
+	defer s.releaseLogin(first)
+	second, err := s.leaseLogin(ctx, src.ID, "https://tv.example/sport", nil)
+	if err != nil || second == nil || second.accountID != "second" || second.raw != "https://tv.example/sport2" {
+		t.Fatalf("second login after 503: %v", err)
+	}
+	s.releaseLogin(second)
+	src.Playlist = news
+	refresh("unreadable", 2)
+	refresh(news+"3", 1)
+	src.Logins = nil
+	refresh("", 0)
 }

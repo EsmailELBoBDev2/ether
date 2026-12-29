@@ -11,6 +11,8 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 )
@@ -217,5 +219,86 @@ func TestPluginTapSharesOneSourceAcrossChannels(t *testing.T) {
 	b.policy.sourceID = "another-owner"
 	if a.rootTapKey(followupStart, nil, nil) == b.rootTapKey(followupStart, nil, nil) {
 		t.Fatal("unrelated sources shared a plugin tap")
+	}
+}
+
+func TestPluginPiecesUseLastSourceAnswerDuringASilentRead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		transport := lifecycleTransport(func(req *http.Request) (*http.Response, error) {
+			return followupResponse(req, "MEDIA"), nil
+		})
+		client := &http.Client{Transport: transport}
+		s := &Service{o: Options{HTTPClient: client}, pluginStreamClient: client}
+		silent, checks := false, 0
+		policy := streamURLPolicy{
+			pluginID: "example.channels", sourceCDN: true,
+			source: runningPlaybackSource(func(ctx context.Context) (Source, error) {
+				checks++
+				if silent {
+					<-ctx.Done()
+					return Source{}, ctx.Err()
+				}
+				return Source{Kind: "plugin:example.channels/channels", PlaybackCDNDomains: []string{"panel.example"}}, nil
+			}),
+			authorize: func(ctx context.Context, _ string, target, start *url.URL, allowed func(string) bool) (context.Context, bool, bool, error) {
+				own := allowed != nil && allowed(target.Hostname())
+				if !own && (start == nil || allowed == nil || !allowed(start.Hostname())) {
+					return ctx, false, false, errStreamDestination
+				}
+				return ctx, true, own, nil
+			},
+		}
+		if err := policy.bindStart(t.Context(), followupStart); err != nil {
+			t.Fatal(err)
+		}
+		silent = true
+		o := &providerOrigin{s: s, policy: policy, source: followupStart}
+		began := time.Now()
+		for i := range 10 {
+			if data, err := o.get(t.Context(), followupPiece, 0, 0); err != nil || string(data) != "MEDIA" {
+				t.Fatalf("piece %d after %v: %v", i+1, time.Since(began), err)
+			}
+		}
+		if elapsed := time.Since(began); elapsed > 2*time.Second || checks != 2 {
+			t.Fatalf("ten pieces waited %v for %d source reads, including the start", elapsed, checks)
+		}
+	})
+}
+
+func TestPluginMediaKeepsSubtitlesKeysAndPackedPieces(t *testing.T) {
+	p := streamURLPolicy{pluginID: "example.channels"}
+	for _, row := range []struct {
+		name, body, contentType string
+		chunked                 bool
+	}{
+		{"WebVTT with a BOM", "\xef\xbb\xbfWEBVTT\n\n00:00.000 --> 00:01.000\nCaption\n", "text/vtt", false},
+		{"printable AES key", "0123456789abcdef", "text/html", false},
+		{"chunked printable AES key", "0123456789abcdef", "text/plain", true},
+		{"ID3 timed metadata", "ID3\x04\x00\x00\x00\x00\x00\x08TXXX\x00\x00\x00\x00", "application/id3", false},
+		{"ADTS packed audio", "\xff\xf1\x50\x80\x02\x9f\xfc\x00\x11\x22\x33\x44\x55\x66\x77\x88\x99", "audio/aac", true},
+		{"TTML subtitles", `<tt xmlns="http://www.w3.org/ns/ttml"><body><p>Caption</p></body></tt>`, "application/ttml+xml", true},
+		{"DASH playlist", `<?xml version="1.0"?><MPD><Period/></MPD>`, "application/dash+xml", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			res := followupResponse(nil, row.body)
+			res.Header.Set("Content-Type", row.contentType)
+			if row.chunked {
+				res.ContentLength = -1
+				res.TransferEncoding = []string{"chunked"}
+			}
+			defer func() { res.Body.Close() }()
+			if err := p.checkMedia(res); err != nil {
+				t.Fatal(err)
+			}
+			data, err := io.ReadAll(res.Body)
+			if err != nil || string(data) != row.body {
+				t.Fatalf("media changed after checking: % x, %v", data, err)
+			}
+		})
+	}
+	res := followupResponse(nil, `<?xml version="1.0"?><settings><name>Provider</name></settings>`)
+	defer func() { res.Body.Close() }()
+	if err := p.checkMedia(res); err == nil {
+		t.Fatal("an XML settings page was accepted as media")
 	}
 }

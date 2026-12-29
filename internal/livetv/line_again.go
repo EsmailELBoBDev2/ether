@@ -425,6 +425,11 @@ func (s *Service) askLineAgain(ctx context.Context, asks *lineAsks, c Channel, s
 	if asks.next == nil {
 		asks.next = map[string]lineTurn{}
 	}
+	// Beside each other one input can be told that the account is full and another only that it
+	// is refused: the first goes for them all until the turn has come.
+	if old, had := asks.next[account]; had && ofAccount(old.err) && !ofAccount(err) && (old.at.IsZero() || now.Before(old.at)) {
+		turn.err = old.err
+	}
 	asks.next[account] = turn
 	return true, !turn.since.IsZero() && s.inputRelay.door.beforeClose(c.ID, src.ID, turn.since.Add(lineNoticed))
 }

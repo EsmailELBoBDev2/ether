@@ -502,6 +502,23 @@ func TestTheInputsOfOneAccountShareTheTurns(t *testing.T) {
 // next, without a wait and however few turns are left. Only an answer that means a full
 // account goes for them all.
 func TestARefusedInputLeavesTheNextOneItsChance(t *testing.T) {
+	t.Run("full, then only refused", func(t *testing.T) {
+		// Inputs that are tried side by side: the later answer takes nothing back.
+		s := testService(t, Options{})
+		s.inputRelay.taps.fromBefore = map[string]time.Time{"p": time.Now().Add(time.Hour)}
+		asks, c := &lineAsks{}, Channel{ID: "c", SourceID: "p"}
+		for i, tc := range []struct {
+			status int
+			waits  bool
+		}{{http.StatusForbidden, false}, {458, true}, {http.StatusForbidden, true}} {
+			if again, _ := s.askLineAgain(t.Context(), asks, c, StreamSource{ID: fmt.Sprint(i)}, providerResponseError(tc.status)); !again {
+				t.Fatal(i, "no turn")
+			}
+			if _, waits := asks.turn("p", "next"); waits != tc.waits {
+				t.Errorf("after answer %d the next input waits: %t", i+1, waits)
+			}
+		}
+	})
 	o, media := strictMedia(t)
 	for _, convert := range []bool{false, true} {
 		for _, known := range []int{0, 1} {
@@ -533,6 +550,8 @@ func TestARefusedInputLeavesTheNextOneItsChance(t *testing.T) {
 					if status == http.StatusForbidden && (err != nil || next != 1) {
 						t.Error("the input that works was not asked")
 					}
+					// Once each, and once more at each turn. (Where the repeat ends in another
+					// answer, a 404 say, the next one may use that turn, too: once more each.)
 					if first+dead > 2+len(askAfterClose) {
 						t.Error("the others were asked again and again")
 					}

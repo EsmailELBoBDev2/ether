@@ -115,6 +115,7 @@ type Cache struct {
 	pendingUnlinks     []*entry // entries dropped in Put awaiting background unlink
 	pendingUnlinkBytes int64    // queued unlinks counted by disk-floor admission
 	roomUnlinkBytes    int64    // all dropped bytes not yet confirmed gone from disk
+	unlinkFailures     atomic.Uint64
 	floorEnabled       bool
 	floorOKSnap        bool
 	floorCapSnap       int64
@@ -1117,11 +1118,16 @@ func (c *Cache) SetBudgetBeforeEviction(budget int64, beforeEviction func()) {
 	}
 	var pending pendingCacheEvents
 	c.mu.Lock()
+	shrink := budget > 0 && (c.budget == 0 || budget < c.budget)
+	files := c.files
 	c.budget = max(budget, 0)
 	c.publishRoomLocked()
 	c.checkBudgetTransitionLocked(&pending)
 	c.mu.Unlock()
 	c.publishPendingEvents(pending)
+	if pool, ok := files.(interface{ RetryFailedUnlinks() }); shrink && ok {
+		pool.RetryFailedUnlinks()
+	}
 	if beforeEviction != nil {
 		beforeEviction()
 	}
@@ -1628,6 +1634,7 @@ func (c *Cache) finishDroppedLocked(e *entry, gone bool) {
 			c.stuck = make(map[stuckFile]int64)
 		}
 		c.stuck[stuckFile{e.rel.id, e.seg}] = e.size
+		c.unlinkFailures.Add(1)
 	}
 	c.publishRoomLocked()
 }
@@ -2087,6 +2094,11 @@ func (c *Cache) deleteFiles(victims []*entry, fromPending bool) error {
 		st := c.segmentLock(e.rel.id, e.seg)
 		st.Lock()
 		c.mu.Lock()
+		if c.closed {
+			c.mu.Unlock()
+			st.Unlock()
+			return ErrClosed
+		}
 		_, readded := e.rel.segs[e.seg]
 		c.mu.Unlock()
 		gone := readded

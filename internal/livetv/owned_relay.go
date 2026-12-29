@@ -1944,10 +1944,12 @@ func (p *relayProducer) recover(ctx context.Context, why string) {
 	}
 	// Only a provider outage needs a last look. A muxer that never
 	// produces a picture despite continuous input keeps the original end.
-	if h, ok := p.s.inputHealth(ss); !ok || liveInputOutage(h, p.tl.targetDuration()) {
-		p.tl.mu.Lock()
-		p.tl.lastRetry = p.tl.now()
-		p.tl.mu.Unlock()
+	if p.tl != nil {
+		if h, ok := p.s.inputHealth(ss); !ok || liveInputOutage(h, p.tl.targetDuration()) {
+			p.tl.mu.Lock()
+			p.tl.lastRetry = p.tl.now()
+			p.tl.mu.Unlock()
+		}
 	}
 	p.log.Warn("owned relay recovering", "reason", why, "input", cur.ID, "candidates", len(candidates))
 	var due time.Time // when an input may be opened again
@@ -1982,16 +1984,18 @@ func (p *relayProducer) recover(ctx context.Context, why string) {
 	}
 	// A refused early attempt has not reached the provider. Honour the
 	// door's next opening before calling a round the last one.
-	p.tl.mu.Lock()
-	if p.tl.stopRecovery != nil && !p.tl.recoverySince.IsZero() && !p.tl.lastRetry.Before(p.tl.recoverySince.Add(silentChannelEnd)) {
-		if due.IsZero() {
-			p.tl.endSilentLocked()
-			p.tl.mu.Unlock()
-			return
+	if p.tl != nil {
+		p.tl.mu.Lock()
+		if p.tl.stopRecovery != nil && !p.tl.recoverySince.IsZero() && !p.tl.lastRetry.Before(p.tl.recoverySince.Add(silentChannelEnd)) {
+			if due.IsZero() {
+				p.tl.endSilentLocked()
+				p.tl.mu.Unlock()
+				return
+			}
+			p.tl.lastRetry = p.tl.recoverySince
 		}
-		p.tl.lastRetry = p.tl.recoverySince
+		p.tl.mu.Unlock()
 	}
-	p.tl.mu.Unlock()
 	// Nothing opened: slate continues; the next deadline tries again.
 	p.mu.Lock()
 	p.startedAt = time.Now()

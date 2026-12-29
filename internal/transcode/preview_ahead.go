@@ -36,6 +36,8 @@ type PreviewAhead struct {
 	// now. It is asked before anything is looked at, and again and again while
 	// a frame is in work.
 	MayWork func(video *core.StreamInfo) bool
+	// WatchPlayback cancels an ahead frame as soon as a play starts.
+	WatchPlayback func(context.Context) (context.Context, context.CancelFunc)
 	// HeldParts is a cheap number that changes when more of a title gets here.
 	HeldParts func(input string) int
 	// Held returns the question whether the frame for a time can be made from
@@ -390,9 +392,21 @@ func (t *Thumbnails) aheadFrame(key string) (took time.Duration, ok bool) {
 	}
 	ctx, stop := t.watchAhead(ctx, video)
 	defer stop()
+	if ctx.Err() != nil {
+		return 0, false
+	}
 	started := time.Now()
 	frame, err := t.extractHeldPreview(ctx, src, at)
 	took = time.Since(started)
+	if left, ok := errors.AsType[*leftBehind](err); ok {
+		// This worker stays occupied until the old decoder is really gone.
+		// Closing the store does not have to wait for an unresponsive driver.
+		select {
+		case <-left.gone:
+		case <-t.ctx.Done():
+		}
+		return 0, false
+	}
 	t.log.Debug("seek preview made ahead", "key", key, "slot", at, "position", look.position, "elapsed", took, "bytes", len(frame), "err", err)
 	if ctx.Err() != nil || !t.aheadCurrent(key, title, src) {
 		return 0, false // it gave way, and may try again
@@ -445,6 +459,10 @@ func (t *Thumbnails) claimAhead(key string, duration time.Duration) (ctx context
 
 // watchAhead ends the frame in work when something else needs the server.
 func (t *Thumbnails) watchAhead(ctx context.Context, video *core.StreamInfo) (context.Context, context.CancelFunc) {
+	endPlaybackWatch := func() {}
+	if watch := t.ahead.WatchPlayback; watch != nil {
+		ctx, endPlaybackWatch = watch(ctx)
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	t.wg.Go(func() {
 		tick := time.NewTicker(aheadWatch)
@@ -461,7 +479,10 @@ func (t *Thumbnails) watchAhead(ctx context.Context, video *core.StreamInfo) (co
 			}
 		}
 	})
-	return ctx, cancel
+	return ctx, func() {
+		cancel()
+		endPlaybackWatch()
+	}
 }
 
 // publishAhead stores a frame for every mark that shows its keyframe, or notes

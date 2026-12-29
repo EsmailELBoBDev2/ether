@@ -1389,3 +1389,54 @@ func TestAheadLeavesTheFileAlone(t *testing.T) {
 		}
 	})
 }
+
+type stuckAheadRunner struct {
+	Runner
+	first  chan struct{}
+	gone   chan struct{}
+	starts atomic.Int32
+}
+
+func (r *stuckAheadRunner) Run(ctx context.Context, cmd Command) error {
+	if r.starts.Add(1) != 1 {
+		return r.Runner.Run(ctx, cmd)
+	}
+	close(r.first)
+	<-ctx.Done()
+	return &leftBehind{ctx.Err(), r.gone}
+}
+
+func TestAheadLeavesStuckProcessAloneBeforeNextFrame(t *testing.T) {
+	var runner *stuckAheadRunner
+	var startPlayback context.CancelFunc
+	inAheadBubble(t, func(o *ThumbOptions) {
+		runner = &stuckAheadRunner{Runner: o.Runner, first: make(chan struct{}), gone: make(chan struct{})}
+		o.Runner = runner
+		o.Ahead.WatchPlayback = func(ctx context.Context) (context.Context, context.CancelFunc) {
+			ctx, cancel := context.WithCancel(ctx)
+			startPlayback = cancel
+			return ctx, cancel
+		}
+	}, func(t *testing.T, r *aheadRig) {
+		src := r.source("first", time.Minute)
+		keyframesEvery(&src, 10*time.Second)
+		r.arrive(0, 10)
+		r.report(src, 0)
+		<-runner.first
+
+		// Another look becomes eligible as soon as the worker gives way.
+		startPlayback()
+		r.thumbs.mu.Lock()
+		r.thumbs.ahead.wakeLocked()
+		r.thumbs.mu.Unlock()
+		synctest.Wait()
+		if got := runner.starts.Load(); got != 1 {
+			t.Errorf("%d processes started before the first exited", got)
+		}
+		close(runner.gone)
+		synctest.Wait()
+		if got := runner.starts.Load(); got != 2 {
+			t.Errorf("got %d process starts after the first exited, want 2", got)
+		}
+	})
+}

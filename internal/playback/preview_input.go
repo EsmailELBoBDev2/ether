@@ -190,3 +190,33 @@ func (m *Manager) PreviewPlaybackBusy() bool {
 	}
 	return false
 }
+
+type previewAheadWatch struct{ cancel context.CancelFunc }
+
+// WatchPreviewAhead ends speculative preview work as soon as a play reserves
+// its opening. It does not participate in admission for requested previews.
+func (m *Manager) WatchPreviewAhead(parent context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(parent)
+	watch := &previewAheadWatch{cancel: cancel}
+	m.mu.Lock()
+	m.cancelPreviewAheadLocked()
+	m.previewAheadWatch = watch
+	if m.pendingN != 0 || m.pendingVersionSwitches != 0 || m.closed || m.draining {
+		cancel()
+	}
+	m.mu.Unlock()
+	return ctx, func() {
+		cancel()
+		m.mu.Lock()
+		if m.previewAheadWatch == watch {
+			m.previewAheadWatch = nil
+		}
+		m.mu.Unlock()
+	}
+}
+
+func (m *Manager) cancelPreviewAheadLocked() {
+	if watch := m.previewAheadWatch; watch != nil {
+		watch.cancel()
+	}
+}

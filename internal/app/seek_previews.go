@@ -54,8 +54,9 @@ func (a *App) previewsAhead(c config.Config) transcode.PreviewAhead {
 		MayWork: func(video *core.StreamInfo) bool {
 			return !a.playback.PreviewPlaybackBusy() && a.transcoder.MayPreviewAhead(video)
 		},
-		HeldParts: func(input string) int { return a.playback.HeldParts(input) },
-		Held:      func(input string) (func(time.Duration) bool, bool) { return a.playback.HeldPreviews(input) },
+		WatchPlayback: a.playback.WatchPreviewAhead,
+		HeldParts:     func(input string) int { return a.playback.HeldParts(input) },
+		Held:          func(input string) (func(time.Duration) bool, bool) { return a.playback.HeldPreviews(input) },
 		HeldInput: func(ctx context.Context, input string, at time.Duration) (string, func(), error) {
 			return a.playback.HeldPreviewInput(ctx, input, at)
 		},

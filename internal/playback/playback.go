@@ -405,6 +405,7 @@ type Manager struct {
 
 	cancelAvailabilityVerify context.CancelFunc // guarded by mu
 	pendingVersionSwitches   int                // guarded by mu
+	previewAheadWatch        *previewAheadWatch // guarded by mu
 
 	abandonedPrepares map[*flight]flightKey
 	cooldownFailures  *lru.Cache[flightKey, *core.PlaybackCooldownError]
@@ -1141,6 +1142,7 @@ func (m *Manager) reserve(ctx context.Context, user *core.User, caps core.Client
 	m.reservations[id] = viewingReservation{PlaySession: pending, localOnly: localOnly}
 	m.pending[user.ID]++
 	m.pendingN++
+	m.cancelPreviewAheadLocked()
 	if m.cancelAvailabilityVerify != nil {
 		m.cancelAvailabilityVerify()
 	}
@@ -2020,6 +2022,7 @@ func (m *Manager) prepare(ctx context.Context, id identity, user *core.User, cap
 			return nil, err
 		}
 		m.pendingVersionSwitches++
+		m.cancelPreviewAheadLocked()
 		if m.cancelAvailabilityVerify != nil {
 			m.cancelAvailabilityVerify()
 		}

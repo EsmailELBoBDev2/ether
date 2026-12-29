@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/ramcache"
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -434,6 +435,11 @@ func TestTidyPresentationBoundaries(t *testing.T) {
 	if s.cachedDisplayName(current) != shown.Name || ToFrontendChannel(shown).Name != shown.Name {
 		t.Fatal("event or frontend name")
 	}
+	event := &core.PlaySession{LiveChannel: &core.LiveChannel{ID: current.ID, Name: current.Name}, TitleName: "Afternoon show"}
+	view := s.sessionLabel(event)
+	if view.LiveChannel.Name != shown.Name || event.LiveChannel.Name != raw.Name || view.TitleName != event.TitleName {
+		t.Fatal("activity lost title or rewrote history")
+	}
 	draft := tidyRequest{Action: "clean", All: true, Restore: true}
 	draft.Revision = tidyCall(t, s, "preview", draft, 200).Revision
 	var edited Channel
@@ -443,5 +449,50 @@ func TestTidyPresentationBoundaries(t *testing.T) {
 	tidyCall(t, s, "apply", draft, 409)
 	if rule, err := readTidyPolicy(ctx, s.o.DB); err != nil || len(rule.Clean.Groups) == 0 {
 		t.Fatal("conflict saved a rule", err)
+	}
+}
+
+func TestTidyColdObserver(t *testing.T) {
+	ctx := t.Context()
+	observed := make(chan string, 2)
+	s := testService(t, Options{ObserveSession: func(p *core.PlaySession, _ bool, _ string) { observed <- p.LiveChannel.Name }})
+	if _, err := s.ImportSource(ctx, Source{ID: "local", Name: "Local", Playlist: m3uFixture("a=UK| Willow HD")}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := s.Channels(ctx)
+	if err != nil || len(rows) != 1 {
+		t.Fatal(rows, err)
+	}
+	applyGroupRule(t, s, tidyRequest{Action: "clean", All: true})
+	// Hold the rebuild gate to prove that neither a tune nor its
+	// observation waits on the first presentation snapshot.
+	s.lineupMu.Lock()
+	s.lineupRev = -1
+	s.tidyIndex.Store(nil)
+	raw, err := s.Channel(ctx, rows[0].ID)
+	if err != nil || raw.Name != rows[0].Name {
+		s.lineupMu.Unlock()
+		t.Fatal(raw, err)
+	}
+	p := &core.PlaySession{LiveChannel: &core.LiveChannel{ID: raw.ID, Name: raw.Name}}
+	s.o.ObserveSession(p, false, "")
+	s.publishNamed(raw.ID, raw.Name, func(name string) { observed <- name })
+	n := len(observed)
+	s.lineupMu.Unlock()
+	if n != 0 {
+		t.Fatal("premature name")
+	}
+	for range 2 {
+		select {
+		case name := <-observed:
+			if name != "Willow" {
+				t.Fatal(name)
+			}
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	if p.LiveChannel.Name != raw.Name {
+		t.Fatal("changed active session")
 	}
 }

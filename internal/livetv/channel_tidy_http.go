@@ -9,7 +9,6 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
-
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -209,6 +208,14 @@ func (s *Service) reviewLabels(ctx context.Context, r tidyRequest, save bool) (r
 	if !save {
 		return result, false, nil
 	}
+	// Exceptions can change the names reserved by a sibling. Recompute
+	// the final policy before the transaction, never under the writer.
+	if len(excluded) > 0 {
+		next, err = s.projectLabels(ctx, list, p, idx)
+		if err != nil {
+			return result, false, err
+		}
+	}
 	data, err := json.Marshal(p)
 	if err != nil {
 		return result, false, err
@@ -239,13 +246,15 @@ func (s *Service) reviewLabels(ctx context.Context, r tidyRequest, save bool) (r
 	if err = tx.Commit(); err != nil {
 		return result, false, err
 	}
+	s.lineupMu.Lock()
 	s.tidyArt.Store(idx)
-	if len(p.Clean.Groups) > 0 && len(excluded) == 0 {
+	if len(p.Clean.Groups) > 0 {
 		next.generation = gen + 1
 		s.tidyIndex.Store(next)
 	} else {
 		s.tidyIndex.Store(nil)
 	}
+	s.lineupMu.Unlock()
 	s.bumpLineup()
 	return result, false, nil
 }

@@ -184,6 +184,8 @@ type Service struct {
 	tidyIndex        atomic.Pointer[tidyLookup]
 	tidyArt          atomic.Pointer[channelLogoIndex]
 	tidyActive       atomic.Bool
+	labelUpdates     labelUpdates
+	labelEpoch       atomic.Int64
 	lineupMu         sync.Mutex
 	lineupIndex      []ChannelSummary
 	lineupOrders     map[string][]int
@@ -272,7 +274,7 @@ func New(o Options) (*Service, error) {
 		lineupUnix:    o.Now().Unix(),
 	}
 	if observe := o.ObserveSession; observe != nil {
-		s.o.ObserveSession = func(p *core.PlaySession, ended bool, problem string) { observe(s.sessionLabel(p), ended, problem) }
+		s.o.ObserveSession = s.withSessionLabel(observe)
 	}
 	s.pluginStreamClient = pluginClient
 	// Identity and wake channels stay stable across worker restarts. History
@@ -358,7 +360,8 @@ func (s *Service) LineupWritten(ctx context.Context) {
 // when another cluster node reports one (SetBus).
 func (s *Service) enabled(ctx context.Context) bool {
 	var exists, active bool
-	if err := s.o.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM livetv_channels LIMIT 1),EXISTS(SELECT 1 FROM livetv_cleanup_rules)`).Scan(&exists, &active); err != nil {
+	var generation int64
+	if err := s.o.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM livetv_channels LIMIT 1),EXISTS(SELECT 1 FROM livetv_cleanup_rules),generation FROM livetv_channel_epoch WHERE id=1`).Scan(&exists, &active, &generation); err != nil {
 		return false
 	}
 	if s.tidyActive.Swap(active) != active {
@@ -367,6 +370,10 @@ func (s *Service) enabled(ctx context.Context) bool {
 		} else {
 			s.tidyArt.Store(nil)
 		}
+	}
+	s.labelEpoch.Store(generation)
+	if active && s.tidyIndex.Load() != nil && s.labelsPending() {
+		s.updateLabels(nil)
 	}
 	if s.hasChannels.Swap(exists) != exists {
 		select {
@@ -566,6 +573,7 @@ func (s *Service) Close() error {
 		s.searchClosed = true
 		s.searchMu.Unlock()
 		s.appAvailabilityCancel()
+		s.labelUpdates.close()
 		<-s.appAvailabilityDone
 		s.guideCleanupCancel()
 		<-s.guideCleanupDone
@@ -884,7 +892,7 @@ func channelsWith(ctx context.Context, db store.Querier, shared *channelRecords)
 // DisplayChannel resolves what a viewer or the editor sees.
 func (s *Service) DisplayChannel(ctx context.Context, id string) (Channel, error) {
 	c, err := s.Channel(ctx, id)
-	if err != nil || !tidyEligible(c) {
+	if err != nil || !tidyEligible(c) || !s.tidyActive.Load() {
 		return c, err
 	}
 	cs := map[string]Channel{id: c}
@@ -3365,7 +3373,9 @@ func (s *Service) importSource(whole context.Context, src Source, lease *refresh
 		return src, err
 	}
 	cs, g := fetched.Channels, fetched.Guide
-	s.matchLogos(ctx, cs)
+	if idx := s.matchLogos(ctx, cs); idx != nil && s.tidyActive.Load() {
+		s.installTidyArt(idx)
+	}
 	g.Programmes = dedupeProgrammes(g.Programmes)
 	s.enrichImportedArtwork(ctx, g.Programmes)
 	if progress != nil {

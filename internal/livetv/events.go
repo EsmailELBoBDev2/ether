@@ -41,7 +41,7 @@ func (s *Service) cachedChannelInfo(channelID string) (name string, hasBackup bo
 	if enabled == 0 && c.StreamURL != "" {
 		enabled = 1
 	}
-	return s.cachedDisplayName(c), enabled > 1
+	return c.displayName(), enabled > 1
 }
 
 func (s *Service) cachedSourceName(sourceID string) string {
@@ -101,7 +101,7 @@ func (s *Service) emitChannelTuned(info SessionInfo, inputSource StreamSource, u
 	}
 	p := events.LiveTVChannelTunedPayload{
 		ChannelID:     c.ID,
-		ChannelName:   s.cachedDisplayName(c),
+		ChannelName:   c.displayName(),
 		ChannelNumber: c.Number,
 		SourceID:      srcID,
 		ProviderID:    providerID,
@@ -110,12 +110,15 @@ func (s *Service) emitChannelTuned(info SessionInfo, inputSource StreamSource, u
 		Username:      user.Username,
 		Client:        clientDisplayName(caps),
 	}
-	s.publishEvent(events.EventLiveTVChannelTuned, p, events.WithCorrelation(events.Correlation{
-		SessionID: info.ID,
-		ViewerID:  info.UserID,
-		ChannelID: c.ID,
-		SourceID:  srcID,
-	}))
+	s.publishNamed(c.ID, p.ChannelName, func(name string) {
+		p.ChannelName = name
+		s.publishEvent(events.EventLiveTVChannelTuned, p, events.WithCorrelation(events.Correlation{
+			SessionID: info.ID,
+			ViewerID:  info.UserID,
+			ChannelID: c.ID,
+			SourceID:  srcID,
+		}))
+	})
 }
 
 func (s *Service) emitChannelStopped(info SessionInfo, inputSource StreamSource, watchedMS, bytesServed int64, mode string) {
@@ -135,19 +138,22 @@ func (s *Service) emitChannelStopped(info SessionInfo, inputSource StreamSource,
 	}
 	p := events.LiveTVChannelStoppedPayload{
 		ChannelID:   c.ID,
-		ChannelName: s.cachedDisplayName(c),
+		ChannelName: c.displayName(),
 		SourceID:    srcID,
 		ViewerID:    info.UserID,
 		WatchedMS:   watchedMS,
 		BytesServed: bytesServed,
 		Mode:        mode,
 	}
-	s.publishEvent(events.EventLiveTVChannelStopped, p, events.WithCorrelation(events.Correlation{
-		SessionID: info.ID,
-		ViewerID:  info.UserID,
-		ChannelID: c.ID,
-		SourceID:  srcID,
-	}))
+	s.publishNamed(c.ID, p.ChannelName, func(name string) {
+		p.ChannelName = name
+		s.publishEvent(events.EventLiveTVChannelStopped, p, events.WithCorrelation(events.Correlation{
+			SessionID: info.ID,
+			ViewerID:  info.UserID,
+			ChannelID: c.ID,
+			SourceID:  srcID,
+		}))
+	})
 }
 
 func (s *Service) emitInputHealthEvent(g *inputGrant, ev UpstreamEvent, stalledAt time.Time) {
@@ -165,43 +171,49 @@ func (s *Service) emitInputHealthEvent(g *inputGrant, ev UpstreamEvent, stalledA
 	corr := events.WithCorrelation(events.Correlation{ChannelID: channelID, SourceID: sourceID})
 	switch ev.Kind {
 	case InputStalled:
-		s.publishEvent(events.EventLiveTVInputStalled, events.LiveTVInputStalledPayload{
-			ChannelID:      channelID,
-			ChannelName:    channelName,
-			SourceID:       sourceID,
-			Transport:      transport,
-			DataAgeMS:      ev.Health.DataAge.Milliseconds(),
-			ReserveDepthMS: ev.Health.ReserveDepth.Milliseconds(),
-			StallAfterMS:   ev.Health.StallAfter.Milliseconds(),
-			Reconnects:     ev.Health.Reconnects,
-		}, corr)
+		s.publishNamed(channelID, channelName, func(name string) {
+			s.publishEvent(events.EventLiveTVInputStalled, events.LiveTVInputStalledPayload{
+				ChannelID:      channelID,
+				ChannelName:    name,
+				SourceID:       sourceID,
+				Transport:      transport,
+				DataAgeMS:      ev.Health.DataAge.Milliseconds(),
+				ReserveDepthMS: ev.Health.ReserveDepth.Milliseconds(),
+				StallAfterMS:   ev.Health.StallAfter.Milliseconds(),
+				Reconnects:     ev.Health.Reconnects,
+			}, corr)
+		})
 	case InputRecovered:
 		var downtimeMS int64
 		if !stalledAt.IsZero() && !ev.At.IsZero() && ev.At.After(stalledAt) {
 			downtimeMS = ev.At.Sub(stalledAt).Milliseconds()
 		}
-		s.publishEvent(events.EventLiveTVInputRecovered, events.LiveTVInputRecoveredPayload{
-			ChannelID:   channelID,
-			ChannelName: channelName,
-			SourceID:    sourceID,
-			Transport:   transport,
-			DowntimeMS:  downtimeMS,
-			Reconnects:  ev.Health.Reconnects,
-		}, corr)
+		s.publishNamed(channelID, channelName, func(name string) {
+			s.publishEvent(events.EventLiveTVInputRecovered, events.LiveTVInputRecoveredPayload{
+				ChannelID:   channelID,
+				ChannelName: name,
+				SourceID:    sourceID,
+				Transport:   transport,
+				DowntimeMS:  downtimeMS,
+				Reconnects:  ev.Health.Reconnects,
+			}, corr)
+		})
 	case InputFailed:
 		errMsg := "upstream input lost"
 		if ev.Err != nil {
 			errMsg = ev.Err.Error()
 		}
-		s.publishEvent(events.EventLiveTVInputLost, events.LiveTVInputLostPayload{
-			ChannelID:   channelID,
-			ChannelName: channelName,
-			SourceID:    sourceID,
-			Transport:   transport,
-			Reconnects:  ev.Health.Reconnects,
-			Error:       errMsg,
-			HasBackup:   hasBackup,
-		}, corr)
+		s.publishNamed(channelID, channelName, func(name string) {
+			s.publishEvent(events.EventLiveTVInputLost, events.LiveTVInputLostPayload{
+				ChannelID:   channelID,
+				ChannelName: name,
+				SourceID:    sourceID,
+				Transport:   transport,
+				Reconnects:  ev.Health.Reconnects,
+				Error:       errMsg,
+				HasBackup:   hasBackup,
+			}, corr)
+		})
 	}
 }
 
@@ -209,14 +221,16 @@ func (s *Service) emitSourceFailover(c Channel, fromID, toID, reason, mode strin
 	if s == nil || s.o.Events == nil || fromID == toID {
 		return
 	}
-	s.publishEvent(events.EventLiveTVSourceFailover, events.LiveTVSourceFailoverPayload{
-		ChannelID:    c.ID,
-		ChannelName:  s.cachedDisplayName(c),
-		FromSourceID: fromID,
-		ToSourceID:   toID,
-		Reason:       reason,
-		Mode:         mode,
-	}, events.WithCorrelation(events.Correlation{ChannelID: c.ID, SourceID: toID}))
+	s.publishNamed(c.ID, c.displayName(), func(name string) {
+		s.publishEvent(events.EventLiveTVSourceFailover, events.LiveTVSourceFailoverPayload{
+			ChannelID:    c.ID,
+			ChannelName:  name,
+			FromSourceID: fromID,
+			ToSourceID:   toID,
+			Reason:       reason,
+			Mode:         mode,
+		}, events.WithCorrelation(events.Correlation{ChannelID: c.ID, SourceID: toID}))
+	})
 }
 
 const degradedStallsPerHour = 2.0
@@ -232,15 +246,17 @@ func (s *Service) emitSourceDegraded(h SourceHistory) {
 		return
 	}
 	channelName, _ := s.cachedChannelInfo(h.ChannelID)
-	s.publishEvent(events.EventLiveTVSourceDegraded, events.LiveTVSourceDegradedPayload{
-		ChannelID:        h.ChannelID,
-		ChannelName:      channelName,
-		SourceID:         h.SourceID,
-		DamagePerHour:    h.DamagePerHour(),
-		StallsPerHour:    h.StallsPerHour(),
-		MaxKeyframeGapMS: h.MaxKeyframeGap().Milliseconds(),
-		MediaSec:         h.MediaSeconds,
-	}, events.WithCorrelation(events.Correlation{ChannelID: h.ChannelID, SourceID: h.SourceID}))
+	s.publishNamed(h.ChannelID, channelName, func(name string) {
+		s.publishEvent(events.EventLiveTVSourceDegraded, events.LiveTVSourceDegradedPayload{
+			ChannelID:        h.ChannelID,
+			ChannelName:      name,
+			SourceID:         h.SourceID,
+			DamagePerHour:    h.DamagePerHour(),
+			StallsPerHour:    h.StallsPerHour(),
+			MaxKeyframeGapMS: h.MaxKeyframeGap().Milliseconds(),
+			MediaSec:         h.MediaSeconds,
+		}, events.WithCorrelation(events.Correlation{ChannelID: h.ChannelID, SourceID: h.SourceID}))
+	})
 }
 
 func (s *Service) emitSourceCooldown(channelID, sourceID string, failures int, errorClass string, retryAfter time.Time) {
@@ -356,4 +372,22 @@ func (s *Service) ChannelSourceNames(channelIDs []string) map[string]string {
 		}
 	}
 	return out
+}
+
+// Publish from a value copy after the first label build. Source health
+// callbacks can hold player locks, so they never wait on the database.
+func (s *Service) publishNamed(id, raw string, send func(string)) {
+	deliver := func() {
+		if l := s.tidyIndex.Load(); l != nil && s.tidyActive.Load() {
+			if t := l.byID[id]; automaticName(t) {
+				send(t.DisplayName)
+				return
+			}
+		}
+		send(raw)
+	}
+	if s.labelsPending() && s.updateLabels(deliver) {
+		return
+	}
+	deliver()
 }

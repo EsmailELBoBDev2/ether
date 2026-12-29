@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -153,6 +154,9 @@ func benchmarkTidyGroups(b *testing.B, file bool) {
 						case "direct":
 							var c Channel
 							c, err = s.DisplayChannel(q, ids[0])
+							if err == nil && (c.Logo == "https://img.invalid/w.png") != (state == "on") {
+								b.Fatal("guide logo", state, c.Logo)
+							}
 							if err == nil && (c.Name == "Willow 1") != (state == "on") {
 								b.Fatal(state, c.Name)
 							}
@@ -185,6 +189,13 @@ func benchmarkTidyGroups(b *testing.B, file bool) {
 					}
 					b.Logf("%d %s %s warm median=%v groups rebuilt=%d", size, state, op, (samples[9]+samples[10])/2, rebuilt)
 				}
+				// Attribute only live heap here. VmHWM above includes SQLite and
+				// garbage left over between reads and is a process high-water mark.
+				runtime.GC()
+				var mem runtime.MemStats
+				runtime.ReadMemStats(&mem)
+				b.Logf("%d %s live heap %.1fMiB after collection, process peak %.1fMiB", size, state, float64(mem.HeapAlloc)/(1<<20), tidyRSS("VmHWM:"))
+				runtime.KeepAlive(s)
 			}
 		})
 	}

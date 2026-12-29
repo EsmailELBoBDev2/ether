@@ -52,15 +52,25 @@ func labelBody(raw string) (name, region string) {
 }
 
 func readChannelLabel(raw string, now time.Time, zone *time.Location) channelLabel {
+	return readGroupLabel(raw, now, zone, nil)
+}
+
+func readGroupLabel(raw string, now time.Time, zone *time.Location, group *labelGroup) channelLabel {
 	l := channelLabel{Clean: raw}
 	if len(raw) > maxChannelLabelBytes || !utf8.ValidString(raw) {
 		return l
 	}
 	if isHeadingLabel(raw) {
+		if group != nil {
+			group.total++
+		}
 		l.Heading = true
 		return l
 	}
 	name, region := labelBody(raw)
+	if group != nil {
+		group.observeBody(name)
+	}
 	l.Region = region
 	l.Radio = labelRadio.MatchString(name)
 	l.Continuous = labelLoop.MatchString(raw)
@@ -107,6 +117,9 @@ func (g *labelGroup) observe(raw string) {
 		return
 	}
 	body, _ := labelBody(raw)
+	g.observeBody(body)
+}
+func (g *labelGroup) observeBody(body string) {
 	g.total++
 	if strings.HasPrefix(body, "HD ") {
 		g.leadingHD++
@@ -157,4 +170,19 @@ func (g *labelGroup) clean(l channelLabel, raw string) string {
 
 func isHeadingLabel(raw string) bool {
 	return len(raw) <= maxChannelLabelBytes && labelHeading.MatchString(strings.TrimSpace(raw))
+}
+
+// A frozen group needs the ambiguous spellings only. Keeping its complete
+// frequency table would retain every original playlist string after edits.
+func (g *labelGroup) freeze() {
+	var collisions map[string]int
+	for name, count := range g.names {
+		if count > 1 {
+			if collisions == nil {
+				collisions = map[string]int{}
+			}
+			collisions[name] = count
+		}
+	}
+	g.names = collisions
 }

@@ -1735,7 +1735,20 @@ func (s *Service) refreshLoop() {
 	if err := s.signalUnfinishedGuides(s.serviceContext()); err != nil && s.serviceContext().Err() == nil {
 		s.logger().Warn("Could not refresh the Live TV guide after an interrupted import", "error", err)
 	}
+	// Once per activation, reuse the same configured index as the owner
+	// preview. A failed fetch waits for the next normal source import.
+	triedArtwork := false
 	for {
+		if !s.tidyActive.Load() {
+			triedArtwork = false
+		} else if !triedArtwork {
+			triedArtwork = true
+			if s.tidyArt.Load() == nil {
+				if idx := s.reviewLogoIndex(s.serviceContext()); idx != nil {
+					s.installTidyArt(idx)
+				}
+			}
+		}
 		wait, armed := s.nextSourceRefreshWait(s.serviceContext())
 		if !armed {
 			select {

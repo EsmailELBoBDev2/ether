@@ -57,11 +57,11 @@ var labelSeed = maphash.MakeSeed()
 
 // Fold the fields that actually affect a label. Reordering SQL rows or
 // updating health and favourites must not change a group's evidence.
-func labelStamp(c ChannelSummary, selected, kept bool) uint64 {
+func labelStamp(c ChannelSummary, selected, kept bool, guideLogo string) uint64 {
 	return maphash.Comparable(labelSeed, struct {
-		ID, Name, Logo, Guide, GuideSource string
-		Selected, Kept, Owner, Custom      bool
-	}{c.ID, c.Name, c.Logo, c.GuideID, c.GuideSourceID, selected, kept, c.ownerLabel, c.customLogo})
+		ID, Name, Logo, Guide, GuideSource, GuideLogo string
+		Selected, Kept, Owner, Custom                 bool
+	}{c.ID, c.Name, c.Logo, c.GuideID, c.GuideSourceID, guideLogo, selected, kept, c.ownerLabel, c.customLogo})
 }
 
 func (l *tidyLookup) show(c Channel) Channel {
@@ -158,6 +158,7 @@ func (s *Service) projectLabels(ctx context.Context, list []ChannelSummary, poli
 	}
 	previous := s.tidyIndex.Load()
 	groups := map[tidyGroup][]int{}
+	artwork := map[guideKey]string{}
 	for i := range list {
 		c := &list[i]
 		if c.SourceID == "" || c.Kind != "iptv" || c.MergedInto != "" {
@@ -165,6 +166,39 @@ func (s *Service) projectLabels(ctx context.Context, list []ChannelSummary, poli
 		}
 		key := tidyGroup{SourceID: c.SourceID, Group: c.Group}
 		groups[key] = append(groups[key], i)
+		if c.GuideID != "" && !c.customLogo && (c.Logo == "" || c.Tidy != nil && c.Tidy.CleanLogo) && p.clean.matches(targetFromSummary(*c)) {
+			artwork[guideKey{summaryGuideSource(*c), c.GuideID}] = ""
+		}
+	}
+	// Read each mapped logo once, even when several stations share it.
+	// Include it in the group fingerprint so a guide-only import cannot
+	// leave the previous artwork on screen.
+	if len(artwork) > 0 {
+		rows, err := s.o.DB.QueryContext(ctx, `SELECT source_id,guide_id,logo FROM livetv_active_guide_channels WHERE logo<>''`)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var k guideKey
+			var logo string
+			if err := rows.Scan(&k.source, &k.guide, &logo); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			if _, wanted := artwork[k]; wanted {
+				artwork[k] = logo
+			}
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+	}
+	logoFor := func(c ChannelSummary) string {
+		if c.GuideID == "" {
+			return ""
+		}
+		return artwork[guideKey{summaryGuideSource(c), c.GuideID}]
 	}
 	for key, positions := range groups {
 		if err := ctx.Err(); err != nil {
@@ -176,7 +210,7 @@ func (s *Service) projectLabels(ctx context.Context, list []ChannelSummary, poli
 			c := rawSummary(list[i])
 			selected := p.clean.matches(targetFromSummary(c))
 			active = active || selected
-			e.stamp += labelStamp(c, selected, p.keep[c.ID])
+			e.stamp += labelStamp(c, selected, p.keep[c.ID], logoFor(c))
 			if p.keep[c.ID] {
 				lookup.byID[c.ID] = &ChannelTidy{KeepOriginal: true}
 			}
@@ -199,40 +233,26 @@ func (s *Service) projectLabels(ctx context.Context, list []ChannelSummary, poli
 		lookup.groups[key] = e
 		lookup.rebuilt++
 		g := &e.labelGroup
-		for _, i := range positions {
-			c := rawSummary(list[i])
-			if p.clean.matches(targetFromSummary(c)) {
-				g.observe(c.Name)
-			}
-		}
 		labels := make([]channelLabel, len(positions))
 		for j, i := range positions {
 			c := rawSummary(list[i])
-			labels[j] = readChannelLabel(c.Name, p.now, nil)
+			if p.clean.matches(targetFromSummary(c)) {
+				labels[j] = readGroupLabel(c.Name, p.now, nil, g)
+			}
+		}
+		for j, i := range positions {
+			c := rawSummary(list[i])
 			if c.ownerLabel || p.keep[c.ID] || !p.clean.matches(targetFromSummary(c)) {
 				g.count(c.Name)
 			} else {
 				g.count(g.proposed(labels[j]))
 			}
 		}
-		for start := 0; start < len(positions); start += 200 {
-			part := positions[start:min(start+200, len(positions))]
-			var guide []Channel
-			for _, i := range part {
-				c := rawSummary(list[i])
-				if c.GuideID != "" && c.Logo == "" && !c.customLogo {
-					guide = append(guide, Channel{ID: c.ID, SourceID: c.SourceID, GuideID: c.GuideID, GuideSourceID: c.GuideSourceID})
-				}
-			}
-			var logos map[string]string
-			if len(guide) > 0 {
-				logos = s.GuideChannelLogos(ctx, guide)
-			}
-			for j, i := range part {
-				c := rawSummary(list[i])
-				if t := p.presentation(c, labels[start+j], g, logos[c.ID]); t != nil {
-					lookup.byID[c.ID] = t
-				}
+		g.freeze()
+		for j, i := range positions {
+			c := rawSummary(list[i])
+			if t := p.presentation(c, labels[j], g, logoFor(c)); t != nil {
+				lookup.byID[c.ID] = t
 			}
 		}
 	}

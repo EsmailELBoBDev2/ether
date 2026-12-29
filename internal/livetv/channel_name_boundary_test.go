@@ -47,7 +47,7 @@ func TestChannelNameBoundaries(t *testing.T) {
  defaultAutoBackupName channelRegion MatchGuides channelGuideNames shortlist aiGuideMatches
  planGuideChannels commitGuideReview refreshSnapshotMetadata parseM3U mergeXMLGuide formatXMLTV
  syncMergedDonorInput saveChannelWithMerges sameButForLabels PreviewChannelMerge
- channelSummaries channelMatches matchLogos targetFromChannel targetFromSummary
+ channelSummaries summaryRows channelMatches matchLogos targetFromChannel targetFromSummary
  personalChannel typedBeforeUpdate tuneWithSession TuneDirectStream
  matchLoginLineup validateChannel filterLineup channelFromSummary prepareImportedChannels nameCandidates
  refreshShowcaseChannel ShowcaseLogo sourceName CurrentProgrammeForWatch xtreamChannels

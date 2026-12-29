@@ -183,6 +183,10 @@ type Service struct {
 	labelWake        chan struct{}
 	tidyIndex        atomic.Pointer[tidyLookup]
 	tidyActive       atomic.Bool
+	summaryMu        sync.Mutex
+	summaryList      []ChannelSummary
+	summaryRev       int64
+	summaryClaimed   bool
 	lineupMu         sync.Mutex
 	lineupIndex      []ChannelSummary
 	lineupOrders     map[string][]int

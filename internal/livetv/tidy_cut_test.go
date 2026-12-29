@@ -120,3 +120,44 @@ func assertTidyRestored(t *testing.T, s *Service) {
 		t.Fatal(p, err)
 	}
 }
+
+func TestTidyExactNumber(t *testing.T) {
+	ctx := core.WithLiveApp(t.Context(), "plex")
+	s, a, _ := tidyPair(t, Options{})
+	numbers := []string{"7É", "7E", "١٢٣", "975.1"}
+	for i, number := range numbers {
+		c := Channel{ID: "station-" + number, SourceID: a.SourceID, Name: "Station " + number, Number: number, Enabled: true, Kind: "iptv", StreamURL: "https://example.invalid/" + string(rune('a'+i))}
+		if _, err := s.SaveChannel(ctx, c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	applyGroupRule(t, s, tidyRequest{All: true})
+	// Isolate the tune from independent background lineup readers.
+	cold, err := New(Options{DB: s.o.DB, WorkAllowed: func() bool { return false }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cold.Close()
+	for _, number := range numbers {
+		c, err := cold.lookupAllowedChannel(ctx, ownerUser(), number, true)
+		if err != nil || c.ID != "station-"+number {
+			t.Errorf("number %q got %q: %v", number, c.ID, err)
+		}
+	}
+	if cold.tidyIndex.Load() != nil {
+		t.Fatal("tuning built display names")
+	}
+	cold.summaryMu.Lock()
+	raw := cold.summaryList
+	cold.summaryMu.Unlock()
+	list, err := cold.channelSummaries(ctx)
+	if err != nil || len(raw) == 0 || len(list) != len(raw) || &list[0] != &raw[0] {
+		t.Fatal("display did not reuse tune summaries", err)
+	}
+	for _, number := range numbers {
+		c, err := cold.lookupAllowedChannel(ctx, ownerUser(), number, true)
+		if err != nil || c.ID != "station-"+number {
+			t.Errorf("warm number %q got %q: %v", number, c.ID, err)
+		}
+	}
+}

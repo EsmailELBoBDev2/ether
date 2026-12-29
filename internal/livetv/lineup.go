@@ -129,69 +129,38 @@ func channelTieLess(a, b ChannelSummary) bool {
 	return a.ID < b.ID
 }
 
-// Number tunes use the existing SQLite expression index or PostgreSQL
-// search index. Recheck the exact number before applying normal permissions.
+// A tune can use the sorted rows before the display pass, even while it
+// runs. Only read immutable fields by pointer here. Copying an entire row
+// would race with the display pass filling in names and group memberships.
 func (s *Service) numberCandidates(ctx context.Context, key string) ([]ChannelSummary, error) {
-	query := "SELECT id,coalesce(json_extract(data,'$.sourceId'),'') FROM livetv_channels WHERE lower(coalesce(json_extract(data,'$.number'),''))=lower(?) AND json_extract(data,'$.number')=?"
-	args := []any{key, key}
-	if store.DialectOf(s.o.DB) == store.Postgres {
-		query = "SELECT id,coalesce(data::jsonb->>'sourceId','') FROM livetv_channels WHERE data::jsonb->>'number'=?"
-		// The indexed document includes a compact copy of the number.
-		if strings.ContainsAny(key, "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz") {
-			query += " AND to_tsvector('simple', livetv_channel_search_text(data::jsonb->>'name', data::jsonb->>'number', data::jsonb->>'guideId')) @@ plainto_tsquery('simple',regexp_replace(lower(?), '[^[:alnum:]]+', '', 'g'))"
-		} else {
-			args = args[:1]
-		}
-	}
-	rows, err := s.o.DB.QueryContext(ctx, query, args...)
+	rev, err := tidyGeneration(ctx, s.o.DB)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var out []ChannelSummary
-	for rows.Next() {
-		var c ChannelSummary
-		if err := rows.Scan(&c.ID, &c.SourceID); err != nil {
-			return nil, err
-		}
-		out = append(out, c)
-	}
-	sort.Slice(out, func(i, j int) bool { return channelTieLess(out[i], out[j]) })
-	return out, rows.Err()
-}
-
-func (s *Service) channelSummaries(ctx context.Context) ([]ChannelSummary, error) {
-	prevGroupRev, prevGroupIdx := s.getOwnerGroupCacheState()
-	var rev int64
-	var rawGroups, rules string
-	labelRev := int64(-1)
-	if lookup := s.tidyIndex.Load(); lookup != nil {
-		labelRev = lookup.generation
-	}
-	if err := s.o.DB.QueryRowContext(ctx,
-		`SELECT generation, CASE WHEN generation=? THEN '' ELSE COALESCE((SELECT data FROM livetv_owner_groups WHERE id=1),'[]') END,CASE WHEN generation=? THEN '' ELSE COALESCE((SELECT data FROM livetv_cleanup_rules WHERE id=1),'') END FROM livetv_channel_epoch WHERE id=1`,
-		prevGroupRev, labelRev,
-	).Scan(&rev, &rawGroups, &rules); err != nil {
+	rows, err := s.summaryRows(ctx, rev, false)
+	if err != nil {
 		return nil, err
 	}
-	s.lineupMu.Lock()
-	if s.lineupIndex != nil && s.lineupRev == rev {
-		cached := s.lineupIndex
-		s.lineupMu.Unlock()
-		if prevGroupIdx == nil || rev != prevGroupRev {
-			decoded, err := s.loadOwnerGroupIndexWithTargets(ctx, rev, rawGroups, targetsFromSummaries(cached))
-			if err != nil {
-				return nil, err
-			}
-			s.setOwnerGroupCacheState(rev, decoded)
+	var matches []ChannelSummary
+	for i := range rows {
+		c := &rows[i]
+		if c.Number == key && c.Enabled && c.MergedInto == "" {
+			matches = append(matches, ChannelSummary{ID: c.ID})
 		}
-		return cached, nil
 	}
-	defer s.lineupMu.Unlock()
-	if labelRev == rev {
-		if err := s.o.DB.QueryRowContext(ctx, "SELECT COALESCE((SELECT data FROM livetv_cleanup_rules WHERE id=1),'')").Scan(&rules); err != nil {
-			return nil, err
+	return matches, nil
+}
+
+// Both views share one backing array. Only one display builder can claim
+// it for decoration. A retry after a failed build starts from fresh rows.
+func (s *Service) summaryRows(ctx context.Context, rev int64, display bool) ([]ChannelSummary, error) {
+	s.summaryMu.Lock()
+	defer s.summaryMu.Unlock()
+	if s.summaryList != nil && s.summaryRev == rev && (!display || !s.summaryClaimed) {
+		if display {
+			s.summaryClaimed = true
 		}
+		return s.summaryList, nil
 	}
 	rows, err := s.o.DB.QueryContext(ctx, `SELECT data FROM livetv_channels`)
 	if err != nil {
@@ -199,7 +168,7 @@ func (s *Service) channelSummaries(ctx context.Context) ([]ChannelSummary, error
 	}
 	// After decoration the count is unchanged. Growing from scratch at
 	// 200k rows retains several generations of this large backing array.
-	out := make([]ChannelSummary, 0, max(1024, len(s.lineupIndex)))
+	out := make([]ChannelSummary, 0, max(1024, len(s.summaryList)))
 	for rows.Next() {
 		var b []byte
 		if err = rows.Scan(&b); err != nil {
@@ -250,6 +219,57 @@ func (s *Service) channelSummaries(ctx context.Context) ([]ChannelSummary, error
 	}
 	rows.Close()
 
+	// Natural channel number order, matching AllowedChannels across every
+	// frontend, then source and ID.
+	sort.SliceStable(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		if cmp := a.numberKey.compare(b.numberKey); cmp != 0 {
+			return cmp < 0
+		}
+		return channelTieLess(a, b)
+	})
+	s.summaryList, s.summaryRev, s.summaryClaimed = out, rev, display
+	return out, nil
+}
+
+func (s *Service) channelSummaries(ctx context.Context) ([]ChannelSummary, error) {
+	prevGroupRev, prevGroupIdx := s.getOwnerGroupCacheState()
+	var rev int64
+	var rawGroups, rules string
+	labelRev := int64(-1)
+	if lookup := s.tidyIndex.Load(); lookup != nil {
+		labelRev = lookup.generation
+	}
+	if err := s.o.DB.QueryRowContext(ctx,
+		`SELECT generation, CASE WHEN generation=? THEN '' ELSE COALESCE((SELECT data FROM livetv_owner_groups WHERE id=1),'[]') END,CASE WHEN generation=? THEN '' ELSE COALESCE((SELECT data FROM livetv_cleanup_rules WHERE id=1),'') END FROM livetv_channel_epoch WHERE id=1`,
+		prevGroupRev, labelRev,
+	).Scan(&rev, &rawGroups, &rules); err != nil {
+		return nil, err
+	}
+	s.lineupMu.Lock()
+	if s.lineupIndex != nil && s.lineupRev == rev {
+		cached := s.lineupIndex
+		s.lineupMu.Unlock()
+		if prevGroupIdx == nil || rev != prevGroupRev {
+			decoded, err := s.loadOwnerGroupIndexWithTargets(ctx, rev, rawGroups, targetsFromSummaries(cached))
+			if err != nil {
+				return nil, err
+			}
+			s.setOwnerGroupCacheState(rev, decoded)
+		}
+		return cached, nil
+	}
+	defer s.lineupMu.Unlock()
+	if labelRev == rev {
+		if err := s.o.DB.QueryRowContext(ctx, "SELECT COALESCE((SELECT data FROM livetv_cleanup_rules WHERE id=1),'')").Scan(&rules); err != nil {
+			return nil, err
+		}
+	}
+	out, err := s.summaryRows(ctx, rev, true)
+	if err != nil {
+		return nil, err
+	}
+
 	groupIdx := prevGroupIdx
 	if groupIdx == nil || rev != prevGroupRev {
 		var targets []channelRuleTarget
@@ -296,15 +316,6 @@ func (s *Service) channelSummaries(ctx context.Context) ([]ChannelSummary, error
 	}
 	s.tidyIndex.Store(labels)
 	s.tidyActive.Store(labels != nil)
-	// Natural channel number order, matching AllowedChannels across every
-	// frontend, then source and ID.
-	sort.SliceStable(out, func(i, j int) bool {
-		a, b := out[i], out[j]
-		if cmp := a.numberKey.compare(b.numberKey); cmp != 0 {
-			return cmp < 0
-		}
-		return channelTieLess(a, b)
-	})
 	// Cache numeric/name/id/source orders once per lineup generation. Paging
 	// never sorts 10,000 channels, and equal keys keep a stable ID tie-break.
 	folded := make([]string, len(out))

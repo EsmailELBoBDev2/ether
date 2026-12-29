@@ -28,3 +28,18 @@ func TestActiveMediaSessions(t *testing.T) {
 		t.Fatalf("want only HLS and HTTP encoders with recent media, got %+v", rows)
 	}
 }
+
+func TestOwnsPlexExecutionMatchesLocalInput(t *testing.T) {
+	m := &Manager{
+		sessions:     map[string]*Session{"hls": {activitySourceID: "source"}},
+		httpSessions: map[string]*httpSession{"http": {req: core.HLSRequest{ActivitySourceID: "source"}}},
+	}
+	for _, id := range []string{"hls", "http"} {
+		if !m.OwnsPlexExecution(id, "source") || m.OwnsPlexExecution(id, "replacement") {
+			t.Fatalf("%s ownership must match the source", id)
+		}
+	}
+	if m.OwnsPlexExecution("gone", "source") {
+		t.Fatal("missing encoder still owns the source")
+	}
+}

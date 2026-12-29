@@ -167,6 +167,13 @@ func (c *brokerCluster) reconcileExternal(ctx context.Context, s *brokerSession)
 	var err error
 	if ps, exists := b.deps.Playback.Session(s.playID); exists && ps != nil && ps.Liveness != core.SessionLivenessStopped {
 		owned, err = c.store.touchExternal(ctx, s.public.ID, b.deps.Now())
+		// A full server may have declined offload or taken the conversion
+		// back. Only its own encoder can vouch for that exact input.
+		if err == nil && !owned && !localExecution && b.canFallbackLocally() {
+			if local, ok := b.deps.Transcoder.(PlexExecutionOwner); ok {
+				localExecution = local.OwnsPlexExecution(s.public.ID, s.playID)
+			}
+		}
 		// Another frontend can publish a decision under the same public ID.
 		// Keep the preparation feeding this frontend's live execution.
 		if err == nil && localExecution {

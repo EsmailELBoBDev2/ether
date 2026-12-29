@@ -6,6 +6,24 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
+// OwnsPlexExecution checks the actual encoder input. A new decision can
+// reuse the public session ID for a different playback source.
+func (m *Manager) OwnsPlexExecution(id, playID string) bool {
+	if playID == "" {
+		return false
+	}
+	hs, _ := m.Session(id)
+	switch s := hs.(type) {
+	case *Session:
+		return s.activitySourceID == playID
+	case *httpSession:
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.req.ActivitySourceID == playID
+	}
+	return false
+}
+
 // ActiveMediaSessions snapshots local encoders with recent client media demand.
 // Playlist polls and encoder creation do not update the media clock.
 func (m *Manager) ActiveMediaSessions() []*core.PlaySession {

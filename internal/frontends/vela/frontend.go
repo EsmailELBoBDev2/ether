@@ -26,7 +26,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/authhdr"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
@@ -655,7 +654,7 @@ func failWithPolicy(w http.ResponseWriter, policy any, viewer *frontend.Viewer, 
 		problem(w, 409, "playback", "seek_unavailable")
 	case errors.Is(err, frontend.ErrRowViewStale), errors.Is(err, frontend.ErrLiveGuideStale):
 		problem(w, 409, "conflict", "cursor_expired")
-	case errors.As(err, new(*core.ViewerStreamLimitError)):
+	case errors.As(err, new(*frontend.ViewerStreamLimitError)):
 		w.Header().Set("X-Ether-Media-Error", frontend.PlaybackCapacityCode)
 		problemMessage(w, http.StatusServiceUnavailable, "capacity", frontend.PlaybackCapacityCode, frontend.PlaybackStreamLimitMessage(acceptLanguage))
 	case errors.Is(err, frontend.ErrTooManyTranscodes), errors.Is(err, frontend.ErrTranscodeCapacity), errors.Is(err, frontend.ErrStreamLimit), errors.Is(err, frontend.ErrSessionBusy):

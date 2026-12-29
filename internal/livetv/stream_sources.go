@@ -1385,6 +1385,10 @@ func (s *Service) startIPTV(ctx context.Context, ss *session, relaySeed *steadyL
 		}
 		ss.info.MediaInfo, ss.relayInfo = nil, nil
 		ss.startDeadline = time.Time{}
+		if soleInput && index == 0 && relaySeed == nil && ctx.Value(dvrTuneKey{}) == nil && ctx.Err() == nil && s.joinRecoveringRelay(ss, grantSrc, headers) {
+			// The producer retains its own input and reports its own recovery.
+			return nil
+		}
 		// ffmpeg and ffprobe read this input through a loopback grant, never
 		// with the provider URL or headers on their command line.
 		var spent, openingWait time.Duration

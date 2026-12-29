@@ -203,6 +203,7 @@ func (s *Service) reviewLabels(ctx context.Context, r tidyRequest, save bool) (r
 			p.Keep = map[string]bool{}
 		}
 		for id := range ids {
+			delete(p.Allow, id)
 			if r.Restore {
 				p.Keep[id] = true
 			} else {
@@ -236,6 +237,15 @@ func (s *Service) reviewLabels(ctx context.Context, r tidyRequest, save bool) (r
 		return result, false, ErrChannelChanged
 	}
 	p.change(change)
+	includeMatch := match
+	if r.All && len(p.Keep) > 0 && (len(r.Include) > 0 || len(r.PreviousInclude) > 0) {
+		scope := tidyScope{Groups: change.Groups}
+		expanded, err := s.tidyOwners(ctx, scope)
+		if err != nil {
+			return result, false, err
+		}
+		includeMatch = compileTidyScope(scope, expanded)
+	}
 	var before *previousProjection
 	var oldPolicy tidyPolicy
 	if r.PreviousExclude != nil {
@@ -258,7 +268,7 @@ func (s *Service) reviewLabels(ctx context.Context, r tidyRequest, save bool) (r
 				before.groups[tidyGroup{SourceID: c.SourceID, Group: c.Group}] = true
 			}
 		}
-		oldPolicy, err = p.including(r.PreviousInclude, change.Groups, list, match)
+		oldPolicy, err = p.including(r.PreviousInclude, change.Groups, list, includeMatch)
 		if err != nil {
 			return result, false, err
 		}
@@ -267,7 +277,7 @@ func (s *Service) reviewLabels(ctx context.Context, r tidyRequest, save bool) (r
 			return result, false, err
 		}
 	}
-	p, err = p.including(r.Include, change.Groups, list, match)
+	p, err = p.including(r.Include, change.Groups, list, includeMatch)
 	if err != nil {
 		return result, false, err
 	}
@@ -438,7 +448,7 @@ func (s *Service) commitReview(ctx context.Context, gen int64, data []byte, acti
 	// older index after validating the proposed names.
 	s.reviewLogoMu.Lock()
 	defer s.reviewLogoMu.Unlock()
-	if active && (s.reviewVersion.Load() != artBefore || idx != nil && !s.currentLogoConfig(idx)) {
+	if active && (s.reviewVersion.Load() != artBefore || idx != nil && (idx.request < s.logoPublished || !s.currentLogoConfig(idx))) {
 		return true, nil
 	}
 	tx, err := s.beginOwnerGroupWrite(ctx)
@@ -468,6 +478,9 @@ func (s *Service) commitReview(ctx context.Context, gen int64, data []byte, acti
 		return false, err
 	}
 	s.lineupMu.Lock()
+	if idx != nil {
+		s.logoPublished = idx.request
+	}
 	s.tidyArt.Store(idx)
 	if active {
 		next.generation = gen + 1

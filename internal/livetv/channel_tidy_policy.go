@@ -38,9 +38,12 @@ type tidyExceptions struct {
 	IDs    []string               `json:"ids"`
 }
 type tidyPolicy struct {
-	Exceptions []tidyExceptions `json:"exceptions,omitempty"`
-	Clean      tidyScope        `json:"clean"`
-	Keep       map[string]bool  `json:"keep,omitempty"`
+	// A checked group can override an individual Restore only within
+	// that group. Removing the group exposes the individual choice again.
+	Allow      map[string][]tidyGroup `json:"allow,omitempty"`
+	Exceptions []tidyExceptions       `json:"exceptions,omitempty"`
+	Clean      tidyScope              `json:"clean"`
+	Keep       map[string]bool        `json:"keep,omitempty"`
 }
 type tidyRequest struct {
 	Action          string      `json:"action"`
@@ -130,6 +133,7 @@ func (p *tidyPolicy) change(r tidyRequest) {
 	scope := &p.Clean
 	if r.All {
 		p.Exceptions = nil
+		p.Allow = nil
 		*scope = tidyScope{All: !r.Restore}
 		return
 	}
@@ -142,7 +146,36 @@ func (p *tidyPolicy) change(r tidyRequest) {
 	for _, g := range r.Groups {
 		chosen[g] = true
 	}
+	if !r.Restore && len(p.Exceptions) > 0 {
+		// A new overlapping rule must respect a saved exception. Extend
+		// the scopes, without duplicating the channel IDs for every new rule.
+		active := make(map[tidyGroup]bool, len(scope.Groups))
+		for _, g := range scope.Groups {
+			active[g] = true
+		}
+		var added []tidyGroup
+		for _, g := range r.Groups {
+			if !active[g] {
+				added = append(added, g)
+				active[g] = true
+			}
+		}
+		if len(added) > 0 {
+			for i := range p.Exceptions {
+				x := &p.Exceptions[i]
+				x.Groups = append(slices.Clip(x.Groups), added...)
+			}
+		}
+	}
 	if r.Restore {
+		for id, allowed := range p.Allow {
+			remain := slices.DeleteFunc(allowed, func(g tidyGroup) bool { return chosen[g] })
+			if len(remain) == 0 {
+				delete(p.Allow, id)
+			} else {
+				p.Allow[id] = remain
+			}
+		}
 		for i := range p.Exceptions {
 			x := &p.Exceptions[i]
 			x.Groups = slices.DeleteFunc(x.Groups, func(g tidyGroup) bool { return chosen[g] })
@@ -169,6 +202,8 @@ func (p *tidyPolicy) change(r tidyRequest) {
 }
 
 type tidyMatcher struct {
+	keep      map[string]bool
+	allow     map[string][]tidyGroup
 	ownerKeys map[*compiledOwnerGroup]tidyGroup
 	skipped   map[string][]tidySkip
 	all       bool
@@ -222,6 +257,9 @@ func (m *tidyMatcher) exceptions(batches []tidyExceptions) {
 	}
 }
 func (m tidyMatcher) excluded(id string, key tidyGroup) bool {
+	if m.keep[id] && !slices.Contains(m.allow[id], key) {
+		return true
+	}
 	for _, x := range m.skipped[id] {
 		if x.groups[key] && !slices.Contains(x.prior, key) {
 			return true
@@ -313,18 +351,29 @@ func (p tidyPolicy) including(ids []string, groups []tidyGroup, list []ChannelSu
 	for _, id := range ids {
 		wanted[id] = true
 	}
+	p.Allow = maps.Clone(p.Allow)
 	for i := range list {
 		c := &list[i]
 		if wanted[c.ID] && c.Kind == "iptv" && c.SourceID != "" && c.MergedInto == "" && match.matches(targetFromSummary(*c)) {
 			wanted[c.ID] = false
+			if p.Keep[c.ID] {
+				if p.Allow == nil {
+					p.Allow = map[string][]tidyGroup{}
+				}
+				allowed := slices.Clone(p.Allow[c.ID])
+				for _, g := range match.memberships(targetFromSummary(*c)) {
+					if !slices.Contains(allowed, g) {
+						allowed = append(allowed, g)
+					}
+				}
+				p.Allow[c.ID] = allowed
+			}
 		}
 	}
-	p.Keep = maps.Clone(p.Keep)
-	for id, missing := range wanted {
+	for _, missing := range wanted {
 		if missing {
 			return p, ErrChannelChanged
 		}
-		delete(p.Keep, id)
 	}
 	chosen := make(map[tidyGroup]bool, len(groups))
 	for _, g := range groups {

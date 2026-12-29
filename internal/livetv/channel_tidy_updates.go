@@ -138,7 +138,8 @@ func (s *Service) installTidyArt(idx *channelLogoIndex) {
 	}
 	s.reviewLogoMu.Lock()
 	defer s.reviewLogoMu.Unlock()
-	if !s.currentLogoConfig(idx) {
+	// Imports may finish out of order even without a URL change.
+	if idx.request < s.logoPublished || !s.currentLogoConfig(idx) {
 		return
 	}
 	s.cacheReviewIndex(idx)

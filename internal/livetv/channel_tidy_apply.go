@@ -13,8 +13,6 @@ type tidyPlan struct {
 	clean tidyMatcher
 	index *channelLogoIndex
 	now   time.Time
-
-	keep map[string]bool
 }
 
 func (s *Service) compileTidy(ctx context.Context, p tidyPolicy, idx *channelLogoIndex, now time.Time) (*tidyPlan, error) {
@@ -24,7 +22,8 @@ func (s *Service) compileTidy(ctx context.Context, p tidyPolicy, idx *channelLog
 	}
 	matcher := compileTidyScope(p.Clean, owners)
 	matcher.exceptions(p.Exceptions)
-	return &tidyPlan{clean: matcher, index: idx, now: now, keep: p.Keep}, nil
+	matcher.keep, matcher.allow = p.Keep, p.Allow
+	return &tidyPlan{clean: matcher, index: idx, now: now}, nil
 }
 
 func tidyEligible(c Channel) bool { return c.Kind == "iptv" && c.SourceID != "" && c.MergedInto == "" }
@@ -71,9 +70,9 @@ var labelSeed = maphash.MakeSeed()
 // updating health and favourites must not change a group's evidence.
 func labelStamp(c ChannelSummary, selected, kept bool, guideLogo string) uint64 {
 	return maphash.Comparable(labelSeed, struct {
-		ID, Name, Logo, Guide, GuideSource, GuideLogo string
-		Selected, Kept, Owner, Custom                 bool
-	}{c.ID, c.Name, c.Logo, c.GuideID, c.GuideSourceID, guideLogo, selected, kept, c.ownerLabel, c.customLogo})
+		ID, Name, ProviderName, Logo, Guide, GuideSource, GuideLogo string
+		Selected, Kept, Owner, Custom                               bool
+	}{c.ID, c.Name, c.ProviderName, c.Logo, c.GuideID, c.GuideSourceID, guideLogo, selected, kept, c.ownerLabel, c.customLogo})
 }
 
 func (l *tidyLookup) show(c Channel) Channel {
@@ -122,7 +121,7 @@ func rawSummary(c ChannelSummary) ChannelSummary {
 // collision checks take raw input. Hand edits reserve their own spelling.
 func (p *tidyPlan) presentation(c ChannelSummary, l channelLabel, g *labelGroup, guide string) *ChannelTidy {
 	selected, covered := p.clean.decision(targetFromSummary(c))
-	if covered && (p.keep[c.ID] || !selected) {
+	if covered && !selected {
 		return &ChannelTidy{KeepOriginal: true}
 	}
 	if !selected {
@@ -233,7 +232,7 @@ func (s *Service) projectLabels(ctx context.Context, list []ChannelSummary, poli
 			c := rawSummary(list[i])
 			selected, covered := p.clean.decision(targetFromSummary(c))
 			active = active || selected
-			kept := covered && (p.keep[c.ID] || !selected)
+			kept := covered && !selected
 			e.stamp += labelStamp(c, selected, kept, logoFor(c))
 			if kept {
 				lookup.byID[c.ID] = &ChannelTidy{KeepOriginal: true}
@@ -262,11 +261,20 @@ func (s *Service) projectLabels(ctx context.Context, list []ChannelSummary, poli
 			c := rawSummary(list[i])
 			// The provider's tagging convention is independent of which
 			// stations the owner chose to clean.
-			labels[j] = readGroupLabel(c.Name, p.now, nil, g)
+			if c.ownerLabel {
+				// Owner spellings reserve names but never vote on provider tags.
+				// Legacy edits without a known original cast no vote.
+				if c.ProviderName != "" {
+					readGroupLabel(c.ProviderName, p.now, nil, g)
+				}
+				labels[j] = readChannelLabel(c.Name, p.now, nil)
+			} else {
+				labels[j] = readGroupLabel(c.Name, p.now, nil, g)
+			}
 		}
 		for j, i := range positions {
 			c := rawSummary(list[i])
-			if c.ownerLabel || p.keep[c.ID] || !p.clean.matches(targetFromSummary(c)) {
+			if c.ownerLabel || !p.clean.matches(targetFromSummary(c)) {
 				g.count(c.Name)
 			} else {
 				g.count(g.proposed(labels[j]))

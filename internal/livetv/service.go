@@ -183,6 +183,8 @@ type Service struct {
 	reviewLogoMu     sync.Mutex
 	reviewStarted    atomic.Bool
 	reviewVersion    atomic.Uint64
+	logoRequest      atomic.Uint64
+	logoPublished    uint64 // guarded by reviewLogoMu
 	tidyIndex        atomic.Pointer[tidyLookup]
 	tidyArt          atomic.Pointer[channelLogoIndex]
 	tidyActive       atomic.Bool

@@ -45,6 +45,7 @@ func (s *Service) matchLogos(ctx context.Context, cs []Channel) *channelLogoInde
 
 type channelLogoEntry struct{ name, url string }
 type channelLogoIndex struct {
+	request  uint64
 	config   [32]byte
 	until    time.Time
 	cost     int64
@@ -116,7 +117,7 @@ func (s *Service) reviewLogoIndex(ctx context.Context) *channelLogoIndex {
 		return hit
 	}
 	idx := s.loadLogoIndex(ctx, raw)
-	if idx == nil {
+	if idx == nil || !s.currentLogoConfig(idx) {
 		return fallback()
 	}
 	s.cacheReviewIndex(idx)
@@ -126,6 +127,7 @@ func (s *Service) reviewLogoIndex(ctx context.Context) *channelLogoIndex {
 // Hold reviewLogoMu while replacing the shared review entry. Imports
 // publish the same index they install for viewers, even within the TTL.
 func (s *Service) cacheReviewIndex(idx *channelLogoIndex) {
+	s.logoPublished = idx.request
 	cache := s.o.ReviewCache
 	if cache == nil {
 		return
@@ -147,6 +149,7 @@ func (s *Service) cacheReviewIndex(idx *channelLogoIndex) {
 }
 
 func (s *Service) loadLogoIndex(ctx context.Context, raw string) *channelLogoIndex {
+	request := s.logoRequest.Add(1)
 	data, err := s.fetchLogoIndex(ctx, raw)
 	if err != nil {
 		return nil
@@ -160,7 +163,7 @@ func (s *Service) loadLogoIndex(ctx context.Context, raw string) *channelLogoInd
 	if json.Unmarshal(data, &entries) != nil {
 		return nil
 	}
-	idx := &channelLogoIndex{config: sha256.Sum256([]byte(raw)), entries: make(map[string]channelLogoEntry), revision: fmt.Sprintf("%x", sha256.Sum256(data))}
+	idx := &channelLogoIndex{request: request, config: sha256.Sum256([]byte(raw)), entries: make(map[string]channelLogoEntry), revision: fmt.Sprintf("%x", sha256.Sum256(data))}
 	for _, entry := range entries {
 		name := entry.Name
 		if name == "" {

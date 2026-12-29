@@ -36,7 +36,7 @@ func TestSlowUHDReadStaysOnCard(t *testing.T) {
 		}
 		feat := features{hwaccels: map[string]bool{"vaapi": true}, filters: map[string]bool{"scale_vaapi": true, "deinterlace_vaapi": true, "hwdownload": true}}
 		graph := liveHardwareGraph(d.accel, feat, req, AccelVAAPI)
-		filter := liveDecoderVideoFilter(req.Format, graph)
+		filter := liveDecoderVideoFilter(req.Format, graph, req.InputVideo)
 		if argValue(graph.input, "-hwaccel") != "vaapi" || !strings.Contains(filter, "fps=50/2,scale_vaapi=") || !strings.HasSuffix(filter, "fps=50/1") || strings.Contains(filter, "rate=field") {
 			t.Fatalf("heavy path still in use: %v %s", graph.input, filter)
 		}
@@ -201,7 +201,7 @@ func TestLiveHardwareDecoderArgs(t *testing.T) {
 						}
 					}
 					fallback := liveHardwareGraph(hw, features{}, r, tc.route)
-					if len(fallback.input) != 0 || !strings.Contains(liveDecoderVideoFilter(f, fallback), liveCPUDeinterlace+",scale=") {
+					if len(fallback.input) != 0 || !strings.Contains(liveDecoderVideoFilter(f, fallback, nil), liveCPUDeinterlace+",scale=") {
 						t.Fatalf("missing capabilities must select the original CPU decoder graph: %+v", fallback)
 					}
 				})

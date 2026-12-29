@@ -71,9 +71,11 @@ func liveFit(f RawFormat) (string, string) {
 		fmt.Sprintf("'if(gte(dar,%[1]d/%[2]d),max(2,2*trunc(%[1]d/dar/2)),%[2]d)'", f.Width, f.Height)
 }
 
-func liveDecoderVideoFilter(f RawFormat, hw liveDecodeGraph) string {
+func liveDecoderVideoFilter(f RawFormat, hw liveDecodeGraph, v *core.StreamInfo) string {
 	chain := append([]string(nil), hw.filters...)
-	if len(hw.input) == 0 || hw.cpuDeinterlace {
+	if v != nil && v.HEVCFieldSequence {
+		chain = append(chain, hevcFieldFilter)
+	} else if len(hw.input) == 0 || hw.cpuDeinterlace {
 		chain = append(chain, liveCPUDeinterlace)
 	}
 	if len(hw.input) == 0 || hw.cpuScale {

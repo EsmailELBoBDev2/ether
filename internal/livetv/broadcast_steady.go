@@ -54,7 +54,7 @@ func steadyRate(v *core.StreamInfo) (int, int) {
 		if v.AverageFrameRate != nil && *v.AverageFrameRate > 0 && (fps <= 0 || fps > 120) {
 			fps = *v.AverageFrameRate
 		}
-		if v.Interlaced && fps > 0 && fps <= 30.5 {
+		if v.Interlaced && !v.HEVCFieldSequence && fps > 0 && fps <= 30.5 {
 			fps *= 2
 		}
 	}

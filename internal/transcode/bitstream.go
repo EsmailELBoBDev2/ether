@@ -102,9 +102,10 @@ type spsFacts struct {
 	// refs is max_num_ref_frames (H.264) or the highest temporal layer's
 	// max_dec_pic_buffering (H.265). hasRefs is false when the SPS did not
 	// reach that field.
-	refs       int
-	hasRefs    bool
-	interlaced *bool
+	refs        int
+	hasRefs     bool
+	interlaced  *bool
+	fieldHeight uint64
 }
 
 // avcSPS parses an H.264 sequence parameter set NAL (header byte included).
@@ -482,6 +483,7 @@ func parseHEVCSPS(nal []byte, strict bool) (spsFacts, error) {
 		// affirmative field sequence proves interlacing on its own.
 		if fieldSeq {
 			f.interlaced = &fieldSeq
+			f.fieldHeight = height - (crop[2]+crop[3])*subHeight
 		}
 		r.skip(1) // frame_field_info_present_flag
 		if strict {

@@ -288,3 +288,24 @@ func TestViewerCompatibilityOverrideIsolation(t *testing.T) {
 		t.Fatalf("channel setting lost: %+v %v", info, err)
 	}
 }
+
+func TestCopyFirstHEVCFields(t *testing.T) {
+	s := testService(t, Options{Transcoder: &compatibilityTranscoder{}})
+	ss := &session{copyFirst: true, caps: core.ClientCaps{Protocol: "vela", Platform: "tvOS", VideoCodecs: []string{"hevc", "h264"}, HLSContainers: []string{"fmp4"}}}
+	info := core.MediaInfo{Container: "mpegts", Streams: []core.StreamInfo{{Type: "video", Codec: "hevc", Width: 1920, Height: 1080, FrameRate: 25, Interlaced: true, HEVCFieldSequence: true}}}
+	d, _, steady := s.relayPlan(ss, info)
+	if !d.EncodesVideo(info) || steady {
+		t.Fatalf("field decision: %+v steady=%v", d, steady)
+	}
+	out := liveRelayInfo(info, d)
+	if v := out.Video(); v.HEVCFieldSequence || v.Interlaced || v.Height != 1080 {
+		t.Fatalf("output: %+v", v)
+	}
+	if n, den := steadyRate(info.Video()); n != 25 || den != 1 {
+		t.Fatalf("field rate doubled: %d/%d", n, den)
+	}
+	info.Video().HEVCFieldSequence = false
+	if d, _, _ := s.relayPlan(ss, info); !d.VideoCopy {
+		t.Fatalf("lost HEVC frame copy: %+v", d)
+	}
+}

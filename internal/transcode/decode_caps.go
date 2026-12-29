@@ -172,6 +172,10 @@ func (f features) decodeAdmission(hw core.HWAccel, v *core.StreamInfo, budget ti
 	if v == nil {
 		return live, false
 	}
+	// Reconstruction needs the software decoder's per-picture field parity.
+	if v.HEVCFieldSequence {
+		return false, live
+	}
 	if f.decode == nil {
 		softwareFormat := live && !cardFormat(sourceDecodeKey(hw, v).codec)
 		return live && !softwareFormat, softwareFormat

@@ -475,7 +475,9 @@ func (m *Manager) continuousDecoderArgsFor(st *hardwareState, r DecoderRequest, 
 		args = append(args, input...)
 	}
 	if r.Live {
-		videoFilter = liveVideoJumps(f, liveForwardJump(r, u)) + liveDecoderVideoFilter(f, hardware) + ","
+		videoFilter = liveVideoJumps(f, liveForwardJump(r, u)) + liveDecoderVideoFilter(f, hardware, r.InputVideo) + ","
+	} else if r.InputVideo != nil && r.InputVideo.HEVCFieldSequence {
+		videoFilter = hevcFieldFilter + "," + videoFilter
 	}
 	audioFilter := "aresample=48000:async=1:first_pts=0"
 	if r.Seeked && r.Offset > 0 {

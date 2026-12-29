@@ -92,6 +92,7 @@ func TestLiveFillSilentOpeningThenGaps(t *testing.T) {
 		}
 		for gap := range 3 {
 			time.Sleep(8 * time.Second)
+			fill.gap = 8 * time.Second // input timestamp hole reported before fps
 			for range 200 {
 				tick(time.Millisecond, 49)
 			}

@@ -582,10 +582,18 @@ func TestLiveCatchUpSpacing(t *testing.T) {
 // Use a real empty PID. Leave a hole in both the HTTP delivery and the
 // source PTS, resuming at a keyframe. Let FFmpeg decide the filler cadence.
 func TestLiveEmptyAudioTransportGap(t *testing.T) {
+	checkEmptyTransport(t, "testsrc2=", 250, 450, 8*time.Second)
+}
+
+func TestLiveEmptyAudioStillBatches(t *testing.T) {
+	checkEmptyTransport(t, "color=black:", 150, 150, 6*time.Second)
+}
+
+func checkEmptyTransport(t *testing.T, pattern string, cut, resume int, wait time.Duration) {
 	e := newRealEnv(t, WithoutHWDetection())
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
-	ts, err := exec.CommandContext(ctx, e.ffmpeg, "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=25:d=30", "-f", "lavfi", "-i", "sine=sample_rate=48000:d=30", "-c:v", "libx264", "-preset", "ultrafast", "-bf", "0", "-g", "25", "-sc_threshold", "0", "-c:a", "aac", "-mpegts_start_pid", "0x100", "-f", "mpegts", "-").Output()
+	ts, err := exec.CommandContext(ctx, e.ffmpeg, "-v", "error", "-f", "lavfi", "-i", pattern+"size=160x90:rate=25:d=30", "-f", "lavfi", "-i", "sine=sample_rate=48000:d=30", "-c:v", "libx264", "-preset", "ultrafast", "-bf", "0", "-g", "25", "-sc_threshold", "0", "-c:a", "aac", "-mpegts_start_pid", "0x100", "-f", "mpegts", "-").Output()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -600,9 +608,9 @@ func TestLiveEmptyAudioTransportGap(t *testing.T) {
 			n++
 		}
 		switch {
-		case n < 250:
+		case n < cut:
 			before = append(before, ts[:188]...)
-		case n >= 450:
+		case n >= resume:
 			after = append(after, ts[:188]...)
 		}
 	}
@@ -621,7 +629,7 @@ func TestLiveEmptyAudioTransportGap(t *testing.T) {
 		select {
 		case <-r.Context().Done():
 			return
-		case <-time.After(8 * time.Second):
+		case <-time.After(wait):
 		}
 		if _, err := w.Write(after); err == nil {
 			w.(http.Flusher).Flush()
@@ -650,7 +658,11 @@ func TestLiveEmptyAudioTransportGap(t *testing.T) {
 		if elapsed >= 20*time.Second {
 			skipped := d.(*continuousDecoder).fillSkipped.Load()
 			t.Logf("20 s of source in %d ticks, %d skipped", i, skipped)
-			if i > 312 || i < 288 {
+			if cut == resume {
+				if i != 500 || skipped != 0 {
+					t.Errorf("continuous timestamps: got %d of 500 ticks and %d skipped", i, skipped)
+				}
+			} else if i > 312 || i < 288 {
 				t.Errorf("wanted about 300 ticks with an eight-second gap, got %d", i)
 			}
 			return

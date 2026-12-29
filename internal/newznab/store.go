@@ -87,14 +87,14 @@ var ErrMissingDefinition = fmt.Errorf("indexer definition is not installed: %w",
 type Remaining = core.IndexerStatus
 
 // indexerHealth is the current availability shown in source diagnostics.
-func indexerHealth(enabled, missingDefinition, refused bool, pausedUntil, retryAt, now int64) string {
+func indexerHealth(enabled, missingDefinition bool, refused string, pausedUntil, retryAt, now int64) string {
 	switch {
 	case !enabled:
 		return "disabled"
 	case missingDefinition:
 		return "missing_definition"
-	case refused:
-		return "auth_failed"
+	case refused != "":
+		return refused
 	case pausedUntil > now:
 		return "paused"
 	case retryAt > now:
@@ -108,7 +108,7 @@ func indexerHealth(enabled, missingDefinition, refused bool, pausedUntil, retryA
 func (c *Client) Health(ctx context.Context) string {
 	now := c.now()
 	retryAt, _ := c.rateLimitUntil(ctx)
-	return indexerHealth(c.Config().Enabled, c.missingDefinition(), c.restsRefused(ctx), c.br.pausedUntil(now), deadlineSeconds(retryAt), now.Unix())
+	return indexerHealth(c.Config().Enabled, c.missingDefinition(), c.refusedHealth(ctx), c.br.pausedUntil(now), deadlineSeconds(retryAt), now.Unix())
 }
 
 func (c *Client) missingDefinition() bool {

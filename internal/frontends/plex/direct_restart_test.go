@@ -12,22 +12,25 @@ import (
 
 func TestFireTVDirectRestartTimeline(t *testing.T) {
 	const duration = 44*60 + 38
+	db := store.OpenTest(t)
 	for _, tc := range []struct {
 		name          string
 		restart, seek int
 		query         string
 		origin, first int
+		running       bool
 	}{
-		{"Fire TV seeks from the beginning", 13*60 + 34, 14*60 + 42, "", 0, 13*60 + 34},
-		{"late seek still fits", 26*60 + 22, 27*60 + 38, "", 0, 26*60 + 22},
-		{"player requests piece zero", 814, 0, "", 0, 814},
-		{"explicit offset", 814, 0, "&offset=882", 882, 0},
-		{"explicit zero", 814, 0, "&offset=0", 0, 0},
+		{"Fire TV seeks from the beginning", 13*60 + 34, 14*60 + 42, "", 0, 13*60 + 34, false},
+		{"late seek still fits", 26*60 + 22, 27*60 + 38, "", 0, 26*60 + 22, false},
+		{"player requests piece zero", 814, 0, "", 0, 814, false},
+		{"explicit offset", 814, 0, "&offset=882", 882, 0, false},
+		{"replacement caps a running encoder", 814, 882, "", 0, 814, true},
+		{"explicit zero", 814, 0, "&offset=0", 0, 0, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture()
 			defer f.srv.Close()
-			watch := state.New(store.OpenTest(t), state.Options{})
+			watch := state.New(db, state.Options{})
 			f.srv.setState(watch)
 			tr := &deliveryTranscoder{fakeTranscoder: f.trans}
 			f.srv.setTranscoder(tr)
@@ -39,6 +42,16 @@ func TestFireTVDirectRestartTimeline(t *testing.T) {
 			ps, ok := f.playback.SessionFor(ownerUser.ID, "fire", fightClub.Key)
 			if !ok {
 				t.Fatal("decision did not prepare playback")
+			}
+			if tc.running {
+				if rec := f.get(t, start, headers...); rec.Code != 200 {
+					t.Fatalf("first start HTTP %d: %s", rec.Code, rec.Body.String())
+				}
+				entry, found := f.srv.transcodes.get("restart")
+				if !found || !entry.started {
+					t.Fatal("first encoder did not start")
+				}
+				ps.ReplacementRestartHeight = 720
 			}
 			ps.DirectRestartAt = time.Duration(tc.restart) * time.Second
 			if rec := f.get(t, start, headers...); rec.Code != 200 {

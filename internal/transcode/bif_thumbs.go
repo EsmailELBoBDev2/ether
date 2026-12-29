@@ -869,6 +869,17 @@ func (t *Thumbnails) evictForBytesLocked(keep string, extra int64) bool {
 	for _, entry := range t.entries {
 		total += entry.bytes
 	}
+	for _, entry := range t.ahead.parting {
+		total += entry.bytes
+	}
+	// Frames waiting for an optional save must give way to a new frame.
+	// The worker's current save still owns its bytes until it returns.
+	for id, entry := range t.ahead.parting {
+		if total > t.maxBytes && id != t.ahead.key {
+			delete(t.ahead.parting, id)
+			total -= entry.bytes
+		}
+	}
 	for total > t.maxBytes || len(t.entries) > t.maxReleases {
 		victim, victimSeq := "", uint64(0)
 		for id, e := range t.entries {
@@ -883,11 +894,12 @@ func (t *Thumbnails) evictForBytesLocked(keep string, extra int64) bool {
 			break
 		}
 		entry := t.entries[victim]
-		total -= entry.bytes
 		delete(t.entries, victim)
-		if !entry.ahead.unsaved.IsZero() {
+		if total <= t.maxBytes && !entry.ahead.unsaved.IsZero() {
 			t.ahead.parting[victim] = entry
 			t.ahead.wakeLocked()
+		} else {
+			total -= entry.bytes
 		}
 	}
 	return total <= t.maxBytes

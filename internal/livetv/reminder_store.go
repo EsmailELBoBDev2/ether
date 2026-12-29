@@ -7,6 +7,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/livetv/dvr"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -32,6 +33,8 @@ type reminderMark struct {
 	Revision                                             int64
 	Start, End                                           time.Time
 	Original                                             dvr.Programme
+	Key                                                  core.RatingKey
+	EnforcementRating                                    string
 	Uncertain                                            bool
 }
 

@@ -255,8 +255,8 @@ func episodeNZBDoc(doc *nzb.NZB, t *core.ReleaseTarget) ([]byte, error) {
 		// (for example, S01E59-E64.rar inside a larger pack) may hold each
 		// episode as a separate member or as one combined obfuscated file.
 		for _, u := range chosen {
-			if u.archive && len(releaseparse.Parse(u.name).Episodes) > 1 {
-				hint := episodeHintForTarget(t, true)
+			if u.archive && (t.ThroughNumbered || len(releaseparse.Parse(u.name).Episodes) > 1) {
+				hint := episodeHintForTarget(t, !t.ThroughNumbered)
 				extra = map[string]string{nzb.MetaEpisode: hint.String()}
 				break
 			}
@@ -489,7 +489,9 @@ func opaqueArchives(units []packUnit, t *core.ReleaseTarget) []packUnit {
 	var out []packUnit
 	for _, u := range units {
 		info := releaseparse.Parse(u.name)
-		if !u.archive || len(info.Episodes) > 0 || len(info.AbsoluteEpisodes) > 0 {
+		// A series-wide range describes the archive, not a single member.
+		rangePack := t.ThroughNumbered && info.FullSeason && len(info.Seasons) > 1
+		if !u.archive || len(info.Episodes) > 0 || (len(info.AbsoluteEpisodes) > 0 && !rangePack) {
 			continue
 		}
 		if len(info.Seasons) > 0 && !targetAllowsSeason(t, info.Seasons) || !fileCourMatchesTarget(u.name+".mkv", t) {

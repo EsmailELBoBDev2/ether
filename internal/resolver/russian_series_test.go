@@ -44,6 +44,7 @@ func TestRussianPackFileSelection(t *testing.T) {
 		files    []string
 		want     string
 	}{
+		{"conflict", 70, []string{"S02E05 (071).mkv", "S02E05 (070).mkv"}, "S02E05 (070).mkv"},
 		{"shows", 0, []string{"Other.S02E05.mkv", "Darkwing.Duck.S02E05.mkv"}, "Darkwing.Duck.S02E05.mkv"},
 		{"season", 0, []string{"S01E05.mkv", "S02E05.mkv"}, "S02E05.mkv"},
 		{"absolute", 70, []string{"05. Начало.mkv", "70. Конец.mkv"}, "70. Конец.mkv"},
@@ -58,7 +59,7 @@ func TestRussianPackFileSelection(t *testing.T) {
 			}
 			var files []debrid.File
 			for _, path := range tc.files {
-				files = append(files, debrid.File{Path: path, Size: 400 << 20})
+				files = append(files, debrid.File{Path: path, Size: int64(400-len(files)) << 20})
 			}
 			f, err := debrid.ChooseFile(files, target)
 			if f.Path != tc.want || (err != nil) != (tc.want == "") {

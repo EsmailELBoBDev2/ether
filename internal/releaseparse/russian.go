@@ -42,9 +42,9 @@ func stripLeadingEpisode(stem string) (string, int) {
 func parseRussianEpisodes(spaced string, info *core.ReleaseInfo) int {
 	at := -1
 	// In "1-3 сезоны: 1-91 серии" the numbers after the colon are episodes.
-	season := reRussianSeasonSuffix.FindStringSubmatchIndex(spaced)
-	if season == nil {
-		season = reRussianSeason.FindStringSubmatchIndex(spaced)
+	season := reRussianSeason.FindStringSubmatchIndex(spaced)
+	if suffix := reRussianSeasonSuffix.FindStringSubmatchIndex(spaced); season == nil || (suffix != nil && suffix[4] >= 0 && suffix[0] < season[0]) {
+		season = suffix
 	}
 	if season != nil {
 		n, _ := strconv.Atoi(spaced[season[2]:season[3]])

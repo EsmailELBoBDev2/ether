@@ -43,3 +43,10 @@ func TestRussianPackNumbers(t *testing.T) {
 		t.Errorf("count treated as an episode: %+v", info)
 	}
 }
+
+func TestRussianNumericShow(t *testing.T) {
+	info := Parse("Шоу 24 Сезон: 2 Серия: 5")
+	if info.Title != "Шоу 24" || !EpisodeMatches(info, 2, 5) {
+		t.Fatalf("title %q seasons %v episodes %v", info.Title, info.Seasons, info.Episodes)
+	}
+}

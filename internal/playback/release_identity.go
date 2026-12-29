@@ -341,6 +341,9 @@ func (m *Manager) releaseIdentityRejection(ctx context.Context, rel core.Release
 	if len(info.Episodes) == 0 && !info.FullSeason && info.AirDate == "" {
 		info = releaseparse.Parse(rel.Name)
 	}
+	if stalePackTarget(&rel, &info) {
+		return "torrent_target_identity"
+	}
 	date, reason := m.broadcastReleaseMatch(ctx, title, rel)
 	if reason != "" {
 		return reason
@@ -459,9 +462,19 @@ func addonEpisodeSeriesConflict(name string, title *core.Title, target *core.Rel
 	return releaseparse.SeriesTitleConflicts(name, title.ShowTitle, title.Countries, aliases)
 }
 
+// Older multi-season descriptors selected bare numbers as local episodes.
+// Resolve them again so the file is checked against the current numbering.
+func stalePackTarget(rel *core.Release, info *core.ReleaseInfo) bool {
+	return rel.Target != nil && !rel.Target.ThroughNumbered && info.FullSeason &&
+		len(info.Seasons) > 1 && releaseparse.RussianSeries(rel.Name, info)
+}
+
 // rememberedReleaseMatchesTitle delegates to current resolver identity rules
 // when supported, including its owner-pin exemption.
 func (m *Manager) rememberedReleaseMatchesTitle(ctx context.Context, rel core.Release, title *core.Title) bool {
+	if stalePackTarget(&rel, &rel.Info) {
+		return false
+	}
 	if checker, ok := m.deps.Resolver.(interface {
 		RememberedReleaseAllowed(context.Context, *core.Title, core.Release) bool
 	}); ok {

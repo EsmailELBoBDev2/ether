@@ -121,7 +121,7 @@ func ThroughNumberedFile(name string, season, episode, absolute int) bool {
 	name = strings.ReplaceAll(name, "\\", "/")
 	base := path.Base(name)
 	info := Parse(base)
-	if info.FullSeason {
+	if info.FullSeason || AbsoluteConflict(info, absolute) {
 		return false
 	}
 	if len(info.Seasons) == 0 {

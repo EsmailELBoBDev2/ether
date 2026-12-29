@@ -19,7 +19,7 @@ import (
 )
 
 func TestLivePlaylistResumesAfterSilentPause(t *testing.T) {
-	for _, action := range []string{"playlist", "piece", "head", "two requests", "other device", "stopped", "stopped expires"} {
+	for _, action := range []string{"playlist", "piece", "head", "two requests", "first request cancels", "three refusals", "rejoining", "other device", "stopped", "stopped expires", "stopped during wake", "history", "history expires"} {
 		t.Run(action, func(t *testing.T) { testSilentLivePause(t, action) })
 	}
 }
@@ -27,11 +27,17 @@ func TestLivePlaylistResumesAfterSilentPause(t *testing.T) {
 func testSilentLivePause(t *testing.T, action string) {
 	var elapsed atomic.Int64
 	var opened, resumed atomic.Int32
+	var historyMu sync.Mutex
+	var ended []core.PlaySession
 	inAdmission, finishAdmission := make(chan struct{}), make(chan struct{})
 	start := time.Now()
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/live.m3u8" {
 			opened.Add(1)
+			if action == "three refusals" && elapsed.Load() != 0 {
+				http.Error(w, "unavailable", http.StatusNotFound)
+				return
+			}
 			fmt.Fprint(w, "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\npart.ts\n")
 			return
 		}
@@ -42,8 +48,22 @@ func testSilentLivePause(t *testing.T, action string) {
 	s := testService(t, Options{
 		HTTPClient: up.Client(),
 		Now:        func() time.Time { return start.Add(time.Duration(elapsed.Load())) },
+		ObserveSession: func(p *core.PlaySession, stop bool, _ string) {
+			if stop {
+				historyMu.Lock()
+				ended = append(ended, *p)
+				historyMu.Unlock()
+			}
+		},
 		ConfirmAdmission: func(ctx context.Context, u *core.User, _ bool, _ time.Time) (*core.User, error) {
-			if action != "two requests" || elapsed.Load() == 0 {
+			if elapsed.Load() == 0 {
+				return u, nil
+			}
+			if action == "three refusals" {
+				resumed.Add(1)
+				return u, nil
+			}
+			if action != "two requests" && action != "first request cancels" && action != "stopped during wake" {
 				return u, nil
 			}
 			if resumed.Add(1) == 1 {
@@ -75,11 +95,12 @@ func testSilentLivePause(t *testing.T, action string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	list := func(id string) *httptest.ResponseRecorder {
+	listWithContext := func(ctx context.Context, id string) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
-		s.ServePlaylist(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/index.m3u8", nil), id, u)
+		s.ServePlaylist(w, httptest.NewRequestWithContext(ctx, http.MethodGet, "/index.m3u8", nil), id, u)
 		return w
 	}
+	list := func(id string) *httptest.ResponseRecorder { return listWithContext(t.Context(), id) }
 	part := func(id string, n int) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
 		s.ServeRelaySegment(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("/relay/%d.ts", n), nil), id, n, u)
@@ -92,23 +113,52 @@ func testSilentLivePause(t *testing.T, action string) {
 	if piece.Code != http.StatusOK || piece.Body.String() != "live piece" {
 		t.Fatalf("initial media = %d %q", piece.Code, piece.Body.String())
 	}
+	if strings.HasPrefix(action, "history") {
+		elapsed.Store(int64(10 * time.Second))
+		part(info.ID, 0)
+	}
+	s.mu.Lock()
+	ss := s.sessions[info.ID]
+	s.mu.Unlock()
+	if ss == nil {
+		t.Fatal("tuned play missing")
+	}
+	if action == "rejoining" {
+		ss.mu.Lock()
+		ss.rejoinDone = make(chan struct{})
+		ss.mu.Unlock()
+		elapsed.Store(int64(31 * time.Second))
+		s.expireSessions()
+		s.mu.Lock()
+		kept := s.sessions[info.ID] == ss
+		s.mu.Unlock()
+		if !kept || ss.parked() {
+			t.Fatal("idle sweep ended a play while it was rejoining")
+		}
+		ss.mu.Lock()
+		close(ss.rejoinDone)
+		ss.rejoinDone = nil
+		ss.mu.Unlock()
+	}
 
 	// This player makes no playlist or piece requests while paused.
 	if strings.HasPrefix(action, "stopped") {
-		if err := s.ParkStoppedLive(t.Context(), info.ID, u); err != nil {
-			t.Fatal(err)
+		ss.activeReads.Add(1)
+		if target, err := s.ParkStoppedLive(t.Context(), info.ID, u); err != nil || target != 4*time.Second {
+			t.Fatalf("parked playlist target = %v, %v", target, err)
 		}
+		ss.activeReads.Add(-1)
 	} else {
-		elapsed.Store(int64(31 * time.Second))
+		elapsed.Add(int64(31 * time.Second))
 		s.expireSessions()
 	}
 	if views := s.ViewingSessions(); len(views) != 0 {
 		t.Fatalf("silent app still counts as a viewer: %+v", views)
 	}
 	s.mu.Lock()
-	ss := s.sessions[info.ID]
+	retained := s.sessions[info.ID] == ss
 	s.mu.Unlock()
-	if ss == nil {
+	if !retained {
 		t.Fatal("idle sweep removed the live address")
 	}
 	ss.mu.Lock()
@@ -116,6 +166,24 @@ func testSilentLivePause(t *testing.T, action string) {
 	ss.mu.Unlock()
 	if output != nil || reserved || s.sessionGrant(ss) != nil {
 		t.Fatal("idle sweep kept the output, provider grant, or viewer slot")
+	}
+	if strings.HasPrefix(action, "history") {
+		historyMu.Lock()
+		got := append([]core.PlaySession(nil), ended...)
+		historyMu.Unlock()
+		if len(got) != 1 || got[0].LastActive.Sub(got[0].StartedAt) != 10*time.Second {
+			t.Fatalf("idle release history = %+v", got)
+		}
+		if action == "history expires" {
+			elapsed.Add(int64(core.PausedSessionRetention + time.Second))
+			s.expireSessions()
+			historyMu.Lock()
+			defer historyMu.Unlock()
+			if len(ended) != 1 {
+				t.Fatalf("expired address wrote %d stop observations", len(ended))
+			}
+			return
+		}
 	}
 	if strings.HasPrefix(action, "stopped") {
 		before := opened.Load()
@@ -127,6 +195,31 @@ func testSilentLivePause(t *testing.T, action string) {
 			s.expireSessions()
 			if w := list(info.ID); w.Code != http.StatusNotFound {
 				t.Fatalf("stopped address survived one minute: %d", w.Code)
+			}
+			return
+		}
+		if action == "stopped during wake" {
+			elapsed.Store(int64(10 * time.Second))
+			awake := make(chan error, 1)
+			go func() { awake <- s.ResumeStoppedLive(t.Context(), info.ID, u) }()
+			select {
+			case <-inAdmission:
+			case <-time.After(10 * time.Second):
+				t.Fatal("stopped wake never reached admission")
+			}
+			if _, err := s.ParkStoppedLive(t.Context(), info.ID, u); !errors.Is(err, core.ErrNotFound) {
+				t.Fatalf("second stop = %v", err)
+			}
+			select {
+			case err := <-awake:
+				if err == nil {
+					t.Fatal("second stop failed to cancel pending admission")
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("cancelled wake did not return")
+			}
+			if w := list(info.ID); w.Code != http.StatusNotFound || opened.Load() != before {
+				t.Fatalf("second stop left a wakeable address: %d", w.Code)
 			}
 			return
 		}
@@ -157,6 +250,24 @@ func testSilentLivePause(t *testing.T, action string) {
 	}
 	before := opened.Load()
 	switch action {
+	case "three refusals":
+		for attempt := 1; attempt <= 3; attempt++ {
+			w := list(info.ID)
+			if w.Code == http.StatusOK || (attempt == 3 && w.Code != http.StatusNotFound) {
+				t.Fatalf("refusal %d got %d", attempt, w.Code)
+			}
+		}
+		after := opened.Load()
+		for range 150 {
+			elapsed.Add(int64(2 * time.Second))
+			if w := list(info.ID); w.Code != http.StatusNotFound {
+				t.Fatalf("exhausted play got %d", w.Code)
+			}
+		}
+		if resumed.Load() != 3 || after <= before || opened.Load() != after {
+			t.Fatalf("resume attempts=%d, provider opens before=%d after=%d final=%d", resumed.Load(), before, after, opened.Load())
+		}
+		return
 	case "piece":
 		if w := part(info.ID, 0); w.Code != http.StatusOK || w.Body.String() != "live piece" || w.Header().Get("Location") != "" {
 			t.Fatalf("old media address after pause = %d %q", w.Code, w.Body.String())
@@ -167,13 +278,35 @@ func testSilentLivePause(t *testing.T, action string) {
 		if w.Code != http.StatusOK || w.Body.Len() != 0 {
 			t.Fatalf("HEAD after pause = %d %q", w.Code, w.Body.String())
 		}
-	case "two requests":
+	case "two requests", "first request cancels":
 		results := make(chan *httptest.ResponseRecorder, 2)
-		go func() { results <- list(info.ID) }()
-		<-inAdmission
+		first, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go func() { results <- listWithContext(first, info.ID) }()
+		select {
+		case <-inAdmission:
+		case <-time.After(10 * time.Second):
+			t.Fatal("resume never reached admission")
+		}
 		go func() { results <- part(info.ID, 0) }()
+		if action == "first request cancels" {
+			until(t, "two playback requests are waiting for admission", func() bool {
+				ss.mu.Lock()
+				defer ss.mu.Unlock()
+				keep := ss.paused.parked.Load()
+				return keep != nil && keep.resuming != nil && keep.resuming.waiters == 2
+			})
+			cancel()
+			if w := <-results; w.Code == http.StatusOK {
+				t.Fatal("cancelled request served media")
+			}
+		}
 		close(finishAdmission)
-		for range 2 {
+		count := 2
+		if action == "first request cancels" {
+			count = 1
+		}
+		for range count {
 			if w := <-results; w.Code != http.StatusOK {
 				t.Fatalf("concurrent resume = %d %q", w.Code, w.Body.String())
 			}
@@ -201,22 +334,53 @@ func testSilentLivePause(t *testing.T, action string) {
 	if action != "other device" && action != "stopped" && opened.Load() <= before {
 		t.Fatal("resume did not reopen the provider")
 	}
+	if action == "history" {
+		elapsed.Add(int64(12 * time.Second))
+		part(info.ID, n)
+		if err := s.Stop(t.Context(), info.ID, u); err != nil {
+			t.Fatal(err)
+		}
+		historyMu.Lock()
+		defer historyMu.Unlock()
+		if len(ended) != 2 || ended[1].LastActive.Sub(ended[1].StartedAt) != 12*time.Second ||
+			ended[1].ID != ended[0].ID || ended[1].LiveHistoryPart == "" {
+			t.Fatalf("history after wake = %+v", ended)
+		}
+	}
 }
 
 func TestPausedConvertedChannelReleasesItsOutput(t *testing.T) {
-	for _, mode := range []string{"killed app", "shares with a watcher", "polling line", "polling encoder", "init first"} {
+	for _, mode := range []string{"killed app", "shares with a watcher", "polling line", "polling encoder", "init first", "copy preferred"} {
 		t.Run(mode, func(t *testing.T) {
 			var elapsed atomic.Int64
 			start := time.Unix(50_000, 0).UTC()
-			s := testService(t, Options{Now: func() time.Time { return start.Add(time.Duration(elapsed.Load())) }, Transcoder: &pauseBroadcastTranscoder{}})
-			c, err := s.SaveChannel(t.Context(), testChannel())
+			opts := Options{Now: func() time.Time { return start.Add(time.Duration(elapsed.Load())) }, Transcoder: &pauseBroadcastTranscoder{}}
+			channel, caps := testChannel(), fmp4Caps
+			if mode == "copy preferred" {
+				up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path == "/live.m3u8" {
+						fmt.Fprint(w, "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\npart.ts\n")
+						return
+					}
+					w.Header().Set("Content-Type", "video/mp2t")
+					fmt.Fprint(w, "direct fallback")
+				}))
+				defer up.Close()
+				opts.HTTPClient = up.Client()
+				channel.Kind, channel.StreamURL, caps = "iptv", up.URL+"/live.m3u8", core.ClientCaps{}
+			}
+			s := testService(t, opts)
+			c, err := s.SaveChannel(t.Context(), channel)
 			if err != nil {
 				t.Fatal(err)
 			}
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			b := &broadcast{ctx: ctx, cancel: cancel, segment: 2 * time.Second, providerBacked: true, renditions: map[string]*broadcastRendition{}}
-			h := &stagedChannel{s: s, c: c, now: start, b: b, tag: s.programmePolicy(t.Context(), Programme{Item: c.Items[0]})}
+			h := &stagedChannel{s: s, c: c, now: start, b: b}
+			if len(c.Items) > 0 {
+				h.tag = s.programmePolicy(t.Context(), Programme{Item: c.Items[0]})
+			}
 			index := &stagedIndex{name: "converted"}
 			index.run(h.tag, 0, h.now, 3, 720)
 			r := h.rendition("converted", 720, index)
@@ -225,10 +389,12 @@ func TestPausedConvertedChannelReleasesItsOutput(t *testing.T) {
 			s.broadcasts.outputs = map[broadcastKey]*broadcast{key: h.b}
 			s.broadcasts.mu.Unlock()
 			attach := func(id string) *session {
-				ss := h.viewer(id, r, fmp4Caps)
+				ss := h.viewer(id, r, caps)
 				ss.ctx, ss.cancel = context.WithCancel(t.Context())
 				ss.info.StartedAt = h.now
-				ss.info.Channel.SourceID = "provider"
+				if mode == "polling line" {
+					ss.info.Channel.SourceID = "provider"
+				}
 				ss.broadcast.registry = &s.broadcasts
 				h.s.mu.Lock()
 				h.s.sessions[id] = ss
@@ -243,7 +409,7 @@ func TestPausedConvertedChannelReleasesItsOutput(t *testing.T) {
 			piece := func(ss *session, n int, want string) {
 				t.Helper()
 				w := httptest.NewRecorder()
-				h.s.ServeRelaySegment(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/relay/0.m4s", nil), ss.info.ID, n, &ss.user)
+				h.s.ServeRelaySegment(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/relay/0", nil), ss.info.ID, n, &ss.user)
 				if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), want) {
 					t.Fatalf("%s media = %d %q", ss.info.ID, w.Code, w.Body.String())
 				}
@@ -258,7 +424,11 @@ func TestPausedConvertedChannelReleasesItsOutput(t *testing.T) {
 				return w.Body.String()
 			}
 			initial := list()
-			piece(paused, 0, "converted m4s")
+			converted := "converted m4s"
+			if mode == "copy preferred" {
+				converted = "converted ts"
+			}
+			piece(paused, 0, converted)
 			for second := 10; second <= 300; second += 10 {
 				elapsed.Store(int64(time.Duration(second) * time.Second))
 				if watching != nil {
@@ -287,6 +457,12 @@ func TestPausedConvertedChannelReleasesItsOutput(t *testing.T) {
 				return
 			}
 			if strings.HasPrefix(mode, "polling") {
+				last := paused.lastDeliveryStart.Load()
+				init := httptest.NewRecorder()
+				s.ServeResource(init, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/resource/init.mp4", nil), paused.info.ID, "init.mp4", &paused.user)
+				if init.Code != http.StatusOK || paused.lastDeliveryStart.Load() != last {
+					t.Fatalf("ordinary init changed media delivery activity, status %d", init.Code)
+				}
 				wanted := need{encoder: true}
 				if mode == "polling line" {
 					wanted = need{account: "provider"}
@@ -296,26 +472,50 @@ func TestPausedConvertedChannelReleasesItsOutput(t *testing.T) {
 				}
 				return
 			}
+			if mode == "copy preferred" {
+				piece(paused, 0, "direct fallback")
+				checkResumePlaylist(t, list(), 3, 0, true, "")
+				tl := paused.owned.tl
+				tl.mu.Lock()
+				moved := *tl.window[0]
+				moved.seq++
+				moved.start += moved.dur
+				moved.disc = false
+				tl.window, tl.nextSeq = []*ownedSegment{&moved}, moved.seq+1
+				tl.mu.Unlock()
+				checkResumePlaylist(t, list(), 4, 1, false, "")
+				elapsed.Add(int64(31 * time.Second))
+				s.expireSessions()
+				checkResumePlaylist(t, list(), 5, 1, true, "")
+				if !strings.Contains(list(), "relay/5.ts") {
+					t.Fatal("second resume did not publish copied TS")
+				}
+				return
+			}
 			if mode != "init first" {
 				return
 			}
 			// A different TV opened this channel meanwhile. The resumed
-			// viewer joins it without losing the pending piece it was given.
-			resumedCtx, stopResumed := context.WithCancel(t.Context())
-			defer stopResumed()
-			picture, format := s.libraryPictureFor(key, false)
-			picture.grant.Release()
-			step := picture.ladder().step(paused.caps)
-			id := fmt.Sprintf("channel-%s-%d-%d", h.c.ID, step.height, step.kbps)
-			fresh := &broadcast{ctx: resumedCtx, cancel: stopResumed, logger: s.logger(), picture: picture, format: format,
-				segment: 2 * time.Second, providerBacked: true, renditions: map[string]*broadcastRendition{}}
-			next := &stagedIndex{name: "live edge"}
-			next.run(h.tag, 0, start.Add(5*time.Minute), 3, 720)
-			h.b = fresh
-			h.rendition(id, step.height, next)
-			s.broadcasts.mu.Lock()
-			s.broadcasts.outputs[key] = fresh
-			s.broadcasts.mu.Unlock()
+			// viewer can join its encoder and see the live picture.
+			offerOutput := func() (*broadcast, *stagedIndex) {
+				ctx, cancel := context.WithCancel(t.Context())
+				t.Cleanup(cancel)
+				picture, format := s.libraryPictureFor(key, false)
+				picture.grant.Release()
+				step := picture.ladder().step(paused.caps)
+				id := fmt.Sprintf("channel-%s-%d-%d", h.c.ID, step.height, step.kbps)
+				fresh := &broadcast{ctx: ctx, cancel: cancel, logger: s.logger(), picture: picture, format: format,
+					segment: 2 * time.Second, providerBacked: true, renditions: map[string]*broadcastRendition{}}
+				next := &stagedIndex{name: "live edge"}
+				next.run(h.tag, 0, s.clockNow(), 3, 720)
+				h.b = fresh
+				h.rendition(id, step.height, next)
+				s.broadcasts.mu.Lock()
+				s.broadcasts.outputs[key] = fresh
+				s.broadcasts.mu.Unlock()
+				return fresh, next
+			}
+			fresh, next := offerOutput()
 			limited := paused.user
 			limited.StreamLimit = 1
 			s.mu.Lock()
@@ -334,18 +534,37 @@ func TestPausedConvertedChannelReleasesItsOutput(t *testing.T) {
 			if init.Code != http.StatusOK || !strings.Contains(init.Body.String(), "live edge init") {
 				t.Fatalf("init-first resume = %d %q", init.Code, init.Body.String())
 			}
-			piece(paused, 1, "live edge m4s")
+			for n := range 3 {
+				piece(paused, n, fmt.Sprintf("live edge m4s %d", n))
+			}
 			if resumed := list(); resumed == initial || !strings.Contains(resumed, "relay/3.m4s") ||
 				!strings.Contains(resumed, "#EXT-X-DISCONTINUITY\n") || !strings.Contains(resumed, "resource/init-2.mp4") {
 				t.Fatalf("playlist did not advance beyond the retained pieces: %s", resumed)
 			}
+			checkResumePlaylist(t, list(), 3, 0, true, "init-2.mp4")
+			next.publish(h.tag, next.segments[0].Generation, 3, s.clockNow().Add(6*time.Second), 1)
+			next.segments = next.segments[1:]
+			checkResumePlaylist(t, list(), 4, 1, false, "init-2.mp4")
+			elapsed.Add(int64(31 * time.Second))
+			s.expireSessions()
+			newest, _ := offerOutput()
+			checkResumePlaylist(t, list(), 7, 1, true, "init-3.mp4")
 			if err := s.Stop(t.Context(), paused.info.ID, &limited); err != nil {
 				t.Fatal(err)
 			}
-			if fresh.viewers != 0 {
-				t.Fatalf("stopped play left %d viewers", fresh.viewers)
+			if newest.viewers != 0 || fresh.viewers != 0 {
+				t.Fatalf("stopped play left %d/%d viewers", newest.viewers, fresh.viewers)
 			}
 		})
+	}
+}
+
+func checkResumePlaylist(t *testing.T, body string, seq, discontinuity int, tag bool, init string) {
+	t.Helper()
+	if !strings.Contains(body, fmt.Sprintf("#EXT-X-MEDIA-SEQUENCE:%d\n", seq)) ||
+		!strings.Contains(body, fmt.Sprintf("#EXT-X-DISCONTINUITY-SEQUENCE:%d\n", discontinuity)) ||
+		strings.Contains(body, "#EXT-X-DISCONTINUITY\n") != tag || !strings.Contains(body, init) {
+		t.Fatalf("bad resumed playlist at %d, discontinuity sequence %d + tag %t: %s", seq, discontinuity, tag, body)
 	}
 }
 
@@ -377,6 +596,20 @@ func TestParkedAddressDoesNotSpendAnotherPresssEnding(t *testing.T) {
 			parked.paused.parked.Store(&parkedLive{expires: parked.pressed.Add(core.PausedSessionRetention)})
 			parked.paused.yielded.Store(true)
 			left := attach("second", now.Add(-15*time.Second))
+			if !n.ofViewer() {
+				left.mediaStarted, left.last = true, now.Add(-time.Minute)
+				left.paused.asked.Store(now.UnixNano())
+				wake := context.WithValue(t.Context(), liveWakeKey{}, true)
+				if s.makeRoom(wake, n) {
+					t.Fatal("wake reclaimed somebody else's polling play")
+				}
+				s.mu.Lock()
+				kept := s.sessions[left.info.ID] == left
+				s.mu.Unlock()
+				if !kept {
+					t.Fatal("paused viewer lost the address while another play woke")
+				}
+			}
 			left.signs.left.Store(left.pressed.UnixNano())
 			tx := &deviceSwitch{s: s, id: "third", userID: 1, caps: caps, pressed: now}
 			ctx := context.WithValue(t.Context(), deviceSwitchKey{}, tx)

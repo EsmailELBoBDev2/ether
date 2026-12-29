@@ -20,7 +20,9 @@ func (s *Service) withProviderCapacity(ctx context.Context, c Channel, src Strea
 		return err
 	}
 	account := providerSourceID(c, src)
-	s.endLeftOn(ctx, account, c.ID)
+	if !wakingLive(ctx) {
+		s.endLeftOn(ctx, account, c.ID)
+	}
 	s.recorder.letRecordingAsk(ctx, account)
 	try := admit
 	admit = func(ctx context.Context) error {

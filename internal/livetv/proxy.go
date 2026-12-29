@@ -207,7 +207,12 @@ func (s *Service) ServeResource(w http.ResponseWriter, r *http.Request, id, key 
 		s.ServePlaylist(w, r, id, u)
 		return
 	}
-	ss, done, err := s.beginDelivery(r, id, u, true)
+	ss, err := s.getSession(r.Context(), id, u)
+	if err != nil {
+		writeStreamError(w, err)
+		return
+	}
+	done, err := s.beginSessionDelivery(r, ss, true, true)
 	if err != nil {
 		writeStreamError(w, err)
 		return
@@ -218,6 +223,7 @@ func (s *Service) ServeResource(w http.ResponseWriter, r *http.Request, id, key 
 	lease := ss.owned
 	archive := ss.catchUp
 	oldInit := ss.paused.oldInit
+	initPrefix := resumeInitPrefix(ss.paused.shift)
 	ss.mu.Unlock()
 	if archive != nil {
 		if n, ok := transcode.ParseSegmentName(key); ok {
@@ -239,7 +245,7 @@ func (s *Service) ServeResource(w http.ResponseWriter, r *http.Request, id, key 
 		writeStreamError(w, core.ErrNotFound)
 		return
 	}
-	res, ok := lease.tl.resource(key)
+	res, ok := lease.tl.resource(strings.TrimPrefix(key, initPrefix))
 	if !ok && key == oldInit && oldInit != "" {
 		lease.tl.mu.Lock()
 		res, ok = lease.tl.resources[lease.tl.mapRes]

@@ -336,6 +336,9 @@ func (s *Service) sessionSnapshotLocked(ss *session, now time.Time) core.PlaySes
 
 func (s *Service) sessionSnapshotLockedWithUsage(ss *session, now time.Time, usage map[providerLoginKey]int) core.PlaySession {
 	p := ss.view
+	if !ss.paused.historyAt.IsZero() {
+		p.StartedAt, p.LiveHistoryPart = ss.paused.historyAt, ss.paused.historyID
+	}
 	p.VelaLive = ss.velaLive
 	if programme := ss.info.Programme; programme != nil {
 		p.TitleName = programme.Item.Title
@@ -402,7 +405,7 @@ func (s *Service) sessionSnapshotLockedWithUsage(ss *session, now time.Time, usa
 	p.BytesServed = ss.bytesServed
 	if ss.firstMediaDelivered {
 		p.ViewerState = "playing"
-		startedAt := ss.info.StartedAt
+		startedAt := p.StartedAt
 		deliveredAt := ss.firstDeliveredAt
 		if deliveredAt.IsZero() {
 			deliveredAt = now
@@ -488,8 +491,9 @@ func (ss *session) releaseClosedLocked(s *Service, expired, clientStopped bool) 
 	mode := sessionPlayoutModeLocked(ss)
 	ss.catchUp = nil
 	snap.LastActive = end
+	parked := ss.parked()
 	ss.mu.Unlock()
-	if snap.VelaLive != nil && snap.VelaLive.SessionID != "" {
+	if !parked && snap.VelaLive != nil && snap.VelaLive.SessionID != "" {
 		s.emitDirectVelaPlayback(context.Background(), ss, "SessionStopped", nil)
 	}
 	if broadcast != nil {
@@ -510,7 +514,10 @@ func (ss *session) releaseClosedLocked(s *Service, expired, clientStopped bool) 
 			ss.endGroup(limiter)
 		}
 	}
-	age := now.Sub(stopInfo.StartedAt)
+	if parked {
+		return
+	}
+	age := now.Sub(snap.StartedAt)
 	if ready {
 		s.emitChannelStopped(stopInfo, stopSrc, age.Milliseconds(), bytesServed, mode)
 	}
@@ -1218,25 +1225,30 @@ func (s *Service) beginDelivery(r *http.Request, id string, u *core.User, media 
 	if err != nil {
 		return nil, nil, err
 	}
+	done, err := s.beginSessionDelivery(r, ss, media, false)
+	return ss, done, err
+}
+
+func (s *Service) beginSessionDelivery(r *http.Request, ss *session, media, parkedOnly bool) (func(), error) {
 	// A startup may hold the session's lock for a while: never wait for it with
 	// the registry's lock in hand.
 	ss.mu.Lock()
 	playing := ss.mediaStarted
 	ss.mu.Unlock()
 	s.mu.Lock()
-	if s.sessions[id] != ss {
+	if s.sessions[ss.info.ID] != ss {
 		s.mu.Unlock()
-		return nil, nil, core.ErrNotFound
+		return nil, core.ErrNotFound
 	}
 	parked := ss.paused.parked.Load()
 	now := s.clockNow()
 	if parked != nil && ss.parkExpired(parked, now) {
 		s.mu.Unlock()
-		return nil, nil, core.ErrNotFound
+		return nil, core.ErrNotFound
 	}
-	if r.Method == http.MethodHead && parked == nil {
+	if parked == nil && (r.Method == http.MethodHead || parkedOnly) {
 		s.mu.Unlock()
-		return ss, func() {}, nil
+		return func() {}, nil
 	}
 	ss.heard.Store(&now)
 	ss.askedFrom(r.Context())
@@ -1247,7 +1259,7 @@ func (s *Service) beginDelivery(r *http.Request, id string, u *core.User, media 
 		ss.paused.asked.Store(now.UnixNano())
 		if parked == nil {
 			s.mu.Unlock()
-			return ss, func() {}, nil
+			return func() {}, nil
 		}
 	}
 	ss.lastDeliveryStart.Store(now.UnixNano())
@@ -1261,14 +1273,14 @@ func (s *Service) beginDelivery(r *http.Request, id string, u *core.User, media 
 	if parked != nil {
 		if parked.stopped {
 			done()
-			return nil, nil, core.ErrNotAvailable
+			return nil, core.ErrNotAvailable
 		}
 		if err := s.resumePaused(r.Context(), ss, parked); err != nil {
 			done()
-			return nil, nil, err
+			return nil, err
 		}
 	}
-	return ss, done, nil
+	return done, nil
 }
 
 // Media consumption renews the lease and records playback evidence.
@@ -1906,15 +1918,35 @@ func (s *Service) serveOwnedPlaylist(w http.ResponseWriter, r *http.Request, ss 
 	body, window := lease.tl.renderSnapshot(func(seq int64, ext string) string {
 		return withAuth(prefix+"relay/"+strconv.FormatInt(seq+shift, 10)+"."+ext, ss.streamGrant)
 	}, func(name string) string {
+		if strings.HasSuffix(name, ".mp4") {
+			name = resumeInitPrefix(shift) + name
+		}
 		return withAuth(prefix+"resource/"+name, ss.streamGrant)
 	}, ss.caps.Protocol == "vela")
+	first := window.Anchor.MediaSequence + shift
 	if ss.caps.Protocol == "vela" && window.LiveEdgeSeconds > window.Anchor.WindowStartSeconds {
+		window.Anchor.MediaSequence = first
 		writeLiveAnchor(w, window)
 	}
 	w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
 	w.Header().Set("Cache-Control", "no-store")
 	manifest := shiftPlaylistNumber(string(body), "#EXT-X-MEDIA-SEQUENCE:", shift)
-	s.writeManifest(w, r, ss, shiftPlaylistNumber(manifest, "#EXT-X-DISCONTINUITY-SEQUENCE:", disc))
+	const discTag = "#EXT-X-DISCONTINUITY-SEQUENCE:"
+	manifest = shiftPlaylistNumber(manifest, discTag, disc)
+	if shift > 0 && ss.resumeDiscontinuity(first) {
+		header, _, _ := strings.Cut(manifest, "#EXTINF:")
+		if !strings.Contains(header, "\n#EXT-X-DISCONTINUITY\n") {
+			manifest = shiftPlaylistNumber(manifest, discTag, -1)
+			start := strings.Index(manifest, discTag) + len(discTag)
+			if start >= len(discTag) {
+				if n := strings.IndexByte(manifest[start:], '\n'); n >= 0 {
+					at := start + n + 1
+					manifest = manifest[:at] + "#EXT-X-DISCONTINUITY\n" + manifest[at:]
+				}
+			}
+		}
+	}
+	s.writeManifest(w, r, ss, manifest)
 }
 
 // passthroughToRelay moves a passthrough session whose provider variants
@@ -1988,7 +2020,8 @@ func (s *Service) ServeRelaySegment(w http.ResponseWriter, r *http.Request, id s
 	shared := ss.broadcast != nil
 	fmp4 := broadcastUsesFMP4(ss.caps)
 	lease := ss.owned
-	shift, resumeCut := ss.paused.shift, ss.paused.resumeCut
+	shift := ss.paused.shift
+	number, resumed := ss.numberResumedPiece(int64(n))
 	archive := ss.catchUp
 	if n >= 0 {
 		ss.paused.hls = true
@@ -1998,23 +2031,9 @@ func (s *Service) ServeRelaySegment(w http.ResponseWriter, r *http.Request, id s
 		s.serveCatchUp(w, r, ss, archive, &n)
 		return
 	}
-	if n >= 0 && int64(n) < resumeCut {
-		// The old window was closed when the player went silent. Answer
-		// with the new live edge on this transport, without caching it
-		// under the old address.
+	if resumed {
+		n = int(number)
 		w.Header().Set("Cache-Control", "no-store")
-		if shared {
-			s.followOutput(ss, nil)
-			if _, next, ok := ss.delivery.end(); ok {
-				n = int(next - 1)
-			}
-		} else if lease != nil {
-			lease.tl.mu.Lock()
-			if size := len(lease.tl.window); size > 0 {
-				n = int(lease.tl.window[size-1].seq + shift)
-			}
-			lease.tl.mu.Unlock()
-		}
 	}
 	if shared {
 		if n == transcode.InitSegment {
@@ -2024,6 +2043,9 @@ func (s *Service) ServeRelaySegment(w http.ResponseWriter, r *http.Request, id s
 		if n < 0 {
 			writeStreamError(w, core.ErrNotFound)
 			return
+		}
+		if resumed && r.Method != http.MethodHead {
+			s.waitResumedBroadcastPiece(r.Context(), ss, number)
 		}
 		if fmp4 || strings.HasSuffix(strings.ToLower(r.URL.Path), ".m4s") {
 			s.serveBroadcastFMP4(w, r, ss, int64(n))

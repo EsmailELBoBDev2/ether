@@ -486,7 +486,13 @@ func (s *Service) serveBroadcastPlaylist(w http.ResponseWriter, r *http.Request,
 		fmt.Fprintf(&b, "#EXT-X-START:TIME-OFFSET=-%.3f,PRECISE=NO\n", offset)
 	}
 	if len(segments) > 0 && segments[0].span.number > 1 {
-		fmt.Fprintf(&b, "#EXT-X-DISCONTINUITY-SEQUENCE:%d\n", segments[0].span.number-1)
+		discontinuities := segments[0].span.number - 1
+		if ss.resumeDiscontinuity(sequence) {
+			discontinuities--
+			fmt.Fprintf(&b, "#EXT-X-DISCONTINUITY-SEQUENCE:%d\n#EXT-X-DISCONTINUITY\n", discontinuities)
+		} else {
+			fmt.Fprintf(&b, "#EXT-X-DISCONTINUITY-SEQUENCE:%d\n", discontinuities)
+		}
 	}
 	var span *deliverySpan
 	for _, seg := range segments {

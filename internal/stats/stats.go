@@ -478,6 +478,11 @@ func (s *Service) Record(ctx context.Context, p *core.PlaySession, ended bool, p
 	if strings.HasPrefix(p.ClientID, "channel-input/") || strings.HasPrefix(p.Client.ClientID, "channel-input/") {
 		return nil
 	}
+	if p.LiveChannel != nil && p.LiveHistoryPart != "" {
+		part := *p
+		part.ID = part.LiveHistoryPart
+		p = &part
+	}
 	problem = clampTimelineText(problem)
 	if ended && p.AttemptOutcome.Code == core.LivePreviewCanceled {
 		return s.recordPreviewCancellation(ctx, *p)

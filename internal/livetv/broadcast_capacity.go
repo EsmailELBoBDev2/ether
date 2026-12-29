@@ -42,6 +42,9 @@ func (s *Service) reclaimBroadcastCapacity(ctx context.Context, group string) {
 // reclaimAbandonedBroadcastViewers claims stale viewer leases under the same
 // lock that records requests. Tuning sessions and in-flight media stay attached.
 func (s *Service) reclaimAbandonedBroadcastViewers(ctx context.Context, group string) bool {
+	if wakingLive(ctx) {
+		return false
+	}
 	now := s.clockNow()
 	s.mu.Lock()
 	type abandoned struct {

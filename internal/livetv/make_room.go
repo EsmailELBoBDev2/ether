@@ -69,6 +69,9 @@ func (s *Service) makesRoom(ctx context.Context, n need) (again, waited bool) {
 			return true, false
 		}
 	}
+	if wakingLive(ctx) {
+		return false
+	}
 	tx, stream := pressOf(ctx), n.ofViewer()
 	if tx == nil || recorderOf(ctx) != nil {
 		return !stream && !n.own && s.endLongestPaused(ctx, n, false), false

@@ -421,6 +421,9 @@ type PlaySession struct {
 	// VelaLive contains accepted player telemetry for the Plex projection.
 	VelaLive   *VelaLivePlayback `json:"-"`
 	LiveGenres string            `json:"-"` // Normalized guide genres when the channel was tuned.
+	// LiveHistoryPart distinguishes the active portions of a live URL that
+	// survived an idle release. The frontend still uses the public play ID.
+	LiveHistoryPart string `json:"-"`
 	// InputFailure is the last source or encoder failure that interrupted this play.
 	InputFailure string `json:"-"`
 	// DeliveredOutput describes the most recent output that served media.

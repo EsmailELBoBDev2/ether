@@ -2,6 +2,8 @@ package livetv
 
 import (
 	"context"
+	"errors"
+	"math"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -24,6 +26,11 @@ type pausedPlace struct {
 	discShift int64
 	resumeCut int64
 	oldInit   string
+	firstOld  *int64
+	resumeAt  int64
+	resumeTag *int64
+	historyID string
+	historyAt time.Time
 }
 
 type parkedLive struct {
@@ -33,15 +40,26 @@ type parkedLive struct {
 	broadcast bool
 	next      int64
 	disc      int64
+	target    time.Duration
 	// One resume runs at a time. The session lock guards these fields.
 	resuming *resumeLive
+	failures int
 }
 
 const stoppedLiveRetention = time.Minute
 
+type liveWakeKey struct{}
+
+func wakingLive(ctx context.Context) bool {
+	waking, _ := ctx.Value(liveWakeKey{}).(bool)
+	return waking
+}
+
 type resumeLive struct {
-	done chan struct{}
-	err  error
+	done    chan struct{}
+	cancel  context.CancelFunc
+	waiters int
+	err     error
 }
 
 // Parked plays retain a public address without holding an output or viewer slot.
@@ -101,6 +119,9 @@ func (s *Service) idleViewerLocked(ss *session, now time.Time, expired bool) (bo
 	if !expired {
 		return false, nil
 	}
+	if ss.rejoinDone != nil {
+		return false, nil
+	}
 	if s.pausedLocked(ss, now) && !s.providerWanted(ss.providerAccountLocked()) {
 		if !p.yielded.Swap(true) && ss.reserved {
 			ss.reserved = false
@@ -110,7 +131,7 @@ func (s *Service) idleViewerLocked(ss *session, now time.Time, expired bool) (bo
 	}
 	if !s.pausedLocked(ss, now) && ss.firstMediaDelivered && p.hls && !ss.closed && ss.recorder == nil &&
 		ss.catchUp == nil && ss.caps.MultiviewGroup == "" && ss.signs.left.Load() == 0 &&
-		ss.activeReads.Load() == 0 && ss.pendingDeliveries.Load() == 0 && ss.rejoinDone == nil &&
+		ss.activeReads.Load() == 0 && ss.pendingDeliveries.Load() == 0 &&
 		(ss.broadcast != nil || ss.owned != nil) {
 		return false, s.parkViewerLocked(ss, &parkedLive{expires: now.Add(core.PausedSessionRetention)})
 	}
@@ -127,10 +148,28 @@ func (s *Service) releasePausedPlace(ss *session) {
 func (s *Service) parkViewerLocked(ss *session, keep *parkedLive) func() {
 	p := &ss.paused
 	broadcast, owned, reserved := ss.broadcast, ss.owned, ss.reserved
+	end := ss.last
+	if end.IsZero() {
+		end = s.clockNow()
+	}
+	snap := s.sessionSnapshotLocked(ss, end)
+	snap.LastActive = end
+	info, source, mode := ss.info, ss.inputSource, sessionPlayoutModeLocked(ss)
+	reported := ss.firstMediaDelivered
 	keep.released, keep.broadcast = make(chan struct{}), broadcast != nil
+	if broadcast != nil {
+		keep.target = time.Second * time.Duration(max(1, math.Ceil(broadcastSegment(broadcast).Seconds())))
+	}
 	if owned != nil {
 		owned.tl.mu.Lock()
-		p.oldInit = owned.tl.mapRes
+		keep.target = owned.tl.target
+		if keep.target == 0 {
+			keep.target = owned.tl.projectedTargetLocked()
+		}
+		keep.target = time.Second * (keep.target / time.Second)
+		if owned.tl.mapRes != "" {
+			p.oldInit = resumeInitPrefix(p.shift) + owned.tl.mapRes
+		}
 		keep.next = p.shift + owned.tl.nextSeq
 		keep.disc = p.discShift + owned.tl.discSeq + 1
 		for _, seg := range owned.tl.window {
@@ -159,6 +198,11 @@ func (s *Service) parkViewerLocked(ss *session, keep *parkedLive) func() {
 		}
 		owned.close()
 		s.revokeInput(ss)
+		s.emitDirectVelaPlayback(context.Background(), ss, "SessionStopped", nil)
+		s.emitChannelStopped(info, source, end.Sub(snap.StartedAt).Milliseconds(), snap.BytesServed, mode)
+		if reported {
+			s.observeSession(&snap, true, "")
+		}
 		s.onChannelSessionClosed(ss.info.Channel.ID)
 		s.endPersonal(ss.info.Channel, ss.info.UserID)
 	}
@@ -167,37 +211,56 @@ func (s *Service) parkViewerLocked(ss *session, keep *parkedLive) func() {
 // ParkStoppedLive releases an HLS play after a stopped report while allowing
 // its frontend to recognise a continuing player for a short time. A normal
 // Stop ends both the playback and the retained address.
-func (s *Service) ParkStoppedLive(ctx context.Context, id string, u *core.User) error {
+func (s *Service) ParkStoppedLive(ctx context.Context, id string, u *core.User) (time.Duration, error) {
 	ss, err := s.getSession(ctx, id, u)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	s.mu.Lock()
-	if s.sessions[id] != ss || !ss.mu.TryLock() {
+	for {
+		s.mu.Lock()
+		if s.sessions[id] != ss {
+			s.mu.Unlock()
+			return 0, core.ErrNotFound
+		}
+		if ss.mu.TryLock() {
+			break
+		}
 		s.mu.Unlock()
-		return core.ErrNotAvailable
+		if !sleepCtx(ctx, 5*time.Millisecond) {
+			return 0, ctx.Err()
+		}
 	}
 	if keep := ss.paused.parked.Load(); keep != nil {
+		cancelOpening := keep.stopped && keep.resuming != nil
+		if cancelOpening {
+			delete(s.sessions, id)
+		}
 		ss.mu.Unlock()
 		s.mu.Unlock()
-		if keep.stopped {
-			return nil
+		if cancelOpening {
+			ss.closeWithReason(s, false, true)
+			s.notifySessionsChanged()
+			return 0, core.ErrNotFound
 		}
-		return core.ErrNotAvailable
+		if keep.stopped {
+			return keep.target, nil
+		}
+		return 0, core.ErrNotAvailable
 	}
 	if ss.closed || !ss.ready || !ss.paused.hls || ss.recorder != nil || ss.catchUp != nil ||
-		ss.caps.MultiviewGroup != "" || ss.activeReads.Load() != 0 || ss.rejoinDone != nil ||
+		ss.caps.MultiviewGroup != "" || ss.rejoinDone != nil ||
 		(ss.broadcast == nil && ss.owned == nil) {
 		ss.mu.Unlock()
 		s.mu.Unlock()
-		return core.ErrNotAvailable
+		return 0, core.ErrNotAvailable
 	}
-	release := s.parkViewerLocked(ss, &parkedLive{expires: s.clockNow().Add(stoppedLiveRetention), stopped: true})
+	keep := &parkedLive{expires: s.clockNow().Add(stoppedLiveRetention), stopped: true}
+	release := s.parkViewerLocked(ss, keep)
 	ss.mu.Unlock()
 	s.mu.Unlock()
 	release()
 	s.notifySessionsChanged()
-	return nil
+	return keep.target, nil
 }
 
 // ResumeStoppedLive is called by the frontend once it has confirmed that a
@@ -228,7 +291,7 @@ func (t *broadcastTimeline) releaseForPause() int64 {
 	return next
 }
 
-func (t *broadcastTimeline) numberAfterPause(next int64) {
+func (t *broadcastTimeline) numberAfterPause(next int64) int64 {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if len(t.spans) > 0 {
@@ -236,7 +299,61 @@ func (t *broadcastTimeline) numberAfterPause(next int64) {
 		for _, span := range t.spans {
 			span.shift += shift
 		}
+		return t.spans[0].first + t.spans[0].shift
 	}
+	return next
+}
+
+// resumeDiscontinuity fixes the boundary on the first media list rendered
+// after the reopen. Sliding later lists keep their original numbering.
+func (ss *session) resumeDiscontinuity(first int64) bool {
+	ss.mu.Lock()
+	defer ss.mu.Unlock()
+	if ss.paused.resumeCut == 0 {
+		return false
+	}
+	if ss.paused.resumeTag == nil {
+		ss.paused.resumeTag = &first
+	}
+	return first == *ss.paused.resumeTag
+}
+
+func (ss *session) numberResumedPiece(number int64) (int64, bool) {
+	if number < 0 || number >= ss.paused.resumeCut {
+		return number, false
+	}
+	if ss.paused.firstOld == nil {
+		ss.paused.firstOld = &number
+	}
+	delta := max(int64(0), number-*ss.paused.firstOld)
+	if delta > math.MaxInt64-ss.paused.resumeAt {
+		return number, false
+	}
+	return ss.paused.resumeAt + delta, true
+}
+
+func resumeInitPrefix(shift int64) string {
+	if shift == 0 {
+		return ""
+	}
+	return "resume-" + strconv.FormatInt(shift, 10) + "-"
+}
+
+func (s *Service) waitResumedBroadcastPiece(ctx context.Context, ss *session, number int64) {
+	ss.delivery.mu.Lock()
+	span := ss.delivery.currentLocked()
+	if span == nil || number <= span.last+span.shift {
+		ss.delivery.mu.Unlock()
+		return
+	}
+	index, after := span.index, number-span.shift-1
+	ss.delivery.mu.Unlock()
+	ss.mu.Lock()
+	segment := broadcastSegment(ss.broadcast)
+	ss.mu.Unlock()
+	wait, cancel := context.WithTimeout(ctx, 2*segment)
+	defer cancel()
+	_, _ = index.Wait(wait, after)
 }
 
 func (s *Service) resumePaused(ctx context.Context, ss *session, keep *parkedLive) error {
@@ -248,36 +365,75 @@ func (s *Service) resumePaused(ctx context.Context, ss *session, keep *parkedLiv
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-	ss.mu.Lock()
-	if ss.closed {
-		ss.mu.Unlock()
-		return core.ErrNotFound
-	}
-	if ss.paused.parked.Load() != keep {
-		ss.mu.Unlock()
-		return nil
-	}
-	if opening := keep.resuming; opening != nil {
+	for ctx.Err() == nil {
+		ss.mu.Lock()
+		if ss.closed || keep.failures >= 3 {
+			ss.mu.Unlock()
+			return core.ErrNotFound
+		}
+		if ss.paused.parked.Load() != keep {
+			ss.mu.Unlock()
+			return nil
+		}
+		opening := keep.resuming
+		switch {
+		case opening == nil:
+			work, cancel := context.WithCancel(context.WithoutCancel(ctx))
+			opening = &resumeLive{done: make(chan struct{}), cancel: cancel, waiters: 1}
+			keep.resuming = opening
+			go s.runPausedOpen(work, ss, keep, opening)
+		case opening.waiters == 0:
+			// The last waiter cancelled this start. Wait for it to give
+			// back any partial work before another request starts.
+			ss.mu.Unlock()
+			select {
+			case <-opening.done:
+				continue
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		default:
+			opening.waiters++
+		}
 		ss.mu.Unlock()
 		select {
 		case <-opening.done:
 			return opening.err
 		case <-ctx.Done():
+			ss.mu.Lock()
+			opening.waiters--
+			if opening.waiters == 0 {
+				opening.cancel()
+			}
+			ss.mu.Unlock()
 			return ctx.Err()
 		}
 	}
-	opening := &resumeLive{done: make(chan struct{})}
-	keep.resuming = opening
-	ss.mu.Unlock()
-	opening.err = s.openPaused(ctx, ss, keep)
+	return ctx.Err()
+}
+
+func (s *Service) runPausedOpen(ctx context.Context, ss *session, keep *parkedLive, opening *resumeLive) {
+	defer opening.cancel()
+	err := s.openPaused(ctx, ss, keep)
 	ss.mu.Lock()
 	keep.resuming = nil
+	if err != nil && ctx.Err() == nil && !ss.closed {
+		keep.failures++
+	}
+	exhausted := keep.failures >= 3
+	if exhausted {
+		err = core.ErrNotFound
+	}
+	opening.err = err
 	close(opening.done)
 	ss.mu.Unlock()
-	return opening.err
+	if exhausted {
+		s.endPaused(ss)
+	}
 }
 
 func (s *Service) openPaused(ctx context.Context, ss *session, keep *parkedLive) error {
+	ctx = context.WithValue(ctx, liveWakeKey{}, true)
 	ctx, unbind := ss.bindContext(ctx)
 	defer unbind()
 	ctx, cancel := context.WithTimeout(ctx, longestTune)
@@ -331,12 +487,21 @@ func (s *Service) openPaused(ctx context.Context, ss *session, keep *parkedLive)
 		if !success {
 			ss.mu.Lock()
 			reserved := ss.reserved
+			broadcast, owned := ss.broadcast, ss.owned
+			ss.broadcast = nil
+			ss.publishOwnedLocked(nil)
 			ss.reserved = false
 			ss.paused.yielded.Store(true)
 			ss.mu.Unlock()
 			if reserved {
 				s.releasePausedPlace(ss)
 			}
+			if broadcast != nil {
+				broadcast.close()
+				ss.delivery.releaseForPause()
+			}
+			owned.close()
+			s.revokeInput(ss)
 		}
 	}()
 	if limiter, ok := s.o.Playback.(channelLimiter); ok && reserve != nil {
@@ -347,37 +512,75 @@ func (s *Service) openPaused(ctx context.Context, ss *session, keep *parkedLive)
 	ss.mu.Lock()
 	ss.user = u
 	ss.tuneStartedAt = s.clockNow()
+	if keep.broadcast {
+		ss.steadyRefused = ""
+	}
 	ss.mu.Unlock()
+	var seed *steadyLink
+	defer func() { seed.close(s) }()
+	startDirect := func() error {
+		used := seed
+		seed = nil
+		return s.startIPTVSession(ctx, ss, used)
+	}
 	err = s.startWithEncoder(ctx, func() error {
 		return s.startWhenOpen(ctx, ss, func() error {
 			if keep.broadcast {
 				ss.prepareMu.Lock()
-				defer ss.prepareMu.Unlock()
-				return s.startBroadcast(ctx, ss)
+				err := s.startBroadcastWithRelaySeed(ctx, ss, &seed)
+				ss.prepareMu.Unlock()
+				if !errors.Is(err, errSteadyRefused) {
+					return err
+				}
+				// A viewer that previously joined Steady gets the same
+				// Direct fallback as a freshly tuned channel.
+				press.ended.Store(true)
+				direct := context.WithValue(ctx, deviceSwitchKey{}, &press)
+				if err := s.reserveDirectViewer(direct, &u, caps, ss); err != nil {
+					return err
+				}
 			}
-			return s.startIPTVSession(ctx, ss, nil)
+			return startDirect()
 		})
 	})
 	if err != nil {
 		return err
 	}
-	if keep.broadcast {
+	ss.mu.Lock()
+	broadcast := ss.broadcast != nil
+	ss.mu.Unlock()
+	first := keep.next
+	if broadcast {
 		s.followOutput(ss, nil)
-		ss.delivery.numberAfterPause(keep.next)
+		first = ss.delivery.numberAfterPause(keep.next)
 	}
 	ss.mu.Lock()
 	if ss.closed {
 		ss.mu.Unlock()
 		return core.ErrNotFound
 	}
-	if !keep.broadcast && ss.owned != nil {
-		ss.paused.shift = keep.next
-		ss.paused.discShift = keep.disc
+	if err := ctx.Err(); err != nil {
+		ss.mu.Unlock()
+		return err
 	}
-	ss.paused.resumeCut = keep.next
+	if !broadcast && ss.owned != nil {
+		ss.paused.shift = keep.next
+		ss.paused.discShift = max(1, keep.disc)
+		ss.owned.tl.mu.Lock()
+		if len(ss.owned.tl.window) > 0 {
+			first += ss.owned.tl.window[0].seq
+		}
+		ss.owned.tl.mu.Unlock()
+	}
+	ss.paused.resumeCut, ss.paused.resumeAt = keep.next, first
+	ss.paused.firstOld, ss.paused.resumeTag = nil, nil
 	ss.last = s.clockNow() // give the reopened viewer time for its next piece
+	ss.paused.historyID, ss.paused.historyAt = liveSessionID(), ss.last
+	ss.firstMediaDelivered, ss.firstMediaByte, ss.consumed = false, false, false
+	ss.firstDeliveredAt, ss.bytesServed = time.Time{}, 0
 	ss.paused.asked.Store(0)
 	ss.paused.parked.Store(nil)
+	info, source, mode := ss.info, ss.inputSource, sessionPlayoutModeLocked(ss)
 	ss.mu.Unlock()
 	s.mu.Lock()
 	if s.sessions[ss.info.ID] == ss {
@@ -385,6 +588,8 @@ func (s *Service) openPaused(ctx context.Context, ss *session, keep *parkedLive)
 	}
 	s.mu.Unlock()
 	success = true
+	s.emitChannelTuned(info, source, u, caps, mode)
+	s.emitDirectVelaPlayback(ctx, ss, "SessionStarted", nil)
 	s.notifySessionsChanged()
 	return nil
 }

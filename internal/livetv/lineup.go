@@ -28,6 +28,8 @@ const (
 // ChannelSummary is the console lineup identity: everything the list, search
 // and guide rows need, without stream URLs, items or programming.
 type ChannelSummary struct {
+	EventSeen       int64  `json:"eventSeen,omitempty"`
+	Timezone        string `json:"timezone,omitempty"`
 	labelChecked    bool
 	Tidy            *ChannelTidy `json:"tidy,omitempty"`
 	ProviderName    string       `json:"providerName,omitempty"`
@@ -378,6 +380,9 @@ func summaryGuideSource(c ChannelSummary) string {
 // summaryCovered reports a channel whose guide has something to come. One that
 // isn't in ends has not been looked at, and only a mapping is known.
 func summaryCovered(c ChannelSummary, ends map[guideKey]int64, now time.Time) bool {
+	if c.Tidy != nil && c.Tidy.Event != nil {
+		return true
+	}
 	if c.Kind == "virtual" {
 		return true
 	}

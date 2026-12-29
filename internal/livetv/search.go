@@ -713,8 +713,11 @@ func (h liveTVHost) searchLiveTV(ctx context.Context, viewer *core.Viewer, query
 		rank int
 	}
 	matched := make([]rankedChannel, 0, len(channelCandIDs))
-	for _, id := range channelCandIDs {
+	for _, id := range unique {
 		c, ok := allowed[id]
+		if !seenCand[id] && (c.Tidy == nil || c.Tidy.Event == nil) {
+			continue
+		}
 		if !ok {
 			continue
 		}
@@ -1015,10 +1018,13 @@ func (s *Service) searchAllowedChannelsWithPolicy(ctx context.Context, viewer *c
 	for i, p := range current {
 		airing[iptv[i].ID] = p
 	}
+	if err := s.wakeSlots(ctx, viewer, cs); err != nil {
+		return nil, err
+	}
 	audienceOK := make([]Channel, 0, len(cs))
 	personalIDs := []string{}
 	for _, c := range cs {
-		if !s.audienceAllowed(ctx, viewer, c) {
+		if !s.eventListed(ctx, c) || !s.audienceAllowed(ctx, viewer, c) {
 			continue
 		}
 		audienceOK = append(audienceOK, c)

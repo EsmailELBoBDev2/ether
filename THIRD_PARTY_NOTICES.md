@@ -537,6 +537,9 @@ Portions copyright (C) 2026 Kakasanti (drondeseries) and Sports & Live Events co
 at 151d3b8](https://github.com/braedonsaunders/ether-plugin-sports/blob/151d3b8fc76097550141d15232a434a1e88abde5/src/plugin.ts)
 is licensed under [GPL-3.0-only](LICENSE), without warranty.
 
-On 2026-12-28 Ether adapted the placeholder checks to Go in
-internal/livetv/event_label.go. The reader recognises localised empty
-markers and numbered event slots so cleanup preserves their original labels.
+On 2026-12-28 Ether adapted the placeholder checks and first-seen expiry
+to Go in internal/livetv/event_label.go. Ether limits numbered slots to
+recognised event forms, accepts localised markers and tracks the original
+label per channel independently of stream URLs. The viewer window opens
+one hour early and closes 15 minutes after the end. Group selection,
+access and backup matching remain with Ether.

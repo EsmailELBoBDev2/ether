@@ -17,6 +17,7 @@ type tidyDraft struct {
 	Originals bool `json:"originals"`
 }
 type tidyRow struct {
+	StartsAt int64  `json:"startsAt,omitempty"`
 	ID       string `json:"id"`
 	Number   string `json:"number"`
 	Name     string `json:"name"`
@@ -34,7 +35,13 @@ func (s *Service) tidyRoutes(r chi.Router) {
 	r.Get("/tidy", func(w http.ResponseWriter, r *http.Request) {
 		p, err := readTidyPolicy(r.Context(), s.o.DB)
 		if err == nil && r.URL.Query().Has("all") {
-			p.Groups, err = s.tidyGroups(r.Context())
+			groups, e := s.tidyGroups(r.Context())
+			err = e
+			if r.URL.Query().Has("events") {
+				p.Schedule = groups
+			} else {
+				p.Groups = groups
+			}
 		}
 		ownerResult(w, p, err)
 	})
@@ -84,7 +91,10 @@ func (s *Service) tidyChannels(ctx context.Context, d tidyDraft, save bool) (res
 	if d.Offset < 0 || d.Limit < 1 || d.Limit > channelPageMax || len(d.Keep) > 200000 || len(d.Groups) > 200000 {
 		return result, errors.New("invalid channel selection")
 	}
-	for _, g := range d.Groups {
+	if len(d.Schedule) > 200000 {
+		return result, errors.New("invalid schedule")
+	}
+	for _, g := range append(d.Groups[:len(d.Groups):len(d.Groups)], d.Schedule...) {
 		if (g.OwnerGroupID == "") == (g.SourceID == "") {
 			return result, errors.New("invalid channel group")
 		}
@@ -95,6 +105,12 @@ func (s *Service) tidyChannels(ctx context.Context, d tidyDraft, save bool) (res
 	}
 	if current.Revision != d.Revision {
 		return result, ErrChannelChanged
+	}
+	d.ScheduleSince = current.ScheduleSince
+	if len(d.Schedule) == 0 {
+		d.ScheduleSince = 0
+	} else if d.ScheduleSince == 0 {
+		d.ScheduleSince = s.o.Now().Unix()
 	}
 	var start int64
 	if save {
@@ -111,7 +127,14 @@ func (s *Service) tidyChannels(ctx context.Context, d tidyDraft, save bool) (res
 	if err != nil {
 		return result, err
 	}
-	result = reviewLabels(list, next, d, save)
+	var events map[string]*ChannelTidy
+	if len(d.Schedule)+len(current.Schedule) > 0 {
+		events, err = s.previewSlots(ctx, list, next)
+		if err != nil {
+			return result, err
+		}
+	}
+	result = reviewLabels(list, next, d, save, events)
 	if !save {
 		return result, nil
 	}
@@ -136,7 +159,7 @@ func (s *Service) tidyChannels(ctx context.Context, d tidyDraft, save bool) (res
 	// The singleton key doubles as an active flag. At zero the editor still
 	// sees the revision and any keeps, but lineup reads skip the rule.
 	active := 0
-	if len(d.Groups) != 0 {
+	if len(d.Groups)+len(d.Schedule) != 0 {
 		active = 1
 	}
 	if current.Revision == "" {
@@ -173,16 +196,34 @@ func tidyGeneration(ctx context.Context, q store.Querier) (int64, error) {
 	return gen, err
 }
 
-func reviewLabels(list []ChannelSummary, next *tidyLookup, d tidyDraft, save bool) (result tidyResult) {
+func reviewLabels(list []ChannelSummary, next *tidyLookup, d tidyDraft, save bool, events map[string]*ChannelTidy) (result tidyResult) {
 	for i := range list {
 		c := &list[i]
 		name := rawSummary(*c).Name
 		flags := next.byID[c.ID]
+		if event := events[c.ID]; event != nil {
+			if emptySlot(flags) {
+				flags = event
+			}
+			if emptySlot(c.Tidy) {
+				copy := *c
+				copy.Tidy = event
+				if automaticName(event) {
+					copy.Name = event.DisplayName
+				}
+				c = &copy
+			}
+		}
 		if automaticName(flags) {
 			name = flags.DisplayName
 		}
-		hidden := flags != nil && flags.Heading
-		changed := c.Name != name || (c.Tidy != nil && c.Tidy.Heading) != hidden
+		hidden := flags != nil && (flags.Heading || flags.Event != nil && flags.Event.Empty)
+		var startsAt int64
+		if flags != nil && flags.Event != nil && !flags.Event.Empty {
+			startsAt = flags.Event.Start.UnixMilli()
+		}
+		wasTimed := c.Tidy != nil && c.Tidy.Event != nil && !c.Tidy.Event.Empty
+		changed := wasTimed != (startsAt != 0) || c.Name != name || (c.Tidy != nil && (c.Tidy.Heading || c.Tidy.Event != nil && c.Tidy.Event.Empty)) != hidden
 		if changed {
 			result.Changed++
 		}
@@ -190,7 +231,7 @@ func reviewLabels(list []ChannelSummary, next *tidyLookup, d tidyDraft, save boo
 			continue
 		}
 		if result.Total >= d.Offset && len(result.Rows) < d.Limit {
-			result.Rows = append(result.Rows, tidyRow{c.ID, c.Number, c.Name, name, hidden})
+			result.Rows = append(result.Rows, tidyRow{startsAt, c.ID, c.Number, c.Name, name, hidden})
 		}
 		result.Total++
 	}

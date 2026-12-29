@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/livetv/dvr"
 	"github.com/go-chi/chi/v5"
 )
@@ -254,7 +255,7 @@ func (s *Service) dvrScheduleOnce(ctx context.Context, owner *core.User, req dvr
 			return dvr.Job{}, err
 		}
 		p = dvr.Programme{ID: "now-" + randomID()[:12], ChannelID: c.ID, ChannelName: c.displayName(), Start: now, End: now.Add(time.Duration(req.Minutes) * time.Minute), Title: c.displayName()}
-		if ps, err := s.GuideForChannels(ctx, owner, now, now.Add(time.Minute), []string{c.ID}); err == nil {
+		if ps, err := s.GuideForChannels(frontend.WithProviderAirings(ctx), owner, now, now.Add(time.Minute), []string{c.ID}); err == nil {
 			for _, g := range ps {
 				if g.ChannelID == c.ID && !g.Start.After(now) && g.End.After(now) && g.Item.Title != "" {
 					cur := dvrProgramme(g, c.displayName())
@@ -302,7 +303,7 @@ func (s *Service) guideAiring(ctx context.Context, u *core.User, id string) (Pro
 	if err != nil {
 		return Programme{}, Channel{}, err
 	}
-	ps, err := s.GuideForChannels(ctx, u, start, start.Add(time.Second), []string{channel.ID})
+	ps, err := s.GuideForChannels(frontend.WithProviderAirings(ctx), u, start, start.Add(time.Second), []string{channel.ID})
 	if err != nil {
 		return Programme{}, Channel{}, err
 	}

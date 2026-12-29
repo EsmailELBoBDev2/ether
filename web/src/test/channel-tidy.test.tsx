@@ -212,3 +212,18 @@ it("does not offer restore for an ordinary channel", () => {
   render(<ChannelExceptions channel={{ ...sample, tidy: {} }} onSaved={vi.fn()} />);
   expect(screen.queryByRole("button")).toBeNull();
 });
+
+it("previews and turns off an event schedule without removing cleanup", async () => {
+  vi.spyOn(tidy, "rule").mockResolvedValue({ ...rule, schedule: [b] });
+  const preview = vi.spyOn(tidy, "preview").mockResolvedValue(page);
+  const apply = vi.spyOn(tidy, "apply").mockResolvedValue(page);
+  workspace();
+  await screen.findAllByText("Event schedule on");
+  fireEvent.click(screen.getByLabelText("b · Weekend"));
+  fireEvent.click(screen.getByText("Turn off schedule"));
+  await screen.findByText("Harbor");
+  expect(preview.mock.calls[0]?.[0]).toEqual({ ...rule, schedule: [] });
+  expect(apply).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText("Apply"));
+  await waitFor(() => expect(apply).toHaveBeenCalledWith({ ...rule, schedule: [] }));
+});

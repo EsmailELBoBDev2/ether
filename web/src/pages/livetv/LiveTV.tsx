@@ -416,7 +416,7 @@ export default function LiveTV() {
   const missingCount = useMemo(() => {
     if (!allChannels) return null;
     return allChannels.filter((c) => {
-      if (!c.enabled || c.kind !== "iptv") return false;
+      if (!c.enabled || c.kind !== "iptv" || c.tidy?.event) return false;
       if (coverage && (coverage.size > 0 || coverage.has(c.id))) {
         return !hasListings(coverage.get(c.id));
       }

@@ -49,7 +49,7 @@ func TestTidyHeadingAudience(t *testing.T) {
 	if _, err := host.Channel(ctx, c.ID); !errors.Is(err, core.ErrNotFound) {
 		t.Errorf("frontend direct %v", err)
 	}
-	if all, err := host.AllChannels(ctx); err != nil || len(all) != 1 {
+	if all, err := host.AllChannels(ctx, ownerUser()); err != nil || len(all) != 1 {
 		t.Errorf("frontend rows %d %v", len(all), err)
 	}
 	if err := s.AllowedSessionChannelCached(ctx, owner, c.ID, "here", nil); err != nil {

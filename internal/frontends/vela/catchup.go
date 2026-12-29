@@ -24,6 +24,9 @@ func (i *instance) catchUpNow() time.Time {
 func archiveFlagFingerprint(programmes []frontend.LiveProgramme, channelDays int, now time.Time) []byte {
 	flags := make([]byte, len(programmes))
 	for n, p := range programmes {
+		if p.GuideGap {
+			continue
+		}
 		ended, airing := frontend.ArchiveFlags(max(channelDays, p.ArchiveDays), p.Start, p.End, now)
 		switch {
 		case ended:

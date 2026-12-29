@@ -21,7 +21,7 @@ func (i *instance) catchUp(w http.ResponseWriter, r *http.Request, l login) {
 		http.Error(w, http.StatusText(status), status)
 		return
 	}
-	channel, err := i.findChannel(r, l, id)
+	channel, err := i.findChannel(r, l, true, id)
 	if err != nil {
 		writeChannelLookupError(w, r, err)
 		return

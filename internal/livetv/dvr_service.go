@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/hoststat"
 	"github.com/braedonsaunders/ether/internal/livetv/dvr"
 	"github.com/braedonsaunders/ether/internal/perftrace"
@@ -393,6 +394,7 @@ func (g dvrGuide) DVRGuide(ctx context.Context, userID int64, from, until time.T
 }
 
 func (g dvrGuide) DVRGuideForChannels(ctx context.Context, userID int64, from, until time.Time, ids []string) ([]dvr.Programme, error) {
+	ctx = frontend.WithProviderAirings(ctx)
 	u, err := g.s.dvrUser(ctx, userID)
 	if err != nil {
 		return nil, err

@@ -1,14 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Portions copyright (C) 2026 Kakasanti (drondeseries) and Sports & Live Events contributors
 // v0.11.0 src/plugin.ts at 151d3b8.
-// Modified by Ether on 2026-12-28 for native Go placeholder detection.
+// Modified by Ether on 2026-12-28 for native Go label reading and slot expiry.
 // See LICENSE and THIRD_PARTY_NOTICES.md.
 
 package livetv
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"regexp"
 	"strings"
+	"time"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 var (
@@ -28,7 +33,7 @@ func emptyEventText(s string) bool {
 
 // Recognising a slot is separate from applying a selected group's policy.
 // A regular numbered sports station can have a quality marker too.
-func readEventSlot(l *channelLabel, name, body string) bool {
+func readEventSlot(l *channelLabel, name, body string, now time.Time, zone *time.Location) bool {
 	if emptyEventText(name) || emptyEventText(body) {
 		l.Empty = true
 		return true
@@ -65,6 +70,53 @@ func readEventSlot(l *channelLabel, name, body string) bool {
 	l.EventTitle = eventAway.ReplaceAllString(title, " at ")
 	if clock != "" {
 		l.TimeOnly = date == ""
+		l.Start, l.End = parseEventTime(date, clock, now, zone)
 	}
 	return true
+}
+
+func normalizedSlotText(s string) string {
+	return strings.Join(strings.Fields(foldEventDigits(strings.ToLower(norm.NFKC.String(s)))), " ")
+}
+
+// The caller supplies the last binding for this channel only. The key is
+// label evidence, never sufficient on its own to group different channels.
+func eventFromLabel(label channelLabel, raw string, previous *ChannelEvent, now time.Time) *ChannelEvent {
+	if label.Radio || label.Continuous || len(raw) > maxChannelLabelBytes {
+		return nil
+	}
+	if label.Empty {
+		return &ChannelEvent{Empty: true}
+	}
+	if label.EventTitle == "" {
+		return nil
+	}
+	sum := sha256.Sum256([]byte(normalizedSlotText(raw) + "\x00" + normalizedSlotText(label.EventTitle)))
+	key := hex.EncodeToString(sum[:16])
+	if previous != nil && !previous.Empty && previous.Key == key {
+		saved := *previous
+		saved.Title = label.EventTitle
+		return &saved
+	}
+	e := &ChannelEvent{Key: key, Title: label.EventTitle, FirstSeen: now.UTC(), Start: label.Start.UTC(), End: label.End.UTC(), Estimated: label.End.IsZero()}
+	switch {
+	case e.Start.IsZero():
+		if label.TimeOnly || eventClockHint.MatchString(raw) {
+			return nil
+		}
+		e.InferredStart = true
+		e.Start = e.FirstSeen
+		e.End = e.Start.Add(8 * time.Hour)
+	case label.TimeOnly:
+		limit := e.FirstSeen.Add(14 * time.Hour)
+		if e.End.IsZero() || e.End.After(limit) {
+			e.End = limit
+		}
+	case e.End.IsZero():
+		e.End = e.Start.Add(4 * time.Hour)
+	}
+	if !e.End.After(e.Start) {
+		return nil
+	}
+	return e
 }

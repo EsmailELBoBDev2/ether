@@ -883,6 +883,7 @@ func (s *Service) saveChannelWithMerges(ctx context.Context, c *Channel, revisio
 
 	c.Archive = nil
 	c.ImportedInputs = nil
+	c.EventSeen = old.EventSeen
 	c.Tidy = nil
 
 	shown := strings.TrimSpace(c.ProviderName)

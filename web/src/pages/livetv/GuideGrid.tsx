@@ -776,7 +776,7 @@ export function GuideGrid({
                 );
               const ps = guide.get(c.id) ?? [];
               const on = c.id === selected;
-              const live = onNow(ps, now);
+              const live = onNow(ps, now, !!c.tidy?.event);
               return (
                 <div
                   key={c.id}
@@ -883,7 +883,13 @@ export function GuideGrid({
                         className="absolute inset-1 flex items-center rounded-md border border-dashed border-border px-3 text-xs text-fg-subtle"
                         style={{ paddingLeft: Math.max(12, view.left + 12) }}
                       >
-                        {c.kind === "iptv" && onMapGuide ? (
+                        {c.tidy?.event ? (
+                          c.tidy.event.empty || !c.tidy.event.start ? (
+                            t("Hidden")
+                          ) : (
+                            clock(c.tidy.event.start)
+                          )
+                        ) : c.kind === "iptv" && onMapGuide ? (
                           <>
                             <span>{t("No listings")}</span>
                             <button
@@ -924,12 +930,35 @@ export function GuideGrid({
                       const hiddenLeft = Math.max(0, view.left - left);
                       const visibleW = w - hiddenLeft;
                       const inset = hiddenLeft;
+                      if (p.guideGap && !c.tidy?.event) {
+                        return (
+                          <div
+                            key={p.id}
+                            role="gridcell"
+                            className="absolute inset-y-1 flex items-center gap-2 overflow-hidden rounded-md border border-border bg-surface px-2 text-sm text-fg-muted"
+                            style={{ left, width: w, paddingInlineStart: inset + 8 }}
+                          >
+                            <span className="truncate">{p.item.title}</span>
+                            {onMapGuide && (
+                              <button
+                                type="button"
+                                onClick={() => onMapGuide(c)}
+                                className="shrink-0 text-xs font-medium text-primary hover:underline"
+                              >
+                                {t("Map guide")}
+                              </button>
+                            )}
+                          </div>
+                        );
+                      }
                       return (
                         <button
                           key={p.id}
                           type="button"
                           role="gridcell"
-                          onClick={() => (onInspect ? onInspect(c, p) : onSelect(c.id))}
+                          onClick={() =>
+                            onInspect && !p.guideGap ? onInspect(c, p) : onSelect(c.id)
+                          }
                           aria-label={t("{channel}: {title}, {start} to {end}", {
                             channel: c.name,
                             title: recording
@@ -1214,7 +1243,7 @@ export function OnNowStrip({
   const picks = useMemo(() => {
     const live = channels
       .filter((c) => c.enabled)
-      .map((c) => ({ c, p: onNow(guide.get(c.id), now) }))
+      .map((c) => ({ c, p: onNow(guide.get(c.id), now, !!c.tidy?.event) }))
       .filter((x): x is { c: Channel; p: Programme } => Boolean(x.p));
     live.sort(
       (a, b) =>

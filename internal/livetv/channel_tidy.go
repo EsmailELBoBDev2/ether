@@ -11,10 +11,11 @@ import (
 // ChannelTidy records automatic changes separately from owner edits.
 // A nil value is the ordinary imported channel.
 type ChannelTidy struct {
-	DisplayName  string `json:"displayName,omitempty"`
-	Heading      bool   `json:"heading,omitempty"`
-	CleanName    bool   `json:"cleanName,omitempty"`
-	KeepOriginal bool   `json:"keepOriginal,omitempty"`
+	Event        *ChannelEvent `json:"event,omitempty"`
+	DisplayName  string        `json:"displayName,omitempty"`
+	Heading      bool          `json:"heading,omitempty"`
+	CleanName    bool          `json:"cleanName,omitempty"`
+	KeepOriginal bool          `json:"keepOriginal,omitempty"`
 }
 
 func automaticName(t *ChannelTidy) bool { return t != nil && t.CleanName }
@@ -81,7 +82,7 @@ func patchImportedChannel(current Channel, changes map[string]json.RawMessage) (
 	}
 	for k, v := range changes {
 		switch k {
-		case "editRevision", "tidy", "id", "sourceId", "kind", "providerName":
+		case "eventSeen", "editRevision", "tidy", "id", "sourceId", "kind", "providerName":
 			continue
 		}
 		fields[k] = v

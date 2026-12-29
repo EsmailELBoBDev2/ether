@@ -144,6 +144,7 @@ type ChannelArchive struct {
 }
 
 type Channel struct {
+	EventSeen            int64 `json:"eventSeen,omitempty"`
 	labelChecked         bool
 	explicitName         bool
 	EditRevision         string       `json:"editRevision,omitempty"`
@@ -432,6 +433,7 @@ type EventStreamRef struct {
 }
 
 type Programme struct {
+	GuideGap           bool   `json:"guideGap,omitempty"`
 	stripPosition      *int   // used while rendering a day; cleared before returning it
 	guideArtworkSource string // set from the stored guide row, never from feed data
 

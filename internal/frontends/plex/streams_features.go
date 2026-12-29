@@ -320,7 +320,7 @@ func (s *Server) rememberStreamRequest(r *http.Request, user *frontend.Viewer, k
 		// empty menu, not a choice: saving it would veto automatic subtitles
 		// for the title. Part selection filters the same echo before recording intent.
 		if kind == "subtitle" && track == nil && r.URL.Path == "/:/timeline" && s.playIDs != nil &&
-			!s.playIDs.listedSubtitles(s.playIdentityFor(FromContext(r.Context()), key), s.now()) {
+			s.playIDs.emptySubtitleMenu(s.playIdentityFor(FromContext(r.Context()), key), s.now()) {
 			continue
 		}
 		// The same holds for audio: a timeline report of the track the

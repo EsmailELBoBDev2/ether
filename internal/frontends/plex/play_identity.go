@@ -719,11 +719,11 @@ func (p *playIdentities) issuedSelected(k playIdentityKey, wireID int64, now tim
 	return false
 }
 
-// listedSubtitles reports whether a stream list issued to this client for k
-// carried any subtitle row. A client that only held the pre-playback
-// estimate (no subtitle tracks) never had a list to pick None from.
-func (p *playIdentities) listedSubtitles(k playIdentityKey, now time.Time) bool {
-	if p == nil || !k.valid() {
+// emptySubtitleMenu requires evidence of a list sent to this player.
+// Lost or expired history cannot rule out a real Off. A subtitle attached
+// after the list was sent also gives the viewer something to turn off.
+func (p *playIdentities) emptySubtitleMenu(k playIdentityKey, now time.Time) bool {
+	if p == nil || !k.valid() || k.clientID == "" {
 		return false
 	}
 	p.mu.Lock()
@@ -732,14 +732,19 @@ func (p *playIdentities) listedSubtitles(k playIdentityKey, now time.Time) bool 
 	if e == nil || (!e.frozen && e.admitting == 0 && now.Sub(e.at) > playIdentityTTL) {
 		return false
 	}
+	listed := false
 	for _, im := range e.media {
+		if im.subtitle != nil {
+			return false
+		}
 		for _, is := range im.streams {
 			if is.typ == 3 {
-				return true
+				return false
 			}
+			listed = true
 		}
 	}
-	return false
+	return listed
 }
 
 // shownSubtitles returns the subtitle each Media's latest stream list for k

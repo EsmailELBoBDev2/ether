@@ -620,6 +620,9 @@ func testAppleTVLiveStop(t *testing.T, finalSample bool) {
 		},
 		// The broker has no progress receipts for a live channel.
 		ReportSampleFunc: func(context.Context, frontend.SessionAccess, string, frontend.ProgressSample) (frontend.ReportOutcome, error) {
+			if stopped == sessionID {
+				return "", frontend.ErrNotFound
+			}
 			return "", frontend.ErrNotAvailable
 		},
 		ReportFunc: func(_ context.Context, _ frontend.SessionAccess, _ string, tl frontend.Timeline) error {
@@ -652,6 +655,7 @@ func testAppleTVLiveStop(t *testing.T, finalSample bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	deviceID := "tv"
 	call := func(method, path, body string) *httptest.ResponseRecorder {
 		var reader *strings.Reader
 		if body != "" {
@@ -661,7 +665,7 @@ func testAppleTVLiveStop(t *testing.T, finalSample bool) {
 		}
 		r := httptest.NewRequest(method, path, reader)
 		r.Header.Set("Authorization", "Bearer grant")
-		r.Header.Set("X-Silo-Device-Id", "tv")
+		r.Header.Set("X-Silo-Device-Id", deviceID)
 		w := httptest.NewRecorder()
 		inst.Handler().ServeHTTP(w, r)
 		return w
@@ -848,6 +852,21 @@ func testAppleTVLiveStop(t *testing.T, finalSample bool) {
 	stopRes := call("DELETE", "/api/v2/playback/"+sessionID, body+"}")
 	if stopRes.Code != http.StatusOK || stopped != sessionID {
 		t.Fatalf("live stop: %d %s", stopRes.Code, stopRes.Body.String())
+	}
+
+	if finalSample {
+		retry := call("DELETE", "/api/v2/playback/"+sessionID, body+"}")
+		if retry.Code != 200 || retry.Body.String() != stopRes.Body.String() {
+			t.Fatalf("repeat live stop: %d %s", retry.Code, retry.Body.String())
+		}
+		if changed := call("DELETE", "/api/v2/playback/"+sessionID, strings.Replace(body, "stop-live-1", "different", 1)+"}"); changed.Code == 200 {
+			t.Fatal("another command reused the receipt")
+		}
+		deviceID = "other"
+		if other := call("DELETE", "/api/v2/playback/"+sessionID, body+"}"); other.Code == 200 {
+			t.Fatal("another device reused the receipt")
+		}
+		deviceID = "tv"
 	}
 
 	// 10. Restricted/unknown channel returns v2 problem+json 404 (never Go's raw "404 page not found\n").

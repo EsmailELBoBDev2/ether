@@ -1611,7 +1611,7 @@ func (s *Server) prepare(ctx context.Context, pr *Request, p *playRequest) (resu
 		// A cold client can echo None from a Part that had no subtitle
 		// tracks. Defer to viewer rules until it has a real menu to choose from.
 		if addon && !ps.Info.Estimated && p.subNamed && p.subSel < 0 && p.subStream == nil &&
-			!s.playIDs.listedSubtitles(ik, s.now()) && !s.selections.get(pr.User.ID, int64(p.key)).subtitleSet {
+			s.playIDs.emptySubtitleMenu(ik, s.now()) && !s.selections.get(pr.User.ID, int64(p.key)).subtitleSet {
 			requested.coldSubtitleOff, requested.manualSubtitle = true, false
 			p.subNamed, p.subSet, p.manualSubtitle = false, false, false
 		}
@@ -5213,7 +5213,7 @@ func (s *Server) handlePartSelect(w http.ResponseWriter, r *http.Request) {
 	}
 	// Some players send zero with the audio choice even when the menu
 	// contained no subtitles. Drop that echo from both selection and memory.
-	if subErr == nil && subID == 0 && !s.playIDs.listedSubtitles(s.playIdentityFor(pr, key), s.now()) {
+	if subErr == nil && subID == 0 && s.playIDs.emptySubtitleMenu(s.playIdentityFor(pr, key), s.now()) {
 		clearSub = false
 		q.Del("subtitleStreamID")
 		r = r.Clone(r.Context())

@@ -85,6 +85,16 @@ func (t LeaseTx) DeleteRecording(id string) error {
 // waits for the transaction, including any accompanying local file operation.
 // Callers must fetch provider data before entering the transaction.
 func (s *Store) WithLease(ctx context.Context, lease Lease, renew time.Duration, fn func(LeaseTx) error) error {
+	return s.withLease(ctx, lease, renew, false, fn)
+}
+
+// RenewOwnedLease renews the exact attempt under the same lock as ClaimLease.
+// It can recover an expired lease that nobody took over.
+func (s *Store) RenewOwnedLease(ctx context.Context, lease Lease, renew time.Duration, fn func(LeaseTx) error) error {
+	return s.withLease(ctx, lease, renew, true, fn)
+}
+
+func (s *Store) withLease(ctx context.Context, lease Lease, renew time.Duration, recoverExpired bool, fn func(LeaseTx) error) error {
 	if lease.Generation == "" {
 		return ErrLeaseLost
 	}
@@ -114,7 +124,7 @@ WHERE job_id=? AND holder=? AND generation=? RETURNING until_ms`
 	if err != nil {
 		return err
 	}
-	if until <= now {
+	if until <= now && !recoverExpired {
 		return ErrLeaseLost
 	}
 	if renew > 0 {
@@ -123,8 +133,10 @@ WHERE job_id=? AND holder=? AND generation=? RETURNING until_ms`
 			return err
 		}
 	}
-	if err := fn(LeaseTx{tx: tx, ctx: ctx, now: s.now()}); err != nil {
-		return err
+	if fn != nil {
+		if err := fn(LeaseTx{tx: tx, ctx: ctx, now: s.now()}); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }

@@ -501,9 +501,6 @@ func (p *searchPreparation) startDiscoveryCheckLocked(rel core.Release, identity
 	// A candidate actually attempted during Play spends playback
 	// capacity, even when its check overlaps ongoing discovery.
 	checkCtx := context.WithValue(p.ctx, speculativeHealthKey{}, true)
-	if playChecks {
-		checkCtx = withCheckWidth(checkCtx, len(p.ranked))
-	}
 	cacheOnly := rel.Protocol == core.ProtocolTorrent && core.ExplicitPlay(p.ctx) &&
 		playbackSearch(p.ctx) && core.IsAutoVersionSelector(p.req.Prefer) && p.preferredID == "" && !playChecks
 	if cacheOnly {

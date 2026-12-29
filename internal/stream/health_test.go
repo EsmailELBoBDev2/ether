@@ -323,16 +323,6 @@ func (f statStreamErrorFetcher) StatStream(context.Context, []string, func(strin
 	return fmt.Errorf("fake: provider unreachable")
 }
 
-func TestSharedCheckReleasesBodyOnStatError(t *testing.T) {
-	f := newFakeFetcher()
-	doc := post(t, f, 10_000, postFile{name: "x.mkv", data: mkvBytes(1, 200_000)})
-	e := newTestEngine(t, statStreamErrorFetcher{f}, nil, Options{HealthSamples: 6})
-	ok, err := e.Check(core.WithSourceProgress(t.Context(), &core.SourceProgress{Checks: 5}), doc)
-	if tr := e.HealthTimings(); ok || err == nil || errors.Is(err, core.ErrArticleMissing) || tr.BodyOK != 2 {
-		t.Fatalf("check %v %v, %+v", ok, err, tr)
-	}
-}
-
 func TestCheckStatStreamErrorIsNotMissing(t *testing.T) {
 	f := newFakeFetcher()
 	doc := post(t, f, 10_000, postFile{name: "x.mkv", data: mkvBytes(1, 200_000)})

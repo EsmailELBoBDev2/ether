@@ -1092,11 +1092,6 @@ func (f *Fetcher) StatStream(ctx context.Context, messageIDs []string, fn func(i
 			replies := make(chan statReply)
 			done := make(chan struct{})
 			runs := make([]*statRun, 0, len(active))
-			var answered chan *statRun
-			progress := core.SourceProgressFrom(ctx)
-			if live && progress != nil && progress.Checks > 1 {
-				answered = make(chan *statRun, len(active))
-			}
 			worker := 0
 			for _, ps := range active {
 				p := ps.p
@@ -1123,13 +1118,6 @@ func (f *Fetcher) StatStream(ctx context.Context, messageIDs []string, fn func(i
 				}
 				run := newStatRun(ps, pull, live, passStart)
 				run.ctx = ctx
-				// A provider may still count every closed connection. Leave room for
-				// the other copies before sending a question we might have to cancel.
-				if answered != nil {
-					// Don't wait for the last answer of a pipelined batch.
-					run.firstAnswer = sync.OnceFunc(func() { answered <- run })
-					run.width = max(1, p.spare(slotPrio, time.Time{})/progress.Checks)
-				}
 				runs = append(runs, run)
 				for i := range base + extra {
 					workers.Add(1)
@@ -1208,7 +1196,7 @@ func (f *Fetcher) StatStream(ctx context.Context, messageIDs []string, fn func(i
 					}
 				default:
 					r.senders[rep.worker] = true
-					r.last, r.width = time.Now(), 0
+					r.last, r.one = time.Now(), false
 					r.lats = append(r.lats, rep.took)
 					if w.hedge {
 						passResent += len(w.ids)
@@ -1304,9 +1292,6 @@ func (f *Fetcher) StatStream(ctx context.Context, messageIDs []string, fn func(i
 				select {
 				case <-ctx.Done():
 					stopped = true
-				case r := <-answered:
-					r.width = 0
-					dispatch(r)
 				case req := <-requests:
 					r := req.run
 					switch w := r.next(time.Now()); {

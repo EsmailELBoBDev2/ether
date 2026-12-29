@@ -9,7 +9,6 @@ import (
 // SourceProgress observes bytes received by a source and bytes delivered to
 // its probe. The two counts can describe the same bytes at different layers.
 type SourceProgress struct {
-	Checks   int // copies that may need connections before the first answer, zero if unshared
 	Received func(int)
 	Read     func(int)
 	Answered func() // a provider answered without sending a part of the file; may be nil

@@ -19,9 +19,6 @@ import (
 // silentArticleServer serves every article but those whose ID begins with "slow", to which
 // it says nothing. While dead is set it says nothing to any command after the login.
 type silentArticleServer struct {
-	cap    int32
-	active atomic.Int32
-	linger time.Duration
 	dead   atomic.Bool
 	dials  atomic.Int32
 	mu     sync.Mutex
@@ -41,14 +38,6 @@ func (s *silentArticleServer) dial(t *testing.T) func(context.Context, string, s
 		s.dials.Add(1)
 		go func() {
 			defer server.Close()
-			if s.cap > 0 {
-				if s.active.Add(1) > s.cap {
-					s.active.Add(-1)
-					fmt.Fprint(server, "502 too many connections\r\n")
-					return
-				}
-				defer time.AfterFunc(s.linger, func() { s.active.Add(-1) })
-			}
 			in := bufio.NewScanner(server)
 			fmt.Fprint(server, "200 ready\r\n")
 			for in.Scan() {

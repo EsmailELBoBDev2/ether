@@ -906,14 +906,6 @@ func (e *Engine) checkProbes(parent context.Context, postedAt time.Time, plan []
 	}
 	events := make(chan event, len(plan)+1)
 	bodySlots := make(chan struct{}, e.opts.HealthParallel)
-	// The STAT workers already use this copy's share of the account.
-	// Let BODY probes join on the first reply, or when STAT gives up.
-	var ready chan struct{}
-	if progress := core.SourceProgressFrom(ctx); progress != nil && progress.Checks > 1 {
-		if _, ok := e.fetcher.(statStreamer); ok {
-			ready = make(chan struct{})
-		}
-	}
 
 	var statIDs []string
 	statRefs := make(map[string]slotRef, len(plan))
@@ -966,13 +958,6 @@ func (e *Engine) checkProbes(parent context.Context, postedAt time.Time, plan []
 			wg.Add(1)
 			go func(ref slotRef, id string, full bool) {
 				defer wg.Done()
-				if ready != nil {
-					select {
-					case <-ready:
-					case <-ctx.Done():
-						return
-					}
-				}
 				select {
 				case bodySlots <- struct{}{}:
 					defer func() { <-bodySlots }()
@@ -1010,27 +995,16 @@ func (e *Engine) checkProbes(parent context.Context, postedAt time.Time, plan []
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			waiting := ready
 			err := streamer.StatStream(ctx, statIDs, func(id string, present bool) bool {
-				if waiting != nil {
-					close(waiting)
-					waiting = nil
-				}
 				if present {
 					e.noteStatPresent(id)
 				}
 				events <- event{missing: !present, id: id}
 				return ctx.Err() == nil
 			})
-			if waiting != nil {
-				close(waiting)
-			}
 			events <- event{statDone: true, err: err, interrupted: err != nil && err == ctx.Err()}
 		}()
 	} else {
-		if ready != nil {
-			close(ready)
-		}
 		jobs := make(chan string, len(statIDs))
 		for _, id := range statIDs {
 			jobs <- id

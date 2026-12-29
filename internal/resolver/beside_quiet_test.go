@@ -21,16 +21,12 @@ type besideHealth struct {
 	all     bool                     // and so do the others
 	asks    map[string]time.Duration // a check that waits for a connection first
 	checked []string
-	widths  []int
 }
 
 func (h *besideHealth) Check(ctx context.Context, nzb []byte) (bool, error) {
 	id := string(nzb[len("nzb:"):])
 	h.mu.Lock()
 	h.checked = append(h.checked, id)
-	if p := core.SourceProgressFrom(ctx); p != nil {
-		h.widths = append(h.widths, p.Checks)
-	}
 	h.mu.Unlock()
 	if wait := h.asks[id]; wait > 0 {
 		select {
@@ -104,12 +100,8 @@ func TestPlayAsksTheNextCopiesBesideASilentOne(t *testing.T) {
 						took := time.Since(pressed)
 						h.mu.Lock()
 						checked := slices.Clone(h.checked)
-						widths := slices.Clone(h.widths)
 						h.mu.Unlock()
 						t.Logf("%s after %s with checks %v", played(res), took, checked)
-						if tc.plays == "source04" && (len(widths) != len(checked) || slices.Contains(widths, 0)) {
-							t.Errorf("checks %v have connection shares for %v copies", checked, widths)
-						}
 						if searching {
 							tc.until += 700 * ms // the search ends first
 						}

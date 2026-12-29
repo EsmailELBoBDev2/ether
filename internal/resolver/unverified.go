@@ -344,15 +344,6 @@ const checksBesideQuiet = 5
 // time a Play has for its checks: nobody waits longer because more copies were asked.
 type besideQuietKey struct{}
 
-type checkWidthKey struct{}
-
-func withCheckWidth(ctx context.Context, copies int) context.Context {
-	if copies < 2 {
-		return ctx
-	}
-	return context.WithValue(ctx, checkWidthKey{}, min(copies, checksBesideQuiet))
-}
-
 // noteWaiting records whether the running check of release id gets answers. The first
 // quietCheckTime without one makes it quiet.
 func (p *unverifiedPool) noteWaiting(id string, last *atomic.Int64, quiet bool) {
@@ -448,8 +439,7 @@ func watchSilence(ctx context.Context, id string, onQuiet func()) (watched conte
 	var last atomic.Int64
 	heard := func() { last.Store(time.Now().UnixNano()) }
 	heard()
-	width, _ := ctx.Value(checkWidthKey{}).(int)
-	progress := &core.SourceProgress{Checks: width, Answered: func() {
+	progress := &core.SourceProgress{Answered: func() {
 		heard()
 		if before != nil && before.Answered != nil {
 			before.Answered()

@@ -189,15 +189,14 @@ type statWork struct {
 // statRun is one provider's share of a StatStream pass. Only the pass's
 // collector goroutine touches it.
 type statRun struct {
-	ps          *poolPass
-	ctx         context.Context
-	width       int // maximum batches until an answer, zero for unrestricted
-	firstAnswer func()
-	heard       atomic.Int64 // when the latest single answer came, within a batch too
-	asking      atomic.Int32 // batches that have a connection
-	pull        int          // ids per batch
-	hedging     bool         // viewer-facing: re-send stragglers
-	queue       []string
+	ps      *poolPass
+	ctx     context.Context
+	one     bool         // until the next answer one batch at a time
+	heard   atomic.Int64 // when the latest single answer came, within a batch too
+	asking  atomic.Int32 // batches that have a connection
+	pull    int          // ids per batch
+	hedging bool         // viewer-facing: re-send stragglers
+	queue   []string
 	// copies counts batches holding an id that are out with a worker.
 	copies    map[string]int
 	queued    map[string]bool
@@ -255,7 +254,7 @@ func (r *statRun) hedgeDelay() time.Duration {
 // re-send of the oldest straggler once answers have stopped for the hedge
 // delay. It returns nil when there is nothing to do right now.
 func (r *statRun) next(now time.Time) *statWork {
-	if r.atWidth() {
+	if r.oneOnly() {
 		return nil
 	}
 	w := r.take(now)
@@ -274,9 +273,6 @@ func (r *statRun) listen(w *statWork) {
 	}
 	progress.Answered = func() {
 		r.heard.Store(time.Now().UnixNano())
-		if r.firstAnswer != nil {
-			r.firstAnswer()
-		}
 		if before != nil && before.Answered != nil {
 			before.Answered()
 		}
@@ -307,12 +303,13 @@ func (r *statRun) lastAnswer() time.Time {
 	return r.last
 }
 
-func (r *statRun) atWidth() bool { return r.width > 0 && len(r.inflight) >= r.width }
+// oneOnly reports that the batch in flight is the only one until the next answer.
+func (r *statRun) oneOnly() bool { return r.one && len(r.inflight) > 0 }
 
 // silentAt is when a silent provider's connections are looked at next, zero when
 // only one is in use.
 func (r *statRun) silentAt(now time.Time) time.Time {
-	if !r.hedging || r.width == 1 || len(r.inflight) < 2 {
+	if !r.hedging || r.one || len(r.inflight) < 2 {
 		return time.Time{}
 	}
 	at := r.lastAnswer().Add(statSilence)
@@ -325,13 +322,13 @@ func (r *statRun) silentAt(now time.Time) time.Time {
 // giveBack ends all batches but one when the provider is silent, or none of them got a
 // connection yet, and other viewer work waits for one.
 func (r *statRun) giveBack(now time.Time) {
-	if !r.hedging || r.width == 1 || len(r.inflight) < 2 || now.Sub(r.lastAnswer()) < statSilence {
+	if !r.hedging || r.one || len(r.inflight) < 2 || now.Sub(r.lastAnswer()) < statSilence {
 		return
 	}
 	if waiting := r.ps.p.sem.stats().Waiting; waiting[core.PriorityLive]+waiting[core.PriorityReadahead] == 0 {
 		return
 	}
-	r.width = 1
+	r.one = true
 	keep := max(0, slices.IndexFunc(r.inflight, func(w *statWork) bool { return w.asked.Load() }))
 	for i, w := range r.inflight {
 		if i != keep && w.cancel != nil {
@@ -402,7 +399,7 @@ func (r *statRun) straggler(now time.Time) (*statWork, bool) {
 // wakeAt is when an idle worker could next be given a re-send (zero when
 // none is due).
 func (r *statRun) wakeAt() time.Time {
-	if r.atWidth() {
+	if r.oneOnly() {
 		return time.Time{}
 	}
 	at, w := r.hedgeAt()

@@ -4063,10 +4063,19 @@ func (c *Client) stampBackend(ctx context.Context, kind string, seasonRow bool, 
 		if errors.As(err, &rl) && !errors.Is(err, ErrSharedFailure) && !limitRecorded {
 			err = c.recordRateLimit(ctx, rl.RetryAfter, err)
 		}
-		c.noteBackendRefused(ctx, err)
+		// A bare 403 in a search that also got an answer rests
+		// nothing: the same account was accepted a moment before, so
+		// the refusal is about that title, not the account. A refused
+		// sign-in (401, login) still rests.
+		var rf *AccountRefusedError
+		if !(errors.As(err, &rf) && rf.Code == http.StatusForbidden && len(results) > 0) {
+			c.noteBackendRefused(ctx, err)
+		}
 	} else if rl := prl.get(); rl != nil {
 		_ = c.recordRateLimit(ctx, rl.RetryAfter, rl)
-	} else if rf := prf.get(); rf != nil {
+	} else if rf := prf.get(); rf != nil && rf.Code != http.StatusForbidden {
+		// A partial refusal by definition follows a success, so a
+		// bare 403 there never rests the account.
 		c.noteBackendRefused(withAPIFunction(ctx, functionSearch), rf)
 	} else if hits > 0 {
 		c.noteAccountAccepted(functionSearch, began)

@@ -28,6 +28,50 @@ func (f *refusingBackend) ResolveTorrent(ctx context.Context, r core.Release, re
 	return r, errors.New("unused")
 }
 
+type partlyRefusingBackend struct{ searches int }
+
+func (f *partlyRefusingBackend) Search(ctx context.Context, req core.SearchRequest, reserve func(context.Context, string) error) ([]core.Release, error) {
+	if err := reserve(ctx, "hit"); err != nil {
+		return nil, err
+	}
+	f.searches++
+	// Title A answered, title B got a bare 403 in the same search.
+	return []core.Release{{GUID: "g1", Name: "Film.2020.1080p.WEB-DL", NZBURL: "https://site.invalid/nzb/1"}},
+		&AccountRefusedError{Code: 403, Err: errors.New("forbidden")}
+}
+
+func (f *partlyRefusingBackend) FetchNZB(ctx context.Context, r core.Release, reserve func(context.Context, string) error) ([]byte, error) {
+	return nil, errors.New("unused")
+}
+
+func (f *partlyRefusingBackend) ResolveTorrent(ctx context.Context, r core.Release, reserve func(context.Context, string) error) (core.Release, error) {
+	return r, errors.New("unused")
+}
+
+// A 403 in a search that also got an answer does not rest the account:
+// the same key was accepted a moment before. The next search asks
+// again, both titles.
+func TestPartlyRefusedSearchDoesNotRestBackend(t *testing.T) {
+	ctx := context.Background()
+	db, err := store.OpenMemory(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	fb := &partlyRefusingBackend{}
+	cfg := config.Indexer{ID: "site", Name: "Site", URL: "https://site.invalid", Kind: config.IndexerKindCardigann, Definition: "fake", Enabled: true}
+	c := New(cfg, db, Options{Backend: func(config.Indexer) (Backend, error) { return fb, nil }})
+	for i, title := range []string{"Film", "Other", "Third"} {
+		_, _ = c.Search(ctx, core.SearchRequest{Type: core.TypeMovie, Title: title})
+		if fb.searches != i+1 {
+			t.Fatalf("search %d did not reach the backend: %d searches", i, fb.searches)
+		}
+	}
+	if got := c.refusedHealth(ctx); got != "" {
+		t.Fatalf("a partly refused search rested the account: health %q", got)
+	}
+}
+
 // A backend site or add-on that refuses Ether's account rests at the
 // same account layer as a Newznab indexer: one search reaches it, the
 // rest of the pause answers without asking, and the rest survives a

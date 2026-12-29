@@ -263,7 +263,10 @@ func (b *Backend) Search(ctx context.Context, req core.SearchRequest, reserve fu
 				}
 				return nil, rl
 			}
-			if rf := accountRefused(err); rf != nil {
+			if rf := accountRefused(err); rf != nil && !(rf.Code == http.StatusForbidden && succeeded > 0) {
+				// A bare 403 after an answer in this same search is
+				// about that title: the remaining lookups go on
+				// below as an ordinary failure.
 				if succeeded > 0 {
 					incomplete = true
 					if firstErr == nil {

@@ -235,8 +235,11 @@ func (r *dvrRecorder) run(parent context.Context) {
 		prog.gaps++
 	}
 	writeErr := r.pull(ctx, user, f, &rec, &prog, log)
-	if writeErr == nil && !r.buffer.until.IsZero() {
-		writeErr = r.waitForDatabase(ctx, func(ctx context.Context) error {
+	stoppedWithBuffer := r.stopRequested() && r.buffer.bytes != 0 && errors.Is(writeErr, context.Canceled)
+	if !r.buffer.until.IsZero() && (writeErr == nil || stoppedWithBuffer) {
+		// Stop ends capture. Keep the buffered pieces eligible to
+		// flush until their existing deadline or service shutdown.
+		writeErr = r.waitForDatabase(parent, func(ctx context.Context) error {
 			return r.saveOfflineProgress(ctx, user, f, &rec, prog)
 		})
 	}

@@ -290,11 +290,17 @@ func TestDVRReclaimStopsAfterCancellation(t *testing.T) {
 }
 
 func TestDVRConcurrentReclaimKeepsSecondOldRecording(t *testing.T) {
-	t.Run("lease stays held", func(t *testing.T) { testDVRConcurrentCleanup(t, false) })
-	t.Run("cleanup session drops", func(t *testing.T) { testDVRConcurrentCleanup(t, true) })
+	t.Run("lease stays held", func(t *testing.T) { testDVRConcurrentCleanup(t, false, false, true) })
+	t.Run("cleanup session drops", func(t *testing.T) { testDVRConcurrentCleanup(t, true, false, true) })
+	t.Run("cleanup session drops while acknowledgement is pending", func(t *testing.T) {
+		testDVRConcurrentCleanup(t, true, true, true)
+	})
+	t.Run("cleanup session drops before the unwatched pass", func(t *testing.T) {
+		testDVRConcurrentCleanup(t, true, false, false)
+	})
 }
 
-func testDVRConcurrentCleanup(t *testing.T, dropLease bool) {
+func testDVRConcurrentCleanup(t *testing.T, dropLease, pendingAck, watched bool) {
 	raw := os.Getenv(store.TestPostgresEnv)
 	if raw == "" {
 		t.Skip("requires PostgreSQL")
@@ -375,9 +381,9 @@ func testDVRConcurrentCleanup(t *testing.T, dropLease bool) {
 		if rec.ID == "older-x" {
 			pause()
 		}
-		return true, now
+		return watched, now
 	})
-	cleanCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	cleanCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- b.recorder.sweepStorage(cleanCtx) }()
@@ -398,11 +404,52 @@ AND ((CAST(classid AS BIGINT)<<32)|CAST(objid AS BIGINT))=?`, store.LockHash(dvr
 			t.Fatalf("drop the peer cleanup connection: %v, %v", terminated, err)
 		}
 	}
-	errFirst := a.recorder.sweepStorage(cleanCtx)
+	var errFirst error
+	var ackDone chan error
+	var acknowledge func()
+	if pendingAck {
+		unlock, acquired, err := store.TrySessionLock(cleanCtx, db, dvr.StorageCleanupLock)
+		if err != nil || !acquired {
+			t.Fatalf("peer cleanup lease: %v, %v", acquired, err)
+		}
+		defer unlock()
+		old, err := a.recorder.store.Recording(cleanCtx, "older-x")
+		if err != nil {
+			t.Fatal(err)
+		}
+		unlinked, ack := make(chan struct{}), make(chan struct{})
+		acknowledge = sync.OnceFunc(func() { close(ack) })
+		defer acknowledge()
+		ackDone = make(chan error, 1)
+		go func() {
+			_, err := a.recorder.store.DeleteRecordingFile(cleanCtx, old, false, nil, func() error {
+				if err := os.Remove(old.Path); err != nil {
+					return err
+				}
+				close(unlinked)
+				<-ack
+				return nil
+			})
+			ackDone <- err
+		}()
+		select {
+		case <-unlinked:
+		case err := <-ackDone:
+			t.Fatalf("peer could not unlink the candidate: %v", err)
+		case <-cleanCtx.Done():
+			t.Fatal("peer did not finish unlinking the candidate")
+		}
+	} else {
+		errFirst = a.recorder.sweepStorage(cleanCtx)
+	}
 	_, before := os.Stat(filepath.Join(dir, "older-x.ts"))
 	release()
-	if errSecond := <-done; errFirst != nil || errSecond != nil ||
-		(!dropLease && before != nil) || (dropLease && !os.IsNotExist(before)) {
+	errSecond := <-done
+	if ackDone != nil {
+		acknowledge()
+		errFirst = <-ackDone
+	}
+	if errFirst != nil || errSecond != nil || (!dropLease && before != nil) || (dropLease && !os.IsNotExist(before)) {
 		t.Fatalf("competing cleanup did not handle the lease: %v, %v, old recording %v", errFirst, errSecond, before)
 	}
 	for i, w := range []writer{one, two} {

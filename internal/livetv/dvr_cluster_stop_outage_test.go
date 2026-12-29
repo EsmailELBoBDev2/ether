@@ -56,14 +56,16 @@ func TestDVRClusterShutdownWithBufferedPieces(t *testing.T) {
 	peerDB := dvrOutagePeerPool(t, db, rawURL)
 	mockDVRFreeSpace(t)
 	for _, row := range []struct {
-		name                                                  string
-		withdraw, regranted, stopWhileWaiting, dropDuringStop bool
+		name                                                                      string
+		withdraw, regranted, stopWhileWaiting, dropDuringStop, drains, volumeFree bool
 	}{
 		{name: "peer continues after shutdown"},
 		{name: "permission withdrawn during shutdown", withdraw: true},
 		{name: "permission restored during session close", withdraw: true, regranted: true},
 		{name: "explicit stop while replay waits", stopWhileWaiting: true},
 		{name: "explicit stop waits for SQL to return", stopWhileWaiting: true, dropDuringStop: true},
+		{name: "explicit stop drains when the volume is freed", stopWhileWaiting: true, drains: true},
+		{name: "explicit stop drains before the next poll", stopWhileWaiting: true, drains: true, volumeFree: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			now, advance := dvrTestClock()
@@ -144,7 +146,11 @@ func TestDVRClusterShutdownWithBufferedPieces(t *testing.T) {
 										t.Error(err)
 									}
 								}
-								if row.stopWhileWaiting {
+								if row.volumeFree {
+									if _, err := first.DVRCancelJob(t.Context(), viewer, id); err != nil {
+										t.Errorf("Stop failed before the next replay poll: %v", err)
+									}
+								} else if row.stopWhileWaiting {
 									unlock, acquired, err := store.TrySessionLock(t.Context(), peerDB, dvr.StorageCleanupLock)
 									if err != nil || !acquired {
 										t.Errorf("hold the volume through replay: %v, %v", acquired, err)
@@ -162,6 +168,13 @@ AND ((CAST(classid AS BIGINT)<<32)|CAST(objid AS BIGINT))=?)`, store.LockHash(dv
 												if err == nil && waiting {
 													if _, err := first.DVRCancelJob(t.Context(), viewer, id); err != nil {
 														t.Errorf("Stop failed during replay: %v", err)
+													}
+													if row.drains {
+														// Let the first SQL attempt time out,
+														// leaving the recorder to retry its drain.
+														time.Sleep(dvrDatabaseWait + 250*time.Millisecond)
+														releaseVolume()
+														return
 													}
 													advance(t.Context(), dvrBufferFor)
 													if row.dropDuringStop {
@@ -228,9 +241,16 @@ AND ((CAST(classid AS BIGINT)<<32)|CAST(objid AS BIGINT))=?)`, store.LockHash(dv
 				if err != nil || tunes != 1 || j.Status != dvr.JobPartial {
 					t.Fatalf("Stop left job %s after %d tunes: %v", j.Status, tunes, err)
 				}
+				want := "first|"
+				if row.drains {
+					want += "second|"
+					if j.Reason == "writing the file failed" {
+						t.Error("Stop reported a file error after draining")
+					}
+				}
 				rec, err := first.recorder.store.RecordingForJob(ctx, id)
 				data, readErr := os.ReadFile(rec.Path)
-				if err != nil || readErr != nil || string(data) != "first|" || rec.SizeBytes != int64(len(data)) {
+				if err != nil || readErr != nil || string(data) != want || rec.SizeBytes != int64(len(data)) {
 					t.Fatalf("Stop wrote beyond the saved checkpoint: %q, %d, %v and %v", data, rec.SizeBytes, err, readErr)
 				}
 				return

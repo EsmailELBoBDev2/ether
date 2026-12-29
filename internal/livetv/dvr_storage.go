@@ -108,45 +108,63 @@ func (sp dvrSpace) freeShort(need int64) bool {
 	return sp.FreeKnown && sp.Free-need < max(sp.MinFree, dvrDiskFloor)
 }
 
+type dvrDeletionCheck func(context.Context) error
+
+func (check dvrDeletionCheck) beforeDelete(ctx context.Context) error {
+	if check != nil {
+		return check(ctx)
+	}
+	return ctx.Err()
+}
+
 // Cleanup and buffered writes exclude each other. A competing cleanup
 // leaves the work for the next ordinary storage check.
-func (d *dvrRuntime) tryStorageCleanup(ctx context.Context) (func(), error) {
+func (d *dvrRuntime) tryStorageCleanup(ctx context.Context) (func(), dvrDeletionCheck, error) {
 	if d.s.o.Database.Down() {
-		return nil, errDVRStorageBusy
+		return nil, nil, errDVRStorageBusy
 	}
 	d.mu.Lock()
 	for _, recorder := range d.active {
 		if recorder.offline.Load() {
 			d.mu.Unlock()
-			return nil, errDVRStorageBusy
+			return nil, nil, errDVRStorageBusy
 		}
 	}
 	d.mu.Unlock()
 	if !d.s.clustered() {
-		return func() {}, nil
+		return func() {}, nil, nil
 	}
 	lockCtx, cancel := context.WithTimeout(ctx, dvrDatabaseWait)
 	defer cancel()
-	unlock, acquired, err := store.TrySessionLock(lockCtx, d.s.o.DB, dvr.StorageCleanupLock)
+	unlock, ping, acquired, err := store.TrySessionLockWithCheck(lockCtx, d.s.o.DB, dvr.StorageCleanupLock)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if !acquired {
-		return nil, errDVRStorageBusy
+		return nil, nil, errDVRStorageBusy
 	}
 	if unlock == nil {
-		unlock = func() {}
+		return func() {}, nil, nil
 	}
-	return unlock, nil
+	check := func(ctx context.Context) error {
+		if err := dvrDatabaseAttempt(ctx, ping); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return errDVRStorageBusy
+		}
+		return nil
+	}
+	return unlock, check, nil
 }
 
 func (d *dvrRuntime) cleanStorage(ctx context.Context, need int64) (dvrSpace, error) {
-	unlock, err := d.tryStorageCleanup(ctx)
+	unlock, check, err := d.tryStorageCleanup(ctx)
 	if err != nil {
 		return dvrSpace{}, err
 	}
 	defer unlock()
-	return d.cleanStorageHeld(ctx, need)
+	return d.cleanStorageHeld(ctx, need, check)
 }
 
 func (d *dvrRuntime) recordingSpace(ctx context.Context, set DVRSettings) (dvrSpace, error) {
@@ -157,7 +175,7 @@ func (d *dvrRuntime) recordingSpace(ctx context.Context, set DVRSettings) (dvrSp
 	return d.diskSpace(set, used), nil
 }
 
-func (d *dvrRuntime) cleanStorageHeld(ctx context.Context, need int64) (dvrSpace, error) {
+func (d *dvrRuntime) cleanStorageHeld(ctx context.Context, need int64, check dvrDeletionCheck) (dvrSpace, error) {
 	set := d.settings()
 	sp, err := d.recordingSpace(ctx, set)
 	if err != nil {
@@ -188,18 +206,20 @@ func (d *dvrRuntime) cleanStorageHeld(ctx context.Context, need int64) (dvrSpace
 				if seen, _ := dvr.WatchedState(d.watched, rec); seen != watchedFirst {
 					continue
 				}
-				err := d.removeRecording(ctx, set.Dir, rec, "space was needed", false, nil)
+				err := d.removeRecordingChecked(ctx, set.Dir, rec, "space was needed", false, nil, check)
 				if err == nil {
 					removed++
 					sp = d.diskSpace(set, sp.Used-rec.SizeBytes)
 					continue
 				}
+				if errors.Is(err, errDVRStorageBusy) {
+					return sp, err
+				}
 				if errors.Is(err, core.ErrNotFound) || errors.Is(err, errDVRFileUnavailableHere) {
 					_, err := d.store.Recording(ctx, rec.ID)
 					if errors.Is(err, core.ErrNotFound) {
-						// A peer removed this candidate. Its bytes may
-						// already be enough for this cleanup to stop.
-						sp, err = d.recordingSpace(ctx, set)
+						// Another cleanup has already acted on this count.
+						return sp, errDVRStorageBusy
 					}
 					if err != nil {
 						return sp, err
@@ -213,6 +233,10 @@ func (d *dvrRuntime) cleanStorageHeld(ctx context.Context, need int64) (dvrSpace
 
 // removeRecording first commits the database change, then removes its files.
 func (d *dvrRuntime) removeRecording(ctx context.Context, dir string, r dvr.Recording, why string, owner bool, policy *dvr.RetentionPolicy) error {
+	return d.removeRecordingChecked(ctx, dir, r, why, owner, policy, nil)
+}
+
+func (d *dvrRuntime) removeRecordingChecked(ctx context.Context, dir string, r dvr.Recording, why string, owner bool, policy *dvr.RetentionPolicy, check dvrDeletionCheck) error {
 	root, rel, err := openRecordingRemoval(dir, r.Path)
 	if err != nil {
 		return err
@@ -224,6 +248,9 @@ func (d *dvrRuntime) removeRecording(ctx context.Context, dir string, r dvr.Reco
 		if os.IsNotExist(finalErr) && os.IsNotExist(partialErr) {
 			return errDVRFileUnavailableHere
 		}
+	}
+	if err := check.beforeDelete(ctx); err != nil {
+		return err
 	}
 	committed, err := d.store.DeleteRecordingFile(ctx, r, owner, policy, func() error {
 		return removeRecordingFiles(root, rel)
@@ -284,7 +311,7 @@ func removeRecordingFiles(root *os.Root, rel string) error {
 	return nil
 }
 
-func (d *dvrRuntime) retryRecordingRemovals(ctx context.Context) error {
+func (d *dvrRuntime) retryRecordingRemovals(ctx context.Context, check dvrDeletionCheck) error {
 	pending, err := d.store.PendingRecordingRemovals(ctx)
 	if err != nil {
 		return err
@@ -300,6 +327,10 @@ func (d *dvrRuntime) retryRecordingRemovals(ctx context.Context) error {
 		}
 		root, rel, err := openRecordingRemoval(dir, rec.Path)
 		if err == nil {
+			if err = check.beforeDelete(ctx); err != nil {
+				root.Close()
+				return err
+			}
 			err = removeRecordingFiles(root, rel)
 			root.Close()
 		}
@@ -418,11 +449,11 @@ func (d *dvrRuntime) applyRuleRetention(ctx context.Context, rule dvr.Rule) erro
 	d.storageMu.Lock()
 	defer d.storageMu.Unlock()
 	delete(d.watchedCursor, rule.ID)
-	_, err := d.applyRuleRetentionLocked(ctx, rule)
+	_, err := d.applyRuleRetentionLocked(ctx, rule, nil)
 	return err
 }
 
-func (d *dvrRuntime) applyRuleRetentionLocked(ctx context.Context, rule dvr.Rule) (bool, error) {
+func (d *dvrRuntime) applyRuleRetentionLocked(ctx context.Context, rule dvr.Rule, check dvrDeletionCheck) (bool, error) {
 	policy := dvr.RetentionPolicy{Keep: rule.Keep, Now: d.s.o.Now()}
 	var cursor dvr.Recording
 	if rule.Keep.Mode == dvr.KeepUntilWatched {
@@ -448,7 +479,10 @@ func (d *dvrRuntime) applyRuleRetentionLocked(ctx context.Context, rule dvr.Rule
 				continue
 			}
 		}
-		if err := d.removeRecording(ctx, dir, rec, "its rule no longer keeps it", false, &policy); err != nil {
+		if err := d.removeRecordingChecked(ctx, dir, rec, "its rule no longer keeps it", false, &policy, check); err != nil {
+			if errors.Is(err, errDVRStorageBusy) {
+				return false, err
+			}
 			if ctx.Err() != nil {
 				return false, ctx.Err()
 			}
@@ -464,7 +498,7 @@ func (d *dvrRuntime) applyRuleRetentionLocked(ctx context.Context, rule dvr.Rule
 func (d *dvrRuntime) sweepStorage(ctx context.Context) error {
 	d.storageMu.Lock()
 	defer d.storageMu.Unlock()
-	unlock, err := d.tryStorageCleanup(ctx)
+	unlock, check, err := d.tryStorageCleanup(ctx)
 	if errors.Is(err, errDVRStorageBusy) {
 		return nil
 	}
@@ -472,7 +506,10 @@ func (d *dvrRuntime) sweepStorage(ctx context.Context) error {
 		return err
 	}
 	defer unlock()
-	if err := d.retryRecordingRemovals(ctx); err != nil {
+	if err := d.retryRecordingRemovals(ctx, check); err != nil {
+		if errors.Is(err, errDVRStorageBusy) {
+			return nil
+		}
 		return err
 	}
 	rules, err := d.store.TimedRules(ctx)
@@ -481,14 +518,20 @@ func (d *dvrRuntime) sweepStorage(ctx context.Context) error {
 	}
 	var failures error
 	for _, rule := range rules {
-		if _, err := d.applyRuleRetentionLocked(ctx, rule); err != nil {
+		if _, err := d.applyRuleRetentionLocked(ctx, rule, check); err != nil {
+			if errors.Is(err, errDVRStorageBusy) {
+				return failures
+			}
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
 			failures = errors.Join(failures, err)
 		}
 	}
-	_, err = d.cleanStorageHeld(ctx, 0)
+	_, err = d.cleanStorageHeld(ctx, 0, check)
+	if errors.Is(err, errDVRStorageBusy) {
+		return failures
+	}
 	return errors.Join(failures, err)
 }
 
@@ -513,7 +556,7 @@ func (d *dvrRuntime) processLatest(ctx context.Context) error {
 		if errors.Is(err, core.ErrNotFound) {
 			err = nil
 		} else if err == nil && rule.Keep.Mode == dvr.KeepLatest {
-			more, err = d.applyRuleRetentionLocked(ctx, rule)
+			more, err = d.applyRuleRetentionLocked(ctx, rule, nil)
 		}
 		d.storageMu.Unlock()
 		if more || err != nil {

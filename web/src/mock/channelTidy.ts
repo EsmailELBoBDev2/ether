@@ -40,10 +40,15 @@ export function createTidyMock() {
     const match = policyIndex({ groups, all: "all" in input });
     const reviewed = new Map<string, TidyGroup>();
     if ("all" in input && !input.restore) {
+      for (const group of scope.groups ?? []) reviewed.set(groupKey(group), group);
       for (const c of channels) {
         if (c.kind !== "iptv" || !c.sourceId) continue;
         const group = { sourceId: c.sourceId, group: c.group ?? "" };
         reviewed.set(groupKey(group), group);
+        for (const ownerGroupId of owners(c)) {
+          const owner = { ownerGroupId };
+          reviewed.set(groupKey(owner), owner);
+        }
       }
     }
     const next: Scope =

@@ -431,12 +431,8 @@ export function ChannelsWorkspace({
       }
 
       if (!needle) return true;
-      if (
-        `${c.number} ${c.name} ${c.providerName ?? ""} ${c.group ?? ""}`
-          .toLowerCase()
-          .includes(needle)
-      )
-        return true;
+      if (`${c.number} ${c.name} ${c.group ?? ""}`.toLowerCase().includes(needle)) return true;
+      if (c.tidy?.cleanName && c.providerName?.toLowerCase().includes(needle)) return true;
       const gs = index.memberGroupsByChannel.get(c.id);
       return gs ? gs.some((g) => g.name.toLowerCase().includes(needle)) : false;
     });
@@ -1260,22 +1256,15 @@ export function ChannelsWorkspace({
       setGroupsOpen(false);
       setManageGroups(false);
       setPicked(new Map());
-      rules.setRemoved(false);
       setReview(request);
     },
   };
-  const notice = rules.removed && (
-    <p role="status" className="text-sm text-fg-muted">
-      {t("A selected group was removed during cleanup.")}
-    </p>
-  );
   const selectionBar =
     selectedApp === "all" && (!picked || picked.size > 0) && !review ? (
       <div className="sticky bottom-0 z-10 mt-auto flex flex-wrap items-center gap-2 rounded-xl border border-border bg-surface p-2 text-sm shadow-lg">
         <strong>
           {picked ? tn(picked.size, "{count} selected", "{count} selected") : t("All groups")}
         </strong>
-        {notice}
         <GroupActions
           {...controls}
           groups={picked ? [...picked.values()] : null}
@@ -1283,13 +1272,6 @@ export function ChannelsWorkspace({
         />
         <Button size="sm" variant="ghost" onClick={() => setPicked(new Map())}>
           {t("Cancel")}
-        </Button>
-      </div>
-    ) : !review && notice ? (
-      <div className="sticky bottom-0 z-10 mt-auto flex items-center gap-2 rounded-xl border border-border bg-surface p-2">
-        {notice}
-        <Button size="sm" variant="ghost" onClick={() => rules.setRemoved(false)}>
-          {t("Done")}
         </Button>
       </div>
     ) : null;
@@ -1935,8 +1917,7 @@ export function ChannelsWorkspace({
           <TidyPreview
             request={review}
             onCancel={() => setReview(undefined)}
-            onSaved={(message) => {
-              if (message === "groupRemoved") rules.setRemoved(true);
+            onSaved={() => {
               setReview(undefined);
               setPicked(new Map());
               onTidySaved?.();
@@ -2177,7 +2158,6 @@ export function ChannelsWorkspace({
         </Drawer>
       ) : null}
 
-      {compactGroups && !groupsOpen && !manageGroups && notice && selectionBar}
       {!review && checked.size > 0 ? (
         <ChannelBulkBar
           count={checked.size}

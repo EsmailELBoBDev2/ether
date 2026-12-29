@@ -76,10 +76,10 @@ it("previews exact groups across providers despite the channel filter and cancel
   expect(apply).not.toHaveBeenCalled();
 });
 
-it("selects all groups as a continuing scope and reloads after applying", async () => {
+it("selects all reviewed groups and reloads after applying", async () => {
   vi.spyOn(tidy, "policies").mockResolvedValue({ clean: {} });
   vi.spyOn(tidy, "preview").mockResolvedValue(page);
-  const apply = vi.spyOn(tidy, "apply").mockResolvedValue({ changed: 1, notice: "groupRemoved" });
+  const apply = vi.spyOn(tidy, "apply").mockResolvedValue({ changed: 1 });
   const reload = workspace();
   fireEvent.click(screen.getByText("All groups"));
   await waitFor(() => expect(screen.getByText("Clean up")).toBeEnabled());
@@ -87,7 +87,6 @@ it("selects all groups as a continuing scope and reloads after applying", async 
   await screen.findByText("Harbor");
   fireEvent.click(screen.getByText("Apply"));
   await waitFor(() => expect(reload).toHaveBeenCalledOnce());
-  expect(screen.getByText("A selected group was removed during cleanup.")).toBeVisible();
   expect(apply).toHaveBeenCalledWith(
     { all: true, action: "clean", restore: false },
     "v1",
@@ -180,7 +179,8 @@ it("mock respects an overlapping owner rule and single-channel restore", () => {
     const { revision } = run("preview", body).body as Page;
     run("apply", { ...body, revision });
   };
-  save({ groups: [a, { ownerGroupId: "home" }] });
+  save({ groups: [{ ownerGroupId: "home" }] });
+  save({ all: true });
   expect(channel.name).toBe("Harbor");
   save({ groups: [a], restore: true });
   expect(channel.name).toBe("Harbor");
@@ -216,19 +216,21 @@ it("does not offer restore for an ordinary channel", () => {
   expect(screen.queryByRole("button")).toBeNull();
 });
 
-it("shows one inline group removal notice after interrupted cleanup", async () => {
-  vi.spyOn(tidy, "policies").mockResolvedValue({ clean: {}, notice: "groupRemoved" });
-  workspace();
-  expect(await screen.findAllByText("A selected group was removed during cleanup.")).toHaveLength(1);
-  expect(screen.queryByRole("alert")).toBeNull();
-});
-
-it("disables cleanup during an unfinished apply", async () => {
-  vi.spyOn(tidy, "policies").mockResolvedValue({ clean: { all: true }, busy: true });
-  workspace();
-  await screen.findAllByText("Clean up on");
-  fireEvent.click(screen.getByLabelText("a · Weekend"));
-  expect(screen.getByText("Restore names and logos")).toBeDisabled();
+it("shows a deleted group inline without saving a partial change", async () => {
+  vi.spyOn(tidy, "preview").mockResolvedValue(page);
+  vi.spyOn(tidy, "apply").mockRejectedValue({ status: 409, code: "group_removed" });
+  const onSaved = vi.fn();
+  render(
+    <TidyPreview
+      request={{ action: "clean", groups: [{ ownerGroupId: "home" }] }}
+      onCancel={vi.fn()}
+      onSaved={onSaved}
+    />,
+  );
+  await screen.findByText("Harbor");
+  fireEvent.click(screen.getByText("Apply"));
+  expect(await screen.findByText("A selected group was removed during cleanup.")).toBeVisible();
+  expect(onSaved).not.toHaveBeenCalled();
 });
 
 it("sends just the favourite when the editor still shows a previous name", () => {

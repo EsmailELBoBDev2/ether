@@ -1,7 +1,6 @@
 import { Button, Checkbox, toast } from "@braedonsaunders/appkit-ui";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Artwork } from "../../components/Artwork";
-import { useInterval } from "../../lib/hooks";
 import { t, tn } from "../../i18n";
 import { formatNumber } from "../../lib/format";
 import type { Channel, ChannelSummary } from "./model";
@@ -22,8 +21,6 @@ export function useGroupPolicies(channels: ChannelSummary[] | null) {
   const [policies, setPolicies] = useState<Policies>();
   const [failed, setFailed] = useState(false);
   const [retry, setRetry] = useState(0);
-  const [removed, setRemoved] = useState(false);
-  useInterval(() => setRetry((n) => n + 1), policies?.busy && !failed ? 5000 : null);
   useEffect(() => {
     const controller = new AbortController();
     setFailed(false);
@@ -32,7 +29,6 @@ export function useGroupPolicies(channels: ChannelSummary[] | null) {
       .then((data) => {
         if (controller.signal.aborted) return;
         setPolicies(data);
-        if (data.notice === "groupRemoved") setRemoved(true);
       })
       .catch(() => {
         if (!controller.signal.aborted) {
@@ -48,10 +44,8 @@ export function useGroupPolicies(channels: ChannelSummary[] | null) {
       failed,
       reload: () => setRetry((n) => n + 1),
       clean: policyIndex(policies?.clean ?? {}),
-      removed,
-      setRemoved,
     }),
-    [policies, failed, removed],
+    [policies, failed],
   );
 }
 type Rules = ReturnType<typeof useGroupPolicies>;
@@ -87,7 +81,7 @@ export function GroupActions({
             size="sm"
             variant="outline"
             className="h-auto max-w-full whitespace-normal text-primary"
-            disabled={disabled || !scope || rules.policies?.busy || groups?.length === 0}
+            disabled={disabled || !scope || groups?.length === 0}
             onClick={() => review({ action: "clean", restore, ...(groups ? { groups } : { all: true }) })}
           >
             {label(restore)}
@@ -106,7 +100,7 @@ export function TidyPreview({
 }: {
   request: Request;
   onCancel: () => void;
-  onSaved: (notice?: Policies["notice"]) => void;
+  onSaved: () => void;
   disabled?: boolean;
 }) {
   const [page, setPage] = useState<Page>();
@@ -123,6 +117,10 @@ export function TidyPreview({
   const rows = page?.rows ?? [];
   const fail = (err: unknown) => {
     setPage(undefined);
+    if ((err as { code?: string })?.code === "group_removed") {
+      setError(t("A selected group was removed during cleanup."));
+      return;
+    }
     setError(
       (err as { status?: number })?.status === 409
         ? t("Channels changed. Refresh the preview.")
@@ -175,12 +173,10 @@ export function TidyPreview({
     setSaving(true);
     try {
       const result = await tidy.apply(request, page.revision, exclude);
-      if (!result.notice) {
-        toast.success(t("Channels updated"), {
-          description: t("Updated") + " · " + formatNumber(result.changed),
-        });
-      }
-      onSaved(result.notice);
+      toast.success(t("Channels updated"), {
+        description: t("Updated") + " · " + formatNumber(result.changed),
+      });
+      onSaved();
     } catch (err) {
       fail(err);
       setSaving(false);

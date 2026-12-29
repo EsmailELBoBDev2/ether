@@ -8,7 +8,7 @@ export type ChannelTidy = {
 };
 export type TidyGroup = { ownerGroupId: string } | { sourceId: string; group: string };
 export type Scope = { all?: boolean; groups?: TidyGroup[]; except?: TidyGroup[] };
-export type Policies = { clean: Scope; notice?: "groupRemoved"; busy?: boolean };
+export type Policies = { clean: Scope };
 export type Selection = { all: true } | { groups: TidyGroup[] } | { channelIds: string[] };
 export type Request = Selection & { action: "clean"; restore?: boolean };
 export type Proposal = {
@@ -45,7 +45,7 @@ export const tidy = {
       signal,
     }),
   apply: (request: Request, revision: string, exclude: Set<string>) =>
-    apiFetch<{ changed: number; notice?: Policies["notice"] }>("/livetv/tidy/apply", {
+    apiFetch<{ changed: number }>("/livetv/tidy/apply", {
       method: "POST",
       body: JSON.stringify({ ...request, revision, exclude: [...exclude] }),
     }),

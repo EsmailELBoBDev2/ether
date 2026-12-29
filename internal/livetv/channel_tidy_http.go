@@ -34,10 +34,11 @@ type tidyResult struct {
 	Changed  int       `json:"changed"`
 }
 
+var errTidyGroupRemoved = errors.New("a selected group was removed during cleanup")
+
 func (s *Service) tidyRoutes(r chi.Router) {
 	r.Get("/tidy", func(w http.ResponseWriter, r *http.Request) {
 		p, err := readTidyPolicy(r.Context(), s.o.DB)
-
 		ownerResult(w, p, err)
 	})
 	handle := func(save bool) http.HandlerFunc {
@@ -47,10 +48,14 @@ func (s *Service) tidyRoutes(r chi.Router) {
 				return
 			}
 			result, err := s.tidyChannels(r.Context(), req, save)
-			if errors.Is(err, ErrChannelChanged) {
+			if errors.Is(err, ErrChannelChanged) || errors.Is(err, errTidyGroupRemoved) {
+				code, message := "channel_changed", "Channels changed. Preview again."
+				if errors.Is(err, errTidyGroupRemoved) {
+					code, message = "group_removed", "A selected group was removed during cleanup."
+				}
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusConflict)
-				json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"code": "channel_changed", "message": "Channels changed. Preview again."}})
+				json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"code": code, "message": message}})
 				return
 			}
 			ownerResult(w, result, err)
@@ -104,7 +109,7 @@ func (s *Service) reviewLabels(ctx context.Context, r tidyRequest, save bool) (r
 	}
 	for _, g := range r.Groups {
 		if g.OwnerGroupID != "" && owners[g.OwnerGroupID] == nil {
-			return result, false, ErrChannelChanged
+			return result, false, errTidyGroupRemoved
 		}
 	}
 	match := compileTidyScope(selected, owners)

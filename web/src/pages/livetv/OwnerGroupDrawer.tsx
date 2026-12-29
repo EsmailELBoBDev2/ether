@@ -697,11 +697,6 @@ export function ManageOwnerGroupsDrawer({
             {t("{count} selected", { count: formatNumber(ids.length) })}
           </p>
           <div className="flex flex-wrap items-center gap-2">
-            {tidy?.rules.removed && (
-              <p role="status" className="text-sm text-fg-muted">
-                {t("A selected group was removed during cleanup.")}
-              </p>
-            )}
             {tidy && ids.length > 0 && (
               <GroupActions
                 {...tidy}

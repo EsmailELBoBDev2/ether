@@ -40,3 +40,29 @@ func TestTidyAfterCompletedGroupChange(t *testing.T) {
 		t.Errorf("removed group %q %v", c.Name, err)
 	}
 }
+
+func TestTidyGroupRemovedDuringPreview(t *testing.T) {
+	ctx := t.Context()
+	s := testService(t, Options{})
+	if _, err := s.ImportSource(ctx, Source{ID: "bay", Name: "Bay", Playlist: m3uFixture("a=--- Harbor ---")}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := s.Channels(ctx)
+	if err != nil || len(rows) != 1 {
+		t.Fatal(rows, err)
+	}
+	g := OwnerGroup{ID: "coast", Name: "Coast", Channels: []string{rows[0].ID}}
+	if err = s.SaveOwnerGroups(ctx, []OwnerGroup{g}); err != nil {
+		t.Fatal(err)
+	}
+	req := tidyRequest{Action: "clean", Groups: []tidyGroup{{OwnerGroupID: g.ID}, {SourceID: "bay", Group: rows[0].Group}}}
+	req.Revision = tidyCall(t, s, "preview", req, 200).Revision
+	if err = s.SaveOwnerGroups(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.tidyChannels(ctx, req, true); err != errTidyGroupRemoved {
+		t.Fatalf("expected deleted group, got %v", err)
+	}
+	tidyCall(t, s, "apply", req, 409)
+	assertTidyEmpty(t, s)
+}

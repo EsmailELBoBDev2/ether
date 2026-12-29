@@ -526,7 +526,7 @@ export default function LiveTV() {
     setSaving(true);
     try {
       const saved =
-        body.id && body.tidy && baseline
+        body.id && body.kind === "iptv" && body.sourceId && baseline
           ? await tv.editChannel(body.id, changedChannelFields(compose(JSON.parse(baseline)), body))
           : await tv.saveChannel(body);
       const viewers = draft.viewers;
@@ -571,7 +571,7 @@ export default function LiveTV() {
       const stored =
         "items" in c && c.items !== undefined ? (c as Channel) : await tv.channel(c.id);
       const saved =
-        stored.tidy || c.tidy
+        stored.kind === "iptv" && stored.sourceId
           ? await tv.editChannel(
               stored.id,
               star

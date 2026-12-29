@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode"
@@ -54,6 +55,7 @@ type openingDoor struct {
 }
 
 type openings struct {
+	since  time.Time // first opening without a picture
 	retry  bool      // last opening was an extra turn, not a new press
 	failed int       // openings in a row that have not brought a picture
 	last   time.Time // the last one, or when it was due if a start had it earlier
@@ -87,6 +89,10 @@ func (d *openingDoor) enter(ctx context.Context, key string) error {
 }
 
 func (d *openingDoor) enterAfter(ctx context.Context, key string, previousAttempts int) error {
+	return d.enterMarked(ctx, key, previousAttempts, nil)
+}
+
+func (d *openingDoor) enterMarked(ctx context.Context, key string, previousAttempts int, used *openingTurn) error {
 	now := time.Now()
 	d.mu.Lock()
 	for k, o := range d.inputs {
@@ -120,6 +126,9 @@ func (d *openingDoor) enterAfter(ctx context.Context, key string, previousAttemp
 	o.failed++
 	o.retry = previousAttempts > 0
 	o.opened = now.Add(max(wait, 0))
+	if o.failed == 1 {
+		o.since = o.opened
+	}
 	o.last = o.opened
 	if rested := previous.last.Add(openingRest); previous.ahead && o.opened.Before(rested) {
 		o.last = rested // it is had once: the one after it stays when it was
@@ -140,7 +149,42 @@ func (d *openingDoor) enterAfter(ctx context.Context, key string, previousAttemp
 		}
 		return ctx.Err()
 	}
+	if used != nil && mine.After(at) {
+		due := mine
+		used.CompareAndSwap(nil, &due)
+	}
 	return nil
+}
+
+// An offer is shared. Only the caller actually admitted before its turn
+// spends it. Remember when this opening would otherwise have been due.
+type openingTurn struct{ atomic.Pointer[time.Time] }
+
+// advancedStart marks a failed start that actually used an early opening.
+// It cannot also take extra attempts for a dropped backup.
+type advancedStart struct{ *TuneError }
+
+func (e *advancedStart) Unwrap() error { return e.TuneError }
+
+func (turn *openingTurn) inherit(other *openingTurn) {
+	if due := other.Load(); due != nil {
+		turn.CompareAndSwap(nil, due)
+	}
+}
+
+func (turn *openingTurn) failure(detail *TuneError) error {
+	if turn.Load() != nil {
+		return &advancedStart{detail}
+	}
+	return detail
+}
+
+// A temporary refusal before the ordinary turn must not cost the viewer
+// that turn. The door still enforces spacing and the next rest.
+func (turn *openingTurn) record(f *TuneInputFailure, why *TuneError) {
+	if due := turn.Load(); due != nil && !why.early && connectionLost(why) {
+		f.askAt = *due
+	}
 }
 
 // next is when an input may be opened again.
@@ -156,9 +200,9 @@ func (o *openings) next() time.Time {
 	return o.last.Add(openingRest)
 }
 
-// openingLong is how many openings without a picture show that the first ones,
-// which come fast, are more than a minute old.
-const openingLong = openingBurst + 4
+// A shared login can space even the first few openings far apart. Wait
+// until the first one has left the minute in which the burst was counted.
+const openingLong = time.Minute
 
 // press gives a new start of channel the next opening of its inputs at once: the
 // provider may be well again, and somebody waits. No opening is added, the next
@@ -168,7 +212,23 @@ func (d *openingDoor) press(channel string) (at time.Time) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	for key, o := range d.inputs {
-		if !strings.HasPrefix(key, channel+"\x00") || o.failed < openingLong || o.ahead {
+		if !strings.HasPrefix(key, channel+"\x00") || o.failed < openingBurst {
+			continue
+		}
+		// Plugin lookups report the same error for a temporary outage and a
+		// permanent refusal. Keep their original nine-opening threshold.
+		if strings.HasSuffix(key[len(channel)+1:], "\x00address") {
+			if o.failed < openingBurst+4 {
+				continue
+			}
+		} else if o.since.IsZero() || now.Sub(o.since) < openingLong {
+			continue
+		}
+		// A turn already due spends no advance on this press.
+		if !o.last.Add(openingRest).After(now) {
+			continue
+		}
+		if o.ahead {
 			continue
 		}
 		due := o.last
@@ -236,7 +296,7 @@ func (d *openingDoor) besideOnly(channel, source string) {
 	d.mu.Lock()
 	for key, o := range d.inputs {
 		if key == openingKey(channel, source) || strings.HasPrefix(key, openingKey(channel, source)+"\x00") {
-			o.failed, o.last, o.ahead = min(o.failed, 1), o.opened, false
+			o.failed, o.since, o.last, o.ahead = min(o.failed, 1), o.opened, o.opened, false
 		}
 	}
 	d.mu.Unlock()
@@ -636,6 +696,7 @@ func (s *Service) startWhenOpen(ctx context.Context, ss *session, start func() e
 		until = ss.tuneStartedAt.Add(linkWaits)
 	}
 	done := func() {}
+	early := false
 	for {
 		sooner := s.inputRelay.door.press(ss.info.Channel.ID)
 		err := func() error {
@@ -643,7 +704,9 @@ func (s *Service) startWhenOpen(ctx context.Context, ss *session, start func() e
 			return start()
 		}()
 		at := askAgainAt(err)
-		if at.IsZero() && err != nil && !opensByLink(ss.caps) && !ss.ephemeral {
+		var advanced *advancedStart
+		early = early || errors.As(err, &advanced)
+		if !early && at.IsZero() && err != nil && !opensByLink(ss.caps) && !ss.ephemeral {
 			return s.retryDropped(ctx, ss, start, err)
 		}
 		if at.IsZero() || ctx.Err() != nil {

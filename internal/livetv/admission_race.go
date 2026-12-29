@@ -256,7 +256,9 @@ func (s *Service) raceSteadyInputsSeed(ctx context.Context, c Channel, candidate
 			continue
 		}
 		ours := false
+		var grant *inputGrant
 		if r.link != nil && r.err != nil {
+			grant = s.sessionGrant(r.link.ss)
 			h, known := s.inputHealth(r.link.ss)
 			ours = known && h.sending() && endedByOurLimit(Diagnose("source_start", r.err), len(candidates) == 1)
 		}
@@ -301,7 +303,11 @@ func (s *Service) raceSteadyInputsSeed(ctx context.Context, c Channel, candidate
 		if busy := errors.Is(r.err, ErrProviderBusy); !busy || !faulty {
 			last, faulty = r.err, !busy
 		}
-		failures = append(failures, inputFailure(r.src.ID, r.err))
+		failure := inputFailure(r.src.ID, r.err)
+		if grant != nil {
+			grant.turn.record(&failure, Diagnose("source_start", r.err))
+		}
+		failures = append(failures, failure)
 		if !ours && !errors.Is(r.err, ErrProviderBusy) && !errors.Is(r.err, ErrProviderPaced) && !errors.Is(r.err, ErrProviderAccountInactive) && life.Err() == nil {
 			s.recordSourceHealth(c.ID, r.src, r.err, false)
 		}

@@ -15701,6 +15701,7 @@
   "m_1e5494f815df32": "Controlli remoti pianificati",
   "m_1e551d82552ba5": "Dove Ether scrive il video convertito durante la riproduzione.",
   "m_1e561df274c359": "Altezza massima dell’immagine che questa app o dispositivo può mostrare.",
+  "m_1e56241daf08b5": "Ether non è riuscito a determinare la provenienza di questo tentativo di accesso. Imposta ETHER_TRUSTED_PROXIES sull’indirizzo del tuo proxy inverso e riavvia Ether.",
   "m_1e56425bf954cb": "Stato di salute",
   "m_1e564fcc58571e": "Se attivi questa opzione, le app possono caricare i trailer direttamente da YouTube (youtube-nocookie.com), quindi il dispositivo dello spettatore si collega a YouTube. È utile quando il server non riesce a raggiungere YouTube, per esempio con alcuni servizi di hosting cloud.",
   "m_1e56b3d7e83b59": "L’app ha segnalato il punto raggiunto nel video",

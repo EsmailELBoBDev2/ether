@@ -15376,6 +15376,7 @@
   "m_1e5494f815df32": "Etätarkistukset ajastettu",
   "m_1e551d82552ba5": "Minne muunnettua videota kirjoitetaan toiston aikana.",
   "m_1e561df274c359": "Suurin kuvan korkeus, jonka tämä sovellus tai laite voi näyttää.",
+  "m_1e56241daf08b5": "Ether ei pystynyt selvittämään, mistä kirjautumisyritys tuli. Aseta ETHER_TRUSTED_PROXIES-arvoksi käänteisen välityspalvelimesi osoite ja käynnistä Ether uudelleen.",
   "m_1e56425bf954cb": "Kunto",
   "m_1e564fcc58571e": "Kun asetus on käytössä, sovellukset voivat ladata trailerit suoraan YouTubesta (youtube-nocookie.com), jolloin katsojan laite ottaa yhteyden YouTubeen. Tästä on apua, jos palvelin ei saa yhteyttä YouTubeen, kuten joissakin pilvipalveluissa.",
   "m_1e56b3d7e83b59": "Sovellus ilmoitti videon toistokohdan",

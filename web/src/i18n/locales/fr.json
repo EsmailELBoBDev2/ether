@@ -15697,6 +15697,7 @@
   "m_1e5494f815df32": "Vérifications à distance planifiées",
   "m_1e551d82552ba5": "Emplacement des vidéos converties en cours de lecture.",
   "m_1e561df274c359": "Hauteur maximale d’image lisible sur cet appareil ou dans cette application.",
+  "m_1e56241daf08b5": "Ether n’a pas pu déterminer d’où venait cette tentative de connexion. Indiquez l’adresse de votre proxy inverse dans ETHER_TRUSTED_PROXIES, puis redémarrez Ether.",
   "m_1e56425bf954cb": "État de santé",
   "m_1e564fcc58571e": "Si cette option est activée, les applications peuvent charger les bandes-annonces directement depuis YouTube (youtube-nocookie.com). L’appareil du spectateur se connecte alors à YouTube. C’est utile si le serveur ne peut pas accéder à YouTube, par exemple chez certains hébergeurs cloud.",
   "m_1e56b3d7e83b59": "L’application a indiqué sa position dans la vidéo",

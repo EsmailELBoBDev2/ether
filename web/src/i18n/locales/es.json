@@ -15697,6 +15697,7 @@
   "m_1e5494f815df32": "Comprobaciones remotas programadas",
   "m_1e551d82552ba5": "Ubicación donde Ether escribe el vídeo convertido durante la reproducción.",
   "m_1e561df274c359": "Altura máxima de imagen de esta aplicación o dispositivo.",
+  "m_1e56241daf08b5": "Ether no pudo determinar de dónde venía este intento de inicio de sesión. Asigna a ETHER_TRUSTED_PROXIES la dirección de tu proxy inverso y reinicia Ether.",
   "m_1e56425bf954cb": "Estado",
   "m_1e564fcc58571e": "Al activar esta opción, las apps pueden cargar los tráileres directamente desde YouTube (youtube-nocookie.com), por lo que el dispositivo del espectador se conecta a YouTube. Esto ayuda si el servidor no puede acceder a YouTube, por ejemplo, con algunos proveedores de alojamiento en la nube.",
   "m_1e56b3d7e83b59": "La aplicación informó de su posición en el vídeo",

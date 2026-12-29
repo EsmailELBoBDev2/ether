@@ -91,7 +91,6 @@ import type {
 } from "./types";
 import { getLocale, t } from "../i18n";
 import { setKeepShown } from "./keepShown";
-import { signInAdmissionMessage } from "./sign-in-error";
 
 export interface SupportDevice {
   id: string;
@@ -1144,8 +1143,10 @@ export function newId(prefix: string): string {
 /** Turn any thrown value into a sentence for the owner. */
 export function errorMessage(err: unknown): string {
   if (err instanceof ApiError) {
-    const admissionMessage = signInAdmissionMessage(err.code);
-    if (admissionMessage) return admissionMessage;
+    if (err.code === "client_address_unknown")
+      return t(
+        "Ether couldn’t tell where this sign-in came from. Set ETHER_TRUSTED_PROXIES to your reverse proxy’s address and restart Ether.",
+      );
     if (err.status === 401) return t("Your session has expired. Sign in again.");
     if (err.code === "collection_favorite_sign_in") return t("Sign in to save favorites.");
     if (err.code === "ambiguous_profile")

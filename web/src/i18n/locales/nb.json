@@ -15376,6 +15376,7 @@
   "m_1e5494f815df32": "Eksterne sjekker er planlagt",
   "m_1e551d82552ba5": "Hvor konvertert video lagres mens den spilles av.",
   "m_1e561df274c359": "Største bildehøyde appen eller enheten kan vise.",
+  "m_1e56241daf08b5": "Ether kunne ikke se hvor dette påloggingsforsøket kom fra. Sett ETHER_TRUSTED_PROXIES til adressen til den omvendte proxyen din, og start Ether på nytt.",
   "m_1e56425bf954cb": "Helse",
   "m_1e564fcc58571e": "Når funksjonen er slått på, kan apper laste trailere direkte fra YouTube (youtube-nocookie.com), slik at seerens enhet kobler seg til YouTube. Dette hjelper når serveren ikke får tilgang til YouTube, for eksempel hos enkelte skyleverandører.",
   "m_1e56b3d7e83b59": "Appen rapporterte posisjonen i videoen",

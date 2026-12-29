@@ -37,7 +37,7 @@ describe("sign-in", () => {
     fireEvent.change(screen.getByLabelText("Password"), { target: { value: "test-password" } });
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Ether couldn’t tell where this sign-in came from. Ask the server owner to add the reverse proxy to the trusted proxy list.",
+      "Ether couldn’t tell where this sign-in came from. Set ETHER_TRUSTED_PROXIES to your reverse proxy’s address and restart Ether.",
     );
   });
 

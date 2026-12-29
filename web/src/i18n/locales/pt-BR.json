@@ -15701,6 +15701,7 @@
   "m_1e5494f815df32": "Verificações remotas agendadas",
   "m_1e551d82552ba5": "Local onde o vídeo convertido é escrito enquanto é reproduzido.",
   "m_1e561df274c359": "Altura máxima da imagem que este aplicativo ou aparelho consegue mostrar.",
+  "m_1e56241daf08b5": "O Ether não conseguiu identificar a origem desta tentativa de login. Defina ETHER_TRUSTED_PROXIES com o endereço do seu proxy reverso e reinicie o Ether.",
   "m_1e56425bf954cb": "Integridade",
   "m_1e564fcc58571e": "Com essa opção ativada, os apps podem carregar os trailers diretamente do YouTube (youtube-nocookie.com), então o dispositivo de quem assiste se conecta ao YouTube. Isso ajuda quando o servidor não consegue acessar o YouTube, por exemplo, em alguns serviços de hospedagem na nuvem.",
   "m_1e56b3d7e83b59": "O aplicativo informou sua posição no vídeo",

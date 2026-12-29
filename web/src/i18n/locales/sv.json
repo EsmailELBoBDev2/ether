@@ -15376,6 +15376,7 @@
   "m_1e5494f815df32": "Fjärrkontroller schemalagda",
   "m_1e551d82552ba5": "Var konverterad video lagras medan den spelas upp.",
   "m_1e561df274c359": "Den högsta bild som appen eller enheten kan visa.",
+  "m_1e56241daf08b5": "Ether kunde inte avgöra varifrån det här inloggningsförsöket kom. Ange adressen till din omvända proxy i ETHER_TRUSTED_PROXIES och starta om Ether.",
   "m_1e56425bf954cb": "Status",
   "m_1e564fcc58571e": "När alternativet är aktiverat kan appar ladda trailrar direkt från YouTube (youtube-nocookie.com), så att tittarens enhet ansluter till YouTube. Det hjälper när servern inte kan nå YouTube, till exempel hos vissa molnleverantörer.",
   "m_1e56b3d7e83b59": "Appen rapporterade sin position i videon",

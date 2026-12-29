@@ -15376,6 +15376,7 @@
   "m_1e5494f815df32": "Controles op afstand gepland",
   "m_1e551d82552ba5": "Waar geconverteerde video tijdens het afspelen wordt opgeslagen.",
   "m_1e561df274c359": "De maximale beeldhoogte die deze app of dit apparaat kan weergeven.",
+  "m_1e56241daf08b5": "Ether kon niet vaststellen waar deze aanmeldpoging vandaan kwam. Stel ETHER_TRUSTED_PROXIES in op het adres van je reverse proxy en start Ether opnieuw.",
   "m_1e56425bf954cb": "Status",
   "m_1e564fcc58571e": "Als deze optie aanstaat, kunnen apps trailers rechtstreeks van YouTube (youtube-nocookie.com) laden. Het apparaat van de kijker maakt dan verbinding met YouTube. Dit helpt als de server YouTube niet kan bereiken, bijvoorbeeld bij sommige cloudproviders.",
   "m_1e56b3d7e83b59": "De app meldde waar die in de video was",

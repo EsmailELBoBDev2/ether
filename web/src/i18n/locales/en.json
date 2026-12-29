@@ -15427,6 +15427,7 @@
   "m_1e5494f815df32": "Remote checks scheduled",
   "m_1e551d82552ba5": "Where converted video is written while it plays.",
   "m_1e561df274c359": "The tallest picture this app or device can show.",
+  "m_1e56241daf08b5": "Ether couldn’t tell where this sign-in came from. Set ETHER_TRUSTED_PROXIES to your reverse proxy’s address and restart Ether.",
   "m_1e56425bf954cb": "Health",
   "m_1e564fcc58571e": "When enabled, apps can load trailers directly from YouTube (youtube-nocookie.com), so the viewer’s device contacts YouTube. This helps when the server cannot reach YouTube, for example on some cloud hosts.",
   "m_1e56b3d7e83b59": "The app reported where it was in the video",

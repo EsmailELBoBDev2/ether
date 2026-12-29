@@ -409,6 +409,7 @@ var tierUntouchedTables = []string{
 	"placement_claims", "placement_displaced", "placement_displaced_claims", "placement_history_", "placement_policy", "placement_pools",
 	"placement_removed_targets", "placement_targets", "placement_ledger", "playback_payload_",
 	"livetv_readiness", "livetv_refresh_leases", "livetv_source_refresh", "livetv_showcase",
+	"livetv_source_order",    // Source and group identifiers with a sorting preference, no title keys.
 	"livetv_cleanup_rules",   // Channel groups, kept channel IDs and a revision. No catalogue title keys.
 	"livetv_title_lengths",   // Lengths of titles that livetv_channels and livetv_personal name.
 	"livetv_catchup_watch",   // Catch-up watch state names airings (channel and start), never a title.

@@ -80,6 +80,17 @@ func TestOwnFolderRule(t *testing.T) {
 		check(lm.ApplyProposals(ctx, root.ID, []localmedia.Proposal{proposal}))
 		check(c.RefreshLibraryMembership(ctx, source))
 		verify(1, true)
+		// An everywhere hide also applies to a saved key, even though
+		// the viewer could otherwise open the local copy.
+		hide := ownFolderRules()[:1]
+		hide[0].Action = "hide"
+		check(c.SetLibraryPolicies(ctx, LibraryPolicies{MovieRules: hide, ShowRules: hide}))
+		verify(0, false)
+		viewer := &core.User{ID: 23}
+		detail, play := c.VisibleForViewerContext(ctx, viewer, &title), c.RulesAllow(ctx, viewer, &title)
+		if detail || play {
+			t.Fatalf("%s hidden local title still available by key: detail=%v play=%v", tc.typ, detail, play)
+		}
 		// A negative condition in an everywhere rule must also govern search.
 		negative := []core.LibraryExclusion{{Action: "hide", Match: "all", Rules: []core.CollectionRule{{Field: "ownFolders", Op: "is", Value: []byte("false")}}}}
 		check(c.SetLibraryPolicies(ctx, LibraryPolicies{MovieRules: negative, ShowRules: negative}))

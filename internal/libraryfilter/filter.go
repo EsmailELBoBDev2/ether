@@ -822,7 +822,8 @@ func forOwnedCondition(c condition, local, discovery bool) (next condition, keep
 }
 
 func ownedDiscoveryCondition(c condition, local, discovery bool) bool {
-	if c.libraryID != 0 {
+	// An explicit own-folder hide applies even when opening the file by key.
+	if c.field == core.RuleFieldLibrary {
 		return true
 	}
 	if !local || !isDiscoveryAdmissionField(c) {

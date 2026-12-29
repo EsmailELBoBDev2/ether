@@ -3298,6 +3298,9 @@ func (r *KindResolver) kindstreamDeps(ctx context.Context, rec pluginitems.KindR
 				if err != nil && hk.OpenPlacedFile != nil {
 					return hk.OpenPlacedFile(ctx, src)
 				}
+				if err == nil && hk.WrapLocalFile != nil && src.URL != "" {
+					return hk.WrapLocalFile(ctx, src, file, file.fileInfo), nil
+				}
 				return file, err
 			}
 			s := &StreamSources{mgr: r.mgr}
@@ -5561,6 +5564,7 @@ func extractItemSizeAndMIME(item core.KindItem, decl plugins.MediaKindMeta) (int
 type kindLocalFile struct {
 	*os.File
 	size         int64
+	fileInfo     os.FileInfo
 	mime         string
 	resolvedPath string
 }

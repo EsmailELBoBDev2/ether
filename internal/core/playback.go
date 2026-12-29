@@ -681,6 +681,19 @@ func (s *PlaySession) SourcePosition(client time.Duration) time.Duration {
 	return client + s.SegmentStart
 }
 
+// SourceResumePosition starts at the beginning if a saved resume point is
+// beyond the end of a source whose playback clock was repaired.
+func (s *PlaySession) SourceResumePosition(client time.Duration) time.Duration {
+	if s != nil {
+		if source, ok := s.Source.(interface{ PlaybackPositionLimit() time.Duration }); ok {
+			if end := source.PlaybackPositionLimit(); end > 0 && client >= end {
+				client = 0
+			}
+		}
+	}
+	return s.SourcePosition(client)
+}
+
 type playbackProbeKey struct{}
 
 type plexDecisionKey struct{}

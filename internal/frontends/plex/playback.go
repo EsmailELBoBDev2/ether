@@ -3267,7 +3267,7 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 	if dec.VideoCopy {
 		resumeHint = s.resumeStartHint(ctx, pr, p, entry, priorEntry)
 	}
-	startAt := ps.SourcePosition(p.offset)
+	startAt := ps.SourceResumePosition(p.offset)
 	restartAt := directRestartOffset(ps, p, entry, priorEntry)
 	if restartAt > 0 {
 		startAt, resumeHint = restartAt, 0

@@ -679,11 +679,11 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 		// client seeks to its resume point, so encode from there first.
 		startAt = 0
 		if req.Position > 0 {
-			firstSegmentAt = ps.SourcePosition(req.Position)
+			firstSegmentAt = ps.SourceResumePosition(req.Position)
 		}
 	}
 	if proto != core.ProtocolDASH && !s.live {
-		startAt = ps.SourcePosition(startAt)
+		startAt = ps.SourceResumePosition(startAt)
 		if ps.ReplacementRestartHeight > 0 && req.Position == 0 {
 			if req.FullTimeline {
 				firstSegmentAt = ps.DirectRestartAt

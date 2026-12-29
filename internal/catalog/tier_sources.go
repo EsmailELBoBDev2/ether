@@ -121,6 +121,7 @@ var tierTouchSources = []touchSource{
 	{table: "resolver_title_blocks", column: "rating_key", tierA: true},
 	{table: "resolver_runtime_allowances", column: "rating_key", tierA: true}, // "Allow this release" is an owner action.
 	{table: "livetv_channels", column: "data", form: touchScan},
+	{table: "livetv_reminders", column: "data", form: touchScan},
 	{table: "livetv_personal", column: "rundown", form: touchScan},
 	{table: "livetv_personal_programmes", column: "data", form: touchScan},
 	{table: "migrate_watchlist", column: "key", tierA: true},

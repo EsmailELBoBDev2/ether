@@ -268,7 +268,7 @@ func (a *App) titleFileLengths(ctx context.Context, keys []core.RatingKey, since
 func (a *App) measureTitleFile(ctx context.Context, key core.RatingKey) ([]time.Duration, error) {
 	runner := a.localRunner()
 	if runner == nil {
-		return nil, nil
+		return nil, core.ErrNotAvailable
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute) // a folder in the cloud is slow
 	defer cancel()

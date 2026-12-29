@@ -7,6 +7,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/livetv/dvr"
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -22,7 +23,7 @@ func init() {
 // The empty id is the viewer's preferences and revision, even after the last answer.
 type reminderState struct {
 	revision    int64
-	preferences json.RawMessage
+	preferences frontend.LiveReminderPreferences
 	marks       map[string]reminderMark
 }
 
@@ -42,7 +43,7 @@ func (m reminderMark) expires() time.Time {
 }
 
 func readReminders(ctx context.Context, db *sql.DB, viewer int64) (reminderState, error) {
-	var state reminderState
+	state := reminderState{preferences: frontend.LiveReminderPreferences{LeadMinutes: 5, Mode: "ask"}}
 	rows, err := db.QueryContext(ctx, "SELECT id,revision,data FROM livetv_reminders WHERE viewer_id=? ORDER BY id", viewer)
 	if err != nil {
 		return state, err
@@ -58,7 +59,9 @@ func readReminders(ctx context.Context, db *sql.DB, viewer int64) (reminderState
 		}
 		if id == "" {
 			state.revision = revision
-			state.preferences = append(json.RawMessage(nil), data...)
+			if err := json.Unmarshal(data, &state.preferences); err != nil {
+				return state, err
+			}
 			continue
 		}
 		var m reminderMark
@@ -80,7 +83,11 @@ func (s *reminderState) commit(ctx context.Context, db *sql.DB, viewer int64, re
 		return err
 	}
 	defer tx.Rollback()
-	data := string(s.preferences)
+	prefs, err := json.Marshal(s.preferences)
+	if err != nil {
+		return err
+	}
+	data := string(prefs)
 	var result sql.Result
 	if s.revision == 0 {
 		result, err = tx.ExecContext(ctx, "INSERT INTO livetv_reminders VALUES(?,'',1,'',0,?) ON CONFLICT(viewer_id,id) DO NOTHING", viewer, data)
@@ -129,4 +136,20 @@ func (s *reminderState) commit(ctx context.Context, db *sql.DB, viewer int64, re
 		s.marks[m.ID] = m
 	}
 	return nil
+}
+
+// A new warning time invalidates outstanding answers. A new default mode
+// never changes the device or mode chosen for an existing mark.
+func (s *reminderState) patch(ctx context.Context, db *sql.DB, viewer int64, lead int, mode string) error {
+	var changed []reminderMark
+	if lead != 0 && lead != s.preferences.LeadMinutes {
+		s.preferences.LeadMinutes = lead
+		for _, m := range s.marks {
+			changed = append(changed, m)
+		}
+	}
+	if mode != "" {
+		s.preferences.Mode = mode
+	}
+	return s.commit(ctx, db, viewer, nil, changed...)
 }

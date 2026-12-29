@@ -174,7 +174,7 @@ func (s *Service) readinessWatched(id string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, ss := range s.sessions {
-		if ss.info.Channel.ID == id {
+		if ss.info.Channel.ID == id && !ss.parked() {
 			return true
 		}
 	}

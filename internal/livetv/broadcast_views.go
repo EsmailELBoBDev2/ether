@@ -118,8 +118,9 @@ func broadcastSegment(l *broadcastLease) time.Duration {
 func (s *Service) broadcastSegments(ctx context.Context, ss *session) (transcode.SegmentIndex, error) {
 	ss.mu.Lock()
 	lease := ss.broadcast
+	parked := ss.parked()
 	ss.mu.Unlock()
-	if lease == nil {
+	if parked || lease == nil {
 		return nil, core.ErrNotAvailable
 	}
 	index, err := lease.output()
@@ -175,7 +176,7 @@ func (s *Service) broadcastSegments(ctx context.Context, ss *session) (transcode
 
 func (s *Service) ensureBroadcastRejoin(ss *session, stale *broadcastLease) <-chan struct{} {
 	ss.mu.Lock()
-	if ss.closed {
+	if ss.closed || ss.parked() {
 		ss.mu.Unlock()
 		return nil
 	}
@@ -186,7 +187,7 @@ func (s *Service) ensureBroadcastRejoin(ss *session, stale *broadcastLease) <-ch
 			return nil
 		}
 		ss.mu.Lock()
-		if ss.closed {
+		if ss.closed || ss.parked() {
 			ss.mu.Unlock()
 			return nil
 		}
@@ -523,6 +524,19 @@ func (s *Service) serveBroadcastInit(w http.ResponseWriter, r *http.Request, ss 
 		number = 1
 	}
 	span, err := s.deliveredSpan(r.Context(), ss, number)
+	ss.mu.Lock()
+	resumed := ss.paused.resumeCut != 0
+	ss.mu.Unlock()
+	if err != nil && resumed {
+		ss.delivery.mu.Lock()
+		current := ss.delivery.currentLocked()
+		ss.delivery.mu.Unlock()
+		if current != nil && number < current.number {
+			w.Header().Set("Cache-Control", "no-store")
+			current.serveInit(w, r)
+			return
+		}
+	}
 	if err != nil {
 		writeStreamError(w, err)
 		return

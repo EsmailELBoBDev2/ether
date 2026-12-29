@@ -172,7 +172,7 @@ func (s *Service) runningFirst(ctx context.Context, c Channel, srcs []StreamSour
 	s.mu.Lock()
 	for id, ss := range s.sessions {
 		// Somebody who tunes again may be leaving a bad input.
-		if tx != nil && tx.previous[id] {
+		if ss.parked() || tx != nil && tx.previous[id] {
 			continue
 		}
 		if !ss.mu.TryLock() { // nobody waits for one start with every channel's lock in hand

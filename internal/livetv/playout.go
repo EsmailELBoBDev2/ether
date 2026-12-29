@@ -1228,21 +1228,29 @@ func (s *Service) beginDelivery(r *http.Request, id string, u *core.User, media 
 		s.mu.Unlock()
 		return nil, nil, core.ErrNotFound
 	}
-	if r.Method == http.MethodHead {
+	parked := ss.paused.parked.Load()
+	now := s.clockNow()
+	if parked != nil && ss.parkExpired(parked, now) {
+		s.mu.Unlock()
+		return nil, nil, core.ErrNotFound
+	}
+	if r.Method == http.MethodHead && parked == nil {
 		s.mu.Unlock()
 		return ss, func() {}, nil
 	}
-	heard := s.clockNow()
-	ss.heard.Store(&heard)
+	ss.heard.Store(&now)
 	ss.askedFrom(r.Context())
 	ss.signs.left.Store(0) // it reads on in pieces what it read in one
-	parked := ss.paused.parked.Load()
 	if playing && !media {
 		// Once there is a picture, a playlist keeps the place only until
 		// somebody else needs it (pausedPlace).
-		ss.paused.asked.Store(s.clockNow().UnixNano())
+		ss.paused.asked.Store(now.UnixNano())
+		if parked == nil {
+			s.mu.Unlock()
+			return ss, func() {}, nil
+		}
 	}
-	ss.lastDeliveryStart.Store(s.clockNow().UnixNano())
+	ss.lastDeliveryStart.Store(now.UnixNano())
 	ss.pendingDeliveries.Add(1)
 	s.mu.Unlock()
 	done := func() {
@@ -1250,7 +1258,11 @@ func (s *Service) beginDelivery(r *http.Request, id string, u *core.User, media 
 		ss.heard.Store(&heard)
 		ss.pendingDeliveries.Add(-1)
 	}
-	if parked != nil && (media || !parked.polling || r.URL.Query().Get("offset") != "") {
+	if parked != nil {
+		if parked.stopped {
+			done()
+			return nil, nil, core.ErrNotAvailable
+		}
 		if err := s.resumePaused(r.Context(), ss, parked); err != nil {
 			done()
 			return nil, nil, err
@@ -1327,7 +1339,6 @@ func (ss *session) askedSince() time.Time {
 func (s *Service) writeManifest(w http.ResponseWriter, r *http.Request, ss *session, body string) {
 	if r.Method != http.MethodHead {
 		if n, err := io.WriteString(w, body); err == nil && n == len(body) && n > 0 {
-			ss.noteManifest(body)
 			s.renewManifestLease(r, ss)
 		}
 	}
@@ -1524,15 +1535,8 @@ func (s *Service) ServePlaylist(w http.ResponseWriter, r *http.Request, id strin
 	ss.consumed = true
 	shared := ss.broadcast != nil
 	archive := ss.catchUp
-	parked := ss.paused.parked.Load()
-	frozen := ss.paused.manifest
+	ss.paused.hls = true
 	ss.mu.Unlock()
-	if parked != nil && parked.polling {
-		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
-		w.Header().Set("Cache-Control", "no-store")
-		s.writeManifest(w, r, ss, frozen)
-		return
-	}
 	if archive != nil {
 		observed := &manifestDelivery{ResponseWriter: w}
 		s.serveCatchUp(observed, r, ss, archive, nil)
@@ -1985,69 +1989,33 @@ func (s *Service) ServeRelaySegment(w http.ResponseWriter, r *http.Request, id s
 	fmp4 := broadcastUsesFMP4(ss.caps)
 	lease := ss.owned
 	shift, resumeCut := ss.paused.shift, ss.paused.resumeCut
-	previous, hasPrevious := ss.paused.previous[int64(n)]
 	archive := ss.catchUp
+	if n >= 0 {
+		ss.paused.hls = true
+	}
 	ss.mu.Unlock()
 	if archive != nil {
 		s.serveCatchUp(w, r, ss, archive, &n)
 		return
 	}
-	if n >= 0 && int64(n) < resumeCut && !hasPrevious {
+	if n >= 0 && int64(n) < resumeCut {
+		// The old window was closed when the player went silent. Answer
+		// with the new live edge on this transport, without caching it
+		// under the old address.
+		w.Header().Set("Cache-Control", "no-store")
 		if shared {
-			if span, seg, ok := ss.delivery.find(int64(n)); ok {
-				if !s.broadcastSegmentAllowed(r.Context(), ss, seg) {
-					writeStreamError(w, core.ErrUnauthorized)
-					return
-				}
-				observed := s.observeRequestedMedia(w, r, ss)
-				defer observed.done()
-				if fmp4 {
-					span.index.ServeFMP4(observed, r, seg.Seq)
-				} else {
-					span.index.ServeTS(observed, r, seg.Seq)
-				}
-				if r.Method != http.MethodHead && observed.status < 300 && observed.bytes > 0 && !observed.writeFailed {
-					ss.noteFetched(int64(n))
-					s.touchMedia(ss)
-				}
-				return
-			}
 			s.followOutput(ss, nil)
-			if end, _, ok := ss.delivery.end(); ok {
-				pieces := ss.delivery.window(time.Time{}, end)
-				for _, piece := range pieces {
-					if piece.Seq < resumeCut {
-						continue
-					}
-					ext := "ts"
-					if fmp4 {
-						ext = "m4s"
-					}
-					ss.redirectLivePiece(w, r, piece.Seq, ext)
-					return
-				}
+			if _, next, ok := ss.delivery.end(); ok {
+				n = int(next - 1)
 			}
 		} else if lease != nil {
 			lease.tl.mu.Lock()
-			if len(lease.tl.window) > 0 {
-				first := lease.tl.window[0]
-				seq, ext := first.seq+shift, first.ext
-				lease.tl.mu.Unlock()
-				ss.redirectLivePiece(w, r, seq, ext)
-				return
+			if size := len(lease.tl.window); size > 0 {
+				n = int(lease.tl.window[size-1].seq + shift)
 			}
 			lease.tl.mu.Unlock()
 		}
-		writeStreamError(w, core.ErrNotAvailable)
-		return
 	}
-	receipt := &manifestDelivery{ResponseWriter: w}
-	w = receipt
-	defer func() {
-		if n >= 0 && r.Method != http.MethodHead && receipt.delivered() {
-			ss.noteFetched(int64(n))
-		}
-	}()
 	if shared {
 		if n == transcode.InitSegment {
 			s.serveBroadcastInit(w, r, ss, r.URL.Path)
@@ -2068,13 +2036,10 @@ func (s *Service) ServeRelaySegment(w http.ResponseWriter, r *http.Request, id s
 		writeStreamError(w, core.ErrNotFound)
 		return
 	}
-	seg, paced := &previous, false
-	if !hasPrevious {
-		seg, paced, err = lease.tl.segment(r.Context(), int64(n)-shift)
-		if err != nil {
-			writeStreamError(w, err)
-			return
-		}
+	seg, paced, err := lease.tl.segment(r.Context(), int64(n)-shift)
+	if err != nil {
+		writeStreamError(w, err)
+		return
 	}
 	if r.Method != http.MethodHead {
 		s.touchMedia(ss)
@@ -2086,7 +2051,9 @@ func (s *Service) ServeRelaySegment(w http.ResponseWriter, r *http.Request, id s
 	core.SetMediaPaced(w, paced)
 	w.Header().Set("Content-Type", ctype)
 	w.Header().Set("Content-Length", strconv.Itoa(len(seg.data)))
-	w.Header().Set("Cache-Control", "private, max-age=60")
+	if w.Header().Get("Cache-Control") == "" {
+		w.Header().Set("Cache-Control", "private, max-age=60")
+	}
 	armWriteDeadline(w)
 	observed := s.observeRequestedMedia(w, r, ss)
 	defer observed.done()

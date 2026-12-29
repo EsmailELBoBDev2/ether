@@ -203,19 +203,21 @@ func (s *Service) upstreamWithHeaders(ctx context.Context, raw string, r *http.R
 // ServeResource serves an init section or key of the session's owned
 // timeline. Provider URLs are never addressable through it.
 func (s *Service) ServeResource(w http.ResponseWriter, r *http.Request, id, key string, u *core.User) {
-	ss, err := s.getSession(r.Context(), id, u)
-	if err != nil {
-		writeStreamError(w, err)
-		return
-	}
 	if key == "index.m3u8" {
 		s.ServePlaylist(w, r, id, u)
 		return
 	}
+	ss, done, err := s.beginDelivery(r, id, u, true)
+	if err != nil {
+		writeStreamError(w, err)
+		return
+	}
+	defer done()
 	ss.mu.Lock()
 	shared := ss.broadcast != nil
 	lease := ss.owned
 	archive := ss.catchUp
+	oldInit := ss.paused.oldInit
 	ss.mu.Unlock()
 	if archive != nil {
 		if n, ok := transcode.ParseSegmentName(key); ok {
@@ -238,6 +240,14 @@ func (s *Service) ServeResource(w http.ResponseWriter, r *http.Request, id, key 
 		return
 	}
 	res, ok := lease.tl.resource(key)
+	if !ok && key == oldInit && oldInit != "" {
+		lease.tl.mu.Lock()
+		res, ok = lease.tl.resources[lease.tl.mapRes]
+		lease.tl.mu.Unlock()
+		if ok {
+			w.Header().Set("Cache-Control", "no-store")
+		}
+	}
 	if !ok {
 		writeStreamError(w, core.ErrNotFound)
 		return
@@ -245,7 +255,9 @@ func (s *Service) ServeResource(w http.ResponseWriter, r *http.Request, id, key 
 	core.SetMediaPaced(w, false)
 	w.Header().Set("Content-Type", res.ctype)
 	w.Header().Set("Content-Length", strconv.Itoa(len(res.data)))
-	w.Header().Set("Cache-Control", "private, max-age=60")
+	if w.Header().Get("Cache-Control") == "" {
+		w.Header().Set("Cache-Control", "private, max-age=60")
+	}
 	if r.Method != http.MethodHead {
 		armWriteDeadline(w)
 		w.Write(res.data)

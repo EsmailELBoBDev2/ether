@@ -36,7 +36,7 @@ func (s *Service) sourceInUse(sourceID string, now time.Time) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, ss := range s.sessions {
-		if ss.info.Channel.SourceID == sourceID {
+		if ss.info.Channel.SourceID == sourceID && !ss.parked() {
 			return true
 		}
 	}
@@ -95,7 +95,7 @@ func (s *Service) activityRefreshDue(src Source, now time.Time) bool {
 func (s *Service) NoteClientActivity() {
 	now := s.o.Now()
 	s.mu.Lock()
-	idle := (s.lastClientActivity.IsZero() || now.Sub(s.lastClientActivity) >= clientIdleWindow) && len(s.sessions) == 0
+	idle := (s.lastClientActivity.IsZero() || now.Sub(s.lastClientActivity) >= clientIdleWindow) && s.activeSessionCountLocked() == 0
 	s.lastClientActivity = now
 	s.mu.Unlock()
 	if idle && s.serviceContext().Err() == nil {

@@ -159,6 +159,9 @@ func (d *dvrRuntime) records(channel string) bool {
 
 // encoderWorkLocked is what a session converts; nil if it doesn't. Caller holds ss.mu.
 func (ss *session) encoderWorkLocked() *transcode.ChannelWork {
+	if ss.parked() {
+		return nil
+	}
 	info := ss.info.MediaInfo
 	converts := ss.broadcast != nil || ss.owned != nil && ss.owned.relay != nil && !ss.owned.relay.copying()
 	if !converts {

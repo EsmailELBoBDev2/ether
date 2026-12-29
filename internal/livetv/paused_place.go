@@ -2,7 +2,6 @@ package livetv
 
 import (
 	"context"
-	"net/http"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -20,34 +19,54 @@ type pausedPlace struct {
 	reserve func() error // counts the viewer again; guarded by the session's lock
 	parked  atomic.Pointer[parkedLive]
 	// The following fields are guarded by the session lock.
-	manifest  string
-	listed    int64 // one past the highest piece in the last delivered playlist
-	fetched   int64 // one past the highest piece successfully delivered
+	hls       bool
 	shift     int64 // offset of the current owned timeline's public numbers
-	disc      int64
 	discShift int64
-	previous  map[int64]ownedSegment
 	resumeCut int64
+	oldInit   string
 }
 
 type parkedLive struct {
-	at        time.Time
+	expires   time.Time
+	stopped   bool // only the frontend may wake a play that reported stopped
 	released  chan struct{}
 	broadcast bool
-	polling   bool
 	next      int64
 	disc      int64
-	prior     map[int64]ownedSegment
 	// One resume runs at a time. The session lock guards these fields.
 	resuming *resumeLive
 }
+
+const stoppedLiveRetention = time.Minute
 
 type resumeLive struct {
 	done chan struct{}
 	err  error
 }
 
-const pausedOutputIdle = 2 * time.Minute
+// Parked plays retain a public address without holding an output or viewer slot.
+func (ss *session) parked() bool { return ss.paused.parked.Load() != nil }
+
+func (ss *session) parkExpired(keep *parkedLive, now time.Time) bool {
+	expires := keep.expires
+	if !keep.stopped {
+		if heard := ss.heard.Load(); heard != nil {
+			expires = maxTime(expires, heard.Add(core.PausedSessionRetention))
+		}
+	}
+	return !now.Before(expires)
+}
+
+// activeSessionCountLocked excludes addresses that keep no resources.
+// The caller holds the service lock.
+func (s *Service) activeSessionCountLocked() (count int) {
+	for _, ss := range s.sessions {
+		if !ss.parked() {
+			count++
+		}
+	}
+	return count
+}
 
 func shiftPlaylistNumber(body, tag string, shift int64) string {
 	if shift == 0 {
@@ -65,23 +84,6 @@ func shiftPlaylistNumber(body, tag string, shift int64) string {
 	return before + tag + strconv.FormatInt(number+shift, 10) + "\n" + rest
 }
 
-func (ss *session) noteFetched(n int64) {
-	ss.mu.Lock()
-	ss.paused.fetched = max(ss.paused.fetched, n+1)
-	if ss.paused.previous != nil && n >= ss.paused.shift {
-		ss.paused.previous = nil
-	}
-	ss.mu.Unlock()
-}
-
-// An old piece from a silent play is gone. Redirect to a numbered piece in
-// the new window so a cached old address never stands for different bytes.
-func (ss *session) redirectLivePiece(w http.ResponseWriter, r *http.Request, n int64, ext string) {
-	to := "/livetv/sessions/" + ss.info.ID + "/0/relay/" + strconv.FormatInt(n, 10) + "." + ext
-	w.Header().Set("Cache-Control", "no-store")
-	http.Redirect(w, r, withAuth(to, ss.streamGrant), http.StatusTemporaryRedirect)
-}
-
 // pausedLocked reports a viewer whose player polls without taking media.
 // Caller holds ss.mu.
 func (s *Service) pausedLocked(ss *session, now time.Time) bool {
@@ -89,97 +91,30 @@ func (s *Service) pausedLocked(ss *session, now time.Time) bool {
 		ss.mediaStarted && ss.catchUp == nil && now.Sub(time.Unix(0, ss.paused.asked.Load())) <= viewerIdle
 }
 
-// noteManifest remembers the actual window the player received. A moving
-// encoder alone cannot tell us whether the player has a piece it can ask for.
-func (ss *session) noteManifest(body string) {
-	if !strings.HasPrefix(body, "#EXTM3U") {
-		return
-	}
-	var listed, disc int64
-	for line := range strings.Lines(body) {
-		line = strings.TrimSpace(line)
-		if base, ok := strings.CutPrefix(line, "#EXT-X-DISCONTINUITY-SEQUENCE:"); ok {
-			disc, _ = strconv.ParseInt(base, 10, 64)
-		} else if line == "#EXT-X-DISCONTINUITY" {
-			disc++
-		}
-		if strings.HasPrefix(line, "#") {
-			continue
-		}
-		if _, part, ok := strings.Cut(line, "relay/"); ok {
-			if n, err := strconv.ParseInt(strings.SplitN(part, ".", 2)[0], 10, 64); err == nil {
-				listed = max(listed, n+1)
-			}
-		}
-	}
-	ss.mu.Lock()
-	if ss.paused.parked.Load() == nil && listed != 0 {
-		ss.paused.manifest, ss.paused.listed, ss.paused.disc = body, listed, disc
-	}
-	ss.mu.Unlock()
-}
-
-// idleViewerLocked returns work to do after releasing the registry and
-// session locks. A parked play has an address but holds no viewer reservation.
+// idleViewerLocked keeps a delivered HLS address after the ordinary idle
+// deadline. The returned work releases the output outside the registry lock.
 func (s *Service) idleViewerLocked(ss *session, now time.Time, expired bool) (bool, func()) {
 	p := &ss.paused
 	if keep := p.parked.Load(); keep != nil {
-		return now.Sub(keep.at) >= core.PausedSessionRetention && ss.pendingDeliveries.Load() == 0, nil
+		return ss.parkExpired(keep, now) && ss.pendingDeliveries.Load() == 0, nil
 	}
-	polling := s.pausedLocked(ss, now)
-	converted := ss.broadcast != nil
-	if ss.owned != nil && ss.owned.relay != nil {
-		relay := ss.owned.relay
-		relay.mu.Lock()
-		converted = !relay.dec.VideoCopy || !relay.dec.AudioCopy
-		relay.mu.Unlock()
+	if !expired {
+		return false, nil
 	}
-	mayPark := ss.firstMediaDelivered && p.manifest != "" && !ss.closed && ss.recorder == nil &&
-		ss.catchUp == nil && ss.caps.MultiviewGroup == "" && ss.signs.left.Load() == 0 &&
-		ss.activeReads.Load() == 0 && ss.pendingDeliveries.Load() == 0 && ss.rejoinDone == nil &&
-		(ss.broadcast != nil || ss.owned != nil)
-	if mayPark && !polling && expired {
-		return false, s.parkViewerLocked(ss, now, false, nil)
-	}
-	if mayPark && polling && converted && now.Sub(ss.lastControl) > viewerIdle &&
-		now.Sub(ss.last) >= pausedOutputIdle && p.listed > p.fetched {
-		prior, usable := ss.unreadOwnedPiecesLocked()
-		if usable {
-			return false, s.parkViewerLocked(ss, now, true, prior)
-		}
-	}
-	if expired && polling && !s.providerWanted(ss.providerAccountLocked()) {
+	if s.pausedLocked(ss, now) && !s.providerWanted(ss.providerAccountLocked()) {
 		if !p.yielded.Swap(true) && ss.reserved {
 			ss.reserved = false
 			return false, func() { s.releasePausedPlace(ss) }
 		}
 		return false, nil
 	}
-	return expired, nil
-}
-
-// The owned producer's disk store is closed with the producer. Keep only the
-// referenced live suffix when it is already in memory and needs no init or key.
-// Broadcast spans use the segment index's existing disk retention.
-func (ss *session) unreadOwnedPiecesLocked() (map[int64]ownedSegment, bool) {
-	if ss.broadcast != nil {
-		return nil, true
+	if !s.pausedLocked(ss, now) && ss.firstMediaDelivered && p.hls && !ss.closed && ss.recorder == nil &&
+		ss.catchUp == nil && ss.caps.MultiviewGroup == "" && ss.signs.left.Load() == 0 &&
+		ss.activeReads.Load() == 0 && ss.pendingDeliveries.Load() == 0 && ss.rejoinDone == nil &&
+		(ss.broadcast != nil || ss.owned != nil) {
+		return false, s.parkViewerLocked(ss, &parkedLive{expires: now.Add(core.PausedSessionRetention)})
 	}
-	t, p := ss.owned.tl, &ss.paused
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if p.listed-p.fetched > int64(t.liveSegmentCountLocked()) {
-		return nil, false
-	}
-	pieces := make(map[int64]ownedSegment)
-	for n := p.fetched; n < p.listed; n++ {
-		seg := t.segmentLocked(n - p.shift)
-		if seg == nil || seg.data == nil || seg.mapRes != "" || seg.key.res != "" {
-			return nil, false
-		}
-		pieces[n] = *seg
-	}
-	return pieces, len(pieces) != 0
+	return true, nil
 }
 
 func (s *Service) releasePausedPlace(ss *session) {
@@ -189,30 +124,34 @@ func (s *Service) releasePausedPlace(ss *session) {
 }
 
 // Caller holds the session lock.
-func (s *Service) parkViewerLocked(ss *session, now time.Time, polling bool, prior map[int64]ownedSegment) func() {
+func (s *Service) parkViewerLocked(ss *session, keep *parkedLive) func() {
 	p := &ss.paused
 	broadcast, owned, reserved := ss.broadcast, ss.owned, ss.reserved
-	keep := &parkedLive{at: now, released: make(chan struct{}), broadcast: broadcast != nil, polling: polling,
-		next: max(p.listed, p.fetched), disc: p.disc, prior: prior}
+	keep.released, keep.broadcast = make(chan struct{}), broadcast != nil
+	if owned != nil {
+		owned.tl.mu.Lock()
+		p.oldInit = owned.tl.mapRes
+		keep.next = p.shift + owned.tl.nextSeq
+		keep.disc = p.discShift + owned.tl.discSeq + 1
+		for _, seg := range owned.tl.window {
+			if seg.disc {
+				keep.disc++
+			}
+		}
+		owned.tl.mu.Unlock()
+	}
 	p.parked.Store(keep)
 	p.yielded.Store(true)
 	ss.reserved = false
-	p.previous = nil
-	// Keep the closed broadcast lease as a descriptor. It lets a polling
-	// player read an already-listed init and preserves the normal rejoin path.
+	ss.broadcast = nil
 	ss.publishOwnedLocked(nil)
-	if !polling {
-		p.manifest = ""
-	}
 	return func() {
 		defer close(keep.released)
 		if reserved {
 			s.releasePausedPlace(ss)
 		}
-		if !polling && broadcast != nil {
-			keep.next = max(keep.next, ss.delivery.releaseForPause())
-		}
 		if broadcast != nil {
+			keep.next = ss.delivery.releaseForPause()
 			broadcast.close()
 			if !broadcast.broadcast.providerBacked && broadcast.registry != nil {
 				broadcast.registry.discardCold(broadcast.broadcast)
@@ -220,7 +159,58 @@ func (s *Service) parkViewerLocked(ss *session, now time.Time, polling bool, pri
 		}
 		owned.close()
 		s.revokeInput(ss)
+		s.onChannelSessionClosed(ss.info.Channel.ID)
+		s.endPersonal(ss.info.Channel, ss.info.UserID)
 	}
+}
+
+// ParkStoppedLive releases an HLS play after a stopped report while allowing
+// its frontend to recognise a continuing player for a short time. A normal
+// Stop ends both the playback and the retained address.
+func (s *Service) ParkStoppedLive(ctx context.Context, id string, u *core.User) error {
+	ss, err := s.getSession(ctx, id, u)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	if s.sessions[id] != ss || !ss.mu.TryLock() {
+		s.mu.Unlock()
+		return core.ErrNotAvailable
+	}
+	if keep := ss.paused.parked.Load(); keep != nil {
+		ss.mu.Unlock()
+		s.mu.Unlock()
+		if keep.stopped {
+			return nil
+		}
+		return core.ErrNotAvailable
+	}
+	if ss.closed || !ss.ready || !ss.paused.hls || ss.recorder != nil || ss.catchUp != nil ||
+		ss.caps.MultiviewGroup != "" || ss.activeReads.Load() != 0 || ss.rejoinDone != nil ||
+		(ss.broadcast == nil && ss.owned == nil) {
+		ss.mu.Unlock()
+		s.mu.Unlock()
+		return core.ErrNotAvailable
+	}
+	release := s.parkViewerLocked(ss, &parkedLive{expires: s.clockNow().Add(stoppedLiveRetention), stopped: true})
+	ss.mu.Unlock()
+	s.mu.Unlock()
+	release()
+	s.notifySessionsChanged()
+	return nil
+}
+
+// ResumeStoppedLive is called by the frontend once it has confirmed that a
+// player which reported stopped is still trying to play.
+func (s *Service) ResumeStoppedLive(ctx context.Context, id string, u *core.User) error {
+	ss, err := s.getSession(ctx, id, u)
+	if err != nil {
+		return err
+	}
+	if keep := ss.paused.parked.Load(); keep != nil && keep.stopped {
+		return s.resumePaused(ctx, ss, keep)
+	}
+	return nil
 }
 
 // releaseForPause drops the finished media of a silent viewer. The next
@@ -250,6 +240,9 @@ func (t *broadcastTimeline) numberAfterPause(next int64) {
 }
 
 func (s *Service) resumePaused(ctx context.Context, ss *session, keep *parkedLive) error {
+	if ss.parkExpired(keep, s.clockNow()) {
+		return core.ErrNotFound
+	}
 	select {
 	case <-keep.released:
 	case <-ctx.Done():
@@ -287,7 +280,7 @@ func (s *Service) resumePaused(ctx context.Context, ss *session, keep *parkedLiv
 func (s *Service) openPaused(ctx context.Context, ss *session, keep *parkedLive) error {
 	ctx, unbind := ss.bindContext(ctx)
 	defer unbind()
-	ctx, cancel := context.WithTimeout(ctx, iptvStartMax)
+	ctx, cancel := context.WithTimeout(ctx, longestTune)
 	defer cancel()
 	ctx, workDone, err := s.admitWork(ctx)
 	if err != nil {
@@ -325,7 +318,9 @@ func (s *Service) openPaused(ctx context.Context, ss *session, keep *parkedLive)
 	if s.o.StreamLimit != nil {
 		limit = s.o.StreamLimit(&u)
 	}
-	if limit > 0 && s.activeStreamCountLocked(u.ID, "", caps.ClientID, films, nil) >= limit {
+	press := deviceSwitch{s: s, id: ss.info.ID, userID: u.ID, caps: caps}
+	if limit > 0 && s.activeStreamCountLocked(u.ID, "", caps.ClientID, films, nil) >= limit ||
+		caps.AppLimit > 0 && press.appStreamsLocked(films) >= caps.AppLimit {
 		s.mu.Unlock()
 		return core.ErrStreamLimit
 	}
@@ -366,7 +361,7 @@ func (s *Service) openPaused(ctx context.Context, ss *session, keep *parkedLive)
 	if err != nil {
 		return err
 	}
-	if keep.broadcast && !keep.polling {
+	if keep.broadcast {
 		s.followOutput(ss, nil)
 		ss.delivery.numberAfterPause(keep.next)
 	}
@@ -376,15 +371,19 @@ func (s *Service) openPaused(ctx context.Context, ss *session, keep *parkedLive)
 		return core.ErrNotFound
 	}
 	if !keep.broadcast && ss.owned != nil {
-		ss.paused.previous = keep.prior
 		ss.paused.shift = keep.next
-		ss.paused.discShift = keep.disc + 1
+		ss.paused.discShift = keep.disc
 	}
 	ss.paused.resumeCut = keep.next
 	ss.last = s.clockNow() // give the reopened viewer time for its next piece
 	ss.paused.asked.Store(0)
 	ss.paused.parked.Store(nil)
 	ss.mu.Unlock()
+	s.mu.Lock()
+	if s.sessions[ss.info.ID] == ss {
+		s.noteWatchedLocked(ss.info.Channel.ID)
+	}
+	s.mu.Unlock()
 	success = true
 	s.notifySessionsChanged()
 	return nil
@@ -506,6 +505,9 @@ func (ss *session) providerAccountLocked() string {
 }
 
 func (ss *session) holdsAccountLocked(account string) bool {
+	if ss.parked() {
+		return false
+	}
 	if serving := ss.servingProviderLocked(); serving != nil && serving.active.loginKey.source == account {
 		return true
 	}

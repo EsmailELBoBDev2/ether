@@ -523,7 +523,7 @@ func (s *Service) refreshShowcaseNext(ctx context.Context) time.Duration {
 func (s *Service) channelBusy(id string) bool {
 	s.mu.Lock()
 	for _, ss := range s.sessions {
-		if ss.info.Channel.ID == id {
+		if ss.info.Channel.ID == id && !ss.parked() {
 			s.mu.Unlock()
 			return true
 		}

@@ -128,6 +128,9 @@ func (tx *deviceSwitch) endOld(ctx context.Context, n need) (ended, waited, unsu
 
 // has reports that ending ss would give n. Caller holds ss.mu.
 func (n need) hasLocked(ss *session) bool {
+	if ss.parked() {
+		return false
+	}
 	switch {
 	case n.encoder:
 		return ss.encoderWorkLocked() != nil
@@ -145,7 +148,7 @@ func (n need) hasLocked(ss *session) bool {
 func (tx *deviceSwitch) previousOnLocked(n need) (on []*session, unsure bool) {
 	for id := range tx.previous {
 		old := tx.s.sessions[id]
-		if old == nil || isHandoverLiveSession(old, tx.userID, tx.caps, tx.callerHandover) {
+		if old == nil || old.parked() || isHandoverLiveSession(old, tx.userID, tx.caps, tx.callerHandover) {
 			continue
 		}
 		if n != (need{channel: n.channel}) {
@@ -278,7 +281,7 @@ func (ss *session) address() string {
 // one that another press has been promised. Caller holds s.mu.
 func (tx *deviceSwitch) leaverLocked(old *session, n need) (leaver, bool) {
 	l := leaver{id: old.info.ID}
-	if l.id == tx.id || old.info.UserID != tx.userID || old.recorder != nil || !lookAlike(old.caps) || old.caps.App != tx.caps.App || old.address() != tx.caps.ClientIP ||
+	if l.id == tx.id || old.parked() || old.info.UserID != tx.userID || old.recorder != nil || !lookAlike(old.caps) || old.caps.App != tx.caps.App || old.address() != tx.caps.ClientIP ||
 		old.pressed.After(tx.pressed) || old.promised != nil && old.promised != tx && old.promised.waits() {
 		return l, false
 	}

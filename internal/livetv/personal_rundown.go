@@ -417,7 +417,7 @@ func (s *Service) personalWanted(now time.Time) map[personalKey]bool {
 	out := map[personalKey]bool{}
 	s.mu.Lock()
 	for _, ss := range s.sessions {
-		if ss.info.Channel.Personal != nil {
+		if ss.info.Channel.Personal != nil && !ss.parked() {
 			out[personalKey{ss.info.UserID, ss.info.Channel.ID}] = true
 		}
 	}
@@ -867,7 +867,7 @@ func (s *Service) advancePersonal(now time.Time) bool {
 	active := map[personalKey]bool{}
 	s.mu.Lock()
 	for _, ss := range s.sessions {
-		if ss.info.Channel.Personal != nil && ss.info.Channel.Personal.PauseWhenAway {
+		if ss.info.Channel.Personal != nil && ss.info.Channel.Personal.PauseWhenAway && !ss.parked() {
 			active[personalKey{ss.info.UserID, ss.info.Channel.ID}] = true
 		}
 	}
@@ -963,7 +963,7 @@ func (s *Service) endPersonal(c Channel, viewer int64) {
 	s.mu.Lock()
 	active := false
 	for _, ss := range s.sessions {
-		if ss.info.UserID == viewer && ss.info.Channel.ID == c.ID {
+		if ss.info.UserID == viewer && ss.info.Channel.ID == c.ID && !ss.parked() {
 			ss.mu.Lock()
 			active = active || !ss.closed
 			ss.mu.Unlock()

@@ -280,6 +280,10 @@ func TestAStreamGoesWithItsViewerToAnotherNetwork(t *testing.T) {
 			segment := entry[:strings.LastIndex(entry, "/")+1] + tc.piece
 			from("start", home, entry, 200)
 			from("piece at home", home, segment, 200)
+			away = true
+			from("first piece on the street, the database away", street, segment, 200)
+			from("second piece there", street, segment, 200)
+			away = false
 			from("piece on the street", street, segment, 200)
 			from("playlist on the street", street, entry, 200)
 			from("next piece", street, segment, 200)

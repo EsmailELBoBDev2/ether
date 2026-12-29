@@ -3,6 +3,8 @@ package livetv
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"reflect"
 	"strings"
 	"time"
 
@@ -29,10 +31,7 @@ type sharedRelay struct {
 	stop     func()
 }
 
-// acquireOwnedRelay shares the selected output without sharing viewer state.
-// Its input grant and encoder lifetime belong to the output, so any viewer
-// can leave first without interrupting the remaining viewers.
-func (s *Service) acquireOwnedRelay(ctx context.Context, ss *session, info core.MediaInfo, caps core.ClientCaps, dec core.Decision, cut time.Duration) (*ownedLease, error) {
+func outputKey(ss *session, caps core.ClientCaps, dec core.Decision, cut time.Duration) relayOutputKey {
 	decision := dec
 	decision.Reason = ""
 	encoded, _ := json.Marshal(decision)
@@ -48,6 +47,84 @@ func (s *Service) acquireOwnedRelay(ctx context.Context, ss *session, info core.
 		key.viewer = ss.info.UserID
 	}
 	ss.mu.Unlock()
+	return key
+}
+
+// A recovering output can outlive its input grant. Use its probe only
+// for the same source and only if this viewer would share that output.
+func (s *Service) joinRecoveringRelay(ss *session, src StreamSource, headers http.Header) bool {
+	if ss.owned != nil || ss.ephemeral || ss.caps.LiveRecoveryEncode || ss.info.Channel.Kind != "iptv" || (src.resolvedPolicy != nil && src.resolvedPolicy.pluginID != "") || src.streamOpenURL != "" {
+		return false
+	}
+	state := &s.direct
+	state.mu.Lock()
+	var matches []*sharedRelay
+	for key, sh := range state.relays {
+		if key.channel == ss.info.Channel.ID && sh.p != nil && sh.stopping == nil {
+			matches = append(matches, sh)
+		}
+	}
+	state.mu.Unlock()
+	for _, sh := range matches {
+		p := sh.p
+		p.tl.mu.Lock()
+		recovering := !p.tl.closed && p.tl.err == nil && len(p.tl.window) > 0 && (p.tl.inputFailed || p.tl.slating > 0)
+		p.tl.mu.Unlock()
+		if !recovering {
+			continue
+		}
+		owner := p.sess.Load()
+		owner.mu.Lock()
+		same := owner.inputSource.ID == src.ID && providerSourceID(owner.info.Channel, owner.inputSource) == providerSourceID(ss.info.Channel, src) &&
+			(owner.inputSource.resolvedPolicy == nil || owner.inputSource.resolvedPolicy.pluginID == "") && owner.inputSource.streamOpenURL == "" &&
+			owner.inputURL == src.URL && reflect.DeepEqual(owner.inputHeaders, headers)
+		owner.mu.Unlock()
+		if !same {
+			continue
+		}
+		p.mu.Lock()
+		info, copying := p.info, p.dec.VideoCopy
+		p.mu.Unlock()
+		if !copying {
+			continue
+		}
+		probe := &session{info: ss.info, caps: ss.caps, inputSource: src, copyFirst: ss.copyFirst, steadyRefused: ss.steadyRefused}
+		dec, cut, steady := s.relayPlan(probe, info)
+		if steady || !dec.VideoCopy {
+			continue
+		}
+		caps := relayCaps(ss.caps)
+		key := outputKey(ss, caps, dec, cut)
+		// Planning can overlap a recovery or its last viewer leaving.
+		p.tl.mu.Lock()
+		state.mu.Lock()
+		joined := state.relays[key] == sh && sh.stopping == nil && p.sess.Load() == owner &&
+			!p.tl.closed && p.tl.err == nil && (p.tl.inputFailed || p.tl.slating > 0)
+		if joined {
+			sh.refs++
+		}
+		state.mu.Unlock()
+		p.tl.mu.Unlock()
+		if !joined {
+			continue
+		}
+		if leavesStillPlaylist(caps) {
+			p.tl.leavesStill.Store(true)
+		}
+		ss.inputSource, ss.inputURL, ss.inputHeaders = src, src.URL, headers.Clone()
+		ss.owned = s.sharedRelayLease(key, sh)
+		out := liveRelayInfo(info, dec)
+		ss.info.MediaInfo, ss.relayInfo, ss.info.ActiveSourceID = &info, &out, src.ID
+		return true
+	}
+	return false
+}
+
+// acquireOwnedRelay shares the selected output without sharing viewer state.
+// Its input grant and encoder lifetime belong to the output, so any viewer
+// can leave first without interrupting the remaining viewers.
+func (s *Service) acquireOwnedRelay(ctx context.Context, ss *session, info core.MediaInfo, caps core.ClientCaps, dec core.Decision, cut time.Duration) (*ownedLease, error) {
+	key := outputKey(ss, caps, dec, cut)
 
 	state := &s.direct
 	for {

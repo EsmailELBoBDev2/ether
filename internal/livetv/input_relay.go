@@ -84,6 +84,7 @@ type cachedManifest struct {
 }
 
 type inputGrant struct {
+	firstStart          atomic.Bool
 	policy              streamURLPolicy
 	finite              bool
 	copyInput           *sharedCopyInput

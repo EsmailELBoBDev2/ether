@@ -405,6 +405,11 @@ type upstreamTap struct {
 	ready      chan struct{} // closed once the first response is known
 	closedDone chan struct{} // closed after the upstream body and registry entry are gone
 	opening    chan struct{} // set under mu while opening the first response
+	reopening  chan struct{} // failed input recovery through the first packet
+	wake       chan struct{} // one early wake per outage
+	woke       bool          // reset with failures after sustained media
+	advanced   time.Duration // retry delay owed if the early response ends too soon
+	freshFrom  int64         // after a failed stretch new grants must not play the old reserve
 	// Set before ready closes and immutable after.
 	status     int
 	header     http.Header
@@ -538,10 +543,21 @@ func (r *tapRegistry) acquire(key, source string, limit int, g *inputGrant) (t *
 const retiringTapWait = 3 * time.Second
 
 func (r *tapRegistry) acquireOrManifest(key, source string, limit int, g *inputGrant, cached func() *cachedManifest) (t *upstreamTap, cm *cachedManifest, created bool, err error) {
-	deadline := time.Now().Add(retiringTapWait)
+	return r.acquireFor(context.Background(), false, key, source, limit, g, cached)
+}
+
+var errTapRecovering = errors.New("live input has stopped sending")
+
+func (r *tapRegistry) acquireFor(ctx context.Context, only bool, key, source string, limit int, g *inputGrant, cached func() *cachedManifest) (t *upstreamTap, cm *cachedManifest, created bool, err error) {
+	started := time.Now()
 	for {
 		var retiring <-chan struct{}
 		t, cm, created, retiring, err = r.tryAcquireOrManifest(key, source, limit, g, cached)
+		wait := retiringTapWait
+		if err == errTapRecovering && only {
+			wait = iptvStartMax
+		}
+		deadline := started.Add(wait)
 		if retiring == nil || !time.Now().Before(deadline) {
 			return t, cm, created, err
 		}
@@ -553,10 +569,25 @@ func (r *tapRegistry) acquireOrManifest(key, source string, limit int, g *inputG
 		select {
 		case <-retiring:
 		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			if err == errTapRecovering && ctx.Err() == context.DeadlineExceeded {
+				return nil, nil, false, err
+			}
+			return nil, nil, false, ctx.Err()
 		case <-ctxDone:
 		}
 		timer.Stop()
 	}
+}
+
+// A new viewer has no earlier pictures to replay. Only use a failed
+// input if the ring still contains a keyframe in the current format.
+func (t *upstreamTap) firstReserveLocked(g *inputGrant) (int64, bool) {
+	if !t.failed || g == nil || !g.firstStart.Load() || t.ts == nil {
+		return 0, false
+	}
+	return t.formatEntryLocked()
 }
 
 // tryAcquireOrManifest is one acquisition attempt. When a retiring tap holds
@@ -572,9 +603,23 @@ func (r *tapRegistry) tryAcquireOrManifest(key, source string, limit int, g *inp
 	}
 	if t = r.byKey[key]; t != nil {
 		t.mu.Lock()
-		available := !t.closed && len(t.refs) != 0
+		_, first := t.firstReserveLocked(g)
+		available := !t.closed && len(t.refs) != 0 && (!t.failed || first)
 		if available {
 			t.refs[g] = struct{}{}
+		} else if t.failed && !t.closed {
+			// Keep the line for existing readers. Only the local retry
+			// sleep can be shortened, never an open or provider pacing.
+			if t.wake != nil {
+				close(t.wake)
+				t.wake = nil
+			}
+			done := t.reopening
+			if done == nil {
+				done = t.closedDone
+			}
+			t.mu.Unlock()
+			return nil, nil, false, done, errTapRecovering
 		}
 		t.mu.Unlock()
 		if available {
@@ -613,7 +658,7 @@ func (r *tapRegistry) canJoinOrOpen(key, source string, limit int) (joined bool,
 	defer r.mu.Unlock()
 	if t := r.byKey[key]; t != nil {
 		t.mu.Lock()
-		available := !t.closed && len(t.refs) != 0
+		available := !t.closed && !t.failed && len(t.refs) != 0
 		t.mu.Unlock()
 		return available, nil
 	}
@@ -869,7 +914,20 @@ func (t *upstreamTap) joinOffsetLocked() int64 {
 // HTTP live readers start cleanly without skipping forward; "format" is the
 // first keyframe of the current program format (after the latest PMT change),
 // so a decoder reopened for a codec change reads the new format's backlog at once.
-func (t *upstreamTap) joinLocked(g *inputGrant, join string) int64 {
+func (t *upstreamTap) joinLocked(g *inputGrant, join string) (off int64) {
+	// The sniff and probe need the same start as the first muxer.
+	// Consume the exception at its first open, even on a healthy tap.
+	floor, first := t.firstReserveLocked(g)
+	if g != nil && g.ownedRelay.Load() {
+		g.firstStart.Store(false)
+	}
+	if first {
+		defer func() { off = max(off, floor) }()
+	} else if t.freshFrom > 0 && join == "" {
+		// The ring is still readable by the old readers. A new reader
+		// starts no earlier than the bytes that ended the failure.
+		defer func() { off = max(off, t.freshFrom) }()
+	}
 	if join == "format" && t.ts != nil {
 		if off, ok := t.formatEntryLocked(); ok {
 			return off
@@ -1605,12 +1663,16 @@ func (s *Service) serveTapped(w http.ResponseWriter, r *http.Request, g *inputGr
 		var cm *cachedManifest
 		var created bool
 		var err error
-		t, cm, created, err = s.inputRelay.taps.acquireOrManifest(g.rootTapKey(raw, headers, mediaHeaders), source, limit, g, func() *cachedManifest {
+		t, cm, created, err = s.inputRelay.taps.acquireFor(r.Context(), false, g.rootTapKey(raw, headers, mediaHeaders), source, limit, g, func() *cachedManifest {
 			return g.consumeManifest(raw)
 		})
 		if err != nil {
 			if errors.Is(err, ErrProviderBusy) && limit > 0 {
 				s.emitProviderLimitReached(source, limit, limit, g.histChannel)
+			}
+			if err == errTapRecovering {
+				http.Error(w, "channel is not sending", http.StatusServiceUnavailable)
+				return true
 			}
 			w.Header().Set(tapBusyHeader, "1")
 			http.Error(w, "provider connections in use", http.StatusServiceUnavailable)
@@ -2176,6 +2238,7 @@ func (t *upstreamTap) fillTS(body io.Reader) error {
 				if time.Duration(t.ts.clock-t.epochClock)*time.Second/tsClockHz >= tapHealthy {
 					t.burstProbeUsed = false
 					t.failures, t.refusals, t.failed = 0, 0, false
+					t.woke, t.advanced = false, 0
 				}
 				if sent && t.raceCancel != nil {
 					abortRace, doneRace = t.raceCancel, t.raceDone
@@ -2792,6 +2855,14 @@ func (s *Service) runTapRace(candCtx context.Context, candCancel context.CancelF
 // pacing, the grant's refusal accounting in relayFetch, and the live
 // restart ceilings (seven consecutive failures, 28 attempts in 30 s).
 func (s *Service) reconnectTap(t *upstreamTap, raw string, cause error, decision tapStallDecision) (io.Reader, error) {
+	defer func() {
+		t.mu.Lock()
+		if t.reopening != nil {
+			close(t.reopening)
+			t.reopening, t.wake = nil, nil
+		}
+		t.mu.Unlock()
+	}()
 	t.mu.Lock()
 	raiseStall := !t.stalled
 	if raiseStall {
@@ -2808,6 +2879,8 @@ func (s *Service) reconnectTap(t *upstreamTap, raw string, cause error, decision
 	if raiseStall {
 		t.emit(InputStalled, cause)
 	}
+	// Advance one local retry. If it fails, carry the skipped portion
+	// into the following delay so repeated joins cannot raise the rate.
 	for {
 		t.mu.Lock()
 		if t.closed {
@@ -2844,6 +2917,20 @@ func (s *Service) reconnectTap(t *upstreamTap, raw string, cause error, decision
 				break
 			}
 		}
+		var wake chan struct{}
+		if t.failed {
+			if t.reopening == nil {
+				t.reopening = make(chan struct{})
+				t.freshFrom = t.written
+			}
+			if delay > 0 && !t.woke {
+				wake = make(chan struct{})
+			} else if delay > 0 && t.advanced > 0 {
+				delay += t.advanced
+				t.advanced = 0
+			}
+			t.wake = wake
+		}
 		t.attempts = append(t.attempts, now)
 		ctx := t.ctx
 		t.mu.Unlock()
@@ -2853,14 +2940,24 @@ func (s *Service) reconnectTap(t *upstreamTap, raw string, cause error, decision
 		if g == nil {
 			return nil, io.EOF
 		}
+		early := false
 		if delay > 0 {
 			select {
+			case <-wake:
+				early = true
 			case <-time.After(delay):
 			case <-ctx.Done():
 				return nil, io.EOF
 			}
 		}
 		body, err := s.reopenTap(ctx, t, g, raw)
+		if early {
+			t.mu.Lock()
+			t.woke = true
+			// Provider pacing may already have consumed part of the rest.
+			t.advanced = max(0, delay-time.Since(now))
+			t.mu.Unlock()
+		}
 		if err == nil {
 			if g.log != nil {
 				g.log.Info("live provider reconnected", "reconnects", t.reconnectCount(), "cause", cause,
@@ -3137,7 +3234,7 @@ func (s *Service) sniffInputAttempt(ctx context.Context, ss *session, n int, ref
 	}
 	source, limit := s.tapSource(ctx, g)
 	_, headers, mediaHeaders := g.requestScope()
-	t, cm, created, err := r.taps.acquireOrManifest(g.rootTapKey(raw, headers, mediaHeaders), source, limit, g, func() *cachedManifest {
+	t, cm, created, err := r.taps.acquireFor(ctx, len(ss.info.Channel.StreamSources) <= 1, g.rootTapKey(raw, headers, mediaHeaders), source, limit, g, func() *cachedManifest {
 		return g.peekManifest(raw)
 	})
 	if err != nil {
@@ -3208,6 +3305,11 @@ func (s *Service) sniffInputAttempt(ctx context.Context, ss *session, n int, ref
 	defer t.detach()
 	out := make([]byte, 0, n)
 	var off int64
+	if g.firstStart.Load() {
+		t.mu.Lock()
+		off, _ = t.firstReserveLocked(g)
+		t.mu.Unlock()
+	}
 	for len(out) < n {
 		buf := make([]byte, n-len(out))
 		got, next, err := t.read(ctx, off, buf)

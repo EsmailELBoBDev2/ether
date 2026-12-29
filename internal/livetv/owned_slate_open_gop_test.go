@@ -136,8 +136,12 @@ func testHoldOpenGOP(t *testing.T, twoGaps bool) {
 					repeated = append(read("init.mp4"), repeated...)
 				}
 				held := decode("held", repeated)
-				if len(held) != repeats {
-					t.Fatalf("got %d repeats, want %d", len(held), repeats)
+				pictures := repeats
+				if cuts == 1 {
+					pictures *= 4
+				} // Four IDR samples per hold, one per CRA.
+				if len(held) != pictures {
+					t.Fatalf("got %d repeats, want %d", len(held), pictures)
 				}
 				for _, v := range held {
 					if v != held[0] {
@@ -163,7 +167,7 @@ func testHoldOpenGOP(t *testing.T, twoGaps bool) {
 				if twoGaps {
 					// The first group ends at the last picture before its leading
 					// pictures. Each return discards leading pictures only.
-					if len(all) < len(before)+2*repeats+97 || len(all) > len(before)+2*repeats+100 {
+					if len(all) < len(before)+pictures+repeats+97 || len(all) > len(before)+pictures+repeats+100 {
 						t.Fatalf("unexpected picture count %d after two holds, %d before", len(all), len(before))
 					}
 					t.Logf("%d before and %d shown after two holds", len(before), len(all))

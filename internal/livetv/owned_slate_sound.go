@@ -106,6 +106,10 @@ func (a holdSound) endPTS(data []byte) (int64, bool) {
 }
 
 func (a holdSound) appendTS(data []byte, pts int64) []byte {
+	return a.appendTSFrom(data, pts, 0)
+}
+
+func (a holdSound) appendTSFrom(data []byte, pts int64, startFrame int) []byte {
 	id := byte(0xbd)
 	if a.codec == "aac" {
 		id = 0xc0
@@ -113,7 +117,7 @@ func (a holdSound) appendTS(data []byte, pts int64) []byte {
 	size := len(a.unit) + 8
 	for i := range a.frames {
 		pes := append([]byte{0, 0, 1, id, byte(size >> 8), byte(size), 0x80, 0x80, 5, 0x21, 0, 1, 0, 1}, a.unit...)
-		shiftPESTime(pes[9:14], pts+a.ticks(i*a.samples))
+		shiftPESTime(pes[9:14], pts+a.ticks((startFrame+i)*a.samples))
 		for start := true; len(pes) > 0; start = false {
 			p := bytes.Repeat([]byte{0xff}, tsPacket)
 			p[0], p[1], p[2], p[3] = 0x47, byte(a.pid>>8), byte(a.pid), 0x10

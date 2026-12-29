@@ -99,8 +99,20 @@ func repeatTS(seg *ownedSegment, dur time.Duration) (*slateClip, string) {
 		return &slateClip{ext: "ts", dur: a.duration(), repeat: next}, ""
 	}
 	data := pics.tables
-	data = append(data, video...)
-	data = a.appendTS(data, end-delta)
+	// Match the four IDRs in the fMP4 hold. Interleave the audio without
+	// rounding its clock separately at each picture boundary.
+	n := 1
+	if a.frames >= 4 && len(video) <= 4<<20 {
+		n = 4
+	}
+	for i := range n {
+		offset := a.ticks(a.frames*a.samples) * int64(i) / int64(n)
+		data = append(data, shiftTS(video, offset, map[uint16]byte{})...)
+		start := a.frames * i / n
+		part := a
+		part.frames = a.frames*(i+1)/n - start
+		data = part.appendTSFrom(data, end-delta, start)
+	}
 	return &slateClip{ext: "ts", data: shiftTS(data, delta, cc), dur: a.duration()}, ""
 }
 

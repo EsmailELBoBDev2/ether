@@ -1253,6 +1253,7 @@ func (s *Service) startIPTV(ctx context.Context, ss *session, relaySeed *steadyL
 	}
 	candidates = s.runningFirst(ctx, c, candidates)
 	only, primaryCount := len(candidates) == 1, len(candidates)
+	soleInput := len(candidates)+len(resting) == 1
 	// Every input is asked for a place before the viewer waits for one.
 	type fullInput struct {
 		candidate, src, grant StreamSource
@@ -1384,6 +1385,16 @@ func (s *Service) startIPTV(ctx context.Context, ss *session, relaySeed *steadyL
 		}
 		ss.info.MediaInfo, ss.relayInfo = nil, nil
 		ss.startDeadline = time.Time{}
+		if soleInput && index == 0 && relaySeed == nil && ctx.Value(dvrTuneKey{}) == nil && ctx.Err() == nil && s.joinRecoveringRelay(ss, grantSrc, headers) {
+			// The producer retains its own input and reports its own recovery.
+			ss.startDeadline = time.Now().Add(iptvSourceStartBudget(0))
+			if err := s.awaitOwnedStart(ctx, ss); err != nil {
+				ss.owned.close()
+				ss.owned = nil
+				return err
+			}
+			return nil
+		}
 		// ffmpeg and ffprobe read this input through a loopback grant, never
 		// with the provider URL or headers on their command line.
 		var spent, openingWait time.Duration
@@ -1404,6 +1415,9 @@ func (s *Service) startIPTV(ctx context.Context, ss *session, relaySeed *steadyL
 		}
 		// Provider pacing and slot contention have their own budgets.
 		if err == nil {
+			if g := s.sessionGrant(ss); g != nil && soleInput && ctx.Value(dvrTuneKey{}) == nil {
+				g.firstStart.Store(true)
+			}
 			_, err = s.paceSessionInput(ctx, ss)
 		}
 		admissionElapsed := time.Since(admissionStarted)

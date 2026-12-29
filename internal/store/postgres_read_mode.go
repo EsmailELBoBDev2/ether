@@ -16,7 +16,7 @@ type pgReadMode struct {
 }
 
 func (m *pgReadMode) disableParallelReads(ctx context.Context, err error) bool {
-	if m == nil || !postgresIndexSharedMemory(err) {
+	if m == nil || !postgresSharedMemory(err, false) {
 		return false
 	}
 	if !m.serial.Swap(true) {

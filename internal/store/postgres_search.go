@@ -403,7 +403,7 @@ func BuildPostgresIndex(ctx context.Context, conn *sql.Conn, name, definition st
 // buildPostgresIndex is BuildPostgresIndex for a unique index too.
 func buildPostgresIndex(ctx context.Context, conn *sql.Conn, name, definition string, unique bool) (err error) {
 	err = buildPostgresIndexOnce(ctx, conn, name, definition, unique)
-	if !postgresIndexSharedMemory(err) || ctx.Err() != nil {
+	if !postgresSharedMemory(err, true) || ctx.Err() != nil {
 		return err
 	}
 	var workers string
@@ -426,7 +426,7 @@ func buildPostgresIndex(ctx context.Context, conn *sql.Conn, name, definition st
 	return buildPostgresIndexOnce(ctx, conn, name, definition, unique)
 }
 
-func postgresIndexSharedMemory(err error) bool {
+func postgresSharedMemory(err error, allowMissingSource bool) bool {
 	var pg *pgconn.PgError
 	if !errors.As(err, &pg) || pg.Code != "53100" {
 		return false
@@ -434,7 +434,7 @@ func postgresIndexSharedMemory(err error) bool {
 	if pg.File == "dsm_impl.c" || strings.HasPrefix(pg.Routine, "dsm_impl_") {
 		return true
 	}
-	return pg.File == "" && pg.Routine == ""
+	return allowMissingSource && pg.File == "" && pg.Routine == ""
 }
 
 func buildPostgresIndexOnce(ctx context.Context, conn *sql.Conn, name, definition string, unique bool) (err error) {

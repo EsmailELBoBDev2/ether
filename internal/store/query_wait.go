@@ -178,7 +178,7 @@ func QueryReadWithoutJIT(ctx context.Context, db *sql.DB, query string, args ...
 		finish()
 		// This helper owns the read-only transaction and has handed out
 		// no rows. A new one picks up the store's serial mode.
-		if !retry || !postgresIndexSharedMemory(err) || !retryablePostgresRead(ctx, query) {
+		if !retry || !postgresSharedMemory(err, false) || !retryablePostgresRead(ctx, query) {
 			return nil, err
 		}
 	}

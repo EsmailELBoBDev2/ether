@@ -1552,7 +1552,8 @@ var heldTargetFields = map[string]string{
 	"ExactFile": heldVerified, "FileSelector": heldVerified,
 	// fileIdentityMatches and chosenFileMatchesTarget, the checks a stored
 	// payload's reuse makes.
-	"Season": heldVerified, "Episode": heldVerified, "Aliases": heldVerified, "CanonicalSeason": heldVerified,
+	"Season": heldVerified, "Episode": heldVerified, "ThroughNumbered": heldVerified,
+	"Aliases": heldVerified, "CanonicalSeason": heldVerified,
 	"CanonicalEpisode": heldVerified, "PackID": heldVerified, "Cour": heldVerified, "CourEpisode": heldVerified,
 	"Anime": heldVerified, "BroadcastDate": heldVerified, "CrosswalkPack": heldVerified, "EpisodeTitle": heldVerified,
 	"ExpectedIDs": heldVerified, "ReportedIDs": heldVerified, "ShowTitles": heldVerified, "ShowYear": heldVerified,
@@ -1613,6 +1614,8 @@ func TestHeldFileFitsReadsEachVerifiedField(t *testing.T) {
 		{"FileSelector", heldPath, core.ReleaseTarget{FileSelector: &core.ReleaseFileSelector{Title: "show s01e02", Extensions: []string{"mkv"}}}, false},
 		{"Season", heldPath, core.ReleaseTarget{Season: 1, Episode: 1}, true},
 		{"Episode", heldPath, core.ReleaseTarget{Episode: 1}, false},
+		// The bare 05 in a multi-season folder cannot stand for absolute episode 70.
+		{"ThroughNumbered", "Harbor.S01-S03/05 - Lanterns.mkv", core.ReleaseTarget{Season: 2, Episode: 5, AbsoluteEpisode: 70, ThroughNumbered: true}, false},
 		{"Aliases", heldPath, core.ReleaseTarget{Season: 1, Episode: 2, Aliases: []core.EpisodeNumber{{Season: 1, Episode: 1}}}, true},
 		{"CanonicalSeason", heldPath, core.ReleaseTarget{Season: 1, Episode: 5, CanonicalSeason: 1, CanonicalEpisode: 1}, true},
 		{"CanonicalEpisode", heldPath, core.ReleaseTarget{Season: 1, Episode: 5, CanonicalSeason: 1, CanonicalEpisode: 1}, true},

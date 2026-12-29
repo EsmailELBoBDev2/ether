@@ -2,11 +2,10 @@ package trakt
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
-	"errors"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/state"
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -34,7 +33,7 @@ const importClaimTimeout = 5 * time.Minute
 // enqueueImport keeps historical writes out of the bounded live timeline
 // queue. Only an integration connected at import time receives the history.
 func (c *Client) enqueueImport(ev state.Event) {
-	if ev.Kind != state.EventScrobble && ev.Kind != state.EventRated || ev.At.IsZero() || !c.Enabled() || !isSyncableTraktEvent(ev) {
+	if ev.Kind != state.EventScrobble && ev.Kind != state.EventUnscrobble && ev.Kind != state.EventRated || ev.At.IsZero() || !c.Enabled() || !isSyncableTraktEvent(ev) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -55,6 +54,31 @@ func (c *Client) enqueueImport(ev state.Event) {
 	case c.notify <- struct{}{}:
 	default:
 	}
+}
+
+// hasWaitingImport reports a durable row for this viewer and title:
+// a live mark for the same title must queue behind it, or the queue
+// would later undo the newer mark.
+func (c *Client) hasWaitingImport(ctx context.Context, userID int64, key core.RatingKey) bool {
+	if c.db == nil {
+		return false
+	}
+	rows, err := c.db.QueryContext(ctx, `SELECT event_json FROM trakt_import_queue WHERE user_id=? ORDER BY id`, userID)
+	if err != nil {
+		return false
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var raw string
+		if rows.Scan(&raw) != nil {
+			return false
+		}
+		var ev state.Event
+		if json.Unmarshal([]byte(raw), &ev) == nil && ev.Key == key {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *Client) drainImports(ctx context.Context) error {
@@ -82,14 +106,57 @@ func (c *Client) drainImports(ctx context.Context) error {
 		var raw, account, currentAccount string
 		now := c.now().Unix()
 		stale := now - int64(importClaimTimeout/time.Second)
-		err := c.db.QueryRowContext(ctx, `SELECT q.id,q.event_json,q.username,t.username FROM trakt_import_queue q JOIN trakt_tokens t ON t.user_id=q.user_id
-			WHERE q.claimed_by='' OR q.claimed_at<? ORDER BY q.id LIMIT 1`, stale).Scan(&id, &raw, &account, &currentAccount)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
-		}
+		// Pass over viewers whose token is resting: claiming and
+		// releasing their rows every drain would write for nothing,
+		// and stopping at the first would hold up everybody else.
+		rows, err := c.db.QueryContext(ctx, `SELECT q.id,q.user_id,q.event_json,q.username,t.username FROM trakt_import_queue q JOIN trakt_tokens t ON t.user_id=q.user_id
+			WHERE q.claimed_by='' OR q.claimed_at<? ORDER BY q.id LIMIT 64`, stale)
 		if err != nil {
 			return err
 		}
+		type pending struct {
+			id      int64
+			userID  int64
+			raw     string
+			account string
+			current string
+		}
+		var candidates []pending
+		for rows.Next() {
+			var p pending
+			if err := rows.Scan(&p.id, &p.userID, &p.raw, &p.account, &p.current); err != nil {
+				rows.Close()
+				return err
+			}
+			candidates = append(candidates, p)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		resting := map[int64]bool{}
+		var chosen *pending
+		for i := range candidates {
+			p := &candidates[i]
+			if p.account == p.current {
+				rest, seen := resting[p.userID]
+				if !seen {
+					if tokens, connected, terr := c.Tokens(ctx, p.userID); terr == nil && connected {
+						_, _, rest = c.restUntil(tokens.AccessToken, false)
+					}
+					resting[p.userID] = rest
+				}
+				if rest {
+					continue
+				}
+			}
+			chosen = p
+			break
+		}
+		if chosen == nil {
+			return nil // only resting viewers are waiting; no writes
+		}
+		id, raw, account, currentAccount = chosen.id, chosen.raw, chosen.account, chosen.current
 		// Claim the record; if another node claimed it first, pick again.
 		res, err := c.db.ExecContext(ctx, `UPDATE trakt_import_queue SET claimed_by=?, claimed_at=? WHERE id=? AND (claimed_by='' OR claimed_at<?)`,
 			c.claimID, now, id, stale)

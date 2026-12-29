@@ -1213,6 +1213,7 @@ export function toFieldDef(
         ...common,
         kind: "select",
         search: raw.search,
+        wide: opts.some((option) => option.label?.length > 20),
         placeholder: raw.placeholder,
         options: opts,
         optionsFrom: raw.optionsFrom,
